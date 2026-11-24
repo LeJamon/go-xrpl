@@ -231,3 +231,20 @@ func TestQualityCeilOutClampNative(t *testing.T) {
 		}
 	}
 }
+
+func TestQualityCeilOutNativeInputForMPTLimit(t *testing.T) {
+	var id [24]byte
+	id[23] = 1
+	in := NewXRPEitherAmount(100_000_000_000_000_000)
+	out := NewMPTEitherAmount(1_000, id)
+	limit := NewMPTEitherAmount(10, id)
+	ctx := tx.NumberContextForRules(nil)
+
+	gotIn, gotOut := QualityFromMantissaExp(1_000_000_000_000_000, 2).CeilOutStrictWithNumberContext(in, out, limit, true, ctx)
+	require.Equal(t, in, gotIn)
+	require.Equal(t, limit, gotOut)
+
+	require.PanicsWithValue(t, "XRPLNumber::operator rep() overflow", func() {
+		QualityFromMantissaExp(1_000_000_000_000_000, 80).CeilOutStrictWithNumberContext(in, out, limit, true, ctx)
+	})
+}

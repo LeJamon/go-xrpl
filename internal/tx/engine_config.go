@@ -174,13 +174,13 @@ func (c EngineConfig) RequireRules() *amendment.Rules {
 
 // NumberContextForRules selects the Number scale rippled installs for rules.
 // A nil Rules pointer represents work outside a ledger transaction and uses the
-// corrected large scale and the fixCleanup3_5_0 arithmetic.
+// corrected large scale and the MPTokensV2 and fixCleanup3_5_0 arithmetic.
 func NumberContextForRules(rules *amendment.Rules) state.NumberContext {
 	if rules == nil {
 		return state.NewNumberContext(
 			state.MantissaScaleForRulesWithFixes(false, false, false, false, false),
 			true,
-		).WithFixCleanup3_5_0(true)
+		).WithMPTokensV2(true).WithFixCleanup3_5_0(true)
 	}
 	return state.NewNumberContext(state.MantissaScaleForRulesWithFixes(
 		true,

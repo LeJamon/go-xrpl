@@ -78,8 +78,8 @@ func TestNumberContextForRulesSelectsMPTokensV2(t *testing.T) {
 	}
 
 	outsideLedger := NumberContextForRules(nil)
-	if outsideLedger.MPTokensV2Enabled() {
-		t.Fatal("MPTokensV2 must remain disabled without transaction rules")
+	if !outsideLedger.MPTokensV2Enabled() {
+		t.Fatal("MPTokensV2 must apply without transaction rules")
 	}
 }
 

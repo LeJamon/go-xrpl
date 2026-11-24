@@ -69,6 +69,12 @@ func (pf *Pathfinder) rankMinAmount(maxPaths int) tx.Amount {
 		}
 		return minAmount
 	}
+	if minAmount.IsMPT() && pf.calculation.numberContext.MPTokensV2Enabled() {
+		// divide() takes the Number path for an MPT, rounded to nearest.
+		ctx := pf.calculation.numberContext
+		quotient := ctx.FromAmount(minAmount, state.RoundToNearest).DivRounded(ctx.Int(divisor), state.RoundToNearest)
+		return ctx.ToAmount(quotient, minAmount, state.RoundToNearest)
+	}
 	if !minAmount.IsZero() && !minAmount.IsNegative() {
 		return minAmount.DivWithNumberContext(
 			state.NewXRPAmountFromInt(divisor),

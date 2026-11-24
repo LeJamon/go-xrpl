@@ -73,3 +73,23 @@ func TestLargestAmountUsesExactMaximumIOU(t *testing.T) {
 		)
 	}
 }
+
+func TestRankMinAmountDividesMPTWithNumber(t *testing.T) {
+	const mptID = "00000001AE123A8556F3CF91154711376AFB0F894F832B3D"
+	for _, test := range []struct {
+		amount, want int64
+	}{
+		{amount: 100, want: 17},
+		{amount: 9_000_000_000_000_000_000, want: 1_500_000_000_000_000_000},
+		{amount: 9_223_372_036_854_775_807, want: 1_537_228_672_809_129_301},
+	} {
+		pf := &Pathfinder{
+			dstAmount:   state.NewMPTAmountWithIssuanceID(test.amount, "rIssuer", mptID),
+			calculation: flowCalculationSettings{numberContext: tx.NumberContextForRules(nil)},
+		}
+		got, ok := pf.rankMinAmount(4).MPTRaw()
+		if !ok || got != test.want {
+			t.Fatalf("rankMinAmount(%d MPT) = %d, want %d", test.amount, got, test.want)
+		}
+	}
+}
