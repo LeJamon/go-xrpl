@@ -79,7 +79,8 @@ func divRoundMPT(num, den Amount, ctx NumberContext, roundUp, strict bool) int64
 	if num.IsZero() {
 		return 0
 	}
-	if ctx.MPTokensV2Enabled() {
+	// The legacy path below overflows on large MPT amounts.
+	if ctx.MPTokensV2Enabled() || ctx.FixCleanup3_5_0Enabled() {
 		resultNegative := num.IsNegative() != den.IsNegative()
 		mode := mptRoundMode(resultNegative, roundUp)
 		result := ctx.FromAmount(num, mode).DivRounded(ctx.FromAmount(den, mode), mode)

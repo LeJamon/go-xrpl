@@ -83,6 +83,24 @@ func TestNumberContextForRulesSelectsMPTokensV2(t *testing.T) {
 	}
 }
 
+func TestNumberContextForRulesSelectsFixCleanup3_5_0(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		rules *amendment.Rules
+		want  bool
+	}{
+		{name: "disabled", rules: amendment.EmptyRules(), want: false},
+		{name: "enabled", rules: amendment.NewRules([][32]byte{amendment.FeatureFixCleanup3_5_0}), want: true},
+		{name: "outside a transaction", rules: nil, want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := NumberContextForRules(test.rules).FixCleanup3_5_0Enabled(); got != test.want {
+				t.Fatalf("FixCleanup3_5_0Enabled() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
 func TestApplyContextNumberContextUsesConfigRules(t *testing.T) {
 	t.Parallel()
 

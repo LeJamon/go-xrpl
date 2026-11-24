@@ -174,13 +174,13 @@ func (c EngineConfig) RequireRules() *amendment.Rules {
 
 // NumberContextForRules selects the Number scale rippled installs for rules.
 // A nil Rules pointer represents work outside a ledger transaction and uses the
-// corrected large scale.
+// corrected large scale and the fixCleanup3_5_0 arithmetic.
 func NumberContextForRules(rules *amendment.Rules) state.NumberContext {
 	if rules == nil {
 		return state.NewNumberContext(
 			state.MantissaScaleForRulesWithFixes(false, false, false, false, false),
 			true,
-		)
+		).WithFixCleanup3_5_0(true)
 	}
 	return state.NewNumberContext(state.MantissaScaleForRulesWithFixes(
 		true,
@@ -188,14 +188,16 @@ func NumberContextForRules(rules *amendment.Rules) state.NumberContext {
 		rules.Enabled(amendment.FeatureLendingProtocol),
 		rules.FixCleanup3_2_0Enabled(),
 		rules.FixCleanup3_3_0Enabled(),
-	), true).WithMPTokensV2(rules.MPTokensV2Enabled())
+	), true).WithMPTokensV2(rules.MPTokensV2Enabled()).
+		WithFixCleanup3_5_0(rules.Enabled(amendment.FeatureFixCleanup3_5_0))
 }
 
 // NumberContext returns the immutable Number context for this transaction.
 func (c EngineConfig) NumberContext() state.NumberContext {
 	if c.NumberContextOverride != nil {
 		mptokensV2 := c.Rules != nil && c.Rules.MPTokensV2Enabled()
-		return c.NumberContextOverride.WithMPTokensV2(mptokensV2)
+		fixCleanup350 := c.Rules != nil && c.Rules.Enabled(amendment.FeatureFixCleanup3_5_0)
+		return c.NumberContextOverride.WithMPTokensV2(mptokensV2).WithFixCleanup3_5_0(fixCleanup350)
 	}
 	return NumberContextForRules(c.RequireRules())
 }

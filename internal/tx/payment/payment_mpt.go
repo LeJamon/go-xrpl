@@ -115,17 +115,32 @@ func (p *Payment) applyMPTPayment(ctx *tx.ApplyContext) ter.Result {
 	// Amount to deliver and required source amount factoring in transfer rate
 	// Reference: rippled Payment.cpp:560-580
 	amountDeliver := dstAmount
-	requiredMaxSourceAmount := mptMultiply(dstAmount, rate, ctx.NumberContext())
-
-	// Partial payment: if required exceeds maxSource, adjust amountDeliver
 	isPartialPayment := p.GetFlags()&PaymentFlagPartialPayment != 0
-	if isPartialPayment && requiredMaxSourceAmount > maxSourceAmount {
-		requiredMaxSourceAmount = maxSourceAmount
-		amountDeliver = mptDivide(maxSourceAmount, rate)
+	var exceedsSendMax bool
+	if ctx.Rules().Enabled(amendment.FeatureFixCleanup3_5_0) {
+		// MPTs are integral: the cost is exact and rounded up, and an
+		// unrepresentable cost exceeds any SendMax.
+		required, ok := tryMPTMulRatio(int64(dstAmount), uint32(rate), mptRateOne, true)
+		exceedsSendMax = !ok || maxSourceAmount < uint64(required)
+		if isPartialPayment && exceedsSendMax {
+			delivered := mptMulRatio(int64(maxSourceAmount), mptRateOne, uint32(rate), false)
+			if delivered <= 0 {
+				return ter.TecPATH_PARTIAL
+			}
+			amountDeliver = uint64(delivered)
+			exceedsSendMax = false
+		}
+	} else {
+		requiredMaxSourceAmount := mptMultiply(dstAmount, rate, ctx.NumberContext())
+		if isPartialPayment && requiredMaxSourceAmount > maxSourceAmount {
+			requiredMaxSourceAmount = maxSourceAmount
+			amountDeliver = mptDivide(maxSourceAmount, rate)
+		}
+		exceedsSendMax = requiredMaxSourceAmount > maxSourceAmount
 	}
 
 	// Check: source insufficient
-	if requiredMaxSourceAmount > maxSourceAmount {
+	if exceedsSendMax {
 		return ter.TecPATH_PARTIAL
 	}
 
@@ -250,7 +265,12 @@ func (p *Payment) mptDirectTransfer(ctx *tx.ApplyContext, issuance *state.MPToke
 func (p *Payment) mptTransitTransfer(ctx *tx.ApplyContext, issuance *state.MPTokenIssuanceData,
 	issuanceKey keylet.Keylet, amountDeliver, rate uint64, destAccountID [20]byte) ter.Result {
 	// Actual amount sender pays (includes transfer fee)
-	saActual := mptMultiply(amountDeliver, rate, ctx.NumberContext())
+	var saActual uint64
+	if ctx.Rules().Enabled(amendment.FeatureFixCleanup3_5_0) {
+		saActual = uint64(mptMulRatio(int64(amountDeliver), uint32(rate), mptRateOne, true))
+	} else {
+		saActual = mptMultiply(amountDeliver, rate, ctx.NumberContext())
+	}
 
 	// Step 1: Credit receiver (issuer → receiver via rippleCreditMPT)
 	// Outstanding increases by amountDeliver
