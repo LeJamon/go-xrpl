@@ -6,6 +6,7 @@ package offer
 //   - testRmSmallIncreasedQOffersIOU (lines 471-633)
 
 import (
+	"fmt"
 	"testing"
 
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
@@ -379,4 +380,100 @@ func testRmSmallIncreasedQOffersIOU(t *testing.T, disabledFeatures []string) {
 			// If that is addressed, carol's offer should be removed but not taken.
 		})
 	}
+}
+
+func TestOffer_RmSmallIncreasedQOffersClampNative(t *testing.T) {
+	for _, fs := range offerFeatureSets {
+		for _, fixed := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/fixCleanup3_5_0=%v", fs.name, fixed), func(t *testing.T) {
+				testRmSmallIncreasedQOffersClampNative(t, fs.disabled, fixed)
+			})
+		}
+	}
+}
+
+func testRmSmallIncreasedQOffersClampNative(t *testing.T, disabledFeatures []string, fixed bool) {
+	setup := func(t *testing.T, bobOffer bool) (*jtx.TestEnv, *jtx.Account, *jtx.Account, *jtx.Account, *jtx.Account, *jtx.Account) {
+		env := newEnvWithFeatures(t, disabledFeatures)
+		if fixed {
+			env.EnableFeature("fixCleanup3_5_0")
+		} else {
+			env.DisableFeature("fixCleanup3_5_0")
+		}
+		alice := jtx.NewAccount("alice")
+		bob := jtx.NewAccount("bob")
+		carol := jtx.NewAccount("carol")
+		dan := jtx.NewAccount("dan")
+		gw := jtx.NewAccount("gw")
+		for _, account := range []*jtx.Account{alice, bob, carol, dan, gw} {
+			env.FundAmount(account, uint64(jtx.XRP(10_000)))
+		}
+		env.Close()
+		for _, account := range []*jtx.Account{alice, bob, carol, dan} {
+			env.Trust(account, jtx.USD(gw, 1_000))
+		}
+		env.Close()
+		jtx.RequireTxSuccess(t, env.Submit(payment.PayIssued(gw, carol, clampNativeCarolFunds(gw)).Build()))
+		jtx.RequireTxSuccess(t, env.Submit(payment.PayIssued(gw, bob, jtx.USD(gw, 10)).Build()))
+		env.Close()
+		if bobOffer {
+			jtx.RequireTxSuccess(t, env.Submit(OfferCreate(bob, tx.NewXRPAmount(jtx.XRP(10)), jtx.USD(gw, 10)).Build()))
+		}
+		carolGets := tx.NewIssuedAmount(9_999_999_999_999_995, -15, "USD", gw.Address)
+		jtx.RequireTxSuccess(t, env.Submit(OfferCreate(carol, tx.NewXRPAmount(100_000_000_000_000_000), carolGets).Build()))
+		env.Close()
+		if bobOffer {
+			RequireOfferCount(t, env, bob, 1)
+		}
+		RequireOfferCount(t, env, carol, 1)
+		return env, alice, bob, carol, dan, gw
+	}
+	usdBalance := func(env *jtx.TestEnv, holder, gw *jtx.Account) tx.Amount {
+		balance := env.IOUBalance(holder, gw, "USD")
+		require.NotNil(t, balance)
+		return *balance
+	}
+
+	t.Run("payment", func(t *testing.T) {
+		env, alice, bob, carol, dan, gw := setup(t, true)
+		result := env.Submit(payment.PayIssued(alice, dan, jtx.USD(gw, 20)).
+			Paths([][]paymentPkg.PathStep{{{Currency: "USD", Issuer: gw.Address}}}).
+			SendMax(tx.NewXRPAmount(jtx.XRP(5_000))).
+			PartialPayment().
+			Build())
+		env.Close()
+		RequireOfferCount(t, env, carol, 1)
+		if fixed {
+			jtx.RequireTxSuccess(t, result)
+			RequireOfferCount(t, env, bob, 0)
+			require.Positive(t, usdBalance(env, dan, gw).Compare(jtx.USD(gw, 10)))
+			require.Negative(t, usdBalance(env, carol, gw).Compare(clampNativeCarolFunds(gw)))
+			return
+		}
+		jtx.RequireTxClaimed(t, result, jtx.TecINTERNAL)
+		RequireOfferCount(t, env, bob, 1)
+		require.True(t, usdBalance(env, dan, gw).IsZero())
+		require.Zero(t, usdBalance(env, carol, gw).Compare(clampNativeCarolFunds(gw)))
+	})
+
+	t.Run("offer crossing", func(t *testing.T) {
+		env, alice, _, carol, _, gw := setup(t, false)
+		aliceGets := tx.NewIssuedAmount(1, -7, "USD", gw.Address)
+		result := env.Submit(OfferCreate(alice, aliceGets, tx.NewXRPAmount(jtx.XRP(5_000))).Build())
+		env.Close()
+		RequireOfferCount(t, env, carol, 1)
+		RequireOfferCount(t, env, alice, 0)
+		if fixed {
+			jtx.RequireTxSuccess(t, result)
+			require.Zero(t, usdBalance(env, alice, gw).Compare(aliceGets))
+			return
+		}
+		jtx.RequireTxClaimed(t, result, jtx.TecINTERNAL)
+		require.True(t, usdBalance(env, alice, gw).IsZero())
+		require.Zero(t, usdBalance(env, carol, gw).Compare(clampNativeCarolFunds(gw)))
+	})
+}
+
+func clampNativeCarolFunds(gw *jtx.Account) tx.Amount {
+	return tx.NewIssuedAmount(9_999_999_999_999_994, -15, "USD", gw.Address)
 }

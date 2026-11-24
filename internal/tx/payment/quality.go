@@ -202,9 +202,7 @@ func (q Quality) CeilOutStrictWithNumberContext(
 		// drops. Routing through the IOU MulRoundStrict first collapses the
 		// product to a 16-digit mantissa and discards any sub-drop remainder, so
 		// the subsequent drops canonicalize has nothing left to round up.
-		resultInEither = NewXRPEitherAmount(
-			state.MulRoundNativeStrictWithNumberContext(limitAmt, qRate, numberContext, roundUp),
-		)
+		resultInEither = ceilOutNativeIn(limitAmt, qRate, amtIn, roundUp, numberContext)
 	} else if amtIn.IsMPT {
 		value := state.MulRoundMPTStrictWithNumberContext(limitAmt, qRate, numberContext, roundUp)
 		resultInEither = NewMPTEitherAmount(value, amtIn.MPTID)
@@ -227,6 +225,30 @@ func (q Quality) CeilOutStrictWithNumberContext(
 	}
 
 	return resultInEither, limit
+}
+
+// ceilOutNativeIn computes the XRP input for a limited output. Under
+// fixCleanup3_5_0 an input above the XRP supply yields amtIn, which the
+// caller's clamp would return anyway.
+func ceilOutNativeIn(
+	limitAmt, qRate tx.Amount,
+	amtIn EitherAmount,
+	roundUp bool,
+	numberContext state.NumberContext,
+) (result EitherAmount) {
+	if numberContext.FixCleanup3_5_0Enabled() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				if recovered != "Native currency amount out of range" {
+					panic(recovered)
+				}
+				result = amtIn
+			}
+		}()
+	}
+	return NewXRPEitherAmount(
+		state.MulRoundNativeStrictWithNumberContext(limitAmt, qRate, numberContext, roundUp),
+	)
 }
 
 // CeilIn limits the input amount and recalculates output using divRound (non-strict).
