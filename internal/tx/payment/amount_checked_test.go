@@ -2,10 +2,12 @@ package payment
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"strconv"
 	"testing"
 
+	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/testutil/rippled"
 	tx "github.com/LeJamon/go-xrpl/internal/tx"
@@ -102,4 +104,26 @@ func TestCheckedAggregationPreservesIOUOrder(t *testing.T) {
 		}
 		require.Equal(t, got, book.sum(ZeroIOUEitherAmount("USD", "issuer"), ctx))
 	}
+}
+
+func TestXRPSubtractionOverflowCleanup350(t *testing.T) {
+	const maxDrops, minDrops = int64(math.MaxInt64), int64(math.MinInt64)
+	legacy := tx.NumberContextForRules(amendment.EmptyRules())
+	fixed := tx.NumberContextForRules(amendment.NewRules([][32]byte{amendment.FeatureFixCleanup3_5_0}))
+	outsideLedger := tx.NumberContextForRules(nil)
+
+	for _, ctx := range []state.NumberContext{legacy, fixed, outsideLedger} {
+		require.Equal(t, minDrops, NewXRPEitherAmount(minDrops+1).SubWithNumberContext(NewXRPEitherAmount(1), ctx).XRP)
+		require.Equal(t, maxDrops, NewXRPEitherAmount(maxDrops-1).SubWithNumberContext(NewXRPEitherAmount(-1), ctx).XRP)
+	}
+	require.Equal(t, maxDrops, NewXRPEitherAmount(minDrops).SubWithNumberContext(NewXRPEitherAmount(1), legacy).XRP)
+	for _, ctx := range []state.NumberContext{fixed, outsideLedger} {
+		for _, c := range []struct{ a, b int64 }{{minDrops, 1}, {maxDrops, -1}, {-maxDrops, maxDrops}} {
+			require.PanicsWithValue(t, "XRPAmount overflow", func() {
+				NewXRPEitherAmount(c.a).SubWithNumberContext(NewXRPEitherAmount(c.b), ctx)
+			})
+		}
+	}
+	require.True(t, IsFlowArithmeticPanic("XRPAmount overflow"))
+	require.True(t, IsFlowArithmeticPanic("MPTAmount overflow"))
 }

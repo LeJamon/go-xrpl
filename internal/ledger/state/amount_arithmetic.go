@@ -5,6 +5,13 @@ import (
 	"math/big"
 )
 
+// Under fixCleanup3_5_0 an XRP or MPT sum or difference outside int64 panics
+// instead of wrapping (XRP) or returning an error (MPT).
+const (
+	xrpAmountOverflow = "XRPAmount overflow"
+	mptAmountOverflow = "MPTAmount overflow"
+)
+
 // Add returns a + b.
 //
 // Reference: rippled STAmount.cpp:387-390 throws "Can't add amounts
@@ -52,6 +59,9 @@ func (a Amount) addRounded(b Amount, mode RoundingMode, ctx NumberContext) (Amou
 		}
 		result := new(big.Int).Add(big.NewInt(*a.mptRaw), big.NewInt(*b.mptRaw))
 		if !result.IsInt64() {
+			if ctx.FixCleanup3_5_0Enabled() {
+				panic(mptAmountOverflow)
+			}
 			return Amount{}, fmt.Errorf("temBAD_AMOUNT: MPT addition overflow")
 		}
 		return newMPTAmountLike(a, result.Int64()), nil
@@ -63,8 +73,12 @@ func (a Amount) addRounded(b Amount, mode RoundingMode, ctx NumberContext) (Amou
 		return Amount{}, fmt.Errorf("temBAD_AMOUNT: cannot add amounts with different currencies")
 	}
 	if a.IsNative() {
+		sum := a.xrp + b.xrp
+		if ctx.FixCleanup3_5_0Enabled() && (sum < a.xrp) != (b.xrp < 0) {
+			panic(xrpAmountOverflow)
+		}
 		return Amount{
-			xrp:    a.xrp + b.xrp,
+			xrp:    sum,
 			Native: true,
 		}, nil
 	}
@@ -102,6 +116,9 @@ func (a Amount) subRounded(b Amount, mode RoundingMode, ctx NumberContext) (Amou
 		}
 		result := new(big.Int).Sub(big.NewInt(*a.mptRaw), big.NewInt(*b.mptRaw))
 		if !result.IsInt64() {
+			if ctx.FixCleanup3_5_0Enabled() {
+				panic(mptAmountOverflow)
+			}
 			return Amount{}, fmt.Errorf("temBAD_AMOUNT: MPT subtraction overflow")
 		}
 		return newMPTAmountLike(a, result.Int64()), nil
