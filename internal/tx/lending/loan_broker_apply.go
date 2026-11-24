@@ -261,6 +261,25 @@ func (l *LoanBrokerDelete) Preclaim(view tx.ReadOnlyLedgerView, config tx.Engine
 	}
 	cover := lendNumForRules(b.CoverAvailable, rules).RoundToAsset(assetIntegral(vinfo.Asset))
 	if cover.Signum() > 0 {
+		if rules.Enabled(amendment.FeatureFixCleanup3_5_0) {
+			// Like a cover withdrawal, the payout waives CanTransfer so the issuer
+			// cannot trap the cover.
+			if res := mptutil.CanTransferAsset(view, vinfo.Asset, b.Account, b.Owner, true); res != ter.TesSUCCESS {
+				return res
+			}
+			if res := mptutil.RequireAssetAuthAt(view, vinfo.Asset, b.Owner, mptutil.WeakAuth, config.ParentCloseTime); res != ter.TesSUCCESS {
+				return res
+			}
+			exists, err := vault.HoldingExists(view, b.Owner, vinfo.Asset)
+			if err != nil {
+				return ter.TefINTERNAL
+			}
+			if !exists {
+				if res := vault.CanAddHolding(view, vinfo.Asset); res != ter.TesSUCCESS {
+					return res
+				}
+			}
+		}
 		if res := mptutil.CheckDeepFrozen(view, b.Owner, vinfo.Asset); res != ter.TesSUCCESS {
 			return res
 		}
@@ -297,14 +316,36 @@ func (l *LoanBrokerDelete) Apply(ctx *tx.ApplyContext) ter.Result {
 		return ter.TefBAD_LEDGER
 	}
 
+	// Under fixCleanup3_5_0 the owner count drops first, so a holding created for
+	// the cover payout can use the reserve the broker frees.
+	fix350 := ctx.Rules().Enabled(amendment.FeatureFixCleanup3_5_0)
+	if fix350 {
+		ctx.Account.OwnerCount = tx.ConfineOwnerCount(ctx.Account.OwnerCount, -2)
+	}
+
 	// Return remaining cover to the broker owner.
 	cover := lendNumForRules(b.CoverAvailable, ctx.Rules())
 	if cover.Signum() > 0 {
+		if fix350 {
+			exists, err := vault.HoldingExists(ctx.View, accountID, asset)
+			if err != nil {
+				return ter.TefINTERNAL
+			}
+			if !exists {
+				delta, res := vault.AddEmptyHolding(ctx, accountID, asset, ctx.PriorBalance())
+				if res != ter.TesSUCCESS {
+					return res
+				}
+				ctx.Account.OwnerCount = tx.ConfineOwnerCount(ctx.Account.OwnerCount, int(delta))
+			}
+		}
 		if res := vault.SendAsset(ctx, b.Account, accountID, asset, cover); res != ter.TesSUCCESS {
 			return res
 		}
-		// The payout recreates a deleted owner trust line through the view.
-		ctx.SyncSenderOwnerCount()
+		if !fix350 {
+			// The payout recreates a deleted owner trust line through the view.
+			ctx.SyncSenderOwnerCount()
+		}
 	}
 
 	// Remove the pseudo-account's asset holding and destroy the pseudo-account.
@@ -338,10 +379,8 @@ func (l *LoanBrokerDelete) Apply(ctx *tx.ApplyContext) ter.Result {
 	if e := ctx.View.Erase(brokerKey); e != nil {
 		return ter.TefINTERNAL
 	}
-	if ctx.Account.OwnerCount >= 2 {
-		ctx.Account.OwnerCount -= 2
-	} else {
-		ctx.Account.OwnerCount = 0
+	if !fix350 {
+		ctx.Account.OwnerCount = tx.ConfineOwnerCount(ctx.Account.OwnerCount, -2)
 	}
 	return ter.TesSUCCESS
 }

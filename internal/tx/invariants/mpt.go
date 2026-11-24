@@ -243,6 +243,11 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 							exceedsCap = mptokensCreated > 1 || mptokensDeleted > 1
 						}
 					}
+					if txType == protocol.TxTypeLoanBrokerDelete && rules.Enabled(amendment.FeatureFixCleanup3_5_0) {
+						// The cover payout may create the owner's MPToken while the
+						// pseudo-account's MPToken is deleted.
+						exceedsCap = mptokensCreated > 1 || mptokensDeleted > 1
+					}
 					if exceedsCap {
 						return &InvariantViolation{
 							Name:    "ValidMPTIssuance",
