@@ -118,18 +118,13 @@ func QualityFromMantissaExp(mantissa uint64, exponent int) Quality {
 	return QualityFromAmounts(v, one)
 }
 
-// Increment returns a Quality that is slightly better (lower value).
-// This is used for passive offers where we only want to cross against
-// offers with STRICTLY better quality.
-// Reference: rippled CreateOffer.cpp line 364: ++threshold (which does --m_value).
-// In rippled's Quality encoding, lower m_value = better quality. So ++threshold
-// makes the threshold better, and the check "offer >= threshold" then only passes
-// for offers that are strictly better than the original passive-offer quality.
-// Our encoding matches rippled: lower Value = better quality, so Increment() decrements.
+// Increment returns the next better quality (one lower value), which a passive
+// offer uses as its crossing threshold so it only crosses strictly better offers.
+//
+// A zero quality wraps to the worst quality, exactly as rippled's ++threshold
+// does in release builds. A passive offer whose rate underflows to zero (an
+// offer "too good" to represent) therefore crosses every offer on the book.
 func (q Quality) Increment() Quality {
-	if q.Value == 0 {
-		return q // Already at min, can't decrement
-	}
 	return Quality{Value: q.Value - 1}
 }
 
