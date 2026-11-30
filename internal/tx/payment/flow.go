@@ -577,7 +577,7 @@ func limitOut(v *PaymentSandbox, strand Strand, remainingOut EitherAmount, limit
 
 	// A tiny difference could be due to round off
 	// Reference: rippled withinRelativeDistance(out, remainingOut, Number(1, -9))
-	if withinRelativeDistanceAmounts(out, remainingOut, 1e-9) {
+	if withinRelativeDistanceAmounts(qf.math.ctx, out, remainingOut, qf.math.number(1, -9, state.RoundToNearest)) {
 		return remainingOut
 	}
 
