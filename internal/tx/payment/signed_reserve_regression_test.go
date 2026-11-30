@@ -132,6 +132,7 @@ func TestPaymentExternallyPaidNegativeReserveReturnsInvariantFailure(t *testing.
 		Common:    p.GetCommon(),
 		Config: tx.EngineConfig{
 			ReserveBase: uint64(negativeReserve),
+			Rules:       amendment.EmptyRules(),
 		},
 		Metadata: &tx.Metadata{},
 		Log:      xrpllog.Discard(),
@@ -159,6 +160,7 @@ func TestPaymentPreclaimMissingDestinationSignedReserveBoundary(t *testing.T) {
 			payment := NewPayment("rSource", destination, tx.NewXRPAmount(test.amount))
 			result := payment.Preclaim(newPaymentMockLedgerView(), tx.EngineConfig{
 				ReserveBase: uint64(drops.XRPAmount(test.reserve)),
+				Rules:       amendment.EmptyRules(),
 			})
 			require.Equal(t, test.wantResult, result)
 		})

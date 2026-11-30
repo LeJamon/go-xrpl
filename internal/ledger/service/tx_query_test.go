@@ -28,7 +28,8 @@ func TestCustomBaseFeesUseParentSchedule(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, view.Insert(keylet.Fees(), data))
-	config := new(Service).EngineConfigForReplay(view)
+	config, err := new(Service).EngineConfigForReplay(t.Context(), view)
+	require.NoError(t, err)
 
 	for _, tc := range []struct {
 		txn  tx.Transaction

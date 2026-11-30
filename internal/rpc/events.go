@@ -3,6 +3,7 @@ package rpc
 import (
 	"encoding/json"
 
+	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 )
 
@@ -203,11 +204,9 @@ type PeerStatusEvent struct {
 // PathFindEvent represents path finding results
 // This is sent in response to path_find create requests
 type PathFindEvent struct {
-	Type               string            `json:"type,omitempty"` // "path_find" on pushed updates
-	ID                 any               `json:"id,omitempty"`   // Request ID
-	Error              string            `json:"error,omitempty"`
-	ErrorCode          int               `json:"error_code,omitempty"`
-	ErrorMessage       string            `json:"error_message,omitempty"`
+	Type               string `json:"type,omitempty"` // "path_find" on pushed updates
+	ID                 any    `json:"id,omitempty"`   // Request ID
+	rpcErr             *rpcerrors.RpcError
 	SourceAccount      string            `json:"source_account"`      // Source account
 	DestinationAccount string            `json:"destination_account"` // Destination account
 	DestinationAmount  json.RawMessage   `json:"destination_amount"`  // Amount to deliver
@@ -218,22 +217,18 @@ type PathFindEvent struct {
 }
 
 func (e PathFindEvent) MarshalJSON() ([]byte, error) {
-	if e.Error != "" {
-		return json.Marshal(struct {
-			Type         string `json:"type,omitempty"`
-			Error        string `json:"error"`
-			ErrorCode    int    `json:"error_code"`
-			ErrorMessage string `json:"error_message,omitempty"`
-			Status       string `json:"status,omitempty"`
-			Closed       bool   `json:"closed,omitempty"`
-		}{
-			Type:         e.Type,
-			Error:        e.Error,
-			ErrorCode:    e.ErrorCode,
-			ErrorMessage: e.ErrorMessage,
-			Status:       e.Status,
-			Closed:       e.Closed,
-		})
+	if e.rpcErr != nil {
+		fields := e.rpcErr.ResponseFields()
+		if e.Type != "" {
+			fields["type"] = e.Type
+		}
+		if e.Status != "" {
+			fields["status"] = e.Status
+		}
+		if e.Closed {
+			fields["closed"] = true
+		}
+		return json.Marshal(fields)
 	}
 	type pathFindEvent PathFindEvent
 	return json.Marshal(pathFindEvent(e))

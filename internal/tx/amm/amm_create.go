@@ -377,7 +377,7 @@ func (a *AMMCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 	// Reference: rippled AMMCreate.cpp sendAndTrustSet uses accountSend which
 	// handles issuer-as-sender (no self-trust-line debit needed).
 	if isXRP1 {
-		if result := transferCreateXRP(ctx, ammAccount, a.Amount); result != ter.TesSUCCESS {
+		if result := transferXRPToAMM(ctx, ammAccount, a.Amount); result != ter.TesSUCCESS {
 			return result
 		}
 	} else if asset1.IsMPT() {
@@ -422,7 +422,7 @@ func (a *AMMCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 	}
 
 	if isXRP2 {
-		if result := transferCreateXRP(ctx, ammAccount, a.Amount2); result != ter.TesSUCCESS {
+		if result := transferXRPToAMM(ctx, ammAccount, a.Amount2); result != ter.TesSUCCESS {
 			return result
 		}
 	} else if asset2.IsMPT() {
@@ -497,7 +497,7 @@ func (a *AMMCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 	return ter.TesSUCCESS
 }
 
-func transferCreateXRP(ctx *tx.ApplyContext, ammAccount *state.AccountRoot, amount tx.Amount) ter.Result {
+func transferXRPToAMM(ctx *tx.ApplyContext, ammAccount *state.AccountRoot, amount tx.Amount) ter.Result {
 	drops := uint64(amount.Drops())
 	if ctx.Account.Balance < drops {
 		if ctx.Config.IsViewOpen() {

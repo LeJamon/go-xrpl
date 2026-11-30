@@ -36,6 +36,10 @@ type ApplyContext struct {
 	// rippled's mPriorBalance.
 	SourceFeeCharged uint64
 
+	// BaseFee is the transaction's computed base fee in drops, before load
+	// scaling: zero for a waived SetRegularKey or when the reference fee is zero.
+	BaseFee uint64
+
 	// Config holds engine configuration (reserves, ledger sequence, etc.)
 	Config EngineConfig
 
@@ -213,6 +217,15 @@ func (ctx *ApplyContext) SourcePaysFee() bool {
 		return ctx.Common.Sponsor == ctx.Common.Account
 	}
 	return ctx.Common.Delegate == "" || ctx.Common.Delegate == ctx.Common.Account
+}
+
+// PreclaimLedger returns the ledger as preclaim sees it, before fee, sequence,
+// and ticket changes. Direct callers without PreclaimView get View.
+func (ctx *ApplyContext) PreclaimLedger() ReadOnlyLedgerView {
+	if ctx.PreclaimView == nil {
+		return ctx.View
+	}
+	return ctx.PreclaimView
 }
 
 // PreclaimAccount returns the source account before transaction application.

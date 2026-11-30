@@ -177,7 +177,8 @@ func TestPathFindRefreshReserveErrorWireAndRecovery(t *testing.T) {
 	require.Equal(t, 1, computes)
 	stored = session.Status()
 	require.Empty(t, stored.Type)
-	require.Equal(t, "dstAmtMalformed", stored.Error)
+	require.NotNil(t, stored.rpcErr)
+	require.Equal(t, "dstAmtMalformed", stored.rpcErr.ErrorString)
 	require.Equal(t, "success", stored.Status)
 
 	ws.UpdatePathFindSessions(func() (types.LedgerStateView, error) { return view, nil })

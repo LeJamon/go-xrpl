@@ -18,7 +18,7 @@ import (
 )
 
 func NewOpen(parent *Ledger, closeTime time.Time) (*Ledger, error) {
-	return newOpen(parent, closeTime, false, nil)
+	return newOpenContext(context.Background(), parent, closeTime, false, nil)
 }
 
 // NewOpenWithRules creates an open successor using rules selected by the
@@ -26,14 +26,20 @@ func NewOpen(parent *Ledger, closeTime time.Time) (*Ledger, error) {
 // The rules pointer is captured in the immutable open ledger snapshot and is
 // used for every transaction applied to that snapshot.
 func NewOpenWithRules(parent *Ledger, closeTime time.Time, rules *amendment.Rules) (*Ledger, error) {
-	return newOpen(parent, closeTime, false, rules)
+	return newOpenContext(context.Background(), parent, closeTime, false, rules)
 }
 
 // NewOpenForBuild creates the mutable successor used to build a closed ledger.
 // Its provisional close time is visible to transactions until Close installs
 // the accepted close time.
 func NewOpenForBuild(parent *Ledger, closeTime time.Time) (*Ledger, error) {
-	return newOpen(parent, closeTime, true, nil)
+	return NewOpenForBuildContext(context.Background(), parent, closeTime)
+}
+
+// NewOpenForBuildContext is NewOpenForBuild with caller-controlled snapshot
+// cancellation.
+func NewOpenForBuildContext(ctx context.Context, parent *Ledger, closeTime time.Time) (*Ledger, error) {
+	return newOpenContext(ctx, parent, closeTime, true, nil)
 }
 
 // ApplicationViewCloseTime returns the provisional successor time visible to
@@ -52,9 +58,12 @@ func ApplicationViewCloseTime(parentCloseTime, proposedCloseTime time.Time, reso
 	return protocol.FromRippleTime(seconds)
 }
 
-func newOpen(parent *Ledger, closeTime time.Time, building bool, rulesOverride *amendment.Rules) (*Ledger, error) {
+func newOpenContext(ctx context.Context, parent *Ledger, closeTime time.Time, building bool, rulesOverride *amendment.Rules) (*Ledger, error) {
 	if parent == nil {
 		return nil, errors.New("parent ledger cannot be nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
 	parent.mu.RLock()
@@ -77,7 +86,7 @@ func newOpen(parent *Ledger, closeTime time.Time, building bool, rulesOverride *
 	if rulesOverride != nil {
 		parentRules = rulesOverride
 	}
-	stateMap, err := parent.stateMap.SnapshotMutable()
+	stateMap, err := parent.stateMap.SnapshotMutableContext(ctx)
 	parent.mu.RUnlock()
 	if err != nil {
 		return nil, fmt.Errorf("failed to snapshot state map: %w", err)
@@ -194,12 +203,9 @@ func newFromHeaderContext(
 	if err != nil {
 		return nil, fmt.Errorf("failed to load amendment rules: %w", err)
 	}
-	settings, err := ReadFeeSettings(ctx, immutableState)
+	settings, err := readCompatibleFeeSettings(ctx, immutableState, rules.XRPFeesEnabled())
 	if err != nil {
 		return nil, err
-	}
-	if settings != nil && settings.IsUsingModernFees() && !rules.XRPFeesEnabled() {
-		return nil, fmt.Errorf("%w: XRPFees fields are present before the amendment is enabled", state.ErrInvalidFeeSettings)
 	}
 	return &Ledger{
 		stateMap: immutableState,
@@ -277,6 +283,17 @@ func ReadFeeSettings(ctx context.Context, stateMap *shamap.SHAMap) (*state.FeeSe
 	settings, err := state.ParseFeeSettings(item.Data())
 	if err != nil {
 		return nil, fmt.Errorf("parse fee settings: %w", err)
+	}
+	return settings, nil
+}
+
+func readCompatibleFeeSettings(ctx context.Context, stateMap *shamap.SHAMap, allowModern bool) (*state.FeeSettings, error) {
+	settings, err := ReadFeeSettings(ctx, stateMap)
+	if err != nil {
+		return nil, err
+	}
+	if settings != nil && settings.IsUsingModernFees() && !allowModern {
+		return nil, fmt.Errorf("%w: XRPFees fields are present before the amendment is enabled", state.ErrInvalidFeeSettings)
 	}
 	return settings, nil
 }

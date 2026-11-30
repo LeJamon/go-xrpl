@@ -308,11 +308,7 @@ func (s *PathFindSession) BuildEvent(result *pathfinder.PathRequestResult, fullR
 }
 
 func (s *PathFindSession) BuildErrorEvent(rpcErr *rpcerrors.RpcError) *PathFindEvent {
-	return &PathFindEvent{
-		Error:        rpcErr.ErrorString,
-		ErrorCode:    rpcErr.Code,
-		ErrorMessage: rpcErr.Message,
-	}
+	return &PathFindEvent{rpcErr: rpcErr}
 }
 
 // Status returns the stored response state with rippled's success marker.

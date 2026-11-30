@@ -241,7 +241,7 @@ func TestResumeFromCheckpointV2InheritsVerifiedSetFeeHistory(t *testing.T) {
 
 	client := &replayFeeHistoryClient{
 		snapshots: map[uint32]*statecompare.LedgerSnapshot{
-			seq: {LedgerIndex: seq, AccountHash: root},
+			seq: {LedgerIndex: seq, AccountHash: root, ParentHash: [32]byte{5}},
 			5:   {LedgerIndex: 5, LedgerHash: [32]byte{5}},
 		},
 		transactions: map[uint32][]statecompare.Transaction{5: {record}},

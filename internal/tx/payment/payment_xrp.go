@@ -138,10 +138,6 @@ func (p *Payment) applyXRPPayment(ctx *tx.ApplyContext) ter.Result {
 	if tx.BalanceLessThan(amountDrops, ctx.Config.Fees().Reserve) && !sponsorCreated {
 		return ter.TecNO_DST_INSUF_XRP
 	}
-	if ctx.Account.Balance < amountDrops {
-		return ter.TecINVARIANT_FAILED
-	}
-
 	// Create new account. New accounts start with sequence equal to the current
 	// ledger sequence. Reference: rippled Payment.cpp:433 (setFieldU32(sfSequence,
 	// view().seq())).
@@ -160,7 +156,18 @@ func (p *Payment) applyXRPPayment(ctx *tx.ApplyContext) ter.Result {
 		newAccount.HasSponsor = true
 	}
 
+	// The new account's balance starts at zero, so the wedge-prevention
+	// exemption reduces to the payment amount alone.
+	if tx.BalanceGreaterThan(amountDrops, ctx.Config.Fees().Reserve) {
+		if result := credential.VerifyDepositPreauth(ctx, p.CredentialIDs, ctx.AccountID, destAccountID, newAccount); result != ter.TesSUCCESS {
+			return result
+		}
+	}
+
 	// Debit sender
+	if ctx.Account.Balance < amountDrops {
+		return ter.TecINVARIANT_FAILED
+	}
 	ctx.Account.Balance -= amountDrops
 
 	// Serialize and insert new account

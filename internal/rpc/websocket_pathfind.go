@@ -109,10 +109,10 @@ func (ws *WebSocketServer) executePathFindStatus(wsConn *websocketConnection, _ 
 }
 
 func pathFindCommandResult(event *PathFindEvent) (any, *rpcerrors.RpcError) {
-	if event.Error == "" {
+	err := event.rpcErr
+	if err == nil {
 		return event, nil
 	}
-	err := rpcerrors.NewRpcError(event.ErrorCode, event.Error, event.Error, event.ErrorMessage)
 	if event.Closed {
 		err = err.WithExtra(map[string]any{"closed": true})
 	}
