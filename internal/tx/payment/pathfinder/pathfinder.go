@@ -94,6 +94,7 @@ func (s flowCalculationSettings) options() []payment.RippleCalculateOption {
 		payment.WithAmendments(s.parentCloseTime, s.fixReducedOffersV2),
 		payment.WithAMMAmendments(s.fixAMMv1_1, s.fixAMMv1_2),
 		payment.WithOpenLedger(s.openLedger),
+		payment.WithNumberContext(s.numberContext),
 	}
 	if s.domainID != nil {
 		options = append(options, payment.WithDomainID(s.domainID))
