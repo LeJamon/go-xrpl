@@ -766,7 +766,7 @@ func TestToStrands_WithPaths(t *testing.T) {
 
 // ExecuteStrand Tests
 
-func TestExecuteStrand_XRPPayment(t *testing.T) {
+func TestExecuteStrand_XRPToXRPFails(t *testing.T) {
 	view := newPaymentMockLedgerView()
 
 	var alice, bob [20]byte
@@ -788,20 +788,17 @@ func TestExecuteStrand_XRPPayment(t *testing.T) {
 
 	result := ExecuteStrand(sandbox, strand, nil, requestedOut)
 
-	if !result.Success {
-		t.Error("expected successful execution")
+	if result.Success {
+		t.Error("expected a direct XRP to XRP strand to fail")
 	}
-	if result.Out.XRP != 10_000_000 {
-		t.Errorf("expected output=10M, got %d", result.Out.XRP)
-	}
-	if result.In.XRP != 10_000_000 {
-		t.Errorf("expected input=10M, got %d", result.In.XRP)
+	if !result.Out.IsZero() || !result.In.IsZero() {
+		t.Errorf("expected zero input and output, got in=%d out=%d", result.In.XRP, result.Out.XRP)
 	}
 }
 
 // Flow Tests
 
-func TestFlow_SingleStrand(t *testing.T) {
+func TestFlow_XRPToXRPStrandIsPartial(t *testing.T) {
 	view := newPaymentMockLedgerView()
 
 	var alice, bob [20]byte
@@ -824,11 +821,11 @@ func TestFlow_SingleStrand(t *testing.T) {
 
 	result := Flow(sandbox, strands, requestedOut, false, nil, nil, nil, false)
 
-	if result.Result != ter.TesSUCCESS {
-		t.Errorf("expected ter.TesSUCCESS, got %d", result.Result)
+	if result.Result != ter.TecPATH_PARTIAL {
+		t.Errorf("expected ter.TecPATH_PARTIAL, got %d", result.Result)
 	}
-	if result.Out.XRP != 10_000_000 {
-		t.Errorf("expected output=10M, got %d", result.Out.XRP)
+	if !result.Out.IsZero() {
+		t.Errorf("expected no output, got %d", result.Out.XRP)
 	}
 }
 
@@ -923,7 +920,7 @@ func TestFlow_SendMaxLimit(t *testing.T) {
 
 // RippleCalculate Integration Test
 
-func TestRippleCalculate_XRPPayment(t *testing.T) {
+func TestRippleCalculate_XRPToXRPIsPartial(t *testing.T) {
 	view := newPaymentMockLedgerView()
 
 	var alice, bob [20]byte
@@ -950,18 +947,8 @@ func TestRippleCalculate_XRPPayment(t *testing.T) {
 		ledgerSeq, // Ledger sequence
 	)
 
-	if rc.Result != ter.TesSUCCESS && rc.Result != ter.TecPATH_DRY {
-		t.Errorf("expected ter.TesSUCCESS or ter.TecPATH_DRY, got %d", rc.Result)
-	}
-
-	// If successful, verify amounts
-	if rc.Result == ter.TesSUCCESS {
-		if rc.ActualOut.XRP != 10_000_000 {
-			t.Errorf("expected output=10M, got %d", rc.ActualOut.XRP)
-		}
-		if rc.ActualIn.XRP != 10_000_000 {
-			t.Errorf("expected input=10M, got %d", rc.ActualIn.XRP)
-		}
+	if rc.Result != ter.TecPATH_PARTIAL {
+		t.Errorf("expected ter.TecPATH_PARTIAL, got %d", rc.Result)
 	}
 }
 
