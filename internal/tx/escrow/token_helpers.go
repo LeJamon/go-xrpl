@@ -1243,13 +1243,16 @@ func computeMPTTransferFee(
 		// rippled's muldivRound throws if the pre-canonicalization quotient does
 		// not fit in uint64. Guard this path before DivRoundMPT's Uint64 conversion
 		// so an oversized MPT finish becomes tefEXCEPTION instead of truncating.
-		numVal, _ := state.PrepareMulDivOperand(amount)
-		denVal, _ := state.PrepareMulDivOperand(rate)
-		rounded := new(big.Int).Mul(big.NewInt(numVal), big.NewInt(100_000_000_000_000_000))
-		rounded.Add(rounded, big.NewInt(denVal-1))
-		rounded.Quo(rounded, big.NewInt(denVal))
-		if !rounded.IsUint64() {
-			panic("MPT divRound overflow")
+		// MPTokensV2 divides through Number instead and never reaches muldivRound.
+		if !numberContext.MPTokensV2Enabled() {
+			numVal, _ := state.PrepareMulDivOperand(amount)
+			denVal, _ := state.PrepareMulDivOperand(rate)
+			rounded := new(big.Int).Mul(big.NewInt(numVal), big.NewInt(100_000_000_000_000_000))
+			rounded.Add(rounded, big.NewInt(denVal-1))
+			rounded.Quo(rounded, big.NewInt(denVal))
+			if !rounded.IsUint64() {
+				panic("MPT divRound overflow")
+			}
 		}
 
 		finalAmount := uint64(state.DivRoundMPTWithNumberContext(
