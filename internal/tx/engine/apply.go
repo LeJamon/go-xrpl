@@ -141,7 +141,8 @@ func (e *Engine) applyWithContext(
 	// Rippled recomputes the transaction-specific base fee immediately before
 	// application. A failure here means the preclaim result cannot safely enter
 	// apply, including a tec result that would otherwise claim a fee.
-	if _, err := sign.CalculateBaseFee(tx, e.view, e.config); err != nil {
+	baseFee, err := sign.CalculateBaseFee(tx, e.view, e.config)
+	if err != nil {
 		cause := e.stateError()
 		feeResult := ter.TefINTERNAL
 		if cause != nil {
@@ -167,11 +168,12 @@ func (e *Engine) applyWithContext(
 		ParentBatchID:     parentBatchID,
 	}
 
+	var applied bool
 	if result.IsSuccess() {
 		// doApply returns the fee actually charged. On the tec/invariant recovery
 		// paths this is clamped to the payer's balance (rippled reset()); on the
 		// success path it equals the declared fee.
-		result, fee = e.doApply(ctx, tx, metadata, txHash)
+		result, fee, applied = e.doApply(ctx, tx, baseFee, metadata, txHash)
 		applyCause := e.stateError()
 		if applyCause != nil {
 			return txcore.ApplyResult{
@@ -225,33 +227,10 @@ func (e *Engine) applyWithContext(
 		}
 		result = committed
 		fee = chargedFee
+		applied = true
 	}
 
 	metadata.TransactionResult = result
-
-	// Determine if the transaction is applied.
-	// In rippled (Transactor.cpp:1108): applied = isTesSuccess(result).
-	// For specific tec codes without tapRETRY (tecOVERSIZE, tecKILLED,
-	// tecINCOMPLETE, tecEXPIRED, or isTecClaimHardFail), applied is
-	// set to true (line 1215). With tapRETRY set, regular tec codes
-	// are NOT applied — they return Retry for the next pass.
-	// Reference: rippled Transactor.cpp operator() lines 1108-1216
-	applied := result.IsApplied()
-	if result.IsTec() && (e.config.ApplyFlags&txcore.TapFAIL_HARD) != 0 {
-		// fail_hard: a tec from doApply was discarded (doApply returned fee 0
-		// without committing its recovery table), so it must not count as
-		// applied either. Reference: rippled Transactor.cpp:1114-1120 sets
-		// applied = false for any tec claim under tapFAIL_HARD.
-		applied = false
-	}
-	if result.IsTec() && (e.config.ApplyFlags&txcore.TapRETRY) != 0 && !isReapplyOnRetryTec(result) {
-		// Retry pass: a generic tec is NOT applied (no fee, no sequence) — it
-		// stays in the retry queue for a pass without TapRETRY. doApply already
-		// returned fee 0 without committing its recovery table for this case.
-		// The four work-on-tec codes are excluded here because doApply reapplied
-		// them (fee + cleanup) even under TapRETRY, so they keep applied=true.
-		applied = false
-	}
 
 	// The charged fee was committed atomically with the state table.
 	if applied {
@@ -541,6 +520,14 @@ func (e *Engine) applyPseudoTransaction(reqCtx context.Context, tx txcore.Transa
 		Ctx:             reqCtx,
 	}
 
+	if err := applyPseudoSourceAccount(table, tx.GetCommon(), txHash); err != nil {
+		return txcore.ApplyResult{
+			Result:  ter.TefINTERNAL,
+			Applied: false,
+			Message: fmt.Sprintf("failed to update pseudo-transaction source account: %v", err),
+		}
+	}
+
 	// Apply the transaction
 	var result ter.Result
 	if appliable, ok := tx.(txcore.Appliable); ok {
@@ -598,6 +585,38 @@ func (e *Engine) applyPseudoTransaction(reqCtx context.Context, tx txcore.Transa
 // payExternalFeeOnTable) so the fee/seq commit semantics stay in lockstep.
 // Reference: rippled applySteps.cpp — likelyToClaimFee tec still enters
 // Transactor::operator() which calls reset(fee) before returning.
+// applyPseudoSourceAccount runs the generic source-account step for a
+// pseudo-transaction, whose source is the zero account. That AccountRoot
+// normally does not exist, but when it does (e.g. created by an XChain
+// account-create attestation) its Sequence and AccountTxnID are consumed like
+// any other source account. The fee is always zero, so the balance is untouched.
+func applyPseudoSourceAccount(table *applystate.ApplyStateTable, common *txcore.Common, txHash [32]byte) error {
+	key := keylet.Account([20]byte{})
+	data, err := table.Read(key)
+	if err != nil || data == nil {
+		return err
+	}
+	account, err := state.ParseAccountRoot(data)
+	if err != nil {
+		return err
+	}
+	if common.TicketSequence == nil {
+		var seq uint32
+		if common.Sequence != nil {
+			seq = *common.Sequence
+		}
+		account.Sequence = seq + 1
+	}
+	if account.HasAccountTxnID {
+		account.AccountTxnID = txHash
+	}
+	updated, err := state.SerializeAccountRoot(account)
+	if err != nil {
+		return err
+	}
+	return table.Update(key, updated)
+}
+
 func (e *Engine) commitPreclaimTec(ctx context.Context, tx txcore.Transaction, txHash [32]byte, fee uint64, origResult ter.Result, metadata *txcore.Metadata) (ter.Result, uint64) {
 	common := tx.GetCommon()
 	accountID, _ := state.DecodeAccountID(common.Account)

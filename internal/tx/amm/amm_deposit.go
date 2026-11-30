@@ -349,10 +349,11 @@ func (a *AMMDeposit) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig
 	}
 
 	if flags&tfLPToken != 0 {
-		if r := checkFreezeForAsset(a.Asset); r != ter.TesSUCCESS {
+		// Pool assets are checked in the AMM's canonical order, not the tx's.
+		if r := checkFreezeForAsset(amm.Asset); r != ter.TesSUCCESS {
 			return r
 		}
-		if r := checkFreezeForAsset(a.Asset2); r != ter.TesSUCCESS {
+		if r := checkFreezeForAsset(amm.Asset2); r != ter.TesSUCCESS {
 			return r
 		}
 	} else {
@@ -479,10 +480,12 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 	// If Amount's issue matches a.Asset2 (not a.Asset), swap the amounts so that
 	// amount1 corresponds to a.Asset and amount2 corresponds to a.Asset2.
 	// This matches rippled's ammHolds issue-hint reordering behavior.
+	amountIsAsset2 := false
 	if a.Amount != nil && a.Amount2 != nil {
 		amountIssue := amountAsset(*a.Amount)
 		if matchesAssetByIssue(a.Asset2, amountIssue) && !matchesAssetByIssue(a.Asset, amountIssue) {
 			amount1, amount2 = amount2, amount1
+			amountIsAsset2 = true
 		}
 	}
 
@@ -582,56 +585,20 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 		}
 
 	case flags&tfTwoAsset != 0:
-		// Two asset deposit with limits (equalDepositLimit)
-		// Reference: rippled AMMDeposit.cpp equalDepositLimit()
-		lpTokensDepositMin := a.LPTokenOut // optional minimum
-
-		frac := math.div(math.fromAmount(amount1), math.fromAmount(assetBalance1), state.RoundToNearest)
-		tokensAdj := getRoundedLPTokens(math, fixV1_3, lptBalance, frac, true)
-
-		if tokensAdj.IsZero() {
-			if fixV1_3 {
-				return ter.TecAMM_INVALID_TOKENS
-			}
-			return ter.TecAMM_FAILED
+		// Two asset deposit with limits. Amount is held exact first, so the
+		// computation runs in Amount/Amount2 order, not pool order.
+		balance, balance2, amt, amt2 := assetBalance1, assetBalance2, amount1, amount2
+		if amountIsAsset2 {
+			balance, balance2, amt, amt2 = balance2, balance, amt2, amt
 		}
-		// factor in the adjusted tokens
-		frac = adjustFracByTokens(math, fixV1_3, lptBalance, tokensAdj, frac)
-		amount2Deposit := getRoundedAsset(math, fixV1_3, assetBalance2, frac, true)
-
-		if math.fromAmount(amount2Deposit).Cmp(math.fromAmount(amount2)) <= 0 {
-			depositAmount1 = amount1
-			depositAmount2 = amount2Deposit
-			lpTokensToIssue = tokensAdj
-			// Check lpTokensDepositMin
-			if lpTokensDepositMin != nil && math.fromAmount(lpTokensToIssue).Cmp(math.fromAmount(*lpTokensDepositMin)) < 0 {
-				return ter.TecAMM_FAILED
-			}
-		} else {
-			// Try the other way
-			frac = math.div(math.fromAmount(amount2), math.fromAmount(assetBalance2), state.RoundToNearest)
-			tokensAdj = getRoundedLPTokens(math, fixV1_3, lptBalance, frac, true)
-
-			if tokensAdj.IsZero() {
-				if fixV1_3 {
-					return ter.TecAMM_INVALID_TOKENS
-				}
-				return ter.TecAMM_FAILED
-			}
-			frac = adjustFracByTokens(math, fixV1_3, lptBalance, tokensAdj, frac)
-			amountDeposit := getRoundedAsset(math, fixV1_3, assetBalance1, frac, true)
-
-			if math.fromAmount(amountDeposit).Cmp(math.fromAmount(amount1)) <= 0 {
-				depositAmount1 = amountDeposit
-				depositAmount2 = amount2
-				lpTokensToIssue = tokensAdj
-				if lpTokensDepositMin != nil && math.fromAmount(lpTokensToIssue).Cmp(math.fromAmount(*lpTokensDepositMin)) < 0 {
-					return ter.TecAMM_FAILED
-				}
-			} else {
-				return ter.TecAMM_FAILED
-			}
+		dep, dep2, tokens, res := equalDepositLimit(math, fixV1_3, balance, balance2, lptBalance, amt, amt2)
+		if res != ter.TesSUCCESS {
+			return res
 		}
+		if amountIsAsset2 {
+			dep, dep2 = dep2, dep
+		}
+		depositAmount1, depositAmount2, lpTokensToIssue = dep, dep2, tokens
 
 	case flags&tfOneAssetLPToken != 0:
 		// Single asset deposit for specific LP tokens (singleDepositTokens)
@@ -944,80 +911,6 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 		}
 	}
 
-	// Reference: rippled preclaim checks accountHolds >= deposit for each IOU
-	if !isXRP1 && !depositAmount1.IsZero() {
-		if a.Asset.IsMPT() {
-			requested, ok := depositAmount1.MPTRaw()
-			if !ok {
-				return ter.TefINTERNAL
-			}
-			funds, result := mptFunds(ctx.View, accountID, depositAmount1, false)
-			if result == ter.TefINTERNAL {
-				return result
-			}
-			if result != ter.TesSUCCESS || funds < requested {
-				return TecUNFUNDED_AMM
-			}
-		} else {
-			// Skip the check if the depositor is the issuer (unlimited supply).
-			issuerID1, _ := state.DecodeAccountID(a.Asset.Issuer)
-			if accountID != issuerID1 {
-				depositorFunds := mptutil.AccountFunds(ctx.View, accountID, depositAmount1, false, ctx.Config.ReserveBase, ctx.Config.ReserveIncrement)
-				if depositorFunds.Compare(depositAmount1) < 0 {
-					return TecUNFUNDED_AMM
-				}
-			}
-		}
-	}
-	if !isXRP2 && !depositAmount2.IsZero() {
-		if a.Asset2.IsMPT() {
-			requested, ok := depositAmount2.MPTRaw()
-			if !ok {
-				return ter.TefINTERNAL
-			}
-			funds, result := mptFunds(ctx.View, accountID, depositAmount2, false)
-			if result == ter.TefINTERNAL {
-				return result
-			}
-			if result != ter.TesSUCCESS || funds < requested {
-				return TecUNFUNDED_AMM
-			}
-		} else {
-			issuerID2, _ := state.DecodeAccountID(a.Asset2.Issuer)
-			if accountID != issuerID2 {
-				depositorFunds := mptutil.AccountFunds(ctx.View, accountID, depositAmount2, false, ctx.Config.ReserveBase, ctx.Config.ReserveIncrement)
-				if depositorFunds.Compare(depositAmount2) < 0 {
-					return TecUNFUNDED_AMM
-				}
-			}
-		}
-	}
-
-	// Calculate total XRP needed for deposit and verify it against the depositor's
-	// LIQUID balance (balance minus reserve), not the raw balance. A deposit that
-	// would dip into the account reserve must fail tecUNFUNDED_AMM. The reserve
-	// accounts for the LP token trust line when the depositor doesn't already hold
-	// one (matching rippled's xrpLiquid(view, account, !sle) at apply time).
-	// Reference: rippled AMMDeposit.cpp deposit() checkBalance lines 512-525
-	totalXRPNeeded := int64(0)
-	if isXRP1 && !depositAmount1.IsZero() {
-		totalXRPNeeded += depositAmount1.Drops()
-	}
-	if isXRP2 && !depositAmount2.IsZero() {
-		totalXRPNeeded += depositAmount2.Drops()
-	}
-	if totalXRPNeeded > 0 {
-		ownerCountAdj := uint32(0)
-		if !lptExists {
-			ownerCountAdj = 1
-		}
-		reserve := ctx.AccountReserve(ctx.Account.OwnerCount + ownerCountAdj)
-		xrpLiquid := int64(ctx.Account.Balance) - int64(reserve)
-		if xrpLiquid < totalXRPNeeded {
-			return TecUNFUNDED_AMM
-		}
-	}
-
 	newLPBalance, err := amm.LPTokenBalance.AddWithNumberContext(lpTokensToIssue, math.ctx, state.RoundToNearest)
 	if err != nil {
 		return ter.TefINTERNAL
@@ -1039,59 +932,80 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 	// Transfer assets from depositor to AMM after all amount conversions have
 	// succeeded, so cleanup can turn an arithmetic overflow into a TER result.
 	calculationComplete = true
-	if isXRP1 && !depositAmount1.IsZero() {
-		drops := uint64(depositAmount1.Drops())
-		ctx.Account.Balance -= drops
-		ammAccount.Balance += drops
-	}
-	if isXRP2 && !depositAmount2.IsZero() {
-		drops := uint64(depositAmount2.Drops())
-		ctx.Account.Balance -= drops
-		ammAccount.Balance += drops
-	}
-
-	// For IOU transfers, update trust lines for BOTH depositor and AMM
-	// Reference: rippled AMMDeposit.cpp - deposit handles token transfer via book::quality path
-	if !isXRP1 && !depositAmount1.IsZero() {
-		if a.Asset.IsMPT() {
-			if result := sendMPT(ctx.View, accountID, ammAccountID, depositAmount1, true); result != ter.TesSUCCESS {
-				return result
+	// Each asset's funds are checked immediately before it is sent, so reserve
+	// freed by the first send (an IOU line returning to default) counts toward
+	// the second asset's XRP sufficiency.
+	depositAsset := func(asset tx.Asset, amount tx.Amount, isXRP bool) ter.Result {
+		if isXRP {
+			ownerCount := ctx.Account.OwnerCount
+			if !lptExists {
+				ownerCount++
 			}
-		} else {
-			issuerID, err := state.DecodeAccountID(a.Asset.Issuer)
-			if err != nil {
+			drops := amount.Drops()
+			if int64(ctx.Account.Balance)-int64(ctx.AccountReserve(ownerCount)) < drops {
+				return TecUNFUNDED_AMM
+			}
+			ctx.Account.Balance -= uint64(drops)
+			ammAccount.Balance += uint64(drops)
+			return ter.TesSUCCESS
+		}
+		if asset.IsMPT() {
+			requested, ok := amount.MPTRaw()
+			if !ok {
 				return ter.TefINTERNAL
 			}
-			// Skip the depositor's debit if it IS the issuer — issuers issue from
-			// thin air. Reference: rippled accountSend() handles this internally.
-			if accountID != issuerID {
-				if result := debitDepositTrustline(ctx, accountID, issuerID, a.Asset.Currency, depositAmount1.Negate()); result != ter.TesSUCCESS {
-					return result
-				}
+			funds, result := mptFunds(ctx.View, accountID, amount, false)
+			if result == ter.TefINTERNAL {
+				return result
 			}
-			if err := createOrUpdateAMMTrustline(ammAccountID, a.Asset, depositAmount1, ctx.View, ctx.NumberContext()); err != nil {
-				return TecNO_LINE
+			if result != ter.TesSUCCESS || funds < requested {
+				return TecUNFUNDED_AMM
+			}
+			return sendMPT(ctx.View, accountID, ammAccountID, amount, true)
+		}
+		issuerID, err := state.DecodeAccountID(asset.Issuer)
+		if err != nil {
+			return ter.TefINTERNAL
+		}
+		// The issuer deposits from unlimited supply; it has no line to debit.
+		if accountID != issuerID {
+			funds := mptutil.AccountFunds(ctx.View, accountID, amount, false, ctx.Config.ReserveBase, ctx.Config.ReserveIncrement)
+			if funds.Compare(amount) < 0 {
+				return TecUNFUNDED_AMM
+			}
+			if result := debitDepositTrustline(ctx, accountID, issuerID, asset.Currency, amount.Negate()); result != ter.TesSUCCESS {
+				return result
 			}
 		}
+		if err := createOrUpdateAMMTrustline(ammAccountID, asset, amount, ctx.View, ctx.NumberContext()); err != nil {
+			return TecNO_LINE
+		}
+		return ter.TesSUCCESS
 	}
-	if !isXRP2 && !depositAmount2.IsZero() {
-		if a.Asset2.IsMPT() {
-			if result := sendMPT(ctx.View, accountID, ammAccountID, depositAmount2, true); result != ter.TesSUCCESS {
-				return result
-			}
-		} else {
-			issuerID, err := state.DecodeAccountID(a.Asset2.Issuer)
-			if err != nil {
-				return ter.TefINTERNAL
-			}
-			if accountID != issuerID {
-				if result := debitDepositTrustline(ctx, accountID, issuerID, a.Asset2.Currency, depositAmount2.Negate()); result != ter.TesSUCCESS {
-					return result
-				}
-			}
-			if err := createOrUpdateAMMTrustline(ammAccountID, a.Asset2, depositAmount2, ctx.View, ctx.NumberContext()); err != nil {
-				return TecNO_LINE
-			}
+	type assetDeposit struct {
+		asset  tx.Asset
+		amount tx.Amount
+		isXRP  bool
+	}
+	deposits := [2]assetDeposit{
+		{a.Asset, depositAmount1, isXRP1},
+		{a.Asset2, depositAmount2, isXRP2},
+	}
+	// The Amount field's asset is sent first; without one, the AMM's own
+	// first asset is.
+	asset2First := !matchesAssetByIssue(amm.Asset, a.Asset)
+	if a.Amount != nil {
+		asset2First = !matchesAsset(a.Amount, a.Asset)
+	}
+	if asset2First {
+		deposits[0], deposits[1] = deposits[1], deposits[0]
+	}
+	for _, d := range deposits {
+		if d.amount.IsZero() {
+			continue
+		}
+		if result := depositAsset(d.asset, d.amount, d.isXRP); result != ter.TesSUCCESS {
+			return result
 		}
 	}
 
@@ -1151,6 +1065,44 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 	}
 
 	return ter.TesSUCCESS
+}
+
+// equalDepositLimit sizes a proportional deposit capped by amount and amount2.
+// It first holds amount exact and derives the matching amount2 share; if that
+// exceeds amount2 it holds amount2 exact instead. Balances and results are in
+// the same order as the amount arguments.
+func equalDepositLimit(
+	math numberMath,
+	fixV1_3 bool,
+	balance, balance2, lptBalance, amount, amount2 tx.Amount,
+) (deposit, deposit2, tokens tx.Amount, result ter.Result) {
+	noTokens := ter.TecAMM_FAILED
+	if fixV1_3 {
+		noTokens = ter.TecAMM_INVALID_TOKENS
+	}
+
+	frac := math.div(math.fromAmount(amount), math.fromAmount(balance), state.RoundToNearest)
+	tokens = getRoundedLPTokens(math, fixV1_3, lptBalance, frac, true)
+	if tokens.IsZero() {
+		return deposit, deposit2, tokens, noTokens
+	}
+	frac = adjustFracByTokens(math, fixV1_3, lptBalance, tokens, frac)
+	deposit2 = getRoundedAsset(math, fixV1_3, balance2, frac, true)
+	if math.fromAmount(deposit2).Cmp(math.fromAmount(amount2)) <= 0 {
+		return amount, deposit2, tokens, ter.TesSUCCESS
+	}
+
+	frac = math.div(math.fromAmount(amount2), math.fromAmount(balance2), state.RoundToNearest)
+	tokens = getRoundedLPTokens(math, fixV1_3, lptBalance, frac, true)
+	if tokens.IsZero() {
+		return deposit, deposit2, tokens, noTokens
+	}
+	frac = adjustFracByTokens(math, fixV1_3, lptBalance, tokens, frac)
+	deposit = getRoundedAsset(math, fixV1_3, balance, frac, true)
+	if math.fromAmount(deposit).Cmp(math.fromAmount(amount)) <= 0 {
+		return deposit, amount2, tokens, ter.TesSUCCESS
+	}
+	return deposit, deposit2, tokens, ter.TecAMM_FAILED
 }
 
 func debitDepositTrustline(ctx *tx.ApplyContext, accountID, issuerID [20]byte, currency string, amount tx.Amount) ter.Result {

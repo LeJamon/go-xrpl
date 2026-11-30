@@ -117,11 +117,8 @@ func (p *PaymentChannelFund) Apply(ctx *tx.ApplyContext) ter.Result {
 		return ter.TemINVALID
 	}
 
-	var channelKeyBytes [32]byte
-	copy(channelKeyBytes[:], channelID)
-	channelKey := keylet.Keylet{Key: channelKeyBytes}
+	channelKey := keylet.PayChannelByID([32]byte(channelID))
 
-	// Read channel
 	channelData, err := ctx.View.Read(channelKey)
 	if err != nil || channelData == nil {
 		ctx.Log.Warn("payment channel fund: channel not found",
@@ -141,8 +138,8 @@ func (p *PaymentChannelFund) Apply(ctx *tx.ApplyContext) ter.Result {
 	// Reference: rippled PayChan.cpp doApply() lines 345-360
 	rules := ctx.Rules()
 	closeTime := ctx.Config.ParentCloseTime
-	if isChannelExpired(rules, closeTime, channel.CancelAfter) ||
-		isChannelExpired(rules, closeTime, channel.Expiration) {
+	if isChannelExpired(rules, closeTime, channel.CancelAfter, channel.HasCancelAfter) ||
+		isChannelExpired(rules, closeTime, channel.Expiration, channel.Expiration != 0) {
 		return closeChannel(ctx, channelKey, channel)
 	}
 
