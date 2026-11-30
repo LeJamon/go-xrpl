@@ -170,15 +170,15 @@ func TestCheckCreateStoresMPTSendMaxAndChecksLock(t *testing.T) {
 		t.Fatalf("stored SendMax lost MPT identity: %#v", stored.SendMaxAmount)
 	}
 
-	_, lockedCtx, lockedCreate := build(entry.LsfMPTCanTransfer | entry.LsfMPTLocked)
-	if result := lockedCreate.Apply(lockedCtx); result != ter.TecLOCKED {
+	lockedView, lockedCtx, lockedCreate := build(entry.LsfMPTCanTransfer | entry.LsfMPTLocked)
+	if result := lockedCreate.Preclaim(lockedView, lockedCtx.Config); result != ter.TecLOCKED {
 		t.Fatalf("locked MPT: got %v, want tecLOCKED", result)
 	}
 
 	for _, holderID := range [][20]byte{srcID, dstID} {
 		failedView, failedCtx, failedCreate := build(entry.LsfMPTCanTransfer)
 		failedView.readErrors[keylet.MPTokenByID(mptID, holderID).Key] = errors.New("storage failure")
-		if result := failedCreate.Apply(failedCtx); result != ter.TefINTERNAL {
+		if result := failedCreate.Preclaim(failedView, failedCtx.Config); result != ter.TefINTERNAL {
 			t.Fatalf("MPT holding read failure for %x: got %v, want tefINTERNAL", holderID, result)
 		}
 	}
@@ -236,7 +236,7 @@ func TestCheckCreateRejectsGloballyFrozenIOUIssuer(t *testing.T) {
 		state.EncodeAccountIDSafe(dstID),
 		state.NewIssuedAmountFromFloat64(100, "USD", state.EncodeAccountIDSafe(issuerID)),
 	)
-	if result := create.Apply(checkMPTContext(view, src, srcID)); result != ter.TecFROZEN {
+	if result := create.Preclaim(view, checkMPTContext(view, src, srcID).Config); result != ter.TecFROZEN {
 		t.Fatalf("create check with globally frozen IOU issuer = %v, want tecFROZEN", result)
 	}
 }

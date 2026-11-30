@@ -116,31 +116,28 @@ func (c *CheckCreate) CheckExtraFeatures(rules *amendment.Rules) error {
 	return nil
 }
 
-// Apply implements preclaim + doApply matching rippled's CreateCheck.
-func (c *CheckCreate) Apply(ctx *tx.ApplyContext) ter.Result {
-	ctx.Log.Trace("check create apply",
-		"account", c.Account,
-		"destination", c.Destination,
-		"sendMax", c.SendMax,
-	)
-
-	// --- Preclaim checks ---
-
-	// Verify destination exists and is not a pseudo-account
-	// Reference: CreateCheck.cpp L85-90, L100-105
-	destAccount, destID, result := ctx.LookupDestination(c.Destination)
-	if result != ter.TesSUCCESS {
-		return result
+// Preclaim runs CheckCreate's ledger-aware checks, so a tecEXPIRED from an
+// already expired check is deferred on a retry pass instead of being committed
+// from Apply.
+func (c *CheckCreate) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) ter.Result {
+	accountID, err := state.DecodeAccountID(c.Account)
+	if err != nil {
+		return ter.TemBAD_SRC_ACCOUNT
 	}
-
-	// Check DisallowIncoming flag on destination
-	// Reference: CreateCheck.cpp L93-98
-	if destAccount.Flags&state.LsfDisallowIncomingCheck != 0 {
+	destID, err := state.DecodeAccountID(c.Destination)
+	if err != nil {
+		return ter.TemINVALID
+	}
+	destAccount, err := tx.ReadAccountRoot(view, destID)
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	if destAccount == nil {
+		return ter.TecNO_DST
+	}
+	if destAccount.Flags&state.LsfDisallowIncomingCheck != 0 || destAccount.IsPseudoAccount() {
 		return ter.TecNO_PERMISSION
 	}
-
-	// Check RequireDestTag on destination
-	// Reference: CreateCheck.cpp L107-113
 	if destAccount.Flags&state.LsfRequireDestTag != 0 && c.DestinationTag == nil {
 		return ter.TecDST_TAG_NEEDED
 	}
@@ -150,35 +147,31 @@ func (c *CheckCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 		if err != nil {
 			return ter.TecOBJECT_NOT_FOUND
 		}
-		accountID := ctx.AccountID
 		issuerID := mptutil.Issuer(mptID)
 
 		for _, holderID := range [][20]byte{accountID, destID} {
 			if holderID == issuerID {
 				continue
 			}
-			if _, _, result := mptutil.ReadHolding(ctx.View, mptID, holderID); result != ter.TesSUCCESS && result != ter.TecNO_AUTH {
+			if _, _, result := mptutil.ReadHolding(view, mptID, holderID); result != ter.TesSUCCESS && result != ter.TecNO_AUTH {
 				return result
 			}
 		}
-		if mptutil.IsGlobalFrozen(ctx.View, mptID) ||
-			(accountID != issuerID && mptutil.IsFrozen(ctx.View, mptID, accountID)) ||
-			(destID != issuerID && mptutil.IsFrozen(ctx.View, mptID, destID)) {
+		if mptutil.IsGlobalFrozen(view, mptID) ||
+			(accountID != issuerID && mptutil.IsFrozen(view, mptID, accountID)) ||
+			(destID != issuerID && mptutil.IsFrozen(view, mptID, destID)) {
 			return ter.TecLOCKED
 		}
-		if result := mptutil.CanTransfer(ctx.View, mptID, accountID, destID); result != ter.TesSUCCESS {
+		if result := mptutil.CanTransfer(view, mptID, accountID, destID); result != ter.TesSUCCESS {
 			return result
 		}
 	} else if !c.SendMax.IsNative() {
-		// Reference: CreateCheck.cpp L116-161
 		issuerID, err := state.DecodeAccountID(c.SendMax.Issuer)
 		if err != nil {
 			return ter.TefINTERNAL
 		}
 
-		accountID := ctx.AccountID
-
-		frozen, err := tx.IsIOUFrozen(ctx.View, accountID, issuerID, c.SendMax.Currency)
+		frozen, err := tx.IsIOUFrozen(view, accountID, issuerID, c.SendMax.Currency)
 		if err != nil {
 			return ter.TefINTERNAL
 		}
@@ -186,10 +179,8 @@ func (c *CheckCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 			return ter.TecFROZEN
 		}
 
-		// Check destination trust line freeze (if dest is not issuer): check if
-		// the destination froze their own side (not issuer freeze).
-		// Reference: CreateCheck.cpp L146-159
-		frozen, err = tx.IsTrustlineFrozenBy(ctx.View, destID, issuerID, c.SendMax.Currency)
+		// The destination may have frozen its own side of the line.
+		frozen, err = tx.IsTrustlineFrozenBy(view, destID, issuerID, c.SendMax.Currency)
 		if err != nil {
 			return ter.TefINTERNAL
 		}
@@ -198,10 +189,23 @@ func (c *CheckCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 		}
 	}
 
-	// Check expiration
-	// Reference: CreateCheck.cpp L162-166
-	if tx.HasExpired(c.Expiration, ctx.Config.ParentCloseTime) {
+	if tx.HasExpired(c.Expiration, config.ParentCloseTime) {
 		return ter.TecEXPIRED
+	}
+	return ter.TesSUCCESS
+}
+
+// Apply implements doApply matching rippled's CreateCheck.
+func (c *CheckCreate) Apply(ctx *tx.ApplyContext) ter.Result {
+	ctx.Log.Trace("check create apply",
+		"account", c.Account,
+		"destination", c.Destination,
+		"sendMax", c.SendMax,
+	)
+
+	destID, err := state.DecodeAccountID(c.Destination)
+	if err != nil {
+		return ter.TemINVALID
 	}
 
 	// --- doApply ---
