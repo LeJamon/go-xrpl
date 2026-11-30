@@ -507,26 +507,16 @@ func DivideNoIssue(num, den Amount) Amount {
 
 	numMantissa, numExponent := rateMantissa(num)
 	denMantissa, denExponent := rateMantissa(den)
-	mantissa, exponent := divideIOUComponents(numMantissa, numExponent, denMantissa, denExponent)
-	n := XRPLNumber{
-		negative: num.IsNegative() != den.IsNegative(),
-		mantissa: mantissa,
-		exponent: exponent,
-		scale:    MantissaScaleLarge,
-	}
-	n.normalize(RoundToNearest)
-	return Amount{iou: numberToIOUAmountValue(n)}
-}
-
-func numberToIOUAmountValue(n XRPLNumber) IOUAmountValue {
-	mantissa, exponent := n.NormalizeToRange(uint64(MinMantissa), uint64(MaxMantissa))
-	if mantissa == 0 || exponent < MinExponent {
-		return ZeroIOUValue()
-	}
-	if exponent > MaxExponent {
-		panic("XRPLNumber→IOUAmountValue overflow")
-	}
-	return IOUAmountValue{mantissa: mantissa, exponent: exponent}
+	return divideIOUWithNumberContext(
+		numMantissa,
+		numExponent,
+		denMantissa,
+		denExponent,
+		num.IsNegative() != den.IsNegative(),
+		"",
+		"",
+		NewNumberContext(MantissaScaleLarge, true),
+	)
 }
 
 // MulWithNumberContext multiplies this Amount by another Amount under the

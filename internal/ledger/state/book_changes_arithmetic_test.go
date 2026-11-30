@@ -43,6 +43,7 @@ func TestDivideNoIssueIntegralAndIssuedCombinations(t *testing.T) {
 		{name: "XRP over IOU", num: NewXRPAmountFromInt(1), den: iou("3"), want: "0.3333333333333334"},
 		{name: "IOU over MPT", num: iou("2"), den: mpt(3), want: "0.6666666666666667"},
 		{name: "MPT over XRP", num: mpt(2), den: NewXRPAmountFromInt(3), want: "0.6666666666666667"},
+		{name: "XRP quotient above int64", num: NewXRPAmountFromInt(95_000_000_000_000_000), den: iou("1"), want: "-8946744073709552e1"},
 	}
 
 	for _, test := range tests {
