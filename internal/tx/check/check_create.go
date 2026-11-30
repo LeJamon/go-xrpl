@@ -76,7 +76,7 @@ func (c *CheckCreate) Validate() error {
 	// Cannot use bad currency (XRP as IOU or null currency)
 	// Reference: CreateCheck.cpp L63-67
 	if !c.SendMax.IsNative() && !c.SendMax.IsMPT() {
-		if c.SendMax.Currency == "XRP" || c.SendMax.Currency == "\x00\x00\x00" || c.SendMax.Currency == "" {
+		if tx.IsBadCurrency(c.SendMax.Currency) || c.SendMax.Currency == "\x00\x00\x00" || c.SendMax.Currency == "" {
 			return ter.Errorf(ter.TemBAD_CURRENCY, "invalid currency")
 		}
 	}
