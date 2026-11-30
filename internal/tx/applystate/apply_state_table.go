@@ -226,12 +226,19 @@ func (t *ApplyStateTable) Exists(k keylet.Keylet) (bool, error) {
 	return exists, t.record(err)
 }
 
+// IsTracked reports whether the apply table has already observed this ledger
+// index in the current transaction view.
+func (t *ApplyStateTable) IsTracked(key [32]byte) bool {
+	_, ok := t.items[key]
+	return ok
+}
+
 // Insert adds a new entry
 func (t *ApplyStateTable) Insert(k keylet.Keylet, data []byte) error {
 	// Check if already exists in tracking
 	if entry, exists := t.items[k.Key]; exists {
 		if entry.Action != ActionErase {
-			return fmt.Errorf("entry already exists")
+			return ledgercore.ErrEntryExists
 		}
 		// Re-inserting a deleted entry becomes a modify
 		entry.Action = ActionModify
@@ -243,13 +250,12 @@ func (t *ApplyStateTable) Insert(k keylet.Keylet, data []byte) error {
 		return nil
 	}
 
-	// Check base
-	exists, err := t.base.Exists(k)
+	exists, err := t.base.Exists(keylet.Keylet{Type: entry.TypeAny, Key: k.Key})
 	if err != nil {
 		return t.record(err)
 	}
 	if exists {
-		return fmt.Errorf("entry already exists")
+		return ledgercore.ErrParentEntryExists
 	}
 
 	// Track as insert

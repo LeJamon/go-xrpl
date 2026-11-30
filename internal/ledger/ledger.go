@@ -18,11 +18,12 @@ import (
 
 // Common errors for ledger operations
 var (
-	ErrLedgerImmutable = errors.New("ledger is immutable")
-	ErrLedgerNotClosed = errors.New("ledger is not closed")
-	ErrEntryExists     = errors.New("ledger entry already exists")
-	ErrEntryNotFound   = errors.New("ledger entry not found")
-	ErrInvalidState    = errors.New("invalid ledger state")
+	ErrLedgerImmutable   = errors.New("ledger is immutable")
+	ErrLedgerNotClosed   = errors.New("ledger is not closed")
+	ErrEntryExists       = errors.New("ledger entry already exists")
+	ErrParentEntryExists = fmt.Errorf("%w: entry exists in parent view", ErrEntryExists)
+	ErrEntryNotFound     = errors.New("ledger entry not found")
+	ErrInvalidState      = errors.New("invalid ledger state")
 )
 
 // State represents the current state of a ledger
