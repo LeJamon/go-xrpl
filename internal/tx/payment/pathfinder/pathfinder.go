@@ -63,13 +63,12 @@ type Pathfinder struct {
 }
 
 type flowCalculationSettings struct {
-	parentCloseTime    uint32
-	fixReducedOffersV2 bool
-	fixAMMv1_1         bool
-	fixAMMv1_2         bool
-	openLedger         bool
-	domainID           *[32]byte
-	numberContext      state.NumberContext
+	parentCloseTime uint32
+	fixAMMv1_1      bool
+	fixAMMv1_2      bool
+	openLedger      bool
+	domainID        *[32]byte
+	numberContext   state.NumberContext
 }
 
 func newFlowCalculationSettings(ledger tx.LedgerView, parentCloseTime uint32) flowCalculationSettings {
@@ -79,7 +78,6 @@ func newFlowCalculationSettings(ledger tx.LedgerView, parentCloseTime uint32) fl
 		numberContext:   tx.NumberContextForRules(nil),
 	}
 	if rules != nil {
-		settings.fixReducedOffersV2 = rules.Enabled(amendment.FeatureFixReducedOffersV2)
 		settings.fixAMMv1_1 = rules.Enabled(amendment.FeatureFixAMMv1_1)
 		settings.fixAMMv1_2 = rules.Enabled(amendment.FeatureFixAMMv1_2)
 	}
@@ -91,7 +89,7 @@ func newFlowCalculationSettings(ledger tx.LedgerView, parentCloseTime uint32) fl
 
 func (s flowCalculationSettings) options() []payment.RippleCalculateOption {
 	options := []payment.RippleCalculateOption{
-		payment.WithAmendments(s.parentCloseTime, s.fixReducedOffersV2),
+		payment.WithAmendments(s.parentCloseTime, false),
 		payment.WithAMMAmendments(s.fixAMMv1_1, s.fixAMMv1_2),
 		payment.WithOpenLedger(s.openLedger),
 		payment.WithNumberContext(s.numberContext),
