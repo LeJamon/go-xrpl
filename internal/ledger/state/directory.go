@@ -525,7 +525,6 @@ func DirInsert(view LedgerView, dirKey keylet.Keylet, itemKey [32]byte, preserve
 		DirKey: dirKey.Key,
 	}
 
-	// A different entry type at the root key also prevents directory creation.
 	exists, err := view.Exists(keylet.Keylet{Key: dirKey.Key, Type: ledgerfields.TypeAny})
 	if err != nil {
 		return nil, err

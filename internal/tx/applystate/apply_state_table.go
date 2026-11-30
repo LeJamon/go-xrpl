@@ -250,7 +250,6 @@ func (t *ApplyStateTable) Insert(k keylet.Keylet, data []byte) error {
 		return nil
 	}
 
-	// An occupied ledger index blocks insertion regardless of its entry type.
 	exists, err := t.base.Exists(keylet.Keylet{Type: entry.TypeAny, Key: k.Key})
 	if err != nil {
 		return t.record(err)
