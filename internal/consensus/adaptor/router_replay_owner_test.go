@@ -190,3 +190,26 @@ func TestStandardReplayWatchdogMissingHeadDoesNotKeepOrphanedFlag(t *testing.T) 
 	require.Equal(t, uint32(200), r.catchupReplay.standardReplay.replacement.seq)
 	require.Equal(t, uint64(1), r.FastSyncMetrics().ReplayPipelineFallbacks)
 }
+
+func TestStandardReplayYieldedDrainParkedOnMemoryIsNotRescheduled(t *testing.T) {
+	r, _, _, _ := makeRouter(t)
+	r.catchupReplay.standardReplay = standardReplayPipeline{
+		phase: standardReplayPivotReady, generation: 1, anchorSeq: 10, targetSeq: 20,
+		entries: map[uint32]*standardReplayEntry{11: {readyAt: time.Now()}},
+	}
+	owner := r.catchupReplay.beginStandardReplayDrain()
+	require.NotNil(t, owner)
+	r.catchupReplay.acquisitionMu.Lock()
+	owner.yielded = true
+	r.catchupReplay.releaseStandardReplayDrainLocked()
+	r.catchupReplay.markStandardReplayMemoryWaitLocked(standardReplayMemoryWaitProcessing, standardReplayProcessingBytes)
+	owner.memoryWait = true
+	r.catchupReplay.acquisitionMu.Unlock()
+
+	r.catchupReplay.finishStandardReplayDrain(owner)
+
+	require.Nil(t, r.catchupReplay.standardReplayDrainOwner)
+	require.False(t, r.catchupReplay.standardReplay.isApplying())
+	require.True(t, r.catchupReplay.standardReplay.memoryWait)
+	require.Empty(t, r.catchupReplay.standardReplayDrainWake)
+}
