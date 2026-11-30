@@ -6,11 +6,14 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
+	mpttest "github.com/LeJamon/go-xrpl/internal/testing/mpt"
+	offertest "github.com/LeJamon/go-xrpl/internal/testing/offer"
 	paybuilder "github.com/LeJamon/go-xrpl/internal/testing/payment"
 	trustbuilder "github.com/LeJamon/go-xrpl/internal/testing/trustset"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/mpt"
 	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
+	paymenttx "github.com/LeJamon/go-xrpl/internal/tx/payment"
 	"github.com/LeJamon/go-xrpl/internal/tx/vault"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
@@ -183,6 +186,136 @@ func TestVaultSharePaymentRejectsFrozenReferenceHolding(t *testing.T) {
 	require.Equal(t, destinationSequence, env.Seq(destination))
 	require.Equal(t, ownerShares, vaultShareBalance(t, env, vaultInfo.ShareMPTID, owner))
 	require.Equal(t, destinationShares, vaultShareBalance(t, env, vaultInfo.ShareMPTID, destination))
+}
+
+func TestVaultSharePaymentFrozenUnderlyingAtStrandEndpoints(t *testing.T) {
+	for _, underlying := range []string{"MPT", "IOU"} {
+		t.Run(underlying, func(t *testing.T) {
+			env := newVaultEnv(t)
+			env.EnableFeature("MPTokensV2")
+			env.Close()
+			issuer := jtx.NewAccount("issuer")
+			owner := jtx.NewAccount("owner")
+			alice := jtx.NewAccount("alice")
+			bob := jtx.NewAccount("bob")
+			carol := jtx.NewAccount("carol")
+
+			var asset tx.Asset
+			var assetAmount func(int64) tx.Amount
+			var setAliceFrozen func(bool)
+			if underlying == "MPT" {
+				token := mpttest.NewMPTTester(t, env, issuer, mpttest.MPTInit{Holders: []*jtx.Account{owner, alice, bob}})
+				env.Fund(carol)
+				token.Create(mpttest.CreateOpts{Flags: mpttest.TfMPTCanTransfer | mpttest.TfMPTCanTrade | mpttest.TfMPTCanLock})
+				for _, holder := range []*jtx.Account{owner, alice, bob} {
+					token.Authorize(mpttest.AuthorizeOpts{Account: holder})
+				}
+				token.Pay(issuer, owner, 1_000)
+				token.Pay(issuer, alice, 2_000)
+				token.Pay(issuer, bob, 2_000)
+				asset = tx.Asset{MPTIssuanceID: token.IssuanceID()}
+				assetAmount = token.MPTAmount
+				setAliceFrozen = func(frozen bool) {
+					flags := mpttest.TfMPTUnlock
+					if frozen {
+						flags = mpttest.TfMPTLock
+					}
+					token.Set(mpttest.SetOpts{Holder: alice, Flags: flags})
+				}
+			} else {
+				const currency = "IOU"
+				env.Fund(issuer, owner, alice, bob, carol)
+				for _, holder := range []*jtx.Account{owner, alice, bob} {
+					env.Trust(holder, tx.NewIssuedAmountFromFloat64(10_000, currency, issuer.Address))
+				}
+				env.PayIOU(issuer, owner, issuer, currency, 1_000)
+				env.PayIOU(issuer, alice, issuer, currency, 2_000)
+				env.PayIOU(issuer, bob, issuer, currency, 2_000)
+				asset = tx.Asset{Currency: currency, Issuer: issuer.Address}
+				assetAmount = func(value int64) tx.Amount {
+					return tx.NewIssuedAmount(value, 0, currency, issuer.Address)
+				}
+				setAliceFrozen = func(frozen bool) {
+					if frozen {
+						env.FreezeTrustLine(issuer, alice, currency)
+					} else {
+						env.UnfreezeTrustLine(issuer, alice, currency)
+					}
+				}
+			}
+			env.Close()
+
+			sequence := env.Seq(owner)
+			create := vault.NewVaultCreate(owner.Address, asset)
+			create.Common.Fee = createFee
+			jtx.RequireTxSuccess(t, env.Submit(create))
+			env.Close()
+			for _, depositor := range []*jtx.Account{alice, bob} {
+				jtx.RequireTxSuccess(t, env.Submit(vault.NewVaultDeposit(depositor.Address, vaultID(owner, sequence), assetAmount(500))))
+			}
+			env.Close()
+
+			vaultInfo, err := vault.ReadVaultInfo(env.Ledger(), keylet.Vault(owner.AccountID(), sequence))
+			require.NoError(t, err)
+			require.NotNil(t, vaultInfo)
+			shareID := mptutil.EncodeID(vaultInfo.ShareMPTID)
+			share := state.NewMPTAmountWithIssuanceID(1, "", shareID)
+			shareBalance := func(holder *jtx.Account) uint64 {
+				return vaultShareBalance(t, env, vaultInfo.ShareMPTID, holder)
+			}
+
+			jtx.RequireTxSuccess(t, env.CreateOffer(bob, tx.NewXRPAmount(jtx.XRP(1)), share))
+			jtx.RequireTxSuccess(t, env.CreateOffer(bob, share, tx.NewXRPAmount(jtx.XRP(2))))
+			env.Close()
+
+			setAliceFrozen(true)
+			env.Close()
+
+			aliceShares := shareBalance(alice)
+			bobShares := shareBalance(bob)
+			sellShares := func() tx.Transaction {
+				return paybuilder.Pay(alice, carol, uint64(jtx.XRP(1))).
+					SendMax(share).
+					PathsXRP().
+					NoDirectRipple().
+					Build()
+			}
+			buyShares := func() tx.Transaction {
+				return paybuilder.PayIssued(carol, alice, share).
+					SendMax(tx.NewXRPAmount(jtx.XRP(2))).
+					Paths([][]paymenttx.PathStep{{{MPTIssuanceID: shareID}}}).
+					NoDirectRipple().
+					Build()
+			}
+			frozenPayments := map[string]tx.Transaction{
+				"direct": paybuilder.PayIssued(alice, bob, share).Build(),
+				"sell":   sellShares(),
+				"buy":    buyShares(),
+			}
+			for _, name := range []string{"direct", "sell", "buy"} {
+				result := env.Submit(frozenPayments[name])
+				jtx.RequireTxClaimed(t, result, jtx.TecPATH_DRY)
+				require.Equal(t, env.BaseFee(), result.Fee, name)
+				env.Close()
+				require.Equal(t, aliceShares, shareBalance(alice), name)
+				require.Equal(t, bobShares, shareBalance(bob), name)
+				offertest.RequireOfferCount(t, env, bob, 2)
+			}
+
+			setAliceFrozen(false)
+			env.Close()
+
+			jtx.RequireTxSuccess(t, env.Submit(sellShares()))
+			env.Close()
+			require.Equal(t, bobShares+1, shareBalance(bob))
+
+			jtx.RequireTxSuccess(t, env.Submit(buyShares()))
+			env.Close()
+			require.Equal(t, aliceShares, shareBalance(alice))
+			require.Equal(t, bobShares, shareBalance(bob))
+			offertest.RequireOfferCount(t, env, bob, 0)
+		})
+	}
 }
 
 func requireFeeOnlyPaymentClaim(t *testing.T, env *jtx.TestEnv, result jtx.TxResult, code string) {

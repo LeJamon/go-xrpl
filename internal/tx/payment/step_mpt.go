@@ -326,7 +326,8 @@ func (s *MPTEndpointStep) Check(ctx *StrandContext) ter.Result {
 			account = s.src
 		}
 		if (s.isFirst && mptutil.IsGlobalFrozen(ctx.View, s.issue.MPTID)) ||
-			mptutil.IsIndividualFrozen(ctx.View, s.issue.MPTID, account) {
+			mptutil.IsIndividualFrozen(ctx.View, s.issue.MPTID, account) ||
+			mptutil.IsVaultPseudoAccountFrozen(ctx.View, s.issue.MPTID, account) {
 			return ter.TerLOCKED
 		}
 	}
