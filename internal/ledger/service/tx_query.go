@@ -363,57 +363,34 @@ func mayPublishProposedTransaction(flags uint32) bool {
 	return flags&tx.TfInnerBatchTxn == 0
 }
 
-// readFeesFromLedger reads fee settings from the FeeSettings SLE in the given
-// ledger. It supports both the modern XRPFees format (BaseFeeDrops /
-// ReserveBaseDrops / ReserveIncrementDrops) and the legacy format (BaseFee /
-// ReserveBase / ReserveIncrement). Falls back to network defaults if the SLE
-// cannot be found or parsed.
 func readFeesFromLedger(l *ledger.Ledger) (baseFee, reserveBase, reserveIncrement uint64) {
-	baseFee, reserveBase, reserveIncrement, err := readFeesFromLedgerContext(context.Background(), l)
-	if err == nil {
-		return baseFee, reserveBase, reserveIncrement
-	}
-	fees := drops.DefaultFees()
-	if l != nil {
+	fees, err := FeesFromLedgerStrict(context.Background(), l)
+	if err != nil {
 		fees = l.Fees()
 	}
 	return uint64(fees.Base), uint64(fees.Reserve), uint64(fees.Increment)
 }
 
 func readFeesFromLedgerContext(ctx context.Context, l *ledger.Ledger) (baseFee, reserveBase, reserveIncrement uint64, err error) {
-	fees := drops.DefaultFees()
-	if l == nil {
-		return uint64(fees.Base), uint64(fees.Reserve), uint64(fees.Increment), nil
-	}
-	fees = l.Fees()
-
-	data, err := l.ReadContext(ctx, keylet.Fees())
+	fees, err := FeesFromLedgerStrict(ctx, l)
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	if data == nil {
-		return uint64(fees.Base), uint64(fees.Reserve), uint64(fees.Increment), nil
-	}
-
-	feeSettings, err := state.ParseFeeSettings(data)
-	if err != nil {
-		return 0, 0, 0, fmt.Errorf("parse FeeSettings: %w", err)
-	}
-	fees = mergeFeeSettings(fees, feeSettings)
 	return uint64(fees.Base), uint64(fees.Reserve), uint64(fees.Increment), nil
 }
 
-// FeesFromLedger returns the fee and reserve settings carried by a specific
-// ledger, falling back to the protocol defaults when its FeeSettings entry is unavailable.
+// FeesFromLedger returns the effective fees and reserves for this ledger.
 func FeesFromLedger(l *ledger.Ledger) (baseFee, reserveBase, reserveIncrement uint64) {
 	return readFeesFromLedger(l)
 }
 
-// FeesFromLedgerStrict returns the fee settings carried by l while preserving
-// storage and decoding failures. A missing FeeSettings entry uses the ledger's
-// configured fee values.
-func FeesFromLedgerStrict(l *ledger.Ledger) (baseFee, reserveBase, reserveIncrement uint64, err error) {
-	return readFeesFromLedgerContext(context.Background(), l)
+// FeesFromLedgerStrict returns the ledger's effective schedule and checks that
+// its FeeSettings entry is readable.
+func FeesFromLedgerStrict(ctx context.Context, l *ledger.Ledger) (drops.Fees, error) {
+	if l == nil {
+		return drops.DefaultFees(), nil
+	}
+	return l.FeesContext(ctx)
 }
 
 // GetCurrentFees returns the current fee settings read from the FeeSettings
@@ -589,32 +566,6 @@ func mulDivU64(a, b, c uint64) (uint64, bool) {
 		return 0, false
 	}
 	return lo / c, true
-}
-
-// EngineConfigForReplay returns the shared (non-per-ledger) engine
-// configuration for replaying a closed ledger anchored on `parent`.
-// Fees come from the parent's FeeSettings SLE — replay must use the
-// fees that were active when the original txs ran. NetworkID and
-// Logger come from the service config.
-//
-// The caller is expected to override the per-ledger fields
-// (LedgerSequence, ParentCloseTime, ParentHash, Rules, ApplyFlags,
-// OpenLedger) from the target header before passing this config to the
-// engine. ReplayDelta.Apply() does this automatically.
-//
-// Reference: rippled BuildLedger.cpp uses the parent's view to source
-// fees; per-ledger values are stamped from the closed-ledger info.
-func (s *Service) EngineConfigForReplay(parent *ledger.Ledger) tx.EngineConfig {
-	baseFee, reserveBase, reserveIncrement := readFeesFromLedger(parent)
-	return tx.EngineConfig{
-		BaseFee:                   baseFee,
-		ReserveBase:               reserveBase,
-		ReserveIncrement:          reserveIncrement,
-		NetworkID:                 s.config.NetworkID,
-		SkipSignatureVerification: false, // replay re-checks signatures
-		Logger:                    s.config.Logger,
-		Rules:                     rulesFromLedger(parent, s.logger),
-	}
 }
 
 // TransactionResult contains a transaction and its metadata

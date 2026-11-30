@@ -243,19 +243,29 @@ func checkCashSourceFunds(view tx.ReadOnlyLedgerView, config tx.EngineConfig, so
 		if err != nil {
 			return ter.TefINTERNAL
 		}
-		reserve, ok := tx.AccountReserveForView(view, config, sourceAccount, sourceAccount.OwnerCount)
+		reserve, ok := tx.AccountReserveAmountForView(view, config, sourceAccount, sourceAccount.OwnerCount)
 		if !ok {
 			return ter.TefINTERNAL
 		}
-		var available uint64
-		if sourceAccount.Balance > reserve {
-			available = sourceAccount.Balance - reserve
+		available, ok := tx.LiquidXRP(sourceAccount.Balance, reserve)
+		if !ok {
+			return ter.TefINTERNAL
 		}
 		if sponsor == "" {
-			if ^uint64(0)-available < config.ReserveIncrement {
+			increment := config.Fees().Increment
+			if increment > 0 && available > ^uint64(0)-uint64(increment) {
 				return ter.TefINTERNAL
 			}
-			available += config.ReserveIncrement
+			if increment >= 0 {
+				available += uint64(increment)
+			} else {
+				decrement := uint64(-(increment + 1)) + 1
+				if decrement >= available {
+					available = 0
+				} else {
+					available -= decrement
+				}
+			}
 		}
 		if value.Drops() < 0 || uint64(value.Drops()) > available {
 			return ter.TecPATH_PARTIAL
@@ -311,7 +321,7 @@ func checkCashSourceFunds(view tx.ReadOnlyLedgerView, config tx.EngineConfig, so
 	if mptutil.CanTransferLPToken(view, sourceID, sourceID, issuerID) != ter.TesSUCCESS {
 		return ter.TecPATH_PARTIAL
 	}
-	funds, err := tx.AccountFundsNoFreezeStrict(view, sourceID, value, config.ReserveBase, config.ReserveIncrement)
+	funds, err := tx.AccountFundsNoFreezeStrict(view, sourceID, value, config.Fees())
 	if err != nil {
 		return ter.TefINTERNAL
 	}
@@ -629,9 +639,13 @@ func xrpLiquidAfterCheck(creator *state.AccountRoot, ctx *tx.ApplyContext, spons
 	if !sponsored && ownerCount > 0 {
 		ownerCount--
 	}
-	reserve := ctx.AccountReserveFor(creator, ownerCount)
-	if creator.Balance > reserve {
-		return creator.Balance - reserve
+	reserve, ok := ctx.AccountReserveAmountFor(creator, ownerCount)
+	if !ok {
+		return 0
+	}
+	liquid, ok := tx.LiquidXRP(creator.Balance, reserve)
+	if ok {
+		return liquid
 	}
 	return 0
 }
@@ -831,7 +845,7 @@ func (c *CheckCash) applyCashIOUAmount(ctx *tx.ApplyContext, check *state.CheckD
 	// Execute flow using RippleCalculate
 	// Reference: CashCheck.cpp L442-455
 	rc := payment.RippleCalculate(
-		ctx.View,
+		payment.NewPaymentSandboxForApply(ctx),
 		srcID,        // source (check creator)
 		accountID,    // destination (check casher)
 		flowAmount,   // amount to deliver

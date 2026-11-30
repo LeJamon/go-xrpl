@@ -3,8 +3,11 @@ package tx
 import (
 	"fmt"
 	"math"
+	"math/big"
+	"math/bits"
 	"strconv"
 
+	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/protocol"
@@ -276,49 +279,132 @@ func accountWithOwnerCountHook(view ReadOnlyLedgerView, accountID [20]byte, acco
 // XRPLiquid returns the amount of XRP an account can spend (balance minus reserve).
 // Reference: rippled ledger/View.cpp xrpLiquid()
 // ownerCountAdj allows adjusting the owner count (e.g., +1 to account for a pending new object).
-func XRPLiquid(view ReadOnlyLedgerView, accountID [20]byte, ownerCountAdj int64, reserveBase, reserveIncrement uint64) Amount {
+func XRPLiquid(view ReadOnlyLedgerView, accountID [20]byte, ownerCountAdj int64, fees drops.Fees) Amount {
 	account, err := ReadAccountRoot(view, accountID)
 	if err != nil {
 		return NewXRPAmount(0)
 	}
-	return XRPLiquidOf(view, accountID, account, ownerCountAdj, reserveBase, reserveIncrement)
+	return XRPLiquidOf(view, accountID, account, ownerCountAdj, fees)
 }
 
 // XRPLiquidOf is XRPLiquid for an AccountRoot the caller already read from
-// view; account is not modified.
-func XRPLiquidOf(view ReadOnlyLedgerView, accountID [20]byte, account *state.AccountRoot, ownerCountAdj int64, reserveBase, reserveIncrement uint64) Amount {
+// view; account is not modified. Reserve values come from the signed ledger
+// fee schedule so modern negative fields are preserved.
+func XRPLiquidOf(view ReadOnlyLedgerView, accountID [20]byte, account *state.AccountRoot, ownerCountAdj int64, fees drops.Fees) Amount {
 	if account == nil {
 		return NewXRPAmount(0)
 	}
-	accountWithHook := accountWithOwnerCountHook(view, accountID, account)
-	ownerCount := accountWithHook.OwnerCount
+	if account.Balance > uint64(math.MaxInt64) {
+		return NewXRPAmount(0)
+	}
 	balance := NewXRPAmount(int64(account.Balance))
 	if hook, ok := view.(balanceReadHookView); ok {
 		balance = hook.BalanceHook(accountID, [20]byte{}, balance)
 	}
 	if account.IsPseudoAccount() {
+		if balance.Drops() < 0 {
+			return NewXRPAmount(0)
+		}
 		return balance
 	}
 	if ownerCountAdj > math.MaxInt || ownerCountAdj < math.MinInt {
 		return NewXRPAmount(0)
 	}
-	ownerCount = ConfineOwnerCount(ownerCount, int(ownerCountAdj))
-	reserve, ok := AccountReserveForView(view, EngineConfig{
-		ReserveBase: reserveBase, ReserveIncrement: reserveIncrement,
-	}, &accountWithHook, ownerCount)
+	hooked := accountWithOwnerCountHook(view, accountID, account)
+	if hooked.SponsoredOwnerCount > hooked.OwnerCount {
+		return NewXRPAmount(0)
+	}
+	ownerCount := ConfineOwnerCount(ownerCounts(&hooked).effective(), int(ownerCountAdj))
+	accountCount := reserveAccountCount(&hooked, 0)
+	reserve, ok := checkedFeeReserve(fees, ownerCount, accountCount)
 	if !ok {
 		return NewXRPAmount(0)
 	}
-	if spendable := balance.Drops(); spendable > 0 && uint64(spendable) > reserve {
-		return NewXRPAmount(spendable - int64(reserve))
+	liquid, ok := liquidXRP(balance.Drops(), reserve)
+	if !ok {
+		return NewXRPAmount(0)
 	}
-	return NewXRPAmount(0)
+	return NewXRPAmount(liquid)
+}
+
+func checkedFeeReserve(fees drops.Fees, ownerCount, accountCount uint32) (drops.XRPAmount, bool) {
+	if fees.Reserve >= 0 && fees.Increment >= 0 {
+		ownerHigh, ownerReserve := bits.Mul64(uint64(ownerCount), uint64(fees.Increment))
+		accountHigh, accountReserve := bits.Mul64(uint64(accountCount), uint64(fees.Reserve))
+		if ownerHigh != 0 || accountHigh != 0 {
+			return 0, false
+		}
+		reserve, carry := bits.Add64(ownerReserve, accountReserve, 0)
+		if carry != 0 || reserve > uint64(math.MaxInt64) {
+			return 0, false
+		}
+		return drops.XRPAmount(reserve), true
+	}
+	var reserve, owner, base big.Int
+	owner.Mul(big.NewInt(int64(fees.Increment)), new(big.Int).SetUint64(uint64(ownerCount)))
+	base.Mul(big.NewInt(int64(fees.Reserve)), new(big.Int).SetUint64(uint64(accountCount)))
+	reserve.Add(&owner, &base)
+	if !reserve.IsInt64() {
+		return 0, false
+	}
+	return drops.XRPAmount(reserve.Int64()), true
+}
+
+func liquidXRP(balance int64, reserve drops.XRPAmount) (int64, bool) {
+	if balance <= int64(reserve) {
+		return 0, true
+	}
+	if reserve < 0 && balance > math.MaxInt64+int64(reserve) {
+		return 0, false
+	}
+	return balance - int64(reserve), true
+}
+
+// BalanceAtLeast reports whether an unsigned ledger balance covers a signed
+// XRP requirement. Ledger balances are serialized as uint64, while modern
+// fee/reserve fields are signed XRPAmount values.
+func BalanceAtLeast(balance uint64, requirement drops.XRPAmount) bool {
+	return requirement <= 0 || balance >= uint64(requirement)
+}
+
+// BalanceGreaterThan reports whether an unsigned ledger balance is greater
+// than a signed XRP threshold.
+func BalanceGreaterThan(balance uint64, threshold drops.XRPAmount) bool {
+	return threshold < 0 || balance > uint64(threshold)
+}
+
+// BalanceLessThan reports whether an unsigned ledger balance is below a
+// signed XRP threshold.
+func BalanceLessThan(balance uint64, threshold drops.XRPAmount) bool {
+	return threshold > 0 && balance < uint64(threshold)
+}
+
+// MeetsReserveAfterDebit compares the post-debit balance with a signed reserve.
+// A negative reserve can pass this check even if the debit would overdraw the account.
+func MeetsReserveAfterDebit(balance, debit uint64, reserve drops.XRPAmount) bool {
+	if debit <= balance {
+		return BalanceAtLeast(balance-debit, reserve)
+	}
+	return reserve < 0 && debit-balance <= uint64(-reserve)
+}
+
+// LiquidXRP returns the zero-clamped spendable XRP after retaining reserve.
+// It is the unsigned-balance boundary counterpart to XRPLiquid.
+func LiquidXRP(balance uint64, reserve drops.XRPAmount) (uint64, bool) {
+	if balance > uint64(math.MaxInt64) {
+		return 0, false
+	}
+	liquid, ok := liquidXRP(int64(balance), reserve)
+	if !ok || liquid < 0 {
+		return 0, false
+	}
+	return uint64(liquid), true
 }
 
 // AccountFundsNoFreezeStrict returns owner funds without applying freeze
 // rules. Missing account or trust-line entries are a zero balance; storage,
 // decoding, and reserve-arithmetic failures are returned to the caller.
-func AccountFundsNoFreezeStrict(view ReadOnlyLedgerView, accountID [20]byte, amount Amount, reserveBase, reserveIncrement uint64) (Amount, error) {
+func AccountFundsNoFreezeStrict(view ReadOnlyLedgerView, accountID [20]byte, amount Amount, fees drops.Fees) (Amount, error) {
 	if view == nil {
 		return Amount{}, fmt.Errorf("account funds: nil ledger view")
 	}
@@ -330,25 +416,27 @@ func AccountFundsNoFreezeStrict(view ReadOnlyLedgerView, accountID [20]byte, amo
 		if account == nil {
 			return NewXRPAmount(0), nil
 		}
-		accountWithHook := accountWithOwnerCountHook(view, accountID, account)
-		ownerCount := accountWithHook.OwnerCount
+		if account.Balance > uint64(math.MaxInt64) {
+			return Amount{}, fmt.Errorf("account funds: balance exceeds int64")
+		}
 		if account.IsPseudoAccount() {
 			return NewXRPAmount(int64(account.Balance)), nil
 		}
-		reserve, ok := AccountReserveForView(view, EngineConfig{
-			ReserveBase: reserveBase, ReserveIncrement: reserveIncrement,
-		}, &accountWithHook, ownerCount)
+		accountWithHook := accountWithOwnerCountHook(view, accountID, account)
+		if accountWithHook.SponsoredOwnerCount > accountWithHook.OwnerCount {
+			return Amount{}, fmt.Errorf("account funds: invalid reserve counters")
+		}
+		ownerCount := ownerCounts(&accountWithHook).effective()
+		accountCount := reserveAccountCount(&accountWithHook, 0)
+		reserve, ok := checkedFeeReserve(fees, ownerCount, accountCount)
 		if !ok {
 			return Amount{}, fmt.Errorf("account funds: invalid reserve counters")
 		}
-		if account.Balance <= reserve {
-			return NewXRPAmount(0), nil
-		}
-		liquid := account.Balance - reserve
-		if liquid > math.MaxInt64 {
+		liquid, ok := liquidXRP(int64(account.Balance), reserve)
+		if !ok {
 			return Amount{}, fmt.Errorf("account funds: liquid XRP exceeds int64")
 		}
-		return NewXRPAmount(int64(liquid)), nil
+		return NewXRPAmount(liquid), nil
 	}
 
 	issuerID, err := state.DecodeAccountID(amount.Issuer)

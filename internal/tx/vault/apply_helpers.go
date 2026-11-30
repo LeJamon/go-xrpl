@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/credential"
@@ -540,7 +541,7 @@ func withdrawToDestExceedsLimit(view tx.ReadOnlyLedgerView, from, to [20]byte, a
 	if from == to || to == issuerID {
 		return ter.TesSUCCESS
 	}
-	owed := lineBalanceInTerms(view, to, issuerID, amount.Currency, numberContext)
+	owed := creditBalance(view, to, issuerID, amount.Currency, numberContext)
 	if owed.Signum() <= 0 {
 		limit := lineLimit(view, to, issuerID, amount.Currency, numberContext)
 		amountN := numberContext.FromAmount(amount, state.RoundToNearest)
@@ -557,9 +558,9 @@ func withdrawToDestExceedsLimit(view tx.ReadOnlyLedgerView, from, to [20]byte, a
 	return ter.TesSUCCESS
 }
 
-// lineBalanceInTerms returns the trust-line balance between account and issuer
-// expressed in account's terms (positive means the account holds the asset).
-func lineBalanceInTerms(view tx.ReadOnlyLedgerView, account, issuer [20]byte, currency string, numberContext state.NumberContext) state.XRPLNumber {
+// creditBalance returns what account owes issuer on their trust line: negative
+// means the account holds the asset, positive means it owes the issuer.
+func creditBalance(view tx.ReadOnlyLedgerView, account, issuer [20]byte, currency string, numberContext state.NumberContext) state.XRPLNumber {
 	data, err := view.Read(keylet.Line(account, issuer, currency))
 	if err != nil || len(data) == 0 {
 		return numberContext.Int(0)
@@ -569,7 +570,7 @@ func lineBalanceInTerms(view tx.ReadOnlyLedgerView, account, issuer [20]byte, cu
 		return numberContext.Int(0)
 	}
 	bal := numberContext.FromAmount(rs.Balance, state.RoundToNearest)
-	if bytes.Compare(account[:], issuer[:]) > 0 {
+	if bytes.Compare(account[:], issuer[:]) < 0 {
 		bal = bal.Negate()
 	}
 	return bal
@@ -620,19 +621,19 @@ func spendableAsset(view tx.ReadOnlyLedgerView, config tx.EngineConfig, accountI
 		if err != nil || ar == nil {
 			return zero(), err
 		}
-		reserve := uint64(0)
+		reserve := drops.XRPAmount(0)
 		if !ar.IsPseudoAccount() {
 			var ok bool
-			reserve, ok = tx.AccountReserveForView(view, config, ar, ar.OwnerCount)
+			reserve, ok = tx.AccountReserveAmountForView(view, config, ar, ar.OwnerCount)
 			if !ok {
 				return zero(), fmt.Errorf("invalid reserve counters")
 			}
 		}
-		liquid := int64(ar.Balance) - int64(reserve)
-		if liquid < 0 {
-			liquid = 0
+		liquid, ok := tx.LiquidXRP(ar.Balance, reserve)
+		if !ok {
+			return zero(), fmt.Errorf("invalid reserve arithmetic")
 		}
-		return state.NewXRPLNumberScaled(liquid, 0, scale, state.RoundToNearest), nil
+		return state.NewXRPLNumberScaled(int64(liquid), 0, scale, state.RoundToNearest), nil
 	}
 
 	if asset.IsMPT() {
@@ -749,13 +750,21 @@ func actualAssetHolding(view tx.ReadOnlyLedgerView, accountID [20]byte, asset tx
 	return balance, nil
 }
 
+// xrpShortfall is the result of an XRP send whose sender cannot cover it.
+func xrpShortfall(ctx *tx.ApplyContext) ter.Result {
+	if ctx.Config.IsViewOpen() {
+		return ter.TelFAILED_PROCESSING
+	}
+	return ter.TecFAILED_PROCESSING
+}
+
 // sendAssetToVault transfers assetsN of the vault asset from the submitter
 // (ctx.Account) to the vault pseudo-account.
 func sendAssetToVault(ctx *tx.ApplyContext, vaultAccountID [20]byte, orig tx.Amount, assetsN state.XRPLNumber) ter.Result {
 	if orig.IsNative() {
 		drops := uint64(assetsN.ToInt64WithMode(state.RoundTowardsZero))
 		if ctx.Account.Balance < drops {
-			return ter.TecINSUFFICIENT_FUNDS
+			return xrpShortfall(ctx)
 		}
 		ctx.Account.Balance -= drops
 		vaultAcct, err := tx.ReadAccountRoot(ctx.View, vaultAccountID)
@@ -807,7 +816,7 @@ func sendAssetFromVault(ctx *tx.ApplyContext, vaultAccountID, dstID [20]byte, as
 			return ter.TefINTERNAL
 		}
 		if vaultAcct.Balance < drops {
-			return ter.TecINSUFFICIENT_FUNDS
+			return xrpShortfall(ctx)
 		}
 		vaultAcct.Balance -= drops
 		data, serr := state.SerializeAccountRoot(vaultAcct)

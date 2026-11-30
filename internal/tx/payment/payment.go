@@ -312,7 +312,7 @@ func (p *Payment) validate(rules *amendment.Rules) error {
 
 func badPaymentAsset(a tx.Amount, mpTokensV2 bool) bool {
 	if !a.IsNative() && !a.IsMPT() {
-		return a.Currency == tx.BadCurrency
+		return tx.IsBadCurrency(a.Currency)
 	}
 	if !mpTokensV2 || !a.IsMPT() {
 		return false
@@ -383,7 +383,7 @@ func (p *Payment) PreclaimWithError(view tx.ReadOnlyLedgerView, config tx.Engine
 				}
 			}
 			// The delivered amount must cover the account reserve.
-			if uint64(p.Amount.Drops()) < config.ReserveBase &&
+			if tx.BalanceLessThan(uint64(p.Amount.Drops()), config.Fees().Reserve) &&
 				p.GetFlags()&PaymentFlagSponsorCreatedAccount == 0 {
 				return ter.TecNO_DST_INSUF_XRP, nil
 			}

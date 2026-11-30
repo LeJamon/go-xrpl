@@ -2,6 +2,7 @@ package mptutil
 
 import (
 	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	tx "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
@@ -102,11 +103,21 @@ func issueFromField(field entry.IssueValue) (tx.Asset, bool) {
 // For XRP, returns balance minus reserve (xrpLiquid). reserveBase and
 // reserveIncrement are required for XRP reserve calculation.
 // Reference: rippled ledger/View.h accountFunds()
-func AccountFunds(view tx.ReadOnlyLedgerView, accountID [20]byte, amount tx.Amount, fhZeroIfFrozen bool, reserveBase, reserveIncrement uint64) tx.Amount {
+func AccountFunds(view tx.ReadOnlyLedgerView, accountID [20]byte, amount tx.Amount, fhZeroIfFrozen bool, fees drops.Fees) tx.Amount {
 	if amount.IsNative() {
-		return tx.XRPLiquid(view, accountID, 0, reserveBase, reserveIncrement)
+		return tx.XRPLiquid(view, accountID, 0, fees)
 	}
+	return issuedFunds(view, accountID, amount, fhZeroIfFrozen, true)
+}
 
+// AccountFundsSigned is AccountFunds for an issued amount that keeps a
+// negative trust-line balance instead of clamping it to zero, as rippled's
+// accountFunds does. Callers use its sign to detect a holder left owing.
+func AccountFundsSigned(view tx.ReadOnlyLedgerView, accountID [20]byte, amount tx.Amount, fhZeroIfFrozen bool) tx.Amount {
+	return issuedFunds(view, accountID, amount, fhZeroIfFrozen, false)
+}
+
+func issuedFunds(view tx.ReadOnlyLedgerView, accountID [20]byte, amount tx.Amount, fhZeroIfFrozen, clampNegative bool) tx.Amount {
 	issuerID, err := state.DecodeAccountID(amount.Issuer)
 	if err != nil {
 		return tx.NewIssuedAmount(0, 0, amount.Currency, amount.Issuer)
@@ -158,7 +169,7 @@ func AccountFunds(view tx.ReadOnlyLedgerView, accountID [20]byte, amount tx.Amou
 	if state.CompareAccountIDs(accountID, issuerID) >= 0 {
 		balance = balance.Negate()
 	}
-	if balance.Signum() <= 0 {
+	if sign := balance.Signum(); sign == 0 || (clampNegative && sign < 0) {
 		return tx.NewIssuedAmount(0, 0, amount.Currency, amount.Issuer)
 	}
 	return state.NewIssuedAmountFromValue(balance.IOU().Mantissa(), balance.IOU().Exponent(), amount.Currency, amount.Issuer)

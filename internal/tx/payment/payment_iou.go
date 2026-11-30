@@ -131,7 +131,7 @@ func (p *Payment) applyRipplePayment(ctx *tx.ApplyContext, senderID, destID [20]
 		// Insufficient payment to meet the account reserve (accountReserve(0)).
 		// Reference: rippled Payment.cpp:319-331
 		amountDrops := uint64(p.Amount.Drops())
-		if amountDrops < ctx.Config.AccountReserve(0) {
+		if tx.BalanceLessThan(amountDrops, ctx.Config.Fees().Reserve) {
 			return ter.TecNO_DST_INSUF_XRP
 		}
 
@@ -153,8 +153,11 @@ func (p *Payment) applyRipplePayment(ctx *tx.ApplyContext, senderID, destID [20]
 			return ter.TefINTERNAL
 		}
 
-		// A freshly created account carries no flags, so destination-tag and
-		// deposit-authorization checks do not apply.
+		// A freshly created account carries no flags, but supplied credentials
+		// are still verified so that expired ones are removed (tecEXPIRED).
+		if result := p.checkFlowDestPreamble(ctx, senderID, destID, newAccount); result != ter.TesSUCCESS {
+			return result
+		}
 		return p.applyFlowPaymentWithPaths(ctx, senderID, destID)
 	}
 
@@ -235,7 +238,7 @@ func (p *Payment) applyFlowPaymentWithPaths(ctx *tx.ApplyContext, senderID, dest
 	}
 
 	rc := RippleCalculate(
-		ctx.View,
+		NewPaymentSandboxForApply(ctx),
 		senderID,
 		destID,
 		p.Amount,
@@ -320,7 +323,7 @@ func (p *Payment) ApplyExactIOUFlow(ctx *tx.ApplyContext, senderID, destID [20]b
 	rules := ctx.Rules()
 
 	rc := RippleCalculate(
-		ctx.View,
+		NewPaymentSandboxForApply(ctx),
 		senderID,
 		destID,
 		p.Amount,

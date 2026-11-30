@@ -31,6 +31,7 @@ type TransactionProposal struct {
 	Expiration          uint32
 	OwnerNode           string // UInt64 (lowercase hex, no leading zeros)
 	Flags               uint32
+	LedgerIndex         string // Hash256 (uppercase hex)
 	Sponsor             string // AccountID (base58)
 }
 
@@ -47,6 +48,7 @@ const (
 	transactionproposalBitExpiration
 	transactionproposalBitOwnerNode
 	transactionproposalBitFlags
+	transactionproposalBitLedgerIndex
 	transactionproposalBitSponsor
 )
 
@@ -97,6 +99,13 @@ func (t *TransactionProposal) SetFlags(value uint32) {
 	t.Flags = value
 	t.dirty = true
 	t.present |= transactionproposalBitFlags
+}
+
+// SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
+func (t *TransactionProposal) SetLedgerIndex(value string) {
+	t.LedgerIndex = value
+	t.dirty = true
+	t.present |= transactionproposalBitLedgerIndex
 }
 
 // SetSponsor assigns Sponsor and updates its serialized presence.
@@ -225,6 +234,37 @@ func (t *TransactionProposal) GetFlags() (uint32, error) {
 // SetFlagsValue assigns a typed UInt32 value.
 func (t *TransactionProposal) SetFlagsValue(value uint32) {
 	t.SetFlags(value)
+}
+
+// HasLedgerIndex reports whether LedgerIndex is present.
+func (t *TransactionProposal) HasLedgerIndex() bool {
+	return t != nil && t.present&transactionproposalBitLedgerIndex != 0
+}
+
+// ClearLedgerIndex removes LedgerIndex from the serialized entry.
+func (t *TransactionProposal) ClearLedgerIndex() {
+	if t == nil {
+		return
+	}
+	t.LedgerIndex = ""
+	t.present &^= transactionproposalBitLedgerIndex
+	t.dirty = true
+}
+
+// GetLedgerIndex returns the typed 256-bit hash.
+func (t *TransactionProposal) GetLedgerIndex() ([32]byte, error) {
+	var result [32]byte
+	if t == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(t.LedgerIndex, "TransactionProposal.LedgerIndex", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetLedgerIndexValue assigns a typed 256-bit hash.
+func (t *TransactionProposal) SetLedgerIndexValue(value [32]byte) {
+	t.SetLedgerIndex(hashValueToString(value[:]))
 }
 
 // HasSponsor reports whether Sponsor is present.
@@ -387,6 +427,9 @@ func (t *TransactionProposal) decode(data []byte, legacy bool) error {
 			case 5:
 				t.PreviousTxnID = val
 				t.present |= transactionproposalBitPreviousTxnID
+			case 6:
+				t.LedgerIndex = val
+				t.present |= transactionproposalBitLedgerIndex
 			default:
 				return newErrUnknownField("TransactionProposal", typeCode, fieldCode)
 			}
@@ -450,6 +493,9 @@ func (t *TransactionProposal) emitAll(out map[string]any, skipDefault bool) {
 	if t.present&transactionproposalBitFlags != 0 && !(skipDefault && t.Flags == 0) {
 		out["Flags"] = t.Flags
 	}
+	if t.present&transactionproposalBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(t.LedgerIndex)) {
+		out["LedgerIndex"] = t.LedgerIndex
+	}
 	if t.present&transactionproposalBitSponsor != 0 && !(skipDefault && t.Sponsor == "") {
 		out["Sponsor"] = t.Sponsor
 	}
@@ -479,6 +525,7 @@ func (t *TransactionProposal) EmitPreviousFields(prev Entry, out map[string]any)
 	emitIfChangedUint32(out, "Expiration", prv.Expiration, t.Expiration, prv.present&transactionproposalBitExpiration, t.present&transactionproposalBitExpiration)
 	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, t.OwnerNode, prv.present&transactionproposalBitOwnerNode, t.present&transactionproposalBitOwnerNode)
 	emitIfChangedUint32(out, "Flags", prv.Flags, t.Flags, prv.present&transactionproposalBitFlags, t.present&transactionproposalBitFlags)
+	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, t.LedgerIndex, prv.present&transactionproposalBitLedgerIndex, t.present&transactionproposalBitLedgerIndex)
 	emitIfChangedString(out, "Sponsor", prv.Sponsor, t.Sponsor, prv.present&transactionproposalBitSponsor, t.present&transactionproposalBitSponsor)
 }
 
@@ -502,6 +549,9 @@ func (t *TransactionProposal) EmitChangeOrigFields(out map[string]any) {
 	}
 	if t.present&transactionproposalBitFlags != 0 {
 		out["Flags"] = t.Flags
+	}
+	if t.present&transactionproposalBitLedgerIndex != 0 {
+		out["LedgerIndex"] = t.LedgerIndex
 	}
 	if t.present&transactionproposalBitSponsor != 0 {
 		out["Sponsor"] = t.Sponsor
@@ -567,6 +617,9 @@ func (t *TransactionProposal) ToMap() map[string]any {
 	}
 	if t.present&transactionproposalBitFlags != 0 {
 		out["Flags"] = t.Flags
+	}
+	if t.present&transactionproposalBitLedgerIndex != 0 {
+		out["LedgerIndex"] = t.LedgerIndex
 	}
 	if t.present&transactionproposalBitSponsor != 0 {
 		out["Sponsor"] = t.Sponsor
@@ -636,6 +689,11 @@ func (t *TransactionProposal) appendBinary(dst []byte) ([]byte, error) {
 	} else {
 		dst = append(append(dst, 0x55), zeroHash[:]...)
 	}
+	if t.present&transactionproposalBitLedgerIndex != 0 {
+		if dst, err = appendHash(append(dst, 0x56), t.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
 	if t.present&transactionproposalBitOwner != 0 {
 		if dst, err = appendAccountID(append(dst, 0x82), t.Owner); err != nil {
 			return nil, err
@@ -667,6 +725,9 @@ func (t *TransactionProposal) encodedSizeHint() int {
 	if t.present&transactionproposalBitOwnerNode != 0 {
 		size += 9
 	}
+	if t.present&transactionproposalBitLedgerIndex != 0 {
+		size += 33
+	}
 	if t.present&transactionproposalBitOwner != 0 {
 		size += 1 + accountIDEncodedLen(t.Owner)
 	}
@@ -684,6 +745,9 @@ func (t *TransactionProposal) hasXAddress() bool {
 		return true
 	}
 	if t.present&transactionproposalBitPreviousTxnID != 0 && isXAddress(t.PreviousTxnID) {
+		return true
+	}
+	if t.present&transactionproposalBitLedgerIndex != 0 && isXAddress(t.LedgerIndex) {
 		return true
 	}
 	if t.present&transactionproposalBitOwner != 0 && isXAddress(t.Owner) {

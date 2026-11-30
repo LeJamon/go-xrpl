@@ -68,8 +68,6 @@ func (o *OfferCreate) invokeFlowCross(
 			Sell:               bSell,       // For sell offers, deliver MAX (sell all input regardless of output)
 			FillOrKill:         bFillOrKill, // FillOrKill runs the flow with partialPayment disabled (rippled CreateOffer.cpp:411)
 			ParentCloseTime:    ctx.Config.ParentCloseTime,
-			ReserveBase:        ctx.Config.ReserveBase,
-			ReserveIncrement:   ctx.Config.ReserveIncrement,
 			FixReducedOffersV2: rules.Enabled(amendment.FeatureFixReducedOffersV2),
 			FixFillOrKill:      rules.Enabled(amendment.FeatureFixFillOrKill),
 			FixAMMv1_2:         rules.Enabled(amendment.FeatureFixAMMv1_2),
@@ -262,9 +260,9 @@ func (o *OfferCreate) takerCross(
 	var takerInBalance tx.Amount
 	var fundsResult ter.Result
 	if crossResult.Sandbox != nil {
-		takerInBalance, fundsResult = payment.AccountFundsInSandbox(crossResult.Sandbox, ctx.AccountID, saTakerGets, true, ctx.Config.ReserveBase, ctx.Config.ReserveIncrement, ctx.Config.ParentCloseTime)
+		takerInBalance, fundsResult = payment.AccountFundsInSandbox(crossResult.Sandbox, ctx.AccountID, saTakerGets, true, ctx.Config.ParentCloseTime)
 	} else {
-		takerInBalance, fundsResult = payment.AccountFundsInSandbox(sb, ctx.AccountID, saTakerGets, true, ctx.Config.ReserveBase, ctx.Config.ReserveIncrement, ctx.Config.ParentCloseTime)
+		takerInBalance, fundsResult = payment.AccountFundsInSandbox(sb, ctx.AccountID, saTakerGets, true, ctx.Config.ParentCloseTime)
 	}
 	if fundsResult != ter.TesSUCCESS {
 		return crossOutcome{terminated: true, result: fundsResult, applyMain: false}
@@ -293,14 +291,6 @@ func (o *OfferCreate) takerCross(
 		return crossOutcome{terminated: true, result: ter.TesSUCCESS, applyMain: true}
 	}
 
-	// Reference: line 744-745
-	// Use isAmountZeroOrNegative because FromEitherAmount returns "0" for zero amounts,
-	// not empty string ""
-	crossed := false
-	if !isAmountZeroOrNegative(placeOffer.in) || !isAmountZeroOrNegative(placeOffer.out) {
-		crossed = true
-	}
-
 	remainingGets, remainingPays := computePostCrossAmounts(
 		saTakerPays,
 		saTakerGets,
@@ -318,6 +308,10 @@ func (o *OfferCreate) takerCross(
 	if outcome, done := evaluatePostCrossTermination(rules, saTakerGets, grossPaid, remainingGets, remainingPays, bFillOrKill); done {
 		return outcome
 	}
+
+	// A cross too small to change the remainder at amount precision does not
+	// count as crossed, even though the flow moved funds.
+	crossed := remainingGets.Compare(saTakerGets) != 0 || remainingPays.Compare(saTakerPays) != 0
 
 	// Adjust amounts for remaining offer
 	// Reference: lines 766-767

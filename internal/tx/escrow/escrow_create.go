@@ -267,7 +267,7 @@ func escrowCreateNonXRPPreflight(rules *amendment.Rules, amount tx.Amount) error
 	if amount.IsZero() || amount.IsNegative() {
 		return ter.Errorf(ter.TemBAD_AMOUNT, "Amount must be positive")
 	}
-	if amount.Currency == "" || amount.Currency == "XRP" {
+	if amount.Currency == "" || tx.IsBadCurrency(amount.Currency) {
 		return ter.Errorf(ter.TemBAD_CURRENCY, "cannot escrow XRP as IOU")
 	}
 	return nil
@@ -319,12 +319,12 @@ func (e *EscrowCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 		if usesSponsor {
 			ownerDelta = 0
 		}
-		sourceReserve, ok := tx.RequiredAccountReserve(ctx.Config, ctx.Account, ownerDelta, 0)
+		sourceReserve, ok := tx.RequiredAccountReserveAmount(ctx.Config, ctx.Account, ownerDelta, 0)
 		if !ok {
 			return ter.TefINTERNAL
 		}
 		amount := uint64(drops)
-		if ctx.Account.Balance < amount || ctx.Account.Balance-amount < sourceReserve {
+		if !tx.MeetsReserveAfterDebit(ctx.Account.Balance, amount, sourceReserve) {
 			ctx.Log.Warn("escrow create: unfunded",
 				"balance", ctx.Account.Balance,
 				"amount", amount,
@@ -483,6 +483,9 @@ func (e *EscrowCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 	// trust-line reserve through the view, which ctx.Account must absorb first.
 	if isNative {
 		// XRP: deduct from account balance
+		if ctx.Account.Balance < uint64(e.Amount.Drops()) {
+			return ter.TecINVARIANT_FAILED
+		}
 		ctx.Account.Balance -= uint64(e.Amount.Drops())
 	} else if e.Amount.IsMPT() {
 		// MPT: lock via MPToken/MPTIssuance fields

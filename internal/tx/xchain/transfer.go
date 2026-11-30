@@ -21,7 +21,7 @@ func transferFunds(
 	claimOwnerBypassesDepositAuth bool,
 	allowFeeDip bool,
 ) ter.Result {
-	sandbox := payment.NewPaymentSandbox(ctx.View)
+	sandbox := payment.NewPaymentSandboxForApply(ctx)
 	sandbox.SetTransactionContext(ctx.TxHash, ctx.Config.LedgerSequence)
 	sandbox.SetOpenLedger(ctx.Config.IsViewOpen())
 	if sourceID, err := state.DecodeAccountID(source); err == nil && sourceID == ctx.AccountID {
@@ -129,12 +129,12 @@ func transferXRPOnView(
 	canCreateDestination bool,
 	allowFeeDip bool,
 ) ter.Result {
-	drops := amount.Drops()
+	amountDrops := amount.Drops()
 	source, err := state.ReadAccountRoot(view, sourceID)
 	if err != nil || source == nil {
 		return ter.TecINTERNAL
 	}
-	reserve, ok := tx.AccountReserveForView(view, ctx.Config, source, source.OwnerCount)
+	reserve, ok := tx.AccountReserveAmountForView(view, ctx.Config, source, source.OwnerCount)
 	if !ok {
 		return ter.TecINTERNAL
 	}
@@ -142,13 +142,16 @@ func transferXRPOnView(
 	if allowFeeDip && sourceID == ctx.AccountID {
 		available = ctx.PriorBalance()
 	}
-	if drops >= 0 {
-		value := uint64(drops)
-		if value > math.MaxUint64-reserve || available < value+reserve {
+	if amountDrops >= 0 {
+		value := uint64(amountDrops)
+		if !tx.MeetsReserveAfterDebit(available, value, reserve) {
 			return ter.TecUNFUNDED_PAYMENT
 		}
-	} else if reserve > uint64(-drops) && available < reserve-uint64(-drops) {
-		return ter.TecUNFUNDED_PAYMENT
+	} else if reserve > 0 && !tx.BalanceAtLeast(available, reserve) {
+		// A negative transfer credits the source.
+		if uint64(reserve)-available > uint64(-amountDrops) {
+			return ter.TecUNFUNDED_PAYMENT
+		}
 	}
 
 	destinationAccount, err := state.ReadAccountRoot(view, destinationID)
@@ -160,13 +163,13 @@ func transferXRPOnView(
 		if !canCreateDestination {
 			return ter.TecNO_DST
 		}
-		if drops < 0 || uint64(drops) < ctx.Config.ReserveBase {
+		if amountDrops < 0 || tx.BalanceLessThan(uint64(amountDrops), ctx.Config.Fees().Reserve) {
 			return ter.TecNO_DST_INSUF_XRP
 		}
 		destinationAccount = &state.AccountRoot{
 			Account: destination, Sequence: ctx.Config.LedgerSequence,
 		}
-		destinationAccount.Balance = uint64(drops)
+		destinationAccount.Balance = uint64(amountDrops)
 		data, err := state.SerializeAccountRoot(destinationAccount)
 		if err != nil {
 			return ter.TecINTERNAL
@@ -175,7 +178,7 @@ func transferXRPOnView(
 			return ter.TecINTERNAL
 		}
 	} else {
-		if result := adjustXRPBalances(source, destinationAccount, drops); result != ter.TesSUCCESS {
+		if result := adjustXRPBalances(source, destinationAccount, amountDrops); result != ter.TesSUCCESS {
 			return result
 		}
 		sourceAdjusted = true
@@ -188,7 +191,10 @@ func transferXRPOnView(
 		}
 	}
 	if !sourceAdjusted {
-		source.Balance -= uint64(drops)
+		if source.Balance < uint64(amountDrops) {
+			return ter.TecINVARIANT_FAILED
+		}
+		source.Balance -= uint64(amountDrops)
 	}
 	data, err := state.SerializeAccountRoot(source)
 	if err != nil {
@@ -203,7 +209,7 @@ func transferXRPOnView(
 func adjustXRPBalances(source, destination *state.AccountRoot, drops int64) ter.Result {
 	if drops >= 0 {
 		value := uint64(drops)
-		if destination.Balance > math.MaxUint64-value {
+		if source.Balance < value || destination.Balance > math.MaxUint64-value {
 			return ter.TecINVARIANT_FAILED
 		}
 		source.Balance -= value

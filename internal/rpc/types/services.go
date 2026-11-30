@@ -1214,9 +1214,12 @@ type LedgerServerInfo struct {
 	ValidatedLedgerSeq       uint32
 	ValidatedLedgerHash      [32]byte
 	ValidatedLedgerCloseTime int64 // Ripple-epoch seconds; 0 when unknown.
-	CompleteLedgers          string
-	HavePublished            bool
-	PublishedLedgerSeq       uint32
+	// SelectedLedgerFees was captured from the ledger selected for the
+	// validated_ledger/closed_ledger response.
+	SelectedLedgerFees drops.Fees
+	CompleteLedgers    string
+	HavePublished      bool
+	PublishedLedgerSeq uint32
 	// HaveValidatedRange is true when the complete validated lookup range is
 	// available. Its maximum excludes ledgers with pending persistence.
 	HaveValidatedRange bool
@@ -1668,6 +1671,7 @@ type AccountChannel struct {
 	CancelAfter        uint32 `json:"cancel_after,omitempty"`
 	SourceTag          uint32 `json:"source_tag,omitempty"`
 	DestinationTag     uint32 `json:"destination_tag,omitempty"`
+	HasCancelAfter     bool   `json:"-"` // Internal flag, not serialized
 	HasSourceTag       bool   `json:"-"` // Internal flag, not serialized
 	HasDestTag         bool   `json:"-"` // Internal flag, not serialized
 }

@@ -6,15 +6,27 @@ import (
 	"testing"
 )
 
-func TestFixAMMOverflowOfferRetirement(t *testing.T) {
-	testAMMFixRetirement(t, "fixAMMOverflowOffer", "12523DF04B553A0B1AD74F42DDB741DE8DC06A03FC089A0EF197E2A87F1D8107", FeatureFixAMMOverflowOffer)
+// TestAMMAmendmentRetirement checks the AMM fixes that rippled retires
+// (XRPL_RETIRE_FIX in features.macro). A retired amendment is never written
+// to the Amendments object of a fresh ledger, so goXRPL must treat it as
+// permanently enabled or it falls back to pre-fix behaviour and forks.
+func TestAMMAmendmentRetirement(t *testing.T) {
+	tests := []struct {
+		name     string
+		idHex    string
+		exported [32]byte
+	}{
+		{"fixAMMOverflowOffer", "12523DF04B553A0B1AD74F42DDB741DE8DC06A03FC089A0EF197E2A87F1D8107", FeatureFixAMMOverflowOffer},
+		{"fixAMMv1_1", "35291ADD2D79EB6991343BDA0912269C817D0F094B02226C1C14AD2858962ED4", FeatureFixAMMv1_1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assertRetired(t, tc.name, tc.idHex, tc.exported)
+		})
+	}
 }
 
-func TestFixAMMv1_1Retirement(t *testing.T) {
-	testAMMFixRetirement(t, "fixAMMv1_1", "35291ADD2D79EB6991343BDA0912269C817D0F094B02226C1C14AD2858962ED4", FeatureFixAMMv1_1)
-}
-
-func testAMMFixRetirement(t *testing.T, name, idHex string, exported [32]byte) {
+func assertRetired(t *testing.T, name, idHex string, exported [32]byte) {
 	t.Helper()
 	feature := FeatureByName(name)
 	if feature == nil {

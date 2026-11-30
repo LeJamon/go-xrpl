@@ -18,11 +18,12 @@ import (
 
 // Common errors for ledger operations
 var (
-	ErrLedgerImmutable = errors.New("ledger is immutable")
-	ErrLedgerNotClosed = errors.New("ledger is not closed")
-	ErrEntryExists     = errors.New("ledger entry already exists")
-	ErrEntryNotFound   = errors.New("ledger entry not found")
-	ErrInvalidState    = errors.New("invalid ledger state")
+	ErrLedgerImmutable   = errors.New("ledger is immutable")
+	ErrLedgerNotClosed   = errors.New("ledger is not closed")
+	ErrEntryExists       = errors.New("ledger entry already exists")
+	ErrParentEntryExists = fmt.Errorf("%w: entry exists in parent view", ErrEntryExists)
+	ErrEntryNotFound     = errors.New("ledger entry not found")
+	ErrInvalidState      = errors.New("invalid ledger state")
 )
 
 // State represents the current state of a ledger
@@ -170,6 +171,18 @@ func (l *Ledger) Fees() drops.Fees {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	return l.fees
+}
+
+// FeesContext verifies the fee entry is readable and returns the effective
+// schedule. An open ledger inherits that schedule even if SetFee has run.
+func (l *Ledger) FeesContext(ctx context.Context) (drops.Fees, error) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+
+	if _, err := readCompatibleFeeSettings(ctx, l.stateMap, l.state == StateOpen || l.rules.XRPFeesEnabled()); err != nil {
+		return drops.Fees{}, err
+	}
+	return l.fees, nil
 }
 
 func (l *Ledger) IsOpen() bool {

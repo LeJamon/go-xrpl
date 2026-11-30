@@ -61,10 +61,13 @@ var privateV341GoOnlyFeatures = []struct {
 	{name: "fixNFTokenNegOffer", supported: SupportedNo, vote: VoteDefaultNo},
 }
 
-// rc1RetiredFeatures are private v3.4.1 registrations that rippled 3.5.0-rc1
-// moved to XRPL_RETIRE_FIX.
-var rc1RetiredFeatures = map[string]bool{
-	"fixAMMv1_1": true,
+// privateV341RetiredAhead lists amendments the Go registry retires ahead of
+// the pinned 3.4.1 oracle because a later rippled release running on a live
+// network retires them. Such networks never write the amendment to the
+// Amendments object of a fresh ledger, so it must be permanently enabled.
+var privateV341RetiredAhead = map[string]string{
+	// rippled 3.5 XRPL_RETIRE_FIX(AMMv1_1); the reset testnet runs 3.5.
+	"fixAMMv1_1": "rippled 3.5",
 }
 
 func loadPrivateV341Fixture(t *testing.T) privateV341Fixture {
@@ -183,12 +186,15 @@ func TestPrivateV341FeatureRegistry(t *testing.T) {
 				wantSupported = SupportedYes
 			}
 		}
+		wantRetired := expected.Retired
+		if release, ahead := privateV341RetiredAhead[expected.Name]; ahead {
+			if expected.Retired {
+				t.Errorf("feature %q is retired by the pinned oracle; drop its %s retired-ahead exception", expected.Name, release)
+			}
+			wantVote, wantRetired = VoteObsolete, true
+		}
 		if feature.Supported != wantSupported {
 			t.Errorf("feature %q support = %v, want %v (native backend available=%v)", expected.Name, feature.Supported, wantSupported, mptcrypto.Available())
-		}
-		wantRetired := expected.Retired
-		if rc1RetiredFeatures[expected.Name] {
-			wantVote, wantRetired = VoteObsolete, true
 		}
 		if feature.Vote != wantVote {
 			t.Errorf("feature %q vote = %v, want %v", expected.Name, feature.Vote, wantVote)

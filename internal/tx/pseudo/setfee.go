@@ -4,6 +4,7 @@ import (
 	"strconv"
 
 	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
@@ -136,9 +137,9 @@ func (s *SetFee) hasModernFields() bool {
 
 type parsedFeeFields struct {
 	baseFee               uint64
-	baseFeeDrops          uint64
-	reserveBaseDrops      uint64
-	reserveIncrementDrops uint64
+	baseFeeDrops          drops.XRPAmount
+	reserveBaseDrops      drops.XRPAmount
+	reserveIncrementDrops drops.XRPAmount
 }
 
 // parsedOrError returns the memoised numeric values, parsing on first call.
@@ -187,6 +188,38 @@ func (s *SetFee) parseFields() (parsedFeeFields, error) {
 		out.reserveIncrementDrops = v
 	}
 	return out, nil
+}
+
+// FeeSchedule returns the complete fee schedule carried by this SetFee.
+// Consensus fee updates include every active field.
+func (s *SetFee) FeeSchedule() (drops.Fees, error) {
+	parsed, err := s.parsedOrError()
+	if err != nil {
+		return drops.Fees{}, err
+	}
+	modern := s.hasModernFields()
+	legacy := s.hasLegacyFields()
+	if modern && legacy {
+		return drops.Fees{}, ErrSetFeeMalformed
+	}
+	if modern {
+		if s.BaseFeeDrops == "" || s.ReserveBaseDrops == "" || s.ReserveIncrementDrops == "" {
+			return drops.Fees{}, ErrSetFeeMalformed
+		}
+		return drops.Fees{
+			Base:      parsed.baseFeeDrops,
+			Reserve:   parsed.reserveBaseDrops,
+			Increment: parsed.reserveIncrementDrops,
+		}, nil
+	}
+	if s.BaseFee == "" || s.ReferenceFeeUnits == nil || s.ReserveBase == nil || s.ReserveIncrement == nil {
+		return drops.Fees{}, ErrSetFeeMalformed
+	}
+	return drops.Fees{
+		Base:      drops.XRPAmount(parsed.baseFee),
+		Reserve:   drops.XRPAmount(*s.ReserveBase),
+		Increment: drops.XRPAmount(*s.ReserveIncrement),
+	}, nil
 }
 
 func (s *SetFee) Flatten() (map[string]any, error) {
@@ -296,9 +329,9 @@ func (s *SetFee) Apply(ctx *tx.ApplyContext) ter.Result {
 	return ter.TesSUCCESS
 }
 
-// parseDropsAmount parses a decimal drops amount string to uint64.
-func parseDropsAmount(s string) (uint64, error) {
-	return strconv.ParseUint(s, 10, 64)
+func parseDropsAmount(s string) (drops.XRPAmount, error) {
+	v, err := strconv.ParseInt(s, 10, 64)
+	return drops.XRPAmount(v), err
 }
 
 // parseHexUint64 parses a hex string to uint64.

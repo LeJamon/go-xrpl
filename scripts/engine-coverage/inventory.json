@@ -3691,14 +3691,14 @@
         "Preclaim": [
           {
             "path": "internal/tx/escrow/escrow_finish.go",
-            "line": 167,
+            "line": 160,
             "symbol": "EscrowFinish.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/escrow/escrow_finish.go",
-            "line": 210,
+            "line": 203,
             "symbol": "EscrowFinish.Apply"
           }
         ]
@@ -4595,28 +4595,28 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/offer/offer_create_validate.go",
-            "line": 134,
+            "line": 128,
             "symbol": "OfferCreate.GetFlagsMask"
           }
         ],
         "CheckExtraFeatures": [
           {
             "path": "internal/tx/offer/offer_create_validate.go",
-            "line": 145,
+            "line": 139,
             "symbol": "OfferCreate.CheckExtraFeatures"
           }
         ],
         "PreflightRules": [
           {
             "path": "internal/tx/offer/offer_create_validate.go",
-            "line": 158,
+            "line": 152,
             "symbol": "OfferCreate.PreflightRules"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/offer/offer_create_validate.go",
-            "line": 170,
+            "line": 164,
             "symbol": "OfferCreate.Preclaim"
           }
         ]
@@ -5057,7 +5057,7 @@
         "Apply": [
           {
             "path": "internal/tx/signerlist/signer_list_set.go",
-            "line": 303,
+            "line": 298,
             "symbol": "SignerListSet.Apply"
           }
         ]
@@ -5919,14 +5919,14 @@
         "CheckExtraFeatures": [
           {
             "path": "internal/tx/check/check_cash.go",
-            "line": 408,
+            "line": 418,
             "symbol": "CheckCash.CheckExtraFeatures"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/check/check_cash.go",
-            "line": 418,
+            "line": 428,
             "symbol": "CheckCash.Apply"
           }
         ]
@@ -6571,7 +6571,7 @@
         "Apply": [
           {
             "path": "internal/tx/account/account_delete.go",
-            "line": 95,
+            "line": 91,
             "symbol": "AccountDelete.Apply"
           }
         ]
@@ -7198,6 +7198,7 @@
       "methods": [
         "Apply",
         "GetFlagsMask",
+        "Preclaim",
         "PreflightRules",
         "RequiredAmendments",
         "Validate"
@@ -7231,10 +7232,17 @@
             "symbol": "NFTokenAcceptOffer.RequiredAmendments"
           }
         ],
+        "Preclaim": [
+          {
+            "path": "internal/tx/nftoken/nftoken_accept_offer.go",
+            "line": 112,
+            "symbol": "NFTokenAcceptOffer.Preclaim"
+          }
+        ],
         "Apply": [
           {
             "path": "internal/tx/nftoken/nftoken_accept_offer.go",
-            "line": 117,
+            "line": 161,
             "symbol": "NFTokenAcceptOffer.Apply"
           }
         ]
@@ -7247,7 +7255,7 @@
             "PreflightRules"
           ]
         },
-        "preclaim": "engine common checks only",
+        "preclaim": "typed Preclaim",
         "apply": "Appliable.Apply",
         "invariants": "outer invariant seam"
       },
@@ -7694,7 +7702,7 @@
         "Apply": [
           {
             "path": "internal/tx/amm/amm_create.go",
-            "line": 228,
+            "line": 232,
             "symbol": "AMMCreate.Apply"
           }
         ]
@@ -7728,6 +7736,16 @@
             {
               "name": "TestDelegateSet_EveryRegisteredTypeHasDelegationDecision",
               "line": 51
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/engine/checkfee_loadfeetrack_test.go",
+          "tests": [
+            {
+              "name": "TestCheckFeeNegativeAMMOwnerReserve",
+              "line": 66
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -7888,7 +7906,7 @@
         "Apply": [
           {
             "path": "internal/tx/amm/amm_deposit.go",
-            "line": 394,
+            "line": 398,
             "symbol": "AMMDeposit.Apply"
           }
         ]
@@ -8704,11 +8722,11 @@
           "tests": [
             {
               "name": "TestAllXChainTransactionsRejectMalformedBridge",
-              "line": 157
+              "line": 161
             },
             {
               "name": "TestNativeAmountLegalNetPreflightParity",
-              "line": 131
+              "line": 135
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -8875,11 +8893,11 @@
           "tests": [
             {
               "name": "TestAllXChainTransactionsRejectMalformedBridge",
-              "line": 158
+              "line": 162
             },
             {
               "name": "TestNativeAmountLegalNetPreflightParity",
-              "line": 126
+              "line": 130
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -9044,11 +9062,11 @@
           "tests": [
             {
               "name": "TestAllXChainTransactionsRejectMalformedBridge",
-              "line": 159
+              "line": 163
             },
             {
               "name": "TestNativeAmountLegalNetPreflightParity",
-              "line": 116
+              "line": 120
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -9189,11 +9207,11 @@
           "tests": [
             {
               "name": "TestAllXChainTransactionsRejectMalformedBridge",
-              "line": 160
+              "line": 164
             },
             {
               "name": "TestNativeAmountLegalNetPreflightParity",
-              "line": 121
+              "line": 125
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -9315,14 +9333,14 @@
         "Preclaim": [
           {
             "path": "internal/tx/xchain/attestations.go",
-            "line": 101,
+            "line": 102,
             "symbol": "XChainAddClaimAttestation.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/xchain/attestations.go",
-            "line": 687,
+            "line": 720,
             "symbol": "XChainAddClaimAttestation.Apply"
           }
         ],
@@ -9394,7 +9412,7 @@
           "tests": [
             {
               "name": "TestAllXChainTransactionsRejectMalformedBridge",
-              "line": 161
+              "line": 165
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -9524,14 +9542,14 @@
         "Preclaim": [
           {
             "path": "internal/tx/xchain/attestations.go",
-            "line": 105,
+            "line": 106,
             "symbol": "XChainAddAccountCreateAttestation.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/xchain/attestations.go",
-            "line": 803,
+            "line": 836,
             "symbol": "XChainAddAccountCreateAttestation.Apply"
           }
         ],
@@ -9603,7 +9621,7 @@
           "tests": [
             {
               "name": "TestAllXChainTransactionsRejectMalformedBridge",
-              "line": 162
+              "line": 166
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -9738,7 +9756,7 @@
           "tests": [
             {
               "name": "TestAllXChainTransactionsRejectMalformedBridge",
-              "line": 156
+              "line": 160
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -9873,7 +9891,7 @@
           "tests": [
             {
               "name": "TestAllXChainTransactionsRejectMalformedBridge",
-              "line": 155
+              "line": 159
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -12948,7 +12966,7 @@
         "Apply": [
           {
             "path": "internal/tx/vault/vault_withdraw.go",
-            "line": 426,
+            "line": 435,
             "symbol": "VaultWithdraw.Apply"
           }
         ]
@@ -14122,14 +14140,14 @@
         "Preclaim": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 687,
+            "line": 689,
             "symbol": "LoanBrokerCoverClawback.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 777,
+            "line": 779,
             "symbol": "LoanBrokerCoverClawback.Apply"
           }
         ]
@@ -14389,14 +14407,14 @@
         "Preclaim": [
           {
             "path": "internal/tx/lending/loan_set_apply.go",
-            "line": 63,
+            "line": 84,
             "symbol": "LoanSet.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/lending/loan_set_apply.go",
-            "line": 165,
+            "line": 186,
             "symbol": "LoanSet.Apply"
           }
         ]
@@ -15087,7 +15105,7 @@
           "tests": [
             {
               "name": "TestConfidentialMPTPreflightAmendmentGate",
-              "line": 83
+              "line": 85
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -15306,7 +15324,7 @@
           "tests": [
             {
               "name": "TestConfidentialMPTPreflightAmendmentGate",
-              "line": 84
+              "line": 86
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -15581,7 +15599,7 @@
           "tests": [
             {
               "name": "TestConfidentialMPTPreflightAmendmentGate",
-              "line": 85
+              "line": 87
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -15860,7 +15878,7 @@
           "tests": [
             {
               "name": "TestConfidentialMPTPreflightAmendmentGate",
-              "line": 86
+              "line": 88
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -16084,7 +16102,7 @@
           "tests": [
             {
               "name": "TestConfidentialMPTPreflightAmendmentGate",
-              "line": 87
+              "line": 89
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -16693,21 +16711,21 @@
         "Validate": [
           {
             "path": "internal/tx/pseudo/setfee.go",
-            "line": 81,
+            "line": 82,
             "symbol": "SetFee.Validate"
           }
         ],
         "PreclaimPseudo": [
           {
             "path": "internal/tx/pseudo/setfee.go",
-            "line": 96,
+            "line": 97,
             "symbol": "SetFee.PreclaimPseudo"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/pseudo/setfee.go",
-            "line": 203,
+            "line": 236,
             "symbol": "SetFee.Apply"
           }
         ]

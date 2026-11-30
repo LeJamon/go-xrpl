@@ -32,7 +32,7 @@ func TestTransferCreateXRPBalanceBoundary(t *testing.T) {
 				Config:  tx.EngineConfig{ViewOpen: test.open},
 			}
 
-			result := transferCreateXRP(ctx, destination, tx.NewXRPAmount(100))
+			result := transferXRPToAMM(ctx, destination, tx.NewXRPAmount(100))
 
 			require.Equal(t, test.wantResult, result)
 			require.Equal(t, test.wantSource, source.Balance)

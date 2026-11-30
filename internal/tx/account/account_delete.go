@@ -78,16 +78,12 @@ func (a *AccountDelete) validate(rules *amendment.Rules) error {
 	return nil
 }
 
-func (a *AccountDelete) CalculateBaseFee(view tx.ReadOnlyLedgerView, config tx.EngineConfig) (uint64, error) {
-	if view != nil {
-		data, err := view.Read(keylet.Fees())
-		if err == nil && data != nil {
-			if fs, err := state.ParseFeeSettings(data); err == nil {
-				return fs.GetReserveIncrement(), nil
-			}
-		}
+func (a *AccountDelete) CalculateBaseFee(_ tx.ReadOnlyLedgerView, config tx.EngineConfig) (uint64, error) {
+	increment := config.Fees().Increment
+	if increment <= 0 {
+		return 0, nil
 	}
-	return config.ReserveIncrement, nil
+	return uint64(increment), nil
 }
 
 func (a *AccountDelete) Flatten() (map[string]any, error) { return tx.ReflectFlatten(a) }
@@ -175,10 +171,7 @@ func (a *AccountDelete) Apply(ctx *tx.ApplyContext) ter.Result {
 	}
 	const maxDeletableDirEntries = 1000
 	ownerDirKey := keylet.OwnerDir(ctx.AccountID)
-	preclaimView := ctx.PreclaimView
-	if preclaimView == nil {
-		preclaimView = ctx.View
-	}
+	preclaimView := ctx.PreclaimLedger()
 	deletableCount := 0
 	if err := state.DirForEach(preclaimView, ownerDirKey, func(itemKey [32]byte) error {
 		data, err := preclaimView.Read(keylet.Keylet{Key: itemKey})
