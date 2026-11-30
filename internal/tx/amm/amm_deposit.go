@@ -307,12 +307,15 @@ func (a *AMMDeposit) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig
 				if !lptExists {
 					extraOwner = 1
 				}
-				reserve, ok := tx.AccountReserveForView(view, config, account, tx.ConfineOwnerCount(account.OwnerCount, int(extraOwner)))
+				reserve, ok := tx.AccountReserveAmountForView(view, config, account, tx.ConfineOwnerCount(account.OwnerCount, int(extraOwner)))
 				if !ok {
 					return ter.TefINTERNAL
 				}
-				xrpLiquid := int64(account.Balance) - int64(reserve)
-				if xrpLiquid < amt.Drops() {
+				xrpLiquid, ok := tx.LiquidXRP(account.Balance, reserve)
+				if !ok {
+					return ter.TefINTERNAL
+				}
+				if xrpLiquid < uint64(amt.Drops()) {
 					if lptExists {
 						return TecUNFUNDED_AMM
 					}
@@ -333,7 +336,7 @@ func (a *AMMDeposit) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig
 			} else {
 				issuerID, _ := state.DecodeAccountID(amtAsset.Issuer)
 				if accountID != issuerID {
-					depositorFunds := mptutil.AccountFunds(view, accountID, *amt, false, config.ReserveBase, config.ReserveIncrement)
+					depositorFunds := mptutil.AccountFunds(view, accountID, *amt, false, config.Fees())
 					if depositorFunds.Compare(*amt) < 0 {
 						return TecUNFUNDED_AMM
 					}
@@ -939,15 +942,20 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 		if isXRP {
 			ownerCount := ctx.Account.OwnerCount
 			if !lptExists {
-				ownerCount++
+				ownerCount = tx.ConfineOwnerCount(ownerCount, 1)
 			}
-			drops := amount.Drops()
-			if int64(ctx.Account.Balance)-int64(ctx.AccountReserve(ownerCount)) < drops {
+			reserve, ok := ctx.AccountReserveAmount(ownerCount)
+			if !ok {
+				return ter.TefINTERNAL
+			}
+			liquid, ok := tx.LiquidXRP(ctx.Account.Balance, reserve)
+			if !ok {
+				return ter.TefINTERNAL
+			}
+			if liquid < uint64(amount.Drops()) {
 				return TecUNFUNDED_AMM
 			}
-			ctx.Account.Balance -= uint64(drops)
-			ammAccount.Balance += uint64(drops)
-			return ter.TesSUCCESS
+			return transferXRPToAMM(ctx, ammAccount, amount)
 		}
 		if asset.IsMPT() {
 			requested, ok := amount.MPTRaw()
@@ -969,7 +977,7 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 		}
 		// The issuer deposits from unlimited supply; it has no line to debit.
 		if accountID != issuerID {
-			funds := mptutil.AccountFunds(ctx.View, accountID, amount, false, ctx.Config.ReserveBase, ctx.Config.ReserveIncrement)
+			funds := mptutil.AccountFunds(ctx.View, accountID, amount, false, ctx.Config.Fees())
 			if funds.Compare(amount) < 0 {
 				return TecUNFUNDED_AMM
 			}

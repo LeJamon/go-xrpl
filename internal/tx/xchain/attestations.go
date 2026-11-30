@@ -718,7 +718,7 @@ func bridgeDestinationSide(bridge *entry.Bridge, spec XChainBridge) (chainType, 
 }
 
 func (x *XChainAddClaimAttestation) Apply(ctx *tx.ApplyContext) ter.Result {
-	outer := payment.NewPaymentSandbox(ctx.View)
+	outer := payment.NewPaymentSandboxForApply(ctx)
 	outer.SetTransactionContext(ctx.TxHash, ctx.Config.LedgerSequence)
 	bridge, _, err := readBridge(outer, x.XChainBridge)
 	if err != nil {
@@ -834,7 +834,7 @@ func (x *XChainAddClaimAttestation) Apply(ctx *tx.ApplyContext) ter.Result {
 }
 
 func (x *XChainAddAccountCreateAttestation) Apply(ctx *tx.ApplyContext) ter.Result {
-	outer := payment.NewPaymentSandbox(ctx.View)
+	outer := payment.NewPaymentSandboxForApply(ctx)
 	outer.SetTransactionContext(ctx.TxHash, ctx.Config.LedgerSequence)
 	bridge, bridgeKey, err := readBridge(outer, x.XChainBridge)
 	if err != nil {
@@ -901,8 +901,8 @@ func (x *XChainAddAccountCreateAttestation) Apply(ctx *tx.ApplyContext) ter.Resu
 		if err != nil || door == nil {
 			return ter.TecINTERNAL
 		}
-		reserve, ok := tx.AccountReserveForView(outer, ctx.Config, door, tx.ConfineOwnerCount(door.OwnerCount, 1))
-		if !ok || door.Balance < reserve {
+		reserve, ok := tx.AccountReserveAmountForView(outer, ctx.Config, door, tx.ConfineOwnerCount(door.OwnerCount, 1))
+		if !ok || !tx.BalanceAtLeast(door.Balance, reserve) {
 			return ter.TecINSUFFICIENT_RESERVE
 		}
 	}

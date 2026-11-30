@@ -22,7 +22,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/internal/txq"
 	"github.com/LeJamon/go-xrpl/keylet"
-	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 )
@@ -364,78 +363,34 @@ func mayPublishProposedTransaction(flags uint32) bool {
 	return flags&tx.TfInnerBatchTxn == 0
 }
 
-// readFeesFromLedger reads fee settings from the FeeSettings SLE in the given
-// ledger. It supports both the modern XRPFees format (BaseFeeDrops /
-// ReserveBaseDrops / ReserveIncrementDrops) and the legacy format (BaseFee /
-// ReserveBase / ReserveIncrement). Falls back to network defaults if the SLE
-// cannot be found or parsed.
 func readFeesFromLedger(l *ledger.Ledger) (baseFee, reserveBase, reserveIncrement uint64) {
-	baseFee, reserveBase, reserveIncrement, err := readFeesFromLedgerContext(context.Background(), l)
-	if err == nil {
-		return baseFee, reserveBase, reserveIncrement
-	}
-	fees := drops.DefaultFees()
-	if l != nil {
+	fees, err := FeesFromLedgerStrict(context.Background(), l)
+	if err != nil {
 		fees = l.Fees()
 	}
 	return uint64(fees.Base), uint64(fees.Reserve), uint64(fees.Increment)
 }
 
 func readFeesFromLedgerContext(ctx context.Context, l *ledger.Ledger) (baseFee, reserveBase, reserveIncrement uint64, err error) {
-	fees := drops.DefaultFees()
-	if l == nil {
-		return uint64(fees.Base), uint64(fees.Reserve), uint64(fees.Increment), nil
-	}
-	fees = l.Fees()
-
-	data, err := l.ReadContext(ctx, keylet.Keylet{Key: keylet.Fees().Key})
+	fees, err := FeesFromLedgerStrict(ctx, l)
 	if err != nil {
 		return 0, 0, 0, err
-	}
-	feeSettings, err := decodeFeeSettingsAtKey(data)
-	if err != nil {
-		return 0, 0, 0, fmt.Errorf("parse FeeSettings: %w", err)
-	}
-	if feeSettings != nil {
-		// Open views inherit fees from the closed parent but may use rules from an older validated ledger.
-		allowModern := l.IsOpen() || l.Rules().XRPFeesEnabled()
-		fees, err = mergeFeeSettings(fees, feeSettings, allowModern)
-		if err != nil {
-			return 0, 0, 0, err
-		}
 	}
 	return uint64(fees.Base), uint64(fees.Reserve), uint64(fees.Increment), nil
 }
 
-func decodeFeeSettingsAtKey(data []byte) (*state.FeeSettings, error) {
-	if data == nil {
-		return nil, nil
-	}
-	typ, err := state.DecodeType(data)
-	if err != nil {
-		return nil, err
-	}
-	if typ == entry.TypeFeeSettings {
-		return state.ParseFeeSettings(data)
-	}
-	other := entry.New(typ)
-	if other == nil {
-		return nil, fmt.Errorf("unsupported ledger entry type %d", typ)
-	}
-	return nil, other.Decode(data)
-}
-
-// FeesFromLedger returns the fee and reserve settings carried by a specific
-// ledger, falling back to the protocol defaults when its FeeSettings entry is unavailable.
+// FeesFromLedger returns the effective fees and reserves for this ledger.
 func FeesFromLedger(l *ledger.Ledger) (baseFee, reserveBase, reserveIncrement uint64) {
 	return readFeesFromLedger(l)
 }
 
-// FeesFromLedgerStrict returns the fee settings carried by l while preserving
-// storage and decoding failures. A missing FeeSettings entry uses the ledger's
-// configured fee values.
-func FeesFromLedgerStrict(l *ledger.Ledger) (baseFee, reserveBase, reserveIncrement uint64, err error) {
-	return readFeesFromLedgerContext(context.Background(), l)
+// FeesFromLedgerStrict returns the ledger's effective schedule and checks that
+// its FeeSettings entry is readable.
+func FeesFromLedgerStrict(ctx context.Context, l *ledger.Ledger) (drops.Fees, error) {
+	if l == nil {
+		return drops.DefaultFees(), nil
+	}
+	return l.FeesContext(ctx)
 }
 
 // GetCurrentFees returns the current fee settings read from the FeeSettings

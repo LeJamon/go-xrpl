@@ -334,7 +334,7 @@ func (n *NFTokenAcceptOffer) Apply(ctx *tx.ApplyContext) ter.Result {
 		if err != nil {
 			return ter.TecINTERNAL
 		}
-		funds := mptutil.AccountFunds(ctx.PreclaimLedger(), buyOffer.Owner, needed, true, ctx.Config.ReserveBase, ctx.Config.ReserveIncrement)
+		funds := mptutil.AccountFunds(ctx.PreclaimLedger(), buyOffer.Owner, needed, true, ctx.Config.Fees())
 		if funds.Compare(needed) < 0 {
 			return ter.TecINSUFFICIENT_FUNDS
 		}
@@ -397,7 +397,7 @@ func (n *NFTokenAcceptOffer) Apply(ctx *tx.ApplyContext) ter.Result {
 				if err != nil {
 					return ter.TecINTERNAL
 				}
-				funds := mptutil.AccountFunds(ctx.View, accountID, sellAmount, true, ctx.Config.ReserveBase, ctx.Config.ReserveIncrement)
+				funds := mptutil.AccountFunds(ctx.PreclaimLedger(), accountID, sellAmount, true, ctx.Config.Fees())
 				if funds.Compare(sellAmount) < 0 {
 					return ter.TecINSUFFICIENT_FUNDS
 				}
@@ -411,10 +411,13 @@ func (n *NFTokenAcceptOffer) Apply(ctx *tx.ApplyContext) ter.Result {
 				if result != ter.TesSUCCESS {
 					return result
 				}
-				reserve := ctx.AccountReserveFor(account, account.OwnerCount)
-				var liquid uint64
-				if account.Balance > reserve {
-					liquid = account.Balance - reserve
+				reserve, ok := ctx.AccountReserveAmountFor(account, account.OwnerCount)
+				if !ok {
+					return ter.TefINTERNAL
+				}
+				liquid, ok := tx.LiquidXRP(account.Balance, reserve)
+				if !ok {
+					return ter.TefINTERNAL
 				}
 				if liquid < uint64(needed.Drops()) {
 					return ter.TecINSUFFICIENT_FUNDS

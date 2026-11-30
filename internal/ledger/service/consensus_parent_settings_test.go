@@ -39,7 +39,7 @@ func (f *oneShotSettingsReadError) Fetch(ctx context.Context, hash [32]byte) ([]
 
 func TestConsensusCloseParentSettingsReadError(t *testing.T) {
 	const (
-		currentReserveDrops = uint64(20_000_000)
+		currentReserveDrops = 20_000_000
 		paymentAmountDrops  = uint64(15_000_000)
 		paymentFeeDrops     = uint64(30)
 	)
@@ -67,11 +67,10 @@ func TestConsensusCloseParentSettingsReadError(t *testing.T) {
 
 	parent, backing := coldAcceptanceParent(t, updated)
 	require.NoError(t, control.SwitchToPreferredLedger(parent))
-	require.Less(t, uint64(parent.Fees().Reserve.Drops()), paymentAmountDrops)
-	_, reserveBase, reserveIncrement, err := FeesFromLedgerStrict(parent)
+	schedule, err := FeesFromLedgerStrict(t.Context(), parent)
 	require.NoError(t, err)
-	require.EqualValues(t, currentReserveDrops, reserveBase)
-	require.EqualValues(t, 2_000_000, reserveIncrement)
+	require.EqualValues(t, currentReserveDrops, schedule.Reserve)
+	require.EqualValues(t, 2_000_000, schedule.Increment)
 	closeTime := parent.CloseTime().Add(time.Second)
 	nextSeq := parent.Sequence() + 1
 	setFee := pseudo.NewSetFee()
@@ -177,14 +176,15 @@ func TestConsensusCloseFeeSettingsLookup(t *testing.T) {
 			} else {
 				require.NoError(t, parent.Update(keylet.Fees(), tc.leaf))
 			}
-			require.NoError(t, parent.Close(closeTime, 0))
-			require.NoError(t, svc.SwitchToPreferredLedger(parent))
-			_, err = svc.AcceptConsensusResult(t.Context(), parent, nil, nil, closeTime.Add(time.Second), true)
+			err = parent.Close(closeTime, 0)
 			if tc.wantErr {
-				require.ErrorContains(t, err, "read parent fee settings")
-				require.Same(t, parent, svc.GetClosedLedger())
+				require.ErrorContains(t, err, "load closing ledger fees")
+				require.True(t, parent.IsOpen())
 				return
 			}
+			require.NoError(t, err)
+			require.NoError(t, svc.SwitchToPreferredLedger(parent))
+			_, err = svc.AcceptConsensusResult(t.Context(), parent, nil, nil, closeTime.Add(time.Second), true)
 			require.NoError(t, err)
 			require.Equal(t, parent.Hash(), svc.GetClosedLedger().ParentHash())
 		})
@@ -224,9 +224,9 @@ func TestConsensusCloseFeeSettingsActivation(t *testing.T) {
 	// The validated ledger can lag a closed parent that has activated XRPFees.
 	open, err := ledger.NewOpenWithRules(enabled, nextClose.Add(time.Second), parent.Rules())
 	require.NoError(t, err)
-	base, reserve, increment, err := FeesFromLedgerStrict(open)
+	schedule, err := FeesFromLedgerStrict(t.Context(), open)
 	require.NoError(t, err)
-	require.EqualValues(t, 23, base)
-	require.EqualValues(t, 20_000_000, reserve)
-	require.EqualValues(t, 2_000_000, increment)
+	require.EqualValues(t, 23, schedule.Base)
+	require.EqualValues(t, 20_000_000, schedule.Reserve)
+	require.EqualValues(t, 2_000_000, schedule.Increment)
 }

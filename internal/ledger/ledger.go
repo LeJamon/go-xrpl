@@ -172,6 +172,18 @@ func (l *Ledger) Fees() drops.Fees {
 	return l.fees
 }
 
+// FeesContext verifies the fee entry is readable and returns the effective
+// schedule. An open ledger inherits that schedule even if SetFee has run.
+func (l *Ledger) FeesContext(ctx context.Context) (drops.Fees, error) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+
+	if _, err := readCompatibleFeeSettings(ctx, l.stateMap, l.state == StateOpen || l.rules.XRPFeesEnabled()); err != nil {
+		return drops.Fees{}, err
+	}
+	return l.fees, nil
+}
+
 func (l *Ledger) IsOpen() bool {
 	l.mu.RLock()
 	defer l.mu.RUnlock()

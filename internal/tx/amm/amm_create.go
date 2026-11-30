@@ -157,11 +157,15 @@ func (a *AMMCreate) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig)
 	if insufficientLPTokenReserve(view, account, config) {
 		return TecINSUF_RESERVE_LINE
 	}
-	reserveNeeded, ok := tx.AccountReserveForView(view, config, account, tx.ConfineOwnerCount(account.OwnerCount, 1))
+	reserveNeeded, ok := tx.AccountReserveAmountForView(view, config, account, tx.ConfineOwnerCount(account.OwnerCount, 1))
 	if !ok {
 		return ter.TefINTERNAL
 	}
-	xrpLiquid := int64(account.Balance) - int64(reserveNeeded)
+	xrpLiquidAmount, ok := tx.LiquidXRP(account.Balance, reserveNeeded)
+	if !ok {
+		return ter.TefINTERNAL
+	}
+	xrpLiquid := int64(xrpLiquidAmount)
 	insufficient, result := insufficientBalance(view, accountID, a.Amount, xrpLiquid)
 	if result != ter.TesSUCCESS {
 		return result
@@ -373,7 +377,7 @@ func (a *AMMCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 	// Reference: rippled AMMCreate.cpp sendAndTrustSet uses accountSend which
 	// handles issuer-as-sender (no self-trust-line debit needed).
 	if isXRP1 {
-		if result := transferCreateXRP(ctx, ammAccount, a.Amount); result != ter.TesSUCCESS {
+		if result := transferXRPToAMM(ctx, ammAccount, a.Amount); result != ter.TesSUCCESS {
 			return result
 		}
 	} else if asset1.IsMPT() {
@@ -418,7 +422,7 @@ func (a *AMMCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 	}
 
 	if isXRP2 {
-		if result := transferCreateXRP(ctx, ammAccount, a.Amount2); result != ter.TesSUCCESS {
+		if result := transferXRPToAMM(ctx, ammAccount, a.Amount2); result != ter.TesSUCCESS {
 			return result
 		}
 	} else if asset2.IsMPT() {
@@ -493,7 +497,7 @@ func (a *AMMCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 	return ter.TesSUCCESS
 }
 
-func transferCreateXRP(ctx *tx.ApplyContext, ammAccount *state.AccountRoot, amount tx.Amount) ter.Result {
+func transferXRPToAMM(ctx *tx.ApplyContext, ammAccount *state.AccountRoot, amount tx.Amount) ter.Result {
 	drops := uint64(amount.Drops())
 	if ctx.Account.Balance < drops {
 		if ctx.Config.IsViewOpen() {
