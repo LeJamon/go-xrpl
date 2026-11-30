@@ -47,7 +47,7 @@ runs:
     # go-version-file reads the `go` directive from go.mod; the `toolchain`
     # directive (go1.24.4) then pins the exact compiler the `go` command uses at
     # build time via GOTOOLCHAIN=auto. One source of truth, no floating "1.24".
-    - uses: actions/setup-go@v6
+    - uses: actions/setup-go@v7
       with:
         go-version-file: go.mod
         cache: true
