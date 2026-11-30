@@ -290,6 +290,13 @@ func (l *LoanBrokerDelete) Apply(ctx *tx.ApplyContext) ter.Result {
 	}
 	asset := vinfo.Asset
 
+	if r, e := state.DirRemove(ctx.View, keylet.OwnerDir(accountID), b.OwnerNode, brokerKey.Key, false); e != nil || !r.Success {
+		return ter.TefBAD_LEDGER
+	}
+	if r, e := state.DirRemove(ctx.View, keylet.OwnerDir(vinfo.Account), b.VaultNode, brokerKey.Key, false); e != nil || !r.Success {
+		return ter.TefBAD_LEDGER
+	}
+
 	// Return remaining cover to the broker owner.
 	cover := lendNumForRules(b.CoverAvailable, ctx.Rules())
 	if cover.Signum() > 0 {
@@ -325,13 +332,6 @@ func (l *LoanBrokerDelete) Apply(ctx *tx.ApplyContext) ter.Result {
 		return ter.TecHAS_OBLIGATIONS
 	}
 
-	// dirRemove from owner dir and vault-pseudo dir, then erase the broker.
-	if r, e := state.DirRemove(ctx.View, keylet.OwnerDir(accountID), b.OwnerNode, brokerKey.Key, false); e != nil || !r.Success {
-		return ter.TefBAD_LEDGER
-	}
-	if r, e := state.DirRemove(ctx.View, keylet.OwnerDir(vinfo.Account), b.VaultNode, brokerKey.Key, false); e != nil || !r.Success {
-		return ter.TefBAD_LEDGER
-	}
 	if e := ctx.View.Erase(keylet.Account(b.Account)); e != nil {
 		return ter.TefINTERNAL
 	}
