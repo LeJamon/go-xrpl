@@ -98,6 +98,7 @@ func TestNFTokenOfferDirectoryFailure(t *testing.T) {
 	type directoryFault int
 	const (
 		wrongRootType directoryFault = iota + 1
+		malformedWrongRootType
 		malformedRoot
 		malformedLastPage
 		missingLastPage
@@ -108,6 +109,7 @@ func TestNFTokenOfferDirectoryFailure(t *testing.T) {
 		name           string
 		kind           offerKind
 		tokenDirectory bool
+		fullTokenDir   bool
 		fixLimit       bool
 		lowReserve     bool
 		fault          directoryFault
@@ -122,6 +124,9 @@ func TestNFTokenOfferDirectoryFailure(t *testing.T) {
 		{name: "mint with full owner directory", kind: mintOffer, want: ter.TecDIR_FULL},
 		{name: "mint with full sell directory", kind: mintOffer, tokenDirectory: true, want: ter.TecDIR_FULL},
 		{name: "wrong owner directory root type", fault: wrongRootType, want: ter.TefEXCEPTION},
+		{name: "wrong owner root and full sell directory", fault: wrongRootType, fullTokenDir: true, want: ter.TecDIR_FULL},
+		{name: "occupied next owner page and full buy directory", kind: buyOffer, fault: occupiedNextPage, fullTokenDir: true, want: ter.TecDIR_FULL},
+		{name: "malformed wrong-type owner root and full sell directory", fault: malformedWrongRootType, fullTokenDir: true, want: ter.TefEXCEPTION},
 		{name: "malformed owner directory root", fault: malformedRoot, want: ter.TefEXCEPTION},
 		{name: "malformed sell directory page", tokenDirectory: true, fault: malformedLastPage, want: ter.TefEXCEPTION},
 		{name: "missing sell directory page", tokenDirectory: true, fault: missingLastPage, want: ter.TefEXCEPTION},
@@ -178,6 +183,9 @@ func TestNFTokenOfferDirectoryFailure(t *testing.T) {
 				tokenDir = keylet.NFTBuys(tokenID)
 				tokenDirFlags = entry.LsfNFTokenBuyOffers
 			}
+			if tc.fullTokenDir {
+				fillNFTOfferDirectory(t, env, tokenDir, state.DirectoryNode{NFTokenID: tokenID, Flags: tokenDirFlags}, state.DirNodeMaxPages-1)
+			}
 			dirKey := ownerDir
 			dir := state.DirectoryNode{Owner: alice.ID}
 			if tc.tokenDirectory {
@@ -189,9 +197,13 @@ func TestNFTokenOfferDirectoryFailure(t *testing.T) {
 			nextKey := keylet.DirPage(dirKey.Key, lastPage+1)
 			offerKey := keylet.NFTokenOffer(alice.ID, env.Seq(alice))
 			switch tc.fault {
-			case wrongRootType:
+			case wrongRootType, malformedWrongRootType:
 				accountData, err := env.LedgerEntry(keylet.Account(alice.ID))
 				require.NoError(t, err)
+				if tc.fault == malformedWrongRootType {
+					accountData = accountData[:len(accountData)-1]
+					require.Error(t, new(entry.AccountRoot).Decode(accountData))
+				}
 				require.NoError(t, env.Ledger().Update(dirKey, accountData))
 			case malformedRoot, malformedLastPage:
 				key := dirKey
@@ -224,6 +236,9 @@ func TestNFTokenOfferDirectoryFailure(t *testing.T) {
 			wantBalance, wantSequence := env.Balance(alice), env.Seq(alice)
 			minted := env.MintedCount(alice)
 			entries := []keylet.Keylet{ownerDir, tokenDir, lastKey, nextKey, offerKey, keylet.NFTokenPageMax(alice.ID)}
+			if tc.fullTokenDir {
+				entries = append(entries, keylet.DirPage(tokenDir.Key, state.DirNodeMaxPages-1))
+			}
 			before := make(map[keylet.Keylet][]byte, len(entries))
 			for _, key := range entries {
 				key.Type = entry.TypeAny

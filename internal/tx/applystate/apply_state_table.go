@@ -226,6 +226,13 @@ func (t *ApplyStateTable) Exists(k keylet.Keylet) (bool, error) {
 	return exists, t.record(err)
 }
 
+// IsTracked reports whether the apply table has already observed this ledger
+// index in the current transaction view.
+func (t *ApplyStateTable) IsTracked(key [32]byte) bool {
+	_, ok := t.items[key]
+	return ok
+}
+
 // Insert adds a new entry
 func (t *ApplyStateTable) Insert(k keylet.Keylet, data []byte) error {
 	// Check if already exists in tracking
@@ -249,7 +256,7 @@ func (t *ApplyStateTable) Insert(k keylet.Keylet, data []byte) error {
 		return t.record(err)
 	}
 	if exists {
-		return ledgercore.ErrEntryExists
+		return ledgercore.ErrParentEntryExists
 	}
 
 	// Track as insert

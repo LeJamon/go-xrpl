@@ -24,6 +24,8 @@ var ErrDirFull = errors.New("directory full")
 
 var ErrMalformedDirectory = errors.New("malformed directory")
 
+var ErrDirectoryRootOccupied = fmt.Errorf("%w: root is not a DirectoryNode", ErrMalformedDirectory)
+
 // DirectoryNode represents a directory ledger entry
 type DirectoryNode struct {
 	// Common fields
@@ -566,7 +568,7 @@ func DirInsert(view LedgerView, dirKey keylet.Keylet, itemKey [32]byte, preserve
 		return nil, err
 	}
 	if rootData == nil {
-		return nil, fmt.Errorf("%w: root is not a DirectoryNode", ErrMalformedDirectory)
+		return nil, ErrDirectoryRootOccupied
 	}
 	root, err := ParseDirectoryNode(rootData)
 	if err != nil {

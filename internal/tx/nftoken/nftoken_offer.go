@@ -9,6 +9,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 )
 
 // errOfferDirRemove reports that an NFTokenOffer could not be removed from one
@@ -191,6 +192,26 @@ func tokenOfferReserve(ctx *tx.ApplyContext) (uint64, bool) {
 	return ctx.AccountReserve(ctx.Account.OwnerCount + 1), true
 }
 
+func ownerRootInsertError(view tx.LedgerView, dirKey keylet.Keylet) error {
+	tracker, ok := view.(interface{ IsTracked([32]byte) bool })
+	if !ok || tracker.IsTracked(dirKey.Key) {
+		return state.ErrDirectoryRootOccupied
+	}
+	data, err := view.Read(keylet.Keylet{Key: dirKey.Key, Type: entry.TypeAny})
+	if err != nil {
+		return err
+	}
+	entryType, err := state.DecodeType(data)
+	if err != nil {
+		return state.ErrMalformedDirectory
+	}
+	occupant := entry.New(entryType)
+	if occupant == nil || occupant.Decode(data) != nil {
+		return state.ErrMalformedDirectory
+	}
+	return ledger.ErrParentEntryExists
+}
+
 func tokenOfferCreateApply(
 	ctx *tx.ApplyContext,
 	tokenID [32]byte,
@@ -209,11 +230,16 @@ func tokenOfferCreateApply(
 	offerKey := keylet.NFTokenOffer(accountID, seqProxy)
 
 	ownerDirKey := keylet.OwnerDir(accountID)
-	ownerDirResult, err := state.DirInsert(ctx.View, ownerDirKey, offerKey.Key, false, func(dir *state.DirectoryNode) {
+	ownerDirResult, ownerErr := state.DirInsert(ctx.View, ownerDirKey, offerKey.Key, false, func(dir *state.DirectoryNode) {
 		dir.Owner = accountID
 	})
-	if err != nil {
-		return offerInsertError(ctx, "insert NFTokenOffer in owner directory", err)
+	if errors.Is(ownerErr, state.ErrDirectoryRootOccupied) {
+		ownerErr = ownerRootInsertError(ctx.View, ownerDirKey)
+	}
+	// An uncached parent collision is discovered when the staged insert commits.
+	// The token directory can still reject the offer before that point.
+	if ownerErr != nil && !errors.Is(ownerErr, ledger.ErrParentEntryExists) {
+		return offerInsertError(ctx, "insert NFTokenOffer in owner directory", ownerErr)
 	}
 
 	var tokenDirKey keylet.Keylet
@@ -226,12 +252,16 @@ func tokenOfferCreateApply(
 		tokenDirKey = keylet.NFTBuys(tokenID)
 		dirFlags = lsfNFTokenBuyOffers
 	}
+
 	tokenDirResult, err := state.DirInsert(ctx.View, tokenDirKey, offerKey.Key, false, func(dir *state.DirectoryNode) {
 		dir.Flags = dirFlags
 		dir.NFTokenID = tokenID
 	})
 	if err != nil {
 		return offerInsertError(ctx, "insert NFTokenOffer in token directory", err)
+	}
+	if ownerErr != nil {
+		return offerInsertError(ctx, "insert NFTokenOffer in owner directory", ownerErr)
 	}
 
 	offerData, err := serializeNFTokenOfferRaw(
