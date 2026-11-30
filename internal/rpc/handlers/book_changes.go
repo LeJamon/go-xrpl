@@ -288,7 +288,10 @@ func accumulateBookChanges(changes map[string]*bookChange, txJSON, metadata map[
 		if second.IsZero() {
 			continue
 		}
-		rate := state.DivideNoIssue(first, second)
+		rate, ok := bookChangeRate(first, second)
+		if !ok {
+			continue
+		}
 		if first.IsNegative() {
 			first = first.Negate()
 		}
@@ -425,4 +428,18 @@ func formatBookAmount(amount state.Amount) string {
 		return amount.Value()
 	}
 	return amount.IOU().NumberString()
+}
+
+// bookChangeRate reports no rate when the division overflows; the change is
+// then skipped, as when rippled's divide throws std::overflow_error.
+func bookChangeRate(first, second state.Amount) (rate state.Amount, ok bool) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if recovered != "overflow in muldiv" && recovered != "XRPLNumber→IOUAmountValue overflow" {
+				panic(recovered)
+			}
+			ok = false
+		}
+	}()
+	return state.DivideNoIssue(first, second), true
 }

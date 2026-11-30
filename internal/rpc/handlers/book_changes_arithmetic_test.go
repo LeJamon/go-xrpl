@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 )
 
 func TestComputeBookChangesCanonicalArithmeticAndRendering(t *testing.T) {
@@ -120,4 +122,45 @@ func validBookChangesTxJSON() map[string]any {
 		"SigningPubKey":   "",
 		"TransactionType": "AccountSet",
 	}
+}
+
+func TestComputeBookChangesSkipsOverflowingRate(t *testing.T) {
+	const issuer = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	amount := func(currency, value string) map[string]any {
+		return map[string]any{"currency": currency, "issuer": issuer, "value": value}
+	}
+	offer := func(gets, pays map[string]any, finalGets, finalPays map[string]any) map[string]any {
+		return map[string]any{"ModifiedNode": map[string]any{
+			"LedgerEntryType": "Offer",
+			"PreviousFields":  map[string]any{"TakerGets": gets, "TakerPays": pays},
+			"FinalFields":     map[string]any{"TakerGets": finalGets, "TakerPays": finalPays},
+		}}
+	}
+	transaction := validBookChangesTxJSON()
+	metadata := map[string]any{"AffectedNodes": []any{
+		offer(amount("AAA", "2e80"), amount("BBB", "2e-81"), amount("AAA", "1e80"), amount("BBB", "1e-81")),
+		offer(amount("CCC", "4"), amount("DDD", "2"), amount("CCC", "2"), amount("DDD", "1")),
+	}}
+	blob, err := json.Marshal(StoredTransaction{TxJSON: transaction, Meta: metadata})
+	require.NoError(t, err)
+
+	ledger := mptBookChangesLedger{blob: blob}
+	result := ComputeBookChanges(ledger)
+	require.Equal(t, result, computeBookChangesFromTransactions(ledger, []BookChangesTransaction{{
+		Transaction: transaction,
+		Metadata:    metadata,
+	}}))
+	changes := result["changes"].([]map[string]any)
+	require.Len(t, changes, 1)
+	require.Equal(t, issuer+"/CCC", changes[0]["currency_a"])
+	require.Equal(t, issuer+"/DDD", changes[0]["currency_b"])
+	require.Equal(t, "2", changes[0]["close"])
+}
+
+func TestBookChangeRatePropagatesNonOverflowPanics(t *testing.T) {
+	one, err := state.NewIssuedAmountFromDecimalString("1", "USD", "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh")
+	require.NoError(t, err)
+	zero, err := state.NewIssuedAmountFromDecimalString("0", "USD", "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh")
+	require.NoError(t, err)
+	require.PanicsWithValue(t, "division by zero", func() { bookChangeRate(one, zero) })
 }
