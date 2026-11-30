@@ -436,12 +436,20 @@ func (s *Service) buildBookOffer(
 	ownerFundsLimit := ownerFunds
 	if rate != tx.TransferRateParity && !ownerOwnsIssue && taker != getsIssuer {
 		offerRate = rate
-		ownerFundsLimit = ownerFunds.MulRatioWithNumberContext(
-			tx.TransferRateParity,
-			rate,
-			false,
-			numberContext,
-		)
+		if ownerFunds.IsMPT() {
+			ownerFundsLimit = ownerFunds.MulRatioWithNumberContext(
+				tx.TransferRateParity,
+				rate,
+				false,
+				numberContext,
+			)
+		} else {
+			ownerFundsLimit = ownerFunds.DivWithNumberContext(
+				tx.NewIssuedAmount(int64(rate), -9, "", ""),
+				numberContext,
+				false,
+			)
+		}
 	}
 
 	var takerGetsFunded tx.Amount
