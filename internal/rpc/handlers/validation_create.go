@@ -125,18 +125,27 @@ func parseGenericSeed(secret string) ([]byte, bool) {
 	return hash[:16], true
 }
 
-// isKeyOrAccountToken reports whether secret base58-decodes as an account
-// address or a public/private key — the five token types rippled's
-// parseGenericSeed rejects before treating the input as a seed.
+// isKeyOrAccountToken reports whether secret is an account ID, a node or
+// account public key, or a node or account secret key: the five tokens
+// rippled parseGenericSeed rejects (Seed.cpp:83-90). Each parse checks the
+// payload size, and a public key also needs a valid key type byte.
 func isKeyOrAccountToken(secret string) bool {
-	for _, prefix := range []byte{
-		addresscodec.AccountAddressPrefix,   // AccountID (r...)
-		addresscodec.NodePublicKeyPrefix,    // NodePublic (n...)
-		addresscodec.AccountPublicKeyPrefix, // AccountPublic (a...)
-		addresscodec.NodePrivateKeyPrefix,   // NodePrivate (p...)
-		addresscodec.AccountSecretKeyPrefix, // AccountSecret (p...)
+	for _, token := range []struct {
+		prefix    byte
+		size      int
+		publicKey bool
+	}{
+		{addresscodec.AccountAddressPrefix, 20, false},
+		{addresscodec.NodePublicKeyPrefix, 33, true},
+		{addresscodec.AccountPublicKeyPrefix, 33, true},
+		{addresscodec.NodePrivateKeyPrefix, 32, false},
+		{addresscodec.AccountSecretKeyPrefix, 32, false},
 	} {
-		if _, err := addresscodec.Decode(secret, []byte{prefix}); err == nil {
+		payload, err := addresscodec.Decode(secret, []byte{token.prefix})
+		if err != nil || len(payload) != token.size {
+			continue
+		}
+		if !token.publicKey || payload[0] == 0xED || payload[0] == 0x02 || payload[0] == 0x03 {
 			return true
 		}
 	}
