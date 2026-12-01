@@ -367,7 +367,13 @@ func getAMMOfferStartWithTakerGets(m numberMath, poolIn, poolOut tx.Amount, qual
 	oneOverF := m.one().Div(f)
 	oneMinusOneOverF := m.sub(m.one(), oneOverF)
 	bTerm1 := nPoolIn.Mul(oneMinusOneOverF).Div(qRate)
-	bTerm2 := two.Mul(nPoolOut)
+	var bTerm2 state.XRPLNumber
+	if poolOut.IsNative() {
+		// 2 * pool.out is an exact XRP amount before it meets a Number.
+		bTerm2 = m.fromAmount(state.NewXRPAmountFromInt(2*poolOut.Drops()), state.RoundToNearest)
+	} else {
+		bTerm2 = two.Mul(nPoolOut)
+	}
 	b := m.sub(bTerm1, bTerm2)
 
 	// c = poolOut^2 - poolIn * poolOut / quality.rate()
