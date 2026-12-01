@@ -363,6 +363,47 @@ func TestValidationCreateEmptySecret(t *testing.T) {
 	assert.Equal(t, rpcerrors.RpcBAD_SEED, rpcErr.Code)
 }
 
+func TestValidationCreateSecretConversion(t *testing.T) {
+	method := &handlers.ValidationCreateMethod{}
+	ctx := &types.RpcContext{
+		Context:    context.Background(),
+		Role:       types.RoleAdmin,
+		ApiVersion: types.ApiVersion1,
+	}
+
+	for _, tc := range []struct {
+		secret     string
+		passphrase string
+	}{
+		{secret: `true`, passphrase: "true"},
+		{secret: `7`, passphrase: "7"},
+		{secret: `-7`, passphrase: "-7"},
+		{secret: `1.5`, passphrase: "1.500000"},
+	} {
+		t.Run("scalar secret "+tc.secret, func(t *testing.T) {
+			result, rpcErr := method.Handle(ctx, json.RawMessage(`{"secret":`+tc.secret+`}`))
+			require.Nil(t, rpcErr)
+			want := callValidationCreate(t, method, ctx, tc.passphrase)
+			assert.Equal(t, want, result.(map[string]any))
+		})
+	}
+
+	t.Run("null secret", func(t *testing.T) {
+		_, rpcErr := method.Handle(ctx, json.RawMessage(`{"secret":null}`))
+		require.NotNil(t, rpcErr)
+		assert.Equal(t, rpcerrors.RpcBAD_SEED, rpcErr.Code)
+	})
+
+	for _, secret := range []string{`[]`, `["masterpassphrase"]`, `{}`} {
+		t.Run("container secret "+secret, func(t *testing.T) {
+			result, rpcErr := method.Handle(ctx, json.RawMessage(`{"secret":`+secret+`}`))
+			assert.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
+		})
+	}
+}
+
 // TestValidationCreateAdminOnly tests that validation_create requires admin role.
 // Reference: rippled — validation_create is an admin-only method.
 func TestValidationCreateAdminOnly(t *testing.T) {
