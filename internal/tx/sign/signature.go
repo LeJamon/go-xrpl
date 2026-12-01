@@ -899,7 +899,6 @@ func CalculateBaseFee(transaction txcore.Transaction, view txcore.ReadOnlyLedger
 	view = txcore.NewReadOnlyLedgerView(view)
 
 	if transaction.TxType() == txcore.TypeRegularKeySet && view != nil &&
-		transaction.GetCommon().GetFlags()&txcore.TfInnerBatchTxn == 0 &&
 		txcore.SignedWithMasterKey(config.SkipSignatureVerification, transaction.GetCommon()) {
 		accountID, err := state.DecodeAccountID(transaction.GetCommon().Account)
 		if err == nil {

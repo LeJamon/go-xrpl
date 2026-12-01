@@ -12,9 +12,6 @@ func SetRegularKeyFeeWaived(skipSigVerification bool, common *Common, account *s
 	if common == nil || account == nil {
 		return false
 	}
-	if common.GetFlags()&TfInnerBatchTxn != 0 {
-		return false
-	}
 	// One-shot discount: once lsfPasswordSpent is set the master key must pay
 	// the full fee until a fee-paying transaction clears it.
 	if account.Flags&state.LsfPasswordSpent != 0 {
