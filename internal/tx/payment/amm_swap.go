@@ -117,11 +117,8 @@ func swapAssetIn(m numberMath, poolIn, poolOut, assetIn tx.Amount, tfee uint16, 
 		return m.toAmount(swapOut, poolOut, state.RoundDownward)
 	}
 
-	// Pre-fixAMMv1_1: simple formula using Number arithmetic throughout.
-	// In rippled, pool.in/pool.out/assetIn are all Number types, so all
-	// operations (*, /, +, -) use Number::operator which has 16-digit
-	// mantissa with guard-based rounding. We must use numberMul/numberDiv
-	// (not Amount.Mul/Amount.Div which use STAmount::multiply/divide).
+	// Pre-fixAMMv1_1: every operation has a Number operand, so the whole
+	// formula is Number arithmetic.
 	// Reference: rippled AMMHelpers.h swapAssetIn() pre-amendment path
 	fMult := m.feeMult(tfee, state.RoundToNearest)
 	assetFee := nAssetIn.Mul(fMult)
@@ -150,7 +147,6 @@ func SwapAssetOut(poolIn, poolOut, assetOut tx.Amount, tfee uint16, fixAMMv1_1 b
 func swapAssetOut(m numberMath, poolIn, poolOut, assetOut tx.Amount, tfee uint16, fixAMMv1_1 bool) tx.Amount {
 	nPoolIn := m.fromAmount(poolIn, state.RoundToNearest)
 	nPoolOut := m.fromAmount(poolOut, state.RoundToNearest)
-	nAssetOut := m.fromAmount(assetOut, state.RoundToNearest)
 
 	if fixAMMv1_1 {
 		// Each sub-computation rounds to favor the AMM (maximize input),
@@ -161,16 +157,13 @@ func swapAssetOut(m numberMath, poolIn, poolOut, assetOut tx.Amount, tfee uint16
 		numerator := nPoolIn.MulRounded(nPoolOut, state.RoundUpward)
 
 		// Number::setround(Number::downward)
-		denom := m.subRounded(nPoolOut, nAssetOut, state.RoundDownward)
-		// pool.out - assetOut is an amount of poolOut's type, so an IOU
-		// difference is held at IOUAmount precision.
-		denom = m.fromAmount(m.toAmount(denom, poolOut, state.RoundDownward), state.RoundDownward)
-		if denom.Signum() <= 0 {
+		poolOutLeft := poolOutDifference(m, poolOut, assetOut, state.RoundDownward)
+		if poolOutLeft.Signum() <= 0 {
 			return toMaxAmount(poolIn)
 		}
 
 		// Number::setround(Number::upward)
-		ratio := numerator.DivRounded(denom, state.RoundUpward)
+		ratio := numerator.DivRounded(m.fromAmount(poolOutLeft, state.RoundUpward), state.RoundUpward)
 		numerator2 := m.subRounded(ratio, nPoolIn, state.RoundUpward)
 		fee := m.fee(tfee, state.RoundUpward)
 
@@ -187,14 +180,12 @@ func swapAssetOut(m numberMath, poolIn, poolOut, assetOut tx.Amount, tfee uint16
 		return m.toAmount(swapIn, poolIn, state.RoundUpward)
 	}
 
-	// Pre-fixAMMv1_1: simple formula using Number arithmetic throughout.
-	// In rippled, pool.in/pool.out/assetOut are all Number types, so all
-	// operations use Number::operator (16-digit mantissa, guard-based).
-	// We must use numberMul/numberDiv (not Amount.Mul/Amount.Div).
+	// Pre-fixAMMv1_1: the products and quotients are Number arithmetic, but
+	// pool.out - assetOut is computed in the pool amount type.
 	// Reference: rippled AMMHelpers.h swapAssetOut() pre-amendment path
 	fMult := m.feeMult(tfee, state.RoundToNearest)
-	denom := m.sub(nPoolOut, nAssetOut)
-	if denom.IsZero() || denom.Signum() < 0 {
+	denom := m.fromAmount(poolOutDifference(m, poolOut, assetOut, state.RoundToNearest), state.RoundToNearest)
+	if denom.Signum() <= 0 {
 		return toMaxAmount(poolIn)
 	}
 	numerator := nPoolIn.Mul(nPoolOut)
@@ -205,6 +196,15 @@ func swapAssetOut(m numberMath, poolIn, poolOut, assetOut tx.Amount, tfee uint16
 		return zeroLikeAmount(poolIn)
 	}
 	return m.toAmountWithNativeRounding(result, poolIn, state.RoundUpward, state.RoundToNearest)
+}
+
+// poolOutDifference returns pool.out - assetOut computed in the pool amount type.
+func poolOutDifference(m numberMath, poolOut, assetOut tx.Amount, mode state.RoundingMode) tx.Amount {
+	diff, err := poolOut.SubWithNumberContext(assetOut, m.ctx, mode)
+	if err != nil {
+		panic(err)
+	}
+	return diff
 }
 
 // SolveQuadraticEq computes (-b + sqrt(b^2 - 4*a*c)) / (2*a).
