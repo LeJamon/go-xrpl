@@ -38,9 +38,12 @@ func (m *SubmitMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (re
 
 	if hasTxBlob {
 		projectionPath = txprojection.PathCanonical
-		blobHex, ok := submitJSONString(rawParams["tx_blob"])
-		if !ok || blobHex == "" {
-			return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+		blobHex, rpcErr := jsonCppStringValue(rawParams["tx_blob"])
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
+		if len(blobHex)%2 != 0 {
+			blobHex = "0" + blobHex
 		}
 		rawBlob, decodeErr := hex.DecodeString(blobHex)
 		if decodeErr != nil || len(rawBlob) == 0 {
@@ -198,17 +201,6 @@ func parseSubmitFailHard(raw json.RawMessage) (bool, *rpcerrors.RpcError) {
 		return false, nil
 	}
 	return false, rpcerrors.RpcErrorExpectedField("fail_hard", "boolean")
-}
-
-func submitJSONString(raw json.RawMessage) (string, bool) {
-	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return "", false
-	}
-	var value string
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return "", false
-	}
-	return value, true
 }
 
 // CalculateTxHash calculates the hash of a signed transaction

@@ -511,25 +511,9 @@ func TestSubmitMethodErrorValidation(t *testing.T) {
 			expectedCode:  rpcerrors.RpcINVALID_PARAMS,
 		},
 		{
-			name: "Invalid tx_blob type - integer",
-			params: map[string]any{
-				"tx_blob": 12345,
-			},
-			expectedError: "Invalid parameters",
-			expectedCode:  rpcerrors.RpcINVALID_PARAMS,
-		},
-		{
 			name: "Invalid tx_blob type - boolean",
 			params: map[string]any{
 				"tx_blob": true,
-			},
-			expectedError: "Invalid parameters",
-			expectedCode:  rpcerrors.RpcINVALID_PARAMS,
-		},
-		{
-			name: "Invalid tx_blob type - array",
-			params: map[string]any{
-				"tx_blob": []string{"hex1", "hex2"},
 			},
 			expectedError: "Invalid parameters",
 			expectedCode:  rpcerrors.RpcINVALID_PARAMS,
