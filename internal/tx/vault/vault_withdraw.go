@@ -193,13 +193,9 @@ func (v *VaultWithdraw) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineCon
 		return ter.TecPSEUDO_ACCOUNT
 	}
 
-	// canWithdraw's trust-limit branch is exempt for the share MPT, so a
-	// share-denominated withdrawal pre-amendment skipped the destination's IOU
-	// trust limit entirely. Post-fixCleanup3_1_3 the shares are converted to the
-	// equivalent asset amount so the limit is enforced. Integral (XRP/MPT) vault
-	// assets stay exempt either way — only an IOU asset needs the conversion.
-	if config.RequireRules().Enabled(amendment.FeatureFixCleanup3_1_3) && v.amountIsShares(vd) &&
-		!isNativeAsset(vd.Asset) && !vd.AssetIsMPT {
+	// canWithdraw exempts share amounts from the trust limit, so convert them to
+	// the redeemed asset first; an out-of-range payout then fails here.
+	if config.RequireRules().Enabled(amendment.FeatureFixCleanup3_1_3) && v.amountIsShares(vd) {
 		if res := v.canWithdrawShares(view, vd, accountID, dstID, config); res != ter.TesSUCCESS {
 			return res
 		}
@@ -286,7 +282,7 @@ func (v *VaultWithdraw) canWithdrawShares(
 }
 
 // sharesToAssetAmount converts the share-denominated withdrawal Amount into the
-// equivalent IOU asset amount, so the destination trust-line limit can be
+// equivalent vault asset amount, so the destination trust-line limit can be
 // enforced. Reference: rippled VaultWithdraw::preclaim sharesToAssetsWithdraw.
 func (v *VaultWithdraw) sharesToAssetAmount(
 	vd *vaultData,
@@ -313,7 +309,23 @@ func (v *VaultWithdraw) sharesToAssetAmount(
 		sharesN,
 		asset.IsNative() || asset.IsMPT(),
 	)
+	switch {
+	case asset.IsNative():
+		drops := assetsN.ToInt64WithMode(state.RoundToNearest)
+		if aboveNativeMax(drops) {
+			return tx.Amount{}, ter.TefEXCEPTION
+		}
+		return state.NewXRPAmountFromInt(drops), ter.TesSUCCESS
+	case asset.IsMPT():
+		return state.NewMPTAmountWithIssuanceID(assetsN.ToInt64WithMode(state.RoundToNearest), "", asset.MPTIssuanceID), ter.TesSUCCESS
+	}
 	return state.NewIssuedAmountFromValue(assetsN.Mantissa(), assetsN.Exponent(), vd.Asset.Currency, vd.Asset.Issuer), ter.TesSUCCESS
+}
+
+// aboveNativeMax reports an XRP payout rippled cannot build as an STAmount; it
+// throws a non-overflow exception there, so the result is tefEXCEPTION.
+func aboveNativeMax(drops int64) bool {
+	return uint64(drops) > state.MaxNativeDrops
 }
 
 func assetWithdrawalAmounts(
@@ -395,7 +407,7 @@ func (v *VaultWithdraw) withdrawalAmounts(
 	// XRP cap are an unrecoverable amount-construction failure.
 	if integral {
 		units := assetsWithdrawnN.ToInt64WithMode(state.RoundTowardsZero)
-		if asset.IsNative() && uint64(units) > state.MaxNativeDrops {
+		if asset.IsNative() && aboveNativeMax(units) {
 			return assetsTotalN, availN, assetsWithdrawnN, 0, fix320, ter.TefEXCEPTION
 		}
 	}
