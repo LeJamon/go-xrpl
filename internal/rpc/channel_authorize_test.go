@@ -382,6 +382,7 @@ func TestChannelAuthorize_ZeroSeedCredentials(t *testing.T) {
 		`"secret":"0"`,
 		`"passphrase":"0","key_type":"secp256k1"`,
 		`"seed_hex":"0","key_type":"secp256k1"`,
+		`"secret":"0\u0000x"`,
 	} {
 		t.Run(credentials, func(t *testing.T) {
 			params := json.RawMessage(`{` + credentials + `,"channel_id":"5DB01B7FFED6B67E6B0414DED11E051D2EE2B7619CE0EAA6286D67A3A4D5BDB3","amount":"1000"}`)

@@ -294,6 +294,13 @@ func TestWalletPropose_SeedResolution(t *testing.T) {
 		{name: "node public token with a bad key type byte is a passphrase", params: `{"passphrase":"n9Q4jQEShZ8NRw7RrexfHeEdqkULxyfZAJerUATaN44xFj8kFvfV"}`, account: "rUWvbmF4QDxf3YP65kzwmgRdoBcY1qbgbn", keyType: "secp256k1", masterSeed: "ssPDkUiFQCK1fAi13D6AE3JBgbMZU", warning: highEntropy},
 		{name: "account token with 21 bytes is a passphrase", params: `{"passphrase":"rrrrrrrrrrrrrrrrrrrrrra5oA2D"}`, account: "rnUhcfhUyk9AWExXx7T4ujev3YvrBPTTrJ", keyType: "secp256k1", masterSeed: "ssxhxds6xAcFNSvYAWWq8Q5n4qW2p", warning: lowEntropy},
 		{name: "node private token with 31 bytes is a passphrase", params: `{"passphrase":"EaVqCfJH8V5GfEMHPPKsTYQic3sWx3cRC2meqTRvpm8ViZArZ"}`, account: "r4bPFZBAb4ZorCyeYAHbxocpaAqiDiPMtQ", keyType: "secp256k1", masterSeed: "snwXSuar8Z8zkTQuK6RnQ3v1dWSkJ", warning: highEntropy},
+		{name: "passphrase cut at NUL", params: `{"passphrase":"0\u0000x"}`, account: "rGCkuB7PBr5tNy68tPEABEtcdno4hE6Y7f", keyType: "secp256k1", masterSeed: "sp6JS7f14BuwFY8Mw6bTtLKWauoUs", warning: lowEntropy},
+		{name: "seed cut at NUL", params: `{"seed":"` + aliceSeed + `\u0000x"}`, account: aliceAccount, keyType: "secp256k1", masterSeed: aliceSeed},
+		{name: "seed_hex cut at NUL", params: `{"seed_hex":"0\u0000zz"}`, account: "rGCkuB7PBr5tNy68tPEABEtcdno4hE6Y7f", keyType: "secp256k1", masterSeed: "sp6JS7f14BuwFY8Mw6bTtLKWauoUs"},
+		{name: "Ed25519 passphrase cut at NUL", params: `{"passphrase":"` + aliceEdSeed + `\u0000x"}`, account: aliceEdAcct, keyType: "ed25519", masterSeed: aliceSeed},
+		{name: "Ed25519 seed cut at NUL", params: `{"seed":"` + aliceEdSeed + `\u0000x"}`, account: aliceEdAcct, keyType: "ed25519", masterSeed: aliceSeed},
+		{name: "key_type cut at NUL", params: `{"key_type":"ed25519\u0000x","seed_hex":"0"}`, account: "r9zRhGr7b6xPekLvT6wP4qNdWMryaumZS7", keyType: "ed25519", masterSeed: "sp6JS7f14BuwFY8Mw6bTtLKWauoUs"},
+		{name: "warning reads the passphrase cut at NUL", params: `{"passphrase":"a\u0000Zq8#vP2!mK9@xL4$wR7^tN1&yB6*cJ3"}`, account: "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA", keyType: "secp256k1", masterSeed: "ss3ZBtHP76JCkoQAt6Pq9hyGE4Kuf", warning: lowEntropy},
 	}
 
 	handler := &handlers.WalletProposeMethod{}
@@ -394,6 +401,10 @@ func TestWalletPropose_SeedErrors(t *testing.T) {
 		{name: "non-string passphrase", params: `{"passphrase":5}`, code: rpcerrors.RpcINVALID_PARAMS, message: "Invalid field 'passphrase', not string."},
 		{name: "non-string key type", params: `{"key_type":5}`, code: rpcerrors.RpcINVALID_PARAMS, message: "Invalid field 'key_type', not string."},
 		{name: "key type is case sensitive", params: `{"key_type":"ED25519","passphrase":"x"}`, code: rpcerrors.RpcINVALID_PARAMS, message: "Invalid parameters."},
+		{name: "passphrase starting with NUL", params: `{"passphrase":"\u0000abc"}`, code: rpcerrors.RpcBAD_SEED, message: "Disallowed seed."},
+		{name: "seed starting with NUL", params: `{"seed":"\u0000shEonzD7pxzzjWbWBWD9jRfk1QJYu"}`, code: rpcerrors.RpcBAD_SEED, message: "Disallowed seed."},
+		{name: "seed_hex of a NUL", params: `{"seed_hex":"\u0000"}`, code: rpcerrors.RpcBAD_SEED, message: "Disallowed seed."},
+		{name: "key type starting with NUL", params: `{"key_type":"\u0000ed25519","seed_hex":"0"}`, code: rpcerrors.RpcINVALID_PARAMS, message: "Invalid parameters."},
 	}
 
 	handler := &handlers.WalletProposeMethod{}
@@ -557,6 +568,27 @@ func TestSign_CredentialFieldPresence(t *testing.T) {
 			message:     "Disallowed seed.",
 		},
 		{
+			name:        "secret starting with NUL",
+			apiVersion:  types.ApiVersion1,
+			credentials: `"secret":"\u0000abc"`,
+			code:        rpcerrors.RpcBAD_SEED,
+			message:     "Invalid field 'secret'.",
+		},
+		{
+			name:        "passphrase starting with NUL",
+			apiVersion:  types.ApiVersion1,
+			credentials: `"passphrase":"\u0000abc","key_type":"secp256k1"`,
+			code:        rpcerrors.RpcBAD_SEED,
+			message:     "Disallowed seed.",
+		},
+		{
+			name:        "key_type starting with NUL",
+			apiVersion:  types.ApiVersion1,
+			credentials: `"seed_hex":"0","key_type":"\u0000ed25519"`,
+			code:        rpcerrors.RpcINVALID_PARAMS,
+			message:     "Invalid field 'key_type'.",
+		},
+		{
 			name:        "ed seed rejects explicit secp key type",
 			apiVersion:  types.ApiVersion2,
 			credentials: `"seed":"sEdTzRkEgPoxDG1mJ6WkSucHWnMkm1H","key_type":"secp256k1"`,
@@ -614,6 +646,13 @@ func TestSign_ZeroSeedCredentials(t *testing.T) {
 		{name: "seed_hex", account: secpAccount, credentials: map[string]any{"seed_hex": "0", "key_type": "secp256k1"}, publicKey: secpKey},
 		{name: "Ed25519 seed_hex", account: edAccount, credentials: map[string]any{"seed_hex": "0", "key_type": "ed25519"}, publicKey: edKey},
 		{name: "sign_for secret", signFor: true, account: secpAccount, credentials: map[string]any{"secret": "0"}, publicKey: secpKey},
+		{name: "secret cut at NUL", account: secpAccount, credentials: map[string]any{"secret": "0\x00x"}, publicKey: secpKey},
+		{name: "passphrase cut at NUL", account: secpAccount, credentials: map[string]any{"passphrase": "0\x00x", "key_type": "secp256k1"}, publicKey: secpKey},
+		{name: "seed cut at NUL", account: secpAccount, credentials: map[string]any{"seed": "sp6JS7f14BuwFY8Mw6bTtLKWauoUs\x00x", "key_type": "secp256k1"}, publicKey: secpKey},
+		{name: "seed_hex cut at NUL", account: secpAccount, credentials: map[string]any{"seed_hex": "0\x00x", "key_type": "secp256k1"}, publicKey: secpKey},
+		{name: "key_type cut at NUL", account: edAccount, credentials: map[string]any{"seed_hex": "0\x00x", "key_type": "ed25519\x00x"}, publicKey: edKey},
+		{name: "Ed25519 secret cut at NUL", account: "rwSSkb6d767oywc87bYSeHhpzmUhwQRRdm", credentials: map[string]any{"secret": "sEdTi8ntuTcRaJnYLjaCV4CAeURcHVD\x00x"}, publicKey: "ED68C86FDDFED0909B4F7BC5477617BBEB05DAEF9C4D71C1114B30F2F85304523F"},
+		{name: "sign_for secret cut at NUL", signFor: true, account: secpAccount, credentials: map[string]any{"secret": "0\x00x"}, publicKey: secpKey},
 	}
 
 	for _, tc := range tests {
