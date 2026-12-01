@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 
@@ -166,27 +165,27 @@ func ledgerDataLimit(params map[string]json.RawMessage, binary, unlimited bool) 
 		return uint32(maxLimit), nil
 	}
 
-	value := string(raw)
-	if strings.ContainsAny(value, ".eE") || value == "" || value == "null" || value == "true" || value == "false" {
-		return 0, rpcerrors.RpcErrorExpectedField("limit", "integer")
-	}
-	if strings.HasPrefix(value, "-") {
-		if _, err := strconv.ParseInt(value, 10, 64); err != nil {
-			return 0, rpcerrors.RpcErrorExpectedField("limit", "integer")
-		}
-		return uint32(maxLimit), nil
-	}
-	parsed, err := strconv.ParseUint(value, 10, 64)
+	value, err := decodeRawJSONValue(raw)
 	if err != nil {
 		return 0, rpcerrors.RpcErrorExpectedField("limit", "integer")
 	}
-	if parsed > math.MaxInt32 {
-		return 0, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+	switch value := value.(type) {
+	case bool:
+	case json.Number:
+		if strings.ContainsAny(value.String(), ".eE") {
+			return 0, rpcerrors.RpcErrorExpectedField("limit", "integer")
+		}
+	default:
+		return 0, rpcerrors.RpcErrorExpectedField("limit", "integer")
 	}
-	if !unlimited && parsed > maxLimit {
-		parsed = maxLimit
+	limit, ok := jsonCppIntRaw(raw)
+	if !ok {
+		return 0, rpcerrors.RpcErrorInternal()
 	}
-	return uint32(parsed), nil
+	if limit < 0 || (!unlimited && uint64(limit) > maxLimit) {
+		return uint32(maxLimit), nil
+	}
+	return uint32(limit), nil
 }
 
 func ledgerDataEntryType(params map[string]json.RawMessage) (entry.Type, *rpcerrors.RpcError) {

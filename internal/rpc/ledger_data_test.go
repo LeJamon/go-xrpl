@@ -279,14 +279,14 @@ func TestLedgerDataLimitClamping(t *testing.T) {
 		})
 	}
 
-	t.Run("Limit above signed 32-bit range is rejected", func(t *testing.T) {
+	t.Run("Limit above signed 32-bit range is an internal error", func(t *testing.T) {
 		originalRole := ctx.Role
 		ctx.Role = types.RoleAdmin
 		t.Cleanup(func() { ctx.Role = originalRole })
 		result, rpcErr := method.Handle(ctx, json.RawMessage(`{"ledger_index":"current","limit":2147483648}`))
 		assert.Nil(t, result)
 		require.NotNil(t, rpcErr)
-		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+		assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
 	})
 }
 
