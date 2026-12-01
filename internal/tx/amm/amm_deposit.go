@@ -869,55 +869,17 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 		}
 	}
 
-	// Check computed deposit amounts are positive (rippled's checkBalance lambda).
-	// In rippled deposit(), checkBalance rejects amounts <= 0 (beast::zero).
-	// For the primary deposit amount, checkBalance is always called.
-	// For the second deposit amount, checkBalance is only called when amount2Deposit
-	// is not nullopt (i.e., in two-asset modes like tfLPToken, tfTwoAsset).
-	// In single-asset modes, amount2Deposit is nullopt and checkBalance is skipped.
-	// Reference: rippled AMMDeposit.cpp deposit() lines 512-514, 566-572, 590-598
 	isXRP1 := isXRPAsset(a.Asset)
 	isXRP2 := isXRPAsset(a.Asset2)
-	checkBalancePositive := func(amt tx.Amount, isXRP bool) ter.Result {
-		if amt.IsNegative() || amt.IsZero() {
-			return ter.TemBAD_AMOUNT
-		}
-		// For XRP, the IOU representation may be non-zero but convert to 0 drops.
-		// rippled's checkBalance uses beast::zero comparison after Number → STAmount conversion.
-		if isXRP && amt.Drops() <= 0 {
-			return ter.TemBAD_AMOUNT
-		}
-		return ter.TesSUCCESS
-	}
-	// Match rippled's deposit() checkBalance calling pattern:
-	// - For single-asset deposits: only check the deposited asset
-	//   (rippled passes amount2Deposit = nullopt for the non-deposited asset)
-	// - For two-asset deposits (tfLPToken, tfTwoAsset, tfTwoAssetIfEmpty):
-	//   check both amounts
-	// Reference: rippled AMMDeposit.cpp deposit() lines 566-598
-	if isSingleAssetDeposit {
-		if singleDepositIsAsset2 {
-			if r := checkBalancePositive(depositAmount2, isXRP2); r != ter.TesSUCCESS {
-				return r
-			}
-		} else {
-			if r := checkBalancePositive(depositAmount1, isXRP1); r != ter.TesSUCCESS {
-				return r
-			}
-		}
-	} else {
-		if r := checkBalancePositive(depositAmount1, isXRP1); r != ter.TesSUCCESS {
-			return r
-		}
-		if r := checkBalancePositive(depositAmount2, isXRP2); r != ter.TesSUCCESS {
-			return r
-		}
-	}
 
-	// Each asset's funds are checked immediately before it is sent, so reserve
-	// freed by the first send (an IOU line returning to default) counts toward
-	// the second asset's XRP sufficiency.
+	// Each asset is checked (positive, then funded) immediately before it is
+	// sent, so an unfunded first asset fails before a zero second amount, and
+	// reserve freed by the first send (an IOU line returning to default) counts
+	// toward the second asset's XRP sufficiency.
 	depositAsset := func(asset tx.Asset, amount tx.Amount, isXRP bool) ter.Result {
+		if amount.IsNegative() || amount.IsZero() || (isXRP && amount.Drops() <= 0) {
+			return ter.TemBAD_AMOUNT
+		}
 		if isXRP {
 			ownerCount := ctx.Account.OwnerCount
 			if !lptExists {
@@ -969,14 +931,17 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 		}
 		return ter.TesSUCCESS
 	}
+	// A single-asset deposit has no second amount to check or send; a
+	// computed zero in a two-asset deposit is still rejected.
 	type assetDeposit struct {
-		asset  tx.Asset
-		amount tx.Amount
-		isXRP  bool
+		asset   tx.Asset
+		amount  tx.Amount
+		isXRP   bool
+		present bool
 	}
 	deposits := [2]assetDeposit{
-		{a.Asset, depositAmount1, isXRP1},
-		{a.Asset2, depositAmount2, isXRP2},
+		{a.Asset, depositAmount1, isXRP1, !isSingleAssetDeposit || !singleDepositIsAsset2},
+		{a.Asset2, depositAmount2, isXRP2, !isSingleAssetDeposit || singleDepositIsAsset2},
 	}
 	// The Amount field's asset is sent first; without one, the AMM's own
 	// first asset is.
@@ -988,7 +953,7 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 		deposits[0], deposits[1] = deposits[1], deposits[0]
 	}
 	for _, d := range deposits {
-		if d.amount.IsZero() {
+		if !d.present {
 			continue
 		}
 		if result := depositAsset(d.asset, d.amount, d.isXRP); result != ter.TesSUCCESS {
