@@ -40,9 +40,10 @@ The registry snapshot contains:
 
 The four historical Go enum rows are `NickNameSet` (6), `Contract` (9),
 `SpinalTap` (11), and `HookSet` (22). The nine Go-only amendment rows are
-`Cosign`, `SmartEscrow`, `LendingProtocolV1_2`, `fixCleanup3_5_0`, and
+`Cosign`, `SmartEscrow`, `LendingProtocolV1_2`, and
 `ConfidentialMPTKeyRotation` (staged from rippled 3.5.0-rc1, unsupported),
-`InvariantsV1_1`, `NonFungibleTokensV1`, `fixNFTokenDirV1`, and
+`fixCleanup3_5_0` (from rippled 3.5.0-rc1, supported), `InvariantsV1_1`,
+`NonFungibleTokensV1`, `fixNFTokenDirV1`, and
 `fixNFTokenNegOffer`; there are no oracle-only amendments. The Go
 `EscrowCreate`, `EscrowFinish`, `LoanBrokerSet`, and `SetFee` formats follow
 rippled 3.5.0-rc1 and differ from their oracle rows, and the rc1

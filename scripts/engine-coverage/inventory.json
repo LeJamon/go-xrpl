@@ -29,7 +29,7 @@
   "source_sha256": {
     "protocol/transaction_type.go": "a617cca29503076ecdfe5688909273413ceca0a0dc7e27896a768e73a0db1469",
     "internal/tx/template.go": "6c0efd1b18d03bc9a85e8b2a784f242db2158ed5f9665cbe5a35ad4ada51c8cf",
-    "amendment/registry.go": "0ddd94d3f3f8cbc5ba011c1e8fe008570e1a366be968f673c53fc1e567a6ff62"
+    "amendment/registry.go": "f1f505d3f46d197b4b1007894f47aef28ec56b99d3ef8d2ee679d3a43fe6b6e4"
   },
   "engine": {
     "registry": {
@@ -2392,7 +2392,7 @@
       "go": {
         "name": "fixCleanup3_5_0",
         "kind": "fix",
-        "supported": "no",
+        "supported": "yes",
         "support_condition": null
       },
       "oracle": null,
