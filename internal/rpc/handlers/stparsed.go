@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -149,6 +150,11 @@ func validateSerializedLeaf(
 			parseJSONAmount = true
 		case map[string]any:
 			_, parseJSONAmount = typed["mpt_issuance_id"]
+			if issuer, ok := typed["issuer"].(string); ok && !parseJSONAmount {
+				if classic, ok := hexAccountToClassic(issuer); ok {
+					typed["issuer"] = classic
+				}
+			}
 		}
 		if parseJSONAmount {
 			raw, err := json.Marshal(value)
@@ -437,4 +443,20 @@ func signedMagnitude(value int64) (negative bool, magnitude uint64, ok bool) {
 		return true, uint64(-(value + 1)) + 1, true
 	}
 	return false, uint64(value), true
+}
+
+// hexAccountToClassic reads a non-zero 160-bit hex account like base_uint
+// parseHex and returns its classic address. rippled reads an amount issuer
+// with toIssuer, which tries parseHex before base58 (AccountID.cpp:172-181).
+// A zero account is not converted, so it keeps failing as it does today.
+func hexAccountToClassic(text string) (string, bool) {
+	decoded, ok := parseBaseUintHex(text, 20)
+	if !ok || bytes.Equal(decoded, make([]byte, 20)) {
+		return "", false
+	}
+	classic, err := addresscodec.EncodeAccountIDToClassicAddress(decoded)
+	if err != nil {
+		return "", false
+	}
+	return classic, true
 }
