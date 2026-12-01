@@ -365,10 +365,10 @@ func ledgerRequestHasSelector(params json.RawMessage) (bool, *rpcerrors.RpcError
 	}
 	if name == "ledger_hash" {
 		hash, ok := value.(string)
-		if !ok || len(hash) != 64 {
+		if !ok {
 			return false, rpcerrors.RpcErrorInvalidParams("Invalid field 'ledger_hash', not hex string.")
 		}
-		if _, err := hex.DecodeString(hash); err != nil {
+		if _, ok := parseUint256Hex(hash); !ok {
 			return false, rpcerrors.RpcErrorInvalidParams("Invalid field 'ledger_hash', not hex string.")
 		}
 		return true, nil
