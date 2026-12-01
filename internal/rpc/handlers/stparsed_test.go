@@ -164,6 +164,42 @@ func TestSerializedFieldParseMessageLeafValidation(t *testing.T) {
 			value:   "010",
 			message: "Field 'tx_json.Fee' has invalid data.",
 		},
+		{
+			name:    "path step account not a string",
+			field:   "Paths",
+			value:   []any{[]any{map[string]any{"account": json.Number("5")}}},
+			message: "Field 'tx_json.Paths[0][0].account' must be a string.",
+		},
+		{
+			name:    "path step issuer of two hex digits",
+			field:   "Paths",
+			value:   []any{[]any{map[string]any{"currency": "USD", "issuer": "00"}}},
+			message: "Field 'tx_json.Paths[0][0].issuer' has invalid data.",
+		},
+		{
+			name:    "path step account neither hex nor base58",
+			field:   "Paths",
+			value:   []any{[]any{map[string]any{"currency": "USD"}}, []any{map[string]any{"account": "rBADxxxx"}}},
+			message: "Field 'tx_json.Paths[1][0].account' has invalid data.",
+		},
+		{
+			name:    "path step with only a zero account",
+			field:   "Paths",
+			value:   []any{[]any{map[string]any{"account": "0"}}},
+			message: "Field 'tx_json.Paths' has invalid data.",
+		},
+		{
+			name:    "path step with only a base58 zero account",
+			field:   "Paths",
+			value:   []any{[]any{map[string]any{"account": "rrrrrrrrrrrrrrrrrrrrrhoLvTp"}}},
+			message: "Field 'tx_json.Paths' has invalid data.",
+		},
+		{
+			name:    "amount with a zero hex issuer",
+			field:   "Amount",
+			value:   map[string]any{"currency": "USD", "issuer": strings.Repeat("0", 40), "value": "1"},
+			message: "Field 'tx_json.Amount' has invalid data.",
+		},
 	}
 
 	defs := binarycodecdefs.Get()
@@ -199,6 +235,50 @@ func TestSerializedFieldParseMessageNormalizesParsedValues(t *testing.T) {
 		{name: "account base58", field: "Destination", value: "rGe5Ug6AUNqjGSs6DZrgrSM9n6aEUMMzvf", want: "rGe5Ug6AUNqjGSs6DZrgrSM9n6aEUMMzvf"},
 		{name: "UInt8 decimal string with a leading zero", field: "TickSize", value: "05", want: uint8(5)},
 		{name: "transaction result name", field: "TransactionResult", value: "tecCLAIM", want: uint8(100)},
+		{
+			name:  "amount issuer in hex",
+			field: "Amount",
+			value: map[string]any{"currency": "USD", "issuer": "F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F", "value": "1"},
+			want:  map[string]any{"currency": "USD", "issuer": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK", "value": "1"},
+		},
+		{
+			name:  "amount issuer in lowercase hex",
+			field: "LimitAmount",
+			value: map[string]any{"currency": "USD", "issuer": "f51dfc2a09d62cbba1dfbdd4691dac96ad98b90f", "value": "1"},
+			want:  map[string]any{"currency": "USD", "issuer": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK", "value": "1"},
+		},
+		{
+			name:  "path step account and issuer in hex",
+			field: "Paths",
+			value: []any{[]any{
+				map[string]any{"account": "b5f762798a53d543a014caf8b297cff8f2f937e8"},
+				map[string]any{"currency": "USD", "issuer": "F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F"},
+			}},
+			want: []any{[]any{
+				map[string]any{"account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"},
+				map[string]any{"currency": "USD", "issuer": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"},
+			}},
+		},
+		{
+			name:  "path step zero issuer is dropped",
+			field: "Paths",
+			value: []any{[]any{map[string]any{"currency": "USD", "issuer": "0"}}},
+			want:  []any{[]any{map[string]any{"currency": "USD"}}},
+		},
+		{
+			name:  "path step zero accounts in every form are dropped",
+			field: "Paths",
+			value: []any{
+				[]any{map[string]any{"account": "0", "currency": "USD"}},
+				[]any{map[string]any{"currency": "XRP", "issuer": strings.Repeat("0", 40)}},
+				[]any{map[string]any{"currency": "USD", "issuer": "rrrrrrrrrrrrrrrrrrrrrhoLvTp"}},
+			},
+			want: []any{
+				[]any{map[string]any{"currency": "USD"}},
+				[]any{map[string]any{"currency": "XRP"}},
+				[]any{map[string]any{"currency": "USD"}},
+			},
+		},
 	}
 
 	defs := binarycodecdefs.Get()
