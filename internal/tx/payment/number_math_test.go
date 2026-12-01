@@ -86,3 +86,22 @@ func TestSwapAssetOutHoldsIOUPoolDifferenceAtAmountPrecision(t *testing.T) {
 		})
 	}
 }
+
+func TestReduceOfferConvertsAmountTowardsZero(t *testing.T) {
+	tests := []struct {
+		name      string
+		scale     state.MantissaScale
+		wantDrops int64
+	}{
+		{name: "Small", scale: state.MantissaScaleSmall, wantDrops: 12_344_444_333_344_430},
+		{name: "Large", scale: state.MantissaScaleLarge, wantDrops: 12_344_444_333_344_443},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			m := numberMath{ctx: state.NewNumberContext(test.scale, true)}
+			got := reduceOffer(m, state.NewXRPAmountFromInt(12_345_678_901_234_567))
+			require.Equal(t, test.wantDrops, got.Drops())
+		})
+	}
+}
