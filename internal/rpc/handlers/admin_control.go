@@ -307,6 +307,15 @@ func uptimeText(d time.Duration) string {
 }
 
 func (m *GetCountsMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
+	fields, rpcErr := rawJSONFields(params)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	if raw, ok := fields["min_count"]; ok {
+		if _, ok := jsonCppUInt32Raw(raw); !ok {
+			return nil, rpcerrors.RpcErrorInternal()
+		}
+	}
 	if ctx.Services == nil || ctx.Services.Ledger() == nil {
 		return nil, rpcInternalInvariantError("get_counts: ledger service unavailable")
 	}
