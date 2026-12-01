@@ -259,6 +259,28 @@ func TestTransactionEntryInvalidTxHash(t *testing.T) {
 	}
 }
 
+func TestTransactionEntryNonStringTxHash(t *testing.T) {
+	mock := newMockLedgerServiceTE()
+	mock.addLedger(newMockLedgerReaderTE(mock.validatedLedgerIndex))
+	method := &handlers.TransactionEntryMethod{}
+	ctx := &types.RpcContext{
+		Context:    context.Background(),
+		Role:       types.RoleGuest,
+		ApiVersion: types.ApiVersion1,
+		Services:   newTransactionEntryTestServices(mock),
+	}
+
+	for _, txHash := range []string{`0`, `5`, `true`, `null`, `[]`, `{}`} {
+		t.Run(txHash, func(t *testing.T) {
+			result, rpcErr := method.Handle(ctx, json.RawMessage(`{"tx_hash":`+txHash+`,"ledger_index":"validated"}`))
+			assert.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, "malformedRequest", rpcErr.ErrorString)
+			assert.Equal(t, rpcerrors.RpcUNKNOWN, rpcErr.Code)
+		})
+	}
+}
+
 // TestTransactionEntryLedgerResolution tests resolving the target ledger
 // by hash, by index, and by named shortcuts (current, validated, closed).
 // Based on rippled TransactionEntry_test.cpp testRequest (ledger_index and ledger_hash lookups).
