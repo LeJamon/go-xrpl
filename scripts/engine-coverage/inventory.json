@@ -4090,6 +4090,16 @@
           "kind": "Go source reference; execution is tracked separately"
         },
         {
+          "path": "internal/tx/engine/checkfee_loadfeetrack_test.go",
+          "tests": [
+            {
+              "name": "TestCheckFee_BaseFeeOverflow",
+              "line": 238
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
           "path": "internal/tx/engine/preclaim_precedence_test.go",
           "tests": [
             {
@@ -4199,6 +4209,20 @@
             {
               "name": "TestTicketedTransactionSigningIncludesZeroSequence",
               "line": 57
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/sign/fee_drops_test.go",
+          "tests": [
+            {
+              "name": "TestCalculateBaseFeeBatchOverflow",
+              "line": 181
+            },
+            {
+              "name": "TestCalculateBaseFeeOverflow",
+              "line": 79
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -7749,7 +7773,7 @@
           "tests": [
             {
               "name": "TestCheckFeeNegativeAMMOwnerReserve",
-              "line": 66
+              "line": 68
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -15921,6 +15945,16 @@
             {
               "name": "TestCalculateBaseFeeConfidentialMPTSigners",
               "line": 98
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/sign/fee_drops_test.go",
+          "tests": [
+            {
+              "name": "TestCalculateBaseFeeOverflow",
+              "line": 86
             }
           ],
           "kind": "Go source reference; execution is tracked separately"

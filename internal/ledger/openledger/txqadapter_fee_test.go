@@ -1,6 +1,7 @@
 package openledger_test
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/account"
+	"github.com/LeJamon/go-xrpl/internal/tx/amm"
 	"github.com/LeJamon/go-xrpl/internal/tx/lending"
 	"github.com/LeJamon/go-xrpl/internal/tx/payment"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
@@ -45,6 +47,45 @@ func TestTxqAdapterGetBaseFeeDispatchesTransactionType(t *testing.T) {
 	var result *ter.ResultError
 	require.ErrorAs(t, err, &result)
 	require.Equal(t, ter.TefEXCEPTION, result.Code)
+}
+
+// TestTxqAdapterGetBaseFeesSkipsDefaultFeeForPaidFee covers multisigned
+// reserve-fee transactions at a base fee whose ordinary multisigned fee
+// overflows. The default fee only normalizes a free transaction's fee level,
+// so it is computed, and can fail, only when the base fee is zero.
+func TestTxqAdapterGetBaseFeesSkipsDefaultFeeForPaidFee(t *testing.T) {
+	rules := amendment.NewRules([][32]byte{amendment.FeatureFixCleanup3_5_0})
+	multisigned := func(transaction tx.Transaction) tx.Transaction {
+		transaction.GetCommon().Signers = make([]tx.SignerWrapper, 2)
+		return transaction
+	}
+	accountDelete := multisigned(account.NewAccountDelete("rAccount", "rDestination"))
+	ammCreate := multisigned(amm.NewAMMCreate("rAccount", tx.NewXRPAmount(1), tx.NewXRPAmount(1), 0))
+
+	for _, transaction := range []tx.Transaction{accountDelete, ammCreate} {
+		t.Run(transaction.TxType().String(), func(t *testing.T) {
+			adapter := openledger.NewTxqAdapter(nil, openledger.ApplyConfig{
+				BaseFee:          math.MaxInt64/3 + 1,
+				ReserveIncrement: 2_000_000,
+				Rules:            rules,
+			})
+			baseFee, defaultBaseFee, err := adapter.GetBaseFees(transaction)
+			require.NoError(t, err)
+			require.Equal(t, uint64(2_000_000), baseFee)
+			require.Zero(t, defaultBaseFee)
+
+			free := openledger.NewTxqAdapter(nil, openledger.ApplyConfig{
+				BaseFee: math.MaxInt64/3 + 1,
+				Rules:   rules,
+			})
+			baseFee, defaultBaseFee, err = free.GetBaseFees(transaction)
+			require.Zero(t, baseFee)
+			require.Zero(t, defaultBaseFee)
+			var result *ter.ResultError
+			require.ErrorAs(t, err, &result)
+			require.Equal(t, ter.TefEXCEPTION, result.Code)
+		})
+	}
 }
 
 func TestTxqAdapterGetBaseFeeWaivesEligibleSetRegularKey(t *testing.T) {
