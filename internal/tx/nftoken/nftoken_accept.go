@@ -162,11 +162,6 @@ func (n *NFTokenAcceptOffer) executeBrokeredMode(ctx *tx.ApplyContext, accountID
 
 		// Step 2: Pay issuer cut from transfer fee
 		if transferFee != 0 && !buyAmount.IsZero() && sellerID != nftIssuerID && buyerID != nftIssuerID {
-			// Check issuer trust line (fixEnforceNFTokenTrustline)
-			nftFlags := getNFTFlagsFromID(sellOffer.NFTokenID)
-			if r := checkIssuerTrustLineForAccept(ctx, nftIssuerID, buyAmount, nftFlags); r != ter.TesSUCCESS {
-				return r
-			}
 			issuerCut := nftIssuerCut(buyAmount, transferFee, ctx.NumberContext())
 			if !issuerCut.IsZero() {
 				if r := payIOU(ctx, buyerID, nftIssuerID, issuerCut); r != ter.TesSUCCESS {
@@ -304,11 +299,6 @@ func (n *NFTokenAcceptOffer) acceptNFTokenSellOfferDirect(ctx *tx.ApplyContext, 
 
 		// Calculate issuer cut for transfer fee
 		if transferFee != 0 && !sellAmount.IsZero() && sellerID != nftIssuerID && accountID != nftIssuerID {
-			// Check issuer trust line (fixEnforceNFTokenTrustline)
-			nftFlags := getNFTFlagsFromID(sellOffer.NFTokenID)
-			if r := checkIssuerTrustLineForAccept(ctx, nftIssuerID, sellAmount, nftFlags); r != ter.TesSUCCESS {
-				return r
-			}
 			issuerCut := nftIssuerCut(sellAmount, transferFee, ctx.NumberContext())
 			if !issuerCut.IsZero() {
 				if r := payIOU(ctx, accountID, nftIssuerID, issuerCut); r != ter.TesSUCCESS {
@@ -407,11 +397,6 @@ func (n *NFTokenAcceptOffer) acceptNFTokenBuyOfferDirect(ctx *tx.ApplyContext, a
 
 		// Calculate issuer cut for transfer fee
 		if transferFee != 0 && !buyAmount.IsZero() && accountID != nftIssuerID && buyerID != nftIssuerID {
-			// Check issuer trust line (fixEnforceNFTokenTrustline)
-			nftFlags := getNFTFlagsFromID(buyOffer.NFTokenID)
-			if r := checkIssuerTrustLineForAccept(ctx, nftIssuerID, buyAmount, nftFlags); r != ter.TesSUCCESS {
-				return r
-			}
 			issuerCut := nftIssuerCut(buyAmount, transferFee, ctx.NumberContext())
 			if !issuerCut.IsZero() {
 				if r := payIOU(ctx, buyerID, nftIssuerID, issuerCut); r != ter.TesSUCCESS {

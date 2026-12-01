@@ -158,33 +158,3 @@ func payIOU(ctx *tx.ApplyContext, from, to [20]byte, amount tx.Amount) ter.Resul
 	}
 	return ter.TesSUCCESS
 }
-
-// checkIssuerTrustLineForAccept checks that the NFT issuer has a trust line for the
-// IOU currency. Used by NFTokenAcceptOffer doApply path — gated on fixEnforceNFTokenTrustline.
-// Reference: rippled NFTokenAcceptOffer.cpp doApply lines 373-377
-func checkIssuerTrustLineForAccept(ctx *tx.ApplyContext, nftIssuerID [20]byte, amount tx.Amount, nftFlags uint16) ter.Result {
-	if !ctx.Rules().Enabled(amendment.FeatureFixEnforceNFTokenTrustline) {
-		return ter.TesSUCCESS
-	}
-	if nftFlags&NFTokenFlagTrustLine != 0 {
-		return ter.TesSUCCESS
-	}
-
-	iouIssuerID, err := state.DecodeAccountID(amount.Issuer)
-	if err != nil {
-		return ter.TefINTERNAL
-	}
-
-	// NFT issuer == IOU issuer: issuer doesn't need trust line for own currency
-	if nftIssuerID == iouIssuerID {
-		return ter.TesSUCCESS
-	}
-
-	trustLineKey := keylet.Line(nftIssuerID, iouIssuerID, amount.Currency)
-	trustLineData, err := ctx.View.Read(trustLineKey)
-	if err != nil || trustLineData == nil {
-		return ter.TecNO_LINE
-	}
-
-	return ter.TesSUCCESS
-}
