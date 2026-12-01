@@ -660,3 +660,26 @@ func TestStopWithParams(t *testing.T) {
 	require.NotNil(t, result, "Should still return a result")
 	assert.True(t, shutdownCalled, "Shutdown should still be triggered")
 }
+
+func TestValidationCreateZeroSecretIsTheZeroSeed(t *testing.T) {
+	method := &handlers.ValidationCreateMethod{}
+	ctx := &types.RpcContext{
+		Context:    context.Background(),
+		Role:       types.RoleAdmin,
+		ApiVersion: types.ApiVersion1,
+	}
+	want := map[string]any{
+		"validation_key":         "A A A A A A A A A A A A",
+		"validation_private_key": "paoZiRyJgMHSL2SaTWoaHdNCRdq5m79ZYpsFgbgcXvCz1Yaenkk",
+		"validation_public_key":  "n9LPxYzbDpWBZ1bC3J3Fdkgqoa3FEhVKCnS8yKp7RFQFwuvd8Q2c",
+		"validation_seed":        "sp6JS7f14BuwFY8Mw6bTtLKWauoUs",
+	}
+
+	for _, secret := range []string{`"0"`, `0`, `"00000000000000000000000000000000"`} {
+		t.Run("secret "+secret, func(t *testing.T) {
+			result, rpcErr := method.Handle(ctx, json.RawMessage(`{"secret":`+secret+`}`))
+			require.Nil(t, rpcErr)
+			assert.Equal(t, want, result.(map[string]any))
+		})
+	}
+}
