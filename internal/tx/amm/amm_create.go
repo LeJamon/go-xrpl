@@ -154,18 +154,10 @@ func (a *AMMCreate) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig)
 	// Check reserve for the LP token trustline, then sufficient funding for both
 	// assets against the liquid (post-reserve) XRP balance.
 	// Reference: rippled AMMCreate.cpp line 145-170
-	if insufficientLPTokenReserve(view, account, config) {
+	xrpLiquid := tx.XRPLiquidOf(view, accountID, account, 1, config.Fees()).Drops()
+	if xrpLiquid <= 0 {
 		return TecINSUF_RESERVE_LINE
 	}
-	reserveNeeded, ok := tx.AccountReserveAmountForView(view, config, account, tx.ConfineOwnerCount(account.OwnerCount, 1))
-	if !ok {
-		return ter.TefINTERNAL
-	}
-	xrpLiquidAmount, ok := tx.LiquidXRP(account.Balance, reserveNeeded)
-	if !ok {
-		return ter.TefINTERNAL
-	}
-	xrpLiquid := int64(xrpLiquidAmount)
 	insufficient, result := insufficientBalance(view, accountID, a.Amount, xrpLiquid)
 	if result != ter.TesSUCCESS {
 		return result

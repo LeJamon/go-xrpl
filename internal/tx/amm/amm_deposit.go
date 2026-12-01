@@ -303,19 +303,15 @@ func (a *AMMDeposit) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig
 				// XRP liquid balance including reserve for the LP trustline.
 				// The view balance is the pre-fee balance.
 				// Reference: rippled AMMDeposit.cpp preclaim balance lambda lines 220-231
-				extraOwner := uint32(0)
+				var extraOwner int64
 				if !lptExists {
 					extraOwner = 1
 				}
-				reserve, ok := tx.AccountReserveAmountForView(view, config, account, tx.ConfineOwnerCount(account.OwnerCount, int(extraOwner)))
+				liquid, ok := tx.XRPLiquidOfChecked(view, accountID, account, extraOwner, config.Fees())
 				if !ok {
 					return ter.TefINTERNAL
 				}
-				xrpLiquid, ok := tx.LiquidXRP(account.Balance, reserve)
-				if !ok {
-					return ter.TefINTERNAL
-				}
-				if xrpLiquid < uint64(amt.Drops()) {
+				if liquid.Drops() < amt.Drops() {
 					if lptExists {
 						return TecUNFUNDED_AMM
 					}
@@ -380,7 +376,7 @@ func (a *AMMDeposit) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig
 	// Reserve for the LP token trustline if the depositor holds no LP tokens.
 	// Reference: rippled AMMDeposit.cpp preclaim lines 353-362
 	if ammLPHolds(view, amm, accountID).IsZero() {
-		if insufficientLPTokenReserve(view, account, config) {
+		if tx.XRPLiquidOf(view, accountID, account, 1, config.Fees()).Drops() <= 0 {
 			return TecINSUF_RESERVE_LINE
 		}
 	}
@@ -880,19 +876,15 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 			return ter.TemBAD_AMOUNT
 		}
 		if isXRP {
-			ownerCount := ctx.Account.OwnerCount
+			var extraOwner int64
 			if !lptExists {
-				ownerCount = tx.ConfineOwnerCount(ownerCount, 1)
+				extraOwner = 1
 			}
-			reserve, ok := ctx.AccountReserveAmount(ownerCount)
+			liquid, ok := tx.XRPLiquidOfChecked(ctx.View, accountID, ctx.Account, extraOwner, ctx.Config.Fees())
 			if !ok {
 				return ter.TefINTERNAL
 			}
-			liquid, ok := tx.LiquidXRP(ctx.Account.Balance, reserve)
-			if !ok {
-				return ter.TefINTERNAL
-			}
-			if liquid < uint64(amount.Drops()) {
+			if liquid.Drops() < amount.Drops() {
 				return TecUNFUNDED_AMM
 			}
 			return transferXRPToAMM(ctx, ammAccount, amount)

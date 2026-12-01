@@ -37,6 +37,59 @@ func TestAMMCreateCountsLPLineBeforeReleasingDepositLine(t *testing.T) {
 	require.Equal(t, uint32(math.MaxUint32-1), env.OwnerCount(env.Alice))
 }
 
+func TestAMMNewLPLineReserveWithSponsoredOwnerAtLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{"create", "tecUNFUNDED_AMM"},
+		{"deposit-preclaim", "tecINSUF_RESERVE_LINE"},
+		{"deposit-apply", "tecUNFUNDED_AMM"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := amm.NewAMMTestEnv(t)
+			env.SetReserves(0, 1)
+			env.FundWithIOUs(500, 0)
+			xrp := amm.XRPAmount(100)
+			usd := amm.IOUAmount(env.GW, "USD", 100)
+			var txn tx.Transaction
+			balance := uint64(math.MaxUint32) + uint64(xrp.Drops()) - 1
+			if tc.name == "create" {
+				txn = amm.AMMCreate(env.Alice, xrp, usd).Build()
+			} else {
+				jtx.RequireTxSuccess(t, env.Submit(amm.AMMCreate(env.GW, xrp, usd).Build()))
+				env.Close()
+				deposit := amm.AMMDeposit(env.Alice, amm.XRP(), env.USD)
+				if tc.name == "deposit-apply" {
+					pool := env.ReadAMMData(amm.XRP(), env.USD)
+					require.NotNil(t, pool)
+					txn = deposit.LPTokenOut(pool.LPTokenBalance).LPToken().Build()
+					balance += env.BaseFee()
+				} else {
+					txn = deposit.Amount(xrp).SingleAsset().Build()
+				}
+			}
+
+			key := keylet.Account(env.Alice.ID)
+			raw, err := env.LedgerEntry(key)
+			require.NoError(t, err)
+			root, err := state.ParseAccountRoot(raw)
+			require.NoError(t, err)
+			root.Balance = balance
+			root.OwnerCount = math.MaxUint32
+			root.SponsoredOwnerCount = 1
+			raw, err = state.SerializeAccountRoot(root)
+			require.NoError(t, err)
+			require.NoError(t, env.Ledger().Update(key, raw))
+
+			result := env.Submit(txn)
+			jtx.RequireTxClaimed(t, result, tc.want)
+			require.Equal(t, balance-result.Fee, env.Balance(env.Alice))
+			require.Equal(t, uint32(math.MaxUint32), env.OwnerCount(env.Alice))
+		})
+	}
+}
+
 func TestAMMTrustLineDirectoryFullKeepsResult(t *testing.T) {
 	deposit := func(env *amm.AMMTestEnv) (*jtx.Account, tx.Transaction) {
 		return env.Bob, amm.AMMDeposit(env.Bob, amm.XRP(), env.USD).Amount(amm.XRPAmount(10)).SingleAsset().Build()
