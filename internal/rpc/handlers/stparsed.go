@@ -212,13 +212,15 @@ func validateSerializedLeaf(
 
 func validateUInt8(name string, value any, path string, defs *binarycodecdefs.Definitions) (any, string) {
 	if text, ok := value.(string); ok {
-		if name == "TransactionResult" {
-			if code, err := defs.TransactionResultCode(text); err == nil {
-				return uint8(code), ""
+		if text != "" && (text[0] < '0' || text[0] > '9') {
+			if name != "TransactionResult" {
+				return value, fmt.Sprintf("Field '%s' has bad type.", path)
 			}
-		}
-		if !isUnsignedDecimal(text) {
-			return value, fmt.Sprintf("Field '%s' has bad type.", path)
+			code, err := defs.TransactionResultCode(text)
+			if err != nil || code < 0 || code > math.MaxUint8 {
+				return value, fmt.Sprintf("Field '%s' is out of range.", path)
+			}
+			return uint8(code), ""
 		}
 		n, err := strconv.ParseUint(text, 10, 8)
 		if err != nil {
@@ -435,16 +437,4 @@ func signedMagnitude(value int64) (negative bool, magnitude uint64, ok bool) {
 		return true, uint64(-(value + 1)) + 1, true
 	}
 	return false, uint64(value), true
-}
-
-func isUnsignedDecimal(value string) bool {
-	if value == "" {
-		return false
-	}
-	for _, digit := range value {
-		if digit < '0' || digit > '9' {
-			return false
-		}
-	}
-	return true
 }
