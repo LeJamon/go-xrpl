@@ -162,6 +162,9 @@ func swapAssetOut(m numberMath, poolIn, poolOut, assetOut tx.Amount, tfee uint16
 
 		// Number::setround(Number::downward)
 		denom := m.subRounded(nPoolOut, nAssetOut, state.RoundDownward)
+		// pool.out - assetOut is an amount of poolOut's type, so an IOU
+		// difference is held at IOUAmount precision.
+		denom = m.fromAmount(m.toAmount(denom, poolOut, state.RoundDownward), state.RoundDownward)
 		if denom.Signum() <= 0 {
 			return toMaxAmount(poolIn)
 		}
