@@ -466,11 +466,15 @@ func hexAccountToClassic(text string) (string, bool) {
 	return classic, true
 }
 
-// normalizePathSteps reads the account and issuer of each path step like
-// STParsedJSON (STParsedJSON.cpp:813-834, 877-895): a non-null value must be a
-// string, read as 160-bit hex first and then as base58. A zero account or
-// issuer sets no step type bit, so it is dropped from the step, and a step
-// left empty is refused. Any other problem is left to the existing validation.
+// normalizePathSteps reads each path step like STParsedJSON. An account,
+// asset or issuer that JsonCpp reads as false (null, "", [], {} or a string
+// starting with NUL, json_value.cpp:836-848) is absent and dropped from the
+// step, a step with none of them is refused (STParsedJSON.cpp:807), and a
+// string is cut at its first NUL like asString. An account or issuer must be a
+// string, read as 160-bit hex first and then as base58 (STParsedJSON.cpp:813-834,
+// 877-895). A zero account or issuer sets no step type bit, so it is dropped
+// from the step, and a step left empty is refused. Any other problem is left
+// to the existing validation.
 func normalizePathSteps(paths []any, path string) string {
 	for i, item := range paths {
 		steps, ok := item.([]any)
@@ -487,8 +491,29 @@ func normalizePathSteps(paths []any, path string) string {
 			for key, value := range element {
 				normalized[key] = value
 			}
+			_, hasCurrency := element["currency"]
+			_, hasMPT := element["mpt_issuance_id"]
+			// rippled refuses a step with both assets before anything else
+			// ("Invalid Asset."), so such a step is left to the validation below.
+			if !hasCurrency || !hasMPT {
+				present := false
+				for _, key := range []string{"account", "currency", "mpt_issuance_id", "issuer"} {
+					value := element[key]
+					if !jsonCppTrue(value) {
+						delete(normalized, key)
+						continue
+					}
+					present = true
+					if text, isString := value.(string); isString {
+						normalized[key], _, _ = strings.Cut(text, "\x00")
+					}
+				}
+				if !present {
+					return fmt.Sprintf("Field '%s' has invalid data.", elementName)
+				}
+			}
 			for _, key := range []string{"account", "issuer"} {
-				value, present := element[key]
+				value, present := normalized[key]
 				if !present || value == nil {
 					continue
 				}
@@ -523,6 +548,22 @@ func normalizePathSteps(paths []any, path string) string {
 		}
 	}
 	return ""
+}
+
+// jsonCppTrue mirrors JsonCpp Value::operator bool (json_value.cpp:836-848):
+// null, a string starting with NUL, and an empty array or object are false.
+func jsonCppTrue(value any) bool {
+	switch value := value.(type) {
+	case nil:
+		return false
+	case string:
+		return value != "" && value[0] != 0
+	case []any:
+		return len(value) > 0
+	case map[string]any:
+		return len(value) > 0
+	}
+	return true
 }
 
 func pathStepIsEmpty(element map[string]any) bool {
