@@ -345,6 +345,43 @@ func TestValidationCreateRejectsKeyTokens(t *testing.T) {
 	assert.Equal(t, rpcerrors.RpcBAD_SEED, rpcErr.Code)
 }
 
+func TestValidationCreateTokenShapedSecrets(t *testing.T) {
+	method := &handlers.ValidationCreateMethod{}
+	ctx := &types.RpcContext{
+		Context:    context.Background(),
+		Role:       types.RoleAdmin,
+		ApiVersion: types.ApiVersion1,
+	}
+
+	tests := []struct {
+		name      string
+		secret    string
+		publicKey string
+	}{
+		{name: "account token with 21 bytes", secret: "rrrrrrrrrrrrrrrrrrrrrra5oA2D", publicKey: "n9JiiUkX7axGjF56EqgB8US7bvzHJQUjmk63XZpToUtERHZNwm2k"},
+		{name: "node private token with 31 bytes", secret: "EaVqCfJH8V5GfEMHPPKsTYQic3sWx3cRC2meqTRvpm8ViZArZ", publicKey: "n9MNiYGVhztDmhXsXr3qa3aq4H3Ec3vKQxn9zGuTFR9YQgcFFFwQ"},
+		{name: "node public token with a bad key type byte", secret: "n9Q4jQEShZ8NRw7RrexfHeEdqkULxyfZAJerUATaN44xFj8kFvfV", publicKey: "n9M8M5cnmD2pfPXeRLyc3LXrRcCnm8SUF5CxQL9LgVeUsNbojsbs"},
+		{name: "node public key", secret: "n9JYAWtvksy4DZSeCSzB8t1o4z9ovKCQt33FVVUtWYWYv3SbwZCR"},
+		{name: "account secret key", secret: "p9akeNa1rAwBPKjkLVs7YVMU3BEXQcpLA9SG2JESx4qSekgvWHE"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			params, err := json.Marshal(map[string]any{"secret": tc.secret})
+			require.NoError(t, err)
+			result, rpcErr := method.Handle(ctx, params)
+			if tc.publicKey == "" {
+				require.NotNil(t, rpcErr)
+				assert.Equal(t, rpcerrors.RpcBAD_SEED, rpcErr.Code)
+				assert.Equal(t, "Disallowed seed.", rpcErr.Message)
+				return
+			}
+			require.Nil(t, rpcErr)
+			assert.Equal(t, tc.publicKey, result.(map[string]any)["validation_public_key"])
+		})
+	}
+}
+
 // TestValidationCreateEmptySecret verifies an explicit empty secret is rejected
 // with badSeed: rippled distinguishes an absent secret (random key) from a
 // present empty one (Seed.cpp:99-100).

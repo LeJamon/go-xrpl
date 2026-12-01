@@ -373,6 +373,25 @@ func TestChannelAuthorize_ValidWithSeedHex(t *testing.T) {
 	assert.NotEmpty(t, signature)
 }
 
+func TestChannelAuthorize_ZeroSeedCredentials(t *testing.T) {
+	const signature = "304502210093D7B0E2AF75016F7C6A7EB6A88A7B0724187594D3654AB4B2A5D6B903C9122D0220632A6942A8B5570EF87346FCA281ED1B81F38F112B5E08932F765C2953E10C9F"
+	handler := &handlers.ChannelAuthorizeMethod{}
+	ctx := channelAuthorizeTestContext(types.ApiVersion1)
+
+	for _, credentials := range []string{
+		`"secret":"0"`,
+		`"passphrase":"0","key_type":"secp256k1"`,
+		`"seed_hex":"0","key_type":"secp256k1"`,
+	} {
+		t.Run(credentials, func(t *testing.T) {
+			params := json.RawMessage(`{` + credentials + `,"channel_id":"5DB01B7FFED6B67E6B0414DED11E051D2EE2B7619CE0EAA6286D67A3A4D5BDB3","amount":"1000"}`)
+			result, rpcErr := handler.Handle(ctx, params)
+			require.Nil(t, rpcErr)
+			assert.Equal(t, signature, result.(map[string]any)["signature"])
+		})
+	}
+}
+
 func TestChannelAuthorize_ValidEd25519(t *testing.T) {
 	handler := &handlers.ChannelAuthorizeMethod{}
 	ctx := channelAuthorizeTestContext(types.ApiVersion1)

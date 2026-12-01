@@ -288,6 +288,12 @@ func TestWalletPropose_SeedResolution(t *testing.T) {
 		{name: "Ed25519 seed takes precedence over seed_hex", params: `{"seed":"` + aliceEdSeed + `","seed_hex":"zz"}`, account: aliceEdAcct, keyType: "ed25519", masterSeed: aliceSeed},
 		{name: "Ed25519 wallet reports a family seed", params: `{"key_type":"ed25519","passphrase":"masterpassphrase"}`, account: "rGWrZyQqhTp9Xu7G5Pkayo7bXjH4k4QYpf", keyType: "ed25519", masterSeed: "snoPBrXtMeMyMHUVTgbuqAfg1SUTb", warning: lowEntropy},
 		{name: "entropy counts bytes", params: `{"passphrase":"日本語のパスフレーズ"}`, account: "rBVC5wLP2gzskAkRDJNHAmd8ZfPijedpD8", keyType: "secp256k1", masterSeed: "ssbxRUF8kALUVyQ6XAUnpNBXomEeR", warning: highEntropy},
+		{name: "passphrase of 0 is the zero seed", params: `{"passphrase":"0"}`, account: "rGCkuB7PBr5tNy68tPEABEtcdno4hE6Y7f", keyType: "secp256k1", masterSeed: "sp6JS7f14BuwFY8Mw6bTtLKWauoUs", warning: lowEntropy},
+		{name: "seed_hex of 0 is the zero seed", params: `{"seed_hex":"0"}`, account: "rGCkuB7PBr5tNy68tPEABEtcdno4hE6Y7f", keyType: "secp256k1", masterSeed: "sp6JS7f14BuwFY8Mw6bTtLKWauoUs"},
+		{name: "Ed25519 seed_hex of 0", params: `{"seed_hex":"0","key_type":"ed25519"}`, account: "r9zRhGr7b6xPekLvT6wP4qNdWMryaumZS7", keyType: "ed25519", masterSeed: "sp6JS7f14BuwFY8Mw6bTtLKWauoUs"},
+		{name: "node public token with a bad key type byte is a passphrase", params: `{"passphrase":"n9Q4jQEShZ8NRw7RrexfHeEdqkULxyfZAJerUATaN44xFj8kFvfV"}`, account: "rUWvbmF4QDxf3YP65kzwmgRdoBcY1qbgbn", keyType: "secp256k1", masterSeed: "ssPDkUiFQCK1fAi13D6AE3JBgbMZU", warning: highEntropy},
+		{name: "account token with 21 bytes is a passphrase", params: `{"passphrase":"rrrrrrrrrrrrrrrrrrrrrra5oA2D"}`, account: "rnUhcfhUyk9AWExXx7T4ujev3YvrBPTTrJ", keyType: "secp256k1", masterSeed: "ssxhxds6xAcFNSvYAWWq8Q5n4qW2p", warning: lowEntropy},
+		{name: "node private token with 31 bytes is a passphrase", params: `{"passphrase":"EaVqCfJH8V5GfEMHPPKsTYQic3sWx3cRC2meqTRvpm8ViZArZ"}`, account: "r4bPFZBAb4ZorCyeYAHbxocpaAqiDiPMtQ", keyType: "secp256k1", masterSeed: "snwXSuar8Z8zkTQuK6RnQ3v1dWSkJ", warning: highEntropy},
 	}
 
 	handler := &handlers.WalletProposeMethod{}
@@ -377,6 +383,9 @@ func TestWalletPropose_SeedErrors(t *testing.T) {
 		{name: "empty seed", params: `{"seed":""}`, code: rpcerrors.RpcBAD_SEED, message: "Disallowed seed."},
 		{name: "empty seed_hex", params: `{"seed_hex":""}`, code: rpcerrors.RpcBAD_SEED, message: "Disallowed seed."},
 		{name: "passphrase holding an account", params: `{"passphrase":"rpUVSDF5SLDWfw67yPEx16eU7p7UHmDSCp"}`, code: rpcerrors.RpcBAD_SEED, message: "Disallowed seed."},
+		{name: "passphrase holding a node public key", params: `{"passphrase":"n9JYAWtvksy4DZSeCSzB8t1o4z9ovKCQt33FVVUtWYWYv3SbwZCR"}`, code: rpcerrors.RpcBAD_SEED, message: "Disallowed seed."},
+		{name: "passphrase holding an account secret key", params: `{"passphrase":"p9akeNa1rAwBPKjkLVs7YVMU3BEXQcpLA9SG2JESx4qSekgvWHE"}`, code: rpcerrors.RpcBAD_SEED, message: "Disallowed seed."},
+		{name: "seed_hex shorter than 128 bits", params: `{"seed_hex":"00"}`, code: rpcerrors.RpcBAD_SEED, message: "Disallowed seed."},
 		{name: "Ed25519 seed with secp256k1 key type", params: `{"seed":"sEdTi8ntuTcRaJnYLjaCV4CAeURcHVD","key_type":"secp256k1"}`, code: rpcerrors.RpcBAD_SEED, message: "Disallowed seed."},
 		{name: "seed and passphrase", params: `{"seed":"shEonzD7pxzzjWbWBWD9jRfk1QJYu","passphrase":"x"}`, code: rpcerrors.RpcINVALID_PARAMS, message: exactlyOne},
 		{name: "passphrase checked before an Ed25519 seed", params: `{"passphrase":"x","seed":"sEdTi8ntuTcRaJnYLjaCV4CAeURcHVD"}`, code: rpcerrors.RpcINVALID_PARAMS, message: exactlyOne},
@@ -541,6 +550,13 @@ func TestSign_CredentialFieldPresence(t *testing.T) {
 			message:     "Invalid field 'secret', not string.",
 		},
 		{
+			name:        "seed hex shorter than 128 bits",
+			apiVersion:  types.ApiVersion1,
+			credentials: `"seed_hex":"00","key_type":"secp256k1"`,
+			code:        rpcerrors.RpcBAD_SEED,
+			message:     "Disallowed seed.",
+		},
+		{
 			name:        "ed seed rejects explicit secp key type",
 			apiVersion:  types.ApiVersion2,
 			credentials: `"seed":"sEdTzRkEgPoxDG1mJ6WkSucHWnMkm1H","key_type":"secp256k1"`,
@@ -574,6 +590,66 @@ func TestSign_LegacySecretRejectsKeyTokens(t *testing.T) {
 			require.NotNil(t, rpcErr)
 			assert.Equal(t, rpcerrors.RpcBAD_SEED, rpcErr.Code)
 			assert.Equal(t, "Invalid field 'secret'.", rpcErr.Message)
+		})
+	}
+}
+
+func TestSign_ZeroSeedCredentials(t *testing.T) {
+	const (
+		secpAccount = "rGCkuB7PBr5tNy68tPEABEtcdno4hE6Y7f"
+		secpKey     = "0390A196799EE412284A5D80BF78C3E84CBB80E1437A0AECD9ADF94D7FEAAFA284"
+		edAccount   = "r9zRhGr7b6xPekLvT6wP4qNdWMryaumZS7"
+		edKey       = "ED1A7C082846CFF58FF9A892BA4BA2593151CCF1DBA59F37714CC9ED39824AF85F"
+	)
+
+	tests := []struct {
+		name        string
+		signFor     bool
+		account     string
+		credentials map[string]any
+		publicKey   string
+	}{
+		{name: "secret", account: secpAccount, credentials: map[string]any{"secret": "0"}, publicKey: secpKey},
+		{name: "passphrase", account: secpAccount, credentials: map[string]any{"passphrase": "0", "key_type": "secp256k1"}, publicKey: secpKey},
+		{name: "seed_hex", account: secpAccount, credentials: map[string]any{"seed_hex": "0", "key_type": "secp256k1"}, publicKey: secpKey},
+		{name: "Ed25519 seed_hex", account: edAccount, credentials: map[string]any{"seed_hex": "0", "key_type": "ed25519"}, publicKey: edKey},
+		{name: "sign_for secret", signFor: true, account: secpAccount, credentials: map[string]any{"secret": "0"}, publicKey: secpKey},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			txJSON := map[string]any{
+				"TransactionType": "AccountSet",
+				"Account":         tc.account,
+				"Fee":             "10",
+				"Sequence":        1,
+			}
+			params := map[string]any{"offline": true, "tx_json": txJSON}
+			for key, value := range tc.credentials {
+				params[key] = value
+			}
+			var handler types.MethodHandler = &handlers.SignMethod{}
+			if tc.signFor {
+				txJSON["Account"] = "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe"
+				txJSON["SigningPubKey"] = ""
+				params["account"] = tc.account
+				handler = &handlers.SignForMethod{}
+			}
+			raw, err := json.Marshal(params)
+			require.NoError(t, err)
+
+			result, rpcErr := handler.Handle(signingEnabledContext(&types.RpcContext{ApiVersion: types.ApiVersion1}), raw)
+			require.Nil(t, rpcErr)
+			signed := result.(map[string]any)["tx_json"].(map[string]any)
+			if tc.signFor {
+				signers := signed["Signers"].([]map[string]any)
+				require.Len(t, signers, 1)
+				signer := signers[0]["Signer"].(map[string]any)
+				assert.Equal(t, tc.account, signer["Account"])
+				assert.Equal(t, tc.publicKey, signer["SigningPubKey"])
+				return
+			}
+			assert.Equal(t, tc.publicKey, signed["SigningPubKey"])
 		})
 	}
 }
