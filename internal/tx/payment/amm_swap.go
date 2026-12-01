@@ -480,9 +480,9 @@ func getAMMOfferStartWithTakerPays(m numberMath, poolIn, poolOut tx.Amount, qual
 // Reference: rippled AMMHelpers.h detail::reduceOffer()
 func reduceOffer(m numberMath, amount tx.Amount) tx.Amount {
 	pct := m.number(9999, -4, state.RoundToNearest)
-	n := m.fromAmount(amount, state.RoundToNearest)
-	// towards_zero so the result is always less than amount or zero,
-	// matching rippled detail::reduceOffer (AMMHelpers.h).
+	// The conversion and the product both round towards zero, so the result
+	// is below amount or zero.
+	n := m.fromAmount(amount, state.RoundTowardsZero)
 	return m.toAmountWithNativeRounding(
 		n.MulRounded(pct, state.RoundTowardsZero),
 		amount,
