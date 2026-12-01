@@ -20,6 +20,9 @@ func TestAMMDepositChecksEachAssetBeforeItsSend(t *testing.T) {
 	}{
 		{name: "mpt-unfunded/xrp-zero", expected: "tecUNFUNDED_AMM"},
 		{name: "mpt-funded/xrp-zero", bobMPT: 1_000, expected: "temBAD_AMOUNT"},
+		// Enough for the proportional MPT amount, not for the single-asset
+		// re-pricing a dropped zero second amount would select.
+		{name: "mpt-funded-proportionally/xrp-zero", bobMPT: 150, expected: "temBAD_AMOUNT"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := amm.NewAMMTestEnv(t)

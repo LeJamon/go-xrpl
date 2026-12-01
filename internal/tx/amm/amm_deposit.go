@@ -830,16 +830,12 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 				depositAmount1 = adjAmt
 			}
 		} else {
-			// Two-asset deposit: pass (assetBalance1, depositAmount1, &depositAmount2)
-			var amount2Ptr *tx.Amount
-			if !depositAmount2.IsZero() {
-				amount2Ptr = &depositAmount2
-			}
-			depositAmount1, amount2Ptr, lpTokensToIssue = adjustAmountsByLPTokens(math,
-				assetBalance1, depositAmount1, amount2Ptr, lptBalance, lpTokensToIssue, tfee, true, fixV1_3, fixV1_1)
-			if amount2Ptr != nil {
-				depositAmount2 = *amount2Ptr
-			}
+			// The second amount stays present even when it computed to zero,
+			// so the adjustment scales both assets proportionally.
+			var amount2Adj *tx.Amount
+			depositAmount1, amount2Adj, lpTokensToIssue = adjustAmountsByLPTokens(math,
+				assetBalance1, depositAmount1, &depositAmount2, lptBalance, lpTokensToIssue, tfee, true, fixV1_3, fixV1_1)
+			depositAmount2 = *amount2Adj
 		}
 	}
 
