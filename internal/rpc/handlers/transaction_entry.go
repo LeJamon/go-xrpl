@@ -50,8 +50,10 @@ func (m *TransactionEntryMethod) Handle(ctx *types.RpcContext, params json.RawMe
 		return nil, rpcerrors.RpcErrorNotYetImplemented().WithExtra(lookupExtra)
 	}
 
-	var txHashString string
-	_ = json.Unmarshal(txHashRaw, &txHashString)
+	txHashString, rpcErr := jsonCppStringValue(txHashRaw)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
 	var txHash [32]byte
 	if txHashString != "0" {
 		txHashBytes, err := hex.DecodeString(txHashString)
