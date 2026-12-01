@@ -214,38 +214,91 @@ func TestAMMOfferCrossingSwapOutKeepsIOUPoolDifferencePrecision(t *testing.T) {
 	}
 }
 
-func TestAMMOfferCrossingSwapOutKeepsXRPPoolDifferenceExact(t *testing.T) {
+func newWideXRPPoolEnv(t *testing.T, largeScale, disableFixAMMv1_1 bool, poolDrops, carolUSD int64) (*amm.AMMTestEnv, *jtx.Account) {
+	t.Helper()
+	env := amm.NewAMMTestEnv(t)
+	if !largeScale {
+		env.DisableFeature("SingleAssetVault")
+		env.DisableFeature("LendingProtocol")
+	}
+	if disableFixAMMv1_1 {
+		env.DisableFeature("fixAMMv1_1")
+	}
+	env.Fund()
+	env.FundAmount(env.Bob, uint64(poolDrops)+uint64(jtx.XRP(100_000)))
+	env.Close()
+	for _, holder := range []*jtx.Account{env.Bob, env.Carol} {
+		env.Trust(holder, env.GW, "USD", 1e15)
+	}
+	env.Close()
+	env.PayIOUAmount(env.GW, env.Bob, tx.NewIssuedAmount(1_000_000, 0, "USD", env.GW.Address))
+	env.PayIOUAmount(env.GW, env.Carol, tx.NewIssuedAmount(carolUSD, 0, "USD", env.GW.Address))
+	env.Close()
+
+	create := amm.AMMCreate(
+		env.Bob,
+		tx.NewXRPAmount(poolDrops),
+		tx.NewIssuedAmount(1_000_000, 0, "USD", env.GW.Address),
+	).TradingFee(99).Build()
+	jtx.RequireTxSuccess(t, env.Submit(create))
+	env.Close()
+
+	ammAccount := env.ReadAMMAccount(amm.XRP(), env.USD)
+	require.NotNil(t, ammAccount)
+	return env, ammAccount
+}
+
+func requireCarolOfferCrossed(t *testing.T, env *amm.AMMTestEnv, offer tx.Transaction) {
+	t.Helper()
+	seq := env.Seq(env.Carol)
+	ownerCount := env.OwnerCount(env.Carol)
+	result := env.Submit(offer)
+	jtx.RequireTxSuccess(t, result)
+	require.Equal(t, ter.TesSUCCESS, result.Metadata.TransactionResult)
+	require.Equal(t, uint64(10), result.Fee)
+	require.Equal(t, seq+1, env.Seq(env.Carol))
+	require.Equal(t, ownerCount, env.OwnerCount(env.Carol))
+	offerbuild.RequireOfferCount(t, env.TestEnv, env.Carol, 0)
+}
+
+func TestAMMOfferCrossingOnWideXRPPoolMatchesAmountTypeRounding(t *testing.T) {
 	tests := []struct {
 		name              string
 		largeScale        bool
 		disableFixAMMv1_1 bool
 		poolDrops         int64
-		takerPaysDrops    int64
+		xrpIn             bool
+		sell              bool
+		offerDrops        int64
+		offerUSD          int64
 		wantCarolUSD      string
 		wantPoolDrops     uint64
 		wantPoolUSD       string
 	}{
 		{
-			name:           "Small",
-			poolDrops:      12_345_678_901_234_567,
-			takerPaysDrops: 1_000_000_000_003,
-			wantCarolUSD:   "918.9131617691515",
-			wantPoolDrops:  12_344_678_901_234_564,
-			wantPoolUSD:    "1000081.086838231",
+			name:          "Small",
+			poolDrops:     12_345_678_901_234_567,
+			offerDrops:    1_000_000_000_003,
+			offerUSD:      1_000,
+			wantCarolUSD:  "918.9131617691515",
+			wantPoolDrops: 12_344_678_901_234_564,
+			wantPoolUSD:   "1000081.086838231",
 		},
 		{
-			name:           "Small/DifferenceRepresentable",
-			poolDrops:      12_345_678_901_234_567,
-			takerPaysDrops: 1_000_000_000_007,
-			wantCarolUSD:   "918.9131617681505",
-			wantPoolDrops:  12_344_678_901_234_560,
-			wantPoolUSD:    "1000081.086838232",
+			name:          "Small/DifferenceRepresentable",
+			poolDrops:     12_345_678_901_234_567,
+			offerDrops:    1_000_000_000_007,
+			offerUSD:      1_000,
+			wantCarolUSD:  "918.9131617681505",
+			wantPoolDrops: 12_344_678_901_234_560,
+			wantPoolUSD:   "1000081.086838232",
 		},
 		{
 			name:              "PreFixAMMv1_1/Small/DifferenceExact",
 			disableFixAMMv1_1: true,
 			poolDrops:         12_345_678_901_234_561,
-			takerPaysDrops:    7_777_777_777_006,
+			offerDrops:        7_777_777_777_006,
+			offerUSD:          1_000,
 			wantCarolUSD:      "368.9781325322069",
 			wantPoolDrops:     12_337_901_123_457_555,
 			wantPoolUSD:       "1000631.021867468",
@@ -254,26 +307,120 @@ func TestAMMOfferCrossingSwapOutKeepsXRPPoolDifferenceExact(t *testing.T) {
 			name:              "PreFixAMMv1_1/Small",
 			disableFixAMMv1_1: true,
 			poolDrops:         12_345_678_901_234_567,
-			takerPaysDrops:    1_000_000_000_003,
+			offerDrops:        1_000_000_000_003,
+			offerUSD:          1_000,
 			wantCarolUSD:      "918.9131617691515",
 			wantPoolDrops:     12_344_678_901_234_564,
 			wantPoolUSD:       "1000081.086838231",
 		},
 		{
-			name:           "Large",
-			largeScale:     true,
-			poolDrops:      12_345_678_901_234_567,
-			takerPaysDrops: 1_000_000_000_003,
-			wantCarolUSD:   "918.9131617693056",
-			wantPoolDrops:  12_344_678_901_234_564,
-			wantPoolUSD:    "1000081.086838231",
+			name:          "Small/PoolRoundedUp",
+			poolDrops:     12_345_678_901_234_561,
+			offerDrops:    1_000_000_000_007,
+			offerUSD:      1_000,
+			wantCarolUSD:  "918.9131617681505",
+			wantPoolDrops: 12_344_678_901_234_554,
+			wantPoolUSD:   "1000081.086838232",
+		},
+		{
+			name:          "Small/PoolRoundedUp/DifferenceRoundedUp",
+			poolDrops:     12_345_678_901_234_561,
+			offerDrops:    1_000_000_000_003,
+			offerUSD:      1_000,
+			wantCarolUSD:  "918.9131617681505",
+			wantPoolDrops: 12_344_678_901_234_558,
+			wantPoolUSD:   "1000081.086838232",
+		},
+		{
+			name:              "PreFixAMMv1_1/Small/PoolRoundedToNearest",
+			disableFixAMMv1_1: true,
+			poolDrops:         12_345_678_901_234_561,
+			offerDrops:        1_000_000_000_003,
+			offerUSD:          1_000,
+			wantCarolUSD:      "918.9131617691515",
+			wantPoolDrops:     12_344_678_901_234_558,
+			wantPoolUSD:       "1000081.086838231",
+		},
+		{
+			name:          "Small/Sell",
+			poolDrops:     12_345_678_901_234_567,
+			sell:          true,
+			offerDrops:    1_000_000,
+			offerUSD:      50,
+			wantCarolUSD:  "950",
+			wantPoolDrops: 12_345_062_259_202_207,
+			wantPoolUSD:   "1000050",
+		},
+		{
+			name:          "Small/Sell/PoolRoundedUp",
+			poolDrops:     12_345_678_901_234_561,
+			sell:          true,
+			offerDrops:    1_000_000,
+			offerUSD:      50,
+			wantCarolUSD:  "950",
+			wantPoolDrops: 12_345_062_259_202_201,
+			wantPoolUSD:   "1000050",
+		},
+		{
+			name:              "PreFixAMMv1_1/Small/Sell/PoolRoundedToNearest",
+			disableFixAMMv1_1: true,
+			poolDrops:         12_345_678_901_234_561,
+			sell:              true,
+			offerDrops:        1_000_000,
+			offerUSD:          50,
+			wantCarolUSD:      "950",
+			wantPoolDrops:     12_345_062_259_202_181,
+			wantPoolUSD:       "1000050",
+		},
+		{
+			name:          "Small/XRPIn",
+			poolDrops:     12_345_678_901_234_561,
+			xrpIn:         true,
+			offerDrops:    25_000_000_000,
+			offerUSD:      2,
+			wantCarolUSD:  "1002",
+			wantPoolDrops: 12_345_703_617_110_469,
+			wantPoolUSD:   "999998",
+		},
+		{
+			name:          "Small/XRPIn/Sell/PoolRoundedUp",
+			poolDrops:     12_345_678_901_234_561,
+			xrpIn:         true,
+			sell:          true,
+			offerDrops:    20_000_000_000,
+			offerUSD:      1,
+			wantCarolUSD:  "1001.6183935945",
+			wantPoolDrops: 12_345_698_901_234_561,
+			wantPoolUSD:   "999998.3816064055",
+		},
+		{
+			name:          "Small/XRPIn/Sell/PoolRoundedDown",
+			poolDrops:     12_345_678_901_234_567,
+			xrpIn:         true,
+			sell:          true,
+			offerDrops:    20_000_000_000,
+			offerUSD:      1,
+			wantCarolUSD:  "1001.6183935945",
+			wantPoolDrops: 12_345_698_901_234_567,
+			wantPoolUSD:   "999998.3816064055",
+		},
+		{
+			name:          "Large",
+			largeScale:    true,
+			poolDrops:     12_345_678_901_234_567,
+			offerDrops:    1_000_000_000_003,
+			offerUSD:      1_000,
+			wantCarolUSD:  "918.9131617693056",
+			wantPoolDrops: 12_344_678_901_234_564,
+			wantPoolUSD:   "1000081.086838231",
 		},
 		{
 			name:              "PreFixAMMv1_1/Large",
 			largeScale:        true,
 			disableFixAMMv1_1: true,
 			poolDrops:         12_345_678_901_234_567,
-			takerPaysDrops:    1_000_000_000_003,
+			offerDrops:        1_000_000_000_003,
+			offerUSD:          1_000,
 			wantCarolUSD:      "918.9131617693066",
 			wantPoolDrops:     12_344_678_901_234_564,
 			wantPoolUSD:       "1000081.086838231",
@@ -282,53 +429,30 @@ func TestAMMOfferCrossingSwapOutKeepsXRPPoolDifferenceExact(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			env := amm.NewAMMTestEnv(t)
-			if !test.largeScale {
-				env.DisableFeature("SingleAssetVault")
-				env.DisableFeature("LendingProtocol")
+			env, ammAccount := newWideXRPPoolEnv(t, test.largeScale, test.disableFixAMMv1_1, test.poolDrops, 1_000)
+			if test.xrpIn {
+				jtx.RequireTxSuccess(t, env.Submit(offerbuild.OfferCreate(
+					env.GW,
+					tx.NewXRPAmount(1_240_000_000_000),
+					tx.NewIssuedAmount(100, 0, "USD", env.GW.Address),
+				).Build()))
+				env.Close()
 			}
-			if test.disableFixAMMv1_1 {
-				env.DisableFeature("fixAMMv1_1")
-			}
-			env.Fund()
-			env.FundAmount(env.Bob, uint64(test.poolDrops)+uint64(jtx.XRP(100_000)))
-			env.Close()
-			for _, holder := range []*jtx.Account{env.Bob, env.Carol} {
-				env.Trust(holder, env.GW, "USD", 1e15)
-			}
-			env.Close()
-			env.PayIOUAmount(env.GW, env.Bob, tx.NewIssuedAmount(1_000_000, 0, "USD", env.GW.Address))
-			env.PayIOUAmount(env.GW, env.Carol, tx.NewIssuedAmount(1_000, 0, "USD", env.GW.Address))
-			env.Close()
-
-			create := amm.AMMCreate(
-				env.Bob,
-				tx.NewXRPAmount(test.poolDrops),
-				tx.NewIssuedAmount(1_000_000, 0, "USD", env.GW.Address),
-			).TradingFee(99).Build()
-			jtx.RequireTxSuccess(t, env.Submit(create))
-			env.Close()
-
-			ammAccount := env.ReadAMMAccount(amm.XRP(), env.USD)
-			require.NotNil(t, ammAccount)
-			seq := env.Seq(env.Carol)
-			ownerCount := env.OwnerCount(env.Carol)
 			balance := env.Balance(env.Carol)
 
-			offer := offerbuild.OfferCreate(
-				env.Carol,
-				tx.NewXRPAmount(test.takerPaysDrops),
-				tx.NewIssuedAmount(1_000, 0, "USD", env.GW.Address),
-			).FillOrKill().Build()
-			result := env.Submit(offer)
-			jtx.RequireTxSuccess(t, result)
-			require.Equal(t, ter.TesSUCCESS, result.Metadata.TransactionResult)
-			require.Equal(t, uint64(10), result.Fee)
-			require.Equal(t, seq+1, env.Seq(env.Carol))
-			require.Equal(t, ownerCount, env.OwnerCount(env.Carol))
-			offerbuild.RequireOfferCount(t, env.TestEnv, env.Carol, 0)
+			xrpAmount := tx.NewXRPAmount(test.offerDrops)
+			usdAmount := tx.NewIssuedAmount(test.offerUSD, 0, "USD", env.GW.Address)
+			builder := offerbuild.OfferCreate(env.Carol, xrpAmount, usdAmount)
+			if test.xrpIn {
+				builder = offerbuild.OfferCreate(env.Carol, usdAmount, xrpAmount)
+			}
+			builder = builder.FillOrKill()
+			if test.sell {
+				builder = builder.Sell()
+			}
+			requireCarolOfferCrossed(t, env, builder.Build())
 
-			require.Equal(t, balance+uint64(test.takerPaysDrops)-10, env.Balance(env.Carol))
+			require.Equal(t, balance+uint64(test.poolDrops)-test.wantPoolDrops-10, env.Balance(env.Carol))
 			require.Equal(t, test.wantCarolUSD, env.IOUBalance(env.Carol, env.GW, "USD").Value())
 			require.Equal(t, test.wantPoolDrops, env.AMMPoolXRP(ammAccount))
 			require.Equal(t, test.wantPoolUSD, env.AMMPoolIOUPrecise(ammAccount, env.GW, "USD").Value())
