@@ -343,8 +343,8 @@ func validateHash(value any, path string, size int) (any, string) {
 	if !ok {
 		return value, fmt.Sprintf("Field '%s' has bad type.", path)
 	}
-	if text == "" {
-		return value, ""
+	if text == "" || text == "0" {
+		return strings.Repeat("0", size*2), ""
 	}
 	decoded, err := hex.DecodeString(text)
 	if err != nil || len(decoded) != size {
