@@ -104,7 +104,8 @@ func CheckSimulateKeys(key *string, signature string, signers []SignerWrapper, h
 // whose derived account ID equals common.Account. A multi-signed transaction
 // (empty SigningPubKey, Signers present) is never master-signed; an unsigned
 // single-signed transaction is treated as master-signed only when signature
-// verification is skipped (standalone/test mode).
+// verification is skipped (standalone/test mode). An inner batch transaction
+// carries no signature of its own, so it is never master-signed.
 //
 // This is the single source of truth for the "signed with master" question,
 // shared by the SetRegularKey fee waiver and AccountSet's master-key gates so
@@ -123,5 +124,5 @@ func SignedWithMasterKey(skipSigVerification bool, common *Common) bool {
 		sigAddr, addrErr := addresscodec.EncodeClassicAddressFromPublicKey(spkBytes)
 		return addrErr == nil && sigAddr == common.Account
 	}
-	return skipSigVerification && len(common.Signers) == 0
+	return skipSigVerification && len(common.Signers) == 0 && common.GetFlags()&TfInnerBatchTxn == 0
 }
