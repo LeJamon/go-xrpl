@@ -1,15 +1,19 @@
 package amm_test
 
 import (
+	"encoding/hex"
 	"fmt"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/testing/amm"
+	"github.com/LeJamon/go-xrpl/internal/testing/metadata"
 	mpttest "github.com/LeJamon/go-xrpl/internal/testing/mpt"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	coreamm "github.com/LeJamon/go-xrpl/internal/tx/amm"
+	"github.com/LeJamon/go-xrpl/internal/tx/sponsor"
+	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/stretchr/testify/require"
 )
 
@@ -122,4 +126,53 @@ func TestAMMSingleDepositZeroTokensResult(t *testing.T) {
 			require.Equal(t, poolBefore, poolAfter)
 		})
 	}
+}
+
+func TestAMMDepositReleasesSponsoredSourceLine(t *testing.T) {
+	env := amm.NewAMMTestEnv(t)
+	env.FundWithIOUs(100, 0)
+	xrp := amm.XRPAmount(100)
+	usd := amm.IOUAmount(env.GW, "USD", 100)
+	jtx.RequireTxSuccess(t, env.Submit(amm.AMMCreate(env.GW, xrp, usd).Build()))
+	env.Trust(env.Alice, env.GW, "USD", 0)
+	env.Close()
+
+	remaining := int32(1)
+	set := sponsor.NewSponsorshipSet(env.Carol.Address)
+	set.Sponsee = env.Alice.Address
+	set.RemainingOwnerCountDelta = &remaining
+	jtx.RequireTxSuccess(t, env.Submit(set))
+	line := keylet.Line(env.Alice.ID, env.GW.ID, "USD")
+	transfer := sponsor.NewSponsorshipTransfer(env.Alice.Address)
+	transfer.ObjectID = hex.EncodeToString(line.Key[:])
+	transfer.Sponsor = env.Carol.Address
+	flags := tx.SpfSponsorReserve
+	transfer.SponsorFlags = &flags
+	transfer.SetFlags(sponsor.SponsorshipTransferFlagCreate)
+	jtx.RequireTxSuccess(t, env.Submit(transfer))
+	env.Close()
+
+	owners := env.OwnerCount(env.Alice)
+	result := env.Submit(amm.AMMDeposit(env.Alice, env.USD, amm.XRP()).Amount(usd).Amount2(xrp).TwoAsset().Build())
+	jtx.RequireTxSuccess(t, result)
+	require.False(t, env.TrustLineExists(env.Alice, env.GW, "USD"))
+	require.Equal(t, owners, env.OwnerCount(env.Alice))
+	alice, err := tx.ReadAccountRoot(env.Ledger(), env.Alice.ID)
+	require.NoError(t, err)
+	require.NotNil(t, alice)
+	require.Zero(t, alice.SponsoredOwnerCount)
+	carol, err := tx.ReadAccountRoot(env.Ledger(), env.Carol.ID)
+	require.NoError(t, err)
+	require.NotNil(t, carol)
+	require.Zero(t, carol.SponsoringOwnerCount)
+
+	require.NotNil(t, result.Metadata)
+	deleted := metadata.FindNode(result.Metadata, "DeletedNode", "RippleState")
+	require.NotNil(t, deleted)
+	sponsorField := "HighSponsor"
+	if keylet.IsLowAccount(env.Alice.ID, env.GW.ID) {
+		sponsorField = "LowSponsor"
+	}
+	require.Equal(t, env.Carol.Address, deleted.PreviousFields[sponsorField])
+	require.Empty(t, deleted.FinalFields[sponsorField])
 }
