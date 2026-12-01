@@ -279,6 +279,29 @@ func TestLedgerDataLimitClamping(t *testing.T) {
 		})
 	}
 
+	for _, tc := range []struct {
+		input string
+		limit uint32
+	}{
+		{input: `{"ledger_index":"current","limit":true}`, limit: 1},
+		{input: `{"ledger_index":"current","limit":false}`, limit: 0},
+		{input: `{"ledger_index":"current","limit":2147483647}`, limit: 256},
+	} {
+		t.Run("Integral limit "+tc.input, func(t *testing.T) {
+			result, rpcErr := method.Handle(ctx, json.RawMessage(tc.input))
+			require.Nil(t, rpcErr)
+			require.NotNil(t, result)
+			assert.Equal(t, tc.limit, capturedLimit)
+		})
+	}
+
+	t.Run("Limit at the unsigned 32-bit maximum is an internal error", func(t *testing.T) {
+		result, rpcErr := method.Handle(ctx, json.RawMessage(`{"ledger_index":"current","limit":4294967295}`))
+		assert.Nil(t, result)
+		require.NotNil(t, rpcErr)
+		assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
+	})
+
 	t.Run("Limit above signed 32-bit range is an internal error", func(t *testing.T) {
 		originalRole := ctx.Role
 		ctx.Role = types.RoleAdmin
@@ -429,6 +452,19 @@ func TestLedgerDataTypeFilter(t *testing.T) {
 			assert.Nil(t, result)
 			require.NotNil(t, rpcErr)
 			assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+		})
+	}
+
+	for _, input := range []string{
+		`{"ledger_index":"current","type":null}`,
+		`{"ledger_index":"current","type":123}`,
+		`{"ledger_index":"current","type":["offer"]}`,
+	} {
+		t.Run("Non-string type "+input, func(t *testing.T) {
+			result, rpcErr := method.Handle(ctx, json.RawMessage(input))
+			assert.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, "Invalid field 'type', not string.", rpcErr.Message)
 		})
 	}
 }
