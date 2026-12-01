@@ -116,6 +116,8 @@ func TestParseRawLedgerSelector(t *testing.T) {
 		{"zero legacy ledger is index", `{"ledger":"0"}`, ledgerselector.KindSequence, 0, ""},
 		{"zero-padded explicit index stays index", `{"ledger_index":"` + strings.Repeat("0", 63) + `1"}`, ledgerselector.KindSequence, 1, ""},
 		{"leading plus explicit index", `{"ledger_index":"+1"}`, ledgerselector.KindSequence, 1, ""},
+		{"empty explicit index selects current", `{"ledger_index":""}`, ledgerselector.KindCurrent, 0, ""},
+		{"empty legacy ledger selects current", `{"ledger":""}`, ledgerselector.KindCurrent, 0, ""},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
