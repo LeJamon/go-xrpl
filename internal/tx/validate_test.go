@@ -84,6 +84,11 @@ func TestSignedWithMasterKey(t *testing.T) {
 			want:                false,
 		},
 		{
+			name:   "inner batch with a matching SigningPubKey",
+			common: &Common{Account: masterAddr, SigningPubKey: masterPub, Flags: &innerBatchFlags},
+			want:   false,
+		},
+		{
 			name:   "empty SigningPubKey without skip-verify",
 			common: &Common{Account: masterAddr},
 			want:   false,

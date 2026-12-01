@@ -113,7 +113,7 @@ func CheckSimulateKeys(key *string, signature string, signers []SignerWrapper, h
 // lambda, which gates on publicKeyType() before deriving calcAccountID and
 // yields false for an empty SigningPubKey.
 func SignedWithMasterKey(skipSigVerification bool, common *Common) bool {
-	if common == nil {
+	if common == nil || common.GetFlags()&TfInnerBatchTxn != 0 {
 		return false
 	}
 	if spk := common.SigningPubKey; spk != "" {
@@ -124,5 +124,5 @@ func SignedWithMasterKey(skipSigVerification bool, common *Common) bool {
 		sigAddr, addrErr := addresscodec.EncodeClassicAddressFromPublicKey(spkBytes)
 		return addrErr == nil && sigAddr == common.Account
 	}
-	return skipSigVerification && len(common.Signers) == 0 && common.GetFlags()&TfInnerBatchTxn == 0
+	return skipSigVerification && len(common.Signers) == 0
 }

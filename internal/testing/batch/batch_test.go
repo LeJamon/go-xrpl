@@ -134,6 +134,12 @@ func TestInnerAccountSetMasterKeyFlagsNeedMasterKey(t *testing.T) {
 		inner.GetCommon().SetFlags(tx.TfInnerBatchTxn)
 		return inner
 	}
+	noFreezeThenRequireDest := func(alice, _ *jtx.Account, seq uint32) []tx.Transaction {
+		return []tx.Transaction{
+			setFlag(alice, seq+1, accounttx.AccountSetFlagNoFreeze),
+			setFlag(alice, seq+2, accounttx.AccountSetFlagRequireDest),
+		}
+	}
 	for _, tc := range []struct {
 		name          string
 		batchFlags    uint32
@@ -162,14 +168,27 @@ func TestInnerAccountSetMasterKeyFlagsNeedMasterKey(t *testing.T) {
 			regularKeySet: true,
 		},
 		{
-			name:       "independent/no-freeze",
-			batchFlags: batchtx.BatchFlagIndependent,
-			inner: func(alice, _ *jtx.Account, seq uint32) []tx.Transaction {
-				return []tx.Transaction{setFlag(alice, seq+1, accounttx.AccountSetFlagNoFreeze), setFlag(alice, seq+2, accounttx.AccountSetFlagRequireDest)}
-			},
+			name:          "independent/no-freeze",
+			batchFlags:    batchtx.BatchFlagIndependent,
+			inner:         noFreezeThenRequireDest,
 			innerResults:  []ter.Result{ter.TecNEED_MASTER_KEY, ter.TesSUCCESS},
 			sequenceDelta: 3,
 			flags:         state.LsfRequireDestTag,
+		},
+		{
+			name:          "only-one/no-freeze",
+			batchFlags:    batchtx.BatchFlagOnlyOne,
+			inner:         noFreezeThenRequireDest,
+			innerResults:  []ter.Result{ter.TecNEED_MASTER_KEY, ter.TesSUCCESS},
+			sequenceDelta: 3,
+			flags:         state.LsfRequireDestTag,
+		},
+		{
+			name:          "until-failure/no-freeze",
+			batchFlags:    batchtx.BatchFlagUntilFailure,
+			inner:         noFreezeThenRequireDest,
+			innerResults:  []ter.Result{ter.TecNEED_MASTER_KEY},
+			sequenceDelta: 2,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
