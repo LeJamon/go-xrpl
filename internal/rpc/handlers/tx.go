@@ -73,12 +73,11 @@ func (m *TxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *
 			return nil, rpcerrors.RpcErrorWrongNetwork(fmt.Sprintf(
 				"Wrong network. You should submit this request to a node running on NetworkID: %d", ctidNetworkID))
 		}
-	} else if transaction != "0" {
-		txHashBytes, err := hex.DecodeString(transaction)
-		if err != nil || len(txHashBytes) != 32 {
+	} else {
+		var ok bool
+		if txHash, ok = parseUint256Hex(transaction); !ok {
 			return nil, rpcerrors.RpcErrorNotImpl()
 		}
-		copy(txHash[:], txHashBytes)
 	}
 
 	binaryMode := false

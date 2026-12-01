@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -54,13 +53,9 @@ func (m *TransactionEntryMethod) Handle(ctx *types.RpcContext, params json.RawMe
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
-	var txHash [32]byte
-	if txHashString != "0" {
-		txHashBytes, err := hex.DecodeString(txHashString)
-		if err != nil || len(txHashBytes) != 32 {
-			return nil, rpcerrors.RpcErrorMalformedRequestBare().WithExtra(lookupExtra)
-		}
-		copy(txHash[:], txHashBytes)
+	txHash, ok := parseUint256Hex(txHashString)
+	if !ok {
+		return nil, rpcerrors.RpcErrorMalformedRequestBare().WithExtra(lookupExtra)
 	}
 
 	var txInfo *types.TransactionInfo
