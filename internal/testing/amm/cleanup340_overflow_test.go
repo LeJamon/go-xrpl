@@ -7,6 +7,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/testing/amm"
+	"github.com/LeJamon/go-xrpl/internal/testing/payment"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	coreamm "github.com/LeJamon/go-xrpl/internal/tx/amm"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
@@ -188,5 +189,145 @@ func TestAMMDepositEPriceNegativeDiscriminant(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, poolBefore, poolAfter)
 		})
+	}
+}
+
+func TestAMMDepositOverflowChecksFundsBeforeEachSend(t *testing.T) {
+	for _, cleanup := range []bool{false, true} {
+		for _, tc := range []struct {
+			name       string
+			mode       string
+			poolXRP    int64
+			topUp      string
+			drainXRP   bool
+			xrpFirst   bool
+			usdFirst   bool
+			unfunded   bool
+			lpBalance  string
+			lpTokenOut string
+			want       string
+		}{
+			{name: "lp-token/usd-unfunded", mode: "lp-token", unfunded: true},
+			{name: "lp-token/usd-funded", mode: "lp-token", topUp: "5.5e95"},
+			{name: "lp-token/usd-funded-first/xrp-unfunded", mode: "lp-token", topUp: "5.5e95", drainXRP: true, usdFirst: true},
+			{name: "lp-token/xrp-unfunded-first/usd-funded", mode: "lp-token", topUp: "5.5e95", drainXRP: true, xrpFirst: true, unfunded: true},
+			{name: "limit-lp-token/usd-unfunded", mode: "limit-lp-token", unfunded: true},
+			{name: "limit-lp-token/usd-funded", mode: "limit-lp-token", topUp: "5.5e95"},
+			{name: "two-asset/usd-unfunded", mode: "two-asset", unfunded: true},
+			{name: "two-asset/usd-funded", mode: "two-asset", topUp: "5.5e95"},
+			{name: "two-asset/xrp-funded-first/usd-funded", mode: "two-asset", topUp: "5.5e95", xrpFirst: true},
+			{name: "lp-token/pool-25-xrp/usd-overflows-before-funds", mode: "lp-token", poolXRP: 25, topUp: "5.5e95", lpBalance: "3535533905932737e36", lpTokenOut: "7071067811865474e36", want: "tecINTERNAL"},
+			{name: "lp-token/pool-26-xrp/usd-unfunded", mode: "lp-token", poolXRP: 26, topUp: "5.5e95", lpBalance: "3605551275463989e36", lpTokenOut: "7211102550927978e36", want: "tecUNFUNDED_AMM"},
+		} {
+			t.Run(fmt.Sprintf("cleanup=%t/%s", cleanup, tc.name), func(t *testing.T) {
+				env := amm.NewAMMTestEnv(t)
+				if cleanup {
+					env.EnableFeatureNow("fixCleanup3_4_0")
+				} else {
+					env.DisableFeature("fixCleanup3_4_0")
+					env.Close()
+				}
+				env.Fund()
+				usd := func(value string) tx.Amount {
+					amount, err := state.NewIssuedAmountFromDecimalString(value, "USD", env.GW.Address)
+					require.NoError(t, err)
+					return amount
+				}
+				env.TestEnv.Trust(env.Alice, usd("9999999999999999e80"))
+				env.Close()
+				env.PayIOUAmount(env.GW, env.Alice, usd("9e95"))
+				env.Close()
+				poolXRP := tc.poolXRP
+				if poolXRP == 0 {
+					poolXRP = 100
+				}
+				jtx.RequireTxSuccess(t, env.Submit(amm.AMMCreate(env.Alice, amm.XRPAmount(poolXRP), usd("5e95")).Build()))
+				env.Close()
+				if tc.topUp != "" {
+					env.PayIOUAmount(env.GW, env.Alice, usd(tc.topUp))
+					env.Close()
+				}
+				if tc.drainXRP {
+					spend := env.Balance(env.Alice) - (env.ReserveBase() + 2*env.ReserveIncrement()) - uint64(jtx.XRP(100)) - env.BaseFee()
+					jtx.RequireTxSuccess(t, env.Submit(payment.Pay(env.Alice, env.MasterAccount(), spend).Build()))
+					env.Close()
+				}
+
+				ammData := env.ReadAMMData(amm.XRP(), env.USD)
+				require.NotNil(t, ammData)
+				lpOut := state.NewIssuedAmountFromFloat64(
+					ammData.LPTokenBalance.Float64()*1.5, ammData.LPTokenBalance.Currency, ammData.LPTokenBalance.Issuer,
+				)
+				if tc.lpTokenOut != "" {
+					lpBalance, err := state.NewIssuedAmountFromDecimalString(
+						tc.lpBalance, ammData.LPTokenBalance.Currency, ammData.LPTokenBalance.Issuer,
+					)
+					require.NoError(t, err)
+					require.Zero(t, lpBalance.Compare(ammData.LPTokenBalance))
+					lpOut, err = state.NewIssuedAmountFromDecimalString(
+						tc.lpTokenOut, ammData.LPTokenBalance.Currency, ammData.LPTokenBalance.Issuer,
+					)
+					require.NoError(t, err)
+				}
+				deposit := amm.AMMDeposit(env.Alice, amm.XRP(), env.USD)
+				switch {
+				case tc.mode == "two-asset" && tc.xrpFirst:
+					deposit.Amount(amm.XRPAmount(150)).Amount2(usd("7.5e95")).TwoAsset()
+				case tc.mode == "two-asset":
+					deposit.Amount(usd("7.5e95")).Amount2(amm.XRPAmount(150)).TwoAsset()
+				case tc.mode == "limit-lp-token":
+					deposit.Amount(usd("0")).EPrice(usd("1.825e44")).LimitLPToken()
+				case tc.usdFirst:
+					deposit.LPTokenOut(lpOut).Amount(usd("1")).Amount2(tx.NewXRPAmount(1)).LPToken()
+				case tc.xrpFirst:
+					deposit.LPTokenOut(lpOut).Amount(tx.NewXRPAmount(1)).Amount2(usd("1")).LPToken()
+				default:
+					deposit.LPTokenOut(lpOut).LPToken()
+				}
+
+				key := coreamm.ComputeAMMKeylet(amm.XRP(), env.USD)
+				poolBefore, err := env.LedgerEntry(key)
+				require.NoError(t, err)
+				ammAccount := env.ReadAMMAccount(amm.XRP(), env.USD)
+				require.NotNil(t, ammAccount)
+				xrpPoolBefore := env.AMMPoolXRP(ammAccount)
+				usdPoolBefore := env.AMMPoolIOUPrecise(ammAccount, env.GW, "USD")
+				balanceBefore, sequenceBefore := env.Balance(env.Alice), env.Seq(env.Alice)
+				ownersBefore := env.OwnerCount(env.Alice)
+				usdBefore := env.IOUBalance(env.Alice, env.GW, "USD")
+
+				result := env.Submit(deposit.Build())
+				expected := "tecUNFUNDED_AMM"
+				switch {
+				case tc.want != "":
+					expected = tc.want
+				case tc.unfunded:
+				case tc.mode == "lp-token":
+					expected = "tecINTERNAL"
+				case cleanup:
+					expected = "tecAMM_FAILED"
+				default:
+					expected = "tefEXCEPTION"
+				}
+				require.Equal(t, expected, result.Code)
+				if expected == "tefEXCEPTION" {
+					require.Equal(t, balanceBefore, env.Balance(env.Alice))
+					require.Equal(t, sequenceBefore, env.Seq(env.Alice))
+				} else {
+					require.Equal(t, env.BaseFee(), result.Fee)
+					require.NotNil(t, result.Metadata)
+					require.Equal(t, expected, result.Metadata.TransactionResult.String())
+					require.Equal(t, balanceBefore-env.BaseFee(), env.Balance(env.Alice))
+					require.Equal(t, sequenceBefore+1, env.Seq(env.Alice))
+				}
+				poolAfter, err := env.LedgerEntry(key)
+				require.NoError(t, err)
+				require.Equal(t, poolBefore, poolAfter)
+				require.Equal(t, xrpPoolBefore, env.AMMPoolXRP(ammAccount))
+				require.Equal(t, usdPoolBefore, env.AMMPoolIOUPrecise(ammAccount, env.GW, "USD"))
+				require.Equal(t, ownersBefore, env.OwnerCount(env.Alice))
+				require.Equal(t, usdBefore, env.IOUBalance(env.Alice, env.GW, "USD"))
+			})
+		}
 	}
 }
