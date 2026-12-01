@@ -268,16 +268,7 @@ func (n *NFTokenAcceptOffer) executeBrokeredMode(ctx *tx.ApplyContext, accountID
 // acceptNFTokenSellOfferDirect handles direct sell offer acceptance
 func (n *NFTokenAcceptOffer) acceptNFTokenSellOfferDirect(ctx *tx.ApplyContext, accountID [20]byte,
 	sellOffer *state.NFTokenOfferData, sellOfferKey keylet.Keylet) ter.Result {
-	if sellOffer.HasDestination && sellOffer.Destination != accountID {
-		return ter.TecNO_PERMISSION
-	}
-
-	// Verify seller owns the token
 	sellerID := sellOffer.Owner
-	if _, _, _, found := findToken(ctx.View, sellerID, sellOffer.NFTokenID); !found {
-		return ter.TecNO_PERMISSION
-	}
-
 	transferFee := getNFTTransferFee(sellOffer.NFTokenID)
 	nftIssuerID := getNFTIssuer(sellOffer.NFTokenID)
 
@@ -366,15 +357,6 @@ func (n *NFTokenAcceptOffer) acceptNFTokenSellOfferDirect(ctx *tx.ApplyContext, 
 // acceptNFTokenBuyOfferDirect handles direct buy offer acceptance
 func (n *NFTokenAcceptOffer) acceptNFTokenBuyOfferDirect(ctx *tx.ApplyContext, accountID [20]byte,
 	buyOffer *state.NFTokenOfferData, buyOfferKey keylet.Keylet) ter.Result {
-	// Verify account owns the token
-	if _, _, _, found := findToken(ctx.View, accountID, buyOffer.NFTokenID); !found {
-		return ter.TecNO_PERMISSION
-	}
-
-	if buyOffer.HasDestination && buyOffer.Destination != accountID {
-		return ter.TecNO_PERMISSION
-	}
-
 	buyerID := buyOffer.Owner
 	transferFee := getNFTTransferFee(buyOffer.NFTokenID)
 	nftIssuerID := getNFTIssuer(buyOffer.NFTokenID)
