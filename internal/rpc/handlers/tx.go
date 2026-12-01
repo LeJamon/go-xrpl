@@ -43,17 +43,17 @@ func (m *TxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *
 	}
 
 	var transaction, ctid string
-	var valid bool
+	var rpcErr *rpcerrors.RpcError
 	switch {
 	case hasTransaction:
-		transaction, valid = jsonCppStringRaw(transactionRaw)
-		if !valid {
-			return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+		transaction, rpcErr = jsonCppStringValue(transactionRaw)
+		if rpcErr != nil {
+			return nil, rpcErr
 		}
 	case hasCTID:
-		ctid, valid = jsonCppStringRaw(ctidRaw)
-		if !valid {
-			return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+		ctid, rpcErr = jsonCppStringValue(ctidRaw)
+		if rpcErr != nil {
+			return nil, rpcErr
 		}
 	default:
 		return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
@@ -73,7 +73,7 @@ func (m *TxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *
 			return nil, rpcerrors.RpcErrorWrongNetwork(fmt.Sprintf(
 				"Wrong network. You should submit this request to a node running on NetworkID: %d", ctidNetworkID))
 		}
-	} else {
+	} else if transaction != "0" {
 		txHashBytes, err := hex.DecodeString(transaction)
 		if err != nil || len(txHashBytes) != 32 {
 			return nil, rpcerrors.RpcErrorNotImpl()

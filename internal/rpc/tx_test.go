@@ -360,20 +360,20 @@ func TestTxMethodErrorValidation(t *testing.T) {
 			expectedCode:  rpcerrors.RpcNOT_IMPL,
 		},
 		{
-			name: "Invalid transaction type - array",
+			name: "Array transaction is an internal error",
 			params: map[string]any{
 				"transaction": []string{"hash1", "hash2"},
 			},
-			expectedError: "Invalid parameters.",
-			expectedCode:  rpcerrors.RpcINVALID_PARAMS,
+			expectedError: "Internal error.",
+			expectedCode:  rpcerrors.RpcINTERNAL,
 		},
 		{
-			name: "Invalid transaction type - object",
+			name: "Object transaction is an internal error",
 			params: map[string]any{
 				"transaction": map[string]any{"hash": "value"},
 			},
-			expectedError: "Invalid parameters",
-			expectedCode:  rpcerrors.RpcINVALID_PARAMS,
+			expectedError: "Internal error.",
+			expectedCode:  rpcerrors.RpcINTERNAL,
 		},
 		{
 			name: "Invalid transaction type - float",
