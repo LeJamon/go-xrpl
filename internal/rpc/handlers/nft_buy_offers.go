@@ -43,24 +43,15 @@ func handleNFTOffers(ctx *types.RpcContext, params json.RawMessage, fetch func(c
 	if !hasNFTID {
 		return nil, rpcerrors.RpcErrorMissingField("nft_id")
 	}
-	nftIDValue, validString := jsonCppStringRaw(nftIDRaw)
-	if !validString {
+	nftIDValue, rpcErr := jsonCppStringValue(nftIDRaw)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	nftID, ok := parseUint256Hex(nftIDValue)
+	if !ok {
 		return nil, rpcerrors.RpcErrorInvalidField("nft_id")
 	}
-
-	// Validate and parse the NFT ID - must be a 64-character hex string (32 bytes)
-	nftIDHex := strings.ToUpper(nftIDValue)
-	if len(nftIDHex) != 64 {
-		return nil, rpcerrors.RpcErrorInvalidField("nft_id")
-	}
-
-	nftIDBytes, err := hex.DecodeString(nftIDHex)
-	if err != nil {
-		return nil, rpcerrors.RpcErrorInvalidField("nft_id")
-	}
-
-	var nftID [32]byte
-	copy(nftID[:], nftIDBytes)
+	nftIDHex := strings.ToUpper(hex.EncodeToString(nftID[:]))
 
 	// Apply rippled's readLimitField with nftOffers tuning (NFTOffers.cpp:69):
 	// absent limit -> default, explicit 0 -> invalidParams, else clamp.
