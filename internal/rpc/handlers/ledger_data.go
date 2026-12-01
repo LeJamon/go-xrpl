@@ -193,8 +193,8 @@ func ledgerDataEntryType(params map[string]json.RawMessage) (entry.Type, *rpcerr
 	if !ok {
 		return 0, nil
 	}
-	var value string
-	if err := json.Unmarshal(raw, &value); err != nil {
+	value, ok := rawJSONString(raw)
+	if !ok {
 		return 0, rpcerrors.RpcErrorExpectedField("type", "string")
 	}
 	for _, candidate := range protocol.LedgerEntryTypes() {
