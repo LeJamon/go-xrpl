@@ -241,6 +241,33 @@ func TestPreclaimInnerPrecedence_PermissionBeforePseudoAccountAuthorization(t *t
 	}
 }
 
+func TestPreclaimInnerRejectsSignatureFields(t *testing.T) {
+	e := precedenceEngine(t, map[string]*state.AccountRoot{
+		precedenceGenesisAddr: {Account: precedenceGenesisAddr, Balance: 1_000_000, Sequence: 5},
+	})
+	for _, tt := range []struct {
+		name string
+		set  func(*txcore.Common)
+	}{
+		{"signing public key", func(c *txcore.Common) { c.SigningPubKey = precedenceGenesisPubKey }},
+		{"transaction signature", func(c *txcore.Common) { c.TxnSignature = "01" }},
+		{"signers", func(c *txcore.Common) { c.Signers = []txcore.SignerWrapper{{}} }},
+		{"present empty signature", func(c *txcore.Common) { c.SetPresentFields(map[string]bool{"TxnSignature": true}) }},
+		{"present empty signers", func(c *txcore.Common) { c.SetPresentFields(map[string]bool{"Signers": true}) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			txn := txcore.NewBaseTx(txcore.TypeAccountSet, precedenceGenesisAddr)
+			txn.SetSequence(5)
+			txn.SetFlags(txcore.TfInnerBatchTxn)
+			txn.Fee = "0"
+			tt.set(txn.GetCommon())
+			if got := e.preclaimInner(txn, [32]byte{1}); got != ter.TemINVALID_FLAG {
+				t.Fatalf("inner preclaim = %v, want temINVALID_FLAG", got)
+			}
+		})
+	}
+}
+
 func TestBatchSignerPseudoAccountAuthorizationRejected(t *testing.T) {
 	pseudoID := [32]byte{1}
 	e := precedenceEngine(t, map[string]*state.AccountRoot{
