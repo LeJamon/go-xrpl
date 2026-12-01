@@ -156,8 +156,8 @@ func requiredStringField(fields map[string]json.RawMessage, name string) (string
 	if !ok {
 		return "", rpcerrors.RpcErrorMissingField(name)
 	}
-	var s string
-	if err := json.Unmarshal(raw, &s); err != nil {
+	s, isString := rawJSONString(raw)
+	if !isString {
 		return "", rpcerrors.RpcErrorExpectedField(name, "a string")
 	}
 	return s, nil
@@ -171,8 +171,8 @@ func optionalStringField(fields map[string]json.RawMessage, name string) (string
 	if !ok {
 		return "", nil
 	}
-	var s string
-	if err := json.Unmarshal(raw, &s); err != nil {
+	s, isString := rawJSONString(raw)
+	if !isString {
 		return "", rpcerrors.RpcErrorExpectedField(name, "a string")
 	}
 	return s, nil
