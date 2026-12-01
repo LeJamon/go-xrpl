@@ -92,6 +92,33 @@ func TestNoRippleCheckErrorValidation(t *testing.T) {
 			expectedError: "Invalid field 'role'.",
 		},
 		{
+			name: "Numeric role converts to an invalid role",
+			params: map[string]any{
+				"account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+				"role":    1,
+			},
+			expectError:   true,
+			expectedError: "Invalid field 'role'.",
+		},
+		{
+			name: "Array role is an internal error",
+			params: map[string]any{
+				"account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+				"role":    []any{"user"},
+			},
+			expectError:   true,
+			expectedError: "Internal error.",
+		},
+		{
+			name: "Object role is an internal error",
+			params: map[string]any{
+				"account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+				"role":    map[string]any{},
+			},
+			expectError:   true,
+			expectedError: "Internal error.",
+		},
+		{
 			name: "Account not found",
 			params: map[string]any{
 				"account": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",

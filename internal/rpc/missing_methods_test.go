@@ -117,6 +117,44 @@ func TestOwnerInfoMethod(t *testing.T) {
 		}
 	})
 
+	for _, account := range []string{`null`, `true`, `0`, `1.5`, `4294967295`} {
+		t.Run("Non-string account "+account+" returns per-section actMalformed", func(t *testing.T) {
+			ctx := &types.RpcContext{
+				Context:    context.Background(),
+				Role:       types.RoleGuest,
+				ApiVersion: types.ApiVersion1,
+				Services:   services,
+			}
+
+			result, rpcErr := method.Handle(ctx, json.RawMessage(`{"account":`+account+`}`))
+
+			require.Nil(t, rpcErr)
+			resultMap := result.(map[string]any)
+			for _, section := range []string{"accepted", "current"} {
+				errObj, ok := resultMap[section].(map[string]any)
+				require.True(t, ok, "%s section should carry an error object", section)
+				assert.Equal(t, "actMalformed", errObj["error"])
+			}
+		})
+	}
+
+	for _, account := range []string{`[]`, `["rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"]`, `{}`} {
+		t.Run("Container account "+account+" is an internal error", func(t *testing.T) {
+			ctx := &types.RpcContext{
+				Context:    context.Background(),
+				Role:       types.RoleGuest,
+				ApiVersion: types.ApiVersion1,
+				Services:   services,
+			}
+
+			result, rpcErr := method.Handle(ctx, json.RawMessage(`{"account":`+account+`}`))
+
+			assert.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
+		})
+	}
+
 	t.Run("Groups offers and trust lines for both ledgers", func(t *testing.T) {
 		objMock := newMockLedgerServiceMissingMethods()
 		objMock.ownerInfo = &types.OwnerInfoResult{
