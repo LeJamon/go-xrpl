@@ -114,17 +114,11 @@ func parseChannelID(raw json.RawMessage) (string, *rpcerrors.RpcError) {
 	if rpcErr != nil {
 		return "", rpcErr
 	}
-	if value == "0" {
-		return strings.Repeat("0", 64), nil
-	}
-	channelID := strings.ToUpper(value)
-	if len(channelID) != 64 {
+	channelID, ok := parseUint256Hex(value)
+	if !ok {
 		return "", rpcerrors.RpcErrorChannelMalformed()
 	}
-	if _, err := hex.DecodeString(channelID); err != nil {
-		return "", rpcerrors.RpcErrorChannelMalformed()
-	}
-	return channelID, nil
+	return strings.ToUpper(hex.EncodeToString(channelID[:])), nil
 }
 
 // parseChannelDrops requires a JSON string holding an unsigned 64-bit drop

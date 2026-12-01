@@ -185,12 +185,6 @@ func ledgerFormatFieldsToJSON(fields []schema.FormatField) []any {
 
 // The literal "0" is also a valid representation of the zero hash.
 func isValidDefinitionsHash(s string) bool {
-	if s == "0" {
-		return true
-	}
-	if len(s) != 64 {
-		return false
-	}
-	_, err := hex.DecodeString(s)
-	return err == nil
+	_, ok := parseUint256Hex(s)
+	return ok
 }

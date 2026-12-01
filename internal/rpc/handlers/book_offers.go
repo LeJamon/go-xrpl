@@ -134,17 +134,13 @@ func (m *BookOffersMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 		if err := json.Unmarshal(rawDomain, &domainStr); err != nil {
 			return nil, rpcerrors.RpcErrorDomainMalformed("Unable to parse domain.")
 		}
-		// rippled base_uint.h:228 accepts the literal "0" as zero uint256.
+		domainID, ok := parseUint256Hex(domainStr)
+		if !ok {
+			return nil, rpcerrors.RpcErrorDomainMalformed("Unable to parse domain.")
+		}
+		domain = domainStr
 		if domainStr == "0" {
-			domain = "0000000000000000000000000000000000000000000000000000000000000000"
-		} else {
-			if len(domainStr) != 64 {
-				return nil, rpcerrors.RpcErrorDomainMalformed("Unable to parse domain.")
-			}
-			if _, err := hex.DecodeString(domainStr); err != nil {
-				return nil, rpcerrors.RpcErrorDomainMalformed("Unable to parse domain.")
-			}
-			domain = domainStr
+			domain = hex.EncodeToString(domainID[:])
 		}
 	}
 

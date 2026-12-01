@@ -971,16 +971,7 @@ func tryParseHex256(raw json.RawMessage) ([32]byte, bool) {
 	if err := json.Unmarshal(raw, &hexStr); err != nil {
 		return [32]byte{}, false
 	}
-	if hexStr == "0" {
-		return [32]byte{}, true
-	}
-	decoded, err := hex.DecodeString(hexStr)
-	if err != nil || len(decoded) != 32 {
-		return [32]byte{}, false
-	}
-	var result [32]byte
-	copy(result[:], decoded)
-	return result, true
+	return parseUint256Hex(hexStr)
 }
 
 // parseAMMKeylet parses an AMM specifier: string (hex) or { asset, asset2 }
