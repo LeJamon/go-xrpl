@@ -1,6 +1,7 @@
 package amm_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
@@ -73,6 +74,52 @@ func TestAMMDepositChecksEachAssetBeforeItsSend(t *testing.T) {
 			require.Equal(t, poolBefore, poolAfter)
 			require.Equal(t, xrpPoolBefore, env.AMMPoolXRP(ammAccount))
 			token.RequireMPTokenAmount(env.Bob, tc.bobMPT)
+		})
+	}
+}
+
+func TestAMMSingleDepositZeroTokensResult(t *testing.T) {
+	for _, fixV13 := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fixAMMv1_3=%t", fixV13), func(t *testing.T) {
+			env := amm.NewAMMTestEnv(t)
+			if !fixV13 {
+				env.DisableFeature("fixAMMv1_3")
+			}
+			env.Fund()
+			env.TestEnv.FundAmount(env.Bob, uint64(jtx.XRP(1_000)))
+			env.Close()
+			iou := func(value, currency string) tx.Amount {
+				amount, err := state.NewIssuedAmountFromDecimalString(value, currency, env.GW.Address)
+				require.NoError(t, err)
+				return amount
+			}
+			for _, holder := range []*jtx.Account{env.Alice, env.Bob} {
+				env.TestEnv.Trust(holder, iou("1e16", "USD"))
+				env.TestEnv.Trust(holder, iou("1e16", "EUR"))
+			}
+			env.Close()
+			env.PayIOUAmount(env.GW, env.Alice, iou("1e15", "USD"))
+			env.PayIOUAmount(env.GW, env.Alice, iou("1", "EUR"))
+			env.PayIOUAmount(env.GW, env.Bob, iou("1", "USD"))
+			env.Close()
+			jtx.RequireTxSuccess(t, env.Submit(amm.AMMCreate(env.Alice, iou("1e15", "USD"), iou("1e-15", "EUR")).Build()))
+			env.Close()
+
+			// An LP supply of 1 makes the tokens for a 1e-70 deposit fall below
+			// the smallest IOU value, so the token formula itself returns zero.
+			key := coreamm.ComputeAMMKeylet(env.USD, env.EUR)
+			poolBefore, err := env.LedgerEntry(key)
+			require.NoError(t, err)
+
+			result := env.Submit(amm.AMMDeposit(env.Bob, env.USD, env.EUR).Amount(iou("1e-70", "USD")).SingleAsset().Build())
+			expected := "tecAMM_INVALID_TOKENS"
+			if !fixV13 {
+				expected = "tecAMM_FAILED"
+			}
+			jtx.RequireTxClaimed(t, result, expected)
+			poolAfter, err := env.LedgerEntry(key)
+			require.NoError(t, err)
+			require.Equal(t, poolBefore, poolAfter)
 		})
 	}
 }
