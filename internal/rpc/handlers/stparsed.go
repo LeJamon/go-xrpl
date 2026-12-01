@@ -358,10 +358,13 @@ func validateBlob(value any, path string) (any, string) {
 	if !ok {
 		return value, fmt.Sprintf("Field '%s' has bad type.", path)
 	}
+	if len(text)%2 != 0 {
+		text = "0" + text
+	}
 	if _, err := hex.DecodeString(text); err != nil {
 		return value, fmt.Sprintf("Field '%s' has invalid data.", path)
 	}
-	return value, ""
+	return text, ""
 }
 
 func validateAccount(value any, path string) (any, string) {
