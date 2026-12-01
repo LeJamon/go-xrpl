@@ -361,6 +361,8 @@ func TestValidationCreateTokenShapedSecrets(t *testing.T) {
 		{name: "account token with 21 bytes", secret: "rrrrrrrrrrrrrrrrrrrrrra5oA2D", publicKey: "n9JiiUkX7axGjF56EqgB8US7bvzHJQUjmk63XZpToUtERHZNwm2k"},
 		{name: "node private token with 31 bytes", secret: "EaVqCfJH8V5GfEMHPPKsTYQic3sWx3cRC2meqTRvpm8ViZArZ", publicKey: "n9MNiYGVhztDmhXsXr3qa3aq4H3Ec3vKQxn9zGuTFR9YQgcFFFwQ"},
 		{name: "node public token with a bad key type byte", secret: "n9Q4jQEShZ8NRw7RrexfHeEdqkULxyfZAJerUATaN44xFj8kFvfV", publicKey: "n9M8M5cnmD2pfPXeRLyc3LXrRcCnm8SUF5CxQL9LgVeUsNbojsbs"},
+		{name: "Ed25519 family seed is a passphrase", secret: "sEdTi8ntuTcRaJnYLjaCV4CAeURcHVD", publicKey: "n9LSyPv93yFz2kBiB9qWiUzkcX9LCB8HnjDj1b8px9B7wSMUdRBc"},
+		{name: "secp256k1 family seed", secret: "shEonzD7pxzzjWbWBWD9jRfk1QJYu", publicKey: "n9KRMqZ8gShqkVZ39Cg4u68yNs1HChGUnvwYeBM4MxymJuvwULZ7"},
 		{name: "node public key", secret: "n9JYAWtvksy4DZSeCSzB8t1o4z9ovKCQt33FVVUtWYWYv3SbwZCR"},
 		{name: "account secret key", secret: "p9akeNa1rAwBPKjkLVs7YVMU3BEXQcpLA9SG2JESx4qSekgvWHE"},
 	}
