@@ -111,7 +111,7 @@ func parseVaultInfoKey(params map[string]json.RawMessage) ([32]byte, *rpcerrors.
 		if !ok {
 			return [32]byte{}, rpcerrors.RpcErrorExpectedField("vault_id", "hex string")
 		}
-		vaultKey, ok := parseVaultInfoID(vaultID)
+		vaultKey, ok := parseUint256Hex(vaultID)
 		if !ok {
 			return [32]byte{}, rpcerrors.RpcErrorExpectedField("vault_id", "hex string")
 		}
@@ -135,22 +135,6 @@ func parseVaultInfoKey(params map[string]json.RawMessage) ([32]byte, *rpcerrors.
 	}
 
 	return [32]byte{}, rpcerrors.RpcErrorInvalidParams("Must specify either 'vault_id' or both 'owner' and 'seq'.")
-}
-
-func parseVaultInfoID(value string) ([32]byte, bool) {
-	var key [32]byte
-	if value == "0" {
-		return key, true
-	}
-	if len(value) != 64 {
-		return key, false
-	}
-	decoded, err := hex.DecodeString(value)
-	if err != nil {
-		return key, false
-	}
-	copy(key[:], decoded)
-	return key, true
 }
 
 func vaultInfoLedgerFields(ledger types.LedgerReader, validated bool) map[string]any {
