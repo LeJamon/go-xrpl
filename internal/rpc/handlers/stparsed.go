@@ -204,6 +204,11 @@ func validateSerializedLeaf(
 		if len(items) == 0 {
 			return value, ""
 		}
+		if fieldType == "PathSet" {
+			if message := normalizePathSteps(items, path); message != "" {
+				return value, message
+			}
+		}
 	}
 
 	serializedType := binarycodectypes.SerializedTypeFor(fieldType)
@@ -459,4 +464,72 @@ func hexAccountToClassic(text string) (string, bool) {
 		return "", false
 	}
 	return classic, true
+}
+
+// normalizePathSteps reads the account and issuer of each path step like
+// STParsedJSON (STParsedJSON.cpp:813-834, 877-895): a non-null value must be a
+// string, read as 160-bit hex first and then as base58. A zero account or
+// issuer sets no step type bit, so it is dropped from the step, and a step
+// left empty is refused. Any other problem is left to the existing validation.
+func normalizePathSteps(paths []any, path string) string {
+	for i, item := range paths {
+		steps, ok := item.([]any)
+		if !ok {
+			return ""
+		}
+		for j, step := range steps {
+			element, ok := step.(map[string]any)
+			if !ok {
+				return ""
+			}
+			elementName := fmt.Sprintf("%s[%d][%d]", path, i, j)
+			normalized := make(map[string]any, len(element))
+			for key, value := range element {
+				normalized[key] = value
+			}
+			for _, key := range []string{"account", "issuer"} {
+				value, present := element[key]
+				if !present || value == nil {
+					continue
+				}
+				text, isString := value.(string)
+				if !isString {
+					return fmt.Sprintf("Field '%s.%s' must be a string.", elementName, key)
+				}
+				accountID, ok := parseBaseUintHex(text, 20)
+				if !ok {
+					_, decoded, err := addresscodec.DecodeClassicAddressToAccountID(text)
+					if err != nil || len(decoded) != 20 {
+						return fmt.Sprintf("Field '%s.%s' has invalid data.", elementName, key)
+					}
+					accountID = decoded
+				}
+				if bytes.Equal(accountID, make([]byte, 20)) {
+					delete(normalized, key)
+					continue
+				}
+				classic, err := addresscodec.EncodeAccountIDToClassicAddress(accountID)
+				if err != nil {
+					return fmt.Sprintf("Field '%s.%s' has invalid data.", elementName, key)
+				}
+				normalized[key] = classic
+			}
+			// rippled refuses such a step when it re-reads the signed
+			// transaction ("Unable to sterilize transaction.").
+			if pathStepIsEmpty(normalized) {
+				return fmt.Sprintf("Field '%s' has invalid data.", path)
+			}
+			steps[j] = normalized
+		}
+	}
+	return ""
+}
+
+func pathStepIsEmpty(element map[string]any) bool {
+	for _, key := range []string{"account", "currency", "issuer", "mpt_issuance_id"} {
+		if _, present := element[key]; present {
+			return false
+		}
+	}
+	return true
 }
