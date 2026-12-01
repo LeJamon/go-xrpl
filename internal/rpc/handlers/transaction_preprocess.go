@@ -43,9 +43,6 @@ func preprocessTransaction(
 	}
 	delete(txMap, "hash")
 	delete(txMap, "index")
-	if rpcErr := canonicalizeAccountFields(txMap); rpcErr != nil {
-		return nil, rpcErr
-	}
 
 	transactionTypeCode, rpcErr := parseTransactionTypeCode(txMap["TransactionType"])
 	if rpcErr != nil {
@@ -129,34 +126,6 @@ func parseTransactionTypeCode(value any) (uint16, *rpcerrors.RpcError) {
 	default:
 		return 0, rpcerrors.RpcErrorInvalidParams("Field 'tx_json.TransactionType' has invalid data.")
 	}
-}
-
-func canonicalizeAccountFields(value any) *rpcerrors.RpcError {
-	switch value := value.(type) {
-	case map[string]any:
-		for field, child := range value {
-			if field == "Account" || field == "Destination" || field == "Delegate" || field == "Issuer" {
-				if text, ok := child.(string); ok {
-					canonical, err := canonicalAccountID(text)
-					if err != nil {
-						continue
-					}
-					value[field] = canonical
-					continue
-				}
-			}
-			if rpcErr := canonicalizeAccountFields(child); rpcErr != nil {
-				return rpcErr
-			}
-		}
-	case []any:
-		for _, child := range value {
-			if rpcErr := canonicalizeAccountFields(child); rpcErr != nil {
-				return rpcErr
-			}
-		}
-	}
-	return nil
 }
 
 func canonicalAccountID(value string) (string, error) {

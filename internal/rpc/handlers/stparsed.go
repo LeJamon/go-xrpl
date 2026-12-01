@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	binarycodecdefs "github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
 	binarycodectypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
@@ -372,9 +373,16 @@ func validateAccount(value any, path string) (any, string) {
 	if !ok {
 		return value, fmt.Sprintf("Field '%s' has bad type.", path)
 	}
+	if text == "0" {
+		text = strings.Repeat("0", 40)
+	}
 	if len(text) == 40 {
-		if decoded, err := hex.DecodeString(text); err == nil && len(decoded) == 20 {
-			return value, ""
+		if decoded, err := hex.DecodeString(text); err == nil {
+			classic, err := addresscodec.EncodeAccountIDToClassicAddress(decoded)
+			if err != nil {
+				return value, fmt.Sprintf("Field '%s' has invalid data.", path)
+			}
+			return classic, ""
 		}
 	}
 	if !types.IsValidClassicAddress(text) {
