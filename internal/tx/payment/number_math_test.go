@@ -54,3 +54,30 @@ func TestAMMQualityFunctionKeepsNumberContext(t *testing.T) {
 	require.Equal(t, state.MantissaScaleLarge, qf.m.MantissaScale())
 	require.Equal(t, state.MantissaScaleLarge, qf.b.MantissaScale())
 }
+
+func TestSwapAssetOutHoldsIOUPoolDifferenceAtAmountPrecision(t *testing.T) {
+	poolIn := tx.NewIssuedAmount(1_880_051_756_854_046, -11, "EUR", "issuer")
+	poolOut := tx.NewIssuedAmount(1_998_385_446_589_576, -11, "USD", "issuer")
+
+	tests := []struct {
+		name         string
+		scale        state.MantissaScale
+		outMantissa  int64
+		wantMantissa int64
+	}{
+		{name: "Small", scale: state.MantissaScaleSmall, outMantissa: 7_887_908_752_435_770, wantMantissa: 7_431_116_083_612_777},
+		{name: "Large", scale: state.MantissaScaleLarge, outMantissa: 7_887_908_752_435_770, wantMantissa: 7_431_116_083_607_692},
+		{name: "Large/DifferenceRoundedDown", scale: state.MantissaScaleLarge, outMantissa: 7_887_908_752_431_770, wantMantissa: 7_431_116_083_607_692},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			m := numberMath{ctx: state.NewNumberContext(test.scale, true)}
+			assetOut := tx.NewIssuedAmount(test.outMantissa, -15, "USD", "issuer")
+
+			got := swapAssetOut(m, poolIn, poolOut, assetOut, 99, true)
+			require.Equal(t, tx.NewIssuedAmount(test.wantMantissa, -15, "EUR", "issuer").Value(), got.Value())
+			require.Equal(t, "EUR", got.Currency)
+		})
+	}
+}
