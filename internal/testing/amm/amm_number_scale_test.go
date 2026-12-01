@@ -459,3 +459,59 @@ func TestAMMOfferCrossingOnWideXRPPoolMatchesAmountTypeRounding(t *testing.T) {
 		})
 	}
 }
+
+func TestAMMOfferCrossingTakerGetsSizingDoublesXRPPoolExactly(t *testing.T) {
+	tests := []struct {
+		name              string
+		largeScale        bool
+		wantCarolUSD      string
+		wantPoolDrops     uint64
+		wantBobOfferDrops int64
+		wantBobOfferUSD   string
+	}{
+		{
+			name:              "Small",
+			wantCarolUSD:      "4646.234724022818",
+			wantPoolDrops:     9_848_931_523_175_995,
+			wantBobOfferDrops: 484_999_999_010,
+			wantBobOfferUSD:   "49.99999989793814",
+		},
+		{
+			name:              "Large",
+			largeScale:        true,
+			wantCarolUSD:      "4646.234724023287",
+			wantPoolDrops:     9_848_931_523_175_992,
+			wantBobOfferDrops: 484_999_999_013,
+			wantBobOfferUSD:   "49.99999989824742",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			env, ammAccount := newWideXRPPoolEnv(t, test.largeScale, false, 10_000_000_000_000_005, 20_000)
+			jtx.RequireTxSuccess(t, env.Submit(offerbuild.OfferCreate(
+				env.Bob,
+				tx.NewIssuedAmount(50, 0, "USD", env.GW.Address),
+				tx.NewXRPAmount(485_000_000_000),
+			).Build()))
+			env.Close()
+			balance := env.Balance(env.Carol)
+
+			const takerPaysDrops = 151_068_476_825_000
+			requireCarolOfferCrossed(t, env, offerbuild.OfferCreate(
+				env.Carol,
+				tx.NewXRPAmount(takerPaysDrops),
+				tx.NewIssuedAmount(20_000, 0, "USD", env.GW.Address),
+			).Build())
+
+			require.Equal(t, balance+takerPaysDrops-10, env.Balance(env.Carol))
+			require.Equal(t, test.wantCarolUSD, env.IOUBalance(env.Carol, env.GW, "USD").Value())
+			require.Equal(t, test.wantPoolDrops, env.AMMPoolXRP(ammAccount))
+			require.Equal(t, "1015353.765275875", env.AMMPoolIOUPrecise(ammAccount, env.GW, "USD").Value())
+			bobOffers := env.AccountOffers(env.Bob)
+			require.Len(t, bobOffers, 1)
+			require.Equal(t, test.wantBobOfferDrops, bobOffers[0].TakerGets.Drops())
+			require.Equal(t, test.wantBobOfferUSD, bobOffers[0].TakerPays.Value())
+		})
+	}
+}
