@@ -155,7 +155,7 @@ func (s *Service) getNFTOffers(ctx context.Context, nftID [32]byte, ledgerIndex 
 	}
 
 	// Collect offers from the directory
-	offersCollected := make([]NFTOfferInfo, 0, reserve)
+	offersCollected := make([]NFTOfferInfo, 0, int(min(uint64(reserve), uint64(len(offerIndexes)-startIdx))))
 	for i := startIdx; i < len(offerIndexes); i++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
