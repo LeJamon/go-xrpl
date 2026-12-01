@@ -156,11 +156,10 @@ func (e *TestEnv) transactionFeeLevels(view *ledger.Ledger) ([]txq.FeeLevel, err
 			return false
 		}
 		config := e.engineConfig(view, engineConfigOpts{})
-		baseFee, err := sign.CalculateBaseFee(transaction, view, config)
+		baseFee, defaultBaseFee, err := sign.CalculateBaseFees(transaction, view, config)
 		if err != nil {
 			return true
 		}
-		defaultBaseFee := sign.CalculateDefaultBaseFee(transaction, config)
 		levels = append(levels, txq.ToFeeLevelWithDefaultBaseFee(fee, baseFee, defaultBaseFee))
 		return true
 	})

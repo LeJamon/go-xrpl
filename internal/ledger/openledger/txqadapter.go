@@ -132,12 +132,7 @@ func (a *TxqAdapter) Fees() drops.Fees {
 }
 
 func (a *TxqAdapter) GetBaseFees(transaction tx.Transaction) (fee, defaultFee uint64, err error) {
-	config := a.baseFeeConfig()
-	fee, err = sign.CalculateBaseFee(transaction, a.view, config)
-	if err != nil {
-		return 0, 0, err
-	}
-	return fee, sign.CalculateDefaultBaseFee(transaction, config), nil
+	return sign.CalculateBaseFees(transaction, a.view, a.baseFeeConfig())
 }
 
 func (a *TxqAdapter) GetBaseFee(transaction tx.Transaction) (uint64, error) {

@@ -1019,11 +1019,10 @@ func (c *closedLedgerCtx) GetTransactionFeeLevels() []txq.FeeLevel {
 		if err != nil {
 			return true
 		}
-		baseFee, err := sign.CalculateBaseFee(parsed, c.ledger, config)
+		baseFee, defaultBaseFee, err := sign.CalculateBaseFees(parsed, c.ledger, config)
 		if err != nil {
 			return true
 		}
-		defaultBaseFee := sign.CalculateDefaultBaseFee(parsed, config)
 		levels = append(levels, txq.ToFeeLevelWithDefaultBaseFee(fee, baseFee, defaultBaseFee))
 		return true
 	})

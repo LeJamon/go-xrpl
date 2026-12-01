@@ -849,26 +849,51 @@ func signPayload(signingPayload, privateKeyHex string) (string, error) {
 	return strings.ToUpper(signature), nil
 }
 
-// CalculateMultiSigFee calculates the fee for a multi-signed transaction
-// The fee formula is: baseFee * (1 + numSigners)
-// This matches rippled's Transactor::calculateBaseFee implementation
-func CalculateMultiSigFee(baseFee uint64, numSigners int) uint64 {
-	return baseFee * (1 + uint64(numSigners))
+// CalculateMultiSigFee charges baseFee plus one baseFee per signer.
+func CalculateMultiSigFee(baseFee uint64, numSigners int, rules *amendment.Rules) (uint64, error) {
+	signerFee, err := MulFeeDrops(uint64(numSigners), baseFee, rules)
+	if err != nil {
+		return 0, err
+	}
+	return AddFeeDrops(baseFee, signerFee, rules)
 }
 
 // CalculateDefaultBaseFee returns the ordinary transaction fee without any
 // transaction-specific override.
-func CalculateDefaultBaseFee(transaction txcore.Transaction, config txcore.EngineConfig) uint64 {
+func CalculateDefaultBaseFee(transaction txcore.Transaction, config txcore.EngineConfig) (uint64, error) {
 	common := transaction.GetCommon()
 	return CalculateMultiSigFee(
 		config.BaseFee,
 		len(common.Signers)+SponsorSignerCount(transaction),
+		config.Rules,
 	)
 }
 
-func calculateConfidentialBaseFee(transaction txcore.Transaction, config txcore.EngineConfig) uint64 {
-	return CalculateDefaultBaseFee(transaction, config) +
-		protocol.ConfidentialMPTFeeMultiplier*config.BaseFee
+// CalculateBaseFees returns the base fee and, only when that fee is zero, the
+// default fee that normalizes the free transaction's fee level, as rippled's
+// TxQ computes it.
+func CalculateBaseFees(transaction txcore.Transaction, view txcore.ReadOnlyLedgerView, config txcore.EngineConfig) (fee, defaultFee uint64, err error) {
+	fee, err = CalculateBaseFee(transaction, view, config)
+	if err != nil || fee != 0 {
+		return fee, 0, err
+	}
+	defaultFee, err = CalculateDefaultBaseFee(transaction, config)
+	if err != nil {
+		return 0, 0, err
+	}
+	return 0, defaultFee, nil
+}
+
+func calculateConfidentialBaseFee(transaction txcore.Transaction, config txcore.EngineConfig) (uint64, error) {
+	fee, err := CalculateDefaultBaseFee(transaction, config)
+	if err != nil {
+		return 0, err
+	}
+	extra, err := MulFeeDrops(config.BaseFee, protocol.ConfidentialMPTFeeMultiplier, config.Rules)
+	if err != nil {
+		return 0, err
+	}
+	return AddFeeDrops(fee, extra, config.Rules)
 }
 
 // SponsorSignerCount returns the number of signatures in a sponsor's nested
@@ -912,6 +937,11 @@ func CalculateBaseFee(transaction txcore.Transaction, view txcore.ReadOnlyLedger
 		}
 	}
 	if calculator, ok := transaction.(txcore.BatchFeeCalculator); ok {
+		// The batch total starts from its own ordinary fee, whose overflow
+		// fails before the bounded batch sums run.
+		if _, err := CalculateDefaultBaseFee(transaction, config); err != nil {
+			return 0, err
+		}
 		return calculator.CalculateMinimumFee(view, config), nil
 	}
 	switch transaction.TxType() {
@@ -920,12 +950,12 @@ func CalculateBaseFee(transaction txcore.Transaction, view txcore.ReadOnlyLedger
 		txcore.TypeConfidentialMPTConvertBack,
 		txcore.TypeConfidentialMPTSend,
 		txcore.TypeConfidentialMPTClawback:
-		return calculateConfidentialBaseFee(transaction, config), nil
+		return calculateConfidentialBaseFee(transaction, config)
 	}
 	if calculator, ok := transaction.(txcore.CustomBaseFeeCalculator); ok {
 		return calculator.CalculateBaseFee(view, config)
 	}
-	return CalculateDefaultBaseFee(transaction, config), nil
+	return CalculateDefaultBaseFee(transaction, config)
 }
 
 // SignTransactionForMultiSign signs a transaction for multi-signing

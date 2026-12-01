@@ -71,7 +71,10 @@ func accountToLoan(loan *loanData, acc *lmath.LoanAccount) {
 // loanMaximumPaymentsPerTransaction / loanPaymentsPerFeeIncrement increments.
 func (l *LoanPay) CalculateBaseFee(view tx.ReadOnlyLedgerView, config tx.EngineConfig) (uint64, error) {
 	number := func(value string) lmath.N { return lendNumForRules(value, config.RequireRules()) }
-	normal := sign.CalculateDefaultBaseFee(l, config)
+	normal, err := sign.CalculateDefaultBaseFee(l, config)
+	if err != nil {
+		return 0, err
+	}
 	if config.RequireRules().Enabled(amendment.FeatureFixCleanup3_4_0) && l.Amount.Signum() <= 0 {
 		return normal, nil
 	}
@@ -125,7 +128,7 @@ func (l *LoanPay) CalculateBaseFee(view tx.ReadOnlyLedgerView, config tx.EngineC
 		threshold := regular.Mul(lmath.FromInt(int64(protocol.LoanMaximumPaymentsPerTransaction)))
 		if amountToLendNumForRules(l.Amount, config.RequireRules()).Cmp(threshold) >= 0 {
 			maxFeeIncrements := protocol.LoanMaximumPaymentsPerTransaction / protocol.LoanPaymentsPerFeeIncrement
-			return uint64(maxFeeIncrements) * normal, nil
+			return sign.MulFeeDrops(uint64(maxFeeIncrements), normal, config.Rules)
 		}
 	}
 	mode := state.RoundDownward
@@ -140,7 +143,7 @@ func (l *LoanPay) CalculateBaseFee(view tx.ReadOnlyLedgerView, config tx.EngineC
 	if feeIncrements < 1 {
 		feeIncrements = 1
 	}
-	return uint64(feeIncrements) * normal, nil
+	return sign.MulFeeDrops(uint64(feeIncrements), normal, config.Rules)
 }
 
 func (l *LoanPay) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) ter.Result {

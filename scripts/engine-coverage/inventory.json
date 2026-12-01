@@ -3691,14 +3691,14 @@
         "Preclaim": [
           {
             "path": "internal/tx/escrow/escrow_finish.go",
-            "line": 160,
+            "line": 164,
             "symbol": "EscrowFinish.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/escrow/escrow_finish.go",
-            "line": 203,
+            "line": 207,
             "symbol": "EscrowFinish.Apply"
           }
         ]
@@ -14411,14 +14411,14 @@
         "Preclaim": [
           {
             "path": "internal/tx/lending/loan_set_apply.go",
-            "line": 84,
+            "line": 88,
             "symbol": "LoanSet.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/lending/loan_set_apply.go",
-            "line": 186,
+            "line": 190,
             "symbol": "LoanSet.Apply"
           }
         ]
@@ -14846,14 +14846,14 @@
         "Preclaim": [
           {
             "path": "internal/tx/lending/loan_pay_apply.go",
-            "line": 146,
+            "line": 149,
             "symbol": "LoanPay.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/lending/loan_pay_apply.go",
-            "line": 206,
+            "line": 209,
             "symbol": "LoanPay.Apply"
           }
         ]

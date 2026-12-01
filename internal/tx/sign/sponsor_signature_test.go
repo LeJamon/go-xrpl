@@ -179,8 +179,8 @@ func TestCalculateDefaultBaseFeeIncludesSponsorMultisigners(t *testing.T) {
 					Signers: make([]txcore.SignerWrapper, testCase.sponsorSigners),
 				}
 			}
-			if got := CalculateDefaultBaseFee(transaction, config); got != testCase.want {
-				t.Fatalf("CalculateDefaultBaseFee() = %d, want %d", got, testCase.want)
+			if got, err := CalculateDefaultBaseFee(transaction, config); err != nil || got != testCase.want {
+				t.Fatalf("CalculateDefaultBaseFee() = %d, %v, want %d", got, err, testCase.want)
 			}
 		})
 	}
