@@ -3,7 +3,6 @@ package handlers
 import (
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
@@ -22,19 +21,21 @@ import (
 // Admin-only — it makes no sense to ask an untrusted server for this.
 type ValidationCreateMethod struct{ adminHandler }
 
-type validationCreateRequest struct {
-	Secret *string `json:"secret,omitempty"`
-}
-
 func (m *ValidationCreateMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
-	var request validationCreateRequest
-	if len(params) > 0 {
-		if err := json.Unmarshal(params, &request); err != nil {
-			return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid parameters: %v", err))
+	fields, rpcErr := rawJSONFields(params)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	var secret *string
+	if raw, ok := fields["secret"]; ok {
+		value, rpcErr := jsonCppStringValue(raw)
+		if rpcErr != nil {
+			return nil, rpcErr
 		}
+		secret = &value
 	}
 
-	seed, ok := validationSeed(request.Secret)
+	seed, ok := validationSeed(secret)
 	if !ok {
 		return nil, rpcerrors.RpcErrorBadSeed()
 	}
