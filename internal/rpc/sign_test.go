@@ -842,6 +842,51 @@ func TestSign_OfflineMode(t *testing.T) {
 	assert.Contains(t, txJson, "hash")
 }
 
+func TestSign_OfflineParsesHexShorthandsAndEchoesPathTypes(t *testing.T) {
+	handler := &handlers.SignMethod{}
+	ctx := &types.RpcContext{
+		Context:    context.Background(),
+		ApiVersion: types.ApiVersion1,
+	}
+	params := json.RawMessage(`{
+		"tx_json": {
+			"TransactionType": "Payment",
+			"Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+			"Destination": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
+			"Amount": {"currency": "USD", "issuer": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK", "value": "1"},
+			"SendMax": "100",
+			"Fee": "10",
+			"Sequence": 1,
+			"InvoiceID": "0",
+			"Memos": [{"Memo": {"MemoData": "616"}}],
+			"Paths": [
+				[{"account": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"}, {"currency": "XRP"}],
+				[{"currency": "USD", "issuer": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"}]
+			]
+		},
+		"passphrase": "masterpassphrase",
+		"key_type": "secp256k1",
+		"offline": true
+	}`)
+
+	result, rpcErr := handler.Handle(signingEnabledContext(ctx), params)
+	require.Nil(t, rpcErr)
+	resultMap := result.(map[string]any)
+	assert.Equal(t, "12000024000000015011000000000000000000000000000000000000000000000000000000000000000061D4838D7EA4C680000000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F68400000000000000A69400000000000006473210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD02074473045022100C25C04D09AF06B4B4D39EAE1F7AAA7953860C22A54B80A4C3789FC610C98AA19022042737E1B489F8FBAEF3A55D419BD9C6B529D0F9263B78D3F0083316C116C87C48114B5F762798A53D543A014CAF8B297CFF8F2F937E88314F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90FF9EA7D020616E1F1011201F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F100000000000000000000000000000000000000000FF300000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F00", resultMap["tx_blob"])
+
+	txJSON := resultMap["tx_json"].(map[string]any)
+	assert.Equal(t, strings.Repeat("0", 64), txJSON["InvoiceID"])
+	memos, err := json.Marshal(txJSON["Memos"])
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"Memo":{"MemoData":"0616"}}]`, string(memos))
+	paths, err := json.Marshal(txJSON["Paths"])
+	require.NoError(t, err)
+	assert.JSONEq(t, `[
+		[{"account":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","type":1},{"currency":"XRP","type":16}],
+		[{"currency":"USD","issuer":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","type":48}]
+	]`, string(paths))
+}
+
 func TestSign_SrcActNotFound(t *testing.T) {
 	// Online signing requires the source account to exist in the current
 	// ledger. Matches rippled transactionPreProcessImpl
