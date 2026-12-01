@@ -62,12 +62,17 @@ func TestSwapAssetOutHoldsIOUPoolDifferenceAtAmountPrecision(t *testing.T) {
 	tests := []struct {
 		name         string
 		scale        state.MantissaScale
+		preFix       bool
 		outMantissa  int64
 		wantMantissa int64
 	}{
 		{name: "Small", scale: state.MantissaScaleSmall, outMantissa: 7_887_908_752_435_770, wantMantissa: 7_431_116_083_612_777},
 		{name: "Large", scale: state.MantissaScaleLarge, outMantissa: 7_887_908_752_435_770, wantMantissa: 7_431_116_083_607_692},
 		{name: "Large/DifferenceRoundedDown", scale: state.MantissaScaleLarge, outMantissa: 7_887_908_752_431_770, wantMantissa: 7_431_116_083_607_692},
+		{name: "PreFixAMMv1_1/Small", scale: state.MantissaScaleSmall, preFix: true, outMantissa: 7_887_908_752_435_770, wantMantissa: 7_431_116_083_612_777},
+		{name: "PreFixAMMv1_1/Small/DifferenceRoundedUp", scale: state.MantissaScaleSmall, preFix: true, outMantissa: 7_887_908_752_431_770, wantMantissa: 7_431_116_083_602_767},
+		{name: "PreFixAMMv1_1/Large", scale: state.MantissaScaleLarge, preFix: true, outMantissa: 7_887_908_752_435_770, wantMantissa: 7_431_116_083_607_682},
+		{name: "PreFixAMMv1_1/Large/DifferenceRoundedUp", scale: state.MantissaScaleLarge, preFix: true, outMantissa: 7_887_908_752_431_770, wantMantissa: 7_431_116_083_598_262},
 	}
 
 	for _, test := range tests {
@@ -75,7 +80,7 @@ func TestSwapAssetOutHoldsIOUPoolDifferenceAtAmountPrecision(t *testing.T) {
 			m := numberMath{ctx: state.NewNumberContext(test.scale, true)}
 			assetOut := tx.NewIssuedAmount(test.outMantissa, -15, "USD", "issuer")
 
-			got := swapAssetOut(m, poolIn, poolOut, assetOut, 99, true)
+			got := swapAssetOut(m, poolIn, poolOut, assetOut, 99, !test.preFix)
 			require.Equal(t, tx.NewIssuedAmount(test.wantMantissa, -15, "EUR", "issuer").Value(), got.Value())
 			require.Equal(t, "EUR", got.Currency)
 		})
