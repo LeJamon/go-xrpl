@@ -82,23 +82,19 @@ func SwapAssetIn(poolIn, poolOut, assetIn tx.Amount, tfee uint16, fixAMMv1_1 boo
 }
 
 func swapAssetIn(m numberMath, poolIn, poolOut, assetIn tx.Amount, tfee uint16, fixAMMv1_1 bool) tx.Amount {
-	nPoolIn := m.fromAmount(poolIn, state.RoundToNearest)
-	nPoolOut := m.fromAmount(poolOut, state.RoundToNearest)
-	nAssetIn := m.fromAmount(assetIn, state.RoundToNearest)
-
 	if fixAMMv1_1 {
-		// Each sub-computation rounds to favor the AMM (minimize output),
-		// matching rippled's per-step Number::setround() calls.
-		// Reference: rippled AMMHelpers.h swapAssetIn() lines 493-514
+		// Every step, including each pool conversion to Number, rounds to
+		// minimize the output.
 
 		// Number::setround(Number::upward)
-		numerator := nPoolIn.MulRounded(nPoolOut, state.RoundUpward)
+		upPoolIn := m.fromAmount(poolIn, state.RoundUpward)
+		numerator := upPoolIn.MulRounded(m.fromAmount(poolOut, state.RoundUpward), state.RoundUpward)
 		fee := m.fee(tfee, state.RoundUpward)
 
 		// Number::setround(Number::downward)
 		fMult := m.subRounded(m.one(), fee, state.RoundDownward)
-		assetFee := nAssetIn.MulRounded(fMult, state.RoundDownward)
-		denom := nPoolIn.AddRounded(assetFee, state.RoundDownward)
+		assetFee := m.fromAmount(assetIn, state.RoundDownward).MulRounded(fMult, state.RoundDownward)
+		denom := m.fromAmount(poolIn, state.RoundDownward).AddRounded(assetFee, state.RoundDownward)
 
 		if denom.Signum() <= 0 {
 			return zeroLikeAmount(poolOut)
@@ -108,7 +104,7 @@ func swapAssetIn(m numberMath, poolIn, poolOut, assetIn tx.Amount, tfee uint16, 
 		ratio := numerator.DivRounded(denom, state.RoundUpward)
 
 		// Number::setround(Number::downward)
-		swapOut := m.subRounded(nPoolOut, ratio, state.RoundDownward)
+		swapOut := m.subRounded(m.fromAmount(poolOut, state.RoundDownward), ratio, state.RoundDownward)
 
 		if swapOut.Signum() < 0 {
 			return zeroLikeAmount(poolOut)
@@ -120,6 +116,9 @@ func swapAssetIn(m numberMath, poolIn, poolOut, assetIn tx.Amount, tfee uint16, 
 	// Pre-fixAMMv1_1: every operation has a Number operand, so the whole
 	// formula is Number arithmetic.
 	// Reference: rippled AMMHelpers.h swapAssetIn() pre-amendment path
+	nPoolIn := m.fromAmount(poolIn, state.RoundToNearest)
+	nPoolOut := m.fromAmount(poolOut, state.RoundToNearest)
+	nAssetIn := m.fromAmount(assetIn, state.RoundToNearest)
 	fMult := m.feeMult(tfee, state.RoundToNearest)
 	assetFee := nAssetIn.Mul(fMult)
 	denom := nPoolIn.Add(assetFee)
@@ -145,16 +144,13 @@ func SwapAssetOut(poolIn, poolOut, assetOut tx.Amount, tfee uint16, fixAMMv1_1 b
 }
 
 func swapAssetOut(m numberMath, poolIn, poolOut, assetOut tx.Amount, tfee uint16, fixAMMv1_1 bool) tx.Amount {
-	nPoolIn := m.fromAmount(poolIn, state.RoundToNearest)
-	nPoolOut := m.fromAmount(poolOut, state.RoundToNearest)
-
 	if fixAMMv1_1 {
-		// Each sub-computation rounds to favor the AMM (maximize input),
-		// matching rippled's per-step Number::setround() calls.
-		// Reference: rippled AMMHelpers.h swapAssetOut() lines 562-587
+		// Every step, including each pool conversion to Number, rounds to
+		// maximize the input.
 
 		// Number::setround(Number::upward)
-		numerator := nPoolIn.MulRounded(nPoolOut, state.RoundUpward)
+		upPoolIn := m.fromAmount(poolIn, state.RoundUpward)
+		numerator := upPoolIn.MulRounded(m.fromAmount(poolOut, state.RoundUpward), state.RoundUpward)
 
 		// Number::setround(Number::downward)
 		poolOutLeft := poolOutDifference(m, poolOut, assetOut, state.RoundDownward)
@@ -164,7 +160,7 @@ func swapAssetOut(m numberMath, poolIn, poolOut, assetOut tx.Amount, tfee uint16
 
 		// Number::setround(Number::upward)
 		ratio := numerator.DivRounded(m.fromAmount(poolOutLeft, state.RoundUpward), state.RoundUpward)
-		numerator2 := m.subRounded(ratio, nPoolIn, state.RoundUpward)
+		numerator2 := m.subRounded(ratio, upPoolIn, state.RoundUpward)
 		fee := m.fee(tfee, state.RoundUpward)
 
 		// Number::setround(Number::downward)
@@ -183,6 +179,8 @@ func swapAssetOut(m numberMath, poolIn, poolOut, assetOut tx.Amount, tfee uint16
 	// Pre-fixAMMv1_1: the products and quotients are Number arithmetic, but
 	// pool.out - assetOut is computed in the pool amount type.
 	// Reference: rippled AMMHelpers.h swapAssetOut() pre-amendment path
+	nPoolIn := m.fromAmount(poolIn, state.RoundToNearest)
+	nPoolOut := m.fromAmount(poolOut, state.RoundToNearest)
 	fMult := m.feeMult(tfee, state.RoundToNearest)
 	denom := m.fromAmount(poolOutDifference(m, poolOut, assetOut, state.RoundToNearest), state.RoundToNearest)
 	if denom.Signum() <= 0 {
