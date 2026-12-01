@@ -385,8 +385,7 @@ func parseAccountTxLedgerSelection(ctx *types.RpcContext, fields map[string]json
 		if err != nil || !isString {
 			return accountTxLedgerSelection{}, rpcerrors.RpcErrorInvalidParams("ledgerHashNotString")
 		}
-		decoded, err := hex.DecodeString(hash)
-		if err != nil || len(decoded) != 32 {
+		if _, ok := parseUint256Hex(hash); !ok {
 			return accountTxLedgerSelection{}, rpcerrors.RpcErrorInvalidParams("ledgerHashMalformed")
 		}
 		spec, _ := json.Marshal(map[string]json.RawMessage{"ledger_hash": hashRaw})
