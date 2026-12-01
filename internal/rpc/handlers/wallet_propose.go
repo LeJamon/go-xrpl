@@ -166,7 +166,7 @@ func walletProposeSeed(fields map[string]json.RawMessage) ([]byte, *rpcerrors.Rp
 	var seed []byte
 	switch source {
 	case "passphrase":
-		seed = parseSigningGenericSeed(value)
+		seed, _ = parseGenericSeed(value)
 	case "seed":
 		if decoded, algorithm, err := addresscodec.DecodeSeed(value); err == nil {
 			if _, isEd := algorithm.(ed25519.Algorithm); !isEd {
@@ -174,9 +174,7 @@ func walletProposeSeed(fields map[string]json.RawMessage) ([]byte, *rpcerrors.Rp
 			}
 		}
 	case "seed_hex":
-		if decoded, err := hex.DecodeString(value); err == nil && len(decoded) == 16 {
-			seed = decoded
-		}
+		seed, _ = parseBaseUintHex(value, 16)
 	}
 	if seed == nil {
 		return nil, rpcerrors.RpcErrorBadSeed()

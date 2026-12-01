@@ -110,15 +110,10 @@ func parseGenericSeed(secret string) ([]byte, bool) {
 	if isKeyOrAccountToken(secret) {
 		return nil, false
 	}
-	// A 32-character hex secret is the raw 128-bit seed (Seed.cpp:111-116);
-	// base_uint parseHex also reads "0" as the all-zero value.
-	if secret == "0" {
-		return make([]byte, 16), true
-	}
-	if len(secret) == 32 {
-		if entropy, err := hex.DecodeString(secret); err == nil {
-			return entropy, true
-		}
+	// A 32-character hex secret, or "0", is the raw 128-bit seed
+	// (Seed.cpp:92-97, uint128 parseHex).
+	if entropy, ok := parseBaseUintHex(secret, 16); ok {
+		return entropy, true
 	}
 	if entropy, _, err := addresscodec.DecodeSeed(secret); err == nil {
 		return entropy, true
