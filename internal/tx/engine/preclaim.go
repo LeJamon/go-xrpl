@@ -172,6 +172,10 @@ func (e *Engine) preclaimInnerWithCause(tx txcore.Transaction, txHash [32]byte) 
 	if result := e.checkPseudoAccountSign(common, account); result != ter.TesSUCCESS {
 		return result, nil
 	}
+	if common.SigningPubKey != "" || common.FieldPresent("TxnSignature", common.TxnSignature != "") ||
+		common.FieldPresent("Signers", len(common.Signers) > 0) {
+		return ter.TemINVALID_FLAG, nil
+	}
 	if preclaimer, ok := tx.(txcore.Preclaimer); ok {
 		preclaimView := rulesView{
 			ReadOnlyLedgerView: txcore.NewReadOnlyLedgerView(e.view),
