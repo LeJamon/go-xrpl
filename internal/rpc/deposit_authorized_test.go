@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
@@ -19,8 +20,9 @@ import (
 // mockDepositAuthorizedLedgerService implements LedgerService for deposit_authorized testing
 type mockDepositAuthorizedLedgerService struct {
 	*mockLedgerService
-	depositAuthorizedResult *types.DepositAuthorizedResult
-	depositAuthorizedErr    error
+	depositAuthorizedResult      *types.DepositAuthorizedResult
+	depositAuthorizedErr         error
+	depositAuthorizedCredentials []string
 }
 
 type depositAuthorizedLedgerReader struct {
@@ -74,6 +76,7 @@ func (m *mockDepositAuthorizedLedgerService) GetLedgerByHash(hash [32]byte) (typ
 }
 
 func (m *mockDepositAuthorizedLedgerService) GetDepositAuthorized(_ context.Context, sourceAccount string, destinationAccount string, ledgerIndex string, credentials []string) (*types.DepositAuthorizedResult, error) {
+	m.depositAuthorizedCredentials = credentials
 	if m.depositAuthorizedErr != nil {
 		return nil, m.depositAuthorizedErr
 	}
@@ -658,11 +661,12 @@ func TestDepositAuthorizedCredentialValidation(t *testing.T) {
 	validCred2 := "1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF"
 
 	tests := []struct {
-		name          string
-		params        map[string]any
-		serviceErr    error
-		expectedError string
-		expectedCode  int
+		name            string
+		params          map[string]any
+		serviceErr      error
+		wantCredentials []string
+		expectedError   string
+		expectedCode    int
 	}{
 		{
 			name: "Credential too short",
@@ -722,6 +726,28 @@ func TestDepositAuthorizedCredentialValidation(t *testing.T) {
 				"credentials":         "not-an-array",
 			},
 			expectedError: "Invalid field 'credentials', not is non-empty array of CredentialID(hash256).",
+			expectedCode:  rpcerrors.RpcINVALID_PARAMS,
+		},
+		{
+			name: "Zero credential reaches the ledger check",
+			params: map[string]any{
+				"source_account":      "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+				"destination_account": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
+				"credentials":         []string{"0"},
+			},
+			serviceErr:      fmt.Errorf("%w: credentials don't exist", svcerr.ErrBadCredentials),
+			wantCredentials: []string{strings.Repeat("0", 64)},
+			expectedError:   "credentials don't exist",
+			expectedCode:    rpcerrors.RpcBAD_CREDENTIALS,
+		},
+		{
+			name: "Two-digit credential is malformed",
+			params: map[string]any{
+				"source_account":      "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+				"destination_account": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
+				"credentials":         []string{"00"},
+			},
+			expectedError: "Invalid field 'credentials', not an array of CredentialID(hash256).",
 			expectedCode:  rpcerrors.RpcINVALID_PARAMS,
 		},
 		{
@@ -810,9 +836,13 @@ func TestDepositAuthorizedCredentialValidation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			mock.depositAuthorizedErr = tt.serviceErr
 			mock.depositAuthorizedResult = nil
+			mock.depositAuthorizedCredentials = nil
 
 			paramsJSON, _ := json.Marshal(tt.params)
 			resp, err := method.Handle(ctx, paramsJSON)
+			if tt.wantCredentials != nil {
+				assert.Equal(t, tt.wantCredentials, mock.depositAuthorizedCredentials)
+			}
 
 			if tt.expectedError != "" {
 				require.NotNil(t, err, "Expected an error but got none")
