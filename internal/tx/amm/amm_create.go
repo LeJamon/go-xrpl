@@ -366,6 +366,7 @@ func (a *AMMCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 	if err := createLPTokenTrustline(accountID, lptAsset, lpTokenBalance, ctx.View, ctx.NumberContext()); err != nil {
 		return ammResultFromError(err, ter.TefINTERNAL)
 	}
+	ctx.Account.OwnerCount = tx.ConfineOwnerCount(ctx.Account.OwnerCount, 1)
 
 	// Transfer assets in transaction field order: owner-directory page
 	// allocation observes the two trustline insertions. AMM math above remains
@@ -463,12 +464,6 @@ func (a *AMMCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 			}
 		}
 	}
-
-	// Update creator account owner count:
-	// +1 for the LP token trustline, plus any adjustments from IOU trust line
-	// deletion (when the creator deposits all their IOU balance, the original
-	// trust line may be deleted, decrementing owner count).
-	ctx.Account.OwnerCount = tx.ConfineOwnerCount(ctx.Account.OwnerCount, 1)
 
 	accountKey := keylet.Account(accountID)
 	accountBytes, err := state.SerializeAccountRoot(ctx.Account)

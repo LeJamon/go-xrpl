@@ -10,8 +10,32 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/testing/amm"
 	"github.com/LeJamon/go-xrpl/internal/testing/ticket"
 	"github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/stretchr/testify/require"
 )
+
+func TestAMMCreateCountsLPLineBeforeReleasingDepositLine(t *testing.T) {
+	env := amm.NewAMMTestEnv(t)
+	env.SetReserves(0, 1)
+	env.FundWithIOUs(100, 0)
+	env.Trust(env.Alice, env.GW, "USD", 0)
+	env.Close()
+
+	accountKey := keylet.Account(env.Alice.ID)
+	raw, err := env.LedgerEntry(accountKey)
+	require.NoError(t, err)
+	account, err := state.ParseAccountRoot(raw)
+	require.NoError(t, err)
+	account.OwnerCount = math.MaxUint32
+	raw, err = state.SerializeAccountRoot(account)
+	require.NoError(t, err)
+	require.NoError(t, env.Ledger().Update(accountKey, raw))
+
+	create := amm.AMMCreate(env.Alice, amm.XRPAmount(100), amm.IOUAmount(env.GW, "USD", 100)).Build()
+	jtx.RequireTxSuccess(t, env.Submit(create))
+	require.False(t, env.TrustLineExists(env.Alice, env.GW, "USD"))
+	require.Equal(t, uint32(math.MaxUint32-1), env.OwnerCount(env.Alice))
+}
 
 func TestAMMTrustLineDirectoryFullKeepsResult(t *testing.T) {
 	deposit := func(env *amm.AMMTestEnv) (*jtx.Account, tx.Transaction) {
