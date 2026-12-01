@@ -9,6 +9,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
 	xrpllog "github.com/LeJamon/go-xrpl/log"
 	"github.com/LeJamon/go-xrpl/protocol"
@@ -89,6 +90,81 @@ func TestAMMOverflowLPTokenPropagatesUnrelatedPanic(t *testing.T) {
 				deposit.Apply(ctx)
 			})
 		})
+	}
+}
+
+type panicOnWriteAMMView struct {
+	*ammMPTView
+	value  any
+	writes [][32]byte
+}
+
+func (v *panicOnWriteAMMView) write(k keylet.Keylet) {
+	v.writes = append(v.writes, k.Key)
+	if v.value != nil {
+		panic(v.value)
+	}
+}
+
+func (v *panicOnWriteAMMView) Insert(k keylet.Keylet, data []byte) error {
+	v.write(k)
+	return v.ammMPTView.Insert(k, data)
+}
+
+func (v *panicOnWriteAMMView) Update(k keylet.Keylet, data []byte) error {
+	v.write(k)
+	return v.ammMPTView.Update(k, data)
+}
+
+func (v *panicOnWriteAMMView) Erase(k keylet.Keylet) error {
+	v.write(k)
+	return v.ammMPTView.Erase(k)
+}
+
+func TestAMMDepositSendPropagatesUnrelatedPanic(t *testing.T) {
+	for _, mode := range []string{"lp-token", "two-asset"} {
+		for _, cleanup := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/cleanup=%t", mode, cleanup), func(t *testing.T) {
+				apply := func(value any) (*panicOnWriteAMMView, [32]byte, func() ter.Result) {
+					view, account, deposit := overflowDepositFixture(t, cleanup)
+					raw, err := view.Read(computeAMMKeylet(deposit.Asset, deposit.Asset2))
+					require.NoError(t, err)
+					amm, err := parseAMMData(raw)
+					require.NoError(t, err)
+					switch mode {
+					case "lp-token":
+						lpTokenOut := state.NewIssuedAmountFromValue(
+							1, 0, amm.LPTokenBalance.Currency, amm.LPTokenBalance.Issuer,
+						)
+						deposit.Amount = nil
+						deposit.Amount2 = nil
+						deposit.LPTokenOut = &lpTokenOut
+						deposit.SetFlags(tfLPToken)
+					case "two-asset":
+						mptAmount := state.NewMPTAmountWithIssuanceID(1, deposit.Amount.Issuer, deposit.Amount.MPTIssuanceID())
+						xrpAmount := state.NewXRPAmountFromInt(10_000_000)
+						deposit.Amount = &mptAmount
+						deposit.Amount2 = &xrpAmount
+					}
+					mptID, err := mptutil.DecodeID(deposit.Asset.MPTIssuanceID)
+					require.NoError(t, err)
+					wrapped := &panicOnWriteAMMView{ammMPTView: view, value: value}
+					ctx := ammMPTContext(view, account, accountIDForFixture(account))
+					ctx.View = wrapped
+					return wrapped, keylet.MPTokenByID(mptID, amm.Account).Key, func() ter.Result { return deposit.Apply(ctx) }
+				}
+
+				control, sendKey, run := apply(nil)
+				require.Equal(t, ter.TesSUCCESS, run())
+				require.NotEmpty(t, control.writes)
+				require.Equal(t, sendKey, control.writes[0])
+
+				_, _, run = apply(unrelatedAMMPanic{})
+				require.PanicsWithValue(t, unrelatedAMMPanic{}, func() {
+					run()
+				})
+			})
+		}
 	}
 }
 
