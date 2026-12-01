@@ -411,11 +411,21 @@ func TestSign_MissingTxJson(t *testing.T) {
 		Services:   services,
 	}
 
-	params := json.RawMessage(`{"secret": "sn3nxiW7v8KXzPzAqzyHXbSSKNuN9"}`)
-	_, err := handler.Handle(signingEnabledContext(ctx), params)
-	require.NotNil(t, err)
-	assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, err.Code)
-	assert.Contains(t, err.Message, "tx_json")
+	for _, tc := range []struct {
+		params  string
+		message string
+	}{
+		{params: `{"secret": "sn3nxiW7v8KXzPzAqzyHXbSSKNuN9"}`, message: "Missing field 'tx_json'."},
+		{params: `{"secret": "not a seed"}`, message: "Missing field 'tx_json'."},
+		{params: `{}`, message: "Missing field 'secret'."},
+	} {
+		t.Run(tc.params, func(t *testing.T) {
+			_, err := handler.Handle(signingEnabledContext(ctx), json.RawMessage(tc.params))
+			require.NotNil(t, err)
+			assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, err.Code)
+			assert.Equal(t, tc.message, err.Message)
+		})
+	}
 }
 
 func TestSign_MissingCredentials(t *testing.T) {
