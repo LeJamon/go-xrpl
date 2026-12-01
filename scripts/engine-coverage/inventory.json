@@ -4736,7 +4736,7 @@
           "tests": [
             {
               "name": "TestOfferMPTPreclaimPermissionsAndFunding",
-              "line": 309
+              "line": 318
             },
             {
               "name": "TestOfferMPTValidationRejectsZeroIssuer",
@@ -7759,7 +7759,7 @@
           "tests": [
             {
               "name": "TestValidMPTIssuance_AMMCreateHoldingCap",
-              "line": 118
+              "line": 124
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -13687,7 +13687,7 @@
         "Apply": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 276,
+            "line": 295,
             "symbol": "LoanBrokerDelete.Apply"
           }
         ]
@@ -13823,14 +13823,14 @@
         "Preclaim": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 351,
+            "line": 390,
             "symbol": "LoanBrokerCoverDeposit.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 411,
+            "line": 450,
             "symbol": "LoanBrokerCoverDeposit.Apply"
           }
         ]
@@ -14002,14 +14002,14 @@
         "Preclaim": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 444,
+            "line": 483,
             "symbol": "LoanBrokerCoverWithdraw.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 577,
+            "line": 616,
             "symbol": "LoanBrokerCoverWithdraw.Apply"
           }
         ]
@@ -14144,14 +14144,14 @@
         "Preclaim": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 689,
+            "line": 728,
             "symbol": "LoanBrokerCoverClawback.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 779,
+            "line": 818,
             "symbol": "LoanBrokerCoverClawback.Apply"
           }
         ]
