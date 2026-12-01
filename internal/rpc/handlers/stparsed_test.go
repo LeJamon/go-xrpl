@@ -195,6 +195,36 @@ func TestSerializedFieldParseMessageLeafValidation(t *testing.T) {
 			message: "Field 'tx_json.Paths' has invalid data.",
 		},
 		{
+			name:    "path step with only empty values",
+			field:   "Paths",
+			value:   []any{[]any{map[string]any{"currency": "USD"}, map[string]any{"account": "", "issuer": nil}}},
+			message: "Field 'tx_json.Paths[0][1]' has invalid data.",
+		},
+		{
+			name:    "path step with only empty containers",
+			field:   "Paths",
+			value:   []any{[]any{map[string]any{"account": []any{}, "currency": "\x00USD", "issuer": map[string]any{}}}},
+			message: "Field 'tx_json.Paths[0][0]' has invalid data.",
+		},
+		{
+			name:    "path step with only an empty MPT",
+			field:   "Paths",
+			value:   []any{[]any{map[string]any{"mpt_issuance_id": ""}}},
+			message: "Field 'tx_json.Paths[0][0]' has invalid data.",
+		},
+		{
+			name:    "path step account of false",
+			field:   "Paths",
+			value:   []any{[]any{map[string]any{"account": false, "currency": "USD"}}},
+			message: "Field 'tx_json.Paths[0][0].account' must be a string.",
+		},
+		{
+			name:    "path step account of a non-empty array",
+			field:   "Paths",
+			value:   []any{[]any{map[string]any{"account": []any{json.Number("1")}, "currency": "USD"}}},
+			message: "Field 'tx_json.Paths[0][0].account' must be a string.",
+		},
+		{
 			name:    "amount with a zero hex issuer",
 			field:   "Amount",
 			value:   map[string]any{"currency": "USD", "issuer": strings.Repeat("0", 40), "value": "1"},
@@ -278,6 +308,50 @@ func TestSerializedFieldParseMessageNormalizesParsedValues(t *testing.T) {
 				[]any{map[string]any{"currency": "XRP"}},
 				[]any{map[string]any{"currency": "USD"}},
 			},
+		},
+		{
+			name:  "path step empty values are dropped",
+			field: "Paths",
+			value: []any{
+				[]any{map[string]any{"account": "", "currency": "USD"}},
+				[]any{map[string]any{"account": nil, "currency": "USD"}},
+				[]any{map[string]any{"account": []any{}, "currency": "USD"}},
+				[]any{map[string]any{"currency": "USD", "issuer": map[string]any{}}},
+				[]any{map[string]any{"account": "\x00x", "currency": "USD"}},
+			},
+			want: []any{
+				[]any{map[string]any{"currency": "USD"}},
+				[]any{map[string]any{"currency": "USD"}},
+				[]any{map[string]any{"currency": "USD"}},
+				[]any{map[string]any{"currency": "USD"}},
+				[]any{map[string]any{"currency": "USD"}},
+			},
+		},
+		{
+			name:  "path step empty assets are dropped",
+			field: "Paths",
+			value: []any{
+				[]any{map[string]any{"account": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK", "currency": ""}},
+				[]any{map[string]any{"account": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK", "currency": nil}},
+				[]any{map[string]any{"account": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK", "mpt_issuance_id": ""}},
+			},
+			want: []any{
+				[]any{map[string]any{"account": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"}},
+				[]any{map[string]any{"account": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"}},
+				[]any{map[string]any{"account": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"}},
+			},
+		},
+		{
+			name:  "path step strings are cut at NUL",
+			field: "Paths",
+			value: []any{[]any{
+				map[string]any{"account": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK\x00x"},
+				map[string]any{"currency": "USD\x00x", "issuer": "F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F\x00x"},
+			}},
+			want: []any{[]any{
+				map[string]any{"account": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"},
+				map[string]any{"currency": "USD", "issuer": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"},
+			}},
 		},
 	}
 
