@@ -928,8 +928,6 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 		ctx.SyncSenderOwnerCount()
 		return ter.TesSUCCESS
 	}
-	// A single-asset deposit has no second amount to check or send; a
-	// computed zero in a two-asset deposit is still rejected.
 	type assetDeposit struct {
 		asset   tx.Asset
 		amount  tx.Amount
