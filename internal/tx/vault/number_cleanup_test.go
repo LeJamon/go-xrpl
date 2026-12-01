@@ -272,6 +272,13 @@ func TestVaultAmountConversionsRecoverOnlyNumberOverflow(t *testing.T) {
 			withdraw.withdrawalAmounts(ctx, vd, &state.MPTokenIssuanceData{OutstandingAmount: 1})
 		})
 	})
+	t.Run("deposit/unrelated panic", func(t *testing.T) {
+		f := newVaultDepositIOUFixture(t)
+		f.ctx.View = panicOnReadView{LedgerView: f.view, key: keylet.Line(f.depositorID, f.issuerID, "USD").Key, value: unrelated}
+		require.PanicsWithValue(t, unrelated, func() {
+			f.deposit.Apply(f.ctx)
+		})
+	})
 	t.Run("clawback/unrelated panic", func(t *testing.T) {
 		f := newVaultClawbackFixture(t, 2)
 		vd, err := readVault(f.view, f.vaultKey)
