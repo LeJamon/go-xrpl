@@ -1186,8 +1186,10 @@ func (n XRPLNumber) String() string {
 			b.WriteByte('-')
 		}
 		b.WriteString(strconv.FormatUint(mantissa, 10))
-		b.WriteByte('e')
-		b.WriteString(strconv.Itoa(exponent))
+		if exponent != 0 {
+			b.WriteByte('e')
+			b.WriteString(strconv.Itoa(exponent))
+		}
 		return b.String()
 	}
 
