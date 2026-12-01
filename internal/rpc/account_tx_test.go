@@ -1800,6 +1800,20 @@ func TestAccountTxValidationPrecedence(t *testing.T) {
 			code:       rpcerrors.RpcINVALID_PARAMS,
 			message:    "ledgerHashMalformed",
 		},
+		{
+			name:       "zero ledger_hash is looked up",
+			apiVersion: types.ApiVersion2,
+			params:     `{"account":"` + validAccount + `","ledger_hash":"0"}`,
+			code:       rpcerrors.RpcLGR_NOT_FOUND,
+			message:    "ledgerNotFound",
+		},
+		{
+			name:       "short ledger_hash is malformed",
+			apiVersion: types.ApiVersion2,
+			params:     `{"account":"` + validAccount + `","ledger_hash":"00"}`,
+			code:       rpcerrors.RpcINVALID_PARAMS,
+			message:    "ledgerHashMalformed",
+		},
 	}
 
 	for _, test := range tests {
