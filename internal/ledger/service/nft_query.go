@@ -156,7 +156,7 @@ func (s *Service) getNFTOffers(ctx context.Context, nftID [32]byte, ledgerIndex 
 
 	// Collect offers from the directory
 	offersCollected := make([]NFTOfferInfo, 0, reserve)
-	for i := startIdx; i < len(offerIndexes) && uint32(len(offersCollected)) < reserve; i++ {
+	for i := startIdx; i < len(offerIndexes); i++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -179,10 +179,14 @@ func (s *Service) getNFTOffers(ctx context.Context, nftID [32]byte, ledgerIndex 
 		}
 
 		offersCollected = append(offersCollected, offerInfo)
+		if uint32(len(offersCollected)) >= reserve {
+			break
+		}
 	}
 
 	// Handle pagination: if we got reserve offers, there are more
-	if uint32(len(offersCollected)) == reserve {
+	// An admin limit of 4294967295 wraps reserve to 0, so an empty walk sets no marker.
+	if len(offersCollected) > 0 && uint32(len(offersCollected)) == reserve {
 		// We fetched limit+1 offers, so there's more
 		result.Limit = limit
 		result.Marker = offersCollected[len(offersCollected)-1].NFTOfferIndex
