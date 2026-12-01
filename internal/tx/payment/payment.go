@@ -483,18 +483,24 @@ func (p *Payment) Flatten() (map[string]any, error) {
 			pathSteps := make([]any, len(path))
 			for j, step := range path {
 				stepMap := make(map[string]any)
+				var stepType uint8
 				if step.Account != "" {
 					stepMap["account"] = step.Account
+					stepType |= PathTypeAccount
 				}
 				if step.Currency != "" {
 					stepMap["currency"] = step.Currency
+					stepType |= PathTypeCurrency
 				}
 				if step.Issuer != "" {
 					stepMap["issuer"] = step.Issuer
+					stepType |= PathTypeIssuer
 				}
 				if step.MPTIssuanceID != "" {
 					stepMap["mpt_issuance_id"] = step.MPTIssuanceID
+					stepType |= PathTypeMPT
 				}
+				stepMap["type"] = int(stepType)
 				pathSteps[j] = stepMap
 			}
 			pathSet[i] = pathSteps
