@@ -914,27 +914,6 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 		}
 	}
 
-	newLPBalance, err := amm.LPTokenBalance.AddWithNumberContext(lpTokensToIssue, math.ctx, state.RoundToNearest)
-	if err != nil {
-		return ter.TefINTERNAL
-	}
-	postAsset1, err := addAMMPoolAmount(assetBalance1, depositAmount1, math.ctx)
-	if err != nil {
-		return ter.TefINTERNAL
-	}
-	postAsset2, err := addAMMPoolAmount(assetBalance2, depositAmount2, math.ctx)
-	if err != nil {
-		return ter.TefINTERNAL
-	}
-	if ctx.Rules().Enabled(amendment.FeatureFixCleanup3_3_0) && fixV1_3 {
-		if result := checkAMMPrecisionLoss(postAsset1, postAsset2, newLPBalance, math.ctx); result != ter.TesSUCCESS {
-			return result
-		}
-	}
-
-	// Transfer assets from depositor to AMM after all amount conversions have
-	// succeeded, so cleanup can turn an arithmetic overflow into a TER result.
-	calculationComplete = true
 	// Each asset's funds are checked immediately before it is sent, so reserve
 	// freed by the first send (an IOU line returning to default) counts toward
 	// the second asset's XRP sufficiency.
@@ -1017,8 +996,6 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 		}
 	}
 
-	amm.LPTokenBalance = newLPBalance
-
 	// NOTE: Asset balances are NOT stored in AMM entry
 	// They are updated by the balance transfers above:
 	// - XRP: via ammAccount.Balance += drops
@@ -1039,6 +1016,29 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 		_ = tx.AdjustOwnerCount(ctx.View, accountID, 1)
 		ctx.Account.OwnerCount++
 	}
+
+	newLPBalance, err := amm.LPTokenBalance.AddWithNumberContext(lpTokensToIssue, math.ctx, state.RoundToNearest)
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+
+	// A pool balance pushed past the asset maximum overflows inside the sends
+	// above, so the recovery window closes only once they are done.
+	calculationComplete = true
+	postAsset1, err := addAMMPoolAmount(assetBalance1, depositAmount1, math.ctx)
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	postAsset2, err := addAMMPoolAmount(assetBalance2, depositAmount2, math.ctx)
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	if ctx.Rules().Enabled(amendment.FeatureFixCleanup3_3_0) && fixV1_3 {
+		if result := checkAMMPrecisionLoss(postAsset1, postAsset2, newLPBalance, math.ctx); result != ter.TesSUCCESS {
+			return result
+		}
+	}
+	amm.LPTokenBalance = newLPBalance
 
 	// Initialize fee auction vote if depositing into empty AMM
 	// Reference: rippled AMMDeposit.cpp lines 472-474
