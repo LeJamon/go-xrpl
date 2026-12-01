@@ -835,8 +835,10 @@ func (c *CheckCash) applyCashIOUAmount(ctx *tx.ApplyContext, check *state.CheckD
 	// Determine flow parameters
 	var flowAmount tx.Amount // What to deliver
 	if isDeliverMin {
-		// For DeliverMin, request delivery of SendMax (maximum possible)
-		flowAmount = sendMax
+		// DeliverMin does not fix the amount, so request more than any real
+		// delivery: half the largest IOU value, which stays representable even
+		// after the maximum 2.0 transfer rate is applied on the reverse pass.
+		flowAmount = state.NewIssuedAmountFromValue(state.MaxMantissa/2, state.MaxExponent, sendMax.Currency, sendMax.Issuer)
 	} else {
 		// For exact Amount, deliver exactly what was requested
 		flowAmount = requestedAmount

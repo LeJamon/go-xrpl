@@ -140,7 +140,7 @@ func replayHistoricalLedgerFixture(t *testing.T, fixture historicalLedgerFixture
 			metadata = inner.Metadata
 		} else {
 			require.Empty(t, pendingInners, "tx %d: outer applied before prior batch inners", record.TransactionIndex)
-			require.NoError(t, sign.VerifySignature(txn, true))
+			require.NoError(t, sign.VerifyMultiSignatureCrypto(txn, true))
 			applied, err := processor.ApplyLedgerTransaction(txn, blob)
 			require.NoError(t, err)
 			require.True(t, applied.ApplyResult.Applied, "tx %d: %s", record.TransactionIndex, applied.ApplyResult.Result)
