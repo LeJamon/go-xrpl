@@ -978,7 +978,7 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 	// visible through peek().
 	if !lptExists {
 		_ = tx.AdjustOwnerCount(ctx.View, accountID, 1)
-		ctx.Account.OwnerCount++
+		ctx.Account.OwnerCount = tx.ConfineOwnerCount(ctx.Account.OwnerCount, 1)
 	}
 
 	newLPBalance, err := amm.LPTokenBalance.AddWithNumberContext(lpTokensToIssue, math.ctx, state.RoundToNearest)

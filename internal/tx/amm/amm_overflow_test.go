@@ -2,6 +2,7 @@ package amm
 
 import (
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/amendment"
@@ -229,4 +230,27 @@ func overflowDepositFixture(t *testing.T, cleanup bool) (*ammMPTView, *state.Acc
 	deposit.Amount2 = &depositAmount2
 	deposit.SetFlags(tfTwoAsset)
 	return view, depositor, deposit
+}
+
+func TestAMMDepositLPTokenLineSaturatesOwnerCount(t *testing.T) {
+	view, account, deposit := overflowDepositFixture(t, true)
+	accountID := accountIDForFixture(account)
+	account.OwnerCount = math.MaxUint32
+	raw, err := state.SerializeAccountRoot(account)
+	require.NoError(t, err)
+	require.NoError(t, view.Update(keylet.Account(accountID), raw))
+
+	single := state.NewMPTAmountWithIssuanceID(1, deposit.Amount.Issuer, deposit.Amount.MPTIssuanceID())
+	deposit.Amount = &single
+	deposit.Amount2 = nil
+	deposit.SetFlags(tfSingleAsset)
+	ctx := ammMPTContext(view, account, accountID)
+
+	require.Equal(t, ter.TesSUCCESS, deposit.Apply(ctx))
+	require.Equal(t, uint32(math.MaxUint32), ctx.Account.OwnerCount)
+	stored, err := view.Read(keylet.Account(accountID))
+	require.NoError(t, err)
+	root, err := state.ParseAccountRoot(stored)
+	require.NoError(t, err)
+	require.Equal(t, uint32(math.MaxUint32), root.OwnerCount)
 }
