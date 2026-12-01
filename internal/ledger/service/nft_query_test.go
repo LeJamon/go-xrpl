@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"math"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -327,5 +329,76 @@ func TestGetNFTOffersMarkerSideBeforeDirectoryWalk(t *testing.T) {
 				t.Fatalf("opposite-side marker must be rejected before unreadable directory: %v", err)
 			}
 		})
+	}
+}
+
+func TestGetNFTOffersLimitPagesLikeForEachItemAfter(t *testing.T) {
+	svc := newOfferTestService(t)
+	owner, _ := addressFromBytes(t, 0x30)
+	nftID := nftIDFromByte(0xA0)
+	keys := make([][32]byte, 0, 3)
+	for seq := uint32(1); seq <= 3; seq++ {
+		keys = append(keys, insertNFTokenOfferEntry(t, svc, owner, seq, nftID, "1000000", 0, "", nil))
+	}
+	insertNFTDir(t, svc, nftID, keys, false)
+
+	tests := []struct {
+		name       string
+		limit      uint32
+		marker     string
+		wantOffers [][32]byte
+		wantMarker string
+		wantLimit  uint32
+	}{
+		{name: "wrapped reserve returns the first offer only", limit: math.MaxUint32, wantOffers: keys[:1]},
+		{name: "marker keeps the full limit", limit: math.MaxUint32, marker: formatHashHex(keys[0]), wantOffers: keys},
+		{name: "one below the wrap pages normally", limit: math.MaxUint32 - 1, wantOffers: keys},
+		{name: "limit one", limit: 1, wantOffers: keys[:1], wantMarker: formatHashHex(keys[1]), wantLimit: 1},
+		{name: "limit one after marker", limit: 1, marker: formatHashHex(keys[0]), wantOffers: keys[:1], wantMarker: formatHashHex(keys[1]), wantLimit: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := svc.GetNFTBuyOffers(context.Background(), nftID, "current", tt.limit, tt.marker)
+			if err != nil {
+				t.Fatalf("GetNFTBuyOffers: %v", err)
+			}
+			got := make([]string, 0, len(result.Offers))
+			for _, offer := range result.Offers {
+				got = append(got, offer.NFTOfferIndex)
+			}
+			want := make([]string, 0, len(tt.wantOffers))
+			for _, key := range tt.wantOffers {
+				want = append(want, formatHashHex(key))
+			}
+			if strings.Join(got, ",") != strings.Join(want, ",") {
+				t.Fatalf("offers = %v, want %v", got, want)
+			}
+			if result.Marker != tt.wantMarker || result.Limit != tt.wantLimit {
+				t.Fatalf("marker = %q limit = %d, want %q %d", result.Marker, result.Limit, tt.wantMarker, tt.wantLimit)
+			}
+		})
+	}
+}
+
+func TestGetNFTOffersAllocationDoesNotScaleWithLimit(t *testing.T) {
+	svc := newOfferTestService(t)
+	owner, _ := addressFromBytes(t, 0x30)
+	nftID := nftIDFromByte(0xB0)
+	first := insertNFTokenOfferEntry(t, svc, owner, 1, nftID, "1000000", 0, "", nil)
+	second := insertNFTokenOfferEntry(t, svc, owner, 2, nftID, "1000000", 0, "", nil)
+	insertNFTDir(t, svc, nftID, [][32]byte{first, second}, false)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	result, err := svc.GetNFTBuyOffers(context.Background(), nftID, "current", math.MaxUint32, formatHashHex(first))
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatalf("GetNFTBuyOffers: %v", err)
+	}
+	if len(result.Offers) != 2 || result.Marker != "" {
+		t.Fatalf("offers = %d marker = %q, want 2 offers and no marker", len(result.Offers), result.Marker)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 1<<26 {
+		t.Fatalf("allocated %d bytes for two offers", allocated)
 	}
 }
