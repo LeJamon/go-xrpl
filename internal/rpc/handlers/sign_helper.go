@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"bytes"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -323,12 +322,10 @@ func checkPaymentWithRules(txMap map[string]any, params json.RawMessage, doPath 
 	var domainID *[32]byte
 	if domain, ok := txMap["DomainID"]; ok {
 		domainString, isString := domain.(string)
-		decoded, decodeErr := hex.DecodeString(domainString)
-		if !isString || decodeErr != nil || len(decoded) != 32 {
+		parsed, ok := parseUint256Hex(domainString)
+		if !isString || !ok {
 			return rpcerrors.RpcErrorDomainMalformed("Unable to parse 'DomainID'.")
 		}
-		var parsed [32]byte
-		copy(parsed[:], decoded)
 		domainID = &parsed
 	}
 	if buildPath {
