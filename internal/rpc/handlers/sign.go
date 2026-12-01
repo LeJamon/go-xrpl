@@ -29,10 +29,6 @@ func (m *SignMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (resu
 		}
 	}
 
-	if len(request.TxJson) == 0 {
-		return nil, rpcerrors.RpcErrorInvalidParams("Missing required parameter: tx_json")
-	}
-
 	// Sign the transaction using the shared helper
 	signed, rpcErr := signTransactionJSON(ctx, request.TxJson, request.signCredentials, request.Offline.value, params, request.SignatureTarget)
 	if rpcErr != nil {
