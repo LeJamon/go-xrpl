@@ -566,6 +566,40 @@ func TestSubmitMethodErrorValidation(t *testing.T) {
 	}
 }
 
+func TestSubmitTxBlobConversion(t *testing.T) {
+	method := &handlers.SubmitMethod{}
+	ctx := &types.RpcContext{
+		Context:    context.Background(),
+		Role:       types.RoleUser,
+		ApiVersion: types.ApiVersion1,
+		Services:   newSubmitTestServices(newMockLedgerServiceSubmit()),
+	}
+
+	for _, tc := range []struct {
+		txBlob      string
+		errorString string
+		code        int
+	}{
+		{txBlob: `12345`, errorString: "invalidTransaction", code: rpcerrors.RpcINVALID_PARAMS},
+		{txBlob: `0`, errorString: "invalidTransaction", code: rpcerrors.RpcINVALID_PARAMS},
+		{txBlob: `"abc"`, errorString: "invalidTransaction", code: rpcerrors.RpcINVALID_PARAMS},
+		{txBlob: `"1"`, errorString: "invalidTransaction", code: rpcerrors.RpcINVALID_PARAMS},
+		{txBlob: `true`, errorString: "invalidParams", code: rpcerrors.RpcINVALID_PARAMS},
+		{txBlob: `null`, errorString: "invalidParams", code: rpcerrors.RpcINVALID_PARAMS},
+		{txBlob: `""`, errorString: "invalidParams", code: rpcerrors.RpcINVALID_PARAMS},
+		{txBlob: `["1200"]`, errorString: "internal", code: rpcerrors.RpcINTERNAL},
+		{txBlob: `{}`, errorString: "internal", code: rpcerrors.RpcINTERNAL},
+	} {
+		t.Run(tc.txBlob, func(t *testing.T) {
+			result, rpcErr := method.Handle(ctx, json.RawMessage(`{"tx_blob":`+tc.txBlob+`}`))
+			assert.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, tc.errorString, rpcErr.ErrorString)
+			assert.Equal(t, tc.code, rpcErr.Code)
+		})
+	}
+}
+
 // TestSubmitMethodValidTxJson tests valid tx_json submission
 func TestSubmitMethodValidTxJson(t *testing.T) {
 	mock := newMockLedgerServiceSubmit()
