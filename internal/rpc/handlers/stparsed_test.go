@@ -3,6 +3,7 @@ package handlers
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	binarycodecdefs "github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
@@ -56,6 +57,48 @@ func TestSerializedFieldParseMessageLeafValidation(t *testing.T) {
 			field:   "InvoiceID",
 			value:   "not-hex",
 			message: "Field 'tx_json.InvoiceID' has invalid data.",
+		},
+		{
+			name:    "UInt8 string with a digit prefix and trailing text",
+			field:   "TickSize",
+			value:   "0x05",
+			message: "Field 'tx_json.TickSize' has invalid data.",
+		},
+		{
+			name:    "UInt8 empty string",
+			field:   "TickSize",
+			value:   "",
+			message: "Field 'tx_json.TickSize' has invalid data.",
+		},
+		{
+			name:    "UInt8 string without a digit prefix",
+			field:   "TickSize",
+			value:   "x5",
+			message: "Field 'tx_json.TickSize' has bad type.",
+		},
+		{
+			name:    "transaction result below uint8",
+			field:   "TransactionResult",
+			value:   "temMALFORMED",
+			message: "Field 'tx_json.TransactionResult' is out of range.",
+		},
+		{
+			name:    "unknown transaction result",
+			field:   "TransactionResult",
+			value:   "tecNOT_A_RESULT",
+			message: "Field 'tx_json.TransactionResult' is out of range.",
+		},
+		{
+			name:    "odd-length blob with invalid hex",
+			field:   "Domain",
+			value:   "12z",
+			message: "Field 'tx_json.Domain' has invalid data.",
+		},
+		{
+			name:    "account zero with padding",
+			field:   "RegularKey",
+			value:   "00",
+			message: "Field 'tx_json.RegularKey' has invalid data.",
 		},
 		{
 			name:    "blob bad type",
@@ -129,6 +172,44 @@ func TestSerializedFieldParseMessageLeafValidation(t *testing.T) {
 			object := map[string]any{test.field: test.value}
 			if got := serializedFieldParseMessage(object, "tx_json", defs); got != test.message {
 				t.Fatalf("message = %q, want %q", got, test.message)
+			}
+		})
+	}
+}
+
+func TestSerializedFieldParseMessageNormalizesParsedValues(t *testing.T) {
+	tests := []struct {
+		name  string
+		field string
+		value any
+		want  any
+	}{
+		{name: "Hash128 empty string", field: "EmailHash", value: "", want: strings.Repeat("0", 32)},
+		{name: "Hash128 zero", field: "EmailHash", value: "0", want: strings.Repeat("0", 32)},
+		{name: "Hash160 zero", field: "TakerPaysCurrency", value: "0", want: strings.Repeat("0", 40)},
+		{name: "Hash192 empty string", field: "MPTokenIssuanceID", value: "", want: strings.Repeat("0", 48)},
+		{name: "Hash192 zero", field: "MPTokenIssuanceID", value: "0", want: strings.Repeat("0", 48)},
+		{name: "Hash256 empty string", field: "InvoiceID", value: "", want: strings.Repeat("0", 64)},
+		{name: "Hash256 zero", field: "VaultID", value: "0", want: strings.Repeat("0", 64)},
+		{name: "odd-length blob", field: "Domain", value: "616", want: "0616"},
+		{name: "single digit blob", field: "Domain", value: "A", want: "0A"},
+		{name: "even-length blob", field: "Domain", value: "6162", want: "6162"},
+		{name: "account zero", field: "RegularKey", value: "0", want: "rrrrrrrrrrrrrrrrrrrrrhoLvTp"},
+		{name: "account hex", field: "RegularKey", value: strings.Repeat("ab", 20), want: "rGe5Ug6AUNqjGSs6DZrgrSM9n6aEUMMzvf"},
+		{name: "account base58", field: "Destination", value: "rGe5Ug6AUNqjGSs6DZrgrSM9n6aEUMMzvf", want: "rGe5Ug6AUNqjGSs6DZrgrSM9n6aEUMMzvf"},
+		{name: "UInt8 decimal string with a leading zero", field: "TickSize", value: "05", want: uint8(5)},
+		{name: "transaction result name", field: "TransactionResult", value: "tecCLAIM", want: uint8(100)},
+	}
+
+	defs := binarycodecdefs.Get()
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			object := map[string]any{test.field: test.value}
+			if message := serializedFieldParseMessage(object, "tx_json", defs); message != "" {
+				t.Fatalf("message = %q, want success", message)
+			}
+			if got := object[test.field]; !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("%s = %#v, want %#v", test.field, got, test.want)
 			}
 		})
 	}
