@@ -82,9 +82,12 @@ func TestVaultWithdrawShareConversionWithoutSupply(t *testing.T) {
 				makeValidVaultID(),
 				state.NewMPTAmountWithIssuanceID(1, "", hex.EncodeToString(shareID[:])),
 			)
-			amount, result := withdraw.sharesToAssetAmount(view, vd, account, rulesWithFix(true))
-			require.Equal(t, tc.want, result)
-			if result == ter.TesSUCCESS {
+			config := tx.EngineConfig{Rules: rulesWithFix(true)}
+			buildArmsCtx(t, view, account, config.Rules)
+			require.Equal(t, tc.want, withdraw.canWithdrawShares(view, vd, account, account, config))
+			if tc.want == ter.TesSUCCESS {
+				amount, result := withdraw.sharesToAssetAmount(vd, &state.MPTokenIssuanceData{}, false, config.Rules)
+				require.Equal(t, ter.TesSUCCESS, result)
 				require.Zero(t, amount.Signum())
 				require.Equal(t, vd.Asset.Currency, amount.Currency)
 				require.Equal(t, vd.Asset.Issuer, amount.Issuer)

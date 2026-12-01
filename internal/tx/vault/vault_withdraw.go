@@ -198,21 +198,12 @@ func (v *VaultWithdraw) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineCon
 	// trust limit entirely. Post-fixCleanup3_1_3 the shares are converted to the
 	// equivalent asset amount so the limit is enforced. Integral (XRP/MPT) vault
 	// assets stay exempt either way — only an IOU asset needs the conversion.
-	limitAmount := v.Amount
 	if config.RequireRules().Enabled(amendment.FeatureFixCleanup3_1_3) && v.amountIsShares(vd) &&
 		!isNativeAsset(vd.Asset) && !vd.AssetIsMPT {
-		assets, res := v.sharesToAssetAmount(
-			view,
-			vd,
-			accountID,
-			config.RequireRules(),
-		)
-		if res != ter.TesSUCCESS {
+		if res := v.canWithdrawShares(view, vd, accountID, dstID, config); res != ter.TesSUCCESS {
 			return res
 		}
-		limitAmount = assets
-	}
-	if res := canWithdraw(view, accountID, dstID, limitAmount, v.DestinationTag != nil, v.CredentialIDs, config.NumberContext()); res != ter.TesSUCCESS {
+	} else if res := canWithdraw(view, accountID, dstID, v.Amount, v.DestinationTag != nil, v.CredentialIDs, config.NumberContext()); res != ter.TesSUCCESS {
 		return res
 	}
 
@@ -265,30 +256,44 @@ func (v *VaultWithdraw) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineCon
 	return ter.TesSUCCESS
 }
 
+// canWithdrawShares runs canWithdraw on the asset amount a share-denominated
+// Amount redeems. Only Number overflow in the conversion or in canWithdraw is
+// recovered, as tecPATH_DRY.
+func (v *VaultWithdraw) canWithdrawShares(
+	view tx.ReadOnlyLedgerView,
+	vd *vaultData,
+	accountID, dstID [20]byte,
+	config tx.EngineConfig,
+) ter.Result {
+	shareData, rerr := view.Read(keylet.MPTIssuance(vd.ShareMPTID))
+	if rerr != nil || shareData == nil {
+		return ter.TefINTERNAL
+	}
+	issuance, perr := state.ParseMPTokenIssuance(shareData)
+	if perr != nil {
+		return ter.TefINTERNAL
+	}
+	rules := config.RequireRules()
+	waiveLoss := rules.FixCleanup3_2_0Enabled() && isSoleShareholder(view, accountID, vd.ShareMPTID, issuance.OutstandingAmount)
+	return func() (result ter.Result) {
+		defer recoverVaultNumberOverflow(&result)
+		assets, res := v.sharesToAssetAmount(vd, issuance, waiveLoss, rules)
+		if res != ter.TesSUCCESS {
+			return res
+		}
+		return canWithdraw(view, accountID, dstID, assets, v.DestinationTag != nil, v.CredentialIDs, config.NumberContext())
+	}()
+}
+
 // sharesToAssetAmount converts the share-denominated withdrawal Amount into the
 // equivalent IOU asset amount, so the destination trust-line limit can be
 // enforced. Reference: rippled VaultWithdraw::preclaim sharesToAssetsWithdraw.
 func (v *VaultWithdraw) sharesToAssetAmount(
-	view tx.ReadOnlyLedgerView,
 	vd *vaultData,
-	accountID [20]byte,
+	issuance *state.MPTokenIssuanceData,
+	waiveLoss bool,
 	rules *amendment.Rules,
-) (amount tx.Amount, result ter.Result) {
-	result = ter.TesSUCCESS
-	defer func() {
-		if recover() != nil {
-			amount = tx.Amount{}
-			result = ter.TecPATH_DRY
-		}
-	}()
-	shareData, rerr := view.Read(keylet.MPTIssuance(vd.ShareMPTID))
-	if rerr != nil || shareData == nil {
-		return tx.Amount{}, ter.TefINTERNAL
-	}
-	issuance, perr := state.ParseMPTokenIssuance(shareData)
-	if perr != nil {
-		return tx.Amount{}, ter.TefINTERNAL
-	}
+) (tx.Amount, ter.Result) {
 	sharesN, aerr := amountToNumberForRules(v.Amount, rules)
 	if aerr != nil {
 		return tx.Amount{}, ter.TefINTERNAL
@@ -296,7 +301,7 @@ func (v *VaultWithdraw) sharesToAssetAmount(
 	assetsTotalN, _ := vaultNumberForRules(vd.AssetsTotal, rules)
 	lossN, _ := vaultNumberForRules(vd.LossUnrealized, rules)
 	scale := vaultNumberScale(rules)
-	if rules.FixCleanup3_2_0Enabled() && isSoleShareholder(view, accountID, vd.ShareMPTID, issuance.OutstandingAmount) {
+	if waiveLoss {
 		lossN = state.NewXRPLNumberScaled(0, 0, scale, state.RoundToNearest)
 	}
 	shareTotalN := state.NewXRPLNumberScaled(int64(issuance.OutstandingAmount), 0, scale, state.RoundToNearest)
@@ -340,11 +345,7 @@ func (v *VaultWithdraw) withdrawalAmounts(
 	result ter.Result,
 ) {
 	result = ter.TesSUCCESS
-	defer func() {
-		if recover() != nil {
-			result = ter.TecPATH_DRY
-		}
-	}()
+	defer recoverVaultNumberOverflow(&result)
 
 	rules := ctx.Rules()
 	numberScale := vaultNumberScale(rules)

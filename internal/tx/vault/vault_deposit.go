@@ -234,11 +234,7 @@ func vaultDepositExchange(assetsTotal, shareTotal, assets state.XRPLNumber, scal
 	result ter.Result,
 ) {
 	result = ter.TesSUCCESS
-	defer func() {
-		if recover() != nil {
-			result = ter.TecPATH_DRY
-		}
-	}()
+	defer recoverVaultNumberOverflow(&result)
 	sharesCreated = assetsToSharesDeposit(assetsTotal, shareTotal, assets, scale)
 	if sharesCreated.IsZero() {
 		return sharesCreated, assetsDeposited, 0, ter.TecPRECISION_LOSS

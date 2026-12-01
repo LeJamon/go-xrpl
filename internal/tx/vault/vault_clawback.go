@@ -321,11 +321,7 @@ func (v *VaultClawback) clawbackAmounts(
 	result ter.Result,
 ) {
 	result = ter.TesSUCCESS
-	defer func() {
-		if recover() != nil {
-			result = ter.TecPATH_DRY
-		}
-	}()
+	defer recoverVaultNumberOverflow(&result)
 
 	rules := ctx.Rules()
 	fix340 := rules.FixCleanup3_4_0Enabled()
