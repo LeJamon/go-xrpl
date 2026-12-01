@@ -9,6 +9,7 @@ import (
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/crypto"
+	"github.com/LeJamon/go-xrpl/crypto/ed25519"
 	"github.com/LeJamon/go-xrpl/crypto/rfc1751"
 	"github.com/LeJamon/go-xrpl/crypto/secp256k1"
 	"github.com/LeJamon/go-xrpl/crypto/sha512half"
@@ -115,8 +116,12 @@ func parseGenericSeed(secret string) ([]byte, bool) {
 	if entropy, ok := parseBaseUintHex(secret, 16); ok {
 		return entropy, true
 	}
-	if entropy, _, err := addresscodec.DecodeSeed(secret); err == nil {
-		return entropy, true
+	// parseBase58<Seed> (Seed.cpp:99) only reads the family seed token, so an
+	// "sEd" seed falls through and is hashed as a passphrase.
+	if entropy, algorithm, err := addresscodec.DecodeSeed(secret); err == nil {
+		if _, isEd := algorithm.(ed25519.Algorithm); !isEd {
+			return entropy, true
+		}
 	}
 	if entropy, err := rfc1751.EnglishToSeed(secret); err == nil {
 		return entropy, true
