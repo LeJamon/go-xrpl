@@ -158,14 +158,14 @@ func parseCredentialsFormat(raw json.RawMessage) ([]string, *rpcerrors.RpcError)
 			return nil, rpcerrors.RpcErrorExpectedField("credentials",
 				"an array of CredentialID(hash256)")
 		}
-		// Each credential must be a valid 64-char hex string (32 bytes / 256 bits)
-		if len(credStr) != 64 {
+		// Each credential is a uint256 read with parseHex, so "0" is the zero ID.
+		credID, ok := parseUint256Hex(credStr)
+		if !ok {
 			return nil, rpcerrors.RpcErrorExpectedField("credentials",
 				"an array of CredentialID(hash256)")
 		}
-		if _, err := hex.DecodeString(credStr); err != nil {
-			return nil, rpcerrors.RpcErrorExpectedField("credentials",
-				"an array of CredentialID(hash256)")
+		if credStr == "0" {
+			credStr = hex.EncodeToString(credID[:])
 		}
 		credentials = append(credentials, credStr)
 	}
