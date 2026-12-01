@@ -177,6 +177,7 @@ func jsonCppUInt32Raw(raw json.RawMessage) (uint32, bool) {
 		}
 		return uint32(number), true
 	case string:
+		value, _, _ = strings.Cut(value, "\x00")
 		if strings.HasPrefix(value, "+") {
 			value = strings.TrimPrefix(value, "+")
 		}

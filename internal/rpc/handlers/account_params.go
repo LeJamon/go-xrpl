@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
 	"strconv"
 	"strings"
 
@@ -94,6 +95,38 @@ func jsonCppBoolRaw(raw json.RawMessage) bool {
 		return len(value) != 0
 	default:
 		return false
+	}
+}
+
+func jsonCppIntRaw(raw json.RawMessage) (int32, bool) {
+	value, err := decodeRawJSONValue(raw)
+	if err != nil {
+		return 0, false
+	}
+	switch value := value.(type) {
+	case nil:
+		return 0, true
+	case bool:
+		if value {
+			return 1, true
+		}
+		return 0, true
+	case json.Number:
+		number, err := value.Float64()
+		if err != nil || number < math.MinInt32 || number > math.MaxInt32 {
+			return 0, false
+		}
+		return int32(number), true
+	case string:
+		value, _, _ = strings.Cut(value, "\x00")
+		value = strings.TrimPrefix(value, "+")
+		if strings.HasPrefix(value, "+") {
+			return 0, false
+		}
+		number, err := strconv.ParseInt(value, 10, 32)
+		return int32(number), err == nil
+	default:
+		return 0, false
 	}
 }
 

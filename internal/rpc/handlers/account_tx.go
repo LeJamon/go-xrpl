@@ -365,13 +365,13 @@ func parseAccountTxLedgerSelection(ctx *types.RpcContext, fields map[string]json
 		max := uint32(math.MaxUint32)
 		var err *rpcerrors.RpcError
 		if hasMin {
-			min, err = accountTxRangeBound(minRaw, 0, "ledger_index_min")
+			min, err = accountTxRangeBound(minRaw, 0)
 			if err != nil {
 				return accountTxLedgerSelection{}, err
 			}
 		}
 		if hasMax {
-			max, err = accountTxRangeBound(maxRaw, math.MaxUint32, "ledger_index_max")
+			max, err = accountTxRangeBound(maxRaw, math.MaxUint32)
 			if err != nil {
 				return accountTxLedgerSelection{}, err
 			}
@@ -464,42 +464,19 @@ func accountTxValidatedRange(complete string) (uint32, uint32, bool) {
 	return min, max, minOK && maxOK && min <= max
 }
 
-func accountTxRangeBound(raw json.RawMessage, negativeDefault uint32, field string) (uint32, *rpcerrors.RpcError) {
-	value, err := decodeAccountTxValue(raw)
-	if err != nil {
-		return 0, rpcerrors.RpcErrorInvalidParams("Invalid field '" + field + "'.")
+func accountTxRangeBound(raw json.RawMessage, negativeDefault uint32) (uint32, *rpcerrors.RpcError) {
+	signed, ok := jsonCppIntRaw(raw)
+	if !ok {
+		return 0, rpcerrors.RpcErrorInternal()
 	}
-	var number float64
-	switch value := value.(type) {
-	case nil:
-		return 0, nil
-	case bool:
-		if value {
-			return 1, nil
-		}
-		return 0, nil
-	case json.Number:
-		number, err = value.Float64()
-	case string:
-		parsed, parseErr := strconv.ParseInt(value, 10, 64)
-		if parseErr != nil {
-			err = parseErr
-		} else {
-			number = float64(parsed)
-		}
-	default:
-		err = errors.New("not numeric")
-	}
-	if err != nil || math.IsNaN(number) || math.IsInf(number, 0) {
-		return 0, rpcerrors.RpcErrorInvalidParams("Invalid field '" + field + "'.")
-	}
-	if number < 0 {
+	if signed < 0 {
 		return negativeDefault, nil
 	}
-	if number > math.MaxUint32 {
-		return 0, rpcerrors.RpcErrorInvalidParams("Invalid field '" + field + "'.")
+	bound, ok := jsonCppUInt32Raw(raw)
+	if !ok {
+		return 0, rpcerrors.RpcErrorInternal()
 	}
-	return uint32(number), nil
+	return bound, nil
 }
 
 func accountTxLedgerIndex(raw json.RawMessage) (types.LedgerIndex, *rpcerrors.RpcError) {
@@ -507,24 +484,23 @@ func accountTxLedgerIndex(raw json.RawMessage) (types.LedgerIndex, *rpcerrors.Rp
 	if err != nil {
 		return "", rpcerrors.RpcErrorInvalidParams("ledger_index string malformed")
 	}
-	switch value := value.(type) {
-	case nil:
+	switch value.(type) {
+	case bool, json.Number:
+		index, ok := jsonCppUInt32Raw(raw)
+		if !ok {
+			return "", rpcerrors.RpcErrorInternal()
+		}
+		return types.LedgerIndex(strconv.FormatUint(uint64(index), 10)), nil
+	}
+	index, rpcErr := jsonCppStringValue(raw)
+	if rpcErr != nil {
+		return "", rpcErr
+	}
+	switch index {
+	case "", "current":
 		return "current", nil
-	case json.Number:
-		number, err := value.Float64()
-		if err != nil || number < 0 || number > math.MaxUint32 || math.IsNaN(number) || math.IsInf(number, 0) {
-			return "", rpcerrors.RpcErrorInvalidParams("ledgerIndexMalformed")
-		}
-		return types.LedgerIndex(strconv.FormatUint(uint64(uint32(number)), 10)), nil
-	case string:
-		switch value {
-		case "", "current":
-			return "current", nil
-		case "closed", "validated":
-			return types.LedgerIndex(value), nil
-		default:
-			return "", rpcerrors.RpcErrorInvalidParams("ledger_index string malformed")
-		}
+	case "closed", "validated":
+		return types.LedgerIndex(index), nil
 	default:
 		return "", rpcerrors.RpcErrorInvalidParams("ledger_index string malformed")
 	}
