@@ -1229,6 +1229,44 @@ func TestGetCountsMethod(t *testing.T) {
 		assert.Contains(t, resultMap, "standalone")
 	})
 
+	for _, tc := range []struct {
+		minCount string
+		internal bool
+	}{
+		{minCount: `5`},
+		{minCount: `"5"`},
+		{minCount: `1.5`},
+		{minCount: `true`},
+		{minCount: `null`},
+		{minCount: `"5\u0000x"`},
+		{minCount: `-1`, internal: true},
+		{minCount: `"abc"`, internal: true},
+		{minCount: `""`, internal: true},
+		{minCount: `"1e3"`, internal: true},
+		{minCount: `[]`, internal: true},
+		{minCount: `{}`, internal: true},
+	} {
+		t.Run("min_count "+tc.minCount, func(t *testing.T) {
+			ctx := &types.RpcContext{
+				Context:    context.Background(),
+				Role:       types.RoleAdmin,
+				ApiVersion: types.ApiVersion1,
+				Services:   services,
+			}
+
+			result, rpcErr := method.Handle(ctx, json.RawMessage(`{"min_count":`+tc.minCount+`}`))
+
+			if tc.internal {
+				assert.Nil(t, result)
+				require.NotNil(t, rpcErr)
+				assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
+				return
+			}
+			require.Nil(t, rpcErr)
+			assert.Contains(t, result.(map[string]any), "standalone")
+		})
+	}
+
 	t.Run("Emits node store counters when wired", func(t *testing.T) {
 		svc := types.NewServiceContainer(mock)
 		svc.GetCounts = func() types.CountsResult {
