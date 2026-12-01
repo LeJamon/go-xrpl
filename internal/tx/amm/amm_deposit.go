@@ -921,13 +921,11 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 			if funds.Compare(amount) < 0 {
 				return TecUNFUNDED_AMM
 			}
-			if result := debitDepositTrustline(ctx, accountID, issuerID, asset.Currency, amount.Negate()); result != ter.TesSUCCESS {
-				return result
-			}
 		}
-		if err := createOrUpdateAMMTrustline(ammAccountID, asset, amount, ctx.View, ctx.NumberContext()); err != nil {
-			return ammResultFromError(err, ter.TefINTERNAL)
+		if result := tx.RippleSendIOUWithNumberContext(ctx.View, accountID, ammAccountID, amount, true, ctx.NumberContext()); result != ter.TesSUCCESS {
+			return result
 		}
+		ctx.SyncSenderOwnerCount()
 		return ter.TesSUCCESS
 	}
 	// A single-asset deposit has no second amount to check or send; a
@@ -960,11 +958,6 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 		}
 	}
 
-	// NOTE: Asset balances are NOT stored in AMM entry
-	// They are updated by the balance transfers above:
-	// - XRP: via ammAccount.Balance += drops
-	// - IOU: via trustline updates (createOrUpdateAMMTrustline)
-
 	lptAsset := tx.Asset{Currency: lptCurrency, Issuer: ammAccountAddr}
 	if err := createLPTokenTrustline(accountID, lptAsset, lpTokensToIssue, ctx.View, ctx.NumberContext()); err != nil {
 		return ammResultFromError(err, ter.TefINTERNAL)
@@ -977,7 +970,9 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 	// Reference: rippled — adjustOwnerCount on the SLE which is immediately
 	// visible through peek().
 	if !lptExists {
-		_ = tx.AdjustOwnerCount(ctx.View, accountID, 1)
+		if err := tx.AdjustOwnerCount(ctx.View, accountID, 1); err != nil {
+			return ter.TefINTERNAL
+		}
 		ctx.Account.OwnerCount = tx.ConfineOwnerCount(ctx.Account.OwnerCount, 1)
 	}
 
@@ -1075,23 +1070,4 @@ func equalDepositLimit(
 		return deposit, amount2, tokens, ter.TesSUCCESS
 	}
 	return deposit, deposit2, tokens, ter.TecAMM_FAILED
-}
-
-func debitDepositTrustline(ctx *tx.ApplyContext, accountID, issuerID [20]byte, currency string, amount tx.Amount) ter.Result {
-	result, err := updateTrustlineBalanceInViewEx(accountID, issuerID, currency, amount, ctx.View, ctx.NumberContext())
-	if err != nil {
-		return ammResultFromError(err, TecUNFUNDED_AMM)
-	}
-	if result.SenderOwnerCountDelta != 0 {
-		if err := tx.DecreaseOwnerCount(ctx.View, ctx.Account, result.SenderSponsor, 1); err != nil {
-			return ter.TefINTERNAL
-		}
-	}
-	if result.IssuerOwnerCountDelta != 0 {
-		if err := tx.DecreaseOwnerCountOnView(ctx.View, issuerID, result.IssuerSponsor, 1); err != nil {
-			return ter.TefINTERNAL
-		}
-		ctx.SyncSenderSponsorCounts(result.IssuerSponsor)
-	}
-	return ter.TesSUCCESS
 }
