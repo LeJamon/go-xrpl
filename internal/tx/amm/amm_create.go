@@ -364,7 +364,7 @@ func (a *AMMCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 		Issuer:   ammAccountAddr,
 	}
 	if err := createLPTokenTrustline(accountID, lptAsset, lpTokenBalance, ctx.View, ctx.NumberContext()); err != nil {
-		return TecINSUF_RESERVE_LINE
+		return ammResultFromError(err, ter.TefINTERNAL)
 	}
 
 	// Transfer assets in transaction field order: owner-directory page
@@ -392,7 +392,7 @@ func (a *AMMCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 		}
 	} else {
 		if err := createOrUpdateAMMTrustline(ammAccountID, asset1, a.Amount, ctx.View, ctx.NumberContext()); err != nil {
-			return TecNO_LINE
+			return ammResultFromError(err, ter.TefINTERNAL)
 		}
 		if err := setAMMNodeFlag(ammAccountID, asset1, ctx.View); err != nil {
 			return ter.TefINTERNAL
@@ -437,7 +437,7 @@ func (a *AMMCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 		}
 	} else {
 		if err := createOrUpdateAMMTrustline(ammAccountID, asset2, a.Amount2, ctx.View, ctx.NumberContext()); err != nil {
-			return TecNO_LINE
+			return ammResultFromError(err, ter.TefINTERNAL)
 		}
 		if err := setAMMNodeFlag(ammAccountID, asset2, ctx.View); err != nil {
 			return ter.TefINTERNAL

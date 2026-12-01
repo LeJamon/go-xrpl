@@ -927,7 +927,7 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 			}
 		}
 		if err := createOrUpdateAMMTrustline(ammAccountID, asset, amount, ctx.View, ctx.NumberContext()); err != nil {
-			return TecNO_LINE
+			return ammResultFromError(err, ter.TefINTERNAL)
 		}
 		return ter.TesSUCCESS
 	}
@@ -968,7 +968,7 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 
 	lptAsset := tx.Asset{Currency: lptCurrency, Issuer: ammAccountAddr}
 	if err := createLPTokenTrustline(accountID, lptAsset, lpTokensToIssue, ctx.View, ctx.NumberContext()); err != nil {
-		return TecINSUF_RESERVE_LINE
+		return ammResultFromError(err, ter.TefINTERNAL)
 	}
 
 	// Increment owner count if we created a new LP token trustline.
