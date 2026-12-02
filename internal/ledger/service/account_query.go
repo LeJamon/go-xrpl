@@ -48,8 +48,9 @@ type AccountInfoResult struct {
 
 // parseDirMarker decodes the resume marker shared by account_lines,
 // account_offers and account_channels: "<entryKey>,<ownerNode>" — last entry's
-// ledger key plus the owner-directory page it sat on. Empty means start from the
-// beginning; malformed yields svcerr.ErrInvalidMarker.
+// ledger key ("0" for the zero key) plus the owner-directory page it sat on,
+// optionally prefixed with '+'. Empty means start from the beginning;
+// malformed yields svcerr.ErrInvalidMarker.
 func parseDirMarker(marker string) (afterKey [32]byte, page uint64, present bool, err error) {
 	if marker == "" {
 		return afterKey, 0, false, nil
@@ -59,12 +60,14 @@ func parseDirMarker(marker string) (afterKey [32]byte, page uint64, present bool
 		return afterKey, 0, false, svcerr.ErrInvalidMarker
 	}
 	var key [32]byte
-	if derr := decodeHex32Into(keyStr, &key); derr != nil {
-		return afterKey, 0, false, svcerr.ErrInvalidMarker
+	if keyStr != "0" {
+		if derr := decodeHex32Into(keyStr, &key); derr != nil {
+			return afterKey, 0, false, svcerr.ErrInvalidMarker
+		}
 	}
 	// hint is the second comma-delimited field; ignore trailing content.
 	pageStr, _, _ := strings.Cut(rest, ",")
-	p, perr := strconv.ParseUint(pageStr, 10, 64)
+	p, perr := strconv.ParseUint(strings.TrimPrefix(pageStr, "+"), 10, 64)
 	if perr != nil {
 		return afterKey, 0, false, svcerr.ErrInvalidMarker
 	}

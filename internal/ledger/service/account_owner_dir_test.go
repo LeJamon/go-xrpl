@@ -295,7 +295,6 @@ func TestAccountDirMarkers_Invalid(t *testing.T) {
 		{"bad hex key", strings.Repeat("z", 64) + ",0"},
 		{"short key", "ABCD,0"},
 		{"bad page", strings.Repeat("AB", 32) + ",notanumber"},
-		{"zero-shorthand key", "0,0"},
 	}
 	for _, tc := range cases {
 		for name, query := range map[string]func() error{
