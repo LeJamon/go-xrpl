@@ -114,6 +114,9 @@ func (m *AccountObjectsMethod) Handle(ctx *types.RpcContext, params json.RawMess
 	if mErr != nil {
 		return nil, mErr
 	}
+	if _, present := fields["marker"]; present && !validAccountObjectsMarker(markerStr) {
+		return nil, rpcerrors.RpcErrorInvalidField("marker")
+	}
 
 	var sponsoredFilter *bool
 	if raw, ok := fields["sponsored"]; ok {
@@ -197,6 +200,16 @@ func (m *AccountObjectsMethod) Handle(ctx *types.RpcContext, params json.RawMess
 
 	setLoadMedium(ctx)
 	return response, nil
+}
+
+func validAccountObjectsMarker(marker string) bool {
+	dirIndex, entryIndex, found := strings.Cut(marker, ",")
+	if !found {
+		return false
+	}
+	_, dirOK := parseUint256Hex(dirIndex)
+	_, entryOK := parseUint256Hex(entryIndex)
+	return dirOK && entryOK
 }
 
 func accountObjectIsSponsored(object types.AccountObjectItem) (bool, error) {

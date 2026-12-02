@@ -993,7 +993,7 @@ func TestAccountObjectsPagination(t *testing.T) {
 		params := map[string]any{
 			"account": validAccount,
 			"limit":   1,
-			"marker":  "DEF456,1",
+			"marker":  strings.Repeat("D", 64) + "," + strings.Repeat("E", 64),
 		}
 		paramsJSON, err := json.Marshal(params)
 		require.NoError(t, err)
