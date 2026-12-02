@@ -1037,6 +1037,53 @@ func TestAccountObjectsPagination(t *testing.T) {
 	})
 }
 
+func TestAccountObjectsMarkerCheckedBeforeSponsored(t *testing.T) {
+	mock := newAccountObjectsMock()
+	method := &handlers.AccountObjectsMethod{}
+	ctx := &types.RpcContext{
+		Context:    context.Background(),
+		Role:       types.RoleGuest,
+		ApiVersion: types.ApiVersion1,
+		Services:   newAccountObjectsTestServices(mock),
+	}
+	const account = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	key := strings.Repeat("D", 64)
+
+	for _, marker := range []string{"", "0", ",0", "0,", key, "zz,zz", key + "," + key[:63], "0,0,0"} {
+		for _, extra := range []string{"", `,"sponsored":"x"`, `,"sponsored":null`, `,"sponsored":1`} {
+			input := `{"account":"` + account + `","marker":"` + marker + `"` + extra + `}`
+			t.Run(input, func(t *testing.T) {
+				mock.getAccountObjectsFn = func(_ string, _ string, _ string, _ uint32, marker string) (*types.AccountObjectsResult, error) {
+					t.Fatalf("service reached with marker %q", marker)
+					return nil, nil
+				}
+
+				result, rpcErr := method.Handle(ctx, json.RawMessage(input))
+				assert.Nil(t, result)
+				require.NotNil(t, rpcErr)
+				assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+				assert.Equal(t, "Invalid field 'marker'.", rpcErr.Message)
+			})
+		}
+	}
+
+	for _, marker := range []string{"0,0", key + ",0", "0," + strings.ToLower(key), key + "," + key} {
+		t.Run("accepted "+marker, func(t *testing.T) {
+			var forwarded string
+			mock.getAccountObjectsFn = func(account string, _ string, _ string, _ uint32, marker string) (*types.AccountObjectsResult, error) {
+				forwarded = marker
+				return &types.AccountObjectsResult{Account: account, LedgerIndex: 2, Validated: true}, nil
+			}
+
+			input := `{"account":"` + account + `","marker":"` + marker + `"}`
+			result, rpcErr := method.Handle(ctx, json.RawMessage(input))
+			require.Nil(t, rpcErr)
+			require.NotNil(t, result)
+			assert.Equal(t, marker, forwarded)
+		})
+	}
+}
+
 // Test: Ledger specification
 // Based on rippled's ledger specifier behavior
 
