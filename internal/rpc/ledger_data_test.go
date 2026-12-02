@@ -1062,6 +1062,61 @@ func TestLedgerDataMarkerValidation(t *testing.T) {
 		state := resp["state"].([]any)
 		assert.Equal(t, 2, len(state))
 	})
+
+	for _, marker := range []string{`"zz"`, `"00"`, `""`} {
+		for _, other := range []string{
+			`"binary":"x"`,
+			`"binary":1`,
+			`"limit":"x"`,
+			`"limit":1.5`,
+			`"limit":null`,
+			`"limit":2147483648`,
+			`"type":"bogus"`,
+			`"type":1`,
+		} {
+			input := `{"ledger_index":"current","marker":` + marker + `,` + other + `}`
+			t.Run("Marker is checked first "+input, func(t *testing.T) {
+				mock := &ledgerDataMock{mockLedgerService: newMockLedgerService()}
+				mock.getLedgerDataFn = func(ledgerIndex string, limit uint32, marker string) (*types.LedgerDataResult, error) {
+					t.Fatalf("service reached with marker %q", marker)
+					return nil, nil
+				}
+				ctx := &types.RpcContext{
+					Context:    context.Background(),
+					Role:       types.RoleAdmin,
+					ApiVersion: types.ApiVersion1,
+					Services:   types.NewTestServiceGraph(&types.ServiceContainer{Ledger: mock}),
+				}
+
+				result, rpcErr := method.Handle(ctx, json.RawMessage(input))
+				assert.Nil(t, result)
+				require.NotNil(t, rpcErr)
+				assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+				assert.Equal(t, "Invalid field 'marker', not valid.", rpcErr.Message)
+			})
+		}
+	}
+
+	t.Run("Lowercase marker is forwarded as the canonical key", func(t *testing.T) {
+		var forwarded string
+		mock := &ledgerDataMock{mockLedgerService: newMockLedgerService()}
+		mock.getLedgerDataFn = func(ledgerIndex string, limit uint32, marker string) (*types.LedgerDataResult, error) {
+			forwarded = marker
+			return newDefaultLedgerDataResult(1, false), nil
+		}
+		ctx := &types.RpcContext{
+			Context:    context.Background(),
+			Role:       types.RoleGuest,
+			ApiVersion: types.ApiVersion1,
+			Services:   types.NewTestServiceGraph(&types.ServiceContainer{Ledger: mock}),
+		}
+
+		input := `{"ledger_index":"current","marker":"` + strings.Repeat("ab", 32) + `"}`
+		result, rpcErr := method.Handle(ctx, json.RawMessage(input))
+		require.Nil(t, rpcErr)
+		require.NotNil(t, result)
+		assert.Equal(t, strings.Repeat("AB", 32), forwarded)
+	})
 }
 
 // resultToMapData is a test helper for ledger_data tests
