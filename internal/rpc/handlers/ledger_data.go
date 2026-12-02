@@ -3,7 +3,6 @@ package handlers
 import (
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -11,7 +10,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
-	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	ledgerstate "github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/protocol"
 )
@@ -71,11 +69,6 @@ func (m *LedgerDataMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 	if err != nil {
 		if rerr := mapLedgerLookupErr(err); rerr != nil {
 			return nil, rerr
-		}
-		// rippled's doLedgerData rejects a present-but-unparseable marker with
-		// expected_field_error(jss::marker, "valid").
-		if errors.Is(err, svcerr.ErrInvalidMarker) {
-			return nil, rpcerrors.RpcErrorExpectedField("marker", "valid")
 		}
 		return nil, rpcInternalError("ledger_data: ledger query failed", err)
 	}
