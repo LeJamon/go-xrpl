@@ -1082,6 +1082,20 @@ func TestAccountObjectsMarkerCheckedBeforeSponsored(t *testing.T) {
 			assert.Equal(t, marker, forwarded)
 		})
 	}
+
+	t.Run("marker ends at NUL", func(t *testing.T) {
+		var forwarded string
+		mock.getAccountObjectsFn = func(account string, _ string, _ string, _ uint32, marker string) (*types.AccountObjectsResult, error) {
+			forwarded = marker
+			return &types.AccountObjectsResult{Account: account, LedgerIndex: 2, Validated: true}, nil
+		}
+
+		input := `{"account":"` + account + `","marker":"` + key + "," + key + `\u0000junk"}`
+		result, rpcErr := method.Handle(ctx, json.RawMessage(input))
+		require.Nil(t, rpcErr)
+		require.NotNil(t, result)
+		assert.Equal(t, key+","+key, forwarded)
+	})
 }
 
 // Test: Ledger specification

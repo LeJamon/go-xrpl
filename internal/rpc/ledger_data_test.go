@@ -1117,6 +1117,35 @@ func TestLedgerDataMarkerValidation(t *testing.T) {
 		require.NotNil(t, result)
 		assert.Equal(t, strings.Repeat("AB", 32), forwarded)
 	})
+
+	for _, tc := range []struct {
+		marker string
+		want   string
+	}{
+		{marker: strings.Repeat("F", 64) + `\u0000zz`, want: strings.Repeat("F", 64)},
+		{marker: `0\u0000`, want: strings.Repeat("0", 64)},
+	} {
+		t.Run("Marker ends at NUL "+tc.marker, func(t *testing.T) {
+			var forwarded string
+			mock := &ledgerDataMock{mockLedgerService: newMockLedgerService()}
+			mock.getLedgerDataFn = func(ledgerIndex string, limit uint32, marker string) (*types.LedgerDataResult, error) {
+				forwarded = marker
+				return newDefaultLedgerDataResult(1, false), nil
+			}
+			ctx := &types.RpcContext{
+				Context:    context.Background(),
+				Role:       types.RoleGuest,
+				ApiVersion: types.ApiVersion1,
+				Services:   types.NewTestServiceGraph(&types.ServiceContainer{Ledger: mock}),
+			}
+
+			input := `{"ledger_index":"current","marker":"` + tc.marker + `","limit":1}`
+			result, rpcErr := method.Handle(ctx, json.RawMessage(input))
+			require.Nil(t, rpcErr)
+			require.NotNil(t, result)
+			assert.Equal(t, tc.want, forwarded)
+		})
+	}
 }
 
 // resultToMapData is a test helper for ledger_data tests
