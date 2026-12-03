@@ -83,6 +83,9 @@ func TestSwapAssetOutHoldsIOUPoolDifferenceAtAmountPrecision(t *testing.T) {
 			got := swapAssetOut(m, poolIn, poolOut, assetOut, 99, !test.preFix)
 			require.Equal(t, tx.NewIssuedAmount(test.wantMantissa, -15, "EUR", "issuer").Value(), got.Value())
 			require.Equal(t, "EUR", got.Currency)
+			if test.scale == state.MantissaScaleSmall {
+				require.Equal(t, got, SwapAssetOut(poolIn, poolOut, assetOut, 99, !test.preFix))
+			}
 		})
 	}
 }
