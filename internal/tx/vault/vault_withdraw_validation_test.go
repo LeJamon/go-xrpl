@@ -24,7 +24,7 @@ func TestVaultWithdraw_DestinationTagWithoutDestinationIsValid(t *testing.T) {
 	}
 }
 
-func TestVaultWithdrawNumberOverflowReturnsPathDry(t *testing.T) {
+func TestVaultWithdrawWithoutSupply(t *testing.T) {
 	view := newMPTArmsView()
 	var account [20]byte
 	account[19] = 1
@@ -37,7 +37,6 @@ func TestVaultWithdrawNumberOverflowReturnsPathDry(t *testing.T) {
 		state.EncodeAccountIDSafe(shareIssuer),
 		hex.EncodeToString(shareID[:]),
 	)
-	withdraw := NewVaultWithdraw(ctx.Account.Account, makeValidVaultID(), amount)
 	vd := &vaultData{
 		Account:          [20]byte{2},
 		ShareMPTID:       shareID,
@@ -46,9 +45,19 @@ func TestVaultWithdrawNumberOverflowReturnsPathDry(t *testing.T) {
 		AssetsAvailable:  "10",
 		WithdrawalPolicy: VaultStrategyFirstComeFirstServe,
 	}
-	_, _, _, _, _, result := withdraw.withdrawalAmounts(ctx, vd, &state.MPTokenIssuanceData{})
-	if result != ter.TecPATH_DRY {
-		t.Fatalf("withdrawalAmounts() = %v, want tecPATH_DRY", result)
+	for _, tc := range []struct {
+		name   string
+		amount tx.Amount
+		want   ter.Result
+	}{
+		{"shares", amount, ter.TecPATH_DRY},
+		{"assets", tx.NewXRPAmount(1), ter.TecPRECISION_LOSS},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withdraw := NewVaultWithdraw(ctx.Account.Account, makeValidVaultID(), tc.amount)
+			_, _, _, _, _, result := withdraw.withdrawalAmounts(ctx, vd, &state.MPTokenIssuanceData{})
+			require.Equal(t, tc.want, result)
+		})
 	}
 }
 

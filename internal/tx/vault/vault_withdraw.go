@@ -328,6 +328,9 @@ func assetWithdrawalAmounts(
 	integral, truncate bool,
 ) (sharesRedeemed, assetsWithdrawn state.XRPLNumber) {
 	sharesRedeemed = assetsToSharesWithdraw(assetsTotal, lossUnrealized, shareTotal, assets, truncate)
+	if sharesRedeemed.IsZero() {
+		return sharesRedeemed, sharesRedeemed
+	}
 	assetsWithdrawn = sharesToAssetsWithdraw(
 		assetsTotal,
 		lossUnrealized,
