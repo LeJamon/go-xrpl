@@ -19,7 +19,6 @@ func parseBaseUintHex(value string, size int) ([]byte, bool) {
 	return decoded, true
 }
 
-// parseUint256Hex reads a uint256 like rippled base_uint parseHex.
 func parseUint256Hex(value string) ([32]byte, bool) {
 	var key [32]byte
 	decoded, ok := parseBaseUintHex(value, len(key))
