@@ -9,6 +9,8 @@ import (
 	paybuilder "github.com/LeJamon/go-xrpl/internal/testing/payment"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	paymenttx "github.com/LeJamon/go-xrpl/internal/tx/payment"
+	"github.com/LeJamon/go-xrpl/internal/tx/payment/pathfinder"
+	"github.com/stretchr/testify/require"
 )
 
 func newMPTCrossAssetFixture(t *testing.T) mptPaymentFixture {
@@ -22,6 +24,57 @@ func newMPTCrossAssetFixture(t *testing.T) mptPaymentFixture {
 
 func mptPath(id string) [][]paymenttx.PathStep {
 	return [][]paymenttx.PathStep{{{MPTIssuanceID: id}}}
+}
+
+func TestMPTPathFindRanksPathsWithinSendMax(t *testing.T) {
+	env := jtx.NewTestEnv(t)
+	env.EnableFeature("MPTokensV1")
+	env.EnableFeature("MPTokensV2")
+	alice := jtx.NewAccount("alice")
+	bob := jtx.NewAccount("bob")
+	gateway := jtx.NewAccount("gateway")
+	markets := []struct {
+		maker    *jtx.Account
+		currency string
+		xrp      int64
+		tokens   int64
+	}{
+		{jtx.NewAccount("charlie"), "AUD", 1_000, 500},
+		{jtx.NewAccount("dave"), "EUR", 1_000, 500},
+		{jtx.NewAccount("eve"), "GBP", 1_000, 500},
+		{jtx.NewAccount("frank"), "JPY", 50, 75},
+	}
+	holders := []*jtx.Account{bob}
+	for _, market := range markets {
+		holders = append(holders, market.maker)
+	}
+	env.FundAmount(alice, uint64(jtx.XRP(10_000)))
+	token := mpt.NewMPTTester(t, env, gateway, mpt.MPTInit{Holders: holders})
+	env.Close()
+	token.Create(mpt.CreateOpts{Flags: mpt.TfMPTCanTrade | mpt.TfMPTCanTransfer})
+	for _, holder := range holders {
+		token.Authorize(mpt.AuthorizeOpts{Account: holder})
+	}
+	for _, market := range markets {
+		token.Pay(gateway, market.maker, market.tokens)
+	}
+	env.Close()
+	for _, market := range markets {
+		xrp := tx.NewXRPAmount(jtx.XRP(market.xrp))
+		iou := tx.NewIssuedAmount(market.xrp, 0, market.currency, market.maker.Address)
+		jtx.RequireTxSuccess(t, env.Submit(offertest.OfferCreate(market.maker, xrp, iou).Build()))
+		jtx.RequireTxSuccess(t, env.Submit(offertest.OfferCreate(market.maker, iou, token.MPTAmount(market.tokens)).Build()))
+	}
+	env.Close()
+
+	budget := tx.NewXRPAmount(jtx.XRP(100))
+	request := pathfinder.NewPathRequest(alice.ID, bob.ID, token.MPTAmount(-1), &budget, nil, true)
+	request.SetSearchLevel(7)
+	alternatives := request.Execute(env.Ledger()).Alternatives
+	require.Len(t, alternatives, 1)
+	require.Equal(t, budget.Drops(), alternatives[0].SourceAmount.Drops())
+	require.Equal(t, token.IssuanceID(), alternatives[0].DestinationAmount.MPTIssuanceID())
+	require.Equal(t, "100", alternatives[0].DestinationAmount.Value())
 }
 
 func TestMPTPaymentV2CrossAssetSuccess(t *testing.T) {
