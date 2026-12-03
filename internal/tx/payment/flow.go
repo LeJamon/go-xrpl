@@ -840,6 +840,11 @@ func RippleCalculate(
 		}
 	}
 
+	if !result.Out.IsNative && !result.Out.IsMPT {
+		result.Out.IOU.Currency = dstAmount.Currency
+		result.Out.IOU.Issuer = dstAmount.Issuer
+	}
+
 	return RippleCalculateResult{
 		ActualIn:        result.In,
 		ActualOut:       result.Out,
