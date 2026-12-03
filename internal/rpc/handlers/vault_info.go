@@ -107,7 +107,7 @@ func parseVaultInfoKey(params map[string]json.RawMessage) ([32]byte, *rpcerrors.
 	seqRaw, hasSeq := params["seq"]
 
 	if hasVaultID && !hasOwner && !hasSeq {
-		vaultID, ok := rawJSONString(vaultIDRaw)
+		vaultID, ok := strictJsonCppString(vaultIDRaw)
 		if !ok {
 			return [32]byte{}, rpcerrors.RpcErrorExpectedField("vault_id", "hex string")
 		}
@@ -119,7 +119,7 @@ func parseVaultInfoKey(params map[string]json.RawMessage) ([32]byte, *rpcerrors.
 	}
 
 	if !hasVaultID && hasOwner && hasSeq {
-		owner, ok := rawJSONString(ownerRaw)
+		owner, ok := strictJsonCppString(ownerRaw)
 		if !ok {
 			return [32]byte{}, rpcerrors.RpcErrorActMalformed("Invalid field 'owner', not AccountID.")
 		}

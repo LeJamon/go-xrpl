@@ -2,15 +2,14 @@ package handlers
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // NftBuyOffersMethod handles the nft_buy_offers RPC method
@@ -51,7 +50,6 @@ func handleNFTOffers(ctx *types.RpcContext, params json.RawMessage, fetch func(c
 	if !ok {
 		return nil, rpcerrors.RpcErrorInvalidField("nft_id")
 	}
-	nftIDHex := strings.ToUpper(hex.EncodeToString(nftID[:]))
 
 	// Apply rippled's readLimitField with nftOffers tuning (NFTOffers.cpp:69):
 	// absent limit -> default, explicit 0 -> invalidParams, else clamp.
@@ -74,7 +72,7 @@ func handleNFTOffers(ctx *types.RpcContext, params json.RawMessage, fetch func(c
 	marker := ""
 	if markerRaw, hasMarker := fields["marker"]; hasMarker {
 		var markerIsString bool
-		marker, markerIsString = rawJSONString(markerRaw)
+		marker, markerIsString = strictJsonCppString(markerRaw)
 		if !markerIsString || marker == "" {
 			if _, err := fetch(ctx.Context, nftID, ledgerIndex, limit, ""); errors.Is(err, svcerr.ErrObjectNotFound) {
 				return nil, rpcerrors.RpcErrorObjectNotFound("The requested object was not found.")
@@ -101,7 +99,7 @@ func handleNFTOffers(ctx *types.RpcContext, params json.RawMessage, fetch func(c
 	}
 
 	setLoadMedium(ctx)
-	return buildNFTOffersResponse(nftIDHex, result, limit), nil
+	return buildNFTOffersResponse(protocol.Hash256Hex(nftID), result, limit), nil
 }
 
 // buildNFTOffersResponse builds the JSON response for NFT offer queries.

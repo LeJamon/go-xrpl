@@ -25,6 +25,7 @@ type mockNFTOffersLedgerService struct {
 	nftSellOffersResult *types.NFTOffersResult
 	nftSellOffersErr    error
 	requestedNFTID      *[32]byte
+	requestedMarker     string
 }
 
 func newMockNFTOffersLedgerService() *mockNFTOffersLedgerService {
@@ -41,6 +42,7 @@ func (m *mockNFTOffersLedgerService) GetLedgerByHash(hash [32]byte) (types.Ledge
 
 func (m *mockNFTOffersLedgerService) GetNFTBuyOffers(_ context.Context, nftID [32]byte, ledgerIndex string, limit uint32, marker string) (*types.NFTOffersResult, error) {
 	m.requestedNFTID = &nftID
+	m.requestedMarker = marker
 	if m.nftBuyOffersErr != nil {
 		return nil, m.nftBuyOffersErr
 	}
@@ -52,6 +54,7 @@ func (m *mockNFTOffersLedgerService) GetNFTBuyOffers(_ context.Context, nftID [3
 
 func (m *mockNFTOffersLedgerService) GetNFTSellOffers(_ context.Context, nftID [32]byte, ledgerIndex string, limit uint32, marker string) (*types.NFTOffersResult, error) {
 	m.requestedNFTID = &nftID
+	m.requestedMarker = marker
 	if m.nftSellOffersErr != nil {
 		return nil, m.nftSellOffersErr
 	}
@@ -335,9 +338,11 @@ func TestNftBuyOffersWithPagination(t *testing.T) {
 		Marker:      "BBB588DC1AB4E7C57F8067A3AB15BEA8B0F1A0DE14678200000099000001F400",
 	}
 
+	const inputMarker = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	params := map[string]any{
-		"nft_id": "00081388DC1AB4E7C57F8067A3AB15BEA8B0F1A0DE14678200000099000001F4",
+		"nft_id": strings.ToLower(mock.nftBuyOffersResult.NFTID),
 		"limit":  50,
+		"marker": inputMarker + "\x00suffix",
 	}
 
 	paramsJSON, _ := json.Marshal(params)
@@ -351,6 +356,8 @@ func TestNftBuyOffersWithPagination(t *testing.T) {
 
 	assert.Contains(t, respMap, "marker")
 	assert.Contains(t, respMap, "limit")
+	assert.Equal(t, inputMarker, mock.requestedMarker)
+	assert.Equal(t, mock.nftBuyOffersResult.NFTID, respMap["nft_id"])
 	assert.Equal(t, uint32(50), respMap["limit"])
 	assert.Equal(t, "BBB588DC1AB4E7C57F8067A3AB15BEA8B0F1A0DE14678200000099000001F400", respMap["marker"])
 }
@@ -371,6 +378,8 @@ func TestNftOffersNFTIDJsonCppCoercion(t *testing.T) {
 	}{
 		{name: "zero shorthand", params: `{"nft_id":"0"}`, wantCode: rpcerrors.RpcOBJECT_NOT_FOUND, wantNFTID: &zero},
 		{name: "integer zero", params: `{"nft_id":0}`, wantCode: rpcerrors.RpcOBJECT_NOT_FOUND, wantNFTID: &zero},
+		{name: "negative integer zero", params: `{"nft_id":-0}`, wantCode: rpcerrors.RpcOBJECT_NOT_FOUND, wantNFTID: &zero},
+		{name: "real zero", params: `{"nft_id":0.0}`, wantCode: rpcerrors.RpcINVALID_PARAMS, wantMessage: "Invalid field 'nft_id'."},
 		{name: "zero truncated at NUL", params: `{"nft_id":"0\u0000FF"}`, wantCode: rpcerrors.RpcOBJECT_NOT_FOUND, wantNFTID: &zero},
 		{name: "lowercase hex", params: `{"nft_id":"` + strings.ToLower(tokenHex) + `"}`, wantCode: rpcerrors.RpcOBJECT_NOT_FOUND, wantNFTID: &token},
 		{name: "empty array", params: `{"nft_id":[]}`, wantCode: rpcerrors.RpcINTERNAL, wantMessage: "Internal error."},

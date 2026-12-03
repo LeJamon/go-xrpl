@@ -42,6 +42,13 @@ func rawJSONBool(raw json.RawMessage) (bool, bool) {
 	return boolValue, ok
 }
 
+// strictJsonCppString models isString() followed by asString().
+func strictJsonCppString(raw json.RawMessage) (string, bool) {
+	value, ok := rawJSONString(raw)
+	value, _, _ = strings.Cut(value, "\x00")
+	return value, ok
+}
+
 func requireAccountExists(ctx *types.RpcContext, account, ledgerIndex string) *rpcerrors.RpcError {
 	_, err := ctx.Services.Ledger().GetAccountInfo(ctx.Context, account, ledgerIndex)
 	if err == nil {
