@@ -210,8 +210,7 @@ func (n *NFTokenAcceptOffer) Preclaim(view tx.ReadOnlyLedgerView, config tx.Engi
 		}
 
 		if n.NFTokenBrokerFee != nil {
-			brokerFeeIsXRP := n.NFTokenBrokerFee.Currency == ""
-			if brokerFeeIsXRP != buyIsXRP {
+			if n.NFTokenBrokerFee.IsMPT() || n.NFTokenBrokerFee.IsNative() != buyIsXRP {
 				return ter.TecNFTOKEN_BUY_SELL_MISMATCH
 			}
 
