@@ -1,6 +1,7 @@
 package payment
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -142,4 +143,44 @@ func TestAMMSwapDenominatorBoundaries(t *testing.T) {
 	require.PanicsWithValue(t, "XRPLNumber: divide by zero", func() {
 		swapAssetIn(m, zero, usd, zero, 0, false)
 	})
+
+	minIOU := tx.NewIssuedAmount(1_000_000_000_000_000, -96, "USD", "issuer")
+	poolOut := tx.NewIssuedAmount(1_000_000_000_000_001, -96, "USD", "issuer")
+	require.Equal(t, int64(state.MaxNativeDrops), swapAssetOut(m, xrp, poolOut, minIOU, 0, true).Drops())
+	require.PanicsWithValue(t, "XRPLNumber: divide by zero", func() {
+		swapAssetOut(m, xrp, poolOut, minIOU, 0, false)
+	})
+}
+
+func TestAMMSwapsWithWideIntegralInput(t *testing.T) {
+	const units = int64(10_000_000_000_000_009)
+	poolOut := tx.NewIssuedAmount(1_000_000_000_000_000, 0, "USD", "issuer")
+	half := tx.NewIssuedAmount(500_000_000_000_000, 0, "USD", "issuer")
+	for _, test := range []struct {
+		name        string
+		scale       state.MantissaScale
+		fixed       bool
+		wantOut     string
+		wantInUnits int64
+	}{
+		{"Small", state.MantissaScaleSmall, true, "499999999999999.5", units + 1},
+		{"Small/PreFix", state.MantissaScaleSmall, false, half.Value(), units + 1},
+		{"Large", state.MantissaScaleLarge, true, half.Value(), units},
+		{"Large/PreFix", state.MantissaScaleLarge, false, half.Value(), units},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			m := numberMath{ctx: state.NewNumberContext(test.scale, true)}
+			for _, poolIn := range []tx.Amount{
+				tx.NewXRPAmount(units),
+				state.NewMPTAmountWithIssuanceID(units, "issuer", ammMPTID),
+			} {
+				out := swapAssetIn(m, poolIn, poolOut, poolIn, 0, test.fixed)
+				require.Equal(t, test.wantOut, out.Value())
+				in := swapAssetOut(m, poolIn, poolOut, half, 0, test.fixed)
+				require.Equal(t, strconv.FormatInt(test.wantInUnits, 10), in.Value())
+				require.Equal(t, poolIn.IsNative(), in.IsNative())
+				require.Equal(t, poolIn.MPTIssuanceID(), in.MPTIssuanceID())
+			}
+		})
+	}
 }
