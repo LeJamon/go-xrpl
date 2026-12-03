@@ -260,7 +260,7 @@ func TestMultiplyByDirRateUsesRPCNumberSemantics(t *testing.T) {
 
 	for _, test := range tests {
 		dirRate := tx.NewIssuedAmount(test.rate, -1, "", "")
-		got, ok := multiplyByDirRate(tx.NewXRPAmount(test.getsFunded), dirRate, prototype).MPTRaw()
+		got, ok := multiplyBookAmount(tx.NewXRPAmount(test.getsFunded), dirRate, prototype).MPTRaw()
 		require.True(t, ok)
 		require.Equalf(t, test.want, got, "%s", test.name)
 	}
@@ -272,7 +272,7 @@ func TestMultiplyByDirRatePreservesLargeMPTPrecision(t *testing.T) {
 	prototype := state.NewMPTAmountWithIssuanceID(0, "", issuanceID)
 	dirRate := tx.NewIssuedAmount(1, 0, "", "")
 
-	got, ok := multiplyByDirRate(amount, dirRate, prototype).MPTRaw()
+	got, ok := multiplyBookAmount(amount, dirRate, prototype).MPTRaw()
 	require.True(t, ok)
 	require.Equal(t, int64(math.MaxInt64), got)
 }

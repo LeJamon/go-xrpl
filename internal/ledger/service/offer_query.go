@@ -466,7 +466,7 @@ func (s *Service) buildBookOffer(
 		// directly so partially-funded amounts round identically to
 		// rippled rather than going via a freshly-computed takerGetsFunded
 		// /takerGets ratio.
-		fundedPays := multiplyByDirRate(takerGetsFunded, saDirRate, offer.TakerPays)
+		fundedPays := multiplyBookAmount(takerGetsFunded, saDirRate, offer.TakerPays)
 		if fundedPays.Compare(offer.TakerPays) > 0 {
 			fundedPays = offer.TakerPays
 		}
@@ -480,22 +480,10 @@ func (s *Service) buildBookOffer(
 	// holds in both branches; surface a programming error if it isn't.
 	ownerPays := takerGetsFunded
 	if offerRate != tx.TransferRateParity {
-		var scaled tx.Amount
-		if takerGetsFunded.IsMPT() {
-			rateAmount := tx.NewIssuedAmount(int64(offerRate), -9, "", "")
-			scaled = multiplyByDirRate(takerGetsFunded, rateAmount, takerGetsFunded)
-		} else {
-			scaled = takerGetsFunded.MulRatioWithNumberContext(
-				offerRate,
-				tx.TransferRateParity,
-				false,
-				numberContext,
-			)
-		}
-		if scaled.Compare(ownerFunds) > 0 {
+		rateAmount := tx.NewIssuedAmount(int64(offerRate), -9, "", "")
+		ownerPays = multiplyBookAmount(takerGetsFunded, rateAmount, takerGetsFunded)
+		if ownerPays.Compare(ownerFunds) > 0 {
 			ownerPays = ownerFunds
-		} else {
-			ownerPays = scaled
 		}
 	}
 	remaining, subErr := ownerFunds.SubWithNumberContext(
@@ -723,22 +711,20 @@ func extractOfferProof(ctx context.Context, snap *shamap.SHAMap, key [32]byte) (
 	return out, nil
 }
 
-// multiplyByDirRate computes `multiply(getsFunded, saDirRate, takerPays.issue())`.
-// RPC execution uses Number arithmetic unconditionally; unlike transaction
-// execution, it has no ledger-rules scope that can select legacy arithmetic.
-func multiplyByDirRate(getsFunded, saDirRate, takerPays tx.Amount) tx.Amount {
-	product := amountAsXRPLNumber(saDirRate).Mul(amountAsXRPLNumber(getsFunded))
-	if takerPays.IsMPT() {
+// Book queries use Number arithmetic unconditionally, independent of ledger rules.
+func multiplyBookAmount(amount, rate, resultAsset tx.Amount) tx.Amount {
+	product := amountAsXRPLNumber(rate).Mul(amountAsXRPLNumber(amount))
+	if resultAsset.IsMPT() {
 		value := product.ToInt64WithMode(state.RoundToNearest)
-		return state.NewMPTAmountWithIssuanceID(value, amountIssuer(takerPays), takerPays.MPTIssuanceID())
+		return state.NewMPTAmountWithIssuanceID(value, amountIssuer(resultAsset), resultAsset.MPTIssuanceID())
 	}
-	if takerPays.IsNative() {
+	if resultAsset.IsNative() {
 		return tx.NewXRPAmount(product.ToInt64WithMode(state.RoundToNearest))
 	}
 	mantissa, exponent := product.NormalizeToRange(
 		uint64(state.MinMantissa), uint64(state.MaxMantissa),
 	)
-	return tx.NewIssuedAmount(mantissa, exponent, takerPays.Currency, takerPays.Issuer)
+	return tx.NewIssuedAmount(mantissa, exponent, resultAsset.Currency, resultAsset.Issuer)
 }
 
 func amountAsXRPLNumber(amount tx.Amount) state.XRPLNumber {

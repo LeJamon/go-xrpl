@@ -1309,22 +1309,24 @@ func TestGetOwnerInfo_WalksOwnerDirectory(t *testing.T) {
 	}
 }
 
-func TestGetBookOffers_TransferRateFundedRoundsLikeRippledDivide(t *testing.T) {
+func TestGetBookOffers_TransferRateFundingAndDebit(t *testing.T) {
 	tests := []struct {
 		name       string
+		rate       uint32
 		ownerFunds string
 		wantFirst  string
 		wantSecond string
 	}{
-		{name: "quotient below one", ownerFunds: "100", wantFirst: "99.80039920159681", wantSecond: "0"},
-		{name: "quotient above one", ownerFunds: "83.97381398802227", wantFirst: "83.80620158485257", wantSecond: "0"},
+		{name: "quotient below one", rate: 1_002_000_000, ownerFunds: "100", wantFirst: "99.80039920159681", wantSecond: "0"},
+		{name: "quotient above one", rate: 1_002_000_000, ownerFunds: "83.97381398802227", wantFirst: "83.80620158485257", wantSecond: "0"},
+		{name: "rounded debit exhausts owner funds", rate: 1_500_000_001, ownerFunds: "60.00000761500001", wantFirst: "40.00000505", wantSecond: "0"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := newOfferTestService(t)
 
 			issuerAddr, _ := addressFromBytes(t, 0xE0)
-			insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 1_002_000_000)
+			insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, tc.rate)
 
 			ownerAddr, _ := addressFromBytes(t, 0xE2)
 			insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
