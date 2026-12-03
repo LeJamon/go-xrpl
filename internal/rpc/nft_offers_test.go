@@ -10,9 +10,16 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
+	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
+	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	rpcadapter "github.com/LeJamon/go-xrpl/internal/rpc/adapter"
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/keylet"
+	ledgerentry "github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -360,6 +367,52 @@ func TestNftBuyOffersWithPagination(t *testing.T) {
 	assert.Equal(t, mock.nftBuyOffersResult.NFTID, respMap["nft_id"])
 	assert.Equal(t, uint32(50), respMap["limit"])
 	assert.Equal(t, "BBB588DC1AB4E7C57F8067A3AB15BEA8B0F1A0DE14678200000099000001F400", respMap["marker"])
+}
+
+func TestNftBuyOffersMaxLimitByRole(t *testing.T) {
+	svc, err := service.New(service.Config{Standalone: true, GenesisConfig: genesis.DefaultConfig()})
+	require.NoError(t, err)
+	require.NoError(t, svc.Start())
+	t.Cleanup(svc.Stop)
+
+	owner, token := [20]byte{1}, [32]byte{0xAB}
+	dir := keylet.NFTBuys(token)
+	keys := []keylet.Keylet{keylet.NFTokenOffer(owner, 1), keylet.NFTokenOffer(owner, 2)}
+	open := svc.GetOpenLedger()
+	offerData, err := state.SerializeNFTokenOffer(owner, token, ledgerentry.AmountValue{Value: "100"}, 0, 0, 0, "", nil)
+	require.NoError(t, err)
+	for _, k := range keys {
+		require.NoError(t, open.Insert(k, offerData))
+	}
+	data, err := state.SerializeDirectoryNode(&state.DirectoryNode{
+		RootIndex: dir.Key, Indexes: [][32]byte{keys[0].Key, keys[1].Key},
+	}, false)
+	require.NoError(t, err)
+	require.NoError(t, open.Insert(dir, data))
+
+	method := &handlers.NftBuyOffersMethod{}
+	ctx := &types.RpcContext{
+		Context: t.Context(), ApiVersion: types.ApiVersion1,
+		Services: types.NewTestServiceGraph(&types.ServiceContainer{Ledger: rpcadapter.NewLedgerServiceAdapter(svc)}),
+	}
+	params := json.RawMessage(`{"nft_id":"` + strings.ToLower(protocol.Hash256Hex(token)) + `","ledger_index":"current","limit":4294967295}`)
+	for _, tc := range []struct {
+		role types.Role
+		want int
+	}{{types.RoleGuest, 2}, {types.RoleAdmin, 1}} {
+		ctx.Role = tc.role
+		response, rpcErr := method.Handle(ctx, params)
+		require.Nil(t, rpcErr)
+		result := response.(map[string]any)
+		require.Equal(t, protocol.Hash256Hex(token), result["nft_id"])
+		require.NotContains(t, result, "marker")
+		require.NotContains(t, result, "limit")
+		offers := result["offers"].([]map[string]any)
+		require.Len(t, offers, tc.want)
+		for i, offer := range offers {
+			require.Equal(t, protocol.Hash256Hex(keys[i].Key), offer["nft_offer_index"])
+		}
+	}
 }
 
 func TestNftOffersNFTIDJsonCppCoercion(t *testing.T) {
