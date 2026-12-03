@@ -240,12 +240,12 @@ func solveQuadraticEqSmallest(m numberMath, a, b, c state.XRPLNumber) *state.XRP
 // after fixAMMv1_1; outIsIntegral is true for XRP and MPT output.
 // Reference: rippled AMMHelpers.h changeSpotPriceQuality()
 func ChangeSpotPriceQuality(poolIn, poolOut tx.Amount, quality Quality, tfee uint16, fixAMMv1_1 bool, outIsIntegral bool) (in, out tx.Amount, ok, blocked bool) {
-	return changeSpotPriceQuality(legacyNumberMath(), poolIn, poolOut, quality, tfee, fixAMMv1_1, outIsIntegral)
+	return changeSpotPriceQuality(legacyNumberMath(), poolIn, poolOut, quality, tfee, fixAMMv1_1, fixAMMv1_1, outIsIntegral)
 }
 
-func changeSpotPriceQuality(m numberMath, poolIn, poolOut tx.Amount, quality Quality, tfee uint16, fixAMMv1_1 bool, outIsIntegral bool) (in, out tx.Amount, ok, blocked bool) {
+func changeSpotPriceQuality(m numberMath, poolIn, poolOut tx.Amount, quality Quality, tfee uint16, fixAMMv1_1, fixAMMSwapRounding, outIsIntegral bool) (in, out tx.Amount, ok, blocked bool) {
 	if !fixAMMv1_1 {
-		return changeSpotPriceQualityPreFix(m, poolIn, poolOut, quality, tfee)
+		return changeSpotPriceQualityPreFix(m, poolIn, poolOut, quality, tfee, fixAMMSwapRounding)
 	}
 
 	// Post-fixAMMv1_1: start with the economically coarser integral side. If
@@ -254,9 +254,9 @@ func changeSpotPriceQuality(m numberMath, poolIn, poolOut tx.Amount, quality Qua
 	inIsIntegral := poolIn.IsNative() || poolIn.IsMPT()
 	qRate := qualityToRate(m, quality)
 	if outIsIntegral && (!inIsIntegral || qRate.Cmp(m.one()) >= 0) {
-		in, out, ok = getAMMOfferStartWithTakerGets(m, poolIn, poolOut, quality, tfee)
+		in, out, ok = getAMMOfferStartWithTakerGets(m, poolIn, poolOut, quality, tfee, fixAMMSwapRounding)
 	} else {
-		in, out, ok = getAMMOfferStartWithTakerPays(m, poolIn, poolOut, quality, tfee)
+		in, out, ok = getAMMOfferStartWithTakerPays(m, poolIn, poolOut, quality, tfee, fixAMMSwapRounding)
 	}
 	return in, out, ok, false
 }
@@ -264,7 +264,7 @@ func changeSpotPriceQuality(m numberMath, poolIn, poolOut tx.Amount, quality Qua
 // changeSpotPriceQualityPreFix is the pre-fixAMMv1_1 implementation.
 // Solves: i^2*(1-fee) + i*I*(2-fee) + I^2 - I*O/quality = 0
 // Reference: rippled AMMHelpers.h changeSpotPriceQuality() pre-amendment path
-func changeSpotPriceQualityPreFix(m numberMath, poolIn, poolOut tx.Amount, quality Quality, tfee uint16) (in, out tx.Amount, ok, blocked bool) {
+func changeSpotPriceQualityPreFix(m numberMath, poolIn, poolOut tx.Amount, quality Quality, tfee uint16, fixAMMSwapRounding bool) (in, out tx.Amount, ok, blocked bool) {
 	qRate := qualityToRate(m, quality)
 	if qRate.IsZero() {
 		return tx.Amount{}, tx.Amount{}, false, false
@@ -308,7 +308,7 @@ func changeSpotPriceQualityPreFix(m numberMath, poolIn, poolOut tx.Amount, quali
 
 	// Round takerPays UP -- matches rippled's toAmount() with Number::upward
 	takerPays := m.toAmountWithNativeRounding(nTakerPaysPropose, poolIn, state.RoundUpward, state.RoundToNearest)
-	takerGets := swapAssetIn(m, poolIn, poolOut, takerPays, tfee, false)
+	takerGets := swapAssetIn(m, poolIn, poolOut, takerPays, tfee, fixAMMSwapRounding)
 
 	// If the generated offer quality is worse than the target and not within
 	// the relative-distance tolerance, rippled Throws rather than returning
@@ -325,7 +325,7 @@ func changeSpotPriceQualityPreFix(m numberMath, poolIn, poolOut tx.Amount, quali
 // getAMMOfferStartWithTakerGets generates AMM offer starting with takerGets.
 // Used when pool output is XRP (IOU->XRP pair).
 // Reference: rippled AMMHelpers.h getAMMOfferStartWithTakerGets()
-func getAMMOfferStartWithTakerGets(m numberMath, poolIn, poolOut tx.Amount, quality Quality, tfee uint16) (in, out tx.Amount, ok bool) {
+func getAMMOfferStartWithTakerGets(m numberMath, poolIn, poolOut tx.Amount, quality Quality, tfee uint16, fixAMMSwapRounding bool) (in, out tx.Amount, ok bool) {
 	qRate := qualityToRate(m, quality)
 	if qRate.IsZero() {
 		return tx.Amount{}, tx.Amount{}, false
@@ -380,13 +380,13 @@ func getAMMOfferStartWithTakerGets(m numberMath, poolIn, poolOut tx.Amount, qual
 	// Round takerGets downward to minimize the offer.
 	// Reference: rippled toAmount with Number::downward (line 229)
 	takerGets := m.toAmountWithNativeRounding(*nTakerGets, poolOut, state.RoundDownward, state.RoundToNearest)
-	takerPays := swapAssetOut(m, poolIn, poolOut, takerGets, tfee, true)
+	takerPays := swapAssetOut(m, poolIn, poolOut, takerGets, tfee, fixAMMSwapRounding)
 
 	offerQ := QualityFromAmountsWithNumberContext(toEitherAmt(takerPays), toEitherAmt(takerGets), m.ctx)
 	if offerQ.WorseThan(quality) {
 		reduced := reduceOffer(m, takerGets)
 		takerGets = reduced
-		takerPays = swapAssetOut(m, poolIn, poolOut, takerGets, tfee, true)
+		takerPays = swapAssetOut(m, poolIn, poolOut, takerGets, tfee, fixAMMSwapRounding)
 		offerQ = QualityFromAmountsWithNumberContext(toEitherAmt(takerPays), toEitherAmt(takerGets), m.ctx)
 		if offerQ.WorseThan(quality) {
 			return tx.Amount{}, tx.Amount{}, false
@@ -399,7 +399,7 @@ func getAMMOfferStartWithTakerGets(m numberMath, poolIn, poolOut tx.Amount, qual
 // getAMMOfferStartWithTakerPays generates AMM offer starting with takerPays.
 // Used when pool input is XRP or IOU/IOU pair.
 // Reference: rippled AMMHelpers.h getAMMOfferStartWithTakerPays()
-func getAMMOfferStartWithTakerPays(m numberMath, poolIn, poolOut tx.Amount, quality Quality, tfee uint16) (in, out tx.Amount, ok bool) {
+func getAMMOfferStartWithTakerPays(m numberMath, poolIn, poolOut tx.Amount, quality Quality, tfee uint16, fixAMMSwapRounding bool) (in, out tx.Amount, ok bool) {
 	qRate := qualityToRate(m, quality)
 	if qRate.IsZero() {
 		return tx.Amount{}, tx.Amount{}, false
@@ -440,13 +440,13 @@ func getAMMOfferStartWithTakerPays(m numberMath, poolIn, poolOut tx.Amount, qual
 	// Round takerPays downward to minimize the offer and maximize quality.
 	// Reference: rippled toAmount with Number::downward (line 298-299)
 	takerPays := m.toAmountWithNativeRounding(*nTakerPays, poolIn, state.RoundDownward, state.RoundToNearest)
-	takerGets := swapAssetIn(m, poolIn, poolOut, takerPays, tfee, true)
+	takerGets := swapAssetIn(m, poolIn, poolOut, takerPays, tfee, fixAMMSwapRounding)
 
 	offerQ := QualityFromAmountsWithNumberContext(toEitherAmt(takerPays), toEitherAmt(takerGets), m.ctx)
 	if offerQ.WorseThan(quality) {
 		reduced := reduceOffer(m, takerPays)
 		takerPays = reduced
-		takerGets = swapAssetIn(m, poolIn, poolOut, takerPays, tfee, true)
+		takerGets = swapAssetIn(m, poolIn, poolOut, takerPays, tfee, fixAMMSwapRounding)
 		offerQ = QualityFromAmountsWithNumberContext(toEitherAmt(takerPays), toEitherAmt(takerGets), m.ctx)
 		if offerQ.WorseThan(quality) {
 			return tx.Amount{}, tx.Amount{}, false

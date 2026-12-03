@@ -25,8 +25,8 @@ type AMMLiquidity struct {
 	initialPoolIn  tx.Amount
 	initialPoolOut tx.Amount
 
-	fixAMMv1_1 bool
-	fixAMMv1_2 bool
+	fixAMMSwapRounding bool
+	fixAMMv1_2         bool
 }
 
 // Fibonacci sequence for multi-path offer scaling.
@@ -44,16 +44,16 @@ func NewAMMLiquidity(
 	tradingFee uint16,
 	issueIn, issueOut Issue,
 	ammContext *AMMContext,
-	fixAMMv1_1, fixAMMv1_2 bool,
+	fixAMMSwapRounding, fixAMMv1_2 bool,
 ) *AMMLiquidity {
 	liq := &AMMLiquidity{
-		ammContext:   ammContext,
-		ammAccountID: ammAccountID,
-		tradingFee:   tradingFee,
-		issueIn:      issueIn,
-		issueOut:     issueOut,
-		fixAMMv1_1:   fixAMMv1_1,
-		fixAMMv1_2:   fixAMMv1_2,
+		ammContext:         ammContext,
+		ammAccountID:       ammAccountID,
+		tradingFee:         tradingFee,
+		issueIn:            issueIn,
+		issueOut:           issueOut,
+		fixAMMSwapRounding: fixAMMSwapRounding,
+		fixAMMv1_2:         fixAMMv1_2,
 	}
 	// Fetch initial balances
 	liq.initialPoolIn, liq.initialPoolOut = liq.fetchBalances(view)
@@ -150,7 +150,7 @@ func (l *AMMLiquidity) generateOffer(view *PaymentSandbox, poolIn, poolOut tx.Am
 	offerIn, offerOut, ok, blocked := changeSpotPriceQuality(
 		l.ammContext.numberMath(),
 		poolIn, poolOut, *clobQuality, l.tradingFee,
-		l.fixAMMv1_1, l.issueOut.IsXRP() || l.issueOut.IsMPT,
+		fixAMMv1_1Enabled(view), l.fixAMMSwapRounding, l.issueOut.IsXRP() || l.issueOut.IsMPT,
 	)
 	if ok {
 		return NewAMMOffer(l, offerIn, offerOut, poolIn, poolOut)
@@ -211,7 +211,7 @@ func (l *AMMLiquidity) generateFibSeqOffer(poolIn, poolOut tx.Amount) (tx.Amount
 		state.RoundUpward,
 		state.RoundToNearest,
 	)
-	curOut := swapAssetIn(m, l.initialPoolIn, l.initialPoolOut, curIn, l.tradingFee, l.fixAMMv1_1)
+	curOut := swapAssetIn(m, l.initialPoolIn, l.initialPoolOut, curIn, l.tradingFee, l.fixAMMSwapRounding)
 
 	if l.ammContext.CurIters() == 0 {
 		return curIn, curOut, true
@@ -237,7 +237,7 @@ func (l *AMMLiquidity) generateFibSeqOffer(poolIn, poolOut tx.Amount) (tx.Amount
 		return tx.Amount{}, tx.Amount{}, false
 	}
 
-	curIn = swapAssetOut(m, poolIn, poolOut, curOut, l.tradingFee, l.fixAMMv1_1)
+	curIn = swapAssetOut(m, poolIn, poolOut, curOut, l.tradingFee, l.fixAMMSwapRounding)
 	return curIn, curOut, true
 }
 
@@ -261,7 +261,7 @@ func (l *AMMLiquidity) maxOffer(poolIn, poolOut tx.Amount) *AMMOffer {
 		return nil
 	}
 
-	maxIn := swapAssetOut(m, poolIn, poolOut, maxOut, l.tradingFee, l.fixAMMv1_1)
+	maxIn := swapAssetOut(m, poolIn, poolOut, maxOut, l.tradingFee, l.fixAMMSwapRounding)
 	return NewAMMOfferWithBalanceQuality(l, maxIn, maxOut, poolIn, poolOut)
 }
 

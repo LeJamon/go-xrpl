@@ -64,7 +64,6 @@ type Pathfinder struct {
 
 type flowCalculationSettings struct {
 	parentCloseTime uint32
-	fixAMMv1_1      bool
 	fixAMMv1_2      bool
 	openLedger      bool
 	domainID        *[32]byte
@@ -78,7 +77,6 @@ func newFlowCalculationSettings(ledger tx.LedgerView, parentCloseTime uint32) fl
 		numberContext:   tx.NumberContextForRules(nil),
 	}
 	if rules != nil {
-		settings.fixAMMv1_1 = rules.Enabled(amendment.FeatureFixAMMv1_1)
 		settings.fixAMMv1_2 = rules.Enabled(amendment.FeatureFixAMMv1_2)
 	}
 	if openView, ok := ledger.(interface{ IsOpen() bool }); ok {
@@ -90,7 +88,8 @@ func newFlowCalculationSettings(ledger tx.LedgerView, parentCloseTime uint32) fl
 func (s flowCalculationSettings) options() []payment.RippleCalculateOption {
 	options := []payment.RippleCalculateOption{
 		payment.WithAmendments(s.parentCloseTime, false),
-		payment.WithAMMAmendments(s.fixAMMv1_1, s.fixAMMv1_2),
+		// Swap rounding reads transaction rules, which are absent during pathfinding.
+		payment.WithAMMAmendments(false, s.fixAMMv1_2),
 		payment.WithOpenLedger(s.openLedger),
 		payment.WithNumberContext(s.numberContext),
 	}

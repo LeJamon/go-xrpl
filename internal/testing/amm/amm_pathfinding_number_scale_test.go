@@ -45,7 +45,6 @@ func TestAMMPathfinderUsesRulesFreeNumberScale(t *testing.T) {
 			},
 		}
 
-		quotes := make(map[string]string, len(scales))
 		for _, scale := range scales {
 			builder := amendment.NewRulesBuilder()
 			for _, id := range closed.Rules().EnabledIDs() {
@@ -71,10 +70,7 @@ func TestAMMPathfinderUsesRulesFreeNumberScale(t *testing.T) {
 			request.SetSearchLevel(7)
 			result := request.Execute(view)
 			require.Len(t, result.Alternatives, 1, scale.name)
-			quotes[scale.name] = result.Alternatives[0].SourceAmount.Value()
+			require.Equal(t, "1.234756477081112", result.Alternatives[0].SourceAmount.Value(), scale.name)
 		}
-
-		require.Equal(t, quotes["large"], quotes["small"])
-		require.Equal(t, quotes["large"], quotes["large-legacy"])
 	})
 }
