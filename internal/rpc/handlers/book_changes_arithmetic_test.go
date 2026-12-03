@@ -164,3 +164,65 @@ func TestBookChangeRatePropagatesNonOverflowPanics(t *testing.T) {
 	require.NoError(t, err)
 	require.PanicsWithValue(t, "division by zero", func() { bookChangeRate(one, zero) })
 }
+
+func TestComputeBookChangesSkipsOverflowingIOUVolume(t *testing.T) {
+	const issuer = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	fields := func(gets, pays string) map[string]any {
+		return map[string]any{
+			"TakerGets": map[string]any{"currency": "AAA", "issuer": issuer, "value": gets},
+			"TakerPays": map[string]any{"currency": "BBB", "issuer": issuer, "value": pays},
+		}
+	}
+	crossing := func(gets, pays string) map[string]any {
+		return map[string]any{"ModifiedNode": map[string]any{
+			"LedgerEntryType": "Offer",
+			"PreviousFields":  fields(gets, pays),
+			"FinalFields":     fields("0", "0"),
+		}}
+	}
+	for _, tc := range []struct {
+		name, gets, pays string
+	}{
+		{"volume A overflows", "6e95", "1e95"},
+		{"volume B overflows", "1e95", "6e95"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx := validBookChangesTxJSON()
+			meta := map[string]any{"AffectedNodes": []any{
+				crossing("5e95", "5e95"),
+				crossing(tc.gets, tc.pays),
+				crossing("1e95", "1e95"),
+			}}
+			blob, err := json.Marshal(StoredTransaction{TxJSON: tx, Meta: meta})
+			require.NoError(t, err)
+			ledger := mptBookChangesLedger{blob: blob}
+
+			result := ComputeBookChanges(ledger)
+			want := []map[string]any{{
+				"currency_a": issuer + "/AAA",
+				"currency_b": issuer + "/BBB",
+				"volume_a":   "6e95",
+				"volume_b":   "6e95",
+				"open":       "1",
+				"high":       "1",
+				"low":        "1",
+				"close":      "1",
+			}}
+			require.Equal(t, want, result["changes"])
+			stream, err := ComputeBookChangesFromTransactionsStrict(ledger, []BookChangesTransaction{{
+				Transaction: tx, Metadata: meta,
+			}})
+			require.NoError(t, err)
+			require.Equal(t, result, stream)
+		})
+	}
+}
+
+func TestBookChangeRejectsOverflowingMPTVolume(t *testing.T) {
+	const half = 5_000_000_000_000_000_000
+	volume := state.NewMPTAmountWithIssuanceID(half, "", rpcMPTID)
+	change := bookChange{VolumeA: state.NewXRPAmountFromInt(1), VolumeB: volume}
+	require.False(t, change.addVolume(state.NewXRPAmountFromInt(1), volume))
+	require.Equal(t, int64(1), change.VolumeA.Drops())
+	require.Equal(t, volume, change.VolumeB)
+}

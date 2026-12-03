@@ -318,15 +318,9 @@ func accumulateBookChanges(changes map[string]*bookChange, txJSON, metadata map[
 			}
 			continue
 		}
-		volumeA, err := change.VolumeA.AddUniversal(first)
-		if err != nil {
+		if !change.addVolume(first, second) {
 			continue
 		}
-		volumeB, err := change.VolumeB.AddUniversal(second)
-		if err != nil {
-			continue
-		}
-		change.VolumeA, change.VolumeB = volumeA, volumeB
 		if rate.Compare(change.High) > 0 {
 			change.High = rate
 		}
@@ -433,13 +427,30 @@ func formatBookAmount(amount state.Amount) string {
 // bookChangeRate reports no rate when the division overflows; the change is
 // then skipped, as when rippled's divide throws std::overflow_error.
 func bookChangeRate(first, second state.Amount) (rate state.Amount, ok bool) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			if recovered != "overflow in muldiv" && recovered != "XRPLNumber→IOUAmountValue overflow" {
-				panic(recovered)
-			}
-			ok = false
-		}
-	}()
+	defer recoverBookChangeOverflow(&ok)
 	return state.DivideNoIssue(first, second), true
+}
+
+func (change *bookChange) addVolume(first, second state.Amount) (ok bool) {
+	defer recoverBookChangeOverflow(&ok)
+	volumeA, err := change.VolumeA.AddUniversal(first)
+	if err != nil {
+		return false
+	}
+	volumeB, err := change.VolumeB.AddUniversal(second)
+	if err != nil {
+		return false
+	}
+	change.VolumeA, change.VolumeB = volumeA, volumeB
+	return true
+}
+
+func recoverBookChangeOverflow(ok *bool) {
+	switch recovered := recover(); recovered {
+	case nil:
+	case "overflow in muldiv", "XRPLNumber→IOUAmountValue overflow":
+		*ok = false
+	default:
+		panic(recovered)
+	}
 }
