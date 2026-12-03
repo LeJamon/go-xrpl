@@ -105,11 +105,12 @@ func TestRipplePathFindResponsePreservesDistinctIOUPaths(t *testing.T) {
 	}
 	env.Close()
 
-	result, rpcErr := env.RPC("ripple_path_find", map[string]any{
+	params := map[string]any{
 		"source_account":      alice.Address,
 		"destination_account": bob.Address,
 		"destination_amount":  map[string]any{"currency": "USD", "issuer": bob.Address, "value": "5"},
-	})
+	}
+	result, rpcErr := env.RPC("ripple_path_find", params)
 	require.Nil(t, rpcErr)
 	response := decodePathFindResponse(t, result)
 	require.Equal(t, map[string]any{
@@ -138,4 +139,18 @@ func TestRipplePathFindResponsePreservesDistinctIOUPaths(t *testing.T) {
 		"source_account":         alice.Address,
 		"validated":              false,
 	}, response)
+
+	params["source_currencies"] = []map[string]string{
+		{"currency": "USD", "issuer": gw1.Address},
+		{"currency": "USD", "issuer": gw2.Address},
+	}
+	result, rpcErr = env.RPC("ripple_path_find", params)
+	require.Nil(t, rpcErr)
+	response = decodePathFindResponse(t, result)
+	alternatives := response["alternatives"].([]any)
+	require.Len(t, alternatives, 2)
+	for i, issuer := range []string{gw2.Address, gw1.Address} {
+		source := alternatives[i].(map[string]any)["source_amount"]
+		require.Equal(t, map[string]any{"currency": "USD", "issuer": issuer, "value": "5"}, source)
+	}
 }

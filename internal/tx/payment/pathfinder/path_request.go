@@ -2,6 +2,7 @@ package pathfinder
 
 import (
 	"math"
+	"slices"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
@@ -166,7 +167,7 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
 	}
 
 	// Determine source currencies
-	srcCurrencies := pr.sourceCurrencies
+	srcCurrencies := slices.Clone(pr.sourceCurrencies)
 	if len(srcCurrencies) == 0 && pr.sendMax != nil {
 		// Use send_max currency
 		issue := issueFromTxAmount(*pr.sendMax)
@@ -242,6 +243,9 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
 		effectiveDstAmount = largestAmount(pr.dstAmount)
 	}
 
+	slices.SortFunc(srcCurrencies, func(a, b payment.Issue) int {
+		return bookSide(a).Compare(bookSide(b))
+	})
 	for _, srcIssue := range srcCurrencies {
 		rankIssue := srcIssue
 		if !rankIssue.IsXRP() && !rankIssue.IsMPT {
