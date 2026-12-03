@@ -26,6 +26,8 @@ type transactionPreprocessOptions struct {
 	mode               transactionPreprocessMode
 	rejectTxnSignature bool
 	decodedFields      bool // The map came from binary decoding and may contain reserved wire values.
+	signingPubKey      string
+	signatureTarget    string
 }
 
 // preprocessTransaction performs the serialized-field validation and returns
@@ -43,6 +45,18 @@ func preprocessTransaction(
 	}
 	delete(txMap, "hash")
 	delete(txMap, "index")
+
+	if options.signingPubKey != "" || options.signatureTarget != "" {
+		target := txMap
+		if options.signatureTarget != "" {
+			target, _ = txMap[options.signatureTarget].(map[string]any)
+			if target == nil {
+				target = make(map[string]any)
+				txMap[options.signatureTarget] = target
+			}
+		}
+		target["SigningPubKey"] = options.signingPubKey
+	}
 
 	transactionTypeCode, rpcErr := parseTransactionTypeCode(txMap["TransactionType"])
 	if rpcErr != nil {

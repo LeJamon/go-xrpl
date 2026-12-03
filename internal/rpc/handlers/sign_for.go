@@ -127,15 +127,9 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 		return nil, rpcErrorAlreadySingleSigned()
 	}
 
-	if signatureTargetPresent {
-		nested, targetErr := signatureTargetObject(txMap, signatureTarget)
-		if targetErr != nil {
-			return nil, targetErr
-		}
-		nested["SigningPubKey"] = ""
-	}
 	transaction, rpcErr := preprocessTransaction(txMap, transactionPreprocessOptions{
-		mode: transactionPreprocessSignFor,
+		mode:            transactionPreprocessSignFor,
+		signatureTarget: signatureTarget,
 	})
 	if rpcErr != nil {
 		return nil, rpcErr

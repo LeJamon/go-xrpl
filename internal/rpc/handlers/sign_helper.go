@@ -619,23 +619,11 @@ func signTransactionJSON(rpcCtx *types.RpcContext, rawParams json.RawMessage, fi
 		}
 	}
 
-	// Without a target the signing key is the transaction's own key, placed at
-	// the top level. With a target the top-level SigningPubKey (the primary
-	// signer's) is left untouched so the counterparty covers the same signing
-	// payload; the counterparty's key goes into the nested object.
-	var targetObj map[string]any
-	if !signatureTargetPresent {
-		txMap["SigningPubKey"] = publicKey
-	} else {
-		var rpcErr *rpcerrors.RpcError
-		targetObj, rpcErr = signatureTargetObject(txMap, signatureTarget)
-		if rpcErr != nil {
-			return nil, rpcErr
-		}
-		targetObj["SigningPubKey"] = publicKey
-	}
-
-	transaction, rpcErr := preprocessTransaction(txMap, transactionPreprocessOptions{mode: transactionPreprocessSign})
+	transaction, rpcErr := preprocessTransaction(txMap, transactionPreprocessOptions{
+		mode:            transactionPreprocessSign,
+		signingPubKey:   publicKey,
+		signatureTarget: signatureTarget,
+	})
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -738,20 +726,6 @@ func rejectOnlineSigningWithoutCurrentLedger(services *types.ServiceGraph, offli
 		return nil
 	}
 	return types.CurrentLedgerUnavailable(apiVersion)
-}
-
-func signatureTargetObject(txMap map[string]any, target string) (map[string]any, *rpcerrors.RpcError) {
-	value, exists := txMap[target]
-	if !exists {
-		object := make(map[string]any)
-		txMap[target] = object
-		return object, nil
-	}
-	object, ok := value.(map[string]any)
-	if !ok {
-		return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid field 'tx_json.%s'.", target))
-	}
-	return object, nil
 }
 
 func parseTransactionForSigning(txMap map[string]any, decodedFields bool) (tx.Transaction, *rpcerrors.RpcError) {

@@ -842,6 +842,30 @@ func TestSign_OfflineMode(t *testing.T) {
 	assert.Contains(t, txJson, "hash")
 }
 
+func TestSignValidatesSuppliedKeyBeforeReplacingIt(t *testing.T) {
+	for _, target := range []string{"", "SponsorSignature"} {
+		fields := map[string]any{
+			"TransactionType": "AccountSet", "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+			"Fee": "10", "Sequence": 1, "SigningPubKey": "invalid",
+		}
+		request := map[string]any{"secret": "masterpassphrase", "offline": true, "tx_json": fields}
+		path := "tx_json.SigningPubKey"
+		if target != "" {
+			request["signature_target"] = target
+			fields["SigningPubKey"] = ""
+			fields[target] = map[string]any{"SigningPubKey": "invalid"}
+			path = "tx_json." + target + ".SigningPubKey"
+		}
+		params, err := json.Marshal(request)
+		require.NoError(t, err)
+		ctx := signingEnabledContext(&types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1})
+		_, rpcErr := (&handlers.SignMethod{}).Handle(ctx, params)
+		require.NotNil(t, rpcErr)
+		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+		assert.Equal(t, "Field '"+path+"' has invalid data.", rpcErr.Message)
+	}
+}
+
 func TestSign_OfflineParsesHexShorthandsAndEchoesPathTypes(t *testing.T) {
 	handler := &handlers.SignMethod{}
 	ctx := &types.RpcContext{
