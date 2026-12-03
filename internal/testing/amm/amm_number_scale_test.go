@@ -268,6 +268,7 @@ func TestAMMOfferCrossingOnWideXRPPoolMatchesAmountTypeRounding(t *testing.T) {
 		disableFixAMMv1_1 bool
 		poolDrops         int64
 		xrpIn             bool
+		withoutBookOffer  bool
 		sell              bool
 		offerDrops        int64
 		offerUSD          int64
@@ -383,6 +384,17 @@ func TestAMMOfferCrossingOnWideXRPPoolMatchesAmountTypeRounding(t *testing.T) {
 			wantPoolUSD:   "999998",
 		},
 		{
+			name:             "Small/XRPIn/WithoutBookOffer",
+			poolDrops:        12_345_678_901_234_561,
+			xrpIn:            true,
+			withoutBookOffer: true,
+			offerDrops:       25_000_000_000,
+			offerUSD:         2,
+			wantCarolUSD:     "1002",
+			wantPoolDrops:    12_345_703_617_110_469,
+			wantPoolUSD:      "999998",
+		},
+		{
 			name:          "Small/XRPIn/Sell/PoolRoundedUp",
 			poolDrops:     12_345_678_901_234_561,
 			xrpIn:         true,
@@ -430,7 +442,7 @@ func TestAMMOfferCrossingOnWideXRPPoolMatchesAmountTypeRounding(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			env, ammAccount := newWideXRPPoolEnv(t, test.largeScale, test.disableFixAMMv1_1, test.poolDrops, 1_000)
-			if test.xrpIn {
+			if test.xrpIn && !test.withoutBookOffer {
 				jtx.RequireTxSuccess(t, env.Submit(offerbuild.OfferCreate(
 					env.GW,
 					tx.NewXRPAmount(1_240_000_000_000),

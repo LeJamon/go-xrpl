@@ -105,3 +105,18 @@ func TestReduceOfferConvertsAmountTowardsZero(t *testing.T) {
 		})
 	}
 }
+
+func TestAMMMaxOfferKeepsWideXRPInputUntilLimited(t *testing.T) {
+	poolIn := tx.NewXRPAmount(2_000_000_000_000_000)
+	poolOut := tx.NewIssuedAmount(100, 0, "USD", "issuer")
+	for _, fixed := range []bool{false, true} {
+		liq := &AMMLiquidity{
+			ammContext: NewAMMContext([20]byte{}, false, numberMathForRules(amendment.EmptyRules()).ctx),
+			fixAMMv1_1: fixed,
+		}
+		offer := liq.safeMaxOffer(poolIn, poolOut)
+		require.NotNil(t, offer)
+		require.Equal(t, int64(198_000_000_000_000_000), offer.AmountIn().Drops())
+		require.Equal(t, "99", offer.AmountOut().Value())
+	}
+}
