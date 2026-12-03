@@ -1138,18 +1138,14 @@ func TestSimulateMethod_SequenceFeeAutofill(t *testing.T) {
 			"GetAutofillSequence must not run when Sequence is supplied")
 	})
 
-	t.Run("Sequence supplied skips GetAutofillSequence", func(t *testing.T) {
-		// rippled only invokes getAutofillSequence when Sequence is absent
-		// (Simulate.cpp:150-156); when the caller supplies Sequence, the
-		// handler must not perform the source-account lookup that would
-		// otherwise surface rpcSRC_ACT_NOT_FOUND.
+	t.Run("Sequence supplied accepts a hex Account without a lookup", func(t *testing.T) {
 		mock := newMockLedgerServiceSimulate()
 		mock.currentNetworkFee = 17
 
 		params := map[string]any{
 			"tx_json": map[string]any{
 				"TransactionType": "AccountSet",
-				"Account":         validAccountAddress,
+				"Account":         "B5F762798A53D543A014CAF8B297CFF8F2F937E8",
 				"Sequence":        9,
 			},
 		}
@@ -1162,6 +1158,7 @@ func TestSimulateMethod_SequenceFeeAutofill(t *testing.T) {
 		txJSON := resp["tx_json"].(map[string]any)
 
 		assert.EqualValues(t, 9, txJSON["Sequence"], "caller-supplied Sequence preserved")
+		assert.Equal(t, "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", txJSON["Account"])
 		assert.Equal(t, "17", txJSON["Fee"], "Fee still autofilled")
 		assert.Equal(t, 1, mock.feeAutofillCallCount, "GetAutofillFee invoked once")
 		assert.Equal(t, 0, mock.seqAutofillCallCount,
@@ -1379,15 +1376,7 @@ func TestSimulateMethod_SequenceFeeAutofill(t *testing.T) {
 			"signed-check fires before Account format check — rippled Simulate.cpp:121-130 vs 46-75")
 	})
 
-	t.Run("Sequence supplied + bad Account surfaces invalid_field, not srcActMalformed", func(t *testing.T) {
-		// rippled's autofill skips the Account check inside
-		// getAutofillSequence (Simulate.cpp:46-75) when Sequence is
-		// supplied, but STParsedJSONObject at Simulate.cpp:328-330 then
-		// validates the AccountID and surfaces invalid_field on
-		// failure — distinct from the rpcSRC_ACT_MALFORMED that the
-		// Sequence-absent path returns. Go mirrors this via a
-		// post-autofill format check that fires only in the
-		// Sequence-supplied case.
+	t.Run("Sequence supplied reports the serialized Account error", func(t *testing.T) {
 		mock := newMockLedgerServiceSimulate()
 
 		params := map[string]any{
@@ -1402,9 +1391,8 @@ func TestSimulateMethod_SequenceFeeAutofill(t *testing.T) {
 
 		_, rpcErr := method.Handle(makeCtx(mock), paramsJSON)
 		require.NotNil(t, rpcErr)
-		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code,
-			"bad Account on the Sequence-supplied path surfaces invalid_field, not srcActMalformed")
-		assert.Equal(t, "Invalid field 'tx.Account'.", rpcErr.Message)
+		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+		assert.Equal(t, "Field 'tx_json.Account' has invalid data.", rpcErr.Message)
 		assert.Equal(t, 0, mock.seqAutofillCallCount,
 			"GetAutofillSequence must be skipped when Sequence is supplied")
 	})

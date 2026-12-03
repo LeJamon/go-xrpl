@@ -185,19 +185,6 @@ func (m *SimulateMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (
 		txJsonMap["Fee"] = strconv.FormatUint(fee, 10)
 	}
 
-	// Post-autofill Account format check — the Account-format slice of
-	// rippled's STParsedJSONObject (Simulate.cpp:328-330). Only catches
-	// the Account field; unknown-field / missing-required-field
-	// surfacing remains engine-side. The Sequence-absent path already
-	// rejected malformed Accounts via GetAutofillSequence; this catches
-	// the Sequence-supplied case where rippled's autofill skips the
-	// check and STParsedJSONObject surfaces invalid_field.
-	if accountStr, ok := txJsonMap["Account"].(string); !ok {
-		return nil, rpcerrors.RpcErrorInvalidField("tx.Account")
-	} else if !types.IsValidClassicAddress(accountStr) {
-		return nil, rpcerrors.RpcErrorInvalidField("tx.Account")
-	}
-
 	if hasTxBlobRaw {
 		if message := normalizeDecodedMPTValuesForSimulation(txJsonMap, "tx_json"); message != "" {
 			return nil, rpcerrors.RpcErrorInvalidParams(message)
