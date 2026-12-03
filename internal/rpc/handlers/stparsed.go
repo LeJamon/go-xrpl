@@ -225,9 +225,7 @@ func validateSerializedLeaf(
 			}
 			return items, ""
 		}
-		if message := normalizePathSteps(items, path); message != "" {
-			return value, message
-		}
+		return items, normalizePathSteps(items, path)
 	}
 
 	serializedType := binarycodectypes.SerializedTypeFor(fieldType)
@@ -488,80 +486,151 @@ func hexAccountToClassic(text string) (string, bool) {
 // normalizePathSteps reads each path step like STParsedJSON. An account,
 // asset or issuer that JsonCpp reads as false (null, "", [], {} or a string
 // starting with NUL, json_value.cpp:836-848) is absent and dropped from the
-// step, a step with none of them is refused (STParsedJSON.cpp:807), and a
-// string is cut at its first NUL like asString. An account or issuer must be a
-// string, read as 160-bit hex first and then as base58 (STParsedJSON.cpp:813-834,
-// 877-895). A zero account or issuer sets no step type bit, so it is dropped
-// from the step, and a step left empty is refused. Any other problem is left
-// to the existing validation.
+// step, and strings are cut at their first NUL like asString. An account or
+// issuer must be a string, read as 160-bit hex first and then as base58
+// (STParsedJSON.cpp:813-834, 877-895). A zero account or issuer sets no step
+// type bit, so it is dropped from the step. The path element's type fields and
+// other ignored keys are omitted from the normalized representation.
 func normalizePathSteps(paths []any, path string) string {
 	for i, item := range paths {
+		if item == nil {
+			paths[i] = []any{}
+			continue
+		}
 		steps, ok := item.([]any)
 		if !ok {
-			return ""
+			return fmt.Sprintf("Field '%s[%d]' must be a JSON array.", path, i)
+		}
+		if len(steps) > binarycodectypes.MaxJSONArrayElements {
+			return fmt.Sprintf(
+				"Field '%s[%d]' exceeds allowed JSON array size of %d elements per field.",
+				path, i, binarycodectypes.MaxJSONArrayElements)
 		}
 		for j, step := range steps {
 			element, ok := step.(map[string]any)
-			if !ok {
-				return ""
+			if !ok || element == nil {
+				return fmt.Sprintf("Field '%s[%d][%d]' is not a JSON object.", path, i, j)
 			}
 			elementName := fmt.Sprintf("%s[%d][%d]", path, i, j)
-			normalized := make(map[string]any, len(element))
-			for key, value := range element {
-				normalized[key] = value
-			}
 			_, hasCurrency := element["currency"]
 			_, hasMPT := element["mpt_issuance_id"]
-			// rippled refuses a step with both assets before anything else
-			// ("Invalid Asset."), so such a step is left to the validation below.
-			if !hasCurrency || !hasMPT {
-				present := false
-				for _, key := range []string{"account", "currency", "mpt_issuance_id", "issuer"} {
-					value := element[key]
-					if !jsonCppTrue(value) {
-						delete(normalized, key)
-						continue
-					}
-					present = true
-					if text, isString := value.(string); isString {
-						normalized[key], _, _ = strings.Cut(text, "\x00")
-					}
-				}
-				if !present {
-					return fmt.Sprintf("Field '%s' has invalid data.", elementName)
-				}
+			if hasCurrency && hasMPT {
+				return "Invalid Asset."
 			}
-			for _, key := range []string{"account", "issuer"} {
-				value, present := normalized[key]
-				if !present || value == nil {
+
+			normalized := make(map[string]any, 4)
+			present := false
+			for _, key := range []string{"account", "currency", "mpt_issuance_id", "issuer"} {
+				value := element[key]
+				if !jsonCppTrue(value) {
 					continue
 				}
-				text, isString := value.(string)
+				present = true
+				if text, isString := value.(string); isString {
+					value, _, _ = strings.Cut(text, "\x00")
+				}
+				normalized[key] = value
+			}
+			if !present {
+				return fmt.Sprintf("Field '%s' has invalid data.", elementName)
+			}
+
+			isMPT := hasMPT
+			assetKey := "currency"
+			if isMPT {
+				assetKey = "mpt_issuance_id"
+			}
+			accountValue, hasAccount := normalized["account"]
+			assetValue, hasAsset := normalized[assetKey]
+			issuerValue, hasIssuer := normalized["issuer"]
+
+			if hasAccount {
+				text, isString := accountValue.(string)
 				if !isString {
-					return fmt.Sprintf("Field '%s.%s' must be a string.", elementName, key)
+					return fmt.Sprintf("Field '%s.account' must be a string.", elementName)
 				}
 				accountID, ok := parseBaseUintHex(text, 20)
 				if !ok {
 					_, decoded, err := addresscodec.DecodeClassicAddressToAccountID(text)
 					if err != nil || len(decoded) != 20 {
-						return fmt.Sprintf("Field '%s.%s' has invalid data.", elementName, key)
+						return fmt.Sprintf("Field '%s.account' has invalid data.", elementName)
 					}
 					accountID = decoded
 				}
 				if bytes.Equal(accountID, make([]byte, 20)) {
-					delete(normalized, key)
-					continue
+					delete(normalized, "account")
+				} else {
+					classic, err := addresscodec.EncodeAccountIDToClassicAddress(accountID)
+					if err != nil {
+						return fmt.Sprintf("Field '%s.account' has invalid data.", elementName)
+					}
+					normalized["account"] = classic
 				}
-				classic, err := addresscodec.EncodeAccountIDToClassicAddress(accountID)
-				if err != nil {
-					return fmt.Sprintf("Field '%s.%s' has invalid data.", elementName, key)
-				}
-				normalized[key] = classic
 			}
-			// rippled refuses such a step when it re-reads the signed
-			// transaction ("Unable to sterilize transaction.").
-			if pathStepIsEmpty(normalized) {
-				return fmt.Sprintf("Field '%s' has invalid data.", path)
+
+			if hasAsset {
+				text, isString := assetValue.(string)
+				if !isString {
+					return fmt.Sprintf("Field '%s.%s' must be a string.", elementName, assetKey)
+				}
+				if isMPT {
+					mptID, ok := parseBaseUintHex(text, 24)
+					if !ok {
+						return fmt.Sprintf("Field '%s.%s' has invalid data.", elementName, assetKey)
+					}
+					if bytes.Equal(mptID[4:], make([]byte, 20)) {
+						return fmt.Sprintf("Field '%s.account' has invalid data.", elementName)
+					}
+				} else {
+					// STParsedJSON first accepts any 160-bit hex Currency,
+					// including noCurrency/badCurrency sentinels. The generic
+					// Currency codec rejects those sentinels for ordinary JSON,
+					// so use it only after the raw-hex form has been checked.
+					if _, ok := parseBaseUintHex(text, 20); !ok {
+						if _, err := binarycodectypes.SerializedTypeFor("Currency").FromJSON(text); err != nil {
+							return fmt.Sprintf("Field '%s.%s' has invalid data.", elementName, assetKey)
+						}
+					}
+				}
+			}
+
+			var issuerID []byte
+			if hasIssuer {
+				text, isString := issuerValue.(string)
+				if !isString {
+					return fmt.Sprintf("Field '%s.issuer' must be a string.", elementName)
+				}
+				parsed, ok := parseBaseUintHex(text, 20)
+				if !ok {
+					_, decoded, err := addresscodec.DecodeClassicAddressToAccountID(text)
+					if err != nil || len(decoded) != 20 {
+						return fmt.Sprintf("Field '%s.issuer' has invalid data.", elementName)
+					}
+					parsed = decoded
+				}
+				issuerID = parsed
+				if bytes.Equal(issuerID, make([]byte, 20)) {
+					if isMPT && hasAsset {
+						mptID, _ := parseBaseUintHex(assetValue.(string), 24)
+						if !bytes.Equal(issuerID, mptID[4:]) {
+							return fmt.Sprintf("Field '%s.issuer' has invalid data.", elementName)
+						}
+					}
+					delete(normalized, "issuer")
+				} else {
+					classic, err := addresscodec.EncodeAccountIDToClassicAddress(issuerID)
+					if err != nil {
+						return fmt.Sprintf("Field '%s.issuer' has invalid data.", elementName)
+					}
+					normalized["issuer"] = classic
+				}
+			}
+
+			if isMPT && hasAsset && hasIssuer {
+				mptID, _ := parseBaseUintHex(assetValue.(string), 24)
+				if !bytes.Equal(issuerID, mptID[4:]) {
+					return fmt.Sprintf("Field '%s.issuer' has invalid data.", elementName)
+				}
 			}
 			steps[j] = normalized
 		}
@@ -581,15 +650,6 @@ func jsonCppTrue(value any) bool {
 		return len(value) > 0
 	case map[string]any:
 		return len(value) > 0
-	}
-	return true
-}
-
-func pathStepIsEmpty(element map[string]any) bool {
-	for _, key := range []string{"account", "currency", "issuer", "mpt_issuance_id"} {
-		if _, present := element[key]; present {
-			return false
-		}
 	}
 	return true
 }

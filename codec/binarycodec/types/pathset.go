@@ -1,6 +1,7 @@
 package types
 
 import (
+	"bytes"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -305,7 +306,9 @@ func parsePathStep(parser *serdes.BinaryParser, dataType byte) (map[string]any, 
 		if err != nil {
 			return nil, err
 		}
-		step["account"] = account
+		if account != "" {
+			step["account"] = account
+		}
 	}
 	if dataType&typeCurrency != 0 {
 		bytes, err := parser.ReadBytes(20)
@@ -330,17 +333,24 @@ func parsePathStep(parser *serdes.BinaryParser, dataType byte) (map[string]any, 
 		if err != nil {
 			return nil, err
 		}
-		step["issuer"] = issuer
+		if issuer != "" {
+			step["issuer"] = issuer
+		}
 	}
 
 	return step, nil
 }
 
-// readAccountID reads a 20-byte account id and encodes it as a classic address.
+// readAccountID reads a 20-byte account id and encodes nonzero values as a
+// classic address. Zero is XRP's pseudo-account and is omitted by the
+// STPathElement value constructor when canonicalizing a decoded path.
 func readAccountID(parser *serdes.BinaryParser) (string, error) {
-	bytes, err := parser.ReadBytes(20)
+	accountBytes, err := parser.ReadBytes(20)
 	if err != nil {
 		return "", err
 	}
-	return addresscodec.Encode(bytes, []byte{addresscodec.AccountAddressPrefix}, addresscodec.AccountAddressLength)
+	if bytes.Equal(accountBytes, make([]byte, 20)) {
+		return "", nil
+	}
+	return addresscodec.Encode(accountBytes, []byte{addresscodec.AccountAddressPrefix}, addresscodec.AccountAddressLength)
 }

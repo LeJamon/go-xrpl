@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	binarycodecdefs "github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
+	binarycodectypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 )
 
 func TestSerializedFieldParseMessageLeafValidation(t *testing.T) {
@@ -189,18 +190,6 @@ func TestSerializedFieldParseMessageLeafValidation(t *testing.T) {
 			message: "Field 'tx_json.Paths[1][0].account' has invalid data.",
 		},
 		{
-			name:    "path step with only a zero account",
-			field:   "Paths",
-			value:   []any{[]any{map[string]any{"account": "0"}}},
-			message: "Field 'tx_json.Paths' has invalid data.",
-		},
-		{
-			name:    "path step with only a base58 zero account",
-			field:   "Paths",
-			value:   []any{[]any{map[string]any{"account": "rrrrrrrrrrrrrrrrrrrrrhoLvTp"}}},
-			message: "Field 'tx_json.Paths' has invalid data.",
-		},
-		{
 			name:    "path step with only empty values",
 			field:   "Paths",
 			value:   []any{[]any{map[string]any{"currency": "USD"}, map[string]any{"account": "", "issuer": nil}}},
@@ -229,6 +218,39 @@ func TestSerializedFieldParseMessageLeafValidation(t *testing.T) {
 			field:   "Paths",
 			value:   []any{[]any{map[string]any{"account": []any{json.Number("1")}, "currency": "USD"}}},
 			message: "Field 'tx_json.Paths[0][0].account' must be a string.",
+		},
+		{
+			name:    "path step currency and MPT members conflict before value parsing",
+			field:   "Paths",
+			value:   []any{[]any{map[string]any{"currency": "USD", "mpt_issuance_id": nil, "account": json.Number("1")}}},
+			message: "Invalid Asset.",
+		},
+		{
+			name:    "path step MPT with a zero embedded issuer",
+			field:   "Paths",
+			value:   []any{[]any{map[string]any{"mpt_issuance_id": "000000010000000000000000000000000000000000000000"}}},
+			message: "Field 'tx_json.Paths[0][0].account' has invalid data.",
+		},
+		{
+			name:  "path step MPT issuer mismatch",
+			field: "Paths",
+			value: []any{[]any{map[string]any{
+				"mpt_issuance_id": "00000001B5F762798A53D543A014CAF8B297CFF8F2F937E8",
+				"issuer":          "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+			}}},
+			message: "Field 'tx_json.Paths[0][0].issuer' has invalid data.",
+		},
+		{
+			name:    "path step is not an object",
+			field:   "Paths",
+			value:   []any{[]any{nil}},
+			message: "Field 'tx_json.Paths[0][0]' is not a JSON object.",
+		},
+		{
+			name:    "inner path is not an array",
+			field:   "Paths",
+			value:   []any{nil, map[string]any{}},
+			message: "Field 'tx_json.Paths[1]' must be a JSON array.",
 		},
 		{
 			name:    "amount with a zero hex issuer",
@@ -275,6 +297,18 @@ func TestSerializedFieldParseMessageNormalizesParsedValues(t *testing.T) {
 		{name: "account zero", field: "RegularKey", value: "0", want: "rrrrrrrrrrrrrrrrrrrrrhoLvTp"},
 		{name: "account hex", field: "RegularKey", value: strings.Repeat("ab", 20), want: "rGe5Ug6AUNqjGSs6DZrgrSM9n6aEUMMzvf"},
 		{name: "account base58", field: "Destination", value: "rGe5Ug6AUNqjGSs6DZrgrSM9n6aEUMMzvf", want: "rGe5Ug6AUNqjGSs6DZrgrSM9n6aEUMMzvf"},
+		{
+			name:  "path step with only a zero account becomes an empty step",
+			field: "Paths",
+			value: []any{[]any{map[string]any{"account": "0", "type": 1, "type_hex": "01"}}},
+			want:  []any{[]any{map[string]any{}}},
+		},
+		{
+			name:  "null inner path becomes an empty path",
+			field: "Paths",
+			value: []any{nil},
+			want:  []any{[]any{}},
+		},
 		{name: "UInt8 decimal string with a leading zero", field: "TickSize", value: "05", want: uint8(5)},
 		{name: "transaction result name", field: "TransactionResult", value: "tecCLAIM", want: uint8(100)},
 		{
@@ -365,6 +399,19 @@ func TestSerializedFieldParseMessageNormalizesParsedValues(t *testing.T) {
 				map[string]any{"currency": "USD", "issuer": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"},
 			}},
 		},
+		{
+			name:  "path step ignored keys are removed",
+			field: "Paths",
+			value: []any{[]any{map[string]any{
+				"account":  "b5f762798a53d543a014caf8b297cff8f2f937e8",
+				"type":     1,
+				"type_hex": "01",
+				"ignored":  "value",
+			}}},
+			want: []any{[]any{map[string]any{
+				"account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+			}}},
+		},
 	}
 
 	defs := binarycodecdefs.Get()
@@ -388,6 +435,25 @@ func TestSerializedFieldParseMessageCanonicalizesNativeAmount(t *testing.T) {
 	}
 	if got := object["Fee"]; got != "100" {
 		t.Fatalf("Fee = %#v, want canonical drops string", got)
+	}
+}
+
+func TestSerializedFieldParseMessagePathArrayLimits(t *testing.T) {
+	outer := make([]any, binarycodectypes.MaxJSONArrayElements+1)
+	if got := serializedFieldParseMessage(
+		map[string]any{"Paths": outer}, "tx_json", binarycodecdefs.Get(),
+	); got != "Field 'tx_json.Paths' exceeds allowed JSON array size of 512 elements per field." {
+		t.Fatalf("outer limit message = %q", got)
+	}
+
+	inner := make([]any, binarycodectypes.MaxJSONArrayElements+1)
+	for i := range inner {
+		inner[i] = map[string]any{"currency": "USD"}
+	}
+	if got := serializedFieldParseMessage(
+		map[string]any{"Paths": []any{inner}}, "tx_json", binarycodecdefs.Get(),
+	); got != "Field 'tx_json.Paths[0]' exceeds allowed JSON array size of 512 elements per field." {
+		t.Fatalf("inner limit message = %q", got)
 	}
 }
 
