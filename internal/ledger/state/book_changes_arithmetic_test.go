@@ -66,7 +66,7 @@ func TestIOUAmountNumberStringScientificCompaction(t *testing.T) {
 	}{
 		{name: "large positive", amount: NewIOUAmountValue(1000000000000000, 5), want: "1e20"},
 		{name: "large negative", amount: NewIOUAmountValue(-1200000000000000, 5), want: "-12e19"},
-		{name: "large-scale exponent zero", amount: NewIOUAmountValue(9007199254740993, 0), want: "9007199254740993e0"},
+		{name: "large-scale exponent zero", amount: NewIOUAmountValue(9007199254740993, 0), want: "9007199254740993"},
 		{name: "large-scale plain exponent", amount: NewIOUAmountValue(1000000000000000, 3), want: "1000000000000000000"},
 		{name: "small scientific", amount: NewIOUAmountValue(1000000000000000, -26), want: "1e-11"},
 		{name: "plain threshold", amount: NewIOUAmountValue(1000000000000000, -25), want: "0.0000000001"},
