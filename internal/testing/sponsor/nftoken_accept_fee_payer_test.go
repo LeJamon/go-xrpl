@@ -8,6 +8,8 @@ import (
 
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/testing/nft"
+	"github.com/LeJamon/go-xrpl/internal/testing/payment"
+	"github.com/LeJamon/go-xrpl/internal/testing/trustset"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/nftoken"
 	sponsortx "github.com/LeJamon/go-xrpl/internal/tx/sponsor"
@@ -203,6 +205,61 @@ func TestBrokeredNFTokenAcceptBuyerPaysTransactionFee(t *testing.T) {
 			require.Equal(t, brokerBefore, env.Balance(broker))
 			require.True(t, env.LedgerEntryExists(askKey))
 			require.True(t, env.LedgerEntryExists(bidKey))
+		})
+	}
+}
+
+func TestNFTokenAcceptReleasesSponsoredTrustLine(t *testing.T) {
+	for _, mode := range []string{"direct sell", "direct buy", "brokered"} {
+		t.Run(mode, func(t *testing.T) {
+			env, buyer, seller, broker, issuer := sponsorEnv(t)
+			sponsor := broker
+			if mode == "direct buy" {
+				sponsor = seller
+			}
+			remaining := int32(1)
+			jtx.RequireTxSuccess(t, setSponsorship(env, sponsor, buyer, 0, &remaining))
+			price := issuer.IOU("USD", 10)
+			line := trustset.TrustSet(buyer, price).Build()
+			line.GetCommon().Sponsor = sponsor.Address
+			flags := tx.SpfSponsorReserve
+			line.GetCommon().SponsorFlags = &flags
+			jtx.RequireTxSuccess(t, env.Submit(line))
+			jtx.RequireTxSuccess(t, env.Submit(trustset.TrustSet(seller, price).Build()))
+			jtx.RequireTxSuccess(t, env.Submit(payment.PayIssued(issuer, buyer, price).Build()))
+			jtx.RequireTxSuccess(t, env.Submit(trustset.TrustSet(buyer, issuer.IOU("USD", 0)).Build()))
+			env.Close()
+			require.Equal(t, uint32(1), accountState(t, env, buyer).SponsoredOwnerCount)
+			require.Equal(t, uint32(1), accountState(t, env, sponsor).SponsoringOwnerCount)
+
+			tokenID := nft.GetNextNFTokenID(env, seller, 0, nftoken.NFTokenFlagTransferable, 0)
+			jtx.RequireTxSuccess(t, env.Submit(nft.NFTokenMint(seller, 0).Transferable().Build()))
+			var ask, bid string
+			if mode != "direct buy" {
+				ask = nft.GetOfferIndex(env, seller)
+				jtx.RequireTxSuccess(t, env.Submit(nft.NFTokenCreateSellOffer(seller, tokenID, price).Build()))
+			}
+			if mode != "direct sell" {
+				bid = nft.GetOfferIndex(env, buyer)
+				jtx.RequireTxSuccess(t, env.Submit(nft.NFTokenCreateBuyOffer(buyer, tokenID, price, seller).Build()))
+			}
+			env.Close()
+
+			var accept tx.Transaction
+			switch mode {
+			case "direct sell":
+				accept = nft.NFTokenAcceptSellOffer(buyer, ask).Build()
+			case "direct buy":
+				accept = nft.NFTokenAcceptBuyOffer(seller, bid).Build()
+			case "brokered":
+				accept = nft.NFTokenBrokeredSale(broker, ask, bid).Build()
+			}
+			jtx.RequireTxSuccess(t, env.Submit(accept))
+			env.Close()
+			require.False(t, env.LedgerEntryExists(keylet.Line(buyer.ID, issuer.ID, "USD")))
+			require.Zero(t, accountState(t, env, buyer).SponsoredOwnerCount)
+			require.Zero(t, accountState(t, env, sponsor).SponsoringOwnerCount)
+			require.Equal(t, 10.0, env.BalanceIOU(seller, "USD", issuer))
 		})
 	}
 }
