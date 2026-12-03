@@ -794,8 +794,8 @@ func readLimitField(params json.RawMessage, r limitRange, unlimited bool) (uint3
 	if !present || isJSONNull(raw) {
 		return r.Default, nil
 	}
-	var v uint32
-	if err := json.Unmarshal(raw, &v); err != nil {
+	v, ok := parseJSONUInt32(raw)
+	if !ok {
 		return 0, rpcerrors.RpcErrorExpectedField("limit", "unsigned integer")
 	}
 	if v == 0 {

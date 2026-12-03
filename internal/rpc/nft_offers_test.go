@@ -390,6 +390,7 @@ func TestNftOffersNFTIDJsonCppCoercion(t *testing.T) {
 		{name: "boolean", params: `{"nft_id":true}`, wantCode: rpcerrors.RpcINVALID_PARAMS, wantMessage: "Invalid field 'nft_id'."},
 		{name: "double zero", params: `{"nft_id":"00"}`, wantCode: rpcerrors.RpcINVALID_PARAMS, wantMessage: "Invalid field 'nft_id'."},
 		{name: "zero shorthand then invalid limit", params: `{"nft_id":"0","limit":0}`, wantCode: rpcerrors.RpcINVALID_PARAMS, wantMessage: "Invalid field 'limit'."},
+		{name: "negative zero limit", params: `{"nft_id":"0","limit":-0}`, wantCode: rpcerrors.RpcINVALID_PARAMS, wantMessage: "Invalid field 'limit'."},
 		{name: "zero shorthand then bad ledger index", params: `{"nft_id":"0","ledger_index":"bogus"}`, wantCode: rpcerrors.RpcINVALID_PARAMS, wantMessage: "Invalid field 'ledger_index', not string or number."},
 	}
 
