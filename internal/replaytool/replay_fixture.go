@@ -256,7 +256,7 @@ func validateFixtureTransactions(
 		if err != nil || len(metaBlob) == 0 {
 			return nil, nil, fmt.Errorf("expected transaction %d meta: %w", i, errors.Join(err, errorIf(len(metaBlob) == 0, "empty blob")))
 		}
-		decodedMeta, err := binarycodec.DecodeBytes(metaBlob)
+		decodedMeta, err := binarycodec.DecodeLedgerMetadata(metaBlob)
 		if err != nil {
 			return nil, nil, fmt.Errorf("expected transaction %d meta: %w", i, err)
 		}

@@ -246,10 +246,7 @@ func (r *streamReader) readAmountAny() (any, error) {
 }
 
 func (r *streamReader) readAmountAnyAllowRawMPT() (any, error) {
-	if r.pos >= len(r.data) || r.data[r.pos]&types.MPTHighBitMask != 0 || r.data[r.pos]&types.MPTAmountFlag == 0 {
-		return r.readAmountAny()
-	}
-	sub := serdes.NewBinaryParserAllowOverCap(r.data[r.pos:], definitions.Get())
+	sub := serdes.NewBinaryParserPreserveRawMPT(r.data[r.pos:], definitions.Get())
 	start := sub.Remaining()
 	value, err := (&types.Amount{}).ToJSON(sub)
 	if err != nil {

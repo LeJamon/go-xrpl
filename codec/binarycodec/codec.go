@@ -393,6 +393,13 @@ func DecodeBytesAllowOverCap(b []byte) (map[string]any, error) {
 	return st.ToJSONStrict(p)
 }
 
+// DecodeLedgerMetadata preserves legacy MPT amounts embedded in affected nodes.
+func DecodeLedgerMetadata(b []byte) (map[string]any, error) {
+	p := serdes.NewBinaryParserPreserveRawMPT(b, definitions.Get())
+	st := types.NewSTObject(serdes.NewBinarySerializer(serdes.DefaultFieldIDCodec()))
+	return st.ToJSONStrict(p)
+}
+
 // DecodeBytesWithTemplate decodes canonical binary bytes and validates the
 // resulting top-level object against a registered protocol template.
 func DecodeBytesWithTemplate(b []byte, templateName string) (map[string]any, error) {

@@ -24,9 +24,10 @@ var (
 
 // BinaryParser parses binary-encoded XRPL data into field instances based on definitions.
 type BinaryParser struct {
-	data         []byte
-	definitions  *definitions.Definitions
-	allowOverCap bool
+	data           []byte
+	definitions    *definitions.Definitions
+	allowOverCap   bool
+	preserveRawMPT bool
 }
 
 // NewBinaryParser returns a new BinaryParser initialized with the given data.
@@ -40,13 +41,23 @@ func NewBinaryParser(d []byte, definitions *definitions.Definitions) *BinaryPars
 // NewBinaryParserAllowOverCap retains wire-only XRP and MPT values when decoding transactions.
 func NewBinaryParserAllowOverCap(d []byte, definitions *definitions.Definitions) *BinaryParser {
 	return &BinaryParser{
-		data:         d,
-		definitions:  definitions,
-		allowOverCap: true,
+		data:           d,
+		definitions:    definitions,
+		allowOverCap:   true,
+		preserveRawMPT: true,
 	}
 }
 
-// AllowsOverCap reports whether transaction amounts retain over-cap magnitudes and MPT negative zero.
+// NewBinaryParserPreserveRawMPT preserves legacy token amounts in stored ledger data.
+func NewBinaryParserPreserveRawMPT(d []byte, definitions *definitions.Definitions) *BinaryParser {
+	return &BinaryParser{data: d, definitions: definitions, preserveRawMPT: true}
+}
+
+func (p *BinaryParser) PreservesRawMPT() bool {
+	return p.preserveRawMPT
+}
+
+// AllowsOverCap reports whether the parser accepts XRP above the supply cap.
 func (p *BinaryParser) AllowsOverCap() bool {
 	return p.allowOverCap
 }

@@ -59,8 +59,7 @@ func ParseAcceptedTransaction(data []byte) *AcceptedTransaction {
 	var parseErrors []error
 	// Accepted transaction blobs can contain native amounts above the current
 	// supply cap when they were produced under an older amendment set. Keep the
-	// transaction wire value available for historical queries; metadata remains
-	// on the strict decoder below.
+	// transaction wire value available for historical queries.
 	txMap, txErr := binarycodec.DecodeBytesAllowOverCap(txBlob)
 	if txErr != nil {
 		parseErrors = append(parseErrors, fmt.Errorf("decode accepted transaction: %w", txErr))
@@ -71,7 +70,7 @@ func ParseAcceptedTransaction(data []byte) *AcceptedTransaction {
 		}
 	}
 
-	metaMap, metaErr := binarycodec.DecodeBytes(metaBlob)
+	metaMap, metaErr := binarycodec.DecodeLedgerMetadata(metaBlob)
 	if metaErr != nil {
 		parseErrors = append(parseErrors, fmt.Errorf("decode accepted metadata: %w", metaErr))
 	} else {

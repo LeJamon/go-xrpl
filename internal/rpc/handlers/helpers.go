@@ -975,7 +975,7 @@ func decodeTxBlobWithMetadataMode(data []byte, requireMetadataFields, preserveEm
 		if decErr == nil {
 			st := StoredTransaction{TxJSON: txJSON}
 			if len(metaBytes) > 0 {
-				metaJSON, metaErr := binarycodec.DecodeBytes(metaBytes)
+				metaJSON, metaErr := binarycodec.DecodeLedgerMetadata(metaBytes)
 				if metaErr != nil {
 					return StoredTransaction{}, fmt.Errorf("decode transaction metadata: %w", metaErr)
 				}
