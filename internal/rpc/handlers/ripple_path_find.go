@@ -381,13 +381,11 @@ func ParsePathFindSourceCurrencies(
 			if err := json.Unmarshal(rawIssuer, &issuerStr); err != nil {
 				return nil, rpcerrors.RpcErrorSrcIsrMalformed("Source issuer is malformed.")
 			}
-			if issuerStr != "0" {
-				id, err := state.DecodeIssuer(issuerStr)
-				if err != nil {
-					return nil, rpcerrors.RpcErrorSrcIsrMalformed("Source issuer is malformed.")
-				}
-				issuerID = id
+			id, err := state.DecodeIssuer(issuerStr)
+			if err != nil {
+				return nil, rpcerrors.RpcErrorSrcIsrMalformed("Source issuer is malformed.")
 			}
+			issuerID = id
 		}
 
 		if isXRPCur {
