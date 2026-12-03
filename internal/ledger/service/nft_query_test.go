@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -109,6 +110,59 @@ func insertNFTDirPages(t *testing.T, svc *Service, nftID [32]byte, pages [][][32
 		pageKey := keylet.DirPage(dirKey.Key, uint64(pageNumber))
 		if err := svc.openLedger.Insert(pageKey, data); err != nil {
 			t.Fatalf("insert NFT directory page %d: %v", pageNumber, err)
+		}
+	}
+}
+
+func TestGetNFTOffers_MultiPageBoundaries(t *testing.T) {
+	const limit = 250
+	for _, total := range []int{1, 250, 251, 500, 501} {
+		for _, sell := range []bool{false, true} {
+			side := "buy"
+			if sell {
+				side = "sell"
+			}
+			t.Run(side+"/"+strconv.Itoa(total), func(t *testing.T) {
+				svc := newOfferTestService(t)
+				owner, _ := addressFromBytes(t, 0x30)
+				nftID := nftIDFromByte(0xC0)
+				query := svc.GetNFTBuyOffers
+				var flags uint32
+				if sell {
+					query, flags = svc.GetNFTSellOffers, 1
+				}
+				keys := make([][32]byte, total)
+				for i := range keys {
+					keys[i] = insertNFTokenOfferEntryAtNode(t, svc, owner, uint32(i+1), nftID, "1000000", flags, "", nil, uint64(i/32))
+				}
+				insertNFTDirPages(t, svc, nftID, slices.Collect(slices.Chunk(keys, 32)), sell)
+
+				var marker string
+				for start := 0; start < total; start += limit {
+					result, err := query(t.Context(), nftID, "current", limit, marker)
+					if err != nil {
+						t.Fatal(err)
+					}
+					end := min(start+limit, total)
+					if len(result.Offers) != end-start {
+						t.Fatalf("page at %d has %d offers, want %d", start, len(result.Offers), end-start)
+					}
+					for i, key := range keys[start:end] {
+						if got := result.Offers[i].NFTOfferIndex; got != formatHashHex(key) {
+							t.Fatalf("offer %d = %s, want %s", start+i, got, formatHashHex(key))
+						}
+					}
+					var wantMarker string
+					var wantLimit uint32
+					if end < total {
+						wantMarker, wantLimit = formatHashHex(keys[end]), limit
+					}
+					if result.Marker != wantMarker || result.Limit != wantLimit {
+						t.Fatalf("marker = %q limit = %d, want %q and %d", result.Marker, result.Limit, wantMarker, wantLimit)
+					}
+					marker = result.Marker
+				}
+			})
 		}
 	}
 }
