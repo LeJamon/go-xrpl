@@ -225,6 +225,7 @@ func (v panicOnReadView) Read(k keylet.Keylet) ([]byte, error) {
 
 func TestVaultAmountConversionsRecoverOnlyNumberOverflow(t *testing.T) {
 	const unrelated = "unexpected ledger failure"
+	const overflow = "XRPLNumber::normalize overflow"
 	account := [20]byte{1}
 	issuer := [20]byte{2}
 	shareID := keylet.MakeMPTID(1, issuer)
@@ -264,6 +265,14 @@ func TestVaultAmountConversionsRecoverOnlyNumberOverflow(t *testing.T) {
 			withdraw.canWithdrawShares(panicking, vd, account, account, config)
 		})
 	})
+	t.Run("withdraw apply/sole shareholder before conversion", func(t *testing.T) {
+		view, vd, withdraw, config := withdrawFixture(t, "10")
+		ctx := buildArmsCtx(t, view, account, config.Rules)
+		ctx.View = panicOnReadView{LedgerView: view, key: keylet.MPTokenByID(shareID, account).Key, value: overflow}
+		require.PanicsWithValue(t, overflow, func() {
+			withdraw.withdrawalAmounts(ctx, vd, &state.MPTokenIssuanceData{OutstandingAmount: 1})
+		})
+	})
 	t.Run("withdraw apply/unrelated panic", func(t *testing.T) {
 		view, vd, withdraw, config := withdrawFixture(t, "10")
 		ctx := buildArmsCtx(t, view, account, config.Rules)
@@ -279,6 +288,16 @@ func TestVaultAmountConversionsRecoverOnlyNumberOverflow(t *testing.T) {
 			f.deposit.Apply(f.ctx)
 		})
 	})
+	t.Run("deposit/overflow checking depositor dust", func(t *testing.T) {
+		f := newVaultDepositIOUFixture(t)
+		f.ctx.View = panicOnReadView{LedgerView: f.view, key: keylet.Line(f.depositorID, f.issuerID, "USD").Key, value: overflow}
+		require.Equal(t, ter.TecPATH_DRY, f.deposit.Apply(f.ctx))
+	})
+	t.Run("deposit/overflow before conversion", func(t *testing.T) {
+		f := newVaultDepositIOUFixture(t)
+		f.ctx.View = panicOnReadView{LedgerView: f.view, key: keylet.VaultByID(f.vaultID).Key, value: overflow}
+		require.PanicsWithValue(t, overflow, func() { f.deposit.Apply(f.ctx) })
+	})
 	t.Run("clawback/unrelated panic", func(t *testing.T) {
 		f := newVaultClawbackFixture(t, 2)
 		vd, err := readVault(f.view, f.vaultKey)
@@ -288,5 +307,11 @@ func TestVaultAmountConversionsRecoverOnlyNumberOverflow(t *testing.T) {
 		require.PanicsWithValue(t, unrelated, func() {
 			f.txn.clawbackAmounts(f.ctx, vd, issuance, f.assetIssuerID, f.holderID)
 		})
+	})
+	t.Run("clawback/legacy conversion outside recovery", func(t *testing.T) {
+		f := newVaultClawbackFixture(t, 2)
+		f.ctx.Config.Rules = rulesWithFix(false)
+		f.ctx.View = panicOnReadView{LedgerView: f.view, key: keylet.MPTokenByID(f.shareMPTID, f.holderID).Key, value: overflow}
+		require.PanicsWithValue(t, overflow, func() { f.txn.Apply(f.ctx) })
 	})
 }

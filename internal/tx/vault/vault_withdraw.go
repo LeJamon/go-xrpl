@@ -260,25 +260,19 @@ func (v *VaultWithdraw) canWithdrawShares(
 	vd *vaultData,
 	accountID, dstID [20]byte,
 	config tx.EngineConfig,
-) ter.Result {
-	shareData, rerr := view.Read(keylet.MPTIssuance(vd.ShareMPTID))
-	if rerr != nil || shareData == nil {
-		return ter.TefINTERNAL
-	}
-	issuance, perr := state.ParseMPTokenIssuance(shareData)
-	if perr != nil {
+) (result ter.Result) {
+	issuance, err := readMPTIssuance(view, vd.ShareMPTID)
+	if err != nil || issuance == nil {
 		return ter.TefINTERNAL
 	}
 	rules := config.RequireRules()
 	waiveLoss := rules.FixCleanup3_2_0Enabled() && isSoleShareholder(view, accountID, vd.ShareMPTID, issuance.OutstandingAmount)
-	return func() (result ter.Result) {
-		defer recoverVaultNumberOverflow(&result)
-		assets, res := v.sharesToAssetAmount(vd, issuance, waiveLoss, rules)
-		if res != ter.TesSUCCESS {
-			return res
-		}
-		return canWithdraw(view, accountID, dstID, assets, v.DestinationTag != nil, v.CredentialIDs, config.NumberContext())
-	}()
+	defer recoverVaultNumberOverflow(&result)
+	assets, result := v.sharesToAssetAmount(vd, issuance, waiveLoss, rules)
+	if result != ter.TesSUCCESS {
+		return result
+	}
+	return canWithdraw(view, accountID, dstID, assets, v.DestinationTag != nil, v.CredentialIDs, config.NumberContext())
 }
 
 // sharesToAssetAmount converts the share-denominated withdrawal Amount into the
@@ -325,7 +319,8 @@ func (v *VaultWithdraw) sharesToAssetAmount(
 // aboveNativeMax reports an XRP payout rippled cannot build as an STAmount; it
 // throws a non-overflow exception there, so the result is tefEXCEPTION.
 func aboveNativeMax(drops int64) bool {
-	return uint64(drops) > state.MaxNativeDrops
+	const limit = int64(state.MaxNativeDrops)
+	return drops > limit || drops < -limit
 }
 
 func assetWithdrawalAmounts(
@@ -357,7 +352,6 @@ func (v *VaultWithdraw) withdrawalAmounts(
 	result ter.Result,
 ) {
 	result = ter.TesSUCCESS
-	defer recoverVaultNumberOverflow(&result)
 
 	rules := ctx.Rules()
 	numberScale := vaultNumberScale(rules)
@@ -378,6 +372,7 @@ func (v *VaultWithdraw) withdrawalAmounts(
 		lossN = state.NewXRPLNumberScaled(0, 0, numberScale, state.RoundToNearest)
 	}
 
+	defer recoverVaultNumberOverflow(&result)
 	var sharesRedeemedN state.XRPLNumber
 	if v.amountIsShares(vd) {
 		var err error
@@ -440,9 +435,7 @@ func addWithdrawDestinationHolding(ctx *tx.ApplyContext, asset tx.Asset) ter.Res
 
 // Apply redeems the caller's shares for the underlying asset and delivers it to
 // the destination. Reference: rippled VaultWithdraw::doApply.
-func (v *VaultWithdraw) Apply(ctx *tx.ApplyContext) (result ter.Result) {
-	defer recoverVaultNumberOverflow(&result)
-
+func (v *VaultWithdraw) Apply(ctx *tx.ApplyContext) ter.Result {
 	vaultID, ok := v.vaultIDBytes()
 	if !ok {
 		return ter.TefINTERNAL
