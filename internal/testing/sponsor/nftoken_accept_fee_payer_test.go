@@ -1,6 +1,7 @@
 package sponsor_test
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -150,6 +151,58 @@ func TestNFTokenAcceptReleasesSponsoredBuyerLine(t *testing.T) {
 			require.Zero(t, buyerAfter.SponsoredOwnerCount)
 			require.Zero(t, accountState(t, env, lineSponsor).SponsoringOwnerCount)
 			require.Equal(t, issuer.IOU("USD", 50), *env.IOUBalance(seller, issuer, "USD"))
+		})
+	}
+}
+
+func TestBrokeredNFTokenAcceptBuyerPaysTransactionFee(t *testing.T) {
+	const price = 1_000_000
+	for _, tc := range []struct {
+		name string
+		open bool
+		want ter.Result
+	}{
+		{"closed", false, ter.TecFAILED_PROCESSING},
+		{"open", true, ter.TelFAILED_PROCESSING},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, seller, broker, buyer, _ := sponsorEnv(t)
+			grantDelegatePermission(t, env, broker, buyer, "NFTokenAcceptOffer")
+			tokenID := nft.GetNextNFTokenID(env, seller, 0, nftoken.NFTokenFlagTransferable, 0)
+			jtx.RequireTxSuccess(t, env.Submit(nft.NFTokenMint(seller, 0).Transferable().Build()))
+			env.Close()
+
+			ask := nft.GetOfferIndex(env, seller)
+			askKey := keylet.NFTokenOffer(seller.ID, env.Seq(seller))
+			jtx.RequireTxSuccess(t, env.Submit(nft.NFTokenCreateSellOffer(seller, tokenID, tx.NewXRPAmount(price-1)).Build()))
+			bid := nft.GetOfferIndex(env, buyer)
+			bidKey := keylet.NFTokenOffer(buyer.ID, env.Seq(buyer))
+			jtx.RequireTxSuccess(t, env.Submit(nft.NFTokenCreateBuyOffer(buyer, tokenID, tx.NewXRPAmount(price), seller).Build()))
+			env.Close()
+
+			reserve := env.ReserveBase() + uint64(env.OwnerCount(buyer))*env.ReserveIncrement()
+			balance, fee := reserve+price, reserve+1
+			setAccountBalance(t, env, buyer, balance)
+			env.SetOpenLedger(tc.open)
+			env.SetViewOpen(tc.open)
+			accept := nft.NFTokenBrokeredSale(broker, ask, bid).BrokerFee(tx.NewXRPAmount(1)).Build()
+			accept.GetCommon().Delegate = buyer.Address
+			accept.GetCommon().Fee = strconv.FormatUint(fee, 10)
+			sellerBefore, brokerBefore := env.Balance(seller), env.Balance(broker)
+			result := env.SubmitSignedWith(accept, buyer)
+
+			require.Equal(t, tc.want, result.Result)
+			require.Equal(t, !tc.open, result.Applied)
+			if tc.open {
+				require.Zero(t, result.Fee)
+			} else {
+				require.Equal(t, fee, result.Fee)
+			}
+			require.Equal(t, balance-result.Fee, env.Balance(buyer))
+			require.Equal(t, sellerBefore, env.Balance(seller))
+			require.Equal(t, brokerBefore, env.Balance(broker))
+			require.True(t, env.LedgerEntryExists(askKey))
+			require.True(t, env.LedgerEntryExists(bidKey))
 		})
 	}
 }

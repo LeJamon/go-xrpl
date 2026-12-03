@@ -82,14 +82,10 @@ func payNFTokenXRP(ctx *tx.ApplyContext, fromID, toID [20]byte, amount uint64) t
 		}
 	}
 
-	if from.Balance < amount {
-		if ctx.Config.IsViewOpen() {
-			return ter.TelFAILED_PROCESSING
-		}
-		return ter.TecFAILED_PROCESSING
+	if result := debitNFTokenXRP(ctx, from, amount); result != ter.TesSUCCESS {
+		return result
 	}
 
-	from.Balance -= amount
 	to.Balance += amount
 	if fromID != ctx.AccountID {
 		if result := ctx.UpdateAccountRoot(fromID, from); result != ter.TesSUCCESS {
@@ -99,6 +95,17 @@ func payNFTokenXRP(ctx *tx.ApplyContext, fromID, toID [20]byte, amount uint64) t
 	if toID != ctx.AccountID {
 		return ctx.UpdateAccountRoot(toID, to)
 	}
+	return ter.TesSUCCESS
+}
+
+func debitNFTokenXRP(ctx *tx.ApplyContext, from *state.AccountRoot, amount uint64) ter.Result {
+	if from.Balance < amount {
+		if ctx.Config.IsViewOpen() {
+			return ter.TelFAILED_PROCESSING
+		}
+		return ter.TecFAILED_PROCESSING
+	}
+	from.Balance -= amount
 	return ter.TesSUCCESS
 }
 
@@ -183,20 +190,15 @@ func (n *NFTokenAcceptOffer) executeBrokeredMode(ctx *tx.ApplyContext, accountID
 		// XRP brokered payment path — deduct from buyer, pay broker + issuer + seller
 		amount := buyOffer.Amount
 
-		// Deduct full amount from buyer's account (funds already checked above)
-		buyerKey := keylet.Account(buyerID)
-		buyerData, err := ctx.View.Read(buyerKey)
-		if err != nil {
+		buyerAccount, err := tx.ReadAccountRoot(ctx.View, buyerID)
+		if err != nil || buyerAccount == nil {
 			return ter.TefINTERNAL
 		}
-		buyerAccount, err := state.ParseAccountRoot(buyerData)
-		if err != nil {
-			return ter.TefINTERNAL
+		if r := debitNFTokenXRP(ctx, buyerAccount, amount); r != ter.TesSUCCESS {
+			return r
 		}
-		buyerAccount.Balance -= amount
-		buyerUpdated, _ := state.SerializeAccountRoot(buyerAccount)
-		if err := ctx.View.Update(buyerKey, buyerUpdated); err != nil {
-			return ter.TefINTERNAL
+		if r := ctx.UpdateAccountRoot(buyerID, buyerAccount); r != ter.TesSUCCESS {
+			return r
 		}
 
 		var issuerCut uint64
