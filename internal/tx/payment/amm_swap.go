@@ -83,9 +83,6 @@ func SwapAssetIn(poolIn, poolOut, assetIn tx.Amount, tfee uint16, fixAMMv1_1 boo
 
 func swapAssetIn(m numberMath, poolIn, poolOut, assetIn tx.Amount, tfee uint16, fixAMMv1_1 bool) tx.Amount {
 	if fixAMMv1_1 {
-		// Every step, including each pool conversion to Number, rounds to
-		// minimize the output.
-
 		// Number::setround(Number::upward)
 		upPoolIn := m.fromAmount(poolIn, state.RoundUpward)
 		numerator := upPoolIn.MulRounded(m.fromAmount(poolOut, state.RoundUpward), state.RoundUpward)
@@ -131,7 +128,6 @@ func swapAssetIn(m numberMath, poolIn, poolOut, assetIn tx.Amount, tfee uint16, 
 // SwapAssetOut calculates how much you must put in to get assetOut from the pool.
 // Formula: in = ((poolIn * poolOut) / (poolOut - assetOut) - poolIn) / feeMult(tfee)
 // With fixAMMv1_1: explicit rounding to favor the AMM (maximize input).
-// All arithmetic is done in IOU-like Number representation to handle mixed XRP/IOU.
 // Reference: rippled AMMHelpers.h swapAssetOut()
 func SwapAssetOut(poolIn, poolOut, assetOut tx.Amount, tfee uint16, fixAMMv1_1 bool) tx.Amount {
 	return swapAssetOut(legacyNumberMath(), poolIn, poolOut, assetOut, tfee, fixAMMv1_1)
@@ -139,9 +135,6 @@ func SwapAssetOut(poolIn, poolOut, assetOut tx.Amount, tfee uint16, fixAMMv1_1 b
 
 func swapAssetOut(m numberMath, poolIn, poolOut, assetOut tx.Amount, tfee uint16, fixAMMv1_1 bool) tx.Amount {
 	if fixAMMv1_1 {
-		// Every step, including each pool conversion to Number, rounds to
-		// maximize the input.
-
 		// Number::setround(Number::upward)
 		upPoolIn := m.fromAmount(poolIn, state.RoundUpward)
 		numerator := upPoolIn.MulRounded(m.fromAmount(poolOut, state.RoundUpward), state.RoundUpward)
@@ -184,7 +177,6 @@ func swapAssetOut(m numberMath, poolIn, poolOut, assetOut tx.Amount, tfee uint16
 	return m.toAmountWithNativeRounding(result, poolIn, state.RoundUpward, state.RoundToNearest)
 }
 
-// poolOutDifference returns pool.out - assetOut computed in the pool amount type.
 func poolOutDifference(m numberMath, poolOut, assetOut tx.Amount, mode state.RoundingMode) tx.Amount {
 	diff, err := poolOut.SubWithNumberContext(assetOut, m.ctx, mode)
 	if err != nil {
@@ -468,8 +460,6 @@ func getAMMOfferStartWithTakerPays(m numberMath, poolIn, poolOut tx.Amount, qual
 // Reference: rippled AMMHelpers.h detail::reduceOffer()
 func reduceOffer(m numberMath, amount tx.Amount) tx.Amount {
 	pct := m.number(9999, -4, state.RoundToNearest)
-	// The conversion and the product both round towards zero, so the result
-	// is below amount or zero.
 	n := m.fromAmount(amount, state.RoundTowardsZero)
 	return m.toAmountWithNativeRounding(
 		n.MulRounded(pct, state.RoundTowardsZero),
