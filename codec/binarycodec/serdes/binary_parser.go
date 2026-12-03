@@ -53,6 +53,7 @@ func NewBinaryParserPreserveRawMPT(d []byte, definitions *definitions.Definition
 	return &BinaryParser{data: d, definitions: definitions, preserveRawMPT: true}
 }
 
+// PreservesRawMPT reports whether MPT wire magnitudes and signed zero survive decoding.
 func (p *BinaryParser) PreservesRawMPT() bool {
 	return p.preserveRawMPT
 }
