@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -52,7 +53,7 @@ func insertNFTokenOfferEntryAtNode(t *testing.T, svc *Service, ownerAddr string,
 		"Amount":            amount,
 		"NFTokenID":         strings.ToUpper(hex.EncodeToString(tokenID[:])),
 		"OwnerNode":         "0",
-		"NFTokenOfferNode":  strconv.FormatUint(offerNode, 10),
+		"NFTokenOfferNode":  strconv.FormatUint(offerNode, 16),
 		"Flags":             flags,
 		"PreviousTxnID":     strings.Repeat("0", 64),
 		"PreviousTxnLgrSeq": uint32(0),
@@ -135,7 +136,11 @@ func TestGetNFTOffers_MultiPageBoundaries(t *testing.T) {
 				for i := range keys {
 					keys[i] = insertNFTokenOfferEntryAtNode(t, svc, owner, uint32(i+1), nftID, "1000000", flags, "", nil, uint64(i/32))
 				}
-				insertNFTDirPages(t, svc, nftID, slices.Collect(slices.Chunk(keys, 32)), sell)
+				pages := slices.Collect(slices.Chunk(keys, 32))
+				for _, page := range pages {
+					slices.SortFunc(page, func(a, b [32]byte) int { return bytes.Compare(a[:], b[:]) })
+				}
+				insertNFTDirPages(t, svc, nftID, pages, sell)
 
 				var marker string
 				for start := 0; start < total; start += limit {
