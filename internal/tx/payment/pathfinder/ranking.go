@@ -41,7 +41,7 @@ func (pf *Pathfinder) ComputePathRanks(maxPaths int) {
 	// Calculate remaining amount needed after default path
 	pf.remainingAmount = payment.ToEitherAmount(convertedAmount)
 	if defaultRC.Result == ter.TesSUCCESS {
-		pf.remainingAmount = pf.remainingAmount.Sub(defaultRC.ActualOut)
+		pf.remainingAmount = pf.remainingAmount.SubWithNumberContext(defaultRC.ActualOut, pf.calculation.numberContext)
 		if pf.remainingAmount.IsNegative() || pf.remainingAmount.IsZero() {
 			// Default path handles everything — no need for explicit paths
 			// Still rank them for informational purposes
@@ -61,22 +61,7 @@ func (pf *Pathfinder) rankMinAmount(maxPaths int) tx.Amount {
 	if pf.convertAll {
 		return largestAmount(pf.dstAmount)
 	}
-	minAmount := pf.dstAmount
-	divisor := int64(maxPaths + 2)
-	if minAmount.IsNative() {
-		if drops := minAmount.Drops(); drops > 0 {
-			return state.NewXRPAmountFromInt(drops / divisor)
-		}
-		return minAmount
-	}
-	if !minAmount.IsZero() && !minAmount.IsNegative() {
-		return minAmount.DivWithNumberContext(
-			state.NewXRPAmountFromInt(divisor),
-			pf.calculation.numberContext,
-			false,
-		)
-	}
-	return minAmount
+	return pf.calculation.numberContext.DivideByInt(pf.dstAmount, int64(maxPaths+2))
 }
 
 // rankPaths evaluates each path and builds the ranked list.
@@ -155,7 +140,7 @@ func (pf *Pathfinder) getPathLiquidity(path []payment.PathStep, minAmount tx.Amo
 
 	// Second pass: test for full remaining liquidity (unless convertAll)
 	if !pf.convertAll {
-		remaining := payment.ToEitherAmount(pf.dstAmount).Sub(rc.ActualOut)
+		remaining := payment.ToEitherAmount(pf.dstAmount).SubWithNumberContext(rc.ActualOut, pf.calculation.numberContext)
 		if !remaining.IsZero() && !remaining.IsNegative() {
 			remainingAmt := payment.FromEitherAmount(remaining)
 			extraRC := payment.RippleCalculate(
@@ -171,7 +156,7 @@ func (pf *Pathfinder) getPathLiquidity(path []payment.PathStep, minAmount tx.Amo
 				pf.calculationOptions()...,
 			)
 			if extraRC.Result == ter.TesSUCCESS {
-				totalLiquidity = totalLiquidity.Add(extraRC.ActualOut)
+				totalLiquidity = totalLiquidity.AddWithNumberContext(extraRC.ActualOut, pf.calculation.numberContext)
 			}
 		}
 	}
@@ -327,7 +312,7 @@ func (pf *Pathfinder) GetBestPaths(maxPaths int, extraPaths [][]payment.PathStep
 
 		if pathsLeft > 1 || (pathsLeft > 0 && rank.Liquidity.Compare(remaining) >= 0) {
 			bestPaths = append(bestPaths, finalPath)
-			remaining = remaining.Sub(rank.Liquidity)
+			remaining = remaining.SubWithNumberContext(rank.Liquidity, pf.calculation.numberContext)
 		} else if pathsLeft == 0 && rank.Liquidity.Compare(dstEither) >= 0 && fullLiquidityPath == nil {
 			fullLiquidityPath = finalPath
 		}
