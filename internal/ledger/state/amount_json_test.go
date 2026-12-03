@@ -206,6 +206,29 @@ func TestAmountFromJSON_IOUErrors(t *testing.T) {
 	}
 }
 
+func TestAmountFromJSON_AllZeroIssuerFormsCanonicalize(t *testing.T) {
+	const zeroIssuer = "rrrrrrrrrrrrrrrrrrrrrhoLvTp"
+	for _, input := range []string{
+		`{"currency":"USD","issuer":"0","value":"5"}`,
+		`{"currency":"USD","issuer":"0000000000000000000000000000000000000000","value":"5"}`,
+		`{"currency":"USD","issuer":"` + zeroIssuer + `","value":"5"}`,
+		`["5","USD","0"]`,
+		`["5","USD","0000000000000000000000000000000000000000"]`,
+		`["5","USD","` + zeroIssuer + `"]`,
+		`"5/USD/0"`,
+	} {
+		t.Run(input, func(t *testing.T) {
+			amount, err := AmountFromJSON(json.RawMessage(input))
+			if err != nil {
+				t.Fatalf("AmountFromJSON(%s): %v", input, err)
+			}
+			if amount.IsNative() || amount.Issuer != zeroIssuer {
+				t.Fatalf("AmountFromJSON(%s) issuer = %q, want %q", input, amount.Issuer, zeroIssuer)
+			}
+		})
+	}
+}
+
 func TestAmountFromJSON_MPT(t *testing.T) {
 	amt, err := AmountFromJSON(json.RawMessage(
 		`{"mpt_issuance_id":"` + testMPTID + `","value":"100"}`))

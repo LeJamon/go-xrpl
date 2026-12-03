@@ -258,12 +258,6 @@ func TestSerializedFieldParseMessageLeafValidation(t *testing.T) {
 			value:   []any{nil, map[string]any{}},
 			message: "Field 'tx_json.Paths[1]' must be a JSON array.",
 		},
-		{
-			name:    "amount with a zero hex issuer",
-			field:   "Amount",
-			value:   map[string]any{"currency": "USD", "issuer": strings.Repeat("0", 40), "value": "1"},
-			message: "Field 'tx_json.Amount' has invalid data.",
-		},
 	}
 
 	defs := binarycodecdefs.Get()
@@ -328,6 +322,30 @@ func TestSerializedFieldParseMessageNormalizesParsedValues(t *testing.T) {
 			field: "LimitAmount",
 			value: map[string]any{"currency": "USD", "issuer": "f51dfc2a09d62cbba1dfbdd4691dac96ad98b90f", "value": "1"},
 			want:  map[string]any{"currency": "USD", "issuer": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK", "value": "1"},
+		},
+		{
+			name:  "amount issuer zero hex",
+			field: "Amount",
+			value: map[string]any{"currency": "USD", "issuer": strings.Repeat("0", 40), "value": "1"},
+			want:  map[string]any{"currency": "USD", "issuer": "rrrrrrrrrrrrrrrrrrrrrhoLvTp", "value": "1"},
+		},
+		{
+			name:  "amount issuer zero shorthand",
+			field: "LimitAmount",
+			value: map[string]any{"currency": "USD", "issuer": "0", "value": "1"},
+			want:  map[string]any{"currency": "USD", "issuer": "rrrrrrrrrrrrrrrrrrrrrhoLvTp", "value": "1"},
+		},
+		{
+			name:  "amount string zero issuer",
+			field: "SendMax",
+			value: "1/USD/0",
+			want:  map[string]any{"currency": "USD", "issuer": "rrrrrrrrrrrrrrrrrrrrrhoLvTp", "value": "1"},
+		},
+		{
+			name:  "amount array zero issuer",
+			field: "DeliverMin",
+			value: []any{"1", "USD", "0"},
+			want:  map[string]any{"currency": "USD", "issuer": "rrrrrrrrrrrrrrrrrrrrrhoLvTp", "value": "1"},
 		},
 		{
 			name:  "path step account and issuer in hex",

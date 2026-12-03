@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -10,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 
-	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	binarycodecdefs "github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
 	binarycodectypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
@@ -143,41 +141,31 @@ func validateSerializedLeaf(
 	case "Int32":
 		return validateInt32(value, path)
 	case "Amount":
-		parseJSONAmount := false
-		switch typed := value.(type) {
-		case string, json.Number:
-			parseJSONAmount = true
-		case map[string]any:
-			_, parseJSONAmount = typed["mpt_issuance_id"]
-			if issuer, ok := typed["issuer"].(string); ok && !parseJSONAmount {
-				if classic, ok := hexAccountToClassic(issuer); ok {
-					typed["issuer"] = classic
-				}
-			}
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return value, fmt.Sprintf("Field '%s' has invalid data.", path)
 		}
-		if parseJSONAmount {
-			raw, err := json.Marshal(value)
-			if err != nil {
-				return value, fmt.Sprintf("Field '%s' has invalid data.", path)
+		amount, err := state.AmountFromJSON(raw)
+		if err != nil {
+			return value, fmt.Sprintf("Field '%s' has invalid data.", path)
+		}
+		switch {
+		case amount.IsNative():
+			value = amount.Value()
+		case amount.IsMPT():
+			value = map[string]any{
+				"value":           amount.Value(),
+				"mpt_issuance_id": amount.MPTIssuanceID(),
 			}
-			amount, err := state.AmountFromJSON(raw)
-			if err != nil {
-				return value, fmt.Sprintf("Field '%s' has invalid data.", path)
+		default:
+			var number any = amount.Value()
+			if object, ok := value.(map[string]any); ok {
+				number = object["value"]
 			}
-			switch {
-			case amount.IsNative():
-				value = amount.Value()
-			case amount.IsMPT():
-				value = map[string]any{
-					"value":           amount.Value(),
-					"mpt_issuance_id": amount.MPTIssuanceID(),
-				}
-			default:
-				value = map[string]any{
-					"value":    amount.Value(),
-					"currency": amount.Currency,
-					"issuer":   amount.Issuer,
-				}
+			value = map[string]any{
+				"value":    number,
+				"currency": amount.Currency,
+				"issuer":   amount.Issuer,
 			}
 		}
 	case "Hash128":
@@ -459,22 +447,6 @@ func signedMagnitude(value int64) (negative bool, magnitude uint64, ok bool) {
 		return true, uint64(-(value + 1)) + 1, true
 	}
 	return false, uint64(value), true
-}
-
-// hexAccountToClassic reads a non-zero 160-bit hex account like base_uint
-// parseHex and returns its classic address. rippled reads an amount issuer
-// with toIssuer, which tries parseHex before base58 (AccountID.cpp:172-181).
-// A zero account is not converted, so it keeps failing as it does today.
-func hexAccountToClassic(text string) (string, bool) {
-	decoded, ok := parseBaseUintHex(text, 20)
-	if !ok || bytes.Equal(decoded, make([]byte, 20)) {
-		return "", false
-	}
-	classic, err := addresscodec.EncodeAccountIDToClassicAddress(decoded)
-	if err != nil {
-		return "", false
-	}
-	return classic, true
 }
 
 // normalizePathSteps reads each path step like STParsedJSON. An account,
