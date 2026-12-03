@@ -32,6 +32,13 @@ func TestComputeBookChangesCanonicalArithmeticAndRendering(t *testing.T) {
 			wantVolumeB: "1e20",
 			wantRate:    "1e-20",
 		},
+		{
+			name:        "quotient above int64 is signed",
+			gets:        "95000000000000000",
+			pays:        "1",
+			wantVolumeB: "1",
+			wantRate:    "-8946744073709552e1",
+		},
 	}
 
 	for _, test := range tests {
@@ -66,7 +73,7 @@ func TestComputeBookChangesCanonicalArithmeticAndRendering(t *testing.T) {
 			changes := result["changes"].([]map[string]any)
 			require.Len(t, changes, 1)
 			change := changes[0]
-			require.Equal(t, "1", change["volume_a"])
+			require.Equal(t, test.gets, change["volume_a"])
 			require.Equal(t, test.wantVolumeB, change["volume_b"])
 			for _, field := range []string{"high", "low", "open", "close"} {
 				require.Equal(t, test.wantRate, change[field], field)
@@ -134,9 +141,10 @@ func TestComputeBookChangesSkipsOverflowingRate(t *testing.T) {
 	}
 	transaction := validBookChangesTxJSON()
 	metadata := map[string]any{"AffectedNodes": []any{
-		modifiedBookOffer(amount("AAA", "2e80"), amount("BBB", "2e-81"), amount("AAA", "1e80"), amount("BBB", "1e-81")),
-		modifiedBookOffer(mpt("3600000000000000000"), amount("USD", "18"), mpt("1800000000000000000"), amount("USD", "9")),
 		modifiedBookOffer(amount("CCC", "4"), amount("DDD", "2"), amount("CCC", "2"), amount("DDD", "1")),
+		modifiedBookOffer(amount("CCC", "2e80"), amount("DDD", "2e-81"), amount("CCC", "1e80"), amount("DDD", "1e-81")),
+		modifiedBookOffer(mpt("3600000000000000000"), amount("USD", "18"), mpt("1800000000000000000"), amount("USD", "9")),
+		modifiedBookOffer(amount("CCC", "3"), amount("DDD", "1"), amount("CCC", "0"), amount("DDD", "0")),
 	}}
 	blob, err := json.Marshal(StoredTransaction{TxJSON: transaction, Meta: metadata})
 	require.NoError(t, err)
@@ -147,11 +155,16 @@ func TestComputeBookChangesSkipsOverflowingRate(t *testing.T) {
 		Transaction: transaction,
 		Metadata:    metadata,
 	}}))
-	changes := result["changes"].([]map[string]any)
-	require.Len(t, changes, 1)
-	require.Equal(t, issuer+"/CCC", changes[0]["currency_a"])
-	require.Equal(t, issuer+"/DDD", changes[0]["currency_b"])
-	require.Equal(t, "2", changes[0]["close"])
+	require.Equal(t, []map[string]any{{
+		"currency_a": issuer + "/CCC",
+		"currency_b": issuer + "/DDD",
+		"volume_a":   "5",
+		"volume_b":   "2",
+		"open":       "2",
+		"high":       "3",
+		"low":        "2",
+		"close":      "3",
+	}}, result["changes"])
 }
 
 func modifiedBookOffer(gets, pays, finalGets, finalPays map[string]any) map[string]any {
