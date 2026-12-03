@@ -1308,3 +1308,62 @@ func TestGetOwnerInfo_WalksOwnerDirectory(t *testing.T) {
 			len(empty.Offers), len(empty.RippleLines))
 	}
 }
+
+func TestGetBookOffers_TransferRateFundingAndDebit(t *testing.T) {
+	tests := []struct {
+		name       string
+		rate       uint32
+		ownerFunds string
+		wantFirst  string
+		wantSecond string
+	}{
+		{name: "quotient below one", rate: 1_002_000_000, ownerFunds: "100", wantFirst: "99.80039920159681", wantSecond: "0"},
+		{name: "quotient above one", rate: 1_002_000_000, ownerFunds: "83.97381398802227", wantFirst: "83.80620158485257", wantSecond: "0"},
+		{name: "rounded debit exhausts owner funds", rate: 1_500_000_001, ownerFunds: "60.00000761500001", wantFirst: "40.00000505", wantSecond: "0"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := newOfferTestService(t)
+
+			issuerAddr, _ := addressFromBytes(t, 0xE0)
+			insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, tc.rate)
+
+			ownerAddr, _ := addressFromBytes(t, 0xE2)
+			insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
+			insertTrustLine(t, svc, ownerAddr, issuerAddr, "USD", tc.ownerFunds)
+
+			insertOffer(t, svc, ownerAddr, 1,
+				tx.NewXRPAmount(10_000_000),
+				state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
+			)
+			insertOffer(t, svc, ownerAddr, 2,
+				tx.NewXRPAmount(20_000_000),
+				state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
+			)
+
+			usd := state.NewIssuedAmountFromFloat64(0, "USD", issuerAddr)
+			thirdParty, _ := addressFromBytes(t, 0xEE)
+			result, err := svc.GetBookOffers(context.Background(), usd, tx.NewXRPAmount(0), thirdParty, "", "current", 10, "", false)
+			if err != nil {
+				t.Fatalf("GetBookOffers: %v", err)
+			}
+			if len(result.Offers) != 2 {
+				t.Fatalf("expected 2 offers, got %d", len(result.Offers))
+			}
+
+			value := func(v any) string {
+				m, ok := v.(map[string]string)
+				if !ok {
+					t.Fatalf("funded amount is %T, want IOU map", v)
+				}
+				return m["value"]
+			}
+			if got := value(result.Offers[0].TakerGetsFunded); got != tc.wantFirst {
+				t.Errorf("first taker_gets_funded = %s, want %s", got, tc.wantFirst)
+			}
+			if got := value(result.Offers[1].TakerGetsFunded); got != tc.wantSecond {
+				t.Errorf("second taker_gets_funded = %s, want %s", got, tc.wantSecond)
+			}
+		})
+	}
+}
