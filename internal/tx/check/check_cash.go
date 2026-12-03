@@ -74,7 +74,7 @@ func (c *CheckCash) Validate() error {
 		if badMPTAsset(*c.Amount) {
 			return ter.Errorf(ter.TemBAD_CURRENCY, "invalid MPT issuance")
 		}
-		if !c.Amount.IsNative() && c.Amount.Currency == "XRP" {
+		if !c.Amount.IsNative() && tx.IsBadCurrency(c.Amount.Currency) {
 			return ter.Errorf(ter.TemBAD_CURRENCY, "invalid currency")
 		}
 	}
@@ -86,7 +86,7 @@ func (c *CheckCash) Validate() error {
 		if badMPTAsset(*c.DeliverMin) {
 			return ter.Errorf(ter.TemBAD_CURRENCY, "invalid MPT issuance")
 		}
-		if !c.DeliverMin.IsNative() && c.DeliverMin.Currency == "XRP" {
+		if !c.DeliverMin.IsNative() && tx.IsBadCurrency(c.DeliverMin.Currency) {
 			return ter.Errorf(ter.TemBAD_CURRENCY, "invalid currency")
 		}
 	}
