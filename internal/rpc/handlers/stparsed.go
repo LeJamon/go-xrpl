@@ -204,10 +204,29 @@ func validateSerializedLeaf(
 		if len(items) == 0 {
 			return value, ""
 		}
-		if fieldType == "PathSet" {
-			if message := normalizePathSteps(items, path); message != "" {
-				return value, message
+		if len(items) > binarycodectypes.MaxJSONArrayElements {
+			return value, fmt.Sprintf("Field '%s' exceeds allowed JSON array size of %d elements per field.", path, binarycodectypes.MaxJSONArrayElements)
+		}
+		if fieldType == "Vector256" {
+			for i, item := range items {
+				text, ok := item.(string)
+				if !ok {
+					if _, n, integer := integerNumericValue(item); !integer || n != 0 {
+						return value, fmt.Sprintf("Field '%s' has invalid data.", path)
+					}
+					text = "0"
+				}
+				text, _, _ = strings.Cut(text, "\x00")
+				hash, ok := parseUint256Hex(text)
+				if !ok {
+					return value, fmt.Sprintf("Field '%s' has invalid data.", path)
+				}
+				items[i] = strings.ToUpper(hex.EncodeToString(hash[:]))
 			}
+			return items, ""
+		}
+		if message := normalizePathSteps(items, path); message != "" {
+			return value, message
 		}
 	}
 

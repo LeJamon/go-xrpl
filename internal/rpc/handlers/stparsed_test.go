@@ -59,6 +59,12 @@ func TestSerializedFieldParseMessageLeafValidation(t *testing.T) {
 			message: "Field 'tx_json.InvoiceID' has invalid data.",
 		},
 		{
+			name:    "an empty vector element is not a hash",
+			field:   "CredentialIDs",
+			value:   []any{""},
+			message: "Field 'tx_json.CredentialIDs' has invalid data.",
+		},
+		{
 			name:    "UInt8 string with a digit prefix and trailing text",
 			field:   "TickSize",
 			value:   "0x05",
@@ -257,6 +263,12 @@ func TestSerializedFieldParseMessageNormalizesParsedValues(t *testing.T) {
 		{name: "Hash192 zero", field: "MPTokenIssuanceID", value: "0", want: strings.Repeat("0", 48)},
 		{name: "Hash256 empty string", field: "InvoiceID", value: "", want: strings.Repeat("0", 64)},
 		{name: "Hash256 zero", field: "VaultID", value: "0", want: strings.Repeat("0", 64)},
+		{
+			name:  "vector of zero hashes",
+			field: "CredentialIDs",
+			value: []any{"0", json.Number("-0"), "0\x00tail"},
+			want:  []any{strings.Repeat("0", 64), strings.Repeat("0", 64), strings.Repeat("0", 64)},
+		},
 		{name: "odd-length blob", field: "Domain", value: "616", want: "0616"},
 		{name: "single digit blob", field: "Domain", value: "A", want: "0A"},
 		{name: "even-length blob", field: "Domain", value: "6162", want: "6162"},
