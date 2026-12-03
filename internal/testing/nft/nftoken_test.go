@@ -17,6 +17,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/testing/trustset"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/account"
+	"github.com/LeJamon/go-xrpl/internal/tx/engine"
 	"github.com/LeJamon/go-xrpl/internal/tx/nftoken"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
@@ -3337,6 +3338,24 @@ func TestNFTokenAcceptOfferMinterTrustLineCheckedOnlyInPreclaim(t *testing.T) {
 						if enforce && !createTrustLines {
 							want = tc.enforceCode
 						}
+						common := accept.GetCommon()
+						common.Fee = fmt.Sprintf("%d", env.BaseFee())
+						sequence := env.Seq(submitter)
+						common.Sequence = &sequence
+						env.SignWith(accept, submitter)
+						hash, err := tx.ComputeTransactionHash(accept)
+						require.NoError(t, err)
+						preclaimEngine := engine.NewEngine(env.Ledger(), tx.EngineConfig{
+							BaseFee:                   env.BaseFee(),
+							ReserveBase:               env.ReserveBase(),
+							ReserveIncrement:          env.ReserveIncrement(),
+							LedgerSequence:            env.LedgerSeq(),
+							ParentCloseTime:           protocol.ToRippleTime(env.Ledger().ParentCloseTime()),
+							Rules:                     env.Rules(),
+							OpenLedger:                true,
+							SkipSignatureVerification: true,
+						})
+						require.Equal(t, want, preclaimEngine.Preclaim(accept, hash).String())
 						result := env.Submit(accept)
 						require.Equal(t, want, result.Code)
 						require.True(t, result.Applied)

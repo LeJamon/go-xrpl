@@ -107,16 +107,11 @@ func payNFTokenXRP(ctx *tx.ApplyContext, fromID, toID [20]byte, amount uint64) t
 // ---------------------------------------------------------------------------
 
 // executeBrokeredMode handles the doApply part of brokered NFToken sales.
-// All preclaim checks have already been done in Apply().
 // Reference: rippled NFTokenAcceptOffer.cpp doApply (brokered mode)
 func (n *NFTokenAcceptOffer) executeBrokeredMode(ctx *tx.ApplyContext, accountID [20]byte,
-	buyOffer, sellOffer *state.NFTokenOfferData, buyOfferKey, sellOfferKey keylet.Keylet,
-	normalizedBrokerFee *tx.Amount) ter.Result {
+	buyOffer, sellOffer *state.NFTokenOfferData, buyOfferKey, sellOfferKey keylet.Keylet) ter.Result {
 	sellerID := sellOffer.Owner
 	buyerID := buyOffer.Owner
-
-	// Buyer/acceptor funds were already verified in preclaim (Apply steps 3/4),
-	// matching rippled which checks funds for both XRP and IOU before doApply.
 
 	// Delete both offers FIRST, matching rippled's doApply order. A failed
 	// deletion is tecINTERNAL (rippled returns the same); adjust owner counts
@@ -149,12 +144,14 @@ func (n *NFTokenAcceptOffer) executeBrokeredMode(ctx *tx.ApplyContext, accountID
 		}
 
 		// Step 1: Pay broker fee
-		if normalizedBrokerFee != nil && !normalizedBrokerFee.IsZero() {
-			if r := payIOU(ctx, buyerID, accountID, *normalizedBrokerFee); r != ter.TesSUCCESS {
+		if n.NFTokenBrokerFee != nil {
+			brokerFee := *n.NFTokenBrokerFee
+			brokerFee.Currency = buyAmount.Currency
+			if r := payIOU(ctx, buyerID, accountID, brokerFee); r != ter.TesSUCCESS {
 				return r
 			}
 			buyAmount, _ = buyAmount.SubWithNumberContext(
-				*normalizedBrokerFee,
+				brokerFee,
 				ctx.NumberContext(),
 				state.RoundToNearest,
 			)
@@ -272,8 +269,6 @@ func (n *NFTokenAcceptOffer) acceptNFTokenSellOfferDirect(ctx *tx.ApplyContext, 
 	transferFee := getNFTTransferFee(sellOffer.NFTokenID)
 	nftIssuerID := getNFTIssuer(sellOffer.NFTokenID)
 
-	// Acceptor funds were already verified in preclaim (Apply step 4).
-
 	// Delete offer FIRST, matching rippled's doApply order; a failed deletion is
 	// tecINTERNAL. Offer data is already parsed into sellOffer.
 	if err := deleteTokenOffer(ctx.View, sellOfferKey); err != nil {
@@ -360,8 +355,6 @@ func (n *NFTokenAcceptOffer) acceptNFTokenBuyOfferDirect(ctx *tx.ApplyContext, a
 	buyerID := buyOffer.Owner
 	transferFee := getNFTTransferFee(buyOffer.NFTokenID)
 	nftIssuerID := getNFTIssuer(buyOffer.NFTokenID)
-
-	// Buyer funds were already verified in preclaim (Apply step 3).
 
 	// Delete offer FIRST, matching rippled's doApply order; a failed deletion is
 	// tecINTERNAL. Offer data is already parsed into buyOffer.

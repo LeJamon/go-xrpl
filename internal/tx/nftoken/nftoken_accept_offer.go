@@ -107,24 +107,13 @@ func (n *NFTokenAcceptOffer) RequiredAmendments() [][32]byte {
 	return nil
 }
 
-// Preclaim loads both offers so that a pre-fixCleanup3_1_3 tecEXPIRED is
-// deferred on a retry pass instead of being committed from Apply.
-func (n *NFTokenAcceptOffer) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) ter.Result {
-	for _, offerID := range []string{n.NFTokenBuyOffer, n.NFTokenSellOffer} {
-		if offerID == "" {
-			continue
-		}
-		if _, _, _, result := loadAcceptOffer(view, offerID, config.ParentCloseTime, config.RequireRules()); result != ter.TesSUCCESS {
-			return result
-		}
-	}
-	return ter.TesSUCCESS
-}
-
 // loadAcceptOffer reads an offer named by the transaction. Before
 // fixCleanup3_1_3 an expired offer fails with tecEXPIRED; afterwards it is
 // returned with expired set so that Apply deletes it.
 func loadAcceptOffer(view state.ReadOnlyLedgerView, offerID string, closeTime uint32, rules *amendment.Rules) (*state.NFTokenOfferData, keylet.Keylet, bool, ter.Result) {
+	if offerID == "" {
+		return nil, keylet.Keylet{}, false, ter.TesSUCCESS
+	}
 	idBytes, err := hex.DecodeString(offerID)
 	if err != nil || len(idBytes) != 32 {
 		return nil, keylet.Keylet{}, false, ter.TemINVALID
@@ -151,41 +140,19 @@ func loadAcceptOffer(view state.ReadOnlyLedgerView, offerID string, closeTime ui
 	return offer, key, expired, ter.TesSUCCESS
 }
 
-// Reference: rippled NFTokenAcceptOffer.cpp preclaim + doApply
-// IMPORTANT: Check order must match rippled's preclaim exactly:
-//  1. Load offers (existence, expiration, negative amount)
-//  2. Brokered mode header checks (tokenID/issue match, sell>buy, destinations, broker fee)
-//  3. Buy offer checks (type, own offer, ownership, fund, auth)
-//  4. Sell offer checks (type, own offer, ownership, fund, auth)
-//  5. Transfer fee issuer checks
-func (n *NFTokenAcceptOffer) Apply(ctx *tx.ApplyContext) ter.Result {
-	ctx.Log.Trace("nftoken accept offer apply",
-		"account", n.Account,
-		"buyOffer", n.NFTokenBuyOffer,
-		"sellOffer", n.NFTokenSellOffer,
-		"brokerFee", n.NFTokenBrokerFee,
-	)
-
-	accountID := ctx.AccountID
-
-	var buyOffer, sellOffer *state.NFTokenOfferData
-	var buyOfferKey, sellOfferKey keylet.Keylet
-	var buyOfferExpired, sellOfferExpired bool
-	var normalizedBrokerFee *tx.Amount
-	closeTime := ctx.Config.ParentCloseTime
-	if n.NFTokenBuyOffer != "" {
-		var result ter.Result
-		buyOffer, buyOfferKey, buyOfferExpired, result = loadAcceptOffer(ctx.View, n.NFTokenBuyOffer, closeTime, ctx.Rules())
-		if result != ter.TesSUCCESS {
-			return result
-		}
+func (n *NFTokenAcceptOffer) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) ter.Result {
+	rules := config.RequireRules()
+	buyOffer, _, _, result := loadAcceptOffer(view, n.NFTokenBuyOffer, config.ParentCloseTime, rules)
+	if result != ter.TesSUCCESS {
+		return result
 	}
-	if n.NFTokenSellOffer != "" {
-		var result ter.Result
-		sellOffer, sellOfferKey, sellOfferExpired, result = loadAcceptOffer(ctx.View, n.NFTokenSellOffer, closeTime, ctx.Rules())
-		if result != ter.TesSUCCESS {
-			return result
-		}
+	sellOffer, _, _, result := loadAcceptOffer(view, n.NFTokenSellOffer, config.ParentCloseTime, rules)
+	if result != ter.TesSUCCESS {
+		return result
+	}
+	accountID, err := state.DecodeAccountID(n.Account)
+	if err != nil {
+		return ter.TemBAD_SRC_ACCOUNT
 	}
 
 	// --- Step 2: Brokered mode header checks ---
@@ -267,7 +234,6 @@ func (n *NFTokenAcceptOffer) Apply(ctx *tx.ApplyContext) ter.Result {
 					return ter.TecNFTOKEN_BUY_SELL_MISMATCH
 				}
 				brokerFeeIOU.Currency = buyAmount.Currency
-				normalizedBrokerFee = &brokerFeeIOU
 				sellAmount, err := offerIOUToAmount(sellOffer)
 				if err != nil {
 					return ter.TecINTERNAL
@@ -277,7 +243,7 @@ func (n *NFTokenAcceptOffer) Apply(ctx *tx.ApplyContext) ter.Result {
 				}
 				remainder, _ := buyAmount.SubWithNumberContext(
 					brokerFeeIOU,
-					ctx.NumberContext(),
+					config.NumberContext(),
 					state.RoundToNearest,
 				)
 				if sellAmount.Compare(remainder) > 0 {
@@ -286,14 +252,14 @@ func (n *NFTokenAcceptOffer) Apply(ctx *tx.ApplyContext) ter.Result {
 			}
 
 			// Broker trustline authorization + deep freeze check (fixEnforceNFTokenTrustlineV2)
-			if !n.NFTokenBrokerFee.IsNative() && ctx.Rules().Enabled(amendment.FeatureFixEnforceNFTokenTrustlineV2) {
+			if !n.NFTokenBrokerFee.IsNative() && rules.Enabled(amendment.FeatureFixEnforceNFTokenTrustlineV2) {
 				brokerFeeIssuerID, err := state.DecodeAccountID(n.NFTokenBrokerFee.Issuer)
 				if err == nil {
-					if r := checkNFTTrustlineAuthorized(ctx.View, accountID, n.NFTokenBrokerFee.Currency, brokerFeeIssuerID); r != ter.TesSUCCESS {
+					if r := checkNFTTrustlineAuthorized(view, accountID, n.NFTokenBrokerFee.Currency, brokerFeeIssuerID); r != ter.TesSUCCESS {
 						return r
 					}
 					// Reference: rippled NFTokenAcceptOffer.cpp preclaim lines 176-182
-					if r := checkNFTTrustlineDeepFrozen(ctx.View, accountID, n.NFTokenBrokerFee.Currency, brokerFeeIssuerID, ctx.Rules()); r != ter.TesSUCCESS {
+					if r := checkNFTTrustlineDeepFrozen(view, accountID, n.NFTokenBrokerFee.Currency, brokerFeeIssuerID, rules); r != ter.TesSUCCESS {
 						return r
 					}
 				}
@@ -316,7 +282,7 @@ func (n *NFTokenAcceptOffer) Apply(ctx *tx.ApplyContext) ter.Result {
 
 		// Ownership check (non-brokered only)
 		if sellOffer == nil {
-			if _, _, _, found := findToken(ctx.View, accountID, buyOffer.NFTokenID); !found {
+			if _, _, _, found := findToken(view, accountID, buyOffer.NFTokenID); !found {
 				return ter.TecNO_PERMISSION
 			}
 		}
@@ -334,25 +300,25 @@ func (n *NFTokenAcceptOffer) Apply(ctx *tx.ApplyContext) ter.Result {
 		if err != nil {
 			return ter.TecINTERNAL
 		}
-		funds := mptutil.AccountFunds(ctx.PreclaimLedger(), buyOffer.Owner, needed, true, ctx.Config.Fees())
+		funds := mptutil.AccountFunds(view, buyOffer.Owner, needed, true, config.Fees())
 		if funds.Compare(needed) < 0 {
 			return ter.TecINSUFFICIENT_FUNDS
 		}
 
 		// Trust line authorization checks (fixEnforceNFTokenTrustlineV2)
-		if buyOffer.AmountIOU != nil && ctx.Rules().Enabled(amendment.FeatureFixEnforceNFTokenTrustlineV2) {
+		if buyOffer.AmountIOU != nil && rules.Enabled(amendment.FeatureFixEnforceNFTokenTrustlineV2) {
 			currency := buyOffer.AmountIOU.Currency
 			issuerID := buyOffer.AmountIOU.Issuer
-			if r := checkNFTTrustlineAuthorized(ctx.View, buyOffer.Owner, currency, issuerID); r != ter.TesSUCCESS {
+			if r := checkNFTTrustlineAuthorized(view, buyOffer.Owner, currency, issuerID); r != ter.TesSUCCESS {
 				return r
 			}
 			// Direct buy offer: seller (acceptor) must be authorized + deep freeze check
 			if sellOffer == nil {
-				if r := checkNFTTrustlineAuthorized(ctx.View, accountID, currency, issuerID); r != ter.TesSUCCESS {
+				if r := checkNFTTrustlineAuthorized(view, accountID, currency, issuerID); r != ter.TesSUCCESS {
 					return r
 				}
 				// Reference: rippled NFTokenAcceptOffer.cpp preclaim lines 255-261
-				if r := checkNFTTrustlineDeepFrozen(ctx.View, accountID, currency, issuerID, ctx.Rules()); r != ter.TesSUCCESS {
+				if r := checkNFTTrustlineDeepFrozen(view, accountID, currency, issuerID, rules); r != ter.TesSUCCESS {
 					return r
 				}
 			}
@@ -364,18 +330,16 @@ func (n *NFTokenAcceptOffer) Apply(ctx *tx.ApplyContext) ter.Result {
 	if sellOffer != nil {
 		// Type check
 		if sellOffer.Flags&lsfSellNFToken == 0 {
-			ctx.Log.Warn("nftoken accept offer: sell offer is actually a buy offer")
 			return ter.TecNFTOKEN_OFFER_TYPE_MISMATCH
 		}
 
 		// Cannot accept your own offer
 		if sellOffer.Owner == accountID {
-			ctx.Log.Warn("nftoken accept offer: cannot accept own sell offer")
 			return ter.TecCANT_ACCEPT_OWN_NFTOKEN_OFFER
 		}
 
 		// Seller must own the token
-		if _, _, _, found := findToken(ctx.View, sellOffer.Owner, sellOffer.NFTokenID); !found {
+		if _, _, _, found := findToken(view, sellOffer.Owner, sellOffer.NFTokenID); !found {
 			return ter.TecNO_PERMISSION
 		}
 
@@ -386,54 +350,26 @@ func (n *NFTokenAcceptOffer) Apply(ctx *tx.ApplyContext) ter.Result {
 			}
 		}
 
-		// Fund check: the acceptor (buyer of the NFT) must have sufficient funds.
-		// Only checked in direct mode (buyOffer == nil); in brokered mode the buy
-		// offer already covers the sell price. The XRP path is checked here rather
-		// than deferred to doApply.
-		// Reference: rippled NFTokenAcceptOffer.cpp preclaim.
-		if sellOffer.AmountIOU != nil {
-			if buyOffer == nil {
-				sellAmount, err := offerIOUToAmount(sellOffer)
-				if err != nil {
-					return ter.TecINTERNAL
-				}
-				funds := mptutil.AccountFunds(ctx.PreclaimLedger(), accountID, sellAmount, true, ctx.Config.Fees())
-				if funds.Compare(sellAmount) < 0 {
-					return ter.TecINSUFFICIENT_FUNDS
-				}
+		if buyOffer == nil {
+			needed, err := offerIOUToAmount(sellOffer)
+			if err != nil {
+				return ter.TecINTERNAL
 			}
-		} else {
-			// XRP sell offer: in direct mode (buyOffer == nil) the acceptor needs
-			// enough liquid XRP (matching accountFunds with `!bo`).
-			if buyOffer == nil {
-				needed := tx.NewXRPAmount(int64(sellOffer.Amount))
-				account, result := ctx.PreclaimAccount()
-				if result != ter.TesSUCCESS {
-					return result
-				}
-				reserve, ok := ctx.AccountReserveAmountFor(account, account.OwnerCount)
-				if !ok {
-					return ter.TefINTERNAL
-				}
-				liquid, ok := tx.LiquidXRP(account.Balance, reserve)
-				if !ok {
-					return ter.TefINTERNAL
-				}
-				if liquid < uint64(needed.Drops()) {
-					return ter.TecINSUFFICIENT_FUNDS
-				}
+			funds := mptutil.AccountFunds(view, accountID, needed, true, config.Fees())
+			if funds.Compare(needed) < 0 {
+				return ter.TecINSUFFICIENT_FUNDS
 			}
 		}
 
 		// Trust line authorization checks (fixEnforceNFTokenTrustlineV2)
-		if sellOffer.AmountIOU != nil && ctx.Rules().Enabled(amendment.FeatureFixEnforceNFTokenTrustlineV2) {
+		if sellOffer.AmountIOU != nil && rules.Enabled(amendment.FeatureFixEnforceNFTokenTrustlineV2) {
 			currency := sellOffer.AmountIOU.Currency
 			issuerID := sellOffer.AmountIOU.Issuer
-			if r := checkNFTTrustlineAuthorized(ctx.View, sellOffer.Owner, currency, issuerID); r != ter.TesSUCCESS {
+			if r := checkNFTTrustlineAuthorized(view, sellOffer.Owner, currency, issuerID); r != ter.TesSUCCESS {
 				return r
 			}
 			if buyOffer == nil {
-				if r := checkNFTTrustlineAuthorized(ctx.View, accountID, currency, issuerID); r != ter.TesSUCCESS {
+				if r := checkNFTTrustlineAuthorized(view, accountID, currency, issuerID); r != ter.TesSUCCESS {
 					return r
 				}
 			}
@@ -444,71 +380,57 @@ func (n *NFTokenAcceptOffer) Apply(ctx *tx.ApplyContext) ter.Result {
 		if sellOffer.AmountIOU != nil {
 			currency := sellOffer.AmountIOU.Currency
 			issuerID := sellOffer.AmountIOU.Issuer
-			if r := checkNFTTrustlineDeepFrozen(ctx.View, sellOffer.Owner, currency, issuerID, ctx.Rules()); r != ter.TesSUCCESS {
+			if r := checkNFTTrustlineDeepFrozen(view, sellOffer.Owner, currency, issuerID, rules); r != ter.TesSUCCESS {
 				return r
 			}
 		}
 	}
 
-	// --- Step 5: Transfer fee issuer checks ---
-	// Reference: rippled NFTokenAcceptOffer.cpp preclaim lines 358-392
-	var tokenID [32]byte
-	if buyOffer != nil {
-		tokenID = buyOffer.NFTokenID
-	} else if sellOffer != nil {
-		tokenID = sellOffer.NFTokenID
+	offer := buyOffer
+	if offer == nil {
+		offer = sellOffer
 	}
-
-	transferFee := getNFTTransferFee(tokenID)
-	if transferFee != 0 {
-		nftMinterID := getNFTIssuer(tokenID)
-
-		// Determine the offer amount
-		var offerAmount *tx.Amount
-		if buyOffer != nil && buyOffer.AmountIOU != nil {
-			amt, err := offerIOUToAmount(buyOffer)
-			if err != nil {
-				return ter.TecINTERNAL
-			}
-			offerAmount = &amt
-		} else if sellOffer != nil && sellOffer.AmountIOU != nil {
-			amt, err := offerIOUToAmount(sellOffer)
-			if err != nil {
-				return ter.TecINTERNAL
-			}
-			offerAmount = &amt
+	if offer == nil {
+		return ter.TecINTERNAL
+	}
+	amount := offer.AmountIOU
+	if amount == nil || getNFTTransferFee(offer.NFTokenID) == 0 {
+		return ter.TesSUCCESS
+	}
+	minter := getNFTIssuer(offer.NFTokenID)
+	if rules.Enabled(amendment.FeatureFixEnforceNFTokenTrustline) &&
+		getNFTFlagsFromID(offer.NFTokenID)&NFTokenFlagTrustLine == 0 && minter != amount.Issuer {
+		line, _ := view.Read(keylet.Line(minter, amount.Issuer, amount.Currency))
+		if line == nil {
+			return ter.TecNO_LINE
 		}
-
-		if offerAmount != nil && !offerAmount.IsNative() {
-			// fixEnforceNFTokenTrustline: issuer trust line check
-			if ctx.Rules().Enabled(amendment.FeatureFixEnforceNFTokenTrustline) {
-				nftFlags := getNFTFlagsFromID(tokenID)
-				if nftFlags&NFTokenFlagTrustLine == 0 {
-					iouIssuerID, err := state.DecodeAccountID(offerAmount.Issuer)
-					if err == nil && nftMinterID != iouIssuerID {
-						trustLineKey := keylet.Line(nftMinterID, iouIssuerID, offerAmount.Currency)
-						trustLineData, _ := ctx.View.Read(trustLineKey)
-						if trustLineData == nil {
-							return ter.TecNO_LINE
-						}
-					}
-				}
-			}
-
-			// fixEnforceNFTokenTrustlineV2: issuer auth + deep freeze check
-			if ctx.Rules().Enabled(amendment.FeatureFixEnforceNFTokenTrustlineV2) {
-				iouIssuerID, err := state.DecodeAccountID(offerAmount.Issuer)
-				if err == nil {
-					if r := checkNFTTrustlineAuthorized(ctx.View, nftMinterID, offerAmount.Currency, iouIssuerID); r != ter.TesSUCCESS {
-						return r
-					}
-					// Reference: rippled NFTokenAcceptOffer.cpp preclaim lines 387-390
-					if r := checkNFTTrustlineDeepFrozen(ctx.View, nftMinterID, offerAmount.Currency, iouIssuerID, ctx.Rules()); r != ter.TesSUCCESS {
-						return r
-					}
-				}
-			}
+	}
+	if rules.Enabled(amendment.FeatureFixEnforceNFTokenTrustlineV2) {
+		if result := checkNFTTrustlineAuthorized(view, minter, amount.Currency, amount.Issuer); result != ter.TesSUCCESS {
+			return result
 		}
+		return checkNFTTrustlineDeepFrozen(view, minter, amount.Currency, amount.Issuer, rules)
+	}
+	return ter.TesSUCCESS
+}
+
+func (n *NFTokenAcceptOffer) Apply(ctx *tx.ApplyContext) ter.Result {
+	ctx.Log.Trace("nftoken accept offer apply",
+		"account", n.Account,
+		"buyOffer", n.NFTokenBuyOffer,
+		"sellOffer", n.NFTokenSellOffer,
+		"brokerFee", n.NFTokenBrokerFee,
+	)
+
+	accountID := ctx.AccountID
+
+	buyOffer, buyOfferKey, buyOfferExpired, result := loadAcceptOffer(ctx.View, n.NFTokenBuyOffer, ctx.Config.ParentCloseTime, ctx.Rules())
+	if result != ter.TesSUCCESS {
+		return result
+	}
+	sellOffer, sellOfferKey, sellOfferExpired, result := loadAcceptOffer(ctx.View, n.NFTokenSellOffer, ctx.Config.ParentCloseTime, ctx.Rules())
+	if result != ter.TesSUCCESS {
+		return result
 	}
 
 	// --- fixCleanup3_1_3: delete any expired offers and fail with tecEXPIRED ---
@@ -533,8 +455,7 @@ func (n *NFTokenAcceptOffer) Apply(ctx *tx.ApplyContext) ter.Result {
 	// --- Dispatch to mode-specific doApply ---
 	// Brokered mode (both offers)
 	if buyOffer != nil && sellOffer != nil {
-		return n.executeBrokeredMode(ctx, accountID, buyOffer, sellOffer, buyOfferKey, sellOfferKey,
-			normalizedBrokerFee)
+		return n.executeBrokeredMode(ctx, accountID, buyOffer, sellOffer, buyOfferKey, sellOfferKey)
 	}
 
 	// Direct mode - sell offer only

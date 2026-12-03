@@ -70,7 +70,7 @@ func checkNFTTrustlineAuthorized(view tx.ReadOnlyLedgerView, accountID [20]byte,
 // the asset issuer is deep-frozen. Returns tecFROZEN if either side has set
 // deep freeze. Gated behind featureDeepFreeze.
 // Reference: rippled NFTokenUtils.cpp nft::checkTrustlineDeepFrozen()
-func checkNFTTrustlineDeepFrozen(view tx.LedgerView, accountID [20]byte, currency string, issuerID [20]byte, rules *amendment.Rules) ter.Result {
+func checkNFTTrustlineDeepFrozen(view tx.ReadOnlyLedgerView, accountID [20]byte, currency string, issuerID [20]byte, rules *amendment.Rules) ter.Result {
 	if rules == nil || !rules.DeepFreezeEnabled() {
 		return ter.TesSUCCESS
 	}
