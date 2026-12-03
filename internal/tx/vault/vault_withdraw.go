@@ -252,9 +252,6 @@ func (v *VaultWithdraw) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineCon
 	return ter.TesSUCCESS
 }
 
-// canWithdrawShares runs canWithdraw on the asset amount a share-denominated
-// Amount redeems. Only Number overflow in the conversion or in canWithdraw is
-// recovered, as tecPATH_DRY.
 func (v *VaultWithdraw) canWithdrawShares(
 	view tx.ReadOnlyLedgerView,
 	vd *vaultData,
@@ -397,9 +394,8 @@ func (v *VaultWithdraw) withdrawalAmounts(
 			return assetsTotalN, availN, assetsWithdrawnN, 0, fix320, ter.TecPRECISION_LOSS
 		}
 	}
-	// An integral payout must fit its amount type: past int64 the conversion
-	// overflows (tecPATH_DRY via the Apply recover), and native drops above the
-	// XRP cap are an unrecoverable amount-construction failure.
+	// An int64 overflow returns tecPATH_DRY. Exceeding the XRP cap within
+	// int64 is an amount-construction failure and returns tefEXCEPTION.
 	if integral {
 		units := assetsWithdrawnN.ToInt64WithMode(state.RoundTowardsZero)
 		if asset.IsNative() && aboveNativeMax(units) {
