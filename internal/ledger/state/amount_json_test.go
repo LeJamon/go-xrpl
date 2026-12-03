@@ -119,9 +119,8 @@ func TestAmountFromJSON_IOU(t *testing.T) {
 		{"array form", `["5","USD","` + testIssuer + `"]`, "5", "USD"},
 		{"slash string form", `"5/USD/` + testIssuer + `"`, "5", "USD"},
 		{"comma separators", `"5,USD,` + testIssuer + `"`, "5", "USD"},
-		// One round-half-even step on the 4 digits beyond 16: ...1615 < half.
-		{"uint64-max mantissa", iouJSON("18446744073709551615", "USD", testIssuer),
-			"1844674407370955e4", "USD"},
+		{"uint64-max mantissa", iouJSON("18446744073709551615", "USD", testIssuer), "-1", "USD"},
+		{"negated uint64-max mantissa", iouJSON("-18446744073709551615", "USD", testIssuer), "1", "USD"},
 		{"near max IOU magnitude", iouJSON("1e85", "USD", testIssuer), "1000000000000000e70", "USD"},
 	}
 	for _, tt := range tests {

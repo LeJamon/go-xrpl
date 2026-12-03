@@ -278,6 +278,12 @@ func TestSerializedFieldParseMessageNormalizesParsedValues(t *testing.T) {
 		value any
 		want  any
 	}{
+		{
+			name:  "zero MPT issuance ID",
+			field: "Amount",
+			value: map[string]any{"mpt_issuance_id": "0", "value": "1"},
+			want:  map[string]any{"mpt_issuance_id": strings.Repeat("0", 48), "value": "1"},
+		},
 		{name: "Hash128 empty string", field: "EmailHash", value: "", want: strings.Repeat("0", 32)},
 		{name: "Hash128 zero", field: "EmailHash", value: "0", want: strings.Repeat("0", 32)},
 		{name: "Hash160 zero", field: "TakerPaysCurrency", value: "0", want: strings.Repeat("0", 40)},

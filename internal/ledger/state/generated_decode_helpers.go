@@ -92,11 +92,7 @@ func decodeLedgerAmountTyped(value, currency, issuer, mptID string) (Amount, err
 	if err != nil {
 		return Amount{}, err
 	}
-	mantissa, exponent := reduceIOUMantissa(parts.mantissa, parts.exponent)
-	if parts.negative {
-		mantissa = -mantissa
-	}
-	return NewIssuedAmountFromValue(mantissa, exponent, currency, EncodeAccountIDSafe(issuerID)), nil
+	return parts.issuedAmount(currency, EncodeAccountIDSafe(issuerID)), nil
 }
 
 func nonNegativeNativeDrops(field string, amount Amount) (uint64, error) {
