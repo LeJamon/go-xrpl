@@ -213,3 +213,26 @@ func TestStandardReplayYieldedDrainParkedOnMemoryIsNotRescheduled(t *testing.T) 
 	require.True(t, r.catchupReplay.standardReplay.memoryWait)
 	require.Empty(t, r.catchupReplay.standardReplayDrainWake)
 }
+
+func TestStandardReplayMemoryWakeBeforeDrainRelease(t *testing.T) {
+	r, _, _, _ := makeRouter(t)
+	r.catchupReplay.standardReplay = standardReplayPipeline{
+		phase: standardReplayPivotReady, generation: 1, anchorSeq: 10, targetSeq: 20,
+		entries: map[uint32]*standardReplayEntry{11: {readyAt: time.Now()}},
+	}
+	owner := r.catchupReplay.beginStandardReplayDrain()
+	require.NotNil(t, owner)
+	r.catchupReplay.acquisitionMu.Lock()
+	r.catchupReplay.releaseStandardReplayDrainLocked()
+	r.catchupReplay.markStandardReplayMemoryWaitLocked(standardReplayMemoryWaitProcessing, standardReplayProcessingBytes)
+	owner.memoryWait = true
+	r.catchupReplay.acquisitionMu.Unlock()
+
+	r.catchupReplay.retryStandardReplayMemory()
+	require.False(t, r.catchupReplay.standardReplay.memoryWait)
+	require.Empty(t, r.catchupReplay.standardReplayDrainWake)
+
+	r.catchupReplay.finishStandardReplayDrain(owner)
+	require.True(t, r.catchupReplay.standardReplay.isApplying())
+	require.Len(t, r.catchupReplay.standardReplayDrainWake, 1)
+}
