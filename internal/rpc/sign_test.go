@@ -875,6 +875,7 @@ func TestSignRejectsTransactionsThatCannotRoundTrip(t *testing.T) {
 		value any
 	}{
 		{"zero issuer", "SendMax", map[string]any{"currency": "USD", "issuer": "0", "value": "1"}},
+		{"non-native fee with zero issuer", "Fee", map[string]any{"currency": "USD", "issuer": "0", "value": "1"}},
 		{"zero account step", "Paths", []any{[]any{map[string]any{"account": "0"}}}},
 		{"zero issuer after currency step", "Paths", []any{[]any{map[string]any{"currency": "USD"}, map[string]any{"issuer": "0"}}}},
 		{"empty path", "Paths", []any{nil}},
@@ -883,8 +884,8 @@ func TestSignRejectsTransactionsThatCannotRoundTrip(t *testing.T) {
 			fields := map[string]any{
 				"TransactionType": "Payment", "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
 				"Destination": destination, "Amount": "100", "Fee": "10", "Sequence": 1,
-				test.field: test.value,
 			}
+			fields[test.field] = test.value
 			params, err := json.Marshal(map[string]any{"tx_json": fields, "offline": true, "secret": "masterpassphrase"})
 			require.NoError(t, err)
 			result, rpcErr := (&handlers.SignMethod{}).Handle(ctx, params)

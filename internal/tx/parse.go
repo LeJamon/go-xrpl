@@ -101,7 +101,7 @@ func parseFromBinaryUnbound(blob []byte) (Transaction, []byte, error) {
 		return nil, nil, fmt.Errorf("failed to canonicalize binary transaction: %w", err)
 	}
 
-	parsed, err := transactionFromFields(jsonMap)
+	parsed, err := ParseFromFields(jsonMap)
 	return parsed, canonical, err
 }
 
@@ -115,7 +115,7 @@ func ParseFromDecodedFields(fields map[string]any) (Transaction, error) {
 	if err := checkTransactionLength(canonical); err != nil {
 		return nil, err
 	}
-	parsed, err := transactionFromFields(fields)
+	parsed, err := ParseFromFields(fields)
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +150,8 @@ type binaryFieldsUnmarshaler interface {
 	UnmarshalBinaryFields(map[string]any) error
 }
 
-func transactionFromFields(fields map[string]any) (Transaction, error) {
+// ParseFromFields constructs a transaction from parsed fields without requiring a binary round trip.
+func ParseFromFields(fields map[string]any) (Transaction, error) {
 	if err := validateTransactionFields(fields); err != nil {
 		return nil, err
 	}

@@ -739,11 +739,7 @@ func parseTransactionForSigning(txMap map[string]any) (tx.Transaction, *rpcerror
 	// Some parsed JSON values can be serialized but cannot be read back.
 	// Signing checks the round trip after signer validation; simulation uses the parsed object.
 	if errors.Is(err, binarytypes.ErrNativeIssuer) || errors.Is(err, binarytypes.ErrInvalidPathSet) {
-		data, marshalErr := json.Marshal(txMap)
-		if marshalErr != nil {
-			return nil, rpcInternalError("sign: transaction marshaling failed", marshalErr)
-		}
-		transaction, err = tx.ParseJSON(data)
+		transaction, err = tx.ParseFromFields(txMap)
 	}
 	if err != nil {
 		return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Failed to parse transaction: %v", err))
