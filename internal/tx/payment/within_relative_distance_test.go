@@ -50,6 +50,8 @@ func TestWithinRelativeDistanceAmountsDividesInNumber(t *testing.T) {
 		{name: "iou just inside 1e-9", a: iou(9_119_657_000_000_001), b: iou(9_119_656_990_880_344), want: true},
 		{name: "xrp exactly 1e-9 apart", a: NewXRPEitherAmount(1_000_000_000), b: NewXRPEitherAmount(999_999_999), want: false},
 		{name: "xrp just inside 1e-9", a: NewXRPEitherAmount(1_000_000_001), b: NewXRPEitherAmount(1_000_000_000), want: true},
+		{name: "mpt exactly 1e-9 apart", a: NewMPTEitherAmount(1_000_000_000, [24]byte{1}), b: NewMPTEitherAmount(999_999_999, [24]byte{1}), want: false},
+		{name: "mpt just inside 1e-9", a: NewMPTEitherAmount(1_000_000_001, [24]byte{1}), b: NewMPTEitherAmount(1_000_000_000, [24]byte{1}), want: true},
 	}
 	for _, scale := range []state.MantissaScale{state.MantissaScaleSmall, state.MantissaScaleLarge} {
 		ctx := state.NewNumberContext(scale, true)
