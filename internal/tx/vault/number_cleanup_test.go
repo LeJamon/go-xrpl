@@ -103,15 +103,22 @@ func TestClampToAssetsTotalScaleBoundaryGrid(t *testing.T) {
 
 func TestDebitIsNonZeroDust(t *testing.T) {
 	total := state.NewXRPLNumber(1_000_000, 0)
-	if !debitIsNonZeroDust(total, state.NewXRPLNumber(1, -10), false) {
+	asset := tx.Asset{Currency: "USD"}
+	if !debitIsNonZeroDust(total, state.NewXRPLNumber(1, -10), asset) {
 		t.Fatal("sub-ULP IOU debit should be dust")
 	}
-	if debitIsNonZeroDust(total, state.NewXRPLNumber(1, -9), false) {
+	if debitIsNonZeroDust(total, state.NewXRPLNumber(1, -9), asset) {
 		t.Fatal("one-ULP IOU debit should change the stored total")
 	}
-	if debitIsNonZeroDust(total, state.NewXRPLNumber(0, 0), false) {
+	if debitIsNonZeroDust(total, state.NewXRPLNumber(0, 0), asset) {
 		t.Fatal("zero debit should not be dust")
 	}
+	xrpLimit := state.NewXRPLNumberScaled(int64(state.MaxNativeDrops), 0, state.MantissaScaleLarge, state.RoundToNearest)
+	credit := state.NewXRPLNumberScaled(-1, 0, state.MantissaScaleLarge, state.RoundToNearest)
+	require.PanicsWithValue(t, "Native currency amount out of range", func() {
+		debitIsNonZeroDust(xrpLimit, credit, tx.Asset{Currency: "XRP"})
+	})
+	require.False(t, debitIsNonZeroDust(xrpLimit, credit, tx.Asset{MPTIssuanceID: "010000000000000000000000000000000000000000000000"}))
 }
 
 func TestAssetsToSharesWithdrawLossExhaustion(t *testing.T) {
@@ -131,23 +138,23 @@ func TestAssetWithdrawalAmountsTruncatesShares(t *testing.T) {
 	total := state.NewXRPLNumber(3, 0)
 	shares := state.NewXRPLNumber(2, 0)
 	assets := state.NewXRPLNumber(1, 0)
-	nearest, _ := assetWithdrawalAmounts(total, state.NewXRPLNumber(0, 0), shares, assets, true, false)
-	truncated, payout := assetWithdrawalAmounts(total, state.NewXRPLNumber(0, 0), shares, assets, true, true)
-	if got := nearest.ToInt64WithMode(state.RoundTowardsZero); got != 1 {
-		t.Fatalf("nearest shares = %d, want 1", got)
-	}
-	if !truncated.IsZero() || !payout.IsZero() {
-		t.Fatalf("truncated shares/payout = (%s, %s), want (0, 0)", truncated, payout)
-	}
+	nearest, _, result := assetWithdrawalAmounts(total, state.NewXRPLNumber(0, 0), shares, assets, true, false)
+	require.Equal(t, ter.TesSUCCESS, result)
+	require.Equal(t, uint64(1), nearest)
+	truncated, payout, result := assetWithdrawalAmounts(total, state.NewXRPLNumber(0, 0), shares, assets, true, true)
+	require.Equal(t, ter.TecPRECISION_LOSS, result)
+	require.Zero(t, truncated)
+	require.True(t, payout.IsZero())
 }
 
 func TestAssetWithdrawalAmountsNeverOverpays(t *testing.T) {
 	cases := []struct {
 		name, total, shares, assets string
+		result                      ter.Result
 	}{
-		{name: "fractional", total: "66665e-1", shares: "5e9", assets: "1000"},
-		{name: "precision boundary", total: "9999999999999999", shares: "1000000000000000", assets: "2"},
-		{name: "tiny", total: "1000000", shares: "2e15", assets: "16e-10"},
+		{name: "fractional", total: "66665e-1", shares: "5e9", assets: "1000", result: ter.TesSUCCESS},
+		{name: "precision boundary", total: "9999999999999999", shares: "1000000000000000", assets: "2", result: ter.TecPRECISION_LOSS},
+		{name: "tiny", total: "1000000", shares: "2e15", assets: "16e-10", result: ter.TesSUCCESS},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -163,7 +170,8 @@ func TestAssetWithdrawalAmountsNeverOverpays(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, payout := assetWithdrawalAmounts(total, state.NewXRPLNumber(0, 0), shareTotal, assets, false, true)
+			_, payout, result := assetWithdrawalAmounts(total, state.NewXRPLNumber(0, 0), shareTotal, assets, false, true)
+			require.Equal(t, test.result, result)
 			if payout.Cmp(assets) > 0 {
 				t.Fatalf("payout %s exceeds requested %s", payout, assets)
 			}

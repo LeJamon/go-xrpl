@@ -490,9 +490,7 @@ func hasInvalidAmount(tx txcore.Transaction, rules *amendment.Rules) bool {
 	if rules.FixCleanup3_2_0Enabled() {
 		return invariants.HasInvalidAmount(fields)
 	}
-	// Legacy rules allow other non-canonical amounts, but the engine cannot
-	// execute an MPT magnitude wider than its signed representation.
-	return invariants.HasOverCapMPT(fields)
+	return invariants.HasUnsupportedLegacyMPT(fields)
 }
 
 // parseValidationError maps a Validate() error to a TER result code.

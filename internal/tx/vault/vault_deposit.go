@@ -264,7 +264,7 @@ func clampDeposit(ctx *tx.ApplyContext, vd *vaultData, total, deposit state.XRPL
 		if err != nil {
 			return amount, ter.TefINTERNAL
 		}
-		if debitIsNonZeroDust(holding, amount, false) {
+		if debitIsNonZeroDust(holding, amount, asset) {
 			return amount, ter.TecPRECISION_LOSS
 		}
 	}

@@ -281,10 +281,7 @@ func (v *VaultWithdraw) sharesToAssetAmount(
 	waiveLoss bool,
 	rules *amendment.Rules,
 ) (tx.Amount, ter.Result) {
-	sharesN, aerr := amountToNumberForRules(v.Amount, rules)
-	if aerr != nil {
-		return tx.Amount{}, ter.TefINTERNAL
-	}
+	sharesN := tx.NumberContextForRules(rules).FromAmount(v.Amount, state.RoundToNearest)
 	assetsTotalN, _ := vaultNumberForRules(vd.AssetsTotal, rules)
 	lossN, _ := vaultNumberForRules(vd.LossUnrealized, rules)
 	scale := vaultNumberScale(rules)
@@ -326,19 +323,23 @@ func assetWithdrawalAmounts(
 	shareTotal,
 	assets state.XRPLNumber,
 	integral, truncate bool,
-) (sharesRedeemed, assetsWithdrawn state.XRPLNumber) {
-	sharesRedeemed = assetsToSharesWithdraw(assetsTotal, lossUnrealized, shareTotal, assets, truncate)
-	if sharesRedeemed.IsZero() {
-		return sharesRedeemed, sharesRedeemed
+) (uint64, state.XRPLNumber, ter.Result) {
+	sharesRedeemed := assetsToSharesWithdraw(assetsTotal, lossUnrealized, shareTotal, assets, truncate)
+	shares := sharesRedeemed.ToInt64WithMode(state.RoundTowardsZero)
+	if shares == 0 {
+		return 0, state.XRPLNumber{}, ter.TecPRECISION_LOSS
 	}
-	assetsWithdrawn = sharesToAssetsWithdraw(
+	if shares < 0 {
+		return 0, state.XRPLNumber{}, ter.TecINTERNAL
+	}
+	assetsWithdrawn := sharesToAssetsWithdraw(
 		assetsTotal,
 		lossUnrealized,
 		shareTotal,
 		sharesRedeemed,
 		integral,
 	)
-	return sharesRedeemed, assetsWithdrawn
+	return uint64(shares), assetsWithdrawn, ter.TesSUCCESS
 }
 
 func (v *VaultWithdraw) withdrawalAmounts(
@@ -373,28 +374,25 @@ func (v *VaultWithdraw) withdrawalAmounts(
 	}
 
 	defer recoverVaultNumberOverflow(&result)
-	var sharesRedeemedN state.XRPLNumber
+	amountN := tx.NumberContextForRules(rules).FromAmount(v.Amount, state.RoundToNearest)
 	if v.amountIsShares(vd) {
-		var err error
-		sharesRedeemedN, err = amountToNumberForRules(v.Amount, rules)
-		if err != nil {
-			return assetsTotalN, availN, assetsWithdrawnN, 0, fix320, ter.TefINTERNAL
+		if raw, ok := v.Amount.RawMPTValue(); ok {
+			shares = raw.Magnitude
+		} else {
+			units, _ := v.Amount.MPTRaw()
+			shares = uint64(units)
 		}
 		assetsWithdrawnN = sharesToAssetsWithdraw(
 			assetsTotalN,
 			lossN,
 			shareTotalN,
-			sharesRedeemedN,
+			amountN,
 			integral,
 		)
 	} else {
-		assetsN, err := amountToNumberForRules(v.Amount, rules)
-		if err != nil {
-			return assetsTotalN, availN, assetsWithdrawnN, 0, fix320, ter.TefINTERNAL
-		}
-		sharesRedeemedN, assetsWithdrawnN = assetWithdrawalAmounts(assetsTotalN, lossN, shareTotalN, assetsN, integral, rules.Enabled(amendment.FeatureFixCleanup3_4_0))
-		if sharesRedeemedN.IsZero() {
-			return assetsTotalN, availN, assetsWithdrawnN, 0, fix320, ter.TecPRECISION_LOSS
+		shares, assetsWithdrawnN, result = assetWithdrawalAmounts(assetsTotalN, lossN, shareTotalN, amountN, integral, rules.FixCleanup3_4_0Enabled())
+		if result != ter.TesSUCCESS {
+			return assetsTotalN, availN, assetsWithdrawnN, 0, fix320, result
 		}
 	}
 	// An int64 overflow returns tecPATH_DRY. Exceeding the XRP cap within
@@ -406,12 +404,11 @@ func (v *VaultWithdraw) withdrawalAmounts(
 		}
 	}
 
-	shares = uint64(sharesRedeemedN.ToInt64WithMode(state.RoundTowardsZero))
 	if rules.Enabled(amendment.FeatureFixCleanup3_4_0) && shares != issuance.OutstandingAmount {
 		if v.amountIsShares(vd) && assetsWithdrawnN.IsZero() && !assetsTotalN.Sub(lossN).IsZero() {
 			return assetsTotalN, availN, assetsWithdrawnN, shares, fix320, ter.TecPRECISION_LOSS
 		}
-		if debitIsNonZeroDust(assetsTotalN, assetsWithdrawnN, integral) {
+		if debitIsNonZeroDust(assetsTotalN, assetsWithdrawnN, asset) {
 			return assetsTotalN, availN, assetsWithdrawnN, shares, fix320, ter.TecPRECISION_LOSS
 		}
 	}

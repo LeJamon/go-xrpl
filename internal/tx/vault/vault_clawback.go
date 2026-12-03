@@ -341,7 +341,7 @@ func (v *VaultClawback) clawbackAmounts(
 	}
 	if fix340 {
 		defer recoverVaultNumberOverflow(&result)
-		if debitIsNonZeroDust(assetsTotalN, assetsRecoveredN, integral) {
+		if debitIsNonZeroDust(assetsTotalN, assetsRecoveredN, asset) {
 			return assetsTotalN, availN, assetsRecoveredN, sharesDestroyed, ter.TecPRECISION_LOSS
 		}
 	}
