@@ -49,6 +49,7 @@ type LedgerWithTransactions interface {
 }
 
 type BookChangesTransaction struct {
+	TxHash      [32]byte
 	Transaction map[string]any
 	Metadata    map[string]any
 }
