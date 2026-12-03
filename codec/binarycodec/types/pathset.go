@@ -58,7 +58,7 @@ func (p PathSet) FromJSON(json any) ([]byte, error) {
 
 	// rippled caps each inner path (STI_PATHSET) at maxSTParsedJSONArraySize as
 	// well as the outer array; the outer array is capped by checkJSONArraySize.
-	if p.source != trustedFields {
+	if p.source == jsonFields {
 		for i, path := range outer {
 			if inner, ok := path.([]any); ok && len(inner) > MaxJSONArrayElements {
 				return nil, &JSONArrayTooLargeError{Field: fmt.Sprintf("Paths[%d]", i)}

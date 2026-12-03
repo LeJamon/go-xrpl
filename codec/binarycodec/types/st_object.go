@@ -94,7 +94,7 @@ func (t *STObject) FromJSON(json any) ([]byte, error) {
 			}
 			st.(*STObject).innerTemplateField = v.FieldName
 		}
-		if t.source != trustedFields {
+		if t.source == jsonFields {
 			if err := checkJSONArraySize(v.FieldName, v.Type, fieldValue); err != nil {
 				return nil, err
 			}
