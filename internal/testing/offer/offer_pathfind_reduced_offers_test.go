@@ -63,3 +63,39 @@ func TestPathfinderLimitsOfferInputWithoutRules(t *testing.T) {
 	require.Equal(t, "0.4115223333333334", quotes[false])
 	require.Equal(t, quotes[false], quotes[true])
 }
+
+func TestPathfinderXRPSourceWithoutSendMax(t *testing.T) {
+	env := jtx.NewTestEnv(t)
+	alice, bob, gw := jtx.NewAccount("alice"), jtx.NewAccount("bob"), jtx.NewAccount("gw")
+	for _, account := range []*jtx.Account{alice, bob, gw} {
+		env.FundAmount(account, uint64(jtx.XRP(200_000)))
+	}
+	env.Close()
+	destination := tx.NewIssuedAmount(1, 0, "USD", gw.Address)
+	env.Trust(bob, destination)
+	env.Close()
+	price := tx.NewXRPAmount(100_000_000_000)
+	jtx.RequireTxSuccess(t, env.Submit(OfferCreate(gw, price, destination).Build()))
+	env.Close()
+
+	limit := tx.NewXRPAmount(price.Drops() - 1)
+	for _, tt := range []struct {
+		name    string
+		sendMax *tx.Amount
+		count   int
+	}{
+		{"unlimited", nil, 1},
+		{"exact", &price, 1},
+		{"one drop short", &limit, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			request := pathfinder.NewPathRequest(alice.ID, bob.ID, destination, tt.sendMax,
+				[]paymentPkg.Issue{{Currency: "XRP"}}, false)
+			result := request.Execute(env.Ledger())
+			require.Len(t, result.Alternatives, tt.count)
+			if tt.count > 0 {
+				require.Equal(t, price.Drops(), result.Alternatives[0].SourceAmount.Drops())
+			}
+		})
+	}
+}

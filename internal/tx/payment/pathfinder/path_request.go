@@ -243,21 +243,23 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
 	}
 
 	for _, srcIssue := range srcCurrencies {
-		// Determine source amount for this currency
+		rankIssue := srcIssue
+		if !rankIssue.IsXRP() && !rankIssue.IsMPT {
+			rankIssue.Issuer = pr.srcAccount
+		}
 		var srcAmount tx.Amount
 		if pr.sendMax != nil {
 			srcAmount = *pr.sendMax
 		} else if srcIssue.IsXRP() {
-			srcAmount = state.NewXRPAmountFromInt(int64(99999999999)) // Max XRP
+			srcAmount = state.NewXRPAmountFromInt(-1)
 		} else if srcIssue.IsMPT {
 			srcAmount = state.NewMPTAmountWithIssuanceID(
-				int64(protocol.MaxMPTokenAmount),
+				-1,
 				state.EncodeAccountIDSafe(srcIssue.Issuer),
 				mptutil.EncodeID(srcIssue.MPTID),
 			)
 		} else {
-			// Max IOU amount
-			srcAmount = state.NewIssuedAmountFromFloat64(9999999999999999e80, srcIssue.Currency, state.EncodeAccountIDSafe(srcIssue.Issuer))
+			srcAmount = state.NewIssuedAmountFromValue(-1, 0, srcIssue.Currency, state.EncodeAccountIDSafe(rankIssue.Issuer))
 		}
 
 		// Run pathfinding
@@ -265,7 +267,7 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
 			ledger, cache,
 			pr.srcAccount, pr.dstAccount,
 			effectiveDstAmount, srcAmount,
-			srcIssue,
+			rankIssue,
 			pr.convertAll,
 			parentCloseTime,
 		)
@@ -280,6 +282,10 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
 		extraPaths := pr.context[srcIssue]
 		bestPaths, fullLiquidityPath := pf.GetBestPaths(pr.maxPaths, extraPaths, srcIssue.Issuer)
 		pr.context[srcIssue] = bestPaths
+
+		if pr.sendMax == nil && !srcIssue.IsXRP() && !srcIssue.IsMPT && srcIssue.Issuer != ([20]byte{}) {
+			srcAmount.Issuer = state.EncodeAccountIDSafe(srcIssue.Issuer)
+		}
 
 		// An empty path set is still tried: rippled runs rippleCalc with
 		// default paths allowed, so a working default path yields an
