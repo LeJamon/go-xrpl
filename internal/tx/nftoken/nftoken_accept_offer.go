@@ -83,8 +83,8 @@ func (n *NFTokenAcceptOffer) Validate() error {
 }
 
 func (n *NFTokenAcceptOffer) PreflightRules(rules *amendment.Rules) error {
-	if n.NFTokenBrokerFee != nil && rules.Enabled(amendment.FeatureFixCleanup3_4_0) && isFakeXRP(*n.NFTokenBrokerFee) {
-		return ter.Errorf(ter.TemBAD_CURRENCY, "issued broker fee cannot use XRP")
+	if n.NFTokenBrokerFee != nil && rules.Enabled(amendment.FeatureFixCleanup3_4_0) && isBadOfferAsset(*n.NFTokenBrokerFee) {
+		return ter.Errorf(ter.TemBAD_CURRENCY, "invalid NFTokenBrokerFee asset")
 	}
 	return nil
 }
