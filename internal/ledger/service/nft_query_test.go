@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -32,6 +33,11 @@ func nftIDFromByte(seed byte) [32]byte {
 // {currency,issuer,value} map (IOU).
 func insertNFTokenOfferEntry(t *testing.T, svc *Service, ownerAddr string, seq uint32, tokenID [32]byte, amount any, flags uint32, dest string, expiration *uint32) [32]byte {
 	t.Helper()
+	return insertNFTokenOfferEntryAtNode(t, svc, ownerAddr, seq, tokenID, amount, flags, dest, expiration, 0)
+}
+
+func insertNFTokenOfferEntryAtNode(t *testing.T, svc *Service, ownerAddr string, seq uint32, tokenID [32]byte, amount any, flags uint32, dest string, expiration *uint32, offerNode uint64) [32]byte {
+	t.Helper()
 	_, ownerBytes, err := addresscodec.DecodeClassicAddressToAccountID(ownerAddr)
 	if err != nil {
 		t.Fatalf("decode owner: %v", err)
@@ -45,7 +51,7 @@ func insertNFTokenOfferEntry(t *testing.T, svc *Service, ownerAddr string, seq u
 		"Amount":            amount,
 		"NFTokenID":         strings.ToUpper(hex.EncodeToString(tokenID[:])),
 		"OwnerNode":         "0",
-		"NFTokenOfferNode":  "0",
+		"NFTokenOfferNode":  strconv.FormatUint(offerNode, 10),
 		"Flags":             flags,
 		"PreviousTxnID":     strings.Repeat("0", 64),
 		"PreviousTxnLgrSeq": uint32(0),
@@ -72,22 +78,38 @@ func insertNFTokenOfferEntry(t *testing.T, svc *Service, ownerAddr string, seq u
 // the given offer keys (in order), so parseDirectoryIndexesForNFT can walk it.
 func insertNFTDir(t *testing.T, svc *Service, nftID [32]byte, offerKeys [][32]byte, isSell bool) {
 	t.Helper()
+	insertNFTDirPages(t, svc, nftID, [][][32]byte{offerKeys}, isSell)
+}
+
+func insertNFTDirPages(t *testing.T, svc *Service, nftID [32]byte, pages [][][32]byte, isSell bool) {
+	t.Helper()
 	var dirKey keylet.Keylet
 	if isSell {
 		dirKey = keylet.NFTSells(nftID)
 	} else {
 		dirKey = keylet.NFTBuys(nftID)
 	}
-	dir := &state.DirectoryNode{
-		RootIndex: dirKey.Key,
-		Indexes:   offerKeys,
-	}
-	data, err := state.SerializeDirectoryNode(dir, false)
-	if err != nil {
-		t.Fatalf("serialize directory: %v", err)
-	}
-	if err := svc.openLedger.Insert(dirKey, data); err != nil {
-		t.Fatalf("insert NFT directory: %v", err)
+	for pageNumber, offerKeys := range pages {
+		dir := &state.DirectoryNode{
+			RootIndex: dirKey.Key,
+			Indexes:   offerKeys,
+		}
+		if pageNumber+1 < len(pages) {
+			dir.SetIndexNext(uint64(pageNumber + 1))
+		}
+		if pageNumber == 0 && len(pages) > 1 {
+			dir.SetIndexPrevious(uint64(len(pages) - 1))
+		} else if pageNumber > 1 {
+			dir.SetIndexPrevious(uint64(pageNumber - 1))
+		}
+		data, err := state.SerializeDirectoryNode(dir, false)
+		if err != nil {
+			t.Fatalf("serialize directory page %d: %v", pageNumber, err)
+		}
+		pageKey := keylet.DirPage(dirKey.Key, uint64(pageNumber))
+		if err := svc.openLedger.Insert(pageKey, data); err != nil {
+			t.Fatalf("insert NFT directory page %d: %v", pageNumber, err)
+		}
 	}
 }
 
@@ -240,6 +262,7 @@ func TestGetNFTOffers_InvalidMarkers(t *testing.T) {
 	}{
 		{"non-hex", strings.Repeat("Z", 64)},
 		{"wrong-length", "DEADBEEF"},
+		{"zero-shorthand", "0"},
 		{"missing", strings.Repeat("F", 64)},
 		{"wrong-nft", formatHashHex(wrongNFTKey)},
 		{"not-in-directory", formatHashHex(notInDirKey)},
@@ -251,6 +274,59 @@ func TestGetNFTOffers_InvalidMarkers(t *testing.T) {
 				t.Fatalf("marker %q: want ErrInvalidMarker, got %v", tc.marker, err)
 			}
 		})
+	}
+}
+
+func TestGetNFTOffersMarkerHintAndEarlyStop(t *testing.T) {
+	svc := newOfferTestService(t)
+	owner, _ := addressFromBytes(t, 0x30)
+	nftID := nftIDFromByte(0xA1)
+	rootOffer := insertNFTokenOfferEntry(t, svc, owner, 1, nftID, "100", 0, "", nil)
+	markerOffer := insertNFTokenOfferEntryAtNode(t, svc, owner, 2, nftID, "200", 0, "", nil, 1)
+	nextOffer := insertNFTokenOfferEntry(t, svc, owner, 3, nftID, "300", 0, "", nil)
+	insertNFTDirPages(t, svc, nftID, [][][32]byte{{rootOffer}, {markerOffer, nextOffer}, nil}, false)
+
+	dir := keylet.NFTBuys(nftID)
+	// Both skipping the hint and reading past the lookahead offer would reach an unreadable page.
+	unreadable := []byte{0x11, 0x00, 0x64, 0xff}
+	for _, n := range []uint64{0, 2} {
+		if err := svc.openLedger.Update(keylet.DirPage(dir.Key, n), unreadable); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	result, err := svc.GetNFTBuyOffers(context.Background(), nftID, "current", 1, formatHashHex(markerOffer))
+	if err != nil {
+		t.Fatalf("marker hint query: %v", err)
+	}
+	if len(result.Offers) != 1 || result.Offers[0].NFTOfferIndex != formatHashHex(markerOffer) {
+		t.Fatalf("offers = %+v, want marker offer only", result.Offers)
+	}
+	if result.Marker != formatHashHex(nextOffer) || result.Limit != 1 {
+		t.Fatalf("marker = %q limit = %d, want %q and 1", result.Marker, result.Limit, formatHashHex(nextOffer))
+	}
+}
+
+func TestGetNFTOffersMarkerHintFallsBackToRoot(t *testing.T) {
+	svc := newOfferTestService(t)
+	owner, _ := addressFromBytes(t, 0x30)
+	nftID := nftIDFromByte(0xA2)
+	rootOffer := insertNFTokenOfferEntry(t, svc, owner, 1, nftID, "100", 0, "", nil)
+	unrelatedOffer := insertNFTokenOfferEntry(t, svc, owner, 2, nftID, "200", 0, "", nil)
+	markerOffer := insertNFTokenOfferEntryAtNode(t, svc, owner, 3, nftID, "300", 0, "", nil, 1)
+	nextOffer := insertNFTokenOfferEntry(t, svc, owner, 4, nftID, "400", 0, "", nil)
+
+	insertNFTDirPages(t, svc, nftID, [][][32]byte{{rootOffer}, {unrelatedOffer}, {markerOffer, nextOffer}}, false)
+
+	result, err := svc.GetNFTBuyOffers(context.Background(), nftID, "current", 1, formatHashHex(markerOffer))
+	if err != nil {
+		t.Fatalf("fallback marker query: %v", err)
+	}
+	if len(result.Offers) != 1 || result.Offers[0].NFTOfferIndex != formatHashHex(markerOffer) {
+		t.Fatalf("offers = %+v, want marker offer only", result.Offers)
+	}
+	if result.Marker != formatHashHex(nextOffer) || result.Limit != 1 {
+		t.Fatalf("marker = %q limit = %d, want %q and 1", result.Marker, result.Limit, formatHashHex(nextOffer))
 	}
 }
 
