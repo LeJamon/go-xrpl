@@ -160,13 +160,13 @@ func TestAMMSwapsWithWideIntegralInput(t *testing.T) {
 		name        string
 		scale       state.MantissaScale
 		fixed       bool
-		wantOut     string
+		wantOut     tx.Amount
 		wantInUnits int64
 	}{
-		{"Small", state.MantissaScaleSmall, true, "499999999999999.5", units + 1},
-		{"Small/PreFix", state.MantissaScaleSmall, false, half.Value(), units + 1},
-		{"Large", state.MantissaScaleLarge, true, half.Value(), units},
-		{"Large/PreFix", state.MantissaScaleLarge, false, half.Value(), units},
+		{"Small", state.MantissaScaleSmall, true, tx.NewIssuedAmount(4_999_999_999_999_995, -1, "USD", "issuer"), units + 1},
+		{"Small/PreFix", state.MantissaScaleSmall, false, half, units + 1},
+		{"Large", state.MantissaScaleLarge, true, half, units},
+		{"Large/PreFix", state.MantissaScaleLarge, false, half, units},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			m := numberMath{ctx: state.NewNumberContext(test.scale, true)}
@@ -175,7 +175,7 @@ func TestAMMSwapsWithWideIntegralInput(t *testing.T) {
 				state.NewMPTAmountWithIssuanceID(units, "issuer", ammMPTID),
 			} {
 				out := swapAssetIn(m, poolIn, poolOut, poolIn, 0, test.fixed)
-				require.Equal(t, test.wantOut, out.Value())
+				require.Equal(t, test.wantOut, out)
 				in := swapAssetOut(m, poolIn, poolOut, half, 0, test.fixed)
 				require.Equal(t, strconv.FormatInt(test.wantInUnits, 10), in.Value())
 				require.Equal(t, poolIn.IsNative(), in.IsNative())
