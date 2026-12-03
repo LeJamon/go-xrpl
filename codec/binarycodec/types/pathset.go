@@ -118,9 +118,6 @@ func (p PathSet) ToJSON(parser *serdes.BinaryParser, _ ...int) (any, error) {
 	}
 }
 
-// annotateStepType records a decoded step's type bitmask, mirroring the type byte
-// rippled stores ahead of each element. The bits are derived from the keys the
-// step carries, matching the type byte parsePathStep validated.
 func annotateStepType(step map[string]any) {
 	stepType := 0
 	if _, ok := step["account"]; ok {
@@ -340,9 +337,7 @@ func parsePathStep(parser *serdes.BinaryParser, dataType byte) (map[string]any, 
 	return step, nil
 }
 
-// readAccountID reads a 20-byte account id and encodes nonzero values as a
-// classic address. Zero is XRP's pseudo-account and is omitted by the
-// STPathElement value constructor when canonicalizing a decoded path.
+// Zero is XRP's pseudo-account and is omitted from a decoded path.
 func readAccountID(parser *serdes.BinaryParser) (string, error) {
 	accountBytes, err := parser.ReadBytes(20)
 	if err != nil {

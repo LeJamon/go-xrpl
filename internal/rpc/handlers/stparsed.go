@@ -450,14 +450,8 @@ func signedMagnitude(value int64) (negative bool, magnitude uint64, ok bool) {
 	return false, uint64(value), true
 }
 
-// normalizePathSteps reads each path step like STParsedJSON. An account,
-// asset or issuer that JsonCpp reads as false (null, "", [], {} or a string
-// starting with NUL, json_value.cpp:836-848) is absent and dropped from the
-// step, and strings are cut at their first NUL like asString. An account or
-// issuer must be a string, read as 160-bit hex first and then as base58
-// (STParsedJSON.cpp:813-834, 877-895). A zero account or issuer sets no step
-// type bit, so it is dropped from the step. The path element's type fields and
-// other ignored keys are omitted from the normalized representation.
+// A zero account or issuer is present during parsing but sets no path type bit
+// (STParsedJSON.cpp:813-834, 877-895).
 func normalizePathSteps(paths []any, path string) string {
 	for i, item := range paths {
 		if item == nil {
@@ -554,8 +548,7 @@ func parsePathElement(element map[string]any, name, path string) (map[string]any
 	return step, ""
 }
 
-// jsonCppTrue mirrors JsonCpp Value::operator bool (json_value.cpp:836-848):
-// null, a string starting with NUL, and an empty array or object are false.
+// jsonCppTrue mirrors JsonCpp Value::operator bool (json_value.cpp:836-848).
 func jsonCppTrue(value any) bool {
 	switch value := value.(type) {
 	case nil:
