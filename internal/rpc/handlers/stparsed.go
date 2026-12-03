@@ -12,6 +12,7 @@ import (
 	binarycodecdefs "github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
 	binarycodectypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	"github.com/LeJamon/go-xrpl/keylet"
 )
 
 func serializedFieldParseMessage(value any, path string, defs *binarycodecdefs.Definitions) string {
@@ -515,11 +516,8 @@ func parsePathElement(element map[string]any, name, path string) (map[string]any
 		text, _, _ = strings.Cut(text, "\x00")
 		switch key {
 		case "currency":
-			// A full-width hexadecimal currency is opaque, including reserved values.
-			if _, ok := parseBaseUintHex(text, 20); !ok {
-				if _, err := binarycodectypes.SerializedTypeFor("Currency").FromJSON(text); err != nil {
-					return nil, fmt.Sprintf("Field '%s.currency' has invalid data.", name)
-				}
+			if !keylet.IsValidCurrencyCode(text) {
+				return nil, fmt.Sprintf("Field '%s.currency' has invalid data.", name)
 			}
 			step[key] = text
 		case "mpt_issuance_id":

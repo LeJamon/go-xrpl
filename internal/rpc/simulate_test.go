@@ -880,38 +880,7 @@ func TestSimulateMethodReparsesReservedCurrencyDisplayText(t *testing.T) {
 	checkAmountError(paramsJSON)
 }
 
-func TestSimulateMethodBinaryRejectsZeroOnlyPathElement(t *testing.T) {
-	baseTx := map[string]any{
-		"TransactionType": "Payment",
-		"Account":         validAccountAddress,
-		"Destination":     validAccountAddress,
-		"Amount":          "1",
-		"Paths": []any{[]any{
-			map[string]any{"account": "rrrrrrrrrrrrrrrrrrrrrhoLvTp"},
-		}},
-		"Fee":           "10",
-		"Sequence":      uint32(1),
-		"SigningPubKey": "",
-		"TxnSignature":  "",
-	}
-	blob, err := binarycodec.Encode(baseTx)
-	require.NoError(t, err)
-
-	ctx := &types.RpcContext{
-		Context:    context.Background(),
-		Role:       types.RoleUser,
-		ApiVersion: types.ApiVersion2,
-		Services:   newSimulateTestServices(newMockLedgerServiceSimulate()),
-	}
-	paramsJSON, err := json.Marshal(map[string]any{"tx_blob": strings.ToLower(blob)})
-	require.NoError(t, err)
-	_, rpcErr := (&handlers.SimulateMethod{}).Handle(ctx, paramsJSON)
-	require.NotNil(t, rpcErr)
-	assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
-	assert.Equal(t, "Field 'tx_json.Paths[0][0]' has invalid data.", rpcErr.Message)
-}
-
-func TestSimulateMethodBinaryRejectsInvalidMPTPathElement(t *testing.T) {
+func TestSimulateMethodBinaryRejectsInvalidPathElement(t *testing.T) {
 	const zeroIssuerMPT = "000000010000000000000000000000000000000000000000"
 	const mismatchedIssuerMPT = "00000001B5F762798A53D543A014CAF8B297CFF8F2F937E8"
 
@@ -920,6 +889,11 @@ func TestSimulateMethodBinaryRejectsInvalidMPTPathElement(t *testing.T) {
 		step    map[string]any
 		message string
 	}{
+		{
+			name:    "zero-only path element",
+			step:    map[string]any{"account": "rrrrrrrrrrrrrrrrrrrrrhoLvTp"},
+			message: "Field 'tx_json.Paths[0][0]' has invalid data.",
+		},
 		{
 			name:    "zero embedded issuer",
 			step:    map[string]any{"mpt_issuance_id": zeroIssuerMPT},

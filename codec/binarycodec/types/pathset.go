@@ -1,7 +1,6 @@
 package types
 
 import (
-	"bytes"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -349,7 +348,7 @@ func readAccountID(parser *serdes.BinaryParser) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if bytes.Equal(accountBytes, make([]byte, 20)) {
+	if isAllZero(accountBytes) {
 		return "", nil
 	}
 	return addresscodec.Encode(accountBytes, []byte{addresscodec.AccountAddressPrefix}, addresscodec.AccountAddressLength)
