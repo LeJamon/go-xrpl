@@ -644,14 +644,14 @@ func buildWriter(defs *definitions.Definitions, er entryRender, fieldInstances m
 			wr.SizeExpr = fmt.Sprintf("%d + amountEncodedLen(%s)", len(header), value)
 		case "Vector256":
 			vl = true
-			wr.Call = fmt.Sprintf("appendVector256(%s, %q, %s)", withHeader, fr.Name, value)
+			wr.Call = fmt.Sprintf("appendVector256(%s, %s)", withHeader, value)
 			wr.SizeExpr = fmt.Sprintf("%d + vector256EncodedLen(%s)", len(header), value)
 		case "STArray":
 			if fr.Comparer == "NFTokens" {
 				wr.Call = fmt.Sprintf("appendNFTokens(%s, %s)", withHeader, value)
 				wr.SizeExpr = fmt.Sprintf("%d + nftokensEncodedLen(%s)", len(header), value)
 			} else {
-				wr.Call = fmt.Sprintf("appendSTArray(%s, %q, %s)", withHeader, fr.Name, value)
+				wr.Call = fmt.Sprintf("appendSTArray(%s, %s)", withHeader, value)
 			}
 		case "STObject":
 			wr.Call = fmt.Sprintf("appendInnerObjectField(dst, %q, %s)", fr.Name, value)
@@ -1773,7 +1773,7 @@ func ({{ .Receiver }} *{{ .StructName }}) validateEncode() error {
 	}
 {{- range .Fields }}{{ if and (eq $.Name "NFTokenPage") (eq .Name "NFTokens") }}
 	if {{ $.Receiver }}.present&{{ .BitConst }} != 0 {
-		if err := validateNFTokensForEncode({{ $.Receiver }}.{{ .GoField }}); err != nil {
+		if err := validateNFTokens({{ $.Receiver }}.{{ .GoField }}); err != nil {
 			return err
 		}
 	}
