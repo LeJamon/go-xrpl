@@ -154,17 +154,18 @@ func TestGetNFTSellOffers_XRPAndIOU(t *testing.T) {
 	destAddr, _ := addressFromBytes(t, 0x60)
 
 	xrpKey := insertNFTokenOfferEntry(t, svc, ownerAddr, 1, nftID, "2500000", 1, "", nil)
+	legacyKey := insertNFTokenOfferEntry(t, svc, ownerAddr, 3, nftID, "-100", 1, "", nil)
 	iouKey := insertNFTokenOfferEntry(t, svc, ownerAddr, 2, nftID,
 		map[string]any{"currency": "USD", "issuer": issuerAddr, "value": "100"},
 		1, destAddr, &exp)
-	insertNFTDir(t, svc, nftID, [][32]byte{xrpKey, iouKey}, true)
+	insertNFTDir(t, svc, nftID, [][32]byte{xrpKey, iouKey, legacyKey}, true)
 
 	res, err := svc.GetNFTSellOffers(context.Background(), nftID, "current", 10, "")
 	if err != nil {
 		t.Fatalf("GetNFTSellOffers: %v", err)
 	}
-	if len(res.Offers) != 2 {
-		t.Fatalf("expected 2 sell offers, got %d", len(res.Offers))
+	if len(res.Offers) != 3 {
+		t.Fatalf("expected 3 sell offers, got %d", len(res.Offers))
 	}
 
 	byIndex := map[string]NFTOfferInfo{}
@@ -173,6 +174,9 @@ func TestGetNFTSellOffers_XRPAndIOU(t *testing.T) {
 	}
 
 	xrpOffer := byIndex[formatHashHex(xrpKey)]
+	if got := byIndex[formatHashHex(legacyKey)].Amount; got != "-100" {
+		t.Errorf("historical negative XRP offer amount = %v, want -100", got)
+	}
 	if amt, ok := xrpOffer.Amount.(string); !ok || amt != "2500000" {
 		t.Errorf("XRP offer amount = %v (%T), want \"2500000\"", xrpOffer.Amount, xrpOffer.Amount)
 	}

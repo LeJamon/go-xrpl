@@ -235,7 +235,11 @@ func (s *Service) buildNFTOfferInfo(offerKey [32]byte, offer *state.NFTokenOffer
 		}
 	} else {
 		// XRP amount as string (drops)
-		info.Amount = strconv.FormatUint(offer.Amount, 10)
+		amount := strconv.FormatUint(offer.Amount, 10)
+		if offer.Negative {
+			amount = "-" + amount
+		}
+		info.Amount = amount
 	}
 
 	// Add optional destination
