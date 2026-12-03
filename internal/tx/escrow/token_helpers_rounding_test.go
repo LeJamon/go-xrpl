@@ -143,6 +143,19 @@ func TestComputeMPTTransferFeeUsesCanonicalRounding(t *testing.T) {
 				numberContext,
 			)
 		})
+
+		original, final, result := computeMPTTransferFee(
+			view,
+			mptutil.TransferRateFromFee(100),
+			mptHexID,
+			senderID,
+			receiverID,
+			math.MaxInt64,
+			numberContext.WithMPTokensV2(true),
+		)
+		require.Equal(t, ter.TesSUCCESS, result)
+		require.Equal(t, uint64(math.MaxInt64), original)
+		require.Equal(t, uint64(9_214_157_878_975_800_007), final)
 	})
 }
 
