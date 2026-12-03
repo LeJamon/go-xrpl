@@ -114,8 +114,8 @@ func TestAMMMaxOfferKeepsWideXRPInputUntilLimited(t *testing.T) {
 	poolOut := tx.NewIssuedAmount(100, 0, "USD", "issuer")
 	for _, fixed := range []bool{false, true} {
 		liq := &AMMLiquidity{
-			ammContext: NewAMMContext([20]byte{}, false, numberMathForRules(amendment.EmptyRules()).ctx),
-			fixAMMv1_1: fixed,
+			ammContext:         NewAMMContext([20]byte{}, false, numberMathForRules(amendment.EmptyRules()).ctx),
+			fixAMMSwapRounding: fixed,
 		}
 		offer := liq.safeMaxOffer(poolIn, poolOut)
 		require.NotNil(t, offer)
