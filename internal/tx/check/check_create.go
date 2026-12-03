@@ -195,7 +195,6 @@ func (c *CheckCreate) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfi
 	return ter.TesSUCCESS
 }
 
-// Apply implements doApply matching rippled's CreateCheck.
 func (c *CheckCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 	ctx.Log.Trace("check create apply",
 		"account", c.Account,
@@ -207,8 +206,6 @@ func (c *CheckCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 	if err != nil {
 		return ter.TemINVALID
 	}
-
-	// --- doApply ---
 
 	// Reserve check: account must afford owner count + 1
 	// Reference: CreateCheck.cpp L181-186
