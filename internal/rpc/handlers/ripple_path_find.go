@@ -9,6 +9,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/payment"
 	"github.com/LeJamon/go-xrpl/internal/tx/payment/pathfinder"
 	"github.com/LeJamon/go-xrpl/keylet"
@@ -299,7 +300,7 @@ func decodeAccountRaw(raw json.RawMessage) ([20]byte, bool) {
 
 // ParsePathFindAmount normalizes issued currencies for trust line and book lookups.
 func ParsePathFindAmount(raw json.RawMessage) (state.Amount, error) {
-	amount, err := state.AmountFromJSON(raw)
+	amount, err := tx.NumberContextForRules(nil).AmountFromJSON(raw)
 	if err == nil && !amount.IsNative() && !amount.IsMPT() {
 		amount.Currency = pathFindCurrency(amount.Currency)
 	}

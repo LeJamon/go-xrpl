@@ -28,7 +28,16 @@ import (
 //
 // Any error means the input is malformed; callers map it to their
 // method-specific error code, mirroring amountFromJsonNoThrow.
-func AmountFromJSON(raw json.RawMessage) (amt Amount, err error) {
+func AmountFromJSON(raw json.RawMessage) (Amount, error) {
+	return amountFromJSON(raw, nil)
+}
+
+// AmountFromJSON canonicalizes issued amounts under the supplied Number rules.
+func (c NumberContext) AmountFromJSON(raw json.RawMessage) (Amount, error) {
+	return amountFromJSON(raw, &c)
+}
+
+func amountFromJSON(raw json.RawMessage, ctx *NumberContext) (amt Amount, err error) {
 	// IOU normalization panics on exponent overflow the way rippled's
 	// canonicalize throws; surface it as a parse error like
 	// amountFromJsonNoThrow catching the exception.
@@ -170,6 +179,14 @@ func AmountFromJSON(raw json.RawMessage) (amt Amount, err error) {
 		return NewMPTAmountWithIssuanceID(units, "", mptID), nil
 	}
 
+	if ctx != nil {
+		// STAmount::iou narrows the stored magnitude before applying its sign.
+		mantissa := int64(parts.mantissa)
+		if parts.negative {
+			mantissa = -mantissa
+		}
+		return ctx.IssuedAmount(mantissa, parts.exponent, currency, issuer, RoundToNearest), nil
+	}
 	mantissa, exponent := reduceIOUMantissa(parts.mantissa, parts.exponent)
 	if parts.negative {
 		mantissa = -mantissa

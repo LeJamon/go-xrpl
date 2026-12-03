@@ -83,6 +83,18 @@ func TestParseSourceCurrenciesIOUSendMaxSelectsResolvedIssuer(t *testing.T) {
 	require.Equal(t, issuer, issues[0].Issuer)
 }
 
+func TestPathFindAmountCanonicalizesWideIOUMantissa(t *testing.T) {
+	for _, tc := range []struct{ value, want string }{
+		{"18446744073709551579", "-37"},
+		{"-18446744073709551579", "37"},
+	} {
+		raw := json.RawMessage(`{"currency":"USD","issuer":"0000000000000000000000000000000000000003","value":"` + tc.value + `"}`)
+		amount, err := ParsePathFindAmount(raw)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, amount.Value())
+	}
+}
+
 func TestPathFindNormalizesEquivalentIOUAssets(t *testing.T) {
 	const currency = "0000000000000000000000005553440000000000"
 	const issuer = "0000000000000000000000000000000000000003"
