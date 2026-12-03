@@ -295,11 +295,7 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
 		// default paths allowed, so a working default path yields an
 		// alternative with empty paths_computed (PathRequest::findPaths).
 
-		// Validate the paths via RippleCalculate.
-		// Reference: rippled PathRequest::findPaths() line 592 — default paths ARE allowed
-		// (rcInput is only set for convert_all_, otherwise pInputs is null → defaultPathsAllowed=true).
-		// Use effectiveDstAmount (which is largestAmount for convertAll).
-		validateRC := payment.RippleCalculate(
+		quote := payment.RippleCalculate(
 			payment.NewPaymentSandbox(ledger),
 			pr.srcAccount, pr.dstAccount,
 			effectiveDstAmount,
@@ -311,12 +307,11 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
 			[32]byte{}, 0,
 			calculationOptions...,
 		)
-		calcResult := validateRC.Result
 
 		// If insufficient and we have a full-liquidity path, try adding it
-		if !pr.convertAll && len(fullLiquidityPath) > 0 && shouldRetryWithFullLiquidityPath(calcResult) {
+		if !pr.convertAll && len(fullLiquidityPath) > 0 && shouldRetryWithFullLiquidityPath(quote.Result) {
 			bestPaths = append(bestPaths, fullLiquidityPath)
-			calcResult = payment.RippleCalculate(
+			quote = payment.RippleCalculate(
 				payment.NewPaymentSandbox(ledger),
 				pr.srcAccount, pr.dstAccount,
 				effectiveDstAmount,
@@ -324,31 +319,17 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
 				bestPaths,
 				true, // add default path
 				false,
-				false,
-				[32]byte{}, 0,
-				calculationOptions...,
-			).Result
-		}
-
-		if calcResult == ter.TesSUCCESS {
-			// Re-run to get actual source and delivered amounts
-			finalRC := payment.RippleCalculate(
-				payment.NewPaymentSandbox(ledger),
-				pr.srcAccount, pr.dstAccount,
-				effectiveDstAmount,
-				&srcAmount,
-				bestPaths,
-				true, // add default path
-				pr.convertAll,
 				false,
 				[32]byte{}, 0,
 				calculationOptions...,
 			)
+		}
 
+		if quote.Result == ter.TesSUCCESS {
 			// Set the source amount's issuer the way rippled does
 			// (rc.actualAmountIn.setIssuer(sourceAccount)): the explicit
 			// issue account, or the source account itself for IOUs.
-			sourceAmount := payment.FromEitherAmount(finalRC.ActualIn)
+			sourceAmount := payment.FromEitherAmount(quote.ActualIn)
 			if !sourceAmount.IsNative() && !sourceAmount.IsMPT() {
 				if srcIssue.Issuer != ([20]byte{}) {
 					sourceAmount.Issuer = state.EncodeAccountIDSafe(srcIssue.Issuer)
@@ -359,7 +340,7 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
 
 			alt := PathAlternative{
 				SourceAmount:      sourceAmount,
-				DestinationAmount: payment.FromEitherAmount(finalRC.ActualOut),
+				DestinationAmount: payment.FromEitherAmount(quote.ActualOut),
 				PathsComputed:     bestPaths,
 			}
 			result.Alternatives = append(result.Alternatives, alt)
