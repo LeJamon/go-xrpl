@@ -14,7 +14,6 @@ import (
 	binarycodecdefs "github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
 	binarycodectypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
-	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 )
 
 func serializedFieldParseMessage(value any, path string, defs *binarycodecdefs.Definitions) string {
@@ -403,22 +402,17 @@ func validateAccount(value any, path string) (any, string) {
 	if !ok {
 		return value, fmt.Sprintf("Field '%s' has bad type.", path)
 	}
-	if text == "0" {
-		text = strings.Repeat("0", 40)
+	if account, err := parseSerializedAccount(text); err == nil {
+		return state.EncodeAccountIDSafe(account), ""
 	}
-	if len(text) == 40 {
-		if decoded, err := hex.DecodeString(text); err == nil {
-			classic, err := addresscodec.EncodeAccountIDToClassicAddress(decoded)
-			if err != nil {
-				return value, fmt.Sprintf("Field '%s' has invalid data.", path)
-			}
-			return classic, ""
-		}
+	return value, fmt.Sprintf("Field '%s' has invalid data.", path)
+}
+
+func parseSerializedAccount(text string) ([20]byte, error) {
+	if raw, ok := parseBaseUintHex(text, 20); ok {
+		return [20]byte(raw), nil
 	}
-	if !types.IsValidClassicAddress(text) {
-		return value, fmt.Sprintf("Field '%s' has invalid data.", path)
-	}
-	return value, ""
+	return state.DecodeAccountID(text)
 }
 
 func integerNumericValue(value any) (negative bool, magnitude uint64, ok bool) {
@@ -511,131 +505,83 @@ func normalizePathSteps(paths []any, path string) string {
 			if !ok || element == nil {
 				return fmt.Sprintf("Field '%s[%d][%d]' is not a JSON object.", path, i, j)
 			}
-			elementName := fmt.Sprintf("%s[%d][%d]", path, i, j)
-			_, hasCurrency := element["currency"]
-			_, hasMPT := element["mpt_issuance_id"]
-			if hasCurrency && hasMPT {
-				return "Invalid Asset."
-			}
-
-			normalized := make(map[string]any, 4)
-			present := false
-			for _, key := range []string{"account", "currency", "mpt_issuance_id", "issuer"} {
-				value := element[key]
-				if !jsonCppTrue(value) {
-					continue
-				}
-				present = true
-				if text, isString := value.(string); isString {
-					value, _, _ = strings.Cut(text, "\x00")
-				}
-				normalized[key] = value
-			}
-			if !present {
-				return fmt.Sprintf("Field '%s' has invalid data.", elementName)
-			}
-
-			isMPT := hasMPT
-			assetKey := "currency"
-			if isMPT {
-				assetKey = "mpt_issuance_id"
-			}
-			accountValue, hasAccount := normalized["account"]
-			assetValue, hasAsset := normalized[assetKey]
-			issuerValue, hasIssuer := normalized["issuer"]
-
-			if hasAccount {
-				text, isString := accountValue.(string)
-				if !isString {
-					return fmt.Sprintf("Field '%s.account' must be a string.", elementName)
-				}
-				accountID, ok := parseBaseUintHex(text, 20)
-				if !ok {
-					_, decoded, err := addresscodec.DecodeClassicAddressToAccountID(text)
-					if err != nil || len(decoded) != 20 {
-						return fmt.Sprintf("Field '%s.account' has invalid data.", elementName)
-					}
-					accountID = decoded
-				}
-				if bytes.Equal(accountID, make([]byte, 20)) {
-					delete(normalized, "account")
-				} else {
-					classic, err := addresscodec.EncodeAccountIDToClassicAddress(accountID)
-					if err != nil {
-						return fmt.Sprintf("Field '%s.account' has invalid data.", elementName)
-					}
-					normalized["account"] = classic
-				}
-			}
-
-			if hasAsset {
-				text, isString := assetValue.(string)
-				if !isString {
-					return fmt.Sprintf("Field '%s.%s' must be a string.", elementName, assetKey)
-				}
-				if isMPT {
-					mptID, ok := parseBaseUintHex(text, 24)
-					if !ok {
-						return fmt.Sprintf("Field '%s.%s' has invalid data.", elementName, assetKey)
-					}
-					if bytes.Equal(mptID[4:], make([]byte, 20)) {
-						return fmt.Sprintf("Field '%s.account' has invalid data.", elementName)
-					}
-				} else {
-					// STParsedJSON first accepts any 160-bit hex Currency,
-					// including noCurrency/badCurrency sentinels. The generic
-					// Currency codec rejects those sentinels for ordinary JSON,
-					// so use it only after the raw-hex form has been checked.
-					if _, ok := parseBaseUintHex(text, 20); !ok {
-						if _, err := binarycodectypes.SerializedTypeFor("Currency").FromJSON(text); err != nil {
-							return fmt.Sprintf("Field '%s.%s' has invalid data.", elementName, assetKey)
-						}
-					}
-				}
-			}
-
-			var issuerID []byte
-			if hasIssuer {
-				text, isString := issuerValue.(string)
-				if !isString {
-					return fmt.Sprintf("Field '%s.issuer' must be a string.", elementName)
-				}
-				parsed, ok := parseBaseUintHex(text, 20)
-				if !ok {
-					_, decoded, err := addresscodec.DecodeClassicAddressToAccountID(text)
-					if err != nil || len(decoded) != 20 {
-						return fmt.Sprintf("Field '%s.issuer' has invalid data.", elementName)
-					}
-					parsed = decoded
-				}
-				issuerID = parsed
-				if bytes.Equal(issuerID, make([]byte, 20)) {
-					if isMPT && hasAsset {
-						mptID, _ := parseBaseUintHex(assetValue.(string), 24)
-						if !bytes.Equal(issuerID, mptID[4:]) {
-							return fmt.Sprintf("Field '%s.issuer' has invalid data.", elementName)
-						}
-					}
-					delete(normalized, "issuer")
-				} else {
-					classic, err := addresscodec.EncodeAccountIDToClassicAddress(issuerID)
-					if err != nil {
-						return fmt.Sprintf("Field '%s.issuer' has invalid data.", elementName)
-					}
-					normalized["issuer"] = classic
-				}
-			}
-
-			if isMPT && hasAsset && hasIssuer {
-				mptID, _ := parseBaseUintHex(assetValue.(string), 24)
-				if !bytes.Equal(issuerID, mptID[4:]) {
-					return fmt.Sprintf("Field '%s.issuer' has invalid data.", elementName)
-				}
+			name := fmt.Sprintf("%s[%d][%d]", path, i, j)
+			normalized, message := parsePathElement(element, name, path)
+			if message != "" {
+				return message
 			}
 			steps[j] = normalized
 		}
 	}
 	return ""
+}
+
+func parsePathElement(element map[string]any, name, path string) (map[string]any, string) {
+	_, hasCurrency := element["currency"]
+	_, hasMPT := element["mpt_issuance_id"]
+	if hasCurrency && hasMPT {
+		return nil, "Invalid Asset."
+	}
+	asset := "currency"
+	if hasMPT {
+		asset = "mpt_issuance_id"
+	}
+
+	step := make(map[string]any, 3)
+	var mptIssuer []byte
+	present := false
+	for _, key := range []string{"account", asset, "issuer"} {
+		value := element[key]
+		if !jsonCppTrue(value) {
+			continue
+		}
+		present = true
+		text, ok := value.(string)
+		if !ok {
+			return nil, fmt.Sprintf("Field '%s.%s' must be a string.", name, key)
+		}
+		text, _, _ = strings.Cut(text, "\x00")
+		switch key {
+		case "currency":
+			// A full-width hexadecimal currency is opaque, including reserved values.
+			if _, ok := parseBaseUintHex(text, 20); !ok {
+				if _, err := binarycodectypes.SerializedTypeFor("Currency").FromJSON(text); err != nil {
+					return nil, fmt.Sprintf("Field '%s.currency' has invalid data.", name)
+				}
+			}
+			step[key] = text
+		case "mpt_issuance_id":
+			id, ok := parseBaseUintHex(text, 24)
+			if !ok {
+				return nil, fmt.Sprintf("Field '%s.mpt_issuance_id' has invalid data.", name)
+			}
+			mptIssuer = id[4:]
+			if [20]byte(mptIssuer) == ([20]byte{}) {
+				return nil, fmt.Sprintf("Field '%s.account' has invalid data.", name)
+			}
+			step[key] = text
+		default:
+			id, err := parseSerializedAccount(text)
+			if err != nil {
+				return nil, fmt.Sprintf("Field '%s.%s' has invalid data.", name, key)
+			}
+			if key == "issuer" && hasMPT {
+				if mptIssuer == nil {
+					return nil, fmt.Sprintf("Field '%s' has invalid data.", path)
+				}
+				if id != [20]byte(mptIssuer) {
+					return nil, fmt.Sprintf("Field '%s.issuer' has invalid data.", name)
+				}
+			}
+			if id != ([20]byte{}) {
+				step[key] = state.EncodeAccountIDSafe(id)
+			}
+		}
+	}
+	if !present {
+		return nil, fmt.Sprintf("Field '%s' has invalid data.", name)
+	}
+	return step, ""
 }
 
 // jsonCppTrue mirrors JsonCpp Value::operator bool (json_value.cpp:836-848):

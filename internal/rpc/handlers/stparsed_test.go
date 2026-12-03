@@ -236,9 +236,15 @@ func TestSerializedFieldParseMessageLeafValidation(t *testing.T) {
 			field: "Paths",
 			value: []any{[]any{map[string]any{
 				"mpt_issuance_id": "00000001B5F762798A53D543A014CAF8B297CFF8F2F937E8",
-				"issuer":          "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+				"issuer":          "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
 			}}},
 			message: "Field 'tx_json.Paths[0][0].issuer' has invalid data.",
+		},
+		{
+			name:    "path step issuer with a null MPT ID",
+			field:   "Paths",
+			value:   []any{[]any{map[string]any{"mpt_issuance_id": nil, "issuer": "0"}}},
+			message: "Field 'tx_json.Paths' has invalid data.",
 		},
 		{
 			name:    "path step is not an object",
