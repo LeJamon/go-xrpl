@@ -120,3 +120,23 @@ func TestAMMMaxOfferKeepsWideXRPInputUntilLimited(t *testing.T) {
 		require.Equal(t, "99", offer.AmountOut().Value())
 	}
 }
+
+func TestAMMSwapDenominatorBoundaries(t *testing.T) {
+	m := numberMathForRules(amendment.EmptyRules())
+	xrp := tx.NewXRPAmount(100)
+	usd := tx.NewIssuedAmount(100, 0, "USD", "issuer")
+	more := tx.NewIssuedAmount(101, 0, "USD", "issuer")
+	for _, out := range []tx.Amount{usd, more} {
+		require.Equal(t, int64(state.MaxNativeDrops), swapAssetOut(m, xrp, usd, out, 0, true).Drops())
+	}
+	require.PanicsWithValue(t, "XRPLNumber: divide by zero", func() {
+		swapAssetOut(m, xrp, usd, usd, 0, false)
+	})
+	require.Equal(t, int64(-10_100), swapAssetOut(m, xrp, usd, more, 0, false).Drops())
+
+	zero := tx.NewXRPAmount(0)
+	require.True(t, swapAssetIn(m, zero, usd, zero, 0, true).IsZero())
+	require.PanicsWithValue(t, "XRPLNumber: divide by zero", func() {
+		swapAssetIn(m, zero, usd, zero, 0, false)
+	})
+}

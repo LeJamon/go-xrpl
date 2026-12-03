@@ -122,15 +122,9 @@ func swapAssetIn(m numberMath, poolIn, poolOut, assetIn tx.Amount, tfee uint16, 
 	fMult := m.feeMult(tfee, state.RoundToNearest)
 	assetFee := nAssetIn.Mul(fMult)
 	denom := nPoolIn.Add(assetFee)
-	if denom.IsZero() {
-		return zeroLikeAmount(poolOut)
-	}
 	numerator := nPoolIn.Mul(nPoolOut)
 	ratio := numerator.Div(denom)
 	result := m.sub(nPoolOut, ratio)
-	if result.Signum() < 0 {
-		return zeroLikeAmount(poolOut)
-	}
 	return m.toAmountWithNativeRounding(result, poolOut, state.RoundDownward, state.RoundToNearest)
 }
 
@@ -183,16 +177,10 @@ func swapAssetOut(m numberMath, poolIn, poolOut, assetOut tx.Amount, tfee uint16
 	nPoolOut := m.fromAmount(poolOut, state.RoundToNearest)
 	fMult := m.feeMult(tfee, state.RoundToNearest)
 	denom := m.fromAmount(poolOutDifference(m, poolOut, assetOut, state.RoundToNearest), state.RoundToNearest)
-	if denom.Signum() <= 0 {
-		return toMaxAmount(poolIn)
-	}
 	numerator := nPoolIn.Mul(nPoolOut)
 	ratio := numerator.Div(denom)
 	diff := m.sub(ratio, nPoolIn)
 	result := diff.Div(fMult)
-	if result.Signum() < 0 {
-		return zeroLikeAmount(poolIn)
-	}
 	return m.toAmountWithNativeRounding(result, poolIn, state.RoundUpward, state.RoundToNearest)
 }
 
@@ -586,7 +574,7 @@ func maxAmountLike(amt tx.Amount) tx.Amount {
 // Reference: rippled AmountConversions.h lines 153-173: toMaxAmount<T>()
 func toMaxAmount(amt tx.Amount) tx.Amount {
 	if amt.IsNative() {
-		return state.NewXRPAmountFromInt(math.MaxInt64)
+		return tx.NewXRPAmount(int64(state.MaxNativeDrops))
 	}
 	if amt.IsMPT() {
 		return state.NewMPTAmountWithIssuanceID(math.MaxInt64, amt.Issuer, amt.MPTIssuanceID())
