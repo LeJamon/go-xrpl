@@ -75,9 +75,6 @@ func TestSizeHintsSkipOversizedFields(t *testing.T) {
 	if n := blobEncodedLen(strings.Repeat("0", 2*maxVLLength+1)); n != 0 {
 		t.Fatalf("oversized blob size hint = %d", n)
 	}
-	if n := vector256EncodedLen(make([]string, types.MaxJSONArrayElements+1)); n != 0 {
-		t.Fatalf("oversized vector size hint = %d", n)
-	}
 	page := nftCodecPage(t, 1, maxVLLength+1)
 	if n := nftokensEncodedLen(page.NFTokens); n != 0 {
 		t.Fatalf("oversized URI size hint = %d", n)

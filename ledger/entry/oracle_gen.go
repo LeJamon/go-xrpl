@@ -942,7 +942,7 @@ func (o *Oracle) appendBinary(dst []byte) ([]byte, error) {
 		}
 	}
 	if o.present&oracleBitPriceDataSeries != 0 {
-		if dst, err = appendSTArray(append(dst, 0xF0, 0x18), "PriceDataSeries", o.PriceDataSeries); err != nil {
+		if dst, err = appendSTArray(append(dst, 0xF0, 0x18), o.PriceDataSeries); err != nil {
 			return nil, err
 		}
 	}

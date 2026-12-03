@@ -685,7 +685,7 @@ func (n *NegativeUNL) appendBinary(dst []byte) ([]byte, error) {
 		}
 	}
 	if n.present&negativeunlBitDisabledValidators != 0 {
-		if dst, err = appendSTArray(append(dst, 0xF0, 0x11), "DisabledValidators", n.DisabledValidators); err != nil {
+		if dst, err = appendSTArray(append(dst, 0xF0, 0x11), n.DisabledValidators); err != nil {
 			return nil, err
 		}
 	}

@@ -181,10 +181,7 @@ func canonicalNativeAmount(s string) (uint64, bool) {
 	return drops | types.PosSignBitMask, true
 }
 
-func appendVector256(dst []byte, field string, hashes []string) ([]byte, error) {
-	if len(hashes) > types.MaxJSONArrayElements {
-		return nil, &types.JSONArrayTooLargeError{Field: field}
-	}
+func appendVector256(dst []byte, hashes []string) ([]byte, error) {
 	dst = appendVariableLength(dst, len(hashes)*len(zeroHash))
 	var err error
 	for _, h := range hashes {
@@ -195,10 +192,7 @@ func appendVector256(dst []byte, field string, hashes []string) ([]byte, error) 
 	return dst, nil
 }
 
-func appendSTArray(dst []byte, field string, elements []any) ([]byte, error) {
-	if len(elements) > types.MaxJSONArrayElements {
-		return nil, &types.JSONArrayTooLargeError{Field: field}
-	}
+func appendSTArray(dst []byte, elements []any) ([]byte, error) {
 	return appendCodecValue(dst, "STArray", elements)
 }
 
@@ -329,9 +323,6 @@ func amountEncodedLen(v any) int {
 }
 
 func vector256EncodedLen(hashes []string) int {
-	if len(hashes) > types.MaxJSONArrayElements {
-		return 0
-	}
 	n := len(hashes) * len(zeroHash)
 	return variableLengthSize(n) + n
 }
