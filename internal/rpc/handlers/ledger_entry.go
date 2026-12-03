@@ -13,7 +13,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
-	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/keylet"
@@ -583,7 +582,7 @@ func jsonCppAsBool(raw json.RawMessage) bool {
 // nodes are binary (binarycodec); the test path supplies JSON directly, so a
 // JSON fallback keeps both working. Returns an error only when neither decodes.
 func decodeLedgerEntryNode(node []byte) (map[string]any, error) {
-	if decoded, err := binarycodec.Decode(hex.EncodeToString(node)); err == nil {
+	if decoded, err := deserializeLedgerEntry(node); err == nil {
 		return decoded, nil
 	}
 	var m map[string]any

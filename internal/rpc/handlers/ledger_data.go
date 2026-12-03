@@ -215,6 +215,5 @@ func deserializeLedgerEntry(data []byte) (map[string]any, error) {
 		return nil, fmt.Errorf("empty data")
 	}
 
-	// Use the binary codec's Decode function to convert binary to JSON
-	return binarycodec.Decode(hex.EncodeToString(data))
+	return binarycodec.DecodeLedgerFields(data)
 }

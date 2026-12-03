@@ -157,7 +157,7 @@ func TestMetadataRoundTripsLegacyCheckSendMax(t *testing.T) {
 	if index, ok := TransactionIndexFromMetadata(wire); !ok || index != meta.TransactionIndex {
 		t.Fatalf("stored index = %d, %t", index, ok)
 	}
-	decoded, err := binarycodec.DecodeLedgerMetadata(wire)
+	decoded, err := binarycodec.DecodeLedgerFields(wire)
 	if err != nil {
 		t.Fatal(err)
 	}

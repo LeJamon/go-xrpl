@@ -244,7 +244,7 @@ func parseSuccessfulSetFee(record statecompare.Transaction) (drops.Fees, bool, e
 	if err != nil {
 		return drops.Fees{}, true, fmt.Errorf("parsing SetFee transaction: %w", err)
 	}
-	metadata, err := binarycodec.DecodeLedgerMetadata(record.MetaBlob)
+	metadata, err := binarycodec.DecodeLedgerFields(record.MetaBlob)
 	if err != nil {
 		return drops.Fees{}, true, fmt.Errorf("decoding transaction metadata: %w", err)
 	}

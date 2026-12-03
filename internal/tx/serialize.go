@@ -69,7 +69,7 @@ func CanonicalizeSerializedObject(fields map[string]any) (map[string]any, error)
 	if err != nil {
 		return nil, err
 	}
-	return binarycodec.DecodeLedgerMetadata(encoded)
+	return binarycodec.DecodeLedgerFields(encoded)
 }
 
 func serializedObjectBytes(fields map[string]any) ([]byte, error) {
@@ -382,7 +382,7 @@ func TransactionIndexFromMetadata(metaData []byte) (uint32, bool) {
 	if len(metaData) == 0 {
 		return 0, false
 	}
-	meta, err := binarycodec.DecodeLedgerMetadata(metaData)
+	meta, err := binarycodec.DecodeLedgerFields(metaData)
 	if err != nil {
 		return 0, false
 	}

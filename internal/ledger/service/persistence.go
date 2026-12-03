@@ -1164,7 +1164,7 @@ func (s *Service) persistToRelationalDB(ctx context.Context, l *ledger.Ledger) e
 			loopErr = fmt.Errorf("decode transaction metadata %x: missing or invalid TransactionIndex", txHashBytes[:8])
 			return false
 		}
-		metaJSON, err := binarycodec.DecodeLedgerMetadata(metaBlob)
+		metaJSON, err := binarycodec.DecodeLedgerFields(metaBlob)
 		if err != nil {
 			loopErr = fmt.Errorf("decode transaction metadata %x: %w", txHashBytes[:8], err)
 			return false

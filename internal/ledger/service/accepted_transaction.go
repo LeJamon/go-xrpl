@@ -70,7 +70,7 @@ func ParseAcceptedTransaction(data []byte) *AcceptedTransaction {
 		}
 	}
 
-	metaMap, metaErr := binarycodec.DecodeLedgerMetadata(metaBlob)
+	metaMap, metaErr := binarycodec.DecodeLedgerFields(metaBlob)
 	if metaErr != nil {
 		parseErrors = append(parseErrors, fmt.Errorf("decode accepted metadata: %w", metaErr))
 	} else {
