@@ -376,6 +376,10 @@ func (a Amount) IsMPT() bool {
 	return a.mptIssuanceID != ""
 }
 
+func (a Amount) isIntegral() bool {
+	return a.IsNative() || a.mptRaw != nil || a.IsMPT()
+}
+
 // MPTIssuanceID returns the MPT issuance ID hex string, or empty if not an MPT amount.
 func (a Amount) MPTIssuanceID() string {
 	return a.mptIssuanceID

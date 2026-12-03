@@ -168,7 +168,7 @@ func rateMantissa(a Amount) (uint64, int) {
 	if raw, ok := a.RawMPTValue(); ok {
 		return raw.Magnitude, 0
 	}
-	if a.IsNative() || a.IsMPT() {
+	if a.isIntegral() {
 		m := a.Mantissa()
 		var v uint64
 		if m < 0 {

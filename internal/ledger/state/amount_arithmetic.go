@@ -517,7 +517,7 @@ func (c NumberContext) DivideByInt(amount Amount, divisor int64) Amount {
 	num, numExp := rateMantissa(amount)
 	den, denExp := rateMantissa(NewXRPAmountFromInt(divisor))
 	negative := amount.IsNegative() != (divisor < 0)
-	if !amount.IsNative() && !amount.IsMPT() {
+	if !amount.isIntegral() {
 		return divideIOUWithNumberContext(num, numExp, den, denExp, negative, amount.Currency, amount.Issuer, c)
 	}
 	mantissa, exponent := divideIOUComponents(num, numExp, den, denExp)

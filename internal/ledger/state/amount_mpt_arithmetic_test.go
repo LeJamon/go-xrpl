@@ -126,6 +126,20 @@ func TestAmountMPTDivPreservesIntegralIssue(t *testing.T) {
 	}
 }
 
+func TestDivideByIntPreservesRawMPTAmount(t *testing.T) {
+	ctx := NewNumberContext(MantissaScaleLarge, true)
+	for _, amount := range []Amount{
+		NewMPTAmountDirect(60_000_000_000_000_003, "token", "rIssuer"),
+		NewMPTAmountWithIssuanceID(60_000_000_000_000_003, "rIssuer", arithmeticMPTID),
+	} {
+		result := ctx.DivideByInt(amount, 6)
+		require.Equal(t, int64(10_000_000_000_000_001), mustMPTRaw(t, result))
+		require.Equal(t, amount.Issuer, result.Issuer)
+		require.Equal(t, amount.Currency, result.Currency)
+		require.Equal(t, amount.MPTIssuanceID(), result.MPTIssuanceID())
+	}
+}
+
 func TestMPTRoundHelpersUseIntegralRounding(t *testing.T) {
 	mpt := NewMPTAmountWithIssuanceID(5, "rIssuer", arithmeticMPTID)
 	half := NewIssuedAmountFromValue(5, -1, "", "")
