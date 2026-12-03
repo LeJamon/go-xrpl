@@ -463,6 +463,26 @@ func TestSubmitMultisigned_ValidationOrder_TxnSignatureBeforeFee(t *testing.T) {
 	assert.Equal(t, rpcerrors.RpcSIGNING_MALFORMED, rpcErr.Code)
 }
 
+func TestMultisigningParsesNullSigningPubKey(t *testing.T) {
+	txJSON := validMultisignedTxJSON(t)
+	txJSON["SigningPubKey"] = nil
+	ctx := signingEnabledContext(&types.RpcContext{
+		ApiVersion: types.ApiVersion1,
+		Services:   newSubmitTestServices(newMockLedgerServiceSubmit()),
+	})
+	_, submitErr := (&handlers.SubmitMultisignedMethod{}).Handle(ctx, makeSubmitMultisignedParams(t, txJSON))
+	require.NotNil(t, submitErr)
+	require.Equal(t, "Field 'tx_json.SigningPubKey' has bad type.", submitErr.Message)
+
+	request, err := json.Marshal(map[string]any{
+		"tx_json": txJSON, "account": validAccountAddress, "offline": true, "secret": "masterpassphrase",
+	})
+	require.NoError(t, err)
+	_, signErr := (&handlers.SignForMethod{}).Handle(ctx, request)
+	require.NotNil(t, signErr)
+	require.Equal(t, submitErr.Message, signErr.Message)
+}
+
 func TestSubmitMultisignedSignatureTargetPresence(t *testing.T) {
 	for _, target := range []any{"CounterpartySignature", "SponsorSignature", "", nil, true, 123, map[string]any{}} {
 		targetJSON, err := json.Marshal(target)

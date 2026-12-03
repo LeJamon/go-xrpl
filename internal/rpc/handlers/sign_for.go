@@ -85,10 +85,9 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 	if _, ok := txMap["Sequence"]; !ok {
 		return nil, rpcerrors.RpcErrorMissingField("tx_json.Sequence")
 	}
-	if !signatureTargetPresent {
-		if rpcErr := checkEmptySigningPubKey(txMap["SigningPubKey"]); rpcErr != nil {
-			return nil, rpcErr
-		}
+	if signingPubKey := txMap["SigningPubKey"]; !signatureTargetPresent && signingPubKey != nil && signingPubKey != "" {
+		return nil, rpcerrors.RpcErrorInvalidParams(
+			"When multi-signing 'tx_json.SigningPubKey' must be empty.")
 	}
 
 	privateKey, publicKey, _, rpcErr := parseCredentialsAndDeriveKeypair(types.DefaultApiVersion, fields)
