@@ -160,16 +160,14 @@ func (n *NFTokenAcceptOffer) executeBrokeredMode(ctx *tx.ApplyContext, accountID
 		// Step 2: Pay issuer cut from transfer fee
 		if transferFee != 0 && !buyAmount.IsZero() && sellerID != nftIssuerID && buyerID != nftIssuerID {
 			issuerCut := nftIssuerCut(buyAmount, transferFee, ctx.NumberContext())
-			if !issuerCut.IsZero() {
-				if r := payIOU(ctx, buyerID, nftIssuerID, issuerCut); r != ter.TesSUCCESS {
-					return r
-				}
-				buyAmount, _ = buyAmount.SubWithNumberContext(
-					issuerCut,
-					ctx.NumberContext(),
-					state.RoundToNearest,
-				)
+			if r := payIOU(ctx, buyerID, nftIssuerID, issuerCut); r != ter.TesSUCCESS {
+				return r
 			}
+			buyAmount, _ = buyAmount.SubWithNumberContext(
+				issuerCut,
+				ctx.NumberContext(),
+				state.RoundToNearest,
+			)
 		}
 
 		// Step 3: Pay seller remainder

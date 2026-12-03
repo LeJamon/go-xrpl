@@ -143,10 +143,6 @@ func accountSendIOU(
 // funds went negative, which catches a payer unable to cover the transfer rate.
 // Funds read zero on a frozen line, so a frozen negative balance passes.
 func payIOU(ctx *tx.ApplyContext, from, to [20]byte, amount tx.Amount) ter.Result {
-	if amount.IsZero() {
-		return ter.TesSUCCESS
-	}
-
 	if result := accountSendIOU(ctx.View, from, to, amount, ctx.NumberContext()); result != ter.TesSUCCESS {
 		return result
 	}
