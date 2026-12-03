@@ -13,8 +13,6 @@ import (
 // liquidity, and length. Subtracts default path liquidity first.
 // Reference: rippled Pathfinder::computePathRanks()
 func (pf *Pathfinder) ComputePathRanks(maxPaths int) {
-	pf.pathRanks = nil
-
 	// Reference: rippled mRemainingAmount = convertAmount(mDstAmount, convert_all_)
 	// For convert_all_ (partial payments), use the largest possible amount
 	// to find maximum liquidity. Otherwise use the exact destination amount.
@@ -42,13 +40,9 @@ func (pf *Pathfinder) ComputePathRanks(maxPaths int) {
 	pf.remainingAmount = payment.ToEitherAmount(convertedAmount)
 	if defaultRC.Result == ter.TesSUCCESS {
 		pf.remainingAmount = pf.remainingAmount.SubWithNumberContext(defaultRC.ActualOut, pf.calculation.numberContext)
-		if pf.remainingAmount.IsNegative() || pf.remainingAmount.IsZero() {
-			// Default path handles everything — no need for explicit paths
-			// Still rank them for informational purposes
-		}
 	}
 
-	pf.rankPaths(maxPaths, pf.completePaths, pf.remainingAmount)
+	pf.pathRanks = pf.rankPaths(maxPaths, pf.completePaths)
 }
 
 // rankMinAmount computes the minimum useful destination amount used to probe
@@ -66,8 +60,9 @@ func (pf *Pathfinder) rankMinAmount(maxPaths int) tx.Amount {
 
 // rankPaths evaluates each path and builds the ranked list.
 // Reference: rippled Pathfinder::rankPaths()
-func (pf *Pathfinder) rankPaths(maxPaths int, paths [][]payment.PathStep, remainingAmount payment.EitherAmount) {
+func (pf *Pathfinder) rankPaths(maxPaths int, paths [][]payment.PathStep) []PathRank {
 	minAmount := pf.rankMinAmount(maxPaths)
+	var ranks []PathRank
 
 	for i, path := range paths {
 		if len(path) == 0 {
@@ -79,7 +74,7 @@ func (pf *Pathfinder) rankPaths(maxPaths int, paths [][]payment.PathStep, remain
 			continue
 		}
 
-		pf.pathRanks = append(pf.pathRanks, PathRank{
+		ranks = append(ranks, PathRank{
 			Quality:   quality,
 			Length:    len(path),
 			Liquidity: liquidity,
@@ -89,8 +84,8 @@ func (pf *Pathfinder) rankPaths(maxPaths int, paths [][]payment.PathStep, remain
 
 	// Sort: quality ascending (lower=better), then liquidity descending,
 	// then length ascending, then index descending (tiebreaker)
-	sort.Slice(pf.pathRanks, func(i, j int) bool {
-		ri, rj := pf.pathRanks[i], pf.pathRanks[j]
+	sort.Slice(ranks, func(i, j int) bool {
+		ri, rj := ranks[i], ranks[j]
 		if !pf.convertAll && ri.Quality != rj.Quality {
 			return ri.Quality < rj.Quality
 		}
@@ -103,6 +98,7 @@ func (pf *Pathfinder) rankPaths(maxPaths int, paths [][]payment.PathStep, remain
 		}
 		return ri.Index > rj.Index // Higher index breaks ties
 	})
+	return ranks
 }
 
 // getPathLiquidity tests a path via RippleCalculate to determine its quality
@@ -198,39 +194,12 @@ func largestAmount(amt tx.Amount) tx.Amount {
 // can cover the entire payment by itself.
 // Reference: rippled Pathfinder::getBestPaths()
 func (pf *Pathfinder) GetBestPaths(maxPaths int, extraPaths [][]payment.PathStep, srcIssuer [20]byte) (bestPaths [][]payment.PathStep, fullLiquidityPath []payment.PathStep) {
+	if len(pf.completePaths) == 0 && len(extraPaths) == 0 {
+		return nil, nil
+	}
 	issuerIsSender := pf.sourceIssue().IsXRP() || srcIssuer == pf.srcAccount
 
-	// Rank extra paths
-	var extraRanks []PathRank
-	if len(extraPaths) > 0 {
-		// Create a temporary pathfinder-like ranking
-		for i, path := range extraPaths {
-			if len(path) == 0 {
-				continue
-			}
-			minAmount := pf.rankMinAmount(maxPaths)
-			liquidity, quality, ok := pf.getPathLiquidity(path, minAmount)
-			if ok {
-				extraRanks = append(extraRanks, PathRank{
-					Quality:   quality,
-					Length:    len(path),
-					Liquidity: liquidity,
-					Index:     i,
-				})
-			}
-		}
-		sort.Slice(extraRanks, func(i, j int) bool {
-			ri, rj := extraRanks[i], extraRanks[j]
-			if !pf.convertAll && ri.Quality != rj.Quality {
-				return ri.Quality < rj.Quality
-			}
-			cmp := ri.Liquidity.Compare(rj.Liquidity)
-			if cmp != 0 {
-				return cmp > 0
-			}
-			return ri.Length < rj.Length
-		})
-	}
+	extraRanks := pf.rankPaths(maxPaths, extraPaths)
 
 	// Merge-iterate both ranked lists
 	// Reference: rippled Pathfinder::getBestPaths()
