@@ -310,8 +310,6 @@ func (v *VaultWithdraw) sharesToAssetAmount(
 	return state.NewIssuedAmountFromValue(assetsN.Mantissa(), assetsN.Exponent(), vd.Asset.Currency, vd.Asset.Issuer), ter.TesSUCCESS
 }
 
-// aboveNativeMax reports an XRP payout rippled cannot build as an STAmount; it
-// throws a non-overflow exception there, so the result is tefEXCEPTION.
 func aboveNativeMax(drops int64) bool {
 	const limit = int64(state.MaxNativeDrops)
 	return drops > limit || drops < -limit
