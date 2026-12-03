@@ -120,3 +120,20 @@ func TestRankMinAmountRoundsToDestinationAsset(t *testing.T) {
 		})
 	}
 }
+
+func TestExactMaximumDestinationUsesConvertAllRanking(t *testing.T) {
+	ledger := newMockLedger()
+	src, dst := testAccountID(1), testAccountID(2)
+	for _, asset := range []tx.Amount{
+		tx.NewXRPAmount(1),
+		tx.NewIssuedAmount(1, 0, "USD", testAccountAddress(dst)),
+		state.NewMPTAmountWithIssuanceID(1, testAccountAddress(dst), "000000010101010101010101010101010101010101010101"),
+	} {
+		maximum := largestAmount(asset)
+		pf := NewPathfinderForIssue(ledger, NewRippleLineCache(ledger), src, dst, maximum,
+			tx.NewXRPAmount(1), payment.Issue{Currency: "XRP"}, false)
+		if !pf.convertAll || pf.rankMinAmount(4).Compare(maximum) != 0 {
+			t.Errorf("expected full-liquidity ranking for %v", maximum)
+		}
+	}
+}

@@ -164,7 +164,7 @@ func NewPathfinderForIssue(
 		srcIssue:         srcIssue,
 		dstAmount:        dstAmount,
 		srcAmount:        srcAmount,
-		convertAll:       convertAll,
+		convertAll:       convertAll || dstAmount.Compare(largestAmount(dstAmount)) == 0,
 		ledger:           ledger,
 		cache:            cache,
 		books:            NewBookIndex(ledger),
