@@ -141,6 +141,7 @@ type fieldRender struct {
 	IsAmount         bool
 	IsHash           bool // hex-string default-value check
 	XRPOnly          bool
+	AllowRawMPT      bool
 	IsBaseTenUInt64  bool // UInt64 field rippled emits as decimal (sMD_BaseTen)
 	ReadCall         string
 	DecodeKind       string
@@ -208,6 +209,7 @@ type decodeArm struct {
 	BitConst        string
 	GoType          string
 	XRPOnly         bool // for Amount fields
+	AllowRawMPT     bool // for decoded Amount fields that preserve raw MPT values
 	IsBaseTenUInt64 bool // UInt64 sMD_BaseTen field — decode as decimal not hex
 	Meta            schema.Meta
 }
@@ -332,6 +334,7 @@ func generate(defs *definitions.Definitions, entry schema.Entry, outDir string) 
 				arm.BitConst = targetRender.BitConst
 				arm.GoType = targetRender.GoType
 				arm.XRPOnly = targetRender.XRPOnly
+				arm.AllowRawMPT = targetRender.AllowRawMPT
 				arm.IsBaseTenUInt64 = targetRender.IsBaseTenUInt64
 				arm.Meta = target.Meta
 				if arm.XRPLType == "Amount" && !arm.XRPOnly {
@@ -367,6 +370,7 @@ func generate(defs *definitions.Definitions, entry schema.Entry, outDir string) 
 			BitConst:        fr.BitConst,
 			GoType:          fr.GoType,
 			XRPOnly:         fr.XRPOnly,
+			AllowRawMPT:     fr.AllowRawMPT,
 			IsBaseTenUInt64: fr.IsBaseTenUInt64,
 			Meta:            f.Meta,
 		}
@@ -413,6 +417,9 @@ func makeFieldRender(f schema.Field, fi *definitions.FieldInstance, entryName, b
 	// Balance on AccountRoot is always XRP. Other Amount fields may be IOU.
 	if entryName == "AccountRoot" && f.Name == "Balance" {
 		fr.XRPOnly = true
+	}
+	if entryName == "Check" && f.Name == "SendMax" {
+		fr.AllowRawMPT = true
 	}
 	switch fi.Type {
 	case "UInt8":
@@ -1405,7 +1412,9 @@ func ({{ .Receiver }} *{{ .StructName }}) decode(data []byte, legacy bool) error
 			}
 {{- else }}
 {{- if eq $first.XRPLType "Amount" }}
-{{- if $first.XRPOnly }}
+{{- if $first.AllowRawMPT }}
+			val, err := sr.readAmountAnyAllowRawMPT()
+{{- else if $first.XRPOnly }}
 			val, overCap, err := sr.readAccountBalance()
 {{- else if $.AllowBadCurrencyDecode }}
 			val, badCurrency, err := sr.readAmountAnyAllowBadCurrency()

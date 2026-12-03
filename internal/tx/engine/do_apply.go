@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 
 	"github.com/LeJamon/go-xrpl/drops"
@@ -334,6 +335,11 @@ func (e *Engine) invokeApplySafely(txHash [32]byte, apply func() ter.Result) (re
 }
 
 func (e *Engine) invokeApplyInner(st *applyState) ter.Result {
+	if !e.rules().FixCleanup3_2_0Enabled() {
+		if result := checkLegacyMPTExecution(st.tx); result != ter.TesSUCCESS {
+			return result
+		}
+	}
 	sigWithMaster := txcore.SignedWithMasterKey(e.config.SkipSignatureVerification, st.common)
 
 	ctx := &txcore.ApplyContext{
@@ -360,6 +366,39 @@ func (e *Engine) invokeApplyInner(st *applyState) ter.Result {
 		return appliable.Apply(ctx)
 	}
 	return ter.TefINTERNAL
+}
+
+// Legacy preflight permits full-width quantities. Keep them out of handlers
+// that still use signed arithmetic, while preserving earlier preclaim results.
+func checkLegacyMPTExecution(tx txcore.Transaction) ter.Result {
+	fields, err := tx.Flatten()
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	if !invariants.HasOverCapMPT(fields) {
+		return ter.TesSUCCESS
+	}
+	fields = maps.Clone(fields)
+	switch tx.TxType() {
+	case txcore.TypeBatch:
+		// Each inner transaction reaches this check in its own apply context.
+		delete(fields, "RawTransactions")
+	case txcore.TypeVaultWithdraw, txcore.TypeClawback, txcore.TypeEscrowCreate:
+		delete(fields, "Amount")
+	case txcore.TypeCheckCreate:
+		delete(fields, "SendMax")
+	case txcore.TypeCheckCash:
+		delete(fields, "Amount")
+		delete(fields, "DeliverMin")
+	case txcore.TypePayment:
+		delete(fields, "Amount")
+		delete(fields, "DeliverMin")
+		delete(fields, "SendMax")
+	}
+	if invariants.HasOverCapMPT(fields) {
+		return ter.TemBAD_AMOUNT
+	}
+	return ter.TesSUCCESS
 }
 
 // isReapplyOnRetryTec reports whether a tec returned from doApply must still be

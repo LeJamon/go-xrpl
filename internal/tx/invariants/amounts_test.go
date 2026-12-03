@@ -50,7 +50,7 @@ func TestHasInvalidAmount_JSON(t *testing.T) {
 	}
 }
 
-func TestUnsupportedLegacyMPTTraversesBeyondCanonicalDepth(t *testing.T) {
+func TestOverCapMPTTraversesBeyondCanonicalDepth(t *testing.T) {
 	amount := map[string]any{
 		"value":           binarytypes.RawMPTValue{Magnitude: maxMPTAmount + 1},
 		"mpt_issuance_id": "00000000000000000000000000000000000000000000000000",
@@ -60,28 +60,24 @@ func TestUnsupportedLegacyMPTTraversesBeyondCanonicalDepth(t *testing.T) {
 		leaf = map[string]any{"RawTransaction": leaf}
 	}
 	fields := map[string]any{"RawTransactions": []any{leaf}}
-	if !HasUnsupportedLegacyMPT(fields) {
-		t.Fatal("legacy validation must inspect amounts beyond the canonical depth limit")
+	if !HasOverCapMPT(fields) {
+		t.Fatal("missed full-width amount in nested object")
 	}
 	amount["value"] = "0"
-	if HasUnsupportedLegacyMPT(fields) {
-		t.Fatal("historical rules must accept a representable amount at this depth")
+	if HasOverCapMPT(fields) {
+		t.Fatal("flagged a representable amount")
 	}
 }
 
-func TestLegacyMPTValidationInBatch(t *testing.T) {
+func TestHasInvalidAmountInBatch(t *testing.T) {
 	amount := map[string]any{
 		"value":           binarytypes.RawMPTValue{Magnitude: maxMPTAmount + 1},
 		"mpt_issuance_id": "00000000000000000000000000000000000000000000000000",
 	}
 	inner := map[string]any{"TransactionType": "VaultWithdraw", "Amount": amount}
 	fields := map[string]any{"RawTransactions": []map[string]any{{"RawTransaction": inner}}}
-	if HasUnsupportedLegacyMPT(fields) || !HasInvalidAmount(fields) {
-		t.Fatal("only legacy rules permit a full-width VaultWithdraw amount inside a batch")
-	}
-	inner["TransactionType"] = "Payment"
-	if !HasUnsupportedLegacyMPT(fields) {
-		t.Fatal("legacy Payment still requires a representable MPT amount")
+	if !HasInvalidAmount(fields) {
+		t.Fatal("missed noncanonical MPT amount inside a batch")
 	}
 }
 

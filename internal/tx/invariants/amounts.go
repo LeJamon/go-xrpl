@@ -29,16 +29,16 @@ var (
 // HasInvalidAmount checks the flattened transaction before JSON rendering can
 // discard a zero MPT's wire sign. Nested structures deeper than 10 are invalid.
 func HasInvalidAmount(fields map[string]any) bool {
-	return hasAmountMap(fields, 0, true)
+	return hasAmountMap(fields, 0, amountJSONInvalid, true)
 }
 
-// HasUnsupportedLegacyMPT identifies fields that cannot execute a full-width MPT amount.
-func HasUnsupportedLegacyMPT(fields map[string]any) bool {
-	return hasAmountMap(fields, 0, false)
+// HasOverCapMPT reports whether an amount exceeds the signed MPT arithmetic range.
+func HasOverCapMPT(fields map[string]any) bool {
+	return hasAmountMap(fields, 0, rawMPTOverCap, false)
 }
 
-func hasAmountMap(m map[string]any, depth int, canonical bool) bool {
-	if canonical && depth > 10 {
+func hasAmountMap(m map[string]any, depth int, invalid func(any) bool, limitDepth bool) bool {
+	if limitDepth && depth > 10 {
 		return true
 	}
 	defs := definitions.Get()
@@ -49,28 +49,24 @@ func hasAmountMap(m map[string]any, depth int, canonical bool) bool {
 		}
 		switch fi.Type {
 		case "Amount":
-			if canonical {
-				if amountJSONInvalid(v) {
-					return true
-				}
-			} else if rawMPTOverCap(v) && !(name == "Amount" && m["TransactionType"] == protocol.TxTypeVaultWithdraw.String()) {
+			if invalid(v) {
 				return true
 			}
 		case "STObject":
-			if child, ok := v.(map[string]any); ok && hasAmountMap(child, depth+1, canonical) {
+			if child, ok := v.(map[string]any); ok && hasAmountMap(child, depth+1, invalid, limitDepth) {
 				return true
 			}
 		case "STArray":
 			switch arr := v.(type) {
 			case []map[string]any:
 				for _, child := range arr {
-					if hasAmountMap(child, depth+1, canonical) {
+					if hasAmountMap(child, depth+1, invalid, limitDepth) {
 						return true
 					}
 				}
 			case []any:
 				for _, el := range arr {
-					if child, ok := el.(map[string]any); ok && hasAmountMap(child, depth+1, canonical) {
+					if child, ok := el.(map[string]any); ok && hasAmountMap(child, depth+1, invalid, limitDepth) {
 						return true
 					}
 				}

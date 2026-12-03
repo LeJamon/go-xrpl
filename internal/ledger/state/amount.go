@@ -350,6 +350,26 @@ func (a Amount) MPTRaw() (int64, bool) {
 	return 0, false
 }
 
+// MPTUint64 returns a non-negative MPT quantity without narrowing its wire magnitude.
+func (a Amount) MPTUint64() (uint64, bool) {
+	raw, ok := a.mptWireValue()
+	if !ok || raw.Negative {
+		return 0, false
+	}
+	return raw.Magnitude, true
+}
+
+func (a Amount) mptWireValue() (types.RawMPTValue, bool) {
+	if raw, ok := a.RawMPTValue(); ok {
+		return raw, true
+	}
+	value, ok := a.MPTRaw()
+	if value < 0 {
+		return types.RawMPTValue{Magnitude: -uint64(value), Negative: true}, true
+	}
+	return types.RawMPTValue{Magnitude: uint64(value)}, ok
+}
+
 // IsMPT returns true if this Amount holds an MPT issuance (has mpt_issuance_id).
 // Matches rippled's STAmount::holds<MPTIssue>() check.
 func (a Amount) IsMPT() bool {

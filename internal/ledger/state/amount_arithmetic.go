@@ -1,6 +1,7 @@
 package state
 
 import (
+	"cmp"
 	"fmt"
 	"math/big"
 )
@@ -203,14 +204,21 @@ func (a Amount) CompareChecked(b Amount) (int, error) {
 		}
 		return 0, nil
 	}
-	if a.mptRaw != nil {
-		if *a.mptRaw < *b.mptRaw {
+	if left, ok := a.mptWireValue(); ok {
+		right, _ := b.mptWireValue()
+		switch {
+		case left.Negative && !right.Negative:
 			return -1, nil
-		}
-		if *a.mptRaw > *b.mptRaw {
+		case !left.Negative && right.Negative:
 			return 1, nil
+		case left.Negative:
+			if left.Magnitude == 0 || right.Magnitude == 0 {
+				// Neither negative operand orders before the other when one is wire zero.
+				return 0, nil
+			}
+			return cmp.Compare(right.Magnitude, left.Magnitude), nil
 		}
-		return 0, nil
+		return cmp.Compare(left.Magnitude, right.Magnitude), nil
 	}
 	return compareIOUValues(a.iou, b.iou), nil
 }
@@ -219,9 +227,10 @@ func amountsComparable(a, b Amount) bool {
 	if a.IsNative() || b.IsNative() {
 		return a.IsNative() && b.IsNative()
 	}
-	if a.mptRaw != nil || b.mptRaw != nil {
-		return a.mptRaw != nil && b.mptRaw != nil &&
-			a.mptIssuanceID == b.mptIssuanceID
+	_, aMPT := a.mptWireValue()
+	_, bMPT := b.mptWireValue()
+	if aMPT || bMPT {
+		return aMPT && bMPT && a.mptIssuanceID == b.mptIssuanceID
 	}
 	return a.Currency == b.Currency
 }

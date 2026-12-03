@@ -188,10 +188,17 @@ func TestPreflightAdmissionOverCapMPTAmountPreservesRawWireValue(t *testing.T) {
 		t.Fatalf("flattened MPT value = %#v, want preserved over-cap marker", amount["value"])
 	}
 
-	for _, rules := range []*amendment.Rules{allRules(), rulesWithout("fixCleanup3_2_0")} {
-		if got := preflightEngine(rules).preflight(transaction); got != ter.TemBAD_AMOUNT {
-			t.Fatalf("preflight over-cap MPT amount with cleanup=%t = %v, want temBAD_AMOUNT", rules.FixCleanup3_2_0Enabled(), got)
-		}
+	if got := preflightEngine(allRules()).preflightStructure(transaction, transaction.GetCommon()); got != ter.TemBAD_AMOUNT {
+		t.Fatalf("amended Payment preflight = %v, want temBAD_AMOUNT", got)
+	}
+	legacy := precedenceEngineWithRules(t, map[string]*state.AccountRoot{
+		admissionPreflightAccount: {Account: admissionPreflightAccount, Balance: 1_000_000, Sequence: 1},
+	}, rulesWithout("fixCleanup3_2_0"))
+	if got := legacy.preflightStructure(transaction, transaction.GetCommon()); got != ter.TesSUCCESS {
+		t.Fatalf("legacy Payment preflight = %v, want tesSUCCESS", got)
+	}
+	if got := legacy.preclaim(transaction, [32]byte{}); got != ter.TecNO_DST {
+		t.Fatalf("legacy Payment preclaim with missing destination = %v, want tecNO_DST", got)
 	}
 }
 

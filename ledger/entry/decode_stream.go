@@ -245,6 +245,20 @@ func (r *streamReader) readAmountAny() (any, error) {
 	return r.decodeViaCodec(&types.Amount{}, -1)
 }
 
+func (r *streamReader) readAmountAnyAllowRawMPT() (any, error) {
+	if r.pos >= len(r.data) || r.data[r.pos]&types.MPTHighBitMask != 0 || r.data[r.pos]&types.MPTAmountFlag == 0 {
+		return r.readAmountAny()
+	}
+	sub := serdes.NewBinaryParserAllowOverCap(r.data[r.pos:], definitions.Get())
+	start := sub.Remaining()
+	value, err := (&types.Amount{}).ToJSON(sub)
+	if err != nil {
+		return nil, err
+	}
+	r.pos += start - sub.Remaining()
+	return value, nil
+}
+
 var (
 	badCurrencyBytes = []byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 'X', 'R', 'P', 0, 0, 0, 0, 0}
 	usdCurrencyBytes = []byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 'U', 'S', 'D', 0, 0, 0, 0, 0}
