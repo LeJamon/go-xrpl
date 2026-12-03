@@ -713,28 +713,13 @@ func extractOfferProof(ctx context.Context, snap *shamap.SHAMap, key [32]byte) (
 
 // Book queries use Number arithmetic unconditionally, independent of ledger rules.
 func multiplyBookAmount(amount, rate, resultAsset tx.Amount) tx.Amount {
-	product := amountAsXRPLNumber(rate).Mul(amountAsXRPLNumber(amount))
+	ctx := tx.NumberContextForRules(nil)
+	product := ctx.FromAmount(rate, state.RoundToNearest).Mul(ctx.FromAmount(amount, state.RoundToNearest))
 	if resultAsset.IsMPT() {
 		value := product.ToInt64WithMode(state.RoundToNearest)
 		return state.NewMPTAmountWithIssuanceID(value, amountIssuer(resultAsset), resultAsset.MPTIssuanceID())
 	}
-	if resultAsset.IsNative() {
-		return tx.NewXRPAmount(product.ToInt64WithMode(state.RoundToNearest))
-	}
-	mantissa, exponent := product.NormalizeToRange(
-		uint64(state.MinMantissa), uint64(state.MaxMantissa),
-	)
-	return tx.NewIssuedAmount(mantissa, exponent, resultAsset.Currency, resultAsset.Issuer)
-}
-
-func amountAsXRPLNumber(amount tx.Amount) state.XRPLNumber {
-	if value, ok := amount.MPTRaw(); ok {
-		return newRPCNumber(value, 0)
-	}
-	if amount.IsNative() {
-		return newRPCNumber(amount.Drops(), 0)
-	}
-	return newRPCNumber(amount.Mantissa(), amount.Exponent())
+	return ctx.ToAmount(product, resultAsset, state.RoundToNearest)
 }
 
 func newRPCNumber(mantissa int64, exponent int) state.XRPLNumber {

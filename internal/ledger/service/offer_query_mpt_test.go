@@ -277,6 +277,20 @@ func TestMultiplyByDirRatePreservesLargeMPTPrecision(t *testing.T) {
 	require.Equal(t, int64(math.MaxInt64), got)
 }
 
+func TestMultiplyBookAmountXRPBoundary(t *testing.T) {
+	const issuanceID = "00000004AE123A8556F3CF91154711376AFB0F894F832B3D"
+	const limit = int64(state.MaxNativeDrops)
+	rate := tx.NewIssuedAmount(1, 0, "", "")
+	xrp := tx.NewXRPAmount(0)
+	atLimit := state.NewMPTAmountWithIssuanceID(limit, "", issuanceID)
+	require.Equal(t, limit, multiplyBookAmount(atLimit, rate, xrp).Drops())
+
+	aboveLimit := state.NewMPTAmountWithIssuanceID(limit+1, "", issuanceID)
+	require.PanicsWithValue(t, "Native currency amount out of range", func() {
+		multiplyBookAmount(aboveLimit, rate, xrp)
+	})
+}
+
 func TestNewDirRateUsesRPCNumberSemantics(t *testing.T) {
 	const mantissa = uint64(10_000_000_000_000_015)
 	quality := uint64(84)<<56 | mantissa // exponent -16
