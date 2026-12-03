@@ -129,17 +129,14 @@ func TestComputeBookChangesSkipsOverflowingRate(t *testing.T) {
 	amount := func(currency, value string) map[string]any {
 		return map[string]any{"currency": currency, "issuer": issuer, "value": value}
 	}
-	offer := func(gets, pays map[string]any, finalGets, finalPays map[string]any) map[string]any {
-		return map[string]any{"ModifiedNode": map[string]any{
-			"LedgerEntryType": "Offer",
-			"PreviousFields":  map[string]any{"TakerGets": gets, "TakerPays": pays},
-			"FinalFields":     map[string]any{"TakerGets": finalGets, "TakerPays": finalPays},
-		}}
+	mpt := func(value string) map[string]any {
+		return map[string]any{"mpt_issuance_id": rpcMPTID, "value": value}
 	}
 	transaction := validBookChangesTxJSON()
 	metadata := map[string]any{"AffectedNodes": []any{
-		offer(amount("AAA", "2e80"), amount("BBB", "2e-81"), amount("AAA", "1e80"), amount("BBB", "1e-81")),
-		offer(amount("CCC", "4"), amount("DDD", "2"), amount("CCC", "2"), amount("DDD", "1")),
+		modifiedBookOffer(amount("AAA", "2e80"), amount("BBB", "2e-81"), amount("AAA", "1e80"), amount("BBB", "1e-81")),
+		modifiedBookOffer(mpt("3600000000000000000"), amount("USD", "18"), mpt("1800000000000000000"), amount("USD", "9")),
+		modifiedBookOffer(amount("CCC", "4"), amount("DDD", "2"), amount("CCC", "2"), amount("DDD", "1")),
 	}}
 	blob, err := json.Marshal(StoredTransaction{TxJSON: transaction, Meta: metadata})
 	require.NoError(t, err)
@@ -157,6 +154,14 @@ func TestComputeBookChangesSkipsOverflowingRate(t *testing.T) {
 	require.Equal(t, "2", changes[0]["close"])
 }
 
+func modifiedBookOffer(gets, pays, finalGets, finalPays map[string]any) map[string]any {
+	return map[string]any{"ModifiedNode": map[string]any{
+		"LedgerEntryType": "Offer",
+		"PreviousFields":  map[string]any{"TakerGets": gets, "TakerPays": pays},
+		"FinalFields":     map[string]any{"TakerGets": finalGets, "TakerPays": finalPays},
+	}}
+}
+
 func TestBookChangeRatePropagatesNonOverflowPanics(t *testing.T) {
 	one, err := state.NewIssuedAmountFromDecimalString("1", "USD", "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh")
 	require.NoError(t, err)
@@ -167,18 +172,11 @@ func TestBookChangeRatePropagatesNonOverflowPanics(t *testing.T) {
 
 func TestComputeBookChangesSkipsOverflowingIOUVolume(t *testing.T) {
 	const issuer = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
-	fields := func(gets, pays string) map[string]any {
-		return map[string]any{
-			"TakerGets": map[string]any{"currency": "AAA", "issuer": issuer, "value": gets},
-			"TakerPays": map[string]any{"currency": "BBB", "issuer": issuer, "value": pays},
-		}
+	amount := func(currency, value string) map[string]any {
+		return map[string]any{"currency": currency, "issuer": issuer, "value": value}
 	}
 	crossing := func(gets, pays string) map[string]any {
-		return map[string]any{"ModifiedNode": map[string]any{
-			"LedgerEntryType": "Offer",
-			"PreviousFields":  fields(gets, pays),
-			"FinalFields":     fields("0", "0"),
-		}}
+		return modifiedBookOffer(amount("AAA", gets), amount("BBB", pays), amount("AAA", "0"), amount("BBB", "0"))
 	}
 	for _, tc := range []struct {
 		name, gets, pays string
@@ -218,11 +216,35 @@ func TestComputeBookChangesSkipsOverflowingIOUVolume(t *testing.T) {
 	}
 }
 
-func TestBookChangeRejectsOverflowingMPTVolume(t *testing.T) {
-	const half = 5_000_000_000_000_000_000
-	volume := state.NewMPTAmountWithIssuanceID(half, "", rpcMPTID)
-	change := bookChange{VolumeA: state.NewXRPAmountFromInt(1), VolumeB: volume}
-	require.False(t, change.addVolume(state.NewXRPAmountFromInt(1), volume))
-	require.Equal(t, int64(1), change.VolumeA.Drops())
-	require.Equal(t, volume, change.VolumeB)
+func TestComputeBookChangesSkipsOverflowingMPTVolume(t *testing.T) {
+	const secondID = "00000005AE123A8556F3CF91154711376AFB0F894F832B3D"
+	const half = "5000000000000000000"
+	amount := func(id, value string) map[string]any {
+		return map[string]any{"mpt_issuance_id": id, "value": value}
+	}
+	crossing := func(gets, pays string) map[string]any {
+		return modifiedBookOffer(amount(rpcMPTID, gets), amount(secondID, pays), amount(rpcMPTID, "0"), amount(secondID, "0"))
+	}
+	transaction := validBookChangesTxJSON()
+	metadata := map[string]any{"AffectedNodes": []any{crossing(half, half), crossing("1", half)}}
+	blob, err := json.Marshal(StoredTransaction{TxJSON: transaction, Meta: metadata})
+	require.NoError(t, err)
+	ledger := mptBookChangesLedger{blob: blob}
+
+	result := ComputeBookChanges(ledger)
+	require.Equal(t, []map[string]any{{
+		"mpt_issuance_id_a": rpcMPTID,
+		"mpt_issuance_id_b": secondID,
+		"volume_a":          half,
+		"volume_b":          half,
+		"open":              "1",
+		"high":              "1",
+		"low":               "1",
+		"close":             "1",
+	}}, result["changes"])
+	stream, err := ComputeBookChangesFromTransactionsStrict(ledger, []BookChangesTransaction{{
+		Transaction: transaction, Metadata: metadata,
+	}})
+	require.NoError(t, err)
+	require.Equal(t, result, stream)
 }
