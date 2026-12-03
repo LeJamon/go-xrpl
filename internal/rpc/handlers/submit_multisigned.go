@@ -47,6 +47,7 @@ func (m *SubmitMultisignedMethod) Handle(ctx *types.RpcContext, params json.RawM
 	if err := decoder.Decode(&txMap); err != nil {
 		return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid tx_json: %v", err))
 	}
+	normalizeTransactionStrings(txMap, request.TxJson)
 
 	// --- checkMultiSignFields (rippled TransactionSign.cpp:1032-1057) ---
 

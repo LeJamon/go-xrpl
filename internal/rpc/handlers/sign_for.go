@@ -59,6 +59,7 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
+	normalizeTransactionStrings(txMap, request.TxJson)
 
 	// On networks with ID > 1024, sign_for requires tx_json to carry a matching
 	// integral NetworkID, else invalidParams. Unlike sign/submit — which autofill

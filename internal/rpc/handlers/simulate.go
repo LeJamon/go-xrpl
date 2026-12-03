@@ -102,6 +102,7 @@ func (m *SimulateMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (
 			return nil, rpcerrors.RpcErrorExpectedField("tx_json", "object")
 		}
 		txJsonMap = txObj
+		normalizeTransactionStrings(txJsonMap, rawParams["tx_json"])
 	}
 
 	// Basic sanity checks for transaction shape (matching rippled getTxJsonFromParams).

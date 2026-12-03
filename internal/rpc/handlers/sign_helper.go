@@ -491,6 +491,7 @@ func signTransactionJSON(rpcCtx *types.RpcContext, rawParams json.RawMessage, fi
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
+	normalizeTransactionStrings(txMap, txJSON)
 	// signature_target directs the signature into a nested inner object instead
 	// of the top level. CounterpartySignature and SponsorSignature are the only
 	// valid targets, matching rippled TransactionSign.cpp.

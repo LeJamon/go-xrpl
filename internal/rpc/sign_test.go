@@ -913,13 +913,17 @@ func TestSign_OfflineParsesHexShorthandsAndEchoesPathTypes(t *testing.T) {
 
 func TestSign_OfflineHexAccountsMatchRippled(t *testing.T) {
 	tests := []struct {
-		name   string
-		txJSON string
-		blob   string
+		name     string
+		txJSON   string
+		variants []string
+		blob     string
 	}{
 		{
 			name:   "zero DomainID",
 			txJSON: `{"TransactionType":"Payment","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","Amount":"1000","Fee":"10","Sequence":1,"DomainID":"0"}`,
+			variants: []string{
+				`{"TransactionType":"Payment","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh\u0000tail","Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK\u0000tail","Amount":"1000","Fee":"10","Sequence":1,"DomainID":"0\u0000tail"}`,
+			},
 			blob:   "1200002400000001502200000000000000000000000000000000000000000000000000000000000000006140000000000003E868400000000000000A73210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD02074463044022069D40FA18604D9EB3EF841C84C6F5D1F6AEC3A990AF2B3F74F3458320260028A022035A82EE01310929A9390114CC1D4AEB429A214F7A221733DF2DA8692710832EE8114B5F762798A53D543A014CAF8B297CFF8F2F937E88314F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F",
 		},
 		{
@@ -971,10 +975,12 @@ func TestSign_OfflineHexAccountsMatchRippled(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			params := json.RawMessage(`{"secret":"masterpassphrase","offline":true,"tx_json":` + tc.txJSON + `}`)
-			result, rpcErr := (&handlers.SignMethod{}).Handle(signingEnabledContext(&types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1}), params)
-			require.Nil(t, rpcErr)
-			assert.Equal(t, tc.blob, result.(map[string]any)["tx_blob"])
+			for _, txJSON := range append([]string{tc.txJSON}, tc.variants...) {
+				params := json.RawMessage(`{"secret":"masterpassphrase","offline":true,"tx_json":` + txJSON + `}`)
+				result, rpcErr := (&handlers.SignMethod{}).Handle(signingEnabledContext(&types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1}), params)
+				require.Nil(t, rpcErr)
+				assert.Equal(t, tc.blob, result.(map[string]any)["tx_blob"])
+			}
 		})
 	}
 }
