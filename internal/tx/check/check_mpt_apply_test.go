@@ -155,6 +155,9 @@ func TestCheckCreateStoresMPTSendMaxAndChecksLock(t *testing.T) {
 	}
 
 	view, ctx, create := build(entry.LsfMPTCanTransfer)
+	if result := create.Preclaim(view, ctx.Config); result != ter.TesSUCCESS {
+		t.Fatalf("preclaim MPT check: got %v", result)
+	}
 	if result := create.Apply(ctx); result != ter.TesSUCCESS {
 		t.Fatalf("create MPT check: got %v", result)
 	}
@@ -206,7 +209,11 @@ func TestCheckCreateAllowsMissingIOUIssuer(t *testing.T) {
 		t.Fatalf("validate check with missing IOU issuer: %v", err)
 	}
 
-	if result := create.Apply(checkMPTContext(view, src, srcID)); result != ter.TesSUCCESS {
+	ctx := checkMPTContext(view, src, srcID)
+	if result := create.Preclaim(view, ctx.Config); result != ter.TesSUCCESS {
+		t.Fatalf("preclaim check with missing IOU issuer = %v, want tesSUCCESS", result)
+	}
+	if result := create.Apply(ctx); result != ter.TesSUCCESS {
 		t.Fatalf("create check with missing IOU issuer = %v, want tesSUCCESS", result)
 	}
 	if exists, err := view.Exists(keylet.Check(srcID, sequence)); err != nil || !exists {
