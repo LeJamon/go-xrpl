@@ -66,7 +66,7 @@ func (p PathSet) FromJSON(json any) ([]byte, error) {
 		}
 	}
 
-	if !isPathSet(outer) {
+	if p.source == jsonFields && !isPathSet(outer) {
 		return nil, ErrInvalidPathSet
 	}
 
@@ -233,6 +233,9 @@ func (p PathSet) newPathStep(v map[string]any) ([]byte, error) {
 		dataType |= typeIssuer
 	}
 
+	if dataType == 0 && p.source == jsonFields {
+		return nil, ErrInvalidPathSet
+	}
 	out[0] = byte(dataType)
 	return out, nil
 }
@@ -240,7 +243,7 @@ func (p PathSet) newPathStep(v map[string]any) ([]byte, error) {
 // newPath constructs a path from a slice of path steps.
 // It generates a byte array representation of the path, encoding each path step in turn.
 func (p PathSet) newPath(v []any) ([]byte, error) {
-	if len(v) == 0 {
+	if len(v) == 0 && p.source == jsonFields {
 		return nil, ErrInvalidPathSet
 	}
 	b := make([]byte, 0, len(v)*pathStepMaxLen)

@@ -67,6 +67,8 @@ const (
 )
 
 var (
+	// ErrNativeIssuer denotes an IOU that carries the native account on the wire.
+	ErrNativeIssuer             = errors.New("invalid native account")
 	errInvalidXRPValue          = errors.New("invalid XRP value")
 	errInvalidCurrencyCode      = errors.New("invalid currency code")
 	errNonCanonicalNegativeZero = errors.New("negative zero is not canonical")
@@ -324,6 +326,9 @@ func deserializeToken(data []byte) (map[string]any, error) {
 	// as an IOU currency, so reject it here to keep decode and encode consistent.
 	if bytes.Equal(data[8:28], zeroByteArray) {
 		return nil, errInvalidCurrencyCode
+	}
+	if bytes.Equal(data[28:48], zeroByteArray) {
+		return nil, ErrNativeIssuer
 	}
 	issuer, err := deserializeIssuer(data[28:])
 	if err != nil {

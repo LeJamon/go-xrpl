@@ -171,11 +171,8 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 	// Sign the canonical transaction representation. The signature target only
 	// changes the multisigning preimage; the parsed transaction remains the
 	// object that receives the new signer and is flattened below.
-	signature, err := sign.SignTransactionForMultiSignRole(
+	signature, signingErr := sign.SignTransactionForMultiSignRole(
 		transaction, account, privateKey, signingRole, rules)
-	if err != nil {
-		return nil, rpcInternalError("sign_for: multisigning payload signing failed", err)
-	}
 
 	canonicalAccount, accountErr := canonicalAccountID(account)
 	if accountErr != nil {
@@ -189,6 +186,9 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 	canonicalSigners, signerErr = normalizeTypedSigners(canonicalSigners, feePayer)
 	if signerErr != nil {
 		return nil, signerErr
+	}
+	if signingErr != nil {
+		return nil, signingPayloadError("sign_for: multisigning payload signing failed", signingErr)
 	}
 
 	if signatureTargetPresent {

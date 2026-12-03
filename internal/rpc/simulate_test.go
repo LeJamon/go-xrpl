@@ -730,6 +730,26 @@ func TestSimulateMethod_SuccessfulSimulation(t *testing.T) {
 	assert.Equal(t, "", txJSON["TxnSignature"])
 }
 
+func TestSimulatePreservesParsedZeroPathElement(t *testing.T) {
+	ctx := &types.RpcContext{
+		Context: context.Background(), ApiVersion: types.ApiVersion1,
+		Services: newSimulateTestServices(newMockLedgerServiceSimulate()),
+	}
+	fields := map[string]any{
+		"TransactionType": "Payment", "Account": validAccountAddress, "Sequence": 1, "Fee": "10",
+		"Destination": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK", "Amount": "100",
+		"Paths": []any{[]any{map[string]any{"account": "0"}}},
+	}
+	params, err := json.Marshal(map[string]any{"tx_json": fields})
+	require.NoError(t, err)
+	response, rpcErr := (&handlers.SimulateMethod{}).Handle(ctx, params)
+	require.Nil(t, rpcErr)
+	txJSON := response.(map[string]any)["tx_json"].(map[string]any)
+	paths, err := json.Marshal(txJSON["Paths"])
+	require.NoError(t, err)
+	assert.JSONEq(t, `[[{"type":0}]]`, string(paths))
+}
+
 func TestSimulateMethodCanonicalBlobAndHashProjection(t *testing.T) {
 	baseTx := map[string]any{
 		"TransactionType": "AccountSet",

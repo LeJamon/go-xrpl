@@ -16,6 +16,7 @@ import (
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
+	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/rpc/txprojection"
@@ -631,7 +632,7 @@ func signTransactionJSON(rpcCtx *types.RpcContext, rawParams json.RawMessage, fi
 
 	signature, err := sign.SignTransactionForRole(transaction, privateKey, signingRole, rules)
 	if err != nil {
-		return nil, rpcInternalError("sign: transaction signing failed", err)
+		return nil, signingPayloadError("sign: transaction signing failed", err)
 	}
 
 	if !signatureTargetPresent {
@@ -731,18 +732,27 @@ func rejectOnlineSigningWithoutCurrentLedger(services *types.ServiceGraph, offli
 
 func parseTransactionForSigning(txMap map[string]any, decodedFields bool) (tx.Transaction, *rpcerrors.RpcError) {
 	var (
-		blob []byte
-		err  error
+		transaction tx.Transaction
+		blob        []byte
+		err         error
 	)
 	if decodedFields {
 		blob, err = binarycodec.EncodeDecodedFields(txMap)
 	} else {
 		blob, err = binarycodec.EncodeBytes(txMap)
 	}
-	if err != nil {
-		return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Failed to parse transaction: %v", err))
+	if err == nil {
+		transaction, err = tx.ParseFromBinary(blob)
 	}
-	transaction, err := tx.ParseFromBinary(blob)
+	// Some parsed JSON values can be serialized but cannot be read back.
+	// Signing checks the round trip after signer validation; simulation uses the parsed object.
+	if !decodedFields && (errors.Is(err, binarytypes.ErrNativeIssuer) || errors.Is(err, binarytypes.ErrInvalidPathSet)) {
+		data, marshalErr := json.Marshal(txMap)
+		if marshalErr != nil {
+			return nil, rpcInternalError("sign: transaction marshaling failed", marshalErr)
+		}
+		transaction, err = tx.ParseJSON(data)
+	}
 	if err != nil {
 		return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Failed to parse transaction: %v", err))
 	}

@@ -866,6 +866,36 @@ func TestSignValidatesSuppliedKeyBeforeReplacingIt(t *testing.T) {
 	}
 }
 
+func TestSignRejectsTransactionsThatCannotRoundTrip(t *testing.T) {
+	const destination = "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"
+	ctx := signingEnabledContext(&types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1})
+	for _, test := range []struct {
+		name  string
+		field string
+		value any
+	}{
+		{"zero issuer", "SendMax", map[string]any{"currency": "USD", "issuer": "0", "value": "1"}},
+		{"zero account step", "Paths", []any{[]any{map[string]any{"account": "0"}}}},
+		{"zero issuer after currency step", "Paths", []any{[]any{map[string]any{"currency": "USD"}, map[string]any{"issuer": "0"}}}},
+		{"empty path", "Paths", []any{nil}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fields := map[string]any{
+				"TransactionType": "Payment", "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+				"Destination": destination, "Amount": "100", "Fee": "10", "Sequence": 1,
+				test.field: test.value,
+			}
+			params, err := json.Marshal(map[string]any{"tx_json": fields, "offline": true, "secret": "masterpassphrase"})
+			require.NoError(t, err)
+			result, rpcErr := (&handlers.SignMethod{}).Handle(ctx, params)
+			require.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
+			assert.Equal(t, "Unable to sterilize transaction.", rpcErr.Message)
+		})
+	}
+}
+
 func TestSign_OfflineParsesHexShorthandsAndEchoesPathTypes(t *testing.T) {
 	handler := &handlers.SignMethod{}
 	ctx := &types.RpcContext{
@@ -924,7 +954,7 @@ func TestSign_OfflineHexAccountsMatchRippled(t *testing.T) {
 			variants: []string{
 				`{"TransactionType":"Payment","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh\u0000tail","Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK\u0000tail","Amount":"1000","Fee":"10","Sequence":1,"DomainID":"0\u0000tail"}`,
 			},
-			blob:   "1200002400000001502200000000000000000000000000000000000000000000000000000000000000006140000000000003E868400000000000000A73210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD02074463044022069D40FA18604D9EB3EF841C84C6F5D1F6AEC3A990AF2B3F74F3458320260028A022035A82EE01310929A9390114CC1D4AEB429A214F7A221733DF2DA8692710832EE8114B5F762798A53D543A014CAF8B297CFF8F2F937E88314F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F",
+			blob: "1200002400000001502200000000000000000000000000000000000000000000000000000000000000006140000000000003E868400000000000000A73210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD02074463044022069D40FA18604D9EB3EF841C84C6F5D1F6AEC3A990AF2B3F74F3458320260028A022035A82EE01310929A9390114CC1D4AEB429A214F7A221733DF2DA8692710832EE8114B5F762798A53D543A014CAF8B297CFF8F2F937E88314F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F",
 		},
 		{
 			name:   "lowercase hex path account",

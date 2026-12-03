@@ -485,6 +485,10 @@ func RpcErrorSigningInvalidSignature() *RpcError {
 	return NewRpcError(RpcINTERNAL, "internal", "internal", "Invalid signature.")
 }
 
+func RpcErrorUnableToSterilize() *RpcError {
+	return NewRpcError(RpcINTERNAL, "internal", "internal", "Unable to sterilize transaction.")
+}
+
 // RpcErrorInvalidTransactionType returns rippled's internal serialization
 // error for an unknown numeric transaction type.
 func RpcErrorInvalidTransactionType(transactionType uint16) *RpcError {
