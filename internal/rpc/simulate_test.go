@@ -822,7 +822,7 @@ func TestSimulateMethodCanonicalBlobAndHashProjection(t *testing.T) {
 	}
 }
 
-func TestSimulateMethodBinarySentinelRoundTripAndJSONBoundary(t *testing.T) {
+func TestSimulateMethodReparsesReservedCurrencyDisplayText(t *testing.T) {
 	const noCurrency = "0000000000000000000000000000000000000001"
 
 	baseTx := map[string]any{
@@ -863,19 +863,106 @@ func TestSimulateMethodBinarySentinelRoundTripAndJSONBoundary(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	result, rpcErr := (&handlers.SimulateMethod{}).Handle(ctx, paramsJSON)
-	require.Nil(t, rpcErr)
-	response, ok := result.(map[string]any)
-	require.True(t, ok)
-	assert.Equal(t, blob, response["tx_blob"])
+	checkAmountError := func(params json.RawMessage) {
+		t.Helper()
+		result, rpcErr := (&handlers.SimulateMethod{}).Handle(ctx, params)
+		require.Nil(t, result)
+		require.NotNil(t, rpcErr)
+		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+		assert.Equal(t, "Field 'tx_json.Amount' has invalid data.", rpcErr.Message)
+	}
+	checkAmountError(paramsJSON)
 
 	textualCurrency, err := binarycodec.Decode(blob)
 	require.NoError(t, err)
 	paramsJSON, err = json.Marshal(map[string]any{"tx_json": textualCurrency})
 	require.NoError(t, err)
-	_, rpcErr = (&handlers.SimulateMethod{}).Handle(ctx, paramsJSON)
+	checkAmountError(paramsJSON)
+}
+
+func TestSimulateMethodBinaryRejectsZeroOnlyPathElement(t *testing.T) {
+	baseTx := map[string]any{
+		"TransactionType": "Payment",
+		"Account":         validAccountAddress,
+		"Destination":     validAccountAddress,
+		"Amount":          "1",
+		"Paths": []any{[]any{
+			map[string]any{"account": "rrrrrrrrrrrrrrrrrrrrrhoLvTp"},
+		}},
+		"Fee":           "10",
+		"Sequence":      uint32(1),
+		"SigningPubKey": "",
+		"TxnSignature":  "",
+	}
+	blob, err := binarycodec.Encode(baseTx)
+	require.NoError(t, err)
+
+	ctx := &types.RpcContext{
+		Context:    context.Background(),
+		Role:       types.RoleUser,
+		ApiVersion: types.ApiVersion2,
+		Services:   newSimulateTestServices(newMockLedgerServiceSimulate()),
+	}
+	paramsJSON, err := json.Marshal(map[string]any{"tx_blob": strings.ToLower(blob)})
+	require.NoError(t, err)
+	_, rpcErr := (&handlers.SimulateMethod{}).Handle(ctx, paramsJSON)
 	require.NotNil(t, rpcErr)
 	assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+	assert.Equal(t, "Field 'tx_json.Paths[0][0]' has invalid data.", rpcErr.Message)
+}
+
+func TestSimulateMethodBinaryRejectsInvalidMPTPathElement(t *testing.T) {
+	const zeroIssuerMPT = "000000010000000000000000000000000000000000000000"
+	const mismatchedIssuerMPT = "00000001B5F762798A53D543A014CAF8B297CFF8F2F937E8"
+
+	for _, test := range []struct {
+		name    string
+		step    map[string]any
+		message string
+	}{
+		{
+			name:    "zero embedded issuer",
+			step:    map[string]any{"mpt_issuance_id": zeroIssuerMPT},
+			message: "Field 'tx_json.Paths[0][0].account' has invalid data.",
+		},
+		{
+			name: "explicit issuer mismatch",
+			step: map[string]any{
+				"mpt_issuance_id": mismatchedIssuerMPT,
+				"issuer":          "r4bbzCamAis69rNoRdSaMSmPb1kDUHXcAL",
+			},
+			message: "Field 'tx_json.Paths[0][0].issuer' has invalid data.",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			baseTx := map[string]any{
+				"TransactionType": "Payment",
+				"Account":         validAccountAddress,
+				"Destination":     validAccountAddress,
+				"Amount":          "1",
+				"Paths":           []any{[]any{test.step}},
+				"Fee":             "10",
+				"Sequence":        uint32(1),
+				"SigningPubKey":   "",
+				"TxnSignature":    "",
+			}
+			blob, err := binarycodec.Encode(baseTx)
+			require.NoError(t, err)
+
+			ctx := &types.RpcContext{
+				Context:    context.Background(),
+				Role:       types.RoleUser,
+				ApiVersion: types.ApiVersion2,
+				Services:   newSimulateTestServices(newMockLedgerServiceSimulate()),
+			}
+			paramsJSON, err := json.Marshal(map[string]any{"tx_blob": strings.ToLower(blob)})
+			require.NoError(t, err)
+			_, rpcErr := (&handlers.SimulateMethod{}).Handle(ctx, paramsJSON)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+			assert.Equal(t, test.message, rpcErr.Message)
+		})
+	}
 }
 
 const simulateMPTIssuanceID = "000000010000000000000000000000000000000000000001"

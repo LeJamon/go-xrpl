@@ -26,7 +26,6 @@ const (
 type transactionPreprocessOptions struct {
 	mode               transactionPreprocessMode
 	rejectTxnSignature bool
-	decodedFields      bool // The map came from binary decoding and may contain reserved wire values.
 	signingPubKey      string
 	signatureTarget    string
 }
@@ -63,10 +62,8 @@ func preprocessTransaction(
 	txMap map[string]any,
 	options transactionPreprocessOptions,
 ) (tx.Transaction, *rpcerrors.RpcError) {
-	if !options.decodedFields {
-		if message := serializedFieldParseMessage(txMap, "tx_json", binarycodecdefs.Get()); message != "" {
-			return nil, rpcerrors.RpcErrorInvalidParams(message)
-		}
+	if message := serializedFieldParseMessage(txMap, "tx_json", binarycodecdefs.Get()); message != "" {
+		return nil, rpcerrors.RpcErrorInvalidParams(message)
 	}
 	delete(txMap, "hash")
 	delete(txMap, "index")
@@ -106,7 +103,7 @@ func preprocessTransaction(
 		}
 	}
 
-	transaction, rpcErr := parseTransactionForSigning(txMap, options.decodedFields)
+	transaction, rpcErr := parseTransactionForSigning(txMap)
 	if rpcErr != nil {
 		if options.mode == transactionPreprocessSimulate {
 			return nil, rpcerrors.RpcErrorInvalidTransaction(rpcErr.Message)
