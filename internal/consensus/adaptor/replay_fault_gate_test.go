@@ -14,16 +14,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var replayFaultGateTarget = [32]byte{0x99}
-
 func newReplayFaultBlockedAdaptor(t *testing.T) *Adaptor {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "replay-fault.json")
 	fault, err := json.Marshal(replayfault.Fault{
 		ID:         "fault-1",
 		Class:      replayfault.ExecutionDisagreement,
-		Sequence:   99,
-		TargetHash: replayFaultGateTarget,
+		Sequence:   genesis.GenesisLedgerSequence,
+		TargetHash: [32]byte{0x99},
 	})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(path, fault, 0o600))
@@ -35,6 +33,7 @@ func newReplayFaultBlockedAdaptor(t *testing.T) *Adaptor {
 	})
 	require.NoError(t, err)
 	require.NoError(t, svc.Start())
+	t.Cleanup(svc.Stop)
 	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
 	require.NoError(t, err)
 	return New(Config{
@@ -57,13 +56,18 @@ func TestAdaptorReplayFaultBlocksAllValidatorDuties(t *testing.T) {
 
 func TestAdaptorTrustedQuorumAuthenticatesReplayFault(t *testing.T) {
 	a := newReplayFaultBlockedAdaptor(t)
-	t.Cleanup(a.LedgerService().Stop)
+	svc := a.LedgerService()
+	fault := svc.ReplayFaultStatus().Fault
+	tip := svc.GetValidatedLedger()
+	require.NotNil(t, tip)
+	require.Greater(t, tip.Sequence(), fault.Sequence)
 
-	a.OnLedgerFullyValidated(consensus.LedgerID{0x98}, 99)
-	require.False(t, a.LedgerService().ReplayFaultStatus().Fault.Authenticated)
+	a.OnLedgerFullyValidated(consensus.LedgerID{0x98}, fault.Sequence)
+	require.False(t, svc.ReplayFaultStatus().Fault.Authenticated)
 
-	a.OnLedgerFullyValidated(consensus.LedgerID(replayFaultGateTarget), 99)
-	status := a.LedgerService().ReplayFaultStatus()
+	a.OnLedgerFullyValidated(consensus.LedgerID(fault.TargetHash), fault.Sequence)
+	status := svc.ReplayFaultStatus()
 	require.True(t, status.Fault.Authenticated)
 	require.True(t, status.Blocked, "authentication must not clear the fault")
+	require.Same(t, tip, svc.GetValidatedLedger())
 }
