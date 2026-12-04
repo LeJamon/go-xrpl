@@ -435,7 +435,7 @@ func TestLedgerDataTypeFilter(t *testing.T) {
 	})
 
 	t.Run("Canonical type is case insensitive", func(t *testing.T) {
-		result, rpcErr := method.Handle(ctx, json.RawMessage(`{"ledger_index":"current","binary":true,"type":"aCcOuNtRoOt"}`))
+		result, rpcErr := method.Handle(ctx, json.RawMessage(`{"ledger_index":"current","binary":true,"type":"aCcOuNtRoOt\u0000suffix"}`))
 		require.Nil(t, rpcErr)
 		assert.Len(t, resultToMapData(t, result)["state"], 2)
 	})
@@ -871,7 +871,7 @@ func TestLedgerDataMarkerValidation(t *testing.T) {
 			ApiVersion: types.ApiVersion1,
 			Services:   types.NewTestServiceGraph(&types.ServiceContainer{Ledger: mock}),
 		}
-		params := map[string]any{"ledger_index": "current", "marker": "not-a-valid-hash"}
+		params := map[string]any{"ledger_index": "current", "marker": "not-a-valid-hash", "type": nil}
 		paramsJSON, _ := json.Marshal(params)
 
 		result, rpcErr := method.Handle(ctx, paramsJSON)

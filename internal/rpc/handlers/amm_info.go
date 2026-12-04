@@ -370,7 +370,7 @@ func parseAMMAsset(raw json.RawMessage) (ammIssue, error) {
 	if err := json.Unmarshal(fields["mpt_issuance_id"], &text); err != nil {
 		return ammIssue{}, err
 	}
-	id, ok := parseBookMPTID(text)
+	id, ok := parseUint192Hex(text)
 	if !ok {
 		return ammIssue{}, errors.New("invalid MPT issuance ID")
 	}
@@ -461,7 +461,7 @@ func (i ammIssue) bookSide() keylet.BookSide {
 
 func extractIssue(value ledgerfields.IssueValue) (ammIssue, bool) {
 	if value.MPTIssuanceID != "" {
-		id, ok := parseBookMPTID(value.MPTIssuanceID)
+		id, ok := parseUint192Hex(value.MPTIssuanceID)
 		return ammIssue{MPTID: &id}, ok
 	}
 	if value.Currency == "" {

@@ -124,11 +124,10 @@ func parseChannelID(raw json.RawMessage) (string, *rpcerrors.RpcError) {
 // parseChannelDrops requires a JSON string holding an unsigned 64-bit drop
 // count, optionally prefixed with a single '+'.
 func parseChannelDrops(raw json.RawMessage) (uint64, bool) {
-	value, ok := rawString(raw)
+	value, ok := strictJsonCppString(raw)
 	if !ok {
 		return 0, false
 	}
-	value, _, _ = strings.Cut(value, "\x00")
 	drops, err := strconv.ParseUint(strings.TrimPrefix(value, "+"), 10, 64)
 	return drops, err == nil
 }

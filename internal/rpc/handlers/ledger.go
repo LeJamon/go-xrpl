@@ -328,64 +328,6 @@ func validateLedgerBooleanOptions(params json.RawMessage) *rpcerrors.RpcError {
 	return nil
 }
 
-func ledgerRequestHasSelector(params json.RawMessage) (bool, *rpcerrors.RpcError) {
-	if params == nil {
-		return false, nil
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(params, &fields); err != nil {
-		return false, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
-	}
-	present := make([]string, 0, 1)
-	for _, name := range []string{"ledger", "ledger_hash", "ledger_index"} {
-		raw, ok := fields[name]
-		if !ok {
-			continue
-		}
-		present = append(present, name)
-		var value any
-		if err := json.Unmarshal(raw, &value); err != nil {
-			return false, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
-		}
-	}
-	if len(present) > 1 {
-		if _, hasLegacy := fields["ledger"]; hasLegacy {
-			return false, rpcerrors.RpcErrorInvalidParams("Exactly one of 'ledger', 'ledger_hash', or 'ledger_index' can be specified.")
-		}
-		return false, rpcerrors.RpcErrorInvalidParams("Exactly one of 'ledger_hash' or 'ledger_index' can be specified.")
-	}
-	if len(present) == 0 {
-		return false, nil
-	}
-
-	name := present[0]
-	var value any
-	if err := json.Unmarshal(fields[name], &value); err != nil {
-		return false, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
-	}
-	if name == "ledger_hash" {
-		hash, ok := value.(string)
-		if !ok {
-			return false, rpcerrors.RpcErrorInvalidParams("Invalid field 'ledger_hash', not hex string.")
-		}
-		if _, ok := parseUint256Hex(hash); !ok {
-			return false, rpcerrors.RpcErrorInvalidParams("Invalid field 'ledger_hash', not hex string.")
-		}
-		return true, nil
-	}
-	if _, ok := value.(string); ok {
-		return true, nil
-	}
-	if _, ok := value.(float64); ok {
-		rawNumber := strings.TrimSpace(string(fields[name]))
-		if strings.ContainsAny(rawNumber, ".eE") {
-			return false, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid field '%s', not string or number.", name))
-		}
-		return true, nil
-	}
-	return false, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid field '%s', not string or number.", name))
-}
-
 func ledgerDefaultResponse(ctx *types.RpcContext) (map[string]any, *rpcerrors.RpcError) {
 	closed, err := ctx.Services.Ledger().GetLedgerBySequence(ctx.Services.Ledger().GetClosedLedgerIndex())
 	if err != nil || closed == nil {

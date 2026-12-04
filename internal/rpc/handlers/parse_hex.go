@@ -19,6 +19,16 @@ func parseBaseUintHex(value string, size int) ([]byte, bool) {
 	return decoded, true
 }
 
+func parseUint192Hex(value string) ([24]byte, bool) {
+	var id [24]byte
+	decoded, ok := parseBaseUintHex(value, len(id))
+	if !ok {
+		return id, false
+	}
+	copy(id[:], decoded)
+	return id, true
+}
+
 func parseUint256Hex(value string) ([32]byte, bool) {
 	var key [32]byte
 	decoded, ok := parseBaseUintHex(value, len(key))

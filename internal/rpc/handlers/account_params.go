@@ -26,12 +26,12 @@ func rawJSONFields(params json.RawMessage) (map[string]json.RawMessage, *rpcerro
 }
 
 func rawJSONString(raw json.RawMessage) (string, bool) {
-	var value any
-	if err := json.Unmarshal(raw, &value); err != nil {
+	if !isJSONString(raw) {
 		return "", false
 	}
-	stringValue, ok := value.(string)
-	return stringValue, ok
+	var value string
+	err := json.Unmarshal(raw, &value)
+	return value, err == nil
 }
 
 func rawJSONBool(raw json.RawMessage) (bool, bool) {

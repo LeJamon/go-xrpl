@@ -40,18 +40,11 @@ func (m *LedgerDataMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 	markerStr := ""
 	markerRaw, hasMarker := fields["marker"]
 	if hasMarker {
-		var marker string
-		if err := json.Unmarshal(markerRaw, &marker); err != nil {
+		key, ok := tryParseHex256(markerRaw)
+		if !ok {
 			return nil, rpcerrors.RpcErrorExpectedField("marker", "valid")
 		}
-		switch marker {
-		case "":
-			return nil, rpcerrors.RpcErrorExpectedField("marker", "valid")
-		case "0":
-			markerStr = strings.Repeat("0", 64)
-		default:
-			markerStr = marker
-		}
+		markerStr = FormatLedgerHash(key)
 	}
 
 	binaryMode := false
@@ -193,7 +186,7 @@ func ledgerDataEntryType(params map[string]json.RawMessage) (entry.Type, *rpcerr
 	if !ok {
 		return 0, nil
 	}
-	value, ok := rawJSONString(raw)
+	value, ok := strictJsonCppString(raw)
 	if !ok {
 		return 0, rpcerrors.RpcErrorExpectedField("type", "string")
 	}

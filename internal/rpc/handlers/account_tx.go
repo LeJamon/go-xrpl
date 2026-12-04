@@ -56,18 +56,14 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 		return nil, limitErr
 	}
 
-	binary := accountTxBool(fields["binary"])
-	forward := accountTxBool(fields["forward"])
+	binary := jsonCppBoolRaw(fields["binary"])
+	forward := jsonCppBoolRaw(fields["forward"])
 
 	accountRaw, ok := fields["account"]
 	if !ok {
 		return nil, rpcerrors.RpcErrorMissingField("account")
 	}
-	accountValue, decodeErr := decodeAccountTxValue(accountRaw)
-	if decodeErr != nil {
-		return nil, rpcerrors.RpcErrorInvalidField("account")
-	}
-	account, ok := accountValue.(string)
+	account, ok := strictJsonCppString(accountRaw)
 	if !ok {
 		return nil, rpcerrors.RpcErrorInvalidField("account")
 	}
@@ -320,30 +316,6 @@ func accountTxBoolValue(raw json.RawMessage) (bool, bool) {
 	return b, ok
 }
 
-func accountTxBool(raw json.RawMessage) bool {
-	value, err := decodeAccountTxValue(raw)
-	if err != nil {
-		return false
-	}
-	switch value := value.(type) {
-	case nil:
-		return false
-	case bool:
-		return value
-	case json.Number:
-		n, err := value.Float64()
-		return err == nil && n != 0
-	case string:
-		return value != ""
-	case []any:
-		return len(value) != 0
-	case map[string]any:
-		return len(value) != 0
-	default:
-		return false
-	}
-}
-
 type accountTxLedgerSelection struct {
 	hasRange bool
 	min      uint32
@@ -380,15 +352,14 @@ func parseAccountTxLedgerSelection(ctx *types.RpcContext, fields map[string]json
 	}
 
 	if hashRaw, ok := fields["ledger_hash"]; ok {
-		value, err := decodeAccountTxValue(hashRaw)
-		hash, isString := value.(string)
-		if err != nil || !isString {
+		hash, isString := strictJsonCppString(hashRaw)
+		if !isString {
 			return accountTxLedgerSelection{}, rpcerrors.RpcErrorInvalidParams("ledgerHashNotString")
 		}
 		if _, ok := parseUint256Hex(hash); !ok {
 			return accountTxLedgerSelection{}, rpcerrors.RpcErrorInvalidParams("ledgerHashMalformed")
 		}
-		spec, _ := json.Marshal(map[string]json.RawMessage{"ledger_hash": hashRaw})
+		spec, _ := json.Marshal(types.LedgerSpecifier{LedgerHash: hash})
 		return accountTxLedgerSelection{spec: spec}, nil
 	} else if indexRaw, ok := fields["ledger_index"]; ok {
 		index, err := accountTxLedgerIndex(indexRaw)

@@ -125,8 +125,8 @@ func (m *ServerDefinitionsMethod) Handle(ctx *types.RpcContext, params json.RawM
 		var raw map[string]json.RawMessage
 		if err := json.Unmarshal(params, &raw); err == nil {
 			if hashRaw, ok := raw["hash"]; ok {
-				var hashStr string
-				if err := json.Unmarshal(hashRaw, &hashStr); err != nil || !isValidDefinitionsHash(hashStr) {
+				hashStr, ok := strictJsonCppString(hashRaw)
+				if !ok || !isValidDefinitionsHash(hashStr) {
 					return nil, rpcerrors.RpcErrorInvalidField("hash")
 				}
 				if strings.EqualFold(hashStr, serverDefsHash) {

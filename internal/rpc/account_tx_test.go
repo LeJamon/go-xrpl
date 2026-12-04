@@ -1801,6 +1801,13 @@ func TestAccountTxValidationPrecedence(t *testing.T) {
 			message:    "ledgerHashMalformed",
 		},
 		{
+			name:       "zero hash with NUL suffix reaches lookup",
+			apiVersion: types.ApiVersion2,
+			params:     `{"account":"` + validAccount + `","ledger_hash":"0\u0000suffix"}`,
+			code:       rpcerrors.RpcLGR_NOT_FOUND,
+			message:    "ledgerNotFound",
+		},
+		{
 			name:       "zero ledger_hash is looked up",
 			apiVersion: types.ApiVersion2,
 			params:     `{"account":"` + validAccount + `","ledger_hash":"0"}`,

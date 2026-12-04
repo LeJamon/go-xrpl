@@ -3745,7 +3745,7 @@ func TestLedgerEntryZeroHashSelectorForms(t *testing.T) {
 		"directory", "escrow", "mptoken", "offer", "oracle", "permissioned_domain",
 		"sponsorship", "ticket", "vault",
 	}
-	for _, value := range []string{"0", strings.Repeat("0", 64)} {
+	for _, value := range []string{"0", strings.Repeat("0", 64), `0\u0000suffix`} {
 		for _, field := range fields {
 			t.Run(field+"/"+value, func(t *testing.T) {
 				mock := newMockLedgerEntryService()

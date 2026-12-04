@@ -111,14 +111,6 @@ func parseCredentialsAndDeriveKeypair(apiVersion int, params json.RawMessage) (p
 	return privateKeyHex, publicKeyHex, keyType, nil
 }
 
-func rawString(raw json.RawMessage) (string, bool) {
-	var value string
-	if err := json.Unmarshal(raw, &value); err != nil || isJSONNull(raw) {
-		return "", false
-	}
-	return value, true
-}
-
 func invalidSeedField(field string) *rpcerrors.RpcError {
 	return rpcerrors.NewRpcError(rpcerrors.RpcBAD_SEED, "badSeed", "badSeed", "Invalid field '"+field+"'.")
 }

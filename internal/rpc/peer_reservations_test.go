@@ -129,7 +129,7 @@ func TestPeerReservationsRoundTrip(t *testing.T) {
 	list := &handlers.PeerReservationsListMethod{}
 
 	// First add: no previous reservation.
-	p1, _ := json.Marshal(map[string]any{"public_key": key, "description": "first"})
+	p1, _ := json.Marshal(map[string]any{"public_key": key + "\x00suffix", "description": "first\x00suffix"})
 	res1, rpcErr := add.Handle(ctx, p1)
 	require.Nil(t, rpcErr)
 	assert.NotContains(t, res1.(map[string]any), "previous")

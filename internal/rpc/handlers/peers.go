@@ -156,7 +156,7 @@ func requiredStringField(fields map[string]json.RawMessage, name string) (string
 	if !ok {
 		return "", rpcerrors.RpcErrorMissingField(name)
 	}
-	s, isString := rawJSONString(raw)
+	s, isString := strictJsonCppString(raw)
 	if !isString {
 		return "", rpcerrors.RpcErrorExpectedField(name, "a string")
 	}
@@ -171,7 +171,7 @@ func optionalStringField(fields map[string]json.RawMessage, name string) (string
 	if !ok {
 		return "", nil
 	}
-	s, isString := rawJSONString(raw)
+	s, isString := strictJsonCppString(raw)
 	if !isString {
 		return "", rpcerrors.RpcErrorExpectedField(name, "a string")
 	}

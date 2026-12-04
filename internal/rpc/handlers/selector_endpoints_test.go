@@ -146,6 +146,7 @@ func TestResolvePathFindLedgerSelectors(t *testing.T) {
 		{"validated", func(string) string { return `{"ledger_index":"validated"}` }, 8, 8, false, true},
 		{"sequence", func(string) string { return `{"ledger_index":7}` }, 7, 7, false, true},
 		{"hash", func(hash string) string { return `{"ledger_hash":"` + hash + `"}` }, 6, 6, false, true},
+		{"hash with NUL", func(hash string) string { return `{"ledger_hash":"` + hash + `\u0000suffix"}` }, 6, 6, false, true},
 		{"legacy sequence", func(string) string { return `{"ledger":7}` }, 7, 7, false, true},
 		{"legacy hash", func(hash string) string { return `{"ledger":"` + hash + `"}` }, 6, 6, false, true},
 	}

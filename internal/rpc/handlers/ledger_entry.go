@@ -70,8 +70,7 @@ func (m *LedgerEntryMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 			// whose index needs no parameters (rippled LedgerEntry.cpp
 			// parseIndex, apiVersion > 2): amendments/fee/nunl/hashes.
 			if ctx.ApiVersion >= types.ApiVersion3 {
-				var s string
-				if err := json.Unmarshal(raw, &s); err == nil {
+				if s, ok := strictJsonCppString(raw); ok {
 					if k, ok := fixedIndexShortcut(s); ok {
 						entryKey = k
 						keySet = true
@@ -967,8 +966,8 @@ func fixedIndexShortcut(s string) ([32]byte, bool) {
 // Returns the parsed key and true on success, or zero-value and false if the
 // raw value is not a string or not valid 32-byte hex (caller should try object form).
 func tryParseHex256(raw json.RawMessage) ([32]byte, bool) {
-	var hexStr string
-	if err := json.Unmarshal(raw, &hexStr); err != nil {
+	hexStr, ok := strictJsonCppString(raw)
+	if !ok {
 		return [32]byte{}, false
 	}
 	return parseUint256Hex(hexStr)
@@ -1334,8 +1333,8 @@ func requiredAccountIDField(obj map[string]json.RawMessage, field, token string)
 }
 
 func parseAccountIDRaw(raw json.RawMessage) ([20]byte, bool) {
-	var value string
-	if err := json.Unmarshal(raw, &value); err != nil {
+	value, ok := strictJsonCppString(raw)
+	if !ok {
 		return [20]byte{}, false
 	}
 	account, err := decodeAccountID(value)
@@ -1360,8 +1359,7 @@ func parseUInt32(raw json.RawMessage) (uint32, bool) {
 	if string(bytes.TrimSpace(raw)) == "-0" {
 		return 0, true
 	}
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
+	if s, ok := strictJsonCppString(raw); ok {
 		n, err := strconv.ParseUint(strings.TrimPrefix(s, "+"), 10, 32)
 		return uint32(n), err == nil
 	}
@@ -1395,21 +1393,11 @@ func parseMPTokenKeylet(raw json.RawMessage) ([32]byte, *rpcerrors.RpcError) {
 
 // parseHash192Raw accepts a JSON string holding 48 hex characters or "0".
 func parseHash192Raw(raw json.RawMessage) ([24]byte, bool) {
-	var id [24]byte
-	value, ok := rawString(raw)
+	value, ok := strictJsonCppString(raw)
 	if !ok {
-		return id, false
+		return [24]byte{}, false
 	}
-	if value == "0" {
-		return id, true
-	}
-	if len(value) != 2*len(id) {
-		return id, false
-	}
-	if _, err := hex.Decode(id[:], []byte(value)); err != nil {
-		return id, false
-	}
-	return id, true
+	return parseUint192Hex(value)
 }
 
 const maxCredentialTypeLength = 64
@@ -1417,7 +1405,7 @@ const maxCredentialTypeLength = 64
 // parseHexBlobRaw accepts a non-empty JSON hex string of at most maxLength
 // bytes. An odd number of digits is read with an implied leading zero.
 func parseHexBlobRaw(raw json.RawMessage, maxLength int) ([]byte, bool) {
-	value, ok := rawString(raw)
+	value, ok := strictJsonCppString(raw)
 	if !ok {
 		return nil, false
 	}
