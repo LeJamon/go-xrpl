@@ -64,9 +64,9 @@ func signatureTargetError(target string) *rpcerrors.RpcError {
 }
 
 func parseSignatureTarget(raw json.RawMessage) (string, binarycodec.SigningRole, *rpcerrors.RpcError) {
-	target, ok := jsonCppStringRaw(raw)
-	if !ok {
-		return "", binarycodec.TransactionRole, rpcerrors.RpcErrorInternal()
+	target, rpcErr := jsonCppStringValue(raw)
+	if rpcErr != nil {
+		return "", binarycodec.TransactionRole, rpcErr
 	}
 	role, valid := signingRoleForTarget(target)
 	if !valid {
