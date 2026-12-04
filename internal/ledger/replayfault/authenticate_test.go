@@ -152,6 +152,16 @@ func TestAuthenticateQuorumWindowIsBounded(t *testing.T) {
 	require.False(t, store.Snapshot().Authenticated)
 }
 
+func TestAuthenticateRetainsDistinctQuorumHashesAtSameSequence(t *testing.T) {
+	store, err := Open("")
+	require.NoError(t, err)
+	target := [32]byte{0x42}
+	require.NoError(t, store.Authenticate(42, target))
+	require.NoError(t, store.Authenticate(42, [32]byte{0x43}))
+	require.NoError(t, recordTestFault(store, Fault{Sequence: 42, TargetHash: target}))
+	require.True(t, store.Snapshot().Authenticated)
+}
+
 func TestAuthenticateDoesNotInvalidateRecoveryInFlight(t *testing.T) {
 	store, err := Open("")
 	require.NoError(t, err)

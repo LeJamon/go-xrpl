@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -198,8 +199,10 @@ type Store struct {
 
 	// quorumMu guards quorum independently of journal I/O. Matching callbacks
 	// may take mu for a durable marker write, but never hold quorumMu during I/O.
-	quorumMu sync.Mutex
-	quorum   [quorumWindow]quorumLedger
+	quorumMu   sync.Mutex
+	quorum     [quorumWindow]quorumLedger
+	quorumNext int
+	quorumTip  uint32
 }
 
 // Open loads a fault store. An empty path creates an in-memory store. A
@@ -331,9 +334,10 @@ func (s *Store) Authenticate(seq uint32, hash [32]byte) error {
 	}
 	target := quorumLedger{seq: seq, hash: hash}
 	s.quorumMu.Lock()
-	slot := &s.quorum[seq%quorumWindow]
-	if slot.seq <= seq {
-		*slot = target
+	s.quorumTip = max(s.quorumTip, seq)
+	if s.quorumTip-seq < quorumWindow && !slices.Contains(s.quorum[:], target) {
+		s.quorum[s.quorumNext] = target
+		s.quorumNext = (s.quorumNext + 1) % len(s.quorum)
 	}
 	s.quorumMu.Unlock()
 
@@ -366,7 +370,8 @@ func (s *Store) activeRecordLocked() *Fault {
 func (s *Store) quorumValidated(seq uint32, hash [32]byte) bool {
 	s.quorumMu.Lock()
 	defer s.quorumMu.Unlock()
-	return seq != 0 && s.quorum[seq%quorumWindow] == (quorumLedger{seq: seq, hash: hash})
+	return seq != 0 && seq <= s.quorumTip && s.quorumTip-seq < quorumWindow &&
+		slices.Contains(s.quorum[:], quorumLedger{seq: seq, hash: hash})
 }
 
 // CompleteReplay clears an intent only after its transition was verified.
