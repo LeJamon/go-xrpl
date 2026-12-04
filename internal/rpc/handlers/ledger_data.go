@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
@@ -29,7 +28,6 @@ func (m *LedgerDataMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 	if lookupErr != nil {
 		return nil, lookupErr
 	}
-	ledgerIndex := strconv.FormatUint(uint64(targetLedger.Sequence()), 10)
 	fields := make(map[string]json.RawMessage)
 	if params != nil {
 		if err := json.Unmarshal(params, &fields); err != nil {
@@ -65,7 +63,11 @@ func (m *LedgerDataMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 		return nil, typeErr
 	}
 
-	result, err := ctx.Services.Ledger().GetLedgerData(ctx.Context, ledgerIndex, limit, markerStr)
+	source, ok := targetLedger.(types.LedgerDataSource)
+	if !ok {
+		return nil, rpcInternalInvariantError("ledger_data: ledger cannot page state")
+	}
+	result, err := source.GetLedgerData(ctx.Context, limit, markerStr)
 	if err != nil {
 		if rerr := mapLedgerLookupErr(err); rerr != nil {
 			return nil, rerr
@@ -121,8 +123,8 @@ func (m *LedgerDataMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 	}
 
 	response := map[string]any{
-		"ledger_hash":  FormatLedgerHash(result.LedgerHash),
-		"ledger_index": result.LedgerIndex,
+		"ledger_hash":  FormatLedgerHash(targetLedger.Hash()),
+		"ledger_index": targetLedger.Sequence(),
 		"state":        state,
 		"validated":    result.Validated,
 	}

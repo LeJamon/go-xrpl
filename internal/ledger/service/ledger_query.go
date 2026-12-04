@@ -157,6 +157,25 @@ func (q *queryFacade) GetLedgerData(ctx context.Context, ledgerIndex string, lim
 	if err != nil {
 		return nil, err
 	}
+	return GetLedgerDataForLedger(ctx, targetLedger, validated, limit, marker)
+}
+
+// GetLedgerDataForLedger pages the state of targetLedger without resolving its
+// sequence again. Callers that already selected a ledger should use this to
+// keep the page, header, and response metadata on the same immutable view.
+func GetLedgerDataForLedger(
+	ctx context.Context,
+	targetLedger *ledger.Ledger,
+	validated bool,
+	limit uint32,
+	marker string,
+) (*LedgerDataResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if targetLedger == nil {
+		return nil, svcerr.ErrNoOpenLedger
+	}
 
 	result := &LedgerDataResult{
 		LedgerIndex: targetLedger.Sequence(),
@@ -204,7 +223,7 @@ func (q *queryFacade) GetLedgerData(ctx context.Context, ledgerIndex string, lim
 	// silent empty page). The zero startKey starts from the first entry.
 	count := uint32(0)
 
-	err = targetLedger.IterateStateFrom(ctx, startKey, func(key [32]byte, data []byte) bool {
+	err := targetLedger.IterateStateFrom(ctx, startKey, func(key [32]byte, data []byte) bool {
 		if count >= limit {
 			// One entry past the page → more remain. Resume is strictly-greater
 			// than the marker, so emit the first un-emitted key minus one; the

@@ -1178,6 +1178,13 @@ type ContextLedgerStateSource interface {
 	ForEachLedgerStateContext(ctx context.Context, fn func(key [32]byte, data []byte) bool) error
 }
 
+// LedgerDataSource pages state from this exact ledger reader. It is an
+// optional facet so lightweight RPC test doubles and legacy callers can keep
+// using the sequence-based LedgerDataReader surface.
+type LedgerDataSource interface {
+	GetLedgerData(ctx context.Context, limit uint32, marker string) (*LedgerDataResult, error)
+}
+
 type LedgerAmendmentRulesSource interface {
 	LedgerAmendmentRules() *amendment.Rules
 }
