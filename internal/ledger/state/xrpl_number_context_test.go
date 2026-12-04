@@ -1,9 +1,11 @@
 package state
 
 import (
+	"math"
 	"sync"
 	"testing"
 
+	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -42,6 +44,14 @@ func TestNumberContextAmountConversions(t *testing.T) {
 	require.Equal(t, mpt.MPTIssuanceID(), mptResult.MPTIssuanceID())
 	require.Equal(t, issuer, mptResult.Issuer)
 	require.Equal(t, int64(42), contextMPTRaw(t, mptResult))
+
+	wide := mpt.WithRawMPTValue(binarytypes.RawMPTValue{Magnitude: math.MaxUint64 - 2})
+	cut := ctx.FromAmount(wide, RoundToNearest).MulRounded(ctx.Number(5, -1, RoundToNearest), RoundToNearest)
+	rounded := ctx.ToAmount(cut, wide, RoundToNearest)
+	require.Equal(t, wide.MPTIssuanceID(), rounded.MPTIssuanceID())
+	require.Equal(t, int64(-2), contextMPTRaw(t, rounded))
+	rounded = ctx.ToAmountWithNativeRounding(cut, wide, RoundTowardsZero, RoundToNearest)
+	require.Equal(t, int64(-1), contextMPTRaw(t, rounded))
 }
 
 func TestNumberContextToIntegralAmountUsesExplicitRounding(t *testing.T) {
