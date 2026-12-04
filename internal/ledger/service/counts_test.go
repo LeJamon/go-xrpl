@@ -1,8 +1,13 @@
 package service
 
-import "testing"
+import (
+	"runtime"
+	"testing"
 
-func TestCountsSnapshotsOwnedLedgers(t *testing.T) {
+	"github.com/LeJamon/go-xrpl/internal/ledger"
+)
+
+func TestCountsIncludesLiveLedgerSnapshots(t *testing.T) {
 	svc, err := New(DefaultConfig())
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -12,11 +17,16 @@ func TestCountsSnapshotsOwnedLedgers(t *testing.T) {
 	}
 	defer svc.Stop()
 
-	counts := svc.Counts()
-	if got := counts.ObjectCounts["Ledger"]; got < 3 {
-		t.Fatalf("Ledger object count = %d, want at least genesis, closed, and open ledgers", got)
+	const n = 12
+	snapshots := make([]*ledger.Ledger, n)
+	for i := range snapshots {
+		snapshots[i], err = svc.GetClosedLedger().Snapshot()
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, ok := counts.ObjectCounts["STObject"]; ok {
-		t.Fatal("Counts unexpectedly reported an unsupported STObject count")
+	if got := svc.Counts().ObjectCounts["Ledger"]; got < n {
+		t.Errorf("Ledger count = %d with %d distinct snapshots in use", got, n)
 	}
+	runtime.KeepAlive(snapshots)
 }

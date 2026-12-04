@@ -274,7 +274,7 @@ func isAllDigits(s string) bool {
 // (Database.cpp:283-288), which stringifies them via std::to_string.
 type GetCountsMethod struct{ adminHandler }
 
-const defaultGetCountsMinCount int64 = 10
+const defaultGetCountsMinCount = 10
 
 // uptimeText renders a duration the way rippled's GetCounts.cpp textTime does:
 // the largest non-zero units in descending order, comma-separated and
@@ -315,17 +315,12 @@ func (m *GetCountsMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 	}
 	minCount := defaultGetCountsMinCount
 	if raw, ok := fields["min_count"]; ok {
-		var valid bool
-		var rawMinCount uint32
-		rawMinCount, valid = jsonCppUInt32Raw(raw)
+		value, valid := jsonCppUInt32Raw(raw)
 		if !valid {
 			return nil, rpcerrors.RpcErrorInternal()
 		}
-		// JsonCpp asUInt() returns an unsigned 32-bit value, while
-		// getCountsJson accepts a signed int. Match the narrowing conversion
-		// used by rippled: values above MaxInt32 become a negative threshold
-		// and therefore include every non-negative object count.
-		minCount = int64(int32(rawMinCount))
+		// The RPC converts its unsigned input to a signed 32-bit threshold.
+		minCount = int(int32(value))
 	}
 	if ctx.Services == nil || ctx.Services.Ledger() == nil {
 		return nil, rpcInternalInvariantError("get_counts: ledger service unavailable")
@@ -349,7 +344,7 @@ func (m *GetCountsMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 		result["local_txs"] = c.LocalTxs
 	}
 	for name, count := range c.ObjectCounts {
-		if int64(count) >= minCount {
+		if count >= minCount {
 			result[name] = count
 		}
 	}

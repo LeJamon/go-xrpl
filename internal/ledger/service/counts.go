@@ -6,10 +6,6 @@ import (
 )
 
 // Counts is a snapshot of the runtime counters surfaced by the get_counts RPC.
-// It deliberately includes only counters go-xrpl actually tracks. ObjectCounts
-// currently contains the live Ledger objects held by the service's active
-// frontier owners; unsupported rippled object types are omitted rather than
-// inferred from cache or history sizes.
 type Counts struct {
 	Standalone   bool
 	LocalTxs     int
@@ -54,13 +50,12 @@ func (s *Service) Counts() Counts {
 	if s.localTxs != nil {
 		localTxs = s.localTxs.Size()
 	}
-	objectCounts := s.objectCountsLocked()
 	s.mu.RUnlock()
 
 	c := Counts{
 		Standalone:   info.Standalone,
 		LocalTxs:     localTxs,
-		ObjectCounts: objectCounts,
+		ObjectCounts: map[string]int{"Ledger": ledger.LiveCount()},
 	}
 
 	if s.nodeStore != nil {
@@ -86,36 +81,4 @@ func (s *Service) Counts() Counts {
 		}
 	}
 	return c
-}
-
-// objectCountsLocked snapshots the supported CountedObject-equivalent
-// instances while Service.mu is held for reading. Only the active frontier
-// owners are included: history and persisted-ledger lookups are caches, not
-// live object populations for this RPC.
-func (s *Service) objectCountsLocked() map[string]int {
-	var owned [5]*ledger.Ledger
-	ownedCount := 0
-	addLedger := func(l *ledger.Ledger) {
-		if l == nil {
-			return
-		}
-		for i := 0; i < ownedCount; i++ {
-			if owned[i] == l {
-				return
-			}
-		}
-		owned[ownedCount] = l
-		ownedCount++
-	}
-
-	addLedger(s.genesisLedger)
-	addLedger(s.openLedger)
-	addLedger(s.closedLedger)
-	addLedger(s.validatedLedger)
-	if s.openLedgerView != nil {
-		addLedger(s.openLedgerView.Current())
-	}
-
-	counts := map[string]int{"Ledger": ownedCount}
-	return counts
 }
