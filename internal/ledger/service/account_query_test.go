@@ -13,6 +13,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 )
 
 // insertLineRaw inserts a RippleState (trust line) with full control over the
@@ -448,7 +449,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 	)
 
 	t.Run("all objects", func(t *testing.T) {
-		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", "", 0, "")
+		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", nil, 0, "")
 		if err != nil {
 			t.Fatalf("GetAccountObjects: %v", err)
 		}
@@ -464,7 +465,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 	})
 
 	t.Run("snake_case type filter", func(t *testing.T) {
-		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", "offer", 0, "")
+		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", []entry.Type{entry.TypeOffer}, 0, "")
 		if err != nil {
 			t.Fatalf("GetAccountObjects: %v", err)
 		}
@@ -474,7 +475,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 	})
 
 	t.Run("filter excludes other types", func(t *testing.T) {
-		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", "check", 0, "")
+		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", []entry.Type{entry.TypeCheck}, 0, "")
 		if err != nil {
 			t.Fatalf("GetAccountObjects: %v", err)
 		}
@@ -484,7 +485,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 	})
 
 	t.Run("limit honored", func(t *testing.T) {
-		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", "offer", 1, "")
+		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", []entry.Type{entry.TypeOffer}, 1, "")
 		if err != nil {
 			t.Fatalf("GetAccountObjects: %v", err)
 		}
@@ -498,7 +499,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 
 	t.Run("pagination via marker", func(t *testing.T) {
 		// First page: limit 1 yields one Offer plus a resume marker.
-		page1, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", "offer", 1, "")
+		page1, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", []entry.Type{entry.TypeOffer}, 1, "")
 		if err != nil {
 			t.Fatalf("GetAccountObjects page1: %v", err)
 		}
@@ -507,7 +508,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 		}
 
 		// Second page: resume from the marker → the remaining Offer, no marker.
-		page2, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", "offer", 1, page1.Marker)
+		page2, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", []entry.Type{entry.TypeOffer}, 1, page1.Marker)
 		if err != nil {
 			t.Fatalf("GetAccountObjects page2: %v", err)
 		}
@@ -523,7 +524,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 	})
 
 	t.Run("invalid marker rejected", func(t *testing.T) {
-		_, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", "", 0, "not-hex")
+		_, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", nil, 0, "not-hex")
 		if !errors.Is(err, svcerr.ErrInvalidMarker) {
 			t.Fatalf("want ErrInvalidMarker, got %v", err)
 		}
@@ -531,7 +532,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 
 	t.Run("account not found", func(t *testing.T) {
 		stranger, _ := addressFromBytes(t, 0x99)
-		_, err := svc.GetAccountObjects(context.Background(), stranger, "current", "", 0, "")
+		_, err := svc.GetAccountObjects(context.Background(), stranger, "current", nil, 0, "")
 		if !errors.Is(err, svcerr.ErrAccountNotFound) {
 			t.Fatalf("want ErrAccountNotFound, got %v", err)
 		}
@@ -550,7 +551,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 			t.Fatalf("owner-dir insert malformed signer list: %v", err)
 		}
 
-		_, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", "SignerList", 0, "")
+		_, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", []entry.Type{entry.TypeSignerList}, 0, "")
 		if err == nil {
 			t.Fatal("malformed signer list type must not be silently skipped")
 		}
@@ -583,7 +584,7 @@ func TestGetAccountObjects_MarkerPagination(t *testing.T) {
 	marker := ""
 	pages := 0
 	for {
-		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", "offer", 7, marker)
+		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", []entry.Type{entry.TypeOffer}, 7, marker)
 		if err != nil {
 			t.Fatalf("page %d: %v", pages, err)
 		}
@@ -619,7 +620,7 @@ func TestGetAccountObjects_MarkerPagination(t *testing.T) {
 	}
 
 	t.Run("malformed marker (no comma)", func(t *testing.T) {
-		_, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", "", 10, "deadbeef")
+		_, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", nil, 10, "deadbeef")
 		if !errors.Is(err, svcerr.ErrInvalidMarker) {
 			t.Fatalf("want ErrInvalidMarker, got %v", err)
 		}
@@ -627,7 +628,7 @@ func TestGetAccountObjects_MarkerPagination(t *testing.T) {
 
 	t.Run("marker naming a nonexistent directory page", func(t *testing.T) {
 		badDir := strings.Repeat("AB", 32)
-		_, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", "", 10, badDir+","+badDir)
+		_, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", nil, 10, badDir+","+badDir)
 		if !errors.Is(err, svcerr.ErrInvalidMarker) {
 			t.Fatalf("want ErrInvalidMarker, got %v", err)
 		}

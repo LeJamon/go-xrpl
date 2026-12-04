@@ -20,6 +20,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/LeJamon/go-xrpl/shamap"
 	"github.com/LeJamon/go-xrpl/shamap/backend"
@@ -226,7 +227,7 @@ func TestAccountObjectsMissingChildrenPreserveStorageErrors(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, open.AdoptState(replacement))
 
-	result, queryErr := svc.GetAccountObjects(t.Context(), accountObjectsOwner, "current", "offer", 2, "")
+	result, queryErr := svc.GetAccountObjects(t.Context(), accountObjectsOwner, "current", []entry.Type{entry.TypeOffer}, 2, "")
 	require.Nil(t, result)
 	require.ErrorIs(t, queryErr, family.err)
 	require.Positive(t, family.failures)

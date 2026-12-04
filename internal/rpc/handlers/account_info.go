@@ -356,7 +356,7 @@ func (m *AccountInfoMethod) loadSignerLists(ctx context.Context, services *types
 	marker := ""
 	seenMarkers := make(map[string]struct{})
 	for {
-		result, err := services.Ledger().GetAccountObjects(ctx, account, ledgerIndex, "SignerList", 10, marker)
+		result, err := services.Ledger().GetAccountObjects(ctx, account, ledgerIndex, []entry.Type{entry.TypeSignerList}, 10, marker)
 		if err != nil {
 			return nil, err
 		}

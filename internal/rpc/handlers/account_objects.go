@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
@@ -18,31 +19,22 @@ import (
 // entries owned by the account, with type and deletion_blockers_only filters.
 type AccountObjectsMethod struct{ baseHandler }
 
-// deletionBlockerTypes lists SLE types that block account deletion.
-// Matches rippled's deletionBlockers[] in doAccountObjects (AccountObjects.cpp).
-// These are types for which nonObligationDeleter() returns nullptr in DeleteAccount.cpp.
-var deletionBlockerTypes = map[string]bool{
-	"check":                                true,
-	"escrow":                               true,
-	"nft_page":                             true,
-	"payment_channel":                      true,
-	"state":                                true,
-	"xchain_owned_claim_id":                true,
-	"xchain_owned_create_account_claim_id": true,
-	"bridge":                               true,
-	"mpt_issuance":                         true,
-	"mptoken":                              true,
-	"permissioned_domain":                  true,
-	"vault":                                true,
-	"sponsorship":                          true,
-}
-
-var nonAccountObjectTypes = map[string]bool{
-	"Amendments":    true,
-	"DirectoryNode": true,
-	"FeeSettings":   true,
-	"LedgerHashes":  true,
-	"NegativeUNL":   true,
+// deletionBlockerFilter matches rippled's deletionBlockers[] in
+// doAccountObjects (AccountObjects.cpp).
+var deletionBlockerFilter = []entry.Type{
+	entry.TypeCheck,
+	entry.TypeEscrow,
+	entry.TypeNFTokenPage,
+	entry.TypePayChannel,
+	entry.TypeRippleState,
+	entry.TypeXChainOwnedClaimID,
+	entry.TypeXChainOwnedCreateAccountClaimID,
+	entry.TypeBridge,
+	entry.TypeMPTokenIssuance,
+	entry.TypeMPToken,
+	entry.TypePermissionedDomain,
+	entry.TypeVault,
+	entry.TypeSponsorship,
 }
 
 var sponsorshipSupportedObjectTypes = map[string]bool{
@@ -56,6 +48,33 @@ var sponsorshipSupportedObjectTypes = map[string]bool{
 	"NFTokenPage":     true,
 	"PayChannel":      true,
 	"SignerList":      true,
+}
+
+func accountObjectTypeFilter(raw json.RawMessage, blockersOnly bool) ([]entry.Type, *rpcerrors.RpcError) {
+	if blockersOnly {
+		if raw == nil {
+			return deletionBlockerFilter, nil
+		}
+		if name, ok := strictJsonCppString(raw); ok {
+			if info, ok := protocol.LedgerEntryTypeByRPCName(name); ok && slices.Contains(deletionBlockerFilter, info.Type) {
+				return []entry.Type{info.Type}, nil
+			}
+		}
+		return []entry.Type{}, nil
+	}
+
+	info, err := parseLedgerEntryTypeFilter(raw)
+	if err != nil {
+		return nil, err
+	}
+	switch info.Type {
+	case entry.TypeAny:
+		return nil, nil
+	case entry.TypeAmendments, entry.TypeDirectoryNode, entry.TypeFeeSettings, entry.TypeLedgerHashes, entry.TypeNegativeUNL:
+		return nil, rpcerrors.RpcErrorInvalidField("type")
+	default:
+		return []entry.Type{info.Type}, nil
+	}
 }
 
 func (m *AccountObjectsMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
@@ -78,31 +97,9 @@ func (m *AccountObjectsMethod) Handle(ctx *types.RpcContext, params json.RawMess
 		deletionBlockersOnly = jsonCppBoolRaw(raw)
 	}
 
-	typeRaw, typePresent := fields["type"]
-	effectiveType := ""
-	forceEmptyResults := false
-	deletionBlockerType := ""
-
-	if deletionBlockersOnly {
-		if typePresent {
-			var ok bool
-			deletionBlockerType, ok = strictJsonCppString(typeRaw)
-			if !ok || !deletionBlockerTypes[deletionBlockerType] {
-				deletionBlockerType = ""
-				forceEmptyResults = true
-			} else {
-				effectiveType = deletionBlockerType
-			}
-		}
-	} else {
-		ledgerType, typeErr := parseLedgerEntryTypeFilter(typeRaw)
-		if typeErr != nil {
-			return nil, typeErr
-		}
-		if nonAccountObjectTypes[ledgerType.Name] {
-			return nil, rpcerrors.RpcErrorInvalidField("type")
-		}
-		effectiveType = ledgerType.RPCName
+	objectFilter, typeErr := accountObjectTypeFilter(fields["type"], deletionBlockersOnly)
+	if typeErr != nil {
+		return nil, typeErr
 	}
 	limit, limitErr := readLimitField(params, limitAccountObjects, ctx.Role.IsUnlimited())
 	if limitErr != nil {
@@ -133,7 +130,7 @@ func (m *AccountObjectsMethod) Handle(ctx *types.RpcContext, params json.RawMess
 		sponsoredFilter = &sponsored
 	}
 
-	result, err := ctx.Services.Ledger().GetAccountObjects(ctx.Context, account, ledgerIndex, effectiveType, limit, markerStr)
+	result, err := ctx.Services.Ledger().GetAccountObjects(ctx.Context, account, ledgerIndex, objectFilter, limit, markerStr)
 	if err != nil {
 		if rerr := mapLedgerLookupErr(err); rerr != nil {
 			return nil, rerr
@@ -147,25 +144,9 @@ func (m *AccountObjectsMethod) Handle(ctx *types.RpcContext, params json.RawMess
 		return nil, rpcInternalError("account_objects: ledger query failed", err)
 	}
 
-	// Build account_objects array with deserialized fields. When
-	// forceEmptyResults is set (deletion_blockers_only intersected with a
-	// non-blocker type), skip enumeration entirely and keep the ledger
-	// metadata from the service response.
+	// Build account_objects array with deserialized fields.
 	objects := make([]map[string]any, 0, len(result.AccountObjects))
-	if forceEmptyResults {
-		result.AccountObjects = nil
-	}
 	for _, obj := range result.AccountObjects {
-		if deletionBlockersOnly {
-			objTypeLower := sleTypeToRPCName(obj.LedgerEntryType)
-			if deletionBlockerType != "" && objTypeLower != deletionBlockerType {
-				continue
-			}
-			if deletionBlockerType == "" && !deletionBlockerTypes[objTypeLower] {
-				continue
-			}
-		}
-
 		decoded, err := deserializeLedgerEntry(obj.Data)
 		if err != nil {
 			// Fallback to raw data if decode fails
@@ -234,13 +215,4 @@ func accountObjectIsSponsored(object types.AccountObjectItem) (bool, error) {
 	}
 	sponsored, ok := decoded.(interface{ HasSponsor() bool })
 	return ok && sponsored.HasSponsor(), nil
-}
-
-// sleTypeToRPCName converts a PascalCase SLE type name to the rippled RPC name
-// (lowercase/snake_case) used in the deletionBlockerTypes map.
-func sleTypeToRPCName(sleType string) string {
-	if info, ok := protocol.LedgerEntryTypeByName(sleType); ok && !info.Deprecated && info.RPCName != "" {
-		return info.RPCName
-	}
-	return strings.ToLower(sleType)
 }

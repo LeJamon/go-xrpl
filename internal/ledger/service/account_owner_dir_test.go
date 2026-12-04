@@ -76,7 +76,7 @@ func TestAccountOffers_ExcludesIssuerOnlyOffer(t *testing.T) {
 	}
 
 	// account_objects for A must also be empty (no owner-dir entries).
-	aObjects, err := svc.GetAccountObjects(context.Background(), issuerAddr, "current", "", 0, "")
+	aObjects, err := svc.GetAccountObjects(context.Background(), issuerAddr, "current", nil, 0, "")
 	if err != nil {
 		t.Fatalf("GetAccountObjects(A): %v", err)
 	}

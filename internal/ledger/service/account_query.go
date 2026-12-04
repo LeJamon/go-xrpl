@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -409,19 +410,19 @@ type AccountObjectItem struct {
 	Data            []byte `json:"data"`
 }
 
-// GetAccountObjects enumerates an account's owned objects, paginated by an opaque
-// marker: NFTokenPages first (not linked into the owner directory), then
-// owner-directory entries. Marker is "<dirIndex>,<entryIndex>" ("0,<pageKey>" in
-// the NFTokenPage region). limit counts every readable directory child, not just
-// type-filter matches, so a filtered page can come back short with a marker.
-func (s *Service) GetAccountObjects(ctx context.Context, account string, ledgerIndex string, objType string, limit uint32, marker string) (*AccountObjectsResult, error) {
+// GetAccountObjects enumerates account objects using a structural type filter.
+// A nil filter selects all objects; a non-nil empty filter still traverses
+// owner-directory entries for pagination but emits no objects. Marker is
+// "<dirIndex>,<entryIndex>" ("0,<pageKey>" in the NFTokenPage region), and
+// limit counts every readable child, not just type-filter matches.
+func (s *Service) GetAccountObjects(ctx context.Context, account string, ledgerIndex string, filter []entry.Type, limit uint32, marker string) (*AccountObjectsResult, error) {
 	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*AccountObjectsResult, error) {
-		return QueryAccountObjects(ctx, targetLedger, account, accountID, validated, objType, limit, marker)
+		return QueryAccountObjects(ctx, targetLedger, account, accountID, validated, filter, limit, marker)
 	})
 }
 
 // QueryAccountObjects executes account_objects against an already selected ledger.
-func QueryAccountObjects(ctx context.Context, targetLedger *ledger.Ledger, account string, accountID [20]byte, validated bool, objType string, limit uint32, marker string) (*AccountObjectsResult, error) {
+func QueryAccountObjects(ctx context.Context, targetLedger *ledger.Ledger, account string, accountID [20]byte, validated bool, filter []entry.Type, limit uint32, marker string) (*AccountObjectsResult, error) {
 	accountKey := keylet.Account(accountID)
 	exists, err := targetLedger.ExistsContext(ctx, accountKey)
 	if err != nil {
@@ -431,7 +432,6 @@ func QueryAccountObjects(ctx context.Context, targetLedger *ledger.Ledger, accou
 		return nil, svcerr.ErrAccountNotFound
 	}
 
-	objType = normalizeObjectType(objType)
 	if limit == 0 {
 		limit = 200
 	}
@@ -453,7 +453,7 @@ func QueryAccountObjects(ctx context.Context, targetLedger *ledger.Ledger, accou
 		Validated:      validated,
 	}
 
-	if err := enumerateAccountObjects(ctx, targetLedger, accountID, objType, dirIndex, entryIndex, limit, result); err != nil {
+	if err := enumerateAccountObjects(ctx, targetLedger, accountID, filter, dirIndex, entryIndex, limit, result); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -494,18 +494,12 @@ func markerUint256(s string) ([32]byte, bool) {
 // entries (charged per readable child, not per type-match); sets result.Marker
 // when more remain. A missing dirIndex page or absent entryIndex is an invalid
 // marker.
-func enumerateAccountObjects(ctx context.Context, l *ledger.Ledger, accountID [20]byte, objType string, dirIndex, entryIndex [32]byte, limit uint32, result *AccountObjectsResult) error {
+func enumerateAccountObjects(ctx context.Context, l *ledger.Ledger, accountID [20]byte, filter []entry.Type, dirIndex, entryIndex [32]byte, limit uint32, result *AccountObjectsResult) error {
 	var zero [32]byte
-	var objTypeID entry.Type
-	if objType != "" {
-		if info, ok := protocol.LedgerEntryTypeByName(objType); ok {
-			objTypeID = info.Type
-		}
-	}
-	wantType := func(t entry.Type) bool { return objTypeID == 0 || t == objTypeID }
+	wantType := func(t entry.Type) bool { return filter == nil || slices.Contains(filter, t) }
 
 	firstNFTPage := keylet.NFTokenPageMin(accountID).Key
-	iterateNFT := (objTypeID == 0 || objTypeID == entry.TypeNFTokenPage) && dirIndex == zero
+	iterateNFT := wantType(entry.TypeNFTokenPage) && dirIndex == zero
 	if iterateNFT && entryIndex != zero {
 		var maskedHigh [32]byte
 		copy(maskedHigh[:20], entryIndex[:20])
@@ -617,7 +611,7 @@ func enumerateAccountObjects(ctx context.Context, l *ledger.Ledger, accountID [2
 			}
 			t, derr := state.DecodeType(data)
 			if derr != nil {
-				if objTypeID == entry.TypeSignerList {
+				if slices.Contains(filter, entry.TypeSignerList) {
 					return derr
 				}
 			} else if t == entry.TypeDirectoryNode {

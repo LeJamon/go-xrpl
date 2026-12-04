@@ -16,6 +16,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/nftoken"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
@@ -304,7 +305,15 @@ func TestGetAccountObjects_NFTLimitWithEmptyOwnerDirectory(t *testing.T) {
 		t.Fatalf("insert owner directory page: %v", err)
 	}
 
-	result, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", "", 1, "")
+	emptyFilter, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", []entry.Type{}, 1, "0,0")
+	if err != nil {
+		t.Fatalf("GetAccountObjects empty filter: %v", err)
+	}
+	if len(emptyFilter.AccountObjects) != 0 || emptyFilter.Marker != "" {
+		t.Fatalf("empty-filter account objects = %#v, marker %q; want empty terminal page", emptyFilter.AccountObjects, emptyFilter.Marker)
+	}
+
+	result, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", nil, 1, "")
 	if err != nil {
 		t.Fatalf("GetAccountObjects: %v", err)
 	}
@@ -316,7 +325,7 @@ func TestGetAccountObjects_NFTLimitWithEmptyOwnerDirectory(t *testing.T) {
 		t.Fatalf("marker = %q, want %q", result.Marker, wantMarker)
 	}
 
-	next, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", "", 1, result.Marker)
+	next, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", nil, 1, result.Marker)
 	if err != nil {
 		t.Fatalf("GetAccountObjects resumed: %v", err)
 	}
