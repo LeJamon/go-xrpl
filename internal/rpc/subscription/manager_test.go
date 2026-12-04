@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/stretchr/testify/assert"
@@ -181,6 +182,64 @@ func TestBookIssuerHexForms(t *testing.T) {
 	rpcErr := manager.HandleSubscribe(registration, malformed, true)
 	require.NotNil(t, rpcErr)
 	assert.Equal(t, rpcerrors.RpcSRC_ISR_MALFORMED, rpcErr.Code)
+}
+
+func TestBookAssetStringsTruncateNUL(t *testing.T) {
+	const issuerHex = "0102030405060708090A0B0C0D0E0F1011121314"
+	issuerID, ok := types.ParseIssuer(issuerHex)
+	require.True(t, ok)
+
+	tests := []struct {
+		name     string
+		pays     string
+		gets     string
+		wantPays types.Amount
+		wantGets types.Amount
+	}{
+		{
+			name: "currency and issuer",
+			pays: `{"currency":"0000000000000000000000005553440000000000\u0000suffix","issuer":"` + issuerHex + `\u0000suffix"}`,
+			gets: `{"currency":"XRP"}`,
+			wantPays: types.Amount{
+				Currency: "USD",
+				Issuer:   state.EncodeAccountIDSafe(issuerID),
+			},
+			wantGets: types.Amount{Currency: "XRP"},
+		},
+		{
+			name:     "MPT identifier",
+			pays:     `{"mpt_issuance_id":"` + testMPTA + `\u0000suffix"}`,
+			gets:     `{"currency":"XRP"}`,
+			wantPays: types.Amount{MPTIssuanceID: testMPTA},
+			wantGets: types.Amount{Currency: "XRP"},
+		},
+		{
+			name:     "zero currency and issuer",
+			pays:     `{"currency":"0000000000000000000000000000000000000000\u0000suffix","issuer":"0\u0000suffix"}`,
+			gets:     `{"currency":"USD","issuer":"` + testIssuer + `"}`,
+			wantPays: types.Amount{Currency: "XRP"},
+			wantGets: types.Amount{Currency: "USD", Issuer: testIssuer},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request := decodeRequest(t, `{"books":[{"taker_pays":`+test.pays+`,"taker_gets":`+test.gets+`}]}`)
+			pays, gets, _, rpcErr := SnapshotBook(request.Books[0])
+			require.Nil(t, rpcErr)
+			assert.Equal(t, test.wantPays, pays)
+			assert.Equal(t, test.wantGets, gets)
+		})
+	}
+}
+
+func TestBookDomainStringTruncateNUL(t *testing.T) {
+	const domain = "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789"
+	request := decodeRequest(t, `{"books":[{"taker_pays":{"currency":"XRP"},"taker_gets":{"currency":"USD","issuer":"`+testIssuer+`"},"taker":"`+testIssuer+`\u0000suffix","domain":"`+domain+`\u0000suffix"}]}`)
+	assert.Equal(t, testIssuer, request.Books[0].Taker)
+	_, _, gotDomain, rpcErr := SnapshotBook(request.Books[0])
+	require.Nil(t, rpcErr)
+	assert.Equal(t, domain, gotDomain)
 }
 
 func TestOrderBookSpecNormalizesZeroCurrency(t *testing.T) {

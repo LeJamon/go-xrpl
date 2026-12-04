@@ -99,6 +99,22 @@ func TestPathFindAmountCanonicalizesWideIOUMantissa(t *testing.T) {
 	}
 }
 
+func TestPathFindAmountStringsTruncateNUL(t *testing.T) {
+	const issuerHex = "0000000000000000000000000000000000000003"
+	var issuer [20]byte
+	issuer[19] = 3
+
+	amount, err := ParsePathFindAmount(json.RawMessage(`{"currency":"USD\u0000suffix","issuer":"` + issuerHex + `\u0000suffix","value":"1\u0000suffix"}`))
+	require.NoError(t, err)
+	require.Equal(t, "USD", amount.Currency)
+	require.Equal(t, state.EncodeAccountIDSafe(issuer), amount.Issuer)
+	require.Equal(t, "1", amount.Value())
+
+	native, err := ParsePathFindAmount(json.RawMessage(`"1\u0000suffix"`))
+	require.NoError(t, err)
+	require.Equal(t, "1", native.Value())
+}
+
 func TestPathFindNormalizesEquivalentIOUAssets(t *testing.T) {
 	const currency = "0000000000000000000000005553440000000000"
 	const issuer = "0000000000000000000000000000000000000003"

@@ -142,6 +142,13 @@ func TestParseAndCreateSession_Domain(t *testing.T) {
 			}
 			return &id
 		}()},
+		{name: "NUL suffix is truncated", value: `"` + strings.Repeat(domain, 32) + `\u0000suffix"`, want: func() *[32]byte {
+			var id [32]byte
+			for i := range id {
+				id[i] = 0xab
+			}
+			return &id
+		}()},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			session, rpcErr := ParseAndCreateSession(params(test.value), nil)
