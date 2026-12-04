@@ -132,8 +132,7 @@ func parseGenericSeed(secret string) ([]byte, bool) {
 
 // isKeyOrAccountToken reports whether secret is an account ID, a node or
 // account public key, or a node or account secret key: the five tokens
-// rippled parseGenericSeed rejects (Seed.cpp:83-90). Each parse checks the
-// payload size, and a public key also needs a valid key type byte.
+// rippled parseGenericSeed rejects (Seed.cpp:83-90).
 func isKeyOrAccountToken(secret string) bool {
 	token, err := addresscodec.Base58CheckDecode(secret)
 	if err != nil {

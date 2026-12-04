@@ -68,9 +68,7 @@ func (a *LedgerServiceAdapter) GetLedgerData(ctx context.Context, ledgerIndex st
 	return adaptLedgerDataResult(result), nil
 }
 
-// GetLedgerDataForLedger pages the supplied ledger without resolving its
-// sequence again. The reader adapters use this to keep a page and its header
-// on one selected ledger.
+// GetLedgerDataForLedger pages the supplied ledger without resolving its sequence again.
 func GetLedgerDataForLedger(ctx context.Context, target *ledger.Ledger, validated bool, limit uint32, marker string) (*types.LedgerDataResult, error) {
 	result, err := service.GetLedgerDataForLedger(ctx, target, validated, limit, marker)
 	if err != nil {

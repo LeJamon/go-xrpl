@@ -160,9 +160,7 @@ func (q *queryFacade) GetLedgerData(ctx context.Context, ledgerIndex string, lim
 	return GetLedgerDataForLedger(ctx, targetLedger, validated, limit, marker)
 }
 
-// GetLedgerDataForLedger pages the state of targetLedger without resolving its
-// sequence again. Callers that already selected a ledger should use this to
-// keep the page, header, and response metadata on the same immutable view.
+// GetLedgerDataForLedger reads the page and its header from the same ledger snapshot.
 func GetLedgerDataForLedger(
 	ctx context.Context,
 	targetLedger *ledger.Ledger,
