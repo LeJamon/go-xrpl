@@ -192,8 +192,9 @@ func TestNFTokenOfferHistoricalXRPPrice(t *testing.T) {
 					offer, err := state.ParseNFTokenOffer(raw)
 					require.NoError(t, err)
 					require.Equal(t, price, offer.Amount)
-					_, err = tx.SerializeMetadata(result.Metadata)
+					metadata, err := tx.SerializeMetadata(result.Metadata)
 					require.NoError(t, err)
+					require.NotEmpty(t, metadata)
 					env.Close()
 				})
 			}

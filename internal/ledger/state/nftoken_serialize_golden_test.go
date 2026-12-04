@@ -161,13 +161,16 @@ func TestNFTokenOfferRawAmountRoundTrip(t *testing.T) {
 	cases := []struct {
 		name   string
 		amount any
+		want   entry.AmountValue
 	}{
 		{
 			name:   "native over cap",
 			amount: binarytypes.RawXRPAmount{Drops: uint64(binarytypes.MaxDrops) + 1},
+			want:   entry.AmountValue{Value: "100000000000000001"},
 		},
 		{
 			name: "MPT raw magnitude",
+			want: entry.AmountValue{Value: "9223372036854775808", MPTIssuanceID: issuance},
 			amount: map[string]any{
 				"mpt_issuance_id": issuance,
 				"value":           binarytypes.RawMPTValue{Magnitude: uint64(1) << 63},
@@ -189,6 +192,13 @@ func TestNFTokenOfferRawAmountRoundTrip(t *testing.T) {
 			})
 			if err != nil {
 				t.Fatal(err)
+			}
+			var decoded entry.NFTokenOffer
+			if err := decoded.Decode(original); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := decoded.GetAmount(); err != nil || got != tc.want {
+				t.Fatalf("GetAmount() = %+v, %v; want %+v", got, err, tc.want)
 			}
 			offer, err := ParseNFTokenOffer(original)
 			if err != nil {

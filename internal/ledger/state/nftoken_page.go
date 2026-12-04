@@ -3,7 +3,6 @@ package state
 import (
 	"encoding/hex"
 	"fmt"
-	"math"
 
 	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	ledgerfields "github.com/LeJamon/go-xrpl/ledger/entry"
@@ -225,19 +224,9 @@ func parseNFTokenOffer(entry *ledgerfields.NFTokenOffer) (*NFTokenOfferData, err
 	if err != nil {
 		return nil, err
 	}
-	amount, rawAmount, err := decodeNFTokenOfferAmount(entry)
+	amount, err := decodeNFTokenOfferAmount(entry)
 	if err != nil {
 		return nil, err
-	}
-	if !rawAmount {
-		amountValue, err := entry.GetAmount()
-		if err != nil {
-			return nil, err
-		}
-		amount, err = decodeLedgerAmount("NFTokenOffer.Amount", amountValue)
-		if err != nil {
-			return nil, err
-		}
 	}
 	return &NFTokenOfferData{
 		Owner:            owner,
@@ -252,44 +241,22 @@ func parseNFTokenOffer(entry *ledgerfields.NFTokenOffer) (*NFTokenOfferData, err
 	}, nil
 }
 
-func decodeNFTokenOfferAmount(entry *ledgerfields.NFTokenOffer) (Amount, bool, error) {
-	switch raw := entry.Amount.(type) {
-	case binarytypes.RawXRPAmount:
-		if raw.Drops > uint64(math.MaxInt64) {
-			return Amount{}, true, fmt.Errorf("NFTokenOffer.Amount: raw XRP amount out of range")
-		}
+func decodeNFTokenOfferAmount(entry *ledgerfields.NFTokenOffer) (Amount, error) {
+	if raw, ok := entry.Amount.(binarytypes.RawXRPAmount); ok {
 		drops := int64(raw.Drops)
-		if raw.Negative && drops != 0 {
+		if raw.Negative {
 			drops = -drops
 		}
-		return NewXRPAmountFromInt(drops), true, nil
-	case map[string]any:
-		rawValue, ok := raw["value"].(binarytypes.RawMPTValue)
-		if !ok {
-			return Amount{}, false, nil
-		}
-		if _, hasCurrency := raw["currency"]; hasCurrency {
-			return Amount{}, true, fmt.Errorf("NFTokenOffer.Amount: raw MPT amount cannot carry currency")
-		}
-		if _, hasIssuer := raw["issuer"]; hasIssuer {
-			return Amount{}, true, fmt.Errorf("NFTokenOffer.Amount: raw MPT amount cannot carry issuer")
-		}
-		issuanceID, ok := raw["mpt_issuance_id"].(string)
-		if !ok || issuanceID == "" {
-			return Amount{}, true, fmt.Errorf("NFTokenOffer.Amount: raw MPT amount is missing issuance ID")
-		}
-		if id, err := hex.DecodeString(issuanceID); err != nil || len(id) != 24 {
-			return Amount{}, true, fmt.Errorf("NFTokenOffer.Amount: invalid MPTokenIssuanceID")
-		}
-		var units int64
-		if rawValue.Magnitude <= uint64(math.MaxInt64) {
-			units = int64(rawValue.Magnitude)
-			if rawValue.Negative && units != 0 {
-				units = -units
-			}
-		}
-		return NewMPTAmountWithIssuanceID(units, "", issuanceID).WithRawMPTValue(rawValue), true, nil
-	default:
-		return Amount{}, false, nil
+		return NewXRPAmountFromInt(drops), nil
 	}
+	value, err := entry.GetAmount()
+	if err != nil {
+		return Amount{}, err
+	}
+	if fields, ok := entry.Amount.(map[string]any); ok {
+		if raw, ok := fields["value"].(binarytypes.RawMPTValue); ok {
+			return NewMPTAmountWithIssuanceID(0, "", value.MPTIssuanceID).WithRawMPTValue(raw), nil
+		}
+	}
+	return decodeLedgerAmount("NFTokenOffer.Amount", value)
 }

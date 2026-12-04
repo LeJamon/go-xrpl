@@ -132,15 +132,16 @@ type RawXRPAmount struct {
 	Negative bool
 }
 
-// MarshalJSON renders a raw native amount in the same signed decimal form as a
-// normal XRP amount. The value remains a RawXRPAmount in maps passed directly to
-// the binary codec, so canonical wire bytes retain its original magnitude.
-func (a RawXRPAmount) MarshalJSON() ([]byte, error) {
+func (a RawXRPAmount) String() string {
 	value := strconv.FormatUint(a.Drops, 10)
 	if a.Negative && a.Drops != 0 {
-		value = "-" + value
+		return "-" + value
 	}
-	return json.Marshal(value)
+	return value
+}
+
+func (a RawXRPAmount) MarshalJSON() ([]byte, error) {
+	return json.Marshal(a.String())
 }
 
 // RawMPTValue preserves a raw MPT mantissa and sign when a transaction wire

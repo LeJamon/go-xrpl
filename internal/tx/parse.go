@@ -314,7 +314,7 @@ func batchInnerObject(wrapper map[string]any) (string, map[string]any) {
 func restoreBinaryAmounts(transaction Transaction, fields map[string]any) {
 	common := transaction.GetCommon()
 	if raw, ok := fields["Fee"].(binarytypes.RawXRPAmount); ok {
-		common.Fee = rawXRPAmountDecimal(raw)
+		common.Fee = raw.String()
 		common.rawFee = &raw
 	} else if raw, ok := fields["Fee"].(map[string]any); ok {
 		common.setRawNonnativeFee(raw)
