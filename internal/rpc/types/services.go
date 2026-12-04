@@ -410,10 +410,7 @@ type ServiceContainer struct {
 	RPCDiagnostics      RPCDiagnostics
 	SubscriptionMetrics func() SubscriptionMetrics
 
-	// GetCounts returns the runtime counters surfaced by the get_counts RPC
-	// (owned runtime objects, node-store I/O counters and locally-held
-	// transactions). Nil until the ledger service is wired — the handler then
-	// reports only the standalone flag.
+	// Until GetCounts is wired, the handler reports only the standalone flag.
 	//
 	// CountsResult / NodeStoreCounts intentionally mirror the structs of the
 	// same shape in internal/ledger/service: this RPC-types package must not

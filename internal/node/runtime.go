@@ -483,9 +483,6 @@ func (r *nodeRuntime) configureMaintenance() error {
 		return queuedTxInfos(ledgerSvcRef.QueueAllTxs())
 	}
 
-	// get_counts surfaces owned runtime objects, node-store I/O counters and
-	// locally-held transactions. Available in both standalone and consensus
-	// modes since it only needs the ledger service.
 	r.services.GetCounts = func() types.CountsResult {
 		c := ledgerSvcRef.Counts()
 		res := types.CountsResult{
