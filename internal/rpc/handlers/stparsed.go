@@ -279,7 +279,7 @@ func validateUInt16(name string, value any, path string, defs *binarycodecdefs.D
 	if text, ok := value.(string); ok {
 		switch name {
 		case "TransactionType":
-			if code, err := defs.TransactionTypeCode(text); err == nil {
+			if code, err := defs.TransactionTypeCode(text); err == nil && code >= 0 {
 				return uint16(code), ""
 			}
 		case "LedgerEntryType":
@@ -310,11 +310,13 @@ func validateUInt16(name string, value any, path string, defs *binarycodecdefs.D
 func validateUInt32(name string, value any, path string, defs *binarycodecdefs.Definitions) (any, string) {
 	if text, ok := value.(string); ok {
 		if name == "PermissionValue" {
-			if code, err := defs.DelegatablePermissionValue(text); err == nil {
-				return uint32(code), ""
+			code, err := defs.DelegatablePermissionValue(text)
+			if err != nil {
+				return value, fmt.Sprintf("Field '%s' has invalid data.", path)
 			}
+			return uint32(code), ""
 		}
-		n, err := strconv.ParseUint(text, 10, 32)
+		n, err := strconv.ParseUint(strings.TrimPrefix(text, "+"), 10, 32)
 		if err != nil {
 			return value, fmt.Sprintf("Field '%s' has invalid data.", path)
 		}
