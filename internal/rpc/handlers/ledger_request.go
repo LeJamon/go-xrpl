@@ -104,14 +104,8 @@ func (m *LedgerRequestMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 	if ctx.Services.RequestLedger() != nil {
 		if acquiring, started, reference := ctx.Services.RequestLedger()(targetHash, targetSeq); started {
 			if reference {
-				// Acquiring a reference ledger only to learn the target's hash:
-				// rippled wraps the snapshot as lgrNotFound + acquiring
-				// (RPCHelpers.cpp:1096-1110).
-				result := rpcerrors.RpcErrorLgrNotFound("acquiring ledger containing requested index").ErrorObject()
-				if acquiring != nil {
-					result["acquiring"] = acquiring
-				}
-				return result, nil
+				return nil, rpcerrors.RpcErrorLgrNotFound("acquiring ledger containing requested index").
+					WithExtra(map[string]any{"acquiring": acquiring})
 			}
 			// Acquiring the target itself: rippled returns the bare acquisition
 			// snapshot as the result (RPCHelpers.cpp:1137-1138).

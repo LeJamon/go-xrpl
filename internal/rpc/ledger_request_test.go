@@ -199,10 +199,6 @@ func TestLedgerRequest_AcceptsRippledZeroHashEncoding(t *testing.T) {
 	}
 }
 
-// TestLedgerRequest_AcquiringReferenceReturnsLgrNotFound covers rippled's
-// deep-index path: when a reference ledger must be fetched to learn the
-// target's hash, rippled wraps the snapshot as lgrNotFound + acquiring
-// (RPCHelpers.cpp:1096-1110).
 func TestLedgerRequest_AcquiringReferenceReturnsLgrNotFound(t *testing.T) {
 	var hash [32]byte
 	hash[0] = 0x42
@@ -222,21 +218,27 @@ func TestLedgerRequest_AcquiringReferenceReturnsLgrNotFound(t *testing.T) {
 		Services: types.NewTestServiceGraph(&types.ServiceContainer{
 			Ledger: mock,
 			RequestLedger: func(h [32]byte, seq uint32) (map[string]any, bool, bool) {
+				require.Equal(t, [32]byte{}, h)
+				require.Equal(t, uint32(1), seq)
 				return acquiring, true, true
 			},
 		}),
 	}
 
 	result, rpcErr := (&handlers.LedgerRequestMethod{}).Handle(ctx,
-		json.RawMessage(`{"ledger_hash":"`+hexHash+`"}`))
-	// rippled returns this as a result body (error + acquiring members), not a
-	// transport-level error.
-	require.Nil(t, rpcErr)
-
-	resp, ok := result.(map[string]any)
-	require.True(t, ok)
-	assert.Equal(t, "lgrNotFound", resp["error"])
-	assert.Equal(t, acquiring, resp["acquiring"])
+		json.RawMessage(`{"ledger_index":1}`))
+	require.Nil(t, result)
+	require.NotNil(t, rpcErr)
+	response := buildXrplResponseBody(map[string]any{"ripplerpc": "2.0"}, result, rpcErr, nil)
+	require.NotContains(t, response, "result")
+	require.Equal(t, map[string]any{
+		"status":     "error",
+		"error":      "lgrNotFound",
+		"error_code": rpcerrors.RpcLGR_NOT_FOUND,
+		"code":       rpcerrors.RpcLGR_NOT_FOUND,
+		"message":    "acquiring ledger containing requested index",
+		"acquiring":  acquiring,
+	}, response["error"])
 }
 
 func TestLedgerRequest_SequenceReadFailure(t *testing.T) {
