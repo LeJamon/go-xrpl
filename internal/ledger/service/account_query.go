@@ -792,7 +792,7 @@ func ownerDirAfter(
 				}
 				continue
 			}
-			data, rerr := l.ReadContext(ctx, keylet.Keylet{Key: key})
+			data, rerr := l.ReadContext(ctx, keylet.Child(key))
 			if rerr != nil {
 				return "", found, rerr
 			}
@@ -810,6 +810,10 @@ func ownerDirAfter(
 			if count == limit {
 				markerKey = key
 				markerData = data
+			}
+			if limit == math.MaxUint32 {
+				// Rippled's unsigned limit+1 wraps, so its first child is the last.
+				return "", found, nil
 			}
 		}
 		if hasMore {

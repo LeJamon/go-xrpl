@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"math"
 	"strconv"
 	"strings"
 	"testing"
@@ -280,6 +281,51 @@ func TestAccountChannels_MarkerPagination(t *testing.T) {
 	}
 	if len(seen) != 3 {
 		t.Fatalf("pagination returned %d distinct channels, want 3", len(seen))
+	}
+}
+
+func TestAccountOffers_MaxUint32LimitWrap(t *testing.T) {
+	svc := newOfferTestService(t)
+	issuer, _ := addressFromBytes(t, 0x10)
+	owner, ownerID := addressFromBytes(t, 0x20)
+	insertAccountRoot(t, svc, issuer, 1_000_000_000_000, 0)
+	insertAccountRoot(t, svc, owner, 1_000_000_000_000, 0)
+	seqByKey := make(map[[32]byte]uint32)
+	for seq := uint32(1); seq <= 3; seq++ {
+		key := insertOffer(t, svc, owner, seq,
+			state.NewIssuedAmountFromFloat64(float64(seq), "USD", issuer),
+			tx.NewXRPAmount(10_000_000),
+		)
+		seqByKey[key] = seq
+	}
+	order := ownerDirOrder(t, svc, ownerID)
+	require.Len(t, order, 3)
+	ordered := make([]uint32, len(order))
+	for i, key := range order {
+		ordered[i] = seqByKey[key]
+	}
+
+	tests := []struct {
+		name   string
+		limit  uint32
+		marker string
+		want   []uint32
+	}{
+		{name: "maximum", limit: math.MaxUint32, want: ordered[:1]},
+		{name: "maximum after marker", limit: math.MaxUint32, marker: formatDirMarker(order[0], 0), want: ordered[1:2]},
+		{name: "maximum minus one", limit: math.MaxUint32 - 1, want: ordered},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			result, err := svc.GetAccountOffers(t.Context(), owner, "current", test.limit, test.marker)
+			require.NoError(t, err)
+			got := make([]uint32, len(result.Offers))
+			for i, offer := range result.Offers {
+				got[i] = offer.Seq
+			}
+			require.Equal(t, test.want, got)
+			require.Empty(t, result.Marker)
+		})
 	}
 }
 
