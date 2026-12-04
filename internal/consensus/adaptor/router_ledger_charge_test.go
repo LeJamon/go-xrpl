@@ -166,6 +166,19 @@ func TestRouter_InboundFramesSelectOnePeerFee(t *testing.T) {
 	assertOneCharge(before, message.TypeProofPathResponse, resource.FeeTrivialPeer(), "")
 
 	before = len(journal.snapshot())
+	send(&message.ReplayDeltaResponse{LedgerHash: make([]byte, 32), Error: message.ReplyErrorNoLedger})
+	assertOneCharge(before, message.TypeReplayDeltaResponse, resource.FeeInvalidData(), "replay-delta-verify")
+
+	before = len(journal.snapshot())
+	send(&message.ReplayDeltaResponse{LedgerHash: make([]byte, 32), LedgerHeader: []byte{1}})
+	assertOneCharge(before, message.TypeReplayDeltaResponse, resource.FeeMalformedData(), "replay_delta_response malformed")
+
+	valid, _, _ := buildEmptyClosedSuccessorResponse(t, r.adaptor.LedgerService())
+	before = len(journal.snapshot())
+	send(valid)
+	assertOneCharge(before, message.TypeReplayDeltaResponse, resource.FeeTrivialPeer(), "")
+
+	before = len(journal.snapshot())
 	send(&message.Manifests{})
 	assertOneCharge(before, message.TypeManifests, resource.FeeUselessData(), "empty")
 

@@ -33,6 +33,11 @@ var (
 	// the caller can retry after another owner returns memory.
 	ErrReplayMemory = errors.New("replay delta memory budget exhausted")
 
+	// ErrReplayMalformed means the response is not self-consistent: its header
+	// does not hash to the advertised ledger hash or its transactions do not
+	// rebuild the header's transaction root.
+	ErrReplayMalformed = errors.New("replay delta: malformed response")
+
 	// ErrReplayParentMismatch means the requested ledger is not a child of the selected replay parent.
 	ErrReplayParentMismatch = errors.New("replay delta: parent hash mismatch")
 	// ErrReplaySequenceMismatch means the response is not the selected parent's direct successor.
@@ -907,28 +912,10 @@ func (r *ReplayDelta) verifyAndBuild(resp *message.ReplayDeltaResponse) error {
 	if resp.HasError() {
 		return fmt.Errorf("peer signaled error: %d", resp.Error)
 	}
-	if len(resp.LedgerHeader) == 0 {
-		return errors.New("empty header")
-	}
-	if len(resp.LedgerHash) != 32 {
-		return fmt.Errorf("bad hash length: %d", len(resp.LedgerHash))
-	}
-
-	// Check the exact on-the-wire header body before doing transaction work.
-	advertised, ok := ToHash32(resp.LedgerHash)
-	if !ok {
-		return fmt.Errorf("bad hash length: %d", len(resp.LedgerHash))
-	}
-	computed := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), resp.LedgerHeader)
-	if computed != advertised {
-		return fmt.Errorf("header hash mismatch: computed %x advertised %x",
-			computed[:8], advertised[:8])
-	}
-	hdr, err := header.DeserializeHeader(resp.LedgerHeader, false)
+	hdr, txMap, decoded, err := verifyReplayDeltaResponse(resp)
 	if err != nil {
-		return fmt.Errorf("deserialize header: %w", err)
+		return err
 	}
-	hdr.Hash = computed
 
 	// Cross-check the parent linkage when we have a parent. rippled
 	// doesn't perform this check inside processReplayDeltaResponse, but
@@ -956,56 +943,6 @@ func (r *ReplayDelta) verifyAndBuild(resp *message.ReplayDeltaResponse) error {
 				hdr.CloseTimeResolution, applicationResolution,
 			)
 		}
-	}
-
-	// Reconstruct the tx SHAMap by inserting every leaf blob keyed by
-	// the tx hash (sha512Half(TXN prefix, txBytes)). The SHAMap value
-	// is the FULL wire blob (VL(tx) + VL(metadata)) so the leaf hash
-	// (sha512Half(SND prefix, blob, key)) matches what the sender
-	// computed when serializing its tx-with-meta leaves.
-	txMap := shamap.New(shamap.TypeTransaction)
-
-	decoded := make([]DecodedTx, 0, len(resp.Transactions))
-	seenTxIDs := make(map[[32]byte]struct{}, len(resp.Transactions))
-	for i, blob := range resp.Transactions {
-		txBytes, metaBytes, err := splitTxWithMetaBlob(blob)
-		if err != nil {
-			return fmt.Errorf("tx %d: split blob: %w", i, err)
-		}
-		txID := sha512half.Sum(protocol.HashPrefixTransactionID().Bytes(), txBytes)
-		if _, exists := seenTxIDs[txID]; exists {
-			return fmt.Errorf("tx %d: duplicate transaction %x", i, txID[:8])
-		}
-		seenTxIDs[txID] = struct{}{}
-		txIndex, err := extractTransactionIndex(metaBytes)
-		if err != nil {
-			return fmt.Errorf("tx %d: extract index: %w", i, err)
-		}
-		// Store a fresh copy so the SHAMap can take ownership without
-		// aliasing the slice the caller might mutate.
-		leaf := append([]byte(nil), blob...)
-		if err := txMap.PutWithNodeType(txID, leaf, shamap.NodeTypeTransactionWithMeta); err != nil {
-			return fmt.Errorf("tx %d: insert into tx map: %w", i, err)
-		}
-		decoded = append(decoded, DecodedTx{
-			Index:     txIndex,
-			Hash:      txID,
-			TxBytes:   txBytes,
-			MetaBytes: metaBytes,
-			LeafBlob:  leaf,
-		})
-	}
-
-	if err := txMap.SetImmutable(); err != nil {
-		return fmt.Errorf("freeze tx map: %w", err)
-	}
-	rootHash, err := txMap.Hash()
-	if err != nil {
-		return fmt.Errorf("compute tx map root: %w", err)
-	}
-	if rootHash != hdr.TxHash {
-		return fmt.Errorf("tx map root mismatch: computed %x header %x",
-			rootHash[:8], hdr.TxHash[:8])
 	}
 
 	// Sort by sfTransactionIndex so consumers can replay in order.
@@ -1040,6 +977,88 @@ func (r *ReplayDelta) verifyAndBuild(resp *message.ReplayDeltaResponse) error {
 		"peer", r.peerID,
 	)
 	return nil
+}
+
+// VerifyReplayDeltaResponse checks a response without an acquisition to
+// match it against. A non-nil error wraps ErrReplayMalformed unless the
+// response reports a peer error.
+func VerifyReplayDeltaResponse(resp *message.ReplayDeltaResponse) error {
+	if resp.HasError() {
+		return fmt.Errorf("peer signaled error: %d", resp.Error)
+	}
+	_, _, _, err := verifyReplayDeltaResponse(resp)
+	return err
+}
+
+func malformedReplay(format string, args ...any) error {
+	return fmt.Errorf("%w: %w", ErrReplayMalformed, fmt.Errorf(format, args...))
+}
+
+// verifyReplayDeltaResponse authenticates the header against the advertised
+// hash and rebuilds the transaction map against the header's tx root.
+func verifyReplayDeltaResponse(resp *message.ReplayDeltaResponse) (*header.LedgerHeader, *shamap.SHAMap, []DecodedTx, error) {
+	if len(resp.LedgerHeader) == 0 {
+		return nil, nil, nil, malformedReplay("empty header")
+	}
+	advertised, ok := ToHash32(resp.LedgerHash)
+	if !ok {
+		return nil, nil, nil, malformedReplay("bad hash length: %d", len(resp.LedgerHash))
+	}
+	computed := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), resp.LedgerHeader)
+	if computed != advertised {
+		return nil, nil, nil, malformedReplay("header hash mismatch: computed %x advertised %x",
+			computed[:8], advertised[:8])
+	}
+	hdr, err := header.DeserializeHeader(resp.LedgerHeader, false)
+	if err != nil {
+		return nil, nil, nil, malformedReplay("deserialize header: %w", err)
+	}
+	hdr.Hash = computed
+
+	// The leaf value is the full wire blob (VL(tx) + VL(metadata)), so the
+	// leaf hash matches the sender's tx-with-meta leaves.
+	txMap := shamap.New(shamap.TypeTransaction)
+	decoded := make([]DecodedTx, 0, len(resp.Transactions))
+	seenTxIDs := make(map[[32]byte]struct{}, len(resp.Transactions))
+	for i, blob := range resp.Transactions {
+		txBytes, metaBytes, err := splitTxWithMetaBlob(blob)
+		if err != nil {
+			return nil, nil, nil, malformedReplay("tx %d: split blob: %w", i, err)
+		}
+		txID := sha512half.Sum(protocol.HashPrefixTransactionID().Bytes(), txBytes)
+		if _, exists := seenTxIDs[txID]; exists {
+			return nil, nil, nil, malformedReplay("tx %d: duplicate transaction %x", i, txID[:8])
+		}
+		seenTxIDs[txID] = struct{}{}
+		txIndex, err := extractTransactionIndex(metaBytes)
+		if err != nil {
+			return nil, nil, nil, malformedReplay("tx %d: extract index: %w", i, err)
+		}
+		leaf := append([]byte(nil), blob...)
+		if err := txMap.PutWithNodeType(txID, leaf, shamap.NodeTypeTransactionWithMeta); err != nil {
+			return nil, nil, nil, malformedReplay("tx %d: insert into tx map: %w", i, err)
+		}
+		decoded = append(decoded, DecodedTx{
+			Index:     txIndex,
+			Hash:      txID,
+			TxBytes:   txBytes,
+			MetaBytes: metaBytes,
+			LeafBlob:  leaf,
+		})
+	}
+
+	if err := txMap.SetImmutable(); err != nil {
+		return nil, nil, nil, fmt.Errorf("freeze tx map: %w", err)
+	}
+	rootHash, err := txMap.Hash()
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("compute tx map root: %w", err)
+	}
+	if rootHash != hdr.TxHash {
+		return nil, nil, nil, malformedReplay("tx map root mismatch: computed %x header %x",
+			rootHash[:8], hdr.TxHash[:8])
+	}
+	return hdr, txMap, decoded, nil
 }
 
 // Apply re-derives the new ledger by replaying every orderedTx through the

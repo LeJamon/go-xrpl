@@ -2832,7 +2832,7 @@ func (c *catchupReplayCoordinator) handleReplayDeltaResponse(msg *peermanagement
 	decoded, err := message.Decode(message.TypeReplayDeltaResponse, msg.Payload)
 	if err != nil {
 		c.logger.Debug("failed to decode replay delta response", "error", err, "peer", msg.PeerID)
-		c.acquisition.IncPeerBadData(uint64(msg.PeerID), "replay-delta-resp-decode")
+		c.chargeMalformedReplayDelta(msg)
 		return
 	}
 	resp, ok := decoded.(*message.ReplayDeltaResponse)
@@ -2858,6 +2858,7 @@ func (c *catchupReplayCoordinator) handleReplayDeltaResponse(msg *peermanagement
 	if errors.Is(err, inbound.ErrNoMatchingAcquisition) {
 		c.logger.Debug("replay delta response with no matching acquisition",
 			"peer", msg.PeerID)
+		c.chargeUnroutedReplayDelta(msg, resp)
 		return
 	}
 	if errors.Is(err, inbound.ErrUnexpectedReplayPeer) {
@@ -2875,9 +2876,7 @@ func (c *catchupReplayCoordinator) handleReplayDeltaResponse(msg *peermanagement
 			"expected_peer", rd.PeerID(),
 			"hash", fmt.Sprintf("%x", hash[:8]),
 		)
-		if !resp.HasError() {
-			c.acquisition.IncPeerBadData(uint64(msg.PeerID), "replay-delta-peer")
-		}
+		c.chargeUnroutedReplayDelta(msg, resp)
 		return
 	}
 	if errors.Is(err, inbound.ErrReplayMemory) {
@@ -2930,10 +2929,8 @@ func (c *catchupReplayCoordinator) handleReplayDeltaResponse(msg *peermanagement
 			"peer", peerID,
 			"error", err,
 		)
-		routeMismatch := errors.Is(err, inbound.ErrReplayParentMismatch) ||
-			errors.Is(err, inbound.ErrReplaySequenceMismatch)
-		if !routeMismatch && !resp.HasError() {
-			c.acquisition.IncPeerBadData(peerID, "replay-delta-verify")
+		if errors.Is(err, inbound.ErrReplayMalformed) {
+			c.chargeMalformedReplayDelta(msg)
 		}
 		c.fallbackReplayAcquisition(seq, hash, peerID)
 		return
@@ -2942,6 +2939,20 @@ func (c *catchupReplayCoordinator) handleReplayDeltaResponse(msg *peermanagement
 	// Header and transaction roots are authenticated, but parent admission,
 	// execution and child admission can all read storage. Keep them detached.
 	c.completeLegacyDeltaReady(rd)
+}
+
+// chargeUnroutedReplayDelta verifies a response that matches no acquisition
+// from its sender: a malformed one is charged, a valid one is ignored.
+func (c *catchupReplayCoordinator) chargeUnroutedReplayDelta(msg *peermanagement.InboundMessage, resp *message.ReplayDeltaResponse) {
+	if errors.Is(inbound.VerifyReplayDeltaResponse(resp), inbound.ErrReplayMalformed) {
+		c.chargeMalformedReplayDelta(msg)
+	}
+}
+
+func (c *catchupReplayCoordinator) chargeMalformedReplayDelta(msg *peermanagement.InboundMessage) {
+	if !msg.SelectPeerCharge(resource.FeeMalformedData(), "replay_delta_response malformed") {
+		c.acquisition.IncPeerBadData(uint64(msg.PeerID), "replay-delta-malformed")
+	}
 }
 
 func (r *Router) handleReplayDeltaResponse(msg *peermanagement.InboundMessage) {
