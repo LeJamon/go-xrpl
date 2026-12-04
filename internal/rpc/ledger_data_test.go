@@ -518,6 +518,7 @@ func TestLedgerDataTypeFilter(t *testing.T) {
 		`{"ledger_index":"current","type":"MPT_Issuance"}`,
 		`{"ledger_index":"current","type":"account_root"}`,
 		`{"ledger_index":"current","type":"ripple_state"}`,
+		`{"ledger_index":"current","type":"Tic\u212Aet\u0000ignored"}`,
 		`{"ledger_index":"current","type":"unknown"}`,
 		`{"ledger_index":"current","type":"E\u017fcrow\u0000suffix"}`,
 		`{"ledger_index":"current","type":123}`,
