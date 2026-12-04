@@ -2959,7 +2959,7 @@ func TestNFTokenMintOffer(t *testing.T) {
 			offer, err := state.ParseNFTokenOffer(data)
 			require.NoError(t, err)
 			require.Equal(t, entry.LsfSellNFToken, offer.Flags)
-			require.Equal(t, uint64(1_000_000), offer.Amount)
+			require.Equal(t, tx.NewXRPAmount(1_000_000), offer.Amount)
 			require.Equal(t, expiration, offer.Expiration)
 			require.Equal(t, tc.withOfferFields, offer.HasDestination)
 			if tc.withOfferFields {
