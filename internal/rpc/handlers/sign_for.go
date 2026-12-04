@@ -24,6 +24,23 @@ import (
 // This adds a signature to a transaction for multi-signing
 type SignForMethod struct{ baseHandler }
 
+func validateMultiSigningPubKey(value any, signatureTargetPresent bool, operation string) *rpcerrors.RpcError {
+	if signatureTargetPresent {
+		return nil
+	}
+	switch value := value.(type) {
+	case []any, map[string]any:
+		return rpcInternalInvariantError(operation)
+	case nil:
+		return nil
+	case string:
+		if value == "" {
+			return nil
+		}
+	}
+	return rpcerrors.RpcErrorInvalidParams("When multi-signing 'tx_json.SigningPubKey' must be empty.")
+}
+
 func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (result any, rpcErr *rpcerrors.RpcError) {
 	if rpcErr := rejectDisabledSigning(ctx); rpcErr != nil {
 		return nil, rpcErr
@@ -88,9 +105,9 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 	if _, ok := txMap["Sequence"]; !ok {
 		return nil, rpcerrors.RpcErrorMissingField("tx_json.Sequence")
 	}
-	if signingPubKey := txMap["SigningPubKey"]; !signatureTargetPresent && signingPubKey != nil && signingPubKey != "" {
-		return nil, rpcerrors.RpcErrorInvalidParams(
-			"When multi-signing 'tx_json.SigningPubKey' must be empty.")
+	if rpcErr := validateMultiSigningPubKey(
+		txMap["SigningPubKey"], signatureTargetPresent, "sign_for: SigningPubKey conversion failed"); rpcErr != nil {
+		return nil, rpcErr
 	}
 
 	privateKey, publicKey, _, rpcErr := parseCredentialsAndDeriveKeypair(types.DefaultApiVersion, fields)
