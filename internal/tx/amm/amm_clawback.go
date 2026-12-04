@@ -61,6 +61,10 @@ func (a *AMMClawback) GetFlagsMask(rules *amendment.Rules) uint32 {
 	return tfAMMClawbackMask
 }
 
+func (a *AMMClawback) hasHolder() bool {
+	return a.FieldPresent("Holder", a.Holder != "")
+}
+
 func (a *AMMClawback) Validate() error {
 	if err := a.BaseTx.Validate(); err != nil {
 		return err
@@ -141,7 +145,7 @@ func (a *AMMClawback) Preclaim(view tx.ReadOnlyLedgerView, _ tx.EngineConfig) te
 		return ter.TefINTERNAL
 	}
 
-	holderID, err := state.DecodeAccountID(a.Holder)
+	holderID, err := tx.DecodeAccountIDField(a.Holder, a.hasHolder())
 	if err != nil {
 		return ter.TemINVALID
 	}
@@ -202,7 +206,7 @@ func (a *AMMClawback) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 	issuerID := ctx.AccountID
 	math := newNumberMath(ctx)
 
-	holderID, err := state.DecodeAccountID(a.Holder)
+	holderID, err := tx.DecodeAccountIDField(a.Holder, a.hasHolder())
 	if err != nil {
 		return ter.TemINVALID
 	}
