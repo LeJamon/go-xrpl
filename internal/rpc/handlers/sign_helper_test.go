@@ -46,7 +46,7 @@ func TestSigningRequestUnmarshal(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"tx_json":{"TransactionType":"Payment"},"seed":"seed","key_type":"ed25519","offline":true,"build_path":true,"signature_target":"CounterpartySignature"}`), &request); err != nil {
 		t.Fatal(err)
 	}
-	if string(request.Seed) != `"seed"` || string(request.KeyType) != `"ed25519"` || !request.Offline.value || request.SignatureTarget != counterpartySignatureField || len(request.TxJson) == 0 {
+	if string(request.Seed) != `"seed"` || string(request.KeyType) != `"ed25519"` || !request.Offline.value || string(request.SignatureTarget) != `"CounterpartySignature"` || len(request.TxJson) == 0 {
 		t.Fatalf("unexpected signing request: %+v", request)
 	}
 }
@@ -133,7 +133,7 @@ func TestSignTransactionJSONPreservesExplicitEmptyFields(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			result, rpcErr := signTransactionJSON(&types.RpcContext{Context: context.Background(), ApiVersion: 2}, test.txJSON, signCredentials{}, true, params, "")
+			result, rpcErr := signTransactionJSON(&types.RpcContext{Context: context.Background(), ApiVersion: 2}, test.txJSON, signCredentials{}, true, params, nil)
 			if rpcErr != nil {
 				t.Fatalf("sign transaction: %v", rpcErr)
 			}
@@ -171,9 +171,9 @@ func TestSignTransactionJSONValidatesTargetBeforeTransactionPresence(t *testing.
 		signCredentials{},
 		true,
 		params,
-		"NotASignatureField",
+		json.RawMessage(`"NotASignatureField"`),
 	)
-	if rpcErr == nil || rpcErr.Code != rpcerrors.RpcINVALID_PARAMS || rpcErr.Message != "NotASignatureField" {
+	if rpcErr == nil || rpcErr.Code != rpcerrors.RpcINVALID_PARAMS || rpcErr.Message != "" {
 		t.Fatalf("unexpected error: %#v", rpcErr)
 	}
 }
@@ -189,7 +189,7 @@ func TestSignTransactionJSONRejectsNonObjectTransaction(t *testing.T) {
 		signCredentials{},
 		true,
 		params,
-		"",
+		nil,
 	)
 	if rpcErr == nil || rpcErr.Code != rpcerrors.RpcINVALID_PARAMS || rpcErr.Message != "Invalid field 'tx_json', not object." {
 		t.Fatalf("unexpected error: %#v", rpcErr)

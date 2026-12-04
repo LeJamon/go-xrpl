@@ -59,8 +59,9 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 		return nil, rpcerrors.RpcErrorMissingField("tx_json")
 	}
 
-	signatureTargetPresent := jsonFieldPresent(params, "signature_target")
+	signatureTargetPresent := len(request.SignatureTarget) != 0
 	signingRole := binarycodec.TransactionRole
+	signatureTarget := ""
 	var txMap map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(request.TxJson))
 	decoder.UseNumber()
@@ -112,10 +113,10 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 		return nil, rpcErr
 	}
 	if signatureTargetPresent {
-		var valid bool
-		signingRole, valid = signingRoleForTarget(request.SignatureTarget)
-		if !valid {
-			return nil, rpcerrors.RpcErrorInvalidParams(request.SignatureTarget)
+		var targetErr *rpcerrors.RpcError
+		signatureTarget, signingRole, targetErr = parseSignatureTarget(request.SignatureTarget)
+		if targetErr != nil {
+			return nil, targetErr
 		}
 	}
 	rules := transactionRulesForContext(ctx)
@@ -144,7 +145,7 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 	}
 
 	if signatureTargetPresent {
-		nested, targetErr := signatureTargetObject(txMap, request.SignatureTarget)
+		nested, targetErr := signatureTargetObject(txMap, signatureTarget)
 		if targetErr != nil {
 			return nil, targetErr
 		}

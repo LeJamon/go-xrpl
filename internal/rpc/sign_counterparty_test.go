@@ -118,7 +118,7 @@ func TestSign_SignatureTarget_Invalid(t *testing.T) {
 	_, err := handler.Handle(signingEnabledContext(ctx), params)
 	require.NotNil(t, err)
 	assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, err.Code)
-	assert.Contains(t, err.Message, "NotAValidField")
+	assert.Empty(t, err.Message)
 }
 
 func TestSign_SignatureTarget_RequiresTopLevelSigningPubKey(t *testing.T) {
@@ -279,6 +279,7 @@ func TestSignatureTarget_ExplicitEmptyRejected(t *testing.T) {
 		}`))
 		require.NotNil(t, rpcErr)
 		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+		assert.Empty(t, rpcErr.Message)
 	})
 
 	t.Run("sign_for", func(t *testing.T) {
@@ -300,6 +301,53 @@ func TestSignatureTarget_ExplicitEmptyRejected(t *testing.T) {
 		}`))
 		require.NotNil(t, rpcErr)
 		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+		assert.Empty(t, rpcErr.Message)
+	})
+}
+
+func TestSignatureTargetCredentialPrecedenceAndJsonCppCoercion(t *testing.T) {
+	baseTx := `"tx_json":{"TransactionType":"Payment","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","Amount":"1","Fee":"10","Sequence":1,"SigningPubKey":""}`
+
+	t.Run("sign missing secret precedes boolean target parsing", func(t *testing.T) {
+		params := json.RawMessage(`{"signature_target":true,` + baseTx + `}`)
+		_, rpcErr := (&handlers.SignMethod{}).Handle(signingEnabledContext(&types.RpcContext{
+			Context: context.Background(), ApiVersion: types.ApiVersion1,
+		}), params)
+		require.NotNil(t, rpcErr)
+		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+		assert.Equal(t, "Missing field 'secret'.", rpcErr.Message)
+	})
+
+	t.Run("sign coerces boolean target before SField lookup", func(t *testing.T) {
+		params := json.RawMessage(`{"signature_target":true,"passphrase":"masterpassphrase","key_type":"secp256k1","offline":true,` + baseTx + `}`)
+		_, rpcErr := (&handlers.SignMethod{}).Handle(signingEnabledContext(&types.RpcContext{
+			Context: context.Background(), ApiVersion: types.ApiVersion1,
+		}), params)
+		require.NotNil(t, rpcErr)
+		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+		assert.Empty(t, rpcErr.Message)
+	})
+
+	for _, target := range []string{"[]", "{}"} {
+		t.Run("sign non-string target reports internal error ("+target+")", func(t *testing.T) {
+			params := json.RawMessage(`{"signature_target":` + target + `,"passphrase":"masterpassphrase","key_type":"secp256k1","offline":true,` + baseTx + `}`)
+			_, rpcErr := (&handlers.SignMethod{}).Handle(signingEnabledContext(&types.RpcContext{
+				Context: context.Background(), ApiVersion: types.ApiVersion1,
+			}), params)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
+			assert.Equal(t, "Internal error.", rpcErr.Message)
+		})
+	}
+
+	t.Run("sign_for missing secret precedes boolean target parsing", func(t *testing.T) {
+		params := json.RawMessage(`{"account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","signature_target":true,` + baseTx + `}`)
+		_, rpcErr := (&handlers.SignForMethod{}).Handle(signingEnabledContext(&types.RpcContext{
+			Context: context.Background(), ApiVersion: types.ApiVersion1,
+		}), params)
+		require.NotNil(t, rpcErr)
+		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+		assert.Equal(t, "Missing field 'secret'.", rpcErr.Message)
 	})
 }
 

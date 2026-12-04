@@ -12,6 +12,7 @@ import (
 	"strconv"
 
 	"github.com/LeJamon/go-xrpl/amendment"
+	binarycodecdefs "github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
@@ -42,6 +43,26 @@ func signingRoleForTarget(target string) (binarycodec.SigningRole, bool) {
 	default:
 		return binarycodec.TransactionRole, false
 	}
+}
+
+func signatureTargetError(target string) *rpcerrors.RpcError {
+	message := ""
+	if binarycodecdefs.Get().HasField(target) {
+		message = target
+	}
+	return rpcerrors.NewRpcError(rpcerrors.RpcINVALID_PARAMS, "invalidParams", "invalidParams", message)
+}
+
+func parseSignatureTarget(raw json.RawMessage) (string, binarycodec.SigningRole, *rpcerrors.RpcError) {
+	target, ok := jsonCppStringRaw(raw)
+	if !ok {
+		return "", binarycodec.TransactionRole, rpcerrors.RpcErrorInternal()
+	}
+	role, valid := signingRoleForTarget(target)
+	if !valid {
+		return "", binarycodec.TransactionRole, signatureTargetError(target)
+	}
+	return target, role, nil
 }
 
 func transactionRulesForContext(rpcCtx *types.RpcContext) *amendment.Rules {
@@ -79,7 +100,7 @@ type signingRequest struct {
 	signCredentials
 	TxJson          json.RawMessage  `json:"tx_json"`
 	Offline         jsonCppBoolField `json:"offline,omitempty"`
-	SignatureTarget string           `json:"signature_target,omitempty"`
+	SignatureTarget json.RawMessage  `json:"signature_target,omitempty"`
 }
 
 // feeOptions holds the fee_mult_max and fee_div_max parameters for auto-fee.
@@ -438,7 +459,7 @@ func submitWithFailHard(ledger types.TransactionSubmission, txJSON []byte, txBlo
 // rawParams carries the caller's request so fee_mult_max / fee_div_max are
 // read only when Fee is actually autofilled — rippled's checkFee returns
 // before inspecting them when Fee is present or offline.
-func signTransactionJSON(rpcCtx *types.RpcContext, txJSON json.RawMessage, creds signCredentials, offline bool, rawParams json.RawMessage, signatureTarget string) (*signResult, *rpcerrors.RpcError) {
+func signTransactionJSON(rpcCtx *types.RpcContext, txJSON json.RawMessage, creds signCredentials, offline bool, rawParams json.RawMessage, signatureTargetRaw json.RawMessage) (*signResult, *rpcerrors.RpcError) {
 	ctx := rpcCtx.Context
 	services := rpcCtx.Services
 	apiVersion := rpcCtx.ApiVersion
@@ -449,13 +470,14 @@ func signTransactionJSON(rpcCtx *types.RpcContext, txJSON json.RawMessage, creds
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
-	signatureTargetPresent := jsonFieldPresent(rawParams, "signature_target")
+	signatureTargetPresent := len(signatureTargetRaw) != 0
 	signingRole := binarycodec.TransactionRole
+	signatureTarget := ""
 	if signatureTargetPresent {
-		var valid bool
-		signingRole, valid = signingRoleForTarget(signatureTarget)
-		if !valid {
-			return nil, rpcerrors.RpcErrorInvalidParams(signatureTarget)
+		var targetErr *rpcerrors.RpcError
+		signatureTarget, signingRole, targetErr = parseSignatureTarget(signatureTargetRaw)
+		if targetErr != nil {
+			return nil, targetErr
 		}
 	}
 	if len(txJSON) == 0 {
