@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -79,6 +80,17 @@ func (m *mockDepositAuthorizedLedgerService) GetDepositAuthorized(_ context.Cont
 	m.depositAuthorizedCredentials = credentials
 	if m.depositAuthorizedErr != nil {
 		return nil, m.depositAuthorizedErr
+	}
+	for _, credential := range credentials {
+		if credential == "0" {
+			return nil, fmt.Errorf("%w: credentials don't exist", svcerr.ErrBadCredentials)
+		}
+		if len(credential) != 64 {
+			return nil, svcerr.ErrInvalidCredentialFormat
+		}
+		if _, err := hex.DecodeString(credential); err != nil {
+			return nil, svcerr.ErrInvalidCredentialFormat
+		}
 	}
 	if m.depositAuthorizedResult != nil {
 		return m.depositAuthorizedResult, nil
@@ -640,6 +652,34 @@ func TestDepositAuthorizedAddressValidation(t *testing.T) {
 	}
 }
 
+func TestDepositAuthorizedJsonCppStringPrefixes(t *testing.T) {
+	mock := newMockDepositAuthorizedLedgerService()
+	services := newDepositAuthorizedTestServices(mock)
+	method := &handlers.DepositAuthorizedMethod{}
+	ctx := &types.RpcContext{
+		Context:    context.Background(),
+		Role:       types.RoleGuest,
+		ApiVersion: types.ApiVersion1,
+		Services:   services,
+	}
+	validCredential := strings.Repeat("AB", 32)
+
+	paramsJSON, err := json.Marshal(map[string]any{
+		"source_account":      "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh\x00suffix",
+		"destination_account": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK\x00suffix",
+		"credentials":         []string{validCredential + "\x00suffix"},
+	})
+	require.NoError(t, err)
+
+	resp, rpcErr := method.Handle(ctx, paramsJSON)
+	require.Nil(t, rpcErr)
+	result, ok := resp.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", result["source_account"])
+	assert.Equal(t, "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK", result["destination_account"])
+	assert.Equal(t, []string{validCredential}, result["credentials"])
+}
+
 // Credential Validation Tests
 
 // TestDepositAuthorizedCredentialValidation tests handler-level credential format
@@ -736,7 +776,18 @@ func TestDepositAuthorizedCredentialValidation(t *testing.T) {
 				"credentials":         []string{"0"},
 			},
 			serviceErr:      fmt.Errorf("%w: credentials don't exist", svcerr.ErrBadCredentials),
-			wantCredentials: []string{strings.Repeat("0", 64)},
+			wantCredentials: []string{"0"},
+			expectedError:   "credentials don't exist",
+			expectedCode:    rpcerrors.RpcBAD_CREDENTIALS,
+		},
+		{
+			name: "First missing credential beats later malformed item",
+			params: map[string]any{
+				"source_account":      "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+				"destination_account": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
+				"credentials":         []string{"0", "00"},
+			},
+			wantCredentials: []string{"0", "00"},
 			expectedError:   "credentials don't exist",
 			expectedCode:    rpcerrors.RpcBAD_CREDENTIALS,
 		},

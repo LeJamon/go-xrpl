@@ -463,6 +463,16 @@ func TestGetDepositAuthorized_Credentials(t *testing.T) {
 		if !errors.Is(err, svcerr.ErrBadCredentials) {
 			t.Fatalf("want ErrBadCredentials, got %v", err)
 		}
+		if !errors.Is(err, svcerr.ErrInvalidCredentialFormat) {
+			t.Fatalf("want ErrInvalidCredentialFormat, got %v", err)
+		}
+	})
+
+	t.Run("first missing credential beats later malformed item", func(t *testing.T) {
+		_, err := svc.GetDepositAuthorized(context.Background(), srcAddr, dstAddr, "current", []string{"0", "00"})
+		if !errors.Is(err, svcerr.ErrBadCredentials) || strings.Contains(err.Error(), "invalid credential format") {
+			t.Fatalf("want first credential's missing-entry error, got %v", err)
+		}
 	})
 
 	t.Run("non-existent credential", func(t *testing.T) {

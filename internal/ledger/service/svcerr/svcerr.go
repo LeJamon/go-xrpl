@@ -26,6 +26,10 @@ var (
 	// errors carry human-readable detail (e.g. "credentials are expired").
 	ErrBadCredentials = errors.New("bad credentials")
 
+	// ErrInvalidCredentialFormat flags a credential array item that does not
+	// match the RPC's required string/hash256 shape.
+	ErrInvalidCredentialFormat = errors.New("invalid credential format")
+
 	// ErrLedgerEntryNotFound is returned when a ledger_entry lookup
 	// resolves to no matching SLE.
 	ErrLedgerEntryNotFound = errors.New("entry not found")

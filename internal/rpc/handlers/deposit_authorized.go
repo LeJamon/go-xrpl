@@ -1,14 +1,12 @@
 package handlers
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
 
-	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
-
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
+	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 )
 
@@ -28,7 +26,7 @@ func (m *DepositAuthorizedMethod) Handle(ctx *types.RpcContext, params json.RawM
 	if !hasSource {
 		return nil, rpcerrors.RpcErrorMissingField("source_account")
 	}
-	sourceAccount, validSource := rawJSONString(sourceRaw)
+	sourceAccount, validSource := strictJsonCppString(sourceRaw)
 	if !validSource {
 		return nil, rpcerrors.RpcErrorExpectedField("source_account", "a string")
 	}
@@ -39,7 +37,7 @@ func (m *DepositAuthorizedMethod) Handle(ctx *types.RpcContext, params json.RawM
 	if !hasDestination {
 		return nil, rpcerrors.RpcErrorMissingField("destination_account")
 	}
-	destinationAccount, validDestination := rawJSONString(destinationRaw)
+	destinationAccount, validDestination := strictJsonCppString(destinationRaw)
 	if !validDestination {
 		return nil, rpcerrors.RpcErrorExpectedField("destination_account", "a string")
 	}
@@ -80,12 +78,14 @@ func (m *DepositAuthorizedMethod) Handle(ctx *types.RpcContext, params json.RawM
 	}
 
 	var credentials []string
+	var credentialsEcho []string
 	if credentialsRaw, ok := rawFields["credentials"]; ok {
-		creds, err := parseCredentialsFormat(credentialsRaw)
+		inputs, echo, err := parseCredentialsFormat(credentialsRaw)
 		if err != nil {
 			return nil, err
 		}
-		credentials = creds
+		credentials = inputs
+		credentialsEcho = echo
 	}
 
 	// The service performs the ledger-side checks (source/destination
@@ -106,6 +106,8 @@ func (m *DepositAuthorizedMethod) Handle(ctx *types.RpcContext, params json.RawM
 			return nil, rpcerrors.RpcErrorSrcActNotFound("Source account not found.").WithExtra(lookupExtra)
 		case errors.Is(err, svcerr.ErrDstAccountNotFound):
 			return nil, rpcerrors.RpcErrorDstActNotFound("Destination account not found.").WithExtra(lookupExtra)
+		case errors.Is(err, svcerr.ErrInvalidCredentialFormat):
+			return nil, rpcerrors.RpcErrorExpectedField("credentials", "an array of CredentialID(hash256)")
 		case errors.Is(err, svcerr.ErrBadCredentials):
 			// Detail follows the sentinel as "bad credentials: <detail>";
 			// strip the prefix so the wire message matches rippled's
@@ -126,51 +128,41 @@ func (m *DepositAuthorizedMethod) Handle(ctx *types.RpcContext, params json.RawM
 	response["deposit_authorized"] = result.DepositAuthorized
 
 	// Echo credentials in response if provided (matches rippled)
-	if len(credentials) > 0 {
-		response["credentials"] = credentials
+	if len(credentialsEcho) > 0 {
+		response["credentials"] = credentialsEcho
 	}
 
 	return response, nil
 }
 
-// parseCredentialsFormat validates the credentials array format at the RPC
-// level: a non-empty array, max size, valid hex hashes. Ledger-side
-// validation (existence, acceptance, expiry, ownership, duplicates by
-// issuer+type) is done in the service layer, matching rippled's order —
-// duplicate hashes that don't exist on ledger report "credentials don't
-// exist", not "duplicates in credentials".
+// parseCredentialsFormat validates only the bounded array shape. Each item is
+// snapshotted with JsonCpp string semantics for the service's ordered
+// string/hex/ledger validation. The second return value is the value echoed in
+// a successful response.
 // Reference: rippled DepositAuthorized.cpp credential parsing loop
-func parseCredentialsFormat(raw json.RawMessage) ([]string, *rpcerrors.RpcError) {
+func parseCredentialsFormat(raw json.RawMessage) ([]string, []string, *rpcerrors.RpcError) {
 	var entries []json.RawMessage
 	if err := json.Unmarshal(raw, &entries); err != nil || len(entries) == 0 {
-		return nil, rpcerrors.RpcErrorExpectedField("credentials",
+		return nil, nil, rpcerrors.RpcErrorExpectedField("credentials",
 			"is non-empty array of CredentialID(hash256)")
 	}
 
 	if len(entries) > maxCredentialsArraySize {
-		return nil, rpcerrors.RpcErrorExpectedField("credentials", "array too long")
+		return nil, nil, rpcerrors.RpcErrorExpectedField("credentials", "array too long")
 	}
 
 	credentials := make([]string, 0, len(entries))
+	echo := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		var credStr string
-		if err := json.Unmarshal(entry, &credStr); err != nil {
-			return nil, rpcerrors.RpcErrorExpectedField("credentials",
-				"an array of CredentialID(hash256)")
+		value, isString := strictJsonCppString(entry)
+		if !isString {
+			value = ""
 		}
-		// Each credential is a uint256 read with parseHex, so "0" is the zero ID.
-		credID, ok := parseUint256Hex(credStr)
-		if !ok {
-			return nil, rpcerrors.RpcErrorExpectedField("credentials",
-				"an array of CredentialID(hash256)")
-		}
-		if credStr == "0" {
-			credStr = hex.EncodeToString(credID[:])
-		}
-		credentials = append(credentials, credStr)
+		credentials = append(credentials, value)
+		echo = append(echo, value)
 	}
 
-	return credentials, nil
+	return credentials, echo, nil
 }
 
 func (m *DepositAuthorizedMethod) RequiredCondition() types.Condition {
