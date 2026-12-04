@@ -12,6 +12,7 @@ import (
 	binarycodecdefs "github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
 	binarycodectypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/keylet"
 )
 
@@ -521,7 +522,7 @@ func parsePathElement(element map[string]any, name, path string) (map[string]any
 	present := false
 	for _, key := range []string{"account", asset, "issuer"} {
 		value := element[key]
-		if !jsonCppTrue(value) {
+		if !types.JSONValueNonEmpty(value) {
 			continue
 		}
 		present = true
@@ -568,19 +569,4 @@ func parsePathElement(element map[string]any, name, path string) (map[string]any
 		return nil, fmt.Sprintf("Field '%s' has invalid data.", name)
 	}
 	return step, ""
-}
-
-// jsonCppTrue mirrors JsonCpp Value::operator bool (json_value.cpp:836-848).
-func jsonCppTrue(value any) bool {
-	switch value := value.(type) {
-	case nil:
-		return false
-	case string:
-		return value != "" && value[0] != 0
-	case []any:
-		return len(value) > 0
-	case map[string]any:
-		return len(value) > 0
-	}
-	return true
 }

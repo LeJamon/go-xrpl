@@ -228,7 +228,7 @@ func TestHTTPServerDiagnosticsRejectsRawPositionalParameter(t *testing.T) {
 			if recorder.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want %d; body = %s", recorder.Code, http.StatusBadRequest, recorder.Body.String())
 			}
-			if got := recorder.Body.String(); got != "params unparseable\r\n" {
+			if got := recorder.Body.String(); got != "params unparsable\r\n" {
 				t.Fatalf("body = %q", got)
 			}
 		})

@@ -32,8 +32,8 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	value, body, err := parseRequestDocument(body)
-	object, ok := value.(map[string]any)
-	if err != nil || !ok {
+	object, _ := value.(map[string]any)
+	if err != nil || len(object) == 0 {
 		writePlainHTTPError(w, http.StatusBadRequest, unableToParseRequest)
 		return
 	}
@@ -123,11 +123,11 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 
 	// XRPL JSON-RPC uses params as an array with a single object.
 	params := json.RawMessage("{}")
-	if len(rawParams) > 0 && !rawJSONNull(rawParams) {
+	if types.JSONValueNonEmpty(object["params"]) {
 		var arr []json.RawMessage
 		if err := json.Unmarshal(rawParams, &arr); err != nil || len(arr) != 1 {
 			chargeLoad(ctx, method, resource.FeeMalformedRPC(), rpcLog())
-			writePlainHTTPError(w, http.StatusBadRequest, "params unparseable")
+			writePlainHTTPError(w, http.StatusBadRequest, "params unparsable")
 			return
 		}
 		params = arr[0]
@@ -135,7 +135,7 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 			var object map[string]any
 			if err := json.Unmarshal(params, &object); err != nil || object == nil {
 				chargeLoad(ctx, method, resource.FeeMalformedRPC(), rpcLog())
-				writePlainHTTPError(w, http.StatusBadRequest, "params unparseable")
+				writePlainHTTPError(w, http.StatusBadRequest, "params unparsable")
 				return
 			}
 		}

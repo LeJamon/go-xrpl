@@ -275,7 +275,7 @@ func TestHTTPAdmissionOrderingAtTransportBoundary(t *testing.T) {
 	}{
 		{name: "single forbidden", body: `{"method":"stop","params":[{}]}`},
 		{name: "single malformed method", body: `{"method":7,"params":[{}]}`},
-		{name: "single malformed params", body: `{"method":"ping","params":[]}`},
+		{name: "single malformed params", body: `{"method":"ping","params":[1]}`},
 		{name: "single malformed ripplerpc", body: `{"method":"ping","params":[{"ripplerpc":2}]}`},
 		{name: "batch forbidden", body: `{"method":"batch","params":[{"method":"stop"}]}`, batch: true},
 		{name: "batch malformed method", body: `{"method":"batch","params":[{"method":7}]}`, batch: true},
@@ -308,7 +308,7 @@ func TestHTTPForbiddenPrecedesMalformedTransportFields(t *testing.T) {
 		body  string
 		batch bool
 	}{
-		{name: "single params", body: `{"method":"stop","params":[]}`},
+		{name: "single params", body: `{"method":"stop","params":[1]}`},
 		{name: "single ripplerpc", body: `{"method":"stop","params":[{"ripplerpc":2}]}`},
 		{name: "batch ripplerpc", body: `{"method":"batch","params":[{"method":"stop","ripplerpc":2}]}`, batch: true},
 	}
@@ -338,7 +338,7 @@ func TestHTTPMalformedAndForbiddenExactLoadCharge(t *testing.T) {
 		body string
 	}{
 		{name: "single malformed method", body: `{"method":7,"params":[{}]}`},
-		{name: "single malformed params", body: `{"method":"ping","params":[]}`},
+		{name: "single malformed params", body: `{"method":"ping","params":[1]}`},
 		{name: "single malformed ripplerpc", body: `{"method":"ping","params":[{"ripplerpc":2}]}`},
 		{name: "single forbidden", body: `{"method":"stop","params":[{}]}`},
 		{name: "batch malformed method", body: `{"method":"batch","params":[{"method":7}]}`},
@@ -662,6 +662,7 @@ func TestHTTPParseBoundaryUsesFixedResponse(t *testing.T) {
 		body string
 	}{
 		{name: "malformed", body: `{not json`},
+		{name: "empty object", body: `{}`},
 		{name: "duplicate member", body: `{"method":"sign","params":[{"tx_json":{"Fee":"10","Fee":"20"}}]}`},
 		{name: "duplicate after NUL", body: `{"method":"sign","params":[{"tx_json":{"Fee\u0000one":"10","Fee\u0000two":"20"}}]}`},
 		{name: "invalid escape before literal NUL", body: `{"method":"ping\` + "\x00" + `"}`},

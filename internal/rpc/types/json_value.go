@@ -9,6 +9,21 @@ import (
 	"strings"
 )
 
+// JSONValueNonEmpty follows JsonCpp's operator bool. Numbers and booleans are always nonempty.
+func JSONValueNonEmpty(value any) bool {
+	switch value := value.(type) {
+	case nil:
+		return false
+	case string:
+		return value != "" && value[0] != 0
+	case []any:
+		return len(value) > 0
+	case map[string]any:
+		return len(value) > 0
+	}
+	return true
+}
+
 // ParseJSONValue preserves number tokens and reports whether a name or value was cut at NUL.
 func ParseJSONValue(data []byte) (any, bool, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
