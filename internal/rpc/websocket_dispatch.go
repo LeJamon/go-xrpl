@@ -194,7 +194,7 @@ func invokeWSSpecial(handler wsSpecialHandler, wsConn *websocketConnection, ctx 
 		}
 	}()
 	result, rpcErr = handler(wsConn, ctx, cmd)
-	return result, rpcErr, false
+	return result, rpcErr, rpcErr.IsHandlerException()
 }
 func (ws *WebSocketServer) handleRPCMethod(wsConn *websocketConnection, ctx *types.RpcContext, cmd types.WebSocketCommand) {
 	// Shared dispatch core (registry → admin gate → conditionMet →

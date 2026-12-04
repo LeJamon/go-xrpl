@@ -437,14 +437,14 @@ func accountTxValidatedRange(complete string) (uint32, uint32, bool) {
 func accountTxRangeBound(raw json.RawMessage, negativeDefault uint32) (uint32, *rpcerrors.RpcError) {
 	signed, ok := jsonCppIntRaw(raw)
 	if !ok {
-		return 0, rpcerrors.RpcErrorInternal()
+		return 0, rpcerrors.RpcErrorHandlerException()
 	}
 	if signed < 0 {
 		return negativeDefault, nil
 	}
 	bound, ok := jsonCppUInt32Raw(raw)
 	if !ok {
-		return 0, rpcerrors.RpcErrorInternal()
+		return 0, rpcerrors.RpcErrorHandlerException()
 	}
 	return bound, nil
 }
@@ -458,7 +458,7 @@ func accountTxLedgerIndex(raw json.RawMessage) (types.LedgerIndex, *rpcerrors.Rp
 	case bool, json.Number:
 		index, ok := jsonCppUInt32Raw(raw)
 		if !ok {
-			return "", rpcerrors.RpcErrorInternal()
+			return "", rpcerrors.RpcErrorHandlerException()
 		}
 		return types.LedgerIndex(strconv.FormatUint(uint64(index), 10)), nil
 	}

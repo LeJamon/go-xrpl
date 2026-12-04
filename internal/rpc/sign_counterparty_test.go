@@ -345,6 +345,7 @@ func TestSignatureTargetCredentialPrecedenceAndJsonCppCoercion(t *testing.T) {
 			require.NotNil(t, rpcErr)
 			assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
 			assert.Equal(t, "Internal error.", rpcErr.Message)
+			assert.NotContains(t, rpcErr.Extra, "deprecated")
 		})
 	}
 

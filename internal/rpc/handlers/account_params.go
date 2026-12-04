@@ -183,6 +183,6 @@ func jsonCppStringValue(raw json.RawMessage) (string, *rpcerrors.RpcError) {
 		}
 		return "", rpcerrors.RpcErrorInvalidParams("")
 	default:
-		return "", rpcerrors.RpcErrorInternal()
+		return "", rpcerrors.RpcErrorHandlerException()
 	}
 }

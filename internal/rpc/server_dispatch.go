@@ -254,7 +254,7 @@ func invokeHandler(handler types.MethodHandler, ctx *types.RpcContext, params js
 		}
 	}()
 	result, rpcErr = handler.Handle(ctx, redactStructuredID(params))
-	return result, rpcErr, false
+	return result, rpcErr, rpcErr.IsHandlerException()
 }
 func redactStructuredID(params json.RawMessage) json.RawMessage {
 	if len(params) == 0 {

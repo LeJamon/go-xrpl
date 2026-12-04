@@ -236,6 +236,9 @@ func addSigningDeprecation(result any, rpcErr *rpcerrors.RpcError) (any, *rpcerr
 }
 
 func addDeprecation(result any, rpcErr *rpcerrors.RpcError, message string) (any, *rpcerrors.RpcError) {
+	if rpcErr.IsHandlerException() {
+		return result, rpcErr
+	}
 	if rpcErr != nil {
 		return result, rpcErr.WithExtra(map[string]any{"deprecated": message})
 	}

@@ -317,7 +317,7 @@ func (m *GetCountsMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 	if raw, ok := fields["min_count"]; ok {
 		value, valid := jsonCppUInt32Raw(raw)
 		if !valid {
-			return nil, rpcerrors.RpcErrorInternal()
+			return nil, rpcerrors.RpcErrorHandlerException()
 		}
 		// The RPC converts its unsigned input to a signed 32-bit threshold.
 		minCount = int(int32(value))

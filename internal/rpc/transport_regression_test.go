@@ -562,6 +562,18 @@ func TestTransportJsonCppMemberNames(t *testing.T) {
 	}
 }
 
+func TestRPCConversionExceptionCharge(t *testing.T) {
+	server := newHardeningServer(t, time.Second, "convert", &stubHandler{
+		handle: func(*types.RpcContext, json.RawMessage) (any, *rpcerrors.RpcError) {
+			return nil, rpcerrors.RpcErrorHandlerException()
+		},
+	})
+	server.resourceManager = resource.NewManager(nil, nil)
+	response := postTransportRegressionRequest(t, server, `{"method":"convert"}`)
+	assert.Equal(t, "internal", decodeEnvelope(t, response.Body.Bytes())["error"])
+	assert.Equal(t, uint32(resource.FeeExceptionRPC().Cost()/resource.DecayWindowSeconds), transportRegressionLocalBalance(t, server.resourceManager))
+}
+
 func TestHTTPJSONIntegerBoundsAndCanonicalization(t *testing.T) {
 	server := newHardeningServer(t, time.Second, "ping", &stubHandler{})
 	for _, rawID := range []string{`4294967296`, `-2147483649`} {

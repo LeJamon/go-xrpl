@@ -173,7 +173,7 @@ func ledgerDataLimit(params map[string]json.RawMessage, binary, unlimited bool) 
 	}
 	limit, ok := jsonCppIntRaw(raw)
 	if !ok {
-		return 0, rpcerrors.RpcErrorInternal()
+		return 0, rpcerrors.RpcErrorHandlerException()
 	}
 	if limit < 0 || (!unlimited && uint64(limit) > maxLimit) {
 		return uint32(maxLimit), nil
