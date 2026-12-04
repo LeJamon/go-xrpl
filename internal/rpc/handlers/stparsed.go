@@ -50,6 +50,7 @@ func serializedFieldParseMessage(value any, path string, defs *binarycodecdefs.D
 			}
 		case "STArray":
 			if fieldValue == nil {
+				object[name] = []any{}
 				continue
 			}
 			items, ok := fieldValue.([]any)
@@ -181,37 +182,43 @@ func validateSerializedLeaf(
 		return validateBlob(value, path)
 	case "AccountID":
 		return validateAccount(value, path)
-	case "Vector256", "PathSet":
+	case "Vector256":
 		if value == nil {
-			return value, ""
+			return []any{}, ""
 		}
-		items, ok := value.([]any)
-		if !ok {
-			return value, fmt.Sprintf("Field '%s' must be a JSON array.", path)
+		items, message := serializedArrayItems(value, path)
+		if message != "" {
+			return value, message
 		}
 		if len(items) == 0 {
 			return value, ""
 		}
-		if len(items) > binarycodectypes.MaxJSONArrayElements {
-			return value, fmt.Sprintf("Field '%s' exceeds allowed JSON array size of %d elements per field.", path, binarycodectypes.MaxJSONArrayElements)
-		}
-		if fieldType == "Vector256" {
-			for i, item := range items {
-				text, ok := item.(string)
-				if !ok {
-					if _, n, integer := integerNumericValue(item); !integer || n != 0 {
-						return value, fmt.Sprintf("Field '%s' has invalid data.", path)
-					}
-					text = "0"
-				}
-				text, _, _ = strings.Cut(text, "\x00")
-				hash, ok := parseUint256Hex(text)
-				if !ok {
+		for i, item := range items {
+			text, ok := item.(string)
+			if !ok {
+				if _, n, integer := integerNumericValue(item); !integer || n != 0 {
 					return value, fmt.Sprintf("Field '%s' has invalid data.", path)
 				}
-				items[i] = strings.ToUpper(hex.EncodeToString(hash[:]))
+				text = "0"
 			}
-			return items, ""
+			text, _, _ = strings.Cut(text, "\x00")
+			hash, ok := parseUint256Hex(text)
+			if !ok {
+				return value, fmt.Sprintf("Field '%s' has invalid data.", path)
+			}
+			items[i] = strings.ToUpper(hex.EncodeToString(hash[:]))
+		}
+		return items, ""
+	case "PathSet":
+		if value == nil {
+			return value, ""
+		}
+		items, message := serializedArrayItems(value, path)
+		if message != "" {
+			return value, message
+		}
+		if len(items) == 0 {
+			return value, ""
 		}
 		return items, normalizePathSteps(items, path)
 	}
@@ -224,6 +231,19 @@ func validateSerializedLeaf(
 		return value, fmt.Sprintf("Field '%s' has invalid data.", path)
 	}
 	return value, ""
+}
+
+func serializedArrayItems(value any, path string) ([]any, string) {
+	items, ok := value.([]any)
+	if !ok {
+		return nil, fmt.Sprintf("Field '%s' must be a JSON array.", path)
+	}
+	if len(items) > binarycodectypes.MaxJSONArrayElements {
+		return nil, fmt.Sprintf(
+			"Field '%s' exceeds allowed JSON array size of %d elements per field.",
+			path, binarycodectypes.MaxJSONArrayElements)
+	}
+	return items, ""
 }
 
 func validateUInt8(name string, value any, path string, defs *binarycodecdefs.Definitions) (any, string) {
