@@ -50,6 +50,10 @@ func NewDelegateSet(account string) *DelegateSet {
 	}
 }
 
+func (d *DelegateSet) hasAuthorize() bool {
+	return d.FieldPresent("Authorize", d.Authorize != "")
+}
+
 func (d *DelegateSet) TxType() tx.Type {
 	return tx.TypeDelegateSet
 }
@@ -107,7 +111,7 @@ func (d *DelegateSet) Validate() error {
 func (d *DelegateSet) Flatten() (map[string]any, error) {
 	m := d.BaseTx.GetCommon().ToMap()
 
-	if d.Authorize != "" {
+	if d.hasAuthorize() {
 		m["Authorize"] = d.Authorize
 	}
 
@@ -157,7 +161,7 @@ func (d *DelegateSet) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfi
 	if acctErr != nil {
 		return ter.TemBAD_SRC_ACCOUNT
 	}
-	authorizeID, err := state.DecodeAccountID(d.Authorize)
+	authorizeID, err := tx.DecodeAccountIDField(d.Authorize, d.hasAuthorize())
 	if err != nil {
 		return ter.TecNO_TARGET
 	}
@@ -191,7 +195,7 @@ func (d *DelegateSet) Apply(ctx *tx.ApplyContext) ter.Result {
 		"permissions", d.Permissions,
 	)
 
-	authorizeID, err := state.DecodeAccountID(d.Authorize)
+	authorizeID, err := tx.DecodeAccountIDField(d.Authorize, d.hasAuthorize())
 	if err != nil {
 		return ter.TecNO_TARGET
 	}
