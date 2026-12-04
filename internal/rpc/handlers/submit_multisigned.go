@@ -58,9 +58,10 @@ func (m *SubmitMultisignedMethod) Handle(ctx *types.RpcContext, params json.RawM
 	if !spkPresent {
 		return nil, rpcerrors.RpcErrorMissingField("tx_json.SigningPubKey")
 	}
-	if rpcErr := validateMultiSigningPubKey(
-		signingPubKey, len(request.SignatureTarget) != 0, "submit_multisigned: SigningPubKey conversion failed"); rpcErr != nil {
-		return nil, rpcErr
+	if len(request.SignatureTarget) == 0 {
+		if rpcErr := checkEmptySigningPubKey(signingPubKey); rpcErr != nil {
+			return nil, rpcErr
+		}
 	}
 
 	// --- checkTxJsonFields (rippled TransactionSign.cpp:315-375) ---

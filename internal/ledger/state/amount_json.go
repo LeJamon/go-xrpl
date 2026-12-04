@@ -346,12 +346,17 @@ func integralAmount(parts amountNumberParts, maxValue uint64, rangeMsg string) (
 	return out, nil
 }
 
-func (parts amountNumberParts) issuedAmount(currency, issuer string) Amount {
+func (parts amountNumberParts) signedMantissa() int64 {
 	// IOU coefficients are interpreted as signed before applying the textual sign.
 	coefficient := int64(parts.mantissa)
 	if parts.negative {
 		coefficient = -coefficient
 	}
+	return coefficient
+}
+
+func (parts amountNumberParts) issuedAmount(currency, issuer string) Amount {
+	coefficient := parts.signedMantissa()
 	magnitude := uint64(coefficient)
 	if coefficient < 0 {
 		magnitude = -magnitude
