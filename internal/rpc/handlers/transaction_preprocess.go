@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -39,27 +38,7 @@ func decodeTransactionJSON(raw json.RawMessage) (map[string]any, *rpcerrors.RpcE
 	if err != nil || !ok {
 		return nil, rpcerrors.RpcErrorExpectedField("tx_json", "object")
 	}
-	if bytes.Contains(raw, []byte(`\u0000`)) {
-		truncateJSONStrings(fields)
-	}
 	return fields, nil
-}
-
-func truncateJSONStrings(value any) any {
-	switch v := value.(type) {
-	case string:
-		prefix, _, _ := strings.Cut(v, "\x00")
-		return prefix
-	case map[string]any:
-		for key, child := range v {
-			v[key] = truncateJSONStrings(child)
-		}
-	case []any:
-		for i, child := range v {
-			v[i] = truncateJSONStrings(child)
-		}
-	}
-	return value
 }
 
 // preprocessTransaction performs the serialized-field validation and returns

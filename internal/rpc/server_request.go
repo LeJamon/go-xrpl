@@ -192,12 +192,12 @@ func parseRequestDocument(data []byte) (any, []byte, error) {
 	if bytes.IndexByte(data, 0) >= 0 {
 		data = escapeRequestNUL(data)
 	}
-	value, renamed, err := types.ParseJSONValue(data)
+	value, truncated, err := types.ParseJSONValue(data)
 	if err != nil {
 		return nil, nil, err
 	}
-	if renamed {
-		// Handlers that consume raw JSON must see the same member names as dispatch.
+	if truncated {
+		// Raw parameters must carry the same strings as the parsed request.
 		data, err = json.Marshal(value)
 		if err != nil {
 			return nil, nil, err
@@ -312,17 +312,11 @@ func writePlainHTTPError(w http.ResponseWriter, status int, content string) {
 	}
 }
 
-func rpcMethodString(value any) (string, bool) {
-	text, ok := value.(string)
-	prefix, _, _ := strings.Cut(text, "\x00")
-	return prefix, ok
-}
-
 func httpMethodField(value any) (method string, errMsg string) {
 	if value == nil {
 		return "", "Null method"
 	}
-	method, ok := rpcMethodString(value)
+	method, ok := value.(string)
 	if !ok {
 		return "", "method is not string"
 	}
