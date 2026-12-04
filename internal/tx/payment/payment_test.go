@@ -821,6 +821,37 @@ func TestPaymentFlatten(t *testing.T) {
 	}
 }
 
+func TestParsedPaymentFlattensHexPathAccounts(t *testing.T) {
+	payment, err := tx.ParseJSON([]byte(`{
+		"TransactionType":"Payment", "Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+		"Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK", "Amount":"1",
+		"Fee":"10", "Sequence":1, "SigningPubKey":"",
+		"Paths":[[
+			{"account":"0","currency":"XRP","issuer":"0000000000000000000000000000000000000000"},
+			{"account":"b5f762798a53d543a014caf8b297cff8f2f937e8"},
+			{"currency":"USD","issuer":"F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F"}
+		]]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	flat, err := payment.Flatten()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []any{[]any{
+		map[string]any{"currency": "XRP", "type": int(PathTypeCurrency)},
+		map[string]any{"account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "type": int(PathTypeAccount)},
+		map[string]any{
+			"currency": "USD", "issuer": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
+			"type": int(PathTypeCurrency | PathTypeIssuer),
+		},
+	}}
+	if !reflect.DeepEqual(flat["Paths"], want) {
+		t.Errorf("Paths = %#v, want %#v", flat["Paths"], want)
+	}
+}
+
 func TestPaymentFlattenMemosAreCanonicalSTObjects(t *testing.T) {
 	payment := NewPayment(
 		"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
