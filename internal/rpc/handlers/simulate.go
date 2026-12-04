@@ -81,7 +81,7 @@ func (m *SimulateMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (
 		if err != nil || len(rawBlob) == 0 {
 			return nil, rpcerrors.RpcErrorInvalidField("tx_blob")
 		}
-		decoded, err := binarycodec.DecodeBytesAllowOverCap(rawBlob)
+		decoded, err := binarycodec.DecodeBytesGeneric(rawBlob)
 		if err != nil {
 			return nil, rpcerrors.RpcErrorInvalidField("tx_blob")
 		}

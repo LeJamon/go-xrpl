@@ -386,11 +386,30 @@ func DecodeBytes(b []byte) (map[string]any, error) {
 
 // DecodeBytesAllowOverCap preserves over-cap XRP and MPT magnitudes and the
 // wire sign of zero-valued MPTs in a decoded transaction.
-// Callers decoding generic ledger objects must use DecodeBytes.
+// Transaction and ledger-object decoders that require strict top-level
+// terminator handling should use DecodeBytes or DecodeBytesWithTemplate.
 func DecodeBytesAllowOverCap(b []byte) (map[string]any, error) {
 	p := serdes.NewBinaryParserAllowOverCap(b, definitions.Get())
 	st := types.NewSTObject(serdes.NewBinarySerializer(serdes.DefaultFieldIDCodec()))
 	return st.ToJSONStrict(p)
+}
+
+// DecodeBytesGeneric decodes serialized bytes as a generic STObject. Generic
+// objects accept a top-level object-end marker, matching rippled's STObject
+// constructor, and preserve over-cap and raw amount values for the caller.
+// Transaction and ledger decoders must use the strict DecodeBytes variants.
+func DecodeBytesGeneric(b []byte) (map[string]any, error) {
+	p := serdes.NewBinaryParserAllowOverCap(b, definitions.Get())
+	st := types.NewSTObject(serdes.NewBinarySerializer(serdes.DefaultFieldIDCodec()))
+	decoded, err := st.ToJSON(p)
+	if err != nil {
+		return nil, err
+	}
+	result, ok := decoded.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("generic STObject decoded as %T", decoded)
+	}
+	return result, nil
 }
 
 // DecodeLedgerFields preserves historical MPT amounts and NFT offer prices in

@@ -939,6 +939,33 @@ func TestSimulateMethodBinaryRejectsInvalidPathElement(t *testing.T) {
 	}
 }
 
+func TestSimulateMethodBinaryUsesGenericObjectDecode(t *testing.T) {
+	blob, err := binarycodec.Encode(map[string]any{
+		"TransactionType": "AccountSet",
+		"Account":         validAccountAddress,
+		"Fee":             "10",
+		"Sequence":        uint32(1),
+		"SigningPubKey":   "",
+		"TxnSignature":    "",
+	})
+	require.NoError(t, err)
+
+	ctx := &types.RpcContext{
+		Context:    context.Background(),
+		Role:       types.RoleUser,
+		ApiVersion: types.ApiVersion2,
+		Services:   newSimulateTestServices(newMockLedgerServiceSimulate()),
+	}
+	paramsJSON, err := json.Marshal(map[string]any{"tx_blob": blob + "E1"})
+	require.NoError(t, err)
+
+	result, rpcErr := (&handlers.SimulateMethod{}).Handle(ctx, paramsJSON)
+	require.Nil(t, rpcErr)
+	response, ok := result.(map[string]any)
+	require.True(t, ok)
+	require.Contains(t, response, "tx_json")
+}
+
 const simulateMPTIssuanceID = "000000010000000000000000000000000000000000000001"
 
 func simulateMPTPaymentFields(value any, txnSignature string) map[string]any {
