@@ -221,6 +221,11 @@ func canonicalTransactionJSON(value any) any {
 				value["currency"], _ = binarytypes.DecodeCurrencyCode(raw)
 			}
 		}
+		if code, ok := value["PermissionValue"].(uint32); ok {
+			if name, err := binarycodecdefs.Get().DelegatablePermissionName(int32(code)); err == nil {
+				value["PermissionValue"] = name
+			}
+		}
 		for field, child := range value {
 			value[field] = canonicalTransactionJSON(child)
 		}
