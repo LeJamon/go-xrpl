@@ -28,11 +28,12 @@ var unsupportedAmendmentID = [32]byte{0xAB, 0xCD, 0xEF, 0x01}
 // SLE for Read(keylet.Amendments()); every other operation is a no-op.
 type stubAmendmentsView struct {
 	amendmentsData []byte
+	readErr        error
 }
 
 func (v *stubAmendmentsView) Read(k keylet.Keylet) ([]byte, error) {
 	if k == keylet.Amendments() {
-		return v.amendmentsData, nil
+		return v.amendmentsData, v.readErr
 	}
 	return nil, nil
 }
@@ -220,6 +221,22 @@ func TestFeatureMajorityFieldEndToEnd(t *testing.T) {
 	}
 
 	didHex := strings.ToUpper(hex.EncodeToString(did.ID[:]))
+
+	t.Run("validated ledger read and decode errors", func(t *testing.T) {
+		for _, view := range []*stubAmendmentsView{
+			{readErr: context.Canceled},
+			{amendmentsData: []byte{0xff}},
+		} {
+			ledger := &mockFeatureLedger{mockLedgerService: newMockLedgerService(), view: view}
+			c := *ctx
+			c.Services = newTestServices(ledger)
+			result, rpcErr := method.Handle(&c, json.RawMessage(`{"feature":"DID"}`))
+			require.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			require.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
+			require.True(t, rpcErr.IsHandlerException())
+		}
+	})
 
 	t.Run("single feature lookup surfaces majority close time", func(t *testing.T) {
 		params, _ := json.Marshal(map[string]any{"feature": "DID"})
