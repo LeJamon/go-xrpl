@@ -543,6 +543,8 @@ func (b *BookRequest) UnmarshalJSON(data []byte) error {
 	}
 	_ = json.Unmarshal(raw["taker"], &b.Taker)
 	_ = json.Unmarshal(raw["domain"], &b.Domain)
+	b.Taker, _, _ = strings.Cut(b.Taker, "\x00")
+	b.Domain, _, _ = strings.Cut(b.Domain, "\x00")
 	b.Both = jsonCppBool(raw["both"])
 	b.BothSides = jsonCppBool(raw["both_sides"])
 	b.Snapshot = jsonCppBool(raw["snapshot"])

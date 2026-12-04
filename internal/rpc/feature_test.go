@@ -49,10 +49,10 @@ func TestFeatureNoParams(t *testing.T) {
 	features := resp["features"].(map[string]any)
 
 	// There should be at least some features registered
-	allFeatures := amendment.AllFeatures()
+	allFeatures := amendment.SupportedFeatures()
 	require.Greater(t, len(allFeatures), 0, "There should be at least some features")
 	assert.Equal(t, len(allFeatures), len(features),
-		"All registered features should be returned")
+		"All supported features should be returned")
 
 	// Verify each feature has the expected structure
 	for hexID, featureData := range features {
@@ -129,7 +129,7 @@ func TestFeatureSingleLookupByName(t *testing.T) {
 	}
 
 	// Pick the first feature from the registry to test with
-	allFeatures := amendment.AllFeatures()
+	allFeatures := amendment.SupportedFeatures()
 	require.Greater(t, len(allFeatures), 0, "Need at least one feature for test")
 	testFeature := allFeatures[0]
 
@@ -183,7 +183,7 @@ func TestFeatureSingleLookupByHexID(t *testing.T) {
 	}
 
 	// Pick a feature and use its hex ID
-	allFeatures := amendment.AllFeatures()
+	allFeatures := amendment.SupportedFeatures()
 	require.Greater(t, len(allFeatures), 0, "Need at least one feature for test")
 	testFeature := allFeatures[0]
 
@@ -241,6 +241,7 @@ func TestFeatureInvalidName(t *testing.T) {
 		feature string
 	}{
 		{"unknown feature name", "AllTheThings"},
+		{"unknown feature ID", "1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF"},
 		{"case sensitive mismatch", "multisignreserve"}, // wrong case
 		{"empty-ish string", "x"},
 		{"random string", "notAFeature"},
@@ -259,9 +260,119 @@ func TestFeatureInvalidName(t *testing.T) {
 			assert.Nil(t, result, "Expected nil result for invalid feature name")
 			require.NotNil(t, rpcErr, "Expected error for invalid feature name")
 			assert.Equal(t, rpcerrors.RpcBAD_FEATURE, rpcErr.Code, "rippled returns rpcBAD_FEATURE for an unknown feature")
-			assert.Contains(t, rpcErr.Message, "Feature not found")
+			assert.Equal(t, "badFeature", rpcErr.ErrorString)
+			assert.Equal(t, "Feature unknown or invalid.", rpcErr.Message)
 		})
 	}
+}
+
+type featureVoteLedgerService struct {
+	*mockLedgerService
+	table     *amendment.Table
+	afterVote func()
+}
+
+func (s *featureVoteLedgerService) Table() *amendment.Table { return s.table }
+
+func (s *featureVoteLedgerService) SetAmendmentVote(_ context.Context, id [32]byte, vetoed bool) error {
+	_, _ = s.table.ApplyVote(id, vetoed)
+	if s.afterVote != nil {
+		s.afterVote()
+	}
+	return nil
+}
+
+func TestFeatureUnknownIDPermissionsAndDynamicRecords(t *testing.T) {
+	unknown := [32]byte{0xA1, 0xB2, 0xC3, 0xD4}
+	hexID := strings.ToUpper(hex.EncodeToString(unknown[:]))
+	service := &featureVoteLedgerService{
+		mockLedgerService: newMockLedgerService(),
+		table:             amendment.NewTable(),
+	}
+	services := newTestServices(service)
+	method := &handlers.FeatureMethod{}
+	params, err := json.Marshal(map[string]any{"feature": hexID, "vetoed": true})
+	require.NoError(t, err)
+
+	guestCtx := &types.RpcContext{
+		Context:  context.Background(),
+		Role:     types.RoleGuest,
+		Services: services,
+	}
+	result, rpcErr := method.Handle(guestCtx, params)
+	require.Nil(t, result)
+	require.NotNil(t, rpcErr)
+	assert.Equal(t, rpcerrors.RpcNO_PERMISSION, rpcErr.Code)
+	assert.Equal(t, "noPermission", rpcErr.ErrorString)
+	assert.Nil(t, service.table.FeatureByID(unknown), "guest must not create a dynamic record")
+
+	adminCtx := &types.RpcContext{
+		Context:  context.Background(),
+		Role:     types.RoleAdmin,
+		Services: services,
+	}
+	service.afterVote = func() {
+		service.table.SetLastVote(&amendment.LastVote{
+			TrustedValidations: 3, Votes: map[[32]byte]int{unknown: 2},
+		})
+	}
+	result, rpcErr = method.Handle(adminCtx, params)
+	require.Nil(t, rpcErr)
+	entry, ok := result.(map[string]any)[hexID].(map[string]any)
+	require.True(t, ok, "veto response must be keyed by the canonical ID")
+	assert.Equal(t, false, entry["enabled"])
+	assert.Equal(t, false, entry["supported"])
+	assert.Equal(t, true, entry["vetoed"])
+	assert.Equal(t, 2, entry["count"])
+	assert.Equal(t, 3, entry["validations"])
+	assert.NotContains(t, entry, "name")
+
+	result, rpcErr = method.Handle(adminCtx, nil)
+	require.Nil(t, rpcErr)
+	features := result.(map[string]any)["features"].(map[string]any)
+	assert.Contains(t, features, hexID, "veto-created unknown IDs must be listed")
+
+	fresh := [32]byte{0xE1, 0xF2, 0x03, 0x14}
+	freshHex := strings.ToUpper(hex.EncodeToString(fresh[:]))
+	freshParams, err := json.Marshal(map[string]any{"feature": freshHex, "vetoed": false})
+	require.NoError(t, err)
+	result, rpcErr = method.Handle(adminCtx, freshParams)
+	assert.Nil(t, result)
+	require.NotNil(t, rpcErr)
+	assert.Equal(t, rpcerrors.RpcBAD_FEATURE, rpcErr.Code)
+	assert.Equal(t, "badFeature", rpcErr.ErrorString)
+
+	named := [32]byte{0x21, 0x32, 0x43, 0x54}
+	service.table.LoadVote(named, "DynamicFeature", false)
+	namedHex := strings.ToUpper(hex.EncodeToString(named[:]))
+	result, rpcErr = method.Handle(adminCtx, mapRaw(t, map[string]any{"feature": "DynamicFeature"}))
+	require.Nil(t, rpcErr)
+	namedEntry := result.(map[string]any)[namedHex].(map[string]any)
+	assert.Equal(t, "DynamicFeature", namedEntry["name"])
+
+	result, rpcErr = method.Handle(adminCtx, mapRaw(t, map[string]any{"feature": "dynamicfeature"}))
+	assert.Nil(t, result)
+	require.NotNil(t, rpcErr)
+	assert.Equal(t, rpcerrors.RpcBAD_FEATURE, rpcErr.Code)
+}
+
+func TestFeatureFieldNamesAndEmbeddedNUL(t *testing.T) {
+	method := &handlers.FeatureMethod{}
+	ctx := &types.RpcContext{Role: types.RoleGuest, Services: newTestServices(newMockLedgerService())}
+	result, rpcErr := method.Handle(ctx, json.RawMessage(`{"Feature":false}`))
+	require.Nil(t, rpcErr)
+	require.Contains(t, result, "features")
+
+	result, rpcErr = method.Handle(ctx, json.RawMessage(`{"feature":"DID\u0000suffix","VETOED":true}`))
+	require.Nil(t, rpcErr)
+	require.Contains(t, result, strings.ToUpper(hex.EncodeToString(amendment.FeatureDID[:])))
+}
+
+func mapRaw(t *testing.T, value map[string]any) json.RawMessage {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	require.NoError(t, err)
+	return encoded
 }
 
 // TestFeatureResponseStructure validates the structure of each feature entry.

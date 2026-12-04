@@ -30,6 +30,9 @@ type Table struct {
 	// upVoted tracks amendments explicitly voted for by the operator
 	upVoted map[[32]byte]bool
 
+	// names also retains unnamed amendments first seen in a validated majority.
+	names map[[32]byte]string
+
 	// unsupportedEnabled is set once an amendment this build does not support
 	// becomes enabled. Cached counterpart of HasUnsupportedEnabled.
 	// Mirrors rippled's AmendmentTableImpl::unsupportedEnabled_.
@@ -73,6 +76,7 @@ func NewTable() *Table {
 		enabled: make(map[[32]byte]bool),
 		vetoed:  make(map[[32]byte]bool),
 		upVoted: make(map[[32]byte]bool),
+		names:   make(map[[32]byte]string),
 	}
 }
 
@@ -147,6 +151,173 @@ func (t *Table) UpVote(featureID [32]byte) {
 	defer t.mu.Unlock()
 	t.upVoted[featureID] = true
 	delete(t.vetoed, featureID)
+}
+
+// LoadVote restores a stored preference. Only an upvote creates a previously unknown record.
+func (t *Table) LoadVote(featureID [32]byte, name string, vetoed bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	feature := t.featureLocked(featureID)
+	if feature == nil && vetoed {
+		return
+	}
+	if name != "" {
+		t.names[featureID] = name
+	}
+	if feature != nil && feature.Vote == VoteObsolete {
+		return
+	}
+	if vetoed {
+		t.vetoed[featureID] = true
+		delete(t.upVoted, featureID)
+		return
+	}
+	t.upVoted[featureID] = true
+	delete(t.vetoed, featureID)
+}
+
+// ApplyVote returns the resulting amendment and whether its effective vote changed.
+func (t *Table) ApplyVote(featureID [32]byte, vetoed bool) (*Feature, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	feature := t.featureLocked(featureID)
+	if vetoed {
+		if feature == nil {
+			// A new amendment starts vetoed, so creating the record needs no database write.
+			t.vetoed[featureID] = true
+			delete(t.upVoted, featureID)
+			return t.featureLocked(featureID), false
+		}
+		if feature.Vote == VoteObsolete {
+			return feature, false
+		}
+		changed := t.upVoted[featureID] ||
+			(!t.vetoed[featureID] && feature.Vote == VoteDefaultYes)
+		t.vetoed[featureID] = true
+		delete(t.upVoted, featureID)
+		return t.featureLocked(featureID), changed
+	}
+
+	if feature == nil || feature.Vote == VoteObsolete || t.upVoted[featureID] ||
+		(!t.vetoed[featureID] && feature.Vote == VoteDefaultYes) {
+		return feature, false
+	}
+	delete(t.vetoed, featureID)
+	t.upVoted[featureID] = true
+	return t.featureLocked(featureID), true
+}
+
+// FeatureByID returns a copy of the amendment if it is known to the table.
+func (t *Table) FeatureByID(featureID [32]byte) *Feature {
+	if t == nil {
+		feature := FeatureByID(featureID)
+		if feature == nil || feature.Supported != SupportedYes {
+			return nil
+		}
+		return feature
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.featureLocked(featureID)
+}
+
+// FeatureByName matches the exact name stored for the amendment.
+func (t *Table) FeatureByName(name string) *Feature {
+	if t != nil {
+		if name == "" {
+			for _, feature := range t.Features() {
+				if feature.Name == "" {
+					return feature
+				}
+			}
+			return nil
+		}
+		t.mu.RLock()
+		defer t.mu.RUnlock()
+		for id, stored := range t.names {
+			if stored == name {
+				return t.featureLocked(id)
+			}
+		}
+	}
+	f := FeatureByName(name)
+	if f == nil || !f.IsSupported() || (t != nil && t.names[f.ID] != "") {
+		return nil
+	}
+	return f
+}
+
+// Features returns independent copies in ID order. A nil table supplies supported registry defaults.
+func (t *Table) Features() []*Feature {
+	if t == nil {
+		return SupportedFeatures()
+	}
+	features := SupportedFeatures()
+	t.mu.RLock()
+	for _, feature := range features {
+		if name := t.names[feature.ID]; name != "" {
+			feature.Name = name
+		}
+	}
+	ids := make(map[[32]byte]struct{}, len(t.enabled)+len(t.vetoed)+len(t.upVoted)+len(t.names))
+	for id := range t.enabled {
+		ids[id] = struct{}{}
+	}
+	for id := range t.vetoed {
+		ids[id] = struct{}{}
+	}
+	for id := range t.upVoted {
+		ids[id] = struct{}{}
+	}
+	for id := range t.names {
+		ids[id] = struct{}{}
+	}
+	for id := range ids {
+		feature := FeatureByID(id)
+		if feature != nil && feature.Supported == SupportedYes {
+			continue
+		}
+		features = append(features, &Feature{
+			Name:      t.names[id],
+			ID:        id,
+			Supported: SupportedNo,
+			Vote:      VoteDefaultNo,
+		})
+	}
+	t.mu.RUnlock()
+	sort.Slice(features, func(i, j int) bool {
+		return bytes.Compare(features[i].ID[:], features[j].ID[:]) < 0
+	})
+	return features
+}
+
+func (t *Table) hasRecordLocked(featureID [32]byte) bool {
+	_, enabled := t.enabled[featureID]
+	_, vetoed := t.vetoed[featureID]
+	_, upVoted := t.upVoted[featureID]
+	_, record := t.names[featureID]
+	return enabled || vetoed || upVoted || record
+}
+
+func (t *Table) featureLocked(featureID [32]byte) *Feature {
+	feature := FeatureByID(featureID)
+	if feature != nil && feature.Supported == SupportedYes {
+		if name := t.names[featureID]; name != "" {
+			feature.Name = name
+		}
+		return feature
+	}
+	if !t.hasRecordLocked(featureID) {
+		return nil
+	}
+	return &Feature{
+		Name:      t.names[featureID],
+		ID:        featureID,
+		Supported: SupportedNo,
+		Vote:      VoteDefaultNo,
+	}
 }
 
 // IsVetoed returns true if the amendment is vetoed.
@@ -306,6 +477,9 @@ func (t *Table) DoValidatedLedger(seq uint32, enabled map[[32]byte]bool, majorit
 		if isSupported(hash) {
 			continue
 		}
+		if _, seen := t.names[hash]; !seen {
+			t.names[hash] = ""
+		}
 		if !haveEarliest || closeTime < earliest {
 			earliest = closeTime
 			haveEarliest = true
@@ -344,6 +518,9 @@ func (t *Table) Clone() *Table {
 	}
 	for id := range t.upVoted {
 		clone.upVoted[id] = true
+	}
+	for id, name := range t.names {
+		clone.names[id] = name
 	}
 	clone.unsupportedEnabled = t.unsupportedEnabled
 	clone.blocked = t.blocked

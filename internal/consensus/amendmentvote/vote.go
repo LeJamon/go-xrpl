@@ -65,10 +65,8 @@ type Inputs struct {
 	// this server's per-amendment stance; absent defaults to VoteAbstain
 	Stances map[Amendment]Stance
 
-	// amendments this server supports — the walk domain for Decide.
-	// Includes DefaultYes/DefaultNo/Obsolete but not unsupported, so a
-	// supported-but-down amendment can still emit LostMajority. Nil walks
-	// the union of Stances/Votes/Majority (test-only; inputs assumed known).
+	// Known contains the IDs in the local amendment table. Nil selects the union
+	// of Stances, Votes and Majority.
 	Known map[Amendment]bool
 }
 

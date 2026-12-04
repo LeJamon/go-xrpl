@@ -49,6 +49,16 @@ func TestBookRequestUnmarshalResetsOptionalStrings(t *testing.T) {
 	}
 }
 
+func TestBookRequestUnmarshalTruncatesNULStrings(t *testing.T) {
+	var request BookRequest
+	if err := json.Unmarshal([]byte(`{"taker":"rTaker\u0000suffix","domain":"ABC\u0000suffix"}`), &request); err != nil {
+		t.Fatal(err)
+	}
+	if request.Taker != "rTaker" || request.Domain != "ABC" {
+		t.Fatalf("optional strings = taker=%q domain=%q, want NUL-truncated values", request.Taker, request.Domain)
+	}
+}
+
 func TestBookRequestUnmarshalResetsOptionalFlags(t *testing.T) {
 	var request BookRequest
 	if err := json.Unmarshal([]byte(`{"both":true,"both_sides":true,"snapshot":true,"state_now":true}`), &request); err != nil {

@@ -3,6 +3,7 @@ package adaptor
 import (
 	"bytes"
 	"math"
+	"slices"
 	"sort"
 
 	"github.com/LeJamon/go-xrpl/amendment"
@@ -444,31 +445,6 @@ func (a *Adaptor) GetFeeVote(current consensus.Ledger) consensus.FeeVoteResult {
 	return result
 }
 
-// currentAmendmentStances returns the validator's live per-amendment vote
-// stances. With a live amendment table wired, stances are derived fresh from it
-// (registry defaults, then operator veto → abstain, upvote → VoteUp) so changes
-// take effect without restart; otherwise the construction-time map is returned.
-func (a *Adaptor) currentAmendmentStances() map[[32]byte]amendmentvote.Stance {
-	if a.amendmentTable == nil {
-		return a.amendmentStances
-	}
-	stances := make(map[[32]byte]amendmentvote.Stance)
-	for _, f := range amendment.AllFeatures() {
-		switch {
-		case f.Vote == amendment.VoteObsolete:
-			stances[f.ID] = amendmentvote.VoteObsolete
-		case a.amendmentTable.IsVetoed(f.ID):
-			// vetoed → abstain (leave unset)
-		case f.Supported == amendment.SupportedYes && a.amendmentTable.IsUpVoted(f.ID):
-			// Operator upvote, supported amendments only.
-			stances[f.ID] = amendmentvote.VoteUp
-		case f.Supported == amendment.SupportedYes && f.Vote == amendment.VoteDefaultYes && !f.Retired:
-			stances[f.ID] = amendmentvote.VoteUp
-		}
-	}
-	return stances
-}
-
 // validatedLedger returns the most recent fully-validated ledger, or nil
 // when no ledger service is wired or no ledger has been validated yet.
 func (a *Adaptor) validatedLedger() *ledger.Ledger {
@@ -508,33 +484,26 @@ func featureEnabled(rules *amendment.Rules, name string, unknownDefault bool) bo
 // sorted (so equal stances yield byte-identical validations). nil when there's
 // nothing to vote for.
 func (a *Adaptor) GetAmendmentVote() [][32]byte {
-	stances := a.currentAmendmentStances()
-	if len(stances) == 0 {
-		return nil
+	var out [][32]byte
+	if a.amendmentTable != nil {
+		out = a.amendmentTable.Desired()
+	} else {
+		for id, stance := range a.amendmentStances {
+			if stance == amendmentvote.VoteUp {
+				out = append(out, id)
+			}
+		}
+		sort.Slice(out, func(i, j int) bool {
+			return bytes.Compare(out[i][:], out[j][:]) < 0
+		})
 	}
-
-	// Filter out amendments already enabled on the validated ledger. No
-	// ledger/rules → nothing filtered (an un-synced node isn't validating).
-	rules := a.validatedRules()
-
-	out := make([][32]byte, 0, len(stances))
-	for id, stance := range stances {
-		if stance != amendmentvote.VoteUp {
-			continue
-		}
-		if rules != nil && rules.Enabled(id) {
-			continue
-		}
-		out = append(out, id)
+	if rules := a.validatedRules(); rules != nil {
+		out = slices.DeleteFunc(out, rules.Enabled)
 	}
 	if len(out) == 0 {
 		return nil
 	}
 
-	// Canonical sort for byte-identical validations across validators.
-	sort.Slice(out, func(i, j int) bool {
-		return bytes.Compare(out[i][:], out[j][:]) < 0
-	})
 	return out
 }
 
