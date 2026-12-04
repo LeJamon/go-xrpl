@@ -253,6 +253,37 @@ func TestRouter_HandleReplayDeltaResponse_ChargesOnlyMalformedResponses(t *testi
 	}
 }
 
+func TestReplayResponseFeeFollowsEachPacketAfterAcquisitionFinishes(t *testing.T) {
+	for _, initial := range []string{"ready", "failed"} {
+		t.Run(initial, func(t *testing.T) {
+			r, sender := makeRouterWithBadDataRecorder(t)
+			svc := r.adaptor.LedgerService()
+			valid, target, _ := buildEmptyClosedSuccessorResponse(t, svc)
+			invalid := *valid
+			invalid.LedgerHeader = valid.LedgerHeader[:1]
+			rep := r.catchupReplay.replayer
+			rd, err := rep.Acquire(target, 7, svc.GetClosedLedger())
+			require.NoError(t, err)
+			t.Cleanup(func() { rep.Abandon(target) })
+			if initial == "ready" {
+				require.NoError(t, rd.GotResponse(valid))
+			} else {
+				require.Error(t, rd.GotResponse(&invalid))
+			}
+			terminal := rd.State()
+			for _, response := range []*message.ReplayDeltaResponse{valid, &invalid, valid} {
+				r.handleInboundMessage(&peermanagement.InboundMessage{
+					PeerID: 7, Type: message.TypeReplayDeltaResponse, Payload: encodePayload(t, response),
+				})
+			}
+			require.Equal(t, []badDataCall{{peerID: 7, reason: "replay-delta-malformed"}}, sender.getBadDataCalls())
+			require.Same(t, rd, rep.Find(target))
+			require.Equal(t, terminal, rd.State())
+			require.Empty(t, sender.legacyCalls())
+		})
+	}
+}
+
 func TestRouter_ReplayDeltaResponseChargesInvalidHashLength(t *testing.T) {
 	for _, size := range []int{0, 31, 33} {
 		t.Run(strconv.Itoa(size), func(t *testing.T) {
