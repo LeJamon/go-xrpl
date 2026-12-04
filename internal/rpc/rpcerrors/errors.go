@@ -489,6 +489,10 @@ func RpcErrorUnableToSterilize() *RpcError {
 	return NewRpcError(RpcINTERNAL, "internal", "internal", "Unable to sterilize transaction.")
 }
 
+func RpcErrorTransactionConstruction() *RpcError {
+	return NewRpcError(RpcINTERNAL, "internal", "internal", "Exception occurred constructing serialized transaction")
+}
+
 // RpcErrorInvalidTransactionType returns rippled's internal serialization
 // error for an unknown numeric transaction type.
 func RpcErrorInvalidTransactionType(transactionType uint16) *RpcError {

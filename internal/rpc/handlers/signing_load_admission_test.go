@@ -88,6 +88,44 @@ func signingLoadParams(offline bool) json.RawMessage {
 	return json.RawMessage(`{"seed_hex":"` + loadAdmissionSeedHex + `","key_type":"ed25519"` + offlineField + `,"tx_json":{"TransactionType":"AccountSet","Account":"` + loadAdmissionSigningAccount + `","Sequence":1,"Fee":"10"}}`)
 }
 
+func TestUnknownNumericTransactionTypeConstructionErrorsAtSigningEntrypoints(t *testing.T) {
+	const txJSON = `"tx_json":{"TransactionType":32767,"Account":"` + loadAdmissionSigningAccount + `","Sequence":1,"Fee":"10"}`
+	tests := []struct {
+		name   string
+		handle func(*types.RpcContext, json.RawMessage) (any, *rpcerrors.RpcError)
+		params json.RawMessage
+	}{
+		{
+			name:   "sign",
+			handle: (&SignMethod{}).Handle,
+			params: json.RawMessage(`{"seed_hex":"` + loadAdmissionSeedHex + `","key_type":"ed25519","offline":true,` + txJSON + `}`),
+		},
+		{
+			name:   "sign_for",
+			handle: (&SignForMethod{}).Handle,
+			params: json.RawMessage(`{"account":"` + loadAdmissionSigningAccount + `","seed_hex":"` + loadAdmissionSeedHex + `","key_type":"ed25519","offline":true,` + txJSON + `}`),
+		},
+		{
+			name:   "credentialed submit",
+			handle: (&SubmitMethod{}).Handle,
+			params: json.RawMessage(`{"seed_hex":"` + loadAdmissionSeedHex + `","key_type":"ed25519","offline":true,` + txJSON + `}`),
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := &types.RpcContext{
+				Context:    context.Background(),
+				ApiVersion: types.ApiVersion2,
+				Services:   signingEnabledTestGraph(&types.ServiceContainer{}),
+			}
+			_, rpcErr := test.handle(signingEnabledHandlerContext(ctx), test.params)
+			if rpcErr == nil || rpcErr.Code != rpcerrors.RpcINTERNAL || rpcErr.ErrorString != "internal" || rpcErr.Message != "Exception occurred constructing serialized transaction" {
+				t.Fatalf("error = %#v, want fixed transaction-construction internal error", rpcErr)
+			}
+		})
+	}
+}
+
 func assertTooBusy(t *testing.T, rpcErr *rpcerrors.RpcError) {
 	t.Helper()
 	if rpcErr == nil || rpcErr.Code != rpcerrors.RpcTOO_BUSY || rpcErr.ErrorString != "tooBusy" {

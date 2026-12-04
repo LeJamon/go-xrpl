@@ -99,6 +99,9 @@ func preprocessTransaction(
 		if options.mode == transactionPreprocessSimulate {
 			return nil, rpcerrors.RpcErrorInvalidTransaction(fmt.Sprintf("Invalid transaction type %d", transactionTypeCode))
 		}
+		if options.mode != transactionPreprocessSubmitMultisigned {
+			return nil, rpcerrors.RpcErrorTransactionConstruction()
+		}
 		return nil, rpcerrors.RpcErrorInvalidTransactionType(transactionTypeCode)
 	}
 	txMap["TransactionType"] = transactionTypeName
