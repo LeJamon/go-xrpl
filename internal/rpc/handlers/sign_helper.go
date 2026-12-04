@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"reflect"
+	"slices"
 	"strconv"
 
 	"github.com/LeJamon/go-xrpl/amendment"
@@ -47,7 +48,7 @@ func signingRoleForTarget(target string) (binarycodec.SigningRole, bool) {
 
 func signatureTargetError(target string) *rpcerrors.RpcError {
 	message := ""
-	if binarycodecdefs.Get().HasField(target) {
+	if binarycodecdefs.Get().HasField(target) && !slices.Contains(serverDefinitionSentinels, target) {
 		message = target
 	}
 	return rpcerrors.NewRpcError(rpcerrors.RpcINVALID_PARAMS, "invalidParams", "invalidParams", message)

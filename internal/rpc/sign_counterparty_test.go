@@ -96,29 +96,28 @@ func TestSign_SignatureTarget_HappyPath(t *testing.T) {
 	require.NoError(t, sign.VerifyCounterpartySignature(parsed, cp, false), "counterparty signature must verify")
 }
 
-// TestSign_SignatureTarget_Invalid rejects a signature_target that does not name
-// the CounterpartySignature field, with rpcINVALID_PARAMS.
 func TestSign_SignatureTarget_Invalid(t *testing.T) {
 	handler := &handlers.SignMethod{}
-	ctx := &types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1}
-	params := json.RawMessage(`{
-		"tx_json": {
-			"TransactionType": "Payment",
-			"Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
-			"Destination": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
-			"Amount": "1000000",
-			"Fee": "10",
-			"Sequence": 1
-		},
-		"passphrase": "masterpassphrase",
-		"key_type": "secp256k1",
-		"offline": true,
-		"signature_target": "NotAValidField"
-	}`)
-	_, err := handler.Handle(signingEnabledContext(ctx), params)
-	require.NotNil(t, err)
-	assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, err.Code)
-	assert.Empty(t, err.Message)
+	ctx := signingEnabledContext(&types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1})
+	for _, tc := range []struct{ target, message string }{
+		{"Account", "Account"},
+		{"Account\x00suffix", "Account"},
+		{"NotAValidField", ""},
+		{"Invalid", ""},
+		{"ObjectEndMarker", ""},
+		{"ArrayEndMarker", ""},
+		{"taker_gets_funded", ""},
+		{"taker_pays_funded", ""},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			params, err := json.Marshal(map[string]string{"passphrase": "masterpassphrase", "key_type": "secp256k1", "signature_target": tc.target})
+			require.NoError(t, err)
+			_, rpcErr := handler.Handle(ctx, params)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+			assert.Equal(t, tc.message, rpcErr.ResponseFields()["error_message"])
+		})
+	}
 }
 
 func TestSign_SignatureTarget_RequiresTopLevelSigningPubKey(t *testing.T) {

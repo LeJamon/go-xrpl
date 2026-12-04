@@ -32,21 +32,22 @@ var (
 	serverDefsHash string
 )
 
+// These server_definitions entries precede the registered SFields.
+var serverDefinitionSentinels = []string{
+	"Invalid",
+	"ObjectEndMarker",
+	"ArrayEndMarker",
+	"taker_gets_funded",
+	"taker_pays_funded",
+}
+
 func buildServerDefinitions() {
 	defs := definitions.Get()
 	defsFields := defs.Fields()
 
-	// Sentinel entries precede fields ordered by their serialization code.
-	sentinelNames := [...]string{
-		"Invalid",
-		"ObjectEndMarker",
-		"ArrayEndMarker",
-		"taker_gets_funded",
-		"taker_pays_funded",
-	}
 	fieldNames := make([]string, 0, len(defsFields))
-	seen := make(map[string]struct{}, len(sentinelNames))
-	for _, name := range sentinelNames {
+	seen := make(map[string]struct{}, len(serverDefinitionSentinels))
+	for _, name := range serverDefinitionSentinels {
 		if _, ok := defsFields[name]; !ok {
 			panic("server_definitions: missing field sentinel " + name)
 		}
@@ -79,7 +80,7 @@ func buildServerDefinitions() {
 			},
 		})
 	}
-	for _, name := range sentinelNames {
+	for _, name := range serverDefinitionSentinels {
 		appendField(name)
 	}
 	for _, name := range fieldNames {
