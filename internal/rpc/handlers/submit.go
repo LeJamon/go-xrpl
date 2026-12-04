@@ -100,23 +100,7 @@ func (m *SubmitMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (re
 			result, rpcErr = addDeprecation(result, rpcErr, submitSigningDeprecation)
 		}()
 
-		var request struct{ signingRequest }
-		requestParams := params
-		if len(requestParams) == 0 || bytes.Equal(bytes.TrimSpace(requestParams), []byte("null")) {
-			requestParams = json.RawMessage(`{}`)
-		}
-		if unmarshalErr := json.Unmarshal(requestParams, &request); unmarshalErr != nil {
-			return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid parameters: %v", unmarshalErr))
-		}
-
-		signed, signErr := signTransactionJSON(
-			ctx,
-			request.TxJson,
-			request.signCredentials,
-			request.Offline.value,
-			params,
-			request.SignatureTarget,
-		)
+		signed, signErr := signTransactionJSON(ctx, params, rawParams)
 		if signErr != nil {
 			return nil, signErr
 		}

@@ -42,7 +42,7 @@ func (m *ChannelAuthorizeMethod) Handle(ctx *types.RpcContext, params json.RawMe
 		return nil, rpcerrors.RpcErrorMissingField("secret")
 	}
 
-	privateKeyHex, _, keyType, rpcErr := parseCredentialsAndDeriveKeypair(ctx.ApiVersion, params)
+	privateKeyHex, _, keyType, rpcErr := parseCredentialsAndDeriveKeypair(ctx.ApiVersion, fields)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}

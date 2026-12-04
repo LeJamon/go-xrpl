@@ -9,10 +9,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 )
 
-func parseCredentialsAndDeriveKeypair(apiVersion int, params json.RawMessage) (privateKeyHex, publicKeyHex, keyType string, rpcErr *rpcerrors.RpcError) {
-	var fields map[string]json.RawMessage
-	_ = json.Unmarshal(params, &fields)
-
+func parseCredentialsAndDeriveKeypair(apiVersion int, fields map[string]json.RawMessage) (privateKeyHex, publicKeyHex, keyType string, rpcErr *rpcerrors.RpcError) {
 	secretType := ""
 	count := 0
 	for _, name := range []string{"passphrase", "secret", "seed", "seed_hex"} {

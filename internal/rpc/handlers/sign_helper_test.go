@@ -41,16 +41,6 @@ func (s *regularSubmitRecorder) SubmitTransaction([]byte, string) (*types.Submit
 	return &types.SubmitResult{}, nil
 }
 
-func TestSigningRequestUnmarshal(t *testing.T) {
-	var request signingRequest
-	if err := json.Unmarshal([]byte(`{"tx_json":{"TransactionType":"Payment"},"seed":"seed","key_type":"ed25519","offline":true,"build_path":true,"signature_target":"CounterpartySignature"}`), &request); err != nil {
-		t.Fatal(err)
-	}
-	if string(request.Seed) != `"seed"` || string(request.KeyType) != `"ed25519"` || !request.Offline.value || string(request.SignatureTarget) != `"CounterpartySignature"` || len(request.TxJson) == 0 {
-		t.Fatalf("unexpected signing request: %+v", request)
-	}
-}
-
 func TestFormatSignResult(t *testing.T) {
 	for _, test := range []struct {
 		name       string
@@ -133,7 +123,13 @@ func TestSignTransactionJSONPreservesExplicitEmptyFields(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			result, rpcErr := signTransactionJSON(&types.RpcContext{Context: context.Background(), ApiVersion: 2}, test.txJSON, signCredentials{}, true, params, nil)
+			fields, fieldErr := rawJSONFields(params)
+			if fieldErr != nil {
+				t.Fatal(fieldErr)
+			}
+			fields["tx_json"] = test.txJSON
+			fields["offline"] = json.RawMessage("true")
+			result, rpcErr := signTransactionJSON(&types.RpcContext{Context: context.Background(), ApiVersion: 2}, params, fields)
 			if rpcErr != nil {
 				t.Fatalf("sign transaction: %v", rpcErr)
 			}
@@ -165,13 +161,13 @@ func TestSignTransactionJSONValidatesTargetBeforeTransactionPresence(t *testing.
 		"key_type":"ed25519",
 		"signature_target":"NotASignatureField"
 	}`)
+	fields, err := rawJSONFields(params)
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, rpcErr := signTransactionJSON(
 		&types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion2},
-		nil,
-		signCredentials{},
-		true,
-		params,
-		json.RawMessage(`"NotASignatureField"`),
+		params, fields,
 	)
 	if rpcErr == nil || rpcErr.Code != rpcerrors.RpcINVALID_PARAMS || rpcErr.Message != "" {
 		t.Fatalf("unexpected error: %#v", rpcErr)
@@ -181,15 +177,17 @@ func TestSignTransactionJSONValidatesTargetBeforeTransactionPresence(t *testing.
 func TestSignTransactionJSONRejectsNonObjectTransaction(t *testing.T) {
 	params := json.RawMessage(`{
 		"seed_hex":"00000000000000000000000000000000",
-		"key_type":"ed25519"
+		"key_type":"ed25519",
+		"offline":true,
+		"tx_json":[]
 	}`)
+	fields, err := rawJSONFields(params)
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, rpcErr := signTransactionJSON(
 		&types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion2},
-		json.RawMessage(`[]`),
-		signCredentials{},
-		true,
-		params,
-		nil,
+		params, fields,
 	)
 	if rpcErr == nil || rpcErr.Code != rpcerrors.RpcINVALID_PARAMS || rpcErr.Message != "Invalid field 'tx_json', not object." {
 		t.Fatalf("unexpected error: %#v", rpcErr)

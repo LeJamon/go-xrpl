@@ -83,27 +83,6 @@ const (
 	submitSigningDeprecation = "Signing support in the 'submit' command has been deprecated and will be removed in a future version of the server. Please migrate to a standalone signing tool."
 )
 
-// signCredentials holds the signing credential parameters common to both
-// the sign and submit RPC methods.
-type signCredentials struct {
-	Secret     json.RawMessage `json:"secret,omitempty"`
-	Seed       json.RawMessage `json:"seed,omitempty"`
-	SeedHex    json.RawMessage `json:"seed_hex,omitempty"`
-	Passphrase json.RawMessage `json:"passphrase,omitempty"`
-	KeyType    json.RawMessage `json:"key_type,omitempty"`
-}
-
-func (c signCredentials) deriveKeypair(apiVersion int, params json.RawMessage) (string, string, string, *rpcerrors.RpcError) {
-	return parseCredentialsAndDeriveKeypair(apiVersion, params)
-}
-
-type signingRequest struct {
-	signCredentials
-	TxJson          json.RawMessage  `json:"tx_json"`
-	Offline         jsonCppBoolField `json:"offline,omitempty"`
-	SignatureTarget json.RawMessage  `json:"signature_target,omitempty"`
-}
-
 // feeOptions holds the fee_mult_max and fee_div_max parameters for auto-fee.
 // These control the maximum fee the auto-fill logic will accept.
 //
@@ -460,18 +439,19 @@ func submitWithFailHard(ledger types.TransactionSubmission, txJSON []byte, txBlo
 // rawParams carries the caller's request so fee_mult_max / fee_div_max are
 // read only when Fee is actually autofilled — rippled's checkFee returns
 // before inspecting them when Fee is present or offline.
-func signTransactionJSON(rpcCtx *types.RpcContext, txJSON json.RawMessage, creds signCredentials, offline bool, rawParams json.RawMessage, signatureTargetRaw json.RawMessage) (*signResult, *rpcerrors.RpcError) {
+func signTransactionJSON(rpcCtx *types.RpcContext, rawParams json.RawMessage, fields map[string]json.RawMessage) (*signResult, *rpcerrors.RpcError) {
 	ctx := rpcCtx.Context
 	services := rpcCtx.Services
 	apiVersion := rpcCtx.ApiVersion
 	rules := transactionRulesForContext(rpcCtx)
 
 	// Parse credentials and derive keypair using the shared helper
-	privateKey, publicKey, _, rpcErr := creds.deriveKeypair(types.DefaultApiVersion, rawParams)
+	privateKey, publicKey, _, rpcErr := parseCredentialsAndDeriveKeypair(types.DefaultApiVersion, fields)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
-	signatureTargetPresent := len(signatureTargetRaw) != 0
+	offline := jsonCppBoolRaw(fields["offline"])
+	signatureTargetRaw, signatureTargetPresent := fields["signature_target"]
 	signingRole := binarycodec.TransactionRole
 	signatureTarget := ""
 	if signatureTargetPresent {
@@ -481,6 +461,7 @@ func signTransactionJSON(rpcCtx *types.RpcContext, txJSON json.RawMessage, creds
 			return nil, targetErr
 		}
 	}
+	txJSON := fields["tx_json"]
 	if len(txJSON) == 0 {
 		return nil, rpcerrors.RpcErrorMissingField("tx_json")
 	}

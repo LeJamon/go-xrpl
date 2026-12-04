@@ -317,6 +317,15 @@ func TestSignatureTargetCredentialPrecedenceAndJsonCppCoercion(t *testing.T) {
 		assert.Equal(t, "Missing field 'secret'.", rpcErr.Message)
 	})
 
+	t.Run("case variant leaves signature_target absent", func(t *testing.T) {
+		params := json.RawMessage(`{"SIGNATURE_TARGET":true,"passphrase":"masterpassphrase","key_type":"secp256k1","offline":true}`)
+		_, rpcErr := (&handlers.SignMethod{}).Handle(signingEnabledContext(&types.RpcContext{
+			Context: context.Background(), ApiVersion: types.ApiVersion1,
+		}), params)
+		require.NotNil(t, rpcErr)
+		assert.Equal(t, "Missing field 'tx_json'.", rpcErr.Message)
+	})
+
 	t.Run("sign coerces boolean target before SField lookup", func(t *testing.T) {
 		params := json.RawMessage(`{"signature_target":true,"passphrase":"masterpassphrase","key_type":"secp256k1","offline":true,` + baseTx + `}`)
 		_, rpcErr := (&handlers.SignMethod{}).Handle(signingEnabledContext(&types.RpcContext{

@@ -34,36 +34,31 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 	}()
 
 	setLoadHeavy(ctx)
-	var request struct {
-		signingRequest
-		Account string `json:"account"`
+	fields, rpcErr := rawJSONFields(params)
+	if rpcErr != nil {
+		return nil, rpcErr
 	}
-
-	if params != nil {
-		if err := json.Unmarshal(params, &request); err != nil {
-			return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid parameters: %v", err))
-		}
-	}
-
-	// Validate the signer's account before tx_json, matching rippled's
-	// transactionSignFor order. An unparseable account is srcActMalformed
-	// ("Invalid field 'account'."), not the generic actMalformed.
-	if request.Account == "" {
+	rawAccount, ok := fields["account"]
+	if !ok {
 		return nil, rpcerrors.RpcErrorMissingField("account")
 	}
-	if !addresscodec.IsValidClassicAddress(request.Account) {
+	account, rpcErr := jsonCppStringValue(rawAccount)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	if !addresscodec.IsValidClassicAddress(account) {
 		return nil, rpcerrors.RpcErrorSrcActMalformed("Invalid field 'account'.")
 	}
-
-	if len(request.TxJson) == 0 {
+	txJSON, ok := fields["tx_json"]
+	if !ok {
 		return nil, rpcerrors.RpcErrorMissingField("tx_json")
 	}
 
-	signatureTargetPresent := len(request.SignatureTarget) != 0
+	signatureTargetRaw, signatureTargetPresent := fields["signature_target"]
 	signingRole := binarycodec.TransactionRole
 	signatureTarget := ""
 	var txMap map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(request.TxJson))
+	decoder := json.NewDecoder(bytes.NewReader(txJSON))
 	decoder.UseNumber()
 	if err := decoder.Decode(&txMap); err != nil {
 		return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid tx_json: %v", err))
@@ -108,13 +103,13 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 		}
 	}
 
-	privateKey, publicKey, _, rpcErr := request.signCredentials.deriveKeypair(types.DefaultApiVersion, params)
+	privateKey, publicKey, _, rpcErr := parseCredentialsAndDeriveKeypair(types.DefaultApiVersion, fields)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
 	if signatureTargetPresent {
 		var targetErr *rpcerrors.RpcError
-		signatureTarget, signingRole, targetErr = parseSignatureTarget(request.SignatureTarget)
+		signatureTarget, signingRole, targetErr = parseSignatureTarget(signatureTargetRaw)
 		if targetErr != nil {
 			return nil, targetErr
 		}
@@ -123,13 +118,14 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 	if rpcErr := validateSigningTxJSONShape(txMap); rpcErr != nil {
 		return nil, rpcErr
 	}
-	if rpcErr := rejectOnlineSigningWithoutCurrentLedger(ctx.Services, request.Offline.value, ctx.ApiVersion); rpcErr != nil {
+	offline := jsonCppBoolRaw(fields["offline"])
+	if rpcErr := rejectOnlineSigningWithoutCurrentLedger(ctx.Services, offline, ctx.ApiVersion); rpcErr != nil {
 		return nil, rpcErr
 	}
 	if rpcErr := rejectSigningWhenLoaded(ctx.Services, ctx.Role.IsUnlimited()); rpcErr != nil {
 		return nil, rpcErr
 	}
-	if !request.Offline.value && ctx.Services != nil && ctx.Services.Ledger() != nil {
+	if !offline && ctx.Services != nil && ctx.Services.Ledger() != nil {
 		if _, err := ctx.Services.Ledger().GetAccountInfo(ctx.Context, txMap["Account"].(string), "current"); err != nil {
 			if errors.Is(err, svcerr.ErrAccountNotFound) {
 				return nil, rpcerrors.RpcErrorSrcActNotFound("Source account not found.")
@@ -165,7 +161,7 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 	if derivationErr != nil {
 		return nil, rpcInternalError("sign_for: account address derivation failed", derivationErr)
 	}
-	if rpcErr := authorizeSigningKey(ctx, request.Account, derivedAccount, false); rpcErr != nil {
+	if rpcErr := authorizeSigningKey(ctx, account, derivedAccount, false); rpcErr != nil {
 		return nil, rpcErr
 	}
 
@@ -194,12 +190,12 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 	// changes the multisigning preimage; the parsed transaction remains the
 	// object that receives the new signer and is flattened below.
 	signature, err := sign.SignTransactionForMultiSignRole(
-		transaction, request.Account, privateKey, signingRole, rules)
+		transaction, account, privateKey, signingRole, rules)
 	if err != nil {
 		return nil, rpcInternalError("sign_for: multisigning payload signing failed", err)
 	}
 
-	canonicalAccount, accountErr := canonicalAccountID(request.Account)
+	canonicalAccount, accountErr := canonicalAccountID(account)
 	if accountErr != nil {
 		return nil, rpcerrors.RpcErrorInvalidParams("Invalid field 'account'.")
 	}
