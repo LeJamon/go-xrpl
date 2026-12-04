@@ -1,7 +1,6 @@
 package nft_test
 
 import (
-	"encoding/hex"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
@@ -25,7 +24,7 @@ func requireSerializedResult(t *testing.T, result jtx.TxResult, expectedCode str
 
 	metadataBlob, err := tx.SerializeMetadata(result.Metadata)
 	require.NoError(t, err)
-	decoded, err := binarycodec.Decode(hex.EncodeToString(metadataBlob))
+	decoded, err := binarycodec.DecodeLedgerFields(metadataBlob)
 	require.NoError(t, err)
 	assert.Equal(t, expectedCode, decoded["TransactionResult"])
 }
@@ -192,9 +191,7 @@ func TestNFTokenOfferHistoricalXRPPrice(t *testing.T) {
 					offer, err := state.ParseNFTokenOffer(raw)
 					require.NoError(t, err)
 					require.Equal(t, price, offer.Amount)
-					metadata, err := tx.SerializeMetadata(result.Metadata)
-					require.NoError(t, err)
-					require.NotEmpty(t, metadata)
+					requireSerializedResult(t, result, "tesSUCCESS")
 					env.Close()
 				})
 			}

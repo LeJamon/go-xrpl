@@ -140,7 +140,7 @@ func loadValidatedFixture(ctx context.Context, dir string) (*validatedFixture, e
 		if err != nil {
 			return nil, fmt.Errorf("state entry %d data: %w", i, err)
 		}
-		if _, err := binarycodec.DecodeBytes(data); err != nil {
+		if _, err := binarycodec.DecodeLedgerFields(data); err != nil {
 			return nil, fmt.Errorf("state entry %d data is not a serialized ledger object: %w", i, err)
 		}
 		if err := stateMap.Put(key, data); err != nil {
