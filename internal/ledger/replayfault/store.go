@@ -110,6 +110,10 @@ type Status struct {
 	Blocked                bool             `json:"blocked"`
 	Recovery               RecoveryProgress `json:"recovery"`
 	PersistenceError       error            `json:"-"`
+	// These private fields let validation callbacks observe the active replay
+	// identity without copying large evidence payloads.
+	authenticationTarget quorumLedger
+	retryAuthentication  bool
 }
 
 // MarshalJSON keeps errors concise and makes status suitable for diagnostics.
@@ -182,17 +186,18 @@ type Store struct {
 
 	// operation serializes validator callbacks with mutations that can gate or
 	// clear signing and proposal publication.
-	operation      sync.RWMutex
-	path           string
-	fault          *Fault
-	pending        *Fault
-	blocked        bool
-	generation     uint64
-	recovery       recoveryState
-	persistenceErr error
+	operation           sync.RWMutex
+	path                string
+	fault               *Fault
+	pending             *Fault
+	blocked             bool
+	generation          uint64
+	recovery            recoveryState
+	persistenceErr      error
+	retryAuthentication bool
 
-	// quorumMu guards quorum independently of journal I/O so validation
-	// dispatch never waits on a durable write. Lock order: mu, then quorumMu.
+	// quorumMu guards quorum independently of journal I/O. Matching callbacks
+	// may take mu for a durable marker write, but never hold quorumMu during I/O.
 	quorumMu sync.Mutex
 	quorum   [quorumWindow]quorumLedger
 }
@@ -265,15 +270,18 @@ func (s *Store) BeginReplay(fault Fault) (string, error) {
 	}
 	normalized.Class = Unclassified
 	normalized.Message = "replay transition interrupted before verification completed"
+	s.retryAuthentication = false
+	s.pending = &normalized
+	s.publishLocked()
 	normalized.Authenticated = normalized.Authenticated || s.quorumValidated(normalized.Sequence, normalized.TargetHash)
-	if err := s.persistLocked(&normalized); err != nil {
-		s.fault = &normalized
+	if err := s.persistLocked(s.pending); err != nil {
+		s.fault = s.pending
+		s.pending = nil
 		s.blocked = true
 		s.persistenceErr = err
 		s.generation++
 		return "", err
 	}
-	s.pending = &normalized
 	s.generation++
 	return normalized.ID, nil
 }
@@ -306,42 +314,53 @@ func (s *Store) FailReplay(id string, fault Fault) error {
 	fault.Authenticated = fault.Authenticated || intent.Authenticated
 	s.fault = cloneFault(&fault)
 	s.pending = nil
+	s.retryAuthentication = false
 	s.blocked = true
 	s.generation++
-	// Publish before consulting the quorum window: a concurrent Authenticate
-	// has either recorded its ledger already or will observe this fault.
-	s.publishLocked()
 	s.fault.Authenticated = s.fault.Authenticated || s.quorumValidated(s.fault.Sequence, s.fault.TargetHash)
 	s.persistenceErr = s.persistLocked(s.fault)
 	return s.persistenceErr
 }
 
 // Authenticate records that trusted validators reached quorum on hash at seq
-// and marks a matching unresolved fault authenticated. It does not invalidate
-// a recovery in flight, because authentication only adds trust.
+// and marks a matching replay record authenticated. It does not invalidate a
+// recovery in flight, because authentication only adds trust.
 func (s *Store) Authenticate(seq uint32, hash [32]byte) error {
 	if s == nil || seq == 0 || hash == ([32]byte{}) {
 		return nil
 	}
+	target := quorumLedger{seq: seq, hash: hash}
 	s.quorumMu.Lock()
-	s.quorum[seq%quorumWindow] = quorumLedger{seq: seq, hash: hash}
+	slot := &s.quorum[seq%quorumWindow]
+	if slot.seq <= seq {
+		*slot = target
+	}
 	s.quorumMu.Unlock()
-	if fault := s.observed().Fault; fault == nil || fault.Authenticated || fault.Sequence != seq || fault.TargetHash != hash {
+
+	status := s.observed()
+	if status.authenticationTarget != target && !status.retryAuthentication {
 		return nil
 	}
 
 	s.lockState()
 	defer s.unlockState()
-	if s.fault == nil || s.fault.Authenticated || s.fault.Sequence != seq || s.fault.TargetHash != hash {
+	active := s.activeRecordLocked()
+	if active == nil {
 		return nil
 	}
-	s.fault.Authenticated = true
-	if err := s.persistLocked(s.fault); err != nil {
-		s.persistenceErr = err
-		return err
+	if !s.retryAuthentication && (active.Authenticated || active.Sequence != seq || active.TargetHash != hash) {
+		return nil
 	}
-	s.persistenceErr = nil
-	return nil
+	active.Authenticated = true
+	s.persistenceErr = s.persistLocked(active)
+	return s.persistenceErr
+}
+
+func (s *Store) activeRecordLocked() *Fault {
+	if s.fault != nil {
+		return s.fault
+	}
+	return s.pending
 }
 
 func (s *Store) quorumValidated(seq uint32, hash [32]byte) bool {
@@ -384,6 +403,8 @@ func (s *Store) clearReplayIntent(id string) error {
 		return err
 	}
 	s.pending = nil
+	s.retryAuthentication = false
+	s.persistenceErr = nil
 	s.generation++
 	return nil
 }
@@ -511,11 +532,17 @@ func (s *Store) publishLocked() {
 		recovery.BlockedReason = s.fault.BlockedReason
 		recovery.OperatorAction = s.fault.OperatorAction
 	}
+	var authenticationTarget quorumLedger
+	if active := s.activeRecordLocked(); active != nil {
+		authenticationTarget = quorumLedger{seq: active.Sequence, hash: active.TargetHash}
+	}
 	s.published.Store(&Status{
-		Fault:            cloneFault(s.fault),
-		Blocked:          s.blocked,
-		Recovery:         recovery,
-		PersistenceError: s.persistenceErr,
+		Fault:                cloneFault(s.fault),
+		Blocked:              s.blocked,
+		Recovery:             recovery,
+		PersistenceError:     s.persistenceErr,
+		authenticationTarget: authenticationTarget,
+		retryAuthentication:  s.retryAuthentication,
 	})
 }
 
@@ -662,6 +689,7 @@ func (s *Store) Revalidate(ctx context.Context, id string, verify func(context.C
 		return err
 	}
 	s.fault = nil
+	s.retryAuthentication = false
 	s.blocked = false
 	s.persistenceErr = nil
 	s.recovery.InFlight = false
@@ -732,9 +760,12 @@ func cloneFault(fault *Fault) *Fault {
 func (s *Store) persistLocked(fault *Fault) error {
 	s.publishLocked()
 	if s.path == "" {
+		s.retryAuthentication = false
 		return nil
 	}
-	return writeAtomic(s.path, fault)
+	err := writeAtomic(s.path, fault)
+	s.retryAuthentication = err != nil && fault.Authenticated
+	return err
 }
 
 func archiveDurable(path string, fault Fault) error {
