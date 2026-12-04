@@ -135,24 +135,18 @@ func parseGenericSeed(secret string) ([]byte, bool) {
 // rippled parseGenericSeed rejects (Seed.cpp:83-90). Each parse checks the
 // payload size, and a public key also needs a valid key type byte.
 func isKeyOrAccountToken(secret string) bool {
-	for _, token := range []struct {
-		prefix    byte
-		size      int
-		publicKey bool
-	}{
-		{addresscodec.AccountAddressPrefix, 20, false},
-		{addresscodec.NodePublicKeyPrefix, 33, true},
-		{addresscodec.AccountPublicKeyPrefix, 33, true},
-		{addresscodec.NodePrivateKeyPrefix, 32, false},
-		{addresscodec.AccountSecretKeyPrefix, 32, false},
-	} {
-		payload, err := addresscodec.Decode(secret, []byte{token.prefix})
-		if err != nil || len(payload) != token.size {
-			continue
-		}
-		if !token.publicKey || payload[0] == 0xED || payload[0] == 0x02 || payload[0] == 0x03 {
-			return true
-		}
+	token, err := addresscodec.Base58CheckDecode(secret)
+	if err != nil {
+		return false
+	}
+	payload := token[1:]
+	switch token[0] {
+	case addresscodec.AccountAddressPrefix:
+		return len(payload) == addresscodec.AccountAddressLength
+	case addresscodec.NodePublicKeyPrefix, addresscodec.AccountPublicKeyPrefix:
+		return validPublicKeyType(payload)
+	case addresscodec.NodePrivateKeyPrefix, addresscodec.AccountSecretKeyPrefix:
+		return len(payload) == addresscodec.PrivateKeyLength
 	}
 	return false
 }
