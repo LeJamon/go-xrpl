@@ -200,6 +200,11 @@ func TestNFTokenOfferRawAmountRoundTrip(t *testing.T) {
 			if got, err := decoded.GetAmount(); err != nil || got != tc.want {
 				t.Fatalf("GetAmount() = %+v, %v; want %+v", got, err, tc.want)
 			}
+			previous := make(map[string]any)
+			decoded.EmitPreviousFields(&decoded, previous)
+			if _, changed := previous["Amount"]; changed {
+				t.Fatal("unchanged offer price appeared in PreviousFields")
+			}
 			offer, err := ParseNFTokenOffer(original)
 			if err != nil {
 				t.Fatal(err)

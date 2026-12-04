@@ -140,6 +140,7 @@ func (a RawXRPAmount) String() string {
 	return value
 }
 
+// MarshalJSON encodes drops as a quoted decimal, including amounts above the XRP supply.
 func (a RawXRPAmount) MarshalJSON() ([]byte, error) {
 	return json.Marshal(a.String())
 }

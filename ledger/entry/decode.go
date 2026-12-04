@@ -13,6 +13,9 @@ func equalAmount(a, b any) bool {
 		return false
 	}
 	switch av := a.(type) {
+	case binarytypes.RawXRPAmount:
+		bv, ok := b.(binarytypes.RawXRPAmount)
+		return ok && av == bv
 	case string:
 		bv, ok := b.(string)
 		return ok && av == bv
