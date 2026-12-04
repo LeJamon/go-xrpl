@@ -162,7 +162,7 @@ func (t *Table) LoadVote(featureID [32]byte, name string, vetoed bool) {
 	defer t.mu.Unlock()
 
 	feature := t.featureLocked(featureID)
-	if feature == nil && !t.hasRecordLocked(featureID) && vetoed {
+	if feature == nil && vetoed {
 		return
 	}
 	if name != "" {
@@ -234,19 +234,28 @@ func (t *Table) FeatureByID(featureID [32]byte) *Feature {
 // FeatureByName returns a registered feature or a dynamic feature with the
 // exact persisted name. Name matching is case-sensitive.
 func (t *Table) FeatureByName(name string) *Feature {
-	if t == nil {
-		feature := FeatureByName(name)
-		if feature == nil || feature.Supported != SupportedYes {
+	if t != nil {
+		if name == "" {
+			for _, feature := range t.Features() {
+				if feature.Name == "" {
+					return feature
+				}
+			}
 			return nil
 		}
-		return feature
-	}
-	for _, feature := range t.Features() {
-		if feature.Name == name {
-			return feature
+		t.mu.RLock()
+		defer t.mu.RUnlock()
+		for id, stored := range t.names {
+			if stored == name {
+				return t.featureLocked(id)
+			}
 		}
 	}
-	return nil
+	f := FeatureByName(name)
+	if f == nil || !f.IsSupported() || (t != nil && t.names[f.ID] != "") {
+		return nil
+	}
+	return f
 }
 
 // Features returns supported registry defaults and any dynamic or unsupported
