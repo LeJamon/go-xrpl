@@ -966,6 +966,31 @@ func TestSimulateMethodBinaryUsesGenericObjectDecode(t *testing.T) {
 	require.Contains(t, response, "tx_json")
 }
 
+func TestSimulateUnknownNumericTransactionType(t *testing.T) {
+	fields := map[string]any{
+		"TransactionType": "AccountSet",
+		"Account":         validAccountAddress,
+		"Fee":             "10", "Sequence": 1,
+	}
+	blob, err := binarycodec.Encode(fields)
+	require.NoError(t, err)
+	body, ok := strings.CutPrefix(blob, "120003")
+	require.True(t, ok)
+	fields["TransactionType"] = 32767
+	ctx := &types.RpcContext{
+		Context: context.Background(), ApiVersion: types.ApiVersion2,
+		Services: newSimulateTestServices(newMockLedgerServiceSimulate()),
+	}
+	for _, params := range []map[string]any{{"tx_blob": "127FFF" + body}, {"tx_json": fields}} {
+		request, err := json.Marshal(params)
+		require.NoError(t, err)
+		_, rpcErr := (&handlers.SimulateMethod{}).Handle(ctx, request)
+		require.NotNil(t, rpcErr)
+		require.Equal(t, "invalidTransaction", rpcErr.ErrorString)
+		require.Equal(t, "Invalid transaction type 32767", rpcErr.ErrorException)
+	}
+}
+
 const simulateMPTIssuanceID = "000000010000000000000000000000000000000000000001"
 
 func simulateMPTPaymentFields(value any, txnSignature string) map[string]any {

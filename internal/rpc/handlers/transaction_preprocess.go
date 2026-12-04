@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"strings"
@@ -104,6 +105,9 @@ func preprocessTransaction(
 	}
 	transactionTypeName, err := binarycodecdefs.Get().TransactionTypeName(int32(transactionTypeCode))
 	if err != nil {
+		if options.mode == transactionPreprocessSimulate {
+			return nil, rpcerrors.RpcErrorInvalidTransaction(fmt.Sprintf("Invalid transaction type %d", transactionTypeCode))
+		}
 		return nil, rpcerrors.RpcErrorInvalidTransactionType(transactionTypeCode)
 	}
 	txMap["TransactionType"] = transactionTypeName
