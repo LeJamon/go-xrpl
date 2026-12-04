@@ -125,9 +125,11 @@ func ParseFromDecodedFields(fields map[string]any) (Transaction, error) {
 	return parsed, nil
 }
 
+var ErrTransactionLength = ter.Errorf(ter.TemMALFORMED, "transaction length invalid")
+
 func checkTransactionLength(blob []byte) error {
 	if len(blob) < 32 || len(blob) > 1<<20 {
-		return ter.Errorf(ter.TemMALFORMED, "transaction length invalid")
+		return ErrTransactionLength
 	}
 	return nil
 }
