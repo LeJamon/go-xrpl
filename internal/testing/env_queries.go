@@ -301,6 +301,7 @@ func (e *TestEnv) AccountInfo(acc *Account) *AccountInfo {
 		BurnedNFTokens:       accountRoot.BurnedNFTokens,
 		FirstNFTokenSequence: firstNFTSeq,
 		NFTokenMinter:        accountRoot.NFTokenMinter,
+		RegularKey:           accountRoot.RegularKey,
 		Domain:               accountRoot.Domain,
 		EmailHash:            accountRoot.EmailHash,
 		MessageKey:           accountRoot.MessageKey,
@@ -323,6 +324,7 @@ type AccountInfo struct {
 	BurnedNFTokens       uint32
 	FirstNFTokenSequence *uint32
 	NFTokenMinter        string
+	RegularKey           string
 	Domain               string
 	EmailHash            string
 	MessageKey           string
