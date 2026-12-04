@@ -186,4 +186,9 @@ func TestRouter_InboundFramesSelectOnePeerFee(t *testing.T) {
 	before = len(journal.snapshot())
 	send(&message.Manifests{List: []message.Manifest{entry}})
 	assertOneCharge(before, message.TypeManifests, resource.FeeTrivialPeer(), "")
+
+	valid.Transactions = nil
+	before = len(journal.snapshot())
+	send(valid)
+	assertOneCharge(before, message.TypeReplayDeltaResponse, resource.FeeMalformedData(), "replay_delta_response malformed")
 }
