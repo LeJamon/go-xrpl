@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"encoding/json"
-	"strings"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/crypto/ed25519"
@@ -31,7 +30,7 @@ func parseCredentialsAndDeriveKeypair(apiVersion int, params json.RawMessage) (p
 
 	keyTypeRaw, hasKeyType := fields["key_type"]
 	if hasKeyType {
-		value, ok := signingString(keyTypeRaw)
+		value, ok := strictJsonCppString(keyTypeRaw)
 		if !ok {
 			return "", "", "", rpcerrors.RpcErrorExpectedField("key_type", "string")
 		}
@@ -51,7 +50,7 @@ func parseCredentialsAndDeriveKeypair(apiVersion int, params json.RawMessage) (p
 
 	var seedBytes []byte
 	if secretType != "seed_hex" {
-		if value, ok := signingString(fields[secretType]); ok {
+		if value, ok := strictJsonCppString(fields[secretType]); ok {
 			if decoded, algorithm, err := addresscodec.DecodeSeed(value); err == nil {
 				if _, isEd := algorithm.(ed25519.Algorithm); isEd {
 					if hasKeyType && keyType != "ed25519" {
@@ -69,7 +68,7 @@ func parseCredentialsAndDeriveKeypair(apiVersion int, params json.RawMessage) (p
 
 	if seedBytes == nil {
 		if hasKeyType {
-			value, ok := signingString(fields[secretType])
+			value, ok := strictJsonCppString(fields[secretType])
 			if !ok {
 				return "", "", "", rpcerrors.RpcErrorExpectedField(secretType, "string")
 			}
@@ -89,7 +88,7 @@ func parseCredentialsAndDeriveKeypair(apiVersion int, params json.RawMessage) (p
 				return "", "", "", rpcerrors.RpcErrorBadSeed()
 			}
 		} else {
-			value, ok := signingString(fields["secret"])
+			value, ok := strictJsonCppString(fields["secret"])
 			if !ok {
 				return "", "", "", rpcerrors.RpcErrorExpectedField("secret", "string")
 			}
@@ -118,14 +117,6 @@ func rawString(raw json.RawMessage) (string, bool) {
 		return "", false
 	}
 	return value, true
-}
-
-// signingString reads a key or secret field like JsonCpp asString, which
-// returns the C string and so stops at the first NUL.
-func signingString(raw json.RawMessage) (string, bool) {
-	value, ok := rawString(raw)
-	value, _, _ = strings.Cut(value, "\x00")
-	return value, ok
 }
 
 func invalidSeedField(field string) *rpcerrors.RpcError {
