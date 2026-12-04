@@ -154,13 +154,7 @@ func (t *STObject) ToJSON(p *serdes.BinaryParser, opts ...int) (any, error) {
 	return m, err
 }
 
-// ToJSONStrict decodes a top-level object and rejects a stray object end marker
-// the way rippled's STTx rejects an "object terminator" (STTx.cpp:104-105).
-// rippled enforces this only for transactions — its generic STObject(SerialIter&)
-// constructor (STObject.cpp:85-92) discards the flag — but DecodeBytes is the one
-// generic decode entrypoint, so the rule is applied to every top-level blob. No
-// well-formed serialization carries a top-level terminator, so this never rejects
-// valid input. Nested objects consume their own end marker through ToJSON.
+// ToJSONStrict rejects an explicit object end marker at the top level.
 func (t *STObject) ToJSONStrict(p *serdes.BinaryParser) (map[string]any, error) {
 	return t.toJSONStrict(p, "")
 }

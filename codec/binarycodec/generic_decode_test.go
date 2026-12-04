@@ -14,7 +14,7 @@ func TestDecodeBytesGenericAcceptsTopLevelObjectEndMarker(t *testing.T) {
 
 	decoded, err := DecodeBytesGeneric(wire)
 	require.NoError(t, err)
-	require.Equal(t, 1, decoded["Sequence"])
+	require.Equal(t, uint32(1), decoded["Sequence"])
 
 	_, err = DecodeBytes(wire)
 	require.Error(t, err)
