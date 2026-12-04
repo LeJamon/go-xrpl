@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,6 +16,8 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -24,14 +27,28 @@ import (
 // base mock.
 type accountObjectsMock struct {
 	*mockLedgerService
-	getAccountObjectsFn func(account string, ledgerIndex string, objType string, limit uint32, marker string) (*types.AccountObjectsResult, error)
+	getAccountObjectsFn func(account string, ledgerIndex string, filter []entry.Type, limit uint32, marker string) (*types.AccountObjectsResult, error)
 }
 
-func (m *accountObjectsMock) GetAccountObjects(ctx context.Context, account string, ledgerIndex string, objType string, limit uint32, marker string) (*types.AccountObjectsResult, error) {
-	if m.getAccountObjectsFn != nil {
-		return m.getAccountObjectsFn(account, ledgerIndex, objType, limit, marker)
+func filterAccountObjectItems(items []types.AccountObjectItem, filter []entry.Type) []types.AccountObjectItem {
+	if filter == nil {
+		return items
 	}
-	return m.mockLedgerService.GetAccountObjects(ctx, account, ledgerIndex, objType, limit, marker)
+	filtered := make([]types.AccountObjectItem, 0, len(items))
+	for _, item := range items {
+		info, ok := protocol.LedgerEntryTypeByName(item.LedgerEntryType)
+		if ok && slices.Contains(filter, info.Type) {
+			filtered = append(filtered, item)
+		}
+	}
+	return filtered
+}
+
+func (m *accountObjectsMock) GetAccountObjects(ctx context.Context, account string, ledgerIndex string, filter []entry.Type, limit uint32, marker string) (*types.AccountObjectsResult, error) {
+	if m.getAccountObjectsFn != nil {
+		return m.getAccountObjectsFn(account, ledgerIndex, filter, limit, marker)
+	}
+	return m.mockLedgerService.GetAccountObjects(ctx, account, ledgerIndex, filter, limit, marker)
 }
 
 // newAccountObjectsMock creates a ready-to-use accountObjectsMock with sensible
@@ -147,7 +164,7 @@ func TestAccountObjectsErrorValidation(t *testing.T) {
 			expectedError: "Account not found.",
 			expectedCode:  rpcerrors.RpcACT_NOT_FOUND,
 			setupMock: func() {
-				mock.getAccountObjectsFn = func(string, string, string, uint32, string) (*types.AccountObjectsResult, error) {
+				mock.getAccountObjectsFn = func(string, string, []entry.Type, uint32, string) (*types.AccountObjectsResult, error) {
 					return nil, svcerr.ErrAccountNotFound
 				}
 			},
@@ -209,7 +226,7 @@ func TestAccountObjectsResponseStructure(t *testing.T) {
 	validAccount := "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
 
 	t.Run("Response contains expected top-level fields", func(t *testing.T) {
-		mock.getAccountObjectsFn = func(account string, ledgerIndex string, objType string, limit uint32, _ string) (*types.AccountObjectsResult, error) {
+		mock.getAccountObjectsFn = func(account string, ledgerIndex string, _ []entry.Type, limit uint32, _ string) (*types.AccountObjectsResult, error) {
 			return &types.AccountObjectsResult{
 				Account:        account,
 				AccountObjects: []types.AccountObjectItem{},
@@ -255,7 +272,7 @@ func TestAccountObjectsResponseStructure(t *testing.T) {
 	})
 
 	t.Run("Marker absent when no more pages", func(t *testing.T) {
-		mock.getAccountObjectsFn = func(account string, _ string, _ string, _ uint32, _ string) (*types.AccountObjectsResult, error) {
+		mock.getAccountObjectsFn = func(account string, _ string, _ []entry.Type, _ uint32, _ string) (*types.AccountObjectsResult, error) {
 			return &types.AccountObjectsResult{
 				Account:        account,
 				AccountObjects: []types.AccountObjectItem{},
@@ -289,7 +306,7 @@ func TestAccountObjectsResponseStructure(t *testing.T) {
 
 	t.Run("Marker present when more pages exist", func(t *testing.T) {
 		expectedMarker := "ABCD1234,0"
-		mock.getAccountObjectsFn = func(account string, _ string, _ string, _ uint32, _ string) (*types.AccountObjectsResult, error) {
+		mock.getAccountObjectsFn = func(account string, _ string, _ []entry.Type, _ uint32, _ string) (*types.AccountObjectsResult, error) {
 			return &types.AccountObjectsResult{
 				Account:        account,
 				AccountObjects: []types.AccountObjectItem{},
@@ -335,7 +352,7 @@ func TestAccountObjectsMPTIssuanceIncludesSyntheticID(t *testing.T) {
 	const issuer = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
 	const sequence = uint32(16909060)
 	const index = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	mock.getAccountObjectsFn = func(account string, _ string, _ string, _ uint32, _ string) (*types.AccountObjectsResult, error) {
+	mock.getAccountObjectsFn = func(account string, _ string, _ []entry.Type, _ uint32, _ string) (*types.AccountObjectsResult, error) {
 		return &types.AccountObjectsResult{
 			Account: account,
 			AccountObjects: []types.AccountObjectItem{{
@@ -398,7 +415,7 @@ func TestAccountObjectsEmptyAccount(t *testing.T) {
 
 	for _, objType := range objectTypes {
 		t.Run("empty_objects_type_"+objType, func(t *testing.T) {
-			mock.getAccountObjectsFn = func(account string, _ string, _ string, _ uint32, _ string) (*types.AccountObjectsResult, error) {
+			mock.getAccountObjectsFn = func(account string, _ string, _ []entry.Type, _ uint32, _ string) (*types.AccountObjectsResult, error) {
 				return &types.AccountObjectsResult{
 					Account:        account,
 					AccountObjects: []types.AccountObjectItem{},
@@ -457,8 +474,8 @@ func TestAccountObjectsTypeFiltering(t *testing.T) {
 
 	for _, objType := range validTypes {
 		t.Run("type_passthrough_"+objType, func(t *testing.T) {
-			var capturedType string
-			mock.getAccountObjectsFn = func(account string, _ string, ot string, _ uint32, _ string) (*types.AccountObjectsResult, error) {
+			var capturedType []entry.Type
+			mock.getAccountObjectsFn = func(account string, _ string, ot []entry.Type, _ uint32, _ string) (*types.AccountObjectsResult, error) {
 				capturedType = ot
 				return &types.AccountObjectsResult{
 					Account:        account,
@@ -477,14 +494,16 @@ func TestAccountObjectsTypeFiltering(t *testing.T) {
 
 			_, rpcErr := method.Handle(ctx, paramsJSON)
 			require.Nil(t, rpcErr)
-			assert.Equal(t, objType, capturedType,
+			info, ok := protocol.LedgerEntryTypeByRPCName(objType)
+			require.True(t, ok)
+			assert.Equal(t, []entry.Type{info.Type}, capturedType,
 				"Type parameter should be forwarded to service layer")
 		})
 	}
 
-	t.Run("no type filter passes empty string", func(t *testing.T) {
-		var capturedType string
-		mock.getAccountObjectsFn = func(account string, _ string, ot string, _ uint32, _ string) (*types.AccountObjectsResult, error) {
+	t.Run("no type filter passes nil", func(t *testing.T) {
+		var capturedType []entry.Type
+		mock.getAccountObjectsFn = func(account string, _ string, ot []entry.Type, _ uint32, _ string) (*types.AccountObjectsResult, error) {
 			capturedType = ot
 			return &types.AccountObjectsResult{
 				Account:        account,
@@ -502,8 +521,7 @@ func TestAccountObjectsTypeFiltering(t *testing.T) {
 
 		_, rpcErr := method.Handle(ctx, paramsJSON)
 		require.Nil(t, rpcErr)
-		assert.Equal(t, "", capturedType,
-			"Absent type filter should forward empty string")
+		assert.Nil(t, capturedType, "Absent type filter should select all objects")
 	})
 }
 
@@ -525,6 +543,7 @@ func TestAccountObjectsTypeSelectionConformance(t *testing.T) {
 		{name: "canonical name uses ASCII case folding", typeValue: "E\u017fcrow", wantMessage: "Invalid field 'type'."},
 		{name: "known non-account type is rejected", typeValue: "AMENDMENTS", wantMessage: "Invalid field 'type'."},
 		{name: "unknown type is rejected", typeValue: "unknown", wantMessage: "Invalid field 'type'."},
+		{name: "NUL suffix is truncated before type matching", typeValue: "offer\x00x", wantType: "offer"},
 		{name: "non-string type is rejected", typeValue: 1, wantMessage: "Invalid field 'type', not string."},
 		{name: "null type is rejected", typeValue: nil, wantMessage: "Invalid field 'type', not string."},
 	}
@@ -533,8 +552,8 @@ func TestAccountObjectsTypeSelectionConformance(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			mock := newAccountObjectsMock()
 			serviceCalled := false
-			capturedType := ""
-			mock.getAccountObjectsFn = func(account string, _ string, objectType string, _ uint32, _ string) (*types.AccountObjectsResult, error) {
+			var capturedType []entry.Type
+			mock.getAccountObjectsFn = func(account string, _ string, objectType []entry.Type, _ uint32, _ string) (*types.AccountObjectsResult, error) {
 				serviceCalled = true
 				capturedType = objectType
 				return &types.AccountObjectsResult{
@@ -567,7 +586,9 @@ func TestAccountObjectsTypeSelectionConformance(t *testing.T) {
 
 			require.Nil(t, rpcErr)
 			assert.True(t, serviceCalled)
-			assert.Equal(t, test.wantType, capturedType)
+			info, ok := protocol.LedgerEntryTypeByRPCName(test.wantType)
+			require.True(t, ok)
+			assert.Equal(t, []entry.Type{info.Type}, capturedType)
 		})
 	}
 }
@@ -590,7 +611,7 @@ func TestAccountObjectsDeletionBlockersOnly(t *testing.T) {
 	validAccount := "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
 
 	t.Run("deletion_blockers_only passes through and returns result", func(t *testing.T) {
-		mock.getAccountObjectsFn = func(account string, _ string, _ string, _ uint32, _ string) (*types.AccountObjectsResult, error) {
+		mock.getAccountObjectsFn = func(account string, _ string, _ []entry.Type, _ uint32, _ string) (*types.AccountObjectsResult, error) {
 			return &types.AccountObjectsResult{
 				Account:        account,
 				AccountObjects: []types.AccountObjectItem{},
@@ -620,7 +641,7 @@ func TestAccountObjectsDeletionBlockersOnly(t *testing.T) {
 	})
 
 	t.Run("deletion_blockers_only=false returns result", func(t *testing.T) {
-		mock.getAccountObjectsFn = func(account string, _ string, _ string, _ uint32, _ string) (*types.AccountObjectsResult, error) {
+		mock.getAccountObjectsFn = func(account string, _ string, _ []entry.Type, _ uint32, _ string) (*types.AccountObjectsResult, error) {
 			return &types.AccountObjectsResult{
 				Account:        account,
 				AccountObjects: []types.AccountObjectItem{},
@@ -718,7 +739,7 @@ func TestAccountObjectsSponsoredFilter(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			mock := newAccountObjectsMock()
-			mock.getAccountObjectsFn = func(account string, _ string, _ string, _ uint32, _ string) (*types.AccountObjectsResult, error) {
+			mock.getAccountObjectsFn = func(account string, _ string, _ []entry.Type, _ uint32, _ string) (*types.AccountObjectsResult, error) {
 				return &types.AccountObjectsResult{
 					Account:        account,
 					AccountObjects: items,
@@ -760,7 +781,7 @@ func TestAccountObjectsSponsoredFilterType(t *testing.T) {
 		t.Run(fmt.Sprint(value), func(t *testing.T) {
 			mock := newAccountObjectsMock()
 			serviceCalled := false
-			mock.getAccountObjectsFn = func(string, string, string, uint32, string) (*types.AccountObjectsResult, error) {
+			mock.getAccountObjectsFn = func(string, string, []entry.Type, uint32, string) (*types.AccountObjectsResult, error) {
 				serviceCalled = true
 				return nil, nil
 			}
@@ -790,71 +811,89 @@ func TestAccountObjectsDeletionBlockerTypeIntersection(t *testing.T) {
 	const account = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
 
 	tests := []struct {
-		name            string
-		typePresent     bool
-		typeValue       any
-		wantServiceType string
-		wantObjectTypes []string
+		name              string
+		typePresent       bool
+		typeValue         any
+		wantServiceFilter []entry.Type
+		wantObjectTypes   []string
 	}{
 		{
-			name:            "no type returns the blocker set including Sponsorship",
+			name: "no type returns the blocker set including Sponsorship",
+			wantServiceFilter: []entry.Type{
+				entry.TypeCheck, entry.TypeEscrow, entry.TypeNFTokenPage, entry.TypePayChannel,
+				entry.TypeRippleState, entry.TypeXChainOwnedClaimID, entry.TypeXChainOwnedCreateAccountClaimID,
+				entry.TypeBridge, entry.TypeMPTokenIssuance, entry.TypeMPToken, entry.TypePermissionedDomain,
+				entry.TypeVault, entry.TypeSponsorship,
+			},
 			wantObjectTypes: []string{"Check", "Vault", "Sponsorship"},
 		},
 		{
-			name:            "exact RPC name intersects blocker set",
-			typePresent:     true,
-			typeValue:       "check",
-			wantServiceType: "check",
-			wantObjectTypes: []string{"Check"},
+			name:              "exact RPC name intersects blocker set",
+			typePresent:       true,
+			typeValue:         "check",
+			wantServiceFilter: []entry.Type{entry.TypeCheck},
+			wantObjectTypes:   []string{"Check"},
 		},
 		{
-			name:            "canonical name bypasses validation but intersects to empty",
-			typePresent:     true,
-			typeValue:       "Check",
-			wantObjectTypes: []string{},
+			name:              "NUL suffix is truncated before blocker comparison",
+			typePresent:       true,
+			typeValue:         "check\x00x",
+			wantServiceFilter: []entry.Type{entry.TypeCheck},
+			wantObjectTypes:   []string{"Check"},
 		},
 		{
-			name:            "non-blocker RPC name intersects to empty",
-			typePresent:     true,
-			typeValue:       "offer",
-			wantObjectTypes: []string{},
+			name:              "canonical name bypasses validation but intersects to empty",
+			typePresent:       true,
+			typeValue:         "Check",
+			wantServiceFilter: []entry.Type{},
+			wantObjectTypes:   []string{},
 		},
 		{
-			name:            "unknown type bypasses validation and intersects to empty",
-			typePresent:     true,
-			typeValue:       "unknown",
-			wantObjectTypes: []string{},
+			name:              "non-blocker RPC name intersects to empty",
+			typePresent:       true,
+			typeValue:         "offer",
+			wantServiceFilter: []entry.Type{},
+			wantObjectTypes:   []string{},
 		},
 		{
-			name:            "non-string type bypasses validation and intersects to empty",
-			typePresent:     true,
-			typeValue:       1,
-			wantObjectTypes: []string{},
+			name:              "unknown type bypasses validation and intersects to empty",
+			typePresent:       true,
+			typeValue:         "unknown",
+			wantServiceFilter: []entry.Type{},
+			wantObjectTypes:   []string{},
 		},
 		{
-			name:            "null type bypasses validation and intersects to empty",
-			typePresent:     true,
-			typeValue:       nil,
-			wantObjectTypes: []string{},
+			name:              "non-string type bypasses validation and intersects to empty",
+			typePresent:       true,
+			typeValue:         1,
+			wantServiceFilter: []entry.Type{},
+			wantObjectTypes:   []string{},
+		},
+		{
+			name:              "null type bypasses validation and intersects to empty",
+			typePresent:       true,
+			typeValue:         nil,
+			wantServiceFilter: []entry.Type{},
+			wantObjectTypes:   []string{},
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			mock := newAccountObjectsMock()
-			capturedType := ""
-			mock.getAccountObjectsFn = func(account string, _ string, objectType string, _ uint32, _ string) (*types.AccountObjectsResult, error) {
+			var capturedType []entry.Type
+			mock.getAccountObjectsFn = func(account string, _ string, objectType []entry.Type, _ uint32, _ string) (*types.AccountObjectsResult, error) {
 				capturedType = objectType
 				return &types.AccountObjectsResult{
 					Account: account,
-					AccountObjects: []types.AccountObjectItem{
+					AccountObjects: filterAccountObjectItems([]types.AccountObjectItem{
 						{Index: "01", LedgerEntryType: "Check", Data: []byte{0xff}},
 						{Index: "02", LedgerEntryType: "Vault", Data: []byte{0xff}},
 						{Index: "03", LedgerEntryType: "Offer", Data: []byte{0xff}},
 						{Index: "04", LedgerEntryType: "Loan", Data: []byte{0xff}},
 						{Index: "05", LedgerEntryType: "LoanBroker", Data: []byte{0xff}},
 						{Index: "06", LedgerEntryType: "Sponsorship", Data: []byte{0xff}},
-					},
+					}, objectType),
 					LedgerIndex: 2,
 					Validated:   true,
 					Marker:      "next",
@@ -879,7 +918,8 @@ func TestAccountObjectsDeletionBlockerTypeIntersection(t *testing.T) {
 
 			result, rpcErr := (&handlers.AccountObjectsMethod{}).Handle(ctx, params)
 			require.Nil(t, rpcErr)
-			assert.Equal(t, test.wantServiceType, capturedType)
+			require.NotNil(t, capturedType)
+			assert.ElementsMatch(t, test.wantServiceFilter, capturedType)
 
 			response := result.(map[string]any)
 			objects := response["account_objects"].([]map[string]any)
@@ -912,7 +952,7 @@ func TestAccountObjectsPagination(t *testing.T) {
 
 	t.Run("limit parameter is forwarded to service layer", func(t *testing.T) {
 		var capturedLimit uint32
-		mock.getAccountObjectsFn = func(account string, _ string, _ string, limit uint32, _ string) (*types.AccountObjectsResult, error) {
+		mock.getAccountObjectsFn = func(account string, _ string, _ []entry.Type, limit uint32, _ string) (*types.AccountObjectsResult, error) {
 			capturedLimit = limit
 			return &types.AccountObjectsResult{
 				Account:        account,
@@ -934,8 +974,9 @@ func TestAccountObjectsPagination(t *testing.T) {
 		assert.Equal(t, uint32(10), capturedLimit)
 	})
 
+	marker := strings.Repeat("D", 64) + "," + strings.Repeat("E", 64)
 	t.Run("limit=1 returns single object with marker for more", func(t *testing.T) {
-		mock.getAccountObjectsFn = func(account string, _ string, _ string, limit uint32, _ string) (*types.AccountObjectsResult, error) {
+		mock.getAccountObjectsFn = func(account string, _ string, _ []entry.Type, limit uint32, _ string) (*types.AccountObjectsResult, error) {
 			return &types.AccountObjectsResult{
 				Account: account,
 				AccountObjects: []types.AccountObjectItem{
@@ -947,7 +988,7 @@ func TestAccountObjectsPagination(t *testing.T) {
 				},
 				LedgerIndex: 2,
 				Validated:   true,
-				Marker:      "DEF456,1",
+				Marker:      marker,
 			}, nil
 		}
 
@@ -970,11 +1011,11 @@ func TestAccountObjectsPagination(t *testing.T) {
 
 		objs := resp["account_objects"].([]any)
 		assert.Len(t, objs, 1, "Should return exactly 1 object with limit=1")
-		assert.Equal(t, "DEF456,1", resp["marker"], "Marker should be present when more pages exist")
+		assert.Equal(t, marker, resp["marker"], "Marker should be present when more pages exist")
 	})
 
 	t.Run("last page has no marker", func(t *testing.T) {
-		mock.getAccountObjectsFn = func(account string, _ string, _ string, limit uint32, _ string) (*types.AccountObjectsResult, error) {
+		mock.getAccountObjectsFn = func(account string, _ string, _ []entry.Type, limit uint32, _ string) (*types.AccountObjectsResult, error) {
 			return &types.AccountObjectsResult{
 				Account: account,
 				AccountObjects: []types.AccountObjectItem{
@@ -993,7 +1034,7 @@ func TestAccountObjectsPagination(t *testing.T) {
 		params := map[string]any{
 			"account": validAccount,
 			"limit":   1,
-			"marker":  "DEF456,1",
+			"marker":  marker,
 		}
 		paramsJSON, err := json.Marshal(params)
 		require.NoError(t, err)
@@ -1014,7 +1055,7 @@ func TestAccountObjectsPagination(t *testing.T) {
 
 	t.Run("default limit when none specified", func(t *testing.T) {
 		var capturedLimit uint32
-		mock.getAccountObjectsFn = func(account string, _ string, _ string, limit uint32, _ string) (*types.AccountObjectsResult, error) {
+		mock.getAccountObjectsFn = func(account string, _ string, _ []entry.Type, limit uint32, _ string) (*types.AccountObjectsResult, error) {
 			capturedLimit = limit
 			return &types.AccountObjectsResult{
 				Account:        account,
@@ -1034,6 +1075,81 @@ func TestAccountObjectsPagination(t *testing.T) {
 		require.Nil(t, rpcErr)
 		// When no limit is specified, ClampLimit returns the default (200)
 		assert.Equal(t, uint32(200), capturedLimit)
+	})
+}
+
+func TestAccountObjectsMarkerCheckedBeforeSponsored(t *testing.T) {
+	mock := newAccountObjectsMock()
+	method := &handlers.AccountObjectsMethod{}
+	ctx := &types.RpcContext{
+		Context:    context.Background(),
+		Role:       types.RoleGuest,
+		ApiVersion: types.ApiVersion1,
+		Services:   newAccountObjectsTestServices(mock),
+	}
+	const account = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	key := strings.Repeat("D", 64)
+
+	for _, marker := range []string{"", "0", ",0", "0,", key, "zz,zz", key + "," + key[:63], "0,0,0"} {
+		for _, extra := range []string{"", `,"sponsored":"x"`, `,"sponsored":null`, `,"sponsored":1`} {
+			input := `{"account":"` + account + `","marker":"` + marker + `"` + extra + `}`
+			t.Run(input, func(t *testing.T) {
+				mock.getAccountObjectsFn = func(_ string, _ string, _ []entry.Type, _ uint32, marker string) (*types.AccountObjectsResult, error) {
+					t.Fatalf("service reached with marker %q", marker)
+					return nil, nil
+				}
+
+				result, rpcErr := method.Handle(ctx, json.RawMessage(input))
+				assert.Nil(t, result)
+				require.NotNil(t, rpcErr)
+				assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+				assert.Equal(t, "Invalid field 'marker'.", rpcErr.Message)
+			})
+		}
+	}
+
+	for _, marker := range []string{"0,0", key + ",0", "0," + strings.ToLower(key), key + "," + key} {
+		t.Run("accepted "+marker, func(t *testing.T) {
+			var forwarded string
+			mock.getAccountObjectsFn = func(account string, _ string, _ []entry.Type, _ uint32, marker string) (*types.AccountObjectsResult, error) {
+				forwarded = marker
+				return &types.AccountObjectsResult{Account: account, LedgerIndex: 2, Validated: true}, nil
+			}
+
+			input := `{"account":"` + account + `","marker":"` + marker + `"}`
+			result, rpcErr := method.Handle(ctx, json.RawMessage(input))
+			require.Nil(t, rpcErr)
+			require.NotNil(t, result)
+			assert.Equal(t, marker, forwarded)
+		})
+	}
+
+	t.Run("type NUL suffix still validates an empty marker", func(t *testing.T) {
+		mock.getAccountObjectsFn = func(_ string, _ string, _ []entry.Type, _ uint32, _ string) (*types.AccountObjectsResult, error) {
+			t.Fatal("service reached with an invalid marker")
+			return nil, nil
+		}
+
+		input := `{"account":"` + account + `","type":"offer\u0000x","marker":""}`
+		result, rpcErr := method.Handle(ctx, json.RawMessage(input))
+		assert.Nil(t, result)
+		require.NotNil(t, rpcErr)
+		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+		assert.Equal(t, "Invalid field 'marker'.", rpcErr.Message)
+	})
+
+	t.Run("marker ends at NUL", func(t *testing.T) {
+		var forwarded string
+		mock.getAccountObjectsFn = func(account string, _ string, _ []entry.Type, _ uint32, marker string) (*types.AccountObjectsResult, error) {
+			forwarded = marker
+			return &types.AccountObjectsResult{Account: account, LedgerIndex: 2, Validated: true}, nil
+		}
+
+		input := `{"account":"` + account + `","marker":"` + key + "," + key + `\u0000junk"}`
+		result, rpcErr := method.Handle(ctx, json.RawMessage(input))
+		require.Nil(t, rpcErr)
+		require.NotNil(t, result)
+		assert.Equal(t, key+","+key, forwarded)
 	})
 }
 
@@ -1068,7 +1184,7 @@ func TestAccountObjectsLedgerSpecification(t *testing.T) {
 	for _, tc := range tests {
 		t.Run("ledger_index_"+tc.name, func(t *testing.T) {
 			var capturedLedgerIndex string
-			mock.getAccountObjectsFn = func(account string, li string, _ string, _ uint32, _ string) (*types.AccountObjectsResult, error) {
+			mock.getAccountObjectsFn = func(account string, li string, _ []entry.Type, _ uint32, _ string) (*types.AccountObjectsResult, error) {
 				capturedLedgerIndex = li
 				return &types.AccountObjectsResult{
 					Account:        account,
@@ -1094,7 +1210,7 @@ func TestAccountObjectsLedgerSpecification(t *testing.T) {
 
 	t.Run("default ledger_index is current when not specified", func(t *testing.T) {
 		var capturedLedgerIndex string
-		mock.getAccountObjectsFn = func(account string, li string, _ string, _ uint32, _ string) (*types.AccountObjectsResult, error) {
+		mock.getAccountObjectsFn = func(account string, li string, _ []entry.Type, _ uint32, _ string) (*types.AccountObjectsResult, error) {
 			capturedLedgerIndex = li
 			return &types.AccountObjectsResult{
 				Account:        account,
@@ -1117,7 +1233,7 @@ func TestAccountObjectsLedgerSpecification(t *testing.T) {
 	})
 
 	t.Run("ledger not found returns ledger not found error", func(t *testing.T) {
-		mock.getAccountObjectsFn = func(string, string, string, uint32, string) (*types.AccountObjectsResult, error) {
+		mock.getAccountObjectsFn = func(string, string, []entry.Type, uint32, string) (*types.AccountObjectsResult, error) {
 			return nil, errors.New("ledger not found")
 		}
 
@@ -1328,7 +1444,7 @@ func TestAccountObjectsServiceErrors(t *testing.T) {
 	validAccount := "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
 
 	t.Run("account not found error", func(t *testing.T) {
-		mock.getAccountObjectsFn = func(string, string, string, uint32, string) (*types.AccountObjectsResult, error) {
+		mock.getAccountObjectsFn = func(string, string, []entry.Type, uint32, string) (*types.AccountObjectsResult, error) {
 			return nil, svcerr.ErrAccountNotFound
 		}
 
@@ -1347,7 +1463,7 @@ func TestAccountObjectsServiceErrors(t *testing.T) {
 	})
 
 	t.Run("generic service error returns internal error", func(t *testing.T) {
-		mock.getAccountObjectsFn = func(string, string, string, uint32, string) (*types.AccountObjectsResult, error) {
+		mock.getAccountObjectsFn = func(string, string, []entry.Type, uint32, string) (*types.AccountObjectsResult, error) {
 			return nil, errors.New("database connection failed")
 		}
 
@@ -1384,7 +1500,7 @@ func TestAccountObjectsAccountEcho(t *testing.T) {
 
 	validAccount := "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
 
-	mock.getAccountObjectsFn = func(account string, _ string, _ string, _ uint32, _ string) (*types.AccountObjectsResult, error) {
+	mock.getAccountObjectsFn = func(account string, _ string, _ []entry.Type, _ uint32, _ string) (*types.AccountObjectsResult, error) {
 		return &types.AccountObjectsResult{
 			Account:        account,
 			AccountObjects: []types.AccountObjectItem{},
@@ -1422,7 +1538,7 @@ func TestAccountObjectsApiVersions(t *testing.T) {
 	method := &handlers.AccountObjectsMethod{}
 	validAccount := "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
 
-	mock.getAccountObjectsFn = func(account string, _ string, _ string, _ uint32, _ string) (*types.AccountObjectsResult, error) {
+	mock.getAccountObjectsFn = func(account string, _ string, _ []entry.Type, _ uint32, _ string) (*types.AccountObjectsResult, error) {
 		return &types.AccountObjectsResult{
 			Account:        account,
 			AccountObjects: []types.AccountObjectItem{},

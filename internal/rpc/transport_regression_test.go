@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
+	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/subscription"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
@@ -70,6 +71,43 @@ func TestTransportConstructorsShareInjectedResourceManager(t *testing.T) {
 	require.NotNil(t, defaultHTTP.resourceManager)
 	require.NotNil(t, defaultWS.resourceManager)
 	require.NotSame(t, defaultHTTP.resourceManager, defaultWS.resourceManager)
+}
+
+func TestLedgerDataLimitErrorAccounting(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		params   string
+		token    string
+		cost     int
+		finished uint64
+		errored  uint64
+	}{
+		{"integer overflow", `{"ledger_index":"current","limit":2147483648}`, "internal", resource.FeeExceptionRPC().Cost(), 0, 1},
+		{"real with structured ID", `{"ledger_index":"current","id":{},"limit":2147483648.0}`, "invalidParams", resource.FeeReferenceRPC().Cost(), 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			diagnostics := NewRPCDiagnostics()
+			server := NewServer(ServerOptions{
+				Timeout: time.Second,
+				Services: types.NewTestServiceGraph(&types.ServiceContainer{
+					Ledger:         &ledgerDataMock{mockLedgerService: newMockLedgerService()},
+					RPCDiagnostics: diagnostics,
+				}),
+				ResourceManager: resource.NewManager(nil, nil),
+				Registry: mustTestMethodRegistry(t, map[string]types.MethodHandler{
+					"ledger_data": &handlers.LedgerDataMethod{},
+				}),
+			})
+
+			response := postTransportRegressionRequest(t, server, `{"method":"ledger_data","params":[`+tc.params+`]}`)
+			assert.Equal(t, tc.token, decodeEnvelope(t, response.Body.Bytes())["error"])
+			assert.Equal(t, uint32(tc.cost/resource.DecayWindowSeconds), transportRegressionLocalBalance(t, server.resourceManager))
+			stats := diagnostics.Snapshot().Methods["ledger_data"]
+			assert.Equal(t, uint64(1), stats.Started)
+			assert.Equal(t, tc.finished, stats.Finished)
+			assert.Equal(t, tc.errored, stats.Errored)
+		})
+	}
 }
 
 func TestRPCConstructorsUseExplicitDependencies(t *testing.T) {

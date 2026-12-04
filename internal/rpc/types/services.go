@@ -12,6 +12,7 @@ import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 )
 
 // MethodDispatcher allows forwarding RPC calls to the method registry.
@@ -614,11 +615,10 @@ type NodeStoreCounts struct {
 	WriteBytes uint64 // node_written_bytes
 }
 
-// RPCDiagnostics records handler execution after admission and exposes an
-// immutable point-in-time snapshot. The finish callback receives true only
-// when the handler panicked; ordinary RPC error results are completed calls.
+// RPCDiagnostics records admitted handler calls. The finish callback receives
+// true when the handler panics or returns a handler exception.
 type RPCDiagnostics interface {
-	Start(method string) (finish func(panicked bool))
+	Start(method string) (finish func(exception bool))
 	Snapshot() RPCDiagnosticsSnapshot
 }
 
@@ -1013,7 +1013,8 @@ type AccountQuerier interface {
 	GetAccountTransactions(ctx context.Context, account string, ledgerMin, ledgerMax int64, limit uint32, marker *AccountTxMarker, forward bool) (*AccountTxResult, error)
 	GetAccountChannels(ctx context.Context, account string, destinationAccount string, ledgerIndex string, limit uint32, marker string) (*AccountChannelsResult, error)
 	GetAccountCurrencies(ctx context.Context, account string, ledgerIndex string) (*AccountCurrenciesResult, error)
-	GetAccountObjects(ctx context.Context, account string, ledgerIndex string, objType string, limit uint32, marker string) (*AccountObjectsResult, error)
+	// GetAccountObjects treats a nil filter as all types and a non-nil empty filter as no types.
+	GetAccountObjects(ctx context.Context, account string, ledgerIndex string, filter []entry.Type, limit uint32, marker string) (*AccountObjectsResult, error)
 	GetAccountNFTs(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*AccountNFTsResult, error)
 }
 

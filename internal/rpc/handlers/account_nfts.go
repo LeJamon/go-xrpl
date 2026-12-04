@@ -100,8 +100,8 @@ func (m *AccountNftsMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 		response["limit"] = limit
 	} else {
 		response["account"] = result.Account
+		setLoadMedium(ctx)
 	}
 
-	setLoadMedium(ctx)
 	return response, nil
 }

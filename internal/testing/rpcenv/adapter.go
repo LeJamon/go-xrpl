@@ -19,6 +19,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 )
@@ -574,7 +575,7 @@ func (a *ledgerAdapter) GetAccountCurrencies(_ context.Context, _ string, _ stri
 	return nil, errNotImplemented
 }
 
-func (a *ledgerAdapter) GetAccountObjects(ctx context.Context, account, ledgerIndex, objectType string, limit uint32, marker string) (*types.AccountObjectsResult, error) {
+func (a *ledgerAdapter) GetAccountObjects(ctx context.Context, account, ledgerIndex string, filter []entry.Type, limit uint32, marker string) (*types.AccountObjectsResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -588,7 +589,7 @@ func (a *ledgerAdapter) GetAccountObjects(ctx context.Context, account, ledgerIn
 	}
 	var accountID [20]byte
 	copy(accountID[:], accountIDBytes)
-	result, err := ledgerservice.QueryAccountObjects(ctx, target, account, accountID, validated, objectType, limit, marker)
+	result, err := ledgerservice.QueryAccountObjects(ctx, target, account, accountID, validated, filter, limit, marker)
 	if err != nil {
 		return nil, err
 	}

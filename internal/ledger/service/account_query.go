@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
+	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
@@ -46,10 +48,8 @@ type AccountInfoResult struct {
 	Index             [32]byte // SLE key (keylet hash)
 }
 
-// parseDirMarker decodes the resume marker shared by account_lines,
-// account_offers and account_channels: "<entryKey>,<ownerNode>" — last entry's
-// ledger key plus the owner-directory page it sat on. Empty means start from the
-// beginning; malformed yields svcerr.ErrInvalidMarker.
+// The marker contains the last entry's key and a decimal page hint.
+// The zero key can be written as "0", and the hint may start with '+'.
 func parseDirMarker(marker string) (afterKey [32]byte, page uint64, present bool, err error) {
 	if marker == "" {
 		return afterKey, 0, false, nil
@@ -59,12 +59,14 @@ func parseDirMarker(marker string) (afterKey [32]byte, page uint64, present bool
 		return afterKey, 0, false, svcerr.ErrInvalidMarker
 	}
 	var key [32]byte
-	if derr := decodeHex32Into(keyStr, &key); derr != nil {
-		return afterKey, 0, false, svcerr.ErrInvalidMarker
+	if keyStr != "0" {
+		if derr := decodeHex32Into(keyStr, &key); derr != nil {
+			return afterKey, 0, false, svcerr.ErrInvalidMarker
+		}
 	}
 	// hint is the second comma-delimited field; ignore trailing content.
 	pageStr, _, _ := strings.Cut(rest, ",")
-	p, perr := strconv.ParseUint(pageStr, 10, 64)
+	p, perr := strconv.ParseUint(strings.TrimPrefix(pageStr, "+"), 10, 64)
 	if perr != nil {
 		return afterKey, 0, false, svcerr.ErrInvalidMarker
 	}
@@ -321,15 +323,6 @@ func (s *Service) GetAccountOffers(ctx context.Context, account string, ledgerIn
 		if err != nil {
 			return nil, err
 		}
-		if hasMarker {
-			data, readErr := targetLedger.ReadContext(ctx, keylet.Keylet{Key: afterKey})
-			if readErr != nil {
-				return nil, readErr
-			}
-			if data == nil {
-				return nil, svcerr.ErrStaleMarker
-			}
-		}
 
 		// Default an unset limit; the caller (handler ClampLimit) owns the upper bound.
 		if limit == 0 {
@@ -417,19 +410,19 @@ type AccountObjectItem struct {
 	Data            []byte `json:"data"`
 }
 
-// GetAccountObjects enumerates an account's owned objects, paginated by an opaque
-// marker: NFTokenPages first (not linked into the owner directory), then
-// owner-directory entries. Marker is "<dirIndex>,<entryIndex>" ("0,<pageKey>" in
-// the NFTokenPage region). limit counts every readable directory child, not just
-// type-filter matches, so a filtered page can come back short with a marker.
-func (s *Service) GetAccountObjects(ctx context.Context, account string, ledgerIndex string, objType string, limit uint32, marker string) (*AccountObjectsResult, error) {
+// GetAccountObjects enumerates account objects using a structural type filter.
+// A nil filter selects all objects; a non-nil empty filter still traverses
+// owner-directory entries for pagination but emits no objects. Marker is
+// "<dirIndex>,<entryIndex>" ("0,<pageKey>" in the NFTokenPage region), and
+// limit counts every readable child, not just type-filter matches.
+func (s *Service) GetAccountObjects(ctx context.Context, account string, ledgerIndex string, filter []entry.Type, limit uint32, marker string) (*AccountObjectsResult, error) {
 	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*AccountObjectsResult, error) {
-		return QueryAccountObjects(ctx, targetLedger, account, accountID, validated, objType, limit, marker)
+		return QueryAccountObjects(ctx, targetLedger, account, accountID, validated, filter, limit, marker)
 	})
 }
 
 // QueryAccountObjects executes account_objects against an already selected ledger.
-func QueryAccountObjects(ctx context.Context, targetLedger *ledger.Ledger, account string, accountID [20]byte, validated bool, objType string, limit uint32, marker string) (*AccountObjectsResult, error) {
+func QueryAccountObjects(ctx context.Context, targetLedger *ledger.Ledger, account string, accountID [20]byte, validated bool, filter []entry.Type, limit uint32, marker string) (*AccountObjectsResult, error) {
 	accountKey := keylet.Account(accountID)
 	exists, err := targetLedger.ExistsContext(ctx, accountKey)
 	if err != nil {
@@ -439,7 +432,6 @@ func QueryAccountObjects(ctx context.Context, targetLedger *ledger.Ledger, accou
 		return nil, svcerr.ErrAccountNotFound
 	}
 
-	objType = normalizeObjectType(objType)
 	if limit == 0 {
 		limit = 200
 	}
@@ -461,7 +453,7 @@ func QueryAccountObjects(ctx context.Context, targetLedger *ledger.Ledger, accou
 		Validated:      validated,
 	}
 
-	if err := enumerateAccountObjects(ctx, targetLedger, accountID, objType, dirIndex, entryIndex, limit, result); err != nil {
+	if err := enumerateAccountObjects(ctx, targetLedger, accountID, filter, dirIndex, entryIndex, limit, result); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -502,28 +494,12 @@ func markerUint256(s string) ([32]byte, bool) {
 // entries (charged per readable child, not per type-match); sets result.Marker
 // when more remain. A missing dirIndex page or absent entryIndex is an invalid
 // marker.
-func enumerateAccountObjects(ctx context.Context, l *ledger.Ledger, accountID [20]byte, objType string, dirIndex, entryIndex [32]byte, limit uint32, result *AccountObjectsResult) error {
+func enumerateAccountObjects(ctx context.Context, l *ledger.Ledger, accountID [20]byte, filter []entry.Type, dirIndex, entryIndex [32]byte, limit uint32, result *AccountObjectsResult) error {
 	var zero [32]byte
-	var objTypeID entry.Type
-	if objType != "" {
-		if info, ok := protocol.LedgerEntryTypeByName(objType); ok {
-			objTypeID = info.Type
-		}
-	}
-	wantType := func(t entry.Type) bool { return objTypeID == 0 || t == objTypeID }
-
-	if dirIndex != zero {
-		d, err := l.ReadContext(ctx, keylet.Keylet{Key: dirIndex})
-		if err != nil {
-			return err
-		}
-		if d == nil {
-			return svcerr.ErrInvalidMarker
-		}
-	}
+	wantType := func(t entry.Type) bool { return filter == nil || slices.Contains(filter, t) }
 
 	firstNFTPage := keylet.NFTokenPageMin(accountID).Key
-	iterateNFT := (objTypeID == 0 || objTypeID == entry.TypeNFTokenPage) && dirIndex == zero
+	iterateNFT := wantType(entry.TypeNFTokenPage) && dirIndex == zero
 	if iterateNFT && entryIndex != zero {
 		var maskedHigh [32]byte
 		copy(maskedHigh[:20], entryIndex[:20])
@@ -539,12 +515,19 @@ func enumerateAccountObjects(ctx context.Context, l *ledger.Ledger, accountID [2
 		if entryIndex != zero {
 			first = entryIndex
 		}
-		maxKey := keylet.NFTokenPageMax(accountID).Key
+		lastPage := keylet.NFTokenPageMax(accountID)
+		if first == lastPage.Key {
+			// A marker at the terminal page includes that page in the result.
+			first = ledger.DecrementKey(first)
+		}
 		pageKey, pageData, ok, err := l.SuccContext(ctx, first)
 		if err != nil {
 			return err
 		}
-		for ok && bytes.Compare(pageKey[:], maxKey[:]) <= 0 {
+		if !ok || bytes.Compare(pageKey[:], lastPage.Key[:]) > 0 || !state.MatchesKeyletType(lastPage, pageData) {
+			pageData = nil
+		}
+		for pageData != nil {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -555,45 +538,37 @@ func enumerateAccountObjects(ctx context.Context, l *ledger.Ledger, accountID [2
 			})
 
 			page, perr := state.ParseNFTokenPage(pageData)
-			hasNext := perr == nil && page.NextPageMin != zero
-			var nextKey [32]byte
-			var nextData []byte
-			nextOK := false
-			if hasNext {
-				nextKey = page.NextPageMin
-				nextData, err = l.ReadContext(ctx, keylet.Keylet{Key: nextKey})
-				if err != nil {
-					return err
-				}
-				nextOK = nextData != nil
-			}
-
 			mlimit--
-			if mlimit == 0 && nextOK {
+			if perr != nil || page.NextPageMin == zero {
+				break
+			}
+			pageData, err = l.ReadContext(ctx, keylet.Keylet{Type: entry.TypeNFTokenPage, Key: page.NextPageMin})
+			if err != nil {
+				return err
+			}
+			if mlimit == 0 && pageData != nil {
 				result.Marker = "0," + protocol.Hash256Hex(pageKey)
 				return nil
 			}
-
-			if !hasNext || !nextOK {
-				break
-			}
-			pageKey, pageData = nextKey, nextData
+			pageKey = page.NextPageMin
 		}
 		entryIndex = zero
 	}
 
 	root := keylet.OwnerDir(accountID).Key
-	found := false
-	if dirIndex == zero {
+	found := dirIndex == zero
+	if found {
 		dirIndex = root
-		found = true
 	}
 
-	dirData, err := l.ReadContext(ctx, keylet.Keylet{Key: dirIndex})
+	dirData, err := l.ReadContext(ctx, keylet.Keylet{Type: entry.TypeDirectoryNode, Key: dirIndex})
 	if err != nil {
 		return err
 	}
 	if dirData == nil {
+		if !found {
+			return svcerr.ErrInvalidMarker
+		}
 		return nil
 	}
 	dir, err := state.ParseDirectoryNode(dirData)
@@ -633,7 +608,7 @@ func enumerateAccountObjects(ctx context.Context, l *ledger.Ledger, accountID [2
 			}
 			t, derr := state.DecodeType(data)
 			if derr != nil {
-				if objTypeID == entry.TypeSignerList {
+				if slices.Contains(filter, entry.TypeSignerList) {
 					return derr
 				}
 			} else if t == entry.TypeDirectoryNode {
@@ -659,8 +634,9 @@ func enumerateAccountObjects(ctx context.Context, l *ledger.Ledger, accountID [2
 		if nodeIndex == 0 {
 			return nil
 		}
-		dirIndex = keylet.DirPage(root, nodeIndex).Key
-		dirData, err = l.ReadContext(ctx, keylet.Keylet{Key: dirIndex})
+		nextPage := keylet.DirPage(root, nodeIndex)
+		dirIndex = nextPage.Key
+		dirData, err = l.ReadContext(ctx, nextPage)
 		if err != nil {
 			return err
 		}
@@ -688,6 +664,39 @@ func indexOfHash(entries [][32]byte, key [32]byte) int {
 		}
 	}
 	return -1
+}
+
+func ownerDirMarkerInfo(key [32]byte, data []byte, accountID [20]byte) (related bool, node string, err error) {
+	fields, err := binarycodec.DecodeBytesAllowOverCap(data)
+	if err != nil {
+		return false, "", fmt.Errorf("decode owner-directory entry: %w", err)
+	}
+	address, err := addresscodec.EncodeAccountIDToClassicAddress(accountID[:])
+	if err != nil {
+		return false, "", err
+	}
+
+	nodeField := "OwnerNode"
+	switch {
+	case fields["LedgerEntryType"] == "RippleState":
+		low, _ := fields["LowLimit"].(map[string]any)
+		high, _ := fields["HighLimit"].(map[string]any)
+		switch {
+		case low["issuer"] == address:
+			related, nodeField = true, "LowNode"
+		case high["issuer"] == address:
+			related, nodeField = true, "HighNode"
+		}
+	case fields["Account"] != nil:
+		related = fields["Account"] == address || fields["Destination"] == address
+	case fields["LedgerEntryType"] == "SignerList":
+		related = key == keylet.SignerList(accountID).Key
+	case fields["LedgerEntryType"] == "NFTokenOffer":
+		related = fields["Owner"] == address
+	}
+
+	node, _ = fields[nodeField].(string)
+	return related, node, nil
 }
 
 // ownerDirAfter walks accountID's owner directory, invoking visit per entry and
@@ -727,6 +736,22 @@ func ownerDirAfter(
 	// holds afterKey; otherwise scan from the root and skip to afterKey.
 	page := uint64(0)
 	found = !hasMarker
+	if hasMarker {
+		markerData, rerr := l.ReadContext(ctx, keylet.Keylet{Key: afterKey})
+		if rerr != nil {
+			return "", false, rerr
+		}
+		if markerData == nil {
+			return "", false, nil
+		}
+		related, _, derr := ownerDirMarkerInfo(afterKey, markerData, accountID)
+		if derr != nil {
+			return "", false, derr
+		}
+		if !related {
+			return "", false, nil
+		}
+	}
 	if hasMarker && hintPage != 0 {
 		hp, herr := readPage(hintPage)
 		if herr != nil {
@@ -739,7 +764,7 @@ func ownerDirAfter(
 
 	var count uint32
 	var markerKey [32]byte
-	var markerPage uint64
+	var markerData []byte
 	hasMore := false
 
 	for {
@@ -760,7 +785,7 @@ func ownerDirAfter(
 				}
 				continue
 			}
-			data, rerr := l.ReadContext(ctx, keylet.Keylet{Key: key})
+			data, rerr := l.ReadContext(ctx, keylet.Child(key))
 			if rerr != nil {
 				return "", found, rerr
 			}
@@ -777,7 +802,11 @@ func ownerDirAfter(
 			visit(key, data)
 			if count == limit {
 				markerKey = key
-				markerPage = page
+				markerData = data
+			}
+			if limit == math.MaxUint32 {
+				// Rippled's unsigned limit+1 wraps, so its first child is the last.
+				return "", found, nil
 			}
 		}
 		if hasMore {
@@ -791,7 +820,18 @@ func ownerDirAfter(
 	}
 
 	if hasMore {
-		marker = formatDirMarker(markerKey, markerPage)
+		_, markerNode, err := ownerDirMarkerInfo(markerKey, markerData, accountID)
+		if err != nil {
+			return "", found, err
+		}
+		markerHint := uint64(0)
+		if markerNode != "" {
+			markerHint, err = strconv.ParseUint(markerNode, 16, 64)
+			if err != nil {
+				return "", found, err
+			}
+		}
+		marker = formatDirMarker(markerKey, markerHint)
 	}
 	return marker, found, nil
 }
@@ -916,9 +956,8 @@ func (s *Service) GetAccountChannels(ctx context.Context, account string, destin
 			hasDestFilter = true
 		}
 
-		// Default an unset limit; the caller (handler ClampLimit) owns the upper bound.
 		if limit == 0 {
-			limit = 256
+			limit = 200
 		}
 
 		var channels []AccountChannel

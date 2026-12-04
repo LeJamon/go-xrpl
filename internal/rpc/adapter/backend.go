@@ -9,6 +9,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/replayfault"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 )
 
@@ -53,7 +54,7 @@ type accountQuerier interface {
 	GetAccountCurrencies(ctx context.Context, account, ledgerIndex string) (*service.AccountCurrenciesResult, error)
 	GetAccountLines(ctx context.Context, account, ledgerIndex, peer string, limit uint32, marker string) (*service.AccountLinesResult, error)
 	GetAccountNFTs(ctx context.Context, account, ledgerIndex string, limit uint32, marker string) (*service.AccountNFTsResult, error)
-	GetAccountObjects(ctx context.Context, account, ledgerIndex, objType string, limit uint32, marker string) (*service.AccountObjectsResult, error)
+	GetAccountObjects(ctx context.Context, account, ledgerIndex string, filter []entry.Type, limit uint32, marker string) (*service.AccountObjectsResult, error)
 	GetAccountOffers(ctx context.Context, account, ledgerIndex string, limit uint32, marker string) (*service.AccountOffersResult, error)
 	GetAccountTransactionsWithDelegate(ctx context.Context, account string, ledgerMin, ledgerMax int64, limit uint32, marker *relationaldb.AccountTxMarker, forward bool, delegate *relationaldb.AccountTxDelegateFilter) (*service.AccountTxResult, error)
 	GetOwnerInfo(ctx context.Context, account, ledgerIndex string) (*service.OwnerInfoResult, error)

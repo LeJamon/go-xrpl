@@ -354,6 +354,7 @@ func TestLedgerDataLimitClamping(t *testing.T) {
 	}{
 		{input: `{"ledger_index":"current","limit":true}`, limit: 1},
 		{input: `{"ledger_index":"current","limit":false}`, limit: 0},
+		{input: `{"ledger_index":"current","limit":-0}`, limit: 0},
 		{input: `{"ledger_index":"current","limit":2147483647}`, limit: 256},
 	} {
 		t.Run("Integral limit "+tc.input, func(t *testing.T) {
@@ -369,6 +370,9 @@ func TestLedgerDataLimitClamping(t *testing.T) {
 		assert.Nil(t, result)
 		require.NotNil(t, rpcErr)
 		assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
+		assert.Equal(t, "internal", rpcErr.ErrorString)
+		assert.Equal(t, "internal", rpcErr.Type)
+		assert.True(t, rpcErr.IsHandlerException())
 	})
 
 	t.Run("Limit above signed 32-bit range is an internal error", func(t *testing.T) {
@@ -379,6 +383,9 @@ func TestLedgerDataLimitClamping(t *testing.T) {
 		assert.Nil(t, result)
 		require.NotNil(t, rpcErr)
 		assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
+		assert.Equal(t, "internal", rpcErr.ErrorString)
+		assert.Equal(t, "internal", rpcErr.Type)
+		assert.True(t, rpcErr.IsHandlerException())
 	})
 }
 
@@ -513,6 +520,7 @@ func TestLedgerDataTypeFilter(t *testing.T) {
 		`{"ledger_index":"current","type":"MPT_Issuance"}`,
 		`{"ledger_index":"current","type":"account_root"}`,
 		`{"ledger_index":"current","type":"ripple_state"}`,
+		`{"ledger_index":"current","type":"Tic\u212Aet\u0000ignored"}`,
 		`{"ledger_index":"current","type":"unknown"}`,
 		`{"ledger_index":"current","type":"E\u017fcrow\u0000suffix"}`,
 		`{"ledger_index":"current","type":123}`,
@@ -535,6 +543,8 @@ func TestLedgerDataTypeFilter(t *testing.T) {
 			assert.Nil(t, result)
 			require.NotNil(t, rpcErr)
 			assert.Equal(t, "Invalid field 'type', not string.", rpcErr.Message)
+			assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+			assert.Equal(t, "invalidParams", rpcErr.ErrorString)
 		})
 	}
 }
@@ -1062,6 +1072,91 @@ func TestLedgerDataMarkerValidation(t *testing.T) {
 		state := resp["state"].([]any)
 		assert.Equal(t, 2, len(state))
 	})
+
+	for _, marker := range []string{`"zz"`, `"00"`, `""`} {
+		for _, other := range []string{
+			`"binary":"x"`,
+			`"binary":1`,
+			`"limit":"x"`,
+			`"limit":1.5`,
+			`"limit":null`,
+			`"limit":2147483648`,
+			`"type":null`,
+			`"type":"bogus"`,
+			`"type":1`,
+		} {
+			input := `{"ledger_index":"current","marker":` + marker + `,` + other + `}`
+			t.Run("Marker is checked first "+input, func(t *testing.T) {
+				mock := &ledgerDataMock{mockLedgerService: newMockLedgerService()}
+				mock.getLedgerDataFn = func(ledgerIndex string, limit uint32, marker string) (*types.LedgerDataResult, error) {
+					t.Fatalf("service reached with marker %q", marker)
+					return nil, nil
+				}
+				ctx := &types.RpcContext{
+					Context:    context.Background(),
+					Role:       types.RoleAdmin,
+					ApiVersion: types.ApiVersion1,
+					Services:   types.NewTestServiceGraph(&types.ServiceContainer{Ledger: mock}),
+				}
+
+				result, rpcErr := method.Handle(ctx, json.RawMessage(input))
+				assert.Nil(t, result)
+				require.NotNil(t, rpcErr)
+				assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+				assert.Equal(t, "Invalid field 'marker', not valid.", rpcErr.Message)
+			})
+		}
+	}
+
+	t.Run("Lowercase marker is forwarded as the canonical key", func(t *testing.T) {
+		var forwarded string
+		mock := &ledgerDataMock{mockLedgerService: newMockLedgerService()}
+		mock.getLedgerDataFn = func(ledgerIndex string, limit uint32, marker string) (*types.LedgerDataResult, error) {
+			forwarded = marker
+			return newDefaultLedgerDataResult(1, false), nil
+		}
+		ctx := &types.RpcContext{
+			Context:    context.Background(),
+			Role:       types.RoleGuest,
+			ApiVersion: types.ApiVersion1,
+			Services:   types.NewTestServiceGraph(&types.ServiceContainer{Ledger: mock}),
+		}
+
+		input := `{"ledger_index":"current","marker":"` + strings.Repeat("ab", 32) + `"}`
+		result, rpcErr := method.Handle(ctx, json.RawMessage(input))
+		require.Nil(t, rpcErr)
+		require.NotNil(t, result)
+		assert.Equal(t, strings.Repeat("AB", 32), forwarded)
+	})
+
+	for _, tc := range []struct {
+		marker string
+		want   string
+	}{
+		{marker: strings.Repeat("F", 64) + `\u0000zz`, want: strings.Repeat("F", 64)},
+		{marker: `0\u0000`, want: strings.Repeat("0", 64)},
+	} {
+		t.Run("Marker ends at NUL "+tc.marker, func(t *testing.T) {
+			var forwarded string
+			mock := &ledgerDataMock{mockLedgerService: newMockLedgerService()}
+			mock.getLedgerDataFn = func(ledgerIndex string, limit uint32, marker string) (*types.LedgerDataResult, error) {
+				forwarded = marker
+				return newDefaultLedgerDataResult(1, false), nil
+			}
+			ctx := &types.RpcContext{
+				Context:    context.Background(),
+				Role:       types.RoleGuest,
+				ApiVersion: types.ApiVersion1,
+				Services:   types.NewTestServiceGraph(&types.ServiceContainer{Ledger: mock}),
+			}
+
+			input := `{"ledger_index":"current","marker":"` + tc.marker + `","limit":1}`
+			result, rpcErr := method.Handle(ctx, json.RawMessage(input))
+			require.Nil(t, rpcErr)
+			require.NotNil(t, result)
+			assert.Equal(t, tc.want, forwarded)
+		})
+	}
 }
 
 // resultToMapData is a test helper for ledger_data tests
