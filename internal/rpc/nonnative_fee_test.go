@@ -10,19 +10,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSubmitMultisignedNonnativeFeeUsesTypedValidation(t *testing.T) {
+func TestSubmitMultisignedNonnativeFeeCountsAsHandlerException(t *testing.T) {
 	txJSON := validMultisignedTxJSON(t)
 	txJSON["Fee"] = "1/USD/rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"
 
-	ctx := signingEnabledContext(&types.RpcContext{
+	ledger := newMockLedgerServiceSubmit()
+	ledger.serverInfo.ServerState = "full"
+	diagnostics := NewRPCDiagnostics()
+	ctx := &types.RpcContext{
 		Context:    context.Background(),
+		Role:       types.RoleUser,
 		ApiVersion: types.ApiVersion1,
-		Services:   newSubmitTestServices(newMockLedgerServiceSubmit()),
-	})
-	_, rpcErr := (&handlers.SubmitMultisignedMethod{}).Handle(ctx, makeSubmitMultisignedParams(t, txJSON))
+		Services: types.NewTestServiceGraph(&types.ServiceContainer{
+			Ledger:         ledger,
+			RPCDiagnostics: diagnostics,
+		}),
+	}
+	const method = "submit_multisigned"
+	resolution := methodResolution{handler: &handlers.SubmitMultisignedMethod{}, resolved: true}
+	_, rpcErr := dispatchResolvedMethod(ctx.Services, ctx, method, makeSubmitMultisignedParams(t, txJSON), resolution, rpcLog())
 	require.NotNil(t, rpcErr)
 	require.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
 	require.Equal(t, "Internal error.", rpcErr.Message)
+	stats := diagnostics.Snapshot().Methods[method]
+	require.Equal(t, uint64(1), stats.Errored)
+	require.Zero(t, stats.Finished)
 }
 
 func TestSubmitMultisignedNonnativeFeeDoesNotMaskTxnSignature(t *testing.T) {

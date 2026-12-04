@@ -101,9 +101,8 @@ func (m *SubmitMultisignedMethod) Handle(ctx *types.RpcContext, params json.RawM
 
 	feeDrops, err := strconv.ParseInt(transaction.GetCommon().Fee, 10, 64)
 	if err != nil {
-		// Rippled compares the typed fee with XRP zero and reports an internal
-		// error when the currencies are incomparable.
-		return nil, rpcerrors.RpcErrorInternal()
+		// Comparing a non-XRP fee with XRP zero raises a handler exception.
+		return nil, rpcerrors.RpcErrorHandlerException()
 	}
 	if feeDrops <= 0 {
 		return nil, rpcerrors.RpcErrorInvalidParams("Invalid Fee field.  Fees must be greater than zero.")
