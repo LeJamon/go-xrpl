@@ -96,19 +96,6 @@ func (r *inFlightRegistry[T]) removeItem(hash [32]byte) (T, bool) {
 	return item, ok
 }
 
-func (r *inFlightRegistry[T]) removeMatchingItems(match func([32]byte, T) bool) map[[32]byte]T {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	removed := make(map[[32]byte]T)
-	for hash, item := range r.items {
-		if match(hash, item) {
-			delete(r.items, hash)
-			removed[hash] = item
-		}
-	}
-	return removed
-}
-
 func (r *inFlightRegistry[T]) has(hash [32]byte) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()

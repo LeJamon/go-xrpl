@@ -428,6 +428,23 @@ func DecodeLedgerFields(b []byte) (map[string]any, error) {
 	return fields, nil
 }
 
+// DecodeMetadata decodes transaction metadata with generic STObject
+// semantics. A top-level object end marker terminates the object, as it does
+// for rippled's STObject(SerialIter&) constructor.
+func DecodeMetadata(b []byte) (map[string]any, error) {
+	p := serdes.NewBinaryParserAllowOverCap(b, definitions.Get())
+	st := types.NewSTObject(serdes.NewBinarySerializer(serdes.DefaultFieldIDCodec()))
+	value, err := st.ToJSON(p)
+	if err != nil {
+		return nil, err
+	}
+	fields, ok := value.(map[string]any)
+	if !ok {
+		return nil, errors.New("decoded metadata is not an object")
+	}
+	return fields, nil
+}
+
 func validLedgerXRPFields(fields map[string]any, allowOfferPrice bool) bool {
 	for name, field := range fields {
 		switch v := field.(type) {
