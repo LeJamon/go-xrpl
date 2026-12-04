@@ -354,6 +354,7 @@ func TestLedgerDataLimitClamping(t *testing.T) {
 	}{
 		{input: `{"ledger_index":"current","limit":true}`, limit: 1},
 		{input: `{"ledger_index":"current","limit":false}`, limit: 0},
+		{input: `{"ledger_index":"current","limit":-0}`, limit: 0},
 		{input: `{"ledger_index":"current","limit":2147483647}`, limit: 256},
 	} {
 		t.Run("Integral limit "+tc.input, func(t *testing.T) {
@@ -369,6 +370,8 @@ func TestLedgerDataLimitClamping(t *testing.T) {
 		assert.Nil(t, result)
 		require.NotNil(t, rpcErr)
 		assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
+		assert.Equal(t, "internal", rpcErr.ErrorString)
+		assert.Equal(t, "internal", rpcErr.Type)
 	})
 
 	t.Run("Limit above signed 32-bit range is an internal error", func(t *testing.T) {
@@ -379,6 +382,8 @@ func TestLedgerDataLimitClamping(t *testing.T) {
 		assert.Nil(t, result)
 		require.NotNil(t, rpcErr)
 		assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
+		assert.Equal(t, "internal", rpcErr.ErrorString)
+		assert.Equal(t, "internal", rpcErr.Type)
 	})
 }
 
@@ -535,6 +540,8 @@ func TestLedgerDataTypeFilter(t *testing.T) {
 			assert.Nil(t, result)
 			require.NotNil(t, rpcErr)
 			assert.Equal(t, "Invalid field 'type', not string.", rpcErr.Message)
+			assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+			assert.Equal(t, "invalidParams", rpcErr.ErrorString)
 		})
 	}
 }
