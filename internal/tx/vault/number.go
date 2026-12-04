@@ -180,7 +180,8 @@ func sharesToAssetsWithdraw(
 func recoverVaultNumberOverflow(result *ter.Result) {
 	if value := recover(); value != nil {
 		message, _ := value.(string)
-		if strings.HasPrefix(message, "XRPLNumber") && strings.Contains(message, "overflow") || message == "XRPLNumber: divide by zero" {
+		if strings.HasPrefix(message, "XRPLNumber") && strings.Contains(message, "overflow") ||
+			message == "XRPLNumber: divide by zero" || message == "MPT mulRatio overflow" {
 			*result = ter.TecPATH_DRY
 			return
 		}
