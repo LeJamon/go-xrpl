@@ -515,16 +515,6 @@ func enumerateAccountObjects(ctx context.Context, l *ledger.Ledger, accountID [2
 	}
 	wantType := func(t entry.Type) bool { return objTypeID == 0 || t == objTypeID }
 
-	if dirIndex != zero {
-		d, err := l.ReadContext(ctx, keylet.Keylet{Key: dirIndex})
-		if err != nil {
-			return err
-		}
-		if d == nil {
-			return svcerr.ErrInvalidMarker
-		}
-	}
-
 	firstNFTPage := keylet.NFTokenPageMin(accountID).Key
 	iterateNFT := (objTypeID == 0 || objTypeID == entry.TypeNFTokenPage) && dirIndex == zero
 	if iterateNFT && entryIndex != zero {
@@ -586,17 +576,19 @@ func enumerateAccountObjects(ctx context.Context, l *ledger.Ledger, accountID [2
 	}
 
 	root := keylet.OwnerDir(accountID).Key
-	found := false
-	if dirIndex == zero {
+	found := dirIndex == zero
+	if found {
 		dirIndex = root
-		found = true
 	}
 
-	dirData, err := l.ReadContext(ctx, keylet.Keylet{Key: dirIndex})
+	dirData, err := l.ReadContext(ctx, keylet.Keylet{Type: entry.TypeDirectoryNode, Key: dirIndex})
 	if err != nil {
 		return err
 	}
 	if dirData == nil {
+		if !found {
+			return svcerr.ErrInvalidMarker
+		}
 		return nil
 	}
 	dir, err := state.ParseDirectoryNode(dirData)
@@ -662,8 +654,9 @@ func enumerateAccountObjects(ctx context.Context, l *ledger.Ledger, accountID [2
 		if nodeIndex == 0 {
 			return nil
 		}
-		dirIndex = keylet.DirPage(root, nodeIndex).Key
-		dirData, err = l.ReadContext(ctx, keylet.Keylet{Key: dirIndex})
+		nextPage := keylet.DirPage(root, nodeIndex)
+		dirIndex = nextPage.Key
+		dirData, err = l.ReadContext(ctx, nextPage)
 		if err != nil {
 			return err
 		}

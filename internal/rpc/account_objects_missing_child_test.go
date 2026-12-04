@@ -89,6 +89,24 @@ func accountObjectsDirectoryFixture(t *testing.T, missingOnly bool) (*service.Se
 	return svc, ctx, dirs, keys, objects
 }
 
+func TestAccountObjectsMarkerRequiresDirectoryNode(t *testing.T) {
+	_, ctx, _, keys, _ := accountObjectsDirectoryFixture(t, false)
+	_, ownerID, err := addresscodec.DecodeClassicAddressToAccountID(accountObjectsOwner)
+	require.NoError(t, err)
+	for _, directory := range [][32]byte{keylet.Account([20]byte(ownerID)).Key, keys[3]} {
+		for _, suffix := range []string{"", "\x00ignored"} {
+			params, err := json.Marshal(map[string]any{
+				"account": accountObjectsOwner,
+				"marker":  protocol.Hash256Hex(directory) + ",0" + suffix,
+			})
+			require.NoError(t, err)
+			result, rpcErr := (&handlers.AccountObjectsMethod{}).Handle(ctx, params)
+			require.Nil(t, result)
+			require.Equal(t, rpcerrors.RpcErrorInvalidField("marker"), rpcErr)
+		}
+	}
+}
+
 func TestAccountObjectsMissingChildren(t *testing.T) {
 	for _, apiVersion := range []int{types.ApiVersion1, types.ApiVersion2} {
 		for _, tc := range []struct {
