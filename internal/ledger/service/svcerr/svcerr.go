@@ -28,7 +28,7 @@ var (
 
 	// ErrInvalidCredentialFormat flags a credential array item that does not
 	// match the RPC's required string/hash256 shape.
-	ErrInvalidCredentialFormat = errors.New("invalid credential format")
+	ErrInvalidCredentialFormat = fmt.Errorf("%w: invalid credential format", ErrBadCredentials)
 
 	// ErrLedgerEntryNotFound is returned when a ledger_entry lookup
 	// resolves to no matching SLE.

@@ -1912,12 +1912,13 @@ func validateCredentialsOnLedger(ctx context.Context, targetLedger *ledger.Ledge
 	}
 
 	for _, value := range credentials {
-		credHash, ok := parseDepositAuthorizedCredentialID(value)
-		if !ok {
-			return nil, fmt.Errorf("%w: %w", svcerr.ErrInvalidCredentialFormat, svcerr.ErrBadCredentials)
-		}
-		if credHash == ([32]byte{}) {
-			return nil, fmt.Errorf("%w: credentials don't exist", svcerr.ErrBadCredentials)
+		var credHash [32]byte
+		if value != "0" {
+			var err error
+			credHash, err = protocol.Hash256FromHex(value)
+			if err != nil {
+				return nil, svcerr.ErrInvalidCredentialFormat
+			}
 		}
 
 		credKeylet := keylet.CredentialByID(credHash)
@@ -1975,17 +1976,4 @@ func validateCredentialsOnLedger(ctx context.Context, targetLedger *ledger.Ledge
 	})
 
 	return pairs, nil
-}
-
-func parseDepositAuthorizedCredentialID(value string) ([32]byte, bool) {
-	var id [32]byte
-	if value == "0" {
-		return id, true
-	}
-	decoded, err := hex.DecodeString(value)
-	if err != nil || len(decoded) != len(id) {
-		return id, false
-	}
-	copy(id[:], decoded)
-	return id, true
 }

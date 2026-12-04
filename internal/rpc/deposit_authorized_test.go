@@ -899,6 +899,11 @@ func TestDepositAuthorizedCredentialValidation(t *testing.T) {
 				require.NotNil(t, err, "Expected an error but got none")
 				assert.Equal(t, tt.expectedError, err.Message)
 				assert.Equal(t, tt.expectedCode, err.Code)
+				if tt.expectedCode == rpcerrors.RpcBAD_CREDENTIALS {
+					assert.Contains(t, err.Extra, "validated")
+				} else {
+					assert.Empty(t, err.Extra)
+				}
 				assert.Nil(t, resp)
 			} else {
 				require.Nil(t, err, "Unexpected error: %v", err)

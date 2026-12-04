@@ -470,7 +470,7 @@ func TestGetDepositAuthorized_Credentials(t *testing.T) {
 
 	t.Run("first missing credential beats later malformed item", func(t *testing.T) {
 		_, err := svc.GetDepositAuthorized(context.Background(), srcAddr, dstAddr, "current", []string{"0", "00"})
-		if !errors.Is(err, svcerr.ErrBadCredentials) || strings.Contains(err.Error(), "invalid credential format") {
+		if !errors.Is(err, svcerr.ErrBadCredentials) || errors.Is(err, svcerr.ErrInvalidCredentialFormat) {
 			t.Fatalf("want first credential's missing-entry error, got %v", err)
 		}
 	})

@@ -78,14 +78,12 @@ func (m *DepositAuthorizedMethod) Handle(ctx *types.RpcContext, params json.RawM
 	}
 
 	var credentials []string
-	var credentialsEcho []string
-	if credentialsRaw, ok := rawFields["credentials"]; ok {
-		inputs, echo, err := parseCredentialsFormat(credentialsRaw)
-		if err != nil {
-			return nil, err
+	if raw, ok := rawFields["credentials"]; ok {
+		var rpcErr *rpcerrors.RpcError
+		credentials, rpcErr = parseCredentialsFormat(raw)
+		if rpcErr != nil {
+			return nil, rpcErr
 		}
-		credentials = inputs
-		credentialsEcho = echo
 	}
 
 	// The service performs the ledger-side checks (source/destination
@@ -128,41 +126,29 @@ func (m *DepositAuthorizedMethod) Handle(ctx *types.RpcContext, params json.RawM
 	response["deposit_authorized"] = result.DepositAuthorized
 
 	// Echo credentials in response if provided (matches rippled)
-	if len(credentialsEcho) > 0 {
-		response["credentials"] = credentialsEcho
+	if len(credentials) > 0 {
+		response["credentials"] = credentials
 	}
 
 	return response, nil
 }
 
-// parseCredentialsFormat validates only the bounded array shape. Each item is
-// snapshotted with JsonCpp string semantics for the service's ordered
-// string/hex/ledger validation. The second return value is the value echoed in
-// a successful response.
-// Reference: rippled DepositAuthorized.cpp credential parsing loop
-func parseCredentialsFormat(raw json.RawMessage) ([]string, []string, *rpcerrors.RpcError) {
+func parseCredentialsFormat(raw json.RawMessage) ([]string, *rpcerrors.RpcError) {
 	var entries []json.RawMessage
 	if err := json.Unmarshal(raw, &entries); err != nil || len(entries) == 0 {
-		return nil, nil, rpcerrors.RpcErrorExpectedField("credentials",
-			"is non-empty array of CredentialID(hash256)")
+		return nil, rpcerrors.RpcErrorExpectedField("credentials", "is non-empty array of CredentialID(hash256)")
 	}
-
 	if len(entries) > maxCredentialsArraySize {
-		return nil, nil, rpcerrors.RpcErrorExpectedField("credentials", "array too long")
+		return nil, rpcerrors.RpcErrorExpectedField("credentials", "array too long")
 	}
 
-	credentials := make([]string, 0, len(entries))
-	echo := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		value, isString := strictJsonCppString(entry)
-		if !isString {
-			value = ""
-		}
-		credentials = append(credentials, value)
-		echo = append(echo, value)
+	credentials := make([]string, len(entries))
+	for i, entry := range entries {
+		// A non-string becomes the same invalid ID as an empty string. The ledger
+		// checks each ID in order, so an earlier missing credential takes precedence.
+		credentials[i], _ = strictJsonCppString(entry)
 	}
-
-	return credentials, echo, nil
+	return credentials, nil
 }
 
 func (m *DepositAuthorizedMethod) RequiredCondition() types.Condition {
