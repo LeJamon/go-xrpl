@@ -5,6 +5,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // SponsorshipTransfer moves reserve responsibility for an account or one of
@@ -21,6 +22,10 @@ func NewSponsorshipTransfer(account string) *SponsorshipTransfer {
 }
 
 func (s *SponsorshipTransfer) TxType() tx.Type { return tx.TypeSponsorshipTransfer }
+
+func (s *SponsorshipTransfer) hasSponsee() bool {
+	return s.FieldPresent("Sponsee", s.Sponsee != "")
+}
 
 func (s *SponsorshipTransfer) RequiredAmendments() [][32]byte {
 	return [][32]byte{amendment.FeatureSponsor}
@@ -69,7 +74,7 @@ func (s *SponsorshipTransfer) validate(flags tx.ApplyFlags) error {
 		if s.GetCommon().SponsorFlags == nil || *s.GetCommon().SponsorFlags&tx.SpfSponsorReserve == 0 {
 			return ter.Errorf(ter.TemINVALID_FLAG, "reserve sponsorship is required")
 		}
-		if s.Sponsee != "" {
+		if s.hasSponsee() {
 			return ter.Errorf(ter.TemMALFORMED, "Sponsee is not allowed when creating or reassigning")
 		}
 		if s.ObjectID == "" && s.GetCommon().SponsorSignature == nil && flags&tx.TapProposal == 0 {
@@ -100,12 +105,15 @@ func (s *SponsorshipTransfer) PreflightRules(rules *amendment.Rules) error {
 
 func (s *SponsorshipTransfer) sponsee() (string, [20]byte, ter.Result) {
 	account := s.Account
-	if s.Sponsee != "" {
+	if s.hasSponsee() {
 		account = s.Sponsee
 	}
-	accountID, err := state.DecodeAccountID(account)
+	accountID, err := tx.DecodeAccountIDField(account, s.hasSponsee())
 	if err != nil {
 		return account, accountID, ter.TerNO_ACCOUNT
+	}
+	if account == "" {
+		account = protocol.ZeroAccount
 	}
 	return account, accountID, ter.TesSUCCESS
 }
@@ -121,7 +129,7 @@ func (s *SponsorshipTransfer) Preclaim(view tx.ReadOnlyLedgerView, _ tx.EngineCo
 	}
 	sponseeAccount, result := readAccount(view, sponseeID)
 	if result != ter.TesSUCCESS {
-		if s.Sponsee != "" && result == ter.TerNO_ACCOUNT {
+		if s.hasSponsee() && result == ter.TerNO_ACCOUNT {
 			return ter.TerNO_ACCOUNT
 		}
 		return ter.TecINTERNAL
