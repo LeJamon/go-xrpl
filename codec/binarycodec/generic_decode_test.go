@@ -38,12 +38,29 @@ func TestDecodeBytesGenericPreservesRawOverCapAmount(t *testing.T) {
 	require.Equal(t, raw, amount["value"])
 }
 
-func TestDecodeBytesGenericPreservesUnknownTransactionType(t *testing.T) {
-	wire := []byte{0x12, 0x7f, 0xff}
-	decoded, err := DecodeBytesGeneric(wire)
-	require.NoError(t, err)
-	require.Equal(t, 32767, decoded["TransactionType"])
+func TestDecodeBytesGenericPreservesUnknownEnumCodes(t *testing.T) {
+	for _, tt := range []struct {
+		field string
+		wire  []byte
+		want  any
+	}{
+		{"TransactionType", []byte{0x12, 0x7f, 0xff}, 32767},
+		{"LedgerEntryType", []byte{0x11, 0x7f, 0xff}, 32767},
+		{"TransactionResult", []byte{0x03, 0x10, 0x01}, 1},
+		{"PermissionValue", []byte{0x20, 0x34, 0xff, 0xff, 0xff, 0xff}, uint32(0xffffffff)},
+	} {
+		t.Run(tt.field, func(t *testing.T) {
+			decoded, err := DecodeBytesGeneric(tt.wire)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, decoded[tt.field])
 
-	_, err = DecodeBytes(wire)
-	require.Error(t, err)
+			strict, err := DecodeBytes(tt.wire)
+			if tt.field == "PermissionValue" {
+				require.NoError(t, err)
+				require.Equal(t, "4294967295", strict[tt.field])
+			} else {
+				require.Error(t, err)
+			}
+		})
+	}
 }
