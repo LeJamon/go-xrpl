@@ -659,14 +659,8 @@ func applyValidatorReloadContextWithGate(
 	)
 }
 
-// buildTable constructs the live amendment table from the operator's
-// [amendments] config and any persisted runtime votes. Config preferences are
-// applied first, then persisted votes (from the `feature` RPC) override them so
-// runtime changes win across restarts — mirroring rippled, where the FeatureVotes
-// DB takes precedence over the config stanzas. Unknown names are logged and
-// ignored. The returned table owns operator veto/upvote and the enabled/blocked
-// state, and is shared between the ledger service and the consensus adaptor.
-func buildTable(ctx context.Context, cfg config.AmendmentsConfig, repo relationaldb.RepositoryManager, log xrpllog.Logger) *amendment.Table {
+// Persisted votes override the corresponding configured preferences.
+func buildTable(ctx context.Context, cfg config.AmendmentsConfig, repo relationaldb.RepositoryManager, log xrpllog.Logger) (*amendment.Table, error) {
 	t := amendment.NewTable()
 	for _, name := range cfg.Upvote {
 		f := amendment.FeatureByName(name)
@@ -674,7 +668,7 @@ func buildTable(ctx context.Context, cfg config.AmendmentsConfig, repo relationa
 			log.Warn("unknown amendment in [amendments].upvote; ignoring", "name", name)
 			continue
 		}
-		t.UpVote(f.ID)
+		t.LoadVote(f.ID, f.Name, false)
 	}
 	for _, name := range cfg.Veto {
 		f := amendment.FeatureByName(name)
@@ -682,26 +676,24 @@ func buildTable(ctx context.Context, cfg config.AmendmentsConfig, repo relationa
 			log.Warn("unknown amendment in [amendments].veto; ignoring", "name", name)
 			continue
 		}
-		t.Veto(f.ID)
+		t.LoadVote(f.ID, f.Name, true)
 	}
 
 	if repo == nil || repo.Amendment() == nil {
-		return t
+		return t, nil
 	}
 	recs, err := repo.Amendment().LoadAmendmentVotes(ctx)
 	if err != nil {
-		log.Warn("failed to load persisted amendment votes; using config only", "err", err)
-		return t
+		return nil, fmt.Errorf("load persisted amendment votes: %w", err)
 	}
 	for _, rec := range recs {
 		idBytes, derr := hex.DecodeString(rec.Amendment)
 		if derr != nil || len(idBytes) != 32 {
-			log.Warn("skipping malformed persisted amendment vote", "amendment", rec.Amendment)
-			continue
+			return nil, fmt.Errorf("invalid persisted amendment ID %q", rec.Amendment)
 		}
 		var id [32]byte
 		copy(id[:], idBytes)
 		t.LoadVote(id, rec.Name, rec.Vetoed)
 	}
-	return t
+	return t, nil
 }

@@ -21,14 +21,33 @@ func TestBuildTableRestoresPersistedAmendmentVotes(t *testing.T) {
 	record := relationaldb.AmendmentVoteRecord{Amendment: protocol.Hash256Hex(id), Name: "UnregisteredAmendment"}
 	require.NoError(t, store.Amendment().SaveAmendmentVote(ctx, record))
 	require.NoError(t, store.Close())
+	table, err := buildTable(ctx, config.AmendmentsConfig{}, store, xrpllog.Discard())
+	require.Error(t, err)
+	require.Nil(t, table)
 
 	reopened, err := sqlite.NewRepositoryManager(ctx, dir, sqlite.Settings{})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
-	table := buildTable(ctx, config.AmendmentsConfig{}, reopened, xrpllog.Discard())
+	table, err = buildTable(ctx, config.AmendmentsConfig{}, reopened, xrpllog.Discard())
+	require.NoError(t, err)
 	f := table.FeatureByName(record.Name)
 	require.NotNil(t, f)
 	require.Equal(t, id, f.ID)
 	require.False(t, f.IsSupported())
 	require.True(t, table.IsUpVoted(id))
+}
+
+func TestBuildTableConfiguredUnsupportedAmendment(t *testing.T) {
+	const name = "MPTokensV2"
+	id := amendment.FeatureID(name)
+	table, err := buildTable(t.Context(), config.AmendmentsConfig{Upvote: []string{name}}, nil, xrpllog.Discard())
+	require.NoError(t, err)
+	f := table.FeatureByName(name)
+	require.NotNil(t, f)
+	require.Equal(t, id, f.ID)
+	require.True(t, table.IsUpVoted(id))
+
+	table, err = buildTable(t.Context(), config.AmendmentsConfig{Veto: []string{name}}, nil, xrpllog.Discard())
+	require.NoError(t, err)
+	require.Nil(t, table.FeatureByID(id))
 }
