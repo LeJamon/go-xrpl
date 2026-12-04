@@ -723,6 +723,60 @@ func TestRPCMethodNamesAtNUL(t *testing.T) {
 	assert.Equal(t, "invalid", ws["requested"])
 }
 
+func TestHTTPTrailingRawNULUsesCompletedRequest(t *testing.T) {
+	received := make(chan json.RawMessage, 3)
+	server := newHardeningServer(t, time.Second, "capture", &stubHandler{
+		handle: func(_ *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
+			received <- append(json.RawMessage(nil), params...)
+			return map[string]any{"ok": true}, nil
+		},
+	})
+
+	tests := []struct {
+		name       string
+		request    string
+		wantParams string
+	}{
+		{
+			name:       "bare NUL",
+			request:    `{"method":"capture","params":[{"value":"kept"}]}` + "\x00",
+			wantParams: `{"value":"kept"}`,
+		},
+		{
+			name:       "bytes after NUL",
+			request:    `{"method":"capture","params":[{"value":"kept"}]}` + "\x00ignored",
+			wantParams: `{"value":"kept"}`,
+		},
+		{
+			name:       "quoted NUL before sentinel",
+			request:    `{"method":"capture","params":[{"value":"keep` + "\x00" + `tail"}]}` + "\x00ignored",
+			wantParams: `{"value":"keep"}`,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			response := postTransportRegressionRequest(t, server, test.request)
+			require.Equal(t, http.StatusOK, response.Code)
+			require.JSONEq(t, `{"result":{"ok":true,"status":"success"}}`, response.Body.String())
+			select {
+			case params := <-received:
+				assert.JSONEq(t, test.wantParams, string(params))
+			case <-time.After(time.Second):
+				t.Fatal("capture handler was not called")
+			}
+		})
+	}
+
+	for _, request := range []string{
+		`{"method":"capture","params":[{"value":"kept"` + "\x00" + `}]}`,
+		`{"method":"capture","params":[{"value":"kept"}]}trailing` + "\x00",
+	} {
+		response := postTransportRegressionRequest(t, server, request)
+		assert.Equal(t, http.StatusBadRequest, response.Code)
+		assert.Equal(t, unableToParseRequest+"\r\n", response.Body.String())
+	}
+}
+
 func nestedJSONObject(containers int) string {
 	return strings.Repeat(`{"a":`, containers) + `0` + strings.Repeat(`}`, containers)
 }

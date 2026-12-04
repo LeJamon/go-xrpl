@@ -208,15 +208,22 @@ func parseRequestDocument(data []byte) (any, []byte, error) {
 }
 
 // JsonCpp accepts a literal NUL inside a quoted string. Leave bytes following
-// a backslash alone so an invalid escape still fails in the JSON decoder.
+// a backslash untouched so an invalid escape still fails in the JSON decoder;
+// an outside-string NUL is treated as an end-of-input sentinel.
 func escapeRequestNUL(data []byte) []byte {
 	var escaped []byte
 	start := 0
+	inString := false
 	for i := 0; i < len(data); i++ {
 		switch data[i] {
 		case '\\':
 			i++
+		case '"':
+			inString = !inString
 		case 0:
+			if !inString {
+				return append(escaped, data[start:i]...)
+			}
 			escaped = append(escaped, data[start:i]...)
 			escaped = append(escaped, `\u0000`...)
 			start = i + 1
