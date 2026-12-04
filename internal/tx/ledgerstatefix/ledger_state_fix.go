@@ -77,6 +77,10 @@ func NewBookExchangeRateFix(account, bookDirectory string) *LedgerStateFix {
 	}
 }
 
+func (l *LedgerStateFix) hasOwner() bool {
+	return l.FieldPresent("Owner", l.Owner != "")
+}
+
 func (l *LedgerStateFix) TxType() tx.Type {
 	return tx.TypeLedgerStateFix
 }
@@ -100,7 +104,7 @@ func (l *LedgerStateFix) Validate() error {
 	// rippled's preflight order.
 	switch l.LedgerFixType {
 	case LedgerFixTypeNFTokenPageLink:
-		if !l.FieldPresent("Owner", l.Owner != "") {
+		if !l.hasOwner() {
 			return ErrLedgerFixOwnerRequired
 		}
 		if l.BookDirectory != nil {
@@ -129,7 +133,7 @@ func (l *LedgerStateFix) PreflightRules(rules *amendment.Rules) error {
 	if l.BookDirectory == nil {
 		return ErrLedgerFixBookDirRequired
 	}
-	if l.FieldPresent("Owner", l.Owner != "") {
+	if l.hasOwner() {
 		return ErrLedgerFixUnexpectedField
 	}
 	if rules.Enabled(amendment.FeatureFixCleanup3_5_0) {
@@ -162,7 +166,7 @@ func (l *LedgerStateFix) RequiredAmendments() [][32]byte {
 func (l *LedgerStateFix) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) ter.Result {
 	switch l.LedgerFixType {
 	case LedgerFixTypeNFTokenPageLink:
-		ownerID, err := tx.DecodeAccountIDField(l.Owner, l.FieldPresent("Owner", l.Owner != ""))
+		ownerID, err := tx.DecodeAccountIDField(l.Owner, l.hasOwner())
 		if err != nil {
 			return ter.TecOBJECT_NOT_FOUND
 		}
@@ -201,7 +205,7 @@ func (l *LedgerStateFix) Apply(ctx *tx.ApplyContext) ter.Result {
 
 	switch l.LedgerFixType {
 	case LedgerFixTypeNFTokenPageLink:
-		ownerID, err := tx.DecodeAccountIDField(l.Owner, l.FieldPresent("Owner", l.Owner != ""))
+		ownerID, err := tx.DecodeAccountIDField(l.Owner, l.hasOwner())
 		if err != nil {
 			return ter.TecOBJECT_NOT_FOUND
 		}
