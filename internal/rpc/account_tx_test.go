@@ -1117,6 +1117,42 @@ func TestAccountTxForwardReverse(t *testing.T) {
 	})
 }
 
+func TestAccountTxDelegateJsonCppStringBoundaries(t *testing.T) {
+	const account = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	mock := newAccountTxMock()
+	mock.getAccountTransactionsWithDelegateFn = func(_ context.Context, gotAccount string, _, _ int64, _ uint32, _ *types.AccountTxMarker, _ bool, delegate *types.AccountTxDelegateFilter) (*types.AccountTxResult, error) {
+		assert.Equal(t, account, gotAccount)
+		require.NotNil(t, delegate)
+		assert.Equal(t, types.AccountTxDelegateActor, delegate.Role)
+		assert.Equal(t, account, delegate.Counterparty)
+		return &types.AccountTxResult{
+			Account:   account,
+			LedgerMin: 1,
+			LedgerMax: 2,
+			Limit:     200,
+			Validated: true,
+		}, nil
+	}
+	ctx := &types.RpcContext{
+		Context:    context.Background(),
+		Role:       types.RoleGuest,
+		ApiVersion: types.ApiVersion1,
+		Services:   newTestServicesAccountTx(mock),
+	}
+	params, err := json.Marshal(map[string]any{
+		"account": account,
+		"delegate": map[string]any{
+			"delegate_filter": "actor\x00suffix",
+			"counter_party":   account + "\x00suffix",
+		},
+	})
+	require.NoError(t, err)
+
+	result, rpcErr := (&handlers.AccountTxMethod{}).Handle(ctx, params)
+	require.Nil(t, rpcErr)
+	require.NotNil(t, result)
+}
+
 // Marker-Based Pagination Tests
 // Based on rippled AccountTx_test.cpp marker handling
 

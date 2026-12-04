@@ -3154,6 +3154,63 @@ func TestLedgerEntryBridge(t *testing.T) {
 	})
 }
 
+func TestLedgerEntryNestedJsonCppStringBoundaries(t *testing.T) {
+	const lockingDoor = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	const issuingDoor = "rDsbeomae4FXwgQTJp9Rs64Qg9vDiTCdBv"
+	lockingDoorID := ledgerEntryTestAccountID(t, lockingDoor)
+	issuingDoorID := ledgerEntryTestAccountID(t, issuingDoor)
+	bridge := map[string]any{
+		"LockingChainDoor":  lockingDoor + "\x00suffix",
+		"LockingChainIssue": map[string]any{"currency": "XRP\x00suffix"},
+		"IssuingChainDoor":  issuingDoor + "\x00suffix",
+		"IssuingChainIssue": map[string]any{"currency": "USD\x00suffix", "issuer": issuingDoor + "\x00suffix"},
+	}
+	tests := []struct {
+		name    string
+		params  map[string]any
+		wantKey [32]byte
+	}{
+		{
+			name:    "locking side of bridge",
+			params:  map[string]any{"bridge": bridge, "bridge_account": lockingDoor},
+			wantKey: keylet.Bridge(lockingDoorID, [20]byte{}).Key,
+		},
+		{
+			name:    "issuing side of bridge",
+			params:  map[string]any{"bridge": bridge, "bridge_account": issuingDoor},
+			wantKey: keylet.Bridge(issuingDoorID, keylet.CurrencyBytes("USD")).Key,
+		},
+		{
+			name: "ripple state currency",
+			params: map[string]any{"ripple_state": map[string]any{
+				"accounts": []string{lockingDoor, issuingDoor}, "currency": "USD\x00suffix",
+			}},
+			wantKey: keylet.Line(lockingDoorID, issuingDoorID, "USD").Key,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := newMockLedgerEntryService()
+			params := tc.params
+			params["ledger_index"] = "validated"
+			paramsJSON, err := json.Marshal(params)
+			require.NoError(t, err)
+			ctx := &types.RpcContext{
+				Context:    context.Background(),
+				Role:       types.RoleGuest,
+				ApiVersion: types.ApiVersion1,
+				Services:   newLedgerEntryTestServices(mock),
+			}
+
+			result, rpcErr := (&handlers.LedgerEntryMethod{}).Handle(ctx, paramsJSON)
+			require.Nil(t, rpcErr)
+			require.NotNil(t, result)
+			assert.Equal(t, tc.wantKey, mock.lastRequestedKey)
+		})
+	}
+}
+
 // TestLedgerEntryXChainClaimID tests xchain_owned_claim_id entry lookup by hex
 func TestLedgerEntryXChainClaimID(t *testing.T) {
 	mock := newMockLedgerEntryService()

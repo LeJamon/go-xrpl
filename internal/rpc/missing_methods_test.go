@@ -1643,6 +1643,39 @@ func TestAMMInfoMethod(t *testing.T) {
 	t.Run("RequiredRole is Guest", func(t *testing.T) {
 		assert.Equal(t, types.RoleGuest, method.RequiredRole())
 	})
+
+	for _, tc := range []struct {
+		name, params, errorString string
+	}{
+		{
+			name:        "MPT issuance ID suffix is truncated",
+			params:      `{"asset":{"mpt_issuance_id":"00000001B5F762798A53D543A014CAF8B297CFF8F2F937E8\u0000suffix"},"asset2":{"currency":"XRP"}}`,
+			errorString: "actNotFound",
+		},
+		{
+			name:        "currency and issuer suffixes are truncated",
+			params:      `{"asset":{"currency":"USD\u0000suffix","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh\u0000suffix"},"asset2":{"currency":"XRP"}}`,
+			errorString: "actNotFound",
+		},
+		{
+			name:        "AMM account suffix is truncated",
+			params:      `{"amm_account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh\u0000suffix"}`,
+			errorString: "actMalformed",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := &types.RpcContext{
+				Context:    context.Background(),
+				Role:       types.RoleGuest,
+				ApiVersion: types.ApiVersion1,
+				Services:   services,
+			}
+			result, rpcErr := method.Handle(ctx, json.RawMessage(tc.params))
+			assert.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, tc.errorString, rpcErr.ErrorString)
+		})
+	}
 }
 
 type ammInfoTestLedgerService struct {

@@ -506,15 +506,11 @@ func parseAccountTxMarker(raw json.RawMessage) (*types.AccountTxMarker, bool, *r
 }
 
 func parseAccountTxDelegate(raw json.RawMessage) (*types.AccountTxDelegateFilter, *rpcerrors.RpcError) {
-	value, err := decodeAccountTxValue(raw)
-	if err != nil {
+	var delegate map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &delegate); err != nil || delegate == nil {
 		return nil, rpcerrors.RpcErrorInvalidField("delegate")
 	}
-	delegate, ok := value.(map[string]any)
-	if !ok {
-		return nil, rpcerrors.RpcErrorInvalidField("delegate")
-	}
-	filterValue, ok := delegate["delegate_filter"].(string)
+	filterValue, ok := strictJsonCppString(delegate["delegate_filter"])
 	if !ok {
 		return nil, rpcerrors.RpcErrorInvalidField("delegate_filter")
 	}
@@ -530,7 +526,7 @@ func parseAccountTxDelegate(raw json.RawMessage) (*types.AccountTxDelegateFilter
 	}
 
 	if counterpartyValue, present := delegate["counter_party"]; present {
-		counterparty, ok := counterpartyValue.(string)
+		counterparty, ok := strictJsonCppString(counterpartyValue)
 		if !ok {
 			return nil, rpcerrors.RpcErrorInvalidField("counter_party")
 		}
