@@ -268,6 +268,92 @@ func TestFeatureInvalidName(t *testing.T) {
 	}
 }
 
+type featureVoteLedgerService struct {
+	*mockLedgerService
+	table *amendment.Table
+}
+
+func (s *featureVoteLedgerService) Table() *amendment.Table { return s.table }
+
+func (s *featureVoteLedgerService) SetAmendmentVote(_ context.Context, id [32]byte, vetoed bool) error {
+	_, _ = s.table.ApplyVote(id, vetoed)
+	return nil
+}
+
+func TestFeatureUnknownIDPermissionsAndDynamicRecords(t *testing.T) {
+	unknown := [32]byte{0xA1, 0xB2, 0xC3, 0xD4}
+	hexID := strings.ToUpper(hex.EncodeToString(unknown[:]))
+	service := &featureVoteLedgerService{
+		mockLedgerService: newMockLedgerService(),
+		table:             amendment.NewTable(),
+	}
+	services := newTestServices(service)
+	method := &handlers.FeatureMethod{}
+	params, err := json.Marshal(map[string]any{"feature": hexID, "vetoed": true})
+	require.NoError(t, err)
+
+	guestCtx := &types.RpcContext{
+		Context:  context.Background(),
+		Role:     types.RoleGuest,
+		Services: services,
+	}
+	result, rpcErr := method.Handle(guestCtx, params)
+	require.Nil(t, result)
+	require.NotNil(t, rpcErr)
+	assert.Equal(t, rpcerrors.RpcNO_PERMISSION, rpcErr.Code)
+	assert.Equal(t, "noPermission", rpcErr.ErrorString)
+	assert.Nil(t, service.table.FeatureByID(unknown), "guest must not create a dynamic record")
+
+	adminCtx := &types.RpcContext{
+		Context:  context.Background(),
+		Role:     types.RoleAdmin,
+		Services: services,
+	}
+	result, rpcErr = method.Handle(adminCtx, params)
+	require.Nil(t, rpcErr)
+	entry, ok := result.(map[string]any)[hexID].(map[string]any)
+	require.True(t, ok, "veto response must be keyed by the canonical ID")
+	assert.Equal(t, false, entry["enabled"])
+	assert.Equal(t, false, entry["supported"])
+	assert.Equal(t, true, entry["vetoed"])
+	assert.NotContains(t, entry, "name")
+
+	result, rpcErr = method.Handle(adminCtx, nil)
+	require.Nil(t, rpcErr)
+	features := result.(map[string]any)["features"].(map[string]any)
+	assert.Contains(t, features, hexID, "veto-created unknown IDs must be listed")
+
+	fresh := [32]byte{0xE1, 0xF2, 0x03, 0x14}
+	freshHex := strings.ToUpper(hex.EncodeToString(fresh[:]))
+	freshParams, err := json.Marshal(map[string]any{"feature": freshHex, "vetoed": false})
+	require.NoError(t, err)
+	result, rpcErr = method.Handle(adminCtx, freshParams)
+	assert.Nil(t, result)
+	require.NotNil(t, rpcErr)
+	assert.Equal(t, rpcerrors.RpcBAD_FEATURE, rpcErr.Code)
+	assert.Equal(t, "badFeature", rpcErr.ErrorString)
+
+	named := [32]byte{0x21, 0x32, 0x43, 0x54}
+	service.table.LoadVote(named, "DynamicFeature", false)
+	namedHex := strings.ToUpper(hex.EncodeToString(named[:]))
+	result, rpcErr = method.Handle(adminCtx, mapRaw(t, map[string]any{"feature": "DynamicFeature"}))
+	require.Nil(t, rpcErr)
+	namedEntry := result.(map[string]any)[namedHex].(map[string]any)
+	assert.Equal(t, "DynamicFeature", namedEntry["name"])
+
+	result, rpcErr = method.Handle(adminCtx, mapRaw(t, map[string]any{"feature": "dynamicfeature"}))
+	assert.Nil(t, result)
+	require.NotNil(t, rpcErr)
+	assert.Equal(t, rpcerrors.RpcBAD_FEATURE, rpcErr.Code)
+}
+
+func mapRaw(t *testing.T, value map[string]any) json.RawMessage {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	require.NoError(t, err)
+	return encoded
+}
+
 // TestFeatureResponseStructure validates the structure of each feature entry.
 // Based on rippled Feature_test.cpp testNoParams() - validates enabled/supported/vetoed fields
 func TestFeatureResponseStructure(t *testing.T) {

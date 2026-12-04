@@ -285,6 +285,10 @@ type Service struct {
 	// RelationalDB for transaction indexing (nil if not configured)
 	relationalDB relationaldb.RepositoryManager
 
+	// amendmentVoteMu serializes RPC vote transitions and their persistence.
+	amendmentVoteMu       sync.Mutex
+	pendingAmendmentVotes map[[32]byte]relationaldb.AmendmentVoteRecord
+
 	// amendmentTable is the live amendment table folded by each validated flag
 	// ledger (nil disables resync). Has its own internal mutex.
 	amendmentTable *amendment.Table
@@ -610,13 +614,14 @@ func New(cfg Config) (*Service, error) {
 	}
 
 	s := &Service{
-		config:         cfg,
-		logger:         logger.Named(xrpllog.PartitionLedger),
-		configuredFees: configuredFees,
-		nodeStore:      bindNodeStore(cfg.NodeStore),
-		shamapFamily:   cfg.SHAMapFamily,
-		relationalDB:   cfg.RelationalDB,
-		amendmentTable: cfg.Table,
+		config:                cfg,
+		logger:                logger.Named(xrpllog.PartitionLedger),
+		configuredFees:        configuredFees,
+		nodeStore:             bindNodeStore(cfg.NodeStore),
+		shamapFamily:          cfg.SHAMapFamily,
+		relationalDB:          cfg.RelationalDB,
+		amendmentTable:        cfg.Table,
+		pendingAmendmentVotes: make(map[[32]byte]relationaldb.AmendmentVoteRecord),
 		persistenceWorker: persistenceWorker{
 			validatedPersistJobs: make(map[uint32]*persistJob),
 			persistWake:          make(chan struct{}, 1),
@@ -717,23 +722,31 @@ func (s *Service) SetAmendmentVote(ctx context.Context, id [32]byte, vetoed bool
 	if s.amendmentTable == nil {
 		return errors.New("amendment table not configured")
 	}
-	if vetoed {
-		s.amendmentTable.Veto(id)
-	} else {
-		s.amendmentTable.UpVote(id)
+	s.amendmentVoteMu.Lock()
+	defer s.amendmentVoteMu.Unlock()
+	if s.pendingAmendmentVotes == nil {
+		s.pendingAmendmentVotes = make(map[[32]byte]relationaldb.AmendmentVoteRecord)
 	}
+	feature, changed := s.amendmentTable.ApplyVote(id, vetoed)
 	if s.relationalDB == nil || s.relationalDB.Amendment() == nil {
 		return nil
 	}
-	name := ""
-	if f := amendment.FeatureByID(id); f != nil {
-		name = f.Name
+	record, pending := s.pendingAmendmentVotes[id]
+	if changed {
+		record = relationaldb.AmendmentVoteRecord{
+			Amendment: protocol.Hash256Hex(id),
+			Name:      feature.Name,
+			Vetoed:    vetoed,
+		}
+		s.pendingAmendmentVotes[id] = record
+	} else if !pending {
+		return nil
 	}
-	return s.relationalDB.Amendment().SaveAmendmentVote(ctx, relationaldb.AmendmentVoteRecord{
-		Amendment: protocol.Hash256Hex(id),
-		Name:      name,
-		Vetoed:    vetoed,
-	})
+	if err := s.relationalDB.Amendment().SaveAmendmentVote(ctx, record); err != nil {
+		return err
+	}
+	delete(s.pendingAmendmentVotes, id)
+	return nil
 }
 
 // IsAmendmentBlocked reports whether an unsupported amendment has activated,

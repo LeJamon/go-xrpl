@@ -30,6 +30,10 @@ type Table struct {
 	// upVoted tracks amendments explicitly voted for by the operator
 	upVoted map[[32]byte]bool
 
+	// names retains the persisted display name for unknown amendment IDs. The
+	// enabled, vetoed, and upVoted maps remain the source of record presence.
+	names map[[32]byte]string
+
 	// unsupportedEnabled is set once an amendment this build does not support
 	// becomes enabled. Cached counterpart of HasUnsupportedEnabled.
 	// Mirrors rippled's AmendmentTableImpl::unsupportedEnabled_.
@@ -73,6 +77,7 @@ func NewTable() *Table {
 		enabled: make(map[[32]byte]bool),
 		vetoed:  make(map[[32]byte]bool),
 		upVoted: make(map[[32]byte]bool),
+		names:   make(map[[32]byte]string),
 	}
 }
 
@@ -147,6 +152,158 @@ func (t *Table) UpVote(featureID [32]byte) {
 	defer t.mu.Unlock()
 	t.upVoted[featureID] = true
 	delete(t.vetoed, featureID)
+}
+
+// LoadVote restores a persisted operator preference. Down-votes for unknown
+// IDs are ignored, while up-votes create a named dynamic record, matching the
+// FeatureVotes startup behavior in rippled.
+func (t *Table) LoadVote(featureID [32]byte, name string, vetoed bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	feature := FeatureByID(featureID)
+	if feature == nil && !t.hasRecordLocked(featureID) && vetoed {
+		return
+	}
+	if name != "" {
+		t.names[featureID] = name
+	}
+	if vetoed {
+		if feature != nil && feature.Vote == VoteObsolete {
+			return
+		}
+		t.vetoed[featureID] = true
+		delete(t.upVoted, featureID)
+		return
+	}
+	t.upVoted[featureID] = true
+	delete(t.vetoed, featureID)
+}
+
+// ApplyVote performs the feature-RPC vote transition while holding the table
+// lock. It returns the resulting feature (nil when an unknown ID has no state)
+// and whether the effective vote changed, allowing the service to persist only
+// real transitions without a check-then-update race.
+func (t *Table) ApplyVote(featureID [32]byte, vetoed bool) (*Feature, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	feature := t.featureLocked(featureID)
+	if vetoed {
+		if feature == nil {
+			// Rippled's veto first adds an unknown record, then observes that its
+			// default vote is already down; this is intentionally not persisted.
+			t.vetoed[featureID] = true
+			delete(t.upVoted, featureID)
+			return t.featureLocked(featureID), false
+		}
+		if feature.Vote == VoteObsolete {
+			return feature, false
+		}
+		changed := t.upVoted[featureID] ||
+			(!t.vetoed[featureID] && feature.Vote == VoteDefaultYes)
+		t.vetoed[featureID] = true
+		delete(t.upVoted, featureID)
+		return t.featureLocked(featureID), changed
+	}
+
+	if feature == nil || feature.Vote == VoteObsolete || t.upVoted[featureID] ||
+		(!t.vetoed[featureID] && feature.Vote == VoteDefaultYes) {
+		return feature, false
+	}
+	delete(t.vetoed, featureID)
+	t.upVoted[featureID] = true
+	return t.featureLocked(featureID), true
+}
+
+// FeatureByID returns a registered feature or a copy of an unknown feature
+// represented by this table's state maps. Majority-only IDs are not records.
+func (t *Table) FeatureByID(featureID [32]byte) *Feature {
+	if feature := FeatureByID(featureID); feature != nil {
+		return feature
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.featureLocked(featureID)
+}
+
+// FeatureByName returns a registered feature or a dynamic feature with the
+// exact persisted name. Name matching is case-sensitive.
+func (t *Table) FeatureByName(name string) *Feature {
+	if feature := FeatureByName(name); feature != nil {
+		return feature
+	}
+	if name == "" {
+		return nil
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	for id, featureName := range t.names {
+		if featureName == name && t.hasRecordLocked(id) {
+			return &Feature{
+				Name:      name,
+				ID:        id,
+				Supported: SupportedNo,
+				Vote:      VoteDefaultNo,
+			}
+		}
+	}
+	return nil
+}
+
+// Features returns registered and dynamic features in deterministic ID order.
+// The slice and each feature are independent copies.
+func (t *Table) Features() []*Feature {
+	features := AllFeatures()
+	t.mu.RLock()
+	ids := make(map[[32]byte]struct{}, len(t.enabled)+len(t.vetoed)+len(t.upVoted))
+	for id := range t.enabled {
+		ids[id] = struct{}{}
+	}
+	for id := range t.vetoed {
+		ids[id] = struct{}{}
+	}
+	for id := range t.upVoted {
+		ids[id] = struct{}{}
+	}
+	for id := range ids {
+		if FeatureByID(id) != nil {
+			continue
+		}
+		features = append(features, &Feature{
+			Name:      t.names[id],
+			ID:        id,
+			Supported: SupportedNo,
+			Vote:      VoteDefaultNo,
+		})
+	}
+	t.mu.RUnlock()
+	sort.Slice(features, func(i, j int) bool {
+		return bytes.Compare(features[i].ID[:], features[j].ID[:]) < 0
+	})
+	return features
+}
+
+func (t *Table) hasRecordLocked(featureID [32]byte) bool {
+	_, enabled := t.enabled[featureID]
+	_, vetoed := t.vetoed[featureID]
+	_, upVoted := t.upVoted[featureID]
+	return enabled || vetoed || upVoted
+}
+
+func (t *Table) featureLocked(featureID [32]byte) *Feature {
+	if feature := FeatureByID(featureID); feature != nil {
+		return feature
+	}
+	if !t.hasRecordLocked(featureID) {
+		return nil
+	}
+	return &Feature{
+		Name:      t.names[featureID],
+		ID:        featureID,
+		Supported: SupportedNo,
+		Vote:      VoteDefaultNo,
+	}
 }
 
 // IsVetoed returns true if the amendment is vetoed.
@@ -344,6 +501,9 @@ func (t *Table) Clone() *Table {
 	}
 	for id := range t.upVoted {
 		clone.upVoted[id] = true
+	}
+	for id, name := range t.names {
+		clone.names[id] = name
 	}
 	clone.unsupportedEnabled = t.unsupportedEnabled
 	clone.blocked = t.blocked

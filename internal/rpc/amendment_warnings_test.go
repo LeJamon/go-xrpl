@@ -11,6 +11,7 @@ import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
+	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
 	"github.com/LeJamon/go-xrpl/keylet"
@@ -246,6 +247,32 @@ func TestFeatureMajorityFieldEndToEnd(t *testing.T) {
 		otherHex := strings.ToUpper(hex.EncodeToString(other.ID[:]))
 		assert.NotContains(t, features[otherHex].(map[string]any), "majority",
 			"amendment not in majority must omit majority")
+	})
+
+	t.Run("unknown majority is list-only", func(t *testing.T) {
+		unknown := [32]byte{0x91, 0x92, 0x93, 0x94}
+		const unknownClose uint32 = 710_000_000
+		unknownData, err := pseudo.SerializeAmendmentsSLE(&pseudo.AmendmentsSLE{
+			Majorities: []pseudo.MajorityEntry{{Amendment: unknown, CloseTime: unknownClose}},
+		})
+		require.NoError(t, err)
+		unknownMock := &mockFeatureLedger{
+			mockLedgerService: newMockLedgerService(),
+			view:              &stubAmendmentsView{amendmentsData: unknownData},
+		}
+		unknownCtx := *ctx
+		unknownCtx.Services = types.NewTestServiceGraph(&types.ServiceContainer{Ledger: unknownMock})
+		unknownHex := strings.ToUpper(hex.EncodeToString(unknown[:]))
+
+		result, rpcErr := method.Handle(&unknownCtx, nil)
+		require.Nil(t, rpcErr)
+		features := marshalToMap(t, result)["features"].(map[string]any)
+		assert.Equal(t, map[string]any{"majority": float64(unknownClose)}, features[unknownHex])
+
+		result, rpcErr = method.Handle(&unknownCtx, mapRaw(t, map[string]any{"feature": unknownHex}))
+		assert.Nil(t, result)
+		require.NotNil(t, rpcErr)
+		assert.Equal(t, rpcerrors.RpcBAD_FEATURE, rpcErr.Code)
 	})
 }
 

@@ -52,18 +52,35 @@ func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 
 	if !request.Feature.present {
 		allFeatures := amendment.AllFeatures()
+		if tbl != nil {
+			allFeatures = tbl.Features()
+		}
 		features := make(map[string]any, len(allFeatures))
 		for _, f := range allFeatures {
 			hexID := strings.ToUpper(hex.EncodeToString(f.ID[:]))
 			features[hexID] = buildFeatureInfo(f, enabledSet, majorities, tbl, lastVote, ctx.Role.IsAdmin())
+		}
+		for id := range majorities {
+			hexID := strings.ToUpper(hex.EncodeToString(id[:]))
+			if _, present := features[hexID]; present {
+				continue
+			}
+			features[hexID] = map[string]any{"majority": majorities[id]}
 		}
 		return map[string]any{
 			"features": features,
 		}, nil
 	}
 
-	f := resolveFeature(request.Feature.value)
+	f := resolveFeature(request.Feature.value, tbl)
 	if f == nil {
+		return nil, rpcerrors.RpcErrorBadFeature("Feature unknown or invalid.")
+	}
+	knownFeature := amendment.FeatureByID(f.ID)
+	if knownFeature == nil && tbl != nil {
+		knownFeature = tbl.FeatureByID(f.ID)
+	}
+	if knownFeature == nil && !request.Vetoed.present {
 		return nil, rpcerrors.RpcErrorBadFeature("Feature unknown or invalid.")
 	}
 
@@ -78,6 +95,11 @@ func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 		if err := ctrl.SetAmendmentVote(ctx.Context, f.ID, request.Vetoed.value); err != nil {
 			return nil, rpcInternalError("feature: recording amendment vote failed", err)
 		}
+		if current := tbl.FeatureByID(f.ID); current != nil {
+			f = current
+		} else if knownFeature == nil {
+			return nil, rpcerrors.RpcErrorBadFeature("Feature unknown or invalid.")
+		}
 		hexID := strings.ToUpper(hex.EncodeToString(f.ID[:]))
 		return map[string]any{
 			hexID: buildFeatureInfo(f, enabledSet, majorities, tbl, lastVote, ctx.Role.IsAdmin()),
@@ -90,15 +112,28 @@ func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 	}, nil
 }
 
-// resolveFeature looks up an amendment by registry name or 64-char hex ID.
-func resolveFeature(feature string) *amendment.Feature {
+// resolveFeature looks up an amendment by exact registry/table name or a
+// 64-character hex ID. A valid but unrecognized ID is returned as a placeholder
+// so the caller can apply rippled's admin mutation and dynamic-record rules.
+func resolveFeature(feature string, tbl *amendment.Table) *amendment.Feature {
 	if f := amendment.FeatureByName(feature); f != nil {
 		return f
 	}
-	if idBytes, err := hex.DecodeString(feature); err == nil && len(idBytes) == 32 {
-		var id [32]byte
-		copy(id[:], idBytes)
-		return amendment.FeatureByID(id)
+	if tbl != nil {
+		if f := tbl.FeatureByName(feature); f != nil {
+			return f
+		}
+	}
+	if id, ok := parseUint256Hex(feature); ok {
+		if f := amendment.FeatureByID(id); f != nil {
+			return f
+		}
+		if tbl != nil {
+			if f := tbl.FeatureByID(id); f != nil {
+				return f
+			}
+		}
+		return &amendment.Feature{ID: id}
 	}
 	return nil
 }
@@ -166,6 +201,8 @@ func buildFeatureInfo(f *amendment.Feature, enabledSet map[[32]byte]bool, majori
 	var enabled bool
 	if enabledSet != nil {
 		enabled = enabledSet[f.ID]
+	} else if tbl != nil {
+		enabled = tbl.IsEnabled(f.ID)
 	} else {
 		enabled = supported && f.Vote == amendment.VoteDefaultYes
 	}
@@ -215,5 +252,5 @@ func featureVetoed(f *amendment.Feature, tbl *amendment.Table, supported bool) a
 			return false
 		}
 	}
-	return f.Vote == amendment.VoteDefaultNo && supported
+	return f.Vote == amendment.VoteDefaultNo
 }

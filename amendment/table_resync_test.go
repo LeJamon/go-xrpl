@@ -31,6 +31,55 @@ func TestEnable_TracksUnsupported(t *testing.T) {
 	}
 }
 
+func TestUnknownFeatureRecordsUseVoteAndEnableMaps(t *testing.T) {
+	tbl := NewTable()
+	unknown := [32]byte{0xAA, 0xBB, 0xCC, 0xDD}
+
+	if tbl.FeatureByID(unknown) != nil {
+		t.Fatal("an unknown ID without table state must not be addressable")
+	}
+	tbl.Veto(unknown)
+	feature := tbl.FeatureByID(unknown)
+	if feature == nil || feature.Supported != SupportedNo || !tbl.IsVetoed(unknown) {
+		t.Fatalf("veto must create an unsupported dynamic record: %+v", feature)
+	}
+
+	// The public Unveto mutator retains its historical behavior; the RPC path
+	// uses ApplyVote for the persisted up-vote transition.
+	tbl.Unveto(unknown)
+	if tbl.IsVetoed(unknown) || tbl.IsUpVoted(unknown) {
+		t.Fatal("Unveto must clear the public veto without creating an up-vote")
+	}
+
+	const name = "UnknownFeature"
+	named := [32]byte{0x11, 0x22, 0x33, 0x44}
+	tbl.LoadVote(named, name, false)
+	if feature := tbl.FeatureByName(name); feature == nil || feature.ID != named {
+		t.Fatalf("named unknown up-vote not discoverable: %+v", feature)
+	}
+	if tbl.FeatureByName("unknownfeature") != nil {
+		t.Fatal("unknown feature names must be case-sensitive")
+	}
+
+	unknownDown := [32]byte{0x55, 0x66, 0x77, 0x88}
+	tbl.LoadVote(unknownDown, "IgnoredUnknownDown", true)
+	if tbl.FeatureByID(unknownDown) != nil {
+		t.Fatal("a persisted down-vote must not create an unknown record")
+	}
+}
+
+func TestMajorityOnlyUnknownFeatureIsNotAddressable(t *testing.T) {
+	tbl := NewTable()
+	unknown := [32]byte{0x90, 0x91, 0x92, 0x93}
+	tbl.DoValidatedLedger(256, nil, map[[32]byte]uint32{unknown: 1_000_000})
+	if tbl.FeatureByID(unknown) != nil {
+		t.Fatal("majority-only unknown ID must remain a list overlay, not a feature record")
+	}
+	if _, ok := tbl.FirstUnsupportedExpected(); !ok {
+		t.Fatal("unknown majority must still project an unsupported activation time")
+	}
+}
+
 func TestDoValidatedLedger_EnablesAndBlocks(t *testing.T) {
 	tbl := NewTable()
 

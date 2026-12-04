@@ -701,11 +701,7 @@ func buildTable(ctx context.Context, cfg config.AmendmentsConfig, repo relationa
 		}
 		var id [32]byte
 		copy(id[:], idBytes)
-		if rec.Vetoed {
-			t.Veto(id)
-		} else {
-			t.UpVote(id)
-		}
+		t.LoadVote(id, rec.Name, rec.Vetoed)
 	}
 	return t
 }
