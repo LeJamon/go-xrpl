@@ -80,8 +80,8 @@ func (n *NFTokenBurn) Apply(ctx *tx.ApplyContext) ter.Result {
 
 	// Determine the owner
 	var ownerID [20]byte
-	if n.Owner != "" {
-		ownerID, err = state.DecodeAccountID(n.Owner)
+	if n.FieldPresent("Owner", n.Owner != "") {
+		ownerID, err = tx.DecodeAccountIDField(n.Owner, true)
 		if err != nil {
 			return ter.TemINVALID
 		}

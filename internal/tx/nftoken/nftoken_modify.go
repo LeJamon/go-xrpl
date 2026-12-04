@@ -103,8 +103,8 @@ func (n *NFTokenModify) Apply(ctx *tx.ApplyContext) ter.Result {
 	// Determine the owner: if Owner is present use it, otherwise use Account
 	// Reference: rippled NFTokenModify.cpp preclaim:57-58
 	var ownerID [20]byte
-	if n.Owner != "" {
-		ownerID, err = state.DecodeAccountID(n.Owner)
+	if n.FieldPresent("Owner", n.Owner != "") {
+		ownerID, err = tx.DecodeAccountIDField(n.Owner, true)
 		if err != nil {
 			return ter.TemINVALID
 		}
