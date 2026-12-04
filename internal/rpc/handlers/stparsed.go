@@ -391,7 +391,7 @@ func validateHash(value any, path string, size int) (any, string) {
 	if err != nil || len(decoded) != size {
 		return value, fmt.Sprintf("Field '%s' has invalid data.", path)
 	}
-	return value, ""
+	return strings.ToUpper(text), ""
 }
 
 func validateBlob(value any, path string) (any, string) {
@@ -405,7 +405,7 @@ func validateBlob(value any, path string) (any, string) {
 	if _, err := hex.DecodeString(text); err != nil {
 		return value, fmt.Sprintf("Field '%s' has invalid data.", path)
 	}
-	return text, ""
+	return strings.ToUpper(text), ""
 }
 
 func validateAccount(value any, path string) (any, string) {
@@ -545,7 +545,7 @@ func parsePathElement(element map[string]any, name, path string) (map[string]any
 			if [20]byte(mptIssuer) == ([20]byte{}) {
 				return nil, fmt.Sprintf("Field '%s.account' has invalid data.", name)
 			}
-			step[key] = text
+			step[key] = strings.ToUpper(text)
 		default:
 			id, err := parseSerializedAccount(text)
 			if err != nil {

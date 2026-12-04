@@ -738,16 +738,26 @@ func TestSimulatePreservesParsedZeroPathElement(t *testing.T) {
 	fields := map[string]any{
 		"TransactionType": "Payment", "Account": validAccountAddress, "Sequence": 1, "Fee": "10",
 		"Destination": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK", "Amount": "100",
-		"Paths": []any{[]any{map[string]any{"account": "0"}}},
+		"InvoiceID": strings.Repeat("ab", 32),
+		"SendMax": map[string]any{
+			"value": "1", "issuer": validAccountAddress, "currency": "0000000000000000000000004555520000000000",
+		},
+		"Paths": []any{[]any{
+			map[string]any{"account": "0"},
+			map[string]any{"mpt_issuance_id": strings.Repeat("ab", 24)},
+			map[string]any{"currency": "0000000000000000000000005553440000000000"},
+		}},
 	}
 	params, err := json.Marshal(map[string]any{"tx_json": fields})
 	require.NoError(t, err)
 	response, rpcErr := (&handlers.SimulateMethod{}).Handle(ctx, params)
 	require.Nil(t, rpcErr)
 	txJSON := response.(map[string]any)["tx_json"].(map[string]any)
+	assert.Equal(t, strings.Repeat("AB", 32), txJSON["InvoiceID"])
+	assert.Equal(t, "EUR", txJSON["SendMax"].(map[string]any)["currency"])
 	paths, err := json.Marshal(txJSON["Paths"])
 	require.NoError(t, err)
-	assert.JSONEq(t, `[[{"type":0}]]`, string(paths))
+	assert.JSONEq(t, `[[{"type":0},{"type":64,"mpt_issuance_id":"`+strings.Repeat("AB", 24)+`"},{"type":16,"currency":"USD"}]]`, string(paths))
 }
 
 func TestSimulateMethodCanonicalBlobAndHashProjection(t *testing.T) {

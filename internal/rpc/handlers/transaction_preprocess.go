@@ -11,6 +11,7 @@ import (
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	binarycodecdefs "github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
+	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/internal/tx"
@@ -195,7 +196,7 @@ func flattenCanonicalTransaction(transaction tx.Transaction, source map[string]a
 	}
 	tx.PopulateRequiredWireFields(flat, transaction.GetCommon())
 	mergeExplicitEmptyFields(flat, source)
-	flat = normalizeJSONContainers(flat).(map[string]any)
+	flat = canonicalTransactionJSON(flat).(map[string]any)
 	return flat, nil
 }
 
@@ -207,22 +208,27 @@ func encodeCanonicalTransaction(fields map[string]any) (string, error) {
 	return strings.ToUpper(hex.EncodeToString(encoded)), nil
 }
 
-func normalizeJSONContainers(value any) any {
+func canonicalTransactionJSON(value any) any {
 	switch value := value.(type) {
 	case map[string]any:
+		if currency, ok := value["currency"].(string); ok && len(currency) == 40 {
+			if raw, err := hex.DecodeString(currency); err == nil {
+				value["currency"], _ = binarytypes.DecodeCurrencyCode(raw)
+			}
+		}
 		for field, child := range value {
-			value[field] = normalizeJSONContainers(child)
+			value[field] = canonicalTransactionJSON(child)
 		}
 		return value
 	case []any:
 		for i, child := range value {
-			value[i] = normalizeJSONContainers(child)
+			value[i] = canonicalTransactionJSON(child)
 		}
 		return value
 	case []map[string]any:
 		result := make([]any, len(value))
 		for i, child := range value {
-			result[i] = normalizeJSONContainers(child)
+			result[i] = canonicalTransactionJSON(child)
 		}
 		return result
 	default:
