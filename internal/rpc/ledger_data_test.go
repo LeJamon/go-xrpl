@@ -26,7 +26,7 @@ type ledgerDataMock struct {
 }
 
 type selectedLedgerDataReader struct {
-	*mockLedgerReader
+	types.LedgerReader
 	getLedgerDataFn func(ctx context.Context, limit uint32, marker string) (*types.LedgerDataResult, error)
 }
 
@@ -34,39 +34,23 @@ func (r *selectedLedgerDataReader) GetLedgerData(ctx context.Context, limit uint
 	return r.getLedgerDataFn(ctx, limit, marker)
 }
 
-type ledgerDataReader struct {
-	types.LedgerReader
-	owner       *ledgerDataMock
-	ledgerIndex string
-}
-
-func (r ledgerDataReader) GetLedgerData(ctx context.Context, limit uint32, marker string) (*types.LedgerDataResult, error) {
-	if r.owner.getLedgerDataFn != nil {
-		return r.owner.getLedgerDataFn(r.ledgerIndex, limit, marker)
-	}
-	return r.owner.mockLedgerService.GetLedgerData(ctx, r.ledgerIndex, limit, marker)
-}
-
 func (m *ledgerDataMock) GetLedgerBySequence(seq uint32) (types.LedgerReader, error) {
-	var (
-		reader types.LedgerReader
-		err    error
-	)
-	if m.getLedgerBySequenceFn != nil {
-		reader, err = m.getLedgerBySequenceFn(seq)
-	} else {
-		reader, err = m.mockLedgerService.GetLedgerBySequence(seq)
+	lookup := m.getLedgerBySequenceFn
+	if lookup == nil {
+		lookup = m.mockLedgerService.GetLedgerBySequence
 	}
-	if err != nil {
-		return nil, err
+	reader, err := lookup(seq)
+	if err != nil || reader == nil {
+		return reader, err
 	}
 	if _, ok := reader.(types.LedgerDataSource); ok {
 		return reader, nil
 	}
-	return ledgerDataReader{
+	return &selectedLedgerDataReader{
 		LedgerReader: reader,
-		owner:        m,
-		ledgerIndex:  strconv.FormatUint(uint64(reader.Sequence()), 10),
+		getLedgerDataFn: func(ctx context.Context, limit uint32, marker string) (*types.LedgerDataResult, error) {
+			return m.GetLedgerData(ctx, strconv.FormatUint(uint64(seq), 10), limit, marker)
+		},
 	}, nil
 }
 
@@ -81,7 +65,7 @@ func TestLedgerDataUsesSelectedReaderForPage(t *testing.T) {
 	var selectedHash [32]byte
 	selectedHash[0] = 0xA1
 	selected := &selectedLedgerDataReader{
-		mockLedgerReader: &mockLedgerReader{seq: 3, hash: selectedHash},
+		LedgerReader: &mockLedgerReader{seq: 3, hash: selectedHash},
 		getLedgerDataFn: func(ctx context.Context, limit uint32, marker string) (*types.LedgerDataResult, error) {
 			require.NoError(t, ctx.Err())
 			require.Equal(t, uint32(1), limit)
@@ -115,6 +99,9 @@ func TestLedgerDataUsesSelectedReaderForPage(t *testing.T) {
 	require.Nil(t, rpcErr)
 	response := resultToMapData(t, result)
 	assert.Equal(t, handlers.FormatLedgerHash(selectedHash), response["ledger_hash"])
+	state := response["state"].([]any)
+	require.Len(t, state, 1)
+	assert.Equal(t, strings.Repeat("B", 64), state[0].(map[string]any)["index"])
 }
 
 // newDefaultLedgerDataResult creates a default LedgerDataResult for testing

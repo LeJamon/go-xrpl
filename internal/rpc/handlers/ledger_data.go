@@ -126,12 +126,11 @@ func (m *LedgerDataMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 		"ledger_hash":  FormatLedgerHash(targetLedger.Hash()),
 		"ledger_index": targetLedger.Sequence(),
 		"state":        state,
-		"validated":    result.Validated,
+		"validated":    lookupValidated,
 	}
 	if !targetLedger.IsClosed() {
 		response["ledger_current_index"] = targetLedger.Sequence()
 	}
-	response["validated"] = lookupValidated
 
 	// Include ledger header info on first query (when no marker was provided)
 	if !hasMarker {
