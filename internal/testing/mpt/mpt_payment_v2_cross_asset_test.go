@@ -44,9 +44,10 @@ func TestMPTPathFindRanksPathsWithinSendMax(t *testing.T) {
 		{jtx.NewAccount("eve"), "GBP", 1_000, 500},
 		{jtx.NewAccount("frank"), "JPY", 50, 75},
 	}
-	holders := []*jtx.Account{bob}
-	for _, market := range markets {
-		holders = append(holders, market.maker)
+	holders := make([]*jtx.Account, 1+len(markets))
+	holders[0] = bob
+	for i, market := range markets {
+		holders[i+1] = market.maker
 	}
 	env.FundAmount(alice, uint64(jtx.XRP(10_000)))
 	token := mpt.NewMPTTester(t, env, gateway, mpt.MPTInit{Holders: holders})
