@@ -15,6 +15,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/sign"
+	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 )
 
 // SubmitMethod handles the submit RPC method.
@@ -52,6 +53,10 @@ func (m *SubmitMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (re
 
 		parsed, txParseErr := tx.ParseFromBinary(rawBlob)
 		if txParseErr != nil {
+			if resultErr, ok := ter.AsResultError(txParseErr); ok &&
+				resultErr.Code == ter.TemMALFORMED && resultErr.Detail == "transaction length invalid" {
+				return nil, rpcerrors.RpcErrorInvalidTransaction("Transaction length invalid")
+			}
 			return nil, rpcerrors.RpcErrorInvalidTransaction(txParseErr.Error())
 		}
 		canonicalBlobBytes := parsed.GetRawBytes()

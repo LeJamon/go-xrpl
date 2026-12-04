@@ -215,6 +215,28 @@ func TestSubmitMethodRawBlobInvalidTransactionEnvelope(t *testing.T) {
 	assert.Zero(t, mock.submitCalls)
 }
 
+func TestSubmitMethodRawBlobLengthException(t *testing.T) {
+	for _, blob := range []string{"0", "a", "F"} {
+		t.Run(blob, func(t *testing.T) {
+			mock := newMockLedgerServiceSubmit()
+			ctx := &types.RpcContext{
+				Context: context.Background(),
+				Role:    types.RoleUser, ApiVersion: types.ApiVersion2,
+				Services: newSubmitTestServices(mock),
+			}
+			params, err := json.Marshal(map[string]any{"tx_blob": blob})
+			require.NoError(t, err)
+
+			result, rpcErr := (&handlers.SubmitMethod{}).Handle(ctx, params)
+			assert.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, "invalidTransaction", rpcErr.ErrorString)
+			assert.Equal(t, "Transaction length invalid", rpcErr.ErrorException)
+			assert.Zero(t, mock.submitCalls)
+		})
+	}
+}
+
 func TestSubmitMethodRawBlobSignatureAdmissionAcrossLedgerModes(t *testing.T) {
 	for _, standalone := range []bool{false, true} {
 		t.Run(fmt.Sprintf("standalone=%t", standalone), func(t *testing.T) {
@@ -1454,6 +1476,35 @@ func TestSubmitMethodOptionalParams(t *testing.T) {
 			tc.validateResp(t, resp)
 		})
 	}
+}
+
+func TestSubmitMethodSignatureTargetCredentialPrecedence(t *testing.T) {
+	mock := newMockLedgerServiceSubmit()
+	ctx := &types.RpcContext{
+		Context: context.Background(),
+		Role:    types.RoleUser, ApiVersion: types.ApiVersion1,
+		Services: newSubmitSigningTestServices(mock),
+	}
+	params := json.RawMessage(`{
+		"tx_json": {
+			"TransactionType": "Payment",
+			"Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+			"Destination": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
+			"Amount": "1",
+			"Fee": "10",
+			"Sequence": 1,
+			"SigningPubKey": ""
+		},
+		"offline": true,
+		"signature_target": true
+	}`)
+
+	result, rpcErr := (&handlers.SubmitMethod{}).Handle(ctx, params)
+	assert.Nil(t, result)
+	require.NotNil(t, rpcErr)
+	assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+	assert.Equal(t, "Missing field 'secret'.", rpcErr.Message)
+	assert.Zero(t, mock.submitCalls)
 }
 
 // TestSubmitMethodSigningCredentials tests the sign-and-submit path:
