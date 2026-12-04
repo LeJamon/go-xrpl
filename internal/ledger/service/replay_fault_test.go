@@ -674,3 +674,45 @@ func recordTestReplayFault(store *replayfault.Store, fault replayfault.Fault) er
 	}
 	return store.FailReplay(id, fault)
 }
+
+func TestReplayFaultQuorumAuthenticationSurvivesRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fault.json")
+	svc := replayFaultService(t, path)
+	parent := svc.GetClosedLedger()
+	target := replayFaultTarget(t, parent, false)
+	evidence := replayEvidence{Parent: parent.Header(), Target: target.Header(), Fees: parent.Fees(), ParentSnapshot: true}
+	raw, err := json.Marshal(evidence)
+	require.NoError(t, err)
+	require.NoError(t, recordTestReplayFault(svc.replayFaults, replayfault.Fault{Class: replayfault.ExecutionDisagreement, ParentHash: parent.Hash(), TargetHash: target.Hash(), Sequence: target.Sequence(), Message: "previous engine disagreed", Evidence: raw}))
+	fault := svc.replayFaults.Snapshot()
+	_, err = svc.captureReplayParent(context.Background(), fault.ID, parent)
+	require.NoError(t, err)
+	require.ErrorContains(t, svc.RevalidateReplayFault(context.Background(), fault.ID), "lacks trusted-validation authentication")
+
+	svc.AuthenticateReplayFault(target.Sequence(), [32]byte{0x01})
+	require.False(t, svc.replayFaults.Snapshot().Authenticated)
+	svc.AuthenticateReplayFault(target.Sequence(), target.Hash())
+	require.True(t, svc.replayFaults.Snapshot().Authenticated)
+	svc.Stop()
+
+	restarted := replayFaultService(t, path)
+	require.True(t, restarted.ReplayBlocked())
+	require.NoError(t, restarted.RevalidateReplayFault(context.Background(), fault.ID))
+	require.False(t, restarted.ReplayBlocked())
+}
+
+func TestReplayFaultAuthenticatedByQuorumBeforeFailure(t *testing.T) {
+	svc := replayFaultService(t, filepath.Join(t.TempDir(), "fault.json"))
+	parent := svc.GetClosedLedger()
+	target := replayFaultTarget(t, parent, true)
+	svc.AuthenticateReplayFault(target.Sequence(), target.Hash())
+	replay, err := inbound.NewStoredLedgerReplay(parent, target, nil)
+	require.NoError(t, err)
+	_, err = svc.ApplyReplay(context.Background(), replay, mustReplayEngineConfig(t, svc, parent), false)
+	require.Error(t, err)
+	require.True(t, svc.replayFaults.Snapshot().Authenticated)
+	require.Eventually(t, func() bool {
+		f := svc.replayFaults.Snapshot()
+		return f != nil && f.Class == replayfault.ExecutionDisagreement && f.Authenticated
+	}, progressTimeout, time.Millisecond)
+}

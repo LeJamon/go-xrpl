@@ -47,6 +47,10 @@ type Fault struct {
 	CreatedAt           time.Time       `json:"created_at"`
 	Evidence            json.RawMessage `json:"evidence,omitempty"`
 	Attempts            int             `json:"attempts"`
+	// Authenticated records that trusted validators reached quorum on
+	// TargetHash. Once set it is never cleared, so recovery does not depend
+	// on validations that have since expired.
+	Authenticated bool `json:"authenticated,omitempty"`
 }
 
 // RecoveryProgress describes the current or most recent explicit
@@ -157,6 +161,15 @@ type recoveryState struct {
 	RecoveryProgress
 }
 
+// quorumWindow bounds how many recent quorum-validated ledgers are kept so a
+// replay that fails shortly after its target was validated is authenticated.
+const quorumWindow = 256
+
+type quorumLedger struct {
+	seq  uint32
+	hash [32]byte
+}
+
 // Store durably records at most one unresolved replay fault. Its zero value is
 // usable as an in-memory store; Open is preferred when loading persisted state.
 type Store struct {
@@ -177,6 +190,11 @@ type Store struct {
 	generation     uint64
 	recovery       recoveryState
 	persistenceErr error
+
+	// quorumMu guards quorum independently of journal I/O so validation
+	// dispatch never waits on a durable write. Lock order: mu, then quorumMu.
+	quorumMu sync.Mutex
+	quorum   [quorumWindow]quorumLedger
 }
 
 // Open loads a fault store. An empty path creates an in-memory store. A
@@ -247,6 +265,7 @@ func (s *Store) BeginReplay(fault Fault) (string, error) {
 	}
 	normalized.Class = Unclassified
 	normalized.Message = "replay transition interrupted before verification completed"
+	normalized.Authenticated = normalized.Authenticated || s.quorumValidated(normalized.Sequence, normalized.TargetHash)
 	if err := s.persistLocked(&normalized); err != nil {
 		s.fault = &normalized
 		s.blocked = true
@@ -284,12 +303,51 @@ func (s *Store) FailReplay(id string, fault Fault) error {
 	if fault.Evidence == nil {
 		fault.Evidence = intent.Evidence
 	}
+	fault.Authenticated = fault.Authenticated || intent.Authenticated
 	s.fault = cloneFault(&fault)
 	s.pending = nil
 	s.blocked = true
 	s.generation++
+	// Publish before consulting the quorum window: a concurrent Authenticate
+	// has either recorded its ledger already or will observe this fault.
+	s.publishLocked()
+	s.fault.Authenticated = s.fault.Authenticated || s.quorumValidated(s.fault.Sequence, s.fault.TargetHash)
 	s.persistenceErr = s.persistLocked(s.fault)
 	return s.persistenceErr
+}
+
+// Authenticate records that trusted validators reached quorum on hash at seq
+// and marks a matching unresolved fault authenticated. It does not invalidate
+// a recovery in flight, because authentication only adds trust.
+func (s *Store) Authenticate(seq uint32, hash [32]byte) error {
+	if s == nil || seq == 0 || hash == ([32]byte{}) {
+		return nil
+	}
+	s.quorumMu.Lock()
+	s.quorum[seq%quorumWindow] = quorumLedger{seq: seq, hash: hash}
+	s.quorumMu.Unlock()
+	if fault := s.observed().Fault; fault == nil || fault.Authenticated || fault.Sequence != seq || fault.TargetHash != hash {
+		return nil
+	}
+
+	s.lockState()
+	defer s.unlockState()
+	if s.fault == nil || s.fault.Authenticated || s.fault.Sequence != seq || s.fault.TargetHash != hash {
+		return nil
+	}
+	s.fault.Authenticated = true
+	if err := s.persistLocked(s.fault); err != nil {
+		s.persistenceErr = err
+		return err
+	}
+	s.persistenceErr = nil
+	return nil
+}
+
+func (s *Store) quorumValidated(seq uint32, hash [32]byte) bool {
+	s.quorumMu.Lock()
+	defer s.quorumMu.Unlock()
+	return seq != 0 && s.quorum[seq%quorumWindow] == (quorumLedger{seq: seq, hash: hash})
 }
 
 // CompleteReplay clears an intent only after its transition was verified.
@@ -384,6 +442,7 @@ func (s *Store) Update(id string, fault Fault) error {
 	next.CreatedAt = s.fault.CreatedAt
 	next.Attempts = s.fault.Attempts
 	next.AcquisitionAttempts = max(next.AcquisitionAttempts, s.fault.AcquisitionAttempts)
+	next.Authenticated = next.Authenticated || s.fault.Authenticated
 	if next.BlockedReason == "" {
 		next.BlockedReason = s.fault.BlockedReason
 	}
