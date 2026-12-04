@@ -220,8 +220,8 @@ func TestFeatureMajorityFieldEndToEnd(t *testing.T) {
 
 		resp := marshalToMap(t, result)
 		feature := resp[didHex].(map[string]any)
-		require.Contains(t, feature, "majority", "amendment in majority must report majority")
-		assert.Equal(t, float64(majorityClose), feature["majority"])
+		assert.NotContains(t, feature, "majority")
+		assert.Equal(t, float64(majorityClose), resp["majority"])
 		assert.Equal(t, false, feature["enabled"], "DID is not in the enabled set")
 	})
 
@@ -237,7 +237,7 @@ func TestFeatureMajorityFieldEndToEnd(t *testing.T) {
 
 		// A different, not-in-majority amendment must omit the field entirely.
 		var other *amendment.Feature
-		for _, f := range amendment.AllFeatures() {
+		for _, f := range amendment.SupportedFeatures() {
 			if f.ID != did.ID {
 				other = f
 				break
@@ -247,6 +247,16 @@ func TestFeatureMajorityFieldEndToEnd(t *testing.T) {
 		otherHex := strings.ToUpper(hex.EncodeToString(other.ID[:]))
 		assert.NotContains(t, features[otherHex].(map[string]any), "majority",
 			"amendment not in majority must omit majority")
+	})
+
+	t.Run("a closed ledger ahead of validation cannot supply majority", func(t *testing.T) {
+		closed := *mock.mockLedgerService
+		closed.closedLedgerIndex++
+		c := *ctx
+		c.Services = newTestServices(&mockFeatureLedger{mockLedgerService: &closed, view: mock.view})
+		result, rpcErr := method.Handle(&c, json.RawMessage(`{"feature":"DID"}`))
+		require.Nil(t, rpcErr)
+		require.NotContains(t, marshalToMap(t, result), "majority")
 	})
 
 	t.Run("unknown majority is list-only", func(t *testing.T) {

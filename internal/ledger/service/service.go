@@ -614,14 +614,13 @@ func New(cfg Config) (*Service, error) {
 	}
 
 	s := &Service{
-		config:                cfg,
-		logger:                logger.Named(xrpllog.PartitionLedger),
-		configuredFees:        configuredFees,
-		nodeStore:             bindNodeStore(cfg.NodeStore),
-		shamapFamily:          cfg.SHAMapFamily,
-		relationalDB:          cfg.RelationalDB,
-		amendmentTable:        cfg.Table,
-		pendingAmendmentVotes: make(map[[32]byte]relationaldb.AmendmentVoteRecord),
+		config:         cfg,
+		logger:         logger.Named(xrpllog.PartitionLedger),
+		configuredFees: configuredFees,
+		nodeStore:      bindNodeStore(cfg.NodeStore),
+		shamapFamily:   cfg.SHAMapFamily,
+		relationalDB:   cfg.RelationalDB,
+		amendmentTable: cfg.Table,
 		persistenceWorker: persistenceWorker{
 			validatedPersistJobs: make(map[uint32]*persistJob),
 			persistWake:          make(chan struct{}, 1),
@@ -724,11 +723,12 @@ func (s *Service) SetAmendmentVote(ctx context.Context, id [32]byte, vetoed bool
 	}
 	s.amendmentVoteMu.Lock()
 	defer s.amendmentVoteMu.Unlock()
-	if s.pendingAmendmentVotes == nil {
-		s.pendingAmendmentVotes = make(map[[32]byte]relationaldb.AmendmentVoteRecord)
-	}
 	feature, changed := s.amendmentTable.ApplyVote(id, vetoed)
-	if s.relationalDB == nil || s.relationalDB.Amendment() == nil {
+	if s.relationalDB == nil {
+		return nil
+	}
+	repo := s.relationalDB.Amendment()
+	if repo == nil {
 		return nil
 	}
 	record, pending := s.pendingAmendmentVotes[id]
@@ -738,11 +738,14 @@ func (s *Service) SetAmendmentVote(ctx context.Context, id [32]byte, vetoed bool
 			Name:      feature.Name,
 			Vetoed:    vetoed,
 		}
-		s.pendingAmendmentVotes[id] = record
 	} else if !pending {
 		return nil
 	}
-	if err := s.relationalDB.Amendment().SaveAmendmentVote(ctx, record); err != nil {
+	if err := repo.SaveAmendmentVote(ctx, record); err != nil {
+		if s.pendingAmendmentVotes == nil {
+			s.pendingAmendmentVotes = make(map[[32]byte]relationaldb.AmendmentVoteRecord)
+		}
+		s.pendingAmendmentVotes[id] = record
 		return err
 	}
 	delete(s.pendingAmendmentVotes, id)

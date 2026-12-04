@@ -49,10 +49,10 @@ func TestFeatureNoParams(t *testing.T) {
 	features := resp["features"].(map[string]any)
 
 	// There should be at least some features registered
-	allFeatures := amendment.AllFeatures()
+	allFeatures := amendment.SupportedFeatures()
 	require.Greater(t, len(allFeatures), 0, "There should be at least some features")
 	assert.Equal(t, len(allFeatures), len(features),
-		"All registered features should be returned")
+		"All supported features should be returned")
 
 	// Verify each feature has the expected structure
 	for hexID, featureData := range features {
@@ -129,7 +129,7 @@ func TestFeatureSingleLookupByName(t *testing.T) {
 	}
 
 	// Pick the first feature from the registry to test with
-	allFeatures := amendment.AllFeatures()
+	allFeatures := amendment.SupportedFeatures()
 	require.Greater(t, len(allFeatures), 0, "Need at least one feature for test")
 	testFeature := allFeatures[0]
 
@@ -183,7 +183,7 @@ func TestFeatureSingleLookupByHexID(t *testing.T) {
 	}
 
 	// Pick a feature and use its hex ID
-	allFeatures := amendment.AllFeatures()
+	allFeatures := amendment.SupportedFeatures()
 	require.Greater(t, len(allFeatures), 0, "Need at least one feature for test")
 	testFeature := allFeatures[0]
 
@@ -345,6 +345,18 @@ func TestFeatureUnknownIDPermissionsAndDynamicRecords(t *testing.T) {
 	assert.Nil(t, result)
 	require.NotNil(t, rpcErr)
 	assert.Equal(t, rpcerrors.RpcBAD_FEATURE, rpcErr.Code)
+}
+
+func TestFeatureFieldNamesAndEmbeddedNUL(t *testing.T) {
+	method := &handlers.FeatureMethod{}
+	ctx := &types.RpcContext{Role: types.RoleGuest, Services: newTestServices(newMockLedgerService())}
+	result, rpcErr := method.Handle(ctx, json.RawMessage(`{"Feature":false}`))
+	require.Nil(t, rpcErr)
+	require.Contains(t, result, "features")
+
+	result, rpcErr = method.Handle(ctx, json.RawMessage(`{"feature":"DID\u0000suffix","VETOED":true}`))
+	require.Nil(t, rpcErr)
+	require.Contains(t, result, strings.ToUpper(hex.EncodeToString(amendment.FeatureDID[:])))
 }
 
 func mapRaw(t *testing.T, value map[string]any) json.RawMessage {
