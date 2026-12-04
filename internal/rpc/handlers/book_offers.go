@@ -235,9 +235,7 @@ func sameBookAsset(a types.Amount, aIssuer [20]byte, b types.Amount, bIssuer [20
 }
 
 // readAndValidateIssuer decodes the issuer field for one side of the book and
-// runs the rippled cross-checks (BookOffers.cpp:98-129 / :131-162). Returns
-// the canonical issuer string for downstream callers and the decoded AccountID
-// for canonical-form comparisons (e.g. badMarket).
+// runs the rippled cross-checks (BookOffers.cpp:98-129 / :131-162).
 func readAndValidateIssuer(inner map[string]json.RawMessage, currency string, isPay bool) (string, [20]byte, *rpcerrors.RpcError) {
 	makeErr := rpcerrors.RpcErrorDstIsrMalformed
 	field := "taker_gets.issuer"

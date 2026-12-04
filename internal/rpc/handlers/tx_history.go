@@ -61,7 +61,6 @@ func (m *TxHistoryMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 		}
 
 		decoded["hash"] = hashStr
-		// API v1 exposes both names for the containing ledger.
 		if tx.LedgerIndex != 0 {
 			decoded["inLedger"] = tx.LedgerIndex
 			decoded["ledger_index"] = tx.LedgerIndex
@@ -82,7 +81,6 @@ func (m *TxHistoryMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 		"txs":   txs,
 	}
 	if len(txs) == 0 {
-		// The wire format uses null for an empty page.
 		response["txs"] = nil
 	}
 

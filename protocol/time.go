@@ -7,9 +7,7 @@ import (
 const closeTimeISOLayout = "2006-01-02T15:04:05Z"
 
 // closeTimeHumanLayout matches rippled's to_string(NetClock::time_point)
-// (include/xrpl/basics/chrono.h): the close time is converted to a
-// nanosecond system_clock time_point before date::format("%Y-%b-%d %T %Z"),
-// so %T always prints nine fractional digits.
+// (include/xrpl/basics/chrono.h) on Linux.
 const closeTimeHumanLayout = "2006-Jan-02 15:04:05.000000000 UTC"
 
 // RippleSeconds converts a wall-clock time to seconds since the XRPL epoch.

@@ -17,9 +17,7 @@ func BuildAccountTxPage(opName string, options AccountTxPageOptions, scanned []T
 
 	if options.Delegate == nil {
 		// rippled accountTxPage (Node.cpp:1109-1238): the marker names the
-		// first row of the next page. The query starts at the marker
-		// inclusively, rows are skipped until the marker row itself is seen,
-		// and the row after the last returned one becomes the new marker.
+		// first row of the next page.
 		if options.Marker != nil && (len(scanned) == 0 || !isAccountTxMarkerRow(scanned[0], *options.Marker)) {
 			return result, nil
 		}
