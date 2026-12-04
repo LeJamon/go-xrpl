@@ -271,8 +271,8 @@ func (ws *WebSocketServer) deliver(wsConn *websocketConnection, data []byte) {
 func resolveWSCommand(m map[string]any) (string, bool) {
 	cmdValue, cmdPresent := m["command"]
 	methodValue, methodPresent := m["method"]
-	cmd, cmdOK := cmdValue.(string)
-	method, methodOK := methodValue.(string)
+	cmd, cmdOK := rpcMethodString(cmdValue)
+	method, methodOK := rpcMethodString(methodValue)
 	if (cmdPresent && !cmdOK) || (methodPresent && !methodOK) {
 		return "", false
 	}

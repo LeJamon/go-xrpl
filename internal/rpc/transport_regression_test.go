@@ -704,6 +704,24 @@ func TestRPCMemberNamesAtNUL(t *testing.T) {
 	assert.Equal(t, "invalid", ws["requested"])
 }
 
+func TestRPCMethodNamesAtNUL(t *testing.T) {
+	server := newHardeningServer(t, time.Second, "ping", &stubHandler{})
+	response := postTransportRegressionRequest(t, server, "{\"method\":\"ping\x00tail\"}")
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `{"result":{"ok":true,"status":"success"}}`, response.Body.String())
+
+	response = postTransportRegressionRequest(t, server, `{"method":"batch\u0000tail","params":[{"method":"ping\u0000suffix"}]}`)
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `[{"result":{"ok":true,"status":"success"}}]`, response.Body.String())
+
+	response = postTransportRegressionRequest(t, server, `{"Method\u0000tail":"ping"}`)
+	require.Equal(t, http.StatusBadRequest, response.Code)
+	assert.Equal(t, "Null method\r\n", response.Body.String())
+
+	ws := callManifestWebSocket(t, nil, `{"command":"manifest\u0000one","method":"manifest\u0000two","public_key":"invalid"}`)
+	assert.Equal(t, "invalid", ws["requested"])
+}
+
 func nestedJSONObject(containers int) string {
 	return strings.Repeat(`{"a":`, containers) + `0` + strings.Repeat(`}`, containers)
 }

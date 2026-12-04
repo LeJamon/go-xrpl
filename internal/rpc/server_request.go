@@ -31,28 +31,19 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Decode the method up front and keep params as raw JSON: a batch envelope
-	// carries params as an array of full request objects, while a single
-	// request carries a one-element array, and rippled inspects the method
-	// before deciding which shape params must take (ServerHandler.cpp:638-649).
-	// rippled answers a malformed single request with an HTTP 400, not a 200 +
-	// JSON-RPC envelope (ServerHandler.cpp:629-635, :764-808): an unparseable
-	// body, then the method field validated for the same three malformed shapes
-	// the batch path distinguishes. The bodies are application/json (rippled's
-	// HTTPReply quirk), not Go's http.Error text/plain default.
 	value, body, err := parseRequestDocument(body)
-	if _, ok := value.(map[string]any); err != nil || !ok {
+	object, ok := value.(map[string]any)
+	if err != nil || !ok {
 		writePlainHTTPError(w, http.StatusBadRequest, unableToParseRequest)
 		return
 	}
-	var request map[string]json.RawMessage
-	if err := json.Unmarshal(body, &request); err != nil {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
 		writePlainHTTPError(w, http.StatusBadRequest, unableToParseRequest)
 		return
 	}
-
-	var method string
-	_ = json.Unmarshal(request["method"], &method)
+	rawParams := fields["params"]
+	method, methodErr := httpMethodField(object["method"])
 
 	portCtx := GetPortContext(r.Context())
 	peerIP := remoteAddrIP(r.RemoteAddr)
@@ -78,7 +69,7 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 		// A JSON null params leaves elements nil with no error, which rippled
 		// rejects as "not an array"; an empty [] unmarshals to a non-nil empty
 		// slice and is accepted.
-		if err := json.Unmarshal(request["params"], &elements); err != nil || elements == nil {
+		if err := json.Unmarshal(rawParams, &elements); err != nil || elements == nil {
 			writePlainHTTPError(w, http.StatusBadRequest, "Malformed batch request")
 			return
 		}
@@ -101,9 +92,9 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	role := roleForRequest(peerIP, user, roleParamsFromRawParams(request["params"]), portCtx)
+	role := roleForRequest(peerIP, user, roleParamsFromRawParams(rawParams), portCtx)
 	apiVersion := types.DefaultApiVersion
-	if version, present := apiVersionFromSingleParams(request["params"]); present {
+	if version, present := apiVersionFromSingleParams(rawParams); present {
 		apiVersion = version
 	}
 	versionCtx := newRpcContext(dispatchCtx, role, apiVersion, clientIP, s.loadPeerSource(), s.services, s, s.urlSubscriptions)
@@ -124,8 +115,6 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	defer ctx.ResourceAdmission.Finish(resource.FeeExceptionRPC(), method)
 
-	var methodErr string
-	method, methodErr = decodeMethodField(request["method"])
 	if methodErr != "" {
 		chargeLoad(ctx, method, resource.FeeMalformedRPC(), rpcLog())
 		writePlainHTTPError(w, http.StatusBadRequest, methodErr)
@@ -134,9 +123,9 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 
 	// XRPL JSON-RPC uses params as an array with a single object.
 	params := json.RawMessage("{}")
-	if len(request["params"]) > 0 && !rawJSONNull(request["params"]) {
+	if len(rawParams) > 0 && !rawJSONNull(rawParams) {
 		var arr []json.RawMessage
-		if err := json.Unmarshal(request["params"], &arr); err != nil || len(arr) != 1 {
+		if err := json.Unmarshal(rawParams, &arr); err != nil || len(arr) != 1 {
 			chargeLoad(ctx, method, resource.FeeMalformedRPC(), rpcLog())
 			writePlainHTTPError(w, http.StatusBadRequest, "params unparseable")
 			return
@@ -323,16 +312,18 @@ func writePlainHTTPError(w http.ResponseWriter, status int, content string) {
 	}
 }
 
-// decodeMethodField validates the HTTP-single "method" field the same way the
-// batch path does, mirroring rippled's three distinct messages
-// (ServerHandler.cpp:764-808): a missing/null method → "Null method", a
-// non-string method → "method is not string", an empty string → "method is
-// empty". On success it returns the method name and an empty errMsg.
-func decodeMethodField(raw json.RawMessage) (method string, errMsg string) {
-	if len(raw) == 0 || string(raw) == "null" {
+func rpcMethodString(value any) (string, bool) {
+	text, ok := value.(string)
+	prefix, _, _ := strings.Cut(text, "\x00")
+	return prefix, ok
+}
+
+func httpMethodField(value any) (method string, errMsg string) {
+	if value == nil {
 		return "", "Null method"
 	}
-	if err := json.Unmarshal(raw, &method); err != nil {
+	method, ok := rpcMethodString(value)
+	if !ok {
 		return "", "method is not string"
 	}
 	if method == "" {
