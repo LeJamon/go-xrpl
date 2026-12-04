@@ -68,7 +68,7 @@ func (m *mockLedgerServiceSimulate) TransactionRules() *amendment.Rules {
 	return m.transactionRules
 }
 
-func (m *mockLedgerServiceSimulate) SimulateTransaction(txJSON []byte) (*types.SubmitResult, error) {
+func (m *mockLedgerServiceSimulate) SimulateTransaction(_ tx.Transaction) (*types.SubmitResult, error) {
 	if m.simulateError != nil {
 		return nil, m.simulateError
 	}

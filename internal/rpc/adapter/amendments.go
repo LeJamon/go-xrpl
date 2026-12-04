@@ -10,12 +10,7 @@ import (
 )
 
 // SimulateTransaction runs a transaction against a snapshot without committing
-func (a *LedgerServiceAdapter) SimulateTransaction(txJSON []byte) (*types.SubmitResult, error) {
-	transaction, err := tx.ParseJSON(txJSON)
-	if err != nil {
-		return malformedSubmitResult(), nil
-	}
-
+func (a *LedgerServiceAdapter) SimulateTransaction(transaction tx.Transaction) (*types.SubmitResult, error) {
 	result, err := a.backend().SimulateTransaction(transaction)
 	if err != nil {
 		return internalSubmitResult(), nil

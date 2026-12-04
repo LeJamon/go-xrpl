@@ -205,12 +205,8 @@ func (m *SimulateMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (
 		return nil, rpcInternalError("simulate: transaction encoding failed", err)
 	}
 	canonicalHash := CalculateTxHash(canonicalBlob)
-	txJSON, err := json.Marshal(canonicalMap)
-	if err != nil {
-		return nil, rpcInternalError("simulate: transaction marshaling failed", err)
-	}
 
-	result, err := ctx.Services.LedgerMutation().SimulateTransaction(txJSON)
+	result, err := ctx.Services.LedgerMutation().SimulateTransaction(parsedTx)
 	if err != nil {
 		return nil, rpcInternalError("simulate: transaction simulation failed", err)
 	}
