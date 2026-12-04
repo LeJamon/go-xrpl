@@ -18,30 +18,23 @@ type SubmitMultisignedMethod struct{ baseHandler }
 
 func (m *SubmitMultisignedMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
 	setLoadHeavy(ctx)
-	var request struct {
-		TxJson          json.RawMessage `json:"tx_json"`
-		FailHard        bool            `json:"fail_hard,omitempty"`
-		SignatureTarget json.RawMessage `json:"signature_target"`
-	}
-
-	if err := parseParams(params, &request); err != nil {
+	var fields map[string]json.RawMessage
+	if err := parseParams(params, &fields); err != nil {
 		return nil, err
 	}
-
-	if len(request.TxJson) == 0 {
+	rawTxJSON, ok := fields["tx_json"]
+	if !ok {
 		return nil, rpcerrors.RpcErrorMissingField("tx_json")
+	}
+	txMap, rpcErr := decodeTransactionJSON(rawTxJSON)
+	if rpcErr != nil {
+		return nil, rpcErr
 	}
 
 	if err := requireLedgerService(ctx.Services); err != nil {
 		return nil, err
 	}
 	rules := transactionRulesForContext(ctx)
-
-	// Parse the transaction JSON
-	txMap, parseErr := decodeTransactionJSON(request.TxJson)
-	if parseErr != nil {
-		return nil, parseErr
-	}
 
 	// --- checkMultiSignFields (rippled TransactionSign.cpp:1032-1057) ---
 
@@ -58,7 +51,7 @@ func (m *SubmitMultisignedMethod) Handle(ctx *types.RpcContext, params json.RawM
 	if !spkPresent {
 		return nil, rpcerrors.RpcErrorMissingField("tx_json.SigningPubKey")
 	}
-	if len(request.SignatureTarget) == 0 {
+	if _, hasTarget := fields["signature_target"]; !hasTarget {
 		if rpcErr := checkEmptySigningPubKey(signingPubKey); rpcErr != nil {
 			return nil, rpcErr
 		}
@@ -152,7 +145,7 @@ func (m *SubmitMultisignedMethod) Handle(ctx *types.RpcContext, params json.RawM
 	// Route fail_hard submissions through the optional surface so they
 	// are not held or relayed on non-apply. Mirrors rippled
 	// NetworkOPs.cpp:1685-1689 (`!enforceFailHard`).
-	result, submitErr := submitWithFailHard(ctx.Services.LedgerMutation(), txJSON, txBlob, request.FailHard)
+	result, submitErr := submitWithFailHard(ctx.Services.LedgerMutation(), txJSON, txBlob, jsonCppBoolRaw(fields["fail_hard"]))
 	if submitErr != nil {
 		return nil, rpcTransactionSubmissionError("submit_multisigned: transaction submission failed", submitErr)
 	}
