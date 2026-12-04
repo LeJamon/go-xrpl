@@ -829,9 +829,6 @@ func ownerDirAfter(
 		}
 		markerHint := uint64(0)
 		if markerNode != "" {
-			// DecodeBytesAllowOverCap emits UInt64 fields as canonical hexadecimal
-			// strings. Keep the error path for malformed decoded data even though
-			// valid serialized ledger entries cannot produce one.
 			markerHint, err = strconv.ParseUint(markerNode, 16, 64)
 			if err != nil {
 				return "", found, err
@@ -962,7 +959,6 @@ func (s *Service) GetAccountChannels(ctx context.Context, account string, destin
 			hasDestFilter = true
 		}
 
-		// Default an unset limit; the caller (handler ClampLimit) owns the upper bound.
 		if limit == 0 {
 			limit = 200
 		}

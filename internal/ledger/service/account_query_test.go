@@ -41,9 +41,6 @@ func insertLineRaw(t *testing.T, svc *Service, lowAddr, highAddr, currency, rawB
 	lowLimitAmt, _ := state.NewIssuedAmountFromDecimalString(lowLimit, currency, lowAddr)
 	highLimitAmt, _ := state.NewIssuedAmountFromDecimalString(highLimit, currency, highAddr)
 	lineKey := keylet.Line(lowID, highID, currency)
-	// A trust line is linked into both parties' owner directories, which the
-	// owner-directory query paths (account_lines, account_objects,
-	// gateway_balances, account_currencies) walk.
 	lowPage, err := state.DirInsert(svc.openLedger, keylet.OwnerDir(lowID), lineKey.Key, false, nil)
 	if err != nil {
 		t.Fatalf("low owner dir insert: %v", err)

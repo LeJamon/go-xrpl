@@ -19,8 +19,6 @@ import (
 // entries owned by the account, with type and deletion_blockers_only filters.
 type AccountObjectsMethod struct{ baseHandler }
 
-// deletionBlockerFilter matches rippled's deletionBlockers[] in
-// doAccountObjects (AccountObjects.cpp).
 var deletionBlockerFilter = []entry.Type{
 	entry.TypeCheck,
 	entry.TypeEscrow,
@@ -144,7 +142,6 @@ func (m *AccountObjectsMethod) Handle(ctx *types.RpcContext, params json.RawMess
 		return nil, rpcInternalError("account_objects: ledger query failed", err)
 	}
 
-	// Build account_objects array with deserialized fields.
 	objects := make([]map[string]any, 0, len(result.AccountObjects))
 	for _, obj := range result.AccountObjects {
 		decoded, err := deserializeLedgerEntry(obj.Data)
