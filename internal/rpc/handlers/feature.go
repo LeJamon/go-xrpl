@@ -49,12 +49,39 @@ func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 	if ctrl != nil {
 		tbl = ctrl.Table()
 	}
-	var lastVote *amendment.LastVote
-	if tbl != nil {
-		lastVote = tbl.LastVote()
+	isAdmin := ctx.Role.IsAdmin()
+	var id [32]byte
+	if hasFeature {
+		if f := tbl.FeatureByName(name); f != nil {
+			id = f.ID
+		}
+		if id == ([32]byte{}) {
+			var ok bool
+			if id, ok = parseUint256Hex(name); !ok {
+				return nil, rpcerrors.RpcErrorBadFeature("Feature unknown or invalid.")
+			}
+		}
+		if veto, ok := fields["vetoed"]; ok {
+			if !isAdmin {
+				return nil, rpcerrors.RpcErrorNoPermission("feature")
+			}
+			if ctrl == nil || tbl == nil {
+				return nil, rpcerrors.RpcErrorNotSupported("amendment voting is not available on this server")
+			}
+			if err := ctrl.SetAmendmentVote(ctx.Context, id, jsonCppBoolRaw(veto)); err != nil {
+				logRpcError("feature: recording amendment vote failed", err)
+				return nil, rpcerrors.RpcErrorHandlerException()
+			}
+		}
 	}
 
-	isAdmin := ctx.Role.IsAdmin()
+	var lastVote *amendment.LastVote
+	if tbl != nil {
+		tbl = tbl.Clone()
+		if isAdmin {
+			lastVote = tbl.LastVote()
+		}
+	}
 	if !hasFeature {
 		allFeatures := tbl.Features()
 		features := make(map[string]any, len(allFeatures))
@@ -71,29 +98,6 @@ func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 			entry["majority"] = closeTime
 		}
 		return map[string]any{"features": features}, nil
-	}
-
-	var id [32]byte
-	if f := tbl.FeatureByName(name); f != nil {
-		id = f.ID
-	}
-	if id == ([32]byte{}) {
-		var ok bool
-		if id, ok = parseUint256Hex(name); !ok {
-			return nil, rpcerrors.RpcErrorBadFeature("Feature unknown or invalid.")
-		}
-	}
-	if veto, ok := fields["vetoed"]; ok {
-		if !isAdmin {
-			return nil, rpcerrors.RpcErrorNoPermission("feature")
-		}
-		if ctrl == nil || tbl == nil {
-			return nil, rpcerrors.RpcErrorNotSupported("amendment voting is not available on this server")
-		}
-		if err := ctrl.SetAmendmentVote(ctx.Context, id, jsonCppBoolRaw(veto)); err != nil {
-			logRpcError("feature: recording amendment vote failed", err)
-			return nil, rpcerrors.RpcErrorHandlerException()
-		}
 	}
 
 	f := tbl.FeatureByID(id)

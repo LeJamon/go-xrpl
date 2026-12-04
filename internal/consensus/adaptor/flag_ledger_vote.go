@@ -183,8 +183,23 @@ func (a *Adaptor) runAmendmentVote(
 	votes := make(map[amendmentvote.Amendment]int, len(rawVotes))
 	maps.Copy(votes, rawVotes)
 
-	features := a.amendmentTable.Features()
-	stances := a.currentAmendmentStances(features)
+	table := a.amendmentTable
+	if table != nil {
+		table = table.Clone()
+	}
+	features := table.Features()
+	stances := a.amendmentStances
+	if table != nil {
+		stances = make(map[amendmentvote.Amendment]amendmentvote.Stance, len(features))
+		for _, f := range features {
+			switch {
+			case f.Vote == amendment.VoteObsolete:
+				stances[f.ID] = amendmentvote.VoteObsolete
+			case table.IsUpVoted(f.ID), f.Vote == amendment.VoteDefaultYes && !f.Retired && !table.IsVetoed(f.ID):
+				stances[f.ID] = amendmentvote.VoteUp
+			}
+		}
+	}
 	known := make(map[amendmentvote.Amendment]bool, len(features))
 	for _, feature := range features {
 		known[feature.ID] = true

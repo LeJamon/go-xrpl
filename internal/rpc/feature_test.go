@@ -268,13 +268,17 @@ func TestFeatureInvalidName(t *testing.T) {
 
 type featureVoteLedgerService struct {
 	*mockLedgerService
-	table *amendment.Table
+	table     *amendment.Table
+	afterVote func()
 }
 
 func (s *featureVoteLedgerService) Table() *amendment.Table { return s.table }
 
 func (s *featureVoteLedgerService) SetAmendmentVote(_ context.Context, id [32]byte, vetoed bool) error {
 	_, _ = s.table.ApplyVote(id, vetoed)
+	if s.afterVote != nil {
+		s.afterVote()
+	}
 	return nil
 }
 
@@ -307,6 +311,11 @@ func TestFeatureUnknownIDPermissionsAndDynamicRecords(t *testing.T) {
 		Role:     types.RoleAdmin,
 		Services: services,
 	}
+	service.afterVote = func() {
+		service.table.SetLastVote(&amendment.LastVote{
+			TrustedValidations: 3, Votes: map[[32]byte]int{unknown: 2},
+		})
+	}
 	result, rpcErr = method.Handle(adminCtx, params)
 	require.Nil(t, rpcErr)
 	entry, ok := result.(map[string]any)[hexID].(map[string]any)
@@ -314,6 +323,8 @@ func TestFeatureUnknownIDPermissionsAndDynamicRecords(t *testing.T) {
 	assert.Equal(t, false, entry["enabled"])
 	assert.Equal(t, false, entry["supported"])
 	assert.Equal(t, true, entry["vetoed"])
+	assert.Equal(t, 2, entry["count"])
+	assert.Equal(t, 3, entry["validations"])
 	assert.NotContains(t, entry, "name")
 
 	result, rpcErr = method.Handle(adminCtx, nil)
