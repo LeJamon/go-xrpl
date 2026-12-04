@@ -457,7 +457,8 @@ func replayDeltaResponseBytes(resp *message.ReplayDeltaResponse) uint64 {
 }
 
 func replayResponseSize(headerBytes, count, transactionBytes int) uint64 {
-	return replayDeltaResponseFixedBytes + uint64(headerBytes) + 2*uint64(transactionBytes) + replayDeltaDecodedTxBytes*uint64(count)
+	// The SHAMap item, the original leaf, and the canonical tx plus metadata each own their bytes.
+	return replayDeltaResponseFixedBytes + uint64(headerBytes) + 3*uint64(transactionBytes) + replayDeltaDecodedTxBytes*uint64(count)
 }
 
 // PreparedReplayResponse is an immutable, independently verified replay

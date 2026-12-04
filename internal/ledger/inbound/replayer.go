@@ -139,6 +139,9 @@ func (r *Replayer) PrepareReplayResponse(ctx context.Context, resp *message.Repl
 }
 
 func (r *Replayer) PrepareReplayFrame(ctx context.Context, frame *message.ReplayDeltaView) (*PreparedReplayResponse, error) {
+	if frame == nil {
+		return nil, malformedReplay("nil response")
+	}
 	size := replayResponseSize(len(frame.Response.LedgerHeader), frame.TransactionCount, frame.TransactionBytes)
 	return r.prepareReplay(ctx, &frame.Response, size, frame.TransactionCount, frame.Transactions)
 }
