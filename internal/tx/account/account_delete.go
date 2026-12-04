@@ -13,6 +13,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 type AccountDelete struct {
@@ -55,6 +56,10 @@ func (a *AccountDelete) CheckExtraFeatures(rules *amendment.Rules) error {
 	return nil
 }
 
+func (a *AccountDelete) hasDestination() bool {
+	return a.FieldPresent("Destination", a.Destination != "")
+}
+
 func (a *AccountDelete) Validate() error {
 	return a.validate(nil)
 }
@@ -67,8 +72,8 @@ func (a *AccountDelete) validate(rules *amendment.Rules) error {
 	if err := a.BaseTx.Validate(); err != nil {
 		return err
 	}
-	if a.Destination == "" {
-		return ter.Errorf(ter.TemDST_NEEDED, "Destination is required")
+	if !a.hasDestination() {
+		return tx.CheckDestRequired(a.Destination)
 	}
 	if a.Account == a.Destination {
 		return ter.Errorf(ter.TemDST_IS_SRC, "cannot delete account to self")
@@ -96,7 +101,11 @@ func (a *AccountDelete) Apply(ctx *tx.ApplyContext) ter.Result {
 	)
 
 	rules := ctx.Rules()
-	destAccount, destID, result := ctx.LookupAccount(a.Destination)
+	destination := a.Destination
+	if destination == "" && a.hasDestination() {
+		destination = protocol.ZeroAccount
+	}
+	destAccount, destID, result := ctx.LookupAccount(destination)
 	if result != ter.TesSUCCESS {
 		return result
 	}

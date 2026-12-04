@@ -48,13 +48,17 @@ func (c *CheckCreate) GetFlagsMask(rules *amendment.Rules) uint32 {
 	return tx.TfUniversalMask
 }
 
+func (c *CheckCreate) hasDestination() bool {
+	return c.FieldPresent("Destination", c.Destination != "")
+}
+
 func (c *CheckCreate) Validate() error {
 	if err := c.BaseTx.Validate(); err != nil {
 		return err
 	}
 
-	if c.Destination == "" {
-		return ter.Errorf(ter.TemDST_NEEDED, "Destination is required")
+	if !c.hasDestination() {
+		return tx.CheckDestRequired(c.Destination)
 	}
 
 	// Cannot create check to self
@@ -124,7 +128,7 @@ func (c *CheckCreate) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfi
 	if err != nil {
 		return ter.TemBAD_SRC_ACCOUNT
 	}
-	destID, err := state.DecodeAccountID(c.Destination)
+	destID, err := tx.DecodeAccountIDField(c.Destination, c.hasDestination())
 	if err != nil {
 		return ter.TemINVALID
 	}
@@ -202,7 +206,7 @@ func (c *CheckCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 		"sendMax", c.SendMax,
 	)
 
-	destID, err := state.DecodeAccountID(c.Destination)
+	destID, err := tx.DecodeAccountIDField(c.Destination, c.hasDestination())
 	if err != nil {
 		return ter.TemINVALID
 	}
