@@ -1081,6 +1081,7 @@ func TestLedgerDataMarkerValidation(t *testing.T) {
 			`"limit":1.5`,
 			`"limit":null`,
 			`"limit":2147483648`,
+			`"type":null`,
 			`"type":"bogus"`,
 			`"type":1`,
 		} {
