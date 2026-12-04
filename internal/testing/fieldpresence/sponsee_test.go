@@ -59,3 +59,30 @@ func TestSponsorshipTransferPresentEmptySponsee(t *testing.T) {
 		})
 	}
 }
+
+func TestSponsorshipSetPresentEmptyPartyIsZeroAccount(t *testing.T) {
+	for _, field := range []string{"Sponsee", "CounterpartySponsor"} {
+		t.Run(field, func(t *testing.T) {
+			env := jtx.NewTestEnv(t)
+			alice := jtx.NewAccount("sponsorship-alice")
+			env.Fund(alice)
+			env.Close()
+			beforeBalance, beforeSequence := env.Balance(alice), env.Seq(alice)
+
+			set := sponsortx.NewSponsorshipSet(alice.Address)
+			if field == "Sponsee" {
+				fee := txcore.NewXRPAmount(1)
+				set.FeeAmountDelta = &fee
+			} else {
+				set.SetFlags(sponsortx.SponsorshipSetFlagDelete)
+			}
+			set.SetPresentFields(map[string]bool{field: true})
+			result := env.SubmitSignedBinary(set)
+
+			jtx.RequireTxClaimed(t, result, "tecNO_DST")
+			require.Equal(t, beforeSequence+1, env.Seq(alice))
+			require.Equal(t, beforeBalance-env.BaseFee(), env.Balance(alice))
+			require.Equal(t, uint32(0), env.OwnerCount(alice))
+		})
+	}
+}
