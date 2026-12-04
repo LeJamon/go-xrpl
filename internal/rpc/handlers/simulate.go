@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strconv"
 	"strings"
 
@@ -93,16 +92,9 @@ func (m *SimulateMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (
 		}
 	}
 	var txJsonMap map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(requestJSON))
-	decoder.UseNumber()
-	if err := decoder.Decode(&txJsonMap); err != nil || txJsonMap == nil {
+	if err := decodeTransactionJSON(requestJSON, &txJsonMap); err != nil || txJsonMap == nil {
 		return nil, rpcerrors.RpcErrorExpectedField("tx_json", "object")
 	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		return nil, rpcerrors.RpcErrorExpectedField("tx_json", "object")
-	}
-	normalizeTransactionStrings(txJsonMap, requestJSON)
 
 	// Basic sanity checks for transaction shape (matching rippled getTxJsonFromParams).
 	if _, ok := txJsonMap["TransactionType"]; !ok {

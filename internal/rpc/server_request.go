@@ -40,8 +40,8 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 	// body, then the method field validated for the same three malformed shapes
 	// the batch path distinguishes. The bodies are application/json (rippled's
 	// HTTPReply quirk), not Go's http.Error text/plain default.
-	body, document, err := decodeRPCDocument(body)
-	if _, ok := document.(map[string]any); err != nil || !ok {
+	value, body, err := parseRequestDocument(body)
+	if _, ok := value.(map[string]any); err != nil || !ok {
 		writePlainHTTPError(w, http.StatusBadRequest, unableToParseRequest)
 		return
 	}
@@ -199,86 +199,20 @@ func decodeJSONUseNumber(data []byte, target any) error {
 	}
 	return nil
 }
-
-// Keep the original number tokens for handlers that distinguish integer and real
-// parameters. Only strings need rewriting when JsonCpp's C-string prefix is shorter.
-func decodeRPCDocument(data []byte) ([]byte, any, error) {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	changed := false
-	value, err := readRPCValue(decoder, 0, &changed)
+func parseRequestDocument(data []byte) (any, []byte, error) {
+	value, renamed, err := types.ParseJSONValue(data)
 	if err != nil {
 		return nil, nil, err
 	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return nil, nil, errors.New("invalid trailing JSON")
-	}
-	if changed {
+	if renamed {
+		// Handlers that consume raw JSON must see the same member names as dispatch.
 		data, err = json.Marshal(value)
 		if err != nil {
 			return nil, nil, err
 		}
 	}
 	value, err = normalizeJSONValue(value)
-	return data, value, err
-}
-
-func readRPCValue(decoder *json.Decoder, depth int, changed *bool) (any, error) {
-	if depth > maxRPCJSONDepth {
-		return nil, errors.New("maximum JSON nesting depth exceeded")
-	}
-	token, err := decoder.Token()
-	if err != nil {
-		return nil, err
-	}
-	trimString := func(s string) string {
-		prefix, _, found := strings.Cut(s, "\x00")
-		if found {
-			*changed = true
-		}
-		return prefix
-	}
-	switch token := token.(type) {
-	case string:
-		return trimString(token), nil
-	case json.Delim:
-		var result any
-		switch token {
-		case '{':
-			object := make(map[string]any)
-			for decoder.More() {
-				member, err := decoder.Token()
-				if err != nil {
-					return nil, err
-				}
-				name := trimString(member.(string))
-				if _, exists := object[name]; exists {
-					return nil, errors.New("duplicate JSON member")
-				}
-				object[name], err = readRPCValue(decoder, depth+1, changed)
-				if err != nil {
-					return nil, err
-				}
-			}
-			result = object
-		case '[':
-			array := []any{}
-			for decoder.More() {
-				item, err := readRPCValue(decoder, depth+1, changed)
-				if err != nil {
-					return nil, err
-				}
-				array = append(array, item)
-			}
-			result = array
-		default:
-			return nil, errors.New("unexpected closing JSON delimiter")
-		}
-		_, err := decoder.Token()
-		return result, err
-	default:
-		return token, nil
-	}
+	return value, data, err
 }
 
 const maxRPCJSONDepth = 25

@@ -662,6 +662,8 @@ func TestHTTPParseBoundaryUsesFixedResponse(t *testing.T) {
 		body string
 	}{
 		{name: "malformed", body: `{not json`},
+		{name: "duplicate member", body: `{"method":"sign","params":[{"tx_json":{"Fee":"10","Fee":"20"}}]}`},
+		{name: "duplicate after NUL", body: `{"method":"sign","params":[{"tx_json":{"Fee\u0000one":"10","Fee\u0000two":"20"}}]}`},
 		{name: "null", body: `null`},
 		{name: "boolean", body: `true`},
 		{name: "number", body: `7`},
@@ -686,6 +688,18 @@ func TestHTTPParseBoundaryUsesFixedResponse(t *testing.T) {
 			assert.Equal(t, uint32(0), transportRegressionLocalBalance(t, server.resourceManager))
 		})
 	}
+}
+
+func TestRPCMemberNamesAtNUL(t *testing.T) {
+	server := newHardeningServer(t, time.Second, "ping", &stubHandler{})
+	response := postTransportRegressionRequest(t, server, `{"method\u0000tail":"ping","params":[{"id\u0000tail":1e0,"id\\u0000tail":2}]}`)
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `{"id":1,"result":{"ok":true,"status":"success"}}`, response.Body.String())
+
+	ws := callManifestWebSocket(t, nil, `{"command":"manifest","public_key\u0000tail":"invalid"}`)
+	assert.Equal(t, "invalid", ws["requested"])
+	ws = callManifestWebSocket(t, nil, `{"command":"sign","tx_json":{"Memos":[{"Memo":null,"Memo\u0000tail":{}}]}}`)
+	assert.Equal(t, "jsonInvalid", ws["error"])
 }
 
 func nestedJSONObject(containers int) string {

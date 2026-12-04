@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"math"
 	"strings"
 
@@ -11,6 +13,7 @@ import (
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	binarycodecdefs "github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
+	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 )
 
@@ -30,11 +33,26 @@ type transactionPreprocessOptions struct {
 	signatureTarget    string
 }
 
-// JsonCpp exposes the prefix before NUL to transaction parsers and RPC prechecks.
-func normalizeTransactionStrings(fields map[string]any, raw json.RawMessage) {
+func decodeTransactionJSON(raw json.RawMessage, target any) error {
 	if bytes.Contains(raw, []byte(`\u0000`)) {
-		truncateJSONStrings(fields)
+		value, _, err := types.ParseJSONValue(raw)
+		if err != nil {
+			return err
+		}
+		raw, err = json.Marshal(truncateJSONStrings(value))
+		if err != nil {
+			return err
+		}
 	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return errors.New("expected a single transaction JSON value")
+	}
+	return nil
 }
 
 func truncateJSONStrings(value any) any {

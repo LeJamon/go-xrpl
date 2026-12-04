@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,12 +41,9 @@ func (m *SubmitMultisignedMethod) Handle(ctx *types.RpcContext, params json.RawM
 
 	// Parse the transaction JSON
 	var txMap map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(request.TxJson))
-	decoder.UseNumber()
-	if err := decoder.Decode(&txMap); err != nil {
+	if err := decodeTransactionJSON(request.TxJson, &txMap); err != nil {
 		return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid tx_json: %v", err))
 	}
-	normalizeTransactionStrings(txMap, request.TxJson)
 
 	// --- checkMultiSignFields (rippled TransactionSign.cpp:1032-1057) ---
 

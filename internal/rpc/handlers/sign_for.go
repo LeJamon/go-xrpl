@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -55,11 +56,13 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 	signatureTargetRaw, signatureTargetPresent := fields["signature_target"]
 	signingRole := binarycodec.TransactionRole
 	signatureTarget := ""
-	txMap, rpcErr := decodeSigningTransaction(txJSON)
-	if rpcErr != nil {
-		return nil, rpcErr
+	var txMap map[string]any
+	if err := decodeTransactionJSON(txJSON, &txMap); err != nil {
+		return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid tx_json: %v", err))
 	}
-	normalizeTransactionStrings(txMap, request.TxJson)
+	if txMap == nil {
+		return nil, rpcerrors.RpcErrorExpectedField("tx_json", "object")
+	}
 
 	// On networks with ID > 1024, sign_for requires tx_json to carry a matching
 	// integral NetworkID, else invalidParams. Unlike sign/submit — which autofill
