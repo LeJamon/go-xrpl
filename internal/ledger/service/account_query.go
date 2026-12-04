@@ -1776,39 +1776,21 @@ func extractNFTInfo(tokenID [32]byte, uri string) NFTInfo {
 	}
 }
 
-// DepositAuthorizedResult contains the result of deposit_authorized RPC
-type DepositAuthorizedResult struct {
-	SourceAccount      string
-	DestinationAccount string
-	DepositAuthorized  bool
-	LedgerIndex        uint32
-	LedgerHash         [32]byte
-	Validated          bool
-}
-
-// GetDepositAuthorized reports whether sourceAccount may deposit to
-// destinationAccount. Supplied credentials are validated on-ledger (existence,
-// acceptance, expiry, ownership, duplicates) before the credential-based
-// preauth check.
-func (s *Service) GetDepositAuthorized(ctx context.Context, sourceAccount string, destinationAccount string, ledgerIndex string, credentials []string) (*DepositAuthorizedResult, error) {
+// DepositAuthorized checks both accounts and any supplied credentials on one ledger.
+func DepositAuthorized(ctx context.Context, targetLedger *ledger.Ledger, sourceAccount, destinationAccount string, credentials []string) (bool, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return false, err
 	}
-	targetLedger, validated, err := s.resolveLedgerForQuery(ctx, ledgerIndex)
-	if err != nil {
-		return nil, err
-	}
-
 	_, srcIDBytes, err := addresscodec.DecodeClassicAddressToAccountID(sourceAccount)
 	if err != nil {
-		return nil, fmt.Errorf("invalid source_account address: %w", err)
+		return false, fmt.Errorf("invalid source_account address: %w", err)
 	}
 	var srcID [20]byte
 	copy(srcID[:], srcIDBytes)
 
 	_, dstIDBytes, err := addresscodec.DecodeClassicAddressToAccountID(destinationAccount)
 	if err != nil {
-		return nil, fmt.Errorf("invalid destination_account address: %w", err)
+		return false, fmt.Errorf("invalid destination_account address: %w", err)
 	}
 	var dstID [20]byte
 	copy(dstID[:], dstIDBytes)
@@ -1816,29 +1798,23 @@ func (s *Service) GetDepositAuthorized(ctx context.Context, sourceAccount string
 	srcKey := keylet.Account(srcID)
 	exists, err := targetLedger.ExistsContext(ctx, srcKey)
 	if err != nil {
-		return nil, fmt.Errorf("failed to check source account existence: %w", err)
+		return false, fmt.Errorf("failed to check source account existence: %w", err)
 	}
 	if !exists {
-		return nil, svcerr.ErrSrcAccountNotFound
+		return false, svcerr.ErrSrcAccountNotFound
 	}
 
 	dstKey := keylet.Account(dstID)
-	exists, err = targetLedger.ExistsContext(ctx, dstKey)
-	if err != nil {
-		return nil, fmt.Errorf("failed to check destination account existence: %w", err)
-	}
-	if !exists {
-		return nil, svcerr.ErrDstAccountNotFound
-	}
-
 	dstData, err := targetLedger.ReadContext(ctx, dstKey)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read destination account: %w", err)
+		return false, fmt.Errorf("failed to read destination account: %w", err)
 	}
-
+	if dstData == nil {
+		return false, svcerr.ErrDstAccountNotFound
+	}
 	dstAccountRoot, err := state.ParseAccountRoot(dstData)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse destination account data: %w", err)
+		return false, fmt.Errorf("failed to parse destination account data: %w", err)
 	}
 
 	depositAuthRequired := (dstAccountRoot.Flags & state.LsfDepositAuth) != 0
@@ -1848,11 +1824,17 @@ func (s *Service) GetDepositAuthorized(ctx context.Context, sourceAccount string
 
 	// Validate credentials on-ledger if provided.
 	var sortedCredPairs []keylet.CredentialPair
-	credentialsPresent := len(credentials) > 0
+	credentialsPresent := credentials != nil
 	if credentialsPresent {
+		if len(credentials) == 0 {
+			return false, svcerr.ErrEmptyCredentials
+		}
+		if len(credentials) > 8 {
+			return false, svcerr.ErrTooManyCredentials
+		}
 		sortedCredPairs, err = validateCredentialsOnLedger(ctx, targetLedger, credentials, srcID)
 		if err != nil {
-			return nil, err
+			return false, err
 		}
 	}
 
@@ -1862,7 +1844,7 @@ func (s *Service) GetDepositAuthorized(ctx context.Context, sourceAccount string
 		depositPreauthKey := keylet.DepositPreauth(dstID, srcID)
 		exists, err := targetLedger.ExistsContext(ctx, depositPreauthKey)
 		if err != nil {
-			return nil, fmt.Errorf("failed to check deposit preauthorization: %w", err)
+			return false, fmt.Errorf("failed to check deposit preauthorization: %w", err)
 		}
 		depositAuthorized = exists
 
@@ -1871,20 +1853,13 @@ func (s *Service) GetDepositAuthorized(ctx context.Context, sourceAccount string
 			credPreauthKey := keylet.DepositPreauthCredentials(dstID, sortedCredPairs)
 			exists, err := targetLedger.ExistsContext(ctx, credPreauthKey)
 			if err != nil {
-				return nil, fmt.Errorf("failed to check credential deposit preauthorization: %w", err)
+				return false, fmt.Errorf("failed to check credential deposit preauthorization: %w", err)
 			}
 			depositAuthorized = exists
 		}
 	}
 
-	return &DepositAuthorizedResult{
-		SourceAccount:      sourceAccount,
-		DestinationAccount: destinationAccount,
-		DepositAuthorized:  depositAuthorized,
-		LedgerIndex:        targetLedger.Sequence(),
-		LedgerHash:         targetLedger.Hash(),
-		Validated:          validated,
-	}, nil
+	return depositAuthorized, nil
 }
 
 // validateCredentialsOnLedger checks each credential ID against the ledger

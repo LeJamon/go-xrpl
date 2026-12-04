@@ -679,10 +679,6 @@ func (a *ledgerAdapter) GetNoRippleCheck(_ context.Context, _ string, _ string, 
 	return nil, errNotImplemented
 }
 
-func (a *ledgerAdapter) GetDepositAuthorized(_ context.Context, _ string, _ string, _ string, _ []string) (*types.DepositAuthorizedResult, error) {
-	return nil, errNotImplemented
-}
-
 func (a *ledgerAdapter) GetNFTBuyOffers(_ context.Context, _ [32]byte, _ string, _ uint32, _ string) (*types.NFTOffersResult, error) {
 	return nil, errNotImplemented
 }

@@ -10,10 +10,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 )
 
-// maxCredentialsArraySize matches rippled's protocol constant.
-// Reference: rippled/include/xrpl/protocol/Protocol.h maxCredentialsArraySize = 8
-const maxCredentialsArraySize = 8
-
 // DepositAuthorizedMethod handles the deposit_authorized RPC method
 type DepositAuthorizedMethod struct{ baseHandler }
 
@@ -55,55 +51,27 @@ func (m *DepositAuthorizedMethod) Handle(ctx *types.RpcContext, params json.RawM
 	if ledgerSpecErr != nil {
 		return nil, ledgerSpecErr
 	}
-	ledgerIndex, selErr := resolveLedgerSelector(parsedLedgerSpec)
-	if selErr != nil {
-		return nil, selErr
-	}
 	ledger, validated, lookupErr := lookupLedger(ctx, parsedLedgerSpec)
 	if lookupErr != nil {
 		return nil, lookupErr
 	}
-	lookupExtra := ledgerEntryResponseFields(ledger, validated)
-	if _, err := ctx.Services.Ledger().GetAccountInfo(ctx.Context, sourceAccount, ledgerIndex); err != nil {
-		if errors.Is(err, svcerr.ErrAccountNotFound) {
-			return nil, rpcerrors.RpcErrorSrcActNotFound("Source account not found.").WithExtra(lookupExtra)
-		}
-		return nil, rpcInternalError("deposit_authorized: source account lookup failed", err)
+	response := ledgerEntryResponseFields(ledger, validated)
+	reader, ok := ledger.(types.DepositAuthorizationReader)
+	if !ok {
+		return nil, rpcInternalInvariantError("deposit_authorized: ledger cannot query authorizations")
 	}
-	if _, err := ctx.Services.Ledger().GetAccountInfo(ctx.Context, destinationAccount, ledgerIndex); err != nil {
-		if errors.Is(err, svcerr.ErrAccountNotFound) {
-			return nil, rpcerrors.RpcErrorDstActNotFound("Destination account not found.").WithExtra(lookupExtra)
-		}
-		return nil, rpcInternalError("deposit_authorized: destination account lookup failed", err)
-	}
-
-	var credentials []string
-	if raw, ok := rawFields["credentials"]; ok {
-		var rpcErr *rpcerrors.RpcError
-		credentials, rpcErr = parseCredentialsFormat(raw)
-		if rpcErr != nil {
-			return nil, rpcErr
-		}
-	}
-
-	// The service performs the ledger-side checks (source/destination
-	// existence, credential existence/acceptance/expiry/ownership/duplicates,
-	// and the direct + credential-based preauth lookups).
-	result, err := ctx.Services.Ledger().GetDepositAuthorized(
-		ctx.Context,
-		sourceAccount,
-		destinationAccount,
-		ledgerIndex,
-		credentials,
-	)
+	credentials := depositCredentialIDs(rawFields["credentials"])
+	authorized, err := reader.DepositAuthorized(ctx.Context, sourceAccount, destinationAccount, credentials)
 	if err != nil {
 		switch {
-		case errors.Is(err, svcerr.ErrLedgerNotFound):
-			return nil, rpcerrors.RpcErrorLgrNotFound("ledgerNotFound")
 		case errors.Is(err, svcerr.ErrSrcAccountNotFound):
-			return nil, rpcerrors.RpcErrorSrcActNotFound("Source account not found.").WithExtra(lookupExtra)
+			return nil, rpcerrors.RpcErrorSrcActNotFound("Source account not found.").WithExtra(response)
 		case errors.Is(err, svcerr.ErrDstAccountNotFound):
-			return nil, rpcerrors.RpcErrorDstActNotFound("Destination account not found.").WithExtra(lookupExtra)
+			return nil, rpcerrors.RpcErrorDstActNotFound("Destination account not found.").WithExtra(response)
+		case errors.Is(err, svcerr.ErrEmptyCredentials):
+			return nil, rpcerrors.RpcErrorExpectedField("credentials", "is non-empty array of CredentialID(hash256)")
+		case errors.Is(err, svcerr.ErrTooManyCredentials):
+			return nil, rpcerrors.RpcErrorExpectedField("credentials", "array too long")
 		case errors.Is(err, svcerr.ErrInvalidCredentialFormat):
 			return nil, rpcerrors.RpcErrorExpectedField("credentials", "an array of CredentialID(hash256)")
 		case errors.Is(err, svcerr.ErrBadCredentials):
@@ -114,16 +82,14 @@ func (m *DepositAuthorizedMethod) Handle(ctx *types.RpcContext, params json.RawM
 			if idx := strings.Index(detail, ": "); idx >= 0 {
 				detail = detail[idx+2:]
 			}
-			return nil, rpcerrors.RpcErrorBadCredentials(detail).WithExtra(lookupExtra)
+			return nil, rpcerrors.RpcErrorBadCredentials(detail).WithExtra(response)
 		}
 		return nil, rpcInternalError("deposit_authorized: ledger query failed", err)
 	}
 
-	// Build response
-	response := ledgerEntryResponseFields(ledger, validated)
-	response["source_account"] = result.SourceAccount
-	response["destination_account"] = result.DestinationAccount
-	response["deposit_authorized"] = result.DepositAuthorized
+	response["source_account"] = sourceAccount
+	response["destination_account"] = destinationAccount
+	response["deposit_authorized"] = authorized
 
 	// Echo credentials in response if provided (matches rippled)
 	if len(credentials) > 0 {
@@ -133,22 +99,21 @@ func (m *DepositAuthorizedMethod) Handle(ctx *types.RpcContext, params json.RawM
 	return response, nil
 }
 
-func parseCredentialsFormat(raw json.RawMessage) ([]string, *rpcerrors.RpcError) {
+func depositCredentialIDs(raw json.RawMessage) []string {
+	if raw == nil {
+		return nil
+	}
 	var entries []json.RawMessage
-	if err := json.Unmarshal(raw, &entries); err != nil || len(entries) == 0 {
-		return nil, rpcerrors.RpcErrorExpectedField("credentials", "is non-empty array of CredentialID(hash256)")
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return []string{}
 	}
-	if len(entries) > maxCredentialsArraySize {
-		return nil, rpcerrors.RpcErrorExpectedField("credentials", "array too long")
-	}
-
 	credentials := make([]string, len(entries))
 	for i, entry := range entries {
 		// A non-string becomes the same invalid ID as an empty string. The ledger
 		// checks each ID in order, so an earlier missing credential takes precedence.
 		credentials[i], _ = strictJsonCppString(entry)
 	}
-	return credentials, nil
+	return credentials
 }
 
 func (m *DepositAuthorizedMethod) RequiredCondition() types.Condition {

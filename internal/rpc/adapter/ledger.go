@@ -6,6 +6,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/protocol"
 )
@@ -118,6 +119,10 @@ func (a *ledgerReaderAdapter) GetLedgerTransactionContext(ctx context.Context, t
 
 func (a *ledgerReaderAdapter) ForEachLedgerStateContext(ctx context.Context, fn func(key [32]byte, data []byte) bool) error {
 	return a.l.ForEachContext(ctx, fn)
+}
+
+func (a *ledgerReaderAdapter) DepositAuthorized(ctx context.Context, sourceAccount, destinationAccount string, credentials []string) (bool, error) {
+	return service.DepositAuthorized(ctx, a.l, sourceAccount, destinationAccount, credentials)
 }
 
 func (a *ledgerReaderAdapter) LedgerAmendmentRules() *amendment.Rules {

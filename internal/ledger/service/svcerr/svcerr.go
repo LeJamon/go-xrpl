@@ -30,6 +30,9 @@ var (
 	// match the RPC's required string/hash256 shape.
 	ErrInvalidCredentialFormat = fmt.Errorf("%w: invalid credential format", ErrBadCredentials)
 
+	ErrEmptyCredentials   = errors.New("expected a non-empty credential array")
+	ErrTooManyCredentials = errors.New("credential array too long")
+
 	// ErrLedgerEntryNotFound is returned when a ledger_entry lookup
 	// resolves to no matching SLE.
 	ErrLedgerEntryNotFound = errors.New("entry not found")

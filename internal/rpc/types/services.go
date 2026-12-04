@@ -1048,7 +1048,6 @@ type BookReader interface {
 type GatewayReader interface {
 	GetGatewayBalances(ctx context.Context, account string, hotWallets []string, ledgerIndex string) (*GatewayBalancesResult, error)
 	GetNoRippleCheck(ctx context.Context, account string, role string, ledgerIndex string, limit uint32, transactions bool) (*NoRippleCheckResult, error)
-	GetDepositAuthorized(ctx context.Context, sourceAccount string, destinationAccount string, ledgerIndex string, credentials []string) (*DepositAuthorizedResult, error)
 }
 
 type NFTReader interface {
@@ -1125,16 +1124,6 @@ type LedgerStateView interface {
 	LedgerStateWriter
 }
 
-// DepositAuthorizedResult contains the result of deposit_authorized RPC
-type DepositAuthorizedResult struct {
-	SourceAccount      string   `json:"source_account"`
-	DestinationAccount string   `json:"destination_account"`
-	DepositAuthorized  bool     `json:"deposit_authorized"`
-	LedgerIndex        uint32   `json:"ledger_index"`
-	LedgerHash         [32]byte `json:"ledger_hash"`
-	Validated          bool     `json:"validated"`
-}
-
 // AccountInfo contains account information from the ledger
 type AccountInfo struct {
 	Account           string
@@ -1171,6 +1160,11 @@ type LedgerReader interface {
 	TxMapHash() [32]byte    // Transaction tree root hash
 	StateMapHash() [32]byte // Account state tree root hash
 	ForEachTransaction(fn func(txHash [32]byte, txData []byte) bool) error
+}
+
+// DepositAuthorizationReader checks credentials against this exact ledger.
+type DepositAuthorizationReader interface {
+	DepositAuthorized(ctx context.Context, sourceAccount, destinationAccount string, credentials []string) (bool, error)
 }
 
 // LedgerTransactionSource is implemented by ledger readers that can query the

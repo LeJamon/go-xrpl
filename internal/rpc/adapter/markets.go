@@ -179,23 +179,6 @@ func (a *LedgerServiceAdapter) GetGatewayBalances(ctx context.Context, account s
 	}, nil
 }
 
-// GetDepositAuthorized checks if a source account is authorized to deposit to a destination account
-func (a *LedgerServiceAdapter) GetDepositAuthorized(ctx context.Context, sourceAccount string, destinationAccount string, ledgerIndex string, credentials []string) (*types.DepositAuthorizedResult, error) {
-	result, err := a.backend().GetDepositAuthorized(ctx, sourceAccount, destinationAccount, ledgerIndex, credentials)
-	if err != nil {
-		return nil, err
-	}
-
-	return &types.DepositAuthorizedResult{
-		SourceAccount:      result.SourceAccount,
-		DestinationAccount: result.DestinationAccount,
-		DepositAuthorized:  result.DepositAuthorized,
-		LedgerIndex:        result.LedgerIndex,
-		LedgerHash:         result.LedgerHash,
-		Validated:          result.Validated,
-	}, nil
-}
-
 // GetNFTBuyOffers retrieves buy offers for an NFToken
 func (a *LedgerServiceAdapter) GetNFTBuyOffers(ctx context.Context, nftID [32]byte, ledgerIndex string, limit uint32, marker string) (*types.NFTOffersResult, error) {
 	result, err := a.backend().GetNFTBuyOffers(ctx, nftID, ledgerIndex, limit, marker)

@@ -61,7 +61,6 @@ type accountQuerier interface {
 
 type marketQuerier interface {
 	GetBookOffers(ctx context.Context, takerGets, takerPays tx.Amount, taker, domainHex, ledgerIndex string, limit uint32, marker string, withProofs bool) (*service.BookOffersResult, error)
-	GetDepositAuthorized(ctx context.Context, sourceAccount, destinationAccount, ledgerIndex string, credentials []string) (*service.DepositAuthorizedResult, error)
 	GetGatewayBalances(ctx context.Context, account string, hotWallets []string, ledgerIndex string) (*service.GatewayBalancesResult, error)
 	GetNFTBuyOffers(ctx context.Context, nftID [32]byte, ledgerIndex string, limit uint32, marker string) (*service.NFTOffersResult, error)
 	GetNFTSellOffers(ctx context.Context, nftID [32]byte, ledgerIndex string, limit uint32, marker string) (*service.NFTOffersResult, error)
