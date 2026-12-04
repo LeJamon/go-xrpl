@@ -329,7 +329,6 @@ func (n *NFTokenAcceptOffer) acceptNFTokenSellOfferDirect(ctx *tx.ApplyContext, 
 			}
 		}
 
-		// IOU payments can create or release the sender's trust lines through the view.
 		ctx.SyncSenderOwnerCount()
 	} else {
 		// XRP payment path
@@ -433,7 +432,6 @@ func (n *NFTokenAcceptOffer) acceptNFTokenBuyOfferDirect(ctx *tx.ApplyContext, a
 			}
 		}
 
-		// IOU payments can create or release the sender's trust lines through the view.
 		ctx.SyncSenderOwnerCount()
 	} else {
 		amount := buyOffer.Amount
