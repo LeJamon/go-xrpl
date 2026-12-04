@@ -464,7 +464,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("snake_case type filter", func(t *testing.T) {
+	t.Run("offer type filter", func(t *testing.T) {
 		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", []entry.Type{entry.TypeOffer}, 0, "")
 		if err != nil {
 			t.Fatalf("GetAccountObjects: %v", err)
@@ -520,6 +520,19 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 		}
 		if page1.AccountObjects[0].Index == page2.AccountObjects[0].Index {
 			t.Errorf("pages overlap: both returned index %s", page1.AccountObjects[0].Index)
+		}
+
+		for _, page := range []struct{ start, next string }{
+			{"0,0", page1.Marker},
+			{page1.Marker, ""},
+		} {
+			empty, err := svc.GetAccountObjects(t.Context(), ownerAddr, "current", []entry.Type{}, 1, page.start)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(empty.AccountObjects) != 0 || empty.Marker != page.next {
+				t.Errorf("empty-filter page from %q = %d objects, marker %q, want 0 objects and marker %q", page.start, len(empty.AccountObjects), empty.Marker, page.next)
+			}
 		}
 	})
 
