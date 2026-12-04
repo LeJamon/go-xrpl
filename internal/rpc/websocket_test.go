@@ -972,6 +972,7 @@ func TestWebSocketJSONInvalidWireEnvelope(t *testing.T) {
 		want    string
 	}{
 		{name: "malformed", request: `{`, want: `{"error":"jsonInvalid","type":"error","value":"<redacted>"}`},
+		{name: "duplicate after NUL", request: `{"command":"sign","tx_json":{"Memos":[{"Memo":null,"Memo\u0000tail":{}}]}}`, want: `{"error":"jsonInvalid","type":"error","value":"<redacted>"}`},
 		{name: "oversized", request: strings.Repeat(" ", maxRequestBytes+1), want: `{"error":"jsonInvalid","type":"error","value":"<redacted>"}`},
 		{name: "null", request: `null`, want: `{"error":"jsonInvalid","type":"error","value":"null"}`},
 		{name: "scalar", request: `7`, want: `{"error":"jsonInvalid","type":"error","value":"7"}`},

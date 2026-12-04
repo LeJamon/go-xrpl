@@ -200,6 +200,9 @@ func decodeJSONUseNumber(data []byte, target any) error {
 	return nil
 }
 func parseRequestDocument(data []byte) (any, []byte, error) {
+	if bytes.IndexByte(data, 0) >= 0 {
+		data = escapeRequestNUL(data)
+	}
 	value, renamed, err := types.ParseJSONValue(data)
 	if err != nil {
 		return nil, nil, err
@@ -213,6 +216,24 @@ func parseRequestDocument(data []byte) (any, []byte, error) {
 	}
 	value, err = normalizeJSONValue(value)
 	return value, data, err
+}
+
+// JsonCpp accepts a literal NUL inside a quoted string. Leave bytes following
+// a backslash alone so an invalid escape still fails in the JSON decoder.
+func escapeRequestNUL(data []byte) []byte {
+	var escaped []byte
+	start := 0
+	for i := 0; i < len(data); i++ {
+		switch data[i] {
+		case '\\':
+			i++
+		case 0:
+			escaped = append(escaped, data[start:i]...)
+			escaped = append(escaped, `\u0000`...)
+			start = i + 1
+		}
+	}
+	return append(escaped, data[start:]...)
 }
 
 const maxRPCJSONDepth = 25
