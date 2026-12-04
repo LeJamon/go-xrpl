@@ -81,8 +81,8 @@ func (v *VaultWithdraw) validate(rules *amendment.Rules) error {
 	}
 
 	// A present Destination must not be the zero account.
-	if v.Destination != "" {
-		if id, err := state.DecodeAccountID(v.Destination); err == nil && id == ([20]byte{}) {
+	if v.FieldPresent("Destination", v.Destination != "") {
+		if id, err := tx.DecodeAccountIDField(v.Destination, true); err == nil && id == ([20]byte{}) {
 			return ErrVaultDestZero
 		}
 	}

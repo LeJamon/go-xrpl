@@ -255,7 +255,7 @@ func (l *LoanBrokerCoverWithdraw) validate(rules *amendment.Rules) error {
 	if !tx.IsLegalNetAmount(l.Amount) || l.Amount.Signum() <= 0 {
 		return ter.Errorf(ter.TemBAD_AMOUNT, "Amount must be positive")
 	}
-	if l.Destination != "" && isZeroAccount(l.Destination) {
+	if l.FieldPresent("Destination", l.Destination != "") && isZeroAccount(l.Destination) {
 		return ter.Errorf(ter.TemMALFORMED, "Destination cannot be zero")
 	}
 	return credential.CheckFieldsWithRules(l.CredentialIDs, l.CredentialIDs != nil || l.HasField("CredentialIDs"), "duplicate credentials", rules)
