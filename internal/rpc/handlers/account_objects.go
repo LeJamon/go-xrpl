@@ -59,34 +59,6 @@ var sponsorshipSupportedObjectTypes = map[string]bool{
 	"SignerList":      true,
 }
 
-func chooseAccountObjectType(raw json.RawMessage, present bool) (string, *rpcerrors.RpcError) {
-	if !present {
-		return "", nil
-	}
-
-	var value any
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return "", rpcerrors.RpcErrorExpectedField("type", "string")
-	}
-	filter, ok := value.(string)
-	if !ok {
-		return "", rpcerrors.RpcErrorExpectedField("type", "string")
-	}
-
-	for _, ledgerType := range protocol.LedgerEntryTypes() {
-		if ledgerType.Deprecated || ledgerType.RPCName == "" {
-			continue
-		}
-		if strings.EqualFold(ledgerType.Name, filter) || ledgerType.RPCName == filter {
-			if nonAccountObjectTypes[ledgerType.Name] {
-				return "", rpcerrors.RpcErrorInvalidField("type")
-			}
-			return ledgerType.RPCName, nil
-		}
-	}
-	return "", rpcerrors.RpcErrorInvalidField("type")
-}
-
 func (m *AccountObjectsMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
 	if rpcErr := validateJsonCppIntegerRange(params); rpcErr != nil {
 		return nil, rpcErr
@@ -122,11 +94,14 @@ func (m *AccountObjectsMethod) Handle(ctx *types.RpcContext, params json.RawMess
 			}
 		}
 	} else {
-		var typeErr *rpcerrors.RpcError
-		effectiveType, typeErr = chooseAccountObjectType(typeRaw, typePresent)
+		ledgerType, typeErr := parseLedgerEntryTypeFilter(typeRaw)
 		if typeErr != nil {
 			return nil, typeErr
 		}
+		if nonAccountObjectTypes[ledgerType.Name] {
+			return nil, rpcerrors.RpcErrorInvalidField("type")
+		}
+		effectiveType = ledgerType.RPCName
 	}
 	limit, limitErr := readLimitField(params, limitAccountObjects, ctx.Role.IsUnlimited())
 	if limitErr != nil {

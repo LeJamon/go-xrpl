@@ -445,6 +445,7 @@ func TestLedgerDataTypeFilter(t *testing.T) {
 		`{"ledger_index":"current","type":"account_root"}`,
 		`{"ledger_index":"current","type":"ripple_state"}`,
 		`{"ledger_index":"current","type":"unknown"}`,
+		`{"ledger_index":"current","type":"E\u017fcrow\u0000suffix"}`,
 		`{"ledger_index":"current","type":123}`,
 	} {
 		t.Run("Invalid type "+input, func(t *testing.T) {

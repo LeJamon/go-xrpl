@@ -14,7 +14,6 @@ import (
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	ledgerstate "github.com/LeJamon/go-xrpl/internal/ledger/state"
-	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
@@ -61,7 +60,7 @@ func (m *LedgerDataMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 		return nil, limitErr
 	}
 
-	entryType, typeErr := ledgerDataEntryType(fields)
+	entryType, typeErr := parseLedgerEntryTypeFilter(fields["type"])
 	if typeErr != nil {
 		return nil, typeErr
 	}
@@ -82,9 +81,9 @@ func (m *LedgerDataMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 	// Build state array based on binary flag
 	state := make([]map[string]any, 0, len(result.State))
 	for _, item := range result.State {
-		if entryType != 0 {
+		if entryType.Type != 0 {
 			itemType, err := ledgerstate.DecodeType(item.Data)
-			if err != nil || itemType != entryType {
+			if err != nil || itemType != entryType.Type {
 				continue
 			}
 		}
@@ -181,24 +180,24 @@ func ledgerDataLimit(params map[string]json.RawMessage, binary, unlimited bool) 
 	return uint32(limit), nil
 }
 
-func ledgerDataEntryType(params map[string]json.RawMessage) (entry.Type, *rpcerrors.RpcError) {
-	raw, ok := params["type"]
-	if !ok {
-		return 0, nil
+func parseLedgerEntryTypeFilter(raw json.RawMessage) (protocol.LedgerEntryTypeInfo, *rpcerrors.RpcError) {
+	if raw == nil {
+		return protocol.LedgerEntryTypeInfo{}, nil
 	}
 	value, ok := strictJsonCppString(raw)
 	if !ok {
-		return 0, rpcerrors.RpcErrorExpectedField("type", "string")
+		return protocol.LedgerEntryTypeInfo{}, rpcerrors.RpcErrorExpectedField("type", "string")
 	}
 	for _, candidate := range protocol.LedgerEntryTypes() {
 		if candidate.Deprecated || candidate.RPCName == "" {
 			continue
 		}
-		if strings.EqualFold(value, candidate.Name) || value == candidate.RPCName {
-			return candidate.Type, nil
+		// Canonical names are ASCII. A Unicode fold equivalent has a different byte length.
+		if value == candidate.RPCName || (len(value) == len(candidate.Name) && strings.EqualFold(value, candidate.Name)) {
+			return candidate, nil
 		}
 	}
-	return 0, rpcerrors.RpcErrorInvalidField("type")
+	return protocol.LedgerEntryTypeInfo{}, rpcerrors.RpcErrorInvalidField("type")
 }
 
 // deserializeLedgerEntry converts binary ledger entry data to JSON format
