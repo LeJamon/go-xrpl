@@ -155,7 +155,7 @@ func (a *ledgerAdapter) GetLedgerBySequence(seq uint32) (types.LedgerReader, err
 	if open := a.env.Ledger(); open != nil && open.Sequence() == seq {
 		return &ledgerReaderAdapter{l: open}, nil
 	}
-	return nil, fmt.Errorf("rpcenv: ledger %d not available", seq)
+	return nil, fmt.Errorf("%w: sequence %d", svcerr.ErrLedgerNotFound, seq)
 }
 
 func (a *ledgerAdapter) GetLedgerByHash(hash [32]byte) (types.LedgerReader, error) {
@@ -167,7 +167,7 @@ func (a *ledgerAdapter) GetLedgerByHash(hash [32]byte) (types.LedgerReader, erro
 	if open := a.env.Ledger(); open != nil && open.Hash() == hash {
 		return &ledgerReaderAdapter{l: open}, nil
 	}
-	return nil, fmt.Errorf("rpcenv: ledger %x not available", hash)
+	return nil, fmt.Errorf("%w: hash %x", svcerr.ErrLedgerNotFound, hash)
 }
 
 func (a *ledgerAdapter) GetServerInfo() types.LedgerServerInfo {

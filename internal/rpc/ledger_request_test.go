@@ -24,6 +24,7 @@ type ledgerRequestMock struct {
 	*mockLedgerService
 	byHash map[[32]byte]types.LedgerReader
 	bySeq  map[uint32]types.LedgerReader
+	seqErr error
 }
 
 func (m *ledgerRequestMock) GetLedgerByHash(h [32]byte) (types.LedgerReader, error) {
@@ -34,6 +35,9 @@ func (m *ledgerRequestMock) GetLedgerByHash(h [32]byte) (types.LedgerReader, err
 }
 
 func (m *ledgerRequestMock) GetLedgerBySequence(seq uint32) (types.LedgerReader, error) {
+	if m.seqErr != nil {
+		return nil, m.seqErr
+	}
 	if l, ok := m.bySeq[seq]; ok {
 		return l, nil
 	}
@@ -233,6 +237,24 @@ func TestLedgerRequest_AcquiringReferenceReturnsLgrNotFound(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "lgrNotFound", resp["error"])
 	assert.Equal(t, acquiring, resp["acquiring"])
+}
+
+func TestLedgerRequest_SequenceReadFailure(t *testing.T) {
+	mock := newLedgerRequestMock()
+	mock.seqErr = context.Canceled
+	ctx := &types.RpcContext{
+		Context: context.Background(),
+		Services: types.NewTestServiceGraph(&types.ServiceContainer{
+			Ledger: mock,
+			RequestLedger: func([32]byte, uint32) (map[string]any, bool, bool) {
+				t.Fatal("unexpected acquisition after a failed read")
+				return nil, false, false
+			},
+		}),
+	}
+	_, rpcErr := (&handlers.LedgerRequestMethod{}).Handle(ctx, json.RawMessage(`{"ledger_index":1}`))
+	require.NotNil(t, rpcErr)
+	require.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
 }
 
 func TestLedgerRequest_NotReadyWithoutSubsystem(t *testing.T) {

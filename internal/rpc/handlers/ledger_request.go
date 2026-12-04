@@ -70,8 +70,7 @@ func (m *LedgerRequestMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 		// A sequence request needs a validated ledger to bound it and to
 		// resolve the sequence to a hash (rippled's getValidatedLedger gate).
 		ledger := ctx.Services.Ledger()
-		validatedSeq := ledger.GetValidatedLedgerIndex()
-		if validatedSeq == 0 || ledger.GetValidatedLedgerAge() > types.MaxValidatedLedgerAge {
+		if ledger.GetValidatedLedgerAge() > types.MaxValidatedLedgerAge {
 			return nil, types.CurrentLedgerUnavailable(ctx.ApiVersion)
 		}
 
@@ -82,6 +81,10 @@ func (m *LedgerRequestMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 			return nil, rpcerrors.RpcErrorHandlerException()
 		}
 		targetSeq = uint32(int32(idx))
+		validatedSeq := ledger.GetValidatedLedgerIndex()
+		if validatedSeq == 0 {
+			return nil, types.CurrentLedgerUnavailable(ctx.ApiVersion)
+		}
 		if targetSeq >= validatedSeq {
 			return nil, rpcerrors.RpcErrorInvalidParams("Ledger index too large")
 		}
@@ -89,7 +92,11 @@ func (m *LedgerRequestMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 			return nil, rpcerrors.RpcErrorInvalidParams("Ledger index too small")
 		}
 
-		if l, err := ledger.GetLedgerBySequence(targetSeq); err == nil && l != nil {
+		l, err := ledger.GetLedgerBySequence(targetSeq)
+		if err != nil && !errors.Is(err, svcerr.ErrLedgerNotFound) {
+			return nil, rpcInternalError("ledger_request: sequence lookup failed", err)
+		}
+		if err == nil && l != nil {
 			return ledgerRequestSuccess(l, ctx.ApiVersion), nil
 		}
 	}
