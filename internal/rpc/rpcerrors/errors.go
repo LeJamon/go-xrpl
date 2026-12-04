@@ -467,7 +467,6 @@ func RpcErrorInternal() *RpcError {
 	return NewRpcError(RpcINTERNAL, "internal", "internal", "Internal error.")
 }
 
-// RpcErrorHandlerException represents an exception caught by RPC dispatch.
 func RpcErrorHandlerException() *RpcError {
 	err := RpcErrorInternal()
 	err.handlerException = true

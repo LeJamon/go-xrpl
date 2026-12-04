@@ -410,12 +410,9 @@ type ServiceContainer struct {
 	RPCDiagnostics      RPCDiagnostics
 	SubscriptionMetrics func() SubscriptionMetrics
 
-	// Until GetCounts is wired, the handler reports only the standalone flag.
-	//
 	// CountsResult / NodeStoreCounts intentionally mirror the structs of the
 	// same shape in internal/ledger/service: this RPC-types package must not
-	// import the ledger service, so the wiring in cmd/server translates between
-	// the two. The duplication is the layering boundary, not an oversight.
+	// import the ledger service.
 	GetCounts func() CountsResult
 
 	// TxReduceRelayMetrics returns the transaction reduce-relay rolling

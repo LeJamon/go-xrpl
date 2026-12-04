@@ -319,7 +319,6 @@ func (m *GetCountsMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 		if !valid {
 			return nil, rpcerrors.RpcErrorHandlerException()
 		}
-		// The RPC converts its unsigned input to a signed 32-bit threshold.
 		minCount = int(int32(value))
 	}
 	if ctx.Services == nil || ctx.Services.Ledger() == nil {

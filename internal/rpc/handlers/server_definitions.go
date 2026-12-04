@@ -32,7 +32,6 @@ var (
 	serverDefsHash string
 )
 
-// These server_definitions entries precede the registered SFields.
 var serverDefinitionSentinels = []string{
 	"Invalid",
 	"ObjectEndMarker",
