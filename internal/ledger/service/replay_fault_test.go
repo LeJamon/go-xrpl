@@ -717,6 +717,23 @@ func TestReplayFaultAuthenticatedByQuorumBeforeFailure(t *testing.T) {
 	}, progressTimeout, time.Millisecond)
 }
 
+func TestReplayFaultAuthenticatedDuringRecovery(t *testing.T) {
+	svc := replayFaultService(t, "")
+	parent := svc.GetClosedLedger()
+	target := replayFaultTarget(t, parent, false)
+	raw, err := json.Marshal(replayEvidence{Parent: parent.Header(), Target: target.Header(), Fees: parent.Fees()})
+	require.NoError(t, err)
+	require.NoError(t, recordTestReplayFault(svc.replayFaults, replayfault.Fault{
+		Sequence: target.Sequence(), TargetHash: target.Hash(), ParentHash: parent.Hash(), Evidence: raw,
+	}))
+	svc.SetReplayTargetAuthenticator(func(h header.LedgerHeader) bool {
+		svc.AuthenticateReplayFault(h.LedgerIndex, h.Hash)
+		return false
+	})
+	require.NoError(t, svc.RevalidateReplayFault(t.Context(), svc.replayFaults.Snapshot().ID))
+	require.False(t, svc.ReplayBlocked())
+}
+
 func TestReplayFaultDiagnosisUsesPersistedAuthenticationOnParentFailure(t *testing.T) {
 	svc := replayFaultService(t, "")
 	parent := svc.GetClosedLedger()

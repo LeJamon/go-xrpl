@@ -683,7 +683,8 @@ func (s *Service) revalidateReplayFault(ctx context.Context, id string, onStarte
 			s.mu.RLock()
 			authenticate := s.replayAuthenticate
 			s.mu.RUnlock()
-			if authenticate == nil || !authenticate(evidence.Target) {
+			live := authenticate != nil && authenticate(evidence.Target)
+			if !live && !s.replayFaultAuthenticationMatches(fault) {
 				return errors.New("fault target lacks trusted-validation authentication; cannot resume")
 			}
 			evidence.Authenticated = true
