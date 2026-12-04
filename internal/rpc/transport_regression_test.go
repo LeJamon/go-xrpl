@@ -275,7 +275,7 @@ func TestHTTPAdmissionOrderingAtTransportBoundary(t *testing.T) {
 	}{
 		{name: "single forbidden", body: `{"method":"stop","params":[{}]}`},
 		{name: "single malformed method", body: `{"method":7,"params":[{}]}`},
-		{name: "single malformed params", body: `{"method":"ping","params":[]}`},
+		{name: "single malformed params", body: `{"method":"ping","params":[1]}`},
 		{name: "single malformed ripplerpc", body: `{"method":"ping","params":[{"ripplerpc":2}]}`},
 		{name: "batch forbidden", body: `{"method":"batch","params":[{"method":"stop"}]}`, batch: true},
 		{name: "batch malformed method", body: `{"method":"batch","params":[{"method":7}]}`, batch: true},
@@ -308,7 +308,7 @@ func TestHTTPForbiddenPrecedesMalformedTransportFields(t *testing.T) {
 		body  string
 		batch bool
 	}{
-		{name: "single params", body: `{"method":"stop","params":[]}`},
+		{name: "single params", body: `{"method":"stop","params":[1]}`},
 		{name: "single ripplerpc", body: `{"method":"stop","params":[{"ripplerpc":2}]}`},
 		{name: "batch ripplerpc", body: `{"method":"batch","params":[{"method":"stop","ripplerpc":2}]}`, batch: true},
 	}
@@ -338,7 +338,7 @@ func TestHTTPMalformedAndForbiddenExactLoadCharge(t *testing.T) {
 		body string
 	}{
 		{name: "single malformed method", body: `{"method":7,"params":[{}]}`},
-		{name: "single malformed params", body: `{"method":"ping","params":[]}`},
+		{name: "single malformed params", body: `{"method":"ping","params":[1]}`},
 		{name: "single malformed ripplerpc", body: `{"method":"ping","params":[{"ripplerpc":2}]}`},
 		{name: "single forbidden", body: `{"method":"stop","params":[{}]}`},
 		{name: "batch malformed method", body: `{"method":"batch","params":[{"method":7}]}`},
@@ -662,6 +662,10 @@ func TestHTTPParseBoundaryUsesFixedResponse(t *testing.T) {
 		body string
 	}{
 		{name: "malformed", body: `{not json`},
+		{name: "empty object", body: `{}`},
+		{name: "duplicate member", body: `{"method":"sign","params":[{"tx_json":{"Fee":"10","Fee":"20"}}]}`},
+		{name: "duplicate after NUL", body: `{"method":"sign","params":[{"tx_json":{"Fee\u0000one":"10","Fee\u0000two":"20"}}]}`},
+		{name: "invalid escape before literal NUL", body: `{"method":"ping\` + "\x00" + `"}`},
 		{name: "null", body: `null`},
 		{name: "boolean", body: `true`},
 		{name: "number", body: `7`},
@@ -685,6 +689,91 @@ func TestHTTPParseBoundaryUsesFixedResponse(t *testing.T) {
 			assert.Equal(t, unableToParseRequest+"\r\n", recorder.Body.String())
 			assert.Equal(t, uint32(0), transportRegressionLocalBalance(t, server.resourceManager))
 		})
+	}
+}
+
+func TestRPCMemberNamesAtNUL(t *testing.T) {
+	server := newHardeningServer(t, time.Second, "ping", &stubHandler{})
+	response := postTransportRegressionRequest(t, server, `{"method\u0000tail":"ping","params":[{"id\u0000tail":1e0,"id\\u0000tail":2}]}`)
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `{"id":1,"result":{"ok":true,"status":"success"}}`, response.Body.String())
+	response = postTransportRegressionRequest(t, server, "{\"method\x00tail\":\"ping\"}")
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `{"result":{"ok":true,"status":"success"}}`, response.Body.String())
+
+	ws := callManifestWebSocket(t, nil, `{"command":"manifest","public_key\u0000tail":"invalid"}`)
+	assert.Equal(t, "invalid", ws["requested"])
+}
+
+func TestRPCMethodNamesAtNUL(t *testing.T) {
+	server := newHardeningServer(t, time.Second, "ping", &stubHandler{})
+	response := postTransportRegressionRequest(t, server, "{\"method\":\"ping\x00tail\"}")
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `{"result":{"ok":true,"status":"success"}}`, response.Body.String())
+
+	response = postTransportRegressionRequest(t, server, `{"method":"batch\u0000tail","params":[{"method":"ping\u0000suffix"}]}`)
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `[{"result":{"ok":true,"status":"success"}}]`, response.Body.String())
+
+	response = postTransportRegressionRequest(t, server, `{"Method\u0000tail":"ping"}`)
+	require.Equal(t, http.StatusBadRequest, response.Code)
+	assert.Equal(t, "Null method\r\n", response.Body.String())
+
+	ws := callManifestWebSocket(t, nil, `{"command":"manifest\u0000one","method":"manifest\u0000two","public_key":"invalid"}`)
+	assert.Equal(t, "invalid", ws["requested"])
+}
+
+func TestHTTPTrailingRawNULUsesCompletedRequest(t *testing.T) {
+	received := make(chan json.RawMessage, 3)
+	server := newHardeningServer(t, time.Second, "capture", &stubHandler{
+		handle: func(_ *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
+			received <- append(json.RawMessage(nil), params...)
+			return map[string]any{"ok": true}, nil
+		},
+	})
+
+	tests := []struct {
+		name       string
+		request    string
+		wantParams string
+	}{
+		{
+			name:       "bare NUL",
+			request:    `{"method":"capture","params":[{"value":"kept"}]}` + "\x00",
+			wantParams: `{"value":"kept"}`,
+		},
+		{
+			name:       "bytes after NUL",
+			request:    `{"method":"capture","params":[{"value":"kept"}]}` + "\x00ignored",
+			wantParams: `{"value":"kept"}`,
+		},
+		{
+			name:       "quoted NUL before sentinel",
+			request:    `{"method":"capture","params":[{"value":"keep` + "\x00" + `tail"}]}` + "\x00ignored",
+			wantParams: `{"value":"keep"}`,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			response := postTransportRegressionRequest(t, server, test.request)
+			require.Equal(t, http.StatusOK, response.Code)
+			require.JSONEq(t, `{"result":{"ok":true,"status":"success"}}`, response.Body.String())
+			select {
+			case params := <-received:
+				assert.JSONEq(t, test.wantParams, string(params))
+			case <-time.After(time.Second):
+				t.Fatal("capture handler was not called")
+			}
+		})
+	}
+
+	for _, request := range []string{
+		`{"method":"capture","params":[{"value":"kept"` + "\x00" + `}]}`,
+		`{"method":"capture","params":[{"value":"kept"}]}trailing` + "\x00",
+	} {
+		response := postTransportRegressionRequest(t, server, request)
+		assert.Equal(t, http.StatusBadRequest, response.Code)
+		assert.Equal(t, unableToParseRequest+"\r\n", response.Body.String())
 	}
 }
 

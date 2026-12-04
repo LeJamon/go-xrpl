@@ -29,7 +29,7 @@ func TestNativeCurrencyInTransactionJSON(t *testing.T) {
 			require.NoError(t, err)
 			fields, err = transaction.Flatten()
 			require.NoError(t, err)
-			require.Equal(t, []any{[]any{map[string]any{"currency": "XRP"}, map[string]any{"account": account}}}, fields["Paths"])
+			require.Equal(t, []any{[]any{map[string]any{"currency": "XRP", "type": 16}, map[string]any{"account": account, "type": 1}}}, fields["Paths"])
 		})
 	}
 }

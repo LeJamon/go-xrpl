@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
@@ -59,15 +60,26 @@ func TestSign_SignatureTarget_HappyPath(t *testing.T) {
 	primaryPubKey := primaryTx["SigningPubKey"].(string)
 
 	// Counterparty signs into the nested object with a different key.
-	req, err := json.Marshal(map[string]any{
+	params := map[string]any{
 		"tx_json":          primaryTx,
 		"passphrase":       "counterparty phrase",
 		"key_type":         "secp256k1",
 		"offline":          true,
 		"signature_target": "CounterpartySignature",
-	})
+	}
+	req, err := json.Marshal(params)
 	require.NoError(t, err)
 	res := signOffline(t, req)
+
+	server := newHardeningServer(t, time.Second, "sign", &handlers.SignMethod{})
+	server.services = types.NewTestServiceGraphFrom(server.services, func(services *types.ServiceContainer) {
+		services.Capabilities.SigningEnabled = true
+	})
+	params["signature_target"] = "CounterpartySignature\x00tail"
+	body, err := json.Marshal(map[string]any{"method": "sign", "params": []any{params}})
+	require.NoError(t, err)
+	reply := postTransportRegressionRequest(t, server, string(body))
+	require.Equal(t, res["tx_blob"], decodeEnvelope(t, reply.Body.Bytes())["tx_blob"])
 
 	resTx := res["tx_json"].(map[string]any)
 	// Top-level primary signature is untouched.

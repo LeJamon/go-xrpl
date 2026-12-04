@@ -18,6 +18,7 @@ import (
 	rpcadapter "github.com/LeJamon/go-xrpl/internal/rpc/adapter"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
+	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/LeJamon/go-xrpl/protocol"
@@ -277,7 +278,7 @@ func (a *ledgerAdapter) SubmitTransaction(_ []byte, _ string) (*types.SubmitResu
 	return nil, errNotImplemented
 }
 
-func (a *ledgerAdapter) SimulateTransaction(_ []byte) (*types.SubmitResult, error) {
+func (a *ledgerAdapter) SimulateTransaction(_ tx.Transaction) (*types.SubmitResult, error) {
 	return nil, errNotImplemented
 }
 
@@ -293,7 +294,7 @@ func (a *ledgerAdapter) GetTransactionHistory(_ context.Context, _ uint32) (*typ
 	return nil, errNotImplemented
 }
 
-func (a *ledgerAdapter) GetAutofillFee(_ []byte, _ bool, _, _ int) (uint64, error) {
+func (a *ledgerAdapter) GetAutofillFee(_ tx.Transaction, _ bool, _, _ int) (uint64, error) {
 	return 0, errNotImplemented
 }
 

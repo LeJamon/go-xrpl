@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"bytes"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +16,7 @@ import (
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
+	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/rpc/txprojection"
@@ -43,16 +43,6 @@ func signingRoleForTarget(target string) (binarycodec.SigningRole, bool) {
 	default:
 		return binarycodec.TransactionRole, false
 	}
-}
-
-func decodeSigningTransaction(raw json.RawMessage) (map[string]any, *rpcerrors.RpcError) {
-	var transaction map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	if err := decoder.Decode(&transaction); err != nil || transaction == nil {
-		return nil, rpcerrors.RpcErrorExpectedField("tx_json", "object")
-	}
-	return transaction, nil
 }
 
 func signatureTargetError(target string) *rpcerrors.RpcError {
@@ -323,12 +313,10 @@ func checkPaymentWithRules(txMap map[string]any, params json.RawMessage, doPath 
 	var domainID *[32]byte
 	if domain, ok := txMap["DomainID"]; ok {
 		domainString, isString := domain.(string)
-		decoded, decodeErr := hex.DecodeString(domainString)
-		if !isString || decodeErr != nil || len(decoded) != 32 {
+		parsed, ok := parseUint256Hex(domainString)
+		if !isString || !ok {
 			return rpcerrors.RpcErrorDomainMalformed("Unable to parse 'DomainID'.")
 		}
-		var parsed [32]byte
-		copy(parsed[:], decoded)
 		domainID = &parsed
 	}
 	if buildPath {
@@ -490,10 +478,11 @@ func signTransactionJSON(rpcCtx *types.RpcContext, rawParams json.RawMessage, fi
 		return nil, rpcInternalError("sign: account address derivation failed", err)
 	}
 
-	txMap, rpcErr := decodeSigningTransaction(txJSON)
-	if rpcErr != nil {
-		return nil, rpcErr
+	txMap, parseErr := decodeTransactionJSON(txJSON)
+	if parseErr != nil {
+		return nil, parseErr
 	}
+
 	// signature_target directs the signature into a nested inner object instead
 	// of the top level. CounterpartySignature and SponsorSignature are the only
 	// valid targets, matching rippled TransactionSign.cpp.
@@ -571,11 +560,8 @@ func signTransactionJSON(rpcCtx *types.RpcContext, rawParams json.RawMessage, fi
 			if rpcErr != nil {
 				return nil, rpcErr
 			}
-			probe, mErr := json.Marshal(txMap)
-			if mErr != nil {
-				return nil, rpcInternalError("sign: fee probe marshaling failed", mErr)
-			}
-			fee, feeErr := services.LedgerMutation().GetAutofillFee(probe, rpcCtx.Role.IsUnlimited(), feeOpts.Mult, feeOpts.Div)
+			fee, feeErr := services.LedgerMutation().GetAutofillFee(
+				parseFeeEstimate(txMap), rpcCtx.Role.IsUnlimited(), feeOpts.Mult, feeOpts.Div)
 			if feeErr != nil {
 				var hfe *svcerr.HighFeeError
 				if errors.As(feeErr, &hfe) {
@@ -622,30 +608,18 @@ func signTransactionJSON(rpcCtx *types.RpcContext, rawParams json.RawMessage, fi
 		}
 	}
 
-	// Without a target the signing key is the transaction's own key, placed at
-	// the top level. With a target the top-level SigningPubKey (the primary
-	// signer's) is left untouched so the counterparty covers the same signing
-	// payload; the counterparty's key goes into the nested object.
-	var targetObj map[string]any
-	if !signatureTargetPresent {
-		txMap["SigningPubKey"] = publicKey
-	} else {
-		var rpcErr *rpcerrors.RpcError
-		targetObj, rpcErr = signatureTargetObject(txMap, signatureTarget)
-		if rpcErr != nil {
-			return nil, rpcErr
-		}
-		targetObj["SigningPubKey"] = publicKey
-	}
-
-	transaction, rpcErr := preprocessTransaction(txMap, transactionPreprocessOptions{mode: transactionPreprocessSign})
+	transaction, rpcErr := preprocessTransaction(txMap, transactionPreprocessOptions{
+		mode:            transactionPreprocessSign,
+		signingPubKey:   publicKey,
+		signatureTarget: signatureTarget,
+	})
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
 
 	signature, err := sign.SignTransactionForRole(transaction, privateKey, signingRole, rules)
 	if err != nil {
-		return nil, rpcInternalError("sign: transaction signing failed", err)
+		return nil, signingPayloadError("sign: transaction signing failed", err)
 	}
 
 	if !signatureTargetPresent {
@@ -743,34 +717,17 @@ func rejectOnlineSigningWithoutCurrentLedger(services *types.ServiceGraph, offli
 	return types.CurrentLedgerUnavailable(apiVersion)
 }
 
-func signatureTargetObject(txMap map[string]any, target string) (map[string]any, *rpcerrors.RpcError) {
-	value, exists := txMap[target]
-	if !exists {
-		object := make(map[string]any)
-		txMap[target] = object
-		return object, nil
+func parseTransactionForSigning(txMap map[string]any) (tx.Transaction, *rpcerrors.RpcError) {
+	var transaction tx.Transaction
+	blob, err := binarycodec.EncodeBytes(txMap)
+	if err == nil {
+		transaction, err = tx.ParseFromBinary(blob)
 	}
-	object, ok := value.(map[string]any)
-	if !ok {
-		return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid field 'tx_json.%s'.", target))
+	// Some parsed JSON values can be serialized but cannot be read back.
+	// Signing checks the round trip after signer validation; simulation uses the parsed object.
+	if errors.Is(err, binarytypes.ErrNativeIssuer) || errors.Is(err, binarytypes.ErrInvalidPathSet) {
+		transaction, err = tx.ParseFromFields(txMap)
 	}
-	return object, nil
-}
-
-func parseTransactionForSigning(txMap map[string]any, decodedFields bool) (tx.Transaction, *rpcerrors.RpcError) {
-	var (
-		blob []byte
-		err  error
-	)
-	if decodedFields {
-		blob, err = binarycodec.EncodeDecodedFields(txMap)
-	} else {
-		blob, err = binarycodec.EncodeBytes(txMap)
-	}
-	if err != nil {
-		return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Failed to parse transaction: %v", err))
-	}
-	transaction, err := tx.ParseFromBinary(blob)
 	if err != nil {
 		return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Failed to parse transaction: %v", err))
 	}

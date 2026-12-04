@@ -55,9 +55,9 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 	signatureTargetRaw, signatureTargetPresent := fields["signature_target"]
 	signingRole := binarycodec.TransactionRole
 	signatureTarget := ""
-	txMap, rpcErr := decodeSigningTransaction(txJSON)
-	if rpcErr != nil {
-		return nil, rpcErr
+	txMap, parseErr := decodeTransactionJSON(txJSON)
+	if parseErr != nil {
+		return nil, parseErr
 	}
 
 	// On networks with ID > 1024, sign_for requires tx_json to carry a matching
@@ -127,15 +127,9 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 		return nil, rpcErrorAlreadySingleSigned()
 	}
 
-	if signatureTargetPresent {
-		nested, targetErr := signatureTargetObject(txMap, signatureTarget)
-		if targetErr != nil {
-			return nil, targetErr
-		}
-		nested["SigningPubKey"] = ""
-	}
 	transaction, rpcErr := preprocessTransaction(txMap, transactionPreprocessOptions{
-		mode: transactionPreprocessSignFor,
+		mode:            transactionPreprocessSignFor,
+		signatureTarget: signatureTarget,
 	})
 	if rpcErr != nil {
 		return nil, rpcErr
@@ -176,11 +170,8 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 	// Sign the canonical transaction representation. The signature target only
 	// changes the multisigning preimage; the parsed transaction remains the
 	// object that receives the new signer and is flattened below.
-	signature, err := sign.SignTransactionForMultiSignRole(
+	signature, signingErr := sign.SignTransactionForMultiSignRole(
 		transaction, account, privateKey, signingRole, rules)
-	if err != nil {
-		return nil, rpcInternalError("sign_for: multisigning payload signing failed", err)
-	}
 
 	canonicalAccount, accountErr := canonicalAccountID(account)
 	if accountErr != nil {
@@ -194,6 +185,9 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 	canonicalSigners, signerErr = normalizeTypedSigners(canonicalSigners, feePayer)
 	if signerErr != nil {
 		return nil, signerErr
+	}
+	if signingErr != nil {
+		return nil, signingPayloadError("sign_for: multisigning payload signing failed", signingErr)
 	}
 
 	if signatureTargetPresent {

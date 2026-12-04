@@ -11,6 +11,7 @@ import (
 	tx "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 func ptrUint32(v uint32) *uint32       { return &v }
@@ -784,7 +785,7 @@ func TestPaymentFlatten(t *testing.T) {
 				DeliverMin:     ptrAmount(xrpAmount("900000")),
 				Paths: [][]PathStep{
 					{
-						{Currency: "XRP"},
+						{Account: protocol.ZeroAccount, Currency: "XRP", Issuer: protocol.ZeroAccount},
 					},
 				},
 			},
@@ -801,8 +802,9 @@ func TestPaymentFlatten(t *testing.T) {
 				if _, ok := m["DeliverMin"]; !ok {
 					t.Error("DeliverMin should be present")
 				}
-				if _, ok := m["Paths"]; !ok {
-					t.Error("Paths should be present")
+				wantPaths := []any{[]any{map[string]any{"currency": "XRP", "type": int(PathTypeCurrency)}}}
+				if !reflect.DeepEqual(m["Paths"], wantPaths) {
+					t.Errorf("Paths = %#v, want %#v", m["Paths"], wantPaths)
 				}
 			},
 		},
@@ -816,6 +818,37 @@ func TestPaymentFlatten(t *testing.T) {
 			}
 			tt.checkMap(t, m)
 		})
+	}
+}
+
+func TestParsedPaymentFlattensHexPathAccounts(t *testing.T) {
+	payment, err := tx.ParseJSON([]byte(`{
+		"TransactionType":"Payment", "Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+		"Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK", "Amount":"1",
+		"Fee":"10", "Sequence":1, "SigningPubKey":"",
+		"Paths":[[
+			{"account":"0","currency":"XRP","issuer":"0000000000000000000000000000000000000000"},
+			{"account":"b5f762798a53d543a014caf8b297cff8f2f937e8"},
+			{"currency":"USD","issuer":"F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F"}
+		]]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	flat, err := payment.Flatten()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []any{[]any{
+		map[string]any{"currency": "XRP", "type": int(PathTypeCurrency)},
+		map[string]any{"account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "type": int(PathTypeAccount)},
+		map[string]any{
+			"currency": "USD", "issuer": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
+			"type": int(PathTypeCurrency | PathTypeIssuer),
+		},
+	}}
+	if !reflect.DeepEqual(flat["Paths"], want) {
+		t.Errorf("Paths = %#v, want %#v", flat["Paths"], want)
 	}
 }
 

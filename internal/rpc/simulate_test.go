@@ -42,7 +42,7 @@ type mockLedgerServiceSimulate struct {
 	autofillSeqErr       error
 	currentNetworkFee    uint64
 	lastSeqHasTicket     bool
-	lastAutofillFeeJSON  []byte
+	lastFeeTransaction   tx.Transaction
 	feeAutofillCallCount int
 	seqAutofillCallCount int
 	transactionRules     *amendment.Rules
@@ -68,16 +68,16 @@ func (m *mockLedgerServiceSimulate) TransactionRules() *amendment.Rules {
 	return m.transactionRules
 }
 
-func (m *mockLedgerServiceSimulate) SimulateTransaction(txJSON []byte) (*types.SubmitResult, error) {
+func (m *mockLedgerServiceSimulate) SimulateTransaction(_ tx.Transaction) (*types.SubmitResult, error) {
 	if m.simulateError != nil {
 		return nil, m.simulateError
 	}
 	return m.simulateResult, nil
 }
 
-func (m *mockLedgerServiceSimulate) GetAutofillFee(txJSON []byte, unlimited bool, mult, div int) (uint64, error) {
+func (m *mockLedgerServiceSimulate) GetAutofillFee(transaction tx.Transaction, unlimited bool, mult, div int) (uint64, error) {
 	m.feeAutofillCallCount++
-	m.lastAutofillFeeJSON = append(m.lastAutofillFeeJSON[:0], txJSON...)
+	m.lastFeeTransaction = transaction
 	if m.autofillFeeErr != nil {
 		return 0, m.autofillFeeErr
 	}
@@ -543,7 +543,7 @@ func TestSimulateMethod_SignedMultisig(t *testing.T) {
 		}
 		params := map[string]any{
 			"tx_json": map[string]any{
-				"TransactionType": "AccountSet",
+				"TransactionType": uint16(tx.TypeAccountSet),
 				"Account":         validAccountAddress,
 				"Sponsor":         validAccountAddress,
 				"SponsorFlags":    1,
@@ -561,19 +561,18 @@ func TestSimulateMethod_SignedMultisig(t *testing.T) {
 
 		result, rpcErr := method.Handle(sponsorCtx, paramsJSON)
 		require.Nil(t, rpcErr)
-		var feeProbe map[string]any
-		require.NoError(t, json.Unmarshal(mock.lastAutofillFeeJSON, &feeProbe))
-		assert.Equal(t, float64(1), feeProbe["Sequence"])
-		assert.Equal(t, float64(1025), feeProbe["NetworkID"])
-		assert.Equal(t, "", feeProbe["SigningPubKey"])
-		assert.Equal(t, "", feeProbe["TxnSignature"])
-		assert.NotContains(t, feeProbe, "Fee")
-		feeSponsor := feeProbe["SponsorSignature"].(map[string]any)
-		assert.Equal(t, "", feeSponsor["SigningPubKey"])
-		assert.Equal(t, "", feeSponsor["TxnSignature"])
-		feeSigner := feeSponsor["Signers"].([]any)[0].(map[string]any)["Signer"].(map[string]any)
-		assert.Equal(t, "", feeSigner["SigningPubKey"])
-		assert.Equal(t, "", feeSigner["TxnSignature"])
+		require.NotNil(t, mock.lastFeeTransaction)
+		assert.Equal(t, tx.TypeAccountSet, mock.lastFeeTransaction.TxType())
+		feeProbe := mock.lastFeeTransaction.GetCommon()
+		assert.Equal(t, uint32(1), feeProbe.GetSequence())
+		require.NotNil(t, feeProbe.NetworkID)
+		assert.Equal(t, uint32(1025), *feeProbe.NetworkID)
+		assert.Equal(t, "0", feeProbe.Fee)
+		assert.True(t, feeProbe.HasField("SigningPubKey"))
+		assert.True(t, feeProbe.HasField("TxnSignature"))
+		require.NotNil(t, feeProbe.SponsorSignature)
+		require.Len(t, feeProbe.SponsorSignature.Signers, 1)
+		assert.Equal(t, validAccountAddress, feeProbe.SponsorSignature.Signers[0].Signer.Account)
 		response := result.(map[string]any)
 		txJSON := response["tx_json"].(map[string]any)
 		sponsor, ok := txJSON["SponsorSignature"].(map[string]any)
@@ -730,6 +729,36 @@ func TestSimulateMethod_SuccessfulSimulation(t *testing.T) {
 	assert.Equal(t, "", txJSON["TxnSignature"])
 }
 
+func TestSimulatePreservesParsedZeroPathElement(t *testing.T) {
+	ctx := &types.RpcContext{
+		Context: context.Background(), ApiVersion: types.ApiVersion1,
+		Services: newSimulateTestServices(newMockLedgerServiceSimulate()),
+	}
+	fields := map[string]any{
+		"TransactionType": "Payment", "Account": validAccountAddress, "Sequence": 1, "Fee": "10",
+		"Destination": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK", "Amount": "100",
+		"InvoiceID": strings.Repeat("ab", 32),
+		"SendMax": map[string]any{
+			"value": "1", "issuer": validAccountAddress, "currency": "0000000000000000000000004555520000000000",
+		},
+		"Paths": []any{[]any{
+			map[string]any{"account": "0"},
+			map[string]any{"mpt_issuance_id": strings.Repeat("ab", 24)},
+			map[string]any{"currency": "0000000000000000000000005553440000000000"},
+		}},
+	}
+	params, err := json.Marshal(map[string]any{"tx_json": fields})
+	require.NoError(t, err)
+	response, rpcErr := (&handlers.SimulateMethod{}).Handle(ctx, params)
+	require.Nil(t, rpcErr)
+	txJSON := response.(map[string]any)["tx_json"].(map[string]any)
+	assert.Equal(t, strings.Repeat("AB", 32), txJSON["InvoiceID"])
+	assert.Equal(t, "EUR", txJSON["SendMax"].(map[string]any)["currency"])
+	paths, err := json.Marshal(txJSON["Paths"])
+	require.NoError(t, err)
+	assert.JSONEq(t, `[[{"type":0},{"type":64,"mpt_issuance_id":"`+strings.Repeat("AB", 24)+`"},{"type":16,"currency":"USD"}]]`, string(paths))
+}
+
 func TestSimulateMethodCanonicalBlobAndHashProjection(t *testing.T) {
 	baseTx := map[string]any{
 		"TransactionType": "AccountSet",
@@ -802,7 +831,7 @@ func TestSimulateMethodCanonicalBlobAndHashProjection(t *testing.T) {
 	}
 }
 
-func TestSimulateMethodBinarySentinelRoundTripAndJSONBoundary(t *testing.T) {
+func TestSimulateMethodReparsesReservedCurrencyDisplayText(t *testing.T) {
 	const noCurrency = "0000000000000000000000000000000000000001"
 
 	baseTx := map[string]any{
@@ -843,19 +872,132 @@ func TestSimulateMethodBinarySentinelRoundTripAndJSONBoundary(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	result, rpcErr := (&handlers.SimulateMethod{}).Handle(ctx, paramsJSON)
-	require.Nil(t, rpcErr)
-	response, ok := result.(map[string]any)
-	require.True(t, ok)
-	assert.Equal(t, blob, response["tx_blob"])
+	checkAmountError := func(params json.RawMessage) {
+		t.Helper()
+		result, rpcErr := (&handlers.SimulateMethod{}).Handle(ctx, params)
+		require.Nil(t, result)
+		require.NotNil(t, rpcErr)
+		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+		assert.Equal(t, "Field 'tx_json.Amount' has invalid data.", rpcErr.Message)
+	}
+	checkAmountError(paramsJSON)
 
 	textualCurrency, err := binarycodec.Decode(blob)
 	require.NoError(t, err)
 	paramsJSON, err = json.Marshal(map[string]any{"tx_json": textualCurrency})
 	require.NoError(t, err)
-	_, rpcErr = (&handlers.SimulateMethod{}).Handle(ctx, paramsJSON)
-	require.NotNil(t, rpcErr)
-	assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+	checkAmountError(paramsJSON)
+}
+
+func TestSimulateMethodBinaryRejectsInvalidPathElement(t *testing.T) {
+	const zeroIssuerMPT = "000000010000000000000000000000000000000000000000"
+	const mismatchedIssuerMPT = "00000001B5F762798A53D543A014CAF8B297CFF8F2F937E8"
+
+	for _, test := range []struct {
+		name    string
+		step    map[string]any
+		message string
+	}{
+		{
+			name:    "zero-only path element",
+			step:    map[string]any{"account": "rrrrrrrrrrrrrrrrrrrrrhoLvTp"},
+			message: "Field 'tx_json.Paths[0][0]' has invalid data.",
+		},
+		{
+			name:    "zero embedded issuer",
+			step:    map[string]any{"mpt_issuance_id": zeroIssuerMPT},
+			message: "Field 'tx_json.Paths[0][0].account' has invalid data.",
+		},
+		{
+			name: "explicit issuer mismatch",
+			step: map[string]any{
+				"mpt_issuance_id": mismatchedIssuerMPT,
+				"issuer":          "r4bbzCamAis69rNoRdSaMSmPb1kDUHXcAL",
+			},
+			message: "Field 'tx_json.Paths[0][0].issuer' has invalid data.",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			baseTx := map[string]any{
+				"TransactionType": "Payment",
+				"Account":         validAccountAddress,
+				"Destination":     validAccountAddress,
+				"Amount":          "1",
+				"Paths":           []any{[]any{test.step}},
+				"Fee":             "10",
+				"Sequence":        uint32(1),
+				"SigningPubKey":   "",
+				"TxnSignature":    "",
+			}
+			blob, err := binarycodec.Encode(baseTx)
+			require.NoError(t, err)
+
+			ctx := &types.RpcContext{
+				Context:    context.Background(),
+				Role:       types.RoleUser,
+				ApiVersion: types.ApiVersion2,
+				Services:   newSimulateTestServices(newMockLedgerServiceSimulate()),
+			}
+			paramsJSON, err := json.Marshal(map[string]any{"tx_blob": strings.ToLower(blob)})
+			require.NoError(t, err)
+			_, rpcErr := (&handlers.SimulateMethod{}).Handle(ctx, paramsJSON)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+			assert.Equal(t, test.message, rpcErr.Message)
+		})
+	}
+}
+
+func TestSimulateMethodBinaryUsesGenericObjectDecode(t *testing.T) {
+	blob, err := binarycodec.Encode(map[string]any{
+		"TransactionType": "AccountSet",
+		"Account":         validAccountAddress,
+		"Fee":             "10",
+		"Sequence":        uint32(1),
+		"SigningPubKey":   "",
+		"TxnSignature":    "",
+	})
+	require.NoError(t, err)
+
+	ctx := &types.RpcContext{
+		Context:    context.Background(),
+		Role:       types.RoleUser,
+		ApiVersion: types.ApiVersion2,
+		Services:   newSimulateTestServices(newMockLedgerServiceSimulate()),
+	}
+	paramsJSON, err := json.Marshal(map[string]any{"tx_blob": blob + "E1"})
+	require.NoError(t, err)
+
+	result, rpcErr := (&handlers.SimulateMethod{}).Handle(ctx, paramsJSON)
+	require.Nil(t, rpcErr)
+	response, ok := result.(map[string]any)
+	require.True(t, ok)
+	require.Contains(t, response, "tx_json")
+}
+
+func TestSimulateUnknownNumericTransactionType(t *testing.T) {
+	fields := map[string]any{
+		"TransactionType": "AccountSet",
+		"Account":         validAccountAddress,
+		"Fee":             "10", "Sequence": 1,
+	}
+	blob, err := binarycodec.Encode(fields)
+	require.NoError(t, err)
+	body, ok := strings.CutPrefix(blob, "120003")
+	require.True(t, ok)
+	fields["TransactionType"] = 32767
+	ctx := &types.RpcContext{
+		Context: context.Background(), ApiVersion: types.ApiVersion2,
+		Services: newSimulateTestServices(newMockLedgerServiceSimulate()),
+	}
+	for _, params := range []map[string]any{{"tx_blob": "127FFF" + body}, {"tx_json": fields}} {
+		request, err := json.Marshal(params)
+		require.NoError(t, err)
+		_, rpcErr := (&handlers.SimulateMethod{}).Handle(ctx, request)
+		require.NotNil(t, rpcErr)
+		require.Equal(t, "invalidTransaction", rpcErr.ErrorString)
+		require.Equal(t, "Invalid transaction type 32767", rpcErr.ErrorException)
+	}
 }
 
 const simulateMPTIssuanceID = "000000010000000000000000000000000000000000000001"
@@ -1138,18 +1280,14 @@ func TestSimulateMethod_SequenceFeeAutofill(t *testing.T) {
 			"GetAutofillSequence must not run when Sequence is supplied")
 	})
 
-	t.Run("Sequence supplied skips GetAutofillSequence", func(t *testing.T) {
-		// rippled only invokes getAutofillSequence when Sequence is absent
-		// (Simulate.cpp:150-156); when the caller supplies Sequence, the
-		// handler must not perform the source-account lookup that would
-		// otherwise surface rpcSRC_ACT_NOT_FOUND.
+	t.Run("Sequence supplied accepts a hex Account without a lookup", func(t *testing.T) {
 		mock := newMockLedgerServiceSimulate()
 		mock.currentNetworkFee = 17
 
 		params := map[string]any{
 			"tx_json": map[string]any{
 				"TransactionType": "AccountSet",
-				"Account":         validAccountAddress,
+				"Account":         "B5F762798A53D543A014CAF8B297CFF8F2F937E8",
 				"Sequence":        9,
 			},
 		}
@@ -1162,6 +1300,7 @@ func TestSimulateMethod_SequenceFeeAutofill(t *testing.T) {
 		txJSON := resp["tx_json"].(map[string]any)
 
 		assert.EqualValues(t, 9, txJSON["Sequence"], "caller-supplied Sequence preserved")
+		assert.Equal(t, "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", txJSON["Account"])
 		assert.Equal(t, "17", txJSON["Fee"], "Fee still autofilled")
 		assert.Equal(t, 1, mock.feeAutofillCallCount, "GetAutofillFee invoked once")
 		assert.Equal(t, 0, mock.seqAutofillCallCount,
@@ -1379,15 +1518,7 @@ func TestSimulateMethod_SequenceFeeAutofill(t *testing.T) {
 			"signed-check fires before Account format check — rippled Simulate.cpp:121-130 vs 46-75")
 	})
 
-	t.Run("Sequence supplied + bad Account surfaces invalid_field, not srcActMalformed", func(t *testing.T) {
-		// rippled's autofill skips the Account check inside
-		// getAutofillSequence (Simulate.cpp:46-75) when Sequence is
-		// supplied, but STParsedJSONObject at Simulate.cpp:328-330 then
-		// validates the AccountID and surfaces invalid_field on
-		// failure — distinct from the rpcSRC_ACT_MALFORMED that the
-		// Sequence-absent path returns. Go mirrors this via a
-		// post-autofill format check that fires only in the
-		// Sequence-supplied case.
+	t.Run("Sequence supplied reports the serialized Account error", func(t *testing.T) {
 		mock := newMockLedgerServiceSimulate()
 
 		params := map[string]any{
@@ -1402,9 +1533,8 @@ func TestSimulateMethod_SequenceFeeAutofill(t *testing.T) {
 
 		_, rpcErr := method.Handle(makeCtx(mock), paramsJSON)
 		require.NotNil(t, rpcErr)
-		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code,
-			"bad Account on the Sequence-supplied path surfaces invalid_field, not srcActMalformed")
-		assert.Equal(t, "Invalid field 'tx.Account'.", rpcErr.Message)
+		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+		assert.Equal(t, "Field 'tx_json.Account' has invalid data.", rpcErr.Message)
 		assert.Equal(t, 0, mock.seqAutofillCallCount,
 			"GetAutofillSequence must be skipped when Sequence is supplied")
 	})

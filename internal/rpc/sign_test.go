@@ -842,6 +842,183 @@ func TestSign_OfflineMode(t *testing.T) {
 	assert.Contains(t, txJson, "hash")
 }
 
+func TestSignValidatesSuppliedKeyBeforeReplacingIt(t *testing.T) {
+	for _, target := range []string{"", "SponsorSignature"} {
+		fields := map[string]any{
+			"TransactionType": "AccountSet", "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+			"Fee": "10", "Sequence": 1, "SigningPubKey": "invalid",
+		}
+		request := map[string]any{"secret": "masterpassphrase", "offline": true, "tx_json": fields}
+		path := "tx_json.SigningPubKey"
+		if target != "" {
+			request["signature_target"] = target
+			fields["SigningPubKey"] = ""
+			fields[target] = map[string]any{"SigningPubKey": "invalid"}
+			path = "tx_json." + target + ".SigningPubKey"
+		}
+		params, err := json.Marshal(request)
+		require.NoError(t, err)
+		ctx := signingEnabledContext(&types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1})
+		_, rpcErr := (&handlers.SignMethod{}).Handle(ctx, params)
+		require.NotNil(t, rpcErr)
+		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+		assert.Equal(t, "Field '"+path+"' has invalid data.", rpcErr.Message)
+	}
+}
+
+func TestSignRejectsTransactionsThatCannotRoundTrip(t *testing.T) {
+	const destination = "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"
+	ctx := signingEnabledContext(&types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1})
+	for _, test := range []struct {
+		name  string
+		field string
+		value any
+	}{
+		{"zero issuer", "SendMax", map[string]any{"currency": "USD", "issuer": "0", "value": "1"}},
+		{"non-native fee with zero issuer", "Fee", map[string]any{"currency": "USD", "issuer": "0", "value": "1"}},
+		{"zero account step", "Paths", []any{[]any{map[string]any{"account": "0"}}}},
+		{"zero issuer after currency step", "Paths", []any{[]any{map[string]any{"currency": "USD"}, map[string]any{"issuer": "0"}}}},
+		{"empty path", "Paths", []any{nil}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fields := map[string]any{
+				"TransactionType": "Payment", "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+				"Destination": destination, "Amount": "100", "Fee": "10", "Sequence": 1,
+			}
+			fields[test.field] = test.value
+			params, err := json.Marshal(map[string]any{"tx_json": fields, "offline": true, "secret": "masterpassphrase"})
+			require.NoError(t, err)
+			result, rpcErr := (&handlers.SignMethod{}).Handle(ctx, params)
+			require.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
+			assert.Equal(t, "Unable to sterilize transaction.", rpcErr.Message)
+		})
+	}
+}
+
+func TestSign_OfflineParsesHexShorthandsAndEchoesPathTypes(t *testing.T) {
+	handler := &handlers.SignMethod{}
+	ctx := &types.RpcContext{
+		Context:    context.Background(),
+		ApiVersion: types.ApiVersion1,
+	}
+	params := json.RawMessage(`{
+		"tx_json": {
+			"TransactionType": "Payment",
+			"Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+			"Destination": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
+			"Amount": {"currency": "USD", "issuer": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK", "value": "1"},
+			"SendMax": "100",
+			"Fee": "10",
+			"Sequence": 1,
+			"InvoiceID": "0",
+			"Memos": [{"Memo": {"MemoData": "616"}}],
+			"Paths": [
+				[{"account": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"}, {"currency": "XRP"}],
+				[{"currency": "USD", "issuer": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"}]
+			]
+		},
+		"passphrase": "masterpassphrase",
+		"key_type": "secp256k1",
+		"offline": true
+	}`)
+
+	result, rpcErr := handler.Handle(signingEnabledContext(ctx), params)
+	require.Nil(t, rpcErr)
+	resultMap := result.(map[string]any)
+	assert.Equal(t, "12000024000000015011000000000000000000000000000000000000000000000000000000000000000061D4838D7EA4C680000000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F68400000000000000A69400000000000006473210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD02074473045022100C25C04D09AF06B4B4D39EAE1F7AAA7953860C22A54B80A4C3789FC610C98AA19022042737E1B489F8FBAEF3A55D419BD9C6B529D0F9263B78D3F0083316C116C87C48114B5F762798A53D543A014CAF8B297CFF8F2F937E88314F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90FF9EA7D020616E1F1011201F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F100000000000000000000000000000000000000000FF300000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F00", resultMap["tx_blob"])
+
+	txJSON := resultMap["tx_json"].(map[string]any)
+	assert.Equal(t, strings.Repeat("0", 64), txJSON["InvoiceID"])
+	memos, err := json.Marshal(txJSON["Memos"])
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"Memo":{"MemoData":"0616"}}]`, string(memos))
+	paths, err := json.Marshal(txJSON["Paths"])
+	require.NoError(t, err)
+	assert.JSONEq(t, `[
+		[{"account":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","type":1},{"currency":"XRP","type":16}],
+		[{"currency":"USD","issuer":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","type":48}]
+	]`, string(paths))
+}
+
+func TestSign_OfflineHexAccountsMatchRippled(t *testing.T) {
+	tests := []struct {
+		name     string
+		txJSON   string
+		variants []string
+		blob     string
+	}{
+		{
+			name:   "zero DomainID",
+			txJSON: `{"TransactionType":"Payment","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","Amount":"1000","Fee":"10","Sequence":1,"DomainID":"0"}`,
+			variants: []string{
+				`{"TransactionType":"Payment","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh\u0000tail","Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK\u0000tail","Amount":"1000","Fee":"10","Sequence":1,"DomainID":"0\u0000tail"}`,
+			},
+			blob: "1200002400000001502200000000000000000000000000000000000000000000000000000000000000006140000000000003E868400000000000000A73210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD02074463044022069D40FA18604D9EB3EF841C84C6F5D1F6AEC3A990AF2B3F74F3458320260028A022035A82EE01310929A9390114CC1D4AEB429A214F7A221733DF2DA8692710832EE8114B5F762798A53D543A014CAF8B297CFF8F2F937E88314F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F",
+		},
+		{
+			name:   "lowercase hex path account",
+			txJSON: `{"TransactionType":"Payment","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","Amount":{"currency":"USD","issuer":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","value":"1"},"Fee":"10","Sequence":1,"SendMax":"100","Paths":[[{"account":"f51dfc2a09d62cbba1dfbdd4691dac96ad98b90f"}]]}`,
+			variants: []string{
+				`{"TransactionType":"Payment","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","Amount":{"currency\u0000suffix":"USD","issuer":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","value":"1"},"Fee":"10","Sequence":1,"SendMax":"100","Paths\u0000suffix":[[{"account\u0000suffix":"f51dfc2a09d62cbba1dfbdd4691dac96ad98b90f"}]]}`,
+			},
+			blob: "120000240000000161D4838D7EA4C680000000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F68400000000000000A69400000000000006473210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD02074473045022100E78261582FD623E309154478C60241214DE345245F7CD78FF12863582BAE23E002204C901011AFA8D202E4F0DFA911EE132D1CC0DE428D8A3F9E455BB1D5FF7A95F58114B5F762798A53D543A014CAF8B297CFF8F2F937E88314F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F011201F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F00",
+		},
+		{
+			name:   "zero path issuer",
+			txJSON: `{"TransactionType":"Payment","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","Amount":{"currency":"USD","issuer":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","value":"1"},"Fee":"10","Sequence":1,"SendMax":"100","Paths":[[{"currency":"USD","issuer":"0"}]]}`,
+			blob:   "120000240000000161D4838D7EA4C680000000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F68400000000000000A69400000000000006473210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD02074463044022050A82CF0BB816008C5E303B908F7E9782E93EF13E9E3A9E905D32903FC05512E0220268D7424B0603A246158BF8EB3272DC5E4EC762823BBE9FACC81974F0993989B8114B5F762798A53D543A014CAF8B297CFF8F2F937E88314F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F011210000000000000000000000000555344000000000000",
+		},
+		{
+			name:   "empty path account",
+			txJSON: `{"TransactionType":"Payment","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","Amount":{"currency":"USD","issuer":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","value":"1"},"Fee":"10","Sequence":1,"SendMax":"100","Paths":[[{"account":"","currency":"USD"}]]}`,
+			blob:   "120000240000000161D4838D7EA4C680000000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F68400000000000000A69400000000000006473210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD02074463044022050A82CF0BB816008C5E303B908F7E9782E93EF13E9E3A9E905D32903FC05512E0220268D7424B0603A246158BF8EB3272DC5E4EC762823BBE9FACC81974F0993989B8114B5F762798A53D543A014CAF8B297CFF8F2F937E88314F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F011210000000000000000000000000555344000000000000",
+		},
+		{
+			name:   "empty path currency",
+			txJSON: `{"TransactionType":"Payment","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","Amount":{"currency":"USD","issuer":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","value":"1"},"Fee":"10","Sequence":1,"SendMax":"100","Paths":[[{"account":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","currency":""}]]}`,
+			blob:   "120000240000000161D4838D7EA4C680000000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F68400000000000000A69400000000000006473210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD02074473045022100E78261582FD623E309154478C60241214DE345245F7CD78FF12863582BAE23E002204C901011AFA8D202E4F0DFA911EE132D1CC0DE428D8A3F9E455BB1D5FF7A95F58114B5F762798A53D543A014CAF8B297CFF8F2F937E88314F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F011201F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F00",
+		},
+		{
+			name:   "hex path account and issuer",
+			txJSON: `{"TransactionType":"Payment","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","Amount":{"currency":"USD","issuer":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","value":"1"},"Fee":"10","Sequence":1,"SendMax":"100","Paths":[[{"account":"B5F762798A53D543A014CAF8B297CFF8F2F937E8"},{"currency":"USD","issuer":"F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F"}]]}`,
+			blob:   "120000240000000161D4838D7EA4C680000000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F68400000000000000A69400000000000006473210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD0207447304502210083BF14838227EE0D5B33C0DE2B9B515525C9A3C48E4A7FF0F19947DB5F319DAD02207B57139C20A74058BFE614958F2A191AF5DE015EBAC32A4DD876548D618980598114B5F762798A53D543A014CAF8B297CFF8F2F937E88314F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F011201B5F762798A53D543A014CAF8B297CFF8F2F937E8300000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F00",
+		},
+		{
+			name:   "hex Amount issuer",
+			txJSON: `{"TransactionType":"Payment","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","Amount":{"currency":"USD","issuer":"F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F","value":"1"},"Fee":"10","Sequence":1}`,
+			blob:   "120000240000000161D4838D7EA4C680000000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F68400000000000000A73210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD02074473045022100E7893982934199D1C0A8D9C20356DA841A2C19CFDFA529FB523F0882EF0914F202206C31CC3AF14C6B9012067E6E381D087ECECA0252E7C4F2A40028CD962B136D4C8114B5F762798A53D543A014CAF8B297CFF8F2F937E88314F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F",
+		},
+		{
+			name:   "hex DeliverMin issuer",
+			txJSON: `{"TransactionType":"Payment","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","Amount":{"currency":"USD","issuer":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","value":"1"},"Fee":"10","Sequence":1,"SendMax":"100","Flags":131072,"DeliverMin":{"currency":"USD","issuer":"F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F","value":"1"}}`,
+			blob:   "1200002200020000240000000161D4838D7EA4C680000000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F68400000000000000A6940000000000000646AD4838D7EA4C680000000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F73210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD02074473045022100C46C8766C1F0AC672C392E3728F543D6BBDA4E972DE70A2CA8E2028A961F31750220304605FCC37BC05AC0069851C8C3923165DE248E68F6D3B9D4C31B1BC9180CDC8114B5F762798A53D543A014CAF8B297CFF8F2F937E88314F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F",
+		},
+		{
+			name:   "hex LimitAmount issuer",
+			txJSON: `{"TransactionType":"TrustSet","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Fee":"10","Sequence":1,"LimitAmount":{"currency":"USD","issuer":"F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F","value":"10"}}`,
+			blob:   "120014240000000163D4C38D7EA4C680000000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F68400000000000000A73210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD02074463044022027E49403304575ECB870D9076952E5216FAED9F0034E7089E654886591A9C27802204BF02D805A1678610B1D7D1B0B30D24B51BC254F4E4993EA4445495C289165288114B5F762798A53D543A014CAF8B297CFF8F2F937E8",
+		},
+		{
+			name:   "hex TakerGets issuer",
+			txJSON: `{"TransactionType":"OfferCreate","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Fee":"10","Sequence":1,"TakerPays":"100","TakerGets":{"currency":"USD","issuer":"F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F","value":"10"}}`,
+			blob:   "120007240000000164400000000000006465D4C38D7EA4C680000000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F68400000000000000A73210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD02074473045022100C5A74D5683DCC4EF5C6A5678EA5A33E0A3FE918AABE15CF253F3F1E2D568C0E5022074BB32EA77020CB4D83CEC5D6E3C993F2550ABEDAD9622287055DACAD2BBEA5C8114B5F762798A53D543A014CAF8B297CFF8F2F937E8",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, txJSON := range append([]string{tc.txJSON}, tc.variants...) {
+				params := json.RawMessage(`{"secret":"masterpassphrase","offline":true,"tx_json":` + txJSON + `}`)
+				result, rpcErr := (&handlers.SignMethod{}).Handle(signingEnabledContext(&types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1}), params)
+				require.Nil(t, rpcErr)
+				assert.Equal(t, tc.blob, result.(map[string]any)["tx_blob"])
+			}
+		})
+	}
+}
+
 func TestSign_SrcActNotFound(t *testing.T) {
 	// Online signing requires the source account to exist in the current
 	// ledger. Matches rippled transactionPreProcessImpl

@@ -1,6 +1,7 @@
 package payment
 
 import (
+	"encoding/hex"
 	"encoding/json"
 
 	"github.com/LeJamon/go-xrpl/amendment"
@@ -9,6 +10,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/credential"
 	"github.com/LeJamon/go-xrpl/internal/tx/permissioneddomain"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // Payment transaction moves value from one account to another.
@@ -470,6 +472,18 @@ func partialNewDestinationResult(config tx.EngineConfig) ter.Result {
 	return ter.TesSUCCESS
 }
 
+func canonicalPathAccount(account string) string {
+	if len(account) == 40 {
+		if raw, err := hex.DecodeString(account); err == nil {
+			account = state.EncodeAccountIDSafe([20]byte(raw))
+		}
+	}
+	if account == protocol.ZeroAccount || account == "0" {
+		return ""
+	}
+	return account
+}
+
 func (p *Payment) Flatten() (map[string]any, error) {
 	m, err := tx.ReflectFlatten(p)
 	if err != nil {
@@ -483,18 +497,24 @@ func (p *Payment) Flatten() (map[string]any, error) {
 			pathSteps := make([]any, len(path))
 			for j, step := range path {
 				stepMap := make(map[string]any)
-				if step.Account != "" {
-					stepMap["account"] = step.Account
+				var stepType uint8
+				if account := canonicalPathAccount(step.Account); account != "" {
+					stepMap["account"] = account
+					stepType |= PathTypeAccount
 				}
 				if step.Currency != "" {
 					stepMap["currency"] = step.Currency
+					stepType |= PathTypeCurrency
 				}
-				if step.Issuer != "" {
-					stepMap["issuer"] = step.Issuer
+				if issuer := canonicalPathAccount(step.Issuer); issuer != "" {
+					stepMap["issuer"] = issuer
+					stepType |= PathTypeIssuer
 				}
 				if step.MPTIssuanceID != "" {
 					stepMap["mpt_issuance_id"] = step.MPTIssuanceID
+					stepType |= PathTypeMPT
 				}
+				stepMap["type"] = int(stepType)
 				pathSteps[j] = stepMap
 			}
 			pathSet[i] = pathSteps

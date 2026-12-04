@@ -386,11 +386,25 @@ func DecodeBytes(b []byte) (map[string]any, error) {
 
 // DecodeBytesAllowOverCap preserves over-cap XRP and MPT magnitudes and the
 // wire sign of zero-valued MPTs in a decoded transaction.
-// Callers decoding generic ledger objects must use DecodeBytes.
 func DecodeBytesAllowOverCap(b []byte) (map[string]any, error) {
 	p := serdes.NewBinaryParserAllowOverCap(b, definitions.Get())
 	st := types.NewSTObject(serdes.NewBinarySerializer(serdes.DefaultFieldIDCodec()))
 	return st.ToJSONStrict(p)
+}
+
+// DecodeBytesGeneric accepts a top-level object-end marker and preserves raw wire amounts.
+func DecodeBytesGeneric(b []byte) (map[string]any, error) {
+	p := serdes.NewGenericObjectParser(b, definitions.Get())
+	st := types.NewSTObject(serdes.NewBinarySerializer(serdes.DefaultFieldIDCodec()))
+	decoded, err := st.ToJSON(p)
+	if err != nil {
+		return nil, err
+	}
+	result, ok := decoded.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("generic STObject decoded as %T", decoded)
+	}
+	return result, nil
 }
 
 // DecodeLedgerFields preserves historical MPT amounts and NFT offer prices in

@@ -131,6 +131,9 @@ func amountFromJSON(raw json.RawMessage, ctx *NumberContext) (amt Amount, err er
 		}
 	} else if isMPT {
 		// 192 bits: sequence (32) + issuer account (160).
+		if currencyStr == "0" {
+			currencyStr = strings.Repeat("0", 48)
+		}
 		decoded, hexErr := hex.DecodeString(currencyStr)
 		if hexErr != nil || len(decoded) != 24 {
 			return Amount{}, errors.New("invalid MPTokenIssuanceID")
@@ -180,18 +183,9 @@ func amountFromJSON(raw json.RawMessage, ctx *NumberContext) (amt Amount, err er
 	}
 
 	if ctx != nil {
-		// STAmount::iou narrows the stored magnitude before applying its sign.
-		mantissa := int64(parts.mantissa)
-		if parts.negative {
-			mantissa = -mantissa
-		}
-		return ctx.IssuedAmount(mantissa, parts.exponent, currency, issuer, RoundToNearest), nil
+		return ctx.IssuedAmount(parts.signedMantissa(), parts.exponent, currency, issuer, RoundToNearest), nil
 	}
-	mantissa, exponent := reduceIOUMantissa(parts.mantissa, parts.exponent)
-	if parts.negative {
-		mantissa = -mantissa
-	}
-	return NewIssuedAmountFromValue(mantissa, exponent, currency, issuer), nil
+	return parts.issuedAmount(currency, issuer), nil
 }
 
 // rippled STAmount.h: cMaxNativeN (10^17 drops) and maxMPTokenAmount
@@ -350,6 +344,28 @@ func integralAmount(parts amountNumberParts, maxValue uint64, rangeMsg string) (
 		out = -out
 	}
 	return out, nil
+}
+
+func (parts amountNumberParts) signedMantissa() int64 {
+	// IOU coefficients are interpreted as signed before applying the textual sign.
+	coefficient := int64(parts.mantissa)
+	if parts.negative {
+		coefficient = -coefficient
+	}
+	return coefficient
+}
+
+func (parts amountNumberParts) issuedAmount(currency, issuer string) Amount {
+	coefficient := parts.signedMantissa()
+	magnitude := uint64(coefficient)
+	if coefficient < 0 {
+		magnitude = -magnitude
+	}
+	mantissa, exponent := reduceIOUMantissa(magnitude, parts.exponent)
+	if coefficient < 0 {
+		mantissa = -mantissa
+	}
+	return NewIssuedAmountFromValue(mantissa, exponent, currency, issuer)
 }
 
 // reduceIOUMantissa brings a uint64 mantissa into int64 range with a single
