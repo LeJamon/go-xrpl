@@ -172,15 +172,49 @@ func TestUnknownFeatureRecordsUseVoteAndEnableMaps(t *testing.T) {
 	}
 }
 
-func TestMajorityOnlyUnknownFeatureIsNotAddressable(t *testing.T) {
+func TestValidatedMajorityMaterializesUnknownFeature(t *testing.T) {
 	tbl := NewTable()
 	unknown := [32]byte{0x90, 0x91, 0x92, 0x93}
 	tbl.DoValidatedLedger(256, nil, map[[32]byte]uint32{unknown: 1_000_000})
-	if tbl.FeatureByID(unknown) != nil {
-		t.Fatal("majority-only unknown ID must remain a list overlay, not a feature record")
+	if feature := tbl.FeatureByID(unknown); feature == nil || feature.Supported != SupportedNo {
+		t.Fatalf("validated majority must materialize an unsupported default-down record: %+v", feature)
+	}
+	found := false
+	for _, feature := range tbl.Features() {
+		if feature.ID == unknown {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("Features must include the materialized majority record")
 	}
 	if _, ok := tbl.FirstUnsupportedExpected(); !ok {
 		t.Fatal("unknown majority must still project an unsupported activation time")
+	}
+	clone := tbl.Clone()
+	if clone.FeatureByID(unknown) == nil {
+		t.Fatal("Clone must retain a materialized majority record")
+	}
+
+	// Losing majority clears only the projection; the state record remains
+	// addressable, as rippled's amendment map is not pruned.
+	tbl.DoValidatedLedger(512, nil, nil)
+	if _, ok := tbl.FirstUnsupportedExpected(); ok {
+		t.Fatal("lost majority must clear firstUnsupportedExpected")
+	}
+	if tbl.FeatureByID(unknown) == nil {
+		t.Fatal("losing majority must not remove the materialized record")
+	}
+	tbl.Veto(unknown)
+	tbl.Unveto(unknown)
+	if tbl.FeatureByID(unknown) == nil {
+		t.Fatal("public unveto must not remove the materialized record")
+	}
+
+	feature, changed := tbl.ApplyVote(unknown, false)
+	if !changed || feature == nil || !tbl.IsUpVoted(unknown) {
+		t.Fatalf("unveto must transition a materialized default-down record: feature=%+v changed=%t", feature, changed)
 	}
 }
 
