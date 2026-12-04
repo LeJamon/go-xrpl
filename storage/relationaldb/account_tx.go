@@ -47,7 +47,7 @@ func BuildAccountTxPage(opName string, options AccountTxPageOptions, scanned []T
 		scanned = scanned[markerIndex+1:]
 	}
 
-	result.Transactions = make([]TransactionInfo, 0, min(len(scanned), int(options.Limit)))
+	result.Transactions = make([]TransactionInfo, 0, min(int64(len(scanned)), int64(options.Limit)))
 	var lastEmitted *AccountTxMarker
 	for _, transaction := range scanned {
 		matches, err := matchesAccountTxDelegate(transaction.RawTxn, options.Account, *options.Delegate)

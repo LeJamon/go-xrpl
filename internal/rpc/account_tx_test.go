@@ -1693,6 +1693,35 @@ func TestAccountTxLimitParameter(t *testing.T) {
 		Services:   services,
 	}
 
+	for _, test := range []struct {
+		name      string
+		role      types.Role
+		binary    bool
+		requested uint32
+		query     uint32
+		reported  uint32
+	}{
+		{"guest JSON", types.RoleGuest, false, 300, 200, 300},
+		{"guest binary", types.RoleGuest, true, 600, 400, 400},
+		{"admin JSON", types.RoleAdmin, false, 600, 600, 600},
+		{"admin maximum JSON", types.RoleAdmin, false, ^uint32(0), 200, ^uint32(0)},
+		{"admin maximum binary", types.RoleAdmin, true, ^uint32(0), 500, ^uint32(0)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			mock.getAccountTransactionsFn = func(_ context.Context, account string, _, _ int64, limit uint32, _ *types.AccountTxMarker, _ bool) (*types.AccountTxResult, error) {
+				require.Equal(t, test.query, limit)
+				return &types.AccountTxResult{Account: account, Limit: limit, Validated: true}, nil
+			}
+			params, err := json.Marshal(map[string]any{"account": validAccount, "binary": test.binary, "limit": test.requested})
+			require.NoError(t, err)
+			requestCtx := *ctx
+			requestCtx.Role = test.role
+			result, rpcErr := method.Handle(&requestCtx, params)
+			require.Nil(t, rpcErr)
+			require.Equal(t, test.reported, result.(map[string]any)["limit"])
+		})
+	}
+
 	t.Run("Custom limit is passed to service", func(t *testing.T) {
 		mock.getAccountTransactionsFn = func(ctx context.Context, account string, ledgerMin, ledgerMax int64, limit uint32, marker *types.AccountTxMarker, forward bool) (*types.AccountTxResult, error) {
 			assert.Equal(t, uint32(10), limit, "Limit should be passed through")
