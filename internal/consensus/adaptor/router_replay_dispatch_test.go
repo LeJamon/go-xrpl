@@ -16,8 +16,6 @@ func replayDispatchTestMessage() *peermanagement.InboundMessage {
 	return &peermanagement.InboundMessage{
 		PeerID: 7,
 		Type:   message.TypeReplayDeltaResponse,
-		// The worker only needs a decode failure to exercise ownership and
-		// queue cleanup; no replay memory or ledger service is required.
 		Payload: []byte{0xff},
 	}
 }

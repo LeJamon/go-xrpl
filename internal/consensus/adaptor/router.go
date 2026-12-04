@@ -172,9 +172,6 @@ type Router struct {
 	validationShedTrusted   atomic.Uint64
 	validationShedUntrusted atomic.Uint64
 
-	// replayResponseWork verifies replay-delta replies away from Run's
-	// consensus/event loop. The worker owns queued wire messages until it
-	// hands a prepared result back to Router.Run.
 	replayResponseWork *replayResponseWorker
 
 	// manifests is the validator manifest cache. Wired by the
@@ -723,8 +720,6 @@ func (r *Router) Run(ctx context.Context) {
 			}
 			r.handleReplayResponseResult(result)
 		case <-replayResponseWork.capacityWake():
-			// The replay worker removed a queued response. Re-evaluate the
-			// acquisition inbox gate before admitting another wire owner.
 			continue
 		case msg, ok := <-r.txInbox:
 			if !ok {

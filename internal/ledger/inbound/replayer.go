@@ -127,10 +127,6 @@ func reserveReplayHead(account shamap.AcquisitionMemoryAccount, bytes uint64) bo
 // it can mutate acquisition state. The decoded map and transaction metadata
 // stay attached to the returned immutable object; callers must either pass it
 // to ApplyReplayResponse or call Release.
-//
-// Processing admission is reserved before the SHAMap is rebuilt. A pressure
-// error is therefore resumable and never becomes ErrReplayMalformed; the
-// caller can retry the same response after another owner returns capacity.
 func (r *Replayer) PrepareReplayResponse(ctx context.Context, resp *message.ReplayDeltaResponse) (*PreparedReplayResponse, error) {
 	if resp == nil {
 		return nil, malformedReplay("nil response")
@@ -301,9 +297,7 @@ func (r *Replayer) HandleResponseFrom(peerID uint64, resp *message.ReplayDeltaRe
 }
 
 // ApplyReplayResponse commits an independently prepared response to the
-// acquisition captured by the caller. The registry identity check and the
-// acquisition mutation happen under one registry lock, so a late worker
-// cannot update a replacement acquisition for the same ledger hash.
+// acquisition captured by the caller.
 //
 // A nil or stale expected acquisition returns ErrNoMatchingAcquisition after
 // releasing prepared. Verification errors are applied only to the still
@@ -359,11 +353,6 @@ func (r *Replayer) applyReplayResponse(
 		return current, ErrUnexpectedReplayPeer
 	}
 
-	// Do not hold the registry lock across ReplayDelta.mu or local ledger
-	// construction. A duplicate therefore leaves registry operations
-	// responsive while another response is being applied. The final identity
-	// check prevents a detached worker from returning an old owner to callers
-	// after a replacement acquired the same hash.
 	current.mu.Lock()
 	var err error
 	if verifyErr != nil {
@@ -467,7 +456,6 @@ func (r *Replayer) Abandon(hash [32]byte) {
 	r.Complete(hash)
 }
 
-// AbandonIfCurrent retires an acquisition after asynchronous verification.
 func (r *Replayer) AbandonIfCurrent(replay *ReplayDelta) bool {
 	r.delta.mu.Lock()
 	if r.delta.items[replay.hash] != replay {

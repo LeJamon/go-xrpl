@@ -14,9 +14,7 @@ import (
 )
 
 // A replay response keeps its wire reservation until the worker has prepared
-// it and Router.Run has applied the result. One queued frame plus one frame in
-// the worker is enough to absorb a scheduling handoff without allowing replay
-// traffic to become a second unbounded ingress queue.
+// it and Router.Run has applied the result.
 const replayResponseQueueDepth = 1
 
 type replayResponseJob struct {
@@ -240,9 +238,6 @@ func (r *Router) stopReplayResponseWorker(worker *replayResponseWorker) {
 	r.lifecycleMu.Unlock()
 }
 
-// submitReplayDeltaResponse takes ownership only when the bounded worker
-// accepted the message. Before Router.Run starts, preserve the synchronous
-// direct-dispatch behavior used by focused tests and standalone callers.
 func (r *Router) submitReplayDeltaResponse(msg *peermanagement.InboundMessage) bool {
 	if msg == nil {
 		return false
@@ -270,10 +265,6 @@ func (r *Router) replayResponseJob(msg *peermanagement.InboundMessage) replayRes
 	return job
 }
 
-// handleReplayDeltaResponse is the synchronous pre-Run path used by focused
-// dispatch callers. It deliberately shares the worker's prepare, fee, and
-// apply pipeline so direct and started routing cannot drift in classification
-// or replay ownership semantics.
 func (r *Router) handleReplayDeltaResponse(msg *peermanagement.InboundMessage) {
 	if msg == nil {
 		return

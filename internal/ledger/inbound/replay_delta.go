@@ -38,8 +38,7 @@ var (
 	ErrReplayMemory = errors.New("replay delta memory budget exhausted")
 
 	// ErrReplayOwnership means the caller tried to advance an acquisition
-	// after its owner had already released it. It is local lifecycle state,
-	// not evidence that a peer sent malformed protocol data.
+	// after its owner had already released it.
 	ErrReplayOwnership = errors.New("replay delta ownership has ended")
 
 	// ErrReplayResponseConsumed means a prepared response was submitted more
@@ -127,10 +126,6 @@ func (e *ReplayMemoryError) Error() string {
 
 func (e *ReplayMemoryError) Unwrap() error { return ErrReplayMemory }
 
-// replayProcessingReservation is the ownership token for a response's
-// decoded representation. A reservation can either be released by the
-// preparation worker or transferred exactly once to the acquisition that
-// accepted the response.
 type replayProcessingReservation struct {
 	account shamap.AcquisitionMemoryAccount
 	bytes   uint64
@@ -223,7 +218,6 @@ type DecodedTx struct {
 	// (sha512Half(HashPrefix::transactionID, txBytes)).
 	Hash [32]byte `json:"hash"`
 	// TxBytes is the canonical binary-codec serialization of the transaction.
-	// LeafBlob retains the original wire representation for the SHAMap value.
 	TxBytes []byte `json:"tx_bytes"`
 	// MetaBytes is the binary-codec serialization of the transaction
 	// metadata (includes sfTransactionIndex). Carried alongside TxBytes
@@ -465,11 +459,6 @@ func replayResponseSize(headerBytes, count, transactionBytes int) uint64 {
 // response. Preparation owns a processing-memory reservation until the
 // response is either released or transferred to one matching acquisition by
 // Replayer.ApplyReplayResponse.
-//
-// The parsed map and transaction slice deliberately remain private. This
-// prevents a worker from changing authenticated data between verification
-// and owner-side admission, and keeps callers from accidentally retaining a
-// second unaccounted representation.
 type PreparedReplayResponse struct {
 	response *message.ReplayDeltaResponse
 	hash     [32]byte
@@ -745,8 +734,6 @@ func NewStoredLedgerReplayWithMemoryContext(
 // Hash returns the ledger hash being acquired.
 func (r *ReplayDelta) Hash() [32]byte { return r.hash }
 
-// PeerID returns the peer we asked for the delta. The atomic mirror lets the
-// in-flight registry inspect peer ownership without taking ReplayDelta.mu.
 func (r *ReplayDelta) PeerID() uint64 {
 	return r.peerID.Load()
 }
@@ -1043,9 +1030,7 @@ func (r *ReplayDelta) verifyAndBuild(resp *message.ReplayDeltaResponse) error {
 }
 
 // installVerified adopts parser output that has already authenticated the
-// response header and transaction root. Caller holds r.mu. Keeping this
-// separate from verifyAndBuild lets a worker transfer one verified map into
-// the matching acquisition without parsing or storing it a second time.
+// response header and transaction root. Caller holds r.mu.
 func (r *ReplayDelta) installVerified(
 	hdr *header.LedgerHeader,
 	txMap *shamap.SHAMap,
@@ -1114,10 +1099,6 @@ func (r *ReplayDelta) installVerified(
 	return nil
 }
 
-// installPrepared adopts a response whose parser and transaction-map
-// verification ran on a worker. It transfers the response's reservation
-// before performing local parent checks, so a failed local check retains the
-// authenticated evidence under the acquisition until the owner abandons it.
 // Caller holds r.mu.
 func (r *ReplayDelta) installPrepared(prepared *PreparedReplayResponse) error {
 	if prepared == nil {
@@ -1153,8 +1134,6 @@ func malformedReplay(format string, args ...any) error {
 	return fmt.Errorf("%w: %w", ErrReplayMalformed, fmt.Errorf(format, args...))
 }
 
-// verifyReplayDeltaResponse authenticates the header against the advertised
-// hash and rebuilds the transaction map against the header's tx root.
 func verifyReplayDeltaResponse(ctx context.Context, resp *message.ReplayDeltaResponse) (*header.LedgerHeader, *shamap.SHAMap, []DecodedTx, error) {
 	hdr, err := replayResponseHeader(resp)
 	if err != nil {
