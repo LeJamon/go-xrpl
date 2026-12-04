@@ -818,7 +818,13 @@ func TestAccountObjectsDeletionBlockerTypeIntersection(t *testing.T) {
 		wantObjectTypes   []string
 	}{
 		{
-			name:            "no type returns the blocker set including Sponsorship",
+			name: "no type returns the blocker set including Sponsorship",
+			wantServiceFilter: []entry.Type{
+				entry.TypeCheck, entry.TypeEscrow, entry.TypeNFTokenPage, entry.TypePayChannel,
+				entry.TypeRippleState, entry.TypeXChainOwnedClaimID, entry.TypeXChainOwnedCreateAccountClaimID,
+				entry.TypeBridge, entry.TypeMPTokenIssuance, entry.TypeMPToken, entry.TypePermissionedDomain,
+				entry.TypeVault, entry.TypeSponsorship,
+			},
 			wantObjectTypes: []string{"Check", "Vault", "Sponsorship"},
 		},
 		{
@@ -912,7 +918,8 @@ func TestAccountObjectsDeletionBlockerTypeIntersection(t *testing.T) {
 
 			result, rpcErr := (&handlers.AccountObjectsMethod{}).Handle(ctx, params)
 			require.Nil(t, rpcErr)
-			assert.Equal(t, test.wantServiceFilter, capturedType)
+			require.NotNil(t, capturedType)
+			assert.ElementsMatch(t, test.wantServiceFilter, capturedType)
 
 			response := result.(map[string]any)
 			objects := response["account_objects"].([]map[string]any)
