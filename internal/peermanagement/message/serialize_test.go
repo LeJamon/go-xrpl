@@ -4,11 +4,41 @@ import (
 	"bytes"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protowire"
 )
+
+func TestReplayDeltaViewMatchesProtobuf(t *testing.T) {
+	fixture := &ReplayDeltaResponse{
+		LedgerHash:   make([]byte, 32),
+		LedgerHeader: []byte{1, 2},
+		Transactions: [][]byte{{1}, {2, 3}},
+		Error:        ReplyErrorNoNode,
+	}
+	wire, err := Encode(fixture)
+	require.NoError(t, err)
+	wire = protowire.AppendTag(wire, 1, protowire.BytesType)
+	wire = protowire.AppendBytes(wire, []byte{5})
+	wire = protowire.AppendTag(wire, 4, protowire.VarintType)
+	wire = protowire.AppendVarint(wire, 99)
+	decoded, err := Decode(TypeReplayDeltaResponse, wire)
+	require.NoError(t, err)
+	view, err := InspectReplayDelta(wire)
+	require.NoError(t, err)
+	response := view.Response
+	response.Transactions = slices.Collect(view.Transactions)
+	require.Equal(t, decoded, &response)
+	require.Equal(t, 2, view.TransactionCount)
+	require.Equal(t, 3, view.TransactionBytes)
+	_, err = InspectReplayDelta(wire[:len(wire)-1])
+	require.Error(t, err)
+	_, err = InspectReplayDelta(nil)
+	require.Error(t, err)
+}
 
 func TestPingRoundtrip(t *testing.T) {
 	tests := []*Ping{

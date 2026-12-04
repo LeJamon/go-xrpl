@@ -101,7 +101,7 @@ func parseFromBinaryUnbound(blob []byte) (Transaction, []byte, error) {
 		return nil, nil, fmt.Errorf("failed to canonicalize binary transaction: %w", err)
 	}
 
-	parsed, err := transactionFromFields(jsonMap)
+	parsed, err := ParseFromFields(jsonMap)
 	return parsed, canonical, err
 }
 
@@ -115,7 +115,7 @@ func ParseFromDecodedFields(fields map[string]any) (Transaction, error) {
 	if err := checkTransactionLength(canonical); err != nil {
 		return nil, err
 	}
-	parsed, err := transactionFromFields(fields)
+	parsed, err := ParseFromFields(fields)
 	if err != nil {
 		return nil, err
 	}
@@ -125,9 +125,11 @@ func ParseFromDecodedFields(fields map[string]any) (Transaction, error) {
 	return parsed, nil
 }
 
+var ErrTransactionLength = ter.Errorf(ter.TemMALFORMED, "transaction length invalid")
+
 func checkTransactionLength(blob []byte) error {
 	if len(blob) < 32 || len(blob) > 1<<20 {
-		return ter.Errorf(ter.TemMALFORMED, "transaction length invalid")
+		return ErrTransactionLength
 	}
 	return nil
 }
@@ -148,7 +150,8 @@ type binaryFieldsUnmarshaler interface {
 	UnmarshalBinaryFields(map[string]any) error
 }
 
-func transactionFromFields(fields map[string]any) (Transaction, error) {
+// ParseFromFields constructs a transaction from parsed fields without requiring a binary round trip.
+func ParseFromFields(fields map[string]any) (Transaction, error) {
 	if err := validateTransactionFields(fields); err != nil {
 		return nil, err
 	}
@@ -314,7 +317,7 @@ func batchInnerObject(wrapper map[string]any) (string, map[string]any) {
 func restoreBinaryAmounts(transaction Transaction, fields map[string]any) {
 	common := transaction.GetCommon()
 	if raw, ok := fields["Fee"].(binarytypes.RawXRPAmount); ok {
-		common.Fee = rawXRPAmountDecimal(raw)
+		common.Fee = raw.String()
 		common.rawFee = &raw
 	} else if raw, ok := fields["Fee"].(map[string]any); ok {
 		common.setRawNonnativeFee(raw)

@@ -96,6 +96,18 @@ func TestPathSet_ToJson(t *testing.T) {
 			},
 			err: nil,
 		},
+		{
+			name: "pass - zero account and issuer are omitted from canonical JSON",
+			malleate: func(t *testing.T) *serdes.BinaryParser {
+				input := append([]byte{typeAccount | typeIssuer}, make([]byte, 40)...)
+				input = append(input, pathsetEndByte)
+				return serdes.NewBinaryParser(input, definitions.Get())
+			},
+			output: []any{
+				[]any{map[string]any{"type": 0}},
+			},
+			err: nil,
+		},
 	}
 
 	for _, tc := range testcases {

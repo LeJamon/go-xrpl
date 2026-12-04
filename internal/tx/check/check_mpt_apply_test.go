@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/amendment"
+	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
@@ -155,6 +156,9 @@ func TestCheckCreateStoresMPTSendMaxAndChecksLock(t *testing.T) {
 	}
 
 	view, ctx, create := build(entry.LsfMPTCanTransfer)
+	if result := create.Preclaim(view, ctx.Config); result != ter.TesSUCCESS {
+		t.Fatalf("preclaim MPT check: got %v", result)
+	}
 	if result := create.Apply(ctx); result != ter.TesSUCCESS {
 		t.Fatalf("create MPT check: got %v", result)
 	}
@@ -170,15 +174,15 @@ func TestCheckCreateStoresMPTSendMaxAndChecksLock(t *testing.T) {
 		t.Fatalf("stored SendMax lost MPT identity: %#v", stored.SendMaxAmount)
 	}
 
-	_, lockedCtx, lockedCreate := build(entry.LsfMPTCanTransfer | entry.LsfMPTLocked)
-	if result := lockedCreate.Apply(lockedCtx); result != ter.TecLOCKED {
+	lockedView, lockedCtx, lockedCreate := build(entry.LsfMPTCanTransfer | entry.LsfMPTLocked)
+	if result := lockedCreate.Preclaim(lockedView, lockedCtx.Config); result != ter.TecLOCKED {
 		t.Fatalf("locked MPT: got %v, want tecLOCKED", result)
 	}
 
 	for _, holderID := range [][20]byte{srcID, dstID} {
 		failedView, failedCtx, failedCreate := build(entry.LsfMPTCanTransfer)
 		failedView.readErrors[keylet.MPTokenByID(mptID, holderID).Key] = errors.New("storage failure")
-		if result := failedCreate.Apply(failedCtx); result != ter.TefINTERNAL {
+		if result := failedCreate.Preclaim(failedView, failedCtx.Config); result != ter.TefINTERNAL {
 			t.Fatalf("MPT holding read failure for %x: got %v, want tefINTERNAL", holderID, result)
 		}
 	}
@@ -206,7 +210,11 @@ func TestCheckCreateAllowsMissingIOUIssuer(t *testing.T) {
 		t.Fatalf("validate check with missing IOU issuer: %v", err)
 	}
 
-	if result := create.Apply(checkMPTContext(view, src, srcID)); result != ter.TesSUCCESS {
+	ctx := checkMPTContext(view, src, srcID)
+	if result := create.Preclaim(view, ctx.Config); result != ter.TesSUCCESS {
+		t.Fatalf("preclaim check with missing IOU issuer = %v, want tesSUCCESS", result)
+	}
+	if result := create.Apply(ctx); result != ter.TesSUCCESS {
 		t.Fatalf("create check with missing IOU issuer = %v, want tesSUCCESS", result)
 	}
 	if exists, err := view.Exists(keylet.Check(srcID, sequence)); err != nil || !exists {
@@ -236,7 +244,7 @@ func TestCheckCreateRejectsGloballyFrozenIOUIssuer(t *testing.T) {
 		state.EncodeAccountIDSafe(dstID),
 		state.NewIssuedAmountFromFloat64(100, "USD", state.EncodeAccountIDSafe(issuerID)),
 	)
-	if result := create.Apply(checkMPTContext(view, src, srcID)); result != ter.TecFROZEN {
+	if result := create.Preclaim(view, checkMPTContext(view, src, srcID).Config); result != ter.TecFROZEN {
 		t.Fatalf("create check with globally frozen IOU issuer = %v, want tecFROZEN", result)
 	}
 }
@@ -454,25 +462,28 @@ func TestCheckCashRejectsIllegalStoredMPT(t *testing.T) {
 	putCheckMPTAccount(t, view, srcID, 1)
 	dst := putCheckMPTAccount(t, view, dstID, 0)
 	checkKey := keylet.Check(srcID, 1)
-	check := &state.CheckData{
-		Account:       srcID,
-		DestinationID: dstID,
-		SendMaxAmount: state.NewMPTAmountWithIssuanceID(-1, "", mptHex),
-	}
-	checkData, err := state.SerializeCheckFromData(check)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := view.Insert(checkKey, checkData); err != nil {
-		t.Fatal(err)
-	}
-
 	dstAddress, _ := state.EncodeAccountID(dstID)
 	amount := state.NewMPTAmountWithIssuanceID(1, "", mptHex)
 	cash := NewCheckCash(dstAddress, hex.EncodeToString(checkKey.Key[:]))
 	cash.Amount = &amount
 	ctx := checkMPTContext(view, dst, dstID)
-	if result := cash.Preclaim(view, ctx.Config); result != ter.TefBAD_LEDGER {
-		t.Fatalf("cash illegal stored MPT preclaim = %v, want tefBAD_LEDGER", result)
+	zero := state.NewMPTAmountWithIssuanceID(0, "", mptHex)
+	for _, limit := range []state.Amount{
+		state.NewMPTAmountWithIssuanceID(-1, "", mptHex),
+		zero.WithRawMPTValue(binarytypes.RawMPTValue{Magnitude: uint64(1) << 63}),
+		zero.WithRawMPTValue(binarytypes.RawMPTValue{Negative: true}),
+	} {
+		checkData, err := state.SerializeCheckFromData(&state.CheckData{
+			Account: srcID, DestinationID: dstID, SendMaxAmount: limit,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Insert(checkKey, checkData); err != nil {
+			t.Fatal(err)
+		}
+		if result := cash.Preclaim(view, ctx.Config); result != ter.TefBAD_LEDGER {
+			t.Fatalf("cash stored MPT %s preclaim = %v, want tefBAD_LEDGER", limit.Value(), result)
+		}
 	}
 }

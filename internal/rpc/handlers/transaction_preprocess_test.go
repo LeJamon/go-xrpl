@@ -26,6 +26,31 @@ func signerValue(account string) map[string]any {
 	}}
 }
 
+func TestPreprocessTransactionUnknownNumericTypeErrorsByMode(t *testing.T) {
+	const transactionType = 32767
+	tests := []struct {
+		name string
+		mode transactionPreprocessMode
+		want *rpcerrors.RpcError
+	}{
+		{name: "sign", mode: transactionPreprocessSign, want: rpcerrors.RpcErrorTransactionConstruction()},
+		{name: "sign_for", mode: transactionPreprocessSignFor, want: rpcerrors.RpcErrorTransactionConstruction()},
+		{name: "submit_multisigned", mode: transactionPreprocessSubmitMultisigned, want: rpcerrors.RpcErrorInvalidTransactionType(transactionType)},
+		{name: "simulate", mode: transactionPreprocessSimulate, want: rpcerrors.RpcErrorInvalidTransaction("Invalid transaction type 32767")},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, rpcErr := preprocessTransaction(
+				map[string]any{"TransactionType": transactionType},
+				transactionPreprocessOptions{mode: test.mode},
+			)
+			if !reflect.DeepEqual(rpcErr, test.want) {
+				t.Fatalf("error = %#v, want %#v", rpcErr, test.want)
+			}
+		})
+	}
+}
+
 func TestPreprocessTransactionRequiredFieldOrder(t *testing.T) {
 	for _, mode := range []transactionPreprocessMode{
 		transactionPreprocessSign,

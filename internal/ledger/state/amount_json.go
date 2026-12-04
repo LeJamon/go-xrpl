@@ -28,7 +28,16 @@ import (
 //
 // Any error means the input is malformed; callers map it to their
 // method-specific error code, mirroring amountFromJsonNoThrow.
-func AmountFromJSON(raw json.RawMessage) (amt Amount, err error) {
+func AmountFromJSON(raw json.RawMessage) (Amount, error) {
+	return amountFromJSON(raw, nil)
+}
+
+// AmountFromJSON canonicalizes issued amounts under the supplied Number rules.
+func (c NumberContext) AmountFromJSON(raw json.RawMessage) (Amount, error) {
+	return amountFromJSON(raw, &c)
+}
+
+func amountFromJSON(raw json.RawMessage, ctx *NumberContext) (amt Amount, err error) {
 	// IOU normalization panics on exponent overflow the way rippled's
 	// canonicalize throws; surface it as a parse error like
 	// amountFromJsonNoThrow catching the exception.
@@ -122,6 +131,9 @@ func AmountFromJSON(raw json.RawMessage) (amt Amount, err error) {
 		}
 	} else if isMPT {
 		// 192 bits: sequence (32) + issuer account (160).
+		if currencyStr == "0" {
+			currencyStr = strings.Repeat("0", 48)
+		}
 		decoded, hexErr := hex.DecodeString(currencyStr)
 		if hexErr != nil || len(decoded) != 24 {
 			return Amount{}, errors.New("invalid MPTokenIssuanceID")
@@ -136,7 +148,7 @@ func AmountFromJSON(raw json.RawMessage) (amt Amount, err error) {
 		if !issuerIsString {
 			return Amount{}, errors.New("invalid issuer")
 		}
-		id, issErr := issuerFromJSONString(issuerStr)
+		id, issErr := DecodeIssuer(issuerStr)
 		if issErr != nil {
 			return Amount{}, issErr
 		}
@@ -170,11 +182,10 @@ func AmountFromJSON(raw json.RawMessage) (amt Amount, err error) {
 		return NewMPTAmountWithIssuanceID(units, "", mptID), nil
 	}
 
-	mantissa, exponent := reduceIOUMantissa(parts.mantissa, parts.exponent)
-	if parts.negative {
-		mantissa = -mantissa
+	if ctx != nil {
+		return ctx.IssuedAmount(parts.signedMantissa(), parts.exponent, currency, issuer, RoundToNearest), nil
 	}
-	return NewIssuedAmountFromValue(mantissa, exponent, currency, issuer), nil
+	return parts.issuedAmount(currency, issuer), nil
 }
 
 // rippled STAmount.h: cMaxNativeN (10^17 drops) and maxMPTokenAmount
@@ -335,6 +346,28 @@ func integralAmount(parts amountNumberParts, maxValue uint64, rangeMsg string) (
 	return out, nil
 }
 
+func (parts amountNumberParts) signedMantissa() int64 {
+	// IOU coefficients are interpreted as signed before applying the textual sign.
+	coefficient := int64(parts.mantissa)
+	if parts.negative {
+		coefficient = -coefficient
+	}
+	return coefficient
+}
+
+func (parts amountNumberParts) issuedAmount(currency, issuer string) Amount {
+	coefficient := parts.signedMantissa()
+	magnitude := uint64(coefficient)
+	if coefficient < 0 {
+		magnitude = -magnitude
+	}
+	mantissa, exponent := reduceIOUMantissa(magnitude, parts.exponent)
+	if coefficient < 0 {
+		mantissa = -mantissa
+	}
+	return NewIssuedAmountFromValue(mantissa, exponent, currency, issuer)
+}
+
 // reduceIOUMantissa brings a uint64 mantissa into int64 range with a single
 // round-half-to-even step so the subsequent normalization never has to
 // round twice. Values at or below MaxMantissa pass through untouched.
@@ -388,9 +421,11 @@ func currencyFromJSONString(code string) ([20]byte, error) {
 	return keylet.CurrencyBytes(code), nil
 }
 
-// issuerFromJSONString ports to_issuer: a 160-bit hex account or a base58
-// classic address.
-func issuerFromJSONString(issuer string) ([20]byte, error) {
+// DecodeIssuer accepts a classic address, a 160-bit hex account, or the zero literal.
+func DecodeIssuer(issuer string) ([20]byte, error) {
+	if issuer == "0" {
+		return [20]byte{}, nil
+	}
 	if len(issuer) == 40 {
 		decoded, err := hex.DecodeString(issuer)
 		if err == nil {

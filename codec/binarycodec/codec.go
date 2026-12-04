@@ -386,11 +386,87 @@ func DecodeBytes(b []byte) (map[string]any, error) {
 
 // DecodeBytesAllowOverCap preserves over-cap XRP and MPT magnitudes and the
 // wire sign of zero-valued MPTs in a decoded transaction.
-// Callers decoding generic ledger objects must use DecodeBytes.
 func DecodeBytesAllowOverCap(b []byte) (map[string]any, error) {
 	p := serdes.NewBinaryParserAllowOverCap(b, definitions.Get())
 	st := types.NewSTObject(serdes.NewBinarySerializer(serdes.DefaultFieldIDCodec()))
 	return st.ToJSONStrict(p)
+}
+
+// DecodeBytesGeneric accepts a top-level object-end marker and preserves raw wire amounts.
+func DecodeBytesGeneric(b []byte) (map[string]any, error) {
+	p := serdes.NewGenericObjectParser(b, definitions.Get())
+	st := types.NewSTObject(serdes.NewBinarySerializer(serdes.DefaultFieldIDCodec()))
+	decoded, err := st.ToJSON(p)
+	if err != nil {
+		return nil, err
+	}
+	result, ok := decoded.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("generic STObject decoded as %T", decoded)
+	}
+	return result, nil
+}
+
+// DecodeLedgerFields preserves historical MPT amounts and NFT offer prices in
+// ledger entries and transaction metadata.
+func DecodeLedgerFields(b []byte) (map[string]any, error) {
+	p := serdes.NewBinaryParserPreserveRawMPT(b, definitions.Get())
+	st := types.NewSTObject(serdes.NewBinarySerializer(serdes.DefaultFieldIDCodec()))
+	fields, err := st.ToJSONStrict(p)
+	var invalidAmount *types.InvalidAmountError
+	if err == nil || !errors.As(err, &invalidAmount) {
+		return fields, err
+	}
+
+	fields, decodeErr := DecodeBytesAllowOverCap(b)
+	if decodeErr != nil {
+		return nil, decodeErr
+	}
+	if !validLedgerXRPFields(fields, fields["LedgerEntryType"] == "NFTokenOffer") {
+		return nil, err
+	}
+	return fields, nil
+}
+
+// DecodeMetadata decodes transaction metadata with generic STObject
+// semantics. A top-level object end marker terminates the object, as it does
+// for rippled's STObject(SerialIter&) constructor.
+func DecodeMetadata(b []byte) (map[string]any, error) {
+	p := serdes.NewBinaryParserAllowOverCap(b, definitions.Get())
+	st := types.NewSTObject(serdes.NewBinarySerializer(serdes.DefaultFieldIDCodec()))
+	value, err := st.ToJSON(p)
+	if err != nil {
+		return nil, err
+	}
+	fields, ok := value.(map[string]any)
+	if !ok {
+		return nil, errors.New("decoded metadata is not an object")
+	}
+	return fields, nil
+}
+
+func validLedgerXRPFields(fields map[string]any, allowOfferPrice bool) bool {
+	for name, field := range fields {
+		switch v := field.(type) {
+		case types.RawXRPAmount:
+			if name != "Amount" || !allowOfferPrice {
+				return false
+			}
+		case map[string]any:
+			offerFields := fields["LedgerEntryType"] == "NFTokenOffer" &&
+				(name == "NewFields" || name == "FinalFields" || name == "PreviousFields")
+			if !validLedgerXRPFields(v, offerFields) {
+				return false
+			}
+		case []any:
+			for _, element := range v {
+				if obj, ok := element.(map[string]any); ok && !validLedgerXRPFields(obj, false) {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 // DecodeBytesWithTemplate decodes canonical binary bytes and validates the

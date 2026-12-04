@@ -482,6 +482,99 @@ func TestAccountTxLedgerArguments(t *testing.T) {
 	}
 }
 
+func TestAccountTxLedgerArgumentConversion(t *testing.T) {
+	const account = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	newContext := func(mock *accountTxMock) *types.RpcContext {
+		return &types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1, Services: newTestServicesAccountTx(mock)}
+	}
+
+	for _, tc := range []struct {
+		name   string
+		params string
+	}{
+		{name: "word ledger_index_min", params: `"ledger_index_min":"abc"`},
+		{name: "empty ledger_index_min", params: `"ledger_index_min":""`},
+		{name: "exponent string ledger_index_min", params: `"ledger_index_min":"1e3"`},
+		{name: "array ledger_index_min", params: `"ledger_index_min":[]`},
+		{name: "object ledger_index_max", params: `"ledger_index_max":{}`},
+		{name: "ledger_index_min above int32", params: `"ledger_index_min":4294967295`},
+		{name: "ledger_index_max above int32", params: `"ledger_index_max":4294967295`},
+		{name: "shortcut ledger_index_max", params: `"ledger_index_max":"validated"`},
+		{name: "negative ledger_index", params: `"ledger_index":-1`},
+		{name: "array ledger_index", params: `"ledger_index":["validated"]`},
+		{name: "object ledger_index", params: `"ledger_index":{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := newAccountTxMock()
+			mock.getAccountTransactionsFn = func(context.Context, string, int64, int64, uint32, *types.AccountTxMarker, bool) (*types.AccountTxResult, error) {
+				t.Fatal("account transactions queried")
+				return nil, nil
+			}
+			result, rpcErr := (&handlers.AccountTxMethod{}).Handle(newContext(mock), json.RawMessage(`{"account":"`+account+`",`+tc.params+`}`))
+			assert.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
+		})
+	}
+
+	t.Run("ledger_index_min string cut at NUL", func(t *testing.T) {
+		result, rpcErr := (&handlers.AccountTxMethod{}).Handle(newContext(newAccountTxMock()), json.RawMessage(`{"account":"`+account+`","ledger_index_min":"5\u0000x"}`))
+		assert.Nil(t, result)
+		require.NotNil(t, rpcErr)
+		assert.Equal(t, rpcerrors.RpcLGR_IDXS_INVALID, rpcErr.Code)
+	})
+
+	for _, tc := range []struct {
+		name     string
+		params   string
+		min, max int64
+	}{
+		{name: "plus-signed string bounds", params: `"ledger_index_min":"+1","ledger_index_max":"2"`, min: 1, max: 2},
+		{name: "real bounds truncate", params: `"ledger_index_min":1.9,"ledger_index_max":2.5`, min: 1, max: 2},
+		{name: "boolean bounds", params: `"ledger_index_min":true,"ledger_index_max":true`, min: 1, max: 1},
+		{name: "negative string bounds take the defaults", params: `"ledger_index_min":"-5","ledger_index_max":"-1"`, min: 1, max: 2},
+		{name: "null lower bound", params: `"ledger_index_min":null`, min: 1, max: 2},
+		{name: "upper bound string cut at NUL", params: `"ledger_index_max":"5\u0000x"`, min: 1, max: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := newAccountTxMock()
+			mock.getAccountTransactionsFn = func(_ context.Context, gotAccount string, min, max int64, _ uint32, _ *types.AccountTxMarker, _ bool) (*types.AccountTxResult, error) {
+				assert.Equal(t, tc.min, min)
+				assert.Equal(t, tc.max, max)
+				return &types.AccountTxResult{Account: gotAccount, Transactions: []types.AccountTransaction{}, Validated: true}, nil
+			}
+			result, rpcErr := (&handlers.AccountTxMethod{}).Handle(newContext(mock), json.RawMessage(`{"account":"`+account+`",`+tc.params+`}`))
+			require.Nil(t, rpcErr)
+			require.NotNil(t, result)
+		})
+	}
+
+	for _, tc := range []struct {
+		name     string
+		params   string
+		sequence uint32
+	}{
+		{name: "true ledger_index", params: `"ledger_index":true`, sequence: 1},
+		{name: "real ledger_index", params: `"ledger_index":2.5`, sequence: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := newAccountTxMock()
+			mock.getLedgerBySequenceFn = func(seq uint32) (types.LedgerReader, error) {
+				require.Equal(t, tc.sequence, seq)
+				return &mockLedgerReader{seq: seq, closed: true, validated: true}, nil
+			}
+			mock.getAccountTransactionsFn = func(_ context.Context, gotAccount string, min, max int64, _ uint32, _ *types.AccountTxMarker, _ bool) (*types.AccountTxResult, error) {
+				assert.Equal(t, int64(tc.sequence), min)
+				assert.Equal(t, int64(tc.sequence), max)
+				return &types.AccountTxResult{Account: gotAccount, Transactions: []types.AccountTransaction{}, Validated: true}, nil
+			}
+			result, rpcErr := (&handlers.AccountTxMethod{}).Handle(newContext(mock), json.RawMessage(`{"account":"`+account+`",`+tc.params+`}`))
+			require.Nil(t, rpcErr)
+			require.NotNil(t, result)
+		})
+	}
+}
+
 // Ledger Index Min/Max Handling Tests
 // Based on rippled AccountTx_test.cpp testParameters() ledger_index_min/max sections
 
@@ -990,16 +1083,13 @@ func TestAccountTxForwardReverse(t *testing.T) {
 			}, nil
 		}
 
-		params := map[string]any{
-			"account": validAccount,
-			"forward": false,
+		for _, forward := range []any{false, "\x00suffix"} {
+			paramsJSON, err := json.Marshal(map[string]any{"account": validAccount, "forward": forward})
+			require.NoError(t, err)
+			result, rpcErr := method.Handle(ctx, paramsJSON)
+			require.Nil(t, rpcErr)
+			require.NotNil(t, result)
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
-		require.NotNil(t, result)
 	})
 
 	t.Run("Forward omitted defaults to false", func(t *testing.T) {
@@ -1025,6 +1115,42 @@ func TestAccountTxForwardReverse(t *testing.T) {
 		require.Nil(t, rpcErr)
 		require.NotNil(t, result)
 	})
+}
+
+func TestAccountTxDelegateJsonCppStringBoundaries(t *testing.T) {
+	const account = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	mock := newAccountTxMock()
+	mock.getAccountTransactionsWithDelegateFn = func(_ context.Context, gotAccount string, _, _ int64, _ uint32, _ *types.AccountTxMarker, _ bool, delegate *types.AccountTxDelegateFilter) (*types.AccountTxResult, error) {
+		assert.Equal(t, account, gotAccount)
+		require.NotNil(t, delegate)
+		assert.Equal(t, types.AccountTxDelegateActor, delegate.Role)
+		assert.Equal(t, account, delegate.Counterparty)
+		return &types.AccountTxResult{
+			Account:   account,
+			LedgerMin: 1,
+			LedgerMax: 2,
+			Limit:     200,
+			Validated: true,
+		}, nil
+	}
+	ctx := &types.RpcContext{
+		Context:    context.Background(),
+		Role:       types.RoleGuest,
+		ApiVersion: types.ApiVersion1,
+		Services:   newTestServicesAccountTx(mock),
+	}
+	params, err := json.Marshal(map[string]any{
+		"account": account,
+		"delegate": map[string]any{
+			"delegate_filter": "actor\x00suffix",
+			"counter_party":   account + "\x00suffix",
+		},
+	})
+	require.NoError(t, err)
+
+	result, rpcErr := (&handlers.AccountTxMethod{}).Handle(ctx, params)
+	require.Nil(t, rpcErr)
+	require.NotNil(t, result)
 }
 
 // Marker-Based Pagination Tests
@@ -1704,6 +1830,27 @@ func TestAccountTxValidationPrecedence(t *testing.T) {
 			name:       "ledger arguments before marker",
 			apiVersion: types.ApiVersion2,
 			params:     `{"account":"` + validAccount + `","ledger_hash":"bad","marker":{}}`,
+			code:       rpcerrors.RpcINVALID_PARAMS,
+			message:    "ledgerHashMalformed",
+		},
+		{
+			name:       "zero hash with NUL suffix reaches lookup",
+			apiVersion: types.ApiVersion2,
+			params:     `{"account":"` + validAccount + `","ledger_hash":"0\u0000suffix"}`,
+			code:       rpcerrors.RpcLGR_NOT_FOUND,
+			message:    "ledgerNotFound",
+		},
+		{
+			name:       "zero ledger_hash is looked up",
+			apiVersion: types.ApiVersion2,
+			params:     `{"account":"` + validAccount + `","ledger_hash":"0"}`,
+			code:       rpcerrors.RpcLGR_NOT_FOUND,
+			message:    "ledgerNotFound",
+		},
+		{
+			name:       "short ledger_hash is malformed",
+			apiVersion: types.ApiVersion2,
+			params:     `{"account":"` + validAccount + `","ledger_hash":"00"}`,
 			code:       rpcerrors.RpcINVALID_PARAMS,
 			message:    "ledgerHashMalformed",
 		},

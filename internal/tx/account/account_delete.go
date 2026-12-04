@@ -457,11 +457,7 @@ func deleteCredential(ctx *tx.ApplyContext, ownerDirKey, ik keylet.Keylet, data 
 	if result := ctx.UpdateAccountRoot(ctx.AccountID, ctx.Account); result != ter.TesSUCCESS {
 		return result
 	}
-	if result := credential.DeleteSLE(ctx, ik, cred); result != ter.TesSUCCESS {
-		return result
-	}
-	ctx.SyncSenderOwnerCount()
-	return ter.TesSUCCESS
+	return credential.DeleteSLE(ctx, ik, cred)
 }
 
 func deleteOracle(ctx *tx.ApplyContext, _ keylet.Keylet, ik keylet.Keylet, data []byte) ter.Result {

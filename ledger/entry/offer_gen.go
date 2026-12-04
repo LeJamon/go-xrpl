@@ -1068,7 +1068,7 @@ func (o *Offer) appendBinary(dst []byte) ([]byte, error) {
 		}
 	}
 	if o.present&offerBitAdditionalBooks != 0 {
-		if dst, err = appendSTArray(append(dst, 0xFD), "AdditionalBooks", o.AdditionalBooks); err != nil {
+		if dst, err = appendSTArray(append(dst, 0xFD), o.AdditionalBooks); err != nil {
 			return nil, err
 		}
 	}

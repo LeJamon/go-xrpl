@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
+	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 )
 
 // AmountValue is the typed JSON shape used by an XRPL Amount field.
@@ -32,6 +33,8 @@ func amountValueFromAny(value any, field string, xrpOnly bool) (AmountValue, err
 		return AmountValue{}, nil
 	}
 	switch v := value.(type) {
+	case binarytypes.RawXRPAmount:
+		return AmountValue{Value: v.String()}, nil
 	case string:
 		return AmountValue{Value: v}, nil
 	case map[string]any:
@@ -40,11 +43,17 @@ func amountValueFromAny(value any, field string, xrpOnly bool) (AmountValue, err
 		if !ok {
 			return result, fmt.Errorf("ledgerfields: %s: amount is missing value", field)
 		}
-		valueString, ok := rawValue.(string)
-		if !ok {
+		switch raw := rawValue.(type) {
+		case string:
+			result.Value = raw
+		case binarytypes.RawMPTValue:
+			if _, ok := v["mpt_issuance_id"]; !ok {
+				return result, fmt.Errorf("ledgerfields: %s: raw MPT amount is missing issuance ID", field)
+			}
+			result.Value = raw.String()
+		default:
 			return result, fmt.Errorf("ledgerfields: %s: amount value has type %T, want string", field, rawValue)
 		}
-		result.Value = valueString
 
 		rawID, hasID := v["mpt_issuance_id"]
 		if hasID {

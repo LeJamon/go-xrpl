@@ -31,7 +31,7 @@ func (m *WalletProposeMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 
 	keyType := ""
 	if raw, ok := fields["key_type"]; ok {
-		value, ok := rawString(raw)
+		value, ok := strictJsonCppString(raw)
 		if !ok {
 			return nil, rpcerrors.RpcErrorExpectedField("key_type", "string")
 		}
@@ -101,7 +101,7 @@ func (m *WalletProposeMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 		"public_key_hex":  strings.ToUpper(publicKey),
 	}
 
-	if passphrase, ok := rawString(fields["passphrase"]); ok && !libSeed &&
+	if passphrase, ok := strictJsonCppString(fields["passphrase"]); ok && !libSeed &&
 		passphrase != encodedSeed && passphrase != seedHexStr && passphrase != masterKey {
 		if estimateEntropy(passphrase) < 80.0 {
 			response["warning"] = "This wallet was generated using a user-supplied passphrase that has low entropy and is vulnerable to brute-force attacks."
@@ -122,7 +122,7 @@ func walletProposeLibSeed(fields map[string]json.RawMessage) []byte {
 			return nil
 		}
 	}
-	value, ok := rawString(raw)
+	value, ok := strictJsonCppString(raw)
 	if !ok {
 		return nil
 	}
@@ -158,7 +158,7 @@ func walletProposeSeed(fields map[string]json.RawMessage) ([]byte, *rpcerrors.Rp
 		return nil, rpcerrors.RpcErrorInvalidParams("Exactly one of the following must be specified: passphrase, seed or seed_hex")
 	}
 
-	value, ok := rawString(fields[source])
+	value, ok := strictJsonCppString(fields[source])
 	if !ok {
 		return nil, rpcerrors.RpcErrorExpectedField(source, "string")
 	}
@@ -166,7 +166,7 @@ func walletProposeSeed(fields map[string]json.RawMessage) ([]byte, *rpcerrors.Rp
 	var seed []byte
 	switch source {
 	case "passphrase":
-		seed = parseSigningGenericSeed(value)
+		seed, _ = parseGenericSeed(value)
 	case "seed":
 		if decoded, algorithm, err := addresscodec.DecodeSeed(value); err == nil {
 			if _, isEd := algorithm.(ed25519.Algorithm); !isEd {
@@ -174,9 +174,7 @@ func walletProposeSeed(fields map[string]json.RawMessage) ([]byte, *rpcerrors.Rp
 			}
 		}
 	case "seed_hex":
-		if decoded, err := hex.DecodeString(value); err == nil && len(decoded) == 16 {
-			seed = decoded
-		}
+		seed, _ = parseBaseUintHex(value, 16)
 	}
 	if seed == nil {
 		return nil, rpcerrors.RpcErrorBadSeed()

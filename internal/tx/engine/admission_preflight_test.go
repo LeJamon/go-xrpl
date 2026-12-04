@@ -7,6 +7,7 @@ import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/crypto/ed25519"
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/batch"
 	checktx "github.com/LeJamon/go-xrpl/internal/tx/check"
@@ -14,6 +15,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/payment"
 	txsign "github.com/LeJamon/go-xrpl/internal/tx/sign"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/internal/tx/vault"
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
@@ -186,10 +188,39 @@ func TestPreflightAdmissionOverCapMPTAmountPreservesRawWireValue(t *testing.T) {
 		t.Fatalf("flattened MPT value = %#v, want preserved over-cap marker", amount["value"])
 	}
 
-	for _, rules := range []*amendment.Rules{allRules(), rulesWithout("fixCleanup3_2_0")} {
-		if got := preflightEngine(rules).preflight(transaction); got != ter.TemBAD_AMOUNT {
-			t.Fatalf("preflight over-cap MPT amount with cleanup=%t = %v, want temBAD_AMOUNT", rules.FixCleanup3_2_0Enabled(), got)
-		}
+	if got := preflightEngine(allRules()).preflightStructure(transaction, transaction.GetCommon()); got != ter.TemBAD_AMOUNT {
+		t.Fatalf("amended Payment preflight = %v, want temBAD_AMOUNT", got)
+	}
+	legacy := precedenceEngineWithRules(t, map[string]*state.AccountRoot{
+		admissionPreflightAccount: {Account: admissionPreflightAccount, Balance: 1_000_000, Sequence: 1},
+	}, rulesWithout("fixCleanup3_2_0"))
+	if got := legacy.preflightStructure(transaction, transaction.GetCommon()); got != ter.TesSUCCESS {
+		t.Fatalf("legacy Payment preflight = %v, want tesSUCCESS", got)
+	}
+	if got := legacy.preclaim(transaction, [32]byte{}); got != ter.TecNO_DST {
+		t.Fatalf("legacy Payment preclaim with missing destination = %v, want tecNO_DST", got)
+	}
+}
+
+func TestVaultWithdrawLegacyMPTAdmission(t *testing.T) {
+	amount := state.NewMPTAmountWithIssuanceID(0, "", "00000002430427B80BD2D09D36B70B969E12801065F22308")
+	withdraw := vault.NewVaultWithdraw(admissionPreflightAccount, admissionPreflightCheckID,
+		amount.WithRawMPTValue(binarytypes.RawMPTValue{Magnitude: uint64(1) << 63}))
+	withdraw.Sequence = u32(1)
+	withdraw.Fee = "10"
+	withdraw.SigningPubKey = admissionPreflightPublicKey
+
+	if got := preflightEngine(allRules()).preflightStructure(withdraw, withdraw.GetCommon()); got != ter.TemBAD_AMOUNT {
+		t.Fatalf("amended preflight = %v, want temBAD_AMOUNT", got)
+	}
+	legacy := precedenceEngineWithRules(t, map[string]*state.AccountRoot{
+		admissionPreflightAccount: {Account: admissionPreflightAccount, Balance: 1_000_000, Sequence: 1},
+	}, rulesWithout("fixCleanup3_2_0"))
+	if got := legacy.preflightStructure(withdraw, withdraw.GetCommon()); got != ter.TesSUCCESS {
+		t.Fatalf("legacy preflight = %v, want tesSUCCESS", got)
+	}
+	if got := legacy.preclaim(withdraw, [32]byte{}); got != ter.TecNO_ENTRY {
+		t.Fatalf("legacy preclaim for missing vault = %v, want tecNO_ENTRY", got)
 	}
 }
 

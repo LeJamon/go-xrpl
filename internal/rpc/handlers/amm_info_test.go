@@ -170,7 +170,10 @@ func TestParseAMMAsset(t *testing.T) {
 	}{
 		{"XRP", `{"currency":"XRP"}`, true, false},
 		{"IOU", `{"currency":"USD","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}`, true, false},
+		{"IOU currency with NUL suffix", `{"currency":"USD\u0000suffix","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}`, true, false},
+		{"IOU issuer with NUL suffix", `{"currency":"USD","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh\u0000suffix"}`, true, false},
 		{"MPT", `{"mpt_issuance_id":"` + id + `"}`, true, true},
+		{"MPT with NUL suffix", `{"mpt_issuance_id":"` + id + `\u0000suffix"}`, true, true},
 		{"zero MPT", `{"mpt_issuance_id":"0"}`, true, true},
 		{"mixed currency", `{"currency":"XRP","mpt_issuance_id":"` + id + `"}`, false, false},
 		{"mixed issuer", `{"issuer":null,"mpt_issuance_id":"` + id + `"}`, false, false},
@@ -194,4 +197,11 @@ func TestParseAMMAsset(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAccountIdentJsonCppString(t *testing.T) {
+	const account = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	value, ok := accountIdent(json.RawMessage(`"` + account + `\u0000suffix"`))
+	require.True(t, ok)
+	assert.Equal(t, account, value)
 }

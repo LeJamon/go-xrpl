@@ -256,7 +256,11 @@ func normalizeStateEntries(entries []stateFileEntry) (map[string]stateEntry, err
 }
 
 func decodeStateData(hexData string) map[string]any {
-	decoded, err := binarycodec.Decode(hexData)
+	data, err := hex.DecodeString(hexData)
+	if err != nil {
+		return nil
+	}
+	decoded, err := binarycodec.DecodeLedgerFields(data)
 	if err != nil {
 		return nil
 	}

@@ -198,10 +198,10 @@ func dispatchResolvedMethod(
 		defer release()
 	}
 	finishDiagnostics := startRPCDiagnostics(services, method)
-	result, rpcErr, recovered := invokeHandler(resolution.handler, ctx, params, method, log)
-	finishDiagnostics(recovered)
+	result, rpcErr, exception := invokeHandler(resolution.handler, ctx, params, method, log)
+	finishDiagnostics(exception)
 	fee := rpcCharge(ctx.LoadCost)
-	if recovered && fee == resource.FeeReferenceRPC() {
+	if exception && fee == resource.FeeReferenceRPC() {
 		fee = resource.FeeExceptionRPC()
 	}
 	chargeLoad(ctx, method, fee, log)
@@ -234,13 +234,13 @@ func dispatchNestedMethod(
 	if rpcErr := conditionMet(resolution.handler.RequiredCondition(), ctx); rpcErr != nil {
 		return nil, rpcErr
 	}
-	result, rpcErr, recovered := invokeHandler(resolution.handler, ctx, params, method, log)
-	if recovered && ctx.LoadCost == uint32(resource.FeeReferenceRPC().Cost()) {
+	result, rpcErr, exception := invokeHandler(resolution.handler, ctx, params, method, log)
+	if exception && ctx.LoadCost == uint32(resource.FeeReferenceRPC().Cost()) {
 		ctx.LoadCost = uint32(resource.FeeExceptionRPC().Cost())
 	}
 	return result, rpcErr
 }
-func invokeHandler(handler types.MethodHandler, ctx *types.RpcContext, params json.RawMessage, method string, log xrpllog.Logger) (result any, rpcErr *rpcerrors.RpcError, recovered bool) {
+func invokeHandler(handler types.MethodHandler, ctx *types.RpcContext, params json.RawMessage, method string, log xrpllog.Logger) (result any, rpcErr *rpcerrors.RpcError, exception bool) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			clientIP := ""
@@ -250,30 +250,33 @@ func invokeHandler(handler types.MethodHandler, ctx *types.RpcContext, params js
 			log.Error("rpc handler panic", "err", rec, "stack", string(debug.Stack()), "method", method, "client", clientIP)
 			result = nil
 			rpcErr = rpcInternalError()
-			recovered = true
+			exception = true
 		}
 	}()
 	result, rpcErr = handler.Handle(ctx, redactStructuredID(params))
-	return result, rpcErr, false
+	return result, rpcErr, rpcErr.IsHandlerException()
 }
 func redactStructuredID(params json.RawMessage) json.RawMessage {
 	if len(params) == 0 {
 		return params
 	}
-	var request map[string]any
-	if err := decodeJSONUseNumber(params, &request); err != nil || request == nil {
+	var request map[string]json.RawMessage
+	if err := json.Unmarshal(params, &request); err != nil {
 		return params
 	}
-	id, ok := request["id"]
-	if !ok {
+	raw := request["id"]
+	if len(raw) == 0 || (raw[0] != '{' && raw[0] != '[') {
 		return params
 	}
-	switch id.(type) {
-	case map[string]any, []any:
-		request["id"] = redactJSONValue(id)
-	default:
+	var id any
+	if err := decodeJSONUseNumber(raw, &id); err != nil {
 		return params
 	}
+	masked, err := json.Marshal(redactJSONValue(id))
+	if err != nil {
+		return params
+	}
+	request["id"] = masked
 	redacted, err := json.Marshal(request)
 	if err != nil {
 		return params

@@ -67,6 +67,8 @@ const (
 )
 
 var (
+	// ErrNativeIssuer denotes an IOU that carries the native account on the wire.
+	ErrNativeIssuer             = errors.New("invalid native account")
 	errInvalidXRPValue          = errors.New("invalid XRP value")
 	errInvalidCurrencyCode      = errors.New("invalid currency code")
 	errNonCanonicalNegativeZero = errors.New("negative zero is not canonical")
@@ -132,15 +134,17 @@ type RawXRPAmount struct {
 	Negative bool
 }
 
-// MarshalJSON renders a raw native amount in the same signed decimal form as a
-// normal XRP amount. The value remains a RawXRPAmount in maps passed directly to
-// the binary codec, so canonical wire bytes retain its original magnitude.
-func (a RawXRPAmount) MarshalJSON() ([]byte, error) {
+func (a RawXRPAmount) String() string {
 	value := strconv.FormatUint(a.Drops, 10)
 	if a.Negative && a.Drops != 0 {
-		value = "-" + value
+		return "-" + value
 	}
-	return json.Marshal(value)
+	return value
+}
+
+// MarshalJSON encodes drops as a quoted decimal, including amounts above the XRP supply.
+func (a RawXRPAmount) MarshalJSON() ([]byte, error) {
+	return json.Marshal(a.String())
 }
 
 // RawMPTValue preserves a raw MPT mantissa and sign when a transaction wire
@@ -186,7 +190,7 @@ func (a *Amount) fromFields(value any, source fieldSource) ([]byte, error) {
 		}
 		if raw, ok := rawVal.(RawMPTValue); ok {
 			id, ok := v["mpt_issuance_id"].(string)
-			if source != decodedFields || !ok {
+			if source == jsonFields || !ok {
 				return nil, errInvalidAmountType
 			}
 			return serializeMPTCurrencyAmountParts(raw.Magnitude, !raw.Negative, id)
@@ -234,7 +238,7 @@ func (a *Amount) fromFields(value any, source fieldSource) ([]byte, error) {
 // 2. If bit 0x20 is set → MPT (33 bytes)
 // 3. Otherwise → XRP (8 bytes)
 func (a *Amount) ToJSON(p *serdes.BinaryParser, _ ...int) (any, error) {
-	return a.toJSON(p, p.AllowsOverCap(), p.AllowsOverCap())
+	return a.toJSON(p, p.AllowsOverCap(), p.PreservesRawMPT())
 }
 
 // ToJSONAllowOverCap decodes an amount without enforcing the XRP supply cap.
@@ -322,6 +326,9 @@ func deserializeToken(data []byte) (map[string]any, error) {
 	// as an IOU currency, so reject it here to keep decode and encode consistent.
 	if bytes.Equal(data[8:28], zeroByteArray) {
 		return nil, errInvalidCurrencyCode
+	}
+	if bytes.Equal(data[28:48], zeroByteArray) {
+		return nil, ErrNativeIssuer
 	}
 	issuer, err := deserializeIssuer(data[28:])
 	if err != nil {

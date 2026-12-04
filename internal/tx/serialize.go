@@ -69,7 +69,7 @@ func CanonicalizeSerializedObject(fields map[string]any) (map[string]any, error)
 	if err != nil {
 		return nil, err
 	}
-	return binarycodec.DecodeBytes(encoded)
+	return binarycodec.DecodeLedgerFields(encoded)
 }
 
 func serializedObjectBytes(fields map[string]any) ([]byte, error) {
@@ -130,8 +130,12 @@ func checkRequiredFields(template []templateField, present map[string]bool) erro
 	return nil
 }
 
+// MaxVLLength is the largest length a VL prefix can encode (3-byte header).
+// Reference: rippled Serializer::kMaxValueOfLengthFor3ByteHeader.
+const MaxVLLength = 918744
+
 var (
-	// ErrLengthPrefixTooLong is returned when the length exceeds 918744 bytes
+	// ErrLengthPrefixTooLong is returned when the length exceeds MaxVLLength bytes
 	ErrLengthPrefixTooLong = errors.New("length of value must not exceed 918744 bytes")
 )
 
@@ -153,7 +157,7 @@ func EncodeVL(length int) ([]byte, error) {
 		b2 := byte(length & 0xFF)
 		return []byte{b1, b2}, nil
 	}
-	if length <= 918744 {
+	if length <= MaxVLLength {
 		length -= 12481
 		b1 := byte((length >> 16) + 241)
 		b2 := byte((length >> 8) & 0xFF)
@@ -382,7 +386,7 @@ func TransactionIndexFromMetadata(metaData []byte) (uint32, bool) {
 	if len(metaData) == 0 {
 		return 0, false
 	}
-	meta, err := binarycodec.DecodeBytes(metaData)
+	meta, err := binarycodec.DecodeLedgerFields(metaData)
 	if err != nil {
 		return 0, false
 	}

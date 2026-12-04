@@ -12,6 +12,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // CheckCash cashes a Check, drawing from the sender's balance.
@@ -74,7 +75,7 @@ func (c *CheckCash) Validate() error {
 		if badMPTAsset(*c.Amount) {
 			return ter.Errorf(ter.TemBAD_CURRENCY, "invalid MPT issuance")
 		}
-		if !c.Amount.IsNative() && c.Amount.Currency == "XRP" {
+		if !c.Amount.IsNative() && tx.IsBadCurrency(c.Amount.Currency) {
 			return ter.Errorf(ter.TemBAD_CURRENCY, "invalid currency")
 		}
 	}
@@ -86,7 +87,7 @@ func (c *CheckCash) Validate() error {
 		if badMPTAsset(*c.DeliverMin) {
 			return ter.Errorf(ter.TemBAD_CURRENCY, "invalid MPT issuance")
 		}
-		if !c.DeliverMin.IsNative() && c.DeliverMin.Currency == "XRP" {
+		if !c.DeliverMin.IsNative() && tx.IsBadCurrency(c.DeliverMin.Currency) {
 			return ter.Errorf(ter.TemBAD_CURRENCY, "invalid currency")
 		}
 	}
@@ -205,23 +206,12 @@ func (c *CheckCash) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig)
 	if result := matchesCheckSendMax(*value, check.SendMaxAmount); result != ter.TesSUCCESS {
 		return result
 	}
-	if value.IsMPT() {
-		requested, ok := value.MPTRaw()
-		if !ok || requested <= 0 {
-			return ter.TemBAD_AMOUNT
-		}
-		sendMax, ok := check.SendMaxAmount.MPTRaw()
-		if !ok || requested > sendMax {
-			return ter.TecPATH_PARTIAL
-		}
-	} else {
-		cmp, err := value.CompareChecked(check.SendMaxAmount)
-		if err != nil {
-			return ter.TemMALFORMED
-		}
-		if cmp > 0 {
-			return ter.TecPATH_PARTIAL
-		}
+	cmp, err := value.CompareChecked(check.SendMaxAmount)
+	if err != nil {
+		return ter.TemMALFORMED
+	}
+	if cmp > 0 {
+		return ter.TecPATH_PARTIAL
 	}
 
 	if result := checkCashSourceFunds(view, config, sourceAccount, check.Account, *value, checkData); result != ter.TesSUCCESS {
@@ -284,15 +274,15 @@ func checkCashSourceFunds(view tx.ReadOnlyLedgerView, config tx.EngineConfig, so
 			}
 			return ter.TecPATH_PARTIAL
 		}
-		requested, ok := value.MPTRaw()
-		if !ok || requested < 0 {
+		requested, ok := value.MPTUint64()
+		if !ok {
 			return ter.TemBAD_AMOUNT
 		}
 		funds, result := mptutil.Funds(view, mptID, sourceID, true)
 		if result == ter.TefINTERNAL {
 			return result
 		}
-		if result != ter.TesSUCCESS || funds < requested {
+		if result != ter.TesSUCCESS || funds < 0 || uint64(funds) < requested {
 			return ter.TecPATH_PARTIAL
 		}
 		return ter.TesSUCCESS
@@ -501,8 +491,8 @@ func legalStoredMPTAmount(amount state.Amount) bool {
 	if !amount.IsMPT() {
 		return true
 	}
-	value, ok := amount.MPTRaw()
-	return ok && value >= 0
+	value, ok := amount.MPTUint64()
+	return ok && value <= protocol.MaxMPTokenAmount
 }
 
 // matchesCheckSendMax reports whether the requested cash amount's currency and
@@ -655,11 +645,11 @@ func (c *CheckCash) applyCashMPTAmount(ctx *tx.ApplyContext, check *state.CheckD
 	if err != nil {
 		return ter.TecOBJECT_NOT_FOUND
 	}
-	requested, ok := requestedAmount.MPTRaw()
-	if !ok || requested <= 0 {
+	requested, ok := requestedAmount.MPTUint64()
+	if !ok || requested == 0 {
 		return ter.TemBAD_AMOUNT
 	}
-	sendMax, ok := check.SendMaxAmount.MPTRaw()
+	sendMax, ok := check.SendMaxAmount.MPTUint64()
 	if !ok {
 		return ter.TefBAD_LEDGER
 	}
@@ -679,7 +669,7 @@ func (c *CheckCash) applyCashMPTAmount(ctx *tx.ApplyContext, check *state.CheckD
 	if result == ter.TefINTERNAL {
 		return result
 	}
-	if result != ter.TesSUCCESS || srcFunds < requested {
+	if result != ter.TesSUCCESS || srcFunds < 0 || uint64(srcFunds) < requested {
 		return ter.TecPATH_PARTIAL
 	}
 
@@ -700,13 +690,13 @@ func (c *CheckCash) applyCashMPTAmount(ctx *tx.ApplyContext, check *state.CheckD
 	if srcID != issuerID && dstID != issuerID {
 		rate = mptutil.TransferRate(ctx.View, mptID)
 	}
-	maxDebit := min(sendMax, srcFunds)
+	maxDebit := int64(min(sendMax, uint64(srcFunds)))
 	maximum := state.NewMPTAmountWithIssuanceID(maxDebit, "", requestedAmount.MPTIssuanceID())
 	maxDelivery, _ := maximum.MulRatio(mptutil.RateOne, rate, false).MPTRaw()
-	if requested > maxDelivery {
+	if maxDelivery < 0 || requested > uint64(maxDelivery) {
 		return ter.TecPATH_PARTIAL
 	}
-	delivered := requested
+	delivered := int64(requested)
 	if isDeliverMin {
 		delivered = maxDelivery
 	}
@@ -906,6 +896,7 @@ func (c *CheckCash) applyCashIOUAmount(ctx *tx.ApplyContext, check *state.CheckD
 		if err := sandbox.ApplyToView(ctx.View); err != nil {
 			return ter.TefINTERNAL
 		}
+		ctx.SyncSenderSponsoringOwnerCount()
 	}
 
 	// Restore the trust line limit after applying flow changes.

@@ -2,9 +2,11 @@ package rpc
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
@@ -19,11 +21,13 @@ import (
 // mockDepositAuthorizedLedgerService implements LedgerService for deposit_authorized testing
 type mockDepositAuthorizedLedgerService struct {
 	*mockLedgerService
-	depositAuthorizedResult *types.DepositAuthorizedResult
-	depositAuthorizedErr    error
+	depositAuthorizedResult      bool
+	depositAuthorizedErr         error
+	depositAuthorizedCredentials []string
 }
 
 type depositAuthorizedLedgerReader struct {
+	owner     *mockDepositAuthorizedLedgerService
 	seq       uint32
 	hash      [32]byte
 	closed    bool
@@ -47,15 +51,16 @@ func (r *depositAuthorizedLedgerReader) ForEachTransaction(func([32]byte, []byte
 }
 
 func newMockDepositAuthorizedLedgerService() *mockDepositAuthorizedLedgerService {
-	return &mockDepositAuthorizedLedgerService{mockLedgerService: newMockLedgerService()}
+	return &mockDepositAuthorizedLedgerService{mockLedgerService: newMockLedgerService(), depositAuthorizedResult: true}
 }
 
 func (m *mockDepositAuthorizedLedgerService) GetLedgerBySequence(seq uint32) (types.LedgerReader, error) {
 	if seq == m.currentLedgerIndex {
-		return &depositAuthorizedLedgerReader{seq: seq}, nil
+		return &depositAuthorizedLedgerReader{owner: m, seq: seq}, nil
 	}
 	if seq == m.closedLedgerIndex || seq == m.validatedLedgerIndex {
 		return &depositAuthorizedLedgerReader{
+			owner:     m,
 			seq:       seq,
 			hash:      [32]byte{0x4B, 0xC5, 0x0C, 0x9B},
 			closed:    true,
@@ -73,21 +78,30 @@ func (m *mockDepositAuthorizedLedgerService) GetLedgerByHash(hash [32]byte) (typ
 	return ledger, nil
 }
 
-func (m *mockDepositAuthorizedLedgerService) GetDepositAuthorized(_ context.Context, sourceAccount string, destinationAccount string, ledgerIndex string, credentials []string) (*types.DepositAuthorizedResult, error) {
+func (r *depositAuthorizedLedgerReader) DepositAuthorized(_ context.Context, _, _ string, credentials []string) (bool, error) {
+	m := r.owner
+	m.depositAuthorizedCredentials = credentials
 	if m.depositAuthorizedErr != nil {
-		return nil, m.depositAuthorizedErr
+		return false, m.depositAuthorizedErr
 	}
-	if m.depositAuthorizedResult != nil {
-		return m.depositAuthorizedResult, nil
+	if credentials != nil && len(credentials) == 0 {
+		return false, svcerr.ErrEmptyCredentials
 	}
-	return &types.DepositAuthorizedResult{
-		SourceAccount:      sourceAccount,
-		DestinationAccount: destinationAccount,
-		DepositAuthorized:  true,
-		LedgerIndex:        m.validatedLedgerIndex,
-		LedgerHash:         [32]byte{0x4B, 0xC5, 0x0C, 0x9B},
-		Validated:          true,
-	}, nil
+	if len(credentials) > 8 {
+		return false, svcerr.ErrTooManyCredentials
+	}
+	for _, credential := range credentials {
+		if credential == "0" {
+			return false, fmt.Errorf("%w: credentials don't exist", svcerr.ErrBadCredentials)
+		}
+		if len(credential) != 64 {
+			return false, svcerr.ErrInvalidCredentialFormat
+		}
+		if _, err := hex.DecodeString(credential); err != nil {
+			return false, svcerr.ErrInvalidCredentialFormat
+		}
+	}
+	return m.depositAuthorizedResult, nil
 }
 
 // newDepositAuthorizedTestServices builds a per-test ServiceContainer wrapping mock.
@@ -189,7 +203,7 @@ func TestDepositAuthorizedErrorValidation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			// Reset mock state
 			mock.depositAuthorizedErr = nil
-			mock.depositAuthorizedResult = nil
+			mock.depositAuthorizedResult = true
 
 			if tt.setupMock != nil {
 				tt.setupMock()
@@ -230,14 +244,7 @@ func TestDepositAuthorizedBasicAuthorized(t *testing.T) {
 	}
 
 	// Alice can deposit to Becky (no DepositAuth set)
-	mock.depositAuthorizedResult = &types.DepositAuthorizedResult{
-		SourceAccount:      "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
-		DestinationAccount: "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
-		DepositAuthorized:  true,
-		LedgerIndex:        2,
-		LedgerHash:         [32]byte{0x4B, 0xC5, 0x0C, 0x9B},
-		Validated:          true,
-	}
+	mock.depositAuthorizedResult = true
 
 	params := map[string]any{
 		"source_account":      "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
@@ -281,14 +288,7 @@ func TestDepositAuthorizedLedgerShape(t *testing.T) {
 	}
 
 	t.Run("current ledger emits ledger_current_index only", func(t *testing.T) {
-		mock.depositAuthorizedResult = &types.DepositAuthorizedResult{
-			SourceAccount:      "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
-			DestinationAccount: "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
-			DepositAuthorized:  true,
-			LedgerIndex:        7,
-			LedgerHash:         [32]byte{0x4B, 0xC5, 0x0C, 0x9B},
-			Validated:          false,
-		}
+		mock.depositAuthorizedResult = true
 
 		params := map[string]any{
 			"source_account":      "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
@@ -307,14 +307,7 @@ func TestDepositAuthorizedLedgerShape(t *testing.T) {
 	})
 
 	t.Run("validated ledger emits ledger_hash and ledger_index", func(t *testing.T) {
-		mock.depositAuthorizedResult = &types.DepositAuthorizedResult{
-			SourceAccount:      "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
-			DestinationAccount: "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
-			DepositAuthorized:  true,
-			LedgerIndex:        6,
-			LedgerHash:         [32]byte{0x4B, 0xC5, 0x0C, 0x9B},
-			Validated:          true,
-		}
+		mock.depositAuthorizedResult = true
 
 		params := map[string]any{
 			"source_account":      "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
@@ -348,14 +341,7 @@ func TestDepositAuthorizedSelfDeposit(t *testing.T) {
 	}
 
 	// Becky can always deposit to herself, even with DepositAuth set
-	mock.depositAuthorizedResult = &types.DepositAuthorizedResult{
-		SourceAccount:      "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
-		DestinationAccount: "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
-		DepositAuthorized:  true,
-		LedgerIndex:        2,
-		LedgerHash:         [32]byte{0x4B, 0xC5, 0x0C, 0x9B},
-		Validated:          true,
-	}
+	mock.depositAuthorizedResult = true
 
 	params := map[string]any{
 		"source_account":      "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
@@ -389,14 +375,7 @@ func TestDepositAuthorizedNotAuthorized(t *testing.T) {
 	}
 
 	// Alice is NOT authorized to deposit to Becky (DepositAuth set, no preauth)
-	mock.depositAuthorizedResult = &types.DepositAuthorizedResult{
-		SourceAccount:      "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
-		DestinationAccount: "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
-		DepositAuthorized:  false,
-		LedgerIndex:        2,
-		LedgerHash:         [32]byte{0x4B, 0xC5, 0x0C, 0x9B},
-		Validated:          true,
-	}
+	mock.depositAuthorizedResult = false
 
 	params := map[string]any{
 		"source_account":      "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
@@ -430,14 +409,7 @@ func TestDepositAuthorizedWithPreauth(t *testing.T) {
 	}
 
 	// Alice is authorized to deposit to Becky (DepositAuth set, with preauth)
-	mock.depositAuthorizedResult = &types.DepositAuthorizedResult{
-		SourceAccount:      "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
-		DestinationAccount: "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
-		DepositAuthorized:  true,
-		LedgerIndex:        2,
-		LedgerHash:         [32]byte{0x4B, 0xC5, 0x0C, 0x9B},
-		Validated:          true,
-	}
+	mock.depositAuthorizedResult = true
 
 	params := map[string]any{
 		"source_account":      "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
@@ -472,14 +444,7 @@ func TestDepositAuthorizedReciprocal(t *testing.T) {
 
 	// Becky can deposit to Alice even though Alice can't deposit to Becky
 	// (It's not reciprocal)
-	mock.depositAuthorizedResult = &types.DepositAuthorizedResult{
-		SourceAccount:      "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
-		DestinationAccount: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
-		DepositAuthorized:  true,
-		LedgerIndex:        2,
-		LedgerHash:         [32]byte{0x4B, 0xC5, 0x0C, 0x9B},
-		Validated:          true,
-	}
+	mock.depositAuthorizedResult = true
 
 	params := map[string]any{
 		"source_account":      "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
@@ -624,7 +589,7 @@ func TestDepositAuthorizedAddressValidation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			// Reset mock — these errors should be caught before hitting the service
 			mock.depositAuthorizedErr = nil
-			mock.depositAuthorizedResult = nil
+			mock.depositAuthorizedResult = true
 
 			paramsJSON, _ := json.Marshal(tt.params)
 			resp, err := method.Handle(ctx, paramsJSON)
@@ -635,6 +600,34 @@ func TestDepositAuthorizedAddressValidation(t *testing.T) {
 			assert.Nil(t, resp)
 		})
 	}
+}
+
+func TestDepositAuthorizedJsonCppStringPrefixes(t *testing.T) {
+	mock := newMockDepositAuthorizedLedgerService()
+	services := newDepositAuthorizedTestServices(mock)
+	method := &handlers.DepositAuthorizedMethod{}
+	ctx := &types.RpcContext{
+		Context:    context.Background(),
+		Role:       types.RoleGuest,
+		ApiVersion: types.ApiVersion1,
+		Services:   services,
+	}
+	validCredential := strings.Repeat("AB", 32)
+
+	paramsJSON, err := json.Marshal(map[string]any{
+		"source_account":      "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh\x00suffix",
+		"destination_account": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK\x00suffix",
+		"credentials":         []string{validCredential + "\x00suffix"},
+	})
+	require.NoError(t, err)
+
+	resp, rpcErr := method.Handle(ctx, paramsJSON)
+	require.Nil(t, rpcErr)
+	result, ok := resp.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", result["source_account"])
+	assert.Equal(t, "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK", result["destination_account"])
+	assert.Equal(t, []string{validCredential}, result["credentials"])
 }
 
 // Credential Validation Tests
@@ -658,11 +651,12 @@ func TestDepositAuthorizedCredentialValidation(t *testing.T) {
 	validCred2 := "1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF"
 
 	tests := []struct {
-		name          string
-		params        map[string]any
-		serviceErr    error
-		expectedError string
-		expectedCode  int
+		name            string
+		params          map[string]any
+		serviceErr      error
+		wantCredentials []string
+		expectedError   string
+		expectedCode    int
 	}{
 		{
 			name: "Credential too short",
@@ -722,6 +716,39 @@ func TestDepositAuthorizedCredentialValidation(t *testing.T) {
 				"credentials":         "not-an-array",
 			},
 			expectedError: "Invalid field 'credentials', not is non-empty array of CredentialID(hash256).",
+			expectedCode:  rpcerrors.RpcINVALID_PARAMS,
+		},
+		{
+			name: "Zero credential reaches the ledger check",
+			params: map[string]any{
+				"source_account":      "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+				"destination_account": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
+				"credentials":         []string{"0"},
+			},
+			serviceErr:      fmt.Errorf("%w: credentials don't exist", svcerr.ErrBadCredentials),
+			wantCredentials: []string{"0"},
+			expectedError:   "credentials don't exist",
+			expectedCode:    rpcerrors.RpcBAD_CREDENTIALS,
+		},
+		{
+			name: "First missing credential beats later malformed item",
+			params: map[string]any{
+				"source_account":      "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+				"destination_account": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
+				"credentials":         []string{"0", "00"},
+			},
+			wantCredentials: []string{"0", "00"},
+			expectedError:   "credentials don't exist",
+			expectedCode:    rpcerrors.RpcBAD_CREDENTIALS,
+		},
+		{
+			name: "Two-digit credential is malformed",
+			params: map[string]any{
+				"source_account":      "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+				"destination_account": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
+				"credentials":         []string{"00"},
+			},
+			expectedError: "Invalid field 'credentials', not an array of CredentialID(hash256).",
 			expectedCode:  rpcerrors.RpcINVALID_PARAMS,
 		},
 		{
@@ -820,15 +847,24 @@ func TestDepositAuthorizedCredentialValidation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mock.depositAuthorizedErr = tt.serviceErr
-			mock.depositAuthorizedResult = nil
+			mock.depositAuthorizedResult = true
+			mock.depositAuthorizedCredentials = nil
 
 			paramsJSON, _ := json.Marshal(tt.params)
 			resp, err := method.Handle(ctx, paramsJSON)
+			if tt.wantCredentials != nil {
+				assert.Equal(t, tt.wantCredentials, mock.depositAuthorizedCredentials)
+			}
 
 			if tt.expectedError != "" {
 				require.NotNil(t, err, "Expected an error but got none")
 				assert.Equal(t, tt.expectedError, err.Message)
 				assert.Equal(t, tt.expectedCode, err.Code)
+				if tt.expectedCode == rpcerrors.RpcBAD_CREDENTIALS {
+					assert.Contains(t, err.Extra, "validated")
+				} else {
+					assert.Empty(t, err.Extra)
+				}
 				assert.Nil(t, resp)
 			} else {
 				require.Nil(t, err, "Unexpected error: %v", err)

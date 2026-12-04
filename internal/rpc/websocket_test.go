@@ -951,6 +951,69 @@ func TestWebSocketRejectsTrailingJSON(t *testing.T) {
 	}
 }
 
+func TestWebSocketTrailingRawNULUsesCompletedRequest(t *testing.T) {
+	received := make(chan json.RawMessage, 3)
+	ws := NewWebSocketServer(WebSocketServerOptions{Timeout: 30 * time.Second, Registry: mustTestMethodRegistry(t, map[string]types.MethodHandler{
+		"capture": &stubHandler{
+			handle: func(_ *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
+				received <- append(json.RawMessage(nil), params...)
+				return map[string]any{"ok": true}, nil
+			},
+		},
+	})})
+
+	tests := []struct {
+		name       string
+		request    string
+		wantParams string
+	}{
+		{
+			name:       "bare NUL",
+			request:    `{"command":"capture","value":"kept"}` + "\x00",
+			wantParams: `{"value":"kept"}`,
+		},
+		{
+			name:       "bytes after NUL",
+			request:    `{"command":"capture","value":"kept"}` + "\x00ignored",
+			wantParams: `{"value":"kept"}`,
+		},
+		{
+			name:       "quoted NUL before sentinel",
+			request:    `{"command":"capture","value":"keep` + "\x00" + `tail"}` + "\x00ignored",
+			wantParams: `{"value":"keep"}`,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			body := wsRawRoundTrip(t, ws, test.request)
+			const wantResponse = `{"result":{"ok":true},"status":"success","type":"response"}`
+			if got := string(body); got != wantResponse {
+				t.Fatalf("response = %s, want %s", got, wantResponse)
+			}
+			var params json.RawMessage
+			select {
+			case params = <-received:
+			case <-time.After(time.Second):
+				t.Fatal("capture handler was not called")
+			}
+			if got := string(params); got != test.wantParams {
+				t.Fatalf("handler params = %s, want %s", got, test.wantParams)
+			}
+		})
+	}
+
+	for _, request := range []string{
+		`{"command":"capture","value":"kept"` + "\x00" + `}`,
+		`{"command":"capture","value":"kept"}trailing` + "\x00",
+	} {
+		body := wsRawRoundTrip(t, ws, request)
+		const want = `{"error":"jsonInvalid","type":"error","value":"<redacted>"}`
+		if got := string(body); got != want {
+			t.Fatalf("response = %s, want %s", got, want)
+		}
+	}
+}
+
 func TestWebSocketJSONDispatchUsesServerRegistry(t *testing.T) {
 	ws := NewWebSocketServer(WebSocketServerOptions{Timeout: 30 * time.Second})
 	body := wsRawRoundTrip(t, ws, `{"command":"json","params":{"method":"ping"},"id":7}`)
@@ -972,6 +1035,7 @@ func TestWebSocketJSONInvalidWireEnvelope(t *testing.T) {
 		want    string
 	}{
 		{name: "malformed", request: `{`, want: `{"error":"jsonInvalid","type":"error","value":"<redacted>"}`},
+		{name: "duplicate after NUL", request: `{"command":"sign","tx_json":{"Memos":[{"Memo":null,"Memo\u0000tail":{}}]}}`, want: `{"error":"jsonInvalid","type":"error","value":"<redacted>"}`},
 		{name: "oversized", request: strings.Repeat(" ", maxRequestBytes+1), want: `{"error":"jsonInvalid","type":"error","value":"<redacted>"}`},
 		{name: "null", request: `null`, want: `{"error":"jsonInvalid","type":"error","value":"null"}`},
 		{name: "scalar", request: `7`, want: `{"error":"jsonInvalid","type":"error","value":"7"}`},

@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/LeJamon/go-xrpl/internal/tx/ter"
-
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/testing/amm"
+	"github.com/LeJamon/go-xrpl/internal/testing/ticket"
 	"github.com/LeJamon/go-xrpl/internal/testing/trustset"
+	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/stretchr/testify/require"
 )
 
 // TestAMMDelete tests AMM deletion scenarios.
@@ -127,7 +130,7 @@ func TestAutoDeleteAMM(t *testing.T) {
 
 		env := amm.NewAMMTestEnv(t)
 		// Fund gw and alice with enough XRP and USD
-		env.FundWithIOUs(30000, 0)
+		env.FundWithIOUs(10000, 0)
 		env.Close()
 
 		// GW creates AMM with XRP(10000) and USD(10000)
@@ -141,6 +144,9 @@ func TestAutoDeleteAMM(t *testing.T) {
 		// Get LP token issue info for trust line creation
 		xrpAsset := amm.XRP()
 		usdAsset := env.USD
+		pool := env.ReadAMMAccount(xrpAsset, usdAsset)
+		require.NotNil(t, pool)
+		require.NotZero(t, env.TrustLineFlags(pool, env.GW, "USD")&state.LsfAMMNode)
 
 		// Create numAccounts accounts, each with an LP token trust line
 		for i := range numAccounts {
@@ -202,7 +208,22 @@ func TestAutoDeleteAMM(t *testing.T) {
 		result = env.Submit(depositTx)
 		amm.ExpectTER(t, result, ter.TecAMM_EMPTY.String())
 
-		// Deposit with tfTwoAssetIfEmpty should succeed and re-seed the pool
+		require.False(t, env.TrustLineExists(pool, env.GW, "USD"))
+		env.Trust(env.Alice, env.GW, "USD", 0)
+		env.Close()
+
+		// A full issuer directory puts the new pool line on page 1 only
+		// if the pool is credited before Alice's emptied line is removed.
+		issuerDir := keylet.OwnerDir(env.GW.ID)
+		raw, err := env.LedgerEntry(issuerDir)
+		require.NoError(t, err)
+		dir, err := state.ParseDirectoryNode(raw)
+		require.NoError(t, err)
+		require.Zero(t, dir.IndexNext)
+		require.Less(t, len(dir.Indexes), 32)
+		jtx.RequireTxSuccess(t, env.Submit(ticket.TicketCreate(env.GW, uint32(32-len(dir.Indexes))).Build()))
+		env.Close()
+
 		depositEmpty := amm.AMMDeposit(env.Alice, xrpAsset, usdAsset).
 			Amount(amm.XRPAmount(10000)).
 			Amount2(amm.IOUAmount(env.GW, "USD", 10000)).
@@ -213,6 +234,11 @@ func TestAutoDeleteAMM(t *testing.T) {
 			t.Fatalf("Deposit with tfTwoAssetIfEmpty should succeed: %s", result.Code)
 		}
 		env.Close()
+
+		require.True(t, env.TrustLineExists(pool, env.GW, "USD"))
+		require.Zero(t, env.TrustLineFlags(pool, env.GW, "USD")&state.LsfAMMNode)
+		require.False(t, env.TrustLineExists(env.Alice, env.GW, "USD"))
+		require.True(t, env.LedgerEntryExists(keylet.DirPage(issuerDir.Key, 1)))
 
 		// Alice withdraws all — now AMM should be fully deleted (fewer trust lines)
 		withdrawAll2 := amm.AMMWithdraw(env.Alice, xrpAsset, usdAsset).

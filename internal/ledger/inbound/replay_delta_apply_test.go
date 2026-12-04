@@ -174,7 +174,7 @@ func TestReplayDelta_Apply_OrderedByIndex(t *testing.T) {
 
 	rd := NewReplayDelta([32]byte{}, 7, parent, nil)
 	rd.mu.Lock()
-	rd.state = StateReplayReady
+	rd.setStateLocked(StateReplayReady)
 	stateMap, err := parent.StateMapSnapshot()
 	require.NoError(t, err)
 	txMap, err := parent.TxMapSnapshot()
@@ -271,7 +271,7 @@ func TestReplayDelta_Apply_RequiresExpectedBatchInnerLeaves(t *testing.T) {
 
 	rd := NewReplayDelta([32]byte{}, 7, parent, nil)
 	rd.mu.Lock()
-	rd.state = StateReplayReady
+	rd.setStateLocked(StateReplayReady)
 	rd.result, err = ledger.NewFromHeader(resHdr, stateMap, txMap, parent.Fees())
 	require.NoError(t, err)
 	rd.txs = []DecodedTx{{

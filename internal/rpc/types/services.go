@@ -11,7 +11,9 @@ import (
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/drops"
+	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 )
 
 // MethodDispatcher allows forwarding RPC calls to the method registry.
@@ -410,15 +412,9 @@ type ServiceContainer struct {
 	RPCDiagnostics      RPCDiagnostics
 	SubscriptionMetrics func() SubscriptionMetrics
 
-	// GetCounts returns the runtime counters surfaced by the get_counts RPC
-	// (node-store I/O counters and locally-held transactions). Nil until the
-	// ledger service is wired — the handler then reports only the standalone
-	// flag.
-	//
 	// CountsResult / NodeStoreCounts intentionally mirror the structs of the
 	// same shape in internal/ledger/service: this RPC-types package must not
-	// import the ledger service, so the wiring in cmd/server translates between
-	// the two. The duplication is the layering boundary, not an oversight.
+	// import the ledger service.
 	GetCounts func() CountsResult
 
 	// TxReduceRelayMetrics returns the transaction reduce-relay rolling
@@ -599,12 +595,15 @@ type LedgerCleanerStatus struct {
 }
 
 // CountsResult is the subset of rippled's get_counts that go-xrpl has real data
-// for. NodeStore is nil when no persistent node store is configured.
+// for. ObjectCounts uses rippled's object names and is filtered by the RPC's
+// min_count parameter. NodeStore is nil when no persistent node store is
+// configured.
 type CountsResult struct {
-	Standalone bool
-	LocalTxs   int
-	NodeStore  *NodeStoreCounts
-	FullBelow  *FullBelowCounts
+	Standalone   bool
+	LocalTxs     int
+	ObjectCounts map[string]int
+	NodeStore    *NodeStoreCounts
+	FullBelow    *FullBelowCounts
 }
 
 // NodeStoreCounts holds node-store I/O counters for get_counts. Fields map 1:1
@@ -617,11 +616,10 @@ type NodeStoreCounts struct {
 	WriteBytes uint64 // node_written_bytes
 }
 
-// RPCDiagnostics records handler execution after admission and exposes an
-// immutable point-in-time snapshot. The finish callback receives true only
-// when the handler panicked; ordinary RPC error results are completed calls.
+// RPCDiagnostics records admitted handler calls. The finish callback receives
+// true when the handler panics or returns a handler exception.
 type RPCDiagnostics interface {
-	Start(method string) (finish func(panicked bool))
+	Start(method string) (finish func(exception bool))
 	Snapshot() RPCDiagnosticsSnapshot
 }
 
@@ -951,7 +949,8 @@ type TransactionSubmission interface {
 	// txBlobHex is the signed transaction blob, or an empty string when the
 	// caller has only transaction JSON.
 	SubmitTransaction(txJSON []byte, txBlobHex string) (*SubmitResult, error)
-	SimulateTransaction(txJSON []byte) (*SubmitResult, error)
+	// SimulateTransaction runs the parsed transaction against an isolated ledger snapshot.
+	SimulateTransaction(transaction tx.Transaction) (*SubmitResult, error)
 
 	// GetAutofillFee returns the Fee a transaction should carry to enter
 	// the open ledger. Mirrors rippled getCurrentNetworkFee
@@ -967,7 +966,7 @@ type TransactionSubmission interface {
 	// unlimited mirrors rippled's isUnlimited(role) carve-out: admin /
 	// identified callers skip local-only load below 4x remote. The
 	// ceiling check still applies (rippled enforces it post-scale).
-	GetAutofillFee(txJSON []byte, unlimited bool, mult, div int) (fee uint64, err error)
+	GetAutofillFee(transaction tx.Transaction, unlimited bool, mult, div int) (fee uint64, err error)
 
 	// GetAutofillSequence returns the Sequence a transaction should
 	// carry. Mirrors rippled getAutofillSequence (Simulate.cpp:37-69):
@@ -1016,7 +1015,8 @@ type AccountQuerier interface {
 	GetAccountTransactions(ctx context.Context, account string, ledgerMin, ledgerMax int64, limit uint32, marker *AccountTxMarker, forward bool) (*AccountTxResult, error)
 	GetAccountChannels(ctx context.Context, account string, destinationAccount string, ledgerIndex string, limit uint32, marker string) (*AccountChannelsResult, error)
 	GetAccountCurrencies(ctx context.Context, account string, ledgerIndex string) (*AccountCurrenciesResult, error)
-	GetAccountObjects(ctx context.Context, account string, ledgerIndex string, objType string, limit uint32, marker string) (*AccountObjectsResult, error)
+	// GetAccountObjects treats a nil filter as all types and a non-nil empty filter as no types.
+	GetAccountObjects(ctx context.Context, account string, ledgerIndex string, filter []entry.Type, limit uint32, marker string) (*AccountObjectsResult, error)
 	GetAccountNFTs(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*AccountNFTsResult, error)
 }
 
@@ -1048,7 +1048,6 @@ type BookReader interface {
 type GatewayReader interface {
 	GetGatewayBalances(ctx context.Context, account string, hotWallets []string, ledgerIndex string) (*GatewayBalancesResult, error)
 	GetNoRippleCheck(ctx context.Context, account string, role string, ledgerIndex string, limit uint32, transactions bool) (*NoRippleCheckResult, error)
-	GetDepositAuthorized(ctx context.Context, sourceAccount string, destinationAccount string, ledgerIndex string, credentials []string) (*DepositAuthorizedResult, error)
 }
 
 type NFTReader interface {
@@ -1125,16 +1124,6 @@ type LedgerStateView interface {
 	LedgerStateWriter
 }
 
-// DepositAuthorizedResult contains the result of deposit_authorized RPC
-type DepositAuthorizedResult struct {
-	SourceAccount      string   `json:"source_account"`
-	DestinationAccount string   `json:"destination_account"`
-	DepositAuthorized  bool     `json:"deposit_authorized"`
-	LedgerIndex        uint32   `json:"ledger_index"`
-	LedgerHash         [32]byte `json:"ledger_hash"`
-	Validated          bool     `json:"validated"`
-}
-
 // AccountInfo contains account information from the ledger
 type AccountInfo struct {
 	Account           string
@@ -1173,6 +1162,11 @@ type LedgerReader interface {
 	ForEachTransaction(fn func(txHash [32]byte, txData []byte) bool) error
 }
 
+// DepositAuthorizationReader checks credentials against this exact ledger.
+type DepositAuthorizationReader interface {
+	DepositAuthorized(ctx context.Context, sourceAccount, destinationAccount string, credentials []string) (bool, error)
+}
+
 // LedgerTransactionSource is implemented by ledger readers that can query the
 // transaction tree of that exact ledger.
 type LedgerTransactionSource interface {
@@ -1185,6 +1179,11 @@ type ContextLedgerTransactionSource interface {
 
 type ContextLedgerStateSource interface {
 	ForEachLedgerStateContext(ctx context.Context, fn func(key [32]byte, data []byte) bool) error
+}
+
+// LedgerDataSource pages state from the selected ledger snapshot.
+type LedgerDataSource interface {
+	GetLedgerData(ctx context.Context, limit uint32, marker string) (*LedgerDataResult, error)
 }
 
 type LedgerAmendmentRulesSource interface {

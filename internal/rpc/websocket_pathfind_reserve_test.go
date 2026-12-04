@@ -117,7 +117,11 @@ func TestWebSocketPathFindReserveBoundaryAndConvertAllCreateSession(t *testing.T
 				Params: test.params(pathFindSessionAccountAddress(source), pathFindSessionAccountAddress(destination)),
 			})
 			require.Nil(t, rpcErr)
-			require.NotNil(t, result)
+			body, err := json.Marshal(result)
+			require.NoError(t, err)
+			var fields map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(body, &fields))
+			require.JSONEq(t, "[]", string(fields["alternatives"]))
 			_, active := conn.snapshotPathFindUpdate()
 			require.True(t, active)
 		})

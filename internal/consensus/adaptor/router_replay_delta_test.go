@@ -269,7 +269,7 @@ func buildResponseAgainstParent(t *testing.T, svc *service.Service, txCount int)
 	blobs := make([][]byte, 0, txCount)
 	ids := make([][32]byte, 0, txCount)
 	for i := range txCount {
-		txBytes := []byte{0x10, 0x20, 0x30, byte(i), 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x01}
+		txBytes := inboundtest.AccountSetBytes(t, uint32(i+1))
 		blob, id := txWithMetaBlob(t, txBytes, uint32(i))
 		blobs = append(blobs, blob)
 		ids = append(ids, id)

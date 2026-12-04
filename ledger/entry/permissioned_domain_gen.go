@@ -723,7 +723,7 @@ func (p *PermissionedDomain) appendBinary(dst []byte) ([]byte, error) {
 		}
 	}
 	if p.present&permissioneddomainBitAcceptedCredentials != 0 {
-		if dst, err = appendSTArray(append(dst, 0xF0, 0x1C), "AcceptedCredentials", p.AcceptedCredentials); err != nil {
+		if dst, err = appendSTArray(append(dst, 0xF0, 0x1C), p.AcceptedCredentials); err != nil {
 			return nil, err
 		}
 	}

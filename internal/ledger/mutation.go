@@ -110,7 +110,7 @@ func (l *Ledger) ApplyAtomically(apply func(Writer) error) error {
 	if err != nil {
 		return fmt.Errorf("fork ledger state: %w", err)
 	}
-	staged := &Ledger{
+	staged := trackLedger(&Ledger{
 		stateMap:       stateMap,
 		txMap:          l.txMap,
 		header:         l.header,
@@ -119,7 +119,7 @@ func (l *Ledger) ApplyAtomically(apply func(Writer) error) error {
 		writable:       true,
 		dropsDestroyed: l.dropsDestroyed,
 		rules:          l.rules,
-	}
+	})
 	defer staged.invalidateMutableState()
 	if err := apply(staged); err != nil {
 		return err

@@ -43,6 +43,7 @@ func TestDivideNoIssueIntegralAndIssuedCombinations(t *testing.T) {
 		{name: "XRP over IOU", num: NewXRPAmountFromInt(1), den: iou("3"), want: "0.3333333333333334"},
 		{name: "IOU over MPT", num: iou("2"), den: mpt(3), want: "0.6666666666666667"},
 		{name: "MPT over XRP", num: mpt(2), den: NewXRPAmountFromInt(3), want: "0.6666666666666667"},
+		{name: "XRP quotient above int64", num: NewXRPAmountFromInt(95_000_000_000_000_000), den: iou("1"), want: "-8946744073709552e1"},
 	}
 
 	for _, test := range tests {
@@ -66,7 +67,7 @@ func TestIOUAmountNumberStringScientificCompaction(t *testing.T) {
 	}{
 		{name: "large positive", amount: NewIOUAmountValue(1000000000000000, 5), want: "1e20"},
 		{name: "large negative", amount: NewIOUAmountValue(-1200000000000000, 5), want: "-12e19"},
-		{name: "large-scale exponent zero", amount: NewIOUAmountValue(9007199254740993, 0), want: "9007199254740993e0"},
+		{name: "large-scale exponent zero", amount: NewIOUAmountValue(9007199254740993, 0), want: "9007199254740993"},
 		{name: "large-scale plain exponent", amount: NewIOUAmountValue(1000000000000000, 3), want: "1000000000000000000"},
 		{name: "small scientific", amount: NewIOUAmountValue(1000000000000000, -26), want: "1e-11"},
 		{name: "plain threshold", amount: NewIOUAmountValue(1000000000000000, -25), want: "0.0000000001"},

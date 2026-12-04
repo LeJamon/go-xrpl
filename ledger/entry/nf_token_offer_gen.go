@@ -583,7 +583,7 @@ func (n *NFTokenOffer) decode(data []byte, legacy bool) error {
 				return newErrUnknownField("NFTokenOffer", typeCode, fieldCode)
 			}
 		case 6: // Amount
-			val, err := sr.readAmountAny()
+			val, err := sr.readAmountAnyAllowOverCap()
 			if err != nil {
 				return err
 			}

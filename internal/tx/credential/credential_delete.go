@@ -217,15 +217,5 @@ func (c *CredentialDelete) Apply(ctx *tx.ApplyContext) ter.Result {
 		return ter.TecNO_PERMISSION
 	}
 
-	if result := DeleteSLE(ctx, credKeylet, cred); result != ter.TesSUCCESS {
-		return result
-	}
-
-	// DeleteSLE adjusts owner counts through the view; when the sender owns the
-	// credential, resync ctx.Account so the engine's writeback keeps the change.
-	if isSubject || isIssuer {
-		ctx.SyncSenderOwnerCount()
-	}
-
-	return ter.TesSUCCESS
+	return DeleteSLE(ctx, credKeylet, cred)
 }

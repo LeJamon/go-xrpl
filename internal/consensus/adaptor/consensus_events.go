@@ -339,6 +339,7 @@ func (a *Adaptor) OnLedgerFullyValidated(ledgerID consensus.LedgerID, seq uint32
 
 	var hash [32]byte
 	copy(hash[:], ledgerID[:])
+	a.ledgerService.AuthenticateReplayFault(seq, hash)
 	if validated := a.ledgerService.GetValidatedLedger(); validated != nil {
 		tipSeq, tipHash := validated.Sequence(), validated.Hash()
 		startupConfirmation := (a.ledgerService.NeedsInitialSync() || a.ledgerService.IsFastLoadProvisional()) &&
