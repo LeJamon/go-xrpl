@@ -11,6 +11,7 @@ import (
 	tx "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 func ptrUint32(v uint32) *uint32       { return &v }
@@ -784,7 +785,7 @@ func TestPaymentFlatten(t *testing.T) {
 				DeliverMin:     ptrAmount(xrpAmount("900000")),
 				Paths: [][]PathStep{
 					{
-						{Currency: "XRP"},
+						{Account: protocol.ZeroAccount, Currency: "XRP", Issuer: protocol.ZeroAccount},
 					},
 				},
 			},
@@ -801,8 +802,9 @@ func TestPaymentFlatten(t *testing.T) {
 				if _, ok := m["DeliverMin"]; !ok {
 					t.Error("DeliverMin should be present")
 				}
-				if _, ok := m["Paths"]; !ok {
-					t.Error("Paths should be present")
+				wantPaths := []any{[]any{map[string]any{"currency": "XRP", "type": int(PathTypeCurrency)}}}
+				if !reflect.DeepEqual(m["Paths"], wantPaths) {
+					t.Errorf("Paths = %#v, want %#v", m["Paths"], wantPaths)
 				}
 			},
 		},

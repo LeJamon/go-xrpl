@@ -9,6 +9,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/credential"
 	"github.com/LeJamon/go-xrpl/internal/tx/permissioneddomain"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // Payment transaction moves value from one account to another.
@@ -484,7 +485,7 @@ func (p *Payment) Flatten() (map[string]any, error) {
 			for j, step := range path {
 				stepMap := make(map[string]any)
 				var stepType uint8
-				if step.Account != "" {
+				if step.Account != "" && step.Account != protocol.ZeroAccount {
 					stepMap["account"] = step.Account
 					stepType |= PathTypeAccount
 				}
@@ -492,7 +493,7 @@ func (p *Payment) Flatten() (map[string]any, error) {
 					stepMap["currency"] = step.Currency
 					stepType |= PathTypeCurrency
 				}
-				if step.Issuer != "" {
+				if step.Issuer != "" && step.Issuer != protocol.ZeroAccount {
 					stepMap["issuer"] = step.Issuer
 					stepType |= PathTypeIssuer
 				}
