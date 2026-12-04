@@ -107,6 +107,33 @@ func TestAccountObjectsMarkerRequiresDirectoryNode(t *testing.T) {
 	}
 }
 
+func TestAccountRPCsResumeFromOwnerDirectoryMarker(t *testing.T) {
+	_, ctx, _, keys, _ := accountObjectsDirectoryFixture(t, false)
+	for _, tc := range []struct {
+		name   string
+		method types.MethodHandler
+	}{
+		{"account_lines", &handlers.AccountLinesMethod{}},
+		{"account_offers", &handlers.AccountOffersMethod{}},
+		{"account_channels", &handlers.AccountChannelsMethod{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := protocol.Hash256Hex(keys[3])
+			request := func(marker string) any {
+				t.Helper()
+				raw, err := json.Marshal(map[string]any{"account": accountObjectsOwner, "limit": 1, "marker": marker})
+				require.NoError(t, err)
+				result, rpcErr := tc.method.Handle(ctx, raw)
+				require.Nil(t, rpcErr)
+				return result
+			}
+			page := request(key + ",0")
+			require.Equal(t, protocol.Hash256Hex(keys[5])+",0", page.(map[string]any)["marker"])
+			require.Equal(t, page, request(key+",+0\x00ignored"))
+		})
+	}
+}
+
 func TestAccountObjectsMissingChildren(t *testing.T) {
 	for _, apiVersion := range []int{types.ApiVersion1, types.ApiVersion2} {
 		for _, tc := range []struct {

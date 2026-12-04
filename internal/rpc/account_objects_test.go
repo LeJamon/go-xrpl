@@ -934,6 +934,7 @@ func TestAccountObjectsPagination(t *testing.T) {
 		assert.Equal(t, uint32(10), capturedLimit)
 	})
 
+	marker := strings.Repeat("D", 64) + "," + strings.Repeat("E", 64)
 	t.Run("limit=1 returns single object with marker for more", func(t *testing.T) {
 		mock.getAccountObjectsFn = func(account string, _ string, _ string, limit uint32, _ string) (*types.AccountObjectsResult, error) {
 			return &types.AccountObjectsResult{
@@ -947,7 +948,7 @@ func TestAccountObjectsPagination(t *testing.T) {
 				},
 				LedgerIndex: 2,
 				Validated:   true,
-				Marker:      "DEF456,1",
+				Marker:      marker,
 			}, nil
 		}
 
@@ -970,7 +971,7 @@ func TestAccountObjectsPagination(t *testing.T) {
 
 		objs := resp["account_objects"].([]any)
 		assert.Len(t, objs, 1, "Should return exactly 1 object with limit=1")
-		assert.Equal(t, "DEF456,1", resp["marker"], "Marker should be present when more pages exist")
+		assert.Equal(t, marker, resp["marker"], "Marker should be present when more pages exist")
 	})
 
 	t.Run("last page has no marker", func(t *testing.T) {
@@ -993,7 +994,7 @@ func TestAccountObjectsPagination(t *testing.T) {
 		params := map[string]any{
 			"account": validAccount,
 			"limit":   1,
-			"marker":  strings.Repeat("D", 64) + "," + strings.Repeat("E", 64),
+			"marker":  marker,
 		}
 		paramsJSON, err := json.Marshal(params)
 		require.NoError(t, err)
