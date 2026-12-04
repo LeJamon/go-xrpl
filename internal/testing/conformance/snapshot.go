@@ -624,7 +624,7 @@ func validateSnapshotSLEBytes(name string, data []byte) error {
 	if _, err := ledgerstate.DecodeType(data); err != nil {
 		return fmt.Errorf("%s is not a valid ledger entry: %w", name, err)
 	}
-	if _, err := binarycodec.DecodeBytes(data); err != nil {
+	if _, err := binarycodec.DecodeLedgerFields(data); err != nil {
 		// A rawReplace can preserve a native AccountRoot balance above the
 		// instantiated network supply. The typed ledger decoder accepts that
 		// authenticated corruption so XRPBalanceChecks can report it; ordinary
