@@ -5,11 +5,14 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/testing/accountset"
 	"github.com/LeJamon/go-xrpl/internal/testing/nft"
 	"github.com/LeJamon/go-xrpl/internal/testing/trustset"
 	"github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
+	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -68,6 +71,76 @@ func TestNFTokenMintOfferPreclaimOrder(t *testing.T) {
 		t.Run("mintWithOffer/"+tc.name, func(t *testing.T) {
 			mint := nft.NFTokenMint(minter, 0).Amount(amount).Destination(tc.destination)
 			requireSerializedResult(t, env.SubmitSigned(mint.Build()), tc.wantCode)
+		})
+	}
+}
+
+func TestNFTokenOfferMPTPreclaimOrder(t *testing.T) {
+	account := jtx.NewAccount("minter")
+	other := jtx.NewAccount("other")
+	missing := jtx.NewAccount("missing")
+	for _, tc := range []struct {
+		name        string
+		issuer      [20]byte
+		expiration  uint32
+		destination *jtx.Account
+		want        string
+	}{
+		{name: "nonissuer freeze check", issuer: other.ID, want: jtx.TefEXCEPTION},
+		{name: "invalid issuer", want: jtx.TemBAD_CURRENCY},
+		{name: "expiration before freeze", issuer: other.ID, expiration: 1, want: jtx.TecEXPIRED},
+		{name: "issuer destination before trustline V2", issuer: account.ID, destination: missing, want: jtx.TecNO_DST},
+		{name: "issuer trustline V2", issuer: account.ID, want: jtx.TefEXCEPTION},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := jtx.NewTestEnv(t)
+			env.EnableFeature("NFTokenMintOffer")
+			env.EnableFeature("fixCleanup3_4_0")
+			env.EnableFeature("fixEnforceNFTokenTrustlineV2")
+			env.Fund(account)
+			env.Close()
+			tokenID := nft.GetNextNFTokenID(env, account, 0, 0, 0)
+			jtx.RequireTxSuccess(t, env.Submit(nft.NFTokenMint(account, 0).Build()))
+			env.Close()
+			issuance := keylet.MakeMPTID(1, tc.issuer)
+			price := state.NewMPTAmountWithIssuanceID(1, "", mptutil.EncodeID(issuance))
+			create := nft.NFTokenCreateSellOffer(account, tokenID, price).Fee(env.BaseFee())
+			mint := nft.NFTokenMint(account, 0).Amount(price).Fee(env.BaseFee())
+			if tc.expiration != 0 {
+				create.Expiration(tc.expiration)
+				mint.Expiration(tc.expiration)
+			}
+			if tc.destination != nil {
+				create.Destination(tc.destination)
+				mint.Destination(tc.destination)
+			}
+
+			for _, operation := range []struct {
+				name string
+				txn  tx.Transaction
+			}{
+				{"create", create.Build()},
+				{"mint", mint.Build()},
+			} {
+				t.Run(operation.name, func(t *testing.T) {
+					seq, balance := env.Seq(account), env.Balance(account)
+					owners, minted := env.OwnerCount(account), env.MintedCount(account)
+					result := env.SubmitSignedBinary(operation.txn)
+					require.Equal(t, tc.want, result.Code)
+					require.Equal(t, owners, env.OwnerCount(account))
+					require.Equal(t, minted, env.MintedCount(account))
+					jtx.RequireLedgerEntryNotExists(t, env, keylet.NFTokenOffer(account.ID, seq))
+					if tc.want == jtx.TecEXPIRED || tc.want == jtx.TecNO_DST {
+						require.True(t, result.Applied)
+						require.Equal(t, seq+1, env.Seq(account))
+						require.Equal(t, balance-env.BaseFee(), env.Balance(account))
+					} else {
+						require.False(t, result.Applied)
+						require.Equal(t, seq, env.Seq(account))
+						require.Equal(t, balance, env.Balance(account))
+					}
+				})
+			}
 		})
 	}
 }
