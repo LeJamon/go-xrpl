@@ -96,6 +96,29 @@ func TestSign_SignatureTarget_HappyPath(t *testing.T) {
 	require.NoError(t, sign.VerifyCounterpartySignature(parsed, cp, false), "counterparty signature must verify")
 }
 
+func TestSignSponsorSignatureTarget(t *testing.T) {
+	primary := signOffline(t, json.RawMessage(`{
+		"tx_json":{"TransactionType":"AccountSet","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+			"Sequence":1,"Fee":"10","Sponsor":"rGCkuB7PBr5tNy68tPEABEtcdno4hE6Y7f","SponsorFlags":1},
+		"secret":"masterpassphrase","offline":true
+	}`))
+	txJSON := primary["tx_json"].(map[string]any)
+	delete(txJSON, "hash")
+	params, err := json.Marshal(map[string]any{
+		"tx_json": txJSON, "signature_target": "SponsorSignature", "secret": "0", "offline": true,
+	})
+	require.NoError(t, err)
+	response := signOffline(t, params)
+	blob, err := hex.DecodeString(response["tx_blob"].(string))
+	require.NoError(t, err)
+	transaction, err := txcore.ParseFromBinary(blob)
+	require.NoError(t, err)
+	sponsor := transaction.GetCommon().SponsorSignature
+	require.NotNil(t, sponsor)
+	require.NoError(t, sign.VerifySponsorSignature(transaction, sponsor, false))
+	require.NoError(t, sign.VerifySignature(transaction, false))
+}
+
 func TestSign_SignatureTarget_Invalid(t *testing.T) {
 	handler := &handlers.SignMethod{}
 	ctx := signingEnabledContext(&types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1})
