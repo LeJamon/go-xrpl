@@ -583,7 +583,6 @@ func runAccountTransactionRepository(t *testing.T, factory Factory) {
 		t.Fatal(err)
 	}
 	assertAccountPage(t, oldest, options, values[0], values[1])
-	// rippled accountTxPage: the marker is the first row of the next page.
 	assertMarker(t, oldest.Marker, 11, 1)
 	options.Marker = oldest.Marker
 	oldest, err = repository.GetOldestAccountTxsPage(ctx, options)
@@ -612,8 +611,6 @@ func runAccountTransactionRepository(t *testing.T, factory Factory) {
 		t.Fatalf("last newest page marker = %+v, want nil", newest.Marker)
 	}
 
-	// A marker that names no stored row yields an empty page, as rippled
-	// skips every row while it looks for the marker.
 	options.Marker = &relationaldb.AccountTxMarker{LedgerSeq: 11, TxnSeq: 0}
 	for name, page := range map[string]func(context.Context, relationaldb.AccountTxPageOptions) (*relationaldb.AccountTxResult, error){
 		"oldest": repository.GetOldestAccountTxsPage,
@@ -670,9 +667,6 @@ func runAccountTransactionRepository(t *testing.T, factory Factory) {
 		t.Fatalf("account delete removed base transaction: %+v, %v", got, err)
 	}
 
-	// A continuation keeps the marker ledger inclusive when a caller narrows
-	// the range between pages. This also covers multiple transactions after the
-	// marker in the same ledger in both directions.
 	windowAccount := accountID(4)
 	windowValues := []relationaldb.TransactionInfo{
 		transactionAt(54, 9, 1),

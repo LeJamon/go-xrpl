@@ -69,7 +69,6 @@ var unblockedMethods = []string{
 	"transaction_entry",
 	"tx_history",
 	"ripple_path_find",
-	// rippled Handler.cpp registers both with Condition::NoCondition.
 	"deposit_authorized",
 	"get_aggregate_price",
 	"wallet_propose",
@@ -231,8 +230,6 @@ func TestAmendmentBlockedConditionClassification(t *testing.T) {
 		counts[types.NeedsCurrentLedger], counts[types.NeedsClosedLedger], counts[types.NeedsNetworkConnection])
 
 	// Verify specific condition counts based on rippled
-	// rippled Handler.cpp: fee, ledger_accept, ledger_current, owner_info,
-	// path_find, simulate, submit and submit_multisigned.
 	assert.Equal(t, 8, counts[types.NeedsCurrentLedger], "NeedsCurrentLedger count")
 	assert.Equal(t, 1, counts[types.NeedsClosedLedger], "NeedsClosedLedger count")
 	assert.Equal(t, 2, counts[types.NeedsNetworkConnection], "NeedsNetworkConnection count")

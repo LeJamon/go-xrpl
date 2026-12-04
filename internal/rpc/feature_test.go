@@ -261,8 +261,6 @@ func TestFeatureInvalidName(t *testing.T) {
 			require.NotNil(t, rpcErr, "Expected error for invalid feature name")
 			assert.Equal(t, rpcerrors.RpcBAD_FEATURE, rpcErr.Code, "rippled returns rpcBAD_FEATURE for an unknown feature")
 			assert.Equal(t, "badFeature", rpcErr.ErrorString)
-			// rippled Feature.cpp returns rpcError(rpcBAD_FEATURE) with the
-			// table message, without echoing the request.
 			assert.Equal(t, "Feature unknown or invalid.", rpcErr.Message)
 		})
 	}

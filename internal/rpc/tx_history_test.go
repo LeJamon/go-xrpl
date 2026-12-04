@@ -114,7 +114,6 @@ func TestTxHistoryBasicRequest(t *testing.T) {
 		assert.Equal(t, float64(10), resp["index"])
 	})
 
-	// rippled TransactionHistory_test.cpp testBadInput: start is required.
 	t.Run("missing start is invalidParams", func(t *testing.T) {
 		for _, params := range []json.RawMessage{nil, json.RawMessage(`{}`)} {
 			result, rpcErr := method.Handle(ctx, params)
@@ -125,8 +124,6 @@ func TestTxHistoryBasicRequest(t *testing.T) {
 		}
 	})
 
-	// rippled TransactionHistory_test.cpp testBadInput: start above 10000
-	// needs an unlimited role.
 	t.Run("start above 10000 needs an unlimited role", func(t *testing.T) {
 		result, rpcErr := method.Handle(ctx, json.RawMessage(`{"start":10001}`))
 		require.Nil(t, result)
@@ -442,8 +439,6 @@ func TestTxHistoryMethodMetadata(t *testing.T) {
 	})
 }
 
-// Transaction::getJson adds inLedger next to ledger_index before API v2,
-// and tx_history only exists in API v1.
 func TestTxHistoryTransactionCarriesInLedger(t *testing.T) {
 	encoded, err := binarycodec.Encode(map[string]any{
 		"TransactionType": "AccountSet",

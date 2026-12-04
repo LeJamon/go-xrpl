@@ -116,27 +116,20 @@ func TestService_SetAmendmentVoteUnknownPersistence(t *testing.T) {
 	require.NoError(t, err)
 
 	unknown := [32]byte{0xA1, 0xB2, 0xC3, 0xD4}
-	// An unknown ID starts down, so rippled creates the dynamic record but does
-	// not write a redundant down-vote.
 	require.NoError(t, svc.SetAmendmentVote(context.Background(), unknown, true))
 	require.NotNil(t, tbl.FeatureByID(unknown))
 	require.Empty(t, repo.records)
 
-	// Unvetoing that dynamic down-vote is a real transition and is persisted.
 	require.NoError(t, svc.SetAmendmentVote(context.Background(), unknown, false))
 	require.Len(t, repo.records, 1)
 	require.Equal(t, protocol.Hash256Hex(unknown), repo.records[0].Amendment)
 	require.False(t, repo.records[0].Vetoed)
 
-	// A fresh unknown ID cannot be unvetoed and must not create or persist a
-	// record merely because the request was well-formed.
 	fresh := [32]byte{0xE1, 0xF2, 0x03, 0x14}
 	require.NoError(t, svc.SetAmendmentVote(context.Background(), fresh, false))
 	require.Nil(t, tbl.FeatureByID(fresh))
 	require.Len(t, repo.records, 1)
 
-	// A failed write remains pending and a repeated identical request retries it
-	// even though the in-memory vote is already in the requested state.
 	repo.failSaves = 1
 	require.Error(t, svc.SetAmendmentVote(context.Background(), amendment.FeatureDID, false))
 	require.NoError(t, svc.SetAmendmentVote(context.Background(), amendment.FeatureDID, false))

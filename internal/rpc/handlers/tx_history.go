@@ -61,9 +61,7 @@ func (m *TxHistoryMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 		}
 
 		decoded["hash"] = hashStr
-		// Transaction::getJson adds ledger metadata only for transactions that
-		// belong to a ledger; tx_history is v1 only, so include both legacy
-		// fields when the ledger sequence is nonzero.
+		// API v1 exposes both names for the containing ledger.
 		if tx.LedgerIndex != 0 {
 			decoded["inLedger"] = tx.LedgerIndex
 			decoded["ledger_index"] = tx.LedgerIndex
@@ -84,8 +82,7 @@ func (m *TxHistoryMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 		"txs":   txs,
 	}
 	if len(txs) == 0 {
-		// rippled takes a reference to obj[txs] and appends nothing, so an
-		// empty page serializes txs as null.
+		// The wire format uses null for an empty page.
 		response["txs"] = nil
 	}
 

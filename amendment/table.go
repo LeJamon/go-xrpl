@@ -153,9 +153,7 @@ func (t *Table) UpVote(featureID [32]byte) {
 	delete(t.vetoed, featureID)
 }
 
-// LoadVote restores a persisted operator preference. Down-votes for unknown
-// IDs are ignored, while up-votes create a named dynamic record, matching the
-// FeatureVotes startup behavior in rippled.
+// LoadVote restores a stored preference. Only an upvote creates a previously unknown record.
 func (t *Table) LoadVote(featureID [32]byte, name string, vetoed bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -179,10 +177,7 @@ func (t *Table) LoadVote(featureID [32]byte, name string, vetoed bool) {
 	delete(t.vetoed, featureID)
 }
 
-// ApplyVote performs the feature-RPC vote transition while holding the table
-// lock. It returns the resulting feature (nil when an unknown ID has no state)
-// and whether the effective vote changed, allowing the service to persist only
-// real transitions without a check-then-update race.
+// ApplyVote returns the resulting amendment and whether its effective vote changed.
 func (t *Table) ApplyVote(featureID [32]byte, vetoed bool) (*Feature, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -190,8 +185,7 @@ func (t *Table) ApplyVote(featureID [32]byte, vetoed bool) (*Feature, bool) {
 	feature := t.featureLocked(featureID)
 	if vetoed {
 		if feature == nil {
-			// Rippled's veto first adds an unknown record, then observes that its
-			// default vote is already down; this is intentionally not persisted.
+			// A new amendment starts vetoed, so creating the record needs no database write.
 			t.vetoed[featureID] = true
 			delete(t.upVoted, featureID)
 			return t.featureLocked(featureID), false
@@ -215,8 +209,7 @@ func (t *Table) ApplyVote(featureID [32]byte, vetoed bool) (*Feature, bool) {
 	return t.featureLocked(featureID), true
 }
 
-// FeatureByID returns a registered feature or a copy of an unknown feature
-// represented by this table's state maps. Majority-only IDs are not records.
+// FeatureByID returns a copy of the amendment if it is known to the table.
 func (t *Table) FeatureByID(featureID [32]byte) *Feature {
 	if t == nil {
 		feature := FeatureByID(featureID)
@@ -230,8 +223,7 @@ func (t *Table) FeatureByID(featureID [32]byte) *Feature {
 	return t.featureLocked(featureID)
 }
 
-// FeatureByName returns a registered feature or a dynamic feature with the
-// exact persisted name. Name matching is case-sensitive.
+// FeatureByName matches the exact name stored for the amendment.
 func (t *Table) FeatureByName(name string) *Feature {
 	if t != nil {
 		if name == "" {
@@ -257,10 +249,7 @@ func (t *Table) FeatureByName(name string) *Feature {
 	return f
 }
 
-// Features returns supported registry defaults and any dynamic or unsupported
-// records represented by this table's state maps, in deterministic ID order.
-// The slice and each feature are independent copies. A nil table has no dynamic
-// state and therefore returns only supported registry defaults.
+// Features returns independent copies in ID order. A nil table supplies supported registry defaults.
 func (t *Table) Features() []*Feature {
 	if t == nil {
 		return SupportedFeatures()

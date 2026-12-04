@@ -468,8 +468,6 @@ func TestBookOffersErrorValidation(t *testing.T) {
 			expectedCode:  rpcerrors.RpcBAD_MARKET,
 		},
 		{
-			// rippled toCurrency parses the 40-hex all-zero code as XRP, so an
-			// issuer on it is unneeded.
 			name: "Hex zero pay currency with issuer is unneeded",
 			params: map[string]any{
 				"taker_pays": map[string]any{

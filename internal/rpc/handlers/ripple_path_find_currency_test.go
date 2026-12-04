@@ -9,9 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// rippled PathRequest::parseJson reads source currencies with toCurrency,
-// which parses the 40-hex all-zero code as XRP: it may not carry an issuer
-// and needs no default issuer.
 func TestRipplePathFindHexZeroSourceCurrencyIsXRP(t *testing.T) {
 	const zero = "0000000000000000000000000000000000000000"
 	src := [20]byte{1}

@@ -148,8 +148,6 @@ func TestUnknownFeatureRecordsUseVoteAndEnableMaps(t *testing.T) {
 		t.Fatalf("veto must create an unsupported dynamic record: %+v", feature)
 	}
 
-	// The public Unveto mutator retains its historical behavior; the RPC path
-	// uses ApplyVote for the persisted up-vote transition.
 	tbl.Unveto(unknown)
 	if tbl.IsVetoed(unknown) || tbl.IsUpVoted(unknown) {
 		t.Fatal("Unveto must clear the public veto without creating an up-vote")
@@ -197,8 +195,6 @@ func TestValidatedMajorityMaterializesUnknownFeature(t *testing.T) {
 		t.Fatal("Clone must retain a materialized majority record")
 	}
 
-	// Losing majority clears only the projection; the state record remains
-	// addressable, as rippled's amendment map is not pruned.
 	tbl.DoValidatedLedger(512, nil, nil)
 	if _, ok := tbl.FirstUnsupportedExpected(); ok {
 		t.Fatal("lost majority must clear firstUnsupportedExpected")

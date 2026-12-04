@@ -114,7 +114,6 @@ func amendmentController(services *types.ServiceGraph) amendmentVoteController {
 	return nil
 }
 
-// getAmendmentState reads the Amendments entry from the validated ledger.
 func (m *FeatureMethod) getAmendmentState(services *types.ServiceGraph) (enabled map[[32]byte]bool, majorities map[[32]byte]uint32) {
 	source, ok := services.Ledger().(types.ValidatedLedgerViewSource)
 	if !ok {

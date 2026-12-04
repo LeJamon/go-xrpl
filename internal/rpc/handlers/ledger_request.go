@@ -101,7 +101,6 @@ func (m *LedgerRequestMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 		}
 	}
 
-	// Start or join acquisition when the ledger is missing locally.
 	if ctx.Services.RequestLedger() != nil {
 		if acquiring, started, reference := ctx.Services.RequestLedger()(targetHash, targetSeq); started {
 			if reference {

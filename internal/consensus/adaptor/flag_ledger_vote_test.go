@@ -360,9 +360,6 @@ func TestGenerateFlagLedgerPseudoTxs_AmendmentVoteSeedsGotMajority(t *testing.T)
 		"expected EnableAmendment(known target, GotMajority) when our single trusted validator votes for it")
 }
 
-// TestGetAmendmentVote_ExcludesUnsupportedLiveRecord preserves rippled's
-// doValidation boundary: an unsupported table record may be walked by
-// doVoting, but it must never be advertised in sfAmendments.
 func TestGenerateFlagLedgerPseudoTxs_UnsupportedAmendmentNotWalked(t *testing.T) {
 	a := newTestAdaptorWithConfig(t, FeeVoteStance{}, nil)
 

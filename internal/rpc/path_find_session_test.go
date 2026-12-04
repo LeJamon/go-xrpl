@@ -184,8 +184,6 @@ func TestParseAndCreateSession_Domain(t *testing.T) {
 	}
 }
 
-// Missing or malformed accounts and a missing destination_amount carry
-// rippled's PathRequest::parseJson error codes, as ripple_path_find does.
 func TestParseAndCreateSession_RequiredFieldErrors(t *testing.T) {
 	const acct = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
 	tests := []struct {
