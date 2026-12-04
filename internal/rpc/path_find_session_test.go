@@ -313,15 +313,16 @@ func TestParseAndCreateSession_SourceCurrenciesMatchRippledAssetRules(t *testing
 	base := `{"source_account":"` + account + `","destination_account":"` + account + `","destination_amount":"1000","source_currencies":[`
 
 	tests := []struct {
-		name      string
-		asset     string
-		wantError string
-		wantMPT   bool
+		name         string
+		asset        string
+		wantError    string
+		wantCurrency string
+		wantMPT      bool
 	}{
 		{name: "null currency", asset: `{"currency":null}`, wantError: "srcCurMalformed"},
 		{name: "null issuer", asset: `{"currency":"USD","issuer":null}`, wantError: "srcIsrMalformed"},
-		{name: "empty currency is XRP", asset: `{"currency":""}`},
-		{name: "currency NUL is truncated", asset: `{"currency":"USD\u0000suffix"}`},
+		{name: "empty currency is XRP", asset: `{"currency":""}`, wantCurrency: "XRP"},
+		{name: "currency NUL is truncated", asset: `{"currency":"USD\u0000suffix"}`, wantCurrency: "USD"},
 		{name: "MPT NUL is truncated", asset: `{"mpt_issuance_id":"0\u0000suffix"}`, wantMPT: true},
 	}
 	for _, test := range tests {
@@ -345,10 +346,8 @@ func TestParseAndCreateSession_SourceCurrenciesMatchRippledAssetRules(t *testing
 				}
 				return
 			}
-			if test.name == "empty currency is XRP" || test.name == "currency NUL is truncated" {
-				if session.srcCurrencies[0].Currency != "XRP" && test.name == "empty currency is XRP" {
-					t.Fatalf("source currency = %q, want XRP", session.srcCurrencies[0].Currency)
-				}
+			if test.wantCurrency != "" && session.srcCurrencies[0].Currency != test.wantCurrency {
+				t.Fatalf("source currency = %q, want %s", session.srcCurrencies[0].Currency, test.wantCurrency)
 			}
 		})
 	}
