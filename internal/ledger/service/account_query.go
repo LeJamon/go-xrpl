@@ -669,14 +669,14 @@ func indexOfHash(entries [][32]byte, key [32]byte) int {
 	return -1
 }
 
-func ownerDirMarkerInfo(key [32]byte, data []byte, accountID [20]byte) (related bool, hint uint64, err error) {
+func ownerDirMarkerInfo(key [32]byte, data []byte, accountID [20]byte) (related bool, node string, err error) {
 	fields, err := binarycodec.DecodeBytesAllowOverCap(data)
 	if err != nil {
-		return false, 0, fmt.Errorf("decode owner-directory entry: %w", err)
+		return false, "", fmt.Errorf("decode owner-directory entry: %w", err)
 	}
 	address, err := addresscodec.EncodeAccountIDToClassicAddress(accountID[:])
 	if err != nil {
-		return false, 0, err
+		return false, "", err
 	}
 
 	nodeField := "OwnerNode"
@@ -698,12 +698,8 @@ func ownerDirMarkerInfo(key [32]byte, data []byte, accountID [20]byte) (related 
 		related = fields["Owner"] == address
 	}
 
-	node, ok := fields[nodeField].(string)
-	if !ok {
-		return related, 0, nil
-	}
-	hint, err = strconv.ParseUint(node, 16, 64)
-	return related, hint, err
+	node, _ = fields[nodeField].(string)
+	return related, node, nil
 }
 
 // ownerDirAfter walks accountID's owner directory, invoking visit per entry and
@@ -827,9 +823,19 @@ func ownerDirAfter(
 	}
 
 	if hasMore {
-		_, markerHint, err := ownerDirMarkerInfo(markerKey, markerData, accountID)
+		_, markerNode, err := ownerDirMarkerInfo(markerKey, markerData, accountID)
 		if err != nil {
 			return "", found, err
+		}
+		markerHint := uint64(0)
+		if markerNode != "" {
+			// DecodeBytesAllowOverCap emits UInt64 fields as canonical hexadecimal
+			// strings. Keep the error path for malformed decoded data even though
+			// valid serialized ledger entries cannot produce one.
+			markerHint, err = strconv.ParseUint(markerNode, 16, 64)
+			if err != nil {
+				return "", found, err
+			}
 		}
 		marker = formatDirMarker(markerKey, markerHint)
 	}
@@ -958,7 +964,7 @@ func (s *Service) GetAccountChannels(ctx context.Context, account string, destin
 
 		// Default an unset limit; the caller (handler ClampLimit) owns the upper bound.
 		if limit == 0 {
-			limit = 256
+			limit = 200
 		}
 
 		var channels []AccountChannel

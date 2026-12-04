@@ -126,6 +126,33 @@ func TestAccountChannels_ExcludesDestinationChannel(t *testing.T) {
 	}
 }
 
+func TestAccountChannels_DestinationMarkerUsesOwnerNode(t *testing.T) {
+	svc := newOfferTestService(t)
+	srcAddr, _ := addressFromBytes(t, 0x10)
+	dstAddr, _ := addressFromBytes(t, 0x20)
+	otherAddr, _ := addressFromBytes(t, 0x30)
+	for _, addr := range []string{srcAddr, dstAddr, otherAddr} {
+		insertAccountRoot(t, svc, addr, 1_000_000_000_000, 0)
+	}
+
+	for seq := uint32(1); seq <= 32; seq++ {
+		insertPayChannelEntry(t, svc, srcAddr, otherAddr, seq, nil)
+	}
+	inbound := insertPayChannelEntry(t, svc, srcAddr, dstAddr, 33, nil)
+	outbound := insertPayChannelEntry(t, svc, dstAddr, srcAddr, 2, nil)
+
+	first, err := svc.GetAccountChannels(t.Context(), dstAddr, "", "current", 1, "")
+	require.NoError(t, err)
+	require.Empty(t, first.Channels)
+	require.Equal(t, formatDirMarker(inbound, 1), first.Marker)
+
+	second, err := svc.GetAccountChannels(t.Context(), dstAddr, "", "current", 1, first.Marker)
+	require.NoError(t, err)
+	require.Len(t, second.Channels, 1)
+	require.Equal(t, formatHashHex(outbound), second.Channels[0].ChannelID)
+	require.Empty(t, second.Marker)
+}
+
 // TestAccountLines_OrderMatchesOwnerDir verifies the lines come back in
 // owner-directory order, not SHAMap-key order.
 func TestAccountLines_OrderMatchesOwnerDir(t *testing.T) {
@@ -205,6 +232,40 @@ func TestAccountLines_MarkerPagination(t *testing.T) {
 	}
 	if len(seen) != 3 {
 		t.Fatalf("pagination returned %d distinct lines, want 3", len(seen))
+	}
+}
+
+func TestAccountLines_MarkerPaginationAcrossDirPages(t *testing.T) {
+	svc := newOfferTestService(t)
+	lowAddr, lowID := addressFromBytes(t, 0x10)
+	highAddr, highID := addressFromBytes(t, 0xD0)
+	insertAccountRoot(t, svc, lowAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, svc, highAddr, 1_000_000_000_000, 0)
+
+	for i := range 40 {
+		peer, _ := addressFromBytes(t, byte(0x40+i))
+		insertLineRaw(t, svc, lowAddr, peer, "USD", "0", "100", "100", 0)
+		insertLineRaw(t, svc, peer, highAddr, "USD", "0", "100", "100", 0)
+	}
+
+	for addr, id := range map[string][20]byte{lowAddr: lowID, highAddr: highID} {
+		t.Run(addr, func(t *testing.T) {
+			order := ownerDirOrder(t, svc, id)
+			all, err := svc.GetAccountLines(t.Context(), addr, "current", "", 40, "")
+			require.NoError(t, err)
+			require.Len(t, all.Lines, 40)
+			require.Len(t, order, 40)
+
+			first, err := svc.GetAccountLines(t.Context(), addr, "current", "", 33, "")
+			require.NoError(t, err)
+			require.Equal(t, all.Lines[:33], first.Lines)
+			require.Equal(t, formatDirMarker(order[32], 1), first.Marker)
+
+			second, err := svc.GetAccountLines(t.Context(), addr, "current", "", 33, first.Marker)
+			require.NoError(t, err)
+			require.Equal(t, all.Lines[33:], second.Lines)
+			require.Empty(t, second.Marker)
+		})
 	}
 }
 
@@ -448,22 +509,22 @@ func TestOwnerDirMarkerInfo(t *testing.T) {
 		key     keylet.Keylet
 		account [20]byte
 		related bool
-		hint    uint64
+		node    string
 	}{
-		{"low trust line side", line, keylet.Line(low, high, "USD"), low, true, 10},
-		{"high trust line side", line, keylet.Line(low, high, "USD"), high, true, 16},
-		{"own signer list", signerList, keylet.SignerList(low), low, true, 1},
-		{"foreign signer list", signerList, keylet.SignerList(low), high, false, 1},
-		{"NFT offer owner", nftOffer, keylet.NFTokenOffer(low, 1), low, true, 0},
-		{"NFT offer destination", nftOffer, keylet.NFTokenOffer(low, 1), high, false, 0},
+		{"low trust line side", line, keylet.Line(low, high, "USD"), low, true, "a"},
+		{"high trust line side", line, keylet.Line(low, high, "USD"), high, true, "10"},
+		{"own signer list", signerList, keylet.SignerList(low), low, true, "1"},
+		{"foreign signer list", signerList, keylet.SignerList(low), high, false, "1"},
+		{"NFT offer owner", nftOffer, keylet.NFTokenOffer(low, 1), low, true, ""},
+		{"NFT offer destination", nftOffer, keylet.NFTokenOffer(low, 1), high, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data, err := binarycodec.EncodeBytes(tc.fields)
 			require.NoError(t, err)
-			related, hint, err := ownerDirMarkerInfo(tc.key.Key, data, tc.account)
+			related, node, err := ownerDirMarkerInfo(tc.key.Key, data, tc.account)
 			require.NoError(t, err)
 			require.Equal(t, tc.related, related)
-			require.Equal(t, tc.hint, hint)
+			require.Equal(t, tc.node, node)
 		})
 	}
 }

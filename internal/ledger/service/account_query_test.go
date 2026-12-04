@@ -14,6 +14,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/stretchr/testify/require"
 )
 
 // insertLineRaw inserts a RippleState (trust line) with full control over the
@@ -39,27 +40,35 @@ func insertLineRaw(t *testing.T, svc *Service, lowAddr, highAddr, currency, rawB
 	balanceAmt, _ := state.NewIssuedAmountFromDecimalString(rawBalance, currency, state.AccountOneAddress)
 	lowLimitAmt, _ := state.NewIssuedAmountFromDecimalString(lowLimit, currency, lowAddr)
 	highLimitAmt, _ := state.NewIssuedAmountFromDecimalString(highLimit, currency, highAddr)
+	lineKey := keylet.Line(lowID, highID, currency)
+	// A trust line is linked into both parties' owner directories, which the
+	// owner-directory query paths (account_lines, account_objects,
+	// gateway_balances, account_currencies) walk.
+	lowPage, err := state.DirInsert(svc.openLedger, keylet.OwnerDir(lowID), lineKey.Key, false, nil)
+	if err != nil {
+		t.Fatalf("low owner dir insert: %v", err)
+	}
+	highPage, err := state.DirInsert(svc.openLedger, keylet.OwnerDir(highID), lineKey.Key, false, nil)
+	if err != nil {
+		t.Fatalf("high owner dir insert: %v", err)
+	}
+
 	rs := &state.RippleState{
-		Balance:   balanceAmt,
-		LowLimit:  lowLimitAmt,
-		HighLimit: highLimitAmt,
-		Flags:     flags,
+		Balance:     balanceAmt,
+		LowLimit:    lowLimitAmt,
+		HighLimit:   highLimitAmt,
+		Flags:       flags,
+		LowNode:     lowPage.Page,
+		HasLowNode:  true,
+		HighNode:    highPage.Page,
+		HasHighNode: true,
 	}
 	data, err := state.SerializeRippleState(rs)
 	if err != nil {
 		t.Fatalf("serialize ripple state: %v", err)
 	}
-	lineKey := keylet.Line(lowID, highID, currency)
 	if err := svc.openLedger.Insert(lineKey, data); err != nil {
 		t.Fatalf("insert ripple state: %v", err)
-	}
-	// A trust line is linked into both parties' owner directories, which the
-	// owner-directory query paths (account_lines, account_objects,
-	// gateway_balances, account_currencies) walk.
-	for _, id := range [][20]byte{lowID, highID} {
-		if _, derr := state.DirInsert(svc.openLedger, keylet.OwnerDir(id), lineKey.Key, false, nil); derr != nil {
-			t.Fatalf("owner dir insert: %v", derr)
-		}
 	}
 }
 
@@ -78,12 +87,20 @@ func insertPayChannelEntry(t *testing.T, svc *Service, srcAddr, dstAddr string, 
 	copy(srcID[:], srcBytes)
 	copy(dstID[:], dstBytes)
 
+	k := keylet.PayChannel(srcID, dstID, seq)
+	srcPage, err := state.DirInsert(svc.openLedger, keylet.OwnerDir(srcID), k.Key, false, nil)
+	require.NoError(t, err)
+	dstPage, err := state.DirInsert(svc.openLedger, keylet.OwnerDir(dstID), k.Key, false, nil)
+	require.NoError(t, err)
 	pc := &state.PayChannelData{
-		Account:       srcID,
-		DestinationID: dstID,
-		Amount:        1_000_000,
-		Balance:       0,
-		SettleDelay:   60,
+		OwnerNode:       srcPage.Page,
+		DestinationNode: dstPage.Page,
+		HasDestNode:     true,
+		Account:         srcID,
+		DestinationID:   dstID,
+		Amount:          1_000_000,
+		Balance:         0,
+		SettleDelay:     60,
 	}
 	if mutate != nil {
 		mutate(pc)
@@ -92,16 +109,8 @@ func insertPayChannelEntry(t *testing.T, svc *Service, srcAddr, dstAddr string, 
 	if err != nil {
 		t.Fatalf("serialize pay channel: %v", err)
 	}
-	k := keylet.PayChannel(srcID, dstID, seq)
 	if err := svc.openLedger.Insert(k, data); err != nil {
 		t.Fatalf("insert pay channel: %v", err)
-	}
-	// A payment channel is linked into both the source and destination owner
-	// directories; account_channels walks the source's.
-	for _, id := range [][20]byte{srcID, dstID} {
-		if _, derr := state.DirInsert(svc.openLedger, keylet.OwnerDir(id), k.Key, false, nil); derr != nil {
-			t.Fatalf("owner dir insert: %v", derr)
-		}
 	}
 	return k.Key
 }
@@ -724,6 +733,28 @@ func TestGetAccountChannels_FilterAndFields(t *testing.T) {
 			t.Fatalf("want error for invalid destination, got nil")
 		}
 	})
+}
+
+func TestGetAccountChannels_DefaultLimitBoundary(t *testing.T) {
+	svc := newOfferTestService(t)
+	srcAddr, _ := addressFromBytes(t, 0x10)
+	dstAddr, _ := addressFromBytes(t, 0x40)
+	insertAccountRoot(t, svc, srcAddr, 1_000_000_000_000, 0)
+
+	const total = 201
+	for i := 0; i < total; i++ {
+		insertPayChannelEntry(t, svc, srcAddr, dstAddr, uint32(i+1), nil)
+	}
+
+	first, err := svc.GetAccountChannels(t.Context(), srcAddr, "", "current", 0, "")
+	require.NoError(t, err)
+	require.Len(t, first.Channels, 200)
+	require.NotEmpty(t, first.Marker)
+
+	second, err := svc.GetAccountChannels(t.Context(), srcAddr, "", "current", 0, first.Marker)
+	require.NoError(t, err)
+	require.Len(t, second.Channels, 1)
+	require.Empty(t, second.Marker)
 }
 
 func TestGetGatewayBalances_Categories(t *testing.T) {
