@@ -515,12 +515,19 @@ func enumerateAccountObjects(ctx context.Context, l *ledger.Ledger, accountID [2
 		if entryIndex != zero {
 			first = entryIndex
 		}
-		maxKey := keylet.NFTokenPageMax(accountID).Key
+		lastPage := keylet.NFTokenPageMax(accountID)
+		if first == lastPage.Key {
+			// A marker at the terminal page includes that page in the result.
+			first = ledger.DecrementKey(first)
+		}
 		pageKey, pageData, ok, err := l.SuccContext(ctx, first)
 		if err != nil {
 			return err
 		}
-		for ok && bytes.Compare(pageKey[:], maxKey[:]) <= 0 {
+		if !ok || bytes.Compare(pageKey[:], lastPage.Key[:]) > 0 || !state.MatchesKeyletType(lastPage, pageData) {
+			pageData = nil
+		}
+		for pageData != nil {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -531,29 +538,19 @@ func enumerateAccountObjects(ctx context.Context, l *ledger.Ledger, accountID [2
 			})
 
 			page, perr := state.ParseNFTokenPage(pageData)
-			hasNext := perr == nil && page.NextPageMin != zero
-			var nextKey [32]byte
-			var nextData []byte
-			nextOK := false
-			if hasNext {
-				nextKey = page.NextPageMin
-				nextData, err = l.ReadContext(ctx, keylet.Keylet{Key: nextKey})
-				if err != nil {
-					return err
-				}
-				nextOK = nextData != nil
-			}
-
 			mlimit--
-			if mlimit == 0 && nextOK {
+			if perr != nil || page.NextPageMin == zero {
+				break
+			}
+			pageData, err = l.ReadContext(ctx, keylet.Keylet{Type: entry.TypeNFTokenPage, Key: page.NextPageMin})
+			if err != nil {
+				return err
+			}
+			if mlimit == 0 && pageData != nil {
 				result.Marker = "0," + protocol.Hash256Hex(pageKey)
 				return nil
 			}
-
-			if !hasNext || !nextOK {
-				break
-			}
-			pageKey, pageData = nextKey, nextData
+			pageKey = page.NextPageMin
 		}
 		entryIndex = zero
 	}
