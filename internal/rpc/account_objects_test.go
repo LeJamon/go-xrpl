@@ -37,7 +37,7 @@ func filterAccountObjectItems(items []types.AccountObjectItem, filter []entry.Ty
 	filtered := make([]types.AccountObjectItem, 0, len(items))
 	for _, item := range items {
 		info, ok := protocol.LedgerEntryTypeByName(item.LedgerEntryType)
-		if ok && slices.Contains(filter, entry.Type(info.Type)) {
+		if ok && slices.Contains(filter, info.Type) {
 			filtered = append(filtered, item)
 		}
 	}
@@ -496,7 +496,7 @@ func TestAccountObjectsTypeFiltering(t *testing.T) {
 			require.Nil(t, rpcErr)
 			info, ok := protocol.LedgerEntryTypeByRPCName(objType)
 			require.True(t, ok)
-			assert.Equal(t, []entry.Type{entry.Type(info.Type)}, capturedType,
+			assert.Equal(t, []entry.Type{info.Type}, capturedType,
 				"Type parameter should be forwarded to service layer")
 		})
 	}
@@ -588,7 +588,7 @@ func TestAccountObjectsTypeSelectionConformance(t *testing.T) {
 			assert.True(t, serviceCalled)
 			info, ok := protocol.LedgerEntryTypeByRPCName(test.wantType)
 			require.True(t, ok)
-			assert.Equal(t, []entry.Type{entry.Type(info.Type)}, capturedType)
+			assert.Equal(t, []entry.Type{info.Type}, capturedType)
 		})
 	}
 }
