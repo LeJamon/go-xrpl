@@ -99,14 +99,7 @@ func (m *SubmitMultisignedMethod) Handle(ctx *types.RpcContext, params json.RawM
 		return nil, rpcErr
 	}
 
-	// Matches rippled: "Invalid Fee field.  Fees must be specified in XRP." /
-	// "Invalid Fee field.  Fees must be greater than zero."
-	feeVal := txMap["Fee"]
-	feeStr, ok := feeVal.(string)
-	if !ok {
-		return nil, rpcerrors.RpcErrorInvalidParams("Invalid Fee field.  Fees must be specified in XRP.")
-	}
-	feeDrops, err := strconv.ParseInt(feeStr, 10, 64)
+	feeDrops, err := strconv.ParseInt(transaction.GetCommon().Fee, 10, 64)
 	if err != nil {
 		return nil, rpcerrors.RpcErrorInvalidParams("Invalid Fee field.  Fees must be specified in XRP.")
 	}
@@ -123,10 +116,6 @@ func (m *SubmitMultisignedMethod) Handle(ctx *types.RpcContext, params json.RawM
 	if ok && len(signers) == 0 {
 		return nil, rpcerrors.RpcErrorInvalidParams("tx_json.Signers array may not be empty.")
 	}
-	if _, ok := txMap["Fee"].(string); !ok {
-		return nil, rpcerrors.RpcErrorInvalidParams("Invalid Fee field.  Fees must be specified in XRP.")
-	}
-
 	feePayer := transaction.GetCommon().Account
 	if delegate := transaction.GetCommon().Delegate; delegate != "" {
 		feePayer = delegate
