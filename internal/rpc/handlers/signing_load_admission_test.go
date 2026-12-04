@@ -605,7 +605,7 @@ func TestSubmitMultisignedUsesCanonicalFieldParsingAfterAdmission(t *testing.T) 
 		}
 	})
 
-	t.Run("issued fee uses the XRP fee error", func(t *testing.T) {
+	t.Run("present empty transaction signature precedes issued fee rejection", func(t *testing.T) {
 		ledger := &loadAdmissionLedger{}
 		params := json.RawMessage(`{"tx_json":{"TransactionType":"AccountSet","Account":"` + loadAdmissionAccount + `","Sequence":1,"Fee":"1/USD/` + loadAdmissionSigner + `","SigningPubKey":"","TxnSignature":""}}`)
 		ctx := &types.RpcContext{
@@ -614,8 +614,8 @@ func TestSubmitMultisignedUsesCanonicalFieldParsingAfterAdmission(t *testing.T) 
 		}
 
 		_, rpcErr := (&SubmitMultisignedMethod{}).Handle(ctx, params)
-		if rpcErr == nil || rpcErr.ErrorString != "invalidParams" || rpcErr.Message != "Invalid Fee field.  Fees must be specified in XRP." {
-			t.Fatalf("error = %#v, want XRP fee rejection", rpcErr)
+		if rpcErr == nil || rpcErr.ErrorString != "signingMalformed" {
+			t.Fatalf("error = %#v, want signingMalformed", rpcErr)
 		}
 	})
 
