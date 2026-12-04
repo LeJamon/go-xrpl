@@ -736,6 +736,10 @@ func (r *ledgerReaderAdapter) GetLedgerTransaction(txHash [32]byte) ([]byte, boo
 	return r.l.GetTransaction(txHash)
 }
 
+func (r *ledgerReaderAdapter) DepositAuthorized(ctx context.Context, sourceAccount, destinationAccount string, credentials []string) (bool, error) {
+	return ledgerservice.DepositAuthorized(ctx, r.l, sourceAccount, destinationAccount, credentials)
+}
+
 func (r *ledgerReaderAdapter) LedgerAmendmentRules() *amendment.Rules {
 	rules, err := ledger.LoadAmendmentsFromLedger(r.l)
 	if err != nil || rules == nil {
