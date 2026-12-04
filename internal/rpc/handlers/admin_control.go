@@ -266,13 +266,15 @@ func isAllDigits(s string) bool {
 
 // GetCountsMethod handles the get_counts RPC method.
 // Mirrors the subset of rippled GetCounts.cpp that go-xrpl has real data for:
-// the node-store I/O counters, server uptime, and locally-held transactions.
-// rippled's object-type counts, SLE / accepted-ledger cache rates, relational
-// DB sizes and read-thread-pool gauges have no go-xrpl equivalent and are
-// omitted rather than fabricated. The node_* counters are emitted as decimal
-// strings to match rippled's NodeStore::Database::getCountsJson
+// owned runtime object counts, node-store I/O counters, server uptime, and
+// locally-held transactions. Unsupported object types, SLE / accepted-ledger
+// cache rates, relational DB sizes and read-thread-pool gauges are omitted
+// rather than inferred from unrelated metrics. The node_* counters are emitted
+// as decimal strings to match rippled's NodeStore::Database::getCountsJson
 // (Database.cpp:283-288), which stringifies them via std::to_string.
 type GetCountsMethod struct{ adminHandler }
+
+const defaultGetCountsMinCount int64 = 10
 
 // uptimeText renders a duration the way rippled's GetCounts.cpp textTime does:
 // the largest non-zero units in descending order, comma-separated and
@@ -311,10 +313,19 @@ func (m *GetCountsMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
+	minCount := defaultGetCountsMinCount
 	if raw, ok := fields["min_count"]; ok {
-		if _, ok := jsonCppUInt32Raw(raw); !ok {
+		var valid bool
+		var rawMinCount uint32
+		rawMinCount, valid = jsonCppUInt32Raw(raw)
+		if !valid {
 			return nil, rpcerrors.RpcErrorInternal()
 		}
+		// JsonCpp asUInt() returns an unsigned 32-bit value, while
+		// getCountsJson accepts a signed int. Match the narrowing conversion
+		// used by rippled: values above MaxInt32 become a negative threshold
+		// and therefore include every non-negative object count.
+		minCount = int64(int32(rawMinCount))
 	}
 	if ctx.Services == nil || ctx.Services.Ledger() == nil {
 		return nil, rpcInternalInvariantError("get_counts: ledger service unavailable")
@@ -336,6 +347,11 @@ func (m *GetCountsMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 	// (GetCounts.cpp:96-100); mirror that gate rather than always emitting 0.
 	if c.LocalTxs > 0 {
 		result["local_txs"] = c.LocalTxs
+	}
+	for name, count := range c.ObjectCounts {
+		if int64(count) >= minCount {
+			result[name] = count
+		}
 	}
 
 	if ns := c.NodeStore; ns != nil {

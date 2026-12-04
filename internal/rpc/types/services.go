@@ -411,9 +411,9 @@ type ServiceContainer struct {
 	SubscriptionMetrics func() SubscriptionMetrics
 
 	// GetCounts returns the runtime counters surfaced by the get_counts RPC
-	// (node-store I/O counters and locally-held transactions). Nil until the
-	// ledger service is wired — the handler then reports only the standalone
-	// flag.
+	// (owned runtime objects, node-store I/O counters and locally-held
+	// transactions). Nil until the ledger service is wired — the handler then
+	// reports only the standalone flag.
 	//
 	// CountsResult / NodeStoreCounts intentionally mirror the structs of the
 	// same shape in internal/ledger/service: this RPC-types package must not
@@ -599,12 +599,15 @@ type LedgerCleanerStatus struct {
 }
 
 // CountsResult is the subset of rippled's get_counts that go-xrpl has real data
-// for. NodeStore is nil when no persistent node store is configured.
+// for. ObjectCounts uses rippled's object names and is filtered by the RPC's
+// min_count parameter. NodeStore is nil when no persistent node store is
+// configured.
 type CountsResult struct {
-	Standalone bool
-	LocalTxs   int
-	NodeStore  *NodeStoreCounts
-	FullBelow  *FullBelowCounts
+	Standalone   bool
+	LocalTxs     int
+	ObjectCounts map[string]int
+	NodeStore    *NodeStoreCounts
+	FullBelow    *FullBelowCounts
 }
 
 // NodeStoreCounts holds node-store I/O counters for get_counts. Fields map 1:1

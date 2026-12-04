@@ -1323,6 +1323,53 @@ func TestGetCountsMethod(t *testing.T) {
 		assert.NotContains(t, m, "node_cache_max_size")
 	})
 
+	t.Run("Filters owned object counts by min_count", func(t *testing.T) {
+		svc := types.NewServiceContainer(mock)
+		svc.GetCounts = func() types.CountsResult {
+			return types.CountsResult{
+				Standalone: true,
+				LocalTxs:   3,
+				ObjectCounts: map[string]int{
+					"Transaction": 9,
+					"Ledger":      10,
+					"NodeObject":  100,
+				},
+			}
+		}
+		ctx := &types.RpcContext{
+			Context:    context.Background(),
+			Role:       types.RoleAdmin,
+			ApiVersion: types.ApiVersion1,
+			Services:   types.NewTestServiceGraph(svc),
+		}
+
+		result, rpcErr := method.Handle(ctx, nil)
+		require.Nil(t, rpcErr)
+		m := result.(map[string]any)
+		assert.NotContains(t, m, "Transaction")
+		assert.Equal(t, 10, m["Ledger"])
+		assert.Equal(t, 100, m["NodeObject"])
+		assert.Equal(t, 3, m["local_txs"])
+
+		result, rpcErr = method.Handle(ctx, json.RawMessage(`{"min_count":100}`))
+		require.Nil(t, rpcErr)
+		m = result.(map[string]any)
+		assert.NotContains(t, m, "Transaction")
+		assert.NotContains(t, m, "Ledger")
+		assert.Equal(t, 100, m["NodeObject"])
+		assert.Equal(t, 3, m["local_txs"])
+
+		for _, rawMinCount := range []string{"2147483648", "4294967295"} {
+			result, rpcErr = method.Handle(ctx, json.RawMessage(`{"min_count":`+rawMinCount+`}`))
+			require.Nil(t, rpcErr)
+			m = result.(map[string]any)
+			assert.Equal(t, 9, m["Transaction"], "min_count %s", rawMinCount)
+			assert.Equal(t, 10, m["Ledger"], "min_count %s", rawMinCount)
+			assert.Equal(t, 100, m["NodeObject"], "min_count %s", rawMinCount)
+			assert.Equal(t, 3, m["local_txs"], "min_count %s", rawMinCount)
+		}
+	})
+
 	t.Run("Omits node store block and local_txs when unavailable", func(t *testing.T) {
 		svc := types.NewServiceContainer(mock)
 		svc.GetCounts = func() types.CountsResult {
