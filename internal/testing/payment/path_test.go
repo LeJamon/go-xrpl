@@ -1164,6 +1164,20 @@ func TestPath_AlternativePathsLimitReturnedPaths(t *testing.T) {
 		[]payment.PathStep{acctStep(dan)},
 		[]payment.PathStep{acctStep(carol)})
 	require.InDelta(t, 5.0, alt.SourceAmount.Float64(), 0.0001, "Source amount should be 5 alice/USD")
+
+	t.Run("cached paths with equal ranks", func(t *testing.T) {
+		view := env.Ledger()
+		sendMax := tx.NewIssuedAmountFromFloat64(100, "USD", alice.Address)
+		pf := pathfinder.NewPathfinder(view, pathfinder.NewRippleLineCache(view),
+			alice.ID, bob.ID, usd5, sendMax, "USD", alice.ID, false)
+		pf.ComputePathRanks(1)
+		first, second := []payment.PathStep{acctStep(gw)}, []payment.PathStep{acctStep(gw2)}
+		for _, cached := range [][][]payment.PathStep{{first, second}, {second, first}} {
+			best, fallback := pf.GetBestPaths(1, cached, alice.ID)
+			require.Equal(t, cached[1:], best)
+			require.Equal(t, cached[0], fallback)
+		}
+	})
 }
 
 // TestPath_IssuesPathNegativeIssue5 tests Issue #5 regression.

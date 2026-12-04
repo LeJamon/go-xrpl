@@ -146,6 +146,13 @@ func TestAmountFromJSON_IOU(t *testing.T) {
 	}
 }
 
+func TestAmountFromJSON_ZeroIssuer(t *testing.T) {
+	amount, err := AmountFromJSON(json.RawMessage(iouJSON("5", "USD", "0")))
+	if err != nil || amount.Issuer != EncodeAccountIDSafe([20]byte{}) {
+		t.Fatalf("zero issuer decoded as %q, err %v", amount.Issuer, err)
+	}
+}
+
 func TestAmountFromJSON_IOUObjectNumericValue(t *testing.T) {
 	// Int-range numeric values work inside objects; uint-range ones fail
 	// because rippled's UInt branch reads the enclosing value (v.asUInt()).

@@ -351,9 +351,12 @@ func TestGetNFTOffersMarkerHintAndEarlyStop(t *testing.T) {
 
 	dir := keylet.NFTBuys(nftID)
 	// Both skipping the hint and reading past the lookahead offer would reach an unreadable page.
-	unreadable := []byte{0x11, 0x00, 0x64, 0xff}
+	unreadable := [12]byte{0x11, 0x00, 0x64, 0xff}
+	if _, err := state.ParseDirectoryNode(unreadable[:]); err == nil {
+		t.Fatal("expected malformed directory page to fail decoding")
+	}
 	for _, n := range []uint64{0, 2} {
-		if err := svc.openLedger.Update(keylet.DirPage(dir.Key, n), unreadable); err != nil {
+		if err := svc.openLedger.Update(keylet.DirPage(dir.Key, n), unreadable[:]); err != nil {
 			t.Fatal(err)
 		}
 	}

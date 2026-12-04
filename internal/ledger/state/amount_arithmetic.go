@@ -505,6 +505,29 @@ func divideIOUComponents(numMantissa uint64, numExp int, denMantissa uint64, den
 	return q.Uint64() + 5, numExp - denExp - 17
 }
 
+// DivideByInt divides an STAmount by an integer, retaining its asset and
+// canonicalizing the quotient with the active Number rounding rules.
+func (c NumberContext) DivideByInt(amount Amount, divisor int64) Amount {
+	if divisor == 0 {
+		panic("division by zero")
+	}
+	if amount.IsZero() {
+		return amount
+	}
+	num, numExp := rateMantissa(amount)
+	den, denExp := rateMantissa(NewXRPAmountFromInt(divisor))
+	negative := amount.IsNegative() != (divisor < 0)
+	if !amount.isIntegral() {
+		return divideIOUWithNumberContext(num, numExp, den, denExp, negative, amount.Currency, amount.Issuer, c)
+	}
+	mantissa, exponent := divideIOUComponents(num, numExp, den, denExp)
+	n := XRPLNumber{mantissa: mantissa, exponent: exponent, negative: negative, scale: c.Scale()}
+	if exponent <= -20 {
+		n = c.Int(0)
+	}
+	return c.ToAmount(n, amount, RoundToNearest)
+}
+
 // DivideNoIssue mirrors rippled's divide(num, den, noIssue()) used for rates.
 func DivideNoIssue(num, den Amount) Amount {
 	if den.IsZero() {

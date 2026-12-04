@@ -56,10 +56,8 @@ func TestBookOffersMPTValidation(t *testing.T) {
 }
 
 func TestPathFindMPTSourceAndFormatting(t *testing.T) {
-	probe := map[string]json.RawMessage{
-		"source_currencies": json.RawMessage(`[{"mpt_issuance_id":"` + rpcMPTID + `"}]`),
-	}
-	issues, rpcErr := parseSourceCurrencies(probe, [20]byte{1}, nil)
+	sourceCurrencies := json.RawMessage(`[{"mpt_issuance_id":"` + rpcMPTID + `"}]`)
+	issues, rpcErr := ParsePathFindSourceCurrencies(sourceCurrencies, [20]byte{1}, nil)
 	require.Nil(t, rpcErr)
 	require.Len(t, issues, 1)
 	id, err := mptutil.DecodeID(rpcMPTID)
@@ -79,11 +77,10 @@ func TestPathFindMPTSourceRejectsConflictingMembers(t *testing.T) {
 		want             string
 	}{
 		{`[{"mpt_issuance_id":"` + rpcMPTID + `","currency":null}]`, "srcCurMalformed"},
-		{`[{"mpt_issuance_id":"` + rpcMPTID + `","issuer":null}]`, "srcIsrMalformed"},
+		{`[{"mpt_issuance_id":"` + rpcMPTID + `","issuer":null}]`, "srcCurMalformed"},
+		{`[{"currency":null}]`, "srcCurMalformed"},
 	} {
-		_, rpcErr := parseSourceCurrencies(map[string]json.RawMessage{
-			"source_currencies": json.RawMessage(tc.sourceCurrencies),
-		}, [20]byte{1}, nil)
+		_, rpcErr := ParsePathFindSourceCurrencies(json.RawMessage(tc.sourceCurrencies), [20]byte{1}, nil)
 		require.NotNil(t, rpcErr)
 		require.Equal(t, tc.want, rpcErr.ErrorString)
 	}
