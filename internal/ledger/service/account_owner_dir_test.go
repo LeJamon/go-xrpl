@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
@@ -380,6 +381,43 @@ func TestAccountDirMarkers_RejectUnrelatedEntry(t *testing.T) {
 			if !errors.Is(err, svcerr.ErrInvalidMarker) {
 				t.Fatalf("account_channels marker %q: want ErrInvalidMarker, got %v", marker, err)
 			}
+		})
+	}
+}
+
+func TestOwnerDirMarkerInfo(t *testing.T) {
+	lowAddr, low := addressFromBytes(t, 0x10)
+	highAddr, high := addressFromBytes(t, 0x20)
+	line := map[string]any{
+		"LedgerEntryType": "RippleState",
+		"LowLimit":        map[string]any{"currency": "USD", "issuer": lowAddr, "value": "1"},
+		"HighLimit":       map[string]any{"currency": "USD", "issuer": highAddr, "value": "1"},
+		"LowNode":         "A", "HighNode": "10",
+	}
+	signerList := map[string]any{"LedgerEntryType": "SignerList", "OwnerNode": "1"}
+	nftOffer := map[string]any{"LedgerEntryType": "NFTokenOffer", "Owner": lowAddr, "Destination": highAddr}
+	for _, tc := range []struct {
+		name    string
+		fields  map[string]any
+		key     keylet.Keylet
+		account [20]byte
+		related bool
+		hint    uint64
+	}{
+		{"low trust line side", line, keylet.Line(low, high, "USD"), low, true, 10},
+		{"high trust line side", line, keylet.Line(low, high, "USD"), high, true, 16},
+		{"own signer list", signerList, keylet.SignerList(low), low, true, 1},
+		{"foreign signer list", signerList, keylet.SignerList(low), high, false, 1},
+		{"NFT offer owner", nftOffer, keylet.NFTokenOffer(low, 1), low, true, 0},
+		{"NFT offer destination", nftOffer, keylet.NFTokenOffer(low, 1), high, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := binarycodec.EncodeBytes(tc.fields)
+			require.NoError(t, err)
+			related, hint, err := ownerDirMarkerInfo(tc.key.Key, data, tc.account)
+			require.NoError(t, err)
+			require.Equal(t, tc.related, related)
+			require.Equal(t, tc.hint, hint)
 		})
 	}
 }
