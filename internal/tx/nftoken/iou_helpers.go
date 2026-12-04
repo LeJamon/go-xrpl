@@ -1,10 +1,7 @@
 package nftoken
 
 import (
-	"fmt"
-
 	"github.com/LeJamon/go-xrpl/amendment"
-	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
@@ -106,17 +103,36 @@ func checkNFTTrustlineDeepFrozen(view tx.ReadOnlyLedgerView, accountID [20]byte,
 	return ter.TesSUCCESS
 }
 
-// offerIOUToAmount converts an NFTokenOfferData's IOU amount to a tx.Amount.
-// If the offer has no IOU amount, returns an XRP amount from the offer's Amount field.
-func offerIOUToAmount(offer *state.NFTokenOfferData) (tx.Amount, error) {
-	if offer.AmountIOU == nil {
-		return tx.NewXRPAmount(int64(offer.Amount)), nil
+func offerAmountIssuer(amount tx.Amount) ([20]byte, error) {
+	if amount.IsMPT() {
+		id, err := mptutil.DecodeID(amount.MPTIssuanceID())
+		return mptutil.Issuer(id), err
 	}
-	issuerAddr, err := addresscodec.EncodeAccountIDToClassicAddress(offer.AmountIOU.Issuer[:])
+	return state.DecodeAccountID(amount.Issuer)
+}
+
+func offerTrustLineIssuer(amount tx.Amount) ([20]byte, ter.Result) {
+	if amount.IsMPT() {
+		return [20]byte{}, ter.TefEXCEPTION
+	}
+	issuer, err := state.DecodeAccountID(amount.Issuer)
 	if err != nil {
-		return tx.Amount{}, fmt.Errorf("failed to encode NFTokenOffer IOU issuer: %w", err)
+		return [20]byte{}, ter.TefEXCEPTION
 	}
-	return state.NewIssuedAmountFromDecimalString(offer.AmountIOU.Value, offer.AmountIOU.Currency, issuerAddr)
+	return issuer, ter.TesSUCCESS
+}
+
+// The NFT funds check allows an issuer to fund its own price. For other
+// accounts it looks up an XRP or trust-line balance, which requires an Issue.
+func offerAccountFunds(view tx.ReadOnlyLedgerView, config tx.EngineConfig, account [20]byte, amount tx.Amount) (tx.Amount, ter.Result) {
+	if amount.IsMPT() {
+		issuer, err := offerAmountIssuer(amount)
+		if err != nil || issuer != account {
+			return tx.Amount{}, ter.TefEXCEPTION
+		}
+		return amount, ter.TesSUCCESS
+	}
+	return mptutil.AccountFunds(view, account, amount, true, config.Fees()), ter.TesSUCCESS
 }
 
 // accountSendIOU transfers IOU between accounts via trust lines, applying the
@@ -139,10 +155,26 @@ func accountSendIOU(
 	)
 }
 
-// payIOU sends amount, then fails with tecINSUFFICIENT_FUNDS if either party's
+// payIssuedAmount sends amount, then fails with tecINSUFFICIENT_FUNDS if either party's
 // funds went negative, which catches a payer unable to cover the transfer rate.
 // Funds read zero on a frozen line, so a frozen negative balance passes.
-func payIOU(ctx *tx.ApplyContext, from, to [20]byte, amount tx.Amount) ter.Result {
+func payIssuedAmount(ctx *tx.ApplyContext, from, to [20]byte, amount tx.Amount) ter.Result {
+	if amount.IsMPT() {
+		id, err := mptutil.DecodeID(amount.MPTIssuanceID())
+		if err != nil {
+			return ter.TefEXCEPTION
+		}
+		units, ok := amount.MPTRaw()
+		if !ok {
+			return ter.TefEXCEPTION
+		}
+		if _, result := mptutil.Send(ctx.View, id, from, to, units, false, false); result != ter.TesSUCCESS {
+			return result
+		}
+		// The post-payment funds check requires an Issue for the non-issuer
+		// endpoint. The transaction engine discards the staged send.
+		return ter.TefEXCEPTION
+	}
 	if result := accountSendIOU(ctx.View, from, to, amount, ctx.NumberContext()); result != ter.TesSUCCESS {
 		return result
 	}

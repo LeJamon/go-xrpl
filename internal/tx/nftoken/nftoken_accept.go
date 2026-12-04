@@ -133,7 +133,7 @@ func (n *NFTokenAcceptOffer) executeBrokeredMode(ctx *tx.ApplyContext, accountID
 	_ = tx.AdjustOwnerCount(ctx.View, buyerID, -1)
 	_ = tx.AdjustOwnerCount(ctx.View, sellerID, -1)
 
-	buyIsXRP := buyOffer.AmountIOU == nil
+	buyIsXRP := buyOffer.Amount.IsNative()
 
 	var brokerFee uint64
 	if n.NFTokenBrokerFee != nil && buyIsXRP {
@@ -145,16 +145,13 @@ func (n *NFTokenAcceptOffer) executeBrokeredMode(ctx *tx.ApplyContext, accountID
 
 	if !buyIsXRP {
 		// IOU brokered payment path
-		buyAmount, err := offerIOUToAmount(buyOffer)
-		if err != nil {
-			return ter.TecINTERNAL
-		}
+		buyAmount := buyOffer.Amount
 
 		// Step 1: Pay broker fee
 		if n.NFTokenBrokerFee != nil {
 			brokerFee := *n.NFTokenBrokerFee
 			brokerFee.Currency = buyAmount.Currency
-			if r := payIOU(ctx, buyerID, accountID, brokerFee); r != ter.TesSUCCESS {
+			if r := payIssuedAmount(ctx, buyerID, accountID, brokerFee); r != ter.TesSUCCESS {
 				return r
 			}
 			buyAmount, _ = buyAmount.SubWithNumberContext(
@@ -167,7 +164,7 @@ func (n *NFTokenAcceptOffer) executeBrokeredMode(ctx *tx.ApplyContext, accountID
 		// Step 2: Pay issuer cut from transfer fee
 		if transferFee != 0 && !buyAmount.IsZero() && sellerID != nftIssuerID && buyerID != nftIssuerID {
 			issuerCut := nftIssuerCut(buyAmount, transferFee, ctx.NumberContext())
-			if r := payIOU(ctx, buyerID, nftIssuerID, issuerCut); r != ter.TesSUCCESS {
+			if r := payIssuedAmount(ctx, buyerID, nftIssuerID, issuerCut); r != ter.TesSUCCESS {
 				return r
 			}
 			buyAmount, _ = buyAmount.SubWithNumberContext(
@@ -179,7 +176,7 @@ func (n *NFTokenAcceptOffer) executeBrokeredMode(ctx *tx.ApplyContext, accountID
 
 		// Step 3: Pay seller remainder
 		if !buyAmount.IsZero() {
-			if r := payIOU(ctx, buyerID, sellerID, buyAmount); r != ter.TesSUCCESS {
+			if r := payIssuedAmount(ctx, buyerID, sellerID, buyAmount); r != ter.TesSUCCESS {
 				return r
 			}
 		}
@@ -188,7 +185,7 @@ func (n *NFTokenAcceptOffer) executeBrokeredMode(ctx *tx.ApplyContext, accountID
 		ctx.SyncSenderOwnerCount()
 	} else {
 		// XRP brokered payment path — deduct from buyer, pay broker + issuer + seller
-		amount := buyOffer.Amount
+		amount := uint64(buyOffer.Amount.Drops())
 
 		buyerAccount, err := tx.ReadAccountRoot(ctx.View, buyerID)
 		if err != nil || buyerAccount == nil {
@@ -276,18 +273,15 @@ func (n *NFTokenAcceptOffer) acceptNFTokenSellOfferDirect(ctx *tx.ApplyContext, 
 	}
 	_ = tx.AdjustOwnerCount(ctx.View, sellerID, -1)
 
-	if sellOffer.AmountIOU != nil {
+	if !sellOffer.Amount.IsNative() {
 		// IOU payment path
-		sellAmount, err := offerIOUToAmount(sellOffer)
-		if err != nil {
-			return ter.TecINTERNAL
-		}
+		sellAmount := sellOffer.Amount
 
 		// Calculate issuer cut for transfer fee
 		if transferFee != 0 && !sellAmount.IsZero() && sellerID != nftIssuerID && accountID != nftIssuerID {
 			issuerCut := nftIssuerCut(sellAmount, transferFee, ctx.NumberContext())
 			if !issuerCut.IsZero() {
-				if r := payIOU(ctx, accountID, nftIssuerID, issuerCut); r != ter.TesSUCCESS {
+				if r := payIssuedAmount(ctx, accountID, nftIssuerID, issuerCut); r != ter.TesSUCCESS {
 					return r
 				}
 				sellAmount, _ = sellAmount.SubWithNumberContext(
@@ -300,7 +294,7 @@ func (n *NFTokenAcceptOffer) acceptNFTokenSellOfferDirect(ctx *tx.ApplyContext, 
 
 		// Pay seller remainder
 		if !sellAmount.IsZero() {
-			if r := payIOU(ctx, accountID, sellerID, sellAmount); r != ter.TesSUCCESS {
+			if r := payIssuedAmount(ctx, accountID, sellerID, sellAmount); r != ter.TesSUCCESS {
 				return r
 			}
 		}
@@ -308,7 +302,7 @@ func (n *NFTokenAcceptOffer) acceptNFTokenSellOfferDirect(ctx *tx.ApplyContext, 
 		ctx.SyncSenderOwnerCount()
 	} else {
 		// XRP payment path
-		amount := sellOffer.Amount
+		amount := uint64(sellOffer.Amount.Drops())
 		var issuerCut uint64
 
 		if transferFee != 0 && amount > 0 {
@@ -363,18 +357,15 @@ func (n *NFTokenAcceptOffer) acceptNFTokenBuyOfferDirect(ctx *tx.ApplyContext, a
 	}
 	_ = tx.AdjustOwnerCount(ctx.View, buyerID, -1)
 
-	if buyOffer.AmountIOU != nil {
+	if !buyOffer.Amount.IsNative() {
 		// IOU payment path: buyer pays seller via trust lines
-		buyAmount, err := offerIOUToAmount(buyOffer)
-		if err != nil {
-			return ter.TecINTERNAL
-		}
+		buyAmount := buyOffer.Amount
 
 		// Calculate issuer cut for transfer fee
 		if transferFee != 0 && !buyAmount.IsZero() && accountID != nftIssuerID && buyerID != nftIssuerID {
 			issuerCut := nftIssuerCut(buyAmount, transferFee, ctx.NumberContext())
 			if !issuerCut.IsZero() {
-				if r := payIOU(ctx, buyerID, nftIssuerID, issuerCut); r != ter.TesSUCCESS {
+				if r := payIssuedAmount(ctx, buyerID, nftIssuerID, issuerCut); r != ter.TesSUCCESS {
 					return r
 				}
 				buyAmount, _ = buyAmount.SubWithNumberContext(
@@ -387,14 +378,14 @@ func (n *NFTokenAcceptOffer) acceptNFTokenBuyOfferDirect(ctx *tx.ApplyContext, a
 
 		// Pay seller remainder
 		if !buyAmount.IsZero() {
-			if r := payIOU(ctx, buyerID, accountID, buyAmount); r != ter.TesSUCCESS {
+			if r := payIssuedAmount(ctx, buyerID, accountID, buyAmount); r != ter.TesSUCCESS {
 				return r
 			}
 		}
 
 		ctx.SyncSenderOwnerCount()
 	} else {
-		amount := buyOffer.Amount
+		amount := uint64(buyOffer.Amount.Drops())
 
 		var issuerCut uint64
 		if transferFee != 0 && amount > 0 {

@@ -104,3 +104,52 @@ func TestSerializeNFTokenOffer_Golden(t *testing.T) {
 		t.Fatalf("offer_iou byte divergence:\n got=%s\nwant=%s", gotHex, wantIOU)
 	}
 }
+
+func TestParseNFTokenOfferPreservesTypedAmounts(t *testing.T) {
+	const owner = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	const issuance = "00000001B5F762798A53D543A014CAF8B297CFF8F2F937E8"
+	for _, format := range []struct {
+		ownerField string
+		parse      func([]byte) (*NFTokenOfferData, error)
+	}{
+		{"Owner", ParseNFTokenOffer},
+		{"Account", ParseNFTokenOfferLegacy},
+	} {
+		for _, price := range []struct {
+			name   string
+			amount any
+		}{
+			{"XRP", "-100"},
+			{"IOU", map[string]any{"currency": "USD", "issuer": owner, "value": "1234567.89"}},
+			{"MPT", map[string]any{"mpt_issuance_id": issuance, "value": "-9223372036854775807"}},
+		} {
+			t.Run(format.ownerField+"/"+price.name, func(t *testing.T) {
+				raw, err := binarycodec.EncodeBytes(map[string]any{
+					"LedgerEntryType":   "NFTokenOffer",
+					format.ownerField:   owner,
+					"Amount":            price.amount,
+					"NFTokenID":         strings.Repeat("AB", 32),
+					"OwnerNode":         "0",
+					"NFTokenOfferNode":  "0",
+					"Flags":             uint32(1),
+					"PreviousTxnID":     strings.Repeat("0", 64),
+					"PreviousTxnLgrSeq": uint32(0),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				offer, err := format.parse(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want, err := entry.ParseAmountValue(price.amount)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := offer.Amount.LedgerValue(); got != want {
+					t.Fatalf("offer amount = %+v, want %+v", got, want)
+				}
+			})
+		}
+	}
+}

@@ -6,7 +6,6 @@ import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
-	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
@@ -170,11 +169,11 @@ func tokenOfferCreatePreclaim(
 	buyOfferOwner *[20]byte,
 ) ter.Result {
 	rules := config.RequireRules()
-	var iouIssuerID [20]byte
+	var amountIssuerID [20]byte
 
 	if !amount.IsNative() {
 		var err error
-		iouIssuerID, err = state.DecodeAccountID(amount.Issuer)
+		amountIssuerID, err = offerAmountIssuer(amount)
 		if err != nil {
 			return ter.TemINVALID
 		}
@@ -185,21 +184,25 @@ func tokenOfferCreatePreclaim(
 				return ter.TecNO_ISSUER
 			}
 
+			if amount.IsMPT() {
+				return ter.TefEXCEPTION
+			}
+
 			if rules.Enabled(amendment.FeatureNFTokenMintOffer) {
-				if token.issuer != iouIssuerID {
-					trustLineData, err := view.Read(keylet.Line(token.issuer, iouIssuerID, amount.Currency))
+				if token.issuer != amountIssuerID {
+					trustLineData, err := view.Read(keylet.Line(token.issuer, amountIssuerID, amount.Currency))
 					if err != nil || trustLineData == nil {
 						return ter.TecNO_LINE
 					}
 				}
 			} else {
-				trustLineExists, _ := view.Exists(keylet.Line(token.issuer, iouIssuerID, amount.Currency))
+				trustLineExists, _ := view.Exists(keylet.Line(token.issuer, amountIssuerID, amount.Currency))
 				if !trustLineExists {
 					return ter.TecNO_LINE
 				}
 			}
 
-			if tx.IsGlobalFrozen(view, amount.Issuer) || tx.IsTrustlineFrozen(view, token.issuer, iouIssuerID, amount.Currency) {
+			if tx.IsGlobalFrozen(view, amount.Issuer) || tx.IsTrustlineFrozen(view, token.issuer, amountIssuerID, amount.Currency) {
 				return ter.TecFROZEN
 			}
 		}
@@ -212,13 +215,20 @@ func tokenOfferCreatePreclaim(
 		}
 	}
 
-	if !amount.IsNative() && !(rules.Enabled(amendment.FeatureFixCleanup3_4_0) && accountID == iouIssuerID) &&
-		(tx.IsGlobalFrozen(view, amount.Issuer) || tx.IsTrustlineFrozen(view, accountID, iouIssuerID, amount.Currency)) {
-		return ter.TecFROZEN
+	if !amount.IsNative() && !(rules.Enabled(amendment.FeatureFixCleanup3_4_0) && accountID == amountIssuerID) {
+		if amount.IsMPT() {
+			return ter.TefEXCEPTION
+		}
+		if tx.IsGlobalFrozen(view, amount.Issuer) || tx.IsTrustlineFrozen(view, accountID, amountIssuerID, amount.Currency) {
+			return ter.TecFROZEN
+		}
 	}
 
 	if buyOfferOwner != nil {
-		funds := mptutil.AccountFunds(view, accountID, amount, true, config.Fees())
+		funds, result := offerAccountFunds(view, config, accountID, amount)
+		if result != ter.TesSUCCESS {
+			return result
+		}
 		if funds.Signum() <= 0 {
 			return ter.TecUNFUNDED_OFFER
 		}
@@ -255,7 +265,10 @@ func tokenOfferCreatePreclaim(
 	}
 
 	if !amount.IsNative() && rules.Enabled(amendment.FeatureFixEnforceNFTokenTrustlineV2) {
-		return checkNFTTrustlineAuthorized(view, accountID, amount.Currency, iouIssuerID)
+		if amount.IsMPT() {
+			return ter.TefEXCEPTION
+		}
+		return checkNFTTrustlineAuthorized(view, accountID, amount.Currency, amountIssuerID)
 	}
 
 	return ter.TesSUCCESS

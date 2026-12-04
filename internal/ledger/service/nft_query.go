@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"slices"
-	"strconv"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
@@ -18,7 +17,7 @@ type NFTOfferInfo struct {
 	NFTOfferIndex string // Hex string of offer key
 	Flags         uint32 // Offer flags
 	Owner         string // Owner address (base58)
-	Amount        any    // XRP drops (string) or IOU amount (map)
+	Amount        any    // XRP drops (string), IOU amount, or MPT amount (maps)
 	Destination   string // Optional destination address
 	Expiration    uint32 // Optional expiration timestamp
 }
@@ -221,26 +220,7 @@ func (s *Service) buildNFTOfferInfo(offerKey [32]byte, offer *state.NFTokenOffer
 	}
 	info.Owner = ownerAddr
 
-	// Format amount - either XRP drops or IOU
-	if offer.AmountIOU != nil {
-		// IOU amount
-		issuerAddr, err := addresscodec.EncodeAccountIDToClassicAddress(offer.AmountIOU.Issuer[:])
-		if err != nil {
-			return info, err
-		}
-		info.Amount = map[string]string{
-			"currency": offer.AmountIOU.Currency,
-			"issuer":   issuerAddr,
-			"value":    offer.AmountIOU.Value,
-		}
-	} else {
-		// XRP amount as string (drops)
-		amount := strconv.FormatUint(offer.Amount, 10)
-		if offer.Negative {
-			amount = "-" + amount
-		}
-		info.Amount = amount
-	}
+	info.Amount = amountToJSON(offer.Amount)
 
 	// Add optional destination
 	if offer.HasDestination {
