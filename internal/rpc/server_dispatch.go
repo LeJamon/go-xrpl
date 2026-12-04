@@ -356,7 +356,7 @@ func conditionMet(cond types.Condition, ctx *types.RpcContext) *rpcerrors.RpcErr
 	}
 
 	if !info.Standalone {
-		if types.ValidatedLedgerStale(info) || info.OpenLedgerSeq+10 < info.ValidatedLedgerSeq {
+		if svc.GetValidatedLedgerAge() > types.MaxValidatedLedgerAge || info.OpenLedgerSeq+10 < info.ValidatedLedgerSeq {
 			return notSyncedError(ctx.ApiVersion, syncFailureNoCurrent)
 		}
 	}

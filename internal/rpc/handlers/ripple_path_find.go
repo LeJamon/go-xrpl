@@ -128,7 +128,7 @@ func (m *ripplePathFindMethod) Handle(ctx *types.RpcContext, params json.RawMess
 		}
 		defer release()
 	} else {
-		if types.ValidatedLedgerStale(ctx.Services.Ledger().GetServerInfo()) {
+		if ctx.Services.Ledger().GetValidatedLedgerAge() > types.MaxValidatedLedgerAge {
 			if ctx.ApiVersion == types.ApiVersion1 {
 				return nil, rpcerrors.RpcErrorNoNetwork("")
 			}

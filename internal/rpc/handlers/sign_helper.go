@@ -710,8 +710,8 @@ func rejectOnlineSigningWithoutCurrentLedger(services *types.ServiceGraph, offli
 	if offline || services == nil || services.Ledger() == nil {
 		return nil
 	}
-	info := services.Ledger().GetServerInfo()
-	if info.Standalone || !types.ValidatedLedgerStale(info) {
+	ledger := services.Ledger()
+	if ledger.GetServerInfo().Standalone || ledger.GetValidatedLedgerAge() <= types.MaxValidatedLedgerAge {
 		return nil
 	}
 	return types.CurrentLedgerUnavailable(apiVersion)
