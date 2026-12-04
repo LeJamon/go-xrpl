@@ -530,6 +530,35 @@ func (a Amount) Value() string {
 	return a.iou.String()
 }
 
+// BinaryValue returns the decoded-field value used to preserve non-canonical
+// amount wire values during trusted serialization.
+func (a Amount) BinaryValue() any {
+	if a.IsNative() {
+		drops := a.Drops()
+		magnitude := uint64(drops)
+		negative := drops < 0
+		if negative {
+			magnitude = uint64(-(drops + 1)) + 1
+		}
+		if magnitude > uint64(types.MaxDrops) {
+			return types.RawXRPAmount{Drops: magnitude, Negative: negative}
+		}
+		return a.Value()
+	}
+	if a.IsMPT() {
+		var value any = a.Value()
+		if raw, ok := a.RawMPTValue(); ok {
+			value = raw
+		}
+		return map[string]any{"value": value, "mpt_issuance_id": a.MPTIssuanceID()}
+	}
+	return map[string]any{
+		"value":    a.Value(),
+		"currency": a.Currency,
+		"issuer":   a.Issuer,
+	}
+}
+
 // Float64 returns an approximate float64 representation
 func (a Amount) Float64() float64 {
 	if a.IsNative() {

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
+	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
 )
 
@@ -151,5 +152,66 @@ func TestParseNFTokenOfferPreservesTypedAmounts(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestNFTokenOfferRawAmountRoundTrip(t *testing.T) {
+	const owner = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	const issuance = "00000001B5F762798A53D543A014CAF8B297CFF8F2F937E8"
+	cases := []struct {
+		name   string
+		amount any
+	}{
+		{
+			name:   "native over cap",
+			amount: binarytypes.RawXRPAmount{Drops: uint64(binarytypes.MaxDrops) + 1},
+		},
+		{
+			name: "MPT raw magnitude",
+			amount: map[string]any{
+				"mpt_issuance_id": issuance,
+				"value":           binarytypes.RawMPTValue{Magnitude: uint64(1) << 63},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			original, err := binarycodec.EncodeDecodedFields(map[string]any{
+				"LedgerEntryType":   "NFTokenOffer",
+				"Owner":             owner,
+				"Amount":            tc.amount,
+				"NFTokenID":         strings.Repeat("AB", 32),
+				"OwnerNode":         "0",
+				"NFTokenOfferNode":  "0",
+				"Flags":             uint32(1),
+				"PreviousTxnID":     strings.Repeat("0", 64),
+				"PreviousTxnLgrSeq": uint32(0),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			offer, err := ParseNFTokenOffer(original)
+			if err != nil {
+				t.Fatal(err)
+			}
+			roundTrip, err := SerializeNFTokenOfferFromAmount(
+				offer.Owner, offer.NFTokenID, offer.Amount, offer.Flags,
+				offer.OwnerNode, offer.NFTokenOfferNode, "", nil,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(roundTrip, original) {
+				t.Fatalf("raw amount round trip changed bytes:\n got=%s\nwant=%s", nftHexUpper(roundTrip), nftHexUpper(original))
+			}
+		})
+	}
+}
+
+func TestSerializeNFTokenOfferKeepsTypedAmountValidation(t *testing.T) {
+	var owner [20]byte
+	_, err := SerializeNFTokenOffer(owner, [32]byte{1}, entry.AmountValue{Value: "100000000000000001"}, 0, 0, 0, "", nil)
+	if err == nil {
+		t.Fatal("SerializeNFTokenOffer accepted an over-cap typed XRP amount")
 	}
 }
