@@ -107,7 +107,7 @@ func (r *ReplayDelta) Evidence() ReplayEvidence {
 
 	evidence := ReplayEvidence{
 		Hash:         r.hash,
-		PeerID:       r.peerID,
+		PeerID:       r.PeerID(),
 		Transactions: cloneDecodedTxs(r.txs),
 	}
 	if r.parent != nil {

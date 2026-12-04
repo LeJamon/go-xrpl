@@ -1,11 +1,13 @@
 package adaptor
 
 import (
+	"strconv"
 	"sync"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/crypto/sha512half"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
+	"github.com/LeJamon/go-xrpl/internal/ledger/inbound/inboundtest"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/LeJamon/go-xrpl/protocol"
@@ -191,16 +193,32 @@ func TestRouter_HandleReplayDeltaResponse_RouteMismatchDoesNotChargePeer(t *test
 }
 
 func TestRouter_HandleReplayDeltaResponse_ChargesOnlyMalformedResponses(t *testing.T) {
+	leaf, _ := txWithMetaBlob(t, inboundtest.AccountSetBytes(t, 1), 0)
+	cases := []struct {
+		name      string
+		change    func(*message.ReplayDeltaResponse)
+		malformed bool
+	}{
+		{name: "valid"},
+		{name: "header with suffix", change: func(r *message.ReplayDeltaResponse) {
+			r.LedgerHeader = append(r.LedgerHeader, 0)
+		}},
+		{name: "header hash mismatch", malformed: true, change: func(r *message.ReplayDeltaResponse) {
+			r.LedgerHeader[len(r.LedgerHeader)-1] ^= 0xFF
+		}},
+		{name: "short header", malformed: true, change: func(r *message.ReplayDeltaResponse) {
+			r.LedgerHeader = r.LedgerHeader[:1]
+		}},
+		{name: "incomplete transaction leaf", malformed: true, change: func(r *message.ReplayDeltaResponse) {
+			r.Transactions = [][]byte{leaf[:1]}
+		}},
+		{name: "transaction root mismatch", malformed: true, change: func(r *message.ReplayDeltaResponse) {
+			r.Transactions = [][]byte{leaf}
+		}},
+	}
 	for _, route := range []string{"matched", "unexpected peer", "no acquisition"} {
-		for _, malformed := range []bool{false, true} {
-			if route == "matched" && !malformed {
-				continue
-			}
-			name := route + "/valid"
-			if malformed {
-				name = route + "/malformed"
-			}
-			t.Run(name, func(t *testing.T) {
+		for _, tc := range cases {
+			t.Run(route+"/"+tc.name, func(t *testing.T) {
 				r, sender := makeRouterWithBadDataRecorder(t)
 				parent := r.adaptor.LedgerService().GetClosedLedger()
 				require.NotNil(t, parent)
@@ -208,8 +226,8 @@ func TestRouter_HandleReplayDeltaResponse_ChargesOnlyMalformedResponses(t *testi
 				if route != "no acquisition" {
 					require.NoError(t, r.catchupReplay.startReplayDeltaAcquisition(seq, target, 7, parent))
 				}
-				if malformed {
-					resp.LedgerHeader[len(resp.LedgerHeader)-1] ^= 0xFF
+				if tc.change != nil {
+					tc.change(resp)
 				}
 				peerID := uint64(7)
 				if route == "unexpected peer" {
@@ -221,17 +239,31 @@ func TestRouter_HandleReplayDeltaResponse_ChargesOnlyMalformedResponses(t *testi
 					Payload: encodePayload(t, resp),
 				})
 
-				if malformed {
+				if tc.malformed {
 					assert.Equal(t, []badDataCall{{peerID: peerID, reason: "replay-delta-malformed"}}, sender.getBadDataCalls())
 				} else {
 					assert.Empty(t, sender.getBadDataCalls())
 				}
-				if route == "matched" {
+				if route == "matched" && tc.malformed {
 					assert.False(t, r.catchupReplay.replayer.Has(target))
 					assert.Len(t, sender.legacyCalls(), 1)
 				}
 			})
 		}
+	}
+}
+
+func TestRouter_ReplayDeltaResponseChargesInvalidHashLength(t *testing.T) {
+	for _, size := range []int{0, 31, 33} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			r, sender := makeRouterWithBadDataRecorder(t)
+			resp, _, _ := buildEmptyClosedSuccessorResponse(t, r.adaptor.LedgerService())
+			resp.LedgerHash = make([]byte, size)
+			r.handleMessage(&peermanagement.InboundMessage{
+				PeerID: 7, Type: message.TypeReplayDeltaResponse, Payload: encodePayload(t, resp),
+			})
+			assert.Equal(t, []badDataCall{{peerID: 7, reason: "replay-delta-malformed"}}, sender.getBadDataCalls())
+		})
 	}
 }
 

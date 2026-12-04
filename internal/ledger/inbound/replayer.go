@@ -5,10 +5,14 @@
 package inbound
 
 import (
+	"context"
 	"errors"
+	"iter"
 	"log/slog"
+	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
@@ -80,7 +84,8 @@ type TimedOutEntry struct {
 // caller issues the wire request via its own NetworkSender. Mirrors
 // rippled's LedgerReplayer.
 type Replayer struct {
-	delta *inFlightRegistry[*ReplayDelta]
+	delta      *inFlightRegistry[*ReplayDelta]
+	generation atomic.Uint64
 
 	logger *slog.Logger
 
@@ -116,6 +121,76 @@ func reserveReplayHead(account shamap.AcquisitionMemoryAccount, bytes uint64) bo
 		return replay.TryReserveReplayHead(bytes)
 	}
 	return account.TryReserve(bytes)
+}
+
+// PrepareReplayResponse independently authenticates a wire response before
+// it can mutate acquisition state. The decoded map and transaction metadata
+// stay attached to the returned immutable object; callers must either pass it
+// to ApplyReplayResponse or call Release.
+//
+// Processing admission is reserved before the SHAMap is rebuilt. A pressure
+// error is therefore resumable and never becomes ErrReplayMalformed; the
+// caller can retry the same response after another owner returns capacity.
+func (r *Replayer) PrepareReplayResponse(ctx context.Context, resp *message.ReplayDeltaResponse) (*PreparedReplayResponse, error) {
+	if resp == nil {
+		return nil, malformedReplay("nil response")
+	}
+	return r.prepareReplay(ctx, resp, replayDeltaResponseBytes(resp), len(resp.Transactions), slices.Values(resp.Transactions))
+}
+
+func (r *Replayer) PrepareReplayFrame(ctx context.Context, frame *message.ReplayDeltaView) (*PreparedReplayResponse, error) {
+	size := replayResponseSize(len(frame.Response.LedgerHeader), frame.TransactionCount, frame.TransactionBytes)
+	return r.prepareReplay(ctx, &frame.Response, size, frame.TransactionCount, frame.Transactions)
+}
+
+func (r *Replayer) prepareReplay(ctx context.Context, resp *message.ReplayDeltaResponse, bytes uint64, count int, transactions iter.Seq[[]byte]) (*PreparedReplayResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	hdr, err := replayResponseHeader(resp)
+	if err != nil {
+		return nil, err
+	}
+
+	account := r.currentMemoryBudget()
+	if err := reserveReplayProcessing(account, bytes); err != nil {
+		return nil, err
+	}
+	reservation := &replayProcessingReservation{account: account, bytes: bytes}
+	txMap, decoded, err := verifyReplayTransactions(ctx, transactions, count, hdr.TxHash)
+	if err != nil {
+		reservation.release()
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		reservation.release()
+		return nil, err
+	}
+	return &PreparedReplayResponse{
+		response:    resp,
+		hash:        hdr.Hash,
+		header:      *hdr,
+		txMap:       txMap,
+		txs:         decoded,
+		reservation: reservation,
+	}, nil
+}
+
+// Generation identifies acquisitions that existed when an incoming frame was queued.
+func (r *Replayer) Generation() uint64 {
+	return r.generation.Load()
+}
+
+// FindAt excludes acquisitions created while the frame was waiting for verification.
+func (r *Replayer) FindAt(hash [32]byte, generation uint64) *ReplayDelta {
+	rd := r.Find(hash)
+	if rd != nil && rd.generation <= generation {
+		return rd
+	}
+	return nil
 }
 
 // NewReplayer returns a Replayer configured with the given concurrency
@@ -179,7 +254,10 @@ func (r *Replayer) Acquire(hash [32]byte, peerID uint64, parent *ledger.Ledger) 
 		return nil, ErrReplayMemory
 	}
 	rd, err := r.delta.add(hash, peerID, func() *ReplayDelta {
-		return NewReplayDeltaWithClock(hash, peerID, parent, r.logger, r.currentClock())
+		rd := NewReplayDeltaWithClock(hash, peerID, parent, r.logger, r.currentClock())
+		rd.attachMemory(account, replayDeltaAdmissionBytes)
+		rd.generation = r.generation.Add(1)
+		return rd
 	})
 	if err != nil {
 		if account != nil {
@@ -191,7 +269,6 @@ func (r *Replayer) Acquire(hash [32]byte, peerID uint64, parent *ledger.Ledger) 
 		}
 		return nil, err
 	}
-	rd.attachMemory(account, replayDeltaAdmissionBytes)
 	return rd, nil
 }
 
@@ -220,6 +297,135 @@ func (r *Replayer) HandleResponseFrom(peerID uint64, resp *message.ReplayDeltaRe
 	return r.handleResponseFrom(peerID, true, resp)
 }
 
+// ApplyReplayResponse commits an independently prepared response to the
+// acquisition captured by the caller. The registry identity check and the
+// acquisition mutation happen under one registry lock, so a late worker
+// cannot update a replacement acquisition for the same ledger hash.
+//
+// A nil or stale expected acquisition returns ErrNoMatchingAcquisition after
+// releasing prepared. Verification errors are applied only to the still
+// current expected owner; memory, cancellation, and ownership errors leave
+// that owner retryable.
+func (r *Replayer) ApplyReplayResponse(
+	peerID uint64,
+	expected *ReplayDelta,
+	resp *message.ReplayDeltaResponse,
+	prepared *PreparedReplayResponse,
+	verifyErr error,
+) (*ReplayDelta, error) {
+	return r.applyReplayResponse(peerID, expected, resp, prepared, verifyErr, true)
+}
+
+func (r *Replayer) applyReplayResponse(
+	peerID uint64,
+	expected *ReplayDelta,
+	resp *message.ReplayDeltaResponse,
+	prepared *PreparedReplayResponse,
+	verifyErr error,
+	enforcePeer bool,
+) (*ReplayDelta, error) {
+	if prepared != nil {
+		defer prepared.Release()
+	}
+	if prepared != nil && !prepared.matches(resp) {
+		return expected, ErrReplayResponseMismatch
+	}
+	if expected == nil {
+		return nil, ErrNoMatchingAcquisition
+	}
+	if resp == nil {
+		return expected, ErrReplayResponseMismatch
+	}
+	hash, validHash := ToHash32(resp.LedgerHash)
+	if !validHash || hash != expected.hash {
+		return expected, ErrReplayResponseMismatch
+	}
+
+	current, ok := r.delta.get(expected.hash)
+	if !ok || current != expected {
+		return nil, ErrNoMatchingAcquisition
+	}
+	if current.responseFinished() {
+		return current, ErrReplayResponseConsumed
+	}
+	if !current.responseClaimed.CompareAndSwap(false, true) {
+		return current, ErrReplayResponseConsumed
+	}
+	defer current.responseClaimed.Store(false)
+	if enforcePeer && !current.WasTried(peerID) {
+		return current, ErrUnexpectedReplayPeer
+	}
+
+	// Do not hold the registry lock across ReplayDelta.mu or local ledger
+	// construction. A duplicate therefore leaves registry operations
+	// responsive while another response is being applied. The final identity
+	// check prevents a detached worker from returning an old owner to callers
+	// after a replacement acquired the same hash.
+	current.mu.Lock()
+	var err error
+	if verifyErr != nil {
+		err = current.applyVerificationErrorLocked(verifyErr)
+	} else {
+		err = current.applyPreparedLocked(prepared)
+	}
+	current.mu.Unlock()
+	if !r.isCurrentReplay(current) {
+		return nil, ErrNoMatchingAcquisition
+	}
+	return current, err
+}
+
+func (r *Replayer) isCurrentReplay(replay *ReplayDelta) bool {
+	if r == nil || replay == nil {
+		return false
+	}
+	current, ok := r.delta.get(replay.hash)
+	return ok && current == replay
+}
+
+func (r *ReplayDelta) applyVerificationErrorLocked(err error) error {
+	if err == nil {
+		return nil
+	}
+	if replayResponseRetryableError(err) {
+		return err
+	}
+	if r.responseFinished() {
+		return ErrReplayResponseConsumed
+	}
+	r.setStateLocked(StateFailed)
+	r.err = err
+	return err
+}
+
+func (r *ReplayDelta) applyPreparedLocked(prepared *PreparedReplayResponse) error {
+	if r.responseFinished() {
+		return ErrReplayResponseConsumed
+	}
+	if prepared == nil || prepared.hash != r.hash {
+		return ErrReplayResponseMismatch
+	}
+	if err := r.installPrepared(prepared); err != nil {
+		if replayResponseRetryableError(err) || errors.Is(err, ErrReplayResponseConsumed) {
+			return err
+		}
+		r.setStateLocked(StateFailed)
+		r.err = err
+		return err
+	}
+	r.setStateLocked(StateReplayReady)
+	r.err = nil
+	return nil
+}
+
+func replayResponseRetryableError(err error) bool {
+	return errors.Is(err, ErrReplayMemory) ||
+		errors.Is(err, ErrReplayOwnership) ||
+		errors.Is(err, ErrReplayResponseMismatch) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded)
+}
+
 func (r *Replayer) handleResponseFrom(peerID uint64, enforcePeer bool, resp *message.ReplayDeltaResponse) (*ReplayDelta, error) {
 	if resp == nil {
 		return nil, ErrNoMatchingAcquisition
@@ -237,10 +443,8 @@ func (r *Replayer) handleResponseFrom(peerID uint64, enforcePeer bool, resp *mes
 		return rd, ErrUnexpectedReplayPeer
 	}
 
-	if err := rd.GotResponse(resp); err != nil {
-		return rd, err
-	}
-	return rd, nil
+	prepared, verifyErr := r.PrepareReplayResponse(context.Background(), resp)
+	return r.applyReplayResponse(peerID, rd, resp, prepared, verifyErr, enforcePeer)
 }
 
 // Complete removes the acquisition for hash from in-flight. Called
@@ -260,19 +464,30 @@ func (r *Replayer) Abandon(hash [32]byte) {
 	r.Complete(hash)
 }
 
+// AbandonIfCurrent retires an acquisition after asynchronous verification.
+func (r *Replayer) AbandonIfCurrent(replay *ReplayDelta) bool {
+	r.delta.mu.Lock()
+	if r.delta.items[replay.hash] != replay {
+		r.delta.mu.Unlock()
+		return false
+	}
+	delete(r.delta.items, replay.hash)
+	r.delta.mu.Unlock()
+	replay.releaseMemory()
+	return true
+}
+
 // AbandonOtherAtSequence removes replay acquisitions for competing hashes at
 // seq while preserving the hash selected by trusted validation quorum.
 func (r *Replayer) AbandonOtherAtSequence(seq uint32, keep [32]byte) [][32]byte {
 	if r == nil {
 		return nil
 	}
-	removed := r.delta.removeMatchingItems(func(hash [32]byte, replay *ReplayDelta) bool {
-		return hash != keep && replay.Seq() == seq
-	})
-	hashes := make([][32]byte, 0, len(removed))
-	for hash, replay := range removed {
-		hashes = append(hashes, hash)
-		replay.releaseMemory()
+	var hashes [][32]byte
+	for hash, replay := range r.delta.snapshot() {
+		if hash != keep && replay.Seq() == seq && r.AbandonIfCurrent(replay) {
+			hashes = append(hashes, hash)
+		}
 	}
 	return hashes
 }

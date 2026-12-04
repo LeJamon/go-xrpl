@@ -172,6 +172,11 @@ type Router struct {
 	validationShedTrusted   atomic.Uint64
 	validationShedUntrusted atomic.Uint64
 
+	// replayResponseWork verifies replay-delta replies away from Run's
+	// consensus/event loop. The worker owns queued wire messages until it
+	// hands a prepared result back to Router.Run.
+	replayResponseWork *replayResponseWorker
+
 	// manifests is the validator manifest cache. Wired by the
 	// Components bootstrap so the router can apply inbound TMManifests
 	// frames and — on Accepted — relay them to other peers.
@@ -636,6 +641,8 @@ func (r *Router) Run(ctx context.Context) {
 		workLane, stopAcquisitionWork = r.catchupReplay.startAcquisitionWork(runCtx)
 	}
 	defer stopAcquisitionWork()
+	replayResponseWork := r.startReplayResponseWorker(runCtx)
+	defer r.stopReplayResponseWorker(replayResponseWork)
 
 	disconnectCtx, stopDisconnectCleanup := context.WithCancel(runCtx)
 	disconnectCleanupDone := make(chan struct{})
@@ -666,7 +673,7 @@ func (r *Router) Run(ctx context.Context) {
 			return
 		}
 		acqInbox := r.acqInbox
-		if !workLane.canAcceptData() {
+		if !workLane.canAcceptData() || !replayResponseWork.canAccept() {
 			acqInbox = nil
 		}
 		// Capture the level-triggered channels once per select iteration. The
@@ -709,6 +716,16 @@ func (r *Router) Run(ctx context.Context) {
 				continue
 			}
 			r.handleInboundMessage(msg)
+		case result, ok := <-replayResponseWork.resultsChannel():
+			if !ok {
+				replayResponseWork = nil
+				continue
+			}
+			r.handleReplayResponseResult(result)
+		case <-replayResponseWork.capacityWake():
+			// The replay worker removed a queued response. Re-evaluate the
+			// acquisition inbox gate before admitting another wire owner.
+			continue
 		case msg, ok := <-r.txInbox:
 			if !ok {
 				// Lane closed (or never wired): stop selecting it so we
@@ -801,7 +818,7 @@ func (r *Router) drainConsensusInbox(ctx context.Context) bool {
 
 func (r *Router) drainAcquisitionInboxBeforeMaintenance(workLane *acquisitionWorkLane) int {
 	drained := 0
-	for drained < acquisitionWorkBatchLimit && workLane.canAcceptData() {
+	for drained < acquisitionWorkBatchLimit && workLane.canAcceptData() && r.replayResponseCanAccept() {
 		select {
 		case msg, ok := <-r.acqInbox:
 			if !ok {
@@ -815,6 +832,16 @@ func (r *Router) drainAcquisitionInboxBeforeMaintenance(workLane *acquisitionWor
 		}
 	}
 	return drained
+}
+
+func (r *Router) replayResponseCanAccept() bool {
+	if r == nil {
+		return true
+	}
+	r.lifecycleMu.RLock()
+	worker := r.replayResponseWork
+	r.lifecycleMu.RUnlock()
+	return worker.canAccept()
 }
 
 // submitTxJob hands an inbound transaction to the worker pool, off the Run
