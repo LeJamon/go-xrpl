@@ -55,7 +55,7 @@ func (s *Service) Counts() Counts {
 	c := Counts{
 		Standalone:   info.Standalone,
 		LocalTxs:     localTxs,
-		ObjectCounts: map[string]int{"Ledger": ledger.LiveCount()},
+		ObjectCounts: map[string]int{"xrpl::Ledger": ledger.LiveCount()},
 	}
 
 	if s.nodeStore != nil {

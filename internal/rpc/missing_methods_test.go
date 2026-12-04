@@ -1330,9 +1330,9 @@ func TestGetCountsMethod(t *testing.T) {
 				Standalone: true,
 				LocalTxs:   3,
 				ObjectCounts: map[string]int{
-					"Transaction": 9,
-					"Ledger":      10,
-					"NodeObject":  100,
+					"xrpl::Transaction": 9,
+					"xrpl::Ledger":      10,
+					"xrpl::NodeObject":  100,
 				},
 			}
 		}
@@ -1346,26 +1346,26 @@ func TestGetCountsMethod(t *testing.T) {
 		result, rpcErr := method.Handle(ctx, nil)
 		require.Nil(t, rpcErr)
 		m := result.(map[string]any)
-		assert.NotContains(t, m, "Transaction")
-		assert.Equal(t, 10, m["Ledger"])
-		assert.Equal(t, 100, m["NodeObject"])
+		assert.NotContains(t, m, "xrpl::Transaction")
+		assert.Equal(t, 10, m["xrpl::Ledger"])
+		assert.Equal(t, 100, m["xrpl::NodeObject"])
 		assert.Equal(t, 3, m["local_txs"])
 
 		result, rpcErr = method.Handle(ctx, json.RawMessage(`{"min_count":100}`))
 		require.Nil(t, rpcErr)
 		m = result.(map[string]any)
-		assert.NotContains(t, m, "Transaction")
-		assert.NotContains(t, m, "Ledger")
-		assert.Equal(t, 100, m["NodeObject"])
+		assert.NotContains(t, m, "xrpl::Transaction")
+		assert.NotContains(t, m, "xrpl::Ledger")
+		assert.Equal(t, 100, m["xrpl::NodeObject"])
 		assert.Equal(t, 3, m["local_txs"])
 
-		for _, rawMinCount := range []string{"2147483648", "4294967295"} {
+		for _, rawMinCount := range []string{"0", "2147483648", "4294967295"} {
 			result, rpcErr = method.Handle(ctx, json.RawMessage(`{"min_count":`+rawMinCount+`}`))
 			require.Nil(t, rpcErr)
 			m = result.(map[string]any)
-			assert.Equal(t, 9, m["Transaction"], "min_count %s", rawMinCount)
-			assert.Equal(t, 10, m["Ledger"], "min_count %s", rawMinCount)
-			assert.Equal(t, 100, m["NodeObject"], "min_count %s", rawMinCount)
+			assert.Equal(t, 9, m["xrpl::Transaction"], "min_count %s", rawMinCount)
+			assert.Equal(t, 10, m["xrpl::Ledger"], "min_count %s", rawMinCount)
+			assert.Equal(t, 100, m["xrpl::NodeObject"], "min_count %s", rawMinCount)
 			assert.Equal(t, 3, m["local_txs"], "min_count %s", rawMinCount)
 		}
 	})

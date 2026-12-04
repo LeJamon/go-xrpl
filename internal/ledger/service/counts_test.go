@@ -25,7 +25,7 @@ func TestCountsIncludesLiveLedgerSnapshots(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := svc.Counts().ObjectCounts["Ledger"]; got < n {
+	if got := svc.Counts().ObjectCounts["xrpl::Ledger"]; got < n {
 		t.Errorf("Ledger count = %d with %d distinct snapshots in use", got, n)
 	}
 	runtime.KeepAlive(snapshots)
