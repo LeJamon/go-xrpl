@@ -348,6 +348,15 @@ func TestSignatureTargetCredentialPrecedenceAndJsonCppCoercion(t *testing.T) {
 		})
 	}
 
+	t.Run("sign_for checks transaction object before target and credentials", func(t *testing.T) {
+		params := json.RawMessage(`{"account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","signature_target":true,"tx_json":[]}`)
+		_, rpcErr := (&handlers.SignForMethod{}).Handle(signingEnabledContext(&types.RpcContext{
+			Context: context.Background(), ApiVersion: types.ApiVersion1,
+		}), params)
+		require.NotNil(t, rpcErr)
+		assert.Equal(t, "Invalid field 'tx_json', not object.", rpcErr.Message)
+	})
+
 	t.Run("sign_for missing secret precedes boolean target parsing", func(t *testing.T) {
 		params := json.RawMessage(`{"account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","signature_target":true,` + baseTx + `}`)
 		_, rpcErr := (&handlers.SignForMethod{}).Handle(signingEnabledContext(&types.RpcContext{

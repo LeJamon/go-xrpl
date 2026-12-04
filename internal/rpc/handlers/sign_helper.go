@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"reflect"
 	"slices"
@@ -44,6 +43,16 @@ func signingRoleForTarget(target string) (binarycodec.SigningRole, bool) {
 	default:
 		return binarycodec.TransactionRole, false
 	}
+}
+
+func decodeSigningTransaction(raw json.RawMessage) (map[string]any, *rpcerrors.RpcError) {
+	var transaction map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&transaction); err != nil || transaction == nil {
+		return nil, rpcerrors.RpcErrorExpectedField("tx_json", "object")
+	}
+	return transaction, nil
 }
 
 func signatureTargetError(target string) *rpcerrors.RpcError {
@@ -478,20 +487,9 @@ func signTransactionJSON(rpcCtx *types.RpcContext, rawParams json.RawMessage, fi
 		return nil, rpcInternalError("sign: account address derivation failed", err)
 	}
 
-	// Parse the transaction JSON
-	var txValue any
-	decoder := json.NewDecoder(bytes.NewReader(txJSON))
-	decoder.UseNumber()
-	if err := decoder.Decode(&txValue); err != nil {
-		return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid tx_json: %v", err))
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		return nil, rpcerrors.RpcErrorInvalidParams("Invalid tx_json: expected object")
-	}
-	txMap, ok := txValue.(map[string]any)
-	if !ok {
-		return nil, rpcerrors.RpcErrorExpectedField("tx_json", "object")
+	txMap, rpcErr := decodeSigningTransaction(txJSON)
+	if rpcErr != nil {
+		return nil, rpcErr
 	}
 	// signature_target directs the signature into a nested inner object instead
 	// of the top level. CounterpartySignature and SponsorSignature are the only

@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"math"
 	"sort"
 	"strconv"
@@ -57,18 +55,9 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 	signatureTargetRaw, signatureTargetPresent := fields["signature_target"]
 	signingRole := binarycodec.TransactionRole
 	signatureTarget := ""
-	var txMap map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(txJSON))
-	decoder.UseNumber()
-	if err := decoder.Decode(&txMap); err != nil {
-		return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid tx_json: %v", err))
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		return nil, rpcerrors.RpcErrorInvalidParams("Invalid tx_json: expected object")
-	}
-	if txMap == nil {
-		return nil, rpcerrors.RpcErrorExpectedField("tx_json", "object")
+	txMap, rpcErr := decodeSigningTransaction(txJSON)
+	if rpcErr != nil {
+		return nil, rpcErr
 	}
 
 	// On networks with ID > 1024, sign_for requires tx_json to carry a matching
