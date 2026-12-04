@@ -450,6 +450,8 @@ func fixedInternalConstructorMessage(name string) (string, bool) {
 		return "Exception occurred during transaction submission.", true
 	case "RpcErrorSigningInvalidSignature":
 		return "Invalid signature.", true
+	case "RpcErrorUnableToSterilize":
+		return "Unable to sterilize transaction.", true
 	default:
 		return "", false
 	}

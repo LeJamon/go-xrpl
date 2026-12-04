@@ -132,9 +132,9 @@ func TestSerializedFieldParseMessageLeafValidation(t *testing.T) {
 			message: "Field 'tx_json.Destination' has invalid data.",
 		},
 		{
-			name:    "amount invalid data",
+			name:    "amount invalid object data",
 			field:   "Amount",
-			value:   []any{},
+			value:   map[string]any{"currency": "USD", "value": "1"},
 			message: "Field 'tx_json.Amount' has invalid data.",
 		},
 		{
@@ -284,6 +284,7 @@ func TestSerializedFieldParseMessageNormalizesParsedValues(t *testing.T) {
 			value: map[string]any{"mpt_issuance_id": "0", "value": "1"},
 			want:  map[string]any{"mpt_issuance_id": strings.Repeat("0", 48), "value": "1"},
 		},
+		{name: "empty amount array defaults to zero", field: "Amount", value: []any{}, want: "0"},
 		{name: "Hash128 empty string", field: "EmailHash", value: "", want: strings.Repeat("0", 32)},
 		{name: "Hash128 zero", field: "EmailHash", value: "0", want: strings.Repeat("0", 32)},
 		{name: "Hash160 zero", field: "TakerPaysCurrency", value: "0", want: strings.Repeat("0", 40)},

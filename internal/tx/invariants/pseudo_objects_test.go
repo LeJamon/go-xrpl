@@ -31,7 +31,7 @@ func pseudoObjectSLE(t *testing.T, objectType string) []byte {
 		"Account":         testPseudoAddr,
 	}
 	if objectType == "AMM" {
-		return ammSLE(t, testPseudoAddr, "0")
+		return ammSLEWithIssuer(t, testPseudoAddr, addrIssuer, "0")
 	}
 	if objectType == "Vault" {
 		fields["Sequence"] = uint32(1)

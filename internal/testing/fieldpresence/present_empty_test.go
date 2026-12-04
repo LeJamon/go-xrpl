@@ -23,8 +23,10 @@ import (
 )
 
 const (
-	accountZero = "rrrrrrrrrrrrrrrrrrrrrhoLvTp"
-	mptID       = "000000000000000000000001000000000000000000000001"
+	accountZero  = "rrrrrrrrrrrrrrrrrrrrrhoLvTp"
+	wireIssuer   = "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"
+	engineIssuer = "rG1QQv2nh2gr7RCZ1P8YYcBUKCCN633jCn"
+	mptID        = "000000000000000000000001000000000000000000000001"
 )
 
 func TestTypedAccountFieldPresence(t *testing.T) {
@@ -186,7 +188,7 @@ func TestPresentEmptyWireRoundTrips(t *testing.T) {
 			name:  "Clawback Holder",
 			field: "Holder",
 			build: func() txcore.Transaction {
-				return clawbacktx.NewClawback(alice.Address, txcore.NewIssuedAmountFromFloat64(1, "USD", accountZero))
+				return clawbacktx.NewClawback(alice.Address, txcore.NewIssuedAmountFromFloat64(1, "USD", wireIssuer))
 			},
 			check: func(transaction txcore.Transaction) ter.Result {
 				return errorCode(t, transaction.(*clawbacktx.Clawback).PreflightRules(amendment.AllSupportedRules()))
@@ -322,7 +324,7 @@ func TestPresentEmptyEngineResults(t *testing.T) {
 			wantCode: "temMALFORMED",
 			build: func(alice *jtx.Account) txcore.Transaction {
 				transaction := clawbacktx.NewClawback(
-					alice.Address, txcore.NewIssuedAmountFromFloat64(1, "USD", accountZero))
+					alice.Address, txcore.NewIssuedAmountFromFloat64(1, "USD", engineIssuer))
 				transaction.SetPresentFields(map[string]bool{"Holder": true})
 				return transaction
 			},
