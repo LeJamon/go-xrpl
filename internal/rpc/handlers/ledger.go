@@ -25,30 +25,14 @@ import (
 type LedgerMethod struct{ baseHandler }
 
 func (m *LedgerMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
-	if boolErr := validateLedgerBooleanOptions(params); boolErr != nil {
+	options, boolErr := ledgerBooleanOptions(params)
+	if boolErr != nil {
 		return nil, boolErr
 	}
 	ledgerSpec, hasLedgerSelector, selectorErr := parseLedgerSpecifier(params)
 	if selectorErr != nil {
 		return nil, selectorErr
 	}
-	var request struct {
-		types.LedgerSpecifier
-		Accounts     bool            `json:"accounts,omitempty"`
-		Full         bool            `json:"full,omitempty"`
-		Transactions bool            `json:"transactions,omitempty"`
-		Expand       bool            `json:"expand,omitempty"`
-		OwnerFunds   bool            `json:"owner_funds,omitempty"`
-		Binary       bool            `json:"binary,omitempty"`
-		Queue        bool            `json:"queue,omitempty"`
-		Type         json.RawMessage `json:"type,omitempty"`
-	}
-
-	if err := parseParams(params, &request); err != nil {
-		return nil, err
-	}
-	request.LedgerSpecifier = ledgerSpec
-
 	if err := requireLedgerService(ctx.Services); err != nil {
 		return nil, err
 	}
@@ -60,19 +44,19 @@ func (m *LedgerMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (an
 		addLedgerTypeWarning(response, params)
 		return response, nil
 	}
-	dumpQueue := request.Queue && hasLedgerSelector
+	dumpQueue := options["queue"] && hasLedgerSelector
 
 	// Resolve the target before the permission gate, matching LedgerHandler::check.
-	targetLedger, validated, lerr := lookupLedger(ctx, request.LedgerSpecifier)
+	targetLedger, validated, lerr := lookupLedger(ctx, ledgerSpec)
 	if lerr != nil {
 		return nil, lerr
 	}
 
-	if request.Full || request.Accounts {
+	if options["full"] || options["accounts"] {
 		if !ctx.Role.IsUnlimited() {
 			return nil, rpcerrors.RpcErrorNoPermission("ledger")
 		}
-		if request.Binary {
+		if options["binary"] {
 			setLoadMedium(ctx)
 		} else {
 			setLoadHeavy(ctx)
@@ -81,13 +65,13 @@ func (m *LedgerMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (an
 	if dumpQueue && targetLedger.IsClosed() {
 		return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
 	}
-	if request.Full {
-		request.Transactions = true
-		request.Expand = true
-		request.Accounts = true
+	if options["full"] {
+		options["transactions"] = true
+		options["expand"] = true
+		options["accounts"] = true
 	}
 
-	ledgerInfo, ledgerInfoErr := buildLedgerJSON(targetLedger, request.Binary, request.Full, ctx.ApiVersion)
+	ledgerInfo, ledgerInfoErr := buildLedgerJSON(targetLedger, options["binary"], options["full"], ctx.ApiVersion)
 	if ledgerInfoErr != nil {
 		return nil, rpcInternalError("ledger: map root lookup failed", ledgerInfoErr)
 	}
@@ -101,22 +85,22 @@ func (m *LedgerMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (an
 	}
 
 	var ownerFundsAnnotator *ledgerOwnerFundsAnnotator
-	if request.OwnerFunds && request.Expand {
+	if options["owner_funds"] && options["expand"] {
 		ownerFundsAnnotator = &ledgerOwnerFundsAnnotator{ctx: ctx, ledger: targetLedger}
 	}
 
-	if request.Transactions {
+	if options["transactions"] {
 		var txList []any
 		apiVersion := ctx.ApiVersion
 		var decodeErr error
 		var ownerFundsErr error
 		visit := func(txHashKey [32]byte, txData []byte) bool {
 			hashStr := strings.ToUpper(hex.EncodeToString(txHashKey[:]))
-			if request.Expand {
+			if options["expand"] {
 				txEntry, err := expandTransaction(
 					txData,
 					hashStr,
-					request.Binary,
+					options["binary"],
 					apiVersion,
 					syntheticContext,
 					targetLedger.IsClosed(),
@@ -126,7 +110,7 @@ func (m *LedgerMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (an
 					return false
 				}
 				// Add per-entry context fields for v2+
-				if apiVersion > 1 && !request.Binary {
+				if apiVersion > 1 && !options["binary"] {
 					if targetLedger.IsClosed() {
 						txEntry["ledger_hash"] = ledgerHash
 					}
@@ -188,8 +172,8 @@ func (m *LedgerMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (an
 
 	// accounts (LedgerFill::dumpState) dumps the full state tree into the
 	// ledger object under accountState (LedgerToJson.cpp fillJsonState).
-	if request.Accounts {
-		accountState, err := dumpAccountState(ctx, targetLedger, request.Binary, request.Expand)
+	if options["accounts"] {
+		accountState, err := dumpAccountState(ctx, targetLedger, options["binary"], options["expand"])
 		if err != nil {
 			return nil, rpcInternalError("ledger: state dump failed", err)
 		}
@@ -210,8 +194,8 @@ func (m *LedgerMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (an
 	if dumpQueue {
 		queueData, queueInternalError, queueOwnerFundsErr := buildLedgerQueueData(
 			ctx,
-			request.Binary,
-			request.Expand,
+			options["binary"],
+			options["expand"],
 			ownerFundsAnnotator,
 		)
 		if queueOwnerFundsErr != nil {
@@ -304,28 +288,22 @@ func addLedgerTypeWarning(response map[string]any, params json.RawMessage) {
 	}}
 }
 
-func validateLedgerBooleanOptions(params json.RawMessage) *rpcerrors.RpcError {
-	if params == nil {
-		return nil
+func ledgerBooleanOptions(params json.RawMessage) (map[string]bool, *rpcerrors.RpcError) {
+	fields, rpcErr := rawJSONFields(params)
+	if rpcErr != nil {
+		return nil, rpcErr
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(params, &fields); err != nil {
-		return nil
-	}
+	options := make(map[string]bool)
 	for _, name := range []string{"full", "transactions", "accounts", "expand", "binary", "owner_funds", "queue"} {
-		raw, ok := fields[name]
-		if !ok {
-			continue
-		}
-		var value any
-		if err := json.Unmarshal(raw, &value); err != nil {
-			return rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
-		}
-		if _, ok := value.(bool); !ok {
-			return rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+		if raw, present := fields[name]; present {
+			value, ok := rawJSONBool(raw)
+			if !ok {
+				return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+			}
+			options[name] = value
 		}
 	}
-	return nil
+	return options, nil
 }
 
 func ledgerDefaultResponse(ctx *types.RpcContext) (map[string]any, *rpcerrors.RpcError) {

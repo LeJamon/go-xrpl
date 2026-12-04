@@ -1093,6 +1093,16 @@ func TestLedgerLookupByHash(t *testing.T) {
 		assert.Contains(t, resp, "ledger_hash")
 	})
 
+	t.Run("case variants cannot override a ledger hash lookup", func(t *testing.T) {
+		params, err := json.Marshal(map[string]any{
+			"ledger_hash": hashStr, "LEDGER_INDEX": []int{}, "FULL": true,
+		})
+		require.NoError(t, err)
+		result, rpcErr := method.Handle(ctx, params)
+		require.Nil(t, rpcErr)
+		assert.Contains(t, resultToMap(t, result), "ledger_hash")
+	})
+
 	t.Run("Invalid hash - too long", func(t *testing.T) {
 		params := map[string]any{
 			"ledger_hash": "DEADBEEF" + hashStr,
