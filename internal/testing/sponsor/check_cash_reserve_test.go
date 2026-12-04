@@ -17,11 +17,13 @@ func TestCheckCashReleasesSponsoredCreatorLine(t *testing.T) {
 		name             string
 		casherSponsors   bool
 		sponsorsCheck    bool
+		createCasherLine bool
 		casherOwnerCount uint32
 	}{
 		{name: "other", casherOwnerCount: 1},
 		{name: "casherSponsorsLine", casherSponsors: true, casherOwnerCount: 2},
 		{name: "casherSponsorsLineAndCheck", casherSponsors: true, sponsorsCheck: true, casherOwnerCount: 2},
+		{name: "casherSponsorsLineAndCreatesOwnLine", casherSponsors: true, createCasherLine: true, casherOwnerCount: 1},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			env, creator, casher, issuer, other := sponsorEnv(t)
@@ -29,7 +31,9 @@ func TestCheckCashReleasesSponsoredCreatorLine(t *testing.T) {
 			env.Close()
 
 			require.Equal(t, "tesSUCCESS", env.Submit(trustsettx.NewTrustSet(creator.Address, tx.NewIssuedAmountFromFloat64(100, "USD", issuer.Address))).Code)
-			require.Equal(t, "tesSUCCESS", env.Submit(trustsettx.NewTrustSet(casher.Address, tx.NewIssuedAmountFromFloat64(100, "USD", issuer.Address))).Code)
+			if !testCase.createCasherLine {
+				require.Equal(t, "tesSUCCESS", env.Submit(trustsettx.NewTrustSet(casher.Address, tx.NewIssuedAmountFromFloat64(100, "USD", issuer.Address))).Code)
+			}
 			env.Close()
 			env.PayIOU(issuer, creator, issuer, "USD", 50)
 			env.Close()
@@ -81,7 +85,12 @@ func TestCheckCashReleasesSponsoredCreatorLine(t *testing.T) {
 			casherAfter := accountState(t, env, casher)
 			require.Equal(t, casherBefore.Sequence+1, casherAfter.Sequence)
 			require.Equal(t, casherBefore.Balance-result.Fee, casherAfter.Balance)
-			require.Equal(t, testCase.casherOwnerCount, casherAfter.OwnerCount)
+			expectedOwnerCount := casherBefore.OwnerCount
+			if testCase.createCasherLine {
+				expectedOwnerCount++
+			}
+			require.Equal(t, expectedOwnerCount, casherAfter.OwnerCount)
+			require.True(t, env.TrustLineExists(casher, issuer, "USD"))
 			require.Equal(t, uint32(0), accountState(t, env, lineSponsor).SponsoringOwnerCount)
 			creatorAfter := accountState(t, env, creator)
 			require.Equal(t, creatorBefore.Balance, creatorAfter.Balance)

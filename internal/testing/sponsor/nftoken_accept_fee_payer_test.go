@@ -88,12 +88,17 @@ func TestNFTokenAcceptBuyOfferFeePaidByBuyer(t *testing.T) {
 }
 
 func TestNFTokenAcceptReleasesSponsoredBuyerLine(t *testing.T) {
-	for _, acceptedBy := range []string{"buyer", "seller"} {
+	for _, acceptedBy := range []string{"buyer", "seller", "broker"} {
 		t.Run(acceptedBy, func(t *testing.T) {
 			env, buyer, seller, issuer, other := sponsorEnv(t)
+			submitter := buyer
 			lineSponsor := other
-			if acceptedBy == "seller" {
+			switch acceptedBy {
+			case "seller":
+				submitter = seller
 				lineSponsor = seller
+			case "broker":
+				submitter = other
 			}
 			require.Equal(t, "tesSUCCESS", env.Submit(trustsettx.NewTrustSet(buyer.Address, tx.NewIssuedAmountFromFloat64(100, "USD", issuer.Address))).Code)
 			require.Equal(t, "tesSUCCESS", env.Submit(trustsettx.NewTrustSet(seller.Address, tx.NewIssuedAmountFromFloat64(100, "USD", issuer.Address))).Code)
@@ -112,25 +117,22 @@ func TestNFTokenAcceptReleasesSponsoredBuyerLine(t *testing.T) {
 			jtx.RequireTxSuccess(t, env.Submit(nft.NFTokenMint(seller, 0).Transferable().Build()))
 			env.Close()
 			price := tx.NewIssuedAmountFromFloat64(50, "USD", issuer.Address)
-			var accept tx.Transaction
-			if acceptedBy == "buyer" {
-				offerID := nft.GetOfferIndex(env, seller)
+			accept := nft.NFTokenAcceptOffer(submitter)
+			if acceptedBy != "seller" {
+				accept.SellOffer(nft.GetOfferIndex(env, seller))
 				jtx.RequireTxSuccess(t, env.Submit(nft.NFTokenCreateSellOffer(seller, tokenIDHex, price).Build()))
-				accept = nft.NFTokenAcceptSellOffer(buyer, offerID).Build()
-			} else {
-				offerID := nft.GetOfferIndex(env, buyer)
+			}
+			if acceptedBy != "buyer" {
+				accept.BuyOffer(nft.GetOfferIndex(env, buyer))
 				jtx.RequireTxSuccess(t, env.Submit(nft.NFTokenCreateBuyOffer(buyer, tokenIDHex, price, seller).Build()))
-				accept = nft.NFTokenAcceptBuyOffer(seller, offerID).Build()
 			}
 			env.Close()
 
-			submitter := buyer
-			if acceptedBy == "seller" {
-				submitter = seller
-			}
 			buyerBefore := accountState(t, env, buyer)
 			submitterBefore := accountState(t, env, submitter)
-			result := env.Submit(accept)
+			require.Equal(t, uint32(1), buyerBefore.SponsoredOwnerCount)
+			require.Equal(t, uint32(1), accountState(t, env, lineSponsor).SponsoringOwnerCount)
+			result := env.Submit(accept.Build())
 
 			require.Equal(t, ter.TesSUCCESS, result.Result)
 			require.Equal(t, "tesSUCCESS", result.Metadata.TransactionResult.String())
@@ -141,7 +143,7 @@ func TestNFTokenAcceptReleasesSponsoredBuyerLine(t *testing.T) {
 			require.False(t, env.TrustLineExists(buyer, issuer, "USD"))
 			buyerAfter := accountState(t, env, buyer)
 			releasedObjects := uint32(1)
-			if acceptedBy == "seller" {
+			if acceptedBy != "buyer" {
 				releasedObjects = 2
 			}
 			require.Equal(t, buyerBefore.OwnerCount-releasedObjects, buyerAfter.OwnerCount)
