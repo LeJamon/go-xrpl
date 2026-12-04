@@ -1,6 +1,8 @@
 package nftoken
 
 import (
+	"math"
+
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
@@ -152,6 +154,9 @@ func accountSendIOU(
 // funds went negative, which catches a payer unable to cover the transfer rate.
 // Funds read zero on a frozen line, so a frozen negative balance passes.
 func payIssuedAmount(ctx *tx.ApplyContext, from, to [20]byte, amount tx.Amount) ter.Result {
+	if amount.Signum() < 0 {
+		return ter.TecINTERNAL
+	}
 	if amount.IsMPT() {
 		id, err := mptutil.DecodeID(amount.MPTIssuanceID())
 		if err != nil {
@@ -159,6 +164,35 @@ func payIssuedAmount(ctx *tx.ApplyContext, from, to [20]byte, amount tx.Amount) 
 		}
 		units, ok := amount.MPTRaw()
 		if !ok {
+			raw, hasRaw := amount.RawMPTValue()
+			if !hasRaw || raw.Negative || from != mptutil.Issuer(id) {
+				return ter.TefEXCEPTION
+			}
+			issuance, _, result := mptutil.ReadIssuance(ctx.View, id)
+			if result != ter.TesSUCCESS {
+				return result
+			}
+
+			// Rippled narrows the historical wire value to int64 before its
+			// issuer-side MaximumAmount check. Match that release-build path.
+			sendAmount := int64(raw.Magnitude)
+			maximum := int64(mptutil.MaximumAmount(issuance))
+			if sendAmount > maximum || issuance.OutstandingAmount > uint64(maximum)-uint64(sendAmount) {
+				return ter.TecPATH_DRY
+			}
+			rules := ctx.View.Rules()
+			mptokensV2 := rules != nil && rules.MPTokensV2Enabled()
+			if mptokensV2 && issuance.OutstandingAmount > math.MaxUint64-uint64(sendAmount) {
+				return ter.TecPATH_DRY
+			}
+
+			holding, _, result := mptutil.ReadHolding(ctx.View, id, to)
+			if result != ter.TesSUCCESS {
+				return result
+			}
+			if mptokensV2 && holding.MPTAmount > math.MaxUint64-uint64(sendAmount) {
+				return ter.TecINTERNAL
+			}
 			return ter.TefEXCEPTION
 		}
 		if _, result := mptutil.Send(ctx.View, id, from, to, units, false, false); result != ter.TesSUCCESS {
