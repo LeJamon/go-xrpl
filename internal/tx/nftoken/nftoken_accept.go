@@ -144,7 +144,6 @@ func (n *NFTokenAcceptOffer) executeBrokeredMode(ctx *tx.ApplyContext, accountID
 	nftIssuerID := getNFTIssuer(sellOffer.NFTokenID)
 
 	if !buyIsXRP {
-		// IOU brokered payment path
 		buyAmount := buyOffer.Amount
 
 		// Step 1: Pay broker fee
@@ -274,7 +273,6 @@ func (n *NFTokenAcceptOffer) acceptNFTokenSellOfferDirect(ctx *tx.ApplyContext, 
 	_ = tx.AdjustOwnerCount(ctx.View, sellerID, -1)
 
 	if !sellOffer.Amount.IsNative() {
-		// IOU payment path
 		sellAmount := sellOffer.Amount
 
 		// Calculate issuer cut for transfer fee
@@ -358,7 +356,6 @@ func (n *NFTokenAcceptOffer) acceptNFTokenBuyOfferDirect(ctx *tx.ApplyContext, a
 	_ = tx.AdjustOwnerCount(ctx.View, buyerID, -1)
 
 	if !buyOffer.Amount.IsNative() {
-		// IOU payment path: buyer pays seller via trust lines
 		buyAmount := buyOffer.Amount
 
 		// Calculate issuer cut for transfer fee
