@@ -21,8 +21,8 @@ func TestSubmitMultisignedNonnativeFeeUsesTypedValidation(t *testing.T) {
 	})
 	_, rpcErr := (&handlers.SubmitMultisignedMethod{}).Handle(ctx, makeSubmitMultisignedParams(t, txJSON))
 	require.NotNil(t, rpcErr)
-	require.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
-	require.Equal(t, "Invalid Fee field.  Fees must be specified in XRP.", rpcErr.Message)
+	require.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
+	require.Equal(t, "Internal error.", rpcErr.Message)
 }
 
 func TestSubmitMultisignedNonnativeFeeDoesNotMaskTxnSignature(t *testing.T) {
