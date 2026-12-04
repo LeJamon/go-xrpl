@@ -51,7 +51,7 @@ func newLedgerRequestMock() *ledgerRequestMock {
 func TestLedgerRequest_ServesLocalLedgerByHash(t *testing.T) {
 	var hash [32]byte
 	hash[0], hash[31] = 0xAB, 0xCD
-	lr := &mockLedgerReader{seq: 5, hash: hash, closed: true, validated: true, totalDrops: 99000000, closeTime: 776000030}
+	lr := &mockLedgerReader{seq: 5, hash: hash, closed: true, validated: true, totalDrops: 99000000, closeTime: 776000030, closeFlags: 1}
 
 	mock := newLedgerRequestMock()
 	mock.byHash = map[[32]byte]types.LedgerReader{hash: lr}
@@ -73,8 +73,17 @@ func TestLedgerRequest_ServesLocalLedgerByHash(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, strings.ToUpper(hex.EncodeToString(hash[:])), ledger["ledger_hash"])
 	assert.Equal(t, "5", ledger["ledger_index"])
+	assert.Equal(t, true, ledger["close_time_estimated"])
+	for _, key := range []string{"accepted", "seqNum", "totalCoins"} {
+		assert.NotContains(t, ledger, key)
+	}
 	assert.Equal(t, "2024-Aug-03 11:33:50.000000000 UTC", ledger["close_time_human"])
 	assert.Equal(t, "2024-08-03T11:33:50Z", ledger["close_time_iso"])
+	ctx.ApiVersion = types.ApiVersion2
+	result, rpcErr = (&handlers.LedgerRequestMethod{}).Handle(ctx,
+		json.RawMessage(`{"ledger_hash":"`+hex.EncodeToString(hash[:])+`"}`))
+	require.Nil(t, rpcErr)
+	assert.Equal(t, uint32(5), result.(map[string]any)["ledger"].(map[string]any)["ledger_index"])
 }
 
 func TestLedgerRequest_ServesLocalLedgerByIndex(t *testing.T) {
@@ -226,7 +235,7 @@ func TestLedgerRequest_AcquiringReferenceReturnsLgrNotFound(t *testing.T) {
 	assert.Equal(t, acquiring, resp["acquiring"])
 }
 
-func TestLedgerRequest_NotFoundWithoutSubsystem(t *testing.T) {
+func TestLedgerRequest_NotReadyWithoutSubsystem(t *testing.T) {
 	var hash [32]byte
 	hash[0] = 0x77
 	mock := newLedgerRequestMock()
@@ -241,7 +250,8 @@ func TestLedgerRequest_NotFoundWithoutSubsystem(t *testing.T) {
 		json.RawMessage(`{"ledger_hash":"`+hex.EncodeToString(hash[:])+`"}`))
 	assert.Nil(t, result)
 	require.NotNil(t, rpcErr)
-	assert.Equal(t, rpcerrors.RpcLGR_NOT_FOUND, rpcErr.Code)
+	assert.Equal(t, rpcerrors.RpcNOT_READY, rpcErr.Code)
+	assert.Equal(t, "findCreate failed to return an inbound ledger", rpcErr.Message)
 }
 
 func TestLedgerRequest_ValidatedLedgerFreshness(t *testing.T) {
@@ -445,6 +455,7 @@ func TestLedgerRequest_IndexSignedConversion(t *testing.T) {
 			require.NotNil(t, rpcErr)
 			assert.Equal(t, test.wantCode, rpcErr.Code)
 			assert.Equal(t, test.wantToken, rpcErr.ErrorString)
+			assert.Equal(t, test.wantCode == rpcerrors.RpcINTERNAL, rpcErr.IsHandlerException())
 			assert.Equal(t, test.wantMsg, rpcErr.Message)
 		})
 	}

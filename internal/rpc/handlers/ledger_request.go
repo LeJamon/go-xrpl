@@ -1,53 +1,15 @@
 package handlers
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"math"
-	"strconv"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
-	"github.com/LeJamon/go-xrpl/protocol"
 )
-
-// ledgerInfoJSON renders the closed-ledger header fields shared by the `ledger`
-// and `ledger_request` RPCs, mirroring rippled's LedgerFill at info level 0
-// (LedgerToJson.cpp fillJson).
-func ledgerInfoJSON(l types.LedgerReader) map[string]any {
-	hash := l.Hash()
-	parent := l.ParentHash()
-	txHash, stateHash := ledgerMapHashes(l)
-	closeTimeSec := l.CloseTime()
-	seqStr := strconv.FormatUint(uint64(l.Sequence()), 10)
-
-	result := map[string]any{
-		"accepted":              true,
-		"account_hash":          strings.ToUpper(hex.EncodeToString(stateHash[:])),
-		"close_flags":           l.CloseFlags(),
-		"close_time":            closeTimeSec,
-		"close_time_resolution": l.CloseTimeResolution(),
-		"closed":                l.IsClosed(),
-		"ledger_hash":           strings.ToUpper(hex.EncodeToString(hash[:])),
-		"ledger_index":          seqStr,
-		"parent_close_time":     l.ParentCloseTime(),
-		"parent_hash":           strings.ToUpper(hex.EncodeToString(parent[:])),
-		"seqNum":                seqStr,
-		"totalCoins":            strconv.FormatUint(l.TotalDrops(), 10),
-		"total_coins":           strconv.FormatUint(l.TotalDrops(), 10),
-		"transaction_hash":      strings.ToUpper(hex.EncodeToString(txHash[:])),
-	}
-	if closeTimeSec > 0 {
-		closeTime := protocol.FromRippleTime(uint32(closeTimeSec))
-		result["close_time_human"] = protocol.FormatCloseTimeHuman(closeTime)
-		result["close_time_iso"] = protocol.FormatCloseTimeISO(closeTime)
-	}
-	return result
-}
 
 // LedgerRequestMethod handles the ledger_request RPC method: it returns a
 // locally-available ledger, or triggers acquisition of a missing one from
@@ -63,6 +25,7 @@ func ledgerInfoJSON(l types.LedgerReader) map[string]any {
 type LedgerRequestMethod struct{ adminHandler }
 
 func (m *LedgerRequestMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
+	setLoadHeavy(ctx)
 	probe := map[string]json.RawMessage{}
 	if params != nil {
 		if err := json.Unmarshal(params, &probe); err != nil {
@@ -85,27 +48,15 @@ func (m *LedgerRequestMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 	var targetSeq uint32
 
 	if hasHash {
-		var hashString string
-		if err := json.Unmarshal(rawHash, &hashString); err != nil || !isJSONString(rawHash) {
+		var ok bool
+		targetHash, ok = tryParseHex256(rawHash)
+		if !ok {
 			return nil, rpcerrors.RpcErrorExpectedField("ledger_hash", "hex string")
-		}
-		// JsonCpp's asString() truncates at an embedded NUL before
-		// BaseUInt::parseFromStringView validates the hash. Preserve that
-		// behavior for JSON strings containing \u0000.
-		if nul := strings.IndexByte(hashString, 0); nul >= 0 {
-			hashString = hashString[:nul]
-		}
-		if hashString != "0" {
-			hb, err := hex.DecodeString(hashString)
-			if err != nil || len(hb) != 32 {
-				return nil, rpcerrors.RpcErrorExpectedField("ledger_hash", "hex string")
-			}
-			copy(targetHash[:], hb)
 		}
 
 		l, err := getLedgerByHashContext(ctx.Context, ctx.Services.Ledger(), targetHash)
 		if err == nil && l != nil {
-			return ledgerRequestSuccess(l), nil
+			return ledgerRequestSuccess(l, ctx.ApiVersion), nil
 		}
 		if err != nil && !errors.Is(err, svcerr.ErrLedgerNotFound) {
 			return nil, rpcInternalError("ledger_request: hash lookup failed", err)
@@ -128,7 +79,7 @@ func (m *LedgerRequestMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 		// so a negative index wraps before the bounds checks. Values outside
 		// JsonCpp's signed-int range throw and become internal errors.
 		if idx < math.MinInt32 || idx > math.MaxInt32 {
-			return nil, rpcerrors.RpcErrorInternal()
+			return nil, rpcerrors.RpcErrorHandlerException()
 		}
 		targetSeq = uint32(int32(idx))
 		if targetSeq >= validatedSeq {
@@ -139,13 +90,11 @@ func (m *LedgerRequestMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 		}
 
 		if l, err := ledger.GetLedgerBySequence(targetSeq); err == nil && l != nil {
-			return ledgerRequestSuccess(l), nil
+			return ledgerRequestSuccess(l, ctx.ApiVersion), nil
 		}
 	}
 
-	// Not local — trigger (or join) a generic acquisition from peers. When no
-	// acquisition subsystem is wired (standalone / RPC-only) the ledger is
-	// simply reported as not found, matching rippled's standalone fallback.
+	// Start or join acquisition when the ledger is missing locally.
 	if ctx.Services.RequestLedger() != nil {
 		if acquiring, started, reference := ctx.Services.RequestLedger()(targetHash, targetSeq); started {
 			if reference {
@@ -164,14 +113,14 @@ func (m *LedgerRequestMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 		}
 	}
 
-	return nil, rpcerrors.RpcErrorLgrNotFound("Ledger not found")
+	return nil, rpcerrors.RpcErrorNotReady("findCreate failed to return an inbound ledger")
 }
 
 // ledgerRequestSuccess builds the success response for a locally-available
 // ledger: {ledger_index, ledger} per rippled doLedgerRequest.
-func ledgerRequestSuccess(l types.LedgerReader) map[string]any {
+func ledgerRequestSuccess(l types.LedgerReader, apiVersion int) map[string]any {
 	return map[string]any{
 		"ledger_index": l.Sequence(),
-		"ledger":       ledgerInfoJSON(l),
+		"ledger":       buildLedgerSummaryJSON(l, l.IsClosed(), apiVersion),
 	}
 }

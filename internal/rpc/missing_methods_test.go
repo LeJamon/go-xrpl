@@ -293,13 +293,13 @@ func TestLedgerRequestMethod(t *testing.T) {
 		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
 	})
 
-	t.Run("Not found and no acquisition subsystem returns lgrNotFound", func(t *testing.T) {
+	t.Run("Not found and no acquisition subsystem returns notReady", func(t *testing.T) {
 		// The all-zero hash is absent from the mock and no RequestLedger is wired.
 		result, rpcErr := method.Handle(newCtx(), json.RawMessage(
 			`{"ledger_hash":"`+strings.Repeat("0", 64)+`"}`))
 		assert.Nil(t, result)
 		require.NotNil(t, rpcErr)
-		assert.Equal(t, rpcerrors.RpcLGR_NOT_FOUND, rpcErr.Code)
+		assert.Equal(t, rpcerrors.RpcNOT_READY, rpcErr.Code)
 	})
 
 	t.Run("RequiredRole is Admin", func(t *testing.T) {
