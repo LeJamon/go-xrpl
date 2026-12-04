@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"math"
 	"strings"
 
@@ -34,26 +32,16 @@ type transactionPreprocessOptions struct {
 	signatureTarget    string
 }
 
-func decodeTransactionJSON(raw json.RawMessage, target any) error {
+func decodeTransactionJSON(raw json.RawMessage) (map[string]any, *rpcerrors.RpcError) {
+	value, _, err := types.ParseJSONValue(raw)
+	fields, ok := value.(map[string]any)
+	if err != nil || !ok {
+		return nil, rpcerrors.RpcErrorExpectedField("tx_json", "object")
+	}
 	if bytes.Contains(raw, []byte(`\u0000`)) {
-		value, _, err := types.ParseJSONValue(raw)
-		if err != nil {
-			return err
-		}
-		raw, err = json.Marshal(truncateJSONStrings(value))
-		if err != nil {
-			return err
-		}
+		truncateJSONStrings(fields)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	if err := decoder.Decode(target); err != nil {
-		return err
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return errors.New("expected a single transaction JSON value")
-	}
-	return nil
+	return fields, nil
 }
 
 func truncateJSONStrings(value any) any {

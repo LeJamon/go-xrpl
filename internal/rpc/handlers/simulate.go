@@ -91,9 +91,9 @@ func (m *SimulateMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (
 			return nil, rpcInternalError("simulate: decoded transaction JSON failed", err)
 		}
 	}
-	var txJsonMap map[string]any
-	if err := decodeTransactionJSON(requestJSON, &txJsonMap); err != nil || txJsonMap == nil {
-		return nil, rpcerrors.RpcErrorExpectedField("tx_json", "object")
+	txJsonMap, parseErr := decodeTransactionJSON(requestJSON)
+	if parseErr != nil {
+		return nil, parseErr
 	}
 
 	// Basic sanity checks for transaction shape (matching rippled getTxJsonFromParams).

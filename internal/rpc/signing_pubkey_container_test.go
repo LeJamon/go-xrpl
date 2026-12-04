@@ -11,6 +11,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMultisigningRequiresTransactionObject(t *testing.T) {
+	ctx := signingEnabledContext(&types.RpcContext{
+		Context: context.Background(), ApiVersion: types.ApiVersion1,
+		Services: newSubmitTestServices(newMockLedgerServiceSubmit()),
+	})
+	for _, value := range []any{nil, "Payment", []any{}} {
+		params, err := json.Marshal(map[string]any{"account": validAccountAddress, "tx_json": value})
+		require.NoError(t, err)
+		for _, handler := range []types.MethodHandler{&handlers.SignForMethod{}, &handlers.SubmitMultisignedMethod{}} {
+			_, rpcErr := handler.Handle(ctx, params)
+			require.NotNil(t, rpcErr)
+			require.Equal(t, "Invalid field 'tx_json', not object.", rpcErr.Message)
+		}
+	}
+}
+
 func TestMultiSigningArrayOrObjectSigningPubKeyReturnsInternal(t *testing.T) {
 	for name, value := range map[string]any{
 		"array":  []any{},

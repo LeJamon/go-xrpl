@@ -479,14 +479,11 @@ func signTransactionJSON(rpcCtx *types.RpcContext, rawParams json.RawMessage, fi
 	}
 
 	// Parse the transaction JSON
-	var txValue any
-	if err := decodeTransactionJSON(txJSON, &txValue); err != nil {
-		return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid tx_json: %v", err))
+	txMap, parseErr := decodeTransactionJSON(txJSON)
+	if parseErr != nil {
+		return nil, parseErr
 	}
-	txMap, ok := txValue.(map[string]any)
-	if !ok {
-		return nil, rpcerrors.RpcErrorExpectedField("tx_json", "object")
-	}
+
 	// signature_target directs the signature into a nested inner object instead
 	// of the top level. CounterpartySignature and SponsorSignature are the only
 	// valid targets, matching rippled TransactionSign.cpp.

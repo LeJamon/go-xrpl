@@ -3,7 +3,6 @@ package handlers
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strconv"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
@@ -39,9 +38,9 @@ func (m *SubmitMultisignedMethod) Handle(ctx *types.RpcContext, params json.RawM
 	rules := transactionRulesForContext(ctx)
 
 	// Parse the transaction JSON
-	var txMap map[string]any
-	if err := decodeTransactionJSON(request.TxJson, &txMap); err != nil {
-		return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid tx_json: %v", err))
+	txMap, parseErr := decodeTransactionJSON(request.TxJson)
+	if parseErr != nil {
+		return nil, parseErr
 	}
 
 	// --- checkMultiSignFields (rippled TransactionSign.cpp:1032-1057) ---
