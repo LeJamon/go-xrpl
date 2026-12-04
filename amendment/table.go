@@ -30,14 +30,8 @@ type Table struct {
 	// upVoted tracks amendments explicitly voted for by the operator
 	upVoted map[[32]byte]bool
 
-	// names retains the persisted display name for unknown amendment IDs. The
-	// state maps below remain the source of record presence.
+	// names also retains unnamed amendments first seen in a validated majority.
 	names map[[32]byte]string
-
-	// records tracks default-down amendment states materialized by validated
-	// majority processing. Unlike a live majority snapshot, these records remain
-	// addressable after the amendment loses majority.
-	records map[[32]byte]bool
 
 	// unsupportedEnabled is set once an amendment this build does not support
 	// becomes enabled. Cached counterpart of HasUnsupportedEnabled.
@@ -83,7 +77,6 @@ func NewTable() *Table {
 		vetoed:  make(map[[32]byte]bool),
 		upVoted: make(map[[32]byte]bool),
 		names:   make(map[[32]byte]string),
-		records: make(map[[32]byte]bool),
 	}
 }
 
@@ -279,7 +272,7 @@ func (t *Table) Features() []*Feature {
 			feature.Name = name
 		}
 	}
-	ids := make(map[[32]byte]struct{}, len(t.enabled)+len(t.vetoed)+len(t.upVoted)+len(t.records))
+	ids := make(map[[32]byte]struct{}, len(t.enabled)+len(t.vetoed)+len(t.upVoted)+len(t.names))
 	for id := range t.enabled {
 		ids[id] = struct{}{}
 	}
@@ -289,7 +282,7 @@ func (t *Table) Features() []*Feature {
 	for id := range t.upVoted {
 		ids[id] = struct{}{}
 	}
-	for id := range t.records {
+	for id := range t.names {
 		ids[id] = struct{}{}
 	}
 	for id := range ids {
@@ -315,7 +308,7 @@ func (t *Table) hasRecordLocked(featureID [32]byte) bool {
 	_, enabled := t.enabled[featureID]
 	_, vetoed := t.vetoed[featureID]
 	_, upVoted := t.upVoted[featureID]
-	_, record := t.records[featureID]
+	_, record := t.names[featureID]
 	return enabled || vetoed || upVoted || record
 }
 
@@ -489,15 +482,14 @@ func (t *Table) DoValidatedLedger(seq uint32, enabled map[[32]byte]bool, majorit
 	var earliest uint32
 	haveEarliest := false
 	for hash, closeTime := range majorities {
-		feature := FeatureByID(hash)
-		if (feature == nil || feature.Supported != SupportedYes) && !t.hasRecordLocked(hash) {
-			t.records[hash] = true
-		}
 		if t.enabled[hash] {
 			continue
 		}
 		if isSupported(hash) {
 			continue
+		}
+		if _, seen := t.names[hash]; !seen {
+			t.names[hash] = ""
 		}
 		if !haveEarliest || closeTime < earliest {
 			earliest = closeTime
@@ -540,9 +532,6 @@ func (t *Table) Clone() *Table {
 	}
 	for id, name := range t.names {
 		clone.names[id] = name
-	}
-	for id := range t.records {
-		clone.records[id] = true
 	}
 	clone.unsupportedEnabled = t.unsupportedEnabled
 	clone.blocked = t.blocked
