@@ -615,11 +615,10 @@ type NodeStoreCounts struct {
 	WriteBytes uint64 // node_written_bytes
 }
 
-// RPCDiagnostics records handler execution after admission and exposes an
-// immutable point-in-time snapshot. The finish callback receives true only
-// when the handler panicked; ordinary RPC error results are completed calls.
+// RPCDiagnostics records admitted handler calls. The finish callback receives
+// true when the handler panics or returns a handler exception.
 type RPCDiagnostics interface {
-	Start(method string) (finish func(panicked bool))
+	Start(method string) (finish func(exception bool))
 	Snapshot() RPCDiagnosticsSnapshot
 }
 

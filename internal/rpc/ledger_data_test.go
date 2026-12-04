@@ -372,6 +372,7 @@ func TestLedgerDataLimitClamping(t *testing.T) {
 		assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
 		assert.Equal(t, "internal", rpcErr.ErrorString)
 		assert.Equal(t, "internal", rpcErr.Type)
+		assert.True(t, rpcErr.IsHandlerException())
 	})
 
 	t.Run("Limit above signed 32-bit range is an internal error", func(t *testing.T) {
@@ -384,6 +385,7 @@ func TestLedgerDataLimitClamping(t *testing.T) {
 		assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
 		assert.Equal(t, "internal", rpcErr.ErrorString)
 		assert.Equal(t, "internal", rpcErr.Type)
+		assert.True(t, rpcErr.IsHandlerException())
 	})
 }
 

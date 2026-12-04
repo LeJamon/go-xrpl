@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
+	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/subscription"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
@@ -70,6 +71,30 @@ func TestTransportConstructorsShareInjectedResourceManager(t *testing.T) {
 	require.NotNil(t, defaultHTTP.resourceManager)
 	require.NotNil(t, defaultWS.resourceManager)
 	require.NotSame(t, defaultHTTP.resourceManager, defaultWS.resourceManager)
+}
+
+func TestLedgerDataLimitHandlerExceptionCharge(t *testing.T) {
+	diagnostics := NewRPCDiagnostics()
+	mock := &ledgerDataMock{mockLedgerService: newMockLedgerService()}
+	server := NewServer(ServerOptions{
+		Timeout: time.Second,
+		Services: types.NewTestServiceGraph(&types.ServiceContainer{
+			Ledger:         mock,
+			RPCDiagnostics: diagnostics,
+		}),
+		ResourceManager: resource.NewManager(nil, nil),
+		Registry: mustTestMethodRegistry(t, map[string]types.MethodHandler{
+			"ledger_data": &handlers.LedgerDataMethod{},
+		}),
+	})
+
+	response := postTransportRegressionRequest(t, server, `{"method":"ledger_data","params":[{"ledger_index":"current","limit":2147483648}]}`)
+	assert.Equal(t, "internal", decodeEnvelope(t, response.Body.Bytes())["error"])
+	assert.Equal(t, uint32(resource.FeeExceptionRPC().Cost()/resource.DecayWindowSeconds), transportRegressionLocalBalance(t, server.resourceManager))
+	stats := diagnostics.Snapshot().Methods["ledger_data"]
+	assert.Equal(t, uint64(1), stats.Started)
+	assert.Equal(t, uint64(0), stats.Finished)
+	assert.Equal(t, uint64(1), stats.Errored)
 }
 
 func TestRPCConstructorsUseExplicitDependencies(t *testing.T) {
