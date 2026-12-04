@@ -47,11 +47,8 @@ type AccountInfoResult struct {
 	Index             [32]byte // SLE key (keylet hash)
 }
 
-// parseDirMarker decodes the resume marker shared by account_lines,
-// account_offers and account_channels: "<entryKey>,<ownerNode>" — last entry's
-// ledger key ("0" for the zero key) plus the owner-directory page it sat on,
-// optionally prefixed with '+'. Empty means start from the beginning;
-// malformed yields svcerr.ErrInvalidMarker.
+// The marker contains the last entry's key and a decimal page hint.
+// The zero key can be written as "0", and the hint may start with '+'.
 func parseDirMarker(marker string) (afterKey [32]byte, page uint64, present bool, err error) {
 	if marker == "" {
 		return afterKey, 0, false, nil
