@@ -369,6 +369,28 @@ func TestSignatureTargetCredentialPrecedenceAndJsonCppCoercion(t *testing.T) {
 	})
 }
 
+func TestSignForSigningPubKeyConversion(t *testing.T) {
+	for _, test := range []struct {
+		value   string
+		message string
+	}{
+		{`null`, "Missing field 'secret'."},
+		{`"\u0000suffix"`, "Missing field 'secret'."},
+		{`true`, "When multi-signing 'tx_json.SigningPubKey' must be empty."},
+		{`[]`, "Internal error."},
+		{`{}`, "Internal error."},
+	} {
+		t.Run(test.value, func(t *testing.T) {
+			params := json.RawMessage(`{"account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","tx_json":{"Sequence":1,"SigningPubKey":` + test.value + `}}`)
+			_, rpcErr := (&handlers.SignForMethod{}).Handle(signingEnabledContext(&types.RpcContext{
+				Context: context.Background(), ApiVersion: types.ApiVersion1,
+			}), params)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, test.message, rpcErr.Message)
+		})
+	}
+}
+
 func TestSignFor_RejectsTopLevelTxnSignature(t *testing.T) {
 	handler := &handlers.SignForMethod{}
 	ctx := &types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1}

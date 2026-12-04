@@ -504,17 +504,8 @@ func signTransactionJSON(rpcCtx *types.RpcContext, rawParams json.RawMessage, fi
 	// belongs to the counterparty, so account and secret need not correspond:
 	// the caller's Account (the primary signer) is the source and its ownership
 	// is not checked.
-	if _, ok := txMap["TransactionType"]; !ok {
-		return nil, rpcerrors.RpcErrorMissingField("tx_json.TransactionType")
-	}
-
-	txAccountValue, accountPresent := txMap["Account"]
-	if !accountPresent {
-		return nil, rpcerrors.RpcErrorSrcActMissing("Missing field 'tx_json.Account'.")
-	}
-	txAccount, ok := txAccountValue.(string)
-	if !ok || !types.IsValidClassicAddress(txAccount) {
-		return nil, rpcerrors.RpcErrorSrcActMalformed("Invalid field 'tx_json.Account'.")
+	if rpcErr := validateSigningTxJSONShape(txMap); rpcErr != nil {
+		return nil, rpcErr
 	}
 	if rpcErr := rejectOnlineSigningWithoutCurrentLedger(services, offline, apiVersion); rpcErr != nil {
 		return nil, rpcErr
@@ -522,7 +513,7 @@ func signTransactionJSON(rpcCtx *types.RpcContext, rawParams json.RawMessage, fi
 	if rpcErr := rejectSigningWhenLoaded(services, rpcCtx.Role.IsUnlimited()); rpcErr != nil {
 		return nil, rpcErr
 	}
-	srcAddress := txAccount
+	srcAddress := txMap["Account"].(string)
 	var sourceAccountInfo *types.AccountInfo
 
 	// Fill in missing fields if not offline. Order matches rippled's
@@ -612,7 +603,7 @@ func signTransactionJSON(rpcCtx *types.RpcContext, rawParams json.RawMessage, fi
 		return nil, rpcErrorAlreadyMultisigned()
 	}
 	if !signatureTargetPresent && !offline {
-		authorizationAccount := txAccount
+		authorizationAccount := srcAddress
 		delegatePresent := false
 		if delegateValue, present := txMap["Delegate"]; present {
 			delegatePresent = true

@@ -157,6 +157,10 @@ func jsonCppStringValue(raw json.RawMessage) (string, *rpcerrors.RpcError) {
 	if err != nil {
 		return "", rpcerrors.RpcErrorInvalidParams("")
 	}
+	return jsonCppString(value)
+}
+
+func jsonCppString(value any) (string, *rpcerrors.RpcError) {
 	switch value := value.(type) {
 	case nil:
 		return "", nil

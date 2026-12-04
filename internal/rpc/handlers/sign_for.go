@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"math"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
@@ -70,8 +70,8 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 			if !ok {
 				return nil, rpcerrors.RpcErrorMissingField("tx_json.NetworkID")
 			}
-			if n, ok := integralNetworkID(v); !ok || n != networkID {
-				return nil, rpcerrors.RpcErrorInvalidField("tx_json.NetworkID")
+			if rpcErr := checkSigningNetworkID(v, networkID); rpcErr != nil {
+				return nil, rpcErr
 			}
 		}
 	}
@@ -85,10 +85,8 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 		return nil, rpcerrors.RpcErrorMissingField("tx_json.Sequence")
 	}
 	if !signatureTargetPresent {
-		signingPubKey, ok := txMap["SigningPubKey"].(string)
-		if !ok || signingPubKey != "" {
-			return nil, rpcerrors.RpcErrorInvalidParams(
-				"When multi-signing 'tx_json.SigningPubKey' must be empty.")
+		if rpcErr := checkEmptySigningPubKey(txMap["SigningPubKey"]); rpcErr != nil {
+			return nil, rpcErr
 		}
 	}
 
@@ -228,36 +226,31 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 	return formatSignResult(signResult{TxMap: canonicalMap, TxBlob: txBlob}, ctx.ApiVersion), nil
 }
 
-func integralNetworkID(value any) (uint32, bool) {
-	switch number := value.(type) {
-	case json.Number:
-		parsed, err := strconv.ParseUint(string(number), 10, 32)
-		return uint32(parsed), err == nil
-	case float64:
-		if number < 0 || number > math.MaxUint32 || number != math.Trunc(number) {
-			return 0, false
-		}
-		return uint32(number), true
-	case uint32:
-		return number, true
-	case uint64:
-		if number > math.MaxUint32 {
-			return 0, false
-		}
-		return uint32(number), true
-	case int:
-		if number < 0 {
-			return 0, false
-		}
-		return uint32(number), uint64(number) <= math.MaxUint32
-	case int64:
-		if number < 0 || uint64(number) > math.MaxUint32 {
-			return 0, false
-		}
-		return uint32(number), true
-	default:
-		return 0, false
+func checkSigningNetworkID(value any, networkID uint32) *rpcerrors.RpcError {
+	// Only integer JSON tokens can equal a network ID above 1024.
+	number, ok := value.(json.Number)
+	if !ok || strings.ContainsAny(number.String(), ".eE") {
+		return rpcerrors.RpcErrorInvalidField("tx_json.NetworkID")
 	}
+	n, err := strconv.ParseInt(number.String(), 10, 64)
+	if err != nil || n < 0 {
+		return rpcerrors.RpcErrorHandlerException()
+	}
+	if uint64(n) != uint64(networkID) {
+		return rpcerrors.RpcErrorInvalidField("tx_json.NetworkID")
+	}
+	return nil
+}
+
+func checkEmptySigningPubKey(value any) *rpcerrors.RpcError {
+	key, rpcErr := jsonCppString(value)
+	if rpcErr != nil {
+		return rpcErr
+	}
+	if key != "" {
+		return rpcerrors.RpcErrorInvalidParams("When multi-signing 'tx_json.SigningPubKey' must be empty.")
+	}
+	return nil
 }
 
 func validateSignForPreConflictWithRules(txMap map[string]any, params json.RawMessage, rules *amendment.Rules) *rpcerrors.RpcError {
@@ -275,13 +268,18 @@ func validateSigningTxJSONShape(txMap map[string]any) *rpcerrors.RpcError {
 	if _, ok := txMap["TransactionType"]; !ok {
 		return rpcerrors.RpcErrorMissingField("tx_json.TransactionType")
 	}
-	account, ok := txMap["Account"].(string)
-	if !ok || !addresscodec.IsValidClassicAddress(account) {
-		if _, present := txMap["Account"]; !present {
-			return rpcerrors.RpcErrorSrcActMissing("Missing field 'tx_json.Account'.")
-		}
+	value, present := txMap["Account"]
+	if !present {
+		return rpcerrors.RpcErrorSrcActMissing("Missing field 'tx_json.Account'.")
+	}
+	account, rpcErr := jsonCppString(value)
+	if rpcErr != nil {
+		return rpcErr
+	}
+	if !addresscodec.IsValidClassicAddress(account) {
 		return rpcerrors.RpcErrorSrcActMalformed("Invalid field 'tx_json.Account'.")
 	}
+	txMap["Account"] = account
 	return nil
 }
 
