@@ -48,9 +48,7 @@ type Fault struct {
 	CreatedAt           time.Time       `json:"created_at"`
 	Evidence            json.RawMessage `json:"evidence,omitempty"`
 	Attempts            int             `json:"attempts"`
-	// Authenticated records that trusted validators reached quorum on
-	// TargetHash. Once set it is never cleared, so recovery does not depend
-	// on validations that have since expired.
+	// Authenticated preserves trust in TargetHash after live validations expire.
 	Authenticated bool `json:"authenticated,omitempty"`
 }
 
@@ -166,8 +164,6 @@ type recoveryState struct {
 	RecoveryProgress
 }
 
-// quorumWindow bounds how many recent quorum-validated ledgers are kept so a
-// replay that fails shortly after its target was validated is authenticated.
 const quorumWindow = 256
 
 type quorumLedger struct {

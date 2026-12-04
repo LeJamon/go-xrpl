@@ -63,8 +63,6 @@ type replayRepairReservation struct {
 const replayFaultOriginStateBaseRecertification = "state_base_recertification"
 const replayFaultOriginExecution = "execution"
 
-// decodeReplayEvidence treats a target that trusted validators confirmed after
-// the evidence was captured as authenticated.
 func decodeReplayEvidence(fault replayfault.Fault) (replayEvidence, error) {
 	var evidence replayEvidence
 	if err := json.Unmarshal(fault.Evidence, &evidence); err != nil {
@@ -74,9 +72,7 @@ func decodeReplayEvidence(fault replayfault.Fault) (replayEvidence, error) {
 	return evidence, nil
 }
 
-// AuthenticateReplayFault records trusted-validation quorum for seq and hash.
-// A matching unresolved fault keeps this authentication across restarts, so
-// explicit recovery does not depend on validations that later expire.
+// AuthenticateReplayFault saves trusted quorum for pending and failed replays.
 func (s *Service) AuthenticateReplayFault(seq uint32, hash [32]byte) {
 	if s.replayFaults == nil {
 		return
@@ -86,8 +82,6 @@ func (s *Service) AuthenticateReplayFault(seq uint32, hash [32]byte) {
 	}
 }
 
-// replayFaultAuthenticationMatches reads the published fault summary so an
-// asynchronous repair path can merge authentication without cloning evidence.
 func (s *Service) replayFaultAuthenticationMatches(fault replayfault.Fault) bool {
 	if s.replayFaults == nil {
 		return false
