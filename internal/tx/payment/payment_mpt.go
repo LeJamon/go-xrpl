@@ -125,6 +125,8 @@ func (p *Payment) applyMPTPayment(ctx *tx.ApplyContext) ter.Result {
 		}
 		if !isPartialPayment || maxSourceAmount > maxMPTokenAmount {
 			if senderIsIssuer {
+				// Before fixCleanup3_2_0, rippled's signed overflow could change fees
+				// or balances here. We intentionally reject these issuer payments on replay.
 				return ter.TemBAD_AMOUNT
 			}
 			return ter.TecPATH_PARTIAL
