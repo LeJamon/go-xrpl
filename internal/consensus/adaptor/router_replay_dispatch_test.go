@@ -14,8 +14,8 @@ import (
 
 func replayDispatchTestMessage() *peermanagement.InboundMessage {
 	return &peermanagement.InboundMessage{
-		PeerID: 7,
-		Type:   message.TypeReplayDeltaResponse,
+		PeerID:  7,
+		Type:    message.TypeReplayDeltaResponse,
 		Payload: []byte{0xff},
 	}
 }
