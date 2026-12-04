@@ -191,7 +191,7 @@ func (m *mockLedgerService) GetNFTSellOffers(_ context.Context, nftID [32]byte, 
 func (m *mockLedgerService) SimulateTransaction(_ tx.Transaction) (*types.SubmitResult, error) {
 	return nil, errors.New("not implemented")
 }
-func (m *mockLedgerService) GetAutofillFee(txJSON []byte, unlimited bool, mult, div int) (uint64, error) {
+func (m *mockLedgerService) GetAutofillFee(_ tx.Transaction, unlimited bool, mult, div int) (uint64, error) {
 	// Mirror the real service: networkFee capped at feeDefault*mult/div.
 	// No load in the mock, so networkFee == feeDefault == baseFee.
 	baseFee, _, _ := m.GetCurrentFees()

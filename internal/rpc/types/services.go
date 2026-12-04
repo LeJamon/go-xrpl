@@ -966,7 +966,7 @@ type TransactionSubmission interface {
 	// unlimited mirrors rippled's isUnlimited(role) carve-out: admin /
 	// identified callers skip local-only load below 4x remote. The
 	// ceiling check still applies (rippled enforces it post-scale).
-	GetAutofillFee(txJSON []byte, unlimited bool, mult, div int) (fee uint64, err error)
+	GetAutofillFee(transaction tx.Transaction, unlimited bool, mult, div int) (fee uint64, err error)
 
 	// GetAutofillSequence returns the Sequence a transaction should
 	// carry. Mirrors rippled getAutofillSequence (Simulate.cpp:37-69):

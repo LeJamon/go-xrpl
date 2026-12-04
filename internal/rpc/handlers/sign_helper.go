@@ -561,11 +561,8 @@ func signTransactionJSON(rpcCtx *types.RpcContext, rawParams json.RawMessage, fi
 			if rpcErr != nil {
 				return nil, rpcErr
 			}
-			probe, mErr := json.Marshal(txMap)
-			if mErr != nil {
-				return nil, rpcInternalError("sign: fee probe marshaling failed", mErr)
-			}
-			fee, feeErr := services.LedgerMutation().GetAutofillFee(probe, rpcCtx.Role.IsUnlimited(), feeOpts.Mult, feeOpts.Div)
+			fee, feeErr := services.LedgerMutation().GetAutofillFee(
+				parseFeeEstimate(txMap), rpcCtx.Role.IsUnlimited(), feeOpts.Mult, feeOpts.Div)
 			if feeErr != nil {
 				var hfe *svcerr.HighFeeError
 				if errors.As(feeErr, &hfe) {

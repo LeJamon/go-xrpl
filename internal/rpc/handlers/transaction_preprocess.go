@@ -41,6 +41,29 @@ func decodeTransactionJSON(raw json.RawMessage) (map[string]any, *rpcerrors.RpcE
 	return fields, nil
 }
 
+// A malformed fee estimate uses the reference fee. The request itself is validated after autofill.
+func parseFeeEstimate(request map[string]any) tx.Transaction {
+	raw, err := json.Marshal(request)
+	if err != nil {
+		return nil
+	}
+	fields, rpcErr := decodeTransactionJSON(raw)
+	if rpcErr != nil {
+		return nil
+	}
+	if _, ok := fields["Fee"]; !ok {
+		fields["Fee"] = "0"
+	}
+	if _, ok := fields["Sequence"]; !ok {
+		fields["Sequence"] = "0"
+	}
+	if rpcErr := autofillSignatureObject(fields, "tx", false); rpcErr != nil {
+		return nil
+	}
+	transaction, _ := preprocessTransaction(fields, transactionPreprocessOptions{mode: transactionPreprocessSign})
+	return transaction
+}
+
 // preprocessTransaction performs the serialized-field validation and returns
 // the parsed transaction that the caller subsequently mutates. Callers must
 // flatten the object after mutation; the parser's raw bytes are retained only

@@ -4,7 +4,27 @@ import (
 	"testing"
 
 	binarycodecdefs "github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
+	"github.com/LeJamon/go-xrpl/internal/tx"
 )
+
+func TestFeeEstimateParsesAccountDeleteShorthand(t *testing.T) {
+	fields := map[string]any{
+		"TransactionType": uint16(tx.TypeAccountDelete),
+		"Account":         "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+		"Destination":     "f51dfc2a09d62cbba1dfbdd4691dac96ad98b90f",
+	}
+	estimate := parseFeeEstimate(fields)
+	if estimate == nil || estimate.TxType() != tx.TypeAccountDelete {
+		t.Fatalf("expected an AccountDelete fee estimate, got %T", estimate)
+	}
+	if _, ok := fields["Fee"]; ok {
+		t.Fatal("fee estimation modified the transaction")
+	}
+	fields["Destination"] = "invalid"
+	if estimate := parseFeeEstimate(fields); estimate != nil {
+		t.Fatal("expected the reference fee fallback for an invalid destination")
+	}
+}
 
 func TestSerializedFieldParseMessageNormalizesNullTypedArrays(t *testing.T) {
 	for _, field := range []string{"Memos", "Signers", "CredentialIDs"} {

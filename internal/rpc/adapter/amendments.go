@@ -45,11 +45,8 @@ func (a *LedgerServiceAdapter) TransactionRules() *amendment.Rules {
 	return a.backend().TransactionRules()
 }
 
-func (a *LedgerServiceAdapter) GetAutofillFee(txJSON []byte, unlimited bool, mult, div int) (uint64, error) {
-	// Fee autofill falls back to the reference fee when parsing fails; the
-	// service still performs the later structural checks.
-	parsedTx, _ := tx.ParseJSON(txJSON)
-	return a.backend().GetAutofillFee(parsedTx, unlimited, mult, div)
+func (a *LedgerServiceAdapter) GetAutofillFee(transaction tx.Transaction, unlimited bool, mult, div int) (uint64, error) {
+	return a.backend().GetAutofillFee(transaction, unlimited, mult, div)
 }
 
 func (a *LedgerServiceAdapter) GetAutofillSequence(account string, hasTicketSequence bool) (uint32, error) {

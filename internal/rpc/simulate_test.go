@@ -42,7 +42,7 @@ type mockLedgerServiceSimulate struct {
 	autofillSeqErr       error
 	currentNetworkFee    uint64
 	lastSeqHasTicket     bool
-	lastAutofillFeeJSON  []byte
+	lastFeeTransaction   tx.Transaction
 	feeAutofillCallCount int
 	seqAutofillCallCount int
 	transactionRules     *amendment.Rules
@@ -75,9 +75,9 @@ func (m *mockLedgerServiceSimulate) SimulateTransaction(_ tx.Transaction) (*type
 	return m.simulateResult, nil
 }
 
-func (m *mockLedgerServiceSimulate) GetAutofillFee(txJSON []byte, unlimited bool, mult, div int) (uint64, error) {
+func (m *mockLedgerServiceSimulate) GetAutofillFee(transaction tx.Transaction, unlimited bool, mult, div int) (uint64, error) {
 	m.feeAutofillCallCount++
-	m.lastAutofillFeeJSON = append(m.lastAutofillFeeJSON[:0], txJSON...)
+	m.lastFeeTransaction = transaction
 	if m.autofillFeeErr != nil {
 		return 0, m.autofillFeeErr
 	}
@@ -543,7 +543,7 @@ func TestSimulateMethod_SignedMultisig(t *testing.T) {
 		}
 		params := map[string]any{
 			"tx_json": map[string]any{
-				"TransactionType": "AccountSet",
+				"TransactionType": uint16(tx.TypeAccountSet),
 				"Account":         validAccountAddress,
 				"Sponsor":         validAccountAddress,
 				"SponsorFlags":    1,
@@ -561,19 +561,18 @@ func TestSimulateMethod_SignedMultisig(t *testing.T) {
 
 		result, rpcErr := method.Handle(sponsorCtx, paramsJSON)
 		require.Nil(t, rpcErr)
-		var feeProbe map[string]any
-		require.NoError(t, json.Unmarshal(mock.lastAutofillFeeJSON, &feeProbe))
-		assert.Equal(t, float64(1), feeProbe["Sequence"])
-		assert.Equal(t, float64(1025), feeProbe["NetworkID"])
-		assert.Equal(t, "", feeProbe["SigningPubKey"])
-		assert.Equal(t, "", feeProbe["TxnSignature"])
-		assert.NotContains(t, feeProbe, "Fee")
-		feeSponsor := feeProbe["SponsorSignature"].(map[string]any)
-		assert.Equal(t, "", feeSponsor["SigningPubKey"])
-		assert.Equal(t, "", feeSponsor["TxnSignature"])
-		feeSigner := feeSponsor["Signers"].([]any)[0].(map[string]any)["Signer"].(map[string]any)
-		assert.Equal(t, "", feeSigner["SigningPubKey"])
-		assert.Equal(t, "", feeSigner["TxnSignature"])
+		require.NotNil(t, mock.lastFeeTransaction)
+		assert.Equal(t, tx.TypeAccountSet, mock.lastFeeTransaction.TxType())
+		feeProbe := mock.lastFeeTransaction.GetCommon()
+		assert.Equal(t, uint32(1), feeProbe.GetSequence())
+		require.NotNil(t, feeProbe.NetworkID)
+		assert.Equal(t, uint32(1025), *feeProbe.NetworkID)
+		assert.Equal(t, "0", feeProbe.Fee)
+		assert.True(t, feeProbe.HasField("SigningPubKey"))
+		assert.True(t, feeProbe.HasField("TxnSignature"))
+		require.NotNil(t, feeProbe.SponsorSignature)
+		require.Len(t, feeProbe.SponsorSignature.Signers, 1)
+		assert.Equal(t, validAccountAddress, feeProbe.SponsorSignature.Signers[0].Signer.Account)
 		response := result.(map[string]any)
 		txJSON := response["tx_json"].(map[string]any)
 		sponsor, ok := txJSON["SponsorSignature"].(map[string]any)

@@ -13,6 +13,7 @@ import (
 	"github.com/LeJamon/go-xrpl/crypto/ed25519"
 	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/sign"
 )
 
@@ -54,7 +55,7 @@ func (l *loadAdmissionLedger) GetAutofillSequence(string, bool) (uint32, error) 
 	return 1, nil
 }
 
-func (l *loadAdmissionLedger) GetAutofillFee([]byte, bool, int, int) (uint64, error) {
+func (l *loadAdmissionLedger) GetAutofillFee(tx.Transaction, bool, int, int) (uint64, error) {
 	l.feeFills++
 	return 10, nil
 }

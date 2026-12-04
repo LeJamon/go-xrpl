@@ -107,7 +107,7 @@ func (m *SimulateMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (
 	// normalized before sequence, network ID, and fee autofill so signed
 	// requests and malformed nested signatures take precedence over later
 	// ledger lookups.
-	if rpcErr := autofillSignatureObject(txJsonMap, "tx"); rpcErr != nil {
+	if rpcErr := autofillSignatureObject(txJsonMap, "tx", true); rpcErr != nil {
 		return nil, rpcErr
 	}
 
@@ -116,7 +116,7 @@ func (m *SimulateMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (
 		if !ok || sponsor == nil {
 			return nil, rpcerrors.RpcErrorExpectedField("SponsorSignature", "object")
 		}
-		if rpcErr := autofillSignatureObject(sponsor, "tx.SponsorSignature"); rpcErr != nil {
+		if rpcErr := autofillSignatureObject(sponsor, "tx.SponsorSignature", true); rpcErr != nil {
 			return nil, rpcErr
 		}
 	}
@@ -156,13 +156,9 @@ func (m *SimulateMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (
 	// Fee — rippled Simulate.cpp:165-179. The fee estimator sees all
 	// normalized signature, sequence, and network fields.
 	if _, hasFee := txJsonMap["Fee"]; !hasFee {
-		probe, marshalErr := json.Marshal(txJsonMap)
-		if marshalErr != nil {
-			return nil, rpcInternalError("simulate: fee probe marshaling failed", marshalErr)
-		}
 		feeOpts := defaultFeeOptions()
 		fee, feeErr := ctx.Services.LedgerMutation().GetAutofillFee(
-			probe,
+			parseFeeEstimate(txJsonMap),
 			ctx.Role.IsUnlimited(),
 			feeOpts.Mult,
 			feeOpts.Div,
@@ -266,7 +262,7 @@ func (m *SimulateMethod) RequiredCondition() types.Condition {
 // autofillSignatureObject mirrors rippled's autofillSignature
 // (Simulate.cpp:79-131). The prefix identifies the top-level transaction or
 // nested SponsorSignature in invalid-field responses.
-func autofillSignatureObject(signature map[string]any, prefix string) *rpcerrors.RpcError {
+func autofillSignatureObject(signature map[string]any, prefix string, rejectSigned bool) *rpcerrors.RpcError {
 	if _, ok := signature["SigningPubKey"]; !ok {
 		signature["SigningPubKey"] = ""
 	}
@@ -294,18 +290,15 @@ func autofillSignatureObject(signature map[string]any, prefix string) *rpcerrors
 			}
 			if txnSig, ok := signerObj["TxnSignature"]; !ok {
 				signerObj["TxnSignature"] = ""
-			} else {
-				sigStr, isString := txnSig.(string)
-				if !isString || sigStr != "" {
-					return rpcerrors.RpcErrorTxSigned()
-				}
+			} else if rejectSigned && txnSig != "" {
+				return rpcerrors.RpcErrorTxSigned()
 			}
 		}
 	}
 
-	if _, ok := signature["TxnSignature"]; !ok {
+	if txnSig, ok := signature["TxnSignature"]; !ok {
 		signature["TxnSignature"] = ""
-	} else if txnSig, ok := signature["TxnSignature"].(string); !ok || txnSig != "" {
+	} else if rejectSigned && txnSig != "" {
 		return rpcerrors.RpcErrorTxSigned()
 	}
 	return nil
