@@ -1,6 +1,7 @@
 package state
 
 import (
+	"cmp"
 	"fmt"
 	"math/big"
 )
@@ -203,14 +204,21 @@ func (a Amount) CompareChecked(b Amount) (int, error) {
 		}
 		return 0, nil
 	}
-	if a.mptRaw != nil {
-		if *a.mptRaw < *b.mptRaw {
+	if left, ok := a.mptWireValue(); ok {
+		right, _ := b.mptWireValue()
+		switch {
+		case left.Negative && !right.Negative:
 			return -1, nil
-		}
-		if *a.mptRaw > *b.mptRaw {
+		case !left.Negative && right.Negative:
 			return 1, nil
+		case left.Negative:
+			if left.Magnitude == 0 || right.Magnitude == 0 {
+				// Neither negative operand orders before the other when one is wire zero.
+				return 0, nil
+			}
+			return cmp.Compare(right.Magnitude, left.Magnitude), nil
 		}
-		return 0, nil
+		return cmp.Compare(left.Magnitude, right.Magnitude), nil
 	}
 	return compareIOUValues(a.iou, b.iou), nil
 }
@@ -219,9 +227,10 @@ func amountsComparable(a, b Amount) bool {
 	if a.IsNative() || b.IsNative() {
 		return a.IsNative() && b.IsNative()
 	}
-	if a.mptRaw != nil || b.mptRaw != nil {
-		return a.mptRaw != nil && b.mptRaw != nil &&
-			a.mptIssuanceID == b.mptIssuanceID
+	_, aMPT := a.mptWireValue()
+	_, bMPT := b.mptWireValue()
+	if aMPT || bMPT {
+		return aMPT && bMPT && a.mptIssuanceID == b.mptIssuanceID
 	}
 	return a.Currency == b.Currency
 }
@@ -496,6 +505,29 @@ func divideIOUComponents(numMantissa uint64, numExp int, denMantissa uint64, den
 	return q.Uint64() + 5, numExp - denExp - 17
 }
 
+// DivideByInt divides an STAmount by an integer, retaining its asset and
+// canonicalizing the quotient with the active Number rounding rules.
+func (c NumberContext) DivideByInt(amount Amount, divisor int64) Amount {
+	if divisor == 0 {
+		panic("division by zero")
+	}
+	if amount.IsZero() {
+		return amount
+	}
+	num, numExp := rateMantissa(amount)
+	den, denExp := rateMantissa(NewXRPAmountFromInt(divisor))
+	negative := amount.IsNegative() != (divisor < 0)
+	if !amount.isIntegral() {
+		return divideIOUWithNumberContext(num, numExp, den, denExp, negative, amount.Currency, amount.Issuer, c)
+	}
+	mantissa, exponent := divideIOUComponents(num, numExp, den, denExp)
+	n := XRPLNumber{mantissa: mantissa, exponent: exponent, negative: negative, scale: c.Scale()}
+	if exponent <= -20 {
+		n = c.Int(0)
+	}
+	return c.ToAmount(n, amount, RoundToNearest)
+}
+
 // DivideNoIssue mirrors rippled's divide(num, den, noIssue()) used for rates.
 func DivideNoIssue(num, den Amount) Amount {
 	if den.IsZero() {
@@ -507,26 +539,16 @@ func DivideNoIssue(num, den Amount) Amount {
 
 	numMantissa, numExponent := rateMantissa(num)
 	denMantissa, denExponent := rateMantissa(den)
-	mantissa, exponent := divideIOUComponents(numMantissa, numExponent, denMantissa, denExponent)
-	n := XRPLNumber{
-		negative: num.IsNegative() != den.IsNegative(),
-		mantissa: mantissa,
-		exponent: exponent,
-		scale:    MantissaScaleLarge,
-	}
-	n.normalize(RoundToNearest)
-	return Amount{iou: numberToIOUAmountValue(n)}
-}
-
-func numberToIOUAmountValue(n XRPLNumber) IOUAmountValue {
-	mantissa, exponent := n.NormalizeToRange(uint64(MinMantissa), uint64(MaxMantissa))
-	if mantissa == 0 || exponent < MinExponent {
-		return ZeroIOUValue()
-	}
-	if exponent > MaxExponent {
-		panic("XRPLNumber→IOUAmountValue overflow")
-	}
-	return IOUAmountValue{mantissa: mantissa, exponent: exponent}
+	return divideIOUWithNumberContext(
+		numMantissa,
+		numExponent,
+		denMantissa,
+		denExponent,
+		num.IsNegative() != den.IsNegative(),
+		"",
+		"",
+		NewNumberContext(MantissaScaleLarge, true),
+	)
 }
 
 // MulWithNumberContext multiplies this Amount by another Amount under the

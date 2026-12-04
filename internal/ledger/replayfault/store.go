@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -47,6 +48,8 @@ type Fault struct {
 	CreatedAt           time.Time       `json:"created_at"`
 	Evidence            json.RawMessage `json:"evidence,omitempty"`
 	Attempts            int             `json:"attempts"`
+	// Authenticated preserves trust in TargetHash after live validations expire.
+	Authenticated bool `json:"authenticated,omitempty"`
 }
 
 // RecoveryProgress describes the current or most recent explicit
@@ -106,6 +109,10 @@ type Status struct {
 	Blocked                bool             `json:"blocked"`
 	Recovery               RecoveryProgress `json:"recovery"`
 	PersistenceError       error            `json:"-"`
+	// These private fields let validation callbacks observe the active replay
+	// identity without copying large evidence payloads.
+	authenticationTarget quorumLedger
+	retryAuthentication  bool
 }
 
 // MarshalJSON keeps errors concise and makes status suitable for diagnostics.
@@ -157,6 +164,13 @@ type recoveryState struct {
 	RecoveryProgress
 }
 
+const quorumWindow = 256
+
+type quorumLedger struct {
+	seq  uint32
+	hash [32]byte
+}
+
 // Store durably records at most one unresolved replay fault. Its zero value is
 // usable as an in-memory store; Open is preferred when loading persisted state.
 type Store struct {
@@ -169,14 +183,22 @@ type Store struct {
 
 	// operation serializes validator callbacks with mutations that can gate or
 	// clear signing and proposal publication.
-	operation      sync.RWMutex
-	path           string
-	fault          *Fault
-	pending        *Fault
-	blocked        bool
-	generation     uint64
-	recovery       recoveryState
-	persistenceErr error
+	operation           sync.RWMutex
+	path                string
+	fault               *Fault
+	pending             *Fault
+	blocked             bool
+	generation          uint64
+	recovery            recoveryState
+	persistenceErr      error
+	retryAuthentication bool
+
+	// quorumMu guards quorum independently of journal I/O. Matching callbacks
+	// may take mu for a durable marker write, but never hold quorumMu during I/O.
+	quorumMu   sync.Mutex
+	quorum     [quorumWindow]quorumLedger
+	quorumNext int
+	quorumTip  uint32
 }
 
 // Open loads a fault store. An empty path creates an in-memory store. A
@@ -247,14 +269,18 @@ func (s *Store) BeginReplay(fault Fault) (string, error) {
 	}
 	normalized.Class = Unclassified
 	normalized.Message = "replay transition interrupted before verification completed"
-	if err := s.persistLocked(&normalized); err != nil {
-		s.fault = &normalized
+	s.retryAuthentication = false
+	s.pending = &normalized
+	s.publishLocked()
+	normalized.Authenticated = normalized.Authenticated || s.quorumValidated(normalized.Sequence, normalized.TargetHash)
+	if err := s.persistLocked(s.pending); err != nil {
+		s.fault = s.pending
+		s.pending = nil
 		s.blocked = true
 		s.persistenceErr = err
 		s.generation++
 		return "", err
 	}
-	s.pending = &normalized
 	s.generation++
 	return normalized.ID, nil
 }
@@ -284,12 +310,64 @@ func (s *Store) FailReplay(id string, fault Fault) error {
 	if fault.Evidence == nil {
 		fault.Evidence = intent.Evidence
 	}
+	fault.Authenticated = fault.Authenticated || intent.Authenticated
 	s.fault = cloneFault(&fault)
 	s.pending = nil
+	s.retryAuthentication = false
 	s.blocked = true
 	s.generation++
+	s.fault.Authenticated = s.fault.Authenticated || s.quorumValidated(s.fault.Sequence, s.fault.TargetHash)
 	s.persistenceErr = s.persistLocked(s.fault)
 	return s.persistenceErr
+}
+
+// Authenticate records that trusted validators reached quorum on hash at seq
+// and marks a matching replay record authenticated. It does not invalidate a
+// recovery in flight, because authentication only adds trust.
+func (s *Store) Authenticate(seq uint32, hash [32]byte) error {
+	if s == nil || seq == 0 || hash == ([32]byte{}) {
+		return nil
+	}
+	target := quorumLedger{seq: seq, hash: hash}
+	s.quorumMu.Lock()
+	s.quorumTip = max(s.quorumTip, seq)
+	if s.quorumTip-seq < quorumWindow && !slices.Contains(s.quorum[:], target) {
+		s.quorum[s.quorumNext] = target
+		s.quorumNext = (s.quorumNext + 1) % len(s.quorum)
+	}
+	s.quorumMu.Unlock()
+
+	status := s.observed()
+	if status.authenticationTarget != target && !status.retryAuthentication {
+		return nil
+	}
+
+	s.lockState()
+	defer s.unlockState()
+	active := s.activeRecordLocked()
+	if active == nil {
+		return nil
+	}
+	if !s.retryAuthentication && (active.Authenticated || active.Sequence != seq || active.TargetHash != hash) {
+		return nil
+	}
+	active.Authenticated = true
+	s.persistenceErr = s.persistLocked(active)
+	return s.persistenceErr
+}
+
+func (s *Store) activeRecordLocked() *Fault {
+	if s.fault != nil {
+		return s.fault
+	}
+	return s.pending
+}
+
+func (s *Store) quorumValidated(seq uint32, hash [32]byte) bool {
+	s.quorumMu.Lock()
+	defer s.quorumMu.Unlock()
+	return seq != 0 && seq <= s.quorumTip && s.quorumTip-seq < quorumWindow &&
+		slices.Contains(s.quorum[:], quorumLedger{seq: seq, hash: hash})
 }
 
 // CompleteReplay clears an intent only after its transition was verified.
@@ -326,6 +404,8 @@ func (s *Store) clearReplayIntent(id string) error {
 		return err
 	}
 	s.pending = nil
+	s.retryAuthentication = false
+	s.persistenceErr = nil
 	s.generation++
 	return nil
 }
@@ -384,6 +464,7 @@ func (s *Store) Update(id string, fault Fault) error {
 	next.CreatedAt = s.fault.CreatedAt
 	next.Attempts = s.fault.Attempts
 	next.AcquisitionAttempts = max(next.AcquisitionAttempts, s.fault.AcquisitionAttempts)
+	next.Authenticated = next.Authenticated || s.fault.Authenticated
 	if next.BlockedReason == "" {
 		next.BlockedReason = s.fault.BlockedReason
 	}
@@ -452,11 +533,17 @@ func (s *Store) publishLocked() {
 		recovery.BlockedReason = s.fault.BlockedReason
 		recovery.OperatorAction = s.fault.OperatorAction
 	}
+	var authenticationTarget quorumLedger
+	if active := s.activeRecordLocked(); active != nil {
+		authenticationTarget = quorumLedger{seq: active.Sequence, hash: active.TargetHash}
+	}
 	s.published.Store(&Status{
-		Fault:            cloneFault(s.fault),
-		Blocked:          s.blocked,
-		Recovery:         recovery,
-		PersistenceError: s.persistenceErr,
+		Fault:                cloneFault(s.fault),
+		Blocked:              s.blocked,
+		Recovery:             recovery,
+		PersistenceError:     s.persistenceErr,
+		authenticationTarget: authenticationTarget,
+		retryAuthentication:  s.retryAuthentication,
 	})
 }
 
@@ -603,6 +690,7 @@ func (s *Store) Revalidate(ctx context.Context, id string, verify func(context.C
 		return err
 	}
 	s.fault = nil
+	s.retryAuthentication = false
 	s.blocked = false
 	s.persistenceErr = nil
 	s.recovery.InFlight = false
@@ -673,9 +761,12 @@ func cloneFault(fault *Fault) *Fault {
 func (s *Store) persistLocked(fault *Fault) error {
 	s.publishLocked()
 	if s.path == "" {
+		s.retryAuthentication = false
 		return nil
 	}
-	return writeAtomic(s.path, fault)
+	err := writeAtomic(s.path, fault)
+	s.retryAuthentication = err != nil && fault.Authenticated
+	return err
 }
 
 func archiveDurable(path string, fault Fault) error {

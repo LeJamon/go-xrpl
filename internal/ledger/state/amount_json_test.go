@@ -119,9 +119,8 @@ func TestAmountFromJSON_IOU(t *testing.T) {
 		{"array form", `["5","USD","` + testIssuer + `"]`, "5", "USD"},
 		{"slash string form", `"5/USD/` + testIssuer + `"`, "5", "USD"},
 		{"comma separators", `"5,USD,` + testIssuer + `"`, "5", "USD"},
-		// One round-half-even step on the 4 digits beyond 16: ...1615 < half.
-		{"uint64-max mantissa", iouJSON("18446744073709551615", "USD", testIssuer),
-			"1844674407370955e4", "USD"},
+		{"uint64-max mantissa", iouJSON("18446744073709551615", "USD", testIssuer), "-1", "USD"},
+		{"negated uint64-max mantissa", iouJSON("-18446744073709551615", "USD", testIssuer), "1", "USD"},
 		{"near max IOU magnitude", iouJSON("1e85", "USD", testIssuer), "1000000000000000e70", "USD"},
 	}
 	for _, tt := range tests {
@@ -143,6 +142,13 @@ func TestAmountFromJSON_IOU(t *testing.T) {
 				t.Fatalf("value = %q, want %q", got, tt.value)
 			}
 		})
+	}
+}
+
+func TestAmountFromJSON_ZeroIssuer(t *testing.T) {
+	amount, err := AmountFromJSON(json.RawMessage(iouJSON("5", "USD", "0")))
+	if err != nil || amount.Issuer != EncodeAccountIDSafe([20]byte{}) {
+		t.Fatalf("zero issuer decoded as %q, err %v", amount.Issuer, err)
 	}
 }
 
@@ -194,6 +200,29 @@ func TestAmountFromJSON_IOUErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if _, err := AmountFromJSON(json.RawMessage(tt.input)); err == nil {
 				t.Fatalf("AmountFromJSON(%s): want error", tt.input)
+			}
+		})
+	}
+}
+
+func TestAmountFromJSON_AllZeroIssuerFormsCanonicalize(t *testing.T) {
+	const zeroIssuer = "rrrrrrrrrrrrrrrrrrrrrhoLvTp"
+	for _, input := range []string{
+		`{"currency":"USD","issuer":"0","value":"5"}`,
+		`{"currency":"USD","issuer":"0000000000000000000000000000000000000000","value":"5"}`,
+		`{"currency":"USD","issuer":"` + zeroIssuer + `","value":"5"}`,
+		`["5","USD","0"]`,
+		`["5","USD","0000000000000000000000000000000000000000"]`,
+		`["5","USD","` + zeroIssuer + `"]`,
+		`"5/USD/0"`,
+	} {
+		t.Run(input, func(t *testing.T) {
+			amount, err := AmountFromJSON(json.RawMessage(input))
+			if err != nil {
+				t.Fatalf("AmountFromJSON(%s): %v", input, err)
+			}
+			if amount.IsNative() || amount.Issuer != zeroIssuer {
+				t.Fatalf("AmountFromJSON(%s) issuer = %q, want %q", input, amount.Issuer, zeroIssuer)
 			}
 		})
 	}

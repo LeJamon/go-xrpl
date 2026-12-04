@@ -693,7 +693,7 @@ func (c *Check) decode(data []byte, legacy bool) error {
 				return newErrUnknownField("Check", typeCode, fieldCode)
 			}
 		case 6: // Amount
-			val, err := sr.readAmountAny()
+			val, err := sr.readAmountAnyAllowRawMPT()
 			if err != nil {
 				return err
 			}

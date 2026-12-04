@@ -625,12 +625,12 @@ func (a *Amendments) appendBinary(dst []byte) ([]byte, error) {
 		}
 	}
 	if a.present&amendmentsBitMajorities != 0 {
-		if dst, err = appendSTArray(append(dst, 0xF0, 0x10), "Majorities", a.Majorities); err != nil {
+		if dst, err = appendSTArray(append(dst, 0xF0, 0x10), a.Majorities); err != nil {
 			return nil, err
 		}
 	}
 	if a.present&amendmentsBitAmendments != 0 {
-		if dst, err = appendVector256(append(dst, 0x03, 0x13), "Amendments", a.Amendments); err != nil {
+		if dst, err = appendVector256(append(dst, 0x03, 0x13), a.Amendments); err != nil {
 			return nil, err
 		}
 	}

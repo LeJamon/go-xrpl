@@ -201,8 +201,9 @@ func TestXRPNotCreatedPayChannelDifference(t *testing.T) {
 func TestXRPNotCreatedNonXRPAndUnfundedEntries(t *testing.T) {
 	const owner = "rrrrrrrrrrrrrrrrrrrrrhoLvTp"
 	const destination = "rrrrrrrrrrrrrrrrrrrrBZbvji"
+	const issuer = addrHolderB
 	for name, amount := range map[string]any{
-		"iou": map[string]any{"currency": "USD", "issuer": owner, "value": "123"},
+		"iou": map[string]any{"currency": "USD", "issuer": issuer, "value": "123"},
 		"mpt": map[string]any{"mpt_issuance_id": strings.Repeat("01", 24), "value": "123"},
 	} {
 		t.Run(name, func(t *testing.T) {

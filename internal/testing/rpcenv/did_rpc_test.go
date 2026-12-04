@@ -39,6 +39,15 @@ func TestDIDRPCLifecycle(t *testing.T) {
 	requireDIDRPCFields(t, validated["node"], "75726931", "646F6331", true)
 	requireDIDAccountObjects(t, env, alice.Address, "75726931", "646F6331", true)
 	requireDIDLedgerData(t, env, "75726931", "646F6331", true)
+	zeroPage, rpcErr := env.RPC("ledger_data", map[string]any{
+		"type":         "did",
+		"ledger_index": "validated",
+		"limit":        0,
+	})
+	require.Nil(t, rpcErr)
+	zeroResponse := didJSONMap(t, zeroPage)
+	require.Empty(t, zeroResponse["state"])
+	require.NotEmpty(t, zeroResponse["marker"])
 
 	jtx.RequireTxSuccess(t, env.Submit(did.DIDSet(alice).URI("uri2").Document("").Build()))
 	current = requireDIDLedgerEntry(t, env, alice.Address, "current")

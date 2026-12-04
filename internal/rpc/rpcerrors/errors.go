@@ -40,7 +40,8 @@ type RpcError struct {
 	// TransactionEntry.cpp:71) rather than RPC::inject_error. rippled's bare path
 	// writes neither error_code nor error_message, so the wire emitters omit both
 	// when this is set.
-	bareToken bool
+	bareToken        bool
+	handlerException bool
 
 	// invalidApiVersion marks the unsupported-api_version rejection, which
 	// rippled emits at the ServerHandler transport layer — never through the
@@ -466,12 +467,30 @@ func RpcErrorInternal() *RpcError {
 	return NewRpcError(RpcINTERNAL, "internal", "internal", "Internal error.")
 }
 
+func RpcErrorHandlerException() *RpcError {
+	err := RpcErrorInternal()
+	err.handlerException = true
+	return err
+}
+
+func (e *RpcError) IsHandlerException() bool {
+	return e != nil && e.handlerException
+}
+
 func RpcErrorTransactionSubmission() *RpcError {
 	return NewRpcError(RpcINTERNAL, "internal", "internal", "Exception occurred during transaction submission.")
 }
 
 func RpcErrorSigningInvalidSignature() *RpcError {
 	return NewRpcError(RpcINTERNAL, "internal", "internal", "Invalid signature.")
+}
+
+func RpcErrorUnableToSterilize() *RpcError {
+	return NewRpcError(RpcINTERNAL, "internal", "internal", "Unable to sterilize transaction.")
+}
+
+func RpcErrorTransactionConstruction() *RpcError {
+	return NewRpcError(RpcINTERNAL, "internal", "internal", "Exception occurred constructing serialized transaction")
 }
 
 // RpcErrorInvalidTransactionType returns rippled's internal serialization

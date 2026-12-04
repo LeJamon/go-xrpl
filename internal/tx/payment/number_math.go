@@ -15,7 +15,7 @@ func numberMathForRules(rules *amendment.Rules) numberMath {
 }
 
 func legacyNumberMath() numberMath {
-	return numberMath{ctx: state.NewNumberContext(state.MantissaScaleSmall, false)}
+	return numberMath{ctx: state.NewNumberContext(state.MantissaScaleSmall, true)}
 }
 
 func (m numberMath) int(value int64) state.XRPLNumber {
@@ -31,7 +31,7 @@ func (m numberMath) fromAmount(amount tx.Amount, mode state.RoundingMode) state.
 }
 
 func (m numberMath) toAmount(number state.XRPLNumber, prototype tx.Amount, mode state.RoundingMode) tx.Amount {
-	return m.ctx.ToAmount(number, prototype, mode)
+	return m.toAmountWithNativeRounding(number, prototype, mode, mode)
 }
 
 func (m numberMath) toAmountWithNativeRounding(
@@ -39,6 +39,10 @@ func (m numberMath) toAmountWithNativeRounding(
 	prototype tx.Amount,
 	nativeMode, ambientMode state.RoundingMode,
 ) tx.Amount {
+	if prototype.IsNative() {
+		// A synthetic AMM quote can exceed the XRP supply before the book step limits it.
+		return tx.NewXRPAmount(number.ToInt64WithMode(nativeMode))
+	}
 	return m.ctx.ToAmountWithNativeRounding(number, prototype, nativeMode, ambientMode)
 }
 

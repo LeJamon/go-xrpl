@@ -2,7 +2,6 @@ package nftoken
 
 import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
-	"github.com/LeJamon/go-xrpl/ledger/entry"
 )
 
 // ---------------------------------------------------------------------------
@@ -23,9 +22,9 @@ func serializeNFTokenPage(page *state.NFTokenPageData) ([]byte, error) {
 
 func serializeNFTokenOfferRaw(
 	ownerID [20]byte, tokenID [32]byte,
-	amount entry.AmountValue, flags uint32,
+	amount state.Amount, flags uint32,
 	ownerNode, offerNode uint64,
 	destination string, expiration *uint32,
 ) ([]byte, error) {
-	return state.SerializeNFTokenOffer(ownerID, tokenID, amount, flags, ownerNode, offerNode, destination, expiration)
+	return state.SerializeNFTokenOfferFromAmount(ownerID, tokenID, amount, flags, ownerNode, offerNode, destination, expiration)
 }

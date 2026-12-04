@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
+	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/subscription"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
@@ -70,6 +71,43 @@ func TestTransportConstructorsShareInjectedResourceManager(t *testing.T) {
 	require.NotNil(t, defaultHTTP.resourceManager)
 	require.NotNil(t, defaultWS.resourceManager)
 	require.NotSame(t, defaultHTTP.resourceManager, defaultWS.resourceManager)
+}
+
+func TestLedgerDataLimitErrorAccounting(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		params   string
+		token    string
+		cost     int
+		finished uint64
+		errored  uint64
+	}{
+		{"integer overflow", `{"ledger_index":"current","limit":2147483648}`, "internal", resource.FeeExceptionRPC().Cost(), 0, 1},
+		{"real with structured ID", `{"ledger_index":"current","id":{},"limit":2147483648.0}`, "invalidParams", resource.FeeReferenceRPC().Cost(), 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			diagnostics := NewRPCDiagnostics()
+			server := NewServer(ServerOptions{
+				Timeout: time.Second,
+				Services: types.NewTestServiceGraph(&types.ServiceContainer{
+					Ledger:         &ledgerDataMock{mockLedgerService: newMockLedgerService()},
+					RPCDiagnostics: diagnostics,
+				}),
+				ResourceManager: resource.NewManager(nil, nil),
+				Registry: mustTestMethodRegistry(t, map[string]types.MethodHandler{
+					"ledger_data": &handlers.LedgerDataMethod{},
+				}),
+			})
+
+			response := postTransportRegressionRequest(t, server, `{"method":"ledger_data","params":[`+tc.params+`]}`)
+			assert.Equal(t, tc.token, decodeEnvelope(t, response.Body.Bytes())["error"])
+			assert.Equal(t, uint32(tc.cost/resource.DecayWindowSeconds), transportRegressionLocalBalance(t, server.resourceManager))
+			stats := diagnostics.Snapshot().Methods["ledger_data"]
+			assert.Equal(t, uint64(1), stats.Started)
+			assert.Equal(t, tc.finished, stats.Finished)
+			assert.Equal(t, tc.errored, stats.Errored)
+		})
+	}
 }
 
 func TestRPCConstructorsUseExplicitDependencies(t *testing.T) {
@@ -237,7 +275,7 @@ func TestHTTPAdmissionOrderingAtTransportBoundary(t *testing.T) {
 	}{
 		{name: "single forbidden", body: `{"method":"stop","params":[{}]}`},
 		{name: "single malformed method", body: `{"method":7,"params":[{}]}`},
-		{name: "single malformed params", body: `{"method":"ping","params":[]}`},
+		{name: "single malformed params", body: `{"method":"ping","params":[1]}`},
 		{name: "single malformed ripplerpc", body: `{"method":"ping","params":[{"ripplerpc":2}]}`},
 		{name: "batch forbidden", body: `{"method":"batch","params":[{"method":"stop"}]}`, batch: true},
 		{name: "batch malformed method", body: `{"method":"batch","params":[{"method":7}]}`, batch: true},
@@ -270,7 +308,7 @@ func TestHTTPForbiddenPrecedesMalformedTransportFields(t *testing.T) {
 		body  string
 		batch bool
 	}{
-		{name: "single params", body: `{"method":"stop","params":[]}`},
+		{name: "single params", body: `{"method":"stop","params":[1]}`},
 		{name: "single ripplerpc", body: `{"method":"stop","params":[{"ripplerpc":2}]}`},
 		{name: "batch ripplerpc", body: `{"method":"batch","params":[{"method":"stop","ripplerpc":2}]}`, batch: true},
 	}
@@ -300,7 +338,7 @@ func TestHTTPMalformedAndForbiddenExactLoadCharge(t *testing.T) {
 		body string
 	}{
 		{name: "single malformed method", body: `{"method":7,"params":[{}]}`},
-		{name: "single malformed params", body: `{"method":"ping","params":[]}`},
+		{name: "single malformed params", body: `{"method":"ping","params":[1]}`},
 		{name: "single malformed ripplerpc", body: `{"method":"ping","params":[{"ripplerpc":2}]}`},
 		{name: "single forbidden", body: `{"method":"stop","params":[{}]}`},
 		{name: "batch malformed method", body: `{"method":"batch","params":[{"method":7}]}`},
@@ -530,6 +568,60 @@ func TestTransportJSONNumberBoundsAndCanonicalization(t *testing.T) {
 	}
 }
 
+func TestTransportJsonCppMemberNames(t *testing.T) {
+	handler := &stubHandler{handle: func(_ *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
+		var fields struct {
+			Rows []map[string]json.RawMessage `json:"rows"`
+		}
+		if err := json.Unmarshal(params, &fields); err != nil || len(fields.Rows) != 1 {
+			return nil, rpcerrors.RpcErrorInvalidParams("missing rows")
+		}
+		return map[string]any{"number": string(fields.Rows[0]["number"]), "value": fields.Rows[0]["value"]}, nil
+	}}
+	httpServer := newHardeningServer(t, time.Second, "inspect", handler)
+	ws := NewWebSocketServer(WebSocketServerOptions{Timeout: time.Second, Registry: mustTestMethodRegistry(t, map[string]types.MethodHandler{"inspect": handler})})
+	const fields = `"id":{},"rows\u0000tail":[{"number\u0000tail":1.0,"value":"hi\u0000tail"}]`
+	reply := postTransportRegressionRequest(t, httpServer, `{"method\u0000tail":"inspect","params\u0000tail":[{`+fields+`}]}`)
+	require.Equal(t, http.StatusOK, reply.Code)
+	result := decodeEnvelope(t, reply.Body.Bytes())
+	assert.Equal(t, "1.0", result["number"])
+	assert.Equal(t, "hi", result["value"])
+
+	reply = postTransportRegressionRequest(t, httpServer, `{"Method":"inspect","params":[{`+fields+`}]}`)
+	assert.Equal(t, http.StatusBadRequest, reply.Code)
+	assert.Equal(t, "Null method\r\n", reply.Body.String())
+
+	reply = postTransportRegressionRequest(t, httpServer, `{"method":"batch","params":[{"method\u0000tail":"inspect",`+fields+`}]}`)
+	require.Equal(t, http.StatusOK, reply.Code)
+	result = batchRegressionResult(t, reply)
+	assert.Equal(t, "1.0", result["number"])
+	assert.Equal(t, "hi", result["value"])
+
+	wsReply := wsRawRoundTrip(t, ws, `{"command":"inspect",`+fields+`}`)
+	result = decodeEnvelope(t, wsReply)
+	assert.Equal(t, "1.0", result["number"])
+	assert.Equal(t, "hi", result["value"])
+
+	for _, duplicate := range []string{`"rows":[],"rows\u0000tail":[]`, `"rows":[],"rows":[]`} {
+		reply := postTransportRegressionRequest(t, httpServer, `{"method":"inspect","params":[{`+duplicate+`}]}`)
+		assert.Equal(t, http.StatusBadRequest, reply.Code)
+		assert.Equal(t, unableToParseRequest+"\r\n", reply.Body.String())
+		assert.JSONEq(t, `{"error":"jsonInvalid","type":"error","value":"<redacted>"}`, string(wsRawRoundTrip(t, ws, `{"command":"inspect",`+duplicate+`}`)))
+	}
+}
+
+func TestRPCConversionExceptionCharge(t *testing.T) {
+	server := newHardeningServer(t, time.Second, "convert", &stubHandler{
+		handle: func(*types.RpcContext, json.RawMessage) (any, *rpcerrors.RpcError) {
+			return nil, rpcerrors.RpcErrorHandlerException()
+		},
+	})
+	server.resourceManager = resource.NewManager(nil, nil)
+	response := postTransportRegressionRequest(t, server, `{"method":"convert"}`)
+	assert.Equal(t, "internal", decodeEnvelope(t, response.Body.Bytes())["error"])
+	assert.Equal(t, uint32(resource.FeeExceptionRPC().Cost()/resource.DecayWindowSeconds), transportRegressionLocalBalance(t, server.resourceManager))
+}
+
 func TestHTTPJSONIntegerBoundsAndCanonicalization(t *testing.T) {
 	server := newHardeningServer(t, time.Second, "ping", &stubHandler{})
 	for _, rawID := range []string{`4294967296`, `-2147483649`} {
@@ -570,6 +662,10 @@ func TestHTTPParseBoundaryUsesFixedResponse(t *testing.T) {
 		body string
 	}{
 		{name: "malformed", body: `{not json`},
+		{name: "empty object", body: `{}`},
+		{name: "duplicate member", body: `{"method":"sign","params":[{"tx_json":{"Fee":"10","Fee":"20"}}]}`},
+		{name: "duplicate after NUL", body: `{"method":"sign","params":[{"tx_json":{"Fee\u0000one":"10","Fee\u0000two":"20"}}]}`},
+		{name: "invalid escape before literal NUL", body: `{"method":"ping\` + "\x00" + `"}`},
 		{name: "null", body: `null`},
 		{name: "boolean", body: `true`},
 		{name: "number", body: `7`},
@@ -593,6 +689,91 @@ func TestHTTPParseBoundaryUsesFixedResponse(t *testing.T) {
 			assert.Equal(t, unableToParseRequest+"\r\n", recorder.Body.String())
 			assert.Equal(t, uint32(0), transportRegressionLocalBalance(t, server.resourceManager))
 		})
+	}
+}
+
+func TestRPCMemberNamesAtNUL(t *testing.T) {
+	server := newHardeningServer(t, time.Second, "ping", &stubHandler{})
+	response := postTransportRegressionRequest(t, server, `{"method\u0000tail":"ping","params":[{"id\u0000tail":1e0,"id\\u0000tail":2}]}`)
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `{"id":1,"result":{"ok":true,"status":"success"}}`, response.Body.String())
+	response = postTransportRegressionRequest(t, server, "{\"method\x00tail\":\"ping\"}")
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `{"result":{"ok":true,"status":"success"}}`, response.Body.String())
+
+	ws := callManifestWebSocket(t, nil, `{"command":"manifest","public_key\u0000tail":"invalid"}`)
+	assert.Equal(t, "invalid", ws["requested"])
+}
+
+func TestRPCMethodNamesAtNUL(t *testing.T) {
+	server := newHardeningServer(t, time.Second, "ping", &stubHandler{})
+	response := postTransportRegressionRequest(t, server, "{\"method\":\"ping\x00tail\"}")
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `{"result":{"ok":true,"status":"success"}}`, response.Body.String())
+
+	response = postTransportRegressionRequest(t, server, `{"method":"batch\u0000tail","params":[{"method":"ping\u0000suffix"}]}`)
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.JSONEq(t, `[{"result":{"ok":true,"status":"success"}}]`, response.Body.String())
+
+	response = postTransportRegressionRequest(t, server, `{"Method\u0000tail":"ping"}`)
+	require.Equal(t, http.StatusBadRequest, response.Code)
+	assert.Equal(t, "Null method\r\n", response.Body.String())
+
+	ws := callManifestWebSocket(t, nil, `{"command":"manifest\u0000one","method":"manifest\u0000two","public_key":"invalid"}`)
+	assert.Equal(t, "invalid", ws["requested"])
+}
+
+func TestHTTPTrailingRawNULUsesCompletedRequest(t *testing.T) {
+	received := make(chan json.RawMessage, 3)
+	server := newHardeningServer(t, time.Second, "capture", &stubHandler{
+		handle: func(_ *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
+			received <- append(json.RawMessage(nil), params...)
+			return map[string]any{"ok": true}, nil
+		},
+	})
+
+	tests := []struct {
+		name       string
+		request    string
+		wantParams string
+	}{
+		{
+			name:       "bare NUL",
+			request:    `{"method":"capture","params":[{"value":"kept"}]}` + "\x00",
+			wantParams: `{"value":"kept"}`,
+		},
+		{
+			name:       "bytes after NUL",
+			request:    `{"method":"capture","params":[{"value":"kept"}]}` + "\x00ignored",
+			wantParams: `{"value":"kept"}`,
+		},
+		{
+			name:       "quoted NUL before sentinel",
+			request:    `{"method":"capture","params":[{"value":"keep` + "\x00" + `tail"}]}` + "\x00ignored",
+			wantParams: `{"value":"keep"}`,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			response := postTransportRegressionRequest(t, server, test.request)
+			require.Equal(t, http.StatusOK, response.Code)
+			require.JSONEq(t, `{"result":{"ok":true,"status":"success"}}`, response.Body.String())
+			select {
+			case params := <-received:
+				assert.JSONEq(t, test.wantParams, string(params))
+			case <-time.After(time.Second):
+				t.Fatal("capture handler was not called")
+			}
+		})
+	}
+
+	for _, request := range []string{
+		`{"method":"capture","params":[{"value":"kept"` + "\x00" + `}]}`,
+		`{"method":"capture","params":[{"value":"kept"}]}trailing` + "\x00",
+	} {
+		response := postTransportRegressionRequest(t, server, request)
+		assert.Equal(t, http.StatusBadRequest, response.Code)
+		assert.Equal(t, unableToParseRequest+"\r\n", response.Body.String())
 	}
 }
 

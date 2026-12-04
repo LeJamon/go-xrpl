@@ -737,7 +737,7 @@ func (n *NFTokenPage) validateEncode() error {
 		return err
 	}
 	if n.present&nftokenpageBitNFTokens != 0 {
-		if err := validateNFTokensForEncode(n.NFTokens); err != nil {
+		if err := validateNFTokens(n.NFTokens); err != nil {
 			return err
 		}
 	}

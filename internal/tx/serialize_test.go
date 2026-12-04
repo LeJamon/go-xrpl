@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
+	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 )
 
@@ -134,6 +135,39 @@ func TestSerializeMetadataIncludesParentBatchID(t *testing.T) {
 	want := "01020304" + string(bytes.Repeat([]byte{'0'}, 56))
 	if got := decoded["ParentBatchID"]; got != want {
 		t.Fatalf("ParentBatchID = %v, want %s", got, want)
+	}
+}
+
+func TestMetadataRoundTripsLegacyCheckSendMax(t *testing.T) {
+	meta := &Metadata{
+		TransactionResult: ter.TesSUCCESS,
+		TransactionIndex:  7,
+		AffectedNodes: []AffectedNode{{
+			NodeType: "CreatedNode", LedgerEntryType: "Check", LedgerIndex: fmt.Sprintf("%064X", 1),
+			NewFields: map[string]any{"SendMax": map[string]any{
+				"mpt_issuance_id": "1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF",
+				"value":           binarytypes.RawMPTValue{Magnitude: math.MaxUint64},
+			}},
+		}},
+	}
+	wire, err := SerializeMetadata(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if index, ok := TransactionIndexFromMetadata(wire); !ok || index != meta.TransactionIndex {
+		t.Fatalf("stored index = %d, %t", index, ok)
+	}
+	decoded, err := binarycodec.DecodeLedgerFields(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err = CanonicalizeSerializedMetadata(decoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roundtrip, err := binarycodec.EncodeBytesTrusted(decoded)
+	if err != nil || !bytes.Equal(wire, roundtrip) {
+		t.Fatalf("metadata round trip = %X, %v; want %X", roundtrip, err, wire)
 	}
 }
 

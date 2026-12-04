@@ -143,15 +143,26 @@ func TestVaultCleanupClawbackTruncatesRequestedAssets(t *testing.T) {
 
 func TestVaultCleanupSoleHolderClawbackPreservesReceivables(t *testing.T) {
 	f := newVaultClawbackFixture(t, 100)
-	f.ctx.Config.Rules = amendment.NewRulesBuilder().FromPreset(amendment.PresetAllSupported).Enable(amendment.FeatureFixCleanup3_4_0).Build()
+	rules := amendment.NewRulesBuilder().FromPreset(amendment.PresetAllSupported).Enable(amendment.FeatureFixCleanup3_4_0)
 	vd, err := readVault(f.view, f.vaultKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	vd.AssetsTotal, vd.AssetsAvailable, vd.LossUnrealized = "100", "50", "50"
 	issuance := clawbackTestIssuance(t, f.view, f.shareMPTID)
-	_, _, recovered, shares, result := f.txn.clawbackAmounts(f.ctx, vd, issuance, f.assetIssuerID, f.holderID)
-	if result != ter.TesSUCCESS || shares != 50 || recovered.ToInt64WithMode(state.RoundTowardsZero) != 50 {
-		t.Fatalf("got %v shares=%d recovered=%s", result, shares, recovered.String())
+	for _, tc := range []struct {
+		fix313 bool
+		shares uint64
+	}{{false, 100}, {true, 50}} {
+		if tc.fix313 {
+			rules.Enable(amendment.FeatureFixCleanup3_1_3)
+		} else {
+			rules.Disable(amendment.FeatureFixCleanup3_1_3)
+		}
+		f.ctx.Config.Rules = rules.Build()
+		_, _, recovered, shares, result := f.txn.clawbackAmounts(f.ctx, vd, issuance, f.assetIssuerID, f.holderID)
+		if result != ter.TesSUCCESS || shares != tc.shares || recovered.ToInt64WithMode(state.RoundTowardsZero) != 50 {
+			t.Fatalf("fix313=%t: got %v shares=%d recovered=%s, want tesSUCCESS shares=%d recovered=50", tc.fix313, result, shares, recovered.String(), tc.shares)
+		}
 	}
 }

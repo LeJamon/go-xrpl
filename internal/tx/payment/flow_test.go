@@ -766,7 +766,7 @@ func TestToStrands_WithPaths(t *testing.T) {
 
 // ExecuteStrand Tests
 
-func TestExecuteStrand_XRPPayment(t *testing.T) {
+func TestExecuteStrand_XRPToXRPFails(t *testing.T) {
 	view := newPaymentMockLedgerView()
 
 	var alice, bob [20]byte
@@ -788,20 +788,17 @@ func TestExecuteStrand_XRPPayment(t *testing.T) {
 
 	result := ExecuteStrand(sandbox, strand, nil, requestedOut)
 
-	if !result.Success {
-		t.Error("expected successful execution")
+	if result.Success {
+		t.Error("expected a direct XRP to XRP strand to fail")
 	}
-	if result.Out.XRP != 10_000_000 {
-		t.Errorf("expected output=10M, got %d", result.Out.XRP)
-	}
-	if result.In.XRP != 10_000_000 {
-		t.Errorf("expected input=10M, got %d", result.In.XRP)
+	if !result.Out.IsZero() || !result.In.IsZero() {
+		t.Errorf("expected zero input and output, got in=%d out=%d", result.In.XRP, result.Out.XRP)
 	}
 }
 
 // Flow Tests
 
-func TestFlow_SingleStrand(t *testing.T) {
+func TestFlow_XRPToXRPStrandIsPartial(t *testing.T) {
 	view := newPaymentMockLedgerView()
 
 	var alice, bob [20]byte
@@ -824,58 +821,43 @@ func TestFlow_SingleStrand(t *testing.T) {
 
 	result := Flow(sandbox, strands, requestedOut, false, nil, nil, nil, false)
 
-	if result.Result != ter.TesSUCCESS {
-		t.Errorf("expected ter.TesSUCCESS, got %d", result.Result)
+	if result.Result != ter.TecPATH_PARTIAL {
+		t.Errorf("expected ter.TecPATH_PARTIAL, got %d", result.Result)
 	}
-	if result.Out.XRP != 10_000_000 {
-		t.Errorf("expected output=10M, got %d", result.Out.XRP)
+	if !result.Out.IsZero() {
+		t.Errorf("expected no output, got %d", result.Out.XRP)
 	}
 }
 
-func TestFlow_PartialPayment(t *testing.T) {
-	view := newPaymentMockLedgerView()
-
-	var alice, bob [20]byte
-	copy(alice[:], []byte("alice12345678901234"))
-	copy(bob[:], []byte("bob1234567890123456"))
-	// Alice has 50 XRP, reserve ~10 XRP (base only, no owner count), so ~40 XRP available
-	view.createAccount(alice, 50_000_000, 0)
-	view.createAccount(bob, 50_000_000, 0)
-
-	sandbox := NewPaymentSandbox(view)
-
-	strands := []Strand{
-		{
-			NewXRPEndpointStep(alice, false),
-			NewXRPEndpointStep(bob, true),
-		},
+func TestFlow_TrustLinePaymentLimits(t *testing.T) {
+	issuer, holder := [20]byte{1}, [20]byte{2}
+	amount := func(value int64) EitherAmount {
+		return NewIOUEitherAmount(tx.NewIssuedAmount(value, 0, "USD", state.EncodeAccountIDSafe(issuer)))
 	}
-
-	// Request more than available (40 XRP available, request 100)
-	requestedOut := NewXRPEitherAmount(100_000_000)
-
-	// Without partial payment flag - should fail or deliver less
-	result := Flow(sandbox, strands, requestedOut, false, nil, nil, nil, false)
-
-	// Should not deliver full amount
-	if result.Out.XRP >= 100_000_000 {
-		t.Error("expected partial delivery when requesting more than available")
-	}
-
-	// With partial payment flag - should succeed with whatever is available
-	sandbox2 := NewPaymentSandbox(view)
-	strands2 := []Strand{
-		{
-			NewXRPEndpointStep(alice, false),
-			NewXRPEndpointStep(bob, true),
-		},
-	}
-	result2 := Flow(sandbox2, strands2, requestedOut, true, nil, nil, nil, false)
-
-	// With partial payment, any delivery (even partial) is success
-	// We just check that something was delivered
-	if result2.Out.XRP == 0 && result2.Result != ter.TecPATH_DRY {
-		t.Errorf("expected some delivery with partial payment, got out=%d, result=%d", result2.Out.XRP, result2.Result)
+	sendMax := amount(20)
+	for _, tt := range []struct {
+		name    string
+		partial bool
+		sendMax *EitherAmount
+		result  ter.Result
+		moved   int64
+	}{
+		{"full payment exceeds trust limit", false, nil, ter.TecPATH_PARTIAL, 40},
+		{"partial payment reaches trust limit", true, nil, ter.TesSUCCESS, 40},
+		{"partial payment reaches send max", true, &sendMax, ter.TesSUCCESS, 20},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			view := newPaymentMockLedgerView()
+			view.createAccount(issuer, 100_000_000, 0)
+			view.createAccount(holder, 100_000_000, 0)
+			view.createTrustLine(issuer, holder, "USD", 0, 0, 40)
+			strand := Strand{NewDirectStepI(issuer, holder, "USD", nil, true, true)}
+			result := Flow(NewPaymentSandbox(view), []Strand{strand}, amount(100), tt.partial, nil, tt.sendMax, nil, false)
+			require.Equal(t, tt.result, result.Result)
+			require.Zero(t, result.In.Compare(amount(tt.moved)))
+			require.Zero(t, result.Out.Compare(amount(tt.moved)))
+			require.Equal(t, tt.result == ter.TesSUCCESS, result.Sandbox != nil)
+		})
 	}
 }
 
@@ -892,38 +874,9 @@ func TestFlow_EmptyStrands(t *testing.T) {
 	}
 }
 
-func TestFlow_SendMaxLimit(t *testing.T) {
-	view := newPaymentMockLedgerView()
-
-	var alice, bob [20]byte
-	copy(alice[:], []byte("alice12345678901234"))
-	copy(bob[:], []byte("bob1234567890123456"))
-	view.createAccount(alice, 100_000_000, 0)
-	view.createAccount(bob, 50_000_000, 0)
-
-	sandbox := NewPaymentSandbox(view)
-
-	strands := []Strand{
-		{
-			NewXRPEndpointStep(alice, false),
-			NewXRPEndpointStep(bob, true),
-		},
-	}
-
-	requestedOut := NewXRPEitherAmount(50_000_000)
-	sendMax := NewXRPEitherAmount(20_000_000) // Limit to 20 XRP
-
-	result := Flow(sandbox, strands, requestedOut, true, nil, &sendMax, nil, false)
-
-	// Should be limited by sendMax
-	if result.In.XRP > 20_000_000 {
-		t.Errorf("expected input <= 20M (sendMax), got %d", result.In.XRP)
-	}
-}
-
 // RippleCalculate Integration Test
 
-func TestRippleCalculate_XRPPayment(t *testing.T) {
+func TestRippleCalculate_XRPToXRPIsPartial(t *testing.T) {
 	view := newPaymentMockLedgerView()
 
 	var alice, bob [20]byte
@@ -950,18 +903,8 @@ func TestRippleCalculate_XRPPayment(t *testing.T) {
 		ledgerSeq, // Ledger sequence
 	)
 
-	if rc.Result != ter.TesSUCCESS && rc.Result != ter.TecPATH_DRY {
-		t.Errorf("expected ter.TesSUCCESS or ter.TecPATH_DRY, got %d", rc.Result)
-	}
-
-	// If successful, verify amounts
-	if rc.Result == ter.TesSUCCESS {
-		if rc.ActualOut.XRP != 10_000_000 {
-			t.Errorf("expected output=10M, got %d", rc.ActualOut.XRP)
-		}
-		if rc.ActualIn.XRP != 10_000_000 {
-			t.Errorf("expected input=10M, got %d", rc.ActualIn.XRP)
-		}
+	if rc.Result != ter.TecPATH_PARTIAL {
+		t.Errorf("expected ter.TecPATH_PARTIAL, got %d", rc.Result)
 	}
 }
 

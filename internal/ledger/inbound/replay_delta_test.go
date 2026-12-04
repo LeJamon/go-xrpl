@@ -11,6 +11,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
+	"github.com/LeJamon/go-xrpl/internal/ledger/inbound/inboundtest"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/LeJamon/go-xrpl/shamap"
@@ -138,19 +139,12 @@ func TestInboundReplayDelta_GotResponse_Success(t *testing.T) {
 
 	// Build three txs with non-monotonic TransactionIndex values so the
 	// final ordering is observably different from the input order.
-	txData := [][]byte{
-		[]byte("tx-blob-A--padding-to-pass-shamap-min"),
-		[]byte("tx-blob-B--padding-to-pass-shamap-min"),
-		[]byte("tx-blob-C--padding-to-pass-shamap-min"),
-	}
 	indices := []uint32{2, 0, 1}
 
-	blobs := make([][]byte, len(txData))
-	txIDs := make([][32]byte, len(txData))
-	for i := range txData {
-		blob, id := makeTxWithMetaBlob(t, txData[i], indices[i])
-		blobs[i] = blob
-		txIDs[i] = id
+	blobs := make([][]byte, len(indices))
+	txIDs := make([][32]byte, len(indices))
+	for i, index := range indices {
+		blobs[i], txIDs[i] = makeTxWithMetaBlob(t, inboundtest.AccountSetBytes(t, index+1), index)
 	}
 	resp, expectedHash := buildDeltaResponse(t, parent, blobs, txIDs)
 
@@ -175,7 +169,7 @@ func TestInboundReplayDelta_GotResponse_Success(t *testing.T) {
 func TestInboundReplayDelta_HeaderHashMismatch(t *testing.T) {
 	t.Parallel()
 	parent := makeGenesisLedger(t)
-	blob, id := makeTxWithMetaBlob(t, []byte("tx-data-padding-padding-padding"), 0)
+	blob, id := makeTxWithMetaBlob(t, inboundtest.AccountSetBytes(t, 1), 0)
 	resp, expectedHash := buildDeltaResponse(t, parent, [][]byte{blob}, [][32]byte{id})
 
 	// Flip a byte inside the header — drops field, well clear of close
@@ -197,8 +191,8 @@ func TestInboundReplayDelta_HeaderHashMismatch(t *testing.T) {
 func TestInboundReplayDelta_TxMapHashMismatch(t *testing.T) {
 	t.Parallel()
 	parent := makeGenesisLedger(t)
-	blob1, id1 := makeTxWithMetaBlob(t, []byte("tx-A-padding-padding-padding"), 0)
-	blob2, id2 := makeTxWithMetaBlob(t, []byte("tx-B-padding-padding-padding"), 1)
+	blob1, id1 := makeTxWithMetaBlob(t, inboundtest.AccountSetBytes(t, 1), 0)
+	blob2, id2 := makeTxWithMetaBlob(t, inboundtest.AccountSetBytes(t, 2), 1)
 
 	// Build the response against the ORIGINAL blobs so the header's
 	// TxHash anchors them.
@@ -208,7 +202,7 @@ func TestInboundReplayDelta_TxMapHashMismatch(t *testing.T) {
 	// Now swap in a totally different tx blob — same VL framing, different
 	// content. The split + reinsert path will recompute the SHAMap root
 	// and fail the comparison.
-	tampered, _ := makeTxWithMetaBlob(t, []byte("tx-X-padding-padding-padding"), 0)
+	tampered, _ := makeTxWithMetaBlob(t, inboundtest.AccountSetBytes(t, 3), 1)
 	resp.Transactions[1] = tampered
 
 	rd := NewReplayDelta(expectedHash, 42, parent, nil)
@@ -223,7 +217,7 @@ func TestInboundReplayDelta_TxMapHashMismatch(t *testing.T) {
 func TestInboundReplayDelta_MalformedTxBlob(t *testing.T) {
 	t.Parallel()
 	parent := makeGenesisLedger(t)
-	blob, id := makeTxWithMetaBlob(t, []byte("tx-data-padding-padding-padding"), 0)
+	blob, id := makeTxWithMetaBlob(t, inboundtest.AccountSetBytes(t, 1), 0)
 	resp, expectedHash := buildDeltaResponse(t, parent, [][]byte{blob}, [][32]byte{id})
 
 	// Replace the blob with a single VL byte claiming "200 bytes follow"
@@ -303,7 +297,7 @@ func TestInboundReplayDelta_Timeout(t *testing.T) {
 	// Once a terminal state is reached, IsTimedOut must return false so
 	// the maintenance tick doesn't keep retrying a finished acquisition.
 	rd.mu.Lock()
-	rd.state = StateComplete
+	rd.setStateLocked(StateComplete)
 	rd.mu.Unlock()
 	assert.False(t, rd.IsTimedOut(), "terminal state silences IsTimedOut")
 }
@@ -374,7 +368,7 @@ func TestInboundReplayDelta_SubTaskTimeoutDoesNotFireInTerminalState(t *testing.
 
 	rd.mu.Lock()
 	rd.subTaskStart = time.Now().Add(-2 * subTaskRetryInterval)
-	rd.state = StateComplete
+	rd.setStateLocked(StateComplete)
 	rd.mu.Unlock()
 
 	assert.False(t, rd.IsSubTaskTimedOut(),
@@ -387,7 +381,7 @@ func TestInboundReplayDelta_SubTaskTimeoutDoesNotFireInTerminalState(t *testing.
 func TestInboundReplayDelta_ParentHashMismatch(t *testing.T) {
 	t.Parallel()
 	parent := makeGenesisLedger(t)
-	blob, id := makeTxWithMetaBlob(t, []byte("tx-data-padding-padding-padding"), 0)
+	blob, id := makeTxWithMetaBlob(t, inboundtest.AccountSetBytes(t, 1), 0)
 	resp, expectedHash := buildDeltaResponse(t, parent, [][]byte{blob}, [][32]byte{id})
 
 	// Build a wrong-parent ledger: snapshot genesis but install a

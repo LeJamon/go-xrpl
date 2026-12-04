@@ -60,51 +60,71 @@ func TestParseSourceCurrenciesMPTSendMaxMatchesIssuance(t *testing.T) {
 	id := keylet.MakeMPTID(1, issuer)
 	idString := mptutil.EncodeID(id)
 	sendMax := state.NewMPTAmountWithIssuanceID(10, state.EncodeAccountIDSafe(issuer), idString)
-	probe := map[string]json.RawMessage{
-		"source_currencies": json.RawMessage(`[{"mpt_issuance_id":"` + idString + `"}]`),
-	}
+	sourceCurrencies := json.RawMessage(`[{"mpt_issuance_id":"` + idString + `"}]`)
 
-	issues, rpcErr := parseSourceCurrencies(probe, holder, &sendMax)
+	issues, rpcErr := ParsePathFindSourceCurrencies(sourceCurrencies, holder, &sendMax)
 	require.Nil(t, rpcErr)
 	require.Len(t, issues, 1)
 	require.Equal(t, id, issues[0].MPTID)
 }
 
-func TestParseSourceCurrenciesIOUSendMaxKeepsSourceAndResolvedIssues(t *testing.T) {
+func TestParseSourceCurrenciesIOUSendMaxSelectsResolvedIssuer(t *testing.T) {
 	var source, issuer [20]byte
 	source[19] = 2
 	issuer[19] = 3
 	sendMax := state.NewIssuedAmountFromFloat64(
 		10, "USD", state.EncodeAccountIDSafe(issuer),
 	)
-	probe := map[string]json.RawMessage{
-		"source_currencies": json.RawMessage(`[{"currency":"USD"}]`),
-	}
+	sourceCurrencies := json.RawMessage(`[{"currency":"USD"}]`)
 
-	issues, rpcErr := parseSourceCurrencies(probe, source, &sendMax)
+	issues, rpcErr := ParsePathFindSourceCurrencies(sourceCurrencies, source, &sendMax)
 	require.Nil(t, rpcErr)
-	require.Len(t, issues, 2)
+	require.Len(t, issues, 1)
 	require.Equal(t, issuer, issues[0].Issuer)
-	require.Equal(t, source, issues[1].Issuer)
+}
+
+func TestPathFindAmountCanonicalizesWideIOUMantissa(t *testing.T) {
+	for _, tc := range []struct{ value, want string }{
+		{"18446744073709551579", "-37"},
+		{"-18446744073709551579", "37"},
+	} {
+		raw := json.RawMessage(`{"currency":"USD","issuer":"0000000000000000000000000000000000000003","value":"` + tc.value + `"}`)
+		amount, err := ParsePathFindAmount(raw)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, amount.Value())
+	}
+}
+
+func TestPathFindNormalizesEquivalentIOUAssets(t *testing.T) {
+	const currency = "0000000000000000000000005553440000000000"
+	const issuer = "0000000000000000000000000000000000000003"
+	amount, err := ParsePathFindAmount(json.RawMessage(`{"currency":"` + currency + `","issuer":"` + issuer + `","value":"1"}`))
+	require.NoError(t, err)
+	require.Equal(t, "USD", amount.Currency)
+
+	source, err := state.DecodeAccountID(amount.Issuer)
+	require.NoError(t, err)
+	raw := json.RawMessage(`[{"currency":"USD","issuer":"` + issuer + `"},{"currency":"` + currency + `","issuer":"` + amount.Issuer + `"},{"currency":"USD","issuer":"0"}]`)
+	issues, rpcErr := ParsePathFindSourceCurrencies(raw, source, &amount)
+	require.Nil(t, rpcErr)
+	require.Len(t, issues, 1)
+	require.Equal(t, "USD", issues[0].Currency)
+	require.Equal(t, source, issues[0].Issuer)
 }
 
 func TestParseSourceCurrenciesAcceptsZeroMPTLiteral(t *testing.T) {
-	probe := map[string]json.RawMessage{
-		"source_currencies": json.RawMessage(`[{"mpt_issuance_id":"0"}]`),
-	}
+	sourceCurrencies := json.RawMessage(`[{"mpt_issuance_id":"0"}]`)
 
-	issues, rpcErr := parseSourceCurrencies(probe, [20]byte{1}, nil)
+	issues, rpcErr := ParsePathFindSourceCurrencies(sourceCurrencies, [20]byte{1}, nil)
 	require.Nil(t, rpcErr)
 	require.Len(t, issues, 1)
 	require.True(t, issues[0].IsMPT)
 	require.Equal(t, [24]byte{}, issues[0].MPTID)
 }
 
-func TestParseSourceCurrenciesMPTIssuerIsIssuerMalformed(t *testing.T) {
-	probe := map[string]json.RawMessage{
-		"source_currencies": json.RawMessage(`[{"mpt_issuance_id":"0","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}]`),
-	}
-	_, rpcErr := parseSourceCurrencies(probe, [20]byte{1}, nil)
+func TestParseSourceCurrenciesMPTIssuerIsCurrencyMalformed(t *testing.T) {
+	sourceCurrencies := json.RawMessage(`[{"mpt_issuance_id":"0","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}]`)
+	_, rpcErr := ParsePathFindSourceCurrencies(sourceCurrencies, [20]byte{1}, nil)
 	require.NotNil(t, rpcErr)
-	require.Equal(t, "srcIsrMalformed", rpcErr.ErrorString)
+	require.Equal(t, "srcCurMalformed", rpcErr.ErrorString)
 }

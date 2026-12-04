@@ -1314,7 +1314,7 @@ func (d *DirectoryNode) appendBinary(dst []byte) ([]byte, error) {
 		}
 	}
 	if d.present&directorynodeBitIndexes != 0 {
-		if dst, err = appendVector256(append(dst, 0x01, 0x13), "Indexes", d.Indexes); err != nil {
+		if dst, err = appendVector256(append(dst, 0x01, 0x13), d.Indexes); err != nil {
 			return nil, err
 		}
 	}

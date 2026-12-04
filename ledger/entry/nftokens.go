@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-
-	"github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 )
 
 func (r *streamReader) readNFTokens() ([]NFTokenValue, error) {
@@ -81,16 +79,6 @@ func validateNFTokens(tokens []NFTokenValue) error {
 		if !tokens[i].HasNFTokenID() {
 			return fmt.Errorf("ledgerfields: NFTokens[%d]: required field NFTokenID is not set", i)
 		}
-	}
-	return nil
-}
-
-func validateNFTokensForEncode(tokens []NFTokenValue) error {
-	if err := validateNFTokens(tokens); err != nil {
-		return err
-	}
-	if len(tokens) > types.MaxJSONArrayElements {
-		return &types.JSONArrayTooLargeError{Field: "NFTokens"}
 	}
 	return nil
 }

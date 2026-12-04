@@ -92,6 +92,24 @@ func TestNoRippleCheckErrorValidation(t *testing.T) {
 			expectedError: "Invalid field 'role'.",
 		},
 		{
+			name: "Array role is not a string",
+			params: map[string]any{
+				"account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+				"role":    []any{"user"},
+			},
+			expectError:   true,
+			expectedError: "Invalid field 'role', not string.",
+		},
+		{
+			name: "Object role is not a string",
+			params: map[string]any{
+				"account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+				"role":    map[string]any{},
+			},
+			expectError:   true,
+			expectedError: "Invalid field 'role', not string.",
+		},
+		{
 			name: "Account not found",
 			params: map[string]any{
 				"account": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",

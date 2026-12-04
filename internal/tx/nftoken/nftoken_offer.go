@@ -266,7 +266,7 @@ func tokenOfferCreateApply(
 
 	offerData, err := serializeNFTokenOfferRaw(
 		accountID, tokenID,
-		amount.LedgerValue(), offerFlags,
+		amount, offerFlags,
 		ownerDirResult.Page, tokenDirResult.Page,
 		destination, expiration,
 	)

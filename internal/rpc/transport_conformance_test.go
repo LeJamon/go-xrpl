@@ -240,6 +240,9 @@ func TestHTTPParamsShape(t *testing.T) {
 	}{
 		{name: "missing", body: `{"method":"capture"}`, want: `{}`},
 		{name: "top-level null", body: `{"method":"capture","params":null}`, want: `{}`},
+		{name: "empty array", body: `{"method":"capture","params":[]}`, want: `{}`},
+		{name: "empty object", body: `{"method":"capture","params":{}}`, want: `{}`},
+		{name: "empty string", body: `{"method":"capture","params":""}`, want: `{}`},
 		{name: "array null", body: `{"method":"capture","params":[null]}`, want: `null`},
 		{name: "object", body: `{"method":"capture","params":[{}]}`, want: `{}`},
 	}
@@ -254,13 +257,14 @@ func TestHTTPParamsShape(t *testing.T) {
 	}
 
 	invalid := []string{
-		`{"method":"capture","params":[]}`,
+		`{"method":"capture","params":false}`,
+		`{"method":"capture","params":0}`,
 		`{"method":"capture","params":[{},{}]}`,
 		`{"method":"capture","params":["x"]}`,
 	}
 	for _, body := range invalid {
 		recorder := postTransportRequest(t, server, body)
-		if recorder.Code != http.StatusBadRequest || recorder.Body.String() != "params unparseable\r\n" {
+		if recorder.Code != http.StatusBadRequest || recorder.Body.String() != "params unparsable\r\n" {
 			t.Fatalf("body %s produced %d/%q", body, recorder.Code, recorder.Body.String())
 		}
 	}

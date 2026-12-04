@@ -107,7 +107,7 @@ func (r *ReplayDelta) Evidence() ReplayEvidence {
 
 	evidence := ReplayEvidence{
 		Hash:         r.hash,
-		PeerID:       r.peerID,
+		PeerID:       r.PeerID(),
 		Transactions: cloneDecodedTxs(r.txs),
 	}
 	if r.parent != nil {
@@ -170,7 +170,7 @@ func transactionResultFromMetadata(metaBytes []byte) string {
 	if len(metaBytes) == 0 {
 		return ""
 	}
-	metadata, err := binarycodec.Decode(fmt.Sprintf("%x", metaBytes))
+	metadata, err := binarycodec.DecodeLedgerFields(metaBytes)
 	if err != nil {
 		return ""
 	}

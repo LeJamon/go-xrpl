@@ -24,12 +24,3 @@ func decodeAccountIDLocal(address string) ([20]byte, error) {
 	copy(accountID[:], accountIDBytes)
 	return accountID, nil
 }
-
-// normalizeObjectType maps rippled's RPC type names (lowercase/snake_case)
-// to the PascalCase ledger-entry type names.
-func normalizeObjectType(objType string) string {
-	if info, ok := protocol.LedgerEntryTypeByRPCName(objType); ok && !info.Deprecated {
-		return info.Name
-	}
-	return objType
-}

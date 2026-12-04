@@ -154,18 +154,10 @@ func (a *AMMCreate) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig)
 	// Check reserve for the LP token trustline, then sufficient funding for both
 	// assets against the liquid (post-reserve) XRP balance.
 	// Reference: rippled AMMCreate.cpp line 145-170
-	if insufficientLPTokenReserve(view, account, config) {
+	xrpLiquid := tx.XRPLiquidOf(view, accountID, account, 1, config.Fees()).Drops()
+	if xrpLiquid <= 0 {
 		return TecINSUF_RESERVE_LINE
 	}
-	reserveNeeded, ok := tx.AccountReserveAmountForView(view, config, account, tx.ConfineOwnerCount(account.OwnerCount, 1))
-	if !ok {
-		return ter.TefINTERNAL
-	}
-	xrpLiquidAmount, ok := tx.LiquidXRP(account.Balance, reserveNeeded)
-	if !ok {
-		return ter.TefINTERNAL
-	}
-	xrpLiquid := int64(xrpLiquidAmount)
 	insufficient, result := insufficientBalance(view, accountID, a.Amount, xrpLiquid)
 	if result != ter.TesSUCCESS {
 		return result
@@ -364,8 +356,9 @@ func (a *AMMCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 		Issuer:   ammAccountAddr,
 	}
 	if err := createLPTokenTrustline(accountID, lptAsset, lpTokenBalance, ctx.View, ctx.NumberContext()); err != nil {
-		return TecINSUF_RESERVE_LINE
+		return ammResultFromError(err, ter.TefINTERNAL)
 	}
+	ctx.Account.OwnerCount = tx.ConfineOwnerCount(ctx.Account.OwnerCount, 1)
 
 	// Transfer assets in transaction field order: owner-directory page
 	// allocation observes the two trustline insertions. AMM math above remains
@@ -392,7 +385,7 @@ func (a *AMMCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 		}
 	} else {
 		if err := createOrUpdateAMMTrustline(ammAccountID, asset1, a.Amount, ctx.View, ctx.NumberContext()); err != nil {
-			return TecNO_LINE
+			return ammResultFromError(err, ter.TefINTERNAL)
 		}
 		if err := setAMMNodeFlag(ammAccountID, asset1, ctx.View); err != nil {
 			return ter.TefINTERNAL
@@ -437,7 +430,7 @@ func (a *AMMCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 		}
 	} else {
 		if err := createOrUpdateAMMTrustline(ammAccountID, asset2, a.Amount2, ctx.View, ctx.NumberContext()); err != nil {
-			return TecNO_LINE
+			return ammResultFromError(err, ter.TefINTERNAL)
 		}
 		if err := setAMMNodeFlag(ammAccountID, asset2, ctx.View); err != nil {
 			return ter.TefINTERNAL
@@ -463,12 +456,6 @@ func (a *AMMCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 			}
 		}
 	}
-
-	// Update creator account owner count:
-	// +1 for the LP token trustline, plus any adjustments from IOU trust line
-	// deletion (when the creator deposits all their IOU balance, the original
-	// trust line may be deleted, decrementing owner count).
-	ctx.Account.OwnerCount = tx.ConfineOwnerCount(ctx.Account.OwnerCount, 1)
 
 	accountKey := keylet.Account(accountID)
 	accountBytes, err := state.SerializeAccountRoot(ctx.Account)

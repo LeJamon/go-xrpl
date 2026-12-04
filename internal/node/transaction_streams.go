@@ -1,11 +1,13 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -183,6 +185,7 @@ func prepareAcceptedPublications(
 			return nil, nil, fmt.Errorf("build accepted transaction %s: %w", upperHex(txResult.TxHash[:]), err)
 		}
 		bookTransactions = append(bookTransactions, handlers.BookChangesTransaction{
+			TxHash:      txResult.TxHash,
 			Transaction: projection.transaction,
 			Metadata:    projection.metadata,
 		})
@@ -192,6 +195,10 @@ func prepareAcceptedPublications(
 			engineResult: engineResult,
 		})
 	}
+	// Book changes follow the ledger's transaction tree order. Transaction notifications follow execution order.
+	slices.SortFunc(bookTransactions, func(a, b handlers.BookChangesTransaction) int {
+		return bytes.Compare(a.TxHash[:], b.TxHash[:])
+	})
 	return publications, bookTransactions, nil
 }
 

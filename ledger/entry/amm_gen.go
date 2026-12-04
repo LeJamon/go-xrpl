@@ -992,7 +992,7 @@ func (a *AMM) appendBinary(dst []byte) ([]byte, error) {
 		}
 	}
 	if a.present&ammBitVoteSlots != 0 {
-		if dst, err = appendSTArray(append(dst, 0xFC), "VoteSlots", a.VoteSlots); err != nil {
+		if dst, err = appendSTArray(append(dst, 0xFC), a.VoteSlots); err != nil {
 			return nil, err
 		}
 	}

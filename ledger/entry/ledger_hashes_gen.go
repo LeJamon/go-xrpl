@@ -554,7 +554,7 @@ func (l *LedgerHashes) appendBinary(dst []byte) ([]byte, error) {
 		}
 	}
 	if l.present&ledgerhashesBitHashes != 0 {
-		if dst, err = appendVector256(append(dst, 0x02, 0x13), "Hashes", l.Hashes); err != nil {
+		if dst, err = appendVector256(append(dst, 0x02, 0x13), l.Hashes); err != nil {
 			return nil, err
 		}
 	}

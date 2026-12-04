@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"sync"
 
+	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
@@ -11,7 +12,6 @@ import (
 	tx "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/payment"
 	"github.com/LeJamon/go-xrpl/internal/tx/payment/pathfinder"
-	"github.com/LeJamon/go-xrpl/keylet"
 )
 
 // PathFindSession holds the state for a persistent WebSocket path_find session.
@@ -86,7 +86,7 @@ func ParseAndCreateSession(params json.RawMessage, id any) (*PathFindSession, *r
 			"Destination account is malformed.")
 	}
 
-	dstAmount, amtErr := state.AmountFromJSON(request.DestinationAmount)
+	dstAmount, amtErr := handlers.ParsePathFindAmount(request.DestinationAmount)
 	if amtErr != nil || !pathfinder.IsValidAsset(dstAmount) {
 		return nil, rpcerrors.RpcErrorDstAmtMalformed("Destination amount/currency/issuer is malformed.")
 	}
@@ -104,107 +104,16 @@ func ParseAndCreateSession(params json.RawMessage, id any) (*PathFindSession, *r
 		if !convertAll {
 			return nil, rpcerrors.RpcErrorDstAmtMalformed("Destination amount/currency/issuer is malformed.")
 		}
-		amt, smErr := state.AmountFromJSON(request.SendMax)
+		amt, smErr := handlers.ParsePathFindAmount(request.SendMax)
 		if smErr != nil || !pathfinder.IsValidAsset(amt) || (amt.Signum() <= 0 && amt.Value() != "-1") {
 			return nil, rpcerrors.RpcErrorSendMaxMalformed("SendMax amount malformed.")
 		}
 		sendMax = &amt
 	}
 
-	// Parse optional source_currencies
-	var srcCurrencies []payment.Issue
-	if request.SourceCurrencies != nil {
-		var entries []json.RawMessage
-		if err := json.Unmarshal(request.SourceCurrencies, &entries); err != nil || len(entries) == 0 || len(entries) > 18 {
-			return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
-		}
-		var sendMaxIssue payment.Issue
-		if sendMax != nil {
-			sendMaxIssue = payment.GetIssue(*sendMax)
-		}
-		seen := make(map[payment.Issue]bool)
-		add := func(issue payment.Issue) {
-			if !seen[issue] {
-				seen[issue] = true
-				srcCurrencies = append(srcCurrencies, issue)
-			}
-		}
-
-		for _, raw := range entries {
-			var fields map[string]json.RawMessage
-			if err := json.Unmarshal(raw, &fields); err != nil {
-				return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
-			}
-			rawCurrency, hasCurrency := fields["currency"]
-			rawMPT, hasMPT := fields["mpt_issuance_id"]
-			if hasCurrency == hasMPT {
-				return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
-			}
-			if hasMPT {
-				if _, hasIssuer := fields["issuer"]; hasIssuer {
-					return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
-				}
-				var value string
-				if err := json.Unmarshal(rawMPT, &value); err != nil {
-					return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
-				}
-				mptID, ok := pathfinder.ParseSourceMPTID(value)
-				if !ok {
-					return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
-				}
-				issue := payment.NewMPTIssue(mptID)
-				if sendMax != nil {
-					if !issue.Equal(sendMaxIssue) {
-						continue
-					}
-					if sendMaxIssue.Issuer != srcAccount {
-						return nil, rpcerrors.RpcErrorSrcIsrMalformed("Source issuer is malformed.")
-					}
-				}
-				add(issue)
-				continue
-			}
-
-			var currency string
-			if err := json.Unmarshal(rawCurrency, &currency); err != nil || !keylet.IsValidCurrencyCode(currency) {
-				return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
-			}
-			if keylet.CurrencyBytes(currency) == [20]byte{} {
-				currency = "XRP"
-			}
-			var issuer [20]byte
-			if rawIssuer, hasIssuer := fields["issuer"]; hasIssuer {
-				var issuerString string
-				if err := json.Unmarshal(rawIssuer, &issuerString); err != nil {
-					return nil, rpcerrors.RpcErrorSrcIsrMalformed("Source issuer is malformed.")
-				}
-				issuerID, decErr := state.DecodeAccountID(issuerString)
-				if decErr != nil {
-					return nil, rpcerrors.RpcErrorSrcIsrMalformed("Source issuer is malformed.")
-				}
-				issuer = issuerID
-			}
-			if currency == "XRP" {
-				if issuer != [20]byte{} {
-					return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
-				}
-			} else if issuer == [20]byte{} {
-				issuer = srcAccount
-			}
-
-			if sendMax != nil {
-				if sendMaxIssue.IsMPT || currency != sendMaxIssue.Currency {
-					continue
-				}
-				if issuer != srcAccount && sendMaxIssue.Issuer != srcAccount && issuer != sendMaxIssue.Issuer {
-					return nil, rpcerrors.RpcErrorSrcIsrMalformed("Source issuer is malformed.")
-				}
-				if issuer == srcAccount && sendMaxIssue.Issuer != srcAccount {
-					issuer = sendMaxIssue.Issuer
-				}
-			}
-			add(payment.Issue{Currency: currency, Issuer: issuer})
-		}
+	srcCurrencies, rpcErr := handlers.ParsePathFindSourceCurrencies(request.SourceCurrencies, srcAccount, sendMax)
+	if rpcErr != nil {
+		return nil, rpcErr
 	}
 
 	var domainID *[32]byte
