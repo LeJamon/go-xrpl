@@ -154,13 +154,13 @@ func (m *ripplePathFindMethod) Handle(ctx *types.RpcContext, params json.RawMess
 		return nil, rpcerrors.RpcErrorDstAmtMissing("Destination amount/currency/issuer is missing.")
 	}
 
-	srcAccount, ok := decodeAccountRaw(rawSrc)
-	if !ok {
-		return nil, rpcerrors.RpcErrorSrcActMalformed("Source account is malformed.")
+	srcAccount, rpcErr := DecodePathFindAccount(rawSrc, rpcerrors.RpcErrorSrcActMalformed("Source account is malformed."))
+	if rpcErr != nil {
+		return nil, rpcErr
 	}
-	dstAccount, ok := decodeAccountRaw(rawDst)
-	if !ok {
-		return nil, rpcerrors.RpcErrorDstActMalformed("Destination account is malformed.")
+	dstAccount, rpcErr := DecodePathFindAccount(rawDst, rpcerrors.RpcErrorDstActMalformed("Destination account is malformed."))
+	if rpcErr != nil {
+		return nil, rpcErr
 	}
 
 	dstAmount, err := ParsePathFindAmount(rawDstAmount)
@@ -284,18 +284,19 @@ func (m *ripplePathFindMethod) Handle(ctx *types.RpcContext, params json.RawMess
 	return flat, nil
 }
 
-// decodeAccountRaw decodes a JSON string into an AccountID. Returns false
-// for non-string values or malformed addresses.
-func decodeAccountRaw(raw json.RawMessage) ([20]byte, bool) {
-	var addr string
-	if err := json.Unmarshal(raw, &addr); err != nil {
-		return [20]byte{}, false
+// DecodePathFindAccount reads a path_find account field as rippled's
+// parseBase58(asString()): scalars are stringified, objects and arrays fail as
+// an internal error, and an undecodable address returns malformed.
+func DecodePathFindAccount(raw json.RawMessage, malformed *rpcerrors.RpcError) ([20]byte, *rpcerrors.RpcError) {
+	address, rpcErr := jsonCppStringValue(raw)
+	if rpcErr != nil {
+		return [20]byte{}, rpcErr
 	}
-	id, err := state.DecodeAccountID(addr)
+	id, err := state.DecodeAccountID(address)
 	if err != nil {
-		return [20]byte{}, false
+		return [20]byte{}, malformed
 	}
-	return id, true
+	return id, nil
 }
 
 // ParsePathFindAmount normalizes issued currencies for trust line and book lookups.
@@ -354,8 +355,8 @@ func ParsePathFindSourceCurrencies(
 			return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
 		}
 		if hasMPT {
-			var mptID string
-			if err := json.Unmarshal(rawMPT, &mptID); err != nil {
+			mptID, ok := strictJsonCppString(rawMPT)
+			if !ok {
 				return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
 			}
 			id, ok := pathfinder.ParseSourceMPTID(mptID)
@@ -369,17 +370,17 @@ func ParsePathFindSourceCurrencies(
 			add(issue)
 			continue
 		}
-		var currencyValue *string
-		if err := json.Unmarshal(rawCurrency, &currencyValue); err != nil || currencyValue == nil || !keylet.IsValidCurrencyCode(*currencyValue) {
+		currencyValue, ok := strictJsonCppString(rawCurrency)
+		if !ok || !keylet.IsValidCurrencyCode(currencyValue) {
 			return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
 		}
-		currency := pathFindCurrency(*currencyValue)
+		currency := pathFindCurrency(currencyValue)
 		isXRPCur := currency == "XRP"
 
 		var issuerID [20]byte
 		if rawIssuer, hasIssuer := fields["issuer"]; hasIssuer {
-			var issuerStr string
-			if err := json.Unmarshal(rawIssuer, &issuerStr); err != nil {
+			issuerStr, ok := strictJsonCppString(rawIssuer)
+			if !ok {
 				return nil, rpcerrors.RpcErrorSrcIsrMalformed("Source issuer is malformed.")
 			}
 			id, err := state.DecodeIssuer(issuerStr)

@@ -204,3 +204,29 @@ func TestRipplePathFindExistsErrorsAreInternal(t *testing.T) {
 		})
 	}
 }
+
+func TestRipplePathFindAccountFieldErrors(t *testing.T) {
+	const account = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	for _, test := range []struct {
+		name, src, dst, token string
+	}{
+		{name: "numeric source", src: `5`, dst: `"` + account + `"`, token: "srcActMalformed"},
+		{name: "null source", src: `null`, dst: `"` + account + `"`, token: "srcActMalformed"},
+		{name: "object source", src: `{}`, dst: `"` + account + `"`, token: "internal"},
+		{name: "array destination", src: `"` + account + `"`, dst: `[]`, token: "internal"},
+		{name: "bad destination", src: `"` + account + `"`, dst: `"bad"`, token: "dstActMalformed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			view := &pathFindTestView{existsFn: func() (bool, error) { return true, nil }}
+			ctx := &types.RpcContext{Services: types.NewTestServiceGraph(&types.ServiceContainer{
+				Ledger:       &pathFindTestLedger{info: freshPathFindInfo(), view: view},
+				Capabilities: types.RPCCapabilities{PathSearchMax: 3},
+			})}
+			params := json.RawMessage(`{"source_account":` + test.src + `,"destination_account":` + test.dst + `,"destination_amount":"10"}`)
+			_, rpcErr := (&ripplePathFindMethod{}).Handle(ctx, params)
+			if rpcErr == nil || rpcErr.ErrorString != test.token {
+				t.Fatalf("error = %v, want %s", rpcErr, test.token)
+			}
+		})
+	}
+}

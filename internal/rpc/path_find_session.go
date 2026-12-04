@@ -44,49 +44,37 @@ type PathFindSession struct {
 	id any
 }
 
-// pathFindCreateRequest represents the path_find create subcommand parameters.
-type pathFindCreateRequest struct {
-	Subcommand         string          `json:"subcommand"`
-	SourceAccount      string          `json:"source_account"`
-	DestinationAccount string          `json:"destination_account"`
-	DestinationAmount  json.RawMessage `json:"destination_amount"`
-	SendMax            json.RawMessage `json:"send_max,omitempty"`
-	SourceCurrencies   json.RawMessage `json:"source_currencies,omitempty"`
-	Domain             json.RawMessage `json:"domain,omitempty"`
-}
-
 // ParseAndCreateSession parses a path_find create request and creates a session.
 // Returns the session and initial result, or an RPC error.
 func ParseAndCreateSession(params json.RawMessage, id any) (*PathFindSession, *rpcerrors.RpcError) {
-	var request pathFindCreateRequest
-	if err := json.Unmarshal(params, &request); err != nil {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(params, &fields); err != nil {
 		return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
 	}
 
-	// Validate required fields
-	if request.SourceAccount == "" {
-		return nil, rpcerrors.RpcErrorInvalidParams("Missing field 'source_account'.")
+	sourceAccountRaw, ok := fields["source_account"]
+	if !ok {
+		return nil, rpcerrors.RpcErrorSrcActMissing("Source account not provided.")
 	}
-	if request.DestinationAccount == "" {
-		return nil, rpcerrors.RpcErrorInvalidParams("Missing field 'destination_account'.")
+	destinationAccountRaw, ok := fields["destination_account"]
+	if !ok {
+		return nil, rpcerrors.RpcErrorDstActMissing("Destination account not provided.")
 	}
-	if request.DestinationAmount == nil {
-		return nil, rpcerrors.RpcErrorInvalidParams("Missing field 'destination_amount'.")
-	}
-
-	// Decode accounts
-	srcAccount, err := state.DecodeAccountID(request.SourceAccount)
-	if err != nil {
-		return nil, rpcerrors.NewRpcError(rpcerrors.RpcACT_MALFORMED, "srcActMalformed", "invalidParams",
-			"Source account is malformed.")
-	}
-	dstAccount, err := state.DecodeAccountID(request.DestinationAccount)
-	if err != nil {
-		return nil, rpcerrors.NewRpcError(rpcerrors.RpcACT_MALFORMED, "dstActMalformed", "invalidParams",
-			"Destination account is malformed.")
+	destinationAmountRaw, ok := fields["destination_amount"]
+	if !ok {
+		return nil, rpcerrors.RpcErrorDstAmtMissing("Destination amount/currency/issuer is missing.")
 	}
 
-	dstAmount, amtErr := handlers.ParsePathFindAmount(request.DestinationAmount)
+	srcAccount, accountErr := handlers.DecodePathFindAccount(sourceAccountRaw, rpcerrors.RpcErrorSrcActMalformed("Source account is malformed."))
+	if accountErr != nil {
+		return nil, accountErr
+	}
+	dstAccount, accountErr := handlers.DecodePathFindAccount(destinationAccountRaw, rpcerrors.RpcErrorDstActMalformed("Destination account is malformed."))
+	if accountErr != nil {
+		return nil, accountErr
+	}
+
+	dstAmount, amtErr := handlers.ParsePathFindAmount(destinationAmountRaw)
 	if amtErr != nil || !pathfinder.IsValidAsset(dstAmount) {
 		return nil, rpcerrors.RpcErrorDstAmtMalformed("Destination amount/currency/issuer is malformed.")
 	}
@@ -99,27 +87,29 @@ func ParseAndCreateSession(params json.RawMessage, id any) (*PathFindSession, *r
 
 	// Parse optional send_max
 	var sendMax *tx.Amount
-	if request.SendMax != nil {
+	sendMaxRaw, hasSendMax := fields["send_max"]
+	if hasSendMax {
 		// send_max requires destination_amount to be -1.
 		if !convertAll {
 			return nil, rpcerrors.RpcErrorDstAmtMalformed("Destination amount/currency/issuer is malformed.")
 		}
-		amt, smErr := handlers.ParsePathFindAmount(request.SendMax)
+		amt, smErr := handlers.ParsePathFindAmount(sendMaxRaw)
 		if smErr != nil || !pathfinder.IsValidAsset(amt) || (amt.Signum() <= 0 && amt.Value() != "-1") {
 			return nil, rpcerrors.RpcErrorSendMaxMalformed("SendMax amount malformed.")
 		}
 		sendMax = &amt
 	}
 
-	srcCurrencies, rpcErr := handlers.ParsePathFindSourceCurrencies(request.SourceCurrencies, srcAccount, sendMax)
+	srcCurrencies, rpcErr := handlers.ParsePathFindSourceCurrencies(fields["source_currencies"], srcAccount, sendMax)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
 
 	var domainID *[32]byte
-	if request.Domain != nil {
+	domainRaw, hasDomain := fields["domain"]
+	if hasDomain {
 		var parsed bool
-		domainID, parsed = rpctypes.ParsePathFindDomain(request.Domain)
+		domainID, parsed = rpctypes.ParsePathFindDomain(domainRaw)
 		if !parsed {
 			return nil, rpcerrors.RpcErrorDomainMalformed("Domain is malformed.")
 		}
