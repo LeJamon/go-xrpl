@@ -116,25 +116,14 @@ func amendmentController(services *types.ServiceGraph) amendmentVoteController {
 
 // getAmendmentState reads the Amendments entry from the validated ledger.
 func (m *FeatureMethod) getAmendmentState(services *types.ServiceGraph) (enabled map[[32]byte]bool, majorities map[[32]byte]uint32) {
-	if services == nil || services.Ledger() == nil {
+	source, ok := services.Ledger().(types.ValidatedLedgerViewSource)
+	if !ok {
 		return nil, nil
 	}
-	ledger := services.Ledger()
-	seq := ledger.GetValidatedLedgerIndex()
-	if seq == 0 {
+	view := source.GetValidatedLedgerView()
+	if view == nil {
 		return nil, nil
 	}
-	var view types.LedgerStateReader
-	var err error
-	if history, ok := ledger.(types.LedgerViewSource); ok {
-		view, _, err = history.GetLedgerViewBySeq(seq)
-	} else if seq == ledger.GetClosedLedgerIndex() {
-		view, err = services.ClosedLedgerState()
-	}
-	if err != nil || view == nil {
-		return nil, nil
-	}
-
 	data, err := view.Read(keylet.Amendments())
 	if err != nil {
 		return nil, nil

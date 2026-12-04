@@ -177,11 +177,19 @@ func TestServerInfoAmendmentWarnings(t *testing.T) {
 // the per-amendment `majority` field end-to-end.
 type mockFeatureLedger struct {
 	*mockLedgerService
-	view *stubAmendmentsView
+	view   *stubAmendmentsView
+	closed *stubAmendmentsView
 }
 
 func (m *mockFeatureLedger) GetClosedLedgerView() (types.LedgerStateView, error) {
-	return m.view, nil
+	return m.closed, nil
+}
+
+func (m *mockFeatureLedger) GetValidatedLedgerView() types.LedgerStateReader {
+	if m.view == nil {
+		return nil
+	}
+	return m.view
 }
 
 // TestFeatureMajorityFieldEndToEnd drives FeatureMethod.Handle against a ledger
@@ -253,7 +261,7 @@ func TestFeatureMajorityFieldEndToEnd(t *testing.T) {
 		closed := *mock.mockLedgerService
 		closed.closedLedgerIndex++
 		c := *ctx
-		c.Services = newTestServices(&mockFeatureLedger{mockLedgerService: &closed, view: mock.view})
+		c.Services = newTestServices(&mockFeatureLedger{mockLedgerService: &closed, closed: mock.view})
 		result, rpcErr := method.Handle(&c, json.RawMessage(`{"feature":"DID"}`))
 		require.Nil(t, rpcErr)
 		require.NotContains(t, marshalToMap(t, result), "majority")

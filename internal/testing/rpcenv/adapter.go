@@ -259,6 +259,13 @@ func (a *ledgerAdapter) GetClosedLedgerView() (types.LedgerStateView, error) {
 	return closed, nil
 }
 
+func (a *ledgerAdapter) GetValidatedLedgerView() types.LedgerStateReader {
+	if a.haveValidated() {
+		return a.env.LastClosedLedger()
+	}
+	return nil
+}
+
 func (a *ledgerAdapter) GetLedgerViewBySeq(seq uint32) (types.LedgerStateView, types.LedgerReader, error) {
 	if closed := a.closedLedger(seq); closed != nil {
 		return closed, &ledgerReaderAdapter{l: closed}, nil

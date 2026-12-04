@@ -39,6 +39,7 @@ type ledgerControl interface {
 
 type ledgerReader interface {
 	GetClosedLedger() *ledger.Ledger
+	GetValidatedLedger() *ledger.Ledger
 	GetOpenLedger() *ledger.Ledger
 	GetLedgerByHash(hash [32]byte) (*ledger.Ledger, error)
 	GetLedgerByHashContext(ctx context.Context, hash [32]byte) (*ledger.Ledger, error)

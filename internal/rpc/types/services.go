@@ -1094,6 +1094,11 @@ type LedgerViewSource interface {
 	GetLedgerViewByHash(hash [32]byte) (LedgerStateView, LedgerReader, error)
 }
 
+// ValidatedLedgerViewSource returns the latest validated state, or nil before validation.
+type ValidatedLedgerViewSource interface {
+	GetValidatedLedgerView() LedgerStateReader
+}
+
 // OpenLedgerViewSource provides an immutable snapshot of the current
 // open-ledger state for operations such as transaction path construction.
 // It is optional so lightweight RPC mocks can continue to omit the view.
