@@ -309,10 +309,11 @@ func (a *AccountSet) PreflightRules(rules *amendment.Rules) error {
 }
 
 func (a *AccountSet) validateNFTokenMinter() ter.Result {
-	if a.SetFlag != nil && *a.SetFlag == AccountSetFlagAuthorizedNFTokenMinter && a.NFTokenMinter == "" {
+	hasMinter := a.FieldPresent("NFTokenMinter", a.NFTokenMinter != "")
+	if a.SetFlag != nil && *a.SetFlag == AccountSetFlagAuthorizedNFTokenMinter && !hasMinter {
 		return ter.TemMALFORMED
 	}
-	if a.ClearFlag != nil && *a.ClearFlag == AccountSetFlagAuthorizedNFTokenMinter && a.NFTokenMinter != "" {
+	if a.ClearFlag != nil && *a.ClearFlag == AccountSetFlagAuthorizedNFTokenMinter && hasMinter {
 		return ter.TemMALFORMED
 	}
 	return ter.TesSUCCESS
@@ -526,8 +527,10 @@ func (a *AccountSet) Apply(ctx *tx.ApplyContext) ter.Result {
 
 	// AuthorizedNFTokenMinter
 	if uSetFlag == AccountSetFlagAuthorizedNFTokenMinter {
-		if a.NFTokenMinter != "" {
-			account.NFTokenMinter = a.NFTokenMinter
+		account.NFTokenMinter = a.NFTokenMinter
+		if account.NFTokenMinter == "" {
+			// A zero-length NFTokenMinter is present and sets the default account.
+			account.NFTokenMinter = protocol.ZeroAccount
 		}
 	}
 	if uClearFlag == AccountSetFlagAuthorizedNFTokenMinter {
