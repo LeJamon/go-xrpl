@@ -478,7 +478,6 @@ func signTransactionJSON(rpcCtx *types.RpcContext, rawParams json.RawMessage, fi
 		return nil, rpcInternalError("sign: account address derivation failed", err)
 	}
 
-	// Parse the transaction JSON
 	txMap, parseErr := decodeTransactionJSON(txJSON)
 	if parseErr != nil {
 		return nil, parseErr
