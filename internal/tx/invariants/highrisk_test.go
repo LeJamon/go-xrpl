@@ -125,16 +125,12 @@ func TestTransfersNotFrozen_AmendmentGate(t *testing.T) {
 // ammSLE builds an AMM ledger entry carrying the two soeREQUIRED fields the
 // invariant reads: Account and LPTokenBalance.
 func ammSLE(t *testing.T, account, lptValue string) []byte {
-	return ammSLEWithIssuer(t, account, account, lptValue)
-}
-
-func ammSLEWithIssuer(t *testing.T, account, issuer, lptValue string) []byte {
 	t.Helper()
 	return mustEncode(t, map[string]any{
 		"LedgerEntryType": "AMM",
 		"Account":         account,
 		"LPTokenBalance": map[string]any{
-			"currency": "USD", "issuer": issuer, "value": lptValue,
+			"currency": "USD", "issuer": account, "value": lptValue,
 		},
 		"Asset":     map[string]any{"currency": "XRP"},
 		"Asset2":    map[string]any{"currency": "USD", "issuer": addrIssuer},

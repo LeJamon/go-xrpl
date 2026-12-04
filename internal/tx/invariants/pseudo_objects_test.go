@@ -28,15 +28,15 @@ func pseudoObjectSLE(t *testing.T, objectType string) []byte {
 	t.Helper()
 	fields := map[string]any{
 		"LedgerEntryType": objectType,
-		"Account":         testPseudoAddr,
+		"Account":         addrHolderA,
 	}
 	if objectType == "AMM" {
-		return ammSLEWithIssuer(t, testPseudoAddr, addrIssuer, "0")
+		return ammSLE(t, addrHolderA, "0")
 	}
 	if objectType == "Vault" {
 		fields["Sequence"] = uint32(1)
 		fields["OwnerNode"] = "0"
-		fields["Owner"] = testPseudoAddr
+		fields["Owner"] = addrHolderA
 		fields["Asset"] = map[string]any{"currency": "XRP"}
 		fields["ShareMPTID"] = strings.Repeat("0", 48)
 		fields["WithdrawalPolicy"] = uint8(1)
@@ -49,7 +49,7 @@ func pseudoObjectSLE(t *testing.T, objectType string) []byte {
 		fields["OwnerNode"] = "0"
 		fields["VaultNode"] = "0"
 		fields["VaultID"] = strings.Repeat("0", 64)
-		fields["Owner"] = testPseudoAddr
+		fields["Owner"] = addrHolderA
 		fields["LoanSequence"] = uint32(1)
 		fields["Flags"] = uint32(0)
 		fields["PreviousTxnID"] = strings.Repeat("0", 64)
@@ -60,7 +60,7 @@ func pseudoObjectSLE(t *testing.T, objectType string) []byte {
 
 func TestObjectsHavePseudoAccounts(t *testing.T) {
 	rules := amendment.NewRules([][32]byte{amendment.FeatureFixCleanup3_3_0})
-	pseudoID, err := decodeTestAccount(testPseudoAddr)
+	pseudoID, err := decodeTestAccount(addrHolderA)
 	if err != nil {
 		t.Fatal(err)
 	}
