@@ -684,7 +684,12 @@ func (s *Service) syncTable(l *ledger.Ledger) {
 
 	enabled := map[[32]byte]bool{}
 	majorities := map[[32]byte]uint32{}
-	if data, err := l.Read(keylet.Amendments()); err == nil && data != nil {
+	data, err := l.Read(keylet.Amendments())
+	if err != nil {
+		s.logger.Warn("amendment-table resync: failed to read Amendments SLE", "seq", seq, "err", err)
+		return
+	}
+	if data != nil {
 		sle, perr := pseudo.ParseAmendmentsSLE(data)
 		if perr != nil {
 			s.logger.Warn("amendment-table resync: failed to parse Amendments SLE",
