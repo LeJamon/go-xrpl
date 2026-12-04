@@ -85,7 +85,9 @@ func (m *AccountObjectsMethod) Handle(ctx *types.RpcContext, params json.RawMess
 
 	if deletionBlockersOnly {
 		if typePresent {
-			if err := json.Unmarshal(typeRaw, &deletionBlockerType); err != nil || !deletionBlockerTypes[deletionBlockerType] {
+			var ok bool
+			deletionBlockerType, ok = strictJsonCppString(typeRaw)
+			if !ok || !deletionBlockerTypes[deletionBlockerType] {
 				deletionBlockerType = ""
 				forceEmptyResults = true
 			} else {

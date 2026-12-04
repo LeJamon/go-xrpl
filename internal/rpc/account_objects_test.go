@@ -525,6 +525,7 @@ func TestAccountObjectsTypeSelectionConformance(t *testing.T) {
 		{name: "canonical name uses ASCII case folding", typeValue: "E\u017fcrow", wantMessage: "Invalid field 'type'."},
 		{name: "known non-account type is rejected", typeValue: "AMENDMENTS", wantMessage: "Invalid field 'type'."},
 		{name: "unknown type is rejected", typeValue: "unknown", wantMessage: "Invalid field 'type'."},
+		{name: "NUL suffix is truncated before type matching", typeValue: "offer\x00x", wantType: "offer"},
 		{name: "non-string type is rejected", typeValue: 1, wantMessage: "Invalid field 'type', not string."},
 		{name: "null type is rejected", typeValue: nil, wantMessage: "Invalid field 'type', not string."},
 	}
@@ -808,6 +809,13 @@ func TestAccountObjectsDeletionBlockerTypeIntersection(t *testing.T) {
 			wantObjectTypes: []string{"Check"},
 		},
 		{
+			name:            "NUL suffix is truncated before blocker comparison",
+			typePresent:     true,
+			typeValue:       "check\x00x",
+			wantServiceType: "check",
+			wantObjectTypes: []string{"Check"},
+		},
+		{
 			name:            "canonical name bypasses validation but intersects to empty",
 			typePresent:     true,
 			typeValue:       "Check",
@@ -1083,6 +1091,20 @@ func TestAccountObjectsMarkerCheckedBeforeSponsored(t *testing.T) {
 			assert.Equal(t, marker, forwarded)
 		})
 	}
+
+	t.Run("type NUL suffix still validates an empty marker", func(t *testing.T) {
+		mock.getAccountObjectsFn = func(_ string, _ string, _ string, _ uint32, _ string) (*types.AccountObjectsResult, error) {
+			t.Fatal("service reached with an invalid marker")
+			return nil, nil
+		}
+
+		input := `{"account":"` + account + `","type":"offer\u0000x","marker":""}`
+		result, rpcErr := method.Handle(ctx, json.RawMessage(input))
+		assert.Nil(t, result)
+		require.NotNil(t, rpcErr)
+		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+		assert.Equal(t, "Invalid field 'marker'.", rpcErr.Message)
+	})
 
 	t.Run("marker ends at NUL", func(t *testing.T) {
 		var forwarded string
