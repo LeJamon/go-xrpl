@@ -9,7 +9,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
-	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/rpc/txprojection"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 )
@@ -91,13 +90,6 @@ func (m *SubmitMultisignedMethod) Handle(ctx *types.RpcContext, params json.RawM
 
 	if rpcErr := validateSignForPreConflictWithRules(txMap, params, rules); rpcErr != nil {
 		return nil, rpcErr
-	}
-	if feeString, ok := txMap["Fee"].(string); ok {
-		feeJSON, marshalErr := json.Marshal(feeString)
-		feeAmount, parseErr := state.AmountFromJSON(feeJSON)
-		if marshalErr == nil && parseErr == nil && !feeAmount.IsNative() {
-			return nil, rpcerrors.RpcErrorInvalidParams("Invalid Fee field.  Fees must be specified in XRP.")
-		}
 	}
 	transaction, rpcErr := preprocessTransaction(txMap, transactionPreprocessOptions{
 		mode:               transactionPreprocessSubmitMultisigned,
