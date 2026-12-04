@@ -496,7 +496,7 @@ func dumpAccountState(ctx *types.RpcContext, l types.LedgerReader, binary, expan
 				"tx_blob": strings.ToUpper(hex.EncodeToString(data)),
 			})
 		case expanded:
-			decoded, err := binarycodec.Decode(hex.EncodeToString(data))
+			decoded, err := deserializeLedgerEntry(data)
 			if err != nil {
 				return fmt.Errorf("decode ledger entry %s: %w", upperIndex, err)
 			}

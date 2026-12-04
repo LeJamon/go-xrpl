@@ -194,6 +194,20 @@ func TestTransactionOnlyDecodersAllowLegacyOverCapAndKeepMetadataStrict(t *testi
 	require.Error(t, err)
 }
 
+func TestLedgerEntryNodeRendersFullWidthCheckSendMax(t *testing.T) {
+	const id = "1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF"
+	wire, err := binarycodec.EncodeDecodedFields(map[string]any{
+		"LedgerEntryType": "Check",
+		"SendMax":         map[string]any{"mpt_issuance_id": id, "value": binarytypes.RawMPTValue{Magnitude: uint64(1) << 63}},
+	})
+	require.NoError(t, err)
+	node, err := decodeLedgerEntryNode(wire)
+	require.NoError(t, err)
+	value, err := json.Marshal(node["SendMax"])
+	require.NoError(t, err)
+	require.JSONEq(t, `{"mpt_issuance_id":"1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF","value":"9223372036854775808"}`, string(value))
+}
+
 func mustEncodeVL(t *testing.T, data []byte) []byte {
 	t.Helper()
 	encoded, err := tx.EncodeWithVL(data)

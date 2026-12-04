@@ -350,6 +350,26 @@ func (a Amount) MPTRaw() (int64, bool) {
 	return 0, false
 }
 
+// MPTUint64 returns a non-negative MPT quantity without narrowing its wire magnitude.
+func (a Amount) MPTUint64() (uint64, bool) {
+	raw, ok := a.mptWireValue()
+	if !ok || raw.Negative {
+		return 0, false
+	}
+	return raw.Magnitude, true
+}
+
+func (a Amount) mptWireValue() (types.RawMPTValue, bool) {
+	if raw, ok := a.RawMPTValue(); ok {
+		return raw, true
+	}
+	value, ok := a.MPTRaw()
+	if value < 0 {
+		return types.RawMPTValue{Magnitude: -uint64(value), Negative: true}, true
+	}
+	return types.RawMPTValue{Magnitude: uint64(value)}, ok
+}
+
 // IsMPT returns true if this Amount holds an MPT issuance (has mpt_issuance_id).
 // Matches rippled's STAmount::holds<MPTIssue>() check.
 func (a Amount) IsMPT() bool {
@@ -481,26 +501,13 @@ func (a Amount) IsNegative() bool {
 
 // Signum returns the sign of the amount (-1, 0, or 1)
 func (a Amount) Signum() int {
-	if a.IsNative() {
-		switch {
-		case a.xrp < 0:
-			return -1
-		case a.xrp > 0:
-			return 1
-		default:
-			return 0
-		}
-	}
-	if a.mptRaw != nil {
-		if *a.mptRaw < 0 {
-			return -1
-		}
-		if *a.mptRaw > 0 {
-			return 1
-		}
+	if a.IsZero() {
 		return 0
 	}
-	return a.iou.Signum()
+	if a.IsNegative() {
+		return -1
+	}
+	return 1
 }
 
 // Value returns the value as a string (for JSON serialization). MPT amounts

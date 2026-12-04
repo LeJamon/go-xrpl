@@ -3,7 +3,6 @@ package handlers
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -857,7 +856,7 @@ func (adminHandler) SupportedApiVersions() []int {
 func (adminHandler) RequiredCondition() types.Condition { return types.NoCondition }
 
 func decodeBinaryObject(data []byte) (map[string]any, error) {
-	return binarycodec.Decode(hex.EncodeToString(data))
+	return binarycodec.DecodeLedgerFields(data)
 }
 
 func decodeTransactionBinaryObject(data []byte) (map[string]any, error) {
@@ -975,7 +974,7 @@ func decodeTxBlobWithMetadataMode(data []byte, requireMetadataFields, preserveEm
 		if decErr == nil {
 			st := StoredTransaction{TxJSON: txJSON}
 			if len(metaBytes) > 0 {
-				metaJSON, metaErr := binarycodec.DecodeBytes(metaBytes)
+				metaJSON, metaErr := binarycodec.DecodeLedgerFields(metaBytes)
 				if metaErr != nil {
 					return StoredTransaction{}, fmt.Errorf("decode transaction metadata: %w", metaErr)
 				}

@@ -1,10 +1,15 @@
 package vault
 
 import (
+	"encoding/hex"
+	"math"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/stretchr/testify/require"
 )
 
 // TestRoundToVaultScale pins the fixCleanup3_2_0 deposit quantization: an IOU
@@ -98,15 +103,22 @@ func TestClampToAssetsTotalScaleBoundaryGrid(t *testing.T) {
 
 func TestDebitIsNonZeroDust(t *testing.T) {
 	total := state.NewXRPLNumber(1_000_000, 0)
-	if !debitIsNonZeroDust(total, state.NewXRPLNumber(1, -10), false) {
+	asset := tx.Asset{Currency: "USD"}
+	if !debitIsNonZeroDust(total, state.NewXRPLNumber(1, -10), asset) {
 		t.Fatal("sub-ULP IOU debit should be dust")
 	}
-	if debitIsNonZeroDust(total, state.NewXRPLNumber(1, -9), false) {
+	if debitIsNonZeroDust(total, state.NewXRPLNumber(1, -9), asset) {
 		t.Fatal("one-ULP IOU debit should change the stored total")
 	}
-	if debitIsNonZeroDust(total, state.NewXRPLNumber(0, 0), false) {
+	if debitIsNonZeroDust(total, state.NewXRPLNumber(0, 0), asset) {
 		t.Fatal("zero debit should not be dust")
 	}
+	xrpLimit := state.NewXRPLNumberScaled(int64(state.MaxNativeDrops), 0, state.MantissaScaleLarge, state.RoundToNearest)
+	credit := state.NewXRPLNumberScaled(-1, 0, state.MantissaScaleLarge, state.RoundToNearest)
+	require.PanicsWithValue(t, "Native currency amount out of range", func() {
+		debitIsNonZeroDust(xrpLimit, credit, tx.Asset{Currency: "XRP"})
+	})
+	require.False(t, debitIsNonZeroDust(xrpLimit, credit, tx.Asset{MPTIssuanceID: "010000000000000000000000000000000000000000000000"}))
 }
 
 func TestAssetsToSharesWithdrawLossExhaustion(t *testing.T) {
@@ -126,23 +138,23 @@ func TestAssetWithdrawalAmountsTruncatesShares(t *testing.T) {
 	total := state.NewXRPLNumber(3, 0)
 	shares := state.NewXRPLNumber(2, 0)
 	assets := state.NewXRPLNumber(1, 0)
-	nearest, _ := assetWithdrawalAmounts(total, state.NewXRPLNumber(0, 0), shares, assets, true, false)
-	truncated, payout := assetWithdrawalAmounts(total, state.NewXRPLNumber(0, 0), shares, assets, true, true)
-	if got := nearest.ToInt64WithMode(state.RoundTowardsZero); got != 1 {
-		t.Fatalf("nearest shares = %d, want 1", got)
-	}
-	if !truncated.IsZero() || !payout.IsZero() {
-		t.Fatalf("truncated shares/payout = (%s, %s), want (0, 0)", truncated, payout)
-	}
+	nearest, _, result := assetWithdrawalAmounts(total, state.NewXRPLNumber(0, 0), shares, assets, true, false)
+	require.Equal(t, ter.TesSUCCESS, result)
+	require.Equal(t, uint64(1), nearest)
+	truncated, payout, result := assetWithdrawalAmounts(total, state.NewXRPLNumber(0, 0), shares, assets, true, true)
+	require.Equal(t, ter.TecPRECISION_LOSS, result)
+	require.Zero(t, truncated)
+	require.True(t, payout.IsZero())
 }
 
 func TestAssetWithdrawalAmountsNeverOverpays(t *testing.T) {
 	cases := []struct {
 		name, total, shares, assets string
+		result                      ter.Result
 	}{
-		{name: "fractional", total: "66665e-1", shares: "5e9", assets: "1000"},
-		{name: "precision boundary", total: "9999999999999999", shares: "1000000000000000", assets: "2"},
-		{name: "tiny", total: "1000000", shares: "2e15", assets: "16e-10"},
+		{name: "fractional", total: "66665e-1", shares: "5e9", assets: "1000", result: ter.TesSUCCESS},
+		{name: "precision boundary", total: "9999999999999999", shares: "1000000000000000", assets: "2", result: ter.TecPRECISION_LOSS},
+		{name: "tiny", total: "1000000", shares: "2e15", assets: "16e-10", result: ter.TesSUCCESS},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -158,7 +170,8 @@ func TestAssetWithdrawalAmountsNeverOverpays(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, payout := assetWithdrawalAmounts(total, state.NewXRPLNumber(0, 0), shareTotal, assets, false, true)
+			_, payout, result := assetWithdrawalAmounts(total, state.NewXRPLNumber(0, 0), shareTotal, assets, false, true)
+			require.Equal(t, test.result, result)
 			if payout.Cmp(assets) > 0 {
 				t.Fatalf("payout %s exceeds requested %s", payout, assets)
 			}
@@ -167,6 +180,12 @@ func TestAssetWithdrawalAmountsNeverOverpays(t *testing.T) {
 }
 
 func TestVaultNumberOverflowRecovery(t *testing.T) {
+	runtimePanic := func() (value any) {
+		defer func() { value = recover() }()
+		var entries map[string]int
+		entries["x"] = 1
+		return nil
+	}()
 	for _, tc := range []struct {
 		name      string
 		value     any
@@ -174,6 +193,9 @@ func TestVaultNumberOverflowRecovery(t *testing.T) {
 		propagate bool
 	}{
 		{"number overflow", "XRPLNumber::normalize overflow", ter.TecPATH_DRY, false},
+		{"number divide by zero", "XRPLNumber: divide by zero", ter.TecPATH_DRY, false},
+		{"amount divide by zero", "division by zero", ter.TesSUCCESS, true},
+		{"runtime panic", runtimePanic, ter.TesSUCCESS, true},
 		{"unexpected panic", "unexpected ledger failure", ter.TesSUCCESS, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -194,4 +216,110 @@ func TestVaultNumberOverflowRecovery(t *testing.T) {
 			}
 		})
 	}
+}
+
+type panicOnReadView struct {
+	tx.LedgerView
+	key   [32]byte
+	value any
+}
+
+func (v panicOnReadView) Read(k keylet.Keylet) ([]byte, error) {
+	if k.Key == v.key {
+		panic(v.value)
+	}
+	return v.LedgerView.Read(k)
+}
+
+func TestVaultAmountConversionsRecoverOnlyNumberOverflow(t *testing.T) {
+	const unrelated = "unexpected ledger failure"
+	const overflow = "XRPLNumber::normalize overflow"
+	account := [20]byte{1}
+	issuer := [20]byte{2}
+	shareID := keylet.MakeMPTID(1, issuer)
+	withdrawFixture := func(t *testing.T, assetsTotal string) (*mptArmsView, *vaultData, *VaultWithdraw, tx.EngineConfig) {
+		view := newMPTArmsView()
+		issuance, err := state.SerializeMPTokenIssuance(&state.MPTokenIssuanceData{
+			Issuer:            issuer,
+			Sequence:          1,
+			OutstandingAmount: 1,
+		})
+		require.NoError(t, err)
+		require.NoError(t, view.Insert(keylet.MPTIssuance(shareID), issuance))
+		config := tx.EngineConfig{Rules: rulesWithFix(true)}
+		buildArmsCtx(t, view, account, config.Rules)
+		vd := &vaultData{
+			ShareMPTID:      shareID,
+			Asset:           tx.Asset{Currency: "USD", Issuer: state.EncodeAccountIDSafe(issuer)},
+			AssetsTotal:     assetsTotal,
+			AssetsAvailable: assetsTotal,
+		}
+		withdraw := NewVaultWithdraw(
+			state.EncodeAccountIDSafe(account),
+			makeValidVaultID(),
+			state.NewMPTAmountWithIssuanceID(math.MaxInt64, "", hex.EncodeToString(shareID[:])),
+		)
+		return view, vd, withdraw, config
+	}
+
+	t.Run("withdraw preclaim/overflow", func(t *testing.T) {
+		view, vd, withdraw, config := withdrawFixture(t, "9e90")
+		require.Equal(t, ter.TecPATH_DRY, withdraw.canWithdrawShares(view, vd, account, account, config))
+	})
+	t.Run("withdraw preclaim/unrelated panic", func(t *testing.T) {
+		view, vd, withdraw, config := withdrawFixture(t, "10")
+		panicking := panicOnReadView{LedgerView: view, key: keylet.Account(account).Key, value: unrelated}
+		require.PanicsWithValue(t, unrelated, func() {
+			withdraw.canWithdrawShares(panicking, vd, account, account, config)
+		})
+	})
+	t.Run("withdraw apply/sole shareholder before conversion", func(t *testing.T) {
+		view, vd, withdraw, config := withdrawFixture(t, "10")
+		ctx := buildArmsCtx(t, view, account, config.Rules)
+		ctx.View = panicOnReadView{LedgerView: view, key: keylet.MPTokenByID(shareID, account).Key, value: overflow}
+		require.PanicsWithValue(t, overflow, func() {
+			withdraw.withdrawalAmounts(ctx, vd, &state.MPTokenIssuanceData{OutstandingAmount: 1})
+		})
+	})
+	t.Run("withdraw apply/unrelated panic", func(t *testing.T) {
+		view, vd, withdraw, config := withdrawFixture(t, "10")
+		ctx := buildArmsCtx(t, view, account, config.Rules)
+		ctx.View = panicOnReadView{LedgerView: view, key: keylet.MPTokenByID(shareID, account).Key, value: unrelated}
+		require.PanicsWithValue(t, unrelated, func() {
+			withdraw.withdrawalAmounts(ctx, vd, &state.MPTokenIssuanceData{OutstandingAmount: 1})
+		})
+	})
+	t.Run("deposit/unrelated panic", func(t *testing.T) {
+		f := newVaultDepositIOUFixture(t)
+		f.ctx.View = panicOnReadView{LedgerView: f.view, key: keylet.Line(f.depositorID, f.issuerID, "USD").Key, value: unrelated}
+		require.PanicsWithValue(t, unrelated, func() {
+			f.deposit.Apply(f.ctx)
+		})
+	})
+	t.Run("deposit/overflow checking depositor dust", func(t *testing.T) {
+		f := newVaultDepositIOUFixture(t)
+		f.ctx.View = panicOnReadView{LedgerView: f.view, key: keylet.Line(f.depositorID, f.issuerID, "USD").Key, value: overflow}
+		require.Equal(t, ter.TecPATH_DRY, f.deposit.Apply(f.ctx))
+	})
+	t.Run("deposit/overflow before conversion", func(t *testing.T) {
+		f := newVaultDepositIOUFixture(t)
+		f.ctx.View = panicOnReadView{LedgerView: f.view, key: keylet.VaultByID(f.vaultID).Key, value: overflow}
+		require.PanicsWithValue(t, overflow, func() { f.deposit.Apply(f.ctx) })
+	})
+	t.Run("clawback/unrelated panic", func(t *testing.T) {
+		f := newVaultClawbackFixture(t, 2)
+		vd, err := readVault(f.view, f.vaultKey)
+		require.NoError(t, err)
+		issuance := clawbackTestIssuance(t, f.view, f.shareMPTID)
+		f.ctx.View = panicOnReadView{LedgerView: f.view, key: keylet.MPTokenByID(f.shareMPTID, f.holderID).Key, value: unrelated}
+		require.PanicsWithValue(t, unrelated, func() {
+			f.txn.clawbackAmounts(f.ctx, vd, issuance, f.assetIssuerID, f.holderID)
+		})
+	})
+	t.Run("clawback/legacy conversion outside recovery", func(t *testing.T) {
+		f := newVaultClawbackFixture(t, 2)
+		f.ctx.Config.Rules = rulesWithFix(false)
+		f.ctx.View = panicOnReadView{LedgerView: f.view, key: keylet.MPTokenByID(f.shareMPTID, f.holderID).Key, value: overflow}
+		require.PanicsWithValue(t, overflow, func() { f.txn.Apply(f.ctx) })
+	})
 }

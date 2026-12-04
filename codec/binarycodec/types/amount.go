@@ -186,7 +186,7 @@ func (a *Amount) fromFields(value any, source fieldSource) ([]byte, error) {
 		}
 		if raw, ok := rawVal.(RawMPTValue); ok {
 			id, ok := v["mpt_issuance_id"].(string)
-			if source != decodedFields || !ok {
+			if source == jsonFields || !ok {
 				return nil, errInvalidAmountType
 			}
 			return serializeMPTCurrencyAmountParts(raw.Magnitude, !raw.Negative, id)
@@ -234,7 +234,7 @@ func (a *Amount) fromFields(value any, source fieldSource) ([]byte, error) {
 // 2. If bit 0x20 is set → MPT (33 bytes)
 // 3. Otherwise → XRP (8 bytes)
 func (a *Amount) ToJSON(p *serdes.BinaryParser, _ ...int) (any, error) {
-	return a.toJSON(p, p.AllowsOverCap(), p.AllowsOverCap())
+	return a.toJSON(p, p.AllowsOverCap(), p.PreservesRawMPT())
 }
 
 // ToJSONAllowOverCap decodes an amount without enforcing the XRP supply cap.

@@ -1332,7 +1332,7 @@ func loadSnapshotLedger(snapshot snapshotLedger) (loadedSnapshotLedger, error) {
 		if _, ok := tx.TransactionIndexFromMetadata(metaBlob); !ok {
 			return loadedSnapshotLedger{}, fmt.Errorf("transactions[%d].meta_blob lacks TransactionIndex", i)
 		}
-		if _, err := binarycodec.DecodeBytes(metaBlob); err != nil {
+		if _, err := binarycodec.DecodeLedgerFields(metaBlob); err != nil {
 			return loadedSnapshotLedger{}, fmt.Errorf("decode transactions[%d].meta_blob: %w", i, err)
 		}
 		leaf, err := snapshotTxLeaf(txBlob, metaBlob)

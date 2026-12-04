@@ -170,7 +170,7 @@ func transactionResultFromMetadata(metaBytes []byte) string {
 	if len(metaBytes) == 0 {
 		return ""
 	}
-	metadata, err := binarycodec.Decode(fmt.Sprintf("%x", metaBytes))
+	metadata, err := binarycodec.DecodeLedgerFields(metaBytes)
 	if err != nil {
 		return ""
 	}

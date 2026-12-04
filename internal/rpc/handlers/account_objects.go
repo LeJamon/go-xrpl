@@ -9,7 +9,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 
-	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/LeJamon/go-xrpl/protocol"
@@ -187,14 +186,13 @@ func (m *AccountObjectsMethod) Handle(ctx *types.RpcContext, params json.RawMess
 			}
 		}
 
-		hexData := hex.EncodeToString(obj.Data)
-		decoded, err := binarycodec.Decode(hexData)
+		decoded, err := deserializeLedgerEntry(obj.Data)
 		if err != nil {
 			// Fallback to raw data if decode fails
 			objects = append(objects, map[string]any{
 				"index":           strings.ToUpper(obj.Index),
 				"LedgerEntryType": obj.LedgerEntryType,
-				"data":            strings.ToUpper(hexData),
+				"data":            strings.ToUpper(hex.EncodeToString(obj.Data)),
 			})
 			continue
 		}

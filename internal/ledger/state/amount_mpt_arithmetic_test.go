@@ -5,10 +5,37 @@ import (
 	"math/big"
 	"testing"
 
+	"github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/stretchr/testify/require"
 )
 
 const arithmeticMPTID = "00000004AE123A8556F3CF91154711376AFB0F894F832B3D"
+
+func TestCompareFullWidthMPT(t *testing.T) {
+	maxSigned := NewMPTAmountWithIssuanceID(math.MaxInt64, "rIssuer", arithmeticMPTID)
+	wide := maxSigned.WithRawMPTValue(types.RawMPTValue{Magnitude: math.MaxUint64})
+	require.Equal(t, -1, maxSigned.Compare(wide))
+	require.Equal(t, 1, wide.Compare(maxSigned))
+	require.Zero(t, wide.Compare(wide))
+
+	negative := maxSigned.WithRawMPTValue(types.RawMPTValue{Magnitude: math.MaxUint64, Negative: true})
+	require.Equal(t, -1, negative.Compare(wide))
+	value, ok := wide.MPTUint64()
+	require.True(t, ok)
+	require.Equal(t, uint64(math.MaxUint64), value)
+	mantissa, exponent := rateMantissa(wide)
+	require.Equal(t, uint64(math.MaxUint64), mantissa)
+	require.Zero(t, exponent)
+	_, ok = negative.MPTUint64()
+	require.False(t, ok)
+	zero := NewMPTAmountWithIssuanceID(0, "rIssuer", arithmeticMPTID)
+	negativeZero := zero.WithRawMPTValue(types.RawMPTValue{Negative: true})
+	require.Equal(t, -1, negativeZero.Compare(zero))
+	require.Zero(t, negative.Compare(negativeZero))
+
+	_, err := wide.CompareChecked(NewXRPAmountFromInt(0))
+	require.Error(t, err)
+}
 
 func TestAmountMPTArithmeticPreservesIntegralValueAndIssue(t *testing.T) {
 	issuer := "rIssuer"

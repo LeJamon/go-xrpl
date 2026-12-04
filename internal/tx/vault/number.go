@@ -115,8 +115,18 @@ func clampToAssetsTotalScale(total, delta state.XRPLNumber, integral bool) (actu
 	return actual, result
 }
 
-func debitIsNonZeroDust(total, amount state.XRPLNumber, integral bool) bool {
-	return !amount.IsZero() && total.Sub(amount).RoundToAsset(integral).Cmp(total.RoundToAsset(integral)) == 0
+func debitIsNonZeroDust(total, amount state.XRPLNumber, asset tx.Asset) bool {
+	if amount.IsZero() {
+		return false
+	}
+	prototype := tx.Amount{Native: asset.IsNative(), Currency: asset.Currency, Issuer: asset.Issuer}
+	if asset.IsMPT() {
+		prototype = state.NewMPTAmountWithIssuanceID(0, "", asset.MPTIssuanceID)
+	}
+	numbers := state.NewNumberContext(total.MantissaScale(), true)
+	after := numbers.ToAmount(total.Sub(amount), prototype, state.RoundToNearest)
+	before := numbers.ToAmount(total, prototype, state.RoundToNearest)
+	return after.Compare(before) == 0
 }
 
 // assetsToSharesDeposit converts a deposit of assets into freshly minted shares.
@@ -169,7 +179,8 @@ func sharesToAssetsWithdraw(
 
 func recoverVaultNumberOverflow(result *ter.Result) {
 	if value := recover(); value != nil {
-		if message, ok := value.(string); ok && strings.HasPrefix(message, "XRPLNumber") && strings.Contains(message, "overflow") {
+		message, _ := value.(string)
+		if strings.HasPrefix(message, "XRPLNumber") && strings.Contains(message, "overflow") || message == "XRPLNumber: divide by zero" {
 			*result = ter.TecPATH_DRY
 			return
 		}

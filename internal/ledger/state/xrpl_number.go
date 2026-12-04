@@ -176,6 +176,14 @@ func (c NumberContext) FromAmount(amount Amount, mode RoundingMode) XRPLNumber {
 	if raw, ok := amount.MPTRaw(); ok {
 		return c.FromInt(raw, mode)
 	}
+	if raw, ok := amount.RawMPTValue(); ok {
+		// Legacy MPT arithmetic narrows the wire magnitude before applying its sign.
+		units := int64(raw.Magnitude)
+		if raw.Negative {
+			units = -units
+		}
+		return c.FromInt(units, mode)
+	}
 	return c.Number(amount.Mantissa(), amount.Exponent(), mode)
 }
 

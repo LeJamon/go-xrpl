@@ -32,7 +32,7 @@ func HasInvalidAmount(fields map[string]any) bool {
 	return hasAmountMap(fields, 0, amountJSONInvalid, true)
 }
 
-// HasOverCapMPT identifies wire magnitudes outside the execution engine's signed range.
+// HasOverCapMPT reports whether an amount exceeds the signed MPT arithmetic range.
 func HasOverCapMPT(fields map[string]any) bool {
 	return hasAmountMap(fields, 0, rawMPTOverCap, false)
 }

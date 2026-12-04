@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/amendment"
+	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
@@ -461,25 +462,28 @@ func TestCheckCashRejectsIllegalStoredMPT(t *testing.T) {
 	putCheckMPTAccount(t, view, srcID, 1)
 	dst := putCheckMPTAccount(t, view, dstID, 0)
 	checkKey := keylet.Check(srcID, 1)
-	check := &state.CheckData{
-		Account:       srcID,
-		DestinationID: dstID,
-		SendMaxAmount: state.NewMPTAmountWithIssuanceID(-1, "", mptHex),
-	}
-	checkData, err := state.SerializeCheckFromData(check)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := view.Insert(checkKey, checkData); err != nil {
-		t.Fatal(err)
-	}
-
 	dstAddress, _ := state.EncodeAccountID(dstID)
 	amount := state.NewMPTAmountWithIssuanceID(1, "", mptHex)
 	cash := NewCheckCash(dstAddress, hex.EncodeToString(checkKey.Key[:]))
 	cash.Amount = &amount
 	ctx := checkMPTContext(view, dst, dstID)
-	if result := cash.Preclaim(view, ctx.Config); result != ter.TefBAD_LEDGER {
-		t.Fatalf("cash illegal stored MPT preclaim = %v, want tefBAD_LEDGER", result)
+	zero := state.NewMPTAmountWithIssuanceID(0, "", mptHex)
+	for _, limit := range []state.Amount{
+		state.NewMPTAmountWithIssuanceID(-1, "", mptHex),
+		zero.WithRawMPTValue(binarytypes.RawMPTValue{Magnitude: uint64(1) << 63}),
+		zero.WithRawMPTValue(binarytypes.RawMPTValue{Negative: true}),
+	} {
+		checkData, err := state.SerializeCheckFromData(&state.CheckData{
+			Account: srcID, DestinationID: dstID, SendMaxAmount: limit,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := view.Insert(checkKey, checkData); err != nil {
+			t.Fatal(err)
+		}
+		if result := cash.Preclaim(view, ctx.Config); result != ter.TefBAD_LEDGER {
+			t.Fatalf("cash stored MPT %s preclaim = %v, want tefBAD_LEDGER", limit.Value(), result)
+		}
 	}
 }

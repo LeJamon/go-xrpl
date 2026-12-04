@@ -165,6 +165,9 @@ func GetRateWithNumberContext(
 // rateMantissa returns a nonzero amount's unsigned mantissa and exponent,
 // scaling integral amounts up to at least 10^15 for division.
 func rateMantissa(a Amount) (uint64, int) {
+	if raw, ok := a.RawMPTValue(); ok {
+		return raw.Magnitude, 0
+	}
 	if a.IsNative() || a.IsMPT() {
 		m := a.Mantissa()
 		var v uint64

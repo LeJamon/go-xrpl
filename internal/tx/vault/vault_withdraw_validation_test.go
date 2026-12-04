@@ -2,8 +2,11 @@ package vault
 
 import (
 	"encoding/hex"
+	"math"
 	"testing"
 
+	"github.com/LeJamon/go-xrpl/amendment"
+	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
@@ -24,7 +27,7 @@ func TestVaultWithdraw_DestinationTagWithoutDestinationIsValid(t *testing.T) {
 	}
 }
 
-func TestVaultWithdrawNumberOverflowReturnsPathDry(t *testing.T) {
+func TestVaultWithdrawWithoutSupply(t *testing.T) {
 	view := newMPTArmsView()
 	var account [20]byte
 	account[19] = 1
@@ -37,7 +40,6 @@ func TestVaultWithdrawNumberOverflowReturnsPathDry(t *testing.T) {
 		state.EncodeAccountIDSafe(shareIssuer),
 		hex.EncodeToString(shareID[:]),
 	)
-	withdraw := NewVaultWithdraw(ctx.Account.Account, makeValidVaultID(), amount)
 	vd := &vaultData{
 		Account:          [20]byte{2},
 		ShareMPTID:       shareID,
@@ -46,10 +48,62 @@ func TestVaultWithdrawNumberOverflowReturnsPathDry(t *testing.T) {
 		AssetsAvailable:  "10",
 		WithdrawalPolicy: VaultStrategyFirstComeFirstServe,
 	}
-	_, _, _, _, _, result := withdraw.withdrawalAmounts(ctx, vd, &state.MPTokenIssuanceData{})
-	if result != ter.TecPATH_DRY {
-		t.Fatalf("withdrawalAmounts() = %v, want tecPATH_DRY", result)
+	for _, tc := range []struct {
+		name   string
+		amount tx.Amount
+		want   ter.Result
+	}{
+		{"shares", amount, ter.TecPATH_DRY},
+		{"assets", tx.NewXRPAmount(1), ter.TecPRECISION_LOSS},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withdraw := NewVaultWithdraw(ctx.Account.Account, makeValidVaultID(), tc.amount)
+			_, _, _, _, _, result := withdraw.withdrawalAmounts(ctx, vd, &state.MPTokenIssuanceData{})
+			require.Equal(t, tc.want, result)
+		})
 	}
+}
+
+func TestVaultWithdrawLegacyMPTConversion(t *testing.T) {
+	account := [20]byte{1}
+	issuer := [20]byte{2}
+	shareID := keylet.MakeMPTID(1, issuer)
+	assetID := keylet.MakeMPTID(2, issuer)
+	rules := amendment.NewRulesBuilder().FromPreset(amendment.PresetAllSupported).Disable(amendment.FeatureFixCleanup3_2_0).Build()
+	view := newMPTArmsView()
+	ctx := buildArmsCtx(t, view, account, rules)
+	vd := &vaultData{
+		Owner: account, Account: issuer, ShareMPTID: shareID, AssetIsMPT: true, AssetMPTID: assetID,
+		AssetsTotal: "10", AssetsAvailable: "10",
+	}
+	issuance := &state.MPTokenIssuanceData{Issuer: issuer, Sequence: 1, OutstandingAmount: 10}
+	vaultID := precisionVaultID()
+	vaultKey := keylet.VaultByID(vaultID).Key
+	holderKey := keylet.MPTokenByID(shareID, account).Key
+	vaultBefore := mustVault(t, vd)
+	holderBefore := mustToken(t, &state.MPTokenData{Account: account, MPTokenIssuanceID: shareID, MPTAmount: 10})
+	view.data[vaultKey] = vaultBefore
+	view.data[holderKey] = holderBefore
+	view.data[keylet.MPTIssuance(shareID).Key] = mustIssuance(t, issuance)
+	withdraw := NewVaultWithdraw(ctx.Account.Account, hex.EncodeToString(vaultID[:]), tx.Amount{})
+	raw := binarytypes.RawMPTValue{Magnitude: math.MaxUint64}
+
+	withdraw.Amount = state.NewMPTAmountWithIssuanceID(0, "", hex.EncodeToString(shareID[:])).WithRawMPTValue(raw)
+	payout, result := withdraw.sharesToAssetAmount(vd, issuance, false, rules)
+	require.Equal(t, ter.TesSUCCESS, result)
+	units, ok := payout.MPTRaw()
+	require.True(t, ok)
+	require.Equal(t, int64(-1), units)
+	require.Equal(t, ter.TecINSUFFICIENT_FUNDS, withdraw.Apply(ctx))
+
+	withdraw.Amount = state.NewMPTAmountWithIssuanceID(0, "", hex.EncodeToString(assetID[:])).WithRawMPTValue(raw)
+	require.Equal(t, ter.TecINTERNAL, withdraw.Apply(ctx))
+	require.Equal(t, vaultBefore, view.data[vaultKey])
+	require.Equal(t, holderBefore, view.data[holderKey])
+
+	raw.Negative = true
+	withdraw.Amount = withdraw.Amount.WithRawMPTValue(raw)
+	require.ErrorIs(t, withdraw.Validate(), ErrVaultAmountNotPos)
 }
 
 func TestVaultWithdrawShareConversionWithoutSupply(t *testing.T) {
@@ -82,9 +136,12 @@ func TestVaultWithdrawShareConversionWithoutSupply(t *testing.T) {
 				makeValidVaultID(),
 				state.NewMPTAmountWithIssuanceID(1, "", hex.EncodeToString(shareID[:])),
 			)
-			amount, result := withdraw.sharesToAssetAmount(view, vd, account, rulesWithFix(true))
-			require.Equal(t, tc.want, result)
-			if result == ter.TesSUCCESS {
+			config := tx.EngineConfig{Rules: rulesWithFix(true)}
+			buildArmsCtx(t, view, account, config.Rules)
+			require.Equal(t, tc.want, withdraw.canWithdrawShares(view, vd, account, account, config))
+			if tc.want == ter.TesSUCCESS {
+				amount, result := withdraw.sharesToAssetAmount(vd, &state.MPTokenIssuanceData{}, false, config.Rules)
+				require.Equal(t, ter.TesSUCCESS, result)
 				require.Zero(t, amount.Signum())
 				require.Equal(t, vd.Asset.Currency, amount.Currency)
 				require.Equal(t, vd.Asset.Issuer, amount.Issuer)

@@ -86,9 +86,8 @@ func (p *Payment) applyMPTPayment(ctx *tx.ApplyContext) ter.Result {
 		return result
 	}
 
-	// Extract the payment amount as uint64
-	dstAmount := mptAmountToUint64(p.Amount)
-	if dstAmount == 0 {
+	dstAmount, ok := p.Amount.MPTUint64()
+	if !ok || dstAmount == 0 {
 		return ter.TemBAD_AMOUNT
 	}
 
@@ -109,30 +108,41 @@ func (p *Payment) applyMPTPayment(ctx *tx.ApplyContext) ter.Result {
 	// Reference: rippled Payment.cpp:384-398 getMaxSourceAmount()
 	maxSourceAmount := dstAmount
 	if p.SendMax != nil {
-		maxSourceAmount = mptAmountToUint64(*p.SendMax)
+		maxSourceAmount, ok = p.SendMax.MPTUint64()
+		if !ok {
+			return ter.TemBAD_AMOUNT
+		}
 	}
 
 	// Amount to deliver and required source amount factoring in transfer rate
 	// Reference: rippled Payment.cpp:560-580
 	amountDeliver := dstAmount
-	requiredMaxSourceAmount := mptMultiply(dstAmount, rate, ctx.NumberContext())
-
-	// Partial payment: if required exceeds maxSource, adjust amountDeliver
 	isPartialPayment := p.GetFlags()&PaymentFlagPartialPayment != 0
-	if isPartialPayment && requiredMaxSourceAmount > maxSourceAmount {
-		requiredMaxSourceAmount = maxSourceAmount
+	if dstAmount > maxMPTokenAmount {
+		// Applying a transfer rate requires a representable signed MPT.
+		if rate != mptRateOne {
+			return ter.TefEXCEPTION
+		}
+		if !isPartialPayment || maxSourceAmount > maxMPTokenAmount {
+			if senderIsIssuer {
+				// Before fixCleanup3_2_0, rippled's signed overflow could change fees
+				// or balances here. We intentionally reject these issuer payments on replay.
+				return ter.TemBAD_AMOUNT
+			}
+			return ter.TecPATH_PARTIAL
+		}
+		amountDeliver = maxSourceAmount
+	} else if mptMultiply(dstAmount, rate, ctx.NumberContext()) > maxSourceAmount {
+		if !isPartialPayment {
+			return ter.TecPATH_PARTIAL
+		}
 		amountDeliver = mptDivide(maxSourceAmount, rate)
-	}
-
-	// Check: source insufficient
-	if requiredMaxSourceAmount > maxSourceAmount {
-		return ter.TecPATH_PARTIAL
 	}
 
 	// Check: DeliverMin not met
 	if p.DeliverMin != nil {
-		deliverMin := mptAmountToUint64(*p.DeliverMin)
-		if deliverMin > 0 && amountDeliver < deliverMin {
+		deliverMin, ok := p.DeliverMin.MPTUint64()
+		if !ok || amountDeliver < deliverMin {
 			return ter.TecPATH_PARTIAL
 		}
 	}
@@ -406,32 +416,4 @@ func mptFromUncheckedNumber(mantissa uint64, exponent int) uint64 {
 		panic("MPT amount out of range")
 	}
 	return mantissa
-}
-
-// mptAmountToUint64 converts an Amount to a uint64 integer value.
-// Prefers the raw MPT int64 value when available to avoid IOU normalization precision loss.
-func mptAmountToUint64(a tx.Amount) uint64 {
-	// Use raw MPT value if available (preserves precision for large values)
-	if raw, ok := a.MPTRaw(); ok {
-		if raw <= 0 {
-			return 0
-		}
-		return uint64(raw)
-	}
-	// Fallback: reconstruct from IOU mantissa/exponent
-	mantissa := a.Mantissa()
-	if mantissa <= 0 {
-		return 0
-	}
-	exp := a.Exponent()
-	result := uint64(mantissa)
-	for exp > 0 {
-		result *= 10
-		exp--
-	}
-	for exp < 0 {
-		result /= 10
-		exp++
-	}
-	return result
 }
