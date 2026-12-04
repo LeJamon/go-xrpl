@@ -24,10 +24,11 @@ var (
 
 // BinaryParser parses binary-encoded XRPL data into field instances based on definitions.
 type BinaryParser struct {
-	data           []byte
-	definitions    *definitions.Definitions
-	allowOverCap   bool
-	preserveRawMPT bool
+	data                []byte
+	definitions         *definitions.Definitions
+	allowOverCap        bool
+	preserveRawMPT      bool
+	numericUnknownEnums bool
 }
 
 // NewBinaryParser returns a new BinaryParser initialized with the given data.
@@ -61,6 +62,18 @@ func (p *BinaryParser) PreservesRawMPT() bool {
 // AllowsOverCap reports whether the parser accepts XRP above the supply cap.
 func (p *BinaryParser) AllowsOverCap() bool {
 	return p.allowOverCap
+}
+
+// NewGenericObjectParser retains wire amounts and numeric codes without a registered name.
+func NewGenericObjectParser(data []byte, definitions *definitions.Definitions) *BinaryParser {
+	p := NewBinaryParserAllowOverCap(data, definitions)
+	p.numericUnknownEnums = true
+	return p
+}
+
+// NumericUnknownEnums reports whether unregistered field codes stay numeric in JSON.
+func (p *BinaryParser) NumericUnknownEnums() bool {
+	return p.numericUnknownEnums
 }
 
 // ReadField reads the next field in the data.

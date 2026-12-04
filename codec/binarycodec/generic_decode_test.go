@@ -37,3 +37,13 @@ func TestDecodeBytesGenericPreservesRawOverCapAmount(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, raw, amount["value"])
 }
+
+func TestDecodeBytesGenericPreservesUnknownTransactionType(t *testing.T) {
+	wire := []byte{0x12, 0x7f, 0xff}
+	decoded, err := DecodeBytesGeneric(wire)
+	require.NoError(t, err)
+	require.Equal(t, 32767, decoded["TransactionType"])
+
+	_, err = DecodeBytes(wire)
+	require.Error(t, err)
+}

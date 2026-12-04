@@ -399,7 +399,7 @@ func DecodeBytesAllowOverCap(b []byte) (map[string]any, error) {
 // constructor, and preserve over-cap and raw amount values for the caller.
 // Transaction and ledger decoders must use the strict DecodeBytes variants.
 func DecodeBytesGeneric(b []byte) (map[string]any, error) {
-	p := serdes.NewBinaryParserAllowOverCap(b, definitions.Get())
+	p := serdes.NewGenericObjectParser(b, definitions.Get())
 	st := types.NewSTObject(serdes.NewBinarySerializer(serdes.DefaultFieldIDCodec()))
 	decoded, err := st.ToJSON(p)
 	if err != nil {
