@@ -15,10 +15,8 @@
 //
 //   - Typed serialization: every struct also exposes ToMap, Encode, and Hash.
 //     Encode writes canonical ledger bytes and preserves decoded wire-only
-//     amount values where the ledger format permits them. ToMap exposes those
-//     values as decimal strings. Hash returns the SHAMap account-state leaf
-//     hash (sha512Half(HashPrefixLeafNode || data || index)). These methods
-//     are a typed alternative to hand-built map[string]any serializers.
+//     amount values where the ledger format permits them. Hash returns the SHAMap
+//     account-state leaf hash (sha512Half(HashPrefixLeafNode || data || index)).
 package entry
 
 import "github.com/LeJamon/go-xrpl/protocol"

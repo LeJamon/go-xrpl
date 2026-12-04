@@ -174,7 +174,7 @@ func payIssuedAmount(ctx *tx.ApplyContext, from, to [20]byte, amount tx.Amount) 
 			}
 
 			// Rippled narrows the historical wire value to int64 before its
-			// issuer-side MaximumAmount check. Match that release-build path.
+			// issuer-side MaximumAmount check.
 			sendAmount := int64(raw.Magnitude)
 			maximum := int64(mptutil.MaximumAmount(issuance))
 			if sendAmount > maximum || issuance.OutstandingAmount > uint64(maximum)-uint64(sendAmount) {

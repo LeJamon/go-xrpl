@@ -65,9 +65,7 @@ func SerializeNFTokenOffer(
 	return entry.Encode()
 }
 
-// SerializeNFTokenOfferFromAmount serializes an NFTokenOffer from internal
-// state. It preserves raw wire-only XRP and MPT amounts carried by Amount while
-// keeping SerializeNFTokenOffer's typed JSON validation unchanged.
+// SerializeNFTokenOfferFromAmount preserves historical XRP and MPT price encodings.
 func SerializeNFTokenOfferFromAmount(
 	ownerID [20]byte, tokenID [32]byte,
 	amount Amount, flags uint32,
