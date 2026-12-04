@@ -949,9 +949,7 @@ type TransactionSubmission interface {
 	// txBlobHex is the signed transaction blob, or an empty string when the
 	// caller has only transaction JSON.
 	SubmitTransaction(txJSON []byte, txBlobHex string) (*SubmitResult, error)
-	// SimulateTransaction runs the already parsed transaction against an
-	// isolated ledger snapshot. Keeping the typed transaction intact preserves
-	// wire-only fields, such as a non-XRP Fee, for engine validation.
+	// SimulateTransaction runs the parsed transaction against an isolated ledger snapshot.
 	SimulateTransaction(transaction tx.Transaction) (*SubmitResult, error)
 
 	// GetAutofillFee returns the Fee a transaction should carry to enter
