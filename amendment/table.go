@@ -161,17 +161,17 @@ func (t *Table) LoadVote(featureID [32]byte, name string, vetoed bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	feature := FeatureByID(featureID)
+	feature := t.featureLocked(featureID)
 	if feature == nil && !t.hasRecordLocked(featureID) && vetoed {
 		return
 	}
 	if name != "" {
 		t.names[featureID] = name
 	}
+	if feature != nil && feature.Vote == VoteObsolete {
+		return
+	}
 	if vetoed {
-		if feature != nil && feature.Vote == VoteObsolete {
-			return
-		}
 		t.vetoed[featureID] = true
 		delete(t.upVoted, featureID)
 		return
@@ -219,7 +219,11 @@ func (t *Table) ApplyVote(featureID [32]byte, vetoed bool) (*Feature, bool) {
 // FeatureByID returns a registered feature or a copy of an unknown feature
 // represented by this table's state maps. Majority-only IDs are not records.
 func (t *Table) FeatureByID(featureID [32]byte) *Feature {
-	if feature := FeatureByID(featureID); feature != nil {
+	if t == nil {
+		feature := FeatureByID(featureID)
+		if feature == nil || feature.Supported != SupportedYes {
+			return nil
+		}
 		return feature
 	}
 	t.mu.RLock()
@@ -230,32 +234,36 @@ func (t *Table) FeatureByID(featureID [32]byte) *Feature {
 // FeatureByName returns a registered feature or a dynamic feature with the
 // exact persisted name. Name matching is case-sensitive.
 func (t *Table) FeatureByName(name string) *Feature {
-	if feature := FeatureByName(name); feature != nil {
+	if t == nil {
+		feature := FeatureByName(name)
+		if feature == nil || feature.Supported != SupportedYes {
+			return nil
+		}
 		return feature
 	}
-	if name == "" {
-		return nil
-	}
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	for id, featureName := range t.names {
-		if featureName == name && t.hasRecordLocked(id) {
-			return &Feature{
-				Name:      name,
-				ID:        id,
-				Supported: SupportedNo,
-				Vote:      VoteDefaultNo,
-			}
+	for _, feature := range t.Features() {
+		if feature.Name == name {
+			return feature
 		}
 	}
 	return nil
 }
 
-// Features returns registered and dynamic features in deterministic ID order.
-// The slice and each feature are independent copies.
+// Features returns supported registry defaults and any dynamic or unsupported
+// records represented by this table's state maps, in deterministic ID order.
+// The slice and each feature are independent copies. A nil table has no dynamic
+// state and therefore returns only supported registry defaults.
 func (t *Table) Features() []*Feature {
-	features := AllFeatures()
+	if t == nil {
+		return SupportedFeatures()
+	}
+	features := SupportedFeatures()
 	t.mu.RLock()
+	for _, feature := range features {
+		if name := t.names[feature.ID]; name != "" {
+			feature.Name = name
+		}
+	}
 	ids := make(map[[32]byte]struct{}, len(t.enabled)+len(t.vetoed)+len(t.upVoted))
 	for id := range t.enabled {
 		ids[id] = struct{}{}
@@ -267,7 +275,8 @@ func (t *Table) Features() []*Feature {
 		ids[id] = struct{}{}
 	}
 	for id := range ids {
-		if FeatureByID(id) != nil {
+		feature := FeatureByID(id)
+		if feature != nil && feature.Supported == SupportedYes {
 			continue
 		}
 		features = append(features, &Feature{
@@ -292,7 +301,11 @@ func (t *Table) hasRecordLocked(featureID [32]byte) bool {
 }
 
 func (t *Table) featureLocked(featureID [32]byte) *Feature {
-	if feature := FeatureByID(featureID); feature != nil {
+	feature := FeatureByID(featureID)
+	if feature != nil && feature.Supported == SupportedYes {
+		if name := t.names[featureID]; name != "" {
+			feature.Name = name
+		}
 		return feature
 	}
 	if !t.hasRecordLocked(featureID) {
