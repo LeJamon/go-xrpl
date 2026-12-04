@@ -755,10 +755,11 @@ func TestAccountNFTsPagination(t *testing.T) {
 		}
 		mock.accountNFTsErr = nil
 
+		const marker = "00000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B9000000000000000003"
 		params := map[string]any{
 			"account": bobAccount,
 			"limit":   4,
-			"marker":  "00000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B9000000000000000003",
+			"marker":  marker + "\x00suffix",
 		}
 		paramsJSON, err := json.Marshal(params)
 		require.NoError(t, err)
@@ -775,7 +776,7 @@ func TestAccountNFTsPagination(t *testing.T) {
 
 		nftsResp := resp["account_nfts"].([]any)
 		assert.Len(t, nftsResp, 2, "Should have 2 NFTs from marker")
-		assert.Equal(t, params["marker"], mock.accountNFTsMarker)
+		assert.Equal(t, marker, mock.accountNFTsMarker)
 		assert.NotContains(t, resp, "marker")
 		assert.NotContains(t, resp, "limit")
 		assert.Equal(t, bobAccount, resp["account"])

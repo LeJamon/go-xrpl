@@ -1083,16 +1083,13 @@ func TestAccountTxForwardReverse(t *testing.T) {
 			}, nil
 		}
 
-		params := map[string]any{
-			"account": validAccount,
-			"forward": false,
+		for _, forward := range []any{false, "\x00suffix"} {
+			paramsJSON, err := json.Marshal(map[string]any{"account": validAccount, "forward": forward})
+			require.NoError(t, err)
+			result, rpcErr := method.Handle(ctx, paramsJSON)
+			require.Nil(t, rpcErr)
+			require.NotNil(t, result)
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
-		require.NotNil(t, result)
 	})
 
 	t.Run("Forward omitted defaults to false", func(t *testing.T) {
