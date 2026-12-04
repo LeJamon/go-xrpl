@@ -393,11 +393,49 @@ func DecodeBytesAllowOverCap(b []byte) (map[string]any, error) {
 	return st.ToJSONStrict(p)
 }
 
-// DecodeLedgerFields preserves legacy MPT amounts in ledger entries and transaction metadata.
+// DecodeLedgerFields preserves historical MPT amounts and NFT offer prices in
+// ledger entries and transaction metadata.
 func DecodeLedgerFields(b []byte) (map[string]any, error) {
 	p := serdes.NewBinaryParserPreserveRawMPT(b, definitions.Get())
 	st := types.NewSTObject(serdes.NewBinarySerializer(serdes.DefaultFieldIDCodec()))
-	return st.ToJSONStrict(p)
+	fields, err := st.ToJSONStrict(p)
+	var invalidAmount *types.InvalidAmountError
+	if err == nil || !errors.As(err, &invalidAmount) {
+		return fields, err
+	}
+
+	fields, decodeErr := DecodeBytesAllowOverCap(b)
+	if decodeErr != nil {
+		return nil, decodeErr
+	}
+	if !validLedgerXRPFields(fields, fields["LedgerEntryType"] == "NFTokenOffer") {
+		return nil, err
+	}
+	return fields, nil
+}
+
+func validLedgerXRPFields(fields map[string]any, allowOfferPrice bool) bool {
+	for name, field := range fields {
+		switch v := field.(type) {
+		case types.RawXRPAmount:
+			if name != "Amount" || !allowOfferPrice {
+				return false
+			}
+		case map[string]any:
+			offerFields := fields["LedgerEntryType"] == "NFTokenOffer" &&
+				(name == "NewFields" || name == "FinalFields" || name == "PreviousFields")
+			if !validLedgerXRPFields(v, offerFields) {
+				return false
+			}
+		case []any:
+			for _, element := range v {
+				if obj, ok := element.(map[string]any); ok && !validLedgerXRPFields(obj, false) {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 // DecodeBytesWithTemplate decodes canonical binary bytes and validates the

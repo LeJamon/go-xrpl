@@ -2,9 +2,6 @@ package entry
 
 import binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 
-// equalAmount compares two Amount values. XRP amounts decode to strings,
-// IOU amounts to map[string]any{value, currency, issuer}, MPT amounts to
-// map[string]any{value, mpt_issuance_id}. Returns true iff equivalent.
 func equalAmount(a, b any) bool {
 	if a == nil && b == nil {
 		return true
@@ -13,6 +10,9 @@ func equalAmount(a, b any) bool {
 		return false
 	}
 	switch av := a.(type) {
+	case binarytypes.RawXRPAmount:
+		bv, ok := b.(binarytypes.RawXRPAmount)
+		return ok && av == bv
 	case string:
 		bv, ok := b.(string)
 		return ok && av == bv

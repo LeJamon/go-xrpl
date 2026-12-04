@@ -142,6 +142,7 @@ type fieldRender struct {
 	IsHash           bool // hex-string default-value check
 	XRPOnly          bool
 	AllowRawMPT      bool
+	AllowRawOverCap  bool
 	IsBaseTenUInt64  bool // UInt64 field rippled emits as decimal (sMD_BaseTen)
 	ReadCall         string
 	DecodeKind       string
@@ -210,6 +211,7 @@ type decodeArm struct {
 	GoType          string
 	XRPOnly         bool // for Amount fields
 	AllowRawMPT     bool // for decoded Amount fields that preserve raw MPT values
+	AllowRawOverCap bool // for decoded Amount fields that preserve raw XRP/MPT values
 	IsBaseTenUInt64 bool // UInt64 sMD_BaseTen field — decode as decimal not hex
 	Meta            schema.Meta
 }
@@ -335,6 +337,7 @@ func generate(defs *definitions.Definitions, entry schema.Entry, outDir string) 
 				arm.GoType = targetRender.GoType
 				arm.XRPOnly = targetRender.XRPOnly
 				arm.AllowRawMPT = targetRender.AllowRawMPT
+				arm.AllowRawOverCap = targetRender.AllowRawOverCap
 				arm.IsBaseTenUInt64 = targetRender.IsBaseTenUInt64
 				arm.Meta = target.Meta
 				if arm.XRPLType == "Amount" && !arm.XRPOnly {
@@ -371,6 +374,7 @@ func generate(defs *definitions.Definitions, entry schema.Entry, outDir string) 
 			GoType:          fr.GoType,
 			XRPOnly:         fr.XRPOnly,
 			AllowRawMPT:     fr.AllowRawMPT,
+			AllowRawOverCap: fr.AllowRawOverCap,
 			IsBaseTenUInt64: fr.IsBaseTenUInt64,
 			Meta:            f.Meta,
 		}
@@ -420,6 +424,9 @@ func makeFieldRender(f schema.Field, fi *definitions.FieldInstance, entryName, b
 	}
 	if entryName == "Check" && f.Name == "SendMax" {
 		fr.AllowRawMPT = true
+	}
+	if entryName == "NFTokenOffer" && f.Name == "Amount" {
+		fr.AllowRawOverCap = true
 	}
 	switch fi.Type {
 	case "UInt8":
@@ -1412,7 +1419,9 @@ func ({{ .Receiver }} *{{ .StructName }}) decode(data []byte, legacy bool) error
 			}
 {{- else }}
 {{- if eq $first.XRPLType "Amount" }}
-{{- if $first.AllowRawMPT }}
+{{- if $first.AllowRawOverCap }}
+			val, err := sr.readAmountAnyAllowOverCap()
+{{- else if $first.AllowRawMPT }}
 			val, err := sr.readAmountAnyAllowRawMPT()
 {{- else if $first.XRPOnly }}
 			val, overCap, err := sr.readAccountBalance()

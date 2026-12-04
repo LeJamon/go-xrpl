@@ -33,6 +33,8 @@ func amountValueFromAny(value any, field string, xrpOnly bool) (AmountValue, err
 		return AmountValue{}, nil
 	}
 	switch v := value.(type) {
+	case binarytypes.RawXRPAmount:
+		return AmountValue{Value: v.String()}, nil
 	case string:
 		return AmountValue{Value: v}, nil
 	case map[string]any:

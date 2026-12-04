@@ -198,7 +198,7 @@ func (c NumberContext) ToAmount(number XRPLNumber, prototype Amount, mode Roundi
 		}
 		return NewXRPAmountFromInt(drops)
 	}
-	if _, ok := prototype.MPTRaw(); ok {
+	if prototype.isIntegral() {
 		value := number.ToInt64WithMode(mode)
 		if prototype.IsMPT() {
 			return NewMPTAmountWithIssuanceID(value, prototype.Issuer, prototype.MPTIssuanceID())
@@ -222,8 +222,7 @@ func (c NumberContext) ToAmountWithNativeRounding(
 	prototype Amount,
 	nativeMode, ambientMode RoundingMode,
 ) Amount {
-	_, isIntegralToken := prototype.MPTRaw()
-	if prototype.IsNative() || isIntegralToken {
+	if prototype.isIntegral() {
 		return c.ToAmount(number, prototype, nativeMode)
 	}
 	return c.ToAmount(number, prototype, ambientMode)

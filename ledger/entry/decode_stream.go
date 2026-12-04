@@ -245,6 +245,17 @@ func (r *streamReader) readAmountAny() (any, error) {
 	return r.decodeViaCodec(&types.Amount{}, -1)
 }
 
+func (r *streamReader) readAmountAnyAllowOverCap() (any, error) {
+	sub := serdes.NewBinaryParserAllowOverCap(r.data[r.pos:], definitions.Get())
+	start := sub.Remaining()
+	value, err := (&types.Amount{}).ToJSON(sub)
+	if err != nil {
+		return nil, err
+	}
+	r.pos += start - sub.Remaining()
+	return value, nil
+}
+
 func (r *streamReader) readAmountAnyAllowRawMPT() (any, error) {
 	sub := serdes.NewBinaryParserPreserveRawMPT(r.data[r.pos:], definitions.Get())
 	start := sub.Remaining()

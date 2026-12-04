@@ -66,6 +66,18 @@ func NewNFTokenMint(account string, taxon uint32) *NFTokenMint {
 	}
 }
 
+func (n *NFTokenMint) hasDestination() bool {
+	return n.FieldPresent("Destination", n.Destination != "")
+}
+
+func (n *NFTokenMint) hasIssuer() bool {
+	return n.FieldPresent("Issuer", n.Issuer != "")
+}
+
+func (n *NFTokenMint) hasOfferFields() bool {
+	return n.Amount != nil || n.hasDestination() || n.Expiration != nil
+}
+
 func (n *NFTokenMint) TxType() tx.Type {
 	return tx.TypeNFTokenMint
 }
@@ -109,7 +121,8 @@ func (n *NFTokenMint) Validate() error {
 	}
 
 	// Issuer must not be the same as Account (if specified)
-	if n.Issuer != "" && n.Issuer == n.Account {
+	issuer := offerAccountValue(n.Issuer, n.hasIssuer())
+	if issuer != "" && issuer == n.Account {
 		return ter.Errorf(ter.TemMALFORMED, "Issuer cannot be the same as Account")
 	}
 
@@ -131,7 +144,7 @@ func (n *NFTokenMint) Validate() error {
 
 	// If Amount, Destination, or Expiration are present, Amount is required
 	// (This is NFTokenMintOffer support)
-	hasOfferFields := n.Amount != nil || n.Destination != "" || n.Expiration != nil
+	hasOfferFields := n.hasOfferFields()
 	if hasOfferFields && n.Amount == nil {
 		return ter.Errorf(ter.TemMALFORMED, "Amount required when Destination or Expiration present")
 	}
@@ -154,7 +167,9 @@ func (n *NFTokenMint) PreflightRules(rules *amendment.Rules) error {
 		return nil
 	}
 	nftFlags := uint16(n.GetFlags() & 0xFFFF)
-	return tokenOfferCreatePreflight(rules, n.Account, *n.Amount, n.Destination, n.Expiration, nftFlags, "", true)
+	return tokenOfferCreatePreflight(rules, n.Account, *n.Amount,
+		offerAccountValue(n.Destination, n.hasDestination()), n.Expiration,
+		nftFlags, "", true)
 }
 
 func (n *NFTokenMint) Flatten() (map[string]any, error) {
@@ -177,7 +192,7 @@ func (n *NFTokenMint) SetTransferable() {
 // FeatureNFTokenMintOffer.
 // Reference: rippled NFTokenMint.cpp preflight — temDISABLED when offer fields present without amendment
 func (n *NFTokenMint) RequiredAmendments() [][32]byte {
-	if n.Amount != nil || n.Destination != "" || n.Expiration != nil {
+	if n.hasOfferFields() {
 		return [][32]byte{amendment.FeatureNFTokenMintOffer}
 	}
 	return nil
@@ -194,8 +209,9 @@ func (n *NFTokenMint) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfi
 		return ter.TemBAD_SRC_ACCOUNT
 	}
 	issuerID := accountID
-	if n.Issuer != "" {
-		issuerID, err = state.DecodeAccountID(n.Issuer)
+	if n.hasIssuer() {
+		issuerValue := offerAccountValue(n.Issuer, true)
+		issuerID, err = state.DecodeAccountID(issuerValue)
 		if err != nil {
 			return ter.TemINVALID
 		}
@@ -221,7 +237,8 @@ func (n *NFTokenMint) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfi
 	if n.TransferFee != nil {
 		token.transferFee = *n.TransferFee
 	}
-	return tokenOfferCreatePreclaim(view, config, accountID, token, *n.Amount, n.Destination, nil)
+	return tokenOfferCreatePreclaim(view, config, accountID, token, *n.Amount,
+		offerAccountValue(n.Destination, n.hasDestination()), nil)
 }
 
 // Reference: rippled NFTokenMint.cpp doApply
@@ -251,9 +268,10 @@ func (n *NFTokenMint) Apply(ctx *tx.ApplyContext) ter.Result {
 	var issuerAccount *state.AccountRoot
 	var issuerKey keylet.Keylet
 
-	if n.Issuer != "" {
+	issuerPresent := n.hasIssuer()
+	if issuerPresent {
 		var err error
-		issuerID, err = state.DecodeAccountID(n.Issuer)
+		issuerID, err = state.DecodeAccountID(offerAccountValue(n.Issuer, issuerPresent))
 		if err != nil {
 			return ter.TemINVALID
 		}
@@ -291,7 +309,7 @@ func (n *NFTokenMint) Apply(ctx *tx.ApplyContext) ter.Result {
 		acctSeq := issuerAccount.Sequence
 		// If minted by authorized minter (Issuer field present) or using a ticket,
 		// use acctSeq as-is. Otherwise, the sequence was pre-incremented, so use acctSeq - 1.
-		if n.Issuer != "" || n.GetCommon().TicketSequence != nil {
+		if issuerPresent || n.GetCommon().TicketSequence != nil {
 			issuerAccount.FirstNFTokenSequence = acctSeq
 		} else {
 			issuerAccount.FirstNFTokenSequence = acctSeq - 1
@@ -359,7 +377,7 @@ func (n *NFTokenMint) Apply(ctx *tx.ApplyContext) ter.Result {
 	// MintedNFTokens was already incremented above.
 
 	// If issuer is different from minter, update the issuer account - tracked automatically
-	if n.Issuer != "" {
+	if issuerPresent {
 		issuerUpdatedData, err := state.SerializeAccountRoot(issuerAccount)
 		if err != nil {
 			return ter.TefINTERNAL
@@ -373,7 +391,8 @@ func (n *NFTokenMint) Apply(ctx *tx.ApplyContext) ter.Result {
 	// Reference: rippled NFTokenMint.cpp doApply — tokenOfferCreateApply
 	if n.Amount != nil {
 		seqProxy := n.GetCommon().SeqProxy()
-		result := tokenOfferCreateApply(ctx, tokenID, seqProxy, *n.Amount, n.Destination, n.Expiration, true)
+		result := tokenOfferCreateApply(ctx, tokenID, seqProxy, *n.Amount,
+			offerAccountValue(n.Destination, n.hasDestination()), n.Expiration, true)
 		if result != ter.TesSUCCESS {
 			return result
 		}

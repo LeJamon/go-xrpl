@@ -31,8 +31,8 @@ func nftIDFromByte(seed byte) [32]byte {
 // insertNFTokenOfferEntry serializes an NFTokenOffer ledger entry the way the
 // goXRPL apply path does (sfOwner carries the owner, matching rippled) and
 // inserts it under a real NFTokenOffer keylet. The returned key is what the NFT
-// directory must reference. amount is either a drops string (XRP) or a
-// {currency,issuer,value} map (IOU).
+// directory must reference. amount is either a drops string (XRP), an
+// {currency,issuer,value} map (IOU), or an {mpt_issuance_id,value} map (MPT).
 func insertNFTokenOfferEntry(t *testing.T, svc *Service, ownerAddr string, seq uint32, tokenID [32]byte, amount any, flags uint32, dest string, expiration *uint32) [32]byte {
 	t.Helper()
 	return insertNFTokenOfferEntryAtNode(t, svc, ownerAddr, seq, tokenID, amount, flags, dest, expiration, 0)
@@ -256,6 +256,33 @@ func TestGetNFTSellOffers_XRPAndIOU(t *testing.T) {
 	}
 	if iouOffer.Expiration != exp {
 		t.Errorf("expiration = %d, want %d", iouOffer.Expiration, exp)
+	}
+}
+
+func TestGetNFTSellOffers_MPTAmount(t *testing.T) {
+	svc := newOfferTestService(t)
+	ownerAddr, _ := addressFromBytes(t, 0x30)
+	nftID := nftIDFromByte(0x51)
+	const mptID = "00000001B5F762798A53D543A014CAF8B297CFF8F2F937E8"
+
+	offerKey := insertNFTokenOfferEntry(t, svc, ownerAddr, 1, nftID,
+		map[string]any{"mpt_issuance_id": mptID, "value": "-9223372036854775807"},
+		1, "", nil)
+	insertNFTDir(t, svc, nftID, [][32]byte{offerKey}, true)
+
+	result, err := svc.GetNFTSellOffers(t.Context(), nftID, "current", 1, "")
+	if err != nil {
+		t.Fatalf("GetNFTSellOffers: %v", err)
+	}
+	if len(result.Offers) != 1 {
+		t.Fatalf("expected one sell offer, got %d", len(result.Offers))
+	}
+	amount, ok := result.Offers[0].Amount.(map[string]string)
+	if !ok {
+		t.Fatalf("MPT offer amount should be a map, got %T", result.Offers[0].Amount)
+	}
+	if len(amount) != 2 || amount["mpt_issuance_id"] != mptID || amount["value"] != "-9223372036854775807" {
+		t.Fatalf("MPT amount = %+v, want issuance %s and max negative value", amount, mptID)
 	}
 }
 
