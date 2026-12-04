@@ -19,7 +19,7 @@ import (
 
 func TestPermissionedDEXCleanup340ExpiredCredentials(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
-		for _, kind := range []string{"offer", "payment", "both"} {
+		for _, kind := range []string{"offer", "payment", "destination", "both"} {
 			t.Run(fmt.Sprintf("cleanup=%t/%s", enabled, kind), func(t *testing.T) {
 				env := jtx.NewTestEnv(t)
 				if enabled {
@@ -29,7 +29,9 @@ func TestPermissionedDEXCleanup340ExpiredCredentials(t *testing.T) {
 				}
 				dex := SetupPermissionedDEX(t, env)
 				members := []*jtx.Account{dex.Alice}
-				if kind == "both" {
+				if kind == "destination" {
+					members = []*jtx.Account{dex.Bob}
+				} else if kind == "both" {
 					members = append(members, dex.Bob)
 				}
 				expiry := env.NowRipple() + 100

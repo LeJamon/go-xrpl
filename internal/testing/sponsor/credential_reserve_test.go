@@ -7,6 +7,9 @@ import (
 	"time"
 
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
+	"github.com/LeJamon/go-xrpl/internal/testing/payment"
+	pd "github.com/LeJamon/go-xrpl/internal/testing/permissioneddomain"
+	accounttx "github.com/LeJamon/go-xrpl/internal/tx/account"
 	credtx "github.com/LeJamon/go-xrpl/internal/tx/credential"
 	sponsortx "github.com/LeJamon/go-xrpl/internal/tx/sponsor"
 	"github.com/LeJamon/go-xrpl/keylet"
@@ -32,7 +35,7 @@ func newSponsoredCredential(t *testing.T, accepted, counterpartySponsors bool) s
 
 	credType := hex.EncodeToString([]byte("sponsored"))
 	create := credtx.NewCredentialCreate(issuer.Address, subject.Address, credType)
-	expiration := env.NowRipple() + 20
+	expiration := env.NowRipple() + 600
 	create.Expiration = &expiration
 	require.Equal(t, "tesSUCCESS", env.Submit(create).Code)
 	env.Close()
@@ -68,7 +71,7 @@ func newSponsoredCredential(t *testing.T, accepted, counterpartySponsors bool) s
 }
 
 func (c sponsoredCredential) expire() {
-	c.env.AdvanceTime(60 * time.Second)
+	c.env.AdvanceTime(11 * time.Minute)
 	c.env.Close()
 	c.env.Close()
 }
@@ -111,6 +114,48 @@ func TestExpiredSponsoredCredentialDelete(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestSponsoredCredentialDeleteByOwner(t *testing.T) {
+	for _, accepted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("accepted=%t", accepted), func(t *testing.T) {
+			c := newSponsoredCredential(t, accepted, false)
+			before := accountState(t, c.env, c.owner)
+			del := credtx.NewCredentialDelete(c.owner.Address, c.credType)
+			del.Issuer, del.Subject = c.issuer.Address, c.subject.Address
+			jtx.RequireTxSuccess(t, c.env.Submit(del))
+			c.requireReleased(t, before.OwnerCount)
+		})
+	}
+}
+
+func TestAccountDeleteReleasesSponsoredCredential(t *testing.T) {
+	c := newSponsoredCredential(t, false, false)
+	c.env.IncLedgerSeqForAccDel(c.subject)
+	ownerCount := c.env.OwnerCount(c.owner)
+	del := accounttx.NewAccountDelete(c.subject.Address, c.sponsor.Address)
+	del.Fee = fmt.Sprint(c.env.ReserveIncrement())
+	jtx.RequireTxSuccess(t, c.env.Submit(del))
+	jtx.RequireLedgerEntryNotExists(t, c.env, keylet.Account(c.subject.ID))
+	c.requireReleased(t, ownerCount)
+}
+
+func TestDomainPaymentReleasesSenderSponsoredCredential(t *testing.T) {
+	c := newSponsoredCredential(t, false, false)
+	c.env.EnableFeature("PermissionedDomains")
+	c.env.EnableFeature("PermissionedDEX")
+	c.env.EnableFeature("fixCleanup3_4_0")
+	c.env.Close()
+	jtx.RequireTxSuccess(t, c.env.Submit(credtx.NewCredentialCreate(c.subject.Address, c.subject.Address, c.credType)))
+	domain := keylet.PermissionedDomain(c.sponsor.ID, c.env.Seq(c.sponsor))
+	jtx.RequireTxSuccess(t, c.env.Submit(pd.DomainSet(c.sponsor).
+		Credential(c.issuer, c.credType).Credential(c.subject, c.credType).Build()))
+	c.expire()
+
+	ownerCount := c.env.OwnerCount(c.owner)
+	jtx.RequireTxSuccess(t, c.env.Submit(payment.Pay(c.sponsor, c.subject, 1_000_000).
+		DomainID(hex.EncodeToString(domain.Key[:])).Build()))
+	c.requireReleased(t, ownerCount)
 }
 
 func TestExpiredCredentialAcceptBySponsorReleasesReserve(t *testing.T) {
