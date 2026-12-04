@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -24,11 +25,33 @@ type ledgerDataMock struct {
 	getLedgerDataFn       func(ledgerIndex string, limit uint32, marker string) (*types.LedgerDataResult, error)
 }
 
+type selectedLedgerDataReader struct {
+	types.LedgerReader
+	getLedgerDataFn func(ctx context.Context, limit uint32, marker string) (*types.LedgerDataResult, error)
+}
+
+func (r *selectedLedgerDataReader) GetLedgerData(ctx context.Context, limit uint32, marker string) (*types.LedgerDataResult, error) {
+	return r.getLedgerDataFn(ctx, limit, marker)
+}
+
 func (m *ledgerDataMock) GetLedgerBySequence(seq uint32) (types.LedgerReader, error) {
-	if m.getLedgerBySequenceFn != nil {
-		return m.getLedgerBySequenceFn(seq)
+	lookup := m.getLedgerBySequenceFn
+	if lookup == nil {
+		lookup = m.mockLedgerService.GetLedgerBySequence
 	}
-	return m.mockLedgerService.GetLedgerBySequence(seq)
+	reader, err := lookup(seq)
+	if err != nil || reader == nil {
+		return reader, err
+	}
+	if _, ok := reader.(types.LedgerDataSource); ok {
+		return reader, nil
+	}
+	return &selectedLedgerDataReader{
+		LedgerReader: reader,
+		getLedgerDataFn: func(ctx context.Context, limit uint32, marker string) (*types.LedgerDataResult, error) {
+			return m.GetLedgerData(ctx, strconv.FormatUint(uint64(seq), 10), limit, marker)
+		},
+	}, nil
 }
 
 func (m *ledgerDataMock) GetLedgerData(ctx context.Context, ledgerIndex string, limit uint32, marker string) (*types.LedgerDataResult, error) {
@@ -36,6 +59,49 @@ func (m *ledgerDataMock) GetLedgerData(ctx context.Context, ledgerIndex string, 
 		return m.getLedgerDataFn(ledgerIndex, limit, marker)
 	}
 	return m.mockLedgerService.GetLedgerData(ctx, ledgerIndex, limit, marker)
+}
+
+func TestLedgerDataUsesSelectedReaderForPage(t *testing.T) {
+	var selectedHash [32]byte
+	selectedHash[0] = 0xA1
+	selected := &selectedLedgerDataReader{
+		LedgerReader: &mockLedgerReader{seq: 3, hash: selectedHash},
+		getLedgerDataFn: func(ctx context.Context, limit uint32, marker string) (*types.LedgerDataResult, error) {
+			require.NoError(t, ctx.Err())
+			require.Equal(t, uint32(1), limit)
+			require.Empty(t, marker)
+			return &types.LedgerDataResult{
+				LedgerIndex: 3,
+				LedgerHash:  selectedHash,
+				State: []types.LedgerDataItem{{
+					Index: strings.Repeat("B", 64),
+					Data:  []byte{0x11, 0x00, 0x01},
+				}},
+			}, nil
+		},
+	}
+	mock := &ledgerDataMock{mockLedgerService: newMockLedgerService()}
+	mock.getLedgerBySequenceFn = func(seq uint32) (types.LedgerReader, error) {
+		require.Equal(t, uint32(3), seq)
+		return selected, nil
+	}
+	mock.getLedgerDataFn = func(string, uint32, string) (*types.LedgerDataResult, error) {
+		t.Fatal("ledger_data re-resolved the selected sequence")
+		return nil, nil
+	}
+	ctx := &types.RpcContext{
+		Context:  context.Background(),
+		Role:     types.RoleGuest,
+		Services: types.NewTestServiceGraph(&types.ServiceContainer{Ledger: mock}),
+	}
+
+	result, rpcErr := (&handlers.LedgerDataMethod{}).Handle(ctx, json.RawMessage(`{"ledger_index":"current","limit":1}`))
+	require.Nil(t, rpcErr)
+	response := resultToMapData(t, result)
+	assert.Equal(t, handlers.FormatLedgerHash(selectedHash), response["ledger_hash"])
+	state := response["state"].([]any)
+	require.Len(t, state, 1)
+	assert.Equal(t, strings.Repeat("B", 64), state[0].(map[string]any)["index"])
 }
 
 // newDefaultLedgerDataResult creates a default LedgerDataResult for testing
@@ -70,6 +136,9 @@ func newDefaultLedgerDataResult(numItems int, withMarker bool) *types.LedgerData
 
 func TestLedgerDataCurrentResponseFields(t *testing.T) {
 	mock := &ledgerDataMock{mockLedgerService: newMockLedgerService()}
+	mock.getLedgerBySequenceFn = func(seq uint32) (types.LedgerReader, error) {
+		return &mockLedgerReader{seq: seq, hash: newDefaultLedgerDataResult(0, false).LedgerHash}, nil
+	}
 	mock.getLedgerDataFn = func(ledgerIndex string, limit uint32, marker string) (*types.LedgerDataResult, error) {
 		assert.Equal(t, "3", ledgerIndex)
 		result := newDefaultLedgerDataResult(0, false)
@@ -279,14 +348,37 @@ func TestLedgerDataLimitClamping(t *testing.T) {
 		})
 	}
 
-	t.Run("Limit above signed 32-bit range is rejected", func(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		limit uint32
+	}{
+		{input: `{"ledger_index":"current","limit":true}`, limit: 1},
+		{input: `{"ledger_index":"current","limit":false}`, limit: 0},
+		{input: `{"ledger_index":"current","limit":2147483647}`, limit: 256},
+	} {
+		t.Run("Integral limit "+tc.input, func(t *testing.T) {
+			result, rpcErr := method.Handle(ctx, json.RawMessage(tc.input))
+			require.Nil(t, rpcErr)
+			require.NotNil(t, result)
+			assert.Equal(t, tc.limit, capturedLimit)
+		})
+	}
+
+	t.Run("Limit at the unsigned 32-bit maximum is an internal error", func(t *testing.T) {
+		result, rpcErr := method.Handle(ctx, json.RawMessage(`{"ledger_index":"current","limit":4294967295}`))
+		assert.Nil(t, result)
+		require.NotNil(t, rpcErr)
+		assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
+	})
+
+	t.Run("Limit above signed 32-bit range is an internal error", func(t *testing.T) {
 		originalRole := ctx.Role
 		ctx.Role = types.RoleAdmin
 		t.Cleanup(func() { ctx.Role = originalRole })
 		result, rpcErr := method.Handle(ctx, json.RawMessage(`{"ledger_index":"current","limit":2147483648}`))
 		assert.Nil(t, result)
 		require.NotNil(t, rpcErr)
-		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+		assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
 	})
 }
 
@@ -412,7 +504,7 @@ func TestLedgerDataTypeFilter(t *testing.T) {
 	})
 
 	t.Run("Canonical type is case insensitive", func(t *testing.T) {
-		result, rpcErr := method.Handle(ctx, json.RawMessage(`{"ledger_index":"current","binary":true,"type":"aCcOuNtRoOt"}`))
+		result, rpcErr := method.Handle(ctx, json.RawMessage(`{"ledger_index":"current","binary":true,"type":"aCcOuNtRoOt\u0000suffix"}`))
 		require.Nil(t, rpcErr)
 		assert.Len(t, resultToMapData(t, result)["state"], 2)
 	})
@@ -422,6 +514,7 @@ func TestLedgerDataTypeFilter(t *testing.T) {
 		`{"ledger_index":"current","type":"account_root"}`,
 		`{"ledger_index":"current","type":"ripple_state"}`,
 		`{"ledger_index":"current","type":"unknown"}`,
+		`{"ledger_index":"current","type":"E\u017fcrow\u0000suffix"}`,
 		`{"ledger_index":"current","type":123}`,
 	} {
 		t.Run("Invalid type "+input, func(t *testing.T) {
@@ -429,6 +522,19 @@ func TestLedgerDataTypeFilter(t *testing.T) {
 			assert.Nil(t, result)
 			require.NotNil(t, rpcErr)
 			assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+		})
+	}
+
+	for _, input := range []string{
+		`{"ledger_index":"current","type":null}`,
+		`{"ledger_index":"current","type":123}`,
+		`{"ledger_index":"current","type":["offer"]}`,
+	} {
+		t.Run("Non-string type "+input, func(t *testing.T) {
+			result, rpcErr := method.Handle(ctx, json.RawMessage(input))
+			assert.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, "Invalid field 'type', not string.", rpcErr.Message)
 		})
 	}
 }
@@ -835,7 +941,7 @@ func TestLedgerDataMarkerValidation(t *testing.T) {
 			ApiVersion: types.ApiVersion1,
 			Services:   types.NewTestServiceGraph(&types.ServiceContainer{Ledger: mock}),
 		}
-		params := map[string]any{"ledger_index": "current", "marker": "not-a-valid-hash"}
+		params := map[string]any{"ledger_index": "current", "marker": "not-a-valid-hash", "type": nil}
 		paramsJSON, _ := json.Marshal(params)
 
 		result, rpcErr := method.Handle(ctx, paramsJSON)

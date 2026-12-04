@@ -73,6 +73,14 @@ func TestSignFor_NetworkIDEnforcement(t *testing.T) {
 		assert.Equal(t, "Invalid field 'tx_json.NetworkID'.", rpcErr.Message)
 	})
 
+	t.Run("negative NetworkID cannot convert to unsigned", func(t *testing.T) {
+		nid := -1
+		_, rpcErr := method.Handle(ctxWith(1025), params(&nid))
+		require.NotNil(t, rpcErr)
+		assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
+		assert.NotContains(t, rpcErr.Extra, "deprecated")
+	})
+
 	t.Run("network > 1024 accepts matching NetworkID", func(t *testing.T) {
 		nid := 1025
 		_, rpcErr := method.Handle(ctxWith(1025), params(&nid))

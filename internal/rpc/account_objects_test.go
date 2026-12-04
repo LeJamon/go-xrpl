@@ -522,6 +522,7 @@ func TestAccountObjectsTypeSelectionConformance(t *testing.T) {
 		{name: "loan broker canonical name is normalized", typeValue: "LoanBroker", wantType: "loan_broker"},
 		{name: "sponsorship canonical name is normalized", typeValue: "Sponsorship", wantType: "sponsorship"},
 		{name: "RPC name is case sensitive", typeValue: "Payment_Channel", wantMessage: "Invalid field 'type'."},
+		{name: "canonical name uses ASCII case folding", typeValue: "E\u017fcrow", wantMessage: "Invalid field 'type'."},
 		{name: "known non-account type is rejected", typeValue: "AMENDMENTS", wantMessage: "Invalid field 'type'."},
 		{name: "unknown type is rejected", typeValue: "unknown", wantMessage: "Invalid field 'type'."},
 		{name: "non-string type is rejected", typeValue: 1, wantMessage: "Invalid field 'type', not string."},

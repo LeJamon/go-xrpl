@@ -324,8 +324,8 @@ func TestServerDefinitionsHash(t *testing.T) {
 			"matching hash should return only the hash")
 	})
 
-	t.Run("lowercase hash also matches", func(t *testing.T) {
-		params, err := json.Marshal(map[string]any{"hash": strings.ToLower(hash)})
+	t.Run("lowercase hash with NUL suffix also matches", func(t *testing.T) {
+		params, err := json.Marshal(map[string]any{"hash": strings.ToLower(hash) + "\x00suffix"})
 		require.NoError(t, err)
 
 		short, rpcErr := method.Handle(ctx, params)

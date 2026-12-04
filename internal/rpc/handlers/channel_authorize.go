@@ -42,7 +42,7 @@ func (m *ChannelAuthorizeMethod) Handle(ctx *types.RpcContext, params json.RawMe
 		return nil, rpcerrors.RpcErrorMissingField("secret")
 	}
 
-	privateKeyHex, _, keyType, rpcErr := parseCredentialsAndDeriveKeypair(ctx.ApiVersion, params)
+	privateKeyHex, _, keyType, rpcErr := parseCredentialsAndDeriveKeypair(ctx.ApiVersion, fields)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -114,27 +114,20 @@ func parseChannelID(raw json.RawMessage) (string, *rpcerrors.RpcError) {
 	if rpcErr != nil {
 		return "", rpcErr
 	}
-	if value == "0" {
-		return strings.Repeat("0", 64), nil
-	}
-	channelID := strings.ToUpper(value)
-	if len(channelID) != 64 {
+	channelID, ok := parseUint256Hex(value)
+	if !ok {
 		return "", rpcerrors.RpcErrorChannelMalformed()
 	}
-	if _, err := hex.DecodeString(channelID); err != nil {
-		return "", rpcerrors.RpcErrorChannelMalformed()
-	}
-	return channelID, nil
+	return strings.ToUpper(hex.EncodeToString(channelID[:])), nil
 }
 
 // parseChannelDrops requires a JSON string holding an unsigned 64-bit drop
 // count, optionally prefixed with a single '+'.
 func parseChannelDrops(raw json.RawMessage) (uint64, bool) {
-	value, ok := rawString(raw)
+	value, ok := strictJsonCppString(raw)
 	if !ok {
 		return 0, false
 	}
-	value, _, _ = strings.Cut(value, "\x00")
 	drops, err := strconv.ParseUint(strings.TrimPrefix(value, "+"), 10, 64)
 	return drops, err == nil
 }

@@ -64,8 +64,8 @@ func (m *SubmitMultisignedMethod) Handle(ctx *types.RpcContext, params json.RawM
 		return nil, rpcerrors.RpcErrorMissingField("tx_json.SigningPubKey")
 	}
 	if len(request.SignatureTarget) == 0 {
-		if spkStr, ok := signingPubKey.(string); !ok || spkStr != "" {
-			return nil, rpcerrors.RpcErrorInvalidParams("When multi-signing 'tx_json.SigningPubKey' must be empty.")
+		if rpcErr := checkEmptySigningPubKey(signingPubKey); rpcErr != nil {
+			return nil, rpcErr
 		}
 	}
 

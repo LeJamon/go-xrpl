@@ -345,6 +345,45 @@ func TestValidationCreateRejectsKeyTokens(t *testing.T) {
 	assert.Equal(t, rpcerrors.RpcBAD_SEED, rpcErr.Code)
 }
 
+func TestValidationCreateTokenShapedSecrets(t *testing.T) {
+	method := &handlers.ValidationCreateMethod{}
+	ctx := &types.RpcContext{
+		Context:    context.Background(),
+		Role:       types.RoleAdmin,
+		ApiVersion: types.ApiVersion1,
+	}
+
+	tests := []struct {
+		name      string
+		secret    string
+		publicKey string
+	}{
+		{name: "account token with 21 bytes", secret: "rrrrrrrrrrrrrrrrrrrrrra5oA2D", publicKey: "n9JiiUkX7axGjF56EqgB8US7bvzHJQUjmk63XZpToUtERHZNwm2k"},
+		{name: "node private token with 31 bytes", secret: "EaVqCfJH8V5GfEMHPPKsTYQic3sWx3cRC2meqTRvpm8ViZArZ", publicKey: "n9MNiYGVhztDmhXsXr3qa3aq4H3Ec3vKQxn9zGuTFR9YQgcFFFwQ"},
+		{name: "node public token with a bad key type byte", secret: "n9Q4jQEShZ8NRw7RrexfHeEdqkULxyfZAJerUATaN44xFj8kFvfV", publicKey: "n9M8M5cnmD2pfPXeRLyc3LXrRcCnm8SUF5CxQL9LgVeUsNbojsbs"},
+		{name: "Ed25519 family seed is a passphrase", secret: "sEdTi8ntuTcRaJnYLjaCV4CAeURcHVD", publicKey: "n9LSyPv93yFz2kBiB9qWiUzkcX9LCB8HnjDj1b8px9B7wSMUdRBc"},
+		{name: "secp256k1 family seed", secret: "shEonzD7pxzzjWbWBWD9jRfk1QJYu", publicKey: "n9KRMqZ8gShqkVZ39Cg4u68yNs1HChGUnvwYeBM4MxymJuvwULZ7"},
+		{name: "node public key", secret: "n9JYAWtvksy4DZSeCSzB8t1o4z9ovKCQt33FVVUtWYWYv3SbwZCR"},
+		{name: "account secret key", secret: "p9akeNa1rAwBPKjkLVs7YVMU3BEXQcpLA9SG2JESx4qSekgvWHE"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			params, err := json.Marshal(map[string]any{"secret": tc.secret})
+			require.NoError(t, err)
+			result, rpcErr := method.Handle(ctx, params)
+			if tc.publicKey == "" {
+				require.NotNil(t, rpcErr)
+				assert.Equal(t, rpcerrors.RpcBAD_SEED, rpcErr.Code)
+				assert.Equal(t, "Disallowed seed.", rpcErr.Message)
+				return
+			}
+			require.Nil(t, rpcErr)
+			assert.Equal(t, tc.publicKey, result.(map[string]any)["validation_public_key"])
+		})
+	}
+}
+
 // TestValidationCreateEmptySecret verifies an explicit empty secret is rejected
 // with badSeed: rippled distinguishes an absent secret (random key) from a
 // present empty one (Seed.cpp:99-100).
@@ -361,6 +400,47 @@ func TestValidationCreateEmptySecret(t *testing.T) {
 	_, rpcErr := method.Handle(ctx, params)
 	require.NotNil(t, rpcErr, "an explicit empty secret should be rejected")
 	assert.Equal(t, rpcerrors.RpcBAD_SEED, rpcErr.Code)
+}
+
+func TestValidationCreateSecretConversion(t *testing.T) {
+	method := &handlers.ValidationCreateMethod{}
+	ctx := &types.RpcContext{
+		Context:    context.Background(),
+		Role:       types.RoleAdmin,
+		ApiVersion: types.ApiVersion1,
+	}
+
+	for _, tc := range []struct {
+		secret     string
+		passphrase string
+	}{
+		{secret: `true`, passphrase: "true"},
+		{secret: `7`, passphrase: "7"},
+		{secret: `-7`, passphrase: "-7"},
+		{secret: `1.5`, passphrase: "1.500000"},
+	} {
+		t.Run("scalar secret "+tc.secret, func(t *testing.T) {
+			result, rpcErr := method.Handle(ctx, json.RawMessage(`{"secret":`+tc.secret+`}`))
+			require.Nil(t, rpcErr)
+			want := callValidationCreate(t, method, ctx, tc.passphrase)
+			assert.Equal(t, want, result.(map[string]any))
+		})
+	}
+
+	t.Run("null secret", func(t *testing.T) {
+		_, rpcErr := method.Handle(ctx, json.RawMessage(`{"secret":null}`))
+		require.NotNil(t, rpcErr)
+		assert.Equal(t, rpcerrors.RpcBAD_SEED, rpcErr.Code)
+	})
+
+	for _, secret := range []string{`[]`, `["masterpassphrase"]`, `{}`} {
+		t.Run("container secret "+secret, func(t *testing.T) {
+			result, rpcErr := method.Handle(ctx, json.RawMessage(`{"secret":`+secret+`}`))
+			assert.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
+		})
+	}
 }
 
 // TestValidationCreateAdminOnly tests that validation_create requires admin role.
@@ -618,4 +698,27 @@ func TestStopWithParams(t *testing.T) {
 	require.Nil(t, rpcErr, "Extra params should not cause an error")
 	require.NotNil(t, result, "Should still return a result")
 	assert.True(t, shutdownCalled, "Shutdown should still be triggered")
+}
+
+func TestValidationCreateZeroSecretIsTheZeroSeed(t *testing.T) {
+	method := &handlers.ValidationCreateMethod{}
+	ctx := &types.RpcContext{
+		Context:    context.Background(),
+		Role:       types.RoleAdmin,
+		ApiVersion: types.ApiVersion1,
+	}
+	want := map[string]any{
+		"validation_key":         "A A A A A A A A A A A A",
+		"validation_private_key": "paoZiRyJgMHSL2SaTWoaHdNCRdq5m79ZYpsFgbgcXvCz1Yaenkk",
+		"validation_public_key":  "n9LPxYzbDpWBZ1bC3J3Fdkgqoa3FEhVKCnS8yKp7RFQFwuvd8Q2c",
+		"validation_seed":        "sp6JS7f14BuwFY8Mw6bTtLKWauoUs",
+	}
+
+	for _, secret := range []string{`"0"`, `0`, `"00000000000000000000000000000000"`} {
+		t.Run("secret "+secret, func(t *testing.T) {
+			result, rpcErr := method.Handle(ctx, json.RawMessage(`{"secret":`+secret+`}`))
+			require.Nil(t, rpcErr)
+			assert.Equal(t, want, result.(map[string]any))
+		})
+	}
 }

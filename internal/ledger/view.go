@@ -38,7 +38,7 @@ func (l *Ledger) SnapshotContext(ctx context.Context) (*Ledger, error) {
 		return nil, err
 	}
 
-	return &Ledger{
+	return trackLedger(&Ledger{
 		stateMap:       stateMapCopy,
 		txMap:          txMapCopy,
 		header:         l.header,
@@ -47,7 +47,7 @@ func (l *Ledger) SnapshotContext(ctx context.Context) (*Ledger, error) {
 		writable:       false,
 		dropsDestroyed: l.dropsDestroyed,
 		rules:          l.rules,
-	}, nil
+	}), nil
 }
 
 // MutableSnapshot returns a mutable deep copy suitable for further apply
@@ -68,7 +68,7 @@ func (l *Ledger) MutableSnapshot() (*Ledger, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Ledger{
+	return trackLedger(&Ledger{
 		stateMap:       stateMapCopy,
 		txMap:          txMapCopy,
 		header:         l.header,
@@ -77,7 +77,7 @@ func (l *Ledger) MutableSnapshot() (*Ledger, error) {
 		writable:       true,
 		dropsDestroyed: l.dropsDestroyed,
 		rules:          l.rules,
-	}, nil
+	}), nil
 }
 
 // MutableSnapshotUnflushed returns a mutable copy without persisting dirty
@@ -98,7 +98,7 @@ func (l *Ledger) MutableSnapshotUnflushed() (*Ledger, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Ledger{
+	return trackLedger(&Ledger{
 		stateMap:       stateMapCopy,
 		txMap:          txMapCopy,
 		header:         l.header,
@@ -107,7 +107,7 @@ func (l *Ledger) MutableSnapshotUnflushed() (*Ledger, error) {
 		writable:       true,
 		dropsDestroyed: l.dropsDestroyed,
 		rules:          l.rules,
-	}, nil
+	}), nil
 }
 
 func (l *Ledger) StateMapHash() ([32]byte, error) {

@@ -30,6 +30,13 @@ func TestCredentialRPCViews(t *testing.T) {
 
 	credentialKey := jtx.CredentialKeylet(subject, issuer, credentialType)
 	credentialIndex := fmt.Sprintf("%X", credentialKey.Key)
+	depositParams := map[string]any{
+		"source_account": subject.Address, "destination_account": issuer.Address,
+		"credentials": []string{credentialIndex}, "ledger_index": "validated",
+	}
+	deposit, depositErr := env.RPC("deposit_authorized", depositParams)
+	require.Nil(t, depositErr)
+	require.Equal(t, true, didJSONMap(t, deposit)["deposit_authorized"])
 	for _, account := range []*jtx.Account{issuer, subject} {
 		objectsResult, rpcErr := env.RPC("account_objects", map[string]any{
 			"account":      account.Address,
@@ -119,6 +126,8 @@ func TestCredentialRPCViews(t *testing.T) {
 		"ledger_index": "validated",
 	})
 	requireRPCError(t, rpcErr, "entryNotFound")
+	_, depositErr = env.RPC("deposit_authorized", depositParams)
+	requireRPCError(t, depositErr, "badCredentials")
 	for _, account := range []*jtx.Account{issuer, subject} {
 		objectsResult, objectsErr := env.RPC("account_objects", map[string]any{
 			"account":      account.Address,

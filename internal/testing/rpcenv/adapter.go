@@ -15,6 +15,7 @@ import (
 	ledgerservice "github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	rpcadapter "github.com/LeJamon/go-xrpl/internal/rpc/adapter"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/keylet"
@@ -236,61 +237,7 @@ func (a *ledgerAdapter) GetLedgerData(ctx context.Context, ledgerIndex string, l
 	if err != nil {
 		return nil, err
 	}
-	if limit == 0 {
-		limit = 200
-	}
-
-	var startKey [32]byte
-	if marker != "" {
-		decoded, decodeErr := hex.DecodeString(marker)
-		if len(marker) != 64 || decodeErr != nil {
-			return nil, svcerr.ErrInvalidMarker
-		}
-		copy(startKey[:], decoded)
-	}
-
-	result := &types.LedgerDataResult{
-		LedgerIndex: target.Sequence(),
-		LedgerHash:  target.Hash(),
-		State:       make([]types.LedgerDataItem, 0, limit),
-		Validated:   validated,
-	}
-	if marker == "" {
-		header := target.Header()
-		result.LedgerHeader = &types.LedgerHeaderInfo{
-			AccountHash:         header.AccountHash,
-			CloseFlags:          header.CloseFlags,
-			CloseTime:           protocol.RippleSeconds(header.CloseTime),
-			CloseTimeHuman:      header.CloseTime.UTC().Format("2006-Jan-02 15:04:05.000000000 UTC"),
-			CloseTimeISO:        protocol.FormatCloseTimeISO(header.CloseTime),
-			CloseTimeResolution: uint32(header.CloseTimeResolution),
-			Closed:              target.IsClosed(),
-			LedgerHash:          header.Hash,
-			LedgerIndex:         header.LedgerIndex,
-			ParentCloseTime:     protocol.RippleSeconds(header.ParentCloseTime),
-			ParentHash:          header.ParentHash,
-			TotalCoins:          header.Drops,
-			TransactionHash:     header.TxHash,
-		}
-	}
-
-	count := uint32(0)
-	err = target.IterateStateFrom(ctx, startKey, func(key [32]byte, data []byte) bool {
-		if count >= limit {
-			result.Marker = protocol.Hash256Hex(ledger.DecrementKey(key))
-			return false
-		}
-		result.State = append(result.State, types.LedgerDataItem{
-			Index: protocol.Hash256Hex(key),
-			Data:  data,
-		})
-		count++
-		return true
-	})
-	if err != nil {
-		return nil, err
-	}
-	return result, nil
+	return rpcadapter.GetLedgerDataForLedger(ctx, target, validated, limit, marker)
 }
 
 func (a *ledgerAdapter) GetClosedLedgerView() (types.LedgerStateView, error) {
@@ -679,10 +626,6 @@ func (a *ledgerAdapter) GetNoRippleCheck(_ context.Context, _ string, _ string, 
 	return nil, errNotImplemented
 }
 
-func (a *ledgerAdapter) GetDepositAuthorized(_ context.Context, _ string, _ string, _ string, _ []string) (*types.DepositAuthorizedResult, error) {
-	return nil, errNotImplemented
-}
-
 func (a *ledgerAdapter) GetNFTBuyOffers(_ context.Context, _ [32]byte, _ string, _ uint32, _ string) (*types.NFTOffersResult, error) {
 	return nil, errNotImplemented
 }
@@ -738,6 +681,14 @@ func (r *ledgerReaderAdapter) ForEachTransaction(fn func(txHash [32]byte, txData
 
 func (r *ledgerReaderAdapter) GetLedgerTransaction(txHash [32]byte) ([]byte, bool, error) {
 	return r.l.GetTransaction(txHash)
+}
+
+func (r *ledgerReaderAdapter) GetLedgerData(ctx context.Context, limit uint32, marker string) (*types.LedgerDataResult, error) {
+	return rpcadapter.GetLedgerDataForLedger(ctx, r.l, r.IsValidated(), limit, marker)
+}
+
+func (r *ledgerReaderAdapter) DepositAuthorized(ctx context.Context, sourceAccount, destinationAccount string, credentials []string) (bool, error) {
+	return ledgerservice.DepositAuthorized(ctx, r.l, sourceAccount, destinationAccount, credentials)
 }
 
 func (r *ledgerReaderAdapter) LedgerAmendmentRules() *amendment.Rules {

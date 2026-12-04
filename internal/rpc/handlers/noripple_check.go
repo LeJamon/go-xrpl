@@ -28,12 +28,15 @@ func (m *NoRippleCheckMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 	if !hasRole {
 		return nil, rpcerrors.RpcErrorMissingField("role")
 	}
-	account, validAccount := rawJSONString(accountRaw)
+	account, validAccount := strictJsonCppString(accountRaw)
 	if !validAccount {
 		return nil, rpcerrors.RpcErrorInvalidField("account")
 	}
-	role, validRole := jsonCppStringRaw(roleRaw)
-	if !validRole || (role != "gateway" && role != "user") {
+	role, roleErr := jsonCppStringValue(roleRaw)
+	if roleErr != nil {
+		return nil, roleErr
+	}
+	if role != "gateway" && role != "user" {
 		return nil, rpcerrors.RpcErrorInvalidField("role")
 	}
 

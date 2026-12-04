@@ -6,12 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"reflect"
+	"slices"
 	"strconv"
 
 	"github.com/LeJamon/go-xrpl/amendment"
+	binarycodecdefs "github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
@@ -44,6 +45,36 @@ func signingRoleForTarget(target string) (binarycodec.SigningRole, bool) {
 	}
 }
 
+func decodeSigningTransaction(raw json.RawMessage) (map[string]any, *rpcerrors.RpcError) {
+	var transaction map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&transaction); err != nil || transaction == nil {
+		return nil, rpcerrors.RpcErrorExpectedField("tx_json", "object")
+	}
+	return transaction, nil
+}
+
+func signatureTargetError(target string) *rpcerrors.RpcError {
+	message := ""
+	if binarycodecdefs.Get().HasField(target) && !slices.Contains(serverDefinitionSentinels, target) {
+		message = target
+	}
+	return rpcerrors.NewRpcError(rpcerrors.RpcINVALID_PARAMS, "invalidParams", "invalidParams", message)
+}
+
+func parseSignatureTarget(raw json.RawMessage) (string, binarycodec.SigningRole, *rpcerrors.RpcError) {
+	target, rpcErr := jsonCppStringValue(raw)
+	if rpcErr != nil {
+		return "", binarycodec.TransactionRole, rpcErr
+	}
+	role, valid := signingRoleForTarget(target)
+	if !valid {
+		return "", binarycodec.TransactionRole, signatureTargetError(target)
+	}
+	return target, role, nil
+}
+
 func transactionRulesForContext(rpcCtx *types.RpcContext) *amendment.Rules {
 	if rpcCtx == nil || rpcCtx.Services == nil {
 		return nil
@@ -60,27 +91,6 @@ const (
 	signingDeprecation       = "This command has been deprecated and will be removed in a future version of the server. Please migrate to a standalone signing tool."
 	submitSigningDeprecation = "Signing support in the 'submit' command has been deprecated and will be removed in a future version of the server. Please migrate to a standalone signing tool."
 )
-
-// signCredentials holds the signing credential parameters common to both
-// the sign and submit RPC methods.
-type signCredentials struct {
-	Secret     json.RawMessage `json:"secret,omitempty"`
-	Seed       json.RawMessage `json:"seed,omitempty"`
-	SeedHex    json.RawMessage `json:"seed_hex,omitempty"`
-	Passphrase json.RawMessage `json:"passphrase,omitempty"`
-	KeyType    json.RawMessage `json:"key_type,omitempty"`
-}
-
-func (c signCredentials) deriveKeypair(apiVersion int, params json.RawMessage) (string, string, string, *rpcerrors.RpcError) {
-	return parseCredentialsAndDeriveKeypair(apiVersion, params)
-}
-
-type signingRequest struct {
-	signCredentials
-	TxJson          json.RawMessage  `json:"tx_json"`
-	Offline         jsonCppBoolField `json:"offline,omitempty"`
-	SignatureTarget string           `json:"signature_target,omitempty"`
-}
 
 // feeOptions holds the fee_mult_max and fee_div_max parameters for auto-fee.
 // These control the maximum fee the auto-fill logic will accept.
@@ -226,6 +236,9 @@ func addSigningDeprecation(result any, rpcErr *rpcerrors.RpcError) (any, *rpcerr
 }
 
 func addDeprecation(result any, rpcErr *rpcerrors.RpcError, message string) (any, *rpcerrors.RpcError) {
+	if rpcErr.IsHandlerException() {
+		return result, rpcErr
+	}
 	if rpcErr != nil {
 		return result, rpcErr.WithExtra(map[string]any{"deprecated": message})
 	}
@@ -438,26 +451,29 @@ func submitWithFailHard(ledger types.TransactionSubmission, txJSON []byte, txBlo
 // rawParams carries the caller's request so fee_mult_max / fee_div_max are
 // read only when Fee is actually autofilled — rippled's checkFee returns
 // before inspecting them when Fee is present or offline.
-func signTransactionJSON(rpcCtx *types.RpcContext, txJSON json.RawMessage, creds signCredentials, offline bool, rawParams json.RawMessage, signatureTarget string) (*signResult, *rpcerrors.RpcError) {
+func signTransactionJSON(rpcCtx *types.RpcContext, rawParams json.RawMessage, fields map[string]json.RawMessage) (*signResult, *rpcerrors.RpcError) {
 	ctx := rpcCtx.Context
 	services := rpcCtx.Services
 	apiVersion := rpcCtx.ApiVersion
 	rules := transactionRulesForContext(rpcCtx)
 
 	// Parse credentials and derive keypair using the shared helper
-	privateKey, publicKey, _, rpcErr := creds.deriveKeypair(types.DefaultApiVersion, rawParams)
+	privateKey, publicKey, _, rpcErr := parseCredentialsAndDeriveKeypair(types.DefaultApiVersion, fields)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
-	signatureTargetPresent := jsonFieldPresent(rawParams, "signature_target")
+	offline := jsonCppBoolRaw(fields["offline"])
+	signatureTargetRaw, signatureTargetPresent := fields["signature_target"]
 	signingRole := binarycodec.TransactionRole
+	signatureTarget := ""
 	if signatureTargetPresent {
-		var valid bool
-		signingRole, valid = signingRoleForTarget(signatureTarget)
-		if !valid {
-			return nil, rpcerrors.RpcErrorInvalidParams(signatureTarget)
+		var targetErr *rpcerrors.RpcError
+		signatureTarget, signingRole, targetErr = parseSignatureTarget(signatureTargetRaw)
+		if targetErr != nil {
+			return nil, targetErr
 		}
 	}
+	txJSON := fields["tx_json"]
 	if len(txJSON) == 0 {
 		return nil, rpcerrors.RpcErrorMissingField("tx_json")
 	}
@@ -474,20 +490,9 @@ func signTransactionJSON(rpcCtx *types.RpcContext, txJSON json.RawMessage, creds
 		return nil, rpcInternalError("sign: account address derivation failed", err)
 	}
 
-	// Parse the transaction JSON
-	var txValue any
-	decoder := json.NewDecoder(bytes.NewReader(txJSON))
-	decoder.UseNumber()
-	if err := decoder.Decode(&txValue); err != nil {
-		return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid tx_json: %v", err))
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		return nil, rpcerrors.RpcErrorInvalidParams("Invalid tx_json: expected object")
-	}
-	txMap, ok := txValue.(map[string]any)
-	if !ok {
-		return nil, rpcerrors.RpcErrorExpectedField("tx_json", "object")
+	txMap, rpcErr := decodeSigningTransaction(txJSON)
+	if rpcErr != nil {
+		return nil, rpcErr
 	}
 	// signature_target directs the signature into a nested inner object instead
 	// of the top level. CounterpartySignature and SponsorSignature are the only
@@ -499,17 +504,8 @@ func signTransactionJSON(rpcCtx *types.RpcContext, txJSON json.RawMessage, creds
 	// belongs to the counterparty, so account and secret need not correspond:
 	// the caller's Account (the primary signer) is the source and its ownership
 	// is not checked.
-	if _, ok := txMap["TransactionType"]; !ok {
-		return nil, rpcerrors.RpcErrorMissingField("tx_json.TransactionType")
-	}
-
-	txAccountValue, accountPresent := txMap["Account"]
-	if !accountPresent {
-		return nil, rpcerrors.RpcErrorSrcActMissing("Missing field 'tx_json.Account'.")
-	}
-	txAccount, ok := txAccountValue.(string)
-	if !ok || !types.IsValidClassicAddress(txAccount) {
-		return nil, rpcerrors.RpcErrorSrcActMalformed("Invalid field 'tx_json.Account'.")
+	if rpcErr := validateSigningTxJSONShape(txMap); rpcErr != nil {
+		return nil, rpcErr
 	}
 	if rpcErr := rejectOnlineSigningWithoutCurrentLedger(services, offline, apiVersion); rpcErr != nil {
 		return nil, rpcErr
@@ -517,7 +513,7 @@ func signTransactionJSON(rpcCtx *types.RpcContext, txJSON json.RawMessage, creds
 	if rpcErr := rejectSigningWhenLoaded(services, rpcCtx.Role.IsUnlimited()); rpcErr != nil {
 		return nil, rpcErr
 	}
-	srcAddress := txAccount
+	srcAddress := txMap["Account"].(string)
 	var sourceAccountInfo *types.AccountInfo
 
 	// Fill in missing fields if not offline. Order matches rippled's
@@ -607,7 +603,7 @@ func signTransactionJSON(rpcCtx *types.RpcContext, txJSON json.RawMessage, creds
 		return nil, rpcErrorAlreadyMultisigned()
 	}
 	if !signatureTargetPresent && !offline {
-		authorizationAccount := txAccount
+		authorizationAccount := srcAddress
 		delegatePresent := false
 		if delegateValue, present := txMap["Delegate"]; present {
 			delegatePresent = true

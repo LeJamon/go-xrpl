@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -42,13 +41,8 @@ func (m *AccountNftsMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 		return nil, markerErr
 	}
 	if _, present := fields["marker"]; present {
-		if marker != "0" && len(marker) != 64 {
+		if _, ok := parseUint256Hex(marker); !ok {
 			return nil, rpcerrors.RpcErrorInvalidField("marker")
-		}
-		if marker != "0" {
-			if _, err := hex.DecodeString(marker); err != nil {
-				return nil, rpcerrors.RpcErrorInvalidField("marker")
-			}
 		}
 	}
 	result, err := ctx.Services.Ledger().GetAccountNFTs(

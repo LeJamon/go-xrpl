@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
-	"strconv"
 	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
@@ -15,7 +13,6 @@ import (
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	ledgerstate "github.com/LeJamon/go-xrpl/internal/ledger/state"
-	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
@@ -31,7 +28,6 @@ func (m *LedgerDataMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 	if lookupErr != nil {
 		return nil, lookupErr
 	}
-	ledgerIndex := strconv.FormatUint(uint64(targetLedger.Sequence()), 10)
 	fields := make(map[string]json.RawMessage)
 	if params != nil {
 		if err := json.Unmarshal(params, &fields); err != nil {
@@ -41,18 +37,11 @@ func (m *LedgerDataMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 	markerStr := ""
 	markerRaw, hasMarker := fields["marker"]
 	if hasMarker {
-		var marker string
-		if err := json.Unmarshal(markerRaw, &marker); err != nil {
+		key, ok := tryParseHex256(markerRaw)
+		if !ok {
 			return nil, rpcerrors.RpcErrorExpectedField("marker", "valid")
 		}
-		switch marker {
-		case "":
-			return nil, rpcerrors.RpcErrorExpectedField("marker", "valid")
-		case "0":
-			markerStr = strings.Repeat("0", 64)
-		default:
-			markerStr = marker
-		}
+		markerStr = FormatLedgerHash(key)
 	}
 
 	binaryMode := false
@@ -69,12 +58,16 @@ func (m *LedgerDataMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 		return nil, limitErr
 	}
 
-	entryType, typeErr := ledgerDataEntryType(fields)
+	entryType, typeErr := parseLedgerEntryTypeFilter(fields["type"])
 	if typeErr != nil {
 		return nil, typeErr
 	}
 
-	result, err := ctx.Services.Ledger().GetLedgerData(ctx.Context, ledgerIndex, limit, markerStr)
+	source, ok := targetLedger.(types.LedgerDataSource)
+	if !ok {
+		return nil, rpcInternalInvariantError("ledger_data: ledger cannot page state")
+	}
+	result, err := source.GetLedgerData(ctx.Context, limit, markerStr)
 	if err != nil {
 		if rerr := mapLedgerLookupErr(err); rerr != nil {
 			return nil, rerr
@@ -90,9 +83,9 @@ func (m *LedgerDataMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 	// Build state array based on binary flag
 	state := make([]map[string]any, 0, len(result.State))
 	for _, item := range result.State {
-		if entryType != 0 {
+		if entryType.Type != 0 {
 			itemType, err := ledgerstate.DecodeType(item.Data)
-			if err != nil || itemType != entryType {
+			if err != nil || itemType != entryType.Type {
 				continue
 			}
 		}
@@ -130,15 +123,14 @@ func (m *LedgerDataMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 	}
 
 	response := map[string]any{
-		"ledger_hash":  FormatLedgerHash(result.LedgerHash),
-		"ledger_index": result.LedgerIndex,
+		"ledger_hash":  FormatLedgerHash(targetLedger.Hash()),
+		"ledger_index": targetLedger.Sequence(),
 		"state":        state,
-		"validated":    result.Validated,
+		"validated":    lookupValidated,
 	}
 	if !targetLedger.IsClosed() {
 		response["ledger_current_index"] = targetLedger.Sequence()
 	}
-	response["validated"] = lookupValidated
 
 	// Include ledger header info on first query (when no marker was provided)
 	if !hasMarker {
@@ -166,47 +158,47 @@ func ledgerDataLimit(params map[string]json.RawMessage, binary, unlimited bool) 
 		return uint32(maxLimit), nil
 	}
 
-	value := string(raw)
-	if strings.ContainsAny(value, ".eE") || value == "" || value == "null" || value == "true" || value == "false" {
-		return 0, rpcerrors.RpcErrorExpectedField("limit", "integer")
-	}
-	if strings.HasPrefix(value, "-") {
-		if _, err := strconv.ParseInt(value, 10, 64); err != nil {
-			return 0, rpcerrors.RpcErrorExpectedField("limit", "integer")
-		}
-		return uint32(maxLimit), nil
-	}
-	parsed, err := strconv.ParseUint(value, 10, 64)
+	value, err := decodeRawJSONValue(raw)
 	if err != nil {
 		return 0, rpcerrors.RpcErrorExpectedField("limit", "integer")
 	}
-	if parsed > math.MaxInt32 {
-		return 0, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+	switch value := value.(type) {
+	case bool:
+	case json.Number:
+		if strings.ContainsAny(value.String(), ".eE") {
+			return 0, rpcerrors.RpcErrorExpectedField("limit", "integer")
+		}
+	default:
+		return 0, rpcerrors.RpcErrorExpectedField("limit", "integer")
 	}
-	if !unlimited && parsed > maxLimit {
-		parsed = maxLimit
+	limit, ok := jsonCppIntRaw(raw)
+	if !ok {
+		return 0, rpcerrors.RpcErrorHandlerException()
 	}
-	return uint32(parsed), nil
+	if limit < 0 || (!unlimited && uint64(limit) > maxLimit) {
+		return uint32(maxLimit), nil
+	}
+	return uint32(limit), nil
 }
 
-func ledgerDataEntryType(params map[string]json.RawMessage) (entry.Type, *rpcerrors.RpcError) {
-	raw, ok := params["type"]
-	if !ok {
-		return 0, nil
+func parseLedgerEntryTypeFilter(raw json.RawMessage) (protocol.LedgerEntryTypeInfo, *rpcerrors.RpcError) {
+	if raw == nil {
+		return protocol.LedgerEntryTypeInfo{}, nil
 	}
-	var value string
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return 0, rpcerrors.RpcErrorExpectedField("type", "string")
+	value, ok := strictJsonCppString(raw)
+	if !ok {
+		return protocol.LedgerEntryTypeInfo{}, rpcerrors.RpcErrorExpectedField("type", "string")
 	}
 	for _, candidate := range protocol.LedgerEntryTypes() {
 		if candidate.Deprecated || candidate.RPCName == "" {
 			continue
 		}
-		if strings.EqualFold(value, candidate.Name) || value == candidate.RPCName {
-			return candidate.Type, nil
+		// Canonical names are ASCII. A Unicode fold equivalent has a different byte length.
+		if value == candidate.RPCName || (len(value) == len(candidate.Name) && strings.EqualFold(value, candidate.Name)) {
+			return candidate, nil
 		}
 	}
-	return 0, rpcerrors.RpcErrorInvalidField("type")
+	return protocol.LedgerEntryTypeInfo{}, rpcerrors.RpcErrorInvalidField("type")
 }
 
 // deserializeLedgerEntry converts binary ledger entry data to JSON format

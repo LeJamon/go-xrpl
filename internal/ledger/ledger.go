@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/amendment"
@@ -25,6 +27,19 @@ var (
 	ErrEntryNotFound     = errors.New("ledger entry not found")
 	ErrInvalidState      = errors.New("invalid ledger state")
 )
+
+var liveLedgers atomic.Int64
+
+// LiveCount includes ledger snapshots until the garbage collector reclaims them.
+func LiveCount() int {
+	return int(liveLedgers.Load())
+}
+
+func trackLedger(l *Ledger) *Ledger {
+	liveLedgers.Add(1)
+	runtime.AddCleanup(l, func(count *atomic.Int64) { count.Add(-1) }, &liveLedgers)
+	return l
+}
 
 // State represents the current state of a ledger
 type State int

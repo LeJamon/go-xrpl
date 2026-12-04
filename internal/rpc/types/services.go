@@ -410,15 +410,9 @@ type ServiceContainer struct {
 	RPCDiagnostics      RPCDiagnostics
 	SubscriptionMetrics func() SubscriptionMetrics
 
-	// GetCounts returns the runtime counters surfaced by the get_counts RPC
-	// (node-store I/O counters and locally-held transactions). Nil until the
-	// ledger service is wired — the handler then reports only the standalone
-	// flag.
-	//
 	// CountsResult / NodeStoreCounts intentionally mirror the structs of the
 	// same shape in internal/ledger/service: this RPC-types package must not
-	// import the ledger service, so the wiring in cmd/server translates between
-	// the two. The duplication is the layering boundary, not an oversight.
+	// import the ledger service.
 	GetCounts func() CountsResult
 
 	// TxReduceRelayMetrics returns the transaction reduce-relay rolling
@@ -599,12 +593,15 @@ type LedgerCleanerStatus struct {
 }
 
 // CountsResult is the subset of rippled's get_counts that go-xrpl has real data
-// for. NodeStore is nil when no persistent node store is configured.
+// for. ObjectCounts uses rippled's object names and is filtered by the RPC's
+// min_count parameter. NodeStore is nil when no persistent node store is
+// configured.
 type CountsResult struct {
-	Standalone bool
-	LocalTxs   int
-	NodeStore  *NodeStoreCounts
-	FullBelow  *FullBelowCounts
+	Standalone   bool
+	LocalTxs     int
+	ObjectCounts map[string]int
+	NodeStore    *NodeStoreCounts
+	FullBelow    *FullBelowCounts
 }
 
 // NodeStoreCounts holds node-store I/O counters for get_counts. Fields map 1:1
@@ -1048,7 +1045,6 @@ type BookReader interface {
 type GatewayReader interface {
 	GetGatewayBalances(ctx context.Context, account string, hotWallets []string, ledgerIndex string) (*GatewayBalancesResult, error)
 	GetNoRippleCheck(ctx context.Context, account string, role string, ledgerIndex string, limit uint32, transactions bool) (*NoRippleCheckResult, error)
-	GetDepositAuthorized(ctx context.Context, sourceAccount string, destinationAccount string, ledgerIndex string, credentials []string) (*DepositAuthorizedResult, error)
 }
 
 type NFTReader interface {
@@ -1125,16 +1121,6 @@ type LedgerStateView interface {
 	LedgerStateWriter
 }
 
-// DepositAuthorizedResult contains the result of deposit_authorized RPC
-type DepositAuthorizedResult struct {
-	SourceAccount      string   `json:"source_account"`
-	DestinationAccount string   `json:"destination_account"`
-	DepositAuthorized  bool     `json:"deposit_authorized"`
-	LedgerIndex        uint32   `json:"ledger_index"`
-	LedgerHash         [32]byte `json:"ledger_hash"`
-	Validated          bool     `json:"validated"`
-}
-
 // AccountInfo contains account information from the ledger
 type AccountInfo struct {
 	Account           string
@@ -1173,6 +1159,11 @@ type LedgerReader interface {
 	ForEachTransaction(fn func(txHash [32]byte, txData []byte) bool) error
 }
 
+// DepositAuthorizationReader checks credentials against this exact ledger.
+type DepositAuthorizationReader interface {
+	DepositAuthorized(ctx context.Context, sourceAccount, destinationAccount string, credentials []string) (bool, error)
+}
+
 // LedgerTransactionSource is implemented by ledger readers that can query the
 // transaction tree of that exact ledger.
 type LedgerTransactionSource interface {
@@ -1185,6 +1176,11 @@ type ContextLedgerTransactionSource interface {
 
 type ContextLedgerStateSource interface {
 	ForEachLedgerStateContext(ctx context.Context, fn func(key [32]byte, data []byte) bool) error
+}
+
+// LedgerDataSource pages state from the selected ledger snapshot.
+type LedgerDataSource interface {
+	GetLedgerData(ctx context.Context, limit uint32, marker string) (*LedgerDataResult, error)
 }
 
 type LedgerAmendmentRulesSource interface {

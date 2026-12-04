@@ -326,6 +326,36 @@ func TestTxMethodErrorValidation(t *testing.T) {
 			},
 		},
 		{
+			name: "Zero shorthand transaction (txnNotFound)",
+			params: map[string]any{
+				"transaction": "0",
+			},
+			expectedError: "Transaction not found",
+			expectedCode:  rpcerrors.RpcTXN_NOT_FOUND,
+			setupMock: func() {
+				mock.txLookupError = svcerr.ErrTxnNotFound
+			},
+		},
+		{
+			name: "Numeric zero transaction (txnNotFound)",
+			params: map[string]any{
+				"transaction": 0,
+			},
+			expectedError: "Transaction not found",
+			expectedCode:  rpcerrors.RpcTXN_NOT_FOUND,
+			setupMock: func() {
+				mock.txLookupError = svcerr.ErrTxnNotFound
+			},
+		},
+		{
+			name: "Array ctid is an internal error",
+			params: map[string]any{
+				"ctid": []string{"C000002D00000000"},
+			},
+			expectedError: "Internal error.",
+			expectedCode:  rpcerrors.RpcINTERNAL,
+		},
+		{
 			name: "Ambiguous - both transaction and ctid specified",
 			params: map[string]any{
 				"transaction": "E08D6E9754025BA2534A78707605E0601F03ACE063687A0CA1BDDACFCD1698C7",
@@ -360,20 +390,20 @@ func TestTxMethodErrorValidation(t *testing.T) {
 			expectedCode:  rpcerrors.RpcNOT_IMPL,
 		},
 		{
-			name: "Invalid transaction type - array",
+			name: "Array transaction is an internal error",
 			params: map[string]any{
 				"transaction": []string{"hash1", "hash2"},
 			},
-			expectedError: "Invalid parameters.",
-			expectedCode:  rpcerrors.RpcINVALID_PARAMS,
+			expectedError: "Internal error.",
+			expectedCode:  rpcerrors.RpcINTERNAL,
 		},
 		{
-			name: "Invalid transaction type - object",
+			name: "Object transaction is an internal error",
 			params: map[string]any{
 				"transaction": map[string]any{"hash": "value"},
 			},
-			expectedError: "Invalid parameters",
-			expectedCode:  rpcerrors.RpcINVALID_PARAMS,
+			expectedError: "Internal error.",
+			expectedCode:  rpcerrors.RpcINTERNAL,
 		},
 		{
 			name: "Invalid transaction type - float",
