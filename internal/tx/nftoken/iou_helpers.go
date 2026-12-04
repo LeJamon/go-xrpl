@@ -13,12 +13,6 @@ import (
 // Returns tesSUCCESS if authorized, or tecNO_LINE/tecNO_AUTH if not.
 // Reference: rippled NFTokenUtils.cpp checkTrustlineAuthorized
 func checkNFTTrustlineAuthorized(view tx.ReadOnlyLedgerView, accountID [20]byte, currency string, issuerID [20]byte) ter.Result {
-	// Issuer is always authorized for their own currency
-	if accountID == issuerID {
-		return ter.TesSUCCESS
-	}
-
-	// Read issuer account to check RequireAuth flag
 	issuerKey := keylet.Account(issuerID)
 	issuerData, err := view.Read(issuerKey)
 	if err != nil || issuerData == nil {
@@ -29,8 +23,7 @@ func checkNFTTrustlineAuthorized(view tx.ReadOnlyLedgerView, accountID [20]byte,
 		return ter.TefINTERNAL
 	}
 
-	// If issuer doesn't require auth, any account can hold this currency
-	if issuerAccount.Flags&state.LsfRequireAuth == 0 {
+	if accountID == issuerID || issuerAccount.Flags&state.LsfRequireAuth == 0 {
 		return ter.TesSUCCESS
 	}
 
