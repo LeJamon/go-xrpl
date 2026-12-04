@@ -523,7 +523,7 @@ func (a *ledgerAdapter) getAccountTransactions(ctx context.Context, account stri
 		return filterRPCEnvAccountTransactions(account, accountID, result, transactions[start:], limit, marker, delegate)
 	}
 
-	end := min(start+int(limit), len(transactions))
+	end := start + int(min(int64(len(transactions)-start), int64(limit)))
 	result.Transactions = transactions[start:end]
 	if end < len(transactions) {
 		next := transactions[end]
@@ -547,7 +547,7 @@ func filterRPCEnvAccountTransactions(account string, accountID relationaldb.Acco
 		filter.Counterparty = &counterparty
 	}
 
-	scanEnd := min(int(limit)+1, len(transactions))
+	scanEnd := min(int64(limit)+1, int64(len(transactions)))
 	scanned := make([]relationaldb.TransactionInfo, scanEnd)
 	for index, transaction := range transactions[:scanEnd] {
 		scanned[index] = relationaldb.TransactionInfo{
