@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
+	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
@@ -323,15 +324,6 @@ func (s *Service) GetAccountOffers(ctx context.Context, account string, ledgerIn
 		afterKey, hintPage, hasMarker, err := parseDirMarker(marker)
 		if err != nil {
 			return nil, err
-		}
-		if hasMarker {
-			data, readErr := targetLedger.ReadContext(ctx, keylet.Keylet{Key: afterKey})
-			if readErr != nil {
-				return nil, readErr
-			}
-			if data == nil {
-				return nil, svcerr.ErrStaleMarker
-			}
 		}
 
 		// Default an unset limit; the caller (handler ClampLimit) owns the upper bound.
@@ -686,6 +678,43 @@ func indexOfHash(entries [][32]byte, key [32]byte) int {
 	return -1
 }
 
+func ownerDirMarkerInfo(key [32]byte, data []byte, accountID [20]byte) (related bool, hint uint64, err error) {
+	fields, err := binarycodec.DecodeBytesAllowOverCap(data)
+	if err != nil {
+		return false, 0, fmt.Errorf("decode owner-directory entry: %w", err)
+	}
+	address, err := addresscodec.EncodeAccountIDToClassicAddress(accountID[:])
+	if err != nil {
+		return false, 0, err
+	}
+
+	nodeField := "OwnerNode"
+	switch {
+	case fields["LedgerEntryType"] == "RippleState":
+		low, _ := fields["LowLimit"].(map[string]any)
+		high, _ := fields["HighLimit"].(map[string]any)
+		switch {
+		case low["issuer"] == address:
+			related, nodeField = true, "LowNode"
+		case high["issuer"] == address:
+			related, nodeField = true, "HighNode"
+		}
+	case fields["Account"] != nil:
+		related = fields["Account"] == address || fields["Destination"] == address
+	case fields["LedgerEntryType"] == "SignerList":
+		related = key == keylet.SignerList(accountID).Key
+	case fields["LedgerEntryType"] == "NFTokenOffer":
+		related = fields["Owner"] == address
+	}
+
+	node, ok := fields[nodeField].(string)
+	if !ok {
+		return related, 0, nil
+	}
+	hint, err = strconv.ParseUint(node, 16, 64)
+	return related, hint, err
+}
+
 // ownerDirAfter walks accountID's owner directory, invoking visit per entry and
 // resuming strictly after afterKey when hasMarker (jumping to hintPage first, else
 // scanning from the root). limit is charged per entry visited, not per entry kept,
@@ -723,6 +752,22 @@ func ownerDirAfter(
 	// holds afterKey; otherwise scan from the root and skip to afterKey.
 	page := uint64(0)
 	found = !hasMarker
+	if hasMarker {
+		markerData, rerr := l.ReadContext(ctx, keylet.Keylet{Key: afterKey})
+		if rerr != nil {
+			return "", false, rerr
+		}
+		if markerData == nil {
+			return "", false, nil
+		}
+		related, _, derr := ownerDirMarkerInfo(afterKey, markerData, accountID)
+		if derr != nil {
+			return "", false, derr
+		}
+		if !related {
+			return "", false, nil
+		}
+	}
 	if hasMarker && hintPage != 0 {
 		hp, herr := readPage(hintPage)
 		if herr != nil {
@@ -735,7 +780,7 @@ func ownerDirAfter(
 
 	var count uint32
 	var markerKey [32]byte
-	var markerPage uint64
+	var markerData []byte
 	hasMore := false
 
 	for {
@@ -773,7 +818,7 @@ func ownerDirAfter(
 			visit(key, data)
 			if count == limit {
 				markerKey = key
-				markerPage = page
+				markerData = data
 			}
 		}
 		if hasMore {
@@ -787,7 +832,11 @@ func ownerDirAfter(
 	}
 
 	if hasMore {
-		marker = formatDirMarker(markerKey, markerPage)
+		_, markerHint, err := ownerDirMarkerInfo(markerKey, markerData, accountID)
+		if err != nil {
+			return "", found, err
+		}
+		marker = formatDirMarker(markerKey, markerHint)
 	}
 	return marker, found, nil
 }
