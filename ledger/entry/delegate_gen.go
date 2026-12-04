@@ -789,7 +789,7 @@ func (d *Delegate) appendBinary(dst []byte) ([]byte, error) {
 		}
 	}
 	if d.present&delegateBitPermissions != 0 {
-		if dst, err = appendSTArray(append(dst, 0xF0, 0x1D), "Permissions", d.Permissions); err != nil {
+		if dst, err = appendSTArray(append(dst, 0xF0, 0x1D), d.Permissions); err != nil {
 			return nil, err
 		}
 	}

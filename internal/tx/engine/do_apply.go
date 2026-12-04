@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 
 	"github.com/LeJamon/go-xrpl/drops"
@@ -222,6 +223,18 @@ func (e *Engine) doApply(ctx context.Context, tx txcore.Transaction, baseFee uin
 		return r, 0, false
 	}
 
+	// Metadata is stored VL-encoded, so a blob longer than a VL prefix can
+	// encode cannot be committed: the transaction becomes tecOVERSIZE, like the
+	// entry cap above. This can fire well below 5200 entries.
+	oversize, err := e.metadataExceedsVLLimit(st, result)
+	if err != nil {
+		return ter.TefINTERNAL, 0, false
+	}
+	if oversize {
+		r := e.applyTecRecovery(st, ter.TecOVERSIZE)
+		return r, st.chargedFee, r.IsTec()
+	}
+
 	// Run invariant checks BEFORE committing — entries are still inspectable in the table.
 	// Reference: rippled Transactor::apply() — invariant check runs before ctx_->apply().
 	if r, handled := e.runInvariants(st, result); handled {
@@ -337,6 +350,11 @@ func (e *Engine) invokeApplySafely(txHash [32]byte, apply func() ter.Result) (re
 }
 
 func (e *Engine) invokeApplyInner(st *applyState) ter.Result {
+	if !e.rules().FixCleanup3_2_0Enabled() {
+		if result := checkLegacyMPTExecution(st.tx); result != ter.TesSUCCESS {
+			return result
+		}
+	}
 	sigWithMaster := txcore.SignedWithMasterKey(e.config.SkipSignatureVerification, st.common)
 
 	ctx := &txcore.ApplyContext{
@@ -363,6 +381,39 @@ func (e *Engine) invokeApplyInner(st *applyState) ter.Result {
 		return appliable.Apply(ctx)
 	}
 	return ter.TefINTERNAL
+}
+
+// Legacy preflight permits full-width quantities. Keep them out of handlers
+// that still use signed arithmetic, while preserving earlier preclaim results.
+func checkLegacyMPTExecution(tx txcore.Transaction) ter.Result {
+	fields, err := tx.Flatten()
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	if !invariants.HasOverCapMPT(fields) {
+		return ter.TesSUCCESS
+	}
+	fields = maps.Clone(fields)
+	switch tx.TxType() {
+	case txcore.TypeBatch:
+		// Each inner transaction reaches this check in its own apply context.
+		delete(fields, "RawTransactions")
+	case txcore.TypeVaultWithdraw, txcore.TypeClawback, txcore.TypeEscrowCreate:
+		delete(fields, "Amount")
+	case txcore.TypeCheckCreate:
+		delete(fields, "SendMax")
+	case txcore.TypeCheckCash:
+		delete(fields, "Amount")
+		delete(fields, "DeliverMin")
+	case txcore.TypePayment:
+		delete(fields, "Amount")
+		delete(fields, "DeliverMin")
+		delete(fields, "SendMax")
+	}
+	if invariants.HasOverCapMPT(fields) {
+		return ter.TemBAD_AMOUNT
+	}
+	return ter.TesSUCCESS
 }
 
 // isReapplyOnRetryTec reports whether a tec returned from doApply must still be
@@ -1004,6 +1055,36 @@ func (e *Engine) applyInvariantViolation(st *applyState, txDeclaredFee uint64) (
 	st.metadata.AffectedNodes = generatedMeta.AffectedNodes
 
 	return ter.TecINVARIANT_FAILED
+}
+
+// metadataNodeOverheadBound over-approximates what one table item adds to the
+// metadata beyond its original and current images (node wrapper, LedgerIndex,
+// field groups, threading fields and owner nodes created only to thread it).
+const metadataNodeOverheadBound = 1024
+
+// metadataExceedsVLLimit reports whether the metadata this table would commit
+// with result serializes longer than txcore.MaxVLLength. A cheap upper bound
+// skips the exact preview for all but very large tables.
+func (e *Engine) metadataExceedsVLLimit(st *applyState, result ter.Result) (bool, error) {
+	bound := 0
+	for _, item := range st.table.GetItems() {
+		bound += len(item.Original) + len(item.Current) + metadataNodeOverheadBound
+	}
+	if bound <= txcore.MaxVLLength {
+		return false, nil
+	}
+	preview, err := st.table.Preview()
+	if err != nil {
+		return false, err
+	}
+	meta := *st.metadata
+	meta.AffectedNodes = preview.AffectedNodes
+	meta.TransactionResult = result
+	blob, err := txcore.SerializeMetadata(&meta)
+	if err != nil {
+		return false, err
+	}
+	return len(blob) > txcore.MaxVLLength, nil
 }
 
 func (e *Engine) applyTable(table *applystate.ApplyStateTable, fee uint64) (*txcore.Metadata, error) {

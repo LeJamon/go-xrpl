@@ -6,7 +6,6 @@ import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
-	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
@@ -61,6 +60,14 @@ func NewNFTokenCreateOffer(account, nftokenID string, amount tx.Amount) *NFToken
 	}
 }
 
+func (n *NFTokenCreateOffer) hasDestination() bool {
+	return n.FieldPresent("Destination", n.Destination != "")
+}
+
+func (n *NFTokenCreateOffer) hasOwner() bool {
+	return n.FieldPresent("Owner", n.Owner != "")
+}
+
 func (n *NFTokenCreateOffer) TxType() tx.Type {
 	return tx.TypeNFTokenCreateOffer
 }
@@ -97,7 +104,9 @@ func (n *NFTokenCreateOffer) Validate() error {
 func (n *NFTokenCreateOffer) PreflightRules(rules *amendment.Rules) error {
 	nftFlags := getNFTokenFlags(n.NFTokenID)
 	isSellOffer := n.GetFlags()&NFTokenCreateOfferFlagSellNFToken != 0
-	return tokenOfferCreatePreflight(rules, n.Account, n.Amount, n.Destination, n.Expiration, nftFlags, n.Owner, isSellOffer)
+	return tokenOfferCreatePreflight(rules, n.Account, n.Amount,
+		offerAccountValue(n.Destination, n.hasDestination()), n.Expiration,
+		nftFlags, offerAccountValue(n.Owner, n.hasOwner()), isSellOffer)
 }
 
 func (n *NFTokenCreateOffer) Flatten() (map[string]any, error) {
@@ -136,7 +145,7 @@ func (n *NFTokenCreateOffer) Preclaim(view tx.ReadOnlyLedgerView, config tx.Engi
 	ownerID := accountID
 	var buyOfferOwner *[20]byte
 	if !isSellOffer {
-		ownerID, err = state.DecodeAccountID(n.Owner)
+		ownerID, err = tx.DecodeAccountIDField(n.Owner, n.hasOwner())
 		if err != nil {
 			return ter.TemINVALID
 		}
@@ -151,7 +160,8 @@ func (n *NFTokenCreateOffer) Preclaim(view tx.ReadOnlyLedgerView, config tx.Engi
 		flags:       getNFTFlagsFromID(tokenID),
 		transferFee: getNFTTransferFee(tokenID),
 	}
-	return tokenOfferCreatePreclaim(view, config, accountID, token, n.Amount, n.Destination, buyOfferOwner)
+	return tokenOfferCreatePreclaim(view, config, accountID, token, n.Amount,
+		offerAccountValue(n.Destination, n.hasDestination()), buyOfferOwner)
 }
 
 type offerToken struct {
@@ -170,11 +180,11 @@ func tokenOfferCreatePreclaim(
 	buyOfferOwner *[20]byte,
 ) ter.Result {
 	rules := config.RequireRules()
-	var iouIssuerID [20]byte
+	var amountIssuerID [20]byte
 
 	if !amount.IsNative() {
 		var err error
-		iouIssuerID, err = state.DecodeAccountID(amount.Issuer)
+		amountIssuerID, err = offerAmountIssuer(amount)
 		if err != nil {
 			return ter.TemINVALID
 		}
@@ -185,21 +195,25 @@ func tokenOfferCreatePreclaim(
 				return ter.TecNO_ISSUER
 			}
 
+			if amount.IsMPT() {
+				return ter.TefEXCEPTION
+			}
+
 			if rules.Enabled(amendment.FeatureNFTokenMintOffer) {
-				if token.issuer != iouIssuerID {
-					trustLineData, err := view.Read(keylet.Line(token.issuer, iouIssuerID, amount.Currency))
+				if token.issuer != amountIssuerID {
+					trustLineData, err := view.Read(keylet.Line(token.issuer, amountIssuerID, amount.Currency))
 					if err != nil || trustLineData == nil {
 						return ter.TecNO_LINE
 					}
 				}
 			} else {
-				trustLineExists, _ := view.Exists(keylet.Line(token.issuer, iouIssuerID, amount.Currency))
+				trustLineExists, _ := view.Exists(keylet.Line(token.issuer, amountIssuerID, amount.Currency))
 				if !trustLineExists {
 					return ter.TecNO_LINE
 				}
 			}
 
-			if tx.IsGlobalFrozen(view, amount.Issuer) || tx.IsTrustlineFrozen(view, token.issuer, iouIssuerID, amount.Currency) {
+			if tx.IsGlobalFrozen(view, amount.Issuer) || tx.IsTrustlineFrozen(view, token.issuer, amountIssuerID, amount.Currency) {
 				return ter.TecFROZEN
 			}
 		}
@@ -212,13 +226,20 @@ func tokenOfferCreatePreclaim(
 		}
 	}
 
-	if !amount.IsNative() && !(rules.Enabled(amendment.FeatureFixCleanup3_4_0) && accountID == iouIssuerID) &&
-		(tx.IsGlobalFrozen(view, amount.Issuer) || tx.IsTrustlineFrozen(view, accountID, iouIssuerID, amount.Currency)) {
-		return ter.TecFROZEN
+	if !amount.IsNative() && !(rules.Enabled(amendment.FeatureFixCleanup3_4_0) && accountID == amountIssuerID) {
+		if amount.IsMPT() {
+			return ter.TefEXCEPTION
+		}
+		if tx.IsGlobalFrozen(view, amount.Issuer) || tx.IsTrustlineFrozen(view, accountID, amountIssuerID, amount.Currency) {
+			return ter.TecFROZEN
+		}
 	}
 
 	if buyOfferOwner != nil {
-		funds := mptutil.AccountFunds(view, accountID, amount, true, config.Fees())
+		funds, result := offerAccountFunds(view, config, accountID, amount)
+		if result != ter.TesSUCCESS {
+			return result
+		}
 		if funds.Signum() <= 0 {
 			return ter.TecUNFUNDED_OFFER
 		}
@@ -255,7 +276,10 @@ func tokenOfferCreatePreclaim(
 	}
 
 	if !amount.IsNative() && rules.Enabled(amendment.FeatureFixEnforceNFTokenTrustlineV2) {
-		return checkNFTTrustlineAuthorized(view, accountID, amount.Currency, iouIssuerID)
+		if amount.IsMPT() {
+			return ter.TefEXCEPTION
+		}
+		return checkNFTTrustlineAuthorized(view, accountID, amount.Currency, amountIssuerID)
 	}
 
 	return ter.TesSUCCESS
@@ -279,5 +303,6 @@ func (n *NFTokenCreateOffer) Apply(ctx *tx.ApplyContext) ter.Result {
 	copy(tokenID[:], tokenIDBytes)
 
 	isSellOffer := n.GetFlags()&NFTokenCreateOfferFlagSellNFToken != 0
-	return tokenOfferCreateApply(ctx, tokenID, n.GetCommon().SeqProxy(), n.Amount, n.Destination, n.Expiration, isSellOffer)
+	return tokenOfferCreateApply(ctx, tokenID, n.GetCommon().SeqProxy(), n.Amount,
+		offerAccountValue(n.Destination, n.hasDestination()), n.Expiration, isSellOffer)
 }

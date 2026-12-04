@@ -291,11 +291,17 @@ func XRPLiquid(view ReadOnlyLedgerView, accountID [20]byte, ownerCountAdj int64,
 // view; account is not modified. Reserve values come from the signed ledger
 // fee schedule so modern negative fields are preserved.
 func XRPLiquidOf(view ReadOnlyLedgerView, accountID [20]byte, account *state.AccountRoot, ownerCountAdj int64, fees drops.Fees) Amount {
+	liquid, _ := XRPLiquidOfChecked(view, accountID, account, ownerCountAdj, fees)
+	return liquid
+}
+
+// XRPLiquidOfChecked reports whether the account's liquid balance can be computed.
+func XRPLiquidOfChecked(view ReadOnlyLedgerView, accountID [20]byte, account *state.AccountRoot, ownerCountAdj int64, fees drops.Fees) (Amount, bool) {
 	if account == nil {
-		return NewXRPAmount(0)
+		return NewXRPAmount(0), false
 	}
 	if account.Balance > uint64(math.MaxInt64) {
-		return NewXRPAmount(0)
+		return NewXRPAmount(0), false
 	}
 	balance := NewXRPAmount(int64(account.Balance))
 	if hook, ok := view.(balanceReadHookView); ok {
@@ -303,28 +309,28 @@ func XRPLiquidOf(view ReadOnlyLedgerView, accountID [20]byte, account *state.Acc
 	}
 	if account.IsPseudoAccount() {
 		if balance.Drops() < 0 {
-			return NewXRPAmount(0)
+			return NewXRPAmount(0), true
 		}
-		return balance
+		return balance, true
 	}
 	if ownerCountAdj > math.MaxInt || ownerCountAdj < math.MinInt {
-		return NewXRPAmount(0)
+		return NewXRPAmount(0), false
 	}
 	hooked := accountWithOwnerCountHook(view, accountID, account)
 	if hooked.SponsoredOwnerCount > hooked.OwnerCount {
-		return NewXRPAmount(0)
+		return NewXRPAmount(0), false
 	}
 	ownerCount := ConfineOwnerCount(ownerCounts(&hooked).effective(), int(ownerCountAdj))
 	accountCount := reserveAccountCount(&hooked, 0)
 	reserve, ok := checkedFeeReserve(fees, ownerCount, accountCount)
 	if !ok {
-		return NewXRPAmount(0)
+		return NewXRPAmount(0), false
 	}
 	liquid, ok := liquidXRP(balance.Drops(), reserve)
 	if !ok {
-		return NewXRPAmount(0)
+		return NewXRPAmount(0), false
 	}
-	return NewXRPAmount(liquid)
+	return NewXRPAmount(liquid), true
 }
 
 func checkedFeeReserve(fees drops.Fees, ownerCount, accountCount uint32) (drops.XRPAmount, bool) {

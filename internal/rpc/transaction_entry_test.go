@@ -435,17 +435,11 @@ func TestTransactionEntryTxNotFound(t *testing.T) {
 	}
 
 	for _, txHash := range []string{
-		"E2FE8D4AF3FCC3944DDF6CD8CDDC5E3F0AD50863EF8919AFEF10CB6408CD4D05",
-		"0",
+		`"E2FE8D4AF3FCC3944DDF6CD8CDDC5E3F0AD50863EF8919AFEF10CB6408CD4D05"`,
+		`"0"`,
 	} {
 		t.Run(txHash, func(t *testing.T) {
-			params := map[string]any{
-				"tx_hash":      txHash,
-				"ledger_index": "validated",
-			}
-			paramsJSON, _ := json.Marshal(params)
-
-			result, rpcErr := method.Handle(ctx, paramsJSON)
+			result, rpcErr := method.Handle(ctx, json.RawMessage(`{"tx_hash":`+txHash+`,"ledger_index":"validated"}`))
 
 			assert.Nil(t, result, "Expected nil result when tx is not found")
 			require.NotNil(t, rpcErr, "Expected RPC error when tx is not found")

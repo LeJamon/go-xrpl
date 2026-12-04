@@ -366,11 +366,11 @@ func parseAMMAsset(raw json.RawMessage) (ammIssue, error) {
 	if _, hasIssuer := fields["issuer"]; hasIssuer {
 		return ammIssue{}, errors.New("MPT asset cannot carry issuer")
 	}
-	var text string
-	if err := json.Unmarshal(fields["mpt_issuance_id"], &text); err != nil {
-		return ammIssue{}, err
+	text, ok := strictJsonCppString(fields["mpt_issuance_id"])
+	if !ok {
+		return ammIssue{}, errors.New("invalid MPT issuance ID")
 	}
-	id, ok := parseBookMPTID(text)
+	id, ok := parseUint192Hex(text)
 	if !ok {
 		return ammIssue{}, errors.New("invalid MPT issuance ID")
 	}
@@ -384,7 +384,7 @@ func parseAMMAsset(raw json.RawMessage) (ammIssue, error) {
 func parseIssue(raw json.RawMessage) ([20]byte, [20]byte, error) {
 	var issuer, currency [20]byte
 
-	var issue map[string]any
+	var issue map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &issue); err != nil {
 		return issuer, currency, errors.New("issue must be a JSON object")
 	}
@@ -392,7 +392,7 @@ func parseIssue(raw json.RawMessage) ([20]byte, [20]byte, error) {
 		return issuer, currency, errors.New("issue must not have mpt_issuance_id")
 	}
 
-	currencyStr, ok := issue["currency"].(string)
+	currencyStr, ok := strictJsonCppString(issue["currency"])
 	if !ok {
 		return issuer, currency, errors.New("missing or non-string currency field")
 	}
@@ -403,13 +403,13 @@ func parseIssue(raw json.RawMessage) ([20]byte, [20]byte, error) {
 
 	// XRP: no issuer allowed (an explicit null is tolerated, like rippled).
 	if currency == ([20]byte{}) {
-		if issuerVal, ok := issue["issuer"]; ok && issuerVal != nil {
+		if issuerVal, ok := issue["issuer"]; ok && !isJSONNull(issuerVal) {
 			return issuer, currency, errors.New("XRP must not have an issuer")
 		}
 		return issuer, currency, nil
 	}
 
-	issuerStr, ok := issue["issuer"].(string)
+	issuerStr, ok := strictJsonCppString(issue["issuer"])
 	if !ok {
 		return issuer, currency, errors.New("missing or non-string issuer field")
 	}
@@ -461,7 +461,7 @@ func (i ammIssue) bookSide() keylet.BookSide {
 
 func extractIssue(value ledgerfields.IssueValue) (ammIssue, bool) {
 	if value.MPTIssuanceID != "" {
-		id, ok := parseBookMPTID(value.MPTIssuanceID)
+		id, ok := parseUint192Hex(value.MPTIssuanceID)
 		return ammIssue{MPTID: &id}, ok
 	}
 	if value.Currency == "" {
@@ -480,11 +480,7 @@ func extractIssue(value ledgerfields.IssueValue) (ammIssue, bool) {
 }
 
 func accountIdent(raw json.RawMessage) (string, bool) {
-	var ident string
-	if err := json.Unmarshal(raw, &ident); err != nil {
-		return "", false
-	}
-	return ident, true
+	return strictJsonCppString(raw)
 }
 
 func accountFromString(ident string) ([20]byte, bool) {

@@ -89,8 +89,6 @@ func (c *Clawback) PreflightRules(rules *amendment.Rules) error {
 		if c.Account == c.Holder {
 			return ErrClawbackHolderIsSelf
 		}
-		// maxMPTokenAmount is int64 max, unreachable via a parseable Amount, so
-		// only the non-positive bound is observable here.
 		if c.Amount.Signum() <= 0 {
 			return ErrClawbackAmountNotPos
 		}
@@ -191,9 +189,8 @@ func (c *Clawback) applyMPT(ctx *tx.ApplyContext) ter.Result {
 		return ter.TecINSUFFICIENT_FUNDS
 	}
 
-	// Extract requested amount as uint64 from the IOU-style Amount
-	requested := amountToUint64(c.Amount)
-	if requested == 0 {
+	requested, ok := c.Amount.MPTUint64()
+	if !ok || requested == 0 {
 		return ter.TecINSUFFICIENT_FUNDS
 	}
 
@@ -223,32 +220,6 @@ func (c *Clawback) applyMPT(ctx *tx.ApplyContext) ter.Result {
 	}
 
 	return ter.TesSUCCESS
-}
-
-// amountToUint64 converts an Amount to a uint64 integer value.
-// Prefers the raw MPT int64 value when available to avoid IOU normalization precision loss.
-func amountToUint64(a state.Amount) uint64 {
-	if raw, ok := a.MPTRaw(); ok {
-		if raw <= 0 {
-			return 0
-		}
-		return uint64(raw)
-	}
-	mantissa := a.Mantissa()
-	if mantissa <= 0 {
-		return 0
-	}
-	exp := a.Exponent()
-	result := uint64(mantissa)
-	for exp > 0 {
-		result *= 10
-		exp--
-	}
-	for exp < 0 {
-		result /= 10
-		exp++
-	}
-	return result
 }
 
 // clawbackHolderGuard rejects clawing back from a pseudo-account or AMM holder.

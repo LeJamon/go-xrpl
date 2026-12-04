@@ -79,14 +79,14 @@ func TestDecodeLedgerAmountTypedValues(t *testing.T) {
 	}
 }
 
-func TestDecodeLedgerAmountPreservesDecodedIOURounding(t *testing.T) {
+func TestDecodeLedgerAmountPreservesDecodedIOUSignedConversion(t *testing.T) {
 	value := ledgerfields.AmountValue{Value: "18446744073709551615", Currency: "USD", Issuer: testIssuer}
 	got, err := decodeLedgerAmount("Offer.TakerPays", value)
 	if err != nil {
 		t.Fatalf("decodeLedgerAmount: %v", err)
 	}
-	if got.Value() != "1844674407370955e4" {
-		t.Fatalf("value = %q, want 1844674407370955e4", got.Value())
+	if got.Value() != "-1" {
+		t.Fatalf("value = %q, want -1", got.Value())
 	}
 }
 

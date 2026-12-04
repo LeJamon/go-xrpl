@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
@@ -104,10 +105,47 @@ func TestDispatchDiagnosticsTreatsRPCResultsAsFinished(t *testing.T) {
 		t.Fatalf("ordinary RPC error stats = %#v", stats)
 	}
 
+	resolution = methodResolution{handler: diagnosticTestHandler{rpcErr: rpcerrors.RpcErrorHandlerException()}, resolved: true}
+	_, _ = dispatchResolvedMethod(graph, ctx, "handler_exception", nil, resolution, rpcLog())
+	stats = diagnostics.Snapshot().Methods["handler_exception"]
+	if stats.Finished != 0 || stats.Errored != 1 {
+		t.Fatalf("handler exception stats = %#v", stats)
+	}
+
 	resolution = methodResolution{handler: diagnosticTestHandler{panicValue: "boom"}, resolved: true}
 	_, _ = dispatchResolvedMethod(graph, ctx, "panic", nil, resolution, rpcLog())
 	stats = diagnostics.Snapshot().Methods["panic"]
 	if stats.Finished != 0 || stats.Errored != 1 {
 		t.Fatalf("panic stats = %#v", stats)
+	}
+}
+
+func TestNestedHandlerExceptionSetsExceptionLoadCost(t *testing.T) {
+	registry := mustTestMethodRegistry(t, map[string]types.MethodHandler{
+		"handler_exception": diagnosticTestHandler{rpcErr: rpcerrors.RpcErrorHandlerException()},
+		"ordinary_error":    diagnosticTestHandler{rpcErr: rpcerrors.RpcErrorInternal()},
+	})
+
+	for _, test := range []struct {
+		name string
+		want int
+	}{
+		{name: "handler_exception", want: resource.FeeExceptionRPC().Cost()},
+		{name: "ordinary_error", want: resource.FeeReferenceRPC().Cost()},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := &types.RpcContext{
+				Role:       types.RoleGuest,
+				ApiVersion: types.ApiVersion1,
+				LoadCost:   uint32(resource.FeeReferenceRPC().Cost()),
+			}
+			_, rpcErr := dispatchNestedMethod(registry, ctx, test.name, nil, rpcLog())
+			if rpcErr == nil {
+				t.Fatal("nested handler returned nil RPC error")
+			}
+			if got := int(ctx.LoadCost); got != test.want {
+				t.Fatalf("load cost = %d, want %d", got, test.want)
+			}
+		})
 	}
 }

@@ -86,7 +86,7 @@ func TestReplayer_MemoryAdmissionAndTerminalRelease(t *testing.T) {
 func TestReplayer_ResponseMemoryAdmissionAndRelease(t *testing.T) {
 	t.Parallel()
 	parent := makeGenesisLedger(t)
-	blob, txID := makeTxWithMetaBlob(t, []byte("replay-memory-charge-padding"), 0)
+	blob, txID := makeTxWithMetaBlob(t, inboundtest.AccountSetBytes(t, 1), 0)
 	resp, hash := buildDeltaResponse(t, parent, [][]byte{blob}, [][32]byte{txID})
 	extra := replayDeltaResponseBytes(resp)
 
@@ -222,7 +222,7 @@ func TestReplayer_HandleResponse_RoutesByHash(t *testing.T) {
 
 	// Build a real, verifiable response for one acquisition. The other
 	// acquisition uses a synthetic hash that nothing will match.
-	blob, id := makeTxWithMetaBlob(t, []byte("tx-blob-A--padding-to-pass-shamap-min"), 0)
+	blob, id := makeTxWithMetaBlob(t, inboundtest.AccountSetBytes(t, 1), 0)
 	resp, expectedHash := buildDeltaResponse(t, parent, [][]byte{blob}, [][32]byte{id})
 
 	_, err := rep.Acquire(expectedHash, 7, parent)
@@ -267,7 +267,7 @@ func TestReplayer_HandleResponse_NoMatch(t *testing.T) {
 func TestReplayer_HandleResponseFromRejectsUnexpectedPeer(t *testing.T) {
 	t.Parallel()
 	parent := makeGenesisLedger(t)
-	blob, id := makeTxWithMetaBlob(t, []byte("unexpected-peer-padding-padding"), 0)
+	blob, id := makeTxWithMetaBlob(t, inboundtest.AccountSetBytes(t, 1), 0)
 	resp, expectedHash := buildDeltaResponse(t, parent, [][]byte{blob}, [][32]byte{id})
 
 	rep := NewReplayer(nil, nil, 2)
@@ -284,7 +284,7 @@ func TestReplayer_HandleResponseFromRejectsUnexpectedPeer(t *testing.T) {
 func TestReplayer_HandleResponseFromAcceptsLateTriedPeer(t *testing.T) {
 	t.Parallel()
 	parent := makeGenesisLedger(t)
-	blob, id := makeTxWithMetaBlob(t, []byte("late-tried-peer-padding-padding"), 0)
+	blob, id := makeTxWithMetaBlob(t, inboundtest.AccountSetBytes(t, 1), 0)
 	resp, expectedHash := buildDeltaResponse(t, parent, [][]byte{blob}, [][32]byte{id})
 
 	rep := NewReplayer(nil, nil, 2)

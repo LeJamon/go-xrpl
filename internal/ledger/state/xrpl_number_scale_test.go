@@ -79,6 +79,9 @@ func TestXRPLNumber_ToString_CommonBothScales(t *testing.T) {
 		{2, -11, "2e-11"},
 		{-2, 10, "-20000000000"},
 		{-2, 11, "-2e11"},
+		{-200000000001, 0, "-200000000001"},
+		{123456789012, 0, "123456789012"},
+		{-1000001000001, 0, "-1000001000001"},
 	}
 	for _, scale := range []MantissaScale{MantissaScaleSmall, MantissaScaleLarge} {
 		for _, tc := range cases {

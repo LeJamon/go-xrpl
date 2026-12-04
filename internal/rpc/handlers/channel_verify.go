@@ -55,11 +55,10 @@ func (m *ChannelVerifyMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 	}
 
 	// rippled 3.5.0-rc1 rejects a non-string signature with invalidParams.
-	signature, ok := rawString(fields["signature"])
+	signature, ok := strictJsonCppString(fields["signature"])
 	if !ok {
 		return nil, rpcerrors.RpcErrorInvalidParams("")
 	}
-	signature, _, _ = strings.Cut(signature, "\x00")
 	sigBytes, err := decodeChannelHex(signature)
 	if err != nil || len(sigBytes) == 0 {
 		return nil, rpcerrors.RpcErrorInvalidParams("")

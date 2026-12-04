@@ -3,6 +3,7 @@ package state
 import (
 	"strconv"
 
+	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	ledgerfields "github.com/LeJamon/go-xrpl/ledger/entry"
 )
 
@@ -90,9 +91,14 @@ func ParseCheck(data []byte) (*CheckData, error) {
 		if err != nil {
 			return nil, err
 		}
-		check.SendMaxAmount, err = decodeLedgerAmount("Check.SendMax", value)
-		if err != nil {
-			return nil, err
+		fields, _ := entry.SendMax.(map[string]any)
+		if raw, ok := fields["value"].(binarytypes.RawMPTValue); ok {
+			check.SendMaxAmount = NewMPTAmountWithIssuanceID(0, "", value.MPTIssuanceID).WithRawMPTValue(raw)
+		} else {
+			check.SendMaxAmount, err = decodeLedgerAmount("Check.SendMax", value)
+			if err != nil {
+				return nil, err
+			}
 		}
 		check.IsNativeSendMax = check.SendMaxAmount.IsNative()
 		if check.IsNativeSendMax {
@@ -126,12 +132,19 @@ func SerializeCheckFromData(check *CheckData) ([]byte, error) {
 		entry.SetFlags(0)
 	}
 
-	amount := check.SendMaxAmount.LedgerValue()
-	if check.IsNativeSendMax {
-		amount = ledgerfields.AmountValue{Value: strconv.FormatUint(check.SendMax, 10)}
-	}
-	if err := entry.SetSendMaxValue(amount); err != nil {
-		return nil, err
+	if raw, ok := check.SendMaxAmount.RawMPTValue(); ok && !check.IsNativeSendMax {
+		entry.SetSendMax(map[string]any{
+			"value":           raw,
+			"mpt_issuance_id": check.SendMaxAmount.MPTIssuanceID(),
+		})
+	} else {
+		amount := check.SendMaxAmount.LedgerValue()
+		if check.IsNativeSendMax {
+			amount = ledgerfields.AmountValue{Value: strconv.FormatUint(check.SendMax, 10)}
+		}
+		if err := entry.SetSendMaxValue(amount); err != nil {
+			return nil, err
+		}
 	}
 
 	if check.Expiration > 0 || (check.decoded.HasExpiration() && check.Expiration == check.decoded.Expiration) {

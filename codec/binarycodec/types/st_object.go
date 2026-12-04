@@ -94,7 +94,7 @@ func (t *STObject) FromJSON(json any) ([]byte, error) {
 			}
 			st.(*STObject).innerTemplateField = v.FieldName
 		}
-		if t.source != trustedFields {
+		if t.source == jsonFields {
 			if err := checkJSONArraySize(v.FieldName, v.Type, fieldValue); err != nil {
 				return nil, err
 			}
@@ -154,13 +154,7 @@ func (t *STObject) ToJSON(p *serdes.BinaryParser, opts ...int) (any, error) {
 	return m, err
 }
 
-// ToJSONStrict decodes a top-level object and rejects a stray object end marker
-// the way rippled's STTx rejects an "object terminator" (STTx.cpp:104-105).
-// rippled enforces this only for transactions — its generic STObject(SerialIter&)
-// constructor (STObject.cpp:85-92) discards the flag — but DecodeBytes is the one
-// generic decode entrypoint, so the rule is applied to every top-level blob. No
-// well-formed serialization carries a top-level terminator, so this never rejects
-// valid input. Nested objects consume their own end marker through ToJSON.
+// ToJSONStrict rejects an explicit object end marker at the top level.
 func (t *STObject) ToJSONStrict(p *serdes.BinaryParser) (map[string]any, error) {
 	return t.toJSONStrict(p, "")
 }
@@ -261,7 +255,7 @@ func (t *STObject) toJSON(p *serdes.BinaryParser, depth int) (map[string]any, []
 				return nil, nil, false, fmt.Errorf("ToJSON error for field %q (type=%s): %w", fi.FieldName, fi.Type, err)
 			}
 		}
-		res, err = enumToStr(fi.FieldName, res)
+		res, err = enumToStr(fi.FieldName, res, p.NumericUnknownEnums())
 		if err != nil {
 			return nil, nil, false, err
 		}
@@ -460,21 +454,27 @@ func getSortedKeys(m map[definitions.FieldInstance]any) []definitions.FieldInsta
 // and returns a string representation of the value if the field is an enumerated type
 // (i.e., TransactionType, TransactionResult, LedgerEntryType, PermissionValue).
 // If the field is not an enumerated type, the original value is returned.
-func enumToStr(fieldName string, value any) (any, error) {
+func enumToStr(fieldName string, value any, numericUnknown bool) (any, error) {
 	switch fieldName {
 	case "TransactionType", "TransactionResult", "LedgerEntryType":
 		code, ok := value.(int)
 		if !ok {
 			return nil, fmt.Errorf("%s: expected int code but got %T", fieldName, value)
 		}
+		var name string
+		var err error
 		switch fieldName {
 		case "TransactionType":
-			return definitions.Get().TransactionTypeName(int32(code))
+			name, err = definitions.Get().TransactionTypeName(int32(code))
 		case "TransactionResult":
-			return definitions.Get().TransactionResultName(int32(code))
+			name, err = definitions.Get().TransactionResultName(int32(code))
 		default:
-			return definitions.Get().LedgerEntryTypeName(int32(code))
+			name, err = definitions.Get().LedgerEntryTypeName(int32(code))
 		}
+		if err != nil && numericUnknown {
+			return value, nil
+		}
+		return name, err
 	case "PermissionValue":
 		code, ok := value.(uint32)
 		if !ok {
@@ -483,6 +483,9 @@ func enumToStr(fieldName string, value any) (any, error) {
 		// Convert the permission value to its name when one is registered.
 		if name, err := definitions.Get().DelegatablePermissionName(int32(code)); err == nil {
 			return name, nil
+		}
+		if numericUnknown {
+			return code, nil
 		}
 		// sfPermissionValue is a plain UINT32; a value with no registered name is
 		// still valid on the wire. Emit its decimal form so it round-trips through

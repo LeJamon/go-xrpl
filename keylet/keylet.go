@@ -682,7 +682,7 @@ func AMM(issue1Issuer, issue1Currency, issue2Issuer, issue2Currency [20]byte) Ke
 // assets of the same kind retain their native Issue/MPT ordering.
 func AMMAsset(asset1, asset2 BookSide) Keylet {
 	minAsset, maxAsset := asset1, asset2
-	if !bookSideLessEqual(asset1, asset2) {
+	if asset1.Compare(asset2) > 0 {
 		minAsset, maxAsset = asset2, asset1
 	}
 
@@ -703,14 +703,18 @@ func AMMAsset(asset1, asset2 BookSide) Keylet {
 	return Keylet{Type: entry.TypeAMM, Key: key}
 }
 
-func bookSideLessEqual(lhs, rhs BookSide) bool {
+// Compare orders book assets by MPT issuance ID or by currency and issuer, with MPTs first.
+func (lhs BookSide) Compare(rhs BookSide) int {
 	if lhs.IsMPT != rhs.IsMPT {
-		return lhs.IsMPT
+		if lhs.IsMPT {
+			return -1
+		}
+		return 1
 	}
 	if lhs.IsMPT {
-		return bytes.Compare(lhs.MPTID[:], rhs.MPTID[:]) <= 0
+		return bytes.Compare(lhs.MPTID[:], rhs.MPTID[:])
 	}
-	return issue1LessEqualIssue2(lhs.Currency, lhs.Issuer, rhs.Currency, rhs.Issuer)
+	return compareIssues(lhs.Currency, lhs.Issuer, rhs.Currency, rhs.Issuer)
 }
 
 // IssueLessEqual reports whether issue1 sorts at-or-before issue2 under
@@ -718,24 +722,14 @@ func bookSideLessEqual(lhs, rhs BookSide) bool {
 // for non-XRP currencies — the 20-byte issuer AccountID. An XRP currency tie is
 // equivalent (accounts are not compared), so the result is true.
 func IssueLessEqual(currency1, issuer1, currency2, issuer2 [20]byte) bool {
-	return issue1LessEqualIssue2(currency1, issuer1, currency2, issuer2)
+	return compareIssues(currency1, issuer1, currency2, issuer2) <= 0
 }
 
-// issue1LessEqualIssue2 reports whether issue1 sorts at-or-before issue2 under
-// rippled's Issue::operator<=>. A true result preserves the original argument
-// order through std::minmax — including the equivalent case (currency tie on
-// XRP, or full Issue equality) where rippled returns
-// std::weak_ordering::equivalent and std::minmax keeps (a, b).
-func issue1LessEqualIssue2(currency1, issuer1, currency2, issuer2 [20]byte) bool {
-	if c := bytes.Compare(currency1[:], currency2[:]); c != 0 {
-		return c < 0
+func compareIssues(currency1, issuer1, currency2, issuer2 [20]byte) int {
+	if c := bytes.Compare(currency1[:], currency2[:]); c != 0 || currency1 == ([20]byte{}) {
+		return c
 	}
-	if currency1 == ([20]byte{}) {
-		// Both currencies are XRP — Issue.h:104 returns equivalent without
-		// comparing accounts. std::minmax then keeps original order.
-		return true
-	}
-	return bytes.Compare(issuer1[:], issuer2[:]) <= 0
+	return bytes.Compare(issuer1[:], issuer2[:])
 }
 
 // AMMByID returns an AMM keylet for a known AMM ID.

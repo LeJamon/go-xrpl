@@ -2,8 +2,7 @@ package service
 
 import (
 	"context"
-	"encoding/hex"
-	"strconv"
+	"slices"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
@@ -18,7 +17,7 @@ type NFTOfferInfo struct {
 	NFTOfferIndex string // Hex string of offer key
 	Flags         uint32 // Offer flags
 	Owner         string // Owner address (base58)
-	Amount        any    // XRP drops (string) or IOU amount (map)
+	Amount        any    // XRP drops (string), IOU amount, or MPT amount (maps)
 	Destination   string // Optional destination address
 	Expiration    uint32 // Optional expiration timestamp
 }
@@ -85,113 +84,124 @@ func (s *Service) getNFTOffers(ctx context.Context, nftID [32]byte, ledgerIndex 
 		Validated:   validated,
 	}
 
-	var markerKey [32]byte
-	var markerOffer *state.NFTokenOfferData
-	if marker != "" {
-		markerBytes, err := hex.DecodeString(marker)
-		if err != nil || len(markerBytes) != 32 {
-			return nil, svcerr.ErrInvalidMarker
+	readPage := func(pageNumber uint64) (*state.DirectoryNode, error) {
+		pageKeylet := keylet.DirPage(dirKey.Key, pageNumber)
+		pageData, err := targetLedger.ReadContext(ctx, pageKeylet)
+		if err != nil {
+			return nil, err
 		}
-		copy(markerKey[:], markerBytes)
+		if pageData == nil {
+			return nil, nil
+		}
+		return state.ParseDirectoryNode(pageData)
+	}
+
+	var markerKey [32]byte
+	var page uint64
+	reserve := limit
+	markerFound := marker == ""
+	if markerFound {
+		reserve++
+	} else {
+		if marker != "0" {
+			markerKey, err = protocol.Hash256FromHex(marker)
+			if err != nil {
+				return nil, svcerr.ErrInvalidMarker
+			}
+		}
 
 		// Verify the marker offer exists and belongs to this NFT
-		markerKeylet := keylet.Keylet{Key: markerKey}
+		markerKeylet := keylet.Keylet{Type: ledgerentry.TypeNFTokenOffer, Key: markerKey}
 		offerData, err := targetLedger.ReadContext(ctx, markerKeylet)
 		if err != nil {
 			return nil, err
 		}
 
 		// Parse the offer to verify NFTokenID matches
-		markerOffer, err = state.ParseNFTokenOfferLegacy(offerData)
+		markerOffer, err := state.ParseNFTokenOfferLegacy(offerData)
 		if err != nil || markerOffer.NFTokenID != nftID || (markerOffer.Flags&ledgerentry.LsfSellNFToken != 0) != isSellOffers {
 			return nil, svcerr.ErrInvalidMarker
 		}
-	}
-
-	// Walk every directory page (following IndexNext) to collect all offer
-	// indexes; rippled's enumerateNFTOffers pages through cdirNext, so a single
-	// root-page read truncates books with more than one page of offers.
-	var offerIndexes [][32]byte
-	if walkErr := state.DirForEach(contextLedgerView{Ledger: targetLedger, ctx: ctx}, dirKey, func(itemKey [32]byte) error {
-		offerIndexes = append(offerIndexes, itemKey)
-		return nil
-	}); walkErr != nil {
-		return nil, walkErr
-	}
-	if len(offerIndexes) == 0 {
-		return result, nil
-	}
-
-	// Handle marker/pagination
-	// In rippled, if marker is present, the marker offer is included first, then we fetch limit-1 more
-	// Reference: NFTOffers.cpp lines 86-115
-	startIdx := 0
-	reserve := limit
-
-	if marker != "" {
-		// Add marker offer first
 		offerInfo, err := s.buildNFTOfferInfo(markerKey, markerOffer)
-		if err == nil {
-			result.Offers = append(result.Offers, offerInfo)
+		if err != nil {
+			return nil, err
 		}
-
-		// Find position of marker in directory and start after it
-		found := false
-		for i, idx := range offerIndexes {
-			if idx == markerKey {
-				startIdx = i + 1
-				found = true
-				break
+		result.Offers = append(result.Offers, offerInfo)
+		if hint := markerOffer.NFTokenOfferNode; hint != 0 {
+			hinted, err := readPage(hint)
+			if err != nil {
+				return nil, err
+			}
+			if hinted != nil && slices.Contains(hinted.Indexes, markerKey) {
+				page = hint
 			}
 		}
-		if !found {
-			// Marker not in directory - could be a different page
-			// For simplicity, treat as invalid
-			return nil, svcerr.ErrInvalidMarker
-		}
-	} else {
-		// No marker, we'll fetch limit+1 to check for more results
-		reserve++
 	}
 
-	// Collect offers from the directory
-	offersCollected := make([]NFTOfferInfo, 0, reserve)
-	for i := startIdx; i < len(offerIndexes) && uint32(len(offersCollected)) < reserve; i++ {
+	var collected uint32
+
+	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		offerKey := offerIndexes[i]
-		offerKeylet := keylet.Keylet{Key: offerKey}
-
-		offerData, err := targetLedger.ReadContext(ctx, offerKeylet)
+		node, err := readPage(page)
 		if err != nil {
 			return nil, err
 		}
-
-		offer, err := state.ParseNFTokenOfferLegacy(offerData)
-		if err != nil {
-			continue
+		if node == nil {
+			break
 		}
 
-		offerInfo, err := s.buildNFTOfferInfo(offerKey, offer)
-		if err != nil {
-			continue
+		for _, offerKey := range node.Indexes {
+			if !markerFound {
+				if offerKey == markerKey {
+					markerFound = true
+				}
+				continue
+			}
+
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			offerData, err := targetLedger.ReadContext(ctx, keylet.Keylet{Type: ledgerentry.TypeNFTokenOffer, Key: offerKey})
+			if err != nil {
+				return nil, err
+			}
+			if offerData == nil {
+				continue
+			}
+
+			offer, err := state.ParseNFTokenOfferLegacy(offerData)
+			if err != nil {
+				continue
+			}
+
+			collected++
+			if collected == reserve {
+				result.Limit = limit
+				result.Marker = protocol.Hash256Hex(offerKey)
+				return result, nil
+			}
+			offerInfo, err := s.buildNFTOfferInfo(offerKey, offer)
+			if err != nil {
+				return nil, err
+			}
+			result.Offers = append(result.Offers, offerInfo)
+			// With no marker, the maximum admin limit wraps reserve to zero.
+			if reserve == 0 {
+				return result, nil
+			}
 		}
 
-		offersCollected = append(offersCollected, offerInfo)
+		if node.IndexNext == 0 {
+			break
+		}
+		page = node.IndexNext
 	}
 
-	// Handle pagination: if we got reserve offers, there are more
-	if uint32(len(offersCollected)) == reserve {
-		// We fetched limit+1 offers, so there's more
-		result.Limit = limit
-		result.Marker = offersCollected[len(offersCollected)-1].NFTOfferIndex
-		// Remove the last offer (it's the marker for next page)
-		offersCollected = offersCollected[:len(offersCollected)-1]
+	if !markerFound {
+		return nil, svcerr.ErrInvalidMarker
 	}
-
-	// Combine marker offer (if any) with collected offers
-	result.Offers = append(result.Offers, offersCollected...)
 
 	return result, nil
 }
@@ -210,22 +220,7 @@ func (s *Service) buildNFTOfferInfo(offerKey [32]byte, offer *state.NFTokenOffer
 	}
 	info.Owner = ownerAddr
 
-	// Format amount - either XRP drops or IOU
-	if offer.AmountIOU != nil {
-		// IOU amount
-		issuerAddr, err := addresscodec.EncodeAccountIDToClassicAddress(offer.AmountIOU.Issuer[:])
-		if err != nil {
-			return info, err
-		}
-		info.Amount = map[string]string{
-			"currency": offer.AmountIOU.Currency,
-			"issuer":   issuerAddr,
-			"value":    offer.AmountIOU.Value,
-		}
-	} else {
-		// XRP amount as string (drops)
-		info.Amount = strconv.FormatUint(offer.Amount, 10)
-	}
+	info.Amount = amountToJSON(offer.Amount)
 
 	// Add optional destination
 	if offer.HasDestination {

@@ -120,7 +120,22 @@ func TestVaultDepositApplyMPTUpdatesAssetAndShareRails(t *testing.T) {
 	}
 }
 
-func TestVaultDepositApplyIOUClampPreservesMintedShares(t *testing.T) {
+type vaultDepositIOUFixture struct {
+	view        *vaultDepositView
+	deposit     *VaultDeposit
+	ctx         *tx.ApplyContext
+	rules       *amendment.Rules
+	issuerAddr  string
+	depositorID [20]byte
+	issuerID    [20]byte
+	pseudoID    [20]byte
+	shareID     [24]byte
+	vaultID     [32]byte
+	shareTotal  uint64
+}
+
+func newVaultDepositIOUFixture(t *testing.T) vaultDepositIOUFixture {
+	t.Helper()
 	view := newVaultDepositView()
 	rules := precisionRules(true)
 	view.rules = rules
@@ -176,8 +191,27 @@ func TestVaultDepositApplyIOUClampPreservesMintedShares(t *testing.T) {
 	)
 	ctx := buildArmsCtx(t, newMPTArmsView(), depositorID, rules)
 	ctx.View = view
+	return vaultDepositIOUFixture{
+		view:        view,
+		deposit:     deposit,
+		ctx:         ctx,
+		rules:       rules,
+		issuerAddr:  issuerAddr,
+		depositorID: depositorID,
+		issuerID:    issuerID,
+		pseudoID:    pseudoID,
+		shareID:     shareID,
+		vaultID:     vaultID,
+		shareTotal:  shareTotal,
+	}
+}
 
-	if got := deposit.Apply(ctx); got != ter.TesSUCCESS {
+func TestVaultDepositApplyIOUClampPreservesMintedShares(t *testing.T) {
+	f := newVaultDepositIOUFixture(t)
+	view, rules, issuerAddr := f.view, f.rules, f.issuerAddr
+	depositorID, pseudoID, shareID, vaultID, shareTotal := f.depositorID, f.pseudoID, f.shareID, f.vaultID, f.shareTotal
+
+	if got := f.deposit.Apply(f.ctx); got != ter.TesSUCCESS {
 		t.Fatalf("Apply() = %v, want tesSUCCESS", got)
 	}
 	updated, err := parseVault(view.data[keylet.VaultByID(vaultID).Key])

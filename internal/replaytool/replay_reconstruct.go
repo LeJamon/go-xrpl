@@ -123,7 +123,7 @@ func reconstructFromMetaWithRules(
 		if len(m.Blob) == 0 {
 			return nil, fmt.Errorf("metadata for tx %d is empty", i)
 		}
-		meta, err := binarycodec.Decode(hex.EncodeToString(m.Blob))
+		meta, err := binarycodec.DecodeLedgerFields(m.Blob)
 		if err != nil {
 			return nil, fmt.Errorf("decoding metadata for tx %d: %w", i, err)
 		}
@@ -298,7 +298,7 @@ func currentObject(state *shamap.SHAMap, idx [32]byte, fields map[string]any) (m
 		return nil, err
 	}
 	if found && item != nil {
-		decoded, err := binarycodec.Decode(hex.EncodeToString(item.Data()))
+		decoded, err := binarycodec.DecodeLedgerFields(item.Data())
 		if err != nil {
 			return nil, fmt.Errorf("decoding object: %w", err)
 		}

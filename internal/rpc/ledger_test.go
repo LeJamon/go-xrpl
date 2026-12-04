@@ -1123,6 +1123,16 @@ func TestLedgerLookupByHash(t *testing.T) {
 		assert.Contains(t, resp, "ledger_hash")
 	})
 
+	t.Run("case variants cannot override a ledger hash lookup", func(t *testing.T) {
+		params, err := json.Marshal(map[string]any{
+			"ledger_hash": hashStr, "LEDGER_INDEX": []int{}, "FULL": true,
+		})
+		require.NoError(t, err)
+		result, rpcErr := method.Handle(ctx, params)
+		require.Nil(t, rpcErr)
+		assert.Contains(t, resultToMap(t, result), "ledger_hash")
+	})
+
 	t.Run("Invalid hash - too long", func(t *testing.T) {
 		params := map[string]any{
 			"ledger_hash": "DEADBEEF" + hashStr,
@@ -1159,6 +1169,26 @@ func TestLedgerLookupByHash(t *testing.T) {
 		require.NotNil(t, rpcErr)
 		assert.Equal(t, rpcerrors.RpcLGR_NOT_FOUND, rpcErr.Code)
 	})
+
+	for _, tc := range []struct {
+		name    string
+		hash    string
+		code    int
+		message string
+	}{
+		{name: "zero hash is looked up", hash: "0", code: rpcerrors.RpcLGR_NOT_FOUND, message: "ledgerNotFound"},
+		{name: "short hash is malformed", hash: "00", code: rpcerrors.RpcINVALID_PARAMS, message: "Invalid field 'ledger_hash', not hex string."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			paramsJSON, err := json.Marshal(map[string]any{"ledger_hash": tc.hash})
+			require.NoError(t, err)
+			result, rpcErr := method.Handle(ctx, paramsJSON)
+			assert.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, tc.code, rpcErr.Code)
+			assert.Equal(t, tc.message, rpcErr.Message)
+		})
+	}
 
 	t.Run("Storage failure", func(t *testing.T) {
 		mock.getLedgerByHashFn = func([32]byte) (types.LedgerReader, error) {

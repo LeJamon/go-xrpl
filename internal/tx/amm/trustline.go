@@ -217,7 +217,7 @@ func createOrUpdateAMMTrustline(ammAccountID [20]byte, asset tx.Asset, amount tx
 
 	// Trustline doesn't exist - create the AMM-owned line.
 	if result := trustCreate(view, ammAccountID, issuerID, asset.Currency, amount, trustCreateOpts{setAMMNode: true}); result != ter.TesSUCCESS {
-		return errors.New("trust create failed")
+		return ter.Errorf(result, "trust create failed")
 	}
 	return tx.AdjustOwnerCount(view, ammAccountID, 1)
 }
@@ -479,7 +479,7 @@ func createLPTokenTrustline(accountID [20]byte, lptAsset tx.Asset, amount tx.Amo
 	// Trustline doesn't exist - create the holder's LP token line. The holder
 	// receives the tokens; NoRipple is set per each side's DefaultRipple flag.
 	if result := trustCreate(view, accountID, ammAccountID, lptAsset.Currency, amount, trustCreateOpts{setNoRipple: true}); result != ter.TesSUCCESS {
-		return errors.New("trust create failed")
+		return ter.Errorf(result, "trust create failed")
 	}
 	return nil
 }

@@ -82,7 +82,7 @@ func insertSellOffer(t *testing.T, view *mockView, owner [20]byte, tokenID [32]b
 
 	data, err := serializeNFTokenOfferRaw(
 		owner, tokenID,
-		tx.NewXRPAmount(0).LedgerValue(), NFTokenCreateOfferFlagSellNFToken,
+		tx.NewXRPAmount(0), NFTokenCreateOfferFlagSellNFToken,
 		ownerRes.Page, sellRes.Page,
 		"", nil,
 	)

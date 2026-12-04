@@ -215,6 +215,28 @@ func TestSubmitMethodRawBlobInvalidTransactionEnvelope(t *testing.T) {
 	assert.Zero(t, mock.submitCalls)
 }
 
+func TestSubmitMethodRawBlobLengthException(t *testing.T) {
+	for _, blob := range []string{"0", "a", "F"} {
+		t.Run(blob, func(t *testing.T) {
+			mock := newMockLedgerServiceSubmit()
+			ctx := &types.RpcContext{
+				Context: context.Background(),
+				Role:    types.RoleUser, ApiVersion: types.ApiVersion2,
+				Services: newSubmitTestServices(mock),
+			}
+			params, err := json.Marshal(map[string]any{"tx_blob": blob})
+			require.NoError(t, err)
+
+			result, rpcErr := (&handlers.SubmitMethod{}).Handle(ctx, params)
+			assert.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, "invalidTransaction", rpcErr.ErrorString)
+			assert.Equal(t, "Transaction length invalid", rpcErr.ErrorException)
+			assert.Zero(t, mock.submitCalls)
+		})
+	}
+}
+
 func TestSubmitMethodRawBlobSignatureAdmissionAcrossLedgerModes(t *testing.T) {
 	for _, standalone := range []bool{false, true} {
 		t.Run(fmt.Sprintf("standalone=%t", standalone), func(t *testing.T) {
@@ -511,25 +533,9 @@ func TestSubmitMethodErrorValidation(t *testing.T) {
 			expectedCode:  rpcerrors.RpcINVALID_PARAMS,
 		},
 		{
-			name: "Invalid tx_blob type - integer",
-			params: map[string]any{
-				"tx_blob": 12345,
-			},
-			expectedError: "Invalid parameters",
-			expectedCode:  rpcerrors.RpcINVALID_PARAMS,
-		},
-		{
 			name: "Invalid tx_blob type - boolean",
 			params: map[string]any{
 				"tx_blob": true,
-			},
-			expectedError: "Invalid parameters",
-			expectedCode:  rpcerrors.RpcINVALID_PARAMS,
-		},
-		{
-			name: "Invalid tx_blob type - array",
-			params: map[string]any{
-				"tx_blob": []string{"hex1", "hex2"},
 			},
 			expectedError: "Invalid parameters",
 			expectedCode:  rpcerrors.RpcINVALID_PARAMS,
@@ -578,6 +584,40 @@ func TestSubmitMethodErrorValidation(t *testing.T) {
 				assert.Equal(t, tc.expectedCode, rpcErr.Code,
 					"Error code should match expected")
 			}
+		})
+	}
+}
+
+func TestSubmitTxBlobConversion(t *testing.T) {
+	method := &handlers.SubmitMethod{}
+	ctx := &types.RpcContext{
+		Context:    context.Background(),
+		Role:       types.RoleUser,
+		ApiVersion: types.ApiVersion1,
+		Services:   newSubmitTestServices(newMockLedgerServiceSubmit()),
+	}
+
+	for _, tc := range []struct {
+		txBlob      string
+		errorString string
+		code        int
+	}{
+		{txBlob: `12345`, errorString: "invalidTransaction", code: rpcerrors.RpcINVALID_PARAMS},
+		{txBlob: `0`, errorString: "invalidTransaction", code: rpcerrors.RpcINVALID_PARAMS},
+		{txBlob: `"abc"`, errorString: "invalidTransaction", code: rpcerrors.RpcINVALID_PARAMS},
+		{txBlob: `"1"`, errorString: "invalidTransaction", code: rpcerrors.RpcINVALID_PARAMS},
+		{txBlob: `true`, errorString: "invalidParams", code: rpcerrors.RpcINVALID_PARAMS},
+		{txBlob: `null`, errorString: "invalidParams", code: rpcerrors.RpcINVALID_PARAMS},
+		{txBlob: `""`, errorString: "invalidParams", code: rpcerrors.RpcINVALID_PARAMS},
+		{txBlob: `["1200"]`, errorString: "internal", code: rpcerrors.RpcINTERNAL},
+		{txBlob: `{}`, errorString: "internal", code: rpcerrors.RpcINTERNAL},
+	} {
+		t.Run(tc.txBlob, func(t *testing.T) {
+			result, rpcErr := method.Handle(ctx, json.RawMessage(`{"tx_blob":`+tc.txBlob+`}`))
+			assert.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, tc.errorString, rpcErr.ErrorString)
+			assert.Equal(t, tc.code, rpcErr.Code)
 		})
 	}
 }
@@ -1436,6 +1476,35 @@ func TestSubmitMethodOptionalParams(t *testing.T) {
 			tc.validateResp(t, resp)
 		})
 	}
+}
+
+func TestSubmitMethodSignatureTargetCredentialPrecedence(t *testing.T) {
+	mock := newMockLedgerServiceSubmit()
+	ctx := &types.RpcContext{
+		Context: context.Background(),
+		Role:    types.RoleUser, ApiVersion: types.ApiVersion1,
+		Services: newSubmitSigningTestServices(mock),
+	}
+	params := json.RawMessage(`{
+		"tx_json": {
+			"TransactionType": "Payment",
+			"Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+			"Destination": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
+			"Amount": "1",
+			"Fee": "10",
+			"Sequence": 1,
+			"SigningPubKey": ""
+		},
+		"offline": true,
+		"signature_target": true
+	}`)
+
+	result, rpcErr := (&handlers.SubmitMethod{}).Handle(ctx, params)
+	assert.Nil(t, result)
+	require.NotNil(t, rpcErr)
+	assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+	assert.Equal(t, "Missing field 'secret'.", rpcErr.Message)
+	assert.Zero(t, mock.submitCalls)
 }
 
 // TestSubmitMethodSigningCredentials tests the sign-and-submit path:

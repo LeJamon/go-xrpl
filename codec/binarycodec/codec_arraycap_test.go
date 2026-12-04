@@ -1,6 +1,7 @@
 package binarycodec
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 )
@@ -79,14 +80,47 @@ func TestEncode_JSONArraySizeCap(t *testing.T) {
 	})
 }
 
-func TestEncodeDecodedFields_JSONArraySizeCap(t *testing.T) {
+// The 512-element cap applies to JSON input only. Fields decoded from binary
+// (ledger transactions, metadata, state) may legitimately exceed it and must
+// re-encode byte-for-byte.
+func TestEncodeDecodedFields_BypassesJSONInputArrayCap(t *testing.T) {
+	const issuer = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+
+	paths := make([]any, 5000)
+	for i := range paths {
+		paths[i] = []any{map[string]any{"currency": "USD", "issuer": issuer}}
+	}
+	inner := make([]any, 513)
+	for i := range inner {
+		inner[i] = map[string]any{"account": issuer}
+	}
 	hashes := make([]any, 513)
 	for i := range hashes {
 		hashes[i] = strings.Repeat("A", 64)
 	}
-	_, err := EncodeDecodedFields(map[string]any{"Amendments": hashes})
-	if _, ok := AsArrayTooLargeError(err); !ok {
-		t.Fatalf("decoded-field encode must retain the Vector256 array cap, got %v", err)
+
+	for name, value := range map[string]map[string]any{
+		"Vector256":     {"Amendments": hashes},
+		"outer PathSet": {"Paths": paths},
+		"inner PathSet": {"Paths": []any{inner}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			wire, err := EncodeBytesTrusted(value)
+			if err != nil {
+				t.Fatalf("EncodeBytesTrusted: %v", err)
+			}
+			decoded, err := DecodeBytesAllowOverCap(wire)
+			if err != nil {
+				t.Fatalf("DecodeBytesAllowOverCap: %v", err)
+			}
+			got, err := EncodeDecodedFields(decoded)
+			if err != nil {
+				t.Fatalf("EncodeDecodedFields: %v", err)
+			}
+			if !bytes.Equal(got, wire) {
+				t.Fatal("decoded fields did not re-encode to the original wire bytes")
+			}
+		})
 	}
 }
 

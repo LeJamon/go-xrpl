@@ -74,13 +74,10 @@ func (c *catchupReplayCoordinator) finishStandardReplayDrain(owner *standardRepl
 	if c.stoppedForShutdown() {
 		return
 	}
-	if owner.yielded && c.standardReplay.isActive() && c.standardReplay.isPivotReady() &&
+	if owner.yielded && !owner.memoryWait && c.standardReplay.isActive() && c.standardReplay.isPivotReady() &&
 		c.standardReplay.generation == owner.generation {
 		c.setStandardReplayPhaseLocked(standardReplayDraining)
 		c.scheduleStandardReplayDrain()
-		return
-	}
-	if owner.memoryWait {
 		return
 	}
 	c.scheduleReadyStandardReplayDrainLocked()

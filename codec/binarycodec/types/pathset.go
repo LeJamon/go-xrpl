@@ -58,7 +58,7 @@ func (p PathSet) FromJSON(json any) ([]byte, error) {
 
 	// rippled caps each inner path (STI_PATHSET) at maxSTParsedJSONArraySize as
 	// well as the outer array; the outer array is capped by checkJSONArraySize.
-	if p.source != trustedFields {
+	if p.source == jsonFields {
 		for i, path := range outer {
 			if inner, ok := path.([]any); ok && len(inner) > MaxJSONArrayElements {
 				return nil, &JSONArrayTooLargeError{Field: fmt.Sprintf("Paths[%d]", i)}
@@ -66,7 +66,7 @@ func (p PathSet) FromJSON(json any) ([]byte, error) {
 		}
 	}
 
-	if !isPathSet(outer) {
+	if p.source == jsonFields && !isPathSet(outer) {
 		return nil, ErrInvalidPathSet
 	}
 
@@ -118,9 +118,6 @@ func (p PathSet) ToJSON(parser *serdes.BinaryParser, _ ...int) (any, error) {
 	}
 }
 
-// annotateStepType records a decoded step's type bitmask, mirroring the type byte
-// rippled stores ahead of each element. The bits are derived from the keys the
-// step carries, matching the type byte parsePathStep validated.
 func annotateStepType(step map[string]any) {
 	stepType := 0
 	if _, ok := step["account"]; ok {
@@ -233,6 +230,9 @@ func (p PathSet) newPathStep(v map[string]any) ([]byte, error) {
 		dataType |= typeIssuer
 	}
 
+	if dataType == 0 && p.source == jsonFields {
+		return nil, ErrInvalidPathSet
+	}
 	out[0] = byte(dataType)
 	return out, nil
 }
@@ -240,7 +240,7 @@ func (p PathSet) newPathStep(v map[string]any) ([]byte, error) {
 // newPath constructs a path from a slice of path steps.
 // It generates a byte array representation of the path, encoding each path step in turn.
 func (p PathSet) newPath(v []any) ([]byte, error) {
-	if len(v) == 0 {
+	if len(v) == 0 && p.source == jsonFields {
 		return nil, ErrInvalidPathSet
 	}
 	b := make([]byte, 0, len(v)*pathStepMaxLen)
@@ -302,7 +302,9 @@ func parsePathStep(parser *serdes.BinaryParser, dataType byte) (map[string]any, 
 		if err != nil {
 			return nil, err
 		}
-		step["account"] = account
+		if account != "" {
+			step["account"] = account
+		}
 	}
 	if dataType&typeCurrency != 0 {
 		bytes, err := parser.ReadBytes(20)
@@ -327,17 +329,22 @@ func parsePathStep(parser *serdes.BinaryParser, dataType byte) (map[string]any, 
 		if err != nil {
 			return nil, err
 		}
-		step["issuer"] = issuer
+		if issuer != "" {
+			step["issuer"] = issuer
+		}
 	}
 
 	return step, nil
 }
 
-// readAccountID reads a 20-byte account id and encodes it as a classic address.
+// Zero is XRP's pseudo-account and is omitted from a decoded path.
 func readAccountID(parser *serdes.BinaryParser) (string, error) {
-	bytes, err := parser.ReadBytes(20)
+	accountBytes, err := parser.ReadBytes(20)
 	if err != nil {
 		return "", err
 	}
-	return addresscodec.Encode(bytes, []byte{addresscodec.AccountAddressPrefix}, addresscodec.AccountAddressLength)
+	if isAllZero(accountBytes) {
+		return "", nil
+	}
+	return addresscodec.Encode(accountBytes, []byte{addresscodec.AccountAddressPrefix}, addresscodec.AccountAddressLength)
 }

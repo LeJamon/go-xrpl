@@ -17,6 +17,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 	entry "github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // parityRate is the identity transfer rate (no fee). Matches rippled's parityRate.
@@ -193,16 +194,8 @@ func escrowCreatePreclaimMPT(view tx.ReadOnlyLedgerView, rules *amendment.Rules,
 	if holdsResult != ter.TesSUCCESS {
 		return holdsResult
 	}
-	if spendable <= 0 {
-		return ter.TecINSUFFICIENT_FUNDS
-	}
-
-	raw, ok := amount.MPTRaw()
-	if !ok {
-		// Fallback to IOU value
-		raw = amount.IOU().Mantissa()
-	}
-	if spendable < raw {
+	requested, ok := amount.MPTUint64()
+	if !ok || requested == 0 || spendable < requested {
 		return ter.TecINSUFFICIENT_FUNDS
 	}
 
@@ -362,11 +355,10 @@ func escrowLockMPT(view tx.LedgerView, senderID [20]byte, amount tx.Amount) ter.
 		return ter.TecINTERNAL
 	}
 
-	raw, ok := amount.MPTRaw()
+	pay, ok := amount.MPTUint64()
 	if !ok {
-		raw = amount.IOU().Mantissa()
+		return ter.TecINTERNAL
 	}
-	pay := uint64(raw)
 
 	// 1. Update sender's MPToken: decrease MPTAmount, increase LockedAmount
 	tokenKey := keylet.MPToken(issuanceKey.Key, senderID)
@@ -1151,7 +1143,7 @@ func accountHoldsIOU(view tx.ReadOnlyLedgerView, accountID, issuerID [20]byte, c
 
 // accountHoldsMPT returns the MPT balance for an account (ignoring freeze/auth).
 // Reference: rippled View.cpp accountHolds(view, account, MPTIssue, fhIGNORE_FREEZE, ahIGNORE_AUTH)
-func accountHoldsMPT(view tx.ReadOnlyLedgerView, issuanceKey keylet.Keylet, accountID [20]byte) (int64, ter.Result) {
+func accountHoldsMPT(view tx.ReadOnlyLedgerView, issuanceKey keylet.Keylet, accountID [20]byte) (uint64, ter.Result) {
 	tokenKey := keylet.MPToken(issuanceKey.Key, accountID)
 	tokenData, err := view.Read(tokenKey)
 	if err != nil {
@@ -1166,7 +1158,10 @@ func accountHoldsMPT(view tx.ReadOnlyLedgerView, issuanceKey keylet.Keylet, acco
 		return 0, ter.TefINTERNAL
 	}
 
-	return int64(token.MPTAmount), ter.TesSUCCESS
+	if token.MPTAmount > protocol.MaxMPTokenAmount {
+		return 0, ter.TefEXCEPTION
+	}
+	return token.MPTAmount, ter.TesSUCCESS
 }
 
 func mapDirInsertError(err error) ter.Result {
@@ -1243,8 +1238,8 @@ func computeMPTTransferFee(
 		// rippled's muldivRound throws if the pre-canonicalization quotient does
 		// not fit in uint64. Guard this path before DivRoundMPT's Uint64 conversion
 		// so an oversized MPT finish becomes tefEXCEPTION instead of truncating.
-		// fixCleanup3_5_0 divides with Number instead, which cannot overflow.
-		if !numberContext.FixCleanup3_5_0Enabled() {
+		// MPTokensV2 and fixCleanup3_5_0 divide through Number and never reach muldivRound.
+		if !numberContext.MPTokensV2Enabled() && !numberContext.FixCleanup3_5_0Enabled() {
 			numVal, _ := state.PrepareMulDivOperand(amount)
 			denVal, _ := state.PrepareMulDivOperand(rate)
 			rounded := new(big.Int).Mul(big.NewInt(numVal), big.NewInt(100_000_000_000_000_000))

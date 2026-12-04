@@ -8,6 +8,7 @@ import (
 	"github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 )
 
@@ -197,8 +198,8 @@ func (a *LedgerServiceAdapter) getAccountTransactions(ctx context.Context, accou
 }
 
 // GetAccountObjects retrieves all objects owned by an account
-func (a *LedgerServiceAdapter) GetAccountObjects(ctx context.Context, account string, ledgerIndex string, objType string, limit uint32, marker string) (*types.AccountObjectsResult, error) {
-	result, err := a.backend().GetAccountObjects(ctx, account, ledgerIndex, objType, limit, marker)
+func (a *LedgerServiceAdapter) GetAccountObjects(ctx context.Context, account string, ledgerIndex string, filter []entry.Type, limit uint32, marker string) (*types.AccountObjectsResult, error) {
+	result, err := a.backend().GetAccountObjects(ctx, account, ledgerIndex, filter, limit, marker)
 	if err != nil {
 		return nil, err
 	}

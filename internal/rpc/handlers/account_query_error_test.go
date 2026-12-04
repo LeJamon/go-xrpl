@@ -43,8 +43,11 @@ func TestMarkerString(t *testing.T) {
 		ok     bool
 	}{
 		{"absent", nil, "", true},
+		{"NUL terminates marker", json.RawMessage(`"opaque\u0000suffix"`), "opaque", true},
 		{"valid", json.RawMessage(`"opaque"`), "opaque", true},
 		{"empty", json.RawMessage(`""`), "", true},
+		{"cut at NUL", json.RawMessage(`"0,0\u0000junk"`), "0,0", true},
+		{"only NUL", json.RawMessage(`"\u0000"`), "", true},
 		{"null", json.RawMessage(`null`), "", false},
 		{"number", json.RawMessage(`1`), "", false},
 		{"object", json.RawMessage(`{}`), "", false},

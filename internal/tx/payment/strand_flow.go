@@ -113,6 +113,13 @@ func ExecuteStrand(
 			Inactive: true,
 		}
 	}
+	if len(strand) == 2 {
+		_, xrpIn := strand[0].(*XRPEndpointStep)
+		_, xrpOut := strand[1].(*XRPEndpointStep)
+		if xrpIn && xrpOut {
+			return StrandResult{In: ZeroXRPEitherAmount(), Out: ZeroXRPEitherAmount()}
+		}
+	}
 
 	s := len(strand)
 	ofrsToRm := make(map[[32]byte]bool)

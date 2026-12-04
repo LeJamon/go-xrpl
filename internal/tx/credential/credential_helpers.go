@@ -366,9 +366,6 @@ func VerifyValidDomain(ctx *tx.ApplyContext, subject [20]byte, domainID [32]byte
 		return result
 	}
 	foundExpired, result := RemoveExpiredCredentials(ctx, ids)
-	if foundExpired && subject == ctx.AccountID {
-		ctx.SyncSenderOwnerCount()
-	}
 	if result != ter.TesSUCCESS {
 		return result
 	}
@@ -566,8 +563,8 @@ func authorizedDepositPreauth(view tx.ReadOnlyLedgerView, credentialIDs []string
 // issuer's and subject's owner directories and adjusting owner counts on the
 // view. Owner counts are written through the view so the deletion persists on
 // the tec-recovery path (removeExpiredCredentials), where ctx.Account is a
-// discarded copy. Success-path callers whose sender owns the credential must
-// resync ctx.Account from the view afterwards. A missing owner account yields
+// discarded copy, and ctx.Account is resynced when the source owns or
+// sponsors the credential. A missing owner account yields
 // tecINTERNAL and a failed directory removal tefBAD_LEDGER, matching rippled.
 // Reference: rippled CredentialHelpers.cpp credentials::deleteSLE()
 func DeleteSLE(ctx *tx.ApplyContext, credKey keylet.Keylet, cred *CredentialEntry) ter.Result {
@@ -587,6 +584,10 @@ func DeleteSLE(ctx *tx.ApplyContext, credKey keylet.Keylet, cred *CredentialEntr
 			if err := tx.DecreaseOwnerCountOnView(ctx.View, account, cred.Sponsor, 1); err != nil {
 				return ter.TefBAD_LEDGER
 			}
+			if account == ctx.AccountID {
+				ctx.SyncSenderOwnerCount()
+			}
+			ctx.SyncSenderSponsorCounts(cred.Sponsor)
 		}
 		return ter.TesSUCCESS
 	}

@@ -36,8 +36,10 @@ func (m *AccountNftsMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 	if markerErr != nil {
 		return nil, markerErr
 	}
-	if _, present := fields["marker"]; present && !validHash256Hex(marker) {
-		return nil, rpcerrors.RpcErrorInvalidField("marker")
+	if _, present := fields["marker"]; present {
+		if _, ok := parseUint256Hex(marker); !ok {
+			return nil, rpcerrors.RpcErrorInvalidField("marker")
+		}
 	}
 	if err := requireLedgerService(ctx.Services); err != nil {
 		return nil, err
@@ -101,8 +103,8 @@ func (m *AccountNftsMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 		response["limit"] = limit
 	} else {
 		response["account"] = result.Account
+		setLoadMedium(ctx)
 	}
 
-	setLoadMedium(ctx)
 	return response, nil
 }
