@@ -42,27 +42,6 @@ func checkBuyerReserve(ctx *tx.ApplyContext, buyerID [20]byte, pagesCreated int)
 	return ter.TesSUCCESS
 }
 
-// syncCtxOwnerCount re-reads the submitter's OwnerCount from the view and
-// applies any delta to ctx.Account.OwnerCount. This is needed because the
-// engine writes ctx.Account back to the view after Apply(), overwriting
-// view-based changes. When IOU payments auto-create trust lines for the
-// submitter via tx.AdjustOwnerCount, those changes are lost unless
-// synced back to ctx.Account.
-// Reference: rippled stores the account SLE in the view, so changes are
-// automatic. go-xrpl uses a separate ctx.Account copy.
-func syncCtxOwnerCount(ctx *tx.ApplyContext) {
-	acctKey := keylet.Account(ctx.AccountID)
-	acctData, err := ctx.View.Read(acctKey)
-	if err != nil || acctData == nil {
-		return
-	}
-	acct, err := state.ParseAccountRoot(acctData)
-	if err != nil {
-		return
-	}
-	ctx.Account.OwnerCount = acct.OwnerCount
-}
-
 func creditNFTokenIssuerXRP(ctx *tx.ApplyContext, issuerID [20]byte, amount uint64) ter.Result {
 	if amount == 0 {
 		return ter.TesSUCCESS
@@ -208,8 +187,8 @@ func (n *NFTokenAcceptOffer) executeBrokeredMode(ctx *tx.ApplyContext, accountID
 			}
 		}
 
-		// Sync ctx.Account.OwnerCount after IOU payments that may auto-create trust lines
-		syncCtxOwnerCount(ctx)
+		// IOU payments can create or release the sender's trust lines through the view.
+		ctx.SyncSenderOwnerCount()
 	} else {
 		// XRP brokered payment path — deduct from buyer, pay broker + issuer + seller
 		amount := buyOffer.Amount
@@ -350,8 +329,7 @@ func (n *NFTokenAcceptOffer) acceptNFTokenSellOfferDirect(ctx *tx.ApplyContext, 
 			}
 		}
 
-		// Sync ctx.Account.OwnerCount after IOU payments that may auto-create trust lines
-		syncCtxOwnerCount(ctx)
+		ctx.SyncSenderOwnerCount()
 	} else {
 		// XRP payment path
 		amount := sellOffer.Amount
@@ -454,8 +432,7 @@ func (n *NFTokenAcceptOffer) acceptNFTokenBuyOfferDirect(ctx *tx.ApplyContext, a
 			}
 		}
 
-		// Sync ctx.Account.OwnerCount after IOU payments that may auto-create trust lines
-		syncCtxOwnerCount(ctx)
+		ctx.SyncSenderOwnerCount()
 	} else {
 		amount := buyOffer.Amount
 

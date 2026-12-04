@@ -896,6 +896,7 @@ func (c *CheckCash) applyCashIOUAmount(ctx *tx.ApplyContext, check *state.CheckD
 		if err := sandbox.ApplyToView(ctx.View); err != nil {
 			return ter.TefINTERNAL
 		}
+		ctx.SyncSenderSponsoringOwnerCount()
 	}
 
 	// Restore the trust line limit after applying flow changes.

@@ -9,7 +9,9 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/testing/nft"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/nftoken"
+	sponsortx "github.com/LeJamon/go-xrpl/internal/tx/sponsor"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	trustsettx "github.com/LeJamon/go-xrpl/internal/tx/trustset"
 	"github.com/LeJamon/go-xrpl/keylet"
 )
 
@@ -82,5 +84,72 @@ func TestNFTokenAcceptBuyOfferFeePaidByBuyer(t *testing.T) {
 				require.Equal(t, ownerCount-1, accountState(t, env, buyer).OwnerCount)
 			})
 		}
+	}
+}
+
+func TestNFTokenAcceptReleasesSponsoredBuyerLine(t *testing.T) {
+	for _, acceptedBy := range []string{"buyer", "seller", "broker"} {
+		t.Run(acceptedBy, func(t *testing.T) {
+			env, buyer, seller, issuer, other := sponsorEnv(t)
+			submitter := buyer
+			lineSponsor := other
+			switch acceptedBy {
+			case "seller":
+				submitter = seller
+				lineSponsor = seller
+			case "broker":
+				submitter = other
+			}
+			require.Equal(t, "tesSUCCESS", env.Submit(trustsettx.NewTrustSet(buyer.Address, tx.NewIssuedAmountFromFloat64(100, "USD", issuer.Address))).Code)
+			require.Equal(t, "tesSUCCESS", env.Submit(trustsettx.NewTrustSet(seller.Address, tx.NewIssuedAmountFromFloat64(100, "USD", issuer.Address))).Code)
+			env.Close()
+			env.PayIOU(issuer, buyer, issuer, "USD", 50)
+			require.Equal(t, "tesSUCCESS", env.Submit(trustsettx.NewTrustSet(buyer.Address, tx.NewIssuedAmountFromFloat64(0, "USD", issuer.Address))).Code)
+			jtx.RequireTxSuccess(t, env.Submit(nft.NFTokenMint(buyer, 0).Build()))
+			env.Close()
+			lineKey := keylet.Line(buyer.ID, issuer.ID, "USD")
+			remaining := int32(1)
+			require.Equal(t, "tesSUCCESS", setSponsorship(env, lineSponsor, buyer, 0, &remaining).Code)
+			require.Equal(t, "tesSUCCESS", transferObject(env, buyer, lineKey, lineSponsor, sponsortx.SponsorshipTransferFlagCreate).Code)
+			env.Close()
+
+			tokenIDHex := nft.GetNextNFTokenID(env, seller, 0, nftoken.NFTokenFlagTransferable, 0)
+			jtx.RequireTxSuccess(t, env.Submit(nft.NFTokenMint(seller, 0).Transferable().Build()))
+			env.Close()
+			price := tx.NewIssuedAmountFromFloat64(50, "USD", issuer.Address)
+			accept := nft.NFTokenAcceptOffer(submitter)
+			if acceptedBy != "seller" {
+				accept.SellOffer(nft.GetOfferIndex(env, seller))
+				jtx.RequireTxSuccess(t, env.Submit(nft.NFTokenCreateSellOffer(seller, tokenIDHex, price).Build()))
+			}
+			if acceptedBy != "buyer" {
+				accept.BuyOffer(nft.GetOfferIndex(env, buyer))
+				jtx.RequireTxSuccess(t, env.Submit(nft.NFTokenCreateBuyOffer(buyer, tokenIDHex, price, seller).Build()))
+			}
+			env.Close()
+
+			buyerBefore := accountState(t, env, buyer)
+			submitterBefore := accountState(t, env, submitter)
+			require.Equal(t, uint32(1), buyerBefore.SponsoredOwnerCount)
+			require.Equal(t, uint32(1), accountState(t, env, lineSponsor).SponsoringOwnerCount)
+			result := env.Submit(accept.Build())
+
+			require.Equal(t, ter.TesSUCCESS, result.Result)
+			require.Equal(t, "tesSUCCESS", result.Metadata.TransactionResult.String())
+			require.Equal(t, uint64(10), result.Fee)
+			submitterAfter := accountState(t, env, submitter)
+			require.Equal(t, submitterBefore.Sequence+1, submitterAfter.Sequence)
+			require.Equal(t, submitterBefore.Balance-result.Fee, submitterAfter.Balance)
+			require.False(t, env.TrustLineExists(buyer, issuer, "USD"))
+			buyerAfter := accountState(t, env, buyer)
+			releasedObjects := uint32(1)
+			if acceptedBy != "buyer" {
+				releasedObjects = 2
+			}
+			require.Equal(t, buyerBefore.OwnerCount-releasedObjects, buyerAfter.OwnerCount)
+			require.Zero(t, buyerAfter.SponsoredOwnerCount)
+			require.Zero(t, accountState(t, env, lineSponsor).SponsoringOwnerCount)
+			require.Equal(t, issuer.IOU("USD", 50), *env.IOUBalance(seller, issuer, "USD"))
+		})
 	}
 }
