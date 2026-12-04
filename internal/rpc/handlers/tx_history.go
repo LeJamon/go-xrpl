@@ -36,7 +36,7 @@ func (m *TxHistoryMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 	}
 	start, ok := jsonCppUInt32Raw(rawStart)
 	if !ok {
-		return nil, rpcInternalError("tx_history: start conversion failed", errors.New("start is not uint32-convertible"))
+		return nil, rpcerrors.RpcErrorHandlerException()
 	}
 	if start > 10000 && !ctx.Role.IsUnlimited() {
 		return nil, rpcerrors.RpcErrorNoPermission("tx_history")
@@ -61,10 +61,13 @@ func (m *TxHistoryMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 		}
 
 		decoded["hash"] = hashStr
-		// Transaction::getJson adds inLedger before API v2; tx_history is
-		// v1 only.
-		decoded["inLedger"] = tx.LedgerIndex
-		decoded["ledger_index"] = tx.LedgerIndex
+		// Transaction::getJson adds ledger metadata only for transactions that
+		// belong to a ledger; tx_history is v1 only, so include both legacy
+		// fields when the ledger sequence is nonzero.
+		if tx.LedgerIndex != 0 {
+			decoded["inLedger"] = tx.LedgerIndex
+			decoded["ledger_index"] = tx.LedgerIndex
+		}
 
 		// Inject DeliverMax for Payment transactions
 		if txType, ok := decoded["TransactionType"].(string); ok && txType == "Payment" {

@@ -197,6 +197,7 @@ func TestTxHistoryStartUsesJsonCppUIntConversion(t *testing.T) {
 			assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
 			assert.Equal(t, "internal", rpcErr.ErrorString)
 			assert.Equal(t, "Internal error.", rpcErr.Message)
+			assert.True(t, rpcErr.IsHandlerException())
 		})
 	}
 
@@ -462,6 +463,10 @@ func TestTxHistoryTransactionCarriesInLedger(t *testing.T) {
 			Hash:        [32]byte{1},
 			LedgerIndex: 7,
 			TxBlob:      blob,
+		}, {
+			Hash:        [32]byte{2},
+			LedgerIndex: 0,
+			TxBlob:      blob,
 		}},
 	}
 	ctx := &types.RpcContext{
@@ -479,7 +484,9 @@ func TestTxHistoryTransactionCarriesInLedger(t *testing.T) {
 		Txs []map[string]any `json:"txs"`
 	}
 	require.NoError(t, json.Unmarshal(respJSON, &resp))
-	require.Len(t, resp.Txs, 1)
+	require.Len(t, resp.Txs, 2)
 	assert.Equal(t, float64(7), resp.Txs[0]["inLedger"])
 	assert.Equal(t, float64(7), resp.Txs[0]["ledger_index"])
+	assert.NotContains(t, resp.Txs[1], "inLedger")
+	assert.NotContains(t, resp.Txs[1], "ledger_index")
 }

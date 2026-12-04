@@ -421,6 +421,37 @@ func TestSubmitMultisigned_HappyPath(t *testing.T) {
 	}
 }
 
+type failHardSubmitLedger struct {
+	*mockLedgerServiceSubmit
+	failHardCalls int
+}
+
+func (m *failHardSubmitLedger) SubmitTransactionFailHard(txJSON []byte, txBlobHex string) (*types.SubmitResult, error) {
+	m.failHardCalls++
+	m.lastTxBlob = txBlobHex
+	return m.submitResult, nil
+}
+
+func TestSubmitMultisignedFailHardForwardsSuccessfulSubmission(t *testing.T) {
+	mock := &failHardSubmitLedger{mockLedgerServiceSubmit: newMockLedgerServiceSubmit()}
+	ctx := &types.RpcContext{
+		ApiVersion: types.ApiVersion1,
+		Services:   types.NewTestServiceGraph(&types.ServiceContainer{Ledger: mock}),
+	}
+	params, err := json.Marshal(map[string]any{
+		"tx_json":   validMultisignedTxJSON(t),
+		"fail_hard": true,
+	})
+	require.NoError(t, err)
+
+	result, rpcErr := (&handlers.SubmitMultisignedMethod{}).Handle(ctx, params)
+	require.Nil(t, rpcErr)
+	require.NotNil(t, result)
+	assert.Equal(t, 1, mock.failHardCalls)
+	assert.Zero(t, mock.submitCalls)
+	assert.NotEmpty(t, mock.lastTxBlob)
+}
+
 func TestSubmitMultisigned_SubmissionErrorUsesFixedMessage(t *testing.T) {
 	mock := newMockLedgerServiceSubmit()
 	mock.submitError = errors.New("backend submission detail")
