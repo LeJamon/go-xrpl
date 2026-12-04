@@ -144,3 +144,59 @@ func TestNFTokenOfferMPTPreclaimOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestNFTokenOfferHistoricalXRPPrice(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cleanup bool
+	}{
+		{"before cleanup", false},
+		{"after cleanup", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := jtx.NewTestEnv(t)
+			env.EnableFeature("NFTokenMintOffer")
+			if tc.cleanup {
+				env.EnableFeature("fixCleanup3_2_0")
+			} else {
+				env.DisableFeature("fixCleanup3_2_0")
+			}
+			seller := jtx.NewAccount("seller")
+			env.Fund(seller)
+			env.Close()
+			id := nft.GetNextNFTokenID(env, seller, 0, 0, 0)
+			jtx.RequireTxSuccess(t, env.Submit(nft.NFTokenMint(seller, 0).Build()))
+			env.Close()
+
+			price := tx.NewXRPAmount(int64(state.MaxNativeDrops) + 1)
+			for _, operation := range []struct {
+				name string
+				txn  tx.Transaction
+			}{
+				{"create", nft.NFTokenCreateSellOffer(seller, id, price).Fee(env.BaseFee()).Build()},
+				{"mint", nft.NFTokenMint(seller, 0).Amount(price).Fee(env.BaseFee()).Build()},
+			} {
+				t.Run(operation.name, func(t *testing.T) {
+					seq := env.Seq(seller)
+					key := keylet.NFTokenOffer(seller.ID, seq)
+					result := env.SubmitSignedBinary(operation.txn)
+					if tc.cleanup {
+						require.Equal(t, jtx.TemBAD_AMOUNT, result.Code)
+						require.False(t, result.Applied)
+						jtx.RequireLedgerEntryNotExists(t, env, key)
+						return
+					}
+					jtx.RequireTxSuccess(t, result)
+					raw, err := env.LedgerEntry(key)
+					require.NoError(t, err)
+					offer, err := state.ParseNFTokenOffer(raw)
+					require.NoError(t, err)
+					require.Equal(t, price, offer.Amount)
+					_, err = tx.SerializeMetadata(result.Metadata)
+					require.NoError(t, err)
+					env.Close()
+				})
+			}
+		})
+	}
+}
