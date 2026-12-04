@@ -360,72 +360,78 @@ func TestGenerateFlagLedgerPseudoTxs_AmendmentVoteSeedsGotMajority(t *testing.T)
 		"expected EnableAmendment(known target, GotMajority) when our single trusted validator votes for it")
 }
 
-// TestGenerateFlagLedgerPseudoTxs_UnsupportedAmendmentNotWalked pins the
-// walk-domain restriction to SUPPORTED amendments. rippled's doVoting
-// iterates amendmentMap_, which is seeded only from the Supported::yes set
-// (Table.cpp:556); an amendment the binary knows about but does
-// not support is never voted on. With the walk built from
-// amendment.AllFeatures() instead, a known-but-unsupported amendment that
-// reaches ledger majority and loses validator support would emit a
-// spurious LostMajority pseudo-tx (and, as forced here, a GotMajority),
-// injecting an EnableAmendment rippled never would and forking the
-// flag-ledger tx set. Even a forced VoteUp stance plus a trusted
-// validation must not pull an unsupported amendment into the pseudo-tx set.
-func TestGenerateFlagLedgerPseudoTxs_UnsupportedAmendmentNotWalked(t *testing.T) {
+// TestGetAmendmentVote_ExcludesUnsupportedLiveRecord preserves rippled's
+// doValidation boundary: an unsupported table record may be walked by
+// doVoting, but it must never be advertised in sfAmendments.
+func TestGetAmendmentVote_ExcludesUnsupportedLiveRecord(t *testing.T) {
 	a := newTestAdaptorWithConfig(t, FeeVoteStance{}, nil)
+	table := amendment.NewTable()
+	a.amendmentTable = table
+
+	var target *amendment.Feature
+	for _, feature := range amendment.AllFeatures() {
+		if feature.Supported == amendment.SupportedNo {
+			target = feature
+			break
+		}
+	}
+	require.NotNil(t, target, "registry must contain an unsupported amendment")
+	table.UpVote(target.ID)
+
+	for _, id := range a.GetAmendmentVote() {
+		assert.NotEqual(t, target.ID, id,
+			"unsupported live table records must stay out of validation amendments")
+	}
+}
+
+func TestRunAmendmentVote_UsesLiveTableUpvoteForDynamicRecord(t *testing.T) {
+	a := newTestAdaptorWithConfig(t, FeeVoteStance{}, nil)
+	table := amendment.NewTable()
+	a.amendmentTable = table
+	target := [32]byte{0xD2}
+	table.UpVote(target)
 
 	prev := a.ledgerService.GetClosedLedger()
 	require.NotNil(t, prev)
-	wrapped := WrapLedger(prev)
-
-	enabled, majorities, ok := a.readAmendmentsSLE(prev)
-	require.True(t, ok)
-
-	supported := make(map[[32]byte]bool)
-	for _, f := range amendment.SupportedFeatures() {
-		supported[f.ID] = true
-	}
-	var target [32]byte
-	found := false
-	for _, f := range amendment.AllFeatures() {
-		if supported[f.ID] {
-			continue // we deliberately want an UNsupported amendment
-		}
-		if enabled[f.ID] {
-			continue
-		}
-		if _, inMaj := majorities[f.ID]; inMaj {
-			continue
-		}
-		target = f.ID
-		found = true
-		break
-	}
-	require.True(t, found, "need an unsupported amendment not yet enabled on the test ledger")
-
-	// Force a VoteUp stance and a trusted validation for the unsupported
-	// amendment — the walk-domain restriction is the only thing that should
-	// keep it out of the pseudo-tx set.
-	a.amendmentStances = map[[32]byte]amendmentvote.Stance{target: amendmentvote.VoteUp}
 	val := &consensus.Validation{
-		LedgerID:   wrapped.ParentID(),
-		LedgerSeq:  wrapped.Seq() - 1,
 		NodeID:     a.identity.NodeID,
-		SignTime:   time.Now(),
-		Full:       true,
 		Amendments: [][32]byte{target},
 	}
+	blobs := a.runAmendmentVote(prev, prev.Sequence()+1, []*consensus.Validation{val}, nil, nil)
 
-	blobs := a.GenerateFlagLedgerPseudoTxs(wrapped, []*consensus.Validation{val})
-
+	found := false
 	for _, blob := range blobs {
 		stx := decodeTx(t, blob)
-		if stx["TransactionType"] != "EnableAmendment" {
-			continue
+		if stx["TransactionType"] == "EnableAmendment" &&
+			stringFold(stx["Amendment"]) == hex.EncodeToString(target[:]) {
+			assert.Equal(t, uint64(0x00010000), asUint(stx["Flags"]))
+			found = true
 		}
-		assert.NotEqual(t, hex.EncodeToString(target[:]), stringFold(stx["Amendment"]),
-			"an unsupported amendment must never produce an EnableAmendment pseudo-tx")
 	}
+	assert.True(t, found, "live dynamic upvote must emit GotMajority")
+}
+
+func TestRunAmendmentVote_WalksUnknownLedgerMajority(t *testing.T) {
+	a := newTestAdaptorWithConfig(t, FeeVoteStance{}, nil)
+	table := amendment.NewTable()
+	a.amendmentTable = table
+	target := [32]byte{0xD3}
+
+	prev := a.ledgerService.GetClosedLedger()
+	require.NotNil(t, prev)
+	majorities := map[[32]byte]time.Time{target: prev.Header().ParentCloseTime}
+	blobs := a.runAmendmentVote(prev, prev.Sequence()+1, nil, nil, majorities)
+
+	found := false
+	for _, blob := range blobs {
+		stx := decodeTx(t, blob)
+		if stx["TransactionType"] == "EnableAmendment" &&
+			stringFold(stx["Amendment"]) == hex.EncodeToString(target[:]) {
+			assert.Equal(t, uint64(0x00020000), asUint(stx["Flags"]))
+			found = true
+		}
+	}
+	assert.True(t, found, "unknown validated-ledger majority must be walked")
 }
 
 // TestAmendmentStances_SeededFromRegistry verifies the constructor

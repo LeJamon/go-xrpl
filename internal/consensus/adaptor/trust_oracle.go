@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"math"
 	"sort"
+	"time"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/drops"
@@ -467,6 +468,50 @@ func (a *Adaptor) currentAmendmentStances() map[[32]byte]amendmentvote.Stance {
 		}
 	}
 	return stances
+}
+
+// currentAmendmentVotingState returns the live amendment table's walk domain
+// and effective operator stances for doVoting. Validation broadcasts use
+// currentAmendmentStances instead: rippled's doValidation only advertises
+// supported amendments, while doVoting also processes dynamic table records
+// and amendments currently holding a validated-ledger majority.
+func (a *Adaptor) currentAmendmentVotingState(
+	majorities map[[32]byte]time.Time,
+) (map[[32]byte]amendmentvote.Stance, map[[32]byte]bool) {
+	if a.amendmentTable == nil {
+		known := make(map[[32]byte]bool, len(amendment.SupportedFeatures())+len(majorities))
+		for _, feature := range amendment.SupportedFeatures() {
+			known[feature.ID] = true
+		}
+		for id := range majorities {
+			known[id] = true
+		}
+		return a.amendmentStances, known
+	}
+
+	stances := make(map[[32]byte]amendmentvote.Stance)
+	known := make(map[[32]byte]bool)
+	for _, feature := range a.amendmentTable.Features() {
+		known[feature.ID] = true
+		switch {
+		case feature.Vote == amendment.VoteObsolete:
+			stances[feature.ID] = amendmentvote.VoteObsolete
+		case a.amendmentTable.IsVetoed(feature.ID):
+			// A vetoed amendment remains in the walk domain but abstains.
+		case a.amendmentTable.IsUpVoted(feature.ID):
+			stances[feature.ID] = amendmentvote.VoteUp
+		case feature.Supported == amendment.SupportedYes &&
+			feature.Vote == amendment.VoteDefaultYes && !feature.Retired:
+			stances[feature.ID] = amendmentvote.VoteUp
+		}
+	}
+	for id := range majorities {
+		// doValidatedLedger records every majority, including IDs this build
+		// does not know. Keep those IDs in doVoting's domain even if a table
+		// snapshot has not materialized the record yet.
+		known[id] = true
+	}
+	return stances, known
 }
 
 // validatedLedger returns the most recent fully-validated ledger, or nil
