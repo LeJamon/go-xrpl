@@ -13,6 +13,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/stretchr/testify/require"
 )
 
 // assertDirMarker checks that a non-empty account_lines/offers/channels marker is
@@ -343,10 +344,10 @@ func TestAccountDirMarkers_Invalid(t *testing.T) {
 	}
 }
 
-func TestAccountOffers_MissingOrForeignMarker(t *testing.T) {
+func TestAccountDirMarkers_RejectUnrelatedEntry(t *testing.T) {
 	svc := newOfferTestService(t)
-	issuerAddr, _ := addressFromBytes(t, 0x10)
-	queryAddr, _ := addressFromBytes(t, 0x20)
+	issuerAddr, issuerID := addressFromBytes(t, 0x10)
+	queryAddr, queryID := addressFromBytes(t, 0x20)
 	foreignAddr, _ := addressFromBytes(t, 0x40)
 	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
 	insertAccountRoot(t, svc, queryAddr, 1_000_000_000_000, 0)
@@ -356,9 +357,13 @@ func TestAccountOffers_MissingOrForeignMarker(t *testing.T) {
 		state.NewIssuedAmountFromFloat64(1, "USD", issuerAddr),
 		tx.NewXRPAmount(10_000_000),
 	)
+	credential := insertCredentialEntry(t, svc, queryID, issuerID, []byte("marker"), true, nil)
+	page, err := state.DirInsert(svc.openLedger, keylet.OwnerDir(queryID), credential, false, nil)
+	require.NoError(t, err)
 	markers := map[string]string{
-		"missing": strings.Repeat("AB", 32) + ",0",
-		"foreign": formatDirMarker(foreignKey, 0),
+		"credential in owner directory": formatDirMarker(credential, page.Page),
+		"missing":                       strings.Repeat("AB", 32) + ",0",
+		"foreign":                       formatDirMarker(foreignKey, 0),
 	}
 	for name, marker := range markers {
 		t.Run(name, func(t *testing.T) {
@@ -376,6 +381,54 @@ func TestAccountOffers_MissingOrForeignMarker(t *testing.T) {
 				t.Fatalf("account_channels marker %q: want ErrInvalidMarker, got %v", marker, err)
 			}
 		})
+	}
+}
+
+func TestAccountDirMarkers_CheckUsesSenderPageForDestination(t *testing.T) {
+	svc := newOfferTestService(t)
+	senderAddr, sender := addressFromBytes(t, 0x10)
+	destAddr, dest := addressFromBytes(t, 0x20)
+	insertAccountRoot(t, svc, senderAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, svc, destAddr, 1_000_000_000_000, 0)
+
+	check := keylet.Check(sender, 1)
+	senderPage, err := state.DirInsert(svc.openLedger, keylet.OwnerDir(sender), check.Key, false, nil)
+	require.NoError(t, err)
+	require.Zero(t, senderPage.Page)
+	data, err := state.SerializeCheckFromData(&state.CheckData{
+		Account: sender, DestinationID: dest, Sequence: 1, SendMax: 1, IsNativeSendMax: true,
+		OwnerNode: senderPage.Page, DestinationNode: 1, HasDestNode: true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, svc.openLedger.Insert(check, data))
+
+	root := keylet.OwnerDir(dest)
+	first := insertCredentialEntry(t, svc, dest, sender, []byte("first"), true, nil)
+	last := insertCredentialEntry(t, svc, dest, sender, []byte("last"), true, nil)
+	for page, node := range []state.DirectoryNode{
+		{RootIndex: root.Key, Indexes: [][32]byte{first}, IndexNext: 1, IndexPrevious: 1},
+		{RootIndex: root.Key, Indexes: [][32]byte{check.Key, last}},
+	} {
+		data, err := state.SerializeDirectoryNode(&node, false)
+		require.NoError(t, err)
+		require.NoError(t, svc.openLedger.Insert(keylet.DirPage(root.Key, uint64(page)), data))
+	}
+
+	want := formatDirMarker(check.Key, senderPage.Page)
+	for _, marker := range []string{"", want, formatHashHex(check.Key) + ",+0", want + ",ignored"} {
+		next := ""
+		if marker == "" {
+			next = want
+		}
+		lines, err := svc.GetAccountLines(t.Context(), destAddr, "current", "", 2, marker)
+		require.NoError(t, err)
+		require.Equal(t, next, lines.Marker)
+		offers, err := svc.GetAccountOffers(t.Context(), destAddr, "current", 2, marker)
+		require.NoError(t, err)
+		require.Equal(t, next, offers.Marker)
+		channels, err := svc.GetAccountChannels(t.Context(), destAddr, "", "current", 2, marker)
+		require.NoError(t, err)
+		require.Equal(t, next, channels.Marker)
 	}
 }
 
