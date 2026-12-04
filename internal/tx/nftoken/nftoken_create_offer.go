@@ -60,6 +60,14 @@ func NewNFTokenCreateOffer(account, nftokenID string, amount tx.Amount) *NFToken
 	}
 }
 
+func (n *NFTokenCreateOffer) hasDestination() bool {
+	return n.FieldPresent("Destination", n.Destination != "")
+}
+
+func (n *NFTokenCreateOffer) hasOwner() bool {
+	return n.FieldPresent("Owner", n.Owner != "")
+}
+
 func (n *NFTokenCreateOffer) TxType() tx.Type {
 	return tx.TypeNFTokenCreateOffer
 }
@@ -96,7 +104,9 @@ func (n *NFTokenCreateOffer) Validate() error {
 func (n *NFTokenCreateOffer) PreflightRules(rules *amendment.Rules) error {
 	nftFlags := getNFTokenFlags(n.NFTokenID)
 	isSellOffer := n.GetFlags()&NFTokenCreateOfferFlagSellNFToken != 0
-	return tokenOfferCreatePreflight(rules, n.Account, n.Amount, n.Destination, n.Expiration, nftFlags, n.Owner, isSellOffer)
+	return tokenOfferCreatePreflight(rules, n.Account, n.Amount,
+		offerAccountValue(n.Destination, n.hasDestination()), n.Expiration,
+		nftFlags, offerAccountValue(n.Owner, n.hasOwner()), isSellOffer)
 }
 
 func (n *NFTokenCreateOffer) Flatten() (map[string]any, error) {
@@ -135,7 +145,7 @@ func (n *NFTokenCreateOffer) Preclaim(view tx.ReadOnlyLedgerView, config tx.Engi
 	ownerID := accountID
 	var buyOfferOwner *[20]byte
 	if !isSellOffer {
-		ownerID, err = state.DecodeAccountID(n.Owner)
+		ownerID, err = tx.DecodeAccountIDField(n.Owner, n.hasOwner())
 		if err != nil {
 			return ter.TemINVALID
 		}
@@ -150,7 +160,8 @@ func (n *NFTokenCreateOffer) Preclaim(view tx.ReadOnlyLedgerView, config tx.Engi
 		flags:       getNFTFlagsFromID(tokenID),
 		transferFee: getNFTTransferFee(tokenID),
 	}
-	return tokenOfferCreatePreclaim(view, config, accountID, token, n.Amount, n.Destination, buyOfferOwner)
+	return tokenOfferCreatePreclaim(view, config, accountID, token, n.Amount,
+		offerAccountValue(n.Destination, n.hasDestination()), buyOfferOwner)
 }
 
 type offerToken struct {
@@ -292,5 +303,6 @@ func (n *NFTokenCreateOffer) Apply(ctx *tx.ApplyContext) ter.Result {
 	copy(tokenID[:], tokenIDBytes)
 
 	isSellOffer := n.GetFlags()&NFTokenCreateOfferFlagSellNFToken != 0
-	return tokenOfferCreateApply(ctx, tokenID, n.GetCommon().SeqProxy(), n.Amount, n.Destination, n.Expiration, isSellOffer)
+	return tokenOfferCreateApply(ctx, tokenID, n.GetCommon().SeqProxy(), n.Amount,
+		offerAccountValue(n.Destination, n.hasDestination()), n.Expiration, isSellOffer)
 }

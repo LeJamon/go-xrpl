@@ -5,7 +5,15 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
+
+func offerAccountValue(value string, present bool) string {
+	if present && value == "" {
+		return protocol.ZeroAccount
+	}
+	return value
+}
 
 // tokenOfferCreatePreflight is the amendment-aware structural validation shared
 // by NFTokenCreateOffer and the offer-creating path of NFTokenMint (which always
