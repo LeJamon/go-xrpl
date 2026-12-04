@@ -107,7 +107,7 @@ func TestValidatorsRPCEffectiveTime(t *testing.T) {
 	}
 }
 
-func TestValidatorsRPCTimestampsPreserveFractionalSeconds(t *testing.T) {
+func TestValidatorsRPCListTimesHaveWholeSecondPrecision(t *testing.T) {
 	currentEffective := time.Date(2026, time.May, 1, 11, 0, 0, 123456789, time.UTC)
 	currentExpiration := time.Date(2026, time.May, 2, 12, 0, 0, 987654321, time.UTC)
 	pendingEffective := time.Date(2026, time.May, 1, 13, 0, 0, 111111111, time.UTC)
@@ -134,13 +134,13 @@ func TestValidatorsRPCTimestampsPreserveFractionalSeconds(t *testing.T) {
 	publishers := response["publisher_lists"].([]any)
 	require.Len(t, publishers, 1)
 	publisher := publishers[0].(map[string]any)
-	require.Equal(t, "2026-May-01 11:00:00.123456789 UTC", publisher["effective"])
-	require.Equal(t, "2026-May-02 12:00:00.987654321 UTC", publisher["expiration"])
+	require.Equal(t, "2026-May-01 11:00:00.000000000 UTC", publisher["effective"])
+	require.Equal(t, "2026-May-02 12:00:00.000000000 UTC", publisher["expiration"])
 	remaining := publisher["remaining"].([]any)
 	require.Len(t, remaining, 1)
 	next := remaining[0].(map[string]any)
-	require.Equal(t, "2026-May-01 13:00:00.111111111 UTC", next["effective"])
-	require.Equal(t, "2026-May-03 12:00:00.222222222 UTC", next["expiration"])
+	require.Equal(t, "2026-May-01 13:00:00.000000000 UTC", next["effective"])
+	require.Equal(t, "2026-May-03 12:00:00.000000000 UTC", next["expiration"])
 
 	summary := response["validator_list"].(map[string]any)
 	require.Equal(t, "2026-May-03 12:00:00.000000000 UTC", summary["expiration"])

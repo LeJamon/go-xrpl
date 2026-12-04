@@ -203,7 +203,7 @@ func resolveValidatorListSnapshot(services *types.ServiceGraph, now time.Time) v
 		snapshot.summary["expiration"] = "unknown"
 	default:
 		expiry := time.Unix(earliestExpirationUnix, 0)
-		snapshot.summary["expiration"] = formatRippledTime(expiry)
+		snapshot.summary["expiration"] = protocol.FormatCloseTimeHuman(expiry)
 		if expiry.After(now) {
 			snapshot.summary["status"] = "active"
 		} else {
@@ -263,15 +263,4 @@ func nonNilStrings(s []string) []string {
 		return []string{}
 	}
 	return s
-}
-
-// rippledTimeLayout matches rippled's to_string(NetClock::time_point)
-// (include/xrpl/basics/chrono.h): the time is converted to a nanosecond
-// system_clock time_point before date::format("%Y-%b-%d %T %Z", tp), which
-// produces strings like "2026-May-18 10:30:00.000000000 UTC". Use for the
-// validator list `expiration` field.
-const rippledTimeLayout = "2006-Jan-02 15:04:05.000000000 UTC"
-
-func formatRippledTime(t time.Time) string {
-	return t.UTC().Format(rippledTimeLayout)
 }

@@ -134,11 +134,11 @@ func publisherInfos(snap []validatorlist.PublisherInfo) []rpctypes.ValidatorList
 		// is omitted just like an absent field.
 		if s.EffectiveSet && protocol.RippleSeconds(s.Effective) != 0 {
 			info.EffectiveUnix = s.Effective.Unix()
-			info.EffectiveISO = s.Effective.UTC().Format(rippledTimeLayout)
+			info.EffectiveISO = protocol.FormatCloseTimeHuman(s.Effective)
 		}
 		if !s.Expiration.IsZero() {
 			info.ExpirationUnix = s.Expiration.Unix()
-			info.ExpirationISO = s.Expiration.UTC().Format(rippledTimeLayout)
+			info.ExpirationISO = protocol.FormatCloseTimeHuman(s.Expiration)
 		}
 		// Future-dated lists awaiting promotion, sorted by sequence for
 		// stable output.
@@ -160,11 +160,11 @@ func publisherInfos(snap []validatorlist.PublisherInfo) []rpctypes.ValidatorList
 				}
 				if p.EffectiveSet && protocol.RippleSeconds(p.Effective) != 0 {
 					e.EffectiveUnix = p.Effective.Unix()
-					e.EffectiveISO = p.Effective.UTC().Format(rippledTimeLayout)
+					e.EffectiveISO = protocol.FormatCloseTimeHuman(p.Effective)
 				}
 				if !p.Expiration.IsZero() {
 					e.ExpirationUnix = p.Expiration.Unix()
-					e.ExpirationISO = p.Expiration.UTC().Format(rippledTimeLayout)
+					e.ExpirationISO = protocol.FormatCloseTimeHuman(p.Expiration)
 				}
 				rem = append(rem, e)
 			}
