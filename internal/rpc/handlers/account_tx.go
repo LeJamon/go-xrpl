@@ -67,7 +67,6 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 		pageLimit = min(pageLimit, pageSize)
 	}
 
-
 	accountRaw, ok := fields["account"]
 	if !ok {
 		return nil, rpcerrors.RpcErrorMissingField("account")
