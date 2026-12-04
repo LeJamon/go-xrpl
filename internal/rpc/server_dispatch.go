@@ -260,20 +260,23 @@ func redactStructuredID(params json.RawMessage) json.RawMessage {
 	if len(params) == 0 {
 		return params
 	}
-	var request map[string]any
-	if err := decodeJSONUseNumber(params, &request); err != nil || request == nil {
+	var request map[string]json.RawMessage
+	if err := json.Unmarshal(params, &request); err != nil {
 		return params
 	}
-	id, ok := request["id"]
-	if !ok {
+	raw := request["id"]
+	if len(raw) == 0 || (raw[0] != '{' && raw[0] != '[') {
 		return params
 	}
-	switch id.(type) {
-	case map[string]any, []any:
-		request["id"] = redactJSONValue(id)
-	default:
+	var id any
+	if err := decodeJSONUseNumber(raw, &id); err != nil {
 		return params
 	}
+	masked, err := json.Marshal(redactJSONValue(id))
+	if err != nil {
+		return params
+	}
+	request["id"] = masked
 	redacted, err := json.Marshal(request)
 	if err != nil {
 		return params

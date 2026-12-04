@@ -25,8 +25,8 @@ func (ws *WebSocketServer) handleMessage(wsConn *websocketConnection, message []
 		}
 	}()
 
-	var requestValue any
-	if err := decodeJSONUseNumber(message, &requestValue); err != nil {
+	message, requestValue, err := decodeRPCDocument(message)
+	if err != nil {
 		ws.sendJSONInvalid(wsConn, nil, false)
 		return
 	}

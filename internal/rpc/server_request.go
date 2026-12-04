@@ -35,26 +35,24 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 	// carries params as an array of full request objects, while a single
 	// request carries a one-element array, and rippled inspects the method
 	// before deciding which shape params must take (ServerHandler.cpp:638-649).
-	var request struct {
-		Method json.RawMessage `json:"method"`
-		Params json.RawMessage `json:"params"`
-	}
 	// rippled answers a malformed single request with an HTTP 400, not a 200 +
 	// JSON-RPC envelope (ServerHandler.cpp:629-635, :764-808): an unparseable
 	// body, then the method field validated for the same three malformed shapes
 	// the batch path distinguishes. The bodies are application/json (rippled's
 	// HTTPReply quirk), not Go's http.Error text/plain default.
-	if !validJSONObjectDocument(body) {
+	body, document, err := decodeRPCDocument(body)
+	if _, ok := document.(map[string]any); err != nil || !ok {
 		writePlainHTTPError(w, http.StatusBadRequest, unableToParseRequest)
 		return
 	}
+	var request map[string]json.RawMessage
 	if err := json.Unmarshal(body, &request); err != nil {
 		writePlainHTTPError(w, http.StatusBadRequest, unableToParseRequest)
 		return
 	}
 
 	var method string
-	_ = json.Unmarshal(request.Method, &method)
+	_ = json.Unmarshal(request["method"], &method)
 
 	portCtx := GetPortContext(r.Context())
 	peerIP := remoteAddrIP(r.RemoteAddr)
@@ -80,7 +78,7 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 		// A JSON null params leaves elements nil with no error, which rippled
 		// rejects as "not an array"; an empty [] unmarshals to a non-nil empty
 		// slice and is accepted.
-		if err := json.Unmarshal(request.Params, &elements); err != nil || elements == nil {
+		if err := json.Unmarshal(request["params"], &elements); err != nil || elements == nil {
 			writePlainHTTPError(w, http.StatusBadRequest, "Malformed batch request")
 			return
 		}
@@ -103,9 +101,9 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	role := roleForRequest(peerIP, user, roleParamsFromRawParams(request.Params), portCtx)
+	role := roleForRequest(peerIP, user, roleParamsFromRawParams(request["params"]), portCtx)
 	apiVersion := types.DefaultApiVersion
-	if version, present := apiVersionFromSingleParams(request.Params); present {
+	if version, present := apiVersionFromSingleParams(request["params"]); present {
 		apiVersion = version
 	}
 	versionCtx := newRpcContext(dispatchCtx, role, apiVersion, clientIP, s.loadPeerSource(), s.services, s, s.urlSubscriptions)
@@ -127,7 +125,7 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 	defer ctx.ResourceAdmission.Finish(resource.FeeExceptionRPC(), method)
 
 	var methodErr string
-	method, methodErr = decodeMethodField(request.Method)
+	method, methodErr = decodeMethodField(request["method"])
 	if methodErr != "" {
 		chargeLoad(ctx, method, resource.FeeMalformedRPC(), rpcLog())
 		writePlainHTTPError(w, http.StatusBadRequest, methodErr)
@@ -136,9 +134,9 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 
 	// XRPL JSON-RPC uses params as an array with a single object.
 	params := json.RawMessage("{}")
-	if len(request.Params) > 0 && !rawJSONNull(request.Params) {
+	if len(request["params"]) > 0 && !rawJSONNull(request["params"]) {
 		var arr []json.RawMessage
-		if err := json.Unmarshal(request.Params, &arr); err != nil || len(arr) != 1 {
+		if err := json.Unmarshal(request["params"], &arr); err != nil || len(arr) != 1 {
 			chargeLoad(ctx, method, resource.FeeMalformedRPC(), rpcLog())
 			writePlainHTTPError(w, http.StatusBadRequest, "params unparseable")
 			return
@@ -201,14 +199,90 @@ func decodeJSONUseNumber(data []byte, target any) error {
 	}
 	return nil
 }
-func validJSONObjectDocument(data []byte) bool {
-	var value any
-	if err := decodeJSONUseNumber(data, &value); err != nil {
-		return false
+
+// Keep the original number tokens for handlers that distinguish integer and real
+// parameters. Only strings need rewriting when JsonCpp's C-string prefix is shorter.
+func decodeRPCDocument(data []byte) ([]byte, any, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	changed := false
+	value, err := readRPCValue(decoder, 0, &changed)
+	if err != nil {
+		return nil, nil, err
 	}
-	object, ok := value.(map[string]any)
-	return ok && object != nil
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, nil, errors.New("invalid trailing JSON")
+	}
+	if changed {
+		data, err = json.Marshal(value)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	value, err = normalizeJSONValue(value)
+	return data, value, err
 }
+
+func readRPCValue(decoder *json.Decoder, depth int, changed *bool) (any, error) {
+	if depth > maxRPCJSONDepth {
+		return nil, errors.New("maximum JSON nesting depth exceeded")
+	}
+	token, err := decoder.Token()
+	if err != nil {
+		return nil, err
+	}
+	trimString := func(s string) string {
+		prefix, _, found := strings.Cut(s, "\x00")
+		if found {
+			*changed = true
+		}
+		return prefix
+	}
+	switch token := token.(type) {
+	case string:
+		return trimString(token), nil
+	case json.Delim:
+		var result any
+		switch token {
+		case '{':
+			object := make(map[string]any)
+			for decoder.More() {
+				member, err := decoder.Token()
+				if err != nil {
+					return nil, err
+				}
+				name := trimString(member.(string))
+				if _, exists := object[name]; exists {
+					return nil, errors.New("duplicate JSON member")
+				}
+				object[name], err = readRPCValue(decoder, depth+1, changed)
+				if err != nil {
+					return nil, err
+				}
+			}
+			result = object
+		case '[':
+			array := []any{}
+			for decoder.More() {
+				item, err := readRPCValue(decoder, depth+1, changed)
+				if err != nil {
+					return nil, err
+				}
+				array = append(array, item)
+			}
+			result = array
+		default:
+			return nil, errors.New("unexpected closing JSON delimiter")
+		}
+		_, err := decoder.Token()
+		return result, err
+	default:
+		return token, nil
+	}
+}
+
+const maxRPCJSONDepth = 25
+
 func (value jsonReal) MarshalJSON() ([]byte, error) {
 	return []byte(strconv.FormatFloat(float64(value), 'g', 16, 64)), nil
 }
@@ -216,7 +290,7 @@ func normalizeJSONValue(value any) (any, error) {
 	return normalizeJSONValueAtDepth(value, 0)
 }
 func normalizeJSONValueAtDepth(value any, depth int) (any, error) {
-	if depth > 25 {
+	if depth > maxRPCJSONDepth {
 		return nil, errors.New("maximum JSON nesting depth exceeded")
 	}
 	switch value := value.(type) {
