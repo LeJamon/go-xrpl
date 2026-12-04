@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"math"
 	"sort"
-	"time"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/drops"
@@ -449,69 +448,24 @@ func (a *Adaptor) GetFeeVote(current consensus.Ledger) consensus.FeeVoteResult {
 // stances. With a live amendment table wired, stances are derived fresh from it
 // (registry defaults, then operator veto → abstain, upvote → VoteUp) so changes
 // take effect without restart; otherwise the construction-time map is returned.
-func (a *Adaptor) currentAmendmentStances() map[[32]byte]amendmentvote.Stance {
+func (a *Adaptor) currentAmendmentStances(features []*amendment.Feature) map[[32]byte]amendmentvote.Stance {
 	if a.amendmentTable == nil {
 		return a.amendmentStances
 	}
 	stances := make(map[[32]byte]amendmentvote.Stance)
-	for _, f := range amendment.AllFeatures() {
+	for _, f := range features {
 		switch {
 		case f.Vote == amendment.VoteObsolete:
 			stances[f.ID] = amendmentvote.VoteObsolete
 		case a.amendmentTable.IsVetoed(f.ID):
 			// vetoed → abstain (leave unset)
-		case f.Supported == amendment.SupportedYes && a.amendmentTable.IsUpVoted(f.ID):
-			// Operator upvote, supported amendments only.
+		case a.amendmentTable.IsUpVoted(f.ID):
 			stances[f.ID] = amendmentvote.VoteUp
 		case f.Supported == amendment.SupportedYes && f.Vote == amendment.VoteDefaultYes && !f.Retired:
 			stances[f.ID] = amendmentvote.VoteUp
 		}
 	}
 	return stances
-}
-
-// currentAmendmentVotingState returns the live amendment table's walk domain
-// and effective operator stances for doVoting. Validation broadcasts use
-// currentAmendmentStances instead: rippled's doValidation only advertises
-// supported amendments, while doVoting also processes dynamic table records
-// and amendments currently holding a validated-ledger majority.
-func (a *Adaptor) currentAmendmentVotingState(
-	majorities map[[32]byte]time.Time,
-) (map[[32]byte]amendmentvote.Stance, map[[32]byte]bool) {
-	if a.amendmentTable == nil {
-		known := make(map[[32]byte]bool, len(amendment.SupportedFeatures())+len(majorities))
-		for _, feature := range amendment.SupportedFeatures() {
-			known[feature.ID] = true
-		}
-		for id := range majorities {
-			known[id] = true
-		}
-		return a.amendmentStances, known
-	}
-
-	stances := make(map[[32]byte]amendmentvote.Stance)
-	known := make(map[[32]byte]bool)
-	for _, feature := range a.amendmentTable.Features() {
-		known[feature.ID] = true
-		switch {
-		case feature.Vote == amendment.VoteObsolete:
-			stances[feature.ID] = amendmentvote.VoteObsolete
-		case a.amendmentTable.IsVetoed(feature.ID):
-			// A vetoed amendment remains in the walk domain but abstains.
-		case a.amendmentTable.IsUpVoted(feature.ID):
-			stances[feature.ID] = amendmentvote.VoteUp
-		case feature.Supported == amendment.SupportedYes &&
-			feature.Vote == amendment.VoteDefaultYes && !feature.Retired:
-			stances[feature.ID] = amendmentvote.VoteUp
-		}
-	}
-	for id := range majorities {
-		// doValidatedLedger records every majority, including IDs this build
-		// does not know. Keep those IDs in doVoting's domain even if a table
-		// snapshot has not materialized the record yet.
-		known[id] = true
-	}
-	return stances, known
 }
 
 // validatedLedger returns the most recent fully-validated ledger, or nil
@@ -553,7 +507,7 @@ func featureEnabled(rules *amendment.Rules, name string, unknownDefault bool) bo
 // sorted (so equal stances yield byte-identical validations). nil when there's
 // nothing to vote for.
 func (a *Adaptor) GetAmendmentVote() [][32]byte {
-	stances := a.currentAmendmentStances()
+	stances := a.currentAmendmentStances(amendment.SupportedFeatures())
 	if len(stances) == 0 {
 		return nil
 	}

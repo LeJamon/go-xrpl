@@ -420,6 +420,8 @@ func TestRunAmendmentVote_WalksUnknownLedgerMajority(t *testing.T) {
 	prev := a.ledgerService.GetClosedLedger()
 	require.NotNil(t, prev)
 	majorities := map[[32]byte]time.Time{target: prev.Header().ParentCloseTime}
+	require.Empty(t, a.runAmendmentVote(prev, prev.Sequence()+1, nil, nil, majorities))
+	table.DoValidatedLedger(prev.Sequence(), nil, map[[32]byte]uint32{target: 10})
 	blobs := a.runAmendmentVote(prev, prev.Sequence()+1, nil, nil, majorities)
 
 	found := false

@@ -183,7 +183,12 @@ func (a *Adaptor) runAmendmentVote(
 	votes := make(map[amendmentvote.Amendment]int, len(rawVotes))
 	maps.Copy(votes, rawVotes)
 
-	stances, known := a.currentAmendmentVotingState(majority)
+	features := a.amendmentTable.Features()
+	stances := a.currentAmendmentStances(features)
+	known := make(map[amendmentvote.Amendment]bool, len(features))
+	for _, feature := range features {
+		known[feature.ID] = true
+	}
 
 	// Stash this round's tallies for `feature` RPC introspection.
 	if a.amendmentTable != nil {
