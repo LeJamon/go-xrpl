@@ -47,7 +47,7 @@ func (s *Service) Counts() Counts {
 	// every close, so it under-reports held txs.
 	s.mu.RLock()
 	localTxs := 0
-	if s.localTxs != nil {
+	if s.UseTxTables() && s.localTxs != nil {
 		localTxs = s.localTxs.Size()
 	}
 	s.mu.RUnlock()
