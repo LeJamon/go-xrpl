@@ -617,48 +617,16 @@ func isRpcErrorType(value gotypes.Type) bool {
 		return true
 	}
 	structure, ok := named.Underlying().(*gotypes.Struct)
-	return ok && isRpcErrorStructShape(structure)
-}
-
-func isRpcErrorStructShape(structure *gotypes.Struct) bool {
-	fields := []struct {
-		name    string
-		kind    gotypes.BasicKind
-		tag     string
-		mapType bool
-	}{
-		{name: "Code", kind: gotypes.Int, tag: `json:"error_code"`},
-		{name: "ErrorString", kind: gotypes.String, tag: `json:"error"`},
-		{name: "Type", kind: gotypes.String, tag: `json:"-"`},
-		{name: "Message", kind: gotypes.String, tag: `json:"error_message,omitempty"`},
-		{name: "ErrorException", kind: gotypes.String, tag: `json:"error_exception,omitempty"`},
-		{name: "Extra", tag: `json:"-"`, mapType: true},
-		{name: "bareToken", kind: gotypes.Bool},
-		{name: "invalidApiVersion", kind: gotypes.Bool},
-		{name: "overloaded", kind: gotypes.Bool},
-	}
-	if structure.NumFields() != len(fields) {
+	if !ok {
 		return false
 	}
-	for i, expected := range fields {
-		field := structure.Field(i)
-		if field.Name() != expected.name || structure.Tag(i) != expected.tag {
-			return false
-		}
-		if expected.mapType {
-			mapType, ok := field.Type().(*gotypes.Map)
-			if !ok || !isBasicType(mapType.Key(), gotypes.String) {
-				return false
-			}
-			value, ok := mapType.Elem().Underlying().(*gotypes.Interface)
-			if !ok || !value.Empty() {
-				return false
-			}
-		} else if !isBasicType(field.Type(), expected.kind) {
-			return false
+	// A defined type retains the declaring package of its underlying struct fields.
+	for field := range structure.Fields() {
+		if owner := field.Pkg(); owner != nil && owner.Path() == rpcErrorsPackagePath {
+			return gotypes.Identical(structure, owner.Scope().Lookup("RpcError").Type().Underlying())
 		}
 	}
-	return true
+	return false
 }
 
 func isRpcErrorPointer(value gotypes.Type) bool {
