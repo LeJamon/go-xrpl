@@ -363,6 +363,63 @@ func TestGenerateFlagLedgerPseudoTxs_AmendmentVoteSeedsGotMajority(t *testing.T)
 // TestGetAmendmentVote_ExcludesUnsupportedLiveRecord preserves rippled's
 // doValidation boundary: an unsupported table record may be walked by
 // doVoting, but it must never be advertised in sfAmendments.
+func TestGenerateFlagLedgerPseudoTxs_UnsupportedAmendmentNotWalked(t *testing.T) {
+	a := newTestAdaptorWithConfig(t, FeeVoteStance{}, nil)
+
+	prev := a.ledgerService.GetClosedLedger()
+	require.NotNil(t, prev)
+	wrapped := WrapLedger(prev)
+
+	enabled, majorities, ok := a.readAmendmentsSLE(prev)
+	require.True(t, ok)
+
+	supported := make(map[[32]byte]bool)
+	for _, f := range amendment.SupportedFeatures() {
+		supported[f.ID] = true
+	}
+	var target [32]byte
+	found := false
+	for _, f := range amendment.AllFeatures() {
+		if supported[f.ID] {
+			continue // we deliberately want an UNsupported amendment
+		}
+		if enabled[f.ID] {
+			continue
+		}
+		if _, inMaj := majorities[f.ID]; inMaj {
+			continue
+		}
+		target = f.ID
+		found = true
+		break
+	}
+	require.True(t, found, "need an unsupported amendment not yet enabled on the test ledger")
+
+	// Force a VoteUp stance and a trusted validation for the unsupported
+	// amendment — the walk-domain restriction is the only thing that should
+	// keep it out of the pseudo-tx set.
+	a.amendmentStances = map[[32]byte]amendmentvote.Stance{target: amendmentvote.VoteUp}
+	val := &consensus.Validation{
+		LedgerID:   wrapped.ParentID(),
+		LedgerSeq:  wrapped.Seq() - 1,
+		NodeID:     a.identity.NodeID,
+		SignTime:   time.Now(),
+		Full:       true,
+		Amendments: [][32]byte{target},
+	}
+
+	blobs := a.GenerateFlagLedgerPseudoTxs(wrapped, []*consensus.Validation{val})
+
+	for _, blob := range blobs {
+		stx := decodeTx(t, blob)
+		if stx["TransactionType"] != "EnableAmendment" {
+			continue
+		}
+		assert.NotEqual(t, hex.EncodeToString(target[:]), stringFold(stx["Amendment"]),
+			"an unsupported amendment absent from the table must not produce an EnableAmendment pseudo-tx")
+	}
+}
+
 func TestGetAmendmentVote_ExcludesUnsupportedLiveRecord(t *testing.T) {
 	a := newTestAdaptorWithConfig(t, FeeVoteStance{}, nil)
 	table := amendment.NewTable()
