@@ -543,9 +543,19 @@ func TestTransportJsonCppMemberNames(t *testing.T) {
 	httpServer := newHardeningServer(t, time.Second, "inspect", handler)
 	ws := NewWebSocketServer(WebSocketServerOptions{Timeout: time.Second, Registry: mustTestMethodRegistry(t, map[string]types.MethodHandler{"inspect": handler})})
 	const fields = `"id":{},"rows\u0000tail":[{"number\u0000tail":1.0,"value":"hi\u0000tail"}]`
-	reply := postTransportRegressionRequest(t, httpServer, `{"method":"inspect","params":[{`+fields+`}]}`)
+	reply := postTransportRegressionRequest(t, httpServer, `{"method\u0000tail":"inspect","params\u0000tail":[{`+fields+`}]}`)
 	require.Equal(t, http.StatusOK, reply.Code)
 	result := decodeEnvelope(t, reply.Body.Bytes())
+	assert.Equal(t, "1.0", result["number"])
+	assert.Equal(t, "hi", result["value"])
+
+	reply = postTransportRegressionRequest(t, httpServer, `{"Method":"inspect","params":[{`+fields+`}]}`)
+	assert.Equal(t, http.StatusBadRequest, reply.Code)
+	assert.Equal(t, "Null method\r\n", reply.Body.String())
+
+	reply = postTransportRegressionRequest(t, httpServer, `{"method":"batch","params":[{"method\u0000tail":"inspect",`+fields+`}]}`)
+	require.Equal(t, http.StatusOK, reply.Code)
+	result = batchRegressionResult(t, reply)
 	assert.Equal(t, "1.0", result["number"])
 	assert.Equal(t, "hi", result["value"])
 
