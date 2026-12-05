@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -27,7 +26,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	txengine "github.com/LeJamon/go-xrpl/internal/tx/engine"
 	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
-	"github.com/LeJamon/go-xrpl/internal/tx/sign"
 	"github.com/LeJamon/go-xrpl/internal/txq"
 	"github.com/LeJamon/go-xrpl/keylet"
 	xrpllog "github.com/LeJamon/go-xrpl/log"
@@ -1000,42 +998,8 @@ func (c *closedLedgerCtx) GetTransactionFeeLevels() []txq.FeeLevel {
 	if c.feeLevels != nil {
 		return c.feeLevels
 	}
-	levels := make([]txq.FeeLevel, 0, c.ledger.TxCount())
-	config := c.feeConfig()
-	_ = c.ledger.ForEachTransaction(func(hash [32]byte, data []byte) bool {
-		raw, _, err := tx.SplitTxWithMetaBlob(data)
-		if err != nil {
-			return true
-		}
-		parsed, err := c.feeTransaction(hash, raw)
-		if err != nil {
-			return true
-		}
-		common := parsed.GetCommon()
-		if common == nil {
-			return true
-		}
-		fee, err := strconv.ParseUint(common.Fee, 10, 64)
-		if err != nil {
-			return true
-		}
-		baseFee, defaultBaseFee, err := sign.CalculateBaseFees(parsed, c.ledger, config)
-		if err != nil {
-			return true
-		}
-		levels = append(levels, txq.ToFeeLevelWithDefaultBaseFee(fee, baseFee, defaultBaseFee))
-		return true
-	})
+	levels, _ := txq.CollectFeeLevels(c.ledger, c.feeConfig(), c.transactions)
 	return levels
-}
-
-func (c *closedLedgerCtx) feeTransaction(hash [32]byte, raw []byte) (tx.Transaction, error) {
-	if parsed := c.transactions[hash]; parsed != nil && bytes.Equal(parsed.GetRawBytes(), raw) {
-		if matches, err := tx.CurrentFieldsMatchRaw(parsed); err == nil && matches {
-			return parsed, nil
-		}
-	}
-	return tx.ParseFromBinary(raw)
 }
 
 // The consensus builder owns these transactions until this call returns. Only
@@ -1441,8 +1405,8 @@ func (s *Service) submitOpenLedgerPendingTx(
 				proposed: s.prepareProposedTransaction(attempt, attempt.Blob, outcome, current),
 			}
 		},
-		onCommit: func(current *ledger.Ledger, _ *txq.TxQ, localTxs *localtxs.LocalTxs, _ openledger.ApplyConfig, _ openledger.SubmitOutcome, data detachedIngressCommitData, committed openledger.PendingTx) {
-			if local && localTxs != nil && current != nil {
+		onCommit: func(current *ledger.Ledger, _ *txq.TxQ, localTxs *localtxs.LocalTxs, _ openledger.ApplyConfig, outcome openledger.SubmitOutcome, data detachedIngressCommitData, committed openledger.PendingTx) {
+			if local && localTxs != nil && current != nil && !outcome.Result.IsTem() {
 				localTxs.PushBack(current.Sequence(), committed)
 			}
 			s.enqueueProposedTransaction(data.proposed)

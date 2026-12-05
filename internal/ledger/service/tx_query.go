@@ -185,7 +185,7 @@ func (s *Service) SubmitTransaction(transaction tx.Transaction, rawBlob []byte, 
 			}
 			if signatureEligible && localReason == "" && rawBlob != nil && localTxs != nil {
 				tr := outcome.Result
-				if (!failHard || tr == ter.TesSUCCESS) && tr != ter.TefALREADY {
+				if (!failHard || tr == ter.TesSUCCESS) && tr != ter.TefALREADY && !tr.IsTem() {
 					localTxs.PushBack(current.Sequence(), committed)
 				}
 			}
