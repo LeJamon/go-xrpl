@@ -1,12 +1,14 @@
 package pathfinder
 
 import (
+	"math"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/payment"
+	"github.com/stretchr/testify/require"
 )
 
 func TestFlowCalculationSettingsUseUniversalDefaultNumberContext(t *testing.T) {
@@ -128,7 +130,9 @@ func TestRankMinAmountRoundsToDestinationAsset(t *testing.T) {
 		{"XRP", tx.NewXRPAmount(4), tx.NewXRPAmount(1)},
 		{"XRP below half a drop", tx.NewXRPAmount(2), tx.NewXRPAmount(0)},
 		{"XRP half a drop", tx.NewXRPAmount(3), tx.NewXRPAmount(1)},
-		{"MPT", mpt(3), mpt(1)},
+		{"MPT tie to zero", mpt(3), mpt(0)},
+		{"MPT tie to two", mpt(9), mpt(2)},
+		{"MPT above half", mpt(4), mpt(1)},
 		{"IOU", usd(4, 0), usd(6_666_666_666_666_667, -16)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -156,4 +160,21 @@ func TestExactMaximumDestinationUsesConvertAllRanking(t *testing.T) {
 			t.Errorf("expected full-liquidity ranking for %v", maximum)
 		}
 	}
+}
+
+func TestGetBestPathsSaturatesIntegralLiquidity(t *testing.T) {
+	id := "000000010101010101010101010101010101010101010101"
+	dst := state.NewMPTAmountWithIssuanceID(1, "rIssuer", id)
+	liquidity := payment.ToEitherAmount(state.NewMPTAmountWithIssuanceID(math.MaxInt64, "rIssuer", id))
+	pf := Pathfinder{
+		srcIssue:        payment.Issue{Currency: "XRP"},
+		dstAmount:       dst,
+		remainingAmount: payment.ToEitherAmount(dst),
+		calculation:     newFlowCalculationSettings(newMockLedger(), 0),
+		completePaths:   [][]payment.PathStep{{{Account: "first"}}, {{Account: "second"}}, {{Account: "third"}}},
+		pathRanks:       []PathRank{{Index: 0, Liquidity: liquidity}, {Index: 1, Liquidity: liquidity}, {Index: 2, Liquidity: liquidity}},
+	}
+	best, full := pf.GetBestPaths(2, nil, [20]byte{})
+	require.Equal(t, pf.completePaths[:2], best)
+	require.Equal(t, pf.completePaths[2], full)
 }

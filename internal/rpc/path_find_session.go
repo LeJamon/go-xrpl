@@ -304,6 +304,9 @@ func (s *PathFindSession) BuildEvent(result *pathfinder.PathRequestResult, fullR
 	if result == nil {
 		result = &pathfinder.PathRequestResult{}
 	}
+	if result.Failed {
+		return s.BuildErrorEvent(rpcerrors.RpcErrorInternal())
+	}
 	return s.buildEvent(result, fullReply)
 }
 

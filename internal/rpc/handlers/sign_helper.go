@@ -387,8 +387,8 @@ func checkPaymentWithRules(txMap map[string]any, params json.RawMessage, doPath 
 		if pathResult == nil {
 			return rpcInternalInvariantError("payment: path construction returned no result")
 		}
-		if pathResult.SourceCurrencyOverflow {
-			return rpcInternalInvariantError("payment: source currency limit exceeded")
+		if pathResult.Failed {
+			return rpcInternalInvariantError("payment: path search failed")
 		}
 		if len(pathResult.Alternatives) == 0 {
 			return nil

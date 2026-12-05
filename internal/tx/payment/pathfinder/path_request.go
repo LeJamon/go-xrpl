@@ -42,10 +42,7 @@ type PathAlternative struct {
 type PathRequestResult struct {
 	Alternatives          []PathAlternative
 	DestinationCurrencies []string
-	// SourceCurrencyOverflow reports that auto-discovery found more than
-	// maxAutoSrcCur source currencies. rippled fails the whole update with
-	// rpcINTERNAL in this case (PathRequest::findPaths).
-	SourceCurrencyOverflow bool
+	Failed                bool
 }
 
 // PathRequest represents a single pathfinding request.
@@ -159,7 +156,15 @@ func (pr *PathRequest) adjustSearchLevel(fast, loaded bool) {
 
 // Execute runs the pathfinding algorithm and returns the result.
 // Reference: rippled PathRequest::doUpdate()
-func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
+func (pr *PathRequest) Execute(ledger tx.LedgerView) (result *PathRequestResult) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if !payment.IsFlowArithmeticPanic(recovered) {
+				panic(recovered)
+			}
+			result = &PathRequestResult{Failed: true}
+		}
+	}()
 	cache := NewRippleLineCache(ledger)
 	parentCloseTime := ledgerParentCloseTime(ledger)
 	calculationOptions := newFlowCalculationSettings(ledger, parentCloseTime).options()
@@ -200,7 +205,7 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
 			// More than maxAutoSrcCur auto-discovered currencies fails the
 			// whole request, matching rippled PathRequest::findPaths.
 			if len(srcCurrencies) >= maxAutoSrcCur {
-				return &PathRequestResult{SourceCurrencyOverflow: true}
+				return &PathRequestResult{Failed: true}
 			}
 			// Build issue with source account as issuer (matching rippled)
 			var srcIssue payment.Issue
@@ -215,7 +220,7 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
 		}
 	}
 
-	result := &PathRequestResult{}
+	result = &PathRequestResult{}
 
 	// Compute destination currencies
 	destCurrencies := AccountDestCurrencies(pr.dstAccount, cache)
