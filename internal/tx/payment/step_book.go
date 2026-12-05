@@ -126,18 +126,10 @@ type BookStep struct {
 	// Reference: rippled BookStep::ammLiquidity_
 	ammLiquidity *AMMLiquidity
 
-	// permRm records offers this step removed unconditionally — self-crossed
-	// (limitSelfCrossQuality), authorization-failed, expired, and domain-removed
-	// offers. rippled puts these in FlowOfferStream::permToRemove_, which is
-	// returned and unioned into the strand's ofrsToRm and survives "even if the
-	// strand is not applied" (OfferStream.h) — it is NEVER rolled back when a
-	// limiting step is reset and re-executed. The strand executor consults this
-	// to keep such removals when its limiting-step reset would otherwise discard
-	// an over-walk's removals (those discards target only "became unfunded"
-	// offers, which are NOT recorded here). It accumulates across re-executions
-	// within one strand build and is fresh per OfferCreate (strands are rebuilt).
-	// Reference: rippled OfferStream.h permToRemove_; BookStep.cpp limitSelfCrossQuality.
-	permRm map[[32]byte]bool
+	// Per-strand removals survive reverse/forward resets within a liquidity pass.
+	permRm       map[[32]byte]bool
+	ranked       bool
+	removalsSeen uint32
 }
 
 // recordPermRm marks an offer key as an unconditional ("perm") removal — the
@@ -147,6 +139,7 @@ func (s *BookStep) recordPermRm(key [32]byte) {
 		s.permRm = make(map[[32]byte]bool)
 	}
 	s.permRm[key] = true
+	s.removalsSeen++
 }
 
 // PermRemovals returns the offers this BookStep removed unconditionally during
@@ -306,6 +299,8 @@ func (s *BookStep) forEachOffer(
 	// time. Reference: rippled BookStep.cpp forEachOffer lines 751-754:
 	//   if (!ofrQ) ofrQ = offer.quality();
 	//   else if (*ofrQ != offer.quality()) return false;
+	initialRemovals := s.removalsSeen
+	var rankedQuality *Quality
 	var currentQuality *Quality
 	offerAttempted := false
 
@@ -338,6 +333,9 @@ func (s *BookStep) forEachOffer(
 		// Quality tracking
 		if currentQuality == nil {
 			currentQuality = &offerQuality
+			if rankedQuality == nil {
+				rankedQuality = &offerQuality
+			}
 		} else if currentQuality.Value != offerQuality.Value {
 			return false
 		}
@@ -454,6 +452,9 @@ func (s *BookStep) forEachOffer(
 			}
 		}
 
+		if s.ranked && rankedQuality.Value != offerQuality.Value && s.removalsSeen != initialRemovals {
+			return false
+		}
 		offerAttempted = true
 		res := callback(offerExec{
 			ofrIn:        ofrIn,
@@ -554,6 +555,10 @@ func (s *BookStep) forEachOffer(
 		if firstCLOB {
 			firstCLOB = false
 			lobQ := s.offerQuality(offer)
+			if s.ranked && s.removalsSeen != initialRemovals && cursor.rawTip != nil && lobQ.Value != cursor.rawTip.Value {
+				tryAMM(cursor.rawTip)
+				break
+			}
 			if !tryAMM(&lobQ) {
 				break
 			}
@@ -642,7 +647,11 @@ func (s *BookStep) forEachOffer(
 	// the AMM with it; fall back to nil only when the book truly has no crossable
 	// offer.
 	if firstCLOB {
-		quality, err := s.firstCrossableTipQuality(sb, ofrsToRm, visited)
+		quality := cursor.rawTip
+		var err error
+		if !s.ranked || s.removalsSeen == initialRemovals {
+			quality, err = s.firstCrossableTipQuality(sb, ofrsToRm, visited)
+		}
 		if err != nil {
 			throwConsumeFailure(err)
 		}

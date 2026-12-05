@@ -2,9 +2,9 @@ package payment
 
 import (
 	"fmt"
-	"maps"
 	"sort"
 
+	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	tx "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
@@ -97,6 +97,8 @@ func Flow(
 	// Create the main sandbox that accumulates all changes
 	accumSandbox := NewChildSandbox(baseView)
 	numberContext := accumSandbox.NumberContext()
+	rules := accumSandbox.Rules()
+	cleanup350 := rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_5_0)
 
 	allOfrsToRm := make(map[[32]byte]bool)
 
@@ -246,13 +248,9 @@ func Flow(
 		}
 		adjustedRemOut := limitRemainingOut.Compare(remainingOut) != 0
 
-		// iterOfrsToRm collects the PERM removals from every strand this iteration
-		// (rippled permToRemove: found-unfunded/tiny, expired, deep-frozen,
-		// self-crossed, unauthorized, out-of-domain) — deleted unconditionally even
-		// when a strand fails. The CONDITIONAL ("became unfunded"/"became tiny")
-		// removals are kept per strand on bestStrand and only the best (applied)
-		// strand's are folded in once a crossing commits — see the fold below.
-		iterOfrsToRm := make(map[[32]byte]bool)
+		iterOfrsToRm := make(map[[32]byte]*BookStep)
+		budgetLeft := offersConsidered < maxOffersToConsider
+		retried := false
 
 		type bestStrand struct {
 			in      EitherAmount
@@ -294,6 +292,11 @@ func Flow(
 
 			// Execute this strand with the potentially limited output.
 			// Reference: rippled StrandFlow.h line 694: flow(sb, *strand, remainingIn, limitRemainingOut, j)
+			for _, step := range *strand {
+				if book, ok := step.(*BookStep); ok {
+					book.ranked = cleanup350 && len(cur) > 1
+				}
+			}
 			result := ExecuteStrand(accumSandbox, *strand, remainingIn, limitRemainingOut)
 			if result.FatalResult != ter.TesSUCCESS {
 				return FlowResult{
@@ -304,20 +307,20 @@ func Flow(
 				}
 			}
 
-			// Every removal a BookStep now reports is a perm removal (rippled's
-			// permToRemove_), deleted from both views regardless of TER. A
-			// became-unfunded/tiny offer is no longer split out here: it is a plain
-			// working-sandbox delete that reaches the ledger only through the applied
-			// strand's best.sandbox.Apply below, exactly as rippled's best->sb.apply,
-			// so a non-best or no-cross strand's drained-owner reads never erase it.
-			strandPerm := make(map[[32]byte]bool)
-			strandPermRemovals(*strand, strandPerm)
-			maps.Copy(iterOfrsToRm, strandPerm)
-
-			// Track total offers considered across ALL strands
+			for _, step := range *strand {
+				if book, ok := step.(*BookStep); ok {
+					for key := range book.PermRemovals() {
+						iterOfrsToRm[key] = book
+					}
+				}
+			}
 			offersConsidered += result.OffersUsed
-
 			if !result.Success || result.Out.IsZero() {
+				if cleanup350 && len(cur) > 1 && budgetLeft && !result.Inactive && len(result.OffsToRm) > 0 {
+					next = append(next, cur[strandIndex:]...)
+					retried = true
+					break
+				}
 				continue
 			}
 
@@ -353,7 +356,8 @@ func Flow(
 		}
 
 		// Determine if we should break after this iteration
-		shouldBreak := best == nil || offersConsidered >= maxOffersToConsider
+		shouldBreak := !retried && (best == nil || offersConsidered >= maxOffersToConsider)
+		checkFunds := cleanup350 && len(savedOuts) != 0
 		if best != nil {
 			savedIns = append(savedIns, best.in)
 			savedOuts = append(savedOuts, best.out)
@@ -399,10 +403,18 @@ func Flow(
 
 		// Delete removable offers from the accumulating sandbox
 		if len(iterOfrsToRm) > 0 {
-			for k := range iterOfrsToRm {
-				allOfrsToRm[k] = true
-			}
 			for _, k := range state.SortedLedgerKeys(iterOfrsToRm) {
+				retainOnFailure := false
+				if checkFunds {
+					var err error
+					retainOnFailure, err = iterOfrsToRm[k].removalDependsOnPriorPass(baseView, accumSandbox, k)
+					if err != nil {
+						return FlowResult{Result: offerCleanupResult(err)}
+					}
+				}
+				if !retainOnFailure {
+					allOfrsToRm[k] = true
+				}
 				if err := offerDeleteInSandbox(accumSandbox, k); err != nil {
 					return FlowResult{
 						In:      ZeroXRPEitherAmount(),

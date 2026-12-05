@@ -56,21 +56,8 @@ type FlowCrossResult struct {
 	// Sandbox contains the state changes from the crossing
 	Sandbox *PaymentSandbox
 
-	// RemovableOffers contains every offer key the crossing groomed away,
-	// including those that merely "became unfunded" or "became tiny" during the
-	// cross. These are erased from the crossing sandbox so the applied book
-	// matches the post-cross state.
+	// RemovableOffers contains the removals that survive a discarded crossing.
 	RemovableOffers map[[32]byte]bool
-
-	// PermRemovableOffers is the subset of RemovableOffers that rippled records
-	// in FlowOfferStream::permToRemove — offers that were already unfunded, tiny,
-	// bad, frozen, out-of-domain, expired, self-crossed, or unauthorized in the
-	// PRISTINE view, independent of this crossing. Only this subset survives a
-	// discarded crossing (a FillOrKill/IoC kill that applies the cancel sandbox),
-	// matching rippled where flowCross erases result.removableOffers (= the perm
-	// set returned by the engine) into psbCancel. Reference: rippled StrandFlow.h
-	// removableOffers = ofrsToRmOnFail = union of strand permToRemove.
-	PermRemovableOffers map[[32]byte]bool
 
 	// Result is the transaction result code
 	Result ter.Result
@@ -365,24 +352,13 @@ func FlowCross(
 		}
 	}
 
-	// Collect the perm-removal subset from the executed strands' book steps.
-	// rippled's flow returns only this set as removableOffers (the rest were
-	// deleted in-band in the flow sandbox); we keep the full set for the crossing
-	// sandbox but expose the perm subset so a discarded crossing (FillOrKill/IoC
-	// kill) only re-erases offers rippled would.
-	permRemovable := make(map[[32]byte]bool)
-	for i := range strands {
-		strandPermRemovals(strands[i], permRemovable)
-	}
-
 	return FlowCrossResult{
-		TakerGot:            result.Out,
-		TakerPaid:           takerPaidGross,
-		TakerPaidNet:        takerPaidNet,
-		Sandbox:             sandbox,
-		RemovableOffers:     result.RemovableOffers,
-		PermRemovableOffers: permRemovable,
-		Result:              result.Result,
+		TakerGot:        result.Out,
+		TakerPaid:       takerPaidGross,
+		TakerPaidNet:    takerPaidNet,
+		Sandbox:         sandbox,
+		RemovableOffers: result.RemovableOffers,
+		Result:          result.Result,
 	}
 }
 
