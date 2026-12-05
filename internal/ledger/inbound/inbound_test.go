@@ -3,11 +3,12 @@ package inbound
 import (
 	"bytes"
 	"errors"
-	"github.com/stretchr/testify/require"
 	"io"
 	"log/slog"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"

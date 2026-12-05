@@ -8,10 +8,12 @@ import (
 const closeTimeISOLayout = "2006-01-02T15:04:05Z"
 const closeTimeHumanLayout = "2006-Jan-02 15:04:05 UTC"
 
+// CloseTimeResolutions returns the permitted ledger close intervals in ascending order.
 func CloseTimeResolutions() [6]uint32 {
 	return [6]uint32{10, 20, 30, 60, 90, 120}
 }
 
+// ValidCloseTimeResolution reports whether a header uses a protocol-defined interval.
 func ValidCloseTimeResolution(seconds uint32) bool {
 	resolutions := CloseTimeResolutions()
 	return slices.Contains(resolutions[:], seconds)
