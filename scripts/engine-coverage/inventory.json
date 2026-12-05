@@ -12410,28 +12410,28 @@
         "RequiredAmendments": [
           {
             "path": "internal/tx/vault/vault_create.go",
-            "line": 184,
+            "line": 200,
             "symbol": "VaultCreate.RequiredAmendments"
           }
         ],
         "CheckExtraFeatures": [
           {
             "path": "internal/tx/vault/vault_create.go",
-            "line": 231,
+            "line": 247,
             "symbol": "VaultCreate.CheckExtraFeatures"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/vault/vault_create.go",
-            "line": 242,
+            "line": 258,
             "symbol": "VaultCreate.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/vault/vault_create.go",
-            "line": 301,
+            "line": 323,
             "symbol": "VaultCreate.Apply"
           }
         ]
@@ -12614,7 +12614,7 @@
         "Apply": [
           {
             "path": "internal/tx/vault/vault_set.go",
-            "line": 209,
+            "line": 221,
             "symbol": "VaultSet.Apply"
           }
         ]
@@ -12770,7 +12770,7 @@
         "Apply": [
           {
             "path": "internal/tx/vault/vault_delete.go",
-            "line": 143,
+            "line": 147,
             "symbol": "VaultDelete.Apply"
           }
         ]
@@ -12918,7 +12918,7 @@
         "Apply": [
           {
             "path": "internal/tx/vault/vault_deposit.go",
-            "line": 256,
+            "line": 267,
             "symbol": "VaultDeposit.Apply"
           }
         ]
@@ -13104,7 +13104,7 @@
         "Apply": [
           {
             "path": "internal/tx/vault/vault_withdraw.go",
-            "line": 435,
+            "line": 445,
             "symbol": "VaultWithdraw.Apply"
           }
         ]
@@ -13251,7 +13251,7 @@
         "Apply": [
           {
             "path": "internal/tx/vault/vault_clawback.go",
-            "line": 239,
+            "line": 244,
             "symbol": "VaultClawback.Apply"
           }
         ]
@@ -13377,49 +13377,49 @@
         "ValidateBatchOuter": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 535,
+            "line": 552,
             "symbol": "Batch.ValidateBatchOuter"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 573,
+            "line": 590,
             "symbol": "Batch.Validate"
           }
         ],
         "PreflightSigValidated": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 584,
+            "line": 601,
             "symbol": "Batch.PreflightSigValidated"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 732,
+            "line": 749,
             "symbol": "Batch.Preclaim"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 749,
+            "line": 766,
             "symbol": "Batch.RequiredAmendments"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 777,
+            "line": 794,
             "symbol": "Batch.Apply"
           }
         ],
         "ApplyInnerTransactions": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 783,
+            "line": 800,
             "symbol": "Batch.ApplyInnerTransactions"
           }
         ]
@@ -13452,7 +13452,7 @@
           "tests": [
             {
               "name": "TestBatchConstructors",
-              "line": 762
+              "line": 763
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -13667,14 +13667,14 @@
         "RequiredAmendments": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 97,
+            "line": 112,
             "symbol": "LoanBrokerSet.RequiredAmendments"
           }
         ],
         "CheckExtraFeatures": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 101,
+            "line": 116,
             "symbol": "LoanBrokerSet.CheckExtraFeatures"
           }
         ],
@@ -13688,7 +13688,7 @@
         "Apply": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 110,
+            "line": 130,
             "symbol": "LoanBrokerSet.Apply"
           }
         ]
@@ -13797,35 +13797,35 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 127,
+            "line": 145,
             "symbol": "LoanBrokerDelete.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 131,
+            "line": 149,
             "symbol": "LoanBrokerDelete.Validate"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 145,
+            "line": 163,
             "symbol": "LoanBrokerDelete.RequiredAmendments"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 228,
+            "line": 261,
             "symbol": "LoanBrokerDelete.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 295,
+            "line": 328,
             "symbol": "LoanBrokerDelete.Apply"
           }
         ]
@@ -13940,35 +13940,35 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 168,
+            "line": 186,
             "symbol": "LoanBrokerCoverDeposit.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 172,
+            "line": 190,
             "symbol": "LoanBrokerCoverDeposit.Validate"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 189,
+            "line": 207,
             "symbol": "LoanBrokerCoverDeposit.RequiredAmendments"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 390,
+            "line": 423,
             "symbol": "LoanBrokerCoverDeposit.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 450,
+            "line": 495,
             "symbol": "LoanBrokerCoverDeposit.Apply"
           }
         ]
@@ -14105,49 +14105,49 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 215,
+            "line": 233,
             "symbol": "LoanBrokerCoverWithdraw.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 219,
+            "line": 237,
             "symbol": "LoanBrokerCoverWithdraw.Validate"
           }
         ],
         "PreflightWithRules": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 223,
+            "line": 241,
             "symbol": "LoanBrokerCoverWithdraw.PreflightWithRules"
           }
         ],
         "CheckExtraFeatures": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 253,
+            "line": 271,
             "symbol": "LoanBrokerCoverWithdraw.CheckExtraFeatures"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 261,
+            "line": 279,
             "symbol": "LoanBrokerCoverWithdraw.RequiredAmendments"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 483,
+            "line": 540,
             "symbol": "LoanBrokerCoverWithdraw.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 616,
+            "line": 684,
             "symbol": "LoanBrokerCoverWithdraw.Apply"
           }
         ]
@@ -14261,35 +14261,35 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 282,
+            "line": 300,
             "symbol": "LoanBrokerCoverClawback.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 286,
+            "line": 304,
             "symbol": "LoanBrokerCoverClawback.Validate"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 317,
+            "line": 335,
             "symbol": "LoanBrokerCoverClawback.RequiredAmendments"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 728,
+            "line": 808,
             "symbol": "LoanBrokerCoverClawback.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 818,
+            "line": 898,
             "symbol": "LoanBrokerCoverClawback.Apply"
           }
         ]
@@ -14521,28 +14521,28 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 356,
+            "line": 374,
             "symbol": "LoanSet.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 360,
+            "line": 378,
             "symbol": "LoanSet.Validate"
           }
         ],
         "PreflightWithFlags": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 364,
+            "line": 382,
             "symbol": "LoanSet.PreflightWithFlags"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 445,
+            "line": 463,
             "symbol": "LoanSet.RequiredAmendments"
           }
         ],
@@ -14556,7 +14556,7 @@
         "Apply": [
           {
             "path": "internal/tx/lending/loan_set_apply.go",
-            "line": 190,
+            "line": 194,
             "symbol": "LoanSet.Apply"
           }
         ]
@@ -14675,35 +14675,35 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 466,
+            "line": 484,
             "symbol": "LoanDelete.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 470,
+            "line": 488,
             "symbol": "LoanDelete.Validate"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 484,
+            "line": 502,
             "symbol": "LoanDelete.RequiredAmendments"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/lending/loan_apply.go",
-            "line": 87,
+            "line": 90,
             "symbol": "LoanDelete.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/lending/loan_apply.go",
-            "line": 116,
+            "line": 119,
             "symbol": "LoanDelete.Apply"
           }
         ]
@@ -14810,35 +14810,35 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 506,
+            "line": 524,
             "symbol": "LoanManage.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 510,
+            "line": 528,
             "symbol": "LoanManage.Validate"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 527,
+            "line": 545,
             "symbol": "LoanManage.RequiredAmendments"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/lending/loan_apply.go",
-            "line": 173,
+            "line": 176,
             "symbol": "LoanManage.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/lending/loan_apply.go",
-            "line": 222,
+            "line": 225,
             "symbol": "LoanManage.Apply"
           }
         ]
@@ -14963,21 +14963,21 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 551,
+            "line": 569,
             "symbol": "LoanPay.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 555,
+            "line": 573,
             "symbol": "LoanPay.Validate"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 575,
+            "line": 593,
             "symbol": "LoanPay.RequiredAmendments"
           }
         ],
@@ -16766,7 +16766,18 @@
         "executed_in_checked_in_corpus": false,
         "oracle_comparison_executed": false
       },
-      "test_references": []
+      "test_references": [
+        {
+          "path": "internal/tx/delegate/registry_test.go",
+          "tests": [
+            {
+              "name": "TestDelegateSet_EveryRegisteredTypeHasDelegationDecision",
+              "line": 110
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        }
+      ]
     },
     {
       "name": "ConfidentialMPTHolderKeyUpdate",
@@ -16896,7 +16907,28 @@
         "executed_in_checked_in_corpus": false,
         "oracle_comparison_executed": false
       },
-      "test_references": []
+      "test_references": [
+        {
+          "path": "internal/tx/delegate/registry_test.go",
+          "tests": [
+            {
+              "name": "TestDelegateSet_EveryRegisteredTypeHasDelegationDecision",
+              "line": 111
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/mpt/confidential_key_rotation_test.go",
+          "tests": [
+            {
+              "name": "TestCancelConfidentialKeyRecovery",
+              "line": 69
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        }
+      ]
     },
     {
       "name": "TransactionProposalCancel",
