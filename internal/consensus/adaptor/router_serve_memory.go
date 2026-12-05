@@ -69,13 +69,6 @@ func (r *Router) reserveLedgerServeWorkspace(ctx context.Context, base bool) *le
 		return nil
 	}
 	if !base && wireBytes == ledgerServeReplyBytes {
-		// A reply may include the whole leaf that crosses the soft data limit.
-		// Reserve its worst-case encoding workspace before allowing the walk to use it.
-		expandedWire := wireBytes + shamap.MaxItemBytes + 33 + 65*nodes + 64
-		expanded := ledgerServeWorkspaceBytes(expandedWire, nodes)
-		if workspace.account.TryReserve(expanded - workspace.reserved) {
-			workspace.wire, workspace.reserved = expandedWire, expanded
-		}
 		workspace.softDataBytes = ledgerServeReplyBytes
 	}
 	return workspace
@@ -92,10 +85,23 @@ func (w *ledgerServeWorkspace) walkBudget() *shamap.WireBudget {
 	// Leave room for the frame/envelope and each protobuf node's tags and
 	// lengths. NodeDepth references never exceed the legacy 33-byte NodeID.
 	nodes := min(w.nodes, max(0, (w.wire-64)/66))
-	return &shamap.WireBudget{
+	budget := &shamap.WireBudget{
 		RemainingNodes:     nodes,
 		SoftDataBytes:      w.softDataBytes,
 		RemainingWireBytes: max(0, w.wire-64-32*nodes),
 		RemainingWork:      txSetHardMaxReplyNodes * (64 + shamap.BranchFactor + 1),
 	}
+	if w.softDataBytes > 0 {
+		budget.GrowWire = func() int {
+			extra := shamap.MaxItemBytes + 33 + 65*nodes + 64
+			expanded := ledgerServeWorkspaceBytes(w.wire+extra, w.nodes)
+			if !w.account.TryReserve(expanded - w.reserved) {
+				return 0
+			}
+			w.wire += extra
+			w.reserved = expanded
+			return extra
+		}
+	}
+	return budget
 }
