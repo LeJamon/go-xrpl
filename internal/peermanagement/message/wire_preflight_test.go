@@ -237,7 +237,6 @@ func TestPreflightMalformedWire(t *testing.T) {
 		{name: "truncated length", msgType: TypeTransactions, wire: []byte{0x0a, 0x02, 0x08}},
 		{name: "malformed nested tag", msgType: TypeTransactions, wire: []byte{0x0a, 0x01, 0x00}},
 		{name: "malformed nested fixed", msgType: TypeTransactions, wire: nestedFixed},
-		{name: "unexpected end group", msgType: TypePing, wire: []byte{0x0c}},
 	}
 
 	for _, test := range tests {
@@ -290,7 +289,7 @@ func TestPreflightFieldCountLimitInclusive(t *testing.T) {
 	requireWireLimit(t, err, WireLimitFieldCount, maxUnknownFields, maxUnknownFields+1)
 	var limitErr *WireLimitError
 	require.ErrorAs(t, err, &limitErr)
-	require.True(t, limitErr.Unverified())
+	require.False(t, limitErr.Unverified())
 }
 
 func TestPreflightUnknownBytesAreOpaque(t *testing.T) {

@@ -65,6 +65,9 @@ type collectionLimitKey struct {
 }
 
 var wantRootCollectionLimits = map[collectionLimitKey]WireLimitReason{
+	{TypeHaveTransactions, 1}:        WireLimitTransactions,
+	{TypeProofPathResponse, 5}:       WireLimitProofPath,
+	{TypeGetLedger, 5}:               WireLimitGetLedger,
 	{TypeTransactions, 1}:            WireLimitTransactions,
 	{TypeGetObjects, 6}:              WireLimitGetObjects,
 	{TypeLedgerData, 4}:              WireLimitLedgerData,
@@ -85,15 +88,21 @@ func TestPreflightRootCollectionLimitsPinned(t *testing.T) {
 		fields := desc.Fields()
 		for i := range fields.Len() {
 			field := fields.Get(i)
-			if !field.IsList() || field.Kind() != protoreflect.MessageKind {
+			if !field.IsList() || field.Kind() != protoreflect.MessageKind && field.Kind() != protoreflect.BytesKind {
 				continue
 			}
 			key := collectionLimitKey{msgType, field.Number()}
 			t.Run(fmt.Sprintf("%s/%d", msgType, field.Number()), func(t *testing.T) {
-				var payload []byte
+				var payload, entry []byte
+				switch msgType {
+				case TypeManifests:
+					entry = protowire.AppendBytes([]byte{0x0a}, make([]byte, 51))
+				case TypeReplayDeltaResponse:
+					entry = make([]byte, 48)
+				}
 				for range flood {
 					payload = protowire.AppendTag(payload, field.Number(), protowire.BytesType)
-					payload = protowire.AppendBytes(payload, nil)
+					payload = protowire.AppendBytes(payload, entry)
 				}
 				err := Preflight(msgType, payload)
 				reason, limited := wantRootCollectionLimits[key]
@@ -136,8 +145,8 @@ func TestCodecTableComplete(t *testing.T) {
 		for _, limit := range c.collections {
 			field := fields.ByNumber(limit.field)
 			require.NotNil(t, field, "%s collection field %d", msgType, limit.field)
-			assert.True(t, field.IsList() && field.Kind() == protoreflect.MessageKind,
-				"%s collection field %d must be a repeated message", msgType, limit.field)
+			assert.True(t, field.IsList() && (field.Kind() == protoreflect.MessageKind || field.Kind() == protoreflect.BytesKind),
+				"%s collection field %d must be length-delimited and repeated", msgType, limit.field)
 			assert.Positive(t, limit.max)
 		}
 	}

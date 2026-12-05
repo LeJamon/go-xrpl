@@ -42,8 +42,8 @@ func TestPingRoundtrip(t *testing.T) {
 func TestManifestsRoundtrip(t *testing.T) {
 	original := &Manifests{
 		List: []Manifest{
-			{STObject: []byte{1, 2, 3, 4}},
-			{STObject: []byte{5, 6, 7, 8}},
+			{STObject: bytes.Repeat([]byte{1, 2, 3, 4}, 13)},
+			{STObject: bytes.Repeat([]byte{5, 6, 7, 8}, 13)},
 		},
 	}
 
@@ -830,7 +830,6 @@ func TestRequiredZeroValuesEncode(t *testing.T) {
 	}{
 		{name: "enum and bool", message: &GetObjectByHash{}, wire: []byte{0x08, 0x00, 0x10, 0x00}},
 		{name: "empty bytes", message: &Validation{}, wire: []byte{0x0a, 0x00}},
-		{name: "nested empty bytes", message: &Manifests{List: []Manifest{{}}}, wire: []byte{0x0a, 0x02, 0x0a, 0x00}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

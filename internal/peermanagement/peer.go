@@ -1183,7 +1183,8 @@ func (p *Peer) readLoop(ctx context.Context) error {
 			frameReader.finish(false, p.readPolicy.now())
 			return errCompressionUnnegotiated
 		}
-		if err == nil && (typeLimit != nil || header.MessageType == message.TypeManifests && p.manifestFrameExceedsLimit(*header)) {
+		outsideCluster := err == nil && header.MessageType == message.TypeCluster && (p.clusterMember == nil || !p.clusterMember())
+		if err == nil && (typeLimit != nil || outsideCluster || header.MessageType == message.TypeManifests && p.manifestFrameExceedsLimit(*header)) {
 			_ = frameReader.setHeader(*header)
 			discardErr := discardMessagePayload(frameReader, *header)
 			now := p.readPolicy.now()
@@ -1197,8 +1198,13 @@ func (p *Peer) readLoop(ctx context.Context) error {
 				}
 				return frameReader.failure(discardErr, now)
 			}
-			if typeLimit != nil {
-				p.Charge(resource.FeeUselessData(), "oversized message")
+			switch {
+			case outsideCluster:
+				p.Charge(resource.FeeUselessData(), "cluster message from non-member")
+			case typeLimit != nil:
+				p.chargeRejectedFrame(header.MessageType, resource.FeeUselessData(), "oversized message")
+			default:
+				p.Charge(resource.FeeTrivialPeer(), "manifest exceeds configured size")
 			}
 			p.metrics.recv.addMessage(uint64(header.TotalSize()))
 			continue
@@ -1261,6 +1267,11 @@ func (p *Peer) readLoop(ctx context.Context) error {
 				now = p.readPolicy.now()
 				if errors.Is(admissionErr, context.Canceled) || errors.Is(admissionErr, context.DeadlineExceeded) {
 					return admissionErr
+				}
+				var limitErr *message.WireLimitError
+				if errors.As(admissionErr, &limitErr) && !limitErr.Unverified() {
+					p.Charge(resource.FeeInvalidData(), "wire-invalid")
+					continue
 				}
 				var localSpoolErr *manifestSpoolLocalError
 				if errors.As(admissionErr, &localSpoolErr) {
@@ -1416,7 +1427,7 @@ func (p *Peer) readLoop(ctx context.Context) error {
 					reason = "get-objects-txn-unnegotiated"
 				}
 			}
-			p.IncBadData(reason)
+			p.chargeRejectedFrame(header.MessageType, chargeForReason(reason), reason)
 			releaseRetainedReservation()
 			if header.MessageType == message.TypeManifests && p.onBootstrapReady != nil {
 				return fmt.Errorf("bootstrap manifests wire preflight failed: %w", err)
@@ -2056,6 +2067,14 @@ func chargeForReason(reason string) resource.Charge {
 		return resource.FeeUselessData()
 	}
 	return resource.FeeInvalidData()
+}
+
+func (p *Peer) chargeRejectedFrame(kind message.MessageType, charge resource.Charge, reason string) {
+	switch kind {
+	case message.TypeValidation, message.TypeProposeLedger, message.TypeGetLedger, message.TypeLedgerData:
+		charge = resource.FeeTrivialPeer()
+	}
+	p.Charge(charge, reason)
 }
 
 func wirePreflightChargeReason(err error) string {

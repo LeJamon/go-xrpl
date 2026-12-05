@@ -226,7 +226,7 @@ func TestEncodeManifestFramesBoundsFramesAndPreservesOrder(t *testing.T) {
 func TestEncodeManifestFramesCapsEntryCount(t *testing.T) {
 	wires := make([][]byte, 205)
 	for i := range wires {
-		wires[i] = []byte{byte(i)}
+		wires[i] = bytes.Repeat([]byte{byte(i)}, 51)
 	}
 	frames, err := encodeManifestFrames(wires...)
 	require.NoError(t, err)
@@ -528,7 +528,7 @@ func TestRouterAcknowledgesBootstrapOnlyAfterValidManifest(t *testing.T) {
 		name string
 		list []message.Manifest
 	}{
-		{name: "parse invalid", list: []message.Manifest{{STObject: []byte{1}}}},
+		{name: "parse invalid", list: []message.Manifest{{STObject: bytes.Repeat([]byte{1}, 51)}}},
 		{name: "cache invalid", list: []message.Manifest{{STObject: invalidWire}}},
 	}
 

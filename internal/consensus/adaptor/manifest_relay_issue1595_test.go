@@ -93,7 +93,7 @@ func TestRouter_ManifestMalformedDoesNotConsumeUntrustedBudget(t *testing.T) {
 	first := buildWireManifest(t, 1, 0x21, 0x31)
 	second := buildWireManifest(t, 1, 0x22, 0x32)
 	third := buildWireManifest(t, 1, 0x23, 0x33)
-	router.handleManifests(manifestMessage(t, 8, []byte{0x01}, first, second, third))
+	router.handleManifests(manifestMessage(t, 8, bytes.Repeat([]byte{0x01}, 51), first, second, third))
 
 	for _, wire := range [][]byte{first, second} {
 		parsed, err := manifest.Deserialize(wire)

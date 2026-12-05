@@ -1,6 +1,7 @@
 package message
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -9,7 +10,7 @@ import (
 
 func TestWalkManifestsValidatesBeforeVisiting(t *testing.T) {
 	validEntry := protowire.AppendTag(nil, 1, protowire.BytesType)
-	validEntry = protowire.AppendBytes(validEntry, []byte("manifest"))
+	validEntry = protowire.AppendBytes(validEntry, bytes.Repeat([]byte("manifest"), 8))
 	payload := protowire.AppendTag(nil, 1, protowire.BytesType)
 	payload = protowire.AppendBytes(payload, validEntry)
 	payload = append(payload, protowire.AppendTag(nil, 1, protowire.BytesType)...)
@@ -34,7 +35,7 @@ func TestManifestPayloadSizeFormula(t *testing.T) {
 func TestManifestsAcceptMoreThanFormer100EntryBoundary(t *testing.T) {
 	original := &Manifests{List: make([]Manifest, 101)}
 	for i := range original.List {
-		original.List[i].STObject = []byte{byte(i)}
+		original.List[i].STObject = bytes.Repeat([]byte{byte(i)}, 51)
 	}
 
 	payload, err := Encode(original)
@@ -44,9 +45,9 @@ func TestManifestsAcceptMoreThanFormer100EntryBoundary(t *testing.T) {
 	require.Len(t, decoded.(*Manifests).List, 101)
 }
 
-func TestWalkManifestsRejectsMissingRequiredSTObjectBeforeVisiting(t *testing.T) {
+func TestWalkManifestsRejectsEmptyEntryBeforeVisiting(t *testing.T) {
 	validEntry := protowire.AppendTag(nil, 1, protowire.BytesType)
-	validEntry = protowire.AppendBytes(validEntry, []byte("manifest"))
+	validEntry = protowire.AppendBytes(validEntry, bytes.Repeat([]byte("manifest"), 8))
 	payload := protowire.AppendTag(nil, 1, protowire.BytesType)
 	payload = protowire.AppendBytes(payload, validEntry)
 	payload = protowire.AppendTag(payload, 1, protowire.BytesType)
@@ -54,13 +55,13 @@ func TestWalkManifestsRejectsMissingRequiredSTObjectBeforeVisiting(t *testing.T)
 
 	visits := 0
 	_, err := WalkManifests(payload, func([]byte) { visits++ })
-	require.ErrorContains(t, err, "missing required stobject")
+	require.ErrorContains(t, err, "entry-size")
 	require.Zero(t, visits)
 }
 
 func TestWalkManifestsVisitsAliasedEntriesInOrder(t *testing.T) {
 	var payload []byte
-	for _, wire := range [][]byte{[]byte("first"), []byte("second")} {
+	for _, wire := range [][]byte{bytes.Repeat([]byte("first"), 11), bytes.Repeat([]byte("second"), 9)} {
 		entry := protowire.AppendTag(nil, 1, protowire.BytesType)
 		entry = protowire.AppendBytes(entry, wire)
 		payload = protowire.AppendTag(payload, 1, protowire.BytesType)
@@ -77,7 +78,7 @@ func TestWalkManifestsVisitsAliasedEntriesInOrder(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, 2, count)
-	require.Equal(t, [][]byte{[]byte("first"), []byte("second")}, got)
+	require.Equal(t, [][]byte{bytes.Repeat([]byte("first"), 11), bytes.Repeat([]byte("second"), 9)}, got)
 }
 
 func TestWalkManifestsRejectsRepeatedSTObject(t *testing.T) {

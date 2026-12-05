@@ -170,10 +170,10 @@ func TestSpooledManifestTrafficCountsInitializedFrames(t *testing.T) {
 			peer.SetManifestSpoolDir(spoolDir)
 			peer.bufReader = bufio.NewReader(bytes.NewReader(compressedManifestFrame(t, wire, uint32(len(payload)))))
 			if tc.missingField {
-				require.ErrorIs(t, peer.readLoop(t.Context()), message.ErrMalformedWire)
+				require.ErrorIs(t, peer.readLoop(t.Context()), io.EOF)
 				require.Empty(t, manifests)
 				require.Zero(t, peer.traffic.TotalStats().MessagesIn)
-				require.Equal(t, "[]", charges.String())
+				require.Contains(t, charges.String(), "wire-invalid")
 				entries, readErr := os.ReadDir(spoolDir)
 				require.NoError(t, readErr)
 				require.Empty(t, entries)

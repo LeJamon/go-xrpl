@@ -700,8 +700,9 @@ var codecs = [...]*msgCodec{
 		},
 	},
 	TypeProofPathResponse: {
-		maxPayload: 4 << 20,
-		newProto:   func() pb.Message { return &proto.TMProofPathResponse{} },
+		collections: []collectionLimit{{5, WireLimitProofPath, 65}},
+		maxPayload:  4 << 20,
+		newProto:    func() pb.Message { return &proto.TMProofPathResponse{} },
 		encode: func(msg Message) (pb.Message, error) {
 			m, err := assertMessage[*ProofPathResponse](msg)
 			if err != nil {
@@ -786,8 +787,9 @@ var codecs = [...]*msgCodec{
 		},
 	},
 	TypeHaveTransactions: {
-		maxPayload: 512 << 10,
-		newProto:   func() pb.Message { return &proto.TMHaveTransactions{} },
+		collections: []collectionLimit{{1, WireLimitTransactions, maxTransactions}},
+		maxPayload:  512 << 10,
+		newProto:    func() pb.Message { return &proto.TMHaveTransactions{} },
 		encode: func(msg Message) (pb.Message, error) {
 			m, err := assertMessage[*HaveTransactions](msg)
 			if err != nil {

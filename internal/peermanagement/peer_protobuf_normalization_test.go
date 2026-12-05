@@ -173,6 +173,7 @@ func TestPeerReadLoopDispatchesNestedNormalizedClusterForBothWireModes(t *testin
 				peer.capabilities.Features.Enable(FeatureCompression)
 			}
 
+			peer.clusterMember = func() bool { return true }
 			clusterRegistry := cluster.New()
 			require.NoError(t, clusterRegistry.Load([]string{peerPublicKey + " peer"}))
 			now := time.Unix(2_000_000_000, 0).UTC()

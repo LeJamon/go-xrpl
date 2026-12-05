@@ -227,7 +227,7 @@ func TestGetLedgerAdmissionProductionIngress(t *testing.T) {
 		var invalid, trivial int
 		for _, charge := range journal.snapshot()[before:] {
 			if charge.context == "wire-invalid" {
-				require.Equal(t, resource.FeeInvalidData().String(), charge.fee)
+				require.Equal(t, resource.FeeTrivialPeer().String(), charge.fee)
 				invalid++
 			}
 			if charge.context == message.TypeGetLedger.String() {

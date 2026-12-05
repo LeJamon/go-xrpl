@@ -430,7 +430,6 @@ func TestLegacyArrayWrapperPreservesWire(t *testing.T) {
 	}
 	for _, transaction := range []Transaction{fromJSON, fromWire} {
 		if ArrayElementsValid(transaction) || PassesTransactionLocalChecks(transaction) != ter.TemMALFORMED {
-			fields, _ := currentTransactionFields(transaction)
 			t.Fatalf("%T accepted a mismatched memo wrapper", transaction)
 		}
 		if len(transaction.GetCommon().Memos) != 1 || transaction.GetCommon().Memos[0].Memo.MemoData != "AB" {

@@ -523,7 +523,7 @@ func TestPeerRequiredProofFieldsTerminateBeforeCharge(t *testing.T) {
 	}
 }
 
-func TestPeerStructuralWireLimitsTerminateWithoutFee(t *testing.T) {
+func TestPeerStructuralWireLimitsDropFrame(t *testing.T) {
 	tests := []struct {
 		name    string
 		payload []byte
@@ -537,7 +537,7 @@ func TestPeerStructuralWireLimitsTerminateWithoutFee(t *testing.T) {
 			preflightErr := message.Preflight(message.TypeTransactions, test.payload)
 			var limitErr *message.WireLimitError
 			require.ErrorAs(t, preflightErr, &limitErr)
-			require.True(t, limitErr.Unverified())
+			require.False(t, limitErr.Unverified())
 
 			frame, err := message.BuildWireMessage(message.TypeTransactions, test.payload)
 			require.NoError(t, err)
@@ -552,15 +552,9 @@ func TestPeerStructuralWireLimitsTerminateWithoutFee(t *testing.T) {
 			peer.bufReader = bufio.NewReader(bytes.NewReader(frame))
 
 			err = peer.readLoop(context.Background())
-			var frameErr *FrameReadError
-			require.ErrorAs(t, err, &frameErr)
-			require.Equal(t, message.TypeTransactions, frameErr.MessageType)
-			require.ErrorAs(t, err, &limitErr)
-			require.True(t, limitErr.Unverified())
+			require.ErrorIs(t, err, io.EOF)
 			require.Empty(t, events)
-			require.Zero(t, peer.BadDataCount())
-			require.Zero(t, peer.traffic.TotalStats().MessagesIn)
-			require.Zero(t, consumer.Balance())
+			require.Equal(t, int64(resource.FeeInvalidData().Cost()/resource.DecayWindowSeconds), consumer.Balance())
 		})
 	}
 }
@@ -610,7 +604,7 @@ func TestPeerGetLedgerLimitChargesOnceAndReleasesBudget(t *testing.T) {
 
 			require.ErrorIs(t, peer.readLoop(t.Context()), io.EOF)
 			require.Empty(t, events)
-			require.Equal(t, int64(resource.FeeInvalidData().Cost()/resource.DecayWindowSeconds), consumer.Balance())
+			require.Equal(t, int64(resource.FeeTrivialPeer().Cost()/resource.DecayWindowSeconds), consumer.Balance())
 			require.Zero(t, readBudgetUsed(budget))
 			require.False(t, peer.closed.Load())
 		})

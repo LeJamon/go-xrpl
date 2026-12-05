@@ -176,7 +176,7 @@ func TestSendManifestFramesAccountsAcceptedWireBytes(t *testing.T) {
 func TestOutboundTrafficExcludesRefusedFrame(t *testing.T) {
 	peer := NewPeer(PeerID(6), Endpoint{Host: "127.0.0.1", Port: 51235}, false, nil, nil)
 	frame, err := message.EncodeFrame(&message.Manifests{
-		List: []message.Manifest{{STObject: []byte("manifest")}},
+		List: []message.Manifest{{STObject: bytes.Repeat([]byte("manifest"), 8)}},
 	})
 	require.NoError(t, err)
 
@@ -202,7 +202,7 @@ func TestOutboundTrafficRetainedWhenWriteFails(t *testing.T) {
 	peer.conn = conn
 	peer.setState(PeerStateConnected)
 	frame, err := message.EncodeFrame(&message.Manifests{
-		List: []message.Manifest{{STObject: []byte("manifest")}},
+		List: []message.Manifest{{STObject: bytes.Repeat([]byte("manifest"), 8)}},
 	})
 	require.NoError(t, err)
 
