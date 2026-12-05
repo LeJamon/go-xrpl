@@ -66,7 +66,6 @@ func TestManifestsRoundtrip(t *testing.T) {
 			t.Errorf("Manifest %d STObject mismatch", i)
 		}
 	}
-
 }
 
 func TestEndpointsRoundtrip(t *testing.T) {
@@ -688,7 +687,6 @@ func TestProposeSetRoundtrip(t *testing.T) {
 	if !bytes.Equal(decoded.CurrentTxHash, original.CurrentTxHash) {
 		t.Error("CurrentTxHash mismatch")
 	}
-
 }
 
 func TestGenericEncodeDecode(t *testing.T) {

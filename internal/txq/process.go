@@ -2,12 +2,13 @@ package txq
 
 import (
 	"bytes"
+	"math"
+	"strconv"
+
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/sign"
-	"math"
-	"strconv"
 )
 
 // CollectFeeLevels samples each applied Batch inner at the enclosing transaction's fee level.

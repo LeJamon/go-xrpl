@@ -4,6 +4,7 @@ import (
 	"errors"
 )
 
+// MaxItemBytes is the largest payload a SHAMap leaf can contain.
 const MaxItemBytes = 16 << 20
 
 // Item represents a leaf-level item stored in the SHAMap
