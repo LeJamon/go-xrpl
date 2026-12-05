@@ -17,6 +17,7 @@ import (
 type heldTransactions struct {
 	mu       sync.Mutex
 	accounts map[[20]byte]map[[32]byte]openledger.PendingTx
+	salt     [32]byte
 	once     map[[32]byte]time.Time
 	sweep    time.Time
 	ready    []openledger.PendingTx
@@ -174,7 +175,8 @@ func (h *heldTransactions) scheduleClose(salt [32]byte) {
 		}
 	}
 	clear(h.accounts)
-	openledger.CanonicalSort(set, salt)
+	openledger.CanonicalSort(set, h.salt)
+	h.salt = salt
 	h.ready = append(h.ready, set...)
 }
 

@@ -18,8 +18,11 @@ func TestNetworkHeldTransactions(t *testing.T) {
 	master := jtx.MasterAccount()
 	env := jtx.NewTestEnv(t)
 	env.SetVerifySignatures(true)
-	build := func(seq uint32, signer *jtx.Account) openledger.PendingTx {
+	build := func(seq uint32, signer *jtx.Account, lastLedger ...uint32) openledger.PendingTx {
 		transaction := payment.Pay(master, jtx.NewAccount("held-payment-destination"), 100_000_000).Sequence(seq).Build()
+		if len(lastLedger) > 0 {
+			transaction.GetCommon().SetLastLedgerSequence(lastLedger[0])
+		}
 		env.SignWith(transaction, signer)
 		blob, err := tx.SerializeTransaction(transaction)
 		require.NoError(t, err)
@@ -50,4 +53,33 @@ func TestNetworkHeldTransactions(t *testing.T) {
 	require.Len(t, svc.heldTransactions.atLimit(next.Account, 0), int(svc.txQueue.Config().MaximumTxnPerAccount))
 	svc.RetryHeldTransactions()
 	require.Empty(t, svc.heldTransactions.atLimit(next.Account, 0))
+
+	openSeq := svc.GetOpenLedger().Sequence()
+	soon := build(30, master, openSeq+5)
+	far := build(31, master, openSeq+6)
+	require.False(t, submit(soon).Applied)
+	require.False(t, submit(far).Applied)
+	svc.RetryHeldTransactions()
+	remaining := svc.heldTransactions.atLimit(next.Account, 0)
+	require.Len(t, remaining, 1)
+	require.Equal(t, soon.Hash, remaining[0].Hash)
+}
+
+func TestHeldReplayUsesSaltFromPreviousClose(t *testing.T) {
+	var held heldTransactions
+	var salt [32]byte
+	salt[0] = 0xff
+	first := openledger.PendingTx{Hash: [32]byte{1}, Account: [20]byte{1}}
+	second := openledger.PendingTx{Hash: [32]byte{2}, Account: [20]byte{2}}
+	insert := func() {
+		held.insert(&heldAdmission{local: true}, first)
+		held.insert(&heldAdmission{local: true}, second)
+	}
+	insert()
+	held.scheduleClose(salt)
+	require.Equal(t, []openledger.PendingTx{first, second}, held.ready)
+	held.ready = nil
+	insert()
+	held.scheduleClose([32]byte{})
+	require.Equal(t, []openledger.PendingTx{second, first}, held.ready)
 }
