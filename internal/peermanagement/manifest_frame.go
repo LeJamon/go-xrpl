@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	manifestSpoolThreshold  = 1 * 1024 * 1024
+	manifestSpoolThreshold  = 256 << 10
 	manifestSpoolBufferSize = 64 * 1024
 )
 

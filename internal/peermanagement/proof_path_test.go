@@ -348,8 +348,8 @@ func TestProofPathRequest_NoProvider(t *testing.T) {
 	assert.Equal(t, 0, len(events), "no event should be emitted when provider is nil")
 }
 
-func TestProofPathRequest_ResponseAbove16MiBAcceptedAfterOneEncoding(t *testing.T) {
-	const formerProofLimit = 16 * 1024 * 1024
+func TestProofPathRequest_ResponseAbove4MiBRejectedAfterOneEncoding(t *testing.T) {
+	const formerProofLimit = 4 * 1024 * 1024
 	provider := &fakeProofPathProvider{
 		header: []byte("hdr"),
 		path:   [][]byte{make([]byte, formerProofLimit)},
@@ -368,8 +368,7 @@ func TestProofPathRequest_ResponseAbove16MiBAcceptedAfterOneEncoding(t *testing.
 		Key: fixedKey(), LedgerHash: fixedHash(), MapType: message.LedgerMapAccountState,
 	})
 	require.NoError(t, err)
-	require.Len(t, events, 1)
-	assert.Greater(t, len((<-events).Payload), formerProofLimit)
+	require.Empty(t, events)
 	assert.Equal(t, 1, encodeCalls)
 }
 

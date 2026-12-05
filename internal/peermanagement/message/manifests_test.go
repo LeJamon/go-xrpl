@@ -80,7 +80,7 @@ func TestWalkManifestsVisitsAliasedEntriesInOrder(t *testing.T) {
 	require.Equal(t, [][]byte{[]byte("first"), []byte("second")}, got)
 }
 
-func TestWalkManifestsUsesLastSingularSTObject(t *testing.T) {
+func TestWalkManifestsRejectsRepeatedSTObject(t *testing.T) {
 	entry := protowire.AppendTag(nil, 1, protowire.BytesType)
 	entry = protowire.AppendBytes(entry, []byte("old"))
 	entry = protowire.AppendTag(entry, 1, protowire.BytesType)
@@ -88,11 +88,9 @@ func TestWalkManifestsUsesLastSingularSTObject(t *testing.T) {
 	payload := protowire.AppendTag(nil, 1, protowire.BytesType)
 	payload = protowire.AppendBytes(payload, entry)
 
-	var got []byte
-	count, err := WalkManifests(payload, func(wire []byte) { got = wire })
-	require.NoError(t, err)
-	require.Equal(t, 1, count)
-	require.Equal(t, []byte("new"), got)
+	count, err := WalkManifests(payload, func([]byte) { t.Fatal("visited repeated STObject") })
+	require.ErrorIs(t, err, ErrWireLimit)
+	require.Zero(t, count)
 }
 
 func TestWalkManifestsMatchesDecoderKnownFieldWireErrors(t *testing.T) {

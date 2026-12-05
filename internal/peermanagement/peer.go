@@ -1174,12 +1174,16 @@ func (p *Peer) readLoop(ctx context.Context) error {
 
 		frameReader := p.newFrameProgressReader(reader, conn)
 		header, err := message.ReadHeader(frameReader)
+		var typeLimit *message.TypeSizeError
+		if errors.As(err, &typeLimit) {
+			header, err = &typeLimit.Header, nil
+		}
 		if err == nil && header.Compressed && !p.compressionNegotiated() {
 			p.IncBadData("compression-unnegotiated")
 			frameReader.finish(false, p.readPolicy.now())
 			return errCompressionUnnegotiated
 		}
-		if err == nil && header.MessageType == message.TypeManifests && p.manifestFrameExceedsLimit(*header) {
+		if err == nil && (typeLimit != nil || header.MessageType == message.TypeManifests && p.manifestFrameExceedsLimit(*header)) {
 			_ = frameReader.setHeader(*header)
 			discardErr := discardMessagePayload(frameReader, *header)
 			now := p.readPolicy.now()
@@ -1192,6 +1196,9 @@ func (p *Peer) readLoop(ctx context.Context) error {
 					return nil
 				}
 				return frameReader.failure(discardErr, now)
+			}
+			if typeLimit != nil {
+				p.Charge(resource.FeeUselessData(), "oversized message")
 			}
 			p.metrics.recv.addMessage(uint64(header.TotalSize()))
 			continue
@@ -1823,7 +1830,7 @@ func (p *Peer) Latency() (time.Duration, bool) {
 
 // maxSquelchesPerPeer bounds memory under adversarial input. Existing
 // entries can still be refreshed once the cap is hit.
-const maxSquelchesPerPeer = 128
+const maxSquelchesPerPeer = 1000
 
 // AddSquelch records a squelch from this peer. Returns false (and
 // removes any prior entry) on out-of-range duration or when the cap is

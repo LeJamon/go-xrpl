@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	maxWireDepth       = 16
-	maxWireFieldCount  = 131_072
+	maxWireDepth       = 100
+	maxUnknownFields   = 16
 	maxTransactions    = 10_000
 	maxGetObjects      = 12_288
 	maxGetLedgerNodes  = 12_288
@@ -91,8 +91,8 @@ type wireScanState struct {
 	deferEndpointLimit bool
 	deferredLimit      *WireLimitError
 	wirePayloadInfo
-	validateRequired           bool
-	fields                     int
+	validateRequired bool
+
 	validatorVersion           uint32
 	validatorVersionSet        bool
 	getObjects                 int
@@ -162,7 +162,7 @@ func scanWirePayload(
 			return wirePayloadInfo{}, limitErr
 		}
 	}
-	if msgType == TypeGetLedger && state.getLedgerInfoType != protoreflect.EnumNumber(proto.TMLedgerInfoType_liBASE) &&
+	if msgType == TypeGetLedger &&
 		state.getLedgerNodes > maxGetLedgerNodes {
 		return wirePayloadInfo{}, wireLimit(WireLimitGetLedger, maxGetLedgerNodes, state.getLedgerNodes)
 	}
@@ -183,6 +183,12 @@ func (s *wireScanState) scanMessage(
 	depth int,
 	endGroup protowire.Number,
 ) (int, error) {
+	var singular uint64
+	unknown := 0
+	limit := maxUnknownFields
+	if depth > 1 && s.msgType == TypeManifests {
+		limit = 0
+	}
 	required, err := newRequiredFieldSet(descriptor, s.validateRequired)
 	if err != nil {
 		return 0, err
@@ -205,19 +211,34 @@ func (s *wireScanState) scanMessage(
 			return offset, nil
 		}
 
-		s.fields++
-		if s.fields > maxWireFieldCount {
-			return 0, wireLimit(WireLimitFieldCount, maxWireFieldCount, s.fields)
-		}
-
 		var field protoreflect.FieldDescriptor
 		if descriptor != nil {
 			field = descriptor.Fields().ByNumber(number)
+		}
+		if wireType == protowire.StartGroupType {
+			return 0, wireLimit(WireLimitFieldCount, limit, limit+1)
 		}
 		value := data[offset:]
 		valueLen, err := s.scanValue(value, field, number, wireType, depth)
 		if err != nil {
 			return 0, malformedWireAt(err, fieldOffset)
+		}
+		known := field != nil && fieldWireType(field) == wireType
+		if known && field.Kind() == protoreflect.EnumKind {
+			enum, _ := protowire.ConsumeVarint(value)
+			known = field.Enum().Values().ByNumber(protoreflect.EnumNumber(enum)) != nil
+		}
+		repeat := false
+		if known && !field.IsList() {
+			bit := uint64(1) << uint(field.Index())
+			repeat = singular&bit != 0
+			singular |= bit
+		}
+		if !known || repeat {
+			unknown++
+			if unknown > limit {
+				return 0, wireLimit(WireLimitFieldCount, limit, unknown)
+			}
 		}
 		if depth == 1 {
 			if err := s.observeRootField(field, wireType, value); err != nil {

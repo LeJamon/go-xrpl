@@ -51,8 +51,7 @@ func TestDecompressLZ4ErrorContracts(t *testing.T) {
 // Reference: rippled compression_test.cpp buildManifests()
 func buildManifests(n int) *Manifests {
 	manifests := &Manifests{
-		List:    make([]Manifest, n),
-		History: false,
+		List: make([]Manifest, n),
 	}
 
 	for i := range n {
@@ -155,16 +154,14 @@ func buildGetObjectByHash(n int) *GetObjectByHash {
 		ObjType:    ObjectTypeTransaction,
 		Query:      true,
 		LedgerHash: hash,
-		Fat:        true,
-		Objects:    make([]IndexedObject, n),
+
+		Objects: make([]IndexedObject, n),
 	}
 
 	for i := range n {
 		objectHash := sha512Half([]byte{byte(i)})
 		getObject.Objects[i] = IndexedObject{
 			Hash:      objectHash,
-			NodeID:    objectHash,
-			Index:     nil,
 			Data:      nil,
 			LedgerSeq: uint32(i),
 		}

@@ -14,25 +14,25 @@ import (
 )
 
 var wantPayloadLimits = map[MessageType]uint32{
-	TypeManifests:               MaxMessageSize,
-	TypePing:                    MaxMessageSize,
-	TypeCluster:                 64 * 1024,
-	TypeEndpoints:               64 * 1024,
-	TypeTransaction:             1024 * 1024,
-	TypeGetLedger:               1024 * 1024,
+	TypeManifests:               732000,
+	TypePing:                    1024,
+	TypeCluster:                 MaxMessageSize,
+	TypeEndpoints:               128 << 10,
+	TypeTransaction:             918744 + 1024,
+	TypeGetLedger:               512 << 10,
 	TypeLedgerData:              MaxMessageSize,
-	TypeProposeLedger:           64 * 1024,
-	TypeStatusChange:            64 * 1024,
-	TypeHaveSet:                 64 * 1024,
-	TypeValidation:              64 * 1024,
+	TypeProposeLedger:           1024,
+	TypeStatusChange:            1024,
+	TypeHaveSet:                 1024,
+	TypeValidation:              64 << 10,
 	TypeGetObjects:              MaxMessageSize,
-	TypeSquelch:                 2048,
+	TypeSquelch:                 1024,
 	TypeValidatorListCollection: MaxMessageSize,
-	TypeProofPathReq:            1024 * 1024,
-	TypeProofPathResponse:       MaxMessageSize,
-	TypeReplayDeltaReq:          1024 * 1024,
+	TypeProofPathReq:            1024,
+	TypeProofPathResponse:       4 << 20,
+	TypeReplayDeltaReq:          1024,
 	TypeReplayDeltaResponse:     MaxMessageSize,
-	TypeHaveTransactions:        64 * 1024,
+	TypeHaveTransactions:        512 << 10,
 	TypeTransactions:            MaxMessageSize,
 }
 
@@ -70,8 +70,6 @@ var wantRootCollectionLimits = map[collectionLimitKey]WireLimitReason{
 	{TypeLedgerData, 4}:              WireLimitLedgerData,
 	{TypeEndpoints, 3}:               WireLimitEndpoints,
 	{TypeValidatorListCollection, 3}: WireLimitValidatorBlobs,
-	{TypeCluster, 1}:                 WireLimitClusterNodes,
-	{TypeCluster, 2}:                 WireLimitLoadSources,
 }
 
 // TestPreflightRootCollectionLimitsPinned pins which repeated root message

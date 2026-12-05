@@ -205,7 +205,7 @@ func TestSpooledManifestDecodeFailureStopsReadLoopBeforeFollowingFrame(t *testin
 	peer.SetManifestSpoolDir(spoolDir)
 	peer.SetInboundReadBudget(newReadBudget(int64(2*manifestSpoolThreshold + 2)))
 
-	malformed := compressedManifestFrame(t, []byte{0xff}, uint32(manifestSpoolThreshold+1))
+	malformed := compressedManifestFrame(t, bytes.Repeat([]byte{0xff}, (manifestSpoolThreshold+1)/255+1), uint32(manifestSpoolThreshold+1))
 	following, err := message.BuildWireMessage(message.TypePing, []byte{0x08, 0x00})
 	require.NoError(t, err)
 	peer.bufReader = bufio.NewReader(bytes.NewReader(append(malformed, following...)))

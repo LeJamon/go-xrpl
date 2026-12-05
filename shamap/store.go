@@ -131,6 +131,9 @@ func decodeInnerBranches(body prefixNodeBody, hashes *[BranchFactor][32]byte) (u
 }
 
 func materializePrefixNode(body prefixNodeBody) (mapNode, error) {
+	if len(body.payload) > MaxItemBytes {
+		return nil, errItemTooLarge
+	}
 	if body.kind == storedInner {
 		node := &innerNode{}
 		branches, err := decodeInnerBranches(body, &node.hashes)
