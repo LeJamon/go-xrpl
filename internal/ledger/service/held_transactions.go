@@ -1,0 +1,239 @@
+package service
+
+import (
+	"bytes"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
+	"github.com/LeJamon/go-xrpl/internal/tx"
+	txengine "github.com/LeJamon/go-xrpl/internal/tx/engine"
+	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/internal/txq"
+)
+
+type heldTransactions struct {
+	mu       sync.Mutex
+	accounts map[[20]byte]map[[32]byte]openledger.PendingTx
+	once     map[[32]byte]time.Time
+	sweep    time.Time
+	ready    []openledger.PendingTx
+	draining chan struct{}
+}
+
+type heldAdmission struct {
+	local, onlyOnce bool
+	limit           int
+	stale           [][32]byte
+}
+
+func (s *Service) prepareHeld(view *ledger.Ledger, queue *txq.TxQ, cfg openledger.ApplyConfig, outcome openledger.SubmitOutcome, ptx openledger.PendingTx, local bool) *heldAdmission {
+	result := outcome.Result
+	if result == ter.TefPAST_SEQ || !(result.IsTer() || result.IsTel() || result.IsTef()) {
+		return nil
+	}
+	if cfg.ApplyFlags&tx.TapFAIL_HARD != 0 && result != ter.TerQUEUED {
+		return nil
+	}
+	expiresSoon := ptx.HasLastLedgerSequence && ptx.LastLedgerSequence >= view.Sequence() && ptx.LastLedgerSequence-view.Sequence() <= 5
+	a := &heldAdmission{local: local, onlyOnce: !local && result != ter.TerQUEUED && !expiresSoon}
+	if a.onlyOnce && s.heldTransactions.used(ptx.Hash) {
+		return nil
+	}
+	engine := txengine.NewEngine(view, tx.EngineConfig{Rules: cfg.Rules, ParentCloseTime: cfg.ParentCloseTime})
+	if engine.CheckSignerAuthorization(ptx.Parsed) != ter.TesSUCCESS {
+		return nil
+	}
+	if local {
+		return a
+	}
+	a.limit = int(txq.DefaultConfig().MaximumTxnPerAccount)
+	if queue != nil {
+		a.limit = int(queue.Config().MaximumTxnPerAccount)
+	}
+	held := s.heldTransactions.atLimit(ptx.Account, a.limit)
+	if len(held) == 0 {
+		return a
+	}
+	adapter := openledger.NewTxqAdapter(view, cfg)
+	seq, err := adapter.GetAccountSequence(ptx.Account)
+	if err != nil {
+		return nil
+	}
+	for _, candidate := range held {
+		if candidate.Sequence >= seq {
+			continue
+		}
+		if candidate.IsTicket {
+			exists, err := adapter.TicketExists(ptx.Account, candidate.Sequence)
+			if err != nil || exists {
+				continue
+			}
+		}
+		a.stale = append(a.stale, candidate.Hash)
+	}
+	return a
+}
+
+func (h *heldTransactions) used(id [32]byte) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return time.Now().Before(h.once[id])
+}
+
+func (h *heldTransactions) atLimit(account [20]byte, limit int) []openledger.PendingTx {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	entries := h.accounts[account]
+	if len(entries) < limit {
+		return nil
+	}
+	result := make([]openledger.PendingTx, 0, len(entries))
+	for _, ptx := range entries {
+		result = append(result, ptx)
+	}
+	return result
+}
+
+func (h *heldTransactions) insert(a *heldAdmission, ptx openledger.PendingTx) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := time.Now()
+	if a.onlyOnce && now.Before(h.once[ptx.Hash]) {
+		return
+	}
+	entries := h.accounts[ptx.Account]
+	for _, id := range a.stale {
+		delete(entries, id)
+	}
+	if !a.local && len(entries) >= a.limit {
+		return
+	}
+	if h.accounts == nil {
+		h.accounts = make(map[[20]byte]map[[32]byte]openledger.PendingTx)
+	}
+	if entries == nil {
+		entries = make(map[[32]byte]openledger.PendingTx)
+		h.accounts[ptx.Account] = entries
+	}
+	ptx.Parsed = nil
+	ptx.Blob = bytes.Clone(ptx.Blob)
+	entries[ptx.Hash] = ptx
+	if a.onlyOnce {
+		if h.once == nil {
+			h.once = make(map[[32]byte]time.Time)
+		}
+		if !now.Before(h.sweep) {
+			for id, until := range h.once {
+				if !now.Before(until) {
+					delete(h.once, id)
+				}
+			}
+			h.sweep = now.Add(time.Minute)
+		}
+		h.once[ptx.Hash] = now.Add(5 * time.Minute)
+	}
+}
+
+func (h *heldTransactions) popNext(applied openledger.PendingTx) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	entries := h.accounts[applied.Account]
+	if len(entries) == 0 {
+		return
+	}
+	candidates := make([]openledger.PendingTx, 0, len(entries))
+	for _, item := range entries {
+		if item.IsTicket == applied.IsTicket && item.Sequence < applied.Sequence || applied.IsTicket && !item.IsTicket {
+			continue
+		}
+		candidates = append(candidates, item)
+	}
+	openledger.CanonicalSort(candidates, [32]byte{})
+	for j, ptx := range candidates {
+		if j == 10 || (!ptx.IsTicket && uint64(ptx.Sequence) != uint64(applied.Sequence)+1) {
+			break
+		}
+		delete(entries, ptx.Hash)
+		h.ready = append(h.ready, ptx)
+	}
+	if len(entries) == 0 {
+		delete(h.accounts, applied.Account)
+	}
+}
+
+func (h *heldTransactions) scheduleClose(salt [32]byte) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var set []openledger.PendingTx
+	for _, entries := range h.accounts {
+		for _, ptx := range entries {
+			set = append(set, ptx)
+		}
+	}
+	clear(h.accounts)
+	openledger.CanonicalSort(set, salt)
+	h.ready = append(h.ready, set...)
+}
+
+// RetryHeldTransactions revalidates the held set before consensus snapshots
+// the open ledger. New admissions during this pass belong to the next close.
+func (s *Service) RetryHeldTransactions() {
+	view := s.GetOpenLedger()
+	if view == nil {
+		return
+	}
+	s.heldTransactions.scheduleClose(view.Header().ParentHash)
+	s.drainHeld(true)
+}
+
+func (s *Service) retryReadyHeld() {
+	s.drainHeld(false)
+}
+
+func (s *Service) drainHeld(wait bool) {
+	h := &s.heldTransactions
+	h.mu.Lock()
+	if done := h.draining; done != nil {
+		h.mu.Unlock()
+		if wait {
+			<-done
+		}
+		return
+	}
+	if len(h.ready) == 0 {
+		h.mu.Unlock()
+		return
+	}
+	h.draining = make(chan struct{})
+	for len(h.ready) > 0 {
+		batch := h.ready
+		h.ready = nil
+		h.mu.Unlock()
+		for _, ptx := range batch {
+			if _, err := s.submitOpenLedgerTx(ptx.Blob, false, "held"); errors.Is(err, errDetachedIngressBusy) {
+				// Admission may be busy during a close. Retain the already-authorized
+				// transaction for the next close if it could not enter the apply path.
+				h.restore(ptx)
+			}
+		}
+		h.mu.Lock()
+	}
+	close(h.draining)
+	h.draining = nil
+	h.mu.Unlock()
+}
+
+func (h *heldTransactions) restore(ptx openledger.PendingTx) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.accounts == nil {
+		h.accounts = make(map[[20]byte]map[[32]byte]openledger.PendingTx)
+	}
+	if h.accounts[ptx.Account] == nil {
+		h.accounts[ptx.Account] = make(map[[32]byte]openledger.PendingTx)
+	}
+	h.accounts[ptx.Account][ptx.Hash] = ptx
+}

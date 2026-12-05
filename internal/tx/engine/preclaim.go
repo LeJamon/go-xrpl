@@ -508,6 +508,23 @@ func (e *Engine) checkSponsor(common *txcore.Common) ter.Result {
 // Reference: rippled Transactor::checkSign in Transactor.cpp.
 // When a delegate is present, the idAccount for signature checking is the
 // delegate.
+// CheckSignerAuthorization verifies ledger permissions independently of sequence
+// and fee eligibility. The caller has already checked the cryptographic signatures.
+func (e *Engine) CheckSignerAuthorization(transaction txcore.Transaction) ter.Result {
+	common := transaction.GetCommon()
+	if common.SigningPubKey == "" && len(common.Signers) == 0 {
+		return ter.TefBAD_AUTH
+	}
+	accountID, account, result, err := e.preclaimLoadAccount(common)
+	if err != nil || result != ter.TesSUCCESS {
+		return result
+	}
+	if result := e.checkPermission(transaction, common, accountID); result != ter.TesSUCCESS {
+		return result
+	}
+	return e.checkSign(transaction, common, account)
+}
+
 func (e *Engine) checkSign(tx txcore.Transaction, common *txcore.Common, account *state.AccountRoot) ter.Result {
 	if result := e.checkPseudoAccountSign(common, account); result != ter.TesSUCCESS {
 		return result

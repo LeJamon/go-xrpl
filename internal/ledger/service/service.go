@@ -377,7 +377,8 @@ type Service struct {
 	// and SubmitOpenLedgerTx(local=true) push each parse-valid transaction in;
 	// Accept replays the pool onto every rebuilt open view until each entry
 	// applies or ages out, with stale entries swept on the validated path.
-	localTxs *localtxs.LocalTxs
+	localTxs         *localtxs.LocalTxs
+	heldTransactions heldTransactions
 
 	// txRelay re-broadcasts a recovered tx blob to peers, threaded into
 	// OpenLedger.Accept's relay callback so post-LCL replayed txs re-propagate.
@@ -1284,9 +1285,8 @@ func (s *Service) TransactionRules() *amendment.Rules {
 // returns the per-tx classification (ResultFailure before Start).
 //
 // local=true (RPC-originated) pushes every parse-valid result into the LocalTxs
-// held pool so it survives LCL transitions until the sender's sequence advances
-// or it ages out. local=false (peer relay) doesn't pin the blob — the peer
-// manages its own resends.
+// pool so it survives LCL transitions until the sender's sequence advances or
+// it ages out. Peers share a separate bounded pool for authorized retries.
 func (s *Service) SubmitOpenLedgerTx(blob []byte, local bool) (openledger.Result, error) {
 	outcome, err := s.SubmitOpenLedgerTxDetailed(blob, local)
 	return outcome.Class, err
@@ -1308,6 +1308,9 @@ func (s *Service) LearnOpenLedgerTx(blob []byte) (openledger.SubmitOutcome, erro
 }
 
 func (s *Service) submitOpenLedgerTx(blob []byte, local bool, origin string) (openledger.SubmitOutcome, error) {
+	if origin != "held" {
+		defer s.retryReadyHeld()
+	}
 	failure := openledger.SubmitOutcome{Class: openledger.ResultFailure}
 	s.mu.RLock()
 	cfg, cfgErr := s.applyConfigLocked()
@@ -1337,6 +1340,7 @@ func (s *Service) submitOpenLedgerTx(blob []byte, local bool, origin string) (op
 // The first private attempt consumes Parsed; a stale publication retry reparses
 // Blob so prior attempt annotations cannot affect the next attempt.
 func (s *Service) SubmitOpenLedgerTxDetailedOwned(pending openledger.PendingTx, local bool) (openledger.SubmitOutcome, error) {
+	defer s.retryReadyHeld()
 	failure := openledger.SubmitOutcome{Class: openledger.ResultFailure}
 	s.mu.RLock()
 	cfg, cfgErr := s.applyConfigLocked()

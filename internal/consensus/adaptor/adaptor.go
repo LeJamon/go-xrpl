@@ -849,6 +849,12 @@ func (a *Adaptor) GetPendingTxs() [][]byte {
 	return a.ledgerService.OpenLedgerTxs()
 }
 
+func (a *Adaptor) RetryHeldTransactions() {
+	if a.ledgerService != nil {
+		a.ledgerService.RetryHeldTransactions()
+	}
+}
+
 // GetProposableTxs returns the tx set the node will propose this round.
 // parent is threaded through for future negative-UNL / amendment-vote
 // filtering; today it returns the same snapshot as GetPendingTxs.
