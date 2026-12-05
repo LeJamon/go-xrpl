@@ -132,6 +132,54 @@ func receiveManifests(t *testing.T, p *manifestInteropPeer) *message.Manifests {
 	}
 }
 
+func receiveOptionalManifests(p *manifestInteropPeer) ([]*message.Manifests, error) {
+	timer := time.NewTimer(manifestInteropNoRelayWait)
+	defer timer.Stop()
+	var frames []*message.Manifests
+	for {
+		select {
+		case inbound := <-p.manifests:
+			decoded, err := message.Decode(message.TypeManifests, inbound.Payload)
+			_ = inbound.Close()
+			if err != nil {
+				return nil, err
+			}
+			manifests, ok := decoded.(*message.Manifests)
+			if !ok {
+				return nil, fmt.Errorf("decoded manifests frame has type %T", decoded)
+			}
+			if len(manifests.List) != 0 {
+				frames = append(frames, manifests)
+			}
+		case <-timer.C:
+			return frames, nil
+		}
+	}
+}
+
+func drainOptionalManifests(t *testing.T, peers ...*manifestInteropPeer) map[*manifestInteropPeer][]*message.Manifests {
+	t.Helper()
+	type result struct {
+		peer   *manifestInteropPeer
+		frames []*message.Manifests
+		err    error
+	}
+	results := make(chan result, len(peers))
+	for _, peer := range peers {
+		go func(peer *manifestInteropPeer) {
+			frames, err := receiveOptionalManifests(peer)
+			results <- result{peer: peer, frames: frames, err: err}
+		}(peer)
+	}
+	collected := make(map[*manifestInteropPeer][]*message.Manifests, len(peers))
+	for range peers {
+		got := <-results
+		require.NoError(t, got.err)
+		collected[got.peer] = got.frames
+	}
+	return collected
+}
+
 func requireNoManifests(t *testing.T, p *manifestInteropPeer) {
 	t.Helper()
 	timer := time.NewTimer(manifestInteropNoRelayWait)
@@ -240,13 +288,24 @@ func TestManifest_Interop_RippledDocker(t *testing.T) {
 	lowerLimit := uint32(MaximumManifestsMessageSize(50, 50))
 	defaultLimit := uint32(DefaultMaxManifestPayload)
 	higherLimit := uint32(MaximumManifestsMessageSize(1000, 1000))
+	var major, minor int
+	_, _ = fmt.Sscanf(rippledInteropVersion, "%d.%d", &major, &minor)
+	finalManifestPolicy := major > 3 || (major == 3 && minor >= 5)
 
 	source := newManifestInteropPeer(t, node.addr, defaultLimit)
 	defaultWitness := newManifestInteropPeer(t, node.addr, defaultLimit)
 	lowerWitness := newManifestInteropPeer(t, node.addr, lowerLimit)
 	higherWitness := newManifestInteropPeer(t, node.addr, higherLimit)
-	for _, peer := range []*manifestInteropPeer{source, defaultWitness, lowerWitness, higherWitness} {
-		require.NotEmpty(t, receiveManifests(t, peer).List)
+	peers := []*manifestInteropPeer{source, defaultWitness, lowerWitness, higherWitness}
+	if finalManifestPolicy {
+		// Final rippled may have no native validator manifest configured, while
+		// a configured node can emit one or more startup frames. Drain both
+		// cases without making an empty startup snapshot a failure.
+		drainOptionalManifests(t, peers...)
+	} else {
+		for _, peer := range peers {
+			require.NotEmpty(t, receiveManifests(t, peer).List)
+		}
 	}
 
 	serialized := make([][]byte, 0, manifestInteropBatchCount)
@@ -258,9 +317,6 @@ func TestManifest_Interop_RippledDocker(t *testing.T) {
 	require.LessOrEqual(t, len(batch.payload), int(defaultLimit))
 	require.NoError(t, source.peer.SendManifestFrames([][]byte{batch.frame}))
 
-	var major, minor int
-	_, _ = fmt.Sscanf(rippledInteropVersion, "%d.%d", &major, &minor)
-	finalManifestPolicy := major > 3 || (major == 3 && minor >= 5)
 	if finalManifestPolicy {
 		// 3.5.0 keeps manifests from unlisted/unproven validators in local
 		// probation and does not gossip them. Keep this assertion separate
@@ -334,7 +390,7 @@ func TestManifest_Interop_RippledDocker(t *testing.T) {
 		// Consume that frame before checking for relay traffic, but filter out
 		// every synthetic unlisted manifest sent above: probation entries are
 		// deliberately local-only and must not appear in the snapshot.
-		startup := receiveManifests(t, reconnected)
+		startupFrames := drainOptionalManifests(t, reconnected)[reconnected]
 		unlisted := make(map[string]struct{}, len(serialized)+2)
 		for _, item := range serialized {
 			unlisted[string(item)] = struct{}{}
@@ -342,13 +398,12 @@ func TestManifest_Interop_RippledDocker(t *testing.T) {
 		unlisted[string(first)] = struct{}{}
 		unlisted[string(rotated)] = struct{}{}
 		unlisted[string(revoked)] = struct{}{}
-		for _, item := range startup.List {
-			_, found := unlisted[string(item.STObject)]
-			require.False(t, found, "unlisted synthetic manifest appeared in reconnect snapshot")
+		for _, startup := range startupFrames {
+			for _, item := range startup.List {
+				_, found := unlisted[string(item.STObject)]
+				require.False(t, found, "unlisted synthetic manifest appeared in reconnect snapshot")
+			}
 		}
-		// Any later frame would be a relay of the synthetic manifests rather
-		// than the native startup snapshot consumed above.
-		requireNoManifests(t, reconnected)
 	} else {
 		snapshot := receiveManifests(t, reconnected)
 		want := make(map[string]struct{}, manifestInteropBatchCount+1)
