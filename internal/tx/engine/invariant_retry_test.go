@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/drops"
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/applystate"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
@@ -105,5 +107,36 @@ func TestApply_InvariantReset_ClearsDeliveredAmount(t *testing.T) {
 	}
 	if res.Metadata.DeliveredAmount != nil {
 		t.Fatalf("DeliveredAmount = %+v, want nil after invariant reset", res.Metadata.DeliveredAmount)
+	}
+}
+
+func TestOversizeFeeClaimDiscardsState(t *testing.T) {
+	view := newRecordingBaseView()
+	key := fundRecoveryAccount(t, view, 1_000_000, 1)
+	e := recoveryEngine(view, txcore.TapNONE)
+	var observed []ter.Result
+	e.SetInvariantViolationHookForTest(func(result ter.Result, table *applystate.ApplyStateTable) *InvariantViolationValue {
+		observed = append(observed, result)
+		account := readRecoveryAccount(t, table, key)
+		account.Domain = strings.Repeat("x", txcore.MaxVLLength)
+		data, err := state.SerializeAccountRoot(account)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := table.Update(key, data); err != nil {
+			t.Fatal(err)
+		}
+		return nil
+	})
+	res := e.Apply(deliveringTx{recoveryTx(10, 1)})
+	if len(observed) != 2 || observed[0] != ter.TesSUCCESS || observed[1] != ter.TecOVERSIZE {
+		t.Fatalf("invariant passes = %v", observed)
+	}
+	if res.Result != ter.TefTOO_BIG || res.Applied || res.Fee != 0 || res.Metadata != nil || view.destroyed != 0 {
+		t.Fatalf("result = %s, applied = %t, fee = %d, metadata present = %t, drops destroyed = %d", res.Result, res.Applied, res.Fee, res.Metadata != nil, view.destroyed)
+	}
+	account := readRecoveryAccount(t, view, key)
+	if account.Domain != "" || account.Sequence != 1 || account.Balance != 1_000_000 {
+		t.Fatal("oversize fee claim modified the source account")
 	}
 }

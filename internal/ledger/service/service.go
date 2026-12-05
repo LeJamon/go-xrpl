@@ -1560,7 +1560,7 @@ func (s *Service) OpenLedgerGetTx(hash [32]byte) ([]byte, bool) {
 	if err != nil || !found {
 		return nil, false
 	}
-	raw, _, err := tx.SplitTxWithMetaBlob(data)
+	raw, err := tx.OpenLedgerTxBlob(hash, data)
 	if err != nil {
 		return nil, false
 	}

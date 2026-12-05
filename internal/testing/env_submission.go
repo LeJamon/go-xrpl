@@ -107,7 +107,7 @@ func (e *TestEnv) pendingForClose() []openledger.PendingTx {
 	var pending []openledger.PendingTx
 	var visitErr error
 	if err := e.ledger.ForEachTransaction(func(hash [32]byte, data []byte) bool {
-		blob, _, err := tx.SplitTxWithMetaBlobStrict(data)
+		blob, err := tx.OpenLedgerTxBlob(hash, data)
 		if err != nil {
 			visitErr = fmt.Errorf("split pending transaction %x: %w", hash, err)
 			return false
