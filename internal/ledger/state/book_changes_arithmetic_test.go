@@ -47,12 +47,12 @@ func TestDivideNoIssueIntegralAndIssuedCombinations(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got := DivideNoIssue(test.num, test.den)
+			got := DivideNoIssueWithNumberContext(test.num, test.den, NewNumberContext(MantissaScaleSmall, true))
 			if got.IsNative() || got.IsMPT() {
-				t.Fatalf("DivideNoIssue returned an integral amount")
+				t.Fatalf("DivideNoIssueWithNumberContext returned an integral amount")
 			}
 			if value := got.IOU().NumberString(); value != test.want {
-				t.Fatalf("DivideNoIssue = %s, want %s", value, test.want)
+				t.Fatalf("DivideNoIssueWithNumberContext = %s, want %s", value, test.want)
 			}
 		})
 	}

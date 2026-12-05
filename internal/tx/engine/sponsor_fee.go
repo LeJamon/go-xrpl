@@ -3,6 +3,7 @@ package engine
 import (
 	"math"
 
+	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/applystate"
@@ -87,7 +88,7 @@ func (e *Engine) getFeePayer(common *txcore.Common) (feePayer, ter.Result) {
 	}, ter.TesSUCCESS
 }
 
-func (e *Engine) accountReserve(account *state.AccountRoot) (uint64, bool) {
+func (e *Engine) accountReserve(account *state.AccountRoot) (drops.XRPAmount, bool) {
 	if account == nil || account.SponsoredOwnerCount > account.OwnerCount {
 		return 0, false
 	}
@@ -100,7 +101,7 @@ func (e *Engine) accountReserve(account *state.AccountRoot) (uint64, bool) {
 	if owners > math.MaxUint32 || accounts > math.MaxUint32 {
 		return 0, false
 	}
-	return e.config.AccountReserveWithCounts(uint32(owners), uint32(accounts)), true
+	return e.config.AccountReserveWithCountsAmount(uint32(owners), uint32(accounts))
 }
 
 // feePayerBalanceAndSpendable returns the payer's stored balance and the
@@ -149,10 +150,9 @@ func (e *Engine) feePayerBalanceAndSpendable(payer feePayer, source *state.Accou
 		if !ok {
 			return 0, 0, ter.TefINTERNAL
 		}
-		if spendable > reserve {
-			spendable -= reserve
-		} else {
-			spendable = 0
+		spendable, ok = txcore.LiquidXRP(account.Balance, reserve)
+		if !ok {
+			return 0, 0, ter.TefINTERNAL
 		}
 	}
 	return account.Balance, spendable, ter.TesSUCCESS
@@ -171,6 +171,7 @@ func (e *Engine) payExternalFeeOnTable(
 	table *applystate.ApplyStateTable,
 	recovery bool,
 ) ter.Result {
+	st.externalFeeDebt = 0
 	if !st.hasExternalFeePayer() {
 		return ter.TesSUCCESS
 	}
@@ -205,7 +206,10 @@ func (e *Engine) payExternalFeeOnTable(
 		if err != nil {
 			return ter.TefINTERNAL
 		}
-		after := balance - fee
+		after := uint64(0)
+		if fee <= balance {
+			after = balance - fee
+		}
 		sponsorship.FeeAmount = after
 		sponsorship.HasFeeAmount = after != 0
 		updated, err := state.SerializeSponsorship(sponsorship)
@@ -226,7 +230,46 @@ func (e *Engine) payExternalFeeOnTable(
 	if err != nil {
 		return ter.TefINTERNAL
 	}
-	account.Balance = balance - fee
+	if fee <= balance {
+		account.Balance = balance - fee
+	} else {
+		account.Balance = 0
+		st.externalFeeDebt = fee - balance
+	}
+	updated, err := state.SerializeAccountRoot(account)
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	if err := table.Update(st.feePayer.keylet, updated); err != nil {
+		return ter.TefINTERNAL
+	}
+	return ter.TesSUCCESS
+}
+
+// settleExternalFeeDebt restores the signed sponsor balance after Apply has
+// had an opportunity to credit the fee payer. A remaining deficit is kept for
+// the invariant pass, which follows rippled's fatal second-invariant result
+// when no incoming value makes the signed balance non-negative.
+func (e *Engine) settleExternalFeeDebt(st *applyState, table *applystate.ApplyStateTable) ter.Result {
+	if st.externalFeeDebt == 0 {
+		return ter.TesSUCCESS
+	}
+	data, err := table.Read(st.feePayer.keylet)
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	if data == nil {
+		return ter.TesSUCCESS
+	}
+	account, err := state.ParseAccountRoot(data)
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	if account.Balance < st.externalFeeDebt {
+		return ter.TesSUCCESS
+	}
+	account.Balance -= st.externalFeeDebt
+	st.externalFeeDebt = 0
 	updated, err := state.SerializeAccountRoot(account)
 	if err != nil {
 		return ter.TefINTERNAL

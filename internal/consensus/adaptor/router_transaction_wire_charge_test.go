@@ -2,6 +2,7 @@ package adaptor
 
 import (
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -41,7 +42,7 @@ func TestRouterTransactionWireCharges(t *testing.T) {
 			var connection manifestOverlayConnection
 			select {
 			case connection = <-connections:
-			case <-time.After(5 * time.Second):
+			case <-time.After(progressTimeout):
 				t.Fatal("transaction source did not connect")
 			}
 
@@ -67,6 +68,28 @@ func TestRouterTransactionWireCharges(t *testing.T) {
 				}
 			}
 
+			batchCharge := chargeLog{
+				fee:     resource.FeeInvalidData().String(),
+				context: message.TypeTransactions.String() + " transaction-invalid-data",
+			}
+			processTransactions := func(count, since int) {
+				t.Helper()
+				for range count {
+					select {
+					case inbound := <-client.overlay.TxMessages():
+						router.handleInboundMessage(inbound)
+					case <-time.After(progressTimeout):
+						t.Fatal("transaction did not reach the processing lane")
+					}
+				}
+				if reduceRelay {
+					// The overlay can release the envelope after the router finishes its last child.
+					require.Eventually(t, func() bool {
+						return slices.Contains(journal.snapshot()[since:], batchCharge)
+					}, progressTimeout, time.Millisecond, "missing batch envelope charge")
+				}
+			}
+
 			before := len(journal.snapshot())
 			if reduceRelay {
 				frame, err := message.EncodeFrame(&message.Transactions{Transactions: transactions})
@@ -79,14 +102,7 @@ func TestRouterTransactionWireCharges(t *testing.T) {
 					require.NoError(t, source.overlay.Send(connection.peerID, frame))
 				}
 			}
-			for range transactions {
-				select {
-				case inbound := <-client.overlay.TxMessages():
-					router.handleInboundMessage(inbound)
-				case <-time.After(5 * time.Second):
-					t.Fatal("transaction did not reach the processing lane")
-				}
-			}
+			processTransactions(len(transactions), before)
 			require.True(t, adaptorHasTx(t, a, consensus.TxID(pending.Hash)))
 
 			counts := make(map[string]int)
@@ -114,14 +130,7 @@ func TestRouterTransactionWireCharges(t *testing.T) {
 				}})
 				require.NoError(t, err)
 				require.NoError(t, source.overlay.Send(connection.peerID, frame))
-				for range 2 {
-					select {
-					case inbound := <-client.overlay.TxMessages():
-						router.handleInboundMessage(inbound)
-					case <-time.After(5 * time.Second):
-						t.Fatal("transaction did not reach the processing lane")
-					}
-				}
+				processTransactions(2, before)
 				var contexts []string
 				for _, charge := range journal.snapshot()[before:] {
 					if charge.fee == resource.FeeInvalidData().String() {
@@ -130,7 +139,7 @@ func TestRouterTransactionWireCharges(t *testing.T) {
 				}
 				require.ElementsMatch(t, []string{
 					"panic-transaction",
-					message.TypeTransactions.String() + " transaction-invalid-data",
+					batchCharge.context,
 				}, contexts)
 			}
 		})

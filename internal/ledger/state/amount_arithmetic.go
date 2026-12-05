@@ -5,6 +5,13 @@ import (
 	"math/big"
 )
 
+// Under fixCleanup3_5_0 an XRP or MPT sum or difference outside int64 panics
+// instead of wrapping (XRP) or returning an error (MPT).
+const (
+	xrpAmountOverflow = "XRPAmount overflow"
+	mptAmountOverflow = "MPTAmount overflow"
+)
+
 // Add returns a + b.
 //
 // Reference: rippled STAmount.cpp:387-390 throws "Can't add amounts
@@ -52,6 +59,9 @@ func (a Amount) addRounded(b Amount, mode RoundingMode, ctx NumberContext) (Amou
 		}
 		result := new(big.Int).Add(big.NewInt(*a.mptRaw), big.NewInt(*b.mptRaw))
 		if !result.IsInt64() {
+			if ctx.FixCleanup3_5_0Enabled() {
+				panic(mptAmountOverflow)
+			}
 			return Amount{}, fmt.Errorf("temBAD_AMOUNT: MPT addition overflow")
 		}
 		return newMPTAmountLike(a, result.Int64()), nil
@@ -63,8 +73,12 @@ func (a Amount) addRounded(b Amount, mode RoundingMode, ctx NumberContext) (Amou
 		return Amount{}, fmt.Errorf("temBAD_AMOUNT: cannot add amounts with different currencies")
 	}
 	if a.IsNative() {
+		sum := a.xrp + b.xrp
+		if ctx.FixCleanup3_5_0Enabled() && (sum < a.xrp) != (b.xrp < 0) {
+			panic(xrpAmountOverflow)
+		}
 		return Amount{
-			xrp:    a.xrp + b.xrp,
+			xrp:    sum,
 			Native: true,
 		}, nil
 	}
@@ -102,6 +116,9 @@ func (a Amount) subRounded(b Amount, mode RoundingMode, ctx NumberContext) (Amou
 		}
 		result := new(big.Int).Sub(big.NewInt(*a.mptRaw), big.NewInt(*b.mptRaw))
 		if !result.IsInt64() {
+			if ctx.FixCleanup3_5_0Enabled() {
+				panic(mptAmountOverflow)
+			}
 			return Amount{}, fmt.Errorf("temBAD_AMOUNT: MPT subtraction overflow")
 		}
 		return newMPTAmountLike(a, result.Int64()), nil
@@ -478,7 +495,7 @@ func divideIOUWithNumberContext(
 	currency, issuer string,
 	ctx NumberContext,
 ) Amount {
-	mantissa, exponent := divideIOUComponents(numMantissa, numExp, denMantissa, denExp)
+	mantissa, exponent := divideIOUComponents(numMantissa, numExp, denMantissa, denExp, ctx.MPTokensV2Enabled())
 	signedMantissa := int64(mantissa)
 	if negative {
 		signedMantissa = -signedMantissa
@@ -486,28 +503,48 @@ func divideIOUWithNumberContext(
 	return ctx.IssuedAmount(signedMantissa, exponent, currency, issuer, RoundToNearest)
 }
 
-func divideIOUComponents(numMantissa uint64, numExp int, denMantissa uint64, denExp int) (uint64, int) {
+func divideIOUComponents(numMantissa uint64, numExp int, denMantissa uint64, denExp int, dropDigit bool) (uint64, int) {
 	q := new(big.Int).SetUint64(numMantissa)
 	q.Mul(q, tenTo17)
 	q.Div(q, new(big.Int).SetUint64(denMantissa))
 	if !q.IsUint64() {
 		panic("overflow in muldiv")
 	}
-	return q.Uint64() + 5, numExp - denExp - 17
+	quotient, offset := q.Uint64(), numExp-denExp-17
+	// An integral numerator is not scaled down to 16 digits, so its quotient
+	// can leave the signed range once the +5 nudge is added.
+	if dropDigit && quotient > maxInt64Value-5 {
+		quotient /= 10
+		offset++
+	}
+	return quotient + 5, offset
 }
 
-// DivideNoIssue mirrors rippled's divide(num, den, noIssue()) used for rates.
-func DivideNoIssue(num, den Amount) Amount {
+// divideNoIssueNumber is the Number path of divide(num, den, noIssue()) for an
+// MPT operand, rounded to nearest.
+func divideNoIssueNumber(num, den Amount, ctx NumberContext) (Amount, bool) {
+	if !ctx.MPTokensV2Enabled() || !num.IsMPT() && !den.IsMPT() {
+		return Amount{}, false
+	}
+	quotient := ctx.FromAmount(num, RoundToNearest).DivRounded(ctx.FromAmount(den, RoundToNearest), RoundToNearest)
+	return Amount{iou: quotient.ToIOUAmountValueRounded(RoundToNearest)}, true
+}
+
+// DivideNoIssueWithNumberContext mirrors rippled's divide(num, den, noIssue()) used for rates.
+func DivideNoIssueWithNumberContext(num, den Amount, ctx NumberContext) Amount {
 	if den.IsZero() {
 		panic("division by zero")
 	}
 	if num.IsZero() {
 		return Amount{iou: ZeroIOUValue()}
 	}
+	if rate, ok := divideNoIssueNumber(num, den, ctx); ok {
+		return rate
+	}
 
 	numMantissa, numExponent := rateMantissa(num)
 	denMantissa, denExponent := rateMantissa(den)
-	mantissa, exponent := divideIOUComponents(numMantissa, numExponent, denMantissa, denExponent)
+	mantissa, exponent := divideIOUComponents(numMantissa, numExponent, denMantissa, denExponent, ctx.MPTokensV2Enabled())
 	n := XRPLNumber{
 		negative: num.IsNegative() != den.IsNegative(),
 		mantissa: mantissa,

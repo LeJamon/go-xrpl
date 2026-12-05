@@ -1191,6 +1191,8 @@ func TestMPT_Payment(t *testing.T) {
 	t.Run("TransferFee", func(t *testing.T) {
 		// Reference: rippled lines 1447-1501
 		env := jtx.NewTestEnv(t)
+		env.DisableFeature("fixCleanup3_5_0")
+		env.Close()
 		alice := jtx.NewAccount("alice")
 		bob := jtx.NewAccount("bob")
 		carol := jtx.NewAccount("carol")

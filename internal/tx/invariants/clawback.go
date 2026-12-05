@@ -138,15 +138,17 @@ func checkIOUClawbackDelta(tx Transaction, amount Amount, changed clawbackEntry,
 	if len(numberContext) != 0 {
 		context = numberContext[0]
 	}
-	delta, err := before.SubWithNumberContext(after, context, state.RoundToNearest)
+	clawed := clawAmount
+	if before.Compare(clawAmount) < 0 {
+		clawed = before
+	}
+	// IOU balances keep 16 significant digits, so compare with the same
+	// rounded subtraction the balance update performs.
+	expected, err := before.SubWithNumberContext(clawed, context, state.RoundToNearest)
 	if err != nil {
 		return clawbackViolation("trustline clawback balance change is invalid")
 	}
-	expected := clawAmount
-	if before.Compare(clawAmount) < 0 {
-		expected = before
-	}
-	if delta.Compare(expected) != 0 {
+	if after.Compare(expected) != 0 {
 		return clawbackViolation("trustline clawback balance change is invalid")
 	}
 	return nil

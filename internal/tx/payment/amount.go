@@ -140,7 +140,11 @@ func (e EitherAmount) SubWithNumberContext(
 	numberContext state.NumberContext,
 ) EitherAmount {
 	if e.IsNative {
-		return NewXRPEitherAmount(e.XRP - other.XRP)
+		difference := e.XRP - other.XRP
+		if numberContext.FixCleanup3_5_0Enabled() && (difference < e.XRP) != (other.XRP > 0) {
+			panic("XRPAmount overflow")
+		}
+		return NewXRPEitherAmount(difference)
 	}
 	if e.IsMPT {
 		result := new(big.Int).Sub(big.NewInt(e.MPT), big.NewInt(other.MPT))

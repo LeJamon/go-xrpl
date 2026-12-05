@@ -3,10 +3,13 @@ package nftoken
 import (
 	"errors"
 
+	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 )
 
 // errOfferDirRemove reports that an NFTokenOffer could not be removed from one
@@ -141,7 +144,7 @@ func deleteNFTokenOffers(tokenID [32]byte, sellOffers bool, limit int, view tx.L
 
 			// Decrement owner count (only via view for non-self accounts)
 			if !isSelf {
-				adjustOwnerCountViaView(view, offer.Owner, -1)
+				_ = tx.AdjustOwnerCount(view, offer.Owner, -1)
 			}
 
 			ownerDirKey := keylet.OwnerDir(offer.Owner)
@@ -180,73 +183,112 @@ func deleteNFTokenOffers(tokenID [32]byte, sellOffers bool, limit int, view tx.L
 	return result, ter.TesSUCCESS
 }
 
-// adjustOwnerCountViaView adjusts an account's OwnerCount through the view.
-// Use this for accounts that are NOT ctx.Account (the submitter).
-func adjustOwnerCountViaView(view tx.LedgerView, accountID [20]byte, delta int) {
-	_ = tx.AdjustOwnerCount(view, accountID, delta)
+func tokenOfferReserve(ctx *tx.ApplyContext) (uint64, bool) {
+	if ctx.Rules().Enabled(amendment.FeatureSponsor) {
+		return tx.RequiredAccountReserve(ctx.Config, ctx.Account, 1, 0)
+	}
+	// Before Sponsor, rippled applies the owner delta to the raw uint32
+	// count, including its wraparound behavior.
+	return ctx.AccountReserve(ctx.Account.OwnerCount + 1), true
 }
 
-// tokenOfferCreateApply creates a sell offer for a newly minted NFToken.
-// This is the shared logic used by both NFTokenCreateOffer and NFTokenMint (with Amount).
-// Reference: rippled NFTokenUtils.cpp tokenOfferCreateApply
+func ownerRootInsertError(view tx.LedgerView, dirKey keylet.Keylet) error {
+	tracker, ok := view.(interface{ IsTracked([32]byte) bool })
+	if !ok || tracker.IsTracked(dirKey.Key) {
+		return state.ErrDirectoryRootOccupied
+	}
+	data, err := view.Read(keylet.Keylet{Key: dirKey.Key, Type: entry.TypeAny})
+	if err != nil {
+		return err
+	}
+	entryType, err := state.DecodeType(data)
+	if err != nil {
+		return state.ErrMalformedDirectory
+	}
+	occupant := entry.New(entryType)
+	if occupant == nil || occupant.Decode(data) != nil {
+		return state.ErrMalformedDirectory
+	}
+	return ledger.ErrParentEntryExists
+}
+
 func tokenOfferCreateApply(
 	ctx *tx.ApplyContext,
-	accountID [20]byte,
 	tokenID [32]byte,
-	amount *tx.Amount,
+	seqProxy uint32,
+	amount tx.Amount,
 	destination string,
 	expiration *uint32,
-	seqProxy uint32,
-	priorBalance uint64,
+	isSellOffer bool,
 ) ter.Result {
-	// Check reserve using priorBalance (balance before fee deduction)
-	// Reference: rippled NFTokenUtils.cpp tokenOfferCreateApply line 1037
-	reserve := ctx.AccountReserve(ctx.Account.OwnerCount + 1)
-	if priorBalance < reserve {
+	reserve, ok := tokenOfferReserve(ctx)
+	if !ok || ctx.PriorBalance() < reserve {
 		return ter.TecINSUFFICIENT_RESERVE
 	}
 
+	accountID := ctx.AccountID
 	offerKey := keylet.NFTokenOffer(accountID, seqProxy)
 
 	ownerDirKey := keylet.OwnerDir(accountID)
-	dirResult, err := state.DirInsert(ctx.View, ownerDirKey, offerKey.Key, false, func(dir *state.DirectoryNode) {
+	ownerDirResult, ownerErr := state.DirInsert(ctx.View, ownerDirKey, offerKey.Key, false, func(dir *state.DirectoryNode) {
 		dir.Owner = accountID
 	})
-	if err != nil {
-		return ter.TefINTERNAL
+	if errors.Is(ownerErr, state.ErrDirectoryRootOccupied) {
+		ownerErr = ownerRootInsertError(ctx.View, ownerDirKey)
 	}
-	ownerNode := dirResult.Page
+	// An uncached parent collision is discovered when the staged insert commits.
+	// The token directory can still reject the offer before that point.
+	if ownerErr != nil && !errors.Is(ownerErr, ledger.ErrParentEntryExists) {
+		return offerInsertError(ctx, "insert NFTokenOffer in owner directory", ownerErr)
+	}
 
-	// Insert into NFTSells directory (mint always creates sell offers). rippled
-	// stamps the offer directory root with sfFlags (lsfNFTokenSellOffers) and
-	// sfNFTokenID via the describe callback (NFTokenUtils.cpp:1059-1063).
-	tokenDirKey := keylet.NFTSells(tokenID)
+	var tokenDirKey keylet.Keylet
+	var dirFlags, offerFlags uint32
+	if isSellOffer {
+		tokenDirKey = keylet.NFTSells(tokenID)
+		dirFlags = lsfNFTokenSellOffers
+		offerFlags = lsfSellNFToken
+	} else {
+		tokenDirKey = keylet.NFTBuys(tokenID)
+		dirFlags = lsfNFTokenBuyOffers
+	}
+
 	tokenDirResult, err := state.DirInsert(ctx.View, tokenDirKey, offerKey.Key, false, func(dir *state.DirectoryNode) {
-		dir.Flags = lsfNFTokenSellOffers
+		dir.Flags = dirFlags
 		dir.NFTokenID = tokenID
 	})
 	if err != nil {
-		return ter.TefINTERNAL
+		return offerInsertError(ctx, "insert NFTokenOffer in token directory", err)
 	}
-	offerNode := tokenDirResult.Page
-
-	flags := NFTokenCreateOfferFlagSellNFToken // Always a sell offer
+	if ownerErr != nil {
+		return offerInsertError(ctx, "insert NFTokenOffer in owner directory", ownerErr)
+	}
 
 	offerData, err := serializeNFTokenOfferRaw(
 		accountID, tokenID,
-		amount.LedgerValue(), flags,
-		ownerNode, offerNode,
+		amount.LedgerValue(), offerFlags,
+		ownerDirResult.Page, tokenDirResult.Page,
 		destination, expiration,
 	)
 	if err != nil {
-		return ter.TefINTERNAL
+		return ctx.Internal("serializeNFTokenOffer", err)
 	}
 
 	if err := ctx.View.Insert(offerKey, offerData); err != nil {
-		return ter.TefINTERNAL
+		return offerInsertError(ctx, "insert NFTokenOffer", err)
 	}
 
-	ctx.Account.OwnerCount++
+	ctx.Account.OwnerCount = tx.ConfineOwnerCount(ctx.Account.OwnerCount, 1)
 
 	return ter.TesSUCCESS
+}
+
+func offerInsertError(ctx *tx.ApplyContext, op string, err error) ter.Result {
+	if errors.Is(err, state.ErrDirFull) {
+		return ter.TecDIR_FULL
+	}
+	if errors.Is(err, state.ErrMalformedDirectory) || errors.Is(err, ledger.ErrEntryExists) {
+		return ter.TefEXCEPTION
+	}
+	return ctx.Internal(op, err)
 }

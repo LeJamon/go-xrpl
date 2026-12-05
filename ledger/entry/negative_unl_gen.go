@@ -6,6 +6,7 @@
 package entry
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -29,6 +30,7 @@ type NegativeUNL struct {
 	ValidatorToReEnable string // Blob (uppercase hex)
 	PreviousTxnID       string // Hash256 (uppercase hex)
 	PreviousTxnLgrSeq   uint32
+	LedgerIndex         string // Hash256 (uppercase hex)
 	Sponsor             string // AccountID (base58)
 }
 
@@ -44,6 +46,7 @@ const (
 	negativeunlBitValidatorToReEnable
 	negativeunlBitPreviousTxnID
 	negativeunlBitPreviousTxnLgrSeq
+	negativeunlBitLedgerIndex
 	negativeunlBitSponsor
 )
 
@@ -87,6 +90,13 @@ func (n *NegativeUNL) SetPreviousTxnLgrSeq(value uint32) {
 	n.PreviousTxnLgrSeq = value
 	n.dirty = true
 	n.present |= negativeunlBitPreviousTxnLgrSeq
+}
+
+// SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
+func (n *NegativeUNL) SetLedgerIndex(value string) {
+	n.LedgerIndex = value
+	n.dirty = true
+	n.present |= negativeunlBitLedgerIndex
 }
 
 // SetSponsor assigns Sponsor and updates its serialized presence.
@@ -262,6 +272,37 @@ func (n *NegativeUNL) SetPreviousTxnLgrSeqValue(value uint32) {
 	n.SetPreviousTxnLgrSeq(value)
 }
 
+// HasLedgerIndex reports whether LedgerIndex is present.
+func (n *NegativeUNL) HasLedgerIndex() bool {
+	return n != nil && n.present&negativeunlBitLedgerIndex != 0
+}
+
+// ClearLedgerIndex removes LedgerIndex from the serialized entry.
+func (n *NegativeUNL) ClearLedgerIndex() {
+	if n == nil {
+		return
+	}
+	n.LedgerIndex = ""
+	n.present &^= negativeunlBitLedgerIndex
+	n.dirty = true
+}
+
+// GetLedgerIndex returns the typed 256-bit hash.
+func (n *NegativeUNL) GetLedgerIndex() ([32]byte, error) {
+	var result [32]byte
+	if n == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(n.LedgerIndex, "NegativeUNL.LedgerIndex", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetLedgerIndexValue assigns a typed 256-bit hash.
+func (n *NegativeUNL) SetLedgerIndexValue(value [32]byte) {
+	n.SetLedgerIndex(hashValueToString(value[:]))
+}
+
 // HasSponsor reports whether Sponsor is present.
 func (n *NegativeUNL) HasSponsor() bool {
 	return n != nil && n.present&negativeunlBitSponsor != 0
@@ -377,6 +418,9 @@ func (n *NegativeUNL) decode(data []byte, legacy bool) error {
 			case 5:
 				n.PreviousTxnID = val
 				n.present |= negativeunlBitPreviousTxnID
+			case 6:
+				n.LedgerIndex = val
+				n.present |= negativeunlBitLedgerIndex
 			default:
 				return newErrUnknownField("NegativeUNL", typeCode, fieldCode)
 			}
@@ -449,6 +493,9 @@ func (n *NegativeUNL) emitAll(out map[string]any, skipDefault bool) {
 	if n.present&negativeunlBitValidatorToReEnable != 0 && !(skipDefault && n.ValidatorToReEnable == "") {
 		out["ValidatorToReEnable"] = n.ValidatorToReEnable
 	}
+	if n.present&negativeunlBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(n.LedgerIndex)) {
+		out["LedgerIndex"] = n.LedgerIndex
+	}
 	if n.present&negativeunlBitSponsor != 0 && !(skipDefault && n.Sponsor == "") {
 		out["Sponsor"] = n.Sponsor
 	}
@@ -477,6 +524,7 @@ func (n *NegativeUNL) EmitPreviousFields(prev Entry, out map[string]any) {
 	emitIfChangedDeep(out, "DisabledValidators", prv.DisabledValidators, n.DisabledValidators, prv.present&negativeunlBitDisabledValidators, n.present&negativeunlBitDisabledValidators)
 	emitIfChangedString(out, "ValidatorToDisable", prv.ValidatorToDisable, n.ValidatorToDisable, prv.present&negativeunlBitValidatorToDisable, n.present&negativeunlBitValidatorToDisable)
 	emitIfChangedString(out, "ValidatorToReEnable", prv.ValidatorToReEnable, n.ValidatorToReEnable, prv.present&negativeunlBitValidatorToReEnable, n.present&negativeunlBitValidatorToReEnable)
+	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, n.LedgerIndex, prv.present&negativeunlBitLedgerIndex, n.present&negativeunlBitLedgerIndex)
 	emitIfChangedString(out, "Sponsor", prv.Sponsor, n.Sponsor, prv.present&negativeunlBitSponsor, n.present&negativeunlBitSponsor)
 }
 
@@ -497,6 +545,9 @@ func (n *NegativeUNL) EmitChangeOrigFields(out map[string]any) {
 	}
 	if n.present&negativeunlBitValidatorToReEnable != 0 {
 		out["ValidatorToReEnable"] = n.ValidatorToReEnable
+	}
+	if n.present&negativeunlBitLedgerIndex != 0 {
+		out["LedgerIndex"] = n.LedgerIndex
 	}
 	if n.present&negativeunlBitSponsor != 0 {
 		out["Sponsor"] = n.Sponsor
@@ -535,7 +586,7 @@ func (n *NegativeUNL) PreviousTxn() (string, uint32) {
 }
 
 // ToMap returns the canonical JSON-map representation of the receiver,
-// suitable for binarycodec.EncodeBytes. Includes every present field —
+// suitable for binarycodec.EncodeDecodedFields. Includes every present field —
 // metadata-excluded fields (sMD_Never) too — plus the LedgerEntryType
 // header that every SLE blob carries.
 func (n *NegativeUNL) ToMap() map[string]any {
@@ -560,6 +611,9 @@ func (n *NegativeUNL) ToMap() map[string]any {
 	if n.present&negativeunlBitPreviousTxnLgrSeq != 0 {
 		out["PreviousTxnLgrSeq"] = n.PreviousTxnLgrSeq
 	}
+	if n.present&negativeunlBitLedgerIndex != 0 {
+		out["LedgerIndex"] = n.LedgerIndex
+	}
 	if n.present&negativeunlBitSponsor != 0 {
 		out["Sponsor"] = n.Sponsor
 	}
@@ -569,16 +623,137 @@ func (n *NegativeUNL) ToMap() map[string]any {
 // Encode serializes the receiver to canonical XRPL binary. Legacy decode
 // aliases and non-canonical input ordering are emitted in canonical form.
 func (n *NegativeUNL) Encode() ([]byte, error) {
-	if err := n.validateRequired(); err != nil {
+	if err := n.validateEncode(); err != nil {
 		return nil, err
 	}
-	if n.present&negativeunlBitDisabledValidators != 0 {
-		if err := validateSTArrayForEncode("DisabledValidators", n.DisabledValidators); err != nil {
+	if n.hasXAddress() {
+		return n.encodeViaMap()
+	}
+	data, err := n.appendBinary(make([]byte, 0, n.encodedSizeHint()))
+	if encodeParityCheck {
+		verifyEncodeParity(n, data, err)
+	}
+	return data, err
+}
+
+// encodeViaMap is the reference encoder: it serializes ToMap through
+// binarycodec.EncodeDecodedFields. It is kept as the differential-test oracle for the
+// direct binary writer.
+func (n *NegativeUNL) encodeViaMap() ([]byte, error) {
+	if err := n.validateEncode(); err != nil {
+		return nil, err
+	}
+	out := n.ToMap()
+	return binarycodec.EncodeDecodedFields(out)
+}
+
+// appendBinary appends the canonical binary form of the receiver to dst:
+// every present field, plus defaults for absent threading fields, in
+// (type code, field code) order.
+func (n *NegativeUNL) appendBinary(dst []byte) ([]byte, error) {
+	var err error
+	dst = append(dst, 0x11, 0x00, 0x4E)
+	if n.present&negativeunlBitFlags != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), n.Flags)
+	}
+	if n.present&negativeunlBitPreviousTxnLgrSeq != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), n.PreviousTxnLgrSeq)
+	}
+	if n.present&negativeunlBitPreviousTxnID != 0 {
+		if dst, err = appendHash(append(dst, 0x55), n.PreviousTxnID, 32); err != nil {
 			return nil, err
 		}
 	}
-	out := n.ToMap()
-	return binarycodec.EncodeBytes(out)
+	if n.present&negativeunlBitLedgerIndex != 0 {
+		if dst, err = appendHash(append(dst, 0x56), n.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&negativeunlBitValidatorToDisable != 0 {
+		if dst, err = appendBlob(append(dst, 0x70, 0x14), n.ValidatorToDisable); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&negativeunlBitValidatorToReEnable != 0 {
+		if dst, err = appendBlob(append(dst, 0x70, 0x15), n.ValidatorToReEnable); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&negativeunlBitSponsor != 0 {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), n.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&negativeunlBitDisabledValidators != 0 {
+		if dst, err = appendSTArray(append(dst, 0xF0, 0x11), "DisabledValidators", n.DisabledValidators); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+// encodedSizeHint is the encoded length of the receiver, short only by the
+// nested objects and arrays it does not estimate.
+func (n *NegativeUNL) encodedSizeHint() int {
+	size := 3
+	if n.present&negativeunlBitFlags != 0 {
+		size += 5
+	}
+	if n.present&negativeunlBitPreviousTxnLgrSeq != 0 {
+		size += 5
+	}
+	if n.present&negativeunlBitPreviousTxnID != 0 {
+		size += 33
+	}
+	if n.present&negativeunlBitLedgerIndex != 0 {
+		size += 33
+	}
+	if n.present&negativeunlBitValidatorToDisable != 0 {
+		size += 2 + blobEncodedLen(n.ValidatorToDisable)
+	}
+	if n.present&negativeunlBitValidatorToReEnable != 0 {
+		size += 2 + blobEncodedLen(n.ValidatorToReEnable)
+	}
+	if n.present&negativeunlBitSponsor != 0 {
+		size += 2 + accountIDEncodedLen(n.Sponsor)
+	}
+	return size
+}
+
+// hasXAddress reports whether a present top-level string value is an
+// X-address. The map encoder rewrites those, and may add a tag field, so such
+// entries are encoded through it.
+func (n *NegativeUNL) hasXAddress() bool {
+	if n.present&negativeunlBitPreviousTxnID != 0 && isXAddress(n.PreviousTxnID) {
+		return true
+	}
+	if n.present&negativeunlBitLedgerIndex != 0 && isXAddress(n.LedgerIndex) {
+		return true
+	}
+	if n.present&negativeunlBitValidatorToDisable != 0 && isXAddress(n.ValidatorToDisable) {
+		return true
+	}
+	if n.present&negativeunlBitValidatorToReEnable != 0 && isXAddress(n.ValidatorToReEnable) {
+		return true
+	}
+	if n.present&negativeunlBitSponsor != 0 && isXAddress(n.Sponsor) {
+		return true
+	}
+	return false
+}
+
+// validateEncode runs the checks shared by every encoder before any field is
+// serialized.
+func (n *NegativeUNL) validateEncode() error {
+	if err := n.validateRequired(); err != nil {
+		return err
+	}
+	if n.present&negativeunlBitDisabledValidators != 0 {
+		if err := validateSTArrayForEncode("DisabledValidators", n.DisabledValidators); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Hash returns the SHAMap account-state leaf hash for this entry,

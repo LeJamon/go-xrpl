@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/LeJamon/go-xrpl/drops"
+	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
@@ -63,13 +63,15 @@ func (s *Service) acceptLedgerAt(ctx context.Context, explicitCloseTime time.Tim
 
 	closeTime := explicitCloseTime
 	if closeTime.IsZero() {
-		closeTime = time.Now()
+		resolution := time.Duration(s.currentOpenLedgerLocked().CloseTimeResolution()) * time.Second
+		closeTime = consensus.EffCloseTime(time.Now(), resolution, s.closedLedger.CloseTime())
 	}
 
 	// Re-apply pending in canonical order on a fresh ledger built from the LCL.
 	var retriableTxs []openledger.PendingTx
 	closed, replayed, err := s.applyStartupReplayLocked(ctx)
 	if err != nil {
+		failedParent = s.closedLedger
 		return 0, err
 	}
 	if replayed {
@@ -129,7 +131,7 @@ func (s *Service) acceptLedgerAt(ctx context.Context, explicitCloseTime time.Tim
 	// Persist best-effort: a persistence failure must not be fatal — treating it
 	// so would diverge from rippled and risk forks on transient DB issues.
 	// The open-view commit has begun; retain ownership through durability.
-	if err := s.persistLedger(context.WithoutCancel(ctx), closed); err != nil {
+	if err := s.persistValidatedLedger(context.WithoutCancel(ctx), closed, true); err != nil {
 		s.logger.Error("failed to persist closed ledger; chain advance continues",
 			"seq", closed.Sequence(), "err", err)
 	}
@@ -202,7 +204,7 @@ func (s *Service) buildClosedLedgerWithOwnership(ctx context.Context, parent *le
 	}
 	openledger.CanonicalSort(pending, salt)
 
-	freshLedger, err := ledger.NewOpenForBuild(parent, closeTime)
+	freshLedger, err := ledger.NewOpenForBuildContext(ctx, parent, closeTime)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create fresh ledger for close: %w", err)
 	}
@@ -212,7 +214,10 @@ func (s *Service) buildClosedLedgerWithOwnership(ctx context.Context, parent *le
 		return nil, nil, err
 	}
 
-	baseFee, reserveBase, reserveIncrement := readFeesFromLedger(parent)
+	baseFee, reserveBase, reserveIncrement, err := readFeesFromLedgerContext(ctx, parent)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read parent fee settings: %w", err)
+	}
 	applyCfg := openledger.ApplyConfig{
 		BaseFee:                   baseFee,
 		ReserveBase:               reserveBase,
@@ -225,9 +230,8 @@ func (s *Service) buildClosedLedgerWithOwnership(ctx context.Context, parent *le
 		Logger:                    s.config.Logger,
 		SkipSignatureVerification: skipSigVerify,
 		// tec under certainRetry holds for retry, commits on the final pass.
-		Mode: openledger.BuildLedgerMode,
-		// Amendments from the parent ledger, not the all-on default.
-		Rules: rulesFromLedger(parent, s.logger),
+		Mode:  openledger.BuildLedgerMode,
+		Rules: parent.Rules(),
 	}
 
 	applyStarted := time.Now()
@@ -306,12 +310,7 @@ func (s *Service) fixMismatchLocked(adopted *ledger.Ledger) {
 				"hash", fmt.Sprintf("%x", staleHash),
 			)
 		}
-		for txHash, txSeq := range s.txIndex {
-			if txSeq == adoptedSeq-1 {
-				delete(s.txIndex, txHash)
-				delete(s.txPositionIndex, txHash)
-			}
-		}
+		s.unindexLedgerTxsLocked(adoptedSeq - 1)
 		s.invalidateCompleteLedger(adoptedSeq - 1)
 		s.dropValidationCandidateLocked(adoptedSeq - 1)
 		s.drainPendingValidationLocked(staleHash)
@@ -367,14 +366,7 @@ func (s *Service) fixMismatchLocked(adopted *ledger.Ledger) {
 			validatedHashPurged = h
 		}
 
-		// Drop tx-index entries resolving to this invalidated seq.
-		for txHash, txSeq := range s.txIndex {
-			if txSeq == seq {
-				delete(s.txIndex, txHash)
-				delete(s.txPositionIndex, txHash)
-			}
-		}
-
+		s.unindexLedgerTxsLocked(seq)
 		s.deleteHistoryLocked(seq)
 	}
 
@@ -447,22 +439,15 @@ func (s *Service) purgeConflictingHistoryLocked(parent *ledger.Ledger) {
 	if parentSeq != ^uint32(0) {
 		s.invalidateCompleteLedgerRange(parentSeq+1, ^uint32(0))
 	}
-	removed := make(map[uint32]struct{})
 	for seq, existing := range s.ledgerHistory {
 		if seq < parentSeq || (seq == parentSeq && existing.Hash() == parentHash) {
 			continue
 		}
-		removed[seq] = struct{}{}
 		if seq == parentSeq {
 			s.invalidateCompleteLedgerHash(seq, existing.Hash())
 		}
+		s.unindexLedgerTxsLocked(seq)
 		s.deleteHistoryLocked(seq)
-	}
-	for txHash, txSeq := range s.txIndex {
-		if _, ok := removed[txSeq]; ok {
-			delete(s.txIndex, txHash)
-			delete(s.txPositionIndex, txHash)
-		}
 	}
 }
 
@@ -913,6 +898,12 @@ func (s *Service) BootstrapLedgerWithState(ctx context.Context, h *header.Ledger
 	return initialCandidate, err
 }
 
+type historicalLedgerProof struct {
+	tip   *ledger.Ledger
+	hash  [32]byte
+	found bool
+}
+
 // IngestHistoricalLedgerWithState installs an acquired ledger into validated
 // history without changing the node's current ledger frontiers.
 func (s *Service) IngestHistoricalLedgerWithState(ctx context.Context, h *header.LedgerHeader, stateMap *shamap.SHAMap, txMap *shamap.SHAMap) error {
@@ -924,14 +915,32 @@ func (s *Service) IngestHistoricalLedgerWithState(ctx context.Context, h *header
 	if err := s.VerifyDetachedMaps(ctx, stateMap, txMap); err != nil {
 		return err
 	}
+	proof := s.skipListProvesHistory(ctx, h)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.historyComponent.mu.Lock()
 	defer s.historyComponent.mu.Unlock()
-	return s.ingestHistoricalLedgerWithStateLocked(ctx, h, stateMap, txMap)
+	return s.ingestHistoricalLedgerWithStateLocked(ctx, h, stateMap, txMap, proof)
 }
 
-func (s *Service) ingestHistoricalLedgerWithStateLocked(ctx context.Context, h *header.LedgerHeader, stateMap *shamap.SHAMap, txMap *shamap.SHAMap) error {
+// skipListProvesHistory reports whether the validated ledger's skip list names
+// h. The proof is retained even when a child is resident so publication can
+// reject a cached child whose ancestry became stale during a frontier switch.
+func (s *Service) skipListProvesHistory(ctx context.Context, h *header.LedgerHeader) historicalLedgerProof {
+	if h == nil {
+		return historicalLedgerProof{}
+	}
+	s.mu.RLock()
+	tip := s.validatedLedger
+	s.mu.RUnlock()
+	if tip == nil {
+		return historicalLedgerProof{}
+	}
+	hash, ok, err := s.canonicalLedgerHashFromTip(ctx, tip, h.LedgerIndex)
+	return historicalLedgerProof{tip: tip, hash: hash, found: err == nil && ok}
+}
+
+func (s *Service) ingestHistoricalLedgerWithStateLocked(ctx context.Context, h *header.LedgerHeader, stateMap *shamap.SHAMap, txMap *shamap.SHAMap, proof historicalLedgerProof) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -951,10 +960,18 @@ func (s *Service) ingestHistoricalLedgerWithStateLocked(ctx context.Context, h *
 	if childExists && child.ParentHash() != hash {
 		return fmt.Errorf("historical ledger %d does not connect to canonical child", seq)
 	}
+	// A resident child can be an unvalidated preferred ledger during initial
+	// sync, so its parent link remains authoritative while the captured
+	// frontier is unchanged. Once that frontier moves, however, neither a
+	// cached child nor a same-sequence resident ledger may authorize history.
+	if s.validatedLedger != proof.tip || (proof.found && proof.hash != hash) {
+		return fmt.Errorf("historical ledger %d is not on the current validated chain", seq)
+	}
+	if !childExists && !proof.found && !(sameHistoricalLedger && existing.IsValidated()) {
+		return fmt.Errorf("historical ledger %d has no canonical child", seq)
+	}
 	if sameHistoricalLedger {
 		historical = existing
-	} else if !childExists {
-		return fmt.Errorf("historical ledger %d has no canonical child", seq)
 	}
 	if !historical.IsValidated() {
 		if err := historical.SetValidated(); err != nil {
@@ -990,7 +1007,8 @@ func (s *Service) ingestHistoricalLedgerWithStateLocked(ctx context.Context, h *
 	s.putHistoryLocked(historical)
 	s.cachePersistedLedgerLocked(historical)
 	s.commitTransactionResultsLocked(stagedResults)
-	s.enqueueValidatedHistoryPersist(historical)
+	// Reacquisition can replace a missing header for a sequence still recorded as complete.
+	s.enqueueLedgerPersist(historical, persistAcquiredHistory)
 
 	s.logger.Info("Ingested historical ledger",
 		"seq", seq,
@@ -1037,7 +1055,7 @@ func (s *Service) ledgerWithStateLocked(h *header.LedgerHeader, stateMap *shamap
 		return nil, fmt.Errorf("acquired transaction map root mismatch: got %x, want %x", txHash, h.TxHash)
 	}
 
-	acquired, err := ledger.NewFromHeader(*h, stateMap, txMap, drops.Fees{})
+	acquired, err := ledger.NewFromHeader(*h, stateMap, txMap, s.configuredFees)
 	if err != nil {
 		return nil, fmt.Errorf("failed to construct acquired ledger: %w", err)
 	}

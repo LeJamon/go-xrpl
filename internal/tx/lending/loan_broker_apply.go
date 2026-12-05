@@ -96,7 +96,7 @@ func (l *LoanBrokerSet) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineCon
 		if res := vault.CanAddHolding(view, asset); res != ter.TesSUCCESS {
 			return res
 		}
-		if res := tx.AssetFrozen(view, vinfo.Account, asset); res != ter.TesSUCCESS {
+		if res := mptutil.CheckFrozen(view, vinfo.Account, asset); res != ter.TesSUCCESS {
 			return res
 		}
 	}
@@ -261,11 +261,30 @@ func (l *LoanBrokerDelete) Preclaim(view tx.ReadOnlyLedgerView, config tx.Engine
 	}
 	cover := lendNumForRules(b.CoverAvailable, rules).RoundToAsset(assetIntegral(vinfo.Asset))
 	if cover.Signum() > 0 {
+		if rules.Enabled(amendment.FeatureFixCleanup3_5_0) {
+			// Like a cover withdrawal, the payout waives CanTransfer so the issuer
+			// cannot trap the cover.
+			if res := mptutil.CanTransferAsset(view, vinfo.Asset, b.Account, b.Owner, true); res != ter.TesSUCCESS {
+				return res
+			}
+			if res := mptutil.RequireAssetAuthAt(view, vinfo.Asset, b.Owner, mptutil.WeakAuth, config.ParentCloseTime); res != ter.TesSUCCESS {
+				return res
+			}
+			exists, err := vault.HoldingExists(view, b.Owner, vinfo.Asset)
+			if err != nil {
+				return ter.TefINTERNAL
+			}
+			if !exists {
+				if res := vault.CanAddHolding(view, vinfo.Asset); res != ter.TesSUCCESS {
+					return res
+				}
+			}
+		}
 		if res := mptutil.CheckDeepFrozen(view, b.Owner, vinfo.Asset); res != ter.TesSUCCESS {
 			return res
 		}
 		if rules.FixCleanup3_2_0Enabled() {
-			if res := tx.AssetFrozen(view, b.Account, vinfo.Asset); res != ter.TesSUCCESS {
+			if res := mptutil.CheckFrozen(view, b.Account, vinfo.Asset); res != ter.TesSUCCESS {
 				return res
 			}
 		}
@@ -290,11 +309,42 @@ func (l *LoanBrokerDelete) Apply(ctx *tx.ApplyContext) ter.Result {
 	}
 	asset := vinfo.Asset
 
+	if r, e := state.DirRemove(ctx.View, keylet.OwnerDir(accountID), b.OwnerNode, brokerKey.Key, false); e != nil || !r.Success {
+		return ter.TefBAD_LEDGER
+	}
+	if r, e := state.DirRemove(ctx.View, keylet.OwnerDir(vinfo.Account), b.VaultNode, brokerKey.Key, false); e != nil || !r.Success {
+		return ter.TefBAD_LEDGER
+	}
+
+	// Under fixCleanup3_5_0 the owner count drops first, so a holding created for
+	// the cover payout can use the reserve the broker frees.
+	fix350 := ctx.Rules().Enabled(amendment.FeatureFixCleanup3_5_0)
+	if fix350 {
+		ctx.Account.OwnerCount = tx.ConfineOwnerCount(ctx.Account.OwnerCount, -2)
+	}
+
 	// Return remaining cover to the broker owner.
 	cover := lendNumForRules(b.CoverAvailable, ctx.Rules())
 	if cover.Signum() > 0 {
+		if fix350 {
+			exists, err := vault.HoldingExists(ctx.View, accountID, asset)
+			if err != nil {
+				return ter.TefINTERNAL
+			}
+			if !exists {
+				delta, res := vault.AddEmptyHolding(ctx, accountID, asset, ctx.PriorBalance())
+				if res != ter.TesSUCCESS {
+					return res
+				}
+				ctx.Account.OwnerCount = tx.ConfineOwnerCount(ctx.Account.OwnerCount, int(delta))
+			}
+		}
 		if res := vault.SendAsset(ctx, b.Account, accountID, asset, cover); res != ter.TesSUCCESS {
 			return res
+		}
+		if !fix350 {
+			// The payout recreates a deleted owner trust line through the view.
+			ctx.SyncSenderOwnerCount()
 		}
 	}
 
@@ -323,23 +373,14 @@ func (l *LoanBrokerDelete) Apply(ctx *tx.ApplyContext) ter.Result {
 		return ter.TecHAS_OBLIGATIONS
 	}
 
-	// dirRemove from owner dir and vault-pseudo dir, then erase the broker.
-	if r, e := state.DirRemove(ctx.View, keylet.OwnerDir(accountID), b.OwnerNode, brokerKey.Key, false); e != nil || !r.Success {
-		return ter.TefBAD_LEDGER
-	}
-	if r, e := state.DirRemove(ctx.View, keylet.OwnerDir(vinfo.Account), b.VaultNode, brokerKey.Key, false); e != nil || !r.Success {
-		return ter.TefBAD_LEDGER
-	}
 	if e := ctx.View.Erase(keylet.Account(b.Account)); e != nil {
 		return ter.TefINTERNAL
 	}
 	if e := ctx.View.Erase(brokerKey); e != nil {
 		return ter.TefINTERNAL
 	}
-	if ctx.Account.OwnerCount >= 2 {
-		ctx.Account.OwnerCount -= 2
-	} else {
-		ctx.Account.OwnerCount = 0
+	if !fix350 {
+		ctx.Account.OwnerCount = tx.ConfineOwnerCount(ctx.Account.OwnerCount, -2)
 	}
 	return ter.TesSUCCESS
 }
@@ -381,10 +422,10 @@ func (l *LoanBrokerCoverDeposit) Preclaim(view tx.ReadOnlyLedgerView, config tx.
 			return res
 		}
 	} else {
-		if res := tx.AssetFrozen(view, accountID, asset); res != ter.TesSUCCESS {
+		if res := mptutil.CheckFrozen(view, accountID, asset); res != ter.TesSUCCESS {
 			return res
 		}
-		if res := tx.AssetFrozen(view, b.Account, asset); res != ter.TesSUCCESS {
+		if res := mptutil.CheckDeepFrozen(view, b.Account, asset); res != ter.TesSUCCESS {
 			return res
 		}
 	}
@@ -606,9 +647,11 @@ func (l *LoanBrokerCoverWithdraw) Apply(ctx *tx.ApplyContext) ter.Result {
 
 	// Ensure the destination can hold the asset when it is the submitter.
 	if dstID == accountID && (amount.Signum() > 0 || !ctx.Rules().Enabled(amendment.FeatureFixCleanup3_4_0)) {
-		if _, res := vault.AddEmptyHolding(ctx, dstID, asset, ctx.PriorBalance()); res != ter.TesSUCCESS && res != ter.TecDUPLICATE {
+		delta, res := vault.AddEmptyHolding(ctx, dstID, asset, ctx.PriorBalance())
+		if res != ter.TesSUCCESS && res != ter.TecDUPLICATE {
 			return res
 		}
+		ctx.Account.OwnerCount = tx.ConfineOwnerCount(ctx.Account.OwnerCount, int(delta))
 	} else {
 		dstAccount, err := tx.ReadAccountRoot(ctx.View, dstID)
 		if err != nil {
@@ -655,7 +698,7 @@ func (l *LoanBrokerCoverClawback) determineBrokerID(view tx.ReadOnlyLedgerView) 
 
 // clawAmount computes the amount that may be clawed: capped at
 // CoverAvailable minus the minimum required cover, and at the requested Amount
-// when present.
+// when present. Integral assets round the result to the nearest whole unit.
 func (l *LoanBrokerCoverClawback) clawAmount(b *loanBrokerData, vinfo *vault.VaultLending, rules *amendment.Rules) (lmath.N, ter.Result) {
 	fix320 := rules != nil && rules.FixCleanup3_2_0Enabled()
 	integral := assetIntegral(vinfo.Asset)
@@ -670,14 +713,16 @@ func (l *LoanBrokerCoverClawback) clawAmount(b *loanBrokerData, vinfo *vault.Vau
 	if maxClaw.Signum() <= 0 {
 		return lmath.NumScaled(0, 0, lendingNumberScale(rules)), ter.TecINSUFFICIENT_FUNDS
 	}
-	if l.Amount == nil || l.Amount.IsZero() {
-		return maxClaw, ter.TesSUCCESS
+	claw := maxClaw
+	if l.Amount != nil && !l.Amount.IsZero() {
+		if req := amountToLendNumForRules(*l.Amount, rules); req.Cmp(maxClaw) <= 0 {
+			claw = req
+		}
 	}
-	req := amountToLendNumForRules(*l.Amount, rules)
-	if req.Cmp(maxClaw) > 0 {
-		return maxClaw, ter.TesSUCCESS
+	if integral {
+		claw = lmath.RoundAssetNearest(lmath.Asset{Integral: true}, claw, 0)
 	}
-	return req, ter.TesSUCCESS
+	return claw, ter.TesSUCCESS
 }
 
 func (l *LoanBrokerCoverClawback) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) ter.Result {

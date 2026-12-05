@@ -3,6 +3,7 @@
 package clawback_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
@@ -857,4 +858,57 @@ func TestClawback_AmountExceedsAvailable(t *testing.T) {
 	jtx.RequireLedgerEntryNotExists(t, env, keylet.Line(alice.ID, bob.ID, "USD"))
 	jtx.RequireLines(t, env, alice, 0)
 	jtx.RequireLines(t, env, bob, 0)
+}
+
+func TestClawback_SubResolutionAmount(t *testing.T) {
+	cases := []struct {
+		name          string
+		balance       tx.Amount
+		claw          tx.Amount
+		expectedAfter tx.Amount
+	}{
+		{"rounds_to_zero_large_balance", tx.NewIssuedAmount(10_000_000, 0, "USD", ""), tx.NewIssuedAmount(1, -10, "USD", ""), tx.NewIssuedAmount(10_000_000, 0, "USD", "")},
+		{"rounds_to_zero", tx.NewIssuedAmount(1_234_567_890_123_456, -6, "USD", ""), tx.NewIssuedAmount(5, -7, "USD", ""), tx.NewIssuedAmount(1_234_567_890_123_456, -6, "USD", "")},
+		{"rounds_down", tx.NewIssuedAmount(1_234_567_890_123_456, -6, "USD", ""), tx.NewIssuedAmount(14, -7, "USD", ""), tx.NewIssuedAmount(1_234_567_890_123_455, -6, "USD", "")},
+		{"rounds_up", tx.NewIssuedAmount(1_234_567_890_123_456, -6, "USD", ""), tx.NewIssuedAmount(16, -7, "USD", ""), tx.NewIssuedAmount(1_234_567_890_123_454, -6, "USD", "")},
+	}
+	for _, mptokensV2 := range []bool{true, false} {
+		for _, c := range cases {
+			t.Run(fmt.Sprintf("mptokensV2=%t/%s", mptokensV2, c.name), func(t *testing.T) {
+				env := jtx.NewTestEnv(t)
+				if mptokensV2 {
+					env.EnableFeature("MPTokensV2")
+				} else {
+					env.DisableFeature("MPTokensV2")
+				}
+				alice := jtx.NewAccount("alice")
+				bob := jtx.NewAccount("bob")
+				env.Fund(alice, bob)
+				env.Close()
+
+				jtx.RequireTxSuccess(t, env.Submit(accountset.AccountSet(alice).AllowClawback().Build()))
+				env.Close()
+
+				env.Trust(bob, tx.NewIssuedAmount(10_000_000_000, 0, "USD", alice.Address))
+				balance := c.balance
+				balance.Issuer = alice.Address
+				jtx.RequireTxSuccess(t, env.Submit(payment.PayIssued(alice, bob, balance).Build()))
+				env.Close()
+
+				aliceXRP := env.Balance(alice)
+				aliceSeq := env.Seq(alice)
+				result := env.Submit(clawback.ClawAmount(alice, bob, c.claw).Build())
+				jtx.RequireTxSuccess(t, result)
+				require.Equal(t, env.BaseFee(), result.Fee)
+				env.Close()
+
+				require.Equal(t, aliceXRP-env.BaseFee(), env.Balance(alice))
+				require.Equal(t, aliceSeq+1, env.Seq(alice))
+				after := env.IOUBalance(bob, alice, "USD")
+				require.Equal(t, c.expectedAfter.Mantissa(), after.Mantissa())
+				require.Equal(t, c.expectedAfter.Exponent(), after.Exponent())
+				jtx.RequireOwnerCount(t, env, bob, 1)
+			})
+		}
+	}
 }

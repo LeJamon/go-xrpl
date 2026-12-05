@@ -113,6 +113,7 @@ type NumberContext struct {
 	scale           MantissaScale
 	universalNumber bool
 	mptokensV2      bool
+	fixCleanup350   bool
 }
 
 // NewNumberContext returns a Number context fixed to scale and arithmetic
@@ -128,6 +129,15 @@ func NewNumberContext(scale MantissaScale, universalNumber bool) NumberContext {
 func (c NumberContext) WithMPTokensV2(enabled bool) NumberContext {
 	c.mptokensV2 = enabled
 	return c
+}
+
+func (c NumberContext) WithFixCleanup3_5_0(enabled bool) NumberContext {
+	c.fixCleanup350 = enabled
+	return c
+}
+
+func (c NumberContext) FixCleanup3_5_0Enabled() bool {
+	return c.fixCleanup350
 }
 
 // Scale returns the context's mantissa scale.

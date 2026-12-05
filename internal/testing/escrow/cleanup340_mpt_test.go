@@ -18,6 +18,7 @@ func TestMPTEscrowCleanupMaximumFee(t *testing.T) {
 		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
 			env := jtx.NewTestEnv(t)
 			env.EnableFeature("TokenEscrow")
+			env.DisableFeature("fixCleanup3_5_0")
 			if enabled {
 				env.EnableFeature("fixCleanup3_4_0")
 			} else {

@@ -20,6 +20,8 @@ func isPaymentFlowArithmeticPanic(value any) bool {
 		"MPT value overflow",
 		"MPT negate overflow",
 		"MPT subtraction overflow",
+		"MPTAmount overflow",
+		"XRPAmount overflow",
 		"Native currency amount out of range",
 		"Native value overflow",
 		"overflow in muldiv",
@@ -38,4 +40,10 @@ func isPaymentFlowArithmeticPanic(value any) bool {
 	default:
 		return false
 	}
+}
+
+// IsFlowArithmeticPanic reports whether a recovered panic is one of the protocol
+// arithmetic exceptions that a payment or offer crossing turns into tecINTERNAL.
+func IsFlowArithmeticPanic(value any) bool {
+	return isPaymentFlowArithmeticPanic(value)
 }

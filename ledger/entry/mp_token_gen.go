@@ -6,6 +6,7 @@
 package entry
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -41,6 +42,7 @@ type MPToken struct {
 	IssuerMirrorEncryptionKey   string // Blob (uppercase hex)
 	HolderEncryptionKey         string // Blob (uppercase hex)
 	RecoveryKey                 string // Blob (uppercase hex)
+	LedgerIndex                 string // Hash256 (uppercase hex)
 	Sponsor                     string // AccountID (base58)
 }
 
@@ -68,6 +70,7 @@ const (
 	mptokenBitIssuerMirrorEncryptionKey
 	mptokenBitHolderEncryptionKey
 	mptokenBitRecoveryKey
+	mptokenBitLedgerIndex
 	mptokenBitSponsor
 )
 
@@ -203,6 +206,13 @@ func (m *MPToken) SetRecoveryKey(value string) {
 	m.RecoveryKey = value
 	m.dirty = true
 	m.present |= mptokenBitRecoveryKey
+}
+
+// SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
+func (m *MPToken) SetLedgerIndex(value string) {
+	m.LedgerIndex = value
+	m.dirty = true
+	m.present |= mptokenBitLedgerIndex
 }
 
 // SetSponsor assigns Sponsor and updates its serialized presence.
@@ -667,6 +677,37 @@ func (m *MPToken) SetRecoveryKeyValue(value []byte) {
 	m.SetRecoveryKey(blobValueToString(value))
 }
 
+// HasLedgerIndex reports whether LedgerIndex is present.
+func (m *MPToken) HasLedgerIndex() bool {
+	return m != nil && m.present&mptokenBitLedgerIndex != 0
+}
+
+// ClearLedgerIndex removes LedgerIndex from the serialized entry.
+func (m *MPToken) ClearLedgerIndex() {
+	if m == nil {
+		return
+	}
+	m.LedgerIndex = ""
+	m.present &^= mptokenBitLedgerIndex
+	m.dirty = true
+}
+
+// GetLedgerIndex returns the typed 256-bit hash.
+func (m *MPToken) GetLedgerIndex() ([32]byte, error) {
+	var result [32]byte
+	if m == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(m.LedgerIndex, "MPToken.LedgerIndex", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetLedgerIndexValue assigns a typed 256-bit hash.
+func (m *MPToken) SetLedgerIndexValue(value [32]byte) {
+	m.SetLedgerIndex(hashValueToString(value[:]))
+}
+
 // HasSponsor reports whether Sponsor is present.
 func (m *MPToken) HasSponsor() bool {
 	return m != nil && m.present&mptokenBitSponsor != 0
@@ -847,6 +888,9 @@ func (m *MPToken) decode(data []byte, legacy bool) error {
 			case 5:
 				m.PreviousTxnID = val
 				m.present |= mptokenBitPreviousTxnID
+			case 6:
+				m.LedgerIndex = val
+				m.present |= mptokenBitLedgerIndex
 			default:
 				return newErrUnknownField("MPToken", typeCode, fieldCode)
 			}
@@ -973,6 +1017,9 @@ func (m *MPToken) emitAll(out map[string]any, skipDefault bool) {
 	if m.present&mptokenBitRecoveryKey != 0 && !(skipDefault && m.RecoveryKey == "") {
 		out["RecoveryKey"] = m.RecoveryKey
 	}
+	if m.present&mptokenBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(m.LedgerIndex)) {
+		out["LedgerIndex"] = m.LedgerIndex
+	}
 	if m.present&mptokenBitSponsor != 0 && !(skipDefault && m.Sponsor == "") {
 		out["Sponsor"] = m.Sponsor
 	}
@@ -1013,6 +1060,7 @@ func (m *MPToken) EmitPreviousFields(prev Entry, out map[string]any) {
 	emitIfChangedString(out, "IssuerMirrorEncryptionKey", prv.IssuerMirrorEncryptionKey, m.IssuerMirrorEncryptionKey, prv.present&mptokenBitIssuerMirrorEncryptionKey, m.present&mptokenBitIssuerMirrorEncryptionKey)
 	emitIfChangedString(out, "HolderEncryptionKey", prv.HolderEncryptionKey, m.HolderEncryptionKey, prv.present&mptokenBitHolderEncryptionKey, m.present&mptokenBitHolderEncryptionKey)
 	emitIfChangedString(out, "RecoveryKey", prv.RecoveryKey, m.RecoveryKey, prv.present&mptokenBitRecoveryKey, m.present&mptokenBitRecoveryKey)
+	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, m.LedgerIndex, prv.present&mptokenBitLedgerIndex, m.present&mptokenBitLedgerIndex)
 	emitIfChangedString(out, "Sponsor", prv.Sponsor, m.Sponsor, prv.present&mptokenBitSponsor, m.present&mptokenBitSponsor)
 }
 
@@ -1070,6 +1118,9 @@ func (m *MPToken) EmitChangeOrigFields(out map[string]any) {
 	if m.present&mptokenBitRecoveryKey != 0 {
 		out["RecoveryKey"] = m.RecoveryKey
 	}
+	if m.present&mptokenBitLedgerIndex != 0 {
+		out["LedgerIndex"] = m.LedgerIndex
+	}
 	if m.present&mptokenBitSponsor != 0 {
 		out["Sponsor"] = m.Sponsor
 	}
@@ -1107,7 +1158,7 @@ func (m *MPToken) PreviousTxn() (string, uint32) {
 }
 
 // ToMap returns the canonical JSON-map representation of the receiver,
-// suitable for binarycodec.EncodeBytes. Includes every present field —
+// suitable for binarycodec.EncodeDecodedFields. Includes every present field —
 // metadata-excluded fields (sMD_Never) too — plus the LedgerEntryType
 // header that every SLE blob carries.
 func (m *MPToken) ToMap() map[string]any {
@@ -1168,6 +1219,9 @@ func (m *MPToken) ToMap() map[string]any {
 	if m.present&mptokenBitRecoveryKey != 0 {
 		out["RecoveryKey"] = m.RecoveryKey
 	}
+	if m.present&mptokenBitLedgerIndex != 0 {
+		out["LedgerIndex"] = m.LedgerIndex
+	}
 	if m.present&mptokenBitSponsor != 0 {
 		out["Sponsor"] = m.Sponsor
 	}
@@ -1177,7 +1231,24 @@ func (m *MPToken) ToMap() map[string]any {
 // Encode serializes the receiver to canonical XRPL binary. Legacy decode
 // aliases and non-canonical input ordering are emitted in canonical form.
 func (m *MPToken) Encode() ([]byte, error) {
-	if err := m.validateRequired(); err != nil {
+	if err := m.validateEncode(); err != nil {
+		return nil, err
+	}
+	if m.hasXAddress() {
+		return m.encodeViaMap()
+	}
+	data, err := m.appendBinary(make([]byte, 0, m.encodedSizeHint()))
+	if encodeParityCheck {
+		verifyEncodeParity(m, data, err)
+	}
+	return data, err
+}
+
+// encodeViaMap is the reference encoder: it serializes ToMap through
+// binarycodec.EncodeDecodedFields. It is kept as the differential-test oracle for the
+// direct binary writer.
+func (m *MPToken) encodeViaMap() ([]byte, error) {
+	if err := m.validateEncode(); err != nil {
 		return nil, err
 	}
 	out := m.ToMap()
@@ -1187,7 +1258,239 @@ func (m *MPToken) Encode() ([]byte, error) {
 	if m.present&mptokenBitPreviousTxnLgrSeq == 0 {
 		out["PreviousTxnLgrSeq"] = uint32(0)
 	}
-	return binarycodec.EncodeBytes(out)
+	return binarycodec.EncodeDecodedFields(out)
+}
+
+// appendBinary appends the canonical binary form of the receiver to dst:
+// every present field, plus defaults for absent threading fields, in
+// (type code, field code) order.
+func (m *MPToken) appendBinary(dst []byte) ([]byte, error) {
+	var err error
+	var decimalValues [2]uint64
+	if m.present&mptokenBitMPTAmount != 0 {
+		if decimalValues[0], err = parseUInt64Decimal("MPTAmount", m.MPTAmount); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitLockedAmount != 0 {
+		if decimalValues[1], err = parseUInt64Decimal("LockedAmount", m.LockedAmount); err != nil {
+			return nil, err
+		}
+	}
+	dst = append(dst, 0x11, 0x00, 0x7F)
+	if m.present&mptokenBitFlags != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), m.Flags)
+	}
+	if m.present&mptokenBitPreviousTxnLgrSeq != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), m.PreviousTxnLgrSeq)
+	} else {
+		dst = append(dst, 0x25, 0, 0, 0, 0)
+	}
+	if m.present&mptokenBitConfidentialBalanceVersion != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x45), m.ConfidentialBalanceVersion)
+	}
+	if m.present&mptokenBitIssuerKeyMirrorEpoch != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x4F), m.IssuerKeyMirrorEpoch)
+	}
+	if m.present&mptokenBitAuditorKeyMirrorEpoch != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x50), m.AuditorKeyMirrorEpoch)
+	}
+	if m.present&mptokenBitOwnerNode != 0 {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), m.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitMPTAmount != 0 {
+		dst = binary.BigEndian.AppendUint64(append(dst, 0x30, 0x1A), decimalValues[0])
+	}
+	if m.present&mptokenBitLockedAmount != 0 {
+		dst = binary.BigEndian.AppendUint64(append(dst, 0x30, 0x1D), decimalValues[1])
+	}
+	if m.present&mptokenBitPreviousTxnID != 0 {
+		if dst, err = appendHash(append(dst, 0x55), m.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	} else {
+		dst = append(append(dst, 0x55), zeroHash[:]...)
+	}
+	if m.present&mptokenBitLedgerIndex != 0 {
+		if dst, err = appendHash(append(dst, 0x56), m.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitConfidentialBalanceInbox != 0 {
+		if dst, err = appendBlob(append(dst, 0x70, 0x20), m.ConfidentialBalanceInbox); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitConfidentialBalanceSpending != 0 {
+		if dst, err = appendBlob(append(dst, 0x70, 0x21), m.ConfidentialBalanceSpending); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitIssuerEncryptedBalance != 0 {
+		if dst, err = appendBlob(append(dst, 0x70, 0x22), m.IssuerEncryptedBalance); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitHolderEncryptionKey != 0 {
+		if dst, err = appendBlob(append(dst, 0x70, 0x24), m.HolderEncryptionKey); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitAuditorEncryptedBalance != 0 {
+		if dst, err = appendBlob(append(dst, 0x70, 0x2A), m.AuditorEncryptedBalance); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitRecoveryKey != 0 {
+		if dst, err = appendBlob(append(dst, 0x70, 0x30), m.RecoveryKey); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitIssuerMirrorEncryptionKey != 0 {
+		if dst, err = appendBlob(append(dst, 0x70, 0x32), m.IssuerMirrorEncryptionKey); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitAccount != 0 {
+		if dst, err = appendAccountID(append(dst, 0x81), m.Account); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitSponsor != 0 {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), m.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitMPTokenIssuanceID != 0 {
+		if dst, err = appendHash(append(dst, 0x01, 0x15), m.MPTokenIssuanceID, 24); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+// encodedSizeHint is the encoded length of the receiver, short only by the
+// nested objects and arrays it does not estimate.
+func (m *MPToken) encodedSizeHint() int {
+	size := 41
+	if m.present&mptokenBitFlags != 0 {
+		size += 5
+	}
+	if m.present&mptokenBitConfidentialBalanceVersion != 0 {
+		size += 6
+	}
+	if m.present&mptokenBitIssuerKeyMirrorEpoch != 0 {
+		size += 6
+	}
+	if m.present&mptokenBitAuditorKeyMirrorEpoch != 0 {
+		size += 6
+	}
+	if m.present&mptokenBitOwnerNode != 0 {
+		size += 9
+	}
+	if m.present&mptokenBitMPTAmount != 0 {
+		size += 10
+	}
+	if m.present&mptokenBitLockedAmount != 0 {
+		size += 10
+	}
+	if m.present&mptokenBitLedgerIndex != 0 {
+		size += 33
+	}
+	if m.present&mptokenBitConfidentialBalanceInbox != 0 {
+		size += 2 + blobEncodedLen(m.ConfidentialBalanceInbox)
+	}
+	if m.present&mptokenBitConfidentialBalanceSpending != 0 {
+		size += 2 + blobEncodedLen(m.ConfidentialBalanceSpending)
+	}
+	if m.present&mptokenBitIssuerEncryptedBalance != 0 {
+		size += 2 + blobEncodedLen(m.IssuerEncryptedBalance)
+	}
+	if m.present&mptokenBitHolderEncryptionKey != 0 {
+		size += 2 + blobEncodedLen(m.HolderEncryptionKey)
+	}
+	if m.present&mptokenBitAuditorEncryptedBalance != 0 {
+		size += 2 + blobEncodedLen(m.AuditorEncryptedBalance)
+	}
+	if m.present&mptokenBitRecoveryKey != 0 {
+		size += 2 + blobEncodedLen(m.RecoveryKey)
+	}
+	if m.present&mptokenBitIssuerMirrorEncryptionKey != 0 {
+		size += 2 + blobEncodedLen(m.IssuerMirrorEncryptionKey)
+	}
+	if m.present&mptokenBitAccount != 0 {
+		size += 1 + accountIDEncodedLen(m.Account)
+	}
+	if m.present&mptokenBitSponsor != 0 {
+		size += 2 + accountIDEncodedLen(m.Sponsor)
+	}
+	if m.present&mptokenBitMPTokenIssuanceID != 0 {
+		size += 26
+	}
+	return size
+}
+
+// hasXAddress reports whether a present top-level string value is an
+// X-address. The map encoder rewrites those, and may add a tag field, so such
+// entries are encoded through it.
+func (m *MPToken) hasXAddress() bool {
+	if m.present&mptokenBitOwnerNode != 0 && isXAddress(m.OwnerNode) {
+		return true
+	}
+	if m.present&mptokenBitMPTAmount != 0 && isXAddress(m.MPTAmount) {
+		return true
+	}
+	if m.present&mptokenBitLockedAmount != 0 && isXAddress(m.LockedAmount) {
+		return true
+	}
+	if m.present&mptokenBitPreviousTxnID != 0 && isXAddress(m.PreviousTxnID) {
+		return true
+	}
+	if m.present&mptokenBitLedgerIndex != 0 && isXAddress(m.LedgerIndex) {
+		return true
+	}
+	if m.present&mptokenBitConfidentialBalanceInbox != 0 && isXAddress(m.ConfidentialBalanceInbox) {
+		return true
+	}
+	if m.present&mptokenBitConfidentialBalanceSpending != 0 && isXAddress(m.ConfidentialBalanceSpending) {
+		return true
+	}
+	if m.present&mptokenBitIssuerEncryptedBalance != 0 && isXAddress(m.IssuerEncryptedBalance) {
+		return true
+	}
+	if m.present&mptokenBitHolderEncryptionKey != 0 && isXAddress(m.HolderEncryptionKey) {
+		return true
+	}
+	if m.present&mptokenBitAuditorEncryptedBalance != 0 && isXAddress(m.AuditorEncryptedBalance) {
+		return true
+	}
+	if m.present&mptokenBitRecoveryKey != 0 && isXAddress(m.RecoveryKey) {
+		return true
+	}
+	if m.present&mptokenBitIssuerMirrorEncryptionKey != 0 && isXAddress(m.IssuerMirrorEncryptionKey) {
+		return true
+	}
+	if m.present&mptokenBitAccount != 0 && isXAddress(m.Account) {
+		return true
+	}
+	if m.present&mptokenBitSponsor != 0 && isXAddress(m.Sponsor) {
+		return true
+	}
+	if m.present&mptokenBitMPTokenIssuanceID != 0 && isXAddress(m.MPTokenIssuanceID) {
+		return true
+	}
+	return false
+}
+
+// validateEncode runs the checks shared by every encoder before any field is
+// serialized.
+func (m *MPToken) validateEncode() error {
+	if err := m.validateRequired(); err != nil {
+		return err
+	}
+	return nil
 }
 
 // Hash returns the SHAMap account-state leaf hash for this entry,

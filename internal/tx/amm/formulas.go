@@ -327,7 +327,6 @@ func ammAssetOut(math numberMath, assetBalance, lptBalance, lpTokensIn tx.Amount
 		AddRounded(t1.MulRounded(twoMinusF, mode).Negate(), mode)
 	denominator := t1.MulRounded(f, mode).AddRounded(math.one().Negate(), mode)
 	if !fixAMMv1_3 {
-		// assetBalance * (t1*t1 - t1*(2-f)) / (t1*f - 1), multiplied first.
 		b := math.div(math.fromAmount(assetBalance).MulRounded(numerator, mode), denominator, mode)
 		return math.toAmount(b, assetBalance, mode)
 	}
@@ -364,14 +363,12 @@ func calcLPTokensIn(math numberMath, assetBalance, amountOut, lptBalance tx.Amou
 	}
 	cMinusRoot := c.AddRounded(disc.Root2Rounded(mode).Negate(), mode)
 	if !fixAMMv1_3 {
-		// lptAMMBalance * (c - root2(c*c - 4*fr)) / 2, multiplied first.
 		t := math.div(math.fromAmount(lptBalance).MulRounded(cMinusRoot, mode), two, mode)
 		return math.toAmount(t, lptBalance, mode)
 	}
-	halfResult := math.div(cMinusRoot, two, mode)
 	return math.multiplyToAmount(
 		math.fromAmountRounded(lptBalance, state.RoundUpward),
-		halfResult,
+		math.div(cMinusRoot, two, mode),
 		lptBalance,
 		state.RoundUpward,
 	)

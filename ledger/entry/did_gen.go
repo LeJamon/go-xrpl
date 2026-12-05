@@ -6,6 +6,7 @@
 package entry
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -31,6 +32,7 @@ type DID struct {
 	Flags             uint32
 	PreviousTxnID     string // Hash256 (uppercase hex)
 	PreviousTxnLgrSeq uint32
+	LedgerIndex       string // Hash256 (uppercase hex)
 	Sponsor           string // AccountID (base58)
 }
 
@@ -48,6 +50,7 @@ const (
 	didBitFlags
 	didBitPreviousTxnID
 	didBitPreviousTxnLgrSeq
+	didBitLedgerIndex
 	didBitSponsor
 )
 
@@ -105,6 +108,13 @@ func (d *DID) SetPreviousTxnLgrSeq(value uint32) {
 	d.PreviousTxnLgrSeq = value
 	d.dirty = true
 	d.present |= didBitPreviousTxnLgrSeq
+}
+
+// SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
+func (d *DID) SetLedgerIndex(value string) {
+	d.LedgerIndex = value
+	d.dirty = true
+	d.present |= didBitLedgerIndex
 }
 
 // SetSponsor assigns Sponsor and updates its serialized presence.
@@ -296,6 +306,37 @@ func (d *DID) SetPreviousTxnLgrSeqValue(value uint32) {
 	d.SetPreviousTxnLgrSeq(value)
 }
 
+// HasLedgerIndex reports whether LedgerIndex is present.
+func (d *DID) HasLedgerIndex() bool {
+	return d != nil && d.present&didBitLedgerIndex != 0
+}
+
+// ClearLedgerIndex removes LedgerIndex from the serialized entry.
+func (d *DID) ClearLedgerIndex() {
+	if d == nil {
+		return
+	}
+	d.LedgerIndex = ""
+	d.present &^= didBitLedgerIndex
+	d.dirty = true
+}
+
+// GetLedgerIndex returns the typed 256-bit hash.
+func (d *DID) GetLedgerIndex() ([32]byte, error) {
+	var result [32]byte
+	if d == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(d.LedgerIndex, "DID.LedgerIndex", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetLedgerIndexValue assigns a typed 256-bit hash.
+func (d *DID) SetLedgerIndexValue(value [32]byte) {
+	d.SetLedgerIndex(hashValueToString(value[:]))
+}
+
 // HasSponsor reports whether Sponsor is present.
 func (d *DID) HasSponsor() bool {
 	return d != nil && d.present&didBitSponsor != 0
@@ -441,6 +482,9 @@ func (d *DID) decode(data []byte, legacy bool) error {
 			case 5:
 				d.PreviousTxnID = val
 				d.present |= didBitPreviousTxnID
+			case 6:
+				d.LedgerIndex = val
+				d.present |= didBitLedgerIndex
 			default:
 				return newErrUnknownField("DID", typeCode, fieldCode)
 			}
@@ -513,6 +557,9 @@ func (d *DID) emitAll(out map[string]any, skipDefault bool) {
 	if d.present&didBitFlags != 0 && !(skipDefault && d.Flags == 0) {
 		out["Flags"] = d.Flags
 	}
+	if d.present&didBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(d.LedgerIndex)) {
+		out["LedgerIndex"] = d.LedgerIndex
+	}
 	if d.present&didBitSponsor != 0 && !(skipDefault && d.Sponsor == "") {
 		out["Sponsor"] = d.Sponsor
 	}
@@ -543,6 +590,7 @@ func (d *DID) EmitPreviousFields(prev Entry, out map[string]any) {
 	emitIfChangedString(out, "Data", prv.Data, d.Data, prv.present&didBitData, d.present&didBitData)
 	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, d.OwnerNode, prv.present&didBitOwnerNode, d.present&didBitOwnerNode)
 	emitIfChangedUint32(out, "Flags", prv.Flags, d.Flags, prv.present&didBitFlags, d.present&didBitFlags)
+	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, d.LedgerIndex, prv.present&didBitLedgerIndex, d.present&didBitLedgerIndex)
 	emitIfChangedString(out, "Sponsor", prv.Sponsor, d.Sponsor, prv.present&didBitSponsor, d.present&didBitSponsor)
 }
 
@@ -569,6 +617,9 @@ func (d *DID) EmitChangeOrigFields(out map[string]any) {
 	}
 	if d.present&didBitFlags != 0 {
 		out["Flags"] = d.Flags
+	}
+	if d.present&didBitLedgerIndex != 0 {
+		out["LedgerIndex"] = d.LedgerIndex
 	}
 	if d.present&didBitSponsor != 0 {
 		out["Sponsor"] = d.Sponsor
@@ -607,7 +658,7 @@ func (d *DID) PreviousTxn() (string, uint32) {
 }
 
 // ToMap returns the canonical JSON-map representation of the receiver,
-// suitable for binarycodec.EncodeBytes. Includes every present field —
+// suitable for binarycodec.EncodeDecodedFields. Includes every present field —
 // metadata-excluded fields (sMD_Never) too — plus the LedgerEntryType
 // header that every SLE blob carries.
 func (d *DID) ToMap() map[string]any {
@@ -638,6 +689,9 @@ func (d *DID) ToMap() map[string]any {
 	if d.present&didBitPreviousTxnLgrSeq != 0 {
 		out["PreviousTxnLgrSeq"] = d.PreviousTxnLgrSeq
 	}
+	if d.present&didBitLedgerIndex != 0 {
+		out["LedgerIndex"] = d.LedgerIndex
+	}
 	if d.present&didBitSponsor != 0 {
 		out["Sponsor"] = d.Sponsor
 	}
@@ -647,7 +701,24 @@ func (d *DID) ToMap() map[string]any {
 // Encode serializes the receiver to canonical XRPL binary. Legacy decode
 // aliases and non-canonical input ordering are emitted in canonical form.
 func (d *DID) Encode() ([]byte, error) {
-	if err := d.validateRequired(); err != nil {
+	if err := d.validateEncode(); err != nil {
+		return nil, err
+	}
+	if d.hasXAddress() {
+		return d.encodeViaMap()
+	}
+	data, err := d.appendBinary(make([]byte, 0, d.encodedSizeHint()))
+	if encodeParityCheck {
+		verifyEncodeParity(d, data, err)
+	}
+	return data, err
+}
+
+// encodeViaMap is the reference encoder: it serializes ToMap through
+// binarycodec.EncodeDecodedFields. It is kept as the differential-test oracle for the
+// direct binary writer.
+func (d *DID) encodeViaMap() ([]byte, error) {
+	if err := d.validateEncode(); err != nil {
 		return nil, err
 	}
 	out := d.ToMap()
@@ -657,7 +728,137 @@ func (d *DID) Encode() ([]byte, error) {
 	if d.present&didBitPreviousTxnLgrSeq == 0 {
 		out["PreviousTxnLgrSeq"] = uint32(0)
 	}
-	return binarycodec.EncodeBytes(out)
+	return binarycodec.EncodeDecodedFields(out)
+}
+
+// appendBinary appends the canonical binary form of the receiver to dst:
+// every present field, plus defaults for absent threading fields, in
+// (type code, field code) order.
+func (d *DID) appendBinary(dst []byte) ([]byte, error) {
+	var err error
+	dst = append(dst, 0x11, 0x00, 0x49)
+	if d.present&didBitFlags != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), d.Flags)
+	}
+	if d.present&didBitPreviousTxnLgrSeq != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), d.PreviousTxnLgrSeq)
+	} else {
+		dst = append(dst, 0x25, 0, 0, 0, 0)
+	}
+	if d.present&didBitOwnerNode != 0 {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), d.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&didBitPreviousTxnID != 0 {
+		if dst, err = appendHash(append(dst, 0x55), d.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	} else {
+		dst = append(append(dst, 0x55), zeroHash[:]...)
+	}
+	if d.present&didBitLedgerIndex != 0 {
+		if dst, err = appendHash(append(dst, 0x56), d.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&didBitURI != 0 {
+		if dst, err = appendBlob(append(dst, 0x75), d.URI); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&didBitDIDDocument != 0 {
+		if dst, err = appendBlob(append(dst, 0x70, 0x1A), d.DIDDocument); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&didBitData != 0 {
+		if dst, err = appendBlob(append(dst, 0x70, 0x1B), d.Data); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&didBitAccount != 0 {
+		if dst, err = appendAccountID(append(dst, 0x81), d.Account); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&didBitSponsor != 0 {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), d.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+// encodedSizeHint is the encoded length of the receiver, short only by the
+// nested objects and arrays it does not estimate.
+func (d *DID) encodedSizeHint() int {
+	size := 41
+	if d.present&didBitFlags != 0 {
+		size += 5
+	}
+	if d.present&didBitOwnerNode != 0 {
+		size += 9
+	}
+	if d.present&didBitLedgerIndex != 0 {
+		size += 33
+	}
+	if d.present&didBitURI != 0 {
+		size += 1 + blobEncodedLen(d.URI)
+	}
+	if d.present&didBitDIDDocument != 0 {
+		size += 2 + blobEncodedLen(d.DIDDocument)
+	}
+	if d.present&didBitData != 0 {
+		size += 2 + blobEncodedLen(d.Data)
+	}
+	if d.present&didBitAccount != 0 {
+		size += 1 + accountIDEncodedLen(d.Account)
+	}
+	if d.present&didBitSponsor != 0 {
+		size += 2 + accountIDEncodedLen(d.Sponsor)
+	}
+	return size
+}
+
+// hasXAddress reports whether a present top-level string value is an
+// X-address. The map encoder rewrites those, and may add a tag field, so such
+// entries are encoded through it.
+func (d *DID) hasXAddress() bool {
+	if d.present&didBitOwnerNode != 0 && isXAddress(d.OwnerNode) {
+		return true
+	}
+	if d.present&didBitPreviousTxnID != 0 && isXAddress(d.PreviousTxnID) {
+		return true
+	}
+	if d.present&didBitLedgerIndex != 0 && isXAddress(d.LedgerIndex) {
+		return true
+	}
+	if d.present&didBitURI != 0 && isXAddress(d.URI) {
+		return true
+	}
+	if d.present&didBitDIDDocument != 0 && isXAddress(d.DIDDocument) {
+		return true
+	}
+	if d.present&didBitData != 0 && isXAddress(d.Data) {
+		return true
+	}
+	if d.present&didBitAccount != 0 && isXAddress(d.Account) {
+		return true
+	}
+	if d.present&didBitSponsor != 0 && isXAddress(d.Sponsor) {
+		return true
+	}
+	return false
+}
+
+// validateEncode runs the checks shared by every encoder before any field is
+// serialized.
+func (d *DID) validateEncode() error {
+	if err := d.validateRequired(); err != nil {
+		return err
+	}
+	return nil
 }
 
 // Hash returns the SHAMap account-state leaf hash for this entry,

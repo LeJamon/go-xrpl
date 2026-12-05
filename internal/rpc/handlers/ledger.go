@@ -14,6 +14,7 @@ import (
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
+	"github.com/LeJamon/go-xrpl/drops"
 	ledgerheader "github.com/LeJamon/go-xrpl/internal/ledger/header"
 	ledgerselector "github.com/LeJamon/go-xrpl/internal/ledger/selector"
 	"github.com/LeJamon/go-xrpl/internal/rpc/txprojection"
@@ -437,8 +438,8 @@ type ledgerOwnerFundsAnnotator struct {
 	ledger       types.LedgerReader
 	view         types.LedgerStateView
 	reservesRead bool
-	reserveBase  uint64
-	reserveInc   uint64
+	reserveBase  drops.XRPAmount
+	reserveInc   drops.XRPAmount
 }
 
 func (a *ledgerOwnerFundsAnnotator) annotate(txEntry, txJSON map[string]any) (bool, error) {
@@ -474,7 +475,7 @@ func annotateOwnerFunds(
 	txEntry map[string]any,
 	txJSON map[string]any,
 	view types.LedgerStateView,
-	reserveBase, reserveInc uint64,
+	reserveBase, reserveInc drops.XRPAmount,
 ) (bool, error) {
 	funds, ok, err := TransactionOwnerFunds(txJSON, view, reserveBase, reserveInc)
 	if err != nil {
@@ -645,7 +646,7 @@ func buildQueueTxBody(qtx types.QueuedTxInfo, binary, expanded bool, apiVersion 
 	}
 	if binary {
 		body := map[string]any{}
-		if blob, err := binarycodec.Encode(qtx.TxJSON); err == nil {
+		if blob, err := encodeCanonicalTransaction(qtx.TxJSON); err == nil {
 			body["tx_blob"] = blob
 		}
 		if apiVersion > 1 {
@@ -722,7 +723,7 @@ func expandStoredTransaction(
 
 	if binary {
 		// Encode tx_json back to binary hex
-		txBlob, err := binarycodec.Encode(storedTx.TxJSON)
+		txBlob, err := encodeCanonicalTransaction(storedTx.TxJSON)
 		if err == nil {
 			txEntry["tx_blob"] = txBlob
 		} else {

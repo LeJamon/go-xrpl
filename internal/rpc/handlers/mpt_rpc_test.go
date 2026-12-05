@@ -153,6 +153,43 @@ func TestComputeBookChangesPreservesMaxInt64MPTVolume(t *testing.T) {
 	}
 }
 
+func TestComputeBookChangesReportsLargeMPTIOURate(t *testing.T) {
+	usd := func(value string) map[string]any {
+		return map[string]any{"currency": "USD", "issuer": "rPEPPER7kfTD9w2To4CQk6UCfuHM9c6GDY", "value": value}
+	}
+	blob, err := json.Marshal(StoredTransaction{
+		TxJSON: validBookChangesTxJSON(),
+		Meta: map[string]any{
+			"AffectedNodes": []any{
+				map[string]any{
+					"ModifiedNode": map[string]any{
+						"LedgerEntryType": "Offer",
+						"PreviousFields": map[string]any{
+							"TakerGets": map[string]any{"mpt_issuance_id": rpcMPTID, "value": "3600000000000000000"},
+							"TakerPays": usd("18"),
+						},
+						"FinalFields": map[string]any{
+							"TakerGets": map[string]any{"mpt_issuance_id": rpcMPTID, "value": "1800000000000000000"},
+							"TakerPays": usd("9"),
+						},
+					},
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	result := ComputeBookChanges(mptBookChangesLedger{blob: blob})
+	changes, ok := result["changes"].([]map[string]any)
+	require.True(t, ok)
+	require.Len(t, changes, 1)
+	require.Equal(t, "1800000000000000000", changes[0]["volume_a"])
+	require.Equal(t, "9", changes[0]["volume_b"])
+	for _, field := range []string{"high", "low", "open", "close"} {
+		require.Equal(t, "2e17", changes[0][field], field)
+	}
+}
+
 func computeMPTBookChange(t *testing.T, takerGets, takerPays string) map[string]any {
 	t.Helper()
 	const otherMPTID = "00000005AE123A8556F3CF91154711376AFB0F894F832B3D"

@@ -6,6 +6,7 @@
 package entry
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -30,6 +31,7 @@ type PermissionedDomain struct {
 	Flags               uint32
 	PreviousTxnID       string // Hash256 (uppercase hex)
 	PreviousTxnLgrSeq   uint32
+	LedgerIndex         string // Hash256 (uppercase hex)
 	Sponsor             string // AccountID (base58)
 }
 
@@ -46,6 +48,7 @@ const (
 	permissioneddomainBitFlags
 	permissioneddomainBitPreviousTxnID
 	permissioneddomainBitPreviousTxnLgrSeq
+	permissioneddomainBitLedgerIndex
 	permissioneddomainBitSponsor
 )
 
@@ -96,6 +99,13 @@ func (p *PermissionedDomain) SetPreviousTxnLgrSeq(value uint32) {
 	p.PreviousTxnLgrSeq = value
 	p.dirty = true
 	p.present |= permissioneddomainBitPreviousTxnLgrSeq
+}
+
+// SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
+func (p *PermissionedDomain) SetLedgerIndex(value string) {
+	p.LedgerIndex = value
+	p.dirty = true
+	p.present |= permissioneddomainBitLedgerIndex
 }
 
 // SetSponsor assigns Sponsor and updates its serialized presence.
@@ -242,6 +252,37 @@ func (p *PermissionedDomain) GetPreviousTxnLgrSeq() (uint32, error) {
 // SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
 func (p *PermissionedDomain) SetPreviousTxnLgrSeqValue(value uint32) {
 	p.SetPreviousTxnLgrSeq(value)
+}
+
+// HasLedgerIndex reports whether LedgerIndex is present.
+func (p *PermissionedDomain) HasLedgerIndex() bool {
+	return p != nil && p.present&permissioneddomainBitLedgerIndex != 0
+}
+
+// ClearLedgerIndex removes LedgerIndex from the serialized entry.
+func (p *PermissionedDomain) ClearLedgerIndex() {
+	if p == nil {
+		return
+	}
+	p.LedgerIndex = ""
+	p.present &^= permissioneddomainBitLedgerIndex
+	p.dirty = true
+}
+
+// GetLedgerIndex returns the typed 256-bit hash.
+func (p *PermissionedDomain) GetLedgerIndex() ([32]byte, error) {
+	var result [32]byte
+	if p == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(p.LedgerIndex, "PermissionedDomain.LedgerIndex", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetLedgerIndexValue assigns a typed 256-bit hash.
+func (p *PermissionedDomain) SetLedgerIndexValue(value [32]byte) {
+	p.SetLedgerIndex(hashValueToString(value[:]))
 }
 
 // HasSponsor reports whether Sponsor is present.
@@ -404,6 +445,9 @@ func (p *PermissionedDomain) decode(data []byte, legacy bool) error {
 			case 5:
 				p.PreviousTxnID = val
 				p.present |= permissioneddomainBitPreviousTxnID
+			case 6:
+				p.LedgerIndex = val
+				p.present |= permissioneddomainBitLedgerIndex
 			default:
 				return newErrUnknownField("PermissionedDomain", typeCode, fieldCode)
 			}
@@ -467,6 +511,9 @@ func (p *PermissionedDomain) emitAll(out map[string]any, skipDefault bool) {
 	if p.present&permissioneddomainBitFlags != 0 && !(skipDefault && p.Flags == 0) {
 		out["Flags"] = p.Flags
 	}
+	if p.present&permissioneddomainBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(p.LedgerIndex)) {
+		out["LedgerIndex"] = p.LedgerIndex
+	}
 	if p.present&permissioneddomainBitSponsor != 0 && !(skipDefault && p.Sponsor == "") {
 		out["Sponsor"] = p.Sponsor
 	}
@@ -496,6 +543,7 @@ func (p *PermissionedDomain) EmitPreviousFields(prev Entry, out map[string]any) 
 	emitIfChangedDeep(out, "AcceptedCredentials", prv.AcceptedCredentials, p.AcceptedCredentials, prv.present&permissioneddomainBitAcceptedCredentials, p.present&permissioneddomainBitAcceptedCredentials)
 	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, p.OwnerNode, prv.present&permissioneddomainBitOwnerNode, p.present&permissioneddomainBitOwnerNode)
 	emitIfChangedUint32(out, "Flags", prv.Flags, p.Flags, prv.present&permissioneddomainBitFlags, p.present&permissioneddomainBitFlags)
+	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, p.LedgerIndex, prv.present&permissioneddomainBitLedgerIndex, p.present&permissioneddomainBitLedgerIndex)
 	emitIfChangedString(out, "Sponsor", prv.Sponsor, p.Sponsor, prv.present&permissioneddomainBitSponsor, p.present&permissioneddomainBitSponsor)
 }
 
@@ -519,6 +567,9 @@ func (p *PermissionedDomain) EmitChangeOrigFields(out map[string]any) {
 	}
 	if p.present&permissioneddomainBitFlags != 0 {
 		out["Flags"] = p.Flags
+	}
+	if p.present&permissioneddomainBitLedgerIndex != 0 {
+		out["LedgerIndex"] = p.LedgerIndex
 	}
 	if p.present&permissioneddomainBitSponsor != 0 {
 		out["Sponsor"] = p.Sponsor
@@ -557,7 +608,7 @@ func (p *PermissionedDomain) PreviousTxn() (string, uint32) {
 }
 
 // ToMap returns the canonical JSON-map representation of the receiver,
-// suitable for binarycodec.EncodeBytes. Includes every present field —
+// suitable for binarycodec.EncodeDecodedFields. Includes every present field —
 // metadata-excluded fields (sMD_Never) too — plus the LedgerEntryType
 // header that every SLE blob carries.
 func (p *PermissionedDomain) ToMap() map[string]any {
@@ -585,6 +636,9 @@ func (p *PermissionedDomain) ToMap() map[string]any {
 	if p.present&permissioneddomainBitPreviousTxnLgrSeq != 0 {
 		out["PreviousTxnLgrSeq"] = p.PreviousTxnLgrSeq
 	}
+	if p.present&permissioneddomainBitLedgerIndex != 0 {
+		out["LedgerIndex"] = p.LedgerIndex
+	}
 	if p.present&permissioneddomainBitSponsor != 0 {
 		out["Sponsor"] = p.Sponsor
 	}
@@ -594,13 +648,25 @@ func (p *PermissionedDomain) ToMap() map[string]any {
 // Encode serializes the receiver to canonical XRPL binary. Legacy decode
 // aliases and non-canonical input ordering are emitted in canonical form.
 func (p *PermissionedDomain) Encode() ([]byte, error) {
-	if err := p.validateRequired(); err != nil {
+	if err := p.validateEncode(); err != nil {
 		return nil, err
 	}
-	if p.present&permissioneddomainBitAcceptedCredentials != 0 {
-		if err := validateSTArrayForEncode("AcceptedCredentials", p.AcceptedCredentials); err != nil {
-			return nil, err
-		}
+	if p.hasXAddress() {
+		return p.encodeViaMap()
+	}
+	data, err := p.appendBinary(make([]byte, 0, p.encodedSizeHint()))
+	if encodeParityCheck {
+		verifyEncodeParity(p, data, err)
+	}
+	return data, err
+}
+
+// encodeViaMap is the reference encoder: it serializes ToMap through
+// binarycodec.EncodeDecodedFields. It is kept as the differential-test oracle for the
+// direct binary writer.
+func (p *PermissionedDomain) encodeViaMap() ([]byte, error) {
+	if err := p.validateEncode(); err != nil {
+		return nil, err
 	}
 	out := p.ToMap()
 	if p.present&permissioneddomainBitPreviousTxnID == 0 {
@@ -609,7 +675,120 @@ func (p *PermissionedDomain) Encode() ([]byte, error) {
 	if p.present&permissioneddomainBitPreviousTxnLgrSeq == 0 {
 		out["PreviousTxnLgrSeq"] = uint32(0)
 	}
-	return binarycodec.EncodeBytes(out)
+	return binarycodec.EncodeDecodedFields(out)
+}
+
+// appendBinary appends the canonical binary form of the receiver to dst:
+// every present field, plus defaults for absent threading fields, in
+// (type code, field code) order.
+func (p *PermissionedDomain) appendBinary(dst []byte) ([]byte, error) {
+	var err error
+	dst = append(dst, 0x11, 0x00, 0x82)
+	if p.present&permissioneddomainBitFlags != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), p.Flags)
+	}
+	if p.present&permissioneddomainBitSequence != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x24), p.Sequence)
+	}
+	if p.present&permissioneddomainBitPreviousTxnLgrSeq != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), p.PreviousTxnLgrSeq)
+	} else {
+		dst = append(dst, 0x25, 0, 0, 0, 0)
+	}
+	if p.present&permissioneddomainBitOwnerNode != 0 {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), p.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if p.present&permissioneddomainBitPreviousTxnID != 0 {
+		if dst, err = appendHash(append(dst, 0x55), p.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	} else {
+		dst = append(append(dst, 0x55), zeroHash[:]...)
+	}
+	if p.present&permissioneddomainBitLedgerIndex != 0 {
+		if dst, err = appendHash(append(dst, 0x56), p.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if p.present&permissioneddomainBitOwner != 0 {
+		if dst, err = appendAccountID(append(dst, 0x82), p.Owner); err != nil {
+			return nil, err
+		}
+	}
+	if p.present&permissioneddomainBitSponsor != 0 {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), p.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if p.present&permissioneddomainBitAcceptedCredentials != 0 {
+		if dst, err = appendSTArray(append(dst, 0xF0, 0x1C), "AcceptedCredentials", p.AcceptedCredentials); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+// encodedSizeHint is the encoded length of the receiver, short only by the
+// nested objects and arrays it does not estimate.
+func (p *PermissionedDomain) encodedSizeHint() int {
+	size := 41
+	if p.present&permissioneddomainBitFlags != 0 {
+		size += 5
+	}
+	if p.present&permissioneddomainBitSequence != 0 {
+		size += 5
+	}
+	if p.present&permissioneddomainBitOwnerNode != 0 {
+		size += 9
+	}
+	if p.present&permissioneddomainBitLedgerIndex != 0 {
+		size += 33
+	}
+	if p.present&permissioneddomainBitOwner != 0 {
+		size += 1 + accountIDEncodedLen(p.Owner)
+	}
+	if p.present&permissioneddomainBitSponsor != 0 {
+		size += 2 + accountIDEncodedLen(p.Sponsor)
+	}
+	return size
+}
+
+// hasXAddress reports whether a present top-level string value is an
+// X-address. The map encoder rewrites those, and may add a tag field, so such
+// entries are encoded through it.
+func (p *PermissionedDomain) hasXAddress() bool {
+	if p.present&permissioneddomainBitOwnerNode != 0 && isXAddress(p.OwnerNode) {
+		return true
+	}
+	if p.present&permissioneddomainBitPreviousTxnID != 0 && isXAddress(p.PreviousTxnID) {
+		return true
+	}
+	if p.present&permissioneddomainBitLedgerIndex != 0 && isXAddress(p.LedgerIndex) {
+		return true
+	}
+	if p.present&permissioneddomainBitOwner != 0 && isXAddress(p.Owner) {
+		return true
+	}
+	if p.present&permissioneddomainBitSponsor != 0 && isXAddress(p.Sponsor) {
+		return true
+	}
+	return false
+}
+
+// validateEncode runs the checks shared by every encoder before any field is
+// serialized.
+func (p *PermissionedDomain) validateEncode() error {
+	if err := p.validateRequired(); err != nil {
+		return err
+	}
+	if p.present&permissioneddomainBitAcceptedCredentials != 0 {
+		if err := validateSTArrayForEncode("AcceptedCredentials", p.AcceptedCredentials); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Hash returns the SHAMap account-state leaf hash for this entry,

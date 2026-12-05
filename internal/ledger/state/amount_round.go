@@ -79,7 +79,8 @@ func divRoundMPT(num, den Amount, ctx NumberContext, roundUp, strict bool) int64
 	if num.IsZero() {
 		return 0
 	}
-	if ctx.MPTokensV2Enabled() {
+	// The legacy path below overflows on large MPT amounts.
+	if ctx.MPTokensV2Enabled() || ctx.FixCleanup3_5_0Enabled() {
 		resultNegative := num.IsNegative() != den.IsNegative()
 		mode := mptRoundMode(resultNegative, roundUp)
 		result := ctx.FromAmount(num, mode).DivRounded(ctx.FromAmount(den, mode), mode)
@@ -489,6 +490,33 @@ func FinalizeRoundIOUWithNumberContext(
 	return result
 }
 
+// mptOperandNumber is the Number path of mulRound and divRound for a non-MPT
+// result with an MPT operand, whose 63-bit value overflows the legacy path.
+func mptOperandNumber(v1, v2 Amount, ctx NumberContext, roundUp, divide bool) (number XRPLNumber, mode RoundingMode, resultNegative, ok bool) {
+	enabled := ctx.MPTokensV2Enabled() || divide && ctx.FixCleanup3_5_0Enabled()
+	if !enabled || !v1.IsMPT() && !v2.IsMPT() {
+		return XRPLNumber{}, RoundToNearest, false, false
+	}
+	resultNegative = v1.IsNegative() != v2.IsNegative()
+	mode = mptRoundMode(resultNegative, roundUp)
+	if divide {
+		return ctx.FromAmount(v1, mode).DivRounded(ctx.FromAmount(v2, mode), mode), mode, resultNegative, true
+	}
+	return ctx.FromAmount(v1, mode).MulRounded(ctx.FromAmount(v2, mode), mode), mode, resultNegative, true
+}
+
+func mptOperandIOUResult(number XRPLNumber, mode RoundingMode, resultNegative, roundUp bool, currency, issuer string) Amount {
+	result := Amount{iou: number.ToIOUAmountValueRounded(mode), Currency: currency, Issuer: issuer}
+	if roundUp && !resultNegative && result.IsZero() {
+		return NewIssuedAmountFromValue(MinMantissa, MinExponent, currency, issuer)
+	}
+	return result
+}
+
+func mptOperandNativeResult(number XRPLNumber, mode RoundingMode, ctx NumberContext) int64 {
+	return ctx.ToAmount(number, NewXRPAmountFromInt(0), mode).Drops()
+}
+
 func MulRoundStrictWithNumberContext(
 	v1, v2 Amount,
 	currency, issuer string,
@@ -497,6 +525,9 @@ func MulRoundStrictWithNumberContext(
 ) Amount {
 	if v1.IsZero() || v2.IsZero() {
 		return NewIssuedAmountFromValue(0, -100, currency, issuer)
+	}
+	if number, mode, negative, ok := mptOperandNumber(v1, v2, ctx, roundUp, false); ok {
+		return mptOperandIOUResult(number, mode, negative, roundUp, currency, issuer)
 	}
 	value1, offset1 := PrepareMulDivOperand(v1)
 	value2, offset2 := PrepareMulDivOperand(v2)
@@ -521,6 +552,9 @@ func MulRoundWithNumberContext(
 ) Amount {
 	if v1.IsZero() || v2.IsZero() {
 		return NewIssuedAmountFromValue(0, -100, currency, issuer)
+	}
+	if number, mode, negative, ok := mptOperandNumber(v1, v2, ctx, roundUp, false); ok {
+		return mptOperandIOUResult(number, mode, negative, roundUp, currency, issuer)
 	}
 	value1, offset1 := PrepareMulDivOperand(v1)
 	value2, offset2 := PrepareMulDivOperand(v2)
@@ -549,6 +583,9 @@ func DivRoundWithNumberContext(
 	if num.IsZero() {
 		return NewIssuedAmountFromValue(0, -100, currency, issuer)
 	}
+	if number, mode, negative, ok := mptOperandNumber(num, den, ctx, roundUp, true); ok {
+		return mptOperandIOUResult(number, mode, negative, roundUp, currency, issuer)
+	}
 	numVal, numOff := PrepareMulDivOperand(num)
 	denVal, denOff := PrepareMulDivOperand(den)
 	resultNegative := num.IsNegative() != den.IsNegative()
@@ -575,6 +612,9 @@ func DivRoundStrictWithNumberContext(
 	}
 	if num.IsZero() {
 		return NewIssuedAmountFromValue(0, -100, currency, issuer)
+	}
+	if number, mode, negative, ok := mptOperandNumber(num, den, ctx, roundUp, true); ok {
+		return mptOperandIOUResult(number, mode, negative, roundUp, currency, issuer)
 	}
 	numVal, numOff := PrepareMulDivOperand(num)
 	denVal, denOff := PrepareMulDivOperand(den)
@@ -606,6 +646,9 @@ func DivRoundNativeWithNumberContext(
 	if num.IsZero() {
 		return 0
 	}
+	if number, mode, _, ok := mptOperandNumber(num, den, ctx, roundUp, true); ok {
+		return mptOperandNativeResult(number, mode, ctx)
+	}
 	numVal, numOff := PrepareMulDivOperand(num)
 	denVal, denOff := PrepareMulDivOperand(den)
 	resultNegative := num.IsNegative() != den.IsNegative()
@@ -628,6 +671,9 @@ func MulRoundNativeWithNumberContext(
 	}
 	if v1.IsNative() && v2.IsNative() {
 		return mulNativeNative(v1.Drops(), v2.Drops())
+	}
+	if number, mode, _, ok := mptOperandNumber(v1, v2, ctx, roundUp, false); ok {
+		return mptOperandNativeResult(number, mode, ctx)
 	}
 	value1, offset1 := PrepareMulDivOperand(v1)
 	value2, offset2 := PrepareMulDivOperand(v2)
@@ -652,6 +698,9 @@ func MulRoundNativeStrictWithNumberContext(
 	if v1.IsNative() && v2.IsNative() {
 		return mulNativeNative(v1.Drops(), v2.Drops())
 	}
+	if number, mode, _, ok := mptOperandNumber(v1, v2, ctx, roundUp, false); ok {
+		return mptOperandNativeResult(number, mode, ctx)
+	}
 	value1, offset1 := PrepareMulDivOperand(v1)
 	value2, offset2 := PrepareMulDivOperand(v2)
 	resultNegative := v1.IsNegative() != v2.IsNegative()
@@ -674,6 +723,9 @@ func DivRoundNativeStrictWithNumberContext(
 	}
 	if num.IsZero() {
 		return 0
+	}
+	if number, mode, _, ok := mptOperandNumber(num, den, ctx, roundUp, true); ok {
+		return mptOperandNativeResult(number, mode, ctx)
 	}
 	numVal, numOff := PrepareMulDivOperand(num)
 	denVal, denOff := PrepareMulDivOperand(den)

@@ -16,6 +16,10 @@ type pathFindUpdateTarget struct {
 	generation uint64
 }
 
+func (s *PathFindSession) validate(view types.LedgerStateView) *rpcerrors.RpcError {
+	return handlers.ValidatePathFindAccounts(view, s.srcAccount, s.dstAccount, s.dstAmount, s.convertAll, "path_find")
+}
+
 func (ws *WebSocketServer) executePathFind(wsConn *websocketConnection, ctx *types.RpcContext, cmd types.WebSocketCommand) (any, *rpcerrors.RpcError) {
 	if rpcErr := handlers.RequirePathSearch(ctx); rpcErr != nil {
 		return nil, rpcErr
@@ -68,6 +72,9 @@ func (ws *WebSocketServer) executePathFindCreate(wsConn *websocketConnection, ct
 		return nil, rpcerrors.NewRpcError(rpcerrors.RpcNO_CURRENT, "noCurrent", "noCurrent",
 			"No closed ledger available")
 	}
+	if rpcErr := session.validate(view); rpcErr != nil {
+		return nil, rpcErr
+	}
 
 	event := session.Execute(view, false)
 
@@ -85,7 +92,7 @@ func (ws *WebSocketServer) executePathFindClose(wsConn *websocketConnection, _ *
 		return nil, rpcerrors.RpcErrorNoPathRequest()
 	}
 
-	return session.Close(), nil
+	return pathFindCommandResult(session.Close())
 }
 
 // executePathFindStatus returns the current status of the active pathfinding session.
@@ -98,7 +105,18 @@ func (ws *WebSocketServer) executePathFindStatus(wsConn *websocketConnection, _ 
 		return nil, rpcerrors.RpcErrorNoPathRequest()
 	}
 
-	return session.Status(), nil
+	return pathFindCommandResult(session.Status())
+}
+
+func pathFindCommandResult(event *PathFindEvent) (any, *rpcerrors.RpcError) {
+	err := event.rpcErr
+	if err == nil {
+		return event, nil
+	}
+	if event.Closed {
+		err = err.WithExtra(map[string]any{"closed": true})
+	}
+	return nil, err
 }
 
 // UpdatePathFindSessions snapshots active sessions and queues one bounded,

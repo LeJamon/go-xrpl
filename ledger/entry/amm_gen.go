@@ -6,6 +6,7 @@
 package entry
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -34,6 +35,7 @@ type AMM struct {
 	Flags             uint32
 	PreviousTxnID     string // Hash256 (uppercase hex)
 	PreviousTxnLgrSeq uint32
+	LedgerIndex       string // Hash256 (uppercase hex)
 	Sponsor           string // AccountID (base58)
 }
 
@@ -54,6 +56,7 @@ const (
 	ammBitFlags
 	ammBitPreviousTxnID
 	ammBitPreviousTxnLgrSeq
+	ammBitLedgerIndex
 	ammBitSponsor
 )
 
@@ -136,6 +139,13 @@ func (a *AMM) SetPreviousTxnLgrSeq(value uint32) {
 	a.PreviousTxnLgrSeq = value
 	a.dirty = true
 	a.present |= ammBitPreviousTxnLgrSeq
+}
+
+// SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
+func (a *AMM) SetLedgerIndex(value string) {
+	a.LedgerIndex = value
+	a.dirty = true
+	a.present |= ammBitLedgerIndex
 }
 
 // SetSponsor assigns Sponsor and updates its serialized presence.
@@ -429,6 +439,37 @@ func (a *AMM) SetPreviousTxnLgrSeqValue(value uint32) {
 	a.SetPreviousTxnLgrSeq(value)
 }
 
+// HasLedgerIndex reports whether LedgerIndex is present.
+func (a *AMM) HasLedgerIndex() bool {
+	return a != nil && a.present&ammBitLedgerIndex != 0
+}
+
+// ClearLedgerIndex removes LedgerIndex from the serialized entry.
+func (a *AMM) ClearLedgerIndex() {
+	if a == nil {
+		return
+	}
+	a.LedgerIndex = ""
+	a.present &^= ammBitLedgerIndex
+	a.dirty = true
+}
+
+// GetLedgerIndex returns the typed 256-bit hash.
+func (a *AMM) GetLedgerIndex() ([32]byte, error) {
+	var result [32]byte
+	if a == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(a.LedgerIndex, "AMM.LedgerIndex", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetLedgerIndexValue assigns a typed 256-bit hash.
+func (a *AMM) SetLedgerIndexValue(value [32]byte) {
+	a.SetLedgerIndex(hashValueToString(value[:]))
+}
+
 // HasSponsor reports whether Sponsor is present.
 func (a *AMM) HasSponsor() bool {
 	return a != nil && a.present&ammBitSponsor != 0
@@ -592,6 +633,9 @@ func (a *AMM) decode(data []byte, legacy bool) error {
 			case 5:
 				a.PreviousTxnID = val
 				a.present |= ammBitPreviousTxnID
+			case 6:
+				a.LedgerIndex = val
+				a.present |= ammBitLedgerIndex
 			default:
 				return newErrUnknownField("AMM", typeCode, fieldCode)
 			}
@@ -706,6 +750,9 @@ func (a *AMM) emitAll(out map[string]any, skipDefault bool) {
 	if a.present&ammBitFlags != 0 && !(skipDefault && a.Flags == 0) {
 		out["Flags"] = a.Flags
 	}
+	if a.present&ammBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(a.LedgerIndex)) {
+		out["LedgerIndex"] = a.LedgerIndex
+	}
 	if a.present&ammBitSponsor != 0 && !(skipDefault && a.Sponsor == "") {
 		out["Sponsor"] = a.Sponsor
 	}
@@ -739,6 +786,7 @@ func (a *AMM) EmitPreviousFields(prev Entry, out map[string]any) {
 	emitIfChangedDeep(out, "Asset2", prv.Asset2, a.Asset2, prv.present&ammBitAsset2, a.present&ammBitAsset2)
 	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, a.OwnerNode, prv.present&ammBitOwnerNode, a.present&ammBitOwnerNode)
 	emitIfChangedUint32(out, "Flags", prv.Flags, a.Flags, prv.present&ammBitFlags, a.present&ammBitFlags)
+	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, a.LedgerIndex, prv.present&ammBitLedgerIndex, a.present&ammBitLedgerIndex)
 	emitIfChangedString(out, "Sponsor", prv.Sponsor, a.Sponsor, prv.present&ammBitSponsor, a.present&ammBitSponsor)
 }
 
@@ -774,6 +822,9 @@ func (a *AMM) EmitChangeOrigFields(out map[string]any) {
 	}
 	if a.present&ammBitFlags != 0 {
 		out["Flags"] = a.Flags
+	}
+	if a.present&ammBitLedgerIndex != 0 {
+		out["LedgerIndex"] = a.LedgerIndex
 	}
 	if a.present&ammBitSponsor != 0 {
 		out["Sponsor"] = a.Sponsor
@@ -812,7 +863,7 @@ func (a *AMM) PreviousTxn() (string, uint32) {
 }
 
 // ToMap returns the canonical JSON-map representation of the receiver,
-// suitable for binarycodec.EncodeBytes. Includes every present field —
+// suitable for binarycodec.EncodeDecodedFields. Includes every present field —
 // metadata-excluded fields (sMD_Never) too — plus the LedgerEntryType
 // header that every SLE blob carries.
 func (a *AMM) ToMap() map[string]any {
@@ -852,6 +903,9 @@ func (a *AMM) ToMap() map[string]any {
 	if a.present&ammBitPreviousTxnLgrSeq != 0 {
 		out["PreviousTxnLgrSeq"] = a.PreviousTxnLgrSeq
 	}
+	if a.present&ammBitLedgerIndex != 0 {
+		out["LedgerIndex"] = a.LedgerIndex
+	}
 	if a.present&ammBitSponsor != 0 {
 		out["Sponsor"] = a.Sponsor
 	}
@@ -861,21 +915,188 @@ func (a *AMM) ToMap() map[string]any {
 // Encode serializes the receiver to canonical XRPL binary. Legacy decode
 // aliases and non-canonical input ordering are emitted in canonical form.
 func (a *AMM) Encode() ([]byte, error) {
-	if err := a.validateRequired(); err != nil {
+	if err := a.validateEncode(); err != nil {
 		return nil, err
 	}
-	if a.present&ammBitVoteSlots != 0 {
-		if err := validateSTArrayForEncode("VoteSlots", a.VoteSlots); err != nil {
+	if a.hasXAddress() {
+		return a.encodeViaMap()
+	}
+	data, err := a.appendBinary(make([]byte, 0, a.encodedSizeHint()))
+	if encodeParityCheck {
+		verifyEncodeParity(a, data, err)
+	}
+	return data, err
+}
+
+// encodeViaMap is the reference encoder: it serializes ToMap through
+// binarycodec.EncodeDecodedFields. It is kept as the differential-test oracle for the
+// direct binary writer.
+func (a *AMM) encodeViaMap() ([]byte, error) {
+	if err := a.validateEncode(); err != nil {
+		return nil, err
+	}
+	out := a.ToMap()
+	return binarycodec.EncodeDecodedFields(out)
+}
+
+// appendBinary appends the canonical binary form of the receiver to dst:
+// every present field, plus defaults for absent threading fields, in
+// (type code, field code) order.
+func (a *AMM) appendBinary(dst []byte) ([]byte, error) {
+	var err error
+	dst = append(dst, 0x11, 0x00, 0x79)
+	if a.present&ammBitTradingFee != 0 {
+		if dst, err = appendUInt16(append(dst, 0x15), a.TradingFee); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&ammBitFlags != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), a.Flags)
+	}
+	if a.present&ammBitPreviousTxnLgrSeq != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), a.PreviousTxnLgrSeq)
+	}
+	if a.present&ammBitOwnerNode != 0 {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), a.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&ammBitPreviousTxnID != 0 {
+		if dst, err = appendHash(append(dst, 0x55), a.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&ammBitLedgerIndex != 0 {
+		if dst, err = appendHash(append(dst, 0x56), a.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&ammBitLPTokenBalance != 0 {
+		if dst, err = appendAmount(append(dst, 0x60, 0x1F), a.LPTokenBalance); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&ammBitAccount != 0 {
+		if dst, err = appendAccountID(append(dst, 0x81), a.Account); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&ammBitSponsor != 0 {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), a.Sponsor); err != nil {
 			return nil, err
 		}
 	}
 	if a.present&ammBitAuctionSlot != 0 {
-		if err := validateInnerObjectForEncode("AuctionSlot", a.AuctionSlot); err != nil {
+		if dst, err = appendInnerObjectField(dst, "AuctionSlot", a.AuctionSlot); err != nil {
 			return nil, err
 		}
 	}
-	out := a.ToMap()
-	return binarycodec.EncodeBytes(out)
+	if a.present&ammBitVoteSlots != 0 {
+		if dst, err = appendSTArray(append(dst, 0xFC), "VoteSlots", a.VoteSlots); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&ammBitAsset != 0 {
+		if dst, err = appendCodecValue(append(dst, 0x03, 0x18), "Issue", a.Asset); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&ammBitAsset2 != 0 {
+		if dst, err = appendCodecValue(append(dst, 0x04, 0x18), "Issue", a.Asset2); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+// encodedSizeHint is the encoded length of the receiver, short only by the
+// nested objects and arrays it does not estimate.
+func (a *AMM) encodedSizeHint() int {
+	size := 3
+	if a.present&ammBitTradingFee != 0 {
+		size += 3
+	}
+	if a.present&ammBitFlags != 0 {
+		size += 5
+	}
+	if a.present&ammBitPreviousTxnLgrSeq != 0 {
+		size += 5
+	}
+	if a.present&ammBitOwnerNode != 0 {
+		size += 9
+	}
+	if a.present&ammBitPreviousTxnID != 0 {
+		size += 33
+	}
+	if a.present&ammBitLedgerIndex != 0 {
+		size += 33
+	}
+	if a.present&ammBitLPTokenBalance != 0 {
+		size += 2 + amountEncodedLen(a.LPTokenBalance)
+	}
+	if a.present&ammBitAccount != 0 {
+		size += 1 + accountIDEncodedLen(a.Account)
+	}
+	if a.present&ammBitSponsor != 0 {
+		size += 2 + accountIDEncodedLen(a.Sponsor)
+	}
+	if a.present&ammBitAsset != 0 {
+		size += 46
+	}
+	if a.present&ammBitAsset2 != 0 {
+		size += 46
+	}
+	return size
+}
+
+// hasXAddress reports whether a present top-level string value is an
+// X-address. The map encoder rewrites those, and may add a tag field, so such
+// entries are encoded through it.
+func (a *AMM) hasXAddress() bool {
+	if a.present&ammBitOwnerNode != 0 && isXAddress(a.OwnerNode) {
+		return true
+	}
+	if a.present&ammBitPreviousTxnID != 0 && isXAddress(a.PreviousTxnID) {
+		return true
+	}
+	if a.present&ammBitLedgerIndex != 0 && isXAddress(a.LedgerIndex) {
+		return true
+	}
+	if a.present&ammBitLPTokenBalance != 0 && isXAddressValue(a.LPTokenBalance) {
+		return true
+	}
+	if a.present&ammBitAccount != 0 && isXAddress(a.Account) {
+		return true
+	}
+	if a.present&ammBitSponsor != 0 && isXAddress(a.Sponsor) {
+		return true
+	}
+	if a.present&ammBitAsset != 0 && isXAddressValue(a.Asset) {
+		return true
+	}
+	if a.present&ammBitAsset2 != 0 && isXAddressValue(a.Asset2) {
+		return true
+	}
+	return false
+}
+
+// validateEncode runs the checks shared by every encoder before any field is
+// serialized.
+func (a *AMM) validateEncode() error {
+	if err := a.validateRequired(); err != nil {
+		return err
+	}
+	if a.present&ammBitVoteSlots != 0 {
+		if err := validateSTArrayForEncode("VoteSlots", a.VoteSlots); err != nil {
+			return err
+		}
+	}
+	if a.present&ammBitAuctionSlot != 0 {
+		if err := validateInnerObjectForEncode("AuctionSlot", a.AuctionSlot); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Hash returns the SHAMap account-state leaf hash for this entry,

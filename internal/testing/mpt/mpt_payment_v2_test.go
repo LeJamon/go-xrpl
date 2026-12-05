@@ -208,9 +208,11 @@ func TestMPTPaymentV2TransferFeeRounding(t *testing.T) {
 	for _, test := range []struct {
 		name      string
 		v2        bool
+		fixed     bool
 		delivered int64
 	}{
 		{name: "V1", v2: false, delivered: 82},
+		{name: "V1 fixCleanup3_5_0", v2: false, fixed: true, delivered: 81},
 		{name: "V2", v2: true, delivered: 81},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -221,6 +223,14 @@ func TestMPTPaymentV2TransferFeeRounding(t *testing.T) {
 				mpt.TfMPTCanTransfer,
 				&transferFee,
 			)
+			if !test.v2 {
+				if test.fixed {
+					fixture.env.EnableFeature("fixCleanup3_5_0")
+				} else {
+					fixture.env.DisableFeature("fixCleanup3_5_0")
+				}
+				fixture.env.Close()
+			}
 			fixture.token.Pay(fixture.issuer, fixture.holder, 1_000)
 
 			result := fixture.env.Submit(

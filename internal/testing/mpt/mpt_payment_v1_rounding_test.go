@@ -10,21 +10,34 @@ import (
 
 func TestMPTPaymentV1TransferFeePrecisionBoundary(t *testing.T) {
 	const amount int64 = 10_000_000_000_000_001
-	const requiredSource int64 = 11_000_000_000_000_000
+	const legacySource int64 = 11_000_000_000_000_000
+	const fixedSource int64 = 11_000_000_000_000_002
 
 	for _, test := range []struct {
 		name    string
+		fixed   bool
 		sendMax int64
 		wantTER string
 	}{
-		{name: "rounded source amount succeeds", sendMax: requiredSource, wantTER: jtx.TesSUCCESS},
-		{name: "one unit below rounded source amount fails", sendMax: requiredSource - 1, wantTER: jtx.TecPATH_PARTIAL},
+		{name: "rounded source amount succeeds", sendMax: legacySource, wantTER: jtx.TesSUCCESS},
+		{name: "one unit below rounded source amount fails", sendMax: legacySource - 1, wantTER: jtx.TecPATH_PARTIAL},
+		{name: "fixCleanup3_5_0 exact cost succeeds", fixed: true, sendMax: fixedSource, wantTER: jtx.TesSUCCESS},
+		{name: "fixCleanup3_5_0 one unit below exact cost fails", fixed: true, sendMax: fixedSource - 1, wantTER: jtx.TecPATH_PARTIAL},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			requiredSource := legacySource
+			if test.fixed {
+				requiredSource = fixedSource
+			}
 			env := jtx.NewTestEnv(t)
 			env.DisableFeature("MPTokensV2")
 			env.DisableFeature("SingleAssetVault")
 			env.DisableFeature("LendingProtocol")
+			if test.fixed {
+				env.EnableFeature("fixCleanup3_5_0")
+			} else {
+				env.DisableFeature("fixCleanup3_5_0")
+			}
 			env.Close()
 
 			issuer := jtx.NewAccount("issuer")

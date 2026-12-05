@@ -6,6 +6,7 @@
 package entry
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -33,6 +34,7 @@ type Sponsorship struct {
 	OwnerNode           string // UInt64 (lowercase hex, no leading zeros)
 	SponseeNode         string // UInt64 (lowercase hex, no leading zeros)
 	Flags               uint32
+	LedgerIndex         string // Hash256 (uppercase hex)
 	Sponsor             string // AccountID (base58)
 }
 
@@ -52,6 +54,7 @@ const (
 	sponsorshipBitOwnerNode
 	sponsorshipBitSponseeNode
 	sponsorshipBitFlags
+	sponsorshipBitLedgerIndex
 	sponsorshipBitSponsor
 )
 
@@ -127,6 +130,13 @@ func (s *Sponsorship) SetFlags(value uint32) {
 	s.Flags = value
 	s.dirty = true
 	s.present |= sponsorshipBitFlags
+}
+
+// SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
+func (s *Sponsorship) SetLedgerIndex(value string) {
+	s.LedgerIndex = value
+	s.dirty = true
+	s.present |= sponsorshipBitLedgerIndex
 }
 
 // SetSponsor assigns Sponsor and updates its serialized presence.
@@ -369,6 +379,37 @@ func (s *Sponsorship) SetFlagsValue(value uint32) {
 	s.SetFlags(value)
 }
 
+// HasLedgerIndex reports whether LedgerIndex is present.
+func (s *Sponsorship) HasLedgerIndex() bool {
+	return s != nil && s.present&sponsorshipBitLedgerIndex != 0
+}
+
+// ClearLedgerIndex removes LedgerIndex from the serialized entry.
+func (s *Sponsorship) ClearLedgerIndex() {
+	if s == nil {
+		return
+	}
+	s.LedgerIndex = ""
+	s.present &^= sponsorshipBitLedgerIndex
+	s.dirty = true
+}
+
+// GetLedgerIndex returns the typed 256-bit hash.
+func (s *Sponsorship) GetLedgerIndex() ([32]byte, error) {
+	var result [32]byte
+	if s == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(s.LedgerIndex, "Sponsorship.LedgerIndex", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetLedgerIndexValue assigns a typed 256-bit hash.
+func (s *Sponsorship) SetLedgerIndexValue(value [32]byte) {
+	s.SetLedgerIndex(hashValueToString(value[:]))
+}
+
 // HasSponsor reports whether Sponsor is present.
 func (s *Sponsorship) HasSponsor() bool {
 	return s != nil && s.present&sponsorshipBitSponsor != 0
@@ -539,6 +580,9 @@ func (s *Sponsorship) decode(data []byte, legacy bool) error {
 			case 5:
 				s.PreviousTxnID = val
 				s.present |= sponsorshipBitPreviousTxnID
+			case 6:
+				s.LedgerIndex = val
+				s.present |= sponsorshipBitLedgerIndex
 			default:
 				return newErrUnknownField("Sponsorship", typeCode, fieldCode)
 			}
@@ -617,6 +661,9 @@ func (s *Sponsorship) emitAll(out map[string]any, skipDefault bool) {
 	if s.present&sponsorshipBitFlags != 0 && !(skipDefault && s.Flags == 0) {
 		out["Flags"] = s.Flags
 	}
+	if s.present&sponsorshipBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(s.LedgerIndex)) {
+		out["LedgerIndex"] = s.LedgerIndex
+	}
 	if s.present&sponsorshipBitSponsor != 0 && !(skipDefault && s.Sponsor == "") {
 		out["Sponsor"] = s.Sponsor
 	}
@@ -649,6 +696,7 @@ func (s *Sponsorship) EmitPreviousFields(prev Entry, out map[string]any) {
 	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, s.OwnerNode, prv.present&sponsorshipBitOwnerNode, s.present&sponsorshipBitOwnerNode)
 	emitIfChangedString(out, "SponseeNode", prv.SponseeNode, s.SponseeNode, prv.present&sponsorshipBitSponseeNode, s.present&sponsorshipBitSponseeNode)
 	emitIfChangedUint32(out, "Flags", prv.Flags, s.Flags, prv.present&sponsorshipBitFlags, s.present&sponsorshipBitFlags)
+	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, s.LedgerIndex, prv.present&sponsorshipBitLedgerIndex, s.present&sponsorshipBitLedgerIndex)
 	emitIfChangedString(out, "Sponsor", prv.Sponsor, s.Sponsor, prv.present&sponsorshipBitSponsor, s.present&sponsorshipBitSponsor)
 }
 
@@ -681,6 +729,9 @@ func (s *Sponsorship) EmitChangeOrigFields(out map[string]any) {
 	}
 	if s.present&sponsorshipBitFlags != 0 {
 		out["Flags"] = s.Flags
+	}
+	if s.present&sponsorshipBitLedgerIndex != 0 {
+		out["LedgerIndex"] = s.LedgerIndex
 	}
 	if s.present&sponsorshipBitSponsor != 0 {
 		out["Sponsor"] = s.Sponsor
@@ -719,7 +770,7 @@ func (s *Sponsorship) PreviousTxn() (string, uint32) {
 }
 
 // ToMap returns the canonical JSON-map representation of the receiver,
-// suitable for binarycodec.EncodeBytes. Includes every present field —
+// suitable for binarycodec.EncodeDecodedFields. Includes every present field —
 // metadata-excluded fields (sMD_Never) too — plus the LedgerEntryType
 // header that every SLE blob carries.
 func (s *Sponsorship) ToMap() map[string]any {
@@ -756,6 +807,9 @@ func (s *Sponsorship) ToMap() map[string]any {
 	if s.present&sponsorshipBitFlags != 0 {
 		out["Flags"] = s.Flags
 	}
+	if s.present&sponsorshipBitLedgerIndex != 0 {
+		out["LedgerIndex"] = s.LedgerIndex
+	}
 	if s.present&sponsorshipBitSponsor != 0 {
 		out["Sponsor"] = s.Sponsor
 	}
@@ -765,7 +819,24 @@ func (s *Sponsorship) ToMap() map[string]any {
 // Encode serializes the receiver to canonical XRPL binary. Legacy decode
 // aliases and non-canonical input ordering are emitted in canonical form.
 func (s *Sponsorship) Encode() ([]byte, error) {
-	if err := s.validateRequired(); err != nil {
+	if err := s.validateEncode(); err != nil {
+		return nil, err
+	}
+	if s.hasXAddress() {
+		return s.encodeViaMap()
+	}
+	data, err := s.appendBinary(make([]byte, 0, s.encodedSizeHint()))
+	if encodeParityCheck {
+		verifyEncodeParity(s, data, err)
+	}
+	return data, err
+}
+
+// encodeViaMap is the reference encoder: it serializes ToMap through
+// binarycodec.EncodeDecodedFields. It is kept as the differential-test oracle for the
+// direct binary writer.
+func (s *Sponsorship) encodeViaMap() ([]byte, error) {
+	if err := s.validateEncode(); err != nil {
 		return nil, err
 	}
 	out := s.ToMap()
@@ -775,7 +846,154 @@ func (s *Sponsorship) Encode() ([]byte, error) {
 	if s.present&sponsorshipBitPreviousTxnLgrSeq == 0 {
 		out["PreviousTxnLgrSeq"] = uint32(0)
 	}
-	return binarycodec.EncodeBytes(out)
+	return binarycodec.EncodeDecodedFields(out)
+}
+
+// appendBinary appends the canonical binary form of the receiver to dst:
+// every present field, plus defaults for absent threading fields, in
+// (type code, field code) order.
+func (s *Sponsorship) appendBinary(dst []byte) ([]byte, error) {
+	var err error
+	dst = append(dst, 0x11, 0x00, 0x90)
+	if s.present&sponsorshipBitFlags != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), s.Flags)
+	}
+	if s.present&sponsorshipBitPreviousTxnLgrSeq != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), s.PreviousTxnLgrSeq)
+	} else {
+		dst = append(dst, 0x25, 0, 0, 0, 0)
+	}
+	if s.present&sponsorshipBitRemainingOwnerCount != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x49), s.RemainingOwnerCount)
+	}
+	if s.present&sponsorshipBitOwnerNode != 0 {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), s.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if s.present&sponsorshipBitSponseeNode != 0 {
+		if dst, err = appendUInt64Hex(append(dst, 0x30, 0x21), s.SponseeNode); err != nil {
+			return nil, err
+		}
+	}
+	if s.present&sponsorshipBitPreviousTxnID != 0 {
+		if dst, err = appendHash(append(dst, 0x55), s.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	} else {
+		dst = append(append(dst, 0x55), zeroHash[:]...)
+	}
+	if s.present&sponsorshipBitLedgerIndex != 0 {
+		if dst, err = appendHash(append(dst, 0x56), s.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if s.present&sponsorshipBitFeeAmount != 0 {
+		if dst, err = appendAmount(append(dst, 0x60, 0x20), s.FeeAmount); err != nil {
+			return nil, err
+		}
+	}
+	if s.present&sponsorshipBitMaxFee != 0 {
+		if dst, err = appendAmount(append(dst, 0x60, 0x21), s.MaxFee); err != nil {
+			return nil, err
+		}
+	}
+	if s.present&sponsorshipBitOwner != 0 {
+		if dst, err = appendAccountID(append(dst, 0x82), s.Owner); err != nil {
+			return nil, err
+		}
+	}
+	if s.present&sponsorshipBitSponsor != 0 {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), s.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if s.present&sponsorshipBitSponsee != 0 {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1F), s.Sponsee); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+// encodedSizeHint is the encoded length of the receiver, short only by the
+// nested objects and arrays it does not estimate.
+func (s *Sponsorship) encodedSizeHint() int {
+	size := 41
+	if s.present&sponsorshipBitFlags != 0 {
+		size += 5
+	}
+	if s.present&sponsorshipBitRemainingOwnerCount != 0 {
+		size += 6
+	}
+	if s.present&sponsorshipBitOwnerNode != 0 {
+		size += 9
+	}
+	if s.present&sponsorshipBitSponseeNode != 0 {
+		size += 10
+	}
+	if s.present&sponsorshipBitLedgerIndex != 0 {
+		size += 33
+	}
+	if s.present&sponsorshipBitFeeAmount != 0 {
+		size += 2 + amountEncodedLen(s.FeeAmount)
+	}
+	if s.present&sponsorshipBitMaxFee != 0 {
+		size += 2 + amountEncodedLen(s.MaxFee)
+	}
+	if s.present&sponsorshipBitOwner != 0 {
+		size += 1 + accountIDEncodedLen(s.Owner)
+	}
+	if s.present&sponsorshipBitSponsor != 0 {
+		size += 2 + accountIDEncodedLen(s.Sponsor)
+	}
+	if s.present&sponsorshipBitSponsee != 0 {
+		size += 2 + accountIDEncodedLen(s.Sponsee)
+	}
+	return size
+}
+
+// hasXAddress reports whether a present top-level string value is an
+// X-address. The map encoder rewrites those, and may add a tag field, so such
+// entries are encoded through it.
+func (s *Sponsorship) hasXAddress() bool {
+	if s.present&sponsorshipBitOwnerNode != 0 && isXAddress(s.OwnerNode) {
+		return true
+	}
+	if s.present&sponsorshipBitSponseeNode != 0 && isXAddress(s.SponseeNode) {
+		return true
+	}
+	if s.present&sponsorshipBitPreviousTxnID != 0 && isXAddress(s.PreviousTxnID) {
+		return true
+	}
+	if s.present&sponsorshipBitLedgerIndex != 0 && isXAddress(s.LedgerIndex) {
+		return true
+	}
+	if s.present&sponsorshipBitFeeAmount != 0 && isXAddressValue(s.FeeAmount) {
+		return true
+	}
+	if s.present&sponsorshipBitMaxFee != 0 && isXAddressValue(s.MaxFee) {
+		return true
+	}
+	if s.present&sponsorshipBitOwner != 0 && isXAddress(s.Owner) {
+		return true
+	}
+	if s.present&sponsorshipBitSponsor != 0 && isXAddress(s.Sponsor) {
+		return true
+	}
+	if s.present&sponsorshipBitSponsee != 0 && isXAddress(s.Sponsee) {
+		return true
+	}
+	return false
+}
+
+// validateEncode runs the checks shared by every encoder before any field is
+// serialized.
+func (s *Sponsorship) validateEncode() error {
+	if err := s.validateRequired(); err != nil {
+		return err
+	}
+	return nil
 }
 
 // Hash returns the SHAMap account-state leaf hash for this entry,

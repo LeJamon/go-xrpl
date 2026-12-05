@@ -14,6 +14,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	"github.com/LeJamon/go-xrpl/internal/tx"
 )
 
 // BookChangesMethod handles the book_changes RPC method.
@@ -288,7 +289,7 @@ func accumulateBookChanges(changes map[string]*bookChange, txJSON, metadata map[
 		if second.IsZero() {
 			continue
 		}
-		rate := state.DivideNoIssue(first, second)
+		rate := state.DivideNoIssueWithNumberContext(first, second, tx.NumberContextForRules(nil))
 		if first.IsNegative() {
 			first = first.Negate()
 		}

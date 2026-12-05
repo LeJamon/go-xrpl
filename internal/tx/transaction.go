@@ -10,6 +10,7 @@ import (
 	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/keylet"
 )
 
 // Common errors
@@ -84,6 +85,10 @@ type RulesAwarePreflighter interface {
 	PreflightWithRules(rules *amendment.Rules) error
 }
 
+type FlagsAwarePreflighter interface {
+	PreflightWithFlags(rules *amendment.Rules, flags ApplyFlags) error
+}
+
 // ExtraFeaturesChecker is implemented by transaction types with an amendment
 // gate that rippled evaluates in T::checkExtraFeatures — which runs in
 // invokePreflight BEFORE preflight1's common checks (flags mask, NetworkID,
@@ -156,10 +161,12 @@ type PreclaimerWithError interface {
 	PreclaimWithError(view ReadOnlyLedgerView, config EngineConfig) (ter.Result, error)
 }
 
-// BadCurrency is the currency code that may not name a non-native (issued)
-// amount: the ISO code "XRP" collides with the native asset.
-// Reference: rippled protocol/UintTypes.cpp badCurrency()
-const BadCurrency = "XRP"
+// IsBadCurrency reports whether currency is the reserved 160-bit code that may
+// not name an issued amount: the ISO code "XRP", which collides with the native
+// asset. The binary codec renders it as 40-char hex; "XRP" is its JSON spelling.
+func IsBadCurrency(currency string) bool {
+	return currency == "XRP" || keylet.CurrencyBytes(currency) == keylet.BadCurrency()
+}
 
 // BatchFeeCalculator is implemented by transaction types that need custom minimum fee calculation.
 // Used by Batch transactions which require a higher fee based on inner tx count and signers.
@@ -211,6 +218,13 @@ type BatchSignatureVerifier interface {
 // whose consent is required in addition to the initiator's authorization.
 type CounterpartyProvider interface {
 	GetCounterparty() string
+}
+
+// CounterSigner is implemented by transactions whose CounterpartySignature must
+// be authorised against an account resolved from the ledger. ok is false when
+// no counter-signing account can be resolved.
+type CounterSigner interface {
+	CounterSigner(view ReadOnlyLedgerView) (account string, ok bool, err error)
 }
 
 // Amount is an alias for state.Amount — represents either XRP (as drops int64) or an issued currency amount
@@ -425,8 +439,9 @@ type Common struct {
 	TransactionType string `json:"TransactionType"`
 
 	// Fee in drops (required for signing, optional for submission)
-	Fee    string `json:"Fee,omitempty"`
-	rawFee *binarytypes.RawXRPAmount
+	Fee             string `json:"Fee,omitempty"`
+	rawFee          *binarytypes.RawXRPAmount
+	rawNonnativeFee map[string]any
 
 	// Sequence number (required unless using TicketSequence)
 	Sequence *uint32 `json:"Sequence,omitempty"`
@@ -489,8 +504,7 @@ type Common struct {
 	txIDCached bool
 
 	// preflightedRules records the amendment rules under which this
-	// transaction's non-signature structural preflight last succeeded. This stage
-	// is a pure function of the transaction fields and the active rules, so when
+	// transaction's cacheable structural preflight last succeeded. When
 	// the engine re-preflights the same parsed transaction under identical rules —
 	// as the open-ledger apply strand does, preflighting once in TxQ.Apply and
 	// again in Engine.Apply under modifyMu — the second run skips the repeat.
@@ -548,6 +562,17 @@ func (c *Common) SignatureCacheLegacyRole(rules *amendment.Rules) bool {
 // SetPresentFields sets the map of fields that were present in the original parsed data.
 func (c *Common) SetPresentFields(fields map[string]bool) {
 	c.PresentFields = fields
+}
+
+func (c *Common) setRawNonnativeFee(value map[string]any) {
+	c.rawNonnativeFee = cloneTransactionFieldValue(value).(map[string]any)
+	c.Fee = ""
+}
+
+// HasRawNonnativeFee reports whether the decoded fee is still the preserved
+// non-native amount. Updating Fee to a native value disables the marker.
+func (c *Common) HasRawNonnativeFee() bool {
+	return c.rawNonnativeFee != nil && c.Fee == ""
 }
 
 // GetRawBytes returns the retained canonical serialized bytes.
@@ -685,7 +710,9 @@ func (c *Common) ToMap() map[string]any {
 		"TransactionType": c.TransactionType,
 	}
 
-	if c.Fee != "" {
+	if c.HasRawNonnativeFee() {
+		m["Fee"] = cloneTransactionFieldValue(c.rawNonnativeFee)
+	} else if c.Fee != "" {
 		if c.rawFee != nil && c.Fee == rawXRPAmountDecimal(*c.rawFee) {
 			m["Fee"] = *c.rawFee
 		} else {

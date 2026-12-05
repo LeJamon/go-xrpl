@@ -6,6 +6,7 @@
 package entry
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -30,6 +31,7 @@ type TransactionProposal struct {
 	Expiration          uint32
 	OwnerNode           string // UInt64 (lowercase hex, no leading zeros)
 	Flags               uint32
+	LedgerIndex         string // Hash256 (uppercase hex)
 	Sponsor             string // AccountID (base58)
 }
 
@@ -46,6 +48,7 @@ const (
 	transactionproposalBitExpiration
 	transactionproposalBitOwnerNode
 	transactionproposalBitFlags
+	transactionproposalBitLedgerIndex
 	transactionproposalBitSponsor
 )
 
@@ -96,6 +99,13 @@ func (t *TransactionProposal) SetFlags(value uint32) {
 	t.Flags = value
 	t.dirty = true
 	t.present |= transactionproposalBitFlags
+}
+
+// SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
+func (t *TransactionProposal) SetLedgerIndex(value string) {
+	t.LedgerIndex = value
+	t.dirty = true
+	t.present |= transactionproposalBitLedgerIndex
 }
 
 // SetSponsor assigns Sponsor and updates its serialized presence.
@@ -224,6 +234,37 @@ func (t *TransactionProposal) GetFlags() (uint32, error) {
 // SetFlagsValue assigns a typed UInt32 value.
 func (t *TransactionProposal) SetFlagsValue(value uint32) {
 	t.SetFlags(value)
+}
+
+// HasLedgerIndex reports whether LedgerIndex is present.
+func (t *TransactionProposal) HasLedgerIndex() bool {
+	return t != nil && t.present&transactionproposalBitLedgerIndex != 0
+}
+
+// ClearLedgerIndex removes LedgerIndex from the serialized entry.
+func (t *TransactionProposal) ClearLedgerIndex() {
+	if t == nil {
+		return
+	}
+	t.LedgerIndex = ""
+	t.present &^= transactionproposalBitLedgerIndex
+	t.dirty = true
+}
+
+// GetLedgerIndex returns the typed 256-bit hash.
+func (t *TransactionProposal) GetLedgerIndex() ([32]byte, error) {
+	var result [32]byte
+	if t == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(t.LedgerIndex, "TransactionProposal.LedgerIndex", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetLedgerIndexValue assigns a typed 256-bit hash.
+func (t *TransactionProposal) SetLedgerIndexValue(value [32]byte) {
+	t.SetLedgerIndex(hashValueToString(value[:]))
 }
 
 // HasSponsor reports whether Sponsor is present.
@@ -386,6 +427,9 @@ func (t *TransactionProposal) decode(data []byte, legacy bool) error {
 			case 5:
 				t.PreviousTxnID = val
 				t.present |= transactionproposalBitPreviousTxnID
+			case 6:
+				t.LedgerIndex = val
+				t.present |= transactionproposalBitLedgerIndex
 			default:
 				return newErrUnknownField("TransactionProposal", typeCode, fieldCode)
 			}
@@ -449,6 +493,9 @@ func (t *TransactionProposal) emitAll(out map[string]any, skipDefault bool) {
 	if t.present&transactionproposalBitFlags != 0 && !(skipDefault && t.Flags == 0) {
 		out["Flags"] = t.Flags
 	}
+	if t.present&transactionproposalBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(t.LedgerIndex)) {
+		out["LedgerIndex"] = t.LedgerIndex
+	}
 	if t.present&transactionproposalBitSponsor != 0 && !(skipDefault && t.Sponsor == "") {
 		out["Sponsor"] = t.Sponsor
 	}
@@ -478,6 +525,7 @@ func (t *TransactionProposal) EmitPreviousFields(prev Entry, out map[string]any)
 	emitIfChangedUint32(out, "Expiration", prv.Expiration, t.Expiration, prv.present&transactionproposalBitExpiration, t.present&transactionproposalBitExpiration)
 	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, t.OwnerNode, prv.present&transactionproposalBitOwnerNode, t.present&transactionproposalBitOwnerNode)
 	emitIfChangedUint32(out, "Flags", prv.Flags, t.Flags, prv.present&transactionproposalBitFlags, t.present&transactionproposalBitFlags)
+	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, t.LedgerIndex, prv.present&transactionproposalBitLedgerIndex, t.present&transactionproposalBitLedgerIndex)
 	emitIfChangedString(out, "Sponsor", prv.Sponsor, t.Sponsor, prv.present&transactionproposalBitSponsor, t.present&transactionproposalBitSponsor)
 }
 
@@ -501,6 +549,9 @@ func (t *TransactionProposal) EmitChangeOrigFields(out map[string]any) {
 	}
 	if t.present&transactionproposalBitFlags != 0 {
 		out["Flags"] = t.Flags
+	}
+	if t.present&transactionproposalBitLedgerIndex != 0 {
+		out["LedgerIndex"] = t.LedgerIndex
 	}
 	if t.present&transactionproposalBitSponsor != 0 {
 		out["Sponsor"] = t.Sponsor
@@ -539,7 +590,7 @@ func (t *TransactionProposal) PreviousTxn() (string, uint32) {
 }
 
 // ToMap returns the canonical JSON-map representation of the receiver,
-// suitable for binarycodec.EncodeBytes. Includes every present field —
+// suitable for binarycodec.EncodeDecodedFields. Includes every present field —
 // metadata-excluded fields (sMD_Never) too — plus the LedgerEntryType
 // header that every SLE blob carries.
 func (t *TransactionProposal) ToMap() map[string]any {
@@ -567,6 +618,9 @@ func (t *TransactionProposal) ToMap() map[string]any {
 	if t.present&transactionproposalBitFlags != 0 {
 		out["Flags"] = t.Flags
 	}
+	if t.present&transactionproposalBitLedgerIndex != 0 {
+		out["LedgerIndex"] = t.LedgerIndex
+	}
 	if t.present&transactionproposalBitSponsor != 0 {
 		out["Sponsor"] = t.Sponsor
 	}
@@ -576,13 +630,25 @@ func (t *TransactionProposal) ToMap() map[string]any {
 // Encode serializes the receiver to canonical XRPL binary. Legacy decode
 // aliases and non-canonical input ordering are emitted in canonical form.
 func (t *TransactionProposal) Encode() ([]byte, error) {
-	if err := t.validateRequired(); err != nil {
+	if err := t.validateEncode(); err != nil {
 		return nil, err
 	}
-	if t.present&transactionproposalBitProposedTransaction != 0 {
-		if err := validateInnerObjectForEncode("ProposedTransaction", t.ProposedTransaction); err != nil {
-			return nil, err
-		}
+	if t.hasXAddress() {
+		return t.encodeViaMap()
+	}
+	data, err := t.appendBinary(make([]byte, 0, t.encodedSizeHint()))
+	if encodeParityCheck {
+		verifyEncodeParity(t, data, err)
+	}
+	return data, err
+}
+
+// encodeViaMap is the reference encoder: it serializes ToMap through
+// binarycodec.EncodeDecodedFields. It is kept as the differential-test oracle for the
+// direct binary writer.
+func (t *TransactionProposal) encodeViaMap() ([]byte, error) {
+	if err := t.validateEncode(); err != nil {
+		return nil, err
 	}
 	out := t.ToMap()
 	if t.present&transactionproposalBitPreviousTxnID == 0 {
@@ -591,7 +657,120 @@ func (t *TransactionProposal) Encode() ([]byte, error) {
 	if t.present&transactionproposalBitPreviousTxnLgrSeq == 0 {
 		out["PreviousTxnLgrSeq"] = uint32(0)
 	}
-	return binarycodec.EncodeBytes(out)
+	return binarycodec.EncodeDecodedFields(out)
+}
+
+// appendBinary appends the canonical binary form of the receiver to dst:
+// every present field, plus defaults for absent threading fields, in
+// (type code, field code) order.
+func (t *TransactionProposal) appendBinary(dst []byte) ([]byte, error) {
+	var err error
+	dst = append(dst, 0x11, 0x00, 0x91)
+	if t.present&transactionproposalBitFlags != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), t.Flags)
+	}
+	if t.present&transactionproposalBitPreviousTxnLgrSeq != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), t.PreviousTxnLgrSeq)
+	} else {
+		dst = append(dst, 0x25, 0, 0, 0, 0)
+	}
+	if t.present&transactionproposalBitExpiration != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2A), t.Expiration)
+	}
+	if t.present&transactionproposalBitOwnerNode != 0 {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), t.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if t.present&transactionproposalBitPreviousTxnID != 0 {
+		if dst, err = appendHash(append(dst, 0x55), t.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	} else {
+		dst = append(append(dst, 0x55), zeroHash[:]...)
+	}
+	if t.present&transactionproposalBitLedgerIndex != 0 {
+		if dst, err = appendHash(append(dst, 0x56), t.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if t.present&transactionproposalBitOwner != 0 {
+		if dst, err = appendAccountID(append(dst, 0x82), t.Owner); err != nil {
+			return nil, err
+		}
+	}
+	if t.present&transactionproposalBitSponsor != 0 {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), t.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if t.present&transactionproposalBitProposedTransaction != 0 {
+		if dst, err = appendInnerObjectField(dst, "ProposedTransaction", t.ProposedTransaction); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+// encodedSizeHint is the encoded length of the receiver, short only by the
+// nested objects and arrays it does not estimate.
+func (t *TransactionProposal) encodedSizeHint() int {
+	size := 41
+	if t.present&transactionproposalBitFlags != 0 {
+		size += 5
+	}
+	if t.present&transactionproposalBitExpiration != 0 {
+		size += 5
+	}
+	if t.present&transactionproposalBitOwnerNode != 0 {
+		size += 9
+	}
+	if t.present&transactionproposalBitLedgerIndex != 0 {
+		size += 33
+	}
+	if t.present&transactionproposalBitOwner != 0 {
+		size += 1 + accountIDEncodedLen(t.Owner)
+	}
+	if t.present&transactionproposalBitSponsor != 0 {
+		size += 2 + accountIDEncodedLen(t.Sponsor)
+	}
+	return size
+}
+
+// hasXAddress reports whether a present top-level string value is an
+// X-address. The map encoder rewrites those, and may add a tag field, so such
+// entries are encoded through it.
+func (t *TransactionProposal) hasXAddress() bool {
+	if t.present&transactionproposalBitOwnerNode != 0 && isXAddress(t.OwnerNode) {
+		return true
+	}
+	if t.present&transactionproposalBitPreviousTxnID != 0 && isXAddress(t.PreviousTxnID) {
+		return true
+	}
+	if t.present&transactionproposalBitLedgerIndex != 0 && isXAddress(t.LedgerIndex) {
+		return true
+	}
+	if t.present&transactionproposalBitOwner != 0 && isXAddress(t.Owner) {
+		return true
+	}
+	if t.present&transactionproposalBitSponsor != 0 && isXAddress(t.Sponsor) {
+		return true
+	}
+	return false
+}
+
+// validateEncode runs the checks shared by every encoder before any field is
+// serialized.
+func (t *TransactionProposal) validateEncode() error {
+	if err := t.validateRequired(); err != nil {
+		return err
+	}
+	if t.present&transactionproposalBitProposedTransaction != 0 {
+		if err := validateInnerObjectForEncode("ProposedTransaction", t.ProposedTransaction); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Hash returns the SHAMap account-state leaf hash for this entry,

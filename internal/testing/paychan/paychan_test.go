@@ -557,6 +557,51 @@ func TestPayChan_CancelAfter(t *testing.T) {
 			})
 		}
 	})
+
+	// A zero CancelAfter is rejected with fixPayChanCancelAfter. Without it the
+	// channel stores CancelAfter as present-zero, so the next Fund closes it.
+	t.Run("FixPayChanCancelAfter_Zero", func(t *testing.T) {
+		for _, withFix := range []bool{true, false} {
+			label := "WithFix"
+			if !withFix {
+				label = "WithoutFix"
+			}
+			t.Run(label, func(t *testing.T) {
+				env := jtx.NewTestEnv(t)
+				if !withFix {
+					env.DisableFeature("fixPayChanCancelAfter")
+				}
+
+				alice := jtx.NewAccount("alice")
+				bob := jtx.NewAccount("bob")
+				env.FundAmount(alice, uint64(jtx.XRP(10000)))
+				env.FundAmount(bob, uint64(jtx.XRP(10000)))
+				env.Close()
+
+				chanK := chanKeylet(alice, bob, env.Seq(alice))
+				create := ChannelCreate(alice, bob, xrp(1000), 100, alice.PublicKeyHex()).
+					CancelAfterRipple(0).Build()
+				if withFix {
+					submitExpect(t, env, create, "tecEXPIRED")
+					require.False(t, chanExists(env, chanK))
+					return
+				}
+				jtx.RequireTxSuccess(t, env.Submit(create))
+				env.Close()
+
+				cancelAfter, present := chanCancelAfter(env, chanK)
+				require.True(t, present)
+				require.Zero(t, cancelAfter)
+
+				preAlice := env.Balance(alice)
+				result := env.Submit(ChannelFund(alice, hex.EncodeToString(chanK.Key[:]), xrp(1000)).Build())
+				jtx.RequireTxSuccess(t, result)
+				env.Close()
+				require.False(t, chanExists(env, chanK))
+				require.Equal(t, preAlice+uint64(xrp(1000))-env.BaseFee(), env.Balance(alice))
+			})
+		}
+	})
 }
 
 // TestPayChan_SettleDelay tests the settle delay behavior.
@@ -1751,9 +1796,12 @@ func TestPayChan_UsingTickets(t *testing.T) {
 	require.Equal(t, bobSeq, env.Seq(bob))
 }
 
-// TestEnabled tests that PayChan operations are disabled without the PayChan amendment.
+// TestEnabled tests that payment channel transactions do not depend on the
+// PayChan amendment. rippled 3.4.1 retires it (XRPL_RETIRE_FEATURE), and its
+// PayChan transactors never check it, so even a test environment that turns
+// it off still runs them.
 func TestEnabled(t *testing.T) {
-	t.Run("Disabled", func(t *testing.T) {
+	t.Run("RetiredAmendmentDisabled", func(t *testing.T) {
 		env := jtx.NewTestEnv(t)
 
 		alice := jtx.NewAccount("alice")
@@ -1765,11 +1813,11 @@ func TestEnabled(t *testing.T) {
 		env.DisableFeature("PayChan")
 		env.Close()
 
-		submitExpect(t, env, ChannelCreate(alice, bob, xrp(1000), 100, alice.PublicKeyHex()).Build(), "temDISABLED")
+		submitExpect(t, env, ChannelCreate(alice, bob, xrp(1000), 100, alice.PublicKeyHex()).Build(), "tesSUCCESS")
 
-		fakeChannelID := "0000000000000000000000000000000000000000000000000000000000000000"
-		submitExpect(t, env, ChannelFund(alice, fakeChannelID, xrp(100)).Build(), "temDISABLED")
-		submitExpect(t, env, ChannelClaim(alice, fakeChannelID).Build(), "temDISABLED")
+		missingChannelID := "1111111111111111111111111111111111111111111111111111111111111111"
+		submitExpect(t, env, ChannelFund(alice, missingChannelID, xrp(100)).Build(), "tecNO_ENTRY")
+		submitExpect(t, env, ChannelClaim(alice, missingChannelID).Build(), "tecNO_TARGET")
 	})
 
 	t.Run("Enabled", func(t *testing.T) {

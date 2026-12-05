@@ -6,6 +6,7 @@
 package entry
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -30,6 +31,7 @@ type DepositPreauth struct {
 	Flags                uint32
 	PreviousTxnID        string // Hash256 (uppercase hex)
 	PreviousTxnLgrSeq    uint32
+	LedgerIndex          string // Hash256 (uppercase hex)
 	Sponsor              string // AccountID (base58)
 }
 
@@ -46,6 +48,7 @@ const (
 	depositpreauthBitFlags
 	depositpreauthBitPreviousTxnID
 	depositpreauthBitPreviousTxnLgrSeq
+	depositpreauthBitLedgerIndex
 	depositpreauthBitSponsor
 )
 
@@ -96,6 +99,13 @@ func (d *DepositPreauth) SetPreviousTxnLgrSeq(value uint32) {
 	d.PreviousTxnLgrSeq = value
 	d.dirty = true
 	d.present |= depositpreauthBitPreviousTxnLgrSeq
+}
+
+// SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
+func (d *DepositPreauth) SetLedgerIndex(value string) {
+	d.LedgerIndex = value
+	d.dirty = true
+	d.present |= depositpreauthBitLedgerIndex
 }
 
 // SetSponsor assigns Sponsor and updates its serialized presence.
@@ -269,6 +279,37 @@ func (d *DepositPreauth) SetPreviousTxnLgrSeqValue(value uint32) {
 	d.SetPreviousTxnLgrSeq(value)
 }
 
+// HasLedgerIndex reports whether LedgerIndex is present.
+func (d *DepositPreauth) HasLedgerIndex() bool {
+	return d != nil && d.present&depositpreauthBitLedgerIndex != 0
+}
+
+// ClearLedgerIndex removes LedgerIndex from the serialized entry.
+func (d *DepositPreauth) ClearLedgerIndex() {
+	if d == nil {
+		return
+	}
+	d.LedgerIndex = ""
+	d.present &^= depositpreauthBitLedgerIndex
+	d.dirty = true
+}
+
+// GetLedgerIndex returns the typed 256-bit hash.
+func (d *DepositPreauth) GetLedgerIndex() ([32]byte, error) {
+	var result [32]byte
+	if d == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(d.LedgerIndex, "DepositPreauth.LedgerIndex", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetLedgerIndexValue assigns a typed 256-bit hash.
+func (d *DepositPreauth) SetLedgerIndexValue(value [32]byte) {
+	d.SetLedgerIndex(hashValueToString(value[:]))
+}
+
 // HasSponsor reports whether Sponsor is present.
 func (d *DepositPreauth) HasSponsor() bool {
 	return d != nil && d.present&depositpreauthBitSponsor != 0
@@ -414,6 +455,9 @@ func (d *DepositPreauth) decode(data []byte, legacy bool) error {
 			case 5:
 				d.PreviousTxnID = val
 				d.present |= depositpreauthBitPreviousTxnID
+			case 6:
+				d.LedgerIndex = val
+				d.present |= depositpreauthBitLedgerIndex
 			default:
 				return newErrUnknownField("DepositPreauth", typeCode, fieldCode)
 			}
@@ -480,6 +524,9 @@ func (d *DepositPreauth) emitAll(out map[string]any, skipDefault bool) {
 	if d.present&depositpreauthBitFlags != 0 && !(skipDefault && d.Flags == 0) {
 		out["Flags"] = d.Flags
 	}
+	if d.present&depositpreauthBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(d.LedgerIndex)) {
+		out["LedgerIndex"] = d.LedgerIndex
+	}
 	if d.present&depositpreauthBitSponsor != 0 && !(skipDefault && d.Sponsor == "") {
 		out["Sponsor"] = d.Sponsor
 	}
@@ -509,6 +556,7 @@ func (d *DepositPreauth) EmitPreviousFields(prev Entry, out map[string]any) {
 	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, d.OwnerNode, prv.present&depositpreauthBitOwnerNode, d.present&depositpreauthBitOwnerNode)
 	emitIfChangedDeep(out, "AuthorizeCredentials", prv.AuthorizeCredentials, d.AuthorizeCredentials, prv.present&depositpreauthBitAuthorizeCredentials, d.present&depositpreauthBitAuthorizeCredentials)
 	emitIfChangedUint32(out, "Flags", prv.Flags, d.Flags, prv.present&depositpreauthBitFlags, d.present&depositpreauthBitFlags)
+	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, d.LedgerIndex, prv.present&depositpreauthBitLedgerIndex, d.present&depositpreauthBitLedgerIndex)
 	emitIfChangedString(out, "Sponsor", prv.Sponsor, d.Sponsor, prv.present&depositpreauthBitSponsor, d.present&depositpreauthBitSponsor)
 }
 
@@ -532,6 +580,9 @@ func (d *DepositPreauth) EmitChangeOrigFields(out map[string]any) {
 	}
 	if d.present&depositpreauthBitFlags != 0 {
 		out["Flags"] = d.Flags
+	}
+	if d.present&depositpreauthBitLedgerIndex != 0 {
+		out["LedgerIndex"] = d.LedgerIndex
 	}
 	if d.present&depositpreauthBitSponsor != 0 {
 		out["Sponsor"] = d.Sponsor
@@ -570,7 +621,7 @@ func (d *DepositPreauth) PreviousTxn() (string, uint32) {
 }
 
 // ToMap returns the canonical JSON-map representation of the receiver,
-// suitable for binarycodec.EncodeBytes. Includes every present field —
+// suitable for binarycodec.EncodeDecodedFields. Includes every present field —
 // metadata-excluded fields (sMD_Never) too — plus the LedgerEntryType
 // header that every SLE blob carries.
 func (d *DepositPreauth) ToMap() map[string]any {
@@ -598,6 +649,9 @@ func (d *DepositPreauth) ToMap() map[string]any {
 	if d.present&depositpreauthBitPreviousTxnLgrSeq != 0 {
 		out["PreviousTxnLgrSeq"] = d.PreviousTxnLgrSeq
 	}
+	if d.present&depositpreauthBitLedgerIndex != 0 {
+		out["LedgerIndex"] = d.LedgerIndex
+	}
 	if d.present&depositpreauthBitSponsor != 0 {
 		out["Sponsor"] = d.Sponsor
 	}
@@ -607,13 +661,25 @@ func (d *DepositPreauth) ToMap() map[string]any {
 // Encode serializes the receiver to canonical XRPL binary. Legacy decode
 // aliases and non-canonical input ordering are emitted in canonical form.
 func (d *DepositPreauth) Encode() ([]byte, error) {
-	if err := d.validateRequired(); err != nil {
+	if err := d.validateEncode(); err != nil {
 		return nil, err
 	}
-	if d.present&depositpreauthBitAuthorizeCredentials != 0 {
-		if err := validateSTArrayForEncode("AuthorizeCredentials", d.AuthorizeCredentials); err != nil {
-			return nil, err
-		}
+	if d.hasXAddress() {
+		return d.encodeViaMap()
+	}
+	data, err := d.appendBinary(make([]byte, 0, d.encodedSizeHint()))
+	if encodeParityCheck {
+		verifyEncodeParity(d, data, err)
+	}
+	return data, err
+}
+
+// encodeViaMap is the reference encoder: it serializes ToMap through
+// binarycodec.EncodeDecodedFields. It is kept as the differential-test oracle for the
+// direct binary writer.
+func (d *DepositPreauth) encodeViaMap() ([]byte, error) {
+	if err := d.validateEncode(); err != nil {
+		return nil, err
 	}
 	out := d.ToMap()
 	if d.present&depositpreauthBitPreviousTxnID == 0 {
@@ -622,7 +688,125 @@ func (d *DepositPreauth) Encode() ([]byte, error) {
 	if d.present&depositpreauthBitPreviousTxnLgrSeq == 0 {
 		out["PreviousTxnLgrSeq"] = uint32(0)
 	}
-	return binarycodec.EncodeBytes(out)
+	return binarycodec.EncodeDecodedFields(out)
+}
+
+// appendBinary appends the canonical binary form of the receiver to dst:
+// every present field, plus defaults for absent threading fields, in
+// (type code, field code) order.
+func (d *DepositPreauth) appendBinary(dst []byte) ([]byte, error) {
+	var err error
+	dst = append(dst, 0x11, 0x00, 0x70)
+	if d.present&depositpreauthBitFlags != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), d.Flags)
+	}
+	if d.present&depositpreauthBitPreviousTxnLgrSeq != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), d.PreviousTxnLgrSeq)
+	} else {
+		dst = append(dst, 0x25, 0, 0, 0, 0)
+	}
+	if d.present&depositpreauthBitOwnerNode != 0 {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), d.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&depositpreauthBitPreviousTxnID != 0 {
+		if dst, err = appendHash(append(dst, 0x55), d.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	} else {
+		dst = append(append(dst, 0x55), zeroHash[:]...)
+	}
+	if d.present&depositpreauthBitLedgerIndex != 0 {
+		if dst, err = appendHash(append(dst, 0x56), d.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&depositpreauthBitAccount != 0 {
+		if dst, err = appendAccountID(append(dst, 0x81), d.Account); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&depositpreauthBitAuthorize != 0 {
+		if dst, err = appendAccountID(append(dst, 0x85), d.Authorize); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&depositpreauthBitSponsor != 0 {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), d.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&depositpreauthBitAuthorizeCredentials != 0 {
+		if dst, err = appendSTArray(append(dst, 0xF0, 0x1A), "AuthorizeCredentials", d.AuthorizeCredentials); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+// encodedSizeHint is the encoded length of the receiver, short only by the
+// nested objects and arrays it does not estimate.
+func (d *DepositPreauth) encodedSizeHint() int {
+	size := 41
+	if d.present&depositpreauthBitFlags != 0 {
+		size += 5
+	}
+	if d.present&depositpreauthBitOwnerNode != 0 {
+		size += 9
+	}
+	if d.present&depositpreauthBitLedgerIndex != 0 {
+		size += 33
+	}
+	if d.present&depositpreauthBitAccount != 0 {
+		size += 1 + accountIDEncodedLen(d.Account)
+	}
+	if d.present&depositpreauthBitAuthorize != 0 {
+		size += 1 + accountIDEncodedLen(d.Authorize)
+	}
+	if d.present&depositpreauthBitSponsor != 0 {
+		size += 2 + accountIDEncodedLen(d.Sponsor)
+	}
+	return size
+}
+
+// hasXAddress reports whether a present top-level string value is an
+// X-address. The map encoder rewrites those, and may add a tag field, so such
+// entries are encoded through it.
+func (d *DepositPreauth) hasXAddress() bool {
+	if d.present&depositpreauthBitOwnerNode != 0 && isXAddress(d.OwnerNode) {
+		return true
+	}
+	if d.present&depositpreauthBitPreviousTxnID != 0 && isXAddress(d.PreviousTxnID) {
+		return true
+	}
+	if d.present&depositpreauthBitLedgerIndex != 0 && isXAddress(d.LedgerIndex) {
+		return true
+	}
+	if d.present&depositpreauthBitAccount != 0 && isXAddress(d.Account) {
+		return true
+	}
+	if d.present&depositpreauthBitAuthorize != 0 && isXAddress(d.Authorize) {
+		return true
+	}
+	if d.present&depositpreauthBitSponsor != 0 && isXAddress(d.Sponsor) {
+		return true
+	}
+	return false
+}
+
+// validateEncode runs the checks shared by every encoder before any field is
+// serialized.
+func (d *DepositPreauth) validateEncode() error {
+	if err := d.validateRequired(); err != nil {
+		return err
+	}
+	if d.present&depositpreauthBitAuthorizeCredentials != 0 {
+		if err := validateSTArrayForEncode("AuthorizeCredentials", d.AuthorizeCredentials); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Hash returns the SHAMap account-state leaf hash for this entry,

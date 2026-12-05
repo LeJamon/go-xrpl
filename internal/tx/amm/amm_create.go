@@ -6,6 +6,7 @@ import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 )
@@ -130,19 +131,19 @@ func (a *AMMCreate) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig)
 	}
 
 	// Reference: rippled AMMCreate.cpp line 102-116
-	if result := requireAssetAuth(view, asset1, accountID, true, config.ParentCloseTime); result != ter.TesSUCCESS {
+	if result := mptutil.RequireAssetAuthAt(view, asset1, accountID, mptutil.LegacyAuth, config.ParentCloseTime); result != ter.TesSUCCESS {
 		return result
 	}
-	if result := requireAssetAuth(view, asset2, accountID, true, config.ParentCloseTime); result != ter.TesSUCCESS {
+	if result := mptutil.RequireAssetAuthAt(view, asset2, accountID, mptutil.LegacyAuth, config.ParentCloseTime); result != ter.TesSUCCESS {
 		return result
 	}
 
 	// Reference: rippled AMMCreate.cpp line 119-124
-	if assetFrozen(view, accountID, asset1) {
-		return frozenAssetResult(asset1)
+	if result := mptutil.CheckFrozen(view, accountID, asset1); result != ter.TesSUCCESS {
+		return result
 	}
-	if assetFrozen(view, accountID, asset2) {
-		return frozenAssetResult(asset2)
+	if result := mptutil.CheckFrozen(view, accountID, asset2); result != ter.TesSUCCESS {
+		return result
 	}
 
 	// Reference: rippled AMMCreate.cpp line 126-142
@@ -156,11 +157,15 @@ func (a *AMMCreate) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig)
 	if insufficientLPTokenReserve(view, account, config) {
 		return TecINSUF_RESERVE_LINE
 	}
-	reserveNeeded, ok := tx.AccountReserveForView(view, config, account, tx.ConfineOwnerCount(account.OwnerCount, 1))
+	reserveNeeded, ok := tx.AccountReserveAmountForView(view, config, account, tx.ConfineOwnerCount(account.OwnerCount, 1))
 	if !ok {
 		return ter.TefINTERNAL
 	}
-	xrpLiquid := int64(account.Balance) - int64(reserveNeeded)
+	xrpLiquidAmount, ok := tx.LiquidXRP(account.Balance, reserveNeeded)
+	if !ok {
+		return ter.TefINTERNAL
+	}
+	xrpLiquid := int64(xrpLiquidAmount)
 	insufficient, result := insufficientBalance(view, accountID, a.Amount, xrpLiquid)
 	if result != ter.TesSUCCESS {
 		return result
@@ -372,11 +377,11 @@ func (a *AMMCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 	// Reference: rippled AMMCreate.cpp sendAndTrustSet uses accountSend which
 	// handles issuer-as-sender (no self-trust-line debit needed).
 	if isXRP1 {
-		if result := transferCreateXRP(ctx, ammAccount, a.Amount); result != ter.TesSUCCESS {
+		if result := transferXRPToAMM(ctx, ammAccount, a.Amount); result != ter.TesSUCCESS {
 			return result
 		}
 	} else if asset1.IsMPT() {
-		if result := requireAssetAuth(ctx.View, asset1, ammAccountID, false, ctx.Config.ParentCloseTime); result != ter.TesSUCCESS {
+		if result := mptutil.RequireAssetAuthAt(ctx.View, asset1, ammAccountID, mptutil.WeakAuth, ctx.Config.ParentCloseTime); result != ter.TesSUCCESS {
 			return result
 		}
 		if result := ensureAMMMPTHolding(ctx.View, asset1, ammAccountID); result != ter.TesSUCCESS {
@@ -417,11 +422,11 @@ func (a *AMMCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 	}
 
 	if isXRP2 {
-		if result := transferCreateXRP(ctx, ammAccount, a.Amount2); result != ter.TesSUCCESS {
+		if result := transferXRPToAMM(ctx, ammAccount, a.Amount2); result != ter.TesSUCCESS {
 			return result
 		}
 	} else if asset2.IsMPT() {
-		if result := requireAssetAuth(ctx.View, asset2, ammAccountID, false, ctx.Config.ParentCloseTime); result != ter.TesSUCCESS {
+		if result := mptutil.RequireAssetAuthAt(ctx.View, asset2, ammAccountID, mptutil.WeakAuth, ctx.Config.ParentCloseTime); result != ter.TesSUCCESS {
 			return result
 		}
 		if result := ensureAMMMPTHolding(ctx.View, asset2, ammAccountID); result != ter.TesSUCCESS {
@@ -492,7 +497,7 @@ func (a *AMMCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 	return ter.TesSUCCESS
 }
 
-func transferCreateXRP(ctx *tx.ApplyContext, ammAccount *state.AccountRoot, amount tx.Amount) ter.Result {
+func transferXRPToAMM(ctx *tx.ApplyContext, ammAccount *state.AccountRoot, amount tx.Amount) ter.Result {
 	drops := uint64(amount.Drops())
 	if ctx.Account.Balance < drops {
 		if ctx.Config.IsViewOpen() {

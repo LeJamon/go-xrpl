@@ -157,10 +157,6 @@ func (p *PaymentChannelClaim) Flatten() (map[string]any, error) {
 	return tx.ReflectFlatten(p)
 }
 
-func (p *PaymentChannelClaim) RequiredAmendments() [][32]byte {
-	return [][32]byte{amendment.FeaturePayChan}
-}
-
 // tfPayChanClaimMask is the invalid-flags mask for a claim once fix1543 is
 // active: everything except the universal flags plus tfRenew/tfClose.
 const tfPayChanClaimMask = ^(tfPayChanRenew | tfPayChanClose | tx.TfUniversal)
@@ -235,11 +231,8 @@ func (p *PaymentChannelClaim) Apply(ctx *tx.ApplyContext) ter.Result {
 		return ter.TemINVALID
 	}
 
-	var channelKeyBytes [32]byte
-	copy(channelKeyBytes[:], channelID)
-	channelKey := keylet.Keylet{Key: channelKeyBytes}
+	channelKey := keylet.PayChannelByID([32]byte(channelID))
 
-	// Read channel
 	channelData, err := ctx.View.Read(channelKey)
 	if err != nil || channelData == nil {
 		ctx.Log.Warn("payment channel claim: channel not found",
@@ -258,8 +251,8 @@ func (p *PaymentChannelClaim) Apply(ctx *tx.ApplyContext) ter.Result {
 	// Auto-close on expiration
 	// Reference: rippled PayChan.cpp doApply() lines 466-469
 	closeTime := ctx.Config.ParentCloseTime
-	if isChannelExpired(rules, closeTime, channel.CancelAfter) ||
-		isChannelExpired(rules, closeTime, channel.Expiration) {
+	if isChannelExpired(rules, closeTime, channel.CancelAfter, channel.HasCancelAfter) ||
+		isChannelExpired(rules, closeTime, channel.Expiration, channel.Expiration != 0) {
 		return closeChannel(ctx, channelKey, channel)
 	}
 
