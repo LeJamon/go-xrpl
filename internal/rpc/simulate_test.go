@@ -569,7 +569,8 @@ func TestSimulateMethod_SignedMultisig(t *testing.T) {
 		assert.Equal(t, "", feeProbe["TxnSignature"])
 		assert.NotContains(t, feeProbe, "Fee")
 		feeSponsor := feeProbe["SponsorSignature"].(map[string]any)
-		assert.Equal(t, "", feeSponsor["SigningPubKey"])
+		assert.NotContains(t, feeSponsor, "SigningPubKey",
+			"SponsorSignature with Signers must not be autofilled with SigningPubKey")
 		assert.Equal(t, "", feeSponsor["TxnSignature"])
 		feeSigner := feeSponsor["Signers"].([]any)[0].(map[string]any)["Signer"].(map[string]any)
 		assert.Equal(t, "", feeSigner["SigningPubKey"])
@@ -578,7 +579,8 @@ func TestSimulateMethod_SignedMultisig(t *testing.T) {
 		txJSON := response["tx_json"].(map[string]any)
 		sponsor, ok := txJSON["SponsorSignature"].(map[string]any)
 		require.True(t, ok)
-		assert.Equal(t, "", sponsor["SigningPubKey"])
+		assert.NotContains(t, sponsor, "SigningPubKey",
+			"SponsorSignature with Signers must not be autofilled with SigningPubKey")
 		assert.Equal(t, "", sponsor["TxnSignature"])
 		signers, ok := sponsor["Signers"].([]any)
 		require.True(t, ok)

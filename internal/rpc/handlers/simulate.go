@@ -342,7 +342,8 @@ func (m *SimulateMethod) RequiredCondition() types.Condition {
 // (Simulate.cpp:79-131). The prefix identifies the top-level transaction or
 // nested SponsorSignature in invalid-field responses.
 func autofillSignatureObject(signature map[string]any, prefix string) *rpcerrors.RpcError {
-	if _, ok := signature["SigningPubKey"]; !ok {
+	_, hasSigners := signature["Signers"]
+	if _, ok := signature["SigningPubKey"]; !ok && !(prefix != "tx" && hasSigners) {
 		signature["SigningPubKey"] = ""
 	}
 

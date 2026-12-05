@@ -303,7 +303,7 @@ func TestSignatureTarget_ExplicitEmptyRejected(t *testing.T) {
 	})
 }
 
-func TestSignFor_RejectsTopLevelTxnSignature(t *testing.T) {
+func TestSignFor_TargetSignatureChecksOnlyTargetTxnSignature(t *testing.T) {
 	handler := &handlers.SignForMethod{}
 	ctx := &types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1}
 	_, rpcErr := handler.Handle(signingEnabledContext(ctx), json.RawMessage(`{
@@ -323,7 +323,10 @@ func TestSignFor_RejectsTopLevelTxnSignature(t *testing.T) {
 		"signature_target": "CounterpartySignature"
 	}`))
 	require.NotNil(t, rpcErr)
-	assert.Equal(t, rpcerrors.RpcALREADY_SINGLE_SIG, rpcErr.Code)
+	// A top-level signature belongs to the primary signer and does not conflict
+	// with a signature targeted at the counterparty object. The deliberately
+	// malformed value still fails the later transaction-signature validation.
+	assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
 }
 
 func TestSignFor_TxnSignatureDoesNotMaskMissingAccount(t *testing.T) {
@@ -436,7 +439,7 @@ func TestSignFor_TxnSignatureDoesNotMaskNonEmptySigningPubKey(t *testing.T) {
 	assert.Equal(t, "When multi-signing 'tx_json.SigningPubKey' must be empty.", rpcErr.Message)
 }
 
-func TestSignFor_TargetTxnSignaturePrecedesTargetLocationValidation(t *testing.T) {
+func TestSignFor_TopLevelTxnSignatureDoesNotMaskTargetValidation(t *testing.T) {
 	handler := &handlers.SignForMethod{}
 	ctx := &types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1}
 	_, rpcErr := handler.Handle(signingEnabledContext(ctx), json.RawMessage(`{
@@ -456,7 +459,7 @@ func TestSignFor_TargetTxnSignaturePrecedesTargetLocationValidation(t *testing.T
 		"signature_target": "CounterpartySignature"
 	}`))
 	require.NotNil(t, rpcErr)
-	assert.Equal(t, rpcerrors.RpcALREADY_SINGLE_SIG, rpcErr.Code)
+	assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
 }
 
 func TestSignFor_MissingFeePrecedesTxnSignature(t *testing.T) {
@@ -517,7 +520,7 @@ func TestSignFor_PreConflictFieldOrder(t *testing.T) {
 	}
 }
 
-func TestSignFor_TxnSignaturePrecedesFullTransactionParsing(t *testing.T) {
+func TestSignFor_TargetTxnSignatureDoesNotMaskFullTransactionParsing(t *testing.T) {
 	tests := []struct {
 		name   string
 		txJSON map[string]any
@@ -553,7 +556,7 @@ func TestSignFor_TxnSignaturePrecedesFullTransactionParsing(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			rpcErr := callTargetSignFor(t, test.txJSON)
 			require.NotNil(t, rpcErr)
-			assert.Equal(t, rpcerrors.RpcALREADY_SINGLE_SIG, rpcErr.Code)
+			assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
 		})
 	}
 }
@@ -606,7 +609,7 @@ func TestSignFor_PaymentFieldsPrecedeTxnSignature(t *testing.T) {
 	}
 }
 
-func TestSign_SignatureTargetRejectsTopLevelSigners(t *testing.T) {
+func TestSign_SignatureTargetChecksOnlyTargetSigners(t *testing.T) {
 	handler := &handlers.SignMethod{}
 	ctx := &types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1}
 	_, rpcErr := handler.Handle(signingEnabledContext(ctx), json.RawMessage(`{
@@ -625,7 +628,7 @@ func TestSign_SignatureTargetRejectsTopLevelSigners(t *testing.T) {
 		"signature_target": "CounterpartySignature"
 	}`))
 	require.NotNil(t, rpcErr)
-	assert.Equal(t, rpcerrors.RpcALREADY_MULTISIG, rpcErr.Code)
+	assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
 }
 
 func TestSign_SignersDoesNotMaskInvalidAccount(t *testing.T) {
