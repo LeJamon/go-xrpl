@@ -125,7 +125,7 @@ func FlowCross(
 		}
 	}
 
-	rate := uint32(QualityOne)
+	rate := QualityOne
 	issue := GetIssue(takerGets)
 	if !issue.IsXRP() && takerAccount != issue.Issuer {
 		if issue.IsMPT {
