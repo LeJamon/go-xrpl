@@ -64,7 +64,7 @@ func TestBlockedInboundTraversalDoesNotStallValidationOrConsensusTick(t *testing
 	t.Cleanup(func() { releaseOnce.Do(func() { close(family.release) }) })
 
 	const seq = uint32(100)
-	hdr := header.LedgerHeader{LedgerIndex: seq, AccountHash: rootHash}
+	hdr := header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: seq, AccountHash: rootHash}
 	headerData := header.AddRaw(hdr, false)
 	candidateHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 	candidate := inbound.New(

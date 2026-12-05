@@ -20,7 +20,7 @@ func newLedgerNodeChargeAcquisition(t *testing.T, r *Router, transaction bool) (
 	t.Helper()
 
 	seq := r.adaptor.LedgerService().GetClosedLedger().Sequence()
-	h := header.LedgerHeader{LedgerIndex: seq}
+	h := header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: seq}
 	var source *shamap.SHAMap
 	var opts []inbound.Option
 	if transaction {

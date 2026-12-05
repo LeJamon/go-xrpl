@@ -636,7 +636,7 @@ func newWantBaseWorkLedger(t *testing.T, source *shamap.SHAMap, peers []uint64) 
 	require.NoError(t, err)
 	rootData, err := source.SerializeRoot()
 	require.NoError(t, err)
-	h := header.LedgerHeader{LedgerIndex: 200, AccountHash: rootHash}
+	h := header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 200, AccountHash: rootHash}
 	headerData := header.AddRaw(h, false)
 	ledgerHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 	ledger := inbound.New(ledgerHash, h.LedgerIndex, peers[0], serveTestLogger())
@@ -661,7 +661,7 @@ func TestApplyAcquisitionData_DuplicateBaseIsNotUseful(t *testing.T) {
 }
 
 func TestApplyAcquisitionData_ZeroAccountHashFailsWithoutCharge(t *testing.T) {
-	headerData := header.AddRaw(header.LedgerHeader{LedgerIndex: 200, TxHash: [32]byte{1}}, false)
+	headerData := header.AddRaw(header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 200, TxHash: [32]byte{1}}, false)
 	ledgerHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 	ledger := inbound.New(ledgerHash, 200, 1, serveTestLogger())
 	useful, badKind, remove, complete, err := applyAcquisitionData(t.Context(), ledger, &message.LedgerData{
@@ -686,7 +686,7 @@ func TestApplyAcquisitionData_InnerAtLeafDepthChargesAndFails(t *testing.T) {
 		wires[depth] = append(append([]byte{}, child[:]...), 0, byte(protocol.WireTypeCompressedInner))
 		child = sha512half.Sum(protocol.HashPrefixInnerNode().Bytes(), hashes)
 	}
-	headerData := header.AddRaw(header.LedgerHeader{LedgerIndex: 200, AccountHash: child}, false)
+	headerData := header.AddRaw(header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 200, AccountHash: child}, false)
 	ledgerHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 	ledger := inbound.New(ledgerHash, 200, 1, serveTestLogger())
 	_, _, _, _, err := applyAcquisitionData(t.Context(), ledger, &message.LedgerData{
@@ -769,10 +769,11 @@ func TestAcquisitionWorkResultPromotesResolvedHashOnlyConsensusLedger(t *testing
 	closed := svc.GetClosedLedgerIndex()
 	rootHash, rootData, _ := buildSelfHealSourceState(t)
 	pivotHeader := header.LedgerHeader{
-		LedgerIndex: closed + maxForwardDeltaGap + 1,
-		ParentHash:  [32]byte{0x91},
-		AccountHash: rootHash,
-		CloseTime:   time.Unix(1_700_000_200, 0),
+		CloseTimeResolution: 10,
+		LedgerIndex:         closed + maxForwardDeltaGap + 1,
+		ParentHash:          [32]byte{0x91},
+		AccountHash:         rootHash,
+		CloseTime:           time.Unix(1_700_000_200, 0),
 	}
 	pivotHeader.Hash = header.CalculateHash(pivotHeader)
 
@@ -1169,7 +1170,7 @@ func TestAcquisitionWork_FailureControlPreemptsBatchedData(t *testing.T) {
 func TestAcquisitionWork_FailureSnapshotDoesNotScanNodeStore(t *testing.T) {
 	family := newAcquisitionStoreTestFamily()
 	rootHash, rootData, _ := buildSelfHealSourceState(t)
-	headerData := header.AddRaw(header.LedgerHeader{LedgerIndex: 42, AccountHash: rootHash}, false)
+	headerData := header.AddRaw(header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 42, AccountHash: rootHash}, false)
 	ledgerHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 	ledger := inbound.New(ledgerHash, 42, 7, serveTestLogger(), inbound.WithFamily(family))
 	require.NoError(t, ledger.GotBase([]message.LedgerNode{{NodeData: headerData}, {NodeData: rootData}}))
@@ -1519,7 +1520,7 @@ func TestAcquisitionWork_YieldedLocalTraversalRearmsTimer(t *testing.T) {
 	require.NoError(t, err)
 	rootData, err := source.SerializeRoot()
 	require.NoError(t, err)
-	h := header.LedgerHeader{LedgerIndex: 204, AccountHash: rootHash}
+	h := header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 204, AccountHash: rootHash}
 	headerData := header.AddRaw(h, false)
 	ledgerHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 	family := backend.NewMemory()
@@ -1608,7 +1609,7 @@ func TestAcquisitionWork_YieldedMissingStateDoesNotCountAsProgress(t *testing.T)
 	require.NoError(t, err)
 	rootData, err := source.SerializeRoot()
 	require.NoError(t, err)
-	h := header.LedgerHeader{LedgerIndex: 205, AccountHash: rootHash}
+	h := header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 205, AccountHash: rootHash}
 	headerData := header.AddRaw(h, false)
 	ledgerHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 	family := backend.NewMemory()

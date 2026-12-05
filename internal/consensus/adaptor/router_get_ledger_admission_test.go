@@ -301,7 +301,8 @@ func TestGetLedgerAdmissionProductionIngress(t *testing.T) {
 	require.Equal(t, 1, trivial)
 
 	send(message.LedgerInfoBase, 12_289)
-	base := receive(message.LedgerInfoBase, 12_289)
+	send(message.LedgerInfoBase, 12_288)
+	base := receive(message.LedgerInfoBase, 12_288)
 	r.handleGetLedger(context.Background(), base)
 	r.cancelPeerServes(base.PeerID)
 	require.Len(t, recorder.sentFrames(), 1)

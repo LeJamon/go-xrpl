@@ -185,7 +185,7 @@ func TestRouter_OversizedManifestDropsBeforeSpoolAndKeepsPeerLive(t *testing.T) 
 		List: []message.Manifest{{STObject: oversizedWire}},
 	})
 	payload = protowire.AppendTag(payload, 9, protowire.BytesType)
-	payload = protowire.AppendBytes(payload, make([]byte, 1<<20))
+	payload = protowire.AppendBytes(payload, make([]byte, message.DefaultMaxManifestPayload+1))
 	frame, err := message.BuildWireMessage(message.TypeManifests, payload)
 	require.NoError(t, err)
 	require.NoError(t, connection.overlay.overlay.Send(connection.peerID, frame))

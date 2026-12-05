@@ -28,7 +28,7 @@ type manifestSender interface {
 var _ manifestSender = (*peermanagement.Overlay)(nil)
 
 const (
-	manifestFrameTargetSize = 1 << 20
+	manifestFrameTargetSize = message.HeaderSizeUncompressed + message.DefaultMaxManifestPayload
 	manifestFrameMaxEntries = 100
 )
 
