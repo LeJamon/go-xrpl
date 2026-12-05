@@ -2,10 +2,14 @@ package engine
 
 import (
 	"context"
+	"fmt"
+	"math"
 	"testing"
 
+	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/drops"
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/tx/sign"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 )
@@ -174,6 +178,46 @@ func TestApplyInnerTransaction_BaseFeePanicReturnsTefInternalWithoutMutation(t *
 	assertBaseFeeFailure(t, result, ter.TefINTERNAL, view, accountKey, 1_000_000, 1)
 	if tx.calls != 1 {
 		t.Fatalf("base-fee calculator calls = %d, want 1", tx.calls)
+	}
+}
+
+// tripleBaseFeeTx charges three base fees, as a transaction with two signers
+// does, without needing a signer list.
+type tripleBaseFeeTx struct {
+	successfulRecoveryTx
+}
+
+func (tripleBaseFeeTx) CalculateBaseFee(_ txcore.ReadOnlyLedgerView, config txcore.EngineConfig) (uint64, error) {
+	return sign.CalculateMultiSigFee(config.BaseFee, 2, config.Rules)
+}
+
+func TestApply_BaseFeeOverflowReturnsTefExceptionWithoutFee(t *testing.T) {
+	for _, fixCleanup350 := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fixCleanup3_5_0=%t", fixCleanup350), func(t *testing.T) {
+			ids := [][32]byte{amendment.FeatureFixCleanup3_2_0}
+			if fixCleanup350 {
+				ids = append(ids, amendment.FeatureFixCleanup3_5_0)
+			}
+			view := newRecordingBaseView()
+			accountKey := fundRecoveryAccount(t, view, 1_000_000, 1)
+			tx := tripleBaseFeeTx{successfulRecoveryTx{recoveryTx(10, 1)}}
+			engine := NewEngine(view, txcore.EngineConfig{
+				BaseFee:                   math.MaxInt64/3 + 1,
+				LedgerSequence:            100,
+				Rules:                     amendment.NewRules(ids),
+				SkipSignatureVerification: true,
+			})
+
+			result := engine.Apply(tx)
+
+			if fixCleanup350 {
+				assertBaseFeeFailure(t, result, ter.TefEXCEPTION, view, accountKey, 1_000_000, 1)
+				return
+			}
+			if result.Result != ter.TesSUCCESS || !result.Applied || result.Fee != 10 {
+				t.Fatalf("result/applied/fee = %s/%v/%d, want tesSUCCESS/true/10", result.Result, result.Applied, result.Fee)
+			}
+		})
 	}
 }
 

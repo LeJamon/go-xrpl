@@ -284,13 +284,13 @@ func (e *Engine) checkPriorTxAndLastLedger(common *txcore.Common, account *state
 // pre-funded sponsorship, or co-signed sponsor can afford the fee.
 // Reference: rippled Transactor::checkFee in Transactor.cpp.
 func (e *Engine) checkFee(tx txcore.Transaction, common *txcore.Common, account *state.AccountRoot) ter.Result {
-	fee := e.calculateFee(tx)
+	fee, err := e.calculateFee(tx)
+	if err != nil {
+		return feeErrorResult(err)
+	}
 	baseFeeForTx, err := e.preclaimBaseFee(tx)
 	if err != nil {
-		if resultErr, ok := ter.AsResultError(err); ok {
-			return resultErr.Code
-		}
-		return ter.TefEXCEPTION
+		return feeErrorResult(err)
 	}
 
 	if e.config.IsViewOpen() {

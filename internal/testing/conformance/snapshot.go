@@ -1069,11 +1069,10 @@ func snapshotClosedLedgerFeeLevels(closed *ledger.Ledger) ([]txq.FeeLevel, error
 			callbackErr = fmt.Errorf("parse closed transaction fee: %w", err)
 			return false
 		}
-		baseFee, err := sign.CalculateBaseFee(parsed, closed, config)
+		baseFee, defaultBaseFee, err := sign.CalculateBaseFees(parsed, closed, config)
 		if err != nil {
 			return true
 		}
-		defaultBaseFee := sign.CalculateDefaultBaseFee(parsed, config)
 		levels = append(levels, txq.ToFeeLevelWithDefaultBaseFee(fee, baseFee, defaultBaseFee))
 		return true
 	}); err != nil {

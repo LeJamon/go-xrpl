@@ -88,7 +88,10 @@ func (e *Engine) doApply(ctx context.Context, tx txcore.Transaction, baseFee uin
 		return ter.TefINTERNAL, 0, false
 	}
 
-	fee := e.calculateFee(tx)
+	fee, err := e.calculateFee(tx)
+	if err != nil {
+		return feeErrorResult(err), 0, false
+	}
 	payer, payerResult := e.getFeePayer(common)
 	if payerResult != ter.TesSUCCESS {
 		return payerResult, 0, false

@@ -69,16 +69,20 @@ func (l *LoanSet) CounterSigner(view tx.ReadOnlyLedgerView) (string, bool, error
 // CalculateBaseFee includes transaction and sponsor signers through the common
 // fee, then adds the nested counterparty signers.
 func (l *LoanSet) CalculateBaseFee(_ tx.ReadOnlyLedgerView, config tx.EngineConfig) (uint64, error) {
-	normal := sign.CalculateDefaultBaseFee(l, config)
+	normal, err := sign.CalculateDefaultBaseFee(l, config)
 	cp := l.GetCommon().CounterpartySignature
-	if cp == nil {
-		return normal, nil
+	if err != nil || cp == nil {
+		return normal, err
 	}
 	signerCount := len(cp.Signers)
 	if signerCount == 0 && cp.TxnSignature != "" {
 		signerCount = 1
 	}
-	return normal + uint64(signerCount)*config.BaseFee, nil
+	extra, err := sign.MulFeeDrops(uint64(signerCount), config.BaseFee, config.Rules)
+	if err != nil {
+		return 0, err
+	}
+	return sign.AddFeeDrops(normal, extra, config.Rules)
 }
 
 func (l *LoanSet) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) ter.Result {

@@ -128,20 +128,24 @@ func (e *EscrowFinish) PreflightSigValidated(rules *amendment.Rules) error {
 func (e *EscrowFinish) CalculateBaseFee(_ tx.ReadOnlyLedgerView, config tx.EngineConfig) (uint64, error) {
 	base := config.BaseFee
 
-	fee := sign.CalculateMultiSigFee(
+	fee, err := sign.CalculateMultiSigFee(
 		base,
 		len(e.GetCommon().Signers)+sign.SponsorSignerCount(e),
+		config.Rules,
 	)
-
-	if e.Fulfillment != nil {
-		fulfillmentLen := len(*e.Fulfillment) / 2
-		if decoded, err := hex.DecodeString(*e.Fulfillment); err == nil {
-			fulfillmentLen = len(decoded)
-		}
-		fee += base * (32 + uint64(fulfillmentLen)/16)
+	if err != nil || e.Fulfillment == nil {
+		return fee, err
 	}
 
-	return fee, nil
+	fulfillmentLen := len(*e.Fulfillment) / 2
+	if decoded, err := hex.DecodeString(*e.Fulfillment); err == nil {
+		fulfillmentLen = len(decoded)
+	}
+	extra, err := sign.MulFeeDrops(base, 32+uint64(fulfillmentLen)/16, config.Rules)
+	if err != nil {
+		return 0, err
+	}
+	return sign.AddFeeDrops(fee, extra, config.Rules)
 }
 
 // Apply applies an EscrowFinish transaction
