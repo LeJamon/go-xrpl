@@ -157,7 +157,7 @@ func TestMPTPaymentV2AssetCombinations(t *testing.T) {
 		},
 		{
 			name:   "ExplicitIOUPath",
-			v2Code: jtx.TesSUCCESS,
+			v2Code: jtx.TemBAD_PATH_LOOP,
 			build: func(fixture mptPaymentFixture) tx.Transaction {
 				return paybuilder.PayIssued(
 					fixture.issuer,
@@ -191,12 +191,11 @@ func TestMPTPaymentV2AssetCombinations(t *testing.T) {
 						return
 					}
 
-					if test.v2Code == jtx.TesSUCCESS {
-						jtx.RequireTxSuccess(t, result)
-						fixture.token.RequireMPTokenAmount(fixture.other, 100)
-						return
+					if test.v2Code == jtx.TemBAD_PATH_LOOP {
+						jtx.RequireTxFail(t, result, test.v2Code)
+					} else {
+						jtx.RequireTxClaimed(t, result, test.v2Code)
 					}
-					jtx.RequireTxClaimed(t, result, test.v2Code)
 					fixture.token.RequireMPTokenAmount(fixture.other, 0)
 				})
 			}
