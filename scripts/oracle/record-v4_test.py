@@ -22,6 +22,41 @@ manifest_spec.loader.exec_module(manifest)
 
 
 class RecorderProvenanceTest(unittest.TestCase):
+    def test_final_outcomes_require_a_separate_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture_dir = Path(directory)
+            final_fixture = (
+                fixture_dir
+                / "c1-l1-b1-f1-AMMCreate-amm-create-two-iou-directory-boundary.json"
+            )
+            final_fixture.write_text("{}")
+            with self.assertRaisesRegex(SystemExit, "--final-outcomes-dir"):
+                recorder.split_final_outcomes(fixture_dir, None)
+            self.assertTrue(final_fixture.exists())
+
+    def test_split_final_outcomes_normalizes_and_counts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture_dir = root / "strict"
+            final_dir = root / "final"
+            fixture_dir.mkdir()
+            for index in range(recorder.STRICT_FIXTURE_COUNT):
+                (fixture_dir / f"strict-{index}.json").write_text("{}")
+            for index, case in enumerate(recorder.FINAL_OUTCOME_FILES):
+                (fixture_dir / f"c1-l1-b1-f1-{case}.json").write_text(str(index))
+            (final_dir / "stale.json").parent.mkdir()
+            (final_dir / "stale.json").write_text("stale")
+
+            strict_count, final_count = recorder.split_final_outcomes(fixture_dir, final_dir)
+
+            self.assertEqual(strict_count, recorder.STRICT_FIXTURE_COUNT)
+            self.assertEqual(final_count, len(recorder.FINAL_OUTCOME_FILES))
+            self.assertEqual(
+                sorted(path.name for path in final_dir.glob("*.json")),
+                sorted(recorder.FINAL_OUTCOME_FILES.values()),
+            )
+            self.assertEqual(len(list(fixture_dir.glob("*.json"))), recorder.STRICT_FIXTURE_COUNT)
+
     def test_archived_recorder_loads_its_pin(self):
         repo = Path(__file__).resolve().parents[2]
         self.assertEqual(set(recorder.RECORDER_SOURCE_PATHS), manifest.RECORDER_SOURCES)

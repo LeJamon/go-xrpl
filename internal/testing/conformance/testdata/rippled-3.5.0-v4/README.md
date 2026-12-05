@@ -1,16 +1,13 @@
 # Private rippled 3.5.0 signed snapshot corpus
 
-These files were emitted by the executed C++ `app/StrictOracleRecorder` linked
-against `XRPLF/xrpld-private` tag `3.5.0`, commit
+These strict files were emitted by the executed C++ `app/StrictOracleRecorder`
+linked against `XRPLF/xrpld-private` tag `3.5.0`, commit
 `fc46e966d221aea0b78d9d3088c5c0be4151b79f`. `manifest.json` authenticates every
-fixture, the five recorder inputs, the recorder source commit, the clean
+strict fixture, the five recorder inputs, the recorder source commit, the clean
 recorder binary, the archived build identity, the configuration and all 16
-amendment profiles. The recorder inputs and build identity are archived at
-`scripts/oracle/recorded/7ecf8ac2b66058fb392a2c0747ba912c0b989fc4/`.
-
-The final recorder source commit is
-`7ecf8ac2b66058fb392a2c0747ba912c0b989fc4`. It produced **110 fixtures** and
-**3,990 assertions with zero failures**.
+amendment profiles. The same recorder emits eight final-outcome regressions;
+`record-v4.py` moves those to the separate final-outcomes archive before the
+strict manifest is generated.
 
 | Submitted transaction family | Cases |
 | --- | ---: |
@@ -63,7 +60,8 @@ SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk \
 python3 scripts/oracle/record-v4.py --clean-build --record \
   --oracle /private/tmp/rippled-350-final-2266 \
   --build-root /private/tmp/rippled-350-recorder \
-  --fixture-dir internal/testing/conformance/testdata/rippled-3.5.0-v4
+  --fixture-dir /tmp/private-3.5.0-strict \
+  --final-outcomes-dir /tmp/private-3.5.0-final
 ```
 
 The clean build archived the exact oracle commit, used its Conan lockfile and
@@ -83,7 +81,8 @@ The build identity is archived at
 | Link command SHA-256 | `9ba0233af17cf1c1bf553f8b172f7251cc93c7331bb70a33c5f068cf459c49ef` |
 | Conan lock SHA-256 | `1c363e31a26483da4afc94d139e8694e2086da58d5f8d84b6146dcf165cf761b` |
 
-The recorder emitted 110 fixtures and reported:
+The recorder emits 118 files in total: 110 strict fixtures for this manifest and
+eight normalized final-outcome fixtures for `ORACLE_FINAL_OUTCOMES`.
 
 ```text
 xrpl.app.StrictOracleRecorder had 0 failures.
@@ -98,14 +97,19 @@ Run from the goXRPL checkout after committing the five recorder inputs:
 python3 scripts/oracle/record-v4.py --clean-build --record \
   --oracle /path/to/clean/private-3.5.0 \
   --build-root /tmp/private-3.5.0-recorder \
-  --fixture-dir /tmp/private-3.5.0-recordings
+  --fixture-dir /tmp/private-3.5.0-strict \
+  --final-outcomes-dir /tmp/private-3.5.0-final
 ```
 
-Then regenerate `manifest.json` with
+Generate the strict `manifest.json` from `/tmp/private-3.5.0-strict` with
 `scripts/recorded-corpus-manifest.py`, supplying the actual recorder commit,
 binary, build identity, configuration, recorder-source paths and all coverage
-limits. Manifest generation checks source bytes against that commit, archives
-the sources and never rewrites fixture inputs or observations.
+limits. Do not pass the combined recorder output or the final-outcomes directory
+as `--corpus`: the manifest is for exactly 110 strict fixtures. The recorder
+normalizes the eight final filenames to match the committed archive; copy those
+files to `ORACLE_FINAL_OUTCOMES` after verifying their hashes. Manifest
+generation checks source bytes against that commit, archives the sources and
+never rewrites fixture inputs or observations.
 
 Replay needs no private checkout or C++ build:
 

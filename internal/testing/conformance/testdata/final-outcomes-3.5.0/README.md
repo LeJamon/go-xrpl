@@ -27,4 +27,3 @@ roots, and authenticated replay with signature checks enabled.
 | AMMWithdraw reversed assets at directory boundary | Amountless withdrawal exercises receiver directory ordering at the boundary. |
 | PermissionedDomainSet first ticket | With `fixCleanup3_1_3` disabled, ticket 4 creates a domain keyed by raw Sequence=0. |
 | PermissionedDomainSet second ticket | A second ticketed create collides with that legacy domain and returns `tefEXCEPTION`. |
-

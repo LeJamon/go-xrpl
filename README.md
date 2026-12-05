@@ -12,8 +12,9 @@ ledger data. The client can participate in the peer network, process
 transactions, maintain ledger state, take part in consensus, and expose
 JSON-RPC, WebSocket, and optional gRPC services.
 
-The release branch targets private **rippled v3.4.1**. [Release sign-off](docs/release-3.4.1.md)
-remains open until the merged candidate passes every required evidence gate.
+The `v3_5_0` release branch targets private **rippled v3.5.0** at commit
+`fc46e966d221aea0b78d9d3088c5c0be4151b79f`. The signed conformance corpus and
+final-outcome regressions are pinned to that source.
 go-xrpl has its own architecture and software version policy.
 
 > [!IMPORTANT]
@@ -144,17 +145,16 @@ just vet
 just lint
 ```
 
-To inspect the required private 3.4.1 corpus:
+To inspect the required private 3.5.0 corpus:
 
 ```shell
-just conformance --corpus internal/testing/conformance/testdata/rippled-3.4.1-v4
-just conformance --corpus internal/testing/conformance/testdata/rippled-3.4.1-v4 --failing
+just conformance --corpus internal/testing/conformance/testdata/rippled-3.5.0-v4
+just conformance --corpus internal/testing/conformance/testdata/rippled-3.5.0-v4 --failing
 ```
 
-The committed signed corpus pins private rippled 3.4.1 source and recorder
+The committed signed corpus pins private rippled 3.5.0 source and recorder
 provenance. Missing, stale, mixed, empty, or zero-executed corpora fail closed.
-See the corpus coverage limits and the [release evidence matrix](docs/release-3.4.1.md)
-before interpreting a pass as a release claim.
+See the corpus coverage limits before interpreting a pass as a release claim.
 
 ## Documentation
 
