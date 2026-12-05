@@ -526,6 +526,7 @@ func NewFromConfig(
 		LedgerService:       ledgerSvc,
 		Sender:              sender,
 		Identity:            identity,
+		ValidatorManifests:  validatorManifests,
 		Validators:          validators,
 		ValidatorMasterKeys: masterKeys,
 		OnTxSetBuilt: func(id consensus.TxSetID) {
@@ -538,6 +539,7 @@ func NewFromConfig(
 		// The operator's [voting] stanza.
 		FeeVote:          feeVoteFromConfig(appCfg.Voting, appCfg.FeeDefault),
 		RelayValidations: parseRelayValidationsPolicy(appCfg.RelayValidations),
+		RelayProposals:   parseRelayProposalsPolicy(appCfg.RelayProposals),
 	}
 	if vlAgg != nil {
 		adaptorCfg.UNLBlocked = vlAgg.IsUNLBlocked

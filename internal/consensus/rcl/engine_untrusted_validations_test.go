@@ -85,17 +85,16 @@ func TestEngine_OnValidation_UnlistedUntrustedNotStored(t *testing.T) {
 	}
 }
 
-// TestEngine_OnValidation_RelayUntrustedPolicy pins the #1206 contract: with
-// the [relay_validations]=all stance an untrusted (even unlisted) verified
-// validation is forwarded — rippled's RELAY_UNTRUSTED_VALIDATIONS=1 default —
-// while the trusted-only stance keeps the old drop.
+// TestEngine_OnValidation_RelayUntrustedPolicy pins the final admission rule:
+// the [relay_validations]=all stance may forward an untrusted validation only
+// after its validator is tracked/listed; an unlisted signer is never relayed.
 func TestEngine_OnValidation_RelayUntrustedPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		relayUntrusted bool
 		wantRelayed    int
 	}{
-		{"all relays untrusted", true, 1},
+		{"all still drops unlisted", true, 0},
 		{"trusted-only drops untrusted", false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

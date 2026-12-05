@@ -65,7 +65,7 @@ func TestAggregator_NewRestoresPublisherRevocationStatus(t *testing.T) {
 	revocationRaw := buildRevocation(t, pub.masterPub, pub.masterPriv)
 	revocation, err := manifest.Deserialize(revocationRaw)
 	require.NoError(t, err)
-	require.Equal(t, manifest.Accepted, publisherManifests.ApplyManifest(revocation))
+	require.Equal(t, manifest.Accepted, publisherManifests.ApplyManifest(revocation, manifest.Uncapped))
 
 	agg, err := list.New(list.Config{
 		PublisherKeys:      []list.PublisherKey{list.PublisherKey(pub.masterPub)},
@@ -186,7 +186,7 @@ func TestAggregator_PromotesListedValidatorManifest(t *testing.T) {
 	validatorRaw := buildManifest(t, validatorMaster, validatorMasterPriv, validatorEphemeral, validatorEphemeralPriv, 1)
 	validator, err := manifest.Deserialize(validatorRaw)
 	require.NoError(t, err)
-	require.Equal(t, manifest.Accepted, validatorManifests.ApplyManifest(validator, manifest.Capped))
+	require.Equal(t, manifest.AcceptedProbation, validatorManifests.ApplyManifest(validator, manifest.Capped))
 	require.Equal(t, 1, validatorManifests.UntrustedCount())
 
 	agg, err := list.New(list.Config{
@@ -222,7 +222,7 @@ func TestAggregator_ExpiredListPromotesValidatorManifest(t *testing.T) {
 	validatorRaw := buildManifest(t, validatorMaster, validatorMasterPriv, validatorEphemeral, validatorEphemeralPriv, 1)
 	validator, err := manifest.Deserialize(validatorRaw)
 	require.NoError(t, err)
-	require.Equal(t, manifest.Accepted, validatorManifests.ApplyManifest(validator, manifest.Capped))
+	require.Equal(t, manifest.AcceptedProbation, validatorManifests.ApplyManifest(validator, manifest.Capped))
 	require.Equal(t, 1, validatorManifests.UntrustedCount())
 
 	agg, err := list.New(list.Config{
@@ -825,7 +825,7 @@ func TestAggregatorApplyCollectionSelectsBestPublisher(t *testing.T) {
 				{Manifest: pubB.manifestB64, Blob: blobB, Signature: sigB},
 			},
 		}, "peer://")
-		if len(dispositions) != 2 || dispositions[0] != list.Accepted || dispositions[1] != list.Accepted {
+		if len(dispositions) != 2 || dispositions[0] != list.Accepted || dispositions[1] != list.Invalid {
 			t.Fatalf("dispositions: %v", dispositions)
 		}
 		if pubKey != list.PublisherKey(pubA.masterPub) || maxSequence != 10 {
@@ -1130,7 +1130,7 @@ func TestAggregator_PendingPromotionAppliesEmbeddedManifest(t *testing.T) {
 	validatorCache := manifest.NewCache(1)
 	parsedManifest, err := manifest.Deserialize(valManifestRaw)
 	require.NoError(t, err)
-	require.Equal(t, manifest.Accepted, validatorCache.ApplyManifest(parsedManifest, manifest.Capped))
+	require.Equal(t, manifest.AcceptedProbation, validatorCache.ApplyManifest(parsedManifest, manifest.Capped))
 	agg, err := list.New(list.Config{
 		PublisherKeys:      []list.PublisherKey{list.PublisherKey(pub.masterPub)},
 		Threshold:          1,
@@ -1190,7 +1190,7 @@ func TestAggregatorExpiredPendingPromotionDoesNotApplyEmbeddedManifest(t *testin
 	validatorCache := manifest.NewCache(1)
 	parsedManifest, err := manifest.Deserialize(valManifestRaw)
 	require.NoError(t, err)
-	require.Equal(t, manifest.Accepted, validatorCache.ApplyManifest(parsedManifest, manifest.Capped))
+	require.Equal(t, manifest.AcceptedProbation, validatorCache.ApplyManifest(parsedManifest, manifest.Capped))
 	agg, err := list.New(list.Config{
 		PublisherKeys:      []list.PublisherKey{list.PublisherKey(pub.masterPub)},
 		Threshold:          1,
@@ -1259,7 +1259,7 @@ func TestAggregatorExpiredPendingPromotionAppliesManifestListedByAnotherPublishe
 	require.Equal(t, list.Accepted, mustApply(t, agg, activePub.manifestB64, activeBlob, activeSignature))
 	parsedManifest, err := manifest.Deserialize(valManifestRaw)
 	require.NoError(t, err)
-	require.Equal(t, manifest.Accepted, validatorCache.ApplyManifest(parsedManifest, manifest.Capped))
+	require.Equal(t, manifest.AcceptedProbation, validatorCache.ApplyManifest(parsedManifest, manifest.Capped))
 
 	type entry struct {
 		ValidationPublicKey string `json:"validation_public_key"`

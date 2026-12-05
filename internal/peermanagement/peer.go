@@ -110,6 +110,7 @@ type Peer struct {
 	consensusControlEvents chan<- Event
 	acquisitionEvents      chan<- Event
 	manifestMessages       chan<- *InboundMessage
+	manifestEnqueue        func(*InboundMessage) bool
 	inboundReadBudget      *readBudget
 	manifestSpoolDir       string
 	manifestPayloadLimit   uint32
@@ -325,6 +326,12 @@ func (p *Peer) SetManifestMessages(messages chan<- *InboundMessage) {
 	p.manifestMessages = messages
 }
 
+// SetManifestEnqueue installs the non-blocking manifest intake callback used
+// by the overlay's bounded queue. It is set before the peer read loop starts.
+func (p *Peer) SetManifestEnqueue(enqueue func(*InboundMessage) bool) {
+	p.manifestEnqueue = enqueue
+}
+
 func (p *Peer) SetInboundReadBudget(budget *readBudget) {
 	p.inboundReadBudget = budget
 }
@@ -376,6 +383,15 @@ func (p *Peer) dispatchEvent(evt Event) bool {
 		case laneManifests:
 			if evt.charge == nil {
 				evt.charge = newMessageCharge(p, evt.MessageType.String())
+			}
+			if p.manifestEnqueue != nil {
+				msg := evt.inboundMessage()
+				if p.manifestEnqueue(msg) {
+					return true
+				}
+				_ = msg.SelectPeerCharge(resource.FeeHeavyBurdenPeer(), "manifest intake queue")
+				_ = msg.Close()
+				return false
 			}
 			if p.manifestMessages != nil {
 				msg := evt.inboundMessage()

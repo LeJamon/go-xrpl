@@ -241,6 +241,18 @@ type ValidationRelayPolicy interface {
 	RelayUntrustedValidations() bool
 }
 
+// ProposalRelayPolicy is an optional Adaptor extension exposing the
+// operator's [relay_proposals] stance. Absent means trusted proposals only.
+type ProposalRelayPolicy interface {
+	// RelayUntrustedProposals reports whether verified proposals signed outside
+	// the UNL are forwarded to peers. They are never admitted to consensus
+	// state solely because this returns true.
+	RelayUntrustedProposals() bool
+	// DropUntrustedProposals reports whether untrusted proposals should be
+	// discarded before signature verification at network ingress.
+	DropUntrustedProposals() bool
+}
+
 // TrustChangeNotifier is an optional Adaptor extension: registration publishes
 // the current snapshot, then implementers invoke the callback after every
 // runtime UNL mutation so the engine can promote stored validations from

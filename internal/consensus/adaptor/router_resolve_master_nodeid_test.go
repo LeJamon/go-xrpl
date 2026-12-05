@@ -54,7 +54,7 @@ func installManifest(t *testing.T, cache *manifest.Cache, masterSeed, ephSeed by
 	require.NoError(t, err)
 	parsed, err := manifest.Deserialize(serialized)
 	require.NoError(t, err)
-	if disp := cache.ApplyManifest(parsed); disp != manifest.Accepted {
+	if disp := cache.ApplyManifest(parsed, manifest.Uncapped); disp != manifest.Accepted {
 		t.Fatalf("ApplyManifest disposition: got %v want Accepted", disp)
 	}
 	return parsed.MasterKey(), parsed.SigningKey()

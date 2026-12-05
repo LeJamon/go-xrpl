@@ -48,12 +48,12 @@ func TestComponentsStopPersistsRoleFilteredManifestsAndReportsFailures(t *testin
 
 	unlisted := applyTokenManifest(t, validatorCache, 0x41, 0x42, 1)
 	validatorRevocation := revokedManifest(t, 0x43)
-	require.Equal(t, manifest.Accepted, validatorCache.ApplyManifest(validatorRevocation))
+	require.Equal(t, manifest.Accepted, validatorCache.ApplyManifest(validatorRevocation, manifest.Uncapped))
 
 	configured := applyTokenManifest(t, publisherCache, 0x44, 0x45, 1)
 	_ = applyTokenManifest(t, publisherCache, 0x46, 0x47, 1)
 	publisherRevocation := revokedManifest(t, 0x48)
-	require.Equal(t, manifest.Accepted, publisherCache.ApplyManifest(publisherRevocation))
+	require.Equal(t, manifest.Accepted, publisherCache.ApplyManifest(publisherRevocation, manifest.Uncapped))
 
 	saveErr := errors.New("save failed")
 	closeErr := errors.New("close failed")
@@ -123,8 +123,8 @@ func TestSeedLocalManifestToleratesPersistedKeyCollisions(t *testing.T) {
 			require.NoError(t, err)
 
 			cache := manifest.NewCache()
-			require.Equal(t, manifest.Accepted, cache.ApplyManifest(persisted))
-			require.Equal(t, test.want, cache.ApplyManifest(local))
+			require.Equal(t, manifest.Accepted, cache.ApplyManifest(persisted, manifest.Uncapped))
+			require.Equal(t, test.want, cache.ApplyManifest(local, manifest.Uncapped))
 			require.NoError(t, seedLocalManifest(cache, local))
 		})
 	}
@@ -166,7 +166,7 @@ func applyTokenManifest(t *testing.T, cache *manifest.Cache, masterSeed, signing
 	fixture := newTokenFixtureWithSeeds(t, masterSeed, signingSeed, sequence)
 	identity, err := newValidatorIdentityFromToken(fixture.tokenBlock)
 	require.NoError(t, err)
-	require.Equal(t, manifest.Accepted, cache.ApplyManifest(identity.Manifest))
+	require.Equal(t, manifest.Accepted, cache.ApplyManifest(identity.Manifest, manifest.Uncapped))
 	return identity.MasterKey
 }
 

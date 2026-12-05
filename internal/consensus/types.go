@@ -190,6 +190,12 @@ type Proposal struct {
 	// Timestamp is when this proposal was created.
 	Timestamp time.Time
 
+	// OriginCluster reports that the inbound proposal came from a configured
+	// cluster peer. Cluster peers may forward verified proposals from
+	// validators outside the local UNL, but those proposals remain excluded
+	// from local consensus state.
+	OriginCluster bool
+
 	// SuppressionHash is the router-level dedup key for this proposal,
 	// computed via the canonical proposalUniqueId scheme
 	// (RCLCxPeerPos.cpp:66-83). Mirrors rippled's

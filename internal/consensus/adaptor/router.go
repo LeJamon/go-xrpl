@@ -53,6 +53,11 @@ type routerOverlay interface {
 	PeerRemoteAddr(peermanagement.PeerID) string
 }
 
+type manifestQueueTracker interface {
+	AcknowledgeManifest(*peermanagement.InboundMessage)
+	ManifestPeerGone(peermanagement.PeerID) bool
+}
+
 var _ routerOverlay = (*peermanagement.Overlay)(nil)
 
 type peerCountView interface {
@@ -908,6 +913,12 @@ func (r *Router) processManifestJob(msg *peermanagement.InboundMessage) {
 
 func (r *Router) processManifestJobContext(ctx context.Context, msg *peermanagement.InboundMessage) {
 	defer func() { _ = msg.Close() }()
+	if tracker, ok := r.overlay.(manifestQueueTracker); ok {
+		defer tracker.AcknowledgeManifest(msg)
+		if tracker.ManifestPeerGone(msg.PeerID) {
+			return
+		}
+	}
 	processed := false
 	defer func() {
 		if !processed {

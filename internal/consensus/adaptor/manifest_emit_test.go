@@ -177,7 +177,7 @@ func routerWithCache(t *testing.T, sender manifestSender, seedKey byte, seq uint
 			t.Fatalf("NewValidatorIdentityFromToken: %v", err)
 		}
 		ad.identity = id
-		if d := cache.ApplyManifest(id.Manifest); d != manifest.Accepted {
+		if d := cache.ApplyManifest(id.Manifest, manifest.Uncapped); d != manifest.Accepted {
 			t.Fatalf("seed local manifest into cache: %s", d)
 		}
 	}
@@ -359,7 +359,7 @@ func TestRouter_LocalManifestEmission_AggregatesCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewValidatorIdentityFromToken (other): %v", err)
 	}
-	if d := cache.ApplyManifest(other.Manifest); d != manifest.Accepted {
+	if d := cache.ApplyManifest(other.Manifest, manifest.Uncapped); d != manifest.Accepted {
 		t.Fatalf("apply remote manifest: %s", d)
 	}
 
@@ -399,7 +399,7 @@ func TestRouter_HandlePeerConnect_DelegatesToSendLocalManifest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewValidatorIdentityFromToken: %v", err)
 	}
-	if d := cache.ApplyManifest(other.Manifest); d != manifest.Accepted {
+	if d := cache.ApplyManifest(other.Manifest, manifest.Uncapped); d != manifest.Accepted {
 		t.Fatalf("apply learned manifest: %s", d)
 	}
 
@@ -649,7 +649,7 @@ func TestRouter_CachedManifestFrame_RebuiltOnSequenceAdvance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rotated identity: %v", err)
 	}
-	if d := cache.ApplyManifest(rotatedID.Manifest); d != manifest.Accepted {
+	if d := cache.ApplyManifest(rotatedID.Manifest, manifest.Uncapped); d != manifest.Accepted {
 		t.Fatalf("apply rotated manifest: %s", d)
 	}
 	if seq := cache.Sequence(); seq != 2 {

@@ -24,6 +24,7 @@ import (
 const (
 	manifestInteropConnectTimeout = 15 * time.Second
 	manifestInteropStepTimeout    = 15 * time.Second
+	manifestInteropNoRelayWait    = 3 * time.Second
 	manifestInteropBatchCount     = 200
 )
 
@@ -128,6 +129,21 @@ func receiveManifests(t *testing.T, p *manifestInteropPeer) *message.Manifests {
 			t.Fatalf("timed out waiting for TMManifests (peer state: %s)", p.peer.State())
 			return nil
 		}
+	}
+}
+
+func requireNoManifests(t *testing.T, p *manifestInteropPeer) {
+	t.Helper()
+	timer := time.NewTimer(manifestInteropNoRelayWait)
+	defer timer.Stop()
+	select {
+	case inbound := <-p.manifests:
+		decoded, err := message.Decode(message.TypeManifests, inbound.Payload)
+		require.NoError(t, err)
+		manifests, ok := decoded.(*message.Manifests)
+		require.True(t, ok)
+		require.Empty(t, manifests.List, "unlisted manifest was relayed")
+	case <-timer.C:
 	}
 }
 
@@ -242,37 +258,67 @@ func TestManifest_Interop_RippledDocker(t *testing.T) {
 	require.LessOrEqual(t, len(batch.payload), int(defaultLimit))
 	require.NoError(t, source.peer.SendManifestFrames([][]byte{batch.frame}))
 
-	defaultBatch := receiveManifests(t, defaultWitness)
-	higherBatch := receiveManifests(t, higherWitness)
-	sourceBatch := receiveManifests(t, source)
-	require.Len(t, defaultBatch.List, manifestInteropBatchCount)
-	require.Len(t, higherBatch.List, manifestInteropBatchCount)
-	require.Len(t, sourceBatch.List, manifestInteropBatchCount)
-	require.Equal(t, batch.payload, mustEncodeManifestsPayload(t, defaultBatch))
-	require.Equal(t, batch.payload, mustEncodeManifestsPayload(t, higherBatch))
-	require.Equal(t, batch.payload, mustEncodeManifestsPayload(t, sourceBatch))
+	var major, minor int
+	_, _ = fmt.Sscanf(rippledInteropVersion, "%d.%d", &major, &minor)
+	finalManifestPolicy := major > 3 || (major == 3 && minor >= 5)
+	if finalManifestPolicy {
+		// 3.5.0 keeps manifests from unlisted/unproven validators in local
+		// probation and does not gossip them. Keep this assertion separate
+		// from the historical 3.4.x relay oracle below.
+		for _, peer := range []*manifestInteropPeer{defaultWitness, higherWitness, source} {
+			requireNoManifests(t, peer)
+		}
+	} else {
+		defaultBatch := receiveManifests(t, defaultWitness)
+		higherBatch := receiveManifests(t, higherWitness)
+		sourceBatch := receiveManifests(t, source)
+		require.Len(t, defaultBatch.List, manifestInteropBatchCount)
+		require.Len(t, higherBatch.List, manifestInteropBatchCount)
+		require.Len(t, sourceBatch.List, manifestInteropBatchCount)
+		require.Equal(t, batch.payload, mustEncodeManifestsPayload(t, defaultBatch))
+		require.Equal(t, batch.payload, mustEncodeManifestsPayload(t, higherBatch))
+		require.Equal(t, batch.payload, mustEncodeManifestsPayload(t, sourceBatch))
+	}
 
 	masterIndex := uint32(0x15950001)
 	first := buildInteropManifest(t, 1, masterIndex, masterIndex+1, false)
 	firstFrame := encodeManifestFrame(t, first)
 	require.NoError(t, source.peer.SendManifestFrames([][]byte{firstFrame.frame}))
-	requireRelayedManifest(t, defaultWitness, first)
-	requireRelayedManifest(t, lowerWitness, first)
-	requireRelayedManifest(t, higherWitness, first)
+	if finalManifestPolicy {
+		for _, peer := range []*manifestInteropPeer{defaultWitness, lowerWitness, higherWitness} {
+			requireNoManifests(t, peer)
+		}
+	} else {
+		requireRelayedManifest(t, defaultWitness, first)
+		requireRelayedManifest(t, lowerWitness, first)
+		requireRelayedManifest(t, higherWitness, first)
+	}
 
 	rotated := buildInteropManifest(t, 2, masterIndex, masterIndex+2, false)
 	rotatedFrame := encodeManifestFrame(t, rotated)
 	require.NoError(t, source.peer.SendManifestFrames([][]byte{rotatedFrame.frame}))
-	requireRelayedManifest(t, defaultWitness, rotated)
-	requireRelayedManifest(t, lowerWitness, rotated)
-	requireRelayedManifest(t, higherWitness, rotated)
+	if finalManifestPolicy {
+		for _, peer := range []*manifestInteropPeer{defaultWitness, lowerWitness, higherWitness} {
+			requireNoManifests(t, peer)
+		}
+	} else {
+		requireRelayedManifest(t, defaultWitness, rotated)
+		requireRelayedManifest(t, lowerWitness, rotated)
+		requireRelayedManifest(t, higherWitness, rotated)
+	}
 
 	revoked := buildInteropManifest(t, manifest.RevokedSequence, masterIndex, 0, true)
 	revokedFrame := encodeManifestFrame(t, revoked)
 	require.NoError(t, source.peer.SendManifestFrames([][]byte{revokedFrame.frame}))
-	requireRelayedManifest(t, defaultWitness, revoked)
-	requireRelayedManifest(t, lowerWitness, revoked)
-	requireRelayedManifest(t, higherWitness, revoked)
+	if finalManifestPolicy {
+		for _, peer := range []*manifestInteropPeer{defaultWitness, lowerWitness, higherWitness} {
+			requireNoManifests(t, peer)
+		}
+	} else {
+		requireRelayedManifest(t, defaultWitness, revoked)
+		requireRelayedManifest(t, lowerWitness, revoked)
+		requireRelayedManifest(t, higherWitness, revoked)
+	}
 
 	requirePong(t, lowerWitness, 1595)
 	select {
@@ -283,26 +329,48 @@ func TestManifest_Interop_RippledDocker(t *testing.T) {
 
 	defaultWitness.stop()
 	reconnected := newManifestInteropPeer(t, node.addr, defaultLimit)
-	snapshot := receiveManifests(t, reconnected)
-	want := make(map[string]struct{}, manifestInteropBatchCount+1)
-	for _, item := range serialized {
-		want[string(item)] = struct{}{}
-	}
-	want[string(revoked)] = struct{}{}
-	var revokedCount int
-	for _, item := range snapshot.List {
-		if _, ok := want[string(item.STObject)]; !ok {
-			continue
+	if finalManifestPolicy {
+		// A reconnect still receives rippled's native startup manifest snapshot.
+		// Consume that frame before checking for relay traffic, but filter out
+		// every synthetic unlisted manifest sent above: probation entries are
+		// deliberately local-only and must not appear in the snapshot.
+		startup := receiveManifests(t, reconnected)
+		unlisted := make(map[string]struct{}, len(serialized)+2)
+		for _, item := range serialized {
+			unlisted[string(item)] = struct{}{}
 		}
-		delete(want, string(item.STObject))
-		parsed, err := manifest.Deserialize(item.STObject)
-		require.NoError(t, err)
-		if parsed.Revoked() {
-			revokedCount++
+		unlisted[string(first)] = struct{}{}
+		unlisted[string(rotated)] = struct{}{}
+		unlisted[string(revoked)] = struct{}{}
+		for _, item := range startup.List {
+			_, found := unlisted[string(item.STObject)]
+			require.False(t, found, "unlisted synthetic manifest appeared in reconnect snapshot")
 		}
+		// Any later frame would be a relay of the synthetic manifests rather
+		// than the native startup snapshot consumed above.
+		requireNoManifests(t, reconnected)
+	} else {
+		snapshot := receiveManifests(t, reconnected)
+		want := make(map[string]struct{}, manifestInteropBatchCount+1)
+		for _, item := range serialized {
+			want[string(item)] = struct{}{}
+		}
+		want[string(revoked)] = struct{}{}
+		var revokedCount int
+		for _, item := range snapshot.List {
+			if _, ok := want[string(item.STObject)]; !ok {
+				continue
+			}
+			delete(want, string(item.STObject))
+			parsed, err := manifest.Deserialize(item.STObject)
+			require.NoError(t, err)
+			if parsed.Revoked() {
+				revokedCount++
+			}
+		}
+		require.Zero(t, len(want), "%d synthetic manifests missing from reconnect snapshot", len(want))
+		require.Equal(t, 1, revokedCount)
 	}
-	require.Zero(t, len(want), "%d synthetic manifests missing from reconnect snapshot", len(want))
-	require.Equal(t, 1, revokedCount)
 }
 
 func mustEncodeManifestsPayload(t *testing.T, manifests *message.Manifests) []byte {
