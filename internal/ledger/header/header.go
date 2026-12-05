@@ -102,6 +102,13 @@ func (h *LedgerHeader) GetCloseAgree() bool {
 	return (h.CloseFlags & LCFNoConsensusTime) == 0
 }
 
+func (h LedgerHeader) ValidateCloseTimeResolution() error {
+	if !protocol.ValidCloseTimeResolution(uint32(h.CloseTimeResolution)) {
+		return fmt.Errorf("ledger %d has invalid close time resolution %d", h.LedgerIndex, h.CloseTimeResolution)
+	}
+	return nil
+}
+
 // DeserializeHeader deserializes a ledger header from a byte array.
 // Format matches rippled's addRaw(): uint32 times, uint8 resolution.
 func DeserializeHeader(data []byte, hasHash bool) (*LedgerHeader, error) {

@@ -114,6 +114,9 @@ func (s *Service) loadLedgerJSON(
 			if err != nil {
 				return nil, err
 			}
+			if !protocol.ValidCloseTimeResolution(closeTimeResolution) {
+				return nil, fmt.Errorf("invalid close_time_resolution: %d", closeTimeResolution)
+			}
 		}
 		if value, exists := object["close_time_estimated"]; exists {
 			closeTimeEstimated = ledgerFileBool(value)

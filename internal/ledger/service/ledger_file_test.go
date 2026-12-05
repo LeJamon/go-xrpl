@@ -299,6 +299,11 @@ func TestLoadLedgerJSONRejectsInvalidNumbers(t *testing.T) {
 			wantError: "close_time must be non-negative",
 		},
 		{
+			name:      "close resolution outside byte range",
+			document:  `{"close_time_resolution":266,"accountState":` + entryJSON + `}`,
+			wantError: "invalid close_time_resolution",
+		},
+		{
 			name:      "sequence overflow",
 			document:  `{"ledger_index":4294967296,"accountState":` + entryJSON + `}`,
 			wantError: "ledger_index is out of range",

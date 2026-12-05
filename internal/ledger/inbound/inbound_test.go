@@ -3,6 +3,7 @@ package inbound
 import (
 	"bytes"
 	"errors"
+	"github.com/stretchr/testify/require"
 	"io"
 	"log/slog"
 	"strings"
@@ -411,6 +412,16 @@ func TestGotBase_ZeroAccountHashFailsAcquisition(t *testing.T) {
 	if useful, err := acquisition.GotBaseUsefulContext(t.Context(), []message.LedgerNode{{NodeData: headerData}}); useful != 0 || err != nil {
 		t.Fatalf("failed acquisition took another base reply: useful=%d err=%v", useful, err)
 	}
+}
+
+func TestGotBaseInvalidCloseTimeResolution(t *testing.T) {
+	h := header.LedgerHeader{LedgerIndex: 600, AccountHash: [32]byte{1}, CloseTimeResolution: 45}
+	data, hash := encodeHeader(h)
+	acquisition := New(hash, 0, 14, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	err := acquisition.GotBase([]message.LedgerNode{{NodeData: data}})
+	require.ErrorIs(t, err, ErrHeaderRejected)
+	require.Equal(t, StateFailed, acquisition.State())
+	require.Nil(t, acquisition.header)
 }
 
 // A header with a zero transaction hash names an empty transaction set and is

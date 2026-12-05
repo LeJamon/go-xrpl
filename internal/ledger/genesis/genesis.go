@@ -17,6 +17,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/keylet"
 	ledgerfields "github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/LeJamon/go-xrpl/shamap"
 )
 
@@ -194,7 +195,7 @@ func Create(cfg Config) (*GenesisLedger, error) {
 	if closeTimeRes == 0 {
 		closeTimeRes = GenesisTimeResolution
 	}
-	if !validCloseTimeResolution(closeTimeRes) {
+	if !protocol.ValidCloseTimeResolution(closeTimeRes) {
 		return nil, fmt.Errorf(
 			"invalid close time resolution %d: must be 10, 20, 30, 60, 90, or 120",
 			closeTimeRes,
@@ -314,15 +315,6 @@ func canonicalAmendments(amendments [][32]byte) [][32]byte {
 		write++
 	}
 	return canonical[:write]
-}
-
-func validCloseTimeResolution(resolution uint32) bool {
-	switch resolution {
-	case 10, 20, 30, 60, 90, 120:
-		return true
-	default:
-		return false
-	}
 }
 
 func createGenesisAccountWithBalance(stateMap *shamap.SHAMap, accountID [20]byte, balance uint64) error {

@@ -8,7 +8,7 @@ import (
 
 // ledgerPossibleTimeResolutions lists valid close-time-resolution bin widths,
 // in seconds, finest to coarsest.
-var ledgerPossibleTimeResolutions = []uint32{10, 20, 30, 60, 90, 120}
+var ledgerPossibleTimeResolutions = protocol.CloseTimeResolutions()
 
 // LedgerDefaultTimeResolution is the starting close-time resolution: 30s, the
 // middle bin.

@@ -1,11 +1,21 @@
 package protocol
 
 import (
+	"slices"
 	"time"
 )
 
 const closeTimeISOLayout = "2006-01-02T15:04:05Z"
 const closeTimeHumanLayout = "2006-Jan-02 15:04:05 UTC"
+
+func CloseTimeResolutions() [6]uint32 {
+	return [6]uint32{10, 20, 30, 60, 90, 120}
+}
+
+func ValidCloseTimeResolution(seconds uint32) bool {
+	resolutions := CloseTimeResolutions()
+	return slices.Contains(resolutions[:], seconds)
+}
 
 // RippleSeconds converts a wall-clock time to seconds since the XRPL epoch.
 // Go's zero time encodes as zero.
