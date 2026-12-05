@@ -213,6 +213,36 @@ func SerializeFeeSettings(fee *FeeSettings) ([]byte, error) {
 	return data, nil
 }
 
+func SmartEscrowFeesForView(view ReadOnlyLedgerView) (drops.SmartEscrowFees, error) {
+	fees, err := FeesForView(view)
+	return fees.EffectiveSmartEscrowFees(), err
+}
+
+func (f *FeeSettings) HasSmartEscrowFees() bool {
+	return f != nil && (f.decoded.HasGasLimit() || f.decoded.HasBytecodeSizeLimit() || f.decoded.HasGasPrice())
+}
+
+func (f *FeeSettings) smartEscrowFees() drops.SmartEscrowFees {
+	fees := drops.DefaultSmartEscrowFees()
+	entry := &f.decoded
+	if entry.HasGasLimit() {
+		fees.GasLimit = entry.GasLimit
+	}
+	if entry.HasBytecodeSizeLimit() {
+		fees.BytecodeSizeLimit = entry.BytecodeSizeLimit
+	}
+	if entry.HasGasPrice() {
+		fees.GasPrice = entry.GasPrice
+	}
+	return fees
+}
+
+func (f *FeeSettings) SetSmartEscrowFees(fees drops.SmartEscrowFees) {
+	f.decoded.SetGasLimit(fees.GasLimit)
+	f.decoded.SetBytecodeSizeLimit(fees.BytecodeSizeLimit)
+	f.decoded.SetGasPrice(fees.GasPrice)
+}
+
 // GetBaseFee returns the base transaction fee in drops.
 func (f *FeeSettings) GetBaseFee() drops.XRPAmount {
 	if f.XRPFeesMode {
@@ -262,6 +292,9 @@ func (f *FeeSettings) ApplyTo(fees drops.Fees) drops.Fees {
 	if f == nil {
 		return fees
 	}
+	if f.HasSmartEscrowFees() {
+		fees.SmartEscrow = f.smartEscrowFees()
+	}
 	if f.HasBaseFeeDrops {
 		fees.Base = f.BaseFeeDrops
 	}
@@ -286,14 +319,14 @@ func (f *FeeSettings) ApplyTo(fees drops.Fees) drops.Fees {
 // Fees resolves the active modern or legacy fields. The Go zero value uses the
 // network defaults; parsed entries preserve explicitly serialized zero fees.
 func (f *FeeSettings) Fees() drops.Fees {
-	if !f.feeFieldsPresent && !f.XRPFeesMode && f.BaseFee == 0 && f.ReferenceFeeUnits == 0 && f.ReserveBase == 0 && f.ReserveIncrement == 0 {
-		return drops.DefaultFees()
+	fees := drops.DefaultFees()
+	if f.feeFieldsPresent || f.XRPFeesMode || f.BaseFee != 0 || f.ReferenceFeeUnits != 0 || f.ReserveBase != 0 || f.ReserveIncrement != 0 {
+		fees.Base, fees.Reserve, fees.Increment = f.GetBaseFee(), f.GetReserveBase(), f.GetReserveIncrement()
 	}
-	return drops.Fees{
-		Base:      f.GetBaseFee(),
-		Reserve:   f.GetReserveBase(),
-		Increment: f.GetReserveIncrement(),
+	if f.HasSmartEscrowFees() {
+		fees.SmartEscrow = f.smartEscrowFees()
 	}
+	return fees
 }
 
 // IsUsingModernFees returns true if the entry encodes the post-XRPFees field

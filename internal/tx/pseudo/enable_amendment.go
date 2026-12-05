@@ -5,9 +5,12 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
+	ledgerfields "github.com/LeJamon/go-xrpl/ledger/entry"
 )
 
 var (
@@ -153,6 +156,11 @@ func (e *EnableAmendment) Apply(ctx *tx.ApplyContext) ter.Result {
 			"amendment", e.Amendment,
 		)
 		sle.Amendments = append(sle.Amendments, amendmentHash)
+		if amendmentHash == amendment.FeatureSmartEscrow {
+			if res := initializeSmartEscrowFees(ctx); res != ter.TesSUCCESS {
+				return res
+			}
+		}
 
 		// The in-memory Table.enable() notification (Change.cpp:327)
 		// and setAmendmentBlocked() on unsupported activation (Change.cpp:329-334)
@@ -179,6 +187,38 @@ func (e *EnableAmendment) Apply(ctx *tx.ApplyContext) ter.Result {
 		}
 	}
 
+	return ter.TesSUCCESS
+}
+
+func initializeSmartEscrowFees(ctx *tx.ApplyContext) ter.Result {
+	k := keylet.Fees()
+	blob, err := ctx.View.Read(k)
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	var fees ledgerfields.FeeSettings
+	if blob != nil {
+		if err := fees.Decode(blob); err != nil {
+			return ter.TefINTERNAL
+		}
+	} else {
+		fees.SetFlags(0)
+	}
+	fees.SetGasLimit(drops.DefaultGasLimit)
+	fees.SetBytecodeSizeLimit(drops.DefaultBytecodeSizeLimit)
+	fees.SetGasPrice(drops.DefaultGasPrice)
+	blobOut, err := fees.Encode()
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	if blob == nil {
+		err = ctx.View.Insert(k, blobOut)
+	} else {
+		err = ctx.View.Update(k, blobOut)
+	}
+	if err != nil {
+		return ter.TefINTERNAL
+	}
 	return ter.TesSUCCESS
 }
 

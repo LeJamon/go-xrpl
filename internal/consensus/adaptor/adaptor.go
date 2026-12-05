@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/drops"
+
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/amendmentvote"
@@ -233,6 +235,7 @@ func (a *Adaptor) replayBlocked() bool {
 // FeeVoteStance is this validator's desired fee structure. The Set fields
 // distinguish an explicit zero from an omitted configuration value.
 type FeeVoteStance struct {
+	SmartEscrow         drops.SmartEscrowVotes
 	BaseFee             uint64
 	ReserveBase         uint32
 	ReserveIncrement    uint32

@@ -179,7 +179,7 @@ func (l *Ledger) FeesContext(ctx context.Context) (drops.Fees, error) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 
-	if _, err := readCompatibleFeeSettings(ctx, l.stateMap, l.state == StateOpen || l.rules.XRPFeesEnabled()); err != nil {
+	if _, err := readCompatibleFeeSettings(ctx, l.stateMap, l.state == StateOpen || l.rules.XRPFeesEnabled(), l.state == StateOpen || l.rules.Enabled(amendment.FeatureSmartEscrow)); err != nil {
 		return drops.Fees{}, err
 	}
 	return l.fees, nil

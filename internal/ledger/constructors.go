@@ -203,7 +203,7 @@ func newFromHeaderContext(
 	if err != nil {
 		return nil, fmt.Errorf("failed to load amendment rules: %w", err)
 	}
-	settings, err := readCompatibleFeeSettings(ctx, immutableState, rules.XRPFeesEnabled())
+	settings, err := readCompatibleFeeSettings(ctx, immutableState, rules.XRPFeesEnabled(), rules.Enabled(amendment.FeatureSmartEscrow))
 	if err != nil {
 		return nil, err
 	}
@@ -287,10 +287,13 @@ func ReadFeeSettings(ctx context.Context, stateMap *shamap.SHAMap) (*state.FeeSe
 	return settings, nil
 }
 
-func readCompatibleFeeSettings(ctx context.Context, stateMap *shamap.SHAMap, allowModern bool) (*state.FeeSettings, error) {
+func readCompatibleFeeSettings(ctx context.Context, stateMap *shamap.SHAMap, allowModern, allowSmartEscrow bool) (*state.FeeSettings, error) {
 	settings, err := ReadFeeSettings(ctx, stateMap)
 	if err != nil {
 		return nil, err
+	}
+	if !allowSmartEscrow && settings.HasSmartEscrowFees() {
+		return nil, fmt.Errorf("%w: SmartEscrow fields are present before the amendment is enabled", state.ErrInvalidFeeSettings)
 	}
 	if settings != nil && settings.IsUsingModernFees() && !allowModern {
 		return nil, fmt.Errorf("%w: XRPFees fields are present before the amendment is enabled", state.ErrInvalidFeeSettings)

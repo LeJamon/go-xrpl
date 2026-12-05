@@ -203,6 +203,7 @@ type Proposal struct {
 
 // Validation represents a validation message from a validator.
 type Validation struct {
+	SmartEscrow drops.SmartEscrowVotes
 	// LedgerID is the hash of the validated ledger.
 	LedgerID LedgerID
 

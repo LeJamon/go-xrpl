@@ -742,7 +742,9 @@ func (e *Engine) sendValidation(ledger consensus.Ledger) {
 	// Fee + amendment votes only on voting (flag) ledgers; emitting every
 	// ledger inflates bandwidth ~256× and confuses peer aggregators.
 	if protocol.IsVotingLedger(ledger.Seq()) {
-		if fv := e.adaptor.GetFeeVote(ledger); fv.HasBaseFee() || fv.HasReserveBase() || fv.HasReserveIncrement() {
+		fv := e.adaptor.GetFeeVote(ledger)
+		validation.SmartEscrow = fv.SmartEscrow
+		if fv.HasBaseFee() || fv.HasReserveBase() || fv.HasReserveIncrement() {
 			if fv.PostXRPFees {
 				if fv.HasBaseFee() {
 					validation.SetBaseFeeDrops(drops.XRPAmount(fv.BaseFee))

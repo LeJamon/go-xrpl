@@ -429,6 +429,19 @@ func (a *Adaptor) GetFeeVote(current consensus.Ledger) consensus.FeeVoteResult {
 	result.PostXRPFees = a.IsFeatureEnabledOnLedger(current, "XRPFees")
 
 	fees := wrapped.Unwrap().Fees()
+	if a.IsFeatureEnabledOnLedger(current, "SmartEscrow") {
+		schedule := fees.EffectiveSmartEscrowFees()
+		target := a.feeVote.SmartEscrow.WithDefaults()
+		if target.GasLimit <= drops.MaxGasLimit && target.GasLimit != schedule.GasLimit {
+			result.SmartEscrow.GasLimit = &target.GasLimit
+		}
+		if target.BytecodeSizeLimit <= drops.MaxBytecodeSizeLimit && target.BytecodeSizeLimit != schedule.BytecodeSizeLimit {
+			result.SmartEscrow.BytecodeSizeLimit = &target.BytecodeSizeLimit
+		}
+		if target.GasPrice > 0 && target.GasPrice != schedule.GasPrice {
+			result.SmartEscrow.GasPrice = &target.GasPrice
+		}
+	}
 	result.BaseFeeSet = drops.XRPAmount(result.BaseFee) != fees.Base
 	result.ReserveBaseSet = drops.XRPAmount(result.ReserveBase) != fees.Reserve
 	result.ReserveIncrementSet = drops.XRPAmount(result.ReserveIncrement) != fees.Increment

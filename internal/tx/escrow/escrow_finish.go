@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/credential"
@@ -36,7 +37,7 @@ type EscrowFinish struct {
 	// Reference: rippled sfCredentialIDs
 	CredentialIDs []string `json:"CredentialIDs,omitempty" xrpl:"CredentialIDs,omitempty"`
 
-	// Gas belongs to SmartEscrow, which this node does not support.
+	// Gas is the execution allowance in gas units.
 	Gas *uint32 `json:"Gas,omitempty" xrpl:"Gas,omitempty"`
 }
 
@@ -101,6 +102,13 @@ func (e *EscrowFinish) CheckExtraFeatures(rules *amendment.Rules) error {
 	return nil
 }
 
+func (e *EscrowFinish) PreflightRules(_ *amendment.Rules) error {
+	if e.Gas != nil && (*e.Gas == 0 || *e.Gas > drops.MaxGasLimit) {
+		return ter.Errorf(ter.TemBAD_LIMIT, "Gas out of range")
+	}
+	return nil
+}
+
 func (e *EscrowFinish) PreflightSigValidated(rules *amendment.Rules) error {
 	if e.Condition != nil && e.Fulfillment != nil && rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_5_0) {
 		if err := ValidateConditionFormat(*e.Condition); err != nil {
@@ -124,7 +132,7 @@ func (e *EscrowFinish) PreflightSigValidated(rules *amendment.Rules) error {
 // fulfillment.size() is the decoded byte length. The CustomBaseFeeCalculator
 // dispatch in preclaim.go skips the multisig multiplier, so it is applied here.
 // Reference: rippled Escrow.cpp:682-693, Transactor.cpp:229-244
-func (e *EscrowFinish) CalculateBaseFee(_ tx.ReadOnlyLedgerView, config tx.EngineConfig) (uint64, error) {
+func (e *EscrowFinish) CalculateBaseFee(view tx.ReadOnlyLedgerView, config tx.EngineConfig) (uint64, error) {
 	base := config.BaseFee
 
 	fee, err := sign.CalculateMultiSigFee(
@@ -132,7 +140,26 @@ func (e *EscrowFinish) CalculateBaseFee(_ tx.ReadOnlyLedgerView, config tx.Engin
 		len(e.GetCommon().Signers)+sign.SponsorSignerCount(e),
 		config.Rules,
 	)
-	if err != nil || e.Fulfillment == nil {
+	if err != nil {
+		return 0, err
+	}
+	if e.Gas != nil {
+		schedule, err := state.SmartEscrowFeesForView(view)
+		if err != nil {
+			return 0, err
+		}
+		cost := uint64(*e.Gas) * uint64(schedule.GasPrice)
+		// Round up the millionths of a drop without overflowing the product.
+		gasFee := cost / 1_000_000
+		if cost%1_000_000 != 0 {
+			gasFee++
+		}
+		fee, err = sign.AddFeeDrops(fee, gasFee, config.Rules)
+		if err != nil {
+			return 0, err
+		}
+	}
+	if e.Fulfillment == nil {
 		return fee, err
 	}
 
@@ -171,7 +198,7 @@ func (e *EscrowFinish) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConf
 			return result
 		}
 	}
-	if rules == nil || !rules.Enabled(amendment.FeatureTokenEscrow) {
+	if rules == nil || (!rules.Enabled(amendment.FeatureTokenEscrow) && !rules.Enabled(amendment.FeatureSmartEscrow)) {
 		return ter.TesSUCCESS
 	}
 	ownerID, err := tx.DecodeAccountIDField(e.Owner, e.FieldPresent("Owner", e.Owner != ""))
@@ -188,6 +215,25 @@ func (e *EscrowFinish) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConf
 	escrowEntry, parseErr := state.ParseEscrow(escrowData)
 	if parseErr != nil {
 		return ter.TefINTERNAL
+	}
+	if rules.Enabled(amendment.FeatureSmartEscrow) {
+		if escrowEntry.Bytecode != nil {
+			if e.Gas == nil {
+				return ter.TefBYTECODE_NOT_INCLUDED
+			}
+			schedule, err := state.SmartEscrowFeesForView(view)
+			if err != nil {
+				return ter.TefINTERNAL
+			}
+			if schedule.GasLimit == 0 {
+				return ter.TefTEMP_DISABLED
+			}
+			if *e.Gas > schedule.GasLimit {
+				return ter.TefEXCEEDS_LIMIT
+			}
+		} else if e.Gas != nil {
+			return ter.TefNO_BYTECODE
+		}
 	}
 	if escrowEntry.IsXRP {
 		return ter.TesSUCCESS
@@ -259,6 +305,42 @@ func (e *EscrowFinish) Apply(ctx *tx.ApplyContext) ter.Result {
 		return ter.TecNO_PERMISSION
 	}
 
+	smart := rules.Enabled(amendment.FeatureSmartEscrow)
+	destIsSelf := ctx.AccountID == escrowEntry.DestinationID
+	destKey := keylet.Account(escrowEntry.DestinationID)
+	var destAccount *state.AccountRoot
+	checkDestination := func() ter.Result {
+		if destIsSelf {
+			destAccount = ctx.Account
+		} else {
+			destData, err := ctx.View.Read(destKey)
+			// A missing destination (nil data, nil error) means the account was
+			// deleted after the escrow was created. Escrow cannot fund a new
+			// account, so this is tecNO_DST — not a parse-time tefINTERNAL.
+			// Reference: rippled Escrow.cpp:1105-1108
+			if err != nil {
+				return ctx.Internal("read destination account", err)
+			}
+			if destData == nil {
+				return ter.TecNO_DST
+			}
+			destAccount, err = state.ParseAccountRoot(destData)
+			if err != nil {
+				return ter.TefINTERNAL
+			}
+		}
+
+		if result := credential.VerifyDepositPreauth(ctx, e.CredentialIDs, ctx.AccountID, escrowEntry.DestinationID, destAccount); result != ter.TesSUCCESS {
+			return result
+		}
+
+		return ter.TesSUCCESS
+	}
+	if smart {
+		if result := checkDestination(); result != ter.TesSUCCESS {
+			return result
+		}
+	}
 	// Crypto-condition verification
 	// Reference: rippled Escrow.cpp doApply() lines 1057-1101
 	txCondition := ""
@@ -297,36 +379,13 @@ func (e *EscrowFinish) Apply(ctx *tx.ApplyContext) ter.Result {
 		ctx.Log.Debug("escrow finish: fulfillment verified successfully")
 	}
 
-	// Determine if finisher is the destination and/or the owner.
-	destIsSelf := ctx.AccountID == escrowEntry.DestinationID
-
-	// Read destination account for deposit auth check
-	var destAccount *state.AccountRoot
-	destKey := keylet.Account(escrowEntry.DestinationID)
-	if destIsSelf {
-		destAccount = ctx.Account
-	} else {
-		destData, err := ctx.View.Read(destKey)
-		// A missing destination (nil data, nil error) means the account was
-		// deleted after the escrow was created. Escrow cannot fund a new
-		// account, so this is tecNO_DST — not a parse-time tefINTERNAL.
-		// Reference: rippled Escrow.cpp:1105-1108
-		if err != nil {
-			return ctx.Internal("read destination account", err)
-		}
-		if destData == nil {
-			return ter.TecNO_DST
-		}
-		destAccount, err = state.ParseAccountRoot(destData)
-		if err != nil {
-			return ter.TefINTERNAL
+	if !smart {
+		if result := checkDestination(); result != ter.TesSUCCESS {
+			return result
 		}
 	}
-
-	// Deposit authorization check; expired-credential removal happens inside.
-	// Reference: rippled Escrow.cpp doApply() — verifyDepositPreauth()
-	if result := credential.VerifyDepositPreauth(ctx, e.CredentialIDs, ctx.AccountID, escrowEntry.DestinationID, destAccount); result != ter.TesSUCCESS {
-		return result
+	if escrowEntry.Bytecode != nil {
+		return ter.TecFAILED_PROCESSING
 	}
 
 	// Remove escrow from owner directory
@@ -347,7 +406,7 @@ func (e *EscrowFinish) Apply(ctx *tx.ApplyContext) ter.Result {
 
 	recycleReserve := rules.Enabled(amendment.FeatureSponsor) || rules.Enabled(amendment.FeatureFixCleanup3_4_0)
 	if recycleReserve {
-		if result := tx.DecreaseOwnerCountFor(ctx, ownerID, sponsorAddress, 1); result != ter.TesSUCCESS {
+		if result := tx.DecreaseOwnerCountFor(ctx, ownerID, sponsorAddress, escrowReserveUnits(escrowEntry.Bytecode)); result != ter.TesSUCCESS {
 			return result
 		}
 		if destIsSelf {
@@ -506,7 +565,7 @@ func (e *EscrowFinish) Apply(ctx *tx.ApplyContext) ter.Result {
 	}
 
 	if !recycleReserve {
-		if result := tx.DecreaseOwnerCountFor(ctx, ownerID, sponsorAddress, 1); result != ter.TesSUCCESS {
+		if result := tx.DecreaseOwnerCountFor(ctx, ownerID, sponsorAddress, escrowReserveUnits(escrowEntry.Bytecode)); result != ter.TesSUCCESS {
 			return result
 		}
 	}

@@ -467,8 +467,6 @@ func TestParseSTValidation_RequiredSignatureMayBeEmptyStructurally(t *testing.T)
 	assert.Error(t, verifyValidation(validation))
 }
 
-// SmartEscrow fee votes are optional validation fields: they parse and stay in
-// the signed data even though this node does not act on them.
 func TestParseSTValidation_AcceptsSmartEscrowFeeVotes(t *testing.T) {
 	identity, fields := signedValidationFixture(t)
 	for _, fieldCode := range []int{fieldGasLimit, fieldBytecodeSizeLimit, fieldGasPrice} {
@@ -484,6 +482,9 @@ func TestParseSTValidation_AcceptsSmartEscrowFeeVotes(t *testing.T) {
 
 	validation, err := parseSTValidation(blob)
 	require.NoError(t, err)
+	require.EqualValues(t, fieldGasLimit, *validation.SmartEscrow.GasLimit)
+	require.EqualValues(t, fieldBytecodeSizeLimit, *validation.SmartEscrow.BytecodeSizeLimit)
+	require.EqualValues(t, fieldGasPrice, *validation.SmartEscrow.GasPrice)
 	require.NoError(t, verifyValidation(validation))
 	assert.Equal(t, digest, sha512half.Sum(protocol.HashPrefixValidation().Bytes(), validation.SigningData))
 }

@@ -3,6 +3,8 @@ package consensus
 import (
 	"context"
 	"time"
+
+	"github.com/LeJamon/go-xrpl/drops"
 )
 
 type engineLifecycle interface {
@@ -434,6 +436,7 @@ type validatorIdentity interface {
 // FeeVoteResult is a validator's fee-vote stance emitted on flag-ledger
 // validations. The Set fields distinguish explicit zero from omission.
 type FeeVoteResult struct {
+	SmartEscrow         drops.SmartEscrowVotes
 	BaseFee             uint64
 	ReserveBase         uint64
 	ReserveIncrement    uint64
