@@ -901,20 +901,8 @@ func cloneTransactionFieldValue(value any) any {
 	}
 }
 
-// unimplementedTypeAmendments gates the transaction types this node can decode
-// but not apply. Their amendments are unsupported, so they stay temDISABLED.
-var unimplementedTypeAmendments = map[Type][32]byte{
-	TypeConfidentialMPTMirrorUpdate:    amendment.FeatureConfidentialMPTKeyRotation,
-	TypeConfidentialMPTHolderKeyUpdate: amendment.FeatureConfidentialMPTKeyRotation,
-}
-
-// RequiredAmendments returns no required amendments by default, except for a
-// decodable type without an implementation, which needs its amendment.
-// Transaction types that require amendments should override this.
+// RequiredAmendments is overridden by amendment-gated transaction types.
 func (b *BaseTx) RequiredAmendments() [][32]byte {
-	if feature, ok := unimplementedTypeAmendments[b.txType]; ok {
-		return [][32]byte{feature}
-	}
 	return nil
 }
 
