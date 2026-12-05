@@ -906,8 +906,6 @@ func cloneTransactionFieldValue(value any) any {
 var unimplementedTypeAmendments = map[Type][32]byte{
 	TypeConfidentialMPTMirrorUpdate:    amendment.FeatureConfidentialMPTKeyRotation,
 	TypeConfidentialMPTHolderKeyUpdate: amendment.FeatureConfidentialMPTKeyRotation,
-	TypeTransactionProposalCancel:      amendment.FeatureCosign,
-	TypeTransactionProposalCreate:      amendment.FeatureCosign,
 }
 
 // RequiredAmendments returns no required amendments by default, except for a

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/drops"
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/applystate"
 	"github.com/LeJamon/go-xrpl/internal/tx/credential"
 	"github.com/LeJamon/go-xrpl/internal/tx/invariants"
+	"github.com/LeJamon/go-xrpl/internal/tx/proposal"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
@@ -291,6 +293,11 @@ func (e *Engine) applyPreApplyAccountChanges(st *applyState) ter.Result {
 func (e *Engine) consumeTicket(st *applyState, table *applystate.ApplyStateTable) ter.Result {
 	if r := e.eraseTicketEntry(st, table); r != ter.TesSUCCESS {
 		return r
+	}
+	if data, err := table.Read(st.accountKey); err == nil && data != nil {
+		if account, parseErr := state.ParseAccountRoot(data); parseErr == nil {
+			*st.account = *account
+		}
 	}
 	if st.account.OwnerCount > 0 {
 		st.account.OwnerCount--
@@ -606,6 +613,18 @@ func (e *Engine) eraseTicketEntry(st *applyState, table *applystate.ApplyStateTa
 	if err := table.Erase(ticketKey); err != nil {
 		return ter.TefINTERNAL
 	}
+	if e.rules().Enabled(amendment.FeatureCosign) {
+		proposalKey := keylet.TransactionProposal(st.accountID, *st.common.TicketSequence)
+		exists, err := table.Exists(proposalKey)
+		if err != nil {
+			return ter.TefBAD_LEDGER
+		}
+		if exists {
+			if result := proposal.DeleteProposal(table, proposalKey); result != ter.TesSUCCESS {
+				return result
+			}
+		}
+	}
 	return ter.TesSUCCESS
 }
 
@@ -738,6 +757,13 @@ func (e *Engine) removeUnfundedOffers(tecTable *applystate.ApplyStateTable, keys
 // on the restored account.
 // Reference: rippled Transactor.cpp reset() lines 998-1052.
 func (e *Engine) writeRecoveryAccount(st *applyState, tecTable *applystate.ApplyStateTable, recoveredAccount *state.AccountRoot) ter.Result {
+	if st.isTicket {
+		if data, err := tecTable.Read(st.accountKey); err == nil && data != nil {
+			if account, parseErr := state.ParseAccountRoot(data); parseErr == nil {
+				recoveredAccount = account
+			}
+		}
+	}
 	// An external delegate or sponsor pays instead of the source account.
 	// Reference: rippled Transactor.cpp reset().
 	if !st.hasExternalFeePayer() {

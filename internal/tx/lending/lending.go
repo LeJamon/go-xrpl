@@ -376,7 +376,7 @@ func (l *LoanSet) PreflightWithFlags(rules *amendment.Rules, flags tx.ApplyFlags
 		if rules != nil && rules.Enabled(amendment.FeatureBatchV1_1) && !l.FieldPresent("Counterparty", l.Counterparty != "") {
 			return ter.Errorf(ter.TemBAD_SIGNER, "inner LoanSet requires a Counterparty")
 		}
-	} else if counterSig == nil {
+	} else if counterSig == nil && flags&tx.TapProposal == 0 {
 		return ter.Errorf(ter.TemBAD_SIGNER, "LoanSet requires a CounterpartySignature")
 	}
 	if counterSig != nil {

@@ -9,6 +9,7 @@ import (
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	"github.com/LeJamon/go-xrpl/internal/tx/proposal"
 	"github.com/LeJamon/go-xrpl/internal/tx/sign"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
@@ -64,6 +65,9 @@ func (e *Engine) preclaimWithCause(tx txcore.Transaction, txHash [32]byte) (resu
 	}
 
 	if result := e.checkSeqProxy(common, accountID, account); result != ter.TesSUCCESS {
+		return result, nil
+	}
+	if result := e.checkTicketProposal(tx); result != ter.TesSUCCESS {
 		return result, nil
 	}
 	if tx.TxType() == txcore.TypeBatch && e.config.IsViewOpen() && e.rules().Enabled(amendment.FeatureFixCleanup3_5_0) {
@@ -165,6 +169,9 @@ func (e *Engine) preclaimInnerWithCause(tx txcore.Transaction, txHash [32]byte) 
 	if result := e.checkSeqProxy(common, accountID, account); result != ter.TesSUCCESS {
 		return result, nil
 	}
+	if result := e.checkTicketProposal(tx); result != ter.TesSUCCESS {
+		return result, nil
+	}
 	if result := e.checkPriorTxAndLastLedger(common, account, txHash); result != ter.TesSUCCESS {
 		return result, nil
 	}
@@ -222,6 +229,17 @@ func (e *Engine) checkBatchInnerSequences(tx txcore.Transaction) (ter.Result, er
 		}
 	}
 	return ter.TesSUCCESS, nil
+}
+
+func (e *Engine) checkTicketProposal(transaction txcore.Transaction) ter.Result {
+	common := transaction.GetCommon()
+	if common.TicketSequence == nil || !e.rules().Enabled(amendment.FeatureCosign) {
+		return ter.TesSUCCESS
+	}
+	if !proposal.CanConsumeTicket(e.view, transaction) {
+		return ter.TerTICKET_RESERVED
+	}
+	return ter.TesSUCCESS
 }
 
 // preclaimLoadAccount decodes the source account and reads + parses its SLE.

@@ -51,6 +51,8 @@ const (
 	spaceSponsorship    uint16 = '>' // Sponsorship
 )
 
+const spaceTransactionProposal uint16 = 'y' // Transaction proposal
+
 // Keylet represents an addressable location in the ledger state.
 // It combines a type identifier with a 256-bit key.
 type Keylet struct {
@@ -259,6 +261,24 @@ func Ticket(accountID [20]byte, ticketSeq uint32) Keylet {
 		Type: entry.TypeTicket,
 		Key:  indexHash(spaceTicket, accountID[:], seqBytes[:]),
 	}
+}
+
+// TransactionProposal returns the proposal reserved for a target account's
+// ticket sequence.  Rippled derives this key from the proposal namespace and
+// the same account/sequence pair used by the Ticket keylet.
+func TransactionProposal(accountID [20]byte, ticketSeq uint32) Keylet {
+	var seqBytes [4]byte
+	binary.BigEndian.PutUint32(seqBytes[:], ticketSeq)
+	return Keylet{
+		Type: entry.TypeTransactionProposal,
+		Key:  indexHash(spaceTransactionProposal, accountID[:], seqBytes[:]),
+	}
+}
+
+// TransactionProposalByID addresses a proposal when its ledger index is
+// already known, as used by TransactionProposalCancel and ledger_entry.
+func TransactionProposalByID(id [32]byte) Keylet {
+	return Keylet{Type: entry.TypeTransactionProposal, Key: id}
 }
 
 // DepositPreauth returns the keylet for a deposit preauthorization entry.

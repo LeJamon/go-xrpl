@@ -39,6 +39,10 @@ const (
 	TapRETRY     ApplyFlags = 0x20   // Not the tx's last pass — tec from preclaim is not applied
 	TapUNLIMITED ApplyFlags = 0x400  // Privileged source
 	TapDRY_RUN   ApplyFlags = 0x1000 // Simulation; bypasses signature validity in preflight2
+	// TapProposal marks the preflight of a transaction stored by
+	// TransactionProposalCreate. Auxiliary signatures are collected after the
+	// proposal is created, so their presence checks are deferred to submission.
+	TapProposal ApplyFlags = 0x2000
 )
 
 // EngineConfig holds configuration for the transaction engine
@@ -114,6 +118,8 @@ type EngineConfig struct {
 	// preclaim are not applied (likelyToClaimFee = false), allowing the
 	// tx to be retried on the next pass. TapDRY_RUN marks simulation and
 	// bypasses preflight2 signature validity while retaining authorization.
+	// TapProposal defers auxiliary signature-presence checks while a proposed
+	// transaction is stored unsigned.
 	// Reference: rippled Transactor.cpp / BuildLedger.cpp
 	ApplyFlags ApplyFlags
 
