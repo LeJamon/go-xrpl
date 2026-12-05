@@ -43,7 +43,11 @@ func LPTokenFrozenOf(view state.ReadOnlyLedgerView, accountID [20]byte, issuer *
 	if err != nil || ammData == nil {
 		return LPTokenAMMUnresolvable
 	}
-	asset, asset2, ok := decodeAMMPoolAssets(ammData)
+	var amm entry.AMM
+	if err := amm.Decode(ammData); err != nil {
+		return LPTokenAMMUnresolvable
+	}
+	asset, asset2, ok := ammPoolAssets(&amm)
 	if !ok {
 		return LPTokenAMMUnresolvable
 	}
@@ -53,25 +57,53 @@ func LPTokenFrozenOf(view state.ReadOnlyLedgerView, accountID [20]byte, issuer *
 	return LPTokenNotFrozen
 }
 
-// decodeAMMPoolAssets extracts the sfAsset and sfAsset2 issues from a
-// serialized AMM ledger entry without depending on the amm package (which
-// would form an import cycle).
-func decodeAMMPoolAssets(data []byte) (tx.Asset, tx.Asset, bool) {
-	typ, err := state.DecodeType(data)
-	if err != nil || typ != entry.TypeAMM {
-		return tx.Asset{}, tx.Asset{}, false
+// CheckLPTokenAuthorization checks both assets only when the issue is the pool's LP token.
+func CheckLPTokenAuthorization(view state.ReadOnlyLedgerView, holder, issuerID [20]byte, currency string, parentCloseTime uint32) ter.Result {
+	issuer, err := state.ReadAccountRoot(view, issuerID)
+	if err != nil {
+		return ter.TefINTERNAL
 	}
-	decoded := entry.New(typ)
-	if decoded == nil {
-		return tx.Asset{}, tx.Asset{}, false
+	if !issuer.HasAMMID() {
+		return ter.TesSUCCESS
 	}
-	if err := decoded.Decode(data); err != nil {
-		return tx.Asset{}, tx.Asset{}, false
+	raw, err := view.Read(keylet.AMMByID(issuer.AMMID))
+	var amm entry.AMM
+	if err != nil || amm.Decode(raw) != nil {
+		return ter.TecINTERNAL
 	}
-	amm, ok := decoded.(*entry.AMM)
+	balance, err := amm.GetLPTokenBalance()
+	if err != nil {
+		return ter.TecINTERNAL
+	}
+	if balance.Currency != currency || balance.Issuer != issuer.Account {
+		return ter.TesSUCCESS
+	}
+	first, second, ok := ammPoolAssets(&amm)
 	if !ok {
-		return tx.Asset{}, tx.Asset{}, false
+		return ter.TecINTERNAL
 	}
+	for _, asset := range [...]tx.Asset{first, second} {
+		if !asset.IsNative() && !asset.IsMPT() {
+			id, err := state.DecodeAccountID(asset.Issuer)
+			if err != nil {
+				return ter.TecINTERNAL
+			}
+			exists, err := view.Exists(keylet.Account(id))
+			if err != nil {
+				return ter.TefINTERNAL
+			}
+			if !exists {
+				return ter.TecNO_ISSUER
+			}
+		}
+		if result := RequireAssetAuthAt(view, asset, holder, WeakAuth, parentCloseTime); result != ter.TesSUCCESS {
+			return result
+		}
+	}
+	return ter.TesSUCCESS
+}
+
+func ammPoolAssets(amm *entry.AMM) (tx.Asset, tx.Asset, bool) {
 	assetValue, err := amm.GetAsset()
 	if err != nil {
 		return tx.Asset{}, tx.Asset{}, false

@@ -945,6 +945,7 @@ func GetStrandQuality(strand Strand, view *PaymentSandbox) *Quality {
 // trust line checks, so a strand fails with the same code as in rippled.
 func (ctx *StrandContext) newDirectStepI(src, dst [20]byte, currency string, prevStep Step, isFirst, isLast bool) (*DirectStepI, ter.Result) {
 	step := NewDirectStepI(src, dst, currency, prevStep, isFirst, isLast)
+	step.parentCloseTime = ctx.ParentCloseTime
 	step.offerCrossing = ctx.OfferCrossing
 	if result := step.checkAccounts(ctx.View); result != ter.TesSUCCESS {
 		return nil, result

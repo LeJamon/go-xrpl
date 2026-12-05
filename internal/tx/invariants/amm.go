@@ -339,7 +339,17 @@ func checkValidAMM(tx Transaction, result Result, entries []InvariantEntry, view
 	case TypeAMMClawback, TypeAMMWithdraw:
 		return finalizeAMMWithdraw(tx, view, ammAccount, lptAfter, ammDeleted, enforce, enforceAMMDelete, numberContext)
 	case TypeAMMBid:
-		return finalizeAMMBid(ammPoolChanged, lptBefore, lptAfter, enforce)
+		if violation := finalizeAMMBid(ammPoolChanged, lptBefore, lptAfter, enforce); violation != nil {
+			return violation
+		}
+		if rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_5_0) && ammAccount != nil && lptAfter != nil && !ammPoolChanged {
+			if assets, ok := tx.(AMMAssetProvider); ok {
+				first, second := ammPoolHoldsForInvariant(view, *ammAccount, assets.GetAMMAsset(), assets.GetAMMAsset2())
+				if !state.MeetsLPTokenFloor(numberContext, *lptAfter, first, second) {
+					return &InvariantViolation{Name: "ValidAMM", Message: "AMMBid left the LPToken balance below the floor"}
+				}
+			}
+		}
 	case TypeAMMVote:
 		return finalizeAMMVote(ammPoolChanged, lptBefore, lptAfter, enforce)
 	case TypeAMMDelete:

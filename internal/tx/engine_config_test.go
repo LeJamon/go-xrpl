@@ -32,6 +32,7 @@ func TestNumberContextForRules(t *testing.T) {
 		want  state.MantissaScale
 	}{
 		{name: "no ledger rules", want: state.MantissaScaleLarge330},
+		{name: "MPT trading alone", rules: amendment.NewRules([][32]byte{amendment.FeatureMPTokensV2}), want: state.MantissaScaleLargeLegacy},
 		{name: "no large-number amendment", rules: amendment.EmptyRules(), want: state.MantissaScaleSmall},
 		{
 			name:  "vault before cleanup fix",

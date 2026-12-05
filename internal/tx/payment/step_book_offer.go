@@ -625,6 +625,13 @@ func (s *BookStep) offerOwnerMayHoldIn(sb, afView *PaymentSandbox, owner [20]byt
 			}
 		}
 	}
+	if rules := sb.Rules(); rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_5_0) {
+		for _, issue := range [...]Issue{s.book.In, s.book.Out} {
+			if !issue.IsXRP() && !issue.IsMPT && mptutil.CheckLPTokenAuthorization(afView, owner, issue.Issuer, issue.Currency, s.parentCloseTime) != ter.TesSUCCESS {
+				return false, nil
+			}
+		}
+	}
 	return s.checkMPTDEX(sb, owner), nil
 }
 
