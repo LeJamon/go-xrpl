@@ -387,8 +387,8 @@ func checkPaymentWithRules(txMap map[string]any, params json.RawMessage, doPath 
 		if pathResult == nil {
 			return rpcInternalInvariantError("payment: path construction returned no result")
 		}
-		if pathResult.SourceCurrencyOverflow {
-			return rpcInternalInvariantError("payment: source currency limit exceeded")
+		if pathResult.Failed {
+			return rpcInternalInvariantError("payment: path search failed")
 		}
 		if len(pathResult.Alternatives) == 0 {
 			return nil
@@ -603,7 +603,19 @@ func signTransactionJSON(rpcCtx *types.RpcContext, txJSON json.RawMessage, creds
 	if rpcErr := checkPaymentWithRules(txMap, rawParams, !offline, rpcCtx, rules); rpcErr != nil {
 		return nil, rpcErr
 	}
-	if _, ok := txMap["Signers"]; ok {
+	var targetObj map[string]any
+	if signatureTargetPresent {
+		var targetErr *rpcerrors.RpcError
+		targetObj, targetErr = signatureTargetObject(txMap, signatureTarget)
+		if targetErr != nil {
+			return nil, targetErr
+		}
+	}
+	signatureObject := txMap
+	if signatureTargetPresent {
+		signatureObject = targetObj
+	}
+	if _, ok := signatureObject["Signers"]; ok {
 		return nil, rpcErrorAlreadyMultisigned()
 	}
 	if !signatureTargetPresent && !offline {
@@ -630,15 +642,9 @@ func signTransactionJSON(rpcCtx *types.RpcContext, txJSON json.RawMessage, creds
 	// the top level. With a target the top-level SigningPubKey (the primary
 	// signer's) is left untouched so the counterparty covers the same signing
 	// payload; the counterparty's key goes into the nested object.
-	var targetObj map[string]any
 	if !signatureTargetPresent {
 		txMap["SigningPubKey"] = publicKey
 	} else {
-		var rpcErr *rpcerrors.RpcError
-		targetObj, rpcErr = signatureTargetObject(txMap, signatureTarget)
-		if rpcErr != nil {
-			return nil, rpcErr
-		}
 		targetObj["SigningPubKey"] = publicKey
 	}
 

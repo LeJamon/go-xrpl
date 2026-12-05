@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -945,7 +946,7 @@ func TestWebSocketRejectsTrailingJSON(t *testing.T) {
 	})})
 
 	body := wsRawRoundTrip(t, ws, `{"command":"ping","id":7}{"command":"ping","id":8}`)
-	const want = `{"error":"jsonInvalid","type":"error","value":"<redacted>"}`
+	const want = `{"error":"jsonInvalid","type":"error","value":"{\"command\":\"ping\",\"id\":7}{\"command\":\"ping\",\"id\":8}"}`
 	if got := string(body); got != want {
 		t.Fatalf("trailing JSON response = %s, want %s", got, want)
 	}
@@ -971,8 +972,7 @@ func TestWebSocketJSONInvalidWireEnvelope(t *testing.T) {
 		request string
 		want    string
 	}{
-		{name: "malformed", request: `{`, want: `{"error":"jsonInvalid","type":"error","value":"<redacted>"}`},
-		{name: "oversized", request: strings.Repeat(" ", maxRequestBytes+1), want: `{"error":"jsonInvalid","type":"error","value":"<redacted>"}`},
+		{name: "malformed", request: `{`, want: `{"error":"jsonInvalid","type":"error","value":"{"}`},
 		{name: "null", request: `null`, want: `{"error":"jsonInvalid","type":"error","value":"null"}`},
 		{name: "scalar", request: `7`, want: `{"error":"jsonInvalid","type":"error","value":"7"}`},
 		{name: "redacted array", request: `[{"secret":"private seed","nested":{"Seed":"nested seed"}}]`, want: `{"error":"jsonInvalid","type":"error","value":"[{\"nested\":{\"Seed\":\"<masked>\"},\"secret\":\"<masked>\"}]"}`},
@@ -990,6 +990,31 @@ func TestWebSocketJSONInvalidWireEnvelope(t *testing.T) {
 	}
 }
 
+func TestWebSocketOversizedFrameClosesWithMessageTooBig(t *testing.T) {
+	ws := NewWebSocketServer(WebSocketServerOptions{Timeout: 30 * time.Second})
+	httpSrv := httptest.NewServer(http.HandlerFunc(ws.ServeHTTP))
+	defer httpSrv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(httpSrv.URL, "http")
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	if err := conn.WriteMessage(websocket.TextMessage, []byte(strings.Repeat(" ", maxRequestBytes+1))); err != nil {
+		t.Fatalf("write oversized frame: %v", err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _, err = conn.ReadMessage()
+	closeErr, ok := err.(*websocket.CloseError)
+	if !ok {
+		t.Fatalf("read oversized frame: %v", err)
+	}
+	if closeErr.Code != websocket.CloseMessageTooBig {
+		t.Fatalf("close code = %d, want %d", closeErr.Code, websocket.CloseMessageTooBig)
+	}
+}
+
 func TestWebSocketJSONIntegerBounds(t *testing.T) {
 	ws := NewWebSocketServer(WebSocketServerOptions{Timeout: 30 * time.Second, Registry: mustTestMethodRegistry(t, map[string]types.MethodHandler{
 		"ping": &stubHandler{},
@@ -1000,7 +1025,7 @@ func TestWebSocketJSONIntegerBounds(t *testing.T) {
 		`{"command":"ping","id":-2147483649}`,
 	} {
 		body := wsRawRoundTrip(t, ws, request)
-		const want = `{"error":"jsonInvalid","type":"error","value":"<redacted>"}`
+		want := `{"error":"jsonInvalid","type":"error","value":` + strconv.Quote(request) + `}`
 		if got := string(body); got != want {
 			t.Fatalf("response for %s = %s, want %s", request, got, want)
 		}

@@ -2,6 +2,7 @@ package adaptor
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -19,6 +20,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	txengine "github.com/LeJamon/go-xrpl/internal/tx/engine"
 	"github.com/LeJamon/go-xrpl/protocol"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 type gossipNetwork interface {
@@ -123,7 +125,11 @@ func (r *Router) handleManifests(msg *peermanagement.InboundMessage) bool {
 	valid := false
 	untrusted := 0
 	skippedUntrusted := false
+	stop := false
 	_, _ = message.WalkManifests(msg.Payload, func(wire []byte) {
+		if stop {
+			return
+		}
 		parsed, err := manifest.Deserialize(wire)
 		if err != nil {
 			r.logger.Debug("manifest parse failed",
@@ -147,7 +153,14 @@ func (r *Router) handleManifests(msg *peermanagement.InboundMessage) bool {
 		switch d := r.manifests.ApplyManifest(parsed, policy); d {
 		case manifest.Accepted:
 			valid = true
-			accepted = append(accepted, wire)
+			if r.manifests.RelayEligible(parsed.MasterKey()) {
+				accepted = append(accepted, wire)
+			}
+			if r.messageSeen != nil {
+				r.messageSeen.observe(hash)
+			}
+		case manifest.AcceptedProbation, manifest.UntrustedThrottled:
+			valid = true
 			if r.messageSeen != nil {
 				r.messageSeen.observe(hash)
 			}
@@ -158,6 +171,9 @@ func (r *Router) handleManifests(msg *peermanagement.InboundMessage) bool {
 			}
 		case manifest.UntrustedCapacity:
 			valid = true
+		case manifest.Invalid:
+			msg.SelectPeerCharge(resource.FeeInvalidSignature(), "invalid manifest")
+			stop = true
 		}
 	})
 	if skippedUntrusted && !msg.ChargePeer(resource.FeeMalformedRequest(), "too many untrusted manifests") {
@@ -224,7 +240,17 @@ func (r *Router) handleProposal(msg *peermanagement.InboundMessage) {
 
 	proposal = proposalFromMessage(proposeSet)
 	r.resolveMasterNodeID(&proposal.NodeID, proposal.SigningPubKey)
+	proposal.OriginCluster = r.isClusterPeer(msg.PeerID)
 	originPeer := uint64(msg.PeerID)
+
+	// Operator opt-out ([relay_proposals] = drop_untrusted): shed proposals
+	// signed outside our UNL before duplicate bookkeeping and signature
+	// verification. This keeps the ingress path aligned with rippled's
+	// RELAY_UNTRUSTED_PROPOSALS == -1 behavior.
+	if r.adaptor != nil && r.adaptor.DropUntrustedProposals() && !r.adaptor.IsTrusted(proposal.NodeID) {
+		outcome = "untrusted-dropped"
+		return
+	}
 
 	// Check duplicate-status before OnProposal, but do not admit a new hash to
 	// durable suppression until signature verification and engine acceptance.
@@ -283,6 +309,8 @@ func (r *Router) handleValidation(msg *peermanagement.InboundMessage) {
 	origin := consensus.ValidationOrigin{PeerID: uint64(msg.PeerID)}
 	trusted := false
 	trustChecked := false
+	suppressionHash := [32]byte{}
+	suppressionObserved := false
 	outcome := "unprocessed"
 	defer func() {
 		completedAt := time.Now()
@@ -297,6 +325,22 @@ func (r *Router) handleValidation(msg *peermanagement.InboundMessage) {
 			ingress:      timing,
 		}, handlerStarted, completedAt, 0, outcome)
 	}()
+
+	// The raw TMValidation.validation field is the suppression identity. Read
+	// and suppress it before protobuf/STValidation decoding so duplicate gossip
+	// cannot repeatedly pay the expensive signed-object parse and verification
+	// cost. If the envelope is malformed, fall through to normal decoding so
+	// the peer still receives the ordinary malformed-data charge.
+	if inner, ok := rawValidationPayload(msg.Payload); ok {
+		suppressionHash = hashValidationSuppression(inner)
+		r.gossip.RecordMessageSource(suppressionHash, uint64(msg.PeerID))
+		firstSeen, _ := r.messageSeen.observe(suppressionHash)
+		if !firstSeen {
+			outcome = "duplicate"
+			return
+		}
+		suppressionObserved = true
+	}
 
 	decoded, err := message.Decode(message.TypeValidation, msg.Payload)
 	if err != nil {
@@ -369,10 +413,19 @@ func (r *Router) handleValidation(msg *peermanagement.InboundMessage) {
 	// — so a lossy or reordered round-trip can't silently diverge the
 	// hash. Stash the hash on the Validation so the downstream relay
 	// path can thread it to Overlay's reverse index without recomputing.
-	suppressionHash := hashValidationSuppression(val.Validation)
+	if !suppressionObserved {
+		suppressionHash = hashValidationSuppression(val.Validation)
+		r.gossip.RecordMessageSource(suppressionHash, originPeer)
+		firstSeen, _ := r.messageSeen.observe(suppressionHash)
+		if !firstSeen {
+			outcome = "duplicate"
+			if r.gossip.MessageRelayedRecently(suppressionHash) {
+				r.gossip.UpdateRelaySlot(validation.SigningPubKey[:], originPeer, nil)
+			}
+			return
+		}
+	}
 	validation.SuppressionHash = suppressionHash
-	r.gossip.RecordMessageSource(suppressionHash, originPeer)
-	firstSeen, _ := r.messageSeen.observe(suppressionHash)
 
 	// Drop duplicates before the engine path (re-running OnValidation
 	// just re-verifies ECDSA, dominating CPU under gossip fan-out).
@@ -380,14 +433,6 @@ func (r *Router) handleValidation(msg *peermanagement.InboundMessage) {
 	//
 	// Sources received before the verified first relay are accumulated by the
 	// overlay. Later duplicates feed only their current origin into the slot.
-	if !firstSeen {
-		outcome = "duplicate"
-		if r.gossip.MessageRelayedRecently(suppressionHash) {
-			r.gossip.UpdateRelaySlot(validation.SigningPubKey[:], originPeer, nil)
-		}
-		return
-	}
-
 	origin, tracking := r.validationPeerContext(msg.PeerID)
 	if !trusted && (tracking == peermanagement.PeerTrackingDiverged || r.isLoadedLocal()) {
 		outcome = "tracking-rejected"
@@ -423,6 +468,87 @@ func (r *Router) handleValidation(msg *peermanagement.InboundMessage) {
 	if admissionOutcome != validationWorkQueued && admissionOutcome != validationWorkProcessedSynchronously {
 		r.messageSeen.allowRetry(suppressionHash)
 	}
+}
+
+func rawValidationPayload(payload []byte) ([]byte, bool) {
+	for len(payload) != 0 {
+		number, typ, n := protowire.ConsumeTag(payload)
+		if n < 0 {
+			return nil, false
+		}
+		payload = payload[n:]
+		if number == 1 {
+			if typ != protowire.BytesType {
+				return nil, false
+			}
+			value, n := protowire.ConsumeBytes(payload)
+			if n < 0 {
+				return nil, false
+			}
+			if !validationPayloadShapeValid(value) {
+				return nil, false
+			}
+			return value, true
+		}
+		n = protowire.ConsumeFieldValue(number, typ, payload)
+		if n < 0 {
+			return nil, false
+		}
+		payload = payload[n:]
+	}
+	return nil, false
+}
+
+// validationPayloadShapeValid performs the inexpensive structural checks
+// needed before using a raw STValidation blob as a suppression key. Full
+// parsing and signature verification still happen in handleValidation; this
+// guard prevents malformed variable-length fields from poisoning suppression
+// state while preserving duplicate suppression before the expensive path.
+func validationPayloadShapeValid(data []byte) bool {
+	if len(data) < 50 {
+		return false
+	}
+	var present uint32
+	var previousKey uint32
+	havePrevious := false
+	seen := make(map[uint32]struct{}, len(validationTemplate))
+	for pos := 0; pos < len(data); {
+		typeCode, fieldCode, err := readFieldHeader(data, &pos)
+		if err != nil {
+			return false
+		}
+		key := validationFieldKey(typeCode, fieldCode)
+		spec, allowed := validationTemplate[key]
+		if !allowed {
+			return false
+		}
+		if _, duplicate := seen[key]; duplicate || (havePrevious && key <= previousKey) {
+			return false
+		}
+		dataLen, err := skipFieldData(typeCode, data, &pos)
+		if err != nil {
+			return false
+		}
+		fieldData := data[pos-dataLen : pos]
+		if spec.defaultZero && binary.BigEndian.Uint64(fieldData) == 0 {
+			return false
+		}
+		if typeCode == typeAmount && validateAmount(fieldData) != nil {
+			return false
+		}
+		if typeCode == typeVector256 && len(fieldData)%32 != 0 {
+			return false
+		}
+		if typeCode == typeBlob && fieldCode == fieldSigningPubKey &&
+			(len(fieldData) != 33 || (fieldData[0] != 0x02 && fieldData[0] != 0x03)) {
+			return false
+		}
+		seen[key] = struct{}{}
+		present |= spec.requiredBit
+		previousKey = key
+		havePrevious = true
+	}
+	return present&allRequiredValidationFields == allRequiredValidationFields
 }
 
 type validationWorkAdmissionOutcome uint8
@@ -529,6 +655,11 @@ func (r *Router) handleValidationWorkResult(result validationWorkResult) {
 			"peer", result.origin.PeerID)
 		return
 	}
+	if r.manifests != nil {
+		if wire := r.manifests.NoteKeyUse([33]byte(result.validation.SigningPubKey)); len(wire) != 0 {
+			r.relayManifests([][]byte{wire})
+		}
+	}
 	outcome = disposition.Status.String()
 
 	if disposition.Status == consensus.ValidationMultiple ||
@@ -611,12 +742,30 @@ func (r *Router) validationPeerContext(
 			continue
 		}
 		tracking = peer.Tracking
-		if r.overlay != nil && r.overlay.Cluster() != nil && len(peer.PublicKeyBytes) != 0 {
-			_, origin.Cluster = r.overlay.Cluster().Member(peer.PublicKeyBytes)
-		}
+		origin.Cluster = r.isClusterPeer(peerID)
 		break
 	}
 	return origin, tracking
+}
+
+func (r *Router) isClusterPeer(peerID peermanagement.PeerID) bool {
+	if r == nil || r.overlay == nil || r.overlay.Cluster() == nil {
+		return false
+	}
+	view, ok := r.peerSessions.(interface {
+		Peers() []peermanagement.PeerInfo
+	})
+	if !ok {
+		return false
+	}
+	for _, peer := range view.Peers() {
+		if peer.ID != peerID || len(peer.PublicKeyBytes) == 0 {
+			continue
+		}
+		_, ok := r.overlay.Cluster().Member(peer.PublicKeyBytes)
+		return ok
+	}
+	return false
 }
 
 func (r *Router) isLoadedLocal() bool {

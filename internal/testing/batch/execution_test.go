@@ -67,8 +67,9 @@ func TestAllOrNothing(t *testing.T) {
 		jtx.RequireBalance(t, env, bob, preBob)
 	})
 
-	t.Run("tef failure - all rolled back", func(t *testing.T) {
+	t.Run("tef failure - all rolled back before cleanup", func(t *testing.T) {
 		env := newBatchEnv(t)
+		env.DisableFeature("fixCleanup3_5_0")
 		alice := jtx.NewAccount("alice")
 		bob := jtx.NewAccount("bob")
 		env.Fund(alice, bob)
@@ -472,11 +473,11 @@ func TestBadSequence(t *testing.T) {
 			MustBuild()
 
 		result := env.Submit(batch)
-		jtx.RequireTxSuccess(t, result)
+		jtx.RequireTxFail(t, result, "tefPAST_SEQ")
 		env.Close()
 
-		jtx.RequireSequence(t, env, alice, preAliceSeq+1)
-		jtx.RequireBalance(t, env, alice, preAlice-batchFee)
+		jtx.RequireSequence(t, env, alice, preAliceSeq)
+		jtx.RequireBalance(t, env, alice, preAlice)
 		jtx.RequireBalance(t, env, bob, preBob)
 	})
 
@@ -524,11 +525,11 @@ func TestBadSequence(t *testing.T) {
 			MustBuild()
 
 		result := env.Submit(batch)
-		jtx.RequireTxSuccess(t, result)
+		jtx.RequireTxFail(t, result, "tefPAST_SEQ")
 		env.Close()
 
-		jtx.RequireSequence(t, env, alice, preAliceSeq+1)
-		jtx.RequireBalance(t, env, alice, preAlice-batchFee)
+		jtx.RequireSequence(t, env, alice, preAliceSeq)
+		jtx.RequireBalance(t, env, alice, preAlice)
 		jtx.RequireBalance(t, env, bob, preBob)
 	})
 }

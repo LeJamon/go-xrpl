@@ -444,6 +444,10 @@ func (x *XChainAddClaimAttestation) GetFlagsMask(rules *amendment.Rules) uint32 
 }
 
 func (x *XChainAddClaimAttestation) Validate() error {
+	return x.PreflightWithRules(nil)
+}
+
+func (x *XChainAddClaimAttestation) PreflightWithRules(rules *amendment.Rules) error {
 	if err := x.BaseTx.Validate(); err != nil {
 		return err
 	}
@@ -471,7 +475,7 @@ func (x *XChainAddClaimAttestation) Validate() error {
 		return ter.Errorf(ter.TemMALFORMED, "Signature is required")
 	}
 
-	return validateClaimAttestation(x)
+	return validateClaimAttestation(x, rules)
 }
 
 func (x *XChainAddClaimAttestation) Flatten() (map[string]any, error) {
@@ -540,6 +544,10 @@ func (x *XChainAddAccountCreateAttestation) GetFlagsMask(rules *amendment.Rules)
 }
 
 func (x *XChainAddAccountCreateAttestation) Validate() error {
+	return x.PreflightWithRules(nil)
+}
+
+func (x *XChainAddAccountCreateAttestation) PreflightWithRules(rules *amendment.Rules) error {
 	if err := x.BaseTx.Validate(); err != nil {
 		return err
 	}
@@ -555,7 +563,7 @@ func (x *XChainAddAccountCreateAttestation) Validate() error {
 		return ter.Errorf(ter.TemMALFORMED, "Destination is required")
 	}
 
-	return validateCreateAccountAttestation(x)
+	return validateCreateAccountAttestation(x, rules)
 }
 
 func (x *XChainAddAccountCreateAttestation) Flatten() (map[string]any, error) {

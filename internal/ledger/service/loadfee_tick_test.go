@@ -56,6 +56,9 @@ func TestConsensusLoadFeeUsesPublishedSuccessor(t *testing.T) {
 			_, err = svc.AcceptConsensusResult(t.Context(), parent, blobs, nil, parent.CloseTime().Add(time.Second), true)
 			require.NoError(t, err)
 			require.NoError(t, svc.waitSpeculativeSuccessor(t.Context()))
+			// The load manager, rather than ledger-close publication, drives the
+			// fee transition now.
+			svc.TickLoadFee()
 
 			if includeTransactions {
 				require.Equal(t, uint32(2), svc.GetClosedLedger().TxCount())
@@ -68,6 +71,23 @@ func TestConsensusLoadFeeUsesPublishedSuccessor(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTickLoadFee_DisabledByConfig(t *testing.T) {
+	disabled := false
+	cfg := DefaultConfig()
+	cfg.LocalLoadFeeUpdates = &disabled
+	svc, err := New(cfg)
+	require.NoError(t, err)
+	require.NoError(t, svc.Start())
+	t.Cleanup(svc.Stop)
+
+	ft := svc.FeeTrack()
+	ft.RaiseLocalFee()
+	ft.RaiseLocalFee()
+	before := ft.LocalFee()
+	svc.TickLoadFee()
+	require.Equal(t, before, ft.LocalFee())
 }
 
 // TestTickLoadFee_NoOverload_LowersToLoadBase pins the rippled

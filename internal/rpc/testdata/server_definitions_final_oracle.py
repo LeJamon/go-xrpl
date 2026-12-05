@@ -11,8 +11,7 @@ from the clean private source checkout with:
     python3 server_definitions_final_oracle.py \
         /path/to/<ORACLE_CHECKOUT from pin.env> --output server_definitions_final_hashes.json
 
-The staged 3.5.0-rc1 fixture, which go-xrpl's own document matches, comes from
-a clean public checkout:
+The historical 3.5.0-rc1 fixture comes from a clean public checkout:
 
     python3 server_definitions_final_oracle.py \
         /path/to/rippled-3.5.0-rc1 --release 3.5.0-rc1 --output server_definitions_rc1_hashes.json
@@ -290,12 +289,16 @@ def fields(root):
     source = (root / "include/xrpl/protocol/detail/sfields.macro").read_text()
     type_map = types(root)
     by_code = {}
-    for macro in ("UNTYPED_SFIELD", "TYPED_SFIELD"):
+    for macro in ("UNTYPED_SFIELD", "TYPED_SFIELD", "ARRAY_SFIELD"):
         for raw in calls(source, macro):
             args = split_args(raw)
             name = args[0][2:]
             type_name = args[1]
-            nth = number(args[2])
+            nth_arg = args[2]
+            if macro == "ARRAY_SFIELD":
+                type_name = "ARRAY"
+                nth_arg = args[1]
+            nth = number(nth_arg)
             type_code = type_map[translate(type_name)]
             by_code[(type_code << 16) + nth] = (
                 name,

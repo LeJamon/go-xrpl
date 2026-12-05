@@ -33,11 +33,25 @@ func (s *SponsorshipTransfer) GetFlagsMask(*amendment.Rules) uint32 {
 func (s *SponsorshipTransfer) Flatten() (map[string]any, error) { return tx.ReflectFlatten(s) }
 
 func (s *SponsorshipTransfer) Validate() error {
+	return s.validate(tx.TapNONE)
+}
+
+// PreflightWithFlags allows an unsigned account-level sponsorship transfer to
+// be stored as a proposal. Its SponsorSignature is collected after proposal
+// creation, while ordinary submission retains the required-signature check.
+func (s *SponsorshipTransfer) PreflightWithFlags(rules *amendment.Rules, applyFlags tx.ApplyFlags) error {
+	if err := s.validate(applyFlags); err != nil {
+		return err
+	}
+	return s.PreflightRules(rules)
+}
+
+func (s *SponsorshipTransfer) validate(flags tx.ApplyFlags) error {
 	if err := s.BaseTx.Validate(); err != nil {
 		return err
 	}
-	flags := s.GetCommon().GetFlags()
-	transferFlags := flags & (SponsorshipTransferFlagCreate | SponsorshipTransferFlagReassign | SponsorshipTransferFlagEnd)
+	transactionFlags := s.GetCommon().GetFlags()
+	transferFlags := transactionFlags & (SponsorshipTransferFlagCreate | SponsorshipTransferFlagReassign | SponsorshipTransferFlagEnd)
 	if transferFlags == 0 || transferFlags&(transferFlags-1) != 0 {
 		return ter.Errorf(ter.TemINVALID_FLAG, "exactly one SponsorshipTransfer operation is required")
 	}
@@ -47,7 +61,7 @@ func (s *SponsorshipTransfer) Validate() error {
 		}
 	}
 
-	isCreateOrReassign := flags&(SponsorshipTransferFlagCreate|SponsorshipTransferFlagReassign) != 0
+	isCreateOrReassign := transactionFlags&(SponsorshipTransferFlagCreate|SponsorshipTransferFlagReassign) != 0
 	if isCreateOrReassign {
 		if s.GetCommon().Sponsor == "" {
 			return ter.Errorf(ter.TemMALFORMED, "Sponsor is required")
@@ -58,7 +72,7 @@ func (s *SponsorshipTransfer) Validate() error {
 		if s.Sponsee != "" {
 			return ter.Errorf(ter.TemMALFORMED, "Sponsee is not allowed when creating or reassigning")
 		}
-		if s.ObjectID == "" && s.GetCommon().SponsorSignature == nil {
+		if s.ObjectID == "" && s.GetCommon().SponsorSignature == nil && flags&tx.TapProposal == 0 {
 			return ter.Errorf(ter.TemMALFORMED, "account sponsorship requires SponsorSignature")
 		}
 		return nil

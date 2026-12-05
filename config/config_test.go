@@ -969,6 +969,35 @@ func TestConfigHelperMethods_Defaults(t *testing.T) {
 	assert.Equal(t, 256, config.ResolvedLedgerHistory())
 	assert.Equal(t, DefaultLedgerCacheSize, config.ResolvedLedgerCacheSize())
 	assert.Equal(t, defaultFetchDepth, config.ResolvedFetchDepth())
+	assert.True(t, config.LocalLoadFeeUpdatesEnabled())
+}
+
+func TestLoadConfigLocalLoadFeeUpdates(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		setting string
+		want    bool
+	}{
+		{name: "default", want: true},
+		{name: "enabled", setting: "local_load_fee_updates = true", want: true},
+		{name: "disabled", setting: "local_load_fee_updates = false", want: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			contents := minimalTestConfig()
+			if test.setting != "" {
+				contents = test.setting + "\n" + contents
+			}
+			config, err := writeAndLoad(t, contents)
+			require.NoError(t, err)
+			require.Equal(t, test.want, config.LocalLoadFeeUpdatesEnabled())
+		})
+	}
+}
+
+func TestLoadConfigDisabledPublicRPCNamesIgnoreValues(t *testing.T) {
+	config, err := writeAndLoad(t, minimalTestConfig()+"\n[disabled_public_rpcs]\nsimulate = false\nping = true\n")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ping", "simulate"}, config.DisabledPublicRPCNames())
 }
 
 func TestLoadConfigLedgerCacheSize(t *testing.T) {

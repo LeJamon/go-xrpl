@@ -381,3 +381,76 @@ func TestEngine_OnProposal_DropsUntrusted(t *testing.T) {
 		t.Errorf("untrusted proposal stored into proposals: %d entries", pp)
 	}
 }
+
+func TestEngine_OnProposal_RelaysButDoesNotAdmitUntrusted(t *testing.T) {
+	adaptor := newMockAdaptor()
+	adaptor.setTrusted([]consensus.NodeID{{0x10}})
+	adaptor.relayUntrustedProposals = true
+	engine := NewEngine(adaptor, DefaultConfig())
+
+	parent, _ := adaptor.GetLastClosedLedger()
+	round := consensus.RoundID{Seq: parent.Seq() + 1, ParentHash: parent.ID()}
+	now := adaptor.Now()
+	untrusted := &consensus.Proposal{
+		Round:          round,
+		NodeID:         consensus.NodeID{0xEE},
+		Position:       0,
+		TxSet:          consensus.TxSetID{1},
+		CloseTime:      now,
+		PreviousLedger: parent.ID(),
+		Timestamp:      now,
+	}
+	if err := engine.OnProposal(untrusted, 5); err != nil {
+		t.Fatalf("OnProposal(untrusted): %v", err)
+	}
+
+	adaptor.mu.RLock()
+	relayed := len(adaptor.proposalsRelayed)
+	adaptor.mu.RUnlock()
+	if relayed != 1 {
+		t.Fatalf("relayed proposals = %d, want 1", relayed)
+	}
+
+	engine.mu.Lock()
+	rp, pp := len(engine.proposalTracker.recentProposals), len(engine.proposalTracker.proposals)
+	engine.mu.Unlock()
+	if rp != 0 || pp != 0 {
+		t.Fatalf("untrusted proposal admitted into state: recent=%d proposals=%d", rp, pp)
+	}
+}
+
+func TestEngine_OnProposal_ClusterRelayDoesNotAdmitUntrusted(t *testing.T) {
+	adaptor := newMockAdaptor()
+	adaptor.setTrusted([]consensus.NodeID{{0x10}})
+	engine := NewEngine(adaptor, DefaultConfig())
+
+	parent, _ := adaptor.GetLastClosedLedger()
+	now := adaptor.Now()
+	clusterProposal := &consensus.Proposal{
+		Round:          consensus.RoundID{Seq: parent.Seq() + 1, ParentHash: parent.ID()},
+		NodeID:         consensus.NodeID{0xEE},
+		Position:       0,
+		TxSet:          consensus.TxSetID{1},
+		CloseTime:      now,
+		PreviousLedger: parent.ID(),
+		Timestamp:      now,
+		OriginCluster:  true,
+	}
+	if err := engine.OnProposal(clusterProposal, 5); err != nil {
+		t.Fatalf("OnProposal(cluster): %v", err)
+	}
+
+	adaptor.mu.RLock()
+	relayed := len(adaptor.proposalsRelayed)
+	adaptor.mu.RUnlock()
+	if relayed != 1 {
+		t.Fatalf("cluster proposal relays = %d, want 1", relayed)
+	}
+
+	engine.mu.Lock()
+	rp, pp := len(engine.proposalTracker.recentProposals), len(engine.proposalTracker.proposals)
+	engine.mu.Unlock()
+	if rp != 0 || pp != 0 {
+		t.Fatalf("cluster proposal admitted into state: recent=%d proposals=%d", rp, pp)
+	}
+}

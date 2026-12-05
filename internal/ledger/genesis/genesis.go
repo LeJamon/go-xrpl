@@ -17,6 +17,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/keylet"
 	ledgerfields "github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/LeJamon/go-xrpl/shamap"
 )
 
@@ -194,7 +195,7 @@ func Create(cfg Config) (*GenesisLedger, error) {
 	if closeTimeRes == 0 {
 		closeTimeRes = GenesisTimeResolution
 	}
-	if !validCloseTimeResolution(closeTimeRes) {
+	if !protocol.ValidCloseTimeResolution(closeTimeRes) {
 		return nil, fmt.Errorf(
 			"invalid close time resolution %d: must be 10, 20, 30, 60, 90, or 120",
 			closeTimeRes,
@@ -316,15 +317,6 @@ func canonicalAmendments(amendments [][32]byte) [][32]byte {
 	return canonical[:write]
 }
 
-func validCloseTimeResolution(resolution uint32) bool {
-	switch resolution {
-	case 10, 20, 30, 60, 90, 120:
-		return true
-	default:
-		return false
-	}
-}
-
 func createGenesisAccountWithBalance(stateMap *shamap.SHAMap, accountID [20]byte, balance uint64) error {
 	account := &accountRoot{
 		Account:    accountID,
@@ -382,7 +374,9 @@ func buildFeeSettings(cfg Config) (*feeSettings, error) {
 	}
 
 	if hasXRPFeesAmendment(cfg.Amendments) {
-		return newFeeSettings(cfg.Fees.BaseFee, cfg.Fees.ReserveBase, cfg.Fees.ReserveIncrement), nil
+		fees := newFeeSettings(cfg.Fees.BaseFee, cfg.Fees.ReserveBase, cfg.Fees.ReserveIncrement)
+		fees.smartEscrow = slices.Contains(cfg.Amendments, amendment.FeatureSmartEscrow)
+		return fees, nil
 	}
 
 	if cfg.Fees.ReserveBase > math.MaxUint32 {
@@ -392,12 +386,14 @@ func buildFeeSettings(cfg Config) (*feeSettings, error) {
 		return nil, fmt.Errorf("ReserveIncrement %d exceeds legacy UInt32 maximum %d", cfg.Fees.ReserveIncrement, uint64(math.MaxUint32))
 	}
 
-	return newLegacyFeeSettings(
+	fees := newLegacyFeeSettings(
 		uint64(cfg.Fees.BaseFee),
 		10,
 		uint32(cfg.Fees.ReserveBase),
 		uint32(cfg.Fees.ReserveIncrement),
-	), nil
+	)
+	fees.smartEscrow = slices.Contains(cfg.Amendments, amendment.FeatureSmartEscrow)
+	return fees, nil
 }
 
 func createFeeSettings(stateMap *shamap.SHAMap, feeSettings *feeSettings) error {
@@ -458,6 +454,11 @@ func serializeFeeSettings(f *feeSettings) ([]byte, error) {
 
 	var sle ledgerfields.FeeSettings
 	sle.SetFlags(0)
+	if f.smartEscrow {
+		sle.SetGasLimit(drops.DefaultGasLimit)
+		sle.SetBytecodeSizeLimit(drops.DefaultBytecodeSizeLimit)
+		sle.SetGasPrice(drops.DefaultGasPrice)
+	}
 
 	if f.IsUsingModernFees() {
 		if err := sle.SetBaseFeeDropsValue(ledgerfields.AmountValue{Value: fmt.Sprintf("%d", f.BaseFeeDrops)}); err != nil {

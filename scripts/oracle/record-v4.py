@@ -35,6 +35,25 @@ RECORDER_SOURCE_PATHS = (
     "scripts/oracle/strict-corpus-config.json",
     "scripts/oracle/strict_recorder.cpp",
 )
+STRICT_FIXTURE_COUNT = 110
+FINAL_OUTCOME_FILES = {
+    "AMMCreate-amm-create-two-iou-directory-boundary":
+        "amm-create-two-iou-directory-boundary.json",
+    "AMMDeposit-amm-deposit-freeze-before-auth":
+        "amm-deposit-freeze-before-auth.json",
+    "AMMWithdraw-amm-withdraw-canonical-asset-precedence":
+        "amm-withdraw-canonical-asset-precedence.json",
+    "AMMWithdraw-amm-withdraw-reversed-owner-directory-boundary":
+        "amm-withdraw-reversed-owner-directory-boundary.json",
+    "Batch-batch-inner-loanset-counterparty":
+        "batch-inner-loanset-counterparty.json",
+    "LoanBrokerCoverWithdraw-audit-cover-withdraw-legacy-deep-freeze":
+        "loan-broker-cover-withdraw-legacy-freeze.json",
+    "PermissionedDomainSet-ticket-pre-fixCleanup3_1_3":
+        "permissioned-domain-ticket-prefx.fixture.json",
+    "PermissionedDomainSet-ticket-second-prefxCleanup3_1_3":
+        "permissioned-domain-ticket-second-prefx.fixture.json",
+}
 
 
 def sha256(path: Path) -> str:
@@ -318,6 +337,11 @@ def verify_config(config: Path) -> dict:
         raise SystemExit(
             "strict-corpus-config.json scenario overrides do not match recorder scenarios"
         )
+    if values.get("batch_wrapper_policy") != (
+        "canonical RawTransaction only; non-declared array elements are rejected during "
+        "final-tag transaction construction before the open-ledger submit result exists"
+    ):
+        raise SystemExit("strict-corpus-config.json batch wrapper policy does not match recorder")
     if values.get("submission_policy") != (
         "one direct submit RPC per signed tx_blob; optional pre_submit history uses the same "
         "open ledger and queue; no retries or output-derived setup"
@@ -416,6 +440,8 @@ def clean_build(
         "--profile:build=default",
         "--settings:host=build_type=Release",
         "--settings:build=build_type=Release",
+        "--settings:host=compiler.cppstd=gnu23",
+        "--settings:build=compiler.cppstd=gnu23",
         "--options:host=xrpl/*:xrpld=True",
         "--options:host=xrpl/*:tests=True",
         "--conf:host=tools.build:jobs=4",
@@ -437,7 +463,15 @@ def clean_build(
         "-Dxrpld=ON",
         "-Dtests=ON",
     ]
-    run(cmake, log=clean_root / "cmake-configure.log")
+    cmake_env = os.environ.copy()
+    cmake_env.update(
+        {
+            "FORCE_XRPLD_VERSION": ORACLE_TAG,
+            "GITHUB_BRANCH_NAME": ORACLE_TAG,
+            "GITHUB_HEAD_SHA": ORACLE_COMMIT,
+        }
+    )
+    run(cmake, log=clean_root / "cmake-configure.log", env=cmake_env)
     build_command = [
         "cmake",
         "--build",
@@ -488,6 +522,10 @@ def clean_build(
             ),
             "configure_command": cmake,
             "configure_command_sha256": sha256_text(shlex.join(cmake)),
+            "configure_environment": {
+                key: cmake_env[key]
+                for key in ("FORCE_XRPLD_VERSION", "GITHUB_BRANCH_NAME", "GITHUB_HEAD_SHA")
+            },
             "build_command": build_command,
             "build_command_sha256": sha256_text(shlex.join(build_command)),
             "recorder_compile_command": recorder_compile_text,
@@ -582,6 +620,66 @@ def compile_recorder(
     return output, compile_hash, link_hash
 
 
+def clear_json_files(directory: Path) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    for path in directory.glob("*.json"):
+        path.unlink()
+
+
+def split_final_outcomes(
+    fixture_dir: Path, final_outcomes_dir: Path | None
+) -> tuple[int, int]:
+    """Keep the strict corpus separate from the recorder's final regressions."""
+    fixture_paths = sorted(fixture_dir.glob("*.json"))
+    generated = {}
+    for path in fixture_paths:
+        final_name = next(
+            (
+                final_name
+                for case, final_name in FINAL_OUTCOME_FILES.items()
+                if path.name.endswith(f"-{case}.json")
+            ),
+            None,
+        )
+        if final_name is None:
+            continue
+        if final_name in generated:
+            raise SystemExit(f"recorder emitted duplicate final outcome: {final_name}")
+        generated[final_name] = path
+
+    if final_outcomes_dir is None:
+        if generated:
+            raise SystemExit(
+                "recorder emitted final outcomes; rerun with --final-outcomes-dir"
+            )
+        return len(fixture_paths), 0
+
+    if fixture_dir.resolve() == final_outcomes_dir.resolve():
+        raise SystemExit("--final-outcomes-dir must differ from --fixture-dir")
+    clear_json_files(final_outcomes_dir)
+    expected = set(FINAL_OUTCOME_FILES.values())
+    missing = expected - set(generated)
+    if missing:
+        raise SystemExit(
+            "recorder did not emit final outcomes: " + ", ".join(sorted(missing))
+        )
+    for final_name, source in generated.items():
+        source.replace(final_outcomes_dir / final_name)
+
+    strict_count = len(list(fixture_dir.glob("*.json")))
+    final_count = len(list(final_outcomes_dir.glob("*.json")))
+    if strict_count != STRICT_FIXTURE_COUNT:
+        raise SystemExit(
+            f"recorder emitted {strict_count} strict fixtures; "
+            f"expected {STRICT_FIXTURE_COUNT}"
+        )
+    if final_count != len(expected):
+        raise SystemExit(
+            f"recorder emitted {final_count} final outcomes; expected {len(expected)}"
+        )
+    return strict_count, final_count
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -601,12 +699,23 @@ def main() -> None:
         default=Path(__file__).resolve().parents[2] / PIN["ORACLE_CORPUS"],
     )
     parser.add_argument(
+        "--final-outcomes-dir",
+        type=Path,
+        help="write the recorder's eight final-outcome fixtures separately",
+    )
+    parser.add_argument(
         "--clean-build",
         action="store_true",
         help="archive the exact oracle commit and perform a clean Conan/CMake/Ninja build",
     )
     parser.add_argument("--record", action="store_true")
     args = parser.parse_args()
+
+    if (
+        args.final_outcomes_dir is not None
+        and args.fixture_dir.resolve() == args.final_outcomes_dir.resolve()
+    ):
+        raise SystemExit("--final-outcomes-dir must differ from --fixture-dir")
 
     oracle = args.oracle.resolve()
     old_build = args.old_build.resolve()
@@ -681,9 +790,7 @@ def main() -> None:
 
     if not args.record:
         return
-    args.fixture_dir.mkdir(parents=True, exist_ok=True)
-    for path in args.fixture_dir.glob("*.json"):
-        path.unlink()
+    clear_json_files(args.fixture_dir)
     record_log = build_root / "record-v4.log"
     env = os.environ.copy()
     env["GOXRPL_V4_FIXTURE_DIR"] = str(args.fixture_dir)
@@ -696,7 +803,12 @@ def main() -> None:
             stdout=stream,
             stderr=subprocess.STDOUT,
         )
-    print(f"recorded {len(list(args.fixture_dir.glob('*.json')))} fixtures")
+    strict_count, final_count = split_final_outcomes(
+        args.fixture_dir, args.final_outcomes_dir
+    )
+    print(f"recorded {strict_count} strict fixtures")
+    if args.final_outcomes_dir is not None:
+        print(f"recorded {final_count} final outcomes")
 
 
 if __name__ == "__main__":

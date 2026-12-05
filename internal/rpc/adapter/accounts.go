@@ -303,6 +303,35 @@ func (a *LedgerServiceAdapter) GetAccountCurrencies(ctx context.Context, account
 		LedgerIndex:       result.LedgerIndex,
 		LedgerHash:        result.LedgerHash,
 		Validated:         result.Validated,
+		Marker:            result.Marker,
+		Inspected:         result.Inspected,
+	}, nil
+}
+
+type accountCurrenciesPagerBackend interface {
+	GetAccountCurrenciesPage(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*service.AccountCurrenciesResult, error)
+}
+
+func (a *LedgerServiceAdapter) GetAccountCurrenciesPage(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*types.AccountCurrenciesResult, error) {
+	backend, ok := a.backend().(accountCurrenciesPagerBackend)
+	if !ok {
+		if marker != "" {
+			return nil, fmt.Errorf("account_currencies marker is unsupported by the ledger backend")
+		}
+		return a.GetAccountCurrencies(ctx, account, ledgerIndex)
+	}
+	result, err := backend.GetAccountCurrenciesPage(ctx, account, ledgerIndex, limit, marker)
+	if err != nil {
+		return nil, err
+	}
+	return &types.AccountCurrenciesResult{
+		ReceiveCurrencies: result.ReceiveCurrencies,
+		SendCurrencies:    result.SendCurrencies,
+		LedgerIndex:       result.LedgerIndex,
+		LedgerHash:        result.LedgerHash,
+		Validated:         result.Validated,
+		Marker:            result.Marker,
+		Inspected:         result.Inspected,
 	}, nil
 }
 

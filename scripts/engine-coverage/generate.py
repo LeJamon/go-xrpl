@@ -406,12 +406,12 @@ def common_field_stage_mapping() -> list[dict[str, Any]]:
             "classification": "signature shape + verification",
             "stages": ["preflight1", "preflight2", "preclaim"],
             "go": [
-                {"path": "internal/tx/validate.go", "symbols": ["CheckSigningPubKey"]},
+                {"path": "internal/tx/validate.go", "symbols": ["CheckSigningKeys"]},
                 {"path": "internal/tx/engine/preflight.go", "symbols": ["Engine.verifySignatures"]},
                 {"path": "internal/tx/sign/signature.go", "symbols": ["VerifySignature"]},
             ],
             "oracle": [
-                {"path": "src/libxrpl/tx/Transactor.cpp", "symbols": ["preflightCheckSigningKey", "Transactor::preflight2", "Transactor::checkSign"]},
+                {"path": "src/libxrpl/tx/Transactor.cpp", "symbols": ["preflightCheckSigningKeys", "Transactor::preflight2", "Transactor::checkSign"]},
             ],
             "behavior": "The key shape is checked before cryptographic validity; account authorization is checked after ledger state is available.",
             "unexecuted_edges": "Empty key, malformed key, master/regular key, delegated signer, and dry-run cases need explicit evidence.",

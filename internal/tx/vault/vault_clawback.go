@@ -172,7 +172,12 @@ func (v *VaultClawback) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineCon
 		if accountID != vd.Owner {
 			return ter.TecNO_PERMISSION
 		}
-		if issuance.OutstandingAmount == 0 || vd.AssetsTotal != "" || vd.AssetsAvailable != "" {
+		fixedTotalN := mustVaultNumber(vd.AssetsTotal, config.RequireRules())
+		if vd.LEVersion == VaultVersionFixedPrecision {
+			fixedTotalN = fixedTotal(mustVaultNumber(vd.AssetsAvailable, config.RequireRules()), mustVaultNumber(vd.AssetsDeployed, config.RequireRules()))
+		}
+		if issuance.OutstandingAmount == 0 || !fixedTotalN.IsZero() || vd.AssetsAvailable != "" ||
+			(vd.LEVersion == VaultVersionFixedPrecision && !mustVaultNumber(vd.AssetsDeployed, config.RequireRules()).IsZero()) {
 			return ter.TecNO_PERMISSION
 		}
 		if v.Amount != nil && v.Amount.Signum() != 0 {
@@ -274,17 +279,21 @@ func (v *VaultClawback) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 	if result != ter.TesSUCCESS {
 		return result
 	}
-	vd.AssetsTotal = numberToString(assetsTotalN.Sub(assetsRecoveredN))
-	vd.AssetsAvailable = numberToString(availN.Sub(assetsRecoveredN))
-	if err := associateVaultAsset(vd, rules); err != nil {
-		return ter.TefINTERNAL
-	}
-	newVault, serr := serializeVaultForRules(vd, rules)
-	if serr != nil {
-		return ter.TefINTERNAL
-	}
-	if uerr := ctx.View.Update(vaultKey, newVault); uerr != nil {
-		return ter.TefINTERNAL
+	if vd.LEVersion != VaultVersionFixedPrecision {
+		vd.AssetsTotal = numberToString(assetsTotalN.Sub(assetsRecoveredN))
+		vd.AssetsAvailable = numberToString(availN.Sub(assetsRecoveredN))
+		if err := associateVaultAsset(vd, rules); err != nil {
+			return ter.TefINTERNAL
+		}
+		newVault, serr := serializeVaultForRules(vd, rules)
+		if serr != nil {
+			return ter.TefINTERNAL
+		}
+		if uerr := ctx.View.Update(vaultKey, newVault); uerr != nil {
+			return ter.TefINTERNAL
+		}
+	} else if result = UpdateVaultFixedBalances(ctx, vaultKey, assetsRecoveredN.Negate(), zeroNumberForRules(rules), zeroNumberForRules(rules), zeroNumberForRules(rules)); result != ter.TesSUCCESS {
+		return result
 	}
 
 	// Sending shares from the vault pseudo-account back to the same account is
@@ -338,6 +347,9 @@ func (v *VaultClawback) clawbackAmounts(
 	numberScale := vaultNumberScale(rules)
 	assetsTotalN, _ = vaultNumberForRules(vd.AssetsTotal, rules)
 	availN, _ = vaultNumberForRules(vd.AssetsAvailable, rules)
+	if vd.LEVersion == VaultVersionFixedPrecision {
+		assetsTotalN = fixedTotal(availN, mustVaultNumber(vd.AssetsDeployed, rules))
+	}
 	lossN, _ := vaultNumberForRules(vd.LossUnrealized, rules)
 	shareTotalN := state.NewXRPLNumberScaled(
 		int64(issuance.OutstandingAmount),
@@ -356,6 +368,9 @@ func (v *VaultClawback) clawbackAmounts(
 	}
 
 	if v.clawsBackShares(vd, accountID) {
+		if vd.LEVersion == VaultVersionFixedPrecision && !mustVaultNumber(vd.AssetsDeployed, rules).IsZero() {
+			return assetsTotalN, availN, assetsRecoveredN, 0, ter.TecHAS_OBLIGATIONS
+		}
 		sharesDestroyed = held
 	} else if v.Amount == nil || v.Amount.Signum() == 0 {
 		sharesDestroyed = held
@@ -403,15 +418,32 @@ func (v *VaultClawback) clawbackAmounts(
 		}
 	}
 	if fix340 && assetsRecoveredN.Signum() > 0 {
-		assetsRecoveredN, result = clampToAssetsTotalScale(assetsTotalN, assetsRecoveredN.Negate(), integral)
-		if result != ter.TesSUCCESS {
-			return assetsTotalN, availN, assetsRecoveredN, sharesDestroyed, result
+		if vd.LEVersion == VaultVersionFixedPrecision {
+			vinfo := &VaultLending{
+				VaultInfo: VaultInfo{Asset: asset}, LEVersion: vd.LEVersion,
+				AssetsTotal: vd.AssetsTotal, AssetsAvailable: vd.AssetsAvailable,
+				AssetsDeployed: vd.AssetsDeployed, YieldUnrealized: vd.YieldUnrealized,
+				Scale: vd.Scale,
+			}
+			assetsRecoveredN = DebitToPosteriorVaultScale(vinfo, assetsRecoveredN, rules)
+			if assetsRecoveredN.IsZero() {
+				return assetsTotalN, availN, assetsRecoveredN, sharesDestroyed, ter.TecPRECISION_LOSS
+			}
+		} else {
+			assetsRecoveredN, result = clampToAssetsTotalScale(assetsTotalN, assetsRecoveredN.Negate(), integral)
+			if result != ter.TesSUCCESS {
+				return assetsTotalN, availN, assetsRecoveredN, sharesDestroyed, result
+			}
 		}
 	}
 	if sharesDestroyed == 0 {
 		return assetsTotalN, availN, assetsRecoveredN, 0, ter.TecPRECISION_LOSS
 	}
-	if fix340 && debitIsNonZeroDust(assetsTotalN, assetsRecoveredN, integral) {
+	dustBase := assetsTotalN
+	if vd.LEVersion == VaultVersionFixedPrecision {
+		dustBase = availN
+	}
+	if fix340 && debitIsNonZeroDust(dustBase, assetsRecoveredN, integral) {
 		return assetsTotalN, availN, assetsRecoveredN, sharesDestroyed, ter.TecPRECISION_LOSS
 	}
 	return assetsTotalN, availN, assetsRecoveredN, sharesDestroyed, ter.TesSUCCESS

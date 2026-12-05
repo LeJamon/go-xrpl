@@ -47,7 +47,7 @@ func applyRPCManifest(t *testing.T, cache *manifest.Cache, sequence uint32, sign
 	require.NoError(t, err)
 	parsed, err := manifest.Deserialize(serialized)
 	require.NoError(t, err)
-	require.Equal(t, manifest.Accepted, cache.ApplyManifest(parsed))
+	require.Equal(t, manifest.Accepted, cache.ApplyManifest(parsed, manifest.Uncapped))
 	return master, ephemeral, serialized
 }
 

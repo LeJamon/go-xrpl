@@ -48,18 +48,43 @@ func (ws *WebSocketServer) executeSubscribe(wsConn *websocketConnection, ctx *ty
 	if rpcErr := ws.subscriptionManager.HandleSubscribeScoped(wsConn.registration, scope, prefix, ctx.Role.IsAdmin()); rpcErr != nil {
 		return nil, rpcErr
 	}
-	historyWarning, rpcErr := applyAccountHistorySubscribe(ctx, wsConn.Connection, request)
+	history, rpcErr := prepareAccountHistorySubscribe(ctx, request)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
-	if rpcErr := applyRequestBooks(request, func(bookRequest types.SubscriptionRequest) *rpcerrors.RpcError {
-		bookRequest.ApiVersion = ctx.ApiVersion
-		if rpcErr := ws.subscriptionManager.HandleSubscribeScoped(wsConn.registration, scope, bookRequest, ctx.Role.IsAdmin()); rpcErr != nil {
-			return rpcErr
+	if history != nil {
+		if rpcErr := history.validate(wsConn.Connection); rpcErr != nil {
+			return nil, rpcErr
 		}
-		setSubscriptionLoadCost(ctx, bookRequest)
-		return nil
-	}); rpcErr != nil {
+		if rpcErr := ws.subscriptionManager.ReserveAccountHistory(wsConn.registration, history.account); rpcErr != nil {
+			return nil, rpcErr
+		}
+	}
+	historyReserved := history != nil
+	historyApplied := false
+	defer func() {
+		if historyReserved && !historyApplied {
+			ws.subscriptionManager.RemoveAccountHistory(wsConn.registration, history.account)
+		}
+	}()
+	if history != nil {
+		history.apply(wsConn.Connection)
+		historyApplied = true
+	}
+	if rpcErr := enforceBookSnapshotLimit(request); rpcErr != nil {
+		return nil, rpcErr
+	}
+	validSnapshot, rpcErr := ws.subscriptionManager.ValidateBooks(request.OnlyBooks())
+	if rpcErr != nil {
+		if validSnapshot && ctx != nil {
+			ctx.LoadCost = maxSubscriptionLoadCost(ctx.LoadCost, resource.FeeMediumBurdenRPC().Cost())
+		}
+		return nil, rpcErr
+	}
+	setSubscriptionLoadCost(ctx, request)
+	books := request.OnlyBooks()
+	books.ApiVersion = ctx.ApiVersion
+	if rpcErr := ws.subscriptionManager.HandleSubscribeScoped(wsConn.registration, scope, books, ctx.Role.IsAdmin()); rpcErr != nil {
 		return nil, rpcErr
 	}
 	if rpcErr := ws.subscriptionManager.HandleSubscribeScoped(wsConn.registration, scope, request.OnlyMPTIssuances(), ctx.Role.IsAdmin()); rpcErr != nil {
@@ -67,8 +92,8 @@ func (ws *WebSocketServer) executeSubscribe(wsConn *websocketConnection, ctx *ty
 	}
 
 	result := buildSubscribeAckSampled(ws.ledgerInfoProvider, ctx, request, serverState)
-	if historyWarning != "" {
-		result["warning"] = historyWarning
+	if history != nil {
+		result["warning"] = accountHistoryWarning
 	}
 	return result, nil
 }
@@ -153,6 +178,10 @@ func subscriptionRequestForBooks(books json.RawMessage) (types.SubscriptionReque
 	return request, err
 }
 func (ws *WebSocketServer) finishUnsubscribe(wsConn *websocketConnection, request types.SubscriptionRequest, params json.RawMessage, ctx *types.RpcContext) *rpcerrors.RpcError {
+	history, rpcErr := prepareAccountHistoryUnsubscribe(ctx, request)
+	if rpcErr != nil {
+		return rpcErr
+	}
 	prefix, err := subscriptionRequestExcluding(params, "books", "account_history_tx_stream", "mpt_issuances")
 	if err != nil {
 		return rpcerrors.RpcErrorInvalidParams("Invalid unsubscription parameters.")
@@ -161,23 +190,56 @@ func (ws *WebSocketServer) finishUnsubscribe(wsConn *websocketConnection, reques
 	if rpcErr := ws.subscriptionManager.HandleUnsubscribeScoped(wsConn.registration, scope, prefix); rpcErr != nil {
 		return rpcErr
 	}
-	if rpcErr := applyAccountHistoryUnsubscribe(ctx, wsConn.Connection, request); rpcErr != nil {
-		return rpcErr
+	if history != nil {
+		history.apply(wsConn.Connection)
+		if history.service != nil && !history.historyOnly {
+			ws.subscriptionManager.RemoveAccountHistory(wsConn.registration, history.account)
+		}
 	}
-	if rpcErr := applyRequestBooks(request, func(bookRequest types.SubscriptionRequest) *rpcerrors.RpcError {
-		return ws.subscriptionManager.HandleUnsubscribeScoped(wsConn.registration, scope, bookRequest)
-	}); rpcErr != nil {
+	if rpcErr := ws.subscriptionManager.HandleUnsubscribeScoped(wsConn.registration, scope, request.OnlyBooks()); rpcErr != nil {
 		return rpcErr
 	}
 	return ws.subscriptionManager.HandleUnsubscribeScoped(wsConn.registration, scope, request.OnlyMPTIssuances())
 }
 func setSubscriptionLoadCost(ctx *types.RpcContext, request types.SubscriptionRequest) {
+	if ctx == nil {
+		return
+	}
+	entries := len(request.Accounts) + len(request.AccountsProposed) + len(request.RTAccounts) + len(request.MPTIssuances) + len(request.Books)
+	if entries > 0 {
+		const entriesPerReferenceFee = 20
+		cost := uint32(resource.FeeReferenceRPC().Cost()) * uint32(1+entries/entriesPerReferenceFee)
+		ctx.LoadCost = maxSubscriptionLoadCost(ctx.LoadCost, int(cost))
+	}
 	for _, book := range request.Books {
 		if book.Snapshot || book.StateNow {
-			ctx.LoadCost = uint32(resource.FeeMediumBurdenRPC().Cost())
+			ctx.LoadCost = maxSubscriptionLoadCost(ctx.LoadCost, resource.FeeMediumBurdenRPC().Cost())
 			return
 		}
 	}
+}
+
+func maxSubscriptionLoadCost(current uint32, candidate int) uint32 {
+	if candidate > int(current) {
+		return uint32(candidate)
+	}
+	return current
+}
+
+func enforceBookSnapshotLimit(request types.SubscriptionRequest) *rpcerrors.RpcError {
+	count := 0
+	for _, book := range request.Books {
+		if book.Snapshot || book.StateNow {
+			count++
+			if book.Both || book.BothSides {
+				count++
+			}
+		}
+	}
+	if count > 100 {
+		return rpcerrors.RpcErrorInvalidParams("Too many book snapshots in one request.")
+	}
+	return nil
 }
 func (ws *WebSocketServer) executeUnsubscribe(wsConn *websocketConnection, ctx *types.RpcContext, cmd types.WebSocketCommand) (any, *rpcerrors.RpcError) {
 	var request types.SubscriptionRequest

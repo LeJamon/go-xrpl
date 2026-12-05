@@ -56,6 +56,16 @@ func (v feeReadOverrideView) Read(k keylet.Keylet) ([]byte, error) {
 	return v.LedgerView.Read(k)
 }
 
+func TestLoanPayZeroIDBaseFee(t *testing.T) {
+	pay := NewLoanPay("rAccount", strings.Repeat("0", 64), tx.NewXRPAmount(1))
+	pay.Signers = make([]tx.SignerWrapper, 2)
+	view := feeReadOverrideView{key: [32]byte{}, err: errors.New("unexpected read of zero LoanID")}
+	cfg := tx.EngineConfig{BaseFee: 10, Rules: amendment.EmptyRules()}
+	fee, err := pay.CalculateBaseFee(view, cfg)
+	require.NoError(t, err)
+	require.Equal(t, uint64(30), fee)
+}
+
 // TestLoanPay_OverpaymentOnNonOverpaymentLoan asserts the fixCleanup3_1_3 TER
 // change: requesting an overpayment on a loan that does not allow it returns
 // tecNO_PERMISSION post-amendment and temINVALID_FLAG pre-amendment.

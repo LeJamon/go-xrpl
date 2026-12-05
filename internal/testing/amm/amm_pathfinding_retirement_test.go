@@ -134,6 +134,6 @@ func TestAMMPathfinderFixAMMv1_1Retirement(t *testing.T) {
 		require.Equal(t, with, without, "retiring fixAMMv1_1 must not change an AMM-backed path quote")
 		require.False(t, without.SourceAmount.IsNative())
 		require.Equal(t, "USD", without.SourceAmount.Currency)
-		require.Equal(t, "1.00010001001", without.SourceAmount.Value())
+		require.Equal(t, "1.00010001000101", without.SourceAmount.Value())
 	})
 }

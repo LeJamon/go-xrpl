@@ -34,8 +34,8 @@ const peerSendQueueDropThreshold = (DefaultSendBufferSize * 3) / 4
 const (
 	// These allowances exceed the protobuf tags, lengths, and repeated-message
 	// envelope for one reply item, keeping the pre-marshal budget conservative.
-	serveReplyObjectOverhead      = int64(64)
-	serveReplyTransactionOverhead = int64(32)
+	serveReplyObjectOverhead = int64(64)
+	softMaxReplyBytes        = 8 * 1024 * 1024
 )
 
 type serveReplyBudget struct {
@@ -70,7 +70,7 @@ func limitIndexedObjectsToReplyBudget(objects []message.IndexedObject, fixedFiel
 	kept := 0
 	for i := range objects {
 		object := &objects[i]
-		if !budget.reserve(serveReplyObjectOverhead, object.Hash, object.NodeID, object.Index, object.Data) {
+		if !budget.reserve(serveReplyObjectOverhead, object.Hash, object.Data) {
 			break
 		}
 		objects[kept] = *object
@@ -751,25 +751,30 @@ func (o *Overlay) serveDoTransactionsContext(ctx context.Context, peerID PeerID,
 	reply := &message.Transactions{
 		Transactions: make([]message.Transaction, 0, len(req.Objects)),
 	}
-	budget := newServeReplyBudget()
-	for _, obj := range req.Objects {
+	hashes, valid := uniqueObjectHashes(req.Objects)
+	if !valid {
+		o.chargeMalformedTransactionRequest(peerID, "get-objects-txn-hashsize")
+		return
+	}
+	peer, exists := o.getPeer(peerID)
+	if !exists {
+		return
+	}
+	remaining := softMaxReplyBytes
+	for _, obj := range hashes {
 		if ctx.Err() != nil {
 			return
 		}
-		if len(obj.Hash) != 32 {
-			o.chargeMalformedTransactionRequest(peerID, "get-objects-txn-hashsize")
-			return
+		if remaining <= 0 {
+			break
 		}
-		var hash [32]byte
-		copy(hash[:], obj.Hash)
+		hash := [32]byte(obj.Hash)
 		record, ok := o.lookupTxRecord(hash)
 		if !ok {
 			o.chargeMalformedTransactionRequest(peerID, "get-objects-txn-missing")
 			return
 		}
-		if !budget.reserve(serveReplyTransactionOverhead, record.RawTransaction) {
-			break
-		}
+		remaining -= len(record.RawTransaction)
 		status := record.Status
 		if status == 0 {
 			status = message.TxStatusCurrent
@@ -782,15 +787,29 @@ func (o *Overlay) serveDoTransactionsContext(ctx context.Context, peerID PeerID,
 			Deferred:         record.Deferred,
 		})
 	}
+	if len(hashes) < len(req.Objects) {
+		peer.Charge(resource.FeeUselessData(), "repeated transaction hashes")
+	}
 	if len(reply.Transactions) == 0 {
 		return
 	}
-
-	peer, exists := o.getPeer(peerID)
-	if !exists {
-		return
-	}
 	encodeAndSendPriority(peer, reply, "TMTransactions reply")
+}
+
+func uniqueObjectHashes(objects []message.IndexedObject) ([]message.IndexedObject, bool) {
+	seen := make(map[[32]byte]struct{}, len(objects))
+	unique := make([]message.IndexedObject, 0, len(objects))
+	for _, object := range objects {
+		if len(object.Hash) != 32 {
+			return nil, false
+		}
+		hash := [32]byte(object.Hash)
+		if _, exists := seen[hash]; !exists {
+			seen[hash] = struct{}{}
+			unique = append(unique, object)
+		}
+	}
+	return unique, true
 }
 
 func (o *Overlay) chargeMalformedTransactionRequest(peerID PeerID, reason string) {
@@ -837,12 +856,12 @@ const (
 	getObjBandLargeCost  = 1000
 )
 
-// getObjectByHashFee computes the work-proportional charge for a served
+// GetObjectByHashFee computes the work-proportional charge for a served
 // generic get-object-by-hash request. Misses are billed ahead of hits, so
 // a request full of non-existent hashes is the most expensive. The request
 // size (not the number of lookups actually performed) drives the charge,
 // to discourage large speculative requests.
-func getObjectByHashFee(requested, found int) resource.Charge {
+func GetObjectByHashFee(requested, found int) resource.Charge {
 	billable := requested - getObjFreeObjects
 	if billable < 0 {
 		billable = 0
@@ -939,48 +958,29 @@ func (o *Overlay) serveGetObjectsContext(ctx context.Context, peerID PeerID, req
 	if len(req.LedgerHash) != 0 {
 		reply.LedgerHash = append([]byte(nil), req.LedgerHash...)
 	}
-	budget := newServeReplyBudget()
-	if !budget.reserve(serveReplyObjectOverhead, req.LedgerHash) {
+	hashes, valid := uniqueObjectHashes(req.Objects)
+	if !valid {
+		peer.Charge(resource.FeeMalformedRequest(), "get object hash size")
 		return
 	}
-
-	// Defense in depth: the oversize gate above already rejects requests
-	// larger than hardMaxReplyNodes, but cap the fetch loop at the same
-	// value so a future caller invoking this directly can't drive
-	// unbounded node-store lookups (PeerImp.cpp:2622-2623).
-	requested := len(req.Objects)
-	iterLimit := requested
-	if iterLimit > hardMaxReplyNodes {
-		iterLimit = hardMaxReplyNodes
-	}
-	for i := 0; i < iterLimit; i++ {
+	remaining := softMaxReplyBytes
+	for _, obj := range hashes {
 		if ctx.Err() != nil {
 			return
 		}
-		obj := req.Objects[i]
-		// Rippled only processes objects carrying a uint256-sized hash
-		// (PeerImp.cpp:2511); others are silently skipped.
-		if len(obj.Hash) != 32 {
-			continue
+		if remaining <= 0 {
+			break
 		}
-		var hash [32]byte
-		copy(hash[:], obj.Hash)
+		hash := [32]byte(obj.Hash)
 		blob, ok := fetch(hash)
 		if !ok {
 			continue
 		}
-		if !budget.reserve(serveReplyObjectOverhead, obj.Hash, obj.NodeID, blob) {
-			break
-		}
-		// Rippled echoes the request's nodeid into the reply's index
-		// field and copies the ledger seq back (PeerImp.cpp:2526-2529).
+		remaining -= len(blob)
 		out := message.IndexedObject{
 			Hash:      append([]byte(nil), obj.Hash...),
 			Data:      blob,
 			LedgerSeq: obj.LedgerSeq,
-		}
-		if len(obj.NodeID) != 0 {
-			out.Index = append([]byte(nil), obj.NodeID...)
 		}
 		reply.Objects = append(reply.Objects, out)
 	}
@@ -989,7 +989,10 @@ func (o *Overlay) serveGetObjectsContext(ctx context.Context, peerID PeerID, req
 	// billed per requested object beyond the free tier (misses first) plus
 	// a size-band surcharge, discouraging large speculative requests
 	// (computeGetObjectByHashFee, PeerImp.cpp:2656).
-	peer.Charge(getObjectByHashFee(requested, len(reply.Objects)), "processed get object by hash request")
+	if len(hashes) < len(req.Objects) {
+		peer.Charge(resource.FeeUselessData(), "repeated object hashes")
+	}
+	peer.Charge(GetObjectByHashFee(len(req.Objects), len(reply.Objects)), "processed get object by hash request")
 
 	encodeAndSendPriority(peer, reply, "TMGetObjectByHash reply")
 }

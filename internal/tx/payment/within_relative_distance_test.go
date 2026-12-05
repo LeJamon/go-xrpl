@@ -33,3 +33,33 @@ func TestWithinRelativeDistanceMeasuresAgainstWorseQuality(t *testing.T) {
 		}
 	}
 }
+
+func TestWithinRelativeDistanceAmountsDividesInNumber(t *testing.T) {
+	const issuer = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	iou := func(mantissa int64) EitherAmount {
+		return NewIOUEitherAmount(state.NewIssuedAmountFromValue(mantissa, -15, "USD", issuer))
+	}
+	tests := []struct {
+		name string
+		a, b EitherAmount
+		want bool
+	}{
+		{name: "iou equal", a: iou(8_774_911_000_000_000), b: iou(8_774_911_000_000_000), want: true},
+		{name: "iou exactly 1e-9 apart", a: iou(8_774_911_000_000_000), b: iou(8_774_910_991_225_089), want: false},
+		{name: "iou exactly 1e-9 apart again", a: iou(3_050_020_000_000_000), b: iou(3_050_019_996_949_980), want: false},
+		{name: "iou just inside 1e-9", a: iou(9_119_657_000_000_001), b: iou(9_119_656_990_880_344), want: true},
+		{name: "xrp exactly 1e-9 apart", a: NewXRPEitherAmount(1_000_000_000), b: NewXRPEitherAmount(999_999_999), want: false},
+		{name: "xrp just inside 1e-9", a: NewXRPEitherAmount(1_000_000_001), b: NewXRPEitherAmount(1_000_000_000), want: true},
+	}
+	for _, scale := range []state.MantissaScale{state.MantissaScaleSmall, state.MantissaScaleLarge} {
+		ctx := state.NewNumberContext(scale, true)
+		dist := ctx.Number(1, -9, state.RoundToNearest)
+		for _, tt := range tests {
+			for _, pair := range [][2]EitherAmount{{tt.a, tt.b}, {tt.b, tt.a}} {
+				if got := withinRelativeDistanceAmounts(ctx, pair[0], pair[1], dist); got != tt.want {
+					t.Errorf("scale %v %s: withinRelativeDistanceAmounts = %v, want %v", scale, tt.name, got, tt.want)
+				}
+			}
+		}
+	}
+}

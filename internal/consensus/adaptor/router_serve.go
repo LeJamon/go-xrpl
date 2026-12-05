@@ -133,27 +133,36 @@ func (r *Router) handleGetLedger(ctx context.Context, msg *peermanagement.Inboun
 		}
 	}
 
-	tooManyNodeIDs := false
 	if req.InfoType != message.LedgerInfoBase {
-		limit := len(req.NodeIDs)
-		if limit > txSetSoftMaxReplyNodes {
-			limit = txSetSoftMaxReplyNodes
-			tooManyNodeIDs = true
-		}
+		limit := min(len(req.NodeIDs), txSetSoftMaxReplyNodes)
+		seen := make(map[shamap.NodeID]struct{}, limit)
+		unique := make([][]byte, 0, limit)
 		for _, rawID := range req.NodeIDs[:limit] {
 			if ctx.Err() != nil {
 				return
 			}
-			if _, _, valid := parseSHAMapNodeID(rawID); !valid {
+			id, err := shamap.ParseNodeID(rawID)
+			if err != nil {
 				r.chargeGetLedgerWorker(msg, resource.FeeInvalidData(), "get-ledger-invalid-nodeid")
 				return
 			}
+			if _, exists := seen[id]; exists {
+				continue
+			}
+			seen[id] = struct{}{}
+			unique = append(unique, rawID)
 		}
-		if tooManyNodeIDs {
-			_ = msg.ChargePeer(resource.FeeModerateBurdenPeer(), "get-ledger-too-many-nodeids")
-			req.NodeIDs = req.NodeIDs[:limit]
+		if !req.HasRequestCookie() {
+			if len(req.NodeIDs) > limit {
+				_ = msg.ChargePeer(resource.FeeModerateBurdenPeer(), "get-ledger-too-many-nodeids")
+			}
+			if len(unique) < limit {
+				_ = msg.ChargePeer(resource.FeeUselessData(), "get-ledger-duplicate-nodeids")
+			}
 		}
+		req.NodeIDs = unique
 	}
+
 	if !req.HasRequestCookie() {
 		_ = msg.ChargePeer(resource.FeeModerateBurdenPeer(), "get-ledger-request")
 	}

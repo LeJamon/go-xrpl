@@ -246,6 +246,9 @@ func validateMiscSettings(config *Config) []error {
 	if err := ValidateWebsocketPingFrequency(config.WebsocketPingFrequency); err != nil {
 		errs = append(errs, err)
 	}
+	if config.MaxSubscriptionsPerConnection != nil && *config.MaxSubscriptionsPerConnection < 0 {
+		errs = append(errs, fmt.Errorf("max_subscriptions_per_connection must be non-negative, got %d", *config.MaxSubscriptionsPerConnection))
+	}
 	if config.ServerDomain != "" && !protocol.IsProperlyFormedTomlDomain(config.ServerDomain) {
 		errs = append(errs, errors.New("invalid server_domain: the domain name does not appear to meet the requirements"))
 	}

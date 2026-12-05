@@ -400,7 +400,7 @@ func loadSnapshotV4Fixture(t *testing.T, name string) snapshotFixture {
 func TestSnapshotRunsRealSignedBatchFixtures(t *testing.T) {
 	for _, name := range []string{
 		"c0-l0-b1-f0-Batch-canonical.json",
-		"c0-l0-b1-f1-Batch-poisoned-created-node-wrapper.json",
+		"c0-l0-b1-f1-Batch-canonical.json",
 	} {
 		t.Run(name, func(t *testing.T) {
 			fixture := loadSnapshotV4Fixture(t, name)

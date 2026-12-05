@@ -319,3 +319,56 @@ func BenchmarkBookOfferTraversal(b *testing.B) {
 		}
 	}
 }
+
+func TestBookWaitsForRerankingAfterExpiredTip(t *testing.T) {
+	for _, ranked := range []bool{false, true} {
+		t.Run(fmt.Sprint(ranked), func(t *testing.T) {
+			step, view, keys := newBookCursorFixture(t, 2, 1)
+			step.defaultPath = false
+			step.ranked = ranked
+			step.parentCloseTime = 100
+			view.createAccount(step.book.In.Issuer, 100_000_000, 0)
+			offer, err := state.ParseLedgerOffer(view.data[keys[0]])
+			require.NoError(t, err)
+			offer.Expiration = step.parentCloseTime
+			view.data[keys[0]], err = state.SerializeLedgerOffer(offer)
+			require.NoError(t, err)
+
+			base := NewPaymentSandbox(view)
+			removals := make(map[[32]byte]bool)
+			var fills int
+			step.forEachOffer(NewChildSandbox(base), NewChildSandbox(base), removals, QualityOne, QualityOne,
+				func() bool { return false }, func(e offerExec) bool {
+					fills++
+					require.Equal(t, uint32(2), e.clobOffer.Sequence)
+					return false
+				})
+			require.Contains(t, removals, keys[0])
+			require.Equal(t, !ranked, fills == 1)
+		})
+	}
+}
+
+func TestOfferRemovalAfterPriorPass(t *testing.T) {
+	f := newExpiredOfferFixture(t)
+	base := f.sandbox
+	current := NewChildSandbox(base)
+	account, err := tx.ReadAccountRoot(current, f.owner)
+	require.NoError(t, err)
+	account.Balance /= 2
+	data, err := state.SerializeAccountRoot(account)
+	require.NoError(t, err)
+	require.NoError(t, current.Update(keylet.Account(f.owner), data))
+	keep, err := f.step.removalDependsOnPriorPass(base, current, f.offerKey)
+	require.NoError(t, err)
+	require.False(t, keep, "an expired offer is removed even when the owner spent funds")
+	f.offer.Expiration = 0
+	f.base.data[f.offerKey], err = state.SerializeLedgerOffer(f.offer)
+	require.NoError(t, err)
+	keep, err = f.step.removalDependsOnPriorPass(base, current, f.offerKey)
+	require.NoError(t, err)
+	require.True(t, keep)
+	keep, err = f.step.removalDependsOnPriorPass(base, base, f.offerKey)
+	require.NoError(t, err)
+	require.False(t, keep)
+}

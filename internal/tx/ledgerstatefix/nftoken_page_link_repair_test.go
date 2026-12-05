@@ -35,13 +35,15 @@ type nftPageRepairFaults struct {
 }
 
 type nftPageRepairView struct {
+	rules  *amendment.Rules
 	data   map[[32]byte][]byte
 	faults *nftPageRepairFaults
 }
 
 func newNFTokenPageRepairView() *nftPageRepairView {
 	return &nftPageRepairView{
-		data: make(map[[32]byte][]byte),
+		rules: amendment.AllSupportedRules(),
+		data:  make(map[[32]byte][]byte),
 		faults: &nftPageRepairFaults{
 			readErrors: make(map[[32]byte]error),
 			readData:   make(map[[32]byte][]byte),
@@ -111,7 +113,7 @@ func (v *nftPageRepairView) ApplyAtomically(apply func(ledgercore.Writer) error)
 
 func (*nftPageRepairView) AdjustDropsDestroyed(drops.XRPAmount) error { return nil }
 func (*nftPageRepairView) TxExists([32]byte) (bool, error)            { return false, nil }
-func (*nftPageRepairView) Rules() *amendment.Rules                    { return amendment.AllSupportedRules() }
+func (v *nftPageRepairView) Rules() *amendment.Rules                  { return v.rules }
 func (*nftPageRepairView) LedgerSeq() uint32                          { return 1 }
 
 func (v *nftPageRepairView) ForEach(fn func([32]byte, []byte) bool) error {
@@ -215,6 +217,30 @@ func TestLedgerStateFixNFTokenPageRepairOutcomes(t *testing.T) {
 		require.Zero(t, page.NextPageMin)
 		require.Zero(t, page.PreviousPageMin)
 	})
+}
+
+func TestRepairAdjacentNFTokenPages(t *testing.T) {
+	owner := nftPageRepairOwner()
+	first := nftPageRepairKey(owner, 1)
+	second := nftPageRepairKey(owner, 2)
+	last := keylet.NFTokenPageMax(owner)
+	for _, rules := range []*amendment.Rules{amendment.EmptyRules(), amendment.AllSupportedRules()} {
+		view := newNFTokenPageRepairView()
+		view.rules = rules
+		for _, k := range []keylet.Keylet{first, second, last} {
+			putNFTokenPage(t, view, k, &state.NFTokenPageData{})
+		}
+		repaired, err := repairNFTokenDirectoryLinks(nftPageRepairContext(view), owner)
+		require.NoError(t, err)
+		require.True(t, repaired)
+		page, err := state.ParseNFTokenPage(view.data[first.Key])
+		require.NoError(t, err)
+		if rules.Enabled(amendment.FeatureFixCleanup3_5_0) {
+			require.Equal(t, second.Key, page.NextPageMin)
+		} else {
+			require.Equal(t, last.Key, page.NextPageMin)
+		}
+	}
 }
 
 func TestRepairNFTokenDirectoryLinksTraversalFailuresAreAtomic(t *testing.T) {

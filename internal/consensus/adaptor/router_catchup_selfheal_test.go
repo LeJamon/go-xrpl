@@ -32,6 +32,7 @@ func completedCatchUpAcquisitionWithHeader(t *testing.T, hdr header.LedgerHeader
 
 	rootHash, rootData, wire := buildSelfHealSourceState(t)
 	hdr.AccountHash = rootHash
+	hdr.CloseTimeResolution = 10
 	data := header.AddRaw(hdr, false)
 	ledgerHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), data)
 
@@ -106,9 +107,10 @@ func TestCompleteInboundLedger_SingleLedgerCatchUpWaitsForConsensus(t *testing.T
 
 	rootHash, rootData, wire := buildSelfHealSourceState(t)
 	hdr := header.LedgerHeader{
-		LedgerIndex: parent.Sequence() + 1,
-		ParentHash:  parent.Hash(), // parent present → fast-path adopt, not a jump
-		AccountHash: rootHash,
+		CloseTimeResolution: 10,
+		LedgerIndex:         parent.Sequence() + 1,
+		ParentHash:          parent.Hash(), // parent present → fast-path adopt, not a jump
+		AccountHash:         rootHash,
 	}
 	data := header.AddRaw(hdr, false)
 	ledgerHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), data)

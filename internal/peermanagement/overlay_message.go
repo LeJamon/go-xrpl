@@ -40,6 +40,7 @@ func (o *Overlay) onPeerDisconnected(evt Event) {
 	o.peerDisconnects.Add(1)
 	o.cancelServePeer(evt.PeerID)
 	o.relay.RemovePeer(evt.PeerID)
+	o.ReleaseManifestPeer(evt.PeerID)
 	// Fire the higher-layer disconnect callback so per-peer state in
 	// consumers (router peerStates, adaptor peerLCLs) gets cleaned.
 	// Without this the peer's last-reported ledger stays in the

@@ -37,6 +37,27 @@ func newRpcContext(ctx context.Context, role types.Role, apiVersion int, clientI
 		URLSubscriptions: urlSubscriptions,
 	}
 }
+
+func makeDisabledPublicRPCSet(names []string) map[string]struct{} {
+	if len(names) == 0 {
+		return nil
+	}
+	set := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		if name != "" {
+			set[name] = struct{}{}
+		}
+	}
+	return set
+}
+
+func isDisabledPublicRPC(ctx *types.RpcContext, method string) bool {
+	if ctx == nil || ctx.Role.IsAdmin() || ctx.DisabledPublicRPCs == nil {
+		return false
+	}
+	_, disabled := ctx.DisabledPublicRPCs[method]
+	return disabled
+}
 func redactedRequestMap(request map[string]any) map[string]any {
 	if request == nil {
 		return nil
@@ -185,6 +206,11 @@ func dispatchResolvedMethod(
 	if !resolution.resolved {
 		rpcErr := rpcerrors.RpcErrorMethodNotFound()
 		chargeLoad(ctx, method, resource.FeeReferenceRPC(), log)
+		return nil, rpcErr
+	}
+	if isDisabledPublicRPC(ctx, method) {
+		rpcErr := rpcerrors.RpcErrorNotSupported("")
+		chargeLoad(ctx, method, resource.FeeMalformedRPC(), log)
 		return nil, rpcErr
 	}
 
@@ -443,6 +469,34 @@ func chargeLoad(ctx *types.RpcContext, method string, fee resource.Charge, log x
 		log.Info("rpc client over warn threshold",
 			"client", ctx.ClientIP, "method", method, "balance", completion.Balance)
 	}
+}
+
+// chargeMalformedLoad records a malformed request even when ordinary request
+// admission would reject the endpoint. Rippled charges malformed envelopes
+// directly; malformed input must not be allowed to avoid its resource cost by
+// first crossing the admission threshold.
+func chargeMalformedLoad(manager *resource.Manager, ctx *types.RpcContext, log xrpllog.Logger) resource.Disposition {
+	if ctx == nil {
+		return resource.Ok
+	}
+	if ctx.ResourceConsumer != nil {
+		return ctx.ResourceConsumer.Charge(resource.FeeMalformedRPC(), "")
+	}
+	if manager == nil || ctx.ClientIP == "" {
+		return resource.Ok
+	}
+	var consumer *resource.Consumer
+	if ctx.Role.IsUnlimited() {
+		consumer = manager.NewUnlimitedEndpoint(ctx.ResourceIP)
+	} else {
+		consumer = manager.NewInboundEndpoint(ctx.ClientIP)
+	}
+	if consumer == nil {
+		log.Warn("rpc malformed request could not acquire resource consumer", "client", ctx.ClientIP)
+		return resource.Drop
+	}
+	defer consumer.Release()
+	return consumer.Charge(resource.FeeMalformedRPC(), "")
 }
 func rpcCharge(cost uint32) resource.Charge {
 	switch int(cost) {

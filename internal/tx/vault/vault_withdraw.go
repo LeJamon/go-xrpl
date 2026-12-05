@@ -297,6 +297,9 @@ func (v *VaultWithdraw) sharesToAssetAmount(
 		return tx.Amount{}, ter.TefINTERNAL
 	}
 	assetsTotalN, _ := vaultNumberForRules(vd.AssetsTotal, rules)
+	if vd.LEVersion == VaultVersionFixedPrecision {
+		assetsTotalN = fixedTotal(mustVaultNumber(vd.AssetsAvailable, rules), mustVaultNumber(vd.AssetsDeployed, rules))
+	}
 	lossN, _ := vaultNumberForRules(vd.LossUnrealized, rules)
 	scale := vaultNumberScale(rules)
 	if rules.FixCleanup3_2_0Enabled() && isSoleShareholder(view, accountID, vd.ShareMPTID, issuance.OutstandingAmount) {
@@ -354,6 +357,9 @@ func (v *VaultWithdraw) withdrawalAmounts(
 	numberScale := vaultNumberScale(rules)
 	assetsTotalN, _ = vaultNumberForRules(vd.AssetsTotal, rules)
 	availN, _ = vaultNumberForRules(vd.AssetsAvailable, rules)
+	if vd.LEVersion == VaultVersionFixedPrecision {
+		assetsTotalN = fixedTotal(availN, mustVaultNumber(vd.AssetsDeployed, rules))
+	}
 	lossN, _ := vaultNumberForRules(vd.LossUnrealized, rules)
 	shareTotalN := state.NewXRPLNumberScaled(
 		int64(issuance.OutstandingAmount),
@@ -409,7 +415,11 @@ func (v *VaultWithdraw) withdrawalAmounts(
 		if v.amountIsShares(vd) && assetsWithdrawnN.IsZero() && !assetsTotalN.Sub(lossN).IsZero() {
 			return assetsTotalN, availN, assetsWithdrawnN, shares, fix320, ter.TecPRECISION_LOSS
 		}
-		if debitIsNonZeroDust(assetsTotalN, assetsWithdrawnN, integral) {
+		dustBase := assetsTotalN
+		if vd.LEVersion == VaultVersionFixedPrecision {
+			dustBase = availN
+		}
+		if debitIsNonZeroDust(dustBase, assetsWithdrawnN, integral) {
 			return assetsTotalN, availN, assetsWithdrawnN, shares, fix320, ter.TecPRECISION_LOSS
 		}
 	}
@@ -468,6 +478,9 @@ func (v *VaultWithdraw) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 	fix340 := rules.FixCleanup3_4_0Enabled()
 	integral := asset.IsNative() || asset.IsMPT()
 	isFinal := shares == issuance.OutstandingAmount
+	if vd.LEVersion == VaultVersionFixedPrecision && isFinal && !mustVaultNumber(vd.AssetsDeployed, rules).IsZero() {
+		return ter.TecHAS_OBLIGATIONS
+	}
 	// The caller must hold enough shares.
 	token, terr := readMPToken(ctx.View, keylet.MPTokenByID(vd.ShareMPTID, ctx.AccountID))
 	if terr != nil {
@@ -483,13 +496,26 @@ func (v *VaultWithdraw) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 		if availN.Cmp(assetsWithdrawnN) < 0 {
 			return ter.TecINSUFFICIENT_FUNDS
 		}
-		assetsWithdrawnN, result = clampToAssetsTotalScale(
-			assetsTotalN,
-			assetsWithdrawnN.Negate(),
-			integral,
-		)
-		if result != ter.TesSUCCESS {
-			return result
+		if vd.LEVersion == VaultVersionFixedPrecision {
+			vinfo := &VaultLending{
+				VaultInfo: VaultInfo{Asset: asset}, LEVersion: vd.LEVersion,
+				AssetsTotal: vd.AssetsTotal, AssetsAvailable: vd.AssetsAvailable,
+				AssetsDeployed: vd.AssetsDeployed, YieldUnrealized: vd.YieldUnrealized,
+				Scale: vd.Scale,
+			}
+			assetsWithdrawnN = DebitToPosteriorVaultScale(vinfo, assetsWithdrawnN, rules)
+			if assetsWithdrawnN.IsZero() {
+				return ter.TecPRECISION_LOSS
+			}
+		} else {
+			assetsWithdrawnN, result = clampToAssetsTotalScale(
+				assetsTotalN,
+				assetsWithdrawnN.Negate(),
+				integral,
+			)
+			if result != ter.TesSUCCESS {
+				return result
+			}
 		}
 	}
 
@@ -504,9 +530,11 @@ func (v *VaultWithdraw) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 		// unrealized loss is impossible — the available-assets guard above rejects
 		// it, since a waived loss makes assetsWithdrawn exceed the available total.
 		assetsWithdrawnN = availN
-		vd.AssetsTotal = ""
-		vd.AssetsAvailable = ""
-	} else {
+		if vd.LEVersion != VaultVersionFixedPrecision {
+			vd.AssetsTotal = ""
+			vd.AssetsAvailable = ""
+		}
+	} else if vd.LEVersion != VaultVersionFixedPrecision {
 		vd.AssetsTotal = numberToString(assetsTotalN.Sub(assetsWithdrawnN))
 		vd.AssetsAvailable = numberToString(availN.Sub(assetsWithdrawnN))
 	}
@@ -514,15 +542,21 @@ func (v *VaultWithdraw) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 	if assetsWithdrawnN.Signum() > 0 && assetsDeliveredN.IsZero() {
 		return ter.TecPRECISION_LOSS
 	}
-	if err := associateVaultAsset(vd, rules); err != nil {
-		return ter.TefINTERNAL
-	}
-	newVault, serr := serializeVaultForRules(vd, rules)
-	if serr != nil {
-		return ter.TefINTERNAL
-	}
-	if uerr := ctx.View.Update(vaultKey, newVault); uerr != nil {
-		return ter.TefINTERNAL
+	if vd.LEVersion == VaultVersionFixedPrecision {
+		if result = UpdateVaultFixedBalances(ctx, vaultKey, assetsWithdrawnN.Negate(), zeroNumberForRules(rules), zeroNumberForRules(rules), zeroNumberForRules(rules)); result != ter.TesSUCCESS {
+			return result
+		}
+	} else {
+		if err := associateVaultAsset(vd, rules); err != nil {
+			return ter.TefINTERNAL
+		}
+		newVault, serr := serializeVaultForRules(vd, rules)
+		if serr != nil {
+			return ter.TefINTERNAL
+		}
+		if uerr := ctx.View.Update(vaultKey, newVault); uerr != nil {
+			return ter.TefINTERNAL
+		}
 	}
 
 	// Burn the redeemed shares.

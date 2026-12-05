@@ -64,6 +64,7 @@ type loanBrokerData struct {
 	CoverAvailable       string // NUMBER
 	CoverRateMinimum     uint32
 	CoverRateLiquidation uint32
+	DomainID             string // uppercase Hash256; empty means absent
 	Flags                uint32
 	PreviousTxnID        [32]byte
 	PreviousTxnLgrSeq    uint32
@@ -105,6 +106,9 @@ func serializeLoanBrokerForRules(b *loanBrokerData, rules *amendment.Rules) ([]b
 	}
 	entry.SetCoverRateMinimum(b.CoverRateMinimum)
 	entry.SetCoverRateLiquidation(b.CoverRateLiquidation)
+	if b.DomainID != "" {
+		entry.SetDomainID(strings.ToUpper(b.DomainID))
+	}
 	entry.SetPreviousTxnIDValue(b.PreviousTxnID)
 	entry.SetPreviousTxnLgrSeqValue(b.PreviousTxnLgrSeq)
 	data, err := entry.Encode()
@@ -168,6 +172,14 @@ func parseLoanBroker(data []byte) (*loanBrokerData, error) {
 	if err != nil {
 		return nil, err
 	}
+	domainID := ""
+	if lb.HasDomainID() {
+		id, derr := lb.GetDomainID()
+		if derr != nil {
+			return nil, derr
+		}
+		domainID = strings.ToUpper(fmt.Sprintf("%X", id[:]))
+	}
 	flags, err := lb.GetFlags()
 	if err != nil {
 		return nil, err
@@ -199,6 +211,7 @@ func parseLoanBroker(data []byte) (*loanBrokerData, error) {
 		CoverAvailable:       coverAvailable,
 		CoverRateMinimum:     coverRateMinimum,
 		CoverRateLiquidation: coverRateLiquidation,
+		DomainID:             domainID,
 		Flags:                flags,
 		PreviousTxnID:        previousTxnID,
 		PreviousTxnLgrSeq:    previousTxnLgrSeq,

@@ -33,6 +33,66 @@ func precisionVaultIDHex() string {
 	return hex.EncodeToString(id[:])
 }
 
+func TestDefaultVaultVersionFixedPrecisionRequiresFinalAmendments(t *testing.T) {
+	rules := amendment.NewRulesBuilder().
+		FromPreset(amendment.PresetAllSupported).
+		Enable(amendment.FeatureLendingProtocolV1_1).
+		Enable(amendment.FeatureLendingProtocolV1_2).
+		Enable(amendment.FeatureFixCleanup3_4_0).
+		Build()
+	if got := DefaultVaultVersion(rules); got != VaultVersionFixedPrecision {
+		t.Fatalf("DefaultVaultVersion() = %d, want fixed precision %d", got, VaultVersionFixedPrecision)
+	}
+
+	withoutV12 := amendment.NewRulesBuilder().
+		FromPreset(amendment.PresetAllSupported).
+		Enable(amendment.FeatureLendingProtocolV1_1).
+		Disable(amendment.FeatureLendingProtocolV1_2).
+		Enable(amendment.FeatureFixCleanup3_4_0).
+		Build()
+	if got := DefaultVaultVersion(withoutV12); got != VaultVersionCashBasis {
+		t.Fatalf("without LendingProtocolV1_2, DefaultVaultVersion() = %d, want cash basis %d", got, VaultVersionCashBasis)
+	}
+}
+
+func TestFixedPrecisionVaultUsesDeployedRailAndPosteriorGrid(t *testing.T) {
+	rules := precisionRules(true)
+	v := &VaultLending{
+		VaultInfo:       VaultInfo{Asset: tx.Asset{Currency: "USD", Issuer: "r3KMm9e9mW6Y4J6Yv8qQ8F5wF7s6fP4eTQ"}},
+		LEVersion:       VaultVersionFixedPrecision,
+		AssetsTotal:     "100.123456",
+		AssetsAvailable: "100.123456",
+		AssetsDeployed:  "12.345678",
+		Scale:           6,
+	}
+
+	total := v.AssetsTotalNumber(rules)
+	if want := mustVaultNumber("112.469134", rules); total.Cmp(want) != 0 {
+		t.Fatalf("AssetsTotalNumber() = %s, want %s", total, want)
+	}
+	if got := VaultBaseScaleForLending(v, rules); got != -6 {
+		t.Fatalf("VaultBaseScaleForLending() = %d, want -6", got)
+	}
+
+	raw := mustVaultNumber("0.1234569", rules)
+	if got, want := CreditToPosteriorVaultScale(v, raw, rules), mustVaultNumber("0.123456", rules); got.Cmp(want) != 0 {
+		t.Fatalf("CreditToPosteriorVaultScale() = %s, want %s", got, want)
+	}
+	if got, want := DebitToPosteriorVaultScale(v, raw, rules), mustVaultNumber("0.123456", rules); got.Cmp(want) != 0 {
+		t.Fatalf("DebitToPosteriorVaultScale() = %s, want %s", got, want)
+	}
+	if got := RoundToPosteriorVaultScale(v, mustVaultNumber("0.0000009", rules), rules); !got.IsZero() {
+		t.Fatalf("sub-grid posterior deposit = %s, want zero", got)
+	}
+
+	if !IsOnAssetBaseGrid(v.Asset, mustVaultNumber("1.000001", rules), -6) {
+		t.Fatal("1.000001 should be on the fixed base grid")
+	}
+	if IsOnAssetBaseGrid(v.Asset, mustVaultNumber("1.0000011", rules), -6) {
+		t.Fatal("1.0000011 should not be on the fixed base grid")
+	}
+}
+
 func TestVaultDepositApplyMPTUpdatesAssetAndShareRails(t *testing.T) {
 	view, deposit, assetID, depositorID := vaultDepositFixture(t, 0, true)
 	rules := precisionRules(true)

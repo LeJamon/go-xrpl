@@ -134,6 +134,11 @@ func (l *LedgerStateFix) PreflightRules(rules *amendment.Rules) error {
 	if l.Owner != "" {
 		return ErrLedgerFixUnexpectedField
 	}
+	if rules.Enabled(amendment.FeatureFixCleanup3_5_0) {
+		if _, err := tx.ParseHash256NonZero(*l.BookDirectory); err != nil {
+			return ter.Errorf(ter.TemINVALID, "invalid BookDirectory")
+		}
+	}
 	return nil
 }
 
@@ -361,22 +366,7 @@ func planNFTokenDirectoryLinkRepair(
 	last := keylet.NFTokenPageMax(owner)
 	min := keylet.NFTokenPageMin(owner)
 
-	// Find the first page: succ(nftpage_min.key, last.key.next())
-	// In rippled, succ(start, upperBound) returns the first key in [start, upperBound).
-	// Go's Succ(key) returns the first key > key. We start from one less than min
-	// to find entries >= min. But since min has the owner prefix with all-zero low bits,
-	// we actually want to find the first page key >= min. We use Succ with key that is
-	// one less than min.key. However, a simpler approach: use Succ(key) where key is
-	// one byte before min. But NFTokenPage keys are [owner_20 | low_12], so min is
-	// [owner_20 | 0x000...000]. We need the first entry with key >= min and <= last.
-	//
-	// rippled: view.succ(keylet::nftpage_min(owner).key, last.key.next())
-	// This finds the first key >= min.key and < last.key.next().
-	// In Go: we can use Succ with a key that is one less than min to get >= min.
-	// Compute min.key - 1:
-	searchKey := decrementKey(min.Key)
-
-	firstKey, firstData, found, err := view.Succ(searchKey)
+	firstKey, firstData, found, err := view.Succ(min.Key)
 	if err != nil {
 		return nil, fmt.Errorf("find first NFToken page: %w", err)
 	}
@@ -389,8 +379,6 @@ func planNFTokenDirectoryLinkRepair(
 		return nil, nil
 	}
 
-	// If no page found at this key, fall back to last page
-	// rippled: .value_or(last.key) means use last.key if succ returns nothing
 	pageKey := firstKey
 	pageData := firstData
 
@@ -455,9 +443,20 @@ func planNFTokenDirectoryLinkRepair(
 	foundNextPage := false
 
 	for {
-		// Find next page: succ(page.key.next(), last.key.next())
-		// In Go: Succ(pageKey) returns first key > pageKey
-		nKey, nData, nFound, nErr := view.Succ(pageKey)
+		searchKey := pageKey
+		if !view.Rules().Enabled(amendment.FeatureFixCleanup3_5_0) {
+			for i := len(searchKey) - 1; i >= 0; i-- {
+				searchKey[i]++
+				if searchKey[i] != 0 {
+					break
+				}
+			}
+			// The last page is the fallback even when it is immediately adjacent.
+			if searchKey == last.Key {
+				searchKey = pageKey
+			}
+		}
+		nKey, nData, nFound, nErr := view.Succ(searchKey)
 		if nErr != nil {
 			return nil, fmt.Errorf("find NFToken page after %x: %w", pageKey, nErr)
 		}
@@ -571,20 +570,6 @@ func planNFTokenDirectoryLinkRepair(
 	}
 
 	return mutations, nil
-}
-
-// decrementKey returns key - 1 (treating the 32-byte key as a big-endian integer).
-// This is used to find entries >= a given key using Succ (which returns > key).
-func decrementKey(key [32]byte) [32]byte {
-	result := key
-	for i := 31; i >= 0; i-- {
-		if result[i] > 0 {
-			result[i]--
-			return result
-		}
-		result[i] = 0xFF
-	}
-	return result
 }
 
 // CalculateBaseFee charges one owner reserve increment.

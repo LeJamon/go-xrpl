@@ -120,7 +120,7 @@ func TestAcceptConsensusResult_UNLModifyVote(t *testing.T) {
 	data, err := os.ReadFile("testdata/unl_modify_vote.json")
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal(data, &fixture))
-	require.Equal(t, rippled.Pin.Commit, fixture.OracleCommit)
+	require.Equal(t, rippled.Pin.Prior.Commit, fixture.OracleCommit)
 	decode := func(s string) []byte {
 		t.Helper()
 		b, err := hex.DecodeString(s)

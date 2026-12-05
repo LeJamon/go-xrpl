@@ -154,7 +154,7 @@ func (e *Engine) preflight1(tx txcore.Transaction, common *txcore.Common, rules 
 		return result
 	}
 	// A non-empty SigningPubKey of an invalid key type.
-	if err := txcore.CheckSigningPubKey(common.SigningPubKey); err != nil {
+	if err := txcore.CheckSigningKeys(common.SigningPubKey, common.Signers, false, rules); err != nil {
 		return parseValidationError(err)
 	}
 	// Sequence presence (go-xrpl defensive) and the ticket+AccountTxnID rule.
@@ -166,6 +166,9 @@ func (e *Engine) preflight1(tx txcore.Transaction, common *txcore.Common, rules 
 	}
 	if result := checkSponsorFields(tx, common, rules); result != ter.TesSUCCESS {
 		return result
+	}
+	if rules.Enabled(amendment.FeatureFixCleanup3_5_0) && !txcore.ArrayElementsValid(tx) {
+		return ter.TemMALFORMED
 	}
 	return ter.TesSUCCESS
 }
@@ -343,6 +346,13 @@ func checkSponsorFields(transaction txcore.Transaction, common *txcore.Common, r
 	}
 	if hasSponsor && common.Sponsor == common.Account {
 		return ter.TemMALFORMED
+	}
+	if sig := common.SponsorSignature; sig != nil {
+		innerEmpty := common.GetFlags()&txcore.TfInnerBatchTxn == 0 && sig.HasField("SigningPubKey") &&
+			(sig.HasField("Signers") || sig.Signers != nil)
+		if err := txcore.CheckSigningKeys(sig.SigningPubKey, sig.Signers, innerEmpty, rules); err != nil {
+			return parseValidationError(err)
+		}
 	}
 	return ter.TesSUCCESS
 }

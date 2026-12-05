@@ -25,6 +25,10 @@ func (m *AccountCurrenciesMethod) Handle(ctx *types.RpcContext, params json.RawM
 	if selErr != nil {
 		return nil, selErr
 	}
+	limit, limitErr := readLimitField(params, limitAccountCurrencies, ctx.Role.IsUnlimited())
+	if limitErr != nil {
+		return nil, limitErr
+	}
 
 	account := ""
 	if accountRaw, ok := rawFields["account"]; ok {
@@ -42,6 +46,13 @@ func (m *AccountCurrenciesMethod) Handle(ctx *types.RpcContext, params json.RawM
 	} else {
 		return nil, rpcerrors.RpcErrorMissingField("account")
 	}
+	marker, markerErr := markerString(rawFields["marker"])
+	if markerErr != nil {
+		return nil, markerErr
+	}
+	if _, present := rawFields["marker"]; present && !validAccountMarker(marker) {
+		return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+	}
 
 	if err := requireLedgerService(ctx.Services); err != nil {
 		return nil, err
@@ -57,12 +68,19 @@ func (m *AccountCurrenciesMethod) Handle(ctx *types.RpcContext, params json.RawM
 		return nil, rpcerrors.RpcErrorActMalformed("Account malformed.").WithExtra(ledgerFields)
 	}
 
-	// Get account currencies from the ledger service
-	result, err := ctx.Services.Ledger().GetAccountCurrencies(
-		ctx.Context,
-		account,
-		ledgerIndex,
-	)
+	// Use the bounded owner-directory page capability when the production
+	// service provides it. Lightweight mocks retain the legacy unpaginated
+	// method so existing handler fixtures remain useful.
+	var result *types.AccountCurrenciesResult
+	var err error
+	if pager, ok := ctx.Services.Ledger().(types.AccountCurrenciesPager); ok {
+		result, err = pager.GetAccountCurrenciesPage(ctx.Context, account, ledgerIndex, limit, marker)
+	} else {
+		if marker != "" {
+			return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+		}
+		result, err = ctx.Services.Ledger().GetAccountCurrencies(ctx.Context, account, ledgerIndex)
+	}
 	if err != nil {
 		if rerr := mapLedgerLookupErr(err); rerr != nil {
 			return nil, rerr
@@ -80,6 +98,11 @@ func (m *AccountCurrenciesMethod) Handle(ctx *types.RpcContext, params json.RawM
 	response := ledgerFields
 	response["receive_currencies"] = result.ReceiveCurrencies
 	response["send_currencies"] = result.SendCurrencies
+	if result.Marker != "" {
+		response["limit"] = limit
+		response["marker"] = result.Marker
+	}
+	setLoadOwnerDirectory(ctx, result.Inspected)
 
 	return response, nil
 }

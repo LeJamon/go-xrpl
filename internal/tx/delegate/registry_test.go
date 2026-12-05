@@ -101,9 +101,14 @@ func TestDelegateSet_EveryRegisteredTypeHasDelegationDecision(t *testing.T) {
 		tx.TypeLoanPay:                      false,
 		tx.TypeSponsorshipTransfer:          false,
 		tx.TypeSponsorshipSet:               true,
+		tx.TypeTransactionProposalCreate:    false,
+		tx.TypeTransactionProposalCancel:    false,
 		tx.TypeAmendment:                    false,
 		tx.TypeFee:                          false,
 		tx.TypeUNLModify:                    false,
+
+		tx.TypeConfidentialMPTMirrorUpdate:    true,
+		tx.TypeConfidentialMPTHolderKeyUpdate: false,
 	}
 
 	registered := tx.SupportedTypes()

@@ -1375,7 +1375,9 @@ func loadSnapshotLedger(snapshot snapshotLedger) (loadedSnapshotLedger, error) {
 	}
 	// Retired amendments are permanently enabled, exactly as when rules are
 	// loaded from a ledger. A snapshot recorded by an oracle that had not yet
-	// retired an amendment omits it whenever it was disabled there.
+	// retired an amendment omits it whenever it was disabled there. Obsolete
+	// amendments may also be present in the oracle's effective rule preset
+	// without being persisted in the Amendments SLE.
 	explicitRules := amendment.NewRules(append(ids, permanentIDs...))
 	fees, err := parseSnapshotFees(snapshot.Fees)
 	if err != nil {
@@ -1389,15 +1391,31 @@ func loadSnapshotLedger(snapshot snapshotLedger) (loadedSnapshotLedger, error) {
 		return loadedSnapshotLedger{}, fmt.Errorf("construct ledger: %w", err)
 	}
 	loadedRules := l.Rules()
-	if loadedRules.EnabledCount() != explicitRules.EnabledCount() {
-		return loadedSnapshotLedger{}, errors.New("explicit rules differ from ledger amendments")
-	}
-	for _, id := range loadedRules.EnabledIDs() {
-		if !explicitRules.Enabled(id) {
-			return loadedSnapshotLedger{}, fmt.Errorf("ledger amendment %x is absent from explicit rules", id)
-		}
+	if err := validateSnapshotRules(loadedRules, explicitRules); err != nil {
+		return loadedSnapshotLedger{}, err
 	}
 	return loadedSnapshotLedger{Ledger: l, Header: *hdr, EffectiveRules: explicitRules, Fees: fees, State: state, Txs: txs}, nil
+}
+
+func validateSnapshotRules(loaded, explicit *amendment.Rules) error {
+	for _, id := range loaded.EnabledIDs() {
+		if !explicit.Enabled(id) {
+			return fmt.Errorf("ledger amendment %x is absent from explicit rules", id)
+		}
+	}
+	for _, feature := range amendment.AllFeatures() {
+		if !explicit.Enabled(feature.ID) || loaded.Enabled(feature.ID) {
+			continue
+		}
+		// rippled's test harness may install obsolete amendments as rule
+		// presets without persisting them in the Amendments SLE. Preserve those
+		// effective rules while authenticating every persisted amendment above.
+		if feature.IsObsolete() {
+			continue
+		}
+		return errors.New("explicit rules differ from ledger amendments")
+	}
+	return nil
 }
 
 func validateSnapshotFees(stateMap *shamap.SHAMap, rules *amendment.Rules, fees drops.Fees) error {
@@ -1451,9 +1469,11 @@ func assertSnapshotLedger(got *ledger.Ledger, want loadedSnapshotLedger) error {
 	gotRules := got.Rules()
 	for _, feature := range amendment.AllFeatures() {
 		enabled := gotRules.Enabled(feature.ID)
-		if enabled != want.EffectiveRules.Enabled(feature.ID) {
-			return fmt.Errorf("ledger rules differ for %s: enabled=%t, want %t", feature.Name, enabled, want.EffectiveRules.Enabled(feature.ID))
+		wantEnabled := want.EffectiveRules.Enabled(feature.ID)
+		if enabled == wantEnabled || (feature.IsObsolete() && wantEnabled && !enabled) {
+			continue
 		}
+		return fmt.Errorf("ledger rules differ for %s: enabled=%t, want %t", feature.Name, enabled, wantEnabled)
 	}
 	stateRoot, err := got.StateMapHash()
 	if err != nil {

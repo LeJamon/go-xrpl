@@ -23,6 +23,9 @@ func prepareAccountHistorySubscribe(ctx *types.RpcContext, request types.Subscri
 	if !present {
 		return nil, nil
 	}
+	if ctx != nil && !ctx.Role.IsAdmin() {
+		return nil, rpcerrors.RpcErrorNoPermission("subscribe")
+	}
 	services := rpcServices(ctx)
 	if services == nil || services.Ledger() == nil {
 		return nil, rpcerrors.RpcErrorNotEnabled("")
@@ -57,30 +60,6 @@ func (p *preparedAccountHistorySubscribe) apply(conn *subscription.Connection) {
 	if p != nil {
 		p.service.Subscribe(conn, p.account)
 	}
-}
-
-func applyAccountHistorySubscribe(ctx *types.RpcContext, conn *subscription.Connection, request types.SubscriptionRequest) (string, *rpcerrors.RpcError) {
-	prepared, rpcErr := prepareAccountHistorySubscribe(ctx, request)
-	if rpcErr != nil {
-		return "", rpcErr
-	}
-	if prepared == nil {
-		return "", nil
-	}
-	if rpcErr := prepared.validate(conn); rpcErr != nil {
-		return "", rpcErr
-	}
-	prepared.apply(conn)
-	return accountHistoryWarning, nil
-}
-
-func applyAccountHistoryUnsubscribe(ctx *types.RpcContext, conn *subscription.Connection, request types.SubscriptionRequest) *rpcerrors.RpcError {
-	prepared, rpcErr := prepareAccountHistoryUnsubscribe(ctx, request)
-	if rpcErr != nil {
-		return rpcErr
-	}
-	prepared.apply(conn)
-	return nil
 }
 
 type preparedAccountHistoryUnsubscribe struct {

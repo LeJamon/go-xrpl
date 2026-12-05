@@ -37,10 +37,18 @@ func (e *Engine) OnProposal(proposal *consensus.Proposal, originPeer uint64) err
 		}
 	}
 
-	// Drop untrusted proposals: buffering them would let throwaway keypairs
-	// grow the tracker unboundedly and feed phantom proposers into
-	// convergence counts.
+	// Untrusted proposals never enter local consensus state. Operators may
+	// still request verified gossip forwarding so peers with a different UNL
+	// can admit them. Configured cluster peers may also forward verified
+	// untrusted proposals; this does not admit them locally.
 	if !e.adaptor.IsTrusted(proposal.NodeID) {
+		relay := proposal.OriginCluster
+		if policy, ok := e.adaptor.(consensus.ProposalRelayPolicy); ok {
+			relay = relay || policy.RelayUntrustedProposals()
+		}
+		if relay {
+			_ = e.adaptor.RelayProposal(proposal, originPeer)
+		}
 		return nil
 	}
 	// Trust callbacks do not take e.mu, so one may have queued a purge while
@@ -213,7 +221,7 @@ func (e *Engine) ProcessVerifiedValidation(
 		Trusted: trusted,
 		Relay: trusted ||
 			origin.Cluster ||
-			(e.relayPolicy != nil && e.relayPolicy.RelayUntrustedValidations()),
+			(tracked && e.relayPolicy != nil && e.relayPolicy.RelayUntrustedValidations()),
 	}
 
 	tracker := e.validationTracker

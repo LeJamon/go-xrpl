@@ -34,6 +34,9 @@ func (c *ConfidentialMPTConvertBack) Preclaim(view tx.ReadOnlyLedgerView, config
 		len(token.IssuerEncryptedBalance) == 0 {
 		return ter.TecNO_PERMISSION
 	}
+	if rotationEnabled(view.Rules()) && !mirrorsCurrent(issuance, token) {
+		return ter.TecNO_PERMISSION
+	}
 	if requiresAuditor && len(token.AuditorEncryptedBalance) == 0 {
 		return ter.TefINTERNAL
 	}

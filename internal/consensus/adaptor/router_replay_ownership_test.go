@@ -86,7 +86,7 @@ func TestLegacyReplayReusesVerifiedParentProof(t *testing.T) {
 			}
 			root, err := state.Hash()
 			require.NoError(t, err)
-			h := header.LedgerHeader{LedgerIndex: 100, AccountHash: root, Drops: svc.GetClosedLedger().TotalDrops()}
+			h := header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 100, AccountHash: root, Drops: svc.GetClosedLedger().TotalDrops()}
 			h.Hash = header.CalculateHash(h)
 			prepared, err := svc.PrepareAcquiredLedger(t.Context(), &h, state, nil)
 			require.NoError(t, err)
@@ -185,7 +185,7 @@ func TestLegacyReplayColdParentDoesNotBlockRouter(t *testing.T) {
 				}
 				root, err := state.Hash()
 				require.NoError(t, err)
-				h := header.LedgerHeader{LedgerIndex: 100, AccountHash: root, Drops: svc.GetClosedLedger().TotalDrops()}
+				h := header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 100, AccountHash: root, Drops: svc.GetClosedLedger().TotalDrops()}
 				h.Hash = header.CalculateHash(h)
 				prepared, err := svc.PrepareAcquiredLedger(t.Context(), &h, state, nil)
 				require.NoError(t, err)

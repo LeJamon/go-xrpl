@@ -620,9 +620,6 @@ func (p *PreparedPreferredLedger) publish(publication func() error) (bool, error
 		s.openLedger = p.openView.Current()
 		s.txQueue = p.queue
 	}
-	if !p.options.allowReplayFault && !p.options.deferSpeculation && !p.keepOpen {
-		s.tickLoadFeeLocked()
-	}
 	if p.options.deferSpeculation && !p.keepOpen {
 		s.scheduleSpeculativeSuccessorLocked(p)
 	}

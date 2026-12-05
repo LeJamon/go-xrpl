@@ -103,15 +103,11 @@ func TestLedgerSpecificFlags(t *testing.T) {
 		{"LsfSponsorshipRequireSignForFee", LsfSponsorshipRequireSignForFee, 0x00010000},
 		{"LsfSponsorshipRequireSignForReserve", LsfSponsorshipRequireSignForReserve, 0x00020000},
 
-		// ltLOAN_BROKER, staged from rippled 3.5.0-rc1
+		// ltLOAN_BROKER
 		{"LsfLoanBrokerPrivate", LsfLoanBrokerPrivate, 0x00010000},
 	}
 
 	oracle := readOracleLedgerFlags(t)
-	if _, found := oracle["lsfLoanBrokerPrivate"]; found {
-		t.Fatal("staged rc1 lsfLoanBrokerPrivate already exists in the pinned oracle")
-	}
-	oracle["lsfLoanBrokerPrivate"] = 0x00010000
 	for _, tt := range tests {
 		if tt.got != tt.want {
 			t.Errorf("%s = 0x%08X, want 0x%08X", tt.name, tt.got, tt.want)

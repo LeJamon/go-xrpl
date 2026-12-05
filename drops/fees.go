@@ -1,5 +1,55 @@
 package drops
 
+// SmartEscrowVotes records a validator's optional preferences, including explicit zero limits.
+type SmartEscrowVotes struct {
+	GasLimit, BytecodeSizeLimit, GasPrice *uint32
+}
+
+// WithDefaults replaces omitted preferences with the protocol defaults.
+func (v SmartEscrowVotes) WithDefaults() SmartEscrowFees {
+	fees := DefaultSmartEscrowFees()
+	if v.GasLimit != nil {
+		fees.GasLimit = *v.GasLimit
+	}
+	if v.BytecodeSizeLimit != nil {
+		fees.BytecodeSizeLimit = *v.BytecodeSizeLimit
+	}
+	if v.GasPrice != nil {
+		fees.GasPrice = *v.GasPrice
+	}
+	return fees
+}
+
+// SmartEscrowFees are the ledger-voted gas and bytecode limits. GasPrice is
+// expressed in millionths of a drop per gas unit.
+type SmartEscrowFees struct {
+	GasLimit          uint32
+	BytecodeSizeLimit uint32
+	GasPrice          uint32
+}
+
+// Protocol bounds and defaults for SmartEscrow fee voting.
+const (
+	MaxGasLimit              = 2_000_000
+	MaxBytecodeSizeLimit     = 200_000
+	DefaultGasLimit          = 1_000_000
+	DefaultBytecodeSizeLimit = 100_000
+	DefaultGasPrice          = 1_000_000
+)
+
+// DefaultSmartEscrowFees returns the schedule set on amendment activation.
+func DefaultSmartEscrowFees() SmartEscrowFees {
+	return SmartEscrowFees{GasLimit: DefaultGasLimit, BytecodeSizeLimit: DefaultBytecodeSizeLimit, GasPrice: DefaultGasPrice}
+}
+
+// EffectiveSmartEscrowFees supplies defaults for ledgers preceding activation.
+func (f Fees) EffectiveSmartEscrowFees() SmartEscrowFees {
+	if f.SmartEscrow == (SmartEscrowFees{}) {
+		return DefaultSmartEscrowFees()
+	}
+	return f.SmartEscrow
+}
+
 // Fees reflects the fee and reserve settings in effect for a ledger. The values
 // are fixed for every transaction applied to a given ledger and change only
 // between ledgers:
@@ -7,9 +57,10 @@ package drops
 //   - Reserve is the base account reserve, in drops.
 //   - Increment is the reserve charged per owned object, in drops.
 type Fees struct {
-	Base      XRPAmount
-	Reserve   XRPAmount
-	Increment XRPAmount
+	SmartEscrow SmartEscrowFees
+	Base        XRPAmount
+	Reserve     XRPAmount
+	Increment   XRPAmount
 }
 
 const (

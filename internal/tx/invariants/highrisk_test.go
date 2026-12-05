@@ -87,6 +87,25 @@ func frozenTransferEntries(t *testing.T, issuerFlags uint32) []InvariantEntry {
 	}
 }
 
+func TestFrozenAccountHoldingTwoIssuers(t *testing.T) {
+	entries := []InvariantEntry{
+		acctEntry(t, addrIssuer, state.LsfGlobalFreeze), acctEntry(t, addrHolderA, 0), acctEntry(t, addrHolderB, 0),
+		frozenLine(t, addrIssuer, addrHolderA, "10", "5", 0), frozenLine(t, addrIssuer, addrHolderB, "2", "7", 0),
+	}
+	check := func(rules *amendment.Rules) *InvariantViolation {
+		return checkTransfersNotFrozen(stubTx{txType: TypePayment}, entries, stubView{}, rules)
+	}
+	historical := amendment.NewRules([][32]byte{amendment.FeatureDeepFreeze})
+	active := amendment.NewRules([][32]byte{amendment.FeatureDeepFreeze, amendment.FeatureFixCleanup3_5_0})
+	if check(historical) == nil || check(active) != nil {
+		t.Fatal("holder-only group did not follow its activation boundary")
+	}
+	entries[3] = frozenLine(t, addrIssuer, addrHolderA, "0", "-5", 0)
+	if check(active) == nil {
+		t.Fatal("transfer through an issuer omitted its receiving leg")
+	}
+}
+
 // TestTransfersNotFrozen_GlobalFreeze: funds flowing through a globally frozen
 // issuer (both a sender and a receiver on its currency) must trip
 // TransfersNotFrozen once featureDeepFreeze is enabled.

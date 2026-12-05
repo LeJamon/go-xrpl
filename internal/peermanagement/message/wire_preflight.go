@@ -10,16 +10,14 @@ import (
 )
 
 const (
-	maxWireDepth       = 16
-	maxWireFieldCount  = 131_072
+	maxWireDepth       = 100
+	maxUnknownFields   = 16
 	maxTransactions    = 10_000
 	maxGetObjects      = 12_288
 	maxGetLedgerNodes  = 12_288
 	maxLedgerDataNodes = 12_288
 	maxEndpoints       = 1_023
 	maxValidatorBlobs  = 5
-	maxClusterNodes    = 1_024
-	maxLoadSources     = 1_024
 )
 
 var (
@@ -40,8 +38,8 @@ const (
 	WireLimitEndpoints             WireLimitReason = "endpoints"
 	WireLimitValidatorBlobs        WireLimitReason = "validator-blobs"
 	WireLimitValidatorVersion      WireLimitReason = "validator-version"
-	WireLimitClusterNodes          WireLimitReason = "cluster-nodes"
-	WireLimitLoadSources           WireLimitReason = "load-sources"
+	WireLimitProofPath             WireLimitReason = "proof-path"
+	WireLimitEntrySize             WireLimitReason = "entry-size"
 )
 
 type WireLimitError struct {
@@ -61,7 +59,7 @@ func (e *WireLimitError) Unwrap() error {
 }
 
 func (e *WireLimitError) Unverified() bool {
-	return e.Reason == WireLimitDepth || e.Reason == WireLimitFieldCount
+	return e.Reason == WireLimitDepth
 }
 
 // collectionLimit bounds the element count of one repeated root message
@@ -91,8 +89,8 @@ type wireScanState struct {
 	deferEndpointLimit bool
 	deferredLimit      *WireLimitError
 	wirePayloadInfo
-	validateRequired           bool
-	fields                     int
+	validateRequired bool
+
 	validatorVersion           uint32
 	validatorVersionSet        bool
 	getObjects                 int
@@ -101,7 +99,6 @@ type wireScanState struct {
 	getObjectQuery             bool
 	getObjectLedgerHashInvalid bool
 	getLedgerNodes             int
-	getLedgerInfoType          protoreflect.EnumNumber
 }
 
 func Preflight(msgType MessageType, data []byte) error {
@@ -137,7 +134,7 @@ func scanWirePayload(
 		deferEndpointLimit: deferEndpointLimit,
 		validateRequired:   validateRequired,
 	}
-	consumed, err := state.scanMessage(data, descriptor, 1, 0)
+	consumed, err := state.scanMessage(data, descriptor, 1)
 	if err != nil {
 		return wirePayloadInfo{}, err
 	}
@@ -162,7 +159,7 @@ func scanWirePayload(
 			return wirePayloadInfo{}, limitErr
 		}
 	}
-	if msgType == TypeGetLedger && state.getLedgerInfoType != protoreflect.EnumNumber(proto.TMLedgerInfoType_liBASE) &&
+	if msgType == TypeGetLedger &&
 		state.getLedgerNodes > maxGetLedgerNodes {
 		return wirePayloadInfo{}, wireLimit(WireLimitGetLedger, maxGetLedgerNodes, state.getLedgerNodes)
 	}
@@ -181,8 +178,13 @@ func (s *wireScanState) scanMessage(
 	data []byte,
 	descriptor protoreflect.MessageDescriptor,
 	depth int,
-	endGroup protowire.Number,
 ) (int, error) {
+	var singular uint64
+	unknown := 0
+	limit := maxUnknownFields
+	if depth > 1 && s.msgType == TypeManifests {
+		limit = 0
+	}
 	required, err := newRequiredFieldSet(descriptor, s.validateRequired)
 	if err != nil {
 		return 0, err
@@ -195,29 +197,34 @@ func (s *wireScanState) scanMessage(
 		}
 		offset += tagLen
 
-		if wireType == protowire.EndGroupType {
-			if endGroup == 0 || number != endGroup {
-				return 0, malformedWire(fieldOffset, "unexpected end group")
-			}
-			if err := required.check(); err != nil {
-				return 0, err
-			}
-			return offset, nil
-		}
-
-		s.fields++
-		if s.fields > maxWireFieldCount {
-			return 0, wireLimit(WireLimitFieldCount, maxWireFieldCount, s.fields)
-		}
-
 		var field protoreflect.FieldDescriptor
 		if descriptor != nil {
 			field = descriptor.Fields().ByNumber(number)
 		}
+		if wireType == protowire.StartGroupType || wireType == protowire.EndGroupType {
+			return 0, wireLimit(WireLimitFieldCount, limit, limit+1)
+		}
 		value := data[offset:]
-		valueLen, err := s.scanValue(value, field, number, wireType, depth)
+		valueLen, err := s.scanValue(value, field, wireType, depth)
 		if err != nil {
 			return 0, malformedWireAt(err, fieldOffset)
+		}
+		known := field != nil && fieldWireType(field) == wireType
+		if known && field.Kind() == protoreflect.EnumKind {
+			enum, _ := protowire.ConsumeVarint(value)
+			known = field.Enum().Values().ByNumber(protoreflect.EnumNumber(enum)) != nil
+		}
+		repeat := false
+		if known && !field.IsList() {
+			bit := uint64(1) << uint(field.Index())
+			repeat = singular&bit != 0
+			singular |= bit
+		}
+		if !known || repeat {
+			unknown++
+			if unknown > limit {
+				return 0, wireLimit(WireLimitFieldCount, limit, unknown)
+			}
 		}
 		if depth == 1 {
 			if err := s.observeRootField(field, wireType, value); err != nil {
@@ -226,9 +233,6 @@ func (s *wireScanState) scanMessage(
 		}
 		required.observe(field, wireType, value)
 		offset += valueLen
-	}
-	if endGroup != 0 {
-		return 0, malformedWire(len(data), "unterminated group")
 	}
 	if err := required.check(); err != nil {
 		return 0, err
@@ -239,7 +243,6 @@ func (s *wireScanState) scanMessage(
 func (s *wireScanState) scanValue(
 	data []byte,
 	field protoreflect.FieldDescriptor,
-	number protowire.Number,
 	wireType protowire.Type,
 	depth int,
 ) (int, error) {
@@ -265,24 +268,27 @@ func (s *wireScanState) scanValue(
 		if n < 0 {
 			return 0, protowire.ParseError(n)
 		}
+		if depth == 1 && field != nil {
+			minimum := 0
+			switch {
+			case s.msgType == TypeManifests && field.Number() == 1:
+				minimum = 53
+			case s.msgType == TypeReplayDeltaResponse && field.Number() == 3:
+				minimum = 48
+			}
+			if len(value) < minimum {
+				return 0, wireLimit(WireLimitEntrySize, minimum, len(value))
+			}
+		}
 		if field != nil && field.Kind() == protoreflect.MessageKind {
 			if depth >= maxWireDepth {
 				return 0, wireLimit(WireLimitDepth, maxWireDepth, depth+1)
 			}
-			if _, err := s.scanMessage(value, field.Message(), depth+1, 0); err != nil {
+			if _, err := s.scanMessage(value, field.Message(), depth+1); err != nil {
 				return 0, err
 			}
 		}
 		return n, nil
-	case protowire.StartGroupType:
-		if depth >= maxWireDepth {
-			return 0, wireLimit(WireLimitDepth, maxWireDepth, depth+1)
-		}
-		var nested protoreflect.MessageDescriptor
-		if field != nil && field.Kind() == protoreflect.GroupKind {
-			nested = field.Message()
-		}
-		return s.scanMessage(data, nested, depth+1, number)
 	default:
 		return 0, errors.New("invalid wire type")
 	}
@@ -308,7 +314,7 @@ func (s *wireScanState) observeRootField(
 		s.validatorVersion = uint32(value)
 		s.validatorVersionSet = true
 	}
-	if (s.msgType == TypeGetObjects || s.msgType == TypeGetLedger) && field.Number() == 1 &&
+	if s.msgType == TypeGetObjects && field.Number() == 1 &&
 		field.Kind() == protoreflect.EnumKind && wireType == protowire.VarintType {
 		value, n := protowire.ConsumeVarint(data)
 		if n < 0 {
@@ -316,13 +322,8 @@ func (s *wireScanState) observeRootField(
 		}
 		number := protoreflect.EnumNumber(value)
 		if field.Enum().Values().ByNumber(number) != nil {
-			switch s.msgType {
-			case TypeGetObjects:
-				s.getObjectTransactions = number == protoreflect.EnumNumber(proto.TMGetObjectByHash_otTRANSACTIONS)
-				s.getObjectFetchPack = number == protoreflect.EnumNumber(proto.TMGetObjectByHash_otFETCH_PACK)
-			case TypeGetLedger:
-				s.getLedgerInfoType = number
-			}
+			s.getObjectTransactions = number == protoreflect.EnumNumber(proto.TMGetObjectByHash_otTRANSACTIONS)
+			s.getObjectFetchPack = number == protoreflect.EnumNumber(proto.TMGetObjectByHash_otFETCH_PACK)
 		}
 	}
 	if s.msgType == TypeGetObjects && field.Number() == 2 && field.Kind() == protoreflect.BoolKind && wireType == protowire.VarintType {
@@ -342,7 +343,7 @@ func (s *wireScanState) observeRootField(
 	if s.msgType == TypeGetLedger && field.Number() == 5 && wireType == protowire.BytesType {
 		s.getLedgerNodes++
 	}
-	if wireType != protowire.BytesType || !field.IsList() || field.Kind() != protoreflect.MessageKind {
+	if wireType != protowire.BytesType || !field.IsList() {
 		return nil
 	}
 
@@ -350,6 +351,9 @@ func (s *wireScanState) observeRootField(
 	// limit depends on the object type, which may follow the objects.
 	if s.msgType == TypeGetObjects && field.Number() == 6 {
 		s.getObjects++
+		if s.getObjects > 2*maxGetObjects {
+			return wireLimit(WireLimitGetObjects, 2*maxGetObjects, s.getObjects)
+		}
 		return nil
 	}
 	for i, limit := range s.collections {

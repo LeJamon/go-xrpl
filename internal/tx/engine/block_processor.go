@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger"
@@ -149,13 +150,16 @@ func (bp *BlockProcessor) applyTransaction(
 		// The engine assigns TransactionIndex in metadata for applied transactions
 		// (matching rippled's txCount-based indexing), so we don't overwrite it here.
 		txWithMetaBlob, err := bp.createTxWithMetaBlob(txBlob, applyResult.Metadata)
+		if stagedEngine.config.IsViewOpen() && errors.Is(err, txcore.ErrLengthPrefixTooLong) && len(txBlob) <= txcore.MaxVLLength {
+			// The open ledger can retain the transaction even when its diagnostic metadata cannot fit.
+			err = staged.AddTransaction(hash, txBlob)
+		} else if err == nil {
+			err = staged.AddTransactionWithMeta(hash, txWithMetaBlob)
+		}
 		if err != nil {
-			return result, err
+			return result, fmt.Errorf("stage transaction: %w", err)
 		}
 		result.TxWithMetaBlob = txWithMetaBlob
-		if err := staged.AddTransactionWithMeta(hash, txWithMetaBlob); err != nil {
-			return result, fmt.Errorf("stage transaction metadata: %w", err)
-		}
 		for _, inner := range applyResult.AppliedInnerTransactions {
 			if inner.Transaction == nil || inner.Metadata == nil {
 				return result, fmt.Errorf("stage batch inner transaction: missing transaction or metadata")

@@ -211,8 +211,8 @@ func TestOwnerInfoMethod(t *testing.T) {
 		assert.Equal(t, "actMalformed", accepted["error"])
 	})
 
-	t.Run("RequiredRole is Guest", func(t *testing.T) {
-		assert.Equal(t, types.RoleGuest, method.RequiredRole())
+	t.Run("RequiredRole is Admin", func(t *testing.T) {
+		assert.Equal(t, types.RoleAdmin, method.RequiredRole())
 	})
 }
 

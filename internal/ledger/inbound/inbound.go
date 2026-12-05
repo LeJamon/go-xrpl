@@ -1151,6 +1151,11 @@ func (l *Ledger) GotBaseUsefulContext(ctx context.Context, nodes []message.Ledge
 		l.err = fmt.Errorf("%w: ledger %d has a zero account hash", ErrHeaderRejected, h.LedgerIndex)
 		return 0, l.err
 	}
+	if err := h.ValidateCloseTimeResolution(); err != nil {
+		l.state = StateFailed
+		l.err = fmt.Errorf("%w: %w", ErrHeaderRejected, err)
+		return 0, l.err
+	}
 	if l.headerAdmission != nil {
 		if err := l.headerAdmission(h.LedgerIndex); err != nil {
 			return 0, fmt.Errorf("%w: %w", ErrHeaderRejected, err)

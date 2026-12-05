@@ -9,6 +9,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/credential"
 	"github.com/LeJamon/go-xrpl/internal/tx/delegate"
 	"github.com/LeJamon/go-xrpl/internal/tx/oracle"
+	"github.com/LeJamon/go-xrpl/internal/tx/proposal"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
@@ -347,6 +348,22 @@ func deleteTicket(ctx *tx.ApplyContext, ownerDirKey, ik keylet.Keylet, data []by
 	}
 	if err := ctx.View.Erase(ik); err != nil {
 		return ter.TefBAD_LEDGER
+	}
+	if ctx.Rules().Enabled(amendment.FeatureCosign) {
+		var ticket entry.Ticket
+		if err := ticket.Decode(data); err != nil {
+			return ter.TefBAD_LEDGER
+		}
+		proposalKey := keylet.TransactionProposal(ctx.AccountID, ticket.TicketSequence)
+		exists, err := ctx.View.Exists(proposalKey)
+		if err != nil {
+			return ter.TefBAD_LEDGER
+		}
+		if exists {
+			if result := proposal.DeleteProposal(ctx.View, proposalKey); result != ter.TesSUCCESS {
+				return result
+			}
+		}
 	}
 	decrementOwnerCount(ctx)
 	if ctx.Account.TicketCount > 0 {

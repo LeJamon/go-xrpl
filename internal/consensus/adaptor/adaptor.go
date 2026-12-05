@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/drops"
+
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/amendmentvote"
@@ -23,6 +25,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
+	"github.com/LeJamon/go-xrpl/internal/manifest"
 	txengine "github.com/LeJamon/go-xrpl/internal/tx/engine"
 )
 
@@ -56,10 +59,11 @@ type Adaptor struct {
 	// a few times per round, so RWMutex isn't justified.
 	mu sync.Mutex
 
-	ledgerService *service.Service
-	txLookup      openLedgerTxLookup
-	sender        consensusNetwork
-	identity      *ValidatorIdentity
+	ledgerService      *service.Service
+	txLookup           openLedgerTxLookup
+	sender             consensusNetwork
+	identity           *ValidatorIdentity
+	validatorManifests *manifest.Cache
 
 	// UNL: trusted validator public keys
 	trustedValidators []consensus.NodeID
@@ -175,6 +179,9 @@ type Adaptor struct {
 	// relayValidations is the operator's [relay_validations] stance.
 	// Immutable after New — read without a.mu.
 	relayValidations RelayValidationsPolicy
+	// relayProposals is the operator's [relay_proposals] stance.
+	// Immutable after New — read without a.mu.
+	relayProposals RelayProposalsPolicy
 
 	// onTrustChanged publishes the matching trusted/quorum snapshot after
 	// every SetTrustedValidators swap. nil-safe.
@@ -233,6 +240,7 @@ func (a *Adaptor) replayBlocked() bool {
 // FeeVoteStance is this validator's desired fee structure. The Set fields
 // distinguish an explicit zero from an omitted configuration value.
 type FeeVoteStance struct {
+	SmartEscrow         drops.SmartEscrowVotes
 	BaseFee             uint64
 	ReserveBase         uint32
 	ReserveIncrement    uint32
@@ -287,12 +295,46 @@ func parseRelayValidationsPolicy(s string) RelayValidationsPolicy {
 	}
 }
 
+// RelayProposalsPolicy mirrors rippled's RELAY_UNTRUSTED_PROPOSALS tri-state,
+// set by the [relay_proposals] config key: relay verified proposals from
+// outside the UNL, relay trusted proposals only (default), or drop untrusted
+// proposals before signature verification.
+type RelayProposalsPolicy int
+
+const (
+	// RelayProposalsTrusted is rippled's default (RELAY_UNTRUSTED_PROPOSALS=0).
+	RelayProposalsTrusted RelayProposalsPolicy = iota
+	// RelayProposalsAll relays verified untrusted proposals without admitting
+	// them to the local consensus state.
+	RelayProposalsAll
+	// RelayProposalsDropUntrusted sheds untrusted proposals before verification.
+	RelayProposalsDropUntrusted
+)
+
+// parseRelayProposalsPolicy maps the [relay_proposals] config string
+// (case-insensitive; "" = default "trusted") to its policy. Unknown values
+// are rejected by config validation upstream; fall back to the default here.
+func parseRelayProposalsPolicy(s string) RelayProposalsPolicy {
+	switch strings.ToLower(s) {
+	case "all":
+		return RelayProposalsAll
+	case "drop_untrusted":
+		return RelayProposalsDropUntrusted
+	default:
+		return RelayProposalsTrusted
+	}
+}
+
 type Config struct {
 	LedgerService *service.Service
 	Sender        consensusNetwork
 	OnTxSetBuilt  func(consensus.TxSetID)
 	Identity      *ValidatorIdentity
-	Validators    []consensus.NodeID // UNL
+	// ValidatorManifests is the live cache used to invalidate local signing
+	// duties when the configured master is revoked or its signing key rotates.
+	// It is optional for seed-only and isolated test configurations.
+	ValidatorManifests *manifest.Cache
+	Validators         []consensus.NodeID // UNL
 	// ValidatorMasterKeys are the 33-byte master pubkeys index-aligned with
 	// Validators. Optional — required for NegativeUNL voting (which emits raw
 	// master pubkeys); nil skips NegativeUNL votes (bare-NodeID test fixtures).
@@ -311,6 +353,9 @@ type Config struct {
 	// RelayValidations is the operator's [relay_validations] stance; the
 	// zero value relays untrusted validations (rippled's default).
 	RelayValidations RelayValidationsPolicy
+	// RelayProposals is the operator's [relay_proposals] stance; the zero
+	// value relays trusted proposals only (rippled's default).
+	RelayProposals RelayProposalsPolicy
 
 	// Validator-list hooks, all nil when no publisher lists are configured.
 	// UNLBlocked reports the UNL lock-down (nil: never blocked).
@@ -436,34 +481,36 @@ func New(cfg Config) *Adaptor {
 	}
 
 	a := &Adaptor{
-		ledgerService:     cfg.LedgerService,
-		txLookup:          txLookup,
-		sender:            sender,
-		identity:          cfg.Identity,
-		trustedValidators: cfg.Validators,
-		trustedSet:        trustedSet,
-		trustedMasterKeys: trustedMasterKeys,
-		operatingMode:     consensus.OpModeDisconnected,
-		stateAcct:         newStateAccounting(consensus.OpModeDisconnected, time.Now),
-		negUNLVoter:       negUNLVoter,
-		txSetCache:        newTxSetCache(),
-		peerLCLs:          make(map[uint64]consensus.LedgerID),
-		reqLedgerLast:     make(map[consensus.LedgerID]time.Time),
-		announcedSets:     make(map[consensus.TxSetID]struct{}),
-		onTxSetBuilt:      cfg.OnTxSetBuilt,
-		maxDisallowedSeq:  maxDisallowedSeq,
-		cookie:            cookie,
-		feeVote:           feeVote,
-		amendmentStances:  amendmentStances,
-		amendmentTable:    cfg.Table,
-		trustedVotes:      trustedVotes,
-		relayValidations:  cfg.RelayValidations,
-		unlBlocked:        cfg.UNLBlocked,
-		quorumUnavailable: cfg.QuorumUnavailable,
-		refreshUNL:        cfg.RefreshUNL,
-		listedFn:          cfg.Listed,
-		logger:            logger,
-		acceptWorker:      newLedgerAcceptWorker(),
+		ledgerService:      cfg.LedgerService,
+		txLookup:           txLookup,
+		sender:             sender,
+		identity:           cfg.Identity,
+		validatorManifests: cfg.ValidatorManifests,
+		trustedValidators:  cfg.Validators,
+		trustedSet:         trustedSet,
+		trustedMasterKeys:  trustedMasterKeys,
+		operatingMode:      consensus.OpModeDisconnected,
+		stateAcct:          newStateAccounting(consensus.OpModeDisconnected, time.Now),
+		negUNLVoter:        negUNLVoter,
+		txSetCache:         newTxSetCache(),
+		peerLCLs:           make(map[uint64]consensus.LedgerID),
+		reqLedgerLast:      make(map[consensus.LedgerID]time.Time),
+		announcedSets:      make(map[consensus.TxSetID]struct{}),
+		onTxSetBuilt:       cfg.OnTxSetBuilt,
+		maxDisallowedSeq:   maxDisallowedSeq,
+		cookie:             cookie,
+		feeVote:            feeVote,
+		amendmentStances:   amendmentStances,
+		amendmentTable:     cfg.Table,
+		trustedVotes:       trustedVotes,
+		relayValidations:   cfg.RelayValidations,
+		relayProposals:     cfg.RelayProposals,
+		unlBlocked:         cfg.UNLBlocked,
+		quorumUnavailable:  cfg.QuorumUnavailable,
+		refreshUNL:         cfg.RefreshUNL,
+		listedFn:           cfg.Listed,
+		logger:             logger,
+		acceptWorker:       newLedgerAcceptWorker(),
 	}
 	if cfg.LedgerService != nil {
 		cfg.LedgerService.SetValidatedLedgerAgeClock(a.Now)
@@ -844,6 +891,12 @@ func (a *Adaptor) GetPendingTxs() [][]byte {
 		return nil
 	}
 	return a.ledgerService.OpenLedgerTxs()
+}
+
+func (a *Adaptor) RetryHeldTransactions() {
+	if a.ledgerService != nil {
+		a.ledgerService.RetryHeldTransactions()
+	}
 }
 
 // GetProposableTxs returns the tx set the node will propose this round.

@@ -90,6 +90,7 @@ type SubmitLedgerState struct {
 // Detached ingress owns one private execution slot. The open-ledger gate is
 // held only while capturing the published inputs and fencing the result.
 func (s *Service) SubmitTransaction(transaction tx.Transaction, rawBlob []byte, failHard bool) (*SubmitResult, error) {
+	defer s.retryReadyHeld()
 	s.mu.RLock()
 	openLedgerView := s.openLedgerView
 	cfg, cfgErr := s.applyConfigLocked()
@@ -185,7 +186,7 @@ func (s *Service) SubmitTransaction(transaction tx.Transaction, rawBlob []byte, 
 			}
 			if signatureEligible && localReason == "" && rawBlob != nil && localTxs != nil {
 				tr := outcome.Result
-				if (!failHard || tr == ter.TesSUCCESS) && tr != ter.TefALREADY {
+				if (!failHard || tr == ter.TesSUCCESS) && tr != ter.TefALREADY && !tr.IsTem() {
 					localTxs.PushBack(current.Sequence(), committed)
 				}
 			}

@@ -846,6 +846,45 @@ func TestGetAccountCurrencies_RippledLimitSemantics(t *testing.T) {
 	}
 }
 
+func TestGetAccountCurrenciesPage_ResumesAndRejectsWrongHint(t *testing.T) {
+	svc := newOfferTestService(t)
+	acct, _ := addressFromBytes(t, 0x10)
+	peerA, _ := addressFromBytes(t, 0x40)
+	peerB, _ := addressFromBytes(t, 0x60)
+	insertAccountRoot(t, svc, acct, 1_000_000_000, 0)
+	insertLineRaw(t, svc, acct, peerA, "USD", "-1", "100", "100", 0)
+	insertLineRaw(t, svc, acct, peerB, "EUR", "-1", "100", "100", 0)
+
+	first, err := svc.GetAccountCurrenciesPage(context.Background(), acct, "current", 1, "")
+	if err != nil {
+		t.Fatalf("first page: %v", err)
+	}
+	if first.Marker == "" {
+		t.Fatal("first page must carry a marker when another owner entry remains")
+	}
+	if first.Inspected != 1 {
+		t.Fatalf("first page inspected %d entries, want 1", first.Inspected)
+	}
+	parts := strings.Split(first.Marker, ",")
+	if len(parts) != 2 {
+		t.Fatalf("marker %q is not key,page", first.Marker)
+	}
+	if _, err := svc.GetAccountCurrenciesPage(context.Background(), acct, "current", 1, parts[0]+",999"); !errors.Is(err, svcerr.ErrInvalidMarker) {
+		t.Fatalf("wrong page hint error = %v, want ErrInvalidMarker", err)
+	}
+
+	second, err := svc.GetAccountCurrenciesPage(context.Background(), acct, "current", 1, first.Marker)
+	if err != nil {
+		t.Fatalf("second page: %v", err)
+	}
+	if second.Marker != "" {
+		t.Fatalf("second page unexpectedly continued with marker %q", second.Marker)
+	}
+	if len(second.ReceiveCurrencies)+len(second.SendCurrencies) == 0 {
+		t.Fatal("second page should retain the remaining currency")
+	}
+}
+
 func TestGetNoRippleCheck_RolesAndProblems(t *testing.T) {
 	svc := newOfferTestService(t)
 	gwAddr, _ := addressFromBytes(t, 0x10)
@@ -893,6 +932,39 @@ func TestGetNoRippleCheck_RolesAndProblems(t *testing.T) {
 			t.Fatalf("want ErrAccountNotFound, got %v", err)
 		}
 	})
+}
+
+func TestGetNoRippleCheckPage_ResetsSequenceAfterFirstPage(t *testing.T) {
+	svc := newOfferTestService(t)
+	acct, _ := addressFromBytes(t, 0x10)
+	peerA, _ := addressFromBytes(t, 0x40)
+	peerB, _ := addressFromBytes(t, 0x60)
+	insertAccountRoot(t, svc, acct, 1_000_000_000, 0)
+	insertLineRaw(t, svc, acct, peerA, "USD", "0", "100", "100", state.LsfLowNoRipple)
+	insertLineRaw(t, svc, acct, peerB, "EUR", "0", "100", "100", state.LsfLowNoRipple)
+
+	first, err := svc.GetNoRippleCheckPage(context.Background(), acct, "gateway", "current", 1, "", true)
+	if err != nil {
+		t.Fatalf("first page: %v", err)
+	}
+	if first.Marker == "" {
+		t.Fatal("first page must carry a marker when another trust line remains")
+	}
+	if len(first.Transactions) == 0 {
+		t.Fatal("first page should include a suggested transaction")
+	}
+	second, err := svc.GetNoRippleCheckPage(context.Background(), acct, "gateway", "current", 1, first.Marker, true)
+	if err != nil {
+		t.Fatalf("second page: %v", err)
+	}
+	for _, tx := range second.Transactions {
+		if tx.TransactionType == "AccountSet" {
+			t.Fatal("account-level warning must not repeat on a continuation page")
+		}
+		if tx.Sequence != 1 {
+			t.Fatalf("continuation transaction sequence = %d, want account sequence 1", tx.Sequence)
+		}
+	}
 }
 
 func TestGetAccountOffers_FormatsAmounts(t *testing.T) {

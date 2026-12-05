@@ -11,12 +11,15 @@ import (
 // this validator votes toward on flag ledgers. The Set fields distinguish an
 // omitted value from an explicitly configured zero.
 type VotingConfig struct {
-	ReferenceFee      int  `toml:"reference_fee" mapstructure:"reference_fee"`
-	AccountReserve    int  `toml:"account_reserve" mapstructure:"account_reserve"`
-	OwnerReserve      int  `toml:"owner_reserve" mapstructure:"owner_reserve"`
-	ReferenceFeeSet   bool `toml:"-" mapstructure:"-"`
-	AccountReserveSet bool `toml:"-" mapstructure:"-"`
-	OwnerReserveSet   bool `toml:"-" mapstructure:"-"`
+	GasLimit          *int64 `toml:"gas_limit" mapstructure:"gas_limit"`
+	BytecodeSizeLimit *int64 `toml:"bytecode_size_limit" mapstructure:"bytecode_size_limit"`
+	GasPrice          *int64 `toml:"gas_price" mapstructure:"gas_price"`
+	ReferenceFee      int    `toml:"reference_fee" mapstructure:"reference_fee"`
+	AccountReserve    int    `toml:"account_reserve" mapstructure:"account_reserve"`
+	OwnerReserve      int    `toml:"owner_reserve" mapstructure:"owner_reserve"`
+	ReferenceFeeSet   bool   `toml:"-" mapstructure:"-"`
+	AccountReserveSet bool   `toml:"-" mapstructure:"-"`
+	OwnerReserveSet   bool   `toml:"-" mapstructure:"-"`
 }
 
 // Validate performs validation on the voting configuration

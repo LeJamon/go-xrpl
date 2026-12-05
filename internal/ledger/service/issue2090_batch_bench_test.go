@@ -434,8 +434,8 @@ func issue2090AssertFeeLevels(tb testing.TB, levels []txq.FeeLevel) {
 	for _, level := range levels {
 		counts[level]++
 	}
-	require.Equal(tb, issue2090BatchCount+issue2090OrdinaryCount, counts[txq.FeeLevel(txq.BaseLevel)])
-	require.Equal(tb, issue2090BatchCount*issue2090InnerCount, counts[0])
+	require.Equal(tb, issue2090ExpectedLeafCount, counts[txq.FeeLevel(txq.BaseLevel)])
+	require.Zero(tb, counts[0])
 }
 
 func issue2090PendingTransactions(tb testing.TB, workload issue2090BatchWorkload) []openledger.PendingTx {

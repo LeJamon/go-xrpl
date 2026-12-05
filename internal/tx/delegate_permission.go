@@ -30,7 +30,7 @@ const (
 // rules, a read view, and the set of permission values the delegate was
 // granted.
 type DelegatePermissionContext struct {
-	View        LedgerView
+	View        ReadOnlyLedgerView
 	Rules       *amendment.Rules
 	Permissions []uint32
 }

@@ -139,9 +139,10 @@ func TestGenericAcquisitionJoinedByConsensusNotifiesExactTarget(t *testing.T) {
 	closed := svc.GetClosedLedger()
 	require.NotNil(t, closed)
 	hdr := header.LedgerHeader{
-		LedgerIndex: closed.Sequence() + 10,
-		ParentHash:  closed.Hash(),
-		AccountHash: rootHash,
+		CloseTimeResolution: 10,
+		LedgerIndex:         closed.Sequence() + 10,
+		ParentHash:          closed.Hash(),
+		AccountHash:         rootHash,
 	}
 	headerData := header.AddRaw(hdr, false)
 	target := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)

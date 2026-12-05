@@ -289,7 +289,10 @@ func accumulateBookChanges(changes map[string]*bookChange, txJSON, metadata map[
 		if second.IsZero() {
 			continue
 		}
-		rate := state.DivideNoIssueWithNumberContext(first, second, tx.NumberContextForRules(nil))
+		rate, ok := bookChangeRate(first, second)
+		if !ok {
+			continue
+		}
 		if first.IsNegative() {
 			first = first.Negate()
 		}
@@ -316,15 +319,9 @@ func accumulateBookChanges(changes map[string]*bookChange, txJSON, metadata map[
 			}
 			continue
 		}
-		volumeA, err := change.VolumeA.AddUniversal(first)
-		if err != nil {
+		if !change.addVolume(first, second) {
 			continue
 		}
-		volumeB, err := change.VolumeB.AddUniversal(second)
-		if err != nil {
-			continue
-		}
-		change.VolumeA, change.VolumeB = volumeA, volumeB
 		if rate.Compare(change.High) > 0 {
 			change.High = rate
 		}
@@ -426,4 +423,35 @@ func formatBookAmount(amount state.Amount) string {
 		return amount.Value()
 	}
 	return amount.IOU().NumberString()
+}
+
+// bookChangeRate reports no rate when the division overflows; rippled skips
+// that offer rather than returning a malformed aggregate.
+func bookChangeRate(first, second state.Amount) (rate state.Amount, ok bool) {
+	defer recoverBookChangeOverflow(&ok)
+	return state.DivideNoIssueWithNumberContext(first, second, tx.NumberContextForRules(nil)), true
+}
+
+func (change *bookChange) addVolume(first, second state.Amount) (ok bool) {
+	defer recoverBookChangeOverflow(&ok)
+	volumeA, err := change.VolumeA.AddUniversal(first)
+	if err != nil {
+		return false
+	}
+	volumeB, err := change.VolumeB.AddUniversal(second)
+	if err != nil {
+		return false
+	}
+	change.VolumeA, change.VolumeB = volumeA, volumeB
+	return true
+}
+
+func recoverBookChangeOverflow(ok *bool) {
+	switch recovered := recover(); recovered {
+	case nil:
+	case "overflow in muldiv", "XRPLNumber→IOUAmountValue overflow":
+		*ok = false
+	default:
+		panic(recovered)
+	}
 }

@@ -221,6 +221,12 @@ func pathFindSessionAddOffer(
 	return offerKey, bookKey
 }
 
+type arithmeticFaultPathView struct{ *pathFindSessionLedger }
+
+func (arithmeticFaultPathView) Read(keylet.Keylet) ([]byte, error) {
+	panic("MPT amount out of range")
+}
+
 func TestPathFindSessionExecuteRetainsDomain(t *testing.T) {
 	ledger := newPathFindSessionLedger()
 	source := pathFindSessionAccount(1)
@@ -275,6 +281,10 @@ func TestPathFindSessionExecuteRetainsDomain(t *testing.T) {
 	require.Empty(t, initial.Type)
 	require.Len(t, initial.Alternatives, 1)
 	require.Equal(t, `"5000000"`, string(initial.Alternatives[0].SourceAmount))
+
+	failed := session.Execute(arithmeticFaultPathView{ledger}, true)
+	require.NotNil(t, failed.rpcErr)
+	require.Empty(t, failed.Alternatives)
 
 	delete(ledger.entries, targetOffer)
 	delete(ledger.entries, targetBook)

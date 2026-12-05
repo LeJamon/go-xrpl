@@ -1,5 +1,6 @@
 #include <test/jtx/Account.h>
 #include <test/jtx/account_txn_id.h>
+#include <test/jtx/AMM.h>
 #include <test/jtx/delegate.h>
 #include <test/jtx/Env.h>
 #include <test/jtx/TestHelpers.h>
@@ -14,6 +15,7 @@
 #include <test/jtx/noop.h>
 #include <test/jtx/offer.h>
 #include <test/jtx/pay.h>
+#include <test/jtx/permissioned_domains.h>
 #include <test/jtx/regkey.h>
 #include <test/jtx/seq.h>
 #include <test/jtx/sig.h>
@@ -84,9 +86,9 @@ using jtx::JTx;
 
 constexpr char const* kFixtureVersion = "v4";
 constexpr char const* kOracleRepository = "XRPLF/xrpld-private";
-constexpr char const* kOracleTag = "3.4.1";
+constexpr char const* kOracleTag = "3.5.0";
 constexpr char const* kOracleCommit =
-    "d147fccf54a500fce586522f28d6044c37fd8d29";
+    "fc46e966d221aea0b78d9d3088c5c0be4151b79f";
 
 struct Profile
 {
@@ -94,6 +96,7 @@ struct Profile
     bool lending;
     bool batch;
     bool batchFix;
+    bool cleanup313 = true;
 
     [[nodiscard]] std::string
     name() const
@@ -116,6 +119,8 @@ struct Profile
             features = features - featureBatchV1_1;
         if (!batchFix)
             features = features - fixBatchV1_2;
+        if (!cleanup313)
+            features = features - fixCleanup3_1_3;
         return features;
     }
 };
@@ -748,17 +753,6 @@ public:
            std::optional<Expected> expected = std::nullopt)
     {
         Expected expectedResult = expected.value_or(Expected{});
-        if (!expected)
-        {
-            expectedResult = {
-                family == "Batch" && testcase == "poisoned-created-node-wrapper" && profile.batchFix
-                    ? TER{temMALFORMED}
-                    : TER{tesSUCCESS},
-                family == "Batch" && testcase == "poisoned-created-node-wrapper" && profile.batchFix
-                    ? false
-                    : true,
-                false};
-        }
         auto noPreSubmit = [](Env&) { return std::vector<JTx>{}; };
         auto existingTransaction = [&transaction](Env&) { return transaction; };
         auto noTransient = [](Env&) { return true; };
@@ -937,6 +931,395 @@ JTx
 makePayment(Env& env)
 {
     return env.jt(jtx::pay(Account{"alice"}, Account{"bob"}, jtx::XRP(1)));
+}
+
+void
+fundAndClose(Env& env, std::initializer_list<Account> accounts);
+
+template <class Setup, class Builder>
+void
+recordScenario(
+    FixtureRecorder& recorder,
+    beast::unit_test::Suite& suite,
+    Profile const& profile,
+    std::string const& family,
+    std::string const& testcase,
+    std::unique_ptr<Config> config,
+    Setup&& setup,
+    Builder&& builder,
+    Expected expected);
+
+void
+recordAMMCreateDirectoryBoundary(
+    FixtureRecorder& recorder,
+    beast::unit_test::Suite& suite,
+    Profile const& profile)
+{
+    recordScenario(
+        recorder,
+        suite,
+        profile,
+        "AMMCreate",
+        "amm-create-two-iou-directory-boundary",
+        recorderConfig(),
+        [](Env& env) {
+            auto const gateway = Account{"gateway"};
+            auto const alice = Account{"alice"};
+            fundAndClose(env, {gateway, alice});
+
+            for (auto const& currency : {std::string{"USD"}, std::string{"EUR"}})
+            {
+                auto const issue = gateway[currency];
+                env(jtx::trust(alice, issue(1'000'000)));
+                env(jtx::pay(gateway, alice, issue(100'000)));
+            }
+            for (int i = 0; i < 28; ++i)
+                env(jtx::trust(
+                    alice,
+                    gateway["A" + std::string(i < 10 ? "0" : "") + std::to_string(i)](1)));
+            env.close();
+        },
+        [](Env& env) {
+            auto const gateway = Account{"gateway"};
+            auto const alice = Account{"alice"};
+            return env.jt(
+                jtx::AMM::createJv(
+                    alice,
+                    gateway["USD"](1'000),
+                    gateway["EUR"](1'000),
+                    1'000),
+                jtx::Fee(50'000'000));
+        },
+        Expected{TER{tesSUCCESS}, true, false});
+}
+
+void
+recordAMMDepositFreezeBeforeAuth(
+    FixtureRecorder& recorder,
+    beast::unit_test::Suite& suite,
+    Profile const& profile)
+{
+    recordScenario(
+        recorder,
+        suite,
+        profile,
+        "AMMDeposit",
+        "amm-deposit-freeze-before-auth",
+        recorderConfig(),
+        [](Env& env) {
+            auto const gateway = Account{"gateway"};
+            auto const auth = Account{"auth"};
+            auto const alice = Account{"alice"};
+            auto const bob = Account{"bob"};
+            fundAndClose(env, {gateway, auth, alice, bob});
+
+            env(jtx::fset(auth, asfRequireAuth));
+            env(jtx::fset(auth, asfDefaultRipple));
+            env.close();
+
+            env(jtx::trust(alice, auth["EUR"](1'000'000)));
+            env(jtx::trust(auth, alice["EUR"](0), tfSetfAuth));
+            env(jtx::pay(auth, alice, auth["EUR"](100'000)));
+            env(jtx::trust(alice, gateway["JPY"](1'000'000)));
+            env(jtx::pay(gateway, alice, gateway["JPY"](100'000)));
+            env.close();
+
+            jtx::AMM amm{
+                env,
+                alice,
+                gateway["JPY"](1'000),
+                auth["EUR"](1'000),
+                jtx::CreateArg{.fee = 50'000'000}};
+            (void)amm;
+
+            env(jtx::trust(bob, gateway["JPY"](1'000'000)));
+            env(jtx::pay(gateway, bob, gateway["JPY"](100'000)));
+            env(jtx::trust(gateway, bob["JPY"](0), tfSetFreeze));
+            env.close();
+        },
+        [](Env& env) {
+            auto const gateway = Account{"gateway"};
+            auto const auth = Account{"auth"};
+            auto const bob = Account{"bob"};
+            return env.jt(jtx::AMM::depositJv({
+                .account = bob,
+                .asset1In = gateway["JPY"](1),
+                .assets = std::make_pair(gateway["JPY"].asset(), auth["EUR"].asset()),
+                .flags = tfSingleAsset}));
+        },
+        Expected{TER{tecFROZEN}, true, false});
+}
+
+void
+recordAMMWithdrawCanonicalPrecedence(
+    FixtureRecorder& recorder,
+    beast::unit_test::Suite& suite,
+    Profile const& profile)
+{
+    recordScenario(
+        recorder,
+        suite,
+        profile,
+        "AMMWithdraw",
+        "amm-withdraw-canonical-asset-precedence",
+        recorderConfig(),
+        [](Env& env) {
+            auto const gateway = Account{"gateway"};
+            auto const auth = Account{"auth"};
+            auto const alice = Account{"alice"};
+            auto const bob = Account{"bob"};
+            fundAndClose(env, {gateway, auth, alice, bob});
+
+            env(jtx::fset(auth, asfRequireAuth));
+            env(jtx::fset(auth, asfDefaultRipple));
+            env.close();
+
+            env(jtx::trust(alice, auth["EUR"](1'000'000)));
+            env(jtx::trust(auth, alice["EUR"](0), tfSetfAuth));
+            env(jtx::pay(auth, alice, auth["EUR"](100'000)));
+            env(jtx::trust(alice, gateway["JPY"](1'000'000)));
+            env(jtx::pay(gateway, alice, gateway["JPY"](100'000)));
+            env.close();
+
+            jtx::AMM amm{
+                env,
+                alice,
+                auth["EUR"](1'000),
+                gateway["JPY"](1'000),
+                jtx::CreateArg{.fee = 50'000'000}};
+            env(jtx::trust(bob, gateway["JPY"](1'000'000)));
+            env(jtx::pay(gateway, bob, gateway["JPY"](100'000)));
+            env(jtx::trust(bob, auth["EUR"](1'000'000)));
+            env(jtx::trust(auth, bob["EUR"](0), tfSetfAuth));
+            env(jtx::pay(auth, bob, auth["EUR"](100'000)));
+            env.close();
+            env(jtx::AMM::depositJv({
+                .account = bob,
+                .asset1In = gateway["JPY"](1),
+                .assets = std::make_pair(gateway["JPY"].asset(), auth["EUR"].asset()),
+                .flags = tfSingleAsset}));
+            env.close();
+            env(jtx::pay(bob, auth, auth["EUR"](100'000)));
+            env(jtx::trust(bob, auth["EUR"](0)));
+            env.close();
+
+            env(jtx::trust(gateway, bob["JPY"](0), tfSetFreeze));
+            env.close();
+        },
+        [](Env& env) {
+            auto const gateway = Account{"gateway"};
+            auto const auth = Account{"auth"};
+            auto const bob = Account{"bob"};
+            return env.jt(jtx::AMM::withdrawJv({
+                .account = bob,
+                .assets = std::make_pair(auth["EUR"].asset(), gateway["JPY"].asset()),
+                .flags = tfWithdrawAll}));
+        },
+        Expected{TER{tecNO_LINE}, true, false});
+}
+
+void
+recordAMMWithdrawDirectoryBoundary(
+    FixtureRecorder& recorder,
+    beast::unit_test::Suite& suite,
+    Profile const& profile)
+{
+    recordScenario(
+        recorder,
+        suite,
+        profile,
+        "AMMWithdraw",
+        "amm-withdraw-reversed-owner-directory-boundary",
+        recorderConfig(),
+        [](Env& env) {
+            auto const gateway = Account{"gateway"};
+            auto const alice = Account{"alice"};
+            auto const bob = Account{"bob"};
+            fundAndClose(env, {gateway, alice, bob});
+            env(jtx::trust(alice, gateway["USD"](1'000'000)));
+            env(jtx::pay(gateway, alice, gateway["USD"](100'000)));
+            env.close();
+
+            jtx::AMM amm{
+                env,
+                alice,
+                jtx::XRP(1'000),
+                gateway["USD"](1'000),
+                jtx::CreateArg{.fee = 50'000'000}};
+            env.trust(amountFromString(amm.lptIssue(), "1000000000"), bob);
+            for (int i = 0; i < 28; ++i)
+                env(jtx::trust(
+                    bob,
+                    gateway["A" + std::string(i < 10 ? "0" : "") + std::to_string(i)](1)));
+            env.close();
+            env(jtx::pay(alice, bob, STAmount{amm.tokens(), amm.lptIssue()}));
+            env.close();
+        },
+        [](Env& env) {
+            auto const gateway = Account{"gateway"};
+            auto const bob = Account{"bob"};
+            return env.jt(jtx::AMM::withdrawJv({
+                .account = bob,
+                .assets = std::make_pair(xrpIssue(), gateway["USD"].asset()),
+                .flags = tfWithdrawAll}));
+        },
+        Expected{TER{tesSUCCESS}, true, false});
+}
+
+void
+recordBatchInnerLoanSetCounterparty(
+    FixtureRecorder& recorder,
+    beast::unit_test::Suite& suite,
+    Profile const& profile)
+{
+    recordScenario(
+        recorder,
+        suite,
+        profile,
+        "Batch",
+        "batch-inner-loanset-counterparty",
+        recorderConfig(),
+        [](Env& env) {
+            fundAndClose(env, {Account{"alice"}, Account{"bob"}});
+        },
+        [](Env& env) {
+            auto const alice = Account{"alice"};
+            auto const bob = Account{"bob"};
+            uint256 brokerID;
+            (void)brokerID.parseHex(
+                "1111111111111111111111111111111111111111111111111111111111111111");
+            auto const inner = env.json(
+                jtx::loan::set(alice, brokerID, 1),
+                jtx::Sig(jtx::kNone),
+                jtx::Fee(jtx::kNone),
+                jtx::Seq(jtx::kNone));
+            return env.jt(
+                jtx::batch::outer(
+                    alice,
+                    env.seq(alice),
+                    jtx::batch::calcBatchFee(env, 1, 2),
+                    tfAllOrNothing),
+                jtx::batch::Inner(inner, env.seq(alice) + 1),
+                jtx::batch::Inner(
+                    jtx::fset(bob, asfRequireDest),
+                    env.seq(bob)),
+                jtx::batch::Sig(bob));
+        },
+        Expected{TER{temINVALID_INNER_BATCH}, false, false});
+}
+
+void
+recordLegacyLoanBrokerCoverWithdraw(
+    FixtureRecorder& recorder,
+    beast::unit_test::Suite& suite)
+{
+    Profile const profile{false, false, true, true};
+    uint256 brokerID;
+    recordScenario(
+        recorder,
+        suite,
+        profile,
+        "LoanBrokerCoverWithdraw",
+        "audit-cover-withdraw-legacy-deep-freeze",
+        recorderConfig(),
+        [&](Env& env) {
+            auto const issuer = Account{"issuer"};
+            auto const alice = Account{"alice"};
+            auto const dest = Account{"dest"};
+            fundAndClose(env, {issuer, alice, dest});
+
+            auto const asset = issuer["USD"];
+            env(jtx::trust(alice, asset(1'000'000)));
+            env.close();
+            env(jtx::pay(issuer, alice, asset(100'000)));
+            env.close();
+
+            jtx::Vault vault{env};
+            auto const [create, vaultKeylet] = vault.create({.owner = alice, .asset = asset});
+            env(create);
+            env.close();
+            env(vault.deposit({.depositor = alice, .id = vaultKeylet.key, .amount = asset(50)}));
+            env.close();
+
+            auto const brokerKeylet =
+                keylet::loanBroker(alice.id(), SeqProxy::rawSequence(env.seq(alice)));
+            brokerID = brokerKeylet.key;
+            env(jtx::loan_broker::set(alice, vaultKeylet.key));
+            env.close();
+            env(jtx::loan_broker::coverDeposit(alice, brokerKeylet.key, asset(10)));
+            env.close();
+
+            env(jtx::trust(dest, asset(1'000)));
+            env.close();
+            env(jtx::trust(issuer, asset(0), dest, tfSetFreeze | tfSetDeepFreeze));
+            env.close();
+        },
+        [&](Env& env) {
+            auto const issuer = Account{"issuer"};
+            auto const alice = Account{"alice"};
+            auto const dest = Account{"dest"};
+            auto const asset = issuer["USD"];
+            return env.jt(
+                jtx::loan_broker::coverWithdraw(alice, brokerID, asset(1)),
+                jtx::loan_broker::kDestination(dest.id()));
+        },
+        Expected{TER{tecFROZEN}, true, false});
+}
+
+void
+recordPermissionedDomainTicketScenarios(
+    FixtureRecorder& recorder,
+    beast::unit_test::Suite& suite)
+{
+    Profile const profile{false, false, false, false, false};
+    auto const credentials = jtx::pdomain::Credentials{
+        {.issuer = Account{"alice"}, .credType = "credential1"}};
+
+    std::uint32_t firstTicket = 0;
+    recordScenario(
+        recorder,
+        suite,
+        profile,
+        "PermissionedDomainSet",
+        "ticket-pre-fixCleanup3_1_3",
+        recorderConfig(),
+        [&](Env& env) {
+            auto const alice = Account{"alice"};
+            env.fund(jtx::XRP(1'000), alice);
+            firstTicket = env.seq(alice) + 1;
+            env(jtx::ticket::create(alice, 2));
+            env.close();
+        },
+        [credentials, &firstTicket](Env& env) {
+            return env.jt(
+                jtx::pdomain::setTx(Account{"alice"}, credentials),
+                jtx::ticket::Use(firstTicket));
+        },
+        Expected{TER{tesSUCCESS}, true, false});
+
+    std::uint32_t secondTicket = 0;
+    recordScenario(
+        recorder,
+        suite,
+        profile,
+        "PermissionedDomainSet",
+        "ticket-second-prefxCleanup3_1_3",
+        recorderConfig(),
+        [&](Env& env) {
+            auto const alice = Account{"alice"};
+            env.fund(jtx::XRP(1'000), alice);
+            firstTicket = env.seq(alice) + 1;
+            secondTicket = firstTicket + 1;
+            env(jtx::ticket::create(alice, 2));
+            env(jtx::pdomain::setTx(alice, credentials), jtx::ticket::Use(firstTicket));
+            env.close();
+        },
+        [credentials, &secondTicket](Env& env) {
+            return env.jt(
+                jtx::pdomain::setTx(Account{"alice"}, credentials),
+                jtx::ticket::Use(secondTicket));
+        },
+        Expected{TER{tefEXCEPTION}, false, false});
 }
 
 struct SeededPaymentSample
@@ -1385,29 +1768,6 @@ makeBatchIndependentMixed(Env& env)
         jtx::batch::Inner(jtx::pay(alice, bob, jtx::XRP(9999)), sequence + 2),
         jtx::batch::Inner(jtx::pay(alice, bob, jtx::XRP(9999)), sequence + 3),
         jtx::batch::Inner(jtx::pay(alice, bob, jtx::XRP(3)), sequence + 4));
-}
-
-JTx
-makePoisonedBatch(Env& env)
-{
-    auto const alice = Account{"alice"};
-    auto const bob = Account{"bob"};
-    auto const sequence = env.seq(alice);
-    auto const fee = jtx::batch::calcBatchFee(env, 0, 2);
-    auto wrap = [&](std::uint32_t innerSequence) {
-        auto inner = jtx::pay(alice, bob, jtx::XRP(1));
-        inner[jss::SigningPubKey] = "";
-        inner[jss::Sequence] = innerSequence;
-        inner[jss::Fee] = "0";
-        inner[jss::Flags] = tfInnerBatchTxn;
-        json::Value wrapped;
-        wrapped[sfCreatedNode.jsonName] = inner;
-        return wrapped;
-    };
-    auto result = jtx::batch::outer(alice, sequence, fee, tfAllOrNothing);
-    result[jss::RawTransactions][0u] = wrap(sequence + 1);
-    result[jss::RawTransactions][1u] = wrap(sequence + 2);
-    return env.jt(result);
 }
 
 JTx
@@ -2258,14 +2618,6 @@ public:
                             *this,
                             profile,
                             "Batch",
-                            "poisoned-created-node-wrapper",
-                            {Account{"alice"}, Account{"bob"}},
-                            makePoisonedBatch);
-                        recordWithSetup(
-                            recorder,
-                            *this,
-                            profile,
-                            "Batch",
                             "only-one-mixed",
                             {Account{"alice"}, Account{"bob"}},
                             makeBatchOnlyOneMixed,
@@ -2356,6 +2708,13 @@ public:
             }
 
         Profile const representative{true, true, true, true};
+        recordAMMCreateDirectoryBoundary(recorder, *this, representative);
+        recordAMMDepositFreezeBeforeAuth(recorder, *this, representative);
+        recordAMMWithdrawCanonicalPrecedence(recorder, *this, representative);
+        recordAMMWithdrawDirectoryBoundary(recorder, *this, representative);
+        recordBatchInnerLoanSetCounterparty(recorder, *this, representative);
+        recordLegacyLoanBrokerCoverWithdraw(recorder, *this);
+        recordPermissionedDomainTicketScenarios(recorder, *this);
         recordNFTokenAuthTransientScenarios(recorder, *this, representative);
         recordEscrowTokenTransientScenarios(recorder, *this, representative);
         recordWithSetup(

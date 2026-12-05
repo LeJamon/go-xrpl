@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/crypto"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/credential"
@@ -114,6 +115,9 @@ func (p *PaymentChannelClaim) validate(rules *amendment.Rules) error {
 	// ledger access. rippled runs this whole block before the CredentialIDs shape
 	// check. Reference: rippled PayChan.cpp PayChanClaim::preflight (Signature block).
 	hasSignature := p.FieldPresent("Signature", p.Signature != "")
+	if !hasSignature && rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_5_0) && p.FieldPresent("PublicKey", p.PublicKey != "") {
+		return ter.Errorf(ter.TemMALFORMED, "PublicKey requires Signature")
+	}
 	if hasSignature {
 		if p.PublicKey == "" {
 			return ErrPayChanSigNeedsKey
@@ -133,7 +137,7 @@ func (p *PaymentChannelClaim) validate(rules *amendment.Rules) error {
 
 		// PublicKey must be a 33-byte key prefixed 0xED / 0x02 / 0x03.
 		pkBytes, err := hex.DecodeString(p.PublicKey)
-		if err != nil || !tx.IsValidPublicKey(pkBytes) {
+		if err != nil || !tx.ValidPublicKeyForRules(pkBytes, rules) {
 			return ErrPayChanPublicKeyInvalid
 		}
 
@@ -204,6 +208,36 @@ func (p *PaymentChannelClaim) IsRenew() bool {
 }
 
 // Reference: rippled PayChan.cpp PayChanClaim::preclaim() + doApply()
+func (p *PaymentChannelClaim) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) ter.Result {
+	rules := config.RequireRules()
+	if rules.Enabled(amendment.FeatureFixCleanup3_5_0) && p.FieldPresent("Signature", p.Signature != "") {
+		id, err := hex.DecodeString(p.Channel)
+		if err != nil || len(id) != 32 {
+			return ter.TemMALFORMED
+		}
+		data, err := view.Read(keylet.PayChannelByID([32]byte(id)))
+		if err != nil || data == nil {
+			return ter.TecNO_TARGET
+		}
+		channel, err := state.ParsePayChannel(data)
+		if err != nil {
+			return ter.TefINTERNAL
+		}
+		key, _ := hex.DecodeString(channel.PublicKey)
+		if crypto.WeakEd25519Key(key) {
+			return ter.TecNO_PERMISSION
+		}
+	}
+	if len(p.CredentialIDs) > 0 && rules.Enabled(amendment.FeatureCredentials) {
+		account, err := state.DecodeAccountID(p.Account)
+		if err != nil {
+			return ter.TemBAD_SRC_ACCOUNT
+		}
+		return credential.ValidCredentials(view, account, p.CredentialIDs, rules)
+	}
+	return ter.TesSUCCESS
+}
+
 func (p *PaymentChannelClaim) Apply(ctx *tx.ApplyContext) ter.Result {
 	ctx.Log.Trace("payment channel claim apply",
 		"account", p.Account,
@@ -214,16 +248,6 @@ func (p *PaymentChannelClaim) Apply(ctx *tx.ApplyContext) ter.Result {
 	)
 
 	rules := ctx.Rules()
-
-	// The CredentialIDs amendment gate (temDISABLED, keyed on field presence) runs
-	// in CheckExtraFeatures; the shape check runs last in Validate.
-
-	// Reference: rippled PayChan.cpp PayChanClaim::preclaim() credentials::valid()
-	if len(p.CredentialIDs) > 0 && rules.Enabled(amendment.FeatureCredentials) {
-		if result := credential.ValidateCredentialIDs(ctx, p.CredentialIDs); result != ter.TesSUCCESS {
-			return result
-		}
-	}
 
 	// Parse channel ID
 	channelID, err := hex.DecodeString(p.Channel)

@@ -179,15 +179,20 @@ constants in `strict_recorder.cpp`. Then record into a new directory:
 python3 scripts/oracle/record-v4.py --clean-build --record \
   --oracle ../rippled-worktrees/v$NEW-oracle \
   --build-root /tmp/rippled-$NEW-recorder \
-  --fixture-dir internal/testing/conformance/testdata/rippled-$NEW-v4
+  --fixture-dir /tmp/rippled-$NEW-v4-strict \
+  --final-outcomes-dir /tmp/rippled-$NEW-final-outcomes
 ```
 
-Write `manifest.json` with `python3 scripts/recorded-corpus-manifest.py`
+Write the strict `manifest.json` from `/tmp/rippled-$NEW-v4-strict` with
+`python3 scripts/recorded-corpus-manifest.py`
 (`--help` lists the required recorder commit, binary, build identity, config,
 recorder sources and coverage limits). The manifest writer automatically
 archives `internal/testutil/rippled/pin.env` from the recorder commit and
 records its SHA-256. Add a README modelled on the current
-corpus's, and set `ORACLE_CORPUS`. The amendment profile matrix
+corpus's, copy any normalized final outcomes from
+`/tmp/rippled-$NEW-final-outcomes` into `ORACLE_FINAL_OUTCOMES`, and set
+`ORACLE_CORPUS`. Never pass the combined recorder output or final-outcomes
+directory to the strict manifest generator. The amendment profile matrix
 (`pinnedProfile` in `internal/testing/conformance/pinned_corpus.go`) is
 release-specific: revise it if the release's gating amendments differ.
 

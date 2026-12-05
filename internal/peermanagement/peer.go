@@ -110,6 +110,7 @@ type Peer struct {
 	consensusControlEvents chan<- Event
 	acquisitionEvents      chan<- Event
 	manifestMessages       chan<- *InboundMessage
+	manifestEnqueue        func(*InboundMessage) bool
 	inboundReadBudget      *readBudget
 	manifestSpoolDir       string
 	manifestPayloadLimit   uint32
@@ -325,6 +326,12 @@ func (p *Peer) SetManifestMessages(messages chan<- *InboundMessage) {
 	p.manifestMessages = messages
 }
 
+// SetManifestEnqueue installs the non-blocking manifest intake callback used
+// by the overlay's bounded queue. It is set before the peer read loop starts.
+func (p *Peer) SetManifestEnqueue(enqueue func(*InboundMessage) bool) {
+	p.manifestEnqueue = enqueue
+}
+
 func (p *Peer) SetInboundReadBudget(budget *readBudget) {
 	p.inboundReadBudget = budget
 }
@@ -376,6 +383,15 @@ func (p *Peer) dispatchEvent(evt Event) bool {
 		case laneManifests:
 			if evt.charge == nil {
 				evt.charge = newMessageCharge(p, evt.MessageType.String())
+			}
+			if p.manifestEnqueue != nil {
+				msg := evt.inboundMessage()
+				if p.manifestEnqueue(msg) {
+					return true
+				}
+				_ = msg.SelectPeerCharge(resource.FeeHeavyBurdenPeer(), "manifest intake queue")
+				_ = msg.Close()
+				return false
 			}
 			if p.manifestMessages != nil {
 				msg := evt.inboundMessage()
@@ -1174,12 +1190,17 @@ func (p *Peer) readLoop(ctx context.Context) error {
 
 		frameReader := p.newFrameProgressReader(reader, conn)
 		header, err := message.ReadHeader(frameReader)
+		var typeLimit *message.TypeSizeError
+		if errors.As(err, &typeLimit) {
+			header, err = &typeLimit.Header, nil
+		}
 		if err == nil && header.Compressed && !p.compressionNegotiated() {
 			p.IncBadData("compression-unnegotiated")
 			frameReader.finish(false, p.readPolicy.now())
 			return errCompressionUnnegotiated
 		}
-		if err == nil && header.MessageType == message.TypeManifests && p.manifestFrameExceedsLimit(*header) {
+		outsideCluster := err == nil && header.MessageType == message.TypeCluster && (p.clusterMember == nil || !p.clusterMember())
+		if err == nil && (typeLimit != nil || outsideCluster || header.MessageType == message.TypeManifests && p.manifestFrameExceedsLimit(*header)) {
 			_ = frameReader.setHeader(*header)
 			discardErr := discardMessagePayload(frameReader, *header)
 			now := p.readPolicy.now()
@@ -1192,6 +1213,14 @@ func (p *Peer) readLoop(ctx context.Context) error {
 					return nil
 				}
 				return frameReader.failure(discardErr, now)
+			}
+			switch {
+			case outsideCluster:
+				p.Charge(resource.FeeUselessData(), "cluster message from non-member")
+			case typeLimit != nil:
+				p.chargeRejectedFrame(header.MessageType, resource.FeeUselessData(), "oversized message")
+			default:
+				p.Charge(resource.FeeTrivialPeer(), "manifest exceeds configured size")
 			}
 			p.metrics.recv.addMessage(uint64(header.TotalSize()))
 			continue
@@ -1254,6 +1283,11 @@ func (p *Peer) readLoop(ctx context.Context) error {
 				now = p.readPolicy.now()
 				if errors.Is(admissionErr, context.Canceled) || errors.Is(admissionErr, context.DeadlineExceeded) {
 					return admissionErr
+				}
+				var limitErr *message.WireLimitError
+				if errors.As(admissionErr, &limitErr) && !limitErr.Unverified() {
+					p.Charge(resource.FeeInvalidData(), "wire-invalid")
+					continue
 				}
 				var localSpoolErr *manifestSpoolLocalError
 				if errors.As(admissionErr, &localSpoolErr) {
@@ -1409,7 +1443,7 @@ func (p *Peer) readLoop(ctx context.Context) error {
 					reason = "get-objects-txn-unnegotiated"
 				}
 			}
-			p.IncBadData(reason)
+			p.chargeRejectedFrame(header.MessageType, chargeForReason(reason), reason)
 			releaseRetainedReservation()
 			if header.MessageType == message.TypeManifests && p.onBootstrapReady != nil {
 				return fmt.Errorf("bootstrap manifests wire preflight failed: %w", err)
@@ -1823,7 +1857,7 @@ func (p *Peer) Latency() (time.Duration, bool) {
 
 // maxSquelchesPerPeer bounds memory under adversarial input. Existing
 // entries can still be refreshed once the cap is hit.
-const maxSquelchesPerPeer = 128
+const maxSquelchesPerPeer = 1000
 
 // AddSquelch records a squelch from this peer. Returns false (and
 // removes any prior entry) on out-of-range duration or when the cap is
@@ -2049,6 +2083,14 @@ func chargeForReason(reason string) resource.Charge {
 		return resource.FeeUselessData()
 	}
 	return resource.FeeInvalidData()
+}
+
+func (p *Peer) chargeRejectedFrame(kind message.MessageType, charge resource.Charge, reason string) {
+	switch kind {
+	case message.TypeValidation, message.TypeProposeLedger, message.TypeGetLedger, message.TypeLedgerData:
+		charge = resource.FeeTrivialPeer()
+	}
+	p.Charge(charge, reason)
 }
 
 func wirePreflightChargeReason(err error) string {

@@ -77,6 +77,7 @@ type nodeRuntime struct {
 	shutdowner                    types.Shutdowner
 	stopSampler                   func()
 	stopWatchdog                  func()
+	stopLoadManager               func()
 	stopMemoryMetrics             func()
 	stopSHAMapMetrics             func()
 	stopNodeStoreMetrics          func()
@@ -279,22 +280,23 @@ func (r *nodeRuntime) configureLedger() error {
 	}
 
 	cfg := service.Config{
-		ReplayFaultPath: replayFaultPath(r.appConfig),
-		Standalone:      r.standalone,
-		NodeSize:        r.appConfig.NodeSize,
-		SweepInterval:   r.appConfig.ResolvedSweepInterval(),
-		FetchDepth:      effectivePeerFetchDepth(r.appConfig.GetFetchDepthUint32(), r.appConfig.NodeDB.OnlineDelete),
-		LedgerCacheSize: uint32(r.appConfig.ResolvedLedgerCacheSize()),
-		NetworkID:       uint32(networkID),
-		NodeStore:       r.nodeStore,
-		SHAMapFamily:    r.nodeFamily,
-		FastLoad:        r.appConfig.NodeDB.FastLoad,
-		FastLoadWorkers: r.appConfig.NodeDB.FastLoadWorkers,
-		RelationalDB:    r.repo,
-		Logger:          r.rootLogger,
-		Table:           amendmentTable,
-		TxQ:             &txqCfg,
-		Startup:         r.startup,
+		ReplayFaultPath:     replayFaultPath(r.appConfig),
+		Standalone:          r.standalone,
+		NodeSize:            r.appConfig.NodeSize,
+		SweepInterval:       r.appConfig.ResolvedSweepInterval(),
+		FetchDepth:          effectivePeerFetchDepth(r.appConfig.GetFetchDepthUint32(), r.appConfig.NodeDB.OnlineDelete),
+		LedgerCacheSize:     uint32(r.appConfig.ResolvedLedgerCacheSize()),
+		NetworkID:           uint32(networkID),
+		NodeStore:           r.nodeStore,
+		SHAMapFamily:        r.nodeFamily,
+		FastLoad:            r.appConfig.NodeDB.FastLoad,
+		FastLoadWorkers:     r.appConfig.NodeDB.FastLoadWorkers,
+		RelationalDB:        r.repo,
+		Logger:              r.rootLogger,
+		Table:               amendmentTable,
+		TxQ:                 &txqCfg,
+		LocalLoadFeeUpdates: r.appConfig.LocalLoadFeeUpdates,
+		Startup:             r.startup,
 	}
 	if r.memory != nil {
 		cfg.RelayMemory = r.memory.relay
@@ -1032,12 +1034,16 @@ func (r *nodeRuntime) bindRPC() error {
 	if r.services == nil {
 		return errors.New("bind RPC: service graph builder is unavailable")
 	}
+	disabledRPCs := r.appConfig.DisabledPublicRPCNames()
+	if err := rpc.ValidateDisabledPublicRPCs(disabledRPCs); err != nil {
+		return fmt.Errorf("validate disabled public RPCs: %w", err)
+	}
 	r.services.ResourceBlacklist = r.resourceManager.BlacklistJSON
 	var peerSource types.PeerSource
 	if r.consensus != nil && r.consensus.Overlay != nil {
 		peerSource = r.consensus.Overlay
 	}
-	manager := subscription.NewManager()
+	manager := subscription.NewManagerWithLimit(r.appConfig.ResolvedMaxSubscriptionsPerConnection())
 	r.services.Shutdown = r.shutdowner
 	r.services.SubscriptionMetrics = manager.Metrics
 	ledgerInfo := &ledgerInfoAdapter{}
@@ -1056,11 +1062,12 @@ func (r *nodeRuntime) bindRPC() error {
 	// the transport WriteTimeout (see httpWriteTimeout) so a timed-out request
 	// can still serialize its error envelope.
 	r.httpServer = rpc.NewServer(rpc.ServerOptions{
-		Timeout:          rpcDispatchTimeout,
-		Services:         graph,
-		ResourceManager:  r.resourceManager,
-		PeerSource:       peerSource,
-		URLSubscriptions: urlSubscriptions,
+		Timeout:            rpcDispatchTimeout,
+		Services:           graph,
+		ResourceManager:    r.resourceManager,
+		PeerSource:         peerSource,
+		URLSubscriptions:   urlSubscriptions,
+		DisabledPublicRPCs: disabledRPCs,
 	})
 
 	pingInterval := time.Duration(r.appConfig.WebsocketPingFrequency) * time.Second
@@ -1073,6 +1080,7 @@ func (r *nodeRuntime) bindRPC() error {
 		LedgerInfoProvider:  ledgerInfo,
 		SubscriptionManager: manager,
 		URLSubscriptions:    urlSubscriptions,
+		DisabledPublicRPCs:  disabledRPCs,
 	})
 
 	r.publisher = rpc.NewPublisher(r.wsServer.SubscriptionManager())
@@ -1289,6 +1297,7 @@ func (r *nodeRuntime) start() error {
 			return fmt.Errorf("start watchdog: %w", err)
 		}
 	}
+	r.startLoadManager()
 	return nil
 }
 
@@ -1315,6 +1324,9 @@ func (r *nodeRuntime) wait() error {
 }
 
 func (r *nodeRuntime) stopRuntime() {
+	if r.stopLoadManager != nil {
+		r.stopLoadManager()
+	}
 	if r.stopWatchdog != nil {
 		r.stopWatchdog()
 	}

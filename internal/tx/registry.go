@@ -67,18 +67,18 @@ func FromJSON(data []byte) (Transaction, error) {
 	if !ok {
 		return nil, ErrUnknownTransactionType
 	}
+	var fields map[string]any
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, err
+	}
 	if txType == TypeBatch {
-		var fields map[string]any
-		if err := json.Unmarshal(data, &fields); err != nil {
-			return nil, err
-		}
 		if reason := batchMapConstructionChecksFailureReason(fields); reason != "" {
 			return nil, ter.Errorf(ter.TemMALFORMED, "%s", reason)
 		}
 	}
-	presentFields, err := jsonPresentFields(data)
-	if err != nil {
-		return nil, err
+	presentFields := make(map[string]bool, len(fields))
+	for name := range fields {
+		presentFields[name] = true
 	}
 	if txType == TypeClawback {
 		if err := checkTemplate(txType, presentFields); err != nil {
@@ -91,11 +91,19 @@ func FromJSON(data []byte) (Transaction, error) {
 		return nil, err
 	}
 
+	if arrayElementsFailure(fields) != "" {
+		data, err = json.Marshal(projectLegacyArrayFields(fields))
+		if err != nil {
+			return nil, err
+		}
+	}
 	if err := json.Unmarshal(data, tx); err != nil {
 		return nil, err
 	}
 	tx.GetCommon().SetPresentFields(presentFields)
-
+	if err := saveLegacyArrayFields(tx, fields); err != nil {
+		return nil, err
+	}
 	return tx, nil
 }
 

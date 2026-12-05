@@ -35,6 +35,10 @@ type outboundCriticalQueueFailureSource interface {
 	OutboundCriticalQueueFailures() (local, shared uint64)
 }
 
+type manifestQueueStatsSource interface {
+	ManifestQueueStats() map[string]any
+}
+
 func (m *PrintMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
 	if ctx.Services == nil || ctx.Services.Ledger() == nil {
 		return nil, rpcInternalInvariantError("print: ledger service unavailable")
@@ -69,6 +73,11 @@ func (m *PrintMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any
 			overlay["outbound_queue"] = map[string]any{
 				"critical_failures_local":  fmt.Sprintf("%d", local),
 				"critical_failures_shared": fmt.Sprintf("%d", shared),
+			}
+		}
+		if stats, ok := ctx.PeerSource.(manifestQueueStatsSource); ok {
+			for key, value := range stats.ManifestQueueStats() {
+				overlay[key] = value
 			}
 		}
 		out["overlay"] = overlay

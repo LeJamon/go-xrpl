@@ -177,6 +177,9 @@ const (
 	TypeVaultDelete                = protocol.TxTypeVaultDelete
 	TypeVaultDeposit               = protocol.TxTypeVaultDeposit
 	TypeBatch                      = protocol.TxTypeBatch
+	TypeSponsorshipTransfer        = protocol.TxTypeSponsorshipTransfer
+	TypeTransactionProposalCancel  = protocol.TxTypeTransactionProposalCancel
+	TypeTransactionProposalCreate  = protocol.TxTypeTransactionProposalCreate
 )
 
 // Result represents a transaction result code.
@@ -316,6 +319,9 @@ func CheckInvariants(tx Transaction, result Result, fee uint64, txDeclaredFee ui
 		},
 		func() *InvariantViolation {
 			return checkValidMPTTransfer(tx, result, entries, view, rules)
+		},
+		func() *InvariantViolation {
+			return checkValidTransactionProposal(tx, result, entries, view, rules)
 		},
 	}
 	for _, check := range checks {

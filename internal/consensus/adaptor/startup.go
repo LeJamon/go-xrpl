@@ -6,12 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/LeJamon/go-xrpl/drops"
 
 	"github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/config"
@@ -523,6 +526,7 @@ func NewFromConfig(
 		LedgerService:       ledgerSvc,
 		Sender:              sender,
 		Identity:            identity,
+		ValidatorManifests:  validatorManifests,
 		Validators:          validators,
 		ValidatorMasterKeys: masterKeys,
 		OnTxSetBuilt: func(id consensus.TxSetID) {
@@ -535,6 +539,7 @@ func NewFromConfig(
 		// The operator's [voting] stanza.
 		FeeVote:          feeVoteFromConfig(appCfg.Voting, appCfg.FeeDefault),
 		RelayValidations: parseRelayValidationsPolicy(appCfg.RelayValidations),
+		RelayProposals:   parseRelayProposalsPolicy(appCfg.RelayProposals),
 	}
 	if vlAgg != nil {
 		adaptorCfg.UNLBlocked = vlAgg.IsUNLBlocked
@@ -1095,10 +1100,23 @@ func peerLimits(maxPeers int, wantIncoming bool) (int, int, int) {
 	return maxPeers, maxPeers - maxOutbound, maxOutbound
 }
 
+func validVMVote(value *int64, lower, upper int64) *uint32 {
+	if value == nil || *value < lower || *value > upper {
+		return nil
+	}
+	result := uint32(*value)
+	return &result
+}
+
 // feeVoteFromConfig maps the effective fee configuration onto the adaptor's
 // stance while retaining per-field presence.
 func feeVoteFromConfig(v config.VotingConfig, feeDefault *int) FeeVoteStance {
 	stance := FeeVoteStance{
+		SmartEscrow: drops.SmartEscrowVotes{
+			GasLimit:          validVMVote(v.GasLimit, 0, drops.MaxGasLimit),
+			BytecodeSizeLimit: validVMVote(v.BytecodeSizeLimit, 0, drops.MaxBytecodeSizeLimit),
+			GasPrice:          validVMVote(v.GasPrice, 1, math.MaxUint32),
+		},
 		BaseFee:             uint64(v.ReferenceFee),
 		ReserveBase:         uint32(v.AccountReserve),
 		ReserveIncrement:    uint32(v.OwnerReserve),

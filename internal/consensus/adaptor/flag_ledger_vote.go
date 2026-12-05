@@ -102,6 +102,11 @@ func (a *Adaptor) runFeeVote(
 		ReserveIncrement: drops.XRPAmount(a.feeVote.ReserveIncrement),
 	}
 
+	if enabled[amendment.FeatureSmartEscrow] {
+		active := fees.EffectiveSmartEscrowFees()
+		desired := a.feeVote.SmartEscrow.WithDefaults()
+		current.SmartEscrow, target.SmartEscrow = &active, &desired
+	}
 	votes := make([]feevote.Vote, 0, len(parentValidations))
 	for _, v := range parentValidations {
 		votes = append(votes, extractFeeVote(v, xrpFeesEnabled))
@@ -121,7 +126,7 @@ func (a *Adaptor) runFeeVote(
 
 // extractFeeVote reads only the field family active on the parent ledger.
 func extractFeeVote(v *consensus.Validation, xrpFeesEnabled bool) feevote.Vote {
-	var out feevote.Vote
+	out := feevote.Vote{SmartEscrow: v.SmartEscrow}
 	if xrpFeesEnabled {
 		if value, ok := v.BaseFeeDropsVote(); ok {
 			out.BaseFee = voteAmount(value)

@@ -45,8 +45,6 @@ func TestPreflightCollectionLimitsInclusive(t *testing.T) {
 		{name: "ledger data", msgType: TypeLedgerData, field: 4, limit: maxLedgerDataNodes, reason: WireLimitLedgerData},
 		{name: "endpoints", msgType: TypeEndpoints, field: 3, limit: maxEndpoints, reason: WireLimitEndpoints},
 		{name: "validator blobs", msgType: TypeValidatorListCollection, field: 3, limit: maxValidatorBlobs, reason: WireLimitValidatorBlobs},
-		{name: "cluster nodes", msgType: TypeCluster, field: 1, limit: maxClusterNodes, reason: WireLimitClusterNodes},
-		{name: "load sources", msgType: TypeCluster, field: 2, limit: maxLoadSources, reason: WireLimitLoadSources},
 	}
 
 	for _, test := range tests {
@@ -60,16 +58,10 @@ func TestPreflightCollectionLimitsInclusive(t *testing.T) {
 	}
 }
 
-func TestPreflightClusterLimitsAreIndependent(t *testing.T) {
-	wire := repeatedMessageField(1, maxClusterNodes, nil)
-	wire = append(wire, repeatedMessageField(2, maxLoadSources, nil)...)
+func TestClusterListsMayExceedFormerLimits(t *testing.T) {
+	wire := repeatedMessageField(1, 1025, nil)
+	wire = append(wire, repeatedMessageField(2, 1025, nil)...)
 	require.NoError(t, Preflight(TypeCluster, wire))
-
-	overNodes := append(append([]byte(nil), wire...), repeatedMessageField(1, 1, nil)...)
-	requireWireLimit(t, Preflight(TypeCluster, overNodes), WireLimitClusterNodes, maxClusterNodes, maxClusterNodes+1)
-
-	overSources := append(append([]byte(nil), wire...), repeatedMessageField(2, 1, nil)...)
-	requireWireLimit(t, Preflight(TypeCluster, overSources), WireLimitLoadSources, maxLoadSources, maxLoadSources+1)
 }
 
 func enumField(field protowire.Number, value uint64) []byte {
@@ -187,7 +179,7 @@ func TestPreflightGetLedgerNodeLimit(t *testing.T) {
 			t.Run(fmt.Sprintf("type_%d/count_%d", infoType, count), func(t *testing.T) {
 				wire := repeatedMessageField(5, count, make([]byte, 33))
 				wire = append(wire, enumField(1, uint64(infoType))...)
-				if infoType != LedgerInfoBase && count > 12_288 {
+				if count > 12_288 {
 					requireWireLimit(t, Preflight(TypeGetLedger, wire), WireLimitGetLedger, 12_288, count)
 					_, err := Decode(TypeGetLedger, wire)
 					requireWireLimit(t, err, WireLimitGetLedger, 12_288, count)
@@ -202,33 +194,11 @@ func TestPreflightGetLedgerNodeLimit(t *testing.T) {
 	}
 }
 
-func TestPreflightGetLedgerUsesLastRecognizedType(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		types  []uint64
-		reject bool
-	}{
-		{name: "base then nodes", types: []uint64{0, 2}, reject: true},
-		{name: "nodes then base", types: []uint64{2, 0}},
-		{name: "nodes then unknown", types: []uint64{2, 99}, reject: true},
-		{name: "base then unknown", types: []uint64{0, 99}},
-		{name: "unknown then nodes", types: []uint64{99, 2}, reject: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			wire := enumField(1, tc.types[0])
-			wire = append(wire, repeatedMessageField(5, 12_289, nil)...)
-			wire = append(wire, enumField(1, tc.types[1])...)
-			err := Preflight(TypeGetLedger, wire)
-			if tc.reject {
-				requireWireLimit(t, err, WireLimitGetLedger, 12_288, 12_289)
-				return
-			}
-			require.NoError(t, err)
-			decoded, err := Decode(TypeGetLedger, wire)
-			require.NoError(t, err)
-			require.Equal(t, LedgerInfoBase, decoded.(*GetLedger).InfoType)
-		})
-	}
+func TestGetLedgerNodeLimitAppliesToAllTypes(t *testing.T) {
+	wire := enumField(1, uint64(LedgerInfoAsNode))
+	wire = append(wire, repeatedMessageField(5, maxGetLedgerNodes+1, nil)...)
+	wire = append(wire, enumField(1, uint64(LedgerInfoBase))...)
+	requireWireLimit(t, Preflight(TypeGetLedger, wire), WireLimitGetLedger, maxGetLedgerNodes, maxGetLedgerNodes+1)
 }
 
 func TestPreflightGetLedgerCountsOnlyNodeIDBytes(t *testing.T) {
@@ -267,9 +237,6 @@ func TestPreflightMalformedWire(t *testing.T) {
 		{name: "truncated length", msgType: TypeTransactions, wire: []byte{0x0a, 0x02, 0x08}},
 		{name: "malformed nested tag", msgType: TypeTransactions, wire: []byte{0x0a, 0x01, 0x00}},
 		{name: "malformed nested fixed", msgType: TypeTransactions, wire: nestedFixed},
-		{name: "unexpected end group", msgType: TypePing, wire: []byte{0x0c}},
-		{name: "mismatched end group", msgType: TypePing, wire: []byte{0x0b, 0x14}},
-		{name: "unterminated group", msgType: TypePing, wire: []byte{0x0b}},
 	}
 
 	for _, test := range tests {
@@ -303,13 +270,8 @@ func nestedGroups(depth int) []byte {
 	return wire
 }
 
-func TestPreflightDepthLimitInclusive(t *testing.T) {
-	require.NoError(t, Preflight(TypePing, nestedGroups(maxWireDepth-1)))
-	err := Preflight(TypePing, nestedGroups(maxWireDepth))
-	requireWireLimit(t, err, WireLimitDepth, maxWireDepth, maxWireDepth+1)
-	var limitErr *WireLimitError
-	require.ErrorAs(t, err, &limitErr)
-	require.True(t, limitErr.Unverified())
+func TestPreflightRejectsUnknownGroups(t *testing.T) {
+	require.ErrorIs(t, Preflight(TypePing, nestedGroups(1)), ErrWireLimit)
 }
 
 func repeatedVarintFields(count int) []byte {
@@ -322,12 +284,12 @@ func repeatedVarintFields(count int) []byte {
 }
 
 func TestPreflightFieldCountLimitInclusive(t *testing.T) {
-	require.NoError(t, Preflight(TypePing, repeatedVarintFields(maxWireFieldCount)))
-	err := Preflight(TypePing, repeatedVarintFields(maxWireFieldCount+1))
-	requireWireLimit(t, err, WireLimitFieldCount, maxWireFieldCount, maxWireFieldCount+1)
+	require.NoError(t, Preflight(TypePing, repeatedVarintFields(maxUnknownFields)))
+	err := Preflight(TypePing, repeatedVarintFields(maxUnknownFields+1))
+	requireWireLimit(t, err, WireLimitFieldCount, maxUnknownFields, maxUnknownFields+1)
 	var limitErr *WireLimitError
 	require.ErrorAs(t, err, &limitErr)
-	require.True(t, limitErr.Unverified())
+	require.False(t, limitErr.Unverified())
 }
 
 func TestPreflightUnknownBytesAreOpaque(t *testing.T) {
@@ -415,7 +377,7 @@ func TestMaximumAcceptedCollectionStructuralMemoryEnvelope(t *testing.T) {
 	// Capacity slack and per-field overhead cover allocator rounding, byte-field
 	// allocation metadata, optional scalar pointees, and protobuf bookkeeping.
 	maxGeneratedCapacitySlack := maxGeneratedKnownBytes / 8
-	maxPerFieldHeapOverhead := uintptr(maxWireFieldCount) * 64
+	maxPerFieldHeapOverhead := uintptr(maxGetObjects*4) * 64
 	const maxTopLevelHeapOverhead = uintptr(1 << 20)
 	peakStructuralBytes := maxWireBytes + maxDecompressedBytes + maxNormalizedBytes +
 		maxGeneratedKnownBytes + maxGeneratedCapacitySlack + maxPerFieldHeapOverhead +

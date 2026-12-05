@@ -255,7 +255,7 @@ func tokenOfferCreatePreclaim(
 	}
 
 	if !amount.IsNative() && rules.Enabled(amendment.FeatureFixEnforceNFTokenTrustlineV2) {
-		return checkNFTTrustlineAuthorized(view, accountID, amount.Currency, iouIssuerID)
+		return checkNFTTrustlineAuthorized(view, accountID, amount.Currency, iouIssuerID, config)
 	}
 
 	return ter.TesSUCCESS

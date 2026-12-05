@@ -680,7 +680,7 @@ func createHistoricalSQLiteDatabases(t *testing.T, dir string, version int) {
 		headerDB = txDB
 	}
 	if _, err := headerDB.ExecContext(ctx, `INSERT INTO ledgers VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		hash, 40, parent, 100, 10, 9, 1, 0, hash, parent); err != nil {
+		hash, 40, parent, 100, 10, 9, 10, 0, hash, parent); err != nil {
 		t.Fatal(err)
 	}
 	txHash := make([]byte, 32)

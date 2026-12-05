@@ -139,16 +139,20 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 	if rpcErr := validateSignForPreConflictWithRules(txMap, params, rules); rpcErr != nil {
 		return nil, rpcErr
 	}
-	if _, ok := txMap["TxnSignature"]; ok {
-		return nil, rpcErrorAlreadySingleSigned()
-	}
-
+	var targetObj map[string]any
 	if signatureTargetPresent {
-		nested, targetErr := signatureTargetObject(txMap, request.SignatureTarget)
+		var targetErr *rpcerrors.RpcError
+		targetObj, targetErr = signatureTargetObject(txMap, request.SignatureTarget)
 		if targetErr != nil {
 			return nil, targetErr
 		}
-		nested["SigningPubKey"] = ""
+	}
+	signatureObject := txMap
+	if signatureTargetPresent {
+		signatureObject = targetObj
+	}
+	if _, ok := signatureObject["TxnSignature"]; ok {
+		return nil, rpcErrorAlreadySingleSigned()
 	}
 	transaction, rpcErr := preprocessTransaction(txMap, transactionPreprocessOptions{
 		mode: transactionPreprocessSignFor,

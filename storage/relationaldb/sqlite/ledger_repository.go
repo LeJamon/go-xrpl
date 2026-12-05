@@ -61,6 +61,9 @@ func (r *ledgerRepository) scanLedgerInfo(row relationaldb.RowScanner) (*relatio
 		return nil, err
 	}
 
+	if !protocol.ValidCloseTimeResolution(uint32(info.CloseTimeRes)) {
+		return nil, relationaldb.NewDataError("scan_ledger_info", "invalid close time resolution", relationaldb.ErrInvalidData)
+	}
 	if err := sqlutil.CopyExact(info.Hash[:], hashBytes, "ledger_hash"); err != nil {
 		return nil, err
 	}

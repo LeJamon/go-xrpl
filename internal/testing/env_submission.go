@@ -3,7 +3,6 @@ package jtx
 import (
 	"fmt"
 	"sort"
-	"strconv"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/amendment"
@@ -12,7 +11,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
 	"github.com/LeJamon/go-xrpl/internal/tx"
-	"github.com/LeJamon/go-xrpl/internal/tx/sign"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/internal/txq"
 	"github.com/LeJamon/go-xrpl/protocol"
@@ -107,7 +105,7 @@ func (e *TestEnv) pendingForClose() []openledger.PendingTx {
 	var pending []openledger.PendingTx
 	var visitErr error
 	if err := e.ledger.ForEachTransaction(func(hash [32]byte, data []byte) bool {
-		blob, _, err := tx.SplitTxWithMetaBlobStrict(data)
+		blob, err := tx.OpenLedgerTxBlob(hash, data)
 		if err != nil {
 			visitErr = fmt.Errorf("split pending transaction %x: %w", hash, err)
 			return false
@@ -136,40 +134,7 @@ func (e *TestEnv) pendingForClose() []openledger.PendingTx {
 }
 
 func (e *TestEnv) transactionFeeLevels(view *ledger.Ledger) ([]txq.FeeLevel, error) {
-	var levels []txq.FeeLevel
-	var visitErr error
-	err := view.ForEachTransaction(func(hash [32]byte, data []byte) bool {
-		blob, _, err := tx.SplitTxWithMetaBlobStrict(data)
-		if err != nil {
-			visitErr = fmt.Errorf("split transaction %x: %w", hash, err)
-			return false
-		}
-		transaction, err := tx.ParseFromBinary(blob)
-		if err != nil {
-			visitErr = fmt.Errorf("parse transaction %x: %w", hash, err)
-			return false
-		}
-		transaction.SetRawBytes(blob)
-		fee, err := strconv.ParseUint(transaction.GetCommon().Fee, 10, 64)
-		if err != nil {
-			visitErr = fmt.Errorf("parse fee for transaction %x: %w", hash, err)
-			return false
-		}
-		config := e.engineConfig(view, engineConfigOpts{})
-		baseFee, defaultBaseFee, err := sign.CalculateBaseFees(transaction, view, config)
-		if err != nil {
-			return true
-		}
-		levels = append(levels, txq.ToFeeLevelWithDefaultBaseFee(fee, baseFee, defaultBaseFee))
-		return true
-	})
-	if err != nil {
-		return nil, err
-	}
-	if visitErr != nil {
-		return nil, visitErr
-	}
-	return levels, nil
+	return txq.CollectFeeLevels(view, e.engineConfig(view, engineConfigOpts{}), nil)
 }
 
 // CloseWithTimeLeap closes the current ledger with a simulated time leap.

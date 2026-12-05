@@ -189,7 +189,7 @@ func (o *OfferCreate) takerCross(
 	// FlowCross), erase the groomed offers, and fall through with the original
 	// amounts so applyGuts reaches the FillOrKill kill (tecKILLED).
 	if result == ter.TecPATH_PARTIAL {
-		if err := removeRemovableOffers(sb, sbCancel, crossResult.RemovableOffers, crossResult.PermRemovableOffers); err != nil {
+		if err := removeRemovableOffers(sb, sbCancel, crossResult.RemovableOffers); err != nil {
 			return crossOutcome{terminated: true, result: cleanupResult(err), applyMain: false}
 		}
 		return crossOutcome{
@@ -214,7 +214,7 @@ func (o *OfferCreate) takerCross(
 	// original amounts — an in-ledger result, not the whole-tx discard the raw
 	// engine tefEXCEPTION would produce.
 	if result == ter.TefEXCEPTION {
-		if err := removeRemovableOffers(sb, sbCancel, crossResult.RemovableOffers, crossResult.PermRemovableOffers); err != nil {
+		if err := removeRemovableOffers(sb, sbCancel, crossResult.RemovableOffers); err != nil {
 			return crossOutcome{terminated: true, result: cleanupResult(err), applyMain: false}
 		}
 		return crossOutcome{
@@ -242,11 +242,11 @@ func (o *OfferCreate) takerCross(
 	// when applied) plus sbCancel keeps both sandboxes clean regardless of which
 	// one is ultimately applied.
 	if crossResult.Sandbox != nil {
-		if err := removeRemovableOffers(crossResult.Sandbox, sbCancel, crossResult.RemovableOffers, crossResult.PermRemovableOffers); err != nil {
+		if err := removeRemovableOffers(crossResult.Sandbox, sbCancel, crossResult.RemovableOffers); err != nil {
 			return crossOutcome{terminated: true, result: cleanupResult(err), applyMain: false}
 		}
 	} else {
-		if err := removeRemovableOffers(sb, sbCancel, crossResult.RemovableOffers, crossResult.PermRemovableOffers); err != nil {
+		if err := removeRemovableOffers(sb, sbCancel, crossResult.RemovableOffers); err != nil {
 			return crossOutcome{terminated: true, result: cleanupResult(err), applyMain: false}
 		}
 	}
@@ -458,13 +458,11 @@ func offerDisallowUnfunded(amount tx.Amount, account [20]byte) bool {
 // back when a FillOrKill/IoC kill applies the cancel sandbox.
 //
 // Reference: rippled CreateOffer.cpp lines 419-426; StrandFlow.h removableOffers.
-func removeRemovableOffers(sb, sbCancel *payment.PaymentSandbox, removable, permRemovable map[[32]byte]bool) error {
+func removeRemovableOffers(sb, sbCancel *payment.PaymentSandbox, removable map[[32]byte]bool) error {
 	for _, offerKey := range state.SortedLedgerKeys(removable) {
 		if err := payment.DeleteOfferAtomically(sb, offerKey); err != nil {
 			return err
 		}
-	}
-	for _, offerKey := range state.SortedLedgerKeys(permRemovable) {
 		if err := payment.DeleteOfferAtomically(sbCancel, offerKey); err != nil {
 			return err
 		}

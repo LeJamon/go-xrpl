@@ -3,6 +3,7 @@ package payment
 import (
 	"math/big"
 
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
@@ -152,7 +153,7 @@ func (s *MPTEndpointStep) Rev(
 		zero := ZeroMPTEitherAmount(s.issue.MPTID)
 		return zero, zero
 	}
-	maxRepresentable, ok := tryMPTMulRatio(
+	maxRepresentable, ok := state.TryMPTMulRatio(
 		int64(protocol.MaxMPTokenAmount),
 		QualityOne,
 		srcQOut,
@@ -165,7 +166,7 @@ func (s *MPTEndpointStep) Rev(
 	}
 
 	srcToDst := min(out.MPT, min(maxSrcToDst, maxRepresentable))
-	in, ok := tryMPTMulRatio(srcToDst, srcQOut, QualityOne, true)
+	in, ok := state.TryMPTMulRatio(srcToDst, srcQOut, QualityOne, true)
 	if !ok {
 		s.resetCache(dir)
 		zero := ZeroMPTEitherAmount(s.issue.MPTID)
@@ -197,7 +198,7 @@ func (s *MPTEndpointStep) Fwd(
 		zero := ZeroMPTEitherAmount(s.issue.MPTID)
 		return zero, zero
 	}
-	srcToDst, ok := tryMPTMulRatio(in.MPT, QualityOne, srcQOut, false)
+	srcToDst, ok := state.TryMPTMulRatio(in.MPT, QualityOne, srcQOut, false)
 	if !ok {
 		s.resetCache(dir)
 		zero := ZeroMPTEitherAmount(s.issue.MPTID)
@@ -206,7 +207,7 @@ func (s *MPTEndpointStep) Fwd(
 	actualIn := in.MPT
 	if srcToDst > maxSrcToDst {
 		srcToDst = maxSrcToDst
-		actualInAmount, ratioOK := tryMPTMulRatio(maxSrcToDst, srcQOut, QualityOne, true)
+		actualInAmount, ratioOK := state.TryMPTMulRatio(maxSrcToDst, srcQOut, QualityOne, true)
 		if !ratioOK {
 			s.resetCache(dir)
 			zero := ZeroMPTEitherAmount(s.issue.MPTID)

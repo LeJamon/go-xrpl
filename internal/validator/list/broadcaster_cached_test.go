@@ -51,7 +51,7 @@ func TestSendCachedToPeerOnlySendsAvailablePublishers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("revocation deserialize: %v", err)
 	}
-	if got := publisherManifests.ApplyManifest(revocation); got != manifest.Accepted {
+	if got := publisherManifests.ApplyManifest(revocation, manifest.Uncapped); got != manifest.Accepted {
 		t.Fatalf("revocation apply: %s", got)
 	}
 	clockNow := fixedClock()()

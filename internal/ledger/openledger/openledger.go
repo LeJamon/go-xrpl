@@ -446,7 +446,7 @@ func (o *OpenLedger) accept(
 			if cfg.AllowPostPrecommitCancellation && ctx.Err() != nil {
 				return false
 			}
-			rawBlob, _, splitErr := tx.SplitTxWithMetaBlob(data)
+			rawBlob, splitErr := tx.OpenLedgerTxBlob(hash, data)
 			if splitErr != nil {
 				return true
 			}
@@ -509,8 +509,8 @@ func (o *OpenLedger) snapshotCurrentTxs() [][]byte {
 	}
 
 	var built [][]byte
-	_ = view.ForEachTransaction(func(_ [32]byte, data []byte) bool {
-		raw, _, err := tx.SplitTxWithMetaBlob(data)
+	_ = view.ForEachTransaction(func(hash [32]byte, data []byte) bool {
+		raw, err := tx.OpenLedgerTxBlob(hash, data)
 		if err != nil {
 			return true
 		}

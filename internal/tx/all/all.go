@@ -30,6 +30,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/paychan"
 	"github.com/LeJamon/go-xrpl/internal/tx/payment"
 	"github.com/LeJamon/go-xrpl/internal/tx/permissioneddomain"
+	"github.com/LeJamon/go-xrpl/internal/tx/proposal"
 	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
 	"github.com/LeJamon/go-xrpl/internal/tx/signerlist"
 	"github.com/LeJamon/go-xrpl/internal/tx/sponsor"
@@ -64,6 +65,7 @@ func RegisterAll() {
 		paychan.Register()
 		payment.Register()
 		permissioneddomain.Register()
+		proposal.Register()
 		pseudo.Register()
 		signerlist.Register()
 		sponsor.Register()

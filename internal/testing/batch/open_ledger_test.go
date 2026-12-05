@@ -131,10 +131,6 @@ func TestTicketsOpenLedger(t *testing.T) {
 	// Reference: rippled Batch_test.cpp testTicketsOpenLedger()
 
 	t.Run("before batch txn with same ticket", func(t *testing.T) {
-		// Reference: rippled testTicketsOpenLedger() "Before Batch Txn w/ same ticket"
-		// The batch is applied first (canonical order), consuming the ticket
-		// used by the inner tx. The noop that also uses that ticket is
-		// overwritten.
 		env := newBatchEnv(t)
 		env.EnableOpenLedgerReplay()
 
@@ -164,15 +160,9 @@ func TestTicketsOpenLedger(t *testing.T) {
 			AddInnerTx(MakeInnerPaymentXRP(alice, bob, 2, aliceSeq)).
 			MustBuild()
 		batchResult := env.Submit(batch)
-		jtx.RequireTxSuccess(t, batchResult)
+		jtx.RequireTxFail(t, batchResult, "tefNO_TICKET")
 		env.Close()
-		requireBatchLedgerData(t, env, batch, batchResult, ter.TesSUCCESS, ter.TesSUCCESS)
-
-		env.Close()
-		closed := env.LastClosedLedger()
-		require.Zero(t, closed.TxCount())
-
-		require.Equal(t, aliceSeq+1, env.Seq(alice))
+		require.Equal(t, aliceSeq, env.Seq(alice))
 	})
 
 	t.Run("after batch txn with same ticket", func(t *testing.T) {

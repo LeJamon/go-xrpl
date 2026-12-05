@@ -42,10 +42,9 @@ func TestPingRoundtrip(t *testing.T) {
 func TestManifestsRoundtrip(t *testing.T) {
 	original := &Manifests{
 		List: []Manifest{
-			{STObject: []byte{1, 2, 3, 4}},
-			{STObject: []byte{5, 6, 7, 8}},
+			{STObject: bytes.Repeat([]byte{1, 2, 3, 4}, 13)},
+			{STObject: bytes.Repeat([]byte{5, 6, 7, 8}, 13)},
 		},
-		History: true,
 	}
 
 	encoded, err := Encode(original)
@@ -66,10 +65,6 @@ func TestManifestsRoundtrip(t *testing.T) {
 		if !bytes.Equal(decoded.List[i].STObject, original.List[i].STObject) {
 			t.Errorf("Manifest %d STObject mismatch", i)
 		}
-	}
-
-	if decoded.History != original.History {
-		t.Errorf("History = %v, want %v", decoded.History, original.History)
 	}
 }
 
@@ -668,14 +663,12 @@ func TestClusterRoundtrip(t *testing.T) {
 
 func TestProposeSetRoundtrip(t *testing.T) {
 	original := &ProposeSet{
-		ProposeSeq:          5,
-		CurrentTxHash:       bytes.Repeat([]byte{0x11}, 32),
-		NodePubKey:          bytes.Repeat([]byte{0x22}, 33),
-		CloseTime:           1234567890,
-		Signature:           bytes.Repeat([]byte{0x33}, 64),
-		PreviousLedger:      bytes.Repeat([]byte{0x44}, 32),
-		AddedTransactions:   [][]byte{{1, 2, 3}, {4, 5, 6}},
-		RemovedTransactions: [][]byte{{7, 8, 9}},
+		ProposeSeq:     5,
+		CurrentTxHash:  bytes.Repeat([]byte{0x11}, 32),
+		NodePubKey:     bytes.Repeat([]byte{0x22}, 33),
+		CloseTime:      1234567890,
+		Signature:      bytes.Repeat([]byte{0x33}, 64),
+		PreviousLedger: bytes.Repeat([]byte{0x44}, 32),
 	}
 
 	encoded, err := Encode(original)
@@ -694,18 +687,12 @@ func TestProposeSetRoundtrip(t *testing.T) {
 	if !bytes.Equal(decoded.CurrentTxHash, original.CurrentTxHash) {
 		t.Error("CurrentTxHash mismatch")
 	}
-	if len(decoded.AddedTransactions) != len(original.AddedTransactions) {
-		t.Errorf("AddedTransactions length = %d, want %d", len(decoded.AddedTransactions), len(original.AddedTransactions))
-	}
-	if len(decoded.RemovedTransactions) != len(original.RemovedTransactions) {
-		t.Errorf("RemovedTransactions length = %d, want %d", len(decoded.RemovedTransactions), len(original.RemovedTransactions))
-	}
 }
 
 func TestGenericEncodeDecode(t *testing.T) {
 	messages := []Message{
 		&Ping{PType: PingTypePing, Seq: 1},
-		&Manifests{History: true},
+		&Manifests{},
 		&Endpoints{Version: 2},
 		&StatusChange{NewStatus: NodeStatusConnected},
 		&Transaction{RawTransaction: []byte{1, 2, 3}, Status: TxStatusNew},
@@ -841,7 +828,6 @@ func TestRequiredZeroValuesEncode(t *testing.T) {
 	}{
 		{name: "enum and bool", message: &GetObjectByHash{}, wire: []byte{0x08, 0x00, 0x10, 0x00}},
 		{name: "empty bytes", message: &Validation{}, wire: []byte{0x0a, 0x00}},
-		{name: "nested empty bytes", message: &Manifests{List: []Manifest{{}}}, wire: []byte{0x0a, 0x02, 0x0a, 0x00}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

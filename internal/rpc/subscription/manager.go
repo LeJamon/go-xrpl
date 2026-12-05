@@ -29,6 +29,21 @@ func NewManager() *Manager {
 	return newManager(defaultLimits())
 }
 
+// NewManagerWithLimit constructs a manager with the final combined
+// per-connection subscription cap. The request cap follows a smaller
+// configured connection cap so one request cannot be admitted only to fail at
+// the connection boundary.
+func NewManagerWithLimit(maxPerConnection int) *Manager {
+	limits := defaultLimits()
+	if maxPerConnection >= 0 {
+		limits.maxItemsPerConnection = maxPerConnection
+		if limits.maxItemsPerRequest > maxPerConnection {
+			limits.maxItemsPerRequest = maxPerConnection
+		}
+	}
+	return newManager(limits)
+}
+
 func newManager(limits limits) *Manager {
 	return &Manager{
 		connections:  make(map[string]*connectionRecord),
@@ -88,6 +103,26 @@ func (sm *Manager) Detach(registration *Registration) bool {
 
 func (sm *Manager) HandleSubscribe(registration *Registration, request types.SubscriptionRequest, isAdmin bool) *rpcerrors.RpcError {
 	return sm.HandleSubscribeScoped(registration, sm.NewRequestScope(), request, isAdmin)
+}
+
+// ValidateBooks parses every order-book entry without mutating subscription
+// state. It reports whether a valid entry requested a snapshot before a later
+// entry failed so callers can retain the cost of work already validated.
+func (sm *Manager) ValidateBooks(request types.SubscriptionRequest) (bool, *rpcerrors.RpcError) {
+	scope := sm.NewRequestScope()
+	w := request.WireArrays()
+	present, books, rpcErr := resolveBooks(w.Present, w.Books, request.Books, scope)
+	if rpcErr != nil || !present {
+		return false, rpcErr
+	}
+	validatedSnapshot := false
+	for _, requestBook := range books {
+		if _, rpcErr := parseBookRequest(requestBook, true); rpcErr != nil {
+			return validatedSnapshot, rpcErr
+		}
+		validatedSnapshot = validatedSnapshot || requestBook.Snapshot || requestBook.StateNow
+	}
+	return validatedSnapshot, nil
 }
 
 func (sm *Manager) HandleSubscribeScoped(registration *Registration, scope *RequestScope, request types.SubscriptionRequest, isAdmin bool) *rpcerrors.RpcError {
@@ -193,6 +228,15 @@ func (sm *Manager) HandleSubscribeScoped(registration *Registration, scope *Requ
 	}
 
 	booksPresent, books, booksErr := resolveBooks(w.Present, w.Books, request.Books, scope)
+	if booksPresent {
+		// Parse every book before any stream, account, or book is recorded. This
+		// keeps a malformed later entry from partially admitting the request.
+		for _, requestBook := range books {
+			if _, rpcErr := parseBookRequest(requestBook, true); rpcErr != nil {
+				return rpcErr
+			}
+		}
+	}
 	if booksPresent {
 		for _, requestBook := range books {
 			canonical, rpcErr := parseBookRequest(requestBook, true)

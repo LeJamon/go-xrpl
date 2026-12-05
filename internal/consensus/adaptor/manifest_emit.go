@@ -28,7 +28,7 @@ type manifestSender interface {
 var _ manifestSender = (*peermanagement.Overlay)(nil)
 
 const (
-	manifestFrameTargetSize = 1 << 20
+	manifestFrameTargetSize = message.HeaderSizeUncompressed + message.DefaultMaxManifestPayload
 	manifestFrameMaxEntries = 100
 )
 
@@ -308,6 +308,10 @@ func (r *Router) cachedManifestSnapshot() ([][]byte, [][32]byte) {
 // only the configured number of unlisted entries. Selection precedes the
 // shuffle so listed entries cannot be displaced by random ordering.
 func (r *Router) selectManifestSnapshot() ([][]byte, [][32]byte, [32]byte) {
+	// Keep probation entries available to the trust classifier: a key that was
+	// first learned from gossip may become listed before it signs a validation.
+	// Listed entries are served immediately; only still-unlisted probation is
+	// withheld from the snapshot.
 	entries := r.manifests.Snapshot()
 	if len(entries) == 0 {
 		return nil, nil, [32]byte{}
@@ -324,7 +328,7 @@ func (r *Router) selectManifestSnapshot() ([][]byte, [][32]byte, [32]byte) {
 		master := entry.MasterKey()
 		trustInput = append(trustInput, master[:]...)
 		trustInput = append(trustInput, byte(policy))
-		if policy == manifest.Uncapped {
+		if policy == manifest.Uncapped || r.manifests.RelayEligible(master) {
 			selected = append(selected, entry)
 		} else {
 			untrusted = append(untrusted, entry)

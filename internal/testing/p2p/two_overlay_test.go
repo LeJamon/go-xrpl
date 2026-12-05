@@ -85,7 +85,11 @@ func makeImmutableLedger(t *testing.T, txCount int) (parent, child *ledger.Ledge
 	open, err := ledger.NewOpen(parent, time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC))
 	require.NoError(t, err)
 	for i := range txCount {
-		payload := []byte{0x10, 0x20, 0x30, byte(i), 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x01}
+		payload, err := binarycodec.EncodeBytes(map[string]any{
+			"TransactionType": "AccountSet", "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+			"Sequence": uint32(i + 1), "Fee": "10", "SigningPubKey": "", "SetFlag": uint32(8),
+		})
+		require.NoError(t, err)
 		blob, id := makeTxLeaf(t, payload, uint32(i))
 		require.NoError(t, open.AddTransactionWithMeta(id, blob))
 	}

@@ -248,13 +248,11 @@ func TestTxMethodFutureSequenceHeldTransactionLifecycle(t *testing.T) {
 	require.True(t, missingResult.Applied)
 	foundOpen, err = svc.OpenLedgerHasTx(futureHash)
 	require.NoError(t, err)
-	require.False(t, foundOpen)
+	require.True(t, foundOpen, "the missing sequence releases the held successor")
 	for _, candidate := range svc.QueueAllTxs() {
 		require.NotEqual(t, futureHash, candidate.TxID, "future-sequence transaction entered TxQ before retry")
 	}
 
-	_, err = svc.AcceptLedger(t.Context())
-	require.NoError(t, err)
 	validatedSeq, err := svc.AcceptLedger(t.Context())
 	require.NoError(t, err)
 	check(true, validatedSeq)

@@ -119,6 +119,7 @@ func (o *Overlay) connectReservedContext(connectCtx context.Context, addr string
 	peer.SetConsensusControlEvents(o.consensusControlEvents)
 	peer.SetAcquisitionEvents(o.acquisitionEvents)
 	peer.SetManifestMessages(o.manifestMessages)
+	peer.SetManifestEnqueue(o.enqueueManifest)
 	peer.SetInboundReadBudget(o.inboundReadBudget)
 	peer.SetManifestSpoolDir(o.manifestSpoolDir)
 	peer.SetManifestPayloadLimit(o.cfg.MaxManifestPayload)

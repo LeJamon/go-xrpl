@@ -17,21 +17,25 @@ import (
 func (s *Server) dispatchBatchElement(el json.RawMessage, baseCtx context.Context, role types.Role, clientIP, resourceIP string) map[string]any {
 	var elem map[string]any
 	if err := decodeJSONUseNumber(el, &elem); err != nil || elem == nil {
-		// Non-object element: echo it under "request" with a method_not_found
-		// JSON-RPC error (ServerHandler.cpp:658-665).
 		var raw any
 		_ = decodeJSONUseNumber(el, &raw)
+		ctx := newRpcContext(baseCtx, role, types.DefaultApiVersion, clientIP, s.loadPeerSource(), s.services, s, s.urlSubscriptions)
+		ctx.DisabledPublicRPCs = s.disabledPublicRPCs
+		ctx.ResourceIP = resourceIP
+		chargeMalformedLoad(s.resourceManager, ctx, rpcLog())
 		return map[string]any{
 			"request": redactJSONValue(raw),
 			"error":   makeBatchJSONError(rpcMethodNotFoundCode, "Method not found"),
 		}
 	}
 	ctx := newRpcContext(baseCtx, role, types.DefaultApiVersion, clientIP, s.loadPeerSource(), s.services, s, s.urlSubscriptions)
+	ctx.DisabledPublicRPCs = s.disabledPublicRPCs
 	ctx.ResourceIP = resourceIP
 	if ver, ok := apiVersionFromBatchElement(el); ok {
 		ctx.ApiVersion = ver
 	}
 	if rpcErr := validateApiVersion(ctx); rpcErr != nil {
+		chargeMalformedLoad(s.resourceManager, ctx, rpcLog())
 		echo := redactedRequestMap(elem)
 		return map[string]any{
 			"request": echo,
@@ -120,6 +124,22 @@ func batchOverloadedElement(elem map[string]any) map[string]any {
 	r := redactedRequestMap(elem)
 	r["error"] = makeBatchJSONError(serverOverloadedJSONRPCCode, "Server is overloaded")
 	return r
+}
+
+func batchResponseOverloaded(response map[string]any) bool {
+	if response == nil {
+		return false
+	}
+	err, ok := response["error"].(map[string]any)
+	if !ok {
+		return false
+	}
+	nested, ok := err["error"].(map[string]any)
+	if !ok {
+		return false
+	}
+	code, ok := nested["code"].(int)
+	return ok && code == serverOverloadedJSONRPCCode
 }
 
 // apiVersionFromBatchElement resolves a batch element's api_version, preferring

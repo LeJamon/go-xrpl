@@ -496,7 +496,7 @@ func TestRouterAcquisitionOptionsUseScopedDurableStore(t *testing.T) {
 
 	router := newTestRouter(nil, nil, nil)
 	router.SetAcquisitionFamily(base)
-	headerData := header.AddRaw(header.LedgerHeader{LedgerIndex: 88, AccountHash: rootHash}, false)
+	headerData := header.AddRaw(header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 88, AccountHash: rootHash}, false)
 	ledgerHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 
 	acquired := inbound.New(ledgerHash, 88, 7, serveTestLogger(), router.catchupReplay.acquisitionOpts()...)
@@ -1121,7 +1121,7 @@ func TestCompleteInboundLedgerReadyReleasesUnconsumedScopes(t *testing.T) {
 func completedScopedAcquisition(t *testing.T, scope *acquisitionStoreScope, seq uint32) (*inbound.Ledger, [32]byte) {
 	t.Helper()
 	rootHash, rootData, wire := buildSelfHealSourceState(t)
-	hdr := header.LedgerHeader{LedgerIndex: seq, AccountHash: rootHash}
+	hdr := header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: seq, AccountHash: rootHash}
 	headerData := header.AddRaw(hdr, false)
 	ledgerHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 	acquired := inbound.New(ledgerHash, seq, 7, serveTestLogger(), inbound.WithFamily(scope))

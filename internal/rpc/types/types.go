@@ -105,6 +105,10 @@ type RpcContext struct {
 	Dispatcher MethodDispatcher
 	// URLSubscriptions is the transport-owned RPCSub registry, when enabled.
 	URLSubscriptions URLSubscriptionService
+	// DisabledPublicRPCs contains method names hidden from non-admin callers.
+	// The map is immutable after server construction and is shared by request
+	// contexts without copying.
+	DisabledPublicRPCs map[string]struct{}
 	// LoadCost is the resource charge selected while handling the request.
 	// Dispatch initializes it to the reference cost; handlers raise it only
 	// after reaching the equivalent rippled work boundary.
@@ -438,6 +442,17 @@ func (r SubscriptionRequest) WithoutMPTIssuances() SubscriptionRequest {
 		r.wire = &wire
 	}
 	return r
+}
+
+// OnlyBooks returns a request carrying nothing but books. It preserves the
+// raw wire array so the subscription parser can reject malformed entries before
+// mutating the manager.
+func (r SubscriptionRequest) OnlyBooks() SubscriptionRequest {
+	only := SubscriptionRequest{Books: r.Books, ApiVersion: r.ApiVersion}
+	if r.wire != nil {
+		only.wire = &wireSubscriptionArrays{books: r.wire.books}
+	}
+	return only
 }
 
 // OnlyMPTIssuances returns a request carrying nothing but mpt_issuances, which

@@ -475,7 +475,8 @@ type Common struct {
 	SponsorFlags     *uint32           `json:"SponsorFlags,omitempty"`
 	SponsorSignature *SponsorSignature `json:"SponsorSignature,omitempty"`
 
-	rawBytes []byte
+	rawBytes          []byte
+	legacyArrayFields map[string]legacyArrayField
 
 	// PresentFields tracks which fields were present in the original parsed data.
 	// This is used to distinguish between a field being absent vs explicitly set to empty.
@@ -900,22 +901,8 @@ func cloneTransactionFieldValue(value any) any {
 	}
 }
 
-// unimplementedTypeAmendments gates the transaction types this node can decode
-// but not apply. Their amendments are unsupported, so they stay temDISABLED.
-var unimplementedTypeAmendments = map[Type][32]byte{
-	TypeConfidentialMPTMirrorUpdate:    amendment.FeatureConfidentialMPTKeyRotation,
-	TypeConfidentialMPTHolderKeyUpdate: amendment.FeatureConfidentialMPTKeyRotation,
-	TypeTransactionProposalCancel:      amendment.FeatureCosign,
-	TypeTransactionProposalCreate:      amendment.FeatureCosign,
-}
-
-// RequiredAmendments returns no required amendments by default, except for a
-// decodable type without an implementation, which needs its amendment.
-// Transaction types that require amendments should override this.
+// RequiredAmendments is overridden by amendment-gated transaction types.
 func (b *BaseTx) RequiredAmendments() [][32]byte {
-	if feature, ok := unimplementedTypeAmendments[b.txType]; ok {
-		return [][32]byte{feature}
-	}
 	return nil
 }
 

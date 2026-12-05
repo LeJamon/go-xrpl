@@ -810,9 +810,6 @@ func validateInnerObjectArray(path string, value any) error {
 			return errors.New("Field '" + path + "' contains an invalid object.")
 		}
 		for objectName, raw := range wrapper {
-			if objectName != "Signer" {
-				return errors.New("Field '" + path + "." + objectName + "' found in disallowed location.")
-			}
 			object, ok := raw.(map[string]any)
 			if !ok {
 				return errors.New("Field '" + path + "." + objectName + "' is not an object.")

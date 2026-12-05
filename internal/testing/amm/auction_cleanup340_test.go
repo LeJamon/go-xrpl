@@ -20,6 +20,7 @@ func TestAMMBidCleanup340Floor(t *testing.T) {
 							env.EnableFeature("fixCleanup3_4_0")
 							env.Close()
 						} else {
+							env.DisableFeature("fixCleanup3_5_0")
 							env.DisableFeature("fixCleanup3_4_0")
 							env.Close()
 						}
@@ -68,6 +69,7 @@ func TestAMMBidCleanup340Limits(t *testing.T) {
 						env.EnableFeature("fixCleanup3_4_0")
 						env.Close()
 					} else {
+						env.DisableFeature("fixCleanup3_5_0")
 						env.DisableFeature("fixCleanup3_4_0")
 						env.Close()
 					}

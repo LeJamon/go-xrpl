@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, v3.4.1]
+    branches: [main, v3.4.1, v3_5_0]
   pull_request:
   workflow_dispatch:
 
@@ -463,7 +463,7 @@ jobs:
           if-no-files-found: error
 
   conformance-final:
-    name: Conformance (pinned rippled 3.4.1 corpus)
+    name: Conformance (pinned rippled 3.5.0 corpus)
     runs-on: ubuntu-latest
     env:
       GOXRPL_CONFORMANCE_REQUIRED: "1"
@@ -587,7 +587,7 @@ jobs:
           if-no-files-found: error
 
   peer-interop-final:
-    name: Peer interop (rippled 3.4.1)
+    name: Peer interop (rippled 3.5.0)
     runs-on: ubuntu-latest
     env:
       PEERTLS_DOCKER_INTEROP: "1"
@@ -681,7 +681,7 @@ jobs:
           if-no-files-found: error
 
   consensus-smoke-final:
-    name: Consensus smoke (rippled 3.4.1 final)
+    name: Consensus smoke (rippled 3.5.0 final)
     runs-on: ubuntu-latest
     env:
       GOXRPL_IMAGE: goxrpl-final:${{ github.sha }}

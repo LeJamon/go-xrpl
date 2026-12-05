@@ -21,8 +21,18 @@ const (
 	// VaultVersionCashBasis marks vaults created under LendingProtocolV1_1.
 	VaultVersionCashBasis uint8 = 1
 
+	// VaultVersionFixedPrecision marks vaults created under LendingProtocolV1_2.
+	// Fixed-precision accounting keeps deployed principal and unrealized yield
+	// on separate rails from the available cash balance.
+	VaultVersionFixedPrecision uint8 = 2
+
 	// vaultMaximumIOUScale is the largest Scale permitted on an IOU vault.
 	vaultMaximumIOUScale uint8 = 18
+
+	// vaultMaximumFixedIOUScale is the largest Scale permitted on a
+	// FixedPrecision vault. Fixed vaults reserve eight significant digits for
+	// the open-zone accounting rails.
+	vaultMaximumFixedIOUScale uint8 = 10
 
 	// vaultDefaultIOUScale is the Scale applied to IOU/XRP vault shares when the
 	// transaction omits sfScale.

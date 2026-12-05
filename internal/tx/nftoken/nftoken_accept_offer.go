@@ -289,7 +289,7 @@ func (n *NFTokenAcceptOffer) Apply(ctx *tx.ApplyContext) ter.Result {
 			if !n.NFTokenBrokerFee.IsNative() && ctx.Rules().Enabled(amendment.FeatureFixEnforceNFTokenTrustlineV2) {
 				brokerFeeIssuerID, err := state.DecodeAccountID(n.NFTokenBrokerFee.Issuer)
 				if err == nil {
-					if r := checkNFTTrustlineAuthorized(ctx.View, accountID, n.NFTokenBrokerFee.Currency, brokerFeeIssuerID); r != ter.TesSUCCESS {
+					if r := checkNFTTrustlineAuthorized(ctx.View, accountID, n.NFTokenBrokerFee.Currency, brokerFeeIssuerID, ctx.Config); r != ter.TesSUCCESS {
 						return r
 					}
 					// Reference: rippled NFTokenAcceptOffer.cpp preclaim lines 176-182
@@ -343,12 +343,12 @@ func (n *NFTokenAcceptOffer) Apply(ctx *tx.ApplyContext) ter.Result {
 		if buyOffer.AmountIOU != nil && ctx.Rules().Enabled(amendment.FeatureFixEnforceNFTokenTrustlineV2) {
 			currency := buyOffer.AmountIOU.Currency
 			issuerID := buyOffer.AmountIOU.Issuer
-			if r := checkNFTTrustlineAuthorized(ctx.View, buyOffer.Owner, currency, issuerID); r != ter.TesSUCCESS {
+			if r := checkNFTTrustlineAuthorized(ctx.View, buyOffer.Owner, currency, issuerID, ctx.Config); r != ter.TesSUCCESS {
 				return r
 			}
 			// Direct buy offer: seller (acceptor) must be authorized + deep freeze check
 			if sellOffer == nil {
-				if r := checkNFTTrustlineAuthorized(ctx.View, accountID, currency, issuerID); r != ter.TesSUCCESS {
+				if r := checkNFTTrustlineAuthorized(ctx.View, accountID, currency, issuerID, ctx.Config); r != ter.TesSUCCESS {
 					return r
 				}
 				// Reference: rippled NFTokenAcceptOffer.cpp preclaim lines 255-261
@@ -429,11 +429,11 @@ func (n *NFTokenAcceptOffer) Apply(ctx *tx.ApplyContext) ter.Result {
 		if sellOffer.AmountIOU != nil && ctx.Rules().Enabled(amendment.FeatureFixEnforceNFTokenTrustlineV2) {
 			currency := sellOffer.AmountIOU.Currency
 			issuerID := sellOffer.AmountIOU.Issuer
-			if r := checkNFTTrustlineAuthorized(ctx.View, sellOffer.Owner, currency, issuerID); r != ter.TesSUCCESS {
+			if r := checkNFTTrustlineAuthorized(ctx.View, sellOffer.Owner, currency, issuerID, ctx.Config); r != ter.TesSUCCESS {
 				return r
 			}
 			if buyOffer == nil {
-				if r := checkNFTTrustlineAuthorized(ctx.View, accountID, currency, issuerID); r != ter.TesSUCCESS {
+				if r := checkNFTTrustlineAuthorized(ctx.View, accountID, currency, issuerID, ctx.Config); r != ter.TesSUCCESS {
 					return r
 				}
 			}
@@ -499,7 +499,7 @@ func (n *NFTokenAcceptOffer) Apply(ctx *tx.ApplyContext) ter.Result {
 			if ctx.Rules().Enabled(amendment.FeatureFixEnforceNFTokenTrustlineV2) {
 				iouIssuerID, err := state.DecodeAccountID(offerAmount.Issuer)
 				if err == nil {
-					if r := checkNFTTrustlineAuthorized(ctx.View, nftMinterID, offerAmount.Currency, iouIssuerID); r != ter.TesSUCCESS {
+					if r := checkNFTTrustlineAuthorized(ctx.View, nftMinterID, offerAmount.Currency, iouIssuerID, ctx.Config); r != ter.TesSUCCESS {
 						return r
 					}
 					// Reference: rippled NFTokenAcceptOffer.cpp preclaim lines 387-390

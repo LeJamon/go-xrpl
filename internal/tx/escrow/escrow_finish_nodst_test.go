@@ -52,7 +52,7 @@ func TestEscrowFinish_DeletedDestination_TecNO_DST(t *testing.T) {
 	escrowBlob, err := state.SerializeEscrow(ownerID, destID, create.Amount, 0,
 		0 /*ownerNode*/, 0 /*destNode*/, true /*hasDestNode*/, 0, false,
 		create.FinishAfter, create.CancelAfter, "",
-		create.GetCommon().SourceTag, create.DestinationTag, nil /*sequence*/)
+		create.GetCommon().SourceTag, create.DestinationTag, nil /*sequence*/, nil, nil)
 	require.NoError(t, err)
 
 	escrowKey := keylet.Escrow(ownerID, offerSeq)

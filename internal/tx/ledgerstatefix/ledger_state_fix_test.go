@@ -3,6 +3,7 @@ package ledgerstatefix
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/amendment"
@@ -177,6 +178,12 @@ func TestBookExchangeRatePreflightRules(t *testing.T) {
 	t.Run("enabled well-formed → nil", func(t *testing.T) {
 		l := NewBookExchangeRateFix("rAdmin", dir)
 		assert.NoError(t, l.PreflightRules(rulesOn))
+	})
+
+	t.Run("zero directory depends on cleanup", func(t *testing.T) {
+		fix := NewBookExchangeRateFix("rAdmin", fmt.Sprintf("%064x", 0))
+		require.NoError(t, fix.PreflightRules(rulesOn))
+		require.ErrorContains(t, fix.PreflightRules(amendment.AllSupportedRules()), "temINVALID")
 	})
 
 	t.Run("enabled missing BookDirectory → temINVALID", func(t *testing.T) {

@@ -182,11 +182,7 @@ func (o *OfferCreate) applyGuts(ctx *tx.ApplyContext, sb, sbCancel *payment.Paym
 		return ter.TesSUCCESS, true // Crossing happened - apply main sandbox
 	}
 
-	// An MPT offer whose quality is zero cannot be represented by a book
-	// directory. It may still cross existing liquidity, but leaving a remainder
-	// at the zero-quality base key would make that remainder permanently
-	// unreachable.
-	if rules := ctx.Rules(); rules != nil && rules.MPTokensV2Enabled() && uRate == 0 {
+	if rules := ctx.Rules(); rules != nil && rules.MPTokensV2Enabled() && !offerRemainderFits(sb, saTakerPays, uRate) {
 		if !crossed {
 			return ter.TecKILLED, false
 		}

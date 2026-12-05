@@ -220,8 +220,8 @@ func (m *ripplePathFindMethod) Handle(ctx *types.RpcContext, params json.RawMess
 	pr := pathfinder.NewPathRequest(srcAccount, dstAccount, dstAmount, sendMax, srcCurrencies, convertAll)
 	pr.SetDomainID(domainID)
 	result := pr.Execute(view)
-	if result.SourceCurrencyOverflow {
-		return nil, rpcInternalInvariantError("ripple_path_find: source currency limit exceeded")
+	if result.Failed {
+		return nil, rpcInternalInvariantError("ripple_path_find: path search failed")
 	}
 
 	response := ripplePathFindResponse{

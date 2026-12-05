@@ -193,6 +193,7 @@ func TestRTAccountsAliasAndCanonicalPrecedence(t *testing.T) {
 func TestAccountHistorySubscribeCapabilityAndValidation(t *testing.T) {
 	t.Run("transaction table gate precedes nested validation", func(t *testing.T) {
 		ws, conn, ctx := newSpecialDispatchHarness(t)
+		ctx.Role = types.RoleAdmin
 		setHistoryServices(ws, ctx, &txTablesOffLedger{newMockLedgerService()}, newHistorySubscriptionProvider())
 		ctx.LoadCost = uint32(resource.FeeReferenceRPC().Cost())
 
@@ -207,6 +208,7 @@ func TestAccountHistorySubscribeCapabilityAndValidation(t *testing.T) {
 
 	t.Run("missing replay provider fails closed", func(t *testing.T) {
 		ws, conn, ctx := newSpecialDispatchHarness(t)
+		ctx.Role = types.RoleAdmin
 		setHistoryServices(ws, ctx, newMockLedgerService(), nil)
 		_, rpcErr := ws.executeSubscribe(conn, ctx, types.WebSocketCommand{
 			Params: json.RawMessage(`{"account_history_tx_stream":{"account":"` + historyAccountA + `"}}`),
@@ -217,6 +219,7 @@ func TestAccountHistorySubscribeCapabilityAndValidation(t *testing.T) {
 
 	t.Run("success sets medium load warning and rejects duplicates", func(t *testing.T) {
 		ws, conn, ctx := newSpecialDispatchHarness(t)
+		ctx.Role = types.RoleAdmin
 		provider := newHistorySubscriptionProvider()
 		setHistoryServices(ws, ctx, newMockLedgerService(), provider)
 		ctx.LoadCost = uint32(resource.FeeReferenceRPC().Cost())
@@ -239,6 +242,7 @@ func TestAccountHistorySubscribeCapabilityAndValidation(t *testing.T) {
 
 	t.Run("bad account is invalidParams after medium charge", func(t *testing.T) {
 		ws, conn, ctx := newSpecialDispatchHarness(t)
+		ctx.Role = types.RoleAdmin
 		setHistoryServices(ws, ctx, newMockLedgerService(), newHistorySubscriptionProvider())
 		ctx.LoadCost = uint32(resource.FeeReferenceRPC().Cost())
 
@@ -253,6 +257,7 @@ func TestAccountHistorySubscribeCapabilityAndValidation(t *testing.T) {
 
 func TestAccountHistoryUnsubscribeModesAndCleanup(t *testing.T) {
 	ws, conn, ctx := newSpecialDispatchHarness(t)
+	ctx.Role = types.RoleAdmin
 	provider := newHistorySubscriptionProvider()
 	setHistoryServices(ws, ctx, newMockLedgerService(), provider)
 
