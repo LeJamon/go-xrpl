@@ -119,6 +119,9 @@ func Flow(
 		default:
 			totalIn = ZeroIOUEitherAmount(sendMax.IOU.Currency, sendMax.IOU.Issuer)
 		}
+		if sendMax.IsNegative() {
+			sendMax = nil
+		}
 	} else {
 		totalIn = ZeroXRPEitherAmount()
 	}
@@ -577,7 +580,7 @@ func limitOut(v *PaymentSandbox, strand Strand, remainingOut EitherAmount, limit
 
 	// A tiny difference could be due to round off
 	// Reference: rippled withinRelativeDistance(out, remainingOut, Number(1, -9))
-	if withinRelativeDistanceAmounts(out, remainingOut, 1e-9) {
+	if withinRelativeDistanceAmounts(qf.math.ctx, out, remainingOut, qf.math.number(1, -9, state.RoundToNearest)) {
 		return remainingOut
 	}
 
@@ -745,7 +748,11 @@ func RippleCalculate(
 	}()
 
 	// Convert paths to strands (offerCrossing=false for payments).
-	strands, strandResult := ToStrands(sandbox, srcAccount, dstAccount, dstAmount, srcAmount, paths, addDefaultPath, false, rcOpts.parentCloseTime)
+	strandSource := srcAmount
+	if srcAmount != nil && srcAmount.IsNegative() && equalTokens(*srcAmount, dstAmount) && GetIssue(*srcAmount).Issuer == srcAccount {
+		strandSource = nil
+	}
+	strands, strandResult := ToStrands(sandbox, srcAccount, dstAccount, dstAmount, strandSource, paths, addDefaultPath, false, rcOpts.parentCloseTime)
 	if strandResult != ter.TesSUCCESS || len(strands) == 0 {
 		if strandResult == ter.TesSUCCESS {
 			strandResult = ter.TecPATH_DRY
@@ -818,6 +825,11 @@ func RippleCalculate(
 				}
 			}
 		}
+	}
+
+	if !result.Out.IsNative && !result.Out.IsMPT {
+		result.Out.IOU.Currency = dstAmount.Currency
+		result.Out.IOU.Issuer = dstAmount.Issuer
 	}
 
 	return RippleCalculateResult{

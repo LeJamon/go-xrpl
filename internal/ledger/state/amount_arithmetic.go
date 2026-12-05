@@ -520,6 +520,50 @@ func divideIOUComponents(numMantissa uint64, numExp int, denMantissa uint64, den
 	return quotient + 5, offset
 }
 
+// DivideByInt divides an amount by an integer using the active Number scale.
+func (c NumberContext) DivideByInt(amount Amount, divisor int64) Amount {
+	if divisor == 0 {
+		panic("division by zero")
+	}
+	if amount.IsZero() {
+		return amount
+	}
+	if amount.isIntegral() {
+		// Integral assets use the same +5 muldiv nudge as rippled's divide,
+		// which makes a half-unit probe useful. Build the intermediate as a
+		// big.Int so a large MPT numerator cannot overflow uint64 before it is
+		// normalized into Number's mantissa range.
+		num, numExp := rateMantissa(amount)
+		den, denExp := rateMantissa(NewXRPAmountFromInt(divisor))
+		q := new(big.Int).Mul(new(big.Int).SetUint64(num), tenTo17)
+		q.Quo(q, new(big.Int).SetUint64(den))
+		exponent := numExp - denExp - 17
+		if c.MPTokensV2Enabled() && q.Cmp(big.NewInt(int64(maxInt64Value-5))) > 0 {
+			q.Quo(q, big.NewInt(10))
+			exponent++
+		}
+		q.Add(q, big.NewInt(5))
+		if exponent <= -20 {
+			return c.ToAmount(c.Int(0), amount, RoundToNearest)
+		}
+		negative := amount.IsNegative() != (divisor < 0)
+		if q.IsUint64() {
+			n := XRPLNumber{
+				negative: negative,
+				mantissa: q.Uint64(),
+				exponent: exponent,
+				scale:    c.Scale(),
+			}
+			return c.ToAmount(n, amount, RoundToNearest)
+		}
+		return c.ToAmount(normalizeFromBig(negative, q, exponent, c.Scale(), RoundToNearest), amount, RoundToNearest)
+	}
+	num, numExp := rateMantissa(amount)
+	den, denExp := rateMantissa(NewXRPAmountFromInt(divisor))
+	negative := amount.IsNegative() != (divisor < 0)
+	return divideIOUWithNumberContext(num, numExp, den, denExp, negative, amount.Currency, amount.Issuer, c)
+}
+
 // divideNoIssueNumber is the Number path of divide(num, den, noIssue()) for an
 // MPT operand, rounded to nearest.
 func divideNoIssueNumber(num, den Amount, ctx NumberContext) (Amount, bool) {

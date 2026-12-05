@@ -260,7 +260,7 @@ func TestMultiplyByDirRateUsesRPCNumberSemantics(t *testing.T) {
 
 	for _, test := range tests {
 		dirRate := tx.NewIssuedAmount(test.rate, -1, "", "")
-		got, ok := multiplyByDirRate(tx.NewXRPAmount(test.getsFunded), dirRate, prototype).MPTRaw()
+		got, ok := multiplyBookAmount(tx.NewXRPAmount(test.getsFunded), dirRate, prototype).MPTRaw()
 		require.True(t, ok)
 		require.Equalf(t, test.want, got, "%s", test.name)
 	}
@@ -272,9 +272,23 @@ func TestMultiplyByDirRatePreservesLargeMPTPrecision(t *testing.T) {
 	prototype := state.NewMPTAmountWithIssuanceID(0, "", issuanceID)
 	dirRate := tx.NewIssuedAmount(1, 0, "", "")
 
-	got, ok := multiplyByDirRate(amount, dirRate, prototype).MPTRaw()
+	got, ok := multiplyBookAmount(amount, dirRate, prototype).MPTRaw()
 	require.True(t, ok)
 	require.Equal(t, int64(math.MaxInt64), got)
+}
+
+func TestMultiplyBookAmountXRPBoundary(t *testing.T) {
+	const issuanceID = "00000004AE123A8556F3CF91154711376AFB0F894F832B3D"
+	const limit = int64(state.MaxNativeDrops)
+	rate := tx.NewIssuedAmount(1, 0, "", "")
+	xrp := tx.NewXRPAmount(0)
+	atLimit := state.NewMPTAmountWithIssuanceID(limit, "", issuanceID)
+	require.Equal(t, limit, multiplyBookAmount(atLimit, rate, xrp).Drops())
+
+	aboveLimit := state.NewMPTAmountWithIssuanceID(limit+1, "", issuanceID)
+	require.PanicsWithValue(t, "Native currency amount out of range", func() {
+		multiplyBookAmount(aboveLimit, rate, xrp)
+	})
 }
 
 func TestNewDirRateUsesRPCNumberSemantics(t *testing.T) {
