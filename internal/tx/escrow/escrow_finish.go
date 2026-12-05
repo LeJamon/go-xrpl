@@ -101,18 +101,17 @@ func (e *EscrowFinish) CheckExtraFeatures(rules *amendment.Rules) error {
 	return nil
 }
 
-// PreflightSigValidated runs the CredentialIDs shape check (empty / >8 /
-// duplicate → temMALFORMED). rippled runs credentials::checkFields in
-// preflightSigValidated, AFTER the signature is verified, so a mis-signed
-// EscrowFinish surfaces temINVALID rather than this temMALFORMED.
-// Under fixCleanup3_5_0 a malformed Condition is rejected first. Rippled only
-// parses the condition after the fulfillment check fails, which a malformed
-// condition always does, so checking its format alone is equivalent.
-// Reference: rippled Escrow.cpp EscrowFinish::preflightSigValidated.
 func (e *EscrowFinish) PreflightSigValidated(rules *amendment.Rules) error {
-	if e.Condition != nil && e.Fulfillment != nil && rules.Enabled(amendment.FeatureFixCleanup3_5_0) {
+	if e.Condition != nil && e.Fulfillment != nil && rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_5_0) {
 		if err := ValidateConditionFormat(*e.Condition); err != nil {
 			return ter.Errorf(ter.TemMALFORMED, "malformed condition: %v", err)
+		}
+		fulfillment, err := hex.DecodeString(*e.Fulfillment)
+		if err != nil {
+			return ter.Errorf(ter.TemMALFORMED, "invalid fulfillment encoding")
+		}
+		if _, _, _, err := parseFulfillment(fulfillment); err != nil {
+			return ter.Errorf(ter.TemMALFORMED, "malformed fulfillment: %v", err)
 		}
 	}
 	present := e.CredentialIDs != nil || e.HasField("CredentialIDs")

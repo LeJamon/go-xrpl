@@ -1101,7 +1101,7 @@ func TestEscrow_CryptoConditions(t *testing.T) {
 				Fulfillment(escrow.TestCondition1()).
 				Fee(150 * env.BaseFee()).
 				Build())
-		require.Equal(t, "tecCRYPTOCONDITION_ERROR", result.Code)
+		require.Equal(t, malformedConditionCode(env), result.Code)
 		require.Equal(t, uint32(1), env.OwnerCount(alice))
 
 		// Wrong fulfillment (fb2 instead of fb1)
@@ -1134,7 +1134,7 @@ func TestEscrow_CryptoConditions(t *testing.T) {
 					Fulfillment(fulfillment).
 					Fee(150 * env.BaseFee()).
 					Build())
-			require.Equal(t, "tecCRYPTOCONDITION_ERROR", result.Code)
+			require.Equal(t, malformedConditionCode(env), result.Code)
 			require.True(t, env.LedgerEntryExists(keylet.Escrow(alice.ID, seq)))
 			require.Equal(t, uint32(1), env.OwnerCount(alice))
 		}
@@ -1459,35 +1459,35 @@ func TestEscrow_CryptoConditions(t *testing.T) {
 		result = env.Submit(
 			escrow.EscrowFinish(bob, alice, seq).
 				Condition(cv[1 : cs-1]).Fulfillment(fv[0:fs]).Fee(150 * env.BaseFee()).Build())
-		require.Equal(t, "tecCRYPTOCONDITION_ERROR", result.Code)
+		require.Equal(t, malformedConditionCode(env), result.Code)
 		result = env.Submit(
 			escrow.EscrowFinish(bob, alice, seq).
 				Condition(cv[1 : cs-1]).Fulfillment(fv[0 : fs-1]).Fee(150 * env.BaseFee()).Build())
-		require.Equal(t, "tecCRYPTOCONDITION_ERROR", result.Code)
+		require.Equal(t, malformedConditionCode(env), result.Code)
 		result = env.Submit(
 			escrow.EscrowFinish(bob, alice, seq).
 				Condition(cv[1 : cs-1]).Fulfillment(fv[0 : fs-2]).Fee(150 * env.BaseFee()).Build())
-		require.Equal(t, "tecCRYPTOCONDITION_ERROR", result.Code)
+		require.Equal(t, malformedConditionCode(env), result.Code)
 		result = env.Submit(
 			escrow.EscrowFinish(bob, alice, seq).
 				Condition(cv[1 : cs-1]).Fulfillment(fv[1:fs]).Fee(150 * env.BaseFee()).Build())
-		require.Equal(t, "tecCRYPTOCONDITION_ERROR", result.Code)
+		require.Equal(t, malformedConditionCode(env), result.Code)
 		result = env.Submit(
 			escrow.EscrowFinish(bob, alice, seq).
 				Condition(cv[1 : cs-1]).Fulfillment(fv[1 : fs-2]).Fee(150 * env.BaseFee()).Build())
-		require.Equal(t, "tecCRYPTOCONDITION_ERROR", result.Code)
+		require.Equal(t, malformedConditionCode(env), result.Code)
 		result = env.Submit(
 			escrow.EscrowFinish(bob, alice, seq).
 				Condition(cv[1 : cs-1]).Fulfillment(fv[1 : fs-2]).Fee(150 * env.BaseFee()).Build())
-		require.Equal(t, "tecCRYPTOCONDITION_ERROR", result.Code)
+		require.Equal(t, malformedConditionCode(env), result.Code)
 		result = env.Submit(
 			escrow.EscrowFinish(bob, alice, seq).
 				Condition(cv[1 : cs-1]).Fulfillment(fv[2:fs]).Fee(150 * env.BaseFee()).Build())
-		require.Equal(t, "tecCRYPTOCONDITION_ERROR", result.Code)
+		require.Equal(t, malformedConditionCode(env), result.Code)
 		result = env.Submit(
 			escrow.EscrowFinish(bob, alice, seq).
 				Condition(cv[1 : cs-1]).Fulfillment(fv[2 : fs-1]).Fee(150 * env.BaseFee()).Build())
-		require.Equal(t, "tecCRYPTOCONDITION_ERROR", result.Code)
+		require.Equal(t, malformedConditionCode(env), result.Code)
 
 		// Now try the correct one
 		result = env.Submit(
@@ -1539,7 +1539,7 @@ func TestEscrow_CryptoConditions(t *testing.T) {
 				Fulfillment([]byte{}).
 				Fee(150 * env.BaseFee()).
 				Build())
-		require.Equal(t, "tecCRYPTOCONDITION_ERROR", result.Code)
+		require.Equal(t, malformedConditionCode(env), result.Code)
 
 		result = env.Submit(
 			escrow.EscrowFinish(bob, alice, seq).
@@ -1646,7 +1646,7 @@ func TestEscrow_FinishMalformedCondition(t *testing.T) {
 		{"empty condition and fulfillment", []byte{}, []byte{}, "temMALFORMED"},
 		{"empty condition", []byte{}, escrow.TestFulfillment1(), "temMALFORMED"},
 		{"valid condition, wrong fulfillment", escrow.TestCondition1(), escrow.TestFulfillmentWrong(), "tecCRYPTOCONDITION_ERROR"},
-		{"valid condition, empty fulfillment", escrow.TestCondition1(), []byte{}, "tecCRYPTOCONDITION_ERROR"},
+		{"valid condition, empty fulfillment", escrow.TestCondition1(), []byte{}, "temMALFORMED"},
 	}
 	for _, fixed := range []bool{false, true} {
 		for _, c := range cases {
