@@ -115,6 +115,12 @@ func offerDivRoundStrictWithNumberContext(
 		}
 		return tx.NewIssuedAmount(0, -100, currency, issuer)
 	}
+	if numberContext.MPTokensV2Enabled() && (num.IsMPT() || den.IsMPT()) {
+		if native {
+			return tx.NewXRPAmount(state.DivRoundNativeStrictWithNumberContext(num, den, numberContext, roundUp))
+		}
+		return state.DivRoundStrictWithNumberContext(num, den, currency, issuer, numberContext, roundUp)
+	}
 	numVal, numOff := state.PrepareMulDivOperand(num)
 	denVal, denOff := state.PrepareMulDivOperand(den)
 	resultNegative := num.IsNegative() != den.IsNegative()
@@ -171,6 +177,12 @@ func offerMulRoundWithNumberContext(
 			return tx.NewXRPAmount(0)
 		}
 		return tx.NewIssuedAmount(0, -100, currency, issuer)
+	}
+	if numberContext.MPTokensV2Enabled() && (v1.IsMPT() || v2.IsMPT()) {
+		if native {
+			return tx.NewXRPAmount(state.MulRoundNativeWithNumberContext(v1, v2, numberContext, roundUp))
+		}
+		return state.MulRoundWithNumberContext(v1, v2, currency, issuer, numberContext, roundUp)
 	}
 	value1, offset1 := state.PrepareMulDivOperand(v1)
 	value2, offset2 := state.PrepareMulDivOperand(v2)
