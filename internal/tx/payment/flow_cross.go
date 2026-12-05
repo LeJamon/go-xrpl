@@ -125,65 +125,18 @@ func FlowCross(
 		}
 	}
 
-	sendMax := ToEitherAmount(takerGets)
-
-	if takerGets.IsMPT() {
-		if id, ok := decodeMPTID(takerGets.MPTIssuanceID()); ok && takerAccount != mptutil.Issuer(id) {
-			transferRate := mptutil.TransferRate(view, id)
-			if transferRate != QualityOne {
-				rateAmt := rateAsAmount(transferRate)
-				sendMax = NewMPTEitherAmount(
-					state.MulRoundMPTWithNumberContext(takerGets, rateAmt, numberContext, true),
-					id,
-				)
-			}
-		}
-	} else if !takerGets.IsNative() {
-		issuerID, err := state.DecodeAccountID(takerGets.Issuer)
-		if err == nil && takerAccount != issuerID {
-			transferRate := tx.GetTransferRateByID(view, issuerID)
-			if transferRate != QualityOne {
-				// Reference: rippled CreateOffer.cpp line 348-352:
-				//   sendMax = multiplyRound(takerAmount.in, gatewayXferRate, takerAmount.in.issue(), true)
-				// multiplyRound calls mulRound(amount, as_amount(rate), issue, roundUp)
-				// as_amount(Rate) = STAmount(noIssue(), rate.value, -9, false)
-				// This uses STAmount multiply (muldiv/10^14) NOT IOUAmount::mulRatio
-				rateAmt := rateAsAmount(transferRate)
-				result := state.MulRoundWithNumberContext(
-					sendMax.IOU,
-					rateAmt,
-					takerGets.Currency,
-					takerGets.Issuer,
-					numberContext,
-					true,
-				)
-				sendMax = NewIOUEitherAmount(result)
-			}
+	rate := uint32(QualityOne)
+	issue := GetIssue(takerGets)
+	if !issue.IsXRP() && takerAccount != issue.Issuer {
+		if issue.IsMPT {
+			rate = mptutil.TransferRate(sandbox, issue.MPTID)
+		} else {
+			rate = tx.GetTransferRateByID(sandbox, issue.Issuer)
 		}
 	}
-
-	// Calculate quality limit for offer crossing BEFORE capping sendMax to balance
-	// AND before modifying deliver for tfSell.
-	// Reference: rippled CreateOffer.cpp:
-	//   Line 342-353: sendMax = takerAmount.in (+ transfer rate)
-	//   Line 358: Quality threshold{takerAmount.out, sendMax};  // ORIGINAL amounts
-	//   Line 362-364: if passive, ++threshold
-	//   Line 367-368: if (sendMax > inStartBalance) sendMax = inStartBalance  // cap AFTER
-	//   Line 382-401: if (tfSell) deliver = MAX  // AFTER threshold
-	takerQuality := QualityFromAmountsWithNumberContext(sendMax, deliver, numberContext)
-
-	// For passive offers, increment the quality threshold so we only cross
-	// against offers with STRICTLY better quality (not equal)
-	// Reference: rippled CreateOffer.cpp lines 362-364
-	if params.Passive {
-		takerQuality = takerQuality.Increment()
-	}
-
-	// Now cap sendMax to available balance (AFTER threshold calculation)
-	// Reference: rippled CreateOffer.cpp lines 367-368
-	availableBalance := ToEitherAmount(inStartBalance)
-	if sendMax.Compare(availableBalance) > 0 {
-		sendMax = availableBalance
+	sendMax, takerQuality, ok := offerCrossingLimit(takerGets, deliver, ToEitherAmount(inStartBalance), rate, params.Passive, numberContext)
+	if !ok {
+		return FlowCrossResult{Result: ter.TecINTERNAL, Sandbox: sandbox}
 	}
 
 	// With tfSell, override deliver to MAX AFTER threshold and sendMax cap.
@@ -317,38 +270,14 @@ func FlowCross(
 	takerPaidGross := result.In
 	takerPaidNet := result.In
 
-	if takerGets.IsMPT() {
-		if id, ok := decodeMPTID(takerGets.MPTIssuanceID()); ok && takerAccount != mptutil.Issuer(id) {
-			transferRate := mptutil.TransferRate(view, id)
-			if transferRate != QualityOne && transferRate > 0 {
-				rateAmt := rateAsAmount(transferRate)
-				takerPaidNet = NewMPTEitherAmount(
-					state.DivRoundMPTWithNumberContext(
-						FromEitherAmount(result.In),
-						rateAmt,
-						numberContext,
-						true,
-					),
-					id,
-				)
-			}
-		}
-	} else if !takerGets.IsNative() {
-		issuerID, err := state.DecodeAccountID(takerGets.Issuer)
-		if err == nil && takerAccount != issuerID {
-			transferRate := tx.GetTransferRateByID(view, issuerID)
-			if transferRate != QualityOne && transferRate > 0 {
-				rateAmt := rateAsAmount(transferRate)
-				netResult := state.DivRoundWithNumberContext(
-					result.In.IOU,
-					rateAmt,
-					takerGets.Currency,
-					takerGets.Issuer,
-					numberContext,
-					true,
-				)
-				takerPaidNet = NewIOUEitherAmount(netResult)
-			}
+	if rate != QualityOne {
+		rateAmt := rateAsAmount(rate)
+		if issue.IsMPT {
+			net := state.DivRoundMPTWithNumberContext(FromEitherAmount(result.In), rateAmt, numberContext, true)
+			takerPaidNet = NewMPTEitherAmount(net, issue.MPTID)
+		} else {
+			net := state.DivRoundWithNumberContext(result.In.IOU, rateAmt, takerGets.Currency, takerGets.Issuer, numberContext, true)
+			takerPaidNet = NewIOUEitherAmount(net)
 		}
 	}
 
@@ -459,6 +388,66 @@ func accountFundsForCross(view *PaymentSandbox, accountID [20]byte, amount tx.Am
 		funds = 0
 	}
 	return state.NewMPTAmountWithIssuanceID(funds, amount.Issuer, amount.MPTIssuanceID()), ter.TesSUCCESS
+}
+
+// offerCrossingLimit prices the full offer before limiting the spend to the
+// taker's balance. A transfer fee can overflow the input asset even when the
+// corresponding price is representable.
+func offerCrossingLimit(input tx.Amount, output, balance EitherAmount, rate uint32, passive bool, ctx state.NumberContext) (EitherAmount, Quality, bool) {
+	sendMax := ToEitherAmount(input)
+	thresholdInput := sendMax
+	var adjusted *Quality
+	if rate != QualityOne {
+		gross, ok := grossOfferInput(input, rate, ctx)
+		switch {
+		case ok:
+			sendMax = gross
+			thresholdInput = gross
+		case input.IsMPT() && ctx.MPTokensV2Enabled():
+			sendMax = balance
+			value := ctx.IssuedAmount(input.Mantissa(), 0, "", "", state.RoundToNearest)
+			thresholdInput = NewIOUEitherAmount(state.MulRoundWithNumberContext(value, rateAsAmount(rate), "", "", ctx, true))
+		case !input.IsMPT() && ctx.FixCleanup3_5_0Enabled():
+			sendMax = balance
+			own := QualityFromAmountsWithNumberContext(thresholdInput, output, ctx)
+			if own.Value != 0 {
+				if price, fits := grossOfferInput(own.Rate(), rate, ctx); fits {
+					q := Quality{Value: uint64(price.IOU.Exponent()+100)<<56 | uint64(price.IOU.Mantissa())}
+					adjusted = &q
+				}
+			}
+		default:
+			return EitherAmount{}, Quality{}, false
+		}
+	}
+	var threshold Quality
+	if adjusted != nil {
+		threshold = *adjusted
+	} else {
+		threshold = QualityFromAmountsWithNumberContext(thresholdInput, output, ctx)
+	}
+	if passive && !(ctx.FixCleanup3_5_0Enabled() && threshold.Value == 0) {
+		threshold = threshold.Increment()
+	}
+	return sendMax.Min(balance), threshold, true
+}
+
+func grossOfferInput(input tx.Amount, rate uint32, ctx state.NumberContext) (gross EitherAmount, ok bool) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if !isPaymentFlowArithmeticPanic(recovered) || !isAmountOverflowPanic(recovered) {
+				panic(recovered)
+			}
+			gross, ok = EitherAmount{}, false
+		}
+	}()
+	q := rateAsAmount(rate)
+	if input.IsMPT() {
+		amount := state.MulRoundMPTWithNumberContext(input, q, ctx, true)
+		return NewMPTEitherAmount(amount, GetIssue(input).MPTID), true
+	}
+	amount := state.MulRoundWithNumberContext(input, q, input.Currency, input.Issuer, ctx, true)
+	return NewIOUEitherAmount(amount), true
 }
 
 // rateAsAmount converts a uint32 transfer rate to an Amount, matching rippled's
