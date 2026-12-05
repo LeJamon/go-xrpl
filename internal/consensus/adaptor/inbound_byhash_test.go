@@ -49,7 +49,7 @@ func TestHandleNodeReply_AcceptsByHashStateNodes(t *testing.T) {
 
 	r := newTestRouter(nil, newTestAdaptor(t), make(chan *peermanagement.InboundMessage, 1))
 	armFetchAcquisition(r)
-	var requested [][32]byte
+	requested := make([][32]byte, 0, len(valid)-1)
 	for _, n := range valid[1:] {
 		requested = append(requested, n.Hash)
 	}
