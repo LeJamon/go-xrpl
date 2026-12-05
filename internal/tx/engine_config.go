@@ -403,6 +403,7 @@ func currentTransactionFields(tx Transaction) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	tx.GetCommon().restoreArrayFields(txMap)
 	PopulateRequiredWireFields(txMap, tx.GetCommon())
 	return txMap, nil
 }

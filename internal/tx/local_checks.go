@@ -9,6 +9,7 @@ import (
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
 	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // MaxSerializedMemosSize is the maximum serialized length of a transaction's
@@ -51,7 +52,7 @@ func TransactionLocalChecksFailureReason(transaction Transaction) string {
 		return reason
 	}
 
-	fields, err := transaction.Flatten()
+	fields, err := currentTransactionFields(transaction)
 	if err != nil {
 		return err.Error()
 	}
@@ -81,7 +82,7 @@ func TransactionLocalChecksFailureReason(transaction Transaction) string {
 		}
 	}
 
-	return ""
+	return pathLocalChecksFailureReason(fields)
 }
 
 // TransactionMapLocalChecksFailureReason applies local-submission checks to a
@@ -97,6 +98,29 @@ func TransactionMapLocalChecksFailureReason(txType Type, fields map[string]any) 
 	}
 	if txType == TypeBatch {
 		return batchMapLocalChecksFailureReason(fields)
+	}
+	return pathLocalChecksFailureReason(fields)
+}
+
+func CanonicalPathStep(account, currency, issuer, mpt string) bool {
+	return currency != "" || mpt != "" || (account != "" && account != protocol.ZeroAccount) ||
+		(issuer != "" && issuer != protocol.ZeroAccount)
+}
+
+func pathLocalChecksFailureReason(fields map[string]any) string {
+	paths, _ := fields["Paths"].([]any)
+	for _, path := range paths {
+		steps, _ := path.([]any)
+		for _, value := range steps {
+			step, _ := value.(map[string]any)
+			account, _ := step["account"].(string)
+			currency, _ := step["currency"].(string)
+			issuer, _ := step["issuer"].(string)
+			mpt, _ := step["mpt_issuance_id"].(string)
+			if !CanonicalPathStep(account, currency, issuer, mpt) {
+				return "A path element is not canonical."
+			}
+		}
 	}
 	return ""
 }
@@ -191,7 +215,15 @@ func localChecksMemosFromMap(memos any) string {
 		return "The MemoType, MemoData and MemoFormat fields may only contain hex-encoded data."
 	}
 	for _, wrapper := range entries {
-		memo := wrapper["Memo"]
+		memo, ok := wrapper["Memo"]
+		if !ok {
+			return "A memo array may contain only Memo objects."
+		}
+		for name := range memo {
+			if name != "MemoType" && name != "MemoData" && name != "MemoFormat" {
+				return "A memo may contain only MemoType, MemoData or MemoFormat fields."
+			}
+		}
 		for _, name := range []string{"MemoType", "MemoData", "MemoFormat"} {
 			value, present := memo[name]
 			if !present {
@@ -214,6 +246,9 @@ func localChecksMemosFromMap(memos any) string {
 }
 
 func transactionFieldsLocalChecksFailureReason(txType Type, fields map[string]any) string {
+	if reason := arrayElementsFailure(fields); reason != "" {
+		return reason
+	}
 	if hasDefaultAccountField(fields) {
 		return "An account field is invalid."
 	}

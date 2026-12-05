@@ -313,6 +313,10 @@ func (b *Batch) InnerTxCount() int {
 
 // InnerTransactions implements tx.BatchOuter.
 // Reference: rippled Batch.cpp:303-312.
+func (b *Batch) AllOrNothing() bool {
+	return b.GetFlags()&BatchFlagAllOrNothing != 0
+}
+
 func (b *Batch) InnerTransactions() []tx.Transaction {
 	txns := make([]tx.Transaction, len(b.RawTransactions))
 	for i, rt := range b.RawTransactions {
@@ -578,7 +582,7 @@ func (b *Batch) Validate() error {
 // PreflightSigValidated checks exact signer coverage only after all cryptographic
 // signatures have passed, matching Batch::preflightSigValidated.
 func (b *Batch) PreflightSigValidated(rules *amendment.Rules) error {
-	return b.validateBatchSigners(b.requiredBatchSigners())
+	return b.validateBatchSigners(b.requiredBatchSigners(), rules)
 }
 
 // Inner transactions are flattened to STObject maps via their own Flatten() methods.

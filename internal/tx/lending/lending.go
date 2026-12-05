@@ -380,7 +380,9 @@ func (l *LoanSet) PreflightWithFlags(rules *amendment.Rules, flags tx.ApplyFlags
 		return ter.Errorf(ter.TemBAD_SIGNER, "LoanSet requires a CounterpartySignature")
 	}
 	if counterSig != nil {
-		if err := tx.CheckSigningPubKey(counterSig.SigningPubKey); err != nil {
+		innerEmpty := l.GetFlags()&tx.TfInnerBatchTxn == 0 && counterSig.HasField("SigningPubKey") &&
+			(counterSig.HasField("Signers") || counterSig.Signers != nil)
+		if err := tx.CheckSigningKeys(counterSig.SigningPubKey, counterSig.Signers, innerEmpty, rules); err != nil {
 			return err
 		}
 	}
@@ -406,6 +408,10 @@ func (l *LoanSet) PreflightWithFlags(rules *amendment.Rules, flags tx.ApplyFlags
 		!validRangeU32(l.CloseInterestRate, protocol.MaxCloseInterestRate) ||
 		!validRangeU32(l.OverpaymentInterestRate, protocol.MaxOverpaymentInterestRate) {
 		return ter.Errorf(ter.TemINVALID, "rate out of range")
+	}
+	if rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_5_0) && l.GetFlags()&TfLoanOverpayment != 0 &&
+		valOr(l.OverpaymentInterestRate, 0)+valOr(l.OverpaymentFee, 0) >= protocol.TenthBipsPerUnity {
+		return ter.Errorf(ter.TemINVALID, "combined overpayment interest and fee must be below 100%%")
 	}
 	if l.PaymentTotal != nil && *l.PaymentTotal == 0 {
 		return ter.Errorf(ter.TemINVALID, "PaymentTotal must be positive")

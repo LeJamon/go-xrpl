@@ -105,11 +105,11 @@ func parsePublicKey(pubKey string) (pubKeyHex string, err error) {
 	}()
 
 	pubKeyBytes, decodeErr := addresscodec.DecodeAccountPublicKey(pubKey)
-	if decodeErr == nil && crypto.PublicKeyType(pubKeyBytes) != crypto.KeyTypeUnknown {
+	if decodeErr == nil && crypto.PublicKeyType(pubKeyBytes) != crypto.KeyTypeUnknown && !crypto.WeakEd25519Key(pubKeyBytes) {
 		return strings.ToUpper(hex.EncodeToString(pubKeyBytes)), nil
 	}
 	pubKeyBytes, hexErr := decodeChannelHex(pubKey)
-	if hexErr == nil && crypto.PublicKeyType(pubKeyBytes) != crypto.KeyTypeUnknown {
+	if hexErr == nil && crypto.PublicKeyType(pubKeyBytes) != crypto.KeyTypeUnknown && !crypto.WeakEd25519Key(pubKeyBytes) {
 		return strings.ToUpper(hex.EncodeToString(pubKeyBytes)), nil
 	}
 

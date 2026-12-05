@@ -3,7 +3,9 @@ package tx
 import (
 	"encoding/hex"
 
+	"github.com/LeJamon/go-xrpl/amendment"
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
+	"github.com/LeJamon/go-xrpl/crypto"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 )
@@ -67,12 +69,31 @@ func IsValidPublicKey(key []byte) bool {
 	return key[0] == 0xED || key[0] == 0x02 || key[0] == 0x03
 }
 
-func CheckSigningPubKey(key string) error {
+func ValidPublicKeyForRules(key []byte, rules *amendment.Rules) bool {
+	return IsValidPublicKey(key) && (rules == nil || !rules.Enabled(amendment.FeatureFixCleanup3_5_0) || !crypto.WeakEd25519Key(key))
+}
+
+func CheckSigningKeys(key string, signers []SignerWrapper, innerEmptyKeyWithSigners bool, rules *amendment.Rules) error {
+	if innerEmptyKeyWithSigners && key == "" && rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_5_0) {
+		return ter.Errorf(ter.TemBAD_SIGNATURE, "multisigned object contains an empty SigningPubKey")
+	}
+	if err := checkSigningKey(key, rules); err != nil {
+		return err
+	}
+	for _, signer := range signers {
+		if err := checkSigningKey(signer.Signer.SigningPubKey, rules); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkSigningKey(key string, rules *amendment.Rules) error {
 	if key == "" {
 		return nil
 	}
 	decoded, err := hex.DecodeString(key)
-	if err != nil || !IsValidPublicKey(decoded) {
+	if err != nil || !ValidPublicKeyForRules(decoded, rules) {
 		return ter.Errorf(ter.TemBAD_SIGNATURE, "invalid SigningPubKey")
 	}
 	return nil
@@ -90,10 +111,7 @@ func CheckSimulateKeys(key *string, signature string, signers []SignerWrapper, h
 			return ter.Errorf(ter.TemINVALID, "simulation requires an empty signer TxnSignature")
 		}
 	}
-	if key == nil {
-		return ter.Errorf(ter.TefEXCEPTION, "missing SigningPubKey on multisigned simulation")
-	}
-	if *key != "" {
+	if key != nil && *key != "" {
 		return ter.Errorf(ter.TemINVALID, "cannot combine SigningPubKey and Signers")
 	}
 	return nil

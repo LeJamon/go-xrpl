@@ -94,8 +94,8 @@ func TestLoanSetCounterpartySignaturePreflight(t *testing.T) {
 			{Signer: txcore.Signer{Account: precedenceGenesisAddr, SigningPubKey: key, TxnSignature: "AB"}},
 		}}, "1", false, ter.TesSUCCESS, ter.TemINVALID},
 		{"signing key with present Signers", mixed, "1", false, ter.TesSUCCESS, ter.TemINVALID},
-		{"absent key with present Signers", absentKey, "1", false, ter.TesSUCCESS, ter.TefEXCEPTION},
-		{"empty key with present Signers", emptyKey, "1", false, ter.TesSUCCESS, ter.TesSUCCESS},
+		{"absent key with present Signers", absentKey, "1", false, ter.TesSUCCESS, ter.TesSUCCESS},
+		{"empty key with present Signers", emptyKey, "1", false, ter.TemBAD_SIGNATURE, ter.TemBAD_SIGNATURE},
 		{"simulation finishes before broker ID", &txcore.CounterpartySignature{}, "1", true, ter.TemINVALID, ter.TesSUCCESS},
 	}
 	for _, tc := range tests {

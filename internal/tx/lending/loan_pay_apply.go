@@ -82,7 +82,7 @@ func (l *LoanPay) CalculateBaseFee(view tx.ReadOnlyLedgerView, config tx.EngineC
 		return normal, nil
 	}
 	loanID, ok := hashBytes(l.LoanID)
-	if !ok {
+	if !ok || loanID == [32]byte{} {
 		return normal, nil
 	}
 	loan, err := readLoan(view, keylet.LoanByID(loanID))

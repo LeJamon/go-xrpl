@@ -475,7 +475,8 @@ type Common struct {
 	SponsorFlags     *uint32           `json:"SponsorFlags,omitempty"`
 	SponsorSignature *SponsorSignature `json:"SponsorSignature,omitempty"`
 
-	rawBytes []byte
+	rawBytes          []byte
+	legacyArrayFields map[string]legacyArrayField
 
 	// PresentFields tracks which fields were present in the original parsed data.
 	// This is used to distinguish between a field being absent vs explicitly set to empty.

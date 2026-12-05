@@ -66,6 +66,11 @@ func (e *Engine) preclaimWithCause(tx txcore.Transaction, txHash [32]byte) (resu
 	if result := e.checkSeqProxy(common, accountID, account); result != ter.TesSUCCESS {
 		return result, nil
 	}
+	if tx.TxType() == txcore.TypeBatch && e.config.IsViewOpen() && e.rules().Enabled(amendment.FeatureFixCleanup3_5_0) {
+		if result, err := e.checkBatchInnerSequences(tx); result != ter.TesSUCCESS {
+			return result, err
+		}
+	}
 	if result := e.checkPriorTxAndLastLedger(common, account, txHash); result != ter.TesSUCCESS {
 		return result, nil
 	}
@@ -185,6 +190,36 @@ func (e *Engine) preclaimInnerWithCause(tx txcore.Transaction, txHash [32]byte) 
 			return withError.PreclaimWithError(preclaimView, e.config)
 		}
 		return preclaimer.Preclaim(preclaimView, e.config), nil
+	}
+	return ter.TesSUCCESS, nil
+}
+
+func (e *Engine) checkBatchInnerSequences(tx txcore.Transaction) (ter.Result, error) {
+	batch, ok := tx.(interface {
+		AllOrNothing() bool
+		InnerTransactions() []txcore.Transaction
+	})
+	if !ok || !batch.AllOrNothing() {
+		return ter.TesSUCCESS, nil
+	}
+	outer := tx.GetCommon()
+	for _, inner := range batch.InnerTransactions() {
+		common := inner.GetCommon()
+		if common.Account == outer.Account && common.SeqProxy() == outer.SeqProxy() {
+			if common.TicketSequence != nil {
+				return ter.TefNO_TICKET, nil
+			}
+			return ter.TefPAST_SEQ, nil
+		}
+		id, account, result, err := e.preclaimLoadAccount(common)
+		if err != nil {
+			return ter.TefEXCEPTION, err
+		}
+		if result == ter.TesSUCCESS {
+			if r := e.checkSeqProxy(common, id, account); r.IsTef() {
+				return r, nil
+			}
+		}
 	}
 	return ter.TesSUCCESS, nil
 }
