@@ -27,7 +27,7 @@ func TestCheckedAmountAdditionOracle(t *testing.T) {
 		}
 	}
 	require.NoError(t, json.Unmarshal(raw, &fixture))
-	require.Equal(t, rippled.Pin.Commit, fixture.Commit)
+	require.Equal(t, rippled.Pin.Prior.Commit, fixture.Commit)
 	id := [24]byte{1}
 	for _, asset := range []struct {
 		name string

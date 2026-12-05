@@ -20,14 +20,11 @@ import (
 )
 
 // These fixtures are generated independently from the pinned rippled source
-// macros; see testdata/server_definitions_final_oracle.py. The final fixture
-// stays tied to the pinned release for the oracle checks, and go-xrpl's
-// document matches the staged 3.5.0-rc1 one.
+// macros; see testdata/server_definitions_final_oracle.py. The fixture stays
+// tied to the pinned release for the oracle and response parity checks.
 var (
 	//go:embed testdata/server_definitions_final_hashes.json
 	serverDefinitionsFinalHashFixture []byte
-	//go:embed testdata/server_definitions_rc1_hashes.json
-	serverDefinitionsRC1HashFixture []byte
 )
 
 type serverDefinitionsSectionFixture struct {
@@ -313,9 +310,7 @@ func TestServerDefinitionsHash(t *testing.T) {
 	hash, ok := resp["hash"].(string)
 	require.True(t, ok, "response should contain a string hash")
 	require.Len(t, hash, 64, "hash should be a 256-bit hex string")
-	// Pinned to the staged 3.5.0-rc1 ServerDefinitions document and its
-	// compact Json::FastWriter serialization.
-	assert.Equal(t, "E4538EC5BCAC8A5811C7DB7311A426E108C6545E7481652DE8F2A8FDC7425191", hash)
+	assert.Equal(t, rippled.Pin.DefinitionsHash, hash)
 
 	t.Run("matching hash short-circuits", func(t *testing.T) {
 		params, err := json.Marshal(map[string]any{"hash": hash})
@@ -380,14 +375,12 @@ func TestServerDefinitionsHash(t *testing.T) {
 // The section checks make omissions in formats, flags, or type tables visible
 // even when the complete-document hash is accidentally updated.
 func TestServerDefinitionsMatchesSourceFixture(t *testing.T) {
-	fixture := loadServerDefinitionsHashFixture(t, serverDefinitionsRC1HashFixture)
-	assert.Equal(t, "XRPLF/rippled", fixture.Oracle.Repository)
-	assert.Equal(t, "3.5.0-rc1", fixture.Oracle.Tag)
-	assert.Equal(t, "3608433514e6b622da7454ff4b8890d75e672e31", fixture.Oracle.Commit)
-	assert.Equal(t,
-		"E4538EC5BCAC8A5811C7DB7311A426E108C6545E7481652DE8F2A8FDC7425191",
-		fixture.FullDocumentSHA512Half,
-	)
+	fixture := loadServerDefinitionsHashFixture(t, serverDefinitionsFinalHashFixture)
+	assert.Equal(t, rippled.Pin.Repository, fixture.Oracle.Repository)
+	assert.Equal(t, rippled.Pin.Tag, fixture.Oracle.Tag)
+	assert.Equal(t, rippled.Pin.Commit, fixture.Oracle.Commit)
+	assert.Equal(t, rippled.Pin.DefinitionsHash, fixture.FullDocumentSHA512Half)
+	assert.Equal(t, rippled.Pin.DefinitionsBytes, fixture.FullDocumentBytes)
 
 	result, rpcErr := (&handlers.ServerDefinitionsMethod{}).Handle(&types.RpcContext{
 		Context: context.Background(), Role: types.RoleGuest, ApiVersion: types.ApiVersion1,
@@ -434,32 +427,6 @@ func TestServerDefinitionsMatchesSourceFixture(t *testing.T) {
 	}
 }
 
-// The final fixture stays pinned to the private release oracle, and only the
-// sections that rc1 extends differ from the staged fixture.
-func TestServerDefinitionsFinalFixtureStaysPinned(t *testing.T) {
-	final := loadServerDefinitionsHashFixture(t, serverDefinitionsFinalHashFixture)
-	assert.Equal(t, rippled.Pin.Repository, final.Oracle.Repository)
-	assert.Equal(t, rippled.Pin.Tag, final.Oracle.Tag)
-	assert.Equal(t, rippled.Pin.Commit, final.Oracle.Commit)
-	assert.Equal(t, rippled.Pin.DefinitionsHash, final.FullDocumentSHA512Half)
-	assert.Equal(t, rippled.Pin.DefinitionsBytes, final.FullDocumentBytes)
-
-	staged := loadServerDefinitionsHashFixture(t, serverDefinitionsRC1HashFixture)
-	require.Len(t, staged.Sections, len(final.Sections))
-	var changed []string
-	for name, section := range final.Sections {
-		rc1, ok := staged.Sections[name]
-		require.True(t, ok, "staged fixture section %s is missing", name)
-		if rc1 != section {
-			changed = append(changed, name)
-		}
-	}
-	assert.ElementsMatch(t, []string{
-		"FIELDS", "LEDGER_ENTRY_TYPES", "TRANSACTION_TYPES", "TRANSACTION_RESULTS",
-		"TRANSACTION_FORMATS", "LEDGER_ENTRY_FORMATS", "TRANSACTION_FLAGS", "LEDGER_ENTRY_FLAGS",
-	}, changed)
-}
-
 // TestServerDefinitionsInvalidSentinel verifies the Invalid:-1 sentinel is
 // present in TRANSACTION_TYPES and LEDGER_ENTRY_TYPES (rippled ServerInfo.cpp:282).
 func TestServerDefinitionsInvalidSentinel(t *testing.T) {
@@ -487,7 +454,7 @@ func TestServerDefinitionsInvalidSentinel(t *testing.T) {
 	}
 }
 
-func TestServerDefinitions_3_4_1_Final_Sections(t *testing.T) {
+func TestServerDefinitions_3_5_0_Final_Sections(t *testing.T) {
 	method := &handlers.ServerDefinitionsMethod{}
 	ctx := &types.RpcContext{
 		Context:    context.Background(),

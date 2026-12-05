@@ -84,9 +84,9 @@ using jtx::JTx;
 
 constexpr char const* kFixtureVersion = "v4";
 constexpr char const* kOracleRepository = "XRPLF/xrpld-private";
-constexpr char const* kOracleTag = "3.4.1";
+constexpr char const* kOracleTag = "3.5.0";
 constexpr char const* kOracleCommit =
-    "d147fccf54a500fce586522f28d6044c37fd8d29";
+    "fc46e966d221aea0b78d9d3088c5c0be4151b79f";
 
 struct Profile
 {
@@ -748,17 +748,6 @@ public:
            std::optional<Expected> expected = std::nullopt)
     {
         Expected expectedResult = expected.value_or(Expected{});
-        if (!expected)
-        {
-            expectedResult = {
-                family == "Batch" && testcase == "poisoned-created-node-wrapper" && profile.batchFix
-                    ? TER{temMALFORMED}
-                    : TER{tesSUCCESS},
-                family == "Batch" && testcase == "poisoned-created-node-wrapper" && profile.batchFix
-                    ? false
-                    : true,
-                false};
-        }
         auto noPreSubmit = [](Env&) { return std::vector<JTx>{}; };
         auto existingTransaction = [&transaction](Env&) { return transaction; };
         auto noTransient = [](Env&) { return true; };
@@ -1385,29 +1374,6 @@ makeBatchIndependentMixed(Env& env)
         jtx::batch::Inner(jtx::pay(alice, bob, jtx::XRP(9999)), sequence + 2),
         jtx::batch::Inner(jtx::pay(alice, bob, jtx::XRP(9999)), sequence + 3),
         jtx::batch::Inner(jtx::pay(alice, bob, jtx::XRP(3)), sequence + 4));
-}
-
-JTx
-makePoisonedBatch(Env& env)
-{
-    auto const alice = Account{"alice"};
-    auto const bob = Account{"bob"};
-    auto const sequence = env.seq(alice);
-    auto const fee = jtx::batch::calcBatchFee(env, 0, 2);
-    auto wrap = [&](std::uint32_t innerSequence) {
-        auto inner = jtx::pay(alice, bob, jtx::XRP(1));
-        inner[jss::SigningPubKey] = "";
-        inner[jss::Sequence] = innerSequence;
-        inner[jss::Fee] = "0";
-        inner[jss::Flags] = tfInnerBatchTxn;
-        json::Value wrapped;
-        wrapped[sfCreatedNode.jsonName] = inner;
-        return wrapped;
-    };
-    auto result = jtx::batch::outer(alice, sequence, fee, tfAllOrNothing);
-    result[jss::RawTransactions][0u] = wrap(sequence + 1);
-    result[jss::RawTransactions][1u] = wrap(sequence + 2);
-    return env.jt(result);
 }
 
 JTx
@@ -2253,14 +2219,6 @@ public:
                             "canonical",
                             {Account{"alice"}, Account{"bob"}, Account{"carol"}},
                             makeBatch);
-                        recordWithSetup(
-                            recorder,
-                            *this,
-                            profile,
-                            "Batch",
-                            "poisoned-created-node-wrapper",
-                            {Account{"alice"}, Account{"bob"}},
-                            makePoisonedBatch);
                         recordWithSetup(
                             recorder,
                             *this,

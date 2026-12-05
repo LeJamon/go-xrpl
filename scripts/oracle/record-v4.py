@@ -318,6 +318,11 @@ def verify_config(config: Path) -> dict:
         raise SystemExit(
             "strict-corpus-config.json scenario overrides do not match recorder scenarios"
         )
+    if values.get("batch_wrapper_policy") != (
+        "canonical RawTransaction only; non-declared array elements are rejected during "
+        "final-tag transaction construction before the open-ledger submit result exists"
+    ):
+        raise SystemExit("strict-corpus-config.json batch wrapper policy does not match recorder")
     if values.get("submission_policy") != (
         "one direct submit RPC per signed tx_blob; optional pre_submit history uses the same "
         "open ledger and queue; no retries or output-derived setup"
@@ -416,6 +421,8 @@ def clean_build(
         "--profile:build=default",
         "--settings:host=build_type=Release",
         "--settings:build=build_type=Release",
+        "--settings:host=compiler.cppstd=gnu23",
+        "--settings:build=compiler.cppstd=gnu23",
         "--options:host=xrpl/*:xrpld=True",
         "--options:host=xrpl/*:tests=True",
         "--conf:host=tools.build:jobs=4",
@@ -437,7 +444,15 @@ def clean_build(
         "-Dxrpld=ON",
         "-Dtests=ON",
     ]
-    run(cmake, log=clean_root / "cmake-configure.log")
+    cmake_env = os.environ.copy()
+    cmake_env.update(
+        {
+            "FORCE_XRPLD_VERSION": ORACLE_TAG,
+            "GITHUB_BRANCH_NAME": ORACLE_TAG,
+            "GITHUB_HEAD_SHA": ORACLE_COMMIT,
+        }
+    )
+    run(cmake, log=clean_root / "cmake-configure.log", env=cmake_env)
     build_command = [
         "cmake",
         "--build",
@@ -488,6 +503,10 @@ def clean_build(
             ),
             "configure_command": cmake,
             "configure_command_sha256": sha256_text(shlex.join(cmake)),
+            "configure_environment": {
+                key: cmake_env[key]
+                for key in ("FORCE_XRPLD_VERSION", "GITHUB_BRANCH_NAME", "GITHUB_HEAD_SHA")
+            },
             "build_command": build_command,
             "build_command_sha256": sha256_text(shlex.join(build_command)),
             "recorder_compile_command": recorder_compile_text,

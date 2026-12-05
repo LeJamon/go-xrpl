@@ -348,6 +348,22 @@ func TestRetiredFeaturesVoteObsolete(t *testing.T) {
 	}
 }
 
+func TestObsoleteBridgeAmendments(t *testing.T) {
+	for _, id := range [][32]byte{FeatureXChainBridge, FeatureFixXChainRewardRounding} {
+		f := FeatureByID(id)
+		t.Run(f.Name, func(t *testing.T) {
+			table := NewTable()
+			table.UpVote(id)
+			if slices.Contains(table.Desired(), id) {
+				t.Fatal("explicit upvote proposed an obsolete amendment")
+			}
+			if !table.IsSupported(id) || GenesisRules().Enabled(id) || !NewRules([][32]byte{id}).Enabled(id) {
+				t.Fatal("bridge amendment must follow the ledger's enabled set")
+			}
+		})
+	}
+}
+
 func TestV330RetiredFeatures(t *testing.T) {
 	tests := []struct {
 		name  string

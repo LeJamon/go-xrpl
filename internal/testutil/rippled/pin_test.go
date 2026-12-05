@@ -185,9 +185,13 @@ func TestPinnedIdentityIsNotDuplicated(t *testing.T) {
 
 	code := []string{":/*.go", ":/*.sh", ":/*.py", ":/*.yml", ":/*.yaml", ":/justfile", ":/*Dockerfile"}
 	goLiterals := make(map[string]map[string]bool)
+	prerelease := regexp.MustCompile(regexp.QuoteMeta(Pin.Tag) + `-(?:rc|beta|alpha)[0-9.]+`)
 	for _, hit := range gitGrep(t, []string{Pin.Tag}, code...) {
 		path, rest, _ := strings.Cut(hit, ":")
 		line, text, _ := strings.Cut(rest, ":")
+		if !strings.Contains(prerelease.ReplaceAllString(text, ""), Pin.Tag) {
+			continue
+		}
 		switch {
 		case allowed(pinnedTagAllowed, path):
 			if strings.HasPrefix(path, ".github/workflows/") && !workflowTagLine.MatchString(text) {

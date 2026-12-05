@@ -97,7 +97,7 @@ func TestBatchWrapperOracleFixtures(t *testing.T) {
 	for _, path := range paths {
 		t.Run(filepath.Base(path), func(t *testing.T) {
 			fixture := loadBatchOracleFixture(t, path)
-			require.Equal(t, rippled.Pin.Commit, strings.ToLower(fixture.OracleCommit))
+			require.Equal(t, rippled.Pin.Prior.Commit, strings.ToLower(fixture.OracleCommit))
 			require.Contains(t, batchOracleWrappers, fixture.Wrapper)
 			key := fmt.Sprintf("%s/%t", fixture.Wrapper, fixture.Enabled)
 			require.NotContains(t, seen, key)
