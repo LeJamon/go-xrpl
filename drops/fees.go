@@ -5,6 +5,7 @@ type SmartEscrowVotes struct {
 	GasLimit, BytecodeSizeLimit, GasPrice *uint32
 }
 
+// WithDefaults replaces omitted preferences with the protocol defaults.
 func (v SmartEscrowVotes) WithDefaults() SmartEscrowFees {
 	fees := DefaultSmartEscrowFees()
 	if v.GasLimit != nil {
@@ -27,6 +28,7 @@ type SmartEscrowFees struct {
 	GasPrice          uint32
 }
 
+// Protocol bounds and defaults for SmartEscrow fee voting.
 const (
 	MaxGasLimit              = 2_000_000
 	MaxBytecodeSizeLimit     = 200_000
@@ -35,6 +37,7 @@ const (
 	DefaultGasPrice          = 1_000_000
 )
 
+// DefaultSmartEscrowFees returns the schedule set on amendment activation.
 func DefaultSmartEscrowFees() SmartEscrowFees {
 	return SmartEscrowFees{GasLimit: DefaultGasLimit, BytecodeSizeLimit: DefaultBytecodeSizeLimit, GasPrice: DefaultGasPrice}
 }

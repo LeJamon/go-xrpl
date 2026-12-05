@@ -57,7 +57,6 @@ func checkNFTTrustlineAuthorized(view tx.ReadOnlyLedgerView, accountID [20]byte,
 				return ter.TecNO_AUTH
 			}
 		}
-
 	}
 	if issuerAccount.HasAMMID() && config.RequireRules().Enabled(amendment.FeatureFixCleanup3_5_0) {
 		return mptutil.CheckLPTokenAuthorization(view, accountID, issuerID, currency, config.ParentCloseTime)

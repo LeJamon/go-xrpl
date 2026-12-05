@@ -188,55 +188,26 @@ func validateProposedTransactionType(transaction tx.Transaction, rules *amendmen
 }
 
 func validateProposedSigningKeys(common *tx.Common, rules *amendment.Rules) error {
-	if err := tx.CheckSigningPubKey(common.SigningPubKey); err != nil {
+	if err := tx.CheckSigningKeys(common.SigningPubKey, common.Signers, false, rules); err != nil {
 		return err
 	}
-	for _, signer := range common.Signers {
-		if err := tx.CheckSigningPubKey(signer.Signer.SigningPubKey); err != nil {
-			return err
-		}
-	}
 	if common.CounterpartySignature != nil {
-		if err := validateNestedSigningKeys(
+		if err := tx.CheckSigningKeys(
 			common.CounterpartySignature.SigningPubKey,
-			common.CounterpartySignature.HasField("SigningPubKey"),
 			common.CounterpartySignature.Signers,
-			common.CounterpartySignature.HasField("Signers"),
+			common.CounterpartySignature.HasField("SigningPubKey") && common.CounterpartySignature.HasField("Signers"),
 			rules,
 		); err != nil {
 			return err
 		}
 	}
 	if common.SponsorSignature != nil {
-		if err := validateNestedSigningKeys(
+		if err := tx.CheckSigningKeys(
 			common.SponsorSignature.SigningPubKey,
-			common.SponsorSignature.HasField("SigningPubKey"),
 			common.SponsorSignature.Signers,
-			common.SponsorSignature.HasField("Signers"),
+			common.SponsorSignature.HasField("SigningPubKey") && common.SponsorSignature.HasField("Signers"),
 			rules,
 		); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func validateNestedSigningKeys(
-	key string,
-	keyPresent bool,
-	signers []tx.SignerWrapper,
-	signersPresent bool,
-	rules *amendment.Rules,
-) error {
-	if rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_5_0) &&
-		keyPresent && signersPresent && key == "" {
-		return ter.Errorf(ter.TemBAD_SIGNATURE, "inner signature has an empty SigningPubKey")
-	}
-	if err := tx.CheckSigningPubKey(key); err != nil {
-		return err
-	}
-	for _, signer := range signers {
-		if err := tx.CheckSigningPubKey(signer.Signer.SigningPubKey); err != nil {
 			return err
 		}
 	}
