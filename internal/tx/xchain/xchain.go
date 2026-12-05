@@ -451,11 +451,23 @@ func (x *XChainAddClaimAttestation) GetFlagsMask(rules *amendment.Rules) uint32 
 	return tx.TfUniversalMask
 }
 
+// withPresentAccounts returns a copy whose present zero-length account fields hold the zero account.
+func (x *XChainAddClaimAttestation) withPresentAccounts() *XChainAddClaimAttestation {
+	c := *x
+	common := x.GetCommon()
+	c.OtherChainSource = presentAccount(common, "OtherChainSource", x.OtherChainSource)
+	c.AttestationRewardAccount = presentAccount(common, "AttestationRewardAccount", x.AttestationRewardAccount)
+	c.AttestationSignerAccount = presentAccount(common, "AttestationSignerAccount", x.AttestationSignerAccount)
+	c.Destination = presentAccount(common, "Destination", x.Destination)
+	return &c
+}
+
 func (x *XChainAddClaimAttestation) Validate() error {
 	return x.PreflightWithRules(nil)
 }
 
 func (x *XChainAddClaimAttestation) PreflightWithRules(rules *amendment.Rules) error {
+	x = x.withPresentAccounts()
 	if err := x.BaseTx.Validate(); err != nil {
 		return err
 	}
@@ -551,11 +563,23 @@ func (x *XChainAddAccountCreateAttestation) GetFlagsMask(rules *amendment.Rules)
 	return tx.TfUniversalMask
 }
 
+// withPresentAccounts returns a copy whose present zero-length account fields hold the zero account.
+func (x *XChainAddAccountCreateAttestation) withPresentAccounts() *XChainAddAccountCreateAttestation {
+	c := *x
+	common := x.GetCommon()
+	c.OtherChainSource = presentAccount(common, "OtherChainSource", x.OtherChainSource)
+	c.Destination = presentAccount(common, "Destination", x.Destination)
+	c.AttestationRewardAccount = presentAccount(common, "AttestationRewardAccount", x.AttestationRewardAccount)
+	c.AttestationSignerAccount = presentAccount(common, "AttestationSignerAccount", x.AttestationSignerAccount)
+	return &c
+}
+
 func (x *XChainAddAccountCreateAttestation) Validate() error {
 	return x.PreflightWithRules(nil)
 }
 
 func (x *XChainAddAccountCreateAttestation) PreflightWithRules(rules *amendment.Rules) error {
+	x = x.withPresentAccounts()
 	if err := x.BaseTx.Validate(); err != nil {
 		return err
 	}

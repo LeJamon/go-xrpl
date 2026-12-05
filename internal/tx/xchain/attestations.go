@@ -100,11 +100,11 @@ func attestationPreclaim(
 }
 
 func (x *XChainAddClaimAttestation) Preclaim(view tx.ReadOnlyLedgerView, _ tx.EngineConfig) ter.Result {
-	return attestationPreclaim(view, x.XChainBridge, x.AttestationSignerAccount, x.PublicKey)
+	return attestationPreclaim(view, x.XChainBridge, x.withPresentAccounts().AttestationSignerAccount, x.PublicKey)
 }
 
 func (x *XChainAddAccountCreateAttestation) Preclaim(view tx.ReadOnlyLedgerView, _ tx.EngineConfig) ter.Result {
-	return attestationPreclaim(view, x.XChainBridge, x.AttestationSignerAccount, x.PublicKey)
+	return attestationPreclaim(view, x.XChainBridge, x.withPresentAccounts().AttestationSignerAccount, x.PublicKey)
 }
 
 type storedClaimAttestation struct {
@@ -718,6 +718,10 @@ func bridgeDestinationSide(bridge *entry.Bridge, spec XChainBridge) (chainType, 
 }
 
 func (x *XChainAddClaimAttestation) Apply(ctx *tx.ApplyContext) ter.Result {
+	return x.withPresentAccounts().apply(ctx)
+}
+
+func (x *XChainAddClaimAttestation) apply(ctx *tx.ApplyContext) ter.Result {
 	outer := payment.NewPaymentSandboxForApply(ctx)
 	outer.SetTransactionContext(ctx.TxHash, ctx.Config.LedgerSequence)
 	bridge, _, err := readBridge(outer, x.XChainBridge)
@@ -834,6 +838,10 @@ func (x *XChainAddClaimAttestation) Apply(ctx *tx.ApplyContext) ter.Result {
 }
 
 func (x *XChainAddAccountCreateAttestation) Apply(ctx *tx.ApplyContext) ter.Result {
+	return x.withPresentAccounts().apply(ctx)
+}
+
+func (x *XChainAddAccountCreateAttestation) apply(ctx *tx.ApplyContext) ter.Result {
 	outer := payment.NewPaymentSandboxForApply(ctx)
 	outer.SetTransactionContext(ctx.TxHash, ctx.Config.LedgerSequence)
 	bridge, bridgeKey, err := readBridge(outer, x.XChainBridge)
