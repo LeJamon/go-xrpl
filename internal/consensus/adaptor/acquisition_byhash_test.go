@@ -62,21 +62,26 @@ func TestAcquisitionByHash_WorkerRefillsOnCacheReplies(t *testing.T) {
 			require.True(t, req.ByHash)
 			sender.frames = nil
 			require.False(t, router.catchupReplay.sendMissingReplyRequest(il, req))
-			require.Len(t, sender.frames, 1, "send a batch only to its assigned peer")
-			require.Equal(t, req.PeerID, sender.frames[0].peerID)
-			kind, decoded := decodeFrame(t, sender.frames[0].frame)
-			require.Equal(t, message.TypeGetObjects, kind)
-			query := decoded.(*message.GetObjectByHash)
-			require.True(t, query.Query)
-			require.Equal(t, message.ObjectTypeStateNode, query.ObjType)
-			require.Len(t, query.Objects, len(req.NodeHashes))
-			for _, obj := range query.Objects {
-				hash := [32]byte(obj.Hash)
-				require.False(t, seen[hash])
-				seen[hash] = true
-				require.Contains(t, objects, hash)
-				cache[hash] = objects[hash]
+			require.Len(t, sender.frames, (len(req.NodeHashes)+maxByHashReplyObjects-1)/maxByHashReplyObjects)
+			outbound := make([][32]byte, 0, len(req.NodeHashes))
+			for _, frame := range sender.frames {
+				require.Equal(t, req.PeerID, frame.peerID)
+				kind, decoded := decodeFrame(t, frame.frame)
+				require.Equal(t, message.TypeGetObjects, kind)
+				query := decoded.(*message.GetObjectByHash)
+				require.True(t, query.Query)
+				require.Equal(t, message.ObjectTypeStateNode, query.ObjType)
+				require.LessOrEqual(t, len(query.Objects), maxByHashReplyObjects)
+				for _, obj := range query.Objects {
+					hash := [32]byte(obj.Hash)
+					outbound = append(outbound, hash)
+					require.False(t, seen[hash])
+					seen[hash] = true
+					require.Contains(t, objects, hash)
+					cache[hash] = objects[hash]
+				}
 			}
+			require.Equal(t, req.NodeHashes, outbound)
 		}
 		events = []acquisitionWorkEvent{{kind: acquisitionWorkLocal, fetch: fetch}}
 	}

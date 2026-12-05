@@ -167,14 +167,14 @@ func TestGetObjectByHashFee(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := getObjectByHashFee(tc.requested, tc.found)
+			got := GetObjectByHashFee(tc.requested, tc.found)
 			assert.Equal(t, tc.want, got.Cost())
 		})
 	}
 
 	// A single all-miss max-size request must be expensive enough that one
 	// message trips the drop threshold, matching rippled's tuning intent.
-	maxMiss := getObjectByHashFee(hardMaxReplyNodes, 0)
+	maxMiss := GetObjectByHashFee(hardMaxReplyNodes, 0)
 	assert.Greater(t, maxMiss.Cost(), resource.DropThreshold,
 		"one all-miss max-size request must exceed the drop threshold")
 }

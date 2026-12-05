@@ -856,12 +856,12 @@ const (
 	getObjBandLargeCost  = 1000
 )
 
-// getObjectByHashFee computes the work-proportional charge for a served
+// GetObjectByHashFee computes the work-proportional charge for a served
 // generic get-object-by-hash request. Misses are billed ahead of hits, so
 // a request full of non-existent hashes is the most expensive. The request
 // size (not the number of lookups actually performed) drives the charge,
 // to discourage large speculative requests.
-func getObjectByHashFee(requested, found int) resource.Charge {
+func GetObjectByHashFee(requested, found int) resource.Charge {
 	billable := requested - getObjFreeObjects
 	if billable < 0 {
 		billable = 0
@@ -992,7 +992,7 @@ func (o *Overlay) serveGetObjectsContext(ctx context.Context, peerID PeerID, req
 	if len(hashes) < len(req.Objects) {
 		peer.Charge(resource.FeeUselessData(), "repeated object hashes")
 	}
-	peer.Charge(getObjectByHashFee(len(req.Objects), len(reply.Objects)), "processed get object by hash request")
+	peer.Charge(GetObjectByHashFee(len(req.Objects), len(reply.Objects)), "processed get object by hash request")
 
 	encodeAndSendPriority(peer, reply, "TMGetObjectByHash reply")
 }

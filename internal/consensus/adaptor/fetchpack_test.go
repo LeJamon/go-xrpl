@@ -474,15 +474,11 @@ func TestHandleFetchPackReply_VerifiesAndCaches(t *testing.T) {
 		Data: tampered,
 	})
 
-	payload, err := message.Encode(&message.GetObjectByHash{
-		ObjType: message.ObjectTypeFetchPack,
-		Query:   false,
-		Objects: objects,
-	})
-	require.NoError(t, err)
+	payload := encodeFetchPack(t, objects)
 
 	r := newTestRouter(nil, newTestAdaptor(t), make(chan *peermanagement.InboundMessage, 1))
-	armFetchAcquisition(r) // a pack is only processed while an acquisition is in flight
+	armFetchAcquisition(r)
+	r.catchupReplay.objectRequests.record(5, message.ObjectTypeFetchPack, [][32]byte{testFetchPackHash}, time.Now())
 	r.handleFetchPackReply(&peermanagement.InboundMessage{
 		PeerID:  peermanagement.PeerID(5),
 		Type:    message.TypeGetObjects,
@@ -625,12 +621,19 @@ func nodesToObjects(nodes []shamap.FetchPackNode) []message.IndexedObject {
 	return objects
 }
 
+var testFetchPackHash = [32]byte{77}
+
 func encodeFetchPack(t *testing.T, objects []message.IndexedObject) []byte {
 	t.Helper()
+	if len(objects) > 0 {
+		objects[0].LedgerSeq = 200
+	}
+
 	payload, err := message.Encode(&message.GetObjectByHash{
-		ObjType: message.ObjectTypeFetchPack,
-		Query:   false,
-		Objects: objects,
+		ObjType:    message.ObjectTypeFetchPack,
+		LedgerHash: testFetchPackHash[:],
+		Query:      false,
+		Objects:    objects,
 	})
 	require.NoError(t, err)
 	return payload
@@ -666,6 +669,7 @@ func TestHandleFetchPackReply_ProcessesAllWireValidObjects(t *testing.T) {
 
 	r, rs := makeRouterWithBadDataRecorder(t)
 	armFetchAcquisition(r)
+	r.catchupReplay.objectRequests.record(8, message.ObjectTypeFetchPack, [][32]byte{testFetchPackHash}, time.Now())
 	r.handleFetchPackReply(&peermanagement.InboundMessage{
 		PeerID:  peermanagement.PeerID(8),
 		Type:    message.TypeGetObjects,
@@ -698,6 +702,7 @@ func TestHandleFetchPackReply_InvalidNodeDroppedWithoutCharge(t *testing.T) {
 
 	r, rs := makeRouterWithBadDataRecorder(t)
 	armFetchAcquisition(r)
+	r.catchupReplay.objectRequests.record(11, message.ObjectTypeFetchPack, [][32]byte{testFetchPackHash}, time.Now())
 	r.handleFetchPackReply(&peermanagement.InboundMessage{
 		PeerID:  peermanagement.PeerID(11),
 		Type:    message.TypeGetObjects,
@@ -728,6 +733,7 @@ func TestHandleFetchPackReply_HeaderObjectNotCharged(t *testing.T) {
 
 	r, rs := makeRouterWithBadDataRecorder(t)
 	armFetchAcquisition(r)
+	r.catchupReplay.objectRequests.record(13, message.ObjectTypeFetchPack, [][32]byte{testFetchPackHash}, time.Now())
 	r.handleFetchPackReply(&peermanagement.InboundMessage{
 		PeerID:  peermanagement.PeerID(13),
 		Type:    message.TypeGetObjects,

@@ -1176,11 +1176,7 @@ func (c *catchupReplayCoordinator) sendMissingReplyRequest(ledger *inbound.Ledge
 		if request.Transaction {
 			objType = message.ObjectTypeTransactionNode
 		}
-		var frame []byte
-		frame, err = encodeNodesByHash(ledger.Hash(), ledger.Seq(), request.NodeHashes, objType)
-		if err == nil {
-			err = c.acquisition.SendPriorityToPeer(request.PeerID, frame)
-		}
+		err = c.sendObjectQueries(request.PeerID, ledger.Hash(), ledger.Seq(), request.NodeHashes, objType)
 	} else if request.Transaction {
 		err = c.acquisition.RequestTransactionNodes(request.PeerID, ledger.Hash(), request.NodeIDs, queryDepth, indirect)
 	} else {

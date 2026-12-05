@@ -63,10 +63,11 @@ type catchupReplayCoordinator struct {
 	lifecycleCancel context.CancelFunc
 	lifecycleWG     sync.WaitGroup
 
-	replayer     *inbound.Replayer
-	fetchTracker *inbound.Tracker
-	fetchPacks   *fetchPackCache
-	inboundClock inbound.Clock
+	replayer       *inbound.Replayer
+	fetchTracker   *inbound.Tracker
+	fetchPacks     *fetchPackCache
+	objectRequests peerObjectRequests
+	inboundClock   inbound.Clock
 
 	acquisitionWorkMu        sync.RWMutex
 	acquisitionFamily        shamap.Family
@@ -553,6 +554,7 @@ func (c *catchupReplayCoordinator) removePeerFromAcquisitions(peerID uint64) {
 }
 
 func (c *catchupReplayCoordinator) handlePeerDisconnect(peerID peermanagement.PeerID) {
+	c.objectRequests.disconnect(uint64(peerID))
 	if c.stoppedForShutdown() {
 		return
 	}
