@@ -271,11 +271,9 @@ func (t *STObject) toJSON(p *serdes.BinaryParser, depth int) (map[string]any, []
 		m[fi.FieldName] = res
 		fieldOrder = append(fieldOrder, fi.FieldName)
 	}
-	// Running out of data before an object end marker is rippled-faithful:
-	// STObject::set loops while the iterator has data and returns the fields it
-	// parsed without requiring the 0xE1 terminator (STObject.cpp:243); the
-	// nested-object constructor discards the end-of-object flag. sawEndMarker
-	// stays false so the top level can still reject a stray terminator.
+	if depth > 0 {
+		return nil, nil, false, errMissingObjectEndMarker
+	}
 	return m, fieldOrder, false, nil
 }
 

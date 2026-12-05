@@ -97,12 +97,8 @@ func (t *STArray) ToJSON(p *serdes.BinaryParser, opts ...int) (any, error) {
 			return nil, err
 		}
 
-		// Check for ArrayEndMarker FIRST (handles empty arrays). Running out of
-		// data before it is rippled-faithful: the STArray SerialIter constructor
-		// loops while the iterator has data and stops without requiring the 0xF1
-		// terminator (STArray.cpp:65).
 		if fi.FieldName == "ArrayEndMarker" {
-			break
+			return value, nil
 		}
 		if fi.FieldName == "ObjectEndMarker" {
 			return nil, errIllegalObjectEndMarker
@@ -132,6 +128,9 @@ func (t *STArray) ToJSON(p *serdes.BinaryParser, opts ...int) (any, error) {
 		stObj := make(map[string]any)
 		stObj[fi.FieldName] = res
 		value = append(value, stObj)
+	}
+	if depth > 0 {
+		return nil, errMissingArrayEndMarker
 	}
 	return value, nil
 }
