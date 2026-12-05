@@ -125,7 +125,11 @@ func (r *Router) handleManifests(msg *peermanagement.InboundMessage) bool {
 	valid := false
 	untrusted := 0
 	skippedUntrusted := false
+	stop := false
 	_, _ = message.WalkManifests(msg.Payload, func(wire []byte) {
+		if stop {
+			return
+		}
 		parsed, err := manifest.Deserialize(wire)
 		if err != nil {
 			r.logger.Debug("manifest parse failed",
@@ -167,6 +171,9 @@ func (r *Router) handleManifests(msg *peermanagement.InboundMessage) bool {
 			}
 		case manifest.UntrustedCapacity:
 			valid = true
+		case manifest.Invalid:
+			msg.SelectPeerCharge(resource.FeeInvalidSignature(), "invalid manifest")
+			stop = true
 		}
 	})
 	if skippedUntrusted && !msg.ChargePeer(resource.FeeMalformedRequest(), "too many untrusted manifests") {
@@ -240,7 +247,7 @@ func (r *Router) handleProposal(msg *peermanagement.InboundMessage) {
 	// signed outside our UNL before duplicate bookkeeping and signature
 	// verification. This keeps the ingress path aligned with rippled's
 	// RELAY_UNTRUSTED_PROPOSALS == -1 behavior.
-	if r.adaptor.DropUntrustedProposals() && !r.adaptor.IsTrusted(proposal.NodeID) {
+	if r.adaptor != nil && r.adaptor.DropUntrustedProposals() && !r.adaptor.IsTrusted(proposal.NodeID) {
 		outcome = "untrusted-dropped"
 		return
 	}

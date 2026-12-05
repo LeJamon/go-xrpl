@@ -134,9 +134,8 @@ func TestRouter_ManifestStaleAndInvalidConsumeUntrustedBudget(t *testing.T) {
 	_, ok := cache.GetManifest(parsedNewer.MasterKey())
 	require.False(t, ok, "stale and invalid entries must consume both untrusted slots")
 	require.Equal(t, 1, cache.UntrustedCount())
-	require.Equal(t,
-		[]badDataCall{{peerID: 9, reason: "manifests-untrusted-limit"}},
-		sender.getBadDataCalls())
+	require.Empty(t, sender.getBadDataCalls(),
+		"an invalid manifest stops the frame before the remaining entry can exceed the untrusted cap")
 }
 
 func TestRouter_ManifestCapacityRejectionIsNonMalformed(t *testing.T) {
