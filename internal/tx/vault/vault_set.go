@@ -290,13 +290,6 @@ func (v *VaultSet) Apply(ctx *tx.ApplyContext) ter.Result {
 	return ter.TesSUCCESS
 }
 
-func zeroNumberString(s string) string {
-	if s == "" {
-		return "0"
-	}
-	return s
-}
-
 // isZeroBytes reports whether every byte in b is zero.
 func isZeroBytes(b []byte) bool {
 	for _, c := range b {

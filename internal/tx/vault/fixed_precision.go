@@ -51,29 +51,41 @@ func VaultBaseScaleForLending(v *VaultLending, rules *amendment.Rules) int {
 		return 0
 	}
 	if v.FixedPrecision() {
-		if vaultAssetIntegral(v.Asset) {
-			return 0
-		}
-		return -int(v.Scale)
+		return baseScaleForAsset(v.Asset, v.Scale)
 	}
-	return v.AssetsTotalNumber(rules).AssetExponent(vaultAssetIntegral(v.Asset), state.RoundToNearest)
+	return VaultScaleForLending(v, rules)
 }
 
-// VaultScaleForLending returns the current scale used by lending arithmetic.
+// VaultScaleForLending returns the exponent of the current vault total as an asset amount.
 func VaultScaleForLending(v *VaultLending, rules *amendment.Rules) int {
 	if v == nil {
 		return 0
 	}
-	total := v.AssetsTotalNumber(rules)
-	dynamic := total.AssetExponent(vaultAssetIntegral(v.Asset), state.RoundDownward)
-	if !v.FixedPrecision() {
-		return dynamic
+	return vaultLiveScale(v, v.AssetsTotalNumber(rules), rules)
+}
+
+func vaultLiveScale(v *VaultLending, total state.XRPLNumber, rules *amendment.Rules) int {
+	mode := state.RoundToNearest
+	if v.FixedPrecision() {
+		mode = state.RoundDownward
+		if total.IsZero() {
+			return baseScaleForAsset(v.Asset, v.Scale)
+		}
 	}
-	base := VaultBaseScaleForLending(v, rules)
-	if dynamic < base {
-		return base
+	var prototype state.Amount
+	switch {
+	case v.Asset.IsMPT():
+		prototype = state.NewMPTAmountWithIssuanceID(0, v.Asset.Issuer, v.Asset.MPTIssuanceID)
+	case isNativeAsset(v.Asset):
+		prototype = state.NewXRPAmountFromInt(0)
+	default:
+		prototype = state.NewIssuedAmountFromValue(0, 0, v.Asset.Currency, v.Asset.Issuer)
 	}
-	return dynamic
+	exponent := tx.NumberContextForRules(rules).ToAmount(total, prototype, mode).Exponent()
+	if v.FixedPrecision() {
+		return max(baseScaleForAsset(v.Asset, v.Scale), exponent)
+	}
+	return exponent
 }
 
 func mustVaultNumber(value string, rules *amendment.Rules) state.XRPLNumber {
@@ -104,16 +116,7 @@ func posteriorScale(v *VaultLending, reference, delta state.XRPLNumber, rules *a
 	if v == nil {
 		return delta.AssetExponent(false, state.RoundToNearest)
 	}
-	posterior := reference.Add(delta)
-	if !v.FixedPrecision() {
-		return posterior.AssetExponent(vaultAssetIntegral(v.Asset), state.RoundToNearest)
-	}
-	base := VaultBaseScaleForLending(v, rules)
-	dynamic := posterior.AssetExponent(vaultAssetIntegral(v.Asset), state.RoundDownward)
-	if dynamic < base {
-		return base
-	}
-	return dynamic
+	return vaultLiveScale(v, reference.Add(delta), rules)
 }
 
 // CreditToPosteriorVaultScale floors an inflow so the stored available balance
