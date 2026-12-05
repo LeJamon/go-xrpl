@@ -87,6 +87,10 @@ func (e EitherAmount) IsNegative() bool {
 	return e.IOU.IsNegative()
 }
 
+func (e EitherAmount) IsPositive() bool {
+	return !e.IsZero() && !e.IsNegative()
+}
+
 // Add adds amounts of the same asset, failing the strand on integral overflow.
 func (e EitherAmount) Add(other EitherAmount) EitherAmount {
 	return e.AddWithNumberContext(

@@ -744,7 +744,7 @@ func (s *BookStep) Rev(
 	revCallback := func(e offerExec) bool {
 		// rippled eachOffer: if (remainingOut <= 0) return false — demand already
 		// met, so the do-while breaks (the prior take's step already groomed the run).
-		if remainingOut.IsZero() {
+		if !remainingOut.IsPositive() {
 			return false
 		}
 		if e.stpOut.Compare(remainingOut) <= 0 {
@@ -826,13 +826,16 @@ func (s *BookStep) Rev(
 	}
 
 	s.forEachOffer(sb, afView, ofrsToRm, trIn, trOut,
-		func() bool { return remainingOut.IsZero() }, revCallback)
+		func() bool { return !remainingOut.IsPositive() }, revCallback)
 
 	s.markInactiveIfOffersExhausted()
 
-	// Handle remainingOut == 0 but totalOut != out (normalization artifact)
-	// Reference: BookStep.cpp lines 1122-1126
-	if remainingOut.IsZero() || remainingOut.IsNegative() {
+	// Summing the step amounts at 16 digits can overshoot the request, leaving
+	// remainingOut negative; the step then delivers nothing. A zero remainder
+	// with a different total is a normalization artifact and delivers out.
+	if remainingOut.IsNegative() {
+		totalIn, totalOut = s.zeroIn(), s.zeroOut()
+	} else if remainingOut.IsZero() {
 		totalOut = out
 	}
 
@@ -898,7 +901,7 @@ func (s *BookStep) Fwd(
 
 		// rippled fwd eachOffer: once the input is exhausted, break the do-while
 		// (the prior take's step already groomed the trailing run).
-		if remainingIn.IsZero() {
+		if !remainingIn.IsPositive() {
 			return false
 		}
 		if e.stpIn.Compare(remainingIn) <= 0 {
@@ -1079,12 +1082,13 @@ func (s *BookStep) Fwd(
 	}
 
 	s.forEachOffer(sb, afView, ofrsToRm, trIn, trOut,
-		func() bool { return remainingIn.IsZero() }, fwdCallback)
+		func() bool { return !remainingIn.IsPositive() }, fwdCallback)
 
 	s.markInactiveIfOffersExhausted()
 
-	// Handle remainingIn == 0 but totalIn != in
-	if remainingIn.IsZero() || remainingIn.IsNegative() {
+	if remainingIn.IsNegative() {
+		totalIn, totalOut = s.zeroIn(), s.zeroOut()
+	} else if remainingIn.IsZero() {
 		totalIn = in
 	}
 
