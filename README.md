@@ -14,7 +14,7 @@ JSON-RPC, WebSocket, and optional gRPC services.
 
 The `v3_5_0` release branch targets private **rippled v3.5.0** at commit
 `fc46e966d221aea0b78d9d3088c5c0be4151b79f`. The signed conformance corpus and
-final-outcome regressions are pinned to that source.
+final-outcome regressions are pinned to that source. See the [3.5.0 compatibility evidence](docs/release-3.5.0.md).
 go-xrpl has its own architecture and software version policy.
 
 > [!IMPORTANT]
