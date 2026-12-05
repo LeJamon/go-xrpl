@@ -250,7 +250,7 @@ func tryMPTGross(amount EitherAmount, rate uint32, ctx state.NumberContext) (Eit
 	if !amount.IsMPT {
 		return MulRatioWithNumberContext(amount, rate, QualityOne, false, ctx), true
 	}
-	value, ok := tryMPTMulRatio(amount.MPT, rate, QualityOne, true)
+	value, ok := state.TryMPTMulRatio(amount.MPT, rate, QualityOne, true)
 	if !ok {
 		return amount, false
 	}

@@ -120,7 +120,7 @@ func (p *Payment) applyMPTPayment(ctx *tx.ApplyContext) ter.Result {
 	if ctx.Rules().Enabled(amendment.FeatureFixCleanup3_5_0) {
 		// MPTs are integral: the cost is exact and rounded up, and an
 		// unrepresentable cost exceeds any SendMax.
-		required, ok := tryMPTMulRatio(int64(dstAmount), uint32(rate), mptRateOne, true)
+		required, ok := state.TryMPTMulRatio(int64(dstAmount), uint32(rate), mptRateOne, true)
 		exceedsSendMax = !ok || maxSourceAmount < uint64(required)
 		if isPartialPayment && exceedsSendMax {
 			delivered := mptMulRatio(int64(maxSourceAmount), mptRateOne, uint32(rate), false)

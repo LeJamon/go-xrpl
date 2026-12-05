@@ -283,6 +283,33 @@ func compareIOUValues(a, b IOUAmountValue) int {
 	return 0
 }
 
+// TryMPTMulRatio applies directed rounding and reports whether the result fits an MPT.
+func TryMPTMulRatio(amount int64, num, den uint32, roundUp bool) (int64, bool) {
+	if den == 0 {
+		return 0, false
+	}
+	if amount == 0 {
+		return amount, true
+	}
+
+	numerator := new(big.Int).Mul(big.NewInt(amount), new(big.Int).SetUint64(uint64(num)))
+	denominator := new(big.Int).SetUint64(uint64(den))
+	quotient, remainder := new(big.Int), new(big.Int)
+	quotient.QuoRem(numerator, denominator, remainder)
+	if remainder.Sign() != 0 {
+		switch {
+		case amount > 0 && roundUp:
+			quotient.Add(quotient, big.NewInt(1))
+		case amount < 0 && !roundUp:
+			quotient.Sub(quotient, big.NewInt(1))
+		}
+	}
+	if !quotient.IsInt64() {
+		return 0, false
+	}
+	return quotient.Int64(), true
+}
+
 // MulRatio multiplies this amount by num/den with optional rounding up.
 // Uses big.Int arithmetic to avoid overflow on large mantissa * num products.
 // Includes roomToGrow precision enhancement matching rippled's IOUAmount mulRatio.
@@ -307,21 +334,11 @@ func (a Amount) MulRatioWithNumberContext(
 		panic("division by zero")
 	}
 	if a.mptRaw != nil {
-		product := new(big.Int).Mul(big.NewInt(*a.mptRaw), new(big.Int).SetUint64(uint64(num)))
-		quotient := new(big.Int)
-		remainder := new(big.Int)
-		quotient.QuoRem(product, new(big.Int).SetUint64(uint64(den)), remainder)
-		if remainder.Sign() != 0 {
-			if product.Sign() >= 0 && roundUp {
-				quotient.Add(quotient, big.NewInt(1))
-			} else if product.Sign() < 0 && !roundUp {
-				quotient.Sub(quotient, big.NewInt(1))
-			}
-		}
-		if !quotient.IsInt64() {
+		value, ok := TryMPTMulRatio(*a.mptRaw, num, den, roundUp)
+		if !ok {
 			panic("MPT mulRatio overflow")
 		}
-		return newMPTAmountLike(a, quotient.Int64())
+		return newMPTAmountLike(a, value)
 	}
 	if a.IsNative() {
 		bigDrops := new(big.Int).SetInt64(a.Drops())
