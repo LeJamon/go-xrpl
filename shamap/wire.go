@@ -63,6 +63,10 @@ var ErrWireBudget = errors.New("SHAMap wire traversal budget exhausted")
 // leaves omitted by fatLeaves also consume the node and byte allowances. Work
 // counts branch probes and processed nodes; callers should set it to a finite value.
 type WireBudget struct {
+	// SoftDataBytes permits the last complete node to cross the byte threshold.
+	// The hard wire budget still covers both payloads and node IDs.
+	SoftDataBytes      int
+	dataBytes          int
 	RemainingNodes     int
 	RemainingWireBytes int
 	RemainingWork      int
@@ -80,11 +84,12 @@ func (b *WireBudget) reserveNode(wireBytes int) bool {
 	if b == nil || wireBytes < wireNodeIDSize || b.RemainingNodes <= 0 {
 		return false
 	}
-	if b.RemainingWireBytes < wireBytes {
+	if (b.SoftDataBytes > 0 && b.dataBytes >= b.SoftDataBytes) || b.RemainingWireBytes < wireBytes {
 		return false
 	}
 	b.RemainingNodes--
 	b.RemainingWireBytes -= wireBytes
+	b.dataBytes += wireBytes - wireNodeIDSize
 	return true
 }
 
@@ -263,7 +268,7 @@ func (sm *SHAMap) getNodeFatByPath(ctx context.Context, wantedPath [32]byte, wan
 		if budget == nil {
 			return nil
 		}
-		if budget.RemainingNodes <= 0 || budget.RemainingWireBytes < wireNodeIDSize {
+		if budget.RemainingNodes <= 0 || budget.RemainingWireBytes < wireNodeIDSize || (budget.SoftDataBytes > 0 && budget.dataBytes >= budget.SoftDataBytes) {
 			return ErrWireBudget
 		}
 		if !budget.spendWork() {

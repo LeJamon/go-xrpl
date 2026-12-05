@@ -256,3 +256,10 @@ func (f *unboundedWireFamily) Fetch(ctx context.Context, hash [32]byte) ([]byte,
 func (f *unboundedWireFamily) StoreBatch(ctx context.Context, entries []FlushEntry) error {
 	return f.base.StoreBatch(ctx, entries)
 }
+
+func TestWireDataSoftLimitAllowsLastWholeLeaf(t *testing.T) {
+	b := WireBudget{RemainingNodes: 3, RemainingWireBytes: 1024, SoftDataBytes: 50}
+	if !b.reserveNode(wireNodeIDSize+49) || !b.reserveNode(wireNodeIDSize+60) || b.reserveNode(wireNodeIDSize+1) {
+		t.Fatalf("unexpected soft data budget: %+v", b)
+	}
+}

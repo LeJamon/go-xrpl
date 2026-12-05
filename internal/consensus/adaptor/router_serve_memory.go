@@ -33,10 +33,11 @@ func (r *Router) SetLedgerServeMemoryBudget(account *membudget.Account) error {
 }
 
 type ledgerServeWorkspace struct {
-	account  *membudget.Account
-	reserved uint64
-	wire     int
-	nodes    int
+	account       *membudget.Account
+	reserved      uint64
+	wire          int
+	nodes         int
+	softDataBytes int
 }
 
 func ledgerServeWorkspaceBytes(wireBytes, nodes int) uint64 {
@@ -67,6 +68,16 @@ func (r *Router) reserveLedgerServeWorkspace(ctx context.Context, base bool) *le
 		observability.RecordMemoryAdmission("ledger_serve", "denied")
 		return nil
 	}
+	if !base && wireBytes == ledgerServeReplyBytes {
+		// A reply may include the whole leaf that crosses the soft data limit.
+		// Reserve its worst-case encoding workspace before allowing the walk to use it.
+		expandedWire := wireBytes + shamap.MaxItemBytes + 33 + 65*nodes + 64
+		expanded := ledgerServeWorkspaceBytes(expandedWire, nodes)
+		if workspace.account.TryReserve(expanded - workspace.reserved) {
+			workspace.wire, workspace.reserved = expandedWire, expanded
+		}
+		workspace.softDataBytes = ledgerServeReplyBytes
+	}
 	return workspace
 }
 
@@ -83,6 +94,7 @@ func (w *ledgerServeWorkspace) walkBudget() *shamap.WireBudget {
 	nodes := min(w.nodes, max(0, (w.wire-64)/66))
 	return &shamap.WireBudget{
 		RemainingNodes:     nodes,
+		SoftDataBytes:      w.softDataBytes,
 		RemainingWireBytes: max(0, w.wire-64-32*nodes),
 		RemainingWork:      txSetHardMaxReplyNodes * (64 + shamap.BranchFactor + 1),
 	}
