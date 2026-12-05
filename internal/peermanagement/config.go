@@ -69,13 +69,6 @@ const (
 	DefaultUserAgent = "goXRPL/0.1.0"
 )
 
-func manifestMessageBufferSize(maxPeers int) int {
-	if maxPeers < 1 {
-		return 1
-	}
-	return maxPeers
-}
-
 // MinimumOutboundRetainedBytes returns the shared ceiling required to preserve
 // one critical reservation per configured peer.
 func MinimumOutboundRetainedBytes(maxPeers int) int64 {
