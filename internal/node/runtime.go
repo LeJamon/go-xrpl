@@ -1032,12 +1032,16 @@ func (r *nodeRuntime) bindRPC() error {
 	if r.services == nil {
 		return errors.New("bind RPC: service graph builder is unavailable")
 	}
+	disabledRPCs := r.appConfig.DisabledPublicRPCNames()
+	if err := rpc.ValidateDisabledPublicRPCs(disabledRPCs); err != nil {
+		return fmt.Errorf("validate disabled public RPCs: %w", err)
+	}
 	r.services.ResourceBlacklist = r.resourceManager.BlacklistJSON
 	var peerSource types.PeerSource
 	if r.consensus != nil && r.consensus.Overlay != nil {
 		peerSource = r.consensus.Overlay
 	}
-	manager := subscription.NewManager()
+	manager := subscription.NewManagerWithLimit(r.appConfig.ResolvedMaxSubscriptionsPerConnection())
 	r.services.Shutdown = r.shutdowner
 	r.services.SubscriptionMetrics = manager.Metrics
 	ledgerInfo := &ledgerInfoAdapter{}
@@ -1056,11 +1060,12 @@ func (r *nodeRuntime) bindRPC() error {
 	// the transport WriteTimeout (see httpWriteTimeout) so a timed-out request
 	// can still serialize its error envelope.
 	r.httpServer = rpc.NewServer(rpc.ServerOptions{
-		Timeout:          rpcDispatchTimeout,
-		Services:         graph,
-		ResourceManager:  r.resourceManager,
-		PeerSource:       peerSource,
-		URLSubscriptions: urlSubscriptions,
+		Timeout:            rpcDispatchTimeout,
+		Services:           graph,
+		ResourceManager:    r.resourceManager,
+		PeerSource:         peerSource,
+		URLSubscriptions:   urlSubscriptions,
+		DisabledPublicRPCs: disabledRPCs,
 	})
 
 	pingInterval := time.Duration(r.appConfig.WebsocketPingFrequency) * time.Second
@@ -1073,6 +1078,7 @@ func (r *nodeRuntime) bindRPC() error {
 		LedgerInfoProvider:  ledgerInfo,
 		SubscriptionManager: manager,
 		URLSubscriptions:    urlSubscriptions,
+		DisabledPublicRPCs:  disabledRPCs,
 	})
 
 	r.publisher = rpc.NewPublisher(r.wsServer.SubscriptionManager())

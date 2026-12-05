@@ -23,6 +23,9 @@ func prepareAccountHistorySubscribe(ctx *types.RpcContext, request types.Subscri
 	if !present {
 		return nil, nil
 	}
+	if ctx != nil && !ctx.Role.IsAdmin() {
+		return nil, rpcerrors.RpcErrorNoPermission("subscribe")
+	}
 	services := rpcServices(ctx)
 	if services == nil || services.Ledger() == nil {
 		return nil, rpcerrors.RpcErrorNotEnabled("")

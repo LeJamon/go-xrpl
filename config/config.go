@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -72,6 +73,17 @@ type Config struct {
 	PathSearchMax  *int `toml:"path_search_max" mapstructure:"path_search_max"`
 	SigningSupport bool `toml:"signing_support" mapstructure:"signing_support"`
 
+	// DisabledPublicRPCs contains public RPC method names disabled for
+	// non-admin callers. The TOML form is a [disabled_public_rpcs] table whose
+	// keys are method names; the values are intentionally ignored by callers.
+	DisabledPublicRPCs map[string]bool `toml:"disabled_public_rpcs" mapstructure:"disabled_public_rpcs"`
+	// MaxSubscriptionsPerConnection overrides the shared subscription cap. A
+	// nil value selects the rippled default.
+	MaxSubscriptionsPerConnection *int `toml:"max_subscriptions_per_connection" mapstructure:"max_subscriptions_per_connection"`
+	// LocalLoadFeeUpdates controls whether the load manager updates the local
+	// fee between ledger closes. An absent value preserves the enabled default.
+	LocalLoadFeeUpdates *bool `toml:"local_load_fee_updates" mapstructure:"local_load_fee_updates"`
+
 	// WebsocketPingFrequency is the keepalive ping cadence in seconds for
 	// WebSocket clients. 0 = use the built-in default (30 seconds).
 	WebsocketPingFrequency int    `toml:"websocket_ping_frequency" mapstructure:"websocket_ping_frequency"`
@@ -84,6 +96,42 @@ type Config struct {
 
 	// Validators configuration (loaded from separate file)
 	Validators ValidatorsConfig `toml:"-" mapstructure:"-"`
+}
+
+const defaultMaxSubscriptionsPerConnection = 100_000
+
+// ResolvedMaxSubscriptionsPerConnection returns the effective per-connection
+// subscription cap.
+func (c *Config) ResolvedMaxSubscriptionsPerConnection() int {
+	if c == nil || c.MaxSubscriptionsPerConnection == nil {
+		return defaultMaxSubscriptionsPerConnection
+	}
+	return *c.MaxSubscriptionsPerConnection
+}
+
+// LocalLoadFeeUpdatesEnabled reports whether the load manager should update
+// its local fee between ledger closes. The default matches rippled.
+func (c *Config) LocalLoadFeeUpdatesEnabled() bool {
+	if c == nil || c.LocalLoadFeeUpdates == nil {
+		return true
+	}
+	return *c.LocalLoadFeeUpdates
+}
+
+// DisabledPublicRPCNames returns the enabled entries from the disabled RPC
+// table in deterministic order for transport construction and validation.
+func (c *Config) DisabledPublicRPCNames() []string {
+	if c == nil || len(c.DisabledPublicRPCs) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(c.DisabledPublicRPCs))
+	for name, disabled := range c.DisabledPublicRPCs {
+		if disabled {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 // Paths holds the paths to configuration files

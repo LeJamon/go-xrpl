@@ -19,6 +19,8 @@ import (
 // NetworkOPsImp::getOwnerInfo.
 type OwnerInfoMethod struct{ baseHandler }
 
+func (m *OwnerInfoMethod) RequiredRole() types.Role { return types.RoleAdmin }
+
 func (m *OwnerInfoMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
 	var request struct {
 		Account *string `json:"account"`

@@ -17,8 +17,8 @@ type limits struct {
 }
 
 const (
-	defaultMaxItemsPerRequest    = 2_048
-	defaultMaxItemsPerConnection = 8_192
+	defaultMaxItemsPerRequest    = 100_000
+	defaultMaxItemsPerConnection = 100_000
 	defaultMaxItemsGlobal        = 1_048_576
 )
 
@@ -86,6 +86,7 @@ type connectionRecord struct {
 	streams    map[types.SubscriptionType]struct{}
 	accounts   map[types.SubscriptionType]map[string]struct{}
 	books      map[book]struct{}
+	history    map[string]struct{}
 	items      int
 	detaching  bool
 	deliveryMu sync.RWMutex
@@ -99,6 +100,7 @@ func newConnectionRecord(conn *Connection, generation uint64) *connectionRecord 
 		streams:    make(map[types.SubscriptionType]struct{}),
 		accounts:   make(map[types.SubscriptionType]map[string]struct{}),
 		books:      make(map[book]struct{}),
+		history:    make(map[string]struct{}),
 		active:     true,
 	}
 }
@@ -171,7 +173,7 @@ func (sm *Manager) reserveLocked(record *connectionRecord, delta int) *rpcerrors
 	}
 	if record.items+delta > sm.limits.maxItemsPerConnection {
 		sm.recordLimitRejectionLocked("connection")
-		return rpcerrors.RpcErrorTooBusy()
+		return rpcerrors.RpcErrorInvalidParams("Too many subscriptions for this connection.")
 	}
 	if sm.items+delta > sm.limits.maxItemsGlobal {
 		sm.recordLimitRejectionLocked("global")
@@ -375,6 +377,51 @@ func (sm *Manager) addBooks(registration *Registration, books []book) *rpcerrors
 	return nil
 }
 
+func (sm *Manager) reserveAccountHistory(registration *Registration, account string) *rpcerrors.RpcError {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	record := sm.recordLocked(registration)
+	if record == nil {
+		return rpcerrors.RpcErrorInternal()
+	}
+	if _, exists := record.history[account]; exists {
+		return nil
+	}
+	if rpcErr := sm.reserveLocked(record, 1); rpcErr != nil {
+		return rpcErr
+	}
+	record.history[account] = struct{}{}
+	record.items++
+	sm.items++
+	return nil
+}
+
+// ReserveAccountHistory accounts for one net-new experimental history stream
+// in the shared per-connection subscription cap.
+func (sm *Manager) ReserveAccountHistory(registration *Registration, account string) *rpcerrors.RpcError {
+	return sm.reserveAccountHistory(registration, account)
+}
+
+func (sm *Manager) removeAccountHistory(registration *Registration, account string) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	record := sm.recordLocked(registration)
+	if record == nil {
+		return
+	}
+	if _, exists := record.history[account]; !exists {
+		return
+	}
+	delete(record.history, account)
+	record.items--
+	sm.items--
+}
+
+// RemoveAccountHistory releases a previously reserved history stream.
+func (sm *Manager) RemoveAccountHistory(registration *Registration, account string) {
+	sm.removeAccountHistory(registration, account)
+}
+
 func (sm *Manager) removeBooks(registration *Registration, books []book) {
 	books = uniqueBooks(books)
 	sm.mu.Lock()
@@ -485,7 +532,7 @@ func (sm *Manager) checkInvariants() error {
 		if record.detaching {
 			return fmt.Errorf("detaching connection remains registered: %q", id)
 		}
-		items := len(record.streams) + len(record.books)
+		items := len(record.streams) + len(record.books) + len(record.history)
 		for _, accounts := range record.accounts {
 			items += len(accounts)
 		}

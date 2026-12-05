@@ -23,6 +23,7 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
+			s.chargeMalformedRequest(r)
 			writePlainHTTPError(w, http.StatusBadRequest, unableToParseRequest)
 			return
 		}
@@ -45,10 +46,12 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 	// the batch path distinguishes. The bodies are application/json (rippled's
 	// HTTPReply quirk), not Go's http.Error text/plain default.
 	if !validJSONObjectDocument(body) {
+		s.chargeMalformedRequest(r)
 		writePlainHTTPError(w, http.StatusBadRequest, unableToParseRequest)
 		return
 	}
 	if err := json.Unmarshal(body, &request); err != nil {
+		s.chargeMalformedRequest(r)
 		writePlainHTTPError(w, http.StatusBadRequest, unableToParseRequest)
 		return
 	}
@@ -81,19 +84,25 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 		// rejects as "not an array"; an empty [] unmarshals to a non-nil empty
 		// slice and is accepted.
 		if err := json.Unmarshal(request.Params, &elements); err != nil || elements == nil {
+			s.chargeMalformedRequest(r)
 			writePlainHTTPError(w, http.StatusBadRequest, "Malformed batch request")
 			return
 		}
 		// Defensive cap (go-xrpl superset of rippled): reject an oversized batch
 		// whole rather than amplifying one request into hundreds of ledger reads.
 		if len(elements) > maxBatchElements {
-			writePlainHTTPError(w, http.StatusBadRequest, "Malformed batch request")
+			s.chargeMalformedRequest(r)
+			writePlainHTTPError(w, http.StatusBadRequest, "Batch has too many entries")
 			return
 		}
-		replies := make([]map[string]any, len(elements))
-		for i, el := range elements {
+		replies := make([]map[string]any, 0, len(elements))
+		for _, el := range elements {
 			role := roleForRequest(peerIP, user, roleParamsFromBatchElement(el), portCtx)
-			replies[i] = s.dispatchBatchElement(el, dispatchCtx, role, clientIP, peerIP)
+			reply := s.dispatchBatchElement(el, dispatchCtx, role, clientIP, peerIP)
+			replies = append(replies, reply)
+			if batchResponseOverloaded(reply) {
+				break
+			}
 		}
 		w.Header().Set("Content-Type", jsonContentType)
 		w.WriteHeader(http.StatusOK)
@@ -109,8 +118,10 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 		apiVersion = version
 	}
 	versionCtx := newRpcContext(dispatchCtx, role, apiVersion, clientIP, s.loadPeerSource(), s.services, s, s.urlSubscriptions)
+	versionCtx.DisabledPublicRPCs = s.disabledPublicRPCs
 	versionCtx.ResourceIP = peerIP
 	if rpcErr := validateApiVersion(versionCtx); rpcErr != nil {
+		s.chargeMalformedRequest(r)
 		writeInvalidApiVersionHTTP(w)
 		return
 	}
@@ -164,6 +175,20 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 	result, rpcErr := dispatchResolvedMethod(s.services, ctx, method, params, resolution, rpcLog())
 
 	s.writeXrplResponseWithOptions(w, requestObj, result, rpcErr, loadWarningOpts(ctx))
+}
+
+func (s *Server) chargeMalformedRequest(r *http.Request) {
+	if s == nil || r == nil {
+		return
+	}
+	portCtx := GetPortContext(r.Context())
+	peerIP := remoteAddrIP(r.RemoteAddr)
+	clientIP := resolveClientIP(r, portCtx)
+	role := roleForRequest(peerIP, userHeader(r), nil, portCtx)
+	ctx := newRpcContext(r.Context(), role, types.DefaultApiVersion, clientIP, s.loadPeerSource(), s.services, s, s.urlSubscriptions)
+	ctx.DisabledPublicRPCs = s.disabledPublicRPCs
+	ctx.ResourceIP = peerIP
+	chargeMalformedLoad(s.resourceManager, ctx, rpcLog())
 }
 func rawJSONNull(value json.RawMessage) bool {
 	return strings.TrimSpace(string(value)) == "null"

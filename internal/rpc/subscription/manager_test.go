@@ -274,7 +274,7 @@ func TestBothBookExpansionIsAtomicAtCapacityBoundaries(t *testing.T) {
 		require.Nil(t, manager.HandleSubscribe(registration, types.SubscriptionRequest{Streams: []types.SubscriptionType{types.SubLedger}}, true))
 		rpcErr := manager.HandleSubscribe(registration, both, true)
 		require.NotNil(t, rpcErr)
-		assert.Equal(t, rpcerrors.RpcTOO_BUSY, rpcErr.Code)
+		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
 		assert.Zero(t, registration.Snapshot().BookCount())
 		assert.Equal(t, 1, manager.items)
 		assert.Empty(t, manager.bookIndex)

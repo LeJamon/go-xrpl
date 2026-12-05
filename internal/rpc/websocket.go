@@ -58,9 +58,10 @@ type WebSocketServer struct {
 	urlSubscriptions    types.URLSubscriptionService
 	urlSubs             *urlSubscriptionRegistry
 	peerSourceHolder
-	resourceManager   *resource.Manager
-	pathFindRefreshMu sync.Mutex
-	pathFindRefresh   *pathFindRefreshManager
+	resourceManager    *resource.Manager
+	disabledPublicRPCs map[string]struct{}
+	pathFindRefreshMu  sync.Mutex
+	pathFindRefresh    *pathFindRefreshManager
 	// pingInterval is how often pingLoop sends a keepalive ping, selected at
 	// construction so tests and node composition can choose their cadence.
 	pingInterval time.Duration
@@ -89,6 +90,8 @@ type WebSocketServerOptions struct {
 	// registry returned by NewURLSubscriptionService transfers ownership to
 	// the server and is closed with it; other implementations remain caller-owned.
 	URLSubscriptions types.URLSubscriptionService
+	// DisabledPublicRPCs lists methods disabled for non-admin callers.
+	DisabledPublicRPCs []string
 }
 
 // websocketConnection owns the transport-specific state for one logical
@@ -151,6 +154,7 @@ func NewWebSocketServer(options WebSocketServerOptions) *WebSocketServer {
 		timeout:             options.Timeout,
 		services:            options.Services,
 		resourceManager:     resourceManager,
+		disabledPublicRPCs:  makeDisabledPublicRPCSet(options.DisabledPublicRPCs),
 		pingInterval:        pingInterval,
 		ledgerInfoProvider:  options.LedgerInfoProvider,
 		closeDone:           make(chan struct{}),

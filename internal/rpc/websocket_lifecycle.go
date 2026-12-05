@@ -75,6 +75,18 @@ func (c *websocketConnection) closeWithPolicyViolation(reason string) {
 	}
 	c.closeSocket()
 }
+
+func (c *websocketConnection) closeWithMessageTooBig() {
+	c.Cancel()
+	if c.conn != nil {
+		_ = c.conn.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseMessageTooBig, "message too big"),
+			time.Now().Add(time.Second),
+		)
+	}
+	c.closeSocket()
+}
 func (ws *WebSocketServer) closeConnection(wsConn *websocketConnection) {
 	wsConn.Cancel()
 	wsConn.resourceConsumer.Release()

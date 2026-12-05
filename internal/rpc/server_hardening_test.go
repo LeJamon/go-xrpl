@@ -144,7 +144,7 @@ func TestBatchElementCap(t *testing.T) {
 	if got := rr.Header().Get("Content-Type"); got != jsonContentType {
 		t.Fatalf("over-cap Content-Type = %q, want %q", got, jsonContentType)
 	}
-	if got := rr.Body.String(); got != "Malformed batch request\r\n" {
+	if got := rr.Body.String(); got != "Batch has too many entries\r\n" {
 		t.Fatalf("over-cap body = %q, want exact plain HTTP error", got)
 	}
 

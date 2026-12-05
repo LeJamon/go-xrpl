@@ -32,8 +32,8 @@ func (ws *WebSocketServer) handleConnection(wsConn *websocketConnection) {
 			return
 		}
 		if len(message) > maxRequestBytes {
-			ws.sendJSONInvalid(wsConn, nil, false)
-			continue
+			wsConn.closeWithMessageTooBig()
+			return
 		}
 
 		select {

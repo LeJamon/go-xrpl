@@ -166,6 +166,7 @@ func (r *urlSubscriptionRegistry) Subscribe(ctx *types.RpcContext, request types
 		request.ApiVersion = ctx.ApiVersion
 	}
 	serverState := sampleServerSubscriptionState(ctx, request)
+	setSubscriptionLoadCost(ctx, request)
 	principal := rpcSubPrincipal(ctx)
 	r.mu.Lock()
 	if r.closed {
@@ -184,7 +185,13 @@ func (r *urlSubscriptionRegistry) Subscribe(ctx *types.RpcContext, request types
 		return nil, rpcErr
 	}
 
+	var history *preparedAccountHistorySubscribe
+	historyReserved := false
+	historyApplied := false
 	fail := func(rpcErr *rpcerrors.RpcError) (map[string]any, *rpcerrors.RpcError) {
+		if historyReserved && !historyApplied {
+			r.manager.RemoveAccountHistory(lookup.sub.registration, history.account)
+		}
 		r.mu.Unlock()
 		return nil, rpcErr
 	}
@@ -193,14 +200,21 @@ func (r *urlSubscriptionRegistry) Subscribe(ctx *types.RpcContext, request types
 	if rpcErr := r.manager.HandleSubscribeScoped(lookup.sub.registration, scope, prefix, true); rpcErr != nil {
 		return fail(rpcErr)
 	}
-	history, rpcErr := prepareAccountHistorySubscribe(ctx, request)
+	history, rpcErr = prepareAccountHistorySubscribe(ctx, request)
 	if rpcErr != nil {
 		return fail(rpcErr)
 	}
 	if rpcErr := history.validate(lookup.sub.conn); rpcErr != nil {
 		return fail(rpcErr)
 	}
+	if history != nil {
+		if rpcErr := r.manager.ReserveAccountHistory(lookup.sub.registration, history.account); rpcErr != nil {
+			return fail(rpcErr)
+		}
+		historyReserved = true
+	}
 	history.apply(lookup.sub.conn)
+	historyApplied = history != nil
 	if rpcErr := applyRequestBooks(request, func(bookRequest types.SubscriptionRequest) *rpcerrors.RpcError {
 		bookRequest.ApiVersion = request.ApiVersion
 		if rpcErr := r.manager.HandleSubscribeScoped(lookup.sub.registration, scope, bookRequest, true); rpcErr != nil {
@@ -252,6 +266,9 @@ func (r *urlSubscriptionRegistry) Unsubscribe(ctx *types.RpcContext, request typ
 		return nil, rpcErr
 	}
 	history.apply(sub.conn)
+	if history != nil && history.service != nil && !history.historyOnly {
+		r.manager.RemoveAccountHistory(sub.registration, history.account)
+	}
 	if rpcErr := applyRequestBooks(request, func(bookRequest types.SubscriptionRequest) *rpcerrors.RpcError {
 		return r.manager.HandleUnsubscribeScoped(sub.registration, scope, bookRequest)
 	}); rpcErr != nil {
