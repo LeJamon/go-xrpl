@@ -377,8 +377,11 @@ func (b *Batch) PreflightInnerTransactions(rules *amendment.Rules, preflight fun
 			return ErrBatchInnerIsBatch
 		}
 
-		// Not amendment-gated: the type is rejected even when its feature is disabled.
-		if d, _ := tx.Lookup(inner.TxType()); d.DisallowedInBatch {
+		// Lending and vault transactions became eligible inner transactions with
+		// LendingProtocolV1_2. The descriptor remains disallowed by default so
+		// pre-amendment ledgers retain the historical rejection.
+		if d, _ := tx.Lookup(inner.TxType()); d.DisallowedInBatch &&
+			!(rules != nil && rules.Enabled(amendment.FeatureLendingProtocolV1_2) && isV12LendingInner(inner.TxType())) {
 			return ErrBatchInnerDisabledType
 		}
 
@@ -470,6 +473,20 @@ func (b *Batch) PreflightInnerTransactions(rules *amendment.Rules, preflight fun
 		}
 	}
 	return nil
+}
+
+func isV12LendingInner(t tx.Type) bool {
+	switch t {
+	case tx.TypeVaultCreate, tx.TypeVaultSet, tx.TypeVaultDelete,
+		tx.TypeVaultDeposit, tx.TypeVaultWithdraw, tx.TypeVaultClawback,
+		tx.TypeLoanBrokerSet, tx.TypeLoanBrokerDelete,
+		tx.TypeLoanBrokerCoverDeposit, tx.TypeLoanBrokerCoverWithdraw,
+		tx.TypeLoanBrokerCoverClawback, tx.TypeLoanSet, tx.TypeLoanDelete,
+		tx.TypeLoanManage, tx.TypeLoanPay:
+		return true
+	default:
+		return false
+	}
 }
 
 func nestedSignatureFieldPresence(fields map[string]any, name string) (hasTxnSignature, hasSigners bool) {

@@ -213,6 +213,9 @@ type VaultInfo struct {
 	VaultKind        uint8
 	SubscriptionDate *uint32
 	RedemptionDate   *uint32
+	LEVersion        uint8
+	Scale            uint8
+	Flags            uint32
 }
 
 // ReadVaultInfo reads the vault at vaultKey, returning (nil, nil) when absent.
@@ -230,6 +233,9 @@ func ReadVaultInfo(view AssetReadView, vaultKey keylet.Keylet) (*VaultInfo, erro
 		VaultKind:        vd.VaultKind,
 		SubscriptionDate: vd.SubscriptionDate,
 		RedemptionDate:   vd.RedemptionDate,
+		LEVersion:        vd.LEVersion,
+		Scale:            vd.Scale,
+		Flags:            vd.Flags,
 	}, nil
 }
 
@@ -245,6 +251,8 @@ type VaultLending struct {
 	AssetsAvailable string
 	AssetsMaximum   string
 	LossUnrealized  string
+	AssetsDeployed  string
+	YieldUnrealized string
 	Scale           uint8
 }
 
@@ -264,12 +272,17 @@ func ReadVaultLending(view tx.ReadOnlyLedgerView, vaultKey keylet.Keylet) (*Vaul
 			VaultKind:        vd.VaultKind,
 			SubscriptionDate: vd.SubscriptionDate,
 			RedemptionDate:   vd.RedemptionDate,
+			LEVersion:        vd.LEVersion,
+			Scale:            vd.Scale,
+			Flags:            vd.Flags,
 		},
 		LEVersion:       vd.LEVersion,
 		AssetsTotal:     vd.AssetsTotal,
 		AssetsAvailable: vd.AssetsAvailable,
 		AssetsMaximum:   vd.AssetsMaximum,
 		LossUnrealized:  vd.LossUnrealized,
+		AssetsDeployed:  vd.AssetsDeployed,
+		YieldUnrealized: vd.YieldUnrealized,
 		Scale:           vd.Scale,
 	}, nil
 }
@@ -282,9 +295,20 @@ func UpdateVaultTotals(ctx *tx.ApplyContext, vaultKey keylet.Keylet, assetsTotal
 	if err != nil || vd == nil {
 		return ter.TefBAD_LEDGER
 	}
-	vd.AssetsTotal = assetsTotal
+	// FixedPrecision derives AssetsTotal from the available and deployed rails;
+	// callers still pass the legacy total for API compatibility, but it must not
+	// overwrite the derived cache.
+	if vd.LEVersion != VaultVersionFixedPrecision {
+		vd.AssetsTotal = assetsTotal
+	}
 	vd.AssetsAvailable = assetsAvailable
 	vd.LossUnrealized = lossUnrealized
+	if vd.LEVersion == VaultVersionFixedPrecision {
+		rules := ctx.Rules()
+		available := mustVaultNumber(vd.AssetsAvailable, rules)
+		deployed := mustVaultNumber(vd.AssetsDeployed, rules)
+		vd.AssetsTotal = numberToString(fixedCachedTotal(available, deployed, vd.AssetIsMPT || isNativeAsset(vd.Asset)))
+	}
 	if err := associateVaultAsset(vd, ctx.Rules()); err != nil {
 		return ter.TefINTERNAL
 	}

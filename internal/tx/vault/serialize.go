@@ -12,7 +12,8 @@ import (
 
 // vaultData is the parsed form of an ltVAULT ledger entry.
 //
-// The NUMBER fields (AssetsTotal/AssetsAvailable/AssetsMaximum/LossUnrealized)
+// The NUMBER fields (AssetsTotal/AssetsAvailable/AssetsMaximum/LossUnrealized,
+// AssetsDeployed and YieldUnrealized)
 // are held as their canonical decimal/scientific string; an empty string means
 // the field is absent (soeDEFAULT zero).
 type vaultData struct {
@@ -37,6 +38,8 @@ type vaultData struct {
 	AssetsAvailable  string
 	AssetsMaximum    string
 	LossUnrealized   string
+	AssetsDeployed   string
+	YieldUnrealized  string
 
 	PreviousTxnID     [32]byte
 	PreviousTxnLgrSeq uint32
@@ -71,7 +74,7 @@ func serializeVaultForRules(v *vaultData, rules *amendment.Rules) ([]byte, error
 	if err := entry.SetAssetValue(v.assetToIssueValue()); err != nil {
 		return nil, fmt.Errorf("encode asset: %w", err)
 	}
-	numbers, err := tx.WireNumbers(vaultNumberScale(rules), v.AssetsTotal, v.AssetsAvailable, v.AssetsMaximum, v.LossUnrealized)
+	numbers, err := tx.WireNumbers(vaultNumberScale(rules), v.AssetsTotal, v.AssetsAvailable, v.AssetsMaximum, v.LossUnrealized, v.AssetsDeployed, v.YieldUnrealized)
 	if err != nil {
 		return nil, fmt.Errorf("encode vault Number: %w", err)
 	}
@@ -86,6 +89,12 @@ func serializeVaultForRules(v *vaultData, rules *amendment.Rules) ([]byte, error
 	}
 	if err := entry.SetLossUnrealizedValue(numbers[3]); err != nil {
 		return nil, fmt.Errorf("encode unrealized loss: %w", err)
+	}
+	if err := entry.SetAssetsDeployedValue(numbers[4]); err != nil {
+		return nil, fmt.Errorf("encode assets deployed: %w", err)
+	}
+	if err := entry.SetYieldUnrealizedValue(numbers[5]); err != nil {
+		return nil, fmt.Errorf("encode unrealized yield: %w", err)
 	}
 	entry.SetShareMPTIDValue(v.ShareMPTID)
 	entry.SetWithdrawalPolicy(v.WithdrawalPolicy)
@@ -230,6 +239,8 @@ func parseVault(data []byte) (*vaultData, error) {
 		{"AssetsAvailable", lv.HasAssetsAvailable, lv.GetAssetsAvailable, &vd.AssetsAvailable},
 		{"AssetsMaximum", lv.HasAssetsMaximum, lv.GetAssetsMaximum, &vd.AssetsMaximum},
 		{"LossUnrealized", lv.HasLossUnrealized, lv.GetLossUnrealized, &vd.LossUnrealized},
+		{"AssetsDeployed", lv.HasAssetsDeployed, lv.GetAssetsDeployed, &vd.AssetsDeployed},
+		{"YieldUnrealized", lv.HasYieldUnrealized, lv.GetYieldUnrealized, &vd.YieldUnrealized},
 	} {
 		if !field.has() {
 			continue

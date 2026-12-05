@@ -3,6 +3,7 @@ package batch
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -985,6 +986,33 @@ func TestCalculateMinimumFee_InnerFeeErrorFallsBackAndPreclaimRejects(t *testing
 	fullPayment.Common.SetFlags(lending.TfLoanFullPayment)
 	control.AddInnerTransaction(fullPayment)
 	require.Equal(t, uint64(40), control.CalculateMinimumFee(nil, config))
+}
+
+func TestLendingInnerEligibilityIsAmendmentGated(t *testing.T) {
+	lending.Register()
+	inner := lending.NewLoanPay(testOuter, strings.Repeat("1", 64), tx.NewXRPAmount(1))
+	inner.Fee = "0"
+	sequence := uint32(1)
+	inner.Sequence = &sequence
+	inner.SetFlags(tx.TfInnerBatchTxn)
+
+	before := NewBatch(testOuter)
+	before.AddInnerTransaction(inner)
+	err := before.PreflightInnerTransactions(nil, func(tx.Transaction) ter.Result {
+		return ter.TesSUCCESS
+	})
+	if !errors.Is(err, ErrBatchInnerDisabledType) {
+		t.Fatalf("pre-LendingProtocolV1_2 result = %v, want %v", err, ErrBatchInnerDisabledType)
+	}
+
+	after := NewBatch(testOuter)
+	after.AddInnerTransaction(inner)
+	rules := amendment.NewRules([][32]byte{amendment.FeatureLendingProtocolV1_2})
+	if err := after.PreflightInnerTransactions(rules, func(tx.Transaction) ter.Result {
+		return ter.TesSUCCESS
+	}); err != nil {
+		t.Fatalf("LendingProtocolV1_2 result = %v, want success", err)
+	}
 }
 
 func TestCalculateMinimumFeeCountsPresentEmptyBatchTxnSignature(t *testing.T) {

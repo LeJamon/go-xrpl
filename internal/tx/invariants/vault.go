@@ -122,6 +122,10 @@ type vvVault struct {
 	assetsAvailable     state.XRPLNumber
 	assetsMaximum       state.XRPLNumber
 	lossUnrealized      state.XRPLNumber
+	assetsDeployed      state.XRPLNumber
+	yieldUnrealized     state.XRPLNumber
+	leVersion           uint8
+	scale               uint8
 	vaultKind           uint8
 	hasVaultKind        bool
 	subscriptionDate    uint32
@@ -602,6 +606,23 @@ func (c *vvChecker) finalizeUpdate() string {
 	}
 	if afterVault.assetsMaximum.Signum() < 0 {
 		return "assets maximum must be positive"
+	}
+	if afterVault.leVersion == vault.VaultVersionFixedPrecision {
+		if afterVault.assetsDeployed.Signum() < 0 || afterVault.yieldUnrealized.Signum() < 0 {
+			return "fixed-precision vault balance must be non-negative"
+		}
+		if afterVault.lossUnrealized.Cmp(afterVault.assetsDeployed) > 0 {
+			return "fixed-precision vault loss must not exceed assets deployed"
+		}
+		derivedTotal := afterVault.assetsAvailable.AddRounded(afterVault.assetsDeployed, state.RoundDownward)
+		derivedTotal = derivedTotal.RoundToAssetScale(
+			afterVault.asset.integral(),
+			derivedTotal.AssetExponent(afterVault.asset.integral(), state.RoundDownward),
+			state.RoundDownward,
+		)
+		if derivedTotal.Cmp(afterVault.assetsTotal) != 0 {
+			return "fixed-precision vault assets total must equal available plus deployed"
+		}
 	}
 
 	if len(c.beforeVault) == 0 && c.txType != protocol.TxTypeVaultCreate {
@@ -1102,6 +1123,22 @@ func vvMakeVault(decoded decodedLendingEntry, key [32]byte, scale state.Mantissa
 	v.assetsAvailable = vvNumberValue(model.HasAssetsAvailable, model.GetAssetsAvailable, scale)
 	v.assetsMaximum = vvNumberValue(model.HasAssetsMaximum, model.GetAssetsMaximum, scale)
 	v.lossUnrealized = vvNumberValue(model.HasLossUnrealized, model.GetLossUnrealized, scale)
+	v.assetsDeployed = vvNumberValue(model.HasAssetsDeployed, model.GetAssetsDeployed, scale)
+	v.yieldUnrealized = vvNumberValue(model.HasYieldUnrealized, model.GetYieldUnrealized, scale)
+	if model.HasLEVersion() {
+		value, err := model.GetLEVersion()
+		if err != nil {
+			return v, false
+		}
+		v.leVersion = value
+	}
+	if model.HasScale() {
+		value, err := model.GetScale()
+		if err != nil {
+			return v, false
+		}
+		v.scale = value
+	}
 	if model.HasVaultKind() {
 		kind, err := model.GetVaultKind()
 		if err != nil {

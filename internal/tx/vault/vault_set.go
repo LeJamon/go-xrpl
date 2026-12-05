@@ -170,6 +170,18 @@ func (v *VaultSet) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) 
 	if !checkAssetsMaximumRepresentable(v.AssetsMaximum, vaultAssetOf(vd), config.RequireRules()) {
 		return ter.TecPRECISION_LOSS
 	}
+	if vd.LEVersion == VaultVersionFixedPrecision && v.AssetsMaximum != nil {
+		maximum, nerr := parseCreateSetNumberForRules(*v.AssetsMaximum, config.RequireRules())
+		if nerr != nil || !IsOnAssetBaseGrid(vaultAssetOf(vd), maximum, baseScaleForAsset(vaultAssetOf(vd), vd.Scale)) {
+			return ter.TecPRECISION_LOSS
+		}
+	}
+	if config.RequireRules().Enabled(amendment.FeatureLendingProtocolV1_2) && v.AssetsMaximum != nil {
+		maximum, nerr := parseCreateSetNumberForRules(*v.AssetsMaximum, config.RequireRules())
+		if nerr != nil || !IsOnAssetBaseGrid(vaultAssetOf(vd), maximum, vaultScaleForData(vd, config.RequireRules())) {
+			return ter.TecPRECISION_LOSS
+		}
+	}
 
 	shareData, rerr := view.Read(keylet.MPTIssuance(vd.ShareMPTID))
 	if rerr != nil || shareData == nil {
@@ -225,9 +237,9 @@ func (v *VaultSet) Apply(ctx *tx.ApplyContext) ter.Result {
 		if nerr != nil {
 			return ter.TefINTERNAL
 		}
-		total, terr := parseCreateSetNumberForRules(zeroNumberString(vd.AssetsTotal), ctx.Rules())
-		if terr != nil {
-			return ter.TefINTERNAL
+		total := mustVaultNumber(vd.AssetsTotal, ctx.Rules())
+		if vd.LEVersion == VaultVersionFixedPrecision {
+			total = fixedTotal(mustVaultNumber(vd.AssetsAvailable, ctx.Rules()), mustVaultNumber(vd.AssetsDeployed, ctx.Rules()))
 		}
 		if newMax.Signum() != 0 && newMax.Cmp(total) < 0 {
 			return ter.TecLIMIT_EXCEEDED

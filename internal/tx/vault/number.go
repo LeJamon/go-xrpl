@@ -60,6 +60,8 @@ func associateVaultAsset(vd *vaultData, rules *amendment.Rules) error {
 		&vd.AssetsAvailable,
 		&vd.AssetsMaximum,
 		&vd.LossUnrealized,
+		&vd.AssetsDeployed,
+		&vd.YieldUnrealized,
 	} {
 		value, err := vaultNumberForRules(*field, rules)
 		if err != nil {

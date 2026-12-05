@@ -222,6 +222,10 @@ func (d decodedLendingEntry) hash32(key string) ([32]byte, bool) {
 			value, err := model.GetVaultID()
 			return value, err == nil
 		}
+		if key == "DomainID" && model.HasDomainID() {
+			value, err := model.GetDomainID()
+			return value, err == nil
+		}
 	}
 	return [32]byte{}, false
 }
@@ -852,6 +856,14 @@ func checkValidLoanBrokerForTx(txn Transaction, entries []InvariantEntry, view R
 		}
 		if numFieldIsNegative(after, "CoverAvailable") {
 			return lendingViolation("ValidLoanBroker", "cover available is negative")
+		}
+		flags := u32Field(after, "Flags")
+		domainID, hasDomainID := after.hash32("DomainID")
+		if flags&entry.LsfLoanBrokerPrivate != 0 && (!hasDomainID || domainID == ([32]byte{})) {
+			return lendingViolation("ValidLoanBroker", "private LoanBroker must have a DomainID")
+		}
+		if hasDomainID && domainID == ([32]byte{}) {
+			return lendingViolation("ValidLoanBroker", "LoanBroker DomainID must be non-zero")
 		}
 		if beforeData != nil {
 			before, berr := decodeEntry(beforeData)

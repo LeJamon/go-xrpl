@@ -143,7 +143,11 @@ func (l *LoanSet) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) t
 			}
 		}
 	}
-	if !cashBasisEnabled(vinfo) && number(vinfo.AssetsMaximum).Signum() != 0 && number(vinfo.AssetsTotal).Cmp(number(vinfo.AssetsMaximum)) >= 0 {
+	vaultTotal := vinfo.AssetsTotalNumber(rules)
+	if !cashBasisEnabled(vinfo) && number(vinfo.AssetsMaximum).Signum() != 0 && vaultTotal.Cmp(number(vinfo.AssetsMaximum)) >= 0 {
+		return ter.TecLIMIT_EXCEEDED
+	}
+	if vinfo.FixedPrecision() && vault.VaultScaleForLending(vinfo, rules) != vault.VaultBaseScaleForLending(vinfo, rules) {
 		return ter.TecLIMIT_EXCEEDED
 	}
 	asset := vinfo.Asset
@@ -208,13 +212,27 @@ func (l *LoanSet) Apply(ctx *tx.ApplyContext) ter.Result {
 	if verr != nil || vinfo == nil {
 		return ter.TefBAD_LEDGER
 	}
+	if b.Flags&tfLoanBrokerPrivate != 0 {
+		if b.DomainID == "" {
+			return ter.TecNO_AUTH
+		}
+		if r := mptutil.VerifyValidDomain(ctx, b.DomainID, borrower); r != ter.TesSUCCESS {
+			if r == ter.TecNO_PERMISSION {
+				return ter.TecNO_AUTH
+			}
+			return r
+		}
+	}
 	asset := vinfo.Asset
 	mAsset := mathAsset(asset)
 	integral := mAsset.Integral
+	if vinfo.FixedPrecision() && vault.VaultScaleForLending(vinfo, ctx.Rules()) != vault.VaultBaseScaleForLending(vinfo, ctx.Rules()) {
+		return ter.TecLIMIT_EXCEEDED
+	}
 
 	principal := number(l.PrincipalRequested)
 	vaultAvailable := number(vinfo.AssetsAvailable)
-	vaultTotal := number(vinfo.AssetsTotal)
+	vaultTotal := vinfo.AssetsTotalNumber(ctx.Rules())
 	vaultScale := vaultScaleOfForRules(vinfo, integral, ctx.Rules())
 	if vaultAvailable.Cmp(principal) < 0 {
 		return ter.TecINSUFFICIENT_FUNDS
@@ -241,6 +259,14 @@ func (l *LoanSet) Apply(ctx *tx.ApplyContext) ter.Result {
 	if props.LoanState.ManagementFeeDue.Signum() < 0 || props.LoanState.ValueOutstanding.Signum() <= 0 || props.PeriodicPayment.Signum() <= 0 {
 		return ter.TecINTERNAL
 	}
+	if vinfo.FixedPrecision() {
+		if props.LoanScale != vault.VaultBaseScaleForLending(vinfo, ctx.Rules()) {
+			return ter.TecLIMIT_EXCEEDED
+		}
+		if vault.CheckVaultOpenZone(vinfo, loanState.InterestDue, ctx.Rules()) != ter.TesSUCCESS {
+			return ter.TecLIMIT_EXCEEDED
+		}
+	}
 
 	originationFee := lmath.NumScaled(0, 0, lendingNumberScale(ctx.Rules()))
 	if l.LoanOriginationFee != nil {
@@ -256,7 +282,7 @@ func (l *LoanSet) Apply(ctx *tx.ApplyContext) ter.Result {
 	}
 	var minCover lmath.N
 	if ctx.Rules().FixCleanup3_2_0Enabled() {
-		minCover = minimumBrokerCover(newDebtTotal, b.CoverRateMinimum, vaultScale, integral)
+		minCover = minimumBrokerCoverForVault(newDebtTotal, b.CoverRateMinimum, vinfo, ctx.Rules())
 	} else {
 		minCover = brokerCoverRate(newDebtTotal, b.CoverRateMinimum)
 	}
@@ -366,14 +392,24 @@ func (l *LoanSet) Apply(ctx *tx.ApplyContext) ter.Result {
 	}
 	associateLoanAsset(loan, integral, ctx.Rules())
 
-	newAvailable := vaultAvailable.Sub(principal)
-	newTotal := vaultTotal.Add(accountingDeltas.assetsTotal)
-	if r := vault.UpdateVaultTotals(ctx, vaultKey, numStr(newTotal), numStr(newAvailable), vinfo.LossUnrealized); r != ter.TesSUCCESS {
-		return r
+	if vinfo.FixedPrecision() {
+		if r := vault.UpdateVaultFixedBalances(ctx, vaultKey, principal.Negate(), newDebtDelta, lmath.NumScaled(0, 0, lendingNumberScale(ctx.Rules())), loanState.InterestDue); r != ter.TesSUCCESS {
+			return r
+		}
+	} else {
+		newAvailable := vaultAvailable.Sub(principal)
+		newTotal := vaultTotal.Add(accountingDeltas.assetsTotal)
+		if r := vault.UpdateVaultTotals(ctx, vaultKey, numStr(newTotal), numStr(newAvailable), vinfo.LossUnrealized); r != ter.TesSUCCESS {
+			return r
+		}
 	}
 
 	// Broker: grow debt, count the loan, advance the loan sequence.
-	b.DebtTotal = numStr(lmath.AdjustImprecise(mAsset, number(b.DebtTotal), newDebtDelta, vaultScale))
+	if vinfo.FixedPrecision() {
+		b.DebtTotal = numStr(number(b.DebtTotal).Add(newDebtDelta))
+	} else {
+		b.DebtTotal = numStr(lmath.AdjustImprecise(mAsset, number(b.DebtTotal), newDebtDelta, vaultScale))
+	}
 	b.OwnerCount++
 	b.LoanSequence++
 	if b.LoanSequence == 0 {
