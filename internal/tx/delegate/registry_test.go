@@ -106,6 +106,9 @@ func TestDelegateSet_EveryRegisteredTypeHasDelegationDecision(t *testing.T) {
 		tx.TypeAmendment:                    false,
 		tx.TypeFee:                          false,
 		tx.TypeUNLModify:                    false,
+
+		tx.TypeConfidentialMPTMirrorUpdate:    true,
+		tx.TypeConfidentialMPTHolderKeyUpdate: false,
 	}
 
 	registered := tx.SupportedTypes()
