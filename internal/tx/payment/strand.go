@@ -754,6 +754,14 @@ func (ctx *StrandContext) buildStrandSteps(
 			if curIssue.Equal(outIssue) {
 				return nil, ter.TemBAD_PATH
 			}
+			// An issuer-sourced first MPT book issues its input into the
+			// order-book owner. Record that direct source before checking the
+			// output so a later book cannot issue the same MPT again.
+			if len(strand) == 0 && curIssue.IsMPT && curIssue.Issuer == ctx.StrandSrc {
+				if rules := view.Rules(); rules != nil && rules.MPTokensV2Enabled() {
+					ctx.SeenDirectIssues[0][curIssue] = true
+				}
+			}
 			// Check for book loop BEFORE creating step
 			if result := ctx.CheckBookStepLoop(outIssue); result != ter.TesSUCCESS {
 				return nil, result
@@ -825,6 +833,11 @@ func (ctx *StrandContext) buildStrandSteps(
 			// Reference: rippled BookStep::check() line 1346: returns temBAD_PATH
 			if curIssue.Equal(outIssue) {
 				return nil, ter.TemBAD_PATH
+			}
+			if len(strand) == 0 && curIssue.IsMPT && curIssue.Issuer == ctx.StrandSrc {
+				if rules := view.Rules(); rules != nil && rules.MPTokensV2Enabled() {
+					ctx.SeenDirectIssues[0][curIssue] = true
+				}
 			}
 			// Check for book loop BEFORE creating step
 			if result := ctx.CheckBookStepLoop(outIssue); result != ter.TesSUCCESS {
