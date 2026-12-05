@@ -808,15 +808,16 @@ type limitRange struct {
 
 // Tuning constants matching rippled/src/xrpld/rpc/detail/Tuning.h
 var (
-	limitAccountLines    = limitRange{10, 200, 400}
-	limitAccountChannels = limitRange{10, 200, 400}
-	limitAccountObjects  = limitRange{10, 200, 400}
-	limitAccountOffers   = limitRange{10, 200, 400}
-	limitAccountTx       = limitRange{10, 200, 400}
-	limitBookOffers      = limitRange{1, 60, 100}
-	limitNoRippleCheck   = limitRange{10, 300, 400}
-	limitAccountNFTokens = limitRange{20, 100, 400}
-	limitNFTOffers       = limitRange{50, 250, 500}
+	limitAccountLines      = limitRange{10, 200, 400}
+	limitAccountChannels   = limitRange{10, 200, 400}
+	limitAccountCurrencies = limitRange{10, 10_000, 10_000}
+	limitAccountObjects    = limitRange{10, 200, 400}
+	limitAccountOffers     = limitRange{10, 200, 400}
+	limitAccountTx         = limitRange{10, 200, 400}
+	limitBookOffers        = limitRange{1, 60, 100}
+	limitNoRippleCheck     = limitRange{10, 300, 400}
+	limitAccountNFTokens   = limitRange{20, 100, 400}
+	limitNFTOffers         = limitRange{50, 250, 500}
 
 	// LedgerData limits from rippled Tuning.h: pageLength(isBinary)
 	// Binary mode: binaryPageLength = 2048
