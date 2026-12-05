@@ -62,30 +62,6 @@ func (p *preparedAccountHistorySubscribe) apply(conn *subscription.Connection) {
 	}
 }
 
-func applyAccountHistorySubscribe(ctx *types.RpcContext, conn *subscription.Connection, request types.SubscriptionRequest) (string, *rpcerrors.RpcError) {
-	prepared, rpcErr := prepareAccountHistorySubscribe(ctx, request)
-	if rpcErr != nil {
-		return "", rpcErr
-	}
-	if prepared == nil {
-		return "", nil
-	}
-	if rpcErr := prepared.validate(conn); rpcErr != nil {
-		return "", rpcErr
-	}
-	prepared.apply(conn)
-	return accountHistoryWarning, nil
-}
-
-func applyAccountHistoryUnsubscribe(ctx *types.RpcContext, conn *subscription.Connection, request types.SubscriptionRequest) *rpcerrors.RpcError {
-	prepared, rpcErr := prepareAccountHistoryUnsubscribe(ctx, request)
-	if rpcErr != nil {
-		return rpcErr
-	}
-	prepared.apply(conn)
-	return nil
-}
-
 type preparedAccountHistoryUnsubscribe struct {
 	service     types.AccountHistorySubscriptionService
 	account     string

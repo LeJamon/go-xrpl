@@ -108,6 +108,9 @@ type Config struct {
 	// LedgerCacheSize bounds both recent ledger history and persisted-ledger lookups.
 	// Zero selects config.DefaultLedgerCacheSize.
 	LedgerCacheSize uint32
+	// LocalLoadFeeUpdates controls whether the node's load manager changes the
+	// local fee factor between ledger closes. Nil preserves the enabled default.
+	LocalLoadFeeUpdates *bool
 
 	// NetworkID is the network identifier for this node.
 	// Legacy networks (ID <= 1024) reject transactions that include NetworkID.
@@ -395,7 +398,7 @@ type Service struct {
 	relayTxCacheStructureReserved bool
 
 	// feeTrack is the local LoadFeeTrack mirror, always non-nil. Drivers:
-	//   - Raise/LowerLocalFee: per ledger close via tickLoadFeeLocked.
+	//   - Raise/LowerLocalFee: once per load-manager tick.
 	//   - SetRemoteFee: after validated-ledger promotion, median of trusted LoadFees.
 	//   - SetClusterFee: from the Overlay's TMCluster ingress.
 	feeTrack *feetrack.LoadFeeTrack
@@ -1041,13 +1044,20 @@ func (s *Service) SetLastConsensusRoundTime(d time.Duration) {
 	s.mu.Unlock()
 }
 
-// tickLoadFeeLocked drives LoadFeeTrack raise/lower from the per-close heartbeat:
-// raise on overload, lower otherwise. With no JobQueue, "overload" is proxied by
-// TxQ fee escalation (open fee level above the reference level). server_info takes
-// max(loadFactorServer, feeEscalation) so the shared signal never double-counts.
+// TickLoadFee updates the local LoadFeeTrack factor from the current overload
+// signal. The node load manager calls this once per second; it is deliberately
+// independent of ledger-close cadence. With no JobQueue, overload is proxied by
+// TxQ fee escalation (open fee level above the reference level).
+func (s *Service) TickLoadFee() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tickLoadFeeLocked()
+}
+
+// tickLoadFeeLocked drives LoadFeeTrack raise/lower from one load-manager tick.
 // Caller must hold s.mu.
 func (s *Service) tickLoadFeeLocked() {
-	if s.feeTrack == nil || s.txQueue == nil {
+	if s.feeTrack == nil || s.txQueue == nil || !s.localLoadFeeUpdatesEnabled() {
 		return
 	}
 	current := s.currentOpenLedgerLocked()
@@ -1060,6 +1070,10 @@ func (s *Service) tickLoadFeeLocked() {
 	} else {
 		s.feeTrack.LowerLocalFee()
 	}
+}
+
+func (s *Service) localLoadFeeUpdatesEnabled() bool {
+	return s.config.LocalLoadFeeUpdates == nil || *s.config.LocalLoadFeeUpdates
 }
 
 // Standalone validates the closed ledger before preparing its successor, but

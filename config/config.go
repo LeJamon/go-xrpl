@@ -118,17 +118,17 @@ func (c *Config) LocalLoadFeeUpdatesEnabled() bool {
 	return *c.LocalLoadFeeUpdates
 }
 
-// DisabledPublicRPCNames returns the enabled entries from the disabled RPC
-// table in deterministic order for transport construction and validation.
+// DisabledPublicRPCNames returns the entries from the disabled RPC table in
+// deterministic order for transport construction and validation. The values
+// are ignored: the presence of a method name disables it, matching rippled's
+// line-oriented configuration section.
 func (c *Config) DisabledPublicRPCNames() []string {
 	if c == nil || len(c.DisabledPublicRPCs) == 0 {
 		return nil
 	}
 	names := make([]string, 0, len(c.DisabledPublicRPCs))
-	for name, disabled := range c.DisabledPublicRPCs {
-		if disabled {
-			names = append(names, name)
-		}
+	for name := range c.DisabledPublicRPCs {
+		names = append(names, name)
 	}
 	slices.Sort(names)
 	return names

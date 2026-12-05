@@ -126,13 +126,6 @@ func batchOverloadedElement(elem map[string]any) map[string]any {
 	return r
 }
 
-func batchOverloadedValue(value any) map[string]any {
-	return map[string]any{
-		"request": value,
-		"error":   makeBatchJSONError(serverOverloadedJSONRPCCode, "Server is overloaded"),
-	}
-}
-
 func batchResponseOverloaded(response map[string]any) bool {
 	if response == nil {
 		return false
