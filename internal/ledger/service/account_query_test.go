@@ -846,6 +846,25 @@ func TestGetAccountCurrencies_RippledLimitSemantics(t *testing.T) {
 	}
 }
 
+func TestGetAccountCurrenciesPage_HonorsLargeLimit(t *testing.T) {
+	const limit = 10_001
+	svc := newOfferTestService(t)
+	acct, _ := addressFromBytes(t, 0x10)
+	peer, _ := addressFromBytes(t, 0x40)
+	insertAccountRoot(t, svc, acct, 1_000_000_000_000, 0)
+	for seq := uint32(1); seq <= limit; seq++ {
+		insertXRPEscrow(t, svc, acct, peer, seq, "1000000")
+	}
+
+	page, err := svc.GetAccountCurrenciesPage(context.Background(), acct, "current", limit, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Inspected != limit || page.Marker != "" {
+		t.Fatalf("inspected %d entries, marker %q, want %d entries and no marker", page.Inspected, page.Marker, limit)
+	}
+}
+
 func TestGetAccountCurrenciesPage_ResumesAndRejectsWrongHint(t *testing.T) {
 	svc := newOfferTestService(t)
 	acct, _ := addressFromBytes(t, 0x10)
