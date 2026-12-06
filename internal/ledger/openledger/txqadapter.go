@@ -157,6 +157,9 @@ func (a *TxqAdapter) baseFeeConfig() tx.EngineConfig {
 	if a.view != nil {
 		config.LedgerSequence = a.view.Sequence()
 		config.ParentHash = a.view.ParentHash()
+		fees := a.view.Fees()
+		config.SmartEscrow = fees.EffectiveSmartEscrowFees()
+		config.SmartEscrowSet = fees.SmartEscrowSet
 	}
 	return config
 }
@@ -186,23 +189,10 @@ func (a *TxqAdapter) applyTransactionWithFlags(txn tx.Transaction, flags tx.Appl
 	}
 
 	// Queue application targets an open view even with OpenLedger unset.
-	engineCfg := tx.EngineConfig{
-		BaseFee:                   a.cfg.BaseFee,
-		ReserveBase:               a.cfg.ReserveBase,
-		ReserveIncrement:          a.cfg.ReserveIncrement,
-		LedgerSequence:            a.view.Sequence(),
-		NetworkID:                 a.cfg.NetworkID,
-		ParentCloseTime:           a.cfg.ParentCloseTime,
-		ParentHash:                a.view.ParentHash(),
-		Logger:                    a.cfg.Logger,
-		SkipSignatureVerification: a.cfg.SkipSignatureVerification,
-		Rules:                     a.cfg.Rules,
-		NumberContextOverride:     a.cfg.NumberContextOverride,
-		ApplyFlags:                flags,
-		FeeTrack:                  a.cfg.FeeTrack,
-		EnforceLoadFee:            true,
-		OffersConsidered:          a.cfg.OffersConsidered,
-	}
+	engineCfg := a.baseFeeConfig()
+	engineCfg.ApplyFlags = flags
+	engineCfg.EnforceLoadFee = true
+	engineCfg.OffersConsidered = a.cfg.OffersConsidered
 	engine := txengine.NewEngine(a.view, engineCfg)
 	engine.SetBaseTxCount(a.view.TxCount())
 	if flags&tx.TapDRY_RUN != 0 {
@@ -252,21 +242,8 @@ func (a *TxqAdapter) preflightTransactionWithFlags(txn tx.Transaction, flags tx.
 	if a.view == nil || txn == nil {
 		return ter.TefINTERNAL
 	}
-	engineCfg := tx.EngineConfig{
-		BaseFee:                   a.cfg.BaseFee,
-		ReserveBase:               a.cfg.ReserveBase,
-		ReserveIncrement:          a.cfg.ReserveIncrement,
-		LedgerSequence:            a.view.Sequence(),
-		NetworkID:                 a.cfg.NetworkID,
-		ParentCloseTime:           a.cfg.ParentCloseTime,
-		ParentHash:                a.view.ParentHash(),
-		Logger:                    a.cfg.Logger,
-		SkipSignatureVerification: a.cfg.SkipSignatureVerification,
-		Rules:                     a.cfg.Rules,
-		NumberContextOverride:     a.cfg.NumberContextOverride,
-		ApplyFlags:                flags,
-		FeeTrack:                  a.cfg.FeeTrack,
-	}
+	engineCfg := a.baseFeeConfig()
+	engineCfg.ApplyFlags = flags
 	return txengine.NewEngine(a.view, engineCfg).Preflight(txn)
 }
 
@@ -326,22 +303,10 @@ func (a *TxqAdapter) preclaimTransactionWithFlags(txn tx.Transaction, accountID 
 
 	// Queue admission enforces the load-scaled base fee. Ledger-size fee
 	// escalation is handled separately by the queue's admission policy.
-	engineCfg := tx.EngineConfig{
-		BaseFee:                   a.cfg.BaseFee,
-		ReserveBase:               a.cfg.ReserveBase,
-		ReserveIncrement:          a.cfg.ReserveIncrement,
-		LedgerSequence:            clone.Sequence(),
-		NetworkID:                 a.cfg.NetworkID,
-		ParentCloseTime:           a.cfg.ParentCloseTime,
-		ParentHash:                a.view.ParentHash(),
-		Logger:                    a.cfg.Logger,
-		SkipSignatureVerification: a.cfg.SkipSignatureVerification,
-		Rules:                     a.cfg.Rules,
-		NumberContextOverride:     a.cfg.NumberContextOverride,
-		ApplyFlags:                flags,
-		FeeTrack:                  a.cfg.FeeTrack,
-		EnforceLoadFee:            true,
-	}
+	engineCfg := a.baseFeeConfig()
+	engineCfg.LedgerSequence = clone.Sequence()
+	engineCfg.ApplyFlags = flags
+	engineCfg.EnforceLoadFee = true
 	engine := txengine.NewEngine(clone, engineCfg)
 	return engine.Preclaim(txn, txHash)
 }

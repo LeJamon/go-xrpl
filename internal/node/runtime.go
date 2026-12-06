@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/config"
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/adaptor"
@@ -219,6 +221,7 @@ func (r *nodeRuntime) configureLedger() error {
 	ctx := r.ctx
 	genesisFile := r.appConfig.GenesisFile
 	var genesisConfig genesis.Config
+	var genesisJSONConfig *config.GenesisConfig
 	if genesisFile != "" {
 		genesisJSON, err := config.LoadGenesisJSON(genesisFile)
 		if err != nil {
@@ -231,6 +234,7 @@ func (r *nodeRuntime) configureLedger() error {
 		if err != nil {
 			return fmt.Errorf("parse genesis configuration %q: %w", genesisFile, err)
 		}
+		genesisJSONConfig = genesisCfg
 		genesisConfig = genesis.Config{
 			TotalXRP:            genesisCfg.TotalXRP,
 			CloseTimeResolution: genesisCfg.CloseTimeResolution,
@@ -238,6 +242,8 @@ func (r *nodeRuntime) configureLedger() error {
 				BaseFee:          genesisCfg.BaseFee,
 				ReserveBase:      genesisCfg.ReserveBase,
 				ReserveIncrement: genesisCfg.ReserveIncrement,
+				SmartEscrow:      genesisCfg.SmartEscrowVotes.WithDefaults(),
+				SmartEscrowSet:   slices.Contains(genesisCfg.Amendments, amendment.FeatureSmartEscrow),
 			},
 			Amendments: genesisCfg.Amendments,
 		}
@@ -257,6 +263,7 @@ func (r *nodeRuntime) configureLedger() error {
 		}
 		r.serverLog.Info("Genesis config using built-in defaults")
 	}
+	applyGenesisVotingSmartEscrowFees(&genesisConfig, genesisJSONConfig, r.appConfig.Voting)
 
 	networkID, err := r.appConfig.ResolvedNetworkID()
 	if err != nil {
@@ -312,6 +319,10 @@ func (r *nodeRuntime) configureLedger() error {
 	}
 	cfg.GenesisConfig = genesisConfig
 	configuredFees := configuredLedgerLoadFees(r.appConfig)
+	if slices.Contains(genesisConfig.Amendments, amendment.FeatureSmartEscrow) {
+		configuredFees.SmartEscrow = genesisConfig.Fees.SmartEscrow
+		configuredFees.SmartEscrowSet = genesisConfig.Fees.SmartEscrowSet
+	}
 	cfg.ConfiguredFees = &configuredFees
 
 	r.ledger, err = service.New(cfg)
@@ -326,6 +337,26 @@ func (r *nodeRuntime) configureLedger() error {
 		return err
 	}
 	return nil
+}
+
+func applyGenesisVotingSmartEscrowFees(dst *genesis.Config, source *config.GenesisConfig, voting config.VotingConfig) {
+	if dst == nil || !slices.Contains(dst.Amendments, amendment.FeatureSmartEscrow) {
+		return
+	}
+	votes := voting.SmartEscrowVotes()
+	if source != nil {
+		if source.SmartEscrowVotes.GasLimit != nil {
+			votes.GasLimit = source.SmartEscrowVotes.GasLimit
+		}
+		if source.SmartEscrowVotes.BytecodeSizeLimit != nil {
+			votes.BytecodeSizeLimit = source.SmartEscrowVotes.BytecodeSizeLimit
+		}
+		if source.SmartEscrowVotes.GasPrice != nil {
+			votes.GasPrice = source.SmartEscrowVotes.GasPrice
+		}
+	}
+	dst.Fees.SmartEscrow = votes.WithDefaults()
+	dst.Fees.SmartEscrowSet = true
 }
 
 func replayFaultPath(appCfg *config.Config) string {

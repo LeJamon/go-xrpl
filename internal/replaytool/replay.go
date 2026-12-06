@@ -51,9 +51,12 @@ type envFixture struct {
 }
 
 type feesConfig struct {
-	BaseFee          drops.XRPAmount `json:"base_fee"`
-	ReserveBase      drops.XRPAmount `json:"reserve_base"`
-	ReserveIncrement drops.XRPAmount `json:"reserve_increment"`
+	BaseFee           drops.XRPAmount `json:"base_fee"`
+	ReserveBase       drops.XRPAmount `json:"reserve_base"`
+	ReserveIncrement  drops.XRPAmount `json:"reserve_increment"`
+	GasLimit          *uint32         `json:"gas_limit,omitempty"`
+	BytecodeSizeLimit *uint32         `json:"bytecode_size_limit,omitempty"`
+	GasPrice          *uint32         `json:"gas_price,omitempty"`
 }
 
 type txsFixture struct {
@@ -285,6 +288,17 @@ func (r *replayRunner) printFixtureInfo(state *stateFixture, env *envFixture, tx
 	fmt.Fprintf(r.out, "  Base fee:           %d drops\n", env.Fees.BaseFee)
 	fmt.Fprintf(r.out, "  Reserve base:       %d drops (%d XRP)\n", env.Fees.ReserveBase, env.Fees.ReserveBase/1_000_000)
 	fmt.Fprintf(r.out, "  Reserve increment:  %d drops (%d XRP)\n", env.Fees.ReserveIncrement, env.Fees.ReserveIncrement/1_000_000)
+	if env.Fees.GasLimit != nil || env.Fees.BytecodeSizeLimit != nil || env.Fees.GasPrice != nil {
+		if env.Fees.GasLimit != nil {
+			fmt.Fprintf(r.out, "  Gas limit:          %d\n", *env.Fees.GasLimit)
+		}
+		if env.Fees.BytecodeSizeLimit != nil {
+			fmt.Fprintf(r.out, "  Bytecode limit:     %d\n", *env.Fees.BytecodeSizeLimit)
+		}
+		if env.Fees.GasPrice != nil {
+			fmt.Fprintf(r.out, "  Gas price:          %d\n", *env.Fees.GasPrice)
+		}
+	}
 	fmt.Fprintln(r.out)
 	fmt.Fprintf(r.out, "Expected ledger hash: %s\n", expected.LedgerHash)
 	fmt.Fprintf(r.out, "Expected state hash:  %s\n", expected.AccountHash)

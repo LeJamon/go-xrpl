@@ -984,10 +984,13 @@ func (c *closedLedgerCtx) GetTransactionCount() uint32 {
 }
 
 func (c *closedLedgerCtx) feeConfig() tx.EngineConfig {
+	fees := c.ledger.Fees()
 	return tx.EngineConfig{
 		BaseFee:          c.baseFee,
 		ReserveBase:      c.reserveBase,
 		ReserveIncrement: c.reserveIncrement,
+		SmartEscrow:      fees.SmartEscrow,
+		SmartEscrowSet:   fees.SmartEscrowSet,
 		LedgerSequence:   c.ledger.Sequence(),
 		ParentCloseTime:  protocol.ToRippleTime(c.ledger.ParentCloseTime()),
 		ParentHash:       c.ledger.ParentHash(),

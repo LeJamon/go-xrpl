@@ -132,7 +132,7 @@ func (e *EscrowFinish) PreflightSigValidated(rules *amendment.Rules) error {
 // fulfillment.size() is the decoded byte length. The CustomBaseFeeCalculator
 // dispatch in preclaim.go skips the multisig multiplier, so it is applied here.
 // Reference: rippled Escrow.cpp:682-693, Transactor.cpp:229-244
-func (e *EscrowFinish) CalculateBaseFee(view tx.ReadOnlyLedgerView, config tx.EngineConfig) (uint64, error) {
+func (e *EscrowFinish) CalculateBaseFee(_ tx.ReadOnlyLedgerView, config tx.EngineConfig) (uint64, error) {
 	base := config.BaseFee
 
 	fee, err := sign.CalculateMultiSigFee(
@@ -144,10 +144,7 @@ func (e *EscrowFinish) CalculateBaseFee(view tx.ReadOnlyLedgerView, config tx.En
 		return 0, err
 	}
 	if e.Gas != nil {
-		schedule, err := state.SmartEscrowFeesForView(view)
-		if err != nil {
-			return 0, err
-		}
+		schedule := config.Fees().EffectiveSmartEscrowFees()
 		cost := uint64(*e.Gas) * uint64(schedule.GasPrice)
 		// Round up the millionths of a drop without overflowing the product.
 		gasFee := cost / 1_000_000
@@ -221,10 +218,7 @@ func (e *EscrowFinish) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConf
 			if e.Gas == nil {
 				return ter.TefBYTECODE_NOT_INCLUDED
 			}
-			schedule, err := state.SmartEscrowFeesForView(view)
-			if err != nil {
-				return ter.TefINTERNAL
-			}
+			schedule := config.Fees().EffectiveSmartEscrowFees()
 			if schedule.GasLimit == 0 {
 				return ter.TefTEMP_DISABLED
 			}

@@ -221,20 +221,22 @@ func (s *SetFee) FeeSchedule() (drops.Fees, error) {
 			return drops.Fees{}, ErrSetFeeMalformed
 		}
 		return drops.Fees{
-			SmartEscrow: smartFees,
-			Base:        parsed.baseFeeDrops,
-			Reserve:     parsed.reserveBaseDrops,
-			Increment:   parsed.reserveIncrementDrops,
+			SmartEscrow:    smartFees,
+			SmartEscrowSet: s.GasLimit != nil || s.BytecodeSizeLimit != nil || s.GasPrice != nil,
+			Base:           parsed.baseFeeDrops,
+			Reserve:        parsed.reserveBaseDrops,
+			Increment:      parsed.reserveIncrementDrops,
 		}, nil
 	}
 	if s.BaseFee == "" || s.ReferenceFeeUnits == nil || s.ReserveBase == nil || s.ReserveIncrement == nil {
 		return drops.Fees{}, ErrSetFeeMalformed
 	}
 	return drops.Fees{
-		SmartEscrow: smartFees,
-		Base:        drops.XRPAmount(parsed.baseFee),
-		Reserve:     drops.XRPAmount(*s.ReserveBase),
-		Increment:   drops.XRPAmount(*s.ReserveIncrement),
+		SmartEscrow:    smartFees,
+		SmartEscrowSet: s.GasLimit != nil || s.BytecodeSizeLimit != nil || s.GasPrice != nil,
+		Base:           drops.XRPAmount(parsed.baseFee),
+		Reserve:        drops.XRPAmount(*s.ReserveBase),
+		Increment:      drops.XRPAmount(*s.ReserveIncrement),
 	}, nil
 }
 

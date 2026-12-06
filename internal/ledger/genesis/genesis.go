@@ -39,6 +39,8 @@ type DefaultFees struct {
 	BaseFee          drops.XRPAmount
 	ReserveBase      drops.XRPAmount
 	ReserveIncrement drops.XRPAmount
+	SmartEscrow      drops.SmartEscrowFees
+	SmartEscrowSet   bool
 }
 
 // StandardFees returns the standard XRPL fee configuration
@@ -47,6 +49,8 @@ func StandardFees() DefaultFees {
 		BaseFee:          drops.NewXRPAmount(10),
 		ReserveBase:      drops.DropsPerXRP * 10,
 		ReserveIncrement: drops.DropsPerXRP * 2,
+		SmartEscrow:      drops.DefaultSmartEscrowFees(),
+		SmartEscrowSet:   true,
 	}
 }
 
@@ -372,10 +376,29 @@ func buildFeeSettings(cfg Config) (*feeSettings, error) {
 			return nil, fmt.Errorf("%s %d exceeds maximum XRP amount %d", fee.name, fee.amount, drops.MaxDrops)
 		}
 	}
+	smartEscrowFees := configuredSmartEscrowFees(cfg.Fees)
+	if slices.Contains(cfg.Amendments, amendment.FeatureSmartEscrow) {
+		for _, fee := range []struct {
+			name  string
+			value uint32
+			limit uint32
+		}{
+			{"GasLimit", smartEscrowFees.GasLimit, drops.MaxGasLimit},
+			{"BytecodeSizeLimit", smartEscrowFees.BytecodeSizeLimit, drops.MaxBytecodeSizeLimit},
+		} {
+			if fee.value > fee.limit {
+				return nil, fmt.Errorf("%s %d exceeds maximum %d", fee.name, fee.value, fee.limit)
+			}
+		}
+		if smartEscrowFees.GasPrice == 0 {
+			return nil, errors.New("GasPrice must be at least 1")
+		}
+	}
 
 	if hasXRPFeesAmendment(cfg.Amendments) {
 		fees := newFeeSettings(cfg.Fees.BaseFee, cfg.Fees.ReserveBase, cfg.Fees.ReserveIncrement)
 		fees.smartEscrow = slices.Contains(cfg.Amendments, amendment.FeatureSmartEscrow)
+		fees.smartEscrowFees = smartEscrowFees
 		return fees, nil
 	}
 
@@ -393,7 +416,15 @@ func buildFeeSettings(cfg Config) (*feeSettings, error) {
 		uint32(cfg.Fees.ReserveIncrement),
 	)
 	fees.smartEscrow = slices.Contains(cfg.Amendments, amendment.FeatureSmartEscrow)
+	fees.smartEscrowFees = configuredSmartEscrowFees(cfg.Fees)
 	return fees, nil
+}
+
+func configuredSmartEscrowFees(fees DefaultFees) drops.SmartEscrowFees {
+	if fees.SmartEscrowSet || fees.SmartEscrow != (drops.SmartEscrowFees{}) {
+		return fees.SmartEscrow
+	}
+	return drops.DefaultSmartEscrowFees()
 }
 
 func createFeeSettings(stateMap *shamap.SHAMap, feeSettings *feeSettings) error {
@@ -455,9 +486,9 @@ func serializeFeeSettings(f *feeSettings) ([]byte, error) {
 	var sle ledgerfields.FeeSettings
 	sle.SetFlags(0)
 	if f.smartEscrow {
-		sle.SetGasLimit(drops.DefaultGasLimit)
-		sle.SetBytecodeSizeLimit(drops.DefaultBytecodeSizeLimit)
-		sle.SetGasPrice(drops.DefaultGasPrice)
+		sle.SetGasLimit(f.smartEscrowFees.GasLimit)
+		sle.SetBytecodeSizeLimit(f.smartEscrowFees.BytecodeSizeLimit)
+		sle.SetGasPrice(f.smartEscrowFees.GasPrice)
 	}
 
 	if f.IsUsingModernFees() {

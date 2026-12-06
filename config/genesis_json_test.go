@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/amendment"
@@ -144,6 +145,52 @@ func TestGenesisJSONFeeSettingsSerialization(t *testing.T) {
 			require.Equal(t, data, createFeeSettingsBytes(t, roundTripConfig))
 		})
 	}
+}
+
+func TestGenesisJSONSmartEscrowFeeSettingsSerialization(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		fees  string
+		want  drops.SmartEscrowFees
+		field map[string]any
+	}{
+		{
+			name:  "configured",
+			fees:  `{"LedgerEntryType":"FeeSettings","BaseFeeDrops":"10","ReserveBaseDrops":"200000","ReserveIncrementDrops":"50000","GasLimit":1234,"BytecodeSizeLimit":5678,"GasPrice":9}`,
+			want:  drops.SmartEscrowFees{GasLimit: 1234, BytecodeSizeLimit: 5678, GasPrice: 9},
+			field: map[string]any{"GasLimit": uint32(1234), "BytecodeSizeLimit": uint32(5678), "GasPrice": uint32(9)},
+		},
+		{
+			name:  "explicit zero",
+			fees:  `{"LedgerEntryType":"FeeSettings","BaseFeeDrops":"10","ReserveBaseDrops":"200000","ReserveIncrementDrops":"50000","GasLimit":0,"BytecodeSizeLimit":0,"GasPrice":1}`,
+			want:  drops.SmartEscrowFees{GasLimit: 0, BytecodeSizeLimit: 0, GasPrice: 1},
+			field: map[string]any{"GasLimit": uint32(0), "BytecodeSizeLimit": uint32(0), "GasPrice": uint32(1)},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			input := genesisJSONWithFeesAndAmendments(test.fees, true, amendment.FeatureSmartEscrow)
+			require.NoError(t, input.Validate())
+			cfg, err := input.ToGenesisConfig()
+			require.NoError(t, err)
+			require.Equal(t, test.want, cfg.SmartEscrowVotes.WithDefaults())
+
+			data := createFeeSettingsBytes(t, cfg)
+			fields, err := binarycodec.DecodeBytes(data)
+			require.NoError(t, err)
+			for name, want := range test.field {
+				require.Equal(t, want, fields[name], name)
+			}
+		})
+	}
+}
+
+func TestGenesisJSONRejectsZeroSmartEscrowGasPrice(t *testing.T) {
+	input := genesisJSONWithFeesAndAmendments(
+		`{"LedgerEntryType":"FeeSettings","BaseFeeDrops":"10","ReserveBaseDrops":"200000","ReserveIncrementDrops":"50000","GasLimit":0,"BytecodeSizeLimit":0,"GasPrice":0}`,
+		true,
+		amendment.FeatureSmartEscrow,
+	)
+	require.ErrorContains(t, input.Validate(), "GasPrice")
 }
 
 func TestGenesisJSONFeeSettingsValidation(t *testing.T) {
@@ -465,11 +512,32 @@ func TestFeeSettingsJSONPreservesOptionalFields(t *testing.T) {
 }
 
 func genesisJSONWithFees(fees string, xrpFees bool) *GenesisJSON {
-	accountState := []json.RawMessage{json.RawMessage(fees)}
+	var amendments [][32]byte
 	if xrpFees {
+		amendments = append(amendments, amendment.FeatureXRPFees)
+	}
+	return genesisJSONWithAmendments(fees, amendments...)
+}
+
+func genesisJSONWithFeesAndAmendments(fees string, xrpFees bool, extra ...[32]byte) *GenesisJSON {
+	var amendments [][32]byte
+	if xrpFees {
+		amendments = append(amendments, amendment.FeatureXRPFees)
+	}
+	amendments = append(amendments, extra...)
+	return genesisJSONWithAmendments(fees, amendments...)
+}
+
+func genesisJSONWithAmendments(fees string, amendments ...[32]byte) *GenesisJSON {
+	accountState := []json.RawMessage{json.RawMessage(fees)}
+	if len(amendments) > 0 {
+		ids := make([]string, len(amendments))
+		for i, amendmentID := range amendments {
+			ids[i] = hex.EncodeToString(amendmentID[:])
+		}
 		accountState = append(accountState, json.RawMessage(fmt.Sprintf(
 			`{"LedgerEntryType":"Amendments","Amendments":["%s"]}`,
-			hex.EncodeToString(amendment.FeatureXRPFees[:]),
+			strings.Join(ids, `","`),
 		)))
 	}
 	return &GenesisJSON{Ledger: GenesisLedgerJSON{AccountState: accountState}}
@@ -484,6 +552,8 @@ func createFeeSettingsBytes(t *testing.T, cfg *GenesisConfig) []byte {
 			BaseFee:          cfg.BaseFee,
 			ReserveBase:      cfg.ReserveBase,
 			ReserveIncrement: cfg.ReserveIncrement,
+			SmartEscrow:      cfg.SmartEscrowVotes.WithDefaults(),
+			SmartEscrowSet:   cfg.SmartEscrowVotes.GasLimit != nil || cfg.SmartEscrowVotes.BytecodeSizeLimit != nil || cfg.SmartEscrowVotes.GasPrice != nil,
 		},
 		Amendments: cfg.Amendments,
 	})

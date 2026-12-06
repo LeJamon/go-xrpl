@@ -17,14 +17,16 @@ func (s *Service) EngineConfigForReplay(ctx context.Context, parent *ledger.Ledg
 	if parent == nil {
 		return tx.EngineConfig{}, errors.New("replay transition parent is required")
 	}
-	baseFee, reserveBase, reserveIncrement, err := readFeesFromLedgerContext(ctx, parent)
+	fees, err := readFeeScheduleFromLedgerContext(ctx, parent)
 	if err != nil {
 		return tx.EngineConfig{}, err
 	}
 	return tx.EngineConfig{
-		BaseFee:                   baseFee,
-		ReserveBase:               reserveBase,
-		ReserveIncrement:          reserveIncrement,
+		BaseFee:                   uint64(fees.Base),
+		ReserveBase:               uint64(fees.Reserve),
+		ReserveIncrement:          uint64(fees.Increment),
+		SmartEscrow:               fees.SmartEscrow,
+		SmartEscrowSet:            fees.SmartEscrowSet,
 		NetworkID:                 s.config.NetworkID,
 		SkipSignatureVerification: false,
 		Logger:                    s.config.Logger,

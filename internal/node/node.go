@@ -204,6 +204,9 @@ func configuredLedgerLoadFees(appConfig *config.Config) drops.Fees {
 		Reserve:   standard.ReserveBase,
 		Increment: standard.ReserveIncrement,
 	}
+	if appConfig == nil {
+		return fees
+	}
 	if appConfig.Voting.ReferenceFeeSet || appConfig.Voting.ReferenceFee > 0 {
 		fees.Base = drops.XRPAmount(appConfig.Voting.ReferenceFee)
 	}
@@ -215,6 +218,10 @@ func configuredLedgerLoadFees(appConfig *config.Config) drops.Fees {
 	}
 	if appConfig.FeeDefault != nil {
 		fees.Base = drops.XRPAmount(*appConfig.FeeDefault)
+	}
+	if votes := appConfig.Voting.SmartEscrowVotes(); votes.GasLimit != nil || votes.BytecodeSizeLimit != nil || votes.GasPrice != nil {
+		fees.SmartEscrow = votes.WithDefaults()
+		fees.SmartEscrowSet = true
 	}
 	return fees
 }

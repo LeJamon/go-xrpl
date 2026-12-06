@@ -213,11 +213,6 @@ func SerializeFeeSettings(fee *FeeSettings) ([]byte, error) {
 	return data, nil
 }
 
-func SmartEscrowFeesForView(view ReadOnlyLedgerView) (drops.SmartEscrowFees, error) {
-	fees, err := FeesForView(view)
-	return fees.EffectiveSmartEscrowFees(), err
-}
-
 func (f *FeeSettings) HasSmartEscrowFees() bool {
 	return f != nil && (f.decoded.HasGasLimit() || f.decoded.HasBytecodeSizeLimit() || f.decoded.HasGasPrice())
 }
@@ -294,6 +289,12 @@ func (f *FeeSettings) ApplyTo(fees drops.Fees) drops.Fees {
 	}
 	if f.HasSmartEscrowFees() {
 		fees.SmartEscrow = f.smartEscrowFees()
+		fees.SmartEscrowSet = true
+	} else if fees.SmartEscrowSet || fees.SmartEscrow != (drops.SmartEscrowFees{}) {
+		// An omitted extension field resolves to the protocol default; it does
+		// not inherit a prior custom schedule.
+		fees.SmartEscrow = drops.DefaultSmartEscrowFees()
+		fees.SmartEscrowSet = false
 	}
 	if f.HasBaseFeeDrops {
 		fees.Base = f.BaseFeeDrops
@@ -325,6 +326,7 @@ func (f *FeeSettings) Fees() drops.Fees {
 	}
 	if f.HasSmartEscrowFees() {
 		fees.SmartEscrow = f.smartEscrowFees()
+		fees.SmartEscrowSet = true
 	}
 	return fees
 }

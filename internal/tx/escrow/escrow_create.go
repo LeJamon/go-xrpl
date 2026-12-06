@@ -260,10 +260,7 @@ func (e *EscrowCreate) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConf
 	}
 
 	if e.Bytecode != nil {
-		fees, err := state.SmartEscrowFeesForView(view)
-		if err != nil {
-			return ter.TefINTERNAL
-		}
+		fees := config.Fees().EffectiveSmartEscrowFees()
 		if fees.GasLimit == 0 || fees.BytecodeSizeLimit == 0 {
 			return ter.TefTEMP_DISABLED
 		}

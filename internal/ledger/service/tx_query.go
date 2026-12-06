@@ -271,14 +271,16 @@ func (s *Service) submitLedgerState(
 		accountSeq = account.Sequence
 	}
 
-	baseFee, reserveBase, reserveIncrement, err := readFeesFromLedgerContext(context.Background(), current)
+	fees, err := readFeeScheduleFromLedgerContext(context.Background(), current)
 	if err != nil {
 		return nil
 	}
 	feeConfig := tx.EngineConfig{
-		BaseFee:                   baseFee,
-		ReserveBase:               reserveBase,
-		ReserveIncrement:          reserveIncrement,
+		BaseFee:                   uint64(fees.Base),
+		ReserveBase:               uint64(fees.Reserve),
+		ReserveIncrement:          uint64(fees.Increment),
+		SmartEscrow:               fees.SmartEscrow,
+		SmartEscrowSet:            fees.SmartEscrowSet,
 		LedgerSequence:            current.Sequence(),
 		ParentCloseTime:           cfg.ParentCloseTime,
 		ApplicationCloseTime:      cfg.ApplicationCloseTime,
@@ -365,19 +367,31 @@ func mayPublishProposedTransaction(flags uint32) bool {
 }
 
 func readFeesFromLedger(l *ledger.Ledger) (baseFee, reserveBase, reserveIncrement uint64) {
-	fees, err := FeesFromLedgerStrict(context.Background(), l)
-	if err != nil {
-		fees = l.Fees()
-	}
+	fees := readFeeScheduleFromLedger(l)
 	return uint64(fees.Base), uint64(fees.Reserve), uint64(fees.Increment)
 }
 
 func readFeesFromLedgerContext(ctx context.Context, l *ledger.Ledger) (baseFee, reserveBase, reserveIncrement uint64, err error) {
-	fees, err := FeesFromLedgerStrict(ctx, l)
+	fees, err := readFeeScheduleFromLedgerContext(ctx, l)
 	if err != nil {
 		return 0, 0, 0, err
 	}
 	return uint64(fees.Base), uint64(fees.Reserve), uint64(fees.Increment), nil
+}
+
+func readFeeScheduleFromLedger(l *ledger.Ledger) drops.Fees {
+	fees, err := FeesFromLedgerStrict(context.Background(), l)
+	if err != nil {
+		if l == nil {
+			return drops.DefaultFees()
+		}
+		return l.Fees()
+	}
+	return fees
+}
+
+func readFeeScheduleFromLedgerContext(ctx context.Context, l *ledger.Ledger) (drops.Fees, error) {
+	return FeesFromLedgerStrict(ctx, l)
 }
 
 // FeesFromLedger returns the effective fees and reserves for this ledger.
@@ -444,15 +458,18 @@ func (s *Service) GetAutofillFee(parsedTx tx.Transaction, unlimited bool, mult, 
 		return 0, svcerr.ErrNoOpenLedger
 	}
 
-	baseFee, reserveBase, reserveIncrement := readFeesFromLedger(current)
+	fees := readFeeScheduleFromLedger(current)
+	baseFee := uint64(fees.Base)
 	rules := current.Rules()
 	if rules == nil {
 		rules = s.currentOpenLedgerRulesLocked()
 	}
 	feeCfg := tx.EngineConfig{
 		BaseFee:          baseFee,
-		ReserveBase:      reserveBase,
-		ReserveIncrement: reserveIncrement,
+		ReserveBase:      uint64(fees.Reserve),
+		ReserveIncrement: uint64(fees.Increment),
+		SmartEscrow:      fees.SmartEscrow,
+		SmartEscrowSet:   fees.SmartEscrowSet,
 		NetworkID:        s.config.NetworkID,
 		Rules:            rules,
 	}

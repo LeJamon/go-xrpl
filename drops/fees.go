@@ -43,8 +43,10 @@ func DefaultSmartEscrowFees() SmartEscrowFees {
 }
 
 // EffectiveSmartEscrowFees supplies defaults for ledgers preceding activation.
+// SmartEscrowSet keeps an explicitly voted all-zero schedule distinct from an
+// entry that predates SmartEscrow and has no extension fields.
 func (f Fees) EffectiveSmartEscrowFees() SmartEscrowFees {
-	if f.SmartEscrow == (SmartEscrowFees{}) {
+	if !f.SmartEscrowSet && f.SmartEscrow == (SmartEscrowFees{}) {
 		return DefaultSmartEscrowFees()
 	}
 	return f.SmartEscrow
@@ -57,10 +59,11 @@ func (f Fees) EffectiveSmartEscrowFees() SmartEscrowFees {
 //   - Reserve is the base account reserve, in drops.
 //   - Increment is the reserve charged per owned object, in drops.
 type Fees struct {
-	SmartEscrow SmartEscrowFees
-	Base        XRPAmount
-	Reserve     XRPAmount
-	Increment   XRPAmount
+	SmartEscrow    SmartEscrowFees
+	SmartEscrowSet bool
+	Base           XRPAmount
+	Reserve        XRPAmount
+	Increment      XRPAmount
 }
 
 const (

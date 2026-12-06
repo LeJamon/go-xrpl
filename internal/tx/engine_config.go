@@ -56,6 +56,12 @@ type EngineConfig struct {
 	// ReserveIncrement is the owner reserve increment in drops
 	ReserveIncrement uint64
 
+	// SmartEscrow is the parent ledger's extension fee schedule. It is captured
+	// when an engine is created and remains fixed while that ledger is applied;
+	// a SetFee pseudo-transaction in the same ledger must not change it.
+	SmartEscrow    drops.SmartEscrowFees
+	SmartEscrowSet bool
+
 	// LedgerSequence is the current ledger sequence
 	LedgerSequence uint32
 
@@ -144,9 +150,11 @@ type EngineConfig struct {
 // Fees returns the signed amounts carried by the ledger.
 func (c EngineConfig) Fees() drops.Fees {
 	return drops.Fees{
-		Base:      drops.XRPAmount(c.BaseFee),
-		Reserve:   drops.XRPAmount(c.ReserveBase),
-		Increment: drops.XRPAmount(c.ReserveIncrement),
+		SmartEscrow:    c.SmartEscrow,
+		SmartEscrowSet: c.SmartEscrowSet || c.SmartEscrow != (drops.SmartEscrowFees{}),
+		Base:           drops.XRPAmount(c.BaseFee),
+		Reserve:        drops.XRPAmount(c.ReserveBase),
+		Increment:      drops.XRPAmount(c.ReserveIncrement),
 	}
 }
 

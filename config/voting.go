@@ -33,6 +33,25 @@ func (v *VotingConfig) Validate() error {
 	return validateVotingValue("owner_reserve", v.OwnerReserve, math.MaxUint32)
 }
 
+// SmartEscrowVotes returns the valid SmartEscrow preferences configured by the
+// operator. An omitted or out-of-range value is left out so the caller can
+// retain the protocol default or inherited schedule.
+func (v VotingConfig) SmartEscrowVotes() drops.SmartEscrowVotes {
+	return drops.SmartEscrowVotes{
+		GasLimit:          optionalVotingUint32(v.GasLimit, 0, drops.MaxGasLimit),
+		BytecodeSizeLimit: optionalVotingUint32(v.BytecodeSizeLimit, 0, drops.MaxBytecodeSizeLimit),
+		GasPrice:          optionalVotingUint32(v.GasPrice, 1, math.MaxUint32),
+	}
+}
+
+func optionalVotingUint32(value *int64, lower, upper int64) *uint32 {
+	if value == nil || *value < lower || *value > upper {
+		return nil
+	}
+	converted := uint32(*value)
+	return &converted
+}
+
 func validateVotingValue(name string, value int, max uint64) error {
 	if err := validateNonNegative(name, value); err != nil {
 		return err
