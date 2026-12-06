@@ -219,9 +219,7 @@ func (e *Engine) ProcessVerifiedValidation(
 		Status:  consensus.ValidationUntracked,
 		Tracked: tracked,
 		Trusted: trusted,
-		Relay: trusted ||
-			origin.Cluster ||
-			(tracked && e.relayPolicy != nil && e.relayPolicy.RelayUntrustedValidations()),
+		Relay:   trusted || origin.Cluster,
 	}
 
 	tracker := e.validationTracker
@@ -229,6 +227,12 @@ func (e *Engine) ProcessVerifiedValidation(
 	if deferFinality {
 		tracker.beginFinalityDeferral()
 		disposition.Status = validationDispositionStatus(tracker.addStatusWithFinality(validation, false))
+	}
+	if !disposition.Relay && e.relayPolicy != nil && e.relayPolicy.RelayUntrustedValidations() {
+		switch disposition.Status {
+		case consensus.ValidationUntracked, consensus.ValidationCurrent, consensus.ValidationConflicting, consensus.ValidationMultiple:
+			disposition.Relay = true
+		}
 	}
 
 	if disposition.AcquireEligible() {

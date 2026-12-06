@@ -85,16 +85,13 @@ func TestEngine_OnValidation_UnlistedUntrustedNotStored(t *testing.T) {
 	}
 }
 
-// TestEngine_OnValidation_RelayUntrustedPolicy pins the final admission rule:
-// the [relay_validations]=all stance may forward an untrusted validation only
-// after its validator is tracked/listed; an unlisted signer is never relayed.
 func TestEngine_OnValidation_RelayUntrustedPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		relayUntrusted bool
 		wantRelayed    int
 	}{
-		{"all still drops unlisted", true, 0},
+		{"all relays unlisted", true, 1},
 		{"trusted-only drops untrusted", false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -111,6 +108,25 @@ func TestEngine_OnValidation_RelayUntrustedPolicy(t *testing.T) {
 				t.Errorf("relayed = %d, want %d", got, tc.wantRelayed)
 			}
 		})
+	}
+}
+
+func TestEngine_OnValidation_ListedBadSequenceNotRelayed(t *testing.T) {
+	adaptor := newMockAdaptor()
+	adaptor.relayUntrusted = true
+	node := consensus.NodeID{0x11}
+	adaptor.setListed([]consensus.NodeID{node})
+	engine := startedEngine(t, adaptor)
+	now := adaptor.Now()
+	for _, seq := range []uint32{100, 99} {
+		v := &consensus.Validation{LedgerSeq: seq, LedgerID: consensus.LedgerID{byte(seq)}, NodeID: node, SignTime: now, SeenTime: now, Full: true}
+		if err := engine.OnValidation(v, 7); err != nil {
+			t.Fatal(err)
+		}
+	}
+	relayed := adaptor.relayedValidations()
+	if len(relayed) != 1 || relayed[0].LedgerSeq != 100 {
+		t.Fatalf("expected only the current validation to relay, got %v", relayed)
 	}
 }
 
