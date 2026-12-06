@@ -599,6 +599,13 @@ func (b *Batch) Validate() error {
 // PreflightSigValidated checks exact signer coverage only after all cryptographic
 // signatures have passed, matching Batch::preflightSigValidated.
 func (b *Batch) PreflightSigValidated(rules *amendment.Rules) error {
+	return b.PreflightSigValidatedWithFlags(rules, tx.TapNONE)
+}
+
+func (b *Batch) PreflightSigValidatedWithFlags(rules *amendment.Rules, flags tx.ApplyFlags) error {
+	if flags&tx.TapProposal != 0 {
+		return nil
+	}
 	return b.validateBatchSigners(b.requiredBatchSigners(), rules)
 }
 

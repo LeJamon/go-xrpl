@@ -59,7 +59,10 @@ func parseProposed(fields map[string]any) (tx.Transaction, error) {
 	return tx.ParseFromBinary(encoded)
 }
 
-func validateProposed(fields map[string]any, rules *amendment.Rules) error {
+// PreflightFunc is the engine's ordinary transaction preflight entry point.
+type PreflightFunc func(tx.Transaction) ter.Result
+
+func validateProposed(fields map[string]any, preflight PreflightFunc) error {
 	if len(fields) == 0 {
 		return ter.Errorf(ter.TemMALFORMED, "ProposedTransaction is required")
 	}
@@ -75,141 +78,13 @@ func validateProposed(fields map[string]any, rules *amendment.Rules) error {
 	if err != nil {
 		return ter.Errorf(ter.TemMALFORMED, "invalid proposed transaction: %v", err)
 	}
-	for _, feature := range proposed.RequiredAmendments() {
-		if rules != nil && !rules.Enabled(feature) {
-			return ter.Errorf(ter.TemDISABLED, "proposed transaction amendment is disabled")
+	if preflight != nil {
+		if result := preflight(proposed); !result.IsSuccess() {
+			return ter.Errorf(result, "%s", result.Message())
 		}
 	}
-	if extra, ok := proposed.(tx.ExtraFeaturesChecker); ok {
-		if err := extra.CheckExtraFeatures(rules); err != nil {
-			return err
-		}
-	}
-	if masker, ok := proposed.(tx.FlagsMasker); ok && proposed.GetCommon().GetFlags()&masker.GetFlagsMask(rules) != 0 {
-		return ter.Errorf(ter.TemINVALID_FLAG, "invalid proposed transaction flags")
-	}
-	if proposed.GetCommon().GetFlags()&tx.TfInnerBatchTxn != 0 {
-		if rules != nil && !rules.Enabled(amendment.FeatureBatchV1_1) {
-			return ter.Errorf(ter.TemINVALID_FLAG, "inner batch flag is disabled")
-		}
-		return ter.Errorf(ter.TemINVALID_INNER_BATCH, "proposed transaction is marked as a batch inner transaction")
-	}
-	if delegate := proposed.GetCommon().Delegate; delegate != "" {
-		if rules != nil && !rules.Enabled(amendment.FeaturePermissionDelegationV1_1) {
-			return ter.Errorf(ter.TemDISABLED, "Delegate requires the PermissionDelegation amendment")
-		}
-		if delegate == proposed.GetCommon().Account {
-			return ter.Errorf(ter.TemBAD_SIGNER, "Delegate cannot equal Account")
-		}
-		if !tx.IsTransactionDelegable(proposed.TxType()) && !tx.HasGranularPermissions(proposed.TxType()) {
-			return ter.Errorf(ter.TemINVALID, "transaction type does not support delegation")
-		}
-	}
-	if err := validateProposedTransactionType(proposed, rules); err != nil {
-		return err
-	}
-	if batch, ok := proposed.(tx.BatchInnerPreflightRunner); ok {
-		if err := batch.PreflightInnerTransactions(rules, func(inner tx.Transaction) ter.Result {
-			if err := validateProposedTransaction(inner, rules); err != nil {
-				if result, ok := ter.AsResultError(err); ok {
-					return result.Code
-				}
-				return ter.TemINVALID_INNER_BATCH
-			}
-			return ter.TesSUCCESS
-		}); err != nil {
-			return err
-		}
-	}
-	if reason := tx.TransactionLocalChecksFailureReason(proposed); reason != "" {
-		return ter.Errorf(ter.TemMALFORMED, "%s", reason)
-	}
-	return nil
-}
-
-func validateProposedTransaction(transaction tx.Transaction, rules *amendment.Rules) error {
-	for _, feature := range transaction.RequiredAmendments() {
-		if rules != nil && !rules.Enabled(feature) {
-			return ter.Errorf(ter.TemDISABLED, "proposed transaction amendment is disabled")
-		}
-	}
-	if extra, ok := transaction.(tx.ExtraFeaturesChecker); ok {
-		if err := extra.CheckExtraFeatures(rules); err != nil {
-			return err
-		}
-	}
-	if masker, ok := transaction.(tx.FlagsMasker); ok && transaction.GetCommon().GetFlags()&masker.GetFlagsMask(rules) != 0 {
-		return ter.Errorf(ter.TemINVALID_FLAG, "invalid proposed transaction flags")
-	}
-	if transaction.GetCommon().GetFlags()&tx.TfInnerBatchTxn == 0 {
-		return ter.Errorf(ter.TemINVALID_INNER_BATCH, "batch inner transaction is missing its flag")
-	}
-	if err := validateProposedTransactionType(transaction, rules); err != nil {
-		return err
-	}
-	if reason := tx.TransactionLocalChecksFailureReason(transaction); reason != "" {
-		return ter.Errorf(ter.TemMALFORMED, "%s", reason)
-	}
-	return nil
-}
-
-const proposedTransactionPreflightFlags = tx.TapDRY_RUN | tx.TapProposal
-
-// validateProposedTransactionType follows the engine's type-preflight
-// dispatch, but uses TapProposal so auxiliary signatures can be collected
-// after the unsigned payload is stored. Batch owns its outer structural
-// checks; its inner callback applies this dispatch recursively.
-func validateProposedTransactionType(transaction tx.Transaction, rules *amendment.Rules) error {
-	if err := validateProposedSigningKeys(transaction.GetCommon(), rules); err != nil {
-		return err
-	}
-
-	var err error
-	if batch, ok := transaction.(tx.BatchInnerPreflightRunner); ok {
-		err = batch.ValidateBatchOuter()
-	} else if preflight, ok := transaction.(tx.FlagsAwarePreflighter); ok {
-		err = preflight.PreflightWithFlags(rules, proposedTransactionPreflightFlags)
-	} else if preflight, ok := transaction.(tx.RulesAwarePreflighter); ok {
-		err = preflight.PreflightWithRules(rules)
-	} else if err = transaction.Validate(); err == nil {
-		if preflight, ok := transaction.(tx.RulesPreflighter); ok {
-			err = preflight.PreflightRules(rules)
-		}
-	}
-	if err != nil {
-		return err
-	}
-	return tx.CheckSimulateKeys(
-		&transaction.GetCommon().SigningPubKey,
-		transaction.GetCommon().TxnSignature,
-		transaction.GetCommon().Signers,
-		transaction.GetCommon().HasField("Signers"),
-	)
-}
-
-func validateProposedSigningKeys(common *tx.Common, rules *amendment.Rules) error {
-	if err := tx.CheckSigningKeys(common.SigningPubKey, common.Signers, false, rules); err != nil {
-		return err
-	}
-	if common.CounterpartySignature != nil {
-		if err := tx.CheckSigningKeys(
-			common.CounterpartySignature.SigningPubKey,
-			common.CounterpartySignature.Signers,
-			common.CounterpartySignature.HasField("SigningPubKey") && common.CounterpartySignature.HasField("Signers"),
-			rules,
-		); err != nil {
-			return err
-		}
-	}
-	if common.SponsorSignature != nil {
-		if err := tx.CheckSigningKeys(
-			common.SponsorSignature.SigningPubKey,
-			common.SponsorSignature.Signers,
-			common.SponsorSignature.HasField("SigningPubKey") && common.SponsorSignature.HasField("Signers"),
-			rules,
-		); err != nil {
-			return err
-		}
+	if result := tx.PassesTransactionLocalChecks(proposed); !result.IsSuccess() {
+		return ter.Errorf(ter.TemMALFORMED, "%s", result.Message())
 	}
 	return nil
 }
@@ -269,9 +144,6 @@ func isValidProposalInnerType(fields map[string]any) bool {
 	}
 	txType, ok := tx.TypeFromName(typeName)
 	if !ok || txType.IsPseudoTransaction() || txType == tx.TypeBatch || txType == tx.TypeTransactionProposalCreate || txType == tx.TypeTransactionProposalCancel {
-		return false
-	}
-	if flags, ok := uint32Value(fields["Flags"]); ok && flags&tx.TfInnerBatchTxn != 0 {
 		return false
 	}
 	return true

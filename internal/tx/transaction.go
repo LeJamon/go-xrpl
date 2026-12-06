@@ -134,6 +134,13 @@ type SigValidatedPreflighter interface {
 	PreflightSigValidated(rules *amendment.Rules) error
 }
 
+// FlagsAwareSigValidatedPreflighter is the apply-flags-aware form of
+// SigValidatedPreflighter. It is used by transaction types whose
+// post-signature checks are deferred while a proposal is being collected.
+type FlagsAwareSigValidatedPreflighter interface {
+	PreflightSigValidatedWithFlags(rules *amendment.Rules, flags ApplyFlags) error
+}
+
 // BatchInnerPreflightRunner owns the ordered validation of a Batch's inner
 // transactions. The callback runs the engine's common and type-specific
 // preflight for exactly one inner transaction.

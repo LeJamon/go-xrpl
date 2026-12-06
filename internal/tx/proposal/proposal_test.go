@@ -66,7 +66,11 @@ func resultCode(t *testing.T, err error) ter.Result {
 	return result.Code
 }
 
-func TestTransactionProposalCreatePreflightRules(t *testing.T) {
+func proposalTestPreflight(tx.Transaction) ter.Result {
+	return ter.TesSUCCESS
+}
+
+func TestTransactionProposalCreatePreflight(t *testing.T) {
 	all.RegisterAll()
 	rules := amendment.NewRules([][32]byte{amendment.FeatureCosign})
 
@@ -74,8 +78,8 @@ func TestTransactionProposalCreatePreflightRules(t *testing.T) {
 	if err := create.Validate(); err != nil {
 		t.Fatalf("Validate() = %v", err)
 	}
-	if err := create.PreflightRules(rules); err != nil {
-		t.Fatalf("PreflightRules() = %v", err)
+	if err := create.PreflightWith(rules, proposalTestPreflight); err != nil {
+		t.Fatalf("PreflightWith() = %v", err)
 	}
 
 	if got := create.RequiredAmendments(); len(got) != 1 || got[0] != amendment.FeatureCosign {
@@ -89,8 +93,8 @@ func TestTransactionProposalCreateRejectsSignedPayload(t *testing.T) {
 	proposed["TxnSignature"] = "AA"
 	create := proposal.NewTransactionProposalCreate(proposalTestAccount, proposed, 10)
 
-	if got := resultCode(t, create.PreflightRules(amendment.EmptyRules())); got != ter.TemINVALID {
-		t.Fatalf("PreflightRules() = %s, want temINVALID", got)
+	if got := resultCode(t, create.PreflightWith(amendment.EmptyRules(), proposalTestPreflight)); got != ter.TemINVALID {
+		t.Fatalf("PreflightWith() = %s, want temINVALID", got)
 	}
 }
 
@@ -104,8 +108,8 @@ func TestTransactionProposalCreateDefersAuxiliarySignatures(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			create := proposal.NewTransactionProposalCreate(proposalTestAccount, proposed, 10)
-			if err := create.PreflightRules(rules); err != nil {
-				t.Fatalf("PreflightRules() = %v, want unsigned proposal accepted", err)
+			if err := create.PreflightWith(rules, proposalTestPreflight); err != nil {
+				t.Fatalf("PreflightWith() = %v, want unsigned proposal accepted", err)
 			}
 		})
 	}
@@ -130,8 +134,8 @@ func TestTransactionProposalCreateRequiresExplicitEmptySigningPubKey(t *testing.
 	delete(proposed, "SigningPubKey")
 	create := proposal.NewTransactionProposalCreate(proposalTestAccount, proposed, 10)
 
-	if got := resultCode(t, create.PreflightRules(amendment.EmptyRules())); got != ter.TemMALFORMED {
-		t.Fatalf("PreflightRules() = %s, want temMALFORMED", got)
+	if got := resultCode(t, create.PreflightWith(amendment.EmptyRules(), proposalTestPreflight)); got != ter.TemMALFORMED {
+		t.Fatalf("PreflightWith() = %s, want temMALFORMED", got)
 	}
 }
 
