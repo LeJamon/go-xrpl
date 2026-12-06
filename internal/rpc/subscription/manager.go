@@ -112,37 +112,35 @@ func (sm *Manager) HandleSubscribe(registration *Registration, request types.Sub
 // HandleSubscribeBooksScoped validates and reserves all books as one request.
 // Book entries have their own raw-entry guard; duplicate entries are allowed to
 // reach the snapshot-page check instead of consuming the generic raw budget.
-func (sm *Manager) HandleSubscribeBooksScoped(registration *Registration, scope *RequestScope, request types.SubscriptionRequest) (bool, *rpcerrors.RpcError) {
+func (sm *Manager) HandleSubscribeBooksScoped(registration *Registration, scope *RequestScope, request types.SubscriptionRequest) *rpcerrors.RpcError {
 	if scope == nil || scope.manager != sm {
-		return false, rpcerrors.RpcErrorInternal()
+		return rpcerrors.RpcErrorInternal()
 	}
 	sm.mu.RLock()
 	record := sm.recordLocked(registration)
 	sm.mu.RUnlock()
 	if record == nil {
-		return false, rpcerrors.RpcErrorInternal()
+		return rpcerrors.RpcErrorInternal()
 	}
 	record.conn.SetAPIVersion(request.ApiVersion)
 	w := request.WireArrays()
 	booksPresent, books, booksErr := resolveBooksForSubscribe(w.Present, w.Books, request.Books, sm.limits.maxItemsPerConnection)
 	if booksErr != nil {
-		return false, booksErr
+		return booksErr
 	}
 	if !booksPresent {
-		return false, nil
+		return nil
 	}
 
 	canonicalBooks := make([]book, 0, len(books)*2)
 	edges := make([]requestEdge, 0, len(books)*2)
 	snapshotCount := 0
-	validatedSnapshot := false
 	for _, requestBook := range books {
 		canonical, rpcErr := parseBookRequest(requestBook, true)
 		if rpcErr != nil {
-			return validatedSnapshot, rpcErr
+			return rpcErr
 		}
 		if requestBook.Snapshot || requestBook.StateNow {
-			validatedSnapshot = true
 			snapshotCount++
 			if requestBook.Both || requestBook.BothSides {
 				snapshotCount++
@@ -157,12 +155,12 @@ func (sm *Manager) HandleSubscribeBooksScoped(registration *Registration, scope 
 		}
 	}
 	if snapshotCount > MaxSubscribeBookSnapshots {
-		return false, rpcerrors.RpcErrorInvalidParams("Too many book snapshots in one request.")
+		return rpcerrors.RpcErrorInvalidParams("Too many book snapshots in one request.")
 	}
 	if rpcErr := scope.addMany(edges); rpcErr != nil {
-		return snapshotCount > 0, rpcErr
+		return rpcErr
 	}
-	return snapshotCount > 0, sm.addBooks(registration, canonicalBooks)
+	return sm.addBooks(registration, canonicalBooks)
 }
 
 func (sm *Manager) HandleSubscribeScoped(registration *Registration, scope *RequestScope, request types.SubscriptionRequest, isAdmin bool) *rpcerrors.RpcError {
@@ -267,7 +265,7 @@ func (sm *Manager) HandleSubscribeScoped(registration *Registration, scope *Requ
 		}
 	}
 
-	if _, rpcErr := sm.HandleSubscribeBooksScoped(registration, scope, request.OnlyBooks()); rpcErr != nil {
+	if rpcErr := sm.HandleSubscribeBooksScoped(registration, scope, request.OnlyBooks()); rpcErr != nil {
 		return rpcErr
 	}
 

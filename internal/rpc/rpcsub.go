@@ -16,7 +16,6 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
-	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	"github.com/LeJamon/go-xrpl/internal/rpc/subscription"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 )
@@ -216,17 +215,13 @@ func (r *urlSubscriptionRegistry) Subscribe(ctx *types.RpcContext, request types
 	}
 	history.apply(lookup.sub.conn)
 	historyApplied = history != nil
-	validSnapshot, rpcErr := r.manager.HandleSubscribeBooksScoped(lookup.sub.registration, scope, request.OnlyBooks())
-	if rpcErr != nil {
-		if validSnapshot && ctx != nil {
-			ctx.LoadCost = maxSubscriptionLoadCost(ctx.LoadCost, resource.FeeMediumBurdenRPC().Cost())
-		}
-		return fail(rpcErr)
-	}
-	if rpcErr := r.manager.HandleSubscribeScoped(lookup.sub.registration, scope, request.OnlyMPTIssuances(), true); rpcErr != nil {
+	if rpcErr := r.manager.HandleSubscribeBooksScoped(lookup.sub.registration, scope, request.OnlyBooks()); rpcErr != nil {
 		return fail(rpcErr)
 	}
 	result := buildSubscribeAckSampled(r.ledgerInfoProvider, ctx, request, serverState)
+	if rpcErr := r.manager.HandleSubscribeScoped(lookup.sub.registration, scope, request.OnlyMPTIssuances(), true); rpcErr != nil {
+		return fail(rpcErr)
+	}
 	if history != nil {
 		result["warning"] = accountHistoryWarning
 	}

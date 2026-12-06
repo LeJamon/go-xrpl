@@ -398,18 +398,15 @@ func TestSubscribeBookAdmissionBoundaries(t *testing.T) {
 				return request
 			}
 
-			validSnapshot, rpcErr := manager.HandleSubscribeBooksScoped(registration, manager.NewRequestScope(), requestFor(100))
-			assert.False(t, validSnapshot)
+			rpcErr := manager.HandleSubscribeBooksScoped(registration, manager.NewRequestScope(), requestFor(100))
 			require.Nil(t, rpcErr)
 
-			validSnapshot, rpcErr = manager.HandleSubscribeBooksScoped(registration, manager.NewRequestScope(), requestFor(101))
-			assert.False(t, validSnapshot)
+			rpcErr = manager.HandleSubscribeBooksScoped(registration, manager.NewRequestScope(), requestFor(101))
 			require.NotNil(t, rpcErr)
 			assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
 			assert.Equal(t, "Too many book snapshots in one request.", rpcErr.Message)
 
-			validSnapshot, rpcErr = manager.HandleSubscribeBooksScoped(registration, manager.NewRequestScope(), requestFor(102))
-			assert.False(t, validSnapshot)
+			rpcErr = manager.HandleSubscribeBooksScoped(registration, manager.NewRequestScope(), requestFor(102))
 			require.NotNil(t, rpcErr)
 			assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
 			assert.Equal(t, "Too many book entries in one request.", rpcErr.Message)

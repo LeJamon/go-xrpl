@@ -270,6 +270,7 @@ func TestRPCSubBooksValidateBeforeRegistration(t *testing.T) {
 	ws, services := newRPCSubTestServer(t)
 	sink := newRPCSubSink(t)
 	ctx := adminCtx(services)
+	ctx.LoadCost = uint32(resource.FeeReferenceRPC().Cost())
 	method := &handlers.SubscribeMethod{}
 	params := `{"url":"` + sink.srv.URL + `","books":[` +
 		`{"taker_pays":{"currency":"XRP"},"taker_gets":{"currency":"USD","issuer":"` + account + `"},"snapshot":true},` +
@@ -277,7 +278,7 @@ func TestRPCSubBooksValidateBeforeRegistration(t *testing.T) {
 
 	_, rpcErr := method.Handle(ctx, json.RawMessage(params))
 	require.NotNil(t, rpcErr)
-	assert.Equal(t, uint32(resource.FeeMediumBurdenRPC().Cost()), ctx.LoadCost, "validated snapshot work remains charged when a later book fails")
+	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()), ctx.LoadCost, "a malformed book is rejected before snapshot rendering")
 
 	ws.urlSubs.mu.Lock()
 	sub := ws.urlSubs.subs[sink.srv.URL]
@@ -356,6 +357,60 @@ func TestRPCSubBookEntryGuardAllowsSnapshotDuplicates(t *testing.T) {
 			assert.Equal(t, "Too many book entries in one request.", rpcErr.Message)
 		})
 	}
+}
+
+func TestRPCSubSnapshotLoadCostPerRenderedPage(t *testing.T) {
+	mock := &snapshotMock{mockLedgerService: newMockLedgerService()}
+	graph := types.NewTestServiceGraph(&types.ServiceContainer{Ledger: mock})
+	registry := newURLSubscriptionRegistry(subscription.NewManager(), graph, nil)
+	sink := newRPCSubSink(t)
+	ctx := &types.RpcContext{
+		Role:       types.RoleAdmin,
+		ApiVersion: types.ApiVersion1,
+		Services:   graph,
+		LoadCost:   uint32(resource.FeeReferenceRPC().Cost()),
+	}
+	request := types.SubscriptionRequest{
+		URL: sink.srv.URL,
+		Books: []types.BookRequest{{
+			TakerPays: json.RawMessage(`{"currency":"XRP"}`),
+			TakerGets: json.RawMessage(`{"currency":"USD","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}`),
+			Snapshot:  true,
+			Both:      true,
+		}},
+	}
+
+	_, rpcErr := registry.Subscribe(ctx, request)
+	require.Nil(t, rpcErr)
+	assert.Len(t, mock.calls, 2)
+	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()+2*resource.FeeMediumBurdenRPC().Cost()), ctx.LoadCost)
+}
+
+func TestRPCSubSnapshotRendersBeforeMPTValidation(t *testing.T) {
+	mock := &snapshotMock{mockLedgerService: newMockLedgerService()}
+	graph := types.NewTestServiceGraph(&types.ServiceContainer{Ledger: mock})
+	registry := newURLSubscriptionRegistry(subscription.NewManager(), graph, nil)
+	sink := newRPCSubSink(t)
+	ctx := &types.RpcContext{
+		Role:       types.RoleAdmin,
+		ApiVersion: types.ApiVersion1,
+		Services:   graph,
+		LoadCost:   uint32(resource.FeeReferenceRPC().Cost()),
+	}
+	request := types.SubscriptionRequest{
+		URL:          sink.srv.URL,
+		MPTIssuances: []string{"invalid"},
+		Books: []types.BookRequest{{
+			TakerPays: json.RawMessage(`{"currency":"XRP"}`),
+			TakerGets: json.RawMessage(`{"currency":"USD","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}`),
+			Snapshot:  true,
+		}},
+	}
+
+	_, rpcErr := registry.Subscribe(ctx, request)
+	require.NotNil(t, rpcErr)
+	require.Len(t, mock.calls, 1)
+	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()+resource.FeeMediumBurdenRPC().Cost()), ctx.LoadCost)
 }
 
 func TestRPCSubBookUnsubscribeAppliesIncrementally(t *testing.T) {

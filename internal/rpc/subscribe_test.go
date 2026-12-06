@@ -7,6 +7,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/rpc/subscription"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
@@ -1554,8 +1555,9 @@ func TestWebSocketSnapshot_Single(t *testing.T) {
 	}
 	services := types.NewTestServiceGraph(types.NewServiceContainer(mock))
 
+	ctx := &types.RpcContext{Context: context.Background(), Services: services, LoadCost: uint32(resource.FeeReferenceRPC().Cost())}
 	offers, err := snapshotBook(
-		&types.RpcContext{Context: context.Background(), Services: services},
+		ctx,
 		types.Amount{Currency: "XRP"},
 		types.Amount{Currency: "USD", Issuer: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"},
 		"",
@@ -1564,6 +1566,7 @@ func TestWebSocketSnapshot_Single(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, offers, 2)
 	require.Len(t, mock.calls, 1, "single-side snapshot must issue exactly one GetBookOffers call")
+	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()+resource.FeeMediumBurdenRPC().Cost()), ctx.LoadCost)
 }
 
 // TestWebSocketSnapshot_Both verifies snapshot:true + both:true
@@ -1579,7 +1582,7 @@ func TestWebSocketSnapshot_Both(t *testing.T) {
 		},
 	}
 	services := types.NewTestServiceGraph(types.NewServiceContainer(mock))
-	ctx := &types.RpcContext{Context: context.Background(), Services: services}
+	ctx := &types.RpcContext{Context: context.Background(), Services: services, LoadCost: uint32(resource.FeeReferenceRPC().Cost())}
 
 	bids, err := snapshotBook(ctx, types.Amount{Currency: "XRP"}, types.Amount{Currency: "USD", Issuer: gateway}, "", "")
 	require.NoError(t, err)
@@ -1588,6 +1591,7 @@ func TestWebSocketSnapshot_Both(t *testing.T) {
 	require.Len(t, mock.calls, 2, "both:true snapshot must issue one GetBookOffers per side")
 	require.Equal(t, "rBid", bids[0].Account)
 	require.Equal(t, "rAsk", asks[0].Account)
+	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()+2*resource.FeeMediumBurdenRPC().Cost()), ctx.LoadCost)
 }
 
 // TestComputeServerLoad_TracksTxQ verifies the load-fee snapshot

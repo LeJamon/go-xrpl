@@ -280,10 +280,10 @@ func TestWebSocketSubscribeSnapshotLoadCostAfterValidation(t *testing.T) {
 		want      int
 		wantError bool
 	}{
-		{name: "validated snapshot", params: validSnapshot, want: resource.FeeMediumBurdenRPC().Cost()},
-		{name: "validated state_now", params: validStateNow, want: resource.FeeMediumBurdenRPC().Cost()},
+		{name: "snapshot without ledger work", params: validSnapshot, want: resource.FeeReferenceRPC().Cost()},
+		{name: "state_now without ledger work", params: validStateNow, want: resource.FeeReferenceRPC().Cost()},
 		{name: "invalid snapshot", params: invalidSnapshot, want: resource.FeeReferenceRPC().Cost(), wantError: true},
-		{name: "later invalid book retains snapshot load", params: validThenInvalidSnapshot, want: resource.FeeMediumBurdenRPC().Cost(), wantError: true},
+		{name: "later invalid book does not render", params: validThenInvalidSnapshot, want: resource.FeeReferenceRPC().Cost(), wantError: true},
 		{name: "no snapshot", params: `{}`, want: resource.FeeReferenceRPC().Cost()},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -300,6 +300,23 @@ func TestWebSocketSubscribeSnapshotLoadCostAfterValidation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWebSocketSubscribeRendersBeforeMPTValidation(t *testing.T) {
+	ws, conn, ctx := newSpecialDispatchHarness(t)
+	ctx.Role = types.RoleAdmin
+	mock := &snapshotMock{mockLedgerService: newMockLedgerService()}
+	setSpecialServices(ctx, func(services *types.ServiceContainer) {
+		services.Ledger = mock
+	})
+	ctx.LoadCost = uint32(resource.FeeReferenceRPC().Cost())
+	cmd := specialDispatchCommand("subscribe")
+	cmd.Params = json.RawMessage(`{"books":[{"taker_pays":{"currency":"XRP"},"taker_gets":{"currency":"USD","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"},"snapshot":true}],"mpt_issuances":["invalid"]}`)
+
+	_, rpcErr := ws.executeSubscribe(conn, ctx, cmd)
+	require.NotNil(t, rpcErr)
+	require.Len(t, mock.calls, 1)
+	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()+resource.FeeMediumBurdenRPC().Cost()), ctx.LoadCost)
 }
 
 func TestWebSocketSubscribeBothSidesAlias(t *testing.T) {

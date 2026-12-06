@@ -73,19 +73,15 @@ func (ws *WebSocketServer) executeSubscribe(wsConn *websocketConnection, ctx *ty
 	}
 	books := request.OnlyBooks()
 	books.ApiVersion = ctx.ApiVersion
-	validSnapshot, rpcErr := ws.subscriptionManager.HandleSubscribeBooksScoped(wsConn.registration, scope, books)
-	if rpcErr != nil {
-		if validSnapshot && ctx != nil {
-			ctx.LoadCost = maxSubscriptionLoadCost(ctx.LoadCost, resource.FeeMediumBurdenRPC().Cost())
-		}
+	if rpcErr := ws.subscriptionManager.HandleSubscribeBooksScoped(wsConn.registration, scope, books); rpcErr != nil {
 		return nil, rpcErr
 	}
 	setSubscriptionLoadCost(ctx, request)
+	result := buildSubscribeAckSampled(ws.ledgerInfoProvider, ctx, request, serverState)
 	if rpcErr := ws.subscriptionManager.HandleSubscribeScoped(wsConn.registration, scope, request.OnlyMPTIssuances(), ctx.Role.IsAdmin()); rpcErr != nil {
 		return nil, rpcErr
 	}
 
-	result := buildSubscribeAckSampled(ws.ledgerInfoProvider, ctx, request, serverState)
 	if history != nil {
 		result["warning"] = accountHistoryWarning
 	}
@@ -199,18 +195,25 @@ func setSubscriptionLoadCost(ctx *types.RpcContext, request types.SubscriptionRe
 	if ctx == nil {
 		return
 	}
-	entries := len(request.Accounts) + len(request.AccountsProposed) + len(request.RTAccounts) + len(request.MPTIssuances) + len(request.Books)
+	entries := len(request.Accounts) + len(request.AccountsProposed) + len(request.RTAccounts) + len(request.MPTIssuances)
 	if entries > 0 {
 		const entriesPerReferenceFee = 20
 		cost := uint32(resource.FeeReferenceRPC().Cost()) * uint32(1+entries/entriesPerReferenceFee)
 		ctx.LoadCost = maxSubscriptionLoadCost(ctx.LoadCost, int(cost))
 	}
-	for _, book := range request.Books {
-		if book.Snapshot || book.StateNow {
-			ctx.LoadCost = maxSubscriptionLoadCost(ctx.LoadCost, resource.FeeMediumBurdenRPC().Cost())
-			return
-		}
+}
+
+func addSubscriptionLoadCost(ctx *types.RpcContext, cost int) {
+	if ctx == nil || cost <= 0 {
+		return
 	}
+	maximum := uint64(^uint32(0))
+	total := uint64(ctx.LoadCost) + uint64(cost)
+	if total > maximum {
+		ctx.LoadCost = ^uint32(0)
+		return
+	}
+	ctx.LoadCost = uint32(total)
 }
 
 func maxSubscriptionLoadCost(current uint32, candidate int) uint32 {
@@ -326,16 +329,18 @@ func buildSubscribeAckSampled(ledgerInfoProvider types.LedgerInfoProvider, ctx *
 	return result
 }
 
-// snapshotBook is the WS-side shim around the LedgerService's
-// GetBookOffers. Returns the offers slice ready to embed in the
-// subscribe ack. Errors are squashed — a snapshot failure mustn't
+// snapshotBook is the shared subscribe-ack shim around the LedgerService's
+// GetBookOffers. Returns the offers slice ready to embed in the subscribe ack.
+// Errors are squashed — a snapshot failure mustn't
 // reject the entire subscribe (rippled Subscribe.cpp:339-394 ignores
 // the snapshot block on lookup failure too).
 func snapshotBook(ctx *types.RpcContext, takerGets, takerPays types.Amount, taker, domain string) ([]types.BookOffer, error) {
 	if ctx == nil || ctx.Services == nil || ctx.Services.Ledger() == nil {
 		return nil, nil
 	}
-	res, err := ctx.Services.Ledger().GetBookOffers(ctx.Context, takerGets, takerPays, taker, domain, "validated", defaultBookSnapshotLimit, "", false)
+	ledger := ctx.Services.Ledger()
+	addSubscriptionLoadCost(ctx, resource.FeeMediumBurdenRPC().Cost())
+	res, err := ledger.GetBookOffers(ctx.Context, takerGets, takerPays, taker, domain, "validated", defaultBookSnapshotLimit, "", false)
 	if err != nil || res == nil {
 		return nil, err
 	}
