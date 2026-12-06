@@ -267,6 +267,7 @@ type engineConfigOpts struct {
 // differences from opts. Centralizing construction keeps those differences
 // explicit and stops accidental drift between the call sites.
 func (e *TestEnv) engineConfig(view *ledger.Ledger, opts engineConfigOpts) tx.EngineConfig {
+	fees := view.Fees()
 	parentCloseTime := toRippleTime(view.ParentCloseTime())
 	if opts.parentCloseFromClock {
 		parentCloseTime = e.NowRipple()
@@ -275,6 +276,8 @@ func (e *TestEnv) engineConfig(view *ledger.Ledger, opts engineConfigOpts) tx.En
 		BaseFee:                   e.baseFee,
 		ReserveBase:               e.reserveBase,
 		ReserveIncrement:          e.reserveIncrement,
+		SmartEscrow:               fees.SmartEscrow,
+		SmartEscrowSet:            fees.SmartEscrowSet,
 		LedgerSequence:            view.Sequence(),
 		SkipSignatureVerification: !(e.VerifySignatures || opts.verifySignatures),
 		Rules:                     e.rulesBuilder.Build(),

@@ -1044,6 +1044,8 @@ func snapshotClosedLedgerFeeLevels(closed *ledger.Ledger) ([]txq.FeeLevel, error
 		BaseFee:          uint64(fees.Base),
 		ReserveBase:      uint64(fees.Reserve),
 		ReserveIncrement: uint64(fees.Increment),
+		SmartEscrow:      fees.SmartEscrow,
+		SmartEscrowSet:   fees.SmartEscrowSet,
 		LedgerSequence:   closed.Sequence(),
 		ParentCloseTime:  protocol.ToRippleTime(closed.ParentCloseTime()),
 		ParentHash:       closed.ParentHash(),

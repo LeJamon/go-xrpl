@@ -54,6 +54,8 @@ func runSnapshotReplayTransactions(
 		BaseFee:                   uint64(parent.Fees.Base),
 		ReserveBase:               uint64(parent.Fees.Reserve),
 		ReserveIncrement:          uint64(parent.Fees.Increment),
+		SmartEscrow:               parent.Fees.SmartEscrow,
+		SmartEscrowSet:            parent.Fees.SmartEscrowSet,
 		NetworkID:                 networkID,
 		Rules:                     parent.EffectiveRules,
 		SkipSignatureVerification: false,

@@ -6,15 +6,20 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/account"
 	"github.com/LeJamon/go-xrpl/internal/tx/amm"
+	"github.com/LeJamon/go-xrpl/internal/tx/escrow"
 	"github.com/LeJamon/go-xrpl/internal/tx/lending"
 	"github.com/LeJamon/go-xrpl/internal/tx/payment"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/internal/txq"
+	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/stretchr/testify/require"
 )
 
@@ -86,6 +91,40 @@ func TestTxqAdapterGetBaseFeesSkipsDefaultFeeForPaidFee(t *testing.T) {
 			require.Equal(t, ter.TefEXCEPTION, result.Code)
 		})
 	}
+}
+
+func TestTxqAdapterGasPriceChangesAtLedgerClose(t *testing.T) {
+	cfg := genesis.DefaultConfig()
+	cfg.Amendments = append(cfg.Amendments, amendment.FeatureSmartEscrow)
+	cfg.Fees.SmartEscrow.GasPrice = 2_000_000
+	env := jtx.NewTestEnvWithConfig(t, cfg)
+	view := env.Ledger()
+	feeKey := keylet.Fees()
+	raw, err := view.Read(feeKey)
+	require.NoError(t, err)
+	settings, err := state.ParseFeeSettings(raw)
+	require.NoError(t, err)
+	schedule := view.Fees().EffectiveSmartEscrowFees()
+	schedule.GasPrice = 5_000_000
+	settings.SetSmartEscrowFees(schedule)
+	raw, err = state.SerializeFeeSettings(settings)
+	require.NoError(t, err)
+	require.NoError(t, view.Update(feeKey, raw))
+
+	finish := escrow.NewEscrowFinish("rAccount", "rOwner", 1)
+	gas := uint32(3)
+	finish.Gas = &gas
+	applyCfg := openledger.ApplyConfig{BaseFee: 10, Rules: view.Rules()}
+	got, err := openledger.NewTxqAdapter(view, applyCfg).GetBaseFee(finish)
+	require.NoError(t, err)
+	require.Equal(t, uint64(16), got)
+
+	require.NoError(t, view.Close(env.Now(), 0))
+	next, err := ledger.NewOpen(view, env.Now())
+	require.NoError(t, err)
+	got, err = openledger.NewTxqAdapter(next, applyCfg).GetBaseFee(finish)
+	require.NoError(t, err)
+	require.Equal(t, uint64(25), got)
 }
 
 func TestTxqAdapterGetBaseFeeWaivesEligibleSetRegularKey(t *testing.T) {
