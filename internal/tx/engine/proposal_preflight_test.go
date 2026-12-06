@@ -82,9 +82,9 @@ func TestProposalPreflightCarriesTapProposalIntoBatchInners(t *testing.T) {
 			"Fee":             "0",
 			"Sequence":        sequence,
 			"SigningPubKey":   "",
-			"Flags":           uint32(tx.TfInnerBatchTxn) | sponsor.SponsorshipTransferFlagCreate,
+			"Flags":           tx.TfInnerBatchTxn | sponsor.SponsorshipTransferFlagCreate,
 			"Sponsor":         proposalEngineDestination,
-			"SponsorFlags":    uint32(tx.SpfSponsorReserve),
+			"SponsorFlags":    tx.SpfSponsorReserve,
 		}
 	}
 	payload := map[string]any{
@@ -94,7 +94,7 @@ func TestProposalPreflightCarriesTapProposalIntoBatchInners(t *testing.T) {
 		"Sequence":        uint32(0),
 		"TicketSequence":  uint32(1),
 		"SigningPubKey":   "",
-		"Flags":           uint32(batch.BatchFlagAllOrNothing),
+		"Flags":           batch.BatchFlagAllOrNothing,
 		"RawTransactions": []map[string]any{
 			{"RawTransaction": inner(1)},
 			{"RawTransaction": inner(2)},
