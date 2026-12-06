@@ -71,15 +71,16 @@ func (ws *WebSocketServer) executeSubscribe(wsConn *websocketConnection, ctx *ty
 		history.apply(wsConn.Connection)
 		historyApplied = true
 	}
-	if rpcErr := validateSubscriptionBooks(ws.subscriptionManager, request, ctx); rpcErr != nil {
+	books := request.OnlyBooks()
+	books.ApiVersion = ctx.ApiVersion
+	validSnapshot, rpcErr := ws.subscriptionManager.HandleSubscribeBooksScoped(wsConn.registration, scope, books)
+	if rpcErr != nil {
+		if validSnapshot && ctx != nil {
+			ctx.LoadCost = maxSubscriptionLoadCost(ctx.LoadCost, resource.FeeMediumBurdenRPC().Cost())
+		}
 		return nil, rpcErr
 	}
 	setSubscriptionLoadCost(ctx, request)
-	books := request.OnlyBooks()
-	books.ApiVersion = ctx.ApiVersion
-	if rpcErr := ws.subscriptionManager.HandleSubscribeBooksScoped(wsConn.registration, scope, books); rpcErr != nil {
-		return nil, rpcErr
-	}
 	if rpcErr := ws.subscriptionManager.HandleSubscribeScoped(wsConn.registration, scope, request.OnlyMPTIssuances(), ctx.Role.IsAdmin()); rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -219,32 +220,6 @@ func maxSubscriptionLoadCost(current uint32, candidate int) uint32 {
 	return current
 }
 
-func validateSubscriptionBooks(manager *subscription.Manager, request types.SubscriptionRequest, ctx *types.RpcContext) *rpcerrors.RpcError {
-	validSnapshot, rpcErr := manager.ValidateBooks(request.OnlyBooks())
-	if rpcErr != nil {
-		if validSnapshot && ctx != nil {
-			ctx.LoadCost = maxSubscriptionLoadCost(ctx.LoadCost, resource.FeeMediumBurdenRPC().Cost())
-		}
-		return rpcErr
-	}
-	return enforceBookSnapshotLimit(request)
-}
-
-func enforceBookSnapshotLimit(request types.SubscriptionRequest) *rpcerrors.RpcError {
-	count := 0
-	for _, book := range request.Books {
-		if book.Snapshot || book.StateNow {
-			count++
-			if book.Both || book.BothSides {
-				count++
-			}
-		}
-	}
-	if count > 100 {
-		return rpcerrors.RpcErrorInvalidParams("Too many book snapshots in one request.")
-	}
-	return nil
-}
 func (ws *WebSocketServer) executeUnsubscribe(wsConn *websocketConnection, ctx *types.RpcContext, cmd types.WebSocketCommand) (any, *rpcerrors.RpcError) {
 	var request types.SubscriptionRequest
 	if len(cmd.Params) > 0 {

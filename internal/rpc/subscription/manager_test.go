@@ -356,7 +356,7 @@ func TestRawElementCapRetainsEarlierFieldMutations(t *testing.T) {
 	assert.Zero(t, registration.Snapshot().BookCount())
 }
 
-func TestRawWireElementCapStopsAndRetainsIncrementalMutations(t *testing.T) {
+func TestRawWireElementCapStopsStreamsButAllowsDuplicateBooks(t *testing.T) {
 	manager := newManager(limits{maxItemsPerRequest: 3, maxItemsPerConnection: 8, maxItemsGlobal: 16})
 	_, registration := attach(t, manager, "raw-wire", 1)
 	rpcErr := manager.HandleSubscribe(registration, decodeRequest(t, `{"streams":["ledger","ledger","ledger","ledger"]}`), true)
@@ -366,8 +366,7 @@ func TestRawWireElementCapStopsAndRetainsIncrementalMutations(t *testing.T) {
 
 	bookBody := `{"taker_pays":{"currency":"USD","issuer":"` + testIssuer + `"},"taker_gets":{"currency":"XRP"}}`
 	rpcErr = manager.HandleSubscribe(registration, decodeRequest(t, `{"books":[`+bookBody+`,`+bookBody+`,`+bookBody+`,`+bookBody+`]}`), true)
-	require.NotNil(t, rpcErr)
-	assert.Equal(t, rpcerrors.RpcTOO_BUSY, rpcErr.Code)
+	require.Nil(t, rpcErr)
 	assert.Equal(t, 1, registration.Snapshot().BookCount())
 
 	rpcErr = manager.HandleUnsubscribe(registration, decodeRequest(t, `{"books":[`+bookBody+`,`+bookBody+`,`+bookBody+`,`+bookBody+`]}`))
@@ -375,6 +374,72 @@ func TestRawWireElementCapStopsAndRetainsIncrementalMutations(t *testing.T) {
 	assert.Equal(t, rpcerrors.RpcTOO_BUSY, rpcErr.Code)
 	assert.Zero(t, registration.Snapshot().BookCount())
 	require.NoError(t, manager.checkInvariants())
+}
+
+func TestSubscribeBookAdmissionBoundaries(t *testing.T) {
+	const bookBody = `{"taker_pays":{"currency":"XRP"},"taker_gets":{"currency":"USD","issuer":"` + testIssuer + `"},"snapshot":true}`
+	for _, wire := range []bool{false, true} {
+		t.Run(map[bool]string{false: "typed", true: "wire"}[wire], func(t *testing.T) {
+			manager := NewManagerWithLimit(1)
+			_, registration := attach(t, manager, "book-boundary-"+map[bool]string{false: "typed", true: "wire"}[wire], 1)
+			requestFor := func(count int) types.SubscriptionRequest {
+				if !wire {
+					var book types.BookRequest
+					require.NoError(t, json.Unmarshal([]byte(bookBody), &book))
+					books := make([]types.BookRequest, count)
+					for i := range books {
+						books[i] = book
+					}
+					return types.SubscriptionRequest{Books: books}
+				}
+				body := `{"books":[` + strings.Repeat(bookBody+",", count-1) + bookBody + `]}`
+				var request types.SubscriptionRequest
+				require.NoError(t, json.Unmarshal([]byte(body), &request))
+				return request
+			}
+
+			validSnapshot, rpcErr := manager.HandleSubscribeBooksScoped(registration, manager.NewRequestScope(), requestFor(100))
+			assert.False(t, validSnapshot)
+			require.Nil(t, rpcErr)
+
+			validSnapshot, rpcErr = manager.HandleSubscribeBooksScoped(registration, manager.NewRequestScope(), requestFor(101))
+			assert.False(t, validSnapshot)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+			assert.Equal(t, "Too many book snapshots in one request.", rpcErr.Message)
+
+			validSnapshot, rpcErr = manager.HandleSubscribeBooksScoped(registration, manager.NewRequestScope(), requestFor(102))
+			assert.False(t, validSnapshot)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+			assert.Equal(t, "Too many book entries in one request.", rpcErr.Message)
+			assert.Equal(t, 1, registration.Snapshot().BookCount())
+		})
+	}
+}
+
+func TestSubscribeBooksValidateBeforeMutation(t *testing.T) {
+	for _, wire := range []bool{false, true} {
+		t.Run(map[bool]string{false: "typed", true: "wire"}[wire], func(t *testing.T) {
+			manager := NewManager()
+			_, registration := attach(t, manager, "book-atomic-"+map[bool]string{false: "typed", true: "wire"}[wire], 1)
+			var request types.SubscriptionRequest
+			if wire {
+				body := `{"books":[{"taker_pays":{"currency":"XRP"},"taker_gets":{"currency":"USD","issuer":"` + testIssuer + `"},"snapshot":true},{"taker_pays":{"currency":"XRP"},"taker_gets":{"currency":"XRP"}}]}`
+				require.NoError(t, json.Unmarshal([]byte(body), &request))
+			} else {
+				request = types.SubscriptionRequest{Books: []types.BookRequest{
+					{TakerPays: json.RawMessage(`{"currency":"XRP"}`), TakerGets: json.RawMessage(`{"currency":"USD","issuer":"` + testIssuer + `"}`), Snapshot: true},
+					{TakerPays: json.RawMessage(`{"currency":"XRP"}`), TakerGets: json.RawMessage(`{"currency":"XRP"}`)},
+				}}
+			}
+
+			rpcErr := manager.HandleSubscribe(registration, request, true)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, rpcerrors.RpcBAD_MARKET, rpcErr.Code)
+			assert.Zero(t, registration.Snapshot().BookCount())
+		})
+	}
 }
 
 func TestRegistrationGenerationAndDetachFence(t *testing.T) {
