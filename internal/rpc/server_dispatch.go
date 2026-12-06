@@ -257,6 +257,10 @@ func dispatchNestedMethod(
 		ctx.LoadCost = uint32(resource.FeeMalformedRPC().Cost())
 		return nil, rpcerrors.RpcErrorForbidden(method)
 	}
+	if isDisabledPublicRPC(ctx, method) {
+		ctx.LoadCost = uint32(resource.FeeMalformedRPC().Cost())
+		return nil, rpcerrors.RpcErrorNotSupported("")
+	}
 	if rpcErr := conditionMet(resolution.handler.RequiredCondition(), ctx); rpcErr != nil {
 		return nil, rpcErr
 	}

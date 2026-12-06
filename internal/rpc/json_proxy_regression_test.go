@@ -65,6 +65,35 @@ func TestJSONProxyUsesSingleDispatchAccounting(t *testing.T) {
 	assert.Equal(t, "success", result["status"])
 }
 
+func TestJSONProxyHonorsDisabledPublicRPC(t *testing.T) {
+	var targetCalls int
+	server := NewServer(ServerOptions{
+		Timeout:  time.Second,
+		Services: types.NewTestServiceGraph(types.NewServiceContainer(nil)),
+		Registry: mustTestMethodRegistryWithOverrides(t, map[string]types.MethodHandler{
+			"json_proxy_target": &stubHandler{
+				handle: func(*types.RpcContext, json.RawMessage) (any, *rpcerrors.RpcError) {
+					targetCalls++
+					return map[string]any{"proxied": true}, nil
+				},
+			},
+		}),
+		DisabledPublicRPCs: []string{"json_proxy_target"},
+	})
+
+	request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(
+		`{"method":"json","params":[{"method":"json_proxy_target","params":[{}]}]}`,
+	))
+	request.RemoteAddr = "192.0.2.1:1234"
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+
+	require.Equal(t, http.StatusOK, response.Code)
+	result := decodeEnvelope(t, response.Body.Bytes())
+	assert.Equal(t, "notSupported", result["error"])
+	assert.Equal(t, 0, targetCalls)
+}
+
 func TestHTTPStructuredIDRedactionAcrossDispatchShapes(t *testing.T) {
 	tests := []struct {
 		name    string
