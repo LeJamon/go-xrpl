@@ -71,20 +71,13 @@ func (ws *WebSocketServer) executeSubscribe(wsConn *websocketConnection, ctx *ty
 		history.apply(wsConn.Connection)
 		historyApplied = true
 	}
-	if rpcErr := enforceBookSnapshotLimit(request); rpcErr != nil {
-		return nil, rpcErr
-	}
-	validSnapshot, rpcErr := ws.subscriptionManager.ValidateBooks(request.OnlyBooks())
-	if rpcErr != nil {
-		if validSnapshot && ctx != nil {
-			ctx.LoadCost = maxSubscriptionLoadCost(ctx.LoadCost, resource.FeeMediumBurdenRPC().Cost())
-		}
+	if rpcErr := validateSubscriptionBooks(ws.subscriptionManager, request, ctx); rpcErr != nil {
 		return nil, rpcErr
 	}
 	setSubscriptionLoadCost(ctx, request)
 	books := request.OnlyBooks()
 	books.ApiVersion = ctx.ApiVersion
-	if rpcErr := ws.subscriptionManager.HandleSubscribeScoped(wsConn.registration, scope, books, ctx.Role.IsAdmin()); rpcErr != nil {
+	if rpcErr := ws.subscriptionManager.HandleSubscribeBooksScoped(wsConn.registration, scope, books); rpcErr != nil {
 		return nil, rpcErr
 	}
 	if rpcErr := ws.subscriptionManager.HandleSubscribeScoped(wsConn.registration, scope, request.OnlyMPTIssuances(), ctx.Role.IsAdmin()); rpcErr != nil {
@@ -224,6 +217,17 @@ func maxSubscriptionLoadCost(current uint32, candidate int) uint32 {
 		return uint32(candidate)
 	}
 	return current
+}
+
+func validateSubscriptionBooks(manager *subscription.Manager, request types.SubscriptionRequest, ctx *types.RpcContext) *rpcerrors.RpcError {
+	validSnapshot, rpcErr := manager.ValidateBooks(request.OnlyBooks())
+	if rpcErr != nil {
+		if validSnapshot && ctx != nil {
+			ctx.LoadCost = maxSubscriptionLoadCost(ctx.LoadCost, resource.FeeMediumBurdenRPC().Cost())
+		}
+		return rpcErr
+	}
+	return enforceBookSnapshotLimit(request)
 }
 
 func enforceBookSnapshotLimit(request types.SubscriptionRequest) *rpcerrors.RpcError {

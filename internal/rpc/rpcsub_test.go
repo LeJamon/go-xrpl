@@ -265,7 +265,7 @@ func TestRPCSub_URLValidation(t *testing.T) {
 	}
 }
 
-func TestRPCSubBooksApplyIncrementally(t *testing.T) {
+func TestRPCSubBooksValidateBeforeRegistration(t *testing.T) {
 	const account = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
 	ws, services := newRPCSubTestServer(t)
 	sink := newRPCSubSink(t)
@@ -277,14 +277,85 @@ func TestRPCSubBooksApplyIncrementally(t *testing.T) {
 
 	_, rpcErr := method.Handle(ctx, json.RawMessage(params))
 	require.NotNil(t, rpcErr)
-	assert.Equal(t, uint32(resource.FeeMediumBurdenRPC().Cost()), ctx.LoadCost, "the accepted earlier snapshot is charged before a later book fails")
+	assert.Equal(t, uint32(resource.FeeMediumBurdenRPC().Cost()), ctx.LoadCost, "validated snapshot work remains charged when a later book fails")
 
 	ws.urlSubs.mu.Lock()
 	sub := ws.urlSubs.subs[sink.srv.URL]
 	ws.urlSubs.mu.Unlock()
 	require.NotNil(t, sub, "the URL subscriber remains after a later book fails")
-	require.Equal(t, 1, sub.registration.Snapshot().BookCount())
+	require.Zero(t, sub.registration.Snapshot().BookCount())
 	assert.Equal(t, uint64(1), ws.SubscriptionManager().Metrics().Connections)
+}
+
+func TestRPCSubBookSnapshotLimit(t *testing.T) {
+	ws, services := newRPCSubTestServer(t)
+	sink := newRPCSubSink(t)
+	books := make([]types.BookRequest, 101)
+	for i := range books {
+		books[i] = types.BookRequest{
+			TakerPays: json.RawMessage(`{"currency":"XRP"}`),
+			TakerGets: json.RawMessage(`{"currency":"USD","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}`),
+			Snapshot:  true,
+		}
+	}
+
+	result, rpcErr := ws.urlSubs.Subscribe(adminCtx(services), types.SubscriptionRequest{
+		URL:   sink.srv.URL,
+		Books: books,
+	})
+	assert.Nil(t, result)
+	require.NotNil(t, rpcErr)
+	assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+	assert.Equal(t, "Too many book snapshots in one request.", rpcErr.Message)
+	ws.urlSubs.mu.Lock()
+	defer ws.urlSubs.mu.Unlock()
+	sub := ws.urlSubs.subs[sink.srv.URL]
+	require.NotNil(t, sub)
+	assert.Zero(t, sub.registration.Snapshot().BookCount())
+}
+
+func TestRPCSubBookEntryGuardAllowsSnapshotDuplicates(t *testing.T) {
+	const bookJSON = `{"taker_pays":{"currency":"XRP"},"taker_gets":{"currency":"USD","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"},"snapshot":true}`
+	for _, wire := range []bool{false, true} {
+		t.Run(map[bool]string{false: "typed", true: "wire"}[wire], func(t *testing.T) {
+			graph := types.NewTestServiceGraph(types.NewServiceContainer(nil))
+			manager := subscription.NewManagerWithLimit(1)
+			registry := newURLSubscriptionRegistry(manager, graph, nil)
+			sink := newRPCSubSink(t)
+			ctx := &types.RpcContext{Role: types.RoleAdmin, ApiVersion: types.ApiVersion1, Services: graph}
+			requestFor := func(count int) types.SubscriptionRequest {
+				if !wire {
+					var book types.BookRequest
+					require.NoError(t, json.Unmarshal([]byte(bookJSON), &book))
+					books := make([]types.BookRequest, count)
+					for i := range books {
+						books[i] = book
+					}
+					return types.SubscriptionRequest{URL: sink.srv.URL, Books: books}
+				}
+				body := `{"url":"` + sink.srv.URL + `","books":[` + strings.Repeat(bookJSON+",", count-1) + bookJSON + `]}`
+				var request types.SubscriptionRequest
+				require.NoError(t, json.Unmarshal([]byte(body), &request))
+				return request
+			}
+
+			result, rpcErr := registry.Subscribe(ctx, requestFor(100))
+			require.Nil(t, rpcErr)
+			require.NotNil(t, result)
+
+			result, rpcErr = registry.Subscribe(ctx, requestFor(101))
+			assert.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+			assert.Equal(t, "Too many book snapshots in one request.", rpcErr.Message)
+
+			result, rpcErr = registry.Subscribe(ctx, requestFor(102))
+			assert.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+			assert.Equal(t, "Too many book entries in one request.", rpcErr.Message)
+		})
+	}
 }
 
 func TestRPCSubBookUnsubscribeAppliesIncrementally(t *testing.T) {

@@ -57,6 +57,16 @@ func jsonIsArray(raw json.RawMessage) bool {
 }
 
 func wireArrayElements(raw json.RawMessage, scope *RequestScope) (present, isArray bool, elements []json.RawMessage, rpcErr *rpcerrors.RpcError) {
+	return decodeWireArrayElements(raw, func() *rpcerrors.RpcError {
+		return scope.consumeRaw(1)
+	})
+}
+
+func wireArrayElementsWithoutRawBudget(raw json.RawMessage) (present, isArray bool, elements []json.RawMessage, rpcErr *rpcerrors.RpcError) {
+	return decodeWireArrayElements(raw, nil)
+}
+
+func decodeWireArrayElements(raw json.RawMessage, consumeRaw func() *rpcerrors.RpcError) (present, isArray bool, elements []json.RawMessage, rpcErr *rpcerrors.RpcError) {
 	if raw == nil {
 		return false, false, nil, nil
 	}
@@ -72,8 +82,10 @@ func wireArrayElements(raw json.RawMessage, scope *RequestScope) (present, isArr
 		if err := decoder.Decode(&element); err != nil {
 			return true, true, elements, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
 		}
-		if rpcErr := scope.consumeRaw(1); rpcErr != nil {
-			return true, true, elements, rpcErr
+		if consumeRaw != nil {
+			if rpcErr := consumeRaw(); rpcErr != nil {
+				return true, true, elements, rpcErr
+			}
 		}
 		elements = append(elements, element)
 	}
@@ -81,6 +93,30 @@ func wireArrayElements(raw json.RawMessage, scope *RequestScope) (present, isArr
 		return true, true, elements, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
 	}
 	return true, true, elements, nil
+}
+
+func wireArrayLength(raw json.RawMessage) (present, isArray bool, length int, rpcErr *rpcerrors.RpcError) {
+	if raw == nil {
+		return false, false, 0, nil
+	}
+	if !jsonIsArray(raw) {
+		return true, false, 0, nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if _, err := decoder.Token(); err != nil {
+		return true, true, 0, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+	}
+	for decoder.More() {
+		var element json.RawMessage
+		if err := decoder.Decode(&element); err != nil {
+			return true, true, length, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+		}
+		length++
+	}
+	if _, err := decoder.Token(); err != nil {
+		return true, true, length, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+	}
+	return true, true, length, nil
 }
 
 func resolveStreams(wireDecoded bool, raw json.RawMessage, typed []types.SubscriptionType, scope *RequestScope) (bool, []types.SubscriptionType, *rpcerrors.RpcError) {
@@ -131,10 +167,25 @@ func resolveAccounts(wireDecoded bool, raw json.RawMessage, typed []string, scop
 }
 
 func resolveBooks(wireDecoded bool, raw json.RawMessage, typed []types.BookRequest, scope *RequestScope) (bool, []types.BookRequest, *rpcerrors.RpcError) {
+	return resolveBooksWithRawBudget(wireDecoded, raw, typed, scope, true)
+}
+
+func resolveBooksWithoutRawBudget(wireDecoded bool, raw json.RawMessage, typed []types.BookRequest) (bool, []types.BookRequest, *rpcerrors.RpcError) {
+	return resolveBooksWithRawBudget(wireDecoded, raw, typed, nil, false)
+}
+
+func resolveBooksWithRawBudget(wireDecoded bool, raw json.RawMessage, typed []types.BookRequest, scope *RequestScope, countRaw bool) (bool, []types.BookRequest, *rpcerrors.RpcError) {
 	if !wireDecoded {
 		return typed != nil, typed, nil
 	}
-	present, isArray, elements, rpcErr := wireArrayElements(raw, scope)
+	var elements []json.RawMessage
+	var present, isArray bool
+	var rpcErr *rpcerrors.RpcError
+	if countRaw {
+		present, isArray, elements, rpcErr = wireArrayElements(raw, scope)
+	} else {
+		present, isArray, elements, rpcErr = wireArrayElementsWithoutRawBudget(raw)
+	}
 	if !present {
 		return false, nil, nil
 	}

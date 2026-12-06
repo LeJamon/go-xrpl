@@ -215,14 +215,10 @@ func (r *urlSubscriptionRegistry) Subscribe(ctx *types.RpcContext, request types
 	}
 	history.apply(lookup.sub.conn)
 	historyApplied = history != nil
-	if rpcErr := applyRequestBooks(request, func(bookRequest types.SubscriptionRequest) *rpcerrors.RpcError {
-		bookRequest.ApiVersion = request.ApiVersion
-		if rpcErr := r.manager.HandleSubscribeScoped(lookup.sub.registration, scope, bookRequest, true); rpcErr != nil {
-			return rpcErr
-		}
-		setSubscriptionLoadCost(ctx, bookRequest)
-		return nil
-	}); rpcErr != nil {
+	if rpcErr := validateSubscriptionBooks(r.manager, request, ctx); rpcErr != nil {
+		return fail(rpcErr)
+	}
+	if rpcErr := r.manager.HandleSubscribeBooksScoped(lookup.sub.registration, scope, request.OnlyBooks()); rpcErr != nil {
 		return fail(rpcErr)
 	}
 	if rpcErr := r.manager.HandleSubscribeScoped(lookup.sub.registration, scope, request.OnlyMPTIssuances(), true); rpcErr != nil {

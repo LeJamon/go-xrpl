@@ -105,13 +105,16 @@ func (sm *Manager) HandleSubscribe(registration *Registration, request types.Sub
 	return sm.HandleSubscribeScoped(registration, sm.NewRequestScope(), request, isAdmin)
 }
 
-// ValidateBooks parses every order-book entry without mutating subscription
-// state. It reports whether a valid entry requested a snapshot before a later
-// entry failed so callers can retain the cost of work already validated.
+// ValidateBooks enforces the raw book-entry guard and parses every order-book
+// entry without mutating subscription state. It reports whether a valid entry
+// requested a snapshot before a later entry failed so callers can retain the
+// cost of work already validated.
 func (sm *Manager) ValidateBooks(request types.SubscriptionRequest) (bool, *rpcerrors.RpcError) {
-	scope := sm.NewRequestScope()
+	if rpcErr := sm.validateBookEntryCount(request); rpcErr != nil {
+		return false, rpcErr
+	}
 	w := request.WireArrays()
-	present, books, rpcErr := resolveBooks(w.Present, w.Books, request.Books, scope)
+	present, books, rpcErr := resolveBooksWithoutRawBudget(w.Present, w.Books, request.Books)
 	if rpcErr != nil || !present {
 		return false, rpcErr
 	}
@@ -123,6 +126,73 @@ func (sm *Manager) ValidateBooks(request types.SubscriptionRequest) (bool, *rpce
 		validatedSnapshot = validatedSnapshot || requestBook.Snapshot || requestBook.StateNow
 	}
 	return validatedSnapshot, nil
+}
+
+func (sm *Manager) validateBookEntryCount(request types.SubscriptionRequest) *rpcerrors.RpcError {
+	const maxSnapshotEntries = 100
+	w := request.WireArrays()
+	entryCount := len(request.Books)
+	if w.Present {
+		_, isArray, length, rpcErr := wireArrayLength(w.Books)
+		if rpcErr != nil {
+			return rpcErr
+		}
+		if !isArray {
+			return nil
+		}
+		entryCount = length
+	}
+	if entryCount > sm.limits.maxItemsPerConnection && entryCount-sm.limits.maxItemsPerConnection > maxSnapshotEntries {
+		return rpcerrors.RpcErrorInvalidParams("Too many book entries in one request.")
+	}
+	return nil
+}
+
+// HandleSubscribeBooksScoped validates and reserves all books as one request.
+// Book entries have their own raw-entry guard; duplicate entries are allowed to
+// reach the snapshot-page check instead of consuming the generic raw budget.
+func (sm *Manager) HandleSubscribeBooksScoped(registration *Registration, scope *RequestScope, request types.SubscriptionRequest) *rpcerrors.RpcError {
+	if scope == nil || scope.manager != sm {
+		return rpcerrors.RpcErrorInternal()
+	}
+	if rpcErr := sm.validateBookEntryCount(request); rpcErr != nil {
+		return rpcErr
+	}
+	sm.mu.RLock()
+	record := sm.recordLocked(registration)
+	sm.mu.RUnlock()
+	if record == nil {
+		return rpcerrors.RpcErrorInternal()
+	}
+	record.conn.SetAPIVersion(request.ApiVersion)
+	w := request.WireArrays()
+	booksPresent, books, booksErr := resolveBooksWithoutRawBudget(w.Present, w.Books, request.Books)
+	if booksErr != nil {
+		return booksErr
+	}
+	if !booksPresent {
+		return nil
+	}
+
+	canonicalBooks := make([]book, 0, len(books)*2)
+	edges := make([]requestEdge, 0, len(books)*2)
+	for _, requestBook := range books {
+		canonical, rpcErr := parseBookRequest(requestBook, true)
+		if rpcErr != nil {
+			return rpcErr
+		}
+		canonicalBooks = append(canonicalBooks, canonical)
+		edges = append(edges, requestEdge{kind: 3, book: canonical})
+		if requestBook.Both || requestBook.BothSides {
+			reversed := canonical.reversed()
+			canonicalBooks = append(canonicalBooks, reversed)
+			edges = append(edges, requestEdge{kind: 3, book: reversed})
+		}
+	}
+	if rpcErr := scope.addMany(edges); rpcErr != nil {
+		return rpcErr
+	}
+	return sm.addBooks(registration, canonicalBooks)
 }
 
 func (sm *Manager) HandleSubscribeScoped(registration *Registration, scope *RequestScope, request types.SubscriptionRequest, isAdmin bool) *rpcerrors.RpcError {
