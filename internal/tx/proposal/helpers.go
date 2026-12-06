@@ -59,10 +59,7 @@ func parseProposed(fields map[string]any) (tx.Transaction, error) {
 	return tx.ParseFromBinary(encoded)
 }
 
-// PreflightFunc is the engine's ordinary transaction preflight entry point.
-type PreflightFunc func(tx.Transaction) ter.Result
-
-func validateProposed(fields map[string]any, preflight PreflightFunc) error {
+func validateProposed(fields map[string]any, preflight func(tx.Transaction) ter.Result) error {
 	if len(fields) == 0 {
 		return ter.Errorf(ter.TemMALFORMED, "ProposedTransaction is required")
 	}
@@ -78,13 +75,11 @@ func validateProposed(fields map[string]any, preflight PreflightFunc) error {
 	if err != nil {
 		return ter.Errorf(ter.TemMALFORMED, "invalid proposed transaction: %v", err)
 	}
-	if preflight != nil {
-		if result := preflight(proposed); !result.IsSuccess() {
-			return ter.Errorf(result, "%s", result.Message())
-		}
+	if result := preflight(proposed); !result.IsSuccess() {
+		return ter.Errorf(result, "%s", result.Message())
 	}
-	if result := tx.PassesTransactionLocalChecks(proposed); !result.IsSuccess() {
-		return ter.Errorf(ter.TemMALFORMED, "%s", result.Message())
+	if reason := tx.TransactionLocalChecksFailureReason(proposed); reason != "" {
+		return ter.Errorf(ter.TemMALFORMED, "%s", reason)
 	}
 	return nil
 }

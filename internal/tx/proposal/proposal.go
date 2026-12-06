@@ -51,18 +51,7 @@ func (p *TransactionProposalCreate) Validate() error {
 	return nil
 }
 
-// PreflightWith runs TransactionProposalCreate's type-specific preflight with
-// the same engine callback used for a directly submitted transaction. The
-// callback is required because proposed transactions inherit the node's
-// network ID, fee limits, amendment rules, and post-signature preflight hooks.
-func (p *TransactionProposalCreate) PreflightWith(rules *amendment.Rules, preflight PreflightFunc) error {
-	if preflight == nil {
-		return ter.Errorf(ter.TefEXCEPTION, "proposal preflight callback is required")
-	}
-	return p.preflightRules(preflight)
-}
-
-func (p *TransactionProposalCreate) preflightRules(preflight PreflightFunc) error {
+func (p *TransactionProposalCreate) PreflightProposed(preflight func(tx.Transaction) ter.Result) error {
 	if err := validateProposed(p.ProposedTransaction, preflight); err != nil {
 		return err
 	}

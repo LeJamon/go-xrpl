@@ -6,6 +6,7 @@ import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/all"
+	"github.com/LeJamon/go-xrpl/internal/tx/engine"
 	"github.com/LeJamon/go-xrpl/internal/tx/payment"
 	"github.com/LeJamon/go-xrpl/internal/tx/proposal"
 	"github.com/LeJamon/go-xrpl/internal/tx/sponsor"
@@ -66,8 +67,15 @@ func resultCode(t *testing.T, err error) ter.Result {
 	return result.Code
 }
 
-func proposalTestPreflight(tx.Transaction) ter.Result {
-	return ter.TesSUCCESS
+func preflightProposal(create *proposal.TransactionProposalCreate, rules *amendment.Rules) ter.Result {
+	create.Fee = "10"
+	create.Sequence = new(uint32(1))
+	cfg := tx.EngineConfig{
+		BaseFee:                   10,
+		Rules:                     amendment.NewRules(append(rules.EnabledIDs(), amendment.FeatureCosign)),
+		SkipSignatureVerification: true,
+	}
+	return engine.NewEngine(nil, cfg).Preflight(create)
 }
 
 func TestTransactionProposalCreatePreflight(t *testing.T) {
@@ -78,8 +86,8 @@ func TestTransactionProposalCreatePreflight(t *testing.T) {
 	if err := create.Validate(); err != nil {
 		t.Fatalf("Validate() = %v", err)
 	}
-	if err := create.PreflightWith(rules, proposalTestPreflight); err != nil {
-		t.Fatalf("PreflightWith() = %v", err)
+	if got := preflightProposal(create, rules); got != ter.TesSUCCESS {
+		t.Fatalf("Preflight() = %s", got)
 	}
 
 	if got := create.RequiredAmendments(); len(got) != 1 || got[0] != amendment.FeatureCosign {
@@ -93,8 +101,8 @@ func TestTransactionProposalCreateRejectsSignedPayload(t *testing.T) {
 	proposed["TxnSignature"] = "AA"
 	create := proposal.NewTransactionProposalCreate(proposalTestAccount, proposed, 10)
 
-	if got := resultCode(t, create.PreflightWith(amendment.EmptyRules(), proposalTestPreflight)); got != ter.TemINVALID {
-		t.Fatalf("PreflightWith() = %s, want temINVALID", got)
+	if got := preflightProposal(create, amendment.EmptyRules()); got != ter.TemINVALID {
+		t.Fatalf("Preflight() = %s, want temINVALID", got)
 	}
 }
 
@@ -108,8 +116,8 @@ func TestTransactionProposalCreateDefersAuxiliarySignatures(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			create := proposal.NewTransactionProposalCreate(proposalTestAccount, proposed, 10)
-			if err := create.PreflightWith(rules, proposalTestPreflight); err != nil {
-				t.Fatalf("PreflightWith() = %v, want unsigned proposal accepted", err)
+			if got := preflightProposal(create, rules); got != ter.TesSUCCESS {
+				t.Fatalf("Preflight() = %s, want unsigned proposal accepted", got)
 			}
 		})
 	}
@@ -134,8 +142,8 @@ func TestTransactionProposalCreateRequiresExplicitEmptySigningPubKey(t *testing.
 	delete(proposed, "SigningPubKey")
 	create := proposal.NewTransactionProposalCreate(proposalTestAccount, proposed, 10)
 
-	if got := resultCode(t, create.PreflightWith(amendment.EmptyRules(), proposalTestPreflight)); got != ter.TemMALFORMED {
-		t.Fatalf("PreflightWith() = %s, want temMALFORMED", got)
+	if got := preflightProposal(create, amendment.EmptyRules()); got != ter.TemMALFORMED {
+		t.Fatalf("Preflight() = %s, want temMALFORMED", got)
 	}
 }
 

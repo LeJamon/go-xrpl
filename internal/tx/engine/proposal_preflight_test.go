@@ -16,10 +16,10 @@ const (
 	proposalEngineDestination = "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"
 )
 
-func proposalEngine(rules *amendment.Rules, networkID uint32) *Engine {
+func proposalEngine(networkID uint32) *Engine {
 	return NewEngine(newMockBaseView(), tx.EngineConfig{
 		BaseFee:                   10,
-		Rules:                     rules,
+		Rules:                     amendment.NewRulesBuilder().FromPreset(amendment.PresetAllSupported).Enable(amendment.FeatureCosign).Build(),
 		NetworkID:                 networkID,
 		SkipSignatureVerification: true,
 	})
@@ -51,21 +51,25 @@ func TestProposalPreflightUsesEngineNetworkIDAndPropagatesTel(t *testing.T) {
 	created := proposalForEngine(proposedPaymentForEngine())
 	created.NetworkID = &networkID
 
-	if got := proposalEngine(amendment.AllSupportedRules(), networkID).Preflight(created); got != ter.TelREQUIRES_NETWORK_ID {
+	if got := proposalEngine(networkID).Preflight(created); got != ter.TelREQUIRES_NETWORK_ID {
 		t.Fatalf("Preflight() = %s, want %s", got, ter.TelREQUIRES_NETWORK_ID)
 	}
 }
 
 func TestProposalPreflightRunsPostSignatureChecks(t *testing.T) {
 	payload := proposedPaymentForEngine()
+	delete(payload, "Destination")
+	delete(payload, "Amount")
 	payload["TransactionType"] = "EscrowFinish"
 	payload["Owner"] = proposalEngineDestination
 	payload["OfferSequence"] = uint32(1)
+	engine := proposalEngine(0)
+	if got := engine.Preflight(proposalForEngine(payload)); got != ter.TesSUCCESS {
+		t.Fatalf("preflight of valid EscrowFinish proposal = %s", got)
+	}
 	payload["Condition"] = "00"
 	payload["Fulfillment"] = "00"
-
-	created := proposalForEngine(payload)
-	if got := proposalEngine(amendment.AllSupportedRules(), 0).Preflight(created); got != ter.TemMALFORMED {
+	if got := engine.Preflight(proposalForEngine(payload)); got != ter.TemMALFORMED {
 		t.Fatalf("Preflight() = %s, want %s", got, ter.TemMALFORMED)
 	}
 }
@@ -97,7 +101,7 @@ func TestProposalPreflightCarriesTapProposalIntoBatchInners(t *testing.T) {
 		},
 	}
 
-	if got := proposalEngine(amendment.AllSupportedRules(), 0).Preflight(proposalForEngine(payload)); got != ter.TesSUCCESS {
+	if got := proposalEngine(0).Preflight(proposalForEngine(payload)); got != ter.TesSUCCESS {
 		t.Fatalf("Preflight() = %s, want %s", got, ter.TesSUCCESS)
 	}
 }

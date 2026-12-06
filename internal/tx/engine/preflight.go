@@ -43,8 +43,8 @@ func (e *Engine) preflightWithFlags(tx txcore.Transaction, flags txcore.ApplyFla
 	rules := e.rules()
 	currentTxID, currentTxIDErr := txcore.ComputeCurrentTransactionHash(tx)
 	_, flagsAware := tx.(txcore.FlagsAwarePreflighter)
-	_, flagsSigAware := tx.(txcore.FlagsAwareSigValidatedPreflighter)
-	cacheable := currentTxIDErr == nil && (!flagsAware && !flagsSigAware || flags == txcore.TapNONE)
+	_, batch := tx.(txcore.BatchInnerPreflightRunner)
+	cacheable := currentTxIDErr == nil && (flags == txcore.TapNONE || !flagsAware && !batch)
 
 	// The cached verdict has no apply flags in its key. A flags-aware
 	// transactor can reuse it only under the default flags.
@@ -76,17 +76,7 @@ func (e *Engine) preflightWithFlags(tx txcore.Transaction, flags txcore.ApplyFla
 	// (EscrowFinish's CredentialIDs shape check) is therefore trumped by a
 	// bad-signature temINVALID, not the reverse. Reached only once verifySignatures
 	// succeeds, exactly as rippled reaches it only once preflight2 passes.
-	if svp, ok := tx.(txcore.FlagsAwareSigValidatedPreflighter); ok {
-		if err := svp.PreflightSigValidatedWithFlags(rules, flags); err != nil {
-			return parseValidationError(err)
-		}
-	} else if svp, ok := tx.(txcore.SigValidatedPreflighter); ok {
-		if err := svp.PreflightSigValidated(rules); err != nil {
-			return parseValidationError(err)
-		}
-	}
-
-	return ter.TesSUCCESS
+	return preflightSigValidated(tx, rules, flags)
 }
 
 // preflightStructure runs the ledger-state-independent preflight checks in
@@ -138,7 +128,7 @@ func (e *Engine) preflightStructureWithFlags(tx txcore.Transaction, common *txco
 	}
 	if outer, ok := tx.(txcore.BatchInnerPreflightRunner); ok {
 		if err := outer.PreflightInnerTransactions(rules, func(inner txcore.Transaction) ter.Result {
-			return e.preflightInnerWithFlags(inner, flags)
+			return e.preflightInnerWithFlags(inner, flags&(txcore.TapProposal|txcore.TapDRY_RUN))
 		}); err != nil {
 			return parseValidationError(err)
 		}
@@ -265,9 +255,9 @@ func (e *Engine) runTypePreflight(tx txcore.Transaction, rules *amendment.Rules,
 		return parseValidationError(err)
 	}
 	if proposalCreate, ok := tx.(*proposal.TransactionProposalCreate); ok {
-		if err := proposalCreate.PreflightWith(rules, proposal.PreflightFunc(func(inner txcore.Transaction) ter.Result {
+		if err := proposalCreate.PreflightProposed(func(inner txcore.Transaction) ter.Result {
 			return e.preflightWithFlags(inner, txcore.TapDRY_RUN|txcore.TapProposal)
-		})); err != nil {
+		}); err != nil {
 			return parseValidationError(err)
 		}
 		return ter.TesSUCCESS
@@ -305,14 +295,19 @@ func (e *Engine) preflightInnerWithFlags(innerTx txcore.Transaction, flags txcor
 			return parseValidationError(err)
 		}
 	}
-	if svp, ok := innerTx.(txcore.FlagsAwareSigValidatedPreflighter); ok {
-		if err := svp.PreflightSigValidatedWithFlags(rules, flags); err != nil {
-			return parseValidationError(err)
-		}
-	} else if svp, ok := innerTx.(txcore.SigValidatedPreflighter); ok {
-		if err := svp.PreflightSigValidated(rules); err != nil {
-			return parseValidationError(err)
-		}
+	return preflightSigValidated(innerTx, rules, flags)
+}
+
+func preflightSigValidated(transaction txcore.Transaction, rules *amendment.Rules, flags txcore.ApplyFlags) ter.Result {
+	var err error
+	switch t := transaction.(type) {
+	case txcore.FlagsAwareSigValidatedPreflighter:
+		err = t.PreflightSigValidatedWithFlags(rules, flags)
+	case txcore.SigValidatedPreflighter:
+		err = t.PreflightSigValidated(rules)
+	}
+	if err != nil {
+		return parseValidationError(err)
 	}
 	return ter.TesSUCCESS
 }
