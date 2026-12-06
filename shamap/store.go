@@ -78,6 +78,7 @@ func decodePrefixBody(data []byte) (prefixNodeBody, error) {
 	var prefix [4]byte
 	copy(prefix[:], data[:4])
 
+	var body prefixNodeBody
 	switch prefix {
 	case protocol.HashPrefixInnerNode():
 		if len(data) != fullInnerSerializedSize {
@@ -88,31 +89,33 @@ func decodePrefixBody(data []byte) (prefixNodeBody, error) {
 		if len(data) < 4+32 {
 			return prefixNodeBody{}, fmt.Errorf("account state prefix data too short: %d bytes", len(data))
 		}
-		body := prefixNodeBody{kind: storedAccountState}
+		body.kind = storedAccountState
 		keyStart := len(data) - 32
 		body.payload = data[4:keyStart]
 		copy(body.key[:], data[keyStart:])
 		if isZeroHash(body.key) {
 			return prefixNodeBody{}, fmt.Errorf("invalid account state: zero key")
 		}
-		return body, nil
 	case protocol.HashPrefixTransactionID():
 		if len(data) <= 4 {
 			return prefixNodeBody{}, fmt.Errorf("transaction prefix data too short: %d bytes", len(data))
 		}
-		return prefixNodeBody{kind: storedTransaction, payload: data[4:]}, nil
+		body = prefixNodeBody{kind: storedTransaction, payload: data[4:]}
 	case protocol.HashPrefixTxNode():
 		if len(data) < 4+32 {
 			return prefixNodeBody{}, fmt.Errorf("transaction+meta prefix data too short: %d bytes", len(data))
 		}
-		body := prefixNodeBody{kind: storedTransactionWithMeta}
+		body.kind = storedTransactionWithMeta
 		keyStart := len(data) - 32
 		body.payload = data[4:keyStart]
 		copy(body.key[:], data[keyStart:])
-		return body, nil
 	default:
 		return prefixNodeBody{}, fmt.Errorf("unknown hash prefix: %x", prefix)
 	}
+	if len(body.payload) > MaxItemBytes {
+		return prefixNodeBody{}, errItemTooLarge
+	}
+	return body, nil
 }
 
 func decodeInnerBranches(body prefixNodeBody, hashes *[BranchFactor][32]byte) (uint16, error) {
@@ -131,9 +134,6 @@ func decodeInnerBranches(body prefixNodeBody, hashes *[BranchFactor][32]byte) (u
 }
 
 func materializePrefixNode(body prefixNodeBody) (mapNode, error) {
-	if len(body.payload) > MaxItemBytes {
-		return nil, errItemTooLarge
-	}
 	if body.kind == storedInner {
 		node := &innerNode{}
 		branches, err := decodeInnerBranches(body, &node.hashes)
