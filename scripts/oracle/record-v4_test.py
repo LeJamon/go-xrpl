@@ -76,7 +76,7 @@ class RecorderProvenanceTest(unittest.TestCase):
                 copy = shutil.copyfile
 
                 def copy_fixture(source, target):
-                    if target.parent.parent == final:
+                    if target.parent.parent == final.resolve():
                         raise OSError("copy failed")
                     return copy(source, target)
 
