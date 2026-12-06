@@ -154,9 +154,12 @@ type snapshotLedger struct {
 }
 
 type snapshotFees struct {
-	Base      string `json:"base"`
-	Reserve   string `json:"reserve"`
-	Increment string `json:"increment"`
+	Base              string  `json:"base"`
+	Reserve           string  `json:"reserve"`
+	Increment         string  `json:"increment"`
+	GasLimit          *string `json:"gas_limit,omitempty"`
+	BytecodeSizeLimit *string `json:"bytecode_size_limit,omitempty"`
+	GasPrice          *string `json:"gas_price,omitempty"`
 }
 
 type snapshotEntry struct {
@@ -1383,7 +1386,8 @@ func loadSnapshotLedger(snapshot snapshotLedger) (loadedSnapshotLedger, error) {
 	if err != nil {
 		return loadedSnapshotLedger{}, err
 	}
-	if err := validateSnapshotFees(state, explicitRules, fees); err != nil {
+	fees, err = resolveSnapshotFees(state, explicitRules, fees)
+	if err != nil {
 		return loadedSnapshotLedger{}, err
 	}
 	l, err := ledger.NewFromHeader(*hdr, state, txs, fees)
@@ -1419,15 +1423,39 @@ func validateSnapshotRules(loaded, explicit *amendment.Rules) error {
 }
 
 func validateSnapshotFees(stateMap *shamap.SHAMap, rules *amendment.Rules, fees drops.Fees) error {
+	_, err := resolveSnapshotFees(stateMap, rules, fees)
+	return err
+}
+
+func resolveSnapshotFees(stateMap *shamap.SHAMap, rules *amendment.Rules, fees drops.Fees) (drops.Fees, error) {
 	settings, err := ledger.ReadFeeSettings(context.Background(), stateMap)
 	if err != nil {
-		return fmt.Errorf("read snapshot FeeSettings: %w", err)
+		return drops.Fees{}, fmt.Errorf("read snapshot FeeSettings: %w", err)
 	}
+	smartEscrowEnabled := rules != nil && rules.Enabled(amendment.FeatureSmartEscrow)
+	xrpFeesEnabled := rules != nil && rules.Enabled(amendment.FeatureXRPFees)
 	if settings == nil {
-		return nil
+		if fees.SmartEscrowSet && !smartEscrowEnabled {
+			return drops.Fees{}, errors.New("snapshot fees uses SmartEscrow fields before the amendment is enabled")
+		}
+		if smartEscrowEnabled {
+			expected := drops.DefaultSmartEscrowFees()
+			if fees.SmartEscrowSet && fees.SmartEscrow != expected {
+				return drops.Fees{}, fmt.Errorf("snapshot SmartEscrow fees disagree with defaults: recorded=%+v, default=%+v", fees.SmartEscrow, expected)
+			}
+			fees.SmartEscrow = expected
+			fees.SmartEscrowSet = false
+		}
+		return fees, nil
 	}
-	if settings.IsUsingModernFees() && !rules.Enabled(amendment.FeatureXRPFees) {
-		return errors.New("snapshot FeeSettings uses XRPFees fields before the amendment is enabled")
+	if settings.IsUsingModernFees() && !xrpFeesEnabled {
+		return drops.Fees{}, errors.New("snapshot FeeSettings uses XRPFees fields before the amendment is enabled")
+	}
+	if settings.HasSmartEscrowFees() && !smartEscrowEnabled {
+		return drops.Fees{}, errors.New("snapshot FeeSettings uses SmartEscrow fields before the amendment is enabled")
+	}
+	if fees.SmartEscrowSet && !smartEscrowEnabled {
+		return drops.Fees{}, errors.New("snapshot fees uses SmartEscrow fields before the amendment is enabled")
 	}
 	for _, field := range []struct {
 		name     string
@@ -1440,10 +1468,31 @@ func validateSnapshotFees(stateMap *shamap.SHAMap, rules *amendment.Rules, fees 
 		{"increment", settings.HasReserveIncrement || settings.HasReserveIncrementDrops, settings.GetReserveIncrement(), fees.Increment},
 	} {
 		if field.present && field.recorded != field.amount {
-			return fmt.Errorf("snapshot fees.%s disagrees with FeeSettings: recorded=%d, ledger=%d", field.name, field.recorded, field.amount)
+			return drops.Fees{}, fmt.Errorf("snapshot fees.%s disagrees with FeeSettings: recorded=%d, ledger=%d", field.name, field.recorded, field.amount)
 		}
 	}
-	return nil
+	ledgerFees := settings.ApplyTo(drops.DefaultFees())
+	expectedSmartEscrow := ledgerFees.EffectiveSmartEscrowFees()
+	if fees.SmartEscrowSet {
+		for _, field := range []struct {
+			name     string
+			recorded uint32
+			ledger   uint32
+		}{
+			{"gas_limit", fees.SmartEscrow.GasLimit, expectedSmartEscrow.GasLimit},
+			{"bytecode_size_limit", fees.SmartEscrow.BytecodeSizeLimit, expectedSmartEscrow.BytecodeSizeLimit},
+			{"gas_price", fees.SmartEscrow.GasPrice, expectedSmartEscrow.GasPrice},
+		} {
+			if field.recorded != field.ledger {
+				return drops.Fees{}, fmt.Errorf("snapshot fees.%s disagrees with FeeSettings: recorded=%d, ledger=%d", field.name, field.recorded, field.ledger)
+			}
+		}
+	}
+	if smartEscrowEnabled {
+		fees.SmartEscrow = expectedSmartEscrow
+	}
+	fees = settings.ApplyTo(fees)
+	return fees, nil
 }
 
 func assertSnapshotLedger(got *ledger.Ledger, want loadedSnapshotLedger) error {
@@ -1623,7 +1672,31 @@ func parseSnapshotFees(fees snapshotFees) (drops.Fees, error) {
 	if err != nil {
 		return drops.Fees{}, err
 	}
-	return drops.Fees{Base: base, Reserve: reserve, Increment: increment}, nil
+	result := drops.Fees{Base: base, Reserve: reserve, Increment: increment}
+	if fees.GasLimit == nil && fees.BytecodeSizeLimit == nil && fees.GasPrice == nil {
+		return result, nil
+	}
+	result.SmartEscrow = drops.DefaultSmartEscrowFees()
+	result.SmartEscrowSet = true
+	for _, field := range []struct {
+		name  string
+		value *string
+		dst   *uint32
+	}{
+		{"fees.gas_limit", fees.GasLimit, &result.SmartEscrow.GasLimit},
+		{"fees.bytecode_size_limit", fees.BytecodeSizeLimit, &result.SmartEscrow.BytecodeSizeLimit},
+		{"fees.gas_price", fees.GasPrice, &result.SmartEscrow.GasPrice},
+	} {
+		if field.value == nil {
+			continue
+		}
+		value, err := parseSnapshotUint32(field.name, *field.value)
+		if err != nil {
+			return drops.Fees{}, err
+		}
+		*field.dst = value
+	}
+	return result, nil
 }
 
 func parseSnapshotDrops(name, value string) (drops.XRPAmount, error) {
@@ -1638,6 +1711,20 @@ func parseSnapshotDrops(name, value string) (drops.XRPAmount, error) {
 		return 0, fmt.Errorf("%s is not a valid XRP drop amount", name)
 	}
 	return drops.XRPAmount(parsed), nil
+}
+
+func parseSnapshotUint32(name, value string) (uint32, error) {
+	if value == "" {
+		return 0, fmt.Errorf("%s is empty", name)
+	}
+	if strings.TrimSpace(value) != value || strings.HasPrefix(value, "+") {
+		return 0, fmt.Errorf("%s must be a decimal integer", name)
+	}
+	parsed, err := strconv.ParseUint(value, 10, 32)
+	if err != nil {
+		return 0, fmt.Errorf("%s is not a valid uint32", name)
+	}
+	return uint32(parsed), nil
 }
 
 func decodeSnapshotBytes(name, value string) ([]byte, error) {
@@ -1895,7 +1982,7 @@ func validateSnapshotLedgerJSON(name string, raw json.RawMessage) error {
 	if err := decodeSnapshotObject(name+".fees", object["fees"], &fees); err != nil {
 		return err
 	}
-	if err := requireSnapshotKeys(name+".fees", fees, "base", "reserve", "increment"); err != nil {
+	if err := requireSnapshotKeysWithOptional(name+".fees", fees, []string{"base", "reserve", "increment"}, []string{"gas_limit", "bytecode_size_limit", "gas_price"}); err != nil {
 		return err
 	}
 	if err := validateSnapshotEntriesJSON(name+".state", object["state"]); err != nil {

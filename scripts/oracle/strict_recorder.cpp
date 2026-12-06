@@ -261,6 +261,12 @@ snapshot(ReadView const& view)
     result["fees"]["base"] = to_string(view.fees().base);
     result["fees"]["reserve"] = to_string(view.fees().reserve);
     result["fees"]["increment"] = to_string(view.fees().increment);
+    if (view.rules().enabled(featureSmartEscrow))
+    {
+        result["fees"]["gas_limit"] = std::to_string(view.fees().gasLimit);
+        result["fees"]["bytecode_size_limit"] = std::to_string(view.fees().bytecodeSizeLimit);
+        result["fees"]["gas_price"] = std::to_string(view.fees().gasPrice);
+    }
     result["state"] = sleEntries(view);
 
     result["transactions"] = json::Value{json::ValueType::Array};

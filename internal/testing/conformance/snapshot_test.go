@@ -22,6 +22,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/txq"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/shamap"
+	"github.com/stretchr/testify/require"
 )
 
 func minimalSnapshotFixture() snapshotFixture {
@@ -562,6 +563,76 @@ func TestSnapshotFeeSettingsPresence(t *testing.T) {
 				t.Fatalf("fee validation error = %v, want error %t", err, tc.bad)
 			}
 		})
+	}
+}
+
+func TestSnapshotSmartEscrowFeeSettingsCompatibility(t *testing.T) {
+	rules := amendment.NewRules([][32]byte{amendment.FeatureSmartEscrow})
+	stateMap := shamap.New(shamap.TypeState)
+	data, err := binarycodec.EncodeBytes(map[string]any{
+		"LedgerEntryType":   "FeeSettings",
+		"Flags":             uint32(0),
+		"GasLimit":          uint32(1234),
+		"BytecodeSizeLimit": uint32(5678),
+		"GasPrice":          uint32(9),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stateMap.Put(keylet.Fees().Key, data); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := resolveSnapshotFees(stateMap, rules, drops.Fees{Base: 10, Reserve: 20, Increment: 30})
+	if err != nil {
+		t.Fatalf("resolve SmartEscrow fees: %v", err)
+	}
+	require.Equal(t, drops.SmartEscrowFees{GasLimit: 1234, BytecodeSizeLimit: 5678, GasPrice: 9}, resolved.SmartEscrow)
+	require.True(t, resolved.SmartEscrowSet)
+
+	emptyState := shamap.New(shamap.TypeState)
+	resolved, err = resolveSnapshotFees(emptyState, rules, drops.Fees{Base: 10, Reserve: 20, Increment: 30})
+	if err != nil {
+		t.Fatalf("resolve default SmartEscrow fees: %v", err)
+	}
+	require.Equal(t, drops.DefaultSmartEscrowFees(), resolved.SmartEscrow)
+	require.False(t, resolved.SmartEscrowSet)
+
+	noExtensionState := shamap.New(shamap.TypeState)
+	data, err = binarycodec.EncodeBytes(map[string]any{
+		"LedgerEntryType": "FeeSettings",
+		"Flags":           uint32(0),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := noExtensionState.Put(keylet.Fees().Key, data); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err = resolveSnapshotFees(noExtensionState, rules, drops.Fees{
+		Base:           10,
+		Reserve:        20,
+		Increment:      30,
+		SmartEscrowSet: true,
+		SmartEscrow:    drops.DefaultSmartEscrowFees(),
+	})
+	if err != nil {
+		t.Fatalf("resolve absent SmartEscrow extensions: %v", err)
+	}
+	require.Equal(t, drops.DefaultSmartEscrowFees(), resolved.SmartEscrow)
+	require.False(t, resolved.SmartEscrowSet)
+
+	custom := drops.DefaultSmartEscrowFees()
+	custom.GasLimit++
+	if err := validateSnapshotFees(noExtensionState, rules, drops.Fees{SmartEscrow: custom, SmartEscrowSet: true}); err == nil {
+		t.Fatal("mismatched SmartEscrow defaults were accepted")
+	}
+
+	bad := drops.Fees{
+		SmartEscrow:    drops.SmartEscrowFees{GasLimit: 99, BytecodeSizeLimit: 5678, GasPrice: 9},
+		SmartEscrowSet: true,
+	}
+	if err := validateSnapshotFees(stateMap, rules, bad); err == nil {
+		t.Fatal("mismatched SmartEscrow fee snapshot was accepted")
 	}
 }
 
