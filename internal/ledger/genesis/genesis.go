@@ -377,7 +377,8 @@ func buildFeeSettings(cfg Config) (*feeSettings, error) {
 		}
 	}
 	smartEscrowFees := configuredSmartEscrowFees(cfg.Fees)
-	if slices.Contains(cfg.Amendments, amendment.FeatureSmartEscrow) {
+	smartEscrowEnabled := slices.Contains(cfg.Amendments, amendment.FeatureSmartEscrow)
+	if smartEscrowEnabled {
 		for _, fee := range []struct {
 			name  string
 			value uint32
@@ -397,7 +398,7 @@ func buildFeeSettings(cfg Config) (*feeSettings, error) {
 
 	if hasXRPFeesAmendment(cfg.Amendments) {
 		fees := newFeeSettings(cfg.Fees.BaseFee, cfg.Fees.ReserveBase, cfg.Fees.ReserveIncrement)
-		fees.smartEscrow = slices.Contains(cfg.Amendments, amendment.FeatureSmartEscrow)
+		fees.smartEscrow = smartEscrowEnabled
 		fees.smartEscrowFees = smartEscrowFees
 		return fees, nil
 	}
@@ -415,8 +416,8 @@ func buildFeeSettings(cfg Config) (*feeSettings, error) {
 		uint32(cfg.Fees.ReserveBase),
 		uint32(cfg.Fees.ReserveIncrement),
 	)
-	fees.smartEscrow = slices.Contains(cfg.Amendments, amendment.FeatureSmartEscrow)
-	fees.smartEscrowFees = configuredSmartEscrowFees(cfg.Fees)
+	fees.smartEscrow = smartEscrowEnabled
+	fees.smartEscrowFees = smartEscrowFees
 	return fees, nil
 }
 

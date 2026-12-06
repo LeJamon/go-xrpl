@@ -17,7 +17,7 @@ func (s *Service) EngineConfigForReplay(ctx context.Context, parent *ledger.Ledg
 	if parent == nil {
 		return tx.EngineConfig{}, errors.New("replay transition parent is required")
 	}
-	fees, err := readFeeScheduleFromLedgerContext(ctx, parent)
+	fees, err := FeesFromLedgerStrict(ctx, parent)
 	if err != nil {
 		return tx.EngineConfig{}, err
 	}

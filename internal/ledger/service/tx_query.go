@@ -271,7 +271,7 @@ func (s *Service) submitLedgerState(
 		accountSeq = account.Sequence
 	}
 
-	fees, err := readFeeScheduleFromLedgerContext(context.Background(), current)
+	fees, err := FeesFromLedgerStrict(context.Background(), current)
 	if err != nil {
 		return nil
 	}
@@ -372,7 +372,7 @@ func readFeesFromLedger(l *ledger.Ledger) (baseFee, reserveBase, reserveIncremen
 }
 
 func readFeesFromLedgerContext(ctx context.Context, l *ledger.Ledger) (baseFee, reserveBase, reserveIncrement uint64, err error) {
-	fees, err := readFeeScheduleFromLedgerContext(ctx, l)
+	fees, err := FeesFromLedgerStrict(ctx, l)
 	if err != nil {
 		return 0, 0, 0, err
 	}
@@ -382,16 +382,9 @@ func readFeesFromLedgerContext(ctx context.Context, l *ledger.Ledger) (baseFee, 
 func readFeeScheduleFromLedger(l *ledger.Ledger) drops.Fees {
 	fees, err := FeesFromLedgerStrict(context.Background(), l)
 	if err != nil {
-		if l == nil {
-			return drops.DefaultFees()
-		}
 		return l.Fees()
 	}
 	return fees
-}
-
-func readFeeScheduleFromLedgerContext(ctx context.Context, l *ledger.Ledger) (drops.Fees, error) {
-	return FeesFromLedgerStrict(ctx, l)
 }
 
 // FeesFromLedger returns the effective fees and reserves for this ledger.
