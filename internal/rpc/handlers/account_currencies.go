@@ -91,6 +91,9 @@ func (m *AccountCurrenciesMethod) Handle(ctx *types.RpcContext, params json.RawM
 		if errors.Is(err, svcerr.ErrAccountMalformed) {
 			return nil, rpcerrors.RpcErrorActMalformed("Account malformed.")
 		}
+		if errors.Is(err, svcerr.ErrInvalidMarker) {
+			return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+		}
 		return nil, rpcInternalError("account_currencies: ledger query failed", err)
 	}
 

@@ -3,6 +3,7 @@ package rpc
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
@@ -19,6 +20,31 @@ type mockAccountCurrenciesLedgerService struct {
 	*mockLedgerService
 	accountCurrenciesResult *types.AccountCurrenciesResult
 	accountCurrenciesErr    error
+}
+
+type mockAccountCurrenciesPager struct {
+	*mockLedgerService
+	result *types.AccountCurrenciesResult
+	err    error
+	limit  uint32
+	marker string
+}
+
+func (m *mockAccountCurrenciesPager) GetAccountCurrenciesPage(_ context.Context, _ string, _ string, limit uint32, marker string) (*types.AccountCurrenciesResult, error) {
+	m.limit = limit
+	m.marker = marker
+	if m.err != nil {
+		return nil, m.err
+	}
+	if m.result != nil {
+		return m.result, nil
+	}
+	return &types.AccountCurrenciesResult{
+		ReceiveCurrencies: []string{},
+		SendCurrencies:    []string{},
+		LedgerIndex:       m.validatedLedgerIndex,
+		Validated:         true,
+	}, nil
 }
 
 func newMockAccountCurrenciesLedgerService() *mockAccountCurrenciesLedgerService {
@@ -471,6 +497,52 @@ func TestAccountCurrenciesServiceUnavailable(t *testing.T) {
 	require.NotNil(t, rpcErr)
 	assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
 	assert.Equal(t, "Internal error.", rpcErr.Message)
+}
+
+func TestAccountCurrenciesMapsInvalidMarker(t *testing.T) {
+	mock := &mockAccountCurrenciesPager{
+		mockLedgerService: newMockLedgerService(),
+		err:               svcerr.ErrInvalidMarker,
+	}
+	services := types.NewTestServiceGraph(&types.ServiceContainer{Ledger: mock})
+	ctx := &types.RpcContext{
+		Context:    context.Background(),
+		Role:       types.RoleGuest,
+		ApiVersion: types.ApiVersion1,
+		Services:   services,
+	}
+	params, err := json.Marshal(map[string]any{
+		"account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+		"marker":  strings.Repeat("AB", 32) + ",1",
+	})
+	require.NoError(t, err)
+
+	result, rpcErr := (&handlers.AccountCurrenciesMethod{}).Handle(ctx, params)
+	assert.Nil(t, result)
+	require.NotNil(t, rpcErr)
+	assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+	assert.Equal(t, "Invalid parameters.", rpcErr.Message)
+}
+
+func TestAccountCurrenciesAdminLimitIsUnclamped(t *testing.T) {
+	mock := &mockAccountCurrenciesPager{mockLedgerService: newMockLedgerService()}
+	services := types.NewTestServiceGraph(&types.ServiceContainer{Ledger: mock})
+	ctx := &types.RpcContext{
+		Context:    context.Background(),
+		Role:       types.RoleAdmin,
+		ApiVersion: types.ApiVersion1,
+		Services:   services,
+	}
+	params, err := json.Marshal(map[string]any{
+		"account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+		"limit":   10_001,
+	})
+	require.NoError(t, err)
+
+	result, rpcErr := (&handlers.AccountCurrenciesMethod{}).Handle(ctx, params)
+	require.Nil(t, rpcErr)
+	require.NotNil(t, result)
+	assert.Equal(t, uint32(10_001), mock.limit)
 }
 
 // TestAccountCurrenciesMethodMetadata tests the method's metadata functions

@@ -809,51 +809,36 @@ func ownerDirAfter(
 	return marker, found, nil
 }
 
-const ownerDirQueryMaxEntries uint32 = 10_000
+const noRippleCheckMaxEntries uint32 = 10_000
 
 type ownerDirQueryResult struct {
 	Marker    string
 	Inspected uint32
 }
 
-// ownerDirMarkerOnPage verifies both halves of an account marker. A page hint
-// is an optimization, not an authority: the hinted page must be in the
-// account's linked owner directory and must contain the marker key.
+// ownerDirMarkerOnPage verifies both halves of an account marker by checking
+// the hinted owner-directory page directly.
 func ownerDirMarkerOnPage(ctx context.Context, l *ledger.Ledger, accountID [20]byte, markerKey [32]byte, hintPage uint64) (bool, error) {
 	root := keylet.OwnerDir(accountID).Key
-	page := uint64(0)
-	visited := make(map[uint64]struct{})
-	for {
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		if _, ok := visited[page]; ok {
-			return false, errors.New("owner directory page cycle")
-		}
-		visited[page] = struct{}{}
-		key := root
-		if page != 0 {
-			key = keylet.DirPage(root, page).Key
-		}
-		data, err := l.ReadContext(ctx, keylet.Keylet{Key: key})
-		if err != nil {
-			return false, err
-		}
-		if data == nil {
-			return false, nil
-		}
-		node, err := state.ParseDirectoryNode(data)
-		if err != nil {
-			return false, err
-		}
-		if page == hintPage {
-			return indexOfHash(node.Indexes, markerKey) >= 0, nil
-		}
-		if node.IndexNext == 0 {
-			return false, nil
-		}
-		page = node.IndexNext
+	if err := ctx.Err(); err != nil {
+		return false, err
 	}
+	key := root
+	if hintPage != 0 {
+		key = keylet.DirPage(root, hintPage).Key
+	}
+	data, err := l.ReadContext(ctx, keylet.Keylet{Key: key})
+	if err != nil {
+		return false, err
+	}
+	if data == nil {
+		return false, nil
+	}
+	node, err := state.ParseDirectoryNode(data)
+	if err != nil {
+		return false, err
+	}
+	return indexOfHash(node.Indexes, markerKey) >= 0, nil
 }
 
 // ownerDirAfterStrict walks an owner directory from an optional marker. It is
@@ -873,7 +858,6 @@ func ownerDirAfterStrict(
 	hintPage uint64,
 	hasMarker bool,
 	maxEntries uint32,
-	stopAfter uint32,
 	visit func(key [32]byte, data []byte) (stop bool, err error),
 ) (ownerDirQueryResult, error) {
 	result := ownerDirQueryResult{}
@@ -958,7 +942,7 @@ func ownerDirAfterStrict(
 			if err != nil {
 				return result, err
 			}
-			if stop || (stopAfter > 0 && result.Inspected >= stopAfter) || result.Inspected >= maxEntries {
+			if stop || result.Inspected >= maxEntries {
 				probe = true
 			}
 		}
@@ -1195,8 +1179,8 @@ func (s *Service) GetAccountCurrencies(ctx context.Context, account string, ledg
 }
 
 // GetAccountCurrenciesPage retrieves one owner-directory page of currencies.
-// The walk is bounded independently of the requested result limit so a large
-// directory cannot turn this aggregation RPC into an unbounded ledger scan.
+// The walk is bounded by the requested result limit and probes one additional
+// entry only to determine whether a continuation marker is needed.
 func (s *Service) GetAccountCurrenciesPage(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*AccountCurrenciesResult, error) {
 	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*AccountCurrenciesResult, error) {
 		accountKey := keylet.Account(accountID)
@@ -1225,7 +1209,6 @@ func (s *Service) GetAccountCurrenciesPage(ctx context.Context, account string, 
 			afterKey,
 			hintPage,
 			hasMarker,
-			ownerDirQueryMaxEntries,
 			limit,
 			func(itemKey [32]byte, data []byte) (bool, error) {
 				if err := ctx.Err(); err != nil {
@@ -1841,8 +1824,7 @@ func (s *Service) GetNoRippleCheckPage(ctx context.Context, account string, role
 			afterKey,
 			hintPage,
 			hasMarker,
-			ownerDirQueryMaxEntries,
-			0,
+			noRippleCheckMaxEntries,
 			func(itemKey [32]byte, entryData []byte) (bool, error) {
 				entryType, err := state.DecodeType(entryData)
 				if err != nil || entryType != entry.TypeRippleState {
