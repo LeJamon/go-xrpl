@@ -31,23 +31,24 @@ class RecorderProvenanceTest(unittest.TestCase):
             )
             final_fixture.write_text("{}")
             with self.assertRaisesRegex(SystemExit, "--final-outcomes-dir"):
-                recorder.split_final_outcomes(fixture_dir, None)
+                recorder.publish_recording(fixture_dir, fixture_dir / "strict", None)
             self.assertTrue(final_fixture.exists())
 
-    def test_split_final_outcomes_normalizes_and_counts(self):
+    def test_publish_recording_normalizes_and_counts(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             fixture_dir = root / "strict"
             final_dir = root / "final"
-            fixture_dir.mkdir()
+            recording = root / "staging"
+            recording.mkdir()
             for index in range(recorder.STRICT_FIXTURE_COUNT):
-                (fixture_dir / f"strict-{index}.json").write_text("{}")
+                (recording / f"strict-{index}.json").write_text("{}")
             for index, case in enumerate(recorder.FINAL_OUTCOME_FILES):
-                (fixture_dir / f"c1-l1-b1-f1-{case}.json").write_text(str(index))
+                (recording / f"c1-l1-b1-f1-{case}.json").write_text(str(index))
             (final_dir / "stale.json").parent.mkdir()
             (final_dir / "stale.json").write_text("stale")
 
-            strict_count, final_count = recorder.split_final_outcomes(fixture_dir, final_dir)
+            strict_count, final_count = recorder.publish_recording(recording, fixture_dir, final_dir)
 
             self.assertEqual(strict_count, recorder.STRICT_FIXTURE_COUNT)
             self.assertEqual(final_count, len(recorder.FINAL_OUTCOME_FILES))
@@ -56,6 +57,35 @@ class RecorderProvenanceTest(unittest.TestCase):
                 sorted(recorder.FINAL_OUTCOME_FILES.values()),
             )
             self.assertEqual(len(list(fixture_dir.glob("*.json"))), recorder.STRICT_FIXTURE_COUNT)
+
+    def test_failed_publication_preserves_both_corpora(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            staging, strict, final = (root / name for name in ("staging", "strict", "final"))
+            for path in (staging, strict, final):
+                path.mkdir()
+            for path in (strict, final):
+                (path / "previous.json").write_text("previous")
+            (staging / "strict.json").write_text("{}")
+
+            with patch.object(recorder, "STRICT_FIXTURE_COUNT", 1):
+                with self.assertRaisesRegex(SystemExit, "did not emit final outcomes"):
+                    recorder.publish_recording(staging, strict, final)
+                for case in recorder.FINAL_OUTCOME_FILES:
+                    (staging / f"test-{case}.json").write_text("{}")
+                copy = shutil.copyfile
+
+                def copy_fixture(source, target):
+                    if target.parent.parent == final:
+                        raise OSError("copy failed")
+                    return copy(source, target)
+
+                with patch.object(shutil, "copyfile", side_effect=copy_fixture):
+                    with self.assertRaisesRegex(OSError, "copy failed"):
+                        recorder.publish_recording(staging, strict, final)
+            for path in (strict, final):
+                self.assertEqual(list(path.glob("*.json")), [path / "previous.json"])
+                self.assertEqual((path / "previous.json").read_text(), "previous")
 
     def test_archived_recorder_loads_its_pin(self):
         repo = Path(__file__).resolve().parents[2]

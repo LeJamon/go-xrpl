@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import io
 import json
@@ -12,6 +13,8 @@ import shlex
 import shutil
 import subprocess
 import tarfile
+import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
 
@@ -620,19 +623,11 @@ def compile_recorder(
     return output, compile_hash, link_hash
 
 
-def clear_json_files(directory: Path) -> None:
-    directory.mkdir(parents=True, exist_ok=True)
-    for path in directory.glob("*.json"):
-        path.unlink()
-
-
-def split_final_outcomes(
-    fixture_dir: Path, final_outcomes_dir: Path | None
+def publish_recording(
+    recording: Path, fixture_dir: Path, final_outcomes_dir: Path | None
 ) -> tuple[int, int]:
-    """Keep the strict corpus separate from the recorder's final regressions."""
-    fixture_paths = sorted(fixture_dir.glob("*.json"))
-    generated = {}
-    for path in fixture_paths:
+    strict, outcomes = {}, {}
+    for path in sorted(recording.glob("*.json")):
         final_name = next(
             (
                 final_name
@@ -642,42 +637,57 @@ def split_final_outcomes(
             None,
         )
         if final_name is None:
+            strict[path.name] = path
             continue
-        if final_name in generated:
+        if final_name in outcomes:
             raise SystemExit(f"recorder emitted duplicate final outcome: {final_name}")
-        generated[final_name] = path
+        outcomes[final_name] = path
 
+    outputs = {fixture_dir.resolve(): strict}
     if final_outcomes_dir is None:
-        if generated:
+        if outcomes:
             raise SystemExit(
                 "recorder emitted final outcomes; rerun with --final-outcomes-dir"
             )
-        return len(fixture_paths), 0
-
-    if fixture_dir.resolve() == final_outcomes_dir.resolve():
-        raise SystemExit("--final-outcomes-dir must differ from --fixture-dir")
-    clear_json_files(final_outcomes_dir)
-    expected = set(FINAL_OUTCOME_FILES.values())
-    missing = expected - set(generated)
-    if missing:
+    else:
+        if final_outcomes_dir.resolve() in outputs:
+            raise SystemExit("--final-outcomes-dir must differ from --fixture-dir")
+        missing = set(FINAL_OUTCOME_FILES.values()) - outcomes.keys()
+        if missing:
+            raise SystemExit(
+                "recorder did not emit final outcomes: " + ", ".join(sorted(missing))
+            )
+        outputs[final_outcomes_dir.resolve()] = outcomes
+    if len(strict) != STRICT_FIXTURE_COUNT:
         raise SystemExit(
-            "recorder did not emit final outcomes: " + ", ".join(sorted(missing))
-        )
-    for final_name, source in generated.items():
-        source.replace(final_outcomes_dir / final_name)
-
-    strict_count = len(list(fixture_dir.glob("*.json")))
-    final_count = len(list(final_outcomes_dir.glob("*.json")))
-    if strict_count != STRICT_FIXTURE_COUNT:
-        raise SystemExit(
-            f"recorder emitted {strict_count} strict fixtures; "
+            f"recorder emitted {len(strict)} strict fixtures; "
             f"expected {STRICT_FIXTURE_COUNT}"
         )
-    if final_count != len(expected):
-        raise SystemExit(
-            f"recorder emitted {final_count} final outcomes; expected {len(expected)}"
-        )
-    return strict_count, final_count
+
+    with ExitStack() as scratch, ExitStack() as rollback:
+        for directory in sorted(outputs):
+            directory.mkdir(parents=True, exist_ok=True)
+            fd = os.open(directory, os.O_RDONLY)
+            scratch.callback(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+
+        for directory, files in outputs.items():
+            stage = Path(scratch.enter_context(tempfile.TemporaryDirectory(dir=directory)))
+            backup = stage / "previous"
+            backup.mkdir()
+            for name, source in files.items():
+                shutil.copyfile(source, stage / name)
+            for old in directory.glob("*.json"):
+                if old.is_dir():
+                    raise IsADirectoryError(old)
+                old.replace(backup / old.name)
+                rollback.callback((backup / old.name).replace, old)
+            for name in files:
+                target = directory / name
+                (stage / name).replace(target)
+                rollback.callback(target.unlink)
+        rollback.pop_all()
+    return len(strict), len(outcomes)
 
 
 def main() -> None:
@@ -790,22 +800,16 @@ def main() -> None:
 
     if not args.record:
         return
-    clear_json_files(args.fixture_dir)
     record_log = build_root / "record-v4.log"
-    env = os.environ.copy()
-    env["GOXRPL_V4_FIXTURE_DIR"] = str(args.fixture_dir)
-    print("+", shlex.join([str(strict_binary), "--unittest=StrictOracleRecorder", "--unittest-jobs", "1"]))
-    with record_log.open("w", encoding="utf-8") as stream:
-        subprocess.run(
-            [str(strict_binary), "--unittest=StrictOracleRecorder", "--unittest-jobs", "1"],
-            env=env,
-            check=True,
-            stdout=stream,
-            stderr=subprocess.STDOUT,
+    command = [str(strict_binary), "--unittest=StrictOracleRecorder", "--unittest-jobs", "1"]
+    print("+", shlex.join(command))
+    with tempfile.TemporaryDirectory(dir=build_root) as recording:
+        env = {**os.environ, "GOXRPL_V4_FIXTURE_DIR": str(Path(recording).resolve())}
+        with record_log.open("w", encoding="utf-8") as stream:
+            subprocess.run(command, env=env, check=True, stdout=stream, stderr=subprocess.STDOUT)
+        strict_count, final_count = publish_recording(
+            Path(recording), args.fixture_dir, args.final_outcomes_dir
         )
-    strict_count, final_count = split_final_outcomes(
-        args.fixture_dir, args.final_outcomes_dir
-    )
     print(f"recorded {strict_count} strict fixtures")
     if args.final_outcomes_dir is not None:
         print(f"recorded {final_count} final outcomes")
