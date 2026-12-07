@@ -59,3 +59,15 @@ func TestQualityCompose_BoundedAmountEdges(t *testing.T) {
 		maximum.Compose(maximum)
 	})
 }
+
+// A composed quality whose amount lands just above the IOU range overflows,
+// in either order, while the neighbouring results that fit do not.
+// Reference: rippled Quality.cpp composedQuality (mulRound throws on overflow).
+func TestQualityComposeOverflowsAboveIOURange(t *testing.T) {
+	fee := QualityFromMantissaExp(1250000000000000, -15)
+	limit := QualityFromMantissaExp(9999999999999999, 80)
+	require.PanicsWithValue(t, "IOUAmount overflow", func() { fee.Compose(limit) })
+	require.PanicsWithValue(t, "IOUAmount overflow", func() { limit.Compose(fee) })
+	require.Equal(t, QualityFromMantissaExp(9999999999999999, 80), QualityFromMantissaExp(1000000000000000, -15).Compose(limit))
+	require.Equal(t, QualityFromMantissaExp(1250000000000000, 80), fee.Compose(QualityFromMantissaExp(1000000000000000, 80)))
+}

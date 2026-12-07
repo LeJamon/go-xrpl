@@ -152,3 +152,35 @@ func TestXRPSubtractionOverflowCleanup350(t *testing.T) {
 	require.True(t, IsFlowArithmeticPanic("XRPAmount overflow"))
 	require.True(t, IsFlowArithmeticPanic("MPTAmount overflow"))
 }
+
+// An IOU step sum that overflows panics without fixCleanup3_5_0 and fails the
+// strand with tecPATH_DRY with it.
+// Reference: rippled Steps.h sum (fixCleanup3_5_0) and StrandFlow.h.
+func TestIOUStepSumOverflowCleanup350(t *testing.T) {
+	big := NewIOUEitherAmount(tx.NewIssuedAmount(6, 95, "USD", "issuer"))
+	amounts := []EitherAmount{big, big}
+	for _, fixed := range []bool{false, true} {
+		var rules *amendment.Rules
+		if fixed {
+			rules = amendment.NewRules([][32]byte{amendment.FeatureFixCleanup3_5_0})
+		} else {
+			rules = amendment.EmptyRules()
+		}
+		ctx := tx.NumberContextForRules(rules)
+		var book amountMultiset
+		for _, amount := range amounts {
+			book.insert(amount)
+		}
+		if !fixed {
+			require.Panics(t, func() { _, _ = sumAmountsWithNumberContext(amounts, ctx) })
+			require.Panics(t, func() { book.sum(ZeroIOUEitherAmount("USD", "issuer"), ctx) })
+			continue
+		}
+		got, ok := sumAmountsWithNumberContext(amounts, ctx)
+		require.False(t, ok)
+		require.True(t, got.IsZero())
+		failure := recoverFlowError(t, func() { book.sum(ZeroIOUEitherAmount("USD", "issuer"), ctx) })
+		require.Equal(t, ter.TecPATH_DRY, failure.ter)
+		require.False(t, failure.fatal)
+	}
+}
