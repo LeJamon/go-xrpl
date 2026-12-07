@@ -577,7 +577,7 @@ var codecs = [...]*msgCodec{
 					Hash: o.Hash,
 					Data: o.Data,
 				}
-				if o.LedgerSeq != 0 {
+				if o.HasLedgerSeq() {
 					objects[i].LedgerSeq = pb.Uint32(o.LedgerSeq)
 				}
 			}
@@ -595,9 +595,10 @@ var codecs = [...]*msgCodec{
 			objects := make([]IndexedObject, len(p.Objects))
 			for i, o := range p.Objects {
 				objects[i] = IndexedObject{
-					Hash:      o.GetHash(),
-					Data:      o.GetData(),
-					LedgerSeq: o.GetLedgerSeq(),
+					Hash:         o.GetHash(),
+					Data:         o.GetData(),
+					LedgerSeq:    o.GetLedgerSeq(),
+					LedgerSeqSet: o.LedgerSeq != nil,
 				}
 			}
 			return &GetObjectByHash{

@@ -160,9 +160,14 @@ func (e *Endpoints) Type() MessageType { return TypeEndpoints }
 
 // IndexedObject represents an indexed object.
 type IndexedObject struct {
-	Hash      []byte `json:"hash,omitempty"`
-	Data      []byte `json:"data,omitempty"`
-	LedgerSeq uint32 `json:"ledger_seq,omitempty"`
+	Hash         []byte `json:"hash,omitempty"`
+	Data         []byte `json:"data,omitempty"`
+	LedgerSeq    uint32 `json:"ledger_seq,omitempty"`
+	LedgerSeqSet bool   `json:"-"`
+}
+
+func (o IndexedObject) HasLedgerSeq() bool {
+	return o.LedgerSeqSet || o.LedgerSeq != 0
 }
 
 // GetObjectByHash requests objects by hash.

@@ -247,15 +247,11 @@ func (c *catchupReplayCoordinator) handleFetchPackReply(msg *peermanagement.Inbo
 	if pack {
 		limit = fetchPackMaxObjects + fetchPackStateMaxNodes + fetchPackTxMaxNodes
 	}
-	replyBytes := int(msg.WireSize)
-	if replyBytes == 0 {
-		replyBytes = len(msg.Payload)
-	}
-	replyBytes += message.HeaderSizeUncompressed
+	replyBytes := len(msg.Payload) + message.HeaderSizeUncompressed
 	usedBytes := 0
 	defer func() {
-		if excess := replyBytes - usedBytes - (1 << 20); excess > 0 {
-			msg.SelectPeerCharge(resource.NewCharge((excess+4095)/4096, "reply size"), "unused get object bytes")
+		if fee := resource.ReplyBytesFee(replyBytes - usedBytes); fee.Cost() > 0 {
+			msg.SelectPeerCharge(fee, "unused get object bytes")
 		}
 	}()
 	if len(gob.Objects) > limit {
@@ -284,7 +280,7 @@ func (c *catchupReplayCoordinator) handleFetchPackReply(msg *peermanagement.Inbo
 			}
 			continue
 		}
-		if pack && obj.LedgerSeq != 0 && obj.LedgerSeq != seq {
+		if pack && obj.HasLedgerSeq() && obj.LedgerSeq != seq {
 			seq = obj.LedgerSeq
 			storeLedger = answer == objectAwaited && !c.haveLedgerSeq(seq)
 		}

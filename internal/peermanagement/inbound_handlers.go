@@ -984,9 +984,10 @@ func (o *Overlay) serveGetObjectsContext(ctx context.Context, peerID PeerID, req
 		}
 		spent += len(blob)
 		out := message.IndexedObject{
-			Hash:      append([]byte(nil), obj.Hash...),
-			Data:      blob,
-			LedgerSeq: obj.LedgerSeq,
+			Hash:         append([]byte(nil), obj.Hash...),
+			Data:         blob,
+			LedgerSeq:    obj.LedgerSeq,
+			LedgerSeqSet: obj.LedgerSeqSet,
 		}
 		reply.Objects = append(reply.Objects, out)
 	}

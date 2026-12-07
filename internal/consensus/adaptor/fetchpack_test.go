@@ -682,6 +682,17 @@ func TestHandleFetchPackReply_ProcessesAllWireValidObjects(t *testing.T) {
 		"an over-cap reply from an honest peer must not be charged")
 }
 
+func TestFetchPackExplicitZeroEndsLedgerGroup(t *testing.T) {
+	nodes := manyValidFetchPackNodes(t, 2)
+	objects := nodesToObjects(nodes[:2])
+	objects[1].LedgerSeqSet = true
+	r, _ := makeRouterWithBadDataRecorder(t)
+	armFetchAcquisition(r)
+	r.catchupReplay.objectRequests.record(8, message.ObjectTypeFetchPack, [][32]byte{testFetchPackHash}, time.Now())
+	r.handleFetchPackReply(&peermanagement.InboundMessage{PeerID: 8, Type: message.TypeGetObjects, Payload: encodeFetchPack(t, objects)})
+	require.Equal(t, 1, r.catchupReplay.fetchPacks.Size())
+}
+
 func TestHandleFetchPackReply_InvalidNodeDroppedWithoutCharge(t *testing.T) {
 	t.Parallel()
 	nodes := validFetchPackNodes(t)
