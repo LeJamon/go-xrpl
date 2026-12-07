@@ -7,6 +7,7 @@ import (
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/testing/payment"
 	"github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/txq"
 	"github.com/stretchr/testify/require"
 )
 
@@ -63,6 +64,27 @@ func TestNetworkHeldTransactions(t *testing.T) {
 	remaining := svc.heldTransactions.atLimit(next.Account, 0)
 	require.Len(t, remaining, 1)
 	require.Equal(t, soon.Hash, remaining[0].Hash)
+
+	t.Run("zero limit holds one network transaction", func(t *testing.T) {
+		queue := txq.DefaultConfig()
+		queue.MaximumTxnPerAccount = 0
+		cfg := DefaultConfig()
+		cfg.TxQ = &queue
+		svc, err := New(cfg)
+		require.NoError(t, err)
+		require.NoError(t, svc.Start())
+		t.Cleanup(svc.Stop)
+
+		first := build(20, master)
+		for _, pending := range []openledger.PendingTx{first, build(21, master)} {
+			outcome, err := svc.SubmitOpenLedgerTxDetailed(pending.Blob, false)
+			require.NoError(t, err)
+			require.False(t, outcome.Applied)
+		}
+		remaining := svc.heldTransactions.atLimit(first.Account, 0)
+		require.Len(t, remaining, 1)
+		require.Equal(t, first.Hash, remaining[0].Hash)
+	})
 }
 
 func TestHeldReplayUsesSaltFromPreviousClose(t *testing.T) {

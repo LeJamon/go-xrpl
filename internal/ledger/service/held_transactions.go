@@ -52,7 +52,7 @@ func (s *Service) prepareHeld(view *ledger.Ledger, queue *txq.TxQ, cfg openledge
 	}
 	a.limit = int(txq.DefaultConfig().MaximumTxnPerAccount)
 	if queue != nil {
-		a.limit = int(queue.Config().MaximumTxnPerAccount)
+		a.limit = int(max(queue.Config().MaximumTxnPerAccount, 1))
 	}
 	held := s.heldTransactions.atLimit(ptx.Account, a.limit)
 	if len(held) == 0 {
