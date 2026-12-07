@@ -203,7 +203,7 @@ func newFromHeaderContext(
 	if err != nil {
 		return nil, fmt.Errorf("failed to load amendment rules: %w", err)
 	}
-	settings, err := readCompatibleFeeSettings(ctx, immutableState, rules.XRPFeesEnabled(), rules.Enabled(amendment.FeatureSmartEscrow))
+	settings, err := ReadFeeSettingsForRules(ctx, immutableState, rules)
 	if err != nil {
 		return nil, err
 	}
@@ -287,15 +287,16 @@ func ReadFeeSettings(ctx context.Context, stateMap *shamap.SHAMap) (*state.FeeSe
 	return settings, nil
 }
 
-func readCompatibleFeeSettings(ctx context.Context, stateMap *shamap.SHAMap, allowModern, allowSmartEscrow bool) (*state.FeeSettings, error) {
+// ReadFeeSettingsForRules checks that a closed ledger's fee fields were enabled.
+func ReadFeeSettingsForRules(ctx context.Context, stateMap *shamap.SHAMap, rules *amendment.Rules) (*state.FeeSettings, error) {
 	settings, err := ReadFeeSettings(ctx, stateMap)
 	if err != nil {
 		return nil, err
 	}
-	if !allowSmartEscrow && settings.HasSmartEscrowFees() {
+	if settings.HasSmartEscrowFees() && (rules == nil || !rules.Enabled(amendment.FeatureSmartEscrow)) {
 		return nil, fmt.Errorf("%w: SmartEscrow fields are present before the amendment is enabled", state.ErrInvalidFeeSettings)
 	}
-	if settings != nil && settings.IsUsingModernFees() && !allowModern {
+	if settings != nil && settings.IsUsingModernFees() && (rules == nil || !rules.XRPFeesEnabled()) {
 		return nil, fmt.Errorf("%w: XRPFees fields are present before the amendment is enabled", state.ErrInvalidFeeSettings)
 	}
 	return settings, nil

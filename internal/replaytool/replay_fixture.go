@@ -165,41 +165,25 @@ func loadValidatedFixture(ctx context.Context, dir string) (*validatedFixture, e
 	if !sameRuleSet(declaredRules, rules) {
 		return nil, errors.New("env amendments do not match the seed state's Amendments ledger entry")
 	}
-	settings, err := readReplayFeeSettings(ctx, stateMap, rules)
+	settings, err := ledger.ReadFeeSettingsForRules(ctx, stateMap, rules)
 	if err != nil {
 		return nil, fmt.Errorf("loading fixture fees: %w", err)
 	}
 	declaredFees := drops.Fees{Base: env.Fees.BaseFee, Reserve: env.Fees.ReserveBase, Increment: env.Fees.ReserveIncrement}
-	explicitSmartEscrow := env.Fees.GasLimit != nil || env.Fees.BytecodeSizeLimit != nil || env.Fees.GasPrice != nil
-	if explicitSmartEscrow {
-		declaredFees.SmartEscrow = drops.DefaultSmartEscrowFees()
-		declaredFees.SmartEscrowSet = true
-		if env.Fees.GasLimit != nil {
-			declaredFees.SmartEscrow.GasLimit = *env.Fees.GasLimit
-		}
-		if env.Fees.BytecodeSizeLimit != nil {
-			declaredFees.SmartEscrow.BytecodeSizeLimit = *env.Fees.BytecodeSizeLimit
-		}
-		if env.Fees.GasPrice != nil {
-			declaredFees.SmartEscrow.GasPrice = *env.Fees.GasPrice
-		}
-	}
 	fees := settings.ApplyTo(declaredFees)
-	if explicitSmartEscrow {
-		if fees.EffectiveSmartEscrowFees() != declaredFees.EffectiveSmartEscrowFees() {
-			return nil, fmt.Errorf("env SmartEscrow fees (%+v) do not match state fees (%+v)", declaredFees.EffectiveSmartEscrowFees(), fees.EffectiveSmartEscrowFees())
+	if env.Fees.GasLimit != nil || env.Fees.BytecodeSizeLimit != nil || env.Fees.GasPrice != nil {
+		if !rules.Enabled(amendment.FeatureSmartEscrow) {
+			return nil, errors.New("env fees use SmartEscrow fields before the amendment is enabled")
 		}
-		// An omitted state extension resolves to defaults and is not an
-		// explicitly stored schedule.
-		declaredFees.SmartEscrow = fees.SmartEscrow
-		declaredFees.SmartEscrowSet = fees.SmartEscrowSet
-	} else {
-		// Gas fields were added after the original replay fixture schema. Keep
-		// older fixtures valid while still validating them when the fields are
-		// explicitly recorded.
-		declaredFees.SmartEscrow = fees.SmartEscrow
-		declaredFees.SmartEscrowSet = fees.SmartEscrowSet
+		recorded := drops.SmartEscrowVotes{
+			GasLimit: env.Fees.GasLimit, BytecodeSizeLimit: env.Fees.BytecodeSizeLimit, GasPrice: env.Fees.GasPrice,
+		}.WithDefaults()
+		if recorded != fees.EffectiveSmartEscrowFees() {
+			return nil, fmt.Errorf("env SmartEscrow fees (%+v) do not match state fees (%+v)", recorded, fees.EffectiveSmartEscrowFees())
+		}
 	}
+	declaredFees.SmartEscrow = fees.SmartEscrow
+	declaredFees.SmartEscrowSet = fees.SmartEscrowSet
 	if fees != declaredFees {
 		return nil, fmt.Errorf(
 			"env fees (%d/%d/%d) do not match state fees (%d/%d/%d)",
@@ -481,7 +465,11 @@ func sameRuleSet(left, right *amendment.Rules) bool {
 }
 
 func feesFromStateMap(ctx context.Context, stateMap *shamap.SHAMap, inherited drops.Fees) (drops.Fees, error) {
-	settings, err := ledger.ReadFeeSettings(ctx, stateMap)
+	rules, err := ledger.LoadAmendmentsFromSHAMapContext(ctx, stateMap)
+	if err != nil {
+		return drops.Fees{}, err
+	}
+	settings, err := ledger.ReadFeeSettingsForRules(ctx, stateMap, rules)
 	if err != nil {
 		return drops.Fees{}, fmt.Errorf("parsing FeeSettings: %w", err)
 	}

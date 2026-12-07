@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
@@ -23,17 +22,6 @@ type replayHistoryClient interface {
 	Snapshot(context.Context, uint32) (*statecompare.LedgerSnapshot, error)
 	Transactions(context.Context, *statecompare.LedgerSnapshot) ([]statecompare.Transaction, error)
 	StreamStateEntries(context.Context, *statecompare.LedgerSnapshot, func(statecompare.StateEntry) error) error
-}
-
-func readReplayFeeSettings(ctx context.Context, stateMap *shamap.SHAMap, rules *amendment.Rules) (*state.FeeSettings, error) {
-	settings, err := ledger.ReadFeeSettings(ctx, stateMap)
-	if err != nil {
-		return nil, fmt.Errorf("parsing FeeSettings: %w", err)
-	}
-	if settings != nil && settings.IsUsingModernFees() && (rules == nil || !rules.XRPFeesEnabled()) {
-		return nil, fmt.Errorf("%w: XRPFees fields are present before the amendment is enabled", state.ErrInvalidFeeSettings)
-	}
-	return settings, nil
 }
 
 func feeScheduleComplete(settings *state.FeeSettings) bool {
@@ -62,7 +50,7 @@ func resolveReplaySeedFees(
 	if err != nil {
 		return drops.Fees{}, err
 	}
-	settings, err := readReplayFeeSettings(ctx, stateMap, rules)
+	settings, err := ledger.ReadFeeSettingsForRules(ctx, stateMap, rules)
 	if err != nil {
 		return drops.Fees{}, err
 	}
@@ -190,7 +178,7 @@ func genesisFeeSchedule(ctx context.Context, client replayHistoryClient, snapsho
 	if err != nil {
 		return drops.Fees{}, fmt.Errorf("loading genesis amendment rules: %w", err)
 	}
-	settings, err := readReplayFeeSettings(ctx, stateMap, rules)
+	settings, err := ledger.ReadFeeSettingsForRules(ctx, stateMap, rules)
 	if err != nil {
 		return drops.Fees{}, fmt.Errorf("loading genesis FeeSettings: %w", err)
 	}

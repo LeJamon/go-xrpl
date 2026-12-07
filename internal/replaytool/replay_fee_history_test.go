@@ -200,6 +200,22 @@ func TestResolveReplaySeedFeesRejectsMissingArchiveAncestry(t *testing.T) {
 	}
 }
 
+func TestReplayRejectsInactiveGasFields(t *testing.T) {
+	blob, err := binarycodec.EncodeBytes(map[string]any{
+		"LedgerEntryType": "FeeSettings", "Flags": uint32(0), "GasPrice": uint32(9),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateMap := buildReplayStateMap(t, map[[32]byte][]byte{keylet.Fees().Key: blob})
+	if _, err := feesFromStateMap(t.Context(), stateMap, drops.DefaultFees()); !errors.Is(err, state.ErrInvalidFeeSettings) {
+		t.Fatalf("replay range fee settings error = %v", err)
+	}
+	if _, err := resolveReplaySeedFees(t.Context(), nil, nil, stateMap, drops.DefaultFees(), nil); !errors.Is(err, state.ErrInvalidFeeSettings) {
+		t.Fatalf("replay seed fee settings error = %v", err)
+	}
+}
+
 func TestResolveReplaySeedFeesFullEntryFastPath(t *testing.T) {
 	stateMap := fullFeeState(t, drops.Fees{Base: -15, Reserve: 0, Increment: 20}, true)
 	current := &statecompare.LedgerSnapshot{LedgerIndex: 500}
