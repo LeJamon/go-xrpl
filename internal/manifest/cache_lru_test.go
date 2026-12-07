@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -127,5 +128,22 @@ func TestNoteKeyUseDoesNotSweepLiveKey(t *testing.T) {
 	}
 	if !cache.lastSweep.Equal(lastSweep) {
 		t.Fatalf("live validation swept cache: got %v want %v", cache.lastSweep, lastSweep)
+	}
+}
+
+func TestSweepMergesDemotionsByLastUse(t *testing.T) {
+	now := time.Unix(5000, 0)
+	cache := syntheticCache(now, 4)
+	cutoff := now.Add(-livenessWindow)
+	first, second, demoted := syntheticKey(3), syntheticKey(2), syntheticKey(1)
+	cache.probationOrder = append(cache.probationOrder, first, second)
+	cache.untrustedStates[first] = untrustedState{tier: Probation, lastPlaced: cutoff.Add(-time.Minute), lastUse: cutoff.Add(time.Second)}
+	cache.untrustedStates[second] = untrustedState{tier: Probation, lastPlaced: cutoff, lastUse: cutoff}
+	cache.untrustedStates[demoted] = untrustedState{tier: Live, lastUse: cutoff}
+	cache.liveUntrusted = 1
+
+	cache.sweepLiveLocked(now)
+	if want := [][33]byte{demoted, first, second}; !slices.Equal(cache.probationOrder, want) {
+		t.Fatalf("probation order = %v, want %v", cache.probationOrder, want)
 	}
 }

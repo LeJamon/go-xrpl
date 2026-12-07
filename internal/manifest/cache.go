@@ -573,14 +573,23 @@ func (c *Cache) sweepLiveLocked(now time.Time) {
 			state     untrustedState
 		}{masterKey: masterKey, state: state})
 	}
+	if len(stale) == 0 {
+		return
+	}
 	sort.Slice(stale, func(i, j int) bool {
 		if stale[i].state.lastUse.Equal(stale[j].state.lastUse) {
 			return string(stale[i].masterKey[:]) < string(stale[j].masterKey[:])
 		}
 		return stale[i].state.lastUse.Before(stale[j].state.lastUse)
 	})
+	remaining := c.probationOrder
+	order := make([][33]byte, 0, len(remaining)+len(stale))
 	for _, entry := range stale {
 		masterKey, state := entry.masterKey, entry.state
+		for len(remaining) > 0 && !c.untrustedStates[remaining[0]].lastUse.After(state.lastUse) {
+			order = append(order, remaining[0])
+			remaining = remaining[1:]
+		}
 		state.tier = Probation
 		state.relayPending = false
 		state.lastPlaced = state.lastUse
@@ -588,22 +597,9 @@ func (c *Cache) sweepLiveLocked(now time.Time) {
 		if c.liveUntrusted > 0 {
 			c.liveUntrusted--
 		}
-		c.probationOrder = append(c.probationOrder, masterKey)
+		order = append(order, masterKey)
 	}
-	sort.SliceStable(c.probationOrder, func(i, j int) bool {
-		a, aOK := c.untrustedStates[c.probationOrder[i]]
-		b, bOK := c.untrustedStates[c.probationOrder[j]]
-		if !aOK || !bOK {
-			return !aOK && bOK
-		}
-		if a.lastPlaced.Equal(b.lastPlaced) {
-			if a.lastUse.Equal(b.lastUse) {
-				return string(c.probationOrder[i][:]) < string(c.probationOrder[j][:])
-			}
-			return a.lastUse.Before(b.lastUse)
-		}
-		return a.lastPlaced.Before(b.lastPlaced)
-	})
+	c.probationOrder = append(order, remaining...)
 	c.trimProbationLocked()
 }
 
