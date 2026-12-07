@@ -322,6 +322,8 @@ func (ws *WebSocketServer) sendMissingCommand(wsConn *websocketConnection, reque
 }
 
 func (ws *WebSocketServer) sendJSONInvalidRaw(wsConn *websocketConnection, message []byte) {
+	// jsonInvalid echoes the sender's original bytes. Re-encoding a parsed value
+	// would lose whitespace, field order, and duplicate keys.
 	if len(message) > maxWebSocketEchoBytes {
 		end := maxWebSocketEchoBytes
 		for end > 0 && !utf8.RuneStart(message[end]) {

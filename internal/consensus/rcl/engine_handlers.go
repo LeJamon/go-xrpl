@@ -10,8 +10,9 @@ import (
 // OnProposal handles an incoming proposal. originPeer (0 = self) is
 // excluded from the RelayProposal gossip forward.
 func (e *Engine) OnProposal(proposal *consensus.Proposal, originPeer uint64) error {
-	// Verify before taking e.mu: verification is pure, and doing it under the
-	// write lock would serialize gossip-rate verifies behind round driving.
+	// Rippled 3.5.0 trusts cluster peers to check proposal signatures. A peer can
+	// forward another validator's proposal, so we verify the signer's identity here
+	// even for cluster traffic. Doing this outside e.mu keeps round driving unblocked.
 	if err := e.adaptor.VerifyProposal(proposal); err != nil {
 		return fmt.Errorf("%w: %w", consensus.ErrInvalidProposalSignature, err)
 	}

@@ -16764,14 +16764,14 @@
         "Preclaim": [
           {
             "path": "internal/tx/mpt/confidential_key_rotation.go",
-            "line": 196,
+            "line": 197,
             "symbol": "ConfidentialMPTMirrorUpdate.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/mpt/confidential_key_rotation.go",
-            "line": 245,
+            "line": 247,
             "symbol": "ConfidentialMPTMirrorUpdate.Apply"
           }
         ]
@@ -16932,7 +16932,7 @@
         "Apply": [
           {
             "path": "internal/tx/mpt/confidential_key_rotation.go",
-            "line": 179,
+            "line": 180,
             "symbol": "ConfidentialMPTHolderKeyUpdate.Apply"
           }
         ]

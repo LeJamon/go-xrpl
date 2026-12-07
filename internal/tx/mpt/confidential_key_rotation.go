@@ -172,7 +172,8 @@ func (c *ConfidentialMPTHolderKeyUpdate) Preclaim(view tx.ReadOnlyLedgerView, _ 
 	if c.GetFlags()&tfHolderKeyRecovery != 0 && len(token.RecoveryKey) != 0 {
 		return ter.TecNO_PERMISSION
 	}
-	// The release provides no verifier for the holder's key-update proof.
+	// Rippled 3.5.0 accepts holder rotation and recovery without checking the proof.
+	// We reject both until we can verify the proof. The amendment is disabled by default.
 	return ter.TecBAD_PROOF
 }
 
@@ -238,7 +239,8 @@ func (c *ConfidentialMPTMirrorUpdate) Preclaim(view tx.ReadOnlyLedgerView, _ tx.
 			return ter.TecNO_PERMISSION
 		}
 	}
-	// Mirror replacement requires verification of equality with the old balance.
+	// Rippled 3.5.0 also skips the mirror equality proof. We reject replacement
+	// until we can verify that the new ciphertext encrypts the same balance.
 	return ter.TecBAD_PROOF
 }
 
