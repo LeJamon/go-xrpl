@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/drops"
@@ -21,6 +22,8 @@ type engineRoundDriver interface {
 	// StartRound begins a round; proposing enables this node's proposal.
 	StartRound(round RoundID, proposing bool) error
 }
+
+var ErrInvalidProposalSignature = errors.New("invalid proposal signature")
 
 type engineInbound interface {
 	// OnProposal handles an incoming proposal. originPeer is the overlay peer

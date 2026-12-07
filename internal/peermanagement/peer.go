@@ -2016,6 +2016,7 @@ func chargeForReason(reason string) resource.Charge {
 	case "proposal-malformed-sig-size",
 		"proposal-malformed-pubkey-size",
 		"proposal-malformed-pubkey-type",
+		"proposal-invalid-signature",
 		"validation-invalid-signature",
 		"validation-malformed-sig-size":
 		return resource.FeeInvalidSignature()

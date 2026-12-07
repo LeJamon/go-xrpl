@@ -13,7 +13,7 @@ func (e *Engine) OnProposal(proposal *consensus.Proposal, originPeer uint64) err
 	// Verify before taking e.mu: verification is pure, and doing it under the
 	// write lock would serialize gossip-rate verifies behind round driving.
 	if err := e.adaptor.VerifyProposal(proposal); err != nil {
-		return fmt.Errorf("invalid proposal signature: %w", err)
+		return fmt.Errorf("%w: %w", consensus.ErrInvalidProposalSignature, err)
 	}
 
 	e.mu.Lock()

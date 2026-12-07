@@ -243,28 +243,20 @@ func (r *Router) handleProposal(msg *peermanagement.InboundMessage) {
 
 	proposal = proposalFromMessage(proposeSet)
 	r.resolveMasterNodeID(&proposal.NodeID, proposal.SigningPubKey)
-	proposal.OriginCluster = r.isClusterPeer(msg.PeerID)
+	origin, tracking := r.validationPeerContext(msg.PeerID)
+	proposal.OriginCluster = origin.Cluster
 	originPeer := uint64(msg.PeerID)
+	trusted := r.adaptor != nil && r.adaptor.IsTrusted(proposal.NodeID)
 
 	// Operator opt-out ([relay_proposals] = drop_untrusted): shed proposals
 	// signed outside our UNL before duplicate bookkeeping and signature
 	// verification. This keeps the ingress path aligned with rippled's
 	// RELAY_UNTRUSTED_PROPOSALS == -1 behavior.
-	if r.adaptor != nil && r.adaptor.DropUntrustedProposals() && !r.adaptor.IsTrusted(proposal.NodeID) {
+	if r.adaptor != nil && r.adaptor.DropUntrustedProposals() && !trusted {
 		outcome = "untrusted-dropped"
 		return
 	}
 
-	// Check duplicate-status before OnProposal, but do not admit a new hash to
-	// durable suppression until signature verification and engine acceptance.
-	// Hash the DECODED fields via hashProposalSuppression. Hashing
-	// the raw protobuf envelope would desync dedup from peers
-	// that see the same message with different optional-field framing
-	// (e.g., deprecated `hops` included or omitted) — same semantic
-	// proposal, but different byte payload.
-	//
-	// Stash the hash on the Proposal so the downstream relay path
-	// can thread it to Overlay's reverse index without recomputing.
 	suppressionHash, err := hashProposalSuppressionChecked(proposal)
 	if err != nil {
 		outcome = "hash-rejected"
@@ -281,11 +273,15 @@ func (r *Router) handleProposal(msg *peermanagement.InboundMessage) {
 	// Rippled counts a duplicate for reduce-relay only after the first copy
 	// was relayed. Sources received before that point are accumulated and
 	// counted atomically by RelayFromValidator.
-	if r.messageSeen.seenRecently(suppressionHash) {
+	if first, _ := r.messageSeen.observe(suppressionHash); !first {
 		outcome = "duplicate"
 		if r.gossip.MessageRelayedRecently(suppressionHash) {
 			r.gossip.UpdateRelaySlot(proposal.SigningPubKey[:], originPeer, nil)
 		}
+		return
+	}
+	if !trusted && (tracking == peermanagement.PeerTrackingDiverged || (!proposal.OriginCluster && r.isLoadedLocal())) {
+		outcome = "tracking-rejected"
 		return
 	}
 
@@ -295,11 +291,18 @@ func (r *Router) handleProposal(msg *peermanagement.InboundMessage) {
 		engineElapsed = time.Since(engineStarted)
 		outcome = "engine-rejected"
 		r.logger.Debug("engine rejected proposal", "error", err, "peer", msg.PeerID)
+		if !errors.Is(err, consensus.ErrInvalidProposalSignature) {
+			r.messageSeen.allowRetry(suppressionHash)
+		} else if !proposal.OriginCluster {
+			const reason = "proposal-invalid-signature"
+			if !msg.SelectPeerCharge(resource.FeeInvalidSignature(), reason) {
+				r.gossip.IncPeerBadData(uint64(msg.PeerID), reason)
+			}
+		}
 		return
 	}
 	engineElapsed = time.Since(engineStarted)
 	outcome = "accepted"
-	r.messageSeen.observe(suppressionHash)
 }
 
 func (r *Router) handleValidation(msg *peermanagement.InboundMessage) {
@@ -745,30 +748,12 @@ func (r *Router) validationPeerContext(
 			continue
 		}
 		tracking = peer.Tracking
-		origin.Cluster = r.isClusterPeer(peerID)
+		if r.overlay != nil {
+			_, origin.Cluster = r.overlay.Cluster().Member(peer.PublicKeyBytes)
+		}
 		break
 	}
 	return origin, tracking
-}
-
-func (r *Router) isClusterPeer(peerID peermanagement.PeerID) bool {
-	if r == nil || r.overlay == nil || r.overlay.Cluster() == nil {
-		return false
-	}
-	view, ok := r.peerSessions.(interface {
-		Peers() []peermanagement.PeerInfo
-	})
-	if !ok {
-		return false
-	}
-	for _, peer := range view.Peers() {
-		if peer.ID != peerID || len(peer.PublicKeyBytes) == 0 {
-			continue
-		}
-		_, ok := r.overlay.Cluster().Member(peer.PublicKeyBytes)
-		return ok
-	}
-	return false
 }
 
 func (r *Router) isLoadedLocal() bool {
