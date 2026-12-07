@@ -751,8 +751,7 @@ func (o *Overlay) serveDoTransactionsContext(ctx context.Context, peerID PeerID,
 	reply := &message.Transactions{
 		Transactions: make([]message.Transaction, 0, len(req.Objects)),
 	}
-	hashes, valid := uniqueObjectHashes(req.Objects)
-	if !valid {
+	if !validObjectHashes(req.Objects) {
 		o.chargeMalformedTransactionRequest(peerID, "get-objects-txn-hashsize")
 		return
 	}
@@ -760,21 +759,29 @@ func (o *Overlay) serveDoTransactionsContext(ctx context.Context, peerID PeerID,
 	if !exists {
 		return
 	}
-	remaining := softMaxReplyBytes
-	for _, obj := range hashes {
+	seen := make(map[[32]byte]struct{}, len(req.Objects))
+	repeated := false
+	spent := 0
+	for _, obj := range req.Objects {
 		if ctx.Err() != nil {
 			return
 		}
-		if remaining <= 0 {
+		if spent >= softMaxReplyBytes {
 			break
 		}
 		hash := [32]byte(obj.Hash)
+		if _, ok := seen[hash]; ok {
+			repeated = true
+			continue
+		}
+		seen[hash] = struct{}{}
 		record, ok := o.lookupTxRecord(hash)
 		if !ok {
-			o.chargeMalformedTransactionRequest(peerID, "get-objects-txn-missing")
+			peer.Charge(resource.FeeMalformedRequest(), "get-objects-txn-missing")
+			chargeReplyBytes(peer, spent, "TMTransactions reply")
 			return
 		}
-		remaining -= len(record.RawTransaction)
+		spent += len(record.RawTransaction)
 		status := record.Status
 		if status == 0 {
 			status = message.TxStatusCurrent
@@ -787,29 +794,22 @@ func (o *Overlay) serveDoTransactionsContext(ctx context.Context, peerID PeerID,
 			Deferred:         record.Deferred,
 		})
 	}
-	if len(hashes) < len(req.Objects) {
+	if repeated {
 		peer.Charge(resource.FeeUselessData(), "repeated transaction hashes")
 	}
 	if len(reply.Transactions) == 0 {
 		return
 	}
-	encodeAndSendPriority(peer, reply, "TMTransactions reply")
+	sendChargedReply(peer, reply, "TMTransactions reply")
 }
 
-func uniqueObjectHashes(objects []message.IndexedObject) ([]message.IndexedObject, bool) {
-	seen := make(map[[32]byte]struct{}, len(objects))
-	unique := make([]message.IndexedObject, 0, len(objects))
+func validObjectHashes(objects []message.IndexedObject) bool {
 	for _, object := range objects {
 		if len(object.Hash) != 32 {
-			return nil, false
-		}
-		hash := [32]byte(object.Hash)
-		if _, exists := seen[hash]; !exists {
-			seen[hash] = struct{}{}
-			unique = append(unique, object)
+			return false
 		}
 	}
-	return unique, true
+	return true
 }
 
 func (o *Overlay) chargeMalformedTransactionRequest(peerID PeerID, reason string) {
@@ -958,25 +958,31 @@ func (o *Overlay) serveGetObjectsContext(ctx context.Context, peerID PeerID, req
 	if len(req.LedgerHash) != 0 {
 		reply.LedgerHash = append([]byte(nil), req.LedgerHash...)
 	}
-	hashes, valid := uniqueObjectHashes(req.Objects)
-	if !valid {
+	if !validObjectHashes(req.Objects) {
 		peer.Charge(resource.FeeMalformedRequest(), "get object hash size")
 		return
 	}
-	remaining := softMaxReplyBytes
-	for _, obj := range hashes {
+	seen := make(map[[32]byte]struct{}, len(req.Objects))
+	repeated := false
+	spent := 0
+	for _, obj := range req.Objects {
 		if ctx.Err() != nil {
 			return
 		}
-		if remaining <= 0 {
+		if spent >= softMaxReplyBytes {
 			break
 		}
 		hash := [32]byte(obj.Hash)
+		if _, ok := seen[hash]; ok {
+			repeated = true
+			continue
+		}
+		seen[hash] = struct{}{}
 		blob, ok := fetch(hash)
 		if !ok {
 			continue
 		}
-		remaining -= len(blob)
+		spent += len(blob)
 		out := message.IndexedObject{
 			Hash:      append([]byte(nil), obj.Hash...),
 			Data:      blob,
@@ -989,12 +995,12 @@ func (o *Overlay) serveGetObjectsContext(ctx context.Context, peerID PeerID, req
 	// billed per requested object beyond the free tier (misses first) plus
 	// a size-band surcharge, discouraging large speculative requests
 	// (computeGetObjectByHashFee, PeerImp.cpp:2656).
-	if len(hashes) < len(req.Objects) {
+	if repeated {
 		peer.Charge(resource.FeeUselessData(), "repeated object hashes")
 	}
 	peer.Charge(GetObjectByHashFee(len(req.Objects), len(reply.Objects)), "processed get object by hash request")
 
-	encodeAndSendPriority(peer, reply, "TMGetObjectByHash reply")
+	sendChargedReply(peer, reply, "TMGetObjectByHash reply")
 }
 
 // handleTransactionsBatchMessage processes mtTRANSACTIONS (a batched

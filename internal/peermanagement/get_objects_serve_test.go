@@ -40,6 +40,14 @@ func newServeTestPeer(t *testing.T, id PeerID) *Peer {
 	return NewPeer(id, endpoint, true, identity, make(chan Event, 1))
 }
 
+func TestReplyBytesFee(t *testing.T) {
+	for _, tc := range []struct{ size, cost int }{
+		{0, 0}, {1 << 20, 0}, {1<<20 + 1, 1}, {1<<20 + 4096, 1}, {1<<20 + 4097, 2},
+	} {
+		require.Equal(t, tc.cost, resource.ReplyBytesFee(tc.size).Cost(), "reply size %d", tc.size)
+	}
+}
+
 func TestServeReplyBudget(t *testing.T) {
 	budget := serveReplyBudget{remaining: 10}
 	require.True(t, budget.reserve(2, []byte{1, 2, 3}, []byte{4}))
