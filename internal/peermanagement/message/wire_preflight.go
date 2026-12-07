@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/LeJamon/go-xrpl/internal/peermanagement/proto"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
@@ -31,26 +30,23 @@ var (
 type WireLimitReason string
 
 const (
-	WireLimitDepth                 WireLimitReason = "nesting-depth"
-	WireLimitFieldCount            WireLimitReason = "field-count"
-	WireLimitTransactions          WireLimitReason = "transactions"
-	WireLimitGetObjects            WireLimitReason = "get-objects"
-	WireLimitGetObjectTransactions WireLimitReason = "get-object-transactions"
-	WireLimitGetLedger             WireLimitReason = "get-ledger-nodes"
-	WireLimitLedgerData            WireLimitReason = "ledger-data-nodes"
-	WireLimitEndpoints             WireLimitReason = "endpoints"
-	WireLimitValidatorBlobs        WireLimitReason = "validator-blobs"
-	WireLimitValidatorVersion      WireLimitReason = "validator-version"
-	WireLimitProofPath             WireLimitReason = "proof-path"
-	WireLimitEntrySize             WireLimitReason = "entry-size"
+	WireLimitDepth            WireLimitReason = "nesting-depth"
+	WireLimitFieldCount       WireLimitReason = "field-count"
+	WireLimitTransactions     WireLimitReason = "transactions"
+	WireLimitGetObjects       WireLimitReason = "get-objects"
+	WireLimitGetLedger        WireLimitReason = "get-ledger-nodes"
+	WireLimitLedgerData       WireLimitReason = "ledger-data-nodes"
+	WireLimitEndpoints        WireLimitReason = "endpoints"
+	WireLimitValidatorBlobs   WireLimitReason = "validator-blobs"
+	WireLimitValidatorVersion WireLimitReason = "validator-version"
+	WireLimitProofPath        WireLimitReason = "proof-path"
+	WireLimitEntrySize        WireLimitReason = "entry-size"
 )
 
 type WireLimitError struct {
-	Reason                     WireLimitReason
-	Limit                      int
-	Observed                   int
-	GetObjectQuery             bool
-	GetObjectLedgerHashInvalid bool
+	Reason   WireLimitReason
+	Limit    int
+	Observed int
 }
 
 func (e *WireLimitError) Error() string {
@@ -94,14 +90,9 @@ type wireScanState struct {
 	wirePayloadInfo
 	validateRequired bool
 
-	validatorVersion           uint32
-	validatorVersionSet        bool
-	getObjects                 int
-	getObjectTransactions      bool
-	getObjectFetchPack         bool
-	getObjectQuery             bool
-	getObjectLedgerHashInvalid bool
-	getLedgerNodes             int
+	validatorVersion    uint32
+	validatorVersionSet bool
+	getLedgerNodes      int
 }
 
 func Preflight(msgType MessageType, data []byte) error {
@@ -143,12 +134,6 @@ func scanWirePayload(
 	}
 	if consumed != len(data) {
 		return wirePayloadInfo{}, malformedWire(consumed, "unexpected end group")
-	}
-	if msgType == TypeGetObjects && state.getObjects > maxGetObjects {
-		// At this raw wire envelope limit the protobuf has not been decoded yet;
-		// leave subtype and query interpretation to the caller. Rippled charges
-		// the full oversized-query fee for this pre-parse rejection.
-		return wirePayloadInfo{}, wireLimit(WireLimitGetObjects, maxGetObjects, state.getObjects)
 	}
 	if msgType == TypeGetLedger &&
 		state.getLedgerNodes > maxGetLedgerNodes {
@@ -305,32 +290,6 @@ func (s *wireScanState) observeRootField(
 		s.validatorVersion = uint32(value)
 		s.validatorVersionSet = true
 	}
-	if s.msgType == TypeGetObjects && field.Number() == 1 &&
-		field.Kind() == protoreflect.EnumKind && wireType == protowire.VarintType {
-		value, n := protowire.ConsumeVarint(data)
-		if n < 0 {
-			return protowire.ParseError(n)
-		}
-		number := protoreflect.EnumNumber(value)
-		if field.Enum().Values().ByNumber(number) != nil {
-			s.getObjectTransactions = number == protoreflect.EnumNumber(proto.TMGetObjectByHash_otTRANSACTIONS)
-			s.getObjectFetchPack = number == protoreflect.EnumNumber(proto.TMGetObjectByHash_otFETCH_PACK)
-		}
-	}
-	if s.msgType == TypeGetObjects && field.Number() == 2 && field.Kind() == protoreflect.BoolKind && wireType == protowire.VarintType {
-		value, n := protowire.ConsumeVarint(data)
-		if n < 0 {
-			return protowire.ParseError(n)
-		}
-		s.getObjectQuery = value != 0
-	}
-	if s.msgType == TypeGetObjects && field.Number() == 4 && field.Kind() == protoreflect.BytesKind && wireType == protowire.BytesType {
-		value, n := protowire.ConsumeBytes(data)
-		if n < 0 {
-			return protowire.ParseError(n)
-		}
-		s.getObjectLedgerHashInvalid = len(value) != 32
-	}
 	if s.msgType == TypeGetLedger && field.Number() == 5 && wireType == protowire.BytesType {
 		s.getLedgerNodes++
 	}
@@ -338,15 +297,6 @@ func (s *wireScanState) observeRootField(
 		return nil
 	}
 
-	// The GetObjects object count is bounded after the scan so the full raw
-	// wire envelope can be inspected before the caller applies subtype caps.
-	if s.msgType == TypeGetObjects && field.Number() == 6 {
-		s.getObjects++
-		if s.getObjects > maxGetObjects {
-			return wireLimit(WireLimitGetObjects, maxGetObjects, s.getObjects)
-		}
-		return nil
-	}
 	for i, limit := range s.collections {
 		if limit.field != field.Number() {
 			continue

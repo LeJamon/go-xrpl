@@ -564,8 +564,9 @@ var codecs = [...]*msgCodec{
 		},
 	},
 	TypeGetObjects: {
-		maxPayload: MaxMessageSize,
-		newProto:   func() pb.Message { return &proto.TMGetObjectByHash{} },
+		maxPayload:  MaxMessageSize,
+		newProto:    func() pb.Message { return &proto.TMGetObjectByHash{} },
+		collections: []collectionLimit{{6, WireLimitGetObjects, maxGetObjects}},
 		encode: func(msg Message) (pb.Message, error) {
 			m, err := assertMessage[*GetObjectByHash](msg)
 			if err != nil {

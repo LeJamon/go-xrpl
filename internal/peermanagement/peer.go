@@ -1425,22 +1425,12 @@ func (p *Peer) readLoop(ctx context.Context) error {
 				return frameReader.failure(err, now)
 			}
 			p.traffic.AddCount(p.inboundCategory(header.MessageType, payload), true, int(payloadWireSize))
-			if header.MessageType == message.TypeGetObjects && limitErr.GetObjectQuery &&
-				p.SendQueueLen() >= peerSendQueueDropThreshold {
-				p.Charge(resource.FeeTrivialPeer(), header.MessageType.String())
-				releaseRetainedReservation()
-				continue
-			}
 			reason := wirePreflightChargeReason(err)
 			if !p.txReduceRelayNegotiated() {
 				switch {
 				case header.MessageType == message.TypeTransactions &&
 					limitErr.Reason == message.WireLimitTransactions:
 					reason = "transactions-batch-unnegotiated"
-				case header.MessageType == message.TypeGetObjects &&
-					limitErr.Reason == message.WireLimitGetObjectTransactions &&
-					limitErr.GetObjectQuery:
-					reason = "get-objects-txn-unnegotiated"
 				}
 			}
 			p.chargeRejectedFrame(header.MessageType, chargeForReason(reason), reason)
@@ -2098,16 +2088,11 @@ func (p *Peer) chargeRejectedFrame(kind message.MessageType, charge resource.Cha
 func wirePreflightChargeReason(err error) string {
 	var limitErr *message.WireLimitError
 	if errors.As(err, &limitErr) {
-		if limitErr.GetObjectLedgerHashInvalid {
-			return "get-objects-ledgerhash"
-		}
 		switch limitErr.Reason {
 		case message.WireLimitGetObjects:
 			return "get-objects-oversized-wire"
 		case message.WireLimitEndpoints:
 			return "endpoints-too-large"
-		case message.WireLimitGetObjectTransactions:
-			return "get-objects-transactions-oversize"
 		case message.WireLimitTransactions:
 			return "transactions-batch-too-large"
 		case message.WireLimitValidatorBlobs:

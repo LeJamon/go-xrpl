@@ -263,7 +263,7 @@ func TestHandleGetObjectsOversizedPrecedesInvalidLedgerHash(t *testing.T) {
 	o, peer := newFetchPackTestOverlay(t, &fakeFetchPackProvider{})
 	charges := recordPeerCharges(peer)
 	o.onMessageReceived(Event{PeerID: peer.ID(), MessageType: message.TypeGetObjects, Payload: payload})
-	require.Contains(charges.String(), "oversized get object ($99576)")
+	require.Contains(t, charges.String(), "oversized get object ($99576)")
 }
 
 func TestPeerEndpointsOversizeAdmissionCarriesVersionAndLimit(t *testing.T) {
