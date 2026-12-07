@@ -864,6 +864,7 @@ type LedgerSelectionReader interface {
 	GetCurrentLedgerIndex() uint32
 	GetClosedLedgerIndex() uint32
 	GetValidatedLedgerIndex() uint32
+	GetValidatedLedgerAge() time.Duration
 	IsStandalone() bool
 }
 
@@ -1091,6 +1092,11 @@ type LedgerService interface {
 type LedgerViewSource interface {
 	GetLedgerViewBySeq(seq uint32) (LedgerStateView, LedgerReader, error)
 	GetLedgerViewByHash(hash [32]byte) (LedgerStateView, LedgerReader, error)
+}
+
+// ValidatedLedgerViewSource returns the latest validated state, or nil before validation.
+type ValidatedLedgerViewSource interface {
+	GetValidatedLedgerView() LedgerStateReader
 }
 
 // OpenLedgerViewSource provides an immutable snapshot of the current

@@ -11,6 +11,7 @@ import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
+	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
 	"github.com/LeJamon/go-xrpl/keylet"
@@ -27,11 +28,12 @@ var unsupportedAmendmentID = [32]byte{0xAB, 0xCD, 0xEF, 0x01}
 // SLE for Read(keylet.Amendments()); every other operation is a no-op.
 type stubAmendmentsView struct {
 	amendmentsData []byte
+	readErr        error
 }
 
 func (v *stubAmendmentsView) Read(k keylet.Keylet) ([]byte, error) {
 	if k == keylet.Amendments() {
-		return v.amendmentsData, nil
+		return v.amendmentsData, v.readErr
 	}
 	return nil, nil
 }
@@ -117,7 +119,7 @@ func TestServerInfoAmendmentWarnings(t *testing.T) {
 	tbl.DoValidatedLedger(256, nil, map[[32]byte]uint32{unsupportedAmendmentID: majorityClose})
 	expDate, ok := tbl.FirstUnsupportedExpected()
 	require.True(t, ok, "test setup: firstUnsupportedExpected must be set")
-	wantUTC := time.Unix(int64(expDate)+protocol.RippleEpochUnix, 0).UTC().Format("2006-Jan-02 15:04:05 UTC")
+	wantUTC := time.Unix(int64(expDate)+protocol.RippleEpochUnix, 0).UTC().Format("2006-Jan-02 15:04:05.000000000 UTC")
 
 	t.Run("admin sees unsupported-majority (1001) with rippled date format", func(t *testing.T) {
 		mock := &mockServerInfoWarnings{mockLedgerServiceServerInfo: newMockLedgerServiceServerInfo(), table: tbl}
@@ -176,11 +178,19 @@ func TestServerInfoAmendmentWarnings(t *testing.T) {
 // the per-amendment `majority` field end-to-end.
 type mockFeatureLedger struct {
 	*mockLedgerService
-	view *stubAmendmentsView
+	view   *stubAmendmentsView
+	closed *stubAmendmentsView
 }
 
 func (m *mockFeatureLedger) GetClosedLedgerView() (types.LedgerStateView, error) {
-	return m.view, nil
+	return m.closed, nil
+}
+
+func (m *mockFeatureLedger) GetValidatedLedgerView() types.LedgerStateReader {
+	if m.view == nil {
+		return nil
+	}
+	return m.view
 }
 
 // TestFeatureMajorityFieldEndToEnd drives FeatureMethod.Handle against a ledger
@@ -212,6 +222,22 @@ func TestFeatureMajorityFieldEndToEnd(t *testing.T) {
 
 	didHex := strings.ToUpper(hex.EncodeToString(did.ID[:]))
 
+	t.Run("validated ledger read and decode errors", func(t *testing.T) {
+		for _, view := range []*stubAmendmentsView{
+			{readErr: context.Canceled},
+			{amendmentsData: []byte{0xff}},
+		} {
+			ledger := &mockFeatureLedger{mockLedgerService: newMockLedgerService(), view: view}
+			c := *ctx
+			c.Services = newTestServices(ledger)
+			result, rpcErr := method.Handle(&c, json.RawMessage(`{"feature":"DID"}`))
+			require.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			require.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
+			require.True(t, rpcErr.IsHandlerException())
+		}
+	})
+
 	t.Run("single feature lookup surfaces majority close time", func(t *testing.T) {
 		params, _ := json.Marshal(map[string]any{"feature": "DID"})
 		result, rpcErr := method.Handle(ctx, params)
@@ -219,8 +245,8 @@ func TestFeatureMajorityFieldEndToEnd(t *testing.T) {
 
 		resp := marshalToMap(t, result)
 		feature := resp[didHex].(map[string]any)
-		require.Contains(t, feature, "majority", "amendment in majority must report majority")
-		assert.Equal(t, float64(majorityClose), feature["majority"])
+		assert.NotContains(t, feature, "majority")
+		assert.Equal(t, float64(majorityClose), resp["majority"])
 		assert.Equal(t, false, feature["enabled"], "DID is not in the enabled set")
 	})
 
@@ -236,7 +262,7 @@ func TestFeatureMajorityFieldEndToEnd(t *testing.T) {
 
 		// A different, not-in-majority amendment must omit the field entirely.
 		var other *amendment.Feature
-		for _, f := range amendment.AllFeatures() {
+		for _, f := range amendment.SupportedFeatures() {
 			if f.ID != did.ID {
 				other = f
 				break
@@ -246,6 +272,42 @@ func TestFeatureMajorityFieldEndToEnd(t *testing.T) {
 		otherHex := strings.ToUpper(hex.EncodeToString(other.ID[:]))
 		assert.NotContains(t, features[otherHex].(map[string]any), "majority",
 			"amendment not in majority must omit majority")
+	})
+
+	t.Run("a closed ledger ahead of validation cannot supply majority", func(t *testing.T) {
+		closed := *mock.mockLedgerService
+		closed.closedLedgerIndex++
+		c := *ctx
+		c.Services = newTestServices(&mockFeatureLedger{mockLedgerService: &closed, closed: mock.view})
+		result, rpcErr := method.Handle(&c, json.RawMessage(`{"feature":"DID"}`))
+		require.Nil(t, rpcErr)
+		require.NotContains(t, marshalToMap(t, result), "majority")
+	})
+
+	t.Run("unknown majority is list-only", func(t *testing.T) {
+		unknown := [32]byte{0x91, 0x92, 0x93, 0x94}
+		const unknownClose uint32 = 710_000_000
+		unknownData, err := pseudo.SerializeAmendmentsSLE(&pseudo.AmendmentsSLE{
+			Majorities: []pseudo.MajorityEntry{{Amendment: unknown, CloseTime: unknownClose}},
+		})
+		require.NoError(t, err)
+		unknownMock := &mockFeatureLedger{
+			mockLedgerService: newMockLedgerService(),
+			view:              &stubAmendmentsView{amendmentsData: unknownData},
+		}
+		unknownCtx := *ctx
+		unknownCtx.Services = types.NewTestServiceGraph(&types.ServiceContainer{Ledger: unknownMock})
+		unknownHex := strings.ToUpper(hex.EncodeToString(unknown[:]))
+
+		result, rpcErr := method.Handle(&unknownCtx, nil)
+		require.Nil(t, rpcErr)
+		features := marshalToMap(t, result)["features"].(map[string]any)
+		assert.Equal(t, map[string]any{"majority": float64(unknownClose)}, features[unknownHex])
+
+		result, rpcErr = method.Handle(&unknownCtx, mapRaw(t, map[string]any{"feature": unknownHex}))
+		assert.Nil(t, result)
+		require.NotNil(t, rpcErr)
+		assert.Equal(t, rpcerrors.RpcBAD_FEATURE, rpcErr.Code)
 	})
 }
 

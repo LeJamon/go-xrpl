@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"time"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/codec/addresscodec"
@@ -131,6 +132,14 @@ func (a *ledgerAdapter) GetValidatedLedgerIndex() uint32 {
 	return ledgerSeq(a.env.LastClosedLedger())
 }
 
+func (a *ledgerAdapter) GetValidatedLedgerAge() time.Duration {
+	if !a.haveValidated() {
+		return 14 * 24 * time.Hour
+	}
+	seconds := a.env.Now().Unix() - a.env.LastClosedLedger().CloseTime().Unix()
+	return time.Duration(max(seconds, 0)) * time.Second
+}
+
 func (a *ledgerAdapter) AcceptLedger(ctx context.Context) (uint32, error) {
 	a.env.Close()
 	a.recordClosedLedger()
@@ -146,7 +155,7 @@ func (a *ledgerAdapter) GetLedgerBySequence(seq uint32) (types.LedgerReader, err
 	if open := a.env.Ledger(); open != nil && open.Sequence() == seq {
 		return &ledgerReaderAdapter{l: open}, nil
 	}
-	return nil, fmt.Errorf("rpcenv: ledger %d not available", seq)
+	return nil, fmt.Errorf("%w: sequence %d", svcerr.ErrLedgerNotFound, seq)
 }
 
 func (a *ledgerAdapter) GetLedgerByHash(hash [32]byte) (types.LedgerReader, error) {
@@ -158,7 +167,7 @@ func (a *ledgerAdapter) GetLedgerByHash(hash [32]byte) (types.LedgerReader, erro
 	if open := a.env.Ledger(); open != nil && open.Hash() == hash {
 		return &ledgerReaderAdapter{l: open}, nil
 	}
-	return nil, fmt.Errorf("rpcenv: ledger %x not available", hash)
+	return nil, fmt.Errorf("%w: hash %x", svcerr.ErrLedgerNotFound, hash)
 }
 
 func (a *ledgerAdapter) GetServerInfo() types.LedgerServerInfo {
@@ -248,6 +257,13 @@ func (a *ledgerAdapter) GetClosedLedgerView() (types.LedgerStateView, error) {
 		return nil, fmt.Errorf("rpcenv: no closed ledger — call env.Close() first")
 	}
 	return closed, nil
+}
+
+func (a *ledgerAdapter) GetValidatedLedgerView() types.LedgerStateReader {
+	if a.haveValidated() {
+		return a.env.LastClosedLedger()
+	}
+	return nil
 }
 
 func (a *ledgerAdapter) GetLedgerViewBySeq(seq uint32) (types.LedgerStateView, types.LedgerReader, error) {
@@ -421,7 +437,27 @@ func (a *ledgerAdapter) getAccountTransactions(ctx context.Context, account stri
 		Validated: true,
 	}
 	transactions := make([]types.AccountTransaction, 0)
-	for sequence := minSequence; sequence <= maxSequence; sequence++ {
+	scanMinSequence, scanMaxSequence := minSequence, maxSequence
+	if marker != nil {
+		// Match rippled's continuation UNION by scanning only the marker ledger
+		// and the direction-specific continuation window. The marker ledger is
+		// retained even when the caller changes the range between pages.
+		if marker.LedgerSeq == 0 || marker.LedgerSeq > closed.Sequence() {
+			return result, nil
+		}
+		if forward {
+			scanMinSequence = marker.LedgerSeq
+			if scanMaxSequence < scanMinSequence {
+				scanMaxSequence = scanMinSequence
+			}
+		} else {
+			scanMaxSequence = marker.LedgerSeq
+			if scanMinSequence > scanMaxSequence {
+				scanMinSequence = scanMaxSequence
+			}
+		}
+	}
+	for sequence := scanMinSequence; sequence <= scanMaxSequence; sequence++ {
 		closed := a.closedLedger(sequence)
 		if closed == nil {
 			continue
@@ -459,7 +495,7 @@ func (a *ledgerAdapter) getAccountTransactions(ctx context.Context, account stri
 		if iterationErr != nil {
 			return nil, iterationErr
 		}
-		if sequence == maxSequence {
+		if sequence == scanMaxSequence {
 			break
 		}
 	}
@@ -482,26 +518,23 @@ func (a *ledgerAdapter) getAccountTransactions(ctx context.Context, account stri
 		for i := range transactions {
 			if transactions[i].LedgerIndex == marker.LedgerSeq && transactions[i].TxnSeq == marker.TxnSeq {
 				start = i
-				if delegate == nil {
-					start++
-				}
 				found = true
 				break
 			}
 		}
 		if !found {
-			return nil, errors.New("rpcenv: account_tx marker not found")
+			return result, nil
 		}
 	}
 	if delegate != nil {
 		return filterRPCEnvAccountTransactions(account, accountID, result, transactions[start:], limit, marker, delegate)
 	}
 
-	end := min(start+int(limit), len(transactions))
+	end := start + int(min(int64(len(transactions)-start), int64(limit)))
 	result.Transactions = transactions[start:end]
-	if end < len(transactions) && end > start {
-		last := transactions[end-1]
-		result.Marker = &types.AccountTxMarker{LedgerSeq: last.LedgerIndex, TxnSeq: last.TxnSeq}
+	if end < len(transactions) {
+		next := transactions[end]
+		result.Marker = &types.AccountTxMarker{LedgerSeq: next.LedgerIndex, TxnSeq: next.TxnSeq}
 	}
 	return result, nil
 }
@@ -521,7 +554,7 @@ func filterRPCEnvAccountTransactions(account string, accountID relationaldb.Acco
 		filter.Counterparty = &counterparty
 	}
 
-	scanEnd := min(int(limit)+1, len(transactions))
+	scanEnd := min(int64(limit)+1, int64(len(transactions)))
 	scanned := make([]relationaldb.TransactionInfo, scanEnd)
 	for index, transaction := range transactions[:scanEnd] {
 		scanned[index] = relationaldb.TransactionInfo{

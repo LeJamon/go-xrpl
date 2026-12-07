@@ -183,20 +183,26 @@ func (a *Adaptor) runAmendmentVote(
 	votes := make(map[amendmentvote.Amendment]int, len(rawVotes))
 	maps.Copy(votes, rawVotes)
 
-	stances := a.currentAmendmentStances()
-
-	// Restrict the vote walk to amendments this server supports,
-	// mirroring rippled's doVoting over amendmentMap_, which is seeded
-	// from the supported (Supported::yes) set only. Two divergences this
-	// closes: an amendment recorded only in the parent ledger's
-	// sfMajorities but unknown to this binary (a newer protocol
-	// amendment), and a compile-time-known but unsupported amendment —
-	// either would otherwise wrongly emit a LostMajority pseudo-tx,
-	// forking the flag-ledger tx set from the rest of the network.
-	supported := amendment.SupportedFeatures()
-	known := make(map[amendmentvote.Amendment]bool, len(supported))
-	for _, f := range supported {
-		known[f.ID] = true
+	table := a.amendmentTable
+	if table != nil {
+		table = table.Clone()
+	}
+	features := table.Features()
+	stances := a.amendmentStances
+	if table != nil {
+		stances = make(map[amendmentvote.Amendment]amendmentvote.Stance, len(features))
+		for _, f := range features {
+			switch {
+			case f.Vote == amendment.VoteObsolete:
+				stances[f.ID] = amendmentvote.VoteObsolete
+			case table.IsUpVoted(f.ID), f.Vote == amendment.VoteDefaultYes && !f.Retired && !table.IsVetoed(f.ID):
+				stances[f.ID] = amendmentvote.VoteUp
+			}
+		}
+	}
+	known := make(map[amendmentvote.Amendment]bool, len(features))
+	for _, feature := range features {
+		known[feature.ID] = true
 	}
 
 	// Stash this round's tallies for `feature` RPC introspection.

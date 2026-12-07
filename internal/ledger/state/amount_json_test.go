@@ -145,6 +145,29 @@ func TestAmountFromJSON_IOU(t *testing.T) {
 	}
 }
 
+func TestAmountFromJSONTruncatesEmbeddedNUL(t *testing.T) {
+	inputs := []string{
+		`{"currency":"USD\u0000suffix","issuer":"` + testIssuer + `\u0000suffix","value":"1\u0000suffix"}`,
+		`["1\u0000suffix","USD\u0000suffix","` + testIssuer + `\u0000suffix"]`,
+	}
+	for _, input := range inputs {
+		t.Run(input, func(t *testing.T) {
+			amount, err := AmountFromJSON(json.RawMessage(input))
+			if err != nil {
+				t.Fatalf("AmountFromJSON(%s): %v", input, err)
+			}
+			if amount.IsNative() || amount.Currency != "USD" || amount.Issuer != testIssuer || amount.Value() != "1" {
+				t.Fatalf("AmountFromJSON(%s) = %+v, want USD/%s/1", input, amount, testIssuer)
+			}
+		})
+	}
+
+	native, err := AmountFromJSON(json.RawMessage(`"1\u0000suffix"`))
+	if err != nil || !native.IsNative() || native.Value() != "1" {
+		t.Fatalf("AmountFromJSON(top-level string) = %+v, err %v, want native 1", native, err)
+	}
+}
+
 func TestAmountFromJSON_ZeroIssuer(t *testing.T) {
 	amount, err := AmountFromJSON(json.RawMessage(iouJSON("5", "USD", "0")))
 	if err != nil || amount.Issuer != EncodeAccountIDSafe([20]byte{}) {

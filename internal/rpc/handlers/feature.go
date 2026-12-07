@@ -2,16 +2,14 @@ package handlers
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
-	"strings"
-
-	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
 	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // FeatureMethod handles the feature RPC method.
@@ -31,76 +29,86 @@ type amendmentVoteController interface {
 }
 
 func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
-	var request struct {
-		Feature requestField[string] `json:"feature"`
-		Vetoed  jsonCppBoolField     `json:"vetoed"`
-	}
-	if rpcErr := decodeRequestObject(params, &request); rpcErr != nil {
+	var fields map[string]json.RawMessage
+	if rpcErr := decodeRequestObject(params, &fields); rpcErr != nil {
 		return nil, rpcErr
 	}
+	rawFeature, hasFeature := fields["feature"]
+	name, isString := strictJsonCppString(rawFeature)
+	if hasFeature && !isString {
+		return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+	}
 
-	enabledSet, majorities := m.getAmendmentState(ctx.Services)
+	enabledSet, majorities, err := m.getAmendmentState(ctx.Services)
+	if err != nil {
+		logRpcError("feature: reading validated amendments failed", err)
+		return nil, rpcerrors.RpcErrorHandlerException()
+	}
 	ctrl := amendmentController(ctx.Services)
 	var tbl *amendment.Table
 	if ctrl != nil {
 		tbl = ctrl.Table()
 	}
+	isAdmin := ctx.Role.IsAdmin()
+	var id [32]byte
+	if hasFeature {
+		if f := tbl.FeatureByName(name); f != nil {
+			id = f.ID
+		}
+		if id == ([32]byte{}) {
+			var ok bool
+			if id, ok = parseUint256Hex(name); !ok {
+				return nil, rpcerrors.RpcErrorBadFeature("Feature unknown or invalid.")
+			}
+		}
+		if veto, ok := fields["vetoed"]; ok {
+			if !isAdmin {
+				return nil, rpcerrors.RpcErrorNoPermission("feature")
+			}
+			if ctrl == nil || tbl == nil {
+				return nil, rpcerrors.RpcErrorNotSupported("amendment voting is not available on this server")
+			}
+			if err := ctrl.SetAmendmentVote(ctx.Context, id, jsonCppBoolRaw(veto)); err != nil {
+				logRpcError("feature: recording amendment vote failed", err)
+				return nil, rpcerrors.RpcErrorHandlerException()
+			}
+		}
+	}
+
 	var lastVote *amendment.LastVote
 	if tbl != nil {
-		lastVote = tbl.LastVote()
+		tbl = tbl.Clone()
+		if isAdmin {
+			lastVote = tbl.LastVote()
+		}
 	}
-
-	if !request.Feature.present {
-		allFeatures := amendment.AllFeatures()
+	if !hasFeature {
+		allFeatures := tbl.Features()
 		features := make(map[string]any, len(allFeatures))
 		for _, f := range allFeatures {
-			hexID := strings.ToUpper(hex.EncodeToString(f.ID[:]))
-			features[hexID] = buildFeatureInfo(f, enabledSet, majorities, tbl, lastVote, ctx.Role.IsAdmin())
+			features[protocol.Hash256Hex(f.ID)] = buildFeatureInfo(f, enabledSet, tbl, lastVote, isAdmin)
 		}
-		return map[string]any{
-			"features": features,
-		}, nil
+		for id, closeTime := range majorities {
+			hexID := protocol.Hash256Hex(id)
+			entry, _ := features[hexID].(map[string]any)
+			if entry == nil {
+				entry = make(map[string]any)
+				features[hexID] = entry
+			}
+			entry["majority"] = closeTime
+		}
+		return map[string]any{"features": features}, nil
 	}
 
-	f := resolveFeature(request.Feature.value)
+	f := tbl.FeatureByID(id)
 	if f == nil {
-		return nil, rpcerrors.RpcErrorBadFeature("Feature not found: " + request.Feature.value)
+		return nil, rpcerrors.RpcErrorBadFeature("Feature unknown or invalid.")
 	}
-
-	// Admin vote mutation: set or clear a veto on a specific amendment.
-	if request.Vetoed.present {
-		if !ctx.Role.IsAdmin() {
-			return nil, rpcerrors.RpcErrorNoPermission("feature")
-		}
-		if ctrl == nil || tbl == nil {
-			return nil, rpcerrors.RpcErrorNotSupported("amendment voting is not available on this server")
-		}
-		if err := ctrl.SetAmendmentVote(ctx.Context, f.ID, request.Vetoed.value); err != nil {
-			return nil, rpcInternalError("feature: recording amendment vote failed", err)
-		}
-		hexID := strings.ToUpper(hex.EncodeToString(f.ID[:]))
-		return map[string]any{
-			hexID: buildFeatureInfo(f, enabledSet, majorities, tbl, lastVote, ctx.Role.IsAdmin()),
-		}, nil
+	reply := map[string]any{protocol.Hash256Hex(id): buildFeatureInfo(f, enabledSet, tbl, lastVote, isAdmin)}
+	if closeTime, ok := majorities[id]; ok {
+		reply["majority"] = closeTime
 	}
-
-	hexID := strings.ToUpper(hex.EncodeToString(f.ID[:]))
-	return map[string]any{
-		hexID: buildFeatureInfo(f, enabledSet, majorities, tbl, lastVote, ctx.Role.IsAdmin()),
-	}, nil
-}
-
-// resolveFeature looks up an amendment by registry name or 64-char hex ID.
-func resolveFeature(feature string) *amendment.Feature {
-	if f := amendment.FeatureByName(feature); f != nil {
-		return f
-	}
-	if idBytes, err := hex.DecodeString(feature); err == nil && len(idBytes) == 32 {
-		var id [32]byte
-		copy(id[:], idBytes)
-		return amendment.FeatureByID(id)
-	}
-	return nil
+	return reply, nil
 }
 
 // amendmentController returns the live amendment-vote controller if the wired
@@ -115,29 +123,23 @@ func amendmentController(services *types.ServiceGraph) amendmentVoteController {
 	return nil
 }
 
-// getAmendmentState reads the Amendments SLE from the closed ledger and returns
-// the set of amendment hashes enabled on-ledger together with the majority map
-// (amendment hash → close time at which it reached majority, XRPL epoch seconds).
-// Both are nil if the ledger is unavailable, meaning the caller should fall back
-// to deriving enabled status from the registry defaults.
-func (m *FeatureMethod) getAmendmentState(services *types.ServiceGraph) (enabled map[[32]byte]bool, majorities map[[32]byte]uint32) {
-	if services == nil || services.Ledger() == nil {
-		return nil, nil
+func (m *FeatureMethod) getAmendmentState(services *types.ServiceGraph) (enabled map[[32]byte]bool, majorities map[[32]byte]uint32, err error) {
+	source, ok := services.Ledger().(types.ValidatedLedgerViewSource)
+	if !ok {
+		return nil, nil, nil
 	}
-
-	view, err := services.ClosedLedgerState()
-	if err != nil || view == nil {
-		return nil, nil
+	view := source.GetValidatedLedgerView()
+	if view == nil {
+		return nil, nil, nil
 	}
-
 	data, err := view.Read(keylet.Amendments())
-	if err != nil {
-		return nil, nil
+	if err != nil || len(data) == 0 {
+		return nil, nil, err
 	}
 
 	sle, err := pseudo.ParseAmendmentsSLE(data)
-	if err != nil || sle == nil {
-		return nil, nil
+	if err != nil {
+		return nil, nil, err
 	}
 
 	enabled = make(map[[32]byte]bool, len(sle.Amendments))
@@ -148,26 +150,14 @@ func (m *FeatureMethod) getAmendmentState(services *types.ServiceGraph) (enabled
 	for _, mj := range sle.Majorities {
 		majorities[mj.Amendment] = mj.CloseTime
 	}
-	return enabled, majorities
+	return enabled, majorities, nil
 }
 
-// buildFeatureInfo constructs the response map for a single amendment feature.
-// `enabledSet` (nil ⇒ fall back to registry defaults) gives the on-ledger enabled
-// status; `majorities` (amendment hash → majority close time) yields the `majority`
-// field for amendments holding ledger majority; `tbl` (nil ⇒ registry defaults)
-// provides operator veto/upvote overrides; when admin and the amendment is not yet
-// enabled, `lastVote` supplies the vote tallies. Field emission mirrors rippled
-// AmendmentTableImpl::injectJson + doFeature: `name`/`enabled`/`supported` always;
-// `vetoed` and `count`/`validations`/`threshold` only for an admin viewing a
-// not-yet-enabled amendment; `majority` whenever the amendment is in the majority set.
-func buildFeatureInfo(f *amendment.Feature, enabledSet map[[32]byte]bool, majorities map[[32]byte]uint32, tbl *amendment.Table, lastVote *amendment.LastVote, isAdmin bool) map[string]any {
+func buildFeatureInfo(f *amendment.Feature, enabledSet map[[32]byte]bool, tbl *amendment.Table, lastVote *amendment.LastVote, isAdmin bool) map[string]any {
 	supported := f.Supported == amendment.SupportedYes
-
-	var enabled bool
-	if enabledSet != nil {
-		enabled = enabledSet[f.ID]
-	} else {
-		enabled = supported && f.Vote == amendment.VoteDefaultYes
+	enabled := enabledSet[f.ID]
+	if tbl != nil {
+		enabled = tbl.IsEnabled(f.ID)
 	}
 
 	info := map[string]any{
@@ -180,13 +170,7 @@ func buildFeatureInfo(f *amendment.Feature, enabledSet map[[32]byte]bool, majori
 
 	// `vetoed` is admin-only and only for amendments not yet enabled.
 	if !enabled && isAdmin {
-		info["vetoed"] = featureVetoed(f, tbl, supported)
-	}
-
-	// `majority` is the close time at which the amendment reached majority,
-	// present only for amendments currently in the ledger's sfMajorities set.
-	if ct, ok := majorities[f.ID]; ok {
-		info["majority"] = ct
+		info["vetoed"] = featureVetoed(f, tbl)
 	}
 
 	// Admin-only vote tallies for amendments not yet enabled.
@@ -203,7 +187,7 @@ func buildFeatureInfo(f *amendment.Feature, enabledSet map[[32]byte]bool, majori
 
 // featureVetoed reports an amendment's veto status: "Obsolete", or a bool. The
 // operator table (when present) takes precedence over the registry default.
-func featureVetoed(f *amendment.Feature, tbl *amendment.Table, supported bool) any {
+func featureVetoed(f *amendment.Feature, tbl *amendment.Table) any {
 	if f.Vote == amendment.VoteObsolete {
 		return "Obsolete"
 	}
@@ -215,5 +199,5 @@ func featureVetoed(f *amendment.Feature, tbl *amendment.Table, supported bool) a
 			return false
 		}
 	}
-	return f.Vote == amendment.VoteDefaultNo && supported
+	return f.Vote == amendment.VoteDefaultNo
 }

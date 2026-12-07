@@ -101,7 +101,11 @@ func parseBookRequest(request types.BookRequest, includeTaker bool) (book, *rpce
 	if includeTaker {
 		if wireDecoded && wire.Taker != nil {
 			var taker string
-			if json.Unmarshal(wire.Taker, &taker) != nil || taker == "" || !isValidXRPLAddress(taker) {
+			if json.Unmarshal(wire.Taker, &taker) != nil {
+				return book{}, rpcerrors.RpcErrorActMalformed("Account malformed.")
+			}
+			taker, _, _ = strings.Cut(taker, "\x00")
+			if taker == "" || !isValidXRPLAddress(taker) {
 				return book{}, rpcerrors.RpcErrorActMalformed("Account malformed.")
 			}
 		} else if request.Taker != "" && !isValidXRPLAddress(request.Taker) {
@@ -112,7 +116,11 @@ func parseBookRequest(request types.BookRequest, includeTaker bool) (book, *rpce
 	canonicalBook := book{takerPays: pays, takerGets: gets}
 	if wireDecoded && wire.Domain != nil {
 		var domain string
-		if json.Unmarshal(wire.Domain, &domain) != nil || domain == "" || !parseDomain(domain, &canonicalBook.domain) {
+		if json.Unmarshal(wire.Domain, &domain) != nil {
+			return book{}, rpcerrors.RpcErrorDomainMalformed("")
+		}
+		domain, _, _ = strings.Cut(domain, "\x00")
+		if domain == "" || !parseDomain(domain, &canonicalBook.domain) {
 			return book{}, rpcerrors.RpcErrorDomainMalformed("")
 		}
 		canonicalBook.domainPresent = true
@@ -163,7 +171,8 @@ func parseAsset(raw json.RawMessage, isPays bool) (asset, *rpcerrors.RpcError) {
 			if json.Unmarshal(rawIssuer, &issuer) != nil {
 				return asset{}, issuerErr()
 			}
-			issuerID, ok := parseIssuer(issuer)
+			issuer, _, _ = strings.Cut(issuer, "\x00")
+			issuerID, ok := types.ParseIssuer(issuer)
 			if !ok {
 				return asset{}, issuerErr()
 			}
@@ -208,6 +217,7 @@ func jsonStringLike(raw json.RawMessage) (string, bool) {
 	case nil:
 		return "", true
 	case string:
+		v, _, _ = strings.Cut(v, "\x00")
 		return v, true
 	case bool:
 		return strconv.FormatBool(v), true
@@ -235,23 +245,6 @@ func jsonStringLike(raw json.RawMessage) (string, bool) {
 	default:
 		return "", false
 	}
-}
-
-func parseIssuer(value string) ([20]byte, bool) {
-	var issuer [20]byte
-	if value == "0" {
-		return issuer, true
-	}
-	if decoded, err := hex.DecodeString(value); err == nil && len(decoded) == len(issuer) {
-		copy(issuer[:], decoded)
-		return issuer, true
-	}
-	_, decoded, err := addresscodec.DecodeClassicAddressToAccountID(value)
-	if err != nil {
-		return [20]byte{}, false
-	}
-	copy(issuer[:], decoded)
-	return issuer, true
 }
 
 func parseDomain(value string, domain *[32]byte) bool {
@@ -310,7 +303,7 @@ func assetFromSpec(spec types.CurrencySpec) (asset, bool) {
 	}
 	canonicalAsset := asset{kind: assetIssue, currency: keylet.CurrencyBytes(currency)}
 	if spec.Issuer != "" {
-		issuer, ok := parseIssuer(spec.Issuer)
+		issuer, ok := types.ParseIssuer(spec.Issuer)
 		if !ok {
 			return asset{}, false
 		}

@@ -16,13 +16,15 @@ func BuildAccountTxPage(opName string, options AccountTxPageOptions, scanned []T
 	}
 
 	if options.Delegate == nil {
+		// rippled accountTxPage (Node.cpp:1109-1238): the marker names the
+		// first row of the next page.
+		if options.Marker != nil && (len(scanned) == 0 || !isAccountTxMarkerRow(scanned[0], *options.Marker)) {
+			return result, nil
+		}
 		result.Transactions = scanned
 		if uint64(len(scanned)) > uint64(options.Limit) {
 			result.Transactions = scanned[:options.Limit]
-			if len(result.Transactions) > 0 {
-				last := result.Transactions[len(result.Transactions)-1]
-				result.Marker = accountTxMarker(last)
-			}
+			result.Marker = accountTxMarker(scanned[options.Limit])
 		}
 		return result, nil
 	}
@@ -32,7 +34,7 @@ func BuildAccountTxPage(opName string, options AccountTxPageOptions, scanned []T
 	if options.Marker != nil {
 		markerIndex := -1
 		for index, transaction := range scanned {
-			if transaction.LedgerSeq == options.Marker.LedgerSeq && transaction.TxnSeq == options.Marker.TxnSeq {
+			if isAccountTxMarkerRow(transaction, *options.Marker) {
 				markerIndex = index
 				break
 			}
@@ -43,7 +45,7 @@ func BuildAccountTxPage(opName string, options AccountTxPageOptions, scanned []T
 		scanned = scanned[markerIndex+1:]
 	}
 
-	result.Transactions = make([]TransactionInfo, 0, min(len(scanned), int(options.Limit)))
+	result.Transactions = make([]TransactionInfo, 0, min(int64(len(scanned)), int64(options.Limit)))
 	var lastEmitted *AccountTxMarker
 	for _, transaction := range scanned {
 		matches, err := matchesAccountTxDelegate(transaction.RawTxn, options.Account, *options.Delegate)
@@ -65,6 +67,10 @@ func BuildAccountTxPage(opName string, options AccountTxPageOptions, scanned []T
 		result.Marker = lastScanned
 	}
 	return result, nil
+}
+
+func isAccountTxMarkerRow(transaction TransactionInfo, marker AccountTxMarker) bool {
+	return transaction.LedgerSeq == marker.LedgerSeq && transaction.TxnSeq == marker.TxnSeq
 }
 
 func accountTxMarker(transaction TransactionInfo) *AccountTxMarker {
