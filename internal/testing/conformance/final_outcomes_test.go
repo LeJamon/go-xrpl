@@ -19,9 +19,17 @@ func TestFinalOutcomeRegressionSnapshots(t *testing.T) {
 		"permissioned-domain-ticket-prefx.fixture.json":        "2548fb94d0d667c6928877fe5176b3ce824b803315e756769ab4445d70ba7b03",
 		"permissioned-domain-ticket-second-prefx.fixture.json": "3d56d726578a6caf91f6e8c88f80a022590e3e5ba354b16f46357e7c923cc394",
 	}
+	dir := filepath.Join(conformanceRepositoryRoot(), rippled.Pin.FinalOutcomes)
+	paths, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != len(cases) {
+		t.Fatalf("found %d final-outcome fixtures, want %d", len(paths), len(cases))
+	}
 	for name, digest := range cases {
 		t.Run(name, func(t *testing.T) {
-			data, err := os.ReadFile(filepath.Join(conformanceRepositoryRoot(), rippled.Pin.FinalOutcomes, name))
+			data, err := os.ReadFile(filepath.Join(dir, name))
 			if err != nil {
 				t.Fatal(err)
 			}

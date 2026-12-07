@@ -391,6 +391,9 @@ def verify_config(config: Path) -> dict:
         "network_id": 0,
         "apply_flags": 0,
         "skip_signature_verification": False,
+        "signature_policy": "real canonical signatures with Application::checkSigs(true)",
+        "snapshot_policy": "raw ledger header, effective rule IDs, fee schedule, raw SLE bytes, raw transaction and metadata bytes",
+        "submit_policy": "open_ledger boundary, engine_result token and numeric TER, applied/queued flags, uint64 fee, complete current open-ledger SLE bytes",
         "txq_config": expected_txq,
         "fees": {
             "reference_fee_drops": 10,
@@ -968,10 +971,8 @@ def main() -> None:
     config = Path(__file__).with_name("strict-corpus-config.json").resolve()
     repository = Path(__file__).resolve().parents[2]
     recorder_git = recorder_source_git_identity(repository)
-    strict_inventory = None
     if args.record:
         require_clean_recorder_inputs(recorder_git)
-        strict_inventory = STRICT_FIXTURE_INVENTORY
     if not oracle.is_dir() or not recorder_source.is_file():
         raise SystemExit("exact oracle checkout and recorder source are required")
     oracle_identity = check_oracle(oracle)
@@ -1048,7 +1049,6 @@ def main() -> None:
             Path(recording),
             args.fixture_dir,
             args.final_outcomes_dir,
-            strict_inventory=strict_inventory,
             require_final_outcomes=True,
         )
     print(f"recorded {strict_count} strict fixtures")
