@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/subscription"
@@ -29,6 +30,52 @@ type blockingWriteConn struct {
 	closed       chan struct{}
 	startOnce    sync.Once
 	closeOnce    sync.Once
+}
+
+func TestMalformedMessageDropDrainsReplyBeforeClose(t *testing.T) {
+	manager := resource.NewManager(nil, nil)
+	ws := NewWebSocketServer(WebSocketServerOptions{Timeout: time.Second, ResourceManager: manager})
+	_, adminNet, err := net.ParseCIDR("10.0.0.0/8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := &PortContext{AdminNets: []net.IPNet{*adminNet}}
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws.ServeHTTP(w, r.WithContext(WithPortContext(r.Context(), port)))
+	}))
+	defer httpSrv.Close()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = ws.Close(ctx)
+	}()
+
+	client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(httpSrv.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer client.Close()
+
+	pushOverDropThreshold(t, manager, "127.0.0.1")
+	if err := client.WriteMessage(websocket.TextMessage, []byte("   {")); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	messageType, body, err := client.ReadMessage()
+	if err != nil {
+		t.Fatalf("read malformed reply: %v", err)
+	}
+	if messageType != websocket.TextMessage || string(body) != `{"error":"jsonInvalid","type":"error","value":"   {"}` {
+		t.Fatalf("malformed reply = %q (type %d)", body, messageType)
+	}
+
+	_, _, err = client.ReadMessage()
+	closeErr, ok := err.(*websocket.CloseError)
+	if !ok || closeErr.Code != websocket.ClosePolicyViolation {
+		t.Fatalf("close after malformed reply = %v, want policy violation", err)
+	}
 }
 
 func (c *blockingWriteConn) Write(p []byte) (int, error) {
@@ -973,8 +1020,10 @@ func TestWebSocketJSONInvalidWireEnvelope(t *testing.T) {
 		want    string
 	}{
 		{name: "malformed", request: `{`, want: `{"error":"jsonInvalid","type":"error","value":"{"}`},
+		{name: "malformed with whitespace", request: `   {`, want: `{"error":"jsonInvalid","type":"error","value":"   {"}`},
 		{name: "null", request: `null`, want: `{"error":"jsonInvalid","type":"error","value":"null"}`},
 		{name: "scalar", request: `7`, want: `{"error":"jsonInvalid","type":"error","value":"7"}`},
+		{name: "formatted non-object", request: `   [1, 2]   `, want: `{"error":"jsonInvalid","type":"error","value":"   [1, 2]   "}`},
 		{name: "redacted array", request: `[{"secret":"private seed","nested":{"Seed":"nested seed"}}]`, want: `{"error":"jsonInvalid","type":"error","value":"[{\"nested\":{\"Seed\":\"<masked>\"},\"secret\":\"<masked>\"}]"}`},
 	}
 	for _, test := range tests {
@@ -987,6 +1036,30 @@ func TestWebSocketJSONInvalidWireEnvelope(t *testing.T) {
 				t.Fatalf("response leaked a credential: %s", body)
 			}
 		})
+	}
+}
+
+func TestWebSocketJSONInvalidEchoCapsRedactedNonObject(t *testing.T) {
+	ws := NewWebSocketServer(WebSocketServerOptions{Timeout: 30 * time.Second})
+	request := "[" + strings.Repeat(`{"secret":"private seed","value":"ordinary"},`, 20) + `{"secret":"private seed","value":"ordinary"}]`
+	body := wsRawRoundTrip(t, ws, request)
+
+	var response map[string]any
+	if err := json.Unmarshal(body, &response); err != nil {
+		t.Fatalf("decode response %s: %v", body, err)
+	}
+	value, ok := response["value"].(string)
+	if !ok {
+		t.Fatalf("jsonInvalid value = %v, want string", response["value"])
+	}
+	if len(value) != maxWebSocketEchoBytes {
+		t.Fatalf("jsonInvalid value length = %d, want %d", len(value), maxWebSocketEchoBytes)
+	}
+	if !strings.Contains(value, maskedValue) {
+		t.Fatalf("jsonInvalid value did not preserve redaction: %q", value[:64])
+	}
+	if strings.Contains(value, "private seed") {
+		t.Fatalf("jsonInvalid value leaked a credential: %q", value)
 	}
 }
 
