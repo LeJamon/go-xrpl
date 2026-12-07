@@ -174,13 +174,6 @@ func (e *EscrowCreate) PreflightRules(rules *amendment.Rules) error {
 	return nil
 }
 
-func escrowReserveUnits(bytecode *string) uint32 {
-	if bytecode == nil || len(*bytecode) == 0 {
-		return 1
-	}
-	return uint32((len(*bytecode)/2 + 499) / 500)
-}
-
 func (e *EscrowCreate) CalculateBaseFee(_ tx.ReadOnlyLedgerView, config tx.EngineConfig) (uint64, error) {
 	fee, err := sign.CalculateMultiSigFee(config.BaseFee, len(e.GetCommon().Signers)+sign.SponsorSignerCount(e), config.Rules)
 	if err != nil || e.Bytecode == nil {
@@ -350,7 +343,7 @@ func (e *EscrowCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 	// Reserve and funding checks run before the destination checks, matching
 	// rippled's doApply order (reserve/unfunded then the destination block).
 	// Reference: rippled Escrow.cpp:496-509
-	units := escrowReserveUnits(e.Bytecode)
+	units := tx.EscrowOwnerCount(e.Bytecode)
 	if result := ctx.CheckReserveFor(ctx.AccountID, ctx.Account, ctx.Account.Balance, int(units), 0, ter.TecINSUFFICIENT_RESERVE); result != ter.TesSUCCESS {
 		ctx.Log.Warn("escrow create: insufficient reserve",
 			"balance", ctx.Account.Balance,

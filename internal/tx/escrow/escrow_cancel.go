@@ -176,7 +176,7 @@ func (e *EscrowCancel) Apply(ctx *tx.ApplyContext) ter.Result {
 	ownerIsSelf := ownerID == ctx.AccountID
 	recycleReserve := rules.Enabled(amendment.FeatureFixCleanup3_4_0)
 	if recycleReserve {
-		if result := tx.DecreaseOwnerCountFor(ctx, ownerID, sponsorAddress, escrowReserveUnits(escrowEntry.Bytecode)); result != ter.TesSUCCESS {
+		if result := tx.DecreaseOwnerCountFor(ctx, ownerID, sponsorAddress, tx.EscrowOwnerCount(escrowEntry.Bytecode)); result != ter.TesSUCCESS {
 			return result
 		}
 		if ownerIsSelf {
@@ -311,7 +311,7 @@ func (e *EscrowCancel) Apply(ctx *tx.ApplyContext) ter.Result {
 	}
 
 	if !recycleReserve {
-		if result := tx.DecreaseOwnerCountFor(ctx, ownerID, sponsorAddress, escrowReserveUnits(escrowEntry.Bytecode)); result != ter.TesSUCCESS {
+		if result := tx.DecreaseOwnerCountFor(ctx, ownerID, sponsorAddress, tx.EscrowOwnerCount(escrowEntry.Bytecode)); result != ter.TesSUCCESS {
 			return result
 		}
 	}

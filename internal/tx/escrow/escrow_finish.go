@@ -400,7 +400,7 @@ func (e *EscrowFinish) Apply(ctx *tx.ApplyContext) ter.Result {
 
 	recycleReserve := rules.Enabled(amendment.FeatureSponsor) || rules.Enabled(amendment.FeatureFixCleanup3_4_0)
 	if recycleReserve {
-		if result := tx.DecreaseOwnerCountFor(ctx, ownerID, sponsorAddress, escrowReserveUnits(escrowEntry.Bytecode)); result != ter.TesSUCCESS {
+		if result := tx.DecreaseOwnerCountFor(ctx, ownerID, sponsorAddress, tx.EscrowOwnerCount(escrowEntry.Bytecode)); result != ter.TesSUCCESS {
 			return result
 		}
 		if destIsSelf {
@@ -559,7 +559,7 @@ func (e *EscrowFinish) Apply(ctx *tx.ApplyContext) ter.Result {
 	}
 
 	if !recycleReserve {
-		if result := tx.DecreaseOwnerCountFor(ctx, ownerID, sponsorAddress, escrowReserveUnits(escrowEntry.Bytecode)); result != ter.TesSUCCESS {
+		if result := tx.DecreaseOwnerCountFor(ctx, ownerID, sponsorAddress, tx.EscrowOwnerCount(escrowEntry.Bytecode)); result != ter.TesSUCCESS {
 			return result
 		}
 	}

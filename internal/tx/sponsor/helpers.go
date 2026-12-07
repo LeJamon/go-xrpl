@@ -240,6 +240,7 @@ func isSupportedObjectType(entryType entry.Type) bool {
 	switch entryType {
 	case entry.TypeCheck,
 		entry.TypeEscrow,
+		entry.TypeTransactionProposal,
 		entry.TypePayChannel,
 		entry.TypeMPToken,
 		entry.TypeDelegate,
@@ -256,8 +257,23 @@ func isSupportedObjectType(entryType entry.Type) bool {
 
 func (target *sponsoredTarget) resolveOwner(sponseeID [20]byte, sponsee string) bool {
 	switch target.entryType {
+	case entry.TypeTransactionProposal:
+		model, ok := target.model.(*entry.TransactionProposal)
+		if !ok {
+			return false
+		}
+		owner, err := model.GetOwner()
+		target.ownerCount = tx.ProposalOwnerCount(model.ProposedTransaction)
+		return err == nil && owner == sponseeID
+	case entry.TypeEscrow:
+		model, ok := target.model.(*entry.Escrow)
+		if !ok {
+			return false
+		}
+		owner, err := model.GetAccount()
+		target.ownerCount = tx.EscrowOwnerCount(&model.Bytecode)
+		return err == nil && owner == sponseeID
 	case entry.TypeCheck,
-		entry.TypeEscrow,
 		entry.TypePayChannel,
 		entry.TypeMPToken,
 		entry.TypeDelegate,

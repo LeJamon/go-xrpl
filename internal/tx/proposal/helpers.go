@@ -17,11 +17,6 @@ import (
 	ledgerfields "github.com/LeJamon/go-xrpl/ledger/entry"
 )
 
-const (
-	proposalOwnerCount      uint32 = 5
-	batchProposalOwnerCount uint32 = 10
-)
-
 var signatureFields = [...]string{
 	"TxnSignature",
 	"Signers",
@@ -38,13 +33,6 @@ var payloadNonSigningFields = [...]string{
 	"SponsorSignature",
 	"Signature",
 	"MasterSignature",
-}
-
-func proposalOwnerCountFor(fields map[string]any) uint32 {
-	if typeName, ok := fields["TransactionType"].(string); ok && typeName == tx.TypeBatch.String() {
-		return batchProposalOwnerCount
-	}
-	return proposalOwnerCount
 }
 
 func parseProposed(fields map[string]any) (tx.Transaction, error) {
@@ -279,7 +267,7 @@ func DeleteProposal(view tx.LedgerView, key keylet.Keylet) ter.Result {
 			return ter.TefBAD_LEDGER
 		}
 	}
-	if err := tx.DecreaseOwnerCountOnView(view, owner, sponsor, proposalOwnerCountFor(proposal.ProposedTransaction)); err != nil {
+	if err := tx.DecreaseOwnerCountOnView(view, owner, sponsor, tx.ProposalOwnerCount(proposal.ProposedTransaction)); err != nil {
 		return ter.TefBAD_LEDGER
 	}
 	if err := view.Erase(key); err != nil {

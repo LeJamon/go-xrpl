@@ -146,7 +146,7 @@ func (p *TransactionProposalCreate) Preclaim(view tx.ReadOnlyLedgerView, config 
 }
 
 func (p *TransactionProposalCreate) Apply(ctx *tx.ApplyContext) ter.Result {
-	ownerCount := proposalOwnerCountFor(p.ProposedTransaction)
+	ownerCount := tx.ProposalOwnerCount(p.ProposedTransaction)
 	if result := ctx.CheckReserveFor(ctx.AccountID, ctx.Account, ctx.PriorBalance(), int(ownerCount), 0, ter.TecINSUFFICIENT_RESERVE); result != ter.TesSUCCESS {
 		return result
 	}
