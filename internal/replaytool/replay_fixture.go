@@ -118,8 +118,8 @@ func loadValidatedFixture(ctx context.Context, dir string) (*validatedFixture, e
 	if err != nil {
 		return nil, fmt.Errorf("env parent_close_time: %w", err)
 	}
-	if env.CloseTimeResolution > math.MaxUint8 {
-		return nil, fmt.Errorf("env close_time_resolution %d exceeds uint8", env.CloseTimeResolution)
+	if !protocol.ValidCloseTimeResolution(env.CloseTimeResolution) {
+		return nil, fmt.Errorf("invalid env close_time_resolution %d", env.CloseTimeResolution)
 	}
 
 	stateMap := shamap.New(shamap.TypeState)
