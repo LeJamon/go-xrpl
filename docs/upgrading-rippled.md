@@ -51,8 +51,8 @@ Manual. Edit `pin.env`:
 
 - `ORACLE_TAG`, `ORACLE_COMMIT`, `ORACLE_PUBLIC_COMMIT`, `ORACLE_CHECKOUT`,
   `ORACLE_IMAGE`, `ORACLE_PACKAGE_URL`.
-- `ORACLE_PRIOR_*`: the release you are leaving. Tests fall back to its
-  checkout only for the hash-pinned inventory files (step 2).
+- `ORACLE_PRIOR_*` identifies the previous release for historical fixtures.
+  The inventory checks in step 2 require the new release checkout.
 - `ORACLE_PACKAGE_SHA256`, `ORACLE_BINARY_SHA256`: step 9, once the package is
   published.
 - `ORACLE_CORPUS`, `ORACLE_FINAL_OUTCOMES`, `ORACLE_AMENDMENT_REGISTRY`,
@@ -131,12 +131,12 @@ Then, manually, in `amendment/registry.go`: add each new `XRPL_FEATURE` /
 `XRPL_FIX` with the oracle's `Supported` and `VoteBehavior`, and move each
 `XRPL_RETIRE_*` entry to `registerRetired`. Retiring an amendment also means
 deleting the pre-amendment code path it guarded; grep for its `Feature…`
-constant. Update `privateV341FeatureSHA256` in `amendment/final_oracle_test.go`
-to the fixture's `oracle.sha256`, and `privateV341GoOnlyFeatures` if the set of
+constant. Update `oracleFeatureSHA256` in `amendment/final_oracle_test.go`
+to the fixture's `oracle.sha256`, and `oracleGoOnlyFeatures` if the set of
 Go-only registrations changed.
 
 Complete when `just test-pkg ./amendment/...` passes
-(`TestPrivateV341FeatureRegistry`, `TestPrivateV341DefaultVotingAcrossProfiles`).
+(`TestOracleFeatureRegistry`, `TestOracleDefaultVotingAcrossProfiles`).
 `go run ./scripts/amendment-watch` optionally compares the registry with a live
 network.
 
