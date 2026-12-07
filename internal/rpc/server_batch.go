@@ -14,7 +14,7 @@ import (
 // request params ("params = jsonRPC", ServerHandler.cpp:681-683), with
 // api_version taken from params[0] when present and otherwise from the
 // element's top level (ServerHandler.cpp:668-683).
-func (s *Server) dispatchBatchElement(el json.RawMessage, baseCtx context.Context, role types.Role, clientIP, resourceIP string) map[string]any {
+func (s *Server) dispatchBatchElement(el json.RawMessage, baseCtx context.Context, role types.Role, clientIP, resourceIP string) (map[string]any, bool) {
 	var elem map[string]any
 	if err := decodeJSONUseNumber(el, &elem); err != nil || elem == nil {
 		var raw any
@@ -22,11 +22,11 @@ func (s *Server) dispatchBatchElement(el json.RawMessage, baseCtx context.Contex
 		ctx := newRpcContext(baseCtx, role, types.DefaultApiVersion, clientIP, s.loadPeerSource(), s.services, s, s.urlSubscriptions)
 		ctx.DisabledPublicRPCs = s.disabledPublicRPCs
 		ctx.ResourceIP = resourceIP
-		chargeMalformedLoad(s.resourceManager, ctx, rpcLog())
+		dropped := chargeMalformedLoad(s.resourceManager, ctx, rpcLog()) == resource.Drop
 		return map[string]any{
 			"request": redactJSONValue(raw),
 			"error":   makeBatchJSONError(rpcMethodNotFoundCode, "Method not found"),
-		}
+		}, dropped
 	}
 	ctx := newRpcContext(baseCtx, role, types.DefaultApiVersion, clientIP, s.loadPeerSource(), s.services, s, s.urlSubscriptions)
 	ctx.DisabledPublicRPCs = s.disabledPublicRPCs
@@ -35,20 +35,20 @@ func (s *Server) dispatchBatchElement(el json.RawMessage, baseCtx context.Contex
 		ctx.ApiVersion = ver
 	}
 	if rpcErr := validateApiVersion(ctx); rpcErr != nil {
-		chargeMalformedLoad(s.resourceManager, ctx, rpcLog())
+		dropped := chargeMalformedLoad(s.resourceManager, ctx, rpcLog()) == resource.Drop
 		echo := redactedRequestMap(elem)
 		return map[string]any{
 			"request": echo,
 			"error":   makeBatchJSONError(rpcerrors.WrongVersionJSONRPCCode, rpcerrors.InvalidApiVersionToken),
-		}
+		}, dropped
 	}
 	method, _ := elem["method"].(string)
 	resolution := resolveMethod(s.registry, method, ctx.ApiVersion)
 	if rpcErr := admitMethod(s.resourceManager, ctx, method, resolution, rpcerrors.RpcErrorForbidden, true, rpcLog()); rpcErr != nil {
 		if rpcErr.IsOverloaded() {
-			return batchOverloadedElement(elem)
+			return batchOverloadedElement(elem), true
 		}
-		return batchForbiddenElement(elem)
+		return batchForbiddenElement(elem), false
 	}
 	defer ctx.ResourceAdmission.Finish(resource.FeeExceptionRPC(), method)
 
@@ -58,27 +58,27 @@ func (s *Server) dispatchBatchElement(el json.RawMessage, baseCtx context.Contex
 	mv, present := elem["method"]
 	if !present || mv == nil {
 		chargeLoad(ctx, method, resource.FeeMalformedRPC(), rpcLog())
-		return batchMalformedElement(elem, "Null method")
+		return batchMalformedElement(elem, "Null method"), false
 	}
 	method, ok := mv.(string)
 	if !ok {
 		chargeLoad(ctx, method, resource.FeeMalformedRPC(), rpcLog())
-		return batchMalformedElement(elem, "method is not string")
+		return batchMalformedElement(elem, "method is not string"), false
 	}
 	if method == "" {
 		chargeLoad(ctx, method, resource.FeeMalformedRPC(), rpcLog())
-		return batchMalformedElement(elem, "method is empty")
+		return batchMalformedElement(elem, "method is empty"), false
 	}
 	if _, valid := ripplerpcVersion(elem); !valid {
 		chargeLoad(ctx, method, resource.FeeMalformedRPC(), rpcLog())
-		return batchMalformedElement(elem, "ripplerpc is not a string")
+		return batchMalformedElement(elem, "ripplerpc is not a string"), false
 	}
 
 	result, rpcErr := dispatchResolvedMethod(s.services, ctx, method, el, resolution, rpcLog())
 
 	echo := redactedRequestMap(elem)
 	echo["command"] = method
-	return buildXrplResponseBody(echo, result, rpcErr, loadWarningOpts(ctx))
+	return buildXrplResponseBody(echo, result, rpcErr, loadWarningOpts(ctx)), false
 }
 
 // makeBatchJSONError mirrors rippled's make_json_error (ServerHandler.cpp:594-603):
@@ -124,22 +124,6 @@ func batchOverloadedElement(elem map[string]any) map[string]any {
 	r := redactedRequestMap(elem)
 	r["error"] = makeBatchJSONError(serverOverloadedJSONRPCCode, "Server is overloaded")
 	return r
-}
-
-func batchResponseOverloaded(response map[string]any) bool {
-	if response == nil {
-		return false
-	}
-	err, ok := response["error"].(map[string]any)
-	if !ok {
-		return false
-	}
-	nested, ok := err["error"].(map[string]any)
-	if !ok {
-		return false
-	}
-	code, ok := nested["code"].(int)
-	return ok && code == serverOverloadedJSONRPCCode
 }
 
 // apiVersionFromBatchElement resolves a batch element's api_version, preferring

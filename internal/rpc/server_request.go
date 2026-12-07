@@ -98,9 +98,9 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 		replies := make([]map[string]any, 0, len(elements))
 		for _, el := range elements {
 			role := roleForRequest(peerIP, user, roleParamsFromBatchElement(el), portCtx)
-			reply := s.dispatchBatchElement(el, dispatchCtx, role, clientIP, peerIP)
+			reply, stop := s.dispatchBatchElement(el, dispatchCtx, role, clientIP, peerIP)
 			replies = append(replies, reply)
-			if batchResponseOverloaded(reply) {
+			if stop {
 				break
 			}
 		}
