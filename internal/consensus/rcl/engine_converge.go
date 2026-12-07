@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // phaseEstablish re-evaluates convergence each heartbeat. Caller must hold e.mu.
@@ -295,6 +296,13 @@ func (e *Engine) canReplaceFastLoadProvisionalLocked(candidate consensus.Ledger)
 // time within 5 minutes of network time, and seq at most
 // validated+10+elapsed/2 ahead. Caller must hold e.mu.
 func (e *Engine) canBeCurrentLocked(candidate consensus.Ledger) bool {
+	if reporter, ok := candidate.(closeResolutionReporter); ok {
+		resolution := reporter.CloseTimeResolution()
+		seconds := uint32(resolution / time.Second)
+		if !protocol.ValidCloseTimeResolution(seconds) || time.Duration(seconds)*time.Second != resolution {
+			return false
+		}
+	}
 	now := e.adaptor.Now()
 	var validated consensus.Ledger
 	if vh := e.adaptor.GetValidatedLedgerHash(); vh != (consensus.LedgerID{}) {
