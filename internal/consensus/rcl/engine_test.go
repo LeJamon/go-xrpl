@@ -749,8 +749,6 @@ func (a *mockAdaptor) RelayUntrustedValidations() bool {
 	return a.relayUntrusted
 }
 
-// RelayUntrustedProposals implements the optional
-// consensus.ProposalRelayPolicy.
 func (a *mockAdaptor) RelayUntrustedProposals() bool {
 	a.mu.RLock()
 	defer a.mu.RUnlock()

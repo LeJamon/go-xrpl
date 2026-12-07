@@ -447,7 +447,6 @@ func (sm *Manager) removeAccountHistory(registration *Registration, account stri
 	sm.items--
 }
 
-// RemoveAccountHistory releases a previously reserved history stream.
 func (sm *Manager) RemoveAccountHistory(registration *Registration, account string) {
 	sm.removeAccountHistory(registration, account)
 }

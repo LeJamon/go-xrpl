@@ -56,8 +56,6 @@ func TestConsensusLoadFeeUsesPublishedSuccessor(t *testing.T) {
 			_, err = svc.AcceptConsensusResult(t.Context(), parent, blobs, nil, parent.CloseTime().Add(time.Second), true)
 			require.NoError(t, err)
 			require.NoError(t, svc.waitSpeculativeSuccessor(t.Context()))
-			// The load manager, rather than ledger-close publication, drives the
-			// fee transition now.
 			svc.TickLoadFee()
 
 			if includeTransactions {

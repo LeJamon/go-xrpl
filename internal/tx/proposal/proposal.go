@@ -19,7 +19,6 @@ type TransactionProposalCreate struct {
 	Expiration          uint32         `json:"Expiration" xrpl:"Expiration"`
 }
 
-// NewTransactionProposalCreate constructs a proposal for a ticketed payload.
 func NewTransactionProposalCreate(account string, proposed map[string]any, expiration uint32) *TransactionProposalCreate {
 	return &TransactionProposalCreate{
 		BaseTx:              *tx.NewBaseTx(tx.TypeTransactionProposalCreate, account),
@@ -206,7 +205,6 @@ type TransactionProposalCancel struct {
 	ProposalID string `json:"ProposalID" xrpl:"ProposalID"`
 }
 
-// NewTransactionProposalCancel constructs a cancellation by proposal index.
 func NewTransactionProposalCancel(account, proposalID string) *TransactionProposalCancel {
 	return &TransactionProposalCancel{
 		BaseTx:     *tx.NewBaseTx(tx.TypeTransactionProposalCancel, account),

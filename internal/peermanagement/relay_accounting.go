@@ -230,7 +230,6 @@ func (o *Overlay) PeerWithTxSetForRelay(target [32]byte, exclude, requester Peer
 	})
 }
 
-// AddRelayedRequest records a request forwarded to peerID.
 func (o *Overlay) AddRelayedRequest(
 	peerID, requester PeerID,
 	ledgerHash [32]byte,
@@ -241,7 +240,6 @@ func (o *Overlay) AddRelayedRequest(
 	return ok && peer.AddRelayedRequest(requester, ledgerHash, infoType, fee)
 }
 
-// CancelRelayedRequest removes a request whose relay send failed.
 func (o *Overlay) CancelRelayedRequest(
 	peerID, requester PeerID,
 	ledgerHash [32]byte,
@@ -252,7 +250,6 @@ func (o *Overlay) CancelRelayedRequest(
 	}
 }
 
-// TakeRelayedRequest consumes a matching reply from peerID.
 func (o *Overlay) TakeRelayedRequest(
 	peerID, requester PeerID,
 	ledgerHash [32]byte,
@@ -273,14 +270,11 @@ func (o *Overlay) AdmitRelayedRequest(peerID PeerID, fee resource.Charge) bool {
 	return ok && peer.AdmitRelayedRequest(fee)
 }
 
-// HasRelayedAllowance rechecks the serving-side allowance for peerID.
 func (o *Overlay) HasRelayedAllowance(peerID PeerID) bool {
 	peer, ok := o.getPeer(peerID)
 	return ok && peer.HasRelayedAllowance()
 }
 
-// RecordServedRelayedReply records a reply-size fee against peerID's served
-// relay balance.
 func (o *Overlay) RecordServedRelayedReply(peerID PeerID, fee resource.Charge) {
 	if peer, ok := o.getPeer(peerID); ok {
 		peer.RecordServedRelayedReply(fee)
