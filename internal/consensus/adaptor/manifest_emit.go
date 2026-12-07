@@ -310,9 +310,6 @@ func (r *Router) cachedManifestSnapshot() ([][]byte, [][32]byte) {
 // precedes the shuffle so listed entries cannot be displaced by random
 // ordering.
 func (r *Router) selectManifestSnapshot() ([][]byte, [][32]byte, [32]byte) {
-	// Probation entries are local-only. A key that was first learned from gossip
-	// must not be sent merely because it becomes listed before it signs a
-	// validation; promotion to a relay-eligible tier is a separate cache event.
 	entries := r.manifests.RelaySnapshot()
 	if len(entries) == 0 {
 		return nil, nil, [32]byte{}

@@ -1224,7 +1224,6 @@ func (s *Service) GetAccountCurrenciesPage(ctx context.Context, account string, 
 					return false, nil
 				}
 
-				// Owner-directory membership implies ownership; low/high selects our side.
 				lowID, _ := decodeAccountIDLocal(rs.LowLimit.Issuer)
 				highID, _ := decodeAccountIDLocal(rs.HighLimit.Issuer)
 
@@ -1835,7 +1834,6 @@ func (s *Service) GetNoRippleCheckPage(ctx context.Context, account string, role
 					return false, nil
 				}
 
-				// Owner-directory membership implies ownership; low/high selects our side.
 				lowID, _ := decodeAccountIDLocal(rs.LowLimit.Issuer)
 				highID, _ := decodeAccountIDLocal(rs.HighLimit.Issuer)
 

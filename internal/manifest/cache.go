@@ -310,9 +310,6 @@ func (c *Cache) applyLocked(m *Manifest, capped bool, now time.Time) Disposition
 	if !isUpdate && capped && !m.Revoked() {
 		validatedRecently = c.recentlyValidatedLocked(m.signingKey, now)
 		if validatedRecently {
-			// Rippled sweeps only while admitting a brand-new capped key
-			// with recent validation evidence. Existing updates do not
-			// mutate live/probation liveness state.
 			c.sweepLiveLocked(now)
 		}
 	}
@@ -639,11 +636,6 @@ func (c *Cache) NoteKeyUse(signingKey [33]byte) []byte {
 		return wire
 	}
 
-	// A probation validation may promote the key, refresh its LRU position,
-	// or trigger a due sweep. When the live tier is full, avoid taking the
-	// write path until either the sweep interval or this key's own refresh
-	// interval has elapsed. This mirrors rippled's key-specific refreshDue
-	// check rather than tying refreshes to global sweeps.
 	slotFree := c.liveUntrusted < c.maxUntrustedCount
 	sweepDue := c.lastSweep.IsZero() || now.Sub(c.lastSweep) >= untrustedSweepMinInterval
 	refreshDue := now.Sub(state.lastPlaced) >= untrustedSweepMinInterval

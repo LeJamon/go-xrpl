@@ -33,9 +33,6 @@ type servedRelayedReplyRecorder interface {
 	RecordServedRelayedReply(peerID uint64, fee resource.Charge)
 }
 
-// ledgerRelayAccounting is optional so focused router tests can use a small
-// serving fake. The production OverlaySender implements it with per-peer
-// decaying relay balances and pending-request tracking.
 type ledgerRelayAccounting interface {
 	ChargePeer(peerID uint64, fee resource.Charge, reason string)
 	PeerWithLedgerForRelay(target [32]byte, seq uint32, exclude, requester uint64) (uint64, bool)

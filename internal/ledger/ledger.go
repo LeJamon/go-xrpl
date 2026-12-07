@@ -173,7 +173,6 @@ func (l *Ledger) Fees() drops.Fees {
 	return l.fees
 }
 
-// SmartEscrowFees returns the active gas schedule for this ledger.
 func (l *Ledger) SmartEscrowFees() *drops.SmartEscrowFees {
 	l.mu.RLock()
 	defer l.mu.RUnlock()

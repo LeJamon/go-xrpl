@@ -1058,7 +1058,6 @@ func (s *Service) TickLoadFee() {
 	s.tickLoadFeeLocked()
 }
 
-// tickLoadFeeLocked drives LoadFeeTrack raise/lower from one load-manager tick.
 // Caller must hold s.mu.
 func (s *Service) tickLoadFeeLocked() {
 	if s.feeTrack == nil || s.txQueue == nil || !s.localLoadFeeUpdatesEnabled() {
