@@ -159,6 +159,16 @@ type Peer struct {
 	// one wins the CAS and fires the metric/log.
 	chargeDropFired atomic.Bool
 
+	// relayMu guards the per-peer relay balances and the requests this peer
+	// is forwarding. These are kept on the peer connection, matching the
+	// accounting direction in rippled: relayedBalance is paid to this peer
+	// when it forwards a request, while servedRelayedBalance is accumulated
+	// when it serves a cookied request.
+	relayMu               sync.Mutex
+	relayedBalance        resource.DecayingBalance
+	servedRelayedBalance  resource.DecayingBalance
+	relayedLedgerRequests map[relayedLedgerRequest]relayedLedgerRequestState
+
 	tracking atomic.Int32
 
 	// whenAcceptEndpoints is the earliest instant this peer may have
@@ -279,20 +289,21 @@ func DefaultPeerConfig() PeerConfig {
 
 func NewPeer(id PeerID, endpoint Endpoint, inbound bool, identity *Identity, events chan<- Event) *Peer {
 	return &Peer{
-		id:                   id,
-		endpoint:             endpoint,
-		inbound:              inbound,
-		identity:             identity,
-		state:                PeerStateDisconnected,
-		manifestPayloadLimit: DefaultMaxManifestPayload,
-		outbound:             newOutboundQueue(),
-		outboundProgress:     make(chan struct{}, 1),
-		events:               events,
-		traffic:              NewTrafficCounter(),
-		metrics:              newPeerMetrics(nil),
-		squelchMap:           make(map[string]time.Time),
-		txQueueSet:           make(map[[32]byte]struct{}),
-		pingsInFlight:        make(map[uint32]pingInFlight),
+		id:                    id,
+		endpoint:              endpoint,
+		inbound:               inbound,
+		identity:              identity,
+		state:                 PeerStateDisconnected,
+		manifestPayloadLimit:  DefaultMaxManifestPayload,
+		outbound:              newOutboundQueue(),
+		outboundProgress:      make(chan struct{}, 1),
+		events:                events,
+		traffic:               NewTrafficCounter(),
+		metrics:               newPeerMetrics(nil),
+		squelchMap:            make(map[string]time.Time),
+		txQueueSet:            make(map[[32]byte]struct{}),
+		pingsInFlight:         make(map[uint32]pingInFlight),
+		relayedLedgerRequests: make(map[relayedLedgerRequest]relayedLedgerRequestState),
 		readPolicy: peerReadPolicy{
 			now:               time.Now,
 			idleTimeout:       readIdleDeadline,

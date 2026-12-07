@@ -34,12 +34,17 @@ func (r *Router) maybeRelayGetLedger(ctx context.Context, from peermanagement.Pe
 
 	var peer uint64
 	var ok bool
+	accounting, hasAccounting := r.serve.(ledgerRelayAccounting)
 	if req.InfoType == message.LedgerInfoTsCandidate {
 		// A tx-set is located only by its root hash.
 		if !hasHash {
 			return false
 		}
-		peer, ok = r.txSetNet.PeerWithTxSet(target, uint64(from))
+		if hasAccounting {
+			peer, ok = accounting.PeerWithTxSetForRelay(target, uint64(from), uint64(from))
+		} else {
+			peer, ok = r.txSetNet.PeerWithTxSet(target, uint64(from))
+		}
 	} else {
 		// rippled relays a ledger request only from its has_ledgerhash()
 		// branch (getLedger, PeerImp.cpp:3165/3175); a seq-only miss is
@@ -48,7 +53,11 @@ func (r *Router) maybeRelayGetLedger(ctx context.Context, from peermanagement.Pe
 		if !hasHash {
 			return false
 		}
-		peer, ok = r.serve.PeerWithLedger(target, req.LedgerSeq, uint64(from))
+		if hasAccounting {
+			peer, ok = accounting.PeerWithLedgerForRelay(target, req.LedgerSeq, uint64(from), uint64(from))
+		} else {
+			peer, ok = r.serve.PeerWithLedger(target, req.LedgerSeq, uint64(from))
+		}
 	}
 	if !ok {
 		return false
@@ -67,7 +76,15 @@ func (r *Router) maybeRelayGetLedger(ctx context.Context, from peermanagement.Pe
 		r.logger.Warn("failed to encode relayed get_ledger", "error", err)
 		return false
 	}
+	if hasAccounting {
+		if !accounting.AddRelayedRequest(peer, uint64(from), target, req.InfoType, relayedGetLedgerFee(req)) {
+			return false
+		}
+	}
 	if err := r.serve.SendToPeer(peer, frame); err != nil {
+		if hasAccounting {
+			accounting.CancelRelayedRequest(peer, uint64(from), target, req.InfoType)
+		}
 		r.logger.Debug("failed to relay get_ledger",
 			"error", err, "to", peer, "from", from)
 		return false
@@ -88,8 +105,45 @@ func (r *Router) routeRelayedLedgerData(
 	owner *peermanagement.InboundMessage,
 ) {
 	target := uint64(ld.RequestCookie)
+	var ledgerHash [32]byte
+	copy(ledgerHash[:], ld.LedgerHash)
+	accounting, hasAccounting := r.serve.(ledgerRelayAccounting)
+	replyBytes := message.HeaderSizeUncompressed
+	if owner != nil {
+		replyBytes += len(owner.Payload)
+	}
+	if hasAccounting {
+		answer := accounting.TakeRelayedRequest(
+			uint64(from),
+			target,
+			ledgerHash,
+			ld.InfoType,
+			replyBytes,
+		)
+		if answer != peermanagement.RelayedRequestAwaited {
+			fee := resource.FeeUselessData()
+			reason := "unrequested relayed ledger data"
+			if answer == peermanagement.RelayedRequestUnrequested {
+				if sizeFee := resource.ReplyBytesFee(replyBytes); sizeFee.Cost() > fee.Cost() {
+					fee = sizeFee
+				}
+			} else {
+				reason = "late relayed ledger data"
+			}
+			accounting.ChargePeer(uint64(from), fee, reason)
+			return
+		}
+	}
 	if r.peerSessions != nil &&
 		!r.peerSessions.IsPeerConnected(peermanagement.PeerID(target)) {
+		return
+	}
+	if hasAccounting && replyBytes > maxRelayedLedgerReplyBytes {
+		accounting.ChargePeer(
+			uint64(from),
+			resource.ReplyBytesFee(ledgerServeReplyBytes),
+			"TMLedgerData: oversized relayed reply",
+		)
 		return
 	}
 	out := *ld
@@ -108,8 +162,25 @@ func (r *Router) routeRelayedLedgerData(
 		r.logger.Warn("failed to encode relayed ledger_data", "error", err)
 		return
 	}
+	if hasAccounting && len(frame) > maxRelayedLedgerReplyBytes {
+		accounting.ChargePeer(
+			uint64(from),
+			resource.ReplyBytesFee(ledgerServeReplyBytes),
+			"TMLedgerData: oversized relayed reply",
+		)
+		return
+	}
 	if err := r.serve.SendToPeer(target, frame); err != nil {
 		r.logger.Info("unable to route ledger_data reply to original requester",
 			"error", err, "cookie", target, "from", from)
+		return
+	}
+	if hasAccounting {
+		chargedBytes := min(len(frame), ledgerServeReplyBytes)
+		if fee := resource.ReplyBytesFee(chargedBytes); fee.Cost() > 0 {
+			accounting.ChargePeer(target, fee, "TMLedgerData: relayed reply")
+		}
 	}
 }
+
+const maxRelayedLedgerReplyBytes = ledgerServeReplyBytes + (2 << 20)

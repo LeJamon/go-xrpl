@@ -25,6 +25,29 @@ type ledgerServeNetwork interface {
 	IncPeerBadData(peerID uint64, reason string)
 }
 
+type ledgerReplyCharger interface {
+	ChargePeer(peerID uint64, fee resource.Charge, reason string)
+}
+
+type servedRelayedReplyRecorder interface {
+	RecordServedRelayedReply(peerID uint64, fee resource.Charge)
+}
+
+// ledgerRelayAccounting is optional so focused router tests can use a small
+// serving fake. The production OverlaySender implements it with per-peer
+// decaying relay balances and pending-request tracking.
+type ledgerRelayAccounting interface {
+	ChargePeer(peerID uint64, fee resource.Charge, reason string)
+	PeerWithLedgerForRelay(target [32]byte, seq uint32, exclude, requester uint64) (uint64, bool)
+	PeerWithTxSetForRelay(target [32]byte, exclude, requester uint64) (uint64, bool)
+	AddRelayedRequest(peerID, requester uint64, ledgerHash [32]byte, infoType message.LedgerInfoType, fee resource.Charge) bool
+	CancelRelayedRequest(peerID, requester uint64, ledgerHash [32]byte, infoType message.LedgerInfoType)
+	TakeRelayedRequest(peerID, requester uint64, ledgerHash [32]byte, infoType message.LedgerInfoType, replyBytes int) peermanagement.RelayedRequestAnswer
+	AdmitRelayedRequest(peerID uint64, fee resource.Charge) bool
+	HasRelayedAllowance(peerID uint64) bool
+	RecordServedRelayedReply(peerID uint64, fee resource.Charge)
+}
+
 func (r *Router) invalidFutureLedgerSequence(seq uint32) bool {
 	svc := r.adaptor.LedgerService()
 	if svc == nil || svc.GetValidatedLedgerAge() > 10*time.Second {
@@ -104,6 +127,14 @@ func (r *Router) chargeGetLedgerWorker(msg *peermanagement.InboundMessage, fee r
 	}
 }
 
+func relayedGetLedgerFee(req *message.GetLedger) resource.Charge {
+	listed := 0
+	if req != nil && req.InfoType != message.LedgerInfoBase {
+		listed = min(len(req.NodeIDs), txSetSoftMaxReplyNodes)
+	}
+	return resource.FeeTrivialPeer().Times(25 + listed/256)
+}
+
 func (r *Router) handleGetLedger(ctx context.Context, msg *peermanagement.InboundMessage) {
 	defer r.recoverFrame(msg, "get_ledger")
 	if ctx.Err() != nil {
@@ -130,6 +161,24 @@ func (r *Router) handleGetLedger(ctx context.Context, msg *peermanagement.Inboun
 		if reason := r.validateGetLedgerRequest(req); reason != "" {
 			r.chargeGetLedgerAdmission(msg, reason)
 			return
+		}
+	}
+
+	if req.HasRequestCookie() {
+		if accounting, ok := r.serve.(ledgerRelayAccounting); ok {
+			fee := relayedGetLedgerFee(req)
+			if !accounting.AdmitRelayedRequest(uint64(msg.PeerID), fee) {
+				r.logger.Debug("get_ledger relayed request over allowance", "peer", msg.PeerID)
+				return
+			}
+			// The worker is synchronous after admission in this router. Keep the
+			// second allowance check to match rippled's queued-worker gate.
+			if !accounting.HasRelayedAllowance(uint64(msg.PeerID)) {
+				return
+			}
+			if !msg.SelectPeerCharge(fee, "TMGetLedger: relayed request minimum") {
+				accounting.ChargePeer(uint64(msg.PeerID), fee, "TMGetLedger: relayed request minimum")
+			}
 		}
 	}
 
@@ -476,6 +525,20 @@ func (r *Router) sendLedgerResponse(ctx context.Context, workspace *ledgerServeW
 	if err != nil {
 		r.logger.Warn("failed to encode ledger_data response", "error", err)
 		return false
+	}
+	if fee := resource.ReplyBytesFee(len(frame)); fee.Cost() > 0 {
+		if charger, ok := r.serve.(ledgerReplyCharger); ok {
+			reason := "TMGetLedger: reply size"
+			if resp.HasRequestCookie() {
+				reason = "TMGetLedger: relayed reply size"
+			}
+			charger.ChargePeer(uint64(peerID), fee, reason)
+			if resp.HasRequestCookie() {
+				if recorder, ok := r.serve.(servedRelayedReplyRecorder); ok {
+					recorder.RecordServedRelayedReply(uint64(peerID), fee)
+				}
+			}
+		}
 	}
 	if err := r.serve.SendToPeer(uint64(peerID), frame); err != nil {
 		r.logger.Debug("failed to send ledger_data to peer", "error", err, "peer", peerID)

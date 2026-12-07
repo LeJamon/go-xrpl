@@ -11,6 +11,36 @@ type decayingSample struct {
 	when          time.Time
 }
 
+// DecayingBalance is a fixed-window balance backed by the resource manager's
+// tested exponential-decay sample. It is used by protocol subsystems that
+// need the same accounting curve without owning a resource Consumer.
+type DecayingBalance struct {
+	sample decayingSample
+}
+
+// NewDecayingBalance creates a balance anchored at now.
+func NewDecayingBalance(now time.Time) DecayingBalance {
+	return DecayingBalance{sample: newDecayingSample(now, DecayWindowSeconds)}
+}
+
+func (d *DecayingBalance) ensure(now time.Time) {
+	if d.sample.when.IsZero() {
+		d.sample = newDecayingSample(now, DecayWindowSeconds)
+	}
+}
+
+// Add adds raw resource units and returns the normalized balance.
+func (d *DecayingBalance) Add(amount int64, now time.Time) int64 {
+	d.ensure(now)
+	return d.sample.add(amount, now)
+}
+
+// Value returns the normalized balance after applying elapsed decay.
+func (d *DecayingBalance) Value(now time.Time) int64 {
+	d.ensure(now)
+	return d.sample.valueAt(now)
+}
+
 func newDecayingSample(now time.Time, windowSeconds int) decayingSample {
 	return decayingSample{windowSeconds: int64(windowSeconds), when: now}
 }
