@@ -37,7 +37,7 @@ func prepareAccountHistorySubscribe(ctx *types.RpcContext, request types.Subscri
 		return nil, rpcerrors.RpcErrorNotEnabled("")
 	}
 	if ctx != nil {
-		ctx.LoadCost = uint32(resource.FeeMediumBurdenRPC().Cost())
+		ctx.LoadCost = maxSubscriptionLoadCost(ctx.LoadCost, resource.FeeMediumBurdenRPC().Cost())
 	}
 	account, _, rpcErr := parseAccountHistoryRequest(request, false)
 	if rpcErr != nil {

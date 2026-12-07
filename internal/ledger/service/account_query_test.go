@@ -431,6 +431,28 @@ func TestGetAccountCurrencies_SendAndReceive(t *testing.T) {
 	})
 }
 
+func TestGetAccountCurrencies_DropsBadCurrencySentinel(t *testing.T) {
+	svc := newOfferTestService(t)
+	account, _ := addressFromBytes(t, 0x10)
+	peer, _ := addressFromBytes(t, 0x40)
+	insertAccountRoot(t, svc, account, 1_000_000_000, 0)
+
+	insertLineRaw(t, svc, account, peer, "USD", "-50", "100", "100", 0)
+	insertLineRaw(t, svc, account, peer, "0000000000000000000000005852500000000000", "-50", "100", "100", 0)
+
+	res, err := svc.GetAccountCurrencies(context.Background(), account, "current")
+	if err != nil {
+		t.Fatalf("GetAccountCurrencies: %v", err)
+	}
+	if !containsString(res.SendCurrencies, "USD") || !containsString(res.ReceiveCurrencies, "USD") {
+		t.Fatalf("ordinary USD line was lost: send=%v receive=%v", res.SendCurrencies, res.ReceiveCurrencies)
+	}
+	const badCurrency = "0000000000000000000000005852500000000000"
+	if containsString(res.SendCurrencies, badCurrency) || containsString(res.ReceiveCurrencies, badCurrency) {
+		t.Fatalf("reserved badCurrency sentinel must not surface: send=%v receive=%v", res.SendCurrencies, res.ReceiveCurrencies)
+	}
+}
+
 func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 	svc := newOfferTestService(t)
 	issuerAddr, _ := addressFromBytes(t, 0x10)

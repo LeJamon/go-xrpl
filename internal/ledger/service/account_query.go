@@ -1240,6 +1240,9 @@ func (s *Service) GetAccountCurrenciesPage(ctx context.Context, account string, 
 				}
 
 				currency := rs.Balance.Currency
+				if tx.IsBadCurrency(currency) {
+					return false, nil
+				}
 				if balance.Compare(ownLimit) < 0 {
 					receiveCurrencies[currency] = true
 				}
@@ -1253,10 +1256,6 @@ func (s *Service) GetAccountCurrenciesPage(ctx context.Context, account string, 
 		if walkErr != nil {
 			return nil, walkErr
 		}
-
-		// RippleState can't carry XRP; drop the reserved sentinel like rippled.
-		delete(receiveCurrencies, "XRP")
-		delete(sendCurrencies, "XRP")
 
 		receiveList := make([]string, 0, len(receiveCurrencies))
 		for currency := range receiveCurrencies {

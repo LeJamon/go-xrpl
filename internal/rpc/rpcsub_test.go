@@ -386,6 +386,38 @@ func TestRPCSubSnapshotLoadCostPerRenderedPage(t *testing.T) {
 	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()+2*resource.FeeMediumBurdenRPC().Cost()), ctx.LoadCost)
 }
 
+func TestRPCSubAccountHistoryRetainsHigherAccountListCharge(t *testing.T) {
+	provider := newHistorySubscriptionProvider()
+	graph := types.NewTestServiceGraph(&types.ServiceContainer{
+		Ledger:                      newMockLedgerService(),
+		AccountHistorySubscriptions: provider,
+	})
+	registry := newURLSubscriptionRegistry(subscription.NewManager(), graph, nil)
+	t.Cleanup(registry.Close)
+	sink := newRPCSubSink(t)
+	accounts := make([]string, 400)
+	for i := range accounts {
+		accounts[i] = historyAccountA
+	}
+	ctx := &types.RpcContext{
+		Role:       types.RoleAdmin,
+		ApiVersion: types.ApiVersion1,
+		Services:   graph,
+		LoadCost:   uint32(resource.FeeReferenceRPC().Cost()),
+	}
+	request := types.SubscriptionRequest{
+		URL:            sink.srv.URL,
+		Accounts:       accounts,
+		AccountHistory: &types.AccountHistorySubscriptionRequest{Account: historyAccountA},
+	}
+
+	_, rpcErr := registry.Subscribe(ctx, request)
+	require.Nil(t, rpcErr)
+	// 400 account entries cost 21 reference units (420), which must not be
+	// replaced by the medium history-stream charge (400).
+	assert.Equal(t, uint32(21*resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
+}
+
 func TestRPCSubSnapshotRendersBeforeMPTValidation(t *testing.T) {
 	mock := &snapshotMock{mockLedgerService: newMockLedgerService()}
 	graph := types.NewTestServiceGraph(&types.ServiceContainer{Ledger: mock})
