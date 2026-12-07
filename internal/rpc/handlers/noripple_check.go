@@ -42,17 +42,17 @@ func (m *NoRippleCheckMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 	if role != "gateway" && role != "user" {
 		return nil, rpcerrors.RpcErrorInvalidField("role")
 	}
+	limit, limitErr := readLimitField(params, limitNoRippleCheck, ctx.Role.IsUnlimited())
+	if limitErr != nil {
+		return nil, limitErr
+	}
+
 	marker, markerErr := markerString(rawFields["marker"])
 	if markerErr != nil {
 		return nil, markerErr
 	}
 	if _, present := rawFields["marker"]; present && !validAccountMarker(marker) {
-		return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
-	}
-
-	limit, limitErr := readLimitField(params, limitNoRippleCheck, ctx.Role.IsUnlimited())
-	if limitErr != nil {
-		return nil, limitErr
+		return nil, rpcerrors.RpcErrorInvalidField("marker")
 	}
 
 	transactions := false

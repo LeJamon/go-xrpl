@@ -1876,11 +1876,10 @@ func (s *Service) GetNoRippleCheckPage(ctx context.Context, account string, role
 					problems = append(problems, problem)
 					problemCount++
 
-					if err := loadFee(); err != nil {
-						return false, err
-					}
-
 					if transactions {
+						if err := loadFee(); err != nil {
+							return false, err
+						}
 						var limitValue string
 						if isLowAccount {
 							limitValue = rs.LowLimit.Value()
