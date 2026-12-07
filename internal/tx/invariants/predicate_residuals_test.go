@@ -256,10 +256,8 @@ func (t ammCreateTx) GetAmount2Asset() Asset {
 	return Asset{Currency: "USD", Issuer: addrIssuer}
 }
 
-func TestValidAMM_CreateRequiresExactLPTokenBalance(t *testing.T) {
-	rules := amendment.AllSupportedRules()
-	tx := ammCreateTx{stubTx: stubTx{txType: TypeAMMCreate}}
-
+func fundedAMMPoolView(t *testing.T) ammPoolView {
+	t.Helper()
 	ammID, err := state.DecodeAccountID(addrHolderA)
 	if err != nil {
 		t.Fatalf("DecodeAccountID: %v", err)
@@ -294,10 +292,45 @@ func TestValidAMM_CreateRequiresExactLPTokenBalance(t *testing.T) {
 		t.Fatalf("SerializeRippleState: %v", err)
 	}
 
-	view := ammPoolView{entries: map[[32]byte][]byte{
+	return ammPoolView{entries: map[[32]byte][]byte{
 		keylet.Account(ammID).Key:               acctBlob,
 		keylet.Line(ammID, issuerID, "USD").Key: rsBlob,
 	}}
+}
+
+type ammBidTx struct{ stubTx }
+
+func (ammBidTx) GetAMMAsset() Asset  { return Asset{Currency: "XRP"} }
+func (ammBidTx) GetAMMAsset2() Asset { return Asset{Currency: "USD", Issuer: addrIssuer} }
+
+func TestAMMBidFloorAfterSupplyCheck(t *testing.T) {
+	rules := amendment.NewRules([][32]byte{amendment.FeatureFixCleanup3_5_0})
+	bid := ammBidTx{stubTx{txType: TypeAMMBid}}
+	view := fundedAMMPoolView(t)
+	for _, tc := range []struct {
+		before        string
+		wantViolation bool
+	}{
+		{before: "2", wantViolation: true},
+		{before: "0.5", wantViolation: false},
+	} {
+		entries := []InvariantEntry{{
+			EntryType: entry.TypeAMM,
+			Before:    ammSLE(t, addrHolderA, tc.before),
+			After:     ammSLE(t, addrHolderA, "1"),
+		}}
+		v := checkValidAMM(bid, TesSUCCESS, entries, view, rules)
+		if (v != nil) != tc.wantViolation {
+			t.Errorf("supply %s -> 1: violation = %v, want violation %t", tc.before, v, tc.wantViolation)
+		}
+	}
+}
+
+func TestValidAMM_CreateRequiresExactLPTokenBalance(t *testing.T) {
+	rules := amendment.AllSupportedRules()
+	tx := ammCreateTx{stubTx: stubTx{txType: TypeAMMCreate}}
+
+	view := fundedAMMPoolView(t)
 
 	exact := []InvariantEntry{{EntryType: entry.TypeAMM, After: ammSLE(t, addrHolderA, "79056941.50420948")}}
 	if v := checkValidAMM(tx, TesSUCCESS, exact, view, rules); v != nil {
