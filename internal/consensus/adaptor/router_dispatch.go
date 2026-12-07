@@ -2,7 +2,6 @@ package adaptor
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -20,7 +19,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	txengine "github.com/LeJamon/go-xrpl/internal/tx/engine"
 	"github.com/LeJamon/go-xrpl/protocol"
-	"google.golang.org/protobuf/encoding/protowire"
 )
 
 type gossipNetwork interface {
@@ -315,8 +313,6 @@ func (r *Router) handleValidation(msg *peermanagement.InboundMessage) {
 	origin := consensus.ValidationOrigin{PeerID: uint64(msg.PeerID)}
 	trusted := false
 	trustChecked := false
-	suppressionHash := [32]byte{}
-	suppressionObserved := false
 	outcome := "unprocessed"
 	defer func() {
 		completedAt := time.Now()
@@ -332,22 +328,6 @@ func (r *Router) handleValidation(msg *peermanagement.InboundMessage) {
 		}, handlerStarted, completedAt, 0, outcome)
 	}()
 
-	// The raw TMValidation.validation field is the suppression identity. Read
-	// and suppress it before protobuf/STValidation decoding so duplicate gossip
-	// cannot repeatedly pay the expensive signed-object parse and verification
-	// cost. If the envelope is malformed, fall through to normal decoding so
-	// the peer still receives the ordinary malformed-data charge.
-	if inner, ok := rawValidationPayload(msg.Payload); ok {
-		suppressionHash = hashValidationSuppression(inner)
-		r.gossip.RecordMessageSource(suppressionHash, uint64(msg.PeerID))
-		firstSeen, _ := r.messageSeen.observe(suppressionHash)
-		if !firstSeen {
-			outcome = "duplicate"
-			return
-		}
-		suppressionObserved = true
-	}
-
 	decoded, err := message.Decode(message.TypeValidation, msg.Payload)
 	if err != nil {
 		outcome = "decode-rejected"
@@ -361,14 +341,41 @@ func (r *Router) handleValidation(msg *peermanagement.InboundMessage) {
 		return
 	}
 
+	originPeer := uint64(msg.PeerID)
+	if len(val.Validation) < minValidationBytes {
+		outcome = "too-small"
+		r.logger.Debug("dropping too-small validation", "peer", msg.PeerID, "size", len(val.Validation))
+		if !msg.SelectPeerCharge(resource.FeeMalformedRequest(), "validation-too-small") {
+			r.gossip.IncPeerBadData(uint64(msg.PeerID), "validation-too-small")
+		}
+		return
+	}
+
+	suppressionHash := hashValidationSuppression(val.Validation)
+	firstSeen, bad := r.observeValidation(suppressionHash, originPeer)
+	if !firstSeen {
+		outcome = "duplicate"
+		if bad {
+			outcome = "duplicate-invalid"
+			if !msg.SelectPeerCharge(resource.FeeInvalidData(), "validation-known-invalid") {
+				r.gossip.IncPeerBadData(uint64(msg.PeerID), "validation-known-invalid")
+			}
+		}
+		return
+	}
+
 	validation, err = validationFromMessage(val, r.adaptor.Now())
 	if err != nil {
 		outcome = "parse-rejected"
 		r.logger.Warn("failed to parse validation", "error", err, "peer", msg.PeerID)
-		r.gossip.IncPeerBadData(uint64(msg.PeerID), "validation-parse")
+		r.messageSeen.markValidationBad(suppressionHash)
+		if !msg.SelectPeerCharge(resource.FeeInvalidData(), "validation-parse") {
+			r.gossip.IncPeerBadData(uint64(msg.PeerID), "validation-parse")
+		}
 		return
 	}
 	r.resolveMasterNodeID(&validation.NodeID, validation.SigningPubKey)
+	r.messageSeen.recordValidationSigner(suppressionHash, validation.SigningPubKey[:])
 
 	// Post-parse bounds: the validation struct must carry sane hash
 	// and signature sizes. Same rationale as in handleProposal.
@@ -376,7 +383,15 @@ func (r *Router) handleValidation(msg *peermanagement.InboundMessage) {
 		outcome = "bounds-rejected"
 		r.logger.Debug("dropping malformed validation",
 			"peer", msg.PeerID, "bad_field", badField)
-		r.gossip.IncPeerBadData(uint64(msg.PeerID), "validation-malformed-"+badField)
+		r.messageSeen.markValidationBad(suppressionHash)
+		fee := resource.FeeInvalidData()
+		if badField == "sig-size" {
+			fee = resource.FeeInvalidSignature()
+		}
+		reason := "validation-malformed-" + badField
+		if !msg.SelectPeerCharge(fee, reason) {
+			r.gossip.IncPeerBadData(uint64(msg.PeerID), reason)
+		}
 		return
 	}
 
@@ -408,29 +423,6 @@ func (r *Router) handleValidation(msg *peermanagement.InboundMessage) {
 		return
 	}
 
-	originPeer := uint64(msg.PeerID)
-
-	// Observe-before-engine for consistent duplicate accounting. Hash
-	// the INNER STValidation blob carried in TMValidation.validation.
-	// Hashing the TMValidation envelope instead would desync dedup the
-	// same way handleProposal would if it hashed the TMProposeSet
-	// envelope: deprecated outer fields vary, inner canonical blob does
-	// not. We use the raw inbound bytes here — NOT a re-serialized copy
-	// — so a lossy or reordered round-trip can't silently diverge the
-	// hash. Stash the hash on the Validation so the downstream relay
-	// path can thread it to Overlay's reverse index without recomputing.
-	if !suppressionObserved {
-		suppressionHash = hashValidationSuppression(val.Validation)
-		r.gossip.RecordMessageSource(suppressionHash, originPeer)
-		firstSeen, _ := r.messageSeen.observe(suppressionHash)
-		if !firstSeen {
-			outcome = "duplicate"
-			if r.gossip.MessageRelayedRecently(suppressionHash) {
-				r.gossip.UpdateRelaySlot(validation.SigningPubKey[:], originPeer, nil)
-			}
-			return
-		}
-	}
 	validation.SuppressionHash = suppressionHash
 
 	// Drop duplicates before the engine path (re-running OnValidation
@@ -476,85 +468,13 @@ func (r *Router) handleValidation(msg *peermanagement.InboundMessage) {
 	}
 }
 
-func rawValidationPayload(payload []byte) ([]byte, bool) {
-	for len(payload) != 0 {
-		number, typ, n := protowire.ConsumeTag(payload)
-		if n < 0 {
-			return nil, false
-		}
-		payload = payload[n:]
-		if number == 1 {
-			if typ != protowire.BytesType {
-				return nil, false
-			}
-			value, n := protowire.ConsumeBytes(payload)
-			if n < 0 {
-				return nil, false
-			}
-			if !validationPayloadShapeValid(value) {
-				return nil, false
-			}
-			return value, true
-		}
-		n = protowire.ConsumeFieldValue(number, typ, payload)
-		if n < 0 {
-			return nil, false
-		}
-		payload = payload[n:]
+func (r *Router) observeValidation(hash [32]byte, peer uint64) (firstSeen, bad bool) {
+	r.gossip.RecordMessageSource(hash, peer)
+	first, bad, signer, hasSigner := r.messageSeen.observeValidation(hash)
+	if !first && !bad && hasSigner && r.gossip.MessageRelayedRecently(hash) {
+		r.gossip.UpdateRelaySlot(signer[:], peer, nil)
 	}
-	return nil, false
-}
-
-// validationPayloadShapeValid performs the inexpensive structural checks
-// needed before using a raw STValidation blob as a suppression key. Full
-// parsing and signature verification still happen in handleValidation; this
-// guard prevents malformed variable-length fields from poisoning suppression
-// state while preserving duplicate suppression before the expensive path.
-func validationPayloadShapeValid(data []byte) bool {
-	if len(data) < 50 {
-		return false
-	}
-	var present uint32
-	var previousKey uint32
-	havePrevious := false
-	seen := make(map[uint32]struct{}, len(validationTemplate))
-	for pos := 0; pos < len(data); {
-		typeCode, fieldCode, err := readFieldHeader(data, &pos)
-		if err != nil {
-			return false
-		}
-		key := validationFieldKey(typeCode, fieldCode)
-		spec, allowed := validationTemplate[key]
-		if !allowed {
-			return false
-		}
-		if _, duplicate := seen[key]; duplicate || (havePrevious && key <= previousKey) {
-			return false
-		}
-		dataLen, err := skipFieldData(typeCode, data, &pos)
-		if err != nil {
-			return false
-		}
-		fieldData := data[pos-dataLen : pos]
-		if spec.defaultZero && binary.BigEndian.Uint64(fieldData) == 0 {
-			return false
-		}
-		if typeCode == typeAmount && validateAmount(fieldData) != nil {
-			return false
-		}
-		if typeCode == typeVector256 && len(fieldData)%32 != 0 {
-			return false
-		}
-		if typeCode == typeBlob && fieldCode == fieldSigningPubKey &&
-			(len(fieldData) != 33 || (fieldData[0] != 0x02 && fieldData[0] != 0x03)) {
-			return false
-		}
-		seen[key] = struct{}{}
-		present |= spec.requiredBit
-		previousKey = key
-		havePrevious = true
-	}
-	return present&allRequiredValidationFields == allRequiredValidationFields
+	return first, bad
 }
 
 type validationWorkAdmissionOutcome uint8
@@ -640,6 +560,9 @@ func (r *Router) handleValidationWorkResult(result validationWorkResult) {
 			"event", "validation-invalid-signature",
 			"error", result.err,
 			"peer", result.origin.PeerID)
+		if result.validation != nil {
+			r.messageSeen.markValidationBad(result.validation.SuppressionHash)
+		}
 		r.gossip.IncPeerBadData(result.origin.PeerID, "validation-invalid-signature")
 		return
 	}

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -259,4 +260,20 @@ func TestSuppression_ValidationInnerBlobDomain_SameHash(t *testing.T) {
 	assert.Equal(t, hA, hB,
 		"semantically-identical validations must hash to the same suppression key — "+
 			"regression guard for B2 (router_dedup was hashing raw protobuf payload)")
+}
+
+func TestValidationDuplicateAfterRelayCreditsCurrentPeer(t *testing.T) {
+	sender := &countingSender{}
+	adaptor := New(Config{LedgerService: newTestLedgerService(t), Sender: sender})
+	router := newTestRouter(&mockEngine{}, adaptor, nil)
+	validation := buildTestValidation()
+	validation.SignTime = time.Now()
+	blob := serializeSTValidation(validation)
+	payload := encodePayload(t, &message.Validation{Validation: blob})
+
+	router.handleValidation(&peermanagement.InboundMessage{PeerID: 1, Payload: payload})
+	require.Empty(t, sender.getCalls())
+	sender.setRelayed(hashValidationSuppression(blob))
+	router.handleValidation(&peermanagement.InboundMessage{PeerID: 2, Payload: payload})
+	require.Equal(t, []countingRelaySlotCall{{Validator: validation.SigningPubKey[:], OriginPeer: 2}}, sender.getCalls())
 }

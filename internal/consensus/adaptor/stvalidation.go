@@ -144,6 +144,8 @@ const (
 		requiredSignature
 )
 
+const minValidationBytes = 50
+
 func validationFieldKey(typeCode, fieldCode int) uint32 {
 	return uint32(typeCode)<<16 | uint32(fieldCode)
 }
@@ -188,7 +190,7 @@ type validationSigningField struct {
 // bytes of all fields except sfSignature, suitable for signature verification.
 // sfSigningPubKey is included in SigningData (isSigningField=true per XRPL spec).
 func parseSTValidation(data []byte) (*consensus.Validation, error) {
-	if len(data) < 50 {
+	if len(data) < minValidationBytes {
 		return nil, fmt.Errorf("stvalidation: data too short (%d bytes)", len(data))
 	}
 

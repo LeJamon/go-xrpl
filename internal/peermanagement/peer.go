@@ -2020,6 +2020,12 @@ func chargeForReason(reason string) resource.Charge {
 		"validation-invalid-signature",
 		"validation-malformed-sig-size":
 		return resource.FeeInvalidSignature()
+	case "validation-malformed-ledger-hash-zero",
+		"validation-malformed-node-id-zero",
+		"validation-malformed-signing-pubkey-zero",
+		"validation-parse",
+		"validation-known-invalid":
+		return resource.FeeInvalidData()
 	case "replay-delta-verify",
 		"ledger-data-base",
 		"ledger-data-state",
@@ -2036,11 +2042,10 @@ func chargeForReason(reason string) resource.Charge {
 		return resource.FeeUselessData()
 	case "manifests-oversize":
 		return resource.FeeModerateBurdenPeer()
-	case "proposal-malformed-prev-ledger-size",
+	case "validation-too-small",
+		"proposal-malformed-prev-ledger-size",
 		"proposal-malformed-txset-size",
 		"get-ledger-sequence-mismatch",
-		"validation-malformed-ledger-hash-zero",
-		"validation-malformed-node-id-zero",
 		"handshake-malformed-networkid",
 		"handshake-malformed-networktime",
 		"handshake-malformed-extras",
@@ -2064,7 +2069,6 @@ func chargeForReason(reason string) resource.Charge {
 		"have-set-hashsize",
 		"proposal-decode",
 		"validation-decode",
-		"validation-parse",
 		"ledger-data-decode",
 		"squelch-ignored":
 		return resource.FeeMalformedRequest()
