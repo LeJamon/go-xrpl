@@ -73,13 +73,14 @@ func TestValidConfidentialMPTokenConservation(t *testing.T) {
 	}
 
 	changes[0].After = beforeIssuance
+	rules := mptTransferRules(amendment.FeatureMPTokensV2)
 	for _, kind := range []TxType{protocol.TxTypeConfidentialMPTMirrorUpdate, protocol.TxTypeConfidentialMPTHolderKeyUpdate} {
 		t.Run(kind.String(), func(t *testing.T) {
 			tx := stubTx{txType: kind}
-			if violation := checkValidMPTBalanceChanges(tx, TesSUCCESS, changes, stubView{}, nil); violation != nil {
+			if violation := checkValidMPTBalanceChanges(tx, TesSUCCESS, changes, stubView{}, rules); violation != nil {
 				t.Fatalf("ordinary MPT invariant ran for %v: %v", kind, violation)
 			}
-			if violation := checkValidConfidentialMPToken(tx, TesSUCCESS, changes, stubView{}, nil); violation == nil {
+			if violation := checkValidConfidentialMPToken(tx, TesSUCCESS, changes, stubView{}, rules); violation == nil {
 				t.Fatal("confidential MPT invariant allowed a public balance change")
 			}
 		})
