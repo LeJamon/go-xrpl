@@ -255,8 +255,10 @@ func (c *catchupReplayCoordinator) handleFetchPackReply(msg *peermanagement.Inbo
 		}
 	}()
 	if len(gob.Objects) > limit {
-		sizeFee := peermanagement.GetObjectByHashFee(limit, limit)
-		msg.SelectPeerCharge(resource.NewCharge(sizeFee.Cost()+resource.FeeInvalidData().Cost(), "oversized get object"), "get object reply count")
+		msg.SelectPeerCharge(
+			peermanagement.OversizedGetObjectByHashFee(false, limit),
+			"get object reply count",
+		)
 		return
 	}
 	answer := objectAwaited

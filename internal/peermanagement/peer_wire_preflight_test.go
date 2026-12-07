@@ -145,19 +145,11 @@ func TestPeerWirePreflightChargesAndDropsBeforeDispatch(t *testing.T) {
 			txrr:            true,
 		},
 		{
-			name:            "get object transactions unnegotiated",
+			name:            "get objects raw wire cap",
 			msgType:         message.TypeGetObjects,
-			payload:         peerGetObjectTransactionsPayload(true, 10_001),
-			preflightReason: "get-objects-transactions-oversize",
-			category:        CategoryGetTransactions,
-		},
-		{
-			name:            "get object transactions negotiated",
-			msgType:         message.TypeGetObjects,
-			payload:         peerGetObjectTransactionsPayload(true, 10_001),
-			preflightReason: "get-objects-transactions-oversize",
-			category:        CategoryGetTransactions,
-			txrr:            true,
+			payload:         peerGetObjectsPayload(message.ObjectTypeStateNode, true, 2*hardMaxReplyNodes+1, nil),
+			preflightReason: "get-objects-oversized-wire",
+			category:        CategoryShareHashStateNode,
 		},
 		{
 			name:            "validator list collection supported version",
@@ -245,7 +237,7 @@ func TestPeerGetObjectsTransactionReplyAboveQueryCapDispatches(t *testing.T) {
 	event.release()
 }
 
-func TestPeerGetObjectsSaturatedQueryChargesOnlyTrivialFee(t *testing.T) {
+func TestPeerGetObjectsTransactionQueryAboveSubtypeCapDispatches(t *testing.T) {
 	payload := peerGetObjectTransactionsPayload(true, 10_001)
 	frame, err := message.BuildWireMessage(message.TypeGetObjects, payload)
 	require.NoError(t, err)
@@ -255,44 +247,23 @@ func TestPeerGetObjectsSaturatedQueryChargesOnlyTrivialFee(t *testing.T) {
 	events := make(chan Event, 1)
 	peer := NewPeer(21, Endpoint{Host: "192.0.2.1", Port: 51235}, false, identity, events)
 	t.Cleanup(func() { require.NoError(t, peer.Close()) })
-	charges := recordPeerCharges(peer)
-	for range peerSendQueueDropThreshold {
-		require.NoError(t, peer.Send([]byte{0}))
-	}
 	peer.bufReader = bufio.NewReader(bytes.NewReader(frame))
 
 	require.ErrorIs(t, peer.readLoop(context.Background()), io.EOF)
-	require.Empty(t, events)
+	require.Len(t, events, 1)
 	require.Zero(t, peer.BadDataCount())
 	require.Equal(t, uint64(1), peer.traffic.TotalStats().MessagesIn)
 	require.Equal(t, uint64(1), peer.traffic.Stats(CategoryGetTransactions).MessagesIn)
-	require.Equal(t, "[trivial peer request ($1)(mtGET_OBJECTS)]", charges.String())
+	event := <-events
+	event.release()
 }
 
-func TestPeerGetObjectsInvalidLedgerHashPrecedesObjectLimit(t *testing.T) {
+func TestHandleGetObjectsOversizedPrecedesInvalidLedgerHash(t *testing.T) {
 	payload := peerGetObjectsPayload(message.ObjectTypeStateNode, true, 12_289, []byte{1})
-	preflightErr := message.Preflight(message.TypeGetObjects, payload)
-	var limitErr *message.WireLimitError
-	require.ErrorAs(t, preflightErr, &limitErr)
-	require.Equal(t, message.WireLimitGetObjects, limitErr.Reason)
-	require.True(t, limitErr.GetObjectLedgerHashInvalid)
-
-	frame, err := message.BuildWireMessage(message.TypeGetObjects, payload)
-	require.NoError(t, err)
-	identity, err := NewIdentity()
-	require.NoError(t, err)
-	events := make(chan Event, 1)
-	peer := NewPeer(22, Endpoint{Host: "192.0.2.1", Port: 51235}, false, identity, events)
-	t.Cleanup(func() { require.NoError(t, peer.Close()) })
+	o, peer := newFetchPackTestOverlay(t, &fakeFetchPackProvider{})
 	charges := recordPeerCharges(peer)
-	peer.bufReader = bufio.NewReader(bytes.NewReader(frame))
-
-	require.ErrorIs(t, peer.readLoop(context.Background()), io.EOF)
-	require.Empty(t, events)
-	require.Positive(t, peer.BadDataCount())
-	require.Equal(t, uint64(1), peer.traffic.TotalStats().MessagesIn)
-	require.Equal(t, uint64(1), peer.traffic.Stats(CategoryShareHashStateNode).MessagesIn)
-	require.Equal(t, "[malformed request ($200)(get-objects-ledgerhash)]", charges.String())
+	o.onMessageReceived(Event{PeerID: peer.ID(), MessageType: message.TypeGetObjects, Payload: payload})
+	require.Contains(charges.String(), "oversized get object ($99576)")
 }
 
 func TestPeerEndpointsOversizeAdmissionCarriesVersionAndLimit(t *testing.T) {

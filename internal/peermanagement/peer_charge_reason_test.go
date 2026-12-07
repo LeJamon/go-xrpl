@@ -45,3 +45,7 @@ func TestChargeForReasonProtocolTiers(t *testing.T) {
 		})
 	}
 }
+
+func TestChargeForReasonOversizedGetObjectsWire(t *testing.T) {
+	assert.Equal(t, OversizedGetObjectByHashFee(true, hardMaxReplyNodes), chargeForReason("get-objects-oversized-wire"))
+}

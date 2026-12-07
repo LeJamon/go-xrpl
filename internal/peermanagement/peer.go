@@ -2010,6 +2010,8 @@ func (p *Peer) Charge(fee resource.Charge, context string) resource.Disposition 
 // through to FeeInvalidData.
 func chargeForReason(reason string) resource.Charge {
 	switch reason {
+	case "get-objects-oversized-wire":
+		return OversizedGetObjectByHashFee(true, hardMaxReplyNodes)
 	case "proposal-malformed-sig-size",
 		"proposal-malformed-pubkey-size",
 		"proposal-malformed-pubkey-type",
@@ -2100,6 +2102,8 @@ func wirePreflightChargeReason(err error) string {
 			return "get-objects-ledgerhash"
 		}
 		switch limitErr.Reason {
+		case message.WireLimitGetObjects:
+			return "get-objects-oversized-wire"
 		case message.WireLimitEndpoints:
 			return "endpoints-too-large"
 		case message.WireLimitGetObjectTransactions:

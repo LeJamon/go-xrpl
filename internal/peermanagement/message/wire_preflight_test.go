@@ -41,7 +41,6 @@ func TestPreflightCollectionLimitsInclusive(t *testing.T) {
 		prefix  []byte
 	}{
 		{name: "transactions", msgType: TypeTransactions, field: 1, limit: maxTransactions, reason: WireLimitTransactions},
-		{name: "get objects transactions", msgType: TypeGetObjects, field: 6, limit: maxTransactions, reason: WireLimitGetObjectTransactions, prefix: append(enumField(1, uint64(ObjectTypeTransactions)), enumField(2, 1)...)},
 		{name: "ledger data", msgType: TypeLedgerData, field: 4, limit: maxLedgerDataNodes, reason: WireLimitLedgerData},
 		{name: "endpoints", msgType: TypeEndpoints, field: 3, limit: maxEndpoints, reason: WireLimitEndpoints},
 		{name: "validator blobs", msgType: TypeValidatorListCollection, field: 3, limit: maxValidatorBlobs, reason: WireLimitValidatorBlobs},
@@ -110,24 +109,22 @@ func TestValidatePayloadRequiredFieldsPrecedeCollectionLimits(t *testing.T) {
 
 func TestPreflightGetObjectsUsesLastRecognizedType(t *testing.T) {
 	objects10001 := repeatedMessageField(6, maxTransactions+1, nil)
-	objects12288 := repeatedMessageField(6, maxGetObjects, nil)
+	objectsWireLimit := repeatedMessageField(6, maxGetObjects, nil)
 	unknown := uint64(99)
 
 	tests := []struct {
-		name   string
-		types  []uint64
-		query  bool
-		wire   []byte
-		limit  int
-		reject bool
+		name  string
+		types []uint64
+		query bool
+		wire  []byte
 	}{
-		{name: "absent type uses general cap", wire: objects12288},
-		{name: "unknown type uses general cap", types: []uint64{unknown}, wire: objects12288},
+		{name: "absent type uses wire cap", wire: objectsWireLimit},
+		{name: "unknown type uses wire cap", types: []uint64{unknown}, wire: objectsWireLimit},
 		{name: "transactions reply uses general cap", types: []uint64{uint64(ObjectTypeTransactions)}, wire: objects10001},
-		{name: "transactions then unknown stays transactions", types: []uint64{uint64(ObjectTypeTransactions), unknown}, query: true, wire: objects10001, limit: maxTransactions, reject: true},
-		{name: "transactions then ledger uses general cap", types: []uint64{uint64(ObjectTypeTransactions), uint64(ObjectTypeLedger)}, query: true, wire: objects12288},
-		{name: "ledger unknown transactions uses transactions cap", types: []uint64{uint64(ObjectTypeLedger), unknown, uint64(ObjectTypeTransactions)}, query: true, wire: objects10001, limit: maxTransactions, reject: true},
-		{name: "unknown transactions unknown stays transactions", types: []uint64{unknown, uint64(ObjectTypeTransactions), unknown}, query: true, wire: objects10001, limit: maxTransactions, reject: true},
+		{name: "transactions then unknown uses wire cap", types: []uint64{uint64(ObjectTypeTransactions), unknown}, query: true, wire: objects10001},
+		{name: "transactions then ledger uses wire cap", types: []uint64{uint64(ObjectTypeTransactions), uint64(ObjectTypeLedger)}, query: true, wire: objectsWireLimit},
+		{name: "ledger unknown transactions uses wire cap", types: []uint64{uint64(ObjectTypeLedger), unknown, uint64(ObjectTypeTransactions)}, query: true, wire: objects10001},
+		{name: "unknown transactions unknown uses wire cap", types: []uint64{unknown, uint64(ObjectTypeTransactions), unknown}, query: true, wire: objects10001},
 	}
 
 	for _, test := range tests {
@@ -141,11 +138,7 @@ func TestPreflightGetObjectsUsesLastRecognizedType(t *testing.T) {
 			}
 			wire = append(wire, test.wire...)
 			err := Preflight(TypeGetObjects, wire)
-			if !test.reject {
-				require.NoError(t, err)
-				return
-			}
-			requireWireLimit(t, err, WireLimitGetObjectTransactions, test.limit, maxTransactions+1)
+			require.NoError(t, err)
 		})
 	}
 
@@ -160,8 +153,8 @@ func TestPreflightGetObjectsUsesLastRecognizedType(t *testing.T) {
 	var limitErr *WireLimitError
 	require.ErrorAs(t, Preflight(TypeGetObjects, queryWithInvalidLedgerHash), &limitErr)
 	require.Equal(t, WireLimitGetObjects, limitErr.Reason)
-	require.True(t, limitErr.GetObjectQuery)
-	require.True(t, limitErr.GetObjectLedgerHashInvalid)
+	require.False(t, limitErr.GetObjectQuery)
+	require.False(t, limitErr.GetObjectLedgerHashInvalid)
 
 	fetchPackWithInvalidLedgerHash := enumField(1, uint64(ObjectTypeFetchPack))
 	fetchPackWithInvalidLedgerHash = append(fetchPackWithInvalidLedgerHash, enumField(2, 1)...)

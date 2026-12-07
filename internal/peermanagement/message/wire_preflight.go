@@ -10,10 +10,13 @@ import (
 )
 
 const (
-	maxWireDepth       = 100
-	maxUnknownFields   = 16
-	maxTransactions    = 10_000
-	maxGetObjects      = 12_288
+	maxWireDepth     = 100
+	maxUnknownFields = 16
+	maxTransactions  = 10_000
+	// The wire envelope is twice the semantic reply cap. Queries are rejected
+	// at the semantic cap after decoding so their subtype-specific charge can
+	// be selected; replies use their own acquisition cap.
+	maxGetObjects      = 2 * 12_288
 	maxGetLedgerNodes  = 12_288
 	maxLedgerDataNodes = 12_288
 	maxEndpoints       = 1_023
@@ -141,23 +144,11 @@ func scanWirePayload(
 	if consumed != len(data) {
 		return wirePayloadInfo{}, malformedWire(consumed, "unexpected end group")
 	}
-	if msgType == TypeGetObjects {
-		limit := maxGetObjects
-		reason := WireLimitGetObjects
-		if state.getObjectTransactions && state.getObjectQuery {
-			limit = maxTransactions
-			reason = WireLimitGetObjectTransactions
-		}
-		if state.getObjects > limit {
-			limitErr := &WireLimitError{
-				Reason:                     reason,
-				Limit:                      limit,
-				Observed:                   state.getObjects,
-				GetObjectQuery:             state.getObjectQuery,
-				GetObjectLedgerHashInvalid: state.getObjectQuery && !state.getObjectTransactions && !state.getObjectFetchPack && state.getObjectLedgerHashInvalid,
-			}
-			return wirePayloadInfo{}, limitErr
-		}
+	if msgType == TypeGetObjects && state.getObjects > maxGetObjects {
+		// At this raw wire envelope limit the protobuf has not been decoded yet;
+		// leave subtype and query interpretation to the caller. Rippled charges
+		// the full oversized-query fee for this pre-parse rejection.
+		return wirePayloadInfo{}, wireLimit(WireLimitGetObjects, maxGetObjects, state.getObjects)
 	}
 	if msgType == TypeGetLedger &&
 		state.getLedgerNodes > maxGetLedgerNodes {
@@ -347,12 +338,12 @@ func (s *wireScanState) observeRootField(
 		return nil
 	}
 
-	// The GetObjects object count is bounded after the scan because its
-	// limit depends on the object type, which may follow the objects.
+	// The GetObjects object count is bounded after the scan so the full raw
+	// wire envelope can be inspected before the caller applies subtype caps.
 	if s.msgType == TypeGetObjects && field.Number() == 6 {
 		s.getObjects++
-		if s.getObjects > 2*maxGetObjects {
-			return wireLimit(WireLimitGetObjects, 2*maxGetObjects, s.getObjects)
+		if s.getObjects > maxGetObjects {
+			return wireLimit(WireLimitGetObjects, maxGetObjects, s.getObjects)
 		}
 		return nil
 	}

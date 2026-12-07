@@ -116,8 +116,9 @@ func TestServeGetObjects_FetchesAndReplies(t *testing.T) {
 
 // TestServeGetObjects_TruncatesAtReplyCap pins rippled PeerImp.cpp:2551-2562
 // (3.2.0 DoS gate): a query for more objects than hardMaxReplyNodes is
-// rejected outright before any node-store lookup and charged feeInvalidData,
-// rather than being served-then-truncated. Closes the per-object
+// rejected outright before any node-store lookup and charged the full
+// oversized-request differential, rather than being served-then-truncated.
+// Closes the per-object
 // NodeStore-fetch DoS at the request boundary (PeerImp.cpp:2500-2506).
 func TestServeGetObjects_RejectsOversizedRequest(t *testing.T) {
 	lookups := 0
@@ -185,6 +186,11 @@ func TestGetObjectByHashFee(t *testing.T) {
 	maxMiss := GetObjectByHashFee(hardMaxReplyNodes, 0)
 	assert.Greater(t, maxMiss.Cost(), resource.DropThreshold,
 		"one all-miss max-size request must exceed the drop threshold")
+}
+
+func TestOversizedGetObjectByHashFee(t *testing.T) {
+	assert.Equal(t, 99_576, OversizedGetObjectByHashFee(true, hardMaxReplyNodes).Cost())
+	assert.Equal(t, 400, OversizedGetObjectByHashFee(false, 16).Cost())
 }
 
 // TestServeGetObjects_AlwaysRepliesEvenWhenEmpty verifies the rippled
