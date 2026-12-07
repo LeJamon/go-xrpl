@@ -60,6 +60,7 @@ METHODS = (
     "PreflightRules",
     "PreflightWithRules",
     "PreflightWithFlags",
+    "PreflightProposed",
     "CheckExtraFeatures",
     "PreflightSigValidated",
     "Preclaim",
@@ -1113,7 +1114,7 @@ def build_inventory(repo: Path, oracle: Path) -> dict[str, Any]:
                     "validate": "typed Validate method" if "Validate" in row_methods else "embedded BaseTx.Validate",
                     "preflight": {
                         "common": True,
-                        "typed": [name for name in ["PreflightRules", "PreflightWithRules", "PreflightWithFlags", "CheckExtraFeatures", "PreflightSigValidated"] if name in row_methods],
+                        "typed": [name for name in ["PreflightRules", "PreflightWithRules", "PreflightWithFlags", "PreflightProposed", "CheckExtraFeatures", "PreflightSigValidated"] if name in row_methods],
                     },
                     "preclaim": "pseudo gate" if pseudo else ("typed Preclaim" if "Preclaim" in row_methods else "engine common checks only"),
                     "apply": "pseudo ApplyPseudo dispatch" if pseudo else "Appliable.Apply",

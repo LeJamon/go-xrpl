@@ -27,7 +27,7 @@
     "common_fields": 20
   },
   "source_sha256": {
-    "protocol/transaction_type.go": "a617cca29503076ecdfe5688909273413ceca0a0dc7e27896a768e73a0db1469",
+    "protocol/transaction_type.go": "7d210d3eef8f602f7aa64fc2e28dd62c31156820264220ba89d5dd13641e42aa",
     "internal/tx/template.go": "3aac0fc789124b4b1b69b66b789cfc04b9efad274a4956f4e54cbbee43e2068c",
     "amendment/registry.go": "97aeb03b86d86abe44703f85f8c7fecddfef35d63ccd2234000a30fb575499c1"
   },
@@ -3196,11 +3196,11 @@
           "tests": [
             {
               "name": "TestValidConfidentialMPTokenReadError",
-              "line": 193
+              "line": 208
             },
             {
               "name": "TestValidConfidentialMPTokenStateRules",
-              "line": 87
+              "line": 102
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -3398,7 +3398,7 @@
           "tests": [
             {
               "name": "TestCalculateBaseFeeConfidentialMPT",
-              "line": 32
+              "line": 34
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -3514,42 +3514,42 @@
         "Validate": [
           {
             "path": "internal/tx/escrow/escrow_create.go",
-            "line": 67,
+            "line": 68,
             "symbol": "EscrowCreate.Validate"
           }
         ],
         "GetFlagsMask": [
           {
             "path": "internal/tx/escrow/escrow_create.go",
-            "line": 88,
+            "line": 89,
             "symbol": "EscrowCreate.GetFlagsMask"
           }
         ],
         "CheckExtraFeatures": [
           {
             "path": "internal/tx/escrow/escrow_create.go",
-            "line": 97,
+            "line": 98,
             "symbol": "EscrowCreate.CheckExtraFeatures"
           }
         ],
         "PreflightRules": [
           {
             "path": "internal/tx/escrow/escrow_create.go",
-            "line": 113,
+            "line": 114,
             "symbol": "EscrowCreate.PreflightRules"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/escrow/escrow_create.go",
-            "line": 215,
+            "line": 209,
             "symbol": "EscrowCreate.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/escrow/escrow_create.go",
-            "line": 336,
+            "line": 330,
             "symbol": "EscrowCreate.Apply"
           }
         ]
@@ -3609,19 +3609,29 @@
           "kind": "Go source reference; execution is tracked separately"
         },
         {
+          "path": "internal/tx/escrow/escrow_preflight_mpt_test.go",
+          "tests": [
+            {
+              "name": "TestEscrowCreatePreflightRejectsOverCapMPT",
+              "line": 22
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
           "path": "internal/tx/escrow/escrow_test.go",
           "tests": [
             {
               "name": "TestEscrowCreateFlatten",
-              "line": 498
+              "line": 513
             },
             {
               "name": "TestEscrowCreateValidation",
-              "line": 25
+              "line": 26
             },
             {
               "name": "TestEscrowTransactionTypes",
-              "line": 636
+              "line": 651
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -3753,14 +3763,14 @@
         "Preclaim": [
           {
             "path": "internal/tx/escrow/escrow_finish.go",
-            "line": 190,
+            "line": 187,
             "symbol": "EscrowFinish.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/escrow/escrow_finish.go",
-            "line": 252,
+            "line": 246,
             "symbol": "EscrowFinish.Apply"
           }
         ]
@@ -3825,19 +3835,19 @@
           "tests": [
             {
               "name": "TestEscrowFinishCalculateBaseFee",
-              "line": 393
+              "line": 404
             },
             {
               "name": "TestEscrowFinishFlatten",
-              "line": 564
+              "line": 579
             },
             {
               "name": "TestEscrowFinishValidation",
-              "line": 258
+              "line": 259
             },
             {
               "name": "TestEscrowTransactionTypes",
-              "line": 643
+              "line": 658
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -4448,15 +4458,15 @@
           "tests": [
             {
               "name": "TestEscrowCancelFlatten",
-              "line": 614
+              "line": 629
             },
             {
               "name": "TestEscrowCancelValidation",
-              "line": 424
+              "line": 439
             },
             {
               "name": "TestEscrowTransactionTypes",
-              "line": 650
+              "line": 665
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -4822,7 +4832,7 @@
           "tests": [
             {
               "name": "TestParseError_HardFails",
-              "line": 379
+              "line": 412
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -6406,7 +6416,7 @@
           "tests": [
             {
               "name": "TestSponsoredTargetOwnershipMatrix",
-              "line": 239
+              "line": 257
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -7883,7 +7893,7 @@
           "tests": [
             {
               "name": "TestValidAMM_CreateRequiresExactLPTokenBalance",
-              "line": 261
+              "line": 331
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -8240,7 +8250,7 @@
           "tests": [
             {
               "name": "TestValidConfidentialMPTokenPublicBalanceErase",
-              "line": 216
+              "line": 231
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -8566,6 +8576,16 @@
             {
               "name": "TestDelegateSet_EveryRegisteredTypeHasDelegationDecision",
               "line": 55
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/predicate_residuals_test.go",
+          "tests": [
+            {
+              "name": "TestAMMBidFloorAfterSupplyCheck",
+              "line": 308
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -11285,15 +11305,15 @@
           "tests": [
             {
               "name": "TestValidConfidentialMPTokenChecksDeleteFinalImage",
-              "line": 180
+              "line": 195
             },
             {
               "name": "TestValidConfidentialMPTokenDeletionGuard",
-              "line": 125
+              "line": 140
             },
             {
               "name": "TestValidConfidentialMPTokenDeletionGuardIsOrderIndependent",
-              "line": 157
+              "line": 172
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -11976,7 +11996,7 @@
           "tests": [
             {
               "name": "TestParseError_HardFails",
-              "line": 371
+              "line": 404
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -13398,28 +13418,28 @@
         "Preclaim": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 749,
+            "line": 756,
             "symbol": "Batch.Preclaim"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 766,
+            "line": 773,
             "symbol": "Batch.RequiredAmendments"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 794,
+            "line": 801,
             "symbol": "Batch.Apply"
           }
         ],
         "ApplyInnerTransactions": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 800,
+            "line": 807,
             "symbol": "Batch.ApplyInnerTransactions"
           }
         ]
@@ -15267,7 +15287,7 @@
           "tests": [
             {
               "name": "TestValidConfidentialMPTokenConservation",
-              "line": 61
+              "line": 62
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -15476,7 +15496,7 @@
           "tests": [
             {
               "name": "TestValidConfidentialMPTokenStateRules",
-              "line": 104
+              "line": 119
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -16058,7 +16078,7 @@
             },
             {
               "name": "TestCalculateBaseFeeConfidentialMPTSigners",
-              "line": 98
+              "line": 100
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -16776,6 +16796,26 @@
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/engine/confidential_fee_test.go",
+          "tests": [
+            {
+              "name": "TestCheckFeeConfidentialMPTMinimum",
+              "line": 21
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/sign/confidential_fee_test.go",
+          "tests": [
+            {
+              "name": "TestCalculateBaseFeeConfidentialMPT",
+              "line": 19
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
         }
       ]
     },
@@ -16919,11 +16959,31 @@
           "kind": "Go source reference; execution is tracked separately"
         },
         {
+          "path": "internal/tx/engine/confidential_fee_test.go",
+          "tests": [
+            {
+              "name": "TestCheckFeeConfidentialMPTMinimum",
+              "line": 22
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
           "path": "internal/tx/mpt/confidential_key_rotation_test.go",
           "tests": [
             {
               "name": "TestCancelConfidentialKeyRecovery",
               "line": 69
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/sign/confidential_fee_test.go",
+          "tests": [
+            {
+              "name": "TestCalculateBaseFeeConfidentialMPT",
+              "line": 20
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -16972,35 +17032,35 @@
         "RequiredAmendments": [
           {
             "path": "internal/tx/proposal/proposal.go",
-            "line": 219,
+            "line": 217,
             "symbol": "TransactionProposalCancel.RequiredAmendments"
           }
         ],
         "GetFlagsMask": [
           {
             "path": "internal/tx/proposal/proposal.go",
-            "line": 223,
+            "line": 221,
             "symbol": "TransactionProposalCancel.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/proposal/proposal.go",
-            "line": 227,
+            "line": 225,
             "symbol": "TransactionProposalCancel.Validate"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/proposal/proposal.go",
-            "line": 241,
+            "line": 239,
             "symbol": "TransactionProposalCancel.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/proposal/proposal.go",
-            "line": 283,
+            "line": 281,
             "symbol": "TransactionProposalCancel.Apply"
           }
         ]
@@ -17095,7 +17155,7 @@
         "Apply",
         "GetFlagsMask",
         "Preclaim",
-        "PreflightRules",
+        "PreflightProposed",
         "RequiredAmendments",
         "Validate"
       ],
@@ -17103,42 +17163,42 @@
         "RequiredAmendments": [
           {
             "path": "internal/tx/proposal/proposal.go",
-            "line": 33,
+            "line": 32,
             "symbol": "TransactionProposalCreate.RequiredAmendments"
           }
         ],
         "GetFlagsMask": [
           {
             "path": "internal/tx/proposal/proposal.go",
-            "line": 37,
+            "line": 36,
             "symbol": "TransactionProposalCreate.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/proposal/proposal.go",
-            "line": 41,
+            "line": 40,
             "symbol": "TransactionProposalCreate.Validate"
           }
         ],
-        "PreflightRules": [
+        "PreflightProposed": [
           {
             "path": "internal/tx/proposal/proposal.go",
-            "line": 54,
-            "symbol": "TransactionProposalCreate.PreflightRules"
+            "line": 53,
+            "symbol": "TransactionProposalCreate.PreflightProposed"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/proposal/proposal.go",
-            "line": 93,
+            "line": 92,
             "symbol": "TransactionProposalCreate.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/proposal/proposal.go",
-            "line": 148,
+            "line": 147,
             "symbol": "TransactionProposalCreate.Apply"
           }
         ]
@@ -17148,7 +17208,7 @@
         "preflight": {
           "common": true,
           "typed": [
-            "PreflightRules"
+            "PreflightProposed"
           ]
         },
         "preclaim": "typed Preclaim",
@@ -17458,7 +17518,7 @@
         "Apply": [
           {
             "path": "internal/tx/pseudo/setfee.go",
-            "line": 252,
+            "line": 254,
             "symbol": "SetFee.Apply"
           }
         ]
