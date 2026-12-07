@@ -228,7 +228,6 @@ func (c *Cache) ApplyManifest(m *Manifest, policies ...ManifestRateLimitCapPolic
 	// verifying a brand-new capped manifest. The write-locked path repeats this
 	// check because another writer may have filled the final slot in between.
 	c.mu.Lock()
-	c.sweepLiveLocked(now)
 	_, existing := c.byMaster[m.masterKey]
 	probationFull := len(c.probationOrder) >= c.maxProbationCount()
 	c.mu.Unlock()
@@ -281,8 +280,6 @@ func (c *Cache) applyLocked(m *Manifest, capped bool, now time.Time) Disposition
 			return UntrustedCapacity
 		}
 	}
-	c.sweepLiveLocked(now)
-
 	// Re-check Stale under the write lock against any direct map
 	// writer that bypassed applyMu.
 	if existing, ok := c.byMaster[m.masterKey]; ok && m.sequence <= existing.sequence {
@@ -309,6 +306,16 @@ func (c *Cache) applyLocked(m *Manifest, capped bool, now time.Time) Disposition
 	// the new one; otherwise a validation signed with the OLD
 	// ephemeral would still resolve to the master after rotation.
 	prev, isUpdate := c.byMaster[m.masterKey]
+	validatedRecently := false
+	if !isUpdate && capped && !m.Revoked() {
+		validatedRecently = c.recentlyValidatedLocked(m.signingKey, now)
+		if validatedRecently {
+			// Rippled sweeps only while admitting a brand-new capped key
+			// with recent validation evidence. Existing updates do not
+			// mutate live/probation liveness state.
+			c.sweepLiveLocked(now)
+		}
+	}
 	if isUpdate && !prev.Revoked() {
 		delete(c.signingToMaster, prev.signingKey)
 	}
@@ -321,7 +328,7 @@ func (c *Cache) applyLocked(m *Manifest, capped bool, now time.Time) Disposition
 	state, tracked := c.untrustedStates[m.masterKey]
 	if !isUpdate && capped {
 		state = untrustedState{tier: Probation, lastAccepted: now, lastUse: now, lastPlaced: now}
-		if !m.Revoked() && c.recentlyValidatedLocked(m.signingKey, now) && c.liveUntrusted < c.maxUntrustedCount {
+		if validatedRecently && c.liveUntrusted < c.maxUntrustedCount {
 			state.tier = Live
 			c.liveUntrusted++
 		} else {
@@ -517,15 +524,21 @@ func (c *Cache) removeUntrustedLocked(masterKey [33]byte) {
 			c.liveUntrusted--
 		}
 	} else {
-		for i, key := range c.probationOrder {
-			if key == masterKey {
-				c.probationOrder = append(c.probationOrder[:i], c.probationOrder[i+1:]...)
-				break
-			}
-		}
+		c.removeProbationLocked(masterKey)
 	}
 	delete(c.untrustedStates, masterKey)
 	delete(c.untrustedMasters, masterKey)
+}
+
+func (c *Cache) removeProbationLocked(masterKey [33]byte) bool {
+	for i, key := range c.probationOrder {
+		if key != masterKey {
+			continue
+		}
+		c.probationOrder = append(c.probationOrder[:i], c.probationOrder[i+1:]...)
+		return true
+	}
+	return false
 }
 
 func (c *Cache) trimProbationLocked() {
@@ -618,12 +631,6 @@ func (c *Cache) NoteKeyUse(signingKey [33]byte) []byte {
 	}
 	state.lastUse = now
 	c.untrustedStates[masterKey] = state
-	swept := c.sweepLiveLocked(now)
-	state, tracked = c.untrustedStates[masterKey]
-	if !tracked {
-		c.mu.Unlock()
-		return nil
-	}
 	if state.tier == Live {
 		if !state.relayPending || now.Sub(state.lastAccepted) < untrustedUpdateMinInterval {
 			c.untrustedStates[masterKey] = state
@@ -638,28 +645,39 @@ func (c *Cache) NoteKeyUse(signingKey [33]byte) []byte {
 		c.mu.Unlock()
 		return wire
 	}
-	if c.liveUntrusted >= c.maxUntrustedCount {
-		// Keep the probation LRU fresh without allowing one validation to
-		// dominate the list indefinitely.
-		if swept {
-			for i, key := range c.probationOrder {
-				if key == masterKey {
-					c.probationOrder = append(c.probationOrder[:i], c.probationOrder[i+1:]...)
-					break
-				}
-			}
-			c.probationOrder = append(c.probationOrder, masterKey)
-			state.lastPlaced = now
-			c.untrustedStates[masterKey] = state
-		}
+
+	// A probation validation may promote the key, refresh its LRU position,
+	// or trigger a due sweep. When the live tier is full, avoid taking the
+	// write path until either the sweep interval or this key's own refresh
+	// interval has elapsed. This mirrors rippled's key-specific refreshDue
+	// check rather than tying refreshes to global sweeps.
+	slotFree := c.liveUntrusted < c.maxUntrustedCount
+	sweepDue := c.lastSweep.IsZero() || now.Sub(c.lastSweep) >= untrustedSweepMinInterval
+	refreshDue := now.Sub(state.lastPlaced) >= untrustedSweepMinInterval
+	if !slotFree && !sweepDue && !refreshDue {
 		c.mu.Unlock()
 		return nil
 	}
-	for i, key := range c.probationOrder {
-		if key == masterKey {
-			c.probationOrder = append(c.probationOrder[:i], c.probationOrder[i+1:]...)
-			break
-		}
+
+	// Remove the active probation key before sweeping. A due sweep can demote
+	// live keys and trim a full probation tier; the key being validated must
+	// not be selected as that trim's oldest entry.
+	c.removeProbationLocked(masterKey)
+	if sweepDue {
+		c.sweepLiveLocked(now)
+	}
+	state, tracked = c.untrustedStates[masterKey]
+	if !tracked {
+		c.mu.Unlock()
+		return nil
+	}
+	if c.liveUntrusted >= c.maxUntrustedCount {
+		c.probationOrder = append(c.probationOrder, masterKey)
+		state.lastPlaced = now
+		c.untrustedStates[masterKey] = state
+		c.trimProbationLocked()
+		c.mu.Unlock()
+		return nil
 	}
 	state.tier = Live
 	state.lastAccepted = now

@@ -180,6 +180,17 @@ func TestRouter_ManifestSnapshotSelectsBeforeShuffleAndInvalidatesOnTrustChange(
 		buildWireManifest(t, 1, 0x83, 0x93),
 	}
 	masters := applyManifestWires(t, cache, wires...)
+	// Listed manifests must be promoted out of probation before emission; an
+	// updated trust classification alone cannot make a probation entry relayable.
+	for i, master := range masters {
+		parsed, err := manifest.Deserialize(wires[i])
+		require.NoError(t, err)
+		if i < 2 {
+			cache.PromoteToTrusted(master)
+			continue
+		}
+		require.NotNil(t, cache.NoteKeyUse(parsed.SigningKey()))
+	}
 	listed := map[[33]byte]struct{}{masters[0]: {}, masters[1]: {}}
 	router.SetManifestClassifier(func(master [33]byte) manifest.ManifestRateLimitCapPolicy {
 		if _, ok := listed[master]; ok {
@@ -203,6 +214,22 @@ func TestRouter_ManifestSnapshotSelectsBeforeShuffleAndInvalidatesOnTrustChange(
 	secondSelected := frameToManifestBytes(t, second[0])
 	require.Len(t, secondSelected, 2, "trust-only changes must rebuild the snapshot")
 	require.Contains(t, secondSelected, wires[0])
+}
+
+func TestRouter_ManifestSnapshotExcludesProbationBeforeTrustClassification(t *testing.T) {
+	router, cache, _ := routerWithCache(t, nil, 0, 0)
+	router.SetManifestCache(cache, nil)
+	router.SetManifestUntrustedLimit(1)
+
+	wire := buildWireManifest(t, 1, 0x84, 0x94)
+	parsed, err := manifest.Deserialize(wire)
+	require.NoError(t, err)
+	require.Equal(t, manifest.AcceptedProbation, cache.ApplyManifest(parsed, manifest.Capped))
+	router.SetManifestClassifier(func([33]byte) manifest.ManifestRateLimitCapPolicy {
+		return manifest.Uncapped
+	})
+
+	require.Empty(t, router.cachedManifestFrames(), "listed probation entry must remain local-only")
 }
 
 func TestRouter_ManifestSnapshotUsesMultipleBoundedFrames(t *testing.T) {
@@ -244,6 +271,10 @@ func TestRouter_ManifestSuppressionRecordsOnlyEmittedSelection(t *testing.T) {
 		buildWireManifest(t, 1, 0xA2, 0xB2),
 	}
 	masters := applyManifestWires(t, cache, wires...)
+	cache.PromoteToTrusted(masters[0])
+	parsedSecond, err := manifest.Deserialize(wires[1])
+	require.NoError(t, err)
+	require.NotNil(t, cache.NoteKeyUse(parsedSecond.SigningKey()))
 	router.SetManifestClassifier(func(master [33]byte) manifest.ManifestRateLimitCapPolicy {
 		if master == masters[0] {
 			return manifest.Uncapped
