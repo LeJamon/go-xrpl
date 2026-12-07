@@ -186,6 +186,14 @@ func (c NumberContext) FromAmount(amount Amount, mode RoundingMode) XRPLNumber {
 	if raw, ok := amount.MPTRaw(); ok {
 		return c.FromInt(raw, mode)
 	}
+	if raw, ok := amount.RawMPTValue(); ok {
+		// Legacy MPT arithmetic narrows the wire magnitude before applying its sign.
+		units := int64(raw.Magnitude)
+		if raw.Negative {
+			units = -units
+		}
+		return c.FromInt(units, mode)
+	}
 	return c.Number(amount.Mantissa(), amount.Exponent(), mode)
 }
 
@@ -200,7 +208,7 @@ func (c NumberContext) ToAmount(number XRPLNumber, prototype Amount, mode Roundi
 		}
 		return NewXRPAmountFromInt(drops)
 	}
-	if _, ok := prototype.MPTRaw(); ok {
+	if prototype.isIntegral() {
 		value := number.ToInt64WithMode(mode)
 		if prototype.IsMPT() {
 			return NewMPTAmountWithIssuanceID(value, prototype.Issuer, prototype.MPTIssuanceID())
@@ -224,8 +232,7 @@ func (c NumberContext) ToAmountWithNativeRounding(
 	prototype Amount,
 	nativeMode, ambientMode RoundingMode,
 ) Amount {
-	_, isIntegralToken := prototype.MPTRaw()
-	if prototype.IsNative() || isIntegralToken {
+	if prototype.isIntegral() {
 		return c.ToAmount(number, prototype, nativeMode)
 	}
 	return c.ToAmount(number, prototype, ambientMode)
@@ -1196,8 +1203,10 @@ func (n XRPLNumber) String() string {
 			b.WriteByte('-')
 		}
 		b.WriteString(strconv.FormatUint(mantissa, 10))
-		b.WriteByte('e')
-		b.WriteString(strconv.Itoa(exponent))
+		if exponent != 0 {
+			b.WriteByte('e')
+			b.WriteString(strconv.Itoa(exponent))
+		}
 		return b.String()
 	}
 

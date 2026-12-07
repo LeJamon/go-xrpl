@@ -119,7 +119,7 @@ func newOpenContext(ctx context.Context, parent *Ledger, closeTime time.Time, bu
 	stateMap.SetLedgerSeq(newLedgerSeq)
 	txMap.SetLedgerSeq(newLedgerSeq)
 
-	return &Ledger{
+	return trackLedger(&Ledger{
 		stateMap:       stateMap,
 		txMap:          txMap,
 		header:         newHeader,
@@ -128,7 +128,7 @@ func newOpenContext(ctx context.Context, parent *Ledger, closeTime time.Time, bu
 		writable:       true,
 		dropsDestroyed: 0,
 		rules:          parentRules,
-	}, nil
+	}), nil
 }
 
 func incrementHash(hash [32]byte) [32]byte {
@@ -207,7 +207,7 @@ func newFromHeaderContext(
 	if err != nil {
 		return nil, err
 	}
-	return &Ledger{
+	return trackLedger(&Ledger{
 		stateMap: immutableState,
 		txMap:    immutableTx,
 		header:   hdr,
@@ -215,7 +215,7 @@ func newFromHeaderContext(
 		state:    ledgerState,
 		writable: false,
 		rules:    rules,
-	}, nil
+	}), nil
 }
 
 // NewOpenWithHeader creates an open ledger with the exact header values provided
@@ -241,7 +241,7 @@ func NewOpenWithHeader(
 	if err != nil {
 		return nil, fmt.Errorf("failed to load amendment rules: %w", err)
 	}
-	return &Ledger{
+	return trackLedger(&Ledger{
 		stateMap: ownedState,
 		txMap:    ownedTx,
 		header:   hdr,
@@ -249,7 +249,7 @@ func NewOpenWithHeader(
 		state:    StateOpen,
 		writable: true,
 		rules:    rules,
-	}, nil
+	}), nil
 }
 
 // ReadFeeSettings loads the singleton FeeSettings entry from a state map.

@@ -32,32 +32,21 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Decode the method up front and keep params as raw JSON: a batch envelope
-	// carries params as an array of full request objects, while a single
-	// request carries a one-element array, and rippled inspects the method
-	// before deciding which shape params must take (ServerHandler.cpp:638-649).
-	var request struct {
-		Method json.RawMessage `json:"method"`
-		Params json.RawMessage `json:"params"`
-	}
-	// rippled answers a malformed single request with an HTTP 400, not a 200 +
-	// JSON-RPC envelope (ServerHandler.cpp:629-635, :764-808): an unparseable
-	// body, then the method field validated for the same three malformed shapes
-	// the batch path distinguishes. The bodies are application/json (rippled's
-	// HTTPReply quirk), not Go's http.Error text/plain default.
-	if !validJSONObjectDocument(body) {
+	value, body, err := parseRequestDocument(body)
+	object, _ := value.(map[string]any)
+	if err != nil || len(object) == 0 {
 		s.chargeMalformedRequest(r)
 		writePlainHTTPError(w, http.StatusBadRequest, unableToParseRequest)
 		return
 	}
-	if err := json.Unmarshal(body, &request); err != nil {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
 		s.chargeMalformedRequest(r)
 		writePlainHTTPError(w, http.StatusBadRequest, unableToParseRequest)
 		return
 	}
-
-	var method string
-	_ = json.Unmarshal(request.Method, &method)
+	rawParams := fields["params"]
+	method, methodErr := httpMethodField(object["method"])
 
 	portCtx := GetPortContext(r.Context())
 	peerIP := remoteAddrIP(r.RemoteAddr)
@@ -83,7 +72,7 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 		// A JSON null params leaves elements nil with no error, which rippled
 		// rejects as "not an array"; an empty [] unmarshals to a non-nil empty
 		// slice and is accepted.
-		if err := json.Unmarshal(request.Params, &elements); err != nil || elements == nil {
+		if err := json.Unmarshal(rawParams, &elements); err != nil || elements == nil {
 			s.chargeMalformedRequest(r)
 			writePlainHTTPError(w, http.StatusBadRequest, "Malformed batch request")
 			return
@@ -112,9 +101,9 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	role := roleForRequest(peerIP, user, roleParamsFromRawParams(request.Params), portCtx)
+	role := roleForRequest(peerIP, user, roleParamsFromRawParams(rawParams), portCtx)
 	apiVersion := types.DefaultApiVersion
-	if version, present := apiVersionFromSingleParams(request.Params); present {
+	if version, present := apiVersionFromSingleParams(rawParams); present {
 		apiVersion = version
 	}
 	versionCtx := newRpcContext(dispatchCtx, role, apiVersion, clientIP, s.loadPeerSource(), s.services, s, s.urlSubscriptions)
@@ -137,8 +126,6 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	defer ctx.ResourceAdmission.Finish(resource.FeeExceptionRPC(), method)
 
-	var methodErr string
-	method, methodErr = decodeMethodField(request.Method)
 	if methodErr != "" {
 		chargeLoad(ctx, method, resource.FeeMalformedRPC(), rpcLog())
 		writePlainHTTPError(w, http.StatusBadRequest, methodErr)
@@ -147,11 +134,11 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 
 	// XRPL JSON-RPC uses params as an array with a single object.
 	params := json.RawMessage("{}")
-	if len(request.Params) > 0 && !rawJSONNull(request.Params) {
+	if types.JSONValueNonEmpty(object["params"]) {
 		var arr []json.RawMessage
-		if err := json.Unmarshal(request.Params, &arr); err != nil || len(arr) != 1 {
+		if err := json.Unmarshal(rawParams, &arr); err != nil || len(arr) != 1 {
 			chargeLoad(ctx, method, resource.FeeMalformedRPC(), rpcLog())
-			writePlainHTTPError(w, http.StatusBadRequest, "params unparseable")
+			writePlainHTTPError(w, http.StatusBadRequest, "params unparsable")
 			return
 		}
 		params = arr[0]
@@ -159,7 +146,7 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 			var object map[string]any
 			if err := json.Unmarshal(params, &object); err != nil || object == nil {
 				chargeLoad(ctx, method, resource.FeeMalformedRPC(), rpcLog())
-				writePlainHTTPError(w, http.StatusBadRequest, "params unparseable")
+				writePlainHTTPError(w, http.StatusBadRequest, "params unparsable")
 				return
 			}
 		}
@@ -226,14 +213,52 @@ func decodeJSONUseNumber(data []byte, target any) error {
 	}
 	return nil
 }
-func validJSONObjectDocument(data []byte) bool {
-	var value any
-	if err := decodeJSONUseNumber(data, &value); err != nil {
-		return false
+func parseRequestDocument(data []byte) (any, []byte, error) {
+	if bytes.IndexByte(data, 0) >= 0 {
+		data = escapeRequestNUL(data)
 	}
-	object, ok := value.(map[string]any)
-	return ok && object != nil
+	value, truncated, err := types.ParseJSONValue(data)
+	if err != nil {
+		return nil, nil, err
+	}
+	if truncated {
+		// Raw parameters must carry the same strings as the parsed request.
+		data, err = json.Marshal(value)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	value, err = normalizeJSONValue(value)
+	return value, data, err
 }
+
+// JsonCpp accepts a literal NUL inside a quoted string. Leave bytes following
+// a backslash untouched so an invalid escape still fails in the JSON decoder;
+// an outside-string NUL is treated as an end-of-input sentinel.
+func escapeRequestNUL(data []byte) []byte {
+	var escaped []byte
+	start := 0
+	inString := false
+	for i := 0; i < len(data); i++ {
+		switch data[i] {
+		case '\\':
+			i++
+		case '"':
+			inString = !inString
+		case 0:
+			if !inString {
+				return append(escaped, data[start:i]...)
+			}
+			escaped = append(escaped, data[start:i]...)
+			escaped = append(escaped, `\u0000`...)
+			start = i + 1
+		}
+	}
+	return append(escaped, data[start:]...)
+}
+
+const maxRPCJSONDepth = 25
+
 func (value jsonReal) MarshalJSON() ([]byte, error) {
 	return []byte(strconv.FormatFloat(float64(value), 'g', 16, 64)), nil
 }
@@ -241,7 +266,7 @@ func normalizeJSONValue(value any) (any, error) {
 	return normalizeJSONValueAtDepth(value, 0)
 }
 func normalizeJSONValueAtDepth(value any, depth int) (any, error) {
-	if depth > 25 {
+	if depth > maxRPCJSONDepth {
 		return nil, errors.New("maximum JSON nesting depth exceeded")
 	}
 	switch value := value.(type) {
@@ -319,16 +344,12 @@ func writePlainHTTPError(w http.ResponseWriter, status int, content string) {
 	}
 }
 
-// decodeMethodField validates the HTTP-single "method" field the same way the
-// batch path does, mirroring rippled's three distinct messages
-// (ServerHandler.cpp:764-808): a missing/null method → "Null method", a
-// non-string method → "method is not string", an empty string → "method is
-// empty". On success it returns the method name and an empty errMsg.
-func decodeMethodField(raw json.RawMessage) (method string, errMsg string) {
-	if len(raw) == 0 || string(raw) == "null" {
+func httpMethodField(value any) (method string, errMsg string) {
+	if value == nil {
 		return "", "Null method"
 	}
-	if err := json.Unmarshal(raw, &method); err != nil {
+	method, ok := value.(string)
+	if !ok {
 		return "", "method is not string"
 	}
 	if method == "" {

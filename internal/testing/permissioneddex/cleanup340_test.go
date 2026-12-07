@@ -19,7 +19,7 @@ import (
 
 func TestPermissionedDEXCleanup340ExpiredCredentials(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
-		for _, kind := range []string{"offer", "payment", "both"} {
+		for _, kind := range []string{"offer", "payment", "destination", "both"} {
 			t.Run(fmt.Sprintf("cleanup=%t/%s", enabled, kind), func(t *testing.T) {
 				env := jtx.NewTestEnv(t)
 				if enabled {
@@ -29,7 +29,9 @@ func TestPermissionedDEXCleanup340ExpiredCredentials(t *testing.T) {
 				}
 				dex := SetupPermissionedDEX(t, env)
 				members := []*jtx.Account{dex.Alice}
-				if kind == "both" {
+				if kind == "destination" {
+					members = []*jtx.Account{dex.Bob}
+				} else if kind == "both" {
 					members = append(members, dex.Bob)
 				}
 				expiry := env.NowRipple() + 100
@@ -121,6 +123,47 @@ func TestPermissionedDEXCleanup340ReplaceDomain(t *testing.T) {
 				offer.RequireOfferInLedger(t, env, dex.Alice, oldSeq)
 				offer.RequireNoOfferInLedger(t, env, dex.Alice, newSeq)
 			}
+		})
+	}
+}
+
+func TestPermissionedDEXCleanup340PaymentDeletesSenderIssuedCredential(t *testing.T) {
+	for _, kind := range []string{"xrp", "iou"} {
+		t.Run(kind, func(t *testing.T) {
+			env := jtx.NewTestEnv(t)
+			env.EnableFeature("fixCleanup3_4_0")
+			dex := SetupPermissionedDEX(t, env)
+			const senderType = "73656e646572"
+			jtx.RequireTxSuccess(t, env.Submit(pd.DomainSet(dex.DomainOwner).DomainID(dex.DomainIDHex).
+				Credential(dex.DomainOwner, dex.CredType).Credential(dex.Alice, senderType).Build()))
+			jtx.RequireTxSuccess(t, env.Submit(cred.CredentialCreateHex(dex.Alice, dex.Bob, senderType).Expiration(env.NowRipple()+100).Build()))
+			env.AdvanceTime(120 * time.Second)
+			env.Close()
+
+			require.Equal(t, uint32(3), env.OwnerCount(dex.Alice))
+			require.Equal(t, uint32(2), env.OwnerCount(dex.Bob))
+			seq, balance := env.Seq(dex.Alice), env.Balance(dex.Alice)
+			var result jtx.TxResult
+			sent := uint64(0)
+			if kind == "xrp" {
+				sent = 1_000_000
+				result = env.Submit(payment.Pay(dex.Alice, dex.Bob, sent).DomainID(dex.DomainIDHex).Build())
+			} else {
+				result = env.Submit(payment.PayIssued(dex.Alice, dex.Bob, dex.USD(10)).DomainID(dex.DomainIDHex).Build())
+			}
+
+			jtx.RequireTxSuccess(t, result)
+			require.Equal(t, "tesSUCCESS", result.Metadata.TransactionResult.String())
+			require.Equal(t, uint64(10), result.Fee)
+			require.Equal(t, seq+1, env.Seq(dex.Alice))
+			require.Equal(t, balance-result.Fee-sent, env.Balance(dex.Alice))
+			require.Equal(t, uint32(2), env.OwnerCount(dex.Alice))
+			require.Equal(t, uint32(2), env.OwnerCount(dex.Bob))
+			ct, err := hex.DecodeString(senderType)
+			require.NoError(t, err)
+			raw, err := env.Ledger().Read(keylet.Credential(dex.Bob.ID, dex.Alice.ID, ct))
+			require.NoError(t, err)
+			require.Nil(t, raw)
 		})
 	}
 }

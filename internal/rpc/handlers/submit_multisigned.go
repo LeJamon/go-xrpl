@@ -1,16 +1,13 @@
 package handlers
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strconv"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
-	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/rpc/txprojection"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 )
@@ -41,11 +38,9 @@ func (m *SubmitMultisignedMethod) Handle(ctx *types.RpcContext, params json.RawM
 	rules := transactionRulesForContext(ctx)
 
 	// Parse the transaction JSON
-	var txMap map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(request.TxJson))
-	decoder.UseNumber()
-	if err := decoder.Decode(&txMap); err != nil {
-		return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid tx_json: %v", err))
+	txMap, parseErr := decodeTransactionJSON(request.TxJson)
+	if parseErr != nil {
+		return nil, parseErr
 	}
 
 	// --- checkMultiSignFields (rippled TransactionSign.cpp:1032-1057) ---
@@ -64,8 +59,8 @@ func (m *SubmitMultisignedMethod) Handle(ctx *types.RpcContext, params json.RawM
 		return nil, rpcerrors.RpcErrorMissingField("tx_json.SigningPubKey")
 	}
 	if len(request.SignatureTarget) == 0 {
-		if spkStr, ok := signingPubKey.(string); !ok || spkStr != "" {
-			return nil, rpcerrors.RpcErrorInvalidParams("When multi-signing 'tx_json.SigningPubKey' must be empty.")
+		if rpcErr := checkEmptySigningPubKey(signingPubKey); rpcErr != nil {
+			return nil, rpcErr
 		}
 	}
 
@@ -96,13 +91,6 @@ func (m *SubmitMultisignedMethod) Handle(ctx *types.RpcContext, params json.RawM
 	if rpcErr := validateSignForPreConflictWithRules(txMap, params, rules); rpcErr != nil {
 		return nil, rpcErr
 	}
-	if feeString, ok := txMap["Fee"].(string); ok {
-		feeJSON, marshalErr := json.Marshal(feeString)
-		feeAmount, parseErr := state.AmountFromJSON(feeJSON)
-		if marshalErr == nil && parseErr == nil && !feeAmount.IsNative() {
-			return nil, rpcerrors.RpcErrorInvalidParams("Invalid Fee field.  Fees must be specified in XRP.")
-		}
-	}
 	transaction, rpcErr := preprocessTransaction(txMap, transactionPreprocessOptions{
 		mode:               transactionPreprocessSubmitMultisigned,
 		rejectTxnSignature: true,
@@ -111,16 +99,10 @@ func (m *SubmitMultisignedMethod) Handle(ctx *types.RpcContext, params json.RawM
 		return nil, rpcErr
 	}
 
-	// Matches rippled: "Invalid Fee field.  Fees must be specified in XRP." /
-	// "Invalid Fee field.  Fees must be greater than zero."
-	feeVal := txMap["Fee"]
-	feeStr, ok := feeVal.(string)
-	if !ok {
-		return nil, rpcerrors.RpcErrorInvalidParams("Invalid Fee field.  Fees must be specified in XRP.")
-	}
-	feeDrops, err := strconv.ParseInt(feeStr, 10, 64)
+	feeDrops, err := strconv.ParseInt(transaction.GetCommon().Fee, 10, 64)
 	if err != nil {
-		return nil, rpcerrors.RpcErrorInvalidParams("Invalid Fee field.  Fees must be specified in XRP.")
+		// Comparing a non-XRP fee with XRP zero raises a handler exception.
+		return nil, rpcerrors.RpcErrorHandlerException()
 	}
 	if feeDrops <= 0 {
 		return nil, rpcerrors.RpcErrorInvalidParams("Invalid Fee field.  Fees must be greater than zero.")
@@ -135,10 +117,6 @@ func (m *SubmitMultisignedMethod) Handle(ctx *types.RpcContext, params json.RawM
 	if ok && len(signers) == 0 {
 		return nil, rpcerrors.RpcErrorInvalidParams("tx_json.Signers array may not be empty.")
 	}
-	if _, ok := txMap["Fee"].(string); !ok {
-		return nil, rpcerrors.RpcErrorInvalidParams("Invalid Fee field.  Fees must be specified in XRP.")
-	}
-
 	feePayer := transaction.GetCommon().Account
 	if delegate := transaction.GetCommon().Delegate; delegate != "" {
 		feePayer = delegate

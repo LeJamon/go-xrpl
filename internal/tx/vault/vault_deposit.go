@@ -245,28 +245,56 @@ func vaultDepositExchange(assetsTotal, shareTotal, assets state.XRPLNumber, scal
 	result ter.Result,
 ) {
 	result = ter.TesSUCCESS
-	defer func() {
-		if recover() != nil {
-			result = ter.TecPATH_DRY
-		}
-	}()
+	defer recoverVaultNumberOverflow(&result)
 	sharesCreated = assetsToSharesDeposit(assetsTotal, shareTotal, assets, scale)
 	if sharesCreated.IsZero() {
 		return sharesCreated, assetsDeposited, 0, ter.TecPRECISION_LOSS
 	}
+	shares = uint64(sharesCreated.ToInt64WithMode(state.RoundTowardsZero))
 	assetsDeposited = sharesToAssetsDeposit(assetsTotal, shareTotal, sharesCreated, scale, integral)
 	if assetsDeposited.Cmp(assets) > 0 {
-		return sharesCreated, assetsDeposited, 0, ter.TefINTERNAL
+		return sharesCreated, assetsDeposited, 0, ter.TecINTERNAL
 	}
-	shares = uint64(sharesCreated.ToInt64WithMode(state.RoundTowardsZero))
 	return sharesCreated, assetsDeposited, shares, ter.TesSUCCESS
+}
+
+// clampDeposit rounds the deposit down at the posterior scale of the vault
+// balance (AssetsAvailable on a fixed-precision vault, AssetsTotal otherwise),
+// then rejects an IOU deposit that would not change the depositor's balance.
+func clampDeposit(ctx *tx.ApplyContext, vd *vaultData, vinfo *VaultLending, total, deposit state.XRPLNumber) (amount state.XRPLNumber, result ter.Result) {
+	defer recoverVaultNumberOverflow(&result)
+	asset := vaultAssetOf(vd)
+	integral := asset.IsNative() || asset.IsMPT()
+	if vinfo.FixedPrecision() {
+		amount = RoundToPosteriorVaultScale(vinfo, deposit, ctx.Rules())
+		if amount.IsZero() {
+			return amount, ter.TecPRECISION_LOSS
+		}
+	} else {
+		amount, result = clampToAssetsTotalScale(total, deposit, integral)
+	}
+	if result != ter.TesSUCCESS || integral {
+		return amount, result
+	}
+	issuer, ok := vaultAssetIssuer(vd)
+	if !ok {
+		return amount, ter.TefINTERNAL
+	}
+	if ctx.AccountID != issuer {
+		holding, err := actualAssetHolding(ctx.View, ctx.AccountID, asset, ctx.Rules())
+		if err != nil {
+			return amount, ter.TefINTERNAL
+		}
+		if debitIsNonZeroDust(holding, amount, asset) {
+			return amount, ter.TecPRECISION_LOSS
+		}
+	}
+	return amount, ter.TesSUCCESS
 }
 
 // Apply mints shares to the depositor in exchange for the deposited asset.
 // Reference: rippled VaultDeposit::doApply.
-func (v *VaultDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
-	defer recoverVaultNumberOverflow(&result)
-
+func (v *VaultDeposit) Apply(ctx *tx.ApplyContext) ter.Result {
 	vaultID, ok := v.vaultIDBytes()
 	if !ok {
 		return ter.TefINTERNAL
@@ -277,12 +305,34 @@ func (v *VaultDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 		return ter.TefINTERNAL
 	}
 
-	shareData, rerr := ctx.View.Read(keylet.MPTIssuance(vd.ShareMPTID))
-	if rerr != nil || shareData == nil {
+	rules := ctx.Rules()
+	asset := vaultAssetOf(vd)
+	integral := asset.IsNative() || asset.IsMPT()
+	assetsN, aerr := amountToNumberForRules(v.Amount, rules)
+	if aerr != nil {
 		return ter.TefINTERNAL
 	}
-	issuance, perr := state.ParseMPTokenIssuance(shareData)
-	if perr != nil {
+	vinfo := &VaultLending{
+		VaultInfo:   VaultInfo{Asset: asset},
+		LEVersion:   vd.LEVersion,
+		AssetsTotal: vd.AssetsTotal, AssetsAvailable: vd.AssetsAvailable,
+		AssetsDeployed: vd.AssetsDeployed, YieldUnrealized: vd.YieldUnrealized,
+		Scale: vd.Scale,
+	}
+	assetsTotalN := vinfo.AssetsTotalNumber(rules)
+	if rules.FixCleanup3_2_0Enabled() {
+		if vinfo.FixedPrecision() {
+			assetsN = RoundToPosteriorVaultScale(vinfo, assetsN, rules)
+		} else {
+			assetsN = roundToVaultScale(assetsN, assetsTotalN, integral)
+		}
+	}
+	if assetsN.IsZero() {
+		return ter.TecINTERNAL
+	}
+
+	issuance, err := readMPTIssuance(ctx.View, vd.ShareMPTID)
+	if err != nil || issuance == nil {
 		return ter.TefINTERNAL
 	}
 
@@ -300,31 +350,6 @@ func (v *VaultDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 		}
 	}
 
-	// Compute the share/asset exchange.
-	rules := ctx.Rules()
-	asset := vaultAssetOf(vd)
-	assetsN, aerr := amountToNumberForRules(v.Amount, rules)
-	if aerr != nil {
-		return ter.TefINTERNAL
-	}
-	vinfo := &VaultLending{
-		VaultInfo:   VaultInfo{Asset: asset},
-		LEVersion:   vd.LEVersion,
-		AssetsTotal: vd.AssetsTotal, AssetsAvailable: vd.AssetsAvailable,
-		AssetsDeployed: vd.AssetsDeployed, YieldUnrealized: vd.YieldUnrealized,
-		Scale: vd.Scale,
-	}
-	assetsTotalN := vinfo.AssetsTotalNumber(rules)
-	if rules.FixCleanup3_2_0Enabled() {
-		if vinfo.FixedPrecision() {
-			assetsN = RoundToPosteriorVaultScale(vinfo, assetsN, rules)
-		} else {
-			assetsN = roundToVaultScale(assetsN, assetsTotalN, asset.IsNative() || asset.IsMPT())
-		}
-		if assetsN.IsZero() {
-			return ter.TefINTERNAL
-		}
-	}
 	shareTotalN := state.NewXRPLNumberScaled(
 		int64(issuance.OutstandingAmount),
 		0,
@@ -336,44 +361,15 @@ func (v *VaultDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 		shareTotalN,
 		assetsN,
 		vd.Scale,
-		asset.IsNative() || asset.IsMPT(),
+		integral,
 	)
 	if result != ter.TesSUCCESS {
 		return result
 	}
 	if rules.FixCleanup3_4_0Enabled() {
-		if vinfo.FixedPrecision() {
-			assetsDepositedN = RoundToPosteriorVaultScale(vinfo, assetsDepositedN, rules)
-			if assetsDepositedN.IsZero() {
-				return ter.TecPRECISION_LOSS
-			}
-		} else {
-			assetsDepositedN, result = clampToAssetsTotalScale(
-				assetsTotalN,
-				assetsDepositedN,
-				asset.IsNative() || asset.IsMPT(),
-			)
-			if result != ter.TesSUCCESS {
-				return result
-			}
-		}
-		if assetsDepositedN.Cmp(assetsN) > 0 {
-			return ter.TefINTERNAL
-		}
-		if !asset.IsNative() && !asset.IsMPT() {
-			issuerID, ok := vaultAssetIssuer(vd)
-			if !ok {
-				return ter.TefINTERNAL
-			}
-			if ctx.AccountID != issuerID {
-				holding, herr := actualAssetHolding(ctx.View, ctx.AccountID, asset, rules)
-				if herr != nil {
-					return ter.TefINTERNAL
-				}
-				if debitIsNonZeroDust(holding, assetsDepositedN, false) {
-					return ter.TecPRECISION_LOSS
-				}
-			}
+		assetsDepositedN, result = clampDeposit(ctx, vd, vinfo, assetsTotalN, assetsDepositedN)
+		if result != ter.TesSUCCESS {
+			return result
 		}
 	}
 

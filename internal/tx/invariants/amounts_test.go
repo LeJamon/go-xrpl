@@ -50,7 +50,7 @@ func TestHasInvalidAmount_JSON(t *testing.T) {
 	}
 }
 
-func TestHasOverCapMPTTraversesBeyondCanonicalDepth(t *testing.T) {
+func TestOverCapMPTTraversesBeyondCanonicalDepth(t *testing.T) {
 	amount := map[string]any{
 		"value":           binarytypes.RawMPTValue{Magnitude: maxMPTAmount + 1},
 		"mpt_issuance_id": "00000000000000000000000000000000000000000000000000",
@@ -61,11 +61,23 @@ func TestHasOverCapMPTTraversesBeyondCanonicalDepth(t *testing.T) {
 	}
 	fields := map[string]any{"RawTransactions": []any{leaf}}
 	if !HasOverCapMPT(fields) {
-		t.Fatal("HasOverCapMPT must inspect amounts beyond the canonical depth limit")
+		t.Fatal("missed full-width amount in nested object")
 	}
 	amount["value"] = "0"
 	if HasOverCapMPT(fields) {
-		t.Fatal("historical rules must accept a representable amount at this depth")
+		t.Fatal("flagged a representable amount")
+	}
+}
+
+func TestHasInvalidAmountInBatch(t *testing.T) {
+	amount := map[string]any{
+		"value":           binarytypes.RawMPTValue{Magnitude: maxMPTAmount + 1},
+		"mpt_issuance_id": "00000000000000000000000000000000000000000000000000",
+	}
+	inner := map[string]any{"TransactionType": "VaultWithdraw", "Amount": amount}
+	fields := map[string]any{"RawTransactions": []map[string]any{{"RawTransaction": inner}}}
+	if !HasInvalidAmount(fields) {
+		t.Fatal("missed noncanonical MPT amount inside a batch")
 	}
 }
 

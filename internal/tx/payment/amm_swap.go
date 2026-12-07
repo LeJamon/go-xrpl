@@ -82,22 +82,15 @@ func SwapAssetIn(poolIn, poolOut, assetIn tx.Amount, tfee uint16) tx.Amount {
 }
 
 func swapAssetIn(m numberMath, poolIn, poolOut, assetIn tx.Amount, tfee uint16) tx.Amount {
-	nPoolIn := m.fromAmount(poolIn, state.RoundToNearest)
-	nPoolOut := m.fromAmount(poolOut, state.RoundToNearest)
-	nAssetIn := m.fromAmount(assetIn, state.RoundToNearest)
-
-	// Each sub-computation rounds to favor the AMM (minimize output),
-	// matching rippled's per-step Number::setround() calls.
-	// Reference: rippled AMMHelpers.h swapAssetIn()
-
 	// Number::setround(Number::upward)
-	numerator := nPoolIn.MulRounded(nPoolOut, state.RoundUpward)
+	upPoolIn := m.fromAmount(poolIn, state.RoundUpward)
+	numerator := upPoolIn.MulRounded(m.fromAmount(poolOut, state.RoundUpward), state.RoundUpward)
 	fee := m.fee(tfee, state.RoundUpward)
 
 	// Number::setround(Number::downward)
 	fMult := m.subRounded(m.one(), fee, state.RoundDownward)
-	assetFee := nAssetIn.MulRounded(fMult, state.RoundDownward)
-	denom := nPoolIn.AddRounded(assetFee, state.RoundDownward)
+	assetFee := m.fromAmount(assetIn, state.RoundDownward).MulRounded(fMult, state.RoundDownward)
+	denom := m.fromAmount(poolIn, state.RoundDownward).AddRounded(assetFee, state.RoundDownward)
 
 	if denom.Signum() <= 0 {
 		return zeroLikeAmount(poolOut)
@@ -107,7 +100,7 @@ func swapAssetIn(m numberMath, poolIn, poolOut, assetIn tx.Amount, tfee uint16) 
 	ratio := numerator.DivRounded(denom, state.RoundUpward)
 
 	// Number::setround(Number::downward)
-	swapOut := m.subRounded(nPoolOut, ratio, state.RoundDownward)
+	swapOut := m.subRounded(m.fromAmount(poolOut, state.RoundDownward), ratio, state.RoundDownward)
 
 	if swapOut.Signum() < 0 {
 		return zeroLikeAmount(poolOut)
@@ -126,26 +119,19 @@ func SwapAssetOut(poolIn, poolOut, assetOut tx.Amount, tfee uint16) tx.Amount {
 }
 
 func swapAssetOut(m numberMath, poolIn, poolOut, assetOut tx.Amount, tfee uint16) tx.Amount {
-	nPoolIn := m.fromAmount(poolIn, state.RoundToNearest)
-	nPoolOut := m.fromAmount(poolOut, state.RoundToNearest)
-	nAssetOut := m.fromAmount(assetOut, state.RoundToNearest)
-
-	// Each sub-computation rounds to favor the AMM (maximize input),
-	// matching rippled's per-step Number::setround() calls.
-	// Reference: rippled AMMHelpers.h swapAssetOut()
-
 	// Number::setround(Number::upward)
-	numerator := nPoolIn.MulRounded(nPoolOut, state.RoundUpward)
+	upPoolIn := m.fromAmount(poolIn, state.RoundUpward)
+	numerator := upPoolIn.MulRounded(m.fromAmount(poolOut, state.RoundUpward), state.RoundUpward)
 
 	// Number::setround(Number::downward)
-	denom := m.subRounded(nPoolOut, nAssetOut, state.RoundDownward)
-	if denom.Signum() <= 0 {
+	poolOutLeft := poolOutDifference(m, poolOut, assetOut, state.RoundDownward)
+	if poolOutLeft.Signum() <= 0 {
 		return toMaxAmount(poolIn)
 	}
 
 	// Number::setround(Number::upward)
-	ratio := numerator.DivRounded(denom, state.RoundUpward)
-	numerator2 := m.subRounded(ratio, nPoolIn, state.RoundUpward)
+	ratio := numerator.DivRounded(m.fromAmount(poolOutLeft, state.RoundUpward), state.RoundUpward)
+	numerator2 := m.subRounded(ratio, upPoolIn, state.RoundUpward)
 	fee := m.fee(tfee, state.RoundUpward)
 
 	// Number::setround(Number::downward)
@@ -159,6 +145,14 @@ func swapAssetOut(m numberMath, poolIn, poolOut, assetOut tx.Amount, tfee uint16
 	}
 	// toAmount with Number::upward
 	return m.toAmount(swapIn, poolIn, state.RoundUpward)
+}
+
+func poolOutDifference(m numberMath, poolOut, assetOut tx.Amount, mode state.RoundingMode) tx.Amount {
+	diff, err := poolOut.SubWithNumberContext(assetOut, m.ctx, mode)
+	if err != nil {
+		panic(err)
+	}
+	return diff
 }
 
 // SolveQuadraticEq computes (-b + sqrt(b^2 - 4*a*c)) / (2*a).
@@ -251,7 +245,13 @@ func getAMMOfferStartWithTakerGets(m numberMath, poolIn, poolOut tx.Amount, qual
 	oneOverF := m.one().Div(f)
 	oneMinusOneOverF := m.sub(m.one(), oneOverF)
 	bTerm1 := nPoolIn.Mul(oneMinusOneOverF).Div(qRate)
-	bTerm2 := two.Mul(nPoolOut)
+	var bTerm2 state.XRPLNumber
+	if poolOut.IsNative() {
+		// 2 * pool.out is an exact XRP amount before it meets a Number.
+		bTerm2 = m.fromAmount(state.NewXRPAmountFromInt(2*poolOut.Drops()), state.RoundToNearest)
+	} else {
+		bTerm2 = two.Mul(nPoolOut)
+	}
 	b := m.sub(bTerm1, bTerm2)
 
 	// c = poolOut^2 - poolIn * poolOut / quality.rate()
@@ -358,9 +358,7 @@ func getAMMOfferStartWithTakerPays(m numberMath, poolIn, poolOut tx.Amount, qual
 // Reference: rippled AMMHelpers.h detail::reduceOffer()
 func reduceOffer(m numberMath, amount tx.Amount) tx.Amount {
 	pct := m.number(9999, -4, state.RoundToNearest)
-	n := m.fromAmount(amount, state.RoundToNearest)
-	// towards_zero so the result is always less than amount or zero,
-	// matching rippled detail::reduceOffer (AMMHelpers.h).
+	n := m.fromAmount(amount, state.RoundTowardsZero)
 	return m.toAmountWithNativeRounding(
 		n.MulRounded(pct, state.RoundTowardsZero),
 		amount,
@@ -464,7 +462,7 @@ func maxAmountLike(amt tx.Amount) tx.Amount {
 // Reference: rippled AmountConversions.h lines 153-173: toMaxAmount<T>()
 func toMaxAmount(amt tx.Amount) tx.Amount {
 	if amt.IsNative() {
-		return state.NewXRPAmountFromInt(math.MaxInt64)
+		return tx.NewXRPAmount(int64(state.MaxNativeDrops))
 	}
 	if amt.IsMPT() {
 		return state.NewMPTAmountWithIssuanceID(math.MaxInt64, amt.Issuer, amt.MPTIssuanceID())

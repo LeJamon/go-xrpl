@@ -28,11 +28,12 @@ func (ws *WebSocketServer) handleMessage(wsConn *websocketConnection, message []
 		}
 	}()
 
-	var requestValue any
-	decodeErr := decodeJSONUseNumber(message, &requestValue)
+	// jsonInvalid echoes the bytes the client sent, before NUL escaping.
+	rawMessage := message
+	requestValue, message, decodeErr := parseRequestDocument(message)
 	cmdMap, ok := requestValue.(map[string]any)
 	if decodeErr != nil || !ok || cmdMap == nil {
-		ws.sendJSONInvalidRaw(wsConn, message)
+		ws.sendJSONInvalidRaw(wsConn, rawMessage)
 		if ws.chargeMalformedMessage(wsConn) == resource.Drop {
 			wsConn.RequestCloseAfterDrain()
 		}
@@ -203,7 +204,7 @@ func invokeWSSpecial(handler wsSpecialHandler, wsConn *websocketConnection, ctx 
 		}
 	}()
 	result, rpcErr = handler(wsConn, ctx, cmd)
-	return result, rpcErr, false
+	return result, rpcErr, rpcErr.IsHandlerException()
 }
 func (ws *WebSocketServer) handleRPCMethod(wsConn *websocketConnection, ctx *types.RpcContext, cmd types.WebSocketCommand) {
 	// Shared dispatch core (registry → admin gate → conditionMet →

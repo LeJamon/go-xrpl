@@ -6,11 +6,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
+	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/serdes"
 	"github.com/LeJamon/go-xrpl/crypto/sha512half"
 	"github.com/LeJamon/go-xrpl/drops"
@@ -32,6 +36,24 @@ var (
 	// working set could not be admitted. The acquisition remains registered so
 	// the caller can retry after another owner returns memory.
 	ErrReplayMemory = errors.New("replay delta memory budget exhausted")
+
+	// ErrReplayOwnership means the caller tried to advance an acquisition
+	// after its owner had already released it.
+	ErrReplayOwnership = errors.New("replay delta ownership has ended")
+
+	// ErrReplayResponseConsumed means a prepared response was submitted more
+	// than once. A prepared response owns exactly one processing reservation
+	// and cannot be applied to multiple acquisitions.
+	ErrReplayResponseConsumed = errors.New("replay delta prepared response already consumed")
+
+	// ErrReplayResponseMismatch means a prepared response does not belong to
+	// the wire response or acquisition supplied by the caller.
+	ErrReplayResponseMismatch = errors.New("replay delta prepared response does not match acquisition")
+
+	// ErrReplayMalformed means the response is not self-consistent: its header
+	// does not hash to the advertised ledger hash or its transactions do not
+	// rebuild the header's transaction root.
+	ErrReplayMalformed = errors.New("replay delta: malformed response")
 
 	// ErrReplayParentMismatch means the requested ledger is not a child of the selected replay parent.
 	ErrReplayParentMismatch = errors.New("replay delta: parent hash mismatch")
@@ -104,6 +126,54 @@ func (e *ReplayMemoryError) Error() string {
 
 func (e *ReplayMemoryError) Unwrap() error { return ErrReplayMemory }
 
+type replayProcessingReservation struct {
+	account shamap.AcquisitionMemoryAccount
+	bytes   uint64
+}
+
+func (r *replayProcessingReservation) release() {
+	if r != nil {
+		releaseReplayProcessing(r.account, r.bytes)
+	}
+}
+
+func releaseReplayProcessing(account shamap.AcquisitionMemoryAccount, bytes uint64) {
+	if account == nil || bytes == 0 {
+		return
+	}
+	if replay, ok := account.(interface{ ReleaseReplayProcessing(uint64) }); ok {
+		replay.ReleaseReplayProcessing(bytes)
+		return
+	}
+	account.Release(bytes)
+}
+
+func reserveReplayProcessing(account shamap.AcquisitionMemoryAccount, bytes uint64) error {
+	if account == nil || bytes == 0 {
+		return nil
+	}
+	if replay, ok := account.(interface{ TryReserveReplayProcessing(uint64) bool }); ok {
+		if replay.TryReserveReplayProcessing(bytes) {
+			return nil
+		}
+		return replayProcessingMemoryError(account, bytes)
+	}
+	if account.TryReserve(bytes) {
+		return nil
+	}
+	return replayProcessingMemoryError(account, bytes)
+}
+
+func replayProcessingMemoryError(account shamap.AcquisitionMemoryAccount, required uint64) error {
+	pressure := &ReplayMemoryError{Required: required}
+	if replay, ok := account.(interface{ ReplayProcessingCapacity() uint64 }); ok {
+		pressure.Capacity = replay.ReplayProcessingCapacity()
+	} else if account, ok := account.(interface{ Capacity() uint64 }); ok {
+		pressure.Capacity = account.Capacity()
+	}
+	return pressure
+}
+
 // replayDeltaTimeout caps the TOTAL budget a replay-delta acquisition
 // is allowed across its entire retry loop (sub-task timeouts +
 // peer-swaps + legacy fallback). Crossing this budget triggers the
@@ -147,7 +217,7 @@ type DecodedTx struct {
 	// Hash is the canonical XRPL transaction ID
 	// (sha512Half(HashPrefix::transactionID, txBytes)).
 	Hash [32]byte `json:"hash"`
-	// TxBytes is the binary-codec serialization of the transaction.
+	// TxBytes is the canonical binary-codec serialization of the transaction.
 	TxBytes []byte `json:"tx_bytes"`
 	// MetaBytes is the binary-codec serialization of the transaction
 	// metadata (includes sfTransactionIndex). Carried alongside TxBytes
@@ -174,25 +244,27 @@ type DecodedTx struct {
 // via Result() and OrderedTxs(); the consumer (consensus router) then
 // adopts the ledger by re-applying the txs against the parent state.
 type ReplayDelta struct {
-	hash    [32]byte
-	peerID  uint64
-	parent  *ledger.Ledger
-	clock   Clock
-	created time.Time
-	logger  *slog.Logger
+	generation uint64
+	hash       [32]byte
+	peerID     atomic.Uint64
+	parent     *ledger.Ledger
+	clock      Clock
+	created    time.Time
+	logger     *slog.Logger
 
-	mu      sync.Mutex
-	state   State
-	err     error
-	result  *ledger.Ledger // pre-apply: parent state carried through
-	derived *ledger.Ledger // post-apply: state map re-derived by the engine
-	txs     []DecodedTx
+	mu              sync.Mutex
+	state           atomic.Uint32
+	responseClaimed atomic.Bool
+	err             error
+	result          *ledger.Ledger // pre-apply: parent state carried through
+	derived         *ledger.Ledger // post-apply: state map re-derived by the engine
+	txs             []DecodedTx
 
 	// Admission follows the replay through application and asynchronous diagnosis.
 	// Abandonment releases only the original owner.
 	memory                shamap.AcquisitionMemoryAccount
 	memoryHeadBytes       uint64
-	memoryProcessingBytes uint64
+	processingReservation *replayProcessingReservation
 	memoryRelease         sync.Once
 	memoryOwners          uint64
 
@@ -235,17 +307,31 @@ func NewReplayDeltaWithClock(hash [32]byte, peerID uint64, parent *ledger.Ledger
 		clock = SystemClock
 	}
 	now := clock.Now()
-	return &ReplayDelta{
+	replay := &ReplayDelta{
 		hash:         hash,
-		peerID:       peerID,
 		parent:       parent,
 		clock:        clock,
 		created:      now,
 		subTaskStart: now,
-		state:        StateWantBase,
 		logger:       logger,
 		triedPeers:   []uint64{peerID},
 		memoryOwners: 1,
+	}
+	replay.setStateLocked(StateWantBase)
+	replay.peerID.Store(peerID)
+	return replay
+}
+
+func (r *ReplayDelta) setStateLocked(state State) {
+	r.state.Store(uint32(state))
+}
+
+func (r *ReplayDelta) responseFinished() bool {
+	switch r.State() {
+	case StateComplete, StateReplayReady, StateFailed:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -276,34 +362,32 @@ func (r *ReplayDelta) reserveResponseMemory(resp *message.ReplayDeltaResponse) e
 // replay owner after use or on any construction/abandonment error.
 func (r *ReplayDelta) reserveProcessingMemory(bytes uint64) error {
 	if r != nil && r.memoryOwners == 0 {
-		return errors.New("replay delta ownership has ended")
+		return ErrReplayOwnership
 	}
 	if r == nil || r.memory == nil || bytes == 0 {
 		return nil
 	}
-	required := r.memoryProcessingBytes + bytes
-	if required < r.memoryProcessingBytes {
+	var held uint64
+	if r.processingReservation != nil {
+		held = r.processingReservation.bytes
+	}
+	required := held + bytes
+	if required < held {
 		return &ReplayMemoryError{Required: ^uint64(0)}
 	}
-	if account, ok := r.memory.(interface{ TryReserveReplayProcessing(uint64) bool }); ok {
-		if !account.TryReserveReplayProcessing(bytes) {
-			return r.processingMemoryError(required)
+	if err := reserveReplayProcessing(r.memory, bytes); err != nil {
+		if pressure, ok := err.(*ReplayMemoryError); ok {
+			pressure.Required = required
 		}
-	} else if !r.memory.TryReserve(bytes) {
-		return r.processingMemoryError(required)
+		return err
 	}
-	r.memoryProcessingBytes += bytes
+	if r.processingReservation == nil {
+		r.processingReservation = &replayProcessingReservation{
+			account: r.memory,
+		}
+	}
+	r.processingReservation.bytes += bytes
 	return nil
-}
-
-func (r *ReplayDelta) processingMemoryError(required uint64) error {
-	pressure := &ReplayMemoryError{Required: required}
-	if account, ok := r.memory.(interface{ ReplayProcessingCapacity() uint64 }); ok {
-		pressure.Capacity = account.ReplayProcessingCapacity()
-	} else if account, ok := r.memory.(interface{ Capacity() uint64 }); ok {
-		pressure.Capacity = account.Capacity()
-	}
-	return pressure
 }
 
 // RetainMemory keeps the replay's admission alive for an asynchronous owner.
@@ -331,20 +415,14 @@ func (r *ReplayDelta) releaseMemoryOwner() {
 	}
 	account := r.memory
 	headBytes := r.memoryHeadBytes
-	processingBytes := r.memoryProcessingBytes
+	processingReservation := r.processingReservation
 	r.memory = nil
 	r.memoryHeadBytes = 0
-	r.memoryProcessingBytes = 0
+	r.processingReservation = nil
 	r.mu.Unlock()
+	processingReservation.release()
 	if account == nil {
 		return
-	}
-	if processingBytes != 0 {
-		if replay, ok := account.(interface{ ReleaseReplayProcessing(uint64) }); ok {
-			replay.ReleaseReplayProcessing(processingBytes)
-		} else {
-			account.Release(processingBytes)
-		}
 	}
 	if headBytes != 0 {
 		if replay, ok := account.(interface{ ReleaseReplayHead(uint64) }); ok {
@@ -365,14 +443,65 @@ func replayDeltaResponseBytes(resp *message.ReplayDeltaResponse) uint64 {
 	if resp == nil {
 		return 0
 	}
-	bytes := uint64(replayDeltaResponseFixedBytes + len(resp.LedgerHeader))
+	payloadBytes := 0
 	for _, blob := range resp.Transactions {
-		// GotResponse keeps a slice into the decoded wire blob and copies the
-		// complete leaf into the transaction SHAMap. The extra fixed charge
-		// covers DecodedTx and map-node bookkeeping for each retained entry.
-		bytes += uint64(2*len(blob) + replayDeltaDecodedTxBytes)
+		payloadBytes += len(blob)
 	}
-	return bytes
+	return replayResponseSize(len(resp.LedgerHeader), len(resp.Transactions), payloadBytes)
+}
+
+func replayResponseSize(headerBytes, count, transactionBytes int) uint64 {
+	// The SHAMap item, the original leaf, and the canonical tx plus metadata each own their bytes.
+	return replayDeltaResponseFixedBytes + uint64(headerBytes) + 3*uint64(transactionBytes) + replayDeltaDecodedTxBytes*uint64(count)
+}
+
+// PreparedReplayResponse is an immutable, independently verified replay
+// response. Preparation owns a processing-memory reservation until the
+// response is either released or transferred to one matching acquisition by
+// Replayer.ApplyReplayResponse.
+type PreparedReplayResponse struct {
+	response *message.ReplayDeltaResponse
+	hash     [32]byte
+	header   header.LedgerHeader
+	txMap    *shamap.SHAMap
+	txs      []DecodedTx
+
+	mu          sync.Mutex
+	reservation *replayProcessingReservation
+}
+
+// Release returns a prepared response's processing reservation when no
+// acquisition accepted it. It is safe to call more than once, including after
+// successful transfer to an acquisition.
+func (p *PreparedReplayResponse) Release() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	reservation := p.reservation
+	p.reservation = nil
+	p.mu.Unlock()
+	if reservation != nil {
+		reservation.release()
+	}
+}
+
+func (p *PreparedReplayResponse) takeReservation() (*replayProcessingReservation, error) {
+	if p == nil {
+		return nil, ErrReplayResponseConsumed
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.reservation == nil {
+		return nil, ErrReplayResponseConsumed
+	}
+	reservation := p.reservation
+	p.reservation = nil
+	return reservation, nil
+}
+
+func (p *PreparedReplayResponse) matches(resp *message.ReplayDeltaResponse) bool {
+	return p != nil && p.response == resp
 }
 
 const replayStoredWorkspaceBytes = (128 << 20) + (256 << 10)
@@ -597,7 +726,7 @@ func NewStoredLedgerReplayWithMemoryContext(
 
 	replay.result = target
 	replay.txs = decoded
-	replay.state = StateReplayReady
+	replay.setStateLocked(StateReplayReady)
 	retainMemory = true
 	return replay, nil
 }
@@ -605,12 +734,8 @@ func NewStoredLedgerReplayWithMemoryContext(
 // Hash returns the ledger hash being acquired.
 func (r *ReplayDelta) Hash() [32]byte { return r.hash }
 
-// PeerID returns the peer we asked for the delta. Guarded by r.mu because
-// NoteSubTaskRetry rebinds r.peerID on peer rotation.
 func (r *ReplayDelta) PeerID() uint64 {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.peerID
+	return r.peerID.Load()
 }
 
 // Parent returns the parent ledger this acquisition is anchored on.
@@ -651,9 +776,7 @@ func (r *ReplayDelta) Seq() uint32 {
 
 // State returns the current acquisition state.
 func (r *ReplayDelta) State() State {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.state
+	return State(r.state.Load())
 }
 
 // IsComplete reports whether the acquisition has been verified and
@@ -661,7 +784,7 @@ func (r *ReplayDelta) State() State {
 func (r *ReplayDelta) IsComplete() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.state == StateComplete
+	return r.State() == StateComplete
 }
 
 // IsTimedOut reports whether the request has outlived its OUTER
@@ -674,7 +797,7 @@ func (r *ReplayDelta) IsComplete() bool {
 func (r *ReplayDelta) IsTimedOut() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.state == StateComplete || r.state == StateReplayReady || r.state == StateFailed {
+	if r.responseFinished() {
 		return false
 	}
 	return r.clock.Now().Sub(r.created) > replayDeltaTimeout
@@ -689,7 +812,7 @@ func (r *ReplayDelta) IsTimedOut() bool {
 func (r *ReplayDelta) IsSubTaskTimedOut() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.state == StateComplete || r.state == StateReplayReady || r.state == StateFailed {
+	if r.responseFinished() {
 		return false
 	}
 	return r.clock.Now().Sub(r.subTaskStart) > subTaskRetryInterval
@@ -747,7 +870,7 @@ func (r *ReplayDelta) WasTried(peerID uint64) bool {
 func (r *ReplayDelta) NoteSubTaskRetry(newPeerID uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.peerID = newPeerID
+	r.peerID.Store(newPeerID)
 	r.subTaskStart = r.clock.Now()
 	r.retryCount++
 	r.triedPeers = append(r.triedPeers, newPeerID)
@@ -761,8 +884,8 @@ func (r *ReplayDelta) NoteSubTaskRetry(newPeerID uint64) {
 func (r *ReplayDelta) Result() (*ledger.Ledger, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.state != StateComplete {
-		return nil, fmt.Errorf("replay delta not complete (state=%d)", r.state)
+	if r.State() != StateComplete {
+		return nil, fmt.Errorf("replay delta not complete (state=%d)", r.State())
 	}
 	if r.derived == nil {
 		return nil, errors.New("replay delta complete without derived ledger")
@@ -777,7 +900,7 @@ func (r *ReplayDelta) Result() (*ledger.Ledger, error) {
 func (r *ReplayDelta) OrderedTxs() []DecodedTx {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.state != StateReplayReady && r.state != StateComplete && r.state != StateFailed {
+	if !r.responseFinished() {
 		return nil
 	}
 	out := make([]DecodedTx, len(r.txs))
@@ -826,7 +949,7 @@ func (r *ReplayDelta) RetryContext(ctx context.Context, parent *ledger.Ledger) (
 	}
 	release := r.RetainMemory()
 	if release == nil {
-		return nil, errors.New("replay delta ownership has ended")
+		return nil, ErrReplayOwnership
 	}
 	defer release()
 	if parent == nil {
@@ -834,11 +957,11 @@ func (r *ReplayDelta) RetryContext(ctx context.Context, parent *ledger.Ledger) (
 	}
 
 	r.mu.Lock()
-	state := r.state
+	state := r.State()
 	target := r.result
 	logger := r.logger
 	account := r.memory
-	peerID := r.peerID
+	peerID := r.PeerID()
 	requestedHash := r.hash
 	r.mu.Unlock()
 
@@ -861,9 +984,7 @@ func (r *ReplayDelta) RetryContext(ctx context.Context, parent *ledger.Ledger) (
 	// NewStoredLedgerReplay creates a fresh acquisition with a neutral peer;
 	// retain the source peer only as provenance for evidence. The retry has
 	// no outstanding network request and therefore no retry timer state.
-	retry.mu.Lock()
-	retry.peerID = peerID
-	retry.mu.Unlock()
+	retry.peerID.Store(peerID)
 	return retry, nil
 }
 
@@ -883,7 +1004,7 @@ func (r *ReplayDelta) GotResponse(resp *message.ReplayDeltaResponse) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if r.state == StateComplete || r.state == StateReplayReady || r.state == StateFailed {
+	if r.responseFinished() {
 		return r.err
 	}
 
@@ -891,44 +1012,33 @@ func (r *ReplayDelta) GotResponse(resp *message.ReplayDeltaResponse) error {
 		return err
 	}
 	if err := r.verifyAndBuild(resp); err != nil {
-		r.state = StateFailed
+		r.setStateLocked(StateFailed)
 		r.err = err
 		return err
 	}
-	r.state = StateReplayReady
+	r.setStateLocked(StateReplayReady)
 	return nil
 }
 
 // verifyAndBuild runs the full rippled algorithm. Caller holds r.mu.
 func (r *ReplayDelta) verifyAndBuild(resp *message.ReplayDeltaResponse) error {
-	if resp == nil {
-		return errors.New("nil response")
-	}
-	if resp.HasError() {
-		return fmt.Errorf("peer signaled error: %d", resp.Error)
-	}
-	if len(resp.LedgerHeader) == 0 {
-		return errors.New("empty header")
-	}
-	if len(resp.LedgerHash) != 32 {
-		return fmt.Errorf("bad hash length: %d", len(resp.LedgerHash))
-	}
-
-	// Check the exact on-the-wire header body before doing transaction work.
-	advertised, ok := ToHash32(resp.LedgerHash)
-	if !ok {
-		return fmt.Errorf("bad hash length: %d", len(resp.LedgerHash))
-	}
-	computed := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), resp.LedgerHeader)
-	if computed != advertised {
-		return fmt.Errorf("header hash mismatch: computed %x advertised %x",
-			computed[:8], advertised[:8])
-	}
-	hdr, err := header.DeserializeHeader(resp.LedgerHeader, false)
+	hdr, txMap, decoded, err := verifyReplayDeltaResponse(context.Background(), resp)
 	if err != nil {
-		return fmt.Errorf("deserialize header: %w", err)
+		return err
 	}
-	hdr.Hash = computed
+	return r.installVerified(hdr, txMap, decoded)
+}
+
+// installVerified adopts parser output that has already authenticated the
+// response header and transaction root. Caller holds r.mu.
+func (r *ReplayDelta) installVerified(
+	hdr *header.LedgerHeader,
+	txMap *shamap.SHAMap,
+	decoded []DecodedTx,
+) error {
+	if hdr == nil || txMap == nil {
+		return ErrReplayResponseMismatch
+	}
 
 	// Cross-check the parent linkage when we have a parent. rippled
 	// doesn't perform this check inside processReplayDeltaResponse, but
@@ -958,59 +1068,6 @@ func (r *ReplayDelta) verifyAndBuild(resp *message.ReplayDeltaResponse) error {
 		}
 	}
 
-	// Reconstruct the tx SHAMap by inserting every leaf blob keyed by
-	// the tx hash (sha512Half(TXN prefix, txBytes)). The SHAMap value
-	// is the FULL wire blob (VL(tx) + VL(metadata)) so the leaf hash
-	// (sha512Half(SND prefix, blob, key)) matches what the sender
-	// computed when serializing its tx-with-meta leaves.
-	txMap := shamap.New(shamap.TypeTransaction)
-
-	decoded := make([]DecodedTx, 0, len(resp.Transactions))
-	seenTxIDs := make(map[[32]byte]struct{}, len(resp.Transactions))
-	for i, blob := range resp.Transactions {
-		txBytes, metaBytes, err := splitTxWithMetaBlob(blob)
-		if err != nil {
-			return fmt.Errorf("tx %d: split blob: %w", i, err)
-		}
-		txID := sha512half.Sum(protocol.HashPrefixTransactionID().Bytes(), txBytes)
-		if _, exists := seenTxIDs[txID]; exists {
-			return fmt.Errorf("tx %d: duplicate transaction %x", i, txID[:8])
-		}
-		seenTxIDs[txID] = struct{}{}
-		txIndex, err := extractTransactionIndex(metaBytes)
-		if err != nil {
-			return fmt.Errorf("tx %d: extract index: %w", i, err)
-		}
-		// Store a fresh copy so the SHAMap can take ownership without
-		// aliasing the slice the caller might mutate.
-		leaf := append([]byte(nil), blob...)
-		if err := txMap.PutWithNodeType(txID, leaf, shamap.NodeTypeTransactionWithMeta); err != nil {
-			return fmt.Errorf("tx %d: insert into tx map: %w", i, err)
-		}
-		decoded = append(decoded, DecodedTx{
-			Index:     txIndex,
-			Hash:      txID,
-			TxBytes:   txBytes,
-			MetaBytes: metaBytes,
-			LeafBlob:  leaf,
-		})
-	}
-
-	if err := txMap.SetImmutable(); err != nil {
-		return fmt.Errorf("freeze tx map: %w", err)
-	}
-	rootHash, err := txMap.Hash()
-	if err != nil {
-		return fmt.Errorf("compute tx map root: %w", err)
-	}
-	if rootHash != hdr.TxHash {
-		return fmt.Errorf("tx map root mismatch: computed %x header %x",
-			rootHash[:8], hdr.TxHash[:8])
-	}
-
-	// Sort by sfTransactionIndex so consumers can replay in order.
-	sort.SliceStable(decoded, func(i, j int) bool { return decoded[i].Index < decoded[j].Index })
-
 	// Build the result ledger. rippled does not commit a state map here
 	// (the downstream LedgerReplayer re-applies the txs against the
 	// parent state); we mirror that by carrying the parent's state map
@@ -1037,9 +1094,150 @@ func (r *ReplayDelta) verifyAndBuild(resp *message.ReplayDeltaResponse) error {
 		"seq", hdr.LedgerIndex,
 		"hash", hex.EncodeToString(hdr.Hash[:8]),
 		"txs", len(decoded),
-		"peer", r.peerID,
+		"peer", r.PeerID(),
 	)
 	return nil
+}
+
+// Caller holds r.mu.
+func (r *ReplayDelta) installPrepared(prepared *PreparedReplayResponse) error {
+	if prepared == nil {
+		return ErrReplayResponseMismatch
+	}
+	if r.memoryOwners == 0 {
+		return ErrReplayOwnership
+	}
+	if r.processingReservation != nil {
+		return ErrReplayResponseConsumed
+	}
+	reservation, err := prepared.takeReservation()
+	if err != nil {
+		return err
+	}
+	if err := r.installVerified(&prepared.header, prepared.txMap, prepared.txs); err != nil {
+		reservation.release()
+		return err
+	}
+	r.processingReservation = reservation
+	return nil
+}
+
+// VerifyReplayDeltaResponse checks a response without an acquisition to
+// match it against. A non-nil error wraps ErrReplayMalformed unless the
+// response reports a peer error.
+func VerifyReplayDeltaResponse(resp *message.ReplayDeltaResponse) error {
+	_, _, _, err := verifyReplayDeltaResponse(context.Background(), resp)
+	return err
+}
+
+func malformedReplay(format string, args ...any) error {
+	return fmt.Errorf("%w: %w", ErrReplayMalformed, fmt.Errorf(format, args...))
+}
+
+func verifyReplayDeltaResponse(ctx context.Context, resp *message.ReplayDeltaResponse) (*header.LedgerHeader, *shamap.SHAMap, []DecodedTx, error) {
+	hdr, err := replayResponseHeader(resp)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	txMap, decoded, err := verifyReplayTransactions(ctx, slices.Values(resp.Transactions), len(resp.Transactions), hdr.TxHash)
+	return hdr, txMap, decoded, err
+}
+
+func replayResponseHeader(resp *message.ReplayDeltaResponse) (*header.LedgerHeader, error) {
+	if resp == nil {
+		return nil, malformedReplay("nil response")
+	}
+	if resp.HasError() {
+		return nil, fmt.Errorf("peer signaled error: %d", resp.Error)
+	}
+	if len(resp.LedgerHeader) == 0 {
+		return nil, malformedReplay("empty header")
+	}
+	advertised, ok := ToHash32(resp.LedgerHash)
+	if !ok {
+		return nil, malformedReplay("bad hash length: %d", len(resp.LedgerHash))
+	}
+	if len(resp.LedgerHeader) < header.SizeBase {
+		return nil, malformedReplay("truncated header: got %d bytes, want at least %d",
+			len(resp.LedgerHeader), header.SizeBase)
+	}
+	hdr, err := header.DeserializeHeader(resp.LedgerHeader[:header.SizeBase], false)
+	if err != nil {
+		return nil, malformedReplay("deserialize header: %w", err)
+	}
+	computed := header.CalculateHash(*hdr)
+	if computed != advertised {
+		return nil, malformedReplay("header hash mismatch: computed %x advertised %x",
+			computed[:8], advertised[:8])
+	}
+	hdr.Hash = computed
+
+	return hdr, nil
+}
+
+func verifyReplayTransactions(ctx context.Context, transactions iter.Seq[[]byte], count int, expectedRoot [32]byte) (*shamap.SHAMap, []DecodedTx, error) {
+	// The leaf value is the full wire blob (VL(tx) + VL(metadata)), so the
+	// leaf hash matches the sender's tx-with-meta leaves.
+	txMap := shamap.New(shamap.TypeTransaction)
+	decoded := make([]DecodedTx, 0, count)
+	seenTxIDs := make(map[[32]byte]struct{}, count)
+	seenIndexes := make(map[uint32]struct{}, count)
+	i := 0
+	for blob := range transactions {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		txBytes, metaBytes, err := splitTxWithMetaBlob(blob)
+		if err != nil {
+			return nil, nil, malformedReplay("tx %d: split blob: %w", i, err)
+		}
+		parsedTx, err := tx.ParseFromBinary(txBytes)
+		if err != nil {
+			return nil, nil, malformedReplay("tx %d: deserialize transaction: %w", i, err)
+		}
+		canonicalTxBytes := parsedTx.GetRawBytes()
+		if len(canonicalTxBytes) == 0 {
+			return nil, nil, malformedReplay("tx %d: canonical transaction is empty", i)
+		}
+		txID := sha512half.Sum(protocol.HashPrefixTransactionID().Bytes(), canonicalTxBytes)
+		if _, exists := seenTxIDs[txID]; exists {
+			return nil, nil, malformedReplay("tx %d: duplicate transaction %x", i, txID[:8])
+		}
+		seenTxIDs[txID] = struct{}{}
+		txIndex, err := extractTransactionIndex(metaBytes)
+		if err != nil {
+			return nil, nil, malformedReplay("tx %d: extract index: %w", i, err)
+		}
+		leaf := append([]byte(nil), blob...)
+		if err := txMap.PutWithNodeType(txID, leaf, shamap.NodeTypeTransactionWithMeta); err != nil {
+			return nil, nil, malformedReplay("tx %d: insert into tx map: %w", i, err)
+		}
+		if _, seen := seenIndexes[txIndex]; !seen {
+			seenIndexes[txIndex] = struct{}{}
+			decoded = append(decoded, DecodedTx{
+				Index:     txIndex,
+				Hash:      txID,
+				TxBytes:   canonicalTxBytes,
+				MetaBytes: metaBytes,
+				LeafBlob:  leaf,
+			})
+		}
+		i++
+	}
+
+	if err := txMap.SetImmutable(); err != nil {
+		return nil, nil, fmt.Errorf("freeze tx map: %w", err)
+	}
+	rootHash, err := txMap.Hash()
+	if err != nil {
+		return nil, nil, fmt.Errorf("compute tx map root: %w", err)
+	}
+	if rootHash != expectedRoot {
+		return nil, nil, malformedReplay("tx map root mismatch: computed %x header %x",
+			rootHash[:8], expectedRoot[:8])
+	}
+	sort.Slice(decoded, func(i, j int) bool { return decoded[i].Index < decoded[j].Index })
+	return txMap, decoded, nil
 }
 
 // Apply re-derives the new ledger by replaying every orderedTx through the
@@ -1079,14 +1277,14 @@ func (r *ReplayDelta) ApplyContext(ctx context.Context, engineCfg tx.EngineConfi
 		return nil, err
 	}
 
-	if r.state == StateComplete {
+	if r.State() == StateComplete {
 		if r.derived == nil {
 			return nil, errors.New("replay delta complete without derived ledger")
 		}
 		return r.derived, nil
 	}
-	if r.state != StateReplayReady {
-		return nil, fmt.Errorf("Apply called before response verified (state=%d)", r.state)
+	if r.State() != StateReplayReady {
+		return nil, fmt.Errorf("Apply called before response verified (state=%d)", r.State())
 	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -1095,7 +1293,7 @@ func (r *ReplayDelta) ApplyContext(ctx context.Context, engineCfg tx.EngineConfi
 				"recovered panic while applying replay delta: %v", recovered)
 		}
 		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-			r.state = StateFailed
+			r.setStateLocked(StateFailed)
 			r.err = err
 		}
 	}()
@@ -1382,7 +1580,7 @@ func (r *ReplayDelta) ApplyContext(ctx context.Context, engineCfg tx.EngineConfi
 	// instead of the pre-apply (stale state) ledger. Eliminates the
 	// footgun where a caller forgets to use Apply's return value.
 	r.derived = child
-	r.state = StateComplete
+	r.setStateLocked(StateComplete)
 	r.err = nil
 	return child, nil
 }
@@ -1455,7 +1653,11 @@ func splitTxWithMetaBlob(blob []byte) (txBytes, metaBytes []byte, err error) {
 }
 
 func extractTransactionIndex(metaBytes []byte) (uint32, error) {
-	index, ok := tx.TransactionIndexFromMetadata(metaBytes)
+	fields, err := binarycodec.DecodeMetadata(metaBytes)
+	if err != nil {
+		return 0, err
+	}
+	index, ok := fields["TransactionIndex"].(uint32)
 	if !ok {
 		return 0, errors.New("metadata missing or invalid TransactionIndex")
 	}

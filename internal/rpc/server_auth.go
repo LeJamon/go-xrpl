@@ -62,13 +62,11 @@ func roleParamsFromRawParams(raw json.RawMessage) map[string]any {
 	return params
 }
 func roleParamsFromBatchElement(raw json.RawMessage) map[string]any {
-	var request struct {
-		Params json.RawMessage `json:"params"`
-	}
+	var request map[string]json.RawMessage
 	if json.Unmarshal(raw, &request) != nil {
 		return nil
 	}
-	return roleParamsFromRawParams(request.Params)
+	return roleParamsFromRawParams(request["params"])
 }
 
 // resolveClientIP extracts the client IP for logging and identification.

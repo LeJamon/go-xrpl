@@ -12,6 +12,8 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -143,7 +145,7 @@ func (m *mockLedgerService) GetLedgerEntry(_ context.Context, entryKey [32]byte,
 func (m *mockLedgerService) GetLedgerData(_ context.Context, ledgerIndex string, limit uint32, marker string) (*types.LedgerDataResult, error) {
 	return nil, errors.New("not implemented")
 }
-func (m *mockLedgerService) GetAccountObjects(_ context.Context, account string, ledgerIndex string, objType string, limit uint32, marker string) (*types.AccountObjectsResult, error) {
+func (m *mockLedgerService) GetAccountObjects(_ context.Context, account string, ledgerIndex string, filter []entry.Type, limit uint32, marker string) (*types.AccountObjectsResult, error) {
 	if m.accountObjectPages != nil {
 		result, ok := m.accountObjectPages[marker]
 		if !ok {
@@ -180,19 +182,16 @@ func (m *mockLedgerService) GetGatewayBalances(_ context.Context, account string
 func (m *mockLedgerService) GetNoRippleCheck(_ context.Context, account string, role string, ledgerIndex string, limit uint32, transactions bool) (*types.NoRippleCheckResult, error) {
 	return nil, errors.New("not implemented")
 }
-func (m *mockLedgerService) GetDepositAuthorized(_ context.Context, sourceAccount string, destinationAccount string, ledgerIndex string, credentials []string) (*types.DepositAuthorizedResult, error) {
-	return nil, errors.New("not implemented")
-}
 func (m *mockLedgerService) GetNFTBuyOffers(_ context.Context, nftID [32]byte, ledgerIndex string, limit uint32, marker string) (*types.NFTOffersResult, error) {
 	return nil, errors.New("not implemented")
 }
 func (m *mockLedgerService) GetNFTSellOffers(_ context.Context, nftID [32]byte, ledgerIndex string, limit uint32, marker string) (*types.NFTOffersResult, error) {
 	return nil, errors.New("not implemented")
 }
-func (m *mockLedgerService) SimulateTransaction(txJSON []byte) (*types.SubmitResult, error) {
+func (m *mockLedgerService) SimulateTransaction(_ tx.Transaction) (*types.SubmitResult, error) {
 	return nil, errors.New("not implemented")
 }
-func (m *mockLedgerService) GetAutofillFee(txJSON []byte, unlimited bool, mult, div int) (uint64, error) {
+func (m *mockLedgerService) GetAutofillFee(_ tx.Transaction, unlimited bool, mult, div int) (uint64, error) {
 	// Mirror the real service: networkFee capped at feeDefault*mult/div.
 	// No load in the mock, so networkFee == feeDefault == baseFee.
 	baseFee, _, _ := m.GetCurrentFees()

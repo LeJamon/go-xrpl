@@ -3,6 +3,8 @@ package adapter
 import (
 	"context"
 
+	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 )
@@ -63,14 +65,22 @@ func (a *LedgerServiceAdapter) GetLedgerData(ctx context.Context, ledgerIndex st
 	if err != nil {
 		return nil, err
 	}
+	return adaptLedgerDataResult(result), nil
+}
 
-	// Convert service result to RPC result
+// GetLedgerDataForLedger pages the supplied ledger without resolving its sequence again.
+func GetLedgerDataForLedger(ctx context.Context, target *ledger.Ledger, validated bool, limit uint32, marker string) (*types.LedgerDataResult, error) {
+	result, err := service.GetLedgerDataForLedger(ctx, target, validated, limit, marker)
+	if err != nil {
+		return nil, err
+	}
+	return adaptLedgerDataResult(result), nil
+}
+
+func adaptLedgerDataResult(result *service.LedgerDataResult) *types.LedgerDataResult {
 	state := make([]types.LedgerDataItem, len(result.State))
 	for i, item := range result.State {
-		state[i] = types.LedgerDataItem{
-			Index: item.Index,
-			Data:  item.Data,
-		}
+		state[i] = types.LedgerDataItem{Index: item.Index, Data: item.Data}
 	}
 
 	rpcResult := &types.LedgerDataResult{
@@ -81,7 +91,6 @@ func (a *LedgerServiceAdapter) GetLedgerData(ctx context.Context, ledgerIndex st
 		Validated:   result.Validated,
 	}
 
-	// Convert ledger header info if present
 	if result.LedgerHeader != nil {
 		rpcResult.LedgerHeader = &types.LedgerHeaderInfo{
 			AccountHash:         result.LedgerHeader.AccountHash,
@@ -100,5 +109,5 @@ func (a *LedgerServiceAdapter) GetLedgerData(ctx context.Context, ledgerIndex st
 		}
 	}
 
-	return rpcResult, nil
+	return rpcResult
 }

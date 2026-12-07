@@ -3,13 +3,16 @@ package handlers
 import (
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"math"
 	"strings"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	binarycodecdefs "github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
+	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
+	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 )
 
@@ -25,8 +28,43 @@ const (
 type transactionPreprocessOptions struct {
 	mode               transactionPreprocessMode
 	rejectTxnSignature bool
-	decodedFields      bool // The map came from binary decoding and may contain reserved wire values.
-	multisignTarget    map[string]any
+	signingPubKey      string
+	signatureTarget    string
+	// multisignTarget is the nested signature object of a targeted sign_for;
+	// its SigningPubKey is left absent (rippled TransactionSign.cpp:678-681).
+	multisignTarget map[string]any
+}
+
+func decodeTransactionJSON(raw json.RawMessage) (map[string]any, *rpcerrors.RpcError) {
+	value, _, err := types.ParseJSONValue(raw)
+	fields, ok := value.(map[string]any)
+	if err != nil || !ok {
+		return nil, rpcerrors.RpcErrorExpectedField("tx_json", "object")
+	}
+	return fields, nil
+}
+
+// A malformed fee estimate uses the reference fee. The request itself is validated after autofill.
+func parseFeeEstimate(request map[string]any) tx.Transaction {
+	raw, err := json.Marshal(request)
+	if err != nil {
+		return nil
+	}
+	fields, rpcErr := decodeTransactionJSON(raw)
+	if rpcErr != nil {
+		return nil
+	}
+	if _, ok := fields["Fee"]; !ok {
+		fields["Fee"] = "0"
+	}
+	if _, ok := fields["Sequence"]; !ok {
+		fields["Sequence"] = "0"
+	}
+	if rpcErr := autofillSignatureObject(fields, "tx", false); rpcErr != nil {
+		return nil
+	}
+	transaction, _ := preprocessTransaction(fields, transactionPreprocessOptions{mode: transactionPreprocessSign})
+	return transaction
 }
 
 // preprocessTransaction performs the serialized-field validation and returns
@@ -37,16 +75,23 @@ func preprocessTransaction(
 	txMap map[string]any,
 	options transactionPreprocessOptions,
 ) (tx.Transaction, *rpcerrors.RpcError) {
-	if !options.decodedFields {
-		if message := serializedFieldParseMessage(txMap, "tx_json", binarycodecdefs.Get()); message != "" {
-			return nil, rpcerrors.RpcErrorInvalidParams(message)
-		}
+	if message := serializedFieldParseMessage(txMap, "tx_json", binarycodecdefs.Get()); message != "" {
+		return nil, rpcerrors.RpcErrorInvalidParams(message)
 	}
 	delete(options.multisignTarget, "SigningPubKey")
 	delete(txMap, "hash")
 	delete(txMap, "index")
-	if rpcErr := canonicalizeAccountFields(txMap); rpcErr != nil {
-		return nil, rpcErr
+
+	if options.signingPubKey != "" || options.signatureTarget != "" {
+		target := txMap
+		if options.signatureTarget != "" {
+			target, _ = txMap[options.signatureTarget].(map[string]any)
+			if target == nil {
+				target = make(map[string]any)
+				txMap[options.signatureTarget] = target
+			}
+		}
+		target["SigningPubKey"] = options.signingPubKey
 	}
 
 	transactionTypeCode, rpcErr := parseTransactionTypeCode(txMap["TransactionType"])
@@ -55,6 +100,12 @@ func preprocessTransaction(
 	}
 	transactionTypeName, err := binarycodecdefs.Get().TransactionTypeName(int32(transactionTypeCode))
 	if err != nil {
+		if options.mode == transactionPreprocessSimulate {
+			return nil, rpcerrors.RpcErrorInvalidTransaction(fmt.Sprintf("Invalid transaction type %d", transactionTypeCode))
+		}
+		if options.mode != transactionPreprocessSubmitMultisigned {
+			return nil, rpcerrors.RpcErrorTransactionConstruction()
+		}
 		return nil, rpcerrors.RpcErrorInvalidTransactionType(transactionTypeCode)
 	}
 	txMap["TransactionType"] = transactionTypeName
@@ -72,7 +123,7 @@ func preprocessTransaction(
 		}
 	}
 
-	transaction, rpcErr := parseTransactionForSigning(txMap, options.decodedFields)
+	transaction, rpcErr := parseTransactionForSigning(txMap)
 	if rpcErr != nil {
 		if options.mode == transactionPreprocessSimulate {
 			return nil, rpcerrors.RpcErrorInvalidTransaction(rpcErr.Message)
@@ -133,34 +184,6 @@ func parseTransactionTypeCode(value any) (uint16, *rpcerrors.RpcError) {
 	}
 }
 
-func canonicalizeAccountFields(value any) *rpcerrors.RpcError {
-	switch value := value.(type) {
-	case map[string]any:
-		for field, child := range value {
-			if field == "Account" || field == "Destination" || field == "Delegate" || field == "Issuer" {
-				if text, ok := child.(string); ok {
-					canonical, err := canonicalAccountID(text)
-					if err != nil {
-						continue
-					}
-					value[field] = canonical
-					continue
-				}
-			}
-			if rpcErr := canonicalizeAccountFields(child); rpcErr != nil {
-				return rpcErr
-			}
-		}
-	case []any:
-		for _, child := range value {
-			if rpcErr := canonicalizeAccountFields(child); rpcErr != nil {
-				return rpcErr
-			}
-		}
-	}
-	return nil
-}
-
 func canonicalAccountID(value string) (string, error) {
 	if _, _, err := addresscodec.DecodeClassicAddressToAccountID(value); err == nil {
 		return value, nil
@@ -181,7 +204,7 @@ func flattenCanonicalTransaction(transaction tx.Transaction, source map[string]a
 		return nil, err
 	}
 	mergeExplicitEmptyFields(flat, source)
-	flat = normalizeJSONContainers(flat).(map[string]any)
+	flat = canonicalTransactionJSON(flat).(map[string]any)
 	return flat, nil
 }
 
@@ -193,22 +216,32 @@ func encodeCanonicalTransaction(fields map[string]any) (string, error) {
 	return strings.ToUpper(hex.EncodeToString(encoded)), nil
 }
 
-func normalizeJSONContainers(value any) any {
+func canonicalTransactionJSON(value any) any {
 	switch value := value.(type) {
 	case map[string]any:
+		if currency, ok := value["currency"].(string); ok && len(currency) == 40 {
+			if raw, err := hex.DecodeString(currency); err == nil {
+				value["currency"], _ = binarytypes.DecodeCurrencyCode(raw)
+			}
+		}
+		if code, ok := value["PermissionValue"].(uint32); ok {
+			if name, err := binarycodecdefs.Get().DelegatablePermissionName(int32(code)); err == nil {
+				value["PermissionValue"] = name
+			}
+		}
 		for field, child := range value {
-			value[field] = normalizeJSONContainers(child)
+			value[field] = canonicalTransactionJSON(child)
 		}
 		return value
 	case []any:
 		for i, child := range value {
-			value[i] = normalizeJSONContainers(child)
+			value[i] = canonicalTransactionJSON(child)
 		}
 		return value
 	case []map[string]any:
 		result := make([]any, len(value))
 		for i, child := range value {
-			result[i] = normalizeJSONContainers(child)
+			result[i] = canonicalTransactionJSON(child)
 		}
 		return result
 	default:

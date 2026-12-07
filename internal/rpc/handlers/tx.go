@@ -43,17 +43,17 @@ func (m *TxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *
 	}
 
 	var transaction, ctid string
-	var valid bool
+	var rpcErr *rpcerrors.RpcError
 	switch {
 	case hasTransaction:
-		transaction, valid = jsonCppStringRaw(transactionRaw)
-		if !valid {
-			return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+		transaction, rpcErr = jsonCppStringValue(transactionRaw)
+		if rpcErr != nil {
+			return nil, rpcErr
 		}
 	case hasCTID:
-		ctid, valid = jsonCppStringRaw(ctidRaw)
-		if !valid {
-			return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+		ctid, rpcErr = jsonCppStringValue(ctidRaw)
+		if rpcErr != nil {
+			return nil, rpcErr
 		}
 	default:
 		return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
@@ -74,11 +74,10 @@ func (m *TxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *
 				"Wrong network. You should submit this request to a node running on NetworkID: %d", ctidNetworkID))
 		}
 	} else {
-		txHashBytes, err := hex.DecodeString(transaction)
-		if err != nil || len(txHashBytes) != 32 {
+		var ok bool
+		if txHash, ok = parseUint256Hex(transaction); !ok {
 			return nil, rpcerrors.RpcErrorNotImpl()
 		}
-		copy(txHash[:], txHashBytes)
 	}
 
 	binaryMode := false
@@ -177,6 +176,7 @@ func jsonCppUInt32Raw(raw json.RawMessage) (uint32, bool) {
 		}
 		return uint32(number), true
 	case string:
+		value, _, _ = strings.Cut(value, "\x00")
 		if strings.HasPrefix(value, "+") {
 			value = strings.TrimPrefix(value, "+")
 		}

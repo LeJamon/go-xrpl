@@ -364,7 +364,7 @@ func validateTransactions(ctx context.Context, records []txRecord, snapshot *Led
 }
 
 func validateCanonicalObject(blob []byte) error {
-	decoded, err := binarycodec.DecodeBytes(blob)
+	decoded, err := binarycodec.DecodeLedgerFields(blob)
 	return validateCanonicalDecodedObject(blob, decoded, err)
 }
 

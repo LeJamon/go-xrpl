@@ -463,17 +463,17 @@ func (r *replayRunner) dumpDebugInfo(ctx context.Context, result *replayResult, 
 }
 
 func decodeEntryData(hexData string) map[string]any {
-	decoded, err := binarycodec.Decode(hexData)
+	blob, err := hex.DecodeString(hexData)
 	if err != nil {
 		return nil
 	}
-	return decoded
+	return decodeEntryBytes(blob)
 }
 
 // decodeEntryBytes decodes an already-binary blob directly, skipping the hex
 // round-trip decodeEntryData would impose.
 func decodeEntryBytes(blob []byte) map[string]any {
-	decoded, err := binarycodec.DecodeBytes(blob)
+	decoded, err := binarycodec.DecodeLedgerFields(blob)
 	if err != nil {
 		return nil
 	}

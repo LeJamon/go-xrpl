@@ -116,13 +116,17 @@ func TestParseRawLedgerSelector(t *testing.T) {
 		{"zero legacy ledger is index", `{"ledger":"0"}`, ledgerselector.KindSequence, 0, ""},
 		{"zero-padded explicit index stays index", `{"ledger_index":"` + strings.Repeat("0", 63) + `1"}`, ledgerselector.KindSequence, 1, ""},
 		{"leading plus explicit index", `{"ledger_index":"+1"}`, ledgerselector.KindSequence, 1, ""},
+		{"hash stops at NUL", `{"ledger_hash":"` + validHash + `\u0000suffix"}`, ledgerselector.KindHash, 0, validHash},
+		{"legacy hash stops at NUL", `{"ledger":"` + validHash + `\u0000suffix"}`, ledgerselector.KindHash, 0, validHash},
+		{"index stops at NUL", `{"ledger_index":"7\u0000suffix"}`, ledgerselector.KindSequence, 7, ""},
+		{"empty explicit index selects current", `{"ledger_index":""}`, ledgerselector.KindCurrent, 0, ""},
+		{"empty legacy ledger selects current", `{"ledger":""}`, ledgerselector.KindCurrent, 0, ""},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			selection, rpcErr := parseRawLedgerSelector(
 				parseProbe(t, test.input),
 				ledgerselector.Current(),
-				lookupLedgerSelectorErrors,
 			)
 			if rpcErr != nil {
 				t.Fatalf("unexpected error: %v", rpcErr)
@@ -146,7 +150,6 @@ func TestParseRawLedgerSelector(t *testing.T) {
 		_, rpcErr := parseRawLedgerSelector(
 			parseProbe(t, `{"ledger_hash":"`+validHash+`","ledger_index":1}`),
 			ledgerselector.Current(),
-			lookupLedgerSelectorErrors,
 		)
 		if rpcErr == nil || rpcErr.Message != "Exactly one of 'ledger_hash' or 'ledger_index' can be specified." {
 			t.Fatalf("error = %#v", rpcErr)
@@ -158,6 +161,7 @@ func TestParseRawLedgerSelector(t *testing.T) {
 		input   string
 		message string
 	}{
+		{"malformed legacy hash", `{"ledger":"` + strings.Repeat("Z", 64) + `\u0000suffix"}`, "Invalid field 'ledger', not hex string."},
 		{"null hash", `{"ledger_hash":null}`, "Invalid field 'ledger_hash', not hex string."},
 		{"null index", `{"ledger_index":null}`, "Invalid field 'ledger_index', not string or number."},
 		{"null still conflicts", `{"ledger_hash":null,"ledger_index":null}`, "Exactly one of 'ledger_hash' or 'ledger_index' can be specified."},
@@ -166,7 +170,6 @@ func TestParseRawLedgerSelector(t *testing.T) {
 			_, rpcErr := parseRawLedgerSelector(
 				parseProbe(t, test.input),
 				ledgerselector.Current(),
-				lookupLedgerSelectorErrors,
 			)
 			if rpcErr == nil || rpcErr.Message != test.message {
 				t.Fatalf("error = %#v, want %q", rpcErr, test.message)

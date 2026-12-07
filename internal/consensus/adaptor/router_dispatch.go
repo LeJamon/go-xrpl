@@ -46,7 +46,7 @@ var inboundHandlers = [...]inboundHandler{
 	message.TypeStatusChange:            inlineHandler((*Router).handleStatusChange),
 	message.TypeLedgerData:              (*Router).handleLedgerData,
 	message.TypeGetObjects:              inlineHandler((*Router).handleFetchPackReply),
-	message.TypeReplayDeltaResponse:     inlineHandler((*Router).handleReplayDeltaResponse),
+	message.TypeReplayDeltaResponse:     (*Router).submitReplayDeltaResponse,
 	message.TypeManifests:               inlineHandler((*Router).submitManifestJob),
 	message.TypeValidatorListCollection: inlineHandler((*Router).handleValidatorListCollection),
 	message.TypeProofPathResponse:       inlineHandler((*Router).handleProofPathResponse),

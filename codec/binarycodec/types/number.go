@@ -342,7 +342,10 @@ func formatNumberText(mantissa *big.Int, exponent int32, rangeLog int) string {
 			m.Set(q)
 			exponent++
 		}
-		s := m.String() + "e" + strconv.Itoa(int(exponent))
+		s := m.String()
+		if exponent != 0 {
+			s += "e" + strconv.Itoa(int(exponent))
+		}
 		if negative {
 			return "-" + s
 		}

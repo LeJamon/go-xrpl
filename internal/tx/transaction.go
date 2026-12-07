@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"strconv"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
@@ -721,7 +720,7 @@ func (c *Common) ToMap() map[string]any {
 	if c.HasRawNonnativeFee() {
 		m["Fee"] = cloneTransactionFieldValue(c.rawNonnativeFee)
 	} else if c.Fee != "" {
-		if c.rawFee != nil && c.Fee == rawXRPAmountDecimal(*c.rawFee) {
+		if c.rawFee != nil && c.Fee == c.rawFee.String() {
 			m["Fee"] = *c.rawFee
 		} else {
 			m["Fee"] = c.Fee
@@ -802,14 +801,6 @@ func (c *Common) ToMap() map[string]any {
 	}
 
 	return m
-}
-
-func rawXRPAmountDecimal(amount binarytypes.RawXRPAmount) string {
-	value := strconv.FormatUint(amount.Drops, 10)
-	if amount.Negative && amount.Drops != 0 {
-		return "-" + value
-	}
-	return value
 }
 
 // SeqProxy returns the effective sequence value for this transaction.

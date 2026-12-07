@@ -516,15 +516,13 @@ func (r *nodeRuntime) configureMaintenance() error {
 		return queuedTxInfos(ledgerSvcRef.QueueAllTxs())
 	}
 
-	// get_counts surfaces node-store I/O counters and locally-held
-	// transactions. Available in both standalone and consensus modes since it
-	// only needs the ledger service.
 	r.services.GetCounts = func() types.CountsResult {
 		c := ledgerSvcRef.Counts()
 		res := types.CountsResult{
 			Standalone: c.Standalone,
 			LocalTxs:   c.LocalTxs,
 		}
+		res.ObjectCounts = c.ObjectCounts
 		if c.NodeStore != nil {
 			res.NodeStore = &types.NodeStoreCounts{
 				Reads:      c.NodeStore.Reads,

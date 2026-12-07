@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"math"
+	"strconv"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
@@ -14,52 +15,68 @@ import (
 )
 
 func TestGetBookOffersMPTFunding(t *testing.T) {
-	svc := newOfferTestService(t)
-	issuerAddr, issuer := addressFromBytes(t, 0x61)
-	ownerAddr, owner := addressFromBytes(t, 0x71)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000, 0)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000, 0)
+	for _, tc := range []struct {
+		name     string
+		funds    int64
+		offer    int64
+		fee      uint16
+		wantGets string
+		wantPays string
+	}{
+		{"partial offer", 80, 100, 25_000, "64", "6400000"},
+		{"large balance", 300_000_000_000_000_000, 300_000_000_000_000_000, 50_000, "200000000000000000", "6666667"},
+		{"maximum fee", 6_000_000_000_000_000_000, 6_000_000_000_000_000_000, 50_000, "4000000000000000000", "6666667"},
+		{"minimum fee", 9_000_000_000_000_000_000, 9_000_000_000_000_000_000, 1, "8999910000899991000", "9999900"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := newOfferTestService(t)
+			issuerAddr, issuer := addressFromBytes(t, 0x61)
+			ownerAddr, owner := addressFromBytes(t, 0x71)
+			insertAccountRoot(t, svc, issuerAddr, 1_000_000_000, 0)
+			insertAccountRoot(t, svc, ownerAddr, 1_000_000_000, 0)
 
-	maximum := uint64(1_000)
-	id := keylet.MakeMPTID(7, issuer)
-	issuance := &state.MPTokenIssuanceData{
-		Issuer:            issuer,
-		Sequence:          7,
-		OutstandingAmount: 80,
-		TransferFee:       25_000,
-		MaximumAmount:     &maximum,
+			maximum := uint64(math.MaxInt64)
+			id := keylet.MakeMPTID(7, issuer)
+			issuance := &state.MPTokenIssuanceData{
+				Issuer:            issuer,
+				Sequence:          7,
+				OutstandingAmount: uint64(tc.funds),
+				TransferFee:       tc.fee,
+				MaximumAmount:     &maximum,
+			}
+			issuanceData, err := state.SerializeMPTokenIssuance(issuance)
+			require.NoError(t, err)
+			require.NoError(t, svc.openLedger.Insert(keylet.MPTIssuance(id), issuanceData))
+
+			holdingData, err := state.SerializeMPToken(&state.MPTokenData{
+				Account:           owner,
+				MPTokenIssuanceID: id,
+				MPTAmount:         uint64(tc.funds),
+			})
+			require.NoError(t, err)
+			require.NoError(t, svc.openLedger.Insert(keylet.MPTokenByID(id, owner), holdingData))
+
+			idString := mptutil.EncodeID(id)
+			mptModel := state.NewMPTAmountWithIssuanceID(0, issuerAddr, idString)
+			insertOffer(t, svc, ownerAddr, 1,
+				tx.NewXRPAmount(10_000_000),
+				state.NewMPTAmountWithIssuanceID(tc.offer, issuerAddr, idString),
+			)
+
+			result, err := svc.GetBookOffers(
+				context.Background(), mptModel, tx.NewXRPAmount(0), "", "", "current", 10, "", false,
+			)
+			require.NoError(t, err)
+			require.Len(t, result.Offers, 1)
+			offer := result.Offers[0]
+			require.Equal(t, strconv.FormatInt(tc.funds, 10), offer.OwnerFunds)
+			require.Equal(t, map[string]string{
+				"mpt_issuance_id": idString,
+				"value":           tc.wantGets,
+			}, offer.TakerGetsFunded)
+			require.Equal(t, tc.wantPays, offer.TakerPaysFunded)
+		})
 	}
-	issuanceData, err := state.SerializeMPTokenIssuance(issuance)
-	require.NoError(t, err)
-	require.NoError(t, svc.openLedger.Insert(keylet.MPTIssuance(id), issuanceData))
-
-	holdingData, err := state.SerializeMPToken(&state.MPTokenData{
-		Account:           owner,
-		MPTokenIssuanceID: id,
-		MPTAmount:         80,
-	})
-	require.NoError(t, err)
-	require.NoError(t, svc.openLedger.Insert(keylet.MPTokenByID(id, owner), holdingData))
-
-	idString := mptutil.EncodeID(id)
-	mptModel := state.NewMPTAmountWithIssuanceID(0, issuerAddr, idString)
-	insertOffer(t, svc, ownerAddr, 1,
-		tx.NewXRPAmount(10_000_000),
-		state.NewMPTAmountWithIssuanceID(100, issuerAddr, idString),
-	)
-
-	result, err := svc.GetBookOffers(
-		context.Background(), mptModel, tx.NewXRPAmount(0), "", "", "current", 10, "", false,
-	)
-	require.NoError(t, err)
-	require.Len(t, result.Offers, 1)
-	offer := result.Offers[0]
-	require.Equal(t, "80", offer.OwnerFunds)
-	require.Equal(t, map[string]string{
-		"mpt_issuance_id": idString,
-		"value":           "64",
-	}, offer.TakerGetsFunded)
-	require.Equal(t, "6400000", offer.TakerPaysFunded)
 }
 
 func TestGetBookOffersCapsFundedPaysAtXRPMaximum(t *testing.T) {

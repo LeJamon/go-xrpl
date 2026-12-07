@@ -2,15 +2,24 @@ package rpc
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
+	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
+	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	rpcadapter "github.com/LeJamon/go-xrpl/internal/rpc/adapter"
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/keylet"
+	ledgerentry "github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -22,6 +31,8 @@ type mockNFTOffersLedgerService struct {
 	nftBuyOffersErr     error
 	nftSellOffersResult *types.NFTOffersResult
 	nftSellOffersErr    error
+	requestedNFTID      *[32]byte
+	requestedMarker     string
 }
 
 func newMockNFTOffersLedgerService() *mockNFTOffersLedgerService {
@@ -37,6 +48,8 @@ func (m *mockNFTOffersLedgerService) GetLedgerByHash(hash [32]byte) (types.Ledge
 }
 
 func (m *mockNFTOffersLedgerService) GetNFTBuyOffers(_ context.Context, nftID [32]byte, ledgerIndex string, limit uint32, marker string) (*types.NFTOffersResult, error) {
+	m.requestedNFTID = &nftID
+	m.requestedMarker = marker
 	if m.nftBuyOffersErr != nil {
 		return nil, m.nftBuyOffersErr
 	}
@@ -47,6 +60,8 @@ func (m *mockNFTOffersLedgerService) GetNFTBuyOffers(_ context.Context, nftID [3
 }
 
 func (m *mockNFTOffersLedgerService) GetNFTSellOffers(_ context.Context, nftID [32]byte, ledgerIndex string, limit uint32, marker string) (*types.NFTOffersResult, error) {
+	m.requestedNFTID = &nftID
+	m.requestedMarker = marker
 	if m.nftSellOffersErr != nil {
 		return nil, m.nftSellOffersErr
 	}
@@ -330,9 +345,11 @@ func TestNftBuyOffersWithPagination(t *testing.T) {
 		Marker:      "BBB588DC1AB4E7C57F8067A3AB15BEA8B0F1A0DE14678200000099000001F400",
 	}
 
+	const inputMarker = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	params := map[string]any{
-		"nft_id": "00081388DC1AB4E7C57F8067A3AB15BEA8B0F1A0DE14678200000099000001F4",
+		"nft_id": strings.ToLower(mock.nftBuyOffersResult.NFTID),
 		"limit":  50,
+		"marker": inputMarker + "\x00suffix",
 	}
 
 	paramsJSON, _ := json.Marshal(params)
@@ -346,8 +363,124 @@ func TestNftBuyOffersWithPagination(t *testing.T) {
 
 	assert.Contains(t, respMap, "marker")
 	assert.Contains(t, respMap, "limit")
+	assert.Equal(t, inputMarker, mock.requestedMarker)
+	assert.Equal(t, mock.nftBuyOffersResult.NFTID, respMap["nft_id"])
 	assert.Equal(t, uint32(50), respMap["limit"])
 	assert.Equal(t, "BBB588DC1AB4E7C57F8067A3AB15BEA8B0F1A0DE14678200000099000001F400", respMap["marker"])
+}
+
+func TestNftBuyOffersMaxLimitByRole(t *testing.T) {
+	svc, err := service.New(service.Config{Standalone: true, GenesisConfig: genesis.DefaultConfig()})
+	require.NoError(t, err)
+	require.NoError(t, svc.Start())
+	t.Cleanup(svc.Stop)
+
+	owner, token := [20]byte{1}, [32]byte{0xAB}
+	dir := keylet.NFTBuys(token)
+	keys := []keylet.Keylet{keylet.NFTokenOffer(owner, 1), keylet.NFTokenOffer(owner, 2)}
+	open := svc.GetOpenLedger()
+	offerData, err := state.SerializeNFTokenOffer(owner, token, ledgerentry.AmountValue{Value: "100"}, 0, 0, 0, "", nil)
+	require.NoError(t, err)
+	for _, k := range keys {
+		require.NoError(t, open.Insert(k, offerData))
+	}
+	data, err := state.SerializeDirectoryNode(&state.DirectoryNode{
+		RootIndex: dir.Key, Indexes: [][32]byte{keys[0].Key, keys[1].Key},
+	}, false)
+	require.NoError(t, err)
+	require.NoError(t, open.Insert(dir, data))
+
+	method := &handlers.NftBuyOffersMethod{}
+	ctx := &types.RpcContext{
+		Context: t.Context(), ApiVersion: types.ApiVersion1,
+		Services: types.NewTestServiceGraph(&types.ServiceContainer{Ledger: rpcadapter.NewLedgerServiceAdapter(svc)}),
+	}
+	params := json.RawMessage(`{"nft_id":"` + strings.ToLower(protocol.Hash256Hex(token)) + `","ledger_index":"current","limit":4294967295}`)
+	for _, tc := range []struct {
+		role types.Role
+		want int
+	}{{types.RoleGuest, 2}, {types.RoleAdmin, 1}} {
+		ctx.Role = tc.role
+		response, rpcErr := method.Handle(ctx, params)
+		require.Nil(t, rpcErr)
+		result := response.(map[string]any)
+		require.Equal(t, protocol.Hash256Hex(token), result["nft_id"])
+		require.NotContains(t, result, "marker")
+		require.NotContains(t, result, "limit")
+		offers := result["offers"].([]map[string]any)
+		require.Len(t, offers, tc.want)
+		for i, offer := range offers {
+			require.Equal(t, protocol.Hash256Hex(keys[i].Key), offer["nft_offer_index"])
+		}
+	}
+}
+
+func TestNftOffersNFTIDJsonCppCoercion(t *testing.T) {
+	const tokenHex = "00081388DC1AB4E7C57F8067A3AB15BEA8B0F1A0DE14678200000099000001F4"
+	var token [32]byte
+	_, err := hex.Decode(token[:], []byte(tokenHex))
+	require.NoError(t, err)
+	zero := [32]byte{}
+
+	tests := []struct {
+		name        string
+		params      string
+		wantCode    int
+		wantMessage string
+		wantNFTID   *[32]byte
+	}{
+		{name: "zero shorthand", params: `{"nft_id":"0"}`, wantCode: rpcerrors.RpcOBJECT_NOT_FOUND, wantNFTID: &zero},
+		{name: "integer zero", params: `{"nft_id":0}`, wantCode: rpcerrors.RpcOBJECT_NOT_FOUND, wantNFTID: &zero},
+		{name: "negative integer zero", params: `{"nft_id":-0}`, wantCode: rpcerrors.RpcOBJECT_NOT_FOUND, wantNFTID: &zero},
+		{name: "real zero", params: `{"nft_id":0.0}`, wantCode: rpcerrors.RpcINVALID_PARAMS, wantMessage: "Invalid field 'nft_id'."},
+		{name: "zero truncated at NUL", params: `{"nft_id":"0\u0000FF"}`, wantCode: rpcerrors.RpcOBJECT_NOT_FOUND, wantNFTID: &zero},
+		{name: "lowercase hex", params: `{"nft_id":"` + strings.ToLower(tokenHex) + `"}`, wantCode: rpcerrors.RpcOBJECT_NOT_FOUND, wantNFTID: &token},
+		{name: "empty array", params: `{"nft_id":[]}`, wantCode: rpcerrors.RpcINTERNAL, wantMessage: "Internal error."},
+		{name: "array of zero", params: `{"nft_id":["0"]}`, wantCode: rpcerrors.RpcINTERNAL, wantMessage: "Internal error."},
+		{name: "empty object", params: `{"nft_id":{}}`, wantCode: rpcerrors.RpcINTERNAL, wantMessage: "Internal error."},
+		{name: "array before invalid limit", params: `{"nft_id":[],"limit":0}`, wantCode: rpcerrors.RpcINTERNAL, wantMessage: "Internal error."},
+		{name: "null", params: `{"nft_id":null}`, wantCode: rpcerrors.RpcINVALID_PARAMS, wantMessage: "Invalid field 'nft_id'."},
+		{name: "boolean", params: `{"nft_id":true}`, wantCode: rpcerrors.RpcINVALID_PARAMS, wantMessage: "Invalid field 'nft_id'."},
+		{name: "double zero", params: `{"nft_id":"00"}`, wantCode: rpcerrors.RpcINVALID_PARAMS, wantMessage: "Invalid field 'nft_id'."},
+		{name: "zero shorthand then invalid limit", params: `{"nft_id":"0","limit":0}`, wantCode: rpcerrors.RpcINVALID_PARAMS, wantMessage: "Invalid field 'limit'."},
+		{name: "negative zero limit", params: `{"nft_id":"0","limit":-0}`, wantCode: rpcerrors.RpcINVALID_PARAMS, wantMessage: "Invalid field 'limit'."},
+		{name: "zero shorthand then bad ledger index", params: `{"nft_id":"0","ledger_index":"bogus"}`, wantCode: rpcerrors.RpcINVALID_PARAMS, wantMessage: "Invalid field 'ledger_index', not string or number."},
+	}
+
+	for _, side := range []struct {
+		name   string
+		method types.MethodHandler
+	}{
+		{name: "buy", method: &handlers.NftBuyOffersMethod{}},
+		{name: "sell", method: &handlers.NftSellOffersMethod{}},
+	} {
+		for _, tt := range tests {
+			t.Run(side.name+"/"+tt.name, func(t *testing.T) {
+				mock := newMockNFTOffersLedgerService()
+				ctx := &types.RpcContext{
+					Context:    context.Background(),
+					Role:       types.RoleGuest,
+					ApiVersion: types.ApiVersion1,
+					Services:   newNFTOffersTestServices(mock),
+				}
+
+				resp, rpcErr := side.method.Handle(ctx, json.RawMessage(tt.params))
+
+				require.NotNil(t, rpcErr)
+				assert.Nil(t, resp)
+				assert.Equal(t, tt.wantCode, rpcErr.Code)
+				if tt.wantMessage != "" {
+					assert.Equal(t, tt.wantMessage, rpcErr.Message)
+				}
+				if tt.wantNFTID == nil {
+					assert.Nil(t, mock.requestedNFTID)
+				} else {
+					require.NotNil(t, mock.requestedNFTID)
+					assert.Equal(t, *tt.wantNFTID, *mock.requestedNFTID)
+				}
+			})
+		}
+	}
 }
 
 // nft_sell_offers Tests

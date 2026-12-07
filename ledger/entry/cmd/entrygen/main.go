@@ -141,6 +141,8 @@ type fieldRender struct {
 	IsAmount         bool
 	IsHash           bool // hex-string default-value check
 	XRPOnly          bool
+	AllowRawMPT      bool
+	AllowRawOverCap  bool
 	IsBaseTenUInt64  bool // UInt64 field rippled emits as decimal (sMD_BaseTen)
 	ReadCall         string
 	DecodeKind       string
@@ -208,6 +210,8 @@ type decodeArm struct {
 	BitConst        string
 	GoType          string
 	XRPOnly         bool // for Amount fields
+	AllowRawMPT     bool // for decoded Amount fields that preserve raw MPT values
+	AllowRawOverCap bool // for decoded Amount fields that preserve raw XRP/MPT values
 	IsBaseTenUInt64 bool // UInt64 sMD_BaseTen field — decode as decimal not hex
 	Meta            schema.Meta
 }
@@ -332,6 +336,8 @@ func generate(defs *definitions.Definitions, entry schema.Entry, outDir string) 
 				arm.BitConst = targetRender.BitConst
 				arm.GoType = targetRender.GoType
 				arm.XRPOnly = targetRender.XRPOnly
+				arm.AllowRawMPT = targetRender.AllowRawMPT
+				arm.AllowRawOverCap = targetRender.AllowRawOverCap
 				arm.IsBaseTenUInt64 = targetRender.IsBaseTenUInt64
 				arm.Meta = target.Meta
 				if arm.XRPLType == "Amount" && !arm.XRPOnly {
@@ -367,6 +373,8 @@ func generate(defs *definitions.Definitions, entry schema.Entry, outDir string) 
 			BitConst:        fr.BitConst,
 			GoType:          fr.GoType,
 			XRPOnly:         fr.XRPOnly,
+			AllowRawMPT:     fr.AllowRawMPT,
+			AllowRawOverCap: fr.AllowRawOverCap,
 			IsBaseTenUInt64: fr.IsBaseTenUInt64,
 			Meta:            f.Meta,
 		}
@@ -413,6 +421,12 @@ func makeFieldRender(f schema.Field, fi *definitions.FieldInstance, entryName, b
 	// Balance on AccountRoot is always XRP. Other Amount fields may be IOU.
 	if entryName == "AccountRoot" && f.Name == "Balance" {
 		fr.XRPOnly = true
+	}
+	if entryName == "Check" && f.Name == "SendMax" {
+		fr.AllowRawMPT = true
+	}
+	if entryName == "NFTokenOffer" && f.Name == "Amount" {
+		fr.AllowRawOverCap = true
 	}
 	switch fi.Type {
 	case "UInt8":
@@ -647,14 +661,14 @@ func buildWriter(defs *definitions.Definitions, er entryRender, fieldInstances m
 			wr.SizeExpr = fmt.Sprintf("%d + amountEncodedLen(%s)", len(header), value)
 		case "Vector256":
 			vl = true
-			wr.Call = fmt.Sprintf("appendVector256(%s, %q, %s)", withHeader, fr.Name, value)
+			wr.Call = fmt.Sprintf("appendVector256(%s, %s)", withHeader, value)
 			wr.SizeExpr = fmt.Sprintf("%d + vector256EncodedLen(%s)", len(header), value)
 		case "STArray":
 			if fr.Comparer == "NFTokens" {
 				wr.Call = fmt.Sprintf("appendNFTokens(%s, %s)", withHeader, value)
 				wr.SizeExpr = fmt.Sprintf("%d + nftokensEncodedLen(%s)", len(header), value)
 			} else {
-				wr.Call = fmt.Sprintf("appendSTArray(%s, %q, %s)", withHeader, fr.Name, value)
+				wr.Call = fmt.Sprintf("appendSTArray(%s, %s)", withHeader, value)
 			}
 		case "STObject":
 			wr.Call = fmt.Sprintf("appendInnerObjectField(dst, %q, %s)", fr.Name, value)
@@ -1408,7 +1422,11 @@ func ({{ .Receiver }} *{{ .StructName }}) decode(data []byte, legacy bool) error
 			}
 {{- else }}
 {{- if eq $first.XRPLType "Amount" }}
-{{- if $first.XRPOnly }}
+{{- if $first.AllowRawOverCap }}
+			val, err := sr.readAmountAnyAllowOverCap()
+{{- else if $first.AllowRawMPT }}
+			val, err := sr.readAmountAnyAllowRawMPT()
+{{- else if $first.XRPOnly }}
 			val, overCap, err := sr.readAccountBalance()
 {{- else if $.AllowBadCurrencyDecode }}
 			val, badCurrency, err := sr.readAmountAnyAllowBadCurrency()
@@ -1776,7 +1794,7 @@ func ({{ .Receiver }} *{{ .StructName }}) validateEncode() error {
 	}
 {{- range .Fields }}{{ if and (eq $.Name "NFTokenPage") (eq .Name "NFTokens") }}
 	if {{ $.Receiver }}.present&{{ .BitConst }} != 0 {
-		if err := validateNFTokensForEncode({{ $.Receiver }}.{{ .GoField }}); err != nil {
+		if err := validateNFTokens({{ $.Receiver }}.{{ .GoField }}); err != nil {
 			return err
 		}
 	}

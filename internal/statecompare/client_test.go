@@ -331,7 +331,15 @@ func TestValidateCanonicalTransactionAllowsOverCapAndKeepsMetadataStrict(t *test
 		t.Fatal("zero-fee fixture did not contain a native zero amount")
 	}
 
-	meta, err := binarycodec.EncodeBytes(map[string]any{"TransactionIndex": uint32(0)})
+	price := binarytypes.RawXRPAmount{Drops: uint64(binarytypes.MaxDrops) + 1}
+	created := map[string]any{
+		"LedgerEntryType": "NFTokenOffer",
+		"NewFields":       map[string]any{"Amount": price},
+	}
+	meta, err := binarycodec.EncodeDecodedFields(map[string]any{
+		"TransactionIndex": uint32(0),
+		"AffectedNodes":    []any{map[string]any{"CreatedNode": created}},
+	})
 	if err != nil {
 		t.Fatalf("encode metadata: %v", err)
 	}
@@ -347,7 +355,7 @@ func TestValidateCanonicalTransactionAllowsOverCapAndKeepsMetadataStrict(t *test
 
 	strictMeta, err := binarycodec.EncodeBytes(map[string]any{
 		"TransactionIndex": uint32(0),
-		"DeliveredAmount":  binarytypes.RawXRPAmount{Drops: uint64(binarytypes.MaxDrops) + 1},
+		"DeliveredAmount":  price,
 	})
 	if err != nil {
 		t.Fatalf("encode over-cap metadata: %v", err)

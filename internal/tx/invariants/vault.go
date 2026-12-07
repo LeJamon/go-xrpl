@@ -294,7 +294,8 @@ func (c *vvChecker) visit(entries []InvariantEntry) {
 				case entry.TypeRippleState:
 					amt := vvBalanceAmount(af)
 					delta = delta.Sub(vvNumFromAmount(amt, c.numberScale))
-					if amt.Exponent() > scale {
+					// A line created by the transaction has no before scale.
+					if sign == 0 || amt.Exponent() > scale {
 						scale = amt.Exponent()
 					}
 					sign = -1

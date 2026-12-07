@@ -13,6 +13,8 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/stretchr/testify/require"
 )
 
 // insertLineRaw inserts a RippleState (trust line) with full control over the
@@ -38,27 +40,32 @@ func insertLineRaw(t *testing.T, svc *Service, lowAddr, highAddr, currency, rawB
 	balanceAmt, _ := state.NewIssuedAmountFromDecimalString(rawBalance, currency, state.AccountOneAddress)
 	lowLimitAmt, _ := state.NewIssuedAmountFromDecimalString(lowLimit, currency, lowAddr)
 	highLimitAmt, _ := state.NewIssuedAmountFromDecimalString(highLimit, currency, highAddr)
+	lineKey := keylet.Line(lowID, highID, currency)
+	lowPage, err := state.DirInsert(svc.openLedger, keylet.OwnerDir(lowID), lineKey.Key, false, nil)
+	if err != nil {
+		t.Fatalf("low owner dir insert: %v", err)
+	}
+	highPage, err := state.DirInsert(svc.openLedger, keylet.OwnerDir(highID), lineKey.Key, false, nil)
+	if err != nil {
+		t.Fatalf("high owner dir insert: %v", err)
+	}
+
 	rs := &state.RippleState{
-		Balance:   balanceAmt,
-		LowLimit:  lowLimitAmt,
-		HighLimit: highLimitAmt,
-		Flags:     flags,
+		Balance:     balanceAmt,
+		LowLimit:    lowLimitAmt,
+		HighLimit:   highLimitAmt,
+		Flags:       flags,
+		LowNode:     lowPage.Page,
+		HasLowNode:  true,
+		HighNode:    highPage.Page,
+		HasHighNode: true,
 	}
 	data, err := state.SerializeRippleState(rs)
 	if err != nil {
 		t.Fatalf("serialize ripple state: %v", err)
 	}
-	lineKey := keylet.Line(lowID, highID, currency)
 	if err := svc.openLedger.Insert(lineKey, data); err != nil {
 		t.Fatalf("insert ripple state: %v", err)
-	}
-	// A trust line is linked into both parties' owner directories, which the
-	// owner-directory query paths (account_lines, account_objects,
-	// gateway_balances, account_currencies) walk.
-	for _, id := range [][20]byte{lowID, highID} {
-		if _, derr := state.DirInsert(svc.openLedger, keylet.OwnerDir(id), lineKey.Key, false, nil); derr != nil {
-			t.Fatalf("owner dir insert: %v", derr)
-		}
 	}
 }
 
@@ -77,12 +84,20 @@ func insertPayChannelEntry(t *testing.T, svc *Service, srcAddr, dstAddr string, 
 	copy(srcID[:], srcBytes)
 	copy(dstID[:], dstBytes)
 
+	k := keylet.PayChannel(srcID, dstID, seq)
+	srcPage, err := state.DirInsert(svc.openLedger, keylet.OwnerDir(srcID), k.Key, false, nil)
+	require.NoError(t, err)
+	dstPage, err := state.DirInsert(svc.openLedger, keylet.OwnerDir(dstID), k.Key, false, nil)
+	require.NoError(t, err)
 	pc := &state.PayChannelData{
-		Account:       srcID,
-		DestinationID: dstID,
-		Amount:        1_000_000,
-		Balance:       0,
-		SettleDelay:   60,
+		OwnerNode:       srcPage.Page,
+		DestinationNode: dstPage.Page,
+		HasDestNode:     true,
+		Account:         srcID,
+		DestinationID:   dstID,
+		Amount:          1_000_000,
+		Balance:         0,
+		SettleDelay:     60,
 	}
 	if mutate != nil {
 		mutate(pc)
@@ -91,16 +106,8 @@ func insertPayChannelEntry(t *testing.T, svc *Service, srcAddr, dstAddr string, 
 	if err != nil {
 		t.Fatalf("serialize pay channel: %v", err)
 	}
-	k := keylet.PayChannel(srcID, dstID, seq)
 	if err := svc.openLedger.Insert(k, data); err != nil {
 		t.Fatalf("insert pay channel: %v", err)
-	}
-	// A payment channel is linked into both the source and destination owner
-	// directories; account_channels walks the source's.
-	for _, id := range [][20]byte{srcID, dstID} {
-		if _, derr := state.DirInsert(svc.openLedger, keylet.OwnerDir(id), k.Key, false, nil); derr != nil {
-			t.Fatalf("owner dir insert: %v", derr)
-		}
 	}
 	return k.Key
 }
@@ -470,7 +477,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 	)
 
 	t.Run("all objects", func(t *testing.T) {
-		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", "", 0, "")
+		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", nil, 0, "")
 		if err != nil {
 			t.Fatalf("GetAccountObjects: %v", err)
 		}
@@ -485,8 +492,8 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("snake_case type filter", func(t *testing.T) {
-		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", "offer", 0, "")
+	t.Run("offer type filter", func(t *testing.T) {
+		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", []entry.Type{entry.TypeOffer}, 0, "")
 		if err != nil {
 			t.Fatalf("GetAccountObjects: %v", err)
 		}
@@ -496,7 +503,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 	})
 
 	t.Run("filter excludes other types", func(t *testing.T) {
-		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", "check", 0, "")
+		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", []entry.Type{entry.TypeCheck}, 0, "")
 		if err != nil {
 			t.Fatalf("GetAccountObjects: %v", err)
 		}
@@ -506,7 +513,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 	})
 
 	t.Run("limit honored", func(t *testing.T) {
-		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", "offer", 1, "")
+		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", []entry.Type{entry.TypeOffer}, 1, "")
 		if err != nil {
 			t.Fatalf("GetAccountObjects: %v", err)
 		}
@@ -520,7 +527,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 
 	t.Run("pagination via marker", func(t *testing.T) {
 		// First page: limit 1 yields one Offer plus a resume marker.
-		page1, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", "offer", 1, "")
+		page1, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", []entry.Type{entry.TypeOffer}, 1, "")
 		if err != nil {
 			t.Fatalf("GetAccountObjects page1: %v", err)
 		}
@@ -529,7 +536,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 		}
 
 		// Second page: resume from the marker → the remaining Offer, no marker.
-		page2, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", "offer", 1, page1.Marker)
+		page2, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", []entry.Type{entry.TypeOffer}, 1, page1.Marker)
 		if err != nil {
 			t.Fatalf("GetAccountObjects page2: %v", err)
 		}
@@ -542,10 +549,23 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 		if page1.AccountObjects[0].Index == page2.AccountObjects[0].Index {
 			t.Errorf("pages overlap: both returned index %s", page1.AccountObjects[0].Index)
 		}
+
+		for _, page := range []struct{ start, next string }{
+			{"0,0", page1.Marker},
+			{page1.Marker, ""},
+		} {
+			empty, err := svc.GetAccountObjects(t.Context(), ownerAddr, "current", []entry.Type{}, 1, page.start)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(empty.AccountObjects) != 0 || empty.Marker != page.next {
+				t.Errorf("empty-filter page from %q = %d objects, marker %q, want 0 objects and marker %q", page.start, len(empty.AccountObjects), empty.Marker, page.next)
+			}
+		}
 	})
 
 	t.Run("invalid marker rejected", func(t *testing.T) {
-		_, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", "", 0, "not-hex")
+		_, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", nil, 0, "not-hex")
 		if !errors.Is(err, svcerr.ErrInvalidMarker) {
 			t.Fatalf("want ErrInvalidMarker, got %v", err)
 		}
@@ -553,7 +573,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 
 	t.Run("account not found", func(t *testing.T) {
 		stranger, _ := addressFromBytes(t, 0x99)
-		_, err := svc.GetAccountObjects(context.Background(), stranger, "current", "", 0, "")
+		_, err := svc.GetAccountObjects(context.Background(), stranger, "current", nil, 0, "")
 		if !errors.Is(err, svcerr.ErrAccountNotFound) {
 			t.Fatalf("want ErrAccountNotFound, got %v", err)
 		}
@@ -572,7 +592,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 			t.Fatalf("owner-dir insert malformed signer list: %v", err)
 		}
 
-		_, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", "SignerList", 0, "")
+		_, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", []entry.Type{entry.TypeSignerList}, 0, "")
 		if err == nil {
 			t.Fatal("malformed signer list type must not be silently skipped")
 		}
@@ -605,7 +625,7 @@ func TestGetAccountObjects_MarkerPagination(t *testing.T) {
 	marker := ""
 	pages := 0
 	for {
-		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", "offer", 7, marker)
+		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", []entry.Type{entry.TypeOffer}, 7, marker)
 		if err != nil {
 			t.Fatalf("page %d: %v", pages, err)
 		}
@@ -641,7 +661,7 @@ func TestGetAccountObjects_MarkerPagination(t *testing.T) {
 	}
 
 	t.Run("malformed marker (no comma)", func(t *testing.T) {
-		_, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", "", 10, "deadbeef")
+		_, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", nil, 10, "deadbeef")
 		if !errors.Is(err, svcerr.ErrInvalidMarker) {
 			t.Fatalf("want ErrInvalidMarker, got %v", err)
 		}
@@ -649,7 +669,7 @@ func TestGetAccountObjects_MarkerPagination(t *testing.T) {
 
 	t.Run("marker naming a nonexistent directory page", func(t *testing.T) {
 		badDir := strings.Repeat("AB", 32)
-		_, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", "", 10, badDir+","+badDir)
+		_, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", nil, 10, badDir+","+badDir)
 		if !errors.Is(err, svcerr.ErrInvalidMarker) {
 			t.Fatalf("want ErrInvalidMarker, got %v", err)
 		}
@@ -732,6 +752,28 @@ func TestGetAccountChannels_FilterAndFields(t *testing.T) {
 			t.Fatalf("want error for invalid destination, got nil")
 		}
 	})
+}
+
+func TestGetAccountChannels_DefaultLimitBoundary(t *testing.T) {
+	svc := newOfferTestService(t)
+	srcAddr, _ := addressFromBytes(t, 0x10)
+	dstAddr, _ := addressFromBytes(t, 0x40)
+	insertAccountRoot(t, svc, srcAddr, 1_000_000_000_000, 0)
+
+	const total = 201
+	for i := 0; i < total; i++ {
+		insertPayChannelEntry(t, svc, srcAddr, dstAddr, uint32(i+1), nil)
+	}
+
+	first, err := svc.GetAccountChannels(t.Context(), srcAddr, "", "current", 0, "")
+	require.NoError(t, err)
+	require.Len(t, first.Channels, 200)
+	require.NotEmpty(t, first.Marker)
+
+	second, err := svc.GetAccountChannels(t.Context(), srcAddr, "", "current", 0, first.Marker)
+	require.NoError(t, err)
+	require.Len(t, second.Channels, 1)
+	require.Empty(t, second.Marker)
 }
 
 func TestGetGatewayBalances_Categories(t *testing.T) {
