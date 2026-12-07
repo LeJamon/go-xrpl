@@ -374,12 +374,20 @@ func (o *Overlay) selectUnrequestedGetObjectReplyCharge(evt *Event, reply *messa
 		o.selectMessageCharge(evt,
 			OversizedGetObjectByHashFee(false, getObjFreeObjects),
 			"unrequested get object reply")
-	} else if len(reply.Objects) > 0 {
-		fee := resource.FeeUselessData()
-		if dynamic := GetObjectByHashFee(len(reply.Objects), len(reply.Objects)); dynamic.Cost() > fee.Cost() {
-			fee = dynamic
+	} else {
+		unrequested := 0
+		for _, obj := range reply.Objects {
+			if len(obj.Hash) != 32 || len(obj.Data) <= message.MaxFetchPackNodeBytes {
+				unrequested++
+			}
 		}
-		o.selectMessageCharge(evt, fee, "unrequested get object reply")
+		if unrequested > 0 {
+			fee := resource.FeeUselessData()
+			if dynamic := GetObjectByHashFee(unrequested, unrequested); dynamic.Cost() > fee.Cost() {
+				fee = dynamic
+			}
+			o.selectMessageCharge(evt, fee, "unrequested get object reply")
+		}
 	}
 	if fee := resource.ReplyBytesFee(len(evt.Payload) + message.HeaderSizeUncompressed); fee.Cost() > 0 {
 		o.selectMessageCharge(evt, fee, "unrequested get object reply")

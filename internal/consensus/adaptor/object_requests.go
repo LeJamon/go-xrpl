@@ -1,6 +1,7 @@
 package adaptor
 
 import (
+	"math"
 	"sync"
 	"time"
 
@@ -71,20 +72,44 @@ func (r *peerObjectRequests) record(peer uint64, kind message.ObjectType, hashes
 		if now.After(req.forget) {
 			req.count = 0
 		}
-		req.count++
+		if req.count < math.MaxUint32 {
+			req.count++
+		}
 		req.expires = now.Add(timeout)
 		req.forget = req.expires.Add(timeout)
 		entries[key] = req
 	}
 }
+
 func (r *peerObjectRequests) take(peer uint64, kind message.ObjectType, hash []byte, now time.Time) objectAnswer {
 	if len(hash) != 32 {
 		return objectUnrequested
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.takeLocked(peer, objectRequest{kind, [32]byte(hash)}, now)
+}
+
+func (r *peerObjectRequests) takeObjects(peer uint64, kind message.ObjectType, objects []message.IndexedObject, now time.Time) []objectAnswer {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	answers := make([]objectAnswer, len(objects))
+	seen := make(map[[32]byte]bool, len(objects))
+	for i, obj := range objects {
+		if len(obj.Hash) != 32 || len(obj.Data) > message.MaxFetchPackNodeBytes {
+			continue
+		}
+		hash := [32]byte(obj.Hash)
+		if !seen[hash] {
+			answers[i] = r.takeLocked(peer, objectRequest{kind, hash}, now)
+			seen[hash] = true
+		}
+	}
+	return answers
+}
+
+func (r *peerObjectRequests) takeLocked(peer uint64, key objectRequest, now time.Time) objectAnswer {
 	entries := r.peers[peer]
-	key := objectRequest{kind, [32]byte(hash)}
 	req, ok := entries[key]
 	if !ok {
 		return objectUnrequested
@@ -106,6 +131,7 @@ func (r *peerObjectRequests) take(peer uint64, kind message.ObjectType, hash []b
 	}
 	return objectAwaited
 }
+
 func (r *peerObjectRequests) disconnect(peer uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

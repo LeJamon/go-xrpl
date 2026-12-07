@@ -158,6 +158,8 @@ type Endpoints struct {
 
 func (e *Endpoints) Type() MessageType { return TypeEndpoints }
 
+const MaxFetchPackNodeBytes = 2 << 20
+
 // IndexedObject represents an indexed object.
 type IndexedObject struct {
 	Hash         []byte `json:"hash,omitempty"`

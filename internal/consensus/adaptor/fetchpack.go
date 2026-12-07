@@ -19,7 +19,7 @@ const (
 	// cache.
 	fetchPackCacheTargetSize = 65536
 	fetchPackCacheMaxBytes   = int64(message.MaxMessageSize)
-	fetchPackCacheMaxNode    = 2 << 20
+	fetchPackCacheMaxNode    = message.MaxFetchPackNodeBytes
 	maxByHashReplyObjects    = 16
 	// fetchPackCacheTTL bounds how long an inbound fetch-pack node lingers
 	// while the cache is within its target size.
@@ -262,6 +262,7 @@ func (c *catchupReplayCoordinator) handleFetchPackReply(msg *peermanagement.Inbo
 		return
 	}
 	answer := objectAwaited
+	var objectAnswers []objectAnswer
 	if pack {
 		answer = c.objectRequests.take(peer, gob.ObjType, gob.LedgerHash, now)
 		if answer != objectAwaited {
@@ -270,12 +271,14 @@ func (c *catchupReplayCoordinator) handleFetchPackReply(msg *peermanagement.Inbo
 		if answer == objectUnrequested {
 			return
 		}
+	} else {
+		objectAnswers = c.objectRequests.takeObjects(peer, gob.ObjType, gob.Objects, now)
 	}
 	stored, unrequested := 0, 0
 	late := false
 	var seq uint32
 	storeLedger := false
-	for _, obj := range gob.Objects {
+	for i, obj := range gob.Objects {
 		if len(obj.Hash) != 32 {
 			if !pack {
 				unrequested++
@@ -298,7 +301,7 @@ func (c *catchupReplayCoordinator) handleFetchPackReply(msg *peermanagement.Inbo
 				continue
 			}
 		} else {
-			status := c.objectRequests.take(peer, gob.ObjType, obj.Hash, now)
+			status := objectAnswers[i]
 			if status == objectUnrequested {
 				unrequested++
 				continue

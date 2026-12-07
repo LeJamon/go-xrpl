@@ -29,3 +29,18 @@ func TestObjectRequestReplyLifetime(t *testing.T) {
 	r.disconnect(1)
 	require.Equal(t, objectUnrequested, r.take(1, kind, hash[:], now))
 }
+
+func TestObjectReplyTakesOneRequestPerUsableHash(t *testing.T) {
+	var r peerObjectRequests
+	hash := [32]byte{1}
+	kind := message.ObjectTypeStateNode
+	now := time.Unix(100, 0)
+	r.record(1, kind, [][32]byte{hash, hash}, now)
+	objects := []message.IndexedObject{
+		{Hash: hash[:], Data: make([]byte, message.MaxFetchPackNodeBytes+1)},
+		{Hash: hash[:]}, {Hash: hash[:]},
+	}
+	require.Equal(t, []objectAnswer{objectUnrequested, objectAwaited, objectUnrequested}, r.takeObjects(1, kind, objects, now))
+	require.Equal(t, objectAwaited, r.take(1, kind, hash[:], now))
+	require.Equal(t, objectUnrequested, r.take(1, kind, hash[:], now))
+}
