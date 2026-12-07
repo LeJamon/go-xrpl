@@ -210,6 +210,15 @@ func TestSignFor_SignatureTarget(t *testing.T) {
 		target := fields["CounterpartySignature"].(map[string]any)
 		require.NotContains(t, target, "SigningPubKey")
 		require.Len(t, target["Signers"], 1)
+
+		raw, err := hex.DecodeString(response["tx_blob"].(string))
+		require.NoError(t, err)
+		parsed, err := txcore.ParseFromBinary(raw)
+		require.NoError(t, err)
+		counterparty := parsed.GetCommon().CounterpartySignature
+		require.NotNil(t, counterparty)
+		require.False(t, counterparty.HasField("SigningPubKey"))
+		require.Len(t, counterparty.Signers, 1)
 	}
 	delete(primaryTx, "CounterpartySignature")
 	delete(primaryTx, "TxnSignature")
