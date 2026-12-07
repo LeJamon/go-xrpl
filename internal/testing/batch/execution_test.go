@@ -1,6 +1,7 @@
 package batch
 
 import (
+	"fmt"
 	"testing"
 
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
@@ -8,6 +9,8 @@ import (
 	accounttx "github.com/LeJamon/go-xrpl/internal/tx/account"
 	batchtx "github.com/LeJamon/go-xrpl/internal/tx/batch"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAllOrNothing(t *testing.T) {
@@ -532,6 +535,152 @@ func TestBadSequence(t *testing.T) {
 		jtx.RequireBalance(t, env, alice, preAlice)
 		jtx.RequireBalance(t, env, bob, preBob)
 	})
+}
+
+// TestBadSequenceCleanupMatrix runs every case of rippled's testBadSequence
+// with fixCleanup3_5_0 on and off. With the fix, preclaim rejects an
+// all-or-nothing batch whose inner Sequence is in the past or whose inner
+// Ticket is missing, so the batch stays out of the ledger and pays no fee.
+// Reference: rippled Batch_test.cpp testBadSequence
+func TestBadSequenceCleanupMatrix(t *testing.T) {
+	for _, cleanup := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cleanup=%t", cleanup), func(t *testing.T) {
+			env := newBatchEnvWithCleanup(t, cleanup)
+			alice := jtx.NewAccount("alice")
+			bob := jtx.NewAccount("bob")
+			env.FundAmount(alice, uint64(jtx.XRP(10000)))
+			env.FundAmount(bob, uint64(jtx.XRP(10000)))
+			env.Close()
+			env.Noop(bob)
+			env.Close()
+
+			pastSeqResult := ter.TesSUCCESS
+			usedTicketResult := ter.TesSUCCESS
+			batchFee := CalcBatchFeeFromEnv(env, 1, 2)
+			if cleanup {
+				pastSeqResult = ter.TefPAST_SEQ
+				usedTicketResult = ter.TefNO_TICKET
+			}
+
+			submit := func(t *testing.T, want ter.Result, fee uint64, batch *batchtx.Batch) {
+				t.Helper()
+				preAlice, preAliceSeq := env.Balance(alice), env.Seq(alice)
+				preBob, preBobSeq := env.Balance(bob), env.Seq(bob)
+				result := env.Submit(batch)
+				require.Equal(t, want.String(), result.Code, result.Message)
+				env.Close()
+
+				if want == ter.TesSUCCESS {
+					requireBatchLedgerData(t, env, batch, result)
+					seqDelta := uint32(1)
+					if batch.TicketSequence != nil {
+						seqDelta = 0
+					}
+					jtx.RequireSequence(t, env, alice, preAliceSeq+seqDelta)
+					jtx.RequireBalance(t, env, alice, preAlice-fee)
+				} else {
+					require.Zero(t, env.LastClosedLedger().TxCount())
+					jtx.RequireSequence(t, env, alice, preAliceSeq)
+					jtx.RequireBalance(t, env, alice, preAlice)
+				}
+				jtx.RequireSequence(t, env, bob, preBobSeq)
+				jtx.RequireBalance(t, env, bob, preBob)
+			}
+
+			t.Run("alice past sequence", func(t *testing.T) {
+				seq, bobSeq := env.Seq(alice), env.Seq(bob)
+				submit(t, pastSeqResult, batchFee, NewBatchBuilder(alice, seq, batchFee, batchtx.BatchFlagAllOrNothing).
+					AddInnerTx(MakeInnerPaymentXRP(alice, bob, 10, seq-1)).
+					AddInnerTx(MakeInnerPaymentXRP(bob, alice, 5, bobSeq)).
+					AddSigner(bob).
+					MustBuild())
+			})
+
+			t.Run("alice future sequence", func(t *testing.T) {
+				seq, bobSeq := env.Seq(alice), env.Seq(bob)
+				submit(t, ter.TesSUCCESS, batchFee, NewBatchBuilder(alice, seq, batchFee, batchtx.BatchFlagAllOrNothing).
+					AddInnerTx(MakeInnerPaymentXRP(alice, bob, 10, seq+10)).
+					AddInnerTx(MakeInnerPaymentXRP(bob, alice, 5, bobSeq)).
+					AddSigner(bob).
+					MustBuild())
+			})
+
+			t.Run("bob past sequence", func(t *testing.T) {
+				seq, bobSeq := env.Seq(alice), env.Seq(bob)
+				submit(t, pastSeqResult, batchFee, NewBatchBuilder(alice, seq, batchFee, batchtx.BatchFlagAllOrNothing).
+					AddInnerTx(MakeInnerPaymentXRP(alice, bob, 10, seq+1)).
+					AddInnerTx(MakeInnerPaymentXRP(bob, alice, 5, bobSeq-1)).
+					AddSigner(bob).
+					MustBuild())
+			})
+
+			t.Run("bob future sequence", func(t *testing.T) {
+				seq, bobSeq := env.Seq(alice), env.Seq(bob)
+				submit(t, ter.TesSUCCESS, batchFee, NewBatchBuilder(alice, seq, batchFee, batchtx.BatchFlagAllOrNothing).
+					AddInnerTx(MakeInnerPaymentXRP(alice, bob, 10, seq+1)).
+					AddInnerTx(MakeInnerPaymentXRP(bob, alice, 5, bobSeq+10)).
+					AddSigner(bob).
+					MustBuild())
+			})
+
+			t.Run("outer and inner sequence are the same", func(t *testing.T) {
+				seq, bobSeq := env.Seq(alice), env.Seq(bob)
+				submit(t, pastSeqResult, batchFee, NewBatchBuilder(alice, seq, batchFee, batchtx.BatchFlagAllOrNothing).
+					AddInnerTx(MakeInnerPaymentXRP(alice, bob, 10, seq)).
+					AddInnerTx(MakeInnerPaymentXRP(bob, alice, 5, bobSeq)).
+					AddSigner(bob).
+					MustBuild())
+			})
+
+			aliceTicketSeq := env.CreateTickets(alice, 2)
+			env.Close()
+
+			t.Run("alice ticket was never created", func(t *testing.T) {
+				seq, bobSeq := env.Seq(alice), env.Seq(bob)
+				submit(t, usedTicketResult, batchFee, NewBatchBuilder(alice, seq, batchFee, batchtx.BatchFlagAllOrNothing).
+					AddInnerTx(MakeInnerPaymentXRPWithTicket(alice, bob, 10, aliceTicketSeq-1)).
+					AddInnerTx(MakeInnerPaymentXRP(bob, alice, 5, bobSeq)).
+					AddSigner(bob).
+					MustBuild())
+			})
+
+			t.Run("outer and inner ticket are the same", func(t *testing.T) {
+				bobSeq := env.Seq(bob)
+				submit(t, usedTicketResult, batchFee, NewBatchBuilderWithTicket(alice, aliceTicketSeq, batchFee, batchtx.BatchFlagAllOrNothing).
+					AddInnerTx(MakeInnerPaymentXRPWithTicket(alice, bob, 10, aliceTicketSeq)).
+					AddInnerTx(MakeInnerPaymentXRP(bob, alice, 5, bobSeq)).
+					AddSigner(bob).
+					MustBuild())
+				require.Equal(t, cleanup, env.LedgerEntryExists(keylet.Ticket(alice.ID, aliceTicketSeq)))
+			})
+
+			t.Run("outer sequence and inner ticket have the same value", func(t *testing.T) {
+				seq, bobSeq := env.Seq(alice), env.Seq(bob)
+				submit(t, usedTicketResult, batchFee, NewBatchBuilder(alice, seq, batchFee, batchtx.BatchFlagAllOrNothing).
+					AddInnerTx(MakeInnerPaymentXRPWithTicket(alice, bob, 10, seq)).
+					AddInnerTx(MakeInnerPaymentXRP(bob, alice, 5, bobSeq)).
+					AddSigner(bob).
+					MustBuild())
+			})
+
+			t.Run("past inner sequence in an independent batch", func(t *testing.T) {
+				preAlice, preAliceSeq := env.Balance(alice), env.Seq(alice)
+				preBob, preBobSeq := env.Balance(bob), env.Seq(bob)
+				batch := NewBatchBuilder(alice, preAliceSeq, batchFee, batchtx.BatchFlagIndependent).
+					AddInnerTx(MakeInnerPaymentXRP(alice, bob, 10, preAliceSeq-1)).
+					AddInnerTx(MakeInnerPaymentXRP(bob, alice, 5, preBobSeq)).
+					AddSigner(bob).
+					MustBuild()
+				jtx.RequireTxSuccess(t, env.Submit(batch))
+				env.Close()
+
+				jtx.RequireSequence(t, env, alice, preAliceSeq+1)
+				jtx.RequireBalance(t, env, alice, preAlice-batchFee+uint64(jtx.XRP(5)))
+				jtx.RequireSequence(t, env, bob, preBobSeq+1)
+				jtx.RequireBalance(t, env, bob, preBob-uint64(jtx.XRP(5)))
+			})
+		})
+	}
 }
 
 func TestBadOuterFee(t *testing.T) {
