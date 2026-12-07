@@ -152,6 +152,11 @@ func (r *Router) routeRelayedLedgerData(
 			return
 		}
 	}
+	if ld.InfoType != message.LedgerInfoTsCandidate &&
+		r.serve.ShouldShedLedgerRequest(target, false) {
+		r.logger.Debug("dropping relayed ledger_data for busy requester", "peer", target)
+		return
+	}
 	out := *ld
 	var err error
 	out.Nodes, err = relayLedgerNodes(ld, r.serve.PeerSupportsNodeDepth(target))
