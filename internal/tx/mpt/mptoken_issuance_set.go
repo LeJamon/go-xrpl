@@ -3,7 +3,6 @@ package mpt
 import (
 	"bytes"
 	"encoding/hex"
-	"encoding/json"
 	"math"
 
 	"github.com/LeJamon/go-xrpl/amendment"
@@ -48,29 +47,6 @@ type MPTokenIssuanceSet struct {
 
 	IssuerEncryptionKey  *string `json:"IssuerEncryptionKey,omitempty" xrpl:"IssuerEncryptionKey,omitempty"`
 	AuditorEncryptionKey *string `json:"AuditorEncryptionKey,omitempty" xrpl:"AuditorEncryptionKey,omitempty"`
-
-	// hasDomainID tracks whether the DomainID field was present in the parsed JSON.
-	// This is needed because DomainID can be the zero hash (clearing the domain).
-	hasDomainID bool
-}
-
-// UnmarshalJSON handles DomainID field presence tracking.
-func (m *MPTokenIssuanceSet) UnmarshalJSON(data []byte) error {
-	type Alias MPTokenIssuanceSet
-	aux := &struct {
-		DomainID *string `json:"DomainID,omitempty"`
-		*Alias
-	}{
-		Alias: (*Alias)(m),
-	}
-	if err := json.Unmarshal(data, aux); err != nil {
-		return err
-	}
-	if aux.DomainID != nil {
-		m.DomainID = aux.DomainID
-		m.hasDomainID = true
-	}
-	return nil
 }
 
 func NewMPTokenIssuanceSet(account, issuanceID string) *MPTokenIssuanceSet {
@@ -152,7 +128,7 @@ func (m *MPTokenIssuanceSet) PreflightRules(rules *amendment.Rules) error {
 	}
 
 	// DomainID and Holder cannot both be present.
-	if m.hasDomainID && m.Holder != "" {
+	if m.DomainID != nil && m.Holder != "" {
 		return ter.Errorf(ter.TemMALFORMED, "cannot specify both DomainID and Holder")
 	}
 	if enableFlags&MPTokenIssuanceSetFlagSetCanHoldConfidentialBalance != 0 && m.Holder != "" {
@@ -172,7 +148,7 @@ func (m *MPTokenIssuanceSet) PreflightRules(rules *amendment.Rules) error {
 	// Under the amendments that extend this transaction, it must change something.
 	if rules.Enabled(amendment.FeatureSingleAssetVault) || dynamicMPT ||
 		rules.Enabled(amendment.FeatureConfidentialTransfer) {
-		if m.GetFlags() == 0 && !m.hasDomainID && !hasIssuerKey && !hasAuditorKey && !isMutate {
+		if m.GetFlags() == 0 && m.DomainID == nil && !hasIssuerKey && !hasAuditorKey && !isMutate {
 			return ter.Errorf(ter.TemMALFORMED, "MPTokenIssuanceSet changes nothing")
 		}
 	}
@@ -237,7 +213,7 @@ func (m *MPTokenIssuanceSet) RequiredAmendments() [][32]byte {
 	amendments := [][32]byte{amendment.FeatureMPTokensV1}
 	// DomainID requires both PermissionedDomains and SingleAssetVault
 	// Reference: rippled MPTokenIssuanceSet.cpp:35-38
-	if m.hasDomainID {
+	if m.DomainID != nil {
 		amendments = append(amendments, amendment.FeaturePermissionedDomains, amendment.FeatureSingleAssetVault)
 	}
 	return amendments
@@ -301,11 +277,11 @@ func (m *MPTokenIssuanceSet) Preclaim(view tx.ReadOnlyLedgerView, config tx.Engi
 		return ter.TesSUCCESS
 	}
 
-	if m.hasDomainID {
+	if m.DomainID != nil {
 		if issuance.Flags&entry.LsfMPTRequireAuth == 0 {
 			return ter.TecNO_PERMISSION
 		}
-		if m.DomainID != nil && *m.DomainID != zeroHash256 {
+		if *m.DomainID != zeroHash256 {
 			db, derr := hex.DecodeString(*m.DomainID)
 			if derr != nil || len(db) != 32 {
 				return ter.TefINTERNAL
@@ -522,7 +498,7 @@ func (m *MPTokenIssuanceSet) setIssuance(ctx *tx.ApplyContext, issuanceKey keyle
 
 	// Handle DomainID update
 	// Reference: rippled MPTokenIssuanceSet.cpp:186-202
-	if m.hasDomainID && m.DomainID != nil {
+	if m.DomainID != nil {
 		if *m.DomainID != zeroHash256 {
 			issuance.DomainID = m.DomainID
 		} else {
