@@ -857,13 +857,18 @@ func checkValidLoanBrokerForTx(txn Transaction, entries []InvariantEntry, view R
 		if numFieldIsNegative(after, "CoverAvailable") {
 			return lendingViolation("ValidLoanBroker", "cover available is negative")
 		}
-		flags := u32Field(after, "Flags")
-		domainID, hasDomainID := after.hash32("DomainID")
-		if flags&entry.LsfLoanBrokerPrivate != 0 && (!hasDomainID || domainID == ([32]byte{})) {
-			return lendingViolation("ValidLoanBroker", "private LoanBroker must have a DomainID")
-		}
-		if hasDomainID && domainID == ([32]byte{}) {
-			return lendingViolation("ValidLoanBroker", "LoanBroker DomainID must be non-zero")
+		if rules.Enabled(amendment.FeatureLendingProtocolV1_2) {
+			flags := u32Field(after, "Flags")
+			domainID, hasDomainID := after.hash32("DomainID")
+			if hasDomainID && flags&entry.LsfLoanBrokerPrivate == 0 {
+				return lendingViolation("ValidLoanBroker", "DomainID is set on public LoanBroker")
+			}
+			if hasDomainID && domainID == ([32]byte{}) {
+				return lendingViolation("ValidLoanBroker", "LoanBroker DomainID must be non-zero")
+			}
+			if flags&^entry.LsfLoanBrokerPrivate != 0 {
+				return lendingViolation("ValidLoanBroker", "LoanBroker contains an unknown flag")
+			}
 		}
 		if beforeData != nil {
 			before, berr := decodeEntry(beforeData)
