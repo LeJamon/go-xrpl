@@ -275,16 +275,12 @@ func (sm *Manager) addAccountSets(registration *Registration, sets ...accountSub
 	if record == nil {
 		return rpcerrors.RpcErrorInternal()
 	}
-	owned := make([]map[string]struct{}, len(sets))
 	delta := 0
 	for i := range sets {
 		sets[i].accounts = uniqueStrings(sets[i].accounts)
-		owned[i] = record.accounts[sets[i].stream]
-		if owned[i] == nil {
-			owned[i] = make(map[string]struct{})
-		}
+		owned := record.accounts[sets[i].stream]
 		for _, account := range sets[i].accounts {
-			if _, exists := owned[i][account]; !exists {
+			if _, exists := owned[account]; !exists {
 				delta++
 			}
 		}
@@ -292,26 +288,31 @@ func (sm *Manager) addAccountSets(registration *Registration, sets ...accountSub
 	if rpcErr := sm.reserveLocked(record, delta); rpcErr != nil {
 		return rpcErr
 	}
-	for i := range sets {
-		for _, account := range sets[i].accounts {
-			if _, exists := owned[i][account]; exists {
+	for _, set := range sets {
+		if len(set.accounts) == 0 {
+			continue
+		}
+		owned := record.accounts[set.stream]
+		if owned == nil {
+			owned = make(map[string]struct{})
+			record.accounts[set.stream] = owned
+		}
+		byAccount := sm.accountIndex[set.stream]
+		if byAccount == nil {
+			byAccount = make(map[string]map[*connectionRecord]struct{})
+			sm.accountIndex[set.stream] = byAccount
+		}
+		for _, account := range set.accounts {
+			if _, exists := owned[account]; exists {
 				continue
 			}
-			owned[i][account] = struct{}{}
-			byAccount := sm.accountIndex[sets[i].stream]
-			if byAccount == nil {
-				byAccount = make(map[string]map[*connectionRecord]struct{})
-				sm.accountIndex[sets[i].stream] = byAccount
-			}
+			owned[account] = struct{}{}
 			listeners := byAccount[account]
 			if listeners == nil {
 				listeners = make(map[*connectionRecord]struct{})
 				byAccount[account] = listeners
 			}
 			listeners[record] = struct{}{}
-		}
-		if len(sets[i].accounts) != 0 {
-			record.accounts[sets[i].stream] = owned[i]
 		}
 	}
 	record.items += delta
