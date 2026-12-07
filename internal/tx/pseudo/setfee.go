@@ -53,7 +53,6 @@ type SetFee struct {
 	// LedgerSequence is the ledger sequence for this fee change
 	LedgerSequence *uint32 `json:"LedgerSequence,omitempty" xrpl:"LedgerSequence,omitempty"`
 
-	// Ledger-voted SmartEscrow settings.
 	GasLimit          *uint32 `json:"GasLimit,omitempty" xrpl:"GasLimit,omitempty"`
 	BytecodeSizeLimit *uint32 `json:"BytecodeSizeLimit,omitempty" xrpl:"BytecodeSizeLimit,omitempty"`
 	GasPrice          *uint32 `json:"GasPrice,omitempty" xrpl:"GasPrice,omitempty"`

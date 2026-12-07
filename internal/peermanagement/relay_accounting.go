@@ -209,8 +209,6 @@ func (o *Overlay) ChargePeer(peerID PeerID, fee resource.Charge, reason string) 
 	o.chargeServePeer(peerID, fee, reason)
 }
 
-// PeerWithLedgerForRelay selects a ledger peer that has room for a relayed
-// request from requester.
 func (o *Overlay) PeerWithLedgerForRelay(
 	target [32]byte,
 	seq uint32,
@@ -222,8 +220,6 @@ func (o *Overlay) PeerWithLedgerForRelay(
 	})
 }
 
-// PeerWithTxSetForRelay selects a tx-set peer that has room for a relayed
-// request from requester.
 func (o *Overlay) PeerWithTxSetForRelay(target [32]byte, exclude, requester PeerID) (PeerID, bool) {
 	return o.bestPeer(exclude, func(p *Peer) bool {
 		return p.HasTxSet(target) && p.hasRelayedRequestRoom(requester)

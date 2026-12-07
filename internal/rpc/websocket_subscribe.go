@@ -3,7 +3,9 @@ package rpc
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"slices"
+	"strconv"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
@@ -34,7 +36,6 @@ func (ws *WebSocketServer) executeSubscribe(wsConn *websocketConnection, ctx *ty
 		if rpcErr != nil {
 			return nil, rpcErr
 		}
-		setSubscriptionLoadCost(ctx, request)
 		return result, nil
 	}
 	serverState := sampleServerSubscriptionState(ctx, request)
@@ -44,7 +45,7 @@ func (ws *WebSocketServer) executeSubscribe(wsConn *websocketConnection, ctx *ty
 		return nil, rpcerrors.RpcErrorInvalidParams("Invalid subscription parameters.")
 	}
 	prefix.ApiVersion = ctx.ApiVersion
-	scope := ws.subscriptionManager.NewRequestScope()
+	scope := newSubscriptionRequestScope(ws.subscriptionManager, ctx)
 	if rpcErr := ws.subscriptionManager.HandleSubscribeScoped(wsConn.registration, scope, prefix, ctx.Role.IsAdmin()); rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -76,7 +77,6 @@ func (ws *WebSocketServer) executeSubscribe(wsConn *websocketConnection, ctx *ty
 	if rpcErr := ws.subscriptionManager.HandleSubscribeBooksScoped(wsConn.registration, scope, books); rpcErr != nil {
 		return nil, rpcErr
 	}
-	setSubscriptionLoadCost(ctx, request)
 	result := buildSubscribeAckSampled(ws.ledgerInfoProvider, ctx, request, serverState)
 	if rpcErr := ws.subscriptionManager.HandleSubscribeScoped(wsConn.registration, scope, request.OnlyMPTIssuances(), ctx.Role.IsAdmin()); rpcErr != nil {
 		return nil, rpcErr
@@ -168,16 +168,16 @@ func subscriptionRequestForBooks(books json.RawMessage) (types.SubscriptionReque
 	return request, err
 }
 func (ws *WebSocketServer) finishUnsubscribe(wsConn *websocketConnection, request types.SubscriptionRequest, params json.RawMessage, ctx *types.RpcContext) *rpcerrors.RpcError {
-	history, rpcErr := prepareAccountHistoryUnsubscribe(ctx, request)
-	if rpcErr != nil {
-		return rpcErr
-	}
 	prefix, err := subscriptionRequestExcluding(params, "books", "account_history_tx_stream", "mpt_issuances")
 	if err != nil {
 		return rpcerrors.RpcErrorInvalidParams("Invalid unsubscription parameters.")
 	}
-	scope := ws.subscriptionManager.NewRequestScope()
+	scope := newSubscriptionRequestScope(ws.subscriptionManager, ctx)
 	if rpcErr := ws.subscriptionManager.HandleUnsubscribeScoped(wsConn.registration, scope, prefix); rpcErr != nil {
+		return rpcErr
+	}
+	history, rpcErr := prepareAccountHistoryUnsubscribe(ctx, request)
+	if rpcErr != nil {
 		return rpcErr
 	}
 	if history != nil {
@@ -191,64 +191,19 @@ func (ws *WebSocketServer) finishUnsubscribe(wsConn *websocketConnection, reques
 	}
 	return ws.subscriptionManager.HandleUnsubscribeScoped(wsConn.registration, scope, request.OnlyMPTIssuances())
 }
-func setSubscriptionLoadCost(ctx *types.RpcContext, request types.SubscriptionRequest) {
-	if ctx == nil {
-		return
-	}
-	entries := subscriptionListEntryCount(request)
-	if entries > 0 {
+
+func newSubscriptionRequestScope(manager *subscription.Manager, ctx *types.RpcContext) *subscription.RequestScope {
+	scope := manager.NewRequestScope()
+	if ctx != nil {
 		const entriesPerReferenceFee = 20
-		cost := uint32(resource.FeeReferenceRPC().Cost()) * uint32(1+entries/entriesPerReferenceFee)
-		ctx.LoadCost = maxSubscriptionLoadCost(ctx.LoadCost, int(cost))
+		var entries uint64
+		scope.SetListCharge(func(count int) {
+			entries = min(entries+uint64(count), math.MaxUint32)
+			cost := (1 + entries/entriesPerReferenceFee) * uint64(resource.FeeReferenceRPC().Cost())
+			ctx.LoadCost = max(ctx.LoadCost, uint32(min(cost, math.MaxUint32)))
+		})
 	}
-}
-
-func subscriptionListEntryCount(request types.SubscriptionRequest) int {
-	wire := request.WireArrays()
-	entries := subscriptionArrayEntryCount(wire.Accounts, request.Accounts)
-	if wire.Present {
-		if wire.AccountsProposed != nil {
-			entries += subscriptionArrayEntryCount(wire.AccountsProposed, request.AccountsProposed)
-		} else {
-			entries += subscriptionArrayEntryCount(wire.RTAccounts, request.RTAccounts)
-		}
-		entries += subscriptionArrayEntryCount(wire.MPTIssuances, request.MPTIssuances)
-		return entries
-	}
-	if request.AccountsProposed != nil {
-		entries += len(request.AccountsProposed)
-	} else {
-		entries += len(request.RTAccounts)
-	}
-	return entries + len(request.MPTIssuances)
-}
-
-func subscriptionArrayEntryCount(raw json.RawMessage, typed []string) int {
-	if raw == nil {
-		return len(typed)
-	}
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || trimmed[0] != '[' {
-		return 0
-	}
-	var entries []json.RawMessage
-	if json.Unmarshal(raw, &entries) != nil {
-		return 0
-	}
-	return len(entries)
-}
-
-func addSubscriptionLoadCost(ctx *types.RpcContext, cost int) {
-	if ctx == nil || cost <= 0 {
-		return
-	}
-	maximum := uint64(^uint32(0))
-	total := uint64(ctx.LoadCost) + uint64(cost)
-	if total > maximum {
-		ctx.LoadCost = ^uint32(0)
-		return
-	}
-	ctx.LoadCost = uint32(total)
+	return scope
 }
 
 func maxSubscriptionLoadCost(current uint32, candidate int) uint32 {
@@ -277,7 +232,6 @@ func (ws *WebSocketServer) executeUnsubscribe(wsConn *websocketConnection, ctx *
 		return result, nil
 	}
 
-	setSubscriptionLoadCost(ctx, request)
 	if rpcErr := ws.finishUnsubscribe(wsConn, request, cmd.Params, ctx); rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -338,8 +292,15 @@ func buildSubscribeAckSampled(ledgerInfoProvider types.LedgerInfoProvider, ctx *
 		}
 	}
 
+	if !slices.ContainsFunc(request.Books, func(book types.BookRequest) bool { return book.Snapshot || book.StateNow }) {
+		return result
+	}
+	publishedLedger, published := publishedLedgerIndex(ctx)
+	if !published {
+		return result
+	}
 	for _, book := range request.Books {
-		if (!book.Snapshot && !book.StateNow) || ctx.Services == nil || ctx.Services.Ledger() == nil {
+		if !book.Snapshot && !book.StateNow {
 			continue
 		}
 		pays, gets, domain, rpcErr := subscription.SnapshotBook(book)
@@ -347,8 +308,8 @@ func buildSubscribeAckSampled(ledgerInfoProvider types.LedgerInfoProvider, ctx *
 			continue
 		}
 		if book.Both || book.BothSides {
-			bids, _ := snapshotBook(ctx, gets, pays, book.Taker, domain)
-			asks, _ := snapshotBook(ctx, pays, gets, book.Taker, domain)
+			bids, _ := snapshotBook(ctx, gets, pays, book.Taker, domain, publishedLedger)
+			asks, _ := snapshotBook(ctx, pays, gets, book.Taker, domain, publishedLedger)
 			if bids != nil {
 				result["bids"] = appendOffers(result["bids"], bids)
 			}
@@ -357,7 +318,7 @@ func buildSubscribeAckSampled(ledgerInfoProvider types.LedgerInfoProvider, ctx *
 			}
 			continue
 		}
-		offers, _ := snapshotBook(ctx, gets, pays, book.Taker, domain)
+		offers, _ := snapshotBook(ctx, gets, pays, book.Taker, domain, publishedLedger)
 		if offers != nil {
 			result["offers"] = appendOffers(result["offers"], offers)
 		}
@@ -366,16 +327,32 @@ func buildSubscribeAckSampled(ledgerInfoProvider types.LedgerInfoProvider, ctx *
 	return result
 }
 
+func publishedLedgerIndex(ctx *types.RpcContext) (string, bool) {
+	if ctx == nil || ctx.Services == nil {
+		return "", false
+	}
+	ledger := ctx.Services.Ledger()
+	if ledger == nil {
+		return "", false
+	}
+	info := ledger.GetServerInfo()
+	if !info.HavePublished {
+		return "", false
+	}
+	return strconv.FormatUint(uint64(info.PublishedLedgerSeq), 10), true
+}
+
 // Errors are squashed — a snapshot failure mustn't
 // reject the entire subscribe (rippled Subscribe.cpp:339-394 ignores
 // the snapshot block on lookup failure too).
-func snapshotBook(ctx *types.RpcContext, takerGets, takerPays types.Amount, taker, domain string) ([]types.BookOffer, error) {
-	if ctx == nil || ctx.Services == nil || ctx.Services.Ledger() == nil {
-		return nil, nil
-	}
+func snapshotBook(ctx *types.RpcContext, takerGets, takerPays types.Amount, taker, domain, ledgerIndex string) ([]types.BookOffer, error) {
 	ledger := ctx.Services.Ledger()
-	addSubscriptionLoadCost(ctx, resource.FeeMediumBurdenRPC().Cost())
-	res, err := ledger.GetBookOffers(ctx.Context, takerGets, takerPays, taker, domain, "validated", defaultBookSnapshotLimit, "", false)
+	if ctx.ResourceAdmission != nil {
+		ctx.ResourceAdmission.Charge(resource.FeeMediumBurdenRPC(), "")
+	} else {
+		ctx.ResourceConsumer.Charge(resource.FeeMediumBurdenRPC(), "")
+	}
+	res, err := ledger.GetBookOffers(ctx.Context, takerGets, takerPays, taker, domain, ledgerIndex, defaultBookSnapshotLimit, "", false)
 	if err != nil || res == nil {
 		return nil, err
 	}

@@ -114,9 +114,15 @@ func resolveStreams(wireDecoded bool, raw json.RawMessage, typed []types.Subscri
 
 func resolveAccounts(wireDecoded bool, raw json.RawMessage, typed []string, scope *RequestScope) (bool, []string, *rpcerrors.RpcError) {
 	if !wireDecoded {
+		if typed != nil {
+			scope.chargeListEntries(len(typed))
+		}
 		return typed != nil, typed, nil
 	}
 	present, isArray, elements, rpcErr := wireArrayElements(raw, scope)
+	if isArray {
+		scope.chargeListEntries(len(typed))
+	}
 	if rpcErr != nil {
 		return present, nil, rpcErr
 	}
@@ -208,6 +214,9 @@ func resolveMPTIssuances(wireDecoded bool, raw json.RawMessage, typed []string, 
 	var values []string
 	if wireDecoded {
 		present, isArray, elements, rpcErr := wireArrayElements(raw, scope)
+		if isArray {
+			scope.chargeListEntries(len(typed))
+		}
 		if rpcErr != nil {
 			return present, nil, rpcErr
 		}
@@ -229,6 +238,7 @@ func resolveMPTIssuances(wireDecoded bool, raw json.RawMessage, typed []string, 
 		if typed == nil {
 			return false, nil, nil
 		}
+		scope.chargeListEntries(len(typed))
 		values = typed
 	}
 	if len(values) == 0 {

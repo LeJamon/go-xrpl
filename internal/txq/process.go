@@ -5,10 +5,11 @@ import (
 	"math"
 	"strconv"
 
+	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
-	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/sign"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // CollectFeeLevels samples each applied Batch inner at the enclosing transaction's fee level.
@@ -25,18 +26,14 @@ func CollectFeeLevels(view *ledger.Ledger, config tx.EngineConfig, cached map[[3
 		if err != nil {
 			return true
 		}
+		metadata, err := binarycodec.DecodeBytes(meta)
+		if err != nil {
+			return true
+		}
 		common := parsed.GetCommon()
 		if common.GetFlags()&tx.TfInnerBatchTxn != 0 {
-			var parent [32]byte
-			var found bool
-			err := state.WalkFields(meta, func(field state.Field) error {
-				if field.TypeCode == state.FieldTypeHash256 && field.FieldCode == 36 { // ParentBatchID
-					copy(parent[:], field.Value)
-					found = true
-				}
-				return nil
-			})
-			if err == nil && found {
+			id, _ := metadata["ParentBatchID"].(string)
+			if parent, err := protocol.Hash256FromHex(id); err == nil {
 				innerParents = append(innerParents, parent)
 			}
 			return true

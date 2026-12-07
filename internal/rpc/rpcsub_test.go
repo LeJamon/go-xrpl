@@ -361,6 +361,8 @@ func TestRPCSubBookEntryGuardAllowsSnapshotDuplicates(t *testing.T) {
 
 func TestRPCSubSnapshotLoadCostPerRenderedPage(t *testing.T) {
 	mock := &snapshotMock{mockLedgerService: newMockLedgerService()}
+	mock.serverInfo.HavePublished = true
+	mock.serverInfo.PublishedLedgerSeq = 2
 	graph := types.NewTestServiceGraph(&types.ServiceContainer{Ledger: mock})
 	registry := newURLSubscriptionRegistry(subscription.NewManager(), graph, nil)
 	sink := newRPCSubSink(t)
@@ -370,6 +372,12 @@ func TestRPCSubSnapshotLoadCostPerRenderedPage(t *testing.T) {
 		Services:   graph,
 		LoadCost:   uint32(resource.FeeReferenceRPC().Cost()),
 	}
+	manager := resource.NewManager(func() time.Time { return time.Unix(100, 0) }, nil)
+	consumer := manager.NewInboundEndpoint("192.0.2.1")
+	t.Cleanup(consumer.Release)
+	ctx.ResourceAdmission, _ = manager.AdmitInbound("192.0.2.1", resource.FeeReferenceRPC())
+	require.NotNil(t, ctx.ResourceAdmission)
+	t.Cleanup(func() { ctx.ResourceAdmission.Cancel() })
 	request := types.SubscriptionRequest{
 		URL: sink.srv.URL,
 		Books: []types.BookRequest{{
@@ -383,7 +391,8 @@ func TestRPCSubSnapshotLoadCostPerRenderedPage(t *testing.T) {
 	_, rpcErr := registry.Subscribe(ctx, request)
 	require.Nil(t, rpcErr)
 	assert.Len(t, mock.calls, 2)
-	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()+2*resource.FeeMediumBurdenRPC().Cost()), ctx.LoadCost)
+	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
+	assert.Equal(t, int64(2*resource.FeeMediumBurdenRPC().Cost()/resource.DecayWindowSeconds), consumer.Balance())
 }
 
 func TestRPCSubAccountHistoryRetainsHigherAccountListCharge(t *testing.T) {
@@ -418,8 +427,32 @@ func TestRPCSubAccountHistoryRetainsHigherAccountListCharge(t *testing.T) {
 	assert.Equal(t, uint32(21*resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
 }
 
+func TestRPCSubUnsubscribeLoadCostCountsAccountAndMPTEntries(t *testing.T) {
+	ws, services := newRPCSubTestServer(t)
+	sink := newRPCSubSink(t)
+	defer ws.urlSubs.Close()
+	request := types.SubscriptionRequest{URL: sink.srv.URL, Streams: []types.SubscriptionType{types.SubLedger}}
+	_, rpcErr := ws.urlSubs.Subscribe(adminCtx(services), request)
+	require.Nil(t, rpcErr)
+
+	accounts := make([]string, 20)
+	mptIssuances := make([]string, 20)
+	for i := range accounts {
+		accounts[i] = historyAccountA
+		mptIssuances[i] = strings.Repeat("0", 48)
+	}
+	ctx := adminCtx(services)
+	ctx.LoadCost = uint32(resource.FeeReferenceRPC().Cost())
+	request = types.SubscriptionRequest{URL: sink.srv.URL, Accounts: accounts, MPTIssuances: mptIssuances}
+	_, rpcErr = ws.urlSubs.Unsubscribe(ctx, request)
+	require.Nil(t, rpcErr)
+	assert.Equal(t, uint32(3*resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
+}
+
 func TestRPCSubSnapshotRendersBeforeMPTValidation(t *testing.T) {
 	mock := &snapshotMock{mockLedgerService: newMockLedgerService()}
+	mock.serverInfo.HavePublished = true
+	mock.serverInfo.PublishedLedgerSeq = 2
 	graph := types.NewTestServiceGraph(&types.ServiceContainer{Ledger: mock})
 	registry := newURLSubscriptionRegistry(subscription.NewManager(), graph, nil)
 	sink := newRPCSubSink(t)
@@ -442,7 +475,7 @@ func TestRPCSubSnapshotRendersBeforeMPTValidation(t *testing.T) {
 	_, rpcErr := registry.Subscribe(ctx, request)
 	require.NotNil(t, rpcErr)
 	require.Len(t, mock.calls, 1)
-	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()+resource.FeeMediumBurdenRPC().Cost()), ctx.LoadCost)
+	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
 }
 
 func TestRPCSubBookUnsubscribeAppliesIncrementally(t *testing.T) {

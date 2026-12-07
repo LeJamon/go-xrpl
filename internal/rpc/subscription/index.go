@@ -44,9 +44,10 @@ type requestEdge struct {
 }
 
 type RequestScope struct {
-	manager *Manager
-	seen    map[requestEdge]struct{}
-	raw     int
+	manager    *Manager
+	seen       map[requestEdge]struct{}
+	raw        int
+	chargeList func(int)
 }
 
 type Snapshot struct {
@@ -107,6 +108,20 @@ func newConnectionRecord(conn *Connection, generation uint64) *connectionRecord 
 
 func (sm *Manager) NewRequestScope() *RequestScope {
 	return &RequestScope{manager: sm, seen: make(map[requestEdge]struct{})}
+}
+
+// SetListCharge registers the resource callback used for account and MPT
+// list entries parsed within this request scope.
+func (scope *RequestScope) SetListCharge(charge func(int)) {
+	if scope != nil {
+		scope.chargeList = charge
+	}
+}
+
+func (scope *RequestScope) chargeListEntries(entries int) {
+	if scope != nil && scope.chargeList != nil {
+		scope.chargeList(entries)
+	}
 }
 
 func (scope *RequestScope) add(edge requestEdge) *rpcerrors.RpcError {

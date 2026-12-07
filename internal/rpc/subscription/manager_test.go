@@ -384,6 +384,26 @@ func TestRawElementCapCountsDuplicatesAcrossScopedCalls(t *testing.T) {
 	assert.True(t, registration.Snapshot().Has(types.SubServer))
 }
 
+func TestRequestScopeListChargeRunsBeforeMalformedMembers(t *testing.T) {
+	manager := NewManager()
+	_, registration := attach(t, manager, "list-charge", 1)
+	scope := manager.NewRequestScope()
+	var counts []int
+	scope.SetListCharge(func(entries int) { counts = append(counts, entries) })
+
+	rpcErr := manager.HandleSubscribeScoped(registration, scope, decodeRequest(t, `{"accounts":["`+testIssuer+`"],"mpt_issuances":["invalid"]}`), true)
+	require.NotNil(t, rpcErr)
+	assert.Equal(t, []int{1, 1}, counts)
+	assert.Equal(t, []string{testIssuer}, registration.Snapshot().Accounts(types.SubAccounts))
+
+	counts = nil
+	bookScope := manager.NewRequestScope()
+	bookScope.SetListCharge(func(entries int) { counts = append(counts, entries) })
+	rpcErr = manager.HandleSubscribeScoped(registration, bookScope, decodeRequest(t, `{"accounts":["`+testIssuer+`"],"books":[{"taker_pays":{"currency":"XRP"},"taker_gets":{"currency":"XRP"}}]}`), true)
+	require.NotNil(t, rpcErr)
+	assert.Equal(t, []int{1}, counts)
+}
+
 func TestRawElementCapRetainsEarlierFieldMutations(t *testing.T) {
 	manager := newManager(limits{maxItemsPerRequest: 3, maxItemsPerConnection: 8, maxItemsGlobal: 16})
 	_, registration := attach(t, manager, "raw-fields", 1)

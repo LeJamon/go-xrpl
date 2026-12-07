@@ -220,6 +220,25 @@ func TestUnsubscribeLoadCostCountsAccountAndMPTEntries(t *testing.T) {
 	assert.Equal(t, uint32(3*resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
 }
 
+func TestUnsubscribeChargesAccountsBeforeInvalidHistory(t *testing.T) {
+	ws, conn, ctx := newSpecialDispatchHarness(t)
+	ctx.Role = types.RoleAdmin
+	accounts := strings.TrimSuffix(strings.Repeat(`"`+historyAccountA+`",`, 20), ",")
+	_, rpcErr := ws.executeSubscribe(conn, ctx, types.WebSocketCommand{
+		Params: json.RawMessage(`{"accounts":[` + accounts + `]}`),
+	})
+	require.Nil(t, rpcErr)
+	ctx.LoadCost = uint32(resource.FeeReferenceRPC().Cost())
+
+	_, rpcErr = ws.executeUnsubscribe(conn, ctx, types.WebSocketCommand{
+		Params: json.RawMessage(`{"accounts":[` + accounts + `],"account_history_tx_stream":{"account":"not-an-account"}}`),
+	})
+	require.NotNil(t, rpcErr)
+	assert.Equal(t, "invalidParams", rpcErr.ErrorString)
+	assert.Equal(t, uint32(2*resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
+	assert.False(t, conn.registration.Snapshot().Has(types.SubAccounts))
+}
+
 func TestAccountHistorySubscribeCapabilityAndValidation(t *testing.T) {
 	t.Run("transaction table gate precedes nested validation", func(t *testing.T) {
 		ws, conn, ctx := newSpecialDispatchHarness(t)

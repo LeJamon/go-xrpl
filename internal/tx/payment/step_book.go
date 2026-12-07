@@ -504,7 +504,6 @@ func (s *BookStep) forEachOffer(
 			return amount
 		}
 
-		// stpAmt.in = mulRatio(amtIn(ofrAmt.in), ofrInRate, QUALITY_ONE, true)
 		stpIn := MulRatioWithNumberContext(amtIn(ofrIn), ofrTrIn, QualityOne, true, sb.NumberContext())
 		stpOut := ofrOut
 		ownerGives, grossOutOK := tryMPTGross(ofrOut, ofrTrOut, sb.NumberContext())

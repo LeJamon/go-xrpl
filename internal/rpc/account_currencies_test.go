@@ -517,17 +517,19 @@ func TestAccountCurrenciesMapsInvalidMarker(t *testing.T) {
 		ApiVersion: types.ApiVersion1,
 		Services:   services,
 	}
-	params, err := json.Marshal(map[string]any{
-		"account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
-		"marker":  strings.Repeat("AB", 32) + ",1",
-	})
-	require.NoError(t, err)
+	for _, marker := range []string{"malformed", strings.Repeat("AB", 32) + ",1"} {
+		params, err := json.Marshal(map[string]any{
+			"account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+			"marker":  marker,
+		})
+		require.NoError(t, err)
 
-	result, rpcErr := (&handlers.AccountCurrenciesMethod{}).Handle(ctx, params)
-	assert.Nil(t, result)
-	require.NotNil(t, rpcErr)
-	assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
-	assert.Equal(t, "Invalid parameters.", rpcErr.Message)
+		result, rpcErr := (&handlers.AccountCurrenciesMethod{}).Handle(ctx, params)
+		assert.Nil(t, result)
+		require.NotNil(t, rpcErr)
+		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+		assert.Equal(t, "Invalid parameters.", rpcErr.Message)
+	}
 }
 
 func TestAccountCurrenciesAdminLimitIsUnclamped(t *testing.T) {
