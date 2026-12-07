@@ -176,6 +176,42 @@ func TestTransactionLocalChecksFailureReason(t *testing.T) {
 			transaction: newLocalChecksTransaction(TypePaymentChannelCreate, map[string]any{"Amount": mpt}),
 			want:        "Amount can not be MPT.",
 		},
+		{
+			name: "canonical path elements",
+			transaction: newLocalChecksTransaction(TypePayment, map[string]any{"Paths": []any{
+				[]any{map[string]any{"account": "rMRxj8jED6ZCjtjgFxB4cz1MGVNtYqCEyS", "type": 1}},
+				[]any{map[string]any{"currency": "XRP", "type": 16}},
+			}}),
+		},
+		{
+			name: "path element with only the zero account",
+			transaction: newLocalChecksTransaction(TypePayment, map[string]any{"Paths": []any{
+				[]any{map[string]any{"account": "rMRxj8jED6ZCjtjgFxB4cz1MGVNtYqCEyS", "type": 1}},
+				[]any{map[string]any{"currency": "USD", "type": 16}, map[string]any{"account": "rrrrrrrrrrrrrrrrrrrrrhoLvTp", "type": 1}},
+			}}),
+			want: "A path element is not canonical.",
+		},
+		{
+			name: "path element with only the zero issuer",
+			transaction: newLocalChecksTransaction(TypePayment, map[string]any{"Paths": []any{
+				[]any{map[string]any{"issuer": "rrrrrrrrrrrrrrrrrrrrrhoLvTp", "type": 32}},
+			}}),
+			want: "A path element is not canonical.",
+		},
+		{
+			name: "zero issuer with a currency",
+			transaction: newLocalChecksTransaction(TypePayment, map[string]any{"Paths": []any{
+				[]any{map[string]any{"currency": "USD", "issuer": "rrrrrrrrrrrrrrrrrrrrrhoLvTp", "type": 48}},
+			}}),
+		},
+		{
+			name: "MPT checked before path elements",
+			transaction: newLocalChecksTransaction(TypePayment, map[string]any{
+				"Fee":   mpt,
+				"Paths": []any{[]any{map[string]any{"account": "rrrrrrrrrrrrrrrrrrrrrhoLvTp"}}},
+			}),
+			want: "Amount can not be MPT.",
+		},
 	}
 
 	for _, test := range tests {
@@ -338,6 +374,53 @@ func TestTransactionMapLocalChecksBatchLimits(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			if got := TransactionMapLocalChecksFailureReason(TypeBatch, test.fields); got != test.want {
+				t.Fatalf("TransactionMapLocalChecksFailureReason = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+// Reference: rippled STTx.cpp isPathSetOkay. A zero account or issuer sets no
+// type bit in STPathElement, so the element counts as None.
+func TestTransactionMapLocalChecksPathSet(t *testing.T) {
+	nonCanonical := map[string]any{"Paths": []any{[]any{map[string]any{"account": "rrrrrrrrrrrrrrrrrrrrrhoLvTp"}}}}
+	tests := []struct {
+		name   string
+		txType Type
+		fields map[string]any
+		want   string
+	}{
+		{
+			name:   "canonical",
+			txType: TypePayment,
+			fields: map[string]any{"Paths": []any{[]any{map[string]any{"issuer": "rMRxj8jED6ZCjtjgFxB4cz1MGVNtYqCEyS"}}}},
+		},
+		{
+			name:   "zero account element",
+			txType: TypePayment,
+			fields: nonCanonical,
+			want:   "A path element is not canonical.",
+		},
+		{
+			name:   "batch inner",
+			txType: TypeBatch,
+			fields: map[string]any{"RawTransactions": []any{map[string]any{"RawTransaction": map[string]any{
+				"TransactionType": "Payment",
+				"Account":         "rMRxj8jED6ZCjtjgFxB4cz1MGVNtYqCEyS",
+				"Destination":     "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
+				"Amount":          map[string]any{"currency": "USD", "issuer": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK", "value": "1"},
+				"Fee":             "0",
+				"Sequence":        uint32(1),
+				"SigningPubKey":   "",
+				"Flags":           uint32(0x40000000),
+				"Paths":           nonCanonical["Paths"],
+			}}}},
+			want: "A path element is not canonical.",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := TransactionMapLocalChecksFailureReason(test.txType, test.fields); got != test.want {
 				t.Fatalf("TransactionMapLocalChecksFailureReason = %q, want %q", got, test.want)
 			}
 		})
