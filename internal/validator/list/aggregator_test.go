@@ -444,6 +444,11 @@ func TestAggregator_ApplyList_BadManifest(t *testing.T) {
 	if d != list.Invalid {
 		t.Fatalf("disposition: got %s want Invalid", d)
 	}
+	pub := newPublisher(t, 0x17, 0x18)
+	bad := buildManifest(t, pub.masterPub, pub.ephPriv, pub.ephPub, pub.ephPriv, 1)
+	d, key, _ := agg.ApplyList([]byte(base64.StdEncoding.EncodeToString(bad)), nil, nil, 1, "test://")
+	require.Equal(t, list.Invalid, d)
+	require.Zero(t, key)
 }
 
 func TestAggregator_ApplyList_OversizedManifest(t *testing.T) {
@@ -554,6 +559,8 @@ func TestAggregator_ApplyCollection_ExplicitEmptyLocalManifestDoesNotFallback(t 
 
 func TestAggregator_ApplyCollection_RetainsLocalManifestPresence(t *testing.T) {
 	pub := newPublisher(t, 0x0B, 0x0C)
+	rotated := newPublisher(t, 0x0B, 0x0E)
+	nextManifest := buildManifest(t, pub.masterPub, pub.masterPriv, rotated.ephPub, rotated.ephPriv, 2)
 	validator := derivedValidatorKey(0x0D)
 	agg, err := list.New(list.Config{
 		PublisherKeys:      []list.PublisherKey{list.PublisherKey(pub.masterPub)},
@@ -566,7 +573,7 @@ func TestAggregator_ApplyCollection_RetainsLocalManifestPresence(t *testing.T) {
 	blob, signature := pub.signList(t, 1, 0, fixedClock()().Add(24*time.Hour).Unix(), [][33]byte{validator})
 	dispositions, _, maxSequence := agg.ApplyCollection(&message.ValidatorListCollection{
 		Version:  2,
-		Manifest: pub.manifestB64,
+		Manifest: []byte(base64.StdEncoding.EncodeToString(nextManifest)),
 		Blobs: []message.ValidatorBlobInfo{{
 			Manifest:  append([]byte(nil), pub.manifestB64...),
 			Blob:      blob,

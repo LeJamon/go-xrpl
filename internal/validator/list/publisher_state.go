@@ -54,8 +54,11 @@ func (a *Aggregator) applyListInternalForMaster(globalManifest, localManifest []
 	}
 	masterKey := parsed.MasterKey()
 	pubKey := PublisherKey(masterKey)
+	if expectedMaster == nil && parsed.Verify() != nil {
+		return Invalid, PublisherKey{}, 0
+	}
 	if expectedMaster != nil && pubKey != *expectedMaster {
-		return Invalid, pubKey, 0
+		return Invalid, PublisherKey{}, 0
 	}
 
 	// Reject lists from publishers we don't trust. Per rippled this is
@@ -66,7 +69,7 @@ func (a *Aggregator) applyListInternalForMaster(globalManifest, localManifest []
 	_, trusted := a.publishers[pubKey]
 	a.mu.Unlock()
 	if !trusted {
-		return Untrusted, pubKey, 0
+		return Untrusted, PublisherKey{}, 0
 	}
 
 	// Track the cache disposition so revocation only flips publisher
@@ -667,19 +670,7 @@ func (a *Aggregator) applyCollection(coll *message.ValidatorListCollection, site
 		for i := range out {
 			out[i] = Untrusted
 		}
-		return out, globalKey, 0
-	}
-	globalAccepted := a.publisherManifests == nil
-	if a.publisherManifests != nil {
-		switch a.publisherManifests.ApplyManifest(global, manifest.Uncapped) {
-		case manifest.Accepted:
-			globalAccepted = true
-		case manifest.Invalid:
-			return []Disposition{Untrusted}, globalKey, 0
-		}
-	}
-	if global.Revoked() && globalAccepted {
-		a.handleRevocation(globalKey, asyncDispatch)
+		return out, PublisherKey{}, 0
 	}
 	out := make([]Disposition, len(coll.Blobs))
 	var resultKey PublisherKey
