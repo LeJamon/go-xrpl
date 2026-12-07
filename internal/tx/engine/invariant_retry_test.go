@@ -111,12 +111,25 @@ func TestApply_InvariantReset_ClearsDeliveredAmount(t *testing.T) {
 }
 
 func TestOversizeFeeClaimDiscardsState(t *testing.T) {
+	t.Run("oversized fee claim", func(t *testing.T) { checkOversizeFeeClaim(t, false) })
+	t.Run("dry run on the open ledger", func(t *testing.T) { checkOversizeFeeClaim(t, true) })
+}
+
+func checkOversizeFeeClaim(t *testing.T, dryRun bool) {
+	t.Helper()
 	view := newRecordingBaseView()
 	key := fundRecoveryAccount(t, view, 1_000_000, 1)
 	e := recoveryEngine(view, txcore.TapNONE)
+	if dryRun {
+		e.config.OpenLedger = true
+		e.config.ApplyFlags = txcore.TapDRY_RUN
+	}
 	var observed []ter.Result
 	e.SetInvariantViolationHookForTest(func(result ter.Result, table *applystate.ApplyStateTable) *InvariantViolationValue {
 		observed = append(observed, result)
+		if dryRun && result == ter.TecOVERSIZE {
+			return nil
+		}
 		account := readRecoveryAccount(t, table, key)
 		account.Domain = strings.Repeat("x", txcore.MaxVLLength)
 		data, err := state.SerializeAccountRoot(account)
@@ -132,7 +145,12 @@ func TestOversizeFeeClaimDiscardsState(t *testing.T) {
 	if len(observed) != 2 || observed[0] != ter.TesSUCCESS || observed[1] != ter.TecOVERSIZE {
 		t.Fatalf("invariant passes = %v", observed)
 	}
-	if res.Result != ter.TefTOO_BIG || res.Applied || res.Fee != 0 || res.Metadata != nil || view.destroyed != 0 {
+	if dryRun {
+		if res.Result != ter.TecOVERSIZE || res.Metadata == nil || res.Metadata.TransactionResult != ter.TecOVERSIZE ||
+			res.Metadata.DeliveredAmount != nil || res.Fee != 10 || res.Applied || view.destroyed != 0 {
+			t.Fatalf("unexpected dry-run fee claim: %+v, drops destroyed = %d", res, view.destroyed)
+		}
+	} else if res.Result != ter.TefTOO_BIG || res.Applied || res.Fee != 0 || res.Metadata != nil || view.destroyed != 0 {
 		t.Fatalf("result = %s, applied = %t, fee = %d, metadata present = %t, drops destroyed = %d", res.Result, res.Applied, res.Fee, res.Metadata != nil, view.destroyed)
 	}
 	account := readRecoveryAccount(t, view, key)
