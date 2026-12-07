@@ -59,6 +59,17 @@ func TestClosedLedgerFeeMetricsDispatchCustomFee(t *testing.T) {
 	if err := service.openLedger.AddTransactionWithMeta(hash, blob); err != nil {
 		t.Fatalf("AddTransactionWithMeta: %v", err)
 	}
+	create.GetCommon().SetSequence(2)
+	secondRaw, err := tx.SerializeTransaction(create)
+	require.NoError(t, err)
+	secondHash, err := tx.ComputeTransactionHash(create)
+	require.NoError(t, err)
+	badLeaf, err := tx.CreateTxWithMetaBlob(secondRaw, &tx.Metadata{TransactionResult: ter.TesSUCCESS})
+	require.NoError(t, err)
+	_, meta, err := tx.SplitTxWithMetaBlobStrict(badLeaf)
+	require.NoError(t, err)
+	clear(badLeaf[len(badLeaf)-len(meta):])
+	require.NoError(t, service.openLedger.AddTransactionWithMeta(secondHash, badLeaf))
 
 	ctx := &closedLedgerCtx{
 		ledger:           service.openLedger,
@@ -75,6 +86,7 @@ func TestClosedLedgerFeeMetricsDispatchCustomFee(t *testing.T) {
 		t.Fatalf("ParentCloseTime = %d, want %d", config.ParentCloseTime, wantCloseTime)
 	}
 	levels := ctx.GetTransactionFeeLevels()
+	require.Equal(t, uint32(2), ctx.GetTransactionCount())
 	if len(levels) != 1 || levels[0] != txq.FeeLevel(txq.BaseLevel) {
 		t.Fatalf("fee levels = %v, want [%d]", levels, txq.BaseLevel)
 	}
