@@ -113,7 +113,7 @@ func (e EitherAmount) AddWithNumberContext(
 func (e EitherAmount) checkedAddWithNumberContext(
 	other EitherAmount,
 	numberContext state.NumberContext,
-) (EitherAmount, bool) {
+) (sum EitherAmount, ok bool) {
 	if e.IsNative || e.IsMPT {
 		a, b := e.XRP, other.XRP
 		if e.IsMPT {
@@ -127,8 +127,19 @@ func (e EitherAmount) checkedAddWithNumberContext(
 		}
 		return NewMPTEitherAmount(a+b, e.MPTID), true
 	}
-	result, _ := e.IOU.AddWithNumberContext(other.IOU, numberContext, state.RoundToNearest)
-	return NewIOUEitherAmount(result), true
+
+	if numberContext.FixCleanup3_5_0Enabled() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				if !isPaymentFlowArithmeticPanic(recovered) || !isAmountOverflowPanic(recovered) {
+					panic(recovered)
+				}
+				sum, ok = EitherAmount{}, false
+			}
+		}()
+	}
+	resultIOU, _ := e.IOU.AddWithNumberContext(other.IOU, numberContext, state.RoundToNearest)
+	return NewIOUEitherAmount(resultIOU), true
 }
 
 // Sub subtracts other from e (must be same type)

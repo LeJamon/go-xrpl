@@ -133,3 +133,32 @@ func TestFlowAggregateOverflow(t *testing.T) {
 		}
 	}
 }
+
+func TestFlowDiscardsIOUAggregateOverflowCleanup350(t *testing.T) {
+	view := newPaymentMockLedgerView()
+	marker := keylet.Keylet{Key: [32]byte{42}}
+	view.data[marker.Key] = []byte{0}
+	base := NewPaymentSandbox(view)
+	writes := 0
+	step := &aggregateTestStep{
+		in:  NewXRPEitherAmount(1),
+		out: NewIOUEitherAmount(state.NewIssuedAmountFromValue(6_000_000_000_000_000, state.MaxExponent, "USD", "issuer")),
+		write: func(sb *PaymentSandbox) {
+			writes++
+			if err := sb.Update(marker, []byte{byte(writes)}); err != nil {
+				panic(err)
+			}
+		},
+	}
+	requested := NewIOUEitherAmount(state.NewIssuedAmountFromValue(9_000_000_000_000_000, state.MaxExponent, "USD", "issuer"))
+
+	result := Flow(base, []Strand{{step}}, requested, true, nil, nil, nil, false)
+	require.Equal(t, ter.TecPATH_DRY, result.Result)
+	require.True(t, result.In.IsZero())
+	require.True(t, result.Out.IsZero())
+	require.Nil(t, result.Sandbox)
+	require.Equal(t, 2, writes)
+	value, err := base.Read(marker)
+	require.NoError(t, err)
+	require.Equal(t, []byte{0}, value)
+}

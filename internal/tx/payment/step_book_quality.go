@@ -247,7 +247,7 @@ func (s *BookStep) adjustQualityWithFees(v *PaymentSandbox, ofrQ Quality, prevSt
 	trInAmt := NewIOUEitherAmount(state.NewIssuedAmountFromValue(int64(trIn), 0, "", ""))
 	q1 := QualityFromAmountsWithNumberContext(trInAmt, trOutAmt, v.NumberContext())
 
-	return q1.Compose(ofrQ)
+	return q1.composeWithNumberContext(ofrQ, v.NumberContext())
 }
 
 // transferRateIn returns the transfer rate for incoming currency.

@@ -106,6 +106,31 @@ func TestCheckedAggregationPreservesIOUOrder(t *testing.T) {
 	}
 }
 
+func TestCheckedIOUAdditionHonorsCleanup350(t *testing.T) {
+	left := NewIOUEitherAmount(state.NewIssuedAmountFromValue(
+		state.MaxMantissa,
+		state.MaxExponent,
+		"USD",
+		"issuer",
+	))
+	right := left
+	legacy := state.NewNumberContext(state.MantissaScaleSmall, false)
+	fixed := legacy.WithFixCleanup3_5_0(true)
+
+	got, ok := left.checkedAddWithNumberContext(right, fixed)
+	require.False(t, ok)
+	require.True(t, got.IsZero())
+	got, ok = sumAmountsWithNumberContext([]EitherAmount{left, right}, fixed)
+	require.False(t, ok)
+	require.True(t, got.IsZero())
+
+	failure := recoverFlowError(t, func() { left.AddWithNumberContext(right, fixed) })
+	require.Equal(t, ter.TecPATH_DRY, failure.ter)
+	require.PanicsWithValue(t, "IOUAmount overflow", func() {
+		left.checkedAddWithNumberContext(right, legacy)
+	})
+}
+
 func TestXRPSubtractionOverflowCleanup350(t *testing.T) {
 	const maxDrops, minDrops = int64(math.MaxInt64), int64(math.MinInt64)
 	legacy := tx.NumberContextForRules(amendment.EmptyRules())

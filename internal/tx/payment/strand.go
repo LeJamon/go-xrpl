@@ -946,7 +946,7 @@ func GetStrandQuality(strand Strand, view *PaymentSandbox) *Quality {
 		if stepQuality == nil {
 			return nil // Dry step
 		}
-		composedQuality = composedQuality.Compose(*stepQuality)
+		composedQuality = composedQuality.composeWithNumberContext(*stepQuality, view.NumberContext())
 		prevDir = stepDir
 	}
 
