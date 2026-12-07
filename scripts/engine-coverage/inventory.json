@@ -10739,28 +10739,28 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/mpt/mptoken_issuance_create.go",
-            "line": 107,
+            "line": 99,
             "symbol": "MPTokenIssuanceCreate.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/mpt/mptoken_issuance_create.go",
-            "line": 112,
+            "line": 104,
             "symbol": "MPTokenIssuanceCreate.Validate"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/mpt/mptoken_issuance_create.go",
-            "line": 182,
+            "line": 174,
             "symbol": "MPTokenIssuanceCreate.RequiredAmendments"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/mpt/mptoken_issuance_create.go",
-            "line": 202,
+            "line": 194,
             "symbol": "MPTokenIssuanceCreate.Apply"
           }
         ]
@@ -11071,42 +11071,42 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/mpt/mptoken_issuance_set.go",
-            "line": 97,
+            "line": 73,
             "symbol": "MPTokenIssuanceSet.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/mpt/mptoken_issuance_set.go",
-            "line": 102,
+            "line": 78,
             "symbol": "MPTokenIssuanceSet.Validate"
           }
         ],
         "PreflightRules": [
           {
             "path": "internal/tx/mpt/mptoken_issuance_set.go",
-            "line": 137,
+            "line": 113,
             "symbol": "MPTokenIssuanceSet.PreflightRules"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/mpt/mptoken_issuance_set.go",
-            "line": 236,
+            "line": 212,
             "symbol": "MPTokenIssuanceSet.RequiredAmendments"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/mpt/mptoken_issuance_set.go",
-            "line": 253,
+            "line": 229,
             "symbol": "MPTokenIssuanceSet.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/mpt/mptoken_issuance_set.go",
-            "line": 371,
+            "line": 347,
             "symbol": "MPTokenIssuanceSet.Apply"
           }
         ]
@@ -11337,7 +11337,7 @@
           "tests": [
             {
               "name": "TestMPTokenAuthorizeValidation",
-              "line": 457
+              "line": 455
             }
           ],
           "kind": "Go source reference; execution is tracked separately"

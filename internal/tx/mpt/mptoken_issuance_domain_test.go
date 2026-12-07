@@ -10,6 +10,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 	xrpllog "github.com/LeJamon/go-xrpl/log"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -83,9 +84,8 @@ func TestMPTokenIssuanceCreateTypedDomainApply(t *testing.T) {
 	}
 	key := keylet.MPTIssuance(keylet.MakeMPTID(sequence, accountID))
 	issuance, err := state.ParseMPTokenIssuance(view.entries[key.Key])
-	if err != nil || issuance.DomainID == nil || *issuance.DomainID != mptDomainNonZero {
-		t.Fatalf("persisted DomainID = %v, want %q (err=%v)", issuance.DomainID, mptDomainNonZero, err)
-	}
+	require.NoError(t, err)
+	require.Equal(t, ptrStringMPT(mptDomainNonZero), issuance.DomainID)
 }
 
 func TestMPTokenIssuanceSetDomainPresenceAndMutation(t *testing.T) {
@@ -135,9 +135,8 @@ func TestMPTokenIssuanceSetDomainPresenceAndMutation(t *testing.T) {
 				t.Fatalf("setIssuance() = %v", got)
 			}
 			persisted, err := state.ParseMPTokenIssuance(view.entries[key.Key])
-			if err != nil || (persisted.DomainID == nil) != (tt.want == nil) || tt.want != nil && *persisted.DomainID != *tt.want {
-				t.Fatalf("persisted DomainID = %v, want %v (err=%v)", persisted.DomainID, tt.want, err)
-			}
+			require.NoError(t, err)
+			require.Equal(t, tt.want, persisted.DomainID)
 		})
 	}
 }
