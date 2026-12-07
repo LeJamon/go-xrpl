@@ -2,6 +2,7 @@ package service
 
 import (
 	"testing"
+	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
@@ -118,4 +119,17 @@ func TestHeldTicketRetryLimit(t *testing.T) {
 	held.popNext(applied)
 	require.Equal(t, tickets[:10], held.ready)
 	require.Equal(t, tickets[11:], held.atLimit(applied.Account, 0))
+}
+
+func TestNetworkHoldRefreshesOnLookup(t *testing.T) {
+	var held heldTransactions
+	ptx := openledger.PendingTx{Hash: [32]byte{1}}
+	held.insert(&heldAdmission{onlyOnce: true, limit: 1}, ptx)
+	now := time.Now()
+	other := [32]byte{2}
+	require.True(t, held.usedLocked(ptx.Hash, now.Add(4*time.Minute)))
+	require.False(t, held.usedLocked(other, now.Add(6*time.Minute)))
+	require.True(t, held.usedLocked(ptx.Hash, now.Add(6*time.Minute)))
+	require.False(t, held.usedLocked(other, now.Add(11*time.Minute)))
+	require.False(t, held.usedLocked(ptx.Hash, now.Add(11*time.Minute)))
 }

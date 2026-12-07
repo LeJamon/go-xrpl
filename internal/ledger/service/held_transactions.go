@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"container/list"
 	"errors"
 	"sync"
 	"time"
@@ -18,10 +19,15 @@ type heldTransactions struct {
 	mu       sync.Mutex
 	accounts map[[20]byte]map[[32]byte]openledger.PendingTx
 	salt     [32]byte
-	once     map[[32]byte]time.Time
-	sweep    time.Time
+	once     map[[32]byte]*list.Element
+	byAge    list.List
 	ready    []openledger.PendingTx
 	draining chan struct{}
+}
+
+type heldHash struct {
+	id      [32]byte
+	touched time.Time
 }
 
 type heldAdmission struct {
@@ -81,7 +87,25 @@ func (s *Service) prepareHeld(view *ledger.Ledger, queue *txq.TxQ, cfg openledge
 func (h *heldTransactions) used(id [32]byte) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return time.Now().Before(h.once[id])
+	return h.usedLocked(id, time.Now())
+}
+
+func (h *heldTransactions) usedLocked(id [32]byte, now time.Time) bool {
+	if elem := h.once[id]; elem != nil {
+		elem.Value = heldHash{id: id, touched: now}
+		h.byAge.MoveToBack(elem)
+		return true
+	}
+	// A lookup refreshes a known hash. Only a new hash expires older entries.
+	for oldest := h.byAge.Front(); oldest != nil; oldest = h.byAge.Front() {
+		entry := oldest.Value.(heldHash)
+		if now.Sub(entry.touched) < 5*time.Minute {
+			break
+		}
+		delete(h.once, entry.id)
+		h.byAge.Remove(oldest)
+	}
+	return false
 }
 
 func (h *heldTransactions) atLimit(account [20]byte, limit int) []openledger.PendingTx {
@@ -102,7 +126,7 @@ func (h *heldTransactions) insert(a *heldAdmission, ptx openledger.PendingTx) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	now := time.Now()
-	if a.onlyOnce && now.Before(h.once[ptx.Hash]) {
+	if a.onlyOnce && h.usedLocked(ptx.Hash, now) {
 		return
 	}
 	entries := h.accounts[ptx.Account]
@@ -124,17 +148,9 @@ func (h *heldTransactions) insert(a *heldAdmission, ptx openledger.PendingTx) {
 	entries[ptx.Hash] = ptx
 	if a.onlyOnce {
 		if h.once == nil {
-			h.once = make(map[[32]byte]time.Time)
+			h.once = make(map[[32]byte]*list.Element)
 		}
-		if !now.Before(h.sweep) {
-			for id, until := range h.once {
-				if !now.Before(until) {
-					delete(h.once, id)
-				}
-			}
-			h.sweep = now.Add(time.Minute)
-		}
-		h.once[ptx.Hash] = now.Add(5 * time.Minute)
+		h.once[ptx.Hash] = h.byAge.PushBack(heldHash{id: ptx.Hash, touched: now})
 	}
 }
 
