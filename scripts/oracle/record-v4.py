@@ -28,7 +28,6 @@ ORACLE_COMMIT = PIN["ORACLE_COMMIT"]
 ORACLE_TAG = PIN["ORACLE_TAG"]
 ORACLE_REPOSITORY = PIN["ORACLE_REPOSITORY"]
 ORACLE_VERSION = f"xrpld version {ORACLE_TAG}"
-OLD_BINARY_SHA256 = "f05b910157c5e3a416ee723332ce2fbd83cf7e3c02d4a61af09060871e3d6113"
 CONAN_REMOTE_NAME = "xrplf"
 CONAN_REMOTE_URL = "https://conan.xrplf.org/repository/conan/"
 RECORDER_SOURCE_PATHS = (
@@ -588,35 +587,6 @@ def verify_config(config: Path) -> dict:
     return values
 
 
-def verify_instrumented_source(oracle: Path, instrumented: Path) -> str:
-    """Prove the optimized production object tree came from this oracle commit."""
-    if not instrumented.is_dir():
-        raise SystemExit(f"instrumented source is missing: {instrumented}")
-    oracle_files = {
-        path.relative_to(oracle)
-        for path in oracle.rglob("*")
-        if path.is_file() and ".git" not in path.parts
-    }
-    instrumented_files = {
-        path.relative_to(instrumented)
-        for path in instrumented.rglob("*")
-        if path.is_file() and ".git" not in path.parts
-    }
-    if oracle_files != instrumented_files:
-        raise SystemExit("instrumented source file set differs from exact oracle source")
-    allowed = {Path("src/test/app/Batch_test.cpp")}
-    changed = set()
-    for relative in oracle_files:
-        if sha256(oracle / relative) != sha256(instrumented / relative):
-            changed.add(relative)
-    if changed != allowed:
-        raise SystemExit(
-            "instrumented source differs from exact oracle outside the allowed prior "
-            f"recorder patch: {sorted(str(path) for path in changed)}"
-        )
-    return sha256(instrumented / "src/test/app/Batch_test.cpp")
-
-
 def clean_source(oracle: Path, destination: Path, recorder_source: Path) -> None:
     marker = destination / ".issue-2015-recorder-source"
     if destination.exists():
@@ -774,90 +744,6 @@ def clean_build(
     )
 
 
-def copy_build(old_build: Path, build: Path) -> None:
-    if build.exists():
-        return
-    build.parent.mkdir(parents=True, exist_ok=True)
-    # Hardlink the verified production objects into a private build directory. No
-    # existing object is rebuilt or opened for writing by the recorder linker.
-    run(
-        [
-            "rsync",
-            "-a",
-            "--link-dest=" + str(old_build) + "/",
-            str(old_build) + "/",
-            str(build) + "/",
-        ]
-    )
-
-
-def compile_recorder(
-    *, old_build: Path, build: Path, recorder_source: Path
-) -> tuple[Path, str, str]:
-    if build.resolve() == old_build.resolve():
-        raise SystemExit("recorder build must not alias the verified production build")
-    compile_commands = json.loads((old_build / "compile_commands.json").read_text())
-    selected = next(
-        entry
-        for entry in compile_commands
-        if entry["file"].endswith("/src/test/app/Batch_test.cpp")
-        and "/CMakeFiles/xrpld.dir/" in entry["output"]
-    )
-    strict_relative = Path("CMakeFiles/xrpld.dir/src/test/app/StrictOracleRecorder_test.cpp.o")
-    strict_object = build / strict_relative
-    strict_object.parent.mkdir(parents=True, exist_ok=True)
-    old_object_suffix = "CMakeFiles/xrpld.dir/src/test/app/Batch_test.cpp.o"
-    old_dep_suffix = old_object_suffix + ".d"
-    args = shlex.split(selected["command"])
-    for index, argument in enumerate(args):
-        if argument == selected["file"]:
-            args[index] = str(recorder_source)
-        elif argument.endswith(old_dep_suffix):
-            args[index] = str(strict_object.with_suffix(".d")) if argument.startswith("/") else str(strict_relative.with_suffix(".d"))
-        elif argument.endswith(old_object_suffix):
-            args[index] = str(strict_object) if argument.startswith("/") else str(strict_relative)
-    # The command in compile_commands uses an absolute output path in this build.
-    if str(recorder_source) not in args or (
-        str(strict_relative) not in args and str(strict_object) not in args
-    ):
-        raise RuntimeError("could not specialize the pinned test compile command")
-    compile_text = shlex.join(args)
-    compile_hash = hashlib.sha256(compile_text.encode()).hexdigest()
-
-    commands = subprocess.check_output(
-        ["ninja", "-C", str(old_build), "-t", "commands", "xrpld"], text=True
-    ).splitlines()
-    link_line = next(
-        line
-        for line in reversed(commands)
-        if "CMakeFiles/xrpld.dir/" in line and " -o xrpld" in line
-    )
-    if link_line.startswith(": && "):
-        link_line = link_line[4:]
-    if link_line.endswith(" && :"):
-        link_line = link_line[:-5]
-    link_args = shlex.split(link_line)
-    try:
-        output_index = link_args.index("-o")
-    except ValueError as error:
-        raise RuntimeError("pinned xrpld link command has no output argument") from error
-    output = build / "xrpld"
-    output.unlink(missing_ok=True)
-    run(link_args, cwd=build)
-    if sha256(output) != OLD_BINARY_SHA256:
-        raise SystemExit(
-            "reused build objects do not reproduce the verified production binary; "
-            "use --clean-build"
-        )
-    run(args, cwd=build)
-    link_args.insert(output_index, str(strict_relative))
-    link_text = shlex.join(link_args)
-    link_hash = hashlib.sha256(link_text.encode()).hexdigest()
-    output.unlink()
-    run(link_args, cwd=build)
-    return output, compile_hash, link_hash
-
-
 def publish_recording(
     recording: Path,
     fixture_dir: Path,
@@ -928,16 +814,12 @@ def publish_recording(
 
 def main() -> None:
     parser = argparse.ArgumentParser()
+    repository = Path(__file__).resolve().parents[2]
+    oracle_candidates = [parent / PIN["ORACLE_CHECKOUT"] for parent in (repository, *repository.parents)]
+    default_oracle = next((path for path in oracle_candidates if path.is_dir()), oracle_candidates[0])
+    parser.add_argument("--oracle", type=Path, default=default_oracle)
     parser.add_argument(
-        "--oracle",
-        type=Path,
-        default=Path(__file__).resolve().parents[4] / PIN["ORACLE_CHECKOUT"],
-    )
-    parser.add_argument(
-        "--old-build", type=Path, default=Path("/private/tmp/issue-2011-oracle-build")
-    )
-    parser.add_argument(
-        "--build-root", type=Path, default=Path("/private/tmp/issue-2015-oracle-build")
+        "--build-root", type=Path, default=Path(tempfile.gettempdir()) / f"rippled-{ORACLE_TAG}-recorder"
     )
     parser.add_argument(
         "--fixture-dir",
@@ -952,11 +834,13 @@ def main() -> None:
     parser.add_argument(
         "--clean-build",
         action="store_true",
-        help="archive the exact oracle commit and perform a clean Conan/CMake/Ninja build",
+        help="build from the exact pinned commit (the default)",
     )
     parser.add_argument("--record", action="store_true")
     args = parser.parse_args()
 
+    if args.record and args.final_outcomes_dir is None:
+        parser.error("--record requires --final-outcomes-dir")
     if (
         args.final_outcomes_dir is not None
         and args.fixture_dir.resolve() == args.final_outcomes_dir.resolve()
@@ -964,12 +848,9 @@ def main() -> None:
         raise SystemExit("--final-outcomes-dir must differ from --fixture-dir")
 
     oracle = args.oracle.resolve()
-    old_build = args.old_build.resolve()
     build_root = args.build_root.resolve()
-    build = build_root / "build"
     recorder_source = Path(__file__).with_name("strict_recorder.cpp").resolve()
     config = Path(__file__).with_name("strict-corpus-config.json").resolve()
-    repository = Path(__file__).resolve().parents[2]
     recorder_git = recorder_source_git_identity(repository)
     if args.record:
         require_clean_recorder_inputs(recorder_git)
@@ -977,48 +858,22 @@ def main() -> None:
         raise SystemExit("exact oracle checkout and recorder source are required")
     oracle_identity = check_oracle(oracle)
     config_values = verify_config(config)
-    if args.clean_build:
-        strict_binary, compile_hash, link_hash, clean_identity = clean_build(
-            oracle=oracle, build_root=build_root, recorder_source=recorder_source
-        )
-        production_binary = strict_binary
-        instrumented_batch_hash = None
-        build_method = "git archive exact oracle commit; Conan lockfile; clean CMake/Ninja xrpld target"
-    else:
-        if not old_build.is_dir():
-            raise SystemExit("verified old build is required unless --clean-build is used")
-        production_binary = old_build / "build/xrpld"
-        if sha256(production_binary) != OLD_BINARY_SHA256:
-            raise SystemExit(f"verified {ORACLE_TAG} production binary hash changed")
-        instrumented_batch_hash = verify_instrumented_source(
-            oracle, old_build / "source"
-        )
-        version_output = subprocess.check_output([str(production_binary), "--version"], text=True)
-        version = version_output.splitlines()[0].strip()
-        if version != ORACLE_VERSION:
-            raise SystemExit(f"unexpected production binary version: {version_output.strip()}")
-        copy_build(old_build / "build", build)
-        strict_binary, compile_hash, link_hash = compile_recorder(
-            old_build=old_build / "build", build=build, recorder_source=recorder_source
-        )
-        clean_identity = {}
-        build_method = "production objects verified by exact binary relink; newly compiled recorder object; relinked xrpld"
-        version_output = subprocess.check_output([str(strict_binary), "--version"], text=True)
-        version = version_output.splitlines()[0].strip()
-    if args.clean_build:
-        version_output = subprocess.check_output([str(strict_binary), "--version"], text=True)
-        version = version_output.splitlines()[0].strip()
+    strict_binary, compile_hash, link_hash, clean_identity = clean_build(
+        oracle=oracle, build_root=build_root, recorder_source=recorder_source
+    )
+    version_output = subprocess.check_output([str(strict_binary), "--version"], text=True)
+    version = version_output.splitlines()[0].strip()
     if version != ORACLE_VERSION:
         raise SystemExit(f"unexpected recorder binary version: {version_output.strip()}")
     strict_hash = sha256(strict_binary)
     identity = {
         "oracle": oracle_identity,
         "production_source": str(oracle),
-        "verified_production_binary": str(production_binary),
-        "verified_production_binary_sha256": sha256(production_binary),
+        "verified_production_binary": str(strict_binary),
+        "verified_production_binary_sha256": strict_hash,
         "verified_production_binary_version": version,
-        "instrumented_source_root": str(old_build / "source") if not args.clean_build else None,
-        "instrumented_batch_test_sha256": instrumented_batch_hash,
+        "instrumented_source_root": None,
+        "instrumented_batch_test_sha256": None,
         "recorder_source": str(recorder_source),
         "recorder_source_sha256": sha256(recorder_source),
         "recorder_source_git": recorder_git,
@@ -1029,7 +884,7 @@ def main() -> None:
         "link_command_sha256": link_hash,
         "strict_binary": str(strict_binary),
         "strict_binary_sha256": strict_hash,
-        "build_method": build_method,
+        "build_method": "git archive exact oracle commit; Conan lockfile; clean CMake/Ninja xrpld target",
         "clean_build": clean_identity,
     }
     build_root.mkdir(parents=True, exist_ok=True)
