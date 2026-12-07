@@ -4,6 +4,7 @@
 package escrow_test
 
 import (
+	"bytes"
 	"fmt"
 	"testing"
 	"time"
@@ -1636,6 +1637,7 @@ func TestEscrow_CryptoConditions(t *testing.T) {
 
 func TestEscrow_FinishMalformedCondition(t *testing.T) {
 	malformed := []byte{0x78, 0x78, 0x78}
+	oversized := append([]byte{0xa0, 0x82, 0x01, 0x01}, bytes.Repeat([]byte{0x80}, 257)...)
 	cases := []struct {
 		name        string
 		condition   []byte
@@ -1647,6 +1649,7 @@ func TestEscrow_FinishMalformedCondition(t *testing.T) {
 		{"empty condition", []byte{}, escrow.TestFulfillment1(), "temMALFORMED"},
 		{"valid condition, wrong fulfillment", escrow.TestCondition1(), escrow.TestFulfillmentWrong(), "tecCRYPTOCONDITION_ERROR"},
 		{"valid condition, empty fulfillment", escrow.TestCondition1(), []byte{}, "temMALFORMED"},
+		{"257-byte fulfillment payload", escrow.TestCondition1(), oversized, "temMALFORMED"},
 	}
 	for _, fixed := range []bool{false, true} {
 		for _, c := range cases {
