@@ -168,7 +168,7 @@ func TestSign_SignatureTarget_DisallowedForTransaction(t *testing.T) {
 	assert.Contains(t, err.Message, "disallowed location")
 }
 
-func TestSignFor_SignatureTargetPartialTransaction(t *testing.T) {
+func TestSignFor_SignatureTarget(t *testing.T) {
 	handler := &handlers.SignForMethod{}
 	ctx := &types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1}
 
@@ -188,17 +188,33 @@ func TestSignFor_SignatureTargetPartialTransaction(t *testing.T) {
 	primaryTx := primary["tx_json"].(map[string]any)
 	primaryPubKey := primaryTx["SigningPubKey"]
 	require.NotEmpty(t, primaryPubKey)
-	delete(primaryTx, "TxnSignature")
 	delete(primaryTx, "hash")
 	delete(primaryTx, "DeliverMax")
 
-	params, err := json.Marshal(map[string]any{
+	request := map[string]any{
 		"account":          "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
 		"tx_json":          primaryTx,
 		"passphrase":       "masterpassphrase",
 		"key_type":         "secp256k1",
 		"signature_target": "CounterpartySignature",
-	})
+	}
+	for _, targetKey := range []any{"", primaryPubKey} {
+		primaryTx["CounterpartySignature"] = map[string]any{"SigningPubKey": targetKey}
+		params, err := json.Marshal(request)
+		require.NoError(t, err)
+		result, rpcErr := handler.Handle(signingEnabledContext(ctx), params)
+		require.Nil(t, rpcErr)
+		response := result.(map[string]any)
+		fields := response["tx_json"].(map[string]any)
+		require.Equal(t, primaryPubKey, fields["SigningPubKey"])
+		target := fields["CounterpartySignature"].(map[string]any)
+		require.NotContains(t, target, "SigningPubKey")
+		require.Len(t, target["Signers"], 1)
+	}
+	delete(primaryTx, "CounterpartySignature")
+	delete(primaryTx, "TxnSignature")
+
+	params, err := json.Marshal(request)
 	require.NoError(t, err)
 	result, rpcErr := handler.Handle(signingEnabledContext(ctx), params)
 	require.Nil(t, result)

@@ -310,10 +310,11 @@ func (p *PaymentChannelClaim) Apply(ctx *tx.ApplyContext) ter.Result {
 			return ter.TemBAD_SIGNATURE
 		}
 
-		// The signature itself is verified in Validate(); here we only confirm
-		// the supplied PublicKey matches the channel's stored key, which needs
-		// ledger state. Reference: rippled PayChan.cpp doApply() lines 532-537.
 		if hasSignature {
+			storedKey, err := hex.DecodeString(channel.PublicKey)
+			if err != nil || crypto.PublicKeyType(storedKey) == crypto.KeyTypeUnknown {
+				return ter.TefBAD_LEDGER
+			}
 			if !strings.EqualFold(p.PublicKey, channel.PublicKey) {
 				if rules.FixCleanup3_2_0Enabled() {
 					return ter.TecNO_PERMISSION

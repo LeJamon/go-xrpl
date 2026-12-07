@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/testing/accountset"
 	"github.com/LeJamon/go-xrpl/internal/testing/credential"
 	"github.com/LeJamon/go-xrpl/internal/testing/depositpreauth"
@@ -88,6 +89,24 @@ func TestPayChan_FixCleanup3_2_0(t *testing.T) {
 				}
 			})
 		}
+	})
+
+	t.Run("InvalidStoredKey", func(t *testing.T) {
+		env, alice, bob, channelID := setup(t, true)
+		id, err := hex.DecodeString(channelID)
+		require.NoError(t, err)
+		key := keylet.PayChannelByID([32]byte(id))
+		fields := chanSLEFields(t, env, key)
+		fields["PublicKey"] = "00"
+		data, err := binarycodec.EncodeDecodedFields(fields)
+		require.NoError(t, err)
+		require.NoError(t, env.Ledger().Update(key, data))
+
+		amount := xrp(100)
+		sig := signClaimAuth(alice, channelID, uint64(amount))
+		result := env.Submit(ChannelClaim(bob, channelID).Balance(amount).Amount(amount).
+			Signature(sig).PublicKey(alice.PublicKeyHex()).Build())
+		require.Equal(t, "tefBAD_LEDGER", result.Code)
 	})
 
 	t.Run("FundBadExpiration", func(t *testing.T) {

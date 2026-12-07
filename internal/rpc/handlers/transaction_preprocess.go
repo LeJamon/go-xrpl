@@ -26,6 +26,7 @@ type transactionPreprocessOptions struct {
 	mode               transactionPreprocessMode
 	rejectTxnSignature bool
 	decodedFields      bool // The map came from binary decoding and may contain reserved wire values.
+	multisignTarget    map[string]any
 }
 
 // preprocessTransaction performs the serialized-field validation and returns
@@ -41,6 +42,7 @@ func preprocessTransaction(
 			return nil, rpcerrors.RpcErrorInvalidParams(message)
 		}
 	}
+	delete(options.multisignTarget, "SigningPubKey")
 	delete(txMap, "hash")
 	delete(txMap, "index")
 	if rpcErr := canonicalizeAccountFields(txMap); rpcErr != nil {

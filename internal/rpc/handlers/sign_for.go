@@ -155,7 +155,8 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 		return nil, rpcErrorAlreadySingleSigned()
 	}
 	transaction, rpcErr := preprocessTransaction(txMap, transactionPreprocessOptions{
-		mode: transactionPreprocessSignFor,
+		mode:            transactionPreprocessSignFor,
+		multisignTarget: targetObj,
 	})
 	if rpcErr != nil {
 		return nil, rpcErr
