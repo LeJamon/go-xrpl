@@ -88,6 +88,7 @@ type connectionRecord struct {
 	books      map[book]struct{}
 	history    map[string]struct{}
 	items      int
+	capItems   int
 	detaching  bool
 	deliveryMu sync.RWMutex
 	active     bool
@@ -171,7 +172,7 @@ func (sm *Manager) reserveLocked(record *connectionRecord, delta int) *rpcerrors
 	if delta <= 0 {
 		return nil
 	}
-	if record.items+delta > sm.limits.maxItemsPerConnection {
+	if record.capItems+delta > sm.limits.maxItemsPerConnection {
 		sm.recordLimitRejectionLocked("connection")
 		return rpcerrors.RpcErrorInvalidParams("Too many subscriptions for this connection.")
 	}
@@ -296,6 +297,71 @@ func (sm *Manager) addAccounts(registration *Registration, stream types.Subscrip
 	}
 	record.accounts[stream] = owned
 	record.items += delta
+	record.capItems += delta
+	sm.items += delta
+	return nil
+}
+
+func (sm *Manager) addAccountSubscriptions(registration *Registration, proposed, normal []string) *rpcerrors.RpcError {
+	proposed = uniqueStrings(proposed)
+	normal = uniqueStrings(normal)
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	record := sm.recordLocked(registration)
+	if record == nil {
+		return rpcerrors.RpcErrorInternal()
+	}
+	ownedProposed := record.accounts[types.SubAccountsProposed]
+	if ownedProposed == nil {
+		ownedProposed = make(map[string]struct{})
+	}
+	ownedNormal := record.accounts[types.SubAccounts]
+	if ownedNormal == nil {
+		ownedNormal = make(map[string]struct{})
+	}
+	delta := 0
+	for _, account := range proposed {
+		if _, exists := ownedProposed[account]; !exists {
+			delta++
+		}
+	}
+	for _, account := range normal {
+		if _, exists := ownedNormal[account]; !exists {
+			delta++
+		}
+	}
+	if rpcErr := sm.reserveLocked(record, delta); rpcErr != nil {
+		return rpcErr
+	}
+	add := func(stream types.SubscriptionType, owned map[string]struct{}, accounts []string) {
+		for _, account := range accounts {
+			if _, exists := owned[account]; exists {
+				continue
+			}
+			owned[account] = struct{}{}
+			byAccount := sm.accountIndex[stream]
+			if byAccount == nil {
+				byAccount = make(map[string]map[*connectionRecord]struct{})
+				sm.accountIndex[stream] = byAccount
+			}
+			listeners := byAccount[account]
+			if listeners == nil {
+				listeners = make(map[*connectionRecord]struct{})
+				byAccount[account] = listeners
+			}
+			listeners[record] = struct{}{}
+		}
+	}
+	add(types.SubAccountsProposed, ownedProposed, proposed)
+	add(types.SubAccounts, ownedNormal, normal)
+	if len(ownedProposed) != 0 {
+		record.accounts[types.SubAccountsProposed] = ownedProposed
+	}
+	if len(ownedNormal) != 0 {
+		record.accounts[types.SubAccounts] = ownedNormal
+	}
+	record.items += delta
+	record.capItems += delta
 	sm.items += delta
 	return nil
 }
@@ -320,6 +386,7 @@ func (sm *Manager) removeAccounts(registration *Registration, stream types.Subsc
 			delete(sm.accountIndex[stream], account)
 		}
 		record.items--
+		record.capItems--
 		sm.items--
 	}
 	if len(sm.accountIndex[stream]) == 0 {
@@ -373,6 +440,7 @@ func (sm *Manager) addBooks(registration *Registration, books []book) *rpcerrors
 		listeners[record] = struct{}{}
 	}
 	record.items += delta
+	record.capItems += delta
 	sm.items += delta
 	return nil
 }
@@ -392,6 +460,7 @@ func (sm *Manager) reserveAccountHistory(registration *Registration, account str
 	}
 	record.history[account] = struct{}{}
 	record.items++
+	record.capItems++
 	sm.items++
 	return nil
 }
@@ -414,6 +483,7 @@ func (sm *Manager) removeAccountHistory(registration *Registration, account stri
 	}
 	delete(record.history, account)
 	record.items--
+	record.capItems--
 	sm.items--
 }
 
@@ -443,6 +513,7 @@ func (sm *Manager) removeBooks(registration *Registration, books []book) {
 		removed++
 	}
 	record.items -= removed
+	record.capItems -= removed
 	sm.items -= removed
 }
 
@@ -533,11 +604,16 @@ func (sm *Manager) checkInvariants() error {
 			return fmt.Errorf("detaching connection remains registered: %q", id)
 		}
 		items := len(record.streams) + len(record.books) + len(record.history)
+		capItems := len(record.books) + len(record.history)
 		for _, accounts := range record.accounts {
 			items += len(accounts)
+			capItems += len(accounts)
 		}
 		if items != record.items {
 			return fmt.Errorf("connection %q items=%d, indexed=%d", id, record.items, items)
+		}
+		if capItems != record.capItems {
+			return fmt.Errorf("connection %q capItems=%d, indexed=%d", id, record.capItems, capItems)
 		}
 		total += items
 		for stream := range record.streams {

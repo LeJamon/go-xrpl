@@ -34,16 +34,12 @@ func NewManager() *Manager {
 }
 
 // NewManagerWithLimit constructs a manager with the final combined
-// per-connection subscription cap. The request cap follows a smaller
-// configured connection cap so one request cannot be admitted only to fail at
-// the connection boundary.
+// per-connection subscription cap. Request parsing retains its independent
+// bound because streams are not counted by rippled's connection cap.
 func NewManagerWithLimit(maxPerConnection int) *Manager {
 	limits := defaultLimits()
 	if maxPerConnection >= 0 {
 		limits.maxItemsPerConnection = maxPerConnection
-		if limits.maxItemsPerRequest > maxPerConnection {
-			limits.maxItemsPerRequest = maxPerConnection
-		}
 	}
 	return newManager(limits)
 }
@@ -226,14 +222,6 @@ func (sm *Manager) HandleSubscribeScoped(registration *Registration, scope *Requ
 			}
 		}
 		proposed = uniqueStrings(proposed)
-		for _, account := range proposed {
-			if rpcErr := scope.add(requestEdge{kind: 2, stream: types.SubAccountsProposed, account: account}); rpcErr != nil {
-				return rpcErr
-			}
-		}
-		if rpcErr := sm.addAccounts(registration, types.SubAccountsProposed, proposed); rpcErr != nil {
-			return rpcErr
-		}
 	}
 
 	accountsPresent, accounts, rpcErr := resolveAccounts(w.Present, w.Accounts, request.Accounts, scope)
@@ -255,12 +243,20 @@ func (sm *Manager) HandleSubscribeScoped(registration *Registration, scope *Requ
 			}
 		}
 		accounts = uniqueStrings(accounts)
-		for _, account := range accounts {
-			if rpcErr := scope.add(requestEdge{kind: 2, stream: types.SubAccounts, account: account}); rpcErr != nil {
-				return rpcErr
-			}
+	}
+
+	if proposedPresent || accountsPresent {
+		edges := make([]requestEdge, 0, len(proposed)+len(accounts))
+		for _, account := range proposed {
+			edges = append(edges, requestEdge{kind: 2, stream: types.SubAccountsProposed, account: account})
 		}
-		if rpcErr := sm.addAccounts(registration, types.SubAccounts, accounts); rpcErr != nil {
+		for _, account := range accounts {
+			edges = append(edges, requestEdge{kind: 2, stream: types.SubAccounts, account: account})
+		}
+		if rpcErr := scope.addMany(edges); rpcErr != nil {
+			return rpcErr
+		}
+		if rpcErr := sm.addAccountSubscriptions(registration, proposed, accounts); rpcErr != nil {
 			return rpcErr
 		}
 	}

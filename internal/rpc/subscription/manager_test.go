@@ -271,16 +271,14 @@ func TestBothBookExpansionIsAtomicAtCapacityBoundaries(t *testing.T) {
 		require.NoError(t, manager.checkInvariants())
 	})
 	t.Run("connection", func(t *testing.T) {
-		manager := newManager(limits{maxItemsPerRequest: 2, maxItemsPerConnection: 2, maxItemsGlobal: 4})
+		manager := newManager(limits{maxItemsPerRequest: 3, maxItemsPerConnection: 2, maxItemsGlobal: 4})
 		_, registration := attach(t, manager, "connection", 1)
 		require.Nil(t, manager.HandleSubscribe(registration, types.SubscriptionRequest{Streams: []types.SubscriptionType{types.SubLedger}}, true))
-		rpcErr := manager.HandleSubscribe(registration, both, true)
-		require.NotNil(t, rpcErr)
-		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
-		assert.Zero(t, registration.Snapshot().BookCount())
-		assert.Equal(t, 1, manager.items)
-		assert.Empty(t, manager.bookIndex)
-		assert.Equal(t, uint64(1), manager.connectionLimitRejections)
+		require.Nil(t, manager.HandleSubscribe(registration, both, true))
+		assert.Equal(t, 2, registration.Snapshot().BookCount())
+		assert.Equal(t, 3, manager.items)
+		assert.Len(t, manager.bookIndex, 2)
+		assert.Zero(t, manager.connectionLimitRejections)
 		require.NoError(t, manager.checkInvariants())
 	})
 	t.Run("global", func(t *testing.T) {
@@ -297,6 +295,61 @@ func TestBothBookExpansionIsAtomicAtCapacityBoundaries(t *testing.T) {
 		assert.Equal(t, uint64(1), manager.globalLimitRejections)
 		require.NoError(t, manager.checkInvariants())
 	})
+}
+
+func TestStreamsDoNotConsumeConnectionSubscriptionCap(t *testing.T) {
+	manager := newManager(limits{maxItemsPerRequest: 8, maxItemsPerConnection: 1, maxItemsGlobal: 8})
+	_, registration := attach(t, manager, "stream-cap", 1)
+	require.Nil(t, manager.HandleSubscribe(registration, types.SubscriptionRequest{
+		Streams: []types.SubscriptionType{types.SubLedger},
+	}, true))
+	require.Nil(t, manager.HandleSubscribe(registration, types.SubscriptionRequest{
+		Accounts: []string{testIssuer},
+	}, true))
+	assert.True(t, registration.Snapshot().Has(types.SubLedger))
+	assert.Equal(t, []string{testIssuer}, registration.Snapshot().Accounts(types.SubAccounts))
+	assert.Equal(t, 2, manager.items)
+
+	rpcErr := manager.HandleSubscribe(registration, types.SubscriptionRequest{
+		AccountsProposed: []string{testAccountB},
+	}, true)
+	require.NotNil(t, rpcErr)
+	assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+	assert.Equal(t, "Too many subscriptions for this connection.", rpcErr.Message)
+	assert.Equal(t, uint64(1), manager.connectionLimitRejections)
+	require.NoError(t, manager.checkInvariants())
+
+	t.Run("zero cap still permits streams", func(t *testing.T) {
+		manager := newManager(limits{maxItemsPerRequest: 8, maxItemsPerConnection: 0, maxItemsGlobal: 8})
+		_, registration := attach(t, manager, "stream-zero-cap", 1)
+		require.Nil(t, manager.HandleSubscribe(registration, types.SubscriptionRequest{
+			Streams: []types.SubscriptionType{types.SubLedger},
+		}, true))
+		assert.True(t, registration.Snapshot().Has(types.SubLedger))
+		rpcErr := manager.HandleSubscribe(registration, types.SubscriptionRequest{
+			Accounts: []string{testIssuer},
+		}, true)
+		require.NotNil(t, rpcErr)
+		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+		require.NoError(t, manager.checkInvariants())
+	})
+}
+
+func TestAccountSubscriptionPairReservesAtomically(t *testing.T) {
+	manager := newManager(limits{maxItemsPerRequest: 8, maxItemsPerConnection: 1, maxItemsGlobal: 8})
+	_, registration := attach(t, manager, "account-pair", 1)
+	rpcErr := manager.HandleSubscribe(registration, types.SubscriptionRequest{
+		AccountsProposed: []string{testIssuer},
+		Accounts:         []string{testAccountB},
+	}, true)
+	require.NotNil(t, rpcErr)
+	assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+	assert.Equal(t, "Too many subscriptions for this connection.", rpcErr.Message)
+	assert.Empty(t, registration.Snapshot().Accounts(types.SubAccountsProposed))
+	assert.Empty(t, registration.Snapshot().Accounts(types.SubAccounts))
+	assert.Zero(t, manager.items)
+	assert.Equal(t, uint64(1), manager.connectionLimitRejections)
+	require.NoError(t, manager.checkInvariants())
 }
 
 func TestRawElementCapCountsDuplicatesAcrossScopedCalls(t *testing.T) {
