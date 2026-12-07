@@ -52,7 +52,7 @@ func TransactionLocalChecksFailureReason(transaction Transaction) string {
 		return reason
 	}
 
-	fields, err := currentTransactionFields(transaction)
+	fields, err := CurrentTransactionFields(transaction)
 	if err != nil {
 		return err.Error()
 	}

@@ -174,11 +174,10 @@ func canonicalAccountID(value string) (string, error) {
 }
 
 func flattenCanonicalTransaction(transaction tx.Transaction, source map[string]any) (map[string]any, error) {
-	flat, err := transaction.Flatten()
+	flat, err := tx.CurrentTransactionFields(transaction)
 	if err != nil {
 		return nil, err
 	}
-	tx.PopulateRequiredWireFields(flat, transaction.GetCommon())
 	mergeExplicitEmptyFields(flat, source)
 	flat = normalizeJSONContainers(flat).(map[string]any)
 	return flat, nil

@@ -2,6 +2,7 @@ package sign
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -10,8 +11,24 @@ import (
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/crypto/ed25519"
 	"github.com/LeJamon/go-xrpl/crypto/secp256k1"
+	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/stretchr/testify/require"
 )
+
+func TestSigningPreservesLegacyMemoWrapper(t *testing.T) {
+	fields, err := flattenForSigning(primarySignedTx(t))
+	require.NoError(t, err)
+	fields["Memos"] = []any{map[string]any{"TemplateEntry": map[string]any{"MemoData": "AB"}}}
+	fromJSON, err := json.Marshal(fields)
+	require.NoError(t, err)
+	transaction, err := tx.ParseJSON(fromJSON)
+	require.NoError(t, err)
+	want, err := binarycodec.EncodeForSigning(fields)
+	require.NoError(t, err)
+	got, err := getSigningPayload(transaction)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+}
 
 func TestRoleSigningHelpers(t *testing.T) {
 	for _, algorithm := range []string{"ed25519", "secp256k1"} {

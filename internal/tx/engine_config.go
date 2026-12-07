@@ -368,7 +368,7 @@ func bindCanonicalRawBytes(tx Transaction, canonical []byte) error {
 		tx.SetRawBytes(canonical)
 		return nil
 	}
-	currentFields, err := currentTransactionFields(tx)
+	currentFields, err := CurrentTransactionFields(tx)
 	if err != nil {
 		return err
 	}
@@ -392,7 +392,7 @@ func bindCanonicalRawBytes(tx Transaction, canonical []byte) error {
 }
 
 func serializeCurrentTransaction(tx Transaction) ([]byte, error) {
-	txMap, err := currentTransactionFields(tx)
+	txMap, err := CurrentTransactionFields(tx)
 	if err != nil {
 		return nil, err
 	}
@@ -411,7 +411,8 @@ func encodeCurrentTransactionFields(tx Transaction, fields map[string]any) ([]by
 	return binarycodec.EncodeBytes(fields)
 }
 
-func currentTransactionFields(tx Transaction) (map[string]any, error) {
+// CurrentTransactionFields returns the wire fields for the current transaction values.
+func CurrentTransactionFields(tx Transaction) (map[string]any, error) {
 	txMap, err := tx.Flatten()
 	if err != nil {
 		return nil, err

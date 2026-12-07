@@ -162,6 +162,6 @@ func arrayElementsFailure(fields map[string]any) string {
 }
 
 func ArrayElementsValid(tx Transaction) bool {
-	fields, err := currentTransactionFields(tx)
+	fields, err := CurrentTransactionFields(tx)
 	return err == nil && arrayElementsFailure(fields) == ""
 }

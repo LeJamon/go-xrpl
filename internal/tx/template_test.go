@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
@@ -438,6 +439,17 @@ func TestLegacyArrayWrapperPreservesWire(t *testing.T) {
 		current, err := serializeCurrentTransaction(transaction)
 		if err != nil || !bytes.Equal(raw, current) {
 			t.Fatalf("historical wire changed: %X, %v", current, err)
+		}
+		rendered, err := ToJSON(transaction)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(rendered, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(decoded["Memos"], fields["Memos"]) {
+			t.Fatalf("JSON round-trip changed the memo wrapper: %v", decoded["Memos"])
 		}
 		transaction.GetCommon().Memos[0].Memo.MemoData = "CD"
 		if !ArrayElementsValid(transaction) {

@@ -357,15 +357,10 @@ func authorizedBySignerList(view tx.ReadOnlyLedgerView, account, candidate [20]b
 // ticketed transaction. Signature containers are not part of that payload;
 // SigningPubKey is mutable while a proposal is being completed.
 func PayloadMatches(proposed map[string]any, transaction tx.Transaction) bool {
-	current, err := transaction.Flatten()
+	current, err := tx.CurrentTransactionFields(transaction)
 	if err != nil {
 		return false
 	}
-	// Sequence=0 and an empty SigningPubKey are required on the wire for a
-	// ticketed transaction even when callers left those zero-valued fields out
-	// of the in-memory transaction. Compare the same canonical field set that
-	// signing and hashing use.
-	tx.PopulateRequiredWireFields(current, transaction.GetCommon())
 	left := cloneMap(proposed)
 	right := cloneMap(current)
 	for _, field := range payloadNonSigningFields {

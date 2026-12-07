@@ -125,6 +125,7 @@ func ToJSON(tx Transaction) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	tx.GetCommon().restoreArrayFields(flat)
 	return json.Marshal(flat)
 }
 

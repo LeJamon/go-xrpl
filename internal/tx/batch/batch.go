@@ -88,11 +88,10 @@ func (r RawTransaction) flatten() (map[string]any, error) {
 			return nil, ter.Errorf(ter.TemMALFORMED, "invalid inner transaction: %v", err)
 		}
 	}
-	fields, err := inner.Flatten()
+	fields, err := tx.CurrentTransactionFields(inner)
 	if err != nil {
 		return nil, err
 	}
-	tx.PopulateRequiredWireFields(fields, inner.GetCommon())
 	return map[string]any{r.wrapperName(): fields}, nil
 }
 
