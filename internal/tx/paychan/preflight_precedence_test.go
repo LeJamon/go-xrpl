@@ -1,6 +1,7 @@
 package paychan
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/amendment"
@@ -78,4 +79,47 @@ func TestPayChanClaim_BadSignatureBeatsCheckFields(t *testing.T) {
 		CredentialIDs: []string{"AB", "AB"},
 	}
 	require.Equal(t, ter.TemBAD_SIGNATURE, preflightCode(t, claim.Validate()))
+}
+
+// Reference: rippled PaymentChannelClaim.cpp:64-66 (fixCleanup3_5_0 rejects a
+// PublicKey without a Signature with temMALFORMED).
+func TestPayChanClaimPublicKeyWithoutSignature(t *testing.T) {
+	const edKey = "ED264A58D4E0B0D9A4E5FB7F1D0E2FDDC3D93E5D2C1F7B7D4B08AA36C5A3D1CB13"
+	for _, cleanup := range []bool{false, true} {
+		rules := amendment.AllSupportedRules()
+		if !cleanup {
+			rules = rulesDisabling("fixCleanup3_5_0")
+		}
+		t.Run(fmt.Sprintf("cleanup=%t/close", cleanup), func(t *testing.T) {
+			claim := &PaymentChannelClaim{
+				BaseTx:    *tx.NewBaseTx(tx.TypePaymentChannelClaim, "rOwner"),
+				Channel:   validChannelHex,
+				PublicKey: edKey,
+			}
+			claim.SetClose()
+			if cleanup {
+				require.Equal(t, ter.TemMALFORMED, preflightCode(t, claim.PreflightWithRules(rules)))
+			} else {
+				require.NoError(t, claim.PreflightWithRules(rules))
+			}
+		})
+		t.Run(fmt.Sprintf("cleanup=%t/close-and-renew", cleanup), func(t *testing.T) {
+			claim := &PaymentChannelClaim{
+				BaseTx:    *tx.NewBaseTx(tx.TypePaymentChannelClaim, "rOwner"),
+				Channel:   validChannelHex,
+				PublicKey: edKey,
+			}
+			claim.SetClose()
+			claim.SetRenew()
+			require.ErrorIs(t, claim.PreflightWithRules(rules), ErrPayChanCloseAndRenew)
+		})
+		t.Run(fmt.Sprintf("cleanup=%t/no-public-key", cleanup), func(t *testing.T) {
+			claim := &PaymentChannelClaim{
+				BaseTx:  *tx.NewBaseTx(tx.TypePaymentChannelClaim, "rOwner"),
+				Channel: validChannelHex,
+			}
+			claim.SetClose()
+			require.NoError(t, claim.PreflightWithRules(rules))
+		})
+	}
 }

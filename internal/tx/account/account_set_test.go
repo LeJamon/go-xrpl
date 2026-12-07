@@ -1,6 +1,9 @@
 package account
 
 import (
+	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/amendment"
@@ -644,4 +647,57 @@ func TestAccountSetHelperMethods(t *testing.T) {
 			t.Errorf("expected TypeAccountSet, got %v", as.TxType())
 		}
 	})
+}
+
+// Reference: rippled AccountSet.cpp:150 (weak Ed25519 MessageKey, fixCleanup3_5_0).
+func TestAccountSetWeakEd25519MessageKey(t *testing.T) {
+	const weak = "ED0000000000000000000000000000000000000000000000000000000000000080"
+	longDomain := strings.Repeat("61", MaxDomainLength+1)
+	tests := []struct {
+		name       string
+		messageKey string
+		domain     *string
+		minter     bool
+		before     ter.Result
+		cleanup    ter.Result
+	}{
+		{name: "weak", messageKey: weak, before: ter.TesSUCCESS, cleanup: ter.TemMALFORMED},
+		{name: "regular", messageKey: "ED9434799226374926EDA3B54B1B461B4ABF7237962EAE18528FEA67595397FA32", before: ter.TesSUCCESS, cleanup: ter.TesSUCCESS},
+		{name: "not a key", messageKey: "04" + strings.Repeat("11", 32), before: ter.TelBAD_PUBLIC_KEY, cleanup: ter.TelBAD_PUBLIC_KEY},
+		{name: "empty", messageKey: "", before: ter.TesSUCCESS, cleanup: ter.TesSUCCESS},
+		{name: "weak beats long domain", messageKey: weak, domain: &longDomain, before: ter.TelBAD_DOMAIN, cleanup: ter.TemMALFORMED},
+		{name: "weak beats minter pairing", messageKey: weak, minter: true, before: ter.TemMALFORMED, cleanup: ter.TemMALFORMED},
+		{name: "minter pairing", minter: true, before: ter.TemMALFORMED, cleanup: ter.TemMALFORMED},
+	}
+	for _, cleanup := range []bool{false, true} {
+		rules := amendment.AllSupportedRules()
+		if !cleanup {
+			rules = amendment.NewRulesBuilder().FromPreset(amendment.PresetAllSupported).Disable(amendment.FeatureFixCleanup3_5_0).Build()
+		}
+		for _, test := range tests {
+			t.Run(fmt.Sprintf("cleanup=%t/%s", cleanup, test.name), func(t *testing.T) {
+				a := NewAccountSet("rAlice")
+				a.MessageKey = &test.messageKey
+				a.Domain = test.domain
+				if test.minter {
+					a.SetFlag = ptrUint32AccountSet(AccountSetFlagAuthorizedNFTokenMinter)
+				}
+				want := test.before
+				if cleanup {
+					want = test.cleanup
+				}
+				err := a.PreflightWithRules(rules)
+				if want == ter.TesSUCCESS {
+					if err != nil {
+						t.Fatalf("PreflightWithRules = %v, want success", err)
+					}
+					return
+				}
+				var re *ter.ResultError
+				if !errors.As(err, &re) || re.Code != want {
+					t.Fatalf("PreflightWithRules = %v, want %v", err, want)
+				}
+			})
+		}
+	}
 }

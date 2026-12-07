@@ -1,6 +1,7 @@
 package xchain
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/amendment"
@@ -207,4 +208,60 @@ func TestAccountCreateAttestationFinalizeFatalResult(t *testing.T) {
 	assert.Equal(t, ter.TecINVARIANT_FAILED, finalizeResult{
 		main: ter.TecXCHAIN_PAYMENT_FAILED, reward: ter.TecINVARIANT_FAILED, remove: ter.TesSUCCESS,
 	}.accountCreateAttestationFatalResult())
+}
+
+// Reference: rippled XChainBridge.cpp:1194 (weak Ed25519 attestation key, fixCleanup3_5_0).
+func TestXChainAttestationWeakEd25519Key(t *testing.T) {
+	const (
+		lockingDoor = "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"
+		issuingDoor = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+		weakKey     = "ED26E8958FC2B227B045C3F489F2EF98F0D5DFAC05D3C63339B13802886D53FC85"
+	)
+	bridge := XChainBridge{
+		LockingChainDoor: lockingDoor, LockingChainIssue: tx.Asset{Currency: "XRP"},
+		IssuingChainDoor: issuingDoor, IssuingChainIssue: tx.Asset{Currency: "XRP"},
+	}
+	attestations := []struct {
+		name string
+		tx   interface {
+			PreflightWithRules(*amendment.Rules) error
+		}
+	}{
+		{name: "claim", tx: &XChainAddClaimAttestation{
+			BaseTx:                   *tx.NewBaseTx(tx.TypeXChainAddClaimAttestation, lockingDoor),
+			XChainBridge:             bridge,
+			XChainClaimID:            1,
+			OtherChainSource:         issuingDoor,
+			Amount:                   tx.NewXRPAmount(1000),
+			AttestationRewardAccount: issuingDoor,
+			AttestationSignerAccount: issuingDoor,
+			PublicKey:                weakKey,
+			Signature:                "00",
+		}},
+		{name: "account create", tx: &XChainAddAccountCreateAttestation{
+			BaseTx:                   *tx.NewBaseTx(tx.TypeXChainAddAccountCreateAttest, lockingDoor),
+			XChainBridge:             bridge,
+			OtherChainSource:         issuingDoor,
+			Destination:              lockingDoor,
+			Amount:                   tx.NewXRPAmount(1000),
+			SignatureReward:          tx.NewXRPAmount(10),
+			AttestationRewardAccount: issuingDoor,
+			AttestationSignerAccount: issuingDoor,
+			PublicKey:                weakKey,
+			Signature:                "00",
+		}},
+	}
+	for _, cleanup := range []bool{false, true} {
+		rules := amendment.AllSupportedRules()
+		want := "temMALFORMED"
+		if !cleanup {
+			rules = amendment.NewRulesBuilder().FromPreset(amendment.PresetAllSupported).Disable(amendment.FeatureFixCleanup3_5_0).Build()
+			want = "temXCHAIN_BAD_PROOF"
+		}
+		for _, test := range attestations {
+			t.Run(fmt.Sprintf("cleanup=%t/%s", cleanup, test.name), func(t *testing.T) {
+				require.ErrorContains(t, test.tx.PreflightWithRules(rules), want)
+			})
+		}
+	}
 }
