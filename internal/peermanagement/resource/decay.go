@@ -18,11 +18,6 @@ type DecayingBalance struct {
 	sample decayingSample
 }
 
-// NewDecayingBalance creates a balance anchored at now.
-func NewDecayingBalance(now time.Time) DecayingBalance {
-	return DecayingBalance{sample: newDecayingSample(now, DecayWindowSeconds)}
-}
-
 func (d *DecayingBalance) ensure(now time.Time) {
 	if d.sample.when.IsZero() {
 		d.sample = newDecayingSample(now, DecayWindowSeconds)

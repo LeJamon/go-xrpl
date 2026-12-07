@@ -47,12 +47,6 @@ func relayedReplyReserve() int64 {
 	return int64(resource.ReplyBytesFee(softMaxRelayedReplyBytes).Cost() / resource.DecayWindowSeconds)
 }
 
-func (p *Peer) ensureRelayedStateLocked() {
-	if p.relayedLedgerRequests == nil {
-		p.relayedLedgerRequests = make(map[relayedLedgerRequest]relayedLedgerRequestState)
-	}
-}
-
 func (p *Peer) hasRelayedBalanceRoomLocked(requester PeerID, now time.Time) bool {
 	p.dropForgottenRelayedRequestsLocked(now)
 	balance := p.relayedBalance.Value(now)
@@ -80,7 +74,6 @@ func (p *Peer) hasRelayedRequestRoom(requester PeerID) bool {
 	p.relayMu.Lock()
 	defer p.relayMu.Unlock()
 	now := time.Now()
-	p.ensureRelayedStateLocked()
 	return p.hasRelayedBalanceRoomLocked(requester, now)
 }
 
@@ -98,15 +91,14 @@ func (p *Peer) AddRelayedRequest(
 	p.relayMu.Lock()
 	defer p.relayMu.Unlock()
 	now := time.Now()
-	p.ensureRelayedStateLocked()
 	if !p.hasRelayedBalanceRoomLocked(requester, now) {
 		return false
 	}
 	request := relayedLedgerRequest{requester: requester, ledgerHash: ledgerHash, infoType: infoType}
-	state := p.relayedLedgerRequests[request]
-	if state.count == ^uint32(0) {
-		return false
+	if p.relayedLedgerRequests == nil {
+		p.relayedLedgerRequests = make(map[relayedLedgerRequest]relayedLedgerRequestState)
 	}
+	state := p.relayedLedgerRequests[request]
 	state.count++
 	state.expires = now.Add(30 * time.Second)
 	state.forgotten = state.expires.Add(30 * time.Second)
@@ -147,7 +139,6 @@ func (p *Peer) TakeRelayedRequest(
 	p.relayMu.Lock()
 	defer p.relayMu.Unlock()
 	now := time.Now()
-	p.ensureRelayedStateLocked()
 	p.dropForgottenRelayedRequestsLocked(now)
 	request := relayedLedgerRequest{requester: requester, ledgerHash: ledgerHash, infoType: infoType}
 	state, exists := p.relayedLedgerRequests[request]
@@ -177,7 +168,6 @@ func (p *Peer) AdmitRelayedRequest(fee resource.Charge) bool {
 	p.relayMu.Lock()
 	defer p.relayMu.Unlock()
 	now := time.Now()
-	p.ensureRelayedStateLocked()
 	if p.servedRelayedBalance.Value(now) >= maxRelayedBalance {
 		return false
 	}
@@ -194,7 +184,6 @@ func (p *Peer) HasRelayedAllowance() bool {
 	p.relayMu.Lock()
 	defer p.relayMu.Unlock()
 	now := time.Now()
-	p.ensureRelayedStateLocked()
 	return p.servedRelayedBalance.Value(now) < maxRelayedBalance
 }
 
@@ -207,7 +196,6 @@ func (p *Peer) RecordServedRelayedReply(fee resource.Charge) {
 	p.relayMu.Lock()
 	defer p.relayMu.Unlock()
 	now := time.Now()
-	p.ensureRelayedStateLocked()
 	p.servedRelayedBalance.Add(int64(fee.Cost()), now)
 }
 

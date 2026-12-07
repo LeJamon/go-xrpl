@@ -10,6 +10,8 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 )
 
+var _ ledgerRelayAccounting = (*OverlaySender)(nil)
+
 type OverlaySender struct {
 	overlay *peermanagement.Overlay
 }
