@@ -2,6 +2,7 @@ package adaptor
 
 import (
 	"context"
+	"errors"
 
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
@@ -77,7 +78,7 @@ func (r *Router) maybeRelayGetLedger(ctx context.Context, from peermanagement.Pe
 		return false
 	}
 	if hasAccounting {
-		if !accounting.AddRelayedRequest(peer, uint64(from), target, req.InfoType, relayedGetLedgerFee(req)) {
+		if !accounting.AddRelayedRequest(peer, uint64(from), target, req.InfoType, relayedGetLedgerFee(len(req.NodeIDs))) {
 			return false
 		}
 	}
@@ -130,7 +131,9 @@ func (r *Router) routeRelayedLedgerData(
 			} else {
 				reason = "late relayed ledger data"
 			}
-			accounting.ChargePeer(uint64(from), fee, reason)
+			if !owner.SelectPeerCharge(fee, reason) {
+				accounting.ChargePeer(uint64(from), fee, reason)
+			}
 			return
 		}
 	}
@@ -139,12 +142,15 @@ func (r *Router) routeRelayedLedgerData(
 		return
 	}
 	if hasAccounting && replyBytes > maxRelayedLedgerReplyBytes {
-		accounting.ChargePeer(
-			uint64(from),
-			resource.ReplyBytesFee(ledgerServeReplyBytes),
-			"TMLedgerData: oversized relayed reply",
-		)
-		return
+		size, err := message.LedgerDataFrameSize(ld)
+		if size > maxRelayedLedgerReplyBytes || errors.Is(err, message.ErrMessageTooLarge) {
+			accounting.ChargePeer(target, resource.ReplyBytesFee(ledgerServeReplyBytes), "TMLedgerData: oversized relayed reply")
+			return
+		}
+		if err != nil {
+			r.serve.IncPeerBadData(uint64(from), "ledger-data-node")
+			return
+		}
 	}
 	out := *ld
 	var err error
@@ -157,17 +163,13 @@ func (r *Router) routeRelayedLedgerData(
 	}
 	out.RequestCookie = 0
 	out.RequestCookieSet = false
-	frame, err := message.EncodeFrame(&out)
+	frame, err := message.EncodeLedgerDataFrame(&out, maxRelayedLedgerReplyBytes)
 	if err != nil {
+		if hasAccounting && errors.Is(err, message.ErrMessageTooLarge) {
+			accounting.ChargePeer(target, resource.ReplyBytesFee(ledgerServeReplyBytes), "TMLedgerData: oversized relayed reply")
+			return
+		}
 		r.logger.Warn("failed to encode relayed ledger_data", "error", err)
-		return
-	}
-	if hasAccounting && len(frame) > maxRelayedLedgerReplyBytes {
-		accounting.ChargePeer(
-			uint64(from),
-			resource.ReplyBytesFee(ledgerServeReplyBytes),
-			"TMLedgerData: oversized relayed reply",
-		)
 		return
 	}
 	if err := r.serve.SendToPeer(target, frame); err != nil {

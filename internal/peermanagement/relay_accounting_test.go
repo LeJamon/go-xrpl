@@ -23,6 +23,18 @@ func TestPeerRelayedLedgerRequestRoomAndReplyAccounting(t *testing.T) {
 	require.True(t, peer.hasRelayedRequestRoom(PeerID(4)))
 }
 
+func TestCancelRelayedRequestPreservesPriorRequest(t *testing.T) {
+	peer := NewPeer(PeerID(9), Endpoint{Host: "127.0.0.1", Port: 51235}, true, nil, nil)
+	const requester PeerID = 4
+	hash := [32]byte{1}
+	for range 2 {
+		require.True(t, peer.AddRelayedRequest(requester, hash, message.LedgerInfoBase, resource.FeeTrivialPeer()))
+	}
+	peer.CancelRelayedRequest(requester, hash, message.LedgerInfoBase)
+	require.Equal(t, RelayedRequestAwaited, peer.TakeRelayedRequest(requester, hash, message.LedgerInfoBase, 64))
+	require.Equal(t, RelayedRequestUnrequested, peer.TakeRelayedRequest(requester, hash, message.LedgerInfoBase, 64))
+}
+
 func TestPeerServedRelayedBalanceGatesRequests(t *testing.T) {
 	peer := NewPeer(PeerID(9), Endpoint{Host: "127.0.0.1", Port: 51235}, true, nil, nil)
 	replyFee := resource.ReplyBytesFee(softMaxRelayedReplyBytes)

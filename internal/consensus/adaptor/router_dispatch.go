@@ -61,6 +61,9 @@ var inboundHandlers = [...]inboundHandler{
 			r.chargeGetLedgerAdmission(msg, reason)
 			return false
 		}
+		if !r.admitRelayedGetLedger(msg.PeerID, msg.GetLedger) {
+			return false
+		}
 		r.submitServeJob(msg)
 		return true
 	},

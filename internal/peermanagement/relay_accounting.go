@@ -99,7 +99,6 @@ func (p *Peer) AddRelayedRequest(
 	defer p.relayMu.Unlock()
 	now := time.Now()
 	p.ensureRelayedStateLocked()
-	p.dropForgottenRelayedRequestsLocked(now)
 	if !p.hasRelayedBalanceRoomLocked(requester, now) {
 		return false
 	}
@@ -124,9 +123,14 @@ func (p *Peer) CancelRelayedRequest(requester PeerID, ledgerHash [32]byte, infoT
 	}
 	p.relayMu.Lock()
 	defer p.relayMu.Unlock()
-	delete(p.relayedLedgerRequests, relayedLedgerRequest{
-		requester: requester, ledgerHash: ledgerHash, infoType: infoType,
-	})
+	request := relayedLedgerRequest{requester: requester, ledgerHash: ledgerHash, infoType: infoType}
+	state := p.relayedLedgerRequests[request]
+	if state.count <= 1 {
+		delete(p.relayedLedgerRequests, request)
+	} else {
+		state.count--
+		p.relayedLedgerRequests[request] = state
+	}
 }
 
 // TakeRelayedRequest consumes a matching reply and adds its serialized size

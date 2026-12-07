@@ -127,12 +127,25 @@ func (r *Router) chargeGetLedgerWorker(msg *peermanagement.InboundMessage, fee r
 	}
 }
 
-func relayedGetLedgerFee(req *message.GetLedger) resource.Charge {
+func relayedGetLedgerFee(listed int) resource.Charge {
+	return resource.FeeTrivialPeer().Times(25 + listed/256)
+}
+
+func (r *Router) admitRelayedGetLedger(from peermanagement.PeerID, req *message.GetLedger) bool {
+	accounting, ok := r.serve.(ledgerRelayAccounting)
+	if !req.HasRequestCookie() || !ok {
+		return true
+	}
 	listed := 0
-	if req != nil && req.InfoType != message.LedgerInfoBase {
+	if req.InfoType != message.LedgerInfoBase {
 		listed = min(len(req.NodeIDs), txSetSoftMaxReplyNodes)
 	}
-	return resource.FeeTrivialPeer().Times(25 + listed/256)
+	fee := relayedGetLedgerFee(listed)
+	if !accounting.AdmitRelayedRequest(uint64(from), fee) {
+		return false
+	}
+	accounting.ChargePeer(uint64(from), fee, "TMGetLedger: relayed request minimum")
+	return true
 }
 
 func (r *Router) handleGetLedger(ctx context.Context, msg *peermanagement.InboundMessage) {
@@ -164,22 +177,8 @@ func (r *Router) handleGetLedger(ctx context.Context, msg *peermanagement.Inboun
 		}
 	}
 
-	if req.HasRequestCookie() {
-		if accounting, ok := r.serve.(ledgerRelayAccounting); ok {
-			fee := relayedGetLedgerFee(req)
-			if !accounting.AdmitRelayedRequest(uint64(msg.PeerID), fee) {
-				r.logger.Debug("get_ledger relayed request over allowance", "peer", msg.PeerID)
-				return
-			}
-			// The worker is synchronous after admission in this router. Keep the
-			// second allowance check to match rippled's queued-worker gate.
-			if !accounting.HasRelayedAllowance(uint64(msg.PeerID)) {
-				return
-			}
-			if !msg.SelectPeerCharge(fee, "TMGetLedger: relayed request minimum") {
-				accounting.ChargePeer(uint64(msg.PeerID), fee, "TMGetLedger: relayed request minimum")
-			}
-		}
+	if accounting, ok := r.serve.(ledgerRelayAccounting); ok && req.HasRequestCookie() && !accounting.HasRelayedAllowance(uint64(msg.PeerID)) {
+		return
 	}
 
 	if req.InfoType != message.LedgerInfoBase {
