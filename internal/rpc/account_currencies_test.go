@@ -95,6 +95,12 @@ func TestAccountCurrenciesBadInput(t *testing.T) {
 		setupMock     func()
 	}{
 		{
+			name:          "missing account before invalid limit",
+			params:        map[string]any{"limit": 0},
+			expectedError: "Missing field 'account'.",
+			expectedCode:  rpcerrors.RpcINVALID_PARAMS,
+		},
+		{
 			// missing account field
 			name:          "Missing account field - empty params",
 			params:        map[string]any{},

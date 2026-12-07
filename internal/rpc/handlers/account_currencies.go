@@ -25,11 +25,6 @@ func (m *AccountCurrenciesMethod) Handle(ctx *types.RpcContext, params json.RawM
 	if selErr != nil {
 		return nil, selErr
 	}
-	limit, limitErr := readLimitField(params, limitAccountCurrencies, ctx.Role.IsUnlimited())
-	if limitErr != nil {
-		return nil, limitErr
-	}
-
 	account := ""
 	if accountRaw, ok := rawFields["account"]; ok {
 		var valid bool
@@ -46,6 +41,11 @@ func (m *AccountCurrenciesMethod) Handle(ctx *types.RpcContext, params json.RawM
 	} else {
 		return nil, rpcerrors.RpcErrorMissingField("account")
 	}
+	limit, limitErr := readLimitField(params, limitAccountCurrencies, ctx.Role.IsUnlimited())
+	if limitErr != nil {
+		return nil, limitErr
+	}
+
 	marker, markerErr := markerString(rawFields["marker"])
 	if markerErr != nil {
 		return nil, markerErr
