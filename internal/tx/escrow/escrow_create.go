@@ -310,11 +310,7 @@ func escrowCreateNonXRPPreflight(rules *amendment.Rules, amount tx.Amount) error
 		if amount.IsZero() || amount.IsNegative() {
 			return ter.Errorf(ter.TemBAD_AMOUNT, "Amount must be positive")
 		}
-		if raw, ok := amount.RawMPTValue(); ok {
-			if raw.Magnitude > protocol.MaxMPTokenAmount {
-				return ter.Errorf(ter.TemBAD_AMOUNT, "MPT amount exceeds maximum")
-			}
-		} else if value, ok := amount.MPTRaw(); !ok || value < 0 || uint64(value) > protocol.MaxMPTokenAmount {
+		if raw, ok := amount.RawMPTValue(); ok && raw.Magnitude > protocol.MaxMPTokenAmount {
 			return ter.Errorf(ter.TemBAD_AMOUNT, "MPT amount exceeds maximum")
 		}
 		return nil
