@@ -328,6 +328,7 @@ func buildSubscribeAckSampled(ledgerInfoProvider types.LedgerInfoProvider, ctx *
 					}
 					result["reserve_base"] = info.ReserveBase
 					result["reserve_inc"] = info.ReserveInc
+					info.SmartEscrowFields.AddTo(result)
 					result["network_id"] = info.NetworkID
 				}
 				if info.ValidatedLedgersPresent {

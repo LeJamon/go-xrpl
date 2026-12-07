@@ -2400,8 +2400,10 @@ func (s *Service) GetServerInfo() ServerInfo {
 		info.ValidatedLedgerHash = s.validatedLedger.Hash()
 		info.ValidatedLedgerCloseTime = protocol.RippleSeconds(s.validatedLedger.CloseTime())
 		info.SelectedLedgerFees = s.validatedLedger.Fees()
+		info.SelectedLedgerSmartEscrow = s.validatedLedger.SmartEscrowFees()
 	} else if s.closedLedger != nil {
 		info.SelectedLedgerFees = s.closedLedger.Fees()
+		info.SelectedLedgerSmartEscrow = s.closedLedger.SmartEscrowFees()
 	}
 
 	serverStateFunc := s.serverStateFunc
@@ -2440,14 +2442,15 @@ type ServerInfo struct {
 	ValidatedLedgerCloseTime int64 // Ripple-epoch seconds
 	// SelectedLedgerFees belongs to the validated ledger, or the closed-ledger
 	// fallback when no ledger is validated.
-	SelectedLedgerFees drops.Fees
-	CompleteLedgers    string
-	HavePublished      bool
-	PublishedLedgerSeq uint32
-	HaveValidatedRange bool
-	ValidatedRangeMin  uint32
-	ValidatedRangeMax  uint32
-	NetworkID          uint32
+	SelectedLedgerFees        drops.Fees
+	SelectedLedgerSmartEscrow *drops.SmartEscrowFees
+	CompleteLedgers           string
+	HavePublished             bool
+	PublishedLedgerSeq        uint32
+	HaveValidatedRange        bool
+	ValidatedRangeMin         uint32
+	ValidatedRangeMax         uint32
+	NetworkID                 uint32
 	// PersistFailures counts validated-ledger persists failed since the last
 	// success; LastFailedPersist is the most recent failed sequence.
 	PersistFailures   uint32

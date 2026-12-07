@@ -40,17 +40,18 @@ func testNodePublicKey() string {
 // mockLedgerServiceServerInfo extends mockLedgerService with server_info-specific behavior
 type mockLedgerServiceServerInfo struct {
 	*mockLedgerService
-	serverState      string
-	buildVersion     string
-	peers            int
-	loadFactor       float64
-	ioLatencyMs      int
-	validationQuorum int
-	baseFee          uint64
-	reserveBase      uint64
-	reserveIncrement uint64
-	haveSelectedFees bool
-	selectedFees     drops.Fees
+	serverState         string
+	buildVersion        string
+	peers               int
+	loadFactor          float64
+	ioLatencyMs         int
+	validationQuorum    int
+	baseFee             uint64
+	reserveBase         uint64
+	reserveIncrement    uint64
+	haveSelectedFees    bool
+	selectedFees        drops.Fees
+	selectedSmartEscrow *drops.SmartEscrowFees
 }
 
 func newMockLedgerServiceServerInfo() *mockLedgerServiceServerInfo {
@@ -82,22 +83,23 @@ func (m *mockLedgerServiceServerInfo) GetServerInfo() types.LedgerServerInfo {
 		selectedFees = m.selectedFees
 	}
 	return types.LedgerServerInfo{
-		Standalone:               m.standalone,
-		ServerState:              m.serverState,
-		NeedsNetworkLedger:       m.serverInfo.NeedsNetworkLedger,
-		OpenLedgerSeq:            m.currentLedgerIndex,
-		ClosedLedgerSeq:          m.closedLedgerIndex,
-		ClosedLedgerCloseTime:    m.serverInfo.ClosedLedgerCloseTime,
-		HaveValidated:            m.validatedLedgerIndex > 0,
-		ValidatedLedgerSeq:       m.validatedLedgerIndex,
-		ValidatedLedgerHash:      m.serverInfo.ValidatedLedgerHash,
-		ValidatedLedgerCloseTime: m.serverInfo.ValidatedLedgerCloseTime,
-		SelectedLedgerFees:       selectedFees,
-		CompleteLedgers:          m.serverInfo.CompleteLedgers,
-		HavePublished:            m.serverInfo.HavePublished,
-		PublishedLedgerSeq:       m.serverInfo.PublishedLedgerSeq,
-		PersistFailures:          m.serverInfo.PersistFailures,
-		LastFailedPersist:        m.serverInfo.LastFailedPersist,
+		Standalone:                m.standalone,
+		ServerState:               m.serverState,
+		NeedsNetworkLedger:        m.serverInfo.NeedsNetworkLedger,
+		OpenLedgerSeq:             m.currentLedgerIndex,
+		ClosedLedgerSeq:           m.closedLedgerIndex,
+		ClosedLedgerCloseTime:     m.serverInfo.ClosedLedgerCloseTime,
+		HaveValidated:             m.validatedLedgerIndex > 0,
+		ValidatedLedgerSeq:        m.validatedLedgerIndex,
+		ValidatedLedgerHash:       m.serverInfo.ValidatedLedgerHash,
+		ValidatedLedgerCloseTime:  m.serverInfo.ValidatedLedgerCloseTime,
+		SelectedLedgerFees:        selectedFees,
+		SelectedLedgerSmartEscrow: m.selectedSmartEscrow,
+		CompleteLedgers:           m.serverInfo.CompleteLedgers,
+		HavePublished:             m.serverInfo.HavePublished,
+		PublishedLedgerSeq:        m.serverInfo.PublishedLedgerSeq,
+		PersistFailures:           m.serverInfo.PersistFailures,
+		LastFailedPersist:         m.serverInfo.LastFailedPersist,
 	}
 }
 
@@ -1183,6 +1185,7 @@ func TestServerInfoFeesUseValidatedLedgerSchedule(t *testing.T) {
 	mock.reserveIncrement = 903
 	mock.haveSelectedFees = true
 	mock.selectedFees = drops.Fees{Base: 11, Reserve: 22, Increment: 33}
+	mock.selectedSmartEscrow = &drops.SmartEscrowFees{BytecodeSizeLimit: 432, GasPrice: 7}
 	mock.validatedLedgerIndex = 8
 	mock.closedLedgerIndex = 9
 	services := servicesForServerInfo(mock)
@@ -1201,6 +1204,11 @@ func TestServerInfoFeesUseValidatedLedgerSchedule(t *testing.T) {
 	assert.Equal(t, int32(11), machine["base_fee"])
 	assert.Equal(t, int32(22), machine["reserve_base"])
 	assert.Equal(t, int32(33), machine["reserve_inc"])
+	for _, ledger := range []map[string]any{human, machine} {
+		assert.Equal(t, uint32(0), ledger["gas_limit"])
+		assert.Equal(t, uint32(432), ledger["bytecode_size_limit"])
+		assert.Equal(t, uint32(7), ledger["gas_price"])
+	}
 }
 
 func TestServerInfoSelectedFeeJSONBounds(t *testing.T) {

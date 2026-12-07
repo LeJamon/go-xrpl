@@ -173,6 +173,17 @@ func (l *Ledger) Fees() drops.Fees {
 	return l.fees
 }
 
+// SmartEscrowFees returns the active gas schedule for this ledger.
+func (l *Ledger) SmartEscrowFees() *drops.SmartEscrowFees {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.rules == nil || !l.rules.Enabled(amendment.FeatureSmartEscrow) {
+		return nil
+	}
+	fees := l.fees.EffectiveSmartEscrowFees()
+	return &fees
+}
+
 // FeesContext verifies the fee entry is readable and returns the effective
 // schedule. An open ledger inherits that schedule even if SetFee has run.
 func (l *Ledger) FeesContext(ctx context.Context) (drops.Fees, error) {

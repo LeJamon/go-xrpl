@@ -1229,10 +1229,11 @@ type LedgerServerInfo struct {
 	ValidatedLedgerCloseTime int64 // Ripple-epoch seconds; 0 when unknown.
 	// SelectedLedgerFees was captured from the ledger selected for the
 	// validated_ledger/closed_ledger response.
-	SelectedLedgerFees drops.Fees
-	CompleteLedgers    string
-	HavePublished      bool
-	PublishedLedgerSeq uint32
+	SelectedLedgerFees        drops.Fees
+	SelectedLedgerSmartEscrow *drops.SmartEscrowFees
+	CompleteLedgers           string
+	HavePublished             bool
+	PublishedLedgerSeq        uint32
 	// HaveValidatedRange is true when the complete validated lookup range is
 	// available. Its maximum excludes ledgers with pending persistence.
 	HaveValidatedRange bool

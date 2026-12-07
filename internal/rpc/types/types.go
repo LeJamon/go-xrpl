@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
+	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 )
 
@@ -675,6 +676,33 @@ type LedgerInfoProvider interface {
 	GetCurrentLedgerInfo() *LedgerSubscribeInfo
 }
 
+type SmartEscrowFields struct {
+	GasLimit          *uint32 `json:"gas_limit,omitempty"`
+	BytecodeSizeLimit *uint32 `json:"bytecode_size_limit,omitempty"`
+	GasPrice          *uint32 `json:"gas_price,omitempty"`
+}
+
+func LedgerSmartEscrowFields(fees *drops.SmartEscrowFees) SmartEscrowFields {
+	if fees == nil {
+		return SmartEscrowFields{}
+	}
+	return SmartEscrowFields{
+		GasLimit: &fees.GasLimit, BytecodeSizeLimit: &fees.BytecodeSizeLimit, GasPrice: &fees.GasPrice,
+	}
+}
+
+func (f SmartEscrowFields) AddTo(result map[string]any) {
+	if f.GasLimit != nil {
+		result["gas_limit"] = *f.GasLimit
+	}
+	if f.BytecodeSizeLimit != nil {
+		result["bytecode_size_limit"] = *f.BytecodeSizeLimit
+	}
+	if f.GasPrice != nil {
+		result["gas_price"] = *f.GasPrice
+	}
+}
+
 // LedgerSubscribeInfo contains ledger info returned in the subscribe
 // response for the `ledger` stream. Field set mirrors rippled's
 // subLedger ack (NetworkOPs::subLedger): fee_ref is emitted only when
@@ -683,6 +711,7 @@ type LedgerInfoProvider interface {
 // The per-ledger streamed event uses LedgerCloseEvent and carries
 // additional fields (txn_count, etc.).
 type LedgerSubscribeInfo struct {
+	SmartEscrowFields
 	// LedgerAvailable is false while the server has no validated ledger. In
 	// that state subLedger still emits validated_ledgers when its independent
 	// operating-mode gate allows it, but must omit all fields derived from a

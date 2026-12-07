@@ -680,7 +680,20 @@ func publishesValidatedLedgers(state string) bool {
 	}
 }
 
+func TestSubLedgerSmartEscrowFields(t *testing.T) {
+	limit, size, price := uint32(0), uint32(500), uint32(20)
+	ws, _ := newRPCSubTestServerWithProvider(t, stubLedgerInfoProvider{
+		ledgerAvailable: true,
+		smartEscrow:     types.SmartEscrowFields{GasLimit: &limit, BytecodeSizeLimit: &size, GasPrice: &price},
+	})
+	ack := testSubscribeAck(ws, &types.RpcContext{}, types.SubscriptionRequest{Streams: []types.SubscriptionType{types.SubLedger}})
+	assert.Equal(t, limit, ack["gas_limit"])
+	assert.Equal(t, size, ack["bytecode_size_limit"])
+	assert.Equal(t, price, ack["gas_price"])
+}
+
 type stubLedgerInfoProvider struct {
+	smartEscrow             types.SmartEscrowFields
 	ledgerAvailable         bool
 	xrpFees                 bool
 	validatedLedgers        string
@@ -690,6 +703,7 @@ type stubLedgerInfoProvider struct {
 
 func (s stubLedgerInfoProvider) GetCurrentLedgerInfo() *types.LedgerSubscribeInfo {
 	return &types.LedgerSubscribeInfo{
+		SmartEscrowFields:       s.smartEscrow,
 		LedgerAvailable:         s.ledgerAvailable,
 		LedgerIndex:             42,
 		LedgerHash:              "ABCD",
