@@ -37,6 +37,11 @@ func TestGetLedgerAdmissionRejectsInvalidRequestsBeforeQueue(t *testing.T) {
 			reason: "get-ledger-invalid-nodeids",
 		},
 		{
+			name:   "base request with node list",
+			req:    &message.GetLedger{InfoType: message.LedgerInfoBase, LedgerHash: bytes.Repeat([]byte{1}, 32), NodeIDs: [][]byte{rootNodeID()}},
+			reason: "get-ledger-invalid-nodeids",
+		},
+		{
 			name:   "missing locator",
 			req:    &message.GetLedger{InfoType: message.LedgerInfoBase},
 			reason: "get-ledger-invalid-request",
@@ -309,8 +314,14 @@ func TestGetLedgerAdmissionProductionIngress(t *testing.T) {
 	require.Zero(t, duplicates)
 	require.Equal(t, 1, trivial)
 
-	send(message.LedgerInfoBase, 12_289)
+	badBefore := len(recorder.badDataCalls())
 	send(message.LedgerInfoBase, 12_288)
+	receiveRejected()
+	bad := recorder.badDataCalls()
+	require.Len(t, bad, badBefore+1)
+	require.Equal(t, "get-ledger-invalid-nodeids", bad[len(bad)-1].reason)
+	zeroCookie = uint64(0)
+	sendWithCookie(message.LedgerInfoBase, 12_288, &zeroCookie)
 	base := receive(message.LedgerInfoBase, 12_288)
 	r.handleGetLedger(context.Background(), base)
 	r.cancelPeerServes(base.PeerID)
@@ -320,7 +331,6 @@ func TestGetLedgerAdmissionProductionIngress(t *testing.T) {
 	require.Equal(t, message.LedgerInfoBase, reply.InfoType)
 	require.Equal(t, hash[:], reply.LedgerHash)
 	require.NotEmpty(t, reply.Nodes)
-	require.Empty(t, recorder.badDataCalls())
 }
 
 func pendingLedgerServeJobs(r *Router) int {

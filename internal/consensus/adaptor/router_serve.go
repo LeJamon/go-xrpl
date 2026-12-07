@@ -101,6 +101,9 @@ func (r *Router) validateGetLedgerRequest(req *message.GetLedger) string {
 	if req.HasLedgerSeq() && r.invalidFutureLedgerSequence(req.LedgerSeq) {
 		return "get-ledger-invalid-sequence"
 	}
+	if req.InfoType == message.LedgerInfoBase && len(req.NodeIDs) > 0 && !req.HasRequestCookie() {
+		return "get-ledger-invalid-nodeids"
+	}
 	if req.InfoType != message.LedgerInfoBase {
 		if len(req.NodeIDs) == 0 || len(req.NodeIDs) > txSetHardMaxReplyNodes {
 			return "get-ledger-invalid-nodeids"
