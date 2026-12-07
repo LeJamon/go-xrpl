@@ -944,14 +944,7 @@ func CalculateBaseFee(transaction txcore.Transaction, view txcore.ReadOnlyLedger
 		}
 		return calculator.CalculateMinimumFee(view, config), nil
 	}
-	switch transaction.TxType() {
-	case txcore.TypeConfidentialMPTConvert,
-		txcore.TypeConfidentialMPTMergeInbox,
-		txcore.TypeConfidentialMPTConvertBack,
-		txcore.TypeConfidentialMPTSend,
-		txcore.TypeConfidentialMPTClawback,
-		txcore.TypeConfidentialMPTMirrorUpdate,
-		txcore.TypeConfidentialMPTHolderKeyUpdate:
+	if transaction.TxType().IsConfidentialMPT() {
 		return calculateConfidentialBaseFee(transaction, config)
 	}
 	if calculator, ok := transaction.(txcore.CustomBaseFeeCalculator); ok {

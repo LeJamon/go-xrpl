@@ -347,7 +347,7 @@ func checkValidMPTBalanceChanges(
 	if result != TesSUCCESS && !fix340 {
 		return nil
 	}
-	if isConfidentialMPTTransaction(tx.TxType()) {
+	if tx.TxType().IsConfidentialMPT() {
 		return nil
 	}
 

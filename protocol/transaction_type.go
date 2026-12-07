@@ -221,6 +221,18 @@ func (t TxType) IsPseudoTransaction() bool {
 	return t == TxTypeAmendment || t == TxTypeFee || t == TxTypeUNLModify
 }
 
+// IsConfidentialMPT reports whether the transaction uses confidential MPT fees and invariants.
+func (t TxType) IsConfidentialMPT() bool {
+	switch t {
+	case TxTypeConfidentialMPTConvert, TxTypeConfidentialMPTMergeInbox, TxTypeConfidentialMPTConvertBack,
+		TxTypeConfidentialMPTSend, TxTypeConfidentialMPTClawback, TxTypeConfidentialMPTMirrorUpdate,
+		TxTypeConfidentialMPTHolderKeyUpdate:
+		return true
+	default:
+		return false
+	}
+}
+
 // IsDeprecated reports whether this transaction type is deprecated.
 func (t TxType) IsDeprecated() bool {
 	return t == TxTypeNickNameSet || t == TxTypeContract || t == TxTypeSpinalTap || t == TxTypeHookSet

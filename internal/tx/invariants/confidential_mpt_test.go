@@ -8,6 +8,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 type confidentialMPTView struct {
@@ -69,6 +70,19 @@ func TestValidConfidentialMPTokenConservation(t *testing.T) {
 	changes[0].After = afterIssuance
 	if violation := checkValidConfidentialMPToken(stubTx{txType: TypeConfidentialMPTConvert}, TesSUCCESS, changes, stubView{}, nil); violation == nil {
 		t.Fatal("unbalanced Convert passed")
+	}
+
+	changes[0].After = beforeIssuance
+	for _, kind := range []TxType{protocol.TxTypeConfidentialMPTMirrorUpdate, protocol.TxTypeConfidentialMPTHolderKeyUpdate} {
+		t.Run(kind.String(), func(t *testing.T) {
+			tx := stubTx{txType: kind}
+			if violation := checkValidMPTBalanceChanges(tx, TesSUCCESS, changes, stubView{}, nil); violation != nil {
+				t.Fatalf("ordinary MPT invariant ran for %v: %v", kind, violation)
+			}
+			if violation := checkValidConfidentialMPToken(tx, TesSUCCESS, changes, stubView{}, nil); violation == nil {
+				t.Fatal("confidential MPT invariant allowed a public balance change")
+			}
+		})
 	}
 }
 
