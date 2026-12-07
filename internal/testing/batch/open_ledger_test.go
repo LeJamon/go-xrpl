@@ -130,8 +130,11 @@ func TestTickets(t *testing.T) {
 func TestTicketsOpenLedger(t *testing.T) {
 	// Reference: rippled Batch_test.cpp testTicketsOpenLedger()
 
-	t.Run("before batch txn with same ticket", func(t *testing.T) {
+	beforeBatch := func(t *testing.T, cleanup bool) {
 		env := newBatchEnv(t)
+		if !cleanup {
+			env.DisableFeature("fixCleanup3_5_0")
+		}
 		env.EnableOpenLedgerReplay()
 
 		alice := jtx.NewAccount("alice")
@@ -160,10 +163,22 @@ func TestTicketsOpenLedger(t *testing.T) {
 			AddInnerTx(MakeInnerPaymentXRP(alice, bob, 2, aliceSeq)).
 			MustBuild()
 		batchResult := env.Submit(batch)
-		jtx.RequireTxFail(t, batchResult, "tefNO_TICKET")
+		if cleanup {
+			jtx.RequireTxFail(t, batchResult, "tefNO_TICKET")
+			env.Close()
+			require.Equal(t, uint32(1), env.LastClosedLedger().TxCount())
+			require.Equal(t, aliceSeq, env.Seq(alice))
+		} else {
+			jtx.RequireTxSuccess(t, batchResult)
+			env.Close()
+			requireBatchLedgerData(t, env, batch, batchResult, ter.TesSUCCESS, ter.TesSUCCESS)
+			require.Equal(t, aliceSeq+1, env.Seq(alice))
+		}
 		env.Close()
-		require.Equal(t, aliceSeq, env.Seq(alice))
-	})
+		require.Zero(t, env.LastClosedLedger().TxCount())
+	}
+	t.Run("before batch with cleanup", func(t *testing.T) { beforeBatch(t, true) })
+	t.Run("before batch without cleanup", func(t *testing.T) { beforeBatch(t, false) })
 
 	t.Run("after batch txn with same ticket", func(t *testing.T) {
 		// Reference: rippled testTicketsOpenLedger() "After Batch Txn w/ same ticket"
