@@ -57,6 +57,142 @@ FINAL_OUTCOME_FILES = {
     "PermissionedDomainSet-ticket-second-prefxCleanup3_1_3":
         "permissioned-domain-ticket-second-prefx.fixture.json",
 }
+FINAL_OUTCOME_PROFILES = {
+    "AMMCreate-amm-create-two-iou-directory-boundary": "c1-l1-b1-f1",
+    "AMMDeposit-amm-deposit-freeze-before-auth": "c1-l1-b1-f1",
+    "AMMWithdraw-amm-withdraw-canonical-asset-precedence": "c1-l1-b1-f1",
+    "AMMWithdraw-amm-withdraw-reversed-owner-directory-boundary": "c1-l1-b1-f1",
+    "Batch-batch-inner-loanset-counterparty": "c1-l1-b1-f1",
+    "LoanBrokerCoverWithdraw-audit-cover-withdraw-legacy-deep-freeze": "c0-l0-b1-f1",
+    "PermissionedDomainSet-ticket-pre-fixCleanup3_1_3": "c0-l0-b0-f0",
+    "PermissionedDomainSet-ticket-second-prefxCleanup3_1_3": "c0-l0-b0-f0",
+}
+STRICT_CASE_GROUPS = (
+    (
+        (
+            "c0-l0-b0-f0",
+            "c0-l0-b0-f1",
+            "c0-l1-b0-f0",
+            "c0-l1-b0-f1",
+            "c1-l0-b0-f0",
+            "c1-l0-b0-f1",
+            "c1-l1-b0-f0",
+            "c1-l1-b0-f1",
+        ),
+        (("Payment", "valid"),),
+    ),
+    (
+        ("c0-l0-b1-f0", "c0-l1-b1-f0", "c1-l0-b1-f0", "c1-l1-b1-f0"),
+        (
+            ("Batch", "all-or-nothing-rollback"),
+            ("Batch", "canonical"),
+            ("Batch", "independent-mixed"),
+            ("Batch", "only-one-mixed"),
+            ("Batch", "until-failure"),
+        ),
+    ),
+    (
+        ("c0-l0-b1-f1", "c0-l1-b1-f1", "c1-l0-b1-f1"),
+        (
+            ("AccountSet", "require-destination"),
+            ("Batch", "all-or-nothing-rollback"),
+            ("Batch", "canonical"),
+            ("Batch", "independent-mixed"),
+            ("Batch", "only-one-mixed"),
+            ("Batch", "until-failure"),
+            ("Payment", "valid"),
+            ("TicketCreate", "one-ticket"),
+            ("TrustSet", "gateway-usd-limit"),
+            ("VaultCreate", "xrp-vault-create"),
+        ),
+    ),
+    (
+        ("c1-l1-b1-f1",),
+        (
+            ("AccountSet", "consumed-ticket"),
+            ("AccountSet", "expired-last-ledger"),
+            ("AccountSet", "first-error-fee-before-flags"),
+            ("AccountSet", "future-sequence"),
+            ("AccountSet", "invalid-flags"),
+            ("AccountSet", "low-fee"),
+            ("AccountSet", "master-disabled"),
+            ("AccountSet", "missing-ticket"),
+            ("AccountSet", "multisign-missing-quorum"),
+            ("AccountSet", "multisign-valid-quorum"),
+            ("AccountSet", "negative-fee"),
+            ("AccountSet", "network-id-missing"),
+            ("AccountSet", "network-id-noncanonical"),
+            ("AccountSet", "network-id-wrong"),
+            ("AccountSet", "past-sequence"),
+            ("AccountSet", "persistent-fee-invariant-recovery"),
+            ("AccountSet", "queue-default-network-thresholds"),
+            ("AccountSet", "queue-multi-candidate-eviction-order"),
+            ("AccountSet", "queue-multi-ledger-history"),
+            ("AccountSet", "queued-low-fee"),
+            ("AccountSet", "regular-key"),
+            ("AccountSet", "require-destination"),
+            ("AccountSet", "service-boundary-amendments"),
+            ("AccountSet", "valid-ticket"),
+            ("AccountSet", "wrong-key"),
+            ("AccountSet", "wrong-prior-transaction"),
+            ("Batch", "all-or-nothing-rollback"),
+            ("Batch", "canonical"),
+            ("Batch", "independent-mixed"),
+            ("Batch", "only-one-mixed"),
+            ("Batch", "until-failure"),
+            ("EscrowCancel", "malformed-escrow-cancel-refund"),
+            ("EscrowToken", "MPT_Cancel_Preclaim"),
+            ("EscrowToken", "MPT_Finish_Preclaim"),
+            ("LoanBrokerSet", "closed-ended-vault"),
+            ("NFTokenAcceptOffer", "expired-sell-offer-cleanup"),
+            ("NFTokenAuth", "Authorized_broker_tries_to_bridge_offers_from_unauthorized_buyer."),
+            ("NFTokenAuth", "Seller_tries_to_accept_buy_offer_from_unauth_buyer"),
+            ("NFTokenAuth", "Unauthorized_buyer_tries_to_accept_sell_offer"),
+            ("NFTokenAuth", "Unauthorized_buyer_tries_to_create_buy_offer"),
+            ("OfferCreate", "expired-offer-cleanup"),
+            ("Payment", "delegate-permission-denied"),
+            ("Payment", "delegate-sponsor-fee-payer"),
+            ("Payment", "seed2016-payment-0-valid-base-fee"),
+            ("Payment", "seed2016-payment-1-insufficient-balance"),
+            ("Payment", "seed2016-payment-2-valid-fee-edge"),
+            ("Payment", "seed2016-payment-3-future-sequence"),
+            ("Payment", "valid"),
+            ("TicketCreate", "insufficient-reserve"),
+            ("TicketCreate", "one-ticket"),
+            ("TrustSet", "gateway-usd-limit"),
+            ("VaultCreate", "xrp-vault-create"),
+        ),
+    ),
+)
+
+
+def strict_fixture_inventory() -> dict[str, dict[str, str]]:
+    inventory = {}
+    for profiles, cases in STRICT_CASE_GROUPS:
+        for profile in profiles:
+            for family, testcase in cases:
+                name = f"{profile}-{family}-{testcase}.json"
+                if name in inventory:
+                    raise RuntimeError(f"duplicate strict fixture case: {name}")
+                inventory[name] = {
+                    "fixture_version": "v4",
+                    "oracle_repository": ORACLE_REPOSITORY,
+                    "oracle_tag": ORACLE_TAG,
+                    "oracle_commit": ORACLE_COMMIT,
+                    "suite": "app/StrictOracleRecorder",
+                    "family": family,
+                    "profile": profile,
+                    "testcase": testcase,
+                }
+    return inventory
+
+
+STRICT_FIXTURE_INVENTORY = strict_fixture_inventory()
+if len(STRICT_FIXTURE_INVENTORY) != STRICT_FIXTURE_COUNT:
+    raise RuntimeError(
+        "strict fixture inventory count does not match the recorder contract: "
+        f"{len(STRICT_FIXTURE_INVENTORY)} != {STRICT_FIXTURE_COUNT}"
+    )
 
 
 def sha256(path: Path) -> str:
@@ -89,6 +225,102 @@ def recorder_source_git_identity(repo: Path) -> dict[str, str]:
         text=True,
     )
     return {"commit": commit, "status": status}
+
+
+def require_clean_recorder_inputs(identity: dict[str, str]) -> None:
+    if identity["status"]:
+        raise SystemExit(
+            "recorder inputs must be committed before --record; "
+            f"git status is not clean:\n{identity['status']}"
+        )
+
+
+def read_fixture(path: Path, label: str) -> dict:
+    if path.is_symlink() or not path.is_file():
+        raise SystemExit(f"{label} must be a regular file: {path.name}")
+    try:
+        fixture = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise SystemExit(f"{label} is not valid JSON: {path.name}: {error}") from error
+    if not isinstance(fixture, dict):
+        raise SystemExit(f"{label} must be a JSON object: {path.name}")
+    return fixture
+
+
+def validate_fixture_identity(
+    path: Path,
+    *,
+    label: str,
+    expected: dict[str, str],
+) -> None:
+    fixture = read_fixture(path, label)
+    identity = {
+        "fixture_version": fixture.get("fixture_version"),
+        "oracle_repository": fixture.get("oracle_repository"),
+        "oracle_tag": fixture.get("oracle_tag"),
+        "oracle_commit": fixture.get("oracle_commit"),
+        "suite": fixture.get("suite"),
+        "testcase": fixture.get("testcase"),
+        "family": fixture.get("family"),
+        "profile": fixture.get("profile"),
+    }
+    for key, value in expected.items():
+        if identity.get(key) != value:
+            raise SystemExit(
+                f"{label} identity mismatch for {path.name}: "
+                f"{key}={identity.get(key)!r}, want {value!r}"
+            )
+
+
+def validate_strict_fixtures(
+    fixtures: dict[str, Path], inventory: dict[str, dict[str, str]]
+) -> None:
+    expected_names = set(inventory)
+    actual_names = set(fixtures)
+    if actual_names != expected_names:
+        missing = sorted(expected_names - actual_names)
+        unexpected = sorted(actual_names - expected_names)
+        raise SystemExit(
+            "recorder strict fixture inventory mismatch; "
+            f"missing={missing}, unexpected={unexpected}"
+        )
+    for name, path in fixtures.items():
+        metadata = inventory[name]
+        validate_fixture_identity(
+            path,
+            label="strict fixture",
+            expected=metadata,
+        )
+
+
+def validate_final_outcomes(outcomes: dict[str, Path]) -> None:
+    expected_names = set(FINAL_OUTCOME_FILES.values())
+    actual_names = set(outcomes)
+    if actual_names != expected_names:
+        missing = sorted(expected_names - actual_names)
+        unexpected = sorted(actual_names - expected_names)
+        if missing and not unexpected:
+            raise SystemExit("recorder did not emit final outcomes: " + ", ".join(missing))
+        raise SystemExit(
+            "recorder final outcome inventory mismatch; "
+            f"missing={missing}, unexpected={unexpected}"
+        )
+    for case, filename in FINAL_OUTCOME_FILES.items():
+        family, testcase = case.split("-", 1)
+        validate_fixture_identity(
+            outcomes[filename],
+            label="final outcome",
+            expected={
+                "fixture_version": "v4",
+                "oracle_repository": ORACLE_REPOSITORY,
+                "oracle_tag": ORACLE_TAG,
+                "oracle_commit": ORACLE_COMMIT,
+                "suite": "app/StrictOracleRecorder",
+                "family": family,
+                "testcase": testcase,
+                "profile": FINAL_OUTCOME_PROFILES[case],
+            },
+        )
 
 
 def run(
@@ -624,8 +856,15 @@ def compile_recorder(
 
 
 def publish_recording(
-    recording: Path, fixture_dir: Path, final_outcomes_dir: Path | None
+    recording: Path,
+    fixture_dir: Path,
+    final_outcomes_dir: Path | None,
+    *,
+    strict_inventory: dict[str, dict[str, str]] | None = None,
+    require_final_outcomes: bool = False,
 ) -> tuple[int, int]:
+    if strict_inventory is None:
+        strict_inventory = STRICT_FIXTURE_INVENTORY
     strict, outcomes = {}, {}
     for path in sorted(recording.glob("*.json")):
         final_name = next(
@@ -649,20 +888,14 @@ def publish_recording(
             raise SystemExit(
                 "recorder emitted final outcomes; rerun with --final-outcomes-dir"
             )
+        if require_final_outcomes:
+            raise SystemExit("recorder did not emit the required final outcomes")
     else:
         if final_outcomes_dir.resolve() in outputs:
             raise SystemExit("--final-outcomes-dir must differ from --fixture-dir")
-        missing = set(FINAL_OUTCOME_FILES.values()) - outcomes.keys()
-        if missing:
-            raise SystemExit(
-                "recorder did not emit final outcomes: " + ", ".join(sorted(missing))
-            )
+        validate_final_outcomes(outcomes)
         outputs[final_outcomes_dir.resolve()] = outcomes
-    if len(strict) != STRICT_FIXTURE_COUNT:
-        raise SystemExit(
-            f"recorder emitted {len(strict)} strict fixtures; "
-            f"expected {STRICT_FIXTURE_COUNT}"
-        )
+    validate_strict_fixtures(strict, strict_inventory)
 
     with ExitStack() as scratch, ExitStack() as rollback:
         for directory in sorted(outputs):
@@ -735,6 +968,10 @@ def main() -> None:
     config = Path(__file__).with_name("strict-corpus-config.json").resolve()
     repository = Path(__file__).resolve().parents[2]
     recorder_git = recorder_source_git_identity(repository)
+    strict_inventory = None
+    if args.record:
+        require_clean_recorder_inputs(recorder_git)
+        strict_inventory = STRICT_FIXTURE_INVENTORY
     if not oracle.is_dir() or not recorder_source.is_file():
         raise SystemExit("exact oracle checkout and recorder source are required")
     oracle_identity = check_oracle(oracle)
@@ -808,7 +1045,11 @@ def main() -> None:
         with record_log.open("w", encoding="utf-8") as stream:
             subprocess.run(command, env=env, check=True, stdout=stream, stderr=subprocess.STDOUT)
         strict_count, final_count = publish_recording(
-            Path(recording), args.fixture_dir, args.final_outcomes_dir
+            Path(recording),
+            args.fixture_dir,
+            args.final_outcomes_dir,
+            strict_inventory=strict_inventory,
+            require_final_outcomes=True,
         )
     print(f"recorded {strict_count} strict fixtures")
     if args.final_outcomes_dir is not None:
