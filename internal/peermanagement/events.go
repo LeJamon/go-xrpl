@@ -194,6 +194,7 @@ type Event struct {
 
 	decodedEndpoints   *message.Endpoints
 	endpointsOversized bool
+	manifestCount      int
 
 	// ManifestFrame carries an oversized manifest payload spooled to disk.
 	ManifestFrame *ManifestFrame

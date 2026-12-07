@@ -54,8 +54,7 @@ type routerOverlay interface {
 }
 
 type manifestQueueTracker interface {
-	AcknowledgeManifest(*peermanagement.InboundMessage)
-	ManifestPeerGone(peermanagement.PeerID) bool
+	DequeueManifest(*peermanagement.InboundMessage) bool
 }
 
 var _ routerOverlay = (*peermanagement.Overlay)(nil)
@@ -873,6 +872,17 @@ func (r *Router) startManifestWorker(ctx context.Context) {
 	r.manifestWorkerDone = make(chan struct{})
 	inbox := r.manifestInbox
 	done := r.manifestWorkerDone
+	tracker, _ := r.overlay.(manifestQueueTracker)
+	process := func(msg *peermanagement.InboundMessage) {
+		if tracker != nil && !tracker.DequeueManifest(msg) {
+			_ = msg.Close()
+			if acknowledger, ok := r.peerSessions.(peerBootstrapAcknowledger); ok {
+				acknowledger.RejectPeerBootstrap(msg.PeerID)
+			}
+			return
+		}
+		r.processManifestJobContext(workerCtx, msg)
+	}
 
 	go func() {
 		defer close(done)
@@ -885,7 +895,7 @@ func (r *Router) startManifestWorker(ctx context.Context) {
 						if !ok {
 							return
 						}
-						r.processManifestJobContext(workerCtx, msg)
+						process(msg)
 					default:
 						return
 					}
@@ -894,7 +904,7 @@ func (r *Router) startManifestWorker(ctx context.Context) {
 				if !ok {
 					return
 				}
-				r.processManifestJobContext(workerCtx, msg)
+				process(msg)
 			}
 		}
 	}()
@@ -913,12 +923,6 @@ func (r *Router) processManifestJob(msg *peermanagement.InboundMessage) {
 
 func (r *Router) processManifestJobContext(ctx context.Context, msg *peermanagement.InboundMessage) {
 	defer func() { _ = msg.Close() }()
-	if tracker, ok := r.overlay.(manifestQueueTracker); ok {
-		defer tracker.AcknowledgeManifest(msg)
-		if tracker.ManifestPeerGone(msg.PeerID) {
-			return
-		}
-	}
 	processed := false
 	defer func() {
 		if !processed {

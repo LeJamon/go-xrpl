@@ -109,6 +109,7 @@ func ValidatePayload(msgType MessageType, data []byte) error {
 type wirePayloadInfo struct {
 	endpointVersion uint32
 	endpointCount   int
+	manifestCount   int
 }
 
 func scanWirePayload(
@@ -295,6 +296,9 @@ func (s *wireScanState) observeRootField(
 	}
 	if wireType != protowire.BytesType || !field.IsList() {
 		return nil
+	}
+	if s.msgType == TypeManifests && field.Number() == 1 {
+		s.manifestCount++
 	}
 
 	for i, limit := range s.collections {

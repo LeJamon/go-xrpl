@@ -1,38 +1,39 @@
 package peermanagement
 
+import "github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
+
 const (
 	manifestQueueMaxMessages = 10_000
 	manifestQueueMaxBytes    = uint64(1) << 30
 	manifestQueueMaxPerPeer  = 100
 )
 
-// enqueueManifest applies the count, byte, and per-peer bounds before putting
-// a manifest on the worker-facing channel. It is intentionally non-blocking:
-// a peer that outruns verification is charged and its tail is dropped rather
-// than holding a read loop or starving unrelated overlay traffic.
+func manifestQueueBytes(msg *InboundMessage) uint64 {
+	if msg.ManifestFrame != nil {
+		return uint64(msg.ManifestFrame.Header().UncompressedSize)
+	}
+	return uint64(len(msg.Payload))
+}
+
 func (o *Overlay) enqueueManifest(msg *InboundMessage) bool {
 	if o == nil || msg == nil || o.manifestMessages == nil {
 		return false
 	}
-	bytes := msg.WireSize
-	if bytes == 0 {
-		bytes = uint64(len(msg.Payload))
-	}
+	bytes := manifestQueueBytes(msg)
 
 	o.manifestQueueMu.Lock()
-	defer o.manifestQueueMu.Unlock()
 
 	if o.manifestByPeer == nil {
 		o.manifestByPeer = make(map[PeerID]int)
 	}
-	if o.manifestDeadPeers == nil {
-		o.manifestDeadPeers = make(map[PeerID]int)
-	}
 	if o.manifestByPeer[msg.PeerID] >= manifestQueueMaxPerPeer {
 		o.manifestPerPeerCapHits++
+		o.manifestQueueMu.Unlock()
+		msg.ChargePeer(resource.FeeHeavyBurdenPeer(), "manifest intake per-peer cap")
 		return false
 	}
-	if len(o.manifestMessages) >= manifestQueueMaxMessages ||
+	defer o.manifestQueueMu.Unlock()
+	if o.manifestQueued >= manifestQueueMaxMessages ||
 		bytes > manifestQueueMaxBytes ||
 		o.manifestQueuedBytes > manifestQueueMaxBytes-bytes {
 		o.manifestOverflowDrops++
@@ -42,9 +43,8 @@ func (o *Overlay) enqueueManifest(msg *InboundMessage) bool {
 	case o.manifestMessages <- msg:
 		o.manifestByPeer[msg.PeerID]++
 		o.manifestQueuedBytes += bytes
-		if depth := uint64(len(o.manifestMessages)); depth > o.manifestQueueHighWater {
-			o.manifestQueueHighWater = depth
-		}
+		o.manifestQueued++
+		o.manifestQueueHighWater = max(o.manifestQueueHighWater, uint64(o.manifestQueued))
 		return true
 	default:
 		o.manifestOverflowDrops++
@@ -52,37 +52,30 @@ func (o *Overlay) enqueueManifest(msg *InboundMessage) bool {
 	}
 }
 
-// AcknowledgeManifest releases the queue accounting for a message consumed by
-// the manifest worker. It is safe for callers that receive directly from the
-// public channel in tests or during shutdown.
-func (o *Overlay) AcknowledgeManifest(msg *InboundMessage) {
-	if o == nil || msg == nil {
-		return
-	}
-	bytes := msg.WireSize
-	if bytes == 0 {
-		bytes = uint64(len(msg.Payload))
-	}
+// DequeueManifest releases the queue slot and reports whether the sender is still live.
+func (o *Overlay) DequeueManifest(msg *InboundMessage) bool {
 	o.manifestQueueMu.Lock()
 	defer o.manifestQueueMu.Unlock()
-	if dead := o.manifestDeadPeers[msg.PeerID]; dead > 0 {
+	dead := o.manifestDeadPeers[msg.PeerID]
+	if dead > 0 {
 		if dead == 1 {
 			delete(o.manifestDeadPeers, msg.PeerID)
 		} else {
 			o.manifestDeadPeers[msg.PeerID] = dead - 1
 		}
+		o.manifestDeadPeerDrops++
 	} else if queued := o.manifestByPeer[msg.PeerID]; queued > 0 {
 		if queued == 1 {
 			delete(o.manifestByPeer, msg.PeerID)
 		} else {
 			o.manifestByPeer[msg.PeerID] = queued - 1
 		}
-	}
-	if bytes >= o.manifestQueuedBytes {
-		o.manifestQueuedBytes = 0
 	} else {
-		o.manifestQueuedBytes -= bytes
+		return true
 	}
+	o.manifestQueued--
+	o.manifestQueuedBytes -= manifestQueueBytes(msg)
+	return dead == 0
 }
 
 // ReleaseManifestPeer marks queued messages from a disconnected peer so the
@@ -99,15 +92,6 @@ func (o *Overlay) ReleaseManifestPeer(peerID PeerID) {
 		o.manifestDeadPeers = make(map[PeerID]int)
 	}
 	o.manifestDeadPeers[peerID] += queued
-	o.manifestDeadPeerDrops += uint64(queued)
-}
-
-// ManifestPeerGone reports whether a queued message belongs to a peer that
-// disconnected before the message reached the verification worker.
-func (o *Overlay) ManifestPeerGone(peerID PeerID) bool {
-	o.manifestQueueMu.Lock()
-	defer o.manifestQueueMu.Unlock()
-	return o.manifestDeadPeers[peerID] > 0
 }
 
 // ManifestQueueStats returns the counters exposed by the administrative print

@@ -151,6 +151,7 @@ type Overlay struct {
 	manifestQueueMu        sync.Mutex
 	manifestByPeer         map[PeerID]int
 	manifestDeadPeers      map[PeerID]int
+	manifestQueued         int
 	manifestQueuedBytes    uint64
 	manifestQueueHighWater uint64
 	manifestOverflowDrops  uint64
@@ -1113,7 +1114,7 @@ func (o *Overlay) releaseQueuedInbound() {
 				if !ok {
 					return
 				}
-				o.AcknowledgeManifest(msg)
+				o.DequeueManifest(msg)
 				_ = msg.Close()
 			default:
 				return

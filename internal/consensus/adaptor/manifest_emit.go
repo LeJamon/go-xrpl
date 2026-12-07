@@ -29,7 +29,7 @@ var _ manifestSender = (*peermanagement.Overlay)(nil)
 
 const (
 	manifestFrameTargetSize = message.HeaderSizeUncompressed + message.DefaultMaxManifestPayload
-	manifestFrameMaxEntries = 100
+	manifestFrameMaxEntries = message.ManifestFrameTargetEntries
 )
 
 // encodeManifestsFrame wraps one or more wire-format manifest STObjects

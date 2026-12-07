@@ -397,10 +397,18 @@ func (p *Peer) dispatchEvent(evt Event) bool {
 			}
 			if p.manifestEnqueue != nil {
 				msg := evt.inboundMessage()
+				if evt.manifestCount == 0 {
+					msg.SelectPeerCharge(resource.FeeUselessData(), "empty")
+					_ = msg.Close()
+					p.acknowledgeBootstrap()
+					return true
+				}
+				if evt.manifestCount > message.ManifestFrameTargetEntries {
+					msg.SelectPeerCharge(resource.FeeModerateBurdenPeer(), "oversize")
+				}
 				if p.manifestEnqueue(msg) {
 					return true
 				}
-				_ = msg.SelectPeerCharge(resource.FeeHeavyBurdenPeer(), "manifest intake queue")
 				_ = msg.Close()
 				return false
 			}
@@ -1319,6 +1327,7 @@ func (p *Peer) readLoop(ctx context.Context) error {
 				PeerID:        p.id,
 				MessageType:   header.MessageType,
 				ManifestFrame: manifestFrame,
+				manifestCount: manifestFrame.entryCount,
 				WireSize:      payloadWireSize,
 			})
 			if !delivered {
@@ -1424,8 +1433,11 @@ func (p *Peer) readLoop(ctx context.Context) error {
 		}
 		var decodedEndpoints *message.Endpoints
 		var endpointsOversized bool
+		var manifestCount int
 		if header.MessageType == message.TypeEndpoints {
 			decodedEndpoints, endpointsOversized, err = message.DecodeEndpointsForPeer(payload)
+		} else if header.MessageType == message.TypeManifests {
+			manifestCount, err = message.ManifestCount(payload)
 		} else {
 			err = message.ValidatePayload(header.MessageType, payload)
 		}
@@ -1461,6 +1473,7 @@ func (p *Peer) readLoop(ctx context.Context) error {
 			WireSize:           payloadWireSize,
 			decodedEndpoints:   decodedEndpoints,
 			endpointsOversized: endpointsOversized,
+			manifestCount:      manifestCount,
 			reservation:        newInboundReservation(p.inboundReadBudget, retainedReservation),
 		})
 		retainedReservation = 0
