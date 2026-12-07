@@ -267,7 +267,7 @@ func validateSnapshotFixture(fixture *snapshotFixture) error {
 			return err
 		}
 	}
-	if fixture.CloseInput.CloseTimeResolution < 2 || fixture.CloseInput.CloseTimeResolution > 120 {
+	if !protocol.ValidCloseTimeResolution(uint32(fixture.CloseInput.CloseTimeResolution)) {
 		return fmt.Errorf("close_input.close_time_resolution=%d is outside XRPL range", fixture.CloseInput.CloseTimeResolution)
 	}
 	if fixture.CloseInput.TxBlobs == nil {
@@ -303,7 +303,7 @@ func validateSnapshotHistory(history []snapshotHistory) error {
 		if err := validateSnapshotQueue(item.Queue); err != nil {
 			return fmt.Errorf("%s.queue: %w", name, err)
 		}
-		if item.CloseInput.CloseTimeResolution < 2 || item.CloseInput.CloseTimeResolution > 120 {
+		if !protocol.ValidCloseTimeResolution(uint32(item.CloseInput.CloseTimeResolution)) {
 			return fmt.Errorf("%s.close_input.close_time_resolution=%d is outside XRPL range", name, item.CloseInput.CloseTimeResolution)
 		}
 		if item.CloseInput.TxBlobs == nil {
@@ -1274,6 +1274,9 @@ func loadSnapshotLedger(snapshot snapshotLedger) (loadedSnapshotLedger, error) {
 	}
 	if hdr.Hash != ledgerheader.CalculateHash(*hdr) {
 		return loadedSnapshotLedger{}, errors.New("ledger header hash does not match its body")
+	}
+	if err := hdr.ValidateCloseTimeResolution(); err != nil {
+		return loadedSnapshotLedger{}, err
 	}
 	hdr.Validated = true
 

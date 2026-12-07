@@ -38,7 +38,7 @@ func minimalSnapshotFixture() snapshotFixture {
 		TxBlob:           "00",
 		TxQConfig:        snapshotTxQConfigFromConfig(txq.DefaultConfig()),
 		Submit:           snapshotSubmit{Boundary: snapshotSubmitBoundary, EngineResult: ter.TesSUCCESS.String(), EngineResultCode: int(ter.TesSUCCESS), Applied: true, PostSubmitSLE: []snapshotEntry{}},
-		CloseInput:       snapshotCloseInput{CloseTimeResolution: 2, TxBlobs: []string{}},
+		CloseInput:       snapshotCloseInput{CloseTimeResolution: 10, TxBlobs: []string{}},
 		Parent:           minimalSnapshotLedger(),
 		Closed:           minimalSnapshotLedger(),
 	}
