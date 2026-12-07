@@ -3,6 +3,7 @@ package rpc
 import (
 	"io"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 )
@@ -19,7 +20,7 @@ func (ws *WebSocketServer) handleConnection(wsConn *websocketConnection) {
 	for {
 		wsConn.conn.SetReadDeadline(time.Now().Add(90 * time.Second))
 
-		_, reader, err := wsConn.conn.NextReader()
+		messageType, reader, err := wsConn.conn.NextReader()
 		if err != nil {
 			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure, websocket.CloseNormalClosure, websocket.CloseNoStatusReceived) {
 				wsLog().Debug("WebSocket read error", "err", err)
@@ -32,7 +33,11 @@ func (ws *WebSocketServer) handleConnection(wsConn *websocketConnection) {
 			return
 		}
 		if len(message) > maxRequestBytes {
-			wsConn.closeWithMessageTooBig()
+			wsConn.closeWithCode(websocket.CloseMessageTooBig, "message too big")
+			return
+		}
+		if messageType == websocket.TextMessage && !utf8.Valid(message) {
+			wsConn.closeWithCode(websocket.CloseInvalidFramePayloadData, "")
 			return
 		}
 

@@ -333,11 +333,11 @@ func (ws *WebSocketServer) sendJSONInvalidRaw(wsConn *websocketConnection, messa
 	message, _, _ = bytes.Cut(message, []byte{0})
 	var frame bytes.Buffer
 	frame.WriteString(`{"error":"jsonInvalid","type":"error","value":"`)
-	for _, r := range string(message) {
-		switch r {
+	for _, b := range message {
+		switch b {
 		case '"', '\\':
 			frame.WriteByte('\\')
-			frame.WriteRune(r)
+			frame.WriteByte(b)
 		case '\b':
 			frame.WriteString(`\b`)
 		case '\f':
@@ -349,13 +349,13 @@ func (ws *WebSocketServer) sendJSONInvalidRaw(wsConn *websocketConnection, messa
 		case '\t':
 			frame.WriteString(`\t`)
 		default:
-			if r < 0x20 {
+			if b < 0x20 {
 				const hex = "0123456789ABCDEF"
 				frame.WriteString(`\u00`)
-				frame.WriteByte(hex[r>>4])
-				frame.WriteByte(hex[r&15])
+				frame.WriteByte(hex[b>>4])
+				frame.WriteByte(hex[b&15])
 			} else {
-				frame.WriteRune(r)
+				frame.WriteByte(b)
 			}
 		}
 	}

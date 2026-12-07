@@ -1064,28 +1064,44 @@ func TestWebSocketJSONInvalidEchoByteLimit(t *testing.T) {
 	}
 }
 
-func TestWebSocketOversizedFrameClosesWithMessageTooBig(t *testing.T) {
+func TestWebSocketFrameErrors(t *testing.T) {
 	ws := NewWebSocketServer(WebSocketServerOptions{Timeout: 30 * time.Second})
 	httpSrv := httptest.NewServer(http.HandlerFunc(ws.ServeHTTP))
 	defer httpSrv.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(httpSrv.URL, "http")
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	defer conn.Close()
-	if err := conn.WriteMessage(websocket.TextMessage, []byte(strings.Repeat(" ", maxRequestBytes+1))); err != nil {
-		t.Fatalf("write oversized frame: %v", err)
-	}
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	_, _, err = conn.ReadMessage()
-	closeErr, ok := err.(*websocket.CloseError)
-	if !ok {
-		t.Fatalf("read oversized frame: %v", err)
-	}
-	if closeErr.Code != websocket.CloseMessageTooBig {
-		t.Fatalf("close code = %d, want %d", closeErr.Code, websocket.CloseMessageTooBig)
+	for _, test := range []struct {
+		name        string
+		messageType int
+		payload     string
+		closeCode   int
+		wantFrame   string
+	}{
+		{"oversized", websocket.TextMessage, strings.Repeat(" ", maxRequestBytes+1), websocket.CloseMessageTooBig, ""},
+		{"invalid UTF-8 text", websocket.TextMessage, "{\xff", websocket.CloseInvalidFramePayloadData, ""},
+		{"binary", websocket.BinaryMessage, "{\xff", 0, `{"error":"jsonInvalid","type":"error","value":"{` + "\xff\"}\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err := conn.WriteMessage(test.messageType, []byte(test.payload)); err != nil {
+				t.Fatal(err)
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			messageType, frame, err := conn.ReadMessage()
+			if test.closeCode != 0 {
+				if !websocket.IsCloseError(err, test.closeCode) {
+					t.Fatalf("read = %v, want close code %d", err, test.closeCode)
+				}
+				return
+			}
+			if err != nil || messageType != websocket.TextMessage || string(frame) != test.wantFrame {
+				t.Fatalf("read = (%d, %q, %v), want text frame %q", messageType, frame, err, test.wantFrame)
+			}
+		})
 	}
 }
 
