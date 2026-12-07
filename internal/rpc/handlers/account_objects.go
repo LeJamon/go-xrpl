@@ -36,6 +36,7 @@ var deletionBlockerTypes = map[string]bool{
 	"permissioned_domain":                  true,
 	"vault":                                true,
 	"sponsorship":                          true,
+	"transaction_proposal":                 true,
 }
 
 var nonAccountObjectTypes = map[string]bool{
@@ -47,16 +48,17 @@ var nonAccountObjectTypes = map[string]bool{
 }
 
 var sponsorshipSupportedObjectTypes = map[string]bool{
-	"Check":           true,
-	"Credential":      true,
-	"Delegate":        true,
-	"DepositPreauth":  true,
-	"Escrow":          true,
-	"MPToken":         true,
-	"MPTokenIssuance": true,
-	"NFTokenPage":     true,
-	"PayChannel":      true,
-	"SignerList":      true,
+	"Check":               true,
+	"Credential":          true,
+	"Delegate":            true,
+	"DepositPreauth":      true,
+	"Escrow":              true,
+	"MPToken":             true,
+	"MPTokenIssuance":     true,
+	"NFTokenPage":         true,
+	"PayChannel":          true,
+	"SignerList":          true,
+	"TransactionProposal": true,
 }
 
 func chooseAccountObjectType(raw json.RawMessage, present bool) (string, *rpcerrors.RpcError) {
