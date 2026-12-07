@@ -3632,12 +3632,18 @@ func (r *Router) handleLedgerData(msg *peermanagement.InboundMessage) bool {
 		}
 		return false
 	}
-	if (ld.InfoType == message.LedgerInfoTsCandidate && ld.LedgerSeq != 0) ||
-		(ld.InfoType != message.LedgerInfoTsCandidate && r.invalidFutureLedgerSequence(ld.LedgerSeq)) {
+	if ld.InfoType == message.LedgerInfoTsCandidate && ld.LedgerSeq != 0 {
 		r.logger.Warn("invalid ledger_data ledger sequence", "peer", msg.PeerID, "seq", ld.LedgerSeq)
 		if !msg.SelectPeerCharge(resource.FeeInvalidData(), "ledger-data-sequence") {
 			r.acquisition.IncPeerBadData(uint64(msg.PeerID), "ledger-data-sequence")
 		}
+		return false
+	}
+	if ld.InfoType != message.LedgerInfoTsCandidate && r.invalidFutureLedgerSequence(ld.LedgerSeq) {
+		// A relay may pass data outside this node's validation window. Rippled
+		// drops that reply without charging the peer because the relay's view may
+		// legitimately be ahead of ours.
+		r.logger.Debug("dropping out-of-range ledger_data", "peer", msg.PeerID, "seq", ld.LedgerSeq)
 		return false
 	}
 	if ld.HasError() &&
