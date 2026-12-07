@@ -253,14 +253,14 @@ func TestOutboundQueueRelayedAdmissionGatesBytesAndExemptsCandidatesFromCount(t 
 	t.Run("compressed frame uses uncompressed size", func(t *testing.T) {
 		plain, err := message.BuildWireMessage(
 			message.TypeManifests,
-			bytes.Repeat([]byte{'A'}, 64*1024),
+			make([]byte, 64*1024),
 		)
 		require.NoError(t, err)
 		compressed, compressedOK := message.CompressFrameIfWorthwhile(plain)
 		require.True(t, compressedOK)
 		queue := newOutboundQueue()
 		queue.mu.Lock()
-		queue.logicalBytes = int64(relayedSendQueueByteThreshold) - logicalFrameBytes(compressed)
+		queue.logicalBytes = int64(relayedSendQueueByteThreshold - len(plain))
 		queue.mu.Unlock()
 		require.NoError(t, queue.enqueueRelayed(compressed))
 		err = queue.enqueueRelayed([]byte{1})
