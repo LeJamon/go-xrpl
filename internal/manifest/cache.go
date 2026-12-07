@@ -227,10 +227,10 @@ func (c *Cache) ApplyManifest(m *Manifest, policies ...ManifestRateLimitCapPolic
 	// Check capacity using the parsed master key before deserializing or
 	// verifying a brand-new capped manifest. The write-locked path repeats this
 	// check because another writer may have filled the final slot in between.
-	c.mu.Lock()
+	c.mu.RLock()
 	_, existing := c.byMaster[m.masterKey]
 	probationFull := len(c.probationOrder) >= c.maxProbationCount()
-	c.mu.Unlock()
+	c.mu.RUnlock()
 	if capped && !existing && probationFull && !c.recentlyValidated(m.signingKey, now) {
 		c.applyMu.Unlock()
 		return UntrustedCapacity
@@ -530,15 +530,14 @@ func (c *Cache) removeUntrustedLocked(masterKey [33]byte) {
 	delete(c.untrustedMasters, masterKey)
 }
 
-func (c *Cache) removeProbationLocked(masterKey [33]byte) bool {
+func (c *Cache) removeProbationLocked(masterKey [33]byte) {
 	for i, key := range c.probationOrder {
 		if key != masterKey {
 			continue
 		}
 		c.probationOrder = append(c.probationOrder[:i], c.probationOrder[i+1:]...)
-		return true
+		return
 	}
-	return false
 }
 
 func (c *Cache) trimProbationLocked() {
@@ -556,9 +555,9 @@ func (c *Cache) trimProbationLocked() {
 	}
 }
 
-func (c *Cache) sweepLiveLocked(now time.Time) bool {
+func (c *Cache) sweepLiveLocked(now time.Time) {
 	if !c.lastSweep.IsZero() && now.Sub(c.lastSweep) < untrustedSweepMinInterval {
-		return false
+		return
 	}
 	c.lastSweep = now
 	stale := make([]struct {
@@ -606,7 +605,6 @@ func (c *Cache) sweepLiveLocked(now time.Time) bool {
 		return a.lastPlaced.Before(b.lastPlaced)
 	})
 	c.trimProbationLocked()
-	return true
 }
 
 // NoteKeyUse records a signature-valid validation from signingKey. It returns
@@ -633,7 +631,6 @@ func (c *Cache) NoteKeyUse(signingKey [33]byte) []byte {
 	c.untrustedStates[masterKey] = state
 	if state.tier == Live {
 		if !state.relayPending || now.Sub(state.lastAccepted) < untrustedUpdateMinInterval {
-			c.untrustedStates[masterKey] = state
 			c.mu.Unlock()
 			return nil
 		}
@@ -665,11 +662,6 @@ func (c *Cache) NoteKeyUse(signingKey [33]byte) []byte {
 	c.removeProbationLocked(masterKey)
 	if sweepDue {
 		c.sweepLiveLocked(now)
-	}
-	state, tracked = c.untrustedStates[masterKey]
-	if !tracked {
-		c.mu.Unlock()
-		return nil
 	}
 	if c.liveUntrusted >= c.maxUntrustedCount {
 		c.probationOrder = append(c.probationOrder, masterKey)
