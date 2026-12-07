@@ -5,7 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"runtime/debug"
-	"strings"
+	"unicode/utf8"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
@@ -32,13 +32,6 @@ func (ws *WebSocketServer) handleMessage(wsConn *websocketConnection, message []
 	decodeErr := decodeJSONUseNumber(message, &requestValue)
 	cmdMap, ok := requestValue.(map[string]any)
 	if decodeErr != nil || !ok || cmdMap == nil {
-		if decodeErr == nil && webSocketEchoHasCredentials(message) {
-			redacted, err := marshalWebSocketJSON(redactJSONValue(requestValue))
-			if err != nil {
-				redacted = []byte("<redacted>")
-			}
-			message = redacted
-		}
 		ws.sendJSONInvalidRaw(wsConn, message)
 		if ws.chargeMalformedMessage(wsConn) == resource.Drop {
 			wsConn.RequestCloseAfterDrain()
@@ -328,54 +321,46 @@ func (ws *WebSocketServer) sendMissingCommand(wsConn *websocketConnection, reque
 	ws.deliver(wsConn, data)
 }
 
-// Inspect the original field names because decoding into a map discards repeated keys.
-func webSocketEchoHasCredentials(raw []byte) bool {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	for decoder.InputOffset() < maxWebSocketEchoBytes {
-		token, err := decoder.Token()
-		if err != nil {
-			return false
+func (ws *WebSocketServer) sendJSONInvalidRaw(wsConn *websocketConnection, message []byte) {
+	if len(message) > maxWebSocketEchoBytes {
+		end := maxWebSocketEchoBytes
+		for end > 0 && !utf8.RuneStart(message[end]) {
+			end--
 		}
-		key, ok := token.(string)
-		if !ok {
-			continue
-		}
-		tail := bytes.TrimLeft(raw[decoder.InputOffset():], " \t\n\r")
-		if len(tail) == 0 || tail[0] != ':' {
-			continue
-		}
-		if isCredentialKey(key) {
-			return true
-		}
-		if strings.EqualFold(key, "url") {
-			token, _ = decoder.Token()
-			if address, ok := token.(string); ok && urlContainsUserinfo(address) {
-				return true
+		message = message[:end]
+	}
+	// The wire writer treats NUL as the end of the echoed string.
+	message, _, _ = bytes.Cut(message, []byte{0})
+	var frame bytes.Buffer
+	frame.WriteString(`{"error":"jsonInvalid","type":"error","value":"`)
+	for _, r := range string(message) {
+		switch r {
+		case '"', '\\':
+			frame.WriteByte('\\')
+			frame.WriteRune(r)
+		case '\b':
+			frame.WriteString(`\b`)
+		case '\f':
+			frame.WriteString(`\f`)
+		case '\n':
+			frame.WriteString(`\n`)
+		case '\r':
+			frame.WriteString(`\r`)
+		case '\t':
+			frame.WriteString(`\t`)
+		default:
+			if r < 0x20 {
+				const hex = "0123456789ABCDEF"
+				frame.WriteString(`\u00`)
+				frame.WriteByte(hex[r>>4])
+				frame.WriteByte(hex[r&15])
+			} else {
+				frame.WriteRune(r)
 			}
 		}
 	}
-	return false
-}
-
-func (ws *WebSocketServer) sendJSONInvalidRaw(wsConn *websocketConnection, message []byte) {
-	data, err := marshalWebSocketJSON(map[string]any{
-		"type":  "error",
-		"error": "jsonInvalid",
-		"value": string(capWebSocketEcho(message)),
-	})
-	if err != nil {
-		wsLog().Error("Failed to marshal invalid JSON response", "err", err)
-		return
-	}
-	ws.deliver(wsConn, data)
-}
-
-func capWebSocketEcho(data []byte) []byte {
-	if len(data) > maxWebSocketEchoBytes {
-		return data[:maxWebSocketEchoBytes]
-	}
-	return data
+	frame.WriteString("\"}\n")
+	ws.deliver(wsConn, frame.Bytes())
 }
 
 func (ws *WebSocketServer) chargeMalformedMessage(wsConn *websocketConnection) resource.Disposition {

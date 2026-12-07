@@ -67,7 +67,7 @@ func TestMalformedMessageDropDrainsReplyBeforeClose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read malformed reply: %v", err)
 	}
-	if messageType != websocket.TextMessage || string(body) != `{"error":"jsonInvalid","type":"error","value":"   {"}` {
+	if messageType != websocket.TextMessage || string(body) != `{"error":"jsonInvalid","type":"error","value":"   {"}`+"\n" {
 		t.Fatalf("malformed reply = %q (type %d)", body, messageType)
 	}
 
@@ -993,7 +993,7 @@ func TestWebSocketRejectsTrailingJSON(t *testing.T) {
 	})})
 
 	body := wsRawRoundTrip(t, ws, `{"command":"ping","id":7}{"command":"ping","id":8}`)
-	const want = `{"error":"jsonInvalid","type":"error","value":"{\"command\":\"ping\",\"id\":7}{\"command\":\"ping\",\"id\":8}"}`
+	const want = `{"error":"jsonInvalid","type":"error","value":"{\"command\":\"ping\",\"id\":7}{\"command\":\"ping\",\"id\":8}"}` + "\n"
 	if got := string(body); got != want {
 		t.Fatalf("trailing JSON response = %s, want %s", got, want)
 	}
@@ -1015,51 +1015,52 @@ func TestWebSocketJSONDispatchUsesServerRegistry(t *testing.T) {
 func TestWebSocketJSONInvalidWireEnvelope(t *testing.T) {
 	ws := NewWebSocketServer(WebSocketServerOptions{Timeout: 30 * time.Second})
 	tests := []struct {
-		name    string
-		request string
-		want    string
+		name, request, quoted string
 	}{
-		{name: "malformed", request: `{`, want: `{"error":"jsonInvalid","type":"error","value":"{"}`},
-		{name: "malformed with whitespace", request: `   {`, want: `{"error":"jsonInvalid","type":"error","value":"   {"}`},
-		{name: "null", request: `null`, want: `{"error":"jsonInvalid","type":"error","value":"null"}`},
-		{name: "scalar", request: `7`, want: `{"error":"jsonInvalid","type":"error","value":"7"}`},
-		{name: "formatted non-object", request: `   [1, 2]   `, want: `{"error":"jsonInvalid","type":"error","value":"   [1, 2]   "}`},
-		{name: "redacted array", request: `[{"secret":"private seed","nested":{"Seed":"nested seed"}}]`, want: `{"error":"jsonInvalid","type":"error","value":"[{\"nested\":{\"Seed\":\"<masked>\"},\"secret\":\"<masked>\"}]"}`},
+		{"malformed", `   {`, `"   {"`},
+		{"null", `null`, `"null"`},
+		{"scalar", `7`, `"7"`},
+		{"formatted array", `   [1, 2]   `, `"   [1, 2]   "`},
+		{"original field order and spacing", `[{"secret":"sample", "a":1}]`, `"[{\"secret\":\"sample\", \"a\":1}]"`},
+		{"embedded NUL", "{\x00tail", `"{"`},
+		{"textual NUL escape", `[ "\u0000" ]`, `"[ \"\\u0000\" ]"`},
+		{"control characters", "{\b\f\n\r\t\x0b\x1f", `"{\b\f\n\r\t\u000B\u001F"`},
+		{"unicode separators and slash", "{\u2028/\u2029", "\"{\u2028/\u2029\""},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			body := wsRawRoundTrip(t, ws, test.request)
-			if got := string(body); got != test.want {
-				t.Fatalf("response = %s, want %s", got, test.want)
-			}
-			if strings.Contains(string(body), "private seed") || strings.Contains(string(body), "nested seed") {
-				t.Fatalf("response leaked a credential: %s", body)
+			want := `{"error":"jsonInvalid","type":"error","value":` + test.quoted + "}\n"
+			if string(body) != want {
+				t.Fatalf("frame = %q, want %q", body, want)
 			}
 		})
 	}
 }
 
-func TestWebSocketJSONInvalidEchoCapsRedactedNonObject(t *testing.T) {
+func TestWebSocketJSONInvalidEchoByteLimit(t *testing.T) {
 	ws := NewWebSocketServer(WebSocketServerOptions{Timeout: 30 * time.Second})
-	request := "[" + strings.Repeat(`{"secret":"private seed","value":"ordinary"},`, 20) + `{"secret":"private seed","value":"ordinary"}]`
-	body := wsRawRoundTrip(t, ws, request)
-
-	var response map[string]any
-	if err := json.Unmarshal(body, &response); err != nil {
-		t.Fatalf("decode response %s: %v", body, err)
+	longArray := "[" + strings.Repeat(`{"secret":"sample"},`, 20) + `{}]`
+	spaces := strings.Repeat(" ", 252)
+	tests := []struct {
+		name, request, want string
+	}{
+		{"long array", longArray, longArray[:256]},
+		{"exact limit", spaces + "🌍", spaces + "🌍"},
+		{"complete final rune", spaces + "🌍!", spaces + "🌍"},
+		{"split final rune", spaces + "  🌍", spaces + "  "},
 	}
-	value, ok := response["value"].(string)
-	if !ok {
-		t.Fatalf("jsonInvalid value = %v, want string", response["value"])
-	}
-	if len(value) != maxWebSocketEchoBytes {
-		t.Fatalf("jsonInvalid value length = %d, want %d", len(value), maxWebSocketEchoBytes)
-	}
-	if !strings.Contains(value, maskedValue) {
-		t.Fatalf("jsonInvalid value did not preserve redaction: %q", value[:64])
-	}
-	if strings.Contains(value, "private seed") {
-		t.Fatalf("jsonInvalid value leaked a credential: %q", value)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			body := wsRawRoundTrip(t, ws, test.request)
+			var response struct{ Value string }
+			if err := json.Unmarshal(body, &response); err != nil {
+				t.Fatalf("decode frame %q: %v", body, err)
+			}
+			if response.Value != test.want {
+				t.Fatalf("value = %q, want %q", response.Value, test.want)
+			}
+		})
 	}
 }
 
@@ -1098,7 +1099,7 @@ func TestWebSocketJSONIntegerBounds(t *testing.T) {
 		`{"command":"ping","id":-2147483649}`,
 	} {
 		body := wsRawRoundTrip(t, ws, request)
-		want := `{"error":"jsonInvalid","type":"error","value":` + strconv.Quote(request) + `}`
+		want := `{"error":"jsonInvalid","type":"error","value":` + strconv.Quote(request) + "}\n"
 		if got := string(body); got != want {
 			t.Fatalf("response for %s = %s, want %s", request, got, want)
 		}
