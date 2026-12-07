@@ -105,3 +105,17 @@ func TestHeldReplayUsesSaltFromPreviousClose(t *testing.T) {
 	held.scheduleClose([32]byte{})
 	require.Equal(t, []openledger.PendingTx{second, first}, held.ready)
 }
+
+func TestHeldTicketRetryLimit(t *testing.T) {
+	var held heldTransactions
+	applied := openledger.PendingTx{Account: [20]byte{1}, Sequence: 20}
+	var tickets []openledger.PendingTx
+	for i := uint32(1); i <= 12; i++ {
+		ptx := openledger.PendingTx{Account: applied.Account, Sequence: i, IsTicket: true, Hash: [32]byte{byte(i)}}
+		held.insert(&heldAdmission{local: true}, ptx)
+		tickets = append(tickets, ptx)
+	}
+	held.popNext(applied)
+	require.Equal(t, tickets[:10], held.ready)
+	require.Equal(t, tickets[11:], held.atLimit(applied.Account, 0))
+}

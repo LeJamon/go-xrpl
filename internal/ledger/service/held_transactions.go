@@ -153,11 +153,16 @@ func (h *heldTransactions) popNext(applied openledger.PendingTx) {
 		candidates = append(candidates, item)
 	}
 	openledger.CanonicalSort(candidates, [32]byte{})
-	for j, ptx := range candidates {
-		if j == 10 || (!ptx.IsTicket && uint64(ptx.Sequence) != uint64(applied.Sequence)+1) {
+	const maxPoppedTransactions = 10
+	for i, ptx := range candidates {
+		if !ptx.IsTicket && ptx.Sequence != applied.Sequence+1 {
 			break
 		}
 		delete(entries, ptx.Hash)
+		// NetworkOPs pops the next eligible entry before testing its submission limit.
+		if i == maxPoppedTransactions {
+			break
+		}
 		h.ready = append(h.ready, ptx)
 	}
 	if len(entries) == 0 {
