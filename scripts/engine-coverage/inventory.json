@@ -3408,11 +3408,11 @@
           "tests": [
             {
               "name": "TestValidateTemplateFieldsErrorPrecedence",
-              "line": 360
+              "line": 361
             },
             {
               "name": "TestValidateTemplateFieldsRejectsExplicitDefault",
-              "line": 308
+              "line": 309
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -13375,6 +13375,7 @@
         "Preclaim",
         "PreflightInnerTransactions",
         "PreflightSigValidated",
+        "PreflightSigValidatedWithFlags",
         "RequiredAmendments",
         "Validate",
         "ValidateBatchOuter"
@@ -13383,63 +13384,70 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 303,
+            "line": 302,
             "symbol": "Batch.GetFlagsMask"
           }
         ],
         "PreflightInnerTransactions": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 348,
+            "line": 347,
             "symbol": "Batch.PreflightInnerTransactions"
           }
         ],
         "ValidateBatchOuter": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 552,
+            "line": 551,
             "symbol": "Batch.ValidateBatchOuter"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 590,
+            "line": 589,
             "symbol": "Batch.Validate"
           }
         ],
         "PreflightSigValidated": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 601,
+            "line": 600,
             "symbol": "Batch.PreflightSigValidated"
+          }
+        ],
+        "PreflightSigValidatedWithFlags": [
+          {
+            "path": "internal/tx/batch/batch.go",
+            "line": 604,
+            "symbol": "Batch.PreflightSigValidatedWithFlags"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 756,
+            "line": 755,
             "symbol": "Batch.Preclaim"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 773,
+            "line": 772,
             "symbol": "Batch.RequiredAmendments"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 801,
+            "line": 800,
             "symbol": "Batch.Apply"
           }
         ],
         "ApplyInnerTransactions": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 807,
+            "line": 806,
             "symbol": "Batch.ApplyInnerTransactions"
           }
         ]
@@ -13449,7 +13457,9 @@
         "preflight": {
           "common": true,
           "typed": [
-            "PreflightSigValidated"
+            "PreflightSigValidated",
+            "PreflightSigValidatedWithFlags",
+            "PreflightInnerTransactions"
           ]
         },
         "preclaim": "typed Preclaim",
@@ -17383,7 +17393,7 @@
           "tests": [
             {
               "name": "TestCheckTemplate_PseudoTransactions",
-              "line": 252
+              "line": 253
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -17579,7 +17589,7 @@
           "tests": [
             {
               "name": "TestCheckTemplate_PseudoTransactions",
-              "line": 264
+              "line": 265
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -17709,7 +17719,7 @@
           "tests": [
             {
               "name": "TestCheckTemplate_PseudoTransactions",
-              "line": 281
+              "line": 282
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
