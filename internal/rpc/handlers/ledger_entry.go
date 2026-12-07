@@ -1657,8 +1657,6 @@ func parseTicketKeylet(raw json.RawMessage) ([32]byte, *rpcerrors.RpcError) {
 	return keylet.Ticket(account, ticketSeq).Key, nil
 }
 
-// parseTransactionProposalKeylet parses a proposal specifier: a hex object
-// index or { account, ticket_seq }.
 func parseTransactionProposalKeylet(raw json.RawMessage) ([32]byte, *rpcerrors.RpcError) {
 	obj, ok := asJSONObject(raw)
 	if !ok {

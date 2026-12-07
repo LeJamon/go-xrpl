@@ -952,7 +952,6 @@ func (e *Engine) resetToFeeClaim(st *applyState, claim ter.Result, txDeclaredFee
 	// Create a fresh tecTable for fee-only changes.
 	feeTable := applystate.NewApplyStateTableWithErrorRecorder(e.view, st.txHash, e.config.LedgerSequence, e.rules(), e.stateErrors.record)
 
-	// Consume ticket through feeTable if needed.
 	if st.isTicket {
 		if r := e.consumeTicketForRecovery(st, feeTable); r != ter.TesSUCCESS {
 			return r

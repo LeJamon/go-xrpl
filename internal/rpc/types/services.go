@@ -1058,8 +1058,6 @@ type GatewayReader interface {
 	GetDepositAuthorized(ctx context.Context, sourceAccount string, destinationAccount string, ledgerIndex string, credentials []string) (*DepositAuthorizedResult, error)
 }
 
-// NoRippleCheckPager is the paginated noripple_check capability. It is
-// optional for the same reason as AccountCurrenciesPager.
 type NoRippleCheckPager interface {
 	GetNoRippleCheckPage(ctx context.Context, account string, role string, ledgerIndex string, limit uint32, marker string, transactions bool) (*NoRippleCheckResult, error)
 }

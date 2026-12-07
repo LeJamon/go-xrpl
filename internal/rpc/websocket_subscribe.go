@@ -366,8 +366,6 @@ func buildSubscribeAckSampled(ledgerInfoProvider types.LedgerInfoProvider, ctx *
 	return result
 }
 
-// snapshotBook is the shared subscribe-ack shim around the LedgerService's
-// GetBookOffers. Returns the offers slice ready to embed in the subscribe ack.
 // Errors are squashed — a snapshot failure mustn't
 // reject the entire subscribe (rippled Subscribe.cpp:339-394 ignores
 // the snapshot block on lookup failure too).

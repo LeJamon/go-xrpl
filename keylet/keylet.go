@@ -51,7 +51,7 @@ const (
 	spaceSponsorship    uint16 = '>' // Sponsorship
 )
 
-const spaceTransactionProposal uint16 = 'y' // Transaction proposal
+const spaceTransactionProposal uint16 = 'y'
 
 // Keylet represents an addressable location in the ledger state.
 // It combines a type identifier with a 256-bit key.

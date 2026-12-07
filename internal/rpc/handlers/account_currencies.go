@@ -68,9 +68,6 @@ func (m *AccountCurrenciesMethod) Handle(ctx *types.RpcContext, params json.RawM
 		return nil, rpcerrors.RpcErrorActMalformed("Account malformed.").WithExtra(ledgerFields)
 	}
 
-	// Use the bounded owner-directory page capability when the production
-	// service provides it. Lightweight mocks retain the legacy unpaginated
-	// method so existing handler fixtures remain useful.
 	var result *types.AccountCurrenciesResult
 	var err error
 	if pager, ok := ctx.Services.Ledger().(types.AccountCurrenciesPager); ok {
