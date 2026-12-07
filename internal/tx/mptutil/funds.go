@@ -63,7 +63,7 @@ func CheckLPTokenAuthorization(view state.ReadOnlyLedgerView, holder, issuerID [
 	if err != nil {
 		return ter.TefINTERNAL
 	}
-	if !issuer.HasAMMID() {
+	if issuer == nil || !issuer.HasAMMID() {
 		return ter.TesSUCCESS
 	}
 	raw, err := view.Read(keylet.AMMByID(issuer.AMMID))
