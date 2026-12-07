@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"sync"
+
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 )
 
 type OutboundSendClass uint8
@@ -87,6 +89,7 @@ type outboundQueueSnapshot struct {
 	BulkBytes     int64
 	InFlightBytes int64
 	TotalBytes    int64
+	LogicalBytes  int64
 
 	BulkSequences int
 	ClassFrames   [outboundClassCount]int
@@ -108,6 +111,7 @@ type outboundQueue struct {
 
 	reliableBytes int64
 	bulkBytes     int64
+	logicalBytes  int64
 
 	reliableBurst int
 	closed        bool
@@ -147,6 +151,30 @@ func (q *outboundQueue) setFatalObserver(observer func(*SendQueueError)) {
 func (q *outboundQueue) enqueueReliable(class OutboundSendClass, data []byte) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	return q.enqueueReliableLocked(class, data)
+}
+
+// enqueueRelayed admits a ledger reply using the relay-specific send-queue
+// policy. The byte and non-candidate frame gates are checked while holding the
+// same lock used to reserve and append the frame, so concurrent relays cannot
+// pass a stale queue snapshot together.
+func (q *outboundQueue) enqueueRelayed(data []byte, candidate bool) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if q.closed {
+		return q.failureLocked(OutboundClassOrdinary, SendQueueClosed, 1, int64(len(data)))
+	}
+	if q.logicalBytes >= int64(relayedSendQueueByteThreshold) {
+		return q.failureLocked(OutboundClassOrdinary, SendQueueByteLimit, 1, int64(len(data)))
+	}
+	if !candidate && q.totalFrames >= peerSendQueueDropThreshold {
+		return q.failureLocked(OutboundClassOrdinary, SendQueueFrameLimit, 1, int64(len(data)))
+	}
+	return q.enqueueReliableLocked(OutboundClassOrdinary, data)
+}
+
+func (q *outboundQueue) enqueueReliableLocked(class OutboundSendClass, data []byte) error {
 
 	if q.closed {
 		return q.failureLocked(class, SendQueueClosed, 1, int64(len(data)))
@@ -173,6 +201,7 @@ func (q *outboundQueue) enqueueReliable(class OutboundSendClass, data []byte) er
 	q.classFrames[class]++
 	q.totalFrames++
 	q.totalBytes += int64(len(owned))
+	q.logicalBytes += logicalFrameBytes(owned)
 	q.reliableBytes += int64(len(owned))
 	q.signalWakeLocked()
 	return nil
@@ -181,12 +210,14 @@ func (q *outboundQueue) enqueueReliable(class OutboundSendClass, data []byte) er
 func (q *outboundQueue) enqueueBulk(frames [][]byte) error {
 	batch := make([][]byte, 0, len(frames))
 	var totalBytes int64
+	var logicalBytes int64
 	for _, frame := range frames {
 		if len(frame) == 0 {
 			continue
 		}
 		batch = append(batch, frame)
 		totalBytes += int64(len(frame))
+		logicalBytes += logicalFrameBytes(frame)
 	}
 	if len(batch) == 0 {
 		return nil
@@ -216,6 +247,7 @@ func (q *outboundQueue) enqueueBulk(frames [][]byte) error {
 	q.classFrames[OutboundClassBulk] += len(owned)
 	q.totalFrames += len(owned)
 	q.totalBytes += totalBytes
+	q.logicalBytes += logicalBytes
 	q.bulkBytes += totalBytes
 	q.signalWakeLocked()
 	return nil
@@ -256,6 +288,21 @@ func (q *outboundQueue) canAdmitBytesLocked(class OutboundSendClass, bytes int64
 		limit = int64(outboundRetainedByteMaximum)
 	}
 	return bytes <= limit-q.totalBytes
+}
+
+func logicalFrameBytes(data []byte) int64 {
+	header, err := message.DecodeHeader(data)
+	if err != nil || !header.Compressed {
+		return int64(len(data))
+	}
+	return int64(message.HeaderSizeUncompressed) + int64(header.UncompressedSize)
+}
+
+func (q *outboundQueue) relayedBusy(candidate bool) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.logicalBytes >= int64(relayedSendQueueByteThreshold) ||
+		(!candidate && q.totalFrames >= peerSendQueueDropThreshold)
 }
 
 func outboundClassIsCritical(class OutboundSendClass) bool {
@@ -394,6 +441,7 @@ func (q *outboundQueue) complete(token outboundToken) {
 	}
 	q.totalFrames--
 	q.totalBytes -= int64(len(token.data))
+	q.logicalBytes -= logicalFrameBytes(token.data)
 	q.classFrames[token.class]--
 	critical := outboundClassIsCritical(token.class)
 	q.budget.release(int64(len(token.data)), critical)
@@ -447,6 +495,7 @@ func (q *outboundQueue) snapshot() outboundQueueSnapshot {
 		BulkBytes:      q.bulkBytes,
 		TotalFrames:    q.totalFrames,
 		TotalBytes:     q.totalBytes,
+		LogicalBytes:   q.logicalBytes,
 		ClassFrames:    q.classFrames,
 	}
 	for i := q.bulkHead; i < len(q.bulk); i++ {
@@ -487,6 +536,7 @@ func (q *outboundQueue) close() {
 	q.classFrames = [outboundClassCount]int{}
 	q.totalFrames = 0
 	q.totalBytes = 0
+	q.logicalBytes = 0
 	q.reliableBytes = 0
 	q.bulkBytes = 0
 	q.signalWakeLocked()

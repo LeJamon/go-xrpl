@@ -17,12 +17,14 @@ type OverlaySender struct {
 }
 
 var (
-	_ consensusNetwork         = (*OverlaySender)(nil)
-	_ gossipNetwork            = (*OverlaySender)(nil)
-	_ txSetNetwork             = (*OverlaySender)(nil)
-	_ ledgerAcquisitionNetwork = (*OverlaySender)(nil)
-	_ ledgerServeNetwork       = (*OverlaySender)(nil)
-	_ peerFrameSender          = (*OverlaySender)(nil)
+	_ consensusNetwork           = (*OverlaySender)(nil)
+	_ gossipNetwork              = (*OverlaySender)(nil)
+	_ txSetNetwork               = (*OverlaySender)(nil)
+	_ ledgerAcquisitionNetwork   = (*OverlaySender)(nil)
+	_ ledgerServeNetwork         = (*OverlaySender)(nil)
+	_ peerFrameSender            = (*OverlaySender)(nil)
+	_ relayedLedgerDataSender    = (*OverlaySender)(nil)
+	_ relayedLedgerDataAdmission = (*OverlaySender)(nil)
 )
 
 func (s *OverlaySender) PeerLatency(peerID uint64) (time.Duration, bool) {
@@ -211,6 +213,22 @@ func (s *OverlaySender) RequestLedger(id consensus.LedgerID) error {
 
 func (s *OverlaySender) SendToPeer(peerID uint64, frame []byte) error {
 	return s.overlay.Send(peermanagement.PeerID(peerID), frame)
+}
+
+func (s *OverlaySender) SendRelayedToPeer(
+	peerID uint64,
+	frame []byte,
+	infoType message.LedgerInfoType,
+) error {
+	return s.overlay.SendRelayed(
+		peermanagement.PeerID(peerID),
+		frame,
+		infoType == message.LedgerInfoTsCandidate,
+	)
+}
+
+func (s *OverlaySender) ShouldShedRelayedLedgerData(peerID uint64, candidate bool) bool {
+	return s.overlay.ShouldShedRelayedLedgerData(peermanagement.PeerID(peerID), candidate)
 }
 
 func (s *OverlaySender) ChargePeer(peerID uint64, fee resource.Charge, reason string) {

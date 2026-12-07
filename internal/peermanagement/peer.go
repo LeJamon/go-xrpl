@@ -2210,6 +2210,27 @@ func (p *Peer) Send(data []byte) error {
 	return nil
 }
 
+// SendRelayed admits a ledger reply to the ordinary queue with the
+// relay-specific backpressure policy. Relay drops are ordinary nonfatal send
+// failures; only the normal Send path can signal lifecycle shutdown for
+// critical traffic.
+func (p *Peer) SendRelayed(data []byte, candidate bool) error {
+	p.sendMu.RLock()
+	defer p.sendMu.RUnlock()
+	if p.closed.Load() || p.gracefulClosing {
+		return ErrConnectionClosed
+	}
+	wire, count := p.prepareOutboundFrame(data)
+	if err := p.outbound.enqueueRelayed(wire, candidate); err != nil {
+		p.recordSendDrop(OutboundClassOrdinary, err)
+		return err
+	}
+	if count {
+		p.recordOutboundAccepted(data, wire)
+	}
+	return nil
+}
+
 func outboundClassForFrame(data []byte) OutboundSendClass {
 	header, err := message.DecodeHeader(data)
 	if err != nil {

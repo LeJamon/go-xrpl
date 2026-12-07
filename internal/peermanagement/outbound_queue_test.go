@@ -225,6 +225,65 @@ func TestOutboundQueueByteLimitAllowsMaximumPayloadAndHeader(t *testing.T) {
 	assert.False(t, queue.canAdmitBytesLocked(OutboundClassOrdinary, maxFrameBytes+1))
 }
 
+func TestOutboundQueueRelayedAdmissionGatesBytesAndExemptsCandidatesFromCount(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		candidate bool
+	}{
+		{name: "ordinary", candidate: false},
+		{name: "candidate", candidate: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			queue := newOutboundQueue()
+			queue.mu.Lock()
+			queue.logicalBytes = int64(relayedSendQueueByteThreshold - 1)
+			queue.mu.Unlock()
+
+			require.NoError(t, queue.enqueueRelayed([]byte{1}, test.candidate))
+			err := queue.enqueueRelayed([]byte{1}, test.candidate)
+			require.ErrorIs(t, err, ErrSendBufferFull)
+			var queueErr *SendQueueError
+			require.ErrorAs(t, err, &queueErr)
+			assert.Equal(t, SendQueueByteLimit, queueErr.Reason)
+		})
+	}
+
+	t.Run("compressed frame uses uncompressed size", func(t *testing.T) {
+		plain, err := message.BuildWireMessage(
+			message.TypeManifests,
+			bytes.Repeat([]byte{'A'}, 64*1024),
+		)
+		require.NoError(t, err)
+		compressed, compressedOK := message.CompressFrameIfWorthwhile(plain)
+		require.True(t, compressedOK)
+		queue := newOutboundQueue()
+		queue.mu.Lock()
+		queue.logicalBytes = int64(relayedSendQueueByteThreshold) - logicalFrameBytes(compressed)
+		queue.mu.Unlock()
+		require.NoError(t, queue.enqueueRelayed(compressed, true))
+		err = queue.enqueueRelayed([]byte{1}, true)
+		require.ErrorIs(t, err, ErrSendBufferFull)
+		var queueErr *SendQueueError
+		require.ErrorAs(t, err, &queueErr)
+		assert.Equal(t, SendQueueByteLimit, queueErr.Reason)
+	})
+
+	t.Run("candidate bypasses frame threshold", func(t *testing.T) {
+		queue := newOutboundQueue()
+		queue.mu.Lock()
+		queue.totalFrames = peerSendQueueDropThreshold
+		queue.classFrames[OutboundClassOrdinary] = peerSendQueueDropThreshold
+		queue.mu.Unlock()
+
+		require.NoError(t, queue.enqueueRelayed([]byte{1}, true))
+		err := queue.enqueueRelayed([]byte{1}, false)
+		require.ErrorIs(t, err, ErrSendBufferFull)
+		var queueErr *SendQueueError
+		require.ErrorAs(t, err, &queueErr)
+		assert.Equal(t, SendQueueFrameLimit, queueErr.Reason)
+	})
+}
+
 func TestOutboundQueueCloseReleasesQueuedAndInFlightAccounting(t *testing.T) {
 	queue := newOutboundQueue()
 	require.NoError(t, queue.enqueueReliable(OutboundClassOrdinary, []byte("reliable")))

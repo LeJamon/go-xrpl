@@ -9,6 +9,14 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 )
 
+type relayedLedgerDataSender interface {
+	SendRelayedToPeer(peerID uint64, frame []byte, infoType message.LedgerInfoType) error
+}
+
+type relayedLedgerDataAdmission interface {
+	ShouldShedRelayedLedgerData(peerID uint64, candidate bool) bool
+}
+
 // maybeRelayGetLedger forwards an unsatisfiable GetLedger to a peer that
 // advertises the requested ledger (liBASE / liAS_NODE / liTX_NODE) or
 // tx-set (liTS_CANDIDATE), mirroring rippled's getLedger / getTxSet relay.
@@ -152,8 +160,13 @@ func (r *Router) routeRelayedLedgerData(
 			return
 		}
 	}
-	if ld.InfoType != message.LedgerInfoTsCandidate &&
-		r.serve.ShouldShedLedgerRequest(target, false) {
+	candidate := ld.InfoType == message.LedgerInfoTsCandidate
+	if admission, ok := r.serve.(relayedLedgerDataAdmission); ok {
+		if admission.ShouldShedRelayedLedgerData(target, candidate) {
+			r.logger.Debug("dropping relayed ledger_data for busy requester", "peer", target)
+			return
+		}
+	} else if !candidate && r.serve.ShouldShedLedgerRequest(target, false) {
 		r.logger.Debug("dropping relayed ledger_data for busy requester", "peer", target)
 		return
 	}
@@ -177,9 +190,15 @@ func (r *Router) routeRelayedLedgerData(
 		r.logger.Warn("failed to encode relayed ledger_data", "error", err)
 		return
 	}
-	if err := r.serve.SendToPeer(target, frame); err != nil {
+	var sendErr error
+	if sender, ok := r.serve.(relayedLedgerDataSender); ok {
+		sendErr = sender.SendRelayedToPeer(target, frame, ld.InfoType)
+	} else {
+		sendErr = r.serve.SendToPeer(target, frame)
+	}
+	if sendErr != nil {
 		r.logger.Info("unable to route ledger_data reply to original requester",
-			"error", err, "cookie", target, "from", from)
+			"error", sendErr, "cookie", target, "from", from)
 		return
 	}
 	if hasAccounting {

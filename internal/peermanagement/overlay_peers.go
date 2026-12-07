@@ -360,6 +360,16 @@ func (o *Overlay) Send(peerID PeerID, msg []byte) error {
 	return peer.Send(msg)
 }
 
+// SendRelayed sends a ledger reply using the relay-specific ordinary-queue
+// backpressure policy.
+func (o *Overlay) SendRelayed(peerID PeerID, msg []byte, candidate bool) error {
+	peer, ok := o.getPeer(peerID)
+	if !ok {
+		return ErrPeerNotFound
+	}
+	return peer.SendRelayed(msg, candidate)
+}
+
 // SendManifestFrames schedules a complete, chunked manifest snapshot for a
 // peer without consuming one ordinary send-queue slot per chunk.
 func (o *Overlay) SendManifestFrames(peerID PeerID, frames [][]byte) error {
@@ -756,6 +766,14 @@ func (o *Overlay) ShouldShedLedgerRequest(peerID PeerID, loadedLocal bool) bool 
 		return true
 	}
 	return loadedLocal && !o.isClusterPeer(peer)
+}
+
+// ShouldShedRelayedLedgerData reports whether the peer's queue is busy for a
+// relayed ledger reply. Candidate replies are exempt from the frame-count gate
+// but share the uncompressed-byte threshold with ordinary ledger replies.
+func (o *Overlay) ShouldShedRelayedLedgerData(peerID PeerID, candidate bool) bool {
+	peer, ok := o.getPeer(peerID)
+	return ok && peer.outbound.relayedBusy(candidate)
 }
 
 func (o *Overlay) isClusterPeer(peer *Peer) bool {
