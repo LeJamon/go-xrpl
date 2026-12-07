@@ -346,6 +346,7 @@ func TestSponsorshipObjectReserveUnitsAmendmentGate(t *testing.T) {
 func TestSponsorshipTransferBytecodeEscrow(t *testing.T) {
 	env, owner, destination, sponsor, _ := sponsorEnv(t)
 	env.EnableFeature("SmartEscrow")
+	env.Close()
 	seq := env.Seq(owner)
 	create := escrow.EscrowCreate(owner, destination, jtx.XRP(5)).CancelTime(env.Now().Add(time.Minute)).Fee(2605).Build()
 	bytecode := strings.Repeat("AB", 501)
