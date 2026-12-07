@@ -2214,14 +2214,14 @@ func (p *Peer) Send(data []byte) error {
 // relay-specific backpressure policy. Relay drops are ordinary nonfatal send
 // failures; only the normal Send path can signal lifecycle shutdown for
 // critical traffic.
-func (p *Peer) SendRelayed(data []byte, candidate bool) error {
+func (p *Peer) SendRelayed(data []byte) error {
 	p.sendMu.RLock()
 	defer p.sendMu.RUnlock()
 	if p.closed.Load() || p.gracefulClosing {
 		return ErrConnectionClosed
 	}
 	wire, count := p.prepareOutboundFrame(data)
-	if err := p.outbound.enqueueRelayed(wire, candidate); err != nil {
+	if err := p.outbound.enqueueRelayed(wire); err != nil {
 		p.recordSendDrop(OutboundClassOrdinary, err)
 		return err
 	}

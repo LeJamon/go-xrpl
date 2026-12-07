@@ -10,7 +10,7 @@ import (
 )
 
 type relayedLedgerDataSender interface {
-	SendRelayedToPeer(peerID uint64, frame []byte, infoType message.LedgerInfoType) error
+	SendRelayedToPeer(peerID uint64, frame []byte) error
 }
 
 type relayedLedgerDataAdmission interface {
@@ -192,7 +192,7 @@ func (r *Router) routeRelayedLedgerData(
 	}
 	var sendErr error
 	if sender, ok := r.serve.(relayedLedgerDataSender); ok {
-		sendErr = sender.SendRelayedToPeer(target, frame, ld.InfoType)
+		sendErr = sender.SendRelayedToPeer(target, frame)
 	} else {
 		sendErr = r.serve.SendToPeer(target, frame)
 	}

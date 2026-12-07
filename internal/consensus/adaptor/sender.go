@@ -215,16 +215,8 @@ func (s *OverlaySender) SendToPeer(peerID uint64, frame []byte) error {
 	return s.overlay.Send(peermanagement.PeerID(peerID), frame)
 }
 
-func (s *OverlaySender) SendRelayedToPeer(
-	peerID uint64,
-	frame []byte,
-	infoType message.LedgerInfoType,
-) error {
-	return s.overlay.SendRelayed(
-		peermanagement.PeerID(peerID),
-		frame,
-		infoType == message.LedgerInfoTsCandidate,
-	)
+func (s *OverlaySender) SendRelayedToPeer(peerID uint64, frame []byte) error {
+	return s.overlay.SendRelayed(peermanagement.PeerID(peerID), frame)
 }
 
 func (s *OverlaySender) ShouldShedRelayedLedgerData(peerID uint64, candidate bool) bool {

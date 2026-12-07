@@ -89,7 +89,6 @@ type outboundQueueSnapshot struct {
 	BulkBytes     int64
 	InFlightBytes int64
 	TotalBytes    int64
-	LogicalBytes  int64
 
 	BulkSequences int
 	ClassFrames   [outboundClassCount]int
@@ -154,11 +153,8 @@ func (q *outboundQueue) enqueueReliable(class OutboundSendClass, data []byte) er
 	return q.enqueueReliableLocked(class, data)
 }
 
-// enqueueRelayed admits a ledger reply using the relay-specific send-queue
-// policy. The byte and non-candidate frame gates are checked while holding the
-// same lock used to reserve and append the frame, so concurrent relays cannot
-// pass a stale queue snapshot together.
-func (q *outboundQueue) enqueueRelayed(data []byte, candidate bool) error {
+// enqueueRelayed rechecks the byte threshold while reserving space for the reply.
+func (q *outboundQueue) enqueueRelayed(data []byte) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
@@ -168,14 +164,10 @@ func (q *outboundQueue) enqueueRelayed(data []byte, candidate bool) error {
 	if q.logicalBytes >= int64(relayedSendQueueByteThreshold) {
 		return q.failureLocked(OutboundClassOrdinary, SendQueueByteLimit, 1, int64(len(data)))
 	}
-	if !candidate && q.totalFrames >= peerSendQueueDropThreshold {
-		return q.failureLocked(OutboundClassOrdinary, SendQueueFrameLimit, 1, int64(len(data)))
-	}
 	return q.enqueueReliableLocked(OutboundClassOrdinary, data)
 }
 
 func (q *outboundQueue) enqueueReliableLocked(class OutboundSendClass, data []byte) error {
-
 	if q.closed {
 		return q.failureLocked(class, SendQueueClosed, 1, int64(len(data)))
 	}
@@ -495,7 +487,6 @@ func (q *outboundQueue) snapshot() outboundQueueSnapshot {
 		BulkBytes:      q.bulkBytes,
 		TotalFrames:    q.totalFrames,
 		TotalBytes:     q.totalBytes,
-		LogicalBytes:   q.logicalBytes,
 		ClassFrames:    q.classFrames,
 	}
 	for i := q.bulkHead; i < len(q.bulk); i++ {

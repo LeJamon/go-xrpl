@@ -239,8 +239,10 @@ func TestOutboundQueueRelayedAdmissionGatesBytesAndExemptsCandidatesFromCount(t 
 			queue.logicalBytes = int64(relayedSendQueueByteThreshold - 1)
 			queue.mu.Unlock()
 
-			require.NoError(t, queue.enqueueRelayed([]byte{1}, test.candidate))
-			err := queue.enqueueRelayed([]byte{1}, test.candidate)
+			require.False(t, queue.relayedBusy(test.candidate))
+			require.NoError(t, queue.enqueueRelayed([]byte{1}))
+			require.True(t, queue.relayedBusy(test.candidate))
+			err := queue.enqueueRelayed([]byte{1})
 			require.ErrorIs(t, err, ErrSendBufferFull)
 			var queueErr *SendQueueError
 			require.ErrorAs(t, err, &queueErr)
@@ -260,8 +262,8 @@ func TestOutboundQueueRelayedAdmissionGatesBytesAndExemptsCandidatesFromCount(t 
 		queue.mu.Lock()
 		queue.logicalBytes = int64(relayedSendQueueByteThreshold) - logicalFrameBytes(compressed)
 		queue.mu.Unlock()
-		require.NoError(t, queue.enqueueRelayed(compressed, true))
-		err = queue.enqueueRelayed([]byte{1}, true)
+		require.NoError(t, queue.enqueueRelayed(compressed))
+		err = queue.enqueueRelayed([]byte{1})
 		require.ErrorIs(t, err, ErrSendBufferFull)
 		var queueErr *SendQueueError
 		require.ErrorAs(t, err, &queueErr)
@@ -275,12 +277,9 @@ func TestOutboundQueueRelayedAdmissionGatesBytesAndExemptsCandidatesFromCount(t 
 		queue.classFrames[OutboundClassOrdinary] = peerSendQueueDropThreshold
 		queue.mu.Unlock()
 
-		require.NoError(t, queue.enqueueRelayed([]byte{1}, true))
-		err := queue.enqueueRelayed([]byte{1}, false)
-		require.ErrorIs(t, err, ErrSendBufferFull)
-		var queueErr *SendQueueError
-		require.ErrorAs(t, err, &queueErr)
-		assert.Equal(t, SendQueueFrameLimit, queueErr.Reason)
+		require.False(t, queue.relayedBusy(true))
+		require.True(t, queue.relayedBusy(false))
+		require.NoError(t, queue.enqueueRelayed([]byte{1}))
 	})
 }
 

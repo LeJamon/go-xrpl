@@ -362,12 +362,12 @@ func (o *Overlay) Send(peerID PeerID, msg []byte) error {
 
 // SendRelayed sends a ledger reply using the relay-specific ordinary-queue
 // backpressure policy.
-func (o *Overlay) SendRelayed(peerID PeerID, msg []byte, candidate bool) error {
+func (o *Overlay) SendRelayed(peerID PeerID, msg []byte) error {
 	peer, ok := o.getPeer(peerID)
 	if !ok {
 		return ErrPeerNotFound
 	}
-	return peer.SendRelayed(msg, candidate)
+	return peer.SendRelayed(msg)
 }
 
 // SendManifestFrames schedules a complete, chunked manifest snapshot for a
