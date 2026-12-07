@@ -318,7 +318,7 @@ func TestWebSocketSubscribeRendersBeforeMPTValidation(t *testing.T) {
 	_, rpcErr := ws.executeSubscribe(conn, ctx, cmd)
 	require.NotNil(t, rpcErr)
 	require.Len(t, mock.calls, 1)
-	require.Equal(t, uint32(resource.FeeReferenceRPC().Cost()+resource.FeeMediumBurdenRPC().Cost()), ctx.LoadCost)
+	require.Equal(t, uint32(resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
 }
 
 func TestWebSocketSubscribeBothSidesAlias(t *testing.T) {

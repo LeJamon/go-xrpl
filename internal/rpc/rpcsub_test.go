@@ -372,6 +372,12 @@ func TestRPCSubSnapshotLoadCostPerRenderedPage(t *testing.T) {
 		Services:   graph,
 		LoadCost:   uint32(resource.FeeReferenceRPC().Cost()),
 	}
+	manager := resource.NewManager(func() time.Time { return time.Unix(100, 0) }, nil)
+	consumer := manager.NewInboundEndpoint("192.0.2.1")
+	t.Cleanup(consumer.Release)
+	ctx.ResourceAdmission, _ = manager.AdmitInbound("192.0.2.1", resource.FeeReferenceRPC())
+	require.NotNil(t, ctx.ResourceAdmission)
+	t.Cleanup(func() { ctx.ResourceAdmission.Cancel() })
 	request := types.SubscriptionRequest{
 		URL: sink.srv.URL,
 		Books: []types.BookRequest{{
@@ -385,7 +391,8 @@ func TestRPCSubSnapshotLoadCostPerRenderedPage(t *testing.T) {
 	_, rpcErr := registry.Subscribe(ctx, request)
 	require.Nil(t, rpcErr)
 	assert.Len(t, mock.calls, 2)
-	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()+2*resource.FeeMediumBurdenRPC().Cost()), ctx.LoadCost)
+	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
+	assert.Equal(t, int64(2*resource.FeeMediumBurdenRPC().Cost()/resource.DecayWindowSeconds), consumer.Balance())
 }
 
 func TestRPCSubAccountHistoryRetainsHigherAccountListCharge(t *testing.T) {
@@ -468,7 +475,7 @@ func TestRPCSubSnapshotRendersBeforeMPTValidation(t *testing.T) {
 	_, rpcErr := registry.Subscribe(ctx, request)
 	require.NotNil(t, rpcErr)
 	require.Len(t, mock.calls, 1)
-	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()+resource.FeeMediumBurdenRPC().Cost()), ctx.LoadCost)
+	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
 }
 
 func TestRPCSubBookUnsubscribeAppliesIncrementally(t *testing.T) {

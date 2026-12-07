@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
@@ -1518,9 +1519,6 @@ func TestSubscribeBookBoth_AutoSubscribesReverse(t *testing.T) {
 	}
 }
 
-// snapshotMock is a focused LedgerService stub for snapshot-delivery
-// tests. Records the book and ledger selector of every GetBookOffers call so
-// the test can assert on dispatch ordering.
 type snapshotCall struct {
 	Gets, Pays  types.Amount
 	Taker       string
@@ -1549,6 +1547,15 @@ func (m *snapshotMock) GetBookOffers(_ context.Context, takerGets, takerPays typ
 	}, nil
 }
 
+func snapshotRequest(both bool) types.SubscriptionRequest {
+	return types.SubscriptionRequest{Books: []types.BookRequest{{
+		TakerGets: json.RawMessage(`{"currency":"XRP"}`),
+		TakerPays: json.RawMessage(`{"currency":"USD","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}`),
+		Snapshot:  true,
+		Both:      both,
+	}}}
+}
+
 // TestWebSocketSnapshot_Single verifies snapshot:true delivers a book
 // snapshot inline in the subscribe ack via the LedgerService.
 // Mirrors rippled Subscribe.cpp:339-394 (single-side: jss::offers).
@@ -1564,18 +1571,11 @@ func TestWebSocketSnapshot_Single(t *testing.T) {
 	services := types.NewTestServiceGraph(types.NewServiceContainer(mock))
 
 	ctx := &types.RpcContext{Context: context.Background(), Services: services, LoadCost: uint32(resource.FeeReferenceRPC().Cost())}
-	offers, err := snapshotBook(
-		ctx,
-		types.Amount{Currency: "XRP"},
-		types.Amount{Currency: "USD", Issuer: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"},
-		"",
-		"",
-	)
-	require.NoError(t, err)
-	require.Len(t, offers, 2)
+	ack := buildSubscribeAckSampled(nil, ctx, snapshotRequest(false), nil)
+	require.Len(t, ack["offers"], 2)
 	require.Len(t, mock.calls, 1, "single-side snapshot must issue exactly one GetBookOffers call")
 	assert.Equal(t, "2", mock.calls[0].LedgerIndex)
-	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()+resource.FeeMediumBurdenRPC().Cost()), ctx.LoadCost)
+	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
 }
 
 // TestWebSocketSnapshot_Both verifies snapshot:true + both:true
@@ -1595,16 +1595,19 @@ func TestWebSocketSnapshot_Both(t *testing.T) {
 	services := types.NewTestServiceGraph(types.NewServiceContainer(mock))
 	ctx := &types.RpcContext{Context: context.Background(), Services: services, LoadCost: uint32(resource.FeeReferenceRPC().Cost())}
 
-	bids, err := snapshotBook(ctx, types.Amount{Currency: "XRP"}, types.Amount{Currency: "USD", Issuer: gateway}, "", "")
-	require.NoError(t, err)
-	asks, err := snapshotBook(ctx, types.Amount{Currency: "USD", Issuer: gateway}, types.Amount{Currency: "XRP"}, "", "")
-	require.NoError(t, err)
-	require.Len(t, mock.calls, 2, "both:true snapshot must issue one GetBookOffers per side")
+	manager := resource.NewManager(func() time.Time { return time.Unix(100, 0) }, nil)
+	ctx.ResourceConsumer = manager.NewInboundEndpoint("198.51.100.55")
+	t.Cleanup(ctx.ResourceConsumer.Release)
+
+	ack := buildSubscribeAckSampled(nil, ctx, snapshotRequest(true), nil)
+	require.Len(t, mock.calls, 2)
+	assert.Equal(t, 1, mock.serverInfoCalls)
 	assert.Equal(t, "2", mock.calls[0].LedgerIndex)
 	assert.Equal(t, "2", mock.calls[1].LedgerIndex)
-	require.Equal(t, "rBid", bids[0].Account)
-	require.Equal(t, "rAsk", asks[0].Account)
-	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()+2*resource.FeeMediumBurdenRPC().Cost()), ctx.LoadCost)
+	assert.Equal(t, []types.BookOffer{{Account: "rBid"}}, ack["bids"])
+	assert.Equal(t, []types.BookOffer{{Account: "rAsk"}}, ack["asks"])
+	assert.Equal(t, int64(2*resource.FeeMediumBurdenRPC().Cost()/resource.DecayWindowSeconds), ctx.ResourceConsumer.Balance())
+	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
 }
 
 func TestWebSocketSnapshotWithoutPublishedLedgerSkipsLookupAndCharge(t *testing.T) {
@@ -1617,9 +1620,8 @@ func TestWebSocketSnapshotWithoutPublishedLedgerSkipsLookupAndCharge(t *testing.
 	services := types.NewTestServiceGraph(types.NewServiceContainer(mock))
 	ctx := &types.RpcContext{Context: context.Background(), Services: services, LoadCost: uint32(resource.FeeReferenceRPC().Cost())}
 
-	offers, err := snapshotBook(ctx, types.Amount{Currency: "XRP"}, types.Amount{Currency: "USD", Issuer: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}, "", "")
-	require.NoError(t, err)
-	assert.Nil(t, offers)
+	ack := buildSubscribeAckSampled(nil, ctx, snapshotRequest(false), nil)
+	assert.NotContains(t, ack, "offers")
 	assert.Empty(t, mock.calls)
 	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
 }
@@ -1629,30 +1631,6 @@ func TestSubscribeAckWithoutSnapshotSkipsPublishedLedgerLookup(t *testing.T) {
 	services := types.NewTestServiceGraph(types.NewServiceContainer(mock))
 	buildSubscribeAckSampled(nil, &types.RpcContext{Services: services}, types.SubscriptionRequest{}, nil)
 	assert.Zero(t, mock.serverInfoCalls)
-}
-
-func TestWebSocketSnapshotChargesConsumerPerPage(t *testing.T) {
-	mock := &snapshotMock{mockLedgerService: newMockLedgerService()}
-	mock.serverInfo.HavePublished = true
-	mock.serverInfo.PublishedLedgerSeq = 2
-	services := types.NewTestServiceGraph(types.NewServiceContainer(mock))
-	manager := resource.NewManager(nil, nil)
-	consumer := manager.NewInboundEndpoint("198.51.100.55")
-	require.NotNil(t, consumer)
-	defer consumer.Release()
-	admission, disposition := consumer.Admit(resource.FeeReferenceRPC())
-	require.NotNil(t, admission)
-	require.Equal(t, resource.Ok, disposition)
-	defer admission.Cancel()
-	ctx := &types.RpcContext{Context: context.Background(), Services: services, ResourceConsumer: consumer, ResourceAdmission: admission, LoadCost: uint32(resource.FeeReferenceRPC().Cost())}
-
-	before := consumer.Balance()
-	for range 2 {
-		_, err := snapshotBook(ctx, types.Amount{Currency: "XRP"}, types.Amount{Currency: "USD", Issuer: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}, "", "")
-		require.NoError(t, err)
-	}
-	assert.Equal(t, before+int64(2*resource.FeeMediumBurdenRPC().Cost()/resource.DecayWindowSeconds), consumer.Balance())
-	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
 }
 
 // TestComputeServerLoad_TracksTxQ verifies the load-fee snapshot

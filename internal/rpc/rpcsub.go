@@ -195,9 +195,7 @@ func (r *urlSubscriptionRegistry) Subscribe(ctx *types.RpcContext, request types
 		return nil, rpcErr
 	}
 	prefix := request.WithoutBooks().WithoutAccountHistory().WithoutMPTIssuances()
-	scope := r.manager.NewRequestScope()
-	listCharger := newSubscriptionListCharger(ctx)
-	scope.SetListCharge(listCharger.add)
+	scope := newSubscriptionRequestScope(r.manager, ctx)
 	if rpcErr := r.manager.HandleSubscribeScoped(lookup.sub.registration, scope, prefix, true); rpcErr != nil {
 		return fail(rpcErr)
 	}
@@ -248,10 +246,8 @@ func (r *urlSubscriptionRegistry) Unsubscribe(ctx *types.RpcContext, request typ
 		r.mu.Unlock()
 		return map[string]any{}, nil
 	}
-	listCharger := newSubscriptionListCharger(ctx)
 	prefix := request.WithoutBooks().WithoutAccountHistory().WithoutMPTIssuances()
-	scope := r.manager.NewRequestScope()
-	scope.SetListCharge(listCharger.add)
+	scope := newSubscriptionRequestScope(r.manager, ctx)
 	if rpcErr := r.manager.HandleUnsubscribeScoped(sub.registration, scope, prefix); rpcErr != nil {
 		r.mu.Unlock()
 		return nil, rpcErr
