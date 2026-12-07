@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
 )
 
@@ -219,6 +220,10 @@ func decodeSponsorshipState(e InvariantEntry, data []byte) (sponsorshipState, er
 
 	var objectOwnerCount int64 = 1
 	switch value := decoded.(type) {
+	case *entry.Escrow:
+		objectOwnerCount = int64(tx.EscrowOwnerCount(&value.Bytecode))
+	case *entry.TransactionProposal:
+		objectOwnerCount = int64(tx.ProposalOwnerCount(value.ProposedTransaction))
 	case *entry.Oracle:
 		if len(value.PriceDataSeries) > 5 {
 			objectOwnerCount = 2
