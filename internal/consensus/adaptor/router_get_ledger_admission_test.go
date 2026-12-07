@@ -314,12 +314,17 @@ func TestGetLedgerAdmissionProductionIngress(t *testing.T) {
 	require.Zero(t, duplicates)
 	require.Equal(t, 1, trivial)
 
-	badBefore := len(recorder.badDataCalls())
+	chargeBefore := len(journal.snapshot())
 	send(message.LedgerInfoBase, 12_288)
 	receiveRejected()
-	bad := recorder.badDataCalls()
-	require.Len(t, bad, badBefore+1)
-	require.Equal(t, "get-ledger-invalid-nodeids", bad[len(bad)-1].reason)
+	var invalid int
+	for _, charge := range journal.snapshot()[chargeBefore:] {
+		if strings.Contains(charge.context, "get-ledger-invalid-nodeids") {
+			require.Equal(t, resource.FeeInvalidData().String(), charge.fee)
+			invalid++
+		}
+	}
+	require.Equal(t, 1, invalid)
 	zeroCookie = uint64(0)
 	sendWithCookie(message.LedgerInfoBase, 12_288, &zeroCookie)
 	base := receive(message.LedgerInfoBase, 12_288)

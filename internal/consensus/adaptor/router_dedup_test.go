@@ -1,7 +1,6 @@
 package adaptor
 
 import (
-	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -180,9 +179,9 @@ func TestMessageSuppression_AllowRetryRemovesWholeEntry(t *testing.T) {
 	assert.False(t, s.peerHasHash(hash, 11))
 }
 
-func TestProposalSuppression_AdmitsOnlyAfterEngineAcceptance(t *testing.T) {
+func TestProposalSuppression_RetainsInvalidProposalAndEvictsOldest(t *testing.T) {
 	router, _ := newRetryRouter(t)
-	engine := &proposalAdmissionEngine{err: errors.New("invalid proposal")}
+	engine := &proposalAdmissionEngine{err: consensus.ErrInvalidProposalSignature}
 	router.engine = engine
 	router.catchupReplay.engine = router.engine
 	router.messageSeen = newMessageSuppression(time.Minute, 2)
@@ -209,17 +208,12 @@ func TestProposalSuppression_AdmitsOnlyAfterEngineAcceptance(t *testing.T) {
 	}
 
 	router.handleProposal(inbound)
-	assert.NotContains(t, router.messageSeen.entries, hash)
-	assert.Contains(t, router.messageSeen.entries, first)
+	assert.Contains(t, router.messageSeen.entries, hash)
+	assert.NotContains(t, router.messageSeen.entries, first)
 	assert.Contains(t, router.messageSeen.entries, second)
 
-	engine.err = nil
 	router.handleProposal(inbound)
-	require.Contains(t, router.messageSeen.entries, hash)
-	assert.Equal(t, 2, engine.calls)
-
-	router.handleProposal(inbound)
-	assert.Equal(t, 2, engine.calls, "accepted duplicate must bypass the engine")
+	assert.Equal(t, 1, engine.calls, "invalid proposal duplicate must bypass the engine")
 }
 
 func TestTransactionSuppressionClaimIsAtomic(t *testing.T) {

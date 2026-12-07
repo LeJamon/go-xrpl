@@ -289,9 +289,7 @@ func (r *Router) handleProposal(msg *peermanagement.InboundMessage) {
 		engineElapsed = time.Since(engineStarted)
 		outcome = "engine-rejected"
 		r.logger.Debug("engine rejected proposal", "error", err, "peer", msg.PeerID)
-		if !errors.Is(err, consensus.ErrInvalidProposalSignature) {
-			r.messageSeen.allowRetry(suppressionHash)
-		} else if !proposal.OriginCluster {
+		if errors.Is(err, consensus.ErrInvalidProposalSignature) && !proposal.OriginCluster {
 			const reason = "proposal-invalid-signature"
 			if !msg.SelectPeerCharge(resource.FeeInvalidSignature(), reason) {
 				r.gossip.IncPeerBadData(uint64(msg.PeerID), reason)
