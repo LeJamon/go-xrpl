@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -188,6 +189,35 @@ func TestRTAccountsAliasAndCanonicalPrecedence(t *testing.T) {
 		assert.Equal(t, "actMalformed", rpcErr.ErrorString)
 		assert.False(t, testRegistration(t, manager, conn).Snapshot().Has(types.SubAccountsProposed))
 	})
+}
+
+func TestSubscriptionLoadCostUsesCanonicalAccountAlias(t *testing.T) {
+	ws, conn, ctx := newSpecialDispatchHarness(t)
+	ctx.Role = types.RoleAdmin
+	entries := strings.TrimSuffix(strings.Repeat(`"`+historyAccountA+`",`, 20), ",")
+	deprecated := strings.TrimSuffix(strings.Repeat(`"`+historyAccountB+`",`, 20), ",")
+	ctx.LoadCost = uint32(resource.FeeReferenceRPC().Cost())
+
+	_, rpcErr := ws.executeSubscribe(conn, ctx, types.WebSocketCommand{
+		Params: json.RawMessage(`{"accounts_proposed":[` + entries + `],"rt_accounts":[` + deprecated + `]}`),
+	})
+	require.Nil(t, rpcErr)
+	assert.Equal(t, uint32(2*resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
+}
+
+func TestUnsubscribeLoadCostCountsAccountAndMPTEntries(t *testing.T) {
+	ws, conn, ctx := newSpecialDispatchHarness(t)
+	ctx.Role = types.RoleAdmin
+	accounts := strings.TrimSuffix(strings.Repeat(`"`+historyAccountA+`",`, 20), ",")
+	mptID := strings.Repeat("0", 48)
+	mpts := strings.TrimSuffix(strings.Repeat(`"`+mptID+`",`, 20), ",")
+	ctx.LoadCost = uint32(resource.FeeReferenceRPC().Cost())
+
+	_, rpcErr := ws.executeUnsubscribe(conn, ctx, types.WebSocketCommand{
+		Params: json.RawMessage(`{"accounts":[` + accounts + `],"mpt_issuances":[` + mpts + `]}`),
+	})
+	require.Nil(t, rpcErr)
+	assert.Equal(t, uint32(3*resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
 }
 
 func TestAccountHistorySubscribeCapabilityAndValidation(t *testing.T) {

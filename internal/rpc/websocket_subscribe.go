@@ -195,12 +195,47 @@ func setSubscriptionLoadCost(ctx *types.RpcContext, request types.SubscriptionRe
 	if ctx == nil {
 		return
 	}
-	entries := len(request.Accounts) + len(request.AccountsProposed) + len(request.RTAccounts) + len(request.MPTIssuances)
+	entries := subscriptionListEntryCount(request)
 	if entries > 0 {
 		const entriesPerReferenceFee = 20
 		cost := uint32(resource.FeeReferenceRPC().Cost()) * uint32(1+entries/entriesPerReferenceFee)
 		ctx.LoadCost = maxSubscriptionLoadCost(ctx.LoadCost, int(cost))
 	}
+}
+
+func subscriptionListEntryCount(request types.SubscriptionRequest) int {
+	wire := request.WireArrays()
+	entries := subscriptionArrayEntryCount(wire.Accounts, request.Accounts)
+	if wire.Present {
+		if wire.AccountsProposed != nil {
+			entries += subscriptionArrayEntryCount(wire.AccountsProposed, request.AccountsProposed)
+		} else {
+			entries += subscriptionArrayEntryCount(wire.RTAccounts, request.RTAccounts)
+		}
+		entries += subscriptionArrayEntryCount(wire.MPTIssuances, request.MPTIssuances)
+		return entries
+	}
+	if request.AccountsProposed != nil {
+		entries += len(request.AccountsProposed)
+	} else {
+		entries += len(request.RTAccounts)
+	}
+	return entries + len(request.MPTIssuances)
+}
+
+func subscriptionArrayEntryCount(raw json.RawMessage, typed []string) int {
+	if raw == nil {
+		return len(typed)
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return 0
+	}
+	var entries []json.RawMessage
+	if json.Unmarshal(raw, &entries) != nil {
+		return 0
+	}
+	return len(entries)
 }
 
 func addSubscriptionLoadCost(ctx *types.RpcContext, cost int) {
@@ -242,6 +277,7 @@ func (ws *WebSocketServer) executeUnsubscribe(wsConn *websocketConnection, ctx *
 		return result, nil
 	}
 
+	setSubscriptionLoadCost(ctx, request)
 	if rpcErr := ws.finishUnsubscribe(wsConn, request, cmd.Params, ctx); rpcErr != nil {
 		return nil, rpcErr
 	}

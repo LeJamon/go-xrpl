@@ -247,6 +247,7 @@ func (r *urlSubscriptionRegistry) Unsubscribe(ctx *types.RpcContext, request typ
 		r.mu.Unlock()
 		return map[string]any{}, nil
 	}
+	setSubscriptionLoadCost(ctx, request)
 	prefix := request.WithoutBooks().WithoutAccountHistory().WithoutMPTIssuances()
 	scope := r.manager.NewRequestScope()
 	if rpcErr := r.manager.HandleUnsubscribeScoped(sub.registration, scope, prefix); rpcErr != nil {
