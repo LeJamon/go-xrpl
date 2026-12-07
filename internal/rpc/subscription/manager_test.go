@@ -219,7 +219,7 @@ func TestCanonicalBookIdentityAndDomainPresence(t *testing.T) {
 }
 
 func TestCanonicalRequestCapCountsUniqueEdgesAcrossSplits(t *testing.T) {
-	manager := newManager(limits{maxItemsPerRequest: 4, maxItemsPerConnection: 5, maxItemsGlobal: 8})
+	manager := newManager(limits{maxItemsPerRequest: 3, maxItemsPerConnection: 5, maxItemsGlobal: 8})
 	_, registration := attach(t, manager, "caps", 1)
 	scope := manager.NewRequestScope()
 	require.Nil(t, manager.HandleSubscribeScoped(registration, scope, types.SubscriptionRequest{
@@ -229,10 +229,12 @@ func TestCanonicalRequestCapCountsUniqueEdgesAcrossSplits(t *testing.T) {
 	require.Nil(t, manager.HandleSubscribeScoped(registration, scope, book, true))
 	equivalent := decodeRequest(t, `{"books":[{"taker_pays":{"currency":"0000000000000000000000005553440000000000","issuer":"`+testIssuer+`"},"taker_gets":{"currency":0}}]}`)
 	require.Nil(t, manager.HandleSubscribeScoped(registration, scope, equivalent, true))
-	rpcErr := manager.HandleSubscribeScoped(registration, scope, types.SubscriptionRequest{Streams: []types.SubscriptionType{types.SubLedger}}, true)
+	require.Nil(t, manager.HandleSubscribeScoped(registration, scope, types.SubscriptionRequest{Streams: []types.SubscriptionType{types.SubLedger}}, true))
+	reverse := decodeRequest(t, `{"books":[{"taker_pays":{"currency":"XRP"},"taker_gets":{"currency":"USD","issuer":"`+testIssuer+`"}}]}`)
+	rpcErr := manager.HandleSubscribeScoped(registration, scope, reverse, true)
 	require.NotNil(t, rpcErr)
 	assert.Equal(t, rpcerrors.RpcTOO_BUSY, rpcErr.Code)
-	assert.Equal(t, 2, registration.Snapshot().ItemCount())
+	assert.Equal(t, 3, registration.Snapshot().ItemCount())
 }
 
 func TestBothBookExpansionIsAtomicAtCapacityBoundaries(t *testing.T) {
