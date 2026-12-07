@@ -44,10 +44,7 @@ func checkNFTTrustlineAuthorized(view tx.ReadOnlyLedgerView, accountID [20]byte,
 			return ter.TefINTERNAL
 		}
 
-		// Check authorization flag based on account ordering
 		// Reference: rippled — if (id > issue.account) check lsfLowAuth else lsfHighAuth
-		// When id > issuer: issuer is the LOW account → check LsfLowAuth (issuer's auth flag)
-		// When id < issuer: issuer is the HIGH account → check LsfHighAuth (issuer's auth flag)
 		if state.CompareAccountIDs(accountID, issuerID) > 0 {
 			if rs.Flags&state.LsfLowAuth == 0 {
 				return ter.TecNO_AUTH
