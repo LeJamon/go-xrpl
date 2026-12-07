@@ -1519,22 +1519,28 @@ func TestSubscribeBookBoth_AutoSubscribesReverse(t *testing.T) {
 }
 
 // snapshotMock is a focused LedgerService stub for snapshot-delivery
-// tests. Records the (taker_gets, taker_pays, taker) tuple of every
-// GetBookOffers call so the test can assert on dispatch ordering.
-type snapshotMock struct {
-	*mockLedgerService
-	calls []struct {
-		Gets, Pays types.Amount
-		Taker      string
-	}
-	offersByGets map[string][]types.BookOffer
+// tests. Records the book and ledger selector of every GetBookOffers call so
+// the test can assert on dispatch ordering.
+type snapshotCall struct {
+	Gets, Pays  types.Amount
+	Taker       string
+	LedgerIndex string
 }
 
-func (m *snapshotMock) GetBookOffers(_ context.Context, takerGets, takerPays types.Amount, taker, _ string, _ string, _ uint32, _ string, _ bool) (*types.BookOffersResult, error) {
-	m.calls = append(m.calls, struct {
-		Gets, Pays types.Amount
-		Taker      string
-	}{takerGets, takerPays, taker})
+type snapshotMock struct {
+	*mockLedgerService
+	calls           []snapshotCall
+	offersByGets    map[string][]types.BookOffer
+	serverInfoCalls int
+}
+
+func (m *snapshotMock) GetServerInfo() types.LedgerServerInfo {
+	m.serverInfoCalls++
+	return m.mockLedgerService.GetServerInfo()
+}
+
+func (m *snapshotMock) GetBookOffers(_ context.Context, takerGets, takerPays types.Amount, taker, _ string, ledgerIndex string, _ uint32, _ string, _ bool) (*types.BookOffersResult, error) {
+	m.calls = append(m.calls, snapshotCall{Gets: takerGets, Pays: takerPays, Taker: taker, LedgerIndex: ledgerIndex})
 	key := takerGets.Currency + "/" + takerGets.Issuer
 	return &types.BookOffersResult{
 		Offers:      m.offersByGets[key],
@@ -1553,6 +1559,8 @@ func TestWebSocketSnapshot_Single(t *testing.T) {
 			"XRP/": {types.BookOffer{Account: "rOffer1"}, types.BookOffer{Account: "rOffer2"}},
 		},
 	}
+	mock.serverInfo.HavePublished = true
+	mock.serverInfo.PublishedLedgerSeq = 2
 	services := types.NewTestServiceGraph(types.NewServiceContainer(mock))
 
 	ctx := &types.RpcContext{Context: context.Background(), Services: services, LoadCost: uint32(resource.FeeReferenceRPC().Cost())}
@@ -1566,6 +1574,7 @@ func TestWebSocketSnapshot_Single(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, offers, 2)
 	require.Len(t, mock.calls, 1, "single-side snapshot must issue exactly one GetBookOffers call")
+	assert.Equal(t, "2", mock.calls[0].LedgerIndex)
 	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()+resource.FeeMediumBurdenRPC().Cost()), ctx.LoadCost)
 }
 
@@ -1581,6 +1590,8 @@ func TestWebSocketSnapshot_Both(t *testing.T) {
 			"USD/" + gateway: {types.BookOffer{Account: "rAsk"}},
 		},
 	}
+	mock.serverInfo.HavePublished = true
+	mock.serverInfo.PublishedLedgerSeq = 2
 	services := types.NewTestServiceGraph(types.NewServiceContainer(mock))
 	ctx := &types.RpcContext{Context: context.Background(), Services: services, LoadCost: uint32(resource.FeeReferenceRPC().Cost())}
 
@@ -1589,9 +1600,59 @@ func TestWebSocketSnapshot_Both(t *testing.T) {
 	asks, err := snapshotBook(ctx, types.Amount{Currency: "USD", Issuer: gateway}, types.Amount{Currency: "XRP"}, "", "")
 	require.NoError(t, err)
 	require.Len(t, mock.calls, 2, "both:true snapshot must issue one GetBookOffers per side")
+	assert.Equal(t, "2", mock.calls[0].LedgerIndex)
+	assert.Equal(t, "2", mock.calls[1].LedgerIndex)
 	require.Equal(t, "rBid", bids[0].Account)
 	require.Equal(t, "rAsk", asks[0].Account)
 	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()+2*resource.FeeMediumBurdenRPC().Cost()), ctx.LoadCost)
+}
+
+func TestWebSocketSnapshotWithoutPublishedLedgerSkipsLookupAndCharge(t *testing.T) {
+	mock := &snapshotMock{
+		mockLedgerService: newMockLedgerService(),
+		offersByGets: map[string][]types.BookOffer{
+			"XRP/": {types.BookOffer{Account: "rOffer"}},
+		},
+	}
+	services := types.NewTestServiceGraph(types.NewServiceContainer(mock))
+	ctx := &types.RpcContext{Context: context.Background(), Services: services, LoadCost: uint32(resource.FeeReferenceRPC().Cost())}
+
+	offers, err := snapshotBook(ctx, types.Amount{Currency: "XRP"}, types.Amount{Currency: "USD", Issuer: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}, "", "")
+	require.NoError(t, err)
+	assert.Nil(t, offers)
+	assert.Empty(t, mock.calls)
+	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
+}
+
+func TestSubscribeAckWithoutSnapshotSkipsPublishedLedgerLookup(t *testing.T) {
+	mock := &snapshotMock{mockLedgerService: newMockLedgerService()}
+	services := types.NewTestServiceGraph(types.NewServiceContainer(mock))
+	buildSubscribeAckSampled(nil, &types.RpcContext{Services: services}, types.SubscriptionRequest{}, nil)
+	assert.Zero(t, mock.serverInfoCalls)
+}
+
+func TestWebSocketSnapshotChargesConsumerPerPage(t *testing.T) {
+	mock := &snapshotMock{mockLedgerService: newMockLedgerService()}
+	mock.serverInfo.HavePublished = true
+	mock.serverInfo.PublishedLedgerSeq = 2
+	services := types.NewTestServiceGraph(types.NewServiceContainer(mock))
+	manager := resource.NewManager(nil, nil)
+	consumer := manager.NewInboundEndpoint("198.51.100.55")
+	require.NotNil(t, consumer)
+	defer consumer.Release()
+	admission, disposition := consumer.Admit(resource.FeeReferenceRPC())
+	require.NotNil(t, admission)
+	require.Equal(t, resource.Ok, disposition)
+	defer admission.Cancel()
+	ctx := &types.RpcContext{Context: context.Background(), Services: services, ResourceConsumer: consumer, ResourceAdmission: admission, LoadCost: uint32(resource.FeeReferenceRPC().Cost())}
+
+	before := consumer.Balance()
+	for range 2 {
+		_, err := snapshotBook(ctx, types.Amount{Currency: "XRP"}, types.Amount{Currency: "USD", Issuer: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}, "", "")
+		require.NoError(t, err)
+	}
+	assert.Equal(t, before+int64(2*resource.FeeMediumBurdenRPC().Cost()/resource.DecayWindowSeconds), consumer.Balance())
+	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
 }
 
 // TestComputeServerLoad_TracksTxQ verifies the load-fee snapshot

@@ -166,7 +166,6 @@ func (r *urlSubscriptionRegistry) Subscribe(ctx *types.RpcContext, request types
 		request.ApiVersion = ctx.ApiVersion
 	}
 	serverState := sampleServerSubscriptionState(ctx, request)
-	setSubscriptionLoadCost(ctx, request)
 	principal := rpcSubPrincipal(ctx)
 	r.mu.Lock()
 	if r.closed {
@@ -197,6 +196,8 @@ func (r *urlSubscriptionRegistry) Subscribe(ctx *types.RpcContext, request types
 	}
 	prefix := request.WithoutBooks().WithoutAccountHistory().WithoutMPTIssuances()
 	scope := r.manager.NewRequestScope()
+	listCharger := newSubscriptionListCharger(ctx)
+	scope.SetListCharge(listCharger.add)
 	if rpcErr := r.manager.HandleSubscribeScoped(lookup.sub.registration, scope, prefix, true); rpcErr != nil {
 		return fail(rpcErr)
 	}
@@ -247,9 +248,10 @@ func (r *urlSubscriptionRegistry) Unsubscribe(ctx *types.RpcContext, request typ
 		r.mu.Unlock()
 		return map[string]any{}, nil
 	}
-	setSubscriptionLoadCost(ctx, request)
+	listCharger := newSubscriptionListCharger(ctx)
 	prefix := request.WithoutBooks().WithoutAccountHistory().WithoutMPTIssuances()
 	scope := r.manager.NewRequestScope()
+	scope.SetListCharge(listCharger.add)
 	if rpcErr := r.manager.HandleUnsubscribeScoped(sub.registration, scope, prefix); rpcErr != nil {
 		r.mu.Unlock()
 		return nil, rpcErr

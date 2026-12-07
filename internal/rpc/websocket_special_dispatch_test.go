@@ -306,6 +306,8 @@ func TestWebSocketSubscribeRendersBeforeMPTValidation(t *testing.T) {
 	ws, conn, ctx := newSpecialDispatchHarness(t)
 	ctx.Role = types.RoleAdmin
 	mock := &snapshotMock{mockLedgerService: newMockLedgerService()}
+	mock.serverInfo.HavePublished = true
+	mock.serverInfo.PublishedLedgerSeq = 2
 	setSpecialServices(ctx, func(services *types.ServiceContainer) {
 		services.Ledger = mock
 	})
