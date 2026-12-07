@@ -599,8 +599,12 @@ func TestSnapshotSmartEscrowFeeSettingsCompatibility(t *testing.T) {
 
 	noExtensionState := shamap.New(shamap.TypeState)
 	data, err = binarycodec.EncodeBytes(map[string]any{
-		"LedgerEntryType": "FeeSettings",
-		"Flags":           uint32(0),
+		"LedgerEntryType":   "FeeSettings",
+		"Flags":             uint32(0),
+		"BaseFee":           "A",
+		"ReferenceFeeUnits": uint32(10),
+		"ReserveBase":       uint32(20),
+		"ReserveIncrement":  uint32(30),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -608,22 +612,22 @@ func TestSnapshotSmartEscrowFeeSettingsCompatibility(t *testing.T) {
 	if err := noExtensionState.Put(keylet.Fees().Key, data); err != nil {
 		t.Fatal(err)
 	}
-	resolved, err = resolveSnapshotFees(noExtensionState, rules, drops.Fees{
+	recorded := drops.Fees{
 		Base:           10,
 		Reserve:        20,
 		Increment:      30,
 		SmartEscrowSet: true,
 		SmartEscrow:    drops.DefaultSmartEscrowFees(),
-	})
+	}
+	resolved, err = resolveSnapshotFees(noExtensionState, rules, recorded)
 	if err != nil {
 		t.Fatalf("resolve absent SmartEscrow extensions: %v", err)
 	}
 	require.Equal(t, drops.DefaultSmartEscrowFees(), resolved.SmartEscrow)
 	require.False(t, resolved.SmartEscrowSet)
 
-	custom := drops.DefaultSmartEscrowFees()
-	custom.GasLimit++
-	if err := validateSnapshotFees(noExtensionState, rules, drops.Fees{SmartEscrow: custom, SmartEscrowSet: true}); err == nil {
+	recorded.SmartEscrow.GasLimit++
+	if err := validateSnapshotFees(noExtensionState, rules, recorded); err == nil {
 		t.Fatal("mismatched SmartEscrow defaults were accepted")
 	}
 
