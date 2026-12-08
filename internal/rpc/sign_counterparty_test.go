@@ -758,6 +758,27 @@ func TestSignFor_RejectsFeePayerSigner(t *testing.T) {
 	assert.Contains(t, rpcErr.Message, "A Signer may not be the transaction's Account")
 }
 
+func TestSignFor_DuplicateSignerPrecedesSelfSigner(t *testing.T) {
+	const signerAccount = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	txJSON := map[string]any{
+		"TransactionType": "Payment",
+		"Account":         signerAccount,
+		"Destination":     "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
+		"Amount":          "1",
+		"Fee":             "10",
+		"Sequence":        1,
+		"SigningPubKey":   "",
+		"Signers":         []any{testSignerWrapper(signerAccount)},
+	}
+
+	_, rpcErr := callSignFor(t, txJSON, signerAccount)
+	require.NotNil(t, rpcErr)
+	assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+	assert.Equal(t,
+		"Duplicate Signers:Signer:Account entries ("+signerAccount+") are not allowed.",
+		rpcErr.Message)
+}
+
 func callSignFor(t *testing.T, txJSON map[string]any, account string) (map[string]any, *rpcerrors.RpcError) {
 	t.Helper()
 	params, err := json.Marshal(map[string]any{
