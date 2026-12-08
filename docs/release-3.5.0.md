@@ -9,6 +9,7 @@ The `v3_5_0` branch targets rippled commit `fc46e966d221aea0b78d9d3088c5c0be4151
 | Transaction and ledger replay | The [strict corpus](../internal/testing/conformance/testdata/rippled-3.5.0-v4) contains 110 signed cases across 16 amendment profiles. Go verifies the recorded outcomes, metadata and ledger state. A separate service test replays the cases from persisted parent ledgers and verifies the results after restart. |
 | Final outcome regressions | [Eight signed snapshots](../internal/testing/conformance/testdata/final-outcomes-3.5.0) exercise AMM authorization, rounding and owner-directory boundaries, Batch LoanSet, broker cover and freeze, and permissioned-domain tickets. |
 | Networking and RPC | The peer interop job connects to the checksum-pinned final Linux binary. Focused Go tests exercise validator manifest admission and relay, peer reply correlation, RPC pagination and charging, and the funded-amount boundary in `book_offers`. |
+| Local load fees | With the default `local_load_fee_updates = true`, goXRPL checks once per second whether the open-ledger fee level exceeds the transaction queue’s reference level. Rippled checks node-wide job queue pressure. The two nodes can therefore report different local fees under load. |
 
 ## Explicitly enabled test amendments
 
