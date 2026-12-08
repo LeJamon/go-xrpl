@@ -1,9 +1,9 @@
 # Engine coverage inventory
 
 [inventory.json](../scripts/engine-coverage/inventory.json) is a checked-in
-source and registry audit for issue #2016. It is pinned to
-`XRPLF/xrpld-private` tag `3.5.0`, commit
-`fc46e966d221aea0b78d9d3088c5c0be4151b79f`, and records hashes for the oracle
+source and registry audit for issue #2016. Its `oracle` object records the
+`XRPLF/xrpld-private` tag and commit pinned in
+[`pin.env`](../internal/testutil/rippled/pin.env) and hashes for the oracle
 registry sources. The recorded Go protocol base and prerequisite baseline are
 both `8093a8e6c9a55c17ef19cd8c677522c8c5f1c33f`. These historical provenance
 fields do not assert the current working-tree `HEAD`. The snapshot's
@@ -11,8 +11,8 @@ fields do not assert the current working-tree `HEAD`. The snapshot's
 `HEAD` belongs in a separate execution report.
 
 Generate or check the snapshot from the Go repository root. With no argument,
-the generator resolves `rippled-worktrees/v3.5.0-oracle` beside the checkout
-or its worktree directory and rejects a checkout whose `HEAD` is not the pinned commit.
+the generator resolves the pin's `ORACLE_CHECKOUT` beside the checkout or its
+worktree directory and rejects a checkout whose `HEAD` is not the pinned commit.
 
 ```sh
 python3 scripts/engine-coverage/generate.py
@@ -85,7 +85,7 @@ below are convenient entry points.
 | `LastLedgerSequence` | `preclaim.go`: `Engine.checkPriorTxAndLastLedger` | `Transactor::checkPriorTxAndLastLedger` | Preclaim expiry. Boundary equality and expired/account-hash interaction remain. |
 | `AccountTxnID` | `preflight.go`: `Engine.preflightSequence`; `preclaim.go`: `Engine.checkPriorTxAndLastLedger`; `do_apply.go`: `Engine.applyPreApplyAccountChanges` | `Transactor::preflight1`, `checkPriorTxAndLastLedger`, `apply` | Preclaim guard plus account tracking. Mismatch, ticket prohibition, and successful update remain. |
 | `Fee` | `preflight.go`: `Engine.validateFee`; `preclaim.go`: `Engine.checkFee`; `do_apply.go`: `Engine.applyPreApplyAccountChanges` | `Transactor::preflight1`, `checkFee`, `payFee`, `apply`; `applySteps.cpp`: `calculateBaseFee`, `doApply` | Validation, payer charge, and invariants. Malformed, floor, sponsored, retry, tec, and invariant cases remain. |
-| `OperationLimit` | `template.go`: `commonFields`; `transaction.go`: `Common.ToMap` | `TxFormats.cpp`: `TxFormats::getCommonFields` | Wire/template only in v3.5.0; no common engine check or mutation found. Do not call value behavior covered. |
+| `OperationLimit` | `template.go`: `commonFields`; `transaction.go`: `Common.ToMap` | `TxFormats.cpp`: `TxFormats::getCommonFields` | Wire/template only in the pinned oracle; no common engine check or mutation found. Do not call value behavior covered. |
 | `Memos` | `local_checks.go`: `PassesTransactionLocalChecks`, `LocalChecksFailureReason`, `serializedMemosLength` | `STTx.cpp`: `passesLocalChecks`, `isMemoOkay`; `apply.cpp`: `checkValidity` | Local submission check before consensus apply. Oversize, malformed child, parser, and cache edges remain. |
 | `SigningPubKey` | `preflight.go`: `checkSigningKeyShape`, `Engine.verifySignatures`; `sign/signature.go`: `VerifySignature` | `Transactor.cpp`: `preflightCheckSigningKey`, `preflight2`, `checkSign` | Key shape then crypto/account authorization. Empty, malformed, regular, delegate, and dry-run cases remain. |
 | `TicketSequence` | `preflight.go`: `Engine.preflightSequence`; `preclaim.go`: `Engine.checkSeqProxy`; `do_apply.go`: `Engine.consumeTicket` | `STTx::getSeqProxy`; `Transactor::checkSeqProxy`, `consumeSeqProxy` | Ticket proxy and consumption. Missing ticket, owner, conflict, recovery, and retry remain. |
@@ -105,8 +105,8 @@ parity alone does not cover these behaviors.
 
 ## Execution evidence and exclusions
 
-The initial prerequisite corpus is pinned by
-`internal/testing/conformance/testdata/rippled-3.5.0-v4/manifest.json`. The
+The initial prerequisite corpus is pinned by the `manifest.json` of the pin's
+`ORACLE_CORPUS`. The
 generator validates every manifest fixture and records its raw
 `submit.engine_result` and `submit.engine_result_code` distributions. These
 are C++ fixture observations; they are not Go parity results. The inventory
