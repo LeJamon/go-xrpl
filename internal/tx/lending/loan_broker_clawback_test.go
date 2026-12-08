@@ -13,6 +13,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/internal/tx/vault"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
 	xrpllog "github.com/LeJamon/go-xrpl/log"
@@ -304,19 +305,18 @@ func TestLoanBrokerCoverClawbackFixedPrecisionSkipsLiveCoverGuard(t *testing.T) 
 		t.Fatal("read broker: nil broker")
 	}
 	vaultKey := keylet.VaultByID(broker.VaultID)
-	vaultFields, err := binarycodec.DecodeBytes(f.view.data[vaultKey.Key])
-	if err != nil {
+	var vaultEntry entry.Vault
+	if err := vaultEntry.Decode(f.view.data[vaultKey.Key]); err != nil {
 		t.Fatalf("decode vault: %v", err)
 	}
-	vaultFields["Asset"] = map[string]any{"currency": "USD", "issuer": issuerAddress}
-	vaultFields["LEVersion"] = 2
-	vaultFields["Scale"] = 6
-	vaultFields["AssetsTotal"] = "10000000000"
-	vaultFields["AssetsAvailable"] = "10000000000"
-	vaultFields["AssetsDeployed"] = "0"
-	vaultFields["LossUnrealized"] = "0"
-	vaultFields["YieldUnrealized"] = "0"
-	vaultBlob, err := binarycodec.EncodeBytes(vaultFields)
+	if err := vaultEntry.SetAssetValue(entry.IssueValue{Currency: "USD", Issuer: issuerAddress}); err != nil {
+		t.Fatalf("set vault asset: %v", err)
+	}
+	vaultEntry.SetLEVersion(vault.VaultVersionFixedPrecision)
+	vaultEntry.SetScale(6)
+	vaultEntry.SetAssetsTotal("10000000000")
+	vaultEntry.SetAssetsAvailable("10000000000")
+	vaultBlob, err := vaultEntry.Encode()
 	if err != nil {
 		t.Fatalf("encode fixed IOU vault: %v", err)
 	}
