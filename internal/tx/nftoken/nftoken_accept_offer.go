@@ -197,10 +197,7 @@ func (n *NFTokenAcceptOffer) loadAcceptOffers(view tx.ReadOnlyLedgerView, config
 	return validated, ter.TesSUCCESS
 }
 
-// validateAcceptOffer contains the ordered read-only checks from
-// NFTokenAcceptOffer::preclaim. Apply calls it only for direct callers that did
-// not run through engine preclaim; normal engine application reuses its result
-// and only performs the state-changing cleanup/settlement phase.
+// Reference: rippled NFTokenAcceptOffer.cpp preclaim.
 func (n *NFTokenAcceptOffer) validateAcceptOffer(
 	view tx.ReadOnlyLedgerView,
 	preclaimView tx.ReadOnlyLedgerView,
@@ -496,12 +493,6 @@ func (n *NFTokenAcceptOffer) validateAcceptOffer(
 }
 
 // Reference: rippled NFTokenAcceptOffer.cpp preclaim + doApply
-// IMPORTANT: Check order must match rippled's preclaim exactly:
-//  1. Load offers (existence, expiration, negative amount)
-//  2. Brokered mode header checks (tokenID/issue match, sell>buy, destinations, broker fee)
-//  3. Buy offer checks (type, own offer, ownership, fund, auth)
-//  4. Sell offer checks (type, own offer, ownership, fund, auth)
-//  5. Transfer fee issuer checks
 func (n *NFTokenAcceptOffer) Apply(ctx *tx.ApplyContext) ter.Result {
 	ctx.Log.Trace("nftoken accept offer apply",
 		"account", n.Account,

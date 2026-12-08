@@ -7380,7 +7380,7 @@
         "Apply": [
           {
             "path": "internal/tx/nftoken/nftoken_accept_offer.go",
-            "line": 505,
+            "line": 496,
             "symbol": "NFTokenAcceptOffer.Apply"
           }
         ]
