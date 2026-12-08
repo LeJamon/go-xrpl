@@ -40,6 +40,9 @@ type serverDefinitionsHashFixture struct {
 		Tag        string `json:"tag"`
 		Commit     string `json:"commit"`
 	} `json:"oracle"`
+	TransactionResults struct {
+		EnumOnlyExcluded []string `json:"enum_only_excluded"`
+	} `json:"transaction_results"`
 	FullDocumentSHA512Half string                                     `json:"full_document_sha512_half"`
 	FullDocumentBytes      int                                        `json:"full_document_bytes"`
 	Sections               map[string]serverDefinitionsSectionFixture `json:"sections"`
@@ -400,10 +403,15 @@ func TestServerDefinitionsMatchesSourceFixture(t *testing.T) {
 	assert.Equal(t, fixture.FullDocumentBytes, len(encoded))
 	assert.Equal(t, fixture.FullDocumentSHA512Half, strings.ToUpper(hex.EncodeToString(sum[:])))
 	assert.Len(t, document, len(fixture.Sections))
+	// The codec keeps the complete TER enum, including the codes rippled's
+	// transResults() table, and so server_definitions, omits.
+	excluded := fixture.TransactionResults.EnumOnlyExcluded
+	require.NotEmpty(t, excluded)
 	codecResults := definitions.Get().TransactionResults()
-	assert.Len(t, codecResults, 205, "codec definitions retain the complete TER enum table")
-	assert.Contains(t, codecResults, "tecHOOK_REJECTED")
-	assert.Contains(t, codecResults, "tecNO_DELEGATE_PERMISSION")
+	assert.Len(t, codecResults, fixture.Sections["TRANSACTION_RESULTS"].Entries+len(excluded))
+	for _, name := range excluded {
+		assert.Contains(t, codecResults, name)
+	}
 
 	for name, expected := range fixture.Sections {
 		section, ok := document[name]
@@ -416,8 +424,9 @@ func TestServerDefinitionsMatchesSourceFixture(t *testing.T) {
 		if name == "TRANSACTION_RESULTS" {
 			results, ok := generic.(map[string]any)
 			require.True(t, ok)
-			assert.NotContains(t, results, "tecHOOK_REJECTED")
-			assert.NotContains(t, results, "tecNO_DELEGATE_PERMISSION")
+			for _, name := range excluded {
+				assert.NotContains(t, results, name)
+			}
 		}
 		groups, entries := serverDefinitionsSectionStats(generic)
 		assert.Equal(t, expected.Bytes, len(encoded), "%s byte length", name)

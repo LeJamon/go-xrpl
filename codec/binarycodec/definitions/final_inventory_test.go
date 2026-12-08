@@ -35,54 +35,47 @@ var (
 )
 
 func TestFinalDefinitionsMatchRippled(t *testing.T) {
-	types, err := parseOracleTypes(rippled.File(t, "include/xrpl/protocol/SField.h"))
+	sfieldHeader := rippled.File(t, "include/xrpl/protocol/SField.h")
+	types, err := parseOracleTypes(sfieldHeader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(types) != 31 {
-		t.Fatalf("pinned rippled has %d type definitions, want 31", len(types))
-	}
+	// "Done" has no STYPE line.
+	requireOracleCount(t, "type definitions", len(types)-1, sfieldHeader, `^STYPE\(`)
 
-	fieldSpecs, err := parseOracleSFields(rippled.File(t, "include/xrpl/protocol/detail/sfields.macro"))
+	sfieldMacro := rippled.File(t, "include/xrpl/protocol/detail/sfields.macro")
+	fieldSpecs, err := parseOracleSFields(sfieldMacro)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(fieldSpecs) != 368 {
-		t.Fatalf("pinned rippled has %d active SFields, want 368", len(fieldSpecs))
-	}
+	requireOracleCount(t, "SFields", len(fieldSpecs), sfieldMacro, `^(TYPED|UNTYPED|ARRAY)_SFIELD\(`)
 	expectedFields, err := buildExpectedFields(types, fieldSpecs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(expectedFields) != 376 {
-		t.Fatalf("expected %d definitions fields, want 376", len(expectedFields))
-	}
 
-	transactionTypes, err := parseOracleIDs(rippled.File(t, "include/xrpl/protocol/detail/transactions.macro"), "TRANSACTION(", oracleTxLine)
+	transactionMacro := rippled.File(t, "include/xrpl/protocol/detail/transactions.macro")
+	transactionTypes, err := parseOracleIDs(transactionMacro, "TRANSACTION(", oracleTxLine)
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireOracleCount(t, "transaction definitions", len(transactionTypes), transactionMacro, `^TRANSACTION\(`)
 	transactionTypes["Invalid"] = -1
-	if len(transactionTypes) != 87 {
-		t.Fatalf("pinned rippled has %d transaction definitions including Invalid, want 87", len(transactionTypes))
-	}
 
-	ledgerEntryTypes, err := parseOracleIDs(rippled.File(t, "include/xrpl/protocol/detail/ledger_entries.macro"), "LEDGER_ENTRY", oracleLELine)
+	ledgerEntryMacro := rippled.File(t, "include/xrpl/protocol/detail/ledger_entries.macro")
+	ledgerEntryTypes, err := parseOracleIDs(ledgerEntryMacro, "LEDGER_ENTRY", oracleLELine)
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireOracleCount(t, "ledger-entry definitions", len(ledgerEntryTypes), ledgerEntryMacro, `^LEDGER_ENTRY(_DUPLICATE)?\(`)
 	ledgerEntryTypes["Invalid"] = -1
-	if len(ledgerEntryTypes) != 33 {
-		t.Fatalf("pinned rippled has %d ledger-entry definitions including Invalid, want 33", len(ledgerEntryTypes))
-	}
 
-	transactionResults, err := parseOracleTransactionResults(rippled.File(t, "include/xrpl/protocol/TER.h"))
+	terHeader := rippled.File(t, "include/xrpl/protocol/TER.h")
+	transactionResults, err := parseOracleTransactionResults(terHeader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(transactionResults) != 205 {
-		t.Fatalf("pinned rippled has %d transaction results, want 205", len(transactionResults))
-	}
+	requireOracleCount(t, "transaction results", len(transactionResults), terHeader, `^te[lmfrsc][A-Z]`)
 
 	defs := Get()
 	t.Run("FIELDS", func(t *testing.T) {
@@ -100,6 +93,30 @@ func TestFinalDefinitionsMatchRippled(t *testing.T) {
 	t.Run("TRANSACTION_RESULTS", func(t *testing.T) {
 		compareIntMaps(t, "TRANSACTION_RESULTS", defs.TransactionResults(), transactionResults)
 	})
+}
+
+// requireOracleCount cross-checks a structured parser against a plain count of
+// the oracle lines that start a definition, so a parser that merges or skips
+// definitions fails here rather than shrinking both sides of the comparison.
+func requireOracleCount(t *testing.T, what string, parsed int, path, definition string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := regexp.MustCompile(definition)
+	lines := 0
+	for _, line := range strings.Split(string(data), "\n") {
+		if comment := strings.Index(line, "//"); comment >= 0 {
+			line = line[:comment]
+		}
+		if start.MatchString(strings.TrimSpace(line)) {
+			lines++
+		}
+	}
+	if parsed != lines {
+		t.Fatalf("parsed %d %s from %s, which has %d definition lines", parsed, what, path, lines)
+	}
 }
 
 func parseOracleTypes(path string) (map[string]int32, error) {
