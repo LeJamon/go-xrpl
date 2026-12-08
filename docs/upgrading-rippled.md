@@ -76,7 +76,8 @@ A long-lived release branch is merged with `main` repeatedly. Resolve conflicts
 in generated files by regenerating them from the merged inputs, never by hand:
 
 ```sh
-go generate ./ledger/entry/...
+go generate ./ledger/entry/... ./internal/tx ./internal/tx/invariants
+GOXRPL_ORACLE_DIR=$(cd ../rippled-worktrees/v$OLD-oracle && pwd) go generate ./codec/binarycodec/definitions
 python3 scripts/engine-coverage/generate.py --oracle ../rippled-worktrees/v$OLD-oracle
 just docs-gen-fast
 ```
@@ -121,25 +122,23 @@ package passes (apart from `TestOracleDockerfileMatchesPin` before step 9).
 
 ## 3. Definitions
 
-`codec/binarycodec/definitions/definitions.json` is edited by hand; there is no
-generator. Diff these oracle files against the previous tag and mirror every
-change (new fields, types, transaction and ledger-entry type codes, results):
+`codec/binarycodec/definitions/definitions.json` is generated from the oracle's
+`SField.h`, `sfields.macro`, `transactions.macro`, `ledger_entries.macro` and
+`TER.h`:
 
-- `include/xrpl/protocol/SField.h`, `include/xrpl/protocol/detail/sfields.macro`
-- `include/xrpl/protocol/detail/transactions.macro`, `ledger_entries.macro`
-- `include/xrpl/protocol/TER.h`
+```sh
+GOXRPL_ORACLE_DIR=$(cd ../rippled-worktrees/v$NEW-oracle && pwd) go generate ./codec/binarycodec/definitions
+```
 
-Then update the expected counts in
-`codec/binarycodec/definitions/final_inventory_test.go` and the transaction
-result count in `internal/rpc/server_definitions_test.go`, and, for new result
-codes, `internal/tx/ter/result.go`. If the release declares fields with a macro
+Existing entries keep their position; new ones are appended. For new result
+codes, also update `internal/tx/ter/result.go`. If the release declares fields with a macro
 form the parsers do not know (a new `*_SFIELD` macro, for example), teach the
 parser in `final_inventory_test.go` and the generator in step 4.
 
 Complete when these pass:
 
 ```sh
-just test-pkg './codec/binarycodec/definitions -run TestFinalDefinitionsMatchRippled'
+just test-pkg './codec/binarycodec/definitions -run TestDefinitionsJSONGenerated|TestFinalDefinitionsMatchRippled'
 just test-pkg './internal/tx/ter -run TestResultDefinitionsLockstep'
 ```
 
@@ -197,8 +196,9 @@ Manual, guided by the release delta. Follow
 [CONTRIBUTING.md](../CONTRIBUTING.md#the-implement-against-rippled-loop) for
 each new or changed transactor. A new transaction type touches:
 
-- `protocol/transaction_type.go` (code and name) and the `tx.Type…` alias in
-  `internal/tx/types.go`;
+- `protocol/transaction_type.go` (code and name); then
+  `go generate ./internal/tx ./internal/tx/invariants` writes the `tx.Type…`
+  aliases;
 - a package under `internal/tx/<type>/` with one `tx.Descriptor`, registered
   through `internal/tx/all`;
 - its field template in `internal/tx/template.go`;
@@ -206,8 +206,6 @@ each new or changed transactor. A new transaction type touches:
 - the golden tables in `internal/tx/delegate/registry_test.go` (every type)
   and `internal/tx/descriptor_test.go` (reserve-sponsorable and
   Batch-disallowed types), which fail until updated;
-- `internal/tx/invariants/invariants.go`, which declares its own type aliases,
-  if a new invariant names the type;
 - mirrored tests under `internal/testing/<feature>/`.
 
 Ledger entries are declared in `ledger/entry/schema`; the package comment in
@@ -218,12 +216,14 @@ Ledger entries are declared in `ledger/entry/schema`; the package comment in
 go generate ./ledger/entry/... ./internal/peermanagement/proto
 ```
 
-Not covered by any completeness test: the `ledger_entry` RPC selector
-(`internal/rpc/handlers/ledger_entry.go`), the deletion-blocker and sponsorship
-type tables in `internal/rpc/handlers/account_objects.go`, and hand-written
-accessors in `internal/ledger/state` for new fields on existing entries
-(`fee_settings.go`, `escrow_entry.go`, `mptoken_entry.go`). Field styles are
-declared twice, in `schema/spec.go` and `schema/formats.go`.
+List each entry's macro fields in `ledger_entries.macro` order:
+`schema.Formats()`, which `server_definitions` serves, is derived from that
+order, and `TestSpecCoversRippledMacro` checks it. The `ledger_entry` selector
+(`internal/rpc/handlers/ledger_entry.go`) and the deletion-blocker and
+sponsorship tables in `internal/rpc/handlers/account_objects.go` need a decision
+for every new type; their completeness tests name any type that lacks one. No
+test covers hand-written accessors in `internal/ledger/state` for new fields on
+existing entries (`fee_settings.go`, `escrow_entry.go`, `mptoken_entry.go`).
 
 The second `go generate` path regenerates `xrpl.pb.go` and is only needed when
 the oracle's `include/xrpl/proto/xrpl.proto` changed. Mirror that diff by hand
@@ -395,10 +395,8 @@ No generator or completeness test covers these; budget for them:
 
 - Behavioural parity in existing transactors, invariants, payment paths, RPC,
   peer protocol and consensus. This is most of an upgrade.
-- `definitions.json`, the `server_definitions` tables, `sourceHashes`, the
-  count literals in step 3, and amendment registrations.
-- The per-type tables in step 6 that no test names, and field styles declared
-  in both `schema/spec.go` and `schema/formats.go`.
+- The `server_definitions` tables, `sourceHashes` and amendment registrations.
+- Hand-written `internal/ledger/state` accessors for new fields (step 6).
 - Parser and generator changes when rippled introduces a new macro form, and
   generator support for new shapes (an inner object without a template, for
   example).
