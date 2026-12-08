@@ -98,11 +98,9 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 	// (ServerHandler.cpp:643-647). An empty array is valid: size is 0, the loop
 	// runs zero times, and the reply is an empty array (ServerHandler.cpp:648-653).
 	if method == "batch" {
+		values, ok := requestValue["params"].([]any)
 		var elements []json.RawMessage
-		// A JSON null params leaves elements nil with no error, which rippled
-		// rejects as "not an array"; an empty [] unmarshals to a non-nil empty
-		// slice and is accepted.
-		if err := json.Unmarshal(rawParams, &elements); err != nil || elements == nil {
+		if !ok || json.Unmarshal(rawParams, &elements) != nil {
 			s.chargeMalformedRequest(r)
 			writePlainHTTPError(w, http.StatusBadRequest, "Malformed batch request")
 			return
@@ -115,9 +113,11 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		replies := make([]map[string]any, 0, len(elements))
-		for _, el := range elements {
-			role := roleForRequest(peerIP, user, roleParamsFromBatchElement(el), portCtx)
-			reply, stop := s.dispatchBatchElement(el, dispatchCtx, role, clientIP, peerIP)
+		for i, el := range elements {
+			element := rpcJSONDocument{raw: el, value: values[i]}
+			fields, _ := element.value.(map[string]any)
+			role := roleForRequest(peerIP, user, firstParamsObject(fields["params"]), portCtx)
+			reply, stop := s.dispatchBatchElement(element, dispatchCtx, role, clientIP, peerIP)
 			replies = append(replies, reply)
 			if stop {
 				break
@@ -131,9 +131,10 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	role := roleForRequest(peerIP, user, roleParamsFromRawParams(rawParams), portCtx)
+	fields := firstParamsObject(requestValue["params"])
+	role := roleForRequest(peerIP, user, fields, portCtx)
 	apiVersion := types.DefaultApiVersion
-	if version, present := apiVersionFromParamsValue(requestValue["params"]); present {
+	if version, present := apiVersionFromValueObject(fields); present {
 		apiVersion = version
 	}
 	versionCtx := newRpcContext(dispatchCtx, role, apiVersion, clientIP, s.loadPeerSource(), s.services, s, s.urlSubscriptions)
@@ -250,14 +251,6 @@ func decodeMethodField(raw json.RawMessage) (method string, errMsg string) {
 	}
 	return method, ""
 }
-func apiVersionFromDocument(document rpcJSONDocument) (int, bool) {
-	fields, ok := document.value.(map[string]any)
-	if !ok {
-		return 0, false
-	}
-	return apiVersionFromValueObject(fields)
-}
-
 func apiVersionFromValueObject(fields map[string]any) (int, bool) {
 	value, present := fields["api_version"]
 	if !present {
@@ -270,16 +263,13 @@ func apiVersionFromValueObject(fields map[string]any) (int, bool) {
 	return version, true
 }
 
-func apiVersionFromParamsValue(params any) (int, bool) {
+func firstParamsObject(params any) map[string]any {
 	entries, ok := params.([]any)
 	if !ok || len(entries) == 0 {
-		return 0, false
+		return nil
 	}
-	first, ok := entries[0].(map[string]any)
-	if !ok {
-		return 0, false
-	}
-	return apiVersionFromValueObject(first)
+	fields, _ := entries[0].(map[string]any)
+	return fields
 }
 
 func strictAPIVersionValue(value any) (int, bool) {
@@ -291,14 +281,6 @@ func strictAPIVersionValue(value any) (int, bool) {
 	default:
 		return 0, false
 	}
-}
-
-func strictAPIVersion(raw json.RawMessage) (int, bool) {
-	var version *int
-	if err := json.Unmarshal(raw, &version); err != nil || version == nil {
-		return 0, false
-	}
-	return *version, true
 }
 
 // buildRequestEcho builds the request echo attached to error responses, masking

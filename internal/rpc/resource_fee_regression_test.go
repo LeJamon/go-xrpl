@@ -2,7 +2,6 @@ package rpc
 
 import (
 	"context"
-	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -136,8 +135,10 @@ func TestBatchMalformedDropChargesDisconnectFeeAndStops(t *testing.T) {
 			srv := newBatchServer(t)
 			srv.resourceManager = manager
 
+			document, err := parseRPCDocument([]byte(raw))
+			require.NoError(t, err)
 			reply, stopped := srv.dispatchBatchElement(
-				json.RawMessage(raw),
+				document,
 				context.Background(),
 				types.RoleGuest,
 				resourceFeeRegressionClientIP,

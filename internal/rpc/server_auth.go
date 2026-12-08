@@ -1,7 +1,6 @@
 package rpc
 
 import (
-	"encoding/json"
 	"net"
 	"net/http"
 	"strings"
@@ -49,26 +48,6 @@ func adminCredentialsMatch(params map[string]any, portCtx *PortContext) bool {
 		return false
 	}
 	return match
-}
-func roleParamsFromRawParams(raw json.RawMessage) map[string]any {
-	var entries []json.RawMessage
-	if len(raw) == 0 || json.Unmarshal(raw, &entries) != nil || len(entries) == 0 {
-		return nil
-	}
-	var params map[string]any
-	if json.Unmarshal(entries[0], &params) != nil {
-		return nil
-	}
-	return params
-}
-func roleParamsFromBatchElement(raw json.RawMessage) map[string]any {
-	var request struct {
-		Params json.RawMessage `json:"params"`
-	}
-	if json.Unmarshal(raw, &request) != nil {
-		return nil
-	}
-	return roleParamsFromRawParams(request.Params)
 }
 
 // resolveClientIP extracts the client IP for logging and identification.

@@ -70,7 +70,7 @@ func (ws *WebSocketServer) handleMessage(wsConn *websocketConnection, message []
 	defer loadCtx.ResourceAdmission.Finish(resource.FeeExceptionRPC(), "")
 
 	apiVersion := types.DefaultApiVersion
-	if version, present := apiVersionFromDocument(document); present {
+	if version, present := apiVersionFromValueObject(cmdMap); present {
 		apiVersion = version
 	}
 	loadCtx.ApiVersion = apiVersion
