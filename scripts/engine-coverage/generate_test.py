@@ -26,6 +26,16 @@ class CoverageProvenanceTest(unittest.TestCase):
         self.assertEqual(inventory["common_fields"]["stage_mapping"], coverage.common_field_stage_mapping())
         self.assertEqual(inventory["evidence"]["checked_in_v4_corpus"], coverage.parse_v4_corpus(repo))
 
+    def test_coverage_doc_count_table_matches_inventory(self):
+        repo = Path(__file__).resolve().parents[2]
+        counts = json.loads((repo / "scripts/engine-coverage/inventory.json").read_text())["counts"]
+        doc = (repo / coverage.COVERAGE_DOC).read_text()
+        self.assertEqual(coverage.with_count_table(doc, counts), doc, "run scripts/engine-coverage/generate.py")
+        stale = dict(counts, oracle_transactions=counts["oracle_transactions"] + 1)
+        self.assertNotEqual(coverage.with_count_table(doc, stale), doc)
+        with self.assertRaisesRegex(ValueError, "do not match"):
+            coverage.with_count_table(doc, dict(counts, new_count=1))
+
     def test_fixture_bytes_must_match_manifest(self):
         repo = Path(__file__).resolve().parents[2]
         source = repo / coverage.V4_MANIFEST
