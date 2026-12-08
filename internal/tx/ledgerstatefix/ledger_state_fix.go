@@ -11,10 +11,10 @@ import (
 	ledgercore "github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
-	"github.com/LeJamon/go-xrpl/internal/tx/nftoken"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // LedgerStateFix fix types
@@ -300,7 +300,7 @@ func directoryExchangeRate(data []byte) (uint64, bool) {
 // errStopWalk halts a WalkFields iteration once the target field is found.
 var errStopWalk = errors.New("stop walk")
 
-type nftPageSerializer func(*state.NFTokenPageData) ([]byte, error)
+type nftPageSerializer func(*entry.NFTokenPage) ([]byte, error)
 
 type nftPageMutation struct {
 	key    keylet.Keylet
@@ -321,7 +321,7 @@ func (m nftPageMutation) apply(view ledgercore.Writer) error {
 }
 
 func repairNFTokenDirectoryLinks(ctx *tx.ApplyContext, owner [20]byte) (bool, error) {
-	return repairNFTokenDirectoryLinksWithSerializer(ctx, owner, nftoken.SerializeNFTokenPage)
+	return repairNFTokenDirectoryLinksWithSerializer(ctx, owner, (*entry.NFTokenPage).Encode)
 }
 
 func repairNFTokenDirectoryLinksWithSerializer(
@@ -382,12 +382,11 @@ func planNFTokenDirectoryLinkRepair(
 	pageKey := firstKey
 	pageData := firstData
 
-	// Parse the page
-	page, parseErr := state.ParseNFTokenPage(pageData)
-	if parseErr != nil {
-		return nil, fmt.Errorf("parse NFToken page %x: %w", pageKey, parseErr)
+	page := &entry.NFTokenPage{}
+	if err := page.Decode(pageData); err != nil {
+		return nil, fmt.Errorf("parse NFToken page %x: %w", pageKey, err)
 	}
-	stageUpdate := func(key [32]byte, page *state.NFTokenPageData) error {
+	stageUpdate := func(key [32]byte, page *entry.NFTokenPage) error {
 		serialized, serializeErr := serialize(page)
 		if serializeErr != nil {
 			return fmt.Errorf("serialize NFToken page %x: %w", key, serializeErr)
@@ -402,21 +401,9 @@ func planNFTokenDirectoryLinkRepair(
 	// Reference: rippled lines 731-747
 	if pageKey == last.Key {
 		// There's only one page. It should have no links.
-		var emptyHash [32]byte
-		nextPresent := page.NextPageMin != emptyHash
-		prevPresent := page.PreviousPageMin != emptyHash
-
-		if nextPresent || prevPresent {
-			ctx.Log.Debug("ledger state fix: clearing links on single page",
-				"nextPresent", nextPresent,
-				"prevPresent", prevPresent,
-			)
-			if prevPresent {
-				page.PreviousPageMin = emptyHash
-			}
-			if nextPresent {
-				page.NextPageMin = emptyHash
-			}
+		if page.HasNextPageMin() || page.HasPreviousPageMin() {
+			page.ClearPreviousPageMin()
+			page.ClearNextPageMin()
 			if err := stageUpdate(pageKey, page); err != nil {
 				return nil, err
 			}
@@ -427,10 +414,9 @@ func planNFTokenDirectoryLinkRepair(
 	// Multiple pages case.
 	// First page should not contain a previous link.
 	// Reference: rippled lines 749-757
-	var emptyHash [32]byte
-	if page.PreviousPageMin != emptyHash {
+	if page.HasPreviousPageMin() {
 		ctx.Log.Debug("ledger state fix: clearing previous link on first page")
-		page.PreviousPageMin = emptyHash
+		page.ClearPreviousPageMin()
 		if err := stageUpdate(pageKey, page); err != nil {
 			return nil, err
 		}
@@ -438,7 +424,7 @@ func planNFTokenDirectoryLinkRepair(
 
 	// Walk pairs using succ
 	// Reference: rippled lines 759-786
-	var nextPage *state.NFTokenPageData
+	var nextPage *entry.NFTokenPage
 	var nextPageKey [32]byte
 	foundNextPage := false
 
@@ -469,18 +455,17 @@ func planNFTokenDirectoryLinkRepair(
 		}
 
 		nextPageKey = nKey
-		nParsed, nParseErr := state.ParseNFTokenPage(nData)
-		if nParseErr != nil {
-			return nil, fmt.Errorf("parse NFToken page %x: %w", nKey, nParseErr)
+		nextPage = &entry.NFTokenPage{}
+		if err := nextPage.Decode(nData); err != nil {
+			return nil, fmt.Errorf("parse NFToken page %x: %w", nKey, err)
 		}
-		nextPage = nParsed
 		foundNextPage = true
 
 		// Verify page -> nextPage forward link
 		// Reference: rippled lines 765-771
-		if page.NextPageMin != nextPageKey {
+		if want := protocol.Hash256Hex(nextPageKey); page.NextPageMin != want {
 			ctx.Log.Debug("ledger state fix: repairing forward link between pages")
-			page.NextPageMin = nextPageKey
+			page.SetNextPageMin(want)
 			if err := stageUpdate(pageKey, page); err != nil {
 				return nil, err
 			}
@@ -488,9 +473,9 @@ func planNFTokenDirectoryLinkRepair(
 
 		// Verify nextPage -> page backward link
 		// Reference: rippled lines 773-779
-		if nextPage.PreviousPageMin != pageKey {
+		if want := protocol.Hash256Hex(pageKey); nextPage.PreviousPageMin != want {
 			ctx.Log.Debug("ledger state fix: repairing backward link between pages")
-			nextPage.PreviousPageMin = pageKey
+			nextPage.SetPreviousPageMin(want)
 			if err := stageUpdate(nextPageKey, nextPage); err != nil {
 				return nil, err
 			}
@@ -516,18 +501,22 @@ func planNFTokenDirectoryLinkRepair(
 		// Move its contents to a new page at the correct last.Key position.
 		ctx.Log.Debug("ledger state fix: relocating last page to correct position")
 
-		newLastPage := &state.NFTokenPageData{
-			NFTokens: page.NFTokens,
-		}
+		newLastPage := &entry.NFTokenPage{}
+		newLastPage.SetFlags(0)
+		newLastPage.SetNFTokens(page.NFTokens)
 
 		// If page has a PreviousPageMin link, copy it and fix the previous page's
 		// NextPageMin to point to the new last page.
 		// Reference: rippled lines 806-818
-		if page.PreviousPageMin != emptyHash {
-			newLastPage.PreviousPageMin = page.PreviousPageMin
+		if page.HasPreviousPageMin() {
+			newLastPage.SetPreviousPageMin(page.PreviousPageMin)
 
 			// Fix up the NextPageMin link in the previous page
-			prevPageKl := keylet.Keylet{Type: last.Type, Key: page.PreviousPageMin}
+			prevKey, err := page.GetPreviousPageMin()
+			if err != nil {
+				return nil, err
+			}
+			prevPageKl := keylet.Keylet{Type: last.Type, Key: prevKey}
 			prevData, prevErr := view.Read(prevPageKl)
 			if prevErr != nil {
 				return nil, fmt.Errorf("read previous NFToken page %x: %w", prevPageKl.Key, prevErr)
@@ -535,11 +524,11 @@ func planNFTokenDirectoryLinkRepair(
 			if staged, ok := stagedUpdates[prevPageKl.Key]; ok {
 				prevData = staged
 			}
-			prevPage, prevParseErr := state.ParseNFTokenPage(prevData)
-			if prevParseErr != nil {
-				return nil, fmt.Errorf("parse previous NFToken page %x: %w", prevPageKl.Key, prevParseErr)
+			prevPage := &entry.NFTokenPage{}
+			if err := prevPage.Decode(prevData); err != nil {
+				return nil, fmt.Errorf("parse previous NFToken page %x: %w", prevPageKl.Key, err)
 			}
-			prevPage.NextPageMin = last.Key
+			prevPage.SetNextPageMinValue(last.Key)
 			if err := stageUpdate(prevPageKl.Key, prevPage); err != nil {
 				return nil, err
 			}
@@ -561,9 +550,9 @@ func planNFTokenDirectoryLinkRepair(
 
 	// nextPage is the last page. It should not have a NextPageMin link.
 	// Reference: rippled lines 824-833
-	if nextPage != nil && nextPage.NextPageMin != emptyHash {
+	if nextPage != nil && nextPage.HasNextPageMin() {
 		ctx.Log.Debug("ledger state fix: clearing next link on last page")
-		nextPage.NextPageMin = emptyHash
+		nextPage.ClearNextPageMin()
 		if err := stageUpdate(nextPageKey, nextPage); err != nil {
 			return nil, err
 		}
