@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"reflect"
 	"runtime/debug"
-	"strings"
 	"sync"
 	"time"
 
@@ -112,7 +111,7 @@ type websocketConnection struct {
 	// came in through a secure_gateway peer.
 	user string
 	// forwardedFor is the originating client IP carried in the upgrade
-	// request's Forwarded / X-Forwarded-For / X-Real-IP header. Used by
+	// request's Forwarded / X-Forwarded-For header. Used by
 	// resolveWSClientIP when the upgrade socket peer is in the per-port
 	// SecureGatewayNets allowlist. Mirrors rippled's
 	// WSInfoSub::forwarded_for (ServerHandler.cpp:497-501, :580).
@@ -205,12 +204,7 @@ func (ws *WebSocketServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		wsLog().Error("invalid WebSocket send queue limit", "err", err)
 		return
 	}
-	var fwd string
-	if f := forwardedForHeader(r); f != "" {
-		fwd = f
-	} else if xri := r.Header.Get("X-Real-IP"); xri != "" {
-		fwd = strings.TrimSpace(xri)
-	}
+	fwd := forwardedForHeader(r)
 	clientIP := resolveWSClientIP(remoteAddrIP(r.RemoteAddr), fwd, portCtx)
 	var resourceConsumer *resource.Consumer
 	handshakeRole := roleForRequest(remoteAddrIP(r.RemoteAddr), userHeader(r), nil, portCtx)
