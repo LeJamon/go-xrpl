@@ -126,6 +126,15 @@ type RpcContext struct {
 	LoadWarning bool
 }
 
+// ChargeAdditional accounts for work separately from the request's final load charge.
+func (c *RpcContext) ChargeAdditional(fee resource.Charge) {
+	if c.ResourceAdmission != nil {
+		c.ResourceAdmission.Charge(fee, "")
+	} else {
+		c.ResourceConsumer.Charge(fee, "")
+	}
+}
+
 // Method handler interface - all RPC methods implement this
 type MethodHandler interface {
 	Handle(ctx *RpcContext, params json.RawMessage) (any, *RpcError)

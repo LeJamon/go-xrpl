@@ -8,6 +8,7 @@ import (
 
 	ledgerselector "github.com/LeJamon/go-xrpl/internal/ledger/selector"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/internal/tx/payment"
 	"github.com/LeJamon/go-xrpl/internal/tx/payment/pathfinder"
@@ -223,6 +224,7 @@ func (m *ripplePathFindMethod) Handle(ctx *types.RpcContext, params json.RawMess
 	if result.Failed {
 		return nil, rpcInternalInvariantError("ripple_path_find: path search failed")
 	}
+	ctx.ChargeAdditional(resource.FeePathFind(result.SourceAssetCount))
 
 	response := ripplePathFindResponse{
 		DestinationAccount:    state.EncodeAccountIDSafe(dstAccount),

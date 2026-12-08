@@ -104,6 +104,7 @@ type websocketConnection struct {
 	mutex              sync.RWMutex
 	pathFindSession    *PathFindSession // At most one active path_find session per connection
 	pathFindGeneration uint64
+	pathFindStopped    bool
 	pathFindRefresh    *pathFindRefreshManager
 	portCtx            *PortContext // per-port config for role determination
 	// user is the X-User header captured at upgrade time. Used by

@@ -76,7 +76,11 @@ func (ws *WebSocketServer) executePathFindCreate(wsConn *websocketConnection, ct
 		return nil, rpcErr
 	}
 
-	event := session.Execute(view, false)
+	result := session.Compute(view, true)
+	if result != nil && !result.Failed {
+		ctx.ChargeAdditional(resource.FeePathFind(result.SourceAssetCount))
+	}
+	event := session.CommitResult(result, false)
 
 	wsConn.installPathFindSession(session)
 	ws.queuePathFindSessions(currentPathFindView(ctx.Services), wsConn)
@@ -178,6 +182,7 @@ func (c *websocketConnection) installPathFindSession(session *PathFindSession) {
 	previousGeneration := c.pathFindGeneration
 	manager := c.pathFindRefresh
 	c.pathFindSession = session
+	c.pathFindStopped = false
 	c.pathFindGeneration++
 	c.mutex.Unlock()
 	if manager != nil && previous != nil {
@@ -204,7 +209,7 @@ func (c *websocketConnection) snapshotPathFindUpdate() (pathFindUpdateTarget, bo
 	c.mutex.RLock()
 	defer c.mutex.RUnlock()
 
-	if c.pathFindSession == nil {
+	if c.pathFindSession == nil || c.pathFindStopped {
 		return pathFindUpdateTarget{}, false
 	}
 	return pathFindUpdateTarget{
@@ -212,6 +217,20 @@ func (c *websocketConnection) snapshotPathFindUpdate() (pathFindUpdateTarget, bo
 		session:    c.pathFindSession,
 		generation: c.pathFindGeneration,
 	}, true
+}
+func (target pathFindUpdateTarget) allowRefresh() bool {
+	c := target.connection
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	if c.pathFindSession != target.session || c.pathFindGeneration != target.generation {
+		return false
+	}
+	if c.resourceConsumer.Warn() {
+		c.pathFindStopped = true
+		c.pathFindGeneration++
+		return false
+	}
+	return true
 }
 func (target pathFindUpdateTarget) current() bool {
 	target.connection.mutex.RLock()
