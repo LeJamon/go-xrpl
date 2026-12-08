@@ -281,6 +281,82 @@ func TestLoanBrokerCoverClawbackMPTRoundsToAsset(t *testing.T) {
 	}
 }
 
+func TestLoanBrokerCoverClawbackFixedPrecisionSkipsLiveCoverGuard(t *testing.T) {
+	f := newCoverClawbackFixture(t, 0)
+	rules := amendment.NewRules([][32]byte{
+		amendment.FeatureMPTokensV1,
+		amendment.FeatureSingleAssetVault,
+		amendment.FeatureLendingProtocol,
+		amendment.FeatureLendingProtocolV1_2,
+		amendment.FeatureFixCleanup3_2_0,
+	})
+	f.view.rules = rules
+	f.config = tx.EngineConfig{Rules: rules}
+
+	issuerAddress := encodeTestAccount(t, f.issuerID)
+	brokerAddress := encodeTestAccount(t, f.brokerAcct)
+	brokerKey := keylet.LoanBrokerByID(f.brokerID)
+	broker, err := readLoanBroker(f.view, brokerKey)
+	if err != nil {
+		t.Fatalf("read broker: %v", err)
+	}
+	if broker == nil {
+		t.Fatal("read broker: nil broker")
+	}
+	vaultKey := keylet.VaultByID(broker.VaultID)
+	vaultFields, err := binarycodec.DecodeBytes(f.view.data[vaultKey.Key])
+	if err != nil {
+		t.Fatalf("decode vault: %v", err)
+	}
+	vaultFields["Asset"] = map[string]any{"currency": "USD", "issuer": issuerAddress}
+	vaultFields["LEVersion"] = 2
+	vaultFields["Scale"] = 6
+	vaultFields["AssetsTotal"] = "10000000000"
+	vaultFields["AssetsAvailable"] = "10000000000"
+	vaultFields["AssetsDeployed"] = "0"
+	vaultFields["LossUnrealized"] = "0"
+	vaultFields["YieldUnrealized"] = "0"
+	vaultBlob, err := binarycodec.EncodeBytes(vaultFields)
+	if err != nil {
+		t.Fatalf("encode fixed IOU vault: %v", err)
+	}
+	f.view.data[vaultKey.Key] = vaultBlob
+	broker.CoverAvailable = "10000000000"
+	broker.DebtTotal = "0"
+	brokerBytes, err := serializeLoanBrokerForRules(broker, rules)
+	if err != nil {
+		t.Fatalf("serialize broker: %v", err)
+	}
+	f.view.data[brokerKey.Key] = brokerBytes
+
+	issuerBytes, err := state.SerializeAccountRoot(&state.AccountRoot{
+		Account:  issuerAddress,
+		Balance:  1_000_000_000,
+		Sequence: 1,
+		Flags:    state.LsfAllowTrustLineClawback,
+	})
+	if err != nil {
+		t.Fatalf("serialize issuer account: %v", err)
+	}
+	f.view.data[keylet.Account(f.issuerID).Key] = issuerBytes
+
+	lineBytes, err := state.SerializeRippleState(&state.RippleState{
+		Balance:   state.NewIssuedAmountFromValue(-10_000_000_000, 0, "USD", issuerAddress),
+		LowLimit:  state.NewIssuedAmountFromValue(0, state.MinExponent, "USD", issuerAddress),
+		HighLimit: state.NewIssuedAmountFromValue(10_000_000_000, 0, "USD", brokerAddress),
+	})
+	if err != nil {
+		t.Fatalf("serialize broker trust line: %v", err)
+	}
+	f.view.data[keylet.Line(f.brokerAcct, f.issuerID, "USD").Key] = lineBytes
+
+	amount := state.NewIssuedAmountFromValue(1, -6, "USD", issuerAddress)
+	f.txn.Amount = &amount
+	if got := f.txn.Preclaim(f.view, f.config); got != ter.TesSUCCESS {
+		t.Fatalf("Preclaim() = %v, want tesSUCCESS", got)
+	}
+}
+
 func repeatedAccountID(value byte) [20]byte {
 	var id [20]byte
 	for i := range id {
