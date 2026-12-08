@@ -454,7 +454,9 @@ func TestServerDefinitionsInvalidSentinel(t *testing.T) {
 	}
 }
 
-func TestServerDefinitions_3_5_0_Final_Sections(t *testing.T) {
+// TestServerDefinitionsSelectedSections spot-checks format and flag rows of the
+// pinned release.
+func TestServerDefinitionsSelectedSections(t *testing.T) {
 	method := &handlers.ServerDefinitionsMethod{}
 	ctx := &types.RpcContext{
 		Context:    context.Background(),
