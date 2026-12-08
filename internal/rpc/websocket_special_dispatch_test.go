@@ -252,8 +252,32 @@ func TestWebSocketPathFindCreateDoesNotUseLegacyBusyGate(t *testing.T) {
 	_, rpcErr := ws.executePathFind(conn, ctx, types.WebSocketCommand{
 		Params: json.RawMessage(`{"subcommand":"create"}`),
 	})
-	if rpcErr == nil || rpcErr.ErrorString != "invalidParams" || rpcErr.Message != "Missing field 'source_account'." {
+	if rpcErr == nil || rpcErr.ErrorString != "srcActMissing" || rpcErr.Message != "Source account not provided." {
 		t.Fatalf("path_find create error = %v, want field validation after admission", rpcErr)
+	}
+}
+
+func TestWebSocketPathFindCreateAccountErrors(t *testing.T) {
+	const account = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	for _, tc := range []struct {
+		name, fields, token string
+		code                int
+	}{
+		{"case-sensitive source", `"SOURCE_ACCOUNT":"` + account + `"`, "srcActMissing", 66},
+		{"missing destination before invalid source", `"source_account":""`, "dstActMissing", 49},
+		{"missing amount before invalid accounts", `"source_account":"","destination_account":""`, "dstAmtMissing", 52},
+		{"present null source", `"source_account":null,"destination_account":"","destination_amount":"1"`, "srcActMalformed", 65},
+		{"invalid destination", `"source_account":"` + account + `","destination_account":false,"destination_amount":"1"`, "dstActMalformed", 48},
+		{"account object", `"source_account":{},"destination_account":"","destination_amount":"1"`, "internal", 73},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws, conn, ctx := newSpecialDispatchHarness(t)
+			params := json.RawMessage(`{"subcommand":"create",` + tc.fields + `}`)
+			_, rpcErr := ws.executePathFind(conn, ctx, types.WebSocketCommand{Params: params})
+			if rpcErr == nil || rpcErr.ErrorString != tc.token || rpcErr.Code != tc.code {
+				t.Fatalf("path_find create returned %v, want %s (%d)", rpcErr, tc.token, tc.code)
+			}
+		})
 	}
 }
 
