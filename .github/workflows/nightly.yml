@@ -176,7 +176,8 @@ jobs:
       # (e.g. benchmark-action/github-action-benchmark) layered on later.
       - run: >
           go test -run='^$' -bench=. -benchtime=1x -timeout 30m
-          ./codec/... ./crypto/... ./shamap/... ./ledger/... ./internal/tx/... ./internal/consensus/adaptor/...
+          ./codec/... ./crypto/... ./shamap/... ./ledger/... ./internal/tx/...
+          ./internal/consensus/adaptor/... ./internal/ledger/service/
 
   # The ledger-entry encoder writes binary directly; the map-based encoder it
   # replaced stays as an oracle. Built with entryencodeparity, every Encode()
