@@ -3,13 +3,11 @@ package ledgerstatefix
 import (
 	"bytes"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	ledgercore "github.com/LeJamon/go-xrpl/internal/ledger"
-	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
@@ -102,7 +100,7 @@ func (l *LedgerStateFix) Validate() error {
 	// rippled's preflight order.
 	switch l.LedgerFixType {
 	case LedgerFixTypeNFTokenPageLink:
-		if l.Owner == "" {
+		if !l.FieldPresent("Owner", l.Owner != "") {
 			return ErrLedgerFixOwnerRequired
 		}
 		if l.BookDirectory != nil {
@@ -131,7 +129,7 @@ func (l *LedgerStateFix) PreflightRules(rules *amendment.Rules) error {
 	if l.BookDirectory == nil {
 		return ErrLedgerFixBookDirRequired
 	}
-	if l.Owner != "" {
+	if l.FieldPresent("Owner", l.Owner != "") {
 		return ErrLedgerFixUnexpectedField
 	}
 	if rules.Enabled(amendment.FeatureFixCleanup3_5_0) {
@@ -161,24 +159,34 @@ func (l *LedgerStateFix) RequiredAmendments() [][32]byte {
 	return [][32]byte{amendment.FeatureFixNFTokenPageLinks}
 }
 
-// Preclaim runs LedgerStateFix's ledger-aware check for the nfTokenPageLink fix:
-// the owner account must exist (tecOBJECT_NOT_FOUND). Extracting it from Apply
-// makes it visible to the preclaim-only paths (TxQ admission, simulate), matching
-// rippled where it lives in LedgerStateFix::preclaim. The bookExchangeRate arm
-// keeps its checks in Apply, where they deliberately share the single directory
-// Read with the mutation so it sees exactly the bytes the checks validated.
-// Reference: rippled LedgerStateFix.cpp preclaim().
 func (l *LedgerStateFix) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) ter.Result {
-	if l.LedgerFixType != LedgerFixTypeNFTokenPageLink {
-		return ter.TesSUCCESS
-	}
-	ownerID, err := state.DecodeAccountID(l.Owner)
-	if err != nil {
-		return ter.TecOBJECT_NOT_FOUND
-	}
-	exists, existsErr := view.Exists(keylet.Account(ownerID))
-	if existsErr != nil || !exists {
-		return ter.TecOBJECT_NOT_FOUND
+	switch l.LedgerFixType {
+	case LedgerFixTypeNFTokenPageLink:
+		ownerID, err := tx.DecodeAccountIDField(l.Owner, l.FieldPresent("Owner", l.Owner != ""))
+		if err != nil {
+			return ter.TecOBJECT_NOT_FOUND
+		}
+		exists, err := view.Exists(keylet.Account(ownerID))
+		if err != nil || !exists {
+			return ter.TecOBJECT_NOT_FOUND
+		}
+	case LedgerFixTypeBookExchangeRate:
+		key, dir, result := l.readBookDirectory(view)
+		if result != ter.TesSUCCESS {
+			return result
+		}
+		if !dir.HasExchangeRate() {
+			return ter.TecNO_PERMISSION
+		}
+		rate, err := dir.GetExchangeRate()
+		if err != nil {
+			return ter.TecINTERNAL
+		}
+		if rate == binary.BigEndian.Uint64(key.Key[24:]) {
+			return ter.TecNO_PERMISSION
+		}
+	default:
+		return ter.TecINTERNAL
 	}
 	return ter.TesSUCCESS
 }
@@ -193,7 +201,7 @@ func (l *LedgerStateFix) Apply(ctx *tx.ApplyContext) ter.Result {
 
 	switch l.LedgerFixType {
 	case LedgerFixTypeNFTokenPageLink:
-		ownerID, err := state.DecodeAccountID(l.Owner)
+		ownerID, err := tx.DecodeAccountIDField(l.Owner, l.FieldPresent("Owner", l.Owner != ""))
 		if err != nil {
 			return ter.TecOBJECT_NOT_FOUND
 		}
@@ -231,74 +239,41 @@ func (l *LedgerStateFix) Apply(ctx *tx.ApplyContext) ter.Result {
 	}
 }
 
-// applyBookExchangeRate performs the bookExchangeRate fix: the book directory
-// root's sfExchangeRate is rewritten to the quality encoded in the low 64 bits
-// of its key. Preclaim and doApply share the single Read so the mutation sees
-// exactly the bytes the checks validated.
-// Reference: rippled LedgerStateFix.cpp preclaim() + doApply() BookExchangeRate.
-func (l *LedgerStateFix) applyBookExchangeRate(ctx *tx.ApplyContext) ter.Result {
+func (l *LedgerStateFix) readBookDirectory(view tx.ReadOnlyLedgerView) (keylet.Keylet, *entry.DirectoryNode, ter.Result) {
 	if l.BookDirectory == nil {
+		return keylet.Keylet{}, nil, ter.TecINTERNAL
+	}
+	hash, err := protocol.Hash256FromHex(*l.BookDirectory)
+	if err != nil {
+		return keylet.Keylet{}, nil, ter.TecINTERNAL
+	}
+	key := keylet.Keylet{Type: entry.TypeDirectoryNode, Key: hash}
+	data, err := view.Read(key)
+	if err != nil || data == nil {
+		return key, nil, ter.TecOBJECT_NOT_FOUND
+	}
+	dir := &entry.DirectoryNode{}
+	if err := dir.Decode(data); err != nil {
+		return key, nil, ter.TecINTERNAL
+	}
+	return key, dir, ter.TesSUCCESS
+}
+
+func (l *LedgerStateFix) applyBookExchangeRate(ctx *tx.ApplyContext) ter.Result {
+	key, dir, result := l.readBookDirectory(ctx.View)
+	if result != ter.TesSUCCESS {
 		return ter.TecINTERNAL
 	}
-	dirKeyBytes, err := hex.DecodeString(*l.BookDirectory)
-	if err != nil || len(dirKeyBytes) != 32 {
+	dir.SetExchangeRateValue(binary.BigEndian.Uint64(key.Key[24:]))
+	data, err := dir.Encode()
+	if err != nil {
 		return ter.TecINTERNAL
 	}
-	var dirKey [32]byte
-	copy(dirKey[:], dirKeyBytes)
-
-	kl := keylet.Keylet{Type: entry.TypeDirectoryNode, Key: dirKey}
-	data, rerr := ctx.View.Read(kl)
-	if rerr != nil || data == nil {
-		return ter.TecOBJECT_NOT_FOUND
-	}
-
-	exchangeRate, hasER := directoryExchangeRate(data)
-	if !hasER {
-		// Not the first page of a book directory.
-		return ter.TecNO_PERMISSION
-	}
-
-	quality := binary.BigEndian.Uint64(dirKey[24:])
-	if quality == exchangeRate {
-		// Already correct, nothing to fix.
-		return ter.TecNO_PERMISSION
-	}
-
-	dir, perr := state.ParseDirectoryNode(data)
-	if perr != nil {
-		return ter.TecINTERNAL
-	}
-	dir.ExchangeRate = quality
-	serialized, serr := state.SerializeDirectoryNode(dir, true)
-	if serr != nil {
-		return ter.TecINTERNAL
-	}
-	if uerr := ctx.View.Update(kl, serialized); uerr != nil {
+	if err := ctx.View.Update(key, data); err != nil {
 		return ter.TecINTERNAL
 	}
 	return ter.TesSUCCESS
 }
-
-// directoryExchangeRate reads the sfExchangeRate (UInt64, field code 6) of a
-// serialized DirectoryNode, reporting whether the field is present. A book
-// directory root always carries it; owner directories and non-root pages do not.
-func directoryExchangeRate(data []byte) (uint64, bool) {
-	var value uint64
-	var present bool
-	_ = state.WalkFields(data, func(f state.Field) error {
-		if f.TypeCode == 3 && f.FieldCode == 6 && len(f.Value) == 8 { // UInt64 ExchangeRate
-			value = binary.BigEndian.Uint64(f.Value)
-			present = true
-			return errStopWalk
-		}
-		return nil
-	})
-	return value, present
-}
-
-// errStopWalk halts a WalkFields iteration once the target field is found.
-var errStopWalk = errors.New("stop walk")
 
 type nftPageSerializer func(*entry.NFTokenPage) ([]byte, error)
 
