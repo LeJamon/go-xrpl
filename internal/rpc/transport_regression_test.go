@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
@@ -50,6 +51,33 @@ func newTransportRegressionServer(t *testing.T) *Server {
 	})
 	server.resourceManager = resource.NewManager(nil, nil)
 	return server
+}
+
+func TestRPCResponseIDsUseValidUTF8(t *testing.T) {
+	httpServer := newTransportRegressionServer(t)
+	ws := NewWebSocketServer(WebSocketServerOptions{
+		Registry: mustTestMethodRegistry(t, map[string]types.MethodHandler{"ping": &stubHandler{}}),
+	})
+	for _, tc := range []struct {
+		name, escapedID, wantID string
+	}{
+		{"unpaired low surrogate", `prefix\uDC00suffix`, "^prefix�+suffix$"},
+		{"valid surrogate pair", `prefix\uD83D\uDE00suffix`, "^prefix😀suffix$"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			httpReply := postTransportRegressionRequest(t, httpServer, `{"method":"ping","params":[{"id":"`+tc.escapedID+`"}]}`)
+			require.Equal(t, http.StatusOK, httpReply.Code)
+			wsReply := wsRawRoundTrip(t, ws, `{"command":"ping","id":"`+tc.escapedID+`"}`)
+			for transport, raw := range map[string][]byte{"HTTP": httpReply.Body.Bytes(), "WebSocket": wsReply} {
+				require.True(t, utf8.Valid(raw), "%s reply contains invalid UTF-8: %x", transport, raw)
+				var reply struct {
+					ID string `json:"id"`
+				}
+				require.NoError(t, json.Unmarshal(raw, &reply), transport)
+				require.Regexp(t, tc.wantID, reply.ID, transport)
+			}
+		})
+	}
 }
 
 func TestTransportConstructorsShareInjectedResourceManager(t *testing.T) {
