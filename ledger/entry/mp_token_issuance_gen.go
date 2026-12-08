@@ -33,6 +33,8 @@ type MPTokenIssuance struct {
 	OutstandingAmount             string // UInt64 (decimal string, sMD_BaseTen)
 	LockedAmount                  string // UInt64 (decimal string, sMD_BaseTen)
 	MPTokenMetadata               string // Blob (uppercase hex)
+	PreviousTxnID                 string // Hash256 (uppercase hex)
+	PreviousTxnLgrSeq             uint32
 	DomainID                      string // Hash256 (uppercase hex)
 	ImmutableFlags                uint32
 	ReferenceHolding              string // Hash256 (uppercase hex)
@@ -43,8 +45,6 @@ type MPTokenIssuance struct {
 	InitialIssuerEncryptionKey    string // Blob (uppercase hex)
 	ConfidentialOutstandingAmount string // UInt64 (decimal string, sMD_BaseTen)
 	Flags                         uint32
-	PreviousTxnID                 string // Hash256 (uppercase hex)
-	PreviousTxnLgrSeq             uint32
 	LedgerIndex                   string // Hash256 (uppercase hex)
 	Sponsor                       string // AccountID (base58)
 }
@@ -64,6 +64,8 @@ const (
 	mptokenissuanceBitOutstandingAmount
 	mptokenissuanceBitLockedAmount
 	mptokenissuanceBitMPTokenMetadata
+	mptokenissuanceBitPreviousTxnID
+	mptokenissuanceBitPreviousTxnLgrSeq
 	mptokenissuanceBitDomainID
 	mptokenissuanceBitImmutableFlags
 	mptokenissuanceBitReferenceHolding
@@ -74,8 +76,6 @@ const (
 	mptokenissuanceBitInitialIssuerEncryptionKey
 	mptokenissuanceBitConfidentialOutstandingAmount
 	mptokenissuanceBitFlags
-	mptokenissuanceBitPreviousTxnID
-	mptokenissuanceBitPreviousTxnLgrSeq
 	mptokenissuanceBitLedgerIndex
 	mptokenissuanceBitSponsor
 )
@@ -149,6 +149,20 @@ func (m *MPTokenIssuance) SetMPTokenMetadata(value string) {
 	m.MPTokenMetadata = value
 	m.dirty = true
 	m.present |= mptokenissuanceBitMPTokenMetadata
+}
+
+// SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
+func (m *MPTokenIssuance) SetPreviousTxnID(value string) {
+	m.PreviousTxnID = value
+	m.dirty = true
+	m.present |= mptokenissuanceBitPreviousTxnID
+}
+
+// SetPreviousTxnLgrSeq assigns PreviousTxnLgrSeq and updates its serialized presence.
+func (m *MPTokenIssuance) SetPreviousTxnLgrSeq(value uint32) {
+	m.PreviousTxnLgrSeq = value
+	m.dirty = true
+	m.present |= mptokenissuanceBitPreviousTxnLgrSeq
 }
 
 // SetDomainID assigns DomainID and updates its serialized presence.
@@ -227,20 +241,6 @@ func (m *MPTokenIssuance) SetFlags(value uint32) {
 	m.Flags = value
 	m.dirty = true
 	m.present |= mptokenissuanceBitFlags
-}
-
-// SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
-func (m *MPTokenIssuance) SetPreviousTxnID(value string) {
-	m.PreviousTxnID = value
-	m.dirty = true
-	m.present |= mptokenissuanceBitPreviousTxnID
-}
-
-// SetPreviousTxnLgrSeq assigns PreviousTxnLgrSeq and updates its serialized presence.
-func (m *MPTokenIssuance) SetPreviousTxnLgrSeq(value uint32) {
-	m.PreviousTxnLgrSeq = value
-	m.dirty = true
-	m.present |= mptokenissuanceBitPreviousTxnLgrSeq
 }
 
 // SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
@@ -473,6 +473,45 @@ func (m *MPTokenIssuance) GetMPTokenMetadata() ([]byte, error) {
 // SetMPTokenMetadataValue assigns a Blob from raw bytes.
 func (m *MPTokenIssuance) SetMPTokenMetadataValue(value []byte) {
 	m.SetMPTokenMetadata(blobValueToString(value))
+}
+
+// HasPreviousTxnID reports whether PreviousTxnID is present.
+func (m *MPTokenIssuance) HasPreviousTxnID() bool {
+	return m != nil && m.present&mptokenissuanceBitPreviousTxnID != 0
+}
+
+// GetPreviousTxnID returns the typed 256-bit hash.
+func (m *MPTokenIssuance) GetPreviousTxnID() ([32]byte, error) {
+	var result [32]byte
+	if m == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(m.PreviousTxnID, "MPTokenIssuance.PreviousTxnID", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetPreviousTxnIDValue assigns a typed 256-bit hash.
+func (m *MPTokenIssuance) SetPreviousTxnIDValue(value [32]byte) {
+	m.SetPreviousTxnID(hashValueToString(value[:]))
+}
+
+// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
+func (m *MPTokenIssuance) HasPreviousTxnLgrSeq() bool {
+	return m != nil && m.present&mptokenissuanceBitPreviousTxnLgrSeq != 0
+}
+
+// GetPreviousTxnLgrSeq returns the typed UInt32 value.
+func (m *MPTokenIssuance) GetPreviousTxnLgrSeq() (uint32, error) {
+	if m == nil {
+		return 0, nil
+	}
+	return m.PreviousTxnLgrSeq, nil
+}
+
+// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
+func (m *MPTokenIssuance) SetPreviousTxnLgrSeqValue(value uint32) {
+	m.SetPreviousTxnLgrSeq(value)
 }
 
 // HasDomainID reports whether DomainID is present.
@@ -751,45 +790,6 @@ func (m *MPTokenIssuance) SetFlagsValue(value uint32) {
 	m.SetFlags(value)
 }
 
-// HasPreviousTxnID reports whether PreviousTxnID is present.
-func (m *MPTokenIssuance) HasPreviousTxnID() bool {
-	return m != nil && m.present&mptokenissuanceBitPreviousTxnID != 0
-}
-
-// GetPreviousTxnID returns the typed 256-bit hash.
-func (m *MPTokenIssuance) GetPreviousTxnID() ([32]byte, error) {
-	var result [32]byte
-	if m == nil {
-		return result, nil
-	}
-	raw, err := hashValueFromString(m.PreviousTxnID, "MPTokenIssuance.PreviousTxnID", 32)
-	copy(result[:], raw)
-	return result, err
-}
-
-// SetPreviousTxnIDValue assigns a typed 256-bit hash.
-func (m *MPTokenIssuance) SetPreviousTxnIDValue(value [32]byte) {
-	m.SetPreviousTxnID(hashValueToString(value[:]))
-}
-
-// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
-func (m *MPTokenIssuance) HasPreviousTxnLgrSeq() bool {
-	return m != nil && m.present&mptokenissuanceBitPreviousTxnLgrSeq != 0
-}
-
-// GetPreviousTxnLgrSeq returns the typed UInt32 value.
-func (m *MPTokenIssuance) GetPreviousTxnLgrSeq() (uint32, error) {
-	if m == nil {
-		return 0, nil
-	}
-	return m.PreviousTxnLgrSeq, nil
-}
-
-// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
-func (m *MPTokenIssuance) SetPreviousTxnLgrSeqValue(value uint32) {
-	m.SetPreviousTxnLgrSeq(value)
-}
-
 // HasLedgerIndex reports whether LedgerIndex is present.
 func (m *MPTokenIssuance) HasLedgerIndex() bool {
 	return m != nil && m.present&mptokenissuanceBitLedgerIndex != 0
@@ -895,6 +895,12 @@ func (m *MPTokenIssuance) validateDecoded() error {
 	if m.present&mptokenissuanceBitOutstandingAmount == 0 {
 		return errors.New("ledgerfields: MPTokenIssuance: required field OutstandingAmount is missing")
 	}
+	if m.present&mptokenissuanceBitPreviousTxnID == 0 {
+		return errors.New("ledgerfields: MPTokenIssuance: required field PreviousTxnID is missing")
+	}
+	if m.present&mptokenissuanceBitPreviousTxnLgrSeq == 0 {
+		return errors.New("ledgerfields: MPTokenIssuance: required field PreviousTxnLgrSeq is missing")
+	}
 	if m.present&mptokenissuanceBitImmutableFlags != 0 && m.ImmutableFlags == 0 {
 		return errors.New("ledgerfields: MPTokenIssuance: default field ImmutableFlags is explicitly set")
 	}
@@ -903,12 +909,6 @@ func (m *MPTokenIssuance) validateDecoded() error {
 	}
 	if m.present&mptokenissuanceBitFlags == 0 {
 		return errors.New("ledgerfields: MPTokenIssuance: required field Flags is missing")
-	}
-	if m.present&mptokenissuanceBitPreviousTxnID == 0 {
-		return errors.New("ledgerfields: MPTokenIssuance: required field PreviousTxnID is missing")
-	}
-	if m.present&mptokenissuanceBitPreviousTxnLgrSeq == 0 {
-		return errors.New("ledgerfields: MPTokenIssuance: required field PreviousTxnLgrSeq is missing")
 	}
 	return nil
 }
@@ -1356,6 +1356,12 @@ func (m *MPTokenIssuance) ToMap() map[string]any {
 	if m.present&mptokenissuanceBitMPTokenMetadata != 0 {
 		out["MPTokenMetadata"] = m.MPTokenMetadata
 	}
+	if m.present&mptokenissuanceBitPreviousTxnID != 0 {
+		out["PreviousTxnID"] = m.PreviousTxnID
+	}
+	if m.present&mptokenissuanceBitPreviousTxnLgrSeq != 0 {
+		out["PreviousTxnLgrSeq"] = m.PreviousTxnLgrSeq
+	}
 	if m.present&mptokenissuanceBitDomainID != 0 {
 		out["DomainID"] = m.DomainID
 	}
@@ -1385,12 +1391,6 @@ func (m *MPTokenIssuance) ToMap() map[string]any {
 	}
 	if m.present&mptokenissuanceBitFlags != 0 {
 		out["Flags"] = m.Flags
-	}
-	if m.present&mptokenissuanceBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = m.PreviousTxnID
-	}
-	if m.present&mptokenissuanceBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = m.PreviousTxnLgrSeq
 	}
 	if m.present&mptokenissuanceBitLedgerIndex != 0 {
 		out["LedgerIndex"] = m.LedgerIndex
