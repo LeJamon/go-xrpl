@@ -1,5 +1,3 @@
-//go:generate go run ../cmd/txtypegen
-
 package invariants
 
 // invariants.go — post-apply invariant checking matching rippled's InvariantCheck.cpp

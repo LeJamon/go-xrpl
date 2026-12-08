@@ -13,38 +13,30 @@ import (
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
-var targets = []struct{ pkg, dir string }{
-	{"tx", filepath.Join("..", "..")},
-	{"invariants", filepath.Join("..", "..", "invariants")},
-}
+var generatedPath = filepath.Join("..", "..", outputFile)
 
-func TestGeneratedFilesCurrent(t *testing.T) {
+func TestGeneratedFileCurrent(t *testing.T) {
 	consts, err := loadTxTypes()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, target := range targets {
-		t.Run(target.pkg, func(t *testing.T) {
-			first, err := generate(target.pkg, consts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			second, err := generate(target.pkg, consts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !bytes.Equal(first, second) {
-				t.Fatal("successive generator runs produced different source")
-			}
-			path := filepath.Join(target.dir, outputFile)
-			current, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !bytes.Equal(first, current) {
-				t.Fatalf("%s is stale; run go generate ./internal/tx ./internal/tx/invariants", path)
-			}
-		})
+	first, err := generate("tx", consts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := generate("tx", consts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(first, second) {
+		t.Fatal("successive generator runs produced different source")
+	}
+	current, err := os.ReadFile(generatedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(first, current) {
+		t.Fatalf("%s is stale; run go generate ./internal/tx", generatedPath)
 	}
 }
 
@@ -64,18 +56,14 @@ func TestEveryTxTypeAliased(t *testing.T) {
 		}
 	}
 
-	for _, target := range targets {
-		t.Run(target.pkg, func(t *testing.T) {
-			aliases := parseAliases(t, filepath.Join(target.dir, outputFile))
-			for _, c := range consts {
-				if got := aliases[aliasName(c.Name)]; got != c.Name {
-					t.Errorf("%s: want alias %s = protocol.%s, got %q", target.pkg, aliasName(c.Name), c.Name, got)
-				}
-			}
-			if len(aliases) != len(consts) {
-				t.Errorf("%s: %d aliases for %d protocol.TxType constants", target.pkg, len(aliases), len(consts))
-			}
-		})
+	aliases := parseAliases(t, generatedPath)
+	for _, c := range consts {
+		if got := aliases[aliasName(c.Name)]; got != c.Name {
+			t.Errorf("want alias %s = protocol.%s, got %q", aliasName(c.Name), c.Name, got)
+		}
+	}
+	if len(aliases) != len(consts) {
+		t.Errorf("%d aliases for %d protocol.TxType constants", len(aliases), len(consts))
 	}
 }
 

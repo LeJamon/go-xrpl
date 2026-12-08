@@ -124,13 +124,13 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 				Message: "ReferenceHolding was modified on an existing MPTokenIssuance",
 			}
 		}
-		if referenceHoldingSetOnCreate && txType != TypeVaultCreate {
+		if referenceHoldingSetOnCreate && txType != protocol.TxTypeVaultCreate {
 			return &InvariantViolation{
 				Name:    "ValidMPTIssuance",
 				Message: "ReferenceHolding was set by a non-VaultCreate transaction",
 			}
 		}
-		if txType != TypeVaultDelete {
+		if txType != protocol.TxTypeVaultDelete {
 			for _, account := range deletedHoldingAccounts {
 				vaultPseudo, err := isVaultPseudoAccount(view, account)
 				if err != nil {
@@ -192,7 +192,7 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 		}
 
 		lendingEnabled := rules != nil && rules.Enabled(amendment.FeatureLendingProtocol)
-		enforceEscrowFinish := txType == TypeEscrowFinish && rules != nil &&
+		enforceEscrowFinish := txType == protocol.TxTypeEscrowFinish && rules != nil &&
 			(rules.Enabled(amendment.FeatureSingleAssetVault) || lendingEnabled)
 		if hasPrivilege(txType, mustAuthorizeMPT|mayAuthorizeMPT) || enforceEscrowFinish {
 			if mptIssuancesCreated > 0 {
@@ -279,7 +279,7 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 					Message: "MPT creation transaction changed an issuance or deleted an MPToken",
 				}
 			}
-			if txType == TypeAMMCreate && mptokensCreated > 2 ||
+			if txType == protocol.TxTypeAMMCreate && mptokensCreated > 2 ||
 				txType == protocol.TxTypeCheckCash && mptokensCreated > 1 {
 				return &InvariantViolation{
 					Name:    "ValidMPTIssuance",
@@ -296,7 +296,7 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 		}
 
 		switch txType {
-		case TypeMPTokenIssuanceSet:
+		case protocol.TxTypeMPTokenIssuanceSet:
 			// Must not create/delete any.
 			if mptIssuancesCreated != 0 || mptIssuancesDeleted != 0 ||
 				mptokensCreated != 0 || mptokensDeleted != 0 {
@@ -307,13 +307,13 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 			}
 			return nil
 
-		case TypeEscrowFinish:
+		case protocol.TxTypeEscrowFinish:
 			// EscrowFinish is fully permissive — may create MPTokens for MPT escrows.
 			return nil
 		}
 
 		if hasPrivilege(txType, mayDeleteMPT) &&
-			((txType == TypeAMMDelete && mptokensDeleted <= 2) || mptokensDeleted == 1) &&
+			((txType == protocol.TxTypeAMMDelete && mptokensDeleted <= 2) || mptokensDeleted == 1) &&
 			mptokensCreated == 0 && mptIssuancesCreated == 0 && mptIssuancesDeleted == 0 {
 			return nil
 		}

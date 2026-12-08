@@ -8,6 +8,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 const proposalInvariantAccount = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
@@ -87,7 +88,7 @@ func TestValidTransactionProposalLifecycleInvariant(t *testing.T) {
 	rules := proposalInvariantRules()
 
 	if violation := checkValidTransactionProposal(
-		stubTx{txType: TypeTransactionProposalCreate},
+		stubTx{txType: protocol.TxTypeTransactionProposalCreate},
 		TesSUCCESS,
 		[]InvariantEntry{{EntryType: entry.TypeTransactionProposal, After: proposalData}},
 		stubView{}, rules,
@@ -96,7 +97,7 @@ func TestValidTransactionProposalLifecycleInvariant(t *testing.T) {
 	}
 
 	if violation := checkValidTransactionProposal(
-		stubTx{txType: TypeTransactionProposalCancel},
+		stubTx{txType: protocol.TxTypeTransactionProposalCancel},
 		TesSUCCESS,
 		[]InvariantEntry{proposalInvariantEntry(proposalData, true)},
 		stubView{}, rules,
@@ -105,7 +106,7 @@ func TestValidTransactionProposalLifecycleInvariant(t *testing.T) {
 	}
 
 	if violation := checkValidTransactionProposal(
-		stubTx{txType: TypePayment},
+		stubTx{txType: protocol.TxTypePayment},
 		TesSUCCESS,
 		[]InvariantEntry{
 			proposalInvariantTicketEntry(ticketData),
@@ -123,7 +124,7 @@ func TestValidTransactionProposalInvariantRejectsMismatchedEffects(t *testing.T)
 	rules := proposalInvariantRules()
 
 	if violation := checkValidTransactionProposal(
-		stubTx{txType: TypePayment},
+		stubTx{txType: protocol.TxTypePayment},
 		TesSUCCESS,
 		[]InvariantEntry{proposalInvariantEntry(proposalData, true)},
 		stubView{}, rules,
@@ -132,7 +133,7 @@ func TestValidTransactionProposalInvariantRejectsMismatchedEffects(t *testing.T)
 	}
 
 	if violation := checkValidTransactionProposal(
-		stubTx{txType: TypeTransactionProposalCancel},
+		stubTx{txType: protocol.TxTypeTransactionProposalCancel},
 		TesSUCCESS,
 		[]InvariantEntry{
 			proposalInvariantTicketEntry(ticketData),
@@ -154,7 +155,7 @@ func TestValidTransactionProposalInvariantRejectsOrphanedProposal(t *testing.T) 
 
 	view := proposalInvariantView{existing: map[[32]byte]bool{proposalKey: true}}
 	if violation := checkValidTransactionProposal(
-		stubTx{txType: TypePayment},
+		stubTx{txType: protocol.TxTypePayment},
 		TesSUCCESS,
 		[]InvariantEntry{proposalInvariantTicketEntry(ticketData)},
 		view, proposalInvariantRules(),
