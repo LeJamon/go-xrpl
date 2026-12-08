@@ -642,12 +642,13 @@ func (c *vvChecker) finalizeUpdate() string {
 	}
 	if afterVault.leVersion == vault.VaultVersionFixedPrecision && len(c.beforeVault) != 0 {
 		beforeVault := c.beforeVault[0]
+		fixedBalanceWriter := c.txType == ttLoanSet || c.txType == ttLoanPay || c.txType == ttLoanManage
 		if afterVault.assetsDeployed.Cmp(beforeVault.assetsDeployed) != 0 &&
-			c.txType != ttLoanSet && c.txType != ttLoanPay && c.txType != ttLoanManage {
+			!fixedBalanceWriter {
 			return "vault transaction must not change AssetsDeployed"
 		}
 		if afterVault.yieldUnrealized.Cmp(beforeVault.yieldUnrealized) != 0 &&
-			c.txType != ttLoanSet && c.txType != ttLoanPay && c.txType != ttLoanManage {
+			!fixedBalanceWriter {
 			return "vault transaction must not change yield unrealized"
 		}
 	}
@@ -730,6 +731,9 @@ func fixedPrecisionAmountRepresentable(asset vvAsset, value state.XRPLNumber) (r
 			representable = false
 		}
 	}()
+	if asset.isXRP && !vault.IsRepresentable(txcore.Asset{Currency: "XRP"}, value) {
+		return false
+	}
 	return value.RoundToAsset(asset.integral()).Cmp(value) == 0
 }
 

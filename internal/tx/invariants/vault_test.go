@@ -993,6 +993,18 @@ func TestFixedPrecisionAssetsDeployedRepresentability(t *testing.T) {
 			want:  true,
 		},
 		{
+			name:  "xrp maximum",
+			asset: vvAsset{isXRP: true},
+			value: state.NewXRPLNumberScaled(int64(state.MaxNativeDrops), 0, scale, state.RoundToNearest),
+			want:  true,
+		},
+		{
+			name:  "xrp above maximum",
+			asset: vvAsset{isXRP: true},
+			value: state.NewXRPLNumberScaled(int64(state.MaxNativeDrops)+1, 0, scale, state.RoundToNearest),
+			want:  false,
+		},
+		{
 			name:  "xrp fractional",
 			asset: vvAsset{isXRP: true},
 			value: state.NewXRPLNumberScaled(1, -1, scale, state.RoundToNearest),
@@ -1002,6 +1014,12 @@ func TestFixedPrecisionAssetsDeployedRepresentability(t *testing.T) {
 			name:  "mpt represented",
 			asset: vvAsset{isMPT: true},
 			value: state.NewXRPLNumberScaled(7, 0, scale, state.RoundToNearest),
+			want:  true,
+		},
+		{
+			name:  "mpt int64 maximum",
+			asset: vvAsset{isMPT: true},
+			value: state.NewXRPLNumberScaled(9_223_372_036_854_775_807, 0, scale, state.RoundToNearest),
 			want:  true,
 		},
 		{
