@@ -436,6 +436,11 @@ func TestEngine_OnProposal_ClusterRelayDoesNotAdmitUntrusted(t *testing.T) {
 		Timestamp:      now,
 		OriginCluster:  true,
 	}
+	adaptor.proposalVerifyErr = errors.New("invalid signer")
+	if err := engine.OnProposal(clusterProposal, 5); !errors.Is(err, consensus.ErrInvalidProposalSignature) {
+		t.Fatalf("cluster proposal with an invalid signature returned %v", err)
+	}
+	adaptor.proposalVerifyErr = nil
 	if err := engine.OnProposal(clusterProposal, 5); err != nil {
 		t.Fatalf("OnProposal(cluster): %v", err)
 	}
