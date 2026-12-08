@@ -54,6 +54,16 @@ func TestRPCDocumentPreservesRealNumberToken(t *testing.T) {
 	require.Equal(t, map[string]any{"real": jsonReal(0)}, value)
 }
 
+func TestRPCDocumentStringStorageAndEmptyMember(t *testing.T) {
+	document, err := parseRPCDocument([]byte(`{"label":"before\u0000after","empty":{"":1,}}`))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"label":"before","empty":{"":1}}`, string(document.raw))
+	require.Equal(t, "before", document.value.(map[string]any)["label"])
+
+	_, err = parseRPCDocument([]byte(`{"label":1,}`))
+	require.Error(t, err)
+}
+
 func TestRPCDocumentDepthLimitMatchesTransport(t *testing.T) {
 	_, err := parseRPCDocument([]byte(nestedJSONObject(maxRPCJSONDepth + 1)))
 	require.Error(t, err)

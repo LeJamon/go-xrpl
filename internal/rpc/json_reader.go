@@ -139,11 +139,11 @@ func (p *rpcJSONParser) parseDocument() ([]byte, error) {
 }
 
 func (p *rpcJSONParser) parseValue(depth int) ([]byte, error) {
-	if depth > maxRPCJSONDepth {
-		return nil, p.error("Syntax error: maximum nesting depth exceeded", p.pos)
-	}
 	if err := p.skipSpaceComments(); err != nil {
 		return nil, err
+	}
+	if depth > maxRPCJSONDepth {
+		return nil, p.error("Syntax error: maximum nesting depth exceeded", p.pos)
 	}
 	if p.pos >= len(p.data) {
 		return nil, p.error("Syntax error: value, object or array expected.", p.pos)
@@ -175,20 +175,17 @@ func (p *rpcJSONParser) parseValue(depth int) ([]byte, error) {
 
 func (p *rpcJSONParser) parseObject(depth int) ([]byte, error) {
 	p.pos++ // '{'
-	if err := p.skipSpaceComments(); err != nil {
-		return nil, err
-	}
-	if p.consume('}') {
-		return []byte("{}"), nil
-	}
-
 	var out bytes.Buffer
 	out.WriteByte('{')
 	seen := make(map[string]struct{})
-	first := true
+	var lastName string
 	for {
 		if err := p.skipSpaceComments(); err != nil {
 			return nil, err
+		}
+		if lastName == "" && p.consume('}') {
+			out.WriteByte('}')
+			return out.Bytes(), nil
 		}
 		key, decodedName, keyStart, err := p.parseString()
 		if err != nil {
@@ -210,19 +207,15 @@ func (p *rpcJSONParser) parseObject(depth int) ([]byte, error) {
 		if _, exists := seen[name]; exists {
 			return nil, p.error("Key '"+decodedName+"' appears twice.", keyStart)
 		}
-		seen[name] = struct{}{}
-		if name != decodedName || name != stringValueFromRaw(key) {
-			key, _ = json.Marshal(name)
-		}
 		value, err := p.parseValue(depth + 1)
 		if err != nil {
 			return nil, err
 		}
-
-		if !first {
+		if len(seen) != 0 {
 			out.WriteByte(',')
 		}
-		first = false
+		seen[name] = struct{}{}
+		lastName = decodedName
 		out.Write(key)
 		out.WriteByte(':')
 		out.Write(value)
@@ -294,10 +287,8 @@ func (p *rpcJSONParser) parseString() ([]byte, string, int, error) {
 			if message != "" {
 				return nil, "", start, p.errorWithExtra(message, start, extra)
 			}
-			encoded, err := json.Marshal(value)
-			if err != nil {
-				return nil, "", start, p.error("Bad escape sequence in string", start)
-			}
+			stored, _, _ := strings.Cut(value, "\x00")
+			encoded, _ := json.Marshal(stored)
 			return encoded, value, start, nil
 		}
 		p.pos++
@@ -600,14 +591,6 @@ func (p *rpcJSONParser) error(message string, offset int) error {
 
 func (p *rpcJSONParser) errorWithExtra(message string, offset, extra int) error {
 	return &rpcJSONParseError{data: p.data, offset: offset, extra: extra, message: message}
-}
-
-func stringValueFromRaw(raw []byte) string {
-	var value string
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return ""
-	}
-	return value
 }
 
 func (value jsonReal) MarshalJSON() ([]byte, error) {
