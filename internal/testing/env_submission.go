@@ -453,7 +453,7 @@ func (e *TestEnv) submitViaTxQWithLocal(txn tx.Transaction, local bool) TxResult
 	txn = pending.Parsed
 	adapter := openledger.NewTxqAdapter(e.ledger, e.openLedgerApplyConfig(e.ledger, e.VerifySignatures))
 	result := e.txQueue.Apply(adapter, txn, pending.Hash, pending.Account)
-	if local && (e.txQApplyFlags&tx.TapFAIL_HARD == 0 || result.Result.IsSuccess()) && result.Result != ter.TefALREADY {
+	if local && (e.txQApplyFlags&tx.TapFAIL_HARD == 0 || result.Result.IsSuccess()) && !result.Result.IsTem() {
 		e.localTxs.PushBack(e.ledger.Sequence(), pending)
 	}
 

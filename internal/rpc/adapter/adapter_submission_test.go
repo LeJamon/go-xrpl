@@ -83,6 +83,12 @@ func TestAdapterSubmissionSmoke(t *testing.T) {
 	require.True(t, result.Broadcast)
 	require.True(t, result.Kept)
 	require.Equal(t, blob, relayed)
+
+	repeated, err := adapter.SubmitTransaction(txJSON, hex.EncodeToString(blob))
+	require.NoError(t, err)
+	require.Equal(t, ter.TefPAST_SEQ.String(), repeated.EngineResult)
+	require.False(t, repeated.Applied)
+	require.True(t, repeated.Kept)
 }
 
 func TestAdapterSubmissionQueueAndFailHardRelayDecisions(t *testing.T) {
