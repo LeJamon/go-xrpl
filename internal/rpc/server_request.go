@@ -105,8 +105,6 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 			writePlainHTTPError(w, http.StatusBadRequest, "Malformed batch request")
 			return
 		}
-		// Defensive cap (go-xrpl superset of rippled): reject an oversized batch
-		// whole rather than amplifying one request into hundreds of ledger reads.
 		if len(elements) > maxBatchElements {
 			s.chargeMalformedRequest(r)
 			writePlainHTTPError(w, http.StatusBadRequest, "Batch has too many entries")

@@ -115,7 +115,7 @@ func decodeJSONUseNumber(data []byte, target any) error {
 	return decoder.Decode(target)
 }
 
-// parseRPCDocument follows rippled's JSON reader at the transport boundary. It
+// canonicalRPCJSON follows rippled's JSON reader at the transport boundary. It
 // parses one root value, rejects duplicate object members at every nesting
 // level, accepts the reader's // and /* */ comments, and deliberately leaves
 // bytes after the first root value unread. The returned raw value keeps number
@@ -176,7 +176,7 @@ func (p *rpcJSONParser) parseValue(depth int) ([]byte, error) {
 }
 
 func (p *rpcJSONParser) parseObject(depth int) ([]byte, error) {
-	p.pos++ // '{'
+	p.pos++
 	var out bytes.Buffer
 	out.WriteByte('{')
 	seen := make(map[string]struct{})
@@ -236,7 +236,7 @@ func (p *rpcJSONParser) parseObject(depth int) ([]byte, error) {
 }
 
 func (p *rpcJSONParser) parseArray(depth int) ([]byte, error) {
-	p.pos++ // '['
+	p.pos++
 	p.skipWhitespace()
 	if p.consume(']') {
 		return []byte("[]"), nil
