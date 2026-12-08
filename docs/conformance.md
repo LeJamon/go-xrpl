@@ -1,23 +1,23 @@
 # Conformance
 
-The release oracle is private **XRPLF/xrpld-private**, tag **3.4.1**, commit
-`d147fccf54a500fce586522f28d6044c37fd8d29`. The clean local checkout is
-`rippled-worktrees/v3.4.1-oracle`. A public 3.4.0 corpus or a version string
-alone cannot establish parity with that source. [Release sign-off](release-3.4.1.md)
+The release oracle is private **XRPLF/xrpld-private**, tag **3.5.0**, commit
+`fc46e966d221aea0b78d9d3088c5c0be4151b79f`. The clean local checkout is
+`rippled-worktrees/v3.5.0-oracle`. A public 3.5.0 corpus or a version string
+alone cannot establish parity with that source. [Release sign-off](release-3.5.0.md)
 remains a separate gate.
 
 ## Required signed snapshot corpus
 
 `internal/testing/conformance` executes the committed v4 corpus under
-`testdata/rippled-3.4.1-v4` during ordinary package tests. Required commands
+`testdata/rippled-3.5.0-v4` during ordinary package tests. Required commands
 select the corpus explicitly and reject an absent selection:
 
 Relative corpus paths are resolved from the repository root, including when
 `go test` runs from the package directory. Absolute paths select external corpora.
 
 ```sh
-just conformance --corpus internal/testing/conformance/testdata/rippled-3.4.1-v4
-GOXRPL_FIXTURES_DIR=internal/testing/conformance/testdata/rippled-3.4.1-v4 \
+just conformance --corpus internal/testing/conformance/testdata/rippled-3.5.0-v4
+GOXRPL_FIXTURES_DIR=internal/testing/conformance/testdata/rippled-3.5.0-v4 \
   GOXRPL_CONFORMANCE_REQUIRED=1 GOXRPL_CONFORMANCE_REPORT=/tmp/conformance-report.json \
   go test -race -count=1 -v ./internal/testing/conformance
 ```
@@ -86,10 +86,10 @@ the complete corpus still executes. `CONFORMANCE_TIMEOUT` defaults to 300s.
 
 A successful run proves the recorded cases under their recorded profiles.
 The manifest's `coverage_limits` and the corpus README describe unrecorded
-surfaces. This corpus does not by itself establish full release parity. The private 3.4.1
+surfaces. This corpus does not by itself establish full release parity. The private 3.5.0
 peer and consensus jobs verify the pinned oracle artifact and runtime definitions
 separately. Historical public-oracle checks remain compatibility checks; they
-cannot substitute for private 3.4.1 evidence in the release gate.
+cannot substitute for private 3.5.0 evidence in the release gate.
 
 ## Recorder and legacy runner
 
