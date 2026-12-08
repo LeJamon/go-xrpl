@@ -181,6 +181,7 @@ func TestMalformedWebSocketDropChargesDisconnectFee(t *testing.T) {
 	closeErr, ok := err.(*websocket.CloseError)
 	require.True(t, ok)
 	require.Equal(t, websocket.ClosePolicyViolation, closeErr.Code)
+	require.Equal(t, "threshold exceeded", closeErr.Text)
 	require.Equal(t, uint64(1), manager.Stats().Drops)
 	require.Equal(t, uint32((resource.FeeMalformedRPC().Cost()+resource.FeeDrop().Cost())/resource.DecayWindowSeconds), resourceLocalBalance(t, manager, "127.0.0.1"))
 }
