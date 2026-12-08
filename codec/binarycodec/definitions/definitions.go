@@ -1,5 +1,14 @@
 // Package definitions contains XRPL binary codec field and type definitions.
+//
+// definitions.json is generated from the pinned rippled release's protocol
+// sources; do not edit it by hand. Regenerate it with
+//
+//	GOXRPL_ORACLE_DIR=/path/to/rippled go generate ./codec/binarycodec/definitions
+//
+// TestDefinitionsJSONGenerated fails when the file and the sources disagree.
 package definitions
+
+//go:generate go test -run ^TestDefinitionsJSONGenerated$ -update .
 
 import (
 	_ "embed"
