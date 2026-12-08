@@ -1051,6 +1051,38 @@ func TestFixedPrecisionAssetsDeployedRepresentability(t *testing.T) {
 	}
 }
 
+func TestValidVault_FixedPrecisionLossUsesDeployedBalance(t *testing.T) {
+	_, pseudo, _, _, shareID := vvTestIDs()
+	cash := state.NewXRPLNumberScaled(1, 18, state.MantissaScaleLarge, state.RoundToNearest)
+	one := state.NewXRPLNumberScaled(1, 0, state.MantissaScaleLarge, state.RoundToNearest)
+	account := vvVault{
+		asset:      vvAsset{currency: "USD", issuer: pseudo, numberScale: state.MantissaScaleLarge},
+		shareMPTID: shareID, leVersion: vault.VaultVersionFixedPrecision,
+		assetsAvailable: cash, assetsTotal: cash, assetsDeployed: one, lossUnrealized: one,
+	}
+	checker := vvChecker{
+		beforeVault: []vvVault{account},
+		afterVault:  []vvVault{account},
+		afterShares: []vvShares{{shareMPTID: shareID, sharesTotal: 1, sharesMax: 1}},
+		txType:      ttLoanManage,
+		rules:       amendment.EmptyRules(),
+	}
+	if got := checker.finalizeUpdate(); got != "" {
+		t.Fatalf("loss equal to deployed balance was rejected: %s", got)
+	}
+}
+
+func TestValidVault_FixedPrecisionCreateStartsWithZeroYield(t *testing.T) {
+	checker := vvChecker{view: stubView{}}
+	created := vvVault{
+		leVersion:       vault.VaultVersionFixedPrecision,
+		yieldUnrealized: state.NewXRPLNumberScaled(1, 0, state.MantissaScaleLarge, state.RoundToNearest),
+	}
+	if got := checker.finalizeCreate(created, vvShares{}); got != "created vault must be empty" {
+		t.Fatalf("vault created with yield returned %q", got)
+	}
+}
+
 func TestValidVault_FixedPrecisionRejectsUnrepresentableAssetsDeployed(t *testing.T) {
 	_, pseudo, _, _, shareMPTID := vvTestIDs()
 	zero := state.NewXRPLNumberScaled(0, 0, state.MantissaScaleLarge, state.RoundToNearest)

@@ -586,7 +586,8 @@ func (c *vvChecker) finalizeUpdate() string {
 	}
 	if afterVault.assetsAvailable.Cmp(afterVault.assetsTotal) > 0 {
 		return "assets available must not be greater than assets outstanding"
-	} else {
+	}
+	if afterVault.leVersion != vault.VaultVersionFixedPrecision {
 		gapExceeded := afterVault.lossUnrealized.Cmp(afterVault.assetsTotal.Sub(afterVault.assetsAvailable)) > 0
 		if c.rules != nil && c.fixCleanup3_4_0Enabled() {
 			scale := afterVault.asset.scaleOf(afterVault.assetsTotal)
@@ -693,7 +694,9 @@ func (c *vvChecker) finalizeCreate(afterVault vvVault, updatedShares vvShares) s
 		return "create operation must not have updated a vault"
 	}
 	if !afterVault.assetsAvailable.IsZero() || !afterVault.assetsTotal.IsZero() ||
-		!afterVault.lossUnrealized.IsZero() || updatedShares.sharesTotal != 0 {
+		!afterVault.lossUnrealized.IsZero() || updatedShares.sharesTotal != 0 ||
+		(afterVault.leVersion == vault.VaultVersionFixedPrecision &&
+			(!afterVault.assetsDeployed.IsZero() || !afterVault.yieldUnrealized.IsZero())) {
 		return "created vault must be empty"
 	}
 	sharesIssuer := vvMPTIDIssuer(updatedShares.shareMPTID)
