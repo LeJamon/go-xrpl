@@ -574,6 +574,9 @@ func (c *vvChecker) finalizeUpdate() string {
 		if !afterVault.assetsAvailable.IsZero() {
 			return "updated zero sized vault must have no assets available"
 		}
+		if afterVault.leVersion == vault.VaultVersionFixedPrecision && !afterVault.assetsDeployed.IsZero() {
+			return "updated zero sized vault must have no AssetsDeployed"
+		}
 	} else if updatedShares.sharesTotal > updatedShares.sharesMax {
 		return "updated shares must not exceed maximum"
 	}
@@ -611,6 +614,9 @@ func (c *vvChecker) finalizeUpdate() string {
 		if afterVault.assetsDeployed.Signum() < 0 || afterVault.yieldUnrealized.Signum() < 0 {
 			return "fixed-precision vault balance must be non-negative"
 		}
+		if !fixedPrecisionAmountRepresentable(afterVault.asset, afterVault.assetsDeployed) {
+			return "fixed-precision vault AssetsDeployed must be exactly representable at the vault asset's precision"
+		}
 		if afterVault.lossUnrealized.Cmp(afterVault.assetsDeployed) > 0 {
 			return "fixed-precision vault loss must not exceed assets deployed"
 		}
@@ -633,6 +639,17 @@ func (c *vvChecker) finalizeUpdate() string {
 		afterVault.lossUnrealized.Cmp(c.beforeVault[0].lossUnrealized) != 0 &&
 		c.txType != ttLoanManage && c.txType != ttLoanPay {
 		return "vault transaction must not change loss unrealized"
+	}
+	if afterVault.leVersion == vault.VaultVersionFixedPrecision && len(c.beforeVault) != 0 {
+		beforeVault := c.beforeVault[0]
+		if afterVault.assetsDeployed.Cmp(beforeVault.assetsDeployed) != 0 &&
+			c.txType != ttLoanSet && c.txType != ttLoanPay && c.txType != ttLoanManage {
+			return "vault transaction must not change AssetsDeployed"
+		}
+		if afterVault.yieldUnrealized.Cmp(beforeVault.yieldUnrealized) != 0 &&
+			c.txType != ttLoanSet && c.txType != ttLoanPay && c.txType != ttLoanManage {
+			return "vault transaction must not change yield unrealized"
+		}
 	}
 
 	var beforeShares *vvShares
@@ -705,6 +722,15 @@ func (c *vvChecker) finalizeCreate(afterVault vvVault, updatedShares vvShares) s
 		}
 	}
 	return ""
+}
+
+func fixedPrecisionAmountRepresentable(asset vvAsset, value state.XRPLNumber) (representable bool) {
+	defer func() {
+		if recover() != nil {
+			representable = false
+		}
+	}()
+	return value.RoundToAsset(asset.integral()).Cmp(value) == 0
 }
 
 func (c *vvChecker) finalizeSet(afterVault vvVault, updatedShares vvShares, beforeShares *vvShares) string {
