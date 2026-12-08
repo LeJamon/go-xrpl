@@ -114,12 +114,12 @@ jobs:
       - name: Install protoc-gen-go
         run: go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11
       - name: Re-run go generate
-        run: go generate ./ledger/entry/... ./internal/peermanagement/proto
+        run: go generate ./ledger/entry/... ./internal/peermanagement/proto ./internal/tx ./internal/tx/invariants
       - name: Fail on tree diff
         run: |
-          if ! git diff --exit-code -- ledger/entry internal/peermanagement/proto/xrpl.pb.go; then
+          if ! git diff --exit-code -- ledger/entry internal/peermanagement/proto/xrpl.pb.go internal/tx/txtypes_gen.go internal/tx/invariants/txtypes_gen.go; then
             echo "::error::generated files are out of date."
-            echo "Run: go generate ./ledger/entry/... ./internal/peermanagement/proto"
+            echo "Run: go generate ./ledger/entry/... ./internal/peermanagement/proto ./internal/tx ./internal/tx/invariants"
             echo "Then commit the regenerated files."
             exit 1
           fi
