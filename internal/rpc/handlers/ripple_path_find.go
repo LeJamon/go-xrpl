@@ -290,7 +290,7 @@ func ParsePathFindRequest(probe map[string]json.RawMessage) (*PathFindRequest, *
 		sendMax = &amt
 	}
 
-	srcCurrencies, rpcErr := ParseSourceCurrencies(probe["source_currencies"], srcAccount, sendMax)
+	srcCurrencies, rpcErr := parseSourceCurrencies(probe["source_currencies"], srcAccount, sendMax)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -329,12 +329,7 @@ func decodePathAccount(raw json.RawMessage, malformedCode int) ([20]byte, *rpcer
 	return id, nil
 }
 
-// ParseSourceCurrencies validates the optional source_currencies array,
-// following rippled PathRequest::parseJson: max 18 entries, mandatory
-// currency, optional issuer, XRP may not carry an issuer, a missing issuer
-// defaults to the source account, and entries are reconciled against
-// send_max when present.
-func ParseSourceCurrencies(
+func parseSourceCurrencies(
 	rawSC json.RawMessage,
 	srcAccount [20]byte,
 	sendMax *state.Amount,

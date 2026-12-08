@@ -62,7 +62,7 @@ func TestParseSourceCurrenciesMPTSendMaxMatchesIssuance(t *testing.T) {
 	sendMax := state.NewMPTAmountWithIssuanceID(10, state.EncodeAccountIDSafe(issuer), idString)
 	rawSourceCurrencies := json.RawMessage(`[{"mpt_issuance_id":"` + idString + `"}]`)
 
-	issues, rpcErr := ParseSourceCurrencies(rawSourceCurrencies, holder, &sendMax)
+	issues, rpcErr := parseSourceCurrencies(rawSourceCurrencies, holder, &sendMax)
 	require.Nil(t, rpcErr)
 	require.Len(t, issues, 1)
 	require.Equal(t, id, issues[0].MPTID)
@@ -77,7 +77,7 @@ func TestParseSourceCurrenciesIOUSendMaxKeepsResolvedIssue(t *testing.T) {
 	)
 	rawSourceCurrencies := json.RawMessage(`[{"currency":"USD"}]`)
 
-	issues, rpcErr := ParseSourceCurrencies(rawSourceCurrencies, source, &sendMax)
+	issues, rpcErr := parseSourceCurrencies(rawSourceCurrencies, source, &sendMax)
 	require.Nil(t, rpcErr)
 	require.Len(t, issues, 1)
 	require.Equal(t, issuer, issues[0].Issuer)
@@ -86,7 +86,7 @@ func TestParseSourceCurrenciesIOUSendMaxKeepsResolvedIssue(t *testing.T) {
 func TestParseSourceCurrenciesAcceptsZeroMPTLiteral(t *testing.T) {
 	rawSourceCurrencies := json.RawMessage(`[{"mpt_issuance_id":"0"}]`)
 
-	issues, rpcErr := ParseSourceCurrencies(rawSourceCurrencies, [20]byte{1}, nil)
+	issues, rpcErr := parseSourceCurrencies(rawSourceCurrencies, [20]byte{1}, nil)
 	require.Nil(t, rpcErr)
 	require.Len(t, issues, 1)
 	require.True(t, issues[0].IsMPT)
@@ -95,14 +95,14 @@ func TestParseSourceCurrenciesAcceptsZeroMPTLiteral(t *testing.T) {
 
 func TestParseSourceCurrenciesMPTIssuerIsCurrencyMalformed(t *testing.T) {
 	rawSourceCurrencies := json.RawMessage(`[{"mpt_issuance_id":"0","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}]`)
-	_, rpcErr := ParseSourceCurrencies(rawSourceCurrencies, [20]byte{1}, nil)
+	_, rpcErr := parseSourceCurrencies(rawSourceCurrencies, [20]byte{1}, nil)
 	require.NotNil(t, rpcErr)
 	require.Equal(t, "srcCurMalformed", rpcErr.ErrorString)
 }
 
 func TestParseSourceCurrenciesInvalidMPTPrecedesIssuer(t *testing.T) {
 	rawSourceCurrencies := json.RawMessage(`[{"mpt_issuance_id":"not-an-id","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}]`)
-	_, rpcErr := ParseSourceCurrencies(rawSourceCurrencies, [20]byte{1}, nil)
+	_, rpcErr := parseSourceCurrencies(rawSourceCurrencies, [20]byte{1}, nil)
 	require.NotNil(t, rpcErr)
 	require.Equal(t, "srcCurMalformed", rpcErr.ErrorString)
 }
@@ -114,7 +114,7 @@ func TestParseSourceCurrenciesRequiresStringAssetFields(t *testing.T) {
 		json.RawMessage(`[{"currency":"USD","issuer":null}]`),
 		json.RawMessage(`[{"mpt_issuance_id":null}]`),
 	} {
-		_, rpcErr := ParseSourceCurrencies(raw, [20]byte{1}, nil)
+		_, rpcErr := parseSourceCurrencies(raw, [20]byte{1}, nil)
 		require.NotNil(t, rpcErr)
 		require.Contains(t, []string{"srcCurMalformed", "srcIsrMalformed"}, rpcErr.ErrorString)
 	}
@@ -127,7 +127,7 @@ func TestParseSourceCurrenciesCanonicalizesNativeAliases(t *testing.T) {
 		if currency == "" {
 			raw = json.RawMessage(`[{"currency":""}]`)
 		}
-		issues, rpcErr := ParseSourceCurrencies(raw, [20]byte{1}, nil)
+		issues, rpcErr := parseSourceCurrencies(raw, [20]byte{1}, nil)
 		require.Nil(t, rpcErr)
 		require.Len(t, issues, 1)
 		require.Equal(t, "XRP", issues[0].Currency)
@@ -139,12 +139,12 @@ func TestParseSourceCurrenciesAcceptsHexAndZeroIssuers(t *testing.T) {
 	const issuerHex = "B5F762798A53D543A014CAF8B297CFF8F2F937E8"
 	wantIssuer := [20]byte{0xB5, 0xF7, 0x62, 0x79, 0x8A, 0x53, 0xD5, 0x43, 0xA0, 0x14, 0xCA, 0xF8, 0xB2, 0x97, 0xCF, 0xF8, 0xF2, 0xF9, 0x37, 0xE8}
 
-	issues, rpcErr := ParseSourceCurrencies(json.RawMessage(`[{"currency":"USD","issuer":"`+issuerHex+`"}]`), [20]byte{1}, nil)
+	issues, rpcErr := parseSourceCurrencies(json.RawMessage(`[{"currency":"USD","issuer":"`+issuerHex+`"}]`), [20]byte{1}, nil)
 	require.Nil(t, rpcErr)
 	require.Len(t, issues, 1)
 	require.Equal(t, wantIssuer, issues[0].Issuer)
 
-	issues, rpcErr = ParseSourceCurrencies(json.RawMessage(`[{"currency":"USD","issuer":"0"}]`), [20]byte{1}, nil)
+	issues, rpcErr = parseSourceCurrencies(json.RawMessage(`[{"currency":"USD","issuer":"0"}]`), [20]byte{1}, nil)
 	require.Nil(t, rpcErr)
 	require.Len(t, issues, 1)
 	require.Equal(t, [20]byte{1}, issues[0].Issuer)

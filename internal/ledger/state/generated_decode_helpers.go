@@ -84,7 +84,7 @@ func decodeLedgerAmountTyped(value, currency, issuer, mptID string) (Amount, err
 			return Amount{}, errors.New("invalid issuer")
 		}
 	}
-	issuerID, err := issuerFromJSONString(issuer)
+	issuerID, err := DecodeIssuer(issuer)
 	if err != nil {
 		return Amount{}, err
 	}
