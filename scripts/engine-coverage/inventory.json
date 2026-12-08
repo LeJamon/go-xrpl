@@ -3318,7 +3318,7 @@
           "tests": [
             {
               "name": "TestTransactionLocalChecksBatchLimits",
-              "line": 235
+              "line": 256
             },
             {
               "name": "TestTransactionLocalChecksFailureReason",
@@ -3326,7 +3326,7 @@
             },
             {
               "name": "TestTransactionMapLocalChecksCountsPresentEmptyMemoFields",
-              "line": 229
+              "line": 250
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -3728,49 +3728,49 @@
         "Validate": [
           {
             "path": "internal/tx/escrow/escrow_finish.go",
-            "line": 57,
+            "line": 56,
             "symbol": "EscrowFinish.Validate"
           }
         ],
         "GetFlagsMask": [
           {
             "path": "internal/tx/escrow/escrow_finish.go",
-            "line": 84,
+            "line": 83,
             "symbol": "EscrowFinish.GetFlagsMask"
           }
         ],
         "CheckExtraFeatures": [
           {
             "path": "internal/tx/escrow/escrow_finish.go",
-            "line": 94,
+            "line": 93,
             "symbol": "EscrowFinish.CheckExtraFeatures"
           }
         ],
         "PreflightRules": [
           {
             "path": "internal/tx/escrow/escrow_finish.go",
-            "line": 105,
+            "line": 104,
             "symbol": "EscrowFinish.PreflightRules"
           }
         ],
         "PreflightSigValidated": [
           {
             "path": "internal/tx/escrow/escrow_finish.go",
-            "line": 112,
+            "line": 111,
             "symbol": "EscrowFinish.PreflightSigValidated"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/escrow/escrow_finish.go",
-            "line": 187,
+            "line": 186,
             "symbol": "EscrowFinish.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/escrow/escrow_finish.go",
-            "line": 246,
+            "line": 245,
             "symbol": "EscrowFinish.Apply"
           }
         ]
@@ -5239,6 +5239,16 @@
             {
               "name": "TestDelegateRejectsNonDelegatableTypesWithoutGranularPermissions",
               "line": 239
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/local_checks_test.go",
+          "tests": [
+            {
+              "name": "TestTransactionMapLocalChecksArrayErrorOrder",
+              "line": 236
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -7335,42 +7345,42 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/nftoken/nftoken_accept_offer.go",
-            "line": 43,
+            "line": 44,
             "symbol": "NFTokenAcceptOffer.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/nftoken/nftoken_accept_offer.go",
-            "line": 48,
+            "line": 49,
             "symbol": "NFTokenAcceptOffer.Validate"
           }
         ],
         "PreflightRules": [
           {
             "path": "internal/tx/nftoken/nftoken_accept_offer.go",
-            "line": 85,
+            "line": 86,
             "symbol": "NFTokenAcceptOffer.PreflightRules"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/nftoken/nftoken_accept_offer.go",
-            "line": 106,
+            "line": 107,
             "symbol": "NFTokenAcceptOffer.RequiredAmendments"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/nftoken/nftoken_accept_offer.go",
-            "line": 112,
+            "line": 114,
             "symbol": "NFTokenAcceptOffer.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/nftoken/nftoken_accept_offer.go",
-            "line": 161,
+            "line": 505,
             "symbol": "NFTokenAcceptOffer.Apply"
           }
         ]
@@ -10569,42 +10579,42 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/ledgerstatefix/ledger_state_fix.go",
-            "line": 89,
+            "line": 87,
             "symbol": "LedgerStateFix.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/ledgerstatefix/ledger_state_fix.go",
-            "line": 94,
+            "line": 92,
             "symbol": "LedgerStateFix.Validate"
           }
         ],
         "PreflightRules": [
           {
             "path": "internal/tx/ledgerstatefix/ledger_state_fix.go",
-            "line": 124,
+            "line": 122,
             "symbol": "LedgerStateFix.PreflightRules"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/ledgerstatefix/ledger_state_fix.go",
-            "line": 160,
+            "line": 158,
             "symbol": "LedgerStateFix.RequiredAmendments"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/ledgerstatefix/ledger_state_fix.go",
-            "line": 171,
+            "line": 162,
             "symbol": "LedgerStateFix.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/ledgerstatefix/ledger_state_fix.go",
-            "line": 187,
+            "line": 195,
             "symbol": "LedgerStateFix.Apply"
           }
         ]
@@ -10647,7 +10657,7 @@
           "tests": [
             {
               "name": "TestLedgerStateFixConstructors",
-              "line": 136
+              "line": 137
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -13536,7 +13546,7 @@
           "tests": [
             {
               "name": "TestTransactionLocalChecksBatchLimits",
-              "line": 236
+              "line": 257
             },
             {
               "name": "TestTransactionMapLocalChecksBatchInnerType",
@@ -13544,7 +13554,7 @@
             },
             {
               "name": "TestTransactionMapLocalChecksBatchLimits",
-              "line": 319
+              "line": 340
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -14319,7 +14329,7 @@
         "Apply": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 898,
+            "line": 900,
             "symbol": "LoanBrokerCoverClawback.Apply"
           }
         ]
@@ -17514,21 +17524,21 @@
         "Validate": [
           {
             "path": "internal/tx/pseudo/setfee.go",
-            "line": 82,
+            "line": 81,
             "symbol": "SetFee.Validate"
           }
         ],
         "PreclaimPseudo": [
           {
             "path": "internal/tx/pseudo/setfee.go",
-            "line": 97,
+            "line": 96,
             "symbol": "SetFee.PreclaimPseudo"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/pseudo/setfee.go",
-            "line": 254,
+            "line": 253,
             "symbol": "SetFee.Apply"
           }
         ]
