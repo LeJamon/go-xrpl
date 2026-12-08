@@ -55,8 +55,7 @@ var inboundHandlers = [...]inboundHandler{
 		return true
 	},
 	message.TypeGetLedger: func(r *Router, msg *peermanagement.InboundMessage) bool {
-		if reason := r.validateGetLedgerMessage(msg); reason != "" {
-			r.chargeGetLedgerAdmission(msg, reason)
+		if !r.validateGetLedgerMessage(msg) {
 			return false
 		}
 		if !r.admitRelayedGetLedger(msg.PeerID, msg.GetLedger) {

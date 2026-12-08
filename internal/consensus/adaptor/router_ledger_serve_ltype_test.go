@@ -118,3 +118,22 @@ func TestRouter_GetLedger_HashSeqlessGatesOnLtype(t *testing.T) {
 		assert.Empty(t, sent)
 	})
 }
+
+func TestGetLedgerFutureSequenceCharge(t *testing.T) {
+	r, sender := makeRouterWithBadDataRecorder(t)
+	request := &message.GetLedger{
+		InfoType:         message.LedgerInfoBase,
+		LedgerSeq:        r.adaptor.LedgerService().GetValidatedLedgerIndex() + 11,
+		RequestCookieSet: true,
+	}
+	dispatch := func() bool {
+		return r.handleMessage(&peermanagement.InboundMessage{
+			PeerID: 11, Type: message.TypeGetLedger, Payload: encodePayload(t, request),
+		})
+	}
+	require.False(t, dispatch())
+	require.Empty(t, sender.getBadDataCalls())
+	request.RequestCookieSet = false
+	require.False(t, dispatch())
+	require.Equal(t, []badDataCall{{peerID: 11, reason: "get-ledger-invalid-sequence"}}, sender.getBadDataCalls())
+}

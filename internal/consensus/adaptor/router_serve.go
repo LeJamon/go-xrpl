@@ -58,61 +58,66 @@ func (r *Router) invalidFutureLedgerSequence(seq uint32) bool {
 // before placing TMGetLedger on its ledger-request job queue. Node ID contents
 // are intentionally left to the worker so the dispatch path only does the
 // bounded protobuf decode and count checks.
-func (r *Router) validateGetLedgerMessage(msg *peermanagement.InboundMessage) string {
+func (r *Router) validateGetLedgerMessage(msg *peermanagement.InboundMessage) bool {
 	decoded, err := message.Decode(message.TypeGetLedger, msg.Payload)
-	if err != nil {
-		return "get-ledger-decode"
-	}
 	req, ok := decoded.(*message.GetLedger)
-	if !ok {
-		return "get-ledger-decode"
+	if err != nil || !ok {
+		r.chargeGetLedgerAdmission(msg, "get-ledger-decode")
+		return false
 	}
-	if reason := r.validateGetLedgerRequest(req); reason != "" {
-		return reason
+	if !r.validateGetLedgerRequest(msg, req) {
+		return false
 	}
 	msg.GetLedger = req
-	return ""
+	return true
 }
 
-func (r *Router) validateGetLedgerRequest(req *message.GetLedger) string {
+func (r *Router) validateGetLedgerRequest(msg *peermanagement.InboundMessage, req *message.GetLedger) bool {
+	reject := func(reason string) bool {
+		r.chargeGetLedgerAdmission(msg, reason)
+		return false
+	}
 	if req == nil {
-		return "get-ledger-invalid-request"
+		return reject("get-ledger-invalid-request")
 	}
 	if req.InfoType < message.LedgerInfoBase || req.InfoType > message.LedgerInfoTsCandidate {
-		return "get-ledger-invalid-itype"
+		return reject("get-ledger-invalid-itype")
 	}
 	if req.InfoType == message.LedgerInfoTsCandidate && !req.HasLedgerHash() {
-		return "get-ledger-missing-txset-hash"
+		return reject("get-ledger-missing-txset-hash")
 	}
 	if req.InfoType != message.LedgerInfoTsCandidate &&
 		!req.HasLedgerHash() && !req.HasLedgerSeq() &&
 		(!req.HasLType() || req.LType != message.LedgerTypeClosed) {
-		return "get-ledger-invalid-request"
+		return reject("get-ledger-invalid-request")
 	}
 	if req.HasLType() && (req.LType < message.LedgerTypeAccepted || req.LType > message.LedgerTypeClosed) {
-		return "get-ledger-invalid-ltype"
+		return reject("get-ledger-invalid-ltype")
 	}
 	if req.HasLedgerHash() && len(req.LedgerHash) != 32 {
-		return "get-ledger-invalid-hash"
+		return reject("get-ledger-invalid-hash")
 	}
 	if req.HasLedgerSeq() && r.invalidFutureLedgerSequence(req.LedgerSeq) {
-		return "get-ledger-invalid-sequence"
+		if req.HasRequestCookie() {
+			return false
+		}
+		return reject("get-ledger-invalid-sequence")
 	}
 	if req.InfoType == message.LedgerInfoBase && len(req.NodeIDs) > 0 && !req.HasRequestCookie() {
-		return "get-ledger-invalid-nodeids"
+		return reject("get-ledger-invalid-nodeids")
 	}
 	if req.InfoType != message.LedgerInfoBase {
 		if len(req.NodeIDs) == 0 || len(req.NodeIDs) > txSetHardMaxReplyNodes {
-			return "get-ledger-invalid-nodeids"
+			return reject("get-ledger-invalid-nodeids")
 		}
 	}
 	if req.QueryType != nil && *req.QueryType != message.QueryTypeIndirect {
-		return "get-ledger-bad-querytype"
+		return reject("get-ledger-bad-querytype")
 	}
 	if req.HasQueryDepth() && (req.InfoType == message.LedgerInfoBase || req.QueryDepth > maxQueryDepth) {
-		return "get-ledger-bad-querydepth"
+		return reject("get-ledger-bad-querydepth")
 	}
-	return ""
+	return true
 }
 
 func (r *Router) chargeGetLedgerAdmission(msg *peermanagement.InboundMessage, reason string) {
@@ -156,25 +161,10 @@ func (r *Router) handleGetLedger(ctx context.Context, msg *peermanagement.Inboun
 
 	req := msg.GetLedger
 	if req == nil {
-		decoded, err := message.Decode(message.TypeGetLedger, msg.Payload)
-		if ctx.Err() != nil {
+		if !r.validateGetLedgerMessage(msg) || ctx.Err() != nil {
 			return
 		}
-		if err != nil {
-			r.logger.Warn("failed to decode get_ledger", "error", err, "peer", msg.PeerID)
-			r.chargeGetLedgerAdmission(msg, "get-ledger-decode")
-			return
-		}
-		var ok bool
-		req, ok = decoded.(*message.GetLedger)
-		if !ok {
-			r.chargeGetLedgerAdmission(msg, "get-ledger-decode")
-			return
-		}
-		if reason := r.validateGetLedgerRequest(req); reason != "" {
-			r.chargeGetLedgerAdmission(msg, reason)
-			return
-		}
+		req = msg.GetLedger
 	}
 
 	if accounting, ok := r.serve.(ledgerRelayAccounting); ok && req.HasRequestCookie() && !accounting.HasRelayedAllowance(uint64(msg.PeerID)) {
