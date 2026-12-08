@@ -22,12 +22,11 @@ or corpus directory names, or (in code) the tag are hard-coded anywhere outside
 its allow-list. `scripts/peer-interop/Dockerfile` cannot read the pin, so
 `TestOracleDockerfileMatchesPin` compares its literals with it instead.
 
-The guard has blind spots: it checks only the current pin, so literals of the
-release you are leaving are never flagged; it skips comments and prose; and it
-does not see compact spellings such as `3_4_1` or `V341` in identifiers and
-file names. Step 10 greps for those. After the bump, delete allow-list entries
-whose files no longer contain a pinned value; a stale entry silently exempts
-its path.
+`TestReleaseTagIsNotHardCoded` also flags the current and previous release
+tags, dotted and compact (`3_4_1`, `V341`), in Go string literals, identifiers,
+script lines and file names. Both tests fail on an allow-list entry that no
+longer exempts anything, so remove stale entries after the bump. Neither test
+reads comments or prose; step 10 covers those.
 
 ## Prerequisites
 
@@ -171,7 +170,7 @@ Generate the oracle's registry snapshot, then point `ORACLE_AMENDMENT_REGISTRY`
 at the new file:
 
 ```sh
-python3 amendment/testdata/generate_private3_4_1_registry.py \
+python3 amendment/testdata/generate_oracle_registry.py \
   ../rippled-worktrees/v$NEW-oracle --output amendment/testdata/private${NEW}_registry.json
 ```
 
@@ -370,8 +369,10 @@ git ls-files | grep -E "$OLD_ID"
 Update each hit that describes the current target; leave history and amendment
 names (`fixCleanup…`). Prose that names the release is updated by hand: `README.md`,
 `CONTRIBUTING.md`, `CLAUDE.md`, `docs/conformance.md`,
-`docs/engine-execution-evidence.md` and `docs/engine-coverage.md`, whose count
-table copies `jq .counts scripts/engine-coverage/inventory.json`.
+`docs/engine-execution-evidence.md` and `docs/engine-coverage.md`. The count
+table in `docs/engine-coverage.md` is written by
+`scripts/engine-coverage/generate.py`, and its `--check` fails when the table is
+stale.
 
 ## 11. Release evidence
 
