@@ -987,15 +987,15 @@ func TestWebSocketSpecialCommandDecodeErrorsAreFixed(t *testing.T) {
 	}
 }
 
-func TestWebSocketRejectsTrailingJSON(t *testing.T) {
+func TestWebSocketUsesFirstRootBeforeTrailingJSON(t *testing.T) {
 	ws := NewWebSocketServer(WebSocketServerOptions{Timeout: 30 * time.Second, Registry: mustTestMethodRegistry(t, map[string]types.MethodHandler{
 		"ping": &stubHandler{},
 	})})
 
 	body := wsRawRoundTrip(t, ws, `{"command":"ping","id":7}{"command":"ping","id":8}`)
-	const want = `{"error":"jsonInvalid","type":"error","value":"{\"command\":\"ping\",\"id\":7}{\"command\":\"ping\",\"id\":8}"}` + "\n"
+	const want = `{"id":7,"result":{"ok":true},"status":"success","type":"response"}`
 	if got := string(body); got != want {
-		t.Fatalf("trailing JSON response = %s, want %s", got, want)
+		t.Fatalf("trailing JSON response = %s, want first-root response %s", got, want)
 	}
 }
 

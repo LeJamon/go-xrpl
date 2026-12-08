@@ -99,6 +99,7 @@ func TestSingleRequestParseFailuresReturn400(t *testing.T) {
 		want string
 	}{
 		{"unparseable json", `{not json`, "Unable to parse request:"},
+		{"uppercase method key is ignored", `{"METHOD":"ping","PARAMS":[{}]}`, "Null method"},
 		{"missing method", `{"params":[{}]}`, "Null method"},
 		{"null method", `{"method":null}`, "Null method"},
 		{"non-string method", `{"method":7}`, "method is not string"},

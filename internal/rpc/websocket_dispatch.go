@@ -19,27 +19,32 @@ type wsSpecialHandler func(*websocketConnection, *types.RpcContext, types.WebSoc
 const maxWebSocketEchoBytes = 256
 
 func (ws *WebSocketServer) handleMessage(wsConn *websocketConnection, message []byte) {
+	wireMessage := message
+	var requestEcho map[string]any
 	// Per-message recover so one bad command can't tear down the read
 	// loop and drop the connection's pending subscriptions.
 	defer func() {
 		if rec := recover(); rec != nil {
 			wsLog().Error("ws message panic", "conn", wsConn.ID(), "err", rec, "stack", string(debug.Stack()))
-			ws.sendErrorResponse(wsConn, rpcInternalError(), nil, nil, buildWSRequestEcho(message))
+			echo := requestEcho
+			if echo == nil {
+				echo = buildWSRequestEcho(wireMessage)
+			}
+			ws.sendErrorResponse(wsConn, rpcInternalError(), nil, nil, echo)
 		}
 	}()
 
-	var requestValue any
-	decodeErr := decodeJSONUseNumber(message, &requestValue)
-	cmdMap, ok := requestValue.(map[string]any)
-	if decodeErr != nil || !ok || cmdMap == nil {
-		ws.sendJSONInvalidRaw(wsConn, message)
+	document, err := parseRPCDocument(message)
+	cmdMap, ok := document.value.(map[string]any)
+	if err != nil || !ok || cmdMap == nil {
+		ws.sendJSONInvalidRaw(wsConn, wireMessage)
 		if ws.chargeMalformedMessage(wsConn) {
 			wsConn.RequestCloseAfterDrain()
 		}
 		return
 	}
 
-	requestEcho := redactedRequestMap(cmdMap)
+	requestEcho = redactedRequestMap(cmdMap)
 	var id any
 	if idVal, exists := requestEcho["id"]; exists {
 		id = idVal
@@ -65,7 +70,7 @@ func (ws *WebSocketServer) handleMessage(wsConn *websocketConnection, message []
 	defer loadCtx.ResourceAdmission.Finish(resource.FeeExceptionRPC(), "")
 
 	apiVersion := types.DefaultApiVersion
-	if version, present := apiVersionFromObject(message); present {
+	if version, present := apiVersionFromDocument(document); present {
 		apiVersion = version
 	}
 	loadCtx.ApiVersion = apiVersion
@@ -93,7 +98,7 @@ func (ws *WebSocketServer) handleMessage(wsConn *websocketConnection, message []
 		Request: requestEcho,
 	}
 
-	paramsBytes, err := websocketCommandParams(message, requestEcho)
+	paramsBytes, err := websocketCommandParamsFromDocument(document, requestEcho)
 	if err != nil {
 		ws.sendErrorResponse(wsConn, rpcInternalError(), id, nil, requestEcho)
 		return
@@ -126,8 +131,16 @@ func (ws *WebSocketServer) handleMessage(wsConn *websocketConnection, message []
 }
 
 func websocketCommandParams(message []byte, requestEcho map[string]any) (json.RawMessage, error) {
+	document, err := parseRPCDocument(message)
+	if err != nil {
+		return nil, err
+	}
+	return websocketCommandParamsFromDocument(document, requestEcho)
+}
+
+func websocketCommandParamsFromDocument(document rpcJSONDocument, requestEcho map[string]any) (json.RawMessage, error) {
 	var params map[string]json.RawMessage
-	if err := json.Unmarshal(message, &params); err != nil {
+	if err := json.Unmarshal(document.raw, &params); err != nil {
 		return nil, err
 	}
 	delete(params, "command")
@@ -414,8 +427,16 @@ func (ws *WebSocketServer) sendErrorResponse(wsConn *websocketConnection, rpcErr
 	ws.deliver(wsConn, data)
 }
 func buildWSRequestEcho(message []byte) map[string]any {
-	var request map[string]any
-	if err := decodeJSONUseNumber(message, &request); err != nil || request == nil {
+	document, err := parseRPCDocument(message)
+	if err != nil {
+		return nil
+	}
+	return buildWSRequestEchoFromDocument(document)
+}
+
+func buildWSRequestEchoFromDocument(document rpcJSONDocument) map[string]any {
+	request, ok := document.value.(map[string]any)
+	if !ok || request == nil {
 		return nil
 	}
 	return redactedRequestMap(request)
