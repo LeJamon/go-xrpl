@@ -37,7 +37,6 @@ type EscrowFinish struct {
 	// Reference: rippled sfCredentialIDs
 	CredentialIDs []string `json:"CredentialIDs,omitempty" xrpl:"CredentialIDs,omitempty"`
 
-	// Gas is the execution allowance in gas units.
 	Gas *uint32 `json:"Gas,omitempty" xrpl:"Gas,omitempty"`
 }
 
