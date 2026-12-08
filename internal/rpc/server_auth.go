@@ -30,7 +30,7 @@ func roleForRequest(peerIP string, user string, params map[string]any, portCtx *
 		return types.RoleAdmin
 	}
 	if len(portCtx.SecureGatewayNets) > 0 && config.IPInNets(ip, portCtx.SecureGatewayNets) {
-		if strings.TrimSpace(user) != "" {
+		if user != "" {
 			return types.RoleIdentified
 		}
 		return types.RoleProxy
@@ -192,7 +192,7 @@ func remoteAddrIP(addr string) string {
 // peer is already in the secure_gateway set, so an untrusted client
 // cannot use X-User to upgrade their role.
 func userHeader(r *http.Request) string {
-	return strings.TrimSpace(r.Header.Get("X-User"))
+	return r.Header.Get("X-User")
 }
 
 // isHexDigit reports whether c is an ASCII hex digit. Used by
