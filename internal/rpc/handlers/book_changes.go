@@ -434,11 +434,12 @@ func bookChangeRate(first, second state.Amount) (rate state.Amount, ok bool) {
 
 func (change *bookChange) addVolume(first, second state.Amount) (ok bool) {
 	defer recoverBookChangeOverflow(&ok)
-	volumeA, err := change.VolumeA.AddUniversal(first)
+	ctx := tx.NumberContextForRules(nil)
+	volumeA, err := change.VolumeA.AddWithNumberContext(first, ctx, state.RoundToNearest)
 	if err != nil {
 		return false
 	}
-	volumeB, err := change.VolumeB.AddUniversal(second)
+	volumeB, err := change.VolumeB.AddWithNumberContext(second, ctx, state.RoundToNearest)
 	if err != nil {
 		return false
 	}
@@ -449,7 +450,7 @@ func (change *bookChange) addVolume(first, second state.Amount) (ok bool) {
 func recoverBookChangeOverflow(ok *bool) {
 	switch recovered := recover(); recovered {
 	case nil:
-	case "overflow in muldiv", "XRPLNumber→IOUAmountValue overflow":
+	case "overflow in muldiv", "XRPLNumber→IOUAmountValue overflow", "XRPAmount overflow", "MPTAmount overflow":
 		*ok = false
 	default:
 		panic(recovered)
