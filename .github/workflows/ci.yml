@@ -684,6 +684,7 @@ jobs:
     name: Consensus smoke (rippled 3.5.0 final)
     runs-on: ubuntu-latest
     env:
+      CHECK_RPC_READER: "1"
       GOXRPL_IMAGE: goxrpl-final:${{ github.sha }}
       EVIDENCE_DIR: /tmp/issue-2017-final-evidence
     steps:
