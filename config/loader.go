@@ -154,6 +154,14 @@ func validateConfigSettings(v *viper.Viper) error {
 	if err := validateIntegerSetting(v, "sweep_interval", minSweepIntervalSeconds, maxSweepIntervalSeconds); err != nil {
 		return err
 	}
+	if err := validateIntegerSetting(v, "max_subscriptions_per_connection", 0, int(^uint(0)>>1)); err != nil {
+		return err
+	}
+	if v.IsSet("local_load_fee_updates") {
+		if _, ok := v.Get("local_load_fee_updates").(bool); !ok {
+			return fmt.Errorf("local_load_fee_updates must be a boolean")
+		}
+	}
 	if err := validatePositiveDurationSetting(v, "server.checkpoint_shutdown_grace"); err != nil {
 		return err
 	}

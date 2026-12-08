@@ -22,7 +22,7 @@ func batchWithInnerSponsor(signature *tx.SponsorSignature, sponsorFlags uint32, 
 		batch.BatchSigners = []BatchSigner{{
 			BatchSigner: BatchSignerData{
 				Account:           testSigner1,
-				SigningPubKey:     "ED01",
+				SigningPubKey:     testBatchSigningKey,
 				BatchTxnSignature: "AA",
 			},
 		}}
@@ -88,7 +88,7 @@ func TestBatchInnerSponsorRules(t *testing.T) {
 		batch.BatchSigners = []BatchSigner{{
 			BatchSigner: BatchSignerData{
 				Account:           testSigner1,
-				SigningPubKey:     "ED01",
+				SigningPubKey:     testBatchSigningKey,
 				BatchTxnSignature: "AA",
 			},
 		}}

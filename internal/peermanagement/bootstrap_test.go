@@ -1,6 +1,7 @@
 package peermanagement
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -629,7 +630,7 @@ func TestOverlayDroppedManifestDoesNotAcknowledgeBootstrap(t *testing.T) {
 	}
 	overlay.trackPeerBootstrap(1, lease)
 	payload, err := message.Encode(&message.Manifests{
-		List: []message.Manifest{{STObject: []byte{1}}},
+		List: []message.Manifest{{STObject: bytes.Repeat([]byte{1}, 51)}},
 	})
 	require.NoError(t, err)
 
@@ -668,7 +669,7 @@ func TestOverlayConnectsOutboundTargetBeforeStartupFrameCompletes(t *testing.T) 
 	acknowledge := func(connected bootstrapConnection) {
 		t.Helper()
 		payload, err := message.Encode(&message.Manifests{
-			List: []message.Manifest{{STObject: []byte{1}}},
+			List: []message.Manifest{{STObject: bytes.Repeat([]byte{1}, 51)}},
 		})
 		require.NoError(t, err)
 		frame, err := message.BuildWireMessage(message.TypeManifests, payload)

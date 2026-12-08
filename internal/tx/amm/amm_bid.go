@@ -4,6 +4,7 @@ import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 )
@@ -40,6 +41,9 @@ func NewAMMBid(account string, asset, asset2 tx.Asset) *AMMBid {
 func (a *AMMBid) TxType() tx.Type {
 	return tx.TypeAMMBid
 }
+
+func (a *AMMBid) GetAMMAsset() tx.Asset  { return a.Asset }
+func (a *AMMBid) GetAMMAsset2() tx.Asset { return a.Asset2 }
 
 // Reference: rippled AMMBid.cpp preflight
 // GetFlagsMask adopts the engine FlagsMasker seam. AMMBid defines no
@@ -149,6 +153,12 @@ func (a *AMMBid) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) te
 	lpTokens := ammLPHolds(view, amm, accountID)
 	if lpTokens.IsZero() {
 		return ter.TecAMM_INVALID_TOKENS
+	}
+
+	if config.RequireRules().Enabled(amendment.FeatureFixCleanup3_5_0) {
+		if result := mptutil.CheckLPTokenAuthorization(view, accountID, amm.Account, lptAMMBalance.Currency, config.ParentCloseTime); result != ter.TesSUCCESS {
+			return result
+		}
 	}
 
 	// BidMin / BidMax must be LP tokens, within the bidder's holdings and the
@@ -359,9 +369,24 @@ func (a *AMMBid) Apply(ctx *tx.ApplyContext) ter.Result {
 	// Burn LP tokens: adjust, debit bidder's trust line, then reduce AMM LPTokenBalance.
 	// Reference: rippled AMMBid.cpp updateSlot() lines 249-268
 	saBurn := adjustLPTokens(math, lptAMMBalance, math.toAmount(burn, lptAMMBalance, state.RoundToNearest), false)
+	price := math.toAmount(payPrice, lptAMMBalance, state.RoundToNearest)
+	cleanup := ctx.Rules().Enabled(amendment.FeatureFixCleanup3_5_0)
+	if cleanup && (price.IsZero() || saBurn.IsZero()) {
+		return ter.TecPRECISION_LOSS
+	}
 	if isGreaterOrEqual(saBurn, lptAMMBalance) {
 		ctx.Log.Error("amm bid: LP token burn exceeds AMM balance", "burn", saBurn, "lptAMMBalance", lptAMMBalance)
 		return ter.TecINTERNAL
+	}
+	newLPBalance, err := amm.LPTokenBalance.SubWithNumberContext(saBurn, math.ctx, state.RoundToNearest)
+	if err != nil {
+		return ter.TecINTERNAL
+	}
+	if cleanup {
+		first, second := ammPoolHolds(ctx.View, amm.Account, amm.Asset, amm.Asset2, false)
+		if !state.MeetsLPTokenFloor(math.ctx, newLPBalance, first, second) {
+			return ter.TecAMM_FAILED
+		}
 	}
 	if !saBurn.IsZero() {
 		burnWithIssue := state.NewIssuedAmountFromValue(
@@ -371,15 +396,11 @@ func (a *AMMBid) Apply(ctx *tx.ApplyContext) ter.Result {
 		}
 	}
 	ctx.SyncSenderOwnerCount()
-	newLPBalance, err := amm.LPTokenBalance.SubWithNumberContext(saBurn, math.ctx, state.RoundToNearest)
-	if err != nil {
-		return ter.TecINTERNAL
-	}
 	amm.LPTokenBalance = newLPBalance
 
 	amm.AuctionSlot.Account = accountID
 	amm.AuctionSlot.Expiration = currentTime + auctionSlotTotalTimeSecs
-	amm.AuctionSlot.Price = math.toAmount(payPrice, lptAMMBalance, state.RoundToNearest)
+	amm.AuctionSlot.Price = price
 	amm.AuctionSlot.DiscountedFee = discountedFee
 
 	if a.AuthAccounts != nil {

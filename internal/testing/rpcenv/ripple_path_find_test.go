@@ -233,6 +233,26 @@ func TestRipplePathFind_ParseErrors(t *testing.T) {
 			wantError: "srcCurMalformed", wantCode: 69,
 		},
 		{
+			name: "source_currencies null currency",
+			params: map[string]any{
+				"source_account":      alice.Address,
+				"destination_account": bob.Address,
+				"destination_amount":  usd5,
+				"source_currencies":   []map[string]any{{"currency": nil}},
+			},
+			wantError: "srcCurMalformed", wantCode: 69,
+		},
+		{
+			name: "source_currencies MPT with issuer",
+			params: map[string]any{
+				"source_account":      alice.Address,
+				"destination_account": bob.Address,
+				"destination_amount":  usd5,
+				"source_currencies":   []map[string]any{{"mpt_issuance_id": "0", "issuer": gw.Address}},
+			},
+			wantError: "srcCurMalformed", wantCode: 69,
+		},
+		{
 			name: "source_currencies XRP with issuer",
 			params: map[string]any{
 				"source_account":      alice.Address,

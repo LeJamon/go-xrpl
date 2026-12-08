@@ -468,7 +468,7 @@ func checkValidConfidentialMPToken(transaction Transaction, result Result, entri
 			if actual.Cmp(change.outstandingDelta) != 0 {
 				return confidentialViolation("public and confidential MPT amounts are not conserved")
 			}
-		} else if isConfidentialMPTTransaction(transaction.TxType()) &&
+		} else if transaction.TxType().IsConfidentialMPT() &&
 			(change.publicDelta.Sign() != 0 || change.outstandingDelta.Sign() != 0) {
 			return confidentialViolation("confidential transaction changed public MPT balances")
 		}
@@ -492,16 +492,6 @@ func confidentialBalancesChanged(before, after *state.MPTokenData) bool {
 		len(after.ConfidentialBalanceSpending) != 0 && !bytes.Equal(before.ConfidentialBalanceSpending, after.ConfidentialBalanceSpending) ||
 		len(after.IssuerEncryptedBalance) != 0 && !bytes.Equal(before.IssuerEncryptedBalance, after.IssuerEncryptedBalance) ||
 		len(after.AuditorEncryptedBalance) != 0 && !bytes.Equal(before.AuditorEncryptedBalance, after.AuditorEncryptedBalance)
-}
-
-func isConfidentialMPTTransaction(txType TxType) bool {
-	switch txType {
-	case TypeConfidentialMPTConvert, TypeConfidentialMPTMergeInbox, TypeConfidentialMPTConvertBack,
-		TypeConfidentialMPTSend, TypeConfidentialMPTClawback:
-		return true
-	default:
-		return false
-	}
 }
 
 func confidentialViolation(message string) *InvariantViolation {

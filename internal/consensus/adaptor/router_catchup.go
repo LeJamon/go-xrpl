@@ -3632,12 +3632,18 @@ func (r *Router) handleLedgerData(msg *peermanagement.InboundMessage) bool {
 		}
 		return false
 	}
-	if (ld.InfoType == message.LedgerInfoTsCandidate && ld.LedgerSeq != 0) ||
-		(ld.InfoType != message.LedgerInfoTsCandidate && r.invalidFutureLedgerSequence(ld.LedgerSeq)) {
+	if ld.InfoType == message.LedgerInfoTsCandidate && ld.LedgerSeq != 0 {
 		r.logger.Warn("invalid ledger_data ledger sequence", "peer", msg.PeerID, "seq", ld.LedgerSeq)
 		if !msg.SelectPeerCharge(resource.FeeInvalidData(), "ledger-data-sequence") {
 			r.acquisition.IncPeerBadData(uint64(msg.PeerID), "ledger-data-sequence")
 		}
+		return false
+	}
+	if ld.InfoType != message.LedgerInfoTsCandidate && r.invalidFutureLedgerSequence(ld.LedgerSeq) {
+		// A relay may pass data outside this node's validation window. Rippled
+		// drops that reply without charging the peer because the relay's view may
+		// legitimately be ahead of ours.
+		r.logger.Debug("dropping out-of-range ledger_data", "peer", msg.PeerID, "seq", ld.LedgerSeq)
 		return false
 	}
 	if ld.HasError() &&
@@ -4290,13 +4296,8 @@ func (c *catchupReplayCoordinator) sendNodesByHash(peers []uint64, ledgerHash [3
 	if len(hashes) == 0 || len(peers) == 0 {
 		return
 	}
-	frame, err := encodeNodesByHash(ledgerHash, seq, hashes, objType)
-	if err != nil {
-		c.logger.Debug("inbound ledger: encode by-hash request failed", "error", err)
-		return
-	}
 	for _, peerID := range peers {
-		if err := c.acquisition.SendPriorityToPeer(peerID, frame); err != nil {
+		if err := c.sendObjectQueries(peerID, ledgerHash, seq, hashes, objType); err != nil {
 			c.logger.Debug("inbound ledger: by-hash request send failed", "peer", peerID, "error", err)
 		}
 	}
@@ -4307,6 +4308,22 @@ func (c *catchupReplayCoordinator) sendNodesByHash(peers []uint64, ledgerHash [3
 		"obj_type", objType,
 		"peers", len(peers),
 	)
+}
+
+func (c *catchupReplayCoordinator) sendObjectQueries(peer uint64, ledger [32]byte, seq uint32, hashes [][32]byte, kind message.ObjectType) error {
+	for len(hashes) > 0 {
+		n := min(len(hashes), maxByHashReplyObjects)
+		group := hashes[:n]
+		frame, err := encodeNodesByHash(ledger, seq, group, kind)
+		if err != nil {
+			return err
+		}
+		if err := c.objectRequests.send(peer, kind, group, func() error { return c.acquisition.SendPriorityToPeer(peer, frame) }); err != nil {
+			return err
+		}
+		hashes = hashes[n:]
+	}
+	return nil
 }
 
 func encodeNodesByHash(ledgerHash [32]byte, seq uint32, hashes [][32]byte, objType message.ObjectType) ([]byte, error) {

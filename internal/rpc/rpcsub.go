@@ -184,37 +184,43 @@ func (r *urlSubscriptionRegistry) Subscribe(ctx *types.RpcContext, request types
 		return nil, rpcErr
 	}
 
+	var history *preparedAccountHistorySubscribe
+	historyReserved := false
+	historyApplied := false
 	fail := func(rpcErr *rpcerrors.RpcError) (map[string]any, *rpcerrors.RpcError) {
+		if historyReserved && !historyApplied {
+			r.manager.RemoveAccountHistory(lookup.sub.registration, history.account)
+		}
 		r.mu.Unlock()
 		return nil, rpcErr
 	}
 	prefix := request.WithoutBooks().WithoutAccountHistory().WithoutMPTIssuances()
-	scope := r.manager.NewRequestScope()
+	scope := newSubscriptionRequestScope(r.manager, ctx)
 	if rpcErr := r.manager.HandleSubscribeScoped(lookup.sub.registration, scope, prefix, true); rpcErr != nil {
 		return fail(rpcErr)
 	}
-	history, rpcErr := prepareAccountHistorySubscribe(ctx, request)
+	history, rpcErr = prepareAccountHistorySubscribe(ctx, request)
 	if rpcErr != nil {
 		return fail(rpcErr)
 	}
 	if rpcErr := history.validate(lookup.sub.conn); rpcErr != nil {
 		return fail(rpcErr)
 	}
-	history.apply(lookup.sub.conn)
-	if rpcErr := applyRequestBooks(request, func(bookRequest types.SubscriptionRequest) *rpcerrors.RpcError {
-		bookRequest.ApiVersion = request.ApiVersion
-		if rpcErr := r.manager.HandleSubscribeScoped(lookup.sub.registration, scope, bookRequest, true); rpcErr != nil {
-			return rpcErr
+	if history != nil {
+		if rpcErr := r.manager.ReserveAccountHistory(lookup.sub.registration, history.account); rpcErr != nil {
+			return fail(rpcErr)
 		}
-		setSubscriptionLoadCost(ctx, bookRequest)
-		return nil
-	}); rpcErr != nil {
-		return fail(rpcErr)
+		historyReserved = true
 	}
-	if rpcErr := r.manager.HandleSubscribeScoped(lookup.sub.registration, scope, request.OnlyMPTIssuances(), true); rpcErr != nil {
+	history.apply(lookup.sub.conn)
+	historyApplied = history != nil
+	if rpcErr := r.manager.HandleSubscribeBooksScoped(lookup.sub.registration, scope, request.OnlyBooks()); rpcErr != nil {
 		return fail(rpcErr)
 	}
 	result := buildSubscribeAckSampled(r.ledgerInfoProvider, ctx, request, serverState)
+	if rpcErr := r.manager.HandleSubscribeScoped(lookup.sub.registration, scope, request.OnlyMPTIssuances(), true); rpcErr != nil {
+		return fail(rpcErr)
+	}
 	if history != nil {
 		result["warning"] = accountHistoryWarning
 	}
@@ -241,7 +247,7 @@ func (r *urlSubscriptionRegistry) Unsubscribe(ctx *types.RpcContext, request typ
 		return map[string]any{}, nil
 	}
 	prefix := request.WithoutBooks().WithoutAccountHistory().WithoutMPTIssuances()
-	scope := r.manager.NewRequestScope()
+	scope := newSubscriptionRequestScope(r.manager, ctx)
 	if rpcErr := r.manager.HandleUnsubscribeScoped(sub.registration, scope, prefix); rpcErr != nil {
 		r.mu.Unlock()
 		return nil, rpcErr
@@ -252,6 +258,9 @@ func (r *urlSubscriptionRegistry) Unsubscribe(ctx *types.RpcContext, request typ
 		return nil, rpcErr
 	}
 	history.apply(sub.conn)
+	if history != nil && history.service != nil && !history.historyOnly {
+		r.manager.RemoveAccountHistory(sub.registration, history.account)
+	}
 	if rpcErr := applyRequestBooks(request, func(bookRequest types.SubscriptionRequest) *rpcerrors.RpcError {
 		return r.manager.HandleUnsubscribeScoped(sub.registration, scope, bookRequest)
 	}); rpcErr != nil {

@@ -11,14 +11,16 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 func manifestPayloadAtSize(size int) []byte {
-	payload := make([]byte, 0, size)
-	for len(payload) < size {
-		payload = append(payload, 0x48, 0x00)
+	valueLen := size - 1
+	for valueLen+1+protowire.SizeVarint(uint64(valueLen)) > size {
+		valueLen--
 	}
-	return payload[:size]
+	payload := protowire.AppendTag(nil, 9, protowire.BytesType)
+	return protowire.AppendBytes(payload, make([]byte, valueLen))
 }
 
 func newManifestLimitTestPeer(t *testing.T, compressed bool) (*Peer, chan *InboundMessage, chan Event) {
@@ -116,7 +118,7 @@ func TestPeerRejectsUnnegotiatedCompressionAtHeader(t *testing.T) {
 	header := make([]byte, message.HeaderSizeCompressed)
 	require.NoError(t, message.EncodeHeader(
 		header,
-		uint32(message.MaxMessageSize-1),
+		uint32(message.MaxConfiguredManifestPayload),
 		message.TypeManifests,
 		message.AlgorithmLZ4,
 		DefaultMaxManifestPayload,
@@ -155,7 +157,7 @@ func TestManifestWireLimitCompressedClaimsDropWithoutDecode(t *testing.T) {
 		},
 		{
 			name:                 "declared-uncompressed",
-			wirePayload:          []byte{0xff},
+			wirePayload:          bytes.Repeat([]byte{0xff}, int(limit)/255+1),
 			declaredUncompressed: limit + 1,
 		},
 	}

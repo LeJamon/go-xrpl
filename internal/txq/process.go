@@ -1,6 +1,74 @@
 package txq
 
-import "math"
+import (
+	"bytes"
+	"math"
+	"strconv"
+
+	"github.com/LeJamon/go-xrpl/codec/binarycodec"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/tx/sign"
+	"github.com/LeJamon/go-xrpl/protocol"
+)
+
+// CollectFeeLevels samples each applied Batch inner at the enclosing transaction's fee level.
+func CollectFeeLevels(view *ledger.Ledger, config tx.EngineConfig, cached map[[32]byte]tx.Transaction) ([]FeeLevel, error) {
+	levels := make([]FeeLevel, 0, view.TxCount())
+	batchLevels := make(map[[32]byte]FeeLevel)
+	var innerParents [][32]byte
+	err := view.ForEachTransaction(func(hash [32]byte, leaf []byte) bool {
+		raw, meta, err := tx.SplitTxWithMetaBlobStrict(leaf)
+		if err != nil {
+			return true
+		}
+		parsed, err := feeTransaction(cached[hash], raw)
+		if err != nil {
+			return true
+		}
+		metadata, err := binarycodec.DecodeBytes(meta)
+		if err != nil {
+			return true
+		}
+		common := parsed.GetCommon()
+		if common.GetFlags()&tx.TfInnerBatchTxn != 0 {
+			id, _ := metadata["ParentBatchID"].(string)
+			if parent, err := protocol.Hash256FromHex(id); err == nil {
+				innerParents = append(innerParents, parent)
+			}
+			return true
+		}
+		fee, err := strconv.ParseUint(common.Fee, 10, 64)
+		if err != nil {
+			return true
+		}
+		baseFee, defaultBaseFee, err := sign.CalculateBaseFees(parsed, view, config)
+		if err != nil {
+			return true
+		}
+		level := ToFeeLevelWithDefaultBaseFee(fee, baseFee, defaultBaseFee)
+		levels = append(levels, level)
+		if parsed.TxType() == tx.TypeBatch {
+			batchLevels[hash] = level
+		}
+		return true
+	})
+	for _, parent := range innerParents {
+		if level, ok := batchLevels[parent]; ok {
+			levels = append(levels, level)
+		}
+	}
+	return levels, err
+}
+
+func feeTransaction(cached tx.Transaction, raw []byte) (tx.Transaction, error) {
+	if cached != nil && bytes.Equal(cached.GetRawBytes(), raw) {
+		if matches, err := tx.CurrentFieldsMatchRaw(cached); err == nil && matches {
+			return cached, nil
+		}
+	}
+	return tx.ParseFromBinary(raw)
+}
 
 // ClosedLedgerContext provides the context from a closed ledger for updating fee metrics.
 type ClosedLedgerContext interface {

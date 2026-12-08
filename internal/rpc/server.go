@@ -20,7 +20,7 @@ import (
 const maxRequestBytes = 1_000_000
 
 // maxBatchElements caps one batch envelope to prevent request amplification.
-const maxBatchElements = 256
+const maxBatchElements = 100
 
 const jsonContentType = "application/json; charset=UTF-8"
 
@@ -35,11 +35,12 @@ func rpcLog() xrpllog.Logger { return xrpllog.Named(xrpllog.PartitionRPC) }
 
 type Server struct {
 	peerSourceHolder
-	registry         *types.MethodRegistry
-	timeout          time.Duration
-	services         *types.ServiceGraph
-	urlSubscriptions types.URLSubscriptionService
-	resourceManager  *resource.Manager
+	registry           *types.MethodRegistry
+	timeout            time.Duration
+	services           *types.ServiceGraph
+	urlSubscriptions   types.URLSubscriptionService
+	resourceManager    *resource.Manager
+	disabledPublicRPCs map[string]struct{}
 }
 
 // ServerOptions controls construction of an HTTP JSON-RPC server.
@@ -51,6 +52,8 @@ type ServerOptions struct {
 	PeerSource       types.PeerSource
 	Registry         *types.MethodRegistry
 	URLSubscriptions types.URLSubscriptionService
+	// DisabledPublicRPCs lists methods disabled for non-admin callers.
+	DisabledPublicRPCs []string
 }
 
 var _ types.MethodDispatcher = (*Server)(nil)
@@ -87,11 +90,12 @@ func NewServer(options ServerOptions) *Server {
 		options.URLSubscriptions = nil
 	}
 	server := &Server{
-		registry:         options.Registry,
-		timeout:          options.Timeout,
-		services:         options.Services,
-		urlSubscriptions: options.URLSubscriptions,
-		resourceManager:  manager,
+		registry:           options.Registry,
+		timeout:            options.Timeout,
+		services:           options.Services,
+		urlSubscriptions:   options.URLSubscriptions,
+		resourceManager:    manager,
+		disabledPublicRPCs: makeDisabledPublicRPCSet(options.DisabledPublicRPCs),
 	}
 	if server.registry == nil {
 		server.registry = defaultMethodRegistry()

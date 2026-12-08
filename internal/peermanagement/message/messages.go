@@ -13,8 +13,7 @@ type Manifest struct {
 
 // Manifests is a collection of manifests.
 type Manifests struct {
-	List    []Manifest `json:"list"`
-	History bool       `json:"history,omitempty"`
+	List []Manifest `json:"list"`
 }
 
 func (m *Manifests) Type() MessageType { return TypeManifests }
@@ -100,14 +99,12 @@ func (s *StatusChange) HasLedgerHash() bool {
 
 // ProposeSet represents a ledger proposal.
 type ProposeSet struct {
-	ProposeSeq          uint32   `json:"propose_seq"`
-	CurrentTxHash       []byte   `json:"current_tx_hash"`
-	NodePubKey          []byte   `json:"node_pub_key"`
-	CloseTime           uint32   `json:"close_time"`
-	Signature           []byte   `json:"signature"`
-	PreviousLedger      []byte   `json:"previous_ledger"`
-	AddedTransactions   [][]byte `json:"added_transactions,omitempty"`
-	RemovedTransactions [][]byte `json:"removed_transactions,omitempty"`
+	ProposeSeq     uint32 `json:"propose_seq"`
+	CurrentTxHash  []byte `json:"current_tx_hash"`
+	NodePubKey     []byte `json:"node_pub_key"`
+	CloseTime      uint32 `json:"close_time"`
+	Signature      []byte `json:"signature"`
+	PreviousLedger []byte `json:"previous_ledger"`
 }
 
 func (p *ProposeSet) Type() MessageType { return TypeProposeLedger }
@@ -161,13 +158,18 @@ type Endpoints struct {
 
 func (e *Endpoints) Type() MessageType { return TypeEndpoints }
 
+const MaxFetchPackNodeBytes = 2 << 20
+
 // IndexedObject represents an indexed object.
 type IndexedObject struct {
-	Hash      []byte `json:"hash,omitempty"`
-	NodeID    []byte `json:"node_id,omitempty"`
-	Index     []byte `json:"index,omitempty"`
-	Data      []byte `json:"data,omitempty"`
-	LedgerSeq uint32 `json:"ledger_seq,omitempty"`
+	Hash         []byte `json:"hash,omitempty"`
+	Data         []byte `json:"data,omitempty"`
+	LedgerSeq    uint32 `json:"ledger_seq,omitempty"`
+	LedgerSeqSet bool   `json:"-"`
+}
+
+func (o IndexedObject) HasLedgerSeq() bool {
+	return o.LedgerSeqSet || o.LedgerSeq != 0
 }
 
 // GetObjectByHash requests objects by hash.
@@ -177,11 +179,11 @@ type IndexedObject struct {
 // neither sends nor interprets it. Decoding an old peer's seq is tolerated
 // (protobuf skips the reserved field).
 type GetObjectByHash struct {
-	ObjType    ObjectType      `json:"type"`
-	Query      bool            `json:"query"`
-	LedgerHash []byte          `json:"ledger_hash,omitempty"`
-	Fat        bool            `json:"fat,omitempty"`
-	Objects    []IndexedObject `json:"objects,omitempty"`
+	ObjType    ObjectType `json:"type"`
+	Query      bool       `json:"query"`
+	LedgerHash []byte     `json:"ledger_hash,omitempty"`
+
+	Objects []IndexedObject `json:"objects,omitempty"`
 }
 
 func (g *GetObjectByHash) Type() MessageType { return TypeGetObjects }

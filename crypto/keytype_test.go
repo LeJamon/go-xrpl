@@ -1,7 +1,9 @@
 package crypto
 
 import (
+	"bytes"
 	"encoding/hex"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -75,5 +77,36 @@ func TestPublicKeyType(t *testing.T) {
 			result := PublicKeyType(pubKey)
 			assert.Equal(t, tt.expected, result)
 		})
+	}
+}
+
+func TestWeakEd25519Key(t *testing.T) {
+	for _, test := range []struct {
+		y    string
+		weak bool
+	}{
+		{strings.Repeat("00", 32), true},
+		{"01" + strings.Repeat("00", 31), true},
+		{"02" + strings.Repeat("00", 31), false},
+		{"26E8958FC2B227B045C3F489F2EF98F0D5DFAC05D3C63339B13802886D53FC05", true},
+		{"C7176A703D4DD84FBA3C0B760D10670F2A2053FA2C39CCC64EC7FD7792AC037A", true},
+		{"eb" + strings.Repeat("ff", 30) + "7f", false},
+		{"ec" + strings.Repeat("ff", 30) + "7f", true},
+		{"ed" + strings.Repeat("ff", 30) + "7f", true},
+		{strings.Repeat("ff", 31) + "7f", true},
+	} {
+		key, err := hex.DecodeString("ED" + test.y)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, sign := range []byte{0, 0x80} {
+			key[32] |= sign
+			if got := WeakEd25519Key(key); got != test.weak {
+				t.Errorf("%x: weak = %v, want %v", key, got, test.weak)
+			}
+		}
+	}
+	if WeakEd25519Key(nil) || WeakEd25519Key(append([]byte{2}, bytes.Repeat([]byte{0}, 32)...)) {
+		t.Fatal("classified a non-Ed25519 key as weak")
 	}
 }

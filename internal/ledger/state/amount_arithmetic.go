@@ -283,6 +283,33 @@ func compareIOUValues(a, b IOUAmountValue) int {
 	return 0
 }
 
+// TryMPTMulRatio applies directed rounding and reports whether the result fits an MPT.
+func TryMPTMulRatio(amount int64, num, den uint32, roundUp bool) (int64, bool) {
+	if den == 0 {
+		return 0, false
+	}
+	if amount == 0 {
+		return amount, true
+	}
+
+	numerator := new(big.Int).Mul(big.NewInt(amount), new(big.Int).SetUint64(uint64(num)))
+	denominator := new(big.Int).SetUint64(uint64(den))
+	quotient, remainder := new(big.Int), new(big.Int)
+	quotient.QuoRem(numerator, denominator, remainder)
+	if remainder.Sign() != 0 {
+		switch {
+		case amount > 0 && roundUp:
+			quotient.Add(quotient, big.NewInt(1))
+		case amount < 0 && !roundUp:
+			quotient.Sub(quotient, big.NewInt(1))
+		}
+	}
+	if !quotient.IsInt64() {
+		return 0, false
+	}
+	return quotient.Int64(), true
+}
+
 // MulRatio multiplies this amount by num/den with optional rounding up.
 // Uses big.Int arithmetic to avoid overflow on large mantissa * num products.
 // Includes roomToGrow precision enhancement matching rippled's IOUAmount mulRatio.
@@ -307,21 +334,11 @@ func (a Amount) MulRatioWithNumberContext(
 		panic("division by zero")
 	}
 	if a.mptRaw != nil {
-		product := new(big.Int).Mul(big.NewInt(*a.mptRaw), new(big.Int).SetUint64(uint64(num)))
-		quotient := new(big.Int)
-		remainder := new(big.Int)
-		quotient.QuoRem(product, new(big.Int).SetUint64(uint64(den)), remainder)
-		if remainder.Sign() != 0 {
-			if product.Sign() >= 0 && roundUp {
-				quotient.Add(quotient, big.NewInt(1))
-			} else if product.Sign() < 0 && !roundUp {
-				quotient.Sub(quotient, big.NewInt(1))
-			}
-		}
-		if !quotient.IsInt64() {
+		value, ok := TryMPTMulRatio(*a.mptRaw, num, den, roundUp)
+		if !ok {
 			panic("MPT mulRatio overflow")
 		}
-		return newMPTAmountLike(a, quotient.Int64())
+		return newMPTAmountLike(a, value)
 	}
 	if a.IsNative() {
 		bigDrops := new(big.Int).SetInt64(a.Drops())
@@ -518,6 +535,50 @@ func divideIOUComponents(numMantissa uint64, numExp int, denMantissa uint64, den
 		offset++
 	}
 	return quotient + 5, offset
+}
+
+// DivideByInt divides an amount by an integer using the active Number scale.
+func (c NumberContext) DivideByInt(amount Amount, divisor int64) Amount {
+	if divisor == 0 {
+		panic("division by zero")
+	}
+	if amount.IsZero() {
+		return amount
+	}
+	if amount.isIntegral() {
+		// Integral assets use the same +5 muldiv nudge as rippled's divide,
+		// which makes a half-unit probe useful. Build the intermediate as a
+		// big.Int so a large MPT numerator cannot overflow uint64 before it is
+		// normalized into Number's mantissa range.
+		num, numExp := rateMantissa(amount)
+		den, denExp := rateMantissa(NewXRPAmountFromInt(divisor))
+		q := new(big.Int).Mul(new(big.Int).SetUint64(num), tenTo17)
+		q.Quo(q, new(big.Int).SetUint64(den))
+		exponent := numExp - denExp - 17
+		if c.MPTokensV2Enabled() && q.Cmp(big.NewInt(int64(maxInt64Value-5))) > 0 {
+			q.Quo(q, big.NewInt(10))
+			exponent++
+		}
+		q.Add(q, big.NewInt(5))
+		if exponent <= -20 {
+			return c.ToAmount(c.Int(0), amount, RoundToNearest)
+		}
+		negative := amount.IsNegative() != (divisor < 0)
+		if q.IsUint64() {
+			n := XRPLNumber{
+				negative: negative,
+				mantissa: q.Uint64(),
+				exponent: exponent,
+				scale:    c.Scale(),
+			}
+			return c.ToAmount(n, amount, RoundToNearest)
+		}
+		return c.ToAmount(normalizeFromBig(negative, q, exponent, c.Scale(), RoundToNearest), amount, RoundToNearest)
+	}
+	num, numExp := rateMantissa(amount)
+	den, denExp := rateMantissa(NewXRPAmountFromInt(divisor))
+	negative := amount.IsNegative() != (divisor < 0)
+	return divideIOUWithNumberContext(num, numExp, den, denExp, negative, amount.Currency, amount.Issuer, c)
 }
 
 // divideNoIssueNumber is the Number path of divide(num, den, noIssue()) for an

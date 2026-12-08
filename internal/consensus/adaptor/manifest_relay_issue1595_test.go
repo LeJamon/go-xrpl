@@ -17,7 +17,7 @@ func applyManifestWires(t *testing.T, cache *manifest.Cache, wires ...[]byte) []
 	for _, wire := range wires {
 		parsed, err := manifest.Deserialize(wire)
 		require.NoError(t, err)
-		require.Equal(t, manifest.Accepted, cache.ApplyManifest(parsed, manifest.Capped))
+		require.Equal(t, manifest.AcceptedProbation, cache.ApplyManifest(parsed, manifest.Capped))
 		masters = append(masters, parsed.MasterKey())
 	}
 	return masters
@@ -74,7 +74,7 @@ func TestRouter_ManifestAdmissionClassifiesListedAndBoundsUnlisted(t *testing.T)
 	require.Empty(t, sender.bcastsExcept)
 	relayed := frameToManifestBytes(t, sender.bcasts[0])
 	sender.mu.Unlock()
-	require.Equal(t, [][]byte{unlistedFirst, listed}, relayed)
+	require.Equal(t, [][]byte{listed}, relayed)
 	require.Equal(t,
 		[]badDataCall{{peerID: 7, reason: "manifests-untrusted-limit"}},
 		badData.getBadDataCalls())
@@ -93,7 +93,7 @@ func TestRouter_ManifestMalformedDoesNotConsumeUntrustedBudget(t *testing.T) {
 	first := buildWireManifest(t, 1, 0x21, 0x31)
 	second := buildWireManifest(t, 1, 0x22, 0x32)
 	third := buildWireManifest(t, 1, 0x23, 0x33)
-	router.handleManifests(manifestMessage(t, 8, []byte{0x01}, first, second, third))
+	router.handleManifests(manifestMessage(t, 8, bytes.Repeat([]byte{0x01}, 51), first, second, third))
 
 	for _, wire := range [][]byte{first, second} {
 		parsed, err := manifest.Deserialize(wire)
@@ -123,7 +123,7 @@ func TestRouter_ManifestStaleAndInvalidConsumeUntrustedBudget(t *testing.T) {
 	stale := buildWireManifest(t, 1, 0x41, 0x51)
 	parsedStale, err := manifest.Deserialize(stale)
 	require.NoError(t, err)
-	require.Equal(t, manifest.Accepted, cache.ApplyManifest(parsedStale, manifest.Capped))
+	require.Equal(t, manifest.AcceptedProbation, cache.ApplyManifest(parsedStale, manifest.Capped))
 	invalid := buildWireManifest(t, 2, 0x42, 0x52)
 	invalid[len(invalid)-1] ^= 1
 	newer := buildWireManifest(t, 1, 0x43, 0x53)
@@ -134,9 +134,8 @@ func TestRouter_ManifestStaleAndInvalidConsumeUntrustedBudget(t *testing.T) {
 	_, ok := cache.GetManifest(parsedNewer.MasterKey())
 	require.False(t, ok, "stale and invalid entries must consume both untrusted slots")
 	require.Equal(t, 1, cache.UntrustedCount())
-	require.Equal(t,
-		[]badDataCall{{peerID: 9, reason: "manifests-untrusted-limit"}},
-		sender.getBadDataCalls())
+	require.Empty(t, sender.getBadDataCalls(),
+		"an invalid manifest stops the frame before the remaining entry can exceed the untrusted cap")
 }
 
 func TestRouter_ManifestCapacityRejectionIsNonMalformed(t *testing.T) {
@@ -150,10 +149,15 @@ func TestRouter_ManifestCapacityRejectionIsNonMalformed(t *testing.T) {
 		return manifest.Capped
 	})
 
-	prefill := buildWireManifest(t, 1, 0x61, 0x71)
-	require.Len(t, applyManifestWires(t, cache, prefill), 1)
-	candidateOne := buildWireManifest(t, 1, 0x62, 0x72)
-	candidateTwo := buildWireManifest(t, 1, 0x63, 0x73)
+	prefills := [][]byte{
+		buildWireManifest(t, 1, 0x61, 0x71),
+		buildWireManifest(t, 1, 0x62, 0x72),
+		buildWireManifest(t, 1, 0x63, 0x73),
+		buildWireManifest(t, 1, 0x64, 0x74),
+	}
+	require.Len(t, applyManifestWires(t, cache, prefills...), len(prefills))
+	candidateOne := buildWireManifest(t, 1, 0x65, 0x75)
+	candidateTwo := buildWireManifest(t, 1, 0x66, 0x76)
 	router.handleManifests(manifestMessage(t, 10, candidateOne, candidateTwo))
 
 	for _, wire := range [][]byte{candidateOne, candidateTwo} {
@@ -162,7 +166,7 @@ func TestRouter_ManifestCapacityRejectionIsNonMalformed(t *testing.T) {
 		_, ok := cache.GetManifest(parsed.MasterKey())
 		require.False(t, ok)
 	}
-	require.Equal(t, 1, cache.UntrustedCount())
+	require.Equal(t, len(prefills), cache.UntrustedCount())
 	require.Empty(t, sender.getBadDataCalls(), "capacity rejection is not malformed")
 }
 
@@ -176,6 +180,17 @@ func TestRouter_ManifestSnapshotSelectsBeforeShuffleAndInvalidatesOnTrustChange(
 		buildWireManifest(t, 1, 0x83, 0x93),
 	}
 	masters := applyManifestWires(t, cache, wires...)
+	// Listed manifests must be promoted out of probation before emission; an
+	// updated trust classification alone cannot make a probation entry relayable.
+	for i, master := range masters {
+		parsed, err := manifest.Deserialize(wires[i])
+		require.NoError(t, err)
+		if i < 2 {
+			cache.PromoteToTrusted(master)
+			continue
+		}
+		require.NotNil(t, cache.NoteKeyUse(parsed.SigningKey()))
+	}
 	listed := map[[33]byte]struct{}{masters[0]: {}, masters[1]: {}}
 	router.SetManifestClassifier(func(master [33]byte) manifest.ManifestRateLimitCapPolicy {
 		if _, ok := listed[master]; ok {
@@ -201,6 +216,22 @@ func TestRouter_ManifestSnapshotSelectsBeforeShuffleAndInvalidatesOnTrustChange(
 	require.Contains(t, secondSelected, wires[0])
 }
 
+func TestRouter_ManifestSnapshotExcludesProbationBeforeTrustClassification(t *testing.T) {
+	router, cache, _ := routerWithCache(t, nil, 0, 0)
+	router.SetManifestCache(cache, nil)
+	router.SetManifestUntrustedLimit(1)
+
+	wire := buildWireManifest(t, 1, 0x84, 0x94)
+	parsed, err := manifest.Deserialize(wire)
+	require.NoError(t, err)
+	require.Equal(t, manifest.AcceptedProbation, cache.ApplyManifest(parsed, manifest.Capped))
+	router.SetManifestClassifier(func([33]byte) manifest.ManifestRateLimitCapPolicy {
+		return manifest.Uncapped
+	})
+
+	require.Empty(t, router.cachedManifestFrames(), "listed probation entry must remain local-only")
+}
+
 func TestRouter_ManifestSnapshotUsesMultipleBoundedFrames(t *testing.T) {
 	router, cache, _ := routerWithCache(t, nil, 0, 0)
 	router.SetManifestCache(cache, nil)
@@ -210,6 +241,11 @@ func TestRouter_ManifestSnapshotUsesMultipleBoundedFrames(t *testing.T) {
 		wires[i] = buildWireManifest(t, 1, byte(i), byte(i+101))
 	}
 	applyManifestWires(t, cache, wires...)
+	for _, wire := range wires {
+		parsed, err := manifest.Deserialize(wire)
+		require.NoError(t, err)
+		cache.NoteKeyUse(parsed.SigningKey())
+	}
 	router.SetManifestClassifier(func([33]byte) manifest.ManifestRateLimitCapPolicy {
 		return manifest.Capped
 	})
@@ -235,6 +271,10 @@ func TestRouter_ManifestSuppressionRecordsOnlyEmittedSelection(t *testing.T) {
 		buildWireManifest(t, 1, 0xA2, 0xB2),
 	}
 	masters := applyManifestWires(t, cache, wires...)
+	cache.PromoteToTrusted(masters[0])
+	parsedSecond, err := manifest.Deserialize(wires[1])
+	require.NoError(t, err)
+	require.NotNil(t, cache.NoteKeyUse(parsedSecond.SigningKey()))
 	router.SetManifestClassifier(func(master [33]byte) manifest.ManifestRateLimitCapPolicy {
 		if master == masters[0] {
 			return manifest.Uncapped

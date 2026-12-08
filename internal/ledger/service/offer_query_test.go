@@ -138,7 +138,7 @@ func insertOffer(t *testing.T, svc *Service, ownerAddr string, sequence uint32, 
 	quality := state.CalculateQualityWithNumberContext(
 		takerGets,
 		takerPays,
-		state.NewNumberContext(state.MantissaScaleSmall, false),
+		tx.NumberContextForRules(nil),
 	)
 	var bookDir [32]byte
 	copy(bookDir[:], bookBase[:])
@@ -1306,5 +1306,62 @@ func TestGetOwnerInfo_WalksOwnerDirectory(t *testing.T) {
 	if len(empty.Offers) != 0 || len(empty.RippleLines) != 0 {
 		t.Fatalf("account with no owner dir must yield empty groups, got offers=%d lines=%d",
 			len(empty.Offers), len(empty.RippleLines))
+	}
+}
+
+func TestGetBookOffers_TransferRateFundedRoundsLikeRippledDivide(t *testing.T) {
+	tests := []struct {
+		name       string
+		ownerFunds string
+		wantFirst  string
+		wantSecond string
+	}{
+		{name: "quotient below one", ownerFunds: "100", wantFirst: "99.80039920159681", wantSecond: "0"},
+		{name: "quotient above one", ownerFunds: "83.97381398802227", wantFirst: "83.80620158485257", wantSecond: "0"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := newOfferTestService(t)
+
+			issuerAddr, _ := addressFromBytes(t, 0xE0)
+			insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 1_002_000_000)
+
+			ownerAddr, _ := addressFromBytes(t, 0xE2)
+			insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
+			insertTrustLine(t, svc, ownerAddr, issuerAddr, "USD", tc.ownerFunds)
+
+			insertOffer(t, svc, ownerAddr, 1,
+				tx.NewXRPAmount(10_000_000),
+				state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
+			)
+			insertOffer(t, svc, ownerAddr, 2,
+				tx.NewXRPAmount(20_000_000),
+				state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
+			)
+
+			usd := state.NewIssuedAmountFromFloat64(0, "USD", issuerAddr)
+			thirdParty, _ := addressFromBytes(t, 0xEE)
+			result, err := svc.GetBookOffers(context.Background(), usd, tx.NewXRPAmount(0), thirdParty, "", "current", 10, "", false)
+			if err != nil {
+				t.Fatalf("GetBookOffers: %v", err)
+			}
+			if len(result.Offers) != 2 {
+				t.Fatalf("expected 2 offers, got %d", len(result.Offers))
+			}
+
+			value := func(v any) string {
+				m, ok := v.(map[string]string)
+				if !ok {
+					t.Fatalf("funded amount is %T, want IOU map", v)
+				}
+				return m["value"]
+			}
+			if got := value(result.Offers[0].TakerGetsFunded); got != tc.wantFirst {
+				t.Errorf("first taker_gets_funded = %s, want %s", got, tc.wantFirst)
+			}
+			if got := value(result.Offers[1].TakerGetsFunded); got != tc.wantSecond {
+				t.Errorf("second taker_gets_funded = %s, want %s", got, tc.wantSecond)
+			}
+		})
 	}
 }

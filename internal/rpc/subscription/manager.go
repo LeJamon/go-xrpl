@@ -25,8 +25,23 @@ type Manager struct {
 	mu                        sync.RWMutex
 }
 
+// MaxSubscribeBookSnapshots is the maximum number of rendered snapshot pages
+// admitted by one subscribe request.
+const MaxSubscribeBookSnapshots = 100
+
 func NewManager() *Manager {
 	return newManager(defaultLimits())
+}
+
+// NewManagerWithLimit constructs a manager with the final combined
+// per-connection subscription cap. Request parsing retains its independent
+// bound because streams are not counted by rippled's connection cap.
+func NewManagerWithLimit(maxPerConnection int) *Manager {
+	limits := defaultLimits()
+	if maxPerConnection >= 0 {
+		limits.maxItemsPerConnection = maxPerConnection
+	}
+	return newManager(limits)
 }
 
 func newManager(limits limits) *Manager {
@@ -88,6 +103,60 @@ func (sm *Manager) Detach(registration *Registration) bool {
 
 func (sm *Manager) HandleSubscribe(registration *Registration, request types.SubscriptionRequest, isAdmin bool) *rpcerrors.RpcError {
 	return sm.HandleSubscribeScoped(registration, sm.NewRequestScope(), request, isAdmin)
+}
+
+// HandleSubscribeBooksScoped validates and reserves all books as one request.
+// Book entries have their own raw-entry guard; duplicate entries are allowed to
+// reach the snapshot-page check instead of consuming the generic raw budget.
+func (sm *Manager) HandleSubscribeBooksScoped(registration *Registration, scope *RequestScope, request types.SubscriptionRequest) *rpcerrors.RpcError {
+	if scope == nil || scope.manager != sm {
+		return rpcerrors.RpcErrorInternal()
+	}
+	sm.mu.RLock()
+	record := sm.recordLocked(registration)
+	sm.mu.RUnlock()
+	if record == nil {
+		return rpcerrors.RpcErrorInternal()
+	}
+	record.conn.SetAPIVersion(request.ApiVersion)
+	w := request.WireArrays()
+	booksPresent, books, booksErr := resolveBooksForSubscribe(w.Present, w.Books, request.Books, sm.limits.maxItemsPerConnection)
+	if booksErr != nil {
+		return booksErr
+	}
+	if !booksPresent {
+		return nil
+	}
+
+	canonicalBooks := make([]book, 0, len(books)*2)
+	edges := make([]requestEdge, 0, len(books)*2)
+	snapshotCount := 0
+	for _, requestBook := range books {
+		canonical, rpcErr := parseBookRequest(requestBook, true)
+		if rpcErr != nil {
+			return rpcErr
+		}
+		if requestBook.Snapshot || requestBook.StateNow {
+			snapshotCount++
+			if requestBook.Both || requestBook.BothSides {
+				snapshotCount++
+			}
+		}
+		canonicalBooks = append(canonicalBooks, canonical)
+		edges = append(edges, requestEdge{kind: 3, book: canonical})
+		if requestBook.Both || requestBook.BothSides {
+			reversed := canonical.reversed()
+			canonicalBooks = append(canonicalBooks, reversed)
+			edges = append(edges, requestEdge{kind: 3, book: reversed})
+		}
+	}
+	if snapshotCount > MaxSubscribeBookSnapshots {
+		return rpcerrors.RpcErrorInvalidParams("Too many book snapshots in one request.")
+	}
+	if rpcErr := scope.addMany(edges); rpcErr != nil {
+		return rpcErr
+	}
+	return sm.addBooks(registration, canonicalBooks)
 }
 
 func (sm *Manager) HandleSubscribeScoped(registration *Registration, scope *RequestScope, request types.SubscriptionRequest, isAdmin bool) *rpcerrors.RpcError {
@@ -153,14 +222,6 @@ func (sm *Manager) HandleSubscribeScoped(registration *Registration, scope *Requ
 			}
 		}
 		proposed = uniqueStrings(proposed)
-		for _, account := range proposed {
-			if rpcErr := scope.add(requestEdge{kind: 2, stream: types.SubAccountsProposed, account: account}); rpcErr != nil {
-				return rpcErr
-			}
-		}
-		if rpcErr := sm.addAccounts(registration, types.SubAccountsProposed, proposed); rpcErr != nil {
-			return rpcErr
-		}
 	}
 
 	accountsPresent, accounts, rpcErr := resolveAccounts(w.Present, w.Accounts, request.Accounts, scope)
@@ -182,46 +243,26 @@ func (sm *Manager) HandleSubscribeScoped(registration *Registration, scope *Requ
 			}
 		}
 		accounts = uniqueStrings(accounts)
-		for _, account := range accounts {
-			if rpcErr := scope.add(requestEdge{kind: 2, stream: types.SubAccounts, account: account}); rpcErr != nil {
-				return rpcErr
-			}
+	}
+
+	if proposedPresent || accountsPresent {
+		edges := make([]requestEdge, 0, len(proposed)+len(accounts))
+		for _, account := range proposed {
+			edges = append(edges, requestEdge{kind: 2, stream: types.SubAccountsProposed, account: account})
 		}
-		if rpcErr := sm.addAccounts(registration, types.SubAccounts, accounts); rpcErr != nil {
+		for _, account := range accounts {
+			edges = append(edges, requestEdge{kind: 2, stream: types.SubAccounts, account: account})
+		}
+		if rpcErr := scope.addMany(edges); rpcErr != nil {
+			return rpcErr
+		}
+		if rpcErr := sm.addAccountSubscriptions(registration, proposed, accounts); rpcErr != nil {
 			return rpcErr
 		}
 	}
 
-	booksPresent, books, booksErr := resolveBooks(w.Present, w.Books, request.Books, scope)
-	if booksPresent {
-		for _, requestBook := range books {
-			canonical, rpcErr := parseBookRequest(requestBook, true)
-			if rpcErr != nil {
-				return rpcErr
-			}
-			if !w.Present {
-				if rpcErr := scope.consumeRaw(1); rpcErr != nil {
-					return rpcErr
-				}
-			}
-			canonicalBooks := []book{canonical}
-			if requestBook.Both || requestBook.BothSides {
-				canonicalBooks = append(canonicalBooks, canonical.reversed())
-			}
-			edges := make([]requestEdge, 0, len(canonicalBooks))
-			for _, value := range canonicalBooks {
-				edges = append(edges, requestEdge{kind: 3, book: value})
-			}
-			if rpcErr := scope.addMany(edges); rpcErr != nil {
-				return rpcErr
-			}
-			if rpcErr := sm.addBooks(registration, canonicalBooks); rpcErr != nil {
-				return rpcErr
-			}
-		}
-	}
-	if booksErr != nil {
-		return booksErr
+	if rpcErr := sm.HandleSubscribeBooksScoped(registration, scope, request.OnlyBooks()); rpcErr != nil {
+		return rpcErr
 	}
 
 	return sm.applyMPTIssuances(registration, scope, w, request, true)

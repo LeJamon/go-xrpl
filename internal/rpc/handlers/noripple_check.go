@@ -42,10 +42,17 @@ func (m *NoRippleCheckMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 	if role != "gateway" && role != "user" {
 		return nil, rpcerrors.RpcErrorInvalidField("role")
 	}
-
 	limit, limitErr := readLimitField(params, limitNoRippleCheck, ctx.Role.IsUnlimited())
 	if limitErr != nil {
 		return nil, limitErr
+	}
+
+	marker, markerErr := markerString(rawFields["marker"])
+	if markerErr != nil {
+		return nil, markerErr
+	}
+	if _, present := rawFields["marker"]; present && !validAccountMarker(marker) {
+		return nil, rpcerrors.RpcErrorInvalidField("marker")
 	}
 
 	transactions := false
@@ -78,20 +85,25 @@ func (m *NoRippleCheckMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 	ledgerIndex := strconv.FormatUint(uint64(ledger.Sequence()), 10)
 	response := ledgerEntryResponseFields(ledger, validated)
 
-	result, err := ctx.Services.Ledger().GetNoRippleCheck(
-		ctx.Context,
-		account,
-		role,
-		ledgerIndex,
-		limit,
-		transactions,
-	)
+	var result *types.NoRippleCheckResult
+	var err error
+	if pager, ok := ctx.Services.Ledger().(types.NoRippleCheckPager); ok {
+		result, err = pager.GetNoRippleCheckPage(ctx.Context, account, role, ledgerIndex, limit, marker, transactions)
+	} else {
+		if marker != "" {
+			return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+		}
+		result, err = ctx.Services.Ledger().GetNoRippleCheck(ctx.Context, account, role, ledgerIndex, limit, transactions)
+	}
 	if err != nil {
 		if errors.Is(err, svcerr.ErrAccountMalformed) {
 			return nil, rpcerrors.RpcErrorActMalformed("Account malformed.")
 		}
 		if errors.Is(err, svcerr.ErrLedgerNotFound) {
 			return nil, rpcerrors.RpcErrorLgrNotFound("ledgerNotFound")
+		}
+		if errors.Is(err, svcerr.ErrInvalidMarker) {
+			return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
 		}
 		return nil, mapAccountQueryErr(err, "noripple_check: ledger query failed")
 	}
@@ -137,6 +149,11 @@ func (m *NoRippleCheckMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 			response["transactions"] = []map[string]any{}
 		}
 	}
+	if result.Marker != "" {
+		response["limit"] = limit
+		response["marker"] = result.Marker
+	}
+	setLoadOwnerDirectory(ctx, result.Inspected)
 
 	return response, nil
 }

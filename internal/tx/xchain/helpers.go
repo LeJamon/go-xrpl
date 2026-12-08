@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strconv"
 
+	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	codecTypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
@@ -433,9 +434,9 @@ func boolInt(value bool) uint8 {
 	return 0
 }
 
-func validateClaimAttestation(x *XChainAddClaimAttestation) error {
+func validateClaimAttestation(x *XChainAddClaimAttestation, rules *amendment.Rules) error {
 	publicKey, err := hex.DecodeString(x.PublicKey)
-	if err != nil || rootcrypto.PublicKeyType(publicKey) == rootcrypto.KeyTypeUnknown {
+	if err != nil || !tx.ValidPublicKeyForRules(publicKey, rules) {
 		return ter.Errorf(ter.TemMALFORMED, "invalid attestation public key")
 	}
 	message, err := claimAttestationMessage(x)
@@ -447,12 +448,12 @@ func validateClaimAttestation(x *XChainAddClaimAttestation) error {
 	return nil
 }
 
-func validateCreateAccountAttestation(x *XChainAddAccountCreateAttestation) error {
+func validateCreateAccountAttestation(x *XChainAddAccountCreateAttestation, rules *amendment.Rules) error {
 	if x.AttestationRewardAccount == "" || x.AttestationSignerAccount == "" || x.PublicKey == "" || x.Signature == "" {
 		return ter.Errorf(ter.TemMALFORMED, "missing account-create attestation field")
 	}
 	publicKey, err := hex.DecodeString(x.PublicKey)
-	if err != nil || rootcrypto.PublicKeyType(publicKey) == rootcrypto.KeyTypeUnknown {
+	if err != nil || !tx.ValidPublicKeyForRules(publicKey, rules) {
 		return ter.Errorf(ter.TemMALFORMED, "invalid attestation public key")
 	}
 	message, err := createAccountAttestationMessage(x)

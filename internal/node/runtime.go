@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/config"
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/adaptor"
@@ -77,6 +79,7 @@ type nodeRuntime struct {
 	shutdowner                    types.Shutdowner
 	stopSampler                   func()
 	stopWatchdog                  func()
+	stopLoadManager               func()
 	stopMemoryMetrics             func()
 	stopSHAMapMetrics             func()
 	stopNodeStoreMetrics          func()
@@ -218,6 +221,7 @@ func (r *nodeRuntime) configureLedger() error {
 	ctx := r.ctx
 	genesisFile := r.appConfig.GenesisFile
 	var genesisConfig genesis.Config
+	var genesisJSONConfig *config.GenesisConfig
 	if genesisFile != "" {
 		genesisJSON, err := config.LoadGenesisJSON(genesisFile)
 		if err != nil {
@@ -230,6 +234,7 @@ func (r *nodeRuntime) configureLedger() error {
 		if err != nil {
 			return fmt.Errorf("parse genesis configuration %q: %w", genesisFile, err)
 		}
+		genesisJSONConfig = genesisCfg
 		genesisConfig = genesis.Config{
 			TotalXRP:            genesisCfg.TotalXRP,
 			CloseTimeResolution: genesisCfg.CloseTimeResolution,
@@ -237,6 +242,8 @@ func (r *nodeRuntime) configureLedger() error {
 				BaseFee:          genesisCfg.BaseFee,
 				ReserveBase:      genesisCfg.ReserveBase,
 				ReserveIncrement: genesisCfg.ReserveIncrement,
+				SmartEscrow:      genesisCfg.SmartEscrowVotes.WithDefaults(),
+				SmartEscrowSet:   slices.Contains(genesisCfg.Amendments, amendment.FeatureSmartEscrow),
 			},
 			Amendments: genesisCfg.Amendments,
 		}
@@ -256,6 +263,7 @@ func (r *nodeRuntime) configureLedger() error {
 		}
 		r.serverLog.Info("Genesis config using built-in defaults")
 	}
+	applyGenesisVotingSmartEscrowFees(&genesisConfig, genesisJSONConfig, r.appConfig.Voting)
 
 	networkID, err := r.appConfig.ResolvedNetworkID()
 	if err != nil {
@@ -279,22 +287,23 @@ func (r *nodeRuntime) configureLedger() error {
 	}
 
 	cfg := service.Config{
-		ReplayFaultPath: replayFaultPath(r.appConfig),
-		Standalone:      r.standalone,
-		NodeSize:        r.appConfig.NodeSize,
-		SweepInterval:   r.appConfig.ResolvedSweepInterval(),
-		FetchDepth:      effectivePeerFetchDepth(r.appConfig.GetFetchDepthUint32(), r.appConfig.NodeDB.OnlineDelete),
-		LedgerCacheSize: uint32(r.appConfig.ResolvedLedgerCacheSize()),
-		NetworkID:       uint32(networkID),
-		NodeStore:       r.nodeStore,
-		SHAMapFamily:    r.nodeFamily,
-		FastLoad:        r.appConfig.NodeDB.FastLoad,
-		FastLoadWorkers: r.appConfig.NodeDB.FastLoadWorkers,
-		RelationalDB:    r.repo,
-		Logger:          r.rootLogger,
-		Table:           amendmentTable,
-		TxQ:             &txqCfg,
-		Startup:         r.startup,
+		ReplayFaultPath:     replayFaultPath(r.appConfig),
+		Standalone:          r.standalone,
+		NodeSize:            r.appConfig.NodeSize,
+		SweepInterval:       r.appConfig.ResolvedSweepInterval(),
+		FetchDepth:          effectivePeerFetchDepth(r.appConfig.GetFetchDepthUint32(), r.appConfig.NodeDB.OnlineDelete),
+		LedgerCacheSize:     uint32(r.appConfig.ResolvedLedgerCacheSize()),
+		NetworkID:           uint32(networkID),
+		NodeStore:           r.nodeStore,
+		SHAMapFamily:        r.nodeFamily,
+		FastLoad:            r.appConfig.NodeDB.FastLoad,
+		FastLoadWorkers:     r.appConfig.NodeDB.FastLoadWorkers,
+		RelationalDB:        r.repo,
+		Logger:              r.rootLogger,
+		Table:               amendmentTable,
+		TxQ:                 &txqCfg,
+		LocalLoadFeeUpdates: r.appConfig.LocalLoadFeeUpdates,
+		Startup:             r.startup,
 	}
 	if r.memory != nil {
 		cfg.RelayMemory = r.memory.relay
@@ -310,6 +319,10 @@ func (r *nodeRuntime) configureLedger() error {
 	}
 	cfg.GenesisConfig = genesisConfig
 	configuredFees := configuredLedgerLoadFees(r.appConfig)
+	if slices.Contains(genesisConfig.Amendments, amendment.FeatureSmartEscrow) {
+		configuredFees.SmartEscrow = genesisConfig.Fees.SmartEscrow
+		configuredFees.SmartEscrowSet = genesisConfig.Fees.SmartEscrowSet
+	}
 	cfg.ConfiguredFees = &configuredFees
 
 	r.ledger, err = service.New(cfg)
@@ -324,6 +337,26 @@ func (r *nodeRuntime) configureLedger() error {
 		return err
 	}
 	return nil
+}
+
+func applyGenesisVotingSmartEscrowFees(dst *genesis.Config, source *config.GenesisConfig, voting config.VotingConfig) {
+	if dst == nil || !slices.Contains(dst.Amendments, amendment.FeatureSmartEscrow) {
+		return
+	}
+	votes := voting.SmartEscrowVotes()
+	if source != nil {
+		if source.SmartEscrowVotes.GasLimit != nil {
+			votes.GasLimit = source.SmartEscrowVotes.GasLimit
+		}
+		if source.SmartEscrowVotes.BytecodeSizeLimit != nil {
+			votes.BytecodeSizeLimit = source.SmartEscrowVotes.BytecodeSizeLimit
+		}
+		if source.SmartEscrowVotes.GasPrice != nil {
+			votes.GasPrice = source.SmartEscrowVotes.GasPrice
+		}
+	}
+	dst.Fees.SmartEscrow = votes.WithDefaults()
+	dst.Fees.SmartEscrowSet = true
 }
 
 func replayFaultPath(appCfg *config.Config) string {
@@ -1032,12 +1065,16 @@ func (r *nodeRuntime) bindRPC() error {
 	if r.services == nil {
 		return errors.New("bind RPC: service graph builder is unavailable")
 	}
+	disabledRPCs := r.appConfig.DisabledPublicRPCNames()
+	if err := rpc.ValidateDisabledPublicRPCs(disabledRPCs); err != nil {
+		return fmt.Errorf("validate disabled public RPCs: %w", err)
+	}
 	r.services.ResourceBlacklist = r.resourceManager.BlacklistJSON
 	var peerSource types.PeerSource
 	if r.consensus != nil && r.consensus.Overlay != nil {
 		peerSource = r.consensus.Overlay
 	}
-	manager := subscription.NewManager()
+	manager := subscription.NewManagerWithLimit(r.appConfig.ResolvedMaxSubscriptionsPerConnection())
 	r.services.Shutdown = r.shutdowner
 	r.services.SubscriptionMetrics = manager.Metrics
 	ledgerInfo := &ledgerInfoAdapter{}
@@ -1056,11 +1093,12 @@ func (r *nodeRuntime) bindRPC() error {
 	// the transport WriteTimeout (see httpWriteTimeout) so a timed-out request
 	// can still serialize its error envelope.
 	r.httpServer = rpc.NewServer(rpc.ServerOptions{
-		Timeout:          rpcDispatchTimeout,
-		Services:         graph,
-		ResourceManager:  r.resourceManager,
-		PeerSource:       peerSource,
-		URLSubscriptions: urlSubscriptions,
+		Timeout:            rpcDispatchTimeout,
+		Services:           graph,
+		ResourceManager:    r.resourceManager,
+		PeerSource:         peerSource,
+		URLSubscriptions:   urlSubscriptions,
+		DisabledPublicRPCs: disabledRPCs,
 	})
 
 	pingInterval := time.Duration(r.appConfig.WebsocketPingFrequency) * time.Second
@@ -1073,6 +1111,7 @@ func (r *nodeRuntime) bindRPC() error {
 		LedgerInfoProvider:  ledgerInfo,
 		SubscriptionManager: manager,
 		URLSubscriptions:    urlSubscriptions,
+		DisabledPublicRPCs:  disabledRPCs,
 	})
 
 	r.publisher = rpc.NewPublisher(r.wsServer.SubscriptionManager())
@@ -1289,6 +1328,7 @@ func (r *nodeRuntime) start() error {
 			return fmt.Errorf("start watchdog: %w", err)
 		}
 	}
+	r.startLoadManager()
 	return nil
 }
 
@@ -1315,6 +1355,9 @@ func (r *nodeRuntime) wait() error {
 }
 
 func (r *nodeRuntime) stopRuntime() {
+	if r.stopLoadManager != nil {
+		r.stopLoadManager()
+	}
 	if r.stopWatchdog != nil {
 		r.stopWatchdog()
 	}

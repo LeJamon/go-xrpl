@@ -34,6 +34,9 @@ type SubmitResult struct {
 	// Applied indicates if the transaction was applied to the ledger
 	Applied bool
 
+	// Kept indicates that submission retained the transaction for retry.
+	Kept bool
+
 	// Fee is the fee charged (in drops)
 	Fee uint64
 
@@ -90,6 +93,7 @@ type SubmitLedgerState struct {
 // Detached ingress owns one private execution slot. The open-ledger gate is
 // held only while capturing the published inputs and fencing the result.
 func (s *Service) SubmitTransaction(transaction tx.Transaction, rawBlob []byte, failHard bool) (*SubmitResult, error) {
+	defer s.retryReadyHeld()
 	s.mu.RLock()
 	openLedgerView := s.openLedgerView
 	cfg, cfgErr := s.applyConfigLocked()
@@ -141,6 +145,7 @@ func (s *Service) SubmitTransaction(transaction tx.Transaction, rawBlob []byte, 
 	}
 	var validatedLedger *ledger.Ledger
 	var commitData detachedIngressCommitData
+	var kept bool
 	outcome, current, _, _, submitErr := s.submitDetachedIngressOwned(detachedIngressRequest{
 		pendingTx:             ptx,
 		origin:                "rpc",
@@ -185,8 +190,9 @@ func (s *Service) SubmitTransaction(transaction tx.Transaction, rawBlob []byte, 
 			}
 			if signatureEligible && localReason == "" && rawBlob != nil && localTxs != nil {
 				tr := outcome.Result
-				if (!failHard || tr == ter.TesSUCCESS) && tr != ter.TefALREADY {
+				if (!failHard || tr == ter.TesSUCCESS) && !tr.IsTem() {
 					localTxs.PushBack(current.Sequence(), committed)
+					kept = true
 				}
 			}
 			if outcome.Applied && rawBlob != nil {
@@ -223,6 +229,7 @@ func (s *Service) SubmitTransaction(transaction tx.Transaction, rawBlob []byte, 
 	result := &SubmitResult{
 		Result:        outcome.Result,
 		Applied:       outcome.Applied,
+		Kept:          kept || outcome.Result == ter.TerQUEUED,
 		Fee:           outcome.Fee,
 		Metadata:      outcome.Metadata,
 		Message:       outcome.Message,
@@ -270,14 +277,16 @@ func (s *Service) submitLedgerState(
 		accountSeq = account.Sequence
 	}
 
-	baseFee, reserveBase, reserveIncrement, err := readFeesFromLedgerContext(context.Background(), current)
+	fees, err := FeesFromLedgerStrict(context.Background(), current)
 	if err != nil {
 		return nil
 	}
 	feeConfig := tx.EngineConfig{
-		BaseFee:                   baseFee,
-		ReserveBase:               reserveBase,
-		ReserveIncrement:          reserveIncrement,
+		BaseFee:                   uint64(fees.Base),
+		ReserveBase:               uint64(fees.Reserve),
+		ReserveIncrement:          uint64(fees.Increment),
+		SmartEscrow:               fees.SmartEscrow,
+		SmartEscrowSet:            fees.SmartEscrowSet,
 		LedgerSequence:            current.Sequence(),
 		ParentCloseTime:           cfg.ParentCloseTime,
 		ApplicationCloseTime:      cfg.ApplicationCloseTime,
@@ -364,10 +373,7 @@ func mayPublishProposedTransaction(flags uint32) bool {
 }
 
 func readFeesFromLedger(l *ledger.Ledger) (baseFee, reserveBase, reserveIncrement uint64) {
-	fees, err := FeesFromLedgerStrict(context.Background(), l)
-	if err != nil {
-		fees = l.Fees()
-	}
+	fees := readFeeScheduleFromLedger(l)
 	return uint64(fees.Base), uint64(fees.Reserve), uint64(fees.Increment)
 }
 
@@ -377,6 +383,14 @@ func readFeesFromLedgerContext(ctx context.Context, l *ledger.Ledger) (baseFee, 
 		return 0, 0, 0, err
 	}
 	return uint64(fees.Base), uint64(fees.Reserve), uint64(fees.Increment), nil
+}
+
+func readFeeScheduleFromLedger(l *ledger.Ledger) drops.Fees {
+	fees, err := FeesFromLedgerStrict(context.Background(), l)
+	if err != nil {
+		return l.Fees()
+	}
+	return fees
 }
 
 // FeesFromLedger returns the effective fees and reserves for this ledger.
@@ -443,15 +457,18 @@ func (s *Service) GetAutofillFee(parsedTx tx.Transaction, unlimited bool, mult, 
 		return 0, svcerr.ErrNoOpenLedger
 	}
 
-	baseFee, reserveBase, reserveIncrement := readFeesFromLedger(current)
+	fees := readFeeScheduleFromLedger(current)
+	baseFee := uint64(fees.Base)
 	rules := current.Rules()
 	if rules == nil {
 		rules = s.currentOpenLedgerRulesLocked()
 	}
 	feeCfg := tx.EngineConfig{
 		BaseFee:          baseFee,
-		ReserveBase:      reserveBase,
-		ReserveIncrement: reserveIncrement,
+		ReserveBase:      uint64(fees.Reserve),
+		ReserveIncrement: uint64(fees.Increment),
+		SmartEscrow:      fees.SmartEscrow,
+		SmartEscrowSet:   fees.SmartEscrowSet,
 		NetworkID:        s.config.NetworkID,
 		Rules:            rules,
 	}

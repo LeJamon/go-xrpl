@@ -115,7 +115,11 @@ func (v *VaultDelete) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfi
 	if vd.Owner != accountID {
 		return ter.TecNO_PERMISSION
 	}
-	if vd.AssetsAvailable != "" || vd.AssetsTotal != "" {
+	if vd.AssetsAvailable != "" || vd.AssetsTotal != "" ||
+		(vd.LEVersion == VaultVersionFixedPrecision &&
+			(!mustVaultNumber(vd.AssetsDeployed, config.RequireRules()).IsZero() ||
+				!mustVaultNumber(vd.YieldUnrealized, config.RequireRules()).IsZero() ||
+				!mustVaultNumber(vd.LossUnrealized, config.RequireRules()).IsZero())) {
 		return ter.TecHAS_OBLIGATIONS
 	}
 

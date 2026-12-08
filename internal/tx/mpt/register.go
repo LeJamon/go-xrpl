@@ -5,6 +5,22 @@ import "github.com/LeJamon/go-xrpl/internal/tx"
 // Register registers all MPT-related transaction types with the tx registry.
 func Register() {
 	tx.Register(tx.Descriptor{
+		Type: tx.TypeConfidentialMPTMirrorUpdate,
+		New: func() tx.Transaction {
+			return &ConfidentialMPTMirrorUpdate{BaseTx: *tx.NewBaseTx(tx.TypeConfidentialMPTMirrorUpdate, "")}
+		},
+		Delegation:   tx.Delegable,
+		Consequences: tx.NormalConsequences,
+	})
+	tx.Register(tx.Descriptor{
+		Type: tx.TypeConfidentialMPTHolderKeyUpdate,
+		New: func() tx.Transaction {
+			return &ConfidentialMPTHolderKeyUpdate{BaseTx: *tx.NewBaseTx(tx.TypeConfidentialMPTHolderKeyUpdate, "")}
+		},
+		Delegation:   tx.NotDelegable,
+		Consequences: tx.NormalConsequences,
+	})
+	tx.Register(tx.Descriptor{
 		Type: tx.TypeMPTokenIssuanceCreate,
 		New: func() tx.Transaction {
 			return &MPTokenIssuanceCreate{BaseTx: *tx.NewBaseTx(tx.TypeMPTokenIssuanceCreate, "")}

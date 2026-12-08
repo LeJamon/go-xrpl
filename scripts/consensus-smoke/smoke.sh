@@ -360,6 +360,9 @@ if ! wait_validated_at_least "$MIN_SEQ_EMPTY" "$BOOT_TIMEOUT"; then
     compose logs --no-color --tail=80
     exit 1
 fi
+if [[ "${CHECK_RPC_READER:-0}" == "1" ]]; then
+    python3 "$SCRIPT_DIR/rpc-reader.py" "$(rpc_url rippled-0)" "$(rpc_url goxrpl-0)" || exit 1
+fi
 if ! assert_hashes_agree "phase 1 / empty"; then
     log "phase 1 hash divergence — dumping container logs"
     compose logs --no-color --tail=80

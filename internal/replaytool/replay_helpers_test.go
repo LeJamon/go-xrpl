@@ -62,6 +62,12 @@ func TestLoadValidatedFixtureInheritsMissingFees(t *testing.T) {
 	fixture, err := loadValidatedFixture(context.Background(), dir)
 	require.NoError(t, err)
 	require.Equal(t, drops.Fees{Base: 17, Reserve: 0, Increment: -53}, fixture.Execution.Fees)
+	gasPrice := uint32(9)
+	env.Fees.GasPrice = &gasPrice
+	write("env.json", env)
+	_, err = loadValidatedFixture(context.Background(), dir)
+	require.ErrorContains(t, err, "SmartEscrow fields before the amendment is enabled")
+	env.Fees.GasPrice = nil
 	env.Fees.ReserveBase = 1
 	write("env.json", env)
 	_, err = loadValidatedFixture(context.Background(), dir)

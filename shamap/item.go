@@ -4,6 +4,9 @@ import (
 	"errors"
 )
 
+// MaxItemBytes is the largest payload a SHAMap leaf can contain.
+const MaxItemBytes = 16 << 20
+
 // Item represents a leaf-level item stored in the SHAMap
 type Item struct {
 	key  [32]byte
@@ -11,8 +14,11 @@ type Item struct {
 }
 
 // NewItem creates a new SHAMapItem with the given key and data. The data
-// slice is copied so subsequent caller mutations cannot affect the item.
+// slice is copied. It returns nil when the data exceeds MaxItemBytes.
 func NewItem(key [32]byte, data []byte) *Item {
+	if len(data) > MaxItemBytes {
+		return nil
+	}
 	dataCopy := make([]byte, len(data))
 	copy(dataCopy, data)
 

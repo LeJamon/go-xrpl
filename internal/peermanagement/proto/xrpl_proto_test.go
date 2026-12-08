@@ -16,7 +16,7 @@ func TestSchemaProvenance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const expected = "934f2cd4d66fad12165f5f695b3fe719ccd044d2287cc1203dcb99aac357eccf"
+	const expected = "8850f69859d02cebac9037abcb287aeefae93ef3d50a8934d6db55d41ec1bbf8"
 	if actual := fmt.Sprintf("%x", sha256.Sum256(schema)); actual != expected {
 		t.Fatalf("xrpl.proto SHA256 = %s, want %s", actual, expected)
 	}
@@ -42,17 +42,23 @@ func TestSchemaDescriptorShape(t *testing.T) {
 	}
 
 	messages, required, optional, repeated := descriptorCounts(file.Messages())
-	if messages != 29 || required != 44 || optional != 43 || repeated != 14 {
-		t.Fatalf("descriptor counts = messages:%d required:%d optional:%d repeated:%d, want 29/44/43/14", messages, required, optional, repeated)
+	if messages != 29 || required != 44 || optional != 35 || repeated != 12 {
+		t.Fatalf("descriptor counts = messages:%d required:%d optional:%d repeated:%d, want 29/44/35/12", messages, required, optional, repeated)
 	}
 
 	endpoints := file.Messages().ByName("TMEndpoints")
 	if endpoints == nil || !endpoints.ReservedRanges().Has(2) {
 		t.Fatal("TMEndpoints must reserve field 2")
 	}
-	objects := file.Messages().ByName("TMGetObjectByHash")
-	if objects == nil || !objects.ReservedRanges().Has(3) {
-		t.Fatal("TMGetObjectByHash must reserve field 3")
+	for message, fields := range map[protoreflect.Name][]protoreflect.FieldNumber{
+		"TMManifests": {2}, "TMProposeSet": {7, 10, 11, 12}, "TMValidation": {2, 3},
+		"TMIndexedObject": {2, 3}, "TMGetObjectByHash": {3, 5},
+	} {
+		for _, field := range fields {
+			if !file.Messages().ByName(message).ReservedRanges().Has(field) {
+				t.Errorf("%s must reserve field %d", message, field)
+			}
+		}
 	}
 	ping := file.Messages().ByName("TMPing")
 	if ping == nil || !ping.ReservedRanges().Has(3) || !ping.ReservedRanges().Has(4) {
@@ -179,7 +185,7 @@ func TestRequiredZeroValuesMarshal(t *testing.T) {
 func TestGeneratedAPIGolden(t *testing.T) {
 	_ = &TMLink{NodePubKey: []byte{}}
 	_ = &TMProposeSet{Previousledger: []byte{}}
-	_ = &TMIndexedObject{NodeID: []byte{}}
+	_ = &TMIndexedObject{Hash: []byte{}}
 	_ = &TMGetLedger{NodeIDs: [][]byte{}}
 	var _ TMGetObjectByHash_ObjectType = TMGetObjectByHash_otUNKNOWN
 	var _ TMPingPingType = TMPing_ptPING

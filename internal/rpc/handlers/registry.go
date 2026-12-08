@@ -85,7 +85,7 @@ var methodDescriptors = []MethodDescriptor{
 	guest("account_tx", &AccountTxMethod{}),
 	guest("gateway_balances", &GatewayBalancesMethod{}),
 	guest("noripple_check", &NoRippleCheckMethod{}),
-	requiring(guest("owner_info", &OwnerInfoMethod{}), types.NeedsCurrentLedger),
+	requiring(admin("owner_info", &OwnerInfoMethod{}), types.NeedsCurrentLedger),
 
 	requiring(user("tx", &TxMethod{}), types.NeedsNetworkConnection),
 	v1Only(user("tx_history", &TxHistoryMethod{})),

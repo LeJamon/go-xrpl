@@ -115,6 +115,12 @@ type BookStep struct {
 	// cache holds results from the last Rev() call
 	cache *bookCache
 
+	// maxIn is the MPT MaximumAmount for the book input. A holder-sourced
+	// strand must not send more than this through the first book, even when an
+	// offer resting on the book asks for more. It is populated lazily from the
+	// issuance SLE because BookStep construction does not own a ledger view.
+	maxIn *int64
+
 	// domainID is set for permissioned domain payments.
 	// When set, offers are fetched from the domain book directory, and each
 	// offer is checked for domain membership before being consumed.
@@ -126,18 +132,10 @@ type BookStep struct {
 	// Reference: rippled BookStep::ammLiquidity_
 	ammLiquidity *AMMLiquidity
 
-	// permRm records offers this step removed unconditionally — self-crossed
-	// (limitSelfCrossQuality), authorization-failed, expired, and domain-removed
-	// offers. rippled puts these in FlowOfferStream::permToRemove_, which is
-	// returned and unioned into the strand's ofrsToRm and survives "even if the
-	// strand is not applied" (OfferStream.h) — it is NEVER rolled back when a
-	// limiting step is reset and re-executed. The strand executor consults this
-	// to keep such removals when its limiting-step reset would otherwise discard
-	// an over-walk's removals (those discards target only "became unfunded"
-	// offers, which are NOT recorded here). It accumulates across re-executions
-	// within one strand build and is fresh per OfferCreate (strands are rebuilt).
-	// Reference: rippled OfferStream.h permToRemove_; BookStep.cpp limitSelfCrossQuality.
-	permRm map[[32]byte]bool
+	// Per-strand removals survive reverse/forward resets within a liquidity pass.
+	permRm       map[[32]byte]bool
+	ranked       bool
+	removalsSeen uint32
 }
 
 // recordPermRm marks an offer key as an unconditional ("perm") removal — the
@@ -147,6 +145,7 @@ func (s *BookStep) recordPermRm(key [32]byte) {
 		s.permRm = make(map[[32]byte]bool)
 	}
 	s.permRm[key] = true
+	s.removalsSeen++
 }
 
 // PermRemovals returns the offers this BookStep removed unconditionally during
@@ -243,6 +242,21 @@ func catchesMPTOverflow(sb *PaymentSandbox, book Book) bool {
 	return rules != nil && rules.MPTokensV2Enabled()
 }
 
+// tryMPTGross returns the owner charge for an offer output. MPT amounts are
+// integral, so output transfer fees round up and can overflow an int64 even
+// when the offer itself is representable. The caller treats that case as an
+// unfundable offer and clips it to the owner's available funds.
+func tryMPTGross(amount EitherAmount, rate uint32, ctx state.NumberContext) (EitherAmount, bool) {
+	if !amount.IsMPT {
+		return MulRatioWithNumberContext(amount, rate, QualityOne, false, ctx), true
+	}
+	value, ok := state.TryMPTMulRatio(amount.MPT, rate, QualityOne, true)
+	if !ok {
+		return amount, false
+	}
+	return NewMPTEitherAmount(value, amount.MPTID), true
+}
+
 // NewBookStep creates a new BookStep for order book consumption
 func NewBookStep(inIssue, outIssue Issue, strandSrc, strandDst [20]byte, prevStep Step, ownerPaysTransferFee bool) *BookStep {
 	return &BookStep{
@@ -274,8 +288,85 @@ type offerExec struct {
 	offerQuality      Quality
 	ofrTrIn, ofrTrOut uint32
 	isAMM             bool
+	inLimited         bool
 	ammOffer          *AMMOffer
 	clobOffer         *state.LedgerOffer
+}
+
+func (s *BookStep) ensureMPTInputMaximum(view *PaymentSandbox) {
+	if s.maxIn != nil || !s.book.In.IsMPT {
+		return
+	}
+	issuance, _, result := mptutil.ReadIssuance(view, s.book.In.MPTID)
+	if result != ter.TesSUCCESS {
+		return
+	}
+	maximum := int64(mptutil.MaximumAmount(issuance))
+	s.maxIn = &maximum
+}
+
+func (s *BookStep) limitOfferInput(
+	sb *PaymentSandbox,
+	amtIn, amtOut, stepIn, stepOut, ownerGives *EitherAmount,
+	trIn, trOut uint32,
+	limit EitherAmount,
+	isAMM bool,
+	ammOffer *AMMOffer,
+	offer *state.LedgerOffer,
+) {
+	if stepIn.Compare(limit) <= 0 {
+		return
+	}
+	*stepIn = limit
+	inLimit := MulRatioWithNumberContext(limit, QualityOne, trIn, false, sb.NumberContext())
+	if isAMM {
+		*amtIn, *amtOut = ammOffer.LimitIn(
+			*amtIn, *amtOut, inLimit, false, s.fixReducedOffersV2,
+		)
+	} else if s.fixReducedOffersV2 {
+		*amtIn, *amtOut = s.offerQuality(offer).CeilInStrictWithNumberContext(
+			*amtIn, *amtOut, inLimit, false, sb.NumberContext(),
+		)
+	} else {
+		*amtIn, *amtOut = s.offerQuality(offer).CeilInWithNumberContext(
+			*amtIn, *amtOut, inLimit, sb.NumberContext(),
+		)
+	}
+	*stepOut = *amtOut
+	*ownerGives = MulRatioWithNumberContext(
+		*amtOut, trOut, QualityOne, s.book.Out.IsMPT, sb.NumberContext(),
+	)
+}
+
+// tryConsumeOffer converts an amount overflow while applying an offer into
+// the same strand failure rippled uses under MPTokensV2. Arithmetic performed
+// before the consume remains handled by forEachOffer, where the offer can be
+// removed safely; consumeOffer has already started ledger transfers and must
+// instead abort the strand atomically.
+func (s *BookStep) tryConsumeOffer(
+	sb *PaymentSandbox,
+	e offerExec,
+	consumedInGross, consumedInNet, consumedOut, ownerGives EitherAmount,
+) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			rules := sb.Rules()
+			if !isAmountOverflowPanic(recovered) || rules == nil || !rules.MPTokensV2Enabled() {
+				panic(recovered)
+			}
+			throwFlowError(ter.TecINTERNAL)
+		}
+	}()
+
+	var err error
+	if e.isAMM {
+		err = s.consumeAMMOffer(sb, e.ammOffer, consumedInGross, consumedInNet, consumedOut, ownerGives)
+	} else {
+		err = s.consumeOffer(sb, e.clobOffer, consumedInGross, consumedInNet, consumedOut, ownerGives)
+	}
+	if err != nil {
+		throwConsumeFailure(err)
+	}
 }
 
 // forEachOffer runs the shared order-book iteration skeleton: it walks CLOB
@@ -306,11 +397,14 @@ func (s *BookStep) forEachOffer(
 	// time. Reference: rippled BookStep.cpp forEachOffer lines 751-754:
 	//   if (!ofrQ) ofrQ = offer.quality();
 	//   else if (*ofrQ != offer.quality()) return false;
+	initialRemovals := s.removalsSeen
+	var rankedQuality *Quality
 	var currentQuality *Quality
 	offerAttempted := false
 
 	// At any payment engine iteration the AMM offer can be consumed only once.
 	ammProcessed := false
+	s.ensureMPTInputMaximum(sb)
 
 	// execOffer runs the shared prologue for a single offer (CLOB or AMM) and
 	// then defers the take/consume decision to the direction callback. Returns
@@ -319,9 +413,15 @@ func (s *BookStep) forEachOffer(
 		ofrTrIn, ofrTrOut uint32, isAMM bool,
 		ammOffer *AMMOffer, clobOffer *state.LedgerOffer, clobKey [32]byte,
 	) (result bool) {
+		callbackEntered := false
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				if isAMM || !catchesMPTOverflow(sb, s.book) || !isAmountOverflowPanic(recovered) {
+				if isAMM || !isAmountOverflowPanic(recovered) {
+					panic(recovered)
+				}
+				rules := sb.Rules()
+				if rules == nil || (!rules.MPTokensV2Enabled() &&
+					(callbackEntered || !rules.Enabled(amendment.FeatureFixCleanup3_5_0))) {
 					panic(recovered)
 				}
 				if ofrsToRm != nil {
@@ -338,6 +438,9 @@ func (s *BookStep) forEachOffer(
 		// Quality tracking
 		if currentQuality == nil {
 			currentQuality = &offerQuality
+			if rankedQuality == nil {
+				rankedQuality = &offerQuality
+			}
 		} else if currentQuality.Value != offerQuality.Value {
 			return false
 		}
@@ -390,19 +493,33 @@ func (s *BookStep) forEachOffer(
 			ofrTrIn, ofrTrOut = ammOffer.AdjustRates(ofrTrIn, ofrTrOut)
 		}
 
-		// stpAmt.in = mulRatio(ofrAmt.in, ofrInRate, QUALITY_ONE, true)
-		stpIn := MulRatioWithNumberContext(ofrIn, ofrTrIn, QualityOne, true, sb.NumberContext())
-		stpOut := ofrOut
-		ownerGives := MulRatioWithNumberContext(ofrOut, ofrTrOut, QualityOne, s.book.Out.IsMPT, sb.NumberContext())
+		// A holder-sourced first book must not send more than the input MPT's
+		// MaximumAmount through the issuer. Cap the offer input before applying
+		// the transfer fee so grossing up a bid cannot bypass the cap.
+		capInMPT := s.prevStep != nil && s.maxIn != nil && s.book.In.IsMPT && offerOwner != s.book.In.Issuer
+		amtIn := func(amount EitherAmount) EitherAmount {
+			if capInMPT && amount.MPT > *s.maxIn {
+				return NewMPTEitherAmount(*s.maxIn, amount.MPTID)
+			}
+			return amount
+		}
 
-		// Funding cap (CLOB only — AMM is always funded)
+		stpIn := MulRatioWithNumberContext(amtIn(ofrIn), ofrTrIn, QualityOne, true, sb.NumberContext())
+		stpOut := ofrOut
+		ownerGives, grossOutOK := tryMPTGross(ofrOut, ofrTrOut, sb.NumberContext())
+
+		// Funding cap. An IOU issuer has unlimited funds; all other offers use
+		// the owner's actual balance. An MPT gross-up overflow is treated as an
+		// unfundable offer and enters the same clipping path.
 		// Reference: rippled OfferStream reads ownerFunds from view_ (sb),
 		// which is the execution sandbox, so consumed balances are visible.
+		funds := ownerGives
 		if !isAMM {
-			funds, err := s.getOfferFundedAmount(sb, clobOffer)
+			funded, err := s.getOfferFundedAmount(sb, clobOffer)
 			if err != nil {
 				throwConsumeFailure(err)
 			}
+			funds = funded
 			offerGets := s.offerTakerGets(clobOffer)
 			offerIssuer := [20]byte{}
 			if !offerGets.IsNative {
@@ -413,48 +530,87 @@ func (s *BookStep) forEachOffer(
 				}
 			}
 			isFundedByIssuer := !offerGets.IsNative && !offerGets.IsMPT && offerOwner == offerIssuer
-			if !isFundedByIssuer && funds.Compare(ownerGives) < 0 {
-				ownerGives = funds
-				stpOut = MulRatioWithNumberContext(ownerGives, QualityOne, ofrTrOut, false, sb.NumberContext())
-				ofrIn, ofrOut = offerQuality.CeilOutStrictWithNumberContext(ofrIn, ofrOut, stpOut, false, sb.NumberContext())
-				stpIn = MulRatioWithNumberContext(ofrIn, ofrTrIn, QualityOne, true, sb.NumberContext())
+			if isFundedByIssuer {
+				funds = ownerGives
+			}
+		}
+		if !grossOutOK || funds.Compare(ownerGives) < 0 {
+			ownerGives = funds
+			stpOut = MulRatioWithNumberContext(ownerGives, QualityOne, ofrTrOut, false, sb.NumberContext())
+			ofrIn, ofrOut = offerQuality.CeilOutStrictWithNumberContext(ofrIn, ofrOut, stpOut, false, sb.NumberContext())
+			stpIn = MulRatioWithNumberContext(amtIn(ofrIn), ofrTrIn, QualityOne, true, sb.NumberContext())
+
+			// OfferStream cannot see the transfer fee, so a fee clip can produce
+			// a zero step amount or zero offer input. Under MPTokensV2 remove it,
+			// preserving a working-only deletion when this pass already changed
+			// the owner's funds so a later strand reset can restore the offer.
+			rules := sb.Rules()
+			if rules != nil && rules.MPTokensV2Enabled() && (stpOut.IsZero() || ofrIn.IsZero()) && !isAMM {
+				fundsBefore, fundsErr := s.getOfferFundedAmount(afView, clobOffer)
+				if fundsErr != nil {
+					throwConsumeFailure(fundsErr)
+				}
+				if fundsBefore.Compare(funds) == 0 {
+					ofrsToRm[clobKey] = true
+					s.recordPermRm(clobKey)
+				}
+				if err := s.deleteOffer(sb, clobOffer, offerOwner); err != nil {
+					throwOfferCleanupFailure(err)
+				}
+				if !offerAttempted {
+					currentQuality = nil
+				}
+				return true
+			}
+			// For MPT output, charge the rounded-up fee for the clipped output.
+			if s.book.Out.IsMPT {
+				ownerGives = MulRatioWithNumberContext(stpOut, ofrTrOut, QualityOne, true, sb.NumberContext())
 			}
 		}
 
+		inLimited := false
 		if s.book.In.IsMPT && s.prevStep == nil && offerOwner != s.book.In.Issuer {
 			available, result := mptutil.IssuerFundsToSelfIssue(sb, s.book.In.MPTID)
 			if result == ter.TesSUCCESS {
+				if available <= 0 {
+					return false
+				}
 				limit := NewMPTEitherAmount(available, s.book.In.MPTID)
 				if stpIn.Compare(limit) > 0 {
-					stpIn = limit
-					inLimit := MulRatioWithNumberContext(stpIn, QualityOne, ofrTrIn, false, sb.NumberContext())
-					if isAMM {
-						ofrIn, ofrOut = ammOffer.LimitIn(
-							ofrIn, ofrOut, inLimit, false, s.fixReducedOffersV2,
-						)
-					} else if s.fixReducedOffersV2 {
-						ofrIn, ofrOut = offerQuality.CeilInStrictWithNumberContext(
-							ofrIn,
-							ofrOut,
-							inLimit,
-							false,
-							sb.NumberContext(),
-						)
-					} else {
-						ofrIn, ofrOut = offerQuality.CeilInWithNumberContext(
-							ofrIn,
-							ofrOut,
-							inLimit,
-							sb.NumberContext(),
-						)
-					}
-					stpOut = ofrOut
-					ownerGives = MulRatioWithNumberContext(ofrOut, ofrTrOut, QualityOne, s.book.Out.IsMPT, sb.NumberContext())
+					inLimited = true
+					s.limitOfferInput(
+						sb, &ofrIn, &ofrOut, &stpIn, &stpOut, &ownerGives,
+						ofrTrIn, ofrTrOut, limit, isAMM, ammOffer, clobOffer,
+					)
 				}
 			}
 		}
+		if s.book.In.IsMPT && s.prevStep != nil && s.maxIn != nil && offerOwner != s.book.In.Issuer && ofrIn.MPT > *s.maxIn {
+			inLimited = true
+			limit := NewMPTEitherAmount(*s.maxIn, s.book.In.MPTID)
+			if isAMM {
+				ofrIn, ofrOut = ammOffer.LimitIn(ofrIn, ofrOut, limit, false, s.fixReducedOffersV2)
+			} else if s.fixReducedOffersV2 {
+				ofrIn, ofrOut = offerQuality.CeilInStrictWithNumberContext(
+					ofrIn, ofrOut, limit, false, sb.NumberContext(),
+				)
+			} else {
+				ofrIn, ofrOut = offerQuality.CeilInWithNumberContext(
+					ofrIn, ofrOut, limit, sb.NumberContext(),
+				)
+			}
+			stpIn = MulRatioWithNumberContext(limit, ofrTrIn, QualityOne, true, sb.NumberContext())
+			stpOut = ofrOut
+			ownerGives = MulRatioWithNumberContext(
+				ofrOut, ofrTrOut, QualityOne, s.book.Out.IsMPT, sb.NumberContext(),
+			)
+		}
 
+		if s.ranked && rankedQuality.Value != offerQuality.Value && s.removalsSeen != initialRemovals {
+			return false
+		}
 		offerAttempted = true
+		callbackEntered = true
 		res := callback(offerExec{
 			ofrIn:        ofrIn,
 			ofrOut:       ofrOut,
@@ -465,6 +621,7 @@ func (s *BookStep) forEachOffer(
 			ofrTrIn:      ofrTrIn,
 			ofrTrOut:     ofrTrOut,
 			isAMM:        isAMM,
+			inLimited:    inLimited,
 			ammOffer:     ammOffer,
 			clobOffer:    clobOffer,
 		})
@@ -554,6 +711,10 @@ func (s *BookStep) forEachOffer(
 		if firstCLOB {
 			firstCLOB = false
 			lobQ := s.offerQuality(offer)
+			if s.ranked && s.removalsSeen != initialRemovals && cursor.rawTip != nil && lobQ.Value != cursor.rawTip.Value {
+				tryAMM(cursor.rawTip)
+				break
+			}
 			if !tryAMM(&lobQ) {
 				break
 			}
@@ -642,7 +803,11 @@ func (s *BookStep) forEachOffer(
 	// the AMM with it; fall back to nil only when the book truly has no crossable
 	// offer.
 	if firstCLOB {
-		quality, err := s.firstCrossableTipQuality(sb, ofrsToRm, visited)
+		quality := cursor.rawTip
+		var err error
+		if !s.ranked || s.removalsSeen == initialRemovals {
+			quality, err = s.firstCrossableTipQuality(sb, ofrsToRm, visited)
+		}
 		if err != nil {
 			throwConsumeFailure(err)
 		}
@@ -744,7 +909,7 @@ func (s *BookStep) Rev(
 	revCallback := func(e offerExec) bool {
 		// rippled eachOffer: if (remainingOut <= 0) return false — demand already
 		// met, so the do-while breaks (the prior take's step already groomed the run).
-		if remainingOut.IsZero() {
+		if !remainingOut.IsPositive() {
 			return false
 		}
 		if e.stpOut.Compare(remainingOut) <= 0 {
@@ -758,24 +923,16 @@ func (s *BookStep) Rev(
 			totalOutAdj := savedOutsAdj.sum(s.zeroOut(), sb.NumberContext())
 			remainingOutAdj := out.SubWithNumberContext(totalOutAdj, sb.NumberContext())
 
-			if e.isAMM {
-				if err := s.consumeAMMOffer(sb, e.ammOffer, e.stpIn, e.ofrIn, e.stpOut, e.ownerGives); err != nil {
-					throwConsumeFailure(err)
-				}
-			} else {
-				if err := s.consumeOffer(sb, e.clobOffer, e.stpIn, e.ofrIn, e.stpOut, e.ownerGives); err != nil {
-					throwConsumeFailure(err)
-				}
-			}
+			s.tryConsumeOffer(sb, e, e.stpIn, e.ofrIn, e.stpOut, e.ownerGives)
 			savedIns = savedInsAdj
 			savedOuts = savedOutsAdj
 			totalIn = totalInAdj
 			totalOut = totalOutAdj
 			remainingOut = remainingOutAdj
-			// rippled's eachOffer returns true here unconditionally ("even if the
-			// payment is satisfied, we need to consume the offer"), so the do-while
-			// runs offers.step() again and grooms trailing offers.
-			s.lastTipFullyConsumed = true
+			// An input-limited offer still has a funded remainder and cannot be
+			// crossed again in this step. Otherwise the full take advances once so
+			// the next offer can be groomed, matching rippled's do-while.
+			s.lastTipFullyConsumed = !e.inLimited
 		} else {
 			// Partial take: limitStepOut
 			stpAdjOut := remainingOut
@@ -797,15 +954,7 @@ func (s *BookStep) Rev(
 			totalInAdj := savedInsAdj.sum(s.zeroIn(), sb.NumberContext())
 			totalOutAdj := out
 
-			if e.isAMM {
-				if err := s.consumeAMMOffer(sb, e.ammOffer, stpAdjIn, ofrAdjIn, stpAdjOut, ownerGivesAdj); err != nil {
-					throwConsumeFailure(err)
-				}
-			} else {
-				if err := s.consumeOffer(sb, e.clobOffer, stpAdjIn, ofrAdjIn, stpAdjOut, ownerGivesAdj); err != nil {
-					throwConsumeFailure(err)
-				}
-			}
+			s.tryConsumeOffer(sb, e, stpAdjIn, ofrAdjIn, stpAdjOut, ownerGivesAdj)
 			savedIns = savedInsAdj
 			savedOuts = savedOutsAdj
 			totalIn = totalInAdj
@@ -826,13 +975,16 @@ func (s *BookStep) Rev(
 	}
 
 	s.forEachOffer(sb, afView, ofrsToRm, trIn, trOut,
-		func() bool { return remainingOut.IsZero() }, revCallback)
+		func() bool { return !remainingOut.IsPositive() }, revCallback)
 
 	s.markInactiveIfOffersExhausted()
 
-	// Handle remainingOut == 0 but totalOut != out (normalization artifact)
-	// Reference: BookStep.cpp lines 1122-1126
-	if remainingOut.IsZero() || remainingOut.IsNegative() {
+	// Summing the step amounts at 16 digits can overshoot the request, leaving
+	// remainingOut negative; the step then delivers nothing. A zero remainder
+	// with a different total is a normalization artifact and delivers out.
+	if remainingOut.IsNegative() {
+		totalIn, totalOut = s.zeroIn(), s.zeroOut()
+	} else if remainingOut.IsZero() {
 		totalOut = out
 	}
 
@@ -898,14 +1050,14 @@ func (s *BookStep) Fwd(
 
 		// rippled fwd eachOffer: once the input is exhausted, break the do-while
 		// (the prior take's step already groomed the trailing run).
-		if remainingIn.IsZero() {
+		if !remainingIn.IsPositive() {
 			return false
 		}
+		processMore := false
 		if e.stpIn.Compare(remainingIn) <= 0 {
-			// Full take: rippled sets processMore = true and eachOffer returns
-			// true, so the do-while runs offers.step() again and grooms trailing
-			// offers.
-			s.lastTipFullyConsumed = true
+			// A capped offer has a funded remainder and must stop this step; an
+			// ordinary full take advances once to groom the next offer.
+			processMore = !e.inLimited
 			savedIns.insert(e.stpIn)
 			lastOut := e.stpOut
 			savedOuts.insert(lastOut)
@@ -945,17 +1097,10 @@ func (s *BookStep) Fwd(
 						s.book.Out.IsMPT,
 						sb.NumberContext(),
 					)
-					if e.isAMM {
-						if err := s.consumeAMMOffer(sb, e.ammOffer, adjStpIn, adjOfrIn, adjStpOut, ownerGivesAdj); err != nil {
-							throwConsumeFailure(err)
-						}
-					} else {
-						if err := s.consumeOffer(sb, e.clobOffer, adjStpIn, adjOfrIn, adjStpOut, ownerGivesAdj); err != nil {
-							throwConsumeFailure(err)
-						}
-					}
+					s.tryConsumeOffer(sb, e, adjStpIn, adjOfrIn, adjStpOut, ownerGivesAdj)
 					remainingIn = s.zeroIn()
-					return true
+					s.lastTipFullyConsumed = processMore || s.tipFullyConsumed(e)
+					return s.lastTipFullyConsumed
 				}
 				// Reconciliation declined: rippled re-inserts the erased output
 				// (BookStep.cpp:1220) so the running totals stay consistent.
@@ -963,15 +1108,7 @@ func (s *BookStep) Fwd(
 			}
 
 			remainingIn = in.SubWithNumberContext(totalIn, sb.NumberContext())
-			if e.isAMM {
-				if err := s.consumeAMMOffer(sb, e.ammOffer, e.stpIn, e.ofrIn, e.stpOut, e.ownerGives); err != nil {
-					throwConsumeFailure(err)
-				}
-			} else {
-				if err := s.consumeOffer(sb, e.clobOffer, e.stpIn, e.ofrIn, e.stpOut, e.ownerGives); err != nil {
-					throwConsumeFailure(err)
-				}
-			}
+			s.tryConsumeOffer(sb, e, e.stpIn, e.ofrIn, e.stpOut, e.ownerGives)
 		} else {
 			// Partial take: limitStepIn
 			stpAdjIn := remainingIn
@@ -1057,15 +1194,7 @@ func (s *BookStep) Fwd(
 			}
 
 			remainingIn = s.zeroIn()
-			if e.isAMM {
-				if err := s.consumeAMMOffer(sb, e.ammOffer, stpAdjIn, ofrAdjIn, stpAdjOut, ownerGivesAdj); err != nil {
-					throwConsumeFailure(err)
-				}
-			} else {
-				if err := s.consumeOffer(sb, e.clobOffer, stpAdjIn, ofrAdjIn, stpAdjOut, ownerGivesAdj); err != nil {
-					throwConsumeFailure(err)
-				}
-			}
+			s.tryConsumeOffer(sb, e, stpAdjIn, ofrAdjIn, stpAdjOut, ownerGivesAdj)
 			// Demand met mid-offer: rippled has processMore = false and returns
 			// offer.fully_consumed(), so a still-funded tip breaks the do-while
 			// without another offers.step() (no trailing groom).
@@ -1073,18 +1202,20 @@ func (s *BookStep) Fwd(
 		}
 
 		// rippled fwd eachOffer return: processMore || offer.fully_consumed(). A
-		// full take continues (lastTipFullyConsumed true → another step grooms the
-		// trailing run); a partial fill returns offer.fully_consumed().
+		// full take continues unless the input was capped; a partial fill returns
+		// offer.fully_consumed().
+		s.lastTipFullyConsumed = processMore || s.tipFullyConsumed(e)
 		return s.lastTipFullyConsumed
 	}
 
 	s.forEachOffer(sb, afView, ofrsToRm, trIn, trOut,
-		func() bool { return remainingIn.IsZero() }, fwdCallback)
+		func() bool { return !remainingIn.IsPositive() }, fwdCallback)
 
 	s.markInactiveIfOffersExhausted()
 
-	// Handle remainingIn == 0 but totalIn != in
-	if remainingIn.IsZero() || remainingIn.IsNegative() {
+	if remainingIn.IsNegative() {
+		totalIn, totalOut = s.zeroIn(), s.zeroOut()
+	} else if remainingIn.IsZero() {
 		totalIn = in
 	}
 

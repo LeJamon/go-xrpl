@@ -10,12 +10,18 @@ import (
 // Put adds or updates an item in the SHAMap
 func (sm *SHAMap) Put(key [32]byte, data []byte) error {
 	item := NewItem(key, data)
+	if item == nil {
+		return errItemTooLarge
+	}
 	return sm.putItem(item)
 }
 
 // PutWithNodeType adds an item with a specific node type (for transaction+metadata)
 func (sm *SHAMap) PutWithNodeType(key [32]byte, data []byte, nodeType NodeType) error {
 	item := NewItem(key, data)
+	if item == nil {
+		return errItemTooLarge
+	}
 	return sm.putItemWithNodeType(item, nodeType)
 }
 

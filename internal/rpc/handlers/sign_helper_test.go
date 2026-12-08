@@ -195,3 +195,99 @@ func TestSignTransactionJSONRejectsNonObjectTransaction(t *testing.T) {
 		t.Fatalf("unexpected error: %#v", rpcErr)
 	}
 }
+
+func TestSigningValidatesSuppliedSigningPubKeyBeforeReplacement(t *testing.T) {
+	methods := []struct {
+		name   string
+		handle func(*types.RpcContext, json.RawMessage) (any, *rpcerrors.RpcError)
+	}{
+		{name: "sign", handle: (&SignMethod{}).Handle},
+		{name: "submit", handle: (&SubmitMethod{}).Handle},
+		{name: "sign_for", handle: (&SignForMethod{}).Handle},
+	}
+
+	for _, method := range methods {
+		for _, target := range []string{"", counterpartySignatureField} {
+			if method.name == "sign_for" && target == "" {
+				continue
+			}
+			t.Run(method.name+"/"+target, func(t *testing.T) {
+				txJSON := map[string]any{
+					"TransactionType": "AccountSet",
+					"Account":         loadAdmissionAccount,
+					"Fee":             "10",
+					"Sequence":        1,
+					"SigningPubKey":   "not-hex",
+				}
+				request := map[string]any{
+					"seed_hex": loadAdmissionSeedHex,
+					"key_type": "ed25519",
+					"offline":  true,
+					"tx_json":  txJSON,
+				}
+				field := "tx_json.SigningPubKey"
+				if target != "" {
+					txJSON["SigningPubKey"] = ""
+					txJSON[target] = map[string]any{"SigningPubKey": "not-hex"}
+					request["signature_target"] = target
+					field = "tx_json." + target + ".SigningPubKey"
+				}
+				if method.name == "sign_for" {
+					request["account"] = loadAdmissionSigningAccount
+				}
+				params, err := json.Marshal(request)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				_, rpcErr := method.handle(signingAuthorizationContext(nil), params)
+				if rpcErr == nil || rpcErr.Code != rpcerrors.RpcINVALID_PARAMS || rpcErr.Message != "Field '"+field+"' has invalid data." {
+					t.Fatalf("error = %#v, want invalid field %s", rpcErr, field)
+				}
+			})
+		}
+	}
+}
+
+func TestSigningValidatesNonObjectSignatureTarget(t *testing.T) {
+	methods := []struct {
+		name   string
+		handle func(*types.RpcContext, json.RawMessage) (any, *rpcerrors.RpcError)
+	}{
+		{name: "sign", handle: (&SignMethod{}).Handle},
+		{name: "submit", handle: (&SubmitMethod{}).Handle},
+		{name: "sign_for", handle: (&SignForMethod{}).Handle},
+	}
+
+	for _, method := range methods {
+		t.Run(method.name, func(t *testing.T) {
+			request := map[string]any{
+				"seed_hex": loadAdmissionSeedHex,
+				"key_type": "ed25519",
+				"offline":  true,
+				"tx_json": map[string]any{
+					"TransactionType":          "AccountSet",
+					"Account":                  loadAdmissionAccount,
+					"Fee":                      "10",
+					"Sequence":                 1,
+					"SigningPubKey":            "",
+					counterpartySignatureField: nil,
+				},
+				"signature_target": counterpartySignatureField,
+			}
+			if method.name == "sign_for" {
+				request["account"] = loadAdmissionSigningAccount
+			}
+			params, err := json.Marshal(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			_, rpcErr := method.handle(signingAuthorizationContext(nil), params)
+			want := "Field 'tx_json." + counterpartySignatureField + "' is not a JSON object."
+			if rpcErr == nil || rpcErr.Code != rpcerrors.RpcINVALID_PARAMS || rpcErr.Message != want {
+				t.Fatalf("error = %#v, want %q", rpcErr, want)
+			}
+		})
+	}
+}

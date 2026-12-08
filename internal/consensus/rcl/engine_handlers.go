@@ -10,10 +10,11 @@ import (
 // OnProposal handles an incoming proposal. originPeer (0 = self) is
 // excluded from the RelayProposal gossip forward.
 func (e *Engine) OnProposal(proposal *consensus.Proposal, originPeer uint64) error {
-	// Verify before taking e.mu: verification is pure, and doing it under the
-	// write lock would serialize gossip-rate verifies behind round driving.
+	// Rippled 3.5.0 trusts cluster peers to check proposal signatures. A peer can
+	// forward another validator's proposal, so we verify the signer's identity here
+	// even for cluster traffic. Doing this outside e.mu keeps round driving unblocked.
 	if err := e.adaptor.VerifyProposal(proposal); err != nil {
-		return fmt.Errorf("invalid proposal signature: %w", err)
+		return fmt.Errorf("%w: %w", consensus.ErrInvalidProposalSignature, err)
 	}
 
 	e.mu.Lock()
@@ -37,10 +38,18 @@ func (e *Engine) OnProposal(proposal *consensus.Proposal, originPeer uint64) err
 		}
 	}
 
-	// Drop untrusted proposals: buffering them would let throwaway keypairs
-	// grow the tracker unboundedly and feed phantom proposers into
-	// convergence counts.
+	// Untrusted proposals never enter local consensus state. Operators may
+	// still request verified gossip forwarding so peers with a different UNL
+	// can admit them. Configured cluster peers may also forward verified
+	// untrusted proposals; this does not admit them locally.
 	if !e.adaptor.IsTrusted(proposal.NodeID) {
+		relay := proposal.OriginCluster
+		if policy, ok := e.adaptor.(consensus.ProposalRelayPolicy); ok {
+			relay = relay || policy.RelayUntrustedProposals()
+		}
+		if relay {
+			_ = e.adaptor.RelayProposal(proposal, originPeer)
+		}
 		return nil
 	}
 	// Trust callbacks do not take e.mu, so one may have queued a purge while
@@ -211,9 +220,7 @@ func (e *Engine) ProcessVerifiedValidation(
 		Status:  consensus.ValidationUntracked,
 		Tracked: tracked,
 		Trusted: trusted,
-		Relay: trusted ||
-			origin.Cluster ||
-			(e.relayPolicy != nil && e.relayPolicy.RelayUntrustedValidations()),
+		Relay:   trusted || origin.Cluster,
 	}
 
 	tracker := e.validationTracker
@@ -221,6 +228,12 @@ func (e *Engine) ProcessVerifiedValidation(
 	if deferFinality {
 		tracker.beginFinalityDeferral()
 		disposition.Status = validationDispositionStatus(tracker.addStatusWithFinality(validation, false))
+	}
+	if !disposition.Relay && e.relayPolicy != nil && e.relayPolicy.RelayUntrustedValidations() {
+		switch disposition.Status {
+		case consensus.ValidationUntracked, consensus.ValidationCurrent, consensus.ValidationConflicting, consensus.ValidationMultiple:
+			disposition.Relay = true
+		}
 	}
 
 	if disposition.AcquireEligible() {

@@ -1,6 +1,7 @@
 package mpt_test
 
 import (
+	"math"
 	"testing"
 
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
@@ -22,6 +23,41 @@ func newMPTCrossAssetFixture(t *testing.T) mptPaymentFixture {
 
 func mptPath(id string) [][]paymenttx.PathStep {
 	return [][]paymenttx.PathStep{{{MPTIssuanceID: id}}}
+}
+
+func TestMPTOfferRemainderAboveFeeLimit(t *testing.T) {
+	fee := uint16(10_000)
+	f := newMPTPaymentFixture(t, true, mpt.TfMPTCanTransfer|mpt.TfMPTCanTrade, &fee)
+	bid := func(amount int64) jtx.TxResult {
+		return f.env.CreateOffer(f.other, tx.NewXRPAmount(100), f.token.MPTAmount(amount))
+	}
+
+	jtx.RequireTxClaimed(t, bid(math.MaxInt64), jtx.TecKILLED)
+	offertest.RequireOfferCount(t, f.env, f.other, 0)
+
+	const lot = 100_000_000_000_000_000
+	f.token.Pay(f.issuer, f.holder, 2*lot)
+	jtx.RequireTxSuccess(t, f.env.CreateOffer(f.holder, f.token.MPTAmount(lot), tx.NewXRPAmount(1)))
+	f.env.Close()
+
+	jtx.RequireTxSuccess(t, bid(math.MaxInt64))
+	f.token.RequireMPTokenAmount(f.other, lot)
+	offertest.RequireOfferCount(t, f.env, f.holder, 0)
+	offertest.RequireOfferCount(t, f.env, f.other, 0)
+
+	const largerLot = 10 * lot
+	f.token.Pay(f.issuer, f.holder, 2*largerLot)
+	jtx.RequireTxSuccess(t, f.env.CreateOffer(f.holder, f.token.MPTAmount(largerLot), tx.NewXRPAmount(10)))
+	f.env.Close()
+	jtx.RequireTxSuccess(t, bid(math.MaxInt64))
+	f.token.RequireMPTokenAmount(f.other, lot+largerLot)
+	offertest.RequireOfferCount(t, f.env, f.holder, 0)
+	offertest.RequireOfferCount(t, f.env, f.other, 1)
+
+	const largestBid = 8_384_883_669_867_978_006 // floor(MaxInt64 / 1.1)
+	jtx.RequireTxClaimed(t, bid(largestBid+1), jtx.TecKILLED)
+	jtx.RequireTxSuccess(t, bid(largestBid))
+	offertest.RequireOfferCount(t, f.env, f.other, 2)
 }
 
 func TestMPTPaymentV2CrossAssetSuccess(t *testing.T) {

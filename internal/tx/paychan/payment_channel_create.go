@@ -62,6 +62,10 @@ func (p *PaymentChannelCreate) Consequences() tx.Consequences {
 
 // Reference: rippled PayChan.cpp PayChanCreate::preflight()
 func (p *PaymentChannelCreate) Validate() error {
+	return p.PreflightWithRules(nil)
+}
+
+func (p *PaymentChannelCreate) PreflightWithRules(rules *amendment.Rules) error {
 	if err := p.BaseTx.Validate(); err != nil {
 		return err
 	}
@@ -103,7 +107,7 @@ func (p *PaymentChannelCreate) Validate() error {
 	// accepts: 33 bytes prefixed 0xED / 0x02 / 0x03.
 	// Reference: rippled PayChan.cpp preflight() publicKeyType()
 	pkBytes, err := hex.DecodeString(p.PublicKey)
-	if err != nil || !tx.IsValidPublicKey(pkBytes) {
+	if err != nil || !tx.ValidPublicKeyForRules(pkBytes, rules) {
 		return ErrPayChanPublicKeyInvalid
 	}
 

@@ -2,7 +2,6 @@ package adaptor
 
 import (
 	"testing"
-	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
@@ -231,14 +230,8 @@ func TestStoredConsensusCandidateRetriesUntilEngineAccepts(t *testing.T) {
 			require.False(t, initialCandidate)
 
 			r.catchupReplay.onLedgerFullyValidated(hdr.LedgerIndex, hdr.Hash)
-			require.Eventually(t, func() bool {
-				if len(engine.getLedgers()) != 1 {
-					return false
-				}
-				r.catchupReplay.acquisitionMu.Lock()
-				defer r.catchupReplay.acquisitionMu.Unlock()
-				return r.catchupReplay.consensusRecovery.targetHash == hdr.Hash
-			}, progressTimeout, time.Millisecond)
+			r.catchupReplay.lifecycleWG.Wait()
+			require.Equal(t, []consensus.LedgerID{consensus.LedgerID(hdr.Hash)}, engine.getLedgers())
 
 			assert.Equal(t, local.Hash(), svc.GetClosedLedger().Hash())
 			assert.Equal(t, consensus.OpModeConnected, a.GetOperatingMode())
@@ -247,6 +240,7 @@ func TestStoredConsensusCandidateRetriesUntilEngineAccepts(t *testing.T) {
 
 			engine.switchResult = consensus.LedgerSwitchAccepted
 			r.maintenanceTick()
+			r.catchupReplay.lifecycleWG.Wait()
 
 			assert.Equal(t, hdr.Hash, svc.GetClosedLedger().Hash())
 			assert.Equal(t, consensus.OpModeTracking, a.GetOperatingMode())

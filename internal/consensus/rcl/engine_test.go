@@ -103,7 +103,9 @@ type mockAdaptor struct {
 
 	// relayUntrusted backs the optional ValidationRelayPolicy. Defaults
 	// false so pre-existing tests keep trusted-only relay semantics.
-	relayUntrusted bool
+	relayUntrusted          bool
+	relayUntrustedProposals bool
+	proposalVerifyErr       error
 
 	// trustChanged is the engine's TrustChangeNotifier callback, captured
 	// at Start; tests fire it via notifyTrustChanged.
@@ -633,7 +635,7 @@ func (a *mockAdaptor) SignValidation(validation *consensus.Validation) error {
 }
 
 func (a *mockAdaptor) VerifyProposal(proposal *consensus.Proposal) error {
-	return nil
+	return a.proposalVerifyErr
 }
 
 func (a *mockAdaptor) VerifyValidation(validation *consensus.Validation) error {
@@ -745,6 +747,14 @@ func (a *mockAdaptor) RelayUntrustedValidations() bool {
 	defer a.mu.RUnlock()
 	return a.relayUntrusted
 }
+
+func (a *mockAdaptor) RelayUntrustedProposals() bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.relayUntrustedProposals
+}
+
+func (a *mockAdaptor) DropUntrustedProposals() bool { return false }
 
 // OnTrustChanged implements the optional consensus.TrustChangeNotifier.
 func (a *mockAdaptor) OnTrustChanged(fn func([]consensus.NodeID, int)) {

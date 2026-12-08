@@ -2,7 +2,10 @@ package consensus
 
 import (
 	"context"
+	"errors"
 	"time"
+
+	"github.com/LeJamon/go-xrpl/drops"
 )
 
 type engineLifecycle interface {
@@ -19,6 +22,8 @@ type engineRoundDriver interface {
 	// StartRound begins a round; proposing enables this node's proposal.
 	StartRound(round RoundID, proposing bool) error
 }
+
+var ErrInvalidProposalSignature = errors.New("invalid proposal signature")
 
 type engineInbound interface {
 	// OnProposal handles an incoming proposal. originPeer is the overlay peer
@@ -239,6 +244,18 @@ type ValidationRelayPolicy interface {
 	RelayUntrustedValidations() bool
 }
 
+// ProposalRelayPolicy is an optional Adaptor extension exposing the
+// operator's [relay_proposals] stance. Absent means trusted proposals only.
+type ProposalRelayPolicy interface {
+	// RelayUntrustedProposals reports whether verified proposals signed outside
+	// the UNL are forwarded to peers. They are never admitted to consensus
+	// state solely because this returns true.
+	RelayUntrustedProposals() bool
+	// DropUntrustedProposals reports whether untrusted proposals should be
+	// discarded before signature verification at network ingress.
+	DropUntrustedProposals() bool
+}
+
 // TrustChangeNotifier is an optional Adaptor extension: registration publishes
 // the current snapshot, then implementers invoke the callback after every
 // runtime UNL mutation so the engine can promote stored validations from
@@ -434,6 +451,7 @@ type validatorIdentity interface {
 // FeeVoteResult is a validator's fee-vote stance emitted on flag-ledger
 // validations. The Set fields distinguish explicit zero from omission.
 type FeeVoteResult struct {
+	SmartEscrow         drops.SmartEscrowVotes
 	BaseFee             uint64
 	ReserveBase         uint64
 	ReserveIncrement    uint64

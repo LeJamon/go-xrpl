@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/internal/tx"
@@ -111,6 +112,50 @@ func (a *LedgerServiceAdapter) GetNoRippleCheck(ctx context.Context, account str
 		LedgerIndex:  result.LedgerIndex,
 		LedgerHash:   result.LedgerHash,
 		Validated:    result.Validated,
+		Marker:       result.Marker,
+		Inspected:    result.Inspected,
+	}, nil
+}
+
+type noRippleCheckPagerBackend interface {
+	GetNoRippleCheckPage(ctx context.Context, account string, role string, ledgerIndex string, limit uint32, marker string, transactions bool) (*service.NoRippleCheckResult, error)
+}
+
+func (a *LedgerServiceAdapter) GetNoRippleCheckPage(ctx context.Context, account string, role string, ledgerIndex string, limit uint32, marker string, transactions bool) (*types.NoRippleCheckResult, error) {
+	backend, ok := a.backend().(noRippleCheckPagerBackend)
+	if !ok {
+		if marker != "" {
+			return nil, fmt.Errorf("noripple_check marker is unsupported by the ledger backend")
+		}
+		return a.GetNoRippleCheck(ctx, account, role, ledgerIndex, limit, transactions)
+	}
+	result, err := backend.GetNoRippleCheckPage(ctx, account, role, ledgerIndex, limit, marker, transactions)
+	if err != nil {
+		return nil, err
+	}
+	var txs []types.SuggestedTransaction
+	if len(result.Transactions) > 0 {
+		txs = make([]types.SuggestedTransaction, len(result.Transactions))
+		for i, tx := range result.Transactions {
+			txs[i] = types.SuggestedTransaction{
+				TransactionType: tx.TransactionType,
+				Account:         tx.Account,
+				Fee:             tx.Fee,
+				Sequence:        tx.Sequence,
+				SetFlag:         tx.SetFlag,
+				Flags:           tx.Flags,
+				LimitAmount:     tx.LimitAmount,
+			}
+		}
+	}
+	return &types.NoRippleCheckResult{
+		Problems:     result.Problems,
+		Transactions: txs,
+		LedgerIndex:  result.LedgerIndex,
+		LedgerHash:   result.LedgerHash,
+		Validated:    result.Validated,
+		Marker:       result.Marker,
+		Inspected:    result.Inspected,
 	}, nil
 }
 

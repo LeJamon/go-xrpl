@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -431,6 +432,49 @@ func TestGetAccountCurrencies_SendAndReceive(t *testing.T) {
 	})
 }
 
+func TestGetAccountCurrencies_DropsBadCurrencySentinel(t *testing.T) {
+	svc := newOfferTestService(t)
+	account, _ := addressFromBytes(t, 0x10)
+	peer, _ := addressFromBytes(t, 0x40)
+	insertAccountRoot(t, svc, account, 1_000_000_000, 0)
+
+	insertLineRaw(t, svc, account, peer, "USD", "-50", "100", "100", 0)
+	insertLineRaw(t, svc, account, peer, "0000000000000000000000005852500000000000", "-50", "100", "100", 0)
+
+	res, err := svc.GetAccountCurrencies(context.Background(), account, "current")
+	if err != nil {
+		t.Fatalf("GetAccountCurrencies: %v", err)
+	}
+	if !containsString(res.SendCurrencies, "USD") || !containsString(res.ReceiveCurrencies, "USD") {
+		t.Fatalf("ordinary USD line was lost: send=%v receive=%v", res.SendCurrencies, res.ReceiveCurrencies)
+	}
+	const badCurrency = "0000000000000000000000005852500000000000"
+	if containsString(res.SendCurrencies, badCurrency) || containsString(res.ReceiveCurrencies, badCurrency) {
+		t.Fatalf("reserved badCurrency sentinel must not surface: send=%v receive=%v", res.SendCurrencies, res.ReceiveCurrencies)
+	}
+}
+
+func TestGetAccountCurrencies_OrdersByCurrencyID(t *testing.T) {
+	svc := newOfferTestService(t)
+	account, _ := addressFromBytes(t, 0x10)
+	peer, _ := addressFromBytes(t, 0x40)
+	insertAccountRoot(t, svc, account, 1_000_000_000, 0)
+
+	const low = "0000000000000000000000000000000000000002"
+	const high = "0100000000000000000000000000000000000000"
+	for _, code := range []string{high, "USD", low, "EUR"} {
+		insertLineRaw(t, svc, account, peer, code, "0", "100", "100", 0)
+	}
+	page, err := svc.GetAccountCurrenciesPage(t.Context(), account, "current", 4, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{low, "EUR", "USD", high}
+	if !slices.Equal(page.SendCurrencies, want) || !slices.Equal(page.ReceiveCurrencies, want) {
+		t.Fatalf("want %v in both lists, got send=%v receive=%v", want, page.SendCurrencies, page.ReceiveCurrencies)
+	}
+}
+
 func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 	svc := newOfferTestService(t)
 	issuerAddr, _ := addressFromBytes(t, 0x10)
@@ -846,6 +890,64 @@ func TestGetAccountCurrencies_RippledLimitSemantics(t *testing.T) {
 	}
 }
 
+func TestGetAccountCurrenciesPage_HonorsLargeLimit(t *testing.T) {
+	const limit = 10_001
+	svc := newOfferTestService(t)
+	acct, _ := addressFromBytes(t, 0x10)
+	peer, _ := addressFromBytes(t, 0x40)
+	insertAccountRoot(t, svc, acct, 1_000_000_000_000, 0)
+	for seq := uint32(1); seq <= limit; seq++ {
+		insertXRPEscrow(t, svc, acct, peer, seq, "1000000")
+	}
+
+	page, err := svc.GetAccountCurrenciesPage(context.Background(), acct, "current", limit, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Inspected != limit || page.Marker != "" {
+		t.Fatalf("inspected %d entries, marker %q, want %d entries and no marker", page.Inspected, page.Marker, limit)
+	}
+}
+
+func TestGetAccountCurrenciesPage_ResumesAndRejectsWrongHint(t *testing.T) {
+	svc := newOfferTestService(t)
+	acct, _ := addressFromBytes(t, 0x10)
+	peerA, _ := addressFromBytes(t, 0x40)
+	peerB, _ := addressFromBytes(t, 0x60)
+	insertAccountRoot(t, svc, acct, 1_000_000_000, 0)
+	insertLineRaw(t, svc, acct, peerA, "USD", "-1", "100", "100", 0)
+	insertLineRaw(t, svc, acct, peerB, "EUR", "-1", "100", "100", 0)
+
+	first, err := svc.GetAccountCurrenciesPage(context.Background(), acct, "current", 1, "")
+	if err != nil {
+		t.Fatalf("first page: %v", err)
+	}
+	if first.Marker == "" {
+		t.Fatal("first page must carry a marker when another owner entry remains")
+	}
+	if first.Inspected != 1 {
+		t.Fatalf("first page inspected %d entries, want 1", first.Inspected)
+	}
+	parts := strings.Split(first.Marker, ",")
+	if len(parts) != 2 {
+		t.Fatalf("marker %q is not key,page", first.Marker)
+	}
+	if _, err := svc.GetAccountCurrenciesPage(context.Background(), acct, "current", 1, parts[0]+",999"); !errors.Is(err, svcerr.ErrInvalidMarker) {
+		t.Fatalf("wrong page hint error = %v, want ErrInvalidMarker", err)
+	}
+
+	second, err := svc.GetAccountCurrenciesPage(context.Background(), acct, "current", 1, first.Marker)
+	if err != nil {
+		t.Fatalf("second page: %v", err)
+	}
+	if second.Marker != "" {
+		t.Fatalf("second page unexpectedly continued with marker %q", second.Marker)
+	}
+	if len(second.ReceiveCurrencies)+len(second.SendCurrencies) == 0 {
+		t.Fatal("second page should retain the remaining currency")
+	}
+}
+
 func TestGetNoRippleCheck_RolesAndProblems(t *testing.T) {
 	svc := newOfferTestService(t)
 	gwAddr, _ := addressFromBytes(t, 0x10)
@@ -893,6 +995,39 @@ func TestGetNoRippleCheck_RolesAndProblems(t *testing.T) {
 			t.Fatalf("want ErrAccountNotFound, got %v", err)
 		}
 	})
+}
+
+func TestGetNoRippleCheckPage_ResetsSequenceAfterFirstPage(t *testing.T) {
+	svc := newOfferTestService(t)
+	acct, _ := addressFromBytes(t, 0x10)
+	peerA, _ := addressFromBytes(t, 0x40)
+	peerB, _ := addressFromBytes(t, 0x60)
+	insertAccountRoot(t, svc, acct, 1_000_000_000, 0)
+	insertLineRaw(t, svc, acct, peerA, "USD", "0", "100", "100", state.LsfLowNoRipple)
+	insertLineRaw(t, svc, acct, peerB, "EUR", "0", "100", "100", state.LsfLowNoRipple)
+
+	first, err := svc.GetNoRippleCheckPage(context.Background(), acct, "gateway", "current", 1, "", true)
+	if err != nil {
+		t.Fatalf("first page: %v", err)
+	}
+	if first.Marker == "" {
+		t.Fatal("first page must carry a marker when another trust line remains")
+	}
+	if len(first.Transactions) == 0 {
+		t.Fatal("first page should include a suggested transaction")
+	}
+	second, err := svc.GetNoRippleCheckPage(context.Background(), acct, "gateway", "current", 1, first.Marker, true)
+	if err != nil {
+		t.Fatalf("second page: %v", err)
+	}
+	for _, tx := range second.Transactions {
+		if tx.TransactionType == "AccountSet" {
+			t.Fatal("account-level warning must not repeat on a continuation page")
+		}
+		if tx.Sequence != 1 {
+			t.Fatalf("continuation transaction sequence = %d, want account sequence 1", tx.Sequence)
+		}
+	}
 }
 
 func TestGetAccountOffers_FormatsAmounts(t *testing.T) {

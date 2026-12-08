@@ -34,8 +34,8 @@ const peerSendQueueDropThreshold = (DefaultSendBufferSize * 3) / 4
 const (
 	// These allowances exceed the protobuf tags, lengths, and repeated-message
 	// envelope for one reply item, keeping the pre-marshal budget conservative.
-	serveReplyObjectOverhead      = int64(64)
-	serveReplyTransactionOverhead = int64(32)
+	serveReplyObjectOverhead = int64(64)
+	softMaxReplyBytes        = 8 * 1024 * 1024
 )
 
 type serveReplyBudget struct {
@@ -70,7 +70,7 @@ func limitIndexedObjectsToReplyBudget(objects []message.IndexedObject, fixedFiel
 	kept := 0
 	for i := range objects {
 		object := &objects[i]
-		if !budget.reserve(serveReplyObjectOverhead, object.Hash, object.NodeID, object.Index, object.Data) {
+		if !budget.reserve(serveReplyObjectOverhead, object.Hash, object.Data) {
 			break
 		}
 		objects[kept] = *object
@@ -269,6 +269,16 @@ func (o *Overlay) handleGetObjectsMessage(evt Event) {
 	}
 
 	if gob.Query {
+		// Rippled applies the common hard cap before the send-queue, subtype,
+		// and ledger-hash checks. This keeps an oversized request on the
+		// protocol's full oversized-request fee path regardless of subtype.
+		if len(gob.Objects) > hardMaxReplyNodes {
+			o.selectMessageCharge(&evt,
+				OversizedGetObjectByHashFee(true, hardMaxReplyNodes),
+				"oversized get object request")
+			return
+		}
+
 		// Back-pressure gate — mirrors rippled
 		// PeerImp.cpp:2452-2456's send_queue_.size() >=
 		// Tuning::dropSendQueue early-return. Rippled's absolute
@@ -287,9 +297,7 @@ func (o *Overlay) handleGetObjectsMessage(evt Event) {
 		switch gob.ObjType {
 		case message.ObjectTypeFetchPack:
 			if len(gob.LedgerHash) != 32 {
-				if peerOK {
-					peer.Charge(resource.FeeMalformedRequest(), "fetch pack ledger hash")
-				}
+				o.selectMessageCharge(&evt, resource.FeeMalformedRequest(), "fetch pack ledger hash")
 				return
 			}
 			// Rippled at PeerImp.cpp:2458-2462 forwards to doFetchPack.
@@ -320,7 +328,7 @@ func (o *Overlay) handleGetObjectsMessage(evt Event) {
 			if !o.cfg.EnableTxReduceRelay || !o.PeerSupports(evt.PeerID, FeatureTxReduceRelay) {
 				slog.Debug("TMGetObjects otTRANSACTIONS without negotiated tx-reduce-relay; dropping",
 					"t", "Overlay", "peer", evt.PeerID)
-				o.IncPeerBadData(evt.PeerID, "get-objects-txn-unnegotiated")
+				o.selectMessageChargeReason(&evt, "get-objects-txn-unnegotiated")
 				return
 			}
 			o.submitRetainedServe(evt, resource.FeeModerateBurdenPeer(),
@@ -332,13 +340,7 @@ func (o *Overlay) handleGetObjectsMessage(evt Event) {
 		// fetchNodeObject loop at PeerImp.cpp:2483-2538. Offloaded to the
 		// serve-worker pool — up to N node-store fetches per request.
 		if gob.HasLedgerHash() && len(gob.LedgerHash) != 32 {
-			o.IncPeerBadData(evt.PeerID, "get-objects-ledgerhash")
-			return
-		}
-		if len(gob.Objects) > hardMaxReplyNodes {
-			if peer, ok := o.getPeer(evt.PeerID); ok {
-				peer.Charge(resource.FeeInvalidData(), "oversized get object request")
-			}
+			o.selectMessageChargeReason(&evt, "get-objects-ledgerhash")
 			return
 		}
 		o.submitRetainedServe(evt, resource.FeeModerateBurdenPeer(),
@@ -353,14 +355,43 @@ func (o *Overlay) handleGetObjectsMessage(evt Event) {
 	// Both the bulk fetch-pack reply and the otSTATE_NODE/otTRANSACTION_NODE
 	// nodes served for a by-hash acquisition escalation (issue #985) carry
 	// SHAMap nodes the router caches; other reply types have no consumer and
-	// are dropped.
+	// are charged as unrequested replies before being dropped.
 	switch gob.ObjType {
 	case message.ObjectTypeFetchPack, message.ObjectTypeStateNode, message.ObjectTypeTransactionNode:
 		o.forwardLedgerData(evt.retainedInboundMessage())
 		return
 	}
+	o.selectUnrequestedGetObjectReplyCharge(&evt, gob)
 	slog.Debug("TMGetObjects reply received without outstanding request; dropping",
 		"t", "Overlay", "peer", evt.PeerID)
+}
+
+func (o *Overlay) selectUnrequestedGetObjectReplyCharge(evt *Event, reply *message.GetObjectByHash) {
+	if evt == nil || reply == nil {
+		return
+	}
+	if len(reply.Objects) > getObjFreeObjects {
+		o.selectMessageCharge(evt,
+			OversizedGetObjectByHashFee(false, getObjFreeObjects),
+			"unrequested get object reply")
+	} else {
+		unrequested := 0
+		for _, obj := range reply.Objects {
+			if len(obj.Hash) != 32 || len(obj.Data) <= message.MaxFetchPackNodeBytes {
+				unrequested++
+			}
+		}
+		if unrequested > 0 {
+			fee := resource.FeeUselessData()
+			if dynamic := GetObjectByHashFee(unrequested, unrequested); dynamic.Cost() > fee.Cost() {
+				fee = dynamic
+			}
+			o.selectMessageCharge(evt, fee, "unrequested get object reply")
+		}
+	}
+	if fee := resource.ReplyBytesFee(len(evt.Payload) + message.HeaderSizeUncompressed); fee.Cost() > 0 {
+		o.selectMessageCharge(evt, fee, "unrequested get object reply")
+	}
 }
 
 func (o *Overlay) submitRetainedServe(
@@ -751,25 +782,37 @@ func (o *Overlay) serveDoTransactionsContext(ctx context.Context, peerID PeerID,
 	reply := &message.Transactions{
 		Transactions: make([]message.Transaction, 0, len(req.Objects)),
 	}
-	budget := newServeReplyBudget()
+	if !validObjectHashes(req.Objects) {
+		o.chargeMalformedTransactionRequest(peerID, "get-objects-txn-hashsize")
+		return
+	}
+	peer, exists := o.getPeer(peerID)
+	if !exists {
+		return
+	}
+	seen := make(map[[32]byte]struct{}, len(req.Objects))
+	repeated := false
+	spent := 0
 	for _, obj := range req.Objects {
 		if ctx.Err() != nil {
 			return
 		}
-		if len(obj.Hash) != 32 {
-			o.chargeMalformedTransactionRequest(peerID, "get-objects-txn-hashsize")
-			return
-		}
-		var hash [32]byte
-		copy(hash[:], obj.Hash)
-		record, ok := o.lookupTxRecord(hash)
-		if !ok {
-			o.chargeMalformedTransactionRequest(peerID, "get-objects-txn-missing")
-			return
-		}
-		if !budget.reserve(serveReplyTransactionOverhead, record.RawTransaction) {
+		if spent >= softMaxReplyBytes {
 			break
 		}
+		hash := [32]byte(obj.Hash)
+		if _, ok := seen[hash]; ok {
+			repeated = true
+			continue
+		}
+		seen[hash] = struct{}{}
+		record, ok := o.lookupTxRecord(hash)
+		if !ok {
+			peer.Charge(resource.FeeMalformedRequest(), "get-objects-txn-missing")
+			chargeReplyBytes(peer, spent, "TMTransactions reply")
+			return
+		}
+		spent += len(record.RawTransaction)
 		status := record.Status
 		if status == 0 {
 			status = message.TxStatusCurrent
@@ -782,15 +825,22 @@ func (o *Overlay) serveDoTransactionsContext(ctx context.Context, peerID PeerID,
 			Deferred:         record.Deferred,
 		})
 	}
+	if repeated {
+		peer.Charge(resource.FeeUselessData(), "repeated transaction hashes")
+	}
 	if len(reply.Transactions) == 0 {
 		return
 	}
+	sendChargedReply(peer, reply, "TMTransactions reply")
+}
 
-	peer, exists := o.getPeer(peerID)
-	if !exists {
-		return
+func validObjectHashes(objects []message.IndexedObject) bool {
+	for _, object := range objects {
+		if len(object.Hash) != 32 {
+			return false
+		}
 	}
-	encodeAndSendPriority(peer, reply, "TMTransactions reply")
+	return true
 }
 
 func (o *Overlay) chargeMalformedTransactionRequest(peerID PeerID, reason string) {
@@ -814,9 +864,9 @@ func (o *Overlay) lookupTxRecord(hash [32]byte) (TxRecord, bool) {
 // hardMaxReplyNodes bounds a single generic by-hash request. Mirrors
 // rippled Tuning::kHardMaxReplyNodes: each requested object costs a
 // NodeStore fetch, so an unbounded query is a per-object fetch DoS. A
-// request carrying more than this many objects is rejected outright
-// (feeInvalidData); the fetch loop is capped at the same value as
-// defense in depth.
+// request carrying more than this many objects is rejected outright with
+// rippled's oversized-request differential; the fetch loop is capped at the
+// same value as defense in depth.
 const hardMaxReplyNodes = 12288
 
 // Differential pricing for generic get-object-by-hash requests, mirroring
@@ -837,12 +887,12 @@ const (
 	getObjBandLargeCost  = 1000
 )
 
-// getObjectByHashFee computes the work-proportional charge for a served
+// GetObjectByHashFee computes the work-proportional charge for a served
 // generic get-object-by-hash request. Misses are billed ahead of hits, so
 // a request full of non-existent hashes is the most expensive. The request
 // size (not the number of lookups actually performed) drives the charge,
 // to discourage large speculative requests.
-func getObjectByHashFee(requested, found int) resource.Charge {
+func GetObjectByHashFee(requested, found int) resource.Charge {
 	billable := requested - getObjFreeObjects
 	if billable < 0 {
 		billable = 0
@@ -866,6 +916,21 @@ func getObjectByHashFee(requested, found int) resource.Charge {
 
 	dynamic := billableHits*getObjCostPerHit + billableMisses*getObjCostPerMiss + band
 	return resource.NewCharge(dynamic, "GetObject differential")
+}
+
+// OversizedGetObjectByHashFee matches rippled's rejectOversized charge. Query
+// work is priced as all misses; a reply is priced as all hits, then both add
+// the invalid-data surcharge.
+func OversizedGetObjectByHashFee(query bool, limit int) resource.Charge {
+	found := limit
+	if query {
+		found = 0
+	}
+	differential := GetObjectByHashFee(limit, found)
+	return resource.NewCharge(
+		differential.Cost()+resource.FeeInvalidData().Cost(),
+		"oversized get object",
+	)
 }
 
 // serveGetObjects answers an inbound mtGET_OBJECTS query for generic
@@ -910,20 +975,20 @@ func (o *Overlay) serveGetObjectsContext(ctx context.Context, peerID PeerID, req
 		return
 	}
 
+	// Reject oversized requests before touching the node store. The
+	// legitimate upper bound (an InboundLedger asks for at most 8 hashes)
+	// is far below this cap; anything past it uses rippled's full oversized
+	// request/reply differential charge.
+	if len(req.Objects) > hardMaxReplyNodes {
+		peer.Charge(OversizedGetObjectByHashFee(req.Query, hardMaxReplyNodes), "oversized get object request")
+		return
+	}
+
 	// Validate the optional ledger hash before doing any work. Rippled
 	// charges feeMalformedRequest "ledger hash" on a wrong-sized field
 	// and returns (PeerImp.cpp:2492-2501).
 	if len(req.LedgerHash) != 0 && len(req.LedgerHash) != 32 {
 		peer.Charge(resource.FeeMalformedRequest(), "get object ledger hash")
-		return
-	}
-
-	// Reject oversized requests before touching the node store. The
-	// legitimate upper bound (an InboundLedger asks for at most 8 hashes)
-	// is far below this cap; anything past it is non-conforming and is
-	// charged feeInvalidData (PeerImp.cpp:2500-2506).
-	if len(req.Objects) > hardMaxReplyNodes {
-		peer.Charge(resource.FeeInvalidData(), "oversized get object request")
 		return
 	}
 
@@ -939,48 +1004,36 @@ func (o *Overlay) serveGetObjectsContext(ctx context.Context, peerID PeerID, req
 	if len(req.LedgerHash) != 0 {
 		reply.LedgerHash = append([]byte(nil), req.LedgerHash...)
 	}
-	budget := newServeReplyBudget()
-	if !budget.reserve(serveReplyObjectOverhead, req.LedgerHash) {
+	if !validObjectHashes(req.Objects) {
+		peer.Charge(resource.FeeMalformedRequest(), "get object hash size")
 		return
 	}
-
-	// Defense in depth: the oversize gate above already rejects requests
-	// larger than hardMaxReplyNodes, but cap the fetch loop at the same
-	// value so a future caller invoking this directly can't drive
-	// unbounded node-store lookups (PeerImp.cpp:2622-2623).
-	requested := len(req.Objects)
-	iterLimit := requested
-	if iterLimit > hardMaxReplyNodes {
-		iterLimit = hardMaxReplyNodes
-	}
-	for i := 0; i < iterLimit; i++ {
+	seen := make(map[[32]byte]struct{}, len(req.Objects))
+	repeated := false
+	spent := 0
+	for _, obj := range req.Objects {
 		if ctx.Err() != nil {
 			return
 		}
-		obj := req.Objects[i]
-		// Rippled only processes objects carrying a uint256-sized hash
-		// (PeerImp.cpp:2511); others are silently skipped.
-		if len(obj.Hash) != 32 {
+		if spent >= softMaxReplyBytes {
+			break
+		}
+		hash := [32]byte(obj.Hash)
+		if _, ok := seen[hash]; ok {
+			repeated = true
 			continue
 		}
-		var hash [32]byte
-		copy(hash[:], obj.Hash)
+		seen[hash] = struct{}{}
 		blob, ok := fetch(hash)
 		if !ok {
 			continue
 		}
-		if !budget.reserve(serveReplyObjectOverhead, obj.Hash, obj.NodeID, blob) {
-			break
-		}
-		// Rippled echoes the request's nodeid into the reply's index
-		// field and copies the ledger seq back (PeerImp.cpp:2526-2529).
+		spent += len(blob)
 		out := message.IndexedObject{
-			Hash:      append([]byte(nil), obj.Hash...),
-			Data:      blob,
-			LedgerSeq: obj.LedgerSeq,
-		}
-		if len(obj.NodeID) != 0 {
-			out.Index = append([]byte(nil), obj.NodeID...)
+			Hash:         append([]byte(nil), obj.Hash...),
+			Data:         blob,
+			LedgerSeq:    obj.LedgerSeq,
+			LedgerSeqSet: obj.LedgerSeqSet,
 		}
 		reply.Objects = append(reply.Objects, out)
 	}
@@ -989,9 +1042,12 @@ func (o *Overlay) serveGetObjectsContext(ctx context.Context, peerID PeerID, req
 	// billed per requested object beyond the free tier (misses first) plus
 	// a size-band surcharge, discouraging large speculative requests
 	// (computeGetObjectByHashFee, PeerImp.cpp:2656).
-	peer.Charge(getObjectByHashFee(requested, len(reply.Objects)), "processed get object by hash request")
+	if repeated {
+		peer.Charge(resource.FeeUselessData(), "repeated object hashes")
+	}
+	peer.Charge(GetObjectByHashFee(len(req.Objects), len(reply.Objects)), "processed get object by hash request")
 
-	encodeAndSendPriority(peer, reply, "TMGetObjectByHash reply")
+	sendChargedReply(peer, reply, "TMGetObjectByHash reply")
 }
 
 // handleTransactionsBatchMessage processes mtTRANSACTIONS (a batched

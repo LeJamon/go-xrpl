@@ -369,7 +369,7 @@ func TestAcquisitionWorkSharedMemoryResumesWithoutReplacingLedger(t *testing.T) 
 	require.NoError(t, err)
 	rootData, err := source.SerializeRoot()
 	require.NoError(t, err)
-	h := header.LedgerHeader{LedgerIndex: 2043, AccountHash: rootHash}
+	h := header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 2043, AccountHash: rootHash}
 	headerData := header.AddRaw(h, false)
 	ledgerHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 	base := backend.NewMemory()
@@ -500,7 +500,7 @@ func newMissingWorkLedger(t *testing.T, memoryLimited bool) *inbound.Ledger {
 	require.NoError(t, err)
 	rootData, err := source.SerializeRoot()
 	require.NoError(t, err)
-	h := header.LedgerHeader{LedgerIndex: 2043, AccountHash: root}
+	h := header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 2043, AccountHash: root}
 	headerData := header.AddRaw(h, false)
 	hash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 	family := &partialMemoryFamily{Family: backend.NewMemory()}

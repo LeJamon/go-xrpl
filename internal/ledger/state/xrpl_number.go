@@ -90,11 +90,11 @@ func (s MantissaScale) params() (minM, maxM uint64, rangeLog int) {
 	return 1_000_000_000_000_000, 9_999_999_999_999_999, 15
 }
 
-func MantissaScaleForRulesWithFixes(hasRules, singleAssetVault, lendingProtocol, fixCleanup320, fixCleanup330 bool) MantissaScale {
+func MantissaScaleForRulesWithFixes(hasRules, largeNumbers, fixCleanup320, fixCleanup330 bool) MantissaScale {
 	if !hasRules {
 		return MantissaScaleLarge330
 	}
-	if !singleAssetVault && !lendingProtocol {
+	if !largeNumbers {
 		return MantissaScaleSmall
 	}
 	if fixCleanup330 {
@@ -1237,4 +1237,12 @@ func (n XRPLNumber) String() string {
 		b.WriteString(val[postFrom:postTo])
 	}
 	return b.String()
+}
+
+// MeetsLPTokenFloor compares the post-burn LP supply to the pool's geometric mean divided by 10,000.
+func MeetsLPTokenFloor(ctx NumberContext, supply, amount1, amount2 Amount) bool {
+	const mode = RoundToNearest
+	scaled := ctx.FromAmount(supply, mode).MulRounded(ctx.FromInt(10_000, mode), mode)
+	product := ctx.FromAmount(amount1, mode).MulRounded(ctx.FromAmount(amount2, mode), mode)
+	return product.Cmp(scaled.MulRounded(scaled, mode)) <= 0
 }

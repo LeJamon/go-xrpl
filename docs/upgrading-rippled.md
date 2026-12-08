@@ -51,8 +51,8 @@ Manual. Edit `pin.env`:
 
 - `ORACLE_TAG`, `ORACLE_COMMIT`, `ORACLE_PUBLIC_COMMIT`, `ORACLE_CHECKOUT`,
   `ORACLE_IMAGE`, `ORACLE_PACKAGE_URL`.
-- `ORACLE_PRIOR_*`: the release you are leaving. Tests fall back to its
-  checkout only for the hash-pinned inventory files (step 2).
+- `ORACLE_PRIOR_*` identifies the previous release for historical fixtures.
+  The inventory checks in step 2 require the new release checkout.
 - `ORACLE_PACKAGE_SHA256`, `ORACLE_BINARY_SHA256`: step 9, once the package is
   published.
 - `ORACLE_CORPUS`, `ORACLE_FINAL_OUTCOMES`, `ORACLE_AMENDMENT_REGISTRY`,
@@ -131,12 +131,12 @@ Then, manually, in `amendment/registry.go`: add each new `XRPL_FEATURE` /
 `XRPL_FIX` with the oracle's `Supported` and `VoteBehavior`, and move each
 `XRPL_RETIRE_*` entry to `registerRetired`. Retiring an amendment also means
 deleting the pre-amendment code path it guarded; grep for its `Feature…`
-constant. Update `privateV341FeatureSHA256` in `amendment/final_oracle_test.go`
-to the fixture's `oracle.sha256`, and `privateV341GoOnlyFeatures` if the set of
+constant. Update `oracleFeatureSHA256` in `amendment/final_oracle_test.go`
+to the fixture's `oracle.sha256`, and `oracleGoOnlyFeatures` if the set of
 Go-only registrations changed.
 
 Complete when `just test-pkg ./amendment/...` passes
-(`TestPrivateV341FeatureRegistry`, `TestPrivateV341DefaultVotingAcrossProfiles`).
+(`TestOracleFeatureRegistry`, `TestOracleDefaultVotingAcrossProfiles`).
 `go run ./scripts/amendment-watch` optionally compares the registry with a live
 network.
 
@@ -179,15 +179,20 @@ constants in `strict_recorder.cpp`. Then record into a new directory:
 python3 scripts/oracle/record-v4.py --clean-build --record \
   --oracle ../rippled-worktrees/v$NEW-oracle \
   --build-root /tmp/rippled-$NEW-recorder \
-  --fixture-dir internal/testing/conformance/testdata/rippled-$NEW-v4
+  --fixture-dir /tmp/rippled-$NEW-v4-strict \
+  --final-outcomes-dir /tmp/rippled-$NEW-final-outcomes
 ```
 
-Write `manifest.json` with `python3 scripts/recorded-corpus-manifest.py`
+Write the strict `manifest.json` from `/tmp/rippled-$NEW-v4-strict` with
+`python3 scripts/recorded-corpus-manifest.py`
 (`--help` lists the required recorder commit, binary, build identity, config,
 recorder sources and coverage limits). The manifest writer automatically
 archives `internal/testutil/rippled/pin.env` from the recorder commit and
 records its SHA-256. Add a README modelled on the current
-corpus's, and set `ORACLE_CORPUS`. The amendment profile matrix
+corpus's, copy any normalized final outcomes from
+`/tmp/rippled-$NEW-final-outcomes` into `ORACLE_FINAL_OUTCOMES`, and set
+`ORACLE_CORPUS`. Never pass the combined recorder output or final-outcomes
+directory to the strict manifest generator. The amendment profile matrix
 (`pinnedProfile` in `internal/testing/conformance/pinned_corpus.go`) is
 release-specific: revise it if the release's gating amendments differ.
 

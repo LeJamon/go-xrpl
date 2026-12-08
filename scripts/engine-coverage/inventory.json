@@ -2,12 +2,12 @@
   "schema": 1,
   "oracle": {
     "repository": "XRPLF/xrpld-private",
-    "tag": "3.4.1",
-    "commit": "d147fccf54a500fce586522f28d6044c37fd8d29",
+    "tag": "3.5.0",
+    "commit": "fc46e966d221aea0b78d9d3088c5c0be4151b79f",
     "source_sha256": {
-      "include/xrpl/protocol/detail/transactions.macro": "33be64de6196c9af8a127b8787d3b5641ec5ab6ddc59e45ee9c5ca7932a9a9a7",
+      "include/xrpl/protocol/detail/transactions.macro": "e20a6706c79a7e310cc07e8ea8e17b78ed06f6ca8cb6e2f17894d36566ec557b",
       "src/libxrpl/protocol/TxFormats.cpp": "fc9eff792853e07214933d6bf0ca6a9a4bf8402e22f682e2636eb78b71112afb",
-      "include/xrpl/protocol/detail/features.macro": "1708df2ea0150a3105f13f7f39c42c798ac5addae9833c073fe6df9e9e17208b"
+      "include/xrpl/protocol/detail/features.macro": "9c25be7d4fe2b1b5c052b75131ff7f3c83332d6963545992b5b0b48867490065"
     }
   },
   "go_base_commit": "8093a8e6c9a55c17ef19cd8c677522c8c5f1c33f",
@@ -18,18 +18,18 @@
     "current_source_identity": "source_sha256 entries below; runtime HEAD belongs to a separate report"
   },
   "counts": {
-    "oracle_transactions": 82,
-    "go_runtime_transaction_rows": 82,
+    "oracle_transactions": 86,
+    "go_runtime_transaction_rows": 86,
     "go_legacy_enum_rows": 4,
-    "oracle_amendments": 108,
+    "oracle_amendments": 113,
     "go_amendments": 117,
-    "go_only_amendments": 9,
+    "go_only_amendments": 4,
     "common_fields": 20
   },
   "source_sha256": {
-    "protocol/transaction_type.go": "a617cca29503076ecdfe5688909273413ceca0a0dc7e27896a768e73a0db1469",
-    "internal/tx/template.go": "6c0efd1b18d03bc9a85e8b2a784f242db2158ed5f9665cbe5a35ad4ada51c8cf",
-    "amendment/registry.go": "f1f505d3f46d197b4b1007894f47aef28ec56b99d3ef8d2ee679d3a43fe6b6e4"
+    "protocol/transaction_type.go": "7d210d3eef8f602f7aa64fc2e28dd62c31156820264220ba89d5dd13641e42aa",
+    "internal/tx/template.go": "3aac0fc789124b4b1b69b66b789cfc04b9efad274a4956f4e54cbbee43e2068c",
+    "amendment/registry.go": "97aeb03b86d86abe44703f85f8c7fecddfef35d63ccd2234000a30fb575499c1"
   },
   "engine": {
     "registry": {
@@ -720,7 +720,7 @@
             ]
           }
         ],
-        "behavior": "The field is accepted as a common wire/template field; no v3.4.1 common engine check or mutation was found.",
+        "behavior": "The field is accepted as a common wire/template field; no v3.5.0 common engine check or mutation was found.",
         "unexecuted_edges": "Presence, value bounds, signing, and any type-specific interpretation remain unexecuted; do not call it behaviorally covered."
       },
       {
@@ -770,7 +770,7 @@
           {
             "path": "internal/tx/validate.go",
             "symbols": [
-              "CheckSigningPubKey"
+              "CheckSigningKeys"
             ]
           },
           {
@@ -790,7 +790,7 @@
           {
             "path": "src/libxrpl/tx/Transactor.cpp",
             "symbols": [
-              "preflightCheckSigningKey",
+              "preflightCheckSigningKeys",
               "Transactor::preflight2",
               "Transactor::checkSign"
             ]
@@ -1279,8 +1279,12 @@
         "supported": "no",
         "support_condition": null
       },
-      "oracle": null,
-      "status": "go_only"
+      "oracle": {
+        "name": "ConfidentialMPTKeyRotation",
+        "kind": "feature",
+        "supported": "no"
+      },
+      "status": "matched"
     },
     {
       "name": "ConfidentialTransfer",
@@ -1305,8 +1309,12 @@
         "supported": "no",
         "support_condition": null
       },
-      "oracle": null,
-      "status": "go_only"
+      "oracle": {
+        "name": "Cosign",
+        "kind": "feature",
+        "supported": "no"
+      },
+      "status": "matched"
     },
     {
       "name": "Credentials",
@@ -1657,8 +1665,12 @@
         "supported": "no",
         "support_condition": null
       },
-      "oracle": null,
-      "status": "go_only"
+      "oracle": {
+        "name": "LendingProtocolV1_2",
+        "kind": "feature",
+        "supported": "no"
+      },
+      "status": "matched"
     },
     {
       "name": "MPTokensV1",
@@ -1889,8 +1901,12 @@
         "supported": "no",
         "support_condition": null
       },
-      "oracle": null,
-      "status": "go_only"
+      "oracle": {
+        "name": "SmartEscrow",
+        "kind": "feature",
+        "supported": "no"
+      },
+      "status": "matched"
     },
     {
       "name": "SortedDirectories",
@@ -2247,8 +2263,8 @@
       },
       "oracle": {
         "name": "fixAMMv1_1",
-        "kind": "fix",
-        "supported": "yes"
+        "kind": "retired",
+        "supported": null
       },
       "status": "matched"
     },
@@ -2395,8 +2411,12 @@
         "supported": "yes",
         "support_condition": null
       },
-      "oracle": null,
-      "status": "go_only"
+      "oracle": {
+        "name": "fixCleanup3_5_0",
+        "kind": "fix",
+        "supported": "yes"
+      },
+      "status": "matched"
     },
     {
       "name": "fixDirectoryLimit",
@@ -3036,14 +3056,14 @@
         "Preclaim": [
           {
             "path": "internal/tx/payment/payment.go",
-            "line": 362,
+            "line": 364,
             "symbol": "Payment.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/payment/payment.go",
-            "line": 520,
+            "line": 522,
             "symbol": "Payment.Apply"
           }
         ]
@@ -3176,11 +3196,11 @@
           "tests": [
             {
               "name": "TestValidConfidentialMPTokenReadError",
-              "line": 193
+              "line": 208
             },
             {
               "name": "TestValidConfidentialMPTokenStateRules",
-              "line": 87
+              "line": 102
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -3189,24 +3209,28 @@
           "path": "internal/tx/invariants/highrisk_test.go",
           "tests": [
             {
-              "name": "TestTransfersNotFrozen_AmendmentGate",
-              "line": 117
-            },
-            {
-              "name": "TestTransfersNotFrozen_GlobalFreeze",
+              "name": "TestFrozenAccountHoldingTwoIssuers",
               "line": 96
             },
             {
+              "name": "TestTransfersNotFrozen_AmendmentGate",
+              "line": 136
+            },
+            {
+              "name": "TestTransfersNotFrozen_GlobalFreeze",
+              "line": 115
+            },
+            {
               "name": "TestValidMPTIssuance_ReferenceHolding",
-              "line": 755
+              "line": 774
             },
             {
               "name": "TestValidMPTIssuance_UnexpectedChanges",
-              "line": 823
+              "line": 842
             },
             {
               "name": "TestValidMPTIssuance_VaultPseudoHoldingDeletion",
-              "line": 798
+              "line": 817
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -3272,11 +3296,29 @@
           "kind": "Go source reference; execution is tracked separately"
         },
         {
+          "path": "internal/tx/invariants/proposal_test.go",
+          "tests": [
+            {
+              "name": "TestValidTransactionProposalInvariantRejectsMismatchedEffects",
+              "line": 126
+            },
+            {
+              "name": "TestValidTransactionProposalInvariantRejectsOrphanedProposal",
+              "line": 157
+            },
+            {
+              "name": "TestValidTransactionProposalLifecycleInvariant",
+              "line": 108
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
           "path": "internal/tx/local_checks_test.go",
           "tests": [
             {
               "name": "TestTransactionLocalChecksBatchLimits",
-              "line": 235
+              "line": 256
             },
             {
               "name": "TestTransactionLocalChecksFailureReason",
@@ -3284,7 +3326,7 @@
             },
             {
               "name": "TestTransactionMapLocalChecksCountsPresentEmptyMemoFields",
-              "line": 229
+              "line": 250
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -3356,7 +3398,7 @@
           "tests": [
             {
               "name": "TestCalculateBaseFeeConfidentialMPT",
-              "line": 32
+              "line": 34
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -3366,11 +3408,11 @@
           "tests": [
             {
               "name": "TestValidateTemplateFieldsErrorPrecedence",
-              "line": 358
+              "line": 361
             },
             {
               "name": "TestValidateTemplateFieldsRejectsExplicitDefault",
-              "line": 306
+              "line": 309
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -3398,6 +3440,10 @@
           "style": "required"
         },
         {
+          "name": "DestinationTag",
+          "style": "optional"
+        },
+        {
           "name": "Amount",
           "style": "required"
         },
@@ -3414,7 +3460,11 @@
           "style": "optional"
         },
         {
-          "name": "DestinationTag",
+          "name": "Bytecode",
+          "style": "optional"
+        },
+        {
+          "name": "Data",
           "style": "optional"
         }
       ],
@@ -3464,42 +3514,42 @@
         "Validate": [
           {
             "path": "internal/tx/escrow/escrow_create.go",
-            "line": 63,
+            "line": 68,
             "symbol": "EscrowCreate.Validate"
           }
         ],
         "GetFlagsMask": [
           {
             "path": "internal/tx/escrow/escrow_create.go",
-            "line": 84,
+            "line": 89,
             "symbol": "EscrowCreate.GetFlagsMask"
           }
         ],
         "CheckExtraFeatures": [
           {
             "path": "internal/tx/escrow/escrow_create.go",
-            "line": 93,
+            "line": 98,
             "symbol": "EscrowCreate.CheckExtraFeatures"
           }
         ],
         "PreflightRules": [
           {
             "path": "internal/tx/escrow/escrow_create.go",
-            "line": 109,
+            "line": 114,
             "symbol": "EscrowCreate.PreflightRules"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/escrow/escrow_create.go",
-            "line": 169,
+            "line": 209,
             "symbol": "EscrowCreate.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/escrow/escrow_create.go",
-            "line": 278,
+            "line": 330,
             "symbol": "EscrowCreate.Apply"
           }
         ]
@@ -3559,19 +3609,29 @@
           "kind": "Go source reference; execution is tracked separately"
         },
         {
+          "path": "internal/tx/escrow/escrow_preflight_mpt_test.go",
+          "tests": [
+            {
+              "name": "TestEscrowCreatePreflightRejectsOverCapMPT",
+              "line": 22
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
           "path": "internal/tx/escrow/escrow_test.go",
           "tests": [
             {
               "name": "TestEscrowCreateFlatten",
-              "line": 498
+              "line": 513
             },
             {
               "name": "TestEscrowCreateValidation",
-              "line": 25
+              "line": 26
             },
             {
               "name": "TestEscrowTransactionTypes",
-              "line": 636
+              "line": 651
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -3623,6 +3683,10 @@
         {
           "name": "CredentialIDs",
           "style": "optional"
+        },
+        {
+          "name": "Gas",
+          "style": "optional"
         }
       ],
       "go_fields": [
@@ -3656,6 +3720,7 @@
         "CheckExtraFeatures",
         "GetFlagsMask",
         "Preclaim",
+        "PreflightRules",
         "PreflightSigValidated",
         "Validate"
       ],
@@ -3681,24 +3746,31 @@
             "symbol": "EscrowFinish.CheckExtraFeatures"
           }
         ],
+        "PreflightRules": [
+          {
+            "path": "internal/tx/escrow/escrow_finish.go",
+            "line": 104,
+            "symbol": "EscrowFinish.PreflightRules"
+          }
+        ],
         "PreflightSigValidated": [
           {
             "path": "internal/tx/escrow/escrow_finish.go",
-            "line": 112,
+            "line": 111,
             "symbol": "EscrowFinish.PreflightSigValidated"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/escrow/escrow_finish.go",
-            "line": 164,
+            "line": 186,
             "symbol": "EscrowFinish.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/escrow/escrow_finish.go",
-            "line": 207,
+            "line": 245,
             "symbol": "EscrowFinish.Apply"
           }
         ]
@@ -3708,6 +3780,7 @@
         "preflight": {
           "common": true,
           "typed": [
+            "PreflightRules",
             "CheckExtraFeatures",
             "PreflightSigValidated"
           ]
@@ -3762,19 +3835,19 @@
           "tests": [
             {
               "name": "TestEscrowFinishCalculateBaseFee",
-              "line": 393
+              "line": 404
             },
             {
               "name": "TestEscrowFinishFlatten",
-              "line": 564
+              "line": 579
             },
             {
               "name": "TestEscrowFinishValidation",
-              "line": 258
+              "line": 259
             },
             {
               "name": "TestEscrowTransactionTypes",
-              "line": 643
+              "line": 658
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -3794,7 +3867,7 @@
           "tests": [
             {
               "name": "TestValidMPTIssuance_EscrowFinishFeatureGate",
-              "line": 715
+              "line": 734
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -3905,6 +3978,7 @@
         "GetFlagsMask",
         "Preclaim",
         "PreflightRules",
+        "PreflightWithRules",
         "Validate"
       ],
       "method_locations": {
@@ -3915,31 +3989,38 @@
             "symbol": "AccountSet.Validate"
           }
         ],
+        "PreflightWithRules": [
+          {
+            "path": "internal/tx/account/account_set.go",
+            "line": 182,
+            "symbol": "AccountSet.PreflightWithRules"
+          }
+        ],
         "GetFlagsMask": [
           {
             "path": "internal/tx/account/account_set.go",
-            "line": 284,
+            "line": 298,
             "symbol": "AccountSet.GetFlagsMask"
           }
         ],
         "PreflightRules": [
           {
             "path": "internal/tx/account/account_set.go",
-            "line": 290,
+            "line": 304,
             "symbol": "AccountSet.PreflightRules"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/account/account_set.go",
-            "line": 344,
+            "line": 358,
             "symbol": "AccountSet.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/account/account_set.go",
-            "line": 389,
+            "line": 403,
             "symbol": "AccountSet.Apply"
           }
         ]
@@ -3949,7 +4030,8 @@
         "preflight": {
           "common": true,
           "typed": [
-            "PreflightRules"
+            "PreflightRules",
+            "PreflightWithRules"
           ]
         },
         "preclaim": "typed Preclaim",
@@ -4376,15 +4458,15 @@
           "tests": [
             {
               "name": "TestEscrowCancelFlatten",
-              "line": 614
+              "line": 629
             },
             {
               "name": "TestEscrowCancelValidation",
-              "line": 424
+              "line": 439
             },
             {
               "name": "TestEscrowTransactionTypes",
-              "line": 650
+              "line": 665
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -4616,35 +4698,35 @@
         "Validate": [
           {
             "path": "internal/tx/offer/offer_create_validate.go",
-            "line": 17,
+            "line": 16,
             "symbol": "OfferCreate.Validate"
           }
         ],
         "GetFlagsMask": [
           {
             "path": "internal/tx/offer/offer_create_validate.go",
-            "line": 128,
+            "line": 127,
             "symbol": "OfferCreate.GetFlagsMask"
           }
         ],
         "CheckExtraFeatures": [
           {
             "path": "internal/tx/offer/offer_create_validate.go",
-            "line": 139,
+            "line": 138,
             "symbol": "OfferCreate.CheckExtraFeatures"
           }
         ],
         "PreflightRules": [
           {
             "path": "internal/tx/offer/offer_create_validate.go",
-            "line": 152,
+            "line": 151,
             "symbol": "OfferCreate.PreflightRules"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/offer/offer_create_validate.go",
-            "line": 164,
+            "line": 163,
             "symbol": "OfferCreate.Preclaim"
           }
         ]
@@ -4718,15 +4800,15 @@
           "tests": [
             {
               "name": "TestValidPermissionedDEX_DomainExistence",
-              "line": 940
+              "line": 959
             },
             {
               "name": "TestValidPermissionedDEX_PresentZeroDomain",
-              "line": 986
+              "line": 1005
             },
             {
               "name": "TestValidPermissionedDEX_WrongDomain",
-              "line": 963
+              "line": 982
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -4750,7 +4832,7 @@
           "tests": [
             {
               "name": "TestParseError_HardFails",
-              "line": 379
+              "line": 412
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -5160,6 +5242,16 @@
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/local_checks_test.go",
+          "tests": [
+            {
+              "name": "TestTransactionMapLocalChecksArrayErrorOrder",
+              "line": 236
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
         }
       ]
     },
@@ -5233,6 +5325,7 @@
       "methods": [
         "Apply",
         "GetFlagsMask",
+        "PreflightWithRules",
         "Validate"
       ],
       "method_locations": {
@@ -5243,17 +5336,24 @@
             "symbol": "PaymentChannelCreate.Validate"
           }
         ],
+        "PreflightWithRules": [
+          {
+            "path": "internal/tx/paychan/payment_channel_create.go",
+            "line": 68,
+            "symbol": "PaymentChannelCreate.PreflightWithRules"
+          }
+        ],
         "GetFlagsMask": [
           {
             "path": "internal/tx/paychan/payment_channel_create.go",
-            "line": 120,
+            "line": 124,
             "symbol": "PaymentChannelCreate.GetFlagsMask"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/paychan/payment_channel_create.go",
-            "line": 125,
+            "line": 129,
             "symbol": "PaymentChannelCreate.Apply"
           }
         ]
@@ -5262,7 +5362,9 @@
         "validate": "typed Validate method",
         "preflight": {
           "common": true,
-          "typed": []
+          "typed": [
+            "PreflightWithRules"
+          ]
         },
         "preclaim": "engine common checks only",
         "apply": "Appliable.Apply",
@@ -5550,6 +5652,7 @@
         "Apply",
         "CheckExtraFeatures",
         "GetFlagsMask",
+        "Preclaim",
         "PreflightWithRules",
         "Validate"
       ],
@@ -5557,35 +5660,42 @@
         "Validate": [
           {
             "path": "internal/tx/paychan/payment_channel_claim.go",
-            "line": 52,
+            "line": 53,
             "symbol": "PaymentChannelClaim.Validate"
           }
         ],
         "PreflightWithRules": [
           {
             "path": "internal/tx/paychan/payment_channel_claim.go",
-            "line": 56,
+            "line": 57,
             "symbol": "PaymentChannelClaim.PreflightWithRules"
           }
         ],
         "GetFlagsMask": [
           {
             "path": "internal/tx/paychan/payment_channel_claim.go",
-            "line": 167,
+            "line": 171,
             "symbol": "PaymentChannelClaim.GetFlagsMask"
           }
         ],
         "CheckExtraFeatures": [
           {
             "path": "internal/tx/paychan/payment_channel_claim.go",
-            "line": 176,
+            "line": 180,
             "symbol": "PaymentChannelClaim.CheckExtraFeatures"
+          }
+        ],
+        "Preclaim": [
+          {
+            "path": "internal/tx/paychan/payment_channel_claim.go",
+            "line": 211,
+            "symbol": "PaymentChannelClaim.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/paychan/payment_channel_claim.go",
-            "line": 207,
+            "line": 241,
             "symbol": "PaymentChannelClaim.Apply"
           }
         ]
@@ -5599,7 +5709,7 @@
             "CheckExtraFeatures"
           ]
         },
-        "preclaim": "engine common checks only",
+        "preclaim": "typed Preclaim",
         "apply": "Appliable.Apply",
         "invariants": "outer invariant seam"
       },
@@ -6316,7 +6426,7 @@
           "tests": [
             {
               "name": "TestSponsoredTargetOwnershipMatrix",
-              "line": 239
+              "line": 257
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -6564,42 +6674,42 @@
         "RequiredAmendments": [
           {
             "path": "internal/tx/account/account_delete.go",
-            "line": 30,
+            "line": 31,
             "symbol": "AccountDelete.RequiredAmendments"
           }
         ],
         "GetFlagsMask": [
           {
             "path": "internal/tx/account/account_delete.go",
-            "line": 37,
+            "line": 38,
             "symbol": "AccountDelete.GetFlagsMask"
           }
         ],
         "CheckExtraFeatures": [
           {
             "path": "internal/tx/account/account_delete.go",
-            "line": 50,
+            "line": 51,
             "symbol": "AccountDelete.CheckExtraFeatures"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/account/account_delete.go",
-            "line": 57,
+            "line": 58,
             "symbol": "AccountDelete.Validate"
           }
         ],
         "PreflightWithRules": [
           {
             "path": "internal/tx/account/account_delete.go",
-            "line": 61,
+            "line": 62,
             "symbol": "AccountDelete.PreflightWithRules"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/account/account_delete.go",
-            "line": 91,
+            "line": 92,
             "symbol": "AccountDelete.Apply"
           }
         ]
@@ -7235,42 +7345,42 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/nftoken/nftoken_accept_offer.go",
-            "line": 43,
+            "line": 44,
             "symbol": "NFTokenAcceptOffer.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/nftoken/nftoken_accept_offer.go",
-            "line": 48,
+            "line": 49,
             "symbol": "NFTokenAcceptOffer.Validate"
           }
         ],
         "PreflightRules": [
           {
             "path": "internal/tx/nftoken/nftoken_accept_offer.go",
-            "line": 85,
+            "line": 86,
             "symbol": "NFTokenAcceptOffer.PreflightRules"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/nftoken/nftoken_accept_offer.go",
-            "line": 106,
+            "line": 107,
             "symbol": "NFTokenAcceptOffer.RequiredAmendments"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/nftoken/nftoken_accept_offer.go",
-            "line": 112,
+            "line": 114,
             "symbol": "NFTokenAcceptOffer.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/nftoken/nftoken_accept_offer.go",
-            "line": 161,
+            "line": 496,
             "symbol": "NFTokenAcceptOffer.Apply"
           }
         ]
@@ -7463,11 +7573,11 @@
           "tests": [
             {
               "name": "TestValidClawback_ChangesOnFailure",
-              "line": 326
+              "line": 345
             },
             {
               "name": "TestValidClawback_TooManyEntries",
-              "line": 287
+              "line": 306
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -7793,7 +7903,7 @@
           "tests": [
             {
               "name": "TestValidAMM_CreateRequiresExactLPTokenBalance",
-              "line": 261
+              "line": 331
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -8150,7 +8260,7 @@
           "tests": [
             {
               "name": "TestValidConfidentialMPTokenPublicBalanceErase",
-              "line": 216
+              "line": 231
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -8160,11 +8270,11 @@
           "tests": [
             {
               "name": "TestValidAMM_LastWithdrawDeletionBeforeCleanup",
-              "line": 254
+              "line": 273
             },
             {
               "name": "TestValidMPTIssuance_DeletedMPTokenBalance",
-              "line": 560
+              "line": 579
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -8308,15 +8418,15 @@
           "tests": [
             {
               "name": "TestValidAMM_VoteDetectsMPTPoolChange",
-              "line": 217
+              "line": 236
             },
             {
               "name": "TestValidAMM_VoteMustNotChangePool",
-              "line": 147
+              "line": 166
             },
             {
               "name": "TestValidAMM_VoteRejectsLPTokenIssueChange",
-              "line": 181
+              "line": 200
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -8399,49 +8509,49 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/amm/amm_bid.go",
-            "line": 47,
+            "line": 51,
             "symbol": "AMMBid.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/amm/amm_bid.go",
-            "line": 51,
+            "line": 55,
             "symbol": "AMMBid.Validate"
           }
         ],
         "PreflightRules": [
           {
             "path": "internal/tx/amm/amm_bid.go",
-            "line": 92,
+            "line": 96,
             "symbol": "AMMBid.PreflightRules"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/amm/amm_bid.go",
-            "line": 111,
+            "line": 115,
             "symbol": "AMMBid.RequiredAmendments"
           }
         ],
         "CheckExtraFeatures": [
           {
             "path": "internal/tx/amm/amm_bid.go",
-            "line": 116,
+            "line": 120,
             "symbol": "AMMBid.CheckExtraFeatures"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/amm/amm_bid.go",
-            "line": 123,
+            "line": 127,
             "symbol": "AMMBid.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/amm/amm_bid.go",
-            "line": 180,
+            "line": 190,
             "symbol": "AMMBid.Apply"
           }
         ]
@@ -8476,6 +8586,16 @@
             {
               "name": "TestDelegateSet_EveryRegisteredTypeHasDelegationDecision",
               "line": 55
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/predicate_residuals_test.go",
+          "tests": [
+            {
+              "name": "TestAMMBidFloorAfterSupplyCheck",
+              "line": 308
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -8611,11 +8731,11 @@
           "tests": [
             {
               "name": "TestValidAMM_DeleteMustRemoveObject",
-              "line": 227
+              "line": 246
             },
             {
               "name": "TestValidMPTIssuance_AMMPrivileges",
-              "line": 642
+              "line": 661
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -9354,6 +9474,7 @@
         "Apply",
         "GetFlagsMask",
         "Preclaim",
+        "PreflightWithRules",
         "RequiredAmendments",
         "Validate"
       ],
@@ -9386,10 +9507,17 @@
             "symbol": "XChainAddClaimAttestation.Validate"
           }
         ],
+        "PreflightWithRules": [
+          {
+            "path": "internal/tx/xchain/xchain.go",
+            "line": 450,
+            "symbol": "XChainAddClaimAttestation.PreflightWithRules"
+          }
+        ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/xchain/xchain.go",
-            "line": 481,
+            "line": 485,
             "symbol": "XChainAddClaimAttestation.RequiredAmendments"
           }
         ]
@@ -9398,7 +9526,9 @@
         "validate": "typed Validate method",
         "preflight": {
           "common": true,
-          "typed": []
+          "typed": [
+            "PreflightWithRules"
+          ]
         },
         "preclaim": "typed Preclaim",
         "apply": "Appliable.Apply",
@@ -9563,6 +9693,7 @@
         "Apply",
         "GetFlagsMask",
         "Preclaim",
+        "PreflightWithRules",
         "RequiredAmendments",
         "Validate"
       ],
@@ -9584,21 +9715,28 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/xchain/xchain.go",
-            "line": 538,
+            "line": 542,
             "symbol": "XChainAddAccountCreateAttestation.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/xchain/xchain.go",
-            "line": 542,
+            "line": 546,
             "symbol": "XChainAddAccountCreateAttestation.Validate"
+          }
+        ],
+        "PreflightWithRules": [
+          {
+            "path": "internal/tx/xchain/xchain.go",
+            "line": 550,
+            "symbol": "XChainAddAccountCreateAttestation.PreflightWithRules"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/xchain/xchain.go",
-            "line": 565,
+            "line": 573,
             "symbol": "XChainAddAccountCreateAttestation.RequiredAmendments"
           }
         ]
@@ -9607,7 +9745,9 @@
         "validate": "typed Validate method",
         "preflight": {
           "common": true,
-          "typed": []
+          "typed": [
+            "PreflightWithRules"
+          ]
         },
         "preclaim": "typed Preclaim",
         "apply": "Appliable.Apply",
@@ -10439,42 +10579,42 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/ledgerstatefix/ledger_state_fix.go",
-            "line": 89,
+            "line": 87,
             "symbol": "LedgerStateFix.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/ledgerstatefix/ledger_state_fix.go",
-            "line": 94,
+            "line": 92,
             "symbol": "LedgerStateFix.Validate"
           }
         ],
         "PreflightRules": [
           {
             "path": "internal/tx/ledgerstatefix/ledger_state_fix.go",
-            "line": 124,
+            "line": 122,
             "symbol": "LedgerStateFix.PreflightRules"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/ledgerstatefix/ledger_state_fix.go",
-            "line": 155,
+            "line": 158,
             "symbol": "LedgerStateFix.RequiredAmendments"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/ledgerstatefix/ledger_state_fix.go",
-            "line": 166,
+            "line": 162,
             "symbol": "LedgerStateFix.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/ledgerstatefix/ledger_state_fix.go",
-            "line": 182,
+            "line": 195,
             "symbol": "LedgerStateFix.Apply"
           }
         ]
@@ -10517,7 +10657,7 @@
           "tests": [
             {
               "name": "TestLedgerStateFixConstructors",
-              "line": 135
+              "line": 137
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -10609,28 +10749,28 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/mpt/mptoken_issuance_create.go",
-            "line": 107,
+            "line": 99,
             "symbol": "MPTokenIssuanceCreate.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/mpt/mptoken_issuance_create.go",
-            "line": 112,
+            "line": 104,
             "symbol": "MPTokenIssuanceCreate.Validate"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/mpt/mptoken_issuance_create.go",
-            "line": 182,
+            "line": 174,
             "symbol": "MPTokenIssuanceCreate.RequiredAmendments"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/mpt/mptoken_issuance_create.go",
-            "line": 202,
+            "line": 194,
             "symbol": "MPTokenIssuanceCreate.Apply"
           }
         ]
@@ -10681,11 +10821,11 @@
           "tests": [
             {
               "name": "TestValidMPTIssuance_CreateAndDestroy",
-              "line": 463
+              "line": 482
             },
             {
               "name": "TestValidMPTIssuance_ReferenceHolding",
-              "line": 733
+              "line": 752
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -10823,7 +10963,7 @@
           "tests": [
             {
               "name": "TestValidMPTIssuance_CreateAndDestroy",
-              "line": 473
+              "line": 492
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -10941,42 +11081,42 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/mpt/mptoken_issuance_set.go",
-            "line": 95,
+            "line": 73,
             "symbol": "MPTokenIssuanceSet.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/mpt/mptoken_issuance_set.go",
-            "line": 100,
+            "line": 78,
             "symbol": "MPTokenIssuanceSet.Validate"
           }
         ],
         "PreflightRules": [
           {
             "path": "internal/tx/mpt/mptoken_issuance_set.go",
-            "line": 135,
+            "line": 113,
             "symbol": "MPTokenIssuanceSet.PreflightRules"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/mpt/mptoken_issuance_set.go",
-            "line": 234,
+            "line": 212,
             "symbol": "MPTokenIssuanceSet.RequiredAmendments"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/mpt/mptoken_issuance_set.go",
-            "line": 251,
+            "line": 229,
             "symbol": "MPTokenIssuanceSet.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/mpt/mptoken_issuance_set.go",
-            "line": 344,
+            "line": 347,
             "symbol": "MPTokenIssuanceSet.Apply"
           }
         ]
@@ -11175,15 +11315,15 @@
           "tests": [
             {
               "name": "TestValidConfidentialMPTokenChecksDeleteFinalImage",
-              "line": 180
+              "line": 195
             },
             {
               "name": "TestValidConfidentialMPTokenDeletionGuard",
-              "line": 125
+              "line": 140
             },
             {
               "name": "TestValidConfidentialMPTokenDeletionGuardIsOrderIndependent",
-              "line": 157
+              "line": 172
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -11193,11 +11333,11 @@
           "tests": [
             {
               "name": "TestValidMPTIssuance_AuthorizeByActor",
-              "line": 573
+              "line": 592
             },
             {
               "name": "TestValidMPTIssuance_DeletedMPTokenBalance",
-              "line": 543
+              "line": 562
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -11207,7 +11347,7 @@
           "tests": [
             {
               "name": "TestMPTokenAuthorizeValidation",
-              "line": 457
+              "line": 455
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -11866,7 +12006,7 @@
           "tests": [
             {
               "name": "TestParseError_HardFails",
-              "line": 371
+              "line": 404
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -12300,28 +12440,28 @@
         "RequiredAmendments": [
           {
             "path": "internal/tx/vault/vault_create.go",
-            "line": 184,
+            "line": 200,
             "symbol": "VaultCreate.RequiredAmendments"
           }
         ],
         "CheckExtraFeatures": [
           {
             "path": "internal/tx/vault/vault_create.go",
-            "line": 231,
+            "line": 247,
             "symbol": "VaultCreate.CheckExtraFeatures"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/vault/vault_create.go",
-            "line": 242,
+            "line": 258,
             "symbol": "VaultCreate.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/vault/vault_create.go",
-            "line": 301,
+            "line": 323,
             "symbol": "VaultCreate.Apply"
           }
         ]
@@ -12385,7 +12525,7 @@
           "tests": [
             {
               "name": "TestValidMPTIssuance_ReferenceHolding",
-              "line": 742
+              "line": 761
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -12504,7 +12644,7 @@
         "Apply": [
           {
             "path": "internal/tx/vault/vault_set.go",
-            "line": 209,
+            "line": 221,
             "symbol": "VaultSet.Apply"
           }
         ]
@@ -12660,7 +12800,7 @@
         "Apply": [
           {
             "path": "internal/tx/vault/vault_delete.go",
-            "line": 143,
+            "line": 147,
             "symbol": "VaultDelete.Apply"
           }
         ]
@@ -12713,7 +12853,7 @@
           "tests": [
             {
               "name": "TestValidMPTIssuance_VaultPseudoHoldingDeletion",
-              "line": 809
+              "line": 828
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -12808,7 +12948,7 @@
         "Apply": [
           {
             "path": "internal/tx/vault/vault_deposit.go",
-            "line": 256,
+            "line": 267,
             "symbol": "VaultDeposit.Apply"
           }
         ]
@@ -12859,7 +12999,7 @@
           "tests": [
             {
               "name": "TestValidMPTIssuance_MayAuthorizePrivilege",
-              "line": 696
+              "line": 715
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -12994,7 +13134,7 @@
         "Apply": [
           {
             "path": "internal/tx/vault/vault_withdraw.go",
-            "line": 435,
+            "line": 445,
             "symbol": "VaultWithdraw.Apply"
           }
         ]
@@ -13141,7 +13281,7 @@
         "Apply": [
           {
             "path": "internal/tx/vault/vault_clawback.go",
-            "line": 239,
+            "line": 244,
             "symbol": "VaultClawback.Apply"
           }
         ]
@@ -13245,6 +13385,7 @@
         "Preclaim",
         "PreflightInnerTransactions",
         "PreflightSigValidated",
+        "PreflightSigValidatedWithFlags",
         "RequiredAmendments",
         "Validate",
         "ValidateBatchOuter"
@@ -13253,63 +13394,70 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 303,
+            "line": 302,
             "symbol": "Batch.GetFlagsMask"
           }
         ],
         "PreflightInnerTransactions": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 344,
+            "line": 347,
             "symbol": "Batch.PreflightInnerTransactions"
           }
         ],
         "ValidateBatchOuter": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 531,
+            "line": 551,
             "symbol": "Batch.ValidateBatchOuter"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 569,
+            "line": 589,
             "symbol": "Batch.Validate"
           }
         ],
         "PreflightSigValidated": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 580,
+            "line": 600,
             "symbol": "Batch.PreflightSigValidated"
+          }
+        ],
+        "PreflightSigValidatedWithFlags": [
+          {
+            "path": "internal/tx/batch/batch.go",
+            "line": 604,
+            "symbol": "Batch.PreflightSigValidatedWithFlags"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 728,
+            "line": 755,
             "symbol": "Batch.Preclaim"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 745,
+            "line": 772,
             "symbol": "Batch.RequiredAmendments"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 773,
+            "line": 800,
             "symbol": "Batch.Apply"
           }
         ],
         "ApplyInnerTransactions": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 779,
+            "line": 806,
             "symbol": "Batch.ApplyInnerTransactions"
           }
         ]
@@ -13319,7 +13467,9 @@
         "preflight": {
           "common": true,
           "typed": [
-            "PreflightSigValidated"
+            "PreflightSigValidated",
+            "PreflightSigValidatedWithFlags",
+            "PreflightInnerTransactions"
           ]
         },
         "preclaim": "typed Preclaim",
@@ -13342,7 +13492,7 @@
           "tests": [
             {
               "name": "TestBatchConstructors",
-              "line": 755
+              "line": 763
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -13396,7 +13546,7 @@
           "tests": [
             {
               "name": "TestTransactionLocalChecksBatchLimits",
-              "line": 236
+              "line": 257
             },
             {
               "name": "TestTransactionMapLocalChecksBatchInnerType",
@@ -13404,7 +13554,7 @@
             },
             {
               "name": "TestTransactionMapLocalChecksBatchLimits",
-              "line": 319
+              "line": 340
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -13491,6 +13641,10 @@
         {
           "name": "CoverRateLiquidation",
           "style": "optional"
+        },
+        {
+          "name": "DomainID",
+          "style": "optional"
         }
       ],
       "go_fields": [
@@ -13553,14 +13707,14 @@
         "RequiredAmendments": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 97,
+            "line": 112,
             "symbol": "LoanBrokerSet.RequiredAmendments"
           }
         ],
         "CheckExtraFeatures": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 101,
+            "line": 116,
             "symbol": "LoanBrokerSet.CheckExtraFeatures"
           }
         ],
@@ -13574,7 +13728,7 @@
         "Apply": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 110,
+            "line": 130,
             "symbol": "LoanBrokerSet.Apply"
           }
         ]
@@ -13627,11 +13781,11 @@
           "tests": [
             {
               "name": "TestLoanBinaryRoundTripAndTemplate",
-              "line": 107
+              "line": 145
             },
             {
               "name": "TestLoanTxTypeAndAmendment",
-              "line": 45
+              "line": 83
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -13683,35 +13837,35 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 127,
+            "line": 145,
             "symbol": "LoanBrokerDelete.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 131,
+            "line": 149,
             "symbol": "LoanBrokerDelete.Validate"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 145,
+            "line": 163,
             "symbol": "LoanBrokerDelete.RequiredAmendments"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 228,
+            "line": 261,
             "symbol": "LoanBrokerDelete.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 295,
+            "line": 328,
             "symbol": "LoanBrokerDelete.Apply"
           }
         ]
@@ -13762,11 +13916,11 @@
           "tests": [
             {
               "name": "TestLoanBinaryRoundTripAndTemplate",
-              "line": 108
+              "line": 146
             },
             {
               "name": "TestLoanTxTypeAndAmendment",
-              "line": 46
+              "line": 84
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -13826,35 +13980,35 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 168,
+            "line": 186,
             "symbol": "LoanBrokerCoverDeposit.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 172,
+            "line": 190,
             "symbol": "LoanBrokerCoverDeposit.Validate"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 189,
+            "line": 207,
             "symbol": "LoanBrokerCoverDeposit.RequiredAmendments"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 390,
+            "line": 423,
             "symbol": "LoanBrokerCoverDeposit.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 450,
+            "line": 495,
             "symbol": "LoanBrokerCoverDeposit.Apply"
           }
         ]
@@ -13905,7 +14059,7 @@
           "tests": [
             {
               "name": "TestLoanTxTypeAndAmendment",
-              "line": 47
+              "line": 85
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -13991,49 +14145,49 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 215,
+            "line": 233,
             "symbol": "LoanBrokerCoverWithdraw.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 219,
+            "line": 237,
             "symbol": "LoanBrokerCoverWithdraw.Validate"
           }
         ],
         "PreflightWithRules": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 223,
+            "line": 241,
             "symbol": "LoanBrokerCoverWithdraw.PreflightWithRules"
           }
         ],
         "CheckExtraFeatures": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 253,
+            "line": 271,
             "symbol": "LoanBrokerCoverWithdraw.CheckExtraFeatures"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 261,
+            "line": 279,
             "symbol": "LoanBrokerCoverWithdraw.RequiredAmendments"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 483,
+            "line": 540,
             "symbol": "LoanBrokerCoverWithdraw.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 616,
+            "line": 684,
             "symbol": "LoanBrokerCoverWithdraw.Apply"
           }
         ]
@@ -14087,7 +14241,7 @@
           "tests": [
             {
               "name": "TestLoanTxTypeAndAmendment",
-              "line": 48
+              "line": 86
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -14147,35 +14301,35 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 282,
+            "line": 300,
             "symbol": "LoanBrokerCoverClawback.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 286,
+            "line": 304,
             "symbol": "LoanBrokerCoverClawback.Validate"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 317,
+            "line": 335,
             "symbol": "LoanBrokerCoverClawback.RequiredAmendments"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 728,
+            "line": 808,
             "symbol": "LoanBrokerCoverClawback.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/lending/loan_broker_apply.go",
-            "line": 818,
+            "line": 900,
             "symbol": "LoanBrokerCoverClawback.Apply"
           }
         ]
@@ -14226,7 +14380,7 @@
           "tests": [
             {
               "name": "TestLoanTxTypeAndAmendment",
-              "line": 49
+              "line": 87
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -14407,28 +14561,28 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 356,
+            "line": 374,
             "symbol": "LoanSet.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 360,
+            "line": 378,
             "symbol": "LoanSet.Validate"
           }
         ],
         "PreflightWithFlags": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 364,
+            "line": 382,
             "symbol": "LoanSet.PreflightWithFlags"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 439,
+            "line": 463,
             "symbol": "LoanSet.RequiredAmendments"
           }
         ],
@@ -14442,7 +14596,7 @@
         "Apply": [
           {
             "path": "internal/tx/lending/loan_set_apply.go",
-            "line": 190,
+            "line": 194,
             "symbol": "LoanSet.Apply"
           }
         ]
@@ -14505,11 +14659,11 @@
           "tests": [
             {
               "name": "TestLoanBinaryRoundTripAndTemplate",
-              "line": 110
+              "line": 148
             },
             {
               "name": "TestLoanTxTypeAndAmendment",
-              "line": 50
+              "line": 88
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -14561,35 +14715,35 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 460,
+            "line": 484,
             "symbol": "LoanDelete.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 464,
+            "line": 488,
             "symbol": "LoanDelete.Validate"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 478,
+            "line": 502,
             "symbol": "LoanDelete.RequiredAmendments"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/lending/loan_apply.go",
-            "line": 87,
+            "line": 90,
             "symbol": "LoanDelete.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/lending/loan_apply.go",
-            "line": 116,
+            "line": 119,
             "symbol": "LoanDelete.Apply"
           }
         ]
@@ -14640,11 +14794,11 @@
           "tests": [
             {
               "name": "TestLoanBinaryRoundTripAndTemplate",
-              "line": 109
+              "line": 147
             },
             {
               "name": "TestLoanTxTypeAndAmendment",
-              "line": 51
+              "line": 89
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -14696,35 +14850,35 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 500,
+            "line": 524,
             "symbol": "LoanManage.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 504,
+            "line": 528,
             "symbol": "LoanManage.Validate"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 521,
+            "line": 545,
             "symbol": "LoanManage.RequiredAmendments"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/lending/loan_apply.go",
-            "line": 173,
+            "line": 176,
             "symbol": "LoanManage.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/lending/loan_apply.go",
-            "line": 222,
+            "line": 225,
             "symbol": "LoanManage.Apply"
           }
         ]
@@ -14789,7 +14943,7 @@
           "tests": [
             {
               "name": "TestLoanTxTypeAndAmendment",
-              "line": 52
+              "line": 90
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -14849,21 +15003,21 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 545,
+            "line": 569,
             "symbol": "LoanPay.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 549,
+            "line": 573,
             "symbol": "LoanPay.Validate"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/lending/lending.go",
-            "line": 569,
+            "line": 593,
             "symbol": "LoanPay.RequiredAmendments"
           }
         ],
@@ -14928,7 +15082,7 @@
           "tests": [
             {
               "name": "TestLoanTxTypeAndAmendment",
-              "line": 53
+              "line": 91
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -15062,7 +15216,7 @@
         "Apply": [
           {
             "path": "internal/tx/mpt/confidential_convert.go",
-            "line": 78,
+            "line": 81,
             "symbol": "ConfidentialMPTConvert.Apply"
           }
         ]
@@ -15153,7 +15307,7 @@
           "tests": [
             {
               "name": "TestValidConfidentialMPTokenConservation",
-              "line": 61
+              "line": 62
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -15362,7 +15516,7 @@
           "tests": [
             {
               "name": "TestValidConfidentialMPTokenStateRules",
-              "line": 104
+              "line": 119
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -15546,7 +15700,7 @@
         "Apply": [
           {
             "path": "internal/tx/mpt/confidential_convert_back.go",
-            "line": 82,
+            "line": 85,
             "symbol": "ConfidentialMPTConvertBack.Apply"
           }
         ]
@@ -15843,7 +15997,7 @@
         "Apply": [
           {
             "path": "internal/tx/mpt/confidential_send.go",
-            "line": 231,
+            "line": 234,
             "symbol": "ConfidentialMPTSend.Apply"
           }
         ]
@@ -15944,7 +16098,7 @@
             },
             {
               "name": "TestCalculateBaseFeeConfidentialMPTSigners",
-              "line": 98
+              "line": 100
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -16243,6 +16397,7 @@
         "GetFlagsMask",
         "Preclaim",
         "PreflightRules",
+        "PreflightWithFlags",
         "RequiredAmendments",
         "Validate"
       ],
@@ -16268,24 +16423,31 @@
             "symbol": "SponsorshipTransfer.Validate"
           }
         ],
+        "PreflightWithFlags": [
+          {
+            "path": "internal/tx/sponsor/sponsorship_transfer.go",
+            "line": 42,
+            "symbol": "SponsorshipTransfer.PreflightWithFlags"
+          }
+        ],
         "PreflightRules": [
           {
             "path": "internal/tx/sponsor/sponsorship_transfer.go",
-            "line": 77,
+            "line": 91,
             "symbol": "SponsorshipTransfer.PreflightRules"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/sponsor/sponsorship_transfer.go",
-            "line": 99,
+            "line": 113,
             "symbol": "SponsorshipTransfer.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/sponsor/sponsorship_transfer.go",
-            "line": 150,
+            "line": 164,
             "symbol": "SponsorshipTransfer.Apply"
           }
         ]
@@ -16295,7 +16457,8 @@
         "preflight": {
           "common": true,
           "typed": [
-            "PreflightRules"
+            "PreflightRules",
+            "PreflightWithFlags"
           ]
         },
         "preclaim": "typed Preclaim",
@@ -16516,6 +16679,606 @@
       ]
     },
     {
+      "name": "ConfidentialMPTMirrorUpdate",
+      "code": 92,
+      "oracle_tag": "ttCONFIDENTIAL_MPT_MIRROR_UPDATE",
+      "go_const": "TypeConfidentialMPTMirrorUpdate",
+      "go_type": "ConfidentialMPTMirrorUpdate",
+      "oracle_source": [
+        "src/libxrpl/tx/transactors/token/ConfidentialMPTMirrorUpdate.cpp"
+      ],
+      "go_source": [
+        "internal/tx/mpt/confidential_key_rotation.go",
+        "internal/tx/mpt/register.go"
+      ],
+      "oracle_amendments": [
+        "ConfidentialMPTKeyRotation"
+      ],
+      "go_required_amendment_references": [
+        "ConfidentialMPTKeyRotation",
+        "ConfidentialTransfer"
+      ],
+      "oracle_fields": [
+        {
+          "name": "MPTokenIssuanceID",
+          "style": "required"
+        },
+        {
+          "name": "Holder",
+          "style": "optional"
+        },
+        {
+          "name": "IssuerEncryptedAmount",
+          "style": "optional"
+        },
+        {
+          "name": "AuditorEncryptedAmount",
+          "style": "optional"
+        },
+        {
+          "name": "ZKProof",
+          "style": "required"
+        }
+      ],
+      "go_fields": [
+        {
+          "name": "MPTokenIssuanceID",
+          "style": "required"
+        },
+        {
+          "name": "Holder",
+          "style": "optional"
+        },
+        {
+          "name": "IssuerEncryptedAmount",
+          "style": "optional"
+        },
+        {
+          "name": "AuditorEncryptedAmount",
+          "style": "optional"
+        },
+        {
+          "name": "ZKProof",
+          "style": "required"
+        }
+      ],
+      "methods": [
+        "Apply",
+        "GetFlagsMask",
+        "Preclaim",
+        "RequiredAmendments",
+        "Validate"
+      ],
+      "method_locations": {
+        "RequiredAmendments": [
+          {
+            "path": "internal/tx/mpt/confidential_key_rotation.go",
+            "line": 34,
+            "symbol": "ConfidentialMPTMirrorUpdate.RequiredAmendments"
+          }
+        ],
+        "GetFlagsMask": [
+          {
+            "path": "internal/tx/mpt/confidential_key_rotation.go",
+            "line": 37,
+            "symbol": "ConfidentialMPTMirrorUpdate.GetFlagsMask"
+          }
+        ],
+        "Validate": [
+          {
+            "path": "internal/tx/mpt/confidential_key_rotation.go",
+            "line": 63,
+            "symbol": "ConfidentialMPTMirrorUpdate.Validate"
+          }
+        ],
+        "Preclaim": [
+          {
+            "path": "internal/tx/mpt/confidential_key_rotation.go",
+            "line": 197,
+            "symbol": "ConfidentialMPTMirrorUpdate.Preclaim"
+          }
+        ],
+        "Apply": [
+          {
+            "path": "internal/tx/mpt/confidential_key_rotation.go",
+            "line": 247,
+            "symbol": "ConfidentialMPTMirrorUpdate.Apply"
+          }
+        ]
+      },
+      "stages": {
+        "validate": "typed Validate method",
+        "preflight": {
+          "common": true,
+          "typed": []
+        },
+        "preclaim": "typed Preclaim",
+        "apply": "Appliable.Apply",
+        "invariants": "outer invariant seam"
+      },
+      "status": {
+        "oracle_registered": true,
+        "go_registered": true,
+        "go_supported": true,
+        "pseudo": false,
+        "legacy_conformance_excluded": false,
+        "legacy_conformance_exclusion_reason": null,
+        "executed_in_checked_in_corpus": false,
+        "oracle_comparison_executed": false
+      },
+      "test_references": [
+        {
+          "path": "internal/tx/delegate/registry_test.go",
+          "tests": [
+            {
+              "name": "TestDelegateSet_EveryRegisteredTypeHasDelegationDecision",
+              "line": 110
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/engine/confidential_fee_test.go",
+          "tests": [
+            {
+              "name": "TestCheckFeeConfidentialMPTMinimum",
+              "line": 21
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/sign/confidential_fee_test.go",
+          "tests": [
+            {
+              "name": "TestCalculateBaseFeeConfidentialMPT",
+              "line": 19
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        }
+      ]
+    },
+    {
+      "name": "ConfidentialMPTHolderKeyUpdate",
+      "code": 93,
+      "oracle_tag": "ttCONFIDENTIAL_MPT_HOLDER_KEY_UPDATE",
+      "go_const": "TypeConfidentialMPTHolderKeyUpdate",
+      "go_type": "ConfidentialMPTHolderKeyUpdate",
+      "oracle_source": [
+        "src/libxrpl/tx/transactors/token/ConfidentialMPTHolderKeyUpdate.cpp"
+      ],
+      "go_source": [
+        "internal/tx/mpt/confidential_key_rotation.go",
+        "internal/tx/mpt/register.go"
+      ],
+      "oracle_amendments": [
+        "ConfidentialMPTKeyRotation"
+      ],
+      "go_required_amendment_references": [
+        "ConfidentialMPTKeyRotation",
+        "ConfidentialTransfer"
+      ],
+      "oracle_fields": [
+        {
+          "name": "MPTokenIssuanceID",
+          "style": "required"
+        },
+        {
+          "name": "HolderEncryptionKey",
+          "style": "optional"
+        },
+        {
+          "name": "ConfidentialBalanceSpending",
+          "style": "optional"
+        },
+        {
+          "name": "ConfidentialBalanceInbox",
+          "style": "optional"
+        },
+        {
+          "name": "ZKProof",
+          "style": "optional"
+        }
+      ],
+      "go_fields": [
+        {
+          "name": "MPTokenIssuanceID",
+          "style": "required"
+        },
+        {
+          "name": "HolderEncryptionKey",
+          "style": "optional"
+        },
+        {
+          "name": "ConfidentialBalanceSpending",
+          "style": "optional"
+        },
+        {
+          "name": "ConfidentialBalanceInbox",
+          "style": "optional"
+        },
+        {
+          "name": "ZKProof",
+          "style": "optional"
+        }
+      ],
+      "methods": [
+        "Apply",
+        "GetFlagsMask",
+        "Preclaim",
+        "RequiredAmendments",
+        "Validate"
+      ],
+      "method_locations": {
+        "RequiredAmendments": [
+          {
+            "path": "internal/tx/mpt/confidential_key_rotation.go",
+            "line": 56,
+            "symbol": "ConfidentialMPTHolderKeyUpdate.RequiredAmendments"
+          }
+        ],
+        "GetFlagsMask": [
+          {
+            "path": "internal/tx/mpt/confidential_key_rotation.go",
+            "line": 59,
+            "symbol": "ConfidentialMPTHolderKeyUpdate.GetFlagsMask"
+          }
+        ],
+        "Validate": [
+          {
+            "path": "internal/tx/mpt/confidential_key_rotation.go",
+            "line": 108,
+            "symbol": "ConfidentialMPTHolderKeyUpdate.Validate"
+          }
+        ],
+        "Preclaim": [
+          {
+            "path": "internal/tx/mpt/confidential_key_rotation.go",
+            "line": 144,
+            "symbol": "ConfidentialMPTHolderKeyUpdate.Preclaim"
+          }
+        ],
+        "Apply": [
+          {
+            "path": "internal/tx/mpt/confidential_key_rotation.go",
+            "line": 180,
+            "symbol": "ConfidentialMPTHolderKeyUpdate.Apply"
+          }
+        ]
+      },
+      "stages": {
+        "validate": "typed Validate method",
+        "preflight": {
+          "common": true,
+          "typed": []
+        },
+        "preclaim": "typed Preclaim",
+        "apply": "Appliable.Apply",
+        "invariants": "outer invariant seam"
+      },
+      "status": {
+        "oracle_registered": true,
+        "go_registered": true,
+        "go_supported": true,
+        "pseudo": false,
+        "legacy_conformance_excluded": false,
+        "legacy_conformance_exclusion_reason": null,
+        "executed_in_checked_in_corpus": false,
+        "oracle_comparison_executed": false
+      },
+      "test_references": [
+        {
+          "path": "internal/tx/delegate/registry_test.go",
+          "tests": [
+            {
+              "name": "TestDelegateSet_EveryRegisteredTypeHasDelegationDecision",
+              "line": 111
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/engine/confidential_fee_test.go",
+          "tests": [
+            {
+              "name": "TestCheckFeeConfidentialMPTMinimum",
+              "line": 22
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/mpt/confidential_key_rotation_test.go",
+          "tests": [
+            {
+              "name": "TestCancelConfidentialKeyRecovery",
+              "line": 69
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/sign/confidential_fee_test.go",
+          "tests": [
+            {
+              "name": "TestCalculateBaseFeeConfidentialMPT",
+              "line": 20
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        }
+      ]
+    },
+    {
+      "name": "TransactionProposalCancel",
+      "code": 94,
+      "oracle_tag": "ttTRANSACTION_PROPOSAL_CANCEL",
+      "go_const": "TypeTransactionProposalCancel",
+      "go_type": "TransactionProposalCancel",
+      "oracle_source": [
+        "src/libxrpl/tx/transactors/proposal/TransactionProposalCancel.cpp"
+      ],
+      "go_source": [
+        "internal/tx/proposal/proposal.go",
+        "internal/tx/proposal/register.go"
+      ],
+      "oracle_amendments": [
+        "Cosign"
+      ],
+      "go_required_amendment_references": [
+        "Cosign"
+      ],
+      "oracle_fields": [
+        {
+          "name": "ProposalID",
+          "style": "required"
+        }
+      ],
+      "go_fields": [
+        {
+          "name": "ProposalID",
+          "style": "required"
+        }
+      ],
+      "methods": [
+        "Apply",
+        "GetFlagsMask",
+        "Preclaim",
+        "RequiredAmendments",
+        "Validate"
+      ],
+      "method_locations": {
+        "RequiredAmendments": [
+          {
+            "path": "internal/tx/proposal/proposal.go",
+            "line": 217,
+            "symbol": "TransactionProposalCancel.RequiredAmendments"
+          }
+        ],
+        "GetFlagsMask": [
+          {
+            "path": "internal/tx/proposal/proposal.go",
+            "line": 221,
+            "symbol": "TransactionProposalCancel.GetFlagsMask"
+          }
+        ],
+        "Validate": [
+          {
+            "path": "internal/tx/proposal/proposal.go",
+            "line": 225,
+            "symbol": "TransactionProposalCancel.Validate"
+          }
+        ],
+        "Preclaim": [
+          {
+            "path": "internal/tx/proposal/proposal.go",
+            "line": 239,
+            "symbol": "TransactionProposalCancel.Preclaim"
+          }
+        ],
+        "Apply": [
+          {
+            "path": "internal/tx/proposal/proposal.go",
+            "line": 281,
+            "symbol": "TransactionProposalCancel.Apply"
+          }
+        ]
+      },
+      "stages": {
+        "validate": "typed Validate method",
+        "preflight": {
+          "common": true,
+          "typed": []
+        },
+        "preclaim": "typed Preclaim",
+        "apply": "Appliable.Apply",
+        "invariants": "outer invariant seam"
+      },
+      "status": {
+        "oracle_registered": true,
+        "go_registered": true,
+        "go_supported": true,
+        "pseudo": false,
+        "legacy_conformance_excluded": false,
+        "legacy_conformance_exclusion_reason": null,
+        "executed_in_checked_in_corpus": false,
+        "oracle_comparison_executed": false
+      },
+      "test_references": [
+        {
+          "path": "internal/tx/delegate/registry_test.go",
+          "tests": [
+            {
+              "name": "TestDelegateSet_EveryRegisteredTypeHasDelegationDecision",
+              "line": 105
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/proposal_test.go",
+          "tests": [
+            {
+              "name": "TestValidTransactionProposalInvariantRejectsMismatchedEffects",
+              "line": 135
+            },
+            {
+              "name": "TestValidTransactionProposalLifecycleInvariant",
+              "line": 99
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        }
+      ]
+    },
+    {
+      "name": "TransactionProposalCreate",
+      "code": 95,
+      "oracle_tag": "ttTRANSACTION_PROPOSAL_CREATE",
+      "go_const": "TypeTransactionProposalCreate",
+      "go_type": "TransactionProposalCreate",
+      "oracle_source": [
+        "src/libxrpl/tx/transactors/proposal/TransactionProposalCreate.cpp"
+      ],
+      "go_source": [
+        "internal/tx/proposal/proposal.go",
+        "internal/tx/proposal/register.go"
+      ],
+      "oracle_amendments": [
+        "Cosign"
+      ],
+      "go_required_amendment_references": [
+        "Cosign"
+      ],
+      "oracle_fields": [
+        {
+          "name": "ProposedTransaction",
+          "style": "required"
+        },
+        {
+          "name": "Expiration",
+          "style": "required"
+        }
+      ],
+      "go_fields": [
+        {
+          "name": "ProposedTransaction",
+          "style": "required"
+        },
+        {
+          "name": "Expiration",
+          "style": "required"
+        }
+      ],
+      "methods": [
+        "Apply",
+        "GetFlagsMask",
+        "Preclaim",
+        "PreflightProposed",
+        "RequiredAmendments",
+        "Validate"
+      ],
+      "method_locations": {
+        "RequiredAmendments": [
+          {
+            "path": "internal/tx/proposal/proposal.go",
+            "line": 32,
+            "symbol": "TransactionProposalCreate.RequiredAmendments"
+          }
+        ],
+        "GetFlagsMask": [
+          {
+            "path": "internal/tx/proposal/proposal.go",
+            "line": 36,
+            "symbol": "TransactionProposalCreate.GetFlagsMask"
+          }
+        ],
+        "Validate": [
+          {
+            "path": "internal/tx/proposal/proposal.go",
+            "line": 40,
+            "symbol": "TransactionProposalCreate.Validate"
+          }
+        ],
+        "PreflightProposed": [
+          {
+            "path": "internal/tx/proposal/proposal.go",
+            "line": 53,
+            "symbol": "TransactionProposalCreate.PreflightProposed"
+          }
+        ],
+        "Preclaim": [
+          {
+            "path": "internal/tx/proposal/proposal.go",
+            "line": 92,
+            "symbol": "TransactionProposalCreate.Preclaim"
+          }
+        ],
+        "Apply": [
+          {
+            "path": "internal/tx/proposal/proposal.go",
+            "line": 147,
+            "symbol": "TransactionProposalCreate.Apply"
+          }
+        ]
+      },
+      "stages": {
+        "validate": "typed Validate method",
+        "preflight": {
+          "common": true,
+          "typed": [
+            "PreflightProposed"
+          ]
+        },
+        "preclaim": "typed Preclaim",
+        "apply": "Appliable.Apply",
+        "invariants": "outer invariant seam"
+      },
+      "status": {
+        "oracle_registered": true,
+        "go_registered": true,
+        "go_supported": true,
+        "pseudo": false,
+        "legacy_conformance_excluded": false,
+        "legacy_conformance_exclusion_reason": null,
+        "executed_in_checked_in_corpus": false,
+        "oracle_comparison_executed": false
+      },
+      "test_references": [
+        {
+          "path": "internal/tx/delegate/registry_test.go",
+          "tests": [
+            {
+              "name": "TestDelegateSet_EveryRegisteredTypeHasDelegationDecision",
+              "line": 104
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/descriptor_test.go",
+          "tests": [
+            {
+              "name": "TestDescriptorReserveSponsorable",
+              "line": 88
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/proposal_test.go",
+          "tests": [
+            {
+              "name": "TestValidTransactionProposalLifecycleInvariant",
+              "line": 90
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        }
+      ]
+    },
+    {
       "name": "EnableAmendment",
       "code": 100,
       "oracle_tag": "ttAMENDMENT",
@@ -16558,14 +17321,14 @@
         "Validate": [
           {
             "path": "internal/tx/pseudo/enable_amendment.go",
-            "line": 44,
+            "line": 47,
             "symbol": "EnableAmendment.Validate"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/pseudo/enable_amendment.go",
-            "line": 62,
+            "line": 65,
             "symbol": "EnableAmendment.Apply"
           }
         ]
@@ -16620,7 +17383,7 @@
           "tests": [
             {
               "name": "TestDelegateSet_EveryRegisteredTypeHasDelegationDecision",
-              "line": 104
+              "line": 106
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -16640,7 +17403,7 @@
           "tests": [
             {
               "name": "TestCheckTemplate_PseudoTransactions",
-              "line": 250
+              "line": 253
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -16691,6 +17454,18 @@
         },
         {
           "name": "ReserveIncrementDrops",
+          "style": "optional"
+        },
+        {
+          "name": "GasLimit",
+          "style": "optional"
+        },
+        {
+          "name": "BytecodeSizeLimit",
+          "style": "optional"
+        },
+        {
+          "name": "GasPrice",
           "style": "optional"
         }
       ],
@@ -16749,21 +17524,21 @@
         "Validate": [
           {
             "path": "internal/tx/pseudo/setfee.go",
-            "line": 82,
+            "line": 81,
             "symbol": "SetFee.Validate"
           }
         ],
         "PreclaimPseudo": [
           {
             "path": "internal/tx/pseudo/setfee.go",
-            "line": 97,
+            "line": 96,
             "symbol": "SetFee.PreclaimPseudo"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/pseudo/setfee.go",
-            "line": 236,
+            "line": 253,
             "symbol": "SetFee.Apply"
           }
         ]
@@ -16804,7 +17579,7 @@
           "tests": [
             {
               "name": "TestDelegateSet_EveryRegisteredTypeHasDelegationDecision",
-              "line": 105
+              "line": 107
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -16824,7 +17599,7 @@
           "tests": [
             {
               "name": "TestCheckTemplate_PseudoTransactions",
-              "line": 262
+              "line": 265
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -16944,7 +17719,7 @@
           "tests": [
             {
               "name": "TestDelegateSet_EveryRegisteredTypeHasDelegationDecision",
-              "line": 106
+              "line": 108
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -16954,7 +17729,7 @@
           "tests": [
             {
               "name": "TestCheckTemplate_PseudoTransactions",
-              "line": 279
+              "line": 282
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -16966,14 +17741,14 @@
     "execution_semantics": "Rows are source/registry coverage. A row is executed only when a checked-in or explicitly supplied fixture record says so; named tests alone never set executed=true.",
     "checked_in_v4_corpus": {
       "corpus_role": "committed release corpus; source inventory only",
-      "manifest_path": "internal/testing/conformance/testdata/rippled-3.4.1-v4/manifest.json",
-      "manifest_sha256": "55ef9157dfcc40bf3abebe8ddda8aed6a333ccc7038177e7fabbe7f1c0f73b63",
-      "manifest_schema": 4,
+      "manifest_path": "internal/testing/conformance/testdata/rippled-3.5.0-v4/manifest.json",
+      "manifest_sha256": "2f28d8cc2f4cf71233ac80c40898cce5ae75828a575a9a7bcbf8579f36d79c93",
+      "manifest_schema": 5,
       "fixture_version": "v4",
-      "fixture_count": 118,
+      "fixture_count": 110,
       "family_counts": {
         "AccountSet": 29,
-        "Batch": 48,
+        "Batch": 40,
         "EscrowCancel": 1,
         "EscrowToken": 2,
         "LoanBrokerSet": 1,
@@ -16989,16 +17764,17 @@
         "app/StrictOracleRecorder"
       ],
       "amendment_profile_count": 16,
-      "oracle_binary_sha256": "6b5faf1e7711342e823c24a7a39968d9a0f6dafe1aafbcd3140592e56efd6339",
-      "recorder_commit": "cfaf47a857b04b97ca806133432c9ec1a3f1db39",
+      "oracle_binary_sha256": "1fcf03518bd096642c23fb2b4b13ba9d8fe3c2fa319e0b3f5de1f172c1be2a8b",
+      "recorder_commit": "7ecf8ac2b66058fb392a2c0747ba912c0b989fc4",
       "recorder_source_sha256": {
-        "scripts/oracle/record-v4.py": "402a7ab78165c88fe9f3b3b220f8cc06c3a08ad60f5fcc448b2d8e1e897f47fd",
+        "internal/testutil/rippled/pin.env": "c7f593a680c332ab57442d00d8521c05ae2625066a564101fc9efe09e07538e6",
+        "scripts/oracle/record-v4.py": "98cda0e2619f01f53aae335ef609e594bda2bcb8d2f80960c0a61f3a99d746f0",
         "scripts/oracle/record-v4.sh": "cd497a5b398e7e702695e166dd2bcafd1a96b6a2366bcbdd2eb0608957eed5e8",
-        "scripts/oracle/strict-corpus-config.json": "511d9308c2d03b3e84316146c4c1f14bd54c6959d87f196fcd008463652d665d",
-        "scripts/oracle/strict_recorder.cpp": "bed9c7a8181885208b10a74c080dc429595dba2409b82d9088b4e5fff096d19c"
+        "scripts/oracle/strict-corpus-config.json": "a61b7e1848772d59603eb164c0368cb0d18eb9ec95d8c69a4e271191a1581a38",
+        "scripts/oracle/strict_recorder.cpp": "59cbf437b0e7006102a9d53624af79226934b8f910fcaf589a15f9f074e37856"
       },
-      "recorder_source_archive": "scripts/oracle/recorded/cfaf47a857b04b97ca806133432c9ec1a3f1db39",
-      "config_identity": "511d9308c2d03b3e84316146c4c1f14bd54c6959d87f196fcd008463652d665d",
+      "recorder_source_archive": "scripts/oracle/recorded/7ecf8ac2b66058fb392a2c0747ba912c0b989fc4",
+      "config_identity": "a61b7e1848772d59603eb164c0368cb0d18eb9ec95d8c69a4e271191a1581a38",
       "fixture_observations": {
         "source": "raw fixture submit.engine_result and submit.engine_result_code",
         "submit_result_counts": {
@@ -17023,12 +17799,11 @@
           "telWRONG_NETWORK": 1,
           "temBAD_FEE": 2,
           "temINVALID_FLAG": 1,
-          "temMALFORMED": 4,
           "terNO_DELEGATE_PERMISSION": 1,
           "terPRE_SEQ": 2,
           "terPRE_TICKET": 1,
           "terQUEUED": 1,
-          "tesSUCCESS": 83
+          "tesSUCCESS": 79
         },
         "submit_result_code_counts": {
           "-180": 1,
@@ -17041,7 +17816,6 @@
           "-196": 1,
           "-276": 1,
           "-295": 2,
-          "-299": 4,
           "-384": 1,
           "-385": 1,
           "-386": 1,
@@ -17050,7 +17824,7 @@
           "-88": 1,
           "-89": 1,
           "-92": 2,
-          "0": 83,
+          "0": 79,
           "104": 1,
           "134": 4,
           "141": 1,
@@ -17060,11 +17834,11 @@
           "160": 2
         },
         "applied_counts": {
-          "false": 24,
-          "true": 94
+          "false": 20,
+          "true": 90
         },
         "queued_counts": {
-          "false": 117,
+          "false": 109,
           "true": 1
         }
       },
@@ -17076,7 +17850,7 @@
         "per_transaction_flags_written_here": false
       },
       "coverage_limits": [
-        "Bounded common-engine evidence: 118 signed cases across 16 amendment profiles and 12 submitted transaction families; it is not exhaustive transactor or whole-node parity.",
+        "Bounded common-engine evidence: 110 signed cases across 16 amendment profiles and 12 submitted transaction families; final-tag non-declared array-element admission is intentionally outside this open-ledger corpus because rippled rejects it during transaction construction before submit.result exists; it is not exhaustive transactor or whole-node parity.",
         "Fresh parents persist Amendments and start with an empty queue. Queue evidence includes default network thresholds, five-candidate fee ordering and eviction, and a three-close history with an authenticated empty warmup and exact post-close queue snapshots.",
         "Seed 2016 generates four signed XRP Payment samples only. The bounded Go soak permutes and replays recorded cases; it does not generate fresh oracle inputs at runtime.",
         "Invariant recovery includes malformed Escrow tecINVARIANT_FAILED fee-only recovery and malformed AccountRoot tefINVARIANT_FAILED persistent recovery; the fatal diagnostic is an intentional oracle row.",
@@ -17109,7 +17883,7 @@
       {
         "path": "codec/binarycodec/definitions/final_inventory_test.go",
         "test": "TestFinalDefinitionsMatchRippled",
-        "scope": "definitions registry against hash-pinned private v3.4.1 source; not engine execution"
+        "scope": "definitions registry against hash-pinned private v3.5.0 source; not engine execution"
       }
     ],
     "oracle_source_contracts": [

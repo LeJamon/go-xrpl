@@ -3,7 +3,7 @@
 # Conformance status
 
 The result of executing the committed conformance corpus
-`internal/testing/conformance/testdata/rippled-3.4.1-v4`,
+`internal/testing/conformance/testdata/rippled-3.5.0-v4`,
 produced by [`scripts/conformance-summary.sh`](https://github.com/LeJamon/go-xrpl/blob/main/scripts/conformance-summary.sh).
 The required CI conformance job executes the same corpus.
 
@@ -16,17 +16,17 @@ Regenerate with `just docs-gen`. `just docs-check` and the Docs workflow fail
 when this file differs from a fresh run.
 
 ```
-Oracle: XRPLF/xrpld-private 3.4.1 d147fccf54a500fce586522f28d6044c37fd8d29
-Manifest SHA-256: 55ef9157dfcc40bf3abebe8ddda8aed6a333ccc7038177e7fabbe7f1c0f73b63
+Oracle: XRPLF/xrpld-private 3.5.0 fc46e966d221aea0b78d9d3088c5c0be4151b79f
+Manifest SHA-256: 2f28d8cc2f4cf71233ac80c40898cce5ae75828a575a9a7bcbf8579f36d79c93
                                                discovered   executed     passed     failed    skipped   excluded
-Total                                                 118        118        118          0          0          0
+Total                                                 110        110        110          0          0          0
 
 Suites
-app/StrictOracleRecorder                              118        118        118          0          0          0
+app/StrictOracleRecorder                              110        110        110          0          0          0
 
 Families
 AccountSet                                             29         29         29          0          0          0
-Batch                                                  48         48         48          0          0          0
+Batch                                                  40         40         40          0          0          0
 EscrowCancel                                            1          1          1          0          0          0
 EscrowToken                                             2          2          2          0          0          0
 LoanBrokerSet                                           1          1          1          0          0          0
@@ -41,23 +41,23 @@ VaultCreate                                             4          4          4 
 Profiles
 c0-l0-b0-f0                                             1          1          1          0          0          0
 c0-l0-b0-f1                                             1          1          1          0          0          0
-c0-l0-b1-f0                                             6          6          6          0          0          0
-c0-l0-b1-f1                                            11         11         11          0          0          0
+c0-l0-b1-f0                                             5          5          5          0          0          0
+c0-l0-b1-f1                                            10         10         10          0          0          0
 c0-l1-b0-f0                                             1          1          1          0          0          0
 c0-l1-b0-f1                                             1          1          1          0          0          0
-c0-l1-b1-f0                                             6          6          6          0          0          0
-c0-l1-b1-f1                                            11         11         11          0          0          0
+c0-l1-b1-f0                                             5          5          5          0          0          0
+c0-l1-b1-f1                                            10         10         10          0          0          0
 c1-l0-b0-f0                                             1          1          1          0          0          0
 c1-l0-b0-f1                                             1          1          1          0          0          0
-c1-l0-b1-f0                                             6          6          6          0          0          0
-c1-l0-b1-f1                                            11         11         11          0          0          0
+c1-l0-b1-f0                                             5          5          5          0          0          0
+c1-l0-b1-f1                                            10         10         10          0          0          0
 c1-l1-b0-f0                                             1          1          1          0          0          0
 c1-l1-b0-f1                                             1          1          1          0          0          0
-c1-l1-b1-f0                                             6          6          6          0          0          0
-c1-l1-b1-f1                                            53         53         53          0          0          0
+c1-l1-b1-f0                                             5          5          5          0          0          0
+c1-l1-b1-f1                                            52         52         52          0          0          0
 
 Coverage limits:
-- Bounded common-engine evidence: 118 signed cases across 16 amendment profiles and 12 submitted transaction families; it is not exhaustive transactor or whole-node parity.
+- Bounded common-engine evidence: 110 signed cases across 16 amendment profiles and 12 submitted transaction families; final-tag non-declared array-element admission is intentionally outside this open-ledger corpus because rippled rejects it during transaction construction before submit.result exists; it is not exhaustive transactor or whole-node parity.
 - Fresh parents persist Amendments and start with an empty queue. Queue evidence includes default network thresholds, five-candidate fee ordering and eviction, and a three-close history with an authenticated empty warmup and exact post-close queue snapshots.
 - Seed 2016 generates four signed XRP Payment samples only. The bounded Go soak permutes and replays recorded cases; it does not generate fresh oracle inputs at runtime.
 - Invariant recovery includes malformed Escrow tecINVARIANT_FAILED fee-only recovery and malformed AccountRoot tefINVARIANT_FAILED persistent recovery; the fatal diagnostic is an intentional oracle row.

@@ -436,12 +436,20 @@ func (s *Service) buildBookOffer(
 	ownerFundsLimit := ownerFunds
 	if rate != tx.TransferRateParity && !ownerOwnsIssue && taker != getsIssuer {
 		offerRate = rate
-		ownerFundsLimit = ownerFunds.MulRatioWithNumberContext(
-			tx.TransferRateParity,
-			rate,
-			false,
-			numberContext,
-		)
+		if ownerFunds.IsMPT() {
+			ownerFundsLimit = ownerFunds.MulRatioWithNumberContext(
+				tx.TransferRateParity,
+				rate,
+				false,
+				numberContext,
+			)
+		} else {
+			ownerFundsLimit = ownerFunds.DivWithNumberContext(
+				tx.NewIssuedAmount(int64(rate), -9, "", ""),
+				numberContext,
+				false,
+			)
+		}
 	}
 
 	var takerGetsFunded tx.Amount
@@ -451,17 +459,7 @@ func (s *Service) buildBookOffer(
 		takerGetsFunded = ownerFundsLimit
 		bookOffer.TakerGetsFunded = amountToJSON(takerGetsFunded)
 
-		// rippled NetworkOPs.cpp:4587-4593:
-		//     saTakerPaysFunded = min(saTakerPays,
-		//         multiply(saTakerGetsFunded, saDirRate, saTakerPays.issue()))
-		// saDirRate is the directory-key-decoded quality; we use it
-		// directly so partially-funded amounts round identically to
-		// rippled rather than going via a freshly-computed takerGetsFunded
-		// /takerGets ratio.
-		fundedPays := multiplyByDirRate(takerGetsFunded, saDirRate, offer.TakerPays)
-		if fundedPays.Compare(offer.TakerPays) > 0 {
-			fundedPays = offer.TakerPays
-		}
+		fundedPays := cappedBookProduct(takerGetsFunded, saDirRate, offer.TakerPays)
 		bookOffer.TakerPaysFunded = amountToJSON(fundedPays)
 	}
 
@@ -473,16 +471,21 @@ func (s *Service) buildBookOffer(
 	// branches; surface a programming error if it isn't.
 	ownerPays := takerGetsFunded
 	if offerRate != tx.TransferRateParity {
-		scaled := takerGetsFunded.MulRatioWithNumberContext(
-			offerRate,
-			tx.TransferRateParity,
-			takerGetsFunded.IsMPT(),
-			numberContext,
-		)
-		if scaled.Compare(ownerFunds) > 0 {
-			ownerPays = ownerFunds
+		if takerGetsFunded.IsMPT() {
+			// MPT owner debits are charged upward, matching BookStep's
+			// transfer-fee rounding; IOU debits use Number nearest rounding.
+			ownerPays = takerGetsFunded.MulRatioWithNumberContext(
+				offerRate,
+				tx.TransferRateParity,
+				true,
+				numberContext,
+			)
 		} else {
-			ownerPays = scaled
+			rateAmount := tx.NewIssuedAmount(int64(offerRate), -9, "", "")
+			ownerPays = cappedBookProduct(takerGetsFunded, rateAmount, ownerFunds)
+		}
+		if ownerPays.Compare(ownerFunds) > 0 {
+			ownerPays = ownerFunds
 		}
 	}
 	remaining, subErr := ownerFunds.SubWithNumberContext(
@@ -710,32 +713,15 @@ func extractOfferProof(ctx context.Context, snap *shamap.SHAMap, key [32]byte) (
 	return out, nil
 }
 
-// multiplyByDirRate computes `multiply(getsFunded, saDirRate, takerPays.issue())`.
-// RPC execution uses Number arithmetic unconditionally; unlike transaction
-// execution, it has no ledger-rules scope that can select legacy arithmetic.
-func multiplyByDirRate(getsFunded, saDirRate, takerPays tx.Amount) tx.Amount {
-	product := amountAsXRPLNumber(saDirRate).Mul(amountAsXRPLNumber(getsFunded))
-	if takerPays.IsMPT() {
-		value := product.ToInt64WithMode(state.RoundToNearest)
-		return state.NewMPTAmountWithIssuanceID(value, amountIssuer(takerPays), takerPays.MPTIssuanceID())
+// A rounded directory rate can put the product outside the asset's range.
+// Compare as Numbers before converting to the funded amount.
+func cappedBookProduct(amount, rate, limit tx.Amount) tx.Amount {
+	ctx := tx.NumberContextForRules(nil)
+	product := ctx.FromAmount(rate, state.RoundToNearest).Mul(ctx.FromAmount(amount, state.RoundToNearest))
+	if product.Cmp(ctx.FromAmount(limit, state.RoundToNearest)) >= 0 {
+		return limit
 	}
-	if takerPays.IsNative() {
-		return tx.NewXRPAmount(product.ToInt64WithMode(state.RoundToNearest))
-	}
-	mantissa, exponent := product.NormalizeToRange(
-		uint64(state.MinMantissa), uint64(state.MaxMantissa),
-	)
-	return tx.NewIssuedAmount(mantissa, exponent, takerPays.Currency, takerPays.Issuer)
-}
-
-func amountAsXRPLNumber(amount tx.Amount) state.XRPLNumber {
-	if value, ok := amount.MPTRaw(); ok {
-		return newRPCNumber(value, 0)
-	}
-	if amount.IsNative() {
-		return newRPCNumber(amount.Drops(), 0)
-	}
-	return newRPCNumber(amount.Mantissa(), amount.Exponent())
+	return ctx.ToAmount(product, limit, state.RoundToNearest)
 }
 
 func newRPCNumber(mantissa int64, exponent int) state.XRPLNumber {

@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"reflect"
 	"runtime/debug"
-	"strings"
 	"sync"
 	"time"
 
@@ -58,9 +57,10 @@ type WebSocketServer struct {
 	urlSubscriptions    types.URLSubscriptionService
 	urlSubs             *urlSubscriptionRegistry
 	peerSourceHolder
-	resourceManager   *resource.Manager
-	pathFindRefreshMu sync.Mutex
-	pathFindRefresh   *pathFindRefreshManager
+	resourceManager    *resource.Manager
+	disabledPublicRPCs map[string]struct{}
+	pathFindRefreshMu  sync.Mutex
+	pathFindRefresh    *pathFindRefreshManager
 	// pingInterval is how often pingLoop sends a keepalive ping, selected at
 	// construction so tests and node composition can choose their cadence.
 	pingInterval time.Duration
@@ -89,6 +89,8 @@ type WebSocketServerOptions struct {
 	// registry returned by NewURLSubscriptionService transfers ownership to
 	// the server and is closed with it; other implementations remain caller-owned.
 	URLSubscriptions types.URLSubscriptionService
+	// DisabledPublicRPCs lists methods disabled for non-admin callers.
+	DisabledPublicRPCs []string
 }
 
 // websocketConnection owns the transport-specific state for one logical
@@ -101,6 +103,7 @@ type websocketConnection struct {
 	mutex              sync.RWMutex
 	pathFindSession    *PathFindSession // At most one active path_find session per connection
 	pathFindGeneration uint64
+	pathFindStopped    bool
 	pathFindRefresh    *pathFindRefreshManager
 	portCtx            *PortContext // per-port config for role determination
 	// user is the X-User header captured at upgrade time. Used by
@@ -108,7 +111,7 @@ type websocketConnection struct {
 	// came in through a secure_gateway peer.
 	user string
 	// forwardedFor is the originating client IP carried in the upgrade
-	// request's Forwarded / X-Forwarded-For / X-Real-IP header. Used by
+	// request's Forwarded / X-Forwarded-For header. Used by
 	// resolveWSClientIP when the upgrade socket peer is in the per-port
 	// SecureGatewayNets allowlist. Mirrors rippled's
 	// WSInfoSub::forwarded_for (ServerHandler.cpp:497-501, :580).
@@ -151,6 +154,7 @@ func NewWebSocketServer(options WebSocketServerOptions) *WebSocketServer {
 		timeout:             options.Timeout,
 		services:            options.Services,
 		resourceManager:     resourceManager,
+		disabledPublicRPCs:  makeDisabledPublicRPCSet(options.DisabledPublicRPCs),
 		pingInterval:        pingInterval,
 		ledgerInfoProvider:  options.LedgerInfoProvider,
 		closeDone:           make(chan struct{}),
@@ -200,12 +204,7 @@ func (ws *WebSocketServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		wsLog().Error("invalid WebSocket send queue limit", "err", err)
 		return
 	}
-	var fwd string
-	if f := forwardedForHeader(r); f != "" {
-		fwd = f
-	} else if xri := r.Header.Get("X-Real-IP"); xri != "" {
-		fwd = strings.TrimSpace(xri)
-	}
+	fwd := forwardedForHeader(r)
 	clientIP := resolveWSClientIP(remoteAddrIP(r.RemoteAddr), fwd, portCtx)
 	var resourceConsumer *resource.Consumer
 	handshakeRole := roleForRequest(remoteAddrIP(r.RemoteAddr), userHeader(r), nil, portCtx)

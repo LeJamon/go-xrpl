@@ -47,6 +47,10 @@ func (s *BookStep) getNextOfferSkipVisited(sb *PaymentSandbox, afView *PaymentSa
 		if !found {
 			return nil, [32]byte{}, nil
 		}
+		if cursor.rawTip == nil && s.ranked {
+			q := QualityFromKey(cursor.root)
+			cursor.rawTip = &q
+		}
 		if visited[offerKey] {
 			continue
 		}
@@ -625,6 +629,13 @@ func (s *BookStep) offerOwnerMayHoldIn(sb, afView *PaymentSandbox, owner [20]byt
 			}
 		}
 	}
+	if rules := sb.Rules(); rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_5_0) {
+		for _, issue := range [...]Issue{s.book.In, s.book.Out} {
+			if !issue.IsXRP() && !issue.IsMPT && mptutil.CheckLPTokenAuthorization(afView, owner, issue.Issuer, issue.Currency, s.parentCloseTime) != ter.TesSUCCESS {
+				return false, nil
+			}
+		}
+	}
 	return s.checkMPTDEX(sb, owner), nil
 }
 
@@ -879,4 +890,35 @@ func (s *BookStep) shouldRmSmallIncreasedQOffer(sb *PaymentSandbox, offer *state
 	effectiveQuality := QualityFromAmountsWithNumberContext(effectiveIn, effectiveOut, sb.NumberContext())
 	offerQuality := s.offerQuality(offer)
 	return effectiveQuality.WorseThan(offerQuality)
+}
+
+func (s *BookStep) removalDependsOnPriorPass(base, current *PaymentSandbox, key [32]byte) (bool, error) {
+	data, err := base.Read(keylet.Keylet{Key: key})
+	if err != nil || len(data) == 0 {
+		return false, err
+	}
+	offer, err := state.ParseLedgerOffer(data)
+	if err != nil || s.offerExpired(offer) {
+		return false, err
+	}
+	before, err := s.getOfferFundedAmount(base, offer)
+	if err != nil {
+		return false, err
+	}
+	after, err := s.getOfferFundedAmount(current, offer)
+	if err != nil || before.Compare(after) != 0 {
+		return true, err
+	}
+	owner, err := state.DecodeAccountID(offer.Account)
+	if err != nil {
+		return false, err
+	}
+	for _, issue := range [...]Issue{GetIssue(offer.TakerPays), GetIssue(offer.TakerGets)} {
+		if !issue.IsXRP() && !issue.IsMPT &&
+			mptutil.CheckLPTokenAuthorization(base, owner, issue.Issuer, issue.Currency, s.parentCloseTime) == ter.TesSUCCESS &&
+			mptutil.CheckLPTokenAuthorization(current, owner, issue.Issuer, issue.Currency, s.parentCloseTime) != ter.TesSUCCESS {
+			return true, nil
+		}
+	}
+	return false, nil
 }

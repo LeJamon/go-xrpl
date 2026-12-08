@@ -10,6 +10,7 @@ import (
 // LedgerCloseEvent represents a ledger close notification sent to subscribers
 // This matches the rippled ledgerClosed stream message format
 type LedgerCloseEvent struct {
+	types.SmartEscrowFields
 	Type                    string  `json:"type"`                        // Always "ledgerClosed"
 	FeeBase                 int32   `json:"fee_base"`                    // Transaction cost in fee units
 	FeeRef                  *uint64 `json:"fee_ref,omitempty"`           // Deprecated reference fee units, before XRPFees
@@ -68,6 +69,7 @@ type TransactionEvent struct {
 // This matches the rippled validationReceived stream message format
 // (NetworkOPs.cpp:2403-2511 pubValidation).
 type ValidationEvent struct {
+	types.SmartEscrowFields
 	Type                string   `json:"type"`                     // Always "validationReceived"
 	Amendments          []string `json:"amendments,omitempty"`     // Amendments this validator is voting for
 	BaseFee             any      `json:"base_fee,omitempty"`       // Unscaled transaction cost

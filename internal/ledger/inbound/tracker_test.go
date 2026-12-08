@@ -91,6 +91,9 @@ func trackerHistoryCounts(tr *Tracker) (terminal, failures int) {
 // bytes and rejects a mismatch (mirroring rippled's takeHeader), so tests
 // driving a real acquisition must request the header's true byte-level hash.
 func encodeHeader(h header.LedgerHeader) (data []byte, hash [32]byte) {
+	if h.CloseTimeResolution == 0 {
+		h.CloseTimeResolution = 30
+	}
 	data = header.AddRaw(h, false)
 	return data, sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), data)
 }

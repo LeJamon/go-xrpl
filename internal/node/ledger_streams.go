@@ -49,6 +49,7 @@ func (a *ledgerInfoAdapter) GetCurrentLedgerInfo() *types.LedgerSubscribeInfo {
 	xrpFeesEnabled := validatedLedger.Rules() != nil && validatedLedger.Rules().XRPFeesEnabled()
 
 	return &types.LedgerSubscribeInfo{
+		SmartEscrowFields:       types.LedgerSmartEscrowFields(validatedLedger.SmartEscrowFees()),
 		LedgerAvailable:         true,
 		LedgerIndex:             validatedLedger.Sequence(),
 		LedgerHash:              upperHex(hash[:]),
@@ -91,6 +92,7 @@ func buildLedgerCloseEvent(event *service.LedgerAcceptedEvent, serverInfo servic
 		validatedLedgers = serverInfo.CompleteLedgers
 	}
 	return &rpc.LedgerCloseEvent{
+		SmartEscrowFields:       types.LedgerSmartEscrowFields(event.Ledger.SmartEscrowFees()),
 		Type:                    "ledgerClosed",
 		LedgerIndex:             event.LedgerInfo.Sequence,
 		LedgerHash:              upperHex(event.LedgerInfo.Hash[:]),

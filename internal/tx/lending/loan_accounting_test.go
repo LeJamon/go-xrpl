@@ -20,6 +20,7 @@ func requireLoanNumberEqual(t *testing.T, got, want lmath.N, name string) {
 func TestLoanAccountingDeltasByVaultVersion(t *testing.T) {
 	legacy := &vault.VaultLending{AssetsMaximum: "1100"}
 	cash := &vault.VaultLending{LEVersion: vault.VaultVersionCashBasis, AssetsMaximum: "1000"}
+	fixed := &vault.VaultLending{LEVersion: vault.VaultVersionFixedPrecision, AssetsMaximum: "1000"}
 	principal := lmath.FromInt(1000)
 	interest := lmath.FromInt(100)
 
@@ -30,6 +31,10 @@ func TestLoanAccountingDeltasByVaultVersion(t *testing.T) {
 	cashOrigination := loanOriginationDeltas(cash, principal, interest)
 	requireLoanNumberEqual(t, cashOrigination.assetsTotal, lmath.Zero(), "cash origination assets delta")
 	requireLoanNumberEqual(t, cashOrigination.debtTotal, principal, "cash origination debt delta")
+
+	fixedOrigination := loanOriginationDeltas(fixed, principal, interest)
+	requireLoanNumberEqual(t, fixedOrigination.assetsTotal, lmath.Zero(), "fixed origination assets delta")
+	requireLoanNumberEqual(t, fixedOrigination.debtTotal, principal, "fixed origination debt delta")
 
 	parts := lmath.LoanPaymentParts{
 		PrincipalPaid: lmath.FromInt(50),
@@ -43,6 +48,10 @@ func TestLoanAccountingDeltasByVaultVersion(t *testing.T) {
 	cashPayment := loanPaymentDeltas(cash, parts)
 	requireLoanNumberEqual(t, cashPayment.assetsTotal, parts.InterestPaid, "cash payment assets delta")
 	requireLoanNumberEqual(t, cashPayment.debtTotal, parts.PrincipalPaid, "cash payment debt delta")
+
+	fixedPayment := loanPaymentDeltas(fixed, parts)
+	requireLoanNumberEqual(t, fixedPayment.assetsTotal, parts.InterestPaid, "fixed payment assets delta")
+	requireLoanNumberEqual(t, fixedPayment.debtTotal, parts.PrincipalPaid, "fixed payment debt delta")
 }
 
 func TestLoanOriginationMaximumUsesAccountingModel(t *testing.T) {

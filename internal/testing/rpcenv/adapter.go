@@ -169,6 +169,7 @@ func (a *ledgerAdapter) GetServerInfo() types.LedgerServerInfo {
 		info.ClosedLedgerSeq = closed.Sequence()
 		info.ClosedLedgerHash = closed.Hash()
 		info.SelectedLedgerFees = closed.Fees()
+		info.SelectedLedgerSmartEscrow = closed.SmartEscrowFees()
 		info.CompleteLedgers = a.completeLedgerRange(closed.Sequence())
 	}
 	if a.haveValidated() {

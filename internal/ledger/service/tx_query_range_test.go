@@ -45,8 +45,9 @@ func TestGetTransactionWithRangeRelationalFallback(t *testing.T) {
 	var ledgerHash relationaldb.Hash
 	ledgerHash[0] = 0xA5
 	if err := repositories.Ledger().SaveValidatedLedger(ctx, relationaldb.LedgerInfo{
-		Hash:     ledgerHash,
-		Sequence: 5,
+		CloseTimeRes: 30,
+		Hash:         ledgerHash,
+		Sequence:     5,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -198,8 +199,9 @@ func TestTransactionSearchReturnsUnvalidatedHistoryBeforeDatabase(t *testing.T) 
 	}
 	ledgerHash := relationaldb.Hash(historyLedger.Hash())
 	if err := repositories.Ledger().SaveValidatedLedger(ctx, relationaldb.LedgerInfo{
-		Hash:     ledgerHash,
-		Sequence: relationaldb.LedgerIndex(historyLedger.Sequence()),
+		CloseTimeRes: 30,
+		Hash:         ledgerHash,
+		Sequence:     relationaldb.LedgerIndex(historyLedger.Sequence()),
 	}); err != nil {
 		t.Fatal(err)
 	}

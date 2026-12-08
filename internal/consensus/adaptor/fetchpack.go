@@ -9,6 +9,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/LeJamon/go-xrpl/shamap"
 )
@@ -18,7 +19,8 @@ const (
 	// cache.
 	fetchPackCacheTargetSize = 65536
 	fetchPackCacheMaxBytes   = int64(message.MaxMessageSize)
-	fetchPackCacheMaxNode    = message.MaxMessageSize
+	fetchPackCacheMaxNode    = message.MaxFetchPackNodeBytes
+	maxByHashReplyObjects    = 16
 	// fetchPackCacheTTL bounds how long an inbound fetch-pack node lingers
 	// while the cache is within its target size.
 	fetchPackCacheTTL = 45 * time.Second
@@ -216,18 +218,6 @@ func (c *fetchPackCache) effectiveMaxAge(size int) time.Duration {
 	return max(age, time.Second)
 }
 
-// handleFetchPackReply consumes an inbound mtGET_OBJECTS reply carrying SHAMap
-// nodes — either an otFETCH_PACK bulk pack or the otSTATE_NODE/otTRANSACTION_NODE
-// nodes served for a by-hash acquisition escalation. It caches each verified
-// node by its hash, then gives every in-flight acquisition a chance to complete
-// locally from the cache via CheckLocal. A pack's leading ledger-header object
-// and any node that fails hash verification are dropped.
-//
-// The handler runs on the consensus router goroutine. Replies are ignored
-// unless an acquisition is in flight (an unsolicited pack can complete
-// nothing). The wire decoder already bounds a reply by message.MaxMessageSize,
-// so every object in a valid frame is processed. The sender's serving cap applies
-// only to locally built packs and must not truncate a legal inbound pack.
 func (c *catchupReplayCoordinator) handleFetchPackReply(msg *peermanagement.InboundMessage) {
 	if c.stoppedForShutdown() {
 		return
@@ -250,52 +240,109 @@ func (c *catchupReplayCoordinator) handleFetchPackReply(msg *peermanagement.Inbo
 		return
 	}
 
-	// With no acquisition in flight there is nothing a pack can complete, so
-	// drop it before any per-object hashing. The router is single-goroutine,
-	// so this snapshot stays valid for the completion pass below.
-	active := c.fetchTracker.Active()
-	if len(active) == 0 {
+	peer := uint64(msg.PeerID)
+	now := time.Now()
+	pack := gob.ObjType == message.ObjectTypeFetchPack
+	limit := maxByHashReplyObjects
+	if pack {
+		limit = fetchPackMaxObjects + fetchPackStateMaxNodes + fetchPackTxMaxNodes
+	}
+	replyBytes := len(msg.Payload) + message.HeaderSizeUncompressed
+	usedBytes := 0
+	defer func() {
+		if fee := resource.ReplyBytesFee(replyBytes - usedBytes); fee.Cost() > 0 {
+			msg.SelectPeerCharge(fee, "unused get object bytes")
+		}
+	}()
+	if len(gob.Objects) > limit {
+		msg.SelectPeerCharge(
+			peermanagement.OversizedGetObjectByHashFee(false, limit),
+			"get object reply count",
+		)
 		return
 	}
-
-	now := time.Now()
-	stored := 0
-	// Per-ledgerseq "late pack" short-circuit: skip caching nodes for a
-	// ledger we already hold. go-xrpl packs are single-ledger, but track
-	// per-object so a multi-seq pack is handled too.
-	var pLSeq uint32
-	pLDo := true
-	for i := range gob.Objects {
-		obj := &gob.Objects[i]
-		if len(obj.Hash) != 32 || len(obj.Data) == 0 {
+	answer := objectAwaited
+	var objectAnswers []objectAnswer
+	if pack {
+		answer = c.objectRequests.take(peer, gob.ObjType, gob.LedgerHash, now)
+		if answer != objectAwaited {
+			chargeObjectReply(msg, answer, len(gob.Objects))
+		}
+		if answer == objectUnrequested {
+			return
+		}
+	} else {
+		objectAnswers = c.objectRequests.takeObjects(peer, gob.ObjType, gob.Objects, now)
+	}
+	stored, unrequested := 0, 0
+	late := false
+	var seq uint32
+	storeLedger := false
+	for i, obj := range gob.Objects {
+		if len(obj.Hash) != 32 {
+			if !pack {
+				unrequested++
+			}
 			continue
 		}
-		if obj.LedgerSeq != 0 && obj.LedgerSeq != pLSeq {
-			pLSeq = obj.LedgerSeq
-			pLDo = !c.haveLedgerSeq(pLSeq)
+		if pack && obj.HasLedgerSeq() && obj.LedgerSeq != seq {
+			seq = obj.LedgerSeq
+			storeLedger = answer == objectAwaited && !c.haveLedgerSeq(seq)
 		}
-		if !pLDo {
+		if len(obj.Data) > fetchPackCacheMaxNode {
 			continue
 		}
-		// The leading ledger-header object is not a SHAMap node and is
-		// expected to fail verification; recognise it by its prefix and skip
-		// it without hashing or counting it against the sender.
-		if isLedgerHeaderObject(obj.Data) {
-			continue
+		if pack {
+			if seq == 0 {
+				continue
+			}
+			usedBytes += len(obj.Data)
+			if !storeLedger {
+				continue
+			}
+		} else {
+			status := objectAnswers[i]
+			if status == objectUnrequested {
+				unrequested++
+				continue
+			}
+			usedBytes += len(obj.Data)
+			if status == objectLate {
+				late = true
+				continue
+			}
 		}
-		var hash [32]byte
-		copy(hash[:], obj.Hash)
-		if !shamap.VerifyFetchPackNode(hash, obj.Data) {
+		hash := [32]byte(obj.Hash)
+		if isLedgerHeaderObject(obj.Data) || !shamap.VerifyFetchPackNode(hash, obj.Data) {
 			continue
 		}
 		if c.fetchPacks.add(hash, obj.Data, now) {
 			stored++
 		}
 	}
-	if stored == 0 {
+	if pack && seq == 0 {
+		msg.SelectPeerCharge(resource.FeeUselessData(), "fetch pack without ledger")
+	}
+	if late {
+		chargeObjectReply(msg, objectLate, 0)
+	} else if unrequested > 0 {
+		chargeObjectReply(msg, objectUnrequested, unrequested)
+	}
+	if stored > 0 {
+		c.tryCompleteFromFetchPack(c.fetchTracker.Active(), now)
+	}
+}
+
+func chargeObjectReply(msg *peermanagement.InboundMessage, status objectAnswer, objects int) {
+	fee := resource.FeeUselessData()
+	if status == objectLate {
+		msg.SelectPeerCharge(fee, "late get object reply")
 		return
 	}
-	c.tryCompleteFromFetchPack(active, now)
+	if dynamic := peermanagement.GetObjectByHashFee(objects, objects); dynamic.Cost() > fee.Cost() {
+		fee = dynamic
+	}
+	msg.SelectPeerCharge(fee, "unrequested get object reply")
 }
 
 func (r *Router) handleFetchPackReply(msg *peermanagement.InboundMessage) {
@@ -389,7 +436,7 @@ func (c *catchupReplayCoordinator) tryFetchPackEscalation(il *inbound.Ledger) bo
 	if err != nil {
 		return false
 	}
-	if err := c.acquisition.SendPriorityToPeer(peerID, frame); err != nil {
+	if err := c.objectRequests.send(peerID, req.ObjType, [][32]byte{childHash}, func() error { return c.acquisition.SendPriorityToPeer(peerID, frame) }); err != nil {
 		c.logger.Debug("fetch-pack request send failed",
 			"seq", il.Seq(), "err", err)
 		return false

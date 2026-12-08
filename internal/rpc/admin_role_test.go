@@ -36,8 +36,8 @@ func TestMethodDescriptorCatalogue(t *testing.T) {
 		roleCounts[descriptor.Role]++
 	}
 
-	assert.Equal(t, 25, roleCounts[types.RoleAdmin])
-	assert.Equal(t, 40, roleCounts[types.RoleGuest])
+	assert.Equal(t, 26, roleCounts[types.RoleAdmin])
+	assert.Equal(t, 39, roleCounts[types.RoleGuest])
 	assert.Equal(t, 10, roleCounts[types.RoleUser])
 
 	registry, err := handlers.BuildRegistry()

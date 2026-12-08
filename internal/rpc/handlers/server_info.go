@@ -556,8 +556,9 @@ func buildServerInfo(ctx *types.RpcContext, human bool) map[string]any {
 
 	if haveLedger {
 		age, ageOK := ledgerAge(ledgerCloseTime, now)
+		var ledger map[string]any
 		if human {
-			ledger := map[string]any{
+			ledger = map[string]any{
 				"base_fee_xrp":     selectedFees.Base.DecimalXRP(),
 				"hash":             ledgerHash,
 				"reserve_base_xrp": selectedFees.Reserve.DecimalXRP(),
@@ -588,9 +589,8 @@ func buildServerInfo(ctx *types.RpcContext, human bool) map[string]any {
 			} else if ageOK {
 				ledger["age"] = age
 			}
-			info[ledgerKey] = ledger
 		} else {
-			ledger := map[string]any{
+			ledger = map[string]any{
 				"base_fee":     selectedFees.Base.JSONClipped(),
 				"close_time":   ledgerCloseTime,
 				"hash":         ledgerHash,
@@ -598,8 +598,9 @@ func buildServerInfo(ctx *types.RpcContext, human bool) map[string]any {
 				"reserve_inc":  selectedFees.Increment.JSONClipped(),
 				"seq":          ledgerSeq,
 			}
-			info[ledgerKey] = ledger
 		}
+		types.LedgerSmartEscrowFields(serverInfo.SelectedLedgerSmartEscrow).AddTo(ledger)
+		info[ledgerKey] = ledger
 	}
 
 	if haveLedger {

@@ -34,61 +34,6 @@ var (
 	oracleTERLine   = regexp.MustCompile(`^(te[A-Za-z0-9_]+)(?:\s+\[\[[^]]*\]\])?\s*(?:=\s*(-?\d+))?\s*,?\s*$`)
 )
 
-// The rippled 3.5.0-rc1 definitions staged on top of the pinned 3.4.1 oracle.
-var (
-	rc1StagedSFields = map[string]oracleFieldSpec{
-		"IssuerKeyEpoch":             {rawType: "UINT32", nth: 77},
-		"AuditorKeyEpoch":            {rawType: "UINT32", nth: 78},
-		"IssuerKeyMirrorEpoch":       {rawType: "UINT32", nth: 79},
-		"AuditorKeyMirrorEpoch":      {rawType: "UINT32", nth: 80},
-		"GasLimit":                   {rawType: "UINT32", nth: 81},
-		"BytecodeSizeLimit":          {rawType: "UINT32", nth: 82},
-		"GasPrice":                   {rawType: "UINT32", nth: 83},
-		"Gas":                        {rawType: "UINT32", nth: 84},
-		"GasUsed":                    {rawType: "UINT32", nth: 85},
-		"ProposalID":                 {rawType: "UINT256", nth: 42},
-		"YieldUnrealized":            {rawType: "NUMBER", nth: 18, flags: "SField::kSmdNeedsAsset | SField::kSmdDefault"},
-		"AssetsDeployed":             {rawType: "NUMBER", nth: 19, flags: "SField::kSmdNeedsAsset | SField::kSmdDefault"},
-		"VMReturnCode":               {rawType: "INT32", nth: 3},
-		"Bytecode":                   {rawType: "VL", nth: 47},
-		"RecoveryKey":                {rawType: "VL", nth: 48},
-		"InitialIssuerEncryptionKey": {rawType: "VL", nth: 49},
-		"IssuerMirrorEncryptionKey":  {rawType: "VL", nth: 50},
-		"SigningFor":                 {rawType: "ACCOUNT", nth: 32},
-		"ProposedTransaction":        {rawType: "OBJECT", nth: 39},
-	}
-	rc1StagedTransactionTypes = map[string]int32{
-		"ConfidentialMPTMirrorUpdate":    92,
-		"ConfidentialMPTHolderKeyUpdate": 93,
-		"TransactionProposalCancel":      94,
-		"TransactionProposalCreate":      95,
-	}
-	rc1StagedLedgerEntryTypes = map[string]int32{
-		"TransactionProposal": 0x0091,
-	}
-	rc1StagedTransactionResults = map[string]int32{
-		"temINVALID_BYTECODE":      -247,
-		"tefNO_BYTECODE":           -175,
-		"tefBYTECODE_NOT_INCLUDED": -174,
-		"tefTEMP_DISABLED":         -173,
-		"tefEXCEEDS_LIMIT":         -172,
-		"terTICKET_RESERVED":       -82,
-		"tecOUT_OF_GAS":            201,
-		"tecBYTECODE_REJECTED":     202,
-	}
-)
-
-// addRC1Staged merges rc1 definitions that must not already be in the oracle.
-func addRC1Staged[V any](t *testing.T, section string, oracle, staged map[string]V) {
-	t.Helper()
-	for name, value := range staged {
-		if _, found := oracle[name]; found {
-			t.Fatalf("%s: staged rc1 entry %s already exists in the pinned oracle", section, name)
-		}
-		oracle[name] = value
-	}
-}
-
 func TestFinalDefinitionsMatchRippled(t *testing.T) {
 	types, err := parseOracleTypes(rippled.File(t, "include/xrpl/protocol/SField.h"))
 	if err != nil {
@@ -102,10 +47,9 @@ func TestFinalDefinitionsMatchRippled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(fieldSpecs) != 349 {
-		t.Fatalf("pinned rippled has %d active SFields, want 349", len(fieldSpecs))
+	if len(fieldSpecs) != 368 {
+		t.Fatalf("pinned rippled has %d active SFields, want 368", len(fieldSpecs))
 	}
-	addRC1Staged(t, "FIELDS", fieldSpecs, rc1StagedSFields)
 	expectedFields, err := buildExpectedFields(types, fieldSpecs)
 	if err != nil {
 		t.Fatal(err)
@@ -119,29 +63,26 @@ func TestFinalDefinitionsMatchRippled(t *testing.T) {
 		t.Fatal(err)
 	}
 	transactionTypes["Invalid"] = -1
-	if len(transactionTypes) != 83 {
-		t.Fatalf("pinned rippled has %d transaction definitions including Invalid, want 83", len(transactionTypes))
+	if len(transactionTypes) != 87 {
+		t.Fatalf("pinned rippled has %d transaction definitions including Invalid, want 87", len(transactionTypes))
 	}
-	addRC1Staged(t, "TRANSACTION_TYPES", transactionTypes, rc1StagedTransactionTypes)
 
 	ledgerEntryTypes, err := parseOracleIDs(rippled.File(t, "include/xrpl/protocol/detail/ledger_entries.macro"), "LEDGER_ENTRY", oracleLELine)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ledgerEntryTypes["Invalid"] = -1
-	if len(ledgerEntryTypes) != 32 {
-		t.Fatalf("pinned rippled has %d ledger-entry definitions including Invalid, want 32", len(ledgerEntryTypes))
+	if len(ledgerEntryTypes) != 33 {
+		t.Fatalf("pinned rippled has %d ledger-entry definitions including Invalid, want 33", len(ledgerEntryTypes))
 	}
-	addRC1Staged(t, "LEDGER_ENTRY_TYPES", ledgerEntryTypes, rc1StagedLedgerEntryTypes)
 
 	transactionResults, err := parseOracleTransactionResults(rippled.File(t, "include/xrpl/protocol/TER.h"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(transactionResults) != 197 {
-		t.Fatalf("pinned rippled has %d transaction results, want 197", len(transactionResults))
+	if len(transactionResults) != 205 {
+		t.Fatalf("pinned rippled has %d transaction results, want 205", len(transactionResults))
 	}
-	addRC1Staged(t, "TRANSACTION_RESULTS", transactionResults, rc1StagedTransactionResults)
 
 	defs := Get()
 	t.Run("FIELDS", func(t *testing.T) {
@@ -261,8 +202,8 @@ func parseOracleSFields(path string) (map[string]oracleFieldSpec, error) {
 			if line == "" {
 				continue
 			}
-			if !strings.HasPrefix(line, "TYPED_SFIELD(") && !strings.HasPrefix(line, "UNTYPED_SFIELD(") {
-				if strings.Contains(line, "TYPED_SFIELD(") || strings.Contains(line, "UNTYPED_SFIELD(") {
+			if !strings.HasPrefix(line, "TYPED_SFIELD(") && !strings.HasPrefix(line, "UNTYPED_SFIELD(") && !strings.HasPrefix(line, "ARRAY_SFIELD(") {
+				if strings.Contains(line, "TYPED_SFIELD(") || strings.Contains(line, "UNTYPED_SFIELD(") || strings.Contains(line, "ARRAY_SFIELD(") {
 					return nil, fmt.Errorf("%s:%d: unparsed SField definition %q", path, lineNumber, line)
 				}
 				continue
@@ -319,7 +260,7 @@ func parseOracleSFieldInvocation(invocation string, lineNumber int, path string)
 		return "", oracleFieldSpec{}, fmt.Errorf("%s:%d: malformed SField invocation %q", path, lineNumber, invocation)
 	}
 	macro := strings.TrimSpace(invocation[:open])
-	if macro != "TYPED_SFIELD" && macro != "UNTYPED_SFIELD" {
+	if macro != "TYPED_SFIELD" && macro != "UNTYPED_SFIELD" && macro != "ARRAY_SFIELD" {
 		return "", oracleFieldSpec{}, fmt.Errorf("%s:%d: unknown SField macro %q", path, lineNumber, macro)
 	}
 	args, err := splitOracleMacroArgs(invocation[open+1 : close])
@@ -332,12 +273,18 @@ func parseOracleSFieldInvocation(invocation string, lineNumber int, path string)
 	if !strings.HasPrefix(args[0], "sf") || len(args[0]) == 2 {
 		return "", oracleFieldSpec{}, fmt.Errorf("%s:%d: invalid SField name %q", path, lineNumber, args[0])
 	}
-	nth, err := strconv.ParseInt(args[2], 10, 32)
+	typeName := args[1]
+	nthArg := args[2]
+	if macro == "ARRAY_SFIELD" {
+		typeName = "ARRAY"
+		nthArg = args[1]
+	}
+	nth, err := strconv.ParseInt(nthArg, 10, 32)
 	if err != nil {
 		return "", oracleFieldSpec{}, fmt.Errorf("%s:%d: parse %s nth: %w", path, lineNumber, args[0], err)
 	}
 	return strings.TrimPrefix(args[0], "sf"), oracleFieldSpec{
-		rawType: args[1],
+		rawType: typeName,
 		nth:     int32(nth),
 		flags:   strings.Join(args[3:], ","),
 	}, nil

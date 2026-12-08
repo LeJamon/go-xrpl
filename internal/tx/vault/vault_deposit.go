@@ -171,6 +171,13 @@ func (v *VaultDeposit) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConf
 		}
 	}
 	rules := config.RequireRules()
+	vinfo := &VaultLending{
+		VaultInfo:   VaultInfo{Asset: asset},
+		LEVersion:   vd.LEVersion,
+		AssetsTotal: vd.AssetsTotal, AssetsAvailable: vd.AssetsAvailable,
+		AssetsDeployed: vd.AssetsDeployed, YieldUnrealized: vd.YieldUnrealized,
+		Scale: vd.Scale,
+	}
 	holds, herr := spendableAsset(view, config, accountID, asset)
 	if herr != nil {
 		return ter.TefINTERNAL
@@ -182,8 +189,12 @@ func (v *VaultDeposit) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConf
 	integral := asset.IsNative() || asset.IsMPT()
 	fix320 := rules.FixCleanup3_2_0Enabled()
 	if fix320 {
-		assetsTotalN, _ := vaultNumberForRules(vd.AssetsTotal, rules)
-		assetsN = roundToVaultScale(assetsN, assetsTotalN, integral)
+		if vinfo.FixedPrecision() {
+			assetsN = RoundToPosteriorVaultScale(vinfo, assetsN, rules)
+		} else {
+			assetsTotalN, _ := vaultNumberForRules(vd.AssetsTotal, rules)
+			assetsN = roundToVaultScale(assetsN, assetsTotalN, integral)
+		}
 		if assetsN.IsZero() {
 			return ter.TecPRECISION_LOSS
 		}
@@ -291,14 +302,25 @@ func (v *VaultDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 
 	// Compute the share/asset exchange.
 	rules := ctx.Rules()
+	asset := vaultAssetOf(vd)
 	assetsN, aerr := amountToNumberForRules(v.Amount, rules)
 	if aerr != nil {
 		return ter.TefINTERNAL
 	}
-	assetsTotalN, _ := vaultNumberForRules(vd.AssetsTotal, rules)
+	vinfo := &VaultLending{
+		VaultInfo:   VaultInfo{Asset: asset},
+		LEVersion:   vd.LEVersion,
+		AssetsTotal: vd.AssetsTotal, AssetsAvailable: vd.AssetsAvailable,
+		AssetsDeployed: vd.AssetsDeployed, YieldUnrealized: vd.YieldUnrealized,
+		Scale: vd.Scale,
+	}
+	assetsTotalN := vinfo.AssetsTotalNumber(rules)
 	if rules.FixCleanup3_2_0Enabled() {
-		asset := vaultAssetOf(vd)
-		assetsN = roundToVaultScale(assetsN, assetsTotalN, asset.IsNative() || asset.IsMPT())
+		if vinfo.FixedPrecision() {
+			assetsN = RoundToPosteriorVaultScale(vinfo, assetsN, rules)
+		} else {
+			assetsN = roundToVaultScale(assetsN, assetsTotalN, asset.IsNative() || asset.IsMPT())
+		}
 		if assetsN.IsZero() {
 			return ter.TefINTERNAL
 		}
@@ -309,7 +331,6 @@ func (v *VaultDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 		vaultNumberScale(rules),
 		state.RoundToNearest,
 	)
-	asset := vaultAssetOf(vd)
 	_, assetsDepositedN, shares, result := vaultDepositExchange(
 		assetsTotalN,
 		shareTotalN,
@@ -321,13 +342,20 @@ func (v *VaultDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 		return result
 	}
 	if rules.FixCleanup3_4_0Enabled() {
-		assetsDepositedN, result = clampToAssetsTotalScale(
-			assetsTotalN,
-			assetsDepositedN,
-			asset.IsNative() || asset.IsMPT(),
-		)
-		if result != ter.TesSUCCESS {
-			return result
+		if vinfo.FixedPrecision() {
+			assetsDepositedN = RoundToPosteriorVaultScale(vinfo, assetsDepositedN, rules)
+			if assetsDepositedN.IsZero() {
+				return ter.TecPRECISION_LOSS
+			}
+		} else {
+			assetsDepositedN, result = clampToAssetsTotalScale(
+				assetsTotalN,
+				assetsDepositedN,
+				asset.IsNative() || asset.IsMPT(),
+			)
+			if result != ter.TesSUCCESS {
+				return result
+			}
 		}
 		if assetsDepositedN.Cmp(assetsN) > 0 {
 			return ter.TefINTERNAL
@@ -352,8 +380,10 @@ func (v *VaultDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 	// Update the vault totals.
 	newTotal := assetsTotalN.Add(assetsDepositedN)
 	availN, _ := vaultNumberForRules(vd.AssetsAvailable, rules)
-	vd.AssetsTotal = numberToString(newTotal)
-	vd.AssetsAvailable = numberToString(availN.Add(assetsDepositedN))
+	if !vinfo.FixedPrecision() {
+		vd.AssetsTotal = numberToString(newTotal)
+		vd.AssetsAvailable = numberToString(availN.Add(assetsDepositedN))
+	}
 
 	// Enforce the maximum after the increment.
 	if vd.AssetsMaximum != "" {
@@ -363,15 +393,24 @@ func (v *VaultDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 		}
 	}
 
-	if err := associateVaultAsset(vd, rules); err != nil {
-		return ter.TefINTERNAL
-	}
-	newVault, serr := serializeVaultForRules(vd, rules)
-	if serr != nil {
-		return ter.TefINTERNAL
-	}
-	if uerr := ctx.View.Update(vaultKey, newVault); uerr != nil {
-		return ter.TefINTERNAL
+	if vinfo.FixedPrecision() {
+		if result = CheckOptionalVaultInflow(vinfo, assetsDepositedN, rules); result != ter.TesSUCCESS {
+			return result
+		}
+		if result = UpdateVaultFixedBalances(ctx, vaultKey, assetsDepositedN, zeroNumberForRules(rules), zeroNumberForRules(rules), zeroNumberForRules(rules)); result != ter.TesSUCCESS {
+			return result
+		}
+	} else {
+		if err := associateVaultAsset(vd, rules); err != nil {
+			return ter.TefINTERNAL
+		}
+		newVault, serr := serializeVaultForRules(vd, rules)
+		if serr != nil {
+			return ter.TefINTERNAL
+		}
+		if uerr := ctx.View.Update(vaultKey, newVault); uerr != nil {
+			return ter.TefINTERNAL
+		}
 	}
 
 	// Transfer the asset from depositor to the vault pseudo-account.

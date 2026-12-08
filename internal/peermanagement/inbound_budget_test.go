@@ -133,7 +133,7 @@ func TestUnnegotiatedCompressedManifestRejectedBeforeSpooling(t *testing.T) {
 	peer := newLatencyTestPeer(t)
 	peer.bufReader = bufio.NewReader(bytes.NewReader(rawTestWireMessage(
 		message.TypeManifests,
-		[]byte{0xff},
+		bytes.Repeat([]byte{0xff}, (manifestSpoolThreshold+1)/255+1),
 		message.AlgorithmLZ4,
 		manifestSpoolThreshold+1,
 	)))

@@ -9,6 +9,7 @@ import (
 	tx "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/stretchr/testify/require"
 )
@@ -169,6 +170,204 @@ func putMPTBookOffer(
 	require.NoError(t, err)
 	view.data[offerKey] = data
 	return offerKey
+}
+
+func putCappedMPTIssuance(
+	t *testing.T,
+	view *paymentMockLedgerView,
+	id [24]byte,
+	outstanding, maximum uint64,
+	fee uint16,
+) {
+	t.Helper()
+	max := maximum
+	issuance := &state.MPTokenIssuanceData{
+		Issuer:            mptIssuer(id),
+		Sequence:          1,
+		OutstandingAmount: outstanding,
+		TransferFee:       fee,
+		MaximumAmount:     &max,
+		Flags:             entry.LsfMPTCanTransfer | entry.LsfMPTCanTrade,
+	}
+	data, err := state.SerializeMPTokenIssuance(issuance)
+	require.NoError(t, err)
+	view.data[keylet.MPTIssuance(id).Key] = data
+}
+
+type redeemingMPTPrevStep struct{ fakeStep }
+
+func (s *redeemingMPTPrevStep) DebtDirection(*PaymentSandbox, StrandDirection) DebtDirection {
+	return DebtDirectionRedeems
+}
+
+func TestMPTBookInputMaximumAmountCapsHolderSourcedOffer(t *testing.T) {
+	issuerA := [20]byte{1}
+	issuerB := [20]byte{2}
+	owner := [20]byte{3}
+	source := [20]byte{4}
+	destination := [20]byte{5}
+	idA := keylet.MakeMPTID(1, issuerA)
+	idB := keylet.MakeMPTID(1, issuerB)
+	issueA := NewMPTIssue(idA)
+	issueB := NewMPTIssue(idB)
+
+	view := newPaymentMockLedgerView()
+	view.rules = amendment.NewRulesBuilder().FromPreset(amendment.PresetAllSupported).Enable(amendment.FeatureMPTokensV2).Build()
+	for _, account := range [][20]byte{issuerA, issuerB, owner, source, destination} {
+		view.createAccount(account, 100_000_000, 1)
+	}
+	putCappedMPTIssuance(t, view, idA, 0, 1_000, 0)
+	putMPTIssuance(t, view, idB, 2_000, 0)
+	putMPTHolding(t, view, idA, owner, 0)
+	putMPTHolding(t, view, idB, owner, 2_000)
+
+	step := NewBookStep(issueA, issueB, source, destination, &mptEndpointPrevStep{fakeStep: fakeStep{}}, false)
+	quality := QualityFromAmounts(NewMPTEitherAmount(2_000, idA), NewMPTEitherAmount(2_000, idB))
+	directory := step.bookBaseKey()
+	binary.BigEndian.PutUint64(directory[24:], quality.Value)
+	offerKey := putMPTBookOffer(
+		t, view, step, owner, 1,
+		newMPTAmount(2_000, idA), newMPTAmount(2_000, idB), directory,
+	)
+
+	sandbox := NewPaymentSandbox(view)
+	in, out := step.Rev(sandbox, sandbox, map[[32]byte]bool{}, NewMPTEitherAmount(1_000, idB))
+	require.Equal(t, int64(1_000), in.MPT)
+	require.Equal(t, int64(1_000), out.MPT)
+
+	offerData, err := sandbox.Read(keylet.Keylet{Key: offerKey})
+	require.NoError(t, err)
+	offer, err := state.ParseLedgerOffer(offerData)
+	require.NoError(t, err)
+	require.Equal(t, int64(1_000), ToEitherAmount(offer.TakerPays).MPT)
+	require.Equal(t, int64(1_000), ToEitherAmount(offer.TakerGets).MPT)
+
+	outstanding, balances := readMPTAmounts(t, sandbox, idA, owner)
+	require.Equal(t, uint64(1_000), outstanding)
+	require.Equal(t, []uint64{1_000}, balances)
+	outstanding, balances = readMPTAmounts(t, sandbox, idB, owner)
+	require.Equal(t, uint64(1_000), outstanding)
+	require.Equal(t, []uint64{1_000}, balances)
+}
+
+func TestMPTBookInputMaximumAmountThroughPaymentStrand(t *testing.T) {
+	issuerA := [20]byte{11}
+	issuerB := [20]byte{12}
+	source := [20]byte{13}
+	owner := [20]byte{14}
+	destination := [20]byte{15}
+	idA := keylet.MakeMPTID(1, issuerA)
+	idB := keylet.MakeMPTID(1, issuerB)
+
+	view := newPaymentMockLedgerView()
+	view.rules = amendment.NewRulesBuilder().FromPreset(amendment.PresetAllSupported).Enable(amendment.FeatureMPTokensV2).Build()
+	for _, account := range [][20]byte{issuerA, issuerB, source, owner, destination} {
+		view.createAccount(account, 100_000_000, 1)
+	}
+	putCappedMPTIssuance(t, view, idA, 1_000, 1_000, 0)
+	putMPTIssuance(t, view, idB, 2_000, 0)
+	putMPTHolding(t, view, idA, source, 1_000)
+	putMPTHolding(t, view, idB, owner, 2_000)
+	putMPTHolding(t, view, idB, destination, 0)
+	bookTemplate := NewBookStep(NewMPTIssue(idA), NewMPTIssue(idB), source, destination, nil, false)
+	quality := QualityFromAmounts(NewMPTEitherAmount(2_000, idA), NewMPTEitherAmount(2_000, idB))
+	directory := bookTemplate.bookBaseKey()
+	binary.BigEndian.PutUint64(directory[24:], quality.Value)
+	putMPTBookOffer(t, view, bookTemplate, owner, 1, newMPTAmount(2_000, idA), newMPTAmount(2_000, idB), directory)
+
+	sandbox := NewPaymentSandbox(view)
+	deliver := newMPTAmount(1_000, idB)
+	send := newMPTAmount(1_000, idA)
+	paths := [][]PathStep{{{MPTIssuanceID: keyletIDHex(idB)}}}
+	strands, result := ToStrands(sandbox, source, destination, deliver, &send, paths, false, false)
+	require.Equal(t, ter.TesSUCCESS, result)
+	require.Len(t, strands, 1)
+	require.Len(t, strands[0], 3, "holder-sourced MPT book needs two endpoint steps")
+	_, ok := strands[0][1].(*BookStep)
+	require.True(t, ok)
+
+	sendMax := ToEitherAmount(send)
+	flow := Flow(sandbox, strands, ToEitherAmount(deliver), true, nil, &sendMax, nil, false)
+	require.Equal(t, ter.TesSUCCESS, flow.Result)
+	require.Equal(t, int64(1_000), flow.Out.MPT)
+	require.NoError(t, flow.Sandbox.Apply(sandbox))
+	require.NoError(t, sandbox.ApplyToView(view))
+
+	outstanding, balances := readMPTAmounts(t, view, idA, source, owner)
+	require.Equal(t, uint64(1_000), outstanding)
+	require.Equal(t, []uint64{0, 1_000}, balances)
+	outstanding, balances = readMPTAmounts(t, view, idB, owner, destination)
+	require.Equal(t, uint64(2_000), outstanding)
+	require.Equal(t, []uint64{1_000, 1_000}, balances)
+}
+
+func TestMPTBookInputMaximumAmountGrossesOnlyTheCap(t *testing.T) {
+	const (
+		maximum = int64(8_000_000_000_000_000_000)
+		bid     = int64(9_000_000_000_000_000_000)
+		gross   = int64(8_800_000_000_000_000_000)
+	)
+	issuerA := [20]byte{21}
+	issuerB := [20]byte{22}
+	owner := [20]byte{23}
+	source := [20]byte{24}
+	destination := [20]byte{25}
+	idA := keylet.MakeMPTID(1, issuerA)
+	idB := keylet.MakeMPTID(1, issuerB)
+
+	view := newPaymentMockLedgerView()
+	view.rules = amendment.NewRulesBuilder().FromPreset(amendment.PresetAllSupported).Enable(amendment.FeatureMPTokensV2).Build()
+	for _, account := range [][20]byte{issuerA, issuerB, owner, source, destination} {
+		view.createAccount(account, 100_000_000, 1)
+	}
+	putCappedMPTIssuance(t, view, idA, 0, uint64(maximum), 10_000)
+	putMPTIssuance(t, view, idB, uint64(bid), 0)
+	putMPTHolding(t, view, idA, owner, 0)
+	putMPTHolding(t, view, idB, owner, uint64(bid))
+
+	step := NewBookStep(
+		NewMPTIssue(idA), NewMPTIssue(idB), source, destination,
+		&redeemingMPTPrevStep{fakeStep: fakeStep{}}, false,
+	)
+	quality := QualityFromAmounts(NewMPTEitherAmount(bid, idA), NewMPTEitherAmount(bid, idB))
+	directory := step.bookBaseKey()
+	binary.BigEndian.PutUint64(directory[24:], quality.Value)
+	offerKey := putMPTBookOffer(t, view, step, owner, 1, newMPTAmount(bid, idA), newMPTAmount(bid, idB), directory)
+
+	sandbox := NewPaymentSandbox(view)
+	in, out := step.Fwd(sandbox, sandbox, map[[32]byte]bool{}, NewMPTEitherAmount(gross, idA))
+	require.Equal(t, gross, in.MPT)
+	require.Equal(t, maximum, out.MPT)
+
+	offerData, err := sandbox.Read(keylet.Keylet{Key: offerKey})
+	require.NoError(t, err)
+	offer, err := state.ParseLedgerOffer(offerData)
+	require.NoError(t, err)
+	require.Equal(t, bid-maximum, ToEitherAmount(offer.TakerPays).MPT)
+	require.Equal(t, bid-maximum, ToEitherAmount(offer.TakerGets).MPT)
+}
+
+func TestMPTBookMissingIssuanceFailsBeforeCrossing(t *testing.T) {
+	issuer := [20]byte{31}
+	source := [20]byte{32}
+	destination := [20]byte{33}
+	missingID := keylet.MakeMPTID(1, issuer)
+	outputID := keylet.MakeMPTID(2, issuer)
+
+	view := newPaymentMockLedgerView()
+	view.rules = amendment.NewRulesBuilder().FromPreset(amendment.PresetAllSupported).Enable(amendment.FeatureMPTokensV2).Build()
+	for _, account := range [][20]byte{issuer, source, destination} {
+		view.createAccount(account, 100_000_000, 1)
+	}
+	putMPTIssuance(t, view, outputID, 0, 0)
+
+	sandbox := NewPaymentSandbox(view)
+	deliver := newMPTAmount(10, outputID)
+	send := newMPTAmount(10, missingID)
+	paths := [][]PathStep{{{MPTIssuanceID: keyletIDHex(outputID)}}}
+	strands, result := ToStrands(sandbox, source, destination, deliver, &send, paths, false, false)
+	require.Nil(t, strands)
+	require.Equal(t, ter.TecOBJECT_NOT_FOUND, result)
 }
 
 func TestMPTBookTransferFeeOverflowRemovesOffer(t *testing.T) {

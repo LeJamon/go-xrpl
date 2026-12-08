@@ -171,7 +171,6 @@ func TestFlowCalculationSettingsUseLedgerRulesAndTiming(t *testing.T) {
 	ledger := &configuredPathfinderLedger{mockLedgerView: newMockLedger(), rules: rules, open: true}
 	settings := newFlowCalculationSettings(ledger, 1234)
 	require.Equal(t, uint32(1234), settings.parentCloseTime)
-	require.True(t, settings.fixReducedOffersV2)
 	require.True(t, settings.fixAMMv1_2)
 	require.True(t, settings.openLedger)
 }

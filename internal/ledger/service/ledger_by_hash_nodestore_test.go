@@ -317,8 +317,9 @@ func TestService_GetLedgerByHashReturnsNotFoundWithoutPersistedLedger(t *testing
 		rm := newTestRepositories(t, ctx)
 		missingHash := [32]byte{0x02}
 		require.NoError(t, rm.Ledger().SaveValidatedLedger(ctx, relationaldb.LedgerInfo{
-			Hash:     relationaldb.Hash(missingHash),
-			Sequence: 2,
+			CloseTimeRes: 30,
+			Hash:         relationaldb.Hash(missingHash),
+			Sequence:     2,
 		}))
 		svc, err := New(Config{
 			NodeStore:    db,
@@ -360,8 +361,9 @@ func TestService_GetLedgerByHashReturnsNotFoundWithoutPersistedLedger(t *testing
 		rm := newTestRepositories(t, ctx)
 		wantHash := [32]byte{0x05}
 		require.NoError(t, rm.Ledger().SaveValidatedLedger(ctx, relationaldb.LedgerInfo{
-			Hash:     relationaldb.Hash(wantHash),
-			Sequence: 2,
+			CloseTimeRes: 30,
+			Hash:         relationaldb.Hash(wantHash),
+			Sequence:     2,
 		}))
 		svc, err := New(Config{
 			NodeStore:    db,
@@ -383,8 +385,9 @@ func TestService_GetLedgerByHashReturnsNotFoundWithoutPersistedLedger(t *testing
 		rm := newTestRepositories(t, ctx)
 		wantHash := [32]byte{0x06}
 		require.NoError(t, rm.Ledger().SaveValidatedLedger(ctx, relationaldb.LedgerInfo{
-			Hash:     relationaldb.Hash(wantHash),
-			Sequence: 2,
+			CloseTimeRes: 30,
+			Hash:         relationaldb.Hash(wantHash),
+			Sequence:     2,
 		}))
 		svc, err := New(Config{
 			NodeStore:    db,
@@ -406,8 +409,9 @@ func TestService_GetLedgerByHashTreatsCorruptPersistedHeaderAsNotFound(t *testin
 	rm := newTestRepositories(t, ctx)
 	wantHash := [32]byte{0x03}
 	require.NoError(t, rm.Ledger().SaveValidatedLedger(ctx, relationaldb.LedgerInfo{
-		Hash:     relationaldb.Hash(wantHash),
-		Sequence: 1,
+		CloseTimeRes: 30,
+		Hash:         relationaldb.Hash(wantHash),
+		Sequence:     1,
 	}))
 	require.NoError(t, db.Store(ctx, &nodestore.Node{
 		Type: nodestore.NodeLedger,

@@ -33,6 +33,25 @@ func TestParseRelayValidationsPolicy(t *testing.T) {
 	}
 }
 
+func TestParseRelayProposalsPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want RelayProposalsPolicy
+	}{
+		{"", RelayProposalsTrusted},
+		{"trusted", RelayProposalsTrusted},
+		{"all", RelayProposalsAll},
+		{"ALL", RelayProposalsAll},
+		{"drop_untrusted", RelayProposalsDropUntrusted},
+		{"Drop_Untrusted", RelayProposalsDropUntrusted},
+		{"garbage", RelayProposalsTrusted},
+	} {
+		if got := parseRelayProposalsPolicy(tc.in); got != tc.want {
+			t.Errorf("parseRelayProposalsPolicy(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
+
 // TestAdaptor_RelayValidationsPolicyAccessors pins the policy → accessor
 // mapping the engine (relay gate) and router (pre-verify drop) read.
 func TestAdaptor_RelayValidationsPolicyAccessors(t *testing.T) {
@@ -48,6 +67,22 @@ func TestAdaptor_RelayValidationsPolicyAccessors(t *testing.T) {
 		a := New(Config{RelayValidations: tc.policy})
 		assert.Equal(t, tc.wantRelay, a.RelayUntrustedValidations(), "policy %v relay", tc.policy)
 		assert.Equal(t, tc.wantDrop, a.DropUntrustedValidations(), "policy %v drop", tc.policy)
+	}
+}
+
+func TestAdaptor_RelayProposalsPolicyAccessors(t *testing.T) {
+	for _, tc := range []struct {
+		policy    RelayProposalsPolicy
+		wantRelay bool
+		wantDrop  bool
+	}{
+		{RelayProposalsTrusted, false, false},
+		{RelayProposalsAll, true, false},
+		{RelayProposalsDropUntrusted, false, true},
+	} {
+		a := New(Config{RelayProposals: tc.policy})
+		assert.Equal(t, tc.wantRelay, a.RelayUntrustedProposals(), "policy %v relay", tc.policy)
+		assert.Equal(t, tc.wantDrop, a.DropUntrustedProposals(), "policy %v drop", tc.policy)
 	}
 }
 
@@ -142,4 +177,21 @@ func TestRouter_DropUntrustedValidations(t *testing.T) {
 	identityKey := [33]byte(a.identity.SigningPubKey())
 	router.handleValidation(build(a.identity.NodeID, identityKey))
 	require.Len(t, engine.getValidations(), 1, "trusted validation must reach the engine")
+}
+
+func TestRouter_DropUntrustedProposals(t *testing.T) {
+	engine := &mockEngine{}
+	a := newTestAdaptor(t)
+	a.relayProposals = RelayProposalsDropUntrusted
+	router := newTestRouter(engine, a, make(chan *peermanagement.InboundMessage))
+
+	proposal := makeValidProposeSet()
+	proposal.NodePubKey = make([]byte, 33)
+	proposal.NodePubKey[0] = 0x02
+	router.handleProposal(&peermanagement.InboundMessage{
+		PeerID:  2,
+		Type:    message.TypeProposeLedger,
+		Payload: encodePayload(t, proposal),
+	})
+	assert.Empty(t, engine.getProposals(), "untrusted proposal must be shed before the engine")
 }

@@ -339,7 +339,23 @@ func checkValidAMM(tx Transaction, result Result, entries []InvariantEntry, view
 	case TypeAMMClawback, TypeAMMWithdraw:
 		return finalizeAMMWithdraw(tx, view, ammAccount, lptAfter, ammDeleted, enforce, enforceAMMDelete, numberContext)
 	case TypeAMMBid:
-		return finalizeAMMBid(ammPoolChanged, lptBefore, lptAfter, enforce)
+		switch {
+		case ammPoolChanged:
+			if enforce {
+				return &InvariantViolation{Name: "ValidAMM", Message: "AMMBid invariant failed: pool changed"}
+			}
+		case lptBefore != nil && lptAfter != nil && (lptAfter.Compare(*lptBefore) > 0 || lptAfter.Signum() <= 0):
+			if enforce {
+				return &InvariantViolation{Name: "ValidAMM", Message: "AMMBid invariant failed: LP tokens did not decrease"}
+			}
+		case rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_5_0) && ammAccount != nil && lptAfter != nil:
+			if assets, ok := tx.(AMMAssetProvider); ok {
+				first, second := ammPoolHoldsForInvariant(view, *ammAccount, assets.GetAMMAsset(), assets.GetAMMAsset2())
+				if !state.MeetsLPTokenFloor(numberContext, *lptAfter, first, second) {
+					return &InvariantViolation{Name: "ValidAMM", Message: "AMMBid left the LPToken balance below the floor"}
+				}
+			}
+		}
 	case TypeAMMVote:
 		return finalizeAMMVote(ammPoolChanged, lptBefore, lptAfter, enforce)
 	case TypeAMMDelete:
@@ -377,33 +393,6 @@ func finalizeAMMVote(ammPoolChanged bool, lptBefore, lptAfter *Amount, enforce b
 			return &InvariantViolation{
 				Name:    "ValidAMM",
 				Message: "AMMVote invariant failed: LP tokens or pool changed",
-			}
-		}
-	}
-
-	return nil
-}
-
-// finalizeAMMBid checks that pool does not change and LP tokens decrease on AMMBid.
-// Reference: rippled InvariantCheck.cpp finalizeBid (lines 1793-1819)
-func finalizeAMMBid(ammPoolChanged bool, lptBefore, lptAfter *Amount, enforce bool) *InvariantViolation {
-	if ammPoolChanged {
-		// The pool cannot change on bid
-		if enforce {
-			return &InvariantViolation{
-				Name:    "ValidAMM",
-				Message: "AMMBid invariant failed: pool changed",
-			}
-		}
-	} else if lptBefore != nil && lptAfter != nil {
-		// LP tokens are burnt, therefore there should be fewer LP tokens after
-		// lptAfter > lptBefore || lptAfter <= 0
-		if lptAfter.Compare(*lptBefore) > 0 || lptAfter.Signum() <= 0 {
-			if enforce {
-				return &InvariantViolation{
-					Name:    "ValidAMM",
-					Message: "AMMBid invariant failed: LP tokens did not decrease",
-				}
 			}
 		}
 	}

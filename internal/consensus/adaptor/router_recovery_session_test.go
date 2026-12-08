@@ -82,10 +82,11 @@ func TestHashOnlyConsensusAcquisitionPromotesAfterHeaderResolution(t *testing.T)
 	closed := svc.GetClosedLedgerIndex()
 	rootHash, rootData, _ := buildSelfHealSourceState(t)
 	pivotHeader := header.LedgerHeader{
-		LedgerIndex: closed + maxForwardDeltaGap + 1,
-		ParentHash:  [32]byte{0x91},
-		AccountHash: rootHash,
-		CloseTime:   time.Unix(1_700_000_200, 0),
+		CloseTimeResolution: 10,
+		LedgerIndex:         closed + maxForwardDeltaGap + 1,
+		ParentHash:          [32]byte{0x91},
+		AccountHash:         rootHash,
+		CloseTime:           time.Unix(1_700_000_200, 0),
 	}
 	pivotHeader.Hash = header.CalculateHash(pivotHeader)
 

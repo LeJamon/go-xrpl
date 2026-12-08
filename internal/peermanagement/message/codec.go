@@ -7,24 +7,10 @@ import (
 	"io"
 )
 
-// Per-MessageType payload-size caps applied during header validation before
-// allocating. Without these, a peer can claim MaxPayloadSize for any
-// type and force a 64MB allocation per claim — trivial OOM vector.
-// Values are ~10× typical observed traffic per known type.
 const (
-	smallMsgMax    = 64 * 1024       // 64 KiB
-	mediumMsgMax   = 1 * 1024 * 1024 // 1 MiB
-	maxSquelchSize = 2048
+	smallMsgMax    = 1024
 	maxPingSize    = 1024
-
-	// bulkMsgMax is the cap for bulk response/broadcast types, which can
-	// legitimately approach rippled's single 64 MB protocol ceiling: a
-	// TMLedgerData reply fills up to softMaxReplyNodes fat nodes,
-	// TMGetObjectByHash carries fetch-pack data on the same type as its
-	// queries, a full TMManifests batches every stored manifest unsplit, and
-	// TMValidatorListCollection blobs are bounded only by the ceiling. A
-	// tighter local cap would tear down a peer mid-sync.
-	bulkMsgMax = MaxMessageSize
+	endpointMsgMax = 128 << 10
 )
 
 // MaxPayloadSizeForType returns the largest payload a peer may claim
@@ -253,6 +239,14 @@ func newHeader(
 	return header, nil
 }
 
+// TypeSizeError identifies a bounded frame that a peer can discard and continue reading.
+type TypeSizeError struct{ Header Header }
+
+func (e *TypeSizeError) Error() string {
+	return fmt.Sprintf("%s payload exceeds %d bytes", e.Header.MessageType, MaxPayloadSizeForType(e.Header.MessageType))
+}
+func (e *TypeSizeError) Unwrap() error { return ErrMessageTooLarge }
+
 func validateHeaderClaims(header Header) error {
 	switch header.Algorithm {
 	case AlgorithmNone:
@@ -277,22 +271,16 @@ func validateHeaderClaims(header Header) error {
 		return fmt.Errorf("%w: exceeds protocol max %d bytes",
 			ErrMessageTooLarge, MaxMessageSize)
 	}
+	if header.Compressed && uint64(header.UncompressedSize) > 255*uint64(header.PayloadSize) {
+		return fmt.Errorf("%w: invalid LZ4 expansion", ErrMessageTooLarge)
+	}
 	if header.MessageType == TypePing && uint64(header.UncompressedSize)+uint64(header.HeaderSize()) > maxPingSize {
 		return fmt.Errorf("%w: uncompressed ping with header exceeds %d bytes",
 			ErrMessageTooLarge, maxPingSize)
 	}
 
-	// Cap both the on-wire and uncompressed claims per message type
-	// BEFORE allocating so a tiny LZ4 frame cannot decompress into a
-	// giant slice.
-	maxSize := MaxPayloadSizeForType(header.MessageType)
-	if header.PayloadSize > maxSize {
-		return fmt.Errorf("%w: %d > %d for %s",
-			ErrMessageTooLarge, header.PayloadSize, maxSize, header.MessageType)
-	}
-	if header.Compressed && header.UncompressedSize > maxSize {
-		return fmt.Errorf("%w: uncompressed %d > %d for %s",
-			ErrMessageTooLarge, header.UncompressedSize, maxSize, header.MessageType)
+	if max(header.PayloadSize, header.UncompressedSize) > MaxPayloadSizeForType(header.MessageType) {
+		return &TypeSizeError{Header: header}
 	}
 	return nil
 }

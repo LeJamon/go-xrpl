@@ -1,6 +1,7 @@
 package payment
 
 import (
+	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	tx "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
@@ -20,7 +21,10 @@ func (s *BookStep) QualityUpperBound(v *PaymentSandbox, prevStepDir DebtDirectio
 
 	// AMM tip waives the output transfer fee; CLOB tip does not.
 	// Reference: rippled BookStep.cpp lines 594-604.
-	q := s.adjustQualityWithFees(v, *tipQ, prevStepDir, isAMM, isAMM)
+	q, ok := s.adjustedQualityWithFees(v, *tipQ, prevStepDir, isAMM, isAMM)
+	if !ok {
+		return nil, dir
+	}
 	return &q, dir
 }
 
@@ -42,7 +46,10 @@ func (s *BookStep) GetQualityFunc(v *PaymentSandbox, prevStepDir DebtDirection) 
 		// For payments: adjustQualityWithFees with WaiveTransferFee::Yes and qOne
 		// Reference: rippled BookStep.cpp lines 620-636
 		qOne := qualityOne
-		q := s.adjustQualityWithFees(v, qOne, prevStepDir, true, true)
+		q, ok := s.adjustedQualityWithFees(v, qOne, prevStepDir, true, true)
+		if !ok {
+			return nil, dir
+		}
 		if q.Value == qOne.Value {
 			// No fee adjustment needed
 			return res, dir
@@ -58,8 +65,32 @@ func (s *BookStep) GetQualityFunc(v *PaymentSandbox, prevStepDir DebtDirection) 
 
 	// CLOB (constant quality function)
 	// Reference: rippled BookStep.cpp lines 639-647
-	q := s.adjustQualityWithFees(v, *res.quality, prevStepDir, false, false)
+	q, ok := s.adjustedQualityWithFees(v, *res.quality, prevStepDir, false, false)
+	if !ok {
+		return nil, dir
+	}
 	return newCLOBLikeQualityFunction(numberMath{ctx: v.NumberContext()}, q), dir
+}
+
+// adjustedQualityWithFees mirrors rippled's overflow policy for the
+// fee-adjusted quality used to rank strands. Under fixCleanup3_5_0 an
+// unrepresentable quality leaves the strand unranked; older amendments retain
+// the historical exception behavior.
+func (s *BookStep) adjustedQualityWithFees(
+	v *PaymentSandbox,
+	ofrQ Quality,
+	prevStepDir DebtDirection,
+	waiveOutFee, isAMM bool,
+) (q Quality, ok bool) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if !isAmountOverflowPanic(recovered) || v.Rules() == nil || !v.Rules().Enabled(amendment.FeatureFixCleanup3_5_0) {
+				panic(recovered)
+			}
+			ok = false
+		}
+	}()
+	return s.adjustQualityWithFees(v, ofrQ, prevStepDir, waiveOutFee, isAMM), true
 }
 
 // tip selects the best offer between the CLOB tip and the AMM synthetic offer,
@@ -216,7 +247,7 @@ func (s *BookStep) adjustQualityWithFees(v *PaymentSandbox, ofrQ Quality, prevSt
 	trInAmt := NewIOUEitherAmount(state.NewIssuedAmountFromValue(int64(trIn), 0, "", ""))
 	q1 := QualityFromAmountsWithNumberContext(trInAmt, trOutAmt, v.NumberContext())
 
-	return q1.Compose(ofrQ)
+	return q1.composeWithNumberContext(ofrQ, v.NumberContext())
 }
 
 // transferRateIn returns the transfer rate for incoming currency.

@@ -46,6 +46,7 @@ const (
 	outboundCriticalByteReserve    = 2 * 1024 * 1024
 	outboundNonCriticalByteMaximum = message.MaxMessageSize + message.HeaderSizeCompressed
 	outboundRetainedByteMaximum    = outboundNonCriticalByteMaximum + outboundCriticalByteReserve
+	relayedSendQueueByteThreshold  = 32 * 1024 * 1024
 	maxOutboundReservedPeers       = (math.MaxInt64 - int64(outboundNonCriticalByteMaximum)) / int64(outboundCriticalByteReserve)
 
 	// DefaultLedgerDataBufferSize sizes the dedicated acquisition-reply
@@ -68,13 +69,6 @@ const (
 
 	DefaultUserAgent = "goXRPL/0.1.0"
 )
-
-func manifestMessageBufferSize(maxPeers int) int {
-	if maxPeers < 1 {
-		return 1
-	}
-	return maxPeers
-}
 
 // MinimumOutboundRetainedBytes returns the shared ceiling required to preserve
 // one critical reservation per configured peer.

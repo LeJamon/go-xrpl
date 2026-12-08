@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -809,6 +811,154 @@ func ownerDirAfter(
 	return marker, found, nil
 }
 
+const noRippleCheckMaxEntries uint32 = 10_000
+
+type ownerDirQueryResult struct {
+	Marker    string
+	Inspected uint32
+}
+
+// ownerDirMarkerOnPage verifies both halves of an account marker by checking
+// the hinted owner-directory page directly.
+func ownerDirMarkerOnPage(ctx context.Context, l *ledger.Ledger, accountID [20]byte, markerKey [32]byte, hintPage uint64) (bool, error) {
+	root := keylet.OwnerDir(accountID).Key
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	key := root
+	if hintPage != 0 {
+		key = keylet.DirPage(root, hintPage).Key
+	}
+	data, err := l.ReadContext(ctx, keylet.Keylet{Key: key})
+	if err != nil {
+		return false, err
+	}
+	if data == nil {
+		return false, nil
+	}
+	node, err := state.ParseDirectoryNode(data)
+	if err != nil {
+		return false, err
+	}
+	return indexOfHash(node.Indexes, markerKey) >= 0, nil
+}
+
+// ownerDirAfterStrict walks an owner directory from an optional marker. It is
+// intentionally separate from ownerDirAfter: the older account_* handlers
+// retain their compatibility fallback for stale hints, while the final
+// account_currencies/noripple_check contract rejects a hint that does not
+// identify the marker's actual directory page.
+//
+// The callback returns true after the last result that should be examined. The
+// walker probes one following non-empty entry to decide whether to emit a
+// continuation marker, without charging that probe to Inspected.
+func ownerDirAfterStrict(
+	ctx context.Context,
+	l *ledger.Ledger,
+	accountID [20]byte,
+	afterKey [32]byte,
+	hintPage uint64,
+	hasMarker bool,
+	maxEntries uint32,
+	visit func(key [32]byte, data []byte) (stop bool, err error),
+) (ownerDirQueryResult, error) {
+	result := ownerDirQueryResult{}
+	if maxEntries == 0 {
+		return result, nil
+	}
+	root := keylet.OwnerDir(accountID).Key
+	readPage := func(page uint64) (*state.DirectoryNode, error) {
+		key := root
+		if page != 0 {
+			key = keylet.DirPage(root, page).Key
+		}
+		data, err := l.ReadContext(ctx, keylet.Keylet{Key: key})
+		if err != nil {
+			return nil, err
+		}
+		if data == nil {
+			return nil, nil
+		}
+		return state.ParseDirectoryNode(data)
+	}
+
+	page := uint64(0)
+	foundMarker := !hasMarker
+	if hasMarker {
+		valid, err := ownerDirMarkerOnPage(ctx, l, accountID, afterKey, hintPage)
+		if err != nil {
+			return result, err
+		}
+		if !valid {
+			return result, svcerr.ErrInvalidMarker
+		}
+		page = hintPage
+	}
+
+	var lastKey [32]byte
+	var lastPage uint64
+	probe := false
+	visited := make(map[uint64]struct{})
+	for {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
+		if _, ok := visited[page]; ok {
+			return result, errors.New("owner directory page cycle")
+		}
+		visited[page] = struct{}{}
+		node, err := readPage(page)
+		if err != nil {
+			return result, err
+		}
+		if node == nil {
+			break
+		}
+		for _, key := range node.Indexes {
+			if !foundMarker {
+				if key == afterKey {
+					foundMarker = true
+				}
+				continue
+			}
+			data, err := l.ReadContext(ctx, keylet.Keylet{Key: key})
+			if err != nil {
+				return result, err
+			}
+			if data == nil {
+				continue
+			}
+			if probe {
+				return ownerDirQueryResult{
+					Marker:    formatDirMarker(lastKey, lastPage),
+					Inspected: result.Inspected,
+				}, nil
+			}
+			if result.Inspected >= maxEntries {
+				probe = true
+				continue
+			}
+			result.Inspected++
+			lastKey, lastPage = key, page
+			stop, err := visit(key, data)
+			if err != nil {
+				return result, err
+			}
+			if stop || result.Inspected >= maxEntries {
+				probe = true
+			}
+		}
+		if node.IndexNext == 0 {
+			break
+		}
+		page = node.IndexNext
+	}
+	if hasMarker && !foundMarker {
+		return result, svcerr.ErrInvalidMarker
+	}
+	return result, nil
+}
+
 // OwnerInfoResult groups an account's owner-directory offers and trust lines.
 type OwnerInfoResult struct {
 	Offers      []AccountObjectItem
@@ -1021,10 +1171,19 @@ type AccountCurrenciesResult struct {
 	LedgerIndex       uint32   `json:"ledger_index"`
 	LedgerHash        [32]byte `json:"ledger_hash"`
 	Validated         bool     `json:"validated"`
+	Marker            string   `json:"marker,omitempty"`
+	Inspected         uint32   `json:"-"`
 }
 
 // GetAccountCurrencies retrieves currencies an account can send and receive
 func (s *Service) GetAccountCurrencies(ctx context.Context, account string, ledgerIndex string) (*AccountCurrenciesResult, error) {
+	return s.GetAccountCurrenciesPage(ctx, account, ledgerIndex, 10_000, "")
+}
+
+// GetAccountCurrenciesPage retrieves one owner-directory page of currencies.
+// The walk is bounded by the requested result limit and probes one additional
+// entry only to determine whether a continuation marker is needed.
+func (s *Service) GetAccountCurrenciesPage(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*AccountCurrenciesResult, error) {
 	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*AccountCurrenciesResult, error) {
 		accountKey := keylet.Account(accountID)
 		exists, err := targetLedger.ExistsContext(ctx, accountKey)
@@ -1034,85 +1193,93 @@ func (s *Service) GetAccountCurrencies(ctx context.Context, account string, ledg
 		if !exists {
 			return nil, svcerr.ErrAccountNotFound
 		}
+		afterKey, hintPage, hasMarker, err := parseDirMarker(marker)
+		if err != nil {
+			return nil, err
+		}
+		if limit == 0 {
+			limit = 10_000
+		}
 
-		receiveCurrencies := make(map[string]bool)
-		sendCurrencies := make(map[string]bool)
+		receiveCurrencies := make(map[[20]byte]string)
+		sendCurrencies := make(map[[20]byte]string)
 
-		dirKey := keylet.OwnerDir(accountID)
-		walkErr := state.DirForEach(contextLedgerView{Ledger: targetLedger, ctx: ctx}, dirKey, func(itemKey [32]byte) error {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			data, err := targetLedger.ReadContext(ctx, keylet.Keylet{Key: itemKey})
-			if err != nil {
-				return err
-			}
-			if data == nil {
-				return nil
-			}
-			entryType, err := state.DecodeType(data)
-			if err != nil || entryType != entry.TypeRippleState {
-				return nil
-			}
+		walked, walkErr := ownerDirAfterStrict(
+			ctx,
+			targetLedger,
+			accountID,
+			afterKey,
+			hintPage,
+			hasMarker,
+			limit,
+			func(itemKey [32]byte, data []byte) (bool, error) {
+				if err := ctx.Err(); err != nil {
+					return false, err
+				}
+				entryType, err := state.DecodeType(data)
+				if err != nil || entryType != entry.TypeRippleState {
+					return false, nil
+				}
 
-			rs, err := state.ParseRippleState(data)
-			if err != nil {
-				return nil
-			}
+				rs, err := state.ParseRippleState(data)
+				if err != nil {
+					return false, nil
+				}
 
-			// Owner-directory membership implies ownership; low/high selects our side.
-			lowID, _ := decodeAccountIDLocal(rs.LowLimit.Issuer)
-			highID, _ := decodeAccountIDLocal(rs.HighLimit.Issuer)
+				lowID, _ := decodeAccountIDLocal(rs.LowLimit.Issuer)
+				highID, _ := decodeAccountIDLocal(rs.HighLimit.Issuer)
 
-			// balance is from our perspective; receivable while balance < our limit,
-			// sendable while -balance < peer limit.
-			var balance, ownLimit, peerLimit tx.Amount
-			if lowID == accountID {
-				balance, ownLimit, peerLimit = rs.Balance, rs.LowLimit, rs.HighLimit
-			} else if highID == accountID {
-				balance, ownLimit, peerLimit = rs.Balance.Negate(), rs.HighLimit, rs.LowLimit
-			} else {
-				return nil // not our account
-			}
+				// balance is from our perspective; receivable while balance < our limit,
+				// sendable while -balance < peer limit.
+				var balance, ownLimit, peerLimit tx.Amount
+				if lowID == accountID {
+					balance, ownLimit, peerLimit = rs.Balance, rs.LowLimit, rs.HighLimit
+				} else if highID == accountID {
+					balance, ownLimit, peerLimit = rs.Balance.Negate(), rs.HighLimit, rs.LowLimit
+				} else {
+					return false, nil // not our account
+				}
 
-			currency := rs.Balance.Currency
-			if balance.Compare(ownLimit) < 0 {
-				receiveCurrencies[currency] = true
-			}
-			if balance.Negate().Compare(peerLimit) < 0 {
-				sendCurrencies[currency] = true
-			}
+				currency := rs.Balance.Currency
+				if tx.IsBadCurrency(currency) {
+					return false, nil
+				}
+				id := keylet.CurrencyBytes(currency)
+				if balance.Compare(ownLimit) < 0 {
+					receiveCurrencies[id] = currency
+				}
+				if balance.Negate().Compare(peerLimit) < 0 {
+					sendCurrencies[id] = currency
+				}
 
-			return nil
-		})
+				return false, nil
+			},
+		)
 		if walkErr != nil {
 			return nil, walkErr
 		}
 
-		// RippleState can't carry XRP; drop the reserved sentinel like rippled.
-		delete(receiveCurrencies, "XRP")
-		delete(sendCurrencies, "XRP")
-
-		receiveList := make([]string, 0, len(receiveCurrencies))
-		for currency := range receiveCurrencies {
-			receiveList = append(receiveList, currency)
-		}
-		sort.Strings(receiveList)
-
-		sendList := make([]string, 0, len(sendCurrencies))
-		for currency := range sendCurrencies {
-			sendList = append(sendList, currency)
-		}
-		sort.Strings(sendList)
-
 		return &AccountCurrenciesResult{
-			ReceiveCurrencies: receiveList,
-			SendCurrencies:    sendList,
+			ReceiveCurrencies: sortedCurrencyCodes(receiveCurrencies),
+			SendCurrencies:    sortedCurrencyCodes(sendCurrencies),
 			LedgerIndex:       targetLedger.Sequence(),
 			LedgerHash:        targetLedger.Hash(),
 			Validated:         validated,
+			Marker:            walked.Marker,
+			Inspected:         walked.Inspected,
 		}, nil
 	})
+}
+
+func sortedCurrencyCodes(currencies map[[20]byte]string) []string {
+	ids := slices.SortedFunc(maps.Keys(currencies), func(a, b [20]byte) int {
+		return bytes.Compare(a[:], b[:])
+	})
+	codes := make([]string, len(ids))
+	for i, id := range ids {
+		codes[i] = currencies[id]
+	}
+	return codes
 }
 
 // NFTInfo represents an individual NFT
@@ -1529,6 +1696,8 @@ type NoRippleCheckResult struct {
 	LedgerIndex  uint32
 	LedgerHash   [32]byte
 	Validated    bool
+	Marker       string
+	Inspected    uint32
 }
 
 // SuggestedTransaction represents a suggested transaction to fix NoRipple issues
@@ -1548,10 +1717,6 @@ const (
 	tfClearNoRipple uint32 = 0x00040000
 )
 
-// errNoRippleLimitReached stops the owner-directory walk in GetNoRippleCheck once
-// limit problems have been collected.
-var errNoRippleLimitReached = errors.New("noripple_check limit reached")
-
 func (s *Service) noRippleCheckFee(ctx context.Context, targetLedger *ledger.Ledger) (string, error) {
 	baseFee, _, _, err := readFeesFromLedgerContext(ctx, targetLedger)
 	if err != nil {
@@ -1568,6 +1733,13 @@ func (s *Service) noRippleCheckFee(ctx context.Context, targetLedger *ledger.Led
 
 // GetNoRippleCheck checks trust lines for proper NoRipple flag settings
 func (s *Service) GetNoRippleCheck(ctx context.Context, account string, role string, ledgerIndex string, limit uint32, transactions bool) (*NoRippleCheckResult, error) {
+	return s.GetNoRippleCheckPage(ctx, account, role, ledgerIndex, limit, "", transactions)
+}
+
+// GetNoRippleCheckPage checks one bounded owner-directory page for trust-line
+// NoRipple problems. Account-level warnings are emitted only on the first
+// page, matching the released RPC contract.
+func (s *Service) GetNoRippleCheckPage(ctx context.Context, account string, role string, ledgerIndex string, limit uint32, marker string, transactions bool) (*NoRippleCheckResult, error) {
 	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*NoRippleCheckResult, error) {
 		accountKey := keylet.Account(accountID)
 		exists, err := targetLedger.ExistsContext(ctx, accountKey)
@@ -1576,6 +1748,10 @@ func (s *Service) GetNoRippleCheck(ctx context.Context, account string, role str
 		}
 		if !exists {
 			return nil, svcerr.ErrAccountNotFound
+		}
+		afterKey, hintPage, hasMarker, err := parseDirMarker(marker)
+		if err != nil {
+			return nil, err
 		}
 
 		data, err := targetLedger.ReadContext(ctx, accountKey)
@@ -1618,9 +1794,9 @@ func (s *Service) GetNoRippleCheck(ctx context.Context, account string, role str
 			return nil
 		}
 
-		if bDefaultRipple && !roleGateway {
+		if !hasMarker && bDefaultRipple && !roleGateway {
 			problems = append(problems, "You appear to have set your default ripple flag even though you are not a gateway. This is not recommended unless you are experimenting")
-		} else if roleGateway && !bDefaultRipple {
+		} else if !hasMarker && roleGateway && !bDefaultRipple {
 			problems = append(problems, "You should immediately set your default ripple flag")
 			if transactions {
 				if err := loadFee(); err != nil {
@@ -1637,112 +1813,106 @@ func (s *Service) GetNoRippleCheck(ctx context.Context, account string, role str
 			}
 		}
 
-		// Walk owner directory checking NoRipple, capping reported problems at limit.
+		// Walk owner directory checking NoRipple, capping both reported problems
+		// and inspected entries. The extra probe is not charged and only decides
+		// whether the response needs a continuation marker.
 		problemCount := uint32(0)
-		dirKey := keylet.OwnerDir(accountID)
-		walkErr := state.DirForEach(contextLedgerView{Ledger: targetLedger, ctx: ctx}, dirKey, func(itemKey [32]byte) error {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if problemCount >= limit {
-				return errNoRippleLimitReached
-			}
-
-			entryData, err := targetLedger.ReadContext(ctx, keylet.Keylet{Key: itemKey})
-			if err != nil {
-				return err
-			}
-			if entryData == nil {
-				return nil
-			}
-			entryType, err := state.DecodeType(entryData)
-			if err != nil || entryType != entry.TypeRippleState {
-				return nil
-			}
-
-			rs, err := state.ParseRippleState(entryData)
-			if err != nil {
-				return nil
-			}
-
-			// Owner-directory membership implies ownership; low/high selects our side.
-			lowID, _ := decodeAccountIDLocal(rs.LowLimit.Issuer)
-			highID, _ := decodeAccountIDLocal(rs.HighLimit.Issuer)
-
-			var isLowAccount bool
-			var peerAccount string
-
-			if lowID == accountID {
-				isLowAccount = true
-				peerAccount = rs.HighLimit.Issuer
-			} else if highID == accountID {
-				isLowAccount = false
-				peerAccount = rs.LowLimit.Issuer
-			} else {
-				return nil // Not our account
-			}
-
-			var bNoRipple bool
-			if isLowAccount {
-				bNoRipple = (rs.Flags & state.LsfLowNoRipple) != 0
-			} else {
-				bNoRipple = (rs.Flags & state.LsfHighNoRipple) != 0
-			}
-
-			currency := rs.Balance.Currency
-
-			var problem string
-			needFix := false
-			if bNoRipple && roleGateway {
-				problem = "You should clear the no ripple flag on your " + currency + " line to " + peerAccount
-				needFix = true
-			} else if !roleGateway && !bNoRipple {
-				problem = "You should probably set the no ripple flag on your " + currency + " line to " + peerAccount
-				needFix = true
-			}
-
-			if needFix {
-				problems = append(problems, problem)
-				problemCount++
-
-				if err := loadFee(); err != nil {
-					return err
+		walked, walkErr := ownerDirAfterStrict(
+			ctx,
+			targetLedger,
+			accountID,
+			afterKey,
+			hintPage,
+			hasMarker,
+			noRippleCheckMaxEntries,
+			func(itemKey [32]byte, entryData []byte) (bool, error) {
+				entryType, err := state.DecodeType(entryData)
+				if err != nil || entryType != entry.TypeRippleState {
+					return false, nil
 				}
 
-				if transactions {
-					var limitValue string
-					if isLowAccount {
-						limitValue = rs.LowLimit.Value()
-					} else {
-						limitValue = rs.HighLimit.Value()
-					}
-
-					var flags uint32
-					if bNoRipple {
-						flags = tfClearNoRipple
-					} else {
-						flags = tfSetNoRipple
-					}
-
-					suggestedTxs = append(suggestedTxs, SuggestedTransaction{
-						TransactionType: "TrustSet",
-						Account:         account,
-						Fee:             feeStr,
-						Sequence:        seq,
-						Flags:           flags,
-						LimitAmount: map[string]any{
-							"currency": currency,
-							"issuer":   peerAccount,
-							"value":    limitValue,
-						},
-					})
-					seq++
+				rs, err := state.ParseRippleState(entryData)
+				if err != nil {
+					return false, nil
 				}
-			}
 
-			return nil
-		})
-		if walkErr != nil && !errors.Is(walkErr, errNoRippleLimitReached) {
+				lowID, _ := decodeAccountIDLocal(rs.LowLimit.Issuer)
+				highID, _ := decodeAccountIDLocal(rs.HighLimit.Issuer)
+
+				var isLowAccount bool
+				var peerAccount string
+
+				if lowID == accountID {
+					isLowAccount = true
+					peerAccount = rs.HighLimit.Issuer
+				} else if highID == accountID {
+					isLowAccount = false
+					peerAccount = rs.LowLimit.Issuer
+				} else {
+					return false, nil // Not our account
+				}
+
+				var bNoRipple bool
+				if isLowAccount {
+					bNoRipple = (rs.Flags & state.LsfLowNoRipple) != 0
+				} else {
+					bNoRipple = (rs.Flags & state.LsfHighNoRipple) != 0
+				}
+
+				currency := rs.Balance.Currency
+
+				var problem string
+				needFix := false
+				if bNoRipple && roleGateway {
+					problem = "You should clear the no ripple flag on your " + currency + " line to " + peerAccount
+					needFix = true
+				} else if !roleGateway && !bNoRipple {
+					problem = "You should probably set the no ripple flag on your " + currency + " line to " + peerAccount
+					needFix = true
+				}
+
+				if needFix {
+					problems = append(problems, problem)
+					problemCount++
+
+					if transactions {
+						if err := loadFee(); err != nil {
+							return false, err
+						}
+						var limitValue string
+						if isLowAccount {
+							limitValue = rs.LowLimit.Value()
+						} else {
+							limitValue = rs.HighLimit.Value()
+						}
+
+						var flags uint32
+						if bNoRipple {
+							flags = tfClearNoRipple
+						} else {
+							flags = tfSetNoRipple
+						}
+
+						suggestedTxs = append(suggestedTxs, SuggestedTransaction{
+							TransactionType: "TrustSet",
+							Account:         account,
+							Fee:             feeStr,
+							Sequence:        seq,
+							Flags:           flags,
+							LimitAmount: map[string]any{
+								"currency": currency,
+								"issuer":   peerAccount,
+								"value":    limitValue,
+							},
+						})
+						seq++
+					}
+				}
+
+				return problemCount >= limit, nil
+			},
+		)
+		if walkErr != nil {
 			return nil, walkErr
 		}
 
@@ -1752,6 +1922,8 @@ func (s *Service) GetNoRippleCheck(ctx context.Context, account string, role str
 			LedgerIndex:  targetLedger.Sequence(),
 			LedgerHash:   targetLedger.Hash(),
 			Validated:    validated,
+			Marker:       walked.Marker,
+			Inspected:    walked.Inspected,
 		}, nil
 	})
 }

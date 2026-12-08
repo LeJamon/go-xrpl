@@ -18,6 +18,8 @@ func TestCheckFeeConfidentialMPTMinimum(t *testing.T) {
 		txcore.TypeConfidentialMPTConvertBack,
 		txcore.TypeConfidentialMPTSend,
 		txcore.TypeConfidentialMPTClawback,
+		txcore.TypeConfidentialMPTMirrorUpdate,
+		txcore.TypeConfidentialMPTHolderKeyUpdate,
 	} {
 		t.Run(transactionType.String(), func(t *testing.T) {
 			for _, test := range []struct {

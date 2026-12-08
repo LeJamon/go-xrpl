@@ -119,6 +119,7 @@ func (o *Overlay) connectReservedContext(connectCtx context.Context, addr string
 	peer.SetConsensusControlEvents(o.consensusControlEvents)
 	peer.SetAcquisitionEvents(o.acquisitionEvents)
 	peer.SetManifestMessages(o.manifestMessages)
+	peer.SetManifestEnqueue(o.enqueueManifest)
 	peer.SetInboundReadBudget(o.inboundReadBudget)
 	peer.SetManifestSpoolDir(o.manifestSpoolDir)
 	peer.SetManifestPayloadLimit(o.cfg.MaxManifestPayload)
@@ -357,6 +358,16 @@ func (o *Overlay) Send(peerID PeerID, msg []byte) error {
 		return ErrPeerNotFound
 	}
 	return peer.Send(msg)
+}
+
+// SendRelayed sends a ledger reply using the relay-specific ordinary-queue
+// backpressure policy.
+func (o *Overlay) SendRelayed(peerID PeerID, msg []byte) error {
+	peer, ok := o.getPeer(peerID)
+	if !ok {
+		return ErrPeerNotFound
+	}
+	return peer.SendRelayed(msg)
 }
 
 // SendManifestFrames schedules a complete, chunked manifest snapshot for a
@@ -755,6 +766,14 @@ func (o *Overlay) ShouldShedLedgerRequest(peerID PeerID, loadedLocal bool) bool 
 		return true
 	}
 	return loadedLocal && !o.isClusterPeer(peer)
+}
+
+// ShouldShedRelayedLedgerData reports whether the peer's queue is busy for a
+// relayed ledger reply. Candidate replies are exempt from the frame-count gate
+// but share the uncompressed-byte threshold with ordinary ledger replies.
+func (o *Overlay) ShouldShedRelayedLedgerData(peerID PeerID, candidate bool) bool {
+	peer, ok := o.getPeer(peerID)
+	return ok && peer.outbound.relayedBusy(candidate)
 }
 
 func (o *Overlay) isClusterPeer(peer *Peer) bool {

@@ -185,7 +185,7 @@ func TestRouter_OversizedManifestDropsBeforeSpoolAndKeepsPeerLive(t *testing.T) 
 		List: []message.Manifest{{STObject: oversizedWire}},
 	})
 	payload = protowire.AppendTag(payload, 9, protowire.BytesType)
-	payload = protowire.AppendBytes(payload, make([]byte, 1<<20))
+	payload = protowire.AppendBytes(payload, make([]byte, message.DefaultMaxManifestPayload+1))
 	frame, err := message.BuildWireMessage(message.TypeManifests, payload)
 	require.NoError(t, err)
 	require.NoError(t, connection.overlay.overlay.Send(connection.peerID, frame))
@@ -288,9 +288,9 @@ func TestRouter_HandleManifests_SkipsInvalidEntriesWithoutExtraCharge(t *testing
 	router, sender := makeRouterWithBadDataRecorder(t)
 	router.SetManifestCache(manifest.NewCache(), nil)
 	list := []message.Manifest{
-		{STObject: []byte{0x01}},
-		{STObject: []byte{0x02}},
-		{STObject: []byte{0x03}},
+		{STObject: bytes.Repeat([]byte{0x01}, 51)},
+		{STObject: bytes.Repeat([]byte{0x02}, 51)},
+		{STObject: bytes.Repeat([]byte{0x03}, 51)},
 	}
 
 	router.handleManifests(&peermanagement.InboundMessage{
@@ -307,7 +307,7 @@ func TestRouter_HandleManifests_ChargesLargeFrame(t *testing.T) {
 	router.SetManifestCache(manifest.NewCache(), nil)
 	list := make([]message.Manifest, manifestFrameMaxEntries+1)
 	for i := range list {
-		list[i].STObject = []byte{0x01}
+		list[i].STObject = bytes.Repeat([]byte{0x01}, 51)
 	}
 
 	router.handleManifests(&peermanagement.InboundMessage{
@@ -399,7 +399,7 @@ func TestRouter_HandleManifests_RelaysAcceptedEntriesToAllPeers(t *testing.T) {
 	}
 	list = append(list,
 		message.Manifest{STObject: wires[0]},
-		message.Manifest{STObject: []byte{0x01}},
+		message.Manifest{STObject: bytes.Repeat([]byte{0x01}, 51)},
 	)
 
 	router.handleMessage(&peermanagement.InboundMessage{

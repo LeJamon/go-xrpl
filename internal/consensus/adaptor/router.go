@@ -53,6 +53,10 @@ type routerOverlay interface {
 	PeerRemoteAddr(peermanagement.PeerID) string
 }
 
+type manifestQueueTracker interface {
+	DequeueManifest(*peermanagement.InboundMessage) bool
+}
+
 var _ routerOverlay = (*peermanagement.Overlay)(nil)
 
 type peerCountView interface {
@@ -868,6 +872,17 @@ func (r *Router) startManifestWorker(ctx context.Context) {
 	r.manifestWorkerDone = make(chan struct{})
 	inbox := r.manifestInbox
 	done := r.manifestWorkerDone
+	tracker, _ := r.overlay.(manifestQueueTracker)
+	process := func(msg *peermanagement.InboundMessage) {
+		if tracker != nil && !tracker.DequeueManifest(msg) {
+			_ = msg.Close()
+			if acknowledger, ok := r.peerSessions.(peerBootstrapAcknowledger); ok {
+				acknowledger.RejectPeerBootstrap(msg.PeerID)
+			}
+			return
+		}
+		r.processManifestJobContext(workerCtx, msg)
+	}
 
 	go func() {
 		defer close(done)
@@ -880,7 +895,7 @@ func (r *Router) startManifestWorker(ctx context.Context) {
 						if !ok {
 							return
 						}
-						r.processManifestJobContext(workerCtx, msg)
+						process(msg)
 					default:
 						return
 					}
@@ -889,7 +904,7 @@ func (r *Router) startManifestWorker(ctx context.Context) {
 				if !ok {
 					return
 				}
-				r.processManifestJobContext(workerCtx, msg)
+				process(msg)
 			}
 		}
 	}()

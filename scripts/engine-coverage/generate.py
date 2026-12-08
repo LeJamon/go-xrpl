@@ -55,18 +55,24 @@ STYLE_NAMES = {
     "Default": "default",
 }
 
-METHODS = (
-    "Validate",
+PREFLIGHT_METHODS = (
     "PreflightRules",
     "PreflightWithRules",
     "PreflightWithFlags",
+    "PreflightProposed",
     "CheckExtraFeatures",
     "PreflightSigValidated",
+    "PreflightSigValidatedWithFlags",
+    "PreflightInnerTransactions",
+)
+
+METHODS = (
+    "Validate",
+    *PREFLIGHT_METHODS,
     "Preclaim",
     "PreclaimPseudo",
     "Apply",
     "ApplyInnerTransactions",
-    "PreflightInnerTransactions",
     "ValidateBatchOuter",
     "GetFlagsMask",
     "RequiredAmendments",
@@ -406,12 +412,12 @@ def common_field_stage_mapping() -> list[dict[str, Any]]:
             "classification": "signature shape + verification",
             "stages": ["preflight1", "preflight2", "preclaim"],
             "go": [
-                {"path": "internal/tx/validate.go", "symbols": ["CheckSigningPubKey"]},
+                {"path": "internal/tx/validate.go", "symbols": ["CheckSigningKeys"]},
                 {"path": "internal/tx/engine/preflight.go", "symbols": ["Engine.verifySignatures"]},
                 {"path": "internal/tx/sign/signature.go", "symbols": ["VerifySignature"]},
             ],
             "oracle": [
-                {"path": "src/libxrpl/tx/Transactor.cpp", "symbols": ["preflightCheckSigningKey", "Transactor::preflight2", "Transactor::checkSign"]},
+                {"path": "src/libxrpl/tx/Transactor.cpp", "symbols": ["preflightCheckSigningKeys", "Transactor::preflight2", "Transactor::checkSign"]},
             ],
             "behavior": "The key shape is checked before cryptographic validity; account authorization is checked after ledger state is available.",
             "unexecuted_edges": "Empty key, malformed key, master/regular key, delegated signer, and dry-run cases need explicit evidence.",
@@ -1113,7 +1119,7 @@ def build_inventory(repo: Path, oracle: Path) -> dict[str, Any]:
                     "validate": "typed Validate method" if "Validate" in row_methods else "embedded BaseTx.Validate",
                     "preflight": {
                         "common": True,
-                        "typed": [name for name in ["PreflightRules", "PreflightWithRules", "PreflightWithFlags", "CheckExtraFeatures", "PreflightSigValidated"] if name in row_methods],
+                        "typed": [name for name in PREFLIGHT_METHODS if name in row_methods],
                     },
                     "preclaim": "pseudo gate" if pseudo else ("typed Preclaim" if "Preclaim" in row_methods else "engine common checks only"),
                     "apply": "pseudo ApplyPseudo dispatch" if pseudo else "Appliable.Apply",

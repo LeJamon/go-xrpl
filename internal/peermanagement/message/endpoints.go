@@ -7,8 +7,8 @@ import "fmt"
 // frames are represented by a version-only Endpoints value so they never make
 // the protobuf runtime allocate a repeated list that will be discarded.
 func DecodeEndpointsForPeer(data []byte) (*Endpoints, bool, error) {
-	if len(data) > smallMsgMax {
-		return nil, false, fmt.Errorf("endpoints payload exceeds %d bytes", smallMsgMax)
+	if len(data) > endpointMsgMax {
+		return nil, false, fmt.Errorf("endpoints payload exceeds %d bytes", endpointMsgMax)
 	}
 	info, err := scanWirePayload(TypeEndpoints, data, true, true)
 	if err != nil {

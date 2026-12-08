@@ -27,7 +27,7 @@ func TestCheckedAmountAdditionOracle(t *testing.T) {
 		}
 	}
 	require.NoError(t, json.Unmarshal(raw, &fixture))
-	require.Equal(t, rippled.Pin.Commit, fixture.Commit)
+	require.Equal(t, rippled.Pin.Prior.Commit, fixture.Commit)
 	id := [24]byte{1}
 	for _, asset := range []struct {
 		name string
@@ -104,6 +104,31 @@ func TestCheckedAggregationPreservesIOUOrder(t *testing.T) {
 		}
 		require.Equal(t, got, book.sum(ZeroIOUEitherAmount("USD", "issuer"), ctx))
 	}
+}
+
+func TestCheckedIOUAdditionHonorsCleanup350(t *testing.T) {
+	left := NewIOUEitherAmount(state.NewIssuedAmountFromValue(
+		state.MaxMantissa,
+		state.MaxExponent,
+		"USD",
+		"issuer",
+	))
+	right := left
+	legacy := state.NewNumberContext(state.MantissaScaleSmall, false)
+	fixed := legacy.WithFixCleanup3_5_0(true)
+
+	got, ok := left.checkedAddWithNumberContext(right, fixed)
+	require.False(t, ok)
+	require.True(t, got.IsZero())
+	got, ok = sumAmountsWithNumberContext([]EitherAmount{left, right}, fixed)
+	require.False(t, ok)
+	require.True(t, got.IsZero())
+
+	failure := recoverFlowError(t, func() { left.AddWithNumberContext(right, fixed) })
+	require.Equal(t, ter.TecPATH_DRY, failure.ter)
+	require.PanicsWithValue(t, "IOUAmount overflow", func() {
+		left.checkedAddWithNumberContext(right, legacy)
+	})
 }
 
 func TestXRPSubtractionOverflowCleanup350(t *testing.T) {

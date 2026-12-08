@@ -424,6 +424,17 @@ func (m *LedgerEntryMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 		}
 	}
 
+	// transaction_proposal: string (hex) or { account, ticket_seq }
+	if !keySet {
+		if raw, ok := rawParams["transaction_proposal"]; ok {
+			entryKey, rpcErr = parseTransactionProposalKeylet(raw)
+			if rpcErr != nil {
+				return nil, rpcErr
+			}
+			keySet = true
+		}
+	}
+
 	// vault: string (hex) or { owner, seq }
 	if !keySet {
 		if raw, ok := rawParams["vault"]; ok {
@@ -631,6 +642,7 @@ var ledgerEntryFilterTypes = []struct {
 	{"signer_list", "SignerList"},
 	{"sponsorship", "Sponsorship"},
 	{"ticket", "Ticket"},
+	{"transaction_proposal", "TransactionProposal"},
 	{"vault", "Vault"},
 	{"xchain_owned_claim_id", "XChainOwnedClaimID"},
 	{"xchain_owned_create_account_claim_id", "XChainOwnedCreateAccountClaimID"},
@@ -644,6 +656,7 @@ var ledgerEntrySelectorFields = []string{
 	"nft_page",
 	"signer_list",
 	"ticket",
+	"transaction_proposal",
 	"account",
 	"directory",
 	"amendments",
@@ -1642,6 +1655,22 @@ func parseTicketKeylet(raw json.RawMessage) ([32]byte, *rpcerrors.RpcError) {
 		return [32]byte{}, rpcErr
 	}
 	return keylet.Ticket(account, ticketSeq).Key, nil
+}
+
+func parseTransactionProposalKeylet(raw json.RawMessage) ([32]byte, *rpcerrors.RpcError) {
+	obj, ok := asJSONObject(raw)
+	if !ok {
+		return parseSelectorHexID(raw, "transaction_proposal")
+	}
+	account, rpcErr := requiredAccountIDField(obj, "account", "malformedAddress")
+	if rpcErr != nil {
+		return [32]byte{}, rpcErr
+	}
+	ticketSeq, rpcErr := requiredUInt32Field(obj, "ticket_seq", "malformedRequest")
+	if rpcErr != nil {
+		return [32]byte{}, rpcErr
+	}
+	return keylet.TransactionProposal(account, ticketSeq).Key, nil
 }
 
 // parseVaultKeylet parses a vault specifier: string (hex) or { owner, seq }

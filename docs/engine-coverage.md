@@ -2,8 +2,8 @@
 
 [inventory.json](../scripts/engine-coverage/inventory.json) is a checked-in
 source and registry audit for issue #2016. It is pinned to
-`XRPLF/xrpld-private` tag `3.4.1`, commit
-`d147fccf54a500fce586522f28d6044c37fd8d29`, and records hashes for the oracle
+`XRPLF/xrpld-private` tag `3.5.0`, commit
+`fc46e966d221aea0b78d9d3088c5c0be4151b79f`, and records hashes for the oracle
 registry sources. The recorded Go protocol base and prerequisite baseline are
 both `8093a8e6c9a55c17ef19cd8c677522c8c5f1c33f`. These historical provenance
 fields do not assert the current working-tree `HEAD`. The snapshot's
@@ -11,7 +11,7 @@ fields do not assert the current working-tree `HEAD`. The snapshot's
 `HEAD` belongs in a separate execution report.
 
 Generate or check the snapshot from the Go repository root. With no argument,
-the generator resolves `rippled-worktrees/v3.4.1-oracle` beside the checkout
+the generator resolves `rippled-worktrees/v3.5.0-oracle` beside the checkout
 or its worktree directory and rejects a checkout whose `HEAD` is not the pinned commit.
 
 ```sh
@@ -30,28 +30,22 @@ The registry snapshot contains:
 
 | Registry | Rows |
 | --- | ---: |
-| Oracle active transaction macro | 82 |
-| Go runtime transaction registry | 82 |
+| Oracle active transaction macro | 86 |
+| Go runtime transaction registry | 86 |
 | Go historical enum rows absent from the oracle macro | 4 |
-| Oracle amendment macro | 108 |
+| Oracle amendment macro | 113 |
 | Go amendment registry | 117 |
-| Go-only amendment rows | 9 |
+| Go-only amendment rows | 4 |
 | Common transaction fields | 20 |
 
 The four historical Go enum rows are `NickNameSet` (6), `Contract` (9),
-`SpinalTap` (11), and `HookSet` (22). The nine Go-only amendment rows are
-`Cosign`, `SmartEscrow`, `LendingProtocolV1_2`, and
-`ConfidentialMPTKeyRotation` (staged from rippled 3.5.0-rc1, unsupported),
-`fixCleanup3_5_0` (from rippled 3.5.0-rc1, supported), `InvariantsV1_1`,
-`NonFungibleTokensV1`, `fixNFTokenDirV1`, and
-`fixNFTokenNegOffer`; there are no oracle-only amendments. The Go
-`EscrowCreate`, `EscrowFinish`, `LoanBrokerSet`, and `SetFee` formats follow
-rippled 3.5.0-rc1 and differ from their oracle rows, and the rc1
-`ConfidentialMPTMirrorUpdate`, `ConfidentialMPTHolderKeyUpdate`,
-`TransactionProposalCancel`, and `TransactionProposalCreate` templates are
-decode-only, with no runtime registration or row. Each transaction
-row includes both field lists, source paths, typed method locations, static
-amendment references, and explicit status values. Static
+`SpinalTap` (11), and `HookSet` (22). The four Go-only amendment rows are
+`InvariantsV1_1`, `NonFungibleTokensV1`, `fixNFTokenDirV1`, and
+`fixNFTokenNegOffer`; all are unsupported, and there are no oracle-only
+amendments. The inventory includes pseudo rows whose oracle source list can be
+empty, such as `SetFee`, and records their registry status separately. Each
+transaction row includes both field lists, source paths, typed method locations,
+static amendment references, and explicit status values. Static
 `go_required_amendment_references` can be a union collected from conditional
 branches; it is a source reference, not an unconditional requirement.
 
@@ -88,7 +82,7 @@ below are convenient entry points.
 | `LastLedgerSequence` | `preclaim.go`: `Engine.checkPriorTxAndLastLedger` | `Transactor::checkPriorTxAndLastLedger` | Preclaim expiry. Boundary equality and expired/account-hash interaction remain. |
 | `AccountTxnID` | `preflight.go`: `Engine.preflightSequence`; `preclaim.go`: `Engine.checkPriorTxAndLastLedger`; `do_apply.go`: `Engine.applyPreApplyAccountChanges` | `Transactor::preflight1`, `checkPriorTxAndLastLedger`, `apply` | Preclaim guard plus account tracking. Mismatch, ticket prohibition, and successful update remain. |
 | `Fee` | `preflight.go`: `Engine.validateFee`; `preclaim.go`: `Engine.checkFee`; `do_apply.go`: `Engine.applyPreApplyAccountChanges` | `Transactor::preflight1`, `checkFee`, `payFee`, `apply`; `applySteps.cpp`: `calculateBaseFee`, `doApply` | Validation, payer charge, and invariants. Malformed, floor, sponsored, retry, tec, and invariant cases remain. |
-| `OperationLimit` | `template.go`: `commonFields`; `transaction.go`: `Common.ToMap` | `TxFormats.cpp`: `TxFormats::getCommonFields` | Wire/template only in v3.4.1; no common engine check or mutation found. Do not call value behavior covered. |
+| `OperationLimit` | `template.go`: `commonFields`; `transaction.go`: `Common.ToMap` | `TxFormats.cpp`: `TxFormats::getCommonFields` | Wire/template only in v3.5.0; no common engine check or mutation found. Do not call value behavior covered. |
 | `Memos` | `local_checks.go`: `PassesTransactionLocalChecks`, `LocalChecksFailureReason`, `serializedMemosLength` | `STTx.cpp`: `passesLocalChecks`, `isMemoOkay`; `apply.cpp`: `checkValidity` | Local submission check before consensus apply. Oversize, malformed child, parser, and cache edges remain. |
 | `SigningPubKey` | `preflight.go`: `checkSigningKeyShape`, `Engine.verifySignatures`; `sign/signature.go`: `VerifySignature` | `Transactor.cpp`: `preflightCheckSigningKey`, `preflight2`, `checkSign` | Key shape then crypto/account authorization. Empty, malformed, regular, delegate, and dry-run cases remain. |
 | `TicketSequence` | `preflight.go`: `Engine.preflightSequence`; `preclaim.go`: `Engine.checkSeqProxy`; `do_apply.go`: `Engine.consumeTicket` | `STTx::getSeqProxy`; `Transactor::checkSeqProxy`, `consumeSeqProxy` | Ticket proxy and consumption. Missing ticket, owner, conflict, recovery, and retry remain. |
@@ -109,7 +103,7 @@ parity alone does not cover these behaviors.
 ## Execution evidence and exclusions
 
 The initial prerequisite corpus is pinned by
-`internal/testing/conformance/testdata/rippled-3.4.1-v4/manifest.json`. The
+`internal/testing/conformance/testdata/rippled-3.5.0-v4/manifest.json`. The
 generator validates every manifest fixture and records its raw
 `submit.engine_result` and `submit.engine_result_code` distributions. These
 are C++ fixture observations; they are not Go parity results. The inventory

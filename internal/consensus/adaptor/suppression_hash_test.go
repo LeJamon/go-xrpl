@@ -15,15 +15,16 @@
 package adaptor
 
 import (
+	"bytes"
 	"testing"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
-	"github.com/LeJamon/go-xrpl/internal/peermanagement/proto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	pb "google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 // buildSuppressionTestProposal returns a *consensus.Proposal with stable
@@ -160,20 +161,9 @@ func TestSuppression_ProposalSemanticIdentity_SameHash(t *testing.T) {
 	payloadA, err := message.Encode(set)
 	require.NoError(t, err)
 
-	// Payload B: same fields plus `hops=7` (deprecated, not read by
-	// fromProto) — bytes differ but the round-trip produces the same
-	// ProposeSet struct.
-	protoB := &proto.TMProposeSet{
-		ProposeSeq:     pb.Uint32(set.ProposeSeq),
-		CurrentTxHash:  set.CurrentTxHash,
-		NodePubKey:     set.NodePubKey,
-		CloseTime:      pb.Uint32(set.CloseTime),
-		Signature:      set.Signature,
-		Previousledger: set.PreviousLedger,
-		Hops:           pb.Uint32(7),
-	}
-	payloadB, err := pb.Marshal(protoB)
-	require.NoError(t, err)
+	// Field 12 carried the hop count in older envelopes.
+	payloadB := protowire.AppendTag(bytes.Clone(payloadA), 12, protowire.VarintType)
+	payloadB = protowire.AppendVarint(payloadB, 7)
 
 	require.NotEqual(t, payloadA, payloadB,
 		"test setup error: payloads must differ byte-for-byte to prove the property")
@@ -244,14 +234,9 @@ func TestSuppression_ValidationInnerBlobDomain_SameHash(t *testing.T) {
 	envelopeA, err := message.Encode(&message.Validation{Validation: blob})
 	require.NoError(t, err)
 
-	// Envelope B: same inner blob, plus deprecated `hops=3`. fromProto
-	// (serialize_proto.go:447-449) reads only the `validation` field,
-	// so both envelopes round-trip to an identical inner blob.
-	envelopeB, err := pb.Marshal(&proto.TMValidation{
-		Validation: blob,
-		Hops:       pb.Uint32(3),
-	})
-	require.NoError(t, err)
+	// Field 3 carried the hop count in older envelopes.
+	envelopeB := protowire.AppendTag(bytes.Clone(envelopeA), 3, protowire.VarintType)
+	envelopeB = protowire.AppendVarint(envelopeB, 3)
 
 	require.NotEqual(t, envelopeA, envelopeB,
 		"test setup error: envelopes must differ byte-for-byte to prove the property")
@@ -275,4 +260,20 @@ func TestSuppression_ValidationInnerBlobDomain_SameHash(t *testing.T) {
 	assert.Equal(t, hA, hB,
 		"semantically-identical validations must hash to the same suppression key — "+
 			"regression guard for B2 (router_dedup was hashing raw protobuf payload)")
+}
+
+func TestValidationDuplicateAfterRelayCreditsCurrentPeer(t *testing.T) {
+	sender := &countingSender{}
+	adaptor := New(Config{LedgerService: newTestLedgerService(t), Sender: sender})
+	router := newTestRouter(&mockEngine{}, adaptor, nil)
+	validation := buildTestValidation()
+	validation.SignTime = time.Now()
+	blob := serializeSTValidation(validation)
+	payload := encodePayload(t, &message.Validation{Validation: blob})
+
+	router.handleValidation(&peermanagement.InboundMessage{PeerID: 1, Payload: payload})
+	require.Empty(t, sender.getCalls())
+	sender.setRelayed(hashValidationSuppression(blob))
+	router.handleValidation(&peermanagement.InboundMessage{PeerID: 2, Payload: payload})
+	require.Equal(t, []countingRelaySlotCall{{Validator: validation.SigningPubKey[:], OriginPeer: 2}}, sender.getCalls())
 }

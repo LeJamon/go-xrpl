@@ -718,11 +718,10 @@ func flattenForSigning(tx txcore.Transaction) (map[string]any, error) {
 		}
 		return txMap, nil
 	}
-	txMap, err := tx.Flatten()
+	txMap, err := txcore.CurrentTransactionFields(tx)
 	if err != nil {
 		return nil, err
 	}
-	txcore.PopulateRequiredWireFields(txMap, tx.GetCommon())
 	if tx.TxType() == txcore.TypeClawback {
 		if err := txcore.ValidateTemplateFields(tx.TxType(), txMap); err != nil {
 			return nil, err
@@ -944,12 +943,7 @@ func CalculateBaseFee(transaction txcore.Transaction, view txcore.ReadOnlyLedger
 		}
 		return calculator.CalculateMinimumFee(view, config), nil
 	}
-	switch transaction.TxType() {
-	case txcore.TypeConfidentialMPTConvert,
-		txcore.TypeConfidentialMPTMergeInbox,
-		txcore.TypeConfidentialMPTConvertBack,
-		txcore.TypeConfidentialMPTSend,
-		txcore.TypeConfidentialMPTClawback:
+	if transaction.TxType().IsConfidentialMPT() {
 		return calculateConfidentialBaseFee(transaction, config)
 	}
 	if calculator, ok := transaction.(txcore.CustomBaseFeeCalculator); ok {

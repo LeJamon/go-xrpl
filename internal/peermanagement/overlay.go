@@ -145,11 +145,20 @@ type Overlay struct {
 	messages                 chan *InboundMessage
 	txMessages               chan *InboundMessage
 	// manifestMessages is fed directly by peer read loops with bounded
-	// backpressure. Signature verification is intentionally isolated from both
-	// the overlay event loop and the consensus router.
-	manifestMessages  chan *InboundMessage
-	inboundReadBudget *readBudget
-	manifestSpoolDir  string
+	// admission. Signature verification is intentionally isolated from both the
+	// overlay event loop and the consensus router.
+	manifestMessages       chan *InboundMessage
+	manifestQueueMu        sync.Mutex
+	manifestByPeer         map[PeerID]int
+	manifestDeadPeers      map[PeerID]int
+	manifestQueued         int
+	manifestQueuedBytes    uint64
+	manifestQueueHighWater uint64
+	manifestOverflowDrops  uint64
+	manifestDeadPeerDrops  uint64
+	manifestPerPeerCapHits uint64
+	inboundReadBudget      *readBudget
+	manifestSpoolDir       string
 
 	// ledgerData carries acquisition replies (mtLEDGER_DATA, by-hash objects,
 	// and replay/proof-path responses) on a bounded backpressure path. This
@@ -731,7 +740,9 @@ func New(opts ...Option) (*Overlay, error) {
 		consensusControlMessages: make(chan *InboundMessage, messageBufferSize(cfg.MessageBufferSize)),
 		messages:                 make(chan *InboundMessage, messageBufferSize(cfg.MessageBufferSize)),
 		txMessages:               make(chan *InboundMessage, txLaneBufferSize(cfg.MaxTransactions)),
-		manifestMessages:         make(chan *InboundMessage, manifestMessageBufferSize(cfg.MaxPeers)),
+		manifestMessages:         make(chan *InboundMessage, manifestQueueMaxMessages),
+		manifestByPeer:           make(map[PeerID]int),
+		manifestDeadPeers:        make(map[PeerID]int),
 		inboundReadBudget:        newReadBudget(cfg.InboundRetainedBytes),
 		manifestSpoolDir:         manifestSpoolDir,
 		ledgerData:               make(chan *InboundMessage, DefaultLedgerDataBufferSize),
@@ -1096,6 +1107,20 @@ func (o *Overlay) releaseQueuedInbound() {
 			}
 		}
 	}
+	drainManifestMessages := func(messages <-chan *InboundMessage) {
+		for {
+			select {
+			case msg, ok := <-messages:
+				if !ok {
+					return
+				}
+				o.DequeueManifest(msg)
+				_ = msg.Close()
+			default:
+				return
+			}
+		}
+	}
 
 	drainEvents(o.events)
 	drainEvents(o.consensusEvents)
@@ -1105,7 +1130,7 @@ func (o *Overlay) releaseQueuedInbound() {
 	drainMessages(o.consensusControlMessages)
 	drainMessages(o.messages)
 	drainMessages(o.txMessages)
-	drainMessages(o.manifestMessages)
+	drainManifestMessages(o.manifestMessages)
 	drainMessages(o.ledgerData)
 }
 

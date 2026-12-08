@@ -207,11 +207,12 @@ protocol = "http"
 admin = ["127.0.0.1"]
 ```
 
-Expose only the proxy's TLS listener publicly. Configure the proxy to replace,
-not append to, client-supplied `Forwarded`, `X-Forwarded-For`, and `X-Real-IP`
-headers, and strip any client-supplied `X-User` header before setting trusted
-forwarding headers itself. Never use a broad `secure_gateway` network when a
-single proxy address is sufficient.
+Expose only the proxy's TLS listener publicly. Configure the proxy to strip
+client-supplied forwarding and `X-User` headers before setting its own. Use
+`Forwarded` or `X-Forwarded-For` to identify the client. When `Forwarded` is
+present, goXRPL uses it even if `X-Forwarded-For` is also present. An empty or
+invalid `Forwarded` value attributes the request to the proxy address. Scope
+`secure_gateway` to the proxy's address.
 
 Keep admin HTTP and WebSocket ports separate, loopback-only, and absent from the
 public proxy configuration. The peer port is different: its TLS handshake feeds

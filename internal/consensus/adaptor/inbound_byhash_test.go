@@ -31,6 +31,7 @@ func TestHandleNodeReply_AcceptsByHashStateNodes(t *testing.T) {
 	valid, err := source.WalkFetchPackNodes(1 << 20)
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, len(valid), 2)
+	valid = valid[:min(len(valid), maxByHashReplyObjects)]
 
 	objects := make([]message.IndexedObject, 0, len(valid))
 	for _, n := range valid {
@@ -47,15 +48,24 @@ func TestHandleNodeReply_AcceptsByHashStateNodes(t *testing.T) {
 	require.NoError(t, err)
 
 	r := newTestRouter(nil, newTestAdaptor(t), make(chan *peermanagement.InboundMessage, 1))
-	armFetchAcquisition(r) // a reply is only processed while an acquisition is in flight
+	armFetchAcquisition(r)
+	requested := make([][32]byte, 0, len(valid)-1)
+	for _, n := range valid[1:] {
+		requested = append(requested, n.Hash)
+	}
+	r.catchupReplay.objectRequests.record(5, message.ObjectTypeStateNode, requested, time.Now())
+	r.handleFetchPackReply(&peermanagement.InboundMessage{PeerID: 6, Type: message.TypeGetObjects, Payload: payload})
+	require.Zero(t, r.FetchPackCacheSize())
 	r.handleFetchPackReply(&peermanagement.InboundMessage{
 		PeerID:  peermanagement.PeerID(5),
 		Type:    message.TypeGetObjects,
 		Payload: payload,
 	})
 
-	assert.Equal(t, len(valid), r.catchupReplay.fetchPacks.Size(), "by-hash state-node reply nodes must be cached")
-	for _, n := range valid {
+	assert.Equal(t, len(requested), r.catchupReplay.fetchPacks.Size())
+	_, unrequested := r.catchupReplay.fetchPacks.get(valid[0].Hash, time.Now())
+	require.False(t, unrequested)
+	for _, n := range valid[1:] {
 		if _, ok := r.catchupReplay.fetchPacks.get(n.Hash, time.Now()); !ok {
 			t.Errorf("by-hash node %x not cached", n.Hash[:8])
 		}

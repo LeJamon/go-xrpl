@@ -265,11 +265,12 @@ func TestRPCSub_URLValidation(t *testing.T) {
 	}
 }
 
-func TestRPCSubBooksApplyIncrementally(t *testing.T) {
+func TestRPCSubBooksValidateBeforeRegistration(t *testing.T) {
 	const account = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
 	ws, services := newRPCSubTestServer(t)
 	sink := newRPCSubSink(t)
 	ctx := adminCtx(services)
+	ctx.LoadCost = uint32(resource.FeeReferenceRPC().Cost())
 	method := &handlers.SubscribeMethod{}
 	params := `{"url":"` + sink.srv.URL + `","books":[` +
 		`{"taker_pays":{"currency":"XRP"},"taker_gets":{"currency":"USD","issuer":"` + account + `"},"snapshot":true},` +
@@ -277,14 +278,204 @@ func TestRPCSubBooksApplyIncrementally(t *testing.T) {
 
 	_, rpcErr := method.Handle(ctx, json.RawMessage(params))
 	require.NotNil(t, rpcErr)
-	assert.Equal(t, uint32(resource.FeeMediumBurdenRPC().Cost()), ctx.LoadCost, "the accepted earlier snapshot is charged before a later book fails")
+	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()), ctx.LoadCost, "a malformed book is rejected before snapshot rendering")
 
 	ws.urlSubs.mu.Lock()
 	sub := ws.urlSubs.subs[sink.srv.URL]
 	ws.urlSubs.mu.Unlock()
 	require.NotNil(t, sub, "the URL subscriber remains after a later book fails")
-	require.Equal(t, 1, sub.registration.Snapshot().BookCount())
+	require.Zero(t, sub.registration.Snapshot().BookCount())
 	assert.Equal(t, uint64(1), ws.SubscriptionManager().Metrics().Connections)
+}
+
+func TestRPCSubBookSnapshotLimit(t *testing.T) {
+	ws, services := newRPCSubTestServer(t)
+	sink := newRPCSubSink(t)
+	books := make([]types.BookRequest, 101)
+	for i := range books {
+		books[i] = types.BookRequest{
+			TakerPays: json.RawMessage(`{"currency":"XRP"}`),
+			TakerGets: json.RawMessage(`{"currency":"USD","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}`),
+			Snapshot:  true,
+		}
+	}
+
+	result, rpcErr := ws.urlSubs.Subscribe(adminCtx(services), types.SubscriptionRequest{
+		URL:   sink.srv.URL,
+		Books: books,
+	})
+	assert.Nil(t, result)
+	require.NotNil(t, rpcErr)
+	assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+	assert.Equal(t, "Too many book snapshots in one request.", rpcErr.Message)
+	ws.urlSubs.mu.Lock()
+	defer ws.urlSubs.mu.Unlock()
+	sub := ws.urlSubs.subs[sink.srv.URL]
+	require.NotNil(t, sub)
+	assert.Zero(t, sub.registration.Snapshot().BookCount())
+}
+
+func TestRPCSubBookEntryGuardAllowsSnapshotDuplicates(t *testing.T) {
+	const bookJSON = `{"taker_pays":{"currency":"XRP"},"taker_gets":{"currency":"USD","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"},"snapshot":true}`
+	for _, wire := range []bool{false, true} {
+		t.Run(map[bool]string{false: "typed", true: "wire"}[wire], func(t *testing.T) {
+			graph := types.NewTestServiceGraph(types.NewServiceContainer(nil))
+			manager := subscription.NewManagerWithLimit(1)
+			registry := newURLSubscriptionRegistry(manager, graph, nil)
+			sink := newRPCSubSink(t)
+			ctx := &types.RpcContext{Role: types.RoleAdmin, ApiVersion: types.ApiVersion1, Services: graph}
+			requestFor := func(count int) types.SubscriptionRequest {
+				if !wire {
+					var book types.BookRequest
+					require.NoError(t, json.Unmarshal([]byte(bookJSON), &book))
+					books := make([]types.BookRequest, count)
+					for i := range books {
+						books[i] = book
+					}
+					return types.SubscriptionRequest{URL: sink.srv.URL, Books: books}
+				}
+				body := `{"url":"` + sink.srv.URL + `","books":[` + strings.Repeat(bookJSON+",", count-1) + bookJSON + `]}`
+				var request types.SubscriptionRequest
+				require.NoError(t, json.Unmarshal([]byte(body), &request))
+				return request
+			}
+
+			result, rpcErr := registry.Subscribe(ctx, requestFor(100))
+			require.Nil(t, rpcErr)
+			require.NotNil(t, result)
+
+			result, rpcErr = registry.Subscribe(ctx, requestFor(101))
+			assert.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+			assert.Equal(t, "Too many book snapshots in one request.", rpcErr.Message)
+
+			result, rpcErr = registry.Subscribe(ctx, requestFor(102))
+			assert.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+			assert.Equal(t, "Too many book entries in one request.", rpcErr.Message)
+		})
+	}
+}
+
+func TestRPCSubSnapshotLoadCostPerRenderedPage(t *testing.T) {
+	mock := &snapshotMock{mockLedgerService: newMockLedgerService()}
+	mock.serverInfo.HavePublished = true
+	mock.serverInfo.PublishedLedgerSeq = 2
+	graph := types.NewTestServiceGraph(&types.ServiceContainer{Ledger: mock})
+	registry := newURLSubscriptionRegistry(subscription.NewManager(), graph, nil)
+	sink := newRPCSubSink(t)
+	ctx := &types.RpcContext{
+		Role:       types.RoleAdmin,
+		ApiVersion: types.ApiVersion1,
+		Services:   graph,
+		LoadCost:   uint32(resource.FeeReferenceRPC().Cost()),
+	}
+	manager := resource.NewManager(func() time.Time { return time.Unix(100, 0) }, nil)
+	consumer := manager.NewInboundEndpoint("192.0.2.1")
+	t.Cleanup(consumer.Release)
+	ctx.ResourceAdmission, _ = manager.AdmitInbound("192.0.2.1", resource.FeeReferenceRPC())
+	require.NotNil(t, ctx.ResourceAdmission)
+	t.Cleanup(func() { ctx.ResourceAdmission.Cancel() })
+	request := types.SubscriptionRequest{
+		URL: sink.srv.URL,
+		Books: []types.BookRequest{{
+			TakerPays: json.RawMessage(`{"currency":"XRP"}`),
+			TakerGets: json.RawMessage(`{"currency":"USD","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}`),
+			Snapshot:  true,
+			Both:      true,
+		}},
+	}
+
+	_, rpcErr := registry.Subscribe(ctx, request)
+	require.Nil(t, rpcErr)
+	assert.Len(t, mock.calls, 2)
+	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
+	assert.Equal(t, int64(2*resource.FeeMediumBurdenRPC().Cost()/resource.DecayWindowSeconds), consumer.Balance())
+}
+
+func TestRPCSubAccountHistoryRetainsHigherAccountListCharge(t *testing.T) {
+	provider := newHistorySubscriptionProvider()
+	graph := types.NewTestServiceGraph(&types.ServiceContainer{
+		Ledger:                      newMockLedgerService(),
+		AccountHistorySubscriptions: provider,
+	})
+	registry := newURLSubscriptionRegistry(subscription.NewManager(), graph, nil)
+	t.Cleanup(registry.Close)
+	sink := newRPCSubSink(t)
+	accounts := make([]string, 400)
+	for i := range accounts {
+		accounts[i] = historyAccountA
+	}
+	ctx := &types.RpcContext{
+		Role:       types.RoleAdmin,
+		ApiVersion: types.ApiVersion1,
+		Services:   graph,
+		LoadCost:   uint32(resource.FeeReferenceRPC().Cost()),
+	}
+	request := types.SubscriptionRequest{
+		URL:            sink.srv.URL,
+		Accounts:       accounts,
+		AccountHistory: &types.AccountHistorySubscriptionRequest{Account: historyAccountA},
+	}
+
+	_, rpcErr := registry.Subscribe(ctx, request)
+	require.Nil(t, rpcErr)
+	// 400 account entries cost 21 reference units (420), which must not be
+	// replaced by the medium history-stream charge (400).
+	assert.Equal(t, uint32(21*resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
+}
+
+func TestRPCSubUnsubscribeLoadCostCountsAccountAndMPTEntries(t *testing.T) {
+	ws, services := newRPCSubTestServer(t)
+	sink := newRPCSubSink(t)
+	defer ws.urlSubs.Close()
+	request := types.SubscriptionRequest{URL: sink.srv.URL, Streams: []types.SubscriptionType{types.SubLedger}}
+	_, rpcErr := ws.urlSubs.Subscribe(adminCtx(services), request)
+	require.Nil(t, rpcErr)
+
+	accounts := make([]string, 20)
+	mptIssuances := make([]string, 20)
+	for i := range accounts {
+		accounts[i] = historyAccountA
+		mptIssuances[i] = strings.Repeat("0", 48)
+	}
+	ctx := adminCtx(services)
+	ctx.LoadCost = uint32(resource.FeeReferenceRPC().Cost())
+	request = types.SubscriptionRequest{URL: sink.srv.URL, Accounts: accounts, MPTIssuances: mptIssuances}
+	_, rpcErr = ws.urlSubs.Unsubscribe(ctx, request)
+	require.Nil(t, rpcErr)
+	assert.Equal(t, uint32(3*resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
+}
+
+func TestRPCSubSnapshotRendersBeforeMPTValidation(t *testing.T) {
+	mock := &snapshotMock{mockLedgerService: newMockLedgerService()}
+	mock.serverInfo.HavePublished = true
+	mock.serverInfo.PublishedLedgerSeq = 2
+	graph := types.NewTestServiceGraph(&types.ServiceContainer{Ledger: mock})
+	registry := newURLSubscriptionRegistry(subscription.NewManager(), graph, nil)
+	sink := newRPCSubSink(t)
+	ctx := &types.RpcContext{
+		Role:       types.RoleAdmin,
+		ApiVersion: types.ApiVersion1,
+		Services:   graph,
+		LoadCost:   uint32(resource.FeeReferenceRPC().Cost()),
+	}
+	request := types.SubscriptionRequest{
+		URL:          sink.srv.URL,
+		MPTIssuances: []string{"invalid"},
+		Books: []types.BookRequest{{
+			TakerPays: json.RawMessage(`{"currency":"XRP"}`),
+			TakerGets: json.RawMessage(`{"currency":"USD","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}`),
+			Snapshot:  true,
+		}},
+	}
+
+	_, rpcErr := registry.Subscribe(ctx, request)
+	require.NotNil(t, rpcErr)
+	require.Len(t, mock.calls, 1)
+	assert.Equal(t, uint32(resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
 }
 
 func TestRPCSubBookUnsubscribeAppliesIncrementally(t *testing.T) {
@@ -554,7 +745,20 @@ func publishesValidatedLedgers(state string) bool {
 	}
 }
 
+func TestSubLedgerSmartEscrowFields(t *testing.T) {
+	limit, size, price := uint32(0), uint32(500), uint32(20)
+	ws, _ := newRPCSubTestServerWithProvider(t, stubLedgerInfoProvider{
+		ledgerAvailable: true,
+		smartEscrow:     types.SmartEscrowFields{GasLimit: &limit, BytecodeSizeLimit: &size, GasPrice: &price},
+	})
+	ack := testSubscribeAck(ws, &types.RpcContext{}, types.SubscriptionRequest{Streams: []types.SubscriptionType{types.SubLedger}})
+	assert.Equal(t, limit, ack["gas_limit"])
+	assert.Equal(t, size, ack["bytecode_size_limit"])
+	assert.Equal(t, price, ack["gas_price"])
+}
+
 type stubLedgerInfoProvider struct {
+	smartEscrow             types.SmartEscrowFields
 	ledgerAvailable         bool
 	xrpFees                 bool
 	validatedLedgers        string
@@ -564,6 +768,7 @@ type stubLedgerInfoProvider struct {
 
 func (s stubLedgerInfoProvider) GetCurrentLedgerInfo() *types.LedgerSubscribeInfo {
 	return &types.LedgerSubscribeInfo{
+		SmartEscrowFields:       s.smartEscrow,
 		LedgerAvailable:         s.ledgerAvailable,
 		LedgerIndex:             42,
 		LedgerHash:              "ABCD",

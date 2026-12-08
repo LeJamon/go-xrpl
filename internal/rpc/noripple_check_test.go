@@ -69,6 +69,16 @@ func TestNoRippleCheckErrorValidation(t *testing.T) {
 		expectedError string
 	}{
 		{
+			name:        "invalid marker syntax",
+			params:      map[string]any{"account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "role": "user", "marker": "invalid"},
+			expectError: true, expectedError: "Invalid field 'marker'.",
+		},
+		{
+			name:        "invalid limit before malformed marker",
+			params:      map[string]any{"account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "role": "user", "marker": "invalid", "limit": 0},
+			expectError: true, expectedError: "Invalid field 'limit'.",
+		},
+		{
 			name:          "Missing account field",
 			params:        map[string]any{},
 			expectError:   true,

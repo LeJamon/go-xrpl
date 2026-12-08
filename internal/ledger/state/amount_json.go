@@ -136,7 +136,7 @@ func AmountFromJSON(raw json.RawMessage) (amt Amount, err error) {
 		if !issuerIsString {
 			return Amount{}, errors.New("invalid issuer")
 		}
-		id, issErr := issuerFromJSONString(issuerStr)
+		id, issErr := DecodeIssuer(issuerStr)
 		if issErr != nil {
 			return Amount{}, issErr
 		}
@@ -388,9 +388,11 @@ func currencyFromJSONString(code string) ([20]byte, error) {
 	return keylet.CurrencyBytes(code), nil
 }
 
-// issuerFromJSONString ports to_issuer: a 160-bit hex account or a base58
-// classic address.
-func issuerFromJSONString(issuer string) ([20]byte, error) {
+// DecodeIssuer accepts a classic address, a 160-bit hexadecimal account ID, or "0".
+func DecodeIssuer(issuer string) ([20]byte, error) {
+	if issuer == "0" {
+		return [20]byte{}, nil
+	}
 	if len(issuer) == 40 {
 		decoded, err := hex.DecodeString(issuer)
 		if err == nil {

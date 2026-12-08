@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -50,17 +51,26 @@ func TestConsensusPhaseName(t *testing.T) {
 
 func TestBuildLedgerCloseEventUsesSourceLedgerAndWirePresence(t *testing.T) {
 	for _, test := range []struct {
-		name       string
-		xrpFees    bool
-		wantFeeRef bool
+		name        string
+		xrpFees     bool
+		smartEscrow bool
+		wantFeeRef  bool
 	}{
 		{name: "legacy", wantFeeRef: true},
 		{name: "xrp fees", xrpFees: true},
+		{name: "smart escrow", xrpFees: true, smartEscrow: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			genesisConfig := genesis.DefaultConfig()
 			if test.xrpFees {
 				genesisConfig.Amendments = append(genesisConfig.Amendments, amendment.FeatureXRPFees)
+			}
+			var wantFields types.SmartEscrowFields
+			if test.smartEscrow {
+				genesisConfig.Amendments = append(genesisConfig.Amendments, amendment.FeatureSmartEscrow)
+				genesisConfig.Fees.SmartEscrow = drops.SmartEscrowFees{BytecodeSizeLimit: 700, GasPrice: 42}
+				genesisConfig.Fees.SmartEscrowSet = true
+				wantFields = types.LedgerSmartEscrowFields(&genesisConfig.Fees.SmartEscrow)
 			}
 			svc, err := service.New(service.Config{
 				Standalone:    true,
@@ -116,6 +126,9 @@ func TestBuildLedgerCloseEventUsesSourceLedgerAndWirePresence(t *testing.T) {
 			subscribeInfo := (&ledgerInfoAdapter{ledgerService: svc}).GetCurrentLedgerInfo()
 			if subscribeInfo == nil {
 				t.Fatal("nil ledger subscribe info")
+			}
+			if !reflect.DeepEqual(got.SmartEscrowFields, wantFields) || !reflect.DeepEqual(subscribeInfo.SmartEscrowFields, wantFields) {
+				t.Fatal("ledger close and subscribe must reflect the selected ledger's Smart Escrow settings")
 			}
 			if subscribeInfo.FeeBase != wantBase || subscribeInfo.ReserveBase != wantReserve || subscribeInfo.ReserveInc != wantIncrement {
 				t.Fatalf("subscribe fees = (%d,%d,%d), want validated ledger (%d,%d,%d)", subscribeInfo.FeeBase, subscribeInfo.ReserveBase, subscribeInfo.ReserveInc, base, reserve, increment)
@@ -644,6 +657,8 @@ func TestBuildValidationEvent_LoadFeePresence(t *testing.T) {
 }
 
 func TestBuildValidationEvent_FeeVotePresenceAndSign(t *testing.T) {
+	zero, price := uint32(0), uint32(9)
+	smart := &consensus.Validation{SmartEscrow: drops.SmartEscrowVotes{GasLimit: &zero, GasPrice: &price}}
 	legacyZero := &consensus.Validation{}
 	legacyZero.SetBaseFee(0)
 	legacyZero.SetReserveBase(0)
@@ -679,6 +694,7 @@ func TestBuildValidationEvent_FeeVotePresenceAndSign(t *testing.T) {
 		want       map[string]string
 	}{
 		{name: "absent", validation: &consensus.Validation{}, want: map[string]string{}},
+		{name: "partial smart escrow vote", validation: smart, want: map[string]string{"gas_limit": "0", "gas_price": "9"}},
 		{
 			name:       "legacy explicit zero",
 			validation: legacyZero,
@@ -718,7 +734,7 @@ func TestBuildValidationEvent_FeeVotePresenceAndSign(t *testing.T) {
 			if err := json.Unmarshal(encoded, &fields); err != nil {
 				t.Fatalf("decode validation event: %v", err)
 			}
-			for _, field := range []string{"base_fee", "reserve_base", "reserve_inc"} {
+			for _, field := range []string{"base_fee", "reserve_base", "reserve_inc", "gas_limit", "bytecode_size_limit", "gas_price"} {
 				got, present := fields[field]
 				want, expected := test.want[field]
 				if present != expected {

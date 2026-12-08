@@ -21,9 +21,6 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// Unused numbers in the list below may have been used previously. Please don't
-// reassign them for reuse unless you are 100% certain that there won't be a
-// conflict. Even if you're sure, it's probably best to assign a new type.
 type MessageType int32
 
 const (
@@ -860,12 +857,8 @@ func (x *TMManifest) GetStobject() []byte {
 }
 
 type TMManifests struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	List  []*TMManifest          `protobuf:"bytes,1,rep,name=list" json:"list,omitempty"`
-	// The manifests sent when a peer first connects to another peer are `history`.
-	//
-	// Deprecated: Marked as deprecated in internal/peermanagement/proto/xrpl.proto.
-	History       *bool `protobuf:"varint,2,opt,name=history" json:"history,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	List          []*TMManifest          `protobuf:"bytes,1,rep,name=list" json:"list,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -905,14 +898,6 @@ func (x *TMManifests) GetList() []*TMManifest {
 		return x.List
 	}
 	return nil
-}
-
-// Deprecated: Marked as deprecated in internal/peermanagement/proto/xrpl.proto.
-func (x *TMManifests) GetHistory() bool {
-	if x != nil && x.History != nil {
-		return *x.History
-	}
-	return false
 }
 
 // The status of a node in our cluster
@@ -1412,25 +1397,15 @@ func (x *TMStatusChange) GetLastSeq() uint32 {
 
 // Announce to the network our position on a closing ledger
 type TMProposeSet struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	ProposeSeq          *uint32                `protobuf:"varint,1,req,name=proposeSeq" json:"proposeSeq,omitempty"`
-	CurrentTxHash       []byte                 `protobuf:"bytes,2,req,name=currentTxHash" json:"currentTxHash,omitempty"` // the hash of the ledger we are proposing
-	NodePubKey          []byte                 `protobuf:"bytes,3,req,name=nodePubKey" json:"nodePubKey,omitempty"`
-	CloseTime           *uint32                `protobuf:"varint,4,req,name=closeTime" json:"closeTime,omitempty"`
-	Signature           []byte                 `protobuf:"bytes,5,req,name=signature" json:"signature,omitempty"` // signature of above fields
-	Previousledger      []byte                 `protobuf:"bytes,6,req,name=previousledger" json:"previousledger,omitempty"`
-	AddedTransactions   [][]byte               `protobuf:"bytes,10,rep,name=addedTransactions" json:"addedTransactions,omitempty"`     // not required if number is large
-	RemovedTransactions [][]byte               `protobuf:"bytes,11,rep,name=removedTransactions" json:"removedTransactions,omitempty"` // not required if number is large
-	// node vouches signature is correct
-	//
-	// Deprecated: Marked as deprecated in internal/peermanagement/proto/xrpl.proto.
-	CheckedSignature *bool `protobuf:"varint,7,opt,name=checkedSignature" json:"checkedSignature,omitempty"`
-	// Number of hops traveled
-	//
-	// Deprecated: Marked as deprecated in internal/peermanagement/proto/xrpl.proto.
-	Hops          *uint32 `protobuf:"varint,12,opt,name=hops" json:"hops,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	ProposeSeq     *uint32                `protobuf:"varint,1,req,name=proposeSeq" json:"proposeSeq,omitempty"`
+	CurrentTxHash  []byte                 `protobuf:"bytes,2,req,name=currentTxHash" json:"currentTxHash,omitempty"` // the hash of the ledger we are proposing
+	NodePubKey     []byte                 `protobuf:"bytes,3,req,name=nodePubKey" json:"nodePubKey,omitempty"`
+	CloseTime      *uint32                `protobuf:"varint,4,req,name=closeTime" json:"closeTime,omitempty"`
+	Signature      []byte                 `protobuf:"bytes,5,req,name=signature" json:"signature,omitempty"` // signature of above fields
+	Previousledger []byte                 `protobuf:"bytes,6,req,name=previousledger" json:"previousledger,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *TMProposeSet) Reset() {
@@ -1503,36 +1478,6 @@ func (x *TMProposeSet) GetPreviousledger() []byte {
 		return x.Previousledger
 	}
 	return nil
-}
-
-func (x *TMProposeSet) GetAddedTransactions() [][]byte {
-	if x != nil {
-		return x.AddedTransactions
-	}
-	return nil
-}
-
-func (x *TMProposeSet) GetRemovedTransactions() [][]byte {
-	if x != nil {
-		return x.RemovedTransactions
-	}
-	return nil
-}
-
-// Deprecated: Marked as deprecated in internal/peermanagement/proto/xrpl.proto.
-func (x *TMProposeSet) GetCheckedSignature() bool {
-	if x != nil && x.CheckedSignature != nil {
-		return *x.CheckedSignature
-	}
-	return false
-}
-
-// Deprecated: Marked as deprecated in internal/peermanagement/proto/xrpl.proto.
-func (x *TMProposeSet) GetHops() uint32 {
-	if x != nil && x.Hops != nil {
-		return *x.Hops
-	}
-	return 0
 }
 
 type TMHaveTransactionSet struct {
@@ -1713,15 +1658,7 @@ func (x *TMValidatorListCollection) GetBlobs() []*ValidatorBlobInfo {
 type TMValidation struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The serialized validation
-	Validation []byte `protobuf:"bytes,1,req,name=validation" json:"validation,omitempty"`
-	// node vouches signature is correct
-	//
-	// Deprecated: Marked as deprecated in internal/peermanagement/proto/xrpl.proto.
-	CheckedSignature *bool `protobuf:"varint,2,opt,name=checkedSignature" json:"checkedSignature,omitempty"`
-	// Number of hops traveled
-	//
-	// Deprecated: Marked as deprecated in internal/peermanagement/proto/xrpl.proto.
-	Hops          *uint32 `protobuf:"varint,3,opt,name=hops" json:"hops,omitempty"`
+	Validation    []byte `protobuf:"bytes,1,req,name=validation" json:"validation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1761,22 +1698,6 @@ func (x *TMValidation) GetValidation() []byte {
 		return x.Validation
 	}
 	return nil
-}
-
-// Deprecated: Marked as deprecated in internal/peermanagement/proto/xrpl.proto.
-func (x *TMValidation) GetCheckedSignature() bool {
-	if x != nil && x.CheckedSignature != nil {
-		return *x.CheckedSignature
-	}
-	return false
-}
-
-// Deprecated: Marked as deprecated in internal/peermanagement/proto/xrpl.proto.
-func (x *TMValidation) GetHops() uint32 {
-	if x != nil && x.Hops != nil {
-		return *x.Hops
-	}
-	return 0
 }
 
 // An array of Endpoint messages
@@ -1837,8 +1758,6 @@ func (x *TMEndpoints) GetEndpointsV2() []*TMEndpoints_TMEndpointv2 {
 type TMIndexedObject struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Hash          []byte                 `protobuf:"bytes,1,opt,name=hash" json:"hash,omitempty"`
-	NodeID        []byte                 `protobuf:"bytes,2,opt,name=nodeID" json:"nodeID,omitempty"`
-	Index         []byte                 `protobuf:"bytes,3,opt,name=index" json:"index,omitempty"`
 	Data          []byte                 `protobuf:"bytes,4,opt,name=data" json:"data,omitempty"`
 	LedgerSeq     *uint32                `protobuf:"varint,5,opt,name=ledgerSeq" json:"ledgerSeq,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -1882,20 +1801,6 @@ func (x *TMIndexedObject) GetHash() []byte {
 	return nil
 }
 
-func (x *TMIndexedObject) GetNodeID() []byte {
-	if x != nil {
-		return x.NodeID
-	}
-	return nil
-}
-
-func (x *TMIndexedObject) GetIndex() []byte {
-	if x != nil {
-		return x.Index
-	}
-	return nil
-}
-
 func (x *TMIndexedObject) GetData() []byte {
 	if x != nil {
 		return x.Data
@@ -1915,7 +1820,6 @@ type TMGetObjectByHash struct {
 	Type          *TMGetObjectByHash_ObjectType `protobuf:"varint,1,req,name=type,enum=protocol.TMGetObjectByHash_ObjectType" json:"type,omitempty"`
 	Query         *bool                         `protobuf:"varint,2,req,name=query" json:"query,omitempty"`          // is this a query or a reply?
 	LedgerHash    []byte                        `protobuf:"bytes,4,opt,name=ledgerHash" json:"ledgerHash,omitempty"` // the hash of the ledger these queries are for
-	Fat           *bool                         `protobuf:"varint,5,opt,name=fat" json:"fat,omitempty"`              // return related nodes
 	Objects       []*TMIndexedObject            `protobuf:"bytes,6,rep,name=objects" json:"objects,omitempty"`       // the specific objects requested
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1972,13 +1876,6 @@ func (x *TMGetObjectByHash) GetLedgerHash() []byte {
 	return nil
 }
 
-func (x *TMGetObjectByHash) GetFat() bool {
-	if x != nil && x.Fat != nil {
-		return *x.Fat
-	}
-	return false
-}
-
 func (x *TMGetObjectByHash) GetObjects() []*TMIndexedObject {
 	if x != nil {
 		return x.Objects
@@ -1989,7 +1886,10 @@ func (x *TMGetObjectByHash) GetObjects() []*TMIndexedObject {
 type TMLedgerNode struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	Nodedata []byte                 `protobuf:"bytes,1,req,name=nodedata" json:"nodedata,omitempty"`
-	Nodeid   []byte                 `protobuf:"bytes,2,opt,name=nodeid" json:"nodeid,omitempty"`
+	// Used when protocol version <2.3. Not set for ledger base data.
+	Nodeid []byte `protobuf:"bytes,2,opt,name=nodeid" json:"nodeid,omitempty"`
+	// Used when protocol version >=2.3. Neither value is set for ledger base data.
+	//
 	// Types that are valid to be assigned to Reference:
 	//
 	//	*TMLedgerNode_Id
@@ -2073,11 +1973,11 @@ type isTMLedgerNode_Reference interface {
 }
 
 type TMLedgerNode_Id struct {
-	Id []byte `protobuf:"bytes,3,opt,name=id,oneof"`
+	Id []byte `protobuf:"bytes,3,opt,name=id,oneof"` // Set for inner nodes.
 }
 
 type TMLedgerNode_Depth struct {
-	Depth uint32 `protobuf:"varint,4,opt,name=depth,oneof"`
+	Depth uint32 `protobuf:"varint,4,opt,name=depth,oneof"` // Set for leaf nodes.
 }
 
 func (*TMLedgerNode_Id) isTMLedgerNode_Reference() {}
@@ -2741,10 +2641,9 @@ const file_internal_peermanagement_proto_xrpl_proto_rawDesc = "" +
 	"(internal/peermanagement/proto/xrpl.proto\x12\bprotocol\"(\n" +
 	"\n" +
 	"TMManifest\x12\x1a\n" +
-	"\bstobject\x18\x01 \x02(\fR\bstobject\"U\n" +
+	"\bstobject\x18\x01 \x02(\fR\bstobject\"=\n" +
 	"\vTMManifests\x12(\n" +
-	"\x04list\x18\x01 \x03(\v2\x14.protocol.TMManifestR\x04list\x12\x1c\n" +
-	"\ahistory\x18\x02 \x01(\bB\x02\x18\x01R\ahistory\"\x9f\x01\n" +
+	"\x04list\x18\x01 \x03(\v2\x14.protocol.TMManifestR\x04listJ\x04\b\x02\x10\x03\"\x9f\x01\n" +
 	"\rTMClusterNode\x12\x1c\n" +
 	"\tpublicKey\x18\x01 \x02(\tR\tpublicKey\x12\x1e\n" +
 	"\n" +
@@ -2783,7 +2682,7 @@ const file_internal_peermanagement_proto_xrpl_proto_rawDesc = "" +
 	"\x12ledgerHashPrevious\x18\x05 \x01(\fR\x12ledgerHashPrevious\x12 \n" +
 	"\vnetworkTime\x18\x06 \x01(\x04R\vnetworkTime\x12\x1a\n" +
 	"\bfirstSeq\x18\a \x01(\rR\bfirstSeq\x12\x18\n" +
-	"\alastSeq\x18\b \x01(\rR\alastSeq\"\x80\x03\n" +
+	"\alastSeq\x18\b \x01(\rR\alastSeq\"\xf0\x01\n" +
 	"\fTMProposeSet\x12\x1e\n" +
 	"\n" +
 	"proposeSeq\x18\x01 \x02(\rR\n" +
@@ -2794,12 +2693,8 @@ const file_internal_peermanagement_proto_xrpl_proto_rawDesc = "" +
 	"nodePubKey\x12\x1c\n" +
 	"\tcloseTime\x18\x04 \x02(\rR\tcloseTime\x12\x1c\n" +
 	"\tsignature\x18\x05 \x02(\fR\tsignature\x12&\n" +
-	"\x0epreviousledger\x18\x06 \x02(\fR\x0epreviousledger\x12,\n" +
-	"\x11addedTransactions\x18\n" +
-	" \x03(\fR\x11addedTransactions\x120\n" +
-	"\x13removedTransactions\x18\v \x03(\fR\x13removedTransactions\x12.\n" +
-	"\x10checkedSignature\x18\a \x01(\bB\x02\x18\x01R\x10checkedSignature\x12\x16\n" +
-	"\x04hops\x18\f \x01(\rB\x02\x18\x01R\x04hops\"Y\n" +
+	"\x0epreviousledger\x18\x06 \x02(\fR\x0epreviousledgerJ\x04\b\a\x10\bJ\x04\b\n" +
+	"\x10\vJ\x04\b\v\x10\fJ\x04\b\f\x10\r\"Y\n" +
 	"\x14TMHaveTransactionSet\x12-\n" +
 	"\x06status\x18\x01 \x02(\x0e2\x15.protocol.TxSetStatusR\x06status\x12\x12\n" +
 	"\x04hash\x18\x02 \x02(\fR\x04hash\"a\n" +
@@ -2810,32 +2705,27 @@ const file_internal_peermanagement_proto_xrpl_proto_rawDesc = "" +
 	"\x19TMValidatorListCollection\x12\x18\n" +
 	"\aversion\x18\x01 \x02(\rR\aversion\x12\x1a\n" +
 	"\bmanifest\x18\x02 \x02(\fR\bmanifest\x121\n" +
-	"\x05blobs\x18\x03 \x03(\v2\x1b.protocol.ValidatorBlobInfoR\x05blobs\"v\n" +
+	"\x05blobs\x18\x03 \x03(\v2\x1b.protocol.ValidatorBlobInfoR\x05blobs\":\n" +
 	"\fTMValidation\x12\x1e\n" +
 	"\n" +
 	"validation\x18\x01 \x02(\fR\n" +
-	"validation\x12.\n" +
-	"\x10checkedSignature\x18\x02 \x01(\bB\x02\x18\x01R\x10checkedSignature\x12\x16\n" +
-	"\x04hops\x18\x03 \x01(\rB\x02\x18\x01R\x04hops\"\xb4\x01\n" +
+	"validationJ\x04\b\x02\x10\x03J\x04\b\x03\x10\x04\"\xb4\x01\n" +
 	"\vTMEndpoints\x12\x18\n" +
 	"\aversion\x18\x01 \x02(\rR\aversion\x12E\n" +
 	"\fendpoints_v2\x18\x03 \x03(\v2\".protocol.TMEndpoints.TMEndpointv2R\vendpointsV2\x1a>\n" +
 	"\fTMEndpointv2\x12\x1a\n" +
 	"\bendpoint\x18\x01 \x02(\tR\bendpoint\x12\x12\n" +
-	"\x04hops\x18\x02 \x02(\rR\x04hopsJ\x04\b\x02\x10\x03\"\x85\x01\n" +
+	"\x04hops\x18\x02 \x02(\rR\x04hopsJ\x04\b\x02\x10\x03\"c\n" +
 	"\x0fTMIndexedObject\x12\x12\n" +
-	"\x04hash\x18\x01 \x01(\fR\x04hash\x12\x16\n" +
-	"\x06nodeID\x18\x02 \x01(\fR\x06nodeID\x12\x14\n" +
-	"\x05index\x18\x03 \x01(\fR\x05index\x12\x12\n" +
+	"\x04hash\x18\x01 \x01(\fR\x04hash\x12\x12\n" +
 	"\x04data\x18\x04 \x01(\fR\x04data\x12\x1c\n" +
-	"\tledgerSeq\x18\x05 \x01(\rR\tledgerSeq\"\xf3\x02\n" +
+	"\tledgerSeq\x18\x05 \x01(\rR\tledgerSeqJ\x04\b\x02\x10\x03J\x04\b\x03\x10\x04\"\xe7\x02\n" +
 	"\x11TMGetObjectByHash\x12:\n" +
 	"\x04type\x18\x01 \x02(\x0e2&.protocol.TMGetObjectByHash.ObjectTypeR\x04type\x12\x14\n" +
 	"\x05query\x18\x02 \x02(\bR\x05query\x12\x1e\n" +
 	"\n" +
 	"ledgerHash\x18\x04 \x01(\fR\n" +
-	"ledgerHash\x12\x10\n" +
-	"\x03fat\x18\x05 \x01(\bR\x03fat\x123\n" +
+	"ledgerHash\x123\n" +
 	"\aobjects\x18\x06 \x03(\v2\x19.protocol.TMIndexedObjectR\aobjects\"\x9e\x01\n" +
 	"\n" +
 	"ObjectType\x12\r\n" +
@@ -2846,7 +2736,7 @@ const file_internal_peermanagement_proto_xrpl_proto_rawDesc = "" +
 	"\fotSTATE_NODE\x10\x04\x12\x10\n" +
 	"\fotCAS_OBJECT\x10\x05\x12\x10\n" +
 	"\fotFETCH_PACK\x10\x06\x12\x12\n" +
-	"\x0eotTRANSACTIONS\x10\aJ\x04\b\x03\x10\x04\"y\n" +
+	"\x0eotTRANSACTIONS\x10\aJ\x04\b\x03\x10\x04J\x04\b\x05\x10\x06\"y\n" +
 	"\fTMLedgerNode\x12\x1a\n" +
 	"\bnodedata\x18\x01 \x02(\fR\bnodedata\x12\x16\n" +
 	"\x06nodeid\x18\x02 \x01(\fR\x06nodeid\x12\x10\n" +

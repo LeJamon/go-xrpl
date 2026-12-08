@@ -28,6 +28,9 @@ func (c *ConfidentialMPTConvert) Preclaim(view tx.ReadOnlyLedgerView, config tx.
 	if result != ter.TesSUCCESS {
 		return result
 	}
+	if rotationEnabled(view.Rules()) && len(token.IssuerEncryptedBalance) != 0 && !mirrorsCurrent(issuance, token) {
+		return ter.TecNO_PERMISSION
+	}
 	if mptutil.IsFrozen(view, id, accountID) {
 		return ter.TecLOCKED
 	}
@@ -122,6 +125,9 @@ func (c *ConfidentialMPTConvert) Apply(ctx *tx.ApplyContext) ter.Result {
 		token.IssuerEncryptedBalance = issuerCiphertext
 		if c.AuditorEncryptedAmount != nil {
 			token.AuditorEncryptedBalance, _ = decodeConfidentialField(*c.AuditorEncryptedAmount, mptcrypto.CiphertextSize)
+		}
+		if rotationEnabled(ctx.Config.Rules) {
+			setMirrorsCurrent(issuance, token)
 		}
 	} else {
 		return ter.TecINTERNAL

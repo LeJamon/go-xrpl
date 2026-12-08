@@ -7,7 +7,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
 	"github.com/LeJamon/go-xrpl/internal/tx/permissioneddomain"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
-	"github.com/LeJamon/go-xrpl/keylet"
 )
 
 // Validate runs the rules-free structural preflight checks of OfferCreate, in
@@ -355,24 +354,12 @@ func checkAcceptAsset(view tx.ReadOnlyLedgerView, accountID, issuerID [20]byte, 
 	disallowIncoming := fixCleanup340 && issuerAccount.Flags&state.LsfDisallowIncomingTrustline != 0
 	requireAuth := issuerAccount.Flags&state.LsfRequireAuth != 0
 
-	trustLineData, readErr := view.Read(keylet.Line(accountID, issuerID, currency))
-	if readErr != nil || trustLineData == nil {
-		if disallowIncoming || requireAuth {
-			if config.ApplyFlags&tx.TapRETRY != 0 {
-				return ter.TerNO_LINE
-			}
-			return ter.TecNO_LINE
+	rs, readErr := tx.ReadRippleState(view, accountID, issuerID, currency)
+	if (readErr != nil || rs == nil) && (requireAuth || disallowIncoming) {
+		if config.ApplyFlags&tx.TapRETRY != 0 {
+			return ter.TerNO_LINE
 		}
-		return ter.TesSUCCESS
-	}
-
-	// Reference: lines 258-282
-	rs, parseErr := state.ParseRippleState(trustLineData)
-	if parseErr != nil {
-		if requireAuth {
-			return ter.TecNO_LINE
-		}
-		return ter.TesSUCCESS
+		return ter.TecNO_LINE
 	}
 	if requireAuth {
 		// Check authorization based on canonical ordering
@@ -392,6 +379,20 @@ func checkAcceptAsset(view tx.ReadOnlyLedgerView, accountID, issuerID [20]byte, 
 		}
 	}
 
+	if config.RequireRules().Enabled(amendment.FeatureFixCleanup3_5_0) && issuerAccount.HasAMMID() {
+		result := mptutil.CheckLPTokenAuthorization(view, accountID, issuerID, currency, config.ParentCloseTime)
+		if config.ApplyFlags&tx.TapRETRY != 0 {
+			switch result {
+			case ter.TecNO_LINE:
+				return ter.TerNO_LINE
+			case ter.TecNO_AUTH:
+				return ter.TerNO_AUTH
+			}
+		}
+		if result != ter.TesSUCCESS {
+			return result
+		}
+	}
 	if tx.IsRippleStateDeepFrozen(rs) {
 		return ter.TecFROZEN
 	}

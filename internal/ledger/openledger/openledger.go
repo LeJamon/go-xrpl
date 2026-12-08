@@ -446,7 +446,7 @@ func (o *OpenLedger) accept(
 			if cfg.AllowPostPrecommitCancellation && ctx.Err() != nil {
 				return false
 			}
-			rawBlob, _, splitErr := tx.SplitTxWithMetaBlob(data)
+			rawBlob, splitErr := tx.OpenLedgerTxBlob(hash, data)
 			if splitErr != nil {
 				return true
 			}
@@ -509,8 +509,8 @@ func (o *OpenLedger) snapshotCurrentTxs() [][]byte {
 	}
 
 	var built [][]byte
-	_ = view.ForEachTransaction(func(_ [32]byte, data []byte) bool {
-		raw, _, err := tx.SplitTxWithMetaBlob(data)
+	_ = view.ForEachTransaction(func(hash [32]byte, data []byte) bool {
+		raw, err := tx.OpenLedgerTxBlob(hash, data)
 		if err != nil {
 			return true
 		}
@@ -698,19 +698,18 @@ func (o *OpenLedger) SubmitDetailed(ptx PendingTx, cfg ApplyConfig, queue *txq.T
 	out.Class = ResultFailure
 	out.Result = ter.TefINTERNAL
 	out.Changed = o.Modify(func(view *ledger.Ledger) bool {
-		// Pre-filter: tx already in view → tefALREADY, so callers can report
-		// the duplicate distinctly from a generic failure.
-		exists, err := view.TxExists(ptx.Hash)
-		if err != nil {
-			out.Result = ter.TefEXCEPTION
-			out.Message = ter.TefEXCEPTION.Message()
-			return false
-		}
-		if exists {
-			out.Class = ResultFailure
-			out.Result = ter.TefALREADY
-			out.Message = ter.TefALREADY.Message()
-			return false
+		if queue == nil {
+			exists, err := view.TxExists(ptx.Hash)
+			if err != nil {
+				out.Result = ter.TefEXCEPTION
+				out.Message = ter.TefEXCEPTION.Message()
+				return false
+			}
+			if exists {
+				out.Result = ter.TefALREADY
+				out.Message = ter.TefALREADY.Message()
+				return false
+			}
 		}
 		// Reuse the parse from ingress when present. The direct path carries its
 		// off-strand signature verdict into the in-strand check; TxQ canonicalizes

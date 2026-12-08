@@ -1573,8 +1573,12 @@ type closeAgreementReporter interface {
 	CloseAgree() bool
 }
 
-type closeTimingReporter interface {
+type closeResolutionReporter interface {
 	CloseTimeResolution() time.Duration
+}
+
+type closeTimingReporter interface {
+	closeResolutionReporter
 	CloseAgree() bool
 }
 
@@ -1607,7 +1611,7 @@ func (e *Engine) currentCloseTimeResolution() time.Duration {
 }
 
 func (e *Engine) previousCloseTimeResolution() time.Duration {
-	if reporter, ok := e.prevLedger.(interface{ CloseTimeResolution() time.Duration }); ok {
+	if reporter, ok := e.prevLedger.(closeResolutionReporter); ok {
 		if resolution := reporter.CloseTimeResolution(); resolution > 0 {
 			return resolution
 		}
@@ -1728,6 +1732,9 @@ func (e *Engine) phaseOpen() {
 
 // closeLedger transitions from open to establish phase.
 func (e *Engine) closeLedger() {
+	if holder, ok := e.adaptor.(interface{ RetryHeldTransactions() }); ok {
+		holder.RetryHeldTransactions()
+	}
 	e.purgePendingTrustLocked()
 	// #422: log when prior proposers + self can't meet quorum (likely stall);
 	// skipped before the first completed round.
