@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 const maxRPCJSONDepth = 25
@@ -303,17 +305,18 @@ func decodeRPCJSONString(raw []byte, base int) (string, string, int) {
 	var decoded strings.Builder
 	decoded.Grow(len(raw) - 2)
 	end := len(raw) - 1
-	for i := 1; i < end; i++ {
+	for i := 1; i < end; {
 		c := raw[i]
+		i++
 		if c != '\\' {
 			decoded.WriteByte(c)
 			continue
 		}
-		i++
 		if i >= end {
 			return "", "Empty escape sequence in string", base + i
 		}
 		escape := raw[i]
+		i++
 		switch escape {
 		case '"', '/', '\\':
 			decoded.WriteByte(escape)
@@ -328,12 +331,12 @@ func decodeRPCJSONString(raw []byte, base int) (string, string, int) {
 		case 't':
 			decoded.WriteByte('\t')
 		case 'u':
-			i++
-			unicode, message, extra, ok := decodeRPCUnicode(raw, i, end, base)
+			codePoint, message, extra, ok := decodeRPCUnicode(raw, i, end, base)
 			if !ok {
 				return "", message, extra
 			}
-			if unicode >= 0xD800 && unicode <= 0xDBFF {
+			i += 4
+			if codePoint >= 0xD800 && codePoint <= 0xDBFF {
 				if end-i < 6 {
 					return "", "additional six characters expected to parse unicode surrogate pair.", base + i
 				}
@@ -345,52 +348,40 @@ func decodeRPCJSONString(raw []byte, base int) (string, string, int) {
 				if !ok {
 					return "", message, extra
 				}
-				unicode = 0x10000 + ((unicode & 0x3ff) << 10) + (second & 0x3ff)
+				codePoint = utf16.DecodeRune(codePoint, second)
+				if codePoint == utf8.RuneError {
+					return "", "low surrogate expected in second half of unicode surrogate pair", base + i
+				}
+				i += 4
 			}
-			decoded.WriteString(rpcCodePointToUTF8(unicode))
+			decoded.WriteRune(codePoint)
 		default:
-			return "", "Bad escape sequence in string", base + i + 1
+			return "", "Bad escape sequence in string", base + i
 		}
 	}
 	return decoded.String(), "", -1
 }
 
-func decodeRPCUnicode(raw []byte, start, end, base int) (uint32, string, int, bool) {
+func decodeRPCUnicode(raw []byte, start, end, base int) (rune, string, int, bool) {
 	if end-start < 4 {
 		return 0, "Bad unicode escape sequence in string: four digits expected.", base + start, false
 	}
-	var value uint32
+	var value rune
 	for i := 0; i < 4; i++ {
 		c := raw[start+i]
 		value <<= 4
 		switch {
 		case c >= '0' && c <= '9':
-			value += uint32(c - '0')
+			value += rune(c - '0')
 		case c >= 'a' && c <= 'f':
-			value += uint32(c-'a') + 10
+			value += rune(c-'a') + 10
 		case c >= 'A' && c <= 'F':
-			value += uint32(c-'A') + 10
+			value += rune(c-'A') + 10
 		default:
 			return 0, "Bad unicode escape sequence in string: hexadecimal digit expected.", base + start + i + 1, false
 		}
 	}
 	return value, "", -1, true
-}
-
-func rpcCodePointToUTF8(cp uint32) string {
-	if cp <= 0x7f {
-		return string([]byte{byte(cp)})
-	}
-	if cp <= 0x7ff {
-		return string([]byte{byte(0xc0 | (cp >> 6)), byte(0x80 | (cp & 0x3f))})
-	}
-	if cp <= 0xffff {
-		return string([]byte{byte(0xe0 | (cp >> 12)), byte(0x80 | ((cp >> 6) & 0x3f)), byte(0x80 | (cp & 0x3f))})
-	}
-	if cp <= 0x10ffff {
-		return string([]byte{byte(0xf0 | (cp >> 18)), byte(0x80 | ((cp >> 12) & 0x3f)), byte(0x80 | ((cp >> 6) & 0x3f)), byte(0x80 | (cp & 0x3f))})
-	}
-	return ""
 }
 
 func (p *rpcJSONParser) parseLiteral(literal string) ([]byte, error) {

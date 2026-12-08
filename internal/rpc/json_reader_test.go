@@ -13,6 +13,7 @@ func TestRPCDocumentRejectsDuplicateMembersRecursively(t *testing.T) {
 		`{"nested":{"value":1,"value":2}}`,
 		`{"nested":[{"value":1,"value":2}]}`,
 		`{"a\u0000ignored":1,"a":2}`,
+		`{"\u0061":1,"a":2}`,
 	} {
 		t.Run(document, func(t *testing.T) {
 			_, err := parseRPCDocument([]byte(document))
@@ -62,6 +63,11 @@ func TestRPCDocumentStringStorageAndEmptyMember(t *testing.T) {
 
 	_, err = parseRPCDocument([]byte(`{"label":1,}`))
 	require.Error(t, err)
+}
+
+func TestRPCDocumentRejectsInvalidSecondSurrogate(t *testing.T) {
+	_, err := parseRPCDocument([]byte(`{"id":"\uD83D\u0041"}`))
+	require.ErrorContains(t, err, "low surrogate expected")
 }
 
 func TestRPCDocumentDepthLimitMatchesTransport(t *testing.T) {

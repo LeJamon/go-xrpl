@@ -61,6 +61,7 @@ func TestRPCResponseIDsUseValidUTF8(t *testing.T) {
 	for _, tc := range []struct {
 		name, escapedID, wantID string
 	}{
+		{"ordinary escapes", `prefix\u0041\u03A9suffix`, "^prefixAΩsuffix$"},
 		{"unpaired low surrogate", `prefix\uDC00suffix`, "^prefix�+suffix$"},
 		{"valid surrogate pair", `prefix\uD83D\uDE00suffix`, "^prefix😀suffix$"},
 	} {
