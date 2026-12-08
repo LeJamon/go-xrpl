@@ -246,46 +246,46 @@ func (r *PathFindRequest) NewSearch() *pathfinder.PathRequest {
 func ParsePathFindRequest(probe map[string]json.RawMessage) (*PathFindRequest, *rpcerrors.RpcError) {
 	rawSrc, ok := probe["source_account"]
 	if !ok {
-		return nil, rpcerrors.FromCode(rpcerrors.RpcSRC_ACT_MISSING)
+		return nil, rpcerrors.RpcErrorSrcActMissing("Source account not provided.")
 	}
 	rawDst, ok := probe["destination_account"]
 	if !ok {
-		return nil, rpcerrors.FromCode(rpcerrors.RpcDST_ACT_MISSING)
+		return nil, rpcerrors.RpcErrorDstActMissing("Destination account not provided.")
 	}
 	rawDstAmount, ok := probe["destination_amount"]
 	if !ok {
-		return nil, rpcerrors.FromCode(rpcerrors.RpcDST_AMT_MISSING)
+		return nil, rpcerrors.RpcErrorDstAmtMissing("Destination amount/currency/issuer is missing.")
 	}
 
-	srcAccount, rpcErr := decodePathAccount(rawSrc, rpcerrors.RpcSRC_ACT_MALFORMED)
+	srcAccount, rpcErr := decodePathAccount(rawSrc, rpcerrors.RpcErrorSrcActMalformed("Source account is malformed."))
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
-	dstAccount, rpcErr := decodePathAccount(rawDst, rpcerrors.RpcDST_ACT_MALFORMED)
+	dstAccount, rpcErr := decodePathAccount(rawDst, rpcerrors.RpcErrorDstActMalformed("Destination account is malformed."))
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
 
 	dstAmount, err := state.AmountFromJSON(rawDstAmount)
 	if err != nil || !pathfinder.IsValidAsset(dstAmount) {
-		return nil, rpcerrors.FromCode(rpcerrors.RpcDST_AMT_MALFORMED)
+		return nil, rpcerrors.RpcErrorDstAmtMalformed("Destination amount/currency/issuer is malformed.")
 	}
 
 	// destination_amount of exactly -1 selects convert-all mode.
 	convertAll := dstAmount.Value() == "-1"
 	if !convertAll && dstAmount.Signum() <= 0 {
-		return nil, rpcerrors.FromCode(rpcerrors.RpcDST_AMT_MALFORMED)
+		return nil, rpcerrors.RpcErrorDstAmtMalformed("Destination amount/currency/issuer is malformed.")
 	}
 
 	var sendMax *state.Amount
 	if rawSendMax, hasSendMax := probe["send_max"]; hasSendMax {
 		// send_max requires destination_amount to be -1.
 		if !convertAll {
-			return nil, rpcerrors.FromCode(rpcerrors.RpcDST_AMT_MALFORMED)
+			return nil, rpcerrors.RpcErrorDstAmtMalformed("Destination amount/currency/issuer is malformed.")
 		}
 		amt, smErr := state.AmountFromJSON(rawSendMax)
 		if smErr != nil || !pathfinder.IsValidAsset(amt) || (amt.Signum() <= 0 && amt.Value() != "-1") {
-			return nil, rpcerrors.FromCode(rpcerrors.RpcSENDMAX_MALFORMED)
+			return nil, rpcerrors.RpcErrorSendMaxMalformed("SendMax amount malformed.")
 		}
 		sendMax = &amt
 	}
@@ -300,7 +300,7 @@ func ParsePathFindRequest(probe map[string]json.RawMessage) (*PathFindRequest, *
 		var parsed bool
 		domainID, parsed = types.ParsePathFindDomain(rawDomain)
 		if !parsed {
-			return nil, rpcerrors.FromCode(rpcerrors.RpcDOMAIN_MALFORMED)
+			return nil, rpcerrors.RpcErrorDomainMalformed("Domain is malformed.")
 		}
 	}
 	return &PathFindRequest{
@@ -314,17 +314,17 @@ func ParsePathFindRequest(probe map[string]json.RawMessage) (*PathFindRequest, *
 	}, nil
 }
 
-func decodePathAccount(raw json.RawMessage, malformedCode int) ([20]byte, *rpcerrors.RpcError) {
+func decodePathAccount(raw json.RawMessage, malformed *rpcerrors.RpcError) ([20]byte, *rpcerrors.RpcError) {
 	if len(raw) != 0 && (raw[0] == '{' || raw[0] == '[') {
 		return [20]byte{}, rpcerrors.RpcErrorInternal()
 	}
 	value, ok := rawString(raw)
 	if !ok {
-		return [20]byte{}, rpcerrors.FromCode(malformedCode)
+		return [20]byte{}, malformed
 	}
 	id, err := state.DecodeAccountID(value)
 	if err != nil {
-		return [20]byte{}, rpcerrors.FromCode(malformedCode)
+		return [20]byte{}, malformed
 	}
 	return id, nil
 }

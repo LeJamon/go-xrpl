@@ -408,12 +408,6 @@ func NewRpcError(code int, error, errorType, message string) *RpcError {
 	}
 }
 
-// FromCode returns the standard token and message for an RPC error.
-func FromCode(code int) *RpcError {
-	info := rpcErrorInfoForCode(code)
-	return NewRpcError(info.Code, info.Token, info.Token, info.Message)
-}
-
 // Common error constructors matching rippled
 func RpcErrorInvalidParams(message string) *RpcError {
 	if message == "" {
