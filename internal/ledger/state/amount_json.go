@@ -388,9 +388,12 @@ func currencyFromJSONString(code string) ([20]byte, error) {
 	return keylet.CurrencyBytes(code), nil
 }
 
-// issuerFromJSONString ports to_issuer: a 160-bit hex account or a base58
-// classic address.
+// issuerFromJSONString ports to_issuer: a 160-bit hex account, a base58
+// classic address, or the zero-account literal "0".
 func issuerFromJSONString(issuer string) ([20]byte, error) {
+	if issuer == "0" {
+		return [20]byte{}, nil
+	}
 	if len(issuer) == 40 {
 		decoded, err := hex.DecodeString(issuer)
 		if err == nil {
@@ -404,4 +407,11 @@ func issuerFromJSONString(issuer string) ([20]byte, error) {
 		return [20]byte{}, errors.New("invalid issuer")
 	}
 	return id, nil
+}
+
+// DecodeIssuer decodes the issuer forms accepted by XRPL JSON asset fields.
+// Unlike DecodeAccountID, this also accepts a 160-bit hex account and the
+// zero-account literal used for the native account.
+func DecodeIssuer(issuer string) ([20]byte, error) {
+	return issuerFromJSONString(issuer)
 }

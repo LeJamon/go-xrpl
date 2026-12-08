@@ -88,7 +88,7 @@ func TestParseAndCreateSession_MPTSourceCurrencyUsesIssuanceIssuer(t *testing.T)
 	}
 }
 
-func TestParseAndCreateSession_MPTSourceIssuerIsIssuerMalformed(t *testing.T) {
+func TestParseAndCreateSession_MPTSourceIssuerIsCurrencyMalformed(t *testing.T) {
 	var issuer, holder [20]byte
 	issuer[19] = 1
 	holder[19] = 2
@@ -99,8 +99,8 @@ func TestParseAndCreateSession_MPTSourceIssuerIsIssuerMalformed(t *testing.T) {
 		`","issuer":"` + state.EncodeAccountIDSafe(issuer) + `"}]}`)
 
 	_, rpcErr := ParseAndCreateSession(params, nil)
-	if rpcErr == nil || rpcErr.ErrorString != "srcIsrMalformed" {
-		t.Fatalf("MPT issuer error = %v, want srcIsrMalformed", rpcErr)
+	if rpcErr == nil || rpcErr.ErrorString != "srcCurMalformed" {
+		t.Fatalf("MPT issuer error = %v, want srcCurMalformed", rpcErr)
 	}
 }
 
