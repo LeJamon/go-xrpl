@@ -76,7 +76,7 @@ A long-lived release branch is merged with `main` repeatedly. Resolve conflicts
 in generated files by regenerating them from the merged inputs, never by hand:
 
 ```sh
-go generate ./ledger/entry/... ./internal/tx ./internal/tx/invariants
+go generate ./ledger/entry/... ./internal/tx
 GOXRPL_ORACLE_DIR=$(cd ../rippled-worktrees/v$OLD-oracle && pwd) go generate ./codec/binarycodec/definitions
 python3 scripts/engine-coverage/generate.py --oracle ../rippled-worktrees/v$OLD-oracle
 just docs-gen-fast
@@ -197,8 +197,7 @@ Manual, guided by the release delta. Follow
 each new or changed transactor. A new transaction type touches:
 
 - `protocol/transaction_type.go` (code and name); then
-  `go generate ./internal/tx ./internal/tx/invariants` writes the `tx.Type…`
-  aliases;
+  `go generate ./internal/tx` writes the `tx.Type…` aliases;
 - a package under `internal/tx/<type>/` with one `tx.Descriptor`, registered
   through `internal/tx/all`;
 - its field template in `internal/tx/template.go`;
