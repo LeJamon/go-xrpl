@@ -253,9 +253,14 @@ func (m *pathFindRefreshManager) runJob(job pathFindRefreshJob) {
 		return
 	}
 	defer release()
-	if !m.generationCurrent(job.generation) || !job.target.allowRefresh() {
+	if !m.generationCurrent(job.generation) {
 		return
 	}
+	consumer, ok := job.target.beginRefresh()
+	if !ok {
+		return
+	}
+	defer consumer.Release()
 
 	result, rpcErr := m.execute(job)
 	if rpcErr != nil {
@@ -272,7 +277,7 @@ func (m *pathFindRefreshManager) runJob(job pathFindRefreshJob) {
 	}
 
 	if result != nil && !result.Failed {
-		job.target.connection.resourceConsumer.Charge(resource.FeePathFind(result.SourceAssetCount), "")
+		consumer.Charge(resource.FeePathFind(result.SourceAssetCount), "")
 	}
 	if result == nil || !m.jobCurrent(job) {
 		return

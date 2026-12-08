@@ -147,7 +147,7 @@ func TestPathFindRefreshChargesOnlyCompletedSearches(t *testing.T) {
 	}
 }
 
-func TestPathFindRefreshChargesCompletedStaleResult(t *testing.T) {
+func TestPathFindRefreshChargesAfterDisconnect(t *testing.T) {
 	ws, connections := newPathFindRefreshTestServer(t, 1)
 	manager := ws.ensurePathFindRefreshManager()
 	t.Cleanup(func() { require.NoError(t, manager.wait(context.Background())) })
@@ -173,10 +173,13 @@ func TestPathFindRefreshChargesCompletedStaleResult(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("path-find refresh did not start")
 	}
-	require.NotNil(t, connection.clearPathFindSession())
+	ws.closeConnection(connection)
 	unblock()
 	require.NoError(t, manager.wait(t.Context()))
-	require.Equal(t, int64(resource.FeePathFind(5).Cost()/resource.DecayWindowSeconds), consumer.Balance())
+	reconnected := ws.resourceManager.NewInboundEndpoint("192.0.2.3")
+	require.NotNil(t, reconnected)
+	t.Cleanup(reconnected.Release)
+	require.Equal(t, int64(resource.FeePathFind(5).Cost()/resource.DecayWindowSeconds), reconnected.Balance())
 }
 
 func TestPathFindResourceWarningStopsRefreshAndRetainsRequest(t *testing.T) {

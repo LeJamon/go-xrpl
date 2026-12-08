@@ -81,9 +81,8 @@ func (c *websocketConnection) closeWithCode(code int, reason string) {
 }
 func (ws *WebSocketServer) closeConnection(wsConn *websocketConnection) {
 	wsConn.Cancel()
-	wsConn.resourceConsumer.Release()
-
 	wsConn.clearPathFindSession()
+	wsConn.resourceConsumer.Release()
 
 	ws.detachConnection(wsConn)
 

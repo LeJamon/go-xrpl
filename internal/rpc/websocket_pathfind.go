@@ -218,19 +218,19 @@ func (c *websocketConnection) snapshotPathFindUpdate() (pathFindUpdateTarget, bo
 		generation: c.pathFindGeneration,
 	}, true
 }
-func (target pathFindUpdateTarget) allowRefresh() bool {
+func (target pathFindUpdateTarget) beginRefresh() (*resource.Consumer, bool) {
 	c := target.connection
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 	if c.pathFindSession != target.session || c.pathFindGeneration != target.generation {
-		return false
+		return nil, false
 	}
 	if c.resourceConsumer.Warn() {
 		c.pathFindStopped = true
 		c.pathFindGeneration++
-		return false
+		return nil, false
 	}
-	return true
+	return c.resourceConsumer.Retain(), true
 }
 func (target pathFindUpdateTarget) current() bool {
 	target.connection.mutex.RLock()
