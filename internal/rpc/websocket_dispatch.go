@@ -33,7 +33,7 @@ func (ws *WebSocketServer) handleMessage(wsConn *websocketConnection, message []
 	cmdMap, ok := requestValue.(map[string]any)
 	if decodeErr != nil || !ok || cmdMap == nil {
 		ws.sendJSONInvalidRaw(wsConn, message)
-		if ws.chargeMalformedMessage(wsConn) == resource.Drop {
+		if ws.chargeMalformedMessage(wsConn) {
 			wsConn.RequestCloseAfterDrain()
 		}
 		return
@@ -156,7 +156,7 @@ func (ws *WebSocketServer) handleSpecialCommand(wsConn *websocketConnection, ctx
 
 	resolution := resolveMethod(ws.methodRegistry, cmd.Command, ctx.ApiVersion)
 	if resolution.resolved && isDisabledPublicRPC(ctx, cmd.Command) {
-		chargeLoad(ctx, cmd.Command, resource.FeeMalformedRPC(), wsLog())
+		chargeLoad(ctx, cmd.Command, resource.FeeReferenceRPC(), wsLog())
 		ws.sendCommandError(wsConn, rpcerrors.RpcErrorNotSupported(""), cmd)
 		return
 	}
@@ -365,9 +365,9 @@ func (ws *WebSocketServer) sendJSONInvalidRaw(wsConn *websocketConnection, messa
 	ws.deliver(wsConn, frame.Bytes())
 }
 
-func (ws *WebSocketServer) chargeMalformedMessage(wsConn *websocketConnection) resource.Disposition {
+func (ws *WebSocketServer) chargeMalformedMessage(wsConn *websocketConnection) bool {
 	if ws == nil || wsConn == nil {
-		return resource.Ok
+		return false
 	}
 	peerIP := getWebSocketClientIP(wsConn.conn)
 	clientIP := resolveWSClientIP(peerIP, wsConn.forwardedFor, wsConn.portCtx)
@@ -375,7 +375,7 @@ func (ws *WebSocketServer) chargeMalformedMessage(wsConn *websocketConnection) r
 	ctx := newRpcContext(wsConn.Context(), role, types.DefaultApiVersion, clientIP, ws.loadPeerSource(), ws.services, ws, ws.urlSubscriptions)
 	ctx.DisabledPublicRPCs = ws.disabledPublicRPCs
 	ctx.ResourceConsumer = wsConn.resourceConsumer
-	return chargeMalformedLoad(ws.resourceManager, ctx, wsLog())
+	return chargeMalformedLoadAndDisconnect(ws.resourceManager, ctx, wsLog())
 }
 
 func (ws *WebSocketServer) sendCommandError(wsConn *websocketConnection, rpcErr *rpcerrors.RpcError, cmd types.WebSocketCommand) {

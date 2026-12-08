@@ -121,7 +121,7 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 	versionCtx.DisabledPublicRPCs = s.disabledPublicRPCs
 	versionCtx.ResourceIP = peerIP
 	if rpcErr := validateApiVersion(versionCtx); rpcErr != nil {
-		s.chargeMalformedRequest(r)
+		chargeMalformedLoad(s.resourceManager, versionCtx, rpcLog())
 		writeInvalidApiVersionHTTP(w)
 		return
 	}

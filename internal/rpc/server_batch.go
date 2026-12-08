@@ -22,7 +22,7 @@ func (s *Server) dispatchBatchElement(el json.RawMessage, baseCtx context.Contex
 		ctx := newRpcContext(baseCtx, role, types.DefaultApiVersion, clientIP, s.loadPeerSource(), s.services, s, s.urlSubscriptions)
 		ctx.DisabledPublicRPCs = s.disabledPublicRPCs
 		ctx.ResourceIP = resourceIP
-		dropped := chargeMalformedLoad(s.resourceManager, ctx, rpcLog()) == resource.Drop
+		dropped := chargeMalformedLoadAndDisconnect(s.resourceManager, ctx, rpcLog())
 		return map[string]any{
 			"request": redactJSONValue(raw),
 			"error":   makeBatchJSONError(rpcMethodNotFoundCode, "Method not found"),
@@ -35,7 +35,7 @@ func (s *Server) dispatchBatchElement(el json.RawMessage, baseCtx context.Contex
 		ctx.ApiVersion = ver
 	}
 	if rpcErr := validateApiVersion(ctx); rpcErr != nil {
-		dropped := chargeMalformedLoad(s.resourceManager, ctx, rpcLog()) == resource.Drop
+		dropped := chargeMalformedLoadAndDisconnect(s.resourceManager, ctx, rpcLog())
 		echo := redactedRequestMap(elem)
 		return map[string]any{
 			"request": echo,
