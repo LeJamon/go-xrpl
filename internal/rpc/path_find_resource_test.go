@@ -78,8 +78,6 @@ func TestRipplePathFindChargesBaseAndPathUpdateWebSocket(t *testing.T) {
 	ws.services = services
 	ctx.Services = services
 	ws.methodRegistry = defaultMethodRegistry()
-	ctx.ResourceAdmission.Cancel()
-	ctx.ResourceAdmission = nil
 	cmd := types.WebSocketCommand{
 		Command: "ripple_path_find",
 		ID:      int32(7),
