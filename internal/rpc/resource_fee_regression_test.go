@@ -22,7 +22,7 @@ const resourceFeeRegressionClientIP = "192.0.2.90"
 
 func newResourceFeeAdmission(t *testing.T) (*resource.Manager, *resource.Consumer, *types.RpcContext) {
 	t.Helper()
-	manager := resource.NewManager(nil, nil)
+	manager := resource.NewManager(func() time.Time { return time.Unix(100, 0) }, nil)
 	consumer := manager.NewInboundEndpoint(resourceFeeRegressionClientIP)
 	require.NotNil(t, consumer)
 	t.Cleanup(consumer.Release)
@@ -44,13 +44,8 @@ func newResourceFeeAdmission(t *testing.T) (*resource.Manager, *resource.Consume
 	// Leave a remainder in the decaying sample so a 20-unit charge is visible
 	// in the normalized balance; the old 100-unit charge lands in a different
 	// bucket.
-	consumer.Charge(resource.NewCharge(31999, "test baseline"), "")
+	consumer.Charge(resource.NewCharge(resource.DecayWindowSeconds-1, "test baseline"), "")
 	return manager, consumer, ctx
-}
-
-func assertReferenceFeeBalance(t *testing.T, consumer *resource.Consumer) {
-	t.Helper()
-	require.Equal(t, int64(1000), consumer.Balance())
 }
 
 func TestDisabledPublicRPCUsesReferenceFeeAcrossDispatchPaths(t *testing.T) {
@@ -64,7 +59,7 @@ func TestDisabledPublicRPCUsesReferenceFeeAcrossDispatchPaths(t *testing.T) {
 		require.Nil(t, result)
 		require.NotNil(t, rpcErr)
 		require.Equal(t, rpcerrors.RpcNOT_SUPPORTED, rpcErr.Code)
-		assertReferenceFeeBalance(t, consumer)
+		require.Equal(t, int64(1), consumer.Balance())
 	})
 
 	t.Run("nested", func(t *testing.T) {
@@ -77,15 +72,14 @@ func TestDisabledPublicRPCUsesReferenceFeeAcrossDispatchPaths(t *testing.T) {
 		require.NotNil(t, rpcErr)
 		require.Equal(t, rpcerrors.RpcNOT_SUPPORTED, rpcErr.Code)
 		chargeLoad(ctx, "json", rpcCharge(ctx.LoadCost), rpcLog())
-		assertReferenceFeeBalance(t, consumer)
+		require.Equal(t, int64(1), consumer.Balance())
 	})
 
 	t.Run("WebSocket special", func(t *testing.T) {
-		manager := resource.NewManager(nil, nil)
-		services := types.NewTestServiceGraph(types.NewServiceContainer(nil))
+		manager, consumer, ctx := newResourceFeeAdmission(t)
 		ws := NewWebSocketServer(WebSocketServerOptions{
 			Timeout:         time.Second,
-			Services:        services,
+			Services:        ctx.Services,
 			ResourceManager: manager,
 			Registry: mustTestMethodRegistry(t, map[string]types.MethodHandler{
 				"path_find": &stubHandler{},
@@ -94,17 +88,7 @@ func TestDisabledPublicRPCUsesReferenceFeeAcrossDispatchPaths(t *testing.T) {
 		conn := &websocketConnection{
 			Connection: subscription.NewConnectionWithContext(context.Background(), "fee-special", make(chan []byte, 1)),
 		}
-		consumer := manager.NewInboundEndpoint(resourceFeeRegressionClientIP)
-		require.NotNil(t, consumer)
-		t.Cleanup(consumer.Release)
-		ctx := newRpcContext(context.Background(), types.RoleGuest, types.DefaultApiVersion, resourceFeeRegressionClientIP, nil, services, nil, nil)
 		ctx.DisabledPublicRPCs = map[string]struct{}{"path_find": {}}
-		ctx.ResourceConsumer = consumer
-		admission, result := consumer.Admit(resource.FeeReferenceRPC())
-		require.NotNil(t, admission)
-		require.NotEqual(t, resource.Drop, result)
-		ctx.ResourceAdmission = admission
-		consumer.Charge(resource.NewCharge(31999, "test baseline"), "")
 		conn.resourceConsumer = consumer
 
 		ws.handleSpecialCommand(conn, ctx, types.WebSocketCommand{
@@ -115,12 +99,12 @@ func TestDisabledPublicRPCUsesReferenceFeeAcrossDispatchPaths(t *testing.T) {
 			t.Fatal("disabled special method reached its handler")
 			return nil, nil
 		})
-		assertReferenceFeeBalance(t, consumer)
+		require.Equal(t, int64(1), consumer.Balance())
 	})
 }
 
 func TestSingleHTTPInvalidAPIVersionUsesCredentialRoleForMalformedFee(t *testing.T) {
-	manager := resource.NewManager(nil, nil)
+	manager := resource.NewManager(func() time.Time { return time.Unix(100, 0) }, nil)
 	srv := newHardeningServer(t, time.Second, "ping", &stubHandler{})
 	srv.resourceManager = manager
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(
@@ -144,7 +128,7 @@ func TestBatchMalformedDropChargesDisconnectFeeAndStops(t *testing.T) {
 		"invalid API": `{"method":"ping","api_version":99}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			manager := resource.NewManager(nil, nil)
+			manager := resource.NewManager(func() time.Time { return time.Unix(100, 0) }, nil)
 			require.NoError(t, manager.ImportConsumers("batch-fee", resource.Gossip{Items: []resource.GossipItem{{
 				Address: resourceFeeRegressionClientIP,
 				Balance: resource.DropThreshold,
@@ -168,7 +152,7 @@ func TestBatchMalformedDropChargesDisconnectFeeAndStops(t *testing.T) {
 }
 
 func TestMalformedWebSocketDropChargesDisconnectFee(t *testing.T) {
-	manager := resource.NewManager(nil, nil)
+	manager := resource.NewManager(func() time.Time { return time.Unix(100, 0) }, nil)
 	ws := NewWebSocketServer(WebSocketServerOptions{Timeout: time.Second, ResourceManager: manager})
 	port := &PortContext{AdminNets: []net.IPNet{mustParseCIDR("10.0.0.0/8")}}
 	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

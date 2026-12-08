@@ -375,7 +375,7 @@ func (ws *WebSocketServer) chargeMalformedMessage(wsConn *websocketConnection) b
 	ctx := newRpcContext(wsConn.Context(), role, types.DefaultApiVersion, clientIP, ws.loadPeerSource(), ws.services, ws, ws.urlSubscriptions)
 	ctx.DisabledPublicRPCs = ws.disabledPublicRPCs
 	ctx.ResourceConsumer = wsConn.resourceConsumer
-	return chargeMalformedLoadAndDisconnect(ws.resourceManager, ctx, wsLog())
+	return chargeMalformedLoad(ws.resourceManager, ctx, true, wsLog())
 }
 
 func (ws *WebSocketServer) sendCommandError(wsConn *websocketConnection, rpcErr *rpcerrors.RpcError, cmd types.WebSocketCommand) {

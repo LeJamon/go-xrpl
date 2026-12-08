@@ -121,7 +121,7 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 	versionCtx.DisabledPublicRPCs = s.disabledPublicRPCs
 	versionCtx.ResourceIP = peerIP
 	if rpcErr := validateApiVersion(versionCtx); rpcErr != nil {
-		chargeMalformedLoad(s.resourceManager, versionCtx, rpcLog())
+		chargeMalformedLoad(s.resourceManager, versionCtx, false, rpcLog())
 		writeInvalidApiVersionHTTP(w)
 		return
 	}
@@ -188,7 +188,7 @@ func (s *Server) chargeMalformedRequest(r *http.Request) {
 	ctx := newRpcContext(r.Context(), role, types.DefaultApiVersion, clientIP, s.loadPeerSource(), s.services, s, s.urlSubscriptions)
 	ctx.DisabledPublicRPCs = s.disabledPublicRPCs
 	ctx.ResourceIP = peerIP
-	chargeMalformedLoad(s.resourceManager, ctx, rpcLog())
+	chargeMalformedLoad(s.resourceManager, ctx, false, rpcLog())
 }
 func rawJSONNull(value json.RawMessage) bool {
 	return strings.TrimSpace(string(value)) == "null"
