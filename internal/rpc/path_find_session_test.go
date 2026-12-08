@@ -5,7 +5,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
+	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
+	"github.com/LeJamon/go-xrpl/keylet"
 )
 
 // The WS path_find session must enforce the same post-parse amount guards as
@@ -63,6 +66,41 @@ func TestParseAndCreateSession_AmountGuards(t *testing.T) {
 				t.Fatal("want session, got nil")
 			}
 		})
+	}
+}
+
+func TestParseAndCreateSession_MPTSourceCurrencyUsesIssuanceIssuer(t *testing.T) {
+	var issuer, holder [20]byte
+	issuer[19] = 1
+	holder[19] = 2
+	mptID := mptutil.EncodeID(keylet.MakeMPTID(1, issuer))
+	params := json.RawMessage(`{"source_account":"` + state.EncodeAccountIDSafe(holder) +
+		`","destination_account":"` + state.EncodeAccountIDSafe(holder) +
+		`","destination_amount":"-1","send_max":{"mpt_issuance_id":"` + mptID +
+		`","value":"10"},"source_currencies":[{"mpt_issuance_id":"` + mptID + `"}]}`)
+
+	session, rpcErr := ParseAndCreateSession(params, nil)
+	if rpcErr != nil {
+		t.Fatalf("unexpected error: %v", rpcErr)
+	}
+	if session == nil || len(session.srcCurrencies) != 1 || !session.srcCurrencies[0].IsMPT || session.srcCurrencies[0].MPTID != keylet.MakeMPTID(1, issuer) {
+		t.Fatalf("source currencies = %#v, want the matching MPT issuance", session)
+	}
+}
+
+func TestParseAndCreateSession_MPTSourceIssuerIsIssuerMalformed(t *testing.T) {
+	var issuer, holder [20]byte
+	issuer[19] = 1
+	holder[19] = 2
+	mptID := mptutil.EncodeID(keylet.MakeMPTID(1, issuer))
+	params := json.RawMessage(`{"source_account":"` + state.EncodeAccountIDSafe(holder) +
+		`","destination_account":"` + state.EncodeAccountIDSafe(holder) +
+		`","destination_amount":"1000000","source_currencies":[{"mpt_issuance_id":"` + mptID +
+		`","issuer":"` + state.EncodeAccountIDSafe(issuer) + `"}]}`)
+
+	_, rpcErr := ParseAndCreateSession(params, nil)
+	if rpcErr == nil || rpcErr.ErrorString != "srcIsrMalformed" {
+		t.Fatalf("MPT issuer error = %v, want srcIsrMalformed", rpcErr)
 	}
 }
 

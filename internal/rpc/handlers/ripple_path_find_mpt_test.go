@@ -60,11 +60,9 @@ func TestParseSourceCurrenciesMPTSendMaxMatchesIssuance(t *testing.T) {
 	id := keylet.MakeMPTID(1, issuer)
 	idString := mptutil.EncodeID(id)
 	sendMax := state.NewMPTAmountWithIssuanceID(10, state.EncodeAccountIDSafe(issuer), idString)
-	probe := map[string]json.RawMessage{
-		"source_currencies": json.RawMessage(`[{"mpt_issuance_id":"` + idString + `"}]`),
-	}
+	rawSourceCurrencies := json.RawMessage(`[{"mpt_issuance_id":"` + idString + `"}]`)
 
-	issues, rpcErr := parseSourceCurrencies(probe, holder, &sendMax)
+	issues, rpcErr := ParseSourceCurrencies(rawSourceCurrencies, holder, &sendMax)
 	require.Nil(t, rpcErr)
 	require.Len(t, issues, 1)
 	require.Equal(t, id, issues[0].MPTID)
@@ -77,11 +75,9 @@ func TestParseSourceCurrenciesIOUSendMaxKeepsSourceAndResolvedIssues(t *testing.
 	sendMax := state.NewIssuedAmountFromFloat64(
 		10, "USD", state.EncodeAccountIDSafe(issuer),
 	)
-	probe := map[string]json.RawMessage{
-		"source_currencies": json.RawMessage(`[{"currency":"USD"}]`),
-	}
+	rawSourceCurrencies := json.RawMessage(`[{"currency":"USD"}]`)
 
-	issues, rpcErr := parseSourceCurrencies(probe, source, &sendMax)
+	issues, rpcErr := ParseSourceCurrencies(rawSourceCurrencies, source, &sendMax)
 	require.Nil(t, rpcErr)
 	require.Len(t, issues, 2)
 	require.Equal(t, issuer, issues[0].Issuer)
@@ -89,11 +85,9 @@ func TestParseSourceCurrenciesIOUSendMaxKeepsSourceAndResolvedIssues(t *testing.
 }
 
 func TestParseSourceCurrenciesAcceptsZeroMPTLiteral(t *testing.T) {
-	probe := map[string]json.RawMessage{
-		"source_currencies": json.RawMessage(`[{"mpt_issuance_id":"0"}]`),
-	}
+	rawSourceCurrencies := json.RawMessage(`[{"mpt_issuance_id":"0"}]`)
 
-	issues, rpcErr := parseSourceCurrencies(probe, [20]byte{1}, nil)
+	issues, rpcErr := ParseSourceCurrencies(rawSourceCurrencies, [20]byte{1}, nil)
 	require.Nil(t, rpcErr)
 	require.Len(t, issues, 1)
 	require.True(t, issues[0].IsMPT)
@@ -101,10 +95,15 @@ func TestParseSourceCurrenciesAcceptsZeroMPTLiteral(t *testing.T) {
 }
 
 func TestParseSourceCurrenciesMPTIssuerIsIssuerMalformed(t *testing.T) {
-	probe := map[string]json.RawMessage{
-		"source_currencies": json.RawMessage(`[{"mpt_issuance_id":"0","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}]`),
-	}
-	_, rpcErr := parseSourceCurrencies(probe, [20]byte{1}, nil)
+	rawSourceCurrencies := json.RawMessage(`[{"mpt_issuance_id":"0","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}]`)
+	_, rpcErr := ParseSourceCurrencies(rawSourceCurrencies, [20]byte{1}, nil)
 	require.NotNil(t, rpcErr)
 	require.Equal(t, "srcIsrMalformed", rpcErr.ErrorString)
+}
+
+func TestParseSourceCurrenciesInvalidMPTPrecedesIssuer(t *testing.T) {
+	rawSourceCurrencies := json.RawMessage(`[{"mpt_issuance_id":"not-an-id","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}]`)
+	_, rpcErr := ParseSourceCurrencies(rawSourceCurrencies, [20]byte{1}, nil)
+	require.NotNil(t, rpcErr)
+	require.Equal(t, "srcCurMalformed", rpcErr.ErrorString)
 }

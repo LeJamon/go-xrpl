@@ -188,7 +188,7 @@ func (m *ripplePathFindMethod) Handle(ctx *types.RpcContext, params json.RawMess
 		sendMax = &amt
 	}
 
-	srcCurrencies, rpcErr := parseSourceCurrencies(probe, srcAccount, sendMax)
+	srcCurrencies, rpcErr := ParseSourceCurrencies(probe["source_currencies"], srcAccount, sendMax)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -299,18 +299,17 @@ func decodeAccountRaw(raw json.RawMessage) ([20]byte, bool) {
 	return id, true
 }
 
-// parseSourceCurrencies validates the optional source_currencies array,
+// ParseSourceCurrencies validates the optional source_currencies array,
 // following rippled PathRequest::parseJson: max 18 entries, mandatory
 // currency, optional issuer, XRP may not carry an issuer, a missing issuer
 // defaults to the source account, and entries are reconciled against
 // send_max when present.
-func parseSourceCurrencies(
-	probe map[string]json.RawMessage,
+func ParseSourceCurrencies(
+	rawSC json.RawMessage,
 	srcAccount [20]byte,
 	sendMax *state.Amount,
 ) ([]payment.Issue, *rpcerrors.RpcError) {
-	rawSC, ok := probe["source_currencies"]
-	if !ok {
+	if rawSC == nil {
 		return nil, nil
 	}
 
@@ -344,9 +343,6 @@ func parseSourceCurrencies(
 		if hasCurrency == hasMPT {
 			return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
 		}
-		if hasMPT && hasIssuer {
-			return nil, rpcerrors.RpcErrorSrcIsrMalformed("Source issuer is malformed.")
-		}
 		if hasMPT {
 			var mptID string
 			if err := json.Unmarshal(rawMPT, &mptID); err != nil {
@@ -355,6 +351,9 @@ func parseSourceCurrencies(
 			id, ok := pathfinder.ParseSourceMPTID(mptID)
 			if !ok {
 				return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
+			}
+			if hasIssuer {
+				return nil, rpcerrors.RpcErrorSrcIsrMalformed("Source issuer is malformed.")
 			}
 			issue := payment.NewMPTIssue(id)
 			if sendMax != nil {
