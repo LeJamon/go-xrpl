@@ -34,6 +34,9 @@ type SubmitResult struct {
 	// Applied indicates if the transaction was applied to the ledger
 	Applied bool
 
+	// Kept indicates that submission retained the transaction for retry.
+	Kept bool
+
 	// Fee is the fee charged (in drops)
 	Fee uint64
 
@@ -142,6 +145,7 @@ func (s *Service) SubmitTransaction(transaction tx.Transaction, rawBlob []byte, 
 	}
 	var validatedLedger *ledger.Ledger
 	var commitData detachedIngressCommitData
+	var kept bool
 	outcome, current, _, _, submitErr := s.submitDetachedIngressOwned(detachedIngressRequest{
 		pendingTx:             ptx,
 		origin:                "rpc",
@@ -188,6 +192,7 @@ func (s *Service) SubmitTransaction(transaction tx.Transaction, rawBlob []byte, 
 				tr := outcome.Result
 				if (!failHard || tr == ter.TesSUCCESS) && tr != ter.TefALREADY && !tr.IsTem() {
 					localTxs.PushBack(current.Sequence(), committed)
+					kept = true
 				}
 			}
 			if outcome.Applied && rawBlob != nil {
@@ -224,6 +229,7 @@ func (s *Service) SubmitTransaction(transaction tx.Transaction, rawBlob []byte, 
 	result := &SubmitResult{
 		Result:        outcome.Result,
 		Applied:       outcome.Applied,
+		Kept:          kept || outcome.Result == ter.TerQUEUED,
 		Fee:           outcome.Fee,
 		Metadata:      outcome.Metadata,
 		Message:       outcome.Message,
