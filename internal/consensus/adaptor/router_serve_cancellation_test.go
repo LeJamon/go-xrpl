@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	ledgerservice "github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
@@ -97,7 +96,7 @@ func (f *routerServeFetchGate) armFetch() {
 
 type routerServeFixture struct {
 	router     *Router
-	sender     *relayRecorder
+	net        *fakeNetwork
 	family     *routerServeFetchGate
 	ledgerHash [32]byte
 }
@@ -196,13 +195,7 @@ func newRouterServeFixture(t *testing.T, noncancellable bool) routerServeFixture
 	t.Helper()
 	family := newRouterServeFetchGate()
 	family.noncancellable = noncancellable
-	svc, err := ledgerservice.New(ledgerservice.Config{
-		Standalone:    true,
-		GenesisConfig: genesis.DefaultConfig(),
-		SHAMapFamily:  family,
-	})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
+	svc := newTestService(t, func(c *ledgerservice.Config) { c.SHAMapFamily = family })
 	t.Cleanup(func() { svc.Stop() })
 
 	closed := svc.GetClosedLedger()
@@ -215,19 +208,11 @@ func newRouterServeFixture(t *testing.T, noncancellable bool) routerServeFixture
 	require.NoError(t, err)
 	require.NoError(t, snapshot.AcknowledgePersistedAndReleaseContext(context.Background()))
 
-	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
-	require.NoError(t, err)
-	sender := &relayRecorder{}
-	adaptor := New(Config{
-		LedgerService: svc,
-		Identity:      identity,
-		Sender:        sender,
-	})
-	inbox := make(chan *peermanagement.InboundMessage, 32)
-	router := newTestRouter(&mockEngine{}, adaptor, inbox)
+	f := newRouterFixture(t, withService(svc), withEngine(&mockEngine{}), withUNL(),
+		withInbox(make(chan *peermanagement.InboundMessage, 32)))
 	return routerServeFixture{
-		router:     router,
-		sender:     sender,
+		router:     f.router,
+		net:        f.net,
 		family:     family,
 		ledgerHash: closed.Hash(),
 	}
@@ -310,7 +295,7 @@ func TestRouterIssue2080_ShutdownCancelsServeFetchAndJoins(t *testing.T) {
 
 	require.GreaterOrEqual(t, fixture.family.fetches.Load(), int32(1))
 	require.Zero(t, fixture.router.serveMemory.Snapshot().Used)
-	require.Empty(t, fixture.sender.sentFrames(), "a canceled serve must not emit a reply")
+	require.Empty(t, fixture.net.calls("SendToPeer"), "a canceled serve must not emit a reply")
 	fixture.router.lifecycleMu.RLock()
 	require.Equal(t, routerLifecycleStopped, fixture.router.lifecycleState)
 	fixture.router.lifecycleMu.RUnlock()
@@ -356,7 +341,7 @@ func TestRouterIssue2080_NoncancellableServeKeepsJoinUntilReadReturns(t *testing
 	require.Equal(t, fetchesBeforeRelease, fixture.family.fetches.Load(),
 		"joining a released serve must not start another backing fetch")
 	require.Zero(t, fixture.router.serveMemory.Snapshot().Used)
-	require.Empty(t, fixture.sender.sentFrames(), "a canceled serve must not emit a late reply")
+	require.Empty(t, fixture.net.calls("SendToPeer"), "a canceled serve must not emit a late reply")
 }
 
 func TestRouterIssue2080_PeerDisconnectReleasesInboundReservationsAtOwnershipBoundary(t *testing.T) {
@@ -459,7 +444,7 @@ func TestRouterIssue2080_PeerDisconnectReleasesInboundReservationsAtOwnershipBou
 	}, progressTimeout, time.Millisecond,
 		"running ingress reservation was not released after the serve returned")
 	require.Zero(t, fixture.router.serveMemory.Snapshot().Used)
-	require.Empty(t, fixture.sender.sentFrames(), "disconnected peer must receive no serve reply")
+	require.Empty(t, fixture.net.calls("SendToPeer"), "disconnected peer must receive no serve reply")
 
 	cancel()
 	select {
@@ -520,7 +505,7 @@ func TestRouterIssue2080_ServeAdmissionRaceWithPeerDisconnect(t *testing.T) {
 		stats := fixture.router.LedgerServeMetrics().Ledger
 		return stats.Queued == 0 && stats.Active == 0 && stats.RetainedBytes == 0
 	}, progressTimeout, time.Millisecond, "admission race left serve jobs queued after disconnect")
-	require.Empty(t, fixture.sender.sentFrames(), "admission race must not produce a late peer reply")
+	require.Empty(t, fixture.net.calls("SendToPeer"), "admission race must not produce a late peer reply")
 	cancel()
 	select {
 	case <-done:
@@ -529,22 +514,14 @@ func TestRouterIssue2080_ServeAdmissionRaceWithPeerDisconnect(t *testing.T) {
 	}
 }
 
-type routerServeCancelOnDepthSender struct {
-	relayRecorder
-	cancel context.CancelFunc
-}
-
-func (s *routerServeCancelOnDepthSender) PeerSupportsNodeDepth(uint64) bool {
-	s.cancel()
-	return false
-}
-
 func TestRouterIssue2080_EncodingCancellationSuppressesServeReply(t *testing.T) {
 	fixture := newRouterServeFixture(t, false)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	sender := &routerServeCancelOnDepthSender{cancel: cancel}
-	fixture.router.serve = sender
+	fixture.net.peerSupportsNodeDepth = func(uint64) bool {
+		cancel()
+		return false
+	}
 	resp := &message.LedgerData{
 		LedgerHash: fixture.ledgerHash[:],
 		LedgerSeq:  1,
@@ -557,5 +534,5 @@ func TestRouterIssue2080_EncodingCancellationSuppressesServeReply(t *testing.T) 
 
 	require.False(t, fixture.router.sendLedgerResponse(ctx, testLedgerServeWorkspace(), 24, resp))
 	require.ErrorIs(t, ctx.Err(), context.Canceled)
-	require.Empty(t, sender.sentFrames(), "cancellation during node-depth preparation must suppress encoding/send")
+	require.Empty(t, fixture.net.calls("SendToPeer"), "cancellation during node-depth preparation must suppress encoding/send")
 }

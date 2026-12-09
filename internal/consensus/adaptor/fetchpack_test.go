@@ -476,7 +476,7 @@ func TestHandleFetchPackReply_VerifiesAndCaches(t *testing.T) {
 
 	payload := encodeFetchPack(t, objects)
 
-	r := newTestRouter(nil, newTestAdaptor(t), make(chan *peermanagement.InboundMessage, 1))
+	r := newRouterFixture(t).router
 	armFetchAcquisition(r)
 	r.catchupReplay.objectRequests.record(5, message.ObjectTypeFetchPack, [][32]byte{testFetchPackHash}, time.Now())
 	r.handleFetchPackReply(&peermanagement.InboundMessage{
@@ -500,9 +500,8 @@ func TestHandleFetchPackReply_VerifiesAndCaches(t *testing.T) {
 }
 
 func TestHaveLedgerSeqRequiresCompleteLedger(t *testing.T) {
-	adaptor := newTestAdaptor(t)
-	r := newTestRouter(nil, adaptor, make(chan *peermanagement.InboundMessage, 1))
-	open := adaptor.LedgerService().GetOpenLedger()
+	r := newRouterFixture(t).router
+	open := r.adaptor.LedgerService().GetOpenLedger()
 	require.NotNil(t, open)
 
 	assert.False(t, r.catchupReplay.haveLedgerSeq(open.Sequence()))
@@ -513,7 +512,7 @@ func TestHaveLedgerSeqRequiresCompleteLedger(t *testing.T) {
 // the pack request on — the common forward-tip case.
 func TestTryFetchPackEscalation_NoChildIsNoOp(t *testing.T) {
 	t.Parallel()
-	r := newTestRouter(nil, newTestAdaptor(t), make(chan *peermanagement.InboundMessage, 1))
+	r := newRouterFixture(t).router
 	il := inbound.New([32]byte{0x7A, 0x7B}, 999999, 3, serveTestLogger())
 	if r.catchupReplay.tryFetchPackEscalation(il) {
 		t.Fatal("escalation reported a request sent without a known child ledger")
@@ -523,39 +522,20 @@ func TestTryFetchPackEscalation_NoChildIsNoOp(t *testing.T) {
 	}
 }
 
-type fetchPackPrioritySender struct {
-	noopSender
-	ordinary int
-	priority int
-}
-
-func (s *fetchPackPrioritySender) SendToPeer(uint64, []byte) error {
-	s.ordinary++
-	return nil
-}
-
-func (s *fetchPackPrioritySender) SendPriorityToPeer(uint64, []byte) error {
-	s.priority++
-	return nil
-}
-
 func TestTryFetchPackEscalationUsesAcquisitionLane(t *testing.T) {
-	adaptor := newTestAdaptor(t)
-	sender := &fetchPackPrioritySender{}
-	adaptor.sender = sender
-	svc := adaptor.LedgerService()
+	f := newRouterFixture(t)
+	svc := f.svc
 	child := svc.GetClosedLedger()
 	require.NotNil(t, child)
 	parent, err := svc.GetLedgerByHash(child.ParentHash())
 	require.NoError(t, err)
 	require.NotNil(t, parent)
 
-	r := newTestRouter(nil, adaptor, make(chan *peermanagement.InboundMessage, 1))
 	il := inbound.New(parent.Hash(), parent.Sequence(), 3, serveTestLogger())
 
-	require.True(t, r.catchupReplay.tryFetchPackEscalation(il))
-	assert.Equal(t, 1, sender.priority)
-	assert.Zero(t, sender.ordinary)
+	require.True(t, f.router.catchupReplay.tryFetchPackEscalation(il))
+	assert.Equal(t, 1, f.net.count("SendPriorityToPeer"))
+	assert.Zero(t, f.net.count("SendToPeer"))
 }
 
 // armFetchAcquisition registers one in-flight acquisition so the fetch-pack
@@ -646,7 +626,8 @@ func TestHandleFetchPackReply_NoActiveAcquisitionDropped(t *testing.T) {
 	t.Parallel()
 	payload := encodeFetchPack(t, nodesToObjects(validFetchPackNodes(t)))
 
-	r, rs := makeRouterWithBadDataRecorder(t)
+	f := newRouterFixture(t, withReplaySupport(), withUNL())
+	r := f.router
 	// No acquisition armed.
 	r.handleFetchPackReply(&peermanagement.InboundMessage{
 		PeerID:  peermanagement.PeerID(5),
@@ -655,7 +636,7 @@ func TestHandleFetchPackReply_NoActiveAcquisitionDropped(t *testing.T) {
 	})
 
 	assert.Equal(t, 0, r.catchupReplay.fetchPacks.Size(), "unsolicited pack must not be cached")
-	assert.Empty(t, rs.getBadDataCalls(), "an unsolicited pack is benign, not a charge")
+	assert.Empty(t, f.net.calls("IncPeerBadData"), "an unsolicited pack is benign, not a charge")
 }
 
 // TestHandleFetchPackReply_ProcessesAllWireValidObjects confirms the receiver
@@ -667,7 +648,8 @@ func TestHandleFetchPackReply_ProcessesAllWireValidObjects(t *testing.T) {
 	nodes := manyValidFetchPackNodes(t, fetchPackMaxObjects+1)
 	payload := encodeFetchPack(t, nodesToObjects(nodes))
 
-	r, rs := makeRouterWithBadDataRecorder(t)
+	f := newRouterFixture(t, withReplaySupport(), withUNL())
+	r := f.router
 	armFetchAcquisition(r)
 	r.catchupReplay.objectRequests.record(8, message.ObjectTypeFetchPack, [][32]byte{testFetchPackHash}, time.Now())
 	r.handleFetchPackReply(&peermanagement.InboundMessage{
@@ -678,7 +660,7 @@ func TestHandleFetchPackReply_ProcessesAllWireValidObjects(t *testing.T) {
 
 	assert.Equal(t, len(nodes), r.catchupReplay.fetchPacks.Size(),
 		"every wire-valid object must be cached")
-	assert.Empty(t, rs.getBadDataCalls(),
+	assert.Empty(t, f.net.calls("IncPeerBadData"),
 		"an over-cap reply from an honest peer must not be charged")
 }
 
@@ -686,7 +668,7 @@ func TestFetchPackExplicitZeroEndsLedgerGroup(t *testing.T) {
 	nodes := manyValidFetchPackNodes(t, 2)
 	objects := nodesToObjects(nodes[:2])
 	objects[1].LedgerSeqSet = true
-	r, _ := makeRouterWithBadDataRecorder(t)
+	r := newRouterFixture(t, withReplaySupport(), withUNL()).router
 	armFetchAcquisition(r)
 	r.catchupReplay.objectRequests.record(8, message.ObjectTypeFetchPack, [][32]byte{testFetchPackHash}, time.Now())
 	r.handleFetchPackReply(&peermanagement.InboundMessage{PeerID: 8, Type: message.TypeGetObjects, Payload: encodeFetchPack(t, objects)})
@@ -711,7 +693,8 @@ func TestHandleFetchPackReply_InvalidNodeDroppedWithoutCharge(t *testing.T) {
 	})
 	payload := encodeFetchPack(t, objects)
 
-	r, rs := makeRouterWithBadDataRecorder(t)
+	f := newRouterFixture(t, withReplaySupport(), withUNL())
+	r := f.router
 	armFetchAcquisition(r)
 	r.catchupReplay.objectRequests.record(11, message.ObjectTypeFetchPack, [][32]byte{testFetchPackHash}, time.Now())
 	r.handleFetchPackReply(&peermanagement.InboundMessage{
@@ -721,7 +704,7 @@ func TestHandleFetchPackReply_InvalidNodeDroppedWithoutCharge(t *testing.T) {
 	})
 
 	assert.Equal(t, len(nodes), r.catchupReplay.fetchPacks.Size(), "verifiable nodes must still be cached")
-	assert.Empty(t, rs.getBadDataCalls(), "invalid cache objects must not add a peer charge")
+	assert.Empty(t, f.net.calls("IncPeerBadData"), "invalid cache objects must not add a peer charge")
 	for _, node := range nodes {
 		cached, ok := r.catchupReplay.fetchPacks.get(node.Hash, time.Now())
 		require.True(t, ok)
@@ -742,7 +725,8 @@ func TestHandleFetchPackReply_HeaderObjectNotCharged(t *testing.T) {
 	objects := append([]message.IndexedObject{header}, nodesToObjects(nodes)...)
 	payload := encodeFetchPack(t, objects)
 
-	r, rs := makeRouterWithBadDataRecorder(t)
+	f := newRouterFixture(t, withReplaySupport(), withUNL())
+	r := f.router
 	armFetchAcquisition(r)
 	r.catchupReplay.objectRequests.record(13, message.ObjectTypeFetchPack, [][32]byte{testFetchPackHash}, time.Now())
 	r.handleFetchPackReply(&peermanagement.InboundMessage{
@@ -757,5 +741,5 @@ func TestHandleFetchPackReply_HeaderObjectNotCharged(t *testing.T) {
 	if _, ok := r.catchupReplay.fetchPacks.get(headerHash, time.Now()); ok {
 		t.Error("ledger-header object was cached")
 	}
-	assert.Empty(t, rs.getBadDataCalls(), "a well-formed header is expected to fail verification, not poison")
+	assert.Empty(t, f.net.calls("IncPeerBadData"), "a well-formed header is expected to fail verification, not poison")
 }

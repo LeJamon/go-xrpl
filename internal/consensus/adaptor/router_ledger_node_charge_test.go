@@ -85,7 +85,8 @@ func TestRouter_HandleLedgerData_InvalidNodeReference_ChargesOnceAndRecovers(t *
 		{name: "transaction hash mismatch", infoType: message.LedgerInfoTxNode, reason: "ledger-data-tx", transaction: true, badHash: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, sender := makeRouterWithBadDataRecorder(t)
+			f := newRouterFixture(t, withReplaySupport(), withUNL())
+			r := f.router
 			ledger, valid := newLedgerNodeChargeAcquisition(t, r, tc.transaction)
 			hash := ledger.Hash()
 
@@ -116,7 +117,7 @@ func TestRouter_HandleLedgerData_InvalidNodeReference_ChargesOnceAndRecovers(t *
 				}),
 			})
 
-			require.Equal(t, []badDataCall{{peerID: 7, reason: tc.reason}}, sender.getBadDataCalls())
+			require.Equal(t, []netCall{{method: "IncPeerBadData", peer: 7, reason: tc.reason}}, f.net.calls("IncPeerBadData"))
 			afterMalformed := ledger.Snapshot()
 			require.False(t, afterMalformed.Failed)
 			require.Equal(t, before.StateUseful, afterMalformed.StateUseful)
@@ -134,7 +135,7 @@ func TestRouter_HandleLedgerData_InvalidNodeReference_ChargesOnceAndRecovers(t *
 				}),
 			})
 
-			require.Equal(t, []badDataCall{{peerID: 7, reason: tc.reason}}, sender.getBadDataCalls())
+			require.Equal(t, []netCall{{method: "IncPeerBadData", peer: 7, reason: tc.reason}}, f.net.calls("IncPeerBadData"))
 			afterValid := ledger.Snapshot()
 			require.False(t, afterValid.Failed)
 			require.Equal(t, inbound.StateWantState, ledger.State())
@@ -192,7 +193,8 @@ func TestLedgerDataControlStatesDoNotCharge(t *testing.T) {
 			{name: "transaction", infoType: message.LedgerInfoTxNode},
 		} {
 			t.Run(tc.name+"/"+info.name, func(t *testing.T) {
-				r, sender := makeRouterWithBadDataRecorder(t)
+				f := newRouterFixture(t, withReplaySupport(), withUNL())
+				r := f.router
 				ledger := tc.setup(t, r)
 				data := &message.LedgerData{
 					InfoType: info.infoType,
@@ -200,7 +202,7 @@ func TestLedgerDataControlStatesDoNotCharge(t *testing.T) {
 				}
 
 				require.True(t, r.handleInboundLedgerData(ledger, data, 7))
-				require.Empty(t, sender.getBadDataCalls(), "synchronous control states must not charge")
+				require.Empty(t, f.net.calls("IncPeerBadData"), "synchronous control states must not charge")
 
 				result := processAcquisitionWork(t.Context(), ledger, []acquisitionWorkEvent{{
 					kind:   acquisitionWorkData,

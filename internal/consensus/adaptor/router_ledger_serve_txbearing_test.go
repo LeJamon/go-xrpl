@@ -6,8 +6,6 @@ import (
 	"testing"
 
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
-	"github.com/LeJamon/go-xrpl/internal/consensus"
-	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
@@ -22,9 +20,7 @@ import (
 // non-empty transaction tree.
 func closedLedgerWithPayment(t *testing.T) *service.Service {
 	t.Helper()
-	svc, err := service.New(service.Config{Standalone: true, GenesisConfig: genesis.DefaultConfig()})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
+	svc := newTestService(t)
 
 	env := jtx.NewTestEnv(t)
 	env.SetVerifySignatures(true)
@@ -82,15 +78,7 @@ func TestServeLedger_TxBearing_BoundedRoundTrip(t *testing.T) {
 func testServeLedgerTxBearingRoundTrip(t *testing.T, workspace *ledgerServeWorkspace, nodeDepth bool) {
 	t.Helper()
 	svc := closedLedgerWithPayment(t)
-
-	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
-	require.NoError(t, err)
-	adaptor := New(Config{
-		LedgerService: svc,
-		Identity:      identity,
-		Validators:    []consensus.NodeID{identity.NodeID},
-	})
-	router := newTestRouter(&mockEngine{}, adaptor, nil)
+	router := newRouterFixture(t, withService(svc), withEngine(&mockEngine{})).router
 
 	l := svc.GetClosedLedger()
 	require.NotNil(t, l)

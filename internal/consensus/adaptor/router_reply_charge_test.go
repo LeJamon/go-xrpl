@@ -11,7 +11,7 @@ import (
 )
 
 type ledgerReplyChargeRecorder struct {
-	*relayRecorder
+	*fakeNetwork
 	charges       []resource.Charge
 	chargedPeers  []uint64
 	reasons       []string
@@ -58,9 +58,10 @@ func (s *relayAccountingChargeRecorder) AdmitRelayedRequest(uint64, resource.Cha
 func (s *relayAccountingChargeRecorder) HasRelayedAllowance(uint64) bool { return true }
 
 func TestRouter_SendLedgerResponseChargesSerializedReply(t *testing.T) {
-	r, recorder := makeRouterWithRelayRecorder(t)
-	charged := &ledgerReplyChargeRecorder{relayRecorder: recorder}
-	r.serve = charged
+	charged := &ledgerReplyChargeRecorder{}
+	f := newRouterFixture(t, withUNL(), withNetwork(func(n *routerNetworkConfig) { n.serve = charged }))
+	charged.fakeNetwork = f.net
+	r := f.router
 
 	resp := &message.LedgerData{
 		LedgerHash: bytes.Repeat([]byte{0xAB}, 32),
@@ -71,7 +72,7 @@ func TestRouter_SendLedgerResponseChargesSerializedReply(t *testing.T) {
 	}
 
 	require.True(t, r.sendLedgerResponse(t.Context(), testLedgerServeWorkspace(), 7, resp))
-	frames := charged.sentFrames()
+	frames := f.net.calls("SendToPeer")
 	require.Len(t, frames, 1)
 	require.Len(t, charged.charges, 1)
 	require.Equal(t, resource.ReplyBytesFee(len(frames[0].frame)).Cost(), charged.charges[0].Cost())
@@ -79,9 +80,10 @@ func TestRouter_SendLedgerResponseChargesSerializedReply(t *testing.T) {
 }
 
 func TestRouter_SendLedgerResponseRecordsRelayedReplyBalance(t *testing.T) {
-	r, recorder := makeRouterWithRelayRecorder(t)
-	charged := &ledgerReplyChargeRecorder{relayRecorder: recorder}
-	r.serve = charged
+	charged := &ledgerReplyChargeRecorder{}
+	f := newRouterFixture(t, withUNL(), withNetwork(func(n *routerNetworkConfig) { n.serve = charged }))
+	charged.fakeNetwork = f.net
+	r := f.router
 
 	resp := &message.LedgerData{
 		LedgerHash:       bytes.Repeat([]byte{0xAB}, 32),
@@ -94,7 +96,7 @@ func TestRouter_SendLedgerResponseRecordsRelayedReplyBalance(t *testing.T) {
 	}
 
 	require.True(t, r.sendLedgerResponse(t.Context(), testLedgerServeWorkspace(), 7, resp))
-	frames := charged.sentFrames()
+	frames := f.net.calls("SendToPeer")
 	require.Len(t, frames, 1)
 	require.Len(t, charged.charges, 1)
 	require.Len(t, charged.servedRelayed, 1)
@@ -103,11 +105,10 @@ func TestRouter_SendLedgerResponseRecordsRelayedReplyBalance(t *testing.T) {
 }
 
 func TestRouter_RelayedLedgerDataChargesForwardedReply(t *testing.T) {
-	r, recorder := makeRouterWithRelayRecorder(t)
-	charged := &relayAccountingChargeRecorder{
-		ledgerReplyChargeRecorder: &ledgerReplyChargeRecorder{relayRecorder: recorder},
-	}
-	r.serve = charged
+	charged := &relayAccountingChargeRecorder{ledgerReplyChargeRecorder: &ledgerReplyChargeRecorder{}}
+	f := newRouterFixture(t, withUNL(), withNetwork(func(n *routerNetworkConfig) { n.serve = charged }))
+	charged.fakeNetwork = f.net
+	r := f.router
 	data := &message.LedgerData{
 		LedgerHash:       bytes.Repeat([]byte{0xAB}, 32),
 		InfoType:         message.LedgerInfoBase,
@@ -119,7 +120,7 @@ func TestRouter_RelayedLedgerDataChargesForwardedReply(t *testing.T) {
 	owner := &peermanagement.InboundMessage{Payload: make([]byte, maxRelayedLedgerReplyBytes+1)}
 
 	r.routeRelayedLedgerData(data, 7, owner)
-	frames := charged.sentFrames()
+	frames := f.net.calls("SendToPeer")
 	require.Len(t, frames, 1)
 	require.Equal(t, []uint64{11}, charged.chargedPeers)
 	require.Equal(t, resource.ReplyBytesFee(len(frames[0].frame)).Cost(), charged.charges[0].Cost())
@@ -127,7 +128,7 @@ func TestRouter_RelayedLedgerDataChargesForwardedReply(t *testing.T) {
 
 	data.Nodes[0].NodeData = owner.Payload
 	r.routeRelayedLedgerData(data, 7, owner)
-	require.Len(t, charged.sentFrames(), 1)
+	require.Len(t, f.net.calls("SendToPeer"), 1)
 	require.Equal(t, []uint64{11, 11}, charged.chargedPeers)
 	require.Equal(t, resource.ReplyBytesFee(ledgerServeReplyBytes).Cost(), charged.charges[1].Cost())
 	require.Equal(t, "TMLedgerData: oversized relayed reply", charged.reasons[1])
