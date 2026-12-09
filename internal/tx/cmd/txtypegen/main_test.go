@@ -16,50 +16,56 @@ import (
 var generatedPath = filepath.Join("..", "..", outputFile)
 
 func TestGeneratedFileCurrent(t *testing.T) {
-	consts, err := loadTxTypes()
-	if err != nil {
-		t.Fatal(err)
-	}
-	first, err := generate("tx", consts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := generate("tx", consts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(first, second) {
-		t.Fatal("successive generator runs produced different source")
-	}
 	current, err := os.ReadFile(generatedPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(first, current) {
-		t.Fatalf("%s is stale; run go generate ./internal/tx", generatedPath)
+	for range 2 {
+		consts, err := loadTxTypes(protocolPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src, err := generate("tx", consts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(src, current) {
+			t.Fatalf("%s is stale; run go generate ./internal/tx", generatedPath)
+		}
+	}
+}
+
+func TestSameLineDeclarationOrder(t *testing.T) {
+	consts, err := loadTxTypes("./testdata/order")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(consts) != 2 || consts[0].Name != "TxTypeZ" || consts[1].Name != "TxTypeA" {
+		t.Fatalf("want TxTypeZ followed by TxTypeA, got %v", consts)
 	}
 }
 
 func TestEveryTxTypeAliased(t *testing.T) {
-	consts, err := loadTxTypes()
+	consts, err := loadTxTypes(protocolPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	byValue := make(map[uint64]bool, len(consts))
+	byValue := make(map[uint64]int, len(consts))
 	for _, c := range consts {
-		byValue[c.Value] = true
+		byValue[c.Value]++
 	}
 	for code := range uint64(1 << 16) {
 		name := protocol.TxType(code).String()
-		if !strings.HasPrefix(name, "Unknown(") && !byValue[code] {
-			t.Errorf("transaction type %s (%d) has no protocol.TxType constant", name, code)
+		if !strings.HasPrefix(name, "Unknown(") && byValue[code] != 1 {
+			t.Errorf("transaction type %s (%d) has %d protocol.TxType constants, want 1", name, code, byValue[code])
 		}
 	}
 
 	aliases := parseAliases(t, generatedPath)
 	for _, c := range consts {
-		if got := aliases[aliasName(c.Name)]; got != c.Name {
-			t.Errorf("want alias %s = protocol.%s, got %q", aliasName(c.Name), c.Name, got)
+		want := strings.TrimPrefix(c.Name, "Tx")
+		if got := aliases[want]; got != c.Name {
+			t.Errorf("want alias %s = protocol.%s, got %q", want, c.Name, got)
 		}
 	}
 	if len(aliases) != len(consts) {
@@ -82,6 +88,9 @@ func parseAliases(t *testing.T, path string) map[string]string {
 		}
 		for _, spec := range gen.Specs {
 			vs := spec.(*ast.ValueSpec)
+			if len(vs.Values) != len(vs.Names) {
+				t.Fatalf("%s: expected an explicit value for each generated alias", path)
+			}
 			for i, name := range vs.Names {
 				if sel, ok := vs.Values[i].(*ast.SelectorExpr); ok {
 					if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "protocol" {

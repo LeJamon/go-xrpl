@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"go/constant"
 	"go/format"
+	"go/token"
 	"go/types"
 	"log"
 	"os"
@@ -30,8 +31,7 @@ const (
 type txTypeConst struct {
 	Name  string // protocol identifier, e.g. TxTypePayment
 	Value uint64
-	file  string
-	line  int
+	pos   token.Position
 }
 
 func main() {
@@ -39,7 +39,7 @@ func main() {
 	if pkg == "" {
 		log.Fatal("txtypegen: $GOPACKAGE is unset; run via go generate")
 	}
-	consts, err := loadTxTypes()
+	consts, err := loadTxTypes(protocolPath)
 	if err != nil {
 		log.Fatalf("txtypegen: %v", err)
 	}
@@ -53,13 +53,13 @@ func main() {
 }
 
 // loadTxTypes returns the exported protocol.TxType constants in source order.
-func loadTxTypes() ([]txTypeConst, error) {
-	pkgs, err := packages.Load(&packages.Config{Mode: packages.NeedName | packages.NeedTypes}, protocolPath)
+func loadTxTypes(pkgPath string) ([]txTypeConst, error) {
+	pkgs, err := packages.Load(&packages.Config{Mode: packages.NeedName | packages.NeedTypes | packages.NeedSyntax}, pkgPath)
 	if err != nil {
 		return nil, err
 	}
 	if packages.PrintErrors(pkgs) > 0 || len(pkgs) != 1 {
-		return nil, fmt.Errorf("load %s failed", protocolPath)
+		return nil, fmt.Errorf("load %s failed", pkgPath)
 	}
 	pkg := pkgs[0]
 	scope := pkg.Types.Scope()
@@ -81,17 +81,18 @@ func loadTxTypes() ([]txTypeConst, error) {
 		if !ok {
 			return nil, fmt.Errorf("protocol.%s: non-integer value %s", name, c.Val())
 		}
-		pos := pkg.Fset.Position(c.Pos())
-		consts = append(consts, txTypeConst{Name: name, Value: value, file: pos.Filename, line: pos.Line})
+		pos := pkg.Fset.PositionFor(c.Pos(), false)
+		consts = append(consts, txTypeConst{Name: name, Value: value, pos: pos})
 	}
 	if len(consts) == 0 {
 		return nil, errors.New("no protocol.TxType constants found")
 	}
 	sort.Slice(consts, func(i, j int) bool {
-		if consts[i].file != consts[j].file {
-			return consts[i].file < consts[j].file
+		a, b := consts[i].pos, consts[j].pos
+		if a.Filename != b.Filename {
+			return a.Filename < b.Filename
 		}
-		return consts[i].line < consts[j].line
+		return a.Offset < b.Offset
 	})
 	return consts, nil
 }
@@ -116,7 +117,7 @@ import "github.com/LeJamon/go-xrpl/protocol"
 const (
 `, pkg)
 	for i, c := range consts {
-		if i > 0 && (c.file != consts[i-1].file || c.line > consts[i-1].line+1) {
+		if i > 0 && (c.pos.Filename != consts[i-1].pos.Filename || c.pos.Line > consts[i-1].pos.Line+1) {
 			b.WriteByte('\n')
 		}
 		fmt.Fprintf(&b, "\t%s = protocol.%s\n", aliasName(c.Name), c.Name)
