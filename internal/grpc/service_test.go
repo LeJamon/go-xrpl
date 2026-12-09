@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"math"
 	"testing"
@@ -18,7 +17,6 @@ import (
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
-	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/shamap"
@@ -34,8 +32,6 @@ type fakeLookup struct {
 	validated  *ledger.Ledger
 	closed     *ledger.Ledger
 	openLedger *ledger.Ledger
-	entryErr   error
-	entryIndex string
 }
 
 type networkLookup struct {
@@ -70,30 +66,6 @@ func (f *fakeLookup) GetLedgerBySequence(seq uint32) (*ledger.Ledger, error) {
 func (f *fakeLookup) GetClosedLedger() *ledger.Ledger    { return f.closed }
 func (f *fakeLookup) GetValidatedLedger() *ledger.Ledger { return f.validated }
 func (f *fakeLookup) GetOpenLedger() *ledger.Ledger      { return f.openLedger }
-func (f *fakeLookup) GetLedgerEntry(_ context.Context, key [32]byte, ledgerIndex string) (*query.LedgerEntryResult, error) {
-	f.entryIndex = ledgerIndex
-	if f.entryErr != nil {
-		return nil, f.entryErr
-	}
-	if f.validated == nil {
-		return nil, svcerr.ErrLedgerEntryNotFound
-	}
-	k := keylet.Keylet{Key: key}
-	exists, _ := f.validated.Exists(k)
-	if !exists {
-		return nil, svcerr.ErrLedgerEntryNotFound
-	}
-	data, err := f.validated.Read(k)
-	if err != nil {
-		return nil, svcerr.ErrLedgerEntryNotFound
-	}
-	return &query.LedgerEntryResult{
-		LedgerIndex: f.validated.Sequence(),
-		LedgerHash:  f.validated.Hash(),
-		Node:        data,
-		Validated:   true,
-	}, nil
-}
 
 // pad right-pads a string with zero bytes to at least n bytes; the
 // SHAMap layer rejects items smaller than 12 bytes.
@@ -647,7 +619,7 @@ func TestGRPC_GetLedgerEntry_ResolvesLedgerBeforeKeyValidation(t *testing.T) {
 // failure (unknown sequence) maps to NotFound — not Internal.
 func TestGRPC_GetLedgerEntry_LedgerNotFound(t *testing.T) {
 	l := newTestLedger(t, 7, nil, nil)
-	srv := NewServer(&fakeLookup{validated: l, entryErr: svcerr.ErrLedgerNotFound})
+	srv := NewServer(&fakeLookup{validated: l})
 
 	key := make([]byte, 32)
 	key[0] = 0xCC
@@ -1002,26 +974,35 @@ func TestGRPC_GetLedgerData_MalformedMarkerRejected(t *testing.T) {
 	}
 }
 
-func TestGRPC_GetLedgerEntry_ByHash(t *testing.T) {
-	l := newTestLedger(t, 9, nil, nil)
-	lookup := &fakeLookup{
-		validated: l,
-		byHash:    map[[32]byte]*ledger.Ledger{l.Hash(): l},
-	}
-	srv := NewServer(lookup)
-
-	key := make([]byte, 32)
-	key[0] = 0xCC
-	h := l.Hash()
-	_, err := srv.GetLedgerEntry(context.Background(), &rpcv1.GetLedgerEntryRequest{
-		Key:    key,
-		Ledger: &rpcv1.LedgerSpecifier{Ledger: &rpcv1.LedgerSpecifier_Hash{Hash: h[:]}},
+func TestGRPC_GetLedgerEntry_ReadsSelectedView(t *testing.T) {
+	key := [32]byte{0xCC}
+	want := []byte("selected view")
+	selected := newTestLedger(t, 9, map[[32]byte][]byte{key: want}, nil)
+	other := newTestLedger(t, 9, map[[32]byte][]byte{key: []byte("replacement view")}, nil)
+	hash := selected.Hash()
+	srv := NewServer(&fakeLookup{
+		openLedger: selected,
+		validated:  other,
+		bySeq:      map[uint32]*ledger.Ledger{selected.Sequence(): other},
+		byHash:     map[[32]byte]*ledger.Ledger{hash: selected},
 	})
-	if status.Code(err) != codes.NotFound {
-		t.Errorf("by-hash GetLedgerEntry: expected NotFound, got %v", err)
-	}
-	if want := hex.EncodeToString(h[:]); lookup.entryIndex != want {
-		t.Errorf("ledger selector = %q, want exact hash %q", lookup.entryIndex, want)
+	for _, tc := range []struct {
+		name string
+		spec *rpcv1.LedgerSpecifier
+	}{
+		{"current", ledgerShortcutSpec(rpcv1.LedgerSpecifier_SHORTCUT_CURRENT)},
+		{"hash", ledgerHashSpec(hash[:])},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, err := srv.GetLedgerEntry(t.Context(), &rpcv1.GetLedgerEntryRequest{Key: key[:], Ledger: tc.spec})
+			if err != nil {
+				t.Fatal(err)
+			}
+			obj := resp.GetLedgerObject()
+			if !bytes.Equal(obj.GetKey(), key[:]) || !bytes.Equal(obj.GetData(), want) {
+				t.Errorf("GetLedgerEntry returned key %x and data %q, want %x and %q", obj.GetKey(), obj.GetData(), key, want)
+			}
+		})
 	}
 }
 

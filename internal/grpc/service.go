@@ -8,10 +8,8 @@ package grpc
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"errors"
 	"math"
-	"strconv"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -20,7 +18,6 @@ import (
 	rpcv1 "github.com/LeJamon/go-xrpl/internal/grpc/pb/org/xrpl/rpc/v1"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
-	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	ledgerselector "github.com/LeJamon/go-xrpl/internal/ledger/selector"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/tx"
@@ -43,7 +40,6 @@ type LedgerLookup interface {
 	GetValidatedLedgerAge() time.Duration
 	GetOpenLedger() *ledger.Ledger
 	IsStandalone() bool
-	GetLedgerEntry(ctx context.Context, entryKey [32]byte, ledgerIndex string) (*query.LedgerEntryResult, error)
 }
 
 type Server struct {
@@ -448,25 +444,17 @@ func (s *Server) GetLedgerEntry(ctx context.Context, req *rpcv1.GetLedgerEntryRe
 	var key [32]byte
 	copy(key[:], req.GetKey())
 
-	ledgerIndex := strconv.FormatUint(uint64(resolved.Sequence()), 10)
-	if spec := req.GetLedger(); spec != nil && len(spec.GetHash()) == 32 {
-		ledgerIndex = hex.EncodeToString(spec.GetHash())
-	}
-	entry, err := s.lookup.GetLedgerEntry(ctx, key, ledgerIndex)
+	data, err := resolved.ReadContext(ctx, keylet.Keylet{Type: entry.TypeAny, Key: key})
 	if err != nil {
-		switch {
-		case errors.Is(err, svcerr.ErrLedgerEntryNotFound):
-			return nil, status.Error(codes.NotFound, "object not found")
-		case errors.Is(err, svcerr.ErrLedgerNotFound), errors.Is(err, svcerr.ErrNoOpenLedger):
-			return nil, status.Error(codes.NotFound, err.Error())
-		default:
-			return nil, grpcStorageError("lookup", err)
-		}
+		return nil, grpcStorageError("lookup", err)
+	}
+	if data == nil {
+		return nil, status.Error(codes.NotFound, "object not found")
 	}
 
 	return &rpcv1.GetLedgerEntryResponse{
 		LedgerObject: &rpcv1.RawLedgerObject{
-			Data: entry.Node,
+			Data: data,
 			Key:  cloneHash(key),
 		},
 		Ledger: req.GetLedger(),

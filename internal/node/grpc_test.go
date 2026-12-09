@@ -18,8 +18,6 @@ import (
 	rpcv1 "github.com/LeJamon/go-xrpl/internal/grpc/pb/org/xrpl/rpc/v1"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
-	"github.com/LeJamon/go-xrpl/internal/ledger/query"
-	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	xrpllog "github.com/LeJamon/go-xrpl/log"
 	"github.com/LeJamon/go-xrpl/shamap"
@@ -38,9 +36,6 @@ func (s *stubLookup) GetValidatedLedger() *ledger.Ledger                 { retur
 func (s *stubLookup) GetOpenLedger() *ledger.Ledger                      { return s.validated }
 func (s *stubLookup) GetValidatedLedgerAge() time.Duration               { return 0 }
 func (s *stubLookup) IsStandalone() bool                                 { return true }
-func (s *stubLookup) GetLedgerEntry(context.Context, [32]byte, string) (*query.LedgerEntryResult, error) {
-	return nil, svcerr.ErrLedgerEntryNotFound
-}
 
 var _ xrplgrpc.LedgerLookup = (*stubLookup)(nil)
 
