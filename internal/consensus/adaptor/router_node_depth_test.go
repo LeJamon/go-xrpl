@@ -102,7 +102,7 @@ func TestLedgerNodeDepthRejectsMalformedTxSetBeforeInsertion(t *testing.T) {
 	deliverTxSetData(t, r, 5, data)
 	require.Empty(t, engine.txSets)
 	require.Nil(t, r.txSetAcquire[id].txMap)
-	require.Equal(t, []badDataCall{{peerID: 5, reason: "txset-baddata-nodeid"}}, sender.getBadDataCalls())
+	require.Empty(t, sender.getBadDataCalls())
 }
 
 func TestLedgerNodeDepthServesAndAcquiresLedger(t *testing.T) {

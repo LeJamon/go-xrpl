@@ -363,44 +363,25 @@ func (r *Router) handleTxSetData(ld *message.LedgerData, originPeer uint64) {
 	r.txSetAcquireMu.Lock()
 	r.sweepStaleTxSetAcquireLocked()
 	state, exists := r.txSetAcquire[txSetID]
-	if !exists {
+	if !exists || state.done {
 		r.txSetAcquireMu.Unlock()
-		if originPeer != 0 {
-			r.gossip.IncPeerBadData(originPeer, "txset-useless-unneeded")
-		}
-		return
-	}
-	if state.done {
-		r.txSetAcquireMu.Unlock()
-		if originPeer != 0 {
-			r.gossip.IncPeerBadData(originPeer, "txset-useless-unneeded")
-		}
 		return
 	}
 
 	if len(ld.Nodes) == 0 {
 		state.peerNonProgress[originPeer]++
 		r.txSetAcquireMu.Unlock()
-		if originPeer != 0 {
-			r.gossip.IncPeerBadData(originPeer, "txset-useless-nonprogress")
-		}
 		return
 	}
 	for i := range ld.Nodes {
 		node := &ld.Nodes[i]
 		if len(node.NodeData) == 0 {
 			r.txSetAcquireMu.Unlock()
-			if originPeer != 0 {
-				r.gossip.IncPeerBadData(originPeer, "ledger-data-decode")
-			}
 			return
 		}
 		id, err := node.SHAMapNodeID()
 		if err != nil {
 			r.txSetAcquireMu.Unlock()
-			if originPeer != 0 {
-				r.gossip.IncPeerBadData(originPeer, "txset-baddata-nodeid")
-			}
 			return
 		}
 		node.NodeID = id.Bytes()
@@ -539,9 +520,6 @@ func (r *Router) handleTxSetData(ld *message.LedgerData, originPeer uint64) {
 			state.peerNonProgress[originPeer]++
 		}
 		r.txSetAcquireMu.Unlock()
-		if originPeer != 0 {
-			r.gossip.IncPeerBadData(originPeer, "txset-useless-nonprogress")
-		}
 		if !haveRoot {
 			r.txSetAcquireMu.Lock()
 			indirect := state.timedOut
@@ -574,9 +552,6 @@ func (r *Router) handleTxSetData(ld *message.LedgerData, originPeer uint64) {
 		}
 		indirect := state.timedOut
 		r.txSetAcquireMu.Unlock()
-		if originPeer != 0 && !badRootProvided {
-			r.gossip.IncPeerBadData(originPeer, "txset-useless-nonprogress")
-		}
 		if err := r.requestTxSetRoot(txSetID, originPeer, indirect); err != nil {
 			r.logger.Info("tx-set sync: root request failed",
 				"t", "consensus", "event", "txset-reject",
@@ -645,9 +620,6 @@ func (r *Router) handleTxSetData(ld *message.LedgerData, originPeer uint64) {
 					state.peerNonProgress[originPeer]++
 				}
 				r.txSetAcquireMu.Unlock()
-				if originPeer != 0 {
-					r.gossip.IncPeerBadData(originPeer, "txset-useless-nonprogress")
-				}
 				r.logger.Debug("tx-set sync: no-progress reply, deferring to timer",
 					"t", "consensus", "event", "txset-retry-defer",
 					"txset", fmt.Sprintf("%x", txSetID[:8]),
