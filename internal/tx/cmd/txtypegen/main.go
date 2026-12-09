@@ -1,9 +1,5 @@
 // Command txtypegen writes txtypes_gen.go, aliasing every exported
 // protocol.TxType constant TxTypeX as TypeX in the invoking package.
-//
-// It runs through go generate, which supplies $GOPACKAGE:
-//
-//	go generate ./internal/tx
 package main
 
 import (
@@ -29,7 +25,7 @@ const (
 )
 
 type txTypeConst struct {
-	Name  string // protocol identifier, e.g. TxTypePayment
+	Name  string
 	Value uint64
 	pos   token.Position
 }
