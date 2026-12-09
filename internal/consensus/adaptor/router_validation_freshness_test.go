@@ -1,7 +1,6 @@
 package adaptor
 
 import (
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -11,16 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-type validationFreshnessSender struct {
-	badDataRecordingSender
-	relayed atomic.Int32
-}
-
-func (s *validationFreshnessSender) RelayValidation(*consensus.Validation, uint64) error {
-	s.relayed.Add(1)
-	return nil
-}
 
 func buildValidationAt(t *testing.T, peerID peermanagement.PeerID, signTime time.Time) *peermanagement.InboundMessage {
 	t.Helper()
@@ -58,28 +47,20 @@ func TestRouter_ValidationFreshnessGate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			engine := &mockEngine{}
-			identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
-			require.NoError(t, err)
-			rs := &validationFreshnessSender{}
-			a := New(Config{
-				LedgerService: newTestLedgerService(t),
-				Sender:        rs,
-				Identity:      identity,
-			})
-			router := newTestRouter(engine, a, make(chan *peermanagement.InboundMessage, 1))
+			f := newRouterFixture(t, withEngine(engine), withHeaderRequests(), withUNL())
 
-			router.handleValidation(buildValidationAt(t, 7, tc.signTime))
+			f.router.handleValidation(buildValidationAt(t, 7, tc.signTime))
 
 			if tc.delivered {
 				require.Len(t, engine.getValidations(), 1, "current validation must reach the engine")
-				assert.Empty(t, rs.getBadDataCalls(), "current validation must not be charged")
+				assert.Empty(t, f.net.calls("IncPeerBadData"), "current validation must not be charged")
 				return
 			}
 			assert.Empty(t, engine.getValidations(), "non-current validation must be shed before the engine")
-			assert.Zero(t, rs.relayed.Load(), "non-current validation must not be relayed")
-			calls := rs.getBadDataCalls()
+			assert.Zero(t, f.net.count("RelayValidation"), "non-current validation must not be relayed")
+			calls := f.net.calls("IncPeerBadData")
 			require.Len(t, calls, 1)
-			assert.Equal(t, uint64(7), calls[0].peerID)
+			assert.Equal(t, uint64(7), calls[0].peer)
 			assert.Equal(t, "validation-not-current", calls[0].reason)
 		})
 	}

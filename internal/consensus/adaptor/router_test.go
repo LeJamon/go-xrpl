@@ -36,6 +36,12 @@ type mockEngine struct {
 	switchResult  consensus.LedgerSwitchResult
 	switchHook    func(consensus.LedgerID)
 	buildingSeq   uint32
+
+	// onProposal and onTxSet run before the call is recorded; an error
+	// rejects it unrecorded.
+	onProposal func(*consensus.Proposal, uint64) error
+	onTxSet    func(consensus.TxSetID, [][]byte) error
+	stop       func() error
 }
 
 func adaptorHasTx(t *testing.T, a *Adaptor, id consensus.TxID) bool {
@@ -60,7 +66,6 @@ func routerSignedPaymentWithFee(t *testing.T, env *jtx.TestEnv, sender, destinat
 }
 
 func (m *mockEngine) Start(context.Context) error              { return nil }
-func (m *mockEngine) Stop() error                              { return nil }
 func (m *mockEngine) StartRound(consensus.RoundID, bool) error { return nil }
 func (m *mockEngine) Mode() consensus.Mode                     { return consensus.ModeObserving }
 func (m *mockEngine) Phase() consensus.Phase                   { return consensus.PhaseOpen }
@@ -69,6 +74,13 @@ func (m *mockEngine) IsProposing() bool                        { return false }
 func (m *mockEngine) GetLastCloseInfo() (int, time.Duration)   { return 0, 0 }
 func (m *mockEngine) GetJSON(bool) map[string]any              { return map[string]any{} }
 func (m *mockEngine) Subscribe(consensus.EventSubscriber)      {}
+
+func (m *mockEngine) Stop() error {
+	if m.stop != nil {
+		return m.stop()
+	}
+	return nil
+}
 
 func (m *mockEngine) TrySwitchToLedger(id consensus.LedgerID) (consensus.LedgerSwitchResult, error) {
 	m.mu.Lock()
@@ -104,7 +116,12 @@ func (m *mockEngine) getAcquireFailed() []consensus.LedgerID {
 	return append([]consensus.LedgerID(nil), m.acquireFailed...)
 }
 
-func (m *mockEngine) OnProposal(p *consensus.Proposal, _ uint64) error {
+func (m *mockEngine) OnProposal(p *consensus.Proposal, peerID uint64) error {
+	if m.onProposal != nil {
+		if err := m.onProposal(p, peerID); err != nil {
+			return err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.proposals = append(m.proposals, p)
@@ -119,6 +136,11 @@ func (m *mockEngine) OnValidation(v *consensus.Validation, _ uint64) error {
 }
 
 func (m *mockEngine) OnTxSet(id consensus.TxSetID, txs [][]byte) error {
+	if m.onTxSet != nil {
+		if err := m.onTxSet(id, txs); err != nil {
+			return err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.txSets = append(m.txSets, id)
