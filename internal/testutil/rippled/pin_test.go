@@ -260,21 +260,39 @@ func TestReleaseTagIsNotHardCoded(t *testing.T) {
 func TestReleaseMatcher(t *testing.T) {
 	tags, amendments := []string{"9.8.7", "9.8.6"}, []string{"Cleanup9_8_7", "AMMv1_3"}
 	release := newReleaseMatcher(tags, amendments, true)
-	if newReleaseMatcher(tags, amendments, false).matches("release-9.8.7.json") {
-		t.Error("compact matcher accepted a dotted tag")
+	compact := newReleaseMatcher(tags, amendments, false)
+	for file, want := range map[string]bool{
+		"release-9.8.7.json":     false,
+		"release_V987.json":      true,
+		"release_9_8_7-rc1.json": false,
+	} {
+		if got := compact.matches(file); got != want {
+			t.Errorf("compact.matches(%q) = %v, want %v", file, got, want)
+		}
 	}
 	for text, want := range map[string]bool{
-		`"9.8.7"`:                  true,
-		`"go-v9.8.6-supported"`:    true,
-		"generate_private9_8_6.py": true,
-		"privateV986Registry":      true,
-		"profilev987":              true,
-		"v9_8_7":                   true,
-		`"9.8.7-rc1"`:              false,
-		"FeatureFixCleanup9_8_7":   false,
-		"fixcleanup9_8_7_off":      false,
-		"9.8.5":                    false,
-		"987":                      false,
+		`"9.8.7"`:                      true,
+		`"go-v9.8.6-supported"`:        true,
+		"generate_private9_8_6.py":     true,
+		"privateV986Registry":          true,
+		"19.8.7":                       false,
+		"9.8.70":                       false,
+		"9_8_70_registry":              false,
+		"V9870":                        false,
+		"Test2V987":                    true,
+		"profilev987":                  true,
+		"v9_8_7":                       true,
+		`"9.8.7-rc1"`:                  false,
+		`"9_8_7-beta2"`:                false,
+		`"V987-b1"`:                    false,
+		`"9.8.7-rc1,9.8.7-rc2"`:        false,
+		`"9.8.7-rc1 and 9.8.7"`:        true,
+		`"9.8.7,9.8.7-rc2"`:            true,
+		"FeatureFixCleanup9_8_7":       false,
+		"FeatureFixCleanup9_8_7 9.8.7": true,
+		"fixcleanup9_8_7_off":          false,
+		"9.8.5":                        false,
+		"987":                          false,
 	} {
 		if got := release.matches(text); got != want {
 			t.Errorf("matches(%q) = %v, want %v", text, got, want)
@@ -282,7 +300,7 @@ func TestReleaseMatcher(t *testing.T) {
 	}
 }
 
-// releaseMatcher finds spellings of release tags.
+// releaseMatcher finds exact numeric-component spellings of release tags.
 type releaseMatcher struct {
 	spellings []string
 	spelled   *regexp.Regexp
@@ -293,16 +311,23 @@ type releaseMatcher struct {
 // It ignores pre-release tags and the amendment names, such as Cleanup1_2_3,
 // that contain a spelling.
 func newReleaseMatcher(tags, amendments []string, dotted bool) releaseMatcher {
-	var spellings, ignored []string
+	var spellings []string
 	for _, tag := range tags {
 		parts := strings.Split(tag, ".")
 		spellings = append(spellings, strings.Join(parts, "_"), "[Vv]"+strings.Join(parts, ""))
 		if dotted {
 			spellings = append(spellings, regexp.QuoteMeta(tag))
 		}
-		ignored = append(ignored, regexp.QuoteMeta(tag)+`-(rc|beta|alpha)[0-9.]+`)
 	}
-	spelled := regexp.MustCompile(strings.Join(spellings, "|"))
+	bounded := make([]string, 0, len(spellings))
+	for _, spelling := range spellings {
+		if !strings.HasPrefix(spelling, "[Vv]") {
+			spelling = `(^|[^0-9])` + spelling
+		}
+		bounded = append(bounded, spelling+`([^0-9]|$)`)
+	}
+	spelled := regexp.MustCompile(strings.Join(bounded, "|"))
+	ignored := []string{`(` + strings.Join(spellings, "|") + `)-(rc|beta|alpha|b)[0-9]+(\.[0-9]+)*`}
 	for _, name := range amendments {
 		if spelled.MatchString(name) {
 			ignored = append(ignored, "(?i:"+regexp.QuoteMeta(name)+")")
@@ -316,7 +341,7 @@ func newReleaseMatcher(tags, amendments []string, dotted bool) releaseMatcher {
 }
 
 func (m releaseMatcher) matches(text string) bool {
-	return m.spelled.MatchString(m.ignored.ReplaceAllString(text, ""))
+	return m.spelled.MatchString(m.ignored.ReplaceAllString(text, " "))
 }
 
 // pinnedAmendmentNames returns the amendment source names (Cleanup3_5_0 for
