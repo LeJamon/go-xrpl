@@ -441,7 +441,7 @@ func mptIssuanceInvariantEntry(t *testing.T, referenceHolding *string, deleted b
 		t.Fatalf("serialize MPTokenIssuance: %v", err)
 	}
 	if deleted {
-		return InvariantEntry{EntryType: entry.TypeMPTokenIssuance, Before: data, IsDelete: true}
+		return InvariantEntry{EntryType: entry.TypeMPTokenIssuance, Before: data, DeleteFinal: data, IsDelete: true}
 	}
 	return InvariantEntry{EntryType: entry.TypeMPTokenIssuance, After: data}
 }
@@ -467,7 +467,7 @@ func mptInvariantEntry(t *testing.T, account, issuer string, deleted bool) Invar
 		t.Fatalf("serialize MPToken: %v", err)
 	}
 	if deleted {
-		return InvariantEntry{EntryType: entry.TypeMPToken, Before: data, IsDelete: true}
+		return InvariantEntry{EntryType: entry.TypeMPToken, Before: data, DeleteFinal: data, IsDelete: true}
 	}
 	return InvariantEntry{EntryType: entry.TypeMPToken, After: data}
 }
@@ -812,7 +812,7 @@ func TestValidMPTIssuance_VaultPseudoHoldingDeletion(t *testing.T) {
 	}
 
 	line := frozenLine(t, addrHolderA, addrIssuer, "0", "0", 0)
-	deletedLine := InvariantEntry{EntryType: entry.TypeRippleState, Before: line.After, IsDelete: true}
+	deletedLine := InvariantEntry{EntryType: entry.TypeRippleState, Before: line.After, DeleteFinal: line.After, IsDelete: true}
 	if v := checkValidMPTIssuance(
 		stubTx{txType: protocol.TxTypePayment},
 		TesSUCCESS,
@@ -821,6 +821,17 @@ func TestValidMPTIssuance_VaultPseudoHoldingDeletion(t *testing.T) {
 		rules,
 	); v == nil {
 		t.Fatal("expected non-VaultDelete trust-line removal from a vault pseudo-account to violate ValidMPTIssuance")
+	}
+	finalLine := frozenLine(t, addrHolderB, addrIssuer, "0", "0", 0)
+	deletedLine = InvariantEntry{EntryType: entry.TypeRippleState, Before: line.Before, DeleteFinal: finalLine.After, IsDelete: true}
+	if v := checkValidMPTIssuance(
+		stubTx{txType: protocol.TxTypePayment},
+		TesSUCCESS,
+		[]InvariantEntry{deletedLine},
+		view,
+		rules,
+	); v != nil {
+		t.Fatalf("trust-line deletion should inspect its final image: %v", v)
 	}
 
 	deletedIssuance := mptIssuanceInvariantEntry(t, nil, true)

@@ -23,12 +23,7 @@ import (
 
 func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEntry, view ReadView, rules *amendment.Rules) *InvariantViolation {
 	// visitEntry phase: count created/deleted MPTokenIssuance and MPToken entries.
-	// In rippled, visitEntry receives (isDelete, before, after) where `after` is
-	// always the SLE data (even for deletions). In Go's CollectEntries, deleted
-	// entries have After=nil but EntryType is set from Before data. We use
-	// EntryType + IsDelete + Before==nil to match rippled's counting logic:
-	//   Created = !isDelete && before==nil  (entry with After data, no Before)
-	//   Deleted = isDelete                  (entry marked as erased)
+	// For erasures, DeleteFinal is the Go equivalent of rippled's after image.
 	var mptIssuancesCreated, mptIssuancesDeleted int
 	var mptokensCreated, mptokensDeleted int
 	var referenceHoldingSetOnCreate, referenceHoldingMutated bool
@@ -43,13 +38,21 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 		(rules.Enabled(amendment.FeatureSingleAssetVault) || rules.Enabled(amendment.FeatureLendingProtocol))
 
 	for _, e := range entries {
+		after := e.After
+		if e.IsDelete {
+			after = e.DeleteFinal
+		}
+		if after == nil {
+			continue
+		}
+
 		if e.EntryType == entry.TypeMPTokenIssuance {
 			if e.IsDelete {
 				mptIssuancesDeleted++
 			} else if e.Before == nil {
 				mptIssuancesCreated++
 				if fixCleanup {
-					issuance, err := e.mpTokenIssuance(e.After)
+					issuance, err := e.mpTokenIssuance(after)
 					if err != nil {
 						return invalidMPTEntry("MPTokenIssuance", err)
 					}
@@ -60,15 +63,15 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 				if err != nil {
 					return invalidMPTEntry("MPTokenIssuance before", err)
 				}
-				after, err := e.mpTokenIssuance(e.After)
+				afterIssuance, err := e.mpTokenIssuance(after)
 				if err != nil {
 					return invalidMPTEntry("MPTokenIssuance after", err)
 				}
 				// lsfMPTLocked is the only issuance flag with a legal clear path.
-				issuanceFlagsCleared |= before.Flags &^ after.Flags &^ entry.LsfMPTLocked
+				issuanceFlagsCleared |= before.Flags &^ afterIssuance.Flags &^ entry.LsfMPTLocked
 				if fixCleanup {
 					referenceHoldingMutated = referenceHoldingMutated ||
-						!sameOptionalString(before.ReferenceHolding, after.ReferenceHolding)
+						!sameOptionalString(before.ReferenceHolding, afterIssuance.ReferenceHolding)
 				}
 			}
 		}
@@ -76,11 +79,7 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 			if e.IsDelete {
 				mptokensDeleted++
 				if fixCleanup || fixCleanup350 {
-					final := e.DeleteFinal
-					if final == nil {
-						final = e.Before
-					}
-					token, err := e.mpToken(final)
+					token, err := e.mpToken(after)
 					if err != nil {
 						return invalidMPTEntry("deleted MPToken", err)
 					}
@@ -92,7 +91,7 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 			} else if e.Before == nil {
 				mptokensCreated++
 				if enforceCreatedByIssuer {
-					token, err := e.mpToken(e.After)
+					token, err := e.mpToken(after)
 					if err != nil {
 						return invalidMPTEntry("created MPToken", err)
 					}
@@ -101,7 +100,7 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 			}
 		}
 		if fixCleanup && e.IsDelete && e.EntryType == entry.TypeRippleState {
-			line, err := e.rippleState(e.Before)
+			line, err := e.rippleState(after)
 			if err != nil {
 				return invalidMPTEntry("deleted RippleState", err)
 			}
