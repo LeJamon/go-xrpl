@@ -27,8 +27,8 @@ func (s *peerAvailabilitySessions) PeerCount() int {
 }
 
 func TestRouterPeerAvailabilityReconcilesOperatingMode(t *testing.T) {
-	a := New(Config{})
-	r := newTestRouter(nil, a, nil)
+	f := newRouterFixture(t, withoutIdentity(), withoutService())
+	r, a := f.router, f.adaptor
 	sessions := &peerAvailabilitySessions{connected: make(map[peermanagement.PeerID]bool)}
 	r.setPeerSessionView(sessions)
 
@@ -51,8 +51,8 @@ func TestRouterPeerAvailabilityReconcilesOperatingMode(t *testing.T) {
 }
 
 func TestRouterPeerAvailabilityMaintenanceRepairsMissedLifecycleEvent(t *testing.T) {
-	a := New(Config{})
-	r := newTestRouter(nil, a, nil)
+	f := newRouterFixture(t, withoutIdentity(), withoutService())
+	r, a := f.router, f.adaptor
 	sessions := &peerAvailabilitySessions{connected: map[peermanagement.PeerID]bool{1: true}}
 	r.setPeerSessionView(sessions)
 

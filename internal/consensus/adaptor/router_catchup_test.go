@@ -50,7 +50,8 @@ func statusChangeMessageWithParent(
 }
 
 func TestRouter_HashDivergenceAtSameSeq_RecordsWithoutAcquiring(t *testing.T) {
-	r, adaptor, sender, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, adaptor, svc := f.router, f.adaptor, f.svc
 	closed := svc.GetClosedLedger()
 	require.NotNil(t, closed)
 	ourHash := closed.Hash()
@@ -65,8 +66,8 @@ func TestRouter_HashDivergenceAtSameSeq_RecordsWithoutAcquiring(t *testing.T) {
 	msg := statusChangeMessage(t, peermanagement.PeerID(7), ourSeq, peerHash)
 	r.handleMessage(msg)
 
-	assert.Empty(t, sender.replayCalls())
-	assert.Empty(t, sender.legacyCalls())
+	assert.Empty(t, f.net.calls("RequestReplayDelta"))
+	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 	assert.False(t, r.catchupReplay.isAcquiring(peerHash))
 	r.catchupReplay.peersMu.RLock()
 	state := r.catchupReplay.peerStates[peermanagement.PeerID(7)]
@@ -84,21 +85,23 @@ func TestRouter_HashDivergenceAtSameSeq_RecordsWithoutAcquiring(t *testing.T) {
 // acquisition fires. Otherwise every status-change heartbeat would
 // trigger redundant acquisition requests.
 func TestRouter_SameHashAtSameSeq_NoAcquisition(t *testing.T) {
-	r, _, rs, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	closed := svc.GetClosedLedger()
 	require.NotNil(t, closed)
 
 	msg := statusChangeMessage(t, peermanagement.PeerID(7), closed.Sequence(), closed.Hash())
 	r.handleMessage(msg)
 
-	assert.Empty(t, rs.replayCalls(), "no replay-delta request when hashes agree")
-	assert.Empty(t, rs.legacyCalls(), "no legacy request when hashes agree")
+	assert.Empty(t, f.net.calls("RequestReplayDelta"), "no replay-delta request when hashes agree")
+	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"), "no legacy request when hashes agree")
 	assert.Equal(t, 0, r.catchupReplay.replayer.Count())
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(closed.Hash()))
 }
 
 func TestRouter_StatusWithoutLedgerHashCannotSteerCatchup(t *testing.T) {
-	r, _, sender, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	peerID := peermanagement.PeerID(7)
 	r.catchupReplay.peersMu.Lock()
 	r.catchupReplay.peerStates[peerID] = &peerLedgerState{LedgerSeq: svc.GetClosedLedgerIndex() + 1, LedgerHash: [32]byte{0xA1}}
@@ -117,8 +120,8 @@ func TestRouter_StatusWithoutLedgerHashCannotSteerCatchup(t *testing.T) {
 		Payload: encoded,
 	})
 
-	assert.Empty(t, sender.replayCalls())
-	assert.Empty(t, sender.legacyCalls())
+	assert.Empty(t, f.net.calls("RequestReplayDelta"))
+	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 	r.catchupReplay.peersMu.RLock()
 	_, tracked := r.catchupReplay.peerStates[peerID]
 	r.catchupReplay.peersMu.RUnlock()
@@ -126,12 +129,13 @@ func TestRouter_StatusWithoutLedgerHashCannotSteerCatchup(t *testing.T) {
 }
 
 func TestRouter_LostSyncClearsPeerLedgerWithoutAcquiringAdvertisedHash(t *testing.T) {
-	r, adaptor, sender, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, adaptor, svc := f.router, f.adaptor, f.svc
 	peerID := peermanagement.PeerID(7)
 	currentHash := [32]byte{0xA1}
 	r.handleMessage(statusChangeMessage(t, peerID, svc.GetClosedLedgerIndex()+1, currentHash))
-	replayBefore := len(sender.replayCalls())
-	legacyBefore := len(sender.legacyCalls())
+	replayBefore := len(f.net.calls("RequestReplayDelta"))
+	legacyBefore := len(f.net.calls("RequestLedgerBaseFromPeer"))
 
 	staleHash := [32]byte{0xB2}
 	sc := &message.StatusChange{
@@ -152,8 +156,8 @@ func TestRouter_LostSyncClearsPeerLedgerWithoutAcquiringAdvertisedHash(t *testin
 	r.catchupReplay.peersMu.RUnlock()
 	assert.False(t, tracked)
 	assert.Empty(t, adaptor.PeerReportedLedgers())
-	assert.Equal(t, replayBefore, len(sender.replayCalls()))
-	assert.Equal(t, legacyBefore, len(sender.legacyCalls()))
+	assert.Equal(t, replayBefore, len(f.net.calls("RequestReplayDelta")))
+	assert.Equal(t, legacyBefore, len(f.net.calls("RequestLedgerBaseFromPeer")))
 	_, recorded := r.catchupReplay.lookupSeqHash(sc.LedgerSeq)
 	assert.False(t, recorded)
 }
@@ -165,7 +169,8 @@ func TestRouter_LostSyncClearsPeerLedgerWithoutAcquiringAdvertisedHash(t *testin
 // which broadcasts without arming an InboundLedger, so responses
 // arrived with has_inbound=false and got dropped.
 func TestRouter_CheckBehindArmsAcquisition(t *testing.T) {
-	r, _, rs, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	closed := svc.GetClosedLedger()
 	require.NotNil(t, closed)
 
@@ -185,15 +190,16 @@ func TestRouter_CheckBehindArmsAcquisition(t *testing.T) {
 	r.catchupReplay.catchupMu.Unlock()
 	r.catchupReplay.armCatchupTowardTarget()
 
-	replayCalls := rs.replayCalls()
-	legacyCalls := rs.legacyCalls()
+	replayCalls := f.net.calls("RequestReplayDelta")
+	legacyCalls := f.net.calls("RequestLedgerBaseFromPeer")
 	totalCalls := len(replayCalls) + len(legacyCalls)
 	require.GreaterOrEqual(t, totalCalls, 1,
 		"checkBehind must arm an acquisition when peer is far ahead")
 }
 
 func TestRouter_FullNodeBehindPeerLeavesFullBeforeCatchup(t *testing.T) {
-	r, a, rs, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, a, svc := f.router, f.adaptor, f.svc
 	a.SetOperatingMode(consensus.OpModeFull)
 
 	peerSeq := svc.GetClosedLedgerIndex() + 3
@@ -205,11 +211,12 @@ func TestRouter_FullNodeBehindPeerLeavesFullBeforeCatchup(t *testing.T) {
 	r.catchupReplay.armCatchupTowardTarget()
 
 	assert.Equal(t, consensus.OpModeConnected, a.GetOperatingMode())
-	require.GreaterOrEqual(t, acquireCount(rs), 1)
+	require.GreaterOrEqual(t, acquireRequestCount(f.net), 1)
 }
 
 func TestRouter_FullNodeAcquiresPreferredPeerTwoLedgersAhead(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, a, svc := f.router, f.adaptor, f.svc
 	a.SetOperatingMode(consensus.OpModeFull)
 	peerHash := [32]byte{}
 	for i := range peerHash {
@@ -225,11 +232,12 @@ func TestRouter_FullNodeAcquiresPreferredPeerTwoLedgersAhead(t *testing.T) {
 
 	assert.Equal(t, consensus.OpModeFull, a.GetOperatingMode())
 	assert.True(t, r.catchupReplay.isAcquiring(peerHash))
-	assert.Equal(t, 1, acquireCount(sender))
+	assert.Equal(t, 1, acquireRequestCount(f.net))
 }
 
 func TestRouter_AheadPreferredPeerTargetPreventsFullPromotion(t *testing.T) {
-	r, a, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, a, svc := f.router, f.adaptor, f.svc
 	a.SetOperatingMode(consensus.OpModeTracking)
 	closed := svc.GetClosedLedger()
 	require.NotNil(t, closed)
@@ -254,7 +262,8 @@ func TestRouter_AheadPreferredPeerTargetPreventsFullPromotion(t *testing.T) {
 }
 
 func TestRouter_NonPreferredPeerTargetIsNotRearmed(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, a, svc := f.router, f.adaptor, f.svc
 	seq := svc.GetClosedLedgerIndex() + 3
 	staleHash := [32]byte{0x80}
 	preferredHash := [32]byte{0xff}
@@ -269,12 +278,13 @@ func TestRouter_NonPreferredPeerTargetIsNotRearmed(t *testing.T) {
 
 	r.catchupReplay.armCatchupTowardTarget()
 
-	assert.Zero(t, acquireCount(sender))
+	assert.Zero(t, acquireRequestCount(f.net))
 	assert.False(t, r.catchupReplay.isAcquiring(staleHash))
 }
 
 func TestRouter_CurrentPeerMajorityReplacesSameSequenceFrontier(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	seq := svc.GetClosedLedgerIndex() + 3
 	staleHash := [32]byte{0x80}
 	preferredHash := [32]byte{}
@@ -306,7 +316,8 @@ func TestRouter_CurrentPeerMajorityReplacesSameSequenceFrontier(t *testing.T) {
 }
 
 func TestRouter_CorroboratedFarPeerTipReplacesSameSequenceFrontier(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	seq := svc.GetClosedLedgerIndex() + maxForwardDeltaGap + 10
 	staleHash := [32]byte{0x80}
 	preferredHash := [32]byte{0xff}
@@ -325,7 +336,8 @@ func TestRouter_CorroboratedFarPeerTipReplacesSameSequenceFrontier(t *testing.T)
 }
 
 func TestRouter_PeerTargetCannotReplaceTrustedFrontier(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	trustedSeq := svc.GetClosedLedgerIndex() + 3
 	trustedHash := [32]byte{0xc1}
 	r.catchupReplay.recordValidationCatchupTarget(trustedSeq, trustedHash, 7, catchupSourceValidation)
@@ -338,7 +350,8 @@ func TestRouter_PeerTargetCannotReplaceTrustedFrontier(t *testing.T) {
 }
 
 func TestRouter_FullNodeDoesNotAcquireNonPreferredPeerTip(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, a, svc := f.router, f.adaptor, f.svc
 	a.SetOperatingMode(consensus.OpModeFull)
 	closed := svc.GetClosedLedger()
 	require.NotNil(t, closed)
@@ -361,19 +374,20 @@ func TestRouter_FullNodeDoesNotAcquireNonPreferredPeerTip(t *testing.T) {
 	))
 
 	assert.Equal(t, consensus.OpModeFull, a.GetOperatingMode())
-	assert.Zero(t, acquireCount(sender))
+	assert.Zero(t, acquireRequestCount(f.net))
 	assert.False(t, r.catchupReplay.isAcquiring(peerHash))
 }
 
 func TestRouter_TrustedValidationReplacesStatusSequenceTarget(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, a, svc := f.router, f.adaptor, f.svc
 	closed := svc.GetClosedLedger()
 	require.NotNil(t, closed)
 	fakeSeq := closed.Sequence() + 100
 
 	r.handleMessage(statusChangeMessage(t, peermanagement.PeerID(7), fakeSeq, closed.Hash()))
 	assert.Equal(t, catchupTarget{}, r.catchupReplay.catchup)
-	assert.Zero(t, acquireCount(sender))
+	assert.Zero(t, acquireRequestCount(f.net))
 
 	peerHash := [32]byte{}
 	for i := range peerHash {
@@ -402,7 +416,8 @@ func TestRouter_TrustedValidationReplacesStatusSequenceTarget(t *testing.T) {
 }
 
 func TestRouter_TrustedCatchupTargetDoesNotRegress(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	closed := svc.GetClosedLedgerIndex()
 	aheadHash := [32]byte{0xD1}
 	laggingHash := [32]byte{0xD2}
@@ -430,7 +445,8 @@ func TestRouter_TrustedCatchupTargetDoesNotRegress(t *testing.T) {
 }
 
 func TestRouter_QuorumUpgradePreservesTrustedTargetPeer(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	seq := svc.GetClosedLedgerIndex() + 3
 	hash := [32]byte{0xD3}
 	r.catchupReplay.recordValidationCatchupTarget(seq, hash, 7, catchupSourceValidation)
@@ -453,6 +469,10 @@ func acquireCount(rs *recordingSender) int {
 	return len(rs.replayCalls()) + len(rs.legacyCalls())
 }
 
+func acquireRequestCount(n *fakeNetwork) int {
+	return len(n.calls("RequestReplayDelta", "RequestLedgerBaseFromPeer"))
+}
+
 // Issue #724: maybeAcquireFromValidation mirrors rippled checkAccept(hash,
 // seq), invoked on every trusted current validation (RCLValidations.cpp:208 →
 // LedgerMaster.cpp:904-919). The tests below pin each gate of that acquire.
@@ -461,7 +481,8 @@ func acquireCount(rs *recordingSender) int {
 // acquisition for that (seq, hash) — the edge that breaks the wrongLedger
 // chase loop when the node is below quorum.
 func TestRouter_TrustedValidation_FutureUnknownLedger_Acquires(t *testing.T) {
-	r, a, rs, _ := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, a := f.router, f.adaptor
 	trusted, err := a.GetValidatorKey()
 	require.NoError(t, err)
 
@@ -474,16 +495,17 @@ func TestRouter_TrustedValidation_FutureUnknownLedger_Acquires(t *testing.T) {
 
 	r.catchupReplay.maybeAcquireFromValidation(v, 7)
 
-	require.Equal(t, 1, acquireCount(rs), "trusted validation for an unknown future ledger must arm one acquisition")
-	calls := rs.legacyCalls()
+	require.Equal(t, 1, acquireRequestCount(f.net), "trusted validation for an unknown future ledger must arm one acquisition")
+	calls := f.net.calls("RequestLedgerBaseFromPeer")
 	require.Len(t, calls, 1, "no local parent → legacy GET_LEDGER path")
 	assert.Equal(t, hash, calls[0].hash)
 	assert.Equal(t, uint32(99999), calls[0].seq)
-	assert.Equal(t, uint64(7), calls[0].peerID, "the validating peer is used as the acquisition hint")
+	assert.Equal(t, uint64(7), calls[0].peer, "the validating peer is used as the acquisition hint")
 }
 
 func TestRouter_TrustedValidation_SameSequenceUnknownLedger_Acquires(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, a, svc := f.router, f.adaptor, f.svc
 	trusted, err := a.GetValidatorKey()
 	require.NoError(t, err)
 	closed := svc.GetClosedLedger()
@@ -494,18 +516,19 @@ func TestRouter_TrustedValidation_SameSequenceUnknownLedger_Acquires(t *testing.
 	hash := consensus.LedgerID{0xCA, 0x13}
 
 	r.handleMessage(statusChangeMessage(t, peermanagement.PeerID(7), closed.Sequence(), [32]byte{0xBA, 0xD0}))
-	assert.Zero(t, acquireCount(sender))
+	assert.Zero(t, acquireRequestCount(f.net))
 
 	r.catchupReplay.maybeAcquireFromValidation(&consensus.Validation{
 		NodeID: trusted, LedgerSeq: closed.Sequence(), LedgerID: hash,
 	}, 7)
 
-	assert.Equal(t, 1, acquireCount(sender))
+	assert.Equal(t, 1, acquireRequestCount(f.net))
 	assert.True(t, r.catchupReplay.isAcquiring([32]byte(hash)))
 }
 
 func TestRouter_FullyValidatedHashCancelsOnlyConsensusSiblings(t *testing.T) {
-	r, a, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, a, svc := f.router, f.adaptor, f.svc
 	closed := svc.GetClosedLedger()
 	require.NotNil(t, closed)
 	seq := closed.Sequence() + 1
@@ -558,7 +581,8 @@ func TestRouter_FullyValidatedHashCancelsOnlyConsensusSiblings(t *testing.T) {
 }
 
 func TestRouter_TrustedTargetSupersedesOneObsoleteFullStateAcquisition(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, a, svc := f.router, f.adaptor, f.svc
 	closed := svc.GetClosedLedgerIndex()
 	firstHash := [32]byte{0x81}
 	secondHash := [32]byte{0x82}
@@ -575,11 +599,12 @@ func TestRouter_TrustedTargetSupersedesOneObsoleteFullStateAcquisition(t *testin
 	assert.Same(t, second, r.catchupReplay.fetchTracker.Find(secondHash))
 	assert.NotNil(t, r.catchupReplay.fetchTracker.Find(targetHash))
 	assert.Equal(t, maxConcurrentSpeculativeCatchup, r.catchupReplay.protectedCatchupInFlight())
-	assert.NotEmpty(t, sender.legacyCalls())
+	assert.NotEmpty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 }
 
 func TestRouter_RecentProgressProtectsNearbyFullStateAcquisition(t *testing.T) {
-	r, a, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, a, svc := f.router, f.adaptor, f.svc
 	closed := svc.GetClosedLedgerIndex()
 	firstHash := [32]byte{0x81}
 	secondHash := [32]byte{0x82}
@@ -597,7 +622,8 @@ func TestRouter_RecentProgressProtectsNearbyFullStateAcquisition(t *testing.T) {
 }
 
 func TestRouter_StalledNearbyFullStateAcquisitionIsSuperseded(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, a, svc := f.router, f.adaptor, f.svc
 	closed := svc.GetClosedLedgerIndex()
 	firstHash := [32]byte{0x81}
 	secondHash := [32]byte{0x82}
@@ -620,14 +646,15 @@ func TestRouter_StalledNearbyFullStateAcquisitionIsSuperseded(t *testing.T) {
 
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(firstHash))
 	assert.Same(t, second, r.catchupReplay.fetchTracker.Find(secondHash))
-	requests := sender.headerRequests()
+	requests := f.net.calls("RequestLedgerHeaderFromPeer")
 	require.NotEmpty(t, requests)
 	assert.Equal(t, targetHash, requests[len(requests)-1].hash)
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(targetHash), "trusted target ancestry starts as a header walk")
 }
 
 func TestRouter_ExactRecoveryAcquisitionsAreNeverSuperseded(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	closed := svc.GetClosedLedgerIndex()
 	targetHash := [32]byte{0x81}
 	stepHash := [32]byte{0x82}
@@ -644,7 +671,8 @@ func TestRouter_ExactRecoveryAcquisitionsAreNeverSuperseded(t *testing.T) {
 }
 
 func TestRouter_TrustedValidationAheadLeavesFullBeforeAcquire(t *testing.T) {
-	r, a, rs, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, a, svc := f.router, f.adaptor, f.svc
 	a.SetOperatingMode(consensus.OpModeFull)
 	trusted, err := a.GetValidatorKey()
 	require.NoError(t, err)
@@ -657,11 +685,12 @@ func TestRouter_TrustedValidationAheadLeavesFullBeforeAcquire(t *testing.T) {
 	r.catchupReplay.maybeAcquireFromValidation(v, 7)
 
 	assert.Equal(t, consensus.OpModeConnected, a.GetOperatingMode())
-	require.GreaterOrEqual(t, acquireCount(rs), 1)
+	require.GreaterOrEqual(t, acquireRequestCount(f.net), 1)
 }
 
 func TestRouter_OpenRoundAcquiresTargetLedger(t *testing.T) {
-	r, a, rs, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, a, svc := f.router, f.adaptor, f.svc
 	a.SetOperatingMode(consensus.OpModeFull)
 	trusted, err := a.GetValidatorKey()
 	require.NoError(t, err)
@@ -675,20 +704,20 @@ func TestRouter_OpenRoundAcquiresTargetLedger(t *testing.T) {
 	r.catchupReplay.armConsensusCatchup()
 
 	assert.Equal(t, consensus.OpModeFull, a.GetOperatingMode())
-	require.GreaterOrEqual(t, acquireCount(rs), 1)
+	require.GreaterOrEqual(t, acquireRequestCount(f.net), 1)
 	assert.Equal(t, 1, r.catchupReplay.catchupInFlight())
 	assert.Equal(t, closed, svc.GetClosedLedgerIndex())
 }
 
 func TestRouter_ActiveBuildDoesNotAcquireItsTargetLedger(t *testing.T) {
-	r, a, rs, svc := makeRouter(t)
+	engine := &mockEngine{}
+	f := newRouterFixture(t, withEngine(engine), withReplaySupport())
+	r, a, svc := f.router, f.adaptor, f.svc
 	a.SetOperatingMode(consensus.OpModeFull)
 	trusted, err := a.GetValidatorKey()
 	require.NoError(t, err)
 	closed := svc.GetClosedLedgerIndex()
-	engine := &mockEngine{buildingSeq: closed + 1}
-	r.engine = engine
-	r.catchupReplay.engine = r.engine
+	engine.buildingSeq = closed + 1
 	hash := consensus.LedgerID{0xCA, 0x12}
 	r.catchupReplay.peerStates[7] = &peerLedgerState{
 		LedgerSeq:  closed + 1,
@@ -701,7 +730,7 @@ func TestRouter_ActiveBuildDoesNotAcquireItsTargetLedger(t *testing.T) {
 	r.catchupReplay.armValidatedLedgerAcquisition(closed+1, [32]byte(hash))
 	r.catchupReplay.armConsensusCatchup()
 
-	assert.Zero(t, acquireCount(rs))
+	assert.Zero(t, acquireRequestCount(f.net))
 	assert.Zero(t, r.catchupReplay.catchupInFlight())
 	assert.Equal(t, closed, svc.GetClosedLedgerIndex())
 
@@ -718,20 +747,20 @@ func TestRouter_ActiveBuildDoesNotAcquireItsTargetLedger(t *testing.T) {
 	require.NotNil(t, built)
 	engine.buildingSeq = 0
 	r.catchupReplay.onLedgerBuilt(built.Sequence(), built.Hash())
-	require.Len(t, rs.headerRequests(), 1,
+	require.Len(t, f.net.calls("RequestLedgerHeaderFromPeer"), 1,
 		"rearming a trusted target after an active build starts header discovery")
-	assert.Equal(t, [32]byte(hash), rs.headerRequests()[0].hash)
+	assert.Equal(t, [32]byte(hash), f.net.calls("RequestLedgerHeaderFromPeer")[0].hash)
 }
 
 func TestRouter_LedgerBuiltRearmsQuorumTargetWithoutPeerStatus(t *testing.T) {
-	r, a, rs, svc := makeRouter(t)
+	engine := &mockEngine{}
+	f := newRouterFixture(t, withEngine(engine), withReplaySupport())
+	r, a, svc := f.router, f.adaptor, f.svc
 	a.SetOperatingMode(consensus.OpModeFull)
 	trusted, err := a.GetValidatorKey()
 	require.NoError(t, err)
 	closed := svc.GetClosedLedgerIndex()
-	engine := &mockEngine{buildingSeq: closed + 1}
-	r.engine = engine
-	r.catchupReplay.engine = r.engine
+	engine.buildingSeq = closed + 1
 	hash := consensus.LedgerID{0xCA, 0x13}
 
 	r.catchupReplay.onLedgerFullyValidated(closed+1, [32]byte(hash))
@@ -746,7 +775,7 @@ func TestRouter_LedgerBuiltRearmsQuorumTargetWithoutPeerStatus(t *testing.T) {
 		source: catchupSourceQuorum,
 	}, r.catchupReplay.catchup)
 	assert.Empty(t, r.catchupReplay.peerStates)
-	assert.Zero(t, acquireCount(rs))
+	assert.Zero(t, acquireRequestCount(f.net))
 
 	_, err = svc.AcceptConsensusResult(
 		context.Background(),
@@ -762,14 +791,15 @@ func TestRouter_LedgerBuiltRearmsQuorumTargetWithoutPeerStatus(t *testing.T) {
 	engine.buildingSeq = 0
 	r.catchupReplay.onLedgerBuilt(built.Sequence(), built.Hash())
 
-	require.Len(t, rs.headerRequests(), 1,
+	require.Len(t, f.net.calls("RequestLedgerHeaderFromPeer"), 1,
 		"rearming a trusted target with unknown ancestry starts header discovery")
-	assert.Equal(t, [32]byte(hash), rs.headerRequests()[0].hash)
+	assert.Equal(t, [32]byte(hash), f.net.calls("RequestLedgerHeaderFromPeer")[0].hash)
 }
 
 // An UNTRUSTED validator must not steer acquisition (RCLValidations.cpp:194).
 func TestRouter_UntrustedValidation_NoAcquire(t *testing.T) {
-	r, _, rs, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	var untrusted consensus.NodeID
 	untrusted[0] = 0xFF // not in the trusted set
 	v := &consensus.Validation{
@@ -778,12 +808,13 @@ func TestRouter_UntrustedValidation_NoAcquire(t *testing.T) {
 		LedgerID:  consensus.LedgerID{0x11},
 	}
 	r.catchupReplay.maybeAcquireFromValidation(v, 7)
-	assert.Zero(t, acquireCount(rs), "untrusted validator must not trigger acquisition")
+	assert.Zero(t, acquireRequestCount(f.net), "untrusted validator must not trigger acquisition")
 }
 
 // seq at or below our validated tip must not acquire (LedgerMaster.cpp:883 gate).
 func TestRouter_ValidationAtOrBelowValidated_NoAcquire(t *testing.T) {
-	r, a, rs, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, a, svc := f.router, f.adaptor, f.svc
 	trusted, _ := a.GetValidatorKey()
 	v := &consensus.Validation{
 		NodeID:    trusted,
@@ -791,12 +822,13 @@ func TestRouter_ValidationAtOrBelowValidated_NoAcquire(t *testing.T) {
 		LedgerID:  consensus.LedgerID{0x22},
 	}
 	r.catchupReplay.maybeAcquireFromValidation(v, 7)
-	assert.Zero(t, acquireCount(rs), "seq <= validated tip must not acquire")
+	assert.Zero(t, acquireRequestCount(f.net), "seq <= validated tip must not acquire")
 }
 
 // A ledger we already hold (built or adopted) must not be re-acquired.
 func TestRouter_ValidationForHeldLedger_NoAcquire(t *testing.T) {
-	r, a, rs, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, a, svc := f.router, f.adaptor, f.svc
 	trusted, _ := a.GetValidatorKey()
 	closed := svc.GetClosedLedger()
 	require.NotNil(t, closed)
@@ -806,12 +838,13 @@ func TestRouter_ValidationForHeldLedger_NoAcquire(t *testing.T) {
 		LedgerID:  consensus.LedgerID(closed.Hash()), // already in history
 	}
 	r.catchupReplay.maybeAcquireFromValidation(v, 7)
-	assert.Zero(t, acquireCount(rs), "a ledger already in history must not be re-acquired")
+	assert.Zero(t, acquireRequestCount(f.net), "a ledger already in history must not be re-acquired")
 }
 
 // Repeated trusted validations for the same unknown hash share one acquisition.
 func TestRouter_RepeatedTrustedValidations_SingleAcquire(t *testing.T) {
-	r, a, rs, _ := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, a := f.router, f.adaptor
 	trusted, _ := a.GetValidatorKey()
 	v := &consensus.Validation{
 		NodeID:    trusted,
@@ -821,5 +854,5 @@ func TestRouter_RepeatedTrustedValidations_SingleAcquire(t *testing.T) {
 	r.catchupReplay.maybeAcquireFromValidation(v, 7)
 	r.catchupReplay.maybeAcquireFromValidation(v, 8)
 	assert.Equal(t, 1, r.catchupReplay.catchupInFlight())
-	assert.Equal(t, 2, acquireCount(rs), "the replacement peer joins the existing acquisition")
+	assert.Equal(t, 2, acquireRequestCount(f.net), "the replacement peer joins the existing acquisition")
 }

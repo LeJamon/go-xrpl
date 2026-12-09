@@ -88,10 +88,11 @@ func TestHashOnlyConsensusAcquisitionUsesPeerWithoutAdmittedStatus(t *testing.T)
 		{name: "status awaiting corroboration", receiveStatus: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, _, sender, svc := makeRouter(t)
+			f := newRouterFixture(t, withReplaySupport())
+			r, svc := f.router, f.svc
 			c := r.catchupReplay
 			r.setPeerSessionView(&testPeerSessions{connected: map[peermanagement.PeerID]bool{7: true}})
-			sender.acquisitionPeers = []uint64{7}
+			ledgerPeerPool(f.net, []uint64{7})
 			r.handlePeerConnect(7)
 			hash := [32]byte{0xa4}
 			if tc.receiveStatus {
@@ -109,7 +110,7 @@ func TestHashOnlyConsensusAcquisitionUsesPeerWithoutAdmittedStatus(t *testing.T)
 			assert.Equal(t, hash, c.consensusRecovery.targetHash)
 			assert.Equal(t, hash, c.consensusRecovery.stepHash)
 			assert.False(t, c.standardReplay.isActive())
-			assert.Equal(t, []legacyBaseCall{{peerID: 7, hash: hash}}, sender.legacyCalls())
+			assert.Equal(t, []netCall{{method: "RequestLedgerBaseFromPeer", peer: 7, hash: hash}}, f.net.calls("RequestLedgerBaseFromPeer"))
 		})
 	}
 }
@@ -140,7 +141,8 @@ func TestPendingFrozenPivotJoinsExistingAcquisitionWithoutPeers(t *testing.T) {
 }
 
 func TestPendingFrozenPivotUsesCompleteLocalLedgerWithoutPeers(t *testing.T) {
-	r, _, sender, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	c := r.catchupReplay
 	r.setPeerSessionView(&testPeerSessions{connected: make(map[peermanagement.PeerID]bool)})
 	_, candidate, hash, seq := buildSuccessorAgainstParent(t, svc.GetClosedLedger())
@@ -156,6 +158,6 @@ func TestPendingFrozenPivotUsesCompleteLocalLedgerWithoutPeers(t *testing.T) {
 	assert.Empty(t, c.pendingFrozenPivot)
 	assert.Empty(t, c.fetchTracker.Active())
 	assert.Equal(t, generation, c.standardReplay.generation)
-	assert.Empty(t, sender.legacyCalls())
-	assert.Empty(t, sender.replayCalls())
+	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
+	assert.Empty(t, f.net.calls("RequestReplayDelta"))
 }

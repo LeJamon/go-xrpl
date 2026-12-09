@@ -25,9 +25,9 @@ func (t *countingValidationTracker) RecheckFullyValidated(
 }
 
 func TestFullyValidatedHeldLedgerDoesNotReenterEngineLock(t *testing.T) {
-	a := newTestAdaptor(t)
 	engine := &mockEngine{switchResult: consensus.LedgerSwitchAccepted}
-	r := newTestRouter(engine, a, nil)
+	f := newRouterFixture(t, withEngine(engine))
+	r, a := f.router, f.adaptor
 
 	completed := completedCatchUpAcquisitionWithHeader(t, header.LedgerHeader{
 		LedgerIndex: a.ledgerService.GetClosedLedgerIndex() + 5,
@@ -79,9 +79,9 @@ func TestFullyValidatedHeldLedgerDoesNotReenterEngineLock(t *testing.T) {
 }
 
 func TestFastSyncFinalityMoreThan256TargetsUseLiveEvidence(t *testing.T) {
-	a := newTestAdaptor(t)
 	engine := &mockEngine{switchResult: consensus.LedgerSwitchAccepted}
-	r := newTestRouter(engine, a, nil)
+	f := newRouterFixture(t, withEngine(engine))
+	r, a := f.router, f.adaptor
 	engine.switchHook = func(id consensus.LedgerID) {
 		selected, err := a.GetLedger(id)
 		require.NoError(t, err)
@@ -154,9 +154,9 @@ func TestFastSyncFinalityMoreThan256TargetsUseLiveEvidence(t *testing.T) {
 }
 
 func TestFastSyncCompletionPromotesValidatedLedgerWhenWorkingSwitchIsRejected(t *testing.T) {
-	a := newTestAdaptor(t)
 	engine := &mockEngine{switchResult: consensus.LedgerSwitchRejected}
-	r := newTestRouter(engine, a, nil)
+	f := newRouterFixture(t, withEngine(engine))
+	r, a := f.router, f.adaptor
 	tracker := &countingValidationTracker{
 		ValidationTracker: rcl.NewValidationTracker(2),
 		rechecks:          make(map[consensus.LedgerID]int),
@@ -216,9 +216,9 @@ func TestFastSyncCompletionRecheckUsesCurrentTrustAndExpiry(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			a := newTestAdaptor(t)
 			engine := &mockEngine{switchResult: consensus.LedgerSwitchAccepted}
-			r := newTestRouter(engine, a, nil)
+			f := newRouterFixture(t, withEngine(engine))
+			r, a := f.router, f.adaptor
 			engine.switchHook = func(id consensus.LedgerID) {
 				selected, err := a.GetLedger(id)
 				require.NoError(t, err)
