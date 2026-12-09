@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
 const repositoryRoot = "../../.."
@@ -125,12 +127,9 @@ var pinnedIdentityAllowed = allowList{
 // must exempt at least one line or file name.
 var pinnedTagAllowed = allowList{
 	"scripts/peer-interop/Dockerfile": "package URL, checked by TestOracleDockerfileMatchesPin",
-	".github/workflows/ci.yml":        "job names and release branch triggers only (see workflowTagLine)",
 	"internal/tx/vault/testdata/":     "recorded vault fixture and its recorder",
 	"scripts/oracle/recorded/":        "archived recorder sources",
 }
-
-var workflowTagLine = regexp.MustCompile(`^\s*(name|branches):`)
 
 // allowList maps a tracked path, or a directory prefix ending in "/", to the
 // reason it is exempt.
@@ -231,7 +230,20 @@ func TestReleaseTagIsNotHardCoded(t *testing.T) {
 		}
 	}
 
-	code := []string{":/*.go", ":/*.sh", ":/*.py", ":/*.yml", ":/*.yaml", ":/justfile", ":/*Dockerfile"}
+	const ciWorkflow = ".github/workflows/ci.yml"
+	workflow, err := os.ReadFile(filepath.Join(repositoryRoot, ciWorkflow))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exempt, violations := workflowReleaseTags(t, workflow, release)
+	if !exempt {
+		t.Errorf("%s job name and branch trigger exemption is unused", ciWorkflow)
+	}
+	for _, line := range violations {
+		t.Errorf("%s:%d: only job names and branch triggers may name the release; load %s with ./.github/actions/oracle-pin", ciWorkflow, line, PinPath)
+	}
+
+	code := []string{":/*.go", ":/*.sh", ":/*.py", ":/*.yml", ":/*.yaml", ":/justfile", ":/*Dockerfile", ":(top,exclude)" + ciWorkflow}
 	goTokens := make(map[string]map[string]bool)
 	for _, hit := range gitGrep(t, release.spellings, code...) {
 		path, rest, _ := strings.Cut(hit, ":")
@@ -247,13 +259,68 @@ func TestReleaseTagIsNotHardCoded(t *testing.T) {
 				continue
 			}
 		}
-		if strings.HasPrefix(path, ".github/workflows/") && !workflowTagLine.MatchString(text) {
-			t.Errorf("%s\n\tonly job names and branch triggers may name the release; load %s with ./.github/actions/oracle-pin", hit, PinPath)
-			continue
-		}
 		violation(path, hit)
 	}
 	pinnedTagAllowed.reportUnused(t, "pinnedTagAllowed", used)
+}
+
+func workflowReleaseTags(t *testing.T, data []byte, release releaseMatcher) (bool, []int) {
+	t.Helper()
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var exempt bool
+	var violations []int
+	var visit func(*yaml.Node, []string)
+	visit = func(node *yaml.Node, path []string) {
+		switch node.Kind {
+		case yaml.MappingNode:
+			for i := 0; i < len(node.Content); i += 2 {
+				key, value := node.Content[i], node.Content[i+1]
+				visit(key, nil)
+				visit(value, append(path, key.Value))
+			}
+		case yaml.DocumentNode, yaml.SequenceNode:
+			for _, child := range node.Content {
+				visit(child, path)
+			}
+		case yaml.ScalarNode:
+			if release.matches(node.Value) {
+				if len(path) == 3 && ((path[0] == "jobs" && path[2] == "name") || (path[0] == "on" && path[2] == "branches")) {
+					exempt = true
+				} else {
+					violations = append(violations, node.Line)
+				}
+			}
+		}
+	}
+	visit(&doc, nil)
+	return exempt, violations
+}
+
+func TestWorkflowReleaseTags(t *testing.T) {
+	release := newReleaseMatcher([]string{"9.8.7", "9.8.6"}, nil, true)
+	for _, tc := range []struct {
+		name       string
+		workflow   string
+		exempt     bool
+		violations int
+	}{
+		{"job name", "jobs: {build: {name: Build V987}}", true, 0},
+		{"branch list", "on:\n  push:\n    branches:\n      - v9_8_6", true, 0},
+		{"artifact name", "jobs: {build: {steps: [{with: {name: coverage-9.8.6}}]}}", false, 1},
+		{"same line", "jobs: {build: {name: Build V987, steps: [{with: {name: coverage-V986}}]}}", true, 1},
+		{"step name", "jobs: {build: {steps: [{name: Build V987}]}}", false, 1},
+		{"other branches", "on: {workflow_dispatch: {inputs: {branches: {default: v9_8_6}}}}", false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exempt, violations := workflowReleaseTags(t, []byte(tc.workflow), release)
+			if exempt != tc.exempt || len(violations) != tc.violations {
+				t.Errorf("got exempt=%t and violations on lines %v, want exempt=%t and %d violations", exempt, violations, tc.exempt, tc.violations)
+			}
+		})
+	}
 }
 
 func TestReleaseMatcher(t *testing.T) {

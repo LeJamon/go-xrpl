@@ -200,17 +200,21 @@ directory to the strict manifest generator. The amendment profile matrix
 (`pinnedProfile` in `internal/testing/conformance/pinned_corpus.go`) is
 release-specific: revise it if the release's gating amendments differ.
 
-Smaller recorded fixtures assert the pinned commit and must be re-recorded
-against the new release. Each directory documents or carries its recorder:
-`ORACLE_FINAL_OUTCOMES`, `internal/testing/batch/testdata/wrapper-oracle/`,
-`internal/tx/payment/testdata/`, `internal/tx/vault/testdata/send_assets_oracle/`.
-For `internal/ledger/service/testdata/unl_modify_vote.json`, start a standalone
+The Batch wrapper, checked-payment-addition, vault send-assets and Negative UNL
+fixtures each have a test that asserts the commit used for the recording.
+Keep that provenance across pin bumps. When re-recording a fixture, update its
+expected commit alongside the new recording. The Batch, payment and vault
+recorders live in `internal/testing/batch/testdata/wrapper-oracle/`,
+`internal/tx/payment/testdata/` and `internal/tx/vault/testdata/send_assets_oracle/`.
+To re-record `internal/ledger/service/testdata/unl_modify_vote.json`, start a standalone
 validator with a trusted offline validator and enable `NegativeUNL` and
 `fixPreviousTxnID` in the ledger. Close ledgers until a flag ledger contains the
 disable vote. Capture both headers, the parent state and the child's Negative UNL
 entry with binary `ledger_data`, and the vote and metadata with binary `ledger`.
-`internal/testing/enginefuzz` freezes a named amendment profile and its
-fingerprint; rename and re-fingerprint it for the new release.
+
+Existing enginefuzz corpus inputs select frozen amendment profiles. Preserve
+their names, feature sets and fingerprints across oracle upgrades so the same
+inputs continue to exercise the same rules.
 
 Refresh the checked-in coverage inventory and its count table in `docs/engine-coverage.md`.
 
