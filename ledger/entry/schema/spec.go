@@ -12,7 +12,8 @@
 //     codec/binarycodec/definitions/definitions.json.
 //  2. Register the type in protocol/ledger_entry_type.go (constant and
 //     registry row).
-//  3. Add the Entry to Specs and its rippled format to formats.go.
+//  3. Add the Entry to Specs with its fields in ledger_entries.macro order,
+//     plus Flags.
 //  4. Run go generate ./ledger/entry/... to emit the typed model, the
 //     entry.Type constant and the entry.New dispatch.
 //  5. Add the keylet constructor and list it in keylet/coverage_test.go.
@@ -107,8 +108,8 @@ type Entry struct {
 	// decode; fresh writers continue through the strict amount encoder.
 	AllowBadCurrencyDecode bool
 
-	// Fields lists every field carried by this entry type, in any order.
-	// The generator orders them by ordinal in the emitted Decode switch.
+	// Fields lists every field carried by this entry type. The macro's fields
+	// must keep ledger_entries.macro order, which Formats reports.
 	Fields []Field
 }
 
@@ -148,32 +149,32 @@ var Specs = []Entry{
 		Name: "AccountRoot",
 		Fields: []Field{
 			{Name: "Account", Style: StyleRequired},
-			{Name: "Balance", Style: StyleRequired},
 			{Name: "Sequence", Style: StyleRequired},
+			{Name: "Balance", Style: StyleRequired},
 			{Name: "OwnerCount", Style: StyleRequired},
-			{Name: "SponsoredOwnerCount", Style: StyleDefault},
-			{Name: "SponsoringOwnerCount", Style: StyleDefault},
-			{Name: "SponsoringAccountCount", Style: StyleDefault},
-			{Name: "Flags", Style: StyleRequired},
+			{Name: "PreviousTxnID", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
+			{Name: "PreviousTxnLgrSeq", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
+			{Name: "AccountTxnID", Style: StyleOptional},
 			{Name: "RegularKey", Style: StyleOptional},
-			{Name: "Domain", Style: StyleOptional},
 			{Name: "EmailHash", Style: StyleOptional},
+			{Name: "WalletLocator", Style: StyleOptional},
+			{Name: "WalletSize", Style: StyleOptional},
 			{Name: "MessageKey", Style: StyleOptional},
 			{Name: "TransferRate", Style: StyleOptional},
+			{Name: "Domain", Style: StyleOptional},
 			{Name: "TickSize", Style: StyleOptional},
+			{Name: "TicketCount", Style: StyleOptional},
 			{Name: "NFTokenMinter", Style: StyleOptional},
 			{Name: "MintedNFTokens", Style: StyleDefault},
 			{Name: "BurnedNFTokens", Style: StyleDefault},
 			{Name: "FirstNFTokenSequence", Style: StyleOptional},
-			{Name: "AccountTxnID", Style: StyleOptional},
-			{Name: "WalletLocator", Style: StyleOptional},
-			{Name: "TicketCount", Style: StyleOptional},
+			{Name: "SponsoredOwnerCount", Style: StyleDefault},
+			{Name: "SponsoringOwnerCount", Style: StyleDefault},
+			{Name: "SponsoringAccountCount", Style: StyleDefault},
 			{Name: "AMMID", Style: StyleOptional},
 			{Name: "VaultID", Style: StyleOptional},
 			{Name: "LoanBrokerID", Style: StyleOptional},
-			{Name: "WalletSize", Style: StyleOptional},
-			{Name: "PreviousTxnID", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
-			{Name: "PreviousTxnLgrSeq", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
+			{Name: "Flags", Style: StyleRequired},
 		},
 	},
 	{
@@ -186,22 +187,17 @@ var Specs = []Entry{
 			{Name: "BookDirectory", Style: StyleRequired},
 			{Name: "BookNode", Style: StyleRequired},
 			{Name: "OwnerNode", Style: StyleRequired},
-			{Name: "Expiration", Style: StyleOptional},
-			{Name: "Flags", Style: StyleRequired},
-			{Name: "DomainID", Style: StyleOptional},
-			{Name: "AdditionalBooks", Style: StyleOptional},
 			{Name: "PreviousTxnID", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
 			{Name: "PreviousTxnLgrSeq", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
+			{Name: "Expiration", Style: StyleOptional},
+			{Name: "DomainID", Style: StyleOptional},
+			{Name: "AdditionalBooks", Style: StyleOptional},
+			{Name: "Flags", Style: StyleRequired},
 		},
 	},
 	{
 		Name: "DirectoryNode",
 		Fields: []Field{
-			{Name: "Flags", Style: StyleRequired},
-			{Name: "RootIndex", Meta: MetaAlways, Style: StyleRequired},
-			{Name: "Indexes", Meta: MetaNever, Style: StyleRequired},
-			{Name: "IndexNext", Style: StyleOptional},
-			{Name: "IndexPrevious", Style: StyleOptional},
 			{Name: "Owner", Style: StyleOptional},
 			{Name: "TakerPaysCurrency", Style: StyleOptional},
 			{Name: "TakerPaysIssuer", Style: StyleOptional},
@@ -210,30 +206,35 @@ var Specs = []Entry{
 			{Name: "TakerGetsIssuer", Style: StyleOptional},
 			{Name: "TakerGetsMPT", Style: StyleOptional},
 			{Name: "ExchangeRate", Style: StyleOptional},
+			{Name: "Indexes", Meta: MetaNever, Style: StyleRequired},
+			{Name: "RootIndex", Meta: MetaAlways, Style: StyleRequired},
+			{Name: "IndexNext", Style: StyleOptional},
+			{Name: "IndexPrevious", Style: StyleOptional},
 			{Name: "NFTokenID", Style: StyleOptional},
-			{Name: "DomainID", Style: StyleOptional},
 			{Name: "PreviousTxnID", Meta: MetaDeleteFinal, Style: StyleOptional},
 			{Name: "PreviousTxnLgrSeq", Meta: MetaDeleteFinal, Style: StyleOptional},
+			{Name: "DomainID", Style: StyleOptional},
+			{Name: "Flags", Style: StyleRequired},
 		},
 	},
 	{
 		Name:                   "RippleState",
 		AllowBadCurrencyDecode: true,
 		Fields: []Field{
-			{Name: "Flags", Style: StyleRequired},
 			{Name: "Balance", Style: StyleRequired},
 			{Name: "LowLimit", Style: StyleRequired},
 			{Name: "HighLimit", Style: StyleRequired},
+			{Name: "PreviousTxnID", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
+			{Name: "PreviousTxnLgrSeq", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
 			{Name: "LowNode", Style: StyleOptional},
-			{Name: "HighNode", Style: StyleOptional},
 			{Name: "LowQualityIn", Style: StyleOptional},
 			{Name: "LowQualityOut", Style: StyleOptional},
+			{Name: "HighNode", Style: StyleOptional},
 			{Name: "HighQualityIn", Style: StyleOptional},
 			{Name: "HighQualityOut", Style: StyleOptional},
 			{Name: "HighSponsor", Style: StyleOptional},
 			{Name: "LowSponsor", Style: StyleOptional},
-			{Name: "PreviousTxnID", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
-			{Name: "PreviousTxnLgrSeq", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
+			{Name: "Flags", Style: StyleRequired},
 		},
 	},
 	// Cold-path entry types. Field lists come from rippled's
@@ -392,10 +393,10 @@ var Specs = []Entry{
 			{Name: "Account", Style: StyleRequired},
 			{Name: "Authorize", Style: StyleOptional},
 			{Name: "OwnerNode", Style: StyleRequired},
-			{Name: "AuthorizeCredentials", Style: StyleOptional},
-			{Name: "Flags", Style: StyleRequired},
 			{Name: "PreviousTxnID", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
 			{Name: "PreviousTxnLgrSeq", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
+			{Name: "AuthorizeCredentials", Style: StyleOptional},
+			{Name: "Flags", Style: StyleRequired},
 		},
 	},
 	{
@@ -467,12 +468,12 @@ var Specs = []Entry{
 			{Name: "SourceTag", Style: StyleOptional},
 			{Name: "DestinationTag", Style: StyleOptional},
 			{Name: "OwnerNode", Style: StyleRequired},
+			{Name: "PreviousTxnID", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
+			{Name: "PreviousTxnLgrSeq", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
 			{Name: "DestinationNode", Style: StyleOptional},
 			{Name: "TransferRate", Style: StyleOptional},
 			{Name: "IssuerNode", Style: StyleOptional},
 			{Name: "Flags", Style: StyleRequired},
-			{Name: "PreviousTxnID", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
-			{Name: "PreviousTxnLgrSeq", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
 		},
 	},
 	{
@@ -492,10 +493,10 @@ var Specs = []Entry{
 			{Name: "SourceTag", Style: StyleOptional},
 			{Name: "DestinationTag", Style: StyleOptional},
 			{Name: "OwnerNode", Style: StyleRequired},
-			{Name: "DestinationNode", Style: StyleOptional},
-			{Name: "Flags", Style: StyleRequired},
 			{Name: "PreviousTxnID", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
 			{Name: "PreviousTxnLgrSeq", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
+			{Name: "DestinationNode", Style: StyleOptional},
+			{Name: "Flags", Style: StyleRequired},
 		},
 	},
 	{
@@ -528,6 +529,8 @@ var Specs = []Entry{
 			{Name: "OutstandingAmount", Style: StyleRequired},
 			{Name: "LockedAmount", Style: StyleOptional},
 			{Name: "MPTokenMetadata", Style: StyleOptional},
+			{Name: "PreviousTxnID", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
+			{Name: "PreviousTxnLgrSeq", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
 			{Name: "DomainID", Style: StyleOptional},
 			{Name: "ImmutableFlags", Style: StyleDefault},
 			{Name: "ReferenceHolding", Style: StyleOptional},
@@ -538,8 +541,6 @@ var Specs = []Entry{
 			{Name: "InitialIssuerEncryptionKey", Style: StyleOptional},
 			{Name: "ConfidentialOutstandingAmount", Style: StyleDefault},
 			{Name: "Flags", Style: StyleRequired},
-			{Name: "PreviousTxnID", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
-			{Name: "PreviousTxnLgrSeq", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
 		},
 	},
 	{
@@ -626,6 +627,8 @@ var Specs = []Entry{
 	{
 		Name: "Vault",
 		Fields: []Field{
+			{Name: "PreviousTxnID", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
+			{Name: "PreviousTxnLgrSeq", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
 			{Name: "Sequence", Style: StyleRequired},
 			{Name: "OwnerNode", Style: StyleRequired},
 			{Name: "Owner", Style: StyleRequired},
@@ -648,13 +651,13 @@ var Specs = []Entry{
 			// sfFlags is soeREQUIRED (commonFields) — serialized at its default 0
 			// on every Vault; the typed decoder must accept it.
 			{Name: "Flags", Style: StyleRequired},
-			{Name: "PreviousTxnID", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
-			{Name: "PreviousTxnLgrSeq", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
 		},
 	},
 	{
 		Name: "LoanBroker",
 		Fields: []Field{
+			{Name: "PreviousTxnID", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
+			{Name: "PreviousTxnLgrSeq", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
 			{Name: "Sequence", Style: StyleRequired},
 			{Name: "OwnerNode", Style: StyleRequired},
 			{Name: "VaultNode", Style: StyleRequired},
@@ -673,13 +676,13 @@ var Specs = []Entry{
 			{Name: "DomainID", Style: StyleOptional},
 			// sfFlags is soeREQUIRED (commonFields) — serialized at its default 0.
 			{Name: "Flags", Style: StyleRequired},
-			{Name: "PreviousTxnID", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
-			{Name: "PreviousTxnLgrSeq", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
 		},
 	},
 	{
 		Name: "Loan",
 		Fields: []Field{
+			{Name: "PreviousTxnID", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
+			{Name: "PreviousTxnLgrSeq", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
 			{Name: "OwnerNode", Style: StyleRequired},
 			{Name: "LoanBrokerNode", Style: StyleRequired},
 			{Name: "LoanBrokerID", Style: StyleRequired},
@@ -707,8 +710,6 @@ var Specs = []Entry{
 			{Name: "LoanScale", Style: StyleDefault},
 			// sfFlags is soeREQUIRED (commonFields) — serialized at its default 0.
 			{Name: "Flags", Style: StyleRequired},
-			{Name: "PreviousTxnID", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
-			{Name: "PreviousTxnLgrSeq", Meta: MetaDeleteFinal, Style: StyleRequired, DeferredRequired: true},
 		},
 	},
 	{

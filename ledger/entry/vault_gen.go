@@ -24,6 +24,8 @@ type Vault struct {
 	present           uint64
 	decoded           bool
 	dirty             bool
+	PreviousTxnID     string // Hash256 (uppercase hex)
+	PreviousTxnLgrSeq uint32
 	Sequence          uint32
 	OwnerNode         string // UInt64 (lowercase hex, no leading zeros)
 	Owner             string // AccountID (base58)
@@ -44,8 +46,6 @@ type Vault struct {
 	SubscriptionDate  uint32
 	RedemptionDate    uint32
 	Flags             uint32
-	PreviousTxnID     string // Hash256 (uppercase hex)
-	PreviousTxnLgrSeq uint32
 	LedgerIndex       string // Hash256 (uppercase hex)
 	Sponsor           string // AccountID (base58)
 }
@@ -56,7 +56,9 @@ func (*Vault) Type() Type {
 }
 
 const (
-	vaultBitSequence uint64 = 1 << iota
+	vaultBitPreviousTxnID uint64 = 1 << iota
+	vaultBitPreviousTxnLgrSeq
+	vaultBitSequence
 	vaultBitOwnerNode
 	vaultBitOwner
 	vaultBitAccount
@@ -76,11 +78,23 @@ const (
 	vaultBitSubscriptionDate
 	vaultBitRedemptionDate
 	vaultBitFlags
-	vaultBitPreviousTxnID
-	vaultBitPreviousTxnLgrSeq
 	vaultBitLedgerIndex
 	vaultBitSponsor
 )
+
+// SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
+func (v *Vault) SetPreviousTxnID(value string) {
+	v.PreviousTxnID = value
+	v.dirty = true
+	v.present |= vaultBitPreviousTxnID
+}
+
+// SetPreviousTxnLgrSeq assigns PreviousTxnLgrSeq and updates its serialized presence.
+func (v *Vault) SetPreviousTxnLgrSeq(value uint32) {
+	v.PreviousTxnLgrSeq = value
+	v.dirty = true
+	v.present |= vaultBitPreviousTxnLgrSeq
+}
 
 // SetSequence assigns Sequence and updates its serialized presence.
 func (v *Vault) SetSequence(value uint32) {
@@ -258,20 +272,6 @@ func (v *Vault) SetFlags(value uint32) {
 	v.present |= vaultBitFlags
 }
 
-// SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
-func (v *Vault) SetPreviousTxnID(value string) {
-	v.PreviousTxnID = value
-	v.dirty = true
-	v.present |= vaultBitPreviousTxnID
-}
-
-// SetPreviousTxnLgrSeq assigns PreviousTxnLgrSeq and updates its serialized presence.
-func (v *Vault) SetPreviousTxnLgrSeq(value uint32) {
-	v.PreviousTxnLgrSeq = value
-	v.dirty = true
-	v.present |= vaultBitPreviousTxnLgrSeq
-}
-
 // SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
 func (v *Vault) SetLedgerIndex(value string) {
 	v.LedgerIndex = value
@@ -284,6 +284,45 @@ func (v *Vault) SetSponsor(value string) {
 	v.Sponsor = value
 	v.dirty = true
 	v.present |= vaultBitSponsor
+}
+
+// HasPreviousTxnID reports whether PreviousTxnID is present.
+func (v *Vault) HasPreviousTxnID() bool {
+	return v != nil && v.present&vaultBitPreviousTxnID != 0
+}
+
+// GetPreviousTxnID returns the typed 256-bit hash.
+func (v *Vault) GetPreviousTxnID() ([32]byte, error) {
+	var result [32]byte
+	if v == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(v.PreviousTxnID, "Vault.PreviousTxnID", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetPreviousTxnIDValue assigns a typed 256-bit hash.
+func (v *Vault) SetPreviousTxnIDValue(value [32]byte) {
+	v.SetPreviousTxnID(hashValueToString(value[:]))
+}
+
+// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
+func (v *Vault) HasPreviousTxnLgrSeq() bool {
+	return v != nil && v.present&vaultBitPreviousTxnLgrSeq != 0
+}
+
+// GetPreviousTxnLgrSeq returns the typed UInt32 value.
+func (v *Vault) GetPreviousTxnLgrSeq() (uint32, error) {
+	if v == nil {
+		return 0, nil
+	}
+	return v.PreviousTxnLgrSeq, nil
+}
+
+// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
+func (v *Vault) SetPreviousTxnLgrSeqValue(value uint32) {
+	v.SetPreviousTxnLgrSeq(value)
 }
 
 // HasSequence reports whether Sequence is present.
@@ -806,45 +845,6 @@ func (v *Vault) SetFlagsValue(value uint32) {
 	v.SetFlags(value)
 }
 
-// HasPreviousTxnID reports whether PreviousTxnID is present.
-func (v *Vault) HasPreviousTxnID() bool {
-	return v != nil && v.present&vaultBitPreviousTxnID != 0
-}
-
-// GetPreviousTxnID returns the typed 256-bit hash.
-func (v *Vault) GetPreviousTxnID() ([32]byte, error) {
-	var result [32]byte
-	if v == nil {
-		return result, nil
-	}
-	raw, err := hashValueFromString(v.PreviousTxnID, "Vault.PreviousTxnID", 32)
-	copy(result[:], raw)
-	return result, err
-}
-
-// SetPreviousTxnIDValue assigns a typed 256-bit hash.
-func (v *Vault) SetPreviousTxnIDValue(value [32]byte) {
-	v.SetPreviousTxnID(hashValueToString(value[:]))
-}
-
-// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
-func (v *Vault) HasPreviousTxnLgrSeq() bool {
-	return v != nil && v.present&vaultBitPreviousTxnLgrSeq != 0
-}
-
-// GetPreviousTxnLgrSeq returns the typed UInt32 value.
-func (v *Vault) GetPreviousTxnLgrSeq() (uint32, error) {
-	if v == nil {
-		return 0, nil
-	}
-	return v.PreviousTxnLgrSeq, nil
-}
-
-// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
-func (v *Vault) SetPreviousTxnLgrSeqValue(value uint32) {
-	v.SetPreviousTxnLgrSeq(value)
-}
-
 // HasLedgerIndex reports whether LedgerIndex is present.
 func (v *Vault) HasLedgerIndex() bool {
 	return v != nil && v.present&vaultBitLedgerIndex != 0
@@ -941,6 +941,12 @@ func (v *Vault) validateRequired() error {
 }
 
 func (v *Vault) validateDecoded() error {
+	if v.present&vaultBitPreviousTxnID == 0 {
+		return errors.New("ledgerfields: Vault: required field PreviousTxnID is missing")
+	}
+	if v.present&vaultBitPreviousTxnLgrSeq == 0 {
+		return errors.New("ledgerfields: Vault: required field PreviousTxnLgrSeq is missing")
+	}
 	if v.present&vaultBitSequence == 0 {
 		return errors.New("ledgerfields: Vault: required field Sequence is missing")
 	}
@@ -991,12 +997,6 @@ func (v *Vault) validateDecoded() error {
 	}
 	if v.present&vaultBitFlags == 0 {
 		return errors.New("ledgerfields: Vault: required field Flags is missing")
-	}
-	if v.present&vaultBitPreviousTxnID == 0 {
-		return errors.New("ledgerfields: Vault: required field PreviousTxnID is missing")
-	}
-	if v.present&vaultBitPreviousTxnLgrSeq == 0 {
-		return errors.New("ledgerfields: Vault: required field PreviousTxnLgrSeq is missing")
 	}
 	return nil
 }
@@ -1438,6 +1438,12 @@ func (v *Vault) ToMap() map[string]any {
 	out := map[string]any{
 		"LedgerEntryType": "Vault",
 	}
+	if v.present&vaultBitPreviousTxnID != 0 {
+		out["PreviousTxnID"] = v.PreviousTxnID
+	}
+	if v.present&vaultBitPreviousTxnLgrSeq != 0 {
+		out["PreviousTxnLgrSeq"] = v.PreviousTxnLgrSeq
+	}
 	if v.present&vaultBitSequence != 0 {
 		out["Sequence"] = v.Sequence
 	}
@@ -1497,12 +1503,6 @@ func (v *Vault) ToMap() map[string]any {
 	}
 	if v.present&vaultBitFlags != 0 {
 		out["Flags"] = v.Flags
-	}
-	if v.present&vaultBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = v.PreviousTxnID
-	}
-	if v.present&vaultBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = v.PreviousTxnLgrSeq
 	}
 	if v.present&vaultBitLedgerIndex != 0 {
 		out["LedgerIndex"] = v.LedgerIndex

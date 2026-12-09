@@ -27,10 +27,10 @@ type DepositPreauth struct {
 	Account              string // AccountID (base58)
 	Authorize            string // AccountID (base58)
 	OwnerNode            string // UInt64 (lowercase hex, no leading zeros)
-	AuthorizeCredentials []any
-	Flags                uint32
 	PreviousTxnID        string // Hash256 (uppercase hex)
 	PreviousTxnLgrSeq    uint32
+	AuthorizeCredentials []any
+	Flags                uint32
 	LedgerIndex          string // Hash256 (uppercase hex)
 	Sponsor              string // AccountID (base58)
 }
@@ -44,10 +44,10 @@ const (
 	depositpreauthBitAccount uint64 = 1 << iota
 	depositpreauthBitAuthorize
 	depositpreauthBitOwnerNode
-	depositpreauthBitAuthorizeCredentials
-	depositpreauthBitFlags
 	depositpreauthBitPreviousTxnID
 	depositpreauthBitPreviousTxnLgrSeq
+	depositpreauthBitAuthorizeCredentials
+	depositpreauthBitFlags
 	depositpreauthBitLedgerIndex
 	depositpreauthBitSponsor
 )
@@ -73,20 +73,6 @@ func (d *DepositPreauth) SetOwnerNode(value string) {
 	d.present |= depositpreauthBitOwnerNode
 }
 
-// SetAuthorizeCredentials assigns AuthorizeCredentials and updates its serialized presence.
-func (d *DepositPreauth) SetAuthorizeCredentials(value []any) {
-	d.AuthorizeCredentials = value
-	d.dirty = true
-	d.present |= depositpreauthBitAuthorizeCredentials
-}
-
-// SetFlags assigns Flags and updates its serialized presence.
-func (d *DepositPreauth) SetFlags(value uint32) {
-	d.Flags = value
-	d.dirty = true
-	d.present |= depositpreauthBitFlags
-}
-
 // SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
 func (d *DepositPreauth) SetPreviousTxnID(value string) {
 	d.PreviousTxnID = value
@@ -99,6 +85,20 @@ func (d *DepositPreauth) SetPreviousTxnLgrSeq(value uint32) {
 	d.PreviousTxnLgrSeq = value
 	d.dirty = true
 	d.present |= depositpreauthBitPreviousTxnLgrSeq
+}
+
+// SetAuthorizeCredentials assigns AuthorizeCredentials and updates its serialized presence.
+func (d *DepositPreauth) SetAuthorizeCredentials(value []any) {
+	d.AuthorizeCredentials = value
+	d.dirty = true
+	d.present |= depositpreauthBitAuthorizeCredentials
+}
+
+// SetFlags assigns Flags and updates its serialized presence.
+func (d *DepositPreauth) SetFlags(value uint32) {
+	d.Flags = value
+	d.dirty = true
+	d.present |= depositpreauthBitFlags
 }
 
 // SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
@@ -189,6 +189,45 @@ func (d *DepositPreauth) SetOwnerNodeValue(value uint64) {
 	d.SetOwnerNode(uint64ValueToString(value, false))
 }
 
+// HasPreviousTxnID reports whether PreviousTxnID is present.
+func (d *DepositPreauth) HasPreviousTxnID() bool {
+	return d != nil && d.present&depositpreauthBitPreviousTxnID != 0
+}
+
+// GetPreviousTxnID returns the typed 256-bit hash.
+func (d *DepositPreauth) GetPreviousTxnID() ([32]byte, error) {
+	var result [32]byte
+	if d == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(d.PreviousTxnID, "DepositPreauth.PreviousTxnID", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetPreviousTxnIDValue assigns a typed 256-bit hash.
+func (d *DepositPreauth) SetPreviousTxnIDValue(value [32]byte) {
+	d.SetPreviousTxnID(hashValueToString(value[:]))
+}
+
+// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
+func (d *DepositPreauth) HasPreviousTxnLgrSeq() bool {
+	return d != nil && d.present&depositpreauthBitPreviousTxnLgrSeq != 0
+}
+
+// GetPreviousTxnLgrSeq returns the typed UInt32 value.
+func (d *DepositPreauth) GetPreviousTxnLgrSeq() (uint32, error) {
+	if d == nil {
+		return 0, nil
+	}
+	return d.PreviousTxnLgrSeq, nil
+}
+
+// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
+func (d *DepositPreauth) SetPreviousTxnLgrSeqValue(value uint32) {
+	d.SetPreviousTxnLgrSeq(value)
+}
+
 // HasAuthorizeCredentials reports whether AuthorizeCredentials is present.
 func (d *DepositPreauth) HasAuthorizeCredentials() bool {
 	return d != nil && d.present&depositpreauthBitAuthorizeCredentials != 0
@@ -238,45 +277,6 @@ func (d *DepositPreauth) GetFlags() (uint32, error) {
 // SetFlagsValue assigns a typed UInt32 value.
 func (d *DepositPreauth) SetFlagsValue(value uint32) {
 	d.SetFlags(value)
-}
-
-// HasPreviousTxnID reports whether PreviousTxnID is present.
-func (d *DepositPreauth) HasPreviousTxnID() bool {
-	return d != nil && d.present&depositpreauthBitPreviousTxnID != 0
-}
-
-// GetPreviousTxnID returns the typed 256-bit hash.
-func (d *DepositPreauth) GetPreviousTxnID() ([32]byte, error) {
-	var result [32]byte
-	if d == nil {
-		return result, nil
-	}
-	raw, err := hashValueFromString(d.PreviousTxnID, "DepositPreauth.PreviousTxnID", 32)
-	copy(result[:], raw)
-	return result, err
-}
-
-// SetPreviousTxnIDValue assigns a typed 256-bit hash.
-func (d *DepositPreauth) SetPreviousTxnIDValue(value [32]byte) {
-	d.SetPreviousTxnID(hashValueToString(value[:]))
-}
-
-// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
-func (d *DepositPreauth) HasPreviousTxnLgrSeq() bool {
-	return d != nil && d.present&depositpreauthBitPreviousTxnLgrSeq != 0
-}
-
-// GetPreviousTxnLgrSeq returns the typed UInt32 value.
-func (d *DepositPreauth) GetPreviousTxnLgrSeq() (uint32, error) {
-	if d == nil {
-		return 0, nil
-	}
-	return d.PreviousTxnLgrSeq, nil
-}
-
-// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
-func (d *DepositPreauth) SetPreviousTxnLgrSeqValue(value uint32) {
-	d.SetPreviousTxnLgrSeq(value)
 }
 
 // HasLedgerIndex reports whether LedgerIndex is present.
@@ -366,14 +366,14 @@ func (d *DepositPreauth) validateDecoded() error {
 	if d.present&depositpreauthBitOwnerNode == 0 {
 		return errors.New("ledgerfields: DepositPreauth: required field OwnerNode is missing")
 	}
-	if d.present&depositpreauthBitFlags == 0 {
-		return errors.New("ledgerfields: DepositPreauth: required field Flags is missing")
-	}
 	if d.present&depositpreauthBitPreviousTxnID == 0 {
 		return errors.New("ledgerfields: DepositPreauth: required field PreviousTxnID is missing")
 	}
 	if d.present&depositpreauthBitPreviousTxnLgrSeq == 0 {
 		return errors.New("ledgerfields: DepositPreauth: required field PreviousTxnLgrSeq is missing")
+	}
+	if d.present&depositpreauthBitFlags == 0 {
+		return errors.New("ledgerfields: DepositPreauth: required field Flags is missing")
 	}
 	return nil
 }
@@ -637,17 +637,17 @@ func (d *DepositPreauth) ToMap() map[string]any {
 	if d.present&depositpreauthBitOwnerNode != 0 {
 		out["OwnerNode"] = d.OwnerNode
 	}
-	if d.present&depositpreauthBitAuthorizeCredentials != 0 {
-		out["AuthorizeCredentials"] = d.AuthorizeCredentials
-	}
-	if d.present&depositpreauthBitFlags != 0 {
-		out["Flags"] = d.Flags
-	}
 	if d.present&depositpreauthBitPreviousTxnID != 0 {
 		out["PreviousTxnID"] = d.PreviousTxnID
 	}
 	if d.present&depositpreauthBitPreviousTxnLgrSeq != 0 {
 		out["PreviousTxnLgrSeq"] = d.PreviousTxnLgrSeq
+	}
+	if d.present&depositpreauthBitAuthorizeCredentials != 0 {
+		out["AuthorizeCredentials"] = d.AuthorizeCredentials
+	}
+	if d.present&depositpreauthBitFlags != 0 {
+		out["Flags"] = d.Flags
 	}
 	if d.present&depositpreauthBitLedgerIndex != 0 {
 		out["LedgerIndex"] = d.LedgerIndex
