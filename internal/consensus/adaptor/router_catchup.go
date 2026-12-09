@@ -3509,33 +3509,7 @@ func (r *Router) handleLedgerData(msg *peermanagement.InboundMessage) bool {
 			return transferred
 		}
 	}
-	if il == nil && ld.InfoType == message.LedgerInfoAsNode {
-		r.cacheStaleStateNodes(ld)
-	}
 	return false
-}
-
-func (c *catchupReplayCoordinator) cacheStaleStateNodes(ld *message.LedgerData) {
-	if c.stoppedForShutdown() {
-		return
-	}
-	now := time.Now()
-	for _, node := range ld.Nodes {
-		if _, err := node.SHAMapNodeID(); err != nil {
-			return
-		}
-		entry, err := shamap.FlushEntryFromWire(node.NodeData, ld.LedgerSeq, shamap.TypeState)
-		if err != nil {
-			return
-		}
-		c.fetchPacks.add(entry.Hash, entry.Data, now)
-	}
-}
-
-func (r *Router) cacheStaleStateNodes(ld *message.LedgerData) {
-	if r.catchupReplay != nil {
-		r.catchupReplay.cacheStaleStateNodes(ld)
-	}
 }
 
 func (c *catchupReplayCoordinator) handleInboundLedgerDataOwned(
