@@ -356,19 +356,14 @@ func validatePendingDirectories(state *shamap.SHAMap, pending map[[32]byte]struc
 	return nil
 }
 
-// divergingObjects returns the objects that differ between goXRPL's post-state
-// and mainnet's reconstructed post-state, with both serialized sides and a
-// decoded view for readability.
 const (
 	maxDiagnosticObjects = 1000
 	maxDiagnosticBytes   = 16 << 20
 )
 
-func divergingObjects(goxrpl, mainnet *shamap.SHAMap) ([]divergingObject, error) {
-	objects, _, err := divergingObjectsContext(context.Background(), goxrpl, mainnet)
-	return objects, err
-}
-
+// divergingObjectsContext returns the objects that differ between goXRPL's
+// post-state and mainnet's reconstructed post-state, with both serialized
+// sides and a decoded view for readability.
 func divergingObjectsContext(ctx context.Context, goxrpl, mainnet *shamap.SHAMap) ([]divergingObject, bool, error) {
 	return divergingObjectsContextBounded(ctx, goxrpl, mainnet, maxDiagnosticBytes)
 }

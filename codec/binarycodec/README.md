@@ -15,10 +15,10 @@ encoded, err := binarycodec.Encode(jsonObject)
 ```go
 json, err := binarycodec.Decode(hexEncodedString)
 ```
-### EncodeForMultisigning
+### EncodeForMultisigningRole
 
 ```go
-encoded, err := binarycodec.EncodeForMultisigning(jsonObject, xrpAccountID)
+encoded, err := binarycodec.EncodeForMultisigningRole(jsonObject, xrpAccountID, binarycodec.TransactionRole, false)
 ```
 
 ### EncodeForSigning
@@ -31,22 +31,4 @@ encoded, err := binarycodec.EncodeForSigning(jsonObject)
 
 ```go
 encoded, err := binarycodec.EncodeForSigningClaim(jsonObject)
-```
-
-### EncodeQuality
-
-```go
-encoded, err := binarycodec.EncodeQuality(amountString)
-```
-
-### DecodeQuality
-
-```go
-decoded, err := binarycodec.DecodeQuality(encoded)
-```
-
-### DecodeLedgerData
-
-```go
-ledgerData, err := binarycodec.DecodeLedgerData(hexEncodedString)
 ```

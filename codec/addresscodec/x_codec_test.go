@@ -250,7 +250,7 @@ func TestDecodeXAddress(t *testing.T) {
 	}
 }
 
-func TestXAddressToClassicAddress(t *testing.T) {
+func TestXAddressToClassicAddressWithTagPresence(t *testing.T) {
 	testcases := []struct {
 		name                   string
 		input                  string
@@ -284,7 +284,11 @@ func TestXAddressToClassicAddress(t *testing.T) {
 
 	for _, tc := range testcases {
 		t.Run(tc.name, func(t *testing.T) {
-			actualClassicAddress, actualTag, actualTestnet, err := XAddressToClassicAddress(tc.input)
+			actualClassicAddress, tagPtr, actualTestnet, err := XAddressToClassicAddressWithTagPresence(tc.input)
+			var actualTag uint32
+			if tagPtr != nil {
+				actualTag = *tagPtr
+			}
 			if tc.expectedErr != nil {
 				require.Error(t, err)
 				require.Equal(t, tc.expectedErr.Error(), err.Error())
@@ -336,14 +340,10 @@ func TestXAddressTagPresence(t *testing.T) {
 
 			_, legacyTag, _, err := DecodeXAddress(xAddress)
 			require.NoError(t, err)
-			_, legacyConvertedTag, _, err := XAddressToClassicAddress(xAddress)
-			require.NoError(t, err)
 			if tc.tag == nil {
 				require.Zero(t, legacyTag)
-				require.Zero(t, legacyConvertedTag)
 			} else {
 				require.Equal(t, *tc.tag, legacyTag)
-				require.Equal(t, *tc.tag, legacyConvertedTag)
 			}
 		})
 	}

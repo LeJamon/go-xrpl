@@ -1497,3 +1497,22 @@ func TestRPCSub_CloseJoinsRetiringWorker(t *testing.T) {
 		t.Fatal("Close returned before the worker signaled finished")
 	}
 }
+
+type rpcSubMetricsSnapshot struct {
+	Queued           uint64
+	Dropped          uint64
+	DeliveryFailures uint64
+	CapacityRejects  uint64
+}
+
+func (m *rpcSubMetrics) snapshot() rpcSubMetricsSnapshot {
+	if m == nil {
+		return rpcSubMetricsSnapshot{}
+	}
+	return rpcSubMetricsSnapshot{
+		Queued:           m.queued.Load(),
+		Dropped:          m.dropped.Load(),
+		DeliveryFailures: m.deliveryFailures.Load(),
+		CapacityRejects:  m.capacityRejects.Load(),
+	}
+}

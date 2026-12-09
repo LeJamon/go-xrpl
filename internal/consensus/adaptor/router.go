@@ -384,18 +384,6 @@ const messageDedupTTL = 300 * time.Second
 
 const messageDedupMaxEntries = 4096
 
-// NewRouter creates a new Router.
-func NewRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *peermanagement.InboundMessage) *Router {
-	network := routerNetworkConfig{}
-	if adaptor != nil {
-		network.gossip, _ = adaptor.sender.(gossipNetwork)
-		network.txSet, _ = adaptor.sender.(txSetNetwork)
-		network.acquisition, _ = adaptor.sender.(ledgerAcquisitionNetwork)
-		network.serve, _ = adaptor.sender.(ledgerServeNetwork)
-	}
-	return newRouter(engine, adaptor, inbox, network, routerDeps{})
-}
-
 func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *peermanagement.InboundMessage, network routerNetworkConfig, deps routerDeps) *Router {
 	logger := slog.Default().With("component", "consensus-router")
 	noop := &noopSender{}

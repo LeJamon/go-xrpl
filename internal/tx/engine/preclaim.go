@@ -140,11 +140,6 @@ func (e *Engine) preclaimWithCause(tx txcore.Transaction, txHash [32]byte) (resu
 	return ter.TesSUCCESS, cause
 }
 
-func (e *Engine) preclaimInner(tx txcore.Transaction, txHash [32]byte) (result ter.Result) {
-	result, _ = e.preclaimInnerWithCause(tx, txHash)
-	return result
-}
-
 func (e *Engine) preclaimInnerWithCause(tx txcore.Transaction, txHash [32]byte) (result ter.Result, cause error) {
 	e.resetStateErrors()
 	defer func() {

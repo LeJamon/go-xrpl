@@ -61,7 +61,7 @@ func TestPeerHTTPUpgradePrecedence(t *testing.T) {
 			o := newLifecycleTestOverlay(t, WithListenAddr(""), WithHTTPConfig(HTTPConfig{CrawlOverlay: enabled, ValidatorList: enabled}))
 			remote, err := NewIdentity()
 			require.NoError(t, err)
-			req, err := BuildHandshakeRequest(remote, make([]byte, 32), DefaultHandshakeConfig())
+			req, err := BuildHandshakeRequest(remote, make([]byte, 32), defaultHandshakeConfig())
 			require.NoError(t, err)
 			req.URL.Path = target
 			req.Host = "localhost"

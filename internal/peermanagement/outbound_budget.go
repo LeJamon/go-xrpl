@@ -149,12 +149,3 @@ func (a *outboundBudgetAccount) close() {
 	}
 	b.activeAccounts--
 }
-
-func (b *outboundBudget) snapshot() (retained, general int64) {
-	if b == nil {
-		return 0, 0
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.retainedBytes, b.generalBytes
-}

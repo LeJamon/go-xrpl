@@ -141,3 +141,10 @@ func TestVerifyReplayDeltaResponseRejectsInvalidTransactionWithMatchingRoot(t *t
 	response, _ := buildDeltaResponse(t, makeGenesisLedger(t), [][]byte{leaf}, [][32]byte{id})
 	require.ErrorIs(t, VerifyReplayDeltaResponse(response), ErrReplayMalformed)
 }
+
+// VerifyReplayDeltaResponse checks a response without an acquisition to
+// match it against.
+func VerifyReplayDeltaResponse(resp *message.ReplayDeltaResponse) error {
+	_, _, _, err := verifyReplayDeltaResponse(context.Background(), resp)
+	return err
+}

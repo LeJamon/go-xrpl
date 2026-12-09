@@ -176,7 +176,6 @@ func TestCodecHashPrefixes(t *testing.T) {
 	assert.Equal(t, "534D5400", txMultiSigPrefix, "txMultiSigPrefix (SMT)")
 	assert.Equal(t, "434C4D00", paymentChannelClaimPrefix, "paymentChannelClaimPrefix (CLM)")
 	assert.Equal(t, "53545800", txSigPrefix, "txSigPrefix (STX)")
-	assert.Equal(t, "42434800", batchPrefix, "batchPrefix (BCH)")
 }
 
 // TestEncodeForSigning_HashPrefix verifies signing prepends correct prefix.
@@ -210,7 +209,7 @@ func TestEncodeForMultisigning_HashPrefix(t *testing.T) {
 		"Amount":          "1000000",
 	}
 
-	result, err := EncodeForMultisigning(input, "rMBzp8CgpE441cp5PVyA9rpVV7oT8hP3ys")
+	result, err := EncodeForMultisigningRole(input, "rMBzp8CgpE441cp5PVyA9rpVV7oT8hP3ys", TransactionRole, false)
 	require.NoError(t, err)
 
 	// Should start with txMultiSigPrefix (SMT = 534D5400)
@@ -233,26 +232,6 @@ func TestEncodeForSigningClaim_HashPrefix(t *testing.T) {
 	assert.True(t, len(result) >= 8, "Result should have at least prefix")
 	prefix := result[:8]
 	assert.Equal(t, paymentChannelClaimPrefix, prefix, "Should start with CLM prefix")
-}
-
-// TestEncodeForSigningBatch_HashPrefix verifies batch signing prefix.
-func TestEncodeForSigningBatch_HashPrefix(t *testing.T) {
-	input := map[string]any{
-		"account":  "rrrrrrrrrrrrrrrrrrrrrhoLvTp",
-		"sequence": uint32(1),
-		"flags":    uint32(1),
-		"txIDs": []string{
-			"ABE4871E9083DF66727045D49DEEDD3A6F166EB7F8D1E92FE868F02E76B2C5CA",
-		},
-	}
-
-	result, err := EncodeForSigningBatch(input)
-	require.NoError(t, err)
-
-	// Should start with batchPrefix (BCH = 42434800)
-	assert.True(t, len(result) >= 8, "Result should have at least prefix")
-	prefix := result[:8]
-	assert.Equal(t, batchPrefix, prefix, "Should start with BCH prefix")
 }
 
 // TestHashPrefixEndianness verifies prefixes are big-endian.

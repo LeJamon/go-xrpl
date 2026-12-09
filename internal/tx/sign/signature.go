@@ -5,13 +5,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
 
 	"github.com/LeJamon/go-xrpl/amendment"
-	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/crypto/ed25519"
@@ -61,30 +59,6 @@ var (
 	// ErrSignersNotSorted is returned when signers are not sorted by account
 	ErrSignersNotSorted = errors.New("signers must be sorted by account")
 )
-
-// SignerListLookup is the interface for looking up an account's signer list and
-// the account state needed to authorize its signers. The engine provides
-// engineSignerListLookup (signer_lookup.go) backed by its ledger view; tests
-// supply their own stub.
-type SignerListLookup interface {
-	// GetSignerList returns the signer list for an account
-	// Returns nil, nil if the account has no signer list
-	// Returns nil, error if there was an error looking up the signer list
-	GetSignerList(account string) (*state.SignerListInfo, error)
-
-	// GetAccountInfo returns account information needed for signer validation:
-	// the account's flags (to check if the master key is disabled) and regular key.
-	// Returns ErrAccountNotFound (errors.Is) when the account is genuinely absent
-	// from the ledger. Any other error is a real storage/parse failure and must be
-	// treated as an internal error by callers, not as a missing account.
-	GetAccountInfo(account string) (flags uint32, regularKey string, err error)
-}
-
-// ErrInternalLookup wraps a storage/parse failure encountered during signer
-// authorization so that VerifyMultiSignature can map it to tefINTERNAL. It is
-// distinct from ErrBadSignature (an unauthorized signer) and from the
-// not-found case, which is the legitimate phantom-account branch.
-var ErrInternalLookup = ter.Errorf(ter.TefINTERNAL, "internal error during signer lookup")
 
 // IsMultiSigned returns true if the transaction is multi-signed
 // A transaction is multi-signed if it has a Signers array and an empty SigningPubKey
@@ -263,7 +237,7 @@ func checkSTTxMultiSign(transaction txcore.Transaction) string {
 
 // VerifySignature verifies that a transaction is properly signed.
 // Returns nil if the signature is valid, or an error describing the problem.
-// For multi-signed transactions, use VerifyMultiSignature instead.
+// For multi-signed transactions, use VerifyMultiSignatureCrypto instead.
 //
 // mustBeFullyCanonical requires secp256k1 signatures to be low-S. The caller
 // derives it from the RequireFullyCanonicalSig amendment and the per-tx
@@ -273,8 +247,6 @@ func VerifySignature(tx txcore.Transaction, mustBeFullyCanonical bool) error {
 
 	// Check if this is a multi-signed transaction
 	if IsMultiSigned(tx) {
-		// Multi-signed transactions cannot be verified without a signer list lookup
-		// Use VerifyMultiSignature with a SignerListLookup instead
 		return errors.New("multi-signed transaction: use VerifyMultiSignature with a SignerListLookup")
 	}
 
@@ -308,187 +280,10 @@ func VerifySignature(tx txcore.Transaction, mustBeFullyCanonical bool) error {
 	return nil
 }
 
-// VerifyMultiSignature verifies a multi-signed transaction
-// It performs the following checks (matching rippled's checkMultiSign):
-//  1. Looks up the account's SignerList
-//  2. Verifies each signer is in the SignerList
-//  3. Verifies each signature is valid for that signer
-//  4. Sums the weights and checks against the quorum
-//
-// Returns nil if all signatures are valid and the quorum is met.
-//
-// mustBeFullyCanonical requires each secp256k1 signer signature to be low-S
-// (see VerifySignature).
-func VerifyMultiSignature(tx txcore.Transaction, lookup SignerListLookup, mustBeFullyCanonical bool) error {
-	common := tx.GetCommon()
-
-	// Verify this is actually a multi-signed transaction
-	if !IsMultiSigned(tx) {
-		if common.TxnSignature != "" {
-			// This is a single-signed transaction, use VerifySignature
-			return VerifySignature(tx, mustBeFullyCanonical)
-		}
-		return ErrMissingSignature
-	}
-
-	// Check that we have signers
-	if len(common.Signers) == 0 {
-		return ErrNoSigners
-	}
-
-	// Get the signer list for the idAccount.
-	// For delegated transactions, use the delegate's signer list.
-	// Reference: rippled Transactor::checkSign line 602 + 608-609
-	idAccount := common.Account
-	if common.Delegate != "" {
-		idAccount = common.Delegate
-	}
-	signerList, err := lookup.GetSignerList(idAccount)
-	if err != nil {
-		return fmt.Errorf("failed to get signer list: %w", err)
-	}
-	if signerList == nil {
-		return ErrNotMultiSigning
-	}
-
-	// Build a map of authorized signers for quick lookup
-	authorizedSigners := make(map[string]state.AccountSignerEntry)
-	for _, entry := range signerList.SignerEntries {
-		authorizedSigners[entry.Account] = entry
-	}
-
-	// Sort the authorized signers by binary AccountID for the matching algorithm.
-	// Reference: rippled stores signer lists sorted by binary AccountID.
-	sortedAuthSigners := make([]state.AccountSignerEntry, len(signerList.SignerEntries))
-	copy(sortedAuthSigners, signerList.SignerEntries)
-	sort.Slice(sortedAuthSigners, func(i, j int) bool {
-		idI, _ := state.DecodeAccountID(sortedAuthSigners[i].Account)
-		idJ, _ := state.DecodeAccountID(sortedAuthSigners[j].Account)
-		return bytes.Compare(idI[:], idJ[:]) < 0
-	})
-
-	// Get the multi-signing payload for this transaction
-	// Each signer signs a different message (transaction + their account ID suffix)
-	txMap, err := flattenForSigning(tx)
-	if err != nil {
-		return fmt.Errorf("failed to flatten transaction: %w", err)
-	}
-
-	// Verify signers are sorted by binary AccountID (required by XRPL).
-	// Reference: rippled STTx.cpp multiSignHelper() lines 468-485
-	var lastAccountID [20]byte
-	seenAccounts := make(map[string]bool)
-
-	var weightSum uint32
-	authIter := 0
-
-	for _, signerWrapper := range common.Signers {
-		signer := signerWrapper.Signer
-		txSignerAccount := signer.Account
-
-		// Check for duplicate signers
-		if seenAccounts[txSignerAccount] {
-			return ErrDuplicateSigner
-		}
-		seenAccounts[txSignerAccount] = true
-
-		// Check signers are sorted by binary AccountID
-		signerID, decErr := state.DecodeAccountID(txSignerAccount)
-		if decErr != nil {
-			return ErrBadSignature
-		}
-		if bytes.Compare(lastAccountID[:], signerID[:]) > 0 {
-			return ErrSignersNotSorted
-		}
-		if signerID == lastAccountID {
-			return ErrDuplicateSigner
-		}
-		lastAccountID = signerID
-
-		// Match the signer to an authorized signer (both lists are sorted by binary AccountID)
-		for authIter < len(sortedAuthSigners) {
-			authID, _ := state.DecodeAccountID(sortedAuthSigners[authIter].Account)
-			if bytes.Compare(authID[:], signerID[:]) >= 0 {
-				break
-			}
-			authIter++
-		}
-
-		if authIter >= len(sortedAuthSigners) || sortedAuthSigners[authIter].Account != txSignerAccount {
-			// Signer is not in the authorized signer list
-			return ErrBadSignature
-		}
-
-		authEntry := sortedAuthSigners[authIter]
-
-		// Verify the signer's public key type is valid
-		if signer.SigningPubKey == "" {
-			return ErrBadSignature
-		}
-		pubKeyBytes, err := hex.DecodeString(signer.SigningPubKey)
-		if err != nil || len(pubKeyBytes) == 0 {
-			return ErrBadSignature
-		}
-
-		// Compute the account ID from the signer's public key
-		signingAcctIDFromPubKey, err := addresscodec.EncodeClassicAddressFromPublicKeyHex(signer.SigningPubKey)
-		if err != nil {
-			return ErrBadSignature
-		}
-
-		// Resolve the signer account's ledger state, distinguishing a genuinely
-		// absent account (phantom) from a real storage/parse failure. The shared
-		// authorization decision then renders the phantom/master/regular-key
-		// verdict (rippled Transactor::checkMultiSign).
-		flags, regularKey, lookupErr := lookup.GetAccountInfo(txSignerAccount)
-		var acct SignerAccountState
-		switch {
-		case lookupErr == nil:
-			acct = SignerAccountState{found: true, flags: flags, regularKey: regularKey}
-		case errors.Is(lookupErr, ErrAccountNotFound):
-			// Account absent — phantom branch (found stays false).
-		default:
-			// Real storage/parse failure — never silently allow the signer.
-			return ErrInternalLookup
-		}
-		switch AuthorizeMultiSigner(txSignerAccount, signingAcctIDFromPubKey, acct) {
-		case ter.TesSUCCESS:
-			// Authorized — continue to crypto verification.
-		case ter.TefMASTER_DISABLED:
-			return ErrMasterDisabled
-		default:
-			return ErrBadSignature
-		}
-
-		// Get the multi-signing payload for this specific signer
-		signingPayload, err := encodeSigningFields(tx, txMap, &txSignerAccount, binarycodec.TransactionRole, false)
-		if err != nil {
-			return fmt.Errorf("failed to encode for multi-signing: %w", err)
-		}
-
-		// Verify the signature
-		valid := verifySignatureForKey(signingPayload, signer.SigningPubKey, signer.TxnSignature, mustBeFullyCanonical)
-		if !valid {
-			return ErrBadSignature
-		}
-
-		// Add this signer's weight
-		weightSum += uint32(authEntry.SignerWeight)
-	}
-
-	// Check if quorum is met
-	if weightSum < signerList.SignerQuorum {
-		return ErrBadQuorum
-	}
-
-	return nil
-}
-
 // VerifyMultiSignatureCrypto verifies only the per-signer cryptographic
-// signatures of a multi-signed transaction. Unlike VerifyMultiSignature it does
-// NOT consult the ledger signer list, quorum, or per-signer key authorization —
-// those are view-dependent preclaim checks (rippled Transactor::checkMultiSign).
-// It mirrors rippled STTx::checkMultiSign, which is reached from preflight2 and
+// signatures of a multi-signed transaction. It does not consult the ledger
+// signer list, quorum, or per-signer key authorization — those are
+// view-dependent preclaim checks (rippled Transactor::checkMultiSign). It mirrors rippled STTx::checkMultiSign, which is reached from preflight2 and
 // is crypto-only. The structural rules (bounds, sorted, unique, no self-sign)
 // are enforced separately before this runs, so any error here is preflight2's
 // Validity::SigBad, which the caller maps to temINVALID.
@@ -543,14 +338,14 @@ func VerifyCounterpartySignature(tx txcore.Transaction, cp *txcore.CounterpartyS
 	return VerifyCounterpartySignatureWithRules(tx, cp, mustBeFullyCanonical, nil)
 }
 
-func VerifyCounterpartySignatureWithRules(tx txcore.Transaction, cp *txcore.CounterpartySignature, mustBeFullyCanonical bool, rules *amendment.Rules) error {
-	return verifyNestedSignature(tx, cp.SigningPubKey, cp.TxnSignature, cp.Signers,
-		counterpartyPrefix, mustBeFullyCanonical, binarycodec.CounterpartyRole, rules)
-}
-
 // VerifySponsorSignature verifies using the pre-cleanup rules.
 func VerifySponsorSignature(tx txcore.Transaction, sponsor *txcore.SponsorSignature, mustBeFullyCanonical bool) error {
 	return VerifySponsorSignatureWithRules(tx, sponsor, mustBeFullyCanonical, nil)
+}
+
+func VerifyCounterpartySignatureWithRules(tx txcore.Transaction, cp *txcore.CounterpartySignature, mustBeFullyCanonical bool, rules *amendment.Rules) error {
+	return verifyNestedSignature(tx, cp.SigningPubKey, cp.TxnSignature, cp.Signers,
+		counterpartyPrefix, mustBeFullyCanonical, binarycodec.CounterpartyRole, rules)
 }
 
 func VerifySponsorSignatureWithRules(tx txcore.Transaction, sponsor *txcore.SponsorSignature, mustBeFullyCanonical bool, rules *amendment.Rules) error {
@@ -957,12 +752,6 @@ func CalculateBaseFee(transaction txcore.Transaction, view txcore.ReadOnlyLedger
 // Returns the signature as a hex string
 func SignTransactionForMultiSign(tx txcore.Transaction, signerAccount string, privateKeyHex string) (string, error) {
 	return SignTransactionForMultiSignRole(tx, signerAccount, privateKeyHex, binarycodec.TransactionRole, nil)
-}
-
-// SignTransactionForMultiSignTarget signs for a nested signature object while
-// retaining the transaction's outer SigningPubKey in the payload.
-func SignTransactionForMultiSignTarget(tx txcore.Transaction, signerAccount string, privateKeyHex string) (string, error) {
-	return SignTransactionForMultiSignRole(tx, signerAccount, privateKeyHex, binarycodec.CounterpartyRole, nil)
 }
 
 func SignTransactionForMultiSignRole(tx txcore.Transaction, signerAccount, privateKeyHex string, role binarycodec.SigningRole, rules *amendment.Rules) (string, error) {

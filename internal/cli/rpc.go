@@ -83,10 +83,6 @@ func (s rpcCommandSpec) methodName() string {
 	return strings.Fields(s.use)[0]
 }
 
-func (s rpcCommandSpec) command() *cobra.Command {
-	return s.commandWithRunner(nil, nil)
-}
-
 func (s rpcCommandSpec) commandWithRunner(ask rpcSecretPrompt, run rpcRunFunc) *cobra.Command {
 	method := s.methodName()
 	args := s.args

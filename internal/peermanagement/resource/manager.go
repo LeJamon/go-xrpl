@@ -17,14 +17,6 @@ import (
 
 type Clock func() time.Time
 
-type Option func(*Limits)
-
-func WithLimits(limits Limits) Option {
-	return func(configured *Limits) {
-		*configured = limits
-	}
-}
-
 type key struct {
 	kind Kind
 	addr string
@@ -94,14 +86,8 @@ type Manager struct {
 	stopOnce sync.Once
 }
 
-func NewManager(clock Clock, journal *slog.Logger, options ...Option) *Manager {
-	limits := DefaultLimits()
-	for _, option := range options {
-		if option != nil {
-			option(&limits)
-		}
-	}
-	return NewManagerWithLimits(clock, journal, limits)
+func NewManager(clock Clock, journal *slog.Logger) *Manager {
+	return NewManagerWithLimits(clock, journal, DefaultLimits())
 }
 
 func NewManagerWithLimits(clock Clock, journal *slog.Logger, limits Limits) *Manager {
@@ -479,10 +465,6 @@ func (m *Manager) PeriodicActivity() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.expireLocked(m.clock(), m.limits.MaxCleanupPerTick)
-}
-
-func (m *Manager) periodicActivity() {
-	m.PeriodicActivity()
 }
 
 func (m *Manager) ExportConsumers() Gossip {

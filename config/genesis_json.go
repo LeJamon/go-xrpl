@@ -851,17 +851,3 @@ func parseAmendmentHash(hexHash string) ([32]byte, error) {
 	copy(hash[:], bytes)
 	return hash, nil
 }
-
-// DefaultGenesisConfig returns a default genesis configuration matching rippled defaults.
-// Fee format is derived from amendments: legacy when XRPFees is absent, modern when present.
-func DefaultGenesisConfig() *GenesisConfig {
-	return &GenesisConfig{
-		TotalXRP:            100_000_000_000 * 1_000_000, // 100 billion XRP
-		CloseTimeResolution: 30,
-		BaseFee:             drops.NewXRPAmount(10), // 10 drops
-		ReserveBase:         drops.DropsPerXRP * 10, // 10 XRP
-		ReserveIncrement:    drops.DropsPerXRP * 2,  // 2 XRP
-		Amendments:          nil,
-		InitialAccounts:     nil, // Will use master passphrase account
-	}
-}

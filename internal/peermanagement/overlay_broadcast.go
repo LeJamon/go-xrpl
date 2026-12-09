@@ -352,10 +352,6 @@ func (o *Overlay) PeersThatHave(suppressionHash [32]byte) []PeerID {
 	return o.messageSources(suppressionHash, false)
 }
 
-func (o *Overlay) releaseMessageSources(suppressionHash [32]byte) []PeerID {
-	return o.messageSources(suppressionHash, true)
-}
-
 // takeMessageSources removes the current inbound source set without marking
 // the message as relayed. RelayFromValidator marks it only after a recipient
 // successfully accepts the frame.

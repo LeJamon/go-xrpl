@@ -204,14 +204,6 @@ func NewFullBelowCacheWithBudget(budget CacheMemoryBudget) *FullBelowCache {
 	)
 }
 
-func newFullBelowCacheWithClock(
-	targetSize int,
-	targetAge time.Duration,
-	now func() time.Time,
-) *FullBelowCache {
-	return newFullBelowCacheWithClockAndBudget(targetSize, targetAge, now, nil)
-}
-
 func newFullBelowCacheWithClockAndBudget(
 	targetSize int,
 	targetAge time.Duration,

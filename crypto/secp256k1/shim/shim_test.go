@@ -40,49 +40,6 @@ func TestSecretKeyValid(t *testing.T) {
 	}
 }
 
-func TestSecretKeyReduce(t *testing.T) {
-	cases := []struct {
-		name string
-		in   string
-		out  string
-		ok   bool
-	}{
-		{"zero", "0000000000000000000000000000000000000000000000000000000000000000", "", false},
-		{"one", "0000000000000000000000000000000000000000000000000000000000000001", "0000000000000000000000000000000000000000000000000000000000000001", true},
-		{"order minus one", "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364140", "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364140", true},
-		{"order", testOrderHex, "", false},
-		{"order plus one", "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364142", "0000000000000000000000000000000000000000000000000000000000000001", true},
-		{"all ff", "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", "000000000000000000000000000000014551231950B75FC4402DA1732FC9BEBE", true},
-		{"two to the 255", "8000000000000000000000000000000000000000000000000000000000000000", "8000000000000000000000000000000000000000000000000000000000000000", true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			candidate := mustHex(t, tc.in)
-			got, ok := SecretKeyReduce(candidate)
-			if ok != tc.ok {
-				t.Fatalf("SecretKeyReduce ok = %v, want %v", ok, tc.ok)
-			}
-			if !tc.ok {
-				if got != nil {
-					t.Fatalf("SecretKeyReduce returned output for invalid candidate: %X", got)
-				}
-				return
-			}
-			want := mustHex(t, tc.out)
-			if !bytes.Equal(got, want) {
-				t.Fatalf("SecretKeyReduce = %X, want %X", got, want)
-			}
-			candidate[0] ^= 0xff
-			if !bytes.Equal(got, want) {
-				t.Fatal("reduced key aliases candidate input")
-			}
-		})
-	}
-	if got, ok := SecretKeyReduce(make([]byte, 31)); ok || got != nil {
-		t.Fatalf("accepted short candidate: %X, %v", got, ok)
-	}
-}
-
 func TestPublicKeyCreateAndParse(t *testing.T) {
 	secret := mustHex(t, testSecretHex)
 	public, ok := PublicKeyCreate(secret)

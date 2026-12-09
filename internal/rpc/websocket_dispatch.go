@@ -130,14 +130,6 @@ func (ws *WebSocketServer) handleMessage(wsConn *websocketConnection, message []
 	ws.handleRPCMethod(wsConn, rpcCtx, cmd)
 }
 
-func websocketCommandParams(message []byte, requestEcho map[string]any) (json.RawMessage, error) {
-	document, err := parseRPCDocument(message)
-	if err != nil {
-		return nil, err
-	}
-	return websocketCommandParamsFromDocument(document, requestEcho)
-}
-
 func websocketCommandParamsFromDocument(document rpcJSONDocument, requestEcho map[string]any) (json.RawMessage, error) {
 	var params map[string]json.RawMessage
 	if err := json.Unmarshal(document.raw, &params); err != nil {

@@ -1013,12 +1013,6 @@ func TestGetStrandQuality(t *testing.T) {
 // DebtDirection Tests
 
 func TestDebtDirection(t *testing.T) {
-	if !Issues(DebtDirectionIssues) {
-		t.Error("expected Issues() to return true for DebtDirectionIssues")
-	}
-	if Issues(DebtDirectionRedeems) {
-		t.Error("expected Issues() to return false for DebtDirectionRedeems")
-	}
 	if !Redeems(DebtDirectionRedeems) {
 		t.Error("expected Redeems() to return true for DebtDirectionRedeems")
 	}

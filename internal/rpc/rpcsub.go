@@ -44,25 +44,6 @@ type rpcSubMetrics struct {
 	capacityRejects  atomic.Uint64
 }
 
-type rpcSubMetricsSnapshot struct {
-	Queued           uint64
-	Dropped          uint64
-	DeliveryFailures uint64
-	CapacityRejects  uint64
-}
-
-func (m *rpcSubMetrics) snapshot() rpcSubMetricsSnapshot {
-	if m == nil {
-		return rpcSubMetricsSnapshot{}
-	}
-	return rpcSubMetricsSnapshot{
-		Queued:           m.queued.Load(),
-		Dropped:          m.dropped.Load(),
-		DeliveryFailures: m.deliveryFailures.Load(),
-		CapacityRejects:  m.capacityRejects.Load(),
-	}
-}
-
 // rpcSubMetricMilestone keeps runtime telemetry useful without emitting one
 // log record for every event on a busy subscription. The first observation
 // and powers of two provide an inexpensive cumulative signal as pressure

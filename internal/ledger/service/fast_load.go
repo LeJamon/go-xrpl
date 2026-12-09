@@ -306,29 +306,6 @@ func (s *Service) verifyStoredSHAMapMeasuredWithPolicy(
 	return metrics, err
 }
 
-func (s *Service) verifyStoredSHAMapWithTicks(
-	ctx context.Context,
-	root [32]byte,
-	mapType shamap.Type,
-	startedAt time.Time,
-	now func() time.Time,
-	ticks <-chan time.Time,
-) (err error) {
-	return s.verifyStoredSHAMapWithTicksReport(ctx, root, mapType, startedAt, now, ticks, nil)
-}
-
-func (s *Service) verifyStoredSHAMapWithTicksReport(
-	ctx context.Context,
-	root [32]byte,
-	mapType shamap.Type,
-	startedAt time.Time,
-	now func() time.Time,
-	ticks <-chan time.Time,
-	report func(storedSHAMapVerificationMetrics),
-) (err error) {
-	return s.verifyStoredSHAMapWithTicksReportPolicy(ctx, root, mapType, startedAt, now, ticks, report, storedSHAMapVerificationPolicy{})
-}
-
 func (s *Service) verifyStoredSHAMapWithTicksReportPolicy(
 	ctx context.Context,
 	root [32]byte,

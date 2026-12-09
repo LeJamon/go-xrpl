@@ -38,7 +38,9 @@ func TestCollectTransactionResultsDoesNotIndexPartialTraversal(t *testing.T) {
 	svc, err := New(DefaultConfig())
 	require.NoError(t, err)
 
-	results, err := svc.collectTransactionResults(failingTransactionResultSource{}, 2, [32]byte{3})
+	svc.historyComponent.mu.Lock()
+	results, err := svc.collectTransactionResultsLocked(failingTransactionResultSource{}, 2, [32]byte{3})
+	svc.historyComponent.mu.Unlock()
 	require.Error(t, err)
 	require.Nil(t, results)
 	require.Empty(t, svc.txIndex)
@@ -66,7 +68,9 @@ func TestCollectTransactionResultsSnapshotsValidationBeforeTraversal(t *testing.
 	svc, err := New(DefaultConfig())
 	require.NoError(t, err)
 
-	results, err := svc.collectTransactionResults(source, 2, [32]byte{3})
+	svc.historyComponent.mu.Lock()
+	results, err := svc.collectTransactionResultsLocked(source, 2, [32]byte{3})
+	svc.historyComponent.mu.Unlock()
 	require.NoError(t, err)
 
 	require.Len(t, results, 2)

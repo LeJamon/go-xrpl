@@ -280,232 +280,6 @@ func (sm *SHAMap) boundBelowCtx(ctx context.Context, node mapNode, ascending boo
 	return nil, nil
 }
 
-// walkFullBelow is the full-below-aware DFS behind walkMap, walkMapParallel,
-// GetMissingNodes and the sync completeness checks. It walks the subtree
-// rooted at node, invoking report for every non-empty branch whose child is
-// neither in memory nor recoverable from sm's family, and marking each
-// subtree it proves complete full-below at generation gen so a later walk
-// prunes it in O(1) instead of re-descending it. Mirrors rippled's
-// SHAMap::gmn_ProcessNodes (xrpld/shamap/detail/SHAMapSync.cpp).
-//
-// Returns:
-//   - fullBelow: every descendant of node is resident AND the walk covered
-//     them all. Only then is node marked; an ancestor is marked only once
-//     all of its children come back fullBelow. A missing child, a filtered
-//     child, a report-driven stop, or a strict error all leave fullBelow
-//     false so a node is never marked while a descendant is absent.
-//   - stopped: report asked to stop (the maxMissing cap). The caller must
-//     unwind without marking anything above.
-//   - err: a transient family error in strict mode.
-//
-// On a transient family fetch failure: strict=false treats the branch as
-// missing (rippled's getMissingNodes collapse, self-correcting via the
-// wire); strict=true aborts so FinishSync and CheckComplete never fabricate a
-// missing node or conclude complete over a skipped subtree.
-func walkFullBelow(
-	ctx context.Context,
-	sm *SHAMap,
-	node *innerNode,
-	nodeID NodeID,
-	nodeHash [32]byte,
-	depth int,
-	gen uint32,
-	filter SyncFilter,
-	strict bool,
-	cache *FullBelowCache,
-	report func(MissingNode) bool,
-	shouldStop func() bool,
-) (fullBelow, stopped bool, err error) {
-	var access *familyAccess
-	if sm != nil {
-		sm.backing.mu.RLock()
-		access = sm.backing.access
-		sm.backing.mu.RUnlock()
-	}
-	canRelease := sm != nil && access.available() && cache != nil
-	result, err := walkFullBelowStateAccess(
-		ctx, sm, access, node, nodeID, nodeHash, depth, gen, filter, strict, cache, false, canRelease, report, shouldStop,
-	)
-	return result.full, result.stopped, err
-}
-
-type fullBelowWalkResult struct {
-	full    bool
-	stored  bool
-	stopped bool
-}
-
-func walkFullBelowStateAccess(
-	ctx context.Context,
-	sm *SHAMap,
-	access *familyAccess,
-	node *innerNode,
-	nodeID NodeID,
-	nodeHash [32]byte,
-	depth int,
-	gen uint32,
-	filter SyncFilter,
-	strict bool,
-	cache *FullBelowCache,
-	nodeStored bool,
-	canRelease bool,
-	report func(MissingNode) bool,
-	shouldStop func() bool,
-) (fullBelowWalkResult, error) {
-	if err := ctx.Err(); err != nil {
-		return fullBelowWalkResult{stopped: true}, err
-	}
-	if node == nil {
-		return fullBelowWalkResult{full: true, stored: true}, nil
-	}
-	if shouldStop != nil && shouldStop() {
-		return fullBelowWalkResult{stopped: true}, nil
-	}
-	backed := access.available() && cache != nil
-	if backed && cache.Has(gen, nodeHash) {
-		return fullBelowWalkResult{full: true, stored: true}, nil
-	}
-	if !backed && node.isFullBelow(gen) {
-		return fullBelowWalkResult{full: true}, nil
-	}
-	if backed && !nodeStored {
-		nodeStored = storedNodeExistsContext(ctx, access, nodeHash)
-		if err := ctx.Err(); err != nil {
-			return fullBelowWalkResult{stopped: true}, err
-		}
-	}
-	result := fullBelowWalkResult{full: true, stored: nodeStored}
-
-	for branch := range BranchFactor {
-		if err := ctx.Err(); err != nil {
-			return fullBelowWalkResult{stopped: true}, err
-		}
-		if shouldStop != nil && shouldStop() {
-			return fullBelowWalkResult{stopped: true}, nil
-		}
-		child, childHash, isSet := node.LoadChild(branch)
-		if !isSet {
-			continue
-		}
-		childNodeID, cerr := nodeID.childNodeID(uint8(branch))
-		if cerr != nil {
-			continue
-		}
-
-		if backed && cache.Has(gen, childHash) {
-			if canRelease && child != nil {
-				sm.releaseChild(node, branch, child)
-			}
-			continue
-		}
-
-		attached := child != nil
-		childStored := false
-		if child == nil {
-			loaded, stored, lerr := fetchFromStoreContext(ctx, sm, access, node, branch)
-			if err := ctx.Err(); err != nil {
-				return fullBelowWalkResult{stopped: true}, err
-			}
-			if lerr != nil {
-				if strict {
-					return fullBelowWalkResult{}, lerr
-				}
-			}
-			if loaded != nil {
-				child = node.SetChildIfNil(branch, loaded)
-				attached = true
-				childStored = stored
-			}
-		}
-
-		if child == nil {
-			result.full = false
-			result.stored = false
-			if !filter.ShouldFetch(childHash) {
-				continue
-			}
-			if report(MissingNode{
-				Hash:       childHash,
-				Depth:      depth + 1,
-				ParentHash: nodeHash,
-				Branch:     branch,
-				NodeID:     childNodeID,
-			}) {
-				return fullBelowWalkResult{stopped: true}, nil
-			}
-			continue
-		}
-
-		inner, ok := child.(*innerNode)
-		if !ok {
-			if backed && !childStored {
-				childStored = storedNodeExistsContext(ctx, access, childHash)
-				if err := ctx.Err(); err != nil {
-					return fullBelowWalkResult{stopped: true}, err
-				}
-			}
-			if !childStored {
-				result.stored = false
-			} else if canRelease && attached {
-				sm.releaseChild(node, branch, child)
-			}
-			continue
-		}
-
-		childResult, childErr := walkFullBelowStateAccess(
-			ctx, sm, access, inner, childNodeID, childHash, depth+1, gen, filter, strict, cache, childStored, canRelease, report, shouldStop,
-		)
-		if childErr != nil {
-			return fullBelowWalkResult{}, childErr
-		}
-		if !childResult.full {
-			result.full = false
-		}
-		if !childResult.stored {
-			result.stored = false
-		}
-		if canRelease && childResult.full && childResult.stored {
-			if attached {
-				sm.releaseChild(node, branch, child)
-			}
-		}
-		if childResult.stopped {
-			return fullBelowWalkResult{stopped: true}, nil
-		}
-	}
-
-	if result.full {
-		node.setFullBelowGen(gen)
-		if result.stored && cache != nil {
-			cache.Insert(gen, nodeHash)
-		}
-	}
-	return result, nil
-}
-
-// walkSubtreeForMissing walks the subtree rooted at start, reporting every
-// non-empty branch whose child node is neither in memory nor recoverable
-// from sm's family, and pruning/marking completed subtrees via the map's
-// full-below cache. It returns (stopped, err) — stopped reports whether
-// report asked to stop. Callers that need the subtree's full-below result
-// (to mark the parent) call walkFullBelow directly.
-func walkSubtreeForMissing(
-	ctx context.Context,
-	sm *SHAMap,
-	start *innerNode,
-	startID NodeID,
-	startHash [32]byte,
-	startDepth int,
-	filter SyncFilter,
-	strict bool,
-	report func(MissingNode) bool,
-) (bool, error) {
-	gen, cache, done := fullBelowContext(sm)
-	defer done()
-	_, stopped, err := walkFullBelow(ctx, sm, start, startID, startHash, startDepth, gen, filter, strict, cache, report, nil)
-	return stopped, err
-}
-
 // fullBelowContext returns the generation and cache a walk over sm should
 // use. Every constructed SHAMap installs a cache, but defend against a
 // zero-value map by falling back to generation 0 (which no node ever
@@ -524,67 +298,30 @@ func fullBelowContext(sm *SHAMap) (uint32, *FullBelowCache, func()) {
 	return gen, cache, done
 }
 
-func fetchFromStoreContext(ctx context.Context, sm *SHAMap, access *familyAccess, parent *innerNode, branch int) (mapNode, bool, error) {
-	return fetchFromStoreModeContext(ctx, sm, access, parent, branch, false)
-}
-
 func fetchFromStoreForNodePlacementContext(ctx context.Context, sm *SHAMap, access *familyAccess, parent *innerNode, branch int) (mapNode, error) {
-	node, _, err := fetchFromStoreModeContext(ctx, sm, access, parent, branch, true)
-	return node, err
-}
-
-func fetchFromStoreModeContext(
-	ctx context.Context,
-	sm *SHAMap,
-	access *familyAccess,
-	parent *innerNode,
-	branch int,
-	forNodePlacement bool,
-) (mapNode, bool, error) {
 	if sm == nil || !access.available() {
-		return nil, false, nil
+		return nil, nil
 	}
 	child, hash, hasBranch := parent.LoadChild(branch)
 	if child != nil {
-		return child, false, nil
+		return child, nil
 	}
 	if !hasBranch || isZeroHash(hash) {
-		return nil, false, nil
+		return nil, nil
 	}
-	var (
-		data   []byte
-		stored bool
-		err    error
-	)
-	if forNodePlacement {
-		data, err = access.fetchForPlacement(ctx, hash)
-	} else {
-		data, stored, err = access.fetchPreferDurable(ctx, hash)
-	}
+	data, err := access.fetchForPlacement(ctx, hash)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if data == nil {
-		return nil, false, nil
+		return nil, nil
 	}
 	node, err := decodeAndVerifyPrefixNode(data, hash)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	sm.backing.loads.Add(1)
-	return node, stored, nil
-}
-
-func storedNodeExistsContext(ctx context.Context, access *familyAccess, hash [32]byte) bool {
-	if !access.available() || isZeroHash(hash) {
-		return false
-	}
-	data, err := access.fetchDurable(ctx, hash)
-	if err != nil || len(data) == 0 {
-		return false
-	}
-	node, err := deserializeFromPrefix(data)
-	return err == nil && node.Hash() == hash
+	return node, nil
 }
 
 func (sm *SHAMap) releaseChild(parent *innerNode, branch int, child mapNode) bool {

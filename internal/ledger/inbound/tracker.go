@@ -50,11 +50,6 @@ type terminalRecord struct {
 	at   time.Time
 }
 
-// NewTracker returns an empty Tracker.
-func NewTracker() *Tracker {
-	return NewTrackerWithClockAndSweepInterval(SystemClock, defaultTrackerSweepInterval)
-}
-
 // NewTrackerWithClock returns an empty Tracker driven by clock. A nil clock
 // uses SystemClock.
 func NewTrackerWithClock(clock Clock) *Tracker {

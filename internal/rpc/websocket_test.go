@@ -901,7 +901,11 @@ func TestWebSocketRedactsIDAndPreservesItInHandlerParams(t *testing.T) {
 
 func TestWebSocketCommandParamsPreservesRawReal(t *testing.T) {
 	message := []byte(`{"command":"subscribe","api_version":1,"id":{"SeCrEt":"private-id"},"real":0.0}`)
-	params, err := websocketCommandParams(message, map[string]any{
+	document, err := parseRPCDocument(message)
+	if err != nil {
+		t.Fatalf("parse command: %v", err)
+	}
+	params, err := websocketCommandParamsFromDocument(document, map[string]any{
 		"id": map[string]any{"SeCrEt": maskedValue},
 	})
 	if err != nil {

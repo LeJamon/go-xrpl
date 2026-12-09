@@ -2,6 +2,7 @@ package peermanagement
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"testing"
 
@@ -137,7 +138,7 @@ func TestServeFetchPack_TooEarlyAddsMalformedCharge(t *testing.T) {
 		charges = append(charges, fee)
 	})
 
-	o.serveFetchPack(peer.ID(), &message.GetObjectByHash{
+	o.serveFetchPackContext(context.Background(), peer.ID(), &message.GetObjectByHash{
 		ObjType:    message.ObjectTypeFetchPack,
 		Query:      true,
 		LedgerHash: bytes.Repeat([]byte{0x33}, 32),
@@ -158,7 +159,7 @@ func TestServeFetchPack_BusyProviderIsNotCharged(t *testing.T) {
 		charges = append(charges, fee)
 	})
 
-	o.serveFetchPack(peer.ID(), &message.GetObjectByHash{
+	o.serveFetchPackContext(context.Background(), peer.ID(), &message.GetObjectByHash{
 		ObjType:    message.ObjectTypeFetchPack,
 		Query:      true,
 		LedgerHash: bytes.Repeat([]byte{0x44}, 32),

@@ -56,11 +56,7 @@ func (v *vaultData) assetToIssueValue() ledgerfields.IssueValue {
 	return ledgerfields.IssueValue{Currency: v.Asset.Currency, Issuer: v.Asset.Issuer}
 }
 
-// serializeVault encodes a vault ledger entry to its canonical binary form.
-func serializeVault(v *vaultData) ([]byte, error) {
-	return serializeVaultForRules(v, nil)
-}
-
+// serializeVaultForRules encodes a vault ledger entry to its canonical binary form.
 func serializeVaultForRules(v *vaultData, rules *amendment.Rules) ([]byte, error) {
 	entry := &ledgerfields.Vault{}
 	entry.SetFlags(v.Flags)

@@ -221,15 +221,6 @@ func TestPeer_InboundOutbound(t *testing.T) {
 	assert.False(t, outboundPeer.Inbound())
 }
 
-// TestPeerConfig tests peer configuration
-func TestPeerConfig(t *testing.T) {
-	cfg := DefaultPeerConfig()
-
-	// PeerTLSConfig is intentionally nil in the default — callers must
-	// supply CertPEM/KeyPEM derived from the local Identity.
-	assert.Nil(t, cfg.PeerTLSConfig)
-}
-
 // TestPeerConstants tests that constants have expected values
 func TestPeerConstants(t *testing.T) {
 	assert.Equal(t, 10*time.Second, DefaultConnectTimeout)

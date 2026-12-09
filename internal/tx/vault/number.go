@@ -10,12 +10,8 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 )
 
-// vaultNumber parses a NUMBER field string ("" meaning zero) using the legacy
-// small range. Rules-aware Vault paths use vaultNumberForRules.
-func vaultNumber(s string) (state.XRPLNumber, error) {
-	return vaultNumberScaled(s, state.MantissaScaleSmall)
-}
-
+// vaultNumberForRules parses a NUMBER field string ("" meaning zero) in the
+// rules-selected mantissa range.
 func vaultNumberForRules(s string, rules *amendment.Rules) (state.XRPLNumber, error) {
 	return vaultNumberScaled(s, vaultNumberScale(rules))
 }

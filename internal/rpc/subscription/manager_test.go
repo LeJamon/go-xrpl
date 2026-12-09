@@ -3,6 +3,8 @@ package subscription
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"runtime"
 	"strconv"
 	"strings"
@@ -756,4 +758,91 @@ func BenchmarkIndexedBookFanoutUnrelatedState(b *testing.B) {
 			}
 		})
 	}
+}
+
+func (sm *Manager) checkInvariants() error {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	total := 0
+	for id, record := range sm.connections {
+		if record == nil || record.conn == nil || record.conn.ID() != id {
+			return fmt.Errorf("invalid connection record for %q", id)
+		}
+		if record.detaching {
+			return fmt.Errorf("detaching connection remains registered: %q", id)
+		}
+		items := len(record.streams) + len(record.books) + len(record.history)
+		for _, accounts := range record.accounts {
+			items += len(accounts)
+		}
+		if items != record.items {
+			return fmt.Errorf("connection %q items=%d, indexed=%d", id, record.items, items)
+		}
+		total += items
+		for stream := range record.streams {
+			if _, ok := sm.streamIndex[stream][record]; !ok {
+				return fmt.Errorf("connection %q missing stream reverse edge %q", id, stream)
+			}
+		}
+		for stream, accounts := range record.accounts {
+			for account := range accounts {
+				if _, ok := sm.accountIndex[stream][account][record]; !ok {
+					return fmt.Errorf("connection %q missing account reverse edge %q/%q", id, stream, account)
+				}
+			}
+		}
+		for value := range record.books {
+			if _, ok := sm.bookIndex[value][record]; !ok {
+				return fmt.Errorf("connection %q missing book reverse edge", id)
+			}
+		}
+	}
+	if total != sm.items {
+		return fmt.Errorf("manager items=%d, indexed=%d", sm.items, total)
+	}
+	for stream, listeners := range sm.streamIndex {
+		if len(listeners) == 0 {
+			return fmt.Errorf("empty stream index %q", stream)
+		}
+		for record := range listeners {
+			if current := sm.connections[record.conn.ID()]; current != record {
+				return fmt.Errorf("stream index %q contains unregistered record", stream)
+			}
+			if _, ok := record.streams[stream]; !ok {
+				return fmt.Errorf("stream index %q missing connection edge", stream)
+			}
+		}
+	}
+	for stream, accounts := range sm.accountIndex {
+		if len(accounts) == 0 {
+			return fmt.Errorf("empty account stream index %q", stream)
+		}
+		for account, listeners := range accounts {
+			if len(listeners) == 0 {
+				return fmt.Errorf("empty account index %q/%q", stream, account)
+			}
+			for record := range listeners {
+				if current := sm.connections[record.conn.ID()]; current != record {
+					return fmt.Errorf("account index %q/%q contains unregistered record", stream, account)
+				}
+				if _, ok := record.accounts[stream][account]; !ok {
+					return fmt.Errorf("account index %q/%q missing connection edge", stream, account)
+				}
+			}
+		}
+	}
+	for value, listeners := range sm.bookIndex {
+		if len(listeners) == 0 {
+			return errors.New("empty book index")
+		}
+		for record := range listeners {
+			if current := sm.connections[record.conn.ID()]; current != record {
+				return errors.New("book index contains unregistered record")
+			}
+			if _, ok := record.books[value]; !ok {
+				return errors.New("book index missing connection edge")
+			}
+		}
+	}
+	return nil
 }

@@ -23,27 +23,6 @@ func TestPaymentNumberMathUsesRulesScale(t *testing.T) {
 	require.Equal(t, state.MantissaScaleSmall, numberMathForRules(amendment.EmptyRules()).ctx.Scale())
 }
 
-func TestSolveQuadraticEqRetainsRulesScale(t *testing.T) {
-	small := legacyNumberMath()
-	large := numberMath{ctx: state.NewNumberContext(state.MantissaScaleLarge, true)}
-
-	coefficients := func(m numberMath) (state.XRPLNumber, state.XRPLNumber, state.XRPLNumber) {
-		three := m.int(3)
-		return m.int(2).Div(three), m.int(1).Div(three), m.int(-1).Div(three)
-	}
-
-	a, b, c := coefficients(small)
-	smallRoot := solveQuadraticEq(small, a, b, c)
-	a, b, c = coefficients(large)
-	largeRoot := solveQuadraticEq(large, a, b, c)
-
-	require.Equal(t, state.MantissaScaleSmall, smallRoot.MantissaScale())
-	require.Equal(t, state.MantissaScaleLarge, largeRoot.MantissaScale())
-	require.Equal(t, "0.5000000000000002", smallRoot.String())
-	require.Equal(t, "0.5000000000000000002", largeRoot.String())
-	require.False(t, smallRoot.Equal(largeRoot))
-}
-
 func TestAMMQualityFunctionKeepsNumberContext(t *testing.T) {
 	m := numberMath{ctx: state.NewNumberContext(state.MantissaScaleLarge, true)}
 	poolGets := state.NewXRPAmountFromInt(10_000_000)

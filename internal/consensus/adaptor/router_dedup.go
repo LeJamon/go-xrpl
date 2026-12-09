@@ -150,17 +150,6 @@ func newTransactionSuppression(ttl time.Duration, maxSize int) *transactionSuppr
 	}
 }
 
-// claim atomically reserves the expensive ingress processing for one worker.
-// Duplicates refresh cache retention but do not extend the process interval.
-func (s *transactionSuppression) claim(hash [32]byte, peerID uint64) (shouldProcess, bad bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := s.now()
-	s.evictExpiredLocked(now)
-	entry := s.entryLocked(hash, peerID, now)
-	return s.claimContextLocked(entry, now, 0, entry.bad)
-}
-
 // Role signatures use separate suppression contexts across prefix changes.
 func (s *transactionSuppression) claimWithSignatureContexts(
 	hash [32]byte,
@@ -411,23 +400,6 @@ func (s *messageSuppression) allowRetry(hash [32]byte) {
 	s.mu.Lock()
 	s.removeLocked(hash)
 	s.mu.Unlock()
-}
-
-func (s *messageSuppression) seenRecently(hash [32]byte) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := s.now()
-	entry, ok := s.entries[hash]
-	if !ok {
-		return false
-	}
-	if s.expired(entry, now) {
-		s.removeLocked(hash)
-		return false
-	}
-	entry.seenAt = now
-	s.order.MoveToBack(entry.order)
-	return true
 }
 
 // recordPeer marks peerID as a peer known to already have the message

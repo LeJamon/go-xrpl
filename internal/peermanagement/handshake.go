@@ -97,13 +97,6 @@ type LedgerHints struct {
 	Parent [32]byte
 }
 
-func DefaultHandshakeConfig() HandshakeConfig {
-	return HandshakeConfig{
-		UserAgent:          "goXRPL/0.1.0",
-		EnableLedgerReplay: true,
-	}
-}
-
 // BuildHandshakeRequest builds an HTTP upgrade request for peer connection.
 func BuildHandshakeRequest(id *Identity, sharedValue []byte, cfg HandshakeConfig) (*http.Request, error) {
 	req, err := http.NewRequest("GET", "/", nil) //nolint:noctx // request is serialized via Write to a raw conn, not sent through an http.Client
@@ -728,24 +721,6 @@ func (f Feature) String() string {
 		return "transactionBatching"
 	default:
 		return "unknown"
-	}
-}
-
-// ParseFeature accepts the legacy "reduceRelay" alias plus vprr/txrr.
-func ParseFeature(s string) (Feature, bool) {
-	switch strings.ToLower(s) {
-	case "ledgerreplay":
-		return FeatureLedgerReplay, true
-	case "compression":
-		return FeatureCompression, true
-	case "reducerelay", "vpreducerelay", "vprr":
-		return FeatureVpReduceRelay, true
-	case "txreducerelay", "txrr":
-		return FeatureTxReduceRelay, true
-	case "transactionbatching":
-		return FeatureTransactionBatching, true
-	default:
-		return 0, false
 	}
 }
 

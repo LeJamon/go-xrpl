@@ -2,6 +2,7 @@ package peermanagement
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"testing"
 
@@ -30,6 +31,18 @@ func decodeGetObjectsReply(t *testing.T, peer *Peer) *message.GetObjectByHash {
 		t.Fatal("expected a TMGetObjectByHash reply frame, got none")
 		return nil
 	}
+}
+
+// serveGetObjects applies the dispatcher's admission charge, then serves req.
+func (o *Overlay) serveGetObjects(peerID PeerID, req *message.GetObjectByHash) {
+	if o.nodeObjectProvider != nil &&
+		(len(req.LedgerHash) == 0 || len(req.LedgerHash) == 32) &&
+		len(req.Objects) <= hardMaxReplyNodes {
+		if peer, ok := o.getPeer(peerID); ok {
+			peer.Charge(resource.FeeModerateBurdenPeer(), "get object by hash request")
+		}
+	}
+	o.serveGetObjectsContext(context.Background(), peerID, req)
 }
 
 func newServeTestPeer(t *testing.T, id PeerID) *Peer {

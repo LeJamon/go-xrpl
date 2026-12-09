@@ -925,3 +925,7 @@ func TestTracker_FailedEntryCarriesRichShape(t *testing.T) {
 		t.Errorf("failed entry must not report peers, got %#v", entry)
 	}
 }
+
+func NewTracker() *Tracker {
+	return NewTrackerWithClockAndSweepInterval(SystemClock, defaultTrackerSweepInterval)
+}

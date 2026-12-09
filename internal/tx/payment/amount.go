@@ -247,16 +247,6 @@ func FromEitherAmount(e EitherAmount) tx.Amount {
 	return e.IOU
 }
 
-func MulRatio(amt EitherAmount, num, den uint32, roundUp bool) EitherAmount {
-	return MulRatioWithNumberContext(
-		amt,
-		num,
-		den,
-		roundUp,
-		state.NewNumberContext(state.MantissaScaleSmall, false),
-	)
-}
-
 func MulRatioWithNumberContext(
 	amt EitherAmount,
 	num, den uint32,

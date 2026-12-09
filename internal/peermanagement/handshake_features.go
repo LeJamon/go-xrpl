@@ -13,13 +13,6 @@ func NewFeatureSet() *FeatureSet {
 	}
 }
 
-func DefaultFeatureSet() *FeatureSet {
-	fs := NewFeatureSet()
-	fs.Enable(FeatureCompression)
-	fs.Enable(FeatureReduceRelay)
-	return fs
-}
-
 func (fs *FeatureSet) Enable(f Feature) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()

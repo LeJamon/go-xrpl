@@ -55,45 +55,6 @@ func TestNewIdentity(t *testing.T) {
 	assert.True(t, strings.HasPrefix(encoded, "n"))
 }
 
-// TestNewIdentityFromSeed tests creating identity from seed
-func TestNewIdentityFromSeed(t *testing.T) {
-	// Test that same seed produces same identity
-	seed1 := []byte("test_seed_16bytes")
-	id1, err := NewIdentityFromSeed(seed1)
-	require.NoError(t, err)
-
-	id2, err := NewIdentityFromSeed(seed1)
-	require.NoError(t, err)
-
-	// Same seed should produce same keys
-	assert.Equal(t, id1.PublicKeyHex(), id2.PublicKeyHex())
-	assert.Equal(t, id1.PrivateKeyHex(), id2.PrivateKeyHex())
-
-	// Different seeds should produce different keys
-	seed2 := []byte("different_seed_1")
-	id3, err := NewIdentityFromSeed(seed2)
-	require.NoError(t, err)
-
-	assert.NotEqual(t, id1.PublicKeyHex(), id3.PublicKeyHex())
-}
-
-func TestNewIdentityFromSeed_PreservesLegacyScalar(t *testing.T) {
-	seed := []byte("test_seed_16bytes")
-	hash := sha512.Sum512(seed)
-
-	id, err := NewIdentityFromSeed(seed)
-	require.NoError(t, err)
-	assert.Equal(t, "00"+hex.EncodeToString(hash[:32]), id.PrivateKeyHex())
-}
-
-// TestNewIdentityFromSeed_TooShort tests that short seeds are rejected
-func TestNewIdentityFromSeed_TooShort(t *testing.T) {
-	shortSeed := make([]byte, 15) // Less than 16 bytes
-	_, err := NewIdentityFromSeed(shortSeed)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "at least 16 bytes")
-}
-
 // TestNewIdentityFromPrivateKey tests creating identity from hex private key
 // Reference: rippled SecretKey_test.cpp test vectors
 func TestNewIdentityFromPrivateKey(t *testing.T) {
@@ -217,20 +178,6 @@ func TestEncodedPublicKey(t *testing.T) {
 	// Length should be around 52-53 characters for node public keys
 	assert.True(t, len(encoded) >= 50 && len(encoded) <= 55,
 		"encoded length %d outside expected range", len(encoded))
-}
-
-// TestGenerateSeed tests random seed generation
-func TestGenerateSeed(t *testing.T) {
-	seed1, err := GenerateSeed()
-	require.NoError(t, err)
-	assert.Len(t, seed1, 16)
-
-	seed2, err := GenerateSeed()
-	require.NoError(t, err)
-	assert.Len(t, seed2, 16)
-
-	// Seeds should be different (with overwhelming probability)
-	assert.False(t, bytes.Equal(seed1, seed2))
 }
 
 // TestIdentityRoundTrip tests creating identity, exporting, and reimporting

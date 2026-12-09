@@ -126,45 +126,12 @@ func isCredentialKey(key string) bool {
 func rpcInternalError() *rpcerrors.RpcError {
 	return rpcerrors.RpcErrorInternal()
 }
-func (s *Server) executeMethod(method string, params json.RawMessage, ctx *types.RpcContext) (any, *rpcerrors.RpcError) {
-	clientIP := ""
-	if ctx != nil {
-		clientIP = ctx.ClientIP
-	}
-	rpcLog().Debug("rpc", "method", method, "client", clientIP)
-	// Both transports signal a forbidden admin-only command via RpcErrorForbidden.
-	// rippled resolves it at the role layer (Role::FORBID) ahead of the handler
-	// and renders it per transport — HTTP single 403 "Forbidden", batch
-	// make_json_error(forbidden), WS rpcError(rpcFORBIDDEN) (ServerHandler.cpp:482-486,
-	// 750-762). The writers special-case IsForbidden; in-handler permission
-	// denials keep returning rpcNO_PERMISSION on the normal result envelope.
-	return dispatchMethod(s.registry, s.resourceManager, s.services, ctx, method, params, rpcerrors.RpcErrorForbidden, rpcLog())
-}
 func resolveMethod(registry *types.MethodRegistry, method string, apiVersion int) methodResolution {
 	handler, exists := registry.Get(method)
 	return methodResolution{
 		handler:  handler,
 		resolved: exists && handlerSupportsVersion(handler, apiVersion),
 	}
-}
-func dispatchMethod(
-	registry *types.MethodRegistry,
-	manager *resource.Manager,
-	services *types.ServiceGraph,
-	ctx *types.RpcContext,
-	method string,
-	params json.RawMessage,
-	adminGate func(string) *rpcerrors.RpcError,
-	log xrpllog.Logger,
-) (any, *rpcerrors.RpcError) {
-	if rpcErr := validateApiVersion(ctx); rpcErr != nil {
-		return nil, rpcErr
-	}
-	resolution := resolveMethod(registry, method, ctx.ApiVersion)
-	if rpcErr := admitMethod(manager, ctx, method, resolution, adminGate, true, log); rpcErr != nil {
-		return nil, rpcErr
-	}
-	return dispatchResolvedMethod(services, ctx, method, params, resolution, log)
 }
 func admitMethod(
 	manager *resource.Manager,

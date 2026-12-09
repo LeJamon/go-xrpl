@@ -4,10 +4,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"math"
 	"strconv"
 
-	"github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/serdes"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/types"
@@ -17,50 +15,16 @@ import (
 var (
 	// ErrSigningClaimFieldNotFound is returned when the channel and amount fields are not both present.
 	ErrSigningClaimFieldNotFound = errors.New("channel and amount fields are required")
-	// ErrBatchFlagsFieldNotFound is returned when the flags field is missing.
-	ErrBatchFlagsFieldNotFound = errors.New("missing flags field")
-	// ErrBatchAccountFieldNotFound is returned when the batch account field is missing.
-	ErrBatchAccountFieldNotFound = errors.New("missing account field")
-	// ErrBatchSequenceFieldNotFound is returned when the batch sequence field is missing.
-	ErrBatchSequenceFieldNotFound = errors.New("missing sequence field")
-	// ErrBatchAccountNotString is returned when the batch account field is not a string.
-	ErrBatchAccountNotString = errors.New("account field must be a string")
-	// ErrBatchSequenceNotUInt32 is returned when the batch sequence is not a uint32.
-	ErrBatchSequenceNotUInt32 = errors.New("sequence field must be a uint32")
-	// ErrBatchTxIDsFieldNotFound is returned when the txIDs field is missing.
-	ErrBatchTxIDsFieldNotFound = errors.New("missing txIDs field")
-	// ErrBatchTxIDsNotArray is returned when the txIDs field is not an array.
-	ErrBatchTxIDsNotArray = errors.New("txIDs field must be an array")
-	// ErrBatchTxIDNotString is returned when a txID is not a string.
-	ErrBatchTxIDNotString = errors.New("each txID must be a string")
-	// ErrBatchFlagsNotUInt32 is returned when the flags field is not a uint32.
-	ErrBatchFlagsNotUInt32 = errors.New("flags field must be a uint32")
-	// ErrBatchTxIDsLengthTooLong is returned when the txIDs field is too long.
-	ErrBatchTxIDsLengthTooLong = errors.New("txIDs length exceeds maximum uint32 value")
-	// ErrBatchTooManyTxIDs is returned when the batch contains too many txIDs.
-	ErrBatchTooManyTxIDs = errors.New("txIDs length exceeds maximum batch size")
 	// ErrUnknownField is returned when Encode receives a JSON key with no
 	// matching field definition. Silently dropping unknown keys masks typos
 	// (e.g. "Acount" vs "Account") that produce different binary transactions.
 	ErrUnknownField = errors.New("unknown field")
 )
 
-// AsArrayTooLargeError reports whether err is a JSON array-size-cap violation
-// raised during JSON->binary encoding and, if so, returns rippled's error
-// message. RPC entry points map it to invalidParams.
-func AsArrayTooLargeError(err error) (string, bool) {
-	var e *types.JSONArrayTooLargeError
-	if errors.As(err, &e) {
-		return e.Error(), true
-	}
-	return "", false
-}
-
 const (
 	txMultiSigPrefix          = "534D5400"
 	paymentChannelClaimPrefix = "434C4D00"
 	txSigPrefix               = "53545800"
-	batchPrefix               = "42434800"
 	counterpartySigPrefix     = "43505400"
 	counterpartyMultiPrefix   = "43504D00"
 	sponsorSigPrefix          = "53504E00"
@@ -118,13 +82,6 @@ func Encode(json map[string]any) (string, error) {
 		return "", err
 	}
 	return protocol.UpperHex(b), nil
-}
-
-// EncodeForMultisigning encodes a transaction into binary format in preparation for providing one
-// signature towards a multi-signed transaction. Only signing fields are
-// encoded. The caller's map is never mutated.
-func EncodeForMultisigning(json map[string]any, xrpAccountID string) (string, error) {
-	return EncodeForMultisigningRole(json, xrpAccountID, TransactionRole, false)
 }
 
 // EncodeForSigningRole encodes a transaction for a role-specific signature.
@@ -255,89 +212,6 @@ func EncodeForSigningClaim(json map[string]any) (string, error) {
 	amount[7] = byte(drops)
 
 	return paymentChannelClaimPrefix + protocol.UpperHex(channel) + protocol.UpperHex(amount), nil
-}
-
-// EncodeForSigningBatch encodes a batch transaction into binary format in preparation for signing.
-func EncodeForSigningBatch(json map[string]any) (string, error) {
-	if json["account"] == nil {
-		return "", ErrBatchAccountFieldNotFound
-	}
-	if json["sequence"] == nil {
-		return "", ErrBatchSequenceFieldNotFound
-	}
-	if json["flags"] == nil {
-		return "", ErrBatchFlagsFieldNotFound
-	}
-	if json["txIDs"] == nil {
-		return "", ErrBatchTxIDsFieldNotFound
-	}
-
-	txIDsInterface, ok := json["txIDs"].([]string)
-	if !ok {
-		return "", ErrBatchTxIDsNotArray
-	}
-	if len(txIDsInterface) > 8 {
-		return "", ErrBatchTooManyTxIDs
-	}
-
-	account, ok := json["account"].(string)
-	if !ok {
-		return "", ErrBatchAccountNotString
-	}
-	_, accountID, err := addresscodec.DecodeClassicAddressToAccountID(account)
-	if err != nil {
-		return "", err
-	}
-
-	sequence, ok := json["sequence"].(uint32)
-	if !ok {
-		return "", ErrBatchSequenceNotUInt32
-	}
-
-	_, ok = json["flags"].(uint32)
-	if !ok {
-		return "", ErrBatchFlagsNotUInt32
-	}
-
-	flagsType := &types.UInt32{}
-	flagsBytes, err := flagsType.FromJSON(json["flags"])
-	if err != nil {
-		return "", err
-	}
-
-	txIDsLengthType := &types.UInt32{}
-	txIDsLength := len(txIDsInterface)
-	if uint64(txIDsLength) > math.MaxUint32 {
-		return "", ErrBatchTxIDsLengthTooLong
-	}
-	txIDsLengthBytes, err := txIDsLengthType.FromJSON(uint32(txIDsLength))
-	if err != nil {
-		return "", err
-	}
-
-	totalSize := len(batchPrefix) + 2*len(accountID) + 8 + 2*len(flagsBytes) + 2*len(txIDsLengthBytes) + txIDsLength*2*types.HashLengthBytes
-	buf := make([]byte, 0, totalSize)
-	buf = append(buf, batchPrefix...)
-	buf = protocol.AppendUpperHex(buf, accountID)
-	sequenceBytes := make([]byte, 4)
-	sequenceBytes[0] = byte(sequence >> 24)
-	sequenceBytes[1] = byte(sequence >> 16)
-	sequenceBytes[2] = byte(sequence >> 8)
-	sequenceBytes[3] = byte(sequence)
-	buf = protocol.AppendUpperHex(buf, sequenceBytes)
-	buf = protocol.AppendUpperHex(buf, flagsBytes)
-	buf = protocol.AppendUpperHex(buf, txIDsLengthBytes)
-
-	for _, txID := range txIDsInterface {
-		hash256 := types.NewHash256()
-		txIDBytes, err := hash256.FromJSON(txID)
-		if err != nil {
-			return "", err
-		}
-		buf = protocol.AppendUpperHex(buf, txIDBytes)
-	}
-
-	return string(buf), nil
 }
 
 // removeNonSigningFields returns a copy of the JSON transaction object with

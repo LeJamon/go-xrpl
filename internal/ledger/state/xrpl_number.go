@@ -457,13 +457,6 @@ func newNumber(mantissa int64, exponent int, scale MantissaScale, mode RoundingM
 	return n
 }
 
-// newXRPLNumberRaw builds a Number from an external (mantissa, exponent) without
-// normalizing. The scale is irrelevant because ToInt64WithMode reads the external view.
-func newXRPLNumberRaw(mantissa int64, exponent int) XRPLNumber {
-	neg, m := externalToInternal(mantissa)
-	return XRPLNumber{negative: neg, mantissa: m, exponent: exponent}
-}
-
 // newXRPLNumberRawUnsigned builds a positive Number from an unsigned mantissa
 // without narrowing it before ToInt64WithMode applies its exponent.
 func newXRPLNumberRawUnsigned(mantissa uint64, exponent int) XRPLNumber {

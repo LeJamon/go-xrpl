@@ -2,6 +2,7 @@ package peermanagement
 
 import (
 	"bytes"
+	"context"
 	"testing"
 	"time"
 
@@ -376,10 +377,10 @@ func TestServeDoTransactions_FetchesViaProvider(t *testing.T) {
 			{Hash: missingHash[:]},
 		},
 	}
-	o.serveDoTransactions(peer.ID(), req)
+	o.serveDoTransactionsContext(context.Background(), peer.ID(), req)
 
 	assert.Equal(t, 2, lookups,
-		"serveDoTransactions must consult the provider for every requested hash")
+		"serveDoTransactionsContext must consult the provider for every requested hash")
 	// The peer.Send call may have failed (no real socket) — we don't
 	// assert on it. The behavioural guarantee is that the provider
 	// was consulted for both hashes and the handler returned cleanly.
@@ -409,7 +410,7 @@ func TestServeDoTransactions_UsesCacheStateAndRejectsMissing(t *testing.T) {
 	peer := NewPeer(PeerID(8), Endpoint{Host: "127.0.0.1", Port: 51235}, false, id, make(chan Event, 1))
 	o.peers[peer.ID()] = peer
 
-	o.serveDoTransactions(peer.ID(), &message.GetObjectByHash{
+	o.serveDoTransactionsContext(context.Background(), peer.ID(), &message.GetObjectByHash{
 		ObjType: message.ObjectTypeTransactions,
 		Query:   true,
 		Objects: []message.IndexedObject{{Hash: includedHash[:]}, {Hash: queuedHash[:]}},
@@ -429,7 +430,7 @@ func TestServeDoTransactions_UsesCacheStateAndRejectsMissing(t *testing.T) {
 	assert.NotZero(t, reply.Transactions[0].ReceiveTimestamp)
 	assert.NotZero(t, reply.Transactions[1].ReceiveTimestamp)
 
-	o.serveDoTransactions(peer.ID(), &message.GetObjectByHash{
+	o.serveDoTransactionsContext(context.Background(), peer.ID(), &message.GetObjectByHash{
 		ObjType: message.ObjectTypeTransactions,
 		Query:   true,
 		Objects: []message.IndexedObject{{Hash: includedHash[:]}, {Hash: missingHash[:]}},
@@ -460,7 +461,7 @@ func TestServeDoTransactions_RejectsMoreThanCacheCap(t *testing.T) {
 		objects[i].Hash = make([]byte, 32)
 		objects[i].Hash[0] = byte(i)
 	}
-	o.serveDoTransactions(peer.ID(), &message.GetObjectByHash{
+	o.serveDoTransactionsContext(context.Background(), peer.ID(), &message.GetObjectByHash{
 		ObjType: message.ObjectTypeTransactions,
 		Query:   true,
 		Objects: objects,

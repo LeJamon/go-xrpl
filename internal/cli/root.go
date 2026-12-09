@@ -48,10 +48,6 @@ func defaultCommandDependencies() commandDependencies {
 	}
 }
 
-func NewRootCommand(streams IOStreams) *cobra.Command {
-	return newRootCommand(streams, defaultCommandDependencies())
-}
-
 func newRootCommand(streams IOStreams, deps commandDependencies) *cobra.Command {
 	all.RegisterAll()
 	streams = resolvedStreams(streams)

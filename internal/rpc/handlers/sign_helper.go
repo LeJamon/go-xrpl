@@ -247,10 +247,6 @@ func jsonFieldPresent(params json.RawMessage, field string) bool {
 	return ok
 }
 
-func checkPayment(txMap map[string]any, params json.RawMessage, doPath bool, rpcCtx *types.RpcContext) *rpcerrors.RpcError {
-	return checkPaymentWithRules(txMap, params, doPath, rpcCtx, transactionRulesForContext(rpcCtx))
-}
-
 func checkPaymentWithRules(txMap map[string]any, params json.RawMessage, doPath bool, rpcCtx *types.RpcContext, rules *amendment.Rules) *rpcerrors.RpcError {
 	if txMap["TransactionType"] != "Payment" {
 		return nil

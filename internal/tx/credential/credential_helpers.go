@@ -201,10 +201,6 @@ func CheckCredentialExpired(cred *CredentialEntry, closeTime uint32) bool {
 // duplicate error so each call site keeps its existing message. A malformed
 // field returns temMALFORMED.
 // Reference: rippled CredentialHelpers.cpp credentials::checkFields().
-func CheckFields(ids []string, present bool, dupDetail string) error {
-	return CheckFieldsWithRules(ids, present, dupDetail, nil)
-}
-
 func CheckFieldsWithRules(ids []string, present bool, dupDetail string, rules *amendment.Rules) error {
 	if !present {
 		return nil

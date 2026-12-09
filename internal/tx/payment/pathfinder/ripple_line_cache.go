@@ -114,11 +114,6 @@ func NewRippleLineCache(ledger tx.LedgerView) *RippleLineCache {
 	}
 }
 
-// GetLedger returns the underlying ledger view.
-func (c *RippleLineCache) GetLedger() tx.LedgerView {
-	return c.ledger
-}
-
 // GetRippleLines returns trust lines for the given account and direction.
 // Results are cached.
 //

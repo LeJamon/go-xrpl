@@ -96,7 +96,7 @@ func TestColdVerificationCannotConsumePersistenceProgressReserve(t *testing.T) {
 	verify, err := pool.NewAccount("verification", verificationBytes, verificationBytes)
 	require.NoError(t, err)
 	svc := &Service{config: Config{PersistenceMemory: persist, ReplayVerificationMemory: verify, FastLoadWorkers: 2}}
-	workers, _, release, err := svc.acquireReplayColdWorkspace(t.Context())
+	workers, _, release, err := svc.acquireReplayWorkspace(t.Context(), shamap.TypeState)
 	require.NoError(t, err)
 	defer release()
 	require.Equal(t, 1, workers, "leave a workspace for transaction completion")

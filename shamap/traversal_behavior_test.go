@@ -75,9 +75,6 @@ func TestSme_walkMapNilAndInvalidRoot(t *testing.T) {
 	sm.tree.mu.Lock()
 	sm.tree.root = nil
 	sm.tree.mu.Unlock()
-	if got := sm.walkMap(0, nil); got != nil {
-		t.Errorf("walkMap nil root: want nil, got %v", got)
-	}
 	if got := sm.walkMapParallel(0, nil); got != nil {
 		t.Errorf("walkMapParallel nil root: want nil, got %v", got)
 	}
@@ -86,9 +83,6 @@ func TestSme_walkMapNilAndInvalidRoot(t *testing.T) {
 	sm2.tree.mu.Lock()
 	sm2.tree.state = stateInvalid
 	sm2.tree.mu.Unlock()
-	if got := sm2.walkMap(0, nil); got != nil {
-		t.Errorf("walkMap invalid state: want nil, got %v", got)
-	}
 	if got := sm2.walkMapParallel(0, nil); got != nil {
 		t.Errorf("walkMapParallel invalid state: want nil, got %v", got)
 	}

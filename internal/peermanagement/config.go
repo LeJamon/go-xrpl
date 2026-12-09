@@ -368,20 +368,6 @@ func WithDataDir(path string) Option {
 	}
 }
 
-// WithConnectTimeout sets the connection timeout.
-func WithConnectTimeout(d time.Duration) Option {
-	return func(c *Config) {
-		c.ConnectTimeout = d
-	}
-}
-
-// WithHandshakeTimeout sets the handshake timeout.
-func WithHandshakeTimeout(d time.Duration) Option {
-	return func(c *Config) {
-		c.HandshakeTimeout = d
-	}
-}
-
 // WithReduceRelay enables or disables reduce-relay optimization.
 // Reduce-relay is opt-in and defaults to false. Setting this to true
 // activates both vprr and txrr via the Validate() cascade; callers who
@@ -407,13 +393,6 @@ func WithCompression(enabled bool) Option {
 func WithLedgerReplay(enabled bool) Option {
 	return func(c *Config) {
 		c.EnableLedgerReplay = enabled
-	}
-}
-
-// WithClock sets the clock function (for testing).
-func WithClock(clock func() time.Time) Option {
-	return func(c *Config) {
-		c.Clock = clock
 	}
 }
 
@@ -475,13 +454,6 @@ func WithVerifyEndpoints(enabled bool) Option {
 func WithResourceLimits(limits resource.Limits) Option {
 	return func(c *Config) {
 		c.ResourceLimits = limits
-	}
-}
-
-// WithEventBufferSize sets the internal event channel buffer size.
-func WithEventBufferSize(size int) Option {
-	return func(c *Config) {
-		c.EventBufferSize = size
 	}
 }
 

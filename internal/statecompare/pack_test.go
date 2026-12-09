@@ -182,7 +182,7 @@ func TestIndexLedgerPackRejectsMalformedEnvelope(t *testing.T) {
 			return b
 		}(),
 	} {
-		if _, err := indexLedgerPack(data); !errors.Is(err, errPack) {
+		if _, err := indexLedgerPackContext(context.Background(), data); !errors.Is(err, errPack) {
 			t.Fatalf("indexLedgerPack error = %v, want malformed pack", err)
 		}
 	}
@@ -193,7 +193,7 @@ func FuzzIndexLedgerPack(f *testing.F) {
 	f.Add(seed)
 	f.Add([]byte(packMagic))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		_, _ = indexLedgerPack(data)
+		_, _ = indexLedgerPackContext(context.Background(), data)
 	})
 }
 

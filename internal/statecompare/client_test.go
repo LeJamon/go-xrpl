@@ -369,11 +369,11 @@ func TestValidateCanonicalTransactionAllowsOverCapAndKeepsMetadataStrict(t *test
 
 func TestValidateLedgerHeaderRejectsMismatch(t *testing.T) {
 	snapshot, packData := ledgerFixture(t)
-	pack, err := indexLedgerPack(packData)
+	pack, err := indexLedgerPackContext(context.Background(), packData)
 	if err != nil {
 		t.Fatal(err)
 	}
-	record, err := pack.readLedgerAt(packEnvelopeLen, snapshot.TransactionCount)
+	record, err := pack.readLedgerAtContext(context.Background(), packEnvelopeLen, snapshot.TransactionCount)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -817,16 +817,6 @@ func rawLimitField(params json.RawMessage) (json.RawMessage, bool) {
 	return raw, ok
 }
 
-// arraySizeRpcError maps a binarycodec.Encode failure that is a JSON array-size
-// overflow to invalidParams (matching rippled's STParsedJSON cap), returning nil
-// for any other error so the caller keeps its existing mapping.
-func arraySizeRpcError(err error) *rpcerrors.RpcError {
-	if msg, ok := binarycodec.AsArrayTooLargeError(err); ok {
-		return rpcerrors.RpcErrorInvalidParams(msg)
-	}
-	return nil
-}
-
 // baseHandler provides default implementations of RequiredRole (RoleGuest),
 // SupportedApiVersions ([1,2,3]), and RequiredCondition (NoCondition).
 // Embed this in handler structs to avoid repeating these 3 boilerplate methods.

@@ -24,7 +24,7 @@ func (c remoteAddrPeerConn) RemoteAddr() net.Addr { return c.remote }
 func runAdmissionHandshake(t *testing.T, o *Overlay, id PeerID, endpoint Endpoint, remote *Identity) (*Peer, string, error) {
 	t.Helper()
 	sharedValue := make([]byte, 32)
-	req, err := BuildHandshakeRequest(remote, sharedValue, DefaultHandshakeConfig())
+	req, err := BuildHandshakeRequest(remote, sharedValue, defaultHandshakeConfig())
 	require.NoError(t, err)
 	var wire bytes.Buffer
 	require.NoError(t, WriteRawHandshakeRequest(&wire, req))

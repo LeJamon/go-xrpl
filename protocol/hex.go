@@ -1,7 +1,6 @@
 package protocol
 
 import (
-	"slices"
 	"strings"
 )
 
@@ -24,19 +23,6 @@ func UpperHex(b []byte) string {
 		b = b[n:]
 	}
 	return sb.String()
-}
-
-// AppendUpperHex appends the uppercase hexadecimal encoding of src to dst and
-// returns the extended buffer. The slices may overlap.
-func AppendUpperHex(dst, src []byte) []byte {
-	start := len(dst)
-	dst = slices.Grow(dst, 2*len(src))[:start+2*len(src)]
-	out := dst[start:]
-	// Stage src in the second half so forward encoding cannot overwrite unread bytes.
-	input := out[len(src):]
-	copy(input, src)
-	encodeUpperHex(out, input)
-	return dst
 }
 
 func encodeUpperHex(dst, src []byte) {

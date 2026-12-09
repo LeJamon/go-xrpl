@@ -188,11 +188,6 @@ func (o *Overlay) handleClusterMessage(evt Event) {
 	}
 }
 
-func validGossipAddress(name string) bool {
-	_, ok := canonicalGossipAddress(name)
-	return ok
-}
-
 func canonicalGossipAddress(name string) (string, bool) {
 	if len(name) > 64 {
 		return "", false
@@ -250,13 +245,13 @@ func canonicalGossipAddress(name string) (string, bool) {
 //   - otTRANSACTIONS requests/replies (tx-reduce-relay back-fill);
 //   - generic node-store object fetch by hash.
 //
-// Fetch-pack requests are served from the ledger provider (serveFetchPack)
+// Fetch-pack requests are served from the ledger provider (serveFetchPackContext)
 // and fetch-pack replies are forwarded to the consensus router, which owns
 // ledger acquisitions and the fetch-pack cache. tx-reduce-relay back-fill is
 // gated on the operator opt-in (config.go EnableTxReduceRelay defaults to
 // false), so that branch mirrors rippled's rejection path when off. The
 // generic node-store object fetch is served from the local node store via
-// serveGetObjects when a provider is wired.
+// serveGetObjectsContext when a provider is wired.
 func (o *Overlay) handleGetObjectsMessage(evt Event) {
 	decoded, err := message.Decode(message.TypeGetObjects, evt.Payload)
 	if err != nil {
@@ -302,7 +297,7 @@ func (o *Overlay) handleGetObjectsMessage(evt Event) {
 			}
 			// Rippled at PeerImp.cpp:2458-2462 forwards to doFetchPack.
 			// Build a pack of the predecessor ledger's SHAMap nodes and
-			// reply (serveFetchPack), mirroring makeFetchPack. Offloaded
+			// reply (serveFetchPackContext), mirroring makeFetchPack. Offloaded
 			// to the serve-worker pool — building a pack snapshots the
 			// state+tx tree (capped at fetchPackMaxObjects nodes) and
 			// must not run on the event loop.
@@ -410,24 +405,6 @@ func (o *Overlay) submitRetainedServe(
 	}
 }
 
-// serveFetchPack answers an inbound mtGET_OBJECTS{otFETCH_PACK, query=true}.
-// Mirrors rippled PeerImp::doFetchPack → LedgerMaster::makeFetchPack
-// (PeerImp.cpp:2753-2784, LedgerMaster.cpp:2096-2225): build a pack of the
-// SHAMap nodes for the predecessor of the requested ledger and reply with a
-// query=false TMGetObjectByHash. The requested ledger hash must be 32 bytes; an
-// unknown ledger or unavailable parent yields an empty pack which is dropped.
-// A request below the serving range is dropped with an additional malformed
-// request charge. The heavy-burden charge is applied after the provider's
-// busy/stale guard, so a locally busy request is dropped without either a
-// heavy or no-reply charge. Building a pack snapshots the want ledger's
-// state+tx tree and walks up to fetchPackMaxObjects nodes — heavier than
-// rippled's diff. go-xrpl builds the pack inline (no jtPACK job queue to bound),
-// so the send-queue back-pressure gate in handleGetObjectsMessage handles
-// admission while the provider reports its own busy/stale state at execution.
-func (o *Overlay) serveFetchPack(peerID PeerID, req *message.GetObjectByHash) {
-	o.serveFetchPackContext(context.Background(), peerID, req)
-}
-
 func (o *Overlay) chargeServePeer(peerID PeerID, fee resource.Charge, reason string) {
 	if o.ledgerSync != nil {
 		o.ledgerSync.mu.RLock()
@@ -443,6 +420,20 @@ func (o *Overlay) chargeServePeer(peerID PeerID, fee resource.Charge, reason str
 	}
 }
 
+// serveFetchPackContext answers an inbound mtGET_OBJECTS{otFETCH_PACK, query=true}.
+// Mirrors rippled PeerImp::doFetchPack → LedgerMaster::makeFetchPack
+// (PeerImp.cpp:2753-2784, LedgerMaster.cpp:2096-2225): build a pack of the
+// SHAMap nodes for the predecessor of the requested ledger and reply with a
+// query=false TMGetObjectByHash. The requested ledger hash must be 32 bytes; an
+// unknown ledger or unavailable parent yields an empty pack which is dropped.
+// A request below the serving range is dropped with an additional malformed
+// request charge. The heavy-burden charge is applied after the provider's
+// busy/stale guard, so a locally busy request is dropped without either a
+// heavy or no-reply charge. Building a pack snapshots the want ledger's
+// state+tx tree and walks up to fetchPackMaxObjects nodes — heavier than
+// rippled's diff. go-xrpl builds the pack inline (no jtPACK job queue to bound),
+// so the send-queue back-pressure gate in handleGetObjectsMessage handles
+// admission while the provider reports its own busy/stale state at execution.
 func (o *Overlay) serveFetchPackContext(ctx context.Context, peerID PeerID, req *message.GetObjectByHash) {
 	if err := ctx.Err(); err != nil {
 		return
@@ -750,16 +741,12 @@ func (o *Overlay) handleEndpointsMessage(evt Event) {
 	}
 }
 
-// serveDoTransactions answers an inbound mtGET_OBJECTS query whose
+// serveDoTransactionsContext answers an inbound mtGET_OBJECTS query whose
 // type is otTRANSACTIONS. Mirrors rippled PeerImp::doTransactions
 // (PeerImp.cpp:2787-2839): walk the requested hashes, look each up,
 // build a TMTransactions reply containing the blobs we have, and
 // emit it. Hashes we don't have are charged feeMalformedRequest and
 // abort the reply, matching rippled's doTransactions path.
-func (o *Overlay) serveDoTransactions(peerID PeerID, req *message.GetObjectByHash) {
-	o.serveDoTransactionsContext(context.Background(), peerID, req)
-}
-
 func (o *Overlay) serveDoTransactionsContext(ctx context.Context, peerID PeerID, req *message.GetObjectByHash) {
 	if err := ctx.Err(); err != nil {
 		return
@@ -933,28 +920,17 @@ func OversizedGetObjectByHashFee(query bool, limit int) resource.Charge {
 	)
 }
 
-// serveGetObjects answers an inbound mtGET_OBJECTS query for generic
+// serveGetObjectsContext answers an inbound mtGET_OBJECTS query for generic
 // node-store objects by hash. Mirrors rippled
 // PeerImp::onMessage(TMGetObjectByHash) generic branch
 // (PeerImp.cpp:2483-2538): echo the request's type/ledger-hash into
 // a query=false reply, look each requested hash up in the local node
 // store, and append the blobs we hold.
 //
-// Unlike serveDoTransactions, this path ALWAYS sends a reply — even an
+// Unlike serveDoTransactionsContext, this path ALWAYS sends a reply — even an
 // empty one — mirroring rippled's unconditional send at
 // PeerImp.cpp:2538 so a requester polling several peers can tell "I
 // don't have these" from a peer that never answered.
-func (o *Overlay) serveGetObjects(peerID PeerID, req *message.GetObjectByHash) {
-	if o.nodeObjectProvider != nil &&
-		(len(req.LedgerHash) == 0 || len(req.LedgerHash) == 32) &&
-		len(req.Objects) <= hardMaxReplyNodes {
-		if peer, ok := o.getPeer(peerID); ok {
-			peer.Charge(resource.FeeModerateBurdenPeer(), "get object by hash request")
-		}
-	}
-	o.serveGetObjectsContext(context.Background(), peerID, req)
-}
-
 func (o *Overlay) serveGetObjectsContext(ctx context.Context, peerID PeerID, req *message.GetObjectByHash) {
 	if err := ctx.Err(); err != nil {
 		return

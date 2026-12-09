@@ -932,15 +932,6 @@ func TestConfigValidation_TxQMaximumBelowMinimum(t *testing.T) {
 	assert.Contains(t, err.Error(), "minimum_txn_in_ledger (32) exceeds maximum_txn_in_ledger (10)")
 }
 
-// TestValidatePortString_TrailingGarbage: Sscanf used to accept
-// "51235abc"; strconv.Atoi must reject it.
-func TestValidatePortString_TrailingGarbage(t *testing.T) {
-	require.NoError(t, validatePortString("51235"))
-	require.Error(t, validatePortString("51235abc"))
-	require.Error(t, validatePortString(""))
-	require.Error(t, validatePortString("0"))
-}
-
 func TestConfigHelperMethods(t *testing.T) {
 	cacheSize := 300
 	config := &Config{

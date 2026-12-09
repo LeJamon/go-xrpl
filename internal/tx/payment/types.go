@@ -23,10 +23,6 @@ func Redeems(dir DebtDirection) bool {
 	return dir == DebtDirectionRedeems
 }
 
-func Issues(dir DebtDirection) bool {
-	return dir == DebtDirectionIssues
-}
-
 // StrandDirection indicates the direction of flow through a strand
 type StrandDirection int
 

@@ -177,7 +177,7 @@ func TestPeriodicActivity_ExpiresInactiveEntries(t *testing.T) {
 		t.Fatalf("entry erased before periodic activity")
 	}
 	clk.Advance(SecondsUntilExpiration + time.Second)
-	m.periodicActivity()
+	m.PeriodicActivity()
 	if got := m.Stats().Entries; got != 0 {
 		t.Fatalf("entry count after expiry = %d, want 0", got)
 	}
@@ -308,11 +308,11 @@ func TestDrop_BlacklistAndReadmit(t *testing.T) {
 	}
 	c.Release()
 
-	// Stage 2 — re-acquire the same address. periodicActivity must not
+	// Stage 2 — re-acquire the same address. PeriodicActivity must not
 	// have erased the entry yet (we have not advanced clk past
 	// SecondsUntilExpiration), and the prior balance carries forward so
 	// the new Consumer is already Drop-ranked.
-	m.periodicActivity()
+	m.PeriodicActivity()
 	c2 := m.NewInboundEndpoint(addr)
 	if got := disposition(c2.Balance()); got != Drop {
 		t.Fatalf("dropped consumer not blacklisted on immediate reconnect: %v", got)
@@ -320,13 +320,13 @@ func TestDrop_BlacklistAndReadmit(t *testing.T) {
 	c2.Release()
 
 	// Stage 3 — step the clock past SecondsUntilExpiration with
-	// periodicActivity ticking each second. After expiration the entry
+	// PeriodicActivity ticking each second. After expiration the entry
 	// is erased and a fresh acquire returns Ok.
 	steps := int(SecondsUntilExpiration/time.Second) + 1
 	readmitted := false
 	for range steps {
 		clk.Advance(time.Second)
-		m.periodicActivity()
+		m.PeriodicActivity()
 		c3 := m.NewInboundEndpoint(addr)
 		d := disposition(c3.Balance())
 		c3.Release()
@@ -413,7 +413,7 @@ func TestImport_ExpiryReleasesEntries(t *testing.T) {
 	// to refcount 0, but they keep the normal SecondsUntilExpiration
 	// grace window before erasure.
 	clk.Advance(GossipExpiration + time.Second)
-	m.periodicActivity()
+	m.PeriodicActivity()
 	if got := m.Stats().Entries; got != 2 {
 		t.Fatalf("entries erased before grace period: EntryCount=%d want 2", got)
 	}
@@ -421,7 +421,7 @@ func TestImport_ExpiryReleasesEntries(t *testing.T) {
 	// Once the grace window lapses they must be gone — a leaked refcount
 	// would pin them at 1 forever.
 	clk.Advance(SecondsUntilExpiration + time.Second)
-	m.periodicActivity()
+	m.PeriodicActivity()
 	if got := m.Stats().Entries; got != 0 {
 		t.Fatalf("gossip entries leaked: EntryCount=%d want 0", got)
 	}
@@ -447,7 +447,7 @@ func TestImport_ReplacementReleasesDroppedAddress(t *testing.T) {
 		{Address: "192.0.2.120", Balance: 1500},
 	}})
 	clk.Advance(SecondsUntilExpiration + time.Second)
-	m.periodicActivity()
+	m.PeriodicActivity()
 	if got := m.Stats().Entries; got != 1 {
 		t.Fatalf("dropped gossip address leaked: EntryCount=%d want 1", got)
 	}

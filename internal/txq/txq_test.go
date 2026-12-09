@@ -215,49 +215,10 @@ func TestTxQ_GetRequiredFeeLevel(t *testing.T) {
 	}
 }
 
-// TestTxQ_Clear tests clearing the queue
-func TestTxQ_Clear(t *testing.T) {
-	cfg := DefaultConfig()
-	q := mustNew(cfg)
-
-	// Add some candidates
-	account := [20]byte{1}
-	aq := NewAccountQueue(account)
-	c := &Candidate{
-		TxID:     [32]byte{1},
-		Account:  account,
-		FeeLevel: FeeLevel(256),
-		SeqProxy: NewSeqProxySequence(1),
-	}
-	aq.Add(c)
-	q.byAccount[account] = aq
-	q.byFee = append(q.byFee, c)
-
-	if q.Size() != 1 {
-		t.Fatalf("Size before clear = %d, want 1", q.Size())
-	}
-
-	q.clear()
-
-	if q.Size() != 0 {
-		t.Errorf("Size after clear = %d, want 0", q.Size())
-	}
-	if len(q.byAccount) != 0 {
-		t.Errorf("byAccount length after clear = %d, want 0", len(q.byAccount))
-	}
-}
-
-// TestTxQ_SetMaxSize tests setting max size
-func TestTxQ_SetMaxSize(t *testing.T) {
-	cfg := DefaultConfig()
-	q := mustNew(cfg)
-
-	q.setMaxSize(100)
+func (q *TxQ) setMaxSize(maxSize uint64) {
 	q.mu.Lock()
-	maxSize := q.maxSize
-	q.mu.Unlock()
-
-	if maxSize == nil || *maxSize != 100 {
-		t.Errorf("maxSize = %v, want 100", maxSize)
-	}
+	defer q.mu.Unlock()
+	q.stateMu.Lock()
+	defer q.stateMu.Unlock()
+	q.maxSize = &maxSize
 }

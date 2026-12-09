@@ -363,7 +363,8 @@ func TestValidGossipAddress(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, validGossipAddress(tc.in))
+			_, ok := canonicalGossipAddress(tc.in)
+			assert.Equal(t, tc.want, ok)
 		})
 	}
 }

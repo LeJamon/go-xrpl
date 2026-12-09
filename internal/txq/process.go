@@ -142,25 +142,6 @@ func (q *TxQ) ProcessClosedLedger(ctx ClosedLedgerContext, timeLeap bool) uint64
 	return txCount
 }
 
-func (q *TxQ) clear() {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.stateMu.Lock()
-	defer q.stateMu.Unlock()
-
-	q.byFee = make([]*candidate, 0)
-	q.byID = make(map[[32]byte]*candidate)
-	q.byAccount = make(map[[20]byte]*accountQueue)
-}
-
-func (q *TxQ) setMaxSize(maxSize uint64) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.stateMu.Lock()
-	defer q.stateMu.Unlock()
-	q.maxSize = &maxSize
-}
-
 // NextQueuableSeq returns the next sequence number that can be queued for an account.
 // This is useful for clients to know what sequence to use for their next transaction.
 func (q *TxQ) NextQueuableSeq(account [20]byte, acctSeq uint32) uint32 {
