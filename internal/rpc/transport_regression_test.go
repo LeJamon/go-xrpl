@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
@@ -51,6 +52,34 @@ func newTransportRegressionServer(t *testing.T) *Server {
 	})
 	server.resourceManager = resource.NewManager(nil, nil)
 	return server
+}
+
+func TestRPCResponseIDsUseValidUTF8(t *testing.T) {
+	httpServer := newTransportRegressionServer(t)
+	ws := NewWebSocketServer(WebSocketServerOptions{
+		Registry: mustTestMethodRegistry(t, map[string]types.MethodHandler{"ping": &stubHandler{}}),
+	})
+	for _, tc := range []struct {
+		name, escapedID, wantID string
+	}{
+		{"ordinary escapes", `prefix\u0041\u03A9suffix`, "^prefixAΩsuffix$"},
+		{"unpaired low surrogate", `prefix\uDC00suffix`, "^prefix�+suffix$"},
+		{"valid surrogate pair", `prefix\uD83D\uDE00suffix`, "^prefix😀suffix$"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			httpReply := postTransportRegressionRequest(t, httpServer, `{"method":"ping","params":[{"id":"`+tc.escapedID+`"}]}`)
+			require.Equal(t, http.StatusOK, httpReply.Code)
+			wsReply := wsRawRoundTrip(t, ws, `{"command":"ping","id":"`+tc.escapedID+`"}`)
+			for transport, raw := range map[string][]byte{"HTTP": httpReply.Body.Bytes(), "WebSocket": wsReply} {
+				require.True(t, utf8.Valid(raw), "%s reply contains invalid UTF-8: %x", transport, raw)
+				var reply struct {
+					ID string `json:"id"`
+				}
+				require.NoError(t, json.Unmarshal(raw, &reply), transport)
+				require.Regexp(t, tc.wantID, reply.ID, transport)
+			}
+		})
+	}
 }
 
 func TestTransportConstructorsShareInjectedResourceManager(t *testing.T) {
@@ -602,12 +631,17 @@ func TestTransportJsonCppMemberNames(t *testing.T) {
 	assert.Equal(t, "1.0", result["number"])
 	assert.Equal(t, "hi", result["value"])
 
-	for _, duplicate := range []string{`"rows":[],"rows\u0000tail":[]`, `"rows":[],"rows":[]`} {
-		reply := postTransportRegressionRequest(t, httpServer, `{"method":"inspect","params":[{`+duplicate+`}]}`)
+	// The reader reports the duplicate with the decoded member name
+	// (json_reader.cpp:446) after the parse prefix (ServerHandler.cpp:673-683).
+	for _, duplicate := range []struct{ request, name string }{
+		{`"rows":[],"rows\u0000tail":[]`, "rows\x00tail"},
+		{`"rows":[],"rows":[]`, "rows"},
+	} {
+		reply := postTransportRegressionRequest(t, httpServer, `{"method":"inspect","params":[{`+duplicate.request+`}]}`)
 		assert.Equal(t, http.StatusBadRequest, reply.Code)
-		assert.Equal(t, unableToParseRequest+"\r\n", reply.Body.String())
+		assert.Equal(t, unableToParseRequest+"* Line 1, Column 42\n  Key '"+duplicate.name+"' appears twice.\n\r\n", reply.Body.String())
 		// jsonInvalid echoes the request bytes as sent (ServerHandler.cpp:368-372).
-		request := `{"command":"inspect",` + duplicate + `}`
+		request := `{"command":"inspect",` + duplicate.request + `}`
 		want, err := json.Marshal(map[string]string{"error": "jsonInvalid", "type": "error", "value": request})
 		require.NoError(t, err)
 		assert.JSONEq(t, string(want), string(wsRawRoundTrip(t, ws, request)))
@@ -635,7 +669,8 @@ func TestHTTPJSONIntegerBoundsAndCanonicalization(t *testing.T) {
 			recorder := postTransportRegressionRequest(t, server, body)
 
 			assert.Equal(t, http.StatusBadRequest, recorder.Code)
-			assert.Equal(t, unableToParseRequest+"\r\n", recorder.Body.String())
+			assert.Contains(t, recorder.Body.String(), unableToParseRequest)
+			assert.Contains(t, recorder.Body.String(), rawID)
 		})
 	}
 
@@ -690,7 +725,12 @@ func TestHTTPParseBoundaryUsesFixedResponse(t *testing.T) {
 
 			assert.Equal(t, http.StatusBadRequest, recorder.Code)
 			assert.Equal(t, jsonContentType, recorder.Header().Get("Content-Type"))
-			assert.Equal(t, unableToParseRequest+"\r\n", recorder.Body.String())
+			switch test.name {
+			case "null", "array", "oversized":
+				assert.Equal(t, unableToParseRequest+"\r\n", recorder.Body.String())
+			default:
+				assert.Contains(t, recorder.Body.String(), unableToParseRequest)
+			}
 			assert.Greater(t, transportRegressionLocalBalance(t, server.resourceManager), uint32(0))
 		})
 	}
@@ -756,6 +796,12 @@ func TestHTTPTrailingRawNULUsesCompletedRequest(t *testing.T) {
 			request:    `{"method":"capture","params":[{"value":"keep` + "\x00" + `tail"}]}` + "\x00ignored",
 			wantParams: `{"value":"keep"}`,
 		},
+		{
+			// The reader stops after the root value (json_reader.cpp:96-115).
+			name:       "bytes after the root value",
+			request:    `{"method":"capture","params":[{"value":"kept"}]}trailing` + "\x00",
+			wantParams: `{"value":"kept"}`,
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -771,14 +817,9 @@ func TestHTTPTrailingRawNULUsesCompletedRequest(t *testing.T) {
 		})
 	}
 
-	for _, request := range []string{
-		`{"method":"capture","params":[{"value":"kept"` + "\x00" + `}]}`,
-		`{"method":"capture","params":[{"value":"kept"}]}trailing` + "\x00",
-	} {
-		response := postTransportRegressionRequest(t, server, request)
-		assert.Equal(t, http.StatusBadRequest, response.Code)
-		assert.Equal(t, unableToParseRequest+"\r\n", response.Body.String())
-	}
+	response := postTransportRegressionRequest(t, server, `{"method":"capture","params":[{"value":"kept"`+"\x00"+`}]}`)
+	assert.Equal(t, http.StatusBadRequest, response.Code)
+	assert.Equal(t, unableToParseRequest+"* Line 1, Column 46\n  Missing ',' or '}' in object declaration\n\r\n", response.Body.String())
 }
 
 func nestedJSONObject(containers int) string {

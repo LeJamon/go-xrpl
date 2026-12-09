@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/internal/tx/payment/pathfinder"
@@ -252,9 +253,14 @@ func (m *pathFindRefreshManager) runJob(job pathFindRefreshJob) {
 		return
 	}
 	defer release()
-	if !m.jobCurrent(job) {
+	if !m.generationCurrent(job.generation) {
 		return
 	}
+	consumer, ok := job.target.beginRefresh()
+	if !ok {
+		return
+	}
+	defer consumer.Release()
 
 	result, rpcErr := m.execute(job)
 	if rpcErr != nil {
@@ -270,6 +276,9 @@ func (m *pathFindRefreshManager) runJob(job pathFindRefreshJob) {
 		return
 	}
 
+	if result != nil && !result.Failed {
+		consumer.Charge(resource.FeePathFind(result.SourceAssetCount), "")
+	}
 	if result == nil || !m.jobCurrent(job) {
 		return
 	}

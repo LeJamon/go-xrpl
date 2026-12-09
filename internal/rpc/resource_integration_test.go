@@ -34,7 +34,7 @@ func TestUnifiedResourceManagerGossipsWebSocketLoadIntoHTTPAdmission(t *testing.
 	}))
 	defer wsHTTP.Close()
 
-	headers := http.Header{"X-Real-IP": []string{clientIP}}
+	headers := http.Header{"X-Forwarded-For": []string{clientIP}}
 	client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(wsHTTP.URL, "http"), headers)
 	require.NoError(t, err)
 	defer client.Close()

@@ -16,6 +16,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/nftoken"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 	xrpllog "github.com/LeJamon/go-xrpl/log"
 )
 
@@ -179,12 +180,12 @@ func assertNFTokenPageRepairUnchanged(t *testing.T, before map[[32]byte][]byte, 
 
 func failNFTokenPageSerializationAt(call int) nftPageSerializer {
 	calls := 0
-	return func(page *state.NFTokenPageData) ([]byte, error) {
+	return func(page *entry.NFTokenPage) ([]byte, error) {
 		calls++
 		if calls == call {
 			return nil, errNFTokenPageRepairInjected
 		}
-		return nftoken.SerializeNFTokenPage(page)
+		return page.Encode()
 	}
 }
 
@@ -241,6 +242,31 @@ func TestRepairAdjacentNFTokenPages(t *testing.T) {
 			require.Equal(t, last.Key, page.NextPageMin)
 		}
 	}
+}
+
+func TestRepairRemovesPresentZeroLinksAndPreservesPageFields(t *testing.T) {
+	owner := nftPageRepairOwner()
+	last := keylet.NFTokenPageMax(owner)
+	view := newNFTokenPageRepairView()
+	var page entry.NFTokenPage
+	page.SetFlags(0)
+	page.SetNFTokens(nil)
+	page.SetPreviousTxnIDValue([32]byte{1})
+	page.SetPreviousTxnLgrSeq(11)
+	require.NoError(t, page.SetSponsorValue([20]byte{2}))
+	want, err := page.Encode()
+	require.NoError(t, err)
+
+	page.SetPreviousPageMinValue([32]byte{})
+	page.SetNextPageMinValue([32]byte{})
+	view.data[last.Key], err = page.Encode()
+	require.NoError(t, err)
+	address, err := state.EncodeAccountID(owner)
+	require.NoError(t, err)
+	fix := NewNFTokenPageLinkFix("rAdmin", address)
+	require.Equal(t, ter.TesSUCCESS, fix.Apply(nftPageRepairContext(view)))
+	require.Equal(t, want, view.data[last.Key])
+	require.Equal(t, ter.TecFAILED_PROCESSING, fix.Apply(nftPageRepairContext(view)))
 }
 
 func TestRepairNFTokenDirectoryLinksTraversalFailuresAreAtomic(t *testing.T) {

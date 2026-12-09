@@ -859,8 +859,10 @@ func (l *LoanBrokerCoverClawback) Preclaim(view tx.ReadOnlyLedgerView, config tx
 	if cres != ter.TesSUCCESS {
 		return cres
 	}
-	if res := canApplyToBrokerCover(fix320, lendNumForRules(b.CoverAvailable, config.RequireRules()), claw, assetIntegral(asset)); res != ter.TesSUCCESS {
-		return res
+	if !vinfo.FixedPrecision() {
+		if res := canApplyToBrokerCover(fix320, lendNumForRules(b.CoverAvailable, config.RequireRules()), claw, assetIntegral(asset)); res != ter.TesSUCCESS {
+			return res
+		}
 	}
 	holds, herr := vault.AccountHoldsFull(view, config, b.Account, asset)
 	if herr != nil {

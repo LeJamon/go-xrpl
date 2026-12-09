@@ -145,10 +145,16 @@ func TestAmountFromJSON_IOU(t *testing.T) {
 	}
 }
 
-func TestAmountFromJSON_ZeroIssuer(t *testing.T) {
-	amount, err := AmountFromJSON(json.RawMessage(iouJSON("5", "USD", "0")))
-	if err != nil || amount.Issuer != EncodeAccountIDSafe([20]byte{}) {
-		t.Fatalf("zero issuer decoded as %q, err %v", amount.Issuer, err)
+func TestAmountFromJSON_IOUAcceptsZeroIssuerLiteral(t *testing.T) {
+	amt, err := AmountFromJSON(json.RawMessage(`{"currency":"USD","issuer":"0","value":"5"}`))
+	if err != nil {
+		t.Fatalf("AmountFromJSON zero issuer: %v", err)
+	}
+	if amt.IsNative() {
+		t.Fatal("AmountFromJSON zero issuer: want issued amount")
+	}
+	if amt.Issuer != EncodeAccountIDSafe([20]byte{}) {
+		t.Fatalf("issuer = %q, want zero account", amt.Issuer)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -1235,8 +1236,8 @@ func (s *Service) GetAccountCurrenciesPage(ctx context.Context, account string, 
 			limit = 10_000
 		}
 
-		receiveCurrencies := make(map[string]bool)
-		sendCurrencies := make(map[string]bool)
+		receiveCurrencies := make(map[[20]byte]string)
+		sendCurrencies := make(map[[20]byte]string)
 
 		walked, walkErr := ownerDirAfterStrict(
 			ctx,
@@ -1278,11 +1279,12 @@ func (s *Service) GetAccountCurrenciesPage(ctx context.Context, account string, 
 				if tx.IsBadCurrency(currency) {
 					return false, nil
 				}
+				id := keylet.CurrencyBytes(currency)
 				if balance.Compare(ownLimit) < 0 {
-					receiveCurrencies[currency] = true
+					receiveCurrencies[id] = currency
 				}
 				if balance.Negate().Compare(peerLimit) < 0 {
-					sendCurrencies[currency] = true
+					sendCurrencies[id] = currency
 				}
 
 				return false, nil
@@ -1292,21 +1294,9 @@ func (s *Service) GetAccountCurrenciesPage(ctx context.Context, account string, 
 			return nil, walkErr
 		}
 
-		receiveList := make([]string, 0, len(receiveCurrencies))
-		for currency := range receiveCurrencies {
-			receiveList = append(receiveList, currency)
-		}
-		sort.Strings(receiveList)
-
-		sendList := make([]string, 0, len(sendCurrencies))
-		for currency := range sendCurrencies {
-			sendList = append(sendList, currency)
-		}
-		sort.Strings(sendList)
-
 		return &AccountCurrenciesResult{
-			ReceiveCurrencies: receiveList,
-			SendCurrencies:    sendList,
+			ReceiveCurrencies: sortedCurrencyCodes(receiveCurrencies),
+			SendCurrencies:    sortedCurrencyCodes(sendCurrencies),
 			LedgerIndex:       targetLedger.Sequence(),
 			LedgerHash:        targetLedger.Hash(),
 			Validated:         validated,
@@ -1314,6 +1304,17 @@ func (s *Service) GetAccountCurrenciesPage(ctx context.Context, account string, 
 			Inspected:         walked.Inspected,
 		}, nil
 	})
+}
+
+func sortedCurrencyCodes(currencies map[[20]byte]string) []string {
+	ids := slices.SortedFunc(maps.Keys(currencies), func(a, b [20]byte) int {
+		return bytes.Compare(a[:], b[:])
+	})
+	codes := make([]string, len(ids))
+	for i, id := range ids {
+		codes[i] = currencies[id]
+	}
+	return codes
 }
 
 // NFTInfo represents an individual NFT

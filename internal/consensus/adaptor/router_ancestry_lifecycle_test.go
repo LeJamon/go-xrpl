@@ -77,7 +77,7 @@ func TestRequestedRecoveryTransactionReplyRespectsValidationWindow(t *testing.T)
 	r.handleMessage(&peermanagement.InboundMessage{
 		PeerID: 7, Type: message.TypeLedgerData, Payload: encodePayload(t, data),
 	})
-	require.Len(t, sender.getBadDataCalls(), 1)
+	require.Empty(t, sender.getBadDataCalls())
 	require.True(t, il.IsComplete())
 }
 

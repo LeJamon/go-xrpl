@@ -246,8 +246,13 @@ func localChecksMemosFromMap(memos any) string {
 }
 
 func transactionFieldsLocalChecksFailureReason(txType Type, fields map[string]any) string {
-	if reason := arrayElementsFailure(fields); reason != "" {
-		return reason
+	// A parsed transaction visits its type-specific fields before the common fields.
+	for _, group := range [2][]templateField{txTemplates[txType], commonFields} {
+		for _, field := range group {
+			if reason := arrayFieldFailure(field.name, fields[field.name]); reason != "" {
+				return reason
+			}
+		}
 	}
 	if hasDefaultAccountField(fields) {
 		return "An account field is invalid."

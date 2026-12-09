@@ -60,15 +60,15 @@ func TestParseSourceCurrenciesMPTSendMaxMatchesIssuance(t *testing.T) {
 	id := keylet.MakeMPTID(1, issuer)
 	idString := mptutil.EncodeID(id)
 	sendMax := state.NewMPTAmountWithIssuanceID(10, state.EncodeAccountIDSafe(issuer), idString)
-	sourceCurrencies := json.RawMessage(`[{"mpt_issuance_id":"` + idString + `"}]`)
+	rawSourceCurrencies := json.RawMessage(`[{"mpt_issuance_id":"` + idString + `"}]`)
 
-	issues, rpcErr := ParsePathFindSourceCurrencies(sourceCurrencies, holder, &sendMax)
+	issues, rpcErr := parseSourceCurrencies(rawSourceCurrencies, holder, &sendMax)
 	require.Nil(t, rpcErr)
 	require.Len(t, issues, 1)
 	require.Equal(t, id, issues[0].MPTID)
 }
 
-func TestParseSourceCurrenciesIOUSendMaxSelectsResolvedIssuer(t *testing.T) {
+func TestParseSourceCurrenciesIOUSendMaxKeepsResolvedIssue(t *testing.T) {
 	var source, issuer [20]byte
 	source[19] = 2
 	issuer[19] = 3
@@ -77,7 +77,7 @@ func TestParseSourceCurrenciesIOUSendMaxSelectsResolvedIssuer(t *testing.T) {
 	)
 	sourceCurrencies := json.RawMessage(`[{"currency":"USD"}]`)
 
-	issues, rpcErr := ParsePathFindSourceCurrencies(sourceCurrencies, source, &sendMax)
+	issues, rpcErr := parseSourceCurrencies(sourceCurrencies, source, &sendMax)
 	require.Nil(t, rpcErr)
 	require.Len(t, issues, 1)
 	require.Equal(t, issuer, issues[0].Issuer)
@@ -89,7 +89,7 @@ func TestPathFindAmountCanonicalizesWideIOUMantissa(t *testing.T) {
 		{"-18446744073709551579", "37"},
 	} {
 		raw := json.RawMessage(`{"currency":"USD","issuer":"0000000000000000000000000000000000000003","value":"` + tc.value + `"}`)
-		amount, err := ParsePathFindAmount(raw)
+		amount, err := parsePathFindAmount(raw)
 		require.NoError(t, err)
 		require.Equal(t, tc.want, amount.Value())
 	}
@@ -98,14 +98,14 @@ func TestPathFindAmountCanonicalizesWideIOUMantissa(t *testing.T) {
 func TestPathFindNormalizesEquivalentIOUAssets(t *testing.T) {
 	const currency = "0000000000000000000000005553440000000000"
 	const issuer = "0000000000000000000000000000000000000003"
-	amount, err := ParsePathFindAmount(json.RawMessage(`{"currency":"` + currency + `","issuer":"` + issuer + `","value":"1"}`))
+	amount, err := parsePathFindAmount(json.RawMessage(`{"currency":"` + currency + `","issuer":"` + issuer + `","value":"1"}`))
 	require.NoError(t, err)
 	require.Equal(t, "USD", amount.Currency)
 
 	source, err := state.DecodeAccountID(amount.Issuer)
 	require.NoError(t, err)
 	raw := json.RawMessage(`[{"currency":"USD","issuer":"` + issuer + `"},{"currency":"` + currency + `","issuer":"` + amount.Issuer + `"},{"currency":"USD","issuer":"0"}]`)
-	issues, rpcErr := ParsePathFindSourceCurrencies(raw, source, &amount)
+	issues, rpcErr := parseSourceCurrencies(raw, source, &amount)
 	require.Nil(t, rpcErr)
 	require.Len(t, issues, 1)
 	require.Equal(t, "USD", issues[0].Currency)
@@ -115,7 +115,7 @@ func TestPathFindNormalizesEquivalentIOUAssets(t *testing.T) {
 func TestParseSourceCurrenciesAcceptsZeroMPTLiteral(t *testing.T) {
 	sourceCurrencies := json.RawMessage(`[{"mpt_issuance_id":"0"}]`)
 
-	issues, rpcErr := ParsePathFindSourceCurrencies(sourceCurrencies, [20]byte{1}, nil)
+	issues, rpcErr := parseSourceCurrencies(sourceCurrencies, [20]byte{1}, nil)
 	require.Nil(t, rpcErr)
 	require.Len(t, issues, 1)
 	require.True(t, issues[0].IsMPT)
@@ -123,8 +123,58 @@ func TestParseSourceCurrenciesAcceptsZeroMPTLiteral(t *testing.T) {
 }
 
 func TestParseSourceCurrenciesMPTIssuerIsCurrencyMalformed(t *testing.T) {
-	sourceCurrencies := json.RawMessage(`[{"mpt_issuance_id":"0","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}]`)
-	_, rpcErr := ParsePathFindSourceCurrencies(sourceCurrencies, [20]byte{1}, nil)
+	rawSourceCurrencies := json.RawMessage(`[{"mpt_issuance_id":"0","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}]`)
+	_, rpcErr := parseSourceCurrencies(rawSourceCurrencies, [20]byte{1}, nil)
 	require.NotNil(t, rpcErr)
 	require.Equal(t, "srcCurMalformed", rpcErr.ErrorString)
+}
+
+func TestParseSourceCurrenciesInvalidMPTPrecedesIssuer(t *testing.T) {
+	rawSourceCurrencies := json.RawMessage(`[{"mpt_issuance_id":"not-an-id","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}]`)
+	_, rpcErr := parseSourceCurrencies(rawSourceCurrencies, [20]byte{1}, nil)
+	require.NotNil(t, rpcErr)
+	require.Equal(t, "srcCurMalformed", rpcErr.ErrorString)
+}
+
+func TestParseSourceCurrenciesRequiresStringAssetFields(t *testing.T) {
+	for _, raw := range []json.RawMessage{
+		json.RawMessage(`[{"currency":null}]`),
+		json.RawMessage(`[{"currency":0}]`),
+		json.RawMessage(`[{"currency":"USD","issuer":null}]`),
+		json.RawMessage(`[{"mpt_issuance_id":null}]`),
+	} {
+		_, rpcErr := parseSourceCurrencies(raw, [20]byte{1}, nil)
+		require.NotNil(t, rpcErr)
+		require.Contains(t, []string{"srcCurMalformed", "srcIsrMalformed"}, rpcErr.ErrorString)
+	}
+}
+
+func TestParseSourceCurrenciesCanonicalizesNativeAliases(t *testing.T) {
+	const zeroCurrency = "0000000000000000000000000000000000000000"
+	for _, currency := range []string{"", "0", "XRP", zeroCurrency} {
+		raw := json.RawMessage(`[{"currency":"` + currency + `"}]`)
+		if currency == "" {
+			raw = json.RawMessage(`[{"currency":""}]`)
+		}
+		issues, rpcErr := parseSourceCurrencies(raw, [20]byte{1}, nil)
+		require.Nil(t, rpcErr)
+		require.Len(t, issues, 1)
+		require.Equal(t, "XRP", issues[0].Currency)
+		require.Equal(t, [20]byte{}, issues[0].Issuer)
+	}
+}
+
+func TestParseSourceCurrenciesAcceptsHexAndZeroIssuers(t *testing.T) {
+	const issuerHex = "B5F762798A53D543A014CAF8B297CFF8F2F937E8"
+	wantIssuer := [20]byte{0xB5, 0xF7, 0x62, 0x79, 0x8A, 0x53, 0xD5, 0x43, 0xA0, 0x14, 0xCA, 0xF8, 0xB2, 0x97, 0xCF, 0xF8, 0xF2, 0xF9, 0x37, 0xE8}
+
+	issues, rpcErr := parseSourceCurrencies(json.RawMessage(`[{"currency":"USD","issuer":"`+issuerHex+`"}]`), [20]byte{1}, nil)
+	require.Nil(t, rpcErr)
+	require.Len(t, issues, 1)
+	require.Equal(t, wantIssuer, issues[0].Issuer)
+
+	issues, rpcErr = parseSourceCurrencies(json.RawMessage(`[{"currency":"USD","issuer":"0"}]`), [20]byte{1}, nil)
+	require.Nil(t, rpcErr)
+	require.Len(t, issues, 1)
+	require.Equal(t, [20]byte{1}, issues[0].Issuer)
 }

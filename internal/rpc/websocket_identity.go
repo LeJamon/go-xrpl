@@ -35,7 +35,7 @@ func getWebSocketClientIP(conn *websocket.Conn) string {
 
 // resolveWSClientIP returns the attributed client IP for a WebSocket
 // dispatch. If the peer is in this port's SecureGatewayNets allowlist
-// and the upgrade captured a Forwarded / X-Forwarded-For / X-Real-IP
+// and the upgrade captured a Forwarded / X-Forwarded-For
 // value, that value is returned; otherwise the socket peer is returned.
 // Role decisions never consult this — see roleForRequest.
 func resolveWSClientIP(peerIP, upgradeForwardedFor string, portCtx *PortContext) string {

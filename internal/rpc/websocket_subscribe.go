@@ -347,11 +347,7 @@ func publishedLedgerIndex(ctx *types.RpcContext) (string, bool) {
 // the snapshot block on lookup failure too).
 func snapshotBook(ctx *types.RpcContext, takerGets, takerPays types.Amount, taker, domain, ledgerIndex string) ([]types.BookOffer, error) {
 	ledger := ctx.Services.Ledger()
-	if ctx.ResourceAdmission != nil {
-		ctx.ResourceAdmission.Charge(resource.FeeMediumBurdenRPC(), "")
-	} else {
-		ctx.ResourceConsumer.Charge(resource.FeeMediumBurdenRPC(), "")
-	}
+	ctx.ChargeAdditional(resource.FeeMediumBurdenRPC())
 	res, err := ledger.GetBookOffers(ctx.Context, takerGets, takerPays, taker, domain, ledgerIndex, defaultBookSnapshotLimit, "", false)
 	if err != nil || res == nil {
 		return nil, err

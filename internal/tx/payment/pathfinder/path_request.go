@@ -42,6 +42,7 @@ type PathAlternative struct {
 type PathRequestResult struct {
 	Alternatives          []PathAlternative
 	DestinationCurrencies []string
+	SourceAssetCount      int
 	Failed                bool
 }
 
@@ -250,6 +251,10 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) (result *PathRequestResult)
 	}
 
 	slices.SortFunc(srcCurrencies, comparePathIssues)
+	srcCurrencies = slices.CompactFunc(srcCurrencies, func(a, b payment.Issue) bool {
+		return comparePathIssues(a, b) == 0
+	})
+	result.SourceAssetCount = len(srcCurrencies)
 	for _, srcIssue := range srcCurrencies {
 		rankIssue := srcIssue
 		if !rankIssue.IsXRP() && !rankIssue.IsMPT {

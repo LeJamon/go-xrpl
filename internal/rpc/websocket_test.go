@@ -987,15 +987,15 @@ func TestWebSocketSpecialCommandDecodeErrorsAreFixed(t *testing.T) {
 	}
 }
 
-func TestWebSocketRejectsTrailingJSON(t *testing.T) {
+func TestWebSocketUsesFirstRootBeforeTrailingJSON(t *testing.T) {
 	ws := NewWebSocketServer(WebSocketServerOptions{Timeout: 30 * time.Second, Registry: mustTestMethodRegistry(t, map[string]types.MethodHandler{
 		"ping": &stubHandler{},
 	})})
 
 	body := wsRawRoundTrip(t, ws, `{"command":"ping","id":7}{"command":"ping","id":8}`)
-	const want = `{"error":"jsonInvalid","type":"error","value":"{\"command\":\"ping\",\"id\":7}{\"command\":\"ping\",\"id\":8}"}` + "\n"
+	const want = `{"id":7,"result":{"ok":true},"status":"success","type":"response"}`
 	if got := string(body); got != want {
-		t.Fatalf("trailing JSON response = %s, want %s", got, want)
+		t.Fatalf("trailing JSON response = %s, want first-root response %s", got, want)
 	}
 }
 
@@ -1030,6 +1030,12 @@ func TestWebSocketTrailingRawNULUsesCompletedRequest(t *testing.T) {
 			request:    `{"command":"capture","value":"keep` + "\x00" + `tail"}` + "\x00ignored",
 			wantParams: `{"value":"keep"}`,
 		},
+		{
+			// The reader stops after the root value (json_reader.cpp:96-115).
+			name:       "bytes after the root value",
+			request:    `{"command":"capture","value":"kept"}trailing` + "\x00",
+			wantParams: `{"value":"kept"}`,
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -1053,7 +1059,6 @@ func TestWebSocketTrailingRawNULUsesCompletedRequest(t *testing.T) {
 	// jsonInvalid echoes the request bytes up to the first NUL.
 	for _, test := range []struct{ request, echoed string }{
 		{`{"command":"capture","value":"kept"` + "\x00" + `}`, `{"command":"capture","value":"kept"`},
-		{`{"command":"capture","value":"kept"}trailing` + "\x00", `{"command":"capture","value":"kept"}trailing`},
 	} {
 		body := wsRawRoundTrip(t, ws, test.request)
 		var got struct{ Error, Type, Value string }

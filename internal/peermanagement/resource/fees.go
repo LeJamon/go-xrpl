@@ -17,6 +17,12 @@ func FeeHeavyBurdenPeer() Charge    { return NewCharge(2000, "heavy peer request
 func FeeWarning() Charge            { return NewCharge(4000, "received warning") }
 func FeeDrop() Charge               { return NewCharge(6000, "dropped") }
 
+// FeePathFind charges by the number of distinct source assets in a completed search.
+func FeePathFind(sourceAssets int) Charge {
+	n := min(max(sourceAssets, 0), 20)
+	return NewCharge(min(max(n*n+34, 50), 400), "path update")
+}
+
 func ReplyBytesFee(size int) Charge {
 	const freeBytes = 1 << 20
 	const bytesPerUnit = 4 << 10

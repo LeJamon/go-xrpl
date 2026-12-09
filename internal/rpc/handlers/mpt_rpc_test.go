@@ -56,8 +56,11 @@ func TestBookOffersMPTValidation(t *testing.T) {
 }
 
 func TestPathFindMPTSourceAndFormatting(t *testing.T) {
-	sourceCurrencies := json.RawMessage(`[{"mpt_issuance_id":"` + rpcMPTID + `"}]`)
-	issues, rpcErr := ParsePathFindSourceCurrencies(sourceCurrencies, [20]byte{1}, nil)
+	issues, rpcErr := parseSourceCurrencies(
+		json.RawMessage(`[{"mpt_issuance_id":"`+rpcMPTID+`"}]`),
+		[20]byte{1},
+		nil,
+	)
 	require.Nil(t, rpcErr)
 	require.Len(t, issues, 1)
 	id, err := mptutil.DecodeID(rpcMPTID)
@@ -80,7 +83,7 @@ func TestPathFindMPTSourceRejectsConflictingMembers(t *testing.T) {
 		{`[{"mpt_issuance_id":"` + rpcMPTID + `","issuer":null}]`, "srcCurMalformed"},
 		{`[{"currency":null}]`, "srcCurMalformed"},
 	} {
-		_, rpcErr := ParsePathFindSourceCurrencies(json.RawMessage(tc.sourceCurrencies), [20]byte{1}, nil)
+		_, rpcErr := parseSourceCurrencies(json.RawMessage(tc.sourceCurrencies), [20]byte{1}, nil)
 		require.NotNil(t, rpcErr)
 		require.Equal(t, tc.want, rpcErr.ErrorString)
 	}

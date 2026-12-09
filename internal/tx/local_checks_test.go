@@ -219,6 +219,27 @@ func TestTransactionMapLocalChecksBatchInnerType(t *testing.T) {
 	}
 }
 
+func TestTransactionMapLocalChecksArrayErrorOrder(t *testing.T) {
+	fields := baseCommon("SignerListSet")
+	fields["SignerQuorum"] = uint32(1)
+	fields["SignerEntries"] = []any{map[string]any{"Memo": map[string]any{}}}
+	fields["Signers"] = []any{map[string]any{"TemplateEntry": map[string]any{}}}
+	fields["SponsorSignature"] = map[string]any{
+		"Signers": []any{map[string]any{"Memo": map[string]any{}}},
+	}
+
+	for _, tc := range []struct{ field, want string }{
+		{"SignerEntries", "SignerEntries element is Memo."},
+		{"Signers", "Signers element is TemplateEntry."},
+		{"SponsorSignature", "Signers element is Memo."},
+	} {
+		if got := TransactionMapLocalChecksFailureReason(TypeSignerListSet, fields); got != tc.want {
+			t.Fatalf("with %s: got %q, want %q", tc.field, got, tc.want)
+		}
+		delete(fields, tc.field)
+	}
+}
+
 func TestTransactionMapLocalChecksCountsPresentEmptyMemoFields(t *testing.T) {
 	fields := map[string]any{
 		"Memos": []any{map[string]any{"Memo": map[string]any{

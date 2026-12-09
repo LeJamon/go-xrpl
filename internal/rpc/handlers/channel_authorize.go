@@ -23,6 +23,7 @@ func (m *ChannelAuthorizeMethod) Handle(ctx *types.RpcContext, params json.RawMe
 	if rpcErr := rejectDisabledSigning(ctx); rpcErr != nil {
 		return nil, rpcErr
 	}
+	setLoadHeavy(ctx)
 
 	var fields map[string]json.RawMessage
 	if len(params) > 0 {

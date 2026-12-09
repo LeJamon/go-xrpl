@@ -30,9 +30,6 @@ type transactionPreprocessOptions struct {
 	rejectTxnSignature bool
 	signingPubKey      string
 	signatureTarget    string
-	// multisignTarget is the nested signature object of a targeted sign_for;
-	// its SigningPubKey is left absent (rippled TransactionSign.cpp:678-681).
-	multisignTarget map[string]any
 }
 
 func decodeTransactionJSON(raw json.RawMessage) (map[string]any, *rpcerrors.RpcError) {
@@ -78,20 +75,30 @@ func preprocessTransaction(
 	if message := serializedFieldParseMessage(txMap, "tx_json", binarycodecdefs.Get()); message != "" {
 		return nil, rpcerrors.RpcErrorInvalidParams(message)
 	}
-	delete(options.multisignTarget, "SigningPubKey")
 	delete(txMap, "hash")
 	delete(txMap, "index")
 
-	if options.signingPubKey != "" || options.signatureTarget != "" {
-		target := txMap
-		if options.signatureTarget != "" {
-			target, _ = txMap[options.signatureTarget].(map[string]any)
-			if target == nil {
-				target = make(map[string]any)
-				txMap[options.signatureTarget] = target
+	if options.signatureTarget != "" {
+		var target map[string]any
+		value, exists := txMap[options.signatureTarget]
+		if !exists {
+			target = make(map[string]any)
+			txMap[options.signatureTarget] = target
+		} else {
+			var ok bool
+			target, ok = value.(map[string]any)
+			if !ok {
+				return nil, rpcerrors.RpcErrorInvalidParams(
+					"Field 'tx_json." + options.signatureTarget + "' is not a JSON object.")
 			}
 		}
-		target["SigningPubKey"] = options.signingPubKey
+		if options.mode == transactionPreprocessSignFor {
+			delete(target, "SigningPubKey")
+		} else {
+			target["SigningPubKey"] = options.signingPubKey
+		}
+	} else if options.signingPubKey != "" {
+		txMap["SigningPubKey"] = options.signingPubKey
 	}
 
 	transactionTypeCode, rpcErr := parseTransactionTypeCode(txMap["TransactionType"])

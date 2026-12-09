@@ -1,14 +1,15 @@
 package ledgerstatefix
 
 import (
-	"bytes"
 	"encoding/binary"
 	"fmt"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/amendment"
-	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -214,41 +215,41 @@ func TestBookExchangeRatePreflightRules(t *testing.T) {
 	})
 }
 
-// The bookExchangeRate fix rewrites only sfExchangeRate; a Parse→Serialize
-// round-trip of a book directory must otherwise reproduce the entry byte for
-// byte, or the mutation would fork ledger state.
-func TestBookDirectoryRoundTripFidelity(t *testing.T) {
+func TestBookDirectoryRepairPreclaimAndFieldPreservation(t *testing.T) {
 	var key [32]byte
 	key[0] = 0xB0
-	binary.BigEndian.PutUint64(key[24:], 0x1234_5678)
+	const quality uint64 = 0x1234_5678
+	binary.BigEndian.PutUint64(key[24:], quality)
+	fix := NewBookExchangeRateFix("rAdmin", protocol.Hash256Hex(key))
+	view := newNFTokenPageRepairView()
+	preclaim := func() ter.Result { return fix.Preclaim(view, tx.EngineConfig{}) }
+	require.Equal(t, ter.TecOBJECT_NOT_FOUND, preclaim())
 
-	dir := &state.DirectoryNode{
-		RootIndex:         key,
-		ExchangeRate:      0x9999_9999, // deliberately wrong
-		TakerPaysCurrency: [20]byte{0: 1},
-		TakerGetsCurrency: [20]byte{0: 2},
+	dir := &entry.DirectoryNode{}
+	dir.SetFlags(0)
+	dir.SetRootIndexValue(key)
+	dir.SetIndexes([]string{})
+	dir.SetIndexNextValue(0)
+	dir.SetTakerPaysCurrencyValue([20]byte{0: 1})
+	dir.SetTakerGetsCurrencyValue([20]byte{0: 2})
+	dir.SetSponsor("rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh")
+	store := func() {
+		t.Helper()
+		data, err := dir.Encode()
+		require.NoError(t, err)
+		view.data[key] = data
 	}
-	data1, err := state.SerializeDirectoryNode(dir, true)
-	require.NoError(t, err)
+	store()
+	require.Equal(t, ter.TecNO_PERMISSION, preclaim())
 
-	parsed, err := state.ParseDirectoryNode(data1)
-	require.NoError(t, err)
-	data2, err := state.SerializeDirectoryNode(parsed, true)
-	require.NoError(t, err)
-	require.True(t, bytes.Equal(data1, data2), "unmodified round-trip must be byte-identical")
+	dir.SetExchangeRateValue(0)
+	store()
+	require.Equal(t, ter.TesSUCCESS, preclaim())
+	require.Equal(t, ter.TesSUCCESS, fix.Apply(nftPageRepairContext(view)))
 
-	// Rewriting only ExchangeRate leaves every other field intact.
-	got, present := directoryExchangeRate(data1)
-	require.True(t, present)
-	require.Equal(t, uint64(0x9999_9999), got)
-
-	parsed.ExchangeRate = binary.BigEndian.Uint64(key[24:])
-	fixed, err := state.SerializeDirectoryNode(parsed, true)
+	dir.SetExchangeRateValue(quality)
+	want, err := dir.Encode()
 	require.NoError(t, err)
-	reparsed, err := state.ParseDirectoryNode(fixed)
-	require.NoError(t, err)
-	assert.Equal(t, uint64(0x1234_5678), reparsed.ExchangeRate)
-	assert.Equal(t, dir.TakerPaysCurrency, reparsed.TakerPaysCurrency)
-	assert.Equal(t, dir.TakerGetsCurrency, reparsed.TakerGetsCurrency)
-	assert.Equal(t, dir.RootIndex, reparsed.RootIndex)
+	require.Equal(t, want, view.data[key])
+	require.Equal(t, ter.TecNO_PERMISSION, preclaim())
 }

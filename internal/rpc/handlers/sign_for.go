@@ -124,21 +124,15 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 		return nil, rpcErr
 	}
 	signatureObject := txMap
-	var targetObj map[string]any
 	if signatureTargetPresent {
-		var targetErr *rpcerrors.RpcError
-		targetObj, targetErr = signatureTargetObject(txMap, signatureTarget)
-		if targetErr != nil {
-			return nil, targetErr
-		}
-		signatureObject = targetObj
+		signatureObject, _ = txMap[signatureTarget].(map[string]any)
 	}
 	if _, ok := signatureObject["TxnSignature"]; ok {
 		return nil, rpcErrorAlreadySingleSigned()
 	}
 	transaction, rpcErr := preprocessTransaction(txMap, transactionPreprocessOptions{
 		mode:            transactionPreprocessSignFor,
-		multisignTarget: targetObj,
+		signatureTarget: signatureTarget,
 	})
 	if rpcErr != nil {
 		return nil, rpcErr
@@ -171,10 +165,7 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 			signers = common.SponsorSignature.Signers
 		}
 	}
-	canonicalSigners, signerErr := normalizeTypedSigners(signers, feePayer)
-	if signerErr != nil {
-		return nil, signerErr
-	}
+	canonicalSigners := append([]tx.SignerWrapper(nil), signers...)
 
 	// Sign the canonical transaction representation. The signature target only
 	// changes the multisigning preimage; the parsed transaction remains the
@@ -191,7 +182,7 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 		SigningPubKey: publicKey,
 		TxnSignature:  signature,
 	}})
-	canonicalSigners, signerErr = normalizeTypedSigners(canonicalSigners, feePayer)
+	canonicalSigners, signerErr := normalizeTypedSigners(canonicalSigners, feePayer)
 	if signerErr != nil {
 		return nil, signerErr
 	}

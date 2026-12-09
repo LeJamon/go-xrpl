@@ -35,6 +35,7 @@ func (m *ChannelVerifyMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 			return nil, rpcerrors.RpcErrorMissingField(name)
 		}
 	}
+	setLoadHeavy(ctx)
 
 	publicKey, rpcErr := jsonCppStringValue(fields["public_key"])
 	if rpcErr != nil {

@@ -105,6 +105,7 @@ type mockAdaptor struct {
 	// false so pre-existing tests keep trusted-only relay semantics.
 	relayUntrusted          bool
 	relayUntrustedProposals bool
+	proposalVerifyErr       error
 
 	// trustChanged is the engine's TrustChangeNotifier callback, captured
 	// at Start; tests fire it via notifyTrustChanged.
@@ -634,7 +635,7 @@ func (a *mockAdaptor) SignValidation(validation *consensus.Validation) error {
 }
 
 func (a *mockAdaptor) VerifyProposal(proposal *consensus.Proposal) error {
-	return nil
+	return a.proposalVerifyErr
 }
 
 func (a *mockAdaptor) VerifyValidation(validation *consensus.Validation) error {

@@ -259,8 +259,6 @@ func (o *Overlay) TakeRelayedRequest(
 	return peer.TakeRelayedRequest(requester, ledgerHash, infoType, replyBytes)
 }
 
-// AdmitRelayedRequest applies the serving-side minimum charge and allowance
-// gate to peerID.
 func (o *Overlay) AdmitRelayedRequest(peerID PeerID, fee resource.Charge) bool {
 	peer, ok := o.getPeer(peerID)
 	return ok && peer.AdmitRelayedRequest(fee)

@@ -25,7 +25,7 @@ func TestAdaptSubmitResultCopiesLedgerState(t *testing.T) {
 			AccountSequenceAvailable: 11,
 		},
 	}
-	adapted := adaptSubmitResult(source, true, false)
+	adapted := adaptSubmitResult(source, true)
 	require.NotNil(t, adapted.CurrentLedgerState)
 	require.NotSame(t, source.CurrentLedgerState, adapted.CurrentLedgerState)
 	require.Equal(t, uint32(17), adapted.CurrentLedgerState.ValidatedLedgerIndex)
@@ -42,7 +42,7 @@ func TestAdaptSubmitResultCopiesLedgerState(t *testing.T) {
 func TestAdaptSubmitResultPreservesFeeFailure(t *testing.T) {
 	for _, code := range []ter.Result{ter.TefEXCEPTION, ter.TefINTERNAL} {
 		t.Run(code.String(), func(t *testing.T) {
-			adapted := adaptSubmitResult(&service.SubmitResult{Result: code}, false, false)
+			adapted := adaptSubmitResult(&service.SubmitResult{Result: code}, false)
 			require.Equal(t, code.String(), adapted.EngineResult)
 			require.Equal(t, int(code), adapted.EngineResultCode)
 			require.False(t, adapted.Applied)
@@ -50,6 +50,12 @@ func TestAdaptSubmitResultPreservesFeeFailure(t *testing.T) {
 			require.Nil(t, adapted.CurrentLedgerState)
 		})
 	}
+}
+
+func TestAdaptMalformedSubmission(t *testing.T) {
+	result := adaptSubmitResult(&service.SubmitResult{Result: ter.TemMALFORMED}, false)
+	require.False(t, result.Kept)
+	require.False(t, result.Accepted())
 }
 
 func TestAdapterSubmissionSmoke(t *testing.T) {
@@ -77,6 +83,12 @@ func TestAdapterSubmissionSmoke(t *testing.T) {
 	require.True(t, result.Broadcast)
 	require.True(t, result.Kept)
 	require.Equal(t, blob, relayed)
+
+	repeated, err := adapter.SubmitTransaction(txJSON, hex.EncodeToString(blob))
+	require.NoError(t, err)
+	require.Equal(t, ter.TefPAST_SEQ.String(), repeated.EngineResult)
+	require.False(t, repeated.Applied)
+	require.True(t, repeated.Kept)
 }
 
 func TestAdapterSubmissionQueueAndFailHardRelayDecisions(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -457,6 +458,27 @@ func TestGetAccountCurrencies_DropsBadCurrencySentinel(t *testing.T) {
 	const badCurrency = "0000000000000000000000005852500000000000"
 	if containsString(res.SendCurrencies, badCurrency) || containsString(res.ReceiveCurrencies, badCurrency) {
 		t.Fatalf("reserved badCurrency sentinel must not surface: send=%v receive=%v", res.SendCurrencies, res.ReceiveCurrencies)
+	}
+}
+
+func TestGetAccountCurrencies_OrdersByCurrencyID(t *testing.T) {
+	svc := newOfferTestService(t)
+	account, _ := addressFromBytes(t, 0x10)
+	peer, _ := addressFromBytes(t, 0x40)
+	insertAccountRoot(t, svc, account, 1_000_000_000, 0)
+
+	const low = "0000000000000000000000000000000000000002"
+	const high = "0100000000000000000000000000000000000000"
+	for _, code := range []string{high, "USD", low, "EUR"} {
+		insertLineRaw(t, svc, account, peer, code, "0", "100", "100", 0)
+	}
+	page, err := svc.GetAccountCurrenciesPage(t.Context(), account, "current", 4, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{low, "EUR", "USD", high}
+	if !slices.Equal(page.SendCurrencies, want) || !slices.Equal(page.ReceiveCurrencies, want) {
+		t.Fatalf("want %v in both lists, got send=%v receive=%v", want, page.SendCurrencies, page.ReceiveCurrencies)
 	}
 }
 

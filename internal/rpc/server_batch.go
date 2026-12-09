@@ -2,7 +2,6 @@ package rpc
 
 import (
 	"context"
-	"encoding/json"
 
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
@@ -14,28 +13,26 @@ import (
 // request params ("params = jsonRPC", ServerHandler.cpp:681-683), with
 // api_version taken from params[0] when present and otherwise from the
 // element's top level (ServerHandler.cpp:668-683).
-func (s *Server) dispatchBatchElement(el json.RawMessage, baseCtx context.Context, role types.Role, clientIP, resourceIP string) (map[string]any, bool) {
-	var elem map[string]any
-	if err := decodeJSONUseNumber(el, &elem); err != nil || elem == nil {
-		var raw any
-		_ = decodeJSONUseNumber(el, &raw)
+func (s *Server) dispatchBatchElement(element rpcJSONDocument, baseCtx context.Context, role types.Role, clientIP, resourceIP string) (map[string]any, bool) {
+	elem, isObject := element.value.(map[string]any)
+	if !isObject {
 		ctx := newRpcContext(baseCtx, role, types.DefaultApiVersion, clientIP, s.loadPeerSource(), s.services, s, s.urlSubscriptions)
 		ctx.DisabledPublicRPCs = s.disabledPublicRPCs
 		ctx.ResourceIP = resourceIP
-		dropped := chargeMalformedLoad(s.resourceManager, ctx, rpcLog()) == resource.Drop
+		dropped := chargeMalformedLoad(s.resourceManager, ctx, true, rpcLog())
 		return map[string]any{
-			"request": redactJSONValue(raw),
+			"request": redactJSONValue(element.value),
 			"error":   makeBatchJSONError(rpcMethodNotFoundCode, "Method not found"),
 		}, dropped
 	}
 	ctx := newRpcContext(baseCtx, role, types.DefaultApiVersion, clientIP, s.loadPeerSource(), s.services, s, s.urlSubscriptions)
 	ctx.DisabledPublicRPCs = s.disabledPublicRPCs
 	ctx.ResourceIP = resourceIP
-	if ver, ok := apiVersionFromBatchElement(el); ok {
+	if ver, ok := apiVersionFromBatchElement(elem); ok {
 		ctx.ApiVersion = ver
 	}
 	if rpcErr := validateApiVersion(ctx); rpcErr != nil {
-		dropped := chargeMalformedLoad(s.resourceManager, ctx, rpcLog()) == resource.Drop
+		dropped := chargeMalformedLoad(s.resourceManager, ctx, true, rpcLog())
 		echo := redactedRequestMap(elem)
 		return map[string]any{
 			"request": echo,
@@ -61,7 +58,7 @@ func (s *Server) dispatchBatchElement(el json.RawMessage, baseCtx context.Contex
 		return batchMalformedElement(elem, "ripplerpc is not a string"), false
 	}
 
-	result, rpcErr := dispatchResolvedMethod(s.services, ctx, method, el, resolution, rpcLog())
+	result, rpcErr := dispatchResolvedMethod(s.services, ctx, method, element.raw, resolution, rpcLog())
 
 	echo := redactedRequestMap(elem)
 	echo["command"] = method
@@ -116,40 +113,13 @@ func batchOverloadedElement(elem map[string]any) map[string]any {
 // apiVersionFromBatchElement resolves a batch element's api_version, preferring
 // params[0].api_version and falling back to a top-level api_version, mirroring
 // rippled's two-level lookup (ServerHandler.cpp:668-683).
-func apiVersionFromBatchElement(raw json.RawMessage) (int, bool) {
-	var elem map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &elem); err != nil {
-		return 0, false
+func apiVersionFromBatchElement(elem map[string]any) (int, bool) {
+	nested, present := apiVersionFromValueObject(firstParamsObject(elem["params"]))
+	if present && nested != types.DefaultApiVersion {
+		return nested, true
 	}
-	nestedDefault := false
-	if paramsRaw, exists := elem["params"]; exists {
-		var params []json.RawMessage
-		if err := json.Unmarshal(paramsRaw, &params); err == nil && len(params) > 0 {
-			var first map[string]json.RawMessage
-			if err := json.Unmarshal(params[0], &first); err == nil {
-				value, present := first["api_version"]
-				if present {
-					version, valid := strictAPIVersion(value)
-					if !valid {
-						return types.ApiVersion1 - 1, true
-					}
-					if version != types.DefaultApiVersion {
-						return version, true
-					}
-					nestedDefault = true
-				}
-			}
-		}
-	}
-	if value, exists := elem["api_version"]; exists {
-		version, valid := strictAPIVersion(value)
-		if !valid {
-			return types.ApiVersion1 - 1, true
-		}
+	if version, ok := apiVersionFromValueObject(elem); ok {
 		return version, true
 	}
-	if nestedDefault {
-		return types.DefaultApiVersion, true
-	}
-	return 0, false
+	return nested, present
 }

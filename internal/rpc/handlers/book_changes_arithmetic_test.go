@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
@@ -277,4 +278,15 @@ func TestBookChangeRejectsOverflowingMPTVolume(t *testing.T) {
 	require.False(t, change.addVolume(state.NewXRPAmountFromInt(1), volume))
 	require.Equal(t, int64(1), change.VolumeA.Drops())
 	require.Equal(t, volume, change.VolumeB)
+}
+
+func TestBookChangeXRPVolumeAtInt64Limit(t *testing.T) {
+	oneDrop := state.NewXRPAmountFromInt(1)
+	token := state.NewMPTAmountWithIssuanceID(1, "", rpcMPTID)
+	change := bookChange{VolumeA: state.NewXRPAmountFromInt(math.MaxInt64 - 1), VolumeB: token}
+	require.True(t, change.addVolume(oneDrop, token))
+	require.Equal(t, int64(math.MaxInt64), change.VolumeA.Drops())
+	before := change
+	require.False(t, change.addVolume(oneDrop, token))
+	require.Equal(t, before, change)
 }
