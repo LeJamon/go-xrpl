@@ -15,6 +15,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 func offerSLE(t *testing.T, takerPays, takerGets any) []byte {
@@ -177,7 +178,7 @@ func negateNativeAmount(t *testing.T, data []byte) {
 // to — and a global freeze must trip the checker.
 func TestTransfersNotFrozen_SameIssuerLineEnforced(t *testing.T) {
 	rules := amendment.AllSupportedRules()
-	tx := stubTx{txType: TypePayment}
+	tx := stubTx{txType: protocol.TxTypePayment}
 
 	frozen := frozenTransferEntries(t, state.LsfGlobalFreeze)
 	if v := checkTransfersNotFrozen(tx, frozen, stubView{}, rules); v == nil {
@@ -191,7 +192,7 @@ func TestTransfersNotFrozen_SameIssuerLineEnforced(t *testing.T) {
 // fails the invariant when enforcing, and is ignored when not enforcing
 // (matching the checker's amendment-gated enforcement model).
 func TestTransfersNotFrozen_ParseFailure(t *testing.T) {
-	tx := stubTx{txType: TypePayment}
+	tx := stubTx{txType: protocol.TxTypePayment}
 	corrupt := mustEncode(t, map[string]any{"LedgerEntryType": "RippleState"})
 	corrupt = append(corrupt, 0xFF) // trailing junk → ParseRippleState fails
 	entries := []InvariantEntry{{EntryType: entry.TypeRippleState, After: corrupt}}
@@ -305,7 +306,7 @@ func (ammBidTx) GetAMMAsset2() Asset { return Asset{Currency: "USD", Issuer: add
 
 func TestAMMBidFloorAfterSupplyCheck(t *testing.T) {
 	rules := amendment.NewRules([][32]byte{amendment.FeatureFixCleanup3_5_0})
-	bid := ammBidTx{stubTx{txType: TypeAMMBid}}
+	bid := ammBidTx{stubTx{txType: protocol.TxTypeAMMBid}}
 	view := fundedAMMPoolView(t)
 	for _, tc := range []struct {
 		before        string
@@ -328,7 +329,7 @@ func TestAMMBidFloorAfterSupplyCheck(t *testing.T) {
 
 func TestValidAMM_CreateRequiresExactLPTokenBalance(t *testing.T) {
 	rules := amendment.AllSupportedRules()
-	tx := ammCreateTx{stubTx: stubTx{txType: TypeAMMCreate}}
+	tx := ammCreateTx{stubTx: stubTx{txType: protocol.TxTypeAMMCreate}}
 
 	view := fundedAMMPoolView(t)
 
@@ -401,7 +402,7 @@ func TestParseError_HardFails(t *testing.T) {
 	t.Run("ValidPermissionedDomain", func(t *testing.T) {
 		pdBad := append(mustEncode(t, map[string]any{"LedgerEntryType": "PermissionedDomain"}), 0xFF)
 		entries := []InvariantEntry{{EntryType: entry.TypePermissionedDomain, After: pdBad}}
-		if v := checkValidPermissionedDomain(stubTx{txType: TypePermissionedDomainSet}, TesSUCCESS, entries, nil); v == nil {
+		if v := checkValidPermissionedDomain(stubTx{txType: protocol.TxTypePermissionedDomainSet}, TesSUCCESS, entries, nil); v == nil {
 			t.Fatal("expected ValidPermissionedDomain violation for unparseable PermissionedDomain")
 		}
 	})
@@ -409,7 +410,7 @@ func TestParseError_HardFails(t *testing.T) {
 	t.Run("ValidPermissionedDEX", func(t *testing.T) {
 		offerBad := append(mustEncode(t, map[string]any{"LedgerEntryType": "Offer"}), 0xFF)
 		entries := []InvariantEntry{{EntryType: entry.TypeOffer, After: offerBad}}
-		tx := domainTx{stubTx: stubTx{txType: TypeOfferCreate}}
+		tx := domainTx{stubTx: stubTx{txType: protocol.TxTypeOfferCreate}}
 		if v := checkValidPermissionedDEX(tx, TesSUCCESS, entries, existsView{exists: true}, nil); v == nil {
 			t.Fatal("expected ValidPermissionedDEX violation for unparseable Offer")
 		}

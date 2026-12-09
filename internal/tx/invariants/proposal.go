@@ -7,6 +7,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/proposal"
 	"github.com/LeJamon/go-xrpl/keylet"
 	ledgerfields "github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 func checkValidTransactionProposal(txn Transaction, result Result, entries []InvariantEntry, view ReadView, rules *amendment.Rules) *InvariantViolation {
@@ -84,13 +85,13 @@ func checkValidTransactionProposal(txn Transaction, result Result, entries []Inv
 	succeeded := result == TesSUCCESS
 	var effectsMatch bool
 	switch txn.TxType() {
-	case TypeTransactionProposalCreate:
+	case protocol.TxTypeTransactionProposalCreate:
 		effectsMatch = created == boolCount(succeeded) && modified == 0 && deleted == 0
-	case TypeTransactionProposalCancel:
+	case protocol.TxTypeTransactionProposalCancel:
 		effectsMatch = created == 0 && modified == 0 && deletedWithTicket == 0 && deleted == boolCount(succeeded)
 	default:
 		modifiable := uint32(0)
-		if txn.TxType() == TypeSponsorshipTransfer && succeeded {
+		if txn.TxType() == protocol.TxTypeSponsorshipTransfer && succeeded {
 			modifiable = 1
 		}
 		effectsMatch = created == 0 && modified <= modifiable && deleted == deletedWithTicket

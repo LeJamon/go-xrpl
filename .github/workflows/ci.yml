@@ -114,12 +114,15 @@ jobs:
       - name: Install protoc-gen-go
         run: go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11
       - name: Re-run go generate
-        run: go generate ./ledger/entry/... ./internal/peermanagement/proto
+        run: go generate ./ledger/entry/... ./internal/peermanagement/proto ./internal/tx
       - name: Fail on tree diff
         run: |
-          if ! git diff --exit-code -- ledger/entry internal/peermanagement/proto/xrpl.pb.go; then
+          changes=$(git status --porcelain --untracked-files=all -- ledger/entry internal/peermanagement/proto/xrpl.pb.go internal/tx/txtypes_gen.go)
+          if [[ -n "$changes" ]]; then
+            echo "$changes"
+            git diff
             echo "::error::generated files are out of date."
-            echo "Run: go generate ./ledger/entry/... ./internal/peermanagement/proto"
+            echo "Run: go generate ./ledger/entry/... ./internal/peermanagement/proto ./internal/tx"
             echo "Then commit the regenerated files."
             exit 1
           fi
@@ -130,8 +133,9 @@ jobs:
           EVIDENCE_LABEL: generate
           EVIDENCE_STATUS: ${{ job.status }}
           EVIDENCE_COMMAND: >-
-            go generate ./ledger/entry/... ./internal/peermanagement/proto;
-            git diff --exit-code -- ledger/entry internal/peermanagement/proto/xrpl.pb.go
+            go generate ./ledger/entry/... ./internal/peermanagement/proto ./internal/tx &&
+            changes=$(git status --porcelain --untracked-files=all -- ledger/entry internal/peermanagement/proto/xrpl.pb.go internal/tx/txtypes_gen.go) &&
+            test -z "$changes"
         run: scripts/acceptance/final-evidence.sh producer
       - name: Upload producer evidence
         if: always()
@@ -442,6 +446,15 @@ jobs:
           ref: ${{ env.ORACLE_PUBLIC_COMMIT }}
           path: ${{ env.ORACLE_CHECKOUT }}
       - uses: ./.github/actions/setup
+      - name: Regenerate codec definitions
+        run: |
+          definitions=codec/binarycodec/definitions/definitions.json
+          go generate ./codec/binarycodec/definitions
+          git diff --exit-code -- "$definitions"
+          mv "$definitions" "$RUNNER_TEMP/definitions.json"
+          trap 'mv "$RUNNER_TEMP/definitions.json" "$definitions"' EXIT
+          go generate ./codec/binarycodec/definitions
+          go test -run '^TestFinalDefinitionsMatchRippled$' ./codec/binarycodec/definitions
       - name: Run focused release regressions twice
         env:
           GOXRPL_ORACLE_DIR: ${{ github.workspace }}/${{ env.ORACLE_CHECKOUT }}

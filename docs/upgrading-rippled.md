@@ -78,13 +78,13 @@ Complete when `go test ./internal/testutil/rippled` passes.
 
 ## 3. Definitions
 
-`codec/binarycodec/definitions/definitions.json` is edited by hand; there is no
-generator. Diff these oracle files against the previous tag and mirror every
-change (new fields, types, transaction and ledger-entry type codes, results):
+`codec/binarycodec/definitions/definitions.json` is generated from the oracle's
+`SField.h`, `sfields.macro`, `transactions.macro`, `ledger_entries.macro` and
+`TER.h`. Run the generator from the repository root.
 
-- `include/xrpl/protocol/SField.h`, `include/xrpl/protocol/detail/sfields.macro`
-- `include/xrpl/protocol/detail/transactions.macro`, `ledger_entries.macro`
-- `include/xrpl/protocol/TER.h`
+```sh
+GOXRPL_ORACLE_DIR=$(cd ../rippled-worktrees/v$NEW-oracle && pwd) go generate ./codec/binarycodec/definitions
+```
 
 Then update the expected counts in
 `codec/binarycodec/definitions/final_inventory_test.go` and, for new result
@@ -93,7 +93,7 @@ codes, `internal/tx/ter/result.go`.
 Complete when these pass:
 
 ```sh
-just test-pkg './codec/binarycodec/definitions -run TestFinalDefinitionsMatchRippled'
+just test-pkg ./codec/binarycodec/definitions
 just test-pkg './internal/tx/ter -run TestResultDefinitionsLockstep'
 ```
 
@@ -146,11 +146,12 @@ Manual, guided by the release delta. Follow
 [CONTRIBUTING.md](../CONTRIBUTING.md#the-implement-against-rippled-loop) for
 each new or changed transactor: `protocol/transaction_type.go`, a package under
 `internal/tx/<type>/` registered through `internal/tx/all`, and mirrored tests
-under `internal/testing/<feature>/`. Ledger entries are declared in
-`ledger/entry/schema` and generated:
+under `internal/testing/<feature>/`. Declare ledger entries in
+`ledger/entry/schema`. Regenerate the ledger entries, peer messages and
+transaction type aliases with the same command CI uses.
 
 ```sh
-go generate ./ledger/entry/... ./internal/peermanagement/proto
+go generate ./ledger/entry/... ./internal/peermanagement/proto ./internal/tx
 ```
 
 The second path regenerates `xrpl.pb.go` and is only needed when the oracle's
@@ -158,11 +159,14 @@ The second path regenerates `xrpl.pb.go` and is only needed when the oracle's
 `internal/peermanagement/proto/xrpl.proto` first; the Go file is not a verbatim
 copy.
 
-Complete when the CI `generate` job's check is clean and the drift tests pass:
+After committing the generated files, verify the paths are clean and run the
+drift tests.
 
 ```sh
-git diff --exit-code -- ledger/entry internal/peermanagement/proto/xrpl.pb.go
+changes=$(git status --porcelain --untracked-files=all -- ledger/entry internal/peermanagement/proto/xrpl.pb.go internal/tx/txtypes_gen.go)
+test -z "$changes"
 just test-pkg './ledger/entry/...'
+just test-pkg './internal/tx/cmd/txtypegen'
 ```
 
 `TestSpecCoversRippledMacro`, `TestSerializationStylesMatchRippledTag` and

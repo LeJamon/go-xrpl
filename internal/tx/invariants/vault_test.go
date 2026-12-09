@@ -1064,7 +1064,7 @@ func TestValidVault_FixedPrecisionLossUsesDeployedBalance(t *testing.T) {
 		beforeVault: []vvVault{account},
 		afterVault:  []vvVault{account},
 		afterShares: []vvShares{{shareMPTID: shareID, sharesTotal: 1, sharesMax: 1}},
-		txType:      ttLoanManage,
+		txType:      protocol.TxTypeLoanManage,
 		rules:       amendment.EmptyRules(),
 	}
 	if got := checker.finalizeUpdate(); got != "" {
@@ -1157,9 +1157,9 @@ func TestValidVault_FixedPrecisionBalanceWriters(t *testing.T) {
 		want   string
 	}{
 		{name: "VaultSet cannot write", txType: protocol.TxTypeVaultSet, want: "must not change AssetsDeployed"},
-		{name: "LoanSet can write", txType: ttLoanSet},
-		{name: "LoanPay can write", txType: ttLoanPay},
-		{name: "LoanManage can write", txType: ttLoanManage},
+		{name: "LoanSet can write", txType: protocol.TxTypeLoanSet},
+		{name: "LoanPay can write", txType: protocol.TxTypeLoanPay},
+		{name: "LoanManage can write", txType: protocol.TxTypeLoanManage},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			checker := &vvChecker{
@@ -1205,8 +1205,8 @@ func TestValidVault_LegacyLossWriterRestrictionsRemain(t *testing.T) {
 		want   string
 	}{
 		{name: "VaultSet cannot write loss", txType: protocol.TxTypeVaultSet, want: "must not change loss unrealized"},
-		{name: "LoanPay can write loss", txType: ttLoanPay},
-		{name: "LoanManage can write loss", txType: ttLoanManage},
+		{name: "LoanPay can write loss", txType: protocol.TxTypeLoanPay},
+		{name: "LoanManage can write loss", txType: protocol.TxTypeLoanManage},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			checker := &vvChecker{

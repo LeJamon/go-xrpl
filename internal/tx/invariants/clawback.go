@@ -10,6 +10,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 type clawbackEntry struct {
@@ -20,7 +21,7 @@ type clawbackEntry struct {
 }
 
 func checkValidClawback(tx Transaction, result Result, entries []InvariantEntry, view ReadView, rules *amendment.Rules, numberContext ...state.NumberContext) *InvariantViolation {
-	if tx.TxType() != TypeClawback {
+	if tx.TxType() != protocol.TxTypeClawback {
 		return nil
 	}
 
