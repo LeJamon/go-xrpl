@@ -87,9 +87,8 @@ Complete when `go test ./internal/testutil/rippled` passes.
 GOXRPL_ORACLE_DIR=$(cd ../rippled-worktrees/v$NEW-oracle && pwd) go generate ./codec/binarycodec/definitions
 ```
 
-Then update the expected counts in
-`codec/binarycodec/definitions/final_inventory_test.go` and, for new result
-codes, `internal/tx/ter/result.go`.
+The inventory test derives expected counts from the pinned oracle sources.
+Add any new result codes to `internal/tx/ter/result.go`.
 
 Complete when these pass:
 

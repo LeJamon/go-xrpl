@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -51,12 +52,11 @@ class CoverageProvenanceTest(unittest.TestCase):
             output = root / "custom.json"
             missing_doc = root / "missing.md"
             args = ["generate.py", "--oracle", str(oracle), "--output", str(output)]
-            with (
-                patch.object(coverage, "build_inventory", return_value=inventory),
-                patch.object(coverage, "oracle_head", return_value=coverage.ORACLE_COMMIT),
-                patch.object(coverage, "COVERAGE_DOC", str(missing_doc)),
-                patch.object(sys, "argv", args),
-            ):
+            with ExitStack() as patches:
+                patches.enter_context(patch.object(coverage, "build_inventory", return_value=inventory))
+                patches.enter_context(patch.object(coverage, "oracle_head", return_value=coverage.ORACLE_COMMIT))
+                patches.enter_context(patch.object(coverage, "COVERAGE_DOC", str(missing_doc)))
+                patches.enter_context(patch.object(sys, "argv", args))
                 self.assertEqual(coverage.main(), 0)
                 self.assertEqual(json.loads(output.read_text()), inventory)
                 args.append("--check")

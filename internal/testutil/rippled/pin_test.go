@@ -275,6 +275,10 @@ func TestReleaseMatcher(t *testing.T) {
 		`"go-v9.8.6-supported"`:        true,
 		"generate_private9_8_6.py":     true,
 		"privateV986Registry":          true,
+		"1.9.8.7":                      false,
+		"9.8.7.1":                      false,
+		"1_9_8_7":                      false,
+		"9_8_7_1":                      false,
 		"19.8.7":                       false,
 		"9.8.70":                       false,
 		"9_8_70_registry":              false,
@@ -300,48 +304,49 @@ func TestReleaseMatcher(t *testing.T) {
 	}
 }
 
-// releaseMatcher finds exact numeric-component spellings of release tags.
+var versionToken = regexp.MustCompile(`[Vv]?[0-9]+([._][0-9]+)*(-(rc|beta|alpha|b)[0-9]+(\.[0-9]+)*)?`)
+
 type releaseMatcher struct {
-	spellings []string
-	spelled   *regexp.Regexp
-	ignored   *regexp.Regexp
+	spellings  []string
+	release    *regexp.Regexp
+	amendments *regexp.Regexp
 }
 
-// newReleaseMatcher matches compact spellings, and dotted ones if requested.
-// It ignores pre-release tags and the amendment names, such as Cleanup1_2_3,
-// that contain a spelling.
 func newReleaseMatcher(tags, amendments []string, dotted bool) releaseMatcher {
 	var spellings []string
 	for _, tag := range tags {
 		parts := strings.Split(tag, ".")
-		spellings = append(spellings, strings.Join(parts, "_"), "[Vv]"+strings.Join(parts, ""))
+		spellings = append(spellings, "[Vv]?"+strings.Join(parts, "_"), "[Vv]"+strings.Join(parts, ""))
 		if dotted {
-			spellings = append(spellings, regexp.QuoteMeta(tag))
+			spellings = append(spellings, "[Vv]?"+regexp.QuoteMeta(tag))
 		}
 	}
-	bounded := make([]string, 0, len(spellings))
-	for _, spelling := range spellings {
-		if !strings.HasPrefix(spelling, "[Vv]") {
-			spelling = `(^|[^0-9])` + spelling
-		}
-		bounded = append(bounded, spelling+`([^0-9]|$)`)
-	}
-	spelled := regexp.MustCompile(strings.Join(bounded, "|"))
-	ignored := []string{`(` + strings.Join(spellings, "|") + `)-(rc|beta|alpha|b)[0-9]+(\.[0-9]+)*`}
-	for _, name := range amendments {
-		if spelled.MatchString(name) {
-			ignored = append(ignored, "(?i:"+regexp.QuoteMeta(name)+")")
-		}
-	}
-	return releaseMatcher{
+	matcher := releaseMatcher{
 		spellings: spellings,
-		spelled:   spelled,
-		ignored:   regexp.MustCompile(strings.Join(ignored, "|")),
+		release:   regexp.MustCompile(`^(` + strings.Join(spellings, "|") + `)$`),
 	}
+	var exempt []string
+	for _, name := range amendments {
+		if matcher.matches(name) {
+			exempt = append(exempt, regexp.QuoteMeta(name))
+		}
+	}
+	if len(exempt) > 0 {
+		matcher.amendments = regexp.MustCompile(`(?i:` + strings.Join(exempt, "|") + `)`)
+	}
+	return matcher
 }
 
 func (m releaseMatcher) matches(text string) bool {
-	return m.spelled.MatchString(m.ignored.ReplaceAllString(text, " "))
+	if m.amendments != nil {
+		text = m.amendments.ReplaceAllString(text, " ")
+	}
+	for _, token := range versionToken.FindAllString(text, -1) {
+		if m.release.MatchString(token) {
+			return true
+		}
+	}
+	return false
 }
 
 // pinnedAmendmentNames returns the amendment source names (Cleanup3_5_0 for
