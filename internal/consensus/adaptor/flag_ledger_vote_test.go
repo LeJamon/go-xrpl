@@ -259,33 +259,32 @@ func TestFeeVote_ExplicitZeroSurvivesVotingPipeline(t *testing.T) {
 	}
 }
 
-// TestExcludeNegativeUNL_DropsBannedValidators is a pure-helper
-// test of the negUNL filter at RCLConsensus.cpp:358: validations
-// signed by validators in the negUNL set are dropped before the
-// quorum count and before vote tallying.
-func TestExcludeNegativeUNL_DropsBannedValidators(t *testing.T) {
-	good := consensus.NodeID{0x01}
-	banned := consensus.NodeID{0x02}
-	keep := consensus.NodeID{0x03}
-	vals := []*consensus.Validation{
-		{NodeID: good},
-		{NodeID: banned},
-		{NodeID: keep},
+// Validations signed by validators on the negative UNL are dropped before the
+// quorum count and vote tally; an empty negative UNL passes input through.
+func TestExcludeNegativeUNL(t *testing.T) {
+	good, banned, keep := consensus.NodeID{0x01}, consensus.NodeID{0x02}, consensus.NodeID{0x03}
+	tests := []struct {
+		name   string
+		signed []consensus.NodeID
+		negUNL []consensus.NodeID
+		want   []consensus.NodeID
+	}{
+		{name: "drops banned validators", signed: []consensus.NodeID{good, banned, keep}, negUNL: []consensus.NodeID{banned}, want: []consensus.NodeID{good, keep}},
+		{name: "empty negative UNL passes through", signed: []consensus.NodeID{good}, want: []consensus.NodeID{good}},
 	}
-
-	out := excludeNegativeUNL(vals, []consensus.NodeID{banned})
-	require.Len(t, out, 2, "one validator on negUNL → two validations remain")
-	assert.Equal(t, good, out[0].NodeID)
-	assert.Equal(t, keep, out[1].NodeID)
-}
-
-// TestExcludeNegativeUNL_EmptyNegUNLPassesThrough verifies the
-// no-allocation fast path: an empty negUNL returns the input slice
-// header unchanged.
-func TestExcludeNegativeUNL_EmptyNegUNLPassesThrough(t *testing.T) {
-	vals := []*consensus.Validation{{NodeID: consensus.NodeID{0x01}}}
-	out := excludeNegativeUNL(vals, nil)
-	assert.Equal(t, vals, out, "empty negUNL → unchanged input")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			vals := make([]*consensus.Validation, len(tc.signed))
+			for i, id := range tc.signed {
+				vals[i] = &consensus.Validation{NodeID: id}
+			}
+			var got []consensus.NodeID
+			for _, v := range excludeNegativeUNL(vals, tc.negUNL) {
+				got = append(got, v.NodeID)
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
 
 // TestGenerateFlagLedgerPseudoTxs_AmendmentVoteSeedsGotMajority
