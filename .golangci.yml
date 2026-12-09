@@ -48,8 +48,6 @@ linters:
           deny:
             - pkg: github.com/LeJamon/go-xrpl/internal/ledger
               desc: "the consensus engine must not depend on the ledger service — wire it in internal/consensus/adaptor"
-        # RPC and gRPC see the ledger service only through their own interfaces
-        # and internal/ledger/query results. Tests may still build a service.
         rpc-no-ledger-service:
           list-mode: lax
           files:
@@ -61,7 +59,7 @@ linters:
             - github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr
           deny:
             - pkg: github.com/LeJamon/go-xrpl/internal/ledger/service
-              desc: "RPC and gRPC reach the ledger service through their own interfaces and internal/ledger/query results — wire the service in internal/node"
+              desc: "wire the ledger service in internal/node through the consumer interface"
     staticcheck:
       checks:
         - -QF1*
