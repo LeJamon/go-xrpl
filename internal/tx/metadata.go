@@ -1,13 +1,12 @@
 package tx
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"sort"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // ApplyResult contains the result of applying a transaction
@@ -98,7 +97,7 @@ func (m Metadata) MarshalJSON() ([]byte, error) {
 	// ParentBatchID for inner batch transactions
 	// Reference: rippled TxMeta.cpp getAsObject() lines 257-258
 	if m.ParentBatchID != nil {
-		output["ParentBatchID"] = strings.ToUpper(hex.EncodeToString(m.ParentBatchID[:]))
+		output["ParentBatchID"] = protocol.UpperHex(m.ParentBatchID[:])
 	}
 
 	return json.Marshal(output)
