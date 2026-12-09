@@ -895,3 +895,81 @@ func TestRouter_PeerStatusAdmissionUsesDivergenceWindow(t *testing.T) {
 	assert.False(t, r.catchupReplay.peerStatusWithinAnchor(anchor-maxForwardDeltaGap-1))
 	assert.False(t, r.catchupReplay.peerStatusWithinAnchor(anchor+maxForwardDeltaGap+1))
 }
+
+func TestGetCandidateLedger(t *testing.T) {
+	tests := []struct {
+		seq  uint32
+		want uint32
+	}{
+		{0, 0},
+		{1, 256},
+		{255, 256},
+		{256, 256},
+		{257, 512},
+		{512, 512},
+		{513, 768},
+		{1024, 1024},
+		{1025, 1280},
+	}
+	for _, tc := range tests {
+		assert.Equal(t, tc.want, getCandidateLedger(tc.seq), "getCandidateLedger(%d)", tc.seq)
+	}
+}
+
+func TestRouter_OurLCLMatchesPeers(t *testing.T) {
+	tests := []struct {
+		name    string
+		peers   func(uint32, [32]byte) []*peerLedgerState
+		matches bool
+	}{
+		{name: "no peers", matches: true},
+		{
+			name: "majority agrees",
+			peers: func(seq uint32, hash [32]byte) []*peerLedgerState {
+				return []*peerLedgerState{
+					{LedgerSeq: seq, LedgerHash: hash},
+					{LedgerSeq: seq, LedgerHash: hash},
+					{LedgerSeq: seq, LedgerHash: fixedKey32(0xFF)},
+				}
+			},
+			matches: true,
+		},
+		{
+			name: "majority disagrees",
+			peers: func(seq uint32, _ [32]byte) []*peerLedgerState {
+				foreign := fixedKey32(0xCC)
+				return []*peerLedgerState{
+					{LedgerSeq: seq, LedgerHash: foreign},
+					{LedgerSeq: seq, LedgerHash: foreign},
+					{LedgerSeq: seq, LedgerHash: foreign},
+				}
+			},
+		},
+		{
+			name: "peers at another sequence",
+			peers: func(seq uint32, _ [32]byte) []*peerLedgerState {
+				return []*peerLedgerState{
+					{LedgerSeq: seq + 10, LedgerHash: fixedKey32(0x01)},
+					{LedgerSeq: seq + 10, LedgerHash: fixedKey32(0x02)},
+				}
+			},
+			matches: true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			a := newTestAdaptor(t)
+			router := newTestRouter(&mockEngine{}, a, make(chan *peermanagement.InboundMessage, 4))
+			closed := a.LedgerService().GetClosedLedger()
+			require.NotNil(t, closed)
+
+			if test.peers != nil {
+				for i, state := range test.peers(closed.Sequence(), closed.Hash()) {
+					router.catchupReplay.peerStates[peermanagement.PeerID(i+1)] = state
+				}
+			}
+			assert.Equal(t, test.matches, router.catchupReplay.ourLCLMatchesPeers())
+		})
+	}
+}
