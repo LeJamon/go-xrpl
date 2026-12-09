@@ -2,7 +2,6 @@ package adaptor
 
 import (
 	"bytes"
-	"sync"
 	"testing"
 	"time"
 
@@ -14,53 +13,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// txsetRecordingSender captures SendToPeer calls so tests can inspect
-// the exact wire frames the router emits when serving a tx-set request.
-// Other tx-set methods are inherited from noopSender so the
-// tests don't have to stub the full surface.
-type txsetRecordingSender struct {
-	noopSender
-	mu         sync.Mutex
-	sentFrames []sentFrame
-}
-
 type sentFrame struct {
 	peerID uint64
 	frame  []byte
-}
-
-func (s *txsetRecordingSender) SendToPeer(peerID uint64, frame []byte) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.sentFrames = append(s.sentFrames, sentFrame{peerID: peerID, frame: append([]byte(nil), frame...)})
-	return nil
-}
-
-func (s *txsetRecordingSender) sentTo(peerID uint64) []sentFrame {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []sentFrame
-	for _, f := range s.sentFrames {
-		if f.peerID == peerID {
-			out = append(out, f)
-		}
-	}
-	return out
-}
-
-func newTxSetWireAdaptor(t *testing.T) (*Adaptor, *txsetRecordingSender) {
-	t.Helper()
-	svc := newTestLedgerService(t)
-	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
-	require.NoError(t, err)
-	rs := &txsetRecordingSender{}
-	a := New(Config{
-		LedgerService: svc,
-		Sender:        rs,
-		Identity:      identity,
-		Validators:    []consensus.NodeID{identity.NodeID},
-	})
-	return a, rs
 }
 
 func sendToPeerFrames(net *fakeNetwork, peerID uint64) [][]byte {

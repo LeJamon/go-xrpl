@@ -20,15 +20,12 @@ func txSetBadData(net *fakeNetwork) []badDataCall {
 	return out
 }
 
-func newTxSetIngressRouter(t *testing.T) (*Router, *badDataRecordingSender, *mockEngine) {
+func newTxSetIngressRouter(t *testing.T) (*Router, *fakeNetwork, *mockEngine) {
 	t.Helper()
-	sender := &badDataRecordingSender{}
-	a := New(Config{
-		LedgerService: newTestLedgerService(t),
-		Sender:        sender,
-	})
 	engine := &mockEngine{}
-	return NewRouter(engine, a, make(chan *peermanagement.InboundMessage, 1)), sender, engine
+	f := newRouterFixture(t, withEngine(engine), withoutIdentity(), withHeaderRequests(),
+		withInbox(make(chan *peermanagement.InboundMessage, 1)))
+	return f.router, f.net, engine
 }
 
 func deliverTxSetData(t *testing.T, r *Router, peerID uint64, data *message.LedgerData) {

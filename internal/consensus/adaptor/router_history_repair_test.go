@@ -121,7 +121,7 @@ func newHistoryRepairRouter(t *testing.T, svc *service.Service, depth uint32) (*
 	return f.router, f.net
 }
 
-func newRouterWithHistoryGap(t *testing.T) (*Router, *recordingSender, *service.Service, uint32, [32]byte) {
+func newRouterWithHistoryGap(t *testing.T) (*Router, *fakeNetwork, *service.Service, uint32, [32]byte) {
 	t.Helper()
 	const gap uint32 = 4
 	db, rm := newHistoryRepairStores(t)
@@ -135,10 +135,9 @@ func newRouterWithHistoryGap(t *testing.T) (*Router, *recordingSender, *service.
 	hash, ok, err := svc.CanonicalLedgerHash(t.Context(), gap)
 	require.NoError(t, err)
 	require.True(t, ok)
-	a, sender := newRecordingAdaptor(t, svc)
-	r := newTestRouter(nil, a, make(chan *peermanagement.InboundMessage, 1))
-	r.catchupReplay.configureHistoryBackfill(true, 6, false)
-	return r, sender, svc, gap, hash
+	f := newRouterFixture(t, withService(svc), withReplaySupport(), withInbox(make(chan *peermanagement.InboundMessage, 1)))
+	f.router.catchupReplay.configureHistoryBackfill(true, 6, false)
+	return f.router, f.net, svc, gap, hash
 }
 
 func runHistoryBackfill(svc *service.Service, r *Router, done func() bool) {

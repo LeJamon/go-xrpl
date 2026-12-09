@@ -2,7 +2,6 @@ package adaptor
 
 import (
 	"context"
-	"sync"
 	"testing"
 	"time"
 
@@ -11,59 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// acqRecordingSender captures the indirect flag passed to the legacy
-// inbound-ledger node-fetch builders (RequestStateNodes / RequestTransactionNodes)
-// so the requester-side query_type escalation can be pinned. Other
-// Other acquisition methods inherit from noopSender.
-type acqRecordingSender struct {
-	noopSender
-	mu       sync.Mutex
-	baseInd  []bool
-	stateInd []bool
-	txInd    []bool
-	depths   []uint32
-}
-
-func (s *acqRecordingSender) RequestLedgerBaseFromPeer(_ uint64, _ [32]byte, _ uint32, indirect bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.baseInd = append(s.baseInd, indirect)
-	return nil
-}
-
-func (s *acqRecordingSender) RequestStateNodes(_ uint64, _ [32]byte, _ [][]byte, queryDepth uint32, indirect bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.stateInd = append(s.stateInd, indirect)
-	s.depths = append(s.depths, queryDepth)
-	return nil
-}
-
-func (s *acqRecordingSender) RequestTransactionNodes(_ uint64, _ [32]byte, _ [][]byte, _ uint32, indirect bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.txInd = append(s.txInd, indirect)
-	return nil
-}
-
-func (s *acqRecordingSender) queryDepths() []uint32 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]uint32(nil), s.depths...)
-}
-
-func (s *acqRecordingSender) stateIndirects() []bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]bool(nil), s.stateInd...)
-}
-
-func (s *acqRecordingSender) baseIndirects() []bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]bool(nil), s.baseInd...)
-}
 
 func TestRequestAcquisitionBase_QueryTypeEscalation(t *testing.T) {
 	f := newRouterFixture(t, withoutIdentity(), withEngine(&mockEngine{}))

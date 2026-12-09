@@ -80,7 +80,7 @@ func TestLedgerNodeDepthTxSetAcquisition(t *testing.T) {
 			}
 			deliverTxSetData(t, r, 5, data)
 			require.Equal(t, []consensus.TxSetID{id}, engine.txSets)
-			require.Empty(t, sender.getBadDataCalls())
+			require.Empty(t, txSetBadData(sender))
 		})
 	}
 }
@@ -95,7 +95,7 @@ func TestLedgerNodeDepthRejectsMalformedTxSetBeforeInsertion(t *testing.T) {
 	deliverTxSetData(t, r, 5, data)
 	require.Empty(t, engine.txSets)
 	require.Nil(t, r.txSetAcquire[id].txMap)
-	require.Equal(t, []badDataCall{{peerID: 5, reason: "txset-baddata-nodeid"}}, sender.getBadDataCalls())
+	require.Equal(t, []badDataCall{{peerID: 5, reason: "txset-baddata-nodeid"}}, txSetBadData(sender))
 }
 
 func TestLedgerNodeDepthServesAndAcquiresLedger(t *testing.T) {
@@ -189,7 +189,7 @@ func TestLedgerNodeDepthServesTxSet(t *testing.T) {
 				}
 			}
 			require.Equal(t, []consensus.TxSetID{id}, engine.txSets)
-			require.Empty(t, sender.getBadDataCalls())
+			require.Empty(t, txSetBadData(sender))
 		})
 	}
 }

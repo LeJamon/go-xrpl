@@ -340,16 +340,14 @@ func TestRouter_HistoryPeerNotFoundDoesNotHotLoop(t *testing.T) {
 	sessions := &testPeerSessions{connected: map[peermanagement.PeerID]bool{1: true}}
 	r.setPeerSessionView(sessions)
 	trackCatchupPeer(r, 1, svc.GetClosedLedgerIndex())
-	sender.mu.Lock()
-	sender.legacyBaseErrs = map[uint64]error{1: peermanagement.ErrPeerNotFound}
-	sender.mu.Unlock()
+	failBaseRequests(sender, map[uint64]error{1: peermanagement.ErrPeerNotFound})
 	r.catchupReplay.startHistoryBackfill(targetSeq, targetHash, 1, 0)
 
 	for range 20 {
 		r.maintenanceTick()
 	}
 
-	require.Len(t, sender.legacyCalls(), 1)
+	require.Len(t, sender.calls("RequestLedgerBaseFromPeer"), 1)
 	il := r.catchupReplay.fetchTracker.Find(targetHash)
 	require.NotNil(t, il)
 	assert.Empty(t, il.Peers())

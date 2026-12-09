@@ -391,14 +391,14 @@ func TestHistoryBackfillWaitsForConsensusCatchup(t *testing.T) {
 
 	r.catchupReplay.armHistoryBackfill()
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(historyHash))
-	assert.Empty(t, sender.legacyCalls())
+	assert.Empty(t, sender.calls("RequestLedgerBaseFromPeer"))
 
 	r.catchupReplay.catchupMu.Lock()
 	r.catchupReplay.catchup = catchupTarget{}
 	r.catchupReplay.catchupMu.Unlock()
 	r.catchupReplay.armHistoryBackfill()
 	require.NotNil(t, r.catchupReplay.fetchTracker.Find(historyHash))
-	assert.Len(t, sender.legacyCalls(), 1)
+	assert.Len(t, sender.calls("RequestLedgerBaseFromPeer"), 1)
 }
 
 func TestSupersededHistoryCompletionDoesNotOverwriteNewWalk(t *testing.T) {

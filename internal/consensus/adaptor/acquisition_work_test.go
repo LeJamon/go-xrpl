@@ -21,16 +21,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type fixedLatencySender struct {
-	*acqRecordingSender
-	latencies map[uint64]time.Duration
-}
-
-func (s *fixedLatencySender) PeerLatency(peerID uint64) (time.Duration, bool) {
-	latency, ok := s.latencies[peerID]
-	return latency, ok
-}
-
 type failingAcquisitionCheckpointFamily struct {
 	shamap.Family
 	err error
