@@ -123,7 +123,7 @@ Generate the oracle's registry snapshot, then point `ORACLE_AMENDMENT_REGISTRY`
 at the new file:
 
 ```sh
-python3 amendment/testdata/generate_private3_4_1_registry.py \
+python3 amendment/testdata/generate_oracle_registry.py \
   ../rippled-worktrees/v$NEW-oracle --output amendment/testdata/private${NEW}_registry.json
 ```
 
@@ -212,7 +212,7 @@ entry with binary `ledger_data`, and the vote and metadata with binary `ledger`.
 `internal/testing/enginefuzz` freezes a named amendment profile and its
 fingerprint; rename and re-fingerprint it for the new release.
 
-Finally refresh the coverage inventory:
+Refresh the checked-in coverage inventory and its count table in `docs/engine-coverage.md`.
 
 ```sh
 python3 scripts/engine-coverage/generate.py --oracle ../rippled-worktrees/v$NEW-oracle
@@ -270,9 +270,9 @@ just docs-check      # fails if the registry-derived catalogs are stale
 just docs-gen        # also reruns the corpus for docs/conformance-status.md
 ```
 
-Commit the regenerated catalogs. Prose that names the release (`README.md`,
-`CONTRIBUTING.md`, `CLAUDE.md`, `docs/conformance.md`,
-`docs/engine-coverage.md`) is updated by hand; the guard does not cover prose.
+Commit the regenerated catalogs. Review release references in `README.md`,
+`CONTRIBUTING.md`, `CLAUDE.md`, `docs/conformance.md` and `docs/engine-coverage.md`
+by hand. The pin guard skips prose.
 
 ## 11. Release evidence
 
