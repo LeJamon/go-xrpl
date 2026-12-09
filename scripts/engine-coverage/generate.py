@@ -1057,7 +1057,6 @@ def validate_common_field_mapping(
 
 
 def with_count_table(doc: str, counts: dict[str, int]) -> str:
-    """Return the coverage document with its count table rendered from counts."""
     if {key for key, _ in COUNT_TABLE_ROWS} != set(counts):
         raise ValueError(f"engine coverage: count table rows do not match inventory counts {sorted(counts)}")
     start, end = doc.find(COUNT_TABLE_BEGIN), doc.find(COUNT_TABLE_END)

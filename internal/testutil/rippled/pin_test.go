@@ -102,7 +102,6 @@ func TestOracleDockerfileMatchesPin(t *testing.T) {
 // pinnedIdentityAllowed lists the only tracked paths, besides the pin itself
 // and prose (docs/, *.md), that may spell out the pinned commits or the names
 // of the oracle checkout and recorded corpora. A trailing slash is a prefix.
-// Every entry must exempt at least one line.
 var pinnedIdentityAllowed = allowList{
 	PinPath: "the pin",
 
@@ -123,8 +122,7 @@ var pinnedIdentityAllowed = allowList{
 // or previous release tag, dotted (1.2.3) or compact (1_2_3, V123). Go files
 // are only checked in string literals and identifiers, so comments that
 // describe a release's behaviour are not restricted. Amendment names such as
-// fixCleanup3_5_0 and pre-release tags are not release mentions. Every entry
-// must exempt at least one line or file name.
+// fixCleanup3_5_0 and pre-release tags are not release mentions.
 var pinnedTagAllowed = allowList{
 	"scripts/peer-interop/Dockerfile": "package URL, checked by TestOracleDockerfileMatchesPin",
 	"internal/tx/vault/testdata/":     "recorded vault fixture and its recorder",
@@ -439,8 +437,6 @@ func pinnedAmendmentNames(t *testing.T) []string {
 	return names
 }
 
-// tokenLines returns the lines of a Go file holding a string literal or
-// identifier for which match is true.
 func tokenLines(t *testing.T, path string, match func(string) bool) map[string]bool {
 	t.Helper()
 	source, err := os.ReadFile(filepath.Join(repositoryRoot, filepath.FromSlash(path)))
