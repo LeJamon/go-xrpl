@@ -15,9 +15,10 @@ version-named fixture locations. Go tests read it as `rippled.Pin`, CI through
 `./.github/actions/oracle-pin`, and the scripts, generators and `justfile`
 parse the file directly.
 
-`TestPinnedIdentityIsNotDuplicated` fails if the pinned commits, the checkout
-or corpus directory names, or (in code) the tag are hard-coded anywhere outside
-its allow-list. `scripts/peer-interop/Dockerfile` cannot read the pin, so
+`TestPinnedIdentityIsNotDuplicated` checks the pinned commits and directory
+names. `TestReleaseTagIsNotHardCoded` checks code for the current and previous
+release tags and tracked file names for compact spellings. Both tests reject
+unused exemptions. `scripts/peer-interop/Dockerfile` cannot read the pin, so
 `TestOracleDockerfileMatchesPin` compares its literals with it instead.
 
 ## Prerequisites

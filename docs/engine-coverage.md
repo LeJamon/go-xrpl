@@ -19,6 +19,10 @@ python3 scripts/engine-coverage/generate.py
 python3 scripts/engine-coverage/generate.py --check
 ```
 
+When `--output` selects a different JSON file, generation and `--check` apply
+only to that file. Selecting the checked-in inventory also updates or checks
+the count table below.
+
 The generator reads the oracle transaction and amendment registries, common
 field declarations, Go constants, runtime registration files, templates,
 method receivers, and the checked-in v4 manifest. It fails on missing or
