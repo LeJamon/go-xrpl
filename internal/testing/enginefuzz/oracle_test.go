@@ -25,13 +25,13 @@ func TestClassifySafetyOutcomeRejectsCatastrophicAndUnknownResults(t *testing.T)
 	} {
 		t.Run(result.String(), func(t *testing.T) {
 			got := jtx.TxResult{Result: result, Code: result.String()}
-			if err := classifySafetyOutcome("negative-control", got, profileV341, 7); err == nil {
+			if err := classifySafetyOutcome("negative-control", got, profileFrozen, 7); err == nil {
 				t.Fatalf("result %d (%q) was accepted", result, result.String())
 			}
 		})
 	}
 
-	if err := classifySafetyOutcome("negative-control", jtx.TxResult{Result: ter.TesSUCCESS}, profileV341, 8); err == nil {
+	if err := classifySafetyOutcome("negative-control", jtx.TxResult{Result: ter.TesSUCCESS}, profileFrozen, 8); err == nil {
 		t.Fatal("empty result code was accepted")
 	}
 }
@@ -55,7 +55,7 @@ func TestHarnessRejectsForcedInvariantViolation(t *testing.T) {
 		{name: "fatal recovery", persistent: true, want: ter.TefINVARIANT_FAILED.String()},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			sc := newScenario(t, profileV341)
+			sc := newScenario(t, profileFrozen)
 			firstPass := true
 			sc.env.SetInvariantViolationHook(func(_ ter.Result, _ *applystate.ApplyStateTable) *txengine.InvariantViolationValue {
 				if test.persistent || firstPass {
@@ -67,7 +67,7 @@ func TestHarnessRejectsForcedInvariantViolation(t *testing.T) {
 
 			payer, destination := sc.pair(0, 1)
 			_, err := sc.submitAndCheck(0, "forced-invariant", payer, payment.Pay(payer, destination, 1).Build(), 0, func(result jtx.TxResult) error {
-				return classifySafetyOutcome("forced-invariant", result, profileV341, 0)
+				return classifySafetyOutcome("forced-invariant", result, profileFrozen, 0)
 			})
 			if err == nil {
 				t.Fatal("forced invariant violation was accepted")

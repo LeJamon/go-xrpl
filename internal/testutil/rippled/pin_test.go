@@ -126,7 +126,6 @@ var pinnedIdentityAllowed = allowList{
 var pinnedTagAllowed = allowList{
 	"scripts/peer-interop/Dockerfile": "package URL, checked by TestOracleDockerfileMatchesPin",
 	".github/workflows/ci.yml":        "job names and release branch triggers only (see workflowTagLine)",
-	"internal/testing/enginefuzz/":    "frozen, fingerprinted fuzz amendment profile named after its release",
 	"internal/tx/vault/testdata/":     "recorded vault fixture and its recorder",
 	"scripts/oracle/recorded/":        "archived recorder sources",
 }

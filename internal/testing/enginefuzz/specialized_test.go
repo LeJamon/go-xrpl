@@ -39,7 +39,7 @@ func FuzzEngineSpecializedStateful(f *testing.F) {
 }
 
 func TestEngineSpecializedSigningBoundary(t *testing.T) {
-	s, accounts := accountSetUp(t, profileV341, "signing-boundary", "signing-alice", "signing-bob")
+	s, accounts := accountSetUp(t, profileFrozen, "signing-boundary", "signing-alice", "signing-bob")
 	alice, bob := accounts[0], accounts[1]
 	s.establishBaseline()
 
@@ -81,7 +81,7 @@ func TestEngineSpecializedSigningBoundary(t *testing.T) {
 }
 
 func TestEngineSpecializedTecRecoveryAndRetry(t *testing.T) {
-	s, accounts := accountSetUp(t, profileV341, "tec-recovery-retry", "tec-source", "tec-funded")
+	s, accounts := accountSetUp(t, profileFrozen, "tec-recovery-retry", "tec-source", "tec-funded")
 	source := accounts[0]
 	s.establishBaseline()
 	ghost := jtx.NewAccount("tec-unfunded-destination")
