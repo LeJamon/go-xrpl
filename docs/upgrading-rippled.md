@@ -146,11 +146,12 @@ Manual, guided by the release delta. Follow
 [CONTRIBUTING.md](../CONTRIBUTING.md#the-implement-against-rippled-loop) for
 each new or changed transactor: `protocol/transaction_type.go`, a package under
 `internal/tx/<type>/` registered through `internal/tx/all`, and mirrored tests
-under `internal/testing/<feature>/`. Ledger entries are declared in
-`ledger/entry/schema` and generated:
+under `internal/testing/<feature>/`. Declare ledger entries in
+`ledger/entry/schema`. Regenerate the ledger entries, peer messages and
+transaction type aliases with the same command CI uses.
 
 ```sh
-go generate ./ledger/entry/... ./internal/peermanagement/proto
+go generate ./ledger/entry/... ./internal/peermanagement/proto ./internal/tx
 ```
 
 The second path regenerates `xrpl.pb.go` and is only needed when the oracle's
@@ -158,11 +159,14 @@ The second path regenerates `xrpl.pb.go` and is only needed when the oracle's
 `internal/peermanagement/proto/xrpl.proto` first; the Go file is not a verbatim
 copy.
 
-Complete when the CI `generate` job's check is clean and the drift tests pass:
+After committing the generated files, verify the paths are clean and run the
+drift tests.
 
 ```sh
-git diff --exit-code -- ledger/entry internal/peermanagement/proto/xrpl.pb.go
+changes=$(git status --porcelain --untracked-files=all -- ledger/entry internal/peermanagement/proto/xrpl.pb.go internal/tx/txtypes_gen.go)
+test -z "$changes"
 just test-pkg './ledger/entry/...'
+just test-pkg './internal/tx/cmd/txtypegen'
 ```
 
 `TestSpecCoversRippledMacro`, `TestSerializationStylesMatchRippledTag` and
