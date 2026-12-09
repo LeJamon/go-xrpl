@@ -25,31 +25,9 @@ func makeValidProposeSet() *message.ProposeSet {
 	}
 }
 
-// TestValidateProposeBounds_RejectsEd25519Prefix pins the B6 rippled
-// parity rule: proposal pubkeys MUST be compressed secp256k1 (0x02/0x03
-// prefix). A 33-byte ed25519 key (0xED || 32 bytes) has the correct
-// length, so a length-only check would let it through — but rippled
-// explicitly rejects it at PeerImp.cpp:1679-1680 via
-// `publicKeyType(...) != KeyType::secp256k1`. The malformed-bounds
-// charge path must attribute this to the peer specifically as a type
-// error, not a size error.
-func TestValidateProposeBounds_RejectsEd25519Prefix(t *testing.T) {
-	p := makeValidProposeSet()
-	// ed25519: 0xED prefix followed by 32 bytes of key material. Length
-	// is 33 — the same as a compressed secp256k1 point — so only a
-	// prefix check catches it.
-	p.NodePubKey = make([]byte, 33)
-	p.NodePubKey[0] = 0xED
-
-	field, ok := validateProposeBounds(p)
-	assert.False(t, ok, "ed25519-prefixed pubkey must be rejected")
-	assert.Equal(t, "pubkey-type", field,
-		"reason must be pubkey-type (not pubkey-size) so the peer is charged with the right class of violation")
-}
-
 // TestValidateProposeBounds_AcceptsSecp256k1Prefix verifies that valid
 // compressed secp256k1 pubkey prefixes (0x02 and 0x03) both pass. This
-// is the happy-path counterpart to the ed25519 rejection above, and
+// is the happy-path counterpart to the ed25519 rejection below, and
 // guards against an over-tight prefix check (e.g. accepting only one of
 // 0x02/0x03).
 func TestValidateProposeBounds_AcceptsSecp256k1Prefix(t *testing.T) {
