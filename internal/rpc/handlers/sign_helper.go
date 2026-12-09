@@ -316,6 +316,9 @@ func checkPaymentWithRules(txMap map[string]any, params json.RawMessage, doPath 
 		domainID = &parsed
 	}
 	if buildPath {
+		if !pathfinder.IsValidAsset(amount) {
+			return rpcerrors.RpcErrorInvalidField("tx_json.Amount")
+		}
 		var sendMax *state.Amount
 		if sendMaxValue, present := txMap["SendMax"]; present {
 			sendMaxJSON, marshalErr := json.Marshal(sendMaxValue)
@@ -323,7 +326,7 @@ func checkPaymentWithRules(txMap map[string]any, params json.RawMessage, doPath 
 				return rpcerrors.RpcErrorInvalidField("tx_json.SendMax")
 			}
 			parsedSendMax, parseErr := state.AmountFromJSON(sendMaxJSON)
-			if parseErr != nil {
+			if parseErr != nil || !pathfinder.IsValidAsset(parsedSendMax) {
 				return rpcerrors.RpcErrorInvalidField("tx_json.SendMax")
 			}
 			sendMax = &parsedSendMax
