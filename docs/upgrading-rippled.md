@@ -339,7 +339,9 @@ curl -fsSLO "$(sed -n 's/^ORACLE_PACKAGE_URL=//p' internal/testutil/rippled/pin.
 shasum -a 256 xrpld_*_amd64.deb                     # ORACLE_PACKAGE_SHA256
 ```
 
-Put the same URL and checksum in `scripts/peer-interop/Dockerfile`. For the
+Put the same URL and checksum in `scripts/peer-interop/Dockerfile`; the
+Dockerfile appends `?sha256=<checksum>` to the URL so the CDN cannot serve a
+cached copy of another build under the same file name. For the
 binary hash, extract the package the way the Dockerfile does (`dpkg-deb -x`,
 on Linux or in an `ubuntu:22.04` container) and take `sha256sum` of
 `usr/bin/xrpld`; set it in the Dockerfile and `ORACLE_BINARY_SHA256`.
