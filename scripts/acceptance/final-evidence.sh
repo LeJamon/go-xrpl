@@ -319,7 +319,7 @@ case "$mode" in
       required_producers=(
         lint.txt lint-advisory.txt generate.txt build.txt build-386.txt postgres.txt test-integration-offer.txt test-integration.txt
         test-tx.txt test-core.txt test-libs.txt
-        test-mpt-crypto-ubuntu-latest.txt test-mpt-crypto-macos-latest.txt
+        test-mpt-crypto-ubuntu-24.04.txt test-mpt-crypto-macos-latest.txt
         peer-interop.txt peer-interop-final.txt
         consensus-smoke-3.3.0.txt consensus-smoke-3.2.0.txt consensus-smoke-final.txt
         test-repeated.txt conformance-final.txt

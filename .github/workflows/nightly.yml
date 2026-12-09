@@ -24,7 +24,7 @@ jobs:
   # that suite's engine exercise still get caught.
   offer-race:
     name: Offer suite (-race)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
@@ -55,7 +55,7 @@ jobs:
   # by the native Linux and macOS jobs.
   test-386:
     name: Test (linux/386 — determinism)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       GOARCH: "386"
       CGO_ENABLED: "0"
@@ -92,7 +92,7 @@ jobs:
 
   consensus-soak:
     name: Consensus soak (pinned private rippled)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       EVIDENCE_DIR: /tmp/issue-2017-nightly-oracle
     steps:
@@ -139,7 +139,7 @@ jobs:
 
   coverage:
     name: Coverage (informational)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/oracle-pin
@@ -166,7 +166,7 @@ jobs:
 
   benchmarks:
     name: Benchmark smoke (must still run)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
@@ -184,7 +184,7 @@ jobs:
   # corpus and the engine suites check the new writer on real traffic.
   entry-encode-parity:
     name: Entry encoder parity (pinned corpus)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/oracle-pin
