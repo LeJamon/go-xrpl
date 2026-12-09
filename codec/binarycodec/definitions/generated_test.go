@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -21,26 +23,109 @@ var updateDefinitions = flag.Bool("update", false, "regenerate definitions.json 
 // the pinned oracle's protocol sources generate. With -update it rewrites the
 // file instead.
 func TestDefinitionsJSONGenerated(t *testing.T) {
-	generated, err := generateDefinitionsJSON(oracleDefinitions(t), docBytes)
-	if err != nil {
+	if err := syncDefinitionsJSON("definitions.json", oracleDefinitions(t), *updateDefinitions); err != nil {
 		t.Fatal(err)
 	}
-	if *updateDefinitions {
-		if err := os.WriteFile("definitions.json", generated, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return
+}
+
+func TestRegenerateDefinitionsJSON(t *testing.T) {
+	oracle := oracleDefinitionSet{types: map[string]int32{"First": 1, "Second": 2, "Third": 3}}
+	for _, tc := range []struct {
+		name     string
+		previous string
+		order    []string
+	}{
+		{"missing", "", []string{"First", "Second", "Third"}},
+		{"truncated", `{"TYPES":`, []string{"First", "Second", "Third"}},
+		{"upgrade", `{"TYPES":{"Third":99,"Removed":0,"First":1}}`, []string{"Third", "First", "Second"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "definitions.json")
+			if tc.previous != "" {
+				if err := os.WriteFile(path, []byte(tc.previous), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := syncDefinitionsJSON(path, oracle, false); err == nil {
+				t.Fatal("expected drift before regeneration")
+			}
+			if err := syncDefinitionsJSON(path, oracle, true); err != nil {
+				t.Fatal(err)
+			}
+			if err := syncDefinitionsJSON(path, oracle, false); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			order, err := parseLayout(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(order.entries["TYPES"], tc.order) {
+				t.Errorf("type order = %v, want %v", order.entries["TYPES"], tc.order)
+			}
+			var doc struct {
+				Types map[string]int32 `json:"TYPES"`
+			}
+			if err := json.Unmarshal(data, &doc); err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(doc.Types, oracle.types) {
+				t.Errorf("TYPES = %v, want %v", doc.Types, oracle.types)
+			}
+		})
 	}
-	if bytes.Equal(docBytes, generated) {
-		return
+}
+
+func syncDefinitionsJSON(path string, oracle oracleDefinitionSet, update bool) error {
+	previous, err := os.ReadFile(path)
+	if err != nil && !(update && errors.Is(err, os.ErrNotExist)) {
+		return err
 	}
-	committed, want := strings.Split(string(docBytes), "\n"), strings.Split(string(generated), "\n")
+	prev, err := parseLayout(previous)
+	if err != nil && !update {
+		return fmt.Errorf("%s: %w; regenerate with `go generate ./codec/binarycodec/definitions`", path, err)
+	}
+	generated, err := generateDefinitionsJSON(oracle, prev)
+	if err != nil {
+		return err
+	}
+	if bytes.Equal(previous, generated) {
+		return nil
+	}
+	if update {
+		return replaceDefinitionsJSON(path, generated)
+	}
+	committed, want := strings.Split(string(previous), "\n"), strings.Split(string(generated), "\n")
 	for i := range max(len(committed), len(want)) {
 		if lineAt(committed, i) != lineAt(want, i) {
-			t.Fatalf("definitions.json differs from pinned rippled %s at line %d: committed %q, generated %q; regenerate with `go generate ./codec/binarycodec/definitions`",
+			return fmt.Errorf("definitions.json differs from pinned rippled %s at line %d: committed %q, generated %q; regenerate with `go generate ./codec/binarycodec/definitions`",
 				rippled.Pin.Tag, i+1, lineAt(committed, i), lineAt(want, i))
 		}
 	}
+	return nil
+}
+
+func replaceDefinitionsJSON(path string, data []byte) error {
+	file, err := os.CreateTemp(filepath.Dir(path), ".definitions-*.json")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	if _, err := file.Write(data); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Chmod(0o644); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path)
 }
 
 func lineAt(lines []string, i int) string {
@@ -98,12 +183,7 @@ func oracleDefinitions(t *testing.T) oracleDefinitionSet {
 // generateDefinitionsJSON renders the oracle definitions. Order carries no
 // meaning, so every entry and field key keeps its position in the previous
 // document to keep upgrade diffs minimal; new ones follow in code order.
-func generateDefinitionsJSON(oracle oracleDefinitionSet, previous []byte) ([]byte, error) {
-	prev, err := parseLayout(previous)
-	if err != nil {
-		return nil, err
-	}
-
+func generateDefinitionsJSON(oracle oracleDefinitionSet, prev layout) ([]byte, error) {
 	byOrdinal := func(a, b string) int { return cmp.Compare(oracle.fields[a].ordinal, oracle.fields[b].ordinal) }
 	fieldNames := stableOrder(prev.entries["FIELDS"], oracle.fields, byOrdinal)
 	fields := make([][2]any, 0, len(fieldNames))

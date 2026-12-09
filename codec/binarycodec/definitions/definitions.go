@@ -8,7 +8,9 @@
 // TestDefinitionsJSONGenerated fails when the file and the sources disagree.
 package definitions
 
-//go:generate go test -run ^TestDefinitionsJSONGenerated$ -update .
+// Compile the generator without the runtime package that embeds its output.
+//
+//go:generate go test -run ^TestDefinitionsJSONGenerated$ field_instance.go oracle_parsers_test.go generated_test.go -args -update
 
 import (
 	_ "embed"
@@ -165,6 +167,14 @@ func validateEmbeddedLedgerEntryTypes(embedded map[string]int32) error {
 		return fmt.Errorf("definitions: LEDGER_ENTRY_TYPES has %d entries, registry and Invalid sentinel have %d", len(embedded), canonical+1)
 	}
 	return nil
+}
+
+// CreateFieldHeader creates a new field header.
+func (d *Definitions) CreateFieldHeader(tc, fc int32) FieldHeader {
+	return FieldHeader{
+		TypeCode:  tc,
+		FieldCode: fc,
+	}
 }
 
 func addFieldHeadersAndOrdinals() {
