@@ -33,18 +33,6 @@ func decodeGetObjectsReply(t *testing.T, peer *Peer) *message.GetObjectByHash {
 	}
 }
 
-// serveGetObjects applies the dispatcher's admission charge, then serves req.
-func (o *Overlay) serveGetObjects(peerID PeerID, req *message.GetObjectByHash) {
-	if o.nodeObjectProvider != nil &&
-		(len(req.LedgerHash) == 0 || len(req.LedgerHash) == 32) &&
-		len(req.Objects) <= hardMaxReplyNodes {
-		if peer, ok := o.getPeer(peerID); ok {
-			peer.Charge(resource.FeeModerateBurdenPeer(), "get object by hash request")
-		}
-	}
-	o.serveGetObjectsContext(context.Background(), peerID, req)
-}
-
 func newServeTestPeer(t *testing.T, id PeerID) *Peer {
 	t.Helper()
 	identity, err := NewIdentity()
@@ -110,7 +98,9 @@ func TestServeGetObjects_FetchesAndReplies(t *testing.T) {
 			{Hash: knownHash[:], LedgerSeq: 43},
 		},
 	}
-	o.serveGetObjects(peer.ID(), req)
+	payload, err := message.Encode(req)
+	require.NoError(t, err)
+	o.handleGetObjectsMessage(Event{PeerID: peer.ID(), MessageType: message.TypeGetObjects, Payload: payload})
 
 	assert.Equal(t, 2, lookups)
 
@@ -153,7 +143,7 @@ func TestServeGetObjects_RejectsOversizedRequest(t *testing.T) {
 		objs[i] = message.IndexedObject{Hash: h[:]}
 	}
 	req := &message.GetObjectByHash{Query: true, Objects: objs}
-	o.serveGetObjects(peer.ID(), req)
+	o.serveGetObjectsContext(context.Background(), peer.ID(), req)
 
 	assert.Zero(t, lookups, "an oversized request is rejected before any node-store lookup")
 	if frame, ok := takeOutboundFrame(peer); ok {
@@ -225,7 +215,7 @@ func TestServeGetObjects_AlwaysRepliesEvenWhenEmpty(t *testing.T) {
 		Query:   true,
 		Objects: []message.IndexedObject{{Hash: hash[:]}},
 	}
-	o.serveGetObjects(peer.ID(), req)
+	o.serveGetObjectsContext(context.Background(), peer.ID(), req)
 
 	reply := decodeGetObjectsReply(t, peer)
 	assert.False(t, reply.Query)
@@ -246,7 +236,7 @@ func TestServeGetObjects_NilProviderDropsWithoutCharge(t *testing.T) {
 		Query:   true,
 		Objects: []message.IndexedObject{{Hash: hash[:]}},
 	}
-	o.serveGetObjects(peer.ID(), req)
+	o.serveGetObjectsContext(context.Background(), peer.ID(), req)
 
 	if frame, ok := takeOutboundFrame(peer); ok {
 		t.Fatalf("no reply expected when no node store is wired, got %d bytes", len(frame))
@@ -275,7 +265,7 @@ func TestServeGetObjects_BadLedgerHashCharged(t *testing.T) {
 		LedgerHash: []byte{0x01, 0x02, 0x03}, // not 32 bytes
 		Objects:    []message.IndexedObject{{Hash: hash[:]}},
 	}
-	o.serveGetObjects(peer.ID(), req)
+	o.serveGetObjectsContext(context.Background(), peer.ID(), req)
 
 	assert.Zero(t, lookups, "a malformed ledger hash short-circuits before any fetch")
 	if frame, ok := takeOutboundFrame(peer); ok {
