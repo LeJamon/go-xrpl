@@ -738,7 +738,7 @@ func (d *DepositPreauth) appendBinary(dst []byte) ([]byte, error) {
 		}
 	}
 	if d.present&depositpreauthBitAuthorizeCredentials != 0 {
-		if dst, err = appendSTArray(append(dst, 0xF0, 0x1A), "AuthorizeCredentials", d.AuthorizeCredentials); err != nil {
+		if dst, err = appendSTArray(append(dst, 0xF0, 0x1A), d.AuthorizeCredentials); err != nil {
 			return nil, err
 		}
 	}

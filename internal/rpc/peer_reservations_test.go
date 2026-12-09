@@ -101,6 +101,22 @@ func TestPeerReservationsAddValidation(t *testing.T) {
 		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
 		assert.Equal(t, "Invalid field 'public_key', not a string.", rpcErr.Message)
 	})
+
+	for _, tc := range []struct {
+		name    string
+		params  string
+		message string
+	}{
+		{name: "null public_key", params: `{"public_key":null}`, message: "Invalid field 'public_key', not a string."},
+		{name: "null description", params: `{"public_key":"n9KAa2zVWjPHgfzsE3iZ8HAbzJtPrnoh4H2M2HgE7dfqtvyEb1KJ","description":null}`, message: "Invalid field 'description', not a string."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, rpcErr := method.Handle(ctx, json.RawMessage(tc.params))
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+			assert.Equal(t, tc.message, rpcErr.Message)
+		})
+	}
 }
 
 func TestPeerReservationsRoundTrip(t *testing.T) {
@@ -113,7 +129,7 @@ func TestPeerReservationsRoundTrip(t *testing.T) {
 	list := &handlers.PeerReservationsListMethod{}
 
 	// First add: no previous reservation.
-	p1, _ := json.Marshal(map[string]any{"public_key": key, "description": "first"})
+	p1, _ := json.Marshal(map[string]any{"public_key": key + "\x00suffix", "description": "first\x00suffix"})
 	res1, rpcErr := add.Handle(ctx, p1)
 	require.Nil(t, rpcErr)
 	assert.NotContains(t, res1.(map[string]any), "previous")
@@ -144,6 +160,20 @@ func TestPeerReservationsRoundTrip(t *testing.T) {
 
 	resL2, _ := list.Handle(ctx, nil)
 	assert.Empty(t, resL2.(map[string]any)["reservations"].([]any))
+}
+
+func TestPeerReservationsDelValidation(t *testing.T) {
+	method := &handlers.PeerReservationsDelMethod{}
+	ctx := &types.RpcContext{Context: context.Background(), Role: types.RoleAdmin, Services: types.NewTestServiceGraph(&types.ServiceContainer{})}
+
+	for _, params := range []string{`{"public_key":null}`, `{"public_key":123}`, `{"public_key":[]}`} {
+		t.Run(params, func(t *testing.T) {
+			_, rpcErr := method.Handle(ctx, json.RawMessage(params))
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+			assert.Equal(t, "Invalid field 'public_key', not a string.", rpcErr.Message)
+		})
+	}
 }
 
 // rippled's PeerReservationTable::list() sorts ascending by nodeId

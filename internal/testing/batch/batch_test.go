@@ -28,6 +28,18 @@ func newBatchEnv(t *testing.T) *jtx.TestEnv {
 	return env
 }
 
+// newBatchEnvWithCleanup is newBatchEnv with fixCleanup3_5_0 set as asked.
+func newBatchEnvWithCleanup(t *testing.T, cleanup bool) *jtx.TestEnv {
+	t.Helper()
+	env := newBatchEnv(t)
+	if cleanup {
+		env.EnableFeature("fixCleanup3_5_0")
+	} else {
+		env.DisableFeature("fixCleanup3_5_0")
+	}
+	return env
+}
+
 func requireBatchLedgerData(
 	t *testing.T,
 	env *jtx.TestEnv,

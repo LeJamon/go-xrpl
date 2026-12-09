@@ -674,6 +674,11 @@ func TestBookOffersDomainForwarding(t *testing.T) {
 			expectedDomain: zeroHex,
 		},
 		{
+			name:           "Domain ends at NUL",
+			setParam:       func(p map[string]any) { p["domain"] = domainHex + "\x00suffix" },
+			expectedDomain: domainHex,
+		},
+		{
 			name:           "Valid non-zero 64-hex forwarded verbatim",
 			setParam:       func(p map[string]any) { p["domain"] = domainHex },
 			expectedDomain: domainHex,

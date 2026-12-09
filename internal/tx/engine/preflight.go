@@ -529,16 +529,11 @@ func PrewarmSignatureWithRules(txn txcore.Transaction, rules *amendment.Rules) e
 }
 
 func hasInvalidAmount(tx txcore.Transaction, rules *amendment.Rules) bool {
-	fields, err := tx.Flatten()
-	if err != nil {
+	if !rules.FixCleanup3_2_0Enabled() {
 		return false
 	}
-	if rules.FixCleanup3_2_0Enabled() {
-		return invariants.HasInvalidAmount(fields)
-	}
-	// Legacy rules allow other non-canonical amounts, but the engine cannot
-	// execute an MPT magnitude wider than its signed representation.
-	return invariants.HasOverCapMPT(fields)
+	fields, err := tx.Flatten()
+	return err == nil && invariants.HasInvalidAmount(fields)
 }
 
 // parseValidationError maps a Validate() error to a TER result code.

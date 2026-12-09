@@ -784,7 +784,7 @@ func (s *SignerList) appendBinary(dst []byte) ([]byte, error) {
 		}
 	}
 	if s.present&signerlistBitSignerEntries != 0 {
-		if dst, err = appendSTArray(append(dst, 0xF4), "SignerEntries", s.SignerEntries); err != nil {
+		if dst, err = appendSTArray(append(dst, 0xF4), s.SignerEntries); err != nil {
 			return nil, err
 		}
 	}

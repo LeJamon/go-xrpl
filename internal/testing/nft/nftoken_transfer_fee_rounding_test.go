@@ -16,26 +16,34 @@ import (
 // sale to rippled's Number multiply, rounded to nearest, in every accept mode.
 func TestNFTokenAcceptOffer_IOUTransferFeeRounding(t *testing.T) {
 	vectors := []struct {
-		name         string
-		mantissa     int64
-		exponent     int
-		fee          uint16
-		cutMantissa  int64
-		cutExponent  int
-		sellMantissa int64
-		sellExponent int
+		name           string
+		mantissa       int64
+		exponent       int
+		fee            uint16
+		minterMantissa int64
+		minterExponent int
+		sellMantissa   int64
+		sellExponent   int
+		minterInDebt   bool
 	}{
 		{
 			name:     "round_down",
 			mantissa: 1_000_000_000_000_001, exponent: -15, fee: 1001,
-			cutMantissa: 1_001_000_000_000_001, cutExponent: -17,
+			minterMantissa: 1_001_000_000_000_001, minterExponent: -17,
 			sellMantissa: 9_899_900_000_000_010, sellExponent: -16,
 		},
 		{
 			name:     "round_up",
 			mantissa: 1_234_567_890_123_457, exponent: -13, fee: 333,
-			cutMantissa: 4_111_111_074_111_112, cutExponent: -16,
+			minterMantissa: 4_111_111_074_111_112, minterExponent: -16,
 			sellMantissa: 1_230_456_779_049_346, sellExponent: -13,
+		},
+		{
+			name:     "royalty_underflows_with_minter_in_debt",
+			mantissa: 1_000_000_000_000_000, exponent: -96, fee: 1,
+			minterMantissa: -1_000_000_000_000_000, minterExponent: -15,
+			sellMantissa: 1_000_000_000_000_000, sellExponent: -96,
+			minterInDebt: true,
 		},
 	}
 	modes := []string{"sell", "buy", "brokered"}
@@ -56,6 +64,10 @@ func TestNFTokenAcceptOffer_IOUTransferFeeRounding(t *testing.T) {
 					jtx.RequireTxSuccess(t, env.Submit(trustset.TrustSet(acc, gw.IOU("USD", 10_000)).Build()))
 				}
 				jtx.RequireTxSuccess(t, env.Submit(payment.PayIssued(gw, buyer, gw.IOU("USD", 1_000)).Build()))
+				if v.minterInDebt {
+					jtx.RequireTxSuccess(t, env.Submit(trustset.TrustSet(gw, minter.IOU("USD", 1)).Build()))
+					jtx.RequireTxSuccess(t, env.Submit(payment.PayIssued(minter, gw, minter.IOU("USD", 1)).Build()))
+				}
 				env.Close()
 
 				nftID := nft.GetNextNFTokenID(env, minter, 0, nftoken.NFTokenFlagTransferable, v.fee)
@@ -87,7 +99,14 @@ func TestNFTokenAcceptOffer_IOUTransferFeeRounding(t *testing.T) {
 					accept = nft.NFTokenBrokeredSale(broker, sellOffer, buyOffer).Build()
 				}
 				env.Close()
-				jtx.RequireTxSuccess(t, env.Submit(accept))
+				result := env.Submit(accept)
+				if v.minterInDebt && mode == "brokered" {
+					jtx.RequireTxFail(t, result, "tecINSUFFICIENT_FUNDS")
+					assertIOUBalance(t, env, minter, gw, "USD", -1)
+					assertIOUBalance(t, env, seller, gw, "USD", 0)
+					return
+				}
+				jtx.RequireTxSuccess(t, result)
 				env.Close()
 
 				requireIOU := func(name string, acc *jtx.Account, mantissa int64, exponent int) {
@@ -97,7 +116,7 @@ func TestNFTokenAcceptOffer_IOUTransferFeeRounding(t *testing.T) {
 						t.Fatalf("%s USD = %de%d, want %de%d", name, got.Mantissa(), got.Exponent(), mantissa, exponent)
 					}
 				}
-				requireIOU("minter", minter, v.cutMantissa, v.cutExponent)
+				requireIOU("minter", minter, v.minterMantissa, v.minterExponent)
 				requireIOU("seller", seller, v.sellMantissa, v.sellExponent)
 			})
 		}

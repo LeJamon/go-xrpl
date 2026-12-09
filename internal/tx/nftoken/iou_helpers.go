@@ -1,10 +1,9 @@
 package nftoken
 
 import (
-	"fmt"
+	"math"
 
 	"github.com/LeJamon/go-xrpl/amendment"
-	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
@@ -101,17 +100,36 @@ func checkNFTTrustlineDeepFrozen(view tx.ReadOnlyLedgerView, accountID [20]byte,
 	return ter.TesSUCCESS
 }
 
-// offerIOUToAmount converts an NFTokenOfferData's IOU amount to a tx.Amount.
-// If the offer has no IOU amount, returns an XRP amount from the offer's Amount field.
-func offerIOUToAmount(offer *state.NFTokenOfferData) (tx.Amount, error) {
-	if offer.AmountIOU == nil {
-		return tx.NewXRPAmount(int64(offer.Amount)), nil
+func offerAmountIssuer(amount tx.Amount) ([20]byte, error) {
+	if amount.IsMPT() {
+		id, err := mptutil.DecodeID(amount.MPTIssuanceID())
+		return mptutil.Issuer(id), err
 	}
-	issuerAddr, err := addresscodec.EncodeAccountIDToClassicAddress(offer.AmountIOU.Issuer[:])
+	return state.DecodeAccountID(amount.Issuer)
+}
+
+func offerTrustLineIssuer(amount tx.Amount) ([20]byte, ter.Result) {
+	if amount.IsMPT() {
+		return [20]byte{}, ter.TefEXCEPTION
+	}
+	issuer, err := state.DecodeAccountID(amount.Issuer)
 	if err != nil {
-		return tx.Amount{}, fmt.Errorf("failed to encode NFTokenOffer IOU issuer: %w", err)
+		return [20]byte{}, ter.TefEXCEPTION
 	}
-	return state.NewIssuedAmountFromDecimalString(offer.AmountIOU.Value, offer.AmountIOU.Currency, issuerAddr)
+	return issuer, ter.TesSUCCESS
+}
+
+// The NFT funds check allows an issuer to fund its own price. For other
+// accounts it looks up an XRP or trust-line balance, which requires an Issue.
+func offerAccountFunds(view tx.ReadOnlyLedgerView, config tx.EngineConfig, account [20]byte, amount tx.Amount) (tx.Amount, ter.Result) {
+	if amount.IsMPT() {
+		issuer, err := offerAmountIssuer(amount)
+		if err != nil || issuer != account {
+			return tx.Amount{}, ter.TefEXCEPTION
+		}
+		return amount, ter.TesSUCCESS
+	}
+	return mptutil.AccountFunds(view, account, amount, true, config.Fees()), ter.TesSUCCESS
 }
 
 // accountSendIOU transfers IOU between accounts via trust lines, applying the
@@ -134,14 +152,58 @@ func accountSendIOU(
 	)
 }
 
-// payIOU sends amount, then fails with tecINSUFFICIENT_FUNDS if either party's
+// payIssuedAmount sends amount, then fails with tecINSUFFICIENT_FUNDS if either party's
 // funds went negative, which catches a payer unable to cover the transfer rate.
 // Funds read zero on a frozen line, so a frozen negative balance passes.
-func payIOU(ctx *tx.ApplyContext, from, to [20]byte, amount tx.Amount) ter.Result {
-	if amount.IsZero() {
-		return ter.TesSUCCESS
+func payIssuedAmount(ctx *tx.ApplyContext, from, to [20]byte, amount tx.Amount) ter.Result {
+	if amount.Signum() < 0 {
+		return ter.TecINTERNAL
 	}
+	if amount.IsMPT() {
+		id, err := mptutil.DecodeID(amount.MPTIssuanceID())
+		if err != nil {
+			return ter.TefEXCEPTION
+		}
+		units, ok := amount.MPTRaw()
+		if !ok {
+			raw, hasRaw := amount.RawMPTValue()
+			if !hasRaw || raw.Negative || from != mptutil.Issuer(id) {
+				return ter.TefEXCEPTION
+			}
+			issuance, _, result := mptutil.ReadIssuance(ctx.View, id)
+			if result != ter.TesSUCCESS {
+				return result
+			}
 
+			// Rippled narrows the historical wire value to int64 before its
+			// issuer-side MaximumAmount check.
+			sendAmount := int64(raw.Magnitude)
+			maximum := int64(mptutil.MaximumAmount(issuance))
+			if sendAmount > maximum || issuance.OutstandingAmount > uint64(maximum)-uint64(sendAmount) {
+				return ter.TecPATH_DRY
+			}
+			rules := ctx.View.Rules()
+			mptokensV2 := rules != nil && rules.MPTokensV2Enabled()
+			if mptokensV2 && issuance.OutstandingAmount > math.MaxUint64-uint64(sendAmount) {
+				return ter.TecPATH_DRY
+			}
+
+			holding, _, result := mptutil.ReadHolding(ctx.View, id, to)
+			if result != ter.TesSUCCESS {
+				return result
+			}
+			if mptokensV2 && holding.MPTAmount > math.MaxUint64-uint64(sendAmount) {
+				return ter.TecINTERNAL
+			}
+			return ter.TefEXCEPTION
+		}
+		if _, result := mptutil.Send(ctx.View, id, from, to, units, false, false); result != ter.TesSUCCESS {
+			return result
+		}
+		// The post-payment funds check requires an Issue for the non-issuer
+		// endpoint. The transaction engine discards the staged send.
+		return ter.TefEXCEPTION
+	}
 	if result := accountSendIOU(ctx.View, from, to, amount, ctx.NumberContext()); result != ter.TesSUCCESS {
 		return result
 	}
@@ -151,35 +213,5 @@ func payIOU(ctx *tx.ApplyContext, from, to [20]byte, amount tx.Amount) ter.Resul
 			return ter.TecINSUFFICIENT_FUNDS
 		}
 	}
-	return ter.TesSUCCESS
-}
-
-// checkIssuerTrustLineForAccept checks that the NFT issuer has a trust line for the
-// IOU currency. Used by NFTokenAcceptOffer doApply path — gated on fixEnforceNFTokenTrustline.
-// Reference: rippled NFTokenAcceptOffer.cpp doApply lines 373-377
-func checkIssuerTrustLineForAccept(ctx *tx.ApplyContext, nftIssuerID [20]byte, amount tx.Amount, nftFlags uint16) ter.Result {
-	if !ctx.Rules().Enabled(amendment.FeatureFixEnforceNFTokenTrustline) {
-		return ter.TesSUCCESS
-	}
-	if nftFlags&NFTokenFlagTrustLine != 0 {
-		return ter.TesSUCCESS
-	}
-
-	iouIssuerID, err := state.DecodeAccountID(amount.Issuer)
-	if err != nil {
-		return ter.TefINTERNAL
-	}
-
-	// NFT issuer == IOU issuer: issuer doesn't need trust line for own currency
-	if nftIssuerID == iouIssuerID {
-		return ter.TesSUCCESS
-	}
-
-	trustLineKey := keylet.Line(nftIssuerID, iouIssuerID, amount.Currency)
-	trustLineData, err := ctx.View.Read(trustLineKey)
-	if err != nil || trustLineData == nil {
-		return ter.TecNO_LINE
-	}
-
 	return ter.TesSUCCESS
 }

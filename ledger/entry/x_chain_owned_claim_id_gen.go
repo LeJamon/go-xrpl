@@ -910,7 +910,7 @@ func (x *XChainOwnedClaimID) appendBinary(dst []byte) ([]byte, error) {
 		}
 	}
 	if x.present&xchainownedclaimidBitXChainClaimAttestations != 0 {
-		if dst, err = appendSTArray(append(dst, 0xF0, 0x15), "XChainClaimAttestations", x.XChainClaimAttestations); err != nil {
+		if dst, err = appendSTArray(append(dst, 0xF0, 0x15), x.XChainClaimAttestations); err != nil {
 			return nil, err
 		}
 	}

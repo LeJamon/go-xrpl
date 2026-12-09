@@ -22,6 +22,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
+	"github.com/LeJamon/go-xrpl/internal/ledger/inbound/inboundtest"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/LeJamon/go-xrpl/protocol"
@@ -85,11 +86,7 @@ func makeImmutableLedger(t *testing.T, txCount int) (parent, child *ledger.Ledge
 	open, err := ledger.NewOpen(parent, time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC))
 	require.NoError(t, err)
 	for i := range txCount {
-		payload, err := binarycodec.EncodeBytes(map[string]any{
-			"TransactionType": "AccountSet", "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
-			"Sequence": uint32(i + 1), "Fee": "10", "SigningPubKey": "", "SetFlag": uint32(8),
-		})
-		require.NoError(t, err)
+		payload := inboundtest.AccountSetBytes(t, uint32(i+1))
 		blob, id := makeTxLeaf(t, payload, uint32(i))
 		require.NoError(t, open.AddTransactionWithMeta(id, blob))
 	}

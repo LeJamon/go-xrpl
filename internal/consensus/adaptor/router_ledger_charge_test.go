@@ -159,6 +159,19 @@ func TestRouter_InboundFramesSelectOnePeerFee(t *testing.T) {
 	})
 	assertOneCharge(before, message.TypeProofPathResponse, resource.FeeTrivialPeer(), "")
 
+	before = len(journal.snapshot())
+	send(&message.ReplayDeltaResponse{LedgerHash: make([]byte, 32), Error: message.ReplyErrorNoLedger})
+	assertOneCharge(before, message.TypeReplayDeltaResponse, resource.FeeInvalidData(), "replay-delta-verify")
+
+	before = len(journal.snapshot())
+	send(&message.ReplayDeltaResponse{LedgerHash: make([]byte, 32), LedgerHeader: []byte{1}})
+	assertOneCharge(before, message.TypeReplayDeltaResponse, resource.FeeMalformedData(), "replay_delta_response malformed")
+
+	valid, _, _ := buildResponseAgainstParent(t, r.adaptor.LedgerService(), 1)
+	before = len(journal.snapshot())
+	send(valid)
+	assertOneCharge(before, message.TypeReplayDeltaResponse, resource.FeeTrivialPeer(), "")
+
 	manifestRouter, _, _ := routerWithCache(t, nil, 0, 0)
 	entry := message.Manifest{STObject: buildWireManifest(t, 1, 0x26, 0x27)}
 	before = len(journal.snapshot())
@@ -173,4 +186,9 @@ func TestRouter_InboundFramesSelectOnePeerFee(t *testing.T) {
 		t.Fatal("nonempty manifest did not reach the processing lane")
 	}
 	assertOneCharge(before, message.TypeManifests, resource.FeeTrivialPeer(), "")
+
+	valid.Transactions = nil
+	before = len(journal.snapshot())
+	send(valid)
+	assertOneCharge(before, message.TypeReplayDeltaResponse, resource.FeeMalformedData(), "replay_delta_response malformed")
 }

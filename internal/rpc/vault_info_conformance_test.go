@@ -102,6 +102,8 @@ func TestVaultInfoRawMembershipAndMalformedProjection(t *testing.T) {
 		{"all three identifying members", `{"ledger_index":"validated","vault_id":"` + vaultInfoID + `","owner":"","seq":0}`, rpcerrors.RpcINVALID_PARAMS, "Must specify either 'vault_id' or both 'owner' and 'seq'.", false, "invalidParams"},
 		{"zero vault key", `{"ledger_index":"validated","vault_id":"0000000000000000000000000000000000000000000000000000000000000000"}`, rpcerrors.RpcENTRY_NOT_FOUND, "Entry not found.", false, "entryNotFound"},
 		{"short zero vault key", `{"ledger_index":"validated","vault_id":"0"}`, rpcerrors.RpcENTRY_NOT_FOUND, "Entry not found.", false, "entryNotFound"},
+		{"zero vault key with NUL suffix", `{"ledger_index":"validated","vault_id":"0\u0000suffix"}`, rpcerrors.RpcENTRY_NOT_FOUND, "Entry not found.", false, "entryNotFound"},
+		{"owner with NUL suffix", `{"ledger_index":"validated","owner":"` + vaultInfoAccount + `\u0000suffix","seq":1}`, rpcerrors.RpcENTRY_NOT_FOUND, "Entry not found.", false, "entryNotFound"},
 		{"valid direct form reaches lookup", `{"ledger_index":"validated","vault_id":"` + vaultInfoID + `"}`, rpcerrors.RpcENTRY_NOT_FOUND, "Entry not found.", false, "entryNotFound"},
 		{"valid owner seq form reaches lookup", `{"ledger_index":"validated","owner":"` + vaultInfoAccount + `","seq":1}`, rpcerrors.RpcENTRY_NOT_FOUND, "Entry not found.", false, "entryNotFound"},
 	}

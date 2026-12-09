@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
 	"strconv"
 	"strings"
 
@@ -25,12 +26,12 @@ func rawJSONFields(params json.RawMessage) (map[string]json.RawMessage, *rpcerro
 }
 
 func rawJSONString(raw json.RawMessage) (string, bool) {
-	var value any
-	if err := json.Unmarshal(raw, &value); err != nil {
+	if !isJSONString(raw) {
 		return "", false
 	}
-	stringValue, ok := value.(string)
-	return stringValue, ok
+	var value string
+	err := json.Unmarshal(raw, &value)
+	return value, err == nil
 }
 
 func rawJSONBool(raw json.RawMessage) (bool, bool) {
@@ -40,6 +41,13 @@ func rawJSONBool(raw json.RawMessage) (bool, bool) {
 	}
 	boolValue, ok := value.(bool)
 	return boolValue, ok
+}
+
+// strictJsonCppString models isString() followed by asString().
+func strictJsonCppString(raw json.RawMessage) (string, bool) {
+	value, ok := rawJSONString(raw)
+	value, _, _ = strings.Cut(value, "\x00")
+	return value, ok
 }
 
 func requireAccountExists(ctx *types.RpcContext, account, ledgerIndex string) *rpcerrors.RpcError {
@@ -90,6 +98,38 @@ func jsonCppBoolRaw(raw json.RawMessage) bool {
 	}
 }
 
+func jsonCppIntRaw(raw json.RawMessage) (int32, bool) {
+	value, err := decodeRawJSONValue(raw)
+	if err != nil {
+		return 0, false
+	}
+	switch value := value.(type) {
+	case nil:
+		return 0, true
+	case bool:
+		if value {
+			return 1, true
+		}
+		return 0, true
+	case json.Number:
+		number, err := value.Float64()
+		if err != nil || number < math.MinInt32 || number > math.MaxInt32 {
+			return 0, false
+		}
+		return int32(number), true
+	case string:
+		value, _, _ = strings.Cut(value, "\x00")
+		value = strings.TrimPrefix(value, "+")
+		if strings.HasPrefix(value, "+") {
+			return 0, false
+		}
+		number, err := strconv.ParseInt(value, 10, 32)
+		return int32(number), err == nil
+	default:
+		return 0, false
+	}
+}
+
 func jsonCppStringRaw(raw json.RawMessage) (string, bool) {
 	value, err := decodeRawJSONValue(raw)
 	if err != nil {
@@ -117,6 +157,10 @@ func jsonCppStringValue(raw json.RawMessage) (string, *rpcerrors.RpcError) {
 	if err != nil {
 		return "", rpcerrors.RpcErrorInvalidParams("")
 	}
+	return jsonCppString(value)
+}
+
+func jsonCppString(value any) (string, *rpcerrors.RpcError) {
 	switch value := value.(type) {
 	case nil:
 		return "", nil
@@ -143,6 +187,6 @@ func jsonCppStringValue(raw json.RawMessage) (string, *rpcerrors.RpcError) {
 		}
 		return "", rpcerrors.RpcErrorInvalidParams("")
 	default:
-		return "", rpcerrors.RpcErrorInternal()
+		return "", rpcerrors.RpcErrorHandlerException()
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/LeJamon/go-xrpl/shamap"
 	"github.com/LeJamon/go-xrpl/shamap/backend"
@@ -51,16 +52,17 @@ func accountObjectsDirectoryFixture(t *testing.T, missingOnly bool) (*service.Se
 			"LedgerEntryType": "Check", "Account": accountObjectsOwner,
 			"Flags": uint32(0), "Sequence": uint32(i + 1),
 			"Destination": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK", "SendMax": "1000",
-			"OwnerNode": "0", "DestinationNode": "0",
+			"DestinationNode": "0",
 		}
 		if i == 1 || i == 5 {
 			object = map[string]any{
 				"LedgerEntryType": "Offer", "Account": accountObjectsOwner,
 				"Flags": uint32(0), "Sequence": uint32(i + 1),
 				"TakerGets": "1000", "TakerPays": "2000",
-				"OwnerNode": "0", "BookNode": "0", "BookDirectory": protocol.Hash256Hex([32]byte{}),
+				"BookNode": "0", "BookDirectory": protocol.Hash256Hex([32]byte{}),
 			}
 		}
+		object["OwnerNode"] = fmt.Sprintf("%X", i/4)
 		object["PreviousTxnID"] = protocol.Hash256Hex([32]byte{})
 		object["PreviousTxnLgrSeq"] = uint32(0)
 		encoded, err := binarycodec.Encode(object)
@@ -87,6 +89,51 @@ func accountObjectsDirectoryFixture(t *testing.T, missingOnly bool) (*service.Se
 		Services: types.NewTestServiceGraph(&types.ServiceContainer{Ledger: rpcadapter.NewLedgerServiceAdapter(svc)}),
 	}
 	return svc, ctx, dirs, keys, objects
+}
+
+func TestAccountObjectsMarkerRequiresDirectoryNode(t *testing.T) {
+	_, ctx, _, keys, _ := accountObjectsDirectoryFixture(t, false)
+	_, ownerID, err := addresscodec.DecodeClassicAddressToAccountID(accountObjectsOwner)
+	require.NoError(t, err)
+	for _, directory := range [][32]byte{keylet.Account([20]byte(ownerID)).Key, keys[3]} {
+		for _, suffix := range []string{"", "\x00ignored"} {
+			params, err := json.Marshal(map[string]any{
+				"account": accountObjectsOwner,
+				"marker":  protocol.Hash256Hex(directory) + ",0" + suffix,
+			})
+			require.NoError(t, err)
+			result, rpcErr := (&handlers.AccountObjectsMethod{}).Handle(ctx, params)
+			require.Nil(t, result)
+			require.Equal(t, rpcerrors.RpcErrorInvalidField("marker"), rpcErr)
+		}
+	}
+}
+
+func TestAccountRPCsResumeFromOwnerDirectoryMarker(t *testing.T) {
+	_, ctx, _, keys, _ := accountObjectsDirectoryFixture(t, false)
+	for _, tc := range []struct {
+		name   string
+		method types.MethodHandler
+	}{
+		{"account_lines", &handlers.AccountLinesMethod{}},
+		{"account_offers", &handlers.AccountOffersMethod{}},
+		{"account_channels", &handlers.AccountChannelsMethod{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := protocol.Hash256Hex(keys[3])
+			request := func(marker string) any {
+				t.Helper()
+				raw, err := json.Marshal(map[string]any{"account": accountObjectsOwner, "limit": 1, "marker": marker})
+				require.NoError(t, err)
+				result, rpcErr := tc.method.Handle(ctx, raw)
+				require.Nil(t, rpcErr)
+				return result
+			}
+			page := request(key + ",0")
+			require.Equal(t, protocol.Hash256Hex(keys[5])+",1", page.(map[string]any)["marker"])
+			require.Equal(t, page, request(key+",+0\x00ignored"))
+		})
+	}
 }
 
 func TestAccountObjectsMissingChildren(t *testing.T) {
@@ -180,7 +227,7 @@ func TestAccountObjectsMissingChildrenPreserveStorageErrors(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, open.AdoptState(replacement))
 
-	result, queryErr := svc.GetAccountObjects(t.Context(), accountObjectsOwner, "current", "offer", 2, "")
+	result, queryErr := svc.GetAccountObjects(t.Context(), accountObjectsOwner, "current", []entry.Type{entry.TypeOffer}, 2, "")
 	require.Nil(t, result)
 	require.ErrorIs(t, queryErr, family.err)
 	require.Positive(t, family.failures)

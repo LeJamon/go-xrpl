@@ -241,9 +241,7 @@ func (v *VaultClawback) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineCon
 
 // Apply burns the holder's shares and, for an issuer asset clawback, recovers
 // the corresponding assets to the issuer. Reference: rippled VaultClawback::doApply.
-func (v *VaultClawback) Apply(ctx *tx.ApplyContext) (result ter.Result) {
-	defer recoverVaultNumberOverflow(&result)
-
+func (v *VaultClawback) Apply(ctx *tx.ApplyContext) ter.Result {
 	accountID := ctx.AccountID
 	holderID, herr := state.DecodeAccountID(v.Holder)
 	if herr != nil {
@@ -335,13 +333,6 @@ func (v *VaultClawback) clawbackAmounts(
 	sharesDestroyed uint64,
 	result ter.Result,
 ) {
-	result = ter.TesSUCCESS
-	defer func() {
-		if recover() != nil {
-			result = ter.TecPATH_DRY
-		}
-	}()
-
 	rules := ctx.Rules()
 	fix340 := rules.FixCleanup3_4_0Enabled()
 	numberScale := vaultNumberScale(rules)
@@ -350,45 +341,73 @@ func (v *VaultClawback) clawbackAmounts(
 	if vd.LEVersion == VaultVersionFixedPrecision {
 		assetsTotalN = fixedTotal(availN, mustVaultNumber(vd.AssetsDeployed, rules))
 	}
-	lossN, _ := vaultNumberForRules(vd.LossUnrealized, rules)
-	shareTotalN := state.NewXRPLNumberScaled(
-		int64(issuance.OutstandingAmount),
-		0,
-		numberScale,
-		state.RoundToNearest,
-	)
 	asset := vaultAssetOf(vd)
 	integral := asset.IsNative() || asset.IsMPT()
-	held := holderMPTBalance(ctx.View, vd.ShareMPTID, holderID)
 	assetsRecoveredN = state.NewXRPLNumberScaled(0, 0, numberScale, state.RoundToNearest)
-	clampAssets := false
-	waiveLoss := fix340 && isSoleShareholder(ctx.View, holderID, vd.ShareMPTID, issuance.OutstandingAmount)
-	if waiveLoss {
-		lossN = state.NewXRPLNumberScaled(0, 0, numberScale, state.RoundToNearest)
-	}
-
 	if v.clawsBackShares(vd, accountID) {
 		if vd.LEVersion == VaultVersionFixedPrecision && !mustVaultNumber(vd.AssetsDeployed, rules).IsZero() {
 			return assetsTotalN, availN, assetsRecoveredN, 0, ter.TecHAS_OBLIGATIONS
 		}
-		sharesDestroyed = held
-	} else if v.Amount == nil || v.Amount.Signum() == 0 {
-		sharesDestroyed = held
+		sharesDestroyed = holderMPTBalance(ctx.View, vd.ShareMPTID, holderID)
+	} else {
+		assetsRecoveredN, sharesDestroyed, result = v.assetClawbackAmounts(
+			ctx, vd, issuance, holderID, assetsTotalN, availN, integral,
+		)
+		if result != ter.TesSUCCESS {
+			return assetsTotalN, availN, assetsRecoveredN, sharesDestroyed, result
+		}
+	}
+	if sharesDestroyed == 0 {
+		return assetsTotalN, availN, assetsRecoveredN, 0, ter.TecPRECISION_LOSS
+	}
+	if fix340 {
+		defer recoverVaultNumberOverflow(&result)
+		// A fixed-precision vault debits AssetsAvailable; other vaults debit
+		// AssetsTotal (VaultHelpers.cpp debitIsNonZeroDust).
+		dustBase := assetsTotalN
+		if vd.LEVersion == VaultVersionFixedPrecision {
+			dustBase = availN
+		}
+		if debitIsNonZeroDust(dustBase, assetsRecoveredN, asset) {
+			return assetsTotalN, availN, assetsRecoveredN, sharesDestroyed, ter.TecPRECISION_LOSS
+		}
+	}
+	return assetsTotalN, availN, assetsRecoveredN, sharesDestroyed, ter.TesSUCCESS
+}
+
+func (v *VaultClawback) assetClawbackAmounts(
+	ctx *tx.ApplyContext, vd *vaultData, issuance *state.MPTokenIssuanceData, holderID [20]byte,
+	assetsTotalN, availN state.XRPLNumber, integral bool,
+) (assetsRecoveredN state.XRPLNumber, sharesDestroyed uint64, result ter.Result) {
+	rules := ctx.Rules()
+	numberScale := vaultNumberScale(rules)
+	shareTotalN := state.NewXRPLNumberScaled(int64(issuance.OutstandingAmount), 0, numberScale, state.RoundToNearest)
+	lossN, _ := vaultNumberForRules(vd.LossUnrealized, rules)
+	allShares := v.Amount == nil || v.Amount.IsZero()
+	if allShares && !rules.Enabled(amendment.FeatureFixCleanup3_1_3) {
+		held := holderMPTBalance(ctx.View, vd.ShareMPTID, holderID)
+		sharesN := state.NewXRPLNumberScaled(int64(held), 0, numberScale, state.RoundToNearest)
+		return sharesToAssetsWithdraw(assetsTotalN, lossN, shareTotalN, sharesN, integral), held, ter.TesSUCCESS
+	}
+
+	defer recoverVaultNumberOverflow(&result)
+	fix340 := rules.FixCleanup3_4_0Enabled()
+	waiveLoss := fix340 && isSoleShareholder(ctx.View, holderID, vd.ShareMPTID, issuance.OutstandingAmount)
+	if waiveLoss {
+		lossN = state.NewXRPLNumberScaled(0, 0, numberScale, state.RoundToNearest)
+	}
+	if allShares {
 		if waiveLoss {
 			sharesDestroyed = issuance.OutstandingAmount
+		} else {
+			sharesDestroyed = holderMPTBalance(ctx.View, vd.ShareMPTID, holderID)
 		}
-		assetsRecoveredN = sharesToAssetsWithdraw(
-			assetsTotalN,
-			lossN,
-			shareTotalN,
-			state.NewXRPLNumberScaled(int64(sharesDestroyed), 0, numberScale, state.RoundToNearest),
-			integral,
-		)
-		clampAssets = rules.Enabled(amendment.FeatureFixCleanup3_1_3)
+		sharesN := state.NewXRPLNumberScaled(int64(sharesDestroyed), 0, numberScale, state.RoundToNearest)
+		assetsRecoveredN = sharesToAssetsWithdraw(assetsTotalN, lossN, shareTotalN, sharesN, integral)
 	} else {
 		amountN, err := amountToNumberForRules(*v.Amount, rules)
 		if err != nil {
-			return assetsTotalN, availN, assetsRecoveredN, 0, ter.TefINTERNAL
+			return assetsRecoveredN, 0, ter.TefINTERNAL
 		}
 		sharesN := assetsToSharesWithdraw(assetsTotalN, lossN, shareTotalN, amountN, fix340)
 		sharesDestroyed = uint64(sharesN.ToInt64WithMode(state.RoundTowardsZero))
@@ -399,10 +418,9 @@ func (v *VaultClawback) clawbackAmounts(
 			sharesN,
 			integral,
 		)
-		clampAssets = true
 	}
 
-	if clampAssets && assetsRecoveredN.Cmp(availN) > 0 {
+	if assetsRecoveredN.Cmp(availN) > 0 {
 		assetsRecoveredN = availN
 		sharesN := assetsToSharesWithdraw(assetsTotalN, lossN, shareTotalN, availN, true)
 		sharesDestroyed = uint64(sharesN.ToInt64WithMode(state.RoundTowardsZero))
@@ -414,39 +432,27 @@ func (v *VaultClawback) clawbackAmounts(
 			integral,
 		)
 		if assetsRecoveredN.Cmp(availN) > 0 {
-			return assetsTotalN, availN, assetsRecoveredN, sharesDestroyed, ter.TecINTERNAL
+			return assetsRecoveredN, sharesDestroyed, ter.TecINTERNAL
 		}
 	}
 	if fix340 && assetsRecoveredN.Signum() > 0 {
 		if vd.LEVersion == VaultVersionFixedPrecision {
 			vinfo := &VaultLending{
-				VaultInfo: VaultInfo{Asset: asset}, LEVersion: vd.LEVersion,
+				VaultInfo: VaultInfo{Asset: vaultAssetOf(vd)}, LEVersion: vd.LEVersion,
 				AssetsTotal: vd.AssetsTotal, AssetsAvailable: vd.AssetsAvailable,
 				AssetsDeployed: vd.AssetsDeployed, YieldUnrealized: vd.YieldUnrealized,
 				Scale: vd.Scale,
 			}
 			assetsRecoveredN = DebitToPosteriorVaultScale(vinfo, assetsRecoveredN, rules)
 			if assetsRecoveredN.IsZero() {
-				return assetsTotalN, availN, assetsRecoveredN, sharesDestroyed, ter.TecPRECISION_LOSS
+				return assetsRecoveredN, sharesDestroyed, ter.TecPRECISION_LOSS
 			}
-		} else {
-			assetsRecoveredN, result = clampToAssetsTotalScale(assetsTotalN, assetsRecoveredN.Negate(), integral)
-			if result != ter.TesSUCCESS {
-				return assetsTotalN, availN, assetsRecoveredN, sharesDestroyed, result
-			}
+			return assetsRecoveredN, sharesDestroyed, ter.TesSUCCESS
 		}
+		assetsRecoveredN, result = clampToAssetsTotalScale(assetsTotalN, assetsRecoveredN.Negate(), integral)
+		return assetsRecoveredN, sharesDestroyed, result
 	}
-	if sharesDestroyed == 0 {
-		return assetsTotalN, availN, assetsRecoveredN, 0, ter.TecPRECISION_LOSS
-	}
-	dustBase := assetsTotalN
-	if vd.LEVersion == VaultVersionFixedPrecision {
-		dustBase = availN
-	}
-	if fix340 && debitIsNonZeroDust(dustBase, assetsRecoveredN, integral) {
-		return assetsTotalN, availN, assetsRecoveredN, sharesDestroyed, ter.TecPRECISION_LOSS
-	}
-	return assetsTotalN, availN, assetsRecoveredN, sharesDestroyed, ter.TesSUCCESS
+	return assetsRecoveredN, sharesDestroyed, ter.TesSUCCESS
 }
 
 // clawbackAssetAmount returns a tx.Amount denominating the vault asset, used to

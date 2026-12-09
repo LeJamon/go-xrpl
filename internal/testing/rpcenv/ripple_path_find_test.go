@@ -361,11 +361,51 @@ func TestRipplePathFind_LedgerChecks(t *testing.T) {
 		})
 		require.Nil(t, rpcErr)
 		resp := asJSONMap(t, result)
-		// XRP to XRP never needs explicit path steps.
-		for _, a := range resp["alternatives"].([]any) {
-			require.Empty(t, a.(map[string]any)["paths_computed"])
-		}
+		require.Equal(t, []any{}, resp["alternatives"])
 	})
+}
+
+func TestRipplePathFind_XRPToXRPHasNoAlternative(t *testing.T) {
+	env, _, alice, bob := newPathFindEnv(t)
+
+	for _, tc := range []struct {
+		name   string
+		params map[string]any
+	}{
+		{
+			name: "account source currencies",
+			params: map[string]any{
+				"source_account":      alice.Address,
+				"destination_account": bob.Address,
+				"destination_amount":  "1000000",
+			},
+		},
+		{
+			name: "XRP source currency",
+			params: map[string]any{
+				"source_account":      alice.Address,
+				"destination_account": bob.Address,
+				"destination_amount":  "1000000",
+				"source_currencies":   []map[string]any{{"currency": "XRP"}},
+			},
+		},
+		{
+			name: "convert all with XRP send_max",
+			params: map[string]any{
+				"source_account":      alice.Address,
+				"destination_account": bob.Address,
+				"destination_amount":  "-1",
+				"send_max":            "1000000",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, rpcErr := env.RPC("ripple_path_find", tc.params)
+			require.Nil(t, rpcErr)
+			resp := asJSONMap(t, result)
+			require.Equal(t, []any{}, resp["alternatives"])
+		})
+	}
 }
 
 // TestRipplePathFind_LedgerSelection covers explicit ledger_index /

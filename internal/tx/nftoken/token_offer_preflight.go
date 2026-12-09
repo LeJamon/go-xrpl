@@ -3,8 +3,17 @@ package nftoken
 import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
+
+func offerAccountValue(value string, present bool) string {
+	if present && value == "" {
+		return protocol.ZeroAccount
+	}
+	return value
+}
 
 // tokenOfferCreatePreflight is the amendment-aware structural validation shared
 // by NFTokenCreateOffer and the offer-creating path of NFTokenMint (which always
@@ -32,8 +41,8 @@ func tokenOfferCreatePreflight(
 		return ter.Errorf(ter.TemBAD_AMOUNT, "offer amount cannot be negative")
 	}
 
-	if rules.Enabled(amendment.FeatureFixCleanup3_4_0) && isFakeXRP(amount) {
-		return ter.Errorf(ter.TemBAD_CURRENCY, "issued currency cannot use XRP")
+	if rules.Enabled(amendment.FeatureFixCleanup3_4_0) && isBadOfferAsset(amount) {
+		return ter.Errorf(ter.TemBAD_CURRENCY, "invalid NFToken offer asset")
 	}
 
 	if !amount.IsNative() {
@@ -72,6 +81,10 @@ func tokenOfferCreatePreflight(
 	return nil
 }
 
-func isFakeXRP(amount tx.Amount) bool {
-	return !amount.IsNative() && !amount.IsMPT() && tx.IsBadCurrency(amount.Currency)
+func isBadOfferAsset(amount tx.Amount) bool {
+	if amount.IsMPT() {
+		id, err := mptutil.DecodeID(amount.MPTIssuanceID())
+		return err != nil || mptutil.Issuer(id) == ([20]byte{})
+	}
+	return !amount.IsNative() && tx.IsBadCurrency(amount.Currency)
 }

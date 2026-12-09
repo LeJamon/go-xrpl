@@ -627,7 +627,7 @@ func validateSnapshotSLEBytes(name string, data []byte) error {
 	if _, err := ledgerstate.DecodeType(data); err != nil {
 		return fmt.Errorf("%s is not a valid ledger entry: %w", name, err)
 	}
-	if _, err := binarycodec.DecodeBytes(data); err != nil {
+	if _, err := binarycodec.DecodeLedgerFields(data); err != nil {
 		// A rawReplace can preserve a native AccountRoot balance above the
 		// instantiated network supply. The typed ledger decoder accepts that
 		// authenticated corruption so XRPBalanceChecks can report it; ordinary
@@ -1339,7 +1339,7 @@ func loadSnapshotLedger(snapshot snapshotLedger) (loadedSnapshotLedger, error) {
 		if _, ok := tx.TransactionIndexFromMetadata(metaBlob); !ok {
 			return loadedSnapshotLedger{}, fmt.Errorf("transactions[%d].meta_blob lacks TransactionIndex", i)
 		}
-		if _, err := binarycodec.DecodeBytes(metaBlob); err != nil {
+		if _, err := binarycodec.DecodeLedgerFields(metaBlob); err != nil {
 			return loadedSnapshotLedger{}, fmt.Errorf("decode transactions[%d].meta_blob: %w", i, err)
 		}
 		leaf, err := snapshotTxLeaf(txBlob, metaBlob)

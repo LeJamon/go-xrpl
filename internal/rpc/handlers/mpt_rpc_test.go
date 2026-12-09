@@ -81,6 +81,7 @@ func TestPathFindMPTSourceRejectsConflictingMembers(t *testing.T) {
 	}{
 		{`[{"mpt_issuance_id":"` + rpcMPTID + `","currency":null}]`, "srcCurMalformed"},
 		{`[{"mpt_issuance_id":"` + rpcMPTID + `","issuer":null}]`, "srcCurMalformed"},
+		{`[{"currency":null}]`, "srcCurMalformed"},
 	} {
 		_, rpcErr := parseSourceCurrencies(json.RawMessage(tc.sourceCurrencies), [20]byte{1}, nil)
 		require.NotNil(t, rpcErr)
@@ -137,7 +138,7 @@ func TestComputeBookChangesPreservesLargeMPTVolumeAndRate(t *testing.T) {
 	require.Equal(t, aboveFloat64IntegerPrecision, change["volume_a"])
 	require.Equal(t, "1", change["volume_b"])
 	for _, field := range []string{"high", "low", "open", "close"} {
-		require.Equal(t, aboveFloat64IntegerPrecision+"e0", change[field], field)
+		require.Equal(t, aboveFloat64IntegerPrecision, change[field], field)
 	}
 }
 

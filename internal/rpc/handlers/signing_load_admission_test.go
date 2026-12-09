@@ -13,6 +13,7 @@ import (
 	"github.com/LeJamon/go-xrpl/crypto/ed25519"
 	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/sign"
 )
 
@@ -54,7 +55,7 @@ func (l *loadAdmissionLedger) GetAutofillSequence(string, bool) (uint32, error) 
 	return 1, nil
 }
 
-func (l *loadAdmissionLedger) GetAutofillFee([]byte, bool, int, int) (uint64, error) {
+func (l *loadAdmissionLedger) GetAutofillFee(tx.Transaction, bool, int, int) (uint64, error) {
 	l.feeFills++
 	return 10, nil
 }
@@ -85,6 +86,44 @@ func signingLoadParams(offline bool) json.RawMessage {
 		offlineField = `,"offline":true`
 	}
 	return json.RawMessage(`{"seed_hex":"` + loadAdmissionSeedHex + `","key_type":"ed25519"` + offlineField + `,"tx_json":{"TransactionType":"AccountSet","Account":"` + loadAdmissionSigningAccount + `","Sequence":1,"Fee":"10"}}`)
+}
+
+func TestUnknownNumericTransactionTypeConstructionErrorsAtSigningEntrypoints(t *testing.T) {
+	const txJSON = `"tx_json":{"TransactionType":32767,"Account":"` + loadAdmissionSigningAccount + `","Sequence":1,"Fee":"10"}`
+	tests := []struct {
+		name   string
+		handle func(*types.RpcContext, json.RawMessage) (any, *rpcerrors.RpcError)
+		params json.RawMessage
+	}{
+		{
+			name:   "sign",
+			handle: (&SignMethod{}).Handle,
+			params: json.RawMessage(`{"seed_hex":"` + loadAdmissionSeedHex + `","key_type":"ed25519","offline":true,` + txJSON + `}`),
+		},
+		{
+			name:   "sign_for",
+			handle: (&SignForMethod{}).Handle,
+			params: json.RawMessage(`{"account":"` + loadAdmissionSigningAccount + `","seed_hex":"` + loadAdmissionSeedHex + `","key_type":"ed25519","offline":true,` + txJSON + `}`),
+		},
+		{
+			name:   "credentialed submit",
+			handle: (&SubmitMethod{}).Handle,
+			params: json.RawMessage(`{"seed_hex":"` + loadAdmissionSeedHex + `","key_type":"ed25519","offline":true,` + txJSON + `}`),
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := &types.RpcContext{
+				Context:    context.Background(),
+				ApiVersion: types.ApiVersion2,
+				Services:   signingEnabledTestGraph(&types.ServiceContainer{}),
+			}
+			_, rpcErr := test.handle(signingEnabledHandlerContext(ctx), test.params)
+			if rpcErr == nil || rpcErr.Code != rpcerrors.RpcINTERNAL || rpcErr.ErrorString != "internal" || rpcErr.Message != "Exception occurred constructing serialized transaction" {
+				t.Fatalf("error = %#v, want fixed transaction-construction internal error", rpcErr)
+			}
+		})
+	}
 }
 
 func assertTooBusy(t *testing.T, rpcErr *rpcerrors.RpcError) {
@@ -605,7 +644,7 @@ func TestSubmitMultisignedUsesCanonicalFieldParsingAfterAdmission(t *testing.T) 
 		}
 	})
 
-	t.Run("issued fee uses the XRP fee error", func(t *testing.T) {
+	t.Run("present empty transaction signature precedes issued fee rejection", func(t *testing.T) {
 		ledger := &loadAdmissionLedger{}
 		params := json.RawMessage(`{"tx_json":{"TransactionType":"AccountSet","Account":"` + loadAdmissionAccount + `","Sequence":1,"Fee":"1/USD/` + loadAdmissionSigner + `","SigningPubKey":"","TxnSignature":""}}`)
 		ctx := &types.RpcContext{
@@ -614,8 +653,8 @@ func TestSubmitMultisignedUsesCanonicalFieldParsingAfterAdmission(t *testing.T) 
 		}
 
 		_, rpcErr := (&SubmitMultisignedMethod{}).Handle(ctx, params)
-		if rpcErr == nil || rpcErr.ErrorString != "invalidParams" || rpcErr.Message != "Invalid Fee field.  Fees must be specified in XRP." {
-			t.Fatalf("error = %#v, want XRP fee rejection", rpcErr)
+		if rpcErr == nil || rpcErr.ErrorString != "signingMalformed" {
+			t.Fatalf("error = %#v, want signingMalformed", rpcErr)
 		}
 	})
 

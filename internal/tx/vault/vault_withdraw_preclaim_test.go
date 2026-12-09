@@ -515,7 +515,7 @@ func TestVaultWithdraw_AssetWithdrawalRoundsSharesToNearest(t *testing.T) {
 	assetsTotal, _ := vaultNumber("6666.5")
 	shareTotal := state.NewXRPLNumber(5_000_000_000, 0)
 	assets := state.NewXRPLNumber(1000, 0)
-	shares, payout := assetWithdrawalAmounts(
+	shares, payout, result := assetWithdrawalAmounts(
 		assetsTotal,
 		state.NewXRPLNumber(0, 0),
 		shareTotal,
@@ -523,8 +523,8 @@ func TestVaultWithdraw_AssetWithdrawalRoundsSharesToNearest(t *testing.T) {
 		false,
 		false,
 	)
-	if got := shares.ToInt64WithMode(state.RoundTowardsZero); got != 750_018_750 {
-		t.Fatalf("shares = %d, want 750018750", got)
+	if result != ter.TesSUCCESS || shares != 750_018_750 {
+		t.Fatalf("got %v, %d shares, want tesSUCCESS, 750018750 shares", result, shares)
 	}
 	wantPayout := assetsTotal.Mul(state.NewXRPLNumber(750_018_750, 0)).Div(shareTotal)
 	if payout.Cmp(wantPayout) != 0 {

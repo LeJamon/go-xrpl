@@ -999,6 +999,78 @@ func TestWebSocketUsesFirstRootBeforeTrailingJSON(t *testing.T) {
 	}
 }
 
+func TestWebSocketTrailingRawNULUsesCompletedRequest(t *testing.T) {
+	received := make(chan json.RawMessage, 3)
+	ws := NewWebSocketServer(WebSocketServerOptions{Timeout: 30 * time.Second, Registry: mustTestMethodRegistry(t, map[string]types.MethodHandler{
+		"capture": &stubHandler{
+			handle: func(_ *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
+				received <- append(json.RawMessage(nil), params...)
+				return map[string]any{"ok": true}, nil
+			},
+		},
+	})})
+
+	tests := []struct {
+		name       string
+		request    string
+		wantParams string
+	}{
+		{
+			name:       "bare NUL",
+			request:    `{"command":"capture","value":"kept"}` + "\x00",
+			wantParams: `{"value":"kept"}`,
+		},
+		{
+			name:       "bytes after NUL",
+			request:    `{"command":"capture","value":"kept"}` + "\x00ignored",
+			wantParams: `{"value":"kept"}`,
+		},
+		{
+			name:       "quoted NUL before sentinel",
+			request:    `{"command":"capture","value":"keep` + "\x00" + `tail"}` + "\x00ignored",
+			wantParams: `{"value":"keep"}`,
+		},
+		{
+			// The reader stops after the root value (json_reader.cpp:96-115).
+			name:       "bytes after the root value",
+			request:    `{"command":"capture","value":"kept"}trailing` + "\x00",
+			wantParams: `{"value":"kept"}`,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			body := wsRawRoundTrip(t, ws, test.request)
+			const wantResponse = `{"result":{"ok":true},"status":"success","type":"response"}`
+			if got := string(body); got != wantResponse {
+				t.Fatalf("response = %s, want %s", got, wantResponse)
+			}
+			var params json.RawMessage
+			select {
+			case params = <-received:
+			case <-time.After(time.Second):
+				t.Fatal("capture handler was not called")
+			}
+			if got := string(params); got != test.wantParams {
+				t.Fatalf("handler params = %s, want %s", got, test.wantParams)
+			}
+		})
+	}
+
+	// jsonInvalid echoes the request bytes up to the first NUL.
+	for _, test := range []struct{ request, echoed string }{
+		{`{"command":"capture","value":"kept"` + "\x00" + `}`, `{"command":"capture","value":"kept"`},
+	} {
+		body := wsRawRoundTrip(t, ws, test.request)
+		var got struct{ Error, Type, Value string }
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatalf("decode response %q: %v", body, err)
+		}
+		if got.Error != "jsonInvalid" || got.Type != "error" || got.Value != test.echoed {
+			t.Fatalf("response = %s, want jsonInvalid echoing %q", body, test.echoed)
+		}
+	}
+}
+
 func TestWebSocketJSONDispatchUsesServerRegistry(t *testing.T) {
 	ws := NewWebSocketServer(WebSocketServerOptions{Timeout: 30 * time.Second})
 	body := wsRawRoundTrip(t, ws, `{"command":"json","params":{"method":"ping"},"id":7}`)
@@ -1018,6 +1090,7 @@ func TestWebSocketJSONInvalidWireEnvelope(t *testing.T) {
 		name, request, quoted string
 	}{
 		{"malformed", `   {`, `"   {"`},
+		{"duplicate after NUL", `{"command":"sign","tx_json":{"Memos":[{"Memo":null,"Memo\u0000tail":{}}]}}`, `"{\"command\":\"sign\",\"tx_json\":{\"Memos\":[{\"Memo\":null,\"Memo\\u0000tail\":{}}]}}"`},
 		{"null", `null`, `"null"`},
 		{"scalar", `7`, `"7"`},
 		{"formatted array", `   [1, 2]   `, `"   [1, 2]   "`},

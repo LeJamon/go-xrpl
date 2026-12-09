@@ -4,12 +4,13 @@ import (
 	"encoding/json"
 	"sort"
 
-	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
-
+	codec "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	ledgerselector "github.com/LeJamon/go-xrpl/internal/ledger/selector"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
+	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/payment"
 	"github.com/LeJamon/go-xrpl/internal/tx/payment/pathfinder"
 	"github.com/LeJamon/go-xrpl/keylet"
@@ -266,7 +267,7 @@ func ParsePathFindRequest(probe map[string]json.RawMessage) (*PathFindRequest, *
 		return nil, rpcErr
 	}
 
-	dstAmount, err := state.AmountFromJSON(rawDstAmount)
+	dstAmount, err := parsePathFindAmount(rawDstAmount)
 	if err != nil || !pathfinder.IsValidAsset(dstAmount) {
 		return nil, rpcerrors.RpcErrorDstAmtMalformed("Destination amount/currency/issuer is malformed.")
 	}
@@ -283,7 +284,7 @@ func ParsePathFindRequest(probe map[string]json.RawMessage) (*PathFindRequest, *
 		if !convertAll {
 			return nil, rpcerrors.RpcErrorDstAmtMalformed("Destination amount/currency/issuer is malformed.")
 		}
-		amt, smErr := state.AmountFromJSON(rawSendMax)
+		amt, smErr := parsePathFindAmount(rawSendMax)
 		if smErr != nil || !pathfinder.IsValidAsset(amt) || (amt.Signum() <= 0 && amt.Value() != "-1") {
 			return nil, rpcerrors.RpcErrorSendMaxMalformed("SendMax amount malformed.")
 		}
@@ -318,7 +319,7 @@ func decodePathAccount(raw json.RawMessage, malformed *rpcerrors.RpcError) ([20]
 	if len(raw) != 0 && (raw[0] == '{' || raw[0] == '[') {
 		return [20]byte{}, rpcerrors.RpcErrorInternal()
 	}
-	value, ok := rawString(raw)
+	value, ok := rawJSONString(raw)
 	if !ok {
 		return [20]byte{}, malformed
 	}
@@ -327,6 +328,21 @@ func decodePathAccount(raw json.RawMessage, malformed *rpcerrors.RpcError) ([20]
 		return [20]byte{}, malformed
 	}
 	return id, nil
+}
+
+// parsePathFindAmount normalizes issued currencies for trust line and book lookups.
+func parsePathFindAmount(raw json.RawMessage) (state.Amount, error) {
+	amount, err := tx.NumberContextForRules(nil).AmountFromJSON(raw)
+	if err == nil && !amount.IsNative() && !amount.IsMPT() {
+		amount.Currency = pathFindCurrency(amount.Currency)
+	}
+	return amount, err
+}
+
+func pathFindCurrency(code string) string {
+	raw := keylet.CurrencyBytes(code)
+	currency, _ := codec.DecodeCurrencyCode(raw[:])
+	return currency
 }
 
 func parseSourceCurrencies(
@@ -365,7 +381,7 @@ func parseSourceCurrencies(
 		rawCurrency, hasCurrency := fields["currency"]
 		rawMPT, hasMPT := fields["mpt_issuance_id"]
 		_, hasIssuer := fields["issuer"]
-		if hasCurrency == hasMPT {
+		if hasCurrency == hasMPT || (hasMPT && hasIssuer) {
 			return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
 		}
 		if hasMPT {
@@ -374,7 +390,7 @@ func parseSourceCurrencies(
 			if hasIssuer {
 				return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
 			}
-			mptID, ok := rawString(rawMPT)
+			mptID, ok := rawJSONString(rawMPT)
 			if !ok {
 				return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
 			}
@@ -383,24 +399,22 @@ func parseSourceCurrencies(
 				return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
 			}
 			issue := payment.NewMPTIssue(id)
-			if sendMax != nil {
-				if !issue.Equal(sendMaxIssue) {
-					continue
-				}
+			if sendMax != nil && !issue.Equal(sendMaxIssue) {
+				continue
 			}
 			add(issue)
 			continue
 		}
-		currencyValue, ok := rawString(rawCurrency)
+		currencyValue, ok := rawJSONString(rawCurrency)
 		if !ok || !keylet.IsValidCurrencyCode(currencyValue) {
 			return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
 		}
-		currency := canonCurrency(currencyValue)
+		currency := pathFindCurrency(currencyValue)
 		isXRPCur := currency == "XRP"
 
 		var issuerID [20]byte
 		if rawIssuer, hasIssuer := fields["issuer"]; hasIssuer {
-			issuerStr, ok := rawString(rawIssuer)
+			issuerStr, ok := rawJSONString(rawIssuer)
 			if !ok {
 				return nil, rpcerrors.RpcErrorSrcIsrMalformed("Source issuer is malformed.")
 			}
@@ -421,7 +435,7 @@ func parseSourceCurrencies(
 
 		if sendMax != nil {
 			// If the currencies don't match, ignore the source currency.
-			if sendMaxIssue.IsMPT || keylet.CurrencyBytes(currencyValue) != keylet.CurrencyBytes(sendMaxIssue.Currency) {
+			if sendMaxIssue.IsMPT || keylet.CurrencyBytes(currency) != keylet.CurrencyBytes(sendMaxIssue.Currency) {
 				continue
 			}
 			// If neither issuer is the source and they are not equal, the
@@ -429,16 +443,9 @@ func parseSourceCurrencies(
 			if issuerID != srcAccount && sendMaxIssue.Issuer != srcAccount && issuerID != sendMaxIssue.Issuer {
 				return nil, rpcerrors.RpcErrorSrcIsrMalformed("Source issuer is malformed.")
 			}
-			// If both are the source, use the source; otherwise use the one
-			// that's not the source.
-			if issuerID != srcAccount {
-				add(payment.Issue{Currency: currency, Issuer: issuerID})
-			} else if sendMaxIssue.Issuer != srcAccount {
-				add(payment.Issue{Currency: currency, Issuer: sendMaxIssue.Issuer})
-			} else {
-				add(payment.Issue{Currency: currency, Issuer: srcAccount})
+			if issuerID == srcAccount {
+				issuerID = sendMaxIssue.Issuer
 			}
-			continue
 		}
 
 		add(payment.Issue{Currency: currency, Issuer: issuerID})

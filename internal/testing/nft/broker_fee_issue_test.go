@@ -1,14 +1,19 @@
 package nft_test
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/testing/nft"
 	"github.com/LeJamon/go-xrpl/internal/testing/payment"
 	"github.com/LeJamon/go-xrpl/internal/testing/trustset"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/nftoken"
+	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 )
 
 func TestNFTokenBrokerFeeIssue(t *testing.T) {
@@ -115,6 +120,35 @@ func TestNFTokenBrokerFeeIssue(t *testing.T) {
 			assertIOUBalance(t, env, broker, otherGateway, "USD", 0)
 		})
 	}
+}
+
+func TestNFTokenBrokerFeeMPTIssue(t *testing.T) {
+	fixture := newAcceptXRPFixture(t, "brokered", false)
+	accept := fixture.txn.(*nftoken.NFTokenAcceptOffer)
+	fee := state.NewMPTAmountWithIssuanceID(1, "", "000000010101010101010101010101010101010101010101")
+	accept.NFTokenBrokerFee = &fee
+
+	require.Equal(t, "Amount can not be MPT.", tx.TransactionLocalChecksFailureReason(accept))
+	require.Equal(t, ter.TecNFTOKEN_BUY_SELL_MISMATCH, accept.Preclaim(fixture.env.Ledger(), tx.EngineConfig{Rules: fixture.env.Rules()}))
+}
+
+func TestNFTokenBrokerFeeZeroMPTIssuer(t *testing.T) {
+	fixture := newAcceptXRPFixture(t, "brokered", false)
+	env := fixture.env
+	env.EnableFeature("fixCleanup3_4_0")
+	env.Close()
+
+	accept := fixture.txn.(*nftoken.NFTokenAcceptOffer)
+	fee := state.NewMPTAmountWithIssuanceID(1, "", "00000001"+strings.Repeat("00", 20))
+	accept.NFTokenBrokerFee = &fee
+	balance, sequence := env.Balance(fixture.broker), env.Seq(fixture.broker)
+	result := env.Submit(accept)
+
+	require.Equal(t, ter.TemBAD_CURRENCY, result.Result)
+	require.False(t, result.Applied)
+	require.Zero(t, result.Fee)
+	jtx.RequireBalance(t, env, fixture.broker, balance)
+	jtx.RequireSequence(t, env, fixture.broker, sequence)
 }
 
 func assertIOUBalance(t *testing.T, env *jtx.TestEnv, account, issuer *jtx.Account, currency string, expected float64) {

@@ -5,6 +5,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/stretchr/testify/require"
 )
 
@@ -34,7 +35,7 @@ func TestAccountObjectSponsorshipPresence(t *testing.T) {
 				fields["Expiration"] = uint32(1)
 				fields["OwnerNode"] = "0"
 				fields["ProposedTransaction"] = map[string]any{"TransactionType": "Payment"}
-				require.True(t, deletionBlockerTypes[sleTypeToRPCName(tc.kind)])
+				require.Contains(t, deletionBlockerFilter, entry.TypeTransactionProposal)
 			case "RippleState":
 				amount := map[string]any{"currency": "USD", "issuer": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "value": "0"}
 				fields["Balance"], fields["LowLimit"], fields["HighLimit"] = amount, amount, amount

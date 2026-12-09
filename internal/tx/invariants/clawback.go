@@ -200,14 +200,14 @@ func checkMPTClawbackDelta(tx Transaction, amount Amount, changed clawbackEntry)
 	if before.Account != holder || after.Account != holder || before.MPTokenIssuanceID != issuanceID || after.MPTokenIssuanceID != issuanceID {
 		return clawbackViolation("MPT clawback changed the wrong token")
 	}
-	clawAmount, ok := amount.MPTRaw()
-	if !ok || clawAmount <= 0 {
+	clawAmount, ok := amount.MPTUint64()
+	if !ok || clawAmount == 0 {
 		return clawbackViolation("MPT clawback amount is invalid")
 	}
 	if after.MPTAmount > before.MPTAmount {
 		return clawbackViolation("MPT clawback balance change is invalid")
 	}
-	expected := min(before.MPTAmount, uint64(clawAmount))
+	expected := min(before.MPTAmount, clawAmount)
 	if before.MPTAmount-after.MPTAmount != expected {
 		return clawbackViolation("MPT clawback balance change is invalid")
 	}

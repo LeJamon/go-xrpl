@@ -39,7 +39,7 @@ func (s *Server) dispatchBatchElement(element rpcJSONDocument, baseCtx context.C
 			"error":   makeBatchJSONError(rpcerrors.WrongVersionJSONRPCCode, rpcerrors.InvalidApiVersionToken),
 		}, dropped
 	}
-	method, _ := elem["method"].(string)
+	method, methodErr := httpMethodField(elem["method"])
 	resolution := resolveMethod(s.registry, method, ctx.ApiVersion)
 	if rpcErr := admitMethod(s.resourceManager, ctx, method, resolution, rpcerrors.RpcErrorForbidden, true, rpcLog()); rpcErr != nil {
 		if rpcErr.IsOverloaded() {
@@ -49,22 +49,9 @@ func (s *Server) dispatchBatchElement(element rpcJSONDocument, baseCtx context.C
 	}
 	defer ctx.ResourceAdmission.Finish(resource.FeeExceptionRPC(), method)
 
-	// rippled validates the method field and emits a distinct message per
-	// malformed shape, echoing the element's own fields at the top level
-	// (ServerHandler.cpp:764-808).
-	mv, present := elem["method"]
-	if !present || mv == nil {
+	if methodErr != "" {
 		chargeLoad(ctx, method, resource.FeeMalformedRPC(), rpcLog())
-		return batchMalformedElement(elem, "Null method"), false
-	}
-	method, ok := mv.(string)
-	if !ok {
-		chargeLoad(ctx, method, resource.FeeMalformedRPC(), rpcLog())
-		return batchMalformedElement(elem, "method is not string"), false
-	}
-	if method == "" {
-		chargeLoad(ctx, method, resource.FeeMalformedRPC(), rpcLog())
-		return batchMalformedElement(elem, "method is empty"), false
+		return batchMalformedElement(elem, methodErr), false
 	}
 	if _, valid := ripplerpcVersion(elem); !valid {
 		chargeLoad(ctx, method, resource.FeeMalformedRPC(), rpcLog())

@@ -9,6 +9,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/stretchr/testify/require"
 )
 
 // The WS path_find session must enforce the same post-parse amount guards as
@@ -65,6 +66,38 @@ func TestParseAndCreateSession_AmountGuards(t *testing.T) {
 			if session == nil {
 				t.Fatal("want session, got nil")
 			}
+		})
+	}
+}
+
+func TestParseAndCreateSession_MPTSourceWithSendMax(t *testing.T) {
+	const holder = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	const issuance = "00000004AE123A8556F3CF91154711376AFB0F894F832B3D"
+	for _, tt := range []struct {
+		name        string
+		sourceAsset map[string]string
+		wantError   string
+	}{
+		{"holder", map[string]string{"mpt_issuance_id": issuance}, ""},
+		{"explicit issuer", map[string]string{"mpt_issuance_id": issuance, "issuer": holder}, "srcCurMalformed"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			params, err := json.Marshal(map[string]any{
+				"source_account": holder, "destination_account": holder, "destination_amount": "-1",
+				"send_max":          map[string]string{"mpt_issuance_id": issuance, "value": "10"},
+				"source_currencies": []map[string]string{tt.sourceAsset},
+			})
+			require.NoError(t, err)
+			session, rpcErr := ParseAndCreateSession(params, nil)
+			if tt.wantError != "" {
+				require.NotNil(t, rpcErr)
+				require.Equal(t, tt.wantError, rpcErr.ErrorString)
+				return
+			}
+			require.Nil(t, rpcErr)
+			require.NotNil(t, session)
+			require.Len(t, session.srcCurrencies, 1)
+			require.True(t, session.srcCurrencies[0].IsMPT)
 		})
 	}
 }

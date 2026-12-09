@@ -1542,7 +1542,7 @@ func TestRecordMembership_LastOperationWins(t *testing.T) {
 // or the issuer page's sfIndexes diverges from mainnet.
 func TestReconstructFromMeta_EscrowIssuerDir(t *testing.T) {
 	const destination = "rrrrrrrrrrrrrrrrrrrrBZbvji"
-	const issuer = "rrrrrrrrrrrrrrrrrrrrrhoLvTp"
+	const issuer = "r3kmLJN5D28dHuH8vZNUZpMC43pEHpaocV"
 
 	issuerID, err := state.DecodeAccountID(issuer)
 	if err != nil {

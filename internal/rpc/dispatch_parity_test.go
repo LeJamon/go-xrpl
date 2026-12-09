@@ -104,7 +104,7 @@ func TestSingleRequestParseFailuresReturn400(t *testing.T) {
 		{"null method", `{"method":null}`, "Null method"},
 		{"non-string method", `{"method":7}`, "method is not string"},
 		{"empty method", `{"method":""}`, "method is empty"},
-		{"non-array params", `{"method":"ping","params":{"x":1}}`, "params unparseable"},
+		{"non-array params", `{"method":"ping","params":{"x":1}}`, "params unparsable"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

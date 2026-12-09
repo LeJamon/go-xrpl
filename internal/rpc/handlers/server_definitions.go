@@ -32,21 +32,21 @@ var (
 	serverDefsHash string
 )
 
+var serverDefinitionSentinels = []string{
+	"Invalid",
+	"ObjectEndMarker",
+	"ArrayEndMarker",
+	"taker_gets_funded",
+	"taker_pays_funded",
+}
+
 func buildServerDefinitions() {
 	defs := definitions.Get()
 	defsFields := defs.Fields()
 
-	// Sentinel entries precede fields ordered by their serialization code.
-	sentinelNames := [...]string{
-		"Invalid",
-		"ObjectEndMarker",
-		"ArrayEndMarker",
-		"taker_gets_funded",
-		"taker_pays_funded",
-	}
 	fieldNames := make([]string, 0, len(defsFields))
-	seen := make(map[string]struct{}, len(sentinelNames))
-	for _, name := range sentinelNames {
+	seen := make(map[string]struct{}, len(serverDefinitionSentinels))
+	for _, name := range serverDefinitionSentinels {
 		if _, ok := defsFields[name]; !ok {
 			panic("server_definitions: missing field sentinel " + name)
 		}
@@ -79,7 +79,7 @@ func buildServerDefinitions() {
 			},
 		})
 	}
-	for _, name := range sentinelNames {
+	for _, name := range serverDefinitionSentinels {
 		appendField(name)
 	}
 	for _, name := range fieldNames {
@@ -125,8 +125,8 @@ func (m *ServerDefinitionsMethod) Handle(ctx *types.RpcContext, params json.RawM
 		var raw map[string]json.RawMessage
 		if err := json.Unmarshal(params, &raw); err == nil {
 			if hashRaw, ok := raw["hash"]; ok {
-				var hashStr string
-				if err := json.Unmarshal(hashRaw, &hashStr); err != nil || !isValidDefinitionsHash(hashStr) {
+				hashStr, ok := strictJsonCppString(hashRaw)
+				if !ok || !isValidDefinitionsHash(hashStr) {
 					return nil, rpcerrors.RpcErrorInvalidField("hash")
 				}
 				if strings.EqualFold(hashStr, serverDefsHash) {
@@ -182,12 +182,6 @@ func ledgerFormatFieldsToJSON(fields []schema.FormatField) []any {
 
 // The literal "0" is also a valid representation of the zero hash.
 func isValidDefinitionsHash(s string) bool {
-	if s == "0" {
-		return true
-	}
-	if len(s) != 64 {
-		return false
-	}
-	_, err := hex.DecodeString(s)
-	return err == nil
+	_, ok := parseUint256Hex(s)
+	return ok
 }

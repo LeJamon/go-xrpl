@@ -797,19 +797,32 @@ func RippleCalculate(
 		setDomainOnBookSteps(strands, rcOpts.domainID)
 	}
 
-	// Convert amounts to EitherAmount
+	// Strand construction can fail before the flow engine inspects the amount.
+	// A full-width positive output would be negative in its signed MPT range,
+	// so even zero delivered exceeds the request.
+	if raw, ok := dstAmount.RawMPTValue(); ok && !raw.Negative && raw.Magnitude > maxMPTokenAmount {
+		return RippleCalculateResult{
+			ActualIn:  ZeroXRPEitherAmount(),
+			ActualOut: ZeroXRPEitherAmount(),
+			Result:    ter.TefEXCEPTION,
+		}
+	}
 	outReq := ToEitherAmount(dstAmount)
 
 	var sendMax *EitherAmount
 	if srcAmount != nil {
-		sm := ToEitherAmount(*srcAmount)
-		sendMax = &sm
+		// Strands already carry the source issue. No representable input
+		// can exhaust a positive full-width limit.
+		if raw, ok := srcAmount.RawMPTValue(); !ok || raw.Negative || raw.Magnitude <= maxMPTokenAmount {
+			sm := ToEitherAmount(*srcAmount)
+			sendMax = &sm
+		}
 	}
 
 	// Calculate limit quality if requested
 	var qualityLimit *Quality
-	if limitQuality && sendMax != nil {
-		q := QualityFromAmountsWithNumberContext(*sendMax, outReq, sandbox.NumberContext())
+	if limitQuality && srcAmount != nil && srcAmount.Signum() > 0 {
+		q := Quality{Value: state.GetRateWithNumberContext(dstAmount, *srcAmount, sandbox.NumberContext())}
 		qualityLimit = &q
 	}
 

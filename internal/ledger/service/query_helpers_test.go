@@ -13,46 +13,6 @@ import (
 	"github.com/LeJamon/go-xrpl/keylet"
 )
 
-func TestNormalizeObjectType(t *testing.T) {
-	cases := map[string]string{
-		"account":             "AccountRoot",
-		"amendments":          "Amendments",
-		"amm":                 "AMM",
-		"bridge":              "Bridge",
-		"check":               "Check",
-		"credential":          "Credential",
-		"delegate":            "Delegate",
-		"deposit_preauth":     "DepositPreauth",
-		"did":                 "DID",
-		"directory":           "DirectoryNode",
-		"escrow":              "Escrow",
-		"fee":                 "FeeSettings",
-		"hashes":              "LedgerHashes",
-		"loan":                "Loan",
-		"loan_broker":         "LoanBroker",
-		"mptoken":             "MPToken",
-		"mpt_issuance":        "MPTokenIssuance",
-		"nft_offer":           "NFTokenOffer",
-		"nft_page":            "NFTokenPage",
-		"nunl":                "NegativeUNL",
-		"offer":               "Offer",
-		"oracle":              "Oracle",
-		"payment_channel":     "PayChannel",
-		"permissioned_domain": "PermissionedDomain",
-		"state":               "RippleState",
-		"signer_list":         "SignerList",
-		"ticket":              "Ticket",
-		"vault":               "Vault",
-		"":                    "", // passthrough default
-		"AlreadyPascal":       "AlreadyPascal",
-	}
-	for in, want := range cases {
-		if got := normalizeObjectType(in); got != want {
-			t.Errorf("normalizeObjectType(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 func TestGetLedgerEntryType(t *testing.T) {
 	codes := map[uint16]string{
 		55: "NFTokenOffer", 67: "Check", 73: "DID", 78: "NegativeUNL",

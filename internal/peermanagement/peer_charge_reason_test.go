@@ -37,6 +37,8 @@ func TestChargeForReasonProtocolTiers(t *testing.T) {
 		"transactions-batch-unnegotiated": resource.FeeMalformedRequest(),
 		"proposal-malformed-pubkey-type":  resource.FeeInvalidSignature(),
 		"proposal-invalid-signature":      resource.FeeInvalidSignature(),
+		"replay-delta-malformed":          resource.FeeMalformedData(),
+		"replay-delta-verify":             resource.FeeInvalidData(),
 		"validation-invalid-signature":    resource.FeeInvalidSignature(),
 		"vl-coll-heavy-too-many-blobs":    resource.FeeHeavyBurdenPeer(),
 	}
