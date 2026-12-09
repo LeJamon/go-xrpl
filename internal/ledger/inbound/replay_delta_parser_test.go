@@ -78,7 +78,7 @@ func parserTestResponse(t *testing.T, leaves [][]byte) *message.ReplayDeltaRespo
 func TestVerifyReplayDeltaResponseCanonicalizesTxAndPreservesLeaf(t *testing.T) {
 	canonical := inboundtest.AccountSetBytes(t, 1)
 	reordered := parserTestReorderedAccountSet(t, canonical, 1)
-	leaf := parserTestLeaf(t, reordered, 7, true)
+	leaf := parserTestLeaf(t, reordered, 7, false)
 	response := parserTestResponse(t, [][]byte{leaf})
 	response.LedgerHeader = append(response.LedgerHeader, 0xA5, 0x5A)
 
@@ -89,6 +89,16 @@ func TestVerifyReplayDeltaResponseCanonicalizesTxAndPreservesLeaf(t *testing.T) 
 	require.Equal(t, canonical, decoded[0].TxBytes)
 	require.Equal(t, leaf, decoded[0].LeafBlob)
 	require.Equal(t, uint32(7), decoded[0].Index)
+}
+
+// rippled 3.5.0 parses the metadata as a top-level STObject, which rejects an
+// end-of-object marker (LedgerReplayMsgHandler.cpp:319, STObject.cpp:229-235).
+func TestVerifyReplayDeltaResponseRejectsMetadataTerminator(t *testing.T) {
+	leaf := parserTestLeaf(t, inboundtest.AccountSetBytes(t, 1), 7, true)
+	response := parserTestResponse(t, [][]byte{leaf})
+
+	_, _, _, err := verifyReplayDeltaResponse(context.Background(), response)
+	require.ErrorIs(t, err, ErrReplayMalformed)
 }
 
 func TestVerifyReplayDeltaResponseKeepsDistinctIDsForDuplicateMetadataIndex(t *testing.T) {

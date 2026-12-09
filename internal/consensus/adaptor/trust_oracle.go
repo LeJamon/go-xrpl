@@ -17,7 +17,38 @@ import (
 )
 
 func (a *Adaptor) IsValidator() bool {
-	return a.identity != nil && !a.replayBlocked()
+	return a.identity != nil && a.validatorIdentityActive() && !a.replayBlocked()
+}
+
+func (a *Adaptor) validatorIdentityActive() bool {
+	if a == nil || a.identity == nil || a.identity.Manifest == nil || a.validatorManifests == nil {
+		return true
+	}
+	return a.validatorManifests.WithCurrent(
+		a.identity.MasterKey,
+		a.identity.SigningKey,
+		a.identity.Manifest.Sequence(),
+		func() {},
+	)
+}
+
+func (a *Adaptor) withValidatorIdentity(fn func() error) error {
+	if a.identity == nil {
+		return errNoValidatorKey
+	}
+	if a.identity.Manifest == nil || a.validatorManifests == nil {
+		return a.withValidatorDuty(fn)
+	}
+	var err error
+	if !a.validatorManifests.WithCurrent(
+		a.identity.MasterKey,
+		a.identity.SigningKey,
+		a.identity.Manifest.Sequence(),
+		func() { err = a.withValidatorDuty(fn) },
+	) {
+		return errValidatorManifestInactive
+	}
+	return err
 }
 
 func (a *Adaptor) GetValidatorKey() (consensus.NodeID, error) {
@@ -41,7 +72,7 @@ func (a *Adaptor) SignProposal(proposal *consensus.Proposal) error {
 	if a.identity == nil {
 		return errNoValidatorKey
 	}
-	return a.withValidatorDuty(func() error {
+	return a.withValidatorIdentity(func() error {
 		return a.identity.SignProposal(proposal)
 	})
 }
@@ -50,7 +81,7 @@ func (a *Adaptor) SignValidation(validation *consensus.Validation) error {
 	if a.identity == nil {
 		return errNoValidatorKey
 	}
-	return a.withValidatorDuty(func() error {
+	return a.withValidatorIdentity(func() error {
 		return a.identity.SignValidation(validation)
 	})
 }
@@ -89,6 +120,19 @@ func (a *Adaptor) RelayUntrustedValidations() bool {
 // then sheds untrusted validations before signature verification.
 func (a *Adaptor) DropUntrustedValidations() bool {
 	return a.relayValidations == RelayValidationsDropUntrusted
+}
+
+// RelayUntrustedProposals implements consensus.ProposalRelayPolicy. A true
+// result only permits verified gossip forwarding; the consensus engine still
+// excludes the proposal from local state because its signer is untrusted.
+func (a *Adaptor) RelayUntrustedProposals() bool {
+	return a.relayProposals == RelayProposalsAll
+}
+
+// DropUntrustedProposals reports the "drop_untrusted" stance; the router
+// sheds untrusted proposals before signature verification.
+func (a *Adaptor) DropUntrustedProposals() bool {
+	return a.relayProposals == RelayProposalsDropUntrusted
 }
 
 func (a *Adaptor) OnTrustChanged(fn func([]consensus.NodeID, int)) {
@@ -429,6 +473,19 @@ func (a *Adaptor) GetFeeVote(current consensus.Ledger) consensus.FeeVoteResult {
 	result.PostXRPFees = a.IsFeatureEnabledOnLedger(current, "XRPFees")
 
 	fees := wrapped.Unwrap().Fees()
+	if a.IsFeatureEnabledOnLedger(current, "SmartEscrow") {
+		schedule := fees.EffectiveSmartEscrowFees()
+		target := a.feeVote.SmartEscrow.WithDefaults()
+		if target.GasLimit <= drops.MaxGasLimit && target.GasLimit != schedule.GasLimit {
+			result.SmartEscrow.GasLimit = &target.GasLimit
+		}
+		if target.BytecodeSizeLimit <= drops.MaxBytecodeSizeLimit && target.BytecodeSizeLimit != schedule.BytecodeSizeLimit {
+			result.SmartEscrow.BytecodeSizeLimit = &target.BytecodeSizeLimit
+		}
+		if target.GasPrice > 0 && target.GasPrice != schedule.GasPrice {
+			result.SmartEscrow.GasPrice = &target.GasPrice
+		}
+	}
 	result.BaseFeeSet = drops.XRPAmount(result.BaseFee) != fees.Base
 	result.ReserveBaseSet = drops.XRPAmount(result.ReserveBase) != fees.Reserve
 	result.ReserveIncrementSet = drops.XRPAmount(result.ReserveIncrement) != fees.Increment

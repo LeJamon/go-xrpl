@@ -146,6 +146,12 @@ func (v *VaultClawback) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineCon
 		return ter.TefINTERNAL
 	}
 
+	if config.RequireRules().Enabled(amendment.FeatureFixCleanup3_5_0) {
+		if exists, _ := view.Exists(keylet.Account(holderID)); !exists {
+			return ter.TerNO_ACCOUNT
+		}
+	}
+
 	if config.RequireRules().Enabled(amendment.FeatureFixCleanup3_4_0) && tx.IsPseudoAccountID(view, holderID) {
 		return ter.TecPSEUDO_ACCOUNT
 	}
@@ -166,7 +172,12 @@ func (v *VaultClawback) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineCon
 		if accountID != vd.Owner {
 			return ter.TecNO_PERMISSION
 		}
-		if issuance.OutstandingAmount == 0 || vd.AssetsTotal != "" || vd.AssetsAvailable != "" {
+		fixedTotalN := mustVaultNumber(vd.AssetsTotal, config.RequireRules())
+		if vd.LEVersion == VaultVersionFixedPrecision {
+			fixedTotalN = fixedTotal(mustVaultNumber(vd.AssetsAvailable, config.RequireRules()), mustVaultNumber(vd.AssetsDeployed, config.RequireRules()))
+		}
+		if issuance.OutstandingAmount == 0 || !fixedTotalN.IsZero() || vd.AssetsAvailable != "" ||
+			(vd.LEVersion == VaultVersionFixedPrecision && !mustVaultNumber(vd.AssetsDeployed, config.RequireRules()).IsZero()) {
 			return ter.TecNO_PERMISSION
 		}
 		if v.Amount != nil && v.Amount.Signum() != 0 {
@@ -266,17 +277,21 @@ func (v *VaultClawback) Apply(ctx *tx.ApplyContext) ter.Result {
 	if result != ter.TesSUCCESS {
 		return result
 	}
-	vd.AssetsTotal = numberToString(assetsTotalN.Sub(assetsRecoveredN))
-	vd.AssetsAvailable = numberToString(availN.Sub(assetsRecoveredN))
-	if err := associateVaultAsset(vd, rules); err != nil {
-		return ter.TefINTERNAL
-	}
-	newVault, serr := serializeVaultForRules(vd, rules)
-	if serr != nil {
-		return ter.TefINTERNAL
-	}
-	if uerr := ctx.View.Update(vaultKey, newVault); uerr != nil {
-		return ter.TefINTERNAL
+	if vd.LEVersion != VaultVersionFixedPrecision {
+		vd.AssetsTotal = numberToString(assetsTotalN.Sub(assetsRecoveredN))
+		vd.AssetsAvailable = numberToString(availN.Sub(assetsRecoveredN))
+		if err := associateVaultAsset(vd, rules); err != nil {
+			return ter.TefINTERNAL
+		}
+		newVault, serr := serializeVaultForRules(vd, rules)
+		if serr != nil {
+			return ter.TefINTERNAL
+		}
+		if uerr := ctx.View.Update(vaultKey, newVault); uerr != nil {
+			return ter.TefINTERNAL
+		}
+	} else if result = UpdateVaultFixedBalances(ctx, vaultKey, assetsRecoveredN.Negate(), zeroNumberForRules(rules), zeroNumberForRules(rules), zeroNumberForRules(rules)); result != ter.TesSUCCESS {
+		return result
 	}
 
 	// Sending shares from the vault pseudo-account back to the same account is
@@ -323,6 +338,9 @@ func (v *VaultClawback) clawbackAmounts(
 	numberScale := vaultNumberScale(rules)
 	assetsTotalN, _ = vaultNumberForRules(vd.AssetsTotal, rules)
 	availN, _ = vaultNumberForRules(vd.AssetsAvailable, rules)
+	if vd.LEVersion == VaultVersionFixedPrecision {
+		assetsTotalN = fixedTotal(availN, mustVaultNumber(vd.AssetsDeployed, rules))
+	}
 	asset := vaultAssetOf(vd)
 	integral := asset.IsNative() || asset.IsMPT()
 	assetsRecoveredN = state.NewXRPLNumberScaled(0, 0, numberScale, state.RoundToNearest)
@@ -341,7 +359,13 @@ func (v *VaultClawback) clawbackAmounts(
 	}
 	if fix340 {
 		defer recoverVaultNumberOverflow(&result)
-		if debitIsNonZeroDust(assetsTotalN, assetsRecoveredN, asset) {
+		// A fixed-precision vault debits AssetsAvailable; other vaults debit
+		// AssetsTotal (VaultHelpers.cpp debitIsNonZeroDust).
+		dustBase := assetsTotalN
+		if vd.LEVersion == VaultVersionFixedPrecision {
+			dustBase = availN
+		}
+		if debitIsNonZeroDust(dustBase, assetsRecoveredN, asset) {
 			return assetsTotalN, availN, assetsRecoveredN, sharesDestroyed, ter.TecPRECISION_LOSS
 		}
 	}
@@ -408,7 +432,30 @@ func (v *VaultClawback) assetClawbackAmounts(
 			return assetsRecoveredN, sharesDestroyed, ter.TecINTERNAL
 		}
 	}
+	// On a coarsened fixed-precision vault, an AssetsDeployed below half a unit
+	// of the AssetsAvailable grid rounds away: the conversion equals
+	// AssetsAvailable, the clamp above never runs, and every share would be
+	// burned while loan assets are still deployed.
+	// Reference: rippled VaultClawback.cpp assetsToClawback (368-375).
+	if vd.LEVersion == VaultVersionFixedPrecision &&
+		sharesDestroyed == issuance.OutstandingAmount &&
+		!mustVaultNumber(vd.AssetsDeployed, rules).IsZero() {
+		return assetsRecoveredN, sharesDestroyed, ter.TecHAS_OBLIGATIONS
+	}
 	if fix340 && assetsRecoveredN.Signum() > 0 {
+		if vd.LEVersion == VaultVersionFixedPrecision {
+			vinfo := &VaultLending{
+				VaultInfo: VaultInfo{Asset: vaultAssetOf(vd)}, LEVersion: vd.LEVersion,
+				AssetsTotal: vd.AssetsTotal, AssetsAvailable: vd.AssetsAvailable,
+				AssetsDeployed: vd.AssetsDeployed, YieldUnrealized: vd.YieldUnrealized,
+				Scale: vd.Scale,
+			}
+			assetsRecoveredN = DebitToPosteriorVaultScale(vinfo, assetsRecoveredN, rules)
+			if assetsRecoveredN.IsZero() {
+				return assetsRecoveredN, sharesDestroyed, ter.TecPRECISION_LOSS
+			}
+			return assetsRecoveredN, sharesDestroyed, ter.TesSUCCESS
+		}
 		assetsRecoveredN, result = clampToAssetsTotalScale(assetsTotalN, assetsRecoveredN.Negate(), integral)
 		return assetsRecoveredN, sharesDestroyed, result
 	}

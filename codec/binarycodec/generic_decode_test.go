@@ -7,14 +7,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestDecodeBytesGenericAcceptsTopLevelObjectEndMarker(t *testing.T) {
+// rippled 3.5.0 rejects an end-of-object marker in any top-level STObject,
+// generic objects included (STObject.cpp:229-235).
+func TestDecodeBytesGenericRejectsTopLevelObjectEndMarker(t *testing.T) {
 	wire, err := EncodeBytes(map[string]any{"Sequence": uint32(1)})
 	require.NoError(t, err)
 	wire = append(wire, binarytypes.ObjectEndMarker)
 
-	decoded, err := DecodeBytesGeneric(wire)
-	require.NoError(t, err)
-	require.Equal(t, uint32(1), decoded["Sequence"])
+	_, err = DecodeBytesGeneric(wire)
+	require.Error(t, err)
 
 	_, err = DecodeBytes(wire)
 	require.Error(t, err)

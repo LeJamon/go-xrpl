@@ -455,7 +455,6 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 	}
 
 	fixV1_3 := ctx.Rules().Enabled(amendment.FeatureFixAMMv1_3)
-	fixV1_1 := ctx.Rules().Enabled(amendment.FeatureFixAMMv1_1)
 
 	// In rippled, ammHolds() reorders pool balances to match Amount/Amount2 issues,
 	// so amountBalance always corresponds to sfAmount. In our code, assetBalance1/2
@@ -821,7 +820,7 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 				depositAmt = depositAmount1
 			}
 			adjAmt, _, adjTokens := adjustAmountsByLPTokens(math,
-				depositAssetBalance, depositAmt, nil, lptBalance, lpTokensToIssue, tfee, true, fixV1_3, fixV1_1)
+				depositAssetBalance, depositAmt, nil, lptBalance, lpTokensToIssue, tfee, true, fixV1_3)
 			lpTokensToIssue = adjTokens
 			if singleDepositIsAsset2 {
 				depositAmount2 = adjAmt
@@ -833,7 +832,7 @@ func (a *AMMDeposit) Apply(ctx *tx.ApplyContext) (result ter.Result) {
 			// so the adjustment scales both assets proportionally.
 			var amount2Adj *tx.Amount
 			depositAmount1, amount2Adj, lpTokensToIssue = adjustAmountsByLPTokens(math,
-				assetBalance1, depositAmount1, &depositAmount2, lptBalance, lpTokensToIssue, tfee, true, fixV1_3, fixV1_1)
+				assetBalance1, depositAmount1, &depositAmount2, lptBalance, lpTokensToIssue, tfee, true, fixV1_3)
 			depositAmount2 = *amount2Adj
 		}
 	}

@@ -504,6 +504,15 @@ func TestTxQReadCallbacksCanReenterApply(t *testing.T) {
 	}
 }
 
+func TestTxQApplyException(t *testing.T) {
+	q := mustNew(makeAdmissionConfig())
+	ctx := &stubApplyCtx{readFn: func() { panic("ledger unavailable") }}
+	result := q.Apply(ctx, &seqTx{seq: 1, fee: "10"}, [32]byte{8}, [20]byte{8})
+	if result.Result != ter.TefEXCEPTION || result.Applied || q.Size() != 0 {
+		t.Fatalf("unexpected result or queue size: %+v, %d", result, q.Size())
+	}
+}
+
 func TestTxQWithStateUnlockedRelocksAfterPanic(t *testing.T) {
 	q := mustNew(DefaultConfig())
 	q.stateMu.Lock()

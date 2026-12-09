@@ -49,12 +49,10 @@ func (m *TransactionEntryMethod) Handle(ctx *types.RpcContext, params json.RawMe
 		return nil, rpcerrors.RpcErrorNotYetImplemented().WithExtra(lookupExtra)
 	}
 
-	txHashString, rpcErr := jsonCppStringValue(txHashRaw)
-	if rpcErr != nil {
-		return nil, rpcErr
-	}
+	// A non-string tx_hash is malformed, as the rpc-spec TxHashConverter reads it.
+	txHashString, isString := strictJsonCppString(txHashRaw)
 	txHash, ok := parseUint256Hex(txHashString)
-	if !ok {
+	if !isString || !ok {
 		return nil, rpcerrors.RpcErrorMalformedRequestBare().WithExtra(lookupExtra)
 	}
 

@@ -23,12 +23,13 @@ func makeStubLedger(t *testing.T, seq uint32, hash, parentHash [32]byte) *ledger
 	txRoot, err := txMap.Hash()
 	require.NoError(t, err)
 	hdr := header.LedgerHeader{
-		LedgerIndex: seq,
-		Hash:        hash,
-		ParentHash:  parentHash,
-		AccountHash: stateRoot,
-		TxHash:      txRoot,
-		Validated:   true,
+		CloseTimeResolution: 30,
+		LedgerIndex:         seq,
+		Hash:                hash,
+		ParentHash:          parentHash,
+		AccountHash:         stateRoot,
+		TxHash:              txRoot,
+		Validated:           true,
 	}
 	l, err := ledger.NewFromHeader(hdr, stateMap, txMap, drops.Fees{})
 	if err != nil {

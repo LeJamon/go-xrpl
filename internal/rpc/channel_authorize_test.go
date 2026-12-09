@@ -577,6 +577,37 @@ func TestChannelAuthorize_BadSeed(t *testing.T) {
 	assert.Equal(t, "badSeed", err.ErrorString)
 }
 
+// Based on rippled PayChan_test.cpp testRPC (XRPLF/rippled#7582): a non-string
+// channel_id is invalidParams once the key pair is derived, and a non-string
+// amount is channelAmtMalformed.
+func TestChannelAuthorizeFieldTypes(t *testing.T) {
+	tests := []struct {
+		name    string
+		params  string
+		code    int
+		message string
+	}{
+		{"numeric channel_id", `{"amount":"2000","channel_id":2000,"key_type":"secp256k1","passphrase":"passphrase_can_be_anything"}`, rpcerrors.RpcINVALID_PARAMS, "Invalid parameters."},
+		{"missing secret before channel_id type", `{"amount":"2000","channel_id":2000}`, rpcerrors.RpcINVALID_PARAMS, "Missing field 'secret'."},
+		{"numeric amount", `{"amount":2000,"channel_id":"` + strings.Repeat("A", 64) + `","key_type":"secp256k1","passphrase":"passphrase_can_be_anything"}`, rpcerrors.RpcCHANNEL_AMT_MALFORMED, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, rpcErr := (&handlers.ChannelAuthorizeMethod{}).Handle(channelAuthorizeTestContext(types.ApiVersion1), json.RawMessage(tc.params))
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, tc.code, rpcErr.Code)
+			if tc.message != "" {
+				assert.Equal(t, tc.message, rpcErr.Message)
+			}
+		})
+	}
+
+	result, rpcErr := (&handlers.ChannelAuthorizeMethod{}).Handle(channelAuthorizeTestContext(types.ApiVersion1),
+		json.RawMessage(`{"amount":"2000","channel_id":"0","key_type":"secp256k1","passphrase":"passphrase_can_be_anything"}`))
+	require.Nil(t, rpcErr, "channel_id \"0\" parses as the zero hash")
+	assert.Contains(t, result, "signature")
+}
+
 func TestChannelAuthorize_ParamTypes(t *testing.T) {
 	const secret = `"secret":"` + channelRegressionSecret + `"`
 	channelID := channelJSONString(t, channelRegressionID)
@@ -604,12 +635,12 @@ func TestChannelAuthorize_ParamTypes(t *testing.T) {
 		{name: "comma amount", params: request(channelID, `"1,000"`), code: rpcerrors.RpcCHANNEL_AMT_MALFORMED, message: "Payment channel amount is malformed."},
 		{name: "leading amount whitespace", params: request(channelID, `" 1000"`), code: rpcerrors.RpcCHANNEL_AMT_MALFORMED, message: "Payment channel amount is malformed."},
 		{name: "two plus signs", params: request(channelID, `"++1000"`), code: rpcerrors.RpcCHANNEL_AMT_MALFORMED, message: "Payment channel amount is malformed."},
-		{name: "numeric channel id", params: request(`5`, `"1000"`), code: rpcerrors.RpcCHANNEL_MALFORMED, message: "Payment channel is malformed."},
-		{name: "null channel id", params: request(`null`, `"1000"`), code: rpcerrors.RpcCHANNEL_MALFORMED, message: "Payment channel is malformed."},
-		{name: "boolean channel id", params: request(`true`, `"1000"`), code: rpcerrors.RpcCHANNEL_MALFORMED, message: "Payment channel is malformed."},
-		{name: "double channel id", params: request(`0.0`, `"1000"`), code: rpcerrors.RpcCHANNEL_MALFORMED, message: "Payment channel is malformed."},
-		{name: "object channel id", params: request(`{}`, `"1000"`), code: rpcerrors.RpcINTERNAL, message: "Internal error."},
-		{name: "array channel id", params: request(`[]`, `"1000"`), code: rpcerrors.RpcINTERNAL, message: "Internal error."},
+		{name: "numeric channel id", params: request(`5`, `"1000"`), code: rpcerrors.RpcINVALID_PARAMS, message: "Invalid parameters."},
+		{name: "null channel id", params: request(`null`, `"1000"`), code: rpcerrors.RpcINVALID_PARAMS, message: "Invalid parameters."},
+		{name: "boolean channel id", params: request(`true`, `"1000"`), code: rpcerrors.RpcINVALID_PARAMS, message: "Invalid parameters."},
+		{name: "double channel id", params: request(`0.0`, `"1000"`), code: rpcerrors.RpcINVALID_PARAMS, message: "Invalid parameters."},
+		{name: "object channel id", params: request(`{}`, `"1000"`), code: rpcerrors.RpcINVALID_PARAMS, message: "Invalid parameters."},
+		{name: "array channel id", params: request(`[]`, `"1000"`), code: rpcerrors.RpcINVALID_PARAMS, message: "Invalid parameters."},
 		{name: "key checked before channel id", params: json.RawMessage(`{"channel_id":{},"amount":{},"secret":5}`), code: rpcerrors.RpcINVALID_PARAMS, message: "Invalid field 'secret', not string."},
 		{name: "seed without key type", params: json.RawMessage(`{"channel_id":"` + channelRegressionID + `","amount":"1000","seed":"` + channelRegressionSecret + `"}`), code: rpcerrors.RpcINVALID_PARAMS, message: "Missing field 'secret'."},
 	}
@@ -666,8 +697,6 @@ func TestChannelAuthorize_ZeroChannelIDAliases(t *testing.T) {
 	for _, apiVersion := range []int{types.ApiVersion1, types.ApiVersion2} {
 		want := sign(apiVersion, `"`+strings.Repeat("0", 64)+`"`)
 		assert.Equal(t, want, sign(apiVersion, `"0"`))
-		assert.Equal(t, want, sign(apiVersion, `0`))
-		assert.Equal(t, want, sign(apiVersion, `-0`))
 	}
 }
 

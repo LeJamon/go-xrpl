@@ -38,6 +38,7 @@ func TestEveryLedgerEntryTypeHasKeylet(t *testing.T) {
 		"SignerList":                      SignerList(account),
 		"Sponsorship":                     Sponsorship(account, account),
 		"Ticket":                          Ticket(account, 1),
+		"TransactionProposal":             TransactionProposal(account, 1),
 		"Vault":                           VaultByID(key),
 		"XChainOwnedClaimID":              XChainClaimID(XChainBridge{}, 1),
 		"XChainOwnedCreateAccountClaimID": XChainCreateAccountClaimID(XChainBridge{}, 1),

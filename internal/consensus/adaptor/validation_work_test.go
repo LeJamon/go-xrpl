@@ -560,7 +560,9 @@ func TestRouterValidationResultChargesOnlyInvalidSignature(t *testing.T) {
 		disposition: consensus.ValidationDisposition{Relay: true},
 	}
 	router := newTestRouter(engine, adaptor, nil)
-	validation := &consensus.Validation{LedgerID: consensus.LedgerID{1}}
+	hash := [32]byte{0xD1}
+	router.messageSeen.observeValidation(hash)
+	validation := &consensus.Validation{LedgerID: consensus.LedgerID{1}, SuppressionHash: hash}
 
 	router.handleValidationWorkResult(validationWorkResult{
 		validation: validation,
@@ -571,6 +573,9 @@ func TestRouterValidationResultChargesOnlyInvalidSignature(t *testing.T) {
 	require.Zero(t, engine.processedCount())
 	require.Equal(t, []string{"validation-invalid-signature"}, sender.bad)
 	require.Empty(t, sender.relayed)
+	entry := router.messageSeen.entries[hash]
+	require.NotNil(t, entry)
+	require.True(t, entry.bad, "invalid signatures must poison the bounded validation suppression entry")
 }
 
 func TestRouterValidationResultUsesDispositionForAcquireAndRelay(t *testing.T) {

@@ -28,7 +28,7 @@ func escrowStateBytes(e *EscrowCreate, ownerID, destID [20]byte, transferRate, o
 	return state.SerializeEscrow(ownerID, destID, e.Amount, uint32(transferRate),
 		ownerNode, destNode, hasDestNode, issuerNode, hasIssuerNode,
 		e.FinishAfter, e.CancelAfter, condition,
-		e.GetCommon().SourceTag, e.DestinationTag, seqPtr)
+		e.GetCommon().SourceTag, e.DestinationTag, seqPtr, e.Bytecode, e.Data)
 }
 
 func TestEscrowSerializeGolden(t *testing.T) {

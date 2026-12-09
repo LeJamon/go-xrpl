@@ -41,18 +41,14 @@ type MPTokenIssuanceCreate struct {
 	// ImmutableFlags permanently prevents later changes to selected capabilities
 	// and fields. Requires featureDynamicMPT.
 	ImmutableFlags *uint32 `json:"ImmutableFlags,omitempty" xrpl:"ImmutableFlags,omitempty"`
-
-	// hasDomainID tracks whether the DomainID field was present in the parsed JSON.
-	hasDomainID bool
 }
 
 // UnmarshalJSON parses MaximumAmount (an sMD_BaseTen UInt64, emitted by the
-// codec as a decimal string) and tracks DomainID field presence.
+// codec as a decimal string).
 func (m *MPTokenIssuanceCreate) UnmarshalJSON(data []byte) error {
 	type Alias MPTokenIssuanceCreate
 	aux := &struct {
 		MaximumAmount *json.RawMessage `json:"MaximumAmount,omitempty"`
-		DomainID      *string          `json:"DomainID,omitempty"`
 		*Alias
 	}{
 		Alias: (*Alias)(m),
@@ -66,10 +62,6 @@ func (m *MPTokenIssuanceCreate) UnmarshalJSON(data []byte) error {
 			return fmt.Errorf("invalid MaximumAmount: %w", err)
 		}
 		m.MaximumAmount = &val
-	}
-	if aux.DomainID != nil {
-		m.DomainID = aux.DomainID
-		m.hasDomainID = true
 	}
 	return nil
 }
@@ -141,7 +133,7 @@ func (m *MPTokenIssuanceCreate) Validate() error {
 	}
 
 	// Validate DomainID
-	if m.hasDomainID && m.DomainID != nil {
+	if m.DomainID != nil {
 		if _, err := tx.ParseHash256NonZero(*m.DomainID); err != nil {
 			return err
 		}
@@ -183,7 +175,7 @@ func (m *MPTokenIssuanceCreate) RequiredAmendments() [][32]byte {
 	amendments := [][32]byte{amendment.FeatureMPTokensV1}
 	// DomainID requires both PermissionedDomains and SingleAssetVault
 	// Reference: rippled MPTokenIssuanceCreate.cpp:34-37
-	if m.hasDomainID {
+	if m.DomainID != nil {
 		amendments = append(amendments, amendment.FeaturePermissionedDomains, amendment.FeatureSingleAssetVault)
 	}
 	// ImmutableFlags requires DynamicMPT. rippled rejects the field with
@@ -241,7 +233,7 @@ func (m *MPTokenIssuanceCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 	if m.MPTokenMetadata != nil && *m.MPTokenMetadata != "" {
 		issuanceData.MPTokenMetadata = *m.MPTokenMetadata
 	}
-	if m.hasDomainID && m.DomainID != nil {
+	if m.DomainID != nil {
 		issuanceData.DomainID = m.DomainID
 	}
 	if m.ImmutableFlags != nil {

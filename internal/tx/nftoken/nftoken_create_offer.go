@@ -279,7 +279,7 @@ func tokenOfferCreatePreclaim(
 		if amount.IsMPT() {
 			return ter.TefEXCEPTION
 		}
-		return checkNFTTrustlineAuthorized(view, accountID, amount.Currency, amountIssuerID)
+		return checkNFTTrustlineAuthorized(view, accountID, amount.Currency, amountIssuerID, config)
 	}
 
 	return ter.TesSUCCESS

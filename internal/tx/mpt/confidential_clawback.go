@@ -167,6 +167,9 @@ func (c *ConfidentialMPTClawback) Apply(ctx *tx.ApplyContext) ter.Result {
 		}
 		holder.AuditorEncryptedBalance = auditorZero
 	}
+	if rotationEnabled(ctx.Config.Rules) {
+		setMirrorsCurrent(issuance, holder)
+	}
 	if c.MPTAmount > issuance.ConfidentialOutstandingAmount || c.MPTAmount > issuance.OutstandingAmount {
 		return ter.TecINTERNAL
 	}

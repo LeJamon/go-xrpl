@@ -13,9 +13,9 @@ maintaining behavioral parity with the XRPL protocol.
 ### Implementation Philosophy
 
 - **Rippled is the source of behavioural truth.** There is no formal XRPL
-  specification, so the C++ rippled implementation (kept locally at
-  `../rippled-worktrees/v3.4.1-oracle`, read-only, commit
-  `d147fccf54a500fce586522f28d6044c37fd8d29`) from private `XRPLF/xrpld-private`
+  specification, so the C++ rippled implementation (kept locally, read-only, at
+  the `ORACLE_CHECKOUT` and `ORACLE_COMMIT` pinned in
+  `internal/testutil/rippled/pin.env`) from private `XRPLF/xrpld-private`
   is the de facto spec for *protocol behaviour* — validation logic, error/TER
   codes, and ledger effects. Check it
   before changing protocol behaviour.
@@ -58,7 +58,7 @@ just test-core          # remaining node packages and tools
 just test-libs          # libraries and oracle-backed test utilities
 just test-pkg ./internal/tx/offer/...                  # one package
 just test-pkg './internal/tx/payment/... -run TestX'   # one test (quote args)
-just test-docker        # checksum-pinned private rippled 3.4.1 peer/manifest interop
+just test-docker        # checksum-pinned private rippled peer/manifest interop
 
 just vet
 just lint            # the strict config CI gates on (auto-installs the pinned version)
@@ -66,8 +66,8 @@ just lint-advisory   # broader advisory checks used in release evidence
 just fmt
 just tidy
 
-just conformance --corpus internal/testing/conformance/testdata/rippled-3.4.1-v4
-just conformance --corpus internal/testing/conformance/testdata/rippled-3.4.1-v4 --failing
+just conformance        # the pinned ORACLE_CORPUS
+just conformance --failing
 
 just run             # plain `go run ./cmd/goxrpl`
 just dev             # hot reload (needs `air`)
@@ -79,7 +79,7 @@ just dev             # hot reload (needs `air`)
 go build -o ./tmp/goxrpl ./cmd/goxrpl     # build
 go test ./...                              # all tests
 go test ./internal/tx/offer/...            # one package
-./scripts/conformance-summary.sh --corpus internal/testing/conformance/testdata/rippled-3.4.1-v4
+./scripts/conformance-summary.sh          # conformance against the pinned corpus
 ```
 
 The server listens on the ports named in the configuration's `[server].ports`.
@@ -147,8 +147,8 @@ registers from `init()`.
 
 ## Rippled reference locations
 
-Use the pinned local `rippled-worktrees/v3.4.1-oracle` tree (do not fetch from
-the web):
+Use the pinned local `ORACLE_CHECKOUT` tree from
+`internal/testutil/rippled/pin.env` (do not fetch from the web):
 
 - Transaction implementations: `src/libxrpl/tx/transactors/`
 - Transaction headers: `include/xrpl/tx/transactors/`

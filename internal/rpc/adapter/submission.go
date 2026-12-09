@@ -45,7 +45,7 @@ func internalSubmitResult() *types.SubmitResult {
 	return errorSubmitResult(ter.TefINTERNAL)
 }
 
-func adaptSubmitResult(result *ledgerService.SubmitResult, broadcast, failHard bool) *types.SubmitResult {
+func adaptSubmitResult(result *ledgerService.SubmitResult, broadcast bool) *types.SubmitResult {
 	if result == nil {
 		return nil
 	}
@@ -56,7 +56,7 @@ func adaptSubmitResult(result *ledgerService.SubmitResult, broadcast, failHard b
 		Applied:                result.Applied,
 		Broadcast:              broadcast,
 		Queued:                 result.Result == ter.TerQUEUED,
-		Kept:                   (!failHard || result.Result == ter.TesSUCCESS) && result.Result != ter.TefALREADY,
+		Kept:                   result.Kept,
 		Fee:                    result.Fee,
 		CurrentLedger:          result.CurrentLedger,
 		CurrentLedgerCloseTime: result.CurrentLedgerCloseTime,
@@ -137,5 +137,5 @@ func (a *LedgerServiceAdapter) submitTransaction(txJSON []byte, txBlobHex string
 		broadcast = true
 	}
 
-	return adaptSubmitResult(result, broadcast, failHard), nil
+	return adaptSubmitResult(result, broadcast), nil
 }

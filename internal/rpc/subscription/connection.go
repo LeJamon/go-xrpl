@@ -26,6 +26,8 @@ type Connection struct {
 	sendMu           sync.Mutex
 	terminal         bool
 	canceled         bool
+	closeAfterDrain  bool
+	closeDrainSignal chan struct{}
 }
 
 type ConnectionStats struct {
@@ -50,7 +52,14 @@ func NewConnectionWithContext(parent context.Context, id string, sendChannel cha
 		parent = context.Background()
 	}
 	ctx, cancel := context.WithCancel(parent) //nolint:gosec // stored on Connection and invoked by Cancel
-	return &Connection{id: id, sendChannel: sendChannel, ctx: ctx, cancel: cancel, dropLimit: MaxConsecutiveDrops}
+	return &Connection{
+		id:               id,
+		sendChannel:      sendChannel,
+		ctx:              ctx,
+		cancel:           cancel,
+		dropLimit:        MaxConsecutiveDrops,
+		closeDrainSignal: make(chan struct{}),
+	}
 }
 
 func (c *Connection) ID() string {
@@ -91,6 +100,43 @@ func (c *Connection) Outbound() <-chan []byte {
 		return nil
 	}
 	return c.sendChannel
+}
+
+func (c *Connection) RequestCloseAfterDrain() {
+	if c == nil {
+		return
+	}
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	if c.closeAfterDrain {
+		return
+	}
+	c.closeAfterDrain = true
+	if c.closeDrainSignal == nil {
+		c.closeDrainSignal = make(chan struct{})
+	}
+	close(c.closeDrainSignal)
+}
+
+func (c *Connection) CloseAfterDrainSignal() <-chan struct{} {
+	if c == nil {
+		return nil
+	}
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	if c.closeDrainSignal == nil {
+		c.closeDrainSignal = make(chan struct{})
+	}
+	return c.closeDrainSignal
+}
+
+func (c *Connection) CloseAfterDrainRequested() bool {
+	if c == nil {
+		return false
+	}
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	return c.closeAfterDrain
 }
 
 func (c *Connection) SetDisconnect(callback func()) {
@@ -147,7 +193,11 @@ func (c *Connection) trySend(data []byte) sendOutcome {
 		return sendOutcome{}
 	}
 	c.sendMu.Lock()
-	if c.terminal || c.ctx.Err() != nil {
+	if c.terminal || c.closeAfterDrain {
+		c.sendMu.Unlock()
+		return sendOutcome{}
+	}
+	if c.ctx.Err() != nil {
 		c.terminal = true
 		c.sendMu.Unlock()
 		return sendOutcome{}

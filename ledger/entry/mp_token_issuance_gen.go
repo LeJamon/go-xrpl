@@ -33,15 +33,18 @@ type MPTokenIssuance struct {
 	OutstandingAmount             string // UInt64 (decimal string, sMD_BaseTen)
 	LockedAmount                  string // UInt64 (decimal string, sMD_BaseTen)
 	MPTokenMetadata               string // Blob (uppercase hex)
+	PreviousTxnID                 string // Hash256 (uppercase hex)
+	PreviousTxnLgrSeq             uint32
 	DomainID                      string // Hash256 (uppercase hex)
 	ImmutableFlags                uint32
 	ReferenceHolding              string // Hash256 (uppercase hex)
 	IssuerEncryptionKey           string // Blob (uppercase hex)
 	AuditorEncryptionKey          string // Blob (uppercase hex)
+	IssuerKeyEpoch                uint32
+	AuditorKeyEpoch               uint32
+	InitialIssuerEncryptionKey    string // Blob (uppercase hex)
 	ConfidentialOutstandingAmount string // UInt64 (decimal string, sMD_BaseTen)
 	Flags                         uint32
-	PreviousTxnID                 string // Hash256 (uppercase hex)
-	PreviousTxnLgrSeq             uint32
 	LedgerIndex                   string // Hash256 (uppercase hex)
 	Sponsor                       string // AccountID (base58)
 }
@@ -61,15 +64,18 @@ const (
 	mptokenissuanceBitOutstandingAmount
 	mptokenissuanceBitLockedAmount
 	mptokenissuanceBitMPTokenMetadata
+	mptokenissuanceBitPreviousTxnID
+	mptokenissuanceBitPreviousTxnLgrSeq
 	mptokenissuanceBitDomainID
 	mptokenissuanceBitImmutableFlags
 	mptokenissuanceBitReferenceHolding
 	mptokenissuanceBitIssuerEncryptionKey
 	mptokenissuanceBitAuditorEncryptionKey
+	mptokenissuanceBitIssuerKeyEpoch
+	mptokenissuanceBitAuditorKeyEpoch
+	mptokenissuanceBitInitialIssuerEncryptionKey
 	mptokenissuanceBitConfidentialOutstandingAmount
 	mptokenissuanceBitFlags
-	mptokenissuanceBitPreviousTxnID
-	mptokenissuanceBitPreviousTxnLgrSeq
 	mptokenissuanceBitLedgerIndex
 	mptokenissuanceBitSponsor
 )
@@ -145,6 +151,20 @@ func (m *MPTokenIssuance) SetMPTokenMetadata(value string) {
 	m.present |= mptokenissuanceBitMPTokenMetadata
 }
 
+// SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
+func (m *MPTokenIssuance) SetPreviousTxnID(value string) {
+	m.PreviousTxnID = value
+	m.dirty = true
+	m.present |= mptokenissuanceBitPreviousTxnID
+}
+
+// SetPreviousTxnLgrSeq assigns PreviousTxnLgrSeq and updates its serialized presence.
+func (m *MPTokenIssuance) SetPreviousTxnLgrSeq(value uint32) {
+	m.PreviousTxnLgrSeq = value
+	m.dirty = true
+	m.present |= mptokenissuanceBitPreviousTxnLgrSeq
+}
+
 // SetDomainID assigns DomainID and updates its serialized presence.
 func (m *MPTokenIssuance) SetDomainID(value string) {
 	m.DomainID = value
@@ -184,6 +204,27 @@ func (m *MPTokenIssuance) SetAuditorEncryptionKey(value string) {
 	m.present |= mptokenissuanceBitAuditorEncryptionKey
 }
 
+// SetIssuerKeyEpoch assigns IssuerKeyEpoch and updates its serialized presence.
+func (m *MPTokenIssuance) SetIssuerKeyEpoch(value uint32) {
+	m.IssuerKeyEpoch = value
+	m.dirty = true
+	m.present |= mptokenissuanceBitIssuerKeyEpoch
+}
+
+// SetAuditorKeyEpoch assigns AuditorKeyEpoch and updates its serialized presence.
+func (m *MPTokenIssuance) SetAuditorKeyEpoch(value uint32) {
+	m.AuditorKeyEpoch = value
+	m.dirty = true
+	m.present |= mptokenissuanceBitAuditorKeyEpoch
+}
+
+// SetInitialIssuerEncryptionKey assigns InitialIssuerEncryptionKey and updates its serialized presence.
+func (m *MPTokenIssuance) SetInitialIssuerEncryptionKey(value string) {
+	m.InitialIssuerEncryptionKey = value
+	m.dirty = true
+	m.present |= mptokenissuanceBitInitialIssuerEncryptionKey
+}
+
 // SetConfidentialOutstandingAmount assigns ConfidentialOutstandingAmount and updates its serialized presence.
 func (m *MPTokenIssuance) SetConfidentialOutstandingAmount(value string) {
 	m.ConfidentialOutstandingAmount = value
@@ -200,20 +241,6 @@ func (m *MPTokenIssuance) SetFlags(value uint32) {
 	m.Flags = value
 	m.dirty = true
 	m.present |= mptokenissuanceBitFlags
-}
-
-// SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
-func (m *MPTokenIssuance) SetPreviousTxnID(value string) {
-	m.PreviousTxnID = value
-	m.dirty = true
-	m.present |= mptokenissuanceBitPreviousTxnID
-}
-
-// SetPreviousTxnLgrSeq assigns PreviousTxnLgrSeq and updates its serialized presence.
-func (m *MPTokenIssuance) SetPreviousTxnLgrSeq(value uint32) {
-	m.PreviousTxnLgrSeq = value
-	m.dirty = true
-	m.present |= mptokenissuanceBitPreviousTxnLgrSeq
 }
 
 // SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
@@ -448,6 +475,45 @@ func (m *MPTokenIssuance) SetMPTokenMetadataValue(value []byte) {
 	m.SetMPTokenMetadata(blobValueToString(value))
 }
 
+// HasPreviousTxnID reports whether PreviousTxnID is present.
+func (m *MPTokenIssuance) HasPreviousTxnID() bool {
+	return m != nil && m.present&mptokenissuanceBitPreviousTxnID != 0
+}
+
+// GetPreviousTxnID returns the typed 256-bit hash.
+func (m *MPTokenIssuance) GetPreviousTxnID() ([32]byte, error) {
+	var result [32]byte
+	if m == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(m.PreviousTxnID, "MPTokenIssuance.PreviousTxnID", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetPreviousTxnIDValue assigns a typed 256-bit hash.
+func (m *MPTokenIssuance) SetPreviousTxnIDValue(value [32]byte) {
+	m.SetPreviousTxnID(hashValueToString(value[:]))
+}
+
+// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
+func (m *MPTokenIssuance) HasPreviousTxnLgrSeq() bool {
+	return m != nil && m.present&mptokenissuanceBitPreviousTxnLgrSeq != 0
+}
+
+// GetPreviousTxnLgrSeq returns the typed UInt32 value.
+func (m *MPTokenIssuance) GetPreviousTxnLgrSeq() (uint32, error) {
+	if m == nil {
+		return 0, nil
+	}
+	return m.PreviousTxnLgrSeq, nil
+}
+
+// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
+func (m *MPTokenIssuance) SetPreviousTxnLgrSeqValue(value uint32) {
+	m.SetPreviousTxnLgrSeq(value)
+}
+
 // HasDomainID reports whether DomainID is present.
 func (m *MPTokenIssuance) HasDomainID() bool {
 	return m != nil && m.present&mptokenissuanceBitDomainID != 0
@@ -594,6 +660,90 @@ func (m *MPTokenIssuance) SetAuditorEncryptionKeyValue(value []byte) {
 	m.SetAuditorEncryptionKey(blobValueToString(value))
 }
 
+// HasIssuerKeyEpoch reports whether IssuerKeyEpoch is present.
+func (m *MPTokenIssuance) HasIssuerKeyEpoch() bool {
+	return m != nil && m.present&mptokenissuanceBitIssuerKeyEpoch != 0
+}
+
+// ClearIssuerKeyEpoch removes IssuerKeyEpoch from the serialized entry.
+func (m *MPTokenIssuance) ClearIssuerKeyEpoch() {
+	if m == nil {
+		return
+	}
+	m.IssuerKeyEpoch = 0
+	m.present &^= mptokenissuanceBitIssuerKeyEpoch
+	m.dirty = true
+}
+
+// GetIssuerKeyEpoch returns the typed UInt32 value.
+func (m *MPTokenIssuance) GetIssuerKeyEpoch() (uint32, error) {
+	if m == nil {
+		return 0, nil
+	}
+	return m.IssuerKeyEpoch, nil
+}
+
+// SetIssuerKeyEpochValue assigns a typed UInt32 value.
+func (m *MPTokenIssuance) SetIssuerKeyEpochValue(value uint32) {
+	m.SetIssuerKeyEpoch(value)
+}
+
+// HasAuditorKeyEpoch reports whether AuditorKeyEpoch is present.
+func (m *MPTokenIssuance) HasAuditorKeyEpoch() bool {
+	return m != nil && m.present&mptokenissuanceBitAuditorKeyEpoch != 0
+}
+
+// ClearAuditorKeyEpoch removes AuditorKeyEpoch from the serialized entry.
+func (m *MPTokenIssuance) ClearAuditorKeyEpoch() {
+	if m == nil {
+		return
+	}
+	m.AuditorKeyEpoch = 0
+	m.present &^= mptokenissuanceBitAuditorKeyEpoch
+	m.dirty = true
+}
+
+// GetAuditorKeyEpoch returns the typed UInt32 value.
+func (m *MPTokenIssuance) GetAuditorKeyEpoch() (uint32, error) {
+	if m == nil {
+		return 0, nil
+	}
+	return m.AuditorKeyEpoch, nil
+}
+
+// SetAuditorKeyEpochValue assigns a typed UInt32 value.
+func (m *MPTokenIssuance) SetAuditorKeyEpochValue(value uint32) {
+	m.SetAuditorKeyEpoch(value)
+}
+
+// HasInitialIssuerEncryptionKey reports whether InitialIssuerEncryptionKey is present.
+func (m *MPTokenIssuance) HasInitialIssuerEncryptionKey() bool {
+	return m != nil && m.present&mptokenissuanceBitInitialIssuerEncryptionKey != 0
+}
+
+// ClearInitialIssuerEncryptionKey removes InitialIssuerEncryptionKey from the serialized entry.
+func (m *MPTokenIssuance) ClearInitialIssuerEncryptionKey() {
+	if m == nil {
+		return
+	}
+	m.InitialIssuerEncryptionKey = ""
+	m.present &^= mptokenissuanceBitInitialIssuerEncryptionKey
+	m.dirty = true
+}
+
+// GetInitialIssuerEncryptionKey returns the raw bytes of the Blob field.
+func (m *MPTokenIssuance) GetInitialIssuerEncryptionKey() ([]byte, error) {
+	if m == nil {
+		return nil, nil
+	}
+	return blobValueFromString(m.InitialIssuerEncryptionKey, "MPTokenIssuance.InitialIssuerEncryptionKey")
+}
+
+// SetInitialIssuerEncryptionKeyValue assigns a Blob from raw bytes.
+func (m *MPTokenIssuance) SetInitialIssuerEncryptionKeyValue(value []byte) {
+	m.SetInitialIssuerEncryptionKey(blobValueToString(value))
+}
+
 // HasConfidentialOutstandingAmount reports whether ConfidentialOutstandingAmount is present.
 func (m *MPTokenIssuance) HasConfidentialOutstandingAmount() bool {
 	return m != nil && m.present&mptokenissuanceBitConfidentialOutstandingAmount != 0
@@ -638,45 +788,6 @@ func (m *MPTokenIssuance) GetFlags() (uint32, error) {
 // SetFlagsValue assigns a typed UInt32 value.
 func (m *MPTokenIssuance) SetFlagsValue(value uint32) {
 	m.SetFlags(value)
-}
-
-// HasPreviousTxnID reports whether PreviousTxnID is present.
-func (m *MPTokenIssuance) HasPreviousTxnID() bool {
-	return m != nil && m.present&mptokenissuanceBitPreviousTxnID != 0
-}
-
-// GetPreviousTxnID returns the typed 256-bit hash.
-func (m *MPTokenIssuance) GetPreviousTxnID() ([32]byte, error) {
-	var result [32]byte
-	if m == nil {
-		return result, nil
-	}
-	raw, err := hashValueFromString(m.PreviousTxnID, "MPTokenIssuance.PreviousTxnID", 32)
-	copy(result[:], raw)
-	return result, err
-}
-
-// SetPreviousTxnIDValue assigns a typed 256-bit hash.
-func (m *MPTokenIssuance) SetPreviousTxnIDValue(value [32]byte) {
-	m.SetPreviousTxnID(hashValueToString(value[:]))
-}
-
-// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
-func (m *MPTokenIssuance) HasPreviousTxnLgrSeq() bool {
-	return m != nil && m.present&mptokenissuanceBitPreviousTxnLgrSeq != 0
-}
-
-// GetPreviousTxnLgrSeq returns the typed UInt32 value.
-func (m *MPTokenIssuance) GetPreviousTxnLgrSeq() (uint32, error) {
-	if m == nil {
-		return 0, nil
-	}
-	return m.PreviousTxnLgrSeq, nil
-}
-
-// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
-func (m *MPTokenIssuance) SetPreviousTxnLgrSeqValue(value uint32) {
-	m.SetPreviousTxnLgrSeq(value)
 }
 
 // HasLedgerIndex reports whether LedgerIndex is present.
@@ -784,6 +895,12 @@ func (m *MPTokenIssuance) validateDecoded() error {
 	if m.present&mptokenissuanceBitOutstandingAmount == 0 {
 		return errors.New("ledgerfields: MPTokenIssuance: required field OutstandingAmount is missing")
 	}
+	if m.present&mptokenissuanceBitPreviousTxnID == 0 {
+		return errors.New("ledgerfields: MPTokenIssuance: required field PreviousTxnID is missing")
+	}
+	if m.present&mptokenissuanceBitPreviousTxnLgrSeq == 0 {
+		return errors.New("ledgerfields: MPTokenIssuance: required field PreviousTxnLgrSeq is missing")
+	}
 	if m.present&mptokenissuanceBitImmutableFlags != 0 && m.ImmutableFlags == 0 {
 		return errors.New("ledgerfields: MPTokenIssuance: default field ImmutableFlags is explicitly set")
 	}
@@ -792,12 +909,6 @@ func (m *MPTokenIssuance) validateDecoded() error {
 	}
 	if m.present&mptokenissuanceBitFlags == 0 {
 		return errors.New("ledgerfields: MPTokenIssuance: required field Flags is missing")
-	}
-	if m.present&mptokenissuanceBitPreviousTxnID == 0 {
-		return errors.New("ledgerfields: MPTokenIssuance: required field PreviousTxnID is missing")
-	}
-	if m.present&mptokenissuanceBitPreviousTxnLgrSeq == 0 {
-		return errors.New("ledgerfields: MPTokenIssuance: required field PreviousTxnLgrSeq is missing")
 	}
 	return nil
 }
@@ -864,6 +975,12 @@ func (m *MPTokenIssuance) decode(data []byte, legacy bool) error {
 			case 53:
 				m.ImmutableFlags = val
 				m.present |= mptokenissuanceBitImmutableFlags
+			case 77:
+				m.IssuerKeyEpoch = val
+				m.present |= mptokenissuanceBitIssuerKeyEpoch
+			case 78:
+				m.AuditorKeyEpoch = val
+				m.present |= mptokenissuanceBitAuditorKeyEpoch
 			default:
 				return newErrUnknownField("MPTokenIssuance", typeCode, fieldCode)
 			}
@@ -943,6 +1060,9 @@ func (m *MPTokenIssuance) decode(data []byte, legacy bool) error {
 			case 44:
 				m.AuditorEncryptionKey = val
 				m.present |= mptokenissuanceBitAuditorEncryptionKey
+			case 49:
+				m.InitialIssuerEncryptionKey = val
+				m.present |= mptokenissuanceBitInitialIssuerEncryptionKey
 			default:
 				return newErrUnknownField("MPTokenIssuance", typeCode, fieldCode)
 			}
@@ -1034,6 +1154,15 @@ func (m *MPTokenIssuance) emitAll(out map[string]any, skipDefault bool) {
 	if m.present&mptokenissuanceBitAuditorEncryptionKey != 0 && !(skipDefault && m.AuditorEncryptionKey == "") {
 		out["AuditorEncryptionKey"] = m.AuditorEncryptionKey
 	}
+	if m.present&mptokenissuanceBitIssuerKeyEpoch != 0 && !(skipDefault && m.IssuerKeyEpoch == 0) {
+		out["IssuerKeyEpoch"] = m.IssuerKeyEpoch
+	}
+	if m.present&mptokenissuanceBitAuditorKeyEpoch != 0 && !(skipDefault && m.AuditorKeyEpoch == 0) {
+		out["AuditorKeyEpoch"] = m.AuditorKeyEpoch
+	}
+	if m.present&mptokenissuanceBitInitialIssuerEncryptionKey != 0 && !(skipDefault && m.InitialIssuerEncryptionKey == "") {
+		out["InitialIssuerEncryptionKey"] = m.InitialIssuerEncryptionKey
+	}
 	if m.present&mptokenissuanceBitConfidentialOutstandingAmount != 0 && !(skipDefault && isZeroHexString(m.ConfidentialOutstandingAmount)) {
 		out["ConfidentialOutstandingAmount"] = m.ConfidentialOutstandingAmount
 	}
@@ -1081,6 +1210,9 @@ func (m *MPTokenIssuance) EmitPreviousFields(prev Entry, out map[string]any) {
 	emitIfChangedString(out, "ReferenceHolding", prv.ReferenceHolding, m.ReferenceHolding, prv.present&mptokenissuanceBitReferenceHolding, m.present&mptokenissuanceBitReferenceHolding)
 	emitIfChangedString(out, "IssuerEncryptionKey", prv.IssuerEncryptionKey, m.IssuerEncryptionKey, prv.present&mptokenissuanceBitIssuerEncryptionKey, m.present&mptokenissuanceBitIssuerEncryptionKey)
 	emitIfChangedString(out, "AuditorEncryptionKey", prv.AuditorEncryptionKey, m.AuditorEncryptionKey, prv.present&mptokenissuanceBitAuditorEncryptionKey, m.present&mptokenissuanceBitAuditorEncryptionKey)
+	emitIfChangedUint32(out, "IssuerKeyEpoch", prv.IssuerKeyEpoch, m.IssuerKeyEpoch, prv.present&mptokenissuanceBitIssuerKeyEpoch, m.present&mptokenissuanceBitIssuerKeyEpoch)
+	emitIfChangedUint32(out, "AuditorKeyEpoch", prv.AuditorKeyEpoch, m.AuditorKeyEpoch, prv.present&mptokenissuanceBitAuditorKeyEpoch, m.present&mptokenissuanceBitAuditorKeyEpoch)
+	emitIfChangedString(out, "InitialIssuerEncryptionKey", prv.InitialIssuerEncryptionKey, m.InitialIssuerEncryptionKey, prv.present&mptokenissuanceBitInitialIssuerEncryptionKey, m.present&mptokenissuanceBitInitialIssuerEncryptionKey)
 	emitIfChangedString(out, "ConfidentialOutstandingAmount", prv.ConfidentialOutstandingAmount, m.ConfidentialOutstandingAmount, prv.present&mptokenissuanceBitConfidentialOutstandingAmount, m.present&mptokenissuanceBitConfidentialOutstandingAmount)
 	emitIfChangedUint32(out, "Flags", prv.Flags, m.Flags, prv.present&mptokenissuanceBitFlags, m.present&mptokenissuanceBitFlags)
 	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, m.LedgerIndex, prv.present&mptokenissuanceBitLedgerIndex, m.present&mptokenissuanceBitLedgerIndex)
@@ -1134,6 +1266,15 @@ func (m *MPTokenIssuance) EmitChangeOrigFields(out map[string]any) {
 	}
 	if m.present&mptokenissuanceBitAuditorEncryptionKey != 0 {
 		out["AuditorEncryptionKey"] = m.AuditorEncryptionKey
+	}
+	if m.present&mptokenissuanceBitIssuerKeyEpoch != 0 {
+		out["IssuerKeyEpoch"] = m.IssuerKeyEpoch
+	}
+	if m.present&mptokenissuanceBitAuditorKeyEpoch != 0 {
+		out["AuditorKeyEpoch"] = m.AuditorKeyEpoch
+	}
+	if m.present&mptokenissuanceBitInitialIssuerEncryptionKey != 0 {
+		out["InitialIssuerEncryptionKey"] = m.InitialIssuerEncryptionKey
 	}
 	if m.present&mptokenissuanceBitConfidentialOutstandingAmount != 0 {
 		out["ConfidentialOutstandingAmount"] = m.ConfidentialOutstandingAmount
@@ -1215,6 +1356,12 @@ func (m *MPTokenIssuance) ToMap() map[string]any {
 	if m.present&mptokenissuanceBitMPTokenMetadata != 0 {
 		out["MPTokenMetadata"] = m.MPTokenMetadata
 	}
+	if m.present&mptokenissuanceBitPreviousTxnID != 0 {
+		out["PreviousTxnID"] = m.PreviousTxnID
+	}
+	if m.present&mptokenissuanceBitPreviousTxnLgrSeq != 0 {
+		out["PreviousTxnLgrSeq"] = m.PreviousTxnLgrSeq
+	}
 	if m.present&mptokenissuanceBitDomainID != 0 {
 		out["DomainID"] = m.DomainID
 	}
@@ -1230,17 +1377,20 @@ func (m *MPTokenIssuance) ToMap() map[string]any {
 	if m.present&mptokenissuanceBitAuditorEncryptionKey != 0 {
 		out["AuditorEncryptionKey"] = m.AuditorEncryptionKey
 	}
+	if m.present&mptokenissuanceBitIssuerKeyEpoch != 0 {
+		out["IssuerKeyEpoch"] = m.IssuerKeyEpoch
+	}
+	if m.present&mptokenissuanceBitAuditorKeyEpoch != 0 {
+		out["AuditorKeyEpoch"] = m.AuditorKeyEpoch
+	}
+	if m.present&mptokenissuanceBitInitialIssuerEncryptionKey != 0 {
+		out["InitialIssuerEncryptionKey"] = m.InitialIssuerEncryptionKey
+	}
 	if m.present&mptokenissuanceBitConfidentialOutstandingAmount != 0 {
 		out["ConfidentialOutstandingAmount"] = m.ConfidentialOutstandingAmount
 	}
 	if m.present&mptokenissuanceBitFlags != 0 {
 		out["Flags"] = m.Flags
-	}
-	if m.present&mptokenissuanceBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = m.PreviousTxnID
-	}
-	if m.present&mptokenissuanceBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = m.PreviousTxnLgrSeq
 	}
 	if m.present&mptokenissuanceBitLedgerIndex != 0 {
 		out["LedgerIndex"] = m.LedgerIndex
@@ -1330,6 +1480,12 @@ func (m *MPTokenIssuance) appendBinary(dst []byte) ([]byte, error) {
 	if m.present&mptokenissuanceBitImmutableFlags != 0 {
 		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x35), m.ImmutableFlags)
 	}
+	if m.present&mptokenissuanceBitIssuerKeyEpoch != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x4D), m.IssuerKeyEpoch)
+	}
+	if m.present&mptokenissuanceBitAuditorKeyEpoch != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x4E), m.AuditorKeyEpoch)
+	}
 	if m.present&mptokenissuanceBitOwnerNode != 0 {
 		if dst, err = appendUInt64Hex(append(dst, 0x34), m.OwnerNode); err != nil {
 			return nil, err
@@ -1384,6 +1540,11 @@ func (m *MPTokenIssuance) appendBinary(dst []byte) ([]byte, error) {
 			return nil, err
 		}
 	}
+	if m.present&mptokenissuanceBitInitialIssuerEncryptionKey != 0 {
+		if dst, err = appendBlob(append(dst, 0x70, 0x31), m.InitialIssuerEncryptionKey); err != nil {
+			return nil, err
+		}
+	}
 	if m.present&mptokenissuanceBitIssuer != 0 {
 		if dst, err = appendAccountID(append(dst, 0x84), m.Issuer); err != nil {
 			return nil, err
@@ -1418,6 +1579,12 @@ func (m *MPTokenIssuance) encodedSizeHint() int {
 	if m.present&mptokenissuanceBitImmutableFlags != 0 {
 		size += 6
 	}
+	if m.present&mptokenissuanceBitIssuerKeyEpoch != 0 {
+		size += 6
+	}
+	if m.present&mptokenissuanceBitAuditorKeyEpoch != 0 {
+		size += 6
+	}
 	if m.present&mptokenissuanceBitOwnerNode != 0 {
 		size += 9
 	}
@@ -1450,6 +1617,9 @@ func (m *MPTokenIssuance) encodedSizeHint() int {
 	}
 	if m.present&mptokenissuanceBitAuditorEncryptionKey != 0 {
 		size += 2 + blobEncodedLen(m.AuditorEncryptionKey)
+	}
+	if m.present&mptokenissuanceBitInitialIssuerEncryptionKey != 0 {
+		size += 2 + blobEncodedLen(m.InitialIssuerEncryptionKey)
 	}
 	if m.present&mptokenissuanceBitIssuer != 0 {
 		size += 1 + accountIDEncodedLen(m.Issuer)
@@ -1501,6 +1671,9 @@ func (m *MPTokenIssuance) hasXAddress() bool {
 		return true
 	}
 	if m.present&mptokenissuanceBitAuditorEncryptionKey != 0 && isXAddress(m.AuditorEncryptionKey) {
+		return true
+	}
+	if m.present&mptokenissuanceBitInitialIssuerEncryptionKey != 0 && isXAddress(m.InitialIssuerEncryptionKey) {
 		return true
 	}
 	if m.present&mptokenissuanceBitIssuer != 0 && isXAddress(m.Issuer) {

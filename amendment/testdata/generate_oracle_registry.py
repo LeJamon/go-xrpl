@@ -28,7 +28,7 @@ SOURCE_RELATIVE = Path("include/xrpl/protocol/detail/features.macro")
 
 ACTIVE = re.compile(
     r"^(XRPL_FIX|XRPL_FEATURE)\s*\(\s*([A-Za-z0-9_]+)\s*,\s*"
-    r"Supported::(Yes|No)\s*,\s*VoteBehavior::(DefaultYes|DefaultNo)\s*\)$"
+    r"Supported::(Yes|No)\s*,\s*VoteBehavior::(DefaultYes|DefaultNo|Obsolete)\s*\)$"
 )
 RETIRED = re.compile(r"^(XRPL_RETIRE_FIX|XRPL_RETIRE_FEATURE)\s*\(\s*([A-Za-z0-9_]+)\s*\)$")
 
@@ -88,7 +88,7 @@ def parse_registry(source: bytes) -> list[dict[str, object]]:
                 "id": hashlib.sha512(name.encode("utf-8")).digest()[:32].hex().upper(),
                 "kind": "fix" if macro == "XRPL_FIX" else "feature",
                 "supported": supported.lower(),
-                "vote": {"DefaultYes": "default_yes", "DefaultNo": "default_no"}[vote],
+                "vote": {"DefaultYes": "default_yes", "DefaultNo": "default_no", "Obsolete": "obsolete"}[vote],
                 "retired": False,
             }
         else:

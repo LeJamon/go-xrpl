@@ -122,11 +122,11 @@ func TestEngineCoverageInventory(t *testing.T) {
 func checkInventoryCounts(t *testing.T, inventory coverageInventory) {
 	t.Helper()
 	want := map[string]int{
-		"oracle_transactions":         82,
-		"go_runtime_transaction_rows": 82,
+		"oracle_transactions":         86,
+		"go_runtime_transaction_rows": 86,
 		"go_legacy_enum_rows":         4,
-		"oracle_amendments":           108,
-		"go_amendments":               112,
+		"oracle_amendments":           113,
+		"go_amendments":               117,
 		"go_only_amendments":          4,
 		"common_fields":               20,
 	}
@@ -214,11 +214,11 @@ func checkAmendmentRegistry(t *testing.T, rows []coverageAmendment) {
 			goOnlyCount++
 		}
 	}
-	if got := goCount; got != 112 {
-		t.Errorf("inventory Go amendment rows = %d, want 112", got)
+	if got := goCount; got != 117 {
+		t.Errorf("inventory Go amendment rows = %d, want 117", got)
 	}
-	if got := oracleCount; got != 108 {
-		t.Errorf("inventory oracle amendment rows = %d, want 108", got)
+	if got := oracleCount; got != 113 {
+		t.Errorf("inventory oracle amendment rows = %d, want 113", got)
 	}
 	if got := goOnlyCount; got != 4 {
 		t.Errorf("inventory Go-only amendment rows = %d, want 4", got)

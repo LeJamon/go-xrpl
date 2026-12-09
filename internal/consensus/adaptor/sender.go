@@ -7,19 +7,24 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 )
+
+var _ ledgerRelayAccounting = (*OverlaySender)(nil)
 
 type OverlaySender struct {
 	overlay *peermanagement.Overlay
 }
 
 var (
-	_ consensusNetwork         = (*OverlaySender)(nil)
-	_ gossipNetwork            = (*OverlaySender)(nil)
-	_ txSetNetwork             = (*OverlaySender)(nil)
-	_ ledgerAcquisitionNetwork = (*OverlaySender)(nil)
-	_ ledgerServeNetwork       = (*OverlaySender)(nil)
-	_ peerFrameSender          = (*OverlaySender)(nil)
+	_ consensusNetwork           = (*OverlaySender)(nil)
+	_ gossipNetwork              = (*OverlaySender)(nil)
+	_ txSetNetwork               = (*OverlaySender)(nil)
+	_ ledgerAcquisitionNetwork   = (*OverlaySender)(nil)
+	_ ledgerServeNetwork         = (*OverlaySender)(nil)
+	_ peerFrameSender            = (*OverlaySender)(nil)
+	_ relayedLedgerDataSender    = (*OverlaySender)(nil)
+	_ relayedLedgerDataAdmission = (*OverlaySender)(nil)
 )
 
 func (s *OverlaySender) PeerLatency(peerID uint64) (time.Duration, bool) {
@@ -210,6 +215,18 @@ func (s *OverlaySender) SendToPeer(peerID uint64, frame []byte) error {
 	return s.overlay.Send(peermanagement.PeerID(peerID), frame)
 }
 
+func (s *OverlaySender) SendRelayedToPeer(peerID uint64, frame []byte) error {
+	return s.overlay.SendRelayed(peermanagement.PeerID(peerID), frame)
+}
+
+func (s *OverlaySender) ShouldShedRelayedLedgerData(peerID uint64, candidate bool) bool {
+	return s.overlay.ShouldShedRelayedLedgerData(peermanagement.PeerID(peerID), candidate)
+}
+
+func (s *OverlaySender) ChargePeer(peerID uint64, fee resource.Charge, reason string) {
+	s.overlay.ChargePeer(peermanagement.PeerID(peerID), fee, reason)
+}
+
 func (s *OverlaySender) SendPriorityToPeer(peerID uint64, frame []byte) error {
 	return s.overlay.SendPriority(peermanagement.PeerID(peerID), frame)
 }
@@ -302,6 +319,16 @@ func (s *OverlaySender) PeerWithLedger(target [32]byte, seq uint32, exclude uint
 	return uint64(id), ok
 }
 
+func (s *OverlaySender) PeerWithLedgerForRelay(target [32]byte, seq uint32, exclude, requester uint64) (uint64, bool) {
+	id, ok := s.overlay.PeerWithLedgerForRelay(
+		target,
+		seq,
+		peermanagement.PeerID(exclude),
+		peermanagement.PeerID(requester),
+	)
+	return uint64(id), ok
+}
+
 func (s *OverlaySender) SelectLedgerPeers(target [32]byte, seq uint32, excluded []uint64, max int) []uint64 {
 	ex := make([]peermanagement.PeerID, len(excluded))
 	for i, id := range excluded {
@@ -321,6 +348,70 @@ func (s *OverlaySender) SelectLedgerPeers(target [32]byte, seq uint32, excluded 
 func (s *OverlaySender) PeerWithTxSet(target [32]byte, exclude uint64) (uint64, bool) {
 	id, ok := s.overlay.PeerWithTxSet(target, peermanagement.PeerID(exclude))
 	return uint64(id), ok
+}
+
+func (s *OverlaySender) PeerWithTxSetForRelay(target [32]byte, exclude, requester uint64) (uint64, bool) {
+	id, ok := s.overlay.PeerWithTxSetForRelay(
+		target,
+		peermanagement.PeerID(exclude),
+		peermanagement.PeerID(requester),
+	)
+	return uint64(id), ok
+}
+
+func (s *OverlaySender) AddRelayedRequest(
+	peerID, requester uint64,
+	ledgerHash [32]byte,
+	infoType message.LedgerInfoType,
+	fee resource.Charge,
+) bool {
+	return s.overlay.AddRelayedRequest(
+		peermanagement.PeerID(peerID),
+		peermanagement.PeerID(requester),
+		ledgerHash,
+		infoType,
+		fee,
+	)
+}
+
+func (s *OverlaySender) CancelRelayedRequest(
+	peerID, requester uint64,
+	ledgerHash [32]byte,
+	infoType message.LedgerInfoType,
+) {
+	s.overlay.CancelRelayedRequest(
+		peermanagement.PeerID(peerID),
+		peermanagement.PeerID(requester),
+		ledgerHash,
+		infoType,
+	)
+}
+
+func (s *OverlaySender) TakeRelayedRequest(
+	peerID, requester uint64,
+	ledgerHash [32]byte,
+	infoType message.LedgerInfoType,
+	replyBytes int,
+) peermanagement.RelayedRequestAnswer {
+	return s.overlay.TakeRelayedRequest(
+		peermanagement.PeerID(peerID),
+		peermanagement.PeerID(requester),
+		ledgerHash,
+		infoType,
+		replyBytes,
+	)
+}
+
+func (s *OverlaySender) AdmitRelayedRequest(peerID uint64, fee resource.Charge) bool {
+	return s.overlay.AdmitRelayedRequest(peermanagement.PeerID(peerID), fee)
+}
+
+func (s *OverlaySender) HasRelayedAllowance(peerID uint64) bool {
+	return s.overlay.HasRelayedAllowance(peermanagement.PeerID(peerID))
+}
+
+func (s *OverlaySender) RecordServedRelayedReply(peerID uint64, fee resource.Charge) {
+	s.overlay.RecordServedRelayedReply(peermanagement.PeerID(peerID), fee)
 }
 
 // NotePeerHasTxSet forwards to Overlay.NotePeerHasTxSet, recording a

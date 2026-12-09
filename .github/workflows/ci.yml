@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, v3.4.1]
+    branches: [main, v3.4.1, v3_5_0]
   pull_request:
   workflow_dispatch:
 
@@ -19,7 +19,7 @@ concurrency:
 jobs:
   lint:
     name: Lint
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
@@ -52,7 +52,7 @@ jobs:
   # a successful run alongside the required checks.
   lint-advisory:
     name: Lint (advisory)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     continue-on-error: true
     steps:
       - uses: actions/checkout@v7
@@ -83,7 +83,7 @@ jobs:
     name: Public API diff
     continue-on-error: true
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
@@ -101,7 +101,7 @@ jobs:
 
   generate:
     name: Generate (drift check)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
@@ -114,12 +114,15 @@ jobs:
       - name: Install protoc-gen-go
         run: go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11
       - name: Re-run go generate
-        run: go generate ./ledger/entry/... ./internal/peermanagement/proto
+        run: go generate ./ledger/entry/... ./internal/peermanagement/proto ./internal/tx
       - name: Fail on tree diff
         run: |
-          if ! git diff --exit-code -- ledger/entry internal/peermanagement/proto/xrpl.pb.go; then
+          changes=$(git status --porcelain --untracked-files=all -- ledger/entry internal/peermanagement/proto/xrpl.pb.go internal/tx/txtypes_gen.go)
+          if [[ -n "$changes" ]]; then
+            echo "$changes"
+            git diff
             echo "::error::generated files are out of date."
-            echo "Run: go generate ./ledger/entry/... ./internal/peermanagement/proto"
+            echo "Run: go generate ./ledger/entry/... ./internal/peermanagement/proto ./internal/tx"
             echo "Then commit the regenerated files."
             exit 1
           fi
@@ -130,8 +133,9 @@ jobs:
           EVIDENCE_LABEL: generate
           EVIDENCE_STATUS: ${{ job.status }}
           EVIDENCE_COMMAND: >-
-            go generate ./ledger/entry/... ./internal/peermanagement/proto;
-            git diff --exit-code -- ledger/entry internal/peermanagement/proto/xrpl.pb.go
+            go generate ./ledger/entry/... ./internal/peermanagement/proto ./internal/tx &&
+            changes=$(git status --porcelain --untracked-files=all -- ledger/entry internal/peermanagement/proto/xrpl.pb.go internal/tx/txtypes_gen.go) &&
+            test -z "$changes"
         run: scripts/acceptance/final-evidence.sh producer
       - name: Upload producer evidence
         if: always()
@@ -143,7 +147,7 @@ jobs:
 
   build:
     name: Build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
@@ -202,7 +206,7 @@ jobs:
   # native coverage remains in the regular library and nightly jobs.
   build-386:
     name: Test (libraries, linux/386 — word-size guard)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       GOOS: linux
       GOARCH: "386"
@@ -258,7 +262,7 @@ jobs:
 
   postgres:
     name: Test (PostgreSQL)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:17
@@ -298,7 +302,7 @@ jobs:
 
   test:
     name: Test (${{ matrix.group }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -389,7 +393,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-24.04, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -431,7 +435,7 @@ jobs:
 
   test-repeated:
     name: Test (final focused, repeated)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/oracle-pin
@@ -442,6 +446,15 @@ jobs:
           ref: ${{ env.ORACLE_PUBLIC_COMMIT }}
           path: ${{ env.ORACLE_CHECKOUT }}
       - uses: ./.github/actions/setup
+      - name: Regenerate codec definitions
+        run: |
+          definitions=codec/binarycodec/definitions/definitions.json
+          go generate ./codec/binarycodec/definitions
+          git diff --exit-code -- "$definitions"
+          mv "$definitions" "$RUNNER_TEMP/definitions.json"
+          trap 'mv "$RUNNER_TEMP/definitions.json" "$definitions"' EXIT
+          go generate ./codec/binarycodec/definitions
+          go test -run '^TestFinalDefinitionsMatchRippled$' ./codec/binarycodec/definitions
       - name: Run focused release regressions twice
         env:
           GOXRPL_ORACLE_DIR: ${{ github.workspace }}/${{ env.ORACLE_CHECKOUT }}
@@ -463,8 +476,8 @@ jobs:
           if-no-files-found: error
 
   conformance-final:
-    name: Conformance (pinned rippled 3.4.1 corpus)
-    runs-on: ubuntu-latest
+    name: Conformance (pinned rippled 3.5.0 corpus)
+    runs-on: ubuntu-24.04
     env:
       GOXRPL_CONFORMANCE_REQUIRED: "1"
       GOXRPL_CONFORMANCE_REPORT: /tmp/issue-2015-conformance-final/conformance-report.json
@@ -562,33 +575,9 @@ jobs:
           path: ${{ env.EVIDENCE_DIR }}
           if-no-files-found: error
 
-  peer-interop:
-    name: Peer interop (rippled 3.3.0)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup
-      - name: Run live handshake and manifest interop
-        run: PEERTLS_DOCKER_INTEROP=1 go test -tags docker -timeout 5m -v -run 'Test(Handshake|Manifest)_Interop_RippledDocker' ./internal/peermanagement/
-      - name: Record producer evidence
-        if: always()
-        env:
-          EVIDENCE_DIR: ${{ runner.temp }}/issue-1908-producer-peer-interop
-          EVIDENCE_LABEL: peer-interop
-          EVIDENCE_STATUS: ${{ job.status }}
-          EVIDENCE_COMMAND: PEERTLS_DOCKER_INTEROP=1 go test -tags docker -timeout 5m -v -run 'Test(Handshake|Manifest)_Interop_RippledDocker' ./internal/peermanagement/
-        run: scripts/acceptance/final-evidence.sh producer
-      - name: Upload producer evidence
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: issue-1908-producer-${{ github.sha }}-peer-interop
-          path: ${{ runner.temp }}/issue-1908-producer-peer-interop
-          if-no-files-found: error
-
   peer-interop-final:
-    name: Peer interop (rippled 3.4.1)
-    runs-on: ubuntu-latest
+    name: Peer interop (rippled 3.5.0)
+    runs-on: ubuntu-24.04
     env:
       PEERTLS_DOCKER_INTEROP: "1"
       PEERTLS_LEDGER_NODE_DEPTH_INTEROP: "1"
@@ -629,61 +618,11 @@ jobs:
           path: ${{ env.EVIDENCE_DIR }}
           if-no-files-found: error
 
-  consensus-smoke:
-    name: Consensus smoke (rippled ${{ matrix.rippled-version }})
-    strategy:
-      fail-fast: false
-      matrix:
-        rippled-version: ["3.3.0", "3.2.0"]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Build goxrpl docker image
-        run: docker build --build-arg "VERSION=${{ github.sha }}" -t goxrpl:latest .
-
-      - name: Verify goxrpl image
-        run: |
-          set -euo pipefail
-          output="$(docker run --rm goxrpl:latest version)"
-          grep --fixed-strings --line-regexp "go-xrpl version ${{ github.sha }}" <<<"$output"
-          grep --fixed-strings --line-regexp "Confidential MPT crypto: available" <<<"$output"
-
-      - name: Run consensus smoke
-        run: bash scripts/consensus-smoke/smoke.sh
-        env:
-          GOXRPL_IMAGE: goxrpl:latest
-          RIPPLED_IMAGE: xrpllabsofficial/xrpld:${{ matrix.rippled-version }}
-          PAYMENT_COUNT: "3"
-          MIN_SEQ_EMPTY: "15"
-          BOOT_TIMEOUT: "240"
-          TX_TIMEOUT: "180"
-
-      - name: Dump container logs on failure
-        if: failure()
-        run: docker compose -f scripts/consensus-smoke/docker-compose.yml logs --no-color --tail=200 || true
-      - name: Record producer evidence
-        if: always()
-        env:
-          EVIDENCE_DIR: ${{ runner.temp }}/issue-1908-producer-consensus-smoke-${{ matrix.rippled-version }}
-          EVIDENCE_LABEL: consensus-smoke-${{ matrix.rippled-version }}
-          EVIDENCE_STATUS: ${{ job.status }}
-          EVIDENCE_COMMAND: >-
-            docker build --build-arg VERSION=${{ github.sha }} -t goxrpl:latest .;
-            GOXRPL_IMAGE=goxrpl:latest RIPPLED_IMAGE=xrpllabsofficial/xrpld:${{ matrix.rippled-version }} PAYMENT_COUNT=3 MIN_SEQ_EMPTY=15 BOOT_TIMEOUT=240 TX_TIMEOUT=180 bash scripts/consensus-smoke/smoke.sh
-        run: scripts/acceptance/final-evidence.sh producer
-      - name: Upload producer evidence
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: issue-1908-producer-${{ github.sha }}-consensus-smoke-${{ matrix.rippled-version }}
-          path: ${{ runner.temp }}/issue-1908-producer-consensus-smoke-${{ matrix.rippled-version }}
-          if-no-files-found: error
-
   consensus-smoke-final:
-    name: Consensus smoke (rippled 3.4.1 final)
-    runs-on: ubuntu-latest
+    name: Consensus smoke (rippled 3.5.0 final)
+    runs-on: ubuntu-24.04
     env:
+      CHECK_RPC_READER: "1"
       GOXRPL_IMAGE: goxrpl-final:${{ github.sha }}
       EVIDENCE_DIR: /tmp/issue-2017-final-evidence
     steps:
@@ -838,7 +777,7 @@ jobs:
 
       - name: Dump final consensus logs on failure
         if: failure()
-        run: docker compose -f scripts/consensus-smoke/docker-compose.yml logs --no-color --tail=200 || true
+        run: RIPPLED_IMAGE="$ORACLE_IMAGE" docker compose -f scripts/consensus-smoke/docker-compose.yml logs --no-color --tail=200 || true
 
   release-evidence:
     name: Release candidate evidence
@@ -854,11 +793,9 @@ jobs:
       - test-mpt-crypto
       - test-repeated
       - conformance-final
-      - peer-interop
       - peer-interop-final
-      - consensus-smoke
       - consensus-smoke-final
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - name: Collect producer evidence

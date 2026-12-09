@@ -210,7 +210,8 @@ func TestRouter_HandleReplayDeltaResponse_ChargesOnlyMalformedResponses(t *testi
 			r.LedgerHeader = r.LedgerHeader[:1]
 		}},
 		{name: "incomplete transaction leaf", malformed: true, change: func(r *message.ReplayDeltaResponse) {
-			r.Transactions = [][]byte{leaf[:1]}
+			// Truncated, but long enough to pass the 48-byte wire minimum.
+			r.Transactions = [][]byte{leaf[:48]}
 		}},
 		{name: "transaction root mismatch", malformed: true, change: func(r *message.ReplayDeltaResponse) {
 			r.Transactions = [][]byte{leaf}

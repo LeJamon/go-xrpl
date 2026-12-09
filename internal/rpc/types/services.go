@@ -1020,6 +1020,13 @@ type AccountQuerier interface {
 	GetAccountNFTs(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*AccountNFTsResult, error)
 }
 
+// AccountCurrenciesPager is the paginated account_currencies capability. It is
+// optional so lightweight RPC fixtures can continue to implement AccountQuerier
+// without having to model owner-directory state.
+type AccountCurrenciesPager interface {
+	GetAccountCurrenciesPage(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*AccountCurrenciesResult, error)
+}
+
 // AccountTxDelegateRole identifies the queried account's role in a delegated
 // transaction.
 type AccountTxDelegateRole uint8
@@ -1048,6 +1055,10 @@ type BookReader interface {
 type GatewayReader interface {
 	GetGatewayBalances(ctx context.Context, account string, hotWallets []string, ledgerIndex string) (*GatewayBalancesResult, error)
 	GetNoRippleCheck(ctx context.Context, account string, role string, ledgerIndex string, limit uint32, transactions bool) (*NoRippleCheckResult, error)
+}
+
+type NoRippleCheckPager interface {
+	GetNoRippleCheckPage(ctx context.Context, account string, role string, ledgerIndex string, limit uint32, marker string, transactions bool) (*NoRippleCheckResult, error)
 }
 
 type NFTReader interface {
@@ -1215,10 +1226,11 @@ type LedgerServerInfo struct {
 	ValidatedLedgerCloseTime int64 // Ripple-epoch seconds; 0 when unknown.
 	// SelectedLedgerFees was captured from the ledger selected for the
 	// validated_ledger/closed_ledger response.
-	SelectedLedgerFees drops.Fees
-	CompleteLedgers    string
-	HavePublished      bool
-	PublishedLedgerSeq uint32
+	SelectedLedgerFees        drops.Fees
+	SelectedLedgerSmartEscrow *drops.SmartEscrowFees
+	CompleteLedgers           string
+	HavePublished             bool
+	PublishedLedgerSeq        uint32
 	// HaveValidatedRange is true when the complete validated lookup range is
 	// available. Its maximum excludes ledgers with pending persistence.
 	HaveValidatedRange bool
@@ -1693,6 +1705,8 @@ type AccountCurrenciesResult struct {
 	LedgerIndex       uint32   `json:"ledger_index"`
 	LedgerHash        [32]byte `json:"ledger_hash"`
 	Validated         bool     `json:"validated"`
+	Marker            string   `json:"marker,omitempty"`
+	Inspected         uint32   `json:"-"`
 }
 
 // NFTInfo represents an individual NFT for account_nfts RPC
@@ -1753,6 +1767,8 @@ type NoRippleCheckResult struct {
 	LedgerIndex  uint32                 `json:"ledger_index"`
 	LedgerHash   [32]byte               `json:"ledger_hash"`
 	Validated    bool                   `json:"validated"`
+	Marker       string                 `json:"marker,omitempty"`
+	Inspected    uint32                 `json:"-"`
 }
 
 // NFTOfferInfo represents an individual NFToken offer for nft_buy_offers/nft_sell_offers RPC

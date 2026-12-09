@@ -57,7 +57,8 @@ func TestJSONOutOfRangeNumbersRejectedBeforeDispatch(t *testing.T) {
 				server := NewServer(ServerOptions{Timeout: time.Second, Registry: registry})
 				response := postTransportRegressionRequest(t, server, body)
 				assert.Equal(t, http.StatusBadRequest, response.Code)
-				assert.Equal(t, unableToParseRequest+"\r\n", response.Body.String())
+				assert.Contains(t, response.Body.String(), unableToParseRequest)
+				assert.Contains(t, response.Body.String(), raw)
 			}
 			server := NewWebSocketServer(WebSocketServerOptions{Timeout: time.Second, Registry: registry})
 			t.Cleanup(func() {

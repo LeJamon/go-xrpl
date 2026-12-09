@@ -1,13 +1,10 @@
 package rpc
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
@@ -23,6 +20,7 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
+			s.chargeMalformedRequest(r)
 			writePlainHTTPError(w, http.StatusBadRequest, unableToParseRequest)
 			return
 		}
@@ -31,19 +29,58 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	value, body, err := parseRequestDocument(body)
-	object, _ := value.(map[string]any)
-	if err != nil || len(object) == 0 {
+	// Decode the method up front and keep params as raw JSON: a batch envelope
+	// carries params as an array of full request objects, while a single
+	// request carries a one-element array, and rippled inspects the method
+	// before deciding which shape params must take (ServerHandler.cpp:638-649).
+	// rippled answers a malformed single request with an HTTP 400, not a 200 +
+	// JSON-RPC envelope (ServerHandler.cpp:629-635, :764-808): an unparseable
+	// body, then the method field validated for the same three malformed shapes
+	// the batch path distinguishes. The bodies are application/json (rippled's
+	// HTTPReply quirk), not Go's http.Error text/plain default.
+	document, err := parseRPCDocument(body)
+	if err != nil {
+		s.chargeMalformedRequest(r)
+		writePlainHTTPError(w, http.StatusBadRequest, rpcJSONDiagnostic(err))
+		return
+	}
+	if document.value == nil {
+		s.chargeMalformedRequest(r)
 		writePlainHTTPError(w, http.StatusBadRequest, unableToParseRequest)
 		return
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(body, &fields); err != nil {
+	requestValue, ok := document.value.(map[string]any)
+	if !ok {
+		if _, isArray := document.value.([]any); isArray {
+			s.chargeMalformedRequest(r)
+			writePlainHTTPError(w, http.StatusBadRequest, unableToParseRequest)
+			return
+		}
+		err := &rpcJSONParseError{
+			data:    body,
+			offset:  0,
+			extra:   -1,
+			message: "A valid JSON document must be either an array or an object value.",
+		}
+		s.chargeMalformedRequest(r)
+		writePlainHTTPError(w, http.StatusBadRequest, rpcJSONDiagnostic(err))
+		return
+	}
+	// An empty root object is falsy in JsonCpp (`!jsonOrig`), so rippled
+	// rejects it with the bare parse prefix (ServerHandler.cpp:673-683).
+	if len(requestValue) == 0 {
+		s.chargeMalformedRequest(r)
 		writePlainHTTPError(w, http.StatusBadRequest, unableToParseRequest)
 		return
 	}
-	rawParams := fields["params"]
-	method, methodErr := httpMethodField(object["method"])
+	var request map[string]json.RawMessage
+	if err := json.Unmarshal(document.raw, &request); err != nil {
+		s.chargeMalformedRequest(r)
+		writePlainHTTPError(w, http.StatusBadRequest, rpcJSONDiagnostic(err))
+		return
+	}
+	rawParams := request["params"]
+	method, methodErr := httpMethodField(requestValue["method"])
 
 	portCtx := GetPortContext(r.Context())
 	peerIP := remoteAddrIP(r.RemoteAddr)
@@ -65,24 +102,28 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 	// (ServerHandler.cpp:643-647). An empty array is valid: size is 0, the loop
 	// runs zero times, and the reply is an empty array (ServerHandler.cpp:648-653).
 	if method == "batch" {
+		values, ok := requestValue["params"].([]any)
 		var elements []json.RawMessage
-		// A JSON null params leaves elements nil with no error, which rippled
-		// rejects as "not an array"; an empty [] unmarshals to a non-nil empty
-		// slice and is accepted.
-		if err := json.Unmarshal(rawParams, &elements); err != nil || elements == nil {
+		if !ok || json.Unmarshal(rawParams, &elements) != nil {
+			s.chargeMalformedRequest(r)
 			writePlainHTTPError(w, http.StatusBadRequest, "Malformed batch request")
 			return
 		}
-		// Defensive cap (go-xrpl superset of rippled): reject an oversized batch
-		// whole rather than amplifying one request into hundreds of ledger reads.
 		if len(elements) > maxBatchElements {
-			writePlainHTTPError(w, http.StatusBadRequest, "Malformed batch request")
+			s.chargeMalformedRequest(r)
+			writePlainHTTPError(w, http.StatusBadRequest, "Batch has too many entries")
 			return
 		}
-		replies := make([]map[string]any, len(elements))
+		replies := make([]map[string]any, 0, len(elements))
 		for i, el := range elements {
-			role := roleForRequest(peerIP, user, roleParamsFromBatchElement(el), portCtx)
-			replies[i] = s.dispatchBatchElement(el, dispatchCtx, role, clientIP, peerIP)
+			element := rpcJSONDocument{raw: el, value: values[i]}
+			fields, _ := element.value.(map[string]any)
+			role := roleForRequest(peerIP, user, firstParamsObject(fields["params"]), portCtx)
+			reply, stop := s.dispatchBatchElement(element, dispatchCtx, role, clientIP, peerIP)
+			replies = append(replies, reply)
+			if stop {
+				break
+			}
 		}
 		w.Header().Set("Content-Type", jsonContentType)
 		w.WriteHeader(http.StatusOK)
@@ -92,14 +133,17 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	role := roleForRequest(peerIP, user, roleParamsFromRawParams(rawParams), portCtx)
+	fields := firstParamsObject(requestValue["params"])
+	role := roleForRequest(peerIP, user, fields, portCtx)
 	apiVersion := types.DefaultApiVersion
-	if version, present := apiVersionFromSingleParams(rawParams); present {
+	if version, present := apiVersionFromValueObject(fields); present {
 		apiVersion = version
 	}
 	versionCtx := newRpcContext(dispatchCtx, role, apiVersion, clientIP, s.loadPeerSource(), s.services, s, s.urlSubscriptions)
+	versionCtx.DisabledPublicRPCs = s.disabledPublicRPCs
 	versionCtx.ResourceIP = peerIP
 	if rpcErr := validateApiVersion(versionCtx); rpcErr != nil {
+		chargeMalformedLoad(s.resourceManager, versionCtx, false, rpcLog())
 		writeInvalidApiVersionHTTP(w)
 		return
 	}
@@ -123,7 +167,7 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 
 	// XRPL JSON-RPC uses params as an array with a single object.
 	params := json.RawMessage("{}")
-	if types.JSONValueNonEmpty(object["params"]) {
+	if types.JSONValueNonEmpty(requestValue["params"]) {
 		var arr []json.RawMessage
 		if err := json.Unmarshal(rawParams, &arr); err != nil || len(arr) != 1 {
 			chargeLoad(ctx, method, resource.FeeMalformedRPC(), rpcLog())
@@ -152,151 +196,22 @@ func (s *Server) handlePostRequest(w http.ResponseWriter, r *http.Request) {
 
 	s.writeXrplResponseWithOptions(w, requestObj, result, rpcErr, loadWarningOpts(ctx))
 }
+
+func (s *Server) chargeMalformedRequest(r *http.Request) {
+	if s == nil || r == nil {
+		return
+	}
+	portCtx := GetPortContext(r.Context())
+	peerIP := remoteAddrIP(r.RemoteAddr)
+	clientIP := resolveClientIP(r, portCtx)
+	role := roleForRequest(peerIP, userHeader(r), nil, portCtx)
+	ctx := newRpcContext(r.Context(), role, types.DefaultApiVersion, clientIP, s.loadPeerSource(), s.services, s, s.urlSubscriptions)
+	ctx.DisabledPublicRPCs = s.disabledPublicRPCs
+	ctx.ResourceIP = peerIP
+	chargeMalformedLoad(s.resourceManager, ctx, false, rpcLog())
+}
 func rawJSONNull(value json.RawMessage) bool {
 	return strings.TrimSpace(string(value)) == "null"
-}
-func decodeJSONUseNumber(data []byte, target any) error {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	if err := decoder.Decode(target); err != nil {
-		return err
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		if err == nil {
-			return errors.New("multiple JSON values")
-		}
-		return err
-	}
-	switch out := target.(type) {
-	case *map[string]any:
-		normalized, err := normalizeJSONValue(*out)
-		if err != nil {
-			return err
-		}
-		if normalized == nil {
-			*out = nil
-		} else {
-			*out = normalized.(map[string]any)
-		}
-	case *any:
-		normalized, err := normalizeJSONValue(*out)
-		if err != nil {
-			return err
-		}
-		*out = normalized
-	}
-	return nil
-}
-func parseRequestDocument(data []byte) (any, []byte, error) {
-	if bytes.IndexByte(data, 0) >= 0 {
-		data = escapeRequestNUL(data)
-	}
-	value, truncated, err := types.ParseJSONValue(data)
-	if err != nil {
-		return nil, nil, err
-	}
-	if truncated {
-		// Raw parameters must carry the same strings as the parsed request.
-		data, err = json.Marshal(value)
-		if err != nil {
-			return nil, nil, err
-		}
-	}
-	value, err = normalizeJSONValue(value)
-	return value, data, err
-}
-
-// JsonCpp accepts a literal NUL inside a quoted string. Leave bytes following
-// a backslash untouched so an invalid escape still fails in the JSON decoder;
-// an outside-string NUL is treated as an end-of-input sentinel.
-func escapeRequestNUL(data []byte) []byte {
-	var escaped []byte
-	start := 0
-	inString := false
-	for i := 0; i < len(data); i++ {
-		switch data[i] {
-		case '\\':
-			i++
-		case '"':
-			inString = !inString
-		case 0:
-			if !inString {
-				return append(escaped, data[start:i]...)
-			}
-			escaped = append(escaped, data[start:i]...)
-			escaped = append(escaped, `\u0000`...)
-			start = i + 1
-		}
-	}
-	return append(escaped, data[start:]...)
-}
-
-const maxRPCJSONDepth = 25
-
-func (value jsonReal) MarshalJSON() ([]byte, error) {
-	return []byte(strconv.FormatFloat(float64(value), 'g', 16, 64)), nil
-}
-func normalizeJSONValue(value any) (any, error) {
-	return normalizeJSONValueAtDepth(value, 0)
-}
-func normalizeJSONValueAtDepth(value any, depth int) (any, error) {
-	if depth > maxRPCJSONDepth {
-		return nil, errors.New("maximum JSON nesting depth exceeded")
-	}
-	switch value := value.(type) {
-	case json.Number:
-		raw := value.String()
-		if strings.ContainsAny(raw, ".eE") {
-			number, err := strconv.ParseFloat(raw, 64)
-			if err != nil {
-				return nil, fmt.Errorf("invalid JSON number %q: %w", raw, err)
-			}
-			if number == 0 {
-				mantissa := raw
-				if exponent := strings.IndexAny(mantissa, "eE"); exponent >= 0 {
-					mantissa = mantissa[:exponent]
-				}
-				// ParseFloat silently rounds underflow to zero; RPC rejects it.
-				if strings.ContainsAny(mantissa, "123456789") {
-					return nil, fmt.Errorf("invalid JSON number %q: %w", raw, strconv.ErrRange)
-				}
-			}
-			return jsonReal(number), nil
-		}
-		if strings.HasPrefix(raw, "-") {
-			number, err := strconv.ParseInt(raw, 10, 64)
-			if err != nil || number < -1<<31 {
-				return nil, fmt.Errorf("JSON integer %q exceeds the allowable range", raw)
-			}
-			return int32(number), nil
-		}
-		number, err := strconv.ParseUint(raw, 10, 64)
-		if err != nil || number > 1<<32-1 {
-			return nil, fmt.Errorf("JSON integer %q exceeds the allowable range", raw)
-		}
-		if number <= 1<<31-1 {
-			return int32(number), nil
-		}
-		return uint32(number), nil
-	case map[string]any:
-		for key, item := range value {
-			normalized, err := normalizeJSONValueAtDepth(item, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			value[key] = normalized
-		}
-	case []any:
-		for i, item := range value {
-			normalized, err := normalizeJSONValueAtDepth(item, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			value[i] = normalized
-		}
-	}
-	return value, nil
 }
 
 // writeInvalidApiVersionHTTP mirrors rippled's HTTP-single rejection of an
@@ -332,34 +247,36 @@ func httpMethodField(value any) (method string, errMsg string) {
 	}
 	return method, ""
 }
-func apiVersionFromObject(obj json.RawMessage) (int, bool) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(obj, &fields); err != nil {
-		return 0, false
-	}
-	raw, present := fields["api_version"]
+func apiVersionFromValueObject(fields map[string]any) (int, bool) {
+	value, present := fields["api_version"]
 	if !present {
 		return 0, false
 	}
-	version, valid := strictAPIVersion(raw)
+	version, valid := strictAPIVersionValue(value)
 	if !valid {
 		return types.ApiVersion1 - 1, true
 	}
 	return version, true
 }
-func apiVersionFromSingleParams(paramsRaw json.RawMessage) (int, bool) {
-	var params []json.RawMessage
-	if err := json.Unmarshal(paramsRaw, &params); err != nil || len(params) == 0 {
-		return 0, false
+
+func firstParamsObject(params any) map[string]any {
+	entries, ok := params.([]any)
+	if !ok || len(entries) == 0 {
+		return nil
 	}
-	return apiVersionFromObject(params[0])
+	fields, _ := entries[0].(map[string]any)
+	return fields
 }
-func strictAPIVersion(raw json.RawMessage) (int, bool) {
-	var version *int
-	if err := json.Unmarshal(raw, &version); err != nil || version == nil {
+
+func strictAPIVersionValue(value any) (int, bool) {
+	switch value := value.(type) {
+	case int32:
+		return int(value), true
+	case uint32:
+		return int(value), true
+	default:
 		return 0, false
 	}
-	return *version, true
 }
 
 // buildRequestEcho builds the request echo attached to error responses, masking

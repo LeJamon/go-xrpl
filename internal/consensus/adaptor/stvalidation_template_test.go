@@ -467,6 +467,28 @@ func TestParseSTValidation_RequiredSignatureMayBeEmptyStructurally(t *testing.T)
 	assert.Error(t, verifyValidation(validation))
 }
 
+func TestParseSTValidation_AcceptsSmartEscrowFeeVotes(t *testing.T) {
+	identity, fields := signedValidationFixture(t)
+	for _, fieldCode := range []int{fieldGasLimit, fieldBytecodeSizeLimit, fieldGasPrice} {
+		wire := appendFieldHeader(nil, typeUINT32, fieldCode)
+		fields = insertValidationWireField(fields, validationWireField{
+			key:       validationFieldKey(typeUINT32, fieldCode),
+			typeCode:  typeUINT32,
+			fieldCode: fieldCode,
+			wire:      binary.BigEndian.AppendUint32(wire, uint32(fieldCode)),
+		})
+	}
+	blob, _, digest := signValidationWireFields(t, identity, fields)
+
+	validation, err := parseSTValidation(blob)
+	require.NoError(t, err)
+	require.EqualValues(t, fieldGasLimit, *validation.SmartEscrow.GasLimit)
+	require.EqualValues(t, fieldBytecodeSizeLimit, *validation.SmartEscrow.BytecodeSizeLimit)
+	require.EqualValues(t, fieldGasPrice, *validation.SmartEscrow.GasPrice)
+	require.NoError(t, verifyValidation(validation))
+	assert.Equal(t, digest, sha512half.Sum(protocol.HashPrefixValidation().Bytes(), validation.SigningData))
+}
+
 func TestParseOrVerifyValidation_RejectsEverySerializedByteMutation(t *testing.T) {
 	identity, fields := signedValidationFixture(t)
 	blob, _, _ := signValidationWireFields(t, identity, fields)

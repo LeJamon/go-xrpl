@@ -256,7 +256,7 @@ func TestPeerReadLoopSkipsUnknownMessage(t *testing.T) {
 		message.MessageType(9999),
 		malformedCompressed,
 		message.AlgorithmLZ4,
-		message.MaxMessageSize,
+		255,
 	))
 	unknownFrame, err := message.BuildWireMessage(message.MessageType(9998), unknownPayload)
 	require.NoError(t, err)

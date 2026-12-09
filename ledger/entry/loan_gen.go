@@ -24,6 +24,8 @@ type Loan struct {
 	present                  uint64
 	decoded                  bool
 	dirty                    bool
+	PreviousTxnID            string // Hash256 (uppercase hex)
+	PreviousTxnLgrSeq        uint32
 	OwnerNode                string // UInt64 (lowercase hex, no leading zeros)
 	LoanBrokerNode           string // UInt64 (lowercase hex, no leading zeros)
 	LoanBrokerID             string // Hash256 (uppercase hex)
@@ -50,8 +52,6 @@ type Loan struct {
 	ManagementFeeOutstanding any
 	LoanScale                int
 	Flags                    uint32
-	PreviousTxnID            string // Hash256 (uppercase hex)
-	PreviousTxnLgrSeq        uint32
 	LedgerIndex              string // Hash256 (uppercase hex)
 	Sponsor                  string // AccountID (base58)
 }
@@ -62,7 +62,9 @@ func (*Loan) Type() Type {
 }
 
 const (
-	loanBitOwnerNode uint64 = 1 << iota
+	loanBitPreviousTxnID uint64 = 1 << iota
+	loanBitPreviousTxnLgrSeq
+	loanBitOwnerNode
 	loanBitLoanBrokerNode
 	loanBitLoanBrokerID
 	loanBitLoanSequence
@@ -88,11 +90,23 @@ const (
 	loanBitManagementFeeOutstanding
 	loanBitLoanScale
 	loanBitFlags
-	loanBitPreviousTxnID
-	loanBitPreviousTxnLgrSeq
 	loanBitLedgerIndex
 	loanBitSponsor
 )
+
+// SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
+func (l *Loan) SetPreviousTxnID(value string) {
+	l.PreviousTxnID = value
+	l.dirty = true
+	l.present |= loanBitPreviousTxnID
+}
+
+// SetPreviousTxnLgrSeq assigns PreviousTxnLgrSeq and updates its serialized presence.
+func (l *Loan) SetPreviousTxnLgrSeq(value uint32) {
+	l.PreviousTxnLgrSeq = value
+	l.dirty = true
+	l.present |= loanBitPreviousTxnLgrSeq
+}
 
 // SetOwnerNode assigns OwnerNode and updates its serialized presence.
 func (l *Loan) SetOwnerNode(value string) {
@@ -344,20 +358,6 @@ func (l *Loan) SetFlags(value uint32) {
 	l.present |= loanBitFlags
 }
 
-// SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
-func (l *Loan) SetPreviousTxnID(value string) {
-	l.PreviousTxnID = value
-	l.dirty = true
-	l.present |= loanBitPreviousTxnID
-}
-
-// SetPreviousTxnLgrSeq assigns PreviousTxnLgrSeq and updates its serialized presence.
-func (l *Loan) SetPreviousTxnLgrSeq(value uint32) {
-	l.PreviousTxnLgrSeq = value
-	l.dirty = true
-	l.present |= loanBitPreviousTxnLgrSeq
-}
-
 // SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
 func (l *Loan) SetLedgerIndex(value string) {
 	l.LedgerIndex = value
@@ -370,6 +370,45 @@ func (l *Loan) SetSponsor(value string) {
 	l.Sponsor = value
 	l.dirty = true
 	l.present |= loanBitSponsor
+}
+
+// HasPreviousTxnID reports whether PreviousTxnID is present.
+func (l *Loan) HasPreviousTxnID() bool {
+	return l != nil && l.present&loanBitPreviousTxnID != 0
+}
+
+// GetPreviousTxnID returns the typed 256-bit hash.
+func (l *Loan) GetPreviousTxnID() ([32]byte, error) {
+	var result [32]byte
+	if l == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(l.PreviousTxnID, "Loan.PreviousTxnID", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetPreviousTxnIDValue assigns a typed 256-bit hash.
+func (l *Loan) SetPreviousTxnIDValue(value [32]byte) {
+	l.SetPreviousTxnID(hashValueToString(value[:]))
+}
+
+// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
+func (l *Loan) HasPreviousTxnLgrSeq() bool {
+	return l != nil && l.present&loanBitPreviousTxnLgrSeq != 0
+}
+
+// GetPreviousTxnLgrSeq returns the typed UInt32 value.
+func (l *Loan) GetPreviousTxnLgrSeq() (uint32, error) {
+	if l == nil {
+		return 0, nil
+	}
+	return l.PreviousTxnLgrSeq, nil
+}
+
+// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
+func (l *Loan) SetPreviousTxnLgrSeqValue(value uint32) {
+	l.SetPreviousTxnLgrSeq(value)
 }
 
 // HasOwnerNode reports whether OwnerNode is present.
@@ -1061,45 +1100,6 @@ func (l *Loan) SetFlagsValue(value uint32) {
 	l.SetFlags(value)
 }
 
-// HasPreviousTxnID reports whether PreviousTxnID is present.
-func (l *Loan) HasPreviousTxnID() bool {
-	return l != nil && l.present&loanBitPreviousTxnID != 0
-}
-
-// GetPreviousTxnID returns the typed 256-bit hash.
-func (l *Loan) GetPreviousTxnID() ([32]byte, error) {
-	var result [32]byte
-	if l == nil {
-		return result, nil
-	}
-	raw, err := hashValueFromString(l.PreviousTxnID, "Loan.PreviousTxnID", 32)
-	copy(result[:], raw)
-	return result, err
-}
-
-// SetPreviousTxnIDValue assigns a typed 256-bit hash.
-func (l *Loan) SetPreviousTxnIDValue(value [32]byte) {
-	l.SetPreviousTxnID(hashValueToString(value[:]))
-}
-
-// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
-func (l *Loan) HasPreviousTxnLgrSeq() bool {
-	return l != nil && l.present&loanBitPreviousTxnLgrSeq != 0
-}
-
-// GetPreviousTxnLgrSeq returns the typed UInt32 value.
-func (l *Loan) GetPreviousTxnLgrSeq() (uint32, error) {
-	if l == nil {
-		return 0, nil
-	}
-	return l.PreviousTxnLgrSeq, nil
-}
-
-// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
-func (l *Loan) SetPreviousTxnLgrSeqValue(value uint32) {
-	l.SetPreviousTxnLgrSeq(value)
-}
-
 // HasLedgerIndex reports whether LedgerIndex is present.
 func (l *Loan) HasLedgerIndex() bool {
 	return l != nil && l.present&loanBitLedgerIndex != 0
@@ -1199,6 +1199,12 @@ func (l *Loan) validateRequired() error {
 }
 
 func (l *Loan) validateDecoded() error {
+	if l.present&loanBitPreviousTxnID == 0 {
+		return errors.New("ledgerfields: Loan: required field PreviousTxnID is missing")
+	}
+	if l.present&loanBitPreviousTxnLgrSeq == 0 {
+		return errors.New("ledgerfields: Loan: required field PreviousTxnLgrSeq is missing")
+	}
 	if l.present&loanBitOwnerNode == 0 {
 		return errors.New("ledgerfields: Loan: required field OwnerNode is missing")
 	}
@@ -1276,12 +1282,6 @@ func (l *Loan) validateDecoded() error {
 	}
 	if l.present&loanBitFlags == 0 {
 		return errors.New("ledgerfields: Loan: required field Flags is missing")
-	}
-	if l.present&loanBitPreviousTxnID == 0 {
-		return errors.New("ledgerfields: Loan: required field PreviousTxnID is missing")
-	}
-	if l.present&loanBitPreviousTxnLgrSeq == 0 {
-		return errors.New("ledgerfields: Loan: required field PreviousTxnLgrSeq is missing")
 	}
 	return nil
 }
@@ -1760,6 +1760,12 @@ func (l *Loan) ToMap() map[string]any {
 	out := map[string]any{
 		"LedgerEntryType": "Loan",
 	}
+	if l.present&loanBitPreviousTxnID != 0 {
+		out["PreviousTxnID"] = l.PreviousTxnID
+	}
+	if l.present&loanBitPreviousTxnLgrSeq != 0 {
+		out["PreviousTxnLgrSeq"] = l.PreviousTxnLgrSeq
+	}
 	if l.present&loanBitOwnerNode != 0 {
 		out["OwnerNode"] = l.OwnerNode
 	}
@@ -1837,12 +1843,6 @@ func (l *Loan) ToMap() map[string]any {
 	}
 	if l.present&loanBitFlags != 0 {
 		out["Flags"] = l.Flags
-	}
-	if l.present&loanBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = l.PreviousTxnID
-	}
-	if l.present&loanBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = l.PreviousTxnLgrSeq
 	}
 	if l.present&loanBitLedgerIndex != 0 {
 		out["LedgerIndex"] = l.LedgerIndex

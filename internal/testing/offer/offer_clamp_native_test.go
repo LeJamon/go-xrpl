@@ -23,6 +23,7 @@ func TestOffer_RmSmallIncreasedQOffersNativeMaximum(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			env := jtx.NewTestEnv(t)
+			env.DisableFeature("fixCleanup3_5_0")
 			alice, bob, carol, dan, gw := jtx.NewAccount("alice"), jtx.NewAccount("bob"),
 				jtx.NewAccount("carol"), jtx.NewAccount("dan"), jtx.NewAccount("gw")
 			for _, acc := range []*jtx.Account{alice, bob, carol, dan, gw} {

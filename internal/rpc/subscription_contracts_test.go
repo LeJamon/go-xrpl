@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -190,9 +191,58 @@ func TestRTAccountsAliasAndCanonicalPrecedence(t *testing.T) {
 	})
 }
 
+func TestSubscriptionLoadCostUsesCanonicalAccountAlias(t *testing.T) {
+	ws, conn, ctx := newSpecialDispatchHarness(t)
+	ctx.Role = types.RoleAdmin
+	entries := strings.TrimSuffix(strings.Repeat(`"`+historyAccountA+`",`, 20), ",")
+	deprecated := strings.TrimSuffix(strings.Repeat(`"`+historyAccountB+`",`, 20), ",")
+	ctx.LoadCost = uint32(resource.FeeReferenceRPC().Cost())
+
+	_, rpcErr := ws.executeSubscribe(conn, ctx, types.WebSocketCommand{
+		Params: json.RawMessage(`{"accounts_proposed":[` + entries + `],"rt_accounts":[` + deprecated + `]}`),
+	})
+	require.Nil(t, rpcErr)
+	assert.Equal(t, uint32(2*resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
+}
+
+func TestUnsubscribeLoadCostCountsAccountAndMPTEntries(t *testing.T) {
+	ws, conn, ctx := newSpecialDispatchHarness(t)
+	ctx.Role = types.RoleAdmin
+	accounts := strings.TrimSuffix(strings.Repeat(`"`+historyAccountA+`",`, 20), ",")
+	mptID := strings.Repeat("0", 48)
+	mpts := strings.TrimSuffix(strings.Repeat(`"`+mptID+`",`, 20), ",")
+	ctx.LoadCost = uint32(resource.FeeReferenceRPC().Cost())
+
+	_, rpcErr := ws.executeUnsubscribe(conn, ctx, types.WebSocketCommand{
+		Params: json.RawMessage(`{"accounts":[` + accounts + `],"mpt_issuances":[` + mpts + `]}`),
+	})
+	require.Nil(t, rpcErr)
+	assert.Equal(t, uint32(3*resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
+}
+
+func TestUnsubscribeChargesAccountsBeforeInvalidHistory(t *testing.T) {
+	ws, conn, ctx := newSpecialDispatchHarness(t)
+	ctx.Role = types.RoleAdmin
+	accounts := strings.TrimSuffix(strings.Repeat(`"`+historyAccountA+`",`, 20), ",")
+	_, rpcErr := ws.executeSubscribe(conn, ctx, types.WebSocketCommand{
+		Params: json.RawMessage(`{"accounts":[` + accounts + `]}`),
+	})
+	require.Nil(t, rpcErr)
+	ctx.LoadCost = uint32(resource.FeeReferenceRPC().Cost())
+
+	_, rpcErr = ws.executeUnsubscribe(conn, ctx, types.WebSocketCommand{
+		Params: json.RawMessage(`{"accounts":[` + accounts + `],"account_history_tx_stream":{"account":"not-an-account"}}`),
+	})
+	require.NotNil(t, rpcErr)
+	assert.Equal(t, "invalidParams", rpcErr.ErrorString)
+	assert.Equal(t, uint32(2*resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
+	assert.False(t, conn.registration.Snapshot().Has(types.SubAccounts))
+}
+
 func TestAccountHistorySubscribeCapabilityAndValidation(t *testing.T) {
 	t.Run("transaction table gate precedes nested validation", func(t *testing.T) {
 		ws, conn, ctx := newSpecialDispatchHarness(t)
+		ctx.Role = types.RoleAdmin
 		setHistoryServices(ws, ctx, &txTablesOffLedger{newMockLedgerService()}, newHistorySubscriptionProvider())
 		ctx.LoadCost = uint32(resource.FeeReferenceRPC().Cost())
 
@@ -207,6 +257,7 @@ func TestAccountHistorySubscribeCapabilityAndValidation(t *testing.T) {
 
 	t.Run("missing replay provider fails closed", func(t *testing.T) {
 		ws, conn, ctx := newSpecialDispatchHarness(t)
+		ctx.Role = types.RoleAdmin
 		setHistoryServices(ws, ctx, newMockLedgerService(), nil)
 		_, rpcErr := ws.executeSubscribe(conn, ctx, types.WebSocketCommand{
 			Params: json.RawMessage(`{"account_history_tx_stream":{"account":"` + historyAccountA + `"}}`),
@@ -217,6 +268,7 @@ func TestAccountHistorySubscribeCapabilityAndValidation(t *testing.T) {
 
 	t.Run("success sets medium load warning and rejects duplicates", func(t *testing.T) {
 		ws, conn, ctx := newSpecialDispatchHarness(t)
+		ctx.Role = types.RoleAdmin
 		provider := newHistorySubscriptionProvider()
 		setHistoryServices(ws, ctx, newMockLedgerService(), provider)
 		ctx.LoadCost = uint32(resource.FeeReferenceRPC().Cost())
@@ -239,6 +291,7 @@ func TestAccountHistorySubscribeCapabilityAndValidation(t *testing.T) {
 
 	t.Run("bad account is invalidParams after medium charge", func(t *testing.T) {
 		ws, conn, ctx := newSpecialDispatchHarness(t)
+		ctx.Role = types.RoleAdmin
 		setHistoryServices(ws, ctx, newMockLedgerService(), newHistorySubscriptionProvider())
 		ctx.LoadCost = uint32(resource.FeeReferenceRPC().Cost())
 
@@ -253,6 +306,7 @@ func TestAccountHistorySubscribeCapabilityAndValidation(t *testing.T) {
 
 func TestAccountHistoryUnsubscribeModesAndCleanup(t *testing.T) {
 	ws, conn, ctx := newSpecialDispatchHarness(t)
+	ctx.Role = types.RoleAdmin
 	provider := newHistorySubscriptionProvider()
 	setHistoryServices(ws, ctx, newMockLedgerService(), provider)
 

@@ -7,14 +7,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
 )
 
-// fixAMMv1_1Enabled reports whether fixAMMv1_1 governs this execution,
-// nil-defaulting to the active-network value (enabled) for rules-free contexts
-// such as pathfinding liquidity estimation.
-func fixAMMv1_1Enabled(sb *PaymentSandbox) bool {
-	rules := sb.Rules()
-	return rules == nil || rules.Enabled(amendment.FeatureFixAMMv1_1)
-}
-
 // QualityUpperBound returns an upper bound on the quality of this step.
 // It selects the tip offer (CLOB or AMM), then adjusts the tip quality for
 // transfer fees exactly as GetQualityFunc does, so the two cannot drift.
@@ -29,7 +21,10 @@ func (s *BookStep) QualityUpperBound(v *PaymentSandbox, prevStepDir DebtDirectio
 
 	// AMM tip waives the output transfer fee; CLOB tip does not.
 	// Reference: rippled BookStep.cpp lines 594-604.
-	q := s.adjustQualityWithFees(v, *tipQ, prevStepDir, isAMM, isAMM)
+	q, ok := s.adjustedQualityWithFees(v, *tipQ, prevStepDir, isAMM, isAMM)
+	if !ok {
+		return nil, dir
+	}
 	return &q, dir
 }
 
@@ -51,7 +46,10 @@ func (s *BookStep) GetQualityFunc(v *PaymentSandbox, prevStepDir DebtDirection) 
 		// For payments: adjustQualityWithFees with WaiveTransferFee::Yes and qOne
 		// Reference: rippled BookStep.cpp lines 620-636
 		qOne := qualityOne
-		q := s.adjustQualityWithFees(v, qOne, prevStepDir, true, true)
+		q, ok := s.adjustedQualityWithFees(v, qOne, prevStepDir, true, true)
+		if !ok {
+			return nil, dir
+		}
 		if q.Value == qOne.Value {
 			// No fee adjustment needed
 			return res, dir
@@ -67,8 +65,32 @@ func (s *BookStep) GetQualityFunc(v *PaymentSandbox, prevStepDir DebtDirection) 
 
 	// CLOB (constant quality function)
 	// Reference: rippled BookStep.cpp lines 639-647
-	q := s.adjustQualityWithFees(v, *res.quality, prevStepDir, false, false)
+	q, ok := s.adjustedQualityWithFees(v, *res.quality, prevStepDir, false, false)
+	if !ok {
+		return nil, dir
+	}
 	return newCLOBLikeQualityFunction(numberMath{ctx: v.NumberContext()}, q), dir
+}
+
+// adjustedQualityWithFees mirrors rippled's overflow policy for the
+// fee-adjusted quality used to rank strands. Under fixCleanup3_5_0 an
+// unrepresentable quality leaves the strand unranked; older amendments retain
+// the historical exception behavior.
+func (s *BookStep) adjustedQualityWithFees(
+	v *PaymentSandbox,
+	ofrQ Quality,
+	prevStepDir DebtDirection,
+	waiveOutFee, isAMM bool,
+) (q Quality, ok bool) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if !isAmountOverflowPanic(recovered) || v.Rules() == nil || !v.Rules().Enabled(amendment.FeatureFixCleanup3_5_0) {
+				panic(recovered)
+			}
+			ok = false
+		}
+	}()
+	return s.adjustQualityWithFees(v, ofrQ, prevStepDir, waiveOutFee, isAMM), true
 }
 
 // tip selects the best offer between the CLOB tip and the AMM synthetic offer,
@@ -77,18 +99,18 @@ func (s *BookStep) GetQualityFunc(v *PaymentSandbox, prevStepDir DebtDirection) 
 // lobQuality holds the tip. Returns (nil, nil) when there are no offers.
 //
 // This is the single shared tip resolution used by both QualityUpperBound and
-// GetQualityFunc, so the fixAMMv1_1 quality-threshold logic cannot drift.
+// GetQualityFunc, so the quality-threshold logic cannot drift.
 // Reference: rippled BookStep.cpp tip() lines 938-974.
 func (s *BookStep) tip(sb *PaymentSandbox) (lobQuality *Quality, ammOffer *AMMOffer) {
 	lobQuality = s.getCLOBTipQuality(sb)
 
 	if s.ammLiquidity != nil {
-		// With fixAMMv1_1, pass a quality threshold to getAMMOffer so the AMM
+		// Pass a quality threshold to getAMMOffer so the AMM
 		// doesn't generate tiny offers when its quality barely exceeds CLOB.
 		// This prevents the payment engine from going into many iterations.
 		// Reference: rippled BookStep.cpp tip() lines 962-967
 		var qualityThreshold *Quality
-		if fixAMMv1_1Enabled(sb) && lobQuality != nil {
+		if lobQuality != nil {
 			qualityThreshold = s.tipQualityThreshold(*lobQuality)
 		}
 
@@ -194,12 +216,11 @@ func (s *BookStep) adjustQualityWithFees(v *PaymentSandbox, ofrQ Quality, prevSt
 
 	if s.offerCrossing {
 		// Offer crossing. The quality upper bound assumes no fee unless the
-		// single-path AMM out amount is non-constant under fixAMMv1_1; in all
-		// other cases (pre-fix, CLOB, or multi-path AMM) the quality is
-		// returned unadjusted. AMM never pays the out fee here.
+		// single-path AMM out amount is non-constant; for a CLOB or multi-path
+		// AMM tip the quality is returned unadjusted. AMM never pays the out fee here.
 		// Reference: rippled BookStep.cpp lines 519-558.
 		multiPath := s.ammLiquidity != nil && s.ammLiquidity.ammContext.MultiPath()
-		if !fixAMMv1_1Enabled(v) || !isAMM || multiPath {
+		if !isAMM || multiPath {
 			return ofrQ
 		}
 		trIn = QualityOne
@@ -226,7 +247,7 @@ func (s *BookStep) adjustQualityWithFees(v *PaymentSandbox, ofrQ Quality, prevSt
 	trInAmt := NewIOUEitherAmount(state.NewIssuedAmountFromValue(int64(trIn), 0, "", ""))
 	q1 := QualityFromAmountsWithNumberContext(trInAmt, trOutAmt, v.NumberContext())
 
-	return q1.Compose(ofrQ)
+	return q1.composeWithNumberContext(ofrQ, v.NumberContext())
 }
 
 // transferRateIn returns the transfer rate for incoming currency.

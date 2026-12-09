@@ -238,3 +238,22 @@ func TestHandleGetObjects_FetchPackReplyForwardedToRouter(t *testing.T) {
 		t.Fatal("fetch-pack reply was not forwarded to the router channel")
 	}
 }
+
+func TestHandleGetObjects_OtherReplyIsCharged(t *testing.T) {
+	o, peer := newFetchPackTestOverlay(t, &fakeFetchPackProvider{})
+	charges := recordPeerCharges(peer)
+	payload, err := message.Encode(&message.GetObjectByHash{
+		ObjType: message.ObjectTypeTransactions,
+		Query:   false,
+		Objects: []message.IndexedObject{{Hash: bytes.Repeat([]byte{0x02}, 32), Data: []byte{0x09}}},
+	})
+	require.NoError(t, err)
+
+	o.onMessageReceived(Event{
+		PeerID:      peer.ID(),
+		MessageType: message.TypeGetObjects,
+		Payload:     payload,
+	})
+
+	assert.Contains(t, charges.String(), "useless data ($150)")
+}

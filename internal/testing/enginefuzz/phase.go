@@ -81,7 +81,7 @@ type phaseTrace struct {
 
 func decodePhaseTrace(data []byte) phaseTrace {
 	s := &stream{data: data}
-	tr := phaseTrace{Profile: profileV341}
+	tr := phaseTrace{Profile: profileFrozen}
 	if s.drained() {
 		return tr
 	}
@@ -341,5 +341,5 @@ func phaseSeedCorpus() []struct {
 	return []struct {
 		Name  string
 		Trace phaseTrace
-	}{{Name: "common-fields-and-apply-flags", Trace: phaseTrace{Profile: profileV341, Steps: steps}}}
+	}{{Name: "common-fields-and-apply-flags", Trace: phaseTrace{Profile: profileFrozen, Steps: steps}}}
 }

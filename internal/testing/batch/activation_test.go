@@ -12,6 +12,7 @@ import (
 
 func TestBatchWrapperActivationBoundary(t *testing.T) {
 	env := newBatchEnv(t)
+	env.DisableFeature("fixCleanup3_5_0")
 	env.DisableFeature("fixBatchV1_2")
 
 	alice, bob := jtx.NewAccount("alice"), jtx.NewAccount("bob")

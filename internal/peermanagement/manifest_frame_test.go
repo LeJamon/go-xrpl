@@ -170,10 +170,10 @@ func TestSpooledManifestTrafficCountsInitializedFrames(t *testing.T) {
 			peer.SetManifestSpoolDir(spoolDir)
 			peer.bufReader = bufio.NewReader(bytes.NewReader(compressedManifestFrame(t, wire, uint32(len(payload)))))
 			if tc.missingField {
-				require.ErrorIs(t, peer.readLoop(t.Context()), message.ErrMalformedWire)
+				require.ErrorIs(t, peer.readLoop(t.Context()), io.EOF)
 				require.Empty(t, manifests)
 				require.Zero(t, peer.traffic.TotalStats().MessagesIn)
-				require.Equal(t, "[]", charges.String())
+				require.Contains(t, charges.String(), "wire-invalid")
 				entries, readErr := os.ReadDir(spoolDir)
 				require.NoError(t, readErr)
 				require.Empty(t, entries)
@@ -205,7 +205,7 @@ func TestSpooledManifestDecodeFailureStopsReadLoopBeforeFollowingFrame(t *testin
 	peer.SetManifestSpoolDir(spoolDir)
 	peer.SetInboundReadBudget(newReadBudget(int64(2*manifestSpoolThreshold + 2)))
 
-	malformed := compressedManifestFrame(t, []byte{0xff}, uint32(manifestSpoolThreshold+1))
+	malformed := compressedManifestFrame(t, bytes.Repeat([]byte{0xff}, (manifestSpoolThreshold+1)/255+1), uint32(manifestSpoolThreshold+1))
 	following, err := message.BuildWireMessage(message.TypePing, []byte{0x08, 0x00})
 	require.NoError(t, err)
 	peer.bufReader = bufio.NewReader(bytes.NewReader(append(malformed, following...)))

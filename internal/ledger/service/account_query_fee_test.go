@@ -102,6 +102,27 @@ func TestGetNoRippleCheck_SuggestedFeesFollowLoad(t *testing.T) {
 	}
 }
 
+func TestNoRippleCheckProblemsWithoutSuggestionsSkipFeeSettings(t *testing.T) {
+	svc := newOfferTestService(t)
+	account, _ := addressFromBytes(t, 0x10)
+	peer, _ := addressFromBytes(t, 0x40)
+	insertAccountRoot(t, svc, account, 1_000_000_000, 0)
+	insertLineRaw(t, svc, account, peer, "USD", "0", "100", "100", 0)
+	if err := svc.openLedger.Update(keylet.Fees(), make([]byte, 12)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.openLedger.FeesContext(t.Context()); err == nil {
+		t.Fatal("expected unreadable FeeSettings")
+	}
+	result, err := svc.GetNoRippleCheck(t.Context(), account, "user", "current", 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Problems) != 1 || len(result.Transactions) != 0 {
+		t.Fatalf("got %d problems and %d transactions", len(result.Problems), len(result.Transactions))
+	}
+}
+
 func TestGetNoRippleCheck_UsesSelectedLedgerFee(t *testing.T) {
 	svc := newOfferTestService(t)
 	account, accountID := addressFromBytes(t, 0x10)

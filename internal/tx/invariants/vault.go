@@ -10,17 +10,11 @@ import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
 	"github.com/LeJamon/go-xrpl/internal/tx/vault"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/LeJamon/go-xrpl/protocol"
-)
-
-// Loan transaction type codes not yet named in the protocol package.
-const (
-	ttLoanSet    TxType = 80
-	ttLoanManage TxType = 82
-	ttLoanPay    TxType = 84
 )
 
 // vvMaxMPTokenAmount is the default share-supply cap (2^63-1) when a share
@@ -121,6 +115,10 @@ type vvVault struct {
 	assetsAvailable     state.XRPLNumber
 	assetsMaximum       state.XRPLNumber
 	lossUnrealized      state.XRPLNumber
+	assetsDeployed      state.XRPLNumber
+	yieldUnrealized     state.XRPLNumber
+	leVersion           uint8
+	scale               uint8
 	vaultKind           uint8
 	hasVaultKind        bool
 	subscriptionDate    uint32
@@ -167,13 +165,14 @@ func validVault(tx Transaction, result Result, fee uint64, entries []InvariantEn
 		numberContext = numberContexts[0]
 	}
 	c := &vvChecker{
-		deltas:      map[[32]byte]vvDelta{},
-		view:        view,
-		fee:         fee,
-		txType:      tx.TxType(),
-		rules:       rules,
-		numberScale: numberContext.Scale(),
-		hasTxField:  tx.TxHasField,
+		deltas:        map[[32]byte]vvDelta{},
+		view:          view,
+		fee:           fee,
+		txType:        tx.TxType(),
+		rules:         rules,
+		numberContext: numberContext,
+		numberScale:   numberContext.Scale(),
+		hasTxField:    tx.TxHasField,
 	}
 	if flat, err := tx.Flatten(); err == nil {
 		c.flat = flat
@@ -213,6 +212,7 @@ type vvChecker struct {
 	flat                  map[string]any
 	txAccountID           [20]byte
 	rules                 *amendment.Rules
+	numberContext         state.NumberContext
 	numberScale           state.MantissaScale
 	hasTxField            func(string) bool
 	feePayerID            [20]byte
@@ -568,6 +568,9 @@ func (c *vvChecker) finalizeUpdate() string {
 		if !afterVault.assetsAvailable.IsZero() {
 			return "updated zero sized vault must have no assets available"
 		}
+		if afterVault.leVersion == vault.VaultVersionFixedPrecision && !afterVault.assetsDeployed.IsZero() {
+			return "updated zero sized vault must have no AssetsDeployed"
+		}
 	} else if updatedShares.sharesTotal > updatedShares.sharesMax {
 		return "updated shares must not exceed maximum"
 	}
@@ -577,7 +580,8 @@ func (c *vvChecker) finalizeUpdate() string {
 	}
 	if afterVault.assetsAvailable.Cmp(afterVault.assetsTotal) > 0 {
 		return "assets available must not be greater than assets outstanding"
-	} else {
+	}
+	if afterVault.leVersion != vault.VaultVersionFixedPrecision {
 		gapExceeded := afterVault.lossUnrealized.Cmp(afterVault.assetsTotal.Sub(afterVault.assetsAvailable)) > 0
 		if c.rules != nil && c.fixCleanup3_4_0Enabled() {
 			scale := afterVault.asset.scaleOf(afterVault.assetsTotal)
@@ -601,6 +605,26 @@ func (c *vvChecker) finalizeUpdate() string {
 	if afterVault.assetsMaximum.Signum() < 0 {
 		return "assets maximum must be positive"
 	}
+	if afterVault.leVersion == vault.VaultVersionFixedPrecision {
+		if afterVault.assetsDeployed.Signum() < 0 || afterVault.yieldUnrealized.Signum() < 0 {
+			return "fixed-precision vault balance must be non-negative"
+		}
+		if !fixedPrecisionAmountRepresentable(afterVault.asset, afterVault.assetsDeployed) {
+			return "fixed-precision vault AssetsDeployed must be exactly representable at the vault asset's precision"
+		}
+		if afterVault.lossUnrealized.Cmp(afterVault.assetsDeployed) > 0 {
+			return "fixed-precision vault loss must not exceed assets deployed"
+		}
+		derivedTotal := afterVault.assetsAvailable.AddRounded(afterVault.assetsDeployed, state.RoundDownward)
+		derivedTotal = derivedTotal.RoundToAssetScale(
+			afterVault.asset.integral(),
+			derivedTotal.AssetExponent(afterVault.asset.integral(), state.RoundDownward),
+			state.RoundDownward,
+		)
+		if derivedTotal.Cmp(afterVault.assetsTotal) != 0 {
+			return "fixed-precision vault assets total must equal available plus deployed"
+		}
+	}
 
 	if len(c.beforeVault) == 0 && c.txType != protocol.TxTypeVaultCreate {
 		return "vault created by a wrong transaction type"
@@ -608,8 +632,21 @@ func (c *vvChecker) finalizeUpdate() string {
 
 	if len(c.beforeVault) != 0 &&
 		afterVault.lossUnrealized.Cmp(c.beforeVault[0].lossUnrealized) != 0 &&
-		c.txType != ttLoanManage && c.txType != ttLoanPay {
+		c.txType != protocol.TxTypeLoanManage && c.txType != protocol.TxTypeLoanPay {
 		return "vault transaction must not change loss unrealized"
+	}
+	if afterVault.leVersion == vault.VaultVersionFixedPrecision && len(c.beforeVault) != 0 {
+		beforeVault := c.beforeVault[0]
+		fixedBalanceWriter := c.txType == protocol.TxTypeLoanSet ||
+			c.txType == protocol.TxTypeLoanPay || c.txType == protocol.TxTypeLoanManage
+		if afterVault.assetsDeployed.Cmp(beforeVault.assetsDeployed) != 0 &&
+			!fixedBalanceWriter {
+			return "vault transaction must not change AssetsDeployed"
+		}
+		if afterVault.yieldUnrealized.Cmp(beforeVault.yieldUnrealized) != 0 &&
+			!fixedBalanceWriter {
+			return "vault transaction must not change yield unrealized"
+		}
 	}
 
 	var beforeShares *vvShares
@@ -635,12 +672,12 @@ func (c *vvChecker) finalizeUpdate() string {
 		return c.finalizeWithdraw(afterVault)
 	case protocol.TxTypeVaultClawback:
 		return c.finalizeClawback(afterVault, beforeShares)
-	case ttLoanSet:
+	case protocol.TxTypeLoanSet:
 		if c.vaultPhase(afterVault) != vault.VaultPhaseNoPhase && c.vaultPhase(afterVault) != vault.VaultPhaseInvestment {
 			return "loan origination only allowed in Investment phase"
 		}
 		return ""
-	case ttLoanManage, ttLoanPay:
+	case protocol.TxTypeLoanManage, protocol.TxTypeLoanPay:
 		return ""
 	default:
 		return ""
@@ -652,7 +689,9 @@ func (c *vvChecker) finalizeCreate(afterVault vvVault, updatedShares vvShares) s
 		return "create operation must not have updated a vault"
 	}
 	if !afterVault.assetsAvailable.IsZero() || !afterVault.assetsTotal.IsZero() ||
-		!afterVault.lossUnrealized.IsZero() || updatedShares.sharesTotal != 0 {
+		!afterVault.lossUnrealized.IsZero() || updatedShares.sharesTotal != 0 ||
+		(afterVault.leVersion == vault.VaultVersionFixedPrecision &&
+			(!afterVault.assetsDeployed.IsZero() || !afterVault.yieldUnrealized.IsZero())) {
 		return "created vault must be empty"
 	}
 	sharesIssuer := vvMPTIDIssuer(updatedShares.shareMPTID)
@@ -682,6 +721,18 @@ func (c *vvChecker) finalizeCreate(afterVault vvVault, updatedShares vvShares) s
 		}
 	}
 	return ""
+}
+
+func fixedPrecisionAmountRepresentable(asset vvAsset, value state.XRPLNumber) (representable bool) {
+	defer func() {
+		if recover() != nil {
+			representable = false
+		}
+	}()
+	if asset.isXRP && !vault.IsRepresentable(txcore.Asset{Currency: "XRP"}, value) {
+		return false
+	}
+	return value.RoundToAsset(asset.integral()).Cmp(value) == 0
 }
 
 func (c *vvChecker) finalizeSet(afterVault vvVault, updatedShares vvShares, beforeShares *vvShares) string {
@@ -832,6 +883,21 @@ func (c *vvChecker) finalizeWithdraw(afterVault vvVault) string {
 	return ""
 }
 
+// transferRate returns the transfer rate the vault asset's issuer charges.
+func (c *vvChecker) transferRate(a vvAsset) uint32 {
+	if a.isXRP {
+		return txcore.TransferRateParity
+	}
+	if a.isMPT {
+		return mptutil.TransferRate(mptInvariantView{ReadView: c.view, rules: c.rules}, a.mptID)
+	}
+	issuer, err := txcore.ReadAccountRoot(c.view, a.issuer)
+	if err != nil || issuer == nil || issuer.TransferRate == 0 {
+		return txcore.TransferRateParity
+	}
+	return issuer.TransferRate
+}
+
 func (c *vvChecker) reconcileWithdrawAssets(beforeVault, afterVault vvVault, vaultAsset vvAsset) string {
 	maybeVaultDeltaAssets, ok := c.deltaAssets(vaultAsset, afterVault.pseudoID)
 	zeroDeltaIsLegitimate := c.rules != nil && c.fixCleanup3_4_0Enabled() &&
@@ -892,12 +958,21 @@ func (c *vvChecker) reconcileWithdrawAssets(beforeVault, afterVault vvVault, vau
 				return "withdrawal must increase destination balance"
 			}
 			localPseudoDeltaAssets := vaultAsset.round(vaultPseudoDeltaAssets, localMinScale)
+			expectedDestinationDelta := localPseudoDeltaAssets.Negate()
+			rate := c.transferRate(vaultAsset)
+			feeAdjusted := c.rules != nil && c.rules.Enabled(amendment.FeatureFixCleanup3_5_0) &&
+				distinctDestination && !vaultAsset.isXRP && c.txAccountID != vaultAsset.issuerID() &&
+				rate != txcore.TransferRateParity
+			if feeAdjusted {
+				expectedDestinationDelta = vault.SubtractTransferFee(
+					expectedDestinationDelta, vaultAsset.integral(), rate, c.numberContext)
+			}
 			destroyedAssets := maybeVaultDeltaAssets.delta.Negate().Sub(destinationDelta.delta)
-			destroyedIsSubULP := tolerateZeroDelta &&
+			destroyedIsSubULP := !feeAdjusted && tolerateZeroDelta &&
 				vaultAsset.roundMode(destroyedAssets, destinationDelta.scale, state.RoundDownward).IsZero()
-			addsUp := localPseudoDeltaAssets.Negate().Cmp(roundedDestinationDelta) == 0
+			addsUp := expectedDestinationDelta.Cmp(roundedDestinationDelta) == 0
 			if c.rules != nil && c.fixCleanup3_4_0Enabled() {
-				addsUp = c.agreesWithinOneUnit(localPseudoDeltaAssets.Negate(), roundedDestinationDelta, vaultAsset, localMinScale)
+				addsUp = c.agreesWithinOneUnit(expectedDestinationDelta, roundedDestinationDelta, vaultAsset, localMinScale)
 			}
 			if !destroyedIsSubULP && !addsUp {
 				return "withdrawal must change vault and destination balance by equal amount"
@@ -1076,6 +1151,22 @@ func vvMakeVault(decoded decodedLendingEntry, key [32]byte, scale state.Mantissa
 	v.assetsAvailable = vvNumberValue(model.HasAssetsAvailable, model.GetAssetsAvailable, scale)
 	v.assetsMaximum = vvNumberValue(model.HasAssetsMaximum, model.GetAssetsMaximum, scale)
 	v.lossUnrealized = vvNumberValue(model.HasLossUnrealized, model.GetLossUnrealized, scale)
+	v.assetsDeployed = vvNumberValue(model.HasAssetsDeployed, model.GetAssetsDeployed, scale)
+	v.yieldUnrealized = vvNumberValue(model.HasYieldUnrealized, model.GetYieldUnrealized, scale)
+	if model.HasLEVersion() {
+		value, err := model.GetLEVersion()
+		if err != nil {
+			return v, false
+		}
+		v.leVersion = value
+	}
+	if model.HasScale() {
+		value, err := model.GetScale()
+		if err != nil {
+			return v, false
+		}
+		v.scale = value
+	}
 	if model.HasVaultKind() {
 		kind, err := model.GetVaultKind()
 		if err != nil {

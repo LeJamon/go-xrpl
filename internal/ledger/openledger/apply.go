@@ -220,10 +220,13 @@ func applyAndClassify(bp *txengine.BlockProcessor, transaction tx.Transaction, b
 // retry parameter (sets tapRETRY so tec results land in retries instead of
 // committing).
 func applyOneSingle(view *ledger.Ledger, transaction tx.Transaction, blob []byte, retry bool, cfg ApplyConfig) Result {
+	ledgerFees := view.Fees()
 	engineConfig := tx.EngineConfig{
 		BaseFee:                 cfg.BaseFee,
 		ReserveBase:             cfg.ReserveBase,
 		ReserveIncrement:        cfg.ReserveIncrement,
+		SmartEscrow:             ledgerFees.EffectiveSmartEscrowFees(),
+		SmartEscrowSet:          ledgerFees.SmartEscrowSet,
 		LedgerSequence:          cfg.LedgerSequence,
 		NetworkID:               cfg.NetworkID,
 		ParentCloseTime:         cfg.ParentCloseTime,
@@ -473,10 +476,13 @@ func applyTxsWithOwnership(
 	}
 
 	buildEngine := func(certainRetry, skipSig bool) *txengine.BlockProcessor {
+		ledgerFees := view.Fees()
 		engineConfig := tx.EngineConfig{
 			BaseFee:                 cfg.BaseFee,
 			ReserveBase:             cfg.ReserveBase,
 			ReserveIncrement:        cfg.ReserveIncrement,
+			SmartEscrow:             ledgerFees.EffectiveSmartEscrowFees(),
+			SmartEscrowSet:          ledgerFees.SmartEscrowSet,
 			LedgerSequence:          cfg.LedgerSequence,
 			NetworkID:               cfg.NetworkID,
 			ParentCloseTime:         cfg.ParentCloseTime,

@@ -65,21 +65,24 @@ func (c *websocketConnection) closeSocket() {
 	})
 }
 func (c *websocketConnection) closeWithPolicyViolation(reason string) {
-	c.Cancel()
+	c.closeWithCode(websocket.ClosePolicyViolation, reason)
+}
+
+func (c *websocketConnection) closeWithCode(code int, reason string) {
 	if c.conn != nil {
 		_ = c.conn.WriteControl(
 			websocket.CloseMessage,
-			websocket.FormatCloseMessage(websocket.ClosePolicyViolation, reason),
+			websocket.FormatCloseMessage(code, reason),
 			time.Now().Add(time.Second),
 		)
 	}
+	// Cancellation releases the reader, which can close the socket immediately.
 	c.closeSocket()
 }
 func (ws *WebSocketServer) closeConnection(wsConn *websocketConnection) {
 	wsConn.Cancel()
-	wsConn.resourceConsumer.Release()
-
 	wsConn.clearPathFindSession()
+	wsConn.resourceConsumer.Release()
 
 	ws.detachConnection(wsConn)
 

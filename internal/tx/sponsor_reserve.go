@@ -12,6 +12,21 @@ import (
 	"github.com/LeJamon/go-xrpl/ledger/entry"
 )
 
+// EscrowOwnerCount uses the decoded byte length of the escrow’s hex-encoded bytecode.
+func EscrowOwnerCount(bytecode *string) uint32 {
+	if bytecode == nil || len(*bytecode) == 0 {
+		return 1
+	}
+	return uint32((len(*bytecode)/2 + 499) / 500)
+}
+
+func ProposalOwnerCount(proposed map[string]any) uint32 {
+	if proposed["TransactionType"] == TypeBatch.String() {
+		return 10
+	}
+	return 5
+}
+
 func reserveOwnerCount(account *state.AccountRoot, ownerDelta int) (uint32, bool) {
 	if account == nil || account.SponsoredOwnerCount > account.OwnerCount {
 		return 0, false

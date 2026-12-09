@@ -36,10 +36,10 @@ type PayChannel struct {
 	SourceTag         uint32
 	DestinationTag    uint32
 	OwnerNode         string // UInt64 (lowercase hex, no leading zeros)
-	DestinationNode   string // UInt64 (lowercase hex, no leading zeros)
-	Flags             uint32
 	PreviousTxnID     string // Hash256 (uppercase hex)
 	PreviousTxnLgrSeq uint32
+	DestinationNode   string // UInt64 (lowercase hex, no leading zeros)
+	Flags             uint32
 	LedgerIndex       string // Hash256 (uppercase hex)
 	Sponsor           string // AccountID (base58)
 }
@@ -62,10 +62,10 @@ const (
 	paychannelBitSourceTag
 	paychannelBitDestinationTag
 	paychannelBitOwnerNode
-	paychannelBitDestinationNode
-	paychannelBitFlags
 	paychannelBitPreviousTxnID
 	paychannelBitPreviousTxnLgrSeq
+	paychannelBitDestinationNode
+	paychannelBitFlags
 	paychannelBitLedgerIndex
 	paychannelBitSponsor
 )
@@ -154,20 +154,6 @@ func (p *PayChannel) SetOwnerNode(value string) {
 	p.present |= paychannelBitOwnerNode
 }
 
-// SetDestinationNode assigns DestinationNode and updates its serialized presence.
-func (p *PayChannel) SetDestinationNode(value string) {
-	p.DestinationNode = value
-	p.dirty = true
-	p.present |= paychannelBitDestinationNode
-}
-
-// SetFlags assigns Flags and updates its serialized presence.
-func (p *PayChannel) SetFlags(value uint32) {
-	p.Flags = value
-	p.dirty = true
-	p.present |= paychannelBitFlags
-}
-
 // SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
 func (p *PayChannel) SetPreviousTxnID(value string) {
 	p.PreviousTxnID = value
@@ -180,6 +166,20 @@ func (p *PayChannel) SetPreviousTxnLgrSeq(value uint32) {
 	p.PreviousTxnLgrSeq = value
 	p.dirty = true
 	p.present |= paychannelBitPreviousTxnLgrSeq
+}
+
+// SetDestinationNode assigns DestinationNode and updates its serialized presence.
+func (p *PayChannel) SetDestinationNode(value string) {
+	p.DestinationNode = value
+	p.dirty = true
+	p.present |= paychannelBitDestinationNode
+}
+
+// SetFlags assigns Flags and updates its serialized presence.
+func (p *PayChannel) SetFlags(value uint32) {
+	p.Flags = value
+	p.dirty = true
+	p.present |= paychannelBitFlags
 }
 
 // SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
@@ -482,6 +482,45 @@ func (p *PayChannel) SetOwnerNodeValue(value uint64) {
 	p.SetOwnerNode(uint64ValueToString(value, false))
 }
 
+// HasPreviousTxnID reports whether PreviousTxnID is present.
+func (p *PayChannel) HasPreviousTxnID() bool {
+	return p != nil && p.present&paychannelBitPreviousTxnID != 0
+}
+
+// GetPreviousTxnID returns the typed 256-bit hash.
+func (p *PayChannel) GetPreviousTxnID() ([32]byte, error) {
+	var result [32]byte
+	if p == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(p.PreviousTxnID, "PayChannel.PreviousTxnID", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetPreviousTxnIDValue assigns a typed 256-bit hash.
+func (p *PayChannel) SetPreviousTxnIDValue(value [32]byte) {
+	p.SetPreviousTxnID(hashValueToString(value[:]))
+}
+
+// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
+func (p *PayChannel) HasPreviousTxnLgrSeq() bool {
+	return p != nil && p.present&paychannelBitPreviousTxnLgrSeq != 0
+}
+
+// GetPreviousTxnLgrSeq returns the typed UInt32 value.
+func (p *PayChannel) GetPreviousTxnLgrSeq() (uint32, error) {
+	if p == nil {
+		return 0, nil
+	}
+	return p.PreviousTxnLgrSeq, nil
+}
+
+// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
+func (p *PayChannel) SetPreviousTxnLgrSeqValue(value uint32) {
+	p.SetPreviousTxnLgrSeq(value)
+}
+
 // HasDestinationNode reports whether DestinationNode is present.
 func (p *PayChannel) HasDestinationNode() bool {
 	return p != nil && p.present&paychannelBitDestinationNode != 0
@@ -526,45 +565,6 @@ func (p *PayChannel) GetFlags() (uint32, error) {
 // SetFlagsValue assigns a typed UInt32 value.
 func (p *PayChannel) SetFlagsValue(value uint32) {
 	p.SetFlags(value)
-}
-
-// HasPreviousTxnID reports whether PreviousTxnID is present.
-func (p *PayChannel) HasPreviousTxnID() bool {
-	return p != nil && p.present&paychannelBitPreviousTxnID != 0
-}
-
-// GetPreviousTxnID returns the typed 256-bit hash.
-func (p *PayChannel) GetPreviousTxnID() ([32]byte, error) {
-	var result [32]byte
-	if p == nil {
-		return result, nil
-	}
-	raw, err := hashValueFromString(p.PreviousTxnID, "PayChannel.PreviousTxnID", 32)
-	copy(result[:], raw)
-	return result, err
-}
-
-// SetPreviousTxnIDValue assigns a typed 256-bit hash.
-func (p *PayChannel) SetPreviousTxnIDValue(value [32]byte) {
-	p.SetPreviousTxnID(hashValueToString(value[:]))
-}
-
-// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
-func (p *PayChannel) HasPreviousTxnLgrSeq() bool {
-	return p != nil && p.present&paychannelBitPreviousTxnLgrSeq != 0
-}
-
-// GetPreviousTxnLgrSeq returns the typed UInt32 value.
-func (p *PayChannel) GetPreviousTxnLgrSeq() (uint32, error) {
-	if p == nil {
-		return 0, nil
-	}
-	return p.PreviousTxnLgrSeq, nil
-}
-
-// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
-func (p *PayChannel) SetPreviousTxnLgrSeqValue(value uint32) {
-	p.SetPreviousTxnLgrSeq(value)
 }
 
 // HasLedgerIndex reports whether LedgerIndex is present.
@@ -684,14 +684,14 @@ func (p *PayChannel) validateDecoded() error {
 	if p.present&paychannelBitOwnerNode == 0 {
 		return errors.New("ledgerfields: PayChannel: required field OwnerNode is missing")
 	}
-	if p.present&paychannelBitFlags == 0 {
-		return errors.New("ledgerfields: PayChannel: required field Flags is missing")
-	}
 	if p.present&paychannelBitPreviousTxnID == 0 {
 		return errors.New("ledgerfields: PayChannel: required field PreviousTxnID is missing")
 	}
 	if p.present&paychannelBitPreviousTxnLgrSeq == 0 {
 		return errors.New("ledgerfields: PayChannel: required field PreviousTxnLgrSeq is missing")
+	}
+	if p.present&paychannelBitFlags == 0 {
+		return errors.New("ledgerfields: PayChannel: required field Flags is missing")
 	}
 	return nil
 }
@@ -1085,17 +1085,17 @@ func (p *PayChannel) ToMap() map[string]any {
 	if p.present&paychannelBitOwnerNode != 0 {
 		out["OwnerNode"] = p.OwnerNode
 	}
-	if p.present&paychannelBitDestinationNode != 0 {
-		out["DestinationNode"] = p.DestinationNode
-	}
-	if p.present&paychannelBitFlags != 0 {
-		out["Flags"] = p.Flags
-	}
 	if p.present&paychannelBitPreviousTxnID != 0 {
 		out["PreviousTxnID"] = p.PreviousTxnID
 	}
 	if p.present&paychannelBitPreviousTxnLgrSeq != 0 {
 		out["PreviousTxnLgrSeq"] = p.PreviousTxnLgrSeq
+	}
+	if p.present&paychannelBitDestinationNode != 0 {
+		out["DestinationNode"] = p.DestinationNode
+	}
+	if p.present&paychannelBitFlags != 0 {
+		out["Flags"] = p.Flags
 	}
 	if p.present&paychannelBitLedgerIndex != 0 {
 		out["LedgerIndex"] = p.LedgerIndex

@@ -84,7 +84,7 @@ var messageDescriptors = [...]*messageDescriptor{
 		lane:     laneGeneral,
 		route:    routeNone,
 		outbound: OutboundClassOrdinary,
-		traffic:  CategoryUnknown,
+		traffic:  CategoryCluster,
 	},
 	message.TypeEndpoints: {
 		lane:     laneGeneral,

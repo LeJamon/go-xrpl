@@ -35,6 +35,7 @@ func (m *ChannelVerifyMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 			return nil, rpcerrors.RpcErrorMissingField(name)
 		}
 	}
+	setLoadHeavy(ctx)
 
 	publicKey, rpcErr := jsonCppStringValue(fields["public_key"])
 	if rpcErr != nil {
@@ -54,9 +55,10 @@ func (m *ChannelVerifyMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 		return nil, rpcerrors.RpcErrorChannelAmountMalformed()
 	}
 
-	signature, rpcErr := jsonCppStringValue(fields["signature"])
-	if rpcErr != nil {
-		return nil, rpcErr
+	// rippled 3.5.0-rc1 rejects a non-string signature with invalidParams.
+	signature, ok := strictJsonCppString(fields["signature"])
+	if !ok {
+		return nil, rpcerrors.RpcErrorInvalidParams("")
 	}
 	sigBytes, err := decodeChannelHex(signature)
 	if err != nil || len(sigBytes) == 0 {
@@ -103,11 +105,11 @@ func parsePublicKey(pubKey string) (pubKeyHex string, err error) {
 	}()
 
 	pubKeyBytes, decodeErr := addresscodec.DecodeAccountPublicKey(pubKey)
-	if decodeErr == nil && crypto.PublicKeyType(pubKeyBytes) != crypto.KeyTypeUnknown {
+	if decodeErr == nil && crypto.PublicKeyType(pubKeyBytes) != crypto.KeyTypeUnknown && !crypto.WeakEd25519Key(pubKeyBytes) {
 		return strings.ToUpper(hex.EncodeToString(pubKeyBytes)), nil
 	}
 	pubKeyBytes, hexErr := decodeChannelHex(pubKey)
-	if hexErr == nil && crypto.PublicKeyType(pubKeyBytes) != crypto.KeyTypeUnknown {
+	if hexErr == nil && crypto.PublicKeyType(pubKeyBytes) != crypto.KeyTypeUnknown && !crypto.WeakEd25519Key(pubKeyBytes) {
 		return strings.ToUpper(hex.EncodeToString(pubKeyBytes)), nil
 	}
 

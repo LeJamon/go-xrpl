@@ -21,6 +21,7 @@ const referenceFeeUnitsDeprecated uint32 = 10
 // "current" and "target". Pre-XRPFees ReserveBase/ReserveIncrement are
 // uint32; values above UINT32_MAX fall back to current at emission.
 type Stance struct {
+	SmartEscrow      *drops.SmartEscrowFees
 	BaseFee          drops.XRPAmount
 	ReserveBase      drops.XRPAmount
 	ReserveIncrement drops.XRPAmount
@@ -29,6 +30,7 @@ type Stance struct {
 // Vote is one trusted validator's per-field fee preference. A nil or illegal
 // amount is a vote for the current value.
 type Vote struct {
+	SmartEscrow      drops.SmartEscrowVotes
 	BaseFee          *drops.XRPAmount
 	ReserveBase      *drops.XRPAmount
 	ReserveIncrement *drops.XRPAmount
@@ -98,16 +100,44 @@ func DoVoting(
 	chosenReserveBase, reserveBaseChanged := reserveBase.getVotes()
 	chosenReserveIncrement, reserveIncrementChanged := reserveIncrement.getVotes()
 
-	if !baseChanged && !reserveBaseChanged && !reserveIncrementChanged {
+	var smart *drops.SmartEscrowFees
+	smartChanged := false
+	if current.SmartEscrow != nil && target.SmartEscrow != nil {
+		s := *current.SmartEscrow
+		desired := target.SmartEscrow
+		s.GasLimit = tallyUint32(s.GasLimit, desired.GasLimit, 0, drops.MaxGasLimit, votes, func(v Vote) *uint32 { return v.SmartEscrow.GasLimit })
+		s.BytecodeSizeLimit = tallyUint32(s.BytecodeSizeLimit, desired.BytecodeSizeLimit, 0, drops.MaxBytecodeSizeLimit, votes, func(v Vote) *uint32 { return v.SmartEscrow.BytecodeSizeLimit })
+		s.GasPrice = tallyUint32(s.GasPrice, desired.GasPrice, 1, math.MaxUint32, votes, func(v Vote) *uint32 { return v.SmartEscrow.GasPrice })
+		smart, smartChanged = &s, s != *current.SmartEscrow
+	}
+	if !baseChanged && !reserveBaseChanged && !reserveIncrementChanged && !smartChanged {
 		return nil, nil
 	}
 
 	chosen := Stance{
+		SmartEscrow:      smart,
 		BaseFee:          chosenBase,
 		ReserveBase:      chosenReserveBase,
 		ReserveIncrement: chosenReserveIncrement,
 	}
 	return buildSetFeeTx(upcomingSeq, current, chosen, xrpFeesEnabled)
+}
+
+func tallyUint32(current, target, lower, upper uint32, votes []Vote, field func(Vote) *uint32) uint32 {
+	if target < lower || target > upper {
+		target = current
+	}
+	tally := newVotableValue(drops.XRPAmount(current), drops.XRPAmount(target))
+	for _, v := range votes {
+		value := field(v)
+		if value == nil || *value < lower || *value > upper {
+			tally.noVote()
+		} else {
+			tally.addVote(drops.XRPAmount(*value))
+		}
+	}
+	chosen, _ := tally.getVotes()
+	return uint32(chosen)
 }
 
 // applyVote routes a field vote into the tally; missing or overflow values
@@ -149,6 +179,9 @@ func buildSetFeeTx(seq uint32, current, chosen Stance, xrpFeesEnabled bool) ([]b
 			LedgerSequence: &seq,
 		}
 
+		if s := chosen.SmartEscrow; s != nil {
+			stx.GasLimit, stx.BytecodeSizeLimit, stx.GasPrice = &s.GasLimit, &s.BytecodeSizeLimit, &s.GasPrice
+		}
 		if xrpFeesEnabled {
 			stx.BaseFeeDrops = chosen.BaseFee.String()
 			stx.ReserveBaseDrops = chosen.ReserveBase.String()

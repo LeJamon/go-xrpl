@@ -235,6 +235,7 @@ func (f *requestField[T]) UnmarshalJSON(data []byte) error {
 type jsonCppBoolField struct {
 	value   bool
 	present bool
+	isBool  bool
 }
 
 func (f *jsonCppBoolField) UnmarshalJSON(data []byte) error {
@@ -242,6 +243,7 @@ func (f *jsonCppBoolField) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &value); err != nil {
 		return err
 	}
+	_, f.isBool = value.(bool)
 	f.value = jsonCppBoolRaw(data)
 	f.present = true
 	return nil
@@ -399,6 +401,19 @@ func preflightAccountPage(
 	if rpcErr != nil {
 		return "", nil, rpcErr
 	}
+	return resolveAccountPage(ctx, selection, account, internalDetail, includeLedgerFieldsOnError)
+}
+
+// resolveAccountPage resolves an already parsed ledger selector, then rejects
+// a malformed account (with the ledger fields when includeLedgerFieldsOnError)
+// and an account missing from that ledger.
+func resolveAccountPage(
+	ctx *types.RpcContext,
+	selection ledgerselector.Selector,
+	account string,
+	internalDetail string,
+	includeLedgerFieldsOnError bool,
+) (string, map[string]any, *rpcerrors.RpcError) {
 	resolved, rpcErr := resolveLedgerSelection(ctx, selection)
 	if rpcErr != nil {
 		return "", nil, rpcErr
@@ -418,6 +433,22 @@ func preflightAccountPage(
 		return "", nil, rpcErr
 	}
 	return ledgerIndex, ledgerFields, nil
+}
+
+// validAccountMarker reports whether marker has the "<hash256>,<hint>" shape
+// of an owner-directory resume marker. The hint may carry a leading '+', and
+// anything after a second comma is ignored.
+func validAccountMarker(marker string) bool {
+	key, rest, found := strings.Cut(marker, ",")
+	if !found {
+		return false
+	}
+	if _, ok := parseUint256Hex(key); !ok {
+		return false
+	}
+	hint, _, _ := strings.Cut(rest, ",")
+	_, err := strconv.ParseUint(strings.TrimPrefix(hint, "+"), 10, 64)
+	return err == nil
 }
 
 func mergeLedgerFields(response, ledgerFields map[string]any) {
@@ -726,15 +757,16 @@ type limitRange struct {
 
 // Tuning constants matching rippled/src/xrpld/rpc/detail/Tuning.h
 var (
-	limitAccountLines    = limitRange{10, 200, 400}
-	limitAccountChannels = limitRange{10, 200, 400}
-	limitAccountObjects  = limitRange{10, 200, 400}
-	limitAccountOffers   = limitRange{10, 200, 400}
-	limitAccountTx       = limitRange{10, 200, 400}
-	limitBookOffers      = limitRange{1, 60, 100}
-	limitNoRippleCheck   = limitRange{10, 300, 400}
-	limitAccountNFTokens = limitRange{20, 100, 400}
-	limitNFTOffers       = limitRange{50, 250, 500}
+	limitAccountLines      = limitRange{10, 200, 400}
+	limitAccountChannels   = limitRange{10, 200, 400}
+	limitAccountCurrencies = limitRange{10, 10_000, 10_000}
+	limitAccountObjects    = limitRange{10, 200, 400}
+	limitAccountOffers     = limitRange{10, 200, 400}
+	limitAccountTx         = limitRange{10, 200, 400}
+	limitBookOffers        = limitRange{1, 60, 100}
+	limitNoRippleCheck     = limitRange{10, 300, 400}
+	limitAccountNFTokens   = limitRange{20, 100, 400}
+	limitNFTOffers         = limitRange{50, 250, 500}
 
 	// LedgerData limits from rippled Tuning.h: pageLength(isBinary)
 	// Binary mode: binaryPageLength = 2048

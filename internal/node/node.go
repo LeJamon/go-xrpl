@@ -204,6 +204,9 @@ func configuredLedgerLoadFees(appConfig *config.Config) drops.Fees {
 		Reserve:   standard.ReserveBase,
 		Increment: standard.ReserveIncrement,
 	}
+	if appConfig == nil {
+		return fees
+	}
 	if appConfig.Voting.ReferenceFeeSet || appConfig.Voting.ReferenceFee > 0 {
 		fees.Base = drops.XRPAmount(appConfig.Voting.ReferenceFee)
 	}
@@ -215,6 +218,10 @@ func configuredLedgerLoadFees(appConfig *config.Config) drops.Fees {
 	}
 	if appConfig.FeeDefault != nil {
 		fees.Base = drops.XRPAmount(*appConfig.FeeDefault)
+	}
+	if votes := appConfig.Voting.SmartEscrowVotes(); votes.GasLimit != nil || votes.BytecodeSizeLimit != nil || votes.GasPrice != nil {
+		fees.SmartEscrow = votes.WithDefaults()
+		fees.SmartEscrowSet = true
 	}
 	return fees
 }
@@ -675,6 +682,7 @@ func buildTable(ctx context.Context, cfg config.AmendmentsConfig, repo relationa
 			continue
 		}
 		t.UpVote(f.ID)
+		t.AddEntry(f.ID, f.Name)
 	}
 	for _, name := range cfg.Veto {
 		f := amendment.FeatureByName(name)
@@ -705,6 +713,7 @@ func buildTable(ctx context.Context, cfg config.AmendmentsConfig, repo relationa
 			t.Veto(id)
 		} else {
 			t.UpVote(id)
+			t.AddEntry(id, rec.Name)
 		}
 	}
 	return t

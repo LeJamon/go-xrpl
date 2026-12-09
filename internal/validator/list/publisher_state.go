@@ -25,6 +25,10 @@ func (a *Aggregator) ApplyList(manifestBytes, blob, signature []byte, version ui
 // override. localManifestSet must be true even for an explicitly empty local
 // manifest so the caller does not silently fall back to the global value.
 func (a *Aggregator) applyListInternal(globalManifest, localManifest []byte, localManifestSet bool, blob, signature []byte, version uint32, siteURI string, asyncDispatch bool) (Disposition, PublisherKey, uint32) {
+	return a.applyListInternalForMaster(globalManifest, localManifest, localManifestSet, blob, signature, version, siteURI, asyncDispatch, nil)
+}
+
+func (a *Aggregator) applyListInternalForMaster(globalManifest, localManifest []byte, localManifestSet bool, blob, signature []byte, version uint32, siteURI string, asyncDispatch bool, expectedMaster *PublisherKey) (Disposition, PublisherKey, uint32) {
 	if !isSupportedVersion(version) {
 		return UnsupportedVersion, PublisherKey{}, 0
 	}
@@ -50,6 +54,12 @@ func (a *Aggregator) applyListInternal(globalManifest, localManifest []byte, loc
 	}
 	masterKey := parsed.MasterKey()
 	pubKey := PublisherKey(masterKey)
+	if expectedMaster == nil && parsed.Verify() != nil {
+		return Invalid, PublisherKey{}, 0
+	}
+	if expectedMaster != nil && pubKey != *expectedMaster {
+		return Invalid, PublisherKey{}, 0
+	}
 
 	// Reject lists from publishers we don't trust. Per rippled this is
 	// a silent drop — gossip carries lists from many publishers and we
@@ -59,7 +69,7 @@ func (a *Aggregator) applyListInternal(globalManifest, localManifest []byte, loc
 	_, trusted := a.publishers[pubKey]
 	a.mu.Unlock()
 	if !trusted {
-		return Untrusted, pubKey, 0
+		return Untrusted, PublisherKey{}, 0
 	}
 
 	// Track the cache disposition so revocation only flips publisher
@@ -640,6 +650,28 @@ func (a *Aggregator) applyCollection(coll *message.ValidatorListCollection, site
 	if len(coll.Blobs) > maxSupportedBlobs {
 		return []Disposition{Malformed}, PublisherKey{}, 0
 	}
+	if len(coll.Manifest) > manifest.MaxManifestBase64 {
+		return []Disposition{Invalid}, PublisherKey{}, 0
+	}
+	globalRaw, err := decodeBase64Tolerant(coll.Manifest)
+	if err != nil {
+		return []Disposition{Invalid}, PublisherKey{}, 0
+	}
+	global, err := manifest.Deserialize(globalRaw)
+	if err != nil || global.Verify() != nil {
+		return []Disposition{Invalid}, PublisherKey{}, 0
+	}
+	globalKey := PublisherKey(global.MasterKey())
+	a.mu.Lock()
+	_, trusted := a.publishers[globalKey]
+	a.mu.Unlock()
+	if !trusted {
+		out := make([]Disposition, len(coll.Blobs))
+		for i := range out {
+			out[i] = Untrusted
+		}
+		return out, PublisherKey{}, 0
+	}
 	out := make([]Disposition, len(coll.Blobs))
 	var resultKey PublisherKey
 	var resultSequence uint32
@@ -650,7 +682,7 @@ func (a *Aggregator) applyCollection(coll *message.ValidatorListCollection, site
 		// else fall back to the collection's shared manifest. Matches
 		// rippled applyList(globalManifest, localManifest, ...) at
 		// ValidatorList.cpp:1140-1151.
-		disp, pk, sequence := a.applyListInternal(
+		disp, pk, sequence := a.applyListInternalForMaster(
 			coll.Manifest,
 			blob.Manifest,
 			blob.HasManifest(),
@@ -659,6 +691,7 @@ func (a *Aggregator) applyCollection(coll *message.ValidatorListCollection, site
 			coll.Version,
 			siteURI,
 			asyncDispatch,
+			&globalKey,
 		)
 		out[i] = disp
 		if !resultSet || disp.Severity() < resultDisposition.Severity() ||

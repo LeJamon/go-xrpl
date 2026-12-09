@@ -9,12 +9,11 @@ import (
 )
 
 func TestMantissaScaleForRulesWithFixes(t *testing.T) {
-	require.Equal(t, MantissaScaleLarge330, MantissaScaleForRulesWithFixes(false, false, false, false, false))
-	require.Equal(t, MantissaScaleSmall, MantissaScaleForRulesWithFixes(true, false, false, true, false))
-	require.Equal(t, MantissaScaleLargeLegacy, MantissaScaleForRulesWithFixes(true, true, false, false, false))
-	require.Equal(t, MantissaScaleLargeLegacy, MantissaScaleForRulesWithFixes(true, false, true, false, false))
-	require.Equal(t, MantissaScaleLarge320, MantissaScaleForRulesWithFixes(true, true, false, true, false))
-	require.Equal(t, MantissaScaleLarge330, MantissaScaleForRulesWithFixes(true, true, false, true, true))
+	require.Equal(t, MantissaScaleLarge330, MantissaScaleForRulesWithFixes(false, false, false, false))
+	require.Equal(t, MantissaScaleSmall, MantissaScaleForRulesWithFixes(true, false, true, false))
+	require.Equal(t, MantissaScaleLargeLegacy, MantissaScaleForRulesWithFixes(true, true, false, false))
+	require.Equal(t, MantissaScaleLarge320, MantissaScaleForRulesWithFixes(true, true, true, false))
+	require.Equal(t, MantissaScaleLarge330, MantissaScaleForRulesWithFixes(true, true, true, true))
 }
 
 func TestLargeLegacyPreservesCuspRounding(t *testing.T) {

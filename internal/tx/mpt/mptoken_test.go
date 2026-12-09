@@ -394,7 +394,6 @@ func TestMPTokenIssuanceSetPreflightOrder(t *testing.T) {
 		m.SetFlags(MPTokenIssuanceSetFlagSetCanLock)
 		dom := someDomain
 		m.DomainID = &dom
-		m.hasDomainID = true
 		m.Holder = "rBob" // DomainID+Holder together → temMALFORMED if reached
 		if err := preflightMPTSet(m, allRules()); err == nil || err.Error() != "temDISABLED: mutation fields require DynamicMPT" {
 			t.Fatalf("got %v, want temDISABLED", err)
@@ -408,7 +407,6 @@ func TestMPTokenIssuanceSetPreflightOrder(t *testing.T) {
 		m.SetFlags(0x00000200) // undefined bit → temINVALID_FLAG
 		dom := someDomain
 		m.DomainID = &dom
-		m.hasDomainID = true
 		m.Holder = "rBob"
 		if err := preflightMPTSet(m, allRules()); err == nil || err.Error() != "temINVALID_FLAG: invalid flags" {
 			t.Fatalf("got %v, want temINVALID_FLAG", err)

@@ -7,6 +7,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
+	ledgerselector "github.com/LeJamon/go-xrpl/internal/ledger/selector"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 )
@@ -16,6 +17,10 @@ import (
 type AccountNftsMethod struct{ baseHandler }
 
 func (m *AccountNftsMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
+	selection, selErr := parseLedgerSelectorParams(params, ledgerselector.Current())
+	if selErr != nil {
+		return nil, selErr
+	}
 	fields, account, parseErr := accountPageParams(params)
 	if parseErr != nil {
 		return nil, parseErr
@@ -23,15 +28,6 @@ func (m *AccountNftsMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 	if !types.IsValidClassicAddress(account) {
 		return nil, rpcerrors.RpcErrorActMalformed("Account malformed.")
 	}
-	if err := requireLedgerService(ctx.Services); err != nil {
-		return nil, err
-	}
-
-	ledgerIndex, ledgerFields, selErr := preflightAccountPage(ctx, params, account, "Failed to get account information", false)
-	if selErr != nil {
-		return nil, selErr
-	}
-
 	limit, limitErr := readLimitField(params, limitAccountNFTokens, ctx.Role.IsUnlimited())
 	if limitErr != nil {
 		return nil, limitErr
@@ -44,6 +40,13 @@ func (m *AccountNftsMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 		if _, ok := parseUint256Hex(marker); !ok {
 			return nil, rpcerrors.RpcErrorInvalidField("marker")
 		}
+	}
+	if err := requireLedgerService(ctx.Services); err != nil {
+		return nil, err
+	}
+	ledgerIndex, ledgerFields, selErr := resolveAccountPage(ctx, selection, account, "Failed to get account information", false)
+	if selErr != nil {
+		return nil, selErr
 	}
 	result, err := ctx.Services.Ledger().GetAccountNFTs(
 		ctx.Context,

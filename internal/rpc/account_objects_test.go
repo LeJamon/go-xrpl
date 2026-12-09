@@ -823,7 +823,7 @@ func TestAccountObjectsDeletionBlockerTypeIntersection(t *testing.T) {
 				entry.TypeCheck, entry.TypeEscrow, entry.TypeNFTokenPage, entry.TypePayChannel,
 				entry.TypeRippleState, entry.TypeXChainOwnedClaimID, entry.TypeXChainOwnedCreateAccountClaimID,
 				entry.TypeBridge, entry.TypeMPTokenIssuance, entry.TypeMPToken, entry.TypePermissionedDomain,
-				entry.TypeVault, entry.TypeSponsorship,
+				entry.TypeVault, entry.TypeSponsorship, entry.TypeTransactionProposal,
 			},
 			wantObjectTypes: []string{"Check", "Vault", "Sponsorship"},
 		},

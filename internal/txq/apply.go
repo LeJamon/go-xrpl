@@ -94,7 +94,12 @@ type SandboxContext interface {
 // 4. Queue the transaction if conditions are met
 //
 // Returns terQUEUED if the transaction was queued, or the result of application.
-func (q *TxQ) Apply(ctx ApplyContext, txn tx.Transaction, txID [32]byte, account [20]byte) ApplyResult {
+func (q *TxQ) Apply(ctx ApplyContext, txn tx.Transaction, txID [32]byte, account [20]byte) (result ApplyResult) {
+	defer func() {
+		if recover() != nil {
+			result = ApplyResult{Result: ter.TefEXCEPTION}
+		}
+	}()
 	if ctx == nil || txn == nil || txn.GetCommon() == nil {
 		return ApplyResult{Result: ter.TefINTERNAL, Applied: false}
 	}
@@ -419,13 +424,13 @@ func (q *TxQ) Apply(ctx ApplyContext, txn tx.Transaction, txID [32]byte, account
 			for idx, c := range relevant {
 				if c.SeqProxy != seqProxy {
 					totalFee += c.Consequences.Fee
-					potentialSpend += c.Consequences.PotentialSpend
+					potentialSpend += min(uint64(drops.MaxDrops)-potentialSpend, c.Consequences.PotentialSpend)
 				} else if idx+1 < len(relevant) {
 					// Replacing a tx in the MIDDLE of the queue: count the NEW
 					// transaction's consequences, not the replaced one's
 					// (TxQ.cpp:1059-1066).
 					totalFee += consequences.Fee
-					potentialSpend += consequences.PotentialSpend
+					potentialSpend += min(uint64(drops.MaxDrops)-potentialSpend, consequences.PotentialSpend)
 				}
 			}
 			// The new tx's fee is NOT added here; it is accounted for by the

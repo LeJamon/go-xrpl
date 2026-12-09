@@ -162,9 +162,6 @@ func txFormatFieldsToJSON(fields []tx.FormatField) []any {
 	return arr
 }
 
-// buildLedgerFormatsSection renders LEDGER_ENTRY_FORMATS from the transcribed
-// ledger-entry SOTemplate tables (rippled has ledger optionality in
-// LedgerFormats; go-xrpl carries it in ledger_formats_data.go).
 func buildLedgerFormatsSection() map[string]any {
 	formats := schema.Formats()
 	out := make(map[string]any, len(formats)+1)

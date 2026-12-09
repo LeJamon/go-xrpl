@@ -198,6 +198,10 @@ func (m *Manager) acquire(kind Kind, raw string) *Consumer {
 		e = &entry{k: ek, localBalance: newDecayingSample(now, DecayWindowSeconds)}
 		m.entries[ek] = e
 	}
+	return m.acquireLocalLocked(e)
+}
+
+func (m *Manager) acquireLocalLocked(e *entry) *Consumer {
 	if e.localRefs == 0 && e.importRefs == 0 && e.expiry != nil {
 		m.retainedEntries--
 	}

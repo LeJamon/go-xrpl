@@ -27,7 +27,7 @@ func TestStreamBounds(t *testing.T) {
 
 func TestTraceRoundTripPreservesWideDomains(t *testing.T) {
 	want := trace{
-		Profile: profileV341,
+		Profile: profileFrozen,
 		Steps: []traceStep{{
 			Kind:       kindTrustSet,
 			From:       3,

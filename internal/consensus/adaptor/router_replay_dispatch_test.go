@@ -55,7 +55,8 @@ func TestReplayResponseWorkerClassifiesAfterMemoryRelease(t *testing.T) {
 	worker := newReplayResponseWorker(t.Context(), c)
 	t.Cleanup(worker.stop)
 	resp, _, _ := buildEmptyClosedSuccessorResponse(t, r.adaptor.LedgerService())
-	resp.Transactions = [][]byte{{0}}
+	// The leaf meets the 48-byte wire minimum but is not a transaction.
+	resp.Transactions = [][]byte{make([]byte, 48)}
 	job := replayResponseJob{msg: &peermanagement.InboundMessage{PeerID: 7, Type: message.TypeReplayDeltaResponse, Payload: encodePayload(t, resp)}}
 	require.True(t, worker.submit(job))
 	select {

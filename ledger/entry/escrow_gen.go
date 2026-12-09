@@ -31,15 +31,17 @@ type Escrow struct {
 	Condition         string // Blob (uppercase hex)
 	CancelAfter       uint32
 	FinishAfter       uint32
+	Bytecode          string // Blob (uppercase hex)
+	Data              string // Blob (uppercase hex)
 	SourceTag         uint32
 	DestinationTag    uint32
 	OwnerNode         string // UInt64 (lowercase hex, no leading zeros)
+	PreviousTxnID     string // Hash256 (uppercase hex)
+	PreviousTxnLgrSeq uint32
 	DestinationNode   string // UInt64 (lowercase hex, no leading zeros)
 	TransferRate      uint32
 	IssuerNode        string // UInt64 (lowercase hex, no leading zeros)
 	Flags             uint32
-	PreviousTxnID     string // Hash256 (uppercase hex)
-	PreviousTxnLgrSeq uint32
 	LedgerIndex       string // Hash256 (uppercase hex)
 	Sponsor           string // AccountID (base58)
 }
@@ -57,15 +59,17 @@ const (
 	escrowBitCondition
 	escrowBitCancelAfter
 	escrowBitFinishAfter
+	escrowBitBytecode
+	escrowBitData
 	escrowBitSourceTag
 	escrowBitDestinationTag
 	escrowBitOwnerNode
+	escrowBitPreviousTxnID
+	escrowBitPreviousTxnLgrSeq
 	escrowBitDestinationNode
 	escrowBitTransferRate
 	escrowBitIssuerNode
 	escrowBitFlags
-	escrowBitPreviousTxnID
-	escrowBitPreviousTxnLgrSeq
 	escrowBitLedgerIndex
 	escrowBitSponsor
 )
@@ -119,6 +123,20 @@ func (e *Escrow) SetFinishAfter(value uint32) {
 	e.present |= escrowBitFinishAfter
 }
 
+// SetBytecode assigns Bytecode and updates its serialized presence.
+func (e *Escrow) SetBytecode(value string) {
+	e.Bytecode = value
+	e.dirty = true
+	e.present |= escrowBitBytecode
+}
+
+// SetData assigns Data and updates its serialized presence.
+func (e *Escrow) SetData(value string) {
+	e.Data = value
+	e.dirty = true
+	e.present |= escrowBitData
+}
+
 // SetSourceTag assigns SourceTag and updates its serialized presence.
 func (e *Escrow) SetSourceTag(value uint32) {
 	e.SourceTag = value
@@ -138,6 +156,20 @@ func (e *Escrow) SetOwnerNode(value string) {
 	e.OwnerNode = value
 	e.dirty = true
 	e.present |= escrowBitOwnerNode
+}
+
+// SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
+func (e *Escrow) SetPreviousTxnID(value string) {
+	e.PreviousTxnID = value
+	e.dirty = true
+	e.present |= escrowBitPreviousTxnID
+}
+
+// SetPreviousTxnLgrSeq assigns PreviousTxnLgrSeq and updates its serialized presence.
+func (e *Escrow) SetPreviousTxnLgrSeq(value uint32) {
+	e.PreviousTxnLgrSeq = value
+	e.dirty = true
+	e.present |= escrowBitPreviousTxnLgrSeq
 }
 
 // SetDestinationNode assigns DestinationNode and updates its serialized presence.
@@ -166,20 +198,6 @@ func (e *Escrow) SetFlags(value uint32) {
 	e.Flags = value
 	e.dirty = true
 	e.present |= escrowBitFlags
-}
-
-// SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
-func (e *Escrow) SetPreviousTxnID(value string) {
-	e.PreviousTxnID = value
-	e.dirty = true
-	e.present |= escrowBitPreviousTxnID
-}
-
-// SetPreviousTxnLgrSeq assigns PreviousTxnLgrSeq and updates its serialized presence.
-func (e *Escrow) SetPreviousTxnLgrSeq(value uint32) {
-	e.PreviousTxnLgrSeq = value
-	e.dirty = true
-	e.present |= escrowBitPreviousTxnLgrSeq
 }
 
 // SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
@@ -377,6 +395,62 @@ func (e *Escrow) SetFinishAfterValue(value uint32) {
 	e.SetFinishAfter(value)
 }
 
+// HasBytecode reports whether Bytecode is present.
+func (e *Escrow) HasBytecode() bool {
+	return e != nil && e.present&escrowBitBytecode != 0
+}
+
+// ClearBytecode removes Bytecode from the serialized entry.
+func (e *Escrow) ClearBytecode() {
+	if e == nil {
+		return
+	}
+	e.Bytecode = ""
+	e.present &^= escrowBitBytecode
+	e.dirty = true
+}
+
+// GetBytecode returns the raw bytes of the Blob field.
+func (e *Escrow) GetBytecode() ([]byte, error) {
+	if e == nil {
+		return nil, nil
+	}
+	return blobValueFromString(e.Bytecode, "Escrow.Bytecode")
+}
+
+// SetBytecodeValue assigns a Blob from raw bytes.
+func (e *Escrow) SetBytecodeValue(value []byte) {
+	e.SetBytecode(blobValueToString(value))
+}
+
+// HasData reports whether Data is present.
+func (e *Escrow) HasData() bool {
+	return e != nil && e.present&escrowBitData != 0
+}
+
+// ClearData removes Data from the serialized entry.
+func (e *Escrow) ClearData() {
+	if e == nil {
+		return
+	}
+	e.Data = ""
+	e.present &^= escrowBitData
+	e.dirty = true
+}
+
+// GetData returns the raw bytes of the Blob field.
+func (e *Escrow) GetData() ([]byte, error) {
+	if e == nil {
+		return nil, nil
+	}
+	return blobValueFromString(e.Data, "Escrow.Data")
+}
+
+// SetDataValue assigns a Blob from raw bytes.
+func (e *Escrow) SetDataValue(value []byte) {
+	e.SetData(blobValueToString(value))
+}
+
 // HasSourceTag reports whether SourceTag is present.
 func (e *Escrow) HasSourceTag() bool {
 	return e != nil && e.present&escrowBitSourceTag != 0
@@ -449,6 +523,45 @@ func (e *Escrow) GetOwnerNode() (uint64, error) {
 // SetOwnerNodeValue assigns a typed UInt64 value.
 func (e *Escrow) SetOwnerNodeValue(value uint64) {
 	e.SetOwnerNode(uint64ValueToString(value, false))
+}
+
+// HasPreviousTxnID reports whether PreviousTxnID is present.
+func (e *Escrow) HasPreviousTxnID() bool {
+	return e != nil && e.present&escrowBitPreviousTxnID != 0
+}
+
+// GetPreviousTxnID returns the typed 256-bit hash.
+func (e *Escrow) GetPreviousTxnID() ([32]byte, error) {
+	var result [32]byte
+	if e == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(e.PreviousTxnID, "Escrow.PreviousTxnID", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetPreviousTxnIDValue assigns a typed 256-bit hash.
+func (e *Escrow) SetPreviousTxnIDValue(value [32]byte) {
+	e.SetPreviousTxnID(hashValueToString(value[:]))
+}
+
+// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
+func (e *Escrow) HasPreviousTxnLgrSeq() bool {
+	return e != nil && e.present&escrowBitPreviousTxnLgrSeq != 0
+}
+
+// GetPreviousTxnLgrSeq returns the typed UInt32 value.
+func (e *Escrow) GetPreviousTxnLgrSeq() (uint32, error) {
+	if e == nil {
+		return 0, nil
+	}
+	return e.PreviousTxnLgrSeq, nil
+}
+
+// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
+func (e *Escrow) SetPreviousTxnLgrSeqValue(value uint32) {
+	e.SetPreviousTxnLgrSeq(value)
 }
 
 // HasDestinationNode reports whether DestinationNode is present.
@@ -553,45 +666,6 @@ func (e *Escrow) SetFlagsValue(value uint32) {
 	e.SetFlags(value)
 }
 
-// HasPreviousTxnID reports whether PreviousTxnID is present.
-func (e *Escrow) HasPreviousTxnID() bool {
-	return e != nil && e.present&escrowBitPreviousTxnID != 0
-}
-
-// GetPreviousTxnID returns the typed 256-bit hash.
-func (e *Escrow) GetPreviousTxnID() ([32]byte, error) {
-	var result [32]byte
-	if e == nil {
-		return result, nil
-	}
-	raw, err := hashValueFromString(e.PreviousTxnID, "Escrow.PreviousTxnID", 32)
-	copy(result[:], raw)
-	return result, err
-}
-
-// SetPreviousTxnIDValue assigns a typed 256-bit hash.
-func (e *Escrow) SetPreviousTxnIDValue(value [32]byte) {
-	e.SetPreviousTxnID(hashValueToString(value[:]))
-}
-
-// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
-func (e *Escrow) HasPreviousTxnLgrSeq() bool {
-	return e != nil && e.present&escrowBitPreviousTxnLgrSeq != 0
-}
-
-// GetPreviousTxnLgrSeq returns the typed UInt32 value.
-func (e *Escrow) GetPreviousTxnLgrSeq() (uint32, error) {
-	if e == nil {
-		return 0, nil
-	}
-	return e.PreviousTxnLgrSeq, nil
-}
-
-// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
-func (e *Escrow) SetPreviousTxnLgrSeqValue(value uint32) {
-	e.SetPreviousTxnLgrSeq(value)
-}
-
 // HasLedgerIndex reports whether LedgerIndex is present.
 func (e *Escrow) HasLedgerIndex() bool {
 	return e != nil && e.present&escrowBitLedgerIndex != 0
@@ -691,14 +765,14 @@ func (e *Escrow) validateDecoded() error {
 	if e.present&escrowBitOwnerNode == 0 {
 		return errors.New("ledgerfields: Escrow: required field OwnerNode is missing")
 	}
-	if e.present&escrowBitFlags == 0 {
-		return errors.New("ledgerfields: Escrow: required field Flags is missing")
-	}
 	if e.present&escrowBitPreviousTxnID == 0 {
 		return errors.New("ledgerfields: Escrow: required field PreviousTxnID is missing")
 	}
 	if e.present&escrowBitPreviousTxnLgrSeq == 0 {
 		return errors.New("ledgerfields: Escrow: required field PreviousTxnLgrSeq is missing")
+	}
+	if e.present&escrowBitFlags == 0 {
+		return errors.New("ledgerfields: Escrow: required field Flags is missing")
 	}
 	return nil
 }
@@ -839,6 +913,12 @@ func (e *Escrow) decode(data []byte, legacy bool) error {
 			case 17:
 				e.Condition = val
 				e.present |= escrowBitCondition
+			case 27:
+				e.Data = val
+				e.present |= escrowBitData
+			case 47:
+				e.Bytecode = val
+				e.present |= escrowBitBytecode
 			default:
 				return newErrUnknownField("Escrow", typeCode, fieldCode)
 			}
@@ -899,6 +979,12 @@ func (e *Escrow) emitAll(out map[string]any, skipDefault bool) {
 	if e.present&escrowBitFinishAfter != 0 && !(skipDefault && e.FinishAfter == 0) {
 		out["FinishAfter"] = e.FinishAfter
 	}
+	if e.present&escrowBitBytecode != 0 && !(skipDefault && e.Bytecode == "") {
+		out["Bytecode"] = e.Bytecode
+	}
+	if e.present&escrowBitData != 0 && !(skipDefault && e.Data == "") {
+		out["Data"] = e.Data
+	}
 	if e.present&escrowBitSourceTag != 0 && !(skipDefault && e.SourceTag == 0) {
 		out["SourceTag"] = e.SourceTag
 	}
@@ -954,6 +1040,8 @@ func (e *Escrow) EmitPreviousFields(prev Entry, out map[string]any) {
 	emitIfChangedString(out, "Condition", prv.Condition, e.Condition, prv.present&escrowBitCondition, e.present&escrowBitCondition)
 	emitIfChangedUint32(out, "CancelAfter", prv.CancelAfter, e.CancelAfter, prv.present&escrowBitCancelAfter, e.present&escrowBitCancelAfter)
 	emitIfChangedUint32(out, "FinishAfter", prv.FinishAfter, e.FinishAfter, prv.present&escrowBitFinishAfter, e.present&escrowBitFinishAfter)
+	emitIfChangedString(out, "Bytecode", prv.Bytecode, e.Bytecode, prv.present&escrowBitBytecode, e.present&escrowBitBytecode)
+	emitIfChangedString(out, "Data", prv.Data, e.Data, prv.present&escrowBitData, e.present&escrowBitData)
 	emitIfChangedUint32(out, "SourceTag", prv.SourceTag, e.SourceTag, prv.present&escrowBitSourceTag, e.present&escrowBitSourceTag)
 	emitIfChangedUint32(out, "DestinationTag", prv.DestinationTag, e.DestinationTag, prv.present&escrowBitDestinationTag, e.present&escrowBitDestinationTag)
 	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, e.OwnerNode, prv.present&escrowBitOwnerNode, e.present&escrowBitOwnerNode)
@@ -991,6 +1079,12 @@ func (e *Escrow) EmitChangeOrigFields(out map[string]any) {
 	}
 	if e.present&escrowBitFinishAfter != 0 {
 		out["FinishAfter"] = e.FinishAfter
+	}
+	if e.present&escrowBitBytecode != 0 {
+		out["Bytecode"] = e.Bytecode
+	}
+	if e.present&escrowBitData != 0 {
+		out["Data"] = e.Data
 	}
 	if e.present&escrowBitSourceTag != 0 {
 		out["SourceTag"] = e.SourceTag
@@ -1081,6 +1175,12 @@ func (e *Escrow) ToMap() map[string]any {
 	if e.present&escrowBitFinishAfter != 0 {
 		out["FinishAfter"] = e.FinishAfter
 	}
+	if e.present&escrowBitBytecode != 0 {
+		out["Bytecode"] = e.Bytecode
+	}
+	if e.present&escrowBitData != 0 {
+		out["Data"] = e.Data
+	}
 	if e.present&escrowBitSourceTag != 0 {
 		out["SourceTag"] = e.SourceTag
 	}
@@ -1089,6 +1189,12 @@ func (e *Escrow) ToMap() map[string]any {
 	}
 	if e.present&escrowBitOwnerNode != 0 {
 		out["OwnerNode"] = e.OwnerNode
+	}
+	if e.present&escrowBitPreviousTxnID != 0 {
+		out["PreviousTxnID"] = e.PreviousTxnID
+	}
+	if e.present&escrowBitPreviousTxnLgrSeq != 0 {
+		out["PreviousTxnLgrSeq"] = e.PreviousTxnLgrSeq
 	}
 	if e.present&escrowBitDestinationNode != 0 {
 		out["DestinationNode"] = e.DestinationNode
@@ -1101,12 +1207,6 @@ func (e *Escrow) ToMap() map[string]any {
 	}
 	if e.present&escrowBitFlags != 0 {
 		out["Flags"] = e.Flags
-	}
-	if e.present&escrowBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = e.PreviousTxnID
-	}
-	if e.present&escrowBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = e.PreviousTxnLgrSeq
 	}
 	if e.present&escrowBitLedgerIndex != 0 {
 		out["LedgerIndex"] = e.LedgerIndex
@@ -1219,6 +1319,16 @@ func (e *Escrow) appendBinary(dst []byte) ([]byte, error) {
 			return nil, err
 		}
 	}
+	if e.present&escrowBitData != 0 {
+		if dst, err = appendBlob(append(dst, 0x70, 0x1B), e.Data); err != nil {
+			return nil, err
+		}
+	}
+	if e.present&escrowBitBytecode != 0 {
+		if dst, err = appendBlob(append(dst, 0x70, 0x2F), e.Bytecode); err != nil {
+			return nil, err
+		}
+	}
 	if e.present&escrowBitAccount != 0 {
 		if dst, err = appendAccountID(append(dst, 0x81), e.Account); err != nil {
 			return nil, err
@@ -1280,6 +1390,12 @@ func (e *Escrow) encodedSizeHint() int {
 	if e.present&escrowBitCondition != 0 {
 		size += 2 + blobEncodedLen(e.Condition)
 	}
+	if e.present&escrowBitData != 0 {
+		size += 2 + blobEncodedLen(e.Data)
+	}
+	if e.present&escrowBitBytecode != 0 {
+		size += 2 + blobEncodedLen(e.Bytecode)
+	}
 	if e.present&escrowBitAccount != 0 {
 		size += 1 + accountIDEncodedLen(e.Account)
 	}
@@ -1315,6 +1431,12 @@ func (e *Escrow) hasXAddress() bool {
 		return true
 	}
 	if e.present&escrowBitCondition != 0 && isXAddress(e.Condition) {
+		return true
+	}
+	if e.present&escrowBitData != 0 && isXAddress(e.Data) {
+		return true
+	}
+	if e.present&escrowBitBytecode != 0 && isXAddress(e.Bytecode) {
 		return true
 	}
 	if e.present&escrowBitAccount != 0 && isXAddress(e.Account) {

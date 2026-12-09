@@ -36,7 +36,7 @@ func newBlockedAcquisitionCompletion(t *testing.T, reason ...inbound.Reason) (*R
 	store.start(t.Context())
 	t.Cleanup(store.stopDrain)
 	root, rootData, wire := buildSelfHealSourceState(t)
-	h := header.LedgerHeader{LedgerIndex: 100, AccountHash: root}
+	h := header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 100, AccountHash: root}
 	h.Hash = header.CalculateHash(h)
 	newLedger := inbound.NewGeneric
 	if len(reason) > 0 && reason[0] == inbound.ReasonConsensus {

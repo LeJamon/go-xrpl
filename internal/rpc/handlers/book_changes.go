@@ -14,6 +14,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	"github.com/LeJamon/go-xrpl/internal/tx"
 )
 
 // BookChangesMethod handles the book_changes RPC method.
@@ -425,20 +426,21 @@ func formatBookAmount(amount state.Amount) string {
 	return amount.IOU().NumberString()
 }
 
-// bookChangeRate reports no rate when the division overflows; the change is
-// then skipped, as when rippled's divide throws std::overflow_error.
+// bookChangeRate reports no rate when the division overflows; rippled skips
+// that offer rather than returning a malformed aggregate.
 func bookChangeRate(first, second state.Amount) (rate state.Amount, ok bool) {
 	defer recoverBookChangeOverflow(&ok)
-	return state.DivideNoIssue(first, second), true
+	return state.DivideNoIssueWithNumberContext(first, second, tx.NumberContextForRules(nil)), true
 }
 
 func (change *bookChange) addVolume(first, second state.Amount) (ok bool) {
 	defer recoverBookChangeOverflow(&ok)
-	volumeA, err := change.VolumeA.AddUniversal(first)
+	ctx := tx.NumberContextForRules(nil)
+	volumeA, err := change.VolumeA.AddWithNumberContext(first, ctx, state.RoundToNearest)
 	if err != nil {
 		return false
 	}
-	volumeB, err := change.VolumeB.AddUniversal(second)
+	volumeB, err := change.VolumeB.AddWithNumberContext(second, ctx, state.RoundToNearest)
 	if err != nil {
 		return false
 	}
@@ -449,7 +451,7 @@ func (change *bookChange) addVolume(first, second state.Amount) (ok bool) {
 func recoverBookChangeOverflow(ok *bool) {
 	switch recovered := recover(); recovered {
 	case nil:
-	case "overflow in muldiv", "XRPLNumber→IOUAmountValue overflow":
+	case "overflow in muldiv", "XRPLNumber→IOUAmountValue overflow", "XRPAmount overflow", "MPTAmount overflow":
 		*ok = false
 	default:
 		panic(recovered)

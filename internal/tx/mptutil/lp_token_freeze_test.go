@@ -6,6 +6,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/stretchr/testify/require"
@@ -55,6 +56,16 @@ func TestLPTokenFrozenForIssuer_MissingIssuer(t *testing.T) {
 	if got := LPTokenFrozenForIssuer(view, holder, issuer); got != LPTokenIssuerNotAMM {
 		t.Fatalf("LPTokenFrozenForIssuer for missing issuer = %v, want LPTokenIssuerNotAMM", got)
 	}
+}
+
+func TestCheckLPTokenAuthorization_MissingIssuer(t *testing.T) {
+	var issuer [20]byte
+	issuer[0] = 0x55
+	var holder [20]byte
+	holder[0] = 0x66
+
+	view := newMPTTestView()
+	require.Equal(t, ter.TesSUCCESS, CheckLPTokenAuthorization(view, holder, issuer, "USD", 0))
 }
 
 func TestLPTokenFrozenForIssuerChecksMPTLocks(t *testing.T) {

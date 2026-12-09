@@ -13,16 +13,16 @@ const (
 type amendmentProfile uint8
 
 const (
-	profileV341 amendmentProfile = iota
-	profileV341AMMDisabled
+	profileFrozen amendmentProfile = iota
+	profileFrozenAMMDisabled
 )
 
 func (p amendmentProfile) String() string {
-	if p == profileV341 {
-		return "go-v3.4.1-supported"
+	if p == profileFrozen {
+		return profileFrozenLabel
 	}
-	if p == profileV341AMMDisabled {
-		return "go-v3.4.1-supported-with-amm-disabled"
+	if p == profileFrozenAMMDisabled {
+		return profileFrozenLabel + "-with-amm-disabled"
 	}
 	return fmt.Sprintf("unknown-%d", p)
 }
@@ -84,7 +84,7 @@ type trace struct {
 
 func decodeTrace(data []byte) trace {
 	s := &stream{data: data}
-	tr := trace{Profile: profileV341}
+	tr := trace{Profile: profileFrozen}
 	if s.drained() {
 		return tr
 	}

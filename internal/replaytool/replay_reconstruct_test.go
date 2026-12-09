@@ -2109,6 +2109,9 @@ func TestReconstructFromMeta_LoanBrokerVaultResolutionErrors(t *testing.T) {
 			entries: map[[32]byte][]byte{vaultKey: encodeSLE(t, map[string]any{
 				"LedgerEntryType": "Vault", "Flags": 0, "Sequence": uint32(1),
 				"OwnerNode": "0", "Owner": testAccount,
+				"Asset":      map[string]any{"currency": "XRP"},
+				"ShareMPTID": strings.Repeat("0", 48), "WithdrawalPolicy": 1,
+				"PreviousTxnID": strings.Repeat("0", 64), "PreviousTxnLgrSeq": uint32(0),
 			})},
 			want: "required field Account is missing",
 		},

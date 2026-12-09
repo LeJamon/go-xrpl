@@ -131,7 +131,7 @@ func TestDecodeUnknownFieldsDoNotSatisfyRequiredFields(t *testing.T) {
 		},
 		{
 			name:    "missing nested required field",
-			msgType: TypeManifests,
+			msgType: TypeTransactions,
 			wire:    []byte{0x0a, 0x03, 0xa0, 0x06, 0x01},
 		},
 		{

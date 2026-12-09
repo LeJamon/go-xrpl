@@ -17,6 +17,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/keylet"
 	ledgerfields "github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/LeJamon/go-xrpl/shamap"
 )
 
@@ -38,6 +39,8 @@ type DefaultFees struct {
 	BaseFee          drops.XRPAmount
 	ReserveBase      drops.XRPAmount
 	ReserveIncrement drops.XRPAmount
+	SmartEscrow      drops.SmartEscrowFees
+	SmartEscrowSet   bool
 }
 
 // StandardFees returns the standard XRPL fee configuration
@@ -46,6 +49,8 @@ func StandardFees() DefaultFees {
 		BaseFee:          drops.NewXRPAmount(10),
 		ReserveBase:      drops.DropsPerXRP * 10,
 		ReserveIncrement: drops.DropsPerXRP * 2,
+		SmartEscrow:      drops.DefaultSmartEscrowFees(),
+		SmartEscrowSet:   true,
 	}
 }
 
@@ -194,7 +199,7 @@ func Create(cfg Config) (*GenesisLedger, error) {
 	if closeTimeRes == 0 {
 		closeTimeRes = GenesisTimeResolution
 	}
-	if !validCloseTimeResolution(closeTimeRes) {
+	if !protocol.ValidCloseTimeResolution(closeTimeRes) {
 		return nil, fmt.Errorf(
 			"invalid close time resolution %d: must be 10, 20, 30, 60, 90, or 120",
 			closeTimeRes,
@@ -316,15 +321,6 @@ func canonicalAmendments(amendments [][32]byte) [][32]byte {
 	return canonical[:write]
 }
 
-func validCloseTimeResolution(resolution uint32) bool {
-	switch resolution {
-	case 10, 20, 30, 60, 90, 120:
-		return true
-	default:
-		return false
-	}
-}
-
 func createGenesisAccountWithBalance(stateMap *shamap.SHAMap, accountID [20]byte, balance uint64) error {
 	account := &accountRoot{
 		Account:    accountID,
@@ -380,9 +376,31 @@ func buildFeeSettings(cfg Config) (*feeSettings, error) {
 			return nil, fmt.Errorf("%s %d exceeds maximum XRP amount %d", fee.name, fee.amount, drops.MaxDrops)
 		}
 	}
+	smartEscrowFees := configuredSmartEscrowFees(cfg.Fees)
+	smartEscrowEnabled := slices.Contains(cfg.Amendments, amendment.FeatureSmartEscrow)
+	if smartEscrowEnabled {
+		for _, fee := range []struct {
+			name  string
+			value uint32
+			limit uint32
+		}{
+			{"GasLimit", smartEscrowFees.GasLimit, drops.MaxGasLimit},
+			{"BytecodeSizeLimit", smartEscrowFees.BytecodeSizeLimit, drops.MaxBytecodeSizeLimit},
+		} {
+			if fee.value > fee.limit {
+				return nil, fmt.Errorf("%s %d exceeds maximum %d", fee.name, fee.value, fee.limit)
+			}
+		}
+		if smartEscrowFees.GasPrice == 0 {
+			return nil, errors.New("GasPrice must be at least 1")
+		}
+	}
 
 	if hasXRPFeesAmendment(cfg.Amendments) {
-		return newFeeSettings(cfg.Fees.BaseFee, cfg.Fees.ReserveBase, cfg.Fees.ReserveIncrement), nil
+		fees := newFeeSettings(cfg.Fees.BaseFee, cfg.Fees.ReserveBase, cfg.Fees.ReserveIncrement)
+		fees.smartEscrow = smartEscrowEnabled
+		fees.smartEscrowFees = smartEscrowFees
+		return fees, nil
 	}
 
 	if cfg.Fees.ReserveBase > math.MaxUint32 {
@@ -392,12 +410,22 @@ func buildFeeSettings(cfg Config) (*feeSettings, error) {
 		return nil, fmt.Errorf("ReserveIncrement %d exceeds legacy UInt32 maximum %d", cfg.Fees.ReserveIncrement, uint64(math.MaxUint32))
 	}
 
-	return newLegacyFeeSettings(
+	fees := newLegacyFeeSettings(
 		uint64(cfg.Fees.BaseFee),
 		10,
 		uint32(cfg.Fees.ReserveBase),
 		uint32(cfg.Fees.ReserveIncrement),
-	), nil
+	)
+	fees.smartEscrow = smartEscrowEnabled
+	fees.smartEscrowFees = smartEscrowFees
+	return fees, nil
+}
+
+func configuredSmartEscrowFees(fees DefaultFees) drops.SmartEscrowFees {
+	if fees.SmartEscrowSet || fees.SmartEscrow != (drops.SmartEscrowFees{}) {
+		return fees.SmartEscrow
+	}
+	return drops.DefaultSmartEscrowFees()
 }
 
 func createFeeSettings(stateMap *shamap.SHAMap, feeSettings *feeSettings) error {
@@ -458,6 +486,11 @@ func serializeFeeSettings(f *feeSettings) ([]byte, error) {
 
 	var sle ledgerfields.FeeSettings
 	sle.SetFlags(0)
+	if f.smartEscrow {
+		sle.SetGasLimit(f.smartEscrowFees.GasLimit)
+		sle.SetBytecodeSizeLimit(f.smartEscrowFees.BytecodeSizeLimit)
+		sle.SetGasPrice(f.smartEscrowFees.GasPrice)
+	}
 
 	if f.IsUsingModernFees() {
 		if err := sle.SetBaseFeeDropsValue(ledgerfields.AmountValue{Value: fmt.Sprintf("%d", f.BaseFeeDrops)}); err != nil {

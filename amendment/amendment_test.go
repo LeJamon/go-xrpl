@@ -144,8 +144,8 @@ func TestFeatureRegistry(t *testing.T) {
 	if nftV1 == nil {
 		t.Fatal("NonFungibleTokensV1 feature not found")
 	}
-	if nftV1.Vote != VoteObsolete {
-		t.Error("NonFungibleTokensV1 should be obsolete")
+	if nftV1.IsSupported() || nftV1.Vote != VoteDefaultNo {
+		t.Error("NonFungibleTokensV1 should be unsupported and default no")
 	}
 }
 
@@ -345,6 +345,22 @@ func TestRetiredFeaturesVoteObsolete(t *testing.T) {
 		if !f.IsObsolete() {
 			t.Errorf("retired feature %s IsObsolete() should be true", f.Name)
 		}
+	}
+}
+
+func TestObsoleteBridgeAmendments(t *testing.T) {
+	for _, id := range [][32]byte{FeatureXChainBridge, FeatureFixXChainRewardRounding} {
+		f := FeatureByID(id)
+		t.Run(f.Name, func(t *testing.T) {
+			table := NewTable()
+			table.UpVote(id)
+			if slices.Contains(table.Desired(), id) {
+				t.Fatal("explicit upvote proposed an obsolete amendment")
+			}
+			if !table.IsSupported(id) || GenesisRules().Enabled(id) || !NewRules([][32]byte{id}).Enabled(id) {
+				t.Fatal("bridge amendment must follow the ledger's enabled set")
+			}
+		})
 	}
 }
 
@@ -564,8 +580,8 @@ func TestFeatureHelperMethods(t *testing.T) {
 	if nftV1 == nil {
 		t.Fatal("NonFungibleTokensV1 feature not found")
 	}
-	if !nftV1.IsObsolete() {
-		t.Error("NonFungibleTokensV1.IsObsolete() should return true")
+	if nftV1.IsObsolete() || nftV1.IsSupported() {
+		t.Error("NonFungibleTokensV1 should be unsupported, not obsolete")
 	}
 }
 
@@ -661,7 +677,7 @@ func TestAllExpectedFeaturesExist(t *testing.T) {
 		"Escrow",
 		"EnforceInvariants",
 		"FlowCross",
-		// Obsolete
+		// Unsupported NonFungibleTokensV1_1 predecessor
 		"NonFungibleTokensV1",
 		"CryptoConditionsSuite",
 	}

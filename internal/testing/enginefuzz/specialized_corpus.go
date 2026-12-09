@@ -227,17 +227,17 @@ func accountSetUp(t testing.TB, profile amendmentProfile, name string, names ...
 
 func specializedTraces() []specializedTrace {
 	return []specializedTrace{
-		{Name: "amm-create-deposit-pseudo-account", Profile: profileV341, Run: runSpecializedAMM},
-		{Name: "mpt-issue-authorize-payment", Profile: profileV341, Run: runSpecializedMPT},
-		{Name: "nft-mint-offer-accept", Profile: profileV341, Run: runSpecializedNFT},
-		{Name: "permissioned-domain-lifecycle", Profile: profileV341, Run: runSpecializedPermissionedDomain},
-		{Name: "permissioned-dex-domain-offer", Profile: profileV341, Run: runSpecializedPermissionedDEX},
-		{Name: "account-delete-offer-cleanup", Profile: profileV341, Run: runSpecializedAccountDelete},
-		{Name: "vault-deposit-withdraw-delete-pseudo-account", Profile: profileV341, Run: runSpecializedVault},
-		{Name: "loan-broker-cover-lifecycle", Profile: profileV341, Run: runSpecializedLoanBroker},
-		{Name: "escrow-create-cancel", Profile: profileV341, Run: runSpecializedEscrow},
-		{Name: "batch-inner-payments", Profile: profileV341, Run: runSpecializedBatch},
-		{Name: "pseudo-amendment-effect", Profile: profileV341AMMDisabled, Run: runSpecializedPseudo},
+		{Name: "amm-create-deposit-pseudo-account", Profile: profileFrozen, Run: runSpecializedAMM},
+		{Name: "mpt-issue-authorize-payment", Profile: profileFrozen, Run: runSpecializedMPT},
+		{Name: "nft-mint-offer-accept", Profile: profileFrozen, Run: runSpecializedNFT},
+		{Name: "permissioned-domain-lifecycle", Profile: profileFrozen, Run: runSpecializedPermissionedDomain},
+		{Name: "permissioned-dex-domain-offer", Profile: profileFrozen, Run: runSpecializedPermissionedDEX},
+		{Name: "account-delete-offer-cleanup", Profile: profileFrozen, Run: runSpecializedAccountDelete},
+		{Name: "vault-deposit-withdraw-delete-pseudo-account", Profile: profileFrozen, Run: runSpecializedVault},
+		{Name: "loan-broker-cover-lifecycle", Profile: profileFrozen, Run: runSpecializedLoanBroker},
+		{Name: "escrow-create-cancel", Profile: profileFrozen, Run: runSpecializedEscrow},
+		{Name: "batch-inner-payments", Profile: profileFrozen, Run: runSpecializedBatch},
+		{Name: "pseudo-amendment-effect", Profile: profileFrozenAMMDisabled, Run: runSpecializedPseudo},
 	}
 }
 
@@ -269,14 +269,14 @@ func specializedSeedCorpus() []specializedSeed {
 }
 
 func decodeSpecializedInput(data []byte) specializedInput {
-	input := specializedInput{Profile: profileV341, Amount: 100}
+	input := specializedInput{Profile: profileFrozen, Amount: 100}
 	if len(data) == 0 {
 		return input
 	}
 	traceCount := len(specializedTraces())
 	input.Family = data[0] % uint8(traceCount)
 	if input.Family == uint8(traceCount-1) {
-		input.Profile = profileV341AMMDisabled
+		input.Profile = profileFrozenAMMDisabled
 	}
 	if len(data) >= 4 {
 		input.Amount = 1 + uint64(binary.BigEndian.Uint16(data[2:4]))
@@ -289,7 +289,7 @@ func decodeSpecializedInput(data []byte) specializedInput {
 func encodeSpecializedInput(input specializedInput) []byte {
 	data := make([]byte, 4)
 	data[0] = input.Family % uint8(len(specializedTraces()))
-	if input.Profile == profileV341AMMDisabled || data[0] == uint8(len(specializedTraces())-1) {
+	if input.Profile == profileFrozenAMMDisabled || data[0] == uint8(len(specializedTraces())-1) {
 		data[1] = 1
 	}
 	amount := input.Amount
@@ -324,7 +324,7 @@ func runSpecializedAMM(t testing.TB) *specializedState {
 }
 
 func runSpecializedAMMWithAmount(t testing.TB, amount uint64) *specializedState {
-	s, accounts := accountSetUp(t, profileV341, "amm-create-deposit-pseudo-account", "amm-gw", "amm-alice", "amm-bob")
+	s, accounts := accountSetUp(t, profileFrozen, "amm-create-deposit-pseudo-account", "amm-gw", "amm-alice", "amm-bob")
 	gw, alice, bob := accounts[0], accounts[1], accounts[2]
 	for _, holder := range []*jtx.Account{alice, bob} {
 		jtx.RequireTxSuccess(t, s.env.Submit(trustset.TrustLine(holder, "USD", gw, "100000").Build()))
@@ -359,7 +359,7 @@ func runSpecializedMPT(t testing.TB) *specializedState {
 }
 
 func runSpecializedMPTWithAmount(t testing.TB, amount uint64) *specializedState {
-	s, accounts := accountSetUp(t, profileV341, "mpt-issue-authorize-payment", "mpt-issuer", "mpt-holder")
+	s, accounts := accountSetUp(t, profileFrozen, "mpt-issue-authorize-payment", "mpt-issuer", "mpt-holder")
 	issuer, holder := accounts[0], accounts[1]
 	s.establishBaseline()
 	create := mpttx.NewMPTokenIssuanceCreate(issuer.Address)
@@ -386,7 +386,7 @@ func runSpecializedNFT(t testing.TB) *specializedState {
 }
 
 func runSpecializedNFTWithAmount(t testing.TB, amount uint64) *specializedState {
-	s, accounts := accountSetUp(t, profileV341, "nft-mint-offer-accept", "nft-issuer", "nft-buyer")
+	s, accounts := accountSetUp(t, profileFrozen, "nft-mint-offer-accept", "nft-issuer", "nft-buyer")
 	issuer, buyer := accounts[0], accounts[1]
 	s.establishBaseline()
 	flags := nftoken.NFTokenFlagTransferable
@@ -402,7 +402,7 @@ func runSpecializedNFTWithAmount(t testing.TB, amount uint64) *specializedState 
 }
 
 func runSpecializedPermissionedDomain(t testing.TB) *specializedState {
-	s, accounts := accountSetUp(t, profileV341, "permissioned-domain-lifecycle", "domain-owner", "domain-issuer")
+	s, accounts := accountSetUp(t, profileFrozen, "permissioned-domain-lifecycle", "domain-owner", "domain-issuer")
 	owner, issuer := accounts[0], accounts[1]
 	s.establishBaseline()
 	sequence := s.env.Seq(owner)
@@ -419,7 +419,7 @@ func runSpecializedPermissionedDomain(t testing.TB) *specializedState {
 }
 
 func runSpecializedPermissionedDEX(t testing.TB) *specializedState {
-	s := newSpecializedState(t, profileV341, "permissioned-dex-domain-offer")
+	s := newSpecializedState(t, profileFrozen, "permissioned-dex-domain-offer")
 	dex := permissioneddex.SetupPermissionedDEX(t.(*testing.T), s.env)
 	s.establishBaseline()
 	s.submit(dex.Bob, offer.OfferCreate(dex.Bob, jtx.XRPTxAmount(10_000_000), dex.USD(10)).DomainID(dex.DomainID).Build(), specializedSubmitOptions{Want: ter.TesSUCCESS, Applied: true, SequenceStep: 1})
@@ -428,7 +428,7 @@ func runSpecializedPermissionedDEX(t testing.TB) *specializedState {
 }
 
 func runSpecializedAccountDelete(t testing.TB) *specializedState {
-	s, accounts := accountSetUp(t, profileV341, "account-delete-offer-cleanup", "delete-source", "delete-destination", "delete-gateway")
+	s, accounts := accountSetUp(t, profileFrozen, "account-delete-offer-cleanup", "delete-source", "delete-destination", "delete-gateway")
 	source, destination, gateway := accounts[0], accounts[1], accounts[2]
 	s.establishBaseline()
 	offerSequence := s.env.Seq(source)
@@ -450,7 +450,7 @@ func runSpecializedAccountDelete(t testing.TB) *specializedState {
 }
 
 func runSpecializedVault(t testing.TB) *specializedState {
-	s, accounts := accountSetUp(t, profileV341, "vault-deposit-withdraw-delete-pseudo-account", "vault-owner", "vault-depositor")
+	s, accounts := accountSetUp(t, profileFrozen, "vault-deposit-withdraw-delete-pseudo-account", "vault-owner", "vault-depositor")
 	owner, depositor := accounts[0], accounts[1]
 	s.establishBaseline()
 	sequence := s.env.Seq(owner)
@@ -476,7 +476,7 @@ func runSpecializedVault(t testing.TB) *specializedState {
 }
 
 func runSpecializedLoanBroker(t testing.TB) *specializedState {
-	s, accounts := accountSetUp(t, profileV341, "loan-broker-cover-lifecycle", "loan-owner", "loan-borrower")
+	s, accounts := accountSetUp(t, profileFrozen, "loan-broker-cover-lifecycle", "loan-owner", "loan-borrower")
 	owner, borrower := accounts[0], accounts[1]
 	s.establishBaseline()
 	vaultSequence := s.env.Seq(owner)
@@ -540,7 +540,7 @@ func runSpecializedLoanBroker(t testing.TB) *specializedState {
 }
 
 func runSpecializedEscrow(t testing.TB) *specializedState {
-	s, accounts := accountSetUp(t, profileV341, "escrow-create-cancel", "escrow-owner", "escrow-destination")
+	s, accounts := accountSetUp(t, profileFrozen, "escrow-create-cancel", "escrow-owner", "escrow-destination")
 	owner, destination := accounts[0], accounts[1]
 	s.establishBaseline()
 	offerSequence := s.env.Seq(owner)
@@ -562,7 +562,7 @@ func runSpecializedBatch(t testing.TB) *specializedState {
 }
 
 func runSpecializedBatchWithAmount(t testing.TB, amount uint64) *specializedState {
-	s, accounts := accountSetUp(t, profileV341, "batch-inner-payments", "batch-sender", "batch-recipient")
+	s, accounts := accountSetUp(t, profileFrozen, "batch-inner-payments", "batch-sender", "batch-recipient")
 	sender, recipient := accounts[0], accounts[1]
 	s.establishBaseline()
 	beforeRecipient := s.env.Balance(recipient)
@@ -632,7 +632,7 @@ func runSpecializedBatchWithAmount(t testing.TB, amount uint64) *specializedStat
 }
 
 func runSpecializedPseudo(t testing.TB) *specializedState {
-	return runSpecializedPseudoWithProfile(t, profileV341AMMDisabled)
+	return runSpecializedPseudoWithProfile(t, profileFrozenAMMDisabled)
 }
 
 func runSpecializedPseudoWithProfile(t testing.TB, profile amendmentProfile) *specializedState {

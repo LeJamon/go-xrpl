@@ -45,7 +45,7 @@ func TestTrafficCounterCategorize(t *testing.T) {
 		expected TrafficCategory
 	}{
 		{message.TypePing, CategoryBase},
-		{message.TypeCluster, CategoryUnknown},
+		{message.TypeCluster, CategoryCluster},
 		{message.TypeEndpoints, CategoryOverlay},
 		{message.TypeManifests, CategoryManifests},
 		{message.TypeTransaction, CategoryTransaction},

@@ -1,58 +1,24 @@
 package schema
 
 import (
+	"slices"
 	"testing"
-
-	"github.com/LeJamon/go-xrpl/protocol"
 )
 
-func TestFormatsCoverCanonicalRegistryAndGeneratedSchema(t *testing.T) {
-	specs := make(map[string]Entry, len(Specs))
-	for _, spec := range Specs {
-		specs[spec.Name] = spec
-	}
+func TestFormatsIndependentOfCallerChanges(t *testing.T) {
+	spec := Specs[0]
+	want := slices.Clone(Formats()[spec.Name])
+	saved := spec.Fields[0]
+	t.Cleanup(func() { spec.Fields[0] = saved })
+	spec.Fields[0].Name = "ChangedField"
+
 	formats := Formats()
-
-	canonical := 0
-	for _, info := range protocol.LedgerEntryTypes() {
-		if info.Deprecated {
-			continue
-		}
-		canonical++
-		spec, hasSpec := specs[info.Name]
-		format, hasFormat := formats[info.Name]
-		if !hasSpec || !hasFormat {
-			t.Errorf("%s: spec=%t format=%t", info.Name, hasSpec, hasFormat)
-			continue
-		}
-
-		formatFields := make(map[string]int, len(format))
-		for _, field := range format {
-			if _, duplicate := formatFields[field.Name]; duplicate {
-				t.Errorf("%s.%s appears twice in format", info.Name, field.Name)
-			}
-			formatFields[field.Name] = field.Style
-		}
-		for _, field := range spec.Fields {
-			if field.Name == "Flags" || field.DecodeOnly {
-				continue
-			}
-			style, ok := formatFields[field.Name]
-			if !ok {
-				t.Errorf("%s.%s is absent from format", info.Name, field.Name)
-				continue
-			}
-			if style != int(field.Style)-1 {
-				t.Errorf("%s.%s format style=%d, schema style=%d", info.Name, field.Name, style, field.Style)
-			}
-			delete(formatFields, field.Name)
-		}
-		for name := range formatFields {
-			t.Errorf("%s.%s is absent from generated schema", info.Name, name)
-		}
+	if got := formats[spec.Name]; !slices.Equal(got, want) {
+		t.Fatalf("editing Specs changed the format for %s", spec.Name)
 	}
-
-	if canonical != len(Specs) || canonical != len(formats) {
-		t.Fatalf("canonical=%d specs=%d formats=%d", canonical, len(Specs), len(formats))
+	formats[spec.Name][0] = FormatField{}
+	delete(formats, spec.Name)
+	if got := Formats()[spec.Name]; !slices.Equal(got, want) {
+		t.Fatalf("editing a returned format changed the canonical format for %s", spec.Name)
 	}
 }

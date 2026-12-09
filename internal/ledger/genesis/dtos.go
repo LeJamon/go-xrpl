@@ -19,7 +19,9 @@ type accountRoot struct {
 // during genesis construction. Modern fields (XRPFees amendment) take
 // precedence; legacy fields apply only when XRPFees is not enabled.
 type feeSettings struct {
-	modern bool
+	modern          bool
+	smartEscrow     bool
+	smartEscrowFees drops.SmartEscrowFees
 
 	BaseFeeDrops          drops.XRPAmount
 	ReserveBaseDrops      drops.XRPAmount

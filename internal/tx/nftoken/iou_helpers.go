@@ -14,7 +14,8 @@ import (
 // checkNFTTrustlineAuthorized checks if an account is authorized for an IOU currency.
 // Returns tesSUCCESS if authorized, or tecNO_LINE/tecNO_AUTH if not.
 // Reference: rippled NFTokenUtils.cpp checkTrustlineAuthorized
-func checkNFTTrustlineAuthorized(view tx.ReadOnlyLedgerView, accountID [20]byte, currency string, issuerID [20]byte) ter.Result {
+func checkNFTTrustlineAuthorized(view tx.ReadOnlyLedgerView, accountID [20]byte, currency string, issuerID [20]byte, config tx.EngineConfig) ter.Result {
+	// Read issuer account to check RequireAuth flag
 	issuerKey := keylet.Account(issuerID)
 	issuerData, err := view.Read(issuerKey)
 	if err != nil || issuerData == nil {
@@ -25,36 +26,37 @@ func checkNFTTrustlineAuthorized(view tx.ReadOnlyLedgerView, accountID [20]byte,
 		return ter.TefINTERNAL
 	}
 
-	if accountID == issuerID || issuerAccount.Flags&state.LsfRequireAuth == 0 {
+	// Issuer is always authorized for their own currency
+	if accountID == issuerID {
 		return ter.TesSUCCESS
 	}
 
-	// Issuer requires auth — check if the trust line exists and is authorized
-	trustLineKey := keylet.Line(accountID, issuerID, currency)
-	trustLineData, err := view.Read(trustLineKey)
-	if err != nil || trustLineData == nil {
-		return ter.TecNO_LINE
-	}
-
-	rs, err := state.ParseRippleState(trustLineData)
-	if err != nil {
-		return ter.TefINTERNAL
-	}
-
-	// Check authorization flag based on account ordering
-	// Reference: rippled — if (id > issue.account) check lsfLowAuth else lsfHighAuth
-	// When id > issuer: issuer is the LOW account → check LsfLowAuth (issuer's auth flag)
-	// When id < issuer: issuer is the HIGH account → check LsfHighAuth (issuer's auth flag)
-	if state.CompareAccountIDs(accountID, issuerID) > 0 {
-		if rs.Flags&state.LsfLowAuth == 0 {
-			return ter.TecNO_AUTH
+	if issuerAccount.Flags&state.LsfRequireAuth != 0 {
+		trustLineKey := keylet.Line(accountID, issuerID, currency)
+		trustLineData, err := view.Read(trustLineKey)
+		if err != nil || trustLineData == nil {
+			return ter.TecNO_LINE
 		}
-	} else {
-		if rs.Flags&state.LsfHighAuth == 0 {
-			return ter.TecNO_AUTH
+
+		rs, err := state.ParseRippleState(trustLineData)
+		if err != nil {
+			return ter.TefINTERNAL
+		}
+
+		// Reference: rippled — if (id > issue.account) check lsfLowAuth else lsfHighAuth
+		if state.CompareAccountIDs(accountID, issuerID) > 0 {
+			if rs.Flags&state.LsfLowAuth == 0 {
+				return ter.TecNO_AUTH
+			}
+		} else {
+			if rs.Flags&state.LsfHighAuth == 0 {
+				return ter.TecNO_AUTH
+			}
 		}
 	}
-
+	if issuerAccount.HasAMMID() && config.RequireRules().Enabled(amendment.FeatureFixCleanup3_5_0) {
+		return mptutil.CheckLPTokenAuthorization(view, accountID, issuerID, currency, config.ParentCloseTime)
+	}
 	return ter.TesSUCCESS
 }
 

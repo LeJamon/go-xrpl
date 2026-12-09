@@ -2,13 +2,10 @@ package replaytool
 
 import (
 	"context"
-	"encoding/hex"
 	"path/filepath"
 	"testing"
 
-	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/drops"
-	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/shamap"
 )
 
@@ -17,17 +14,6 @@ func TestDefaultFees(t *testing.T) {
 	if f.Base != 10 || f.Reserve != 10_000_000 || f.Increment != 2_000_000 {
 		t.Errorf("defaultFees = %+v", f)
 	}
-}
-
-func feeIndexKey(t *testing.T) [32]byte {
-	t.Helper()
-	b, err := hex.DecodeString(feeSettingsIndexHex)
-	if err != nil || len(b) != 32 {
-		t.Fatalf("decoding fee index: %v", err)
-	}
-	var key [32]byte
-	copy(key[:], b)
-	return key
 }
 
 func TestExtractFeesFromSHAMap_Default(t *testing.T) {
@@ -43,19 +29,7 @@ func TestExtractFeesFromSHAMap_Default(t *testing.T) {
 }
 
 func TestExtractFeesFromSHAMap_Modern(t *testing.T) {
-	sm := shamap.New(shamap.TypeState)
-	blob, err := state.SerializeFeeSettings(&state.FeeSettings{
-		XRPFeesMode:           true,
-		BaseFeeDrops:          20,
-		ReserveBaseDrops:      7_500_000,
-		ReserveIncrementDrops: 1_500_000,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := sm.Put(feeIndexKey(t), blob); err != nil {
-		t.Fatalf("seeding fee settings: %v", err)
-	}
+	sm := fullFeeState(t, drops.Fees{Base: 20, Reserve: 7_500_000, Increment: 1_500_000}, true)
 	f, err := feesFromStateMap(context.Background(), sm, drops.DefaultFees())
 	if err != nil {
 		t.Fatal(err)
@@ -66,18 +40,7 @@ func TestExtractFeesFromSHAMap_Modern(t *testing.T) {
 }
 
 func TestExtractFeesFromSHAMapAppliesInheritedFields(t *testing.T) {
-	sm := shamap.New(shamap.TypeState)
-	blob, err := binarycodec.EncodeBytes(map[string]any{
-		"LedgerEntryType": "FeeSettings",
-		"Flags":           uint32(0),
-		"BaseFeeDrops":    "0",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := sm.Put(feeIndexKey(t), blob); err != nil {
-		t.Fatalf("seeding partial fee settings: %v", err)
-	}
+	sm := partialFeeState(t, [32]byte{}, 0, true)
 	inherited := drops.Fees{Base: 31, Reserve: 42, Increment: 53}
 	got, err := feesFromStateMap(context.Background(), sm, inherited)
 	if err != nil {

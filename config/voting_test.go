@@ -26,9 +26,12 @@ func TestVotingConfigValidateAcceptsBoundaries(t *testing.T) {
 		{
 			name: "exact upper bounds",
 			config: VotingConfig{
-				ReferenceFee:   int(maxDrops),
-				AccountReserve: int(maxUint32),
-				OwnerReserve:   int(maxUint32),
+				ReferenceFee:      int(maxDrops),
+				AccountReserve:    int(maxUint32),
+				OwnerReserve:      int(maxUint32),
+				GasLimit:          int64Ptr(drops.MaxGasLimit),
+				BytecodeSizeLimit: int64Ptr(drops.MaxBytecodeSizeLimit),
+				GasPrice:          int64Ptr(math.MaxUint32),
 			},
 		},
 	}
@@ -90,6 +93,32 @@ func TestVotingConfigValidateRejectsOutOfRangeValues(t *testing.T) {
 			assert.Contains(t, err.Error(), test.key)
 		})
 	}
+}
+
+func TestVotingConfigSmartEscrowVotesPreservesExplicitZero(t *testing.T) {
+	gasLimit := int64(0)
+	gasPrice := int64(7)
+	votes := (VotingConfig{GasLimit: &gasLimit, GasPrice: &gasPrice}).SmartEscrowVotes()
+	require.NotNil(t, votes.GasLimit)
+	require.Equal(t, uint32(0), *votes.GasLimit)
+	require.NotNil(t, votes.GasPrice)
+	require.Equal(t, uint32(7), *votes.GasPrice)
+	require.Nil(t, votes.BytecodeSizeLimit)
+}
+
+func TestVotingConfigSmartEscrowVotesOmitsOutOfRange(t *testing.T) {
+	votes := (VotingConfig{
+		GasLimit:          int64Ptr(-1),
+		BytecodeSizeLimit: int64Ptr(int64(drops.MaxBytecodeSizeLimit) + 1),
+		GasPrice:          int64Ptr(0),
+	}).SmartEscrowVotes()
+	require.Nil(t, votes.GasLimit)
+	require.Nil(t, votes.BytecodeSizeLimit)
+	require.Nil(t, votes.GasPrice)
+}
+
+func int64Ptr(value int64) *int64 {
+	return &value
 }
 
 func TestFeeDefaultValidateRejectsOutOfRangeValue(t *testing.T) {

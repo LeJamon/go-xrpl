@@ -66,8 +66,7 @@ func TestRequestedRecoveryTransactionReplyRespectsValidationWindow(t *testing.T)
 		PeerID: 7, Type: message.TypeLedgerData, Payload: encodePayload(t, data),
 	})
 	bad := sender.getBadDataCalls()
-	require.Len(t, bad, 1)
-	require.Equal(t, "ledger-data-sequence", bad[0].reason)
+	require.Empty(t, bad)
 	require.False(t, il.IsComplete())
 	svc := r.adaptor.LedgerService()
 	base := svc.GetValidatedLedger()
@@ -78,7 +77,7 @@ func TestRequestedRecoveryTransactionReplyRespectsValidationWindow(t *testing.T)
 	r.handleMessage(&peermanagement.InboundMessage{
 		PeerID: 7, Type: message.TypeLedgerData, Payload: encodePayload(t, data),
 	})
-	require.Len(t, sender.getBadDataCalls(), 1)
+	require.Empty(t, sender.getBadDataCalls())
 	require.True(t, il.IsComplete())
 }
 

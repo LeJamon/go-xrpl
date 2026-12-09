@@ -21,6 +21,17 @@ func (pf *Pathfinder) ComputePathRanks(maxPaths int) {
 		convertedAmount = largestAmount(pf.dstAmount)
 	}
 
+	pf.remainingAmount = pf.remainingAfterDefaultPath(convertedAmount)
+	pf.pathRanks = pf.rankPaths(maxPaths, pf.completePaths)
+}
+
+func (pf *Pathfinder) remainingAfterDefaultPath(convertedAmount tx.Amount) (remaining payment.EitherAmount) {
+	remaining = payment.ToEitherAmount(convertedAmount)
+	defer func() {
+		if recovered := recover(); recovered != nil && !payment.IsFlowArithmeticPanic(recovered) {
+			panic(recovered)
+		}
+	}()
 	// Try default path first to see how much it can deliver
 	// (empty paths = default path only)
 	defaultRC := payment.RippleCalculate(
@@ -37,12 +48,10 @@ func (pf *Pathfinder) ComputePathRanks(maxPaths int) {
 	)
 
 	// Calculate remaining amount needed after default path
-	pf.remainingAmount = payment.ToEitherAmount(convertedAmount)
 	if defaultRC.Result == ter.TesSUCCESS {
-		pf.remainingAmount = pf.remainingAmount.SubWithNumberContext(defaultRC.ActualOut, pf.calculation.numberContext)
+		remaining = remaining.SubWithNumberContext(defaultRC.ActualOut, pf.calculation.numberContext)
 	}
-
-	pf.pathRanks = pf.rankPaths(maxPaths, pf.completePaths)
+	return remaining
 }
 
 // rankMinAmount computes the minimum useful destination amount used to probe
@@ -55,14 +64,19 @@ func (pf *Pathfinder) rankMinAmount(maxPaths int) tx.Amount {
 	if pf.convertAll {
 		return largestAmount(pf.dstAmount)
 	}
-	return pf.calculation.numberContext.DivideByInt(pf.dstAmount, int64(maxPaths+2))
+	ctx := pf.calculation.numberContext
+	divisor := int64(maxPaths + 2)
+	if value, ok := pf.dstAmount.MPTRaw(); ok {
+		return ctx.ToAmount(ctx.Int(value).Div(ctx.Int(divisor)), pf.dstAmount, state.RoundToNearest)
+	}
+	return ctx.DivideByInt(pf.dstAmount, divisor)
 }
 
 // rankPaths evaluates each path and builds the ranked list.
 // Reference: rippled Pathfinder::rankPaths()
 func (pf *Pathfinder) rankPaths(maxPaths int, paths [][]payment.PathStep) []PathRank {
 	minAmount := pf.rankMinAmount(maxPaths)
-	var ranks []PathRank
+	ranks := make([]PathRank, 0, len(paths))
 
 	for i, path := range paths {
 		if len(path) == 0 {
@@ -104,7 +118,15 @@ func (pf *Pathfinder) rankPaths(maxPaths int, paths [][]payment.PathStep) []Path
 // getPathLiquidity tests a path via RippleCalculate to determine its quality
 // and liquidity.
 // Reference: rippled Pathfinder::getPathLiquidity()
-func (pf *Pathfinder) getPathLiquidity(path []payment.PathStep, minAmount tx.Amount) (payment.EitherAmount, uint64, bool) {
+func (pf *Pathfinder) getPathLiquidity(path []payment.PathStep, minAmount tx.Amount) (liquidity payment.EitherAmount, rate uint64, ok bool) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if !payment.IsFlowArithmeticPanic(recovered) {
+				panic(recovered)
+			}
+			liquidity, rate, ok = payment.EitherAmount{}, 0, false
+		}
+	}()
 	// Wrap path in a path set
 	paths := [][]payment.PathStep{path}
 
@@ -281,7 +303,9 @@ func (pf *Pathfinder) GetBestPaths(maxPaths int, extraPaths [][]payment.PathStep
 
 		if pathsLeft > 1 || (pathsLeft > 0 && rank.Liquidity.Compare(remaining) >= 0) {
 			bestPaths = append(bestPaths, finalPath)
-			remaining = remaining.SubWithNumberContext(rank.Liquidity, pf.calculation.numberContext)
+			if remaining.IsPositive() {
+				remaining = remaining.SubWithNumberContext(remaining.Min(rank.Liquidity), pf.calculation.numberContext)
+			}
 		} else if pathsLeft == 0 && rank.Liquidity.Compare(dstEither) >= 0 && fullLiquidityPath == nil {
 			fullLiquidityPath = finalPath
 		}

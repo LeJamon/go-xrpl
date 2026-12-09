@@ -7,6 +7,7 @@ import (
 	"errors"
 	"sort"
 
+	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/crypto/ed25519"
 	"github.com/LeJamon/go-xrpl/crypto/secp256k1"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
@@ -219,7 +220,7 @@ func verifyBatchSig(msg []byte, pubKeyHex, sigHex string) bool {
 // are consumed the required set must be empty. requiredSigners is the set of
 // inner-tx accounts other than the outer account. The cryptographic verification
 // of each signature lives in VerifyBatchSignatures, which the engine runs first.
-func (b *Batch) validateBatchSigners(requiredSigners map[string]struct{}) error {
+func (b *Batch) validateBatchSigners(requiredSigners map[string]struct{}, rules *amendment.Rules) error {
 	if len(b.BatchSigners) > MaxBatchSigners {
 		return ErrBatchTooManySigners
 	}
@@ -241,7 +242,6 @@ func (b *Batch) validateBatchSigners(requiredSigners map[string]struct{}) error 
 			return bytes.Compare(requiredIDs[i][:], requiredIDs[j][:]) < 0
 		})
 
-		signerIDs := make([][20]byte, len(b.BatchSigners))
 		var lastID [20]byte
 		for i := range b.BatchSigners {
 			acct := b.BatchSigners[i].BatchSigner.Account
@@ -261,9 +261,10 @@ func (b *Batch) validateBatchSigners(requiredSigners map[string]struct{}) error 
 				}
 			}
 			lastID = accountID
-			signerIDs[i] = accountID
-		}
-		for i, accountID := range signerIDs {
+			signer := b.BatchSigners[i].BatchSigner
+			if err := tx.CheckSigningKeys(signer.SigningPubKey, signer.Signers, signer.signingPubKeySet && signer.hasSigners(), rules); err != nil {
+				return err
+			}
 			if i >= len(requiredIDs) || accountID != requiredIDs[i] {
 				return ErrBatchSignerNotRequired
 			}

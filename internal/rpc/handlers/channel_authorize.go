@@ -23,6 +23,7 @@ func (m *ChannelAuthorizeMethod) Handle(ctx *types.RpcContext, params json.RawMe
 	if rpcErr := rejectDisabledSigning(ctx); rpcErr != nil {
 		return nil, rpcErr
 	}
+	setLoadHeavy(ctx)
 
 	var fields map[string]json.RawMessage
 	if len(params) > 0 {
@@ -109,10 +110,13 @@ func (m *ChannelAuthorizeMethod) RequiredRole() types.Role {
 	return types.RoleUser
 }
 
+// parseChannelID requires a JSON string holding a 256-bit hex channel ID, or
+// "0" for the zero hash. rippled 3.5.0-rc1 rejects a non-string channel_id
+// with invalidParams.
 func parseChannelID(raw json.RawMessage) (string, *rpcerrors.RpcError) {
-	value, rpcErr := jsonCppStringValue(raw)
-	if rpcErr != nil {
-		return "", rpcErr
+	value, ok := strictJsonCppString(raw)
+	if !ok {
+		return "", rpcerrors.RpcErrorInvalidParams("")
 	}
 	channelID, ok := parseUint256Hex(value)
 	if !ok {

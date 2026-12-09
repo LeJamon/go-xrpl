@@ -252,8 +252,32 @@ func TestWebSocketPathFindCreateDoesNotUseLegacyBusyGate(t *testing.T) {
 	_, rpcErr := ws.executePathFind(conn, ctx, types.WebSocketCommand{
 		Params: json.RawMessage(`{"subcommand":"create"}`),
 	})
-	if rpcErr == nil || rpcErr.ErrorString != "invalidParams" || rpcErr.Message != "Missing field 'source_account'." {
+	if rpcErr == nil || rpcErr.ErrorString != "srcActMissing" || rpcErr.Message != "Source account not provided." {
 		t.Fatalf("path_find create error = %v, want field validation after admission", rpcErr)
+	}
+}
+
+func TestWebSocketPathFindCreateAccountErrors(t *testing.T) {
+	const account = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	for _, tc := range []struct {
+		name, fields, token string
+		code                int
+	}{
+		{"case-sensitive source", `"SOURCE_ACCOUNT":"` + account + `"`, "srcActMissing", 66},
+		{"missing destination before invalid source", `"source_account":""`, "dstActMissing", 49},
+		{"missing amount before invalid accounts", `"source_account":"","destination_account":""`, "dstAmtMissing", 52},
+		{"present null source", `"source_account":null,"destination_account":"","destination_amount":"1"`, "srcActMalformed", 65},
+		{"invalid destination", `"source_account":"` + account + `","destination_account":false,"destination_amount":"1"`, "dstActMalformed", 48},
+		{"account object", `"source_account":{},"destination_account":"","destination_amount":"1"`, "internal", 73},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws, conn, ctx := newSpecialDispatchHarness(t)
+			params := json.RawMessage(`{"subcommand":"create",` + tc.fields + `}`)
+			_, rpcErr := ws.executePathFind(conn, ctx, types.WebSocketCommand{Params: params})
+			if rpcErr == nil || rpcErr.ErrorString != tc.token || rpcErr.Code != tc.code {
+				t.Fatalf("path_find create returned %v, want %s (%d)", rpcErr, tc.token, tc.code)
+			}
+		})
 	}
 }
 
@@ -280,10 +304,10 @@ func TestWebSocketSubscribeSnapshotLoadCostAfterValidation(t *testing.T) {
 		want      int
 		wantError bool
 	}{
-		{name: "validated snapshot", params: validSnapshot, want: resource.FeeMediumBurdenRPC().Cost()},
-		{name: "validated state_now", params: validStateNow, want: resource.FeeMediumBurdenRPC().Cost()},
+		{name: "snapshot without ledger work", params: validSnapshot, want: resource.FeeReferenceRPC().Cost()},
+		{name: "state_now without ledger work", params: validStateNow, want: resource.FeeReferenceRPC().Cost()},
 		{name: "invalid snapshot", params: invalidSnapshot, want: resource.FeeReferenceRPC().Cost(), wantError: true},
-		{name: "later invalid book retains snapshot load", params: validThenInvalidSnapshot, want: resource.FeeMediumBurdenRPC().Cost(), wantError: true},
+		{name: "later invalid book does not render", params: validThenInvalidSnapshot, want: resource.FeeReferenceRPC().Cost(), wantError: true},
 		{name: "no snapshot", params: `{}`, want: resource.FeeReferenceRPC().Cost()},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -300,6 +324,25 @@ func TestWebSocketSubscribeSnapshotLoadCostAfterValidation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWebSocketSubscribeRendersBeforeMPTValidation(t *testing.T) {
+	ws, conn, ctx := newSpecialDispatchHarness(t)
+	ctx.Role = types.RoleAdmin
+	mock := &snapshotMock{mockLedgerService: newMockLedgerService()}
+	mock.serverInfo.HavePublished = true
+	mock.serverInfo.PublishedLedgerSeq = 2
+	setSpecialServices(ctx, func(services *types.ServiceContainer) {
+		services.Ledger = mock
+	})
+	ctx.LoadCost = uint32(resource.FeeReferenceRPC().Cost())
+	cmd := specialDispatchCommand("subscribe")
+	cmd.Params = json.RawMessage(`{"books":[{"taker_pays":{"currency":"XRP"},"taker_gets":{"currency":"USD","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"},"snapshot":true}],"mpt_issuances":["invalid"]}`)
+
+	_, rpcErr := ws.executeSubscribe(conn, ctx, cmd)
+	require.NotNil(t, rpcErr)
+	require.Len(t, mock.calls, 1)
+	require.Equal(t, uint32(resource.FeeReferenceRPC().Cost()), ctx.LoadCost)
 }
 
 func TestWebSocketSubscribeBothSidesAlias(t *testing.T) {

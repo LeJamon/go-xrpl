@@ -46,6 +46,7 @@ const (
 	TypeLoanBroker                      = protocol.LedgerEntryTypeLoanBroker
 	TypeLoan                            = protocol.LedgerEntryTypeLoan
 	TypeSponsorship                     = protocol.LedgerEntryTypeSponsorship
+	TypeTransactionProposal             = protocol.LedgerEntryTypeTransactionProposal
 )
 
 // New returns a fresh typed entry for typ, or nil when typ has no generated
@@ -108,6 +109,8 @@ func New(typ Type) Entry {
 		return new(Sponsorship)
 	case TypeTicket:
 		return new(Ticket)
+	case TypeTransactionProposal:
+		return new(TransactionProposal)
 	case TypeVault:
 		return new(Vault)
 	case TypeXChainOwnedClaimID:

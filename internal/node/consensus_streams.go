@@ -79,6 +79,9 @@ func buildValidationEvent(e *consensus.ValidationReceivedEvent, manifests *manif
 	)
 	ev.Data = upperHex(canonical)
 	ev.NetworkID = networkID
+	ev.GasLimit = v.SmartEscrow.GasLimit
+	ev.BytecodeSizeLimit = v.SmartEscrow.BytecodeSizeLimit
+	ev.GasPrice = v.SmartEscrow.GasPrice
 	if !v.CloseTime.IsZero() {
 		closeTime := protocol.ToRippleTime(v.CloseTime)
 		ev.CloseTime = &closeTime

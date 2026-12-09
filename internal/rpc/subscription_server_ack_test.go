@@ -115,6 +115,8 @@ func TestServerSubscriptionStateIsSampledBeforeRegistration(t *testing.T) {
 
 func TestMPTBookSnapshotPreservesIssuanceID(t *testing.T) {
 	ledger := &mptSnapshotLedger{mockLedgerService: newMockLedgerService()}
+	ledger.serverInfo.HavePublished = true
+	ledger.serverInfo.PublishedLedgerSeq = 2
 	services := types.NewTestServiceGraph(&types.ServiceContainer{Ledger: ledger})
 	ws := NewWebSocketServer(WebSocketServerOptions{Services: services})
 	const mptID = "00000001C4F149B6F2A4B6A4C4A01C1570C4A040A3D9B221"

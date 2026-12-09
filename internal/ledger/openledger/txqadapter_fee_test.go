@@ -1,18 +1,25 @@
 package openledger_test
 
 import (
+	"math"
 	"strings"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/account"
+	"github.com/LeJamon/go-xrpl/internal/tx/amm"
+	"github.com/LeJamon/go-xrpl/internal/tx/escrow"
 	"github.com/LeJamon/go-xrpl/internal/tx/lending"
 	"github.com/LeJamon/go-xrpl/internal/tx/payment"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/internal/txq"
+	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/stretchr/testify/require"
 )
 
@@ -45,6 +52,79 @@ func TestTxqAdapterGetBaseFeeDispatchesTransactionType(t *testing.T) {
 	var result *ter.ResultError
 	require.ErrorAs(t, err, &result)
 	require.Equal(t, ter.TefEXCEPTION, result.Code)
+}
+
+// TestTxqAdapterGetBaseFeesSkipsDefaultFeeForPaidFee covers multisigned
+// reserve-fee transactions at a base fee whose ordinary multisigned fee
+// overflows. The default fee only normalizes a free transaction's fee level,
+// so it is computed, and can fail, only when the base fee is zero.
+func TestTxqAdapterGetBaseFeesSkipsDefaultFeeForPaidFee(t *testing.T) {
+	rules := amendment.NewRules([][32]byte{amendment.FeatureFixCleanup3_5_0})
+	multisigned := func(transaction tx.Transaction) tx.Transaction {
+		transaction.GetCommon().Signers = make([]tx.SignerWrapper, 2)
+		return transaction
+	}
+	accountDelete := multisigned(account.NewAccountDelete("rAccount", "rDestination"))
+	ammCreate := multisigned(amm.NewAMMCreate("rAccount", tx.NewXRPAmount(1), tx.NewXRPAmount(1), 0))
+
+	for _, transaction := range []tx.Transaction{accountDelete, ammCreate} {
+		t.Run(transaction.TxType().String(), func(t *testing.T) {
+			adapter := openledger.NewTxqAdapter(nil, openledger.ApplyConfig{
+				BaseFee:          math.MaxInt64/3 + 1,
+				ReserveIncrement: 2_000_000,
+				Rules:            rules,
+			})
+			baseFee, defaultBaseFee, err := adapter.GetBaseFees(transaction)
+			require.NoError(t, err)
+			require.Equal(t, uint64(2_000_000), baseFee)
+			require.Zero(t, defaultBaseFee)
+
+			free := openledger.NewTxqAdapter(nil, openledger.ApplyConfig{
+				BaseFee: math.MaxInt64/3 + 1,
+				Rules:   rules,
+			})
+			baseFee, defaultBaseFee, err = free.GetBaseFees(transaction)
+			require.Zero(t, baseFee)
+			require.Zero(t, defaultBaseFee)
+			var result *ter.ResultError
+			require.ErrorAs(t, err, &result)
+			require.Equal(t, ter.TefEXCEPTION, result.Code)
+		})
+	}
+}
+
+func TestTxqAdapterGasPriceChangesAtLedgerClose(t *testing.T) {
+	cfg := genesis.DefaultConfig()
+	cfg.Amendments = append(cfg.Amendments, amendment.FeatureSmartEscrow)
+	cfg.Fees.SmartEscrow.GasPrice = 2_000_000
+	env := jtx.NewTestEnvWithConfig(t, cfg)
+	view := env.Ledger()
+	feeKey := keylet.Fees()
+	raw, err := view.Read(feeKey)
+	require.NoError(t, err)
+	settings, err := state.ParseFeeSettings(raw)
+	require.NoError(t, err)
+	schedule := view.Fees().EffectiveSmartEscrowFees()
+	schedule.GasPrice = 5_000_000
+	settings.SetSmartEscrowFees(schedule)
+	raw, err = state.SerializeFeeSettings(settings)
+	require.NoError(t, err)
+	require.NoError(t, view.Update(feeKey, raw))
+
+	finish := escrow.NewEscrowFinish("rAccount", "rOwner", 1)
+	gas := uint32(3)
+	finish.Gas = &gas
+	applyCfg := openledger.ApplyConfig{BaseFee: 10, Rules: view.Rules()}
+	got, err := openledger.NewTxqAdapter(view, applyCfg).GetBaseFee(finish)
+	require.NoError(t, err)
+	require.Equal(t, uint64(16), got)
+
+	require.NoError(t, view.Close(env.Now(), 0))
+	next, err := ledger.NewOpen(view, env.Now())
+	require.NoError(t, err)
+	got, err = openledger.NewTxqAdapter(next, applyCfg).GetBaseFee(finish)
+	require.NoError(t, err)
+	require.Equal(t, uint64(25), got)
 }
 
 func TestTxqAdapterGetBaseFeeWaivesEligibleSetRegularKey(t *testing.T) {

@@ -144,7 +144,7 @@ func TestBatchElementCap(t *testing.T) {
 	if got := rr.Header().Get("Content-Type"); got != jsonContentType {
 		t.Fatalf("over-cap Content-Type = %q, want %q", got, jsonContentType)
 	}
-	if got := rr.Body.String(); got != "Malformed batch request\r\n" {
+	if got := rr.Body.String(); got != "Batch has too many entries\r\n" {
 		t.Fatalf("over-cap body = %q, want exact plain HTTP error", got)
 	}
 
@@ -239,15 +239,24 @@ func TestTrustedProxyMalformedIdentityFallsBackToPeer(t *testing.T) {
 	})
 	_, gateway, _ := net.ParseCIDR("203.0.113.0/24")
 	pc := &PortContext{SecureGatewayNets: []net.IPNet{*gateway}}
-	req := httptest.NewRequest("POST", "/", strings.NewReader(`{"method":"ping","params":[{}]}`))
-	req.RemoteAddr = "203.0.113.5:1234"
-	req.Header.Set("X-Real-IP", "not-an-ip")
-	req = req.WithContext(WithPortContext(req.Context(), pc))
-	rr := httptest.NewRecorder()
-	srv.ServeHTTP(rr, req)
+	for name, headers := range map[string]http.Header{
+		"unsupported header": {"X-Real-Ip": {"198.51.100.7"}},
+		"malformed address":  {"Forwarded": {"for=unknown"}, "X-Forwarded-For": {"198.51.100.7"}},
+		"empty field":        {"Forwarded": {""}, "X-Forwarded-For": {"198.51.100.7"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			observedClientIP = ""
+			req := httptest.NewRequest("POST", "/", strings.NewReader(`{"method":"ping","params":[{}]}`))
+			req.RemoteAddr = "203.0.113.5:1234"
+			req.Header = headers
+			req = req.WithContext(WithPortContext(req.Context(), pc))
+			rr := httptest.NewRecorder()
+			srv.ServeHTTP(rr, req)
 
-	if rr.Code != http.StatusOK || observedClientIP != "203.0.113.5" {
-		t.Fatalf("status=%d client=%q body=%s", rr.Code, observedClientIP, rr.Body.String())
+			if rr.Code != http.StatusOK || observedClientIP != "203.0.113.5" {
+				t.Fatalf("status=%d client=%q body=%s", rr.Code, observedClientIP, rr.Body.String())
+			}
+		})
 	}
 }
 
@@ -505,6 +514,8 @@ func TestForwardedForParser(t *testing.T) {
 		{"forwarded for ipv6 quoted bracketed", "Forwarded", `for="[2001:db8::1]:9000"`, "2001:db8::1"},
 		{"forwarded prefers Forwarded over xff", "Forwarded", `for=198.51.100.7`, "198.51.100.7"},
 		{"forwarded directive boundary", "Forwarded", `notfor=192.0.2.1; for=198.51.100.7`, "198.51.100.7"},
+		{"forwarded preserves byte offsets", "Forwarded", `by="İ"; FOR=198.51.100.7`, "198.51.100.7"},
+		{"xff quoted nonbreaking space", "X-Forwarded-For", "\"\u00a0198.51.100.7\"", ""},
 		{"forwarded rejects embedded token", "Forwarded", `notfor=192.0.2.1`, ""},
 		{"forwarded rejects invalid IP", "Forwarded", `for=not-an-ip`, ""},
 		{"xff rejects invalid IP", "X-Forwarded-For", `not-an-ip`, ""},

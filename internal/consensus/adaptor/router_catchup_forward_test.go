@@ -678,9 +678,10 @@ func TestRouter_ForwardWalkStoresNextForConsensus(t *testing.T) {
 	// GotBase + state nodes alone.
 	rootHash, rootData, wire := buildSelfHealSourceState(t)
 	hdr := header.LedgerHeader{
-		LedgerIndex: c + 1,
-		ParentHash:  parent.Hash(),
-		AccountHash: rootHash,
+		CloseTimeResolution: 10,
+		LedgerIndex:         c + 1,
+		ParentHash:          parent.Hash(),
+		AccountHash:         rootHash,
 	}
 	data := header.AddRaw(hdr, false)
 	childHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), data)

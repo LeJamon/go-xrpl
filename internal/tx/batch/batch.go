@@ -88,11 +88,10 @@ func (r RawTransaction) flatten() (map[string]any, error) {
 			return nil, ter.Errorf(ter.TemMALFORMED, "invalid inner transaction: %v", err)
 		}
 	}
-	fields, err := inner.Flatten()
+	fields, err := tx.CurrentTransactionFields(inner)
 	if err != nil {
 		return nil, err
 	}
-	tx.PopulateRequiredWireFields(fields, inner.GetCommon())
 	return map[string]any{r.wrapperName(): fields}, nil
 }
 
@@ -313,6 +312,10 @@ func (b *Batch) InnerTxCount() int {
 
 // InnerTransactions implements tx.BatchOuter.
 // Reference: rippled Batch.cpp:303-312.
+func (b *Batch) AllOrNothing() bool {
+	return b.GetFlags()&BatchFlagAllOrNothing != 0
+}
+
 func (b *Batch) InnerTransactions() []tx.Transaction {
 	txns := make([]tx.Transaction, len(b.RawTransactions))
 	for i, rt := range b.RawTransactions {
@@ -373,8 +376,11 @@ func (b *Batch) PreflightInnerTransactions(rules *amendment.Rules, preflight fun
 			return ErrBatchInnerIsBatch
 		}
 
-		// Not amendment-gated: the type is rejected even when its feature is disabled.
-		if d, _ := tx.Lookup(inner.TxType()); d.DisallowedInBatch {
+		// Lending and vault transactions became eligible inner transactions with
+		// LendingProtocolV1_2. The descriptor remains disallowed by default so
+		// pre-amendment ledgers retain the historical rejection.
+		if d, _ := tx.Lookup(inner.TxType()); d.DisallowedInBatch &&
+			!(rules != nil && rules.Enabled(amendment.FeatureLendingProtocolV1_2) && isV12LendingInner(inner.TxType())) {
 			return ErrBatchInnerDisabledType
 		}
 
@@ -466,6 +472,20 @@ func (b *Batch) PreflightInnerTransactions(rules *amendment.Rules, preflight fun
 		}
 	}
 	return nil
+}
+
+func isV12LendingInner(t tx.Type) bool {
+	switch t {
+	case tx.TypeVaultCreate, tx.TypeVaultSet, tx.TypeVaultDelete,
+		tx.TypeVaultDeposit, tx.TypeVaultWithdraw, tx.TypeVaultClawback,
+		tx.TypeLoanBrokerSet, tx.TypeLoanBrokerDelete,
+		tx.TypeLoanBrokerCoverDeposit, tx.TypeLoanBrokerCoverWithdraw,
+		tx.TypeLoanBrokerCoverClawback, tx.TypeLoanSet, tx.TypeLoanDelete,
+		tx.TypeLoanManage, tx.TypeLoanPay:
+		return true
+	default:
+		return false
+	}
 }
 
 func nestedSignatureFieldPresence(fields map[string]any, name string) (hasTxnSignature, hasSigners bool) {
@@ -578,7 +598,14 @@ func (b *Batch) Validate() error {
 // PreflightSigValidated checks exact signer coverage only after all cryptographic
 // signatures have passed, matching Batch::preflightSigValidated.
 func (b *Batch) PreflightSigValidated(rules *amendment.Rules) error {
-	return b.validateBatchSigners(b.requiredBatchSigners())
+	return b.PreflightSigValidatedWithFlags(rules, tx.TapNONE)
+}
+
+func (b *Batch) PreflightSigValidatedWithFlags(rules *amendment.Rules, flags tx.ApplyFlags) error {
+	if flags&tx.TapProposal != 0 {
+		return nil
+	}
+	return b.validateBatchSigners(b.requiredBatchSigners(), rules)
 }
 
 // Inner transactions are flattened to STObject maps via their own Flatten() methods.

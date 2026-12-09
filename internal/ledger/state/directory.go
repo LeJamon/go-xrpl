@@ -137,6 +137,13 @@ func GetRateWithNumberContext(
 	if offerOut.IsZero() || offerIn.IsZero() {
 		return 0
 	}
+	if r, ok := divideNoIssueNumber(offerIn, offerOut, ctx); ok {
+		if r.IsZero() {
+			return 0
+		}
+		mantissa, exponent := rateMantissa(r)
+		return uint64(exponent+100)<<56 | mantissa
+	}
 
 	numVal, numOffset := rateMantissa(offerIn)
 	denVal, denOffset := rateMantissa(offerOut)

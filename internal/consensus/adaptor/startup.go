@@ -523,6 +523,7 @@ func NewFromConfig(
 		LedgerService:       ledgerSvc,
 		Sender:              sender,
 		Identity:            identity,
+		ValidatorManifests:  validatorManifests,
 		Validators:          validators,
 		ValidatorMasterKeys: masterKeys,
 		OnTxSetBuilt: func(id consensus.TxSetID) {
@@ -535,6 +536,7 @@ func NewFromConfig(
 		// The operator's [voting] stanza.
 		FeeVote:          feeVoteFromConfig(appCfg.Voting, appCfg.FeeDefault),
 		RelayValidations: parseRelayValidationsPolicy(appCfg.RelayValidations),
+		RelayProposals:   parseRelayProposalsPolicy(appCfg.RelayProposals),
 	}
 	if vlAgg != nil {
 		adaptorCfg.UNLBlocked = vlAgg.IsUNLBlocked
@@ -1099,6 +1101,7 @@ func peerLimits(maxPeers int, wantIncoming bool) (int, int, int) {
 // stance while retaining per-field presence.
 func feeVoteFromConfig(v config.VotingConfig, feeDefault *int) FeeVoteStance {
 	stance := FeeVoteStance{
+		SmartEscrow:         v.SmartEscrowVotes(),
 		BaseFee:             uint64(v.ReferenceFee),
 		ReserveBase:         uint32(v.AccountReserve),
 		ReserveIncrement:    uint32(v.OwnerReserve),

@@ -9,6 +9,7 @@ import (
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	"github.com/LeJamon/go-xrpl/internal/tx/proposal"
 	"github.com/LeJamon/go-xrpl/internal/tx/sign"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
@@ -65,6 +66,14 @@ func (e *Engine) preclaimWithCause(tx txcore.Transaction, txHash [32]byte) (resu
 
 	if result := e.checkSeqProxy(common, accountID, account); result != ter.TesSUCCESS {
 		return result, nil
+	}
+	if result := e.checkTicketProposal(tx); result != ter.TesSUCCESS {
+		return result, nil
+	}
+	if tx.TxType() == txcore.TypeBatch && e.config.IsViewOpen() && e.rules().Enabled(amendment.FeatureFixCleanup3_5_0) {
+		if result, err := e.checkBatchInnerSequences(tx); result != ter.TesSUCCESS {
+			return result, err
+		}
 	}
 	if result := e.checkPriorTxAndLastLedger(common, account, txHash); result != ter.TesSUCCESS {
 		return result, nil
@@ -160,6 +169,9 @@ func (e *Engine) preclaimInnerWithCause(tx txcore.Transaction, txHash [32]byte) 
 	if result := e.checkSeqProxy(common, accountID, account); result != ter.TesSUCCESS {
 		return result, nil
 	}
+	if result := e.checkTicketProposal(tx); result != ter.TesSUCCESS {
+		return result, nil
+	}
 	if result := e.checkPriorTxAndLastLedger(common, account, txHash); result != ter.TesSUCCESS {
 		return result, nil
 	}
@@ -187,6 +199,47 @@ func (e *Engine) preclaimInnerWithCause(tx txcore.Transaction, txHash [32]byte) 
 		return preclaimer.Preclaim(preclaimView, e.config), nil
 	}
 	return ter.TesSUCCESS, nil
+}
+
+func (e *Engine) checkBatchInnerSequences(tx txcore.Transaction) (ter.Result, error) {
+	batch, ok := tx.(interface {
+		AllOrNothing() bool
+		InnerTransactions() []txcore.Transaction
+	})
+	if !ok || !batch.AllOrNothing() {
+		return ter.TesSUCCESS, nil
+	}
+	outer := tx.GetCommon()
+	for _, inner := range batch.InnerTransactions() {
+		common := inner.GetCommon()
+		if common.Account == outer.Account && common.SeqProxy() == outer.SeqProxy() {
+			if common.TicketSequence != nil {
+				return ter.TefNO_TICKET, nil
+			}
+			return ter.TefPAST_SEQ, nil
+		}
+		id, account, result, err := e.preclaimLoadAccount(common)
+		if err != nil {
+			return ter.TefEXCEPTION, err
+		}
+		if result == ter.TesSUCCESS {
+			if r := e.checkSeqProxy(common, id, account); r.IsTef() {
+				return r, nil
+			}
+		}
+	}
+	return ter.TesSUCCESS, nil
+}
+
+func (e *Engine) checkTicketProposal(transaction txcore.Transaction) ter.Result {
+	common := transaction.GetCommon()
+	if common.TicketSequence == nil || !e.rules().Enabled(amendment.FeatureCosign) {
+		return ter.TesSUCCESS
+	}
+	if !proposal.CanConsumeTicket(e.view, transaction) {
+		return ter.TerTICKET_RESERVED
+	}
+	return ter.TesSUCCESS
 }
 
 // preclaimLoadAccount decodes the source account and reads + parses its SLE.
@@ -284,13 +337,13 @@ func (e *Engine) checkPriorTxAndLastLedger(common *txcore.Common, account *state
 // pre-funded sponsorship, or co-signed sponsor can afford the fee.
 // Reference: rippled Transactor::checkFee in Transactor.cpp.
 func (e *Engine) checkFee(tx txcore.Transaction, common *txcore.Common, account *state.AccountRoot) ter.Result {
-	fee := e.calculateFee(tx)
+	fee, err := e.calculateFee(tx)
+	if err != nil {
+		return feeErrorResult(err)
+	}
 	baseFeeForTx, err := e.preclaimBaseFee(tx)
 	if err != nil {
-		if resultErr, ok := ter.AsResultError(err); ok {
-			return resultErr.Code
-		}
-		return ter.TefEXCEPTION
+		return feeErrorResult(err)
 	}
 
 	if e.config.IsViewOpen() {
@@ -455,6 +508,23 @@ func (e *Engine) checkSponsor(common *txcore.Common) ter.Result {
 // Reference: rippled Transactor::checkSign in Transactor.cpp.
 // When a delegate is present, the idAccount for signature checking is the
 // delegate.
+// CheckSignerAuthorization verifies ledger permissions independently of sequence
+// and fee eligibility. The caller has already checked the cryptographic signatures.
+func (e *Engine) CheckSignerAuthorization(transaction txcore.Transaction) ter.Result {
+	common := transaction.GetCommon()
+	if common.SigningPubKey == "" && len(common.Signers) == 0 {
+		return ter.TefBAD_AUTH
+	}
+	accountID, account, result, err := e.preclaimLoadAccount(common)
+	if err != nil || result != ter.TesSUCCESS {
+		return result
+	}
+	if result := e.checkPermission(transaction, common, accountID); result != ter.TesSUCCESS {
+		return result
+	}
+	return e.checkSign(transaction, common, account)
+}
+
 func (e *Engine) checkSign(tx txcore.Transaction, common *txcore.Common, account *state.AccountRoot) ter.Result {
 	if result := e.checkPseudoAccountSign(common, account); result != ter.TesSUCCESS {
 		return result

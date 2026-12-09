@@ -17,7 +17,7 @@ import (
 func SerializeEscrow(ownerID, destID [20]byte, amount Amount, transferRate uint32,
 	ownerNode, destNode uint64, hasDestNode bool, issuerNode uint64, hasIssuerNode bool,
 	finishAfter, cancelAfter *uint32, condition string,
-	sourceTag, destinationTag *uint32, sequence *uint32) ([]byte, error) {
+	sourceTag, destinationTag *uint32, sequence *uint32, bytecode, data *string) ([]byte, error) {
 	entry := &ledgerfields.Escrow{}
 	if err := entry.SetAccountValue(ownerID); err != nil {
 		return nil, fmt.Errorf("failed to encode owner address: %w", err)
@@ -42,6 +42,12 @@ func SerializeEscrow(ownerID, destID [20]byte, amount Amount, transferRate uint3
 	}
 	if cancelAfter != nil {
 		entry.SetCancelAfterValue(*cancelAfter)
+	}
+	if bytecode != nil {
+		entry.SetBytecode(*bytecode)
+	}
+	if data != nil {
+		entry.SetData(*data)
 	}
 	if condition != "" {
 		entry.SetCondition(condition)
@@ -71,6 +77,7 @@ type EscrowData struct {
 	IOUAmount       *Amount // non-nil for IOU escrows (the full Amount with currency/issuer)
 	MPTAmount       *int64  // non-nil for MPT escrows (raw int64 value)
 	MPTIssuanceID   string  // hex-encoded MPT issuance ID (set when MPT)
+	Bytecode        *string
 	Condition       string
 	CancelAfter     uint32
 	FinishAfter     uint32
@@ -102,6 +109,9 @@ func ParseEscrow(data []byte) (*EscrowData, error) {
 		HasDestNode:     entry.HasDestinationNode(),
 		HasIssuerNode:   entry.HasIssuerNode(),
 		HasTransferRate: entry.HasTransferRate(),
+	}
+	if entry.HasBytecode() {
+		escrow.Bytecode = &entry.Bytecode
 	}
 	if entry.HasFlags() {
 		escrow.Flags, err = entry.GetFlags()

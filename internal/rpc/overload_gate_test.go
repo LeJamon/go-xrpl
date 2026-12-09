@@ -210,11 +210,11 @@ func TestHTTPBatchOverloadElement(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &replies); err != nil {
 		t.Fatalf("not a JSON array: %v\nbody: %s", err, rr.Body.String())
 	}
-	if len(replies) != 2 {
-		t.Fatalf("expected 2 replies, got %d", len(replies))
+	if len(replies) != 1 {
+		t.Fatalf("expected the overload element to stop the batch, got %d replies", len(replies))
 	}
 
-	for i, want := range []float64{7, 1} {
+	for i, want := range []float64{7} {
 		el := replies[i]
 		if _, hasResult := el["result"]; hasResult {
 			t.Fatalf("element %d must not carry a result envelope: %v", i, el)

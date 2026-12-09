@@ -754,6 +754,14 @@ func (ctx *StrandContext) buildStrandSteps(
 			if curIssue.Equal(outIssue) {
 				return nil, ter.TemBAD_PATH
 			}
+			// An issuer-sourced first MPT book issues its input into the
+			// order-book owner. Record that direct source before checking the
+			// output so a later book cannot issue the same MPT again.
+			if len(strand) == 0 && curIssue.IsMPT && curIssue.Issuer == ctx.StrandSrc {
+				if rules := view.Rules(); rules != nil && rules.MPTokensV2Enabled() {
+					ctx.SeenDirectIssues[0][curIssue] = true
+				}
+			}
 			// Check for book loop BEFORE creating step
 			if result := ctx.CheckBookStepLoop(outIssue); result != ter.TesSUCCESS {
 				return nil, result
@@ -825,6 +833,11 @@ func (ctx *StrandContext) buildStrandSteps(
 			// Reference: rippled BookStep::check() line 1346: returns temBAD_PATH
 			if curIssue.Equal(outIssue) {
 				return nil, ter.TemBAD_PATH
+			}
+			if len(strand) == 0 && curIssue.IsMPT && curIssue.Issuer == ctx.StrandSrc {
+				if rules := view.Rules(); rules != nil && rules.MPTokensV2Enabled() {
+					ctx.SeenDirectIssues[0][curIssue] = true
+				}
 			}
 			// Check for book loop BEFORE creating step
 			if result := ctx.CheckBookStepLoop(outIssue); result != ter.TesSUCCESS {
@@ -933,7 +946,7 @@ func GetStrandQuality(strand Strand, view *PaymentSandbox) *Quality {
 		if stepQuality == nil {
 			return nil // Dry step
 		}
-		composedQuality = composedQuality.Compose(*stepQuality)
+		composedQuality = composedQuality.composeWithNumberContext(*stepQuality, view.NumberContext())
 		prevDir = stepDir
 	}
 
@@ -945,6 +958,7 @@ func GetStrandQuality(strand Strand, view *PaymentSandbox) *Quality {
 // trust line checks, so a strand fails with the same code as in rippled.
 func (ctx *StrandContext) newDirectStepI(src, dst [20]byte, currency string, prevStep Step, isFirst, isLast bool) (*DirectStepI, ter.Result) {
 	step := NewDirectStepI(src, dst, currency, prevStep, isFirst, isLast)
+	step.parentCloseTime = ctx.ParentCloseTime
 	step.offerCrossing = ctx.OfferCrossing
 	if result := step.checkAccounts(ctx.View); result != ter.TesSUCCESS {
 		return nil, result

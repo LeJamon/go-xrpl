@@ -1,6 +1,7 @@
 package pathfinder
 
 import (
+	"bytes"
 	"math"
 	"slices"
 	"time"
@@ -41,10 +42,8 @@ type PathAlternative struct {
 type PathRequestResult struct {
 	Alternatives          []PathAlternative
 	DestinationCurrencies []string
-	// SourceCurrencyOverflow reports that auto-discovery found more than
-	// maxAutoSrcCur source currencies. rippled fails the whole update with
-	// rpcINTERNAL in this case (PathRequest::findPaths).
-	SourceCurrencyOverflow bool
+	SourceAssetCount      int
+	Failed                bool
 }
 
 // PathRequest represents a single pathfinding request.
@@ -158,7 +157,15 @@ func (pr *PathRequest) adjustSearchLevel(fast, loaded bool) {
 
 // Execute runs the pathfinding algorithm and returns the result.
 // Reference: rippled PathRequest::doUpdate()
-func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
+func (pr *PathRequest) Execute(ledger tx.LedgerView) (result *PathRequestResult) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if !payment.IsFlowArithmeticPanic(recovered) {
+				panic(recovered)
+			}
+			result = &PathRequestResult{Failed: true}
+		}
+	}()
 	cache := NewRippleLineCache(ledger)
 	parentCloseTime := ledgerParentCloseTime(ledger)
 	calculationOptions := newFlowCalculationSettings(ledger, parentCloseTime).options()
@@ -199,7 +206,7 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
 			// More than maxAutoSrcCur auto-discovered currencies fails the
 			// whole request, matching rippled PathRequest::findPaths.
 			if len(srcCurrencies) >= maxAutoSrcCur {
-				return &PathRequestResult{SourceCurrencyOverflow: true}
+				return &PathRequestResult{Failed: true}
 			}
 			// Build issue with source account as issuer (matching rippled)
 			var srcIssue payment.Issue
@@ -214,7 +221,7 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
 		}
 	}
 
-	result := &PathRequestResult{}
+	result = &PathRequestResult{}
 
 	// Compute destination currencies
 	destCurrencies := AccountDestCurrencies(pr.dstAccount, cache)
@@ -243,9 +250,11 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
 		effectiveDstAmount = largestAmount(pr.dstAmount)
 	}
 
-	slices.SortFunc(srcCurrencies, func(a, b payment.Issue) int {
-		return bookSide(a).Compare(bookSide(b))
+	slices.SortFunc(srcCurrencies, comparePathIssues)
+	srcCurrencies = slices.CompactFunc(srcCurrencies, func(a, b payment.Issue) bool {
+		return comparePathIssues(a, b) == 0
 	})
+	result.SourceAssetCount = len(srcCurrencies)
 	for _, srcIssue := range srcCurrencies {
 		rankIssue := srcIssue
 		if !rankIssue.IsXRP() && !rankIssue.IsMPT {
@@ -348,6 +357,26 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
 	}
 
 	return result
+}
+
+// comparePathIssues matches Asset ordering used for AMM and book keys: MPT
+// issuance IDs sort before issued assets, which sort by currency then issuer.
+// XRP issuers are equivalent because the issuer is not part of an XRP Issue.
+func comparePathIssues(a, b payment.Issue) int {
+	if a.IsMPT != b.IsMPT {
+		if a.IsMPT {
+			return -1
+		}
+		return 1
+	}
+	if a.IsMPT {
+		return bytes.Compare(a.MPTID[:], b.MPTID[:])
+	}
+	ca, cb := keylet.CurrencyBytes(a.Currency), keylet.CurrencyBytes(b.Currency)
+	if c := bytes.Compare(ca[:], cb[:]); c != 0 || ca == ([20]byte{}) {
+		return c
+	}
+	return bytes.Compare(a.Issuer[:], b.Issuer[:])
 }
 
 func shouldRetryWithFullLiquidityPath(result ter.Result) bool {

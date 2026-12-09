@@ -459,29 +459,31 @@ func (s *Service) buildBookOffer(
 		takerGetsFunded = ownerFundsLimit
 		bookOffer.TakerGetsFunded = amountToJSON(takerGetsFunded)
 
-		// rippled NetworkOPs.cpp:4587-4593:
-		//     saTakerPaysFunded = min(saTakerPays,
-		//         multiply(saTakerGetsFunded, saDirRate, saTakerPays.issue()))
-		// saDirRate is the directory-key-decoded quality; we use it
-		// directly so partially-funded amounts round identically to
-		// rippled rather than going via a freshly-computed takerGetsFunded
-		// /takerGets ratio.
-		fundedPays := multiplyBookAmount(takerGetsFunded, saDirRate, offer.TakerPays)
-		if fundedPays.Compare(offer.TakerPays) > 0 {
-			fundedPays = offer.TakerPays
-		}
+		fundedPays := cappedBookProduct(takerGetsFunded, saDirRate, offer.TakerPays)
 		bookOffer.TakerPaysFunded = amountToJSON(fundedPays)
 	}
 
-	// rippled NetworkOPs.cpp:4596-4601: umBalance updates unconditionally.
-	// saOwnerPays = saTakerGetsFunded when rate == parity, else
-	// min(saOwnerFunds, multiply(saTakerGetsFunded, offerRate)). The
-	// subtraction is mathematically ≥ 0 because saOwnerPays ≤ saOwnerFunds
-	// holds in both branches; surface a programming error if it isn't.
+	// The running balance is charged what the owner pays for this offer:
+	// saTakerGetsFunded when rate == parity, else min(saOwnerFunds,
+	// saTakerGetsFunded grossed up by the transfer fee). An MPT owner's
+	// grossed cost rounds up, as BookStep charges it; IOU rounds to nearest.
+	// The subtraction is ≥ 0 because saOwnerPays ≤ saOwnerFunds in both
+	// branches; surface a programming error if it isn't.
 	ownerPays := takerGetsFunded
 	if offerRate != tx.TransferRateParity {
-		rateAmount := tx.NewIssuedAmount(int64(offerRate), -9, "", "")
-		ownerPays = multiplyBookAmount(takerGetsFunded, rateAmount, takerGetsFunded)
+		if takerGetsFunded.IsMPT() {
+			// MPT owner debits are charged upward, matching BookStep's
+			// transfer-fee rounding; IOU debits use Number nearest rounding.
+			ownerPays = takerGetsFunded.MulRatioWithNumberContext(
+				offerRate,
+				tx.TransferRateParity,
+				true,
+				numberContext,
+			)
+		} else {
+			rateAmount := tx.NewIssuedAmount(int64(offerRate), -9, "", "")
+			ownerPays = cappedBookProduct(takerGetsFunded, rateAmount, ownerFunds)
+		}
 		if ownerPays.Compare(ownerFunds) > 0 {
 			ownerPays = ownerFunds
 		}
@@ -711,15 +713,15 @@ func extractOfferProof(ctx context.Context, snap *shamap.SHAMap, key [32]byte) (
 	return out, nil
 }
 
-// Book queries use Number arithmetic unconditionally, independent of ledger rules.
-func multiplyBookAmount(amount, rate, resultAsset tx.Amount) tx.Amount {
+// A rounded directory rate can put the product outside the asset's range.
+// Compare as Numbers before converting to the funded amount.
+func cappedBookProduct(amount, rate, limit tx.Amount) tx.Amount {
 	ctx := tx.NumberContextForRules(nil)
 	product := ctx.FromAmount(rate, state.RoundToNearest).Mul(ctx.FromAmount(amount, state.RoundToNearest))
-	if resultAsset.IsMPT() {
-		value := product.ToInt64WithMode(state.RoundToNearest)
-		return state.NewMPTAmountWithIssuanceID(value, amountIssuer(resultAsset), resultAsset.MPTIssuanceID())
+	if product.Cmp(ctx.FromAmount(limit, state.RoundToNearest)) >= 0 {
+		return limit
 	}
-	return ctx.ToAmount(product, resultAsset, state.RoundToNearest)
+	return ctx.ToAmount(product, limit, state.RoundToNearest)
 }
 
 func newRPCNumber(mantissa int64, exponent int) state.XRPLNumber {

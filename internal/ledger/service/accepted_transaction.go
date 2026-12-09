@@ -12,7 +12,7 @@ import (
 
 const (
 	minSerializedTransactionBytes = 32
-	maxSerializedTransactionBytes = 1 << 20
+	maxSerializedTransactionBytes = txcore.MaxVLLength
 )
 
 // AcceptedTransaction is the immutable decoded form of a transaction leaf in

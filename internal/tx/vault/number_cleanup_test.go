@@ -278,7 +278,7 @@ func TestVaultAmountConversionsRecoverOnlyNumberOverflow(t *testing.T) {
 		ctx := buildArmsCtx(t, view, account, config.Rules)
 		ctx.View = panicOnReadView{LedgerView: view, key: keylet.MPTokenByID(shareID, account).Key, value: overflow}
 		require.PanicsWithValue(t, overflow, func() {
-			withdraw.withdrawalAmounts(ctx, vd, &state.MPTokenIssuanceData{OutstandingAmount: 1})
+			withdraw.withdrawalAmounts(ctx, vd, &state.MPTokenIssuanceData{OutstandingAmount: 1}, tx.TransferRateParity)
 		})
 	})
 	t.Run("withdraw apply/unrelated panic", func(t *testing.T) {
@@ -286,7 +286,7 @@ func TestVaultAmountConversionsRecoverOnlyNumberOverflow(t *testing.T) {
 		ctx := buildArmsCtx(t, view, account, config.Rules)
 		ctx.View = panicOnReadView{LedgerView: view, key: keylet.MPTokenByID(shareID, account).Key, value: unrelated}
 		require.PanicsWithValue(t, unrelated, func() {
-			withdraw.withdrawalAmounts(ctx, vd, &state.MPTokenIssuanceData{OutstandingAmount: 1})
+			withdraw.withdrawalAmounts(ctx, vd, &state.MPTokenIssuanceData{OutstandingAmount: 1}, tx.TransferRateParity)
 		})
 	})
 	t.Run("deposit/unrelated panic", func(t *testing.T) {

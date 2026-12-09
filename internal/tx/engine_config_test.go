@@ -32,6 +32,7 @@ func TestNumberContextForRules(t *testing.T) {
 		want  state.MantissaScale
 	}{
 		{name: "no ledger rules", want: state.MantissaScaleLarge330},
+		{name: "MPT trading alone", rules: amendment.NewRules([][32]byte{amendment.FeatureMPTokensV2}), want: state.MantissaScaleLargeLegacy},
 		{name: "no large-number amendment", rules: amendment.EmptyRules(), want: state.MantissaScaleSmall},
 		{
 			name:  "vault before cleanup fix",
@@ -78,8 +79,26 @@ func TestNumberContextForRulesSelectsMPTokensV2(t *testing.T) {
 	}
 
 	outsideLedger := NumberContextForRules(nil)
-	if outsideLedger.MPTokensV2Enabled() {
-		t.Fatal("MPTokensV2 must remain disabled without transaction rules")
+	if !outsideLedger.MPTokensV2Enabled() {
+		t.Fatal("MPTokensV2 must apply without transaction rules")
+	}
+}
+
+func TestNumberContextForRulesSelectsFixCleanup3_5_0(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		rules *amendment.Rules
+		want  bool
+	}{
+		{name: "disabled", rules: amendment.EmptyRules(), want: false},
+		{name: "enabled", rules: amendment.NewRules([][32]byte{amendment.FeatureFixCleanup3_5_0}), want: true},
+		{name: "outside a transaction", rules: nil, want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := NumberContextForRules(test.rules).FixCleanup3_5_0Enabled(); got != test.want {
+				t.Fatalf("FixCleanup3_5_0Enabled() = %v, want %v", got, test.want)
+			}
+		})
 	}
 }
 

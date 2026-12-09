@@ -3,6 +3,7 @@ package rpc
 import (
 	"io"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 )
@@ -19,7 +20,7 @@ func (ws *WebSocketServer) handleConnection(wsConn *websocketConnection) {
 	for {
 		wsConn.conn.SetReadDeadline(time.Now().Add(90 * time.Second))
 
-		_, reader, err := wsConn.conn.NextReader()
+		messageType, reader, err := wsConn.conn.NextReader()
 		if err != nil {
 			if websocket.IsUnexpectedCloseError(err, websocket.CloseGoingAway, websocket.CloseAbnormalClosure, websocket.CloseNormalClosure, websocket.CloseNoStatusReceived) {
 				wsLog().Debug("WebSocket read error", "err", err)
@@ -32,8 +33,12 @@ func (ws *WebSocketServer) handleConnection(wsConn *websocketConnection) {
 			return
 		}
 		if len(message) > maxRequestBytes {
-			ws.sendJSONInvalid(wsConn, nil, false)
-			continue
+			wsConn.closeWithCode(websocket.CloseMessageTooBig, "message too big")
+			return
+		}
+		if messageType == websocket.TextMessage && !utf8.Valid(message) {
+			wsConn.closeWithCode(websocket.CloseInvalidFramePayloadData, "")
+			return
 		}
 
 		select {
@@ -43,6 +48,10 @@ func (ws *WebSocketServer) handleConnection(wsConn *websocketConnection) {
 		}
 
 		ws.handleMessage(wsConn, message)
+		if wsConn.CloseAfterDrainRequested() {
+			<-wsConn.Done()
+			return
+		}
 	}
 }
 func (ws *WebSocketServer) pingLoop(wsConn *websocketConnection) {
@@ -75,19 +84,44 @@ func (ws *WebSocketServer) pingLoop(wsConn *websocketConnection) {
 }
 func (ws *WebSocketServer) handleSend(wsConn *websocketConnection) {
 	defer recoverPanic("handleSend", wsConn.ID())
+	closeAfterDrain := wsConn.CloseAfterDrainSignal()
 	for {
 		select {
 		case <-wsConn.Done():
 			return
 		case message := <-wsConn.Outbound():
-			wsConn.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			if err := wsConn.conn.WriteMessage(websocket.TextMessage, message); err != nil {
-				wsLog().Debug("WebSocket send failed", "err", err)
-				// Close the socket so the read loop unblocks and tears the
-				// connection down now, not at the 90 s read deadline.
-				wsConn.closeSocket()
+			if !ws.writeMessage(wsConn, message) {
 				return
 			}
+		case <-closeAfterDrain:
+			ws.drainAndClose(wsConn)
+			return
+		}
+	}
+}
+
+func (ws *WebSocketServer) writeMessage(wsConn *websocketConnection, message []byte) bool {
+	wsConn.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	if err := wsConn.conn.WriteMessage(websocket.TextMessage, message); err != nil {
+		wsLog().Debug("WebSocket send failed", "err", err)
+		// Close the socket so the read loop unblocks and tears the
+		// connection down now, not at the 90 s read deadline.
+		wsConn.closeSocket()
+		return false
+	}
+	return true
+}
+
+func (ws *WebSocketServer) drainAndClose(wsConn *websocketConnection) {
+	for {
+		select {
+		case message := <-wsConn.Outbound():
+			if !ws.writeMessage(wsConn, message) {
+				return
+			}
+		default:
+			wsConn.closeWithPolicyViolation("threshold exceeded")
+			return
 		}
 	}
 }
