@@ -287,6 +287,7 @@ func TestReleaseMatcher(t *testing.T) {
 		"profilev987":                  true,
 		"v9_8_7":                       true,
 		`"9.8.7-rc1"`:                  false,
+		`"9.8.7-rc.1"`:                 false,
 		`"9_8_7-beta2"`:                false,
 		`"V987-b1"`:                    false,
 		`"9.8.7-rc1,9.8.7-rc2"`:        false,
@@ -304,7 +305,7 @@ func TestReleaseMatcher(t *testing.T) {
 	}
 }
 
-var versionToken = regexp.MustCompile(`[Vv]?[0-9]+([._][0-9]+)*(-(rc|beta|alpha|b)[0-9]+(\.[0-9]+)*)?`)
+var versionToken = regexp.MustCompile(`[Vv]?[0-9]+([._][0-9]+)*(-(rc|beta|alpha|b)\.?[0-9]+(\.[0-9]+)*)?`)
 
 type releaseMatcher struct {
 	spellings  []string
