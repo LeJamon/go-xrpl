@@ -107,8 +107,8 @@ func TestLegacyReplayFaultStartupMissingStateAndAgedAuthentication(t *testing.T)
 	}
 	require.Contains(t, enriched, "startup_verification")
 
-	a, sender := newRecordingAdaptor(t, svc)
-	r := newTestRouter(nil, a, nil)
+	f := newRouterFixture(t, withService(svc), withReplaySupport())
+	a, r := f.adaptor, f.router
 	trusted, err := a.GetValidatorKey()
 	require.NoError(t, err)
 	tracker := rcl.NewValidationTracker(1)
@@ -129,7 +129,7 @@ func TestLegacyReplayFaultStartupMissingStateAndAgedAuthentication(t *testing.T)
 		a.OnLedgerFullyValidated(consensus.LedgerID(pivotHash), pivotSeq)
 	}
 	require.Zero(t, r.catchupReplay.standardReplay.generation)
-	require.Empty(t, sender.legacyCalls())
+	require.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 	require.False(t, r.catchupReplay.replayTargetAuthenticated(target.Header()))
 	require.ErrorContains(t, svc.RevalidateReplayFault(ctx, fault.ID), "lacks trusted-validation authentication")
 	status = svc.ReplayFaultStatus()
