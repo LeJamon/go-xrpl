@@ -22,7 +22,7 @@ func TestAcceptanceEvidenceRequiresEveryProducer(t *testing.T) {
 	producers := []string{
 		"lint", "lint-advisory", "generate", "build", "build-386", "postgres", "test-integration-offer",
 		"test-integration", "test-tx", "test-core", "test-libs",
-		"test-mpt-crypto-ubuntu-latest", "test-mpt-crypto-macos-latest",
+		"test-mpt-crypto-ubuntu-24.04", "test-mpt-crypto-macos-latest",
 		"peer-interop", "peer-interop-final", "consensus-smoke-3.3.0", "consensus-smoke-3.2.0",
 		"consensus-smoke-final", "test-repeated", "conformance-final",
 	}
@@ -106,7 +106,7 @@ func TestAcceptanceEvidenceRejectsMixedOracle(t *testing.T) {
 	producers := []string{
 		"lint", "lint-advisory", "generate", "build", "build-386", "postgres", "test-integration-offer",
 		"test-integration", "test-tx", "test-core", "test-libs",
-		"test-mpt-crypto-ubuntu-latest", "test-mpt-crypto-macos-latest",
+		"test-mpt-crypto-ubuntu-24.04", "test-mpt-crypto-macos-latest",
 		"peer-interop", "peer-interop-final", "consensus-smoke-3.3.0", "consensus-smoke-3.2.0",
 		"consensus-smoke-final", "test-repeated", "conformance-final",
 	}

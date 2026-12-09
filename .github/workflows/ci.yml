@@ -19,7 +19,7 @@ concurrency:
 jobs:
   lint:
     name: Lint
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
@@ -52,7 +52,7 @@ jobs:
   # a successful run alongside the required checks.
   lint-advisory:
     name: Lint (advisory)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     continue-on-error: true
     steps:
       - uses: actions/checkout@v7
@@ -83,7 +83,7 @@ jobs:
     name: Public API diff
     continue-on-error: true
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
@@ -101,7 +101,7 @@ jobs:
 
   generate:
     name: Generate (drift check)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
@@ -147,7 +147,7 @@ jobs:
 
   build:
     name: Build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
@@ -206,7 +206,7 @@ jobs:
   # native coverage remains in the regular library and nightly jobs.
   build-386:
     name: Test (libraries, linux/386 — word-size guard)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       GOOS: linux
       GOARCH: "386"
@@ -262,7 +262,7 @@ jobs:
 
   postgres:
     name: Test (PostgreSQL)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:17
@@ -302,7 +302,7 @@ jobs:
 
   test:
     name: Test (${{ matrix.group }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -393,7 +393,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-24.04, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -435,7 +435,7 @@ jobs:
 
   test-repeated:
     name: Test (final focused, repeated)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/oracle-pin
@@ -477,7 +477,7 @@ jobs:
 
   conformance-final:
     name: Conformance (pinned rippled 3.5.0 corpus)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       GOXRPL_CONFORMANCE_REQUIRED: "1"
       GOXRPL_CONFORMANCE_REPORT: /tmp/issue-2015-conformance-final/conformance-report.json
@@ -577,7 +577,7 @@ jobs:
 
   peer-interop:
     name: Peer interop (rippled 3.3.0)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
@@ -601,7 +601,7 @@ jobs:
 
   peer-interop-final:
     name: Peer interop (rippled 3.5.0)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       PEERTLS_DOCKER_INTEROP: "1"
       PEERTLS_LEDGER_NODE_DEPTH_INTEROP: "1"
@@ -648,7 +648,7 @@ jobs:
       fail-fast: false
       matrix:
         rippled-version: ["3.3.0", "3.2.0"]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
 
@@ -695,7 +695,7 @@ jobs:
 
   consensus-smoke-final:
     name: Consensus smoke (rippled 3.5.0 final)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       CHECK_RPC_READER: "1"
       GOXRPL_IMAGE: goxrpl-final:${{ github.sha }}
@@ -872,7 +872,7 @@ jobs:
       - peer-interop-final
       - consensus-smoke
       - consensus-smoke-final
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - name: Collect producer evidence

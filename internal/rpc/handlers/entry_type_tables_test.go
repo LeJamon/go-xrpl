@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/protocol"
@@ -79,22 +81,26 @@ func requireKnownTypes(t *testing.T, table string, names map[string]bool) {
 
 func TestAccountObjectsTablesDecideEveryLedgerEntryType(t *testing.T) {
 	for _, info := range activeLedgerEntryTypes(t) {
-		notAccountObject := nonAccountObjectTypes[info.Name]
-		blocker := deletionBlockerTypes[info.RPCName]
+		raw, err := json.Marshal(info.RPCName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, filterErr := accountObjectTypeFilter(raw, false)
+		notAccountObject := filterErr != nil
+		blocker := slices.Contains(deletionBlockerFilter, info.Type)
 		if countTrue(notAccountObject, blocker, accountObjectNonBlockers[info.Name]) != 1 {
-			t.Errorf("%s needs exactly one deletion_blockers_only decision: nonAccountObjectTypes, deletionBlockerTypes (%q) or accountObjectNonBlockers", info.Name, info.RPCName)
+			t.Errorf("%s needs exactly one deletion_blockers_only decision: rejected by the type filter, in deletionBlockerFilter, or in accountObjectNonBlockers", info.Name)
 		}
 		// RippleState sponsorship is read from HighSponsor and LowSponsor.
 		if countTrue(notAccountObject, info.Name == "RippleState", sponsorshipSupportedObjectTypes[info.Name], unsponsoredAccountObjectTypes[info.Name]) != 1 {
 			t.Errorf("%s needs exactly one sponsored-filter decision: sponsorshipSupportedObjectTypes or unsponsoredAccountObjectTypes", info.Name)
 		}
 	}
-	for rpcName := range deletionBlockerTypes {
-		if info, ok := protocol.LedgerEntryTypeByRPCName(rpcName); !ok || info.Deprecated {
-			t.Errorf("deletionBlockerTypes names %q, which is not an active ledger entry RPC name", rpcName)
+	for _, typ := range deletionBlockerFilter {
+		if info, ok := protocol.LedgerEntryTypeByCode(typ); !ok || info.Deprecated {
+			t.Errorf("deletionBlockerFilter names %v, which is not an active ledger entry type", typ)
 		}
 	}
-	requireKnownTypes(t, "nonAccountObjectTypes", nonAccountObjectTypes)
 	requireKnownTypes(t, "sponsorshipSupportedObjectTypes", sponsorshipSupportedObjectTypes)
 	requireKnownTypes(t, "accountObjectNonBlockers", accountObjectNonBlockers)
 	requireKnownTypes(t, "unsponsoredAccountObjectTypes", unsponsoredAccountObjectTypes)
