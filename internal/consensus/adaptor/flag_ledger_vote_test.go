@@ -523,45 +523,27 @@ func TestAmendmentStances_ConfigCannotOverrideObsolete(t *testing.T) {
 		"Config.AmendmentVote must NOT promote obsolete amendments to VoteUp")
 }
 
-// TestFeeVote_EmptyConfigUsesRippledDefaults pins Item 1: with no
-// FeeVote stanza in the config, adaptor.New() must seed each field
-// from rippled's FeeSetup defaults (Config.h:65-78) so an
-// unconfigured validator votes toward those defaults rather than
-// no-change.
-func TestFeeVote_EmptyConfigUsesRippledDefaults(t *testing.T) {
-	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
-	require.NoError(t, err)
-	a := New(Config{
-		LedgerService: newTestLedgerService(t),
-		Identity:      identity,
-		Validators:    []consensus.NodeID{identity.NodeID},
-	})
-	assert.EqualValues(t, 10, a.feeVote.BaseFee,
-		"empty BaseFee → rippled FeeSetup default reference_fee=10")
-	assert.EqualValues(t, 10_000_000, a.feeVote.ReserveBase,
-		"empty ReserveBase → rippled 3.2.0 default account_reserve=10 XRP")
-	assert.EqualValues(t, 2_000_000, a.feeVote.ReserveIncrement,
-		"empty ReserveIncrement → rippled 3.2.0 default owner_reserve=2 XRP")
-}
-
-// TestFeeVote_PartialConfigKeepsExplicitFields verifies the
-// per-field substitution: an operator who sets BaseFee but leaves
-// reserves zero must keep their explicit BaseFee and inherit the
-// rippled defaults for the unset reserve fields.
-func TestFeeVote_PartialConfigKeepsExplicitFields(t *testing.T) {
-	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
-	require.NoError(t, err)
-	a := New(Config{
-		LedgerService: newTestLedgerService(t),
-		Identity:      identity,
-		Validators:    []consensus.NodeID{identity.NodeID},
-		FeeVote:       FeeVoteStance{BaseFee: 25}, // reserves left zero
-	})
-	assert.EqualValues(t, 25, a.feeVote.BaseFee, "explicit BaseFee preserved")
-	assert.EqualValues(t, 10_000_000, a.feeVote.ReserveBase,
-		"unset ReserveBase → rippled 3.2.0 default")
-	assert.EqualValues(t, 2_000_000, a.feeVote.ReserveIncrement,
-		"unset ReserveIncrement → rippled 3.2.0 default")
+// TestFeeVote_ConfigDefaultsToRippledFeeSetup pins Item 1: adaptor.New()
+// seeds each unset FeeVote field from rippled's FeeSetup defaults
+// (Config.h:65-78), so an unconfigured validator votes toward those
+// defaults rather than no-change, while explicit fields are kept.
+func TestFeeVote_ConfigDefaultsToRippledFeeSetup(t *testing.T) {
+	tests := []struct {
+		name        string
+		config      FeeVoteStance
+		wantBaseFee uint64
+	}{
+		{name: "empty config uses reference_fee", wantBaseFee: 10},
+		{name: "explicit base fee is kept", config: FeeVoteStance{BaseFee: 25}, wantBaseFee: 25},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestAdaptorWithConfig(t, tc.config, nil)
+			assert.EqualValues(t, tc.wantBaseFee, a.feeVote.BaseFee)
+			assert.EqualValues(t, 10_000_000, a.feeVote.ReserveBase, "rippled 3.2.0 default account_reserve=10 XRP")
+			assert.EqualValues(t, 2_000_000, a.feeVote.ReserveIncrement, "rippled 3.2.0 default owner_reserve=2 XRP")
+		})
+	}
 }
 
 // TestParseAmendmentsSLEBytes_FailsClosedOnGarbage pins Item 2:

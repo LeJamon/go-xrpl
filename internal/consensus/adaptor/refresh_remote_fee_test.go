@@ -43,57 +43,55 @@ func (h *recordingFeeHistorian) lookupCalls() []feeLookup {
 }
 
 // TestRefreshRemoteFee_MedianOverTrustedValidations pins the
-// LedgerMaster.cpp:977-1006 port: collect LoadFee from trusted FULL
-// validations (substituting LoadBase for any that omitted the field),
-// sort, and forward the median to FeeTrack.SetRemoteFee.
+// LedgerMaster.cpp:977-1006 port: collect LoadFee from the validated
+// ledger's and its parent's trusted FULL validations (substituting
+// LoadBase for any that omitted the field), sort, and forward the median
+// to FeeTrack.SetRemoteFee.
 func TestRefreshRemoteFee_MedianOverTrustedValidations(t *testing.T) {
-	a := newTestAdaptor(t)
-	ft := a.ledgerService.FeeTrack()
-	if ft == nil {
-		t.Fatal("FeeTrack must be non-nil from service.New")
-	}
-
-	id := consensus.LedgerID{0xAA}
-	a.SetValidationHistorian(&stubHistorian{
-		byLedger: map[consensus.LedgerID][]*consensus.Validation{
-			id: {
+	id, parentID := consensus.LedgerID{0xAA}, consensus.LedgerID{0xAB}
+	tests := []struct {
+		name        string
+		parent      consensus.LedgerID
+		validations map[consensus.LedgerID][]*consensus.Validation
+		want        uint32
+	}{
+		{
+			name: "omitted load fee counts as LoadBase",
+			validations: map[consensus.LedgerID][]*consensus.Validation{id: {
 				{LoadFee: 320, LedgerSeq: 1, Full: true},
-				{LoadFee: 0, LedgerSeq: 1, Full: true}, // omitted → substituted with LoadBase=256
+				{LoadFee: 0, LedgerSeq: 1, Full: true},
 				{LoadFee: 500, LedgerSeq: 1, Full: true},
-			},
+			}},
+			want: 320,
 		},
-	})
-
-	a.refreshRemoteFee(1, id, consensus.LedgerID{})
-
-	// Sorted set: {256, 320, 500}; middle = 320.
-	if got := ft.RemoteFee(); got != 320 {
-		t.Fatalf("RemoteFee = %d; want 320", got)
-	}
-}
-
-func TestRefreshRemoteFee_ExcludesPartialValidations(t *testing.T) {
-	a := newTestAdaptor(t)
-	ft := a.ledgerService.FeeTrack()
-
-	id := consensus.LedgerID{0xAA}
-	a.SetValidationHistorian(&stubHistorian{
-		byLedger: map[consensus.LedgerID][]*consensus.Validation{
-			id: {
+		{
+			// {10, 320, 400} would give 320.
+			name: "partial validations are excluded",
+			validations: map[consensus.LedgerID][]*consensus.Validation{id: {
 				{LoadFee: 320, LedgerSeq: 1, Full: true},
-				{LoadFee: 10, LedgerSeq: 1, Full: false}, // partial → dropped
+				{LoadFee: 10, LedgerSeq: 1, Full: false},
 				{LoadFee: 400, LedgerSeq: 1, Full: true},
-			},
+			}},
+			want: 400,
 		},
-	})
-
-	a.refreshRemoteFee(1, id, consensus.LedgerID{})
-
-	// Full-only set: {320, 400}; median index 1 = 400. Had the partial
-	// leaked, {10, 320, 400} would give median 320 — so 400 proves the
-	// Full filter applied.
-	if got := ft.RemoteFee(); got != 400 {
-		t.Fatalf("RemoteFee = %d; want 400 (partial excluded)", got)
+		{
+			// The current ledger alone would give 320.
+			name:   "parent ledger validations are folded in",
+			parent: parentID,
+			validations: map[consensus.LedgerID][]*consensus.Validation{
+				id:       {{LoadFee: 320, LedgerSeq: 1, Full: true}},
+				parentID: {{LoadFee: 500, LedgerSeq: 0, Full: true}, {LoadFee: 500, LedgerSeq: 0, Full: true}},
+			},
+			want: 500,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestAdaptor(t)
+			a.SetValidationHistorian(&stubHistorian{byLedger: tc.validations})
+			a.refreshRemoteFee(1, id, tc.parent)
+			require.Equal(t, tc.want, a.ledgerService.FeeTrack().RemoteFee())
+		})
 	}
 }
 
@@ -131,38 +129,6 @@ func TestRefreshRemoteFee_EmptyValidations(t *testing.T) {
 	a.OnLedgerFullyValidated(consensus.LedgerID(closed.Hash()), seq)
 	if got := ft.RemoteFee(); got != feetrack.LoadBase {
 		t.Fatalf("RemoteFee = %d on empty validations; want LoadBase %d", got, feetrack.LoadBase)
-	}
-}
-
-// TestRefreshRemoteFee_FoldsParentLedgerValidations pins the
-// LedgerMaster.cpp:978-984 parent concatenation: the median is taken
-// over the union of the validated ledger's and its parent's trusted
-// full validations, not the current ledger alone.
-func TestRefreshRemoteFee_FoldsParentLedgerValidations(t *testing.T) {
-	a := newTestAdaptor(t)
-	svc := a.ledgerService
-	ft := svc.FeeTrack()
-
-	l := svc.GetClosedLedger()
-	if l == nil {
-		t.Fatal("closed ledger must exist in the test service")
-	}
-	id := consensus.LedgerID(l.Hash())
-	parentID := consensus.LedgerID(l.ParentHash())
-
-	a.SetValidationHistorian(&stubHistorian{
-		byLedger: map[consensus.LedgerID][]*consensus.Validation{
-			id:       {{LoadFee: 320, LedgerSeq: 1, Full: true}},
-			parentID: {{LoadFee: 500, LedgerSeq: 0, Full: true}, {LoadFee: 500, LedgerSeq: 0, Full: true}},
-		},
-	})
-
-	a.refreshRemoteFee(1, id, parentID)
-
-	// Union {320, 500, 500}; median index 1 = 500. The current ledger
-	// alone would yield 320, so 500 proves the parent was folded in.
-	if got := ft.RemoteFee(); got != 500 {
-		t.Fatalf("RemoteFee = %d; want 500 (parent validations folded in)", got)
 	}
 }
 
