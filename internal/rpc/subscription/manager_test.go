@@ -117,29 +117,49 @@ func TestBookOptionalFieldPresenceAndPrecedence(t *testing.T) {
 	require.Nil(t, manager.HandleUnsubscribe(registration, unsubscribe))
 	assert.Zero(t, registration.Snapshot().BookCount())
 
-	same := decodeRequest(t, `{"books":[{"taker_pays":{"currency":"XRP"},"taker_gets":{"currency":null},"taker":null}]}`)
+	same := decodeRequest(t, `{"books":[{"taker_pays":{"currency":"XRP"},"taker_gets":{"currency":"0"},"taker":null}]}`)
 	rpcErr := manager.HandleSubscribe(registration, same, true)
 	require.NotNil(t, rpcErr)
 	assert.Equal(t, rpcerrors.RpcBAD_MARKET, rpcErr.Code)
 }
 
 func TestSnapshotBookUsesCanonicalAssets(t *testing.T) {
-	request := decodeRequest(t, `{"books":[{"taker_pays":{"currency":0},"taker_gets":{"mpt_issuance_id":0},"domain":"0"}]}`)
+	request := decodeRequest(t, `{"books":[{"taker_pays":{"currency":"0"},"taker_gets":{"mpt_issuance_id":"0"},"domain":"0"}]}`)
 	pays, gets, domain, rpcErr := SnapshotBook(request.Books[0])
 	require.Nil(t, rpcErr)
 	assert.Equal(t, "XRP", pays.Currency)
 	assert.Equal(t, "000000000000000000000000000000000000000000000000", gets.MPTIssuanceID)
 	assert.Equal(t, "0000000000000000000000000000000000000000000000000000000000000000", domain)
+}
 
-	nullXRP := decodeRequest(t, `{"books":[{"taker_pays":{"currency":null},"taker_gets":{"currency":"USD","issuer":"`+testIssuer+`"}}]}`)
-	pays, _, _, rpcErr = SnapshotBook(nullXRP.Books[0])
-	require.Nil(t, rpcErr)
-	assert.Equal(t, "XRP", pays.Currency)
-
-	negativeZero := decodeRequest(t, `{"books":[{"taker_pays":{"currency":-0},"taker_gets":{"currency":"USD","issuer":"`+testIssuer+`"}}]}`)
-	pays, _, _, rpcErr = SnapshotBook(negativeZero.Books[0])
-	require.Nil(t, rpcErr)
-	assert.Equal(t, "XRP", pays.Currency)
+// A book currency or mpt_issuance_id that is not a string is malformed.
+func TestBookAssetNonStringIsMalformed(t *testing.T) {
+	usd := `{"currency":"USD","issuer":"` + testIssuer + `"}`
+	for _, test := range []struct {
+		name, pays, gets string
+		code             int
+	}{
+		{"null pays currency", `{"currency":null}`, usd, rpcerrors.RpcSRC_CUR_MALFORMED},
+		{"zero pays currency", `{"currency":0}`, usd, rpcerrors.RpcSRC_CUR_MALFORMED},
+		{"negative zero pays currency", `{"currency":-0}`, usd, rpcerrors.RpcSRC_CUR_MALFORMED},
+		{"numeric pays currency", `{"currency":123}`, usd, rpcerrors.RpcSRC_CUR_MALFORMED},
+		{"bool pays currency", `{"currency":true}`, usd, rpcerrors.RpcSRC_CUR_MALFORMED},
+		{"numeric gets currency", usd, `{"currency":123}`, rpcerrors.RpcDST_AMT_MALFORMED},
+		{"zero gets mpt", usd, `{"mpt_issuance_id":0}`, rpcerrors.RpcDST_AMT_MALFORMED},
+		{"null pays mpt", `{"mpt_issuance_id":null}`, usd, rpcerrors.RpcSRC_CUR_MALFORMED},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := decodeRequest(t, `{"books":[{"taker_pays":`+test.pays+`,"taker_gets":`+test.gets+`}]}`)
+			manager := NewManager()
+			_, registration := attach(t, manager, test.name, 1)
+			rpcErr := manager.HandleSubscribe(registration, request, true)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, test.code, rpcErr.Code)
+			rpcErr = manager.HandleUnsubscribe(registration, request)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, test.code, rpcErr.Code)
+		})
+	}
 }
 
 func TestBookNumericRealZeroIsMalformed(t *testing.T) {
@@ -206,7 +226,7 @@ func TestCanonicalBookIdentityAndDomainPresence(t *testing.T) {
 	manager := NewManager()
 	_, registration := attach(t, manager, "canonical", 4)
 	iso := decodeRequest(t, `{"books":[{"taker_pays":{"currency":"USD","issuer":"`+testIssuer+`"},"taker_gets":{"currency":"XRP"}}]}`)
-	hex := decodeRequest(t, `{"books":[{"taker_pays":{"currency":"0000000000000000000000005553440000000000","issuer":"`+testIssuer+`"},"taker_gets":{"currency":null}}]}`)
+	hex := decodeRequest(t, `{"books":[{"taker_pays":{"currency":"0000000000000000000000005553440000000000","issuer":"`+testIssuer+`"},"taker_gets":{"currency":"0"}}]}`)
 	require.Nil(t, manager.HandleSubscribe(registration, iso, true))
 	require.Nil(t, manager.HandleSubscribe(registration, hex, true))
 	assert.Equal(t, 1, registration.Snapshot().BookCount())
@@ -229,7 +249,7 @@ func TestCanonicalRequestCapCountsUniqueEdgesAcrossSplits(t *testing.T) {
 	}, true))
 	book := decodeRequest(t, `{"books":[{"taker_pays":{"currency":"USD","issuer":"`+testIssuer+`"},"taker_gets":{"currency":"XRP"}}]}`)
 	require.Nil(t, manager.HandleSubscribeScoped(registration, scope, book, true))
-	equivalent := decodeRequest(t, `{"books":[{"taker_pays":{"currency":"0000000000000000000000005553440000000000","issuer":"`+testIssuer+`"},"taker_gets":{"currency":0}}]}`)
+	equivalent := decodeRequest(t, `{"books":[{"taker_pays":{"currency":"0000000000000000000000005553440000000000","issuer":"`+testIssuer+`"},"taker_gets":{"currency":"0"}}]}`)
 	require.Nil(t, manager.HandleSubscribeScoped(registration, scope, equivalent, true))
 	require.Nil(t, manager.HandleSubscribeScoped(registration, scope, types.SubscriptionRequest{Streams: []types.SubscriptionType{types.SubLedger}}, true))
 	reverse := decodeRequest(t, `{"books":[{"taker_pays":{"currency":"XRP"},"taker_gets":{"currency":"USD","issuer":"`+testIssuer+`"}}]}`)

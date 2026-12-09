@@ -3,8 +3,6 @@ package subscription
 import (
 	"encoding/hex"
 	"encoding/json"
-	"strconv"
-	"strings"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	codecTypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
@@ -151,7 +149,7 @@ func parseAsset(raw json.RawMessage, isPays bool) (asset, *rpcerrors.RpcError) {
 		return asset{}, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
 	}
 	if hasCurrency {
-		currency, ok := jsonStringLike(rawCurrency)
+		currency, ok := jsonString(rawCurrency)
 		if currency == "0" {
 			currency = ""
 		}
@@ -181,7 +179,7 @@ func parseAsset(raw json.RawMessage, isPays bool) (asset, *rpcerrors.RpcError) {
 		return canonicalAsset, nil
 	}
 	if hasMPT {
-		value, ok := jsonStringLike(rawMPT)
+		value, ok := jsonString(rawMPT)
 		if !ok {
 			return asset{}, assetErr()
 		}
@@ -198,44 +196,12 @@ func parseAsset(raw json.RawMessage, isPays bool) (asset, *rpcerrors.RpcError) {
 	return asset{}, assetErr()
 }
 
-func jsonStringLike(raw json.RawMessage) (string, bool) {
-	decoder := json.NewDecoder(strings.NewReader(string(raw)))
-	decoder.UseNumber()
-	var value any
-	if decoder.Decode(&value) != nil {
+func jsonString(raw json.RawMessage) (string, bool) {
+	var value *string
+	if json.Unmarshal(raw, &value) != nil || value == nil {
 		return "", false
 	}
-	switch v := value.(type) {
-	case nil:
-		return "", true
-	case string:
-		return v, true
-	case bool:
-		return strconv.FormatBool(v), true
-	case json.Number:
-		number := v.String()
-		if strings.ContainsAny(number, ".eE") {
-			real, err := strconv.ParseFloat(number, 64)
-			if err != nil {
-				return "", false
-			}
-			return strconv.FormatFloat(real, 'f', 6, 64), true
-		}
-		if strings.HasPrefix(number, "-") {
-			integer, err := strconv.ParseInt(number, 10, 64)
-			if err != nil {
-				return "", false
-			}
-			return strconv.FormatInt(integer, 10), true
-		}
-		integer, err := strconv.ParseUint(number, 10, 64)
-		if err != nil {
-			return "", false
-		}
-		return strconv.FormatUint(integer, 10), true
-	default:
-		return "", false
-	}
+	return *value, true
 }
 
 func parseIssuer(value string) ([20]byte, bool) {
