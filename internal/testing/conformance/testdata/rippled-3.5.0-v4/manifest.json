@@ -1,0 +1,822 @@
+{
+  "amendment_matrix": [
+    {
+      "BatchV1_1": false,
+      "LendingProtocolV1_1": false,
+      "fixBatchV1_2": false,
+      "fixCleanup3_4_0": false,
+      "id": "c0-l0-b0-f0",
+      "supported": true
+    },
+    {
+      "BatchV1_1": false,
+      "LendingProtocolV1_1": false,
+      "fixBatchV1_2": true,
+      "fixCleanup3_4_0": false,
+      "id": "c0-l0-b0-f1",
+      "supported": true
+    },
+    {
+      "BatchV1_1": true,
+      "LendingProtocolV1_1": false,
+      "fixBatchV1_2": false,
+      "fixCleanup3_4_0": false,
+      "id": "c0-l0-b1-f0",
+      "supported": true
+    },
+    {
+      "BatchV1_1": true,
+      "LendingProtocolV1_1": false,
+      "fixBatchV1_2": true,
+      "fixCleanup3_4_0": false,
+      "id": "c0-l0-b1-f1",
+      "supported": true
+    },
+    {
+      "BatchV1_1": false,
+      "LendingProtocolV1_1": true,
+      "fixBatchV1_2": false,
+      "fixCleanup3_4_0": false,
+      "id": "c0-l1-b0-f0",
+      "supported": true
+    },
+    {
+      "BatchV1_1": false,
+      "LendingProtocolV1_1": true,
+      "fixBatchV1_2": true,
+      "fixCleanup3_4_0": false,
+      "id": "c0-l1-b0-f1",
+      "supported": true
+    },
+    {
+      "BatchV1_1": true,
+      "LendingProtocolV1_1": true,
+      "fixBatchV1_2": false,
+      "fixCleanup3_4_0": false,
+      "id": "c0-l1-b1-f0",
+      "supported": true
+    },
+    {
+      "BatchV1_1": true,
+      "LendingProtocolV1_1": true,
+      "fixBatchV1_2": true,
+      "fixCleanup3_4_0": false,
+      "id": "c0-l1-b1-f1",
+      "supported": true
+    },
+    {
+      "BatchV1_1": false,
+      "LendingProtocolV1_1": false,
+      "fixBatchV1_2": false,
+      "fixCleanup3_4_0": true,
+      "id": "c1-l0-b0-f0",
+      "supported": true
+    },
+    {
+      "BatchV1_1": false,
+      "LendingProtocolV1_1": false,
+      "fixBatchV1_2": true,
+      "fixCleanup3_4_0": true,
+      "id": "c1-l0-b0-f1",
+      "supported": true
+    },
+    {
+      "BatchV1_1": true,
+      "LendingProtocolV1_1": false,
+      "fixBatchV1_2": false,
+      "fixCleanup3_4_0": true,
+      "id": "c1-l0-b1-f0",
+      "supported": true
+    },
+    {
+      "BatchV1_1": true,
+      "LendingProtocolV1_1": false,
+      "fixBatchV1_2": true,
+      "fixCleanup3_4_0": true,
+      "id": "c1-l0-b1-f1",
+      "supported": true
+    },
+    {
+      "BatchV1_1": false,
+      "LendingProtocolV1_1": true,
+      "fixBatchV1_2": false,
+      "fixCleanup3_4_0": true,
+      "id": "c1-l1-b0-f0",
+      "supported": true
+    },
+    {
+      "BatchV1_1": false,
+      "LendingProtocolV1_1": true,
+      "fixBatchV1_2": true,
+      "fixCleanup3_4_0": true,
+      "id": "c1-l1-b0-f1",
+      "supported": true
+    },
+    {
+      "BatchV1_1": true,
+      "LendingProtocolV1_1": true,
+      "fixBatchV1_2": false,
+      "fixCleanup3_4_0": true,
+      "id": "c1-l1-b1-f0",
+      "supported": true
+    },
+    {
+      "BatchV1_1": true,
+      "LendingProtocolV1_1": true,
+      "fixBatchV1_2": true,
+      "fixCleanup3_4_0": true,
+      "id": "c1-l1-b1-f1",
+      "supported": true
+    }
+  ],
+  "binary_sha256": "1fcf03518bd096642c23fb2b4b13ba9d8fe3c2fa319e0b3f5de1f172c1be2a8b",
+  "build_identity": "scripts/oracle/recorded/7ecf8ac2b66058fb392a2c0747ba912c0b989fc4/build-identity.json",
+  "build_identity_sha256": "27edecc1a67cf3a7f0d2369e8865edfe5fe9a3559e73a15ff13cdc90caf34c96",
+  "config_identity": "a61b7e1848772d59603eb164c0368cb0d18eb9ec95d8c69a4e271191a1581a38",
+  "config_source": "scripts/oracle/strict-corpus-config.json",
+  "coverage_limits": [
+    "Bounded common-engine evidence: 110 signed cases across 16 amendment profiles and 12 submitted transaction families; final-tag non-declared array-element admission is intentionally outside this open-ledger corpus because rippled rejects it during transaction construction before submit.result exists; it is not exhaustive transactor or whole-node parity.",
+    "Fresh parents persist Amendments and start with an empty queue. Queue evidence includes default network thresholds, five-candidate fee ordering and eviction, and a three-close history with an authenticated empty warmup and exact post-close queue snapshots.",
+    "Seed 2016 generates four signed XRP Payment samples only. The bounded Go soak permutes and replays recorded cases; it does not generate fresh oracle inputs at runtime.",
+    "Invariant recovery includes malformed Escrow tecINVARIANT_FAILED fee-only recovery and malformed AccountRoot tefINVARIANT_FAILED persistent recovery; the fatal diagnostic is an intentional oracle row.",
+    "The six transient open-ledger rows cover four NFTokenAuth and two EscrowToken cases using authenticated rawInsert/rawErase deltas without closing before submission; AMM test-fidelity gap #1498 remains outside this corpus.",
+    "Full native cryptography capability, live peer/consensus and protocol-facing RPC parity are not established by this corpus."
+  ],
+  "fixture_count": 110,
+  "fixture_version": "v4",
+  "fixtures": {
+    "c0-l0-b0-f0-Payment-valid.json": {
+      "family": "Payment",
+      "profile": "c0-l0-b0-f0",
+      "sha256": "00a3b0ad932e0f41699bb70c2f4b0e2c3316bbdf8cbf0082e615901b14ff0949",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l0-b0-f1-Payment-valid.json": {
+      "family": "Payment",
+      "profile": "c0-l0-b0-f1",
+      "sha256": "9b5b847d48217f7119daf254e0b86739ed4e4e2528f58aacd9d4360a9d325605",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l0-b1-f0-Batch-all-or-nothing-rollback.json": {
+      "family": "Batch",
+      "profile": "c0-l0-b1-f0",
+      "sha256": "a35e2cc02e9fb8e1ea0615d399905d5b1fc8d8b106d612eeb22c142894b433ad",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l0-b1-f0-Batch-canonical.json": {
+      "family": "Batch",
+      "profile": "c0-l0-b1-f0",
+      "sha256": "29155572a8c06390a59c8276cc140c1d02674d2105d8ffa093077e4991344e0a",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l0-b1-f0-Batch-independent-mixed.json": {
+      "family": "Batch",
+      "profile": "c0-l0-b1-f0",
+      "sha256": "52d8c199a91545acd084abba4788d5cd1106aee7e27bf2b428a2d196272471ff",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l0-b1-f0-Batch-only-one-mixed.json": {
+      "family": "Batch",
+      "profile": "c0-l0-b1-f0",
+      "sha256": "e5d4070a2b862644b060d1f28b1fa2189606d032d35f804a70e2f87c90a4611c",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l0-b1-f0-Batch-until-failure.json": {
+      "family": "Batch",
+      "profile": "c0-l0-b1-f0",
+      "sha256": "0820e05958f908376e37ac64dcb7e36d5d3a5fdfb00b0fffc19e934add072b5d",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l0-b1-f1-AccountSet-require-destination.json": {
+      "family": "AccountSet",
+      "profile": "c0-l0-b1-f1",
+      "sha256": "bd31bc59e93c1b04dad52260e322104133be6e67d1761a233f1b66ca2b1a3ff6",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l0-b1-f1-Batch-all-or-nothing-rollback.json": {
+      "family": "Batch",
+      "profile": "c0-l0-b1-f1",
+      "sha256": "5ce75ebb83ad8ca789a04d3f97341e440e13406b5b142e7003c729531f71bb1e",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l0-b1-f1-Batch-canonical.json": {
+      "family": "Batch",
+      "profile": "c0-l0-b1-f1",
+      "sha256": "67c7f85faa4cf812aacc1362d67da650f35bb36928b2483f52f25e0b151e290b",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l0-b1-f1-Batch-independent-mixed.json": {
+      "family": "Batch",
+      "profile": "c0-l0-b1-f1",
+      "sha256": "f04b2ccf0a58fcd11a23e49415c4b88d28e060f15f2e01527a35208399b8672d",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l0-b1-f1-Batch-only-one-mixed.json": {
+      "family": "Batch",
+      "profile": "c0-l0-b1-f1",
+      "sha256": "23e99348523f59dd4a7df22554dd613c6d9cb80964a1474d1b503982d5ab8b24",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l0-b1-f1-Batch-until-failure.json": {
+      "family": "Batch",
+      "profile": "c0-l0-b1-f1",
+      "sha256": "ee94a5309161bc133f7621d94c4cbba54199804e1209118299b78c4c1310ec9b",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l0-b1-f1-Payment-valid.json": {
+      "family": "Payment",
+      "profile": "c0-l0-b1-f1",
+      "sha256": "63f4eb4be26bed1b479a1112dd7df202beda6a980a9cedc18cae3b096b1acae0",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l0-b1-f1-TicketCreate-one-ticket.json": {
+      "family": "TicketCreate",
+      "profile": "c0-l0-b1-f1",
+      "sha256": "53e8e9e0a643d772bae861f9bda62abd5d53dbe04703ee0f3064876f02014c94",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l0-b1-f1-TrustSet-gateway-usd-limit.json": {
+      "family": "TrustSet",
+      "profile": "c0-l0-b1-f1",
+      "sha256": "8dd69d1c28de9e6a4f5c65342fd7cd82c16d9906d71b457a48f2221ba8915626",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l0-b1-f1-VaultCreate-xrp-vault-create.json": {
+      "family": "VaultCreate",
+      "profile": "c0-l0-b1-f1",
+      "sha256": "cac00bf4a5e54a4a33ef76560d787e3f60c04f184aa8c8d4dbd3dc1fe085aa98",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l1-b0-f0-Payment-valid.json": {
+      "family": "Payment",
+      "profile": "c0-l1-b0-f0",
+      "sha256": "caf801cdc8b605f093e42c5019e855da927bddade82840cba90e68c93854fbbf",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l1-b0-f1-Payment-valid.json": {
+      "family": "Payment",
+      "profile": "c0-l1-b0-f1",
+      "sha256": "85b4f109ddbac9e3468ab27c1b3dce5e122450d4056ed7130a1f7f1c93893c43",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l1-b1-f0-Batch-all-or-nothing-rollback.json": {
+      "family": "Batch",
+      "profile": "c0-l1-b1-f0",
+      "sha256": "d5b7f873c5c922a23076094c95e11fcc317346f2d63a7e8dca7338a8c204e6c9",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l1-b1-f0-Batch-canonical.json": {
+      "family": "Batch",
+      "profile": "c0-l1-b1-f0",
+      "sha256": "d7af383fb9ab67c75e7443189eb063080bec8471f591d5a2729aa79660e39717",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l1-b1-f0-Batch-independent-mixed.json": {
+      "family": "Batch",
+      "profile": "c0-l1-b1-f0",
+      "sha256": "8fab842e5fb2ab49260d0af8143638a344a9f5e984e77df42aaeea3c89ca0969",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l1-b1-f0-Batch-only-one-mixed.json": {
+      "family": "Batch",
+      "profile": "c0-l1-b1-f0",
+      "sha256": "92b253d18ba422004eaf92c73448e04b7937fe22841efba6a30af016b5f25a83",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l1-b1-f0-Batch-until-failure.json": {
+      "family": "Batch",
+      "profile": "c0-l1-b1-f0",
+      "sha256": "9b934f1c6607e981c98c567f1a053951c8a8aa2c14f7e597c3a2357fd26c449a",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l1-b1-f1-AccountSet-require-destination.json": {
+      "family": "AccountSet",
+      "profile": "c0-l1-b1-f1",
+      "sha256": "5ea664ad2ab4d137192344547b1f826cbff5a0e7ef866cd3d275a7b01b03d8b4",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l1-b1-f1-Batch-all-or-nothing-rollback.json": {
+      "family": "Batch",
+      "profile": "c0-l1-b1-f1",
+      "sha256": "2a5b0892f05a418c6f88d9ba95955a183f1b2671db64994965aa92dedc82a391",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l1-b1-f1-Batch-canonical.json": {
+      "family": "Batch",
+      "profile": "c0-l1-b1-f1",
+      "sha256": "84876e42f73a0839273fac424f1f65a21e24b9e9ef4883335079b1b16637d63b",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l1-b1-f1-Batch-independent-mixed.json": {
+      "family": "Batch",
+      "profile": "c0-l1-b1-f1",
+      "sha256": "aa34763ccd61c35499eb575a6db6ed646914c487f5eb4380c9f6433b10bfc428",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l1-b1-f1-Batch-only-one-mixed.json": {
+      "family": "Batch",
+      "profile": "c0-l1-b1-f1",
+      "sha256": "0735b1a9093400bba3d5887b5784f3f3494539a686b2fd51abaf913c99eb109e",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l1-b1-f1-Batch-until-failure.json": {
+      "family": "Batch",
+      "profile": "c0-l1-b1-f1",
+      "sha256": "19f56bcc73e12e7b4139a3bada511b289b90148fb526392f988226eae18d4af0",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l1-b1-f1-Payment-valid.json": {
+      "family": "Payment",
+      "profile": "c0-l1-b1-f1",
+      "sha256": "bb2afd442e7ac7e9d67262e5ea9dc715148fada7557352621799be387232ea5c",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l1-b1-f1-TicketCreate-one-ticket.json": {
+      "family": "TicketCreate",
+      "profile": "c0-l1-b1-f1",
+      "sha256": "361b5f8a44060ebb060c26e298788102e316e01dbb858146a8ee3a9d7b43d3fb",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l1-b1-f1-TrustSet-gateway-usd-limit.json": {
+      "family": "TrustSet",
+      "profile": "c0-l1-b1-f1",
+      "sha256": "95d2f114811ac50951a37b90af3cd9577563d0d08ee121a45f537f3b6e8ae301",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c0-l1-b1-f1-VaultCreate-xrp-vault-create.json": {
+      "family": "VaultCreate",
+      "profile": "c0-l1-b1-f1",
+      "sha256": "5f48180da9b997e0159801c6bda82ddd648cd3afa9e255ae8d86d8b04d70bfee",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l0-b0-f0-Payment-valid.json": {
+      "family": "Payment",
+      "profile": "c1-l0-b0-f0",
+      "sha256": "c666863ae1daee2da1ae4c14398cef2efdfdd014a9fdd4ee8d7807731869772c",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l0-b0-f1-Payment-valid.json": {
+      "family": "Payment",
+      "profile": "c1-l0-b0-f1",
+      "sha256": "44179065debca82dfb90cceb91e4337a4c38f44bb6e58ddd660f6e415e27d37d",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l0-b1-f0-Batch-all-or-nothing-rollback.json": {
+      "family": "Batch",
+      "profile": "c1-l0-b1-f0",
+      "sha256": "981b6a7f22a4a1510ea38dbefdb4f85fddf5edd740b46c1891f30dc43d34aa35",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l0-b1-f0-Batch-canonical.json": {
+      "family": "Batch",
+      "profile": "c1-l0-b1-f0",
+      "sha256": "5e848877486301f9b3b6f69b9e39bb1ef664bd452476572d312aace9eba1a6b2",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l0-b1-f0-Batch-independent-mixed.json": {
+      "family": "Batch",
+      "profile": "c1-l0-b1-f0",
+      "sha256": "cd117dac270cf8c28bd68ffc361e6105a907042b2415e1f4c59db7ed6f8798a4",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l0-b1-f0-Batch-only-one-mixed.json": {
+      "family": "Batch",
+      "profile": "c1-l0-b1-f0",
+      "sha256": "f1cc327a2a3213a72592eb97fde964f21d2dac60b9ff212b95876e4dfa24734f",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l0-b1-f0-Batch-until-failure.json": {
+      "family": "Batch",
+      "profile": "c1-l0-b1-f0",
+      "sha256": "d3e5e5c51d8868a83f34603cd98d3a8efb751faedd49ce26453b7e081a676833",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l0-b1-f1-AccountSet-require-destination.json": {
+      "family": "AccountSet",
+      "profile": "c1-l0-b1-f1",
+      "sha256": "e8ab42e44f2b5318a2d9a957f53662c1718e1d05d1de255e16a96fd9c1f86d29",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l0-b1-f1-Batch-all-or-nothing-rollback.json": {
+      "family": "Batch",
+      "profile": "c1-l0-b1-f1",
+      "sha256": "5f9415808142c68839f3c76f8db1d6040bfe75adab5c869232071181aa7e3c63",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l0-b1-f1-Batch-canonical.json": {
+      "family": "Batch",
+      "profile": "c1-l0-b1-f1",
+      "sha256": "c62dac9be6a833ae15af639e181497a354c814d075d4c9aa90212a21fc39848f",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l0-b1-f1-Batch-independent-mixed.json": {
+      "family": "Batch",
+      "profile": "c1-l0-b1-f1",
+      "sha256": "b4a34fa437766a2d9b6916826e1ac4ae064194345a09195d2f7f34864eda5335",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l0-b1-f1-Batch-only-one-mixed.json": {
+      "family": "Batch",
+      "profile": "c1-l0-b1-f1",
+      "sha256": "4896ce4479a86b68dc718c58f68850087a8601b76f1e1f1abae592cae429efbf",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l0-b1-f1-Batch-until-failure.json": {
+      "family": "Batch",
+      "profile": "c1-l0-b1-f1",
+      "sha256": "f5956966059d09ec708845ad0b29f453d5ce3a087df5fdc15e1e6288c49ff306",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l0-b1-f1-Payment-valid.json": {
+      "family": "Payment",
+      "profile": "c1-l0-b1-f1",
+      "sha256": "01f2dc55640e132c9b30e5505fd57a8ba4b64c8cf6540a7dcb229f1f3534f1e7",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l0-b1-f1-TicketCreate-one-ticket.json": {
+      "family": "TicketCreate",
+      "profile": "c1-l0-b1-f1",
+      "sha256": "f0b4bef0386c23123376bc3663bd97a483c6acbd2416914964e5170e177f39a6",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l0-b1-f1-TrustSet-gateway-usd-limit.json": {
+      "family": "TrustSet",
+      "profile": "c1-l0-b1-f1",
+      "sha256": "b797b7c0aa7a93ce0d8e268d76bab831a2974da51622e1115527952d78ab51f3",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l0-b1-f1-VaultCreate-xrp-vault-create.json": {
+      "family": "VaultCreate",
+      "profile": "c1-l0-b1-f1",
+      "sha256": "e60e29bb35e8f2a4b90593ca07e3fb54f98845181e8bc6c345648464aeacaba9",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b0-f0-Payment-valid.json": {
+      "family": "Payment",
+      "profile": "c1-l1-b0-f0",
+      "sha256": "69786605587625900103314002fd0bf48af302b1f74e22ec3c9275d9abbacf04",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b0-f1-Payment-valid.json": {
+      "family": "Payment",
+      "profile": "c1-l1-b0-f1",
+      "sha256": "40b636312acd5ce084d9bc41ce5a6be0ef9825d24f980ff9d660c0c0b6afd48c",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f0-Batch-all-or-nothing-rollback.json": {
+      "family": "Batch",
+      "profile": "c1-l1-b1-f0",
+      "sha256": "6d790c88c34ddb0733bea44eac08f86ad96d4af0c33db93455163e96f0e6dfa0",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f0-Batch-canonical.json": {
+      "family": "Batch",
+      "profile": "c1-l1-b1-f0",
+      "sha256": "6341c75bf1b6636826e395ade440757c5c05193b7dd077d02333c19c0fc23ea3",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f0-Batch-independent-mixed.json": {
+      "family": "Batch",
+      "profile": "c1-l1-b1-f0",
+      "sha256": "8363e5cb0a24dfd97ae7ed8bc0e4b1efb4e43953bb971bbc7144c96980715254",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f0-Batch-only-one-mixed.json": {
+      "family": "Batch",
+      "profile": "c1-l1-b1-f0",
+      "sha256": "480f7b46cab398d4ca530c81b3e98256328dbe15f26d7bed6fc4b19c399ff26b",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f0-Batch-until-failure.json": {
+      "family": "Batch",
+      "profile": "c1-l1-b1-f0",
+      "sha256": "365747a784128f7306fa05e4b8fe16de13e745429a711bb2e0d1ca18418da231",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-consumed-ticket.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "7bdb6311129e0f86e5ceab2f89cc2a1625b28d672099293ecfc79cdf585636e8",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-expired-last-ledger.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "5d4f095f4544e1a6dbb98c61560735e8e31ccc9b2156efd7be19418d4991e542",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-first-error-fee-before-flags.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "0ff7ba581c0d2e2df6d78462e77d1365c20d9ae27c8ad8617b579cb65f4c4be5",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-future-sequence.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "d3a736602a977997307e0d8d12c32200613e6ff03c23957404c3fcd64b28a789",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-invalid-flags.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "bbc5a77ff35ba1413393554afef754b4e7a6e561cf200a78b3faf3a17fcbfafb",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-low-fee.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "9f45849ff32a4e01e1b9c6cc15e10e3336e0af2007d9dd59c9dd1b09ff1e85cc",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-master-disabled.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "142b2b42fd02ad97d00debb054c42f42a92918e1ccc919382bc5de54abc65064",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-missing-ticket.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "20afc71c1a0fe8e35e07b67a65b5e599185e443510dd5410c674ef68fc36417c",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-multisign-missing-quorum.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "888c2c857a33cec436d94d42cc136ea3e52b887f09ef03579fac48bf3cfcceb9",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-multisign-valid-quorum.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "80849d9619d3b1eed7a5dac33eb192063dc9cde8e01d5e36c8d7f1f3b29c5aa3",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-negative-fee.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "a4a5e0c03f0ac1efa336df64dbc06383d55f4379c4bcce0704769ae05c4f1278",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-network-id-missing.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "6db49a11d449c8cdc880952dc786b9c38cc45feec5cd8760b74a57089e675646",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-network-id-noncanonical.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "7b92d7a1c2c9a61993767f6a6248991301616f7a09d85f80391519f857a30ae9",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-network-id-wrong.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "0502c9dc43f8c599e81f1d57a49ffa0baa733473b504668c17229fcaa8ed5ecc",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-past-sequence.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "5bce089559724a68b61661bd161fc38a310cdbbff456e9ecfa022f67117c00e3",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-persistent-fee-invariant-recovery.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "da4828b06896d6f99c1b132ac7ce50e3a1924dd499a3a44fa48248a2b969ac95",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-queue-default-network-thresholds.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "52045e353c0ebbede94cff55cd69849c323cb8f8d221afdd11b205b92b318e6e",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-queue-multi-candidate-eviction-order.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "e1ea21037c89d0f0b7f2443afa3d463f3f6993e815d499aea9e4e77bd7d9f77f",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-queue-multi-ledger-history.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "a885a001ef475f339a6afcabd190f1f31d91a0214abd73d78a5a5715d5765f54",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-queued-low-fee.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "3405fdabb8a7bdd042cb40550e970730d335a666391ccc8589c74b92edb84e4b",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-regular-key.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "6768a74464af9d5defbad2703d52db58778da64abbd18d0a22a53400f802193b",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-require-destination.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "dca57503018da76d3322e6d389a7b4d526f3a38a8dde99915ce0f303e0c09eec",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-service-boundary-amendments.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "3399f3d08496b12d97210b58f26d288fd1adccc1afb8a7818585078357d4cba4",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-valid-ticket.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "3c0d05acfd41026b94f65c8ea5e09a296bde2eed0073de7705a35c26d98deb09",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-wrong-key.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "f2329f357971ab6eb0968e06ec0d4cc9ecaa03a1af965c4a76c99ca62f8c76ca",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-AccountSet-wrong-prior-transaction.json": {
+      "family": "AccountSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "6108434716f532a2d6820bf93dfb4a0ddb333540195d02ad14d940d96d08cad8",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-Batch-all-or-nothing-rollback.json": {
+      "family": "Batch",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "2315ef9172173ea870692b8e66da17a0f103955c6c3fb7f83213a95c9954af7b",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-Batch-canonical.json": {
+      "family": "Batch",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "637d5ca76134107032917e7100fcc0d59c3fb8f1172b979c891432bc8dd57bda",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-Batch-independent-mixed.json": {
+      "family": "Batch",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "289d9fe212579e6d9a9db36e316bba3b1b6dc12acd505898d7ab5d36ce6c3516",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-Batch-only-one-mixed.json": {
+      "family": "Batch",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "c94873ff225273b538573ed658372a4f28ab9689e6ced79394c2e8e81ab4cf89",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-Batch-until-failure.json": {
+      "family": "Batch",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "0f6a2230ac7063a86408b5635e696b64a0cf0211447af170ee24b1ad7dfa87dc",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-EscrowCancel-malformed-escrow-cancel-refund.json": {
+      "family": "EscrowCancel",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "55e968323f684b10b6d8e3bbd856eab25e46748601618ee49b52531b0977fe15",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-EscrowToken-MPT_Cancel_Preclaim.json": {
+      "family": "EscrowToken",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "2a33cca9ed51e2e8731a4c5859cfb99cac9457f82a77d648ec6310339d8aa79e",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-EscrowToken-MPT_Finish_Preclaim.json": {
+      "family": "EscrowToken",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "2b0cd0b37fa8c197c86b53583b41f71204043e6bf1fe79960cdfa39446c98639",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-LoanBrokerSet-closed-ended-vault.json": {
+      "family": "LoanBrokerSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "b4c837cc7d7380237dcd80d6004e39f08209b8064e26dea868f389664389eeba",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-NFTokenAcceptOffer-expired-sell-offer-cleanup.json": {
+      "family": "NFTokenAcceptOffer",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "865839b28885516b626d5612578ea40ff918a0e60ea9647e19c4f0881649576e",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-NFTokenAuth-Authorized_broker_tries_to_bridge_offers_from_unauthorized_buyer..json": {
+      "family": "NFTokenAuth",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "ac2f9aae15757ecd4d988533e3e13c2ec798f3a420e7edb3d1ec1da7ffd4fa81",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-NFTokenAuth-Seller_tries_to_accept_buy_offer_from_unauth_buyer.json": {
+      "family": "NFTokenAuth",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "6943ffc94c17816be8b3e5ffda43201dfcbb621b41d21656d23bdd09c4615b86",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-NFTokenAuth-Unauthorized_buyer_tries_to_accept_sell_offer.json": {
+      "family": "NFTokenAuth",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "d1123874255455df34e83dcf5869e69cc1bdb9782a12403e00198b3559d5bcee",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-NFTokenAuth-Unauthorized_buyer_tries_to_create_buy_offer.json": {
+      "family": "NFTokenAuth",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "a07dff981c47d5dc82a561148111471af25627a35c6d643b14b2acd59fb6329b",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-OfferCreate-expired-offer-cleanup.json": {
+      "family": "OfferCreate",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "64b5a6ca76cb2d7f34d6ada764f31e2c039d8632e01897ba8b5a733c2ead5dee",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-Payment-delegate-permission-denied.json": {
+      "family": "Payment",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "47adc82cb0b69a1c0a91c5be1623cc68a2db1830480a947790771b1e9b34df41",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-Payment-delegate-sponsor-fee-payer.json": {
+      "family": "Payment",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "dcc67e5989046fe60a2524633dbc45cc9165c8812e2129ed32d1b3aad5312f6b",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-Payment-seed2016-payment-0-valid-base-fee.json": {
+      "family": "Payment",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "ea82b0a968b4a21a4cfd9e9cdd844400a72736b187386897a80263f3b0b146a9",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-Payment-seed2016-payment-1-insufficient-balance.json": {
+      "family": "Payment",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "c814c6b030e2d32938ed43db4a0edc23ceb490d2cc61065f5743172bafced1fa",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-Payment-seed2016-payment-2-valid-fee-edge.json": {
+      "family": "Payment",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "1a23b4d284b465e41c7c6be259c47cffe391f05a9c34ed17ed7371eaa670d145",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-Payment-seed2016-payment-3-future-sequence.json": {
+      "family": "Payment",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "56f908de3f9266711bf890877ed92023c03b504f67b842b8b167d41de969858a",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-Payment-valid.json": {
+      "family": "Payment",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "14010ce2121aeafbda453789cf7b2e1edafd3565ec372161e20201b27ece28b7",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-TicketCreate-insufficient-reserve.json": {
+      "family": "TicketCreate",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "43fef81cda37d2b7963d7eeffe29562c3de7ecd3e015ee0cfdece1b4028dd5b1",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-TicketCreate-one-ticket.json": {
+      "family": "TicketCreate",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "d8dd35eb66b8e0103a0645ca2b83a33548be3783bdeb6a938903d458821efa5b",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-TrustSet-gateway-usd-limit.json": {
+      "family": "TrustSet",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "4689bdd48322d27fc610e993fb683a240a534f57ac2282ffab9b8526edaab87c",
+      "suite": "app/StrictOracleRecorder"
+    },
+    "c1-l1-b1-f1-VaultCreate-xrp-vault-create.json": {
+      "family": "VaultCreate",
+      "profile": "c1-l1-b1-f1",
+      "sha256": "22860d0cf943f7371f35c83a67ffa92658b53c5d751eb0fa3fc5d135cca00c3d",
+      "suite": "app/StrictOracleRecorder"
+    }
+  },
+  "oracle_repository": "XRPLF/xrpld-private",
+  "recorder_commit": "7ecf8ac2b66058fb392a2c0747ba912c0b989fc4",
+  "recorder_source_archive": "scripts/oracle/recorded/7ecf8ac2b66058fb392a2c0747ba912c0b989fc4",
+  "recorder_sources": {
+    "internal/testutil/rippled/pin.env": "c7f593a680c332ab57442d00d8521c05ae2625066a564101fc9efe09e07538e6",
+    "scripts/oracle/record-v4.py": "98cda0e2619f01f53aae335ef609e594bda2bcb8d2f80960c0a61f3a99d746f0",
+    "scripts/oracle/record-v4.sh": "cd497a5b398e7e702695e166dd2bcafd1a96b6a2366bcbdd2eb0608957eed5e8",
+    "scripts/oracle/strict-corpus-config.json": "a61b7e1848772d59603eb164c0368cb0d18eb9ec95d8c69a4e271191a1581a38",
+    "scripts/oracle/strict_recorder.cpp": "59cbf437b0e7006102a9d53624af79226934b8f910fcaf589a15f9f074e37856"
+  },
+  "rippled_commit": "fc46e966d221aea0b78d9d3088c5c0be4151b79f",
+  "rippled_tag": "3.5.0",
+  "schema": 5
+}

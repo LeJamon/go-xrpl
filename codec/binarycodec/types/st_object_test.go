@@ -94,6 +94,14 @@ func TestStObject_ToJson(t *testing.T) {
 			errors.New("ReadField error: FieldHeader {200 200} not found"),
 		},
 		{
+			"reject top-level object end marker",
+			func(t *testing.T) *serdes.BinaryParser {
+				return serdes.NewBinaryParser([]byte{ObjectEndMarker}, defs)
+			},
+			nil,
+			errStrayEndMarker,
+		},
+		{
 			"pass - convert valid STObject",
 			func(t *testing.T) *serdes.BinaryParser {
 				return serdes.NewBinaryParser([]byte{0x22, 0x0, 0x8, 0x0, 0x0, 0x20, 0x19, 0x0, 0x1a, 0xbe, 0xd7, 0x65, 0x40, 0x0, 0x0, 0x22, 0xec, 0xb2, 0x5c, 0x0, 0x68, 0x40, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0xa}, defs)

@@ -176,6 +176,17 @@ func (a *AccountSet) Consequences() tx.Consequences {
 
 // Reference: rippled SetAccount.cpp preflight()
 func (a *AccountSet) Validate() error {
+	return a.validate(nil)
+}
+
+func (a *AccountSet) PreflightWithRules(rules *amendment.Rules) error {
+	if err := a.validate(rules); err != nil {
+		return err
+	}
+	return a.PreflightRules(rules)
+}
+
+func (a *AccountSet) validate(rules *amendment.Rules) error {
 	if err := a.BaseTx.Validate(); err != nil {
 		return err
 	}
@@ -254,6 +265,9 @@ func (a *AccountSet) Validate() error {
 		mkBytes, err := hex.DecodeString(*a.MessageKey)
 		if err != nil || !tx.IsValidPublicKey(mkBytes) {
 			return ter.Errorf(ter.TelBAD_PUBLIC_KEY, "invalid message key specified")
+		}
+		if !tx.ValidPublicKeyForRules(mkBytes, rules) {
+			return ter.Errorf(ter.TemMALFORMED, "weak Ed25519 message key")
 		}
 	}
 

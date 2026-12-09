@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"sync"
 
-	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
+	rpchandlers "github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
@@ -44,107 +44,30 @@ type PathFindSession struct {
 	id any
 }
 
-// pathFindCreateRequest represents the path_find create subcommand parameters.
-type pathFindCreateRequest struct {
-	Subcommand         string          `json:"subcommand"`
-	SourceAccount      string          `json:"source_account"`
-	DestinationAccount string          `json:"destination_account"`
-	DestinationAmount  json.RawMessage `json:"destination_amount"`
-	SendMax            json.RawMessage `json:"send_max,omitempty"`
-	SourceCurrencies   json.RawMessage `json:"source_currencies,omitempty"`
-	Domain             json.RawMessage `json:"domain,omitempty"`
-}
-
-// ParseAndCreateSession parses a path_find create request and creates a session.
-// Returns the session and initial result, or an RPC error.
 func ParseAndCreateSession(params json.RawMessage, id any) (*PathFindSession, *rpcerrors.RpcError) {
-	var request pathFindCreateRequest
-	if err := json.Unmarshal(params, &request); err != nil {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(params, &fields); err != nil {
 		return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
 	}
-
-	// Validate required fields
-	if request.SourceAccount == "" {
-		return nil, rpcerrors.RpcErrorInvalidParams("Missing field 'source_account'.")
-	}
-	if request.DestinationAccount == "" {
-		return nil, rpcerrors.RpcErrorInvalidParams("Missing field 'destination_account'.")
-	}
-	if request.DestinationAmount == nil {
-		return nil, rpcerrors.RpcErrorInvalidParams("Missing field 'destination_amount'.")
-	}
-
-	// Decode accounts
-	srcAccount, err := state.DecodeAccountID(request.SourceAccount)
-	if err != nil {
-		return nil, rpcerrors.NewRpcError(rpcerrors.RpcACT_MALFORMED, "srcActMalformed", "invalidParams",
-			"Source account is malformed.")
-	}
-	dstAccount, err := state.DecodeAccountID(request.DestinationAccount)
-	if err != nil {
-		return nil, rpcerrors.NewRpcError(rpcerrors.RpcACT_MALFORMED, "dstActMalformed", "invalidParams",
-			"Destination account is malformed.")
-	}
-
-	dstAmount, amtErr := handlers.ParsePathFindAmount(request.DestinationAmount)
-	if amtErr != nil || !pathfinder.IsValidAsset(dstAmount) {
-		return nil, rpcerrors.RpcErrorDstAmtMalformed("Destination amount/currency/issuer is malformed.")
-	}
-
-	// destination_amount of exactly -1 selects convert-all mode.
-	convertAll := dstAmount.Value() == "-1"
-	if !convertAll && dstAmount.Signum() <= 0 {
-		return nil, rpcerrors.RpcErrorDstAmtMalformed("Destination amount/currency/issuer is malformed.")
-	}
-
-	// Parse optional send_max
-	var sendMax *tx.Amount
-	if request.SendMax != nil {
-		// send_max requires destination_amount to be -1.
-		if !convertAll {
-			return nil, rpcerrors.RpcErrorDstAmtMalformed("Destination amount/currency/issuer is malformed.")
-		}
-		amt, smErr := handlers.ParsePathFindAmount(request.SendMax)
-		if smErr != nil || !pathfinder.IsValidAsset(amt) || (amt.Signum() <= 0 && amt.Value() != "-1") {
-			return nil, rpcerrors.RpcErrorSendMaxMalformed("SendMax amount malformed.")
-		}
-		sendMax = &amt
-	}
-
-	srcCurrencies, rpcErr := handlers.ParsePathFindSourceCurrencies(request.SourceCurrencies, srcAccount, sendMax)
+	request, rpcErr := rpchandlers.ParsePathFindRequest(fields)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
-
-	var domainID *[32]byte
-	if request.Domain != nil {
-		var parsed bool
-		domainID, parsed = rpctypes.ParsePathFindDomain(request.Domain)
-		if !parsed {
-			return nil, rpcerrors.RpcErrorDomainMalformed("Domain is malformed.")
-		}
-	}
-
-	pathRequest := pathfinder.NewPathRequest(
-		srcAccount, dstAccount,
-		dstAmount, sendMax,
-		srcCurrencies, convertAll,
-	)
-	pathRequest.SetDomainID(domainID)
+	pathRequest := request.NewSearch()
 	pathRequest.SetSearchLevel(0)
 
 	session := &PathFindSession{
 		request:        pathRequest,
-		srcAccount:     srcAccount,
-		dstAccount:     dstAccount,
-		dstAmount:      dstAmount,
-		sendMax:        sendMax,
-		srcCurrencies:  srcCurrencies,
-		convertAll:     convertAll,
-		domainID:       domainID,
+		srcAccount:     request.SourceAccount,
+		dstAccount:     request.DestinationAccount,
+		dstAmount:      request.DestinationAmount,
+		sendMax:        request.SendMax,
+		srcCurrencies:  request.SourceCurrencies,
+		convertAll:     request.ConvertAll,
+		domainID:       request.DomainID,
 		searchLevelMax: pathfinder.SearchLevelMax,
-		srcAccountStr:  state.EncodeAccountIDSafe(srcAccount),
-		dstAccountStr:  state.EncodeAccountIDSafe(dstAccount),
+		srcAccountStr:  state.EncodeAccountIDSafe(request.SourceAccount),
+		dstAccountStr:  state.EncodeAccountIDSafe(request.DestinationAccount),
 		id:             id,
 	}
 
@@ -212,6 +135,9 @@ func (s *PathFindSession) commitBuiltEvent(status *PathFindEvent) *PathFindEvent
 func (s *PathFindSession) BuildEvent(result *pathfinder.PathRequestResult, fullReply bool) *PathFindEvent {
 	if result == nil {
 		result = &pathfinder.PathRequestResult{}
+	}
+	if result.Failed {
+		return s.BuildErrorEvent(rpcerrors.RpcErrorInternal())
 	}
 	return s.buildEvent(result, fullReply)
 }

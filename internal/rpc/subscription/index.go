@@ -17,8 +17,8 @@ type limits struct {
 }
 
 const (
-	defaultMaxItemsPerRequest    = 2_048
-	defaultMaxItemsPerConnection = 8_192
+	defaultMaxItemsPerRequest    = 100_000
+	defaultMaxItemsPerConnection = 100_000
 	defaultMaxItemsGlobal        = 1_048_576
 )
 
@@ -44,9 +44,10 @@ type requestEdge struct {
 }
 
 type RequestScope struct {
-	manager *Manager
-	seen    map[requestEdge]struct{}
-	raw     int
+	manager    *Manager
+	seen       map[requestEdge]struct{}
+	raw        int
+	chargeList func(int)
 }
 
 type Snapshot struct {
@@ -86,6 +87,7 @@ type connectionRecord struct {
 	streams    map[types.SubscriptionType]struct{}
 	accounts   map[types.SubscriptionType]map[string]struct{}
 	books      map[book]struct{}
+	history    map[string]struct{}
 	items      int
 	detaching  bool
 	deliveryMu sync.RWMutex
@@ -99,12 +101,27 @@ func newConnectionRecord(conn *Connection, generation uint64) *connectionRecord 
 		streams:    make(map[types.SubscriptionType]struct{}),
 		accounts:   make(map[types.SubscriptionType]map[string]struct{}),
 		books:      make(map[book]struct{}),
+		history:    make(map[string]struct{}),
 		active:     true,
 	}
 }
 
 func (sm *Manager) NewRequestScope() *RequestScope {
 	return &RequestScope{manager: sm, seen: make(map[requestEdge]struct{})}
+}
+
+// SetListCharge registers the resource callback used for account and MPT
+// list entries parsed within this request scope.
+func (scope *RequestScope) SetListCharge(charge func(int)) {
+	if scope != nil {
+		scope.chargeList = charge
+	}
+}
+
+func (scope *RequestScope) chargeListEntries(entries int) {
+	if scope != nil && scope.chargeList != nil {
+		scope.chargeList(entries)
+	}
 }
 
 func (scope *RequestScope) add(edge requestEdge) *rpcerrors.RpcError {
@@ -165,19 +182,26 @@ func (sm *Manager) recordLocked(registration *Registration) *connectionRecord {
 	return record
 }
 
-func (sm *Manager) reserveLocked(record *connectionRecord, delta int) *rpcerrors.RpcError {
+func (sm *Manager) reserveGlobalLocked(delta int) *rpcerrors.RpcError {
 	if delta <= 0 {
 		return nil
-	}
-	if record.items+delta > sm.limits.maxItemsPerConnection {
-		sm.recordLimitRejectionLocked("connection")
-		return rpcerrors.RpcErrorTooBusy()
 	}
 	if sm.items+delta > sm.limits.maxItemsGlobal {
 		sm.recordLimitRejectionLocked("global")
 		return rpcerrors.RpcErrorTooBusy()
 	}
 	return nil
+}
+
+func (sm *Manager) reserveLocked(record *connectionRecord, delta int) *rpcerrors.RpcError {
+	if delta <= 0 {
+		return nil
+	}
+	if record.items-len(record.streams)+delta > sm.limits.maxItemsPerConnection {
+		sm.recordLimitRejectionLocked("connection")
+		return rpcerrors.RpcErrorInvalidParams("Too many subscriptions for this connection.")
+	}
+	return sm.reserveGlobalLocked(delta)
 }
 
 func (sm *Manager) recordLimitRejectionLocked(kind string) {
@@ -207,7 +231,7 @@ func (sm *Manager) addStream(registration *Registration, stream types.Subscripti
 	if _, exists := record.streams[stream]; exists {
 		return nil
 	}
-	if rpcErr := sm.reserveLocked(record, 1); rpcErr != nil {
+	if rpcErr := sm.reserveGlobalLocked(1); rpcErr != nil {
 		return rpcErr
 	}
 	record.streams[stream] = struct{}{}
@@ -254,48 +278,72 @@ func uniqueStrings(values []string) []string {
 	return unique
 }
 
-func (sm *Manager) addAccounts(registration *Registration, stream types.SubscriptionType, accounts []string) *rpcerrors.RpcError {
-	accounts = uniqueStrings(accounts)
+type accountSubscriptionSet struct {
+	stream   types.SubscriptionType
+	accounts []string
+}
+
+func (sm *Manager) addAccountSets(registration *Registration, sets ...accountSubscriptionSet) *rpcerrors.RpcError {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 	record := sm.recordLocked(registration)
 	if record == nil {
 		return rpcerrors.RpcErrorInternal()
 	}
-	owned := record.accounts[stream]
-	if owned == nil {
-		owned = make(map[string]struct{})
-	}
 	delta := 0
-	for _, account := range accounts {
-		if _, exists := owned[account]; !exists {
-			delta++
+	for i := range sets {
+		sets[i].accounts = uniqueStrings(sets[i].accounts)
+		owned := record.accounts[sets[i].stream]
+		for _, account := range sets[i].accounts {
+			if _, exists := owned[account]; !exists {
+				delta++
+			}
 		}
 	}
 	if rpcErr := sm.reserveLocked(record, delta); rpcErr != nil {
 		return rpcErr
 	}
-	for _, account := range accounts {
-		if _, exists := owned[account]; exists {
+	for _, set := range sets {
+		if len(set.accounts) == 0 {
 			continue
 		}
-		owned[account] = struct{}{}
-		byAccount := sm.accountIndex[stream]
+		owned := record.accounts[set.stream]
+		if owned == nil {
+			owned = make(map[string]struct{})
+			record.accounts[set.stream] = owned
+		}
+		byAccount := sm.accountIndex[set.stream]
 		if byAccount == nil {
 			byAccount = make(map[string]map[*connectionRecord]struct{})
-			sm.accountIndex[stream] = byAccount
+			sm.accountIndex[set.stream] = byAccount
 		}
-		listeners := byAccount[account]
-		if listeners == nil {
-			listeners = make(map[*connectionRecord]struct{})
-			byAccount[account] = listeners
+		for _, account := range set.accounts {
+			if _, exists := owned[account]; exists {
+				continue
+			}
+			owned[account] = struct{}{}
+			listeners := byAccount[account]
+			if listeners == nil {
+				listeners = make(map[*connectionRecord]struct{})
+				byAccount[account] = listeners
+			}
+			listeners[record] = struct{}{}
 		}
-		listeners[record] = struct{}{}
 	}
-	record.accounts[stream] = owned
 	record.items += delta
 	sm.items += delta
 	return nil
+}
+
+func (sm *Manager) addAccounts(registration *Registration, stream types.SubscriptionType, accounts []string) *rpcerrors.RpcError {
+	return sm.addAccountSets(registration, accountSubscriptionSet{stream: stream, accounts: accounts})
+}
+
+func (sm *Manager) addAccountSubscriptions(registration *Registration, proposed, normal []string) *rpcerrors.RpcError {
+	return sm.addAccountSets(registration,
+		accountSubscriptionSet{stream: types.SubAccountsProposed, accounts: proposed},
+		accountSubscriptionSet{stream: types.SubAccounts, accounts: normal},
+	)
 }
 
 func (sm *Manager) removeAccounts(registration *Registration, stream types.SubscriptionType, accounts []string) {
@@ -373,6 +421,50 @@ func (sm *Manager) addBooks(registration *Registration, books []book) *rpcerrors
 	record.items += delta
 	sm.items += delta
 	return nil
+}
+
+func (sm *Manager) reserveAccountHistory(registration *Registration, account string) *rpcerrors.RpcError {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	record := sm.recordLocked(registration)
+	if record == nil {
+		return rpcerrors.RpcErrorInternal()
+	}
+	if _, exists := record.history[account]; exists {
+		return nil
+	}
+	if rpcErr := sm.reserveLocked(record, 1); rpcErr != nil {
+		return rpcErr
+	}
+	record.history[account] = struct{}{}
+	record.items++
+	sm.items++
+	return nil
+}
+
+// ReserveAccountHistory accounts for one net-new experimental history stream
+// in the shared per-connection subscription cap.
+func (sm *Manager) ReserveAccountHistory(registration *Registration, account string) *rpcerrors.RpcError {
+	return sm.reserveAccountHistory(registration, account)
+}
+
+func (sm *Manager) removeAccountHistory(registration *Registration, account string) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	record := sm.recordLocked(registration)
+	if record == nil {
+		return
+	}
+	if _, exists := record.history[account]; !exists {
+		return
+	}
+	delete(record.history, account)
+	record.items--
+	sm.items--
+}
+
+func (sm *Manager) RemoveAccountHistory(registration *Registration, account string) {
+	sm.removeAccountHistory(registration, account)
 }
 
 func (sm *Manager) removeBooks(registration *Registration, books []book) {
@@ -485,7 +577,7 @@ func (sm *Manager) checkInvariants() error {
 		if record.detaching {
 			return fmt.Errorf("detaching connection remains registered: %q", id)
 		}
-		items := len(record.streams) + len(record.books)
+		items := len(record.streams) + len(record.books) + len(record.history)
 		for _, accounts := range record.accounts {
 			items += len(accounts)
 		}

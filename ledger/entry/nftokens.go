@@ -26,7 +26,7 @@ func (r *streamReader) readNFTokens() ([]NFTokenValue, error) {
 		}
 		tokens = append(tokens, token)
 	}
-	return tokens, nil
+	return nil, errors.New("ledgerfields: NFTokens: missing array terminator")
 }
 
 func (r *streamReader) readNFToken() (NFTokenValue, error) {
@@ -37,7 +37,10 @@ func (r *streamReader) readNFToken() (NFTokenValue, error) {
 			return token, err
 		}
 		if typeCode == 14 && fieldCode == 1 {
-			break
+			if !token.HasNFTokenID() {
+				return token, errors.New("ledgerfields: NFToken: required field NFTokenID is missing")
+			}
+			return token, nil
 		}
 		switch {
 		case typeCode == 5 && fieldCode == 10:
@@ -68,10 +71,7 @@ func (r *streamReader) readNFToken() (NFTokenValue, error) {
 			return token, newErrUnknownField("NFToken", typeCode, fieldCode)
 		}
 	}
-	if !token.HasNFTokenID() {
-		return token, errors.New("ledgerfields: NFToken: required field NFTokenID is missing")
-	}
-	return token, nil
+	return token, errors.New("ledgerfields: NFToken: missing object terminator")
 }
 
 func validateNFTokens(tokens []NFTokenValue) error {

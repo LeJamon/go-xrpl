@@ -63,7 +63,7 @@ func newIssue1663BackedAcquisition(t *testing.T, seq uint32, peerID uint64) *inb
 	require.NoError(t, err)
 	rootData, err := source.SerializeRoot()
 	require.NoError(t, err)
-	hdr := header.LedgerHeader{LedgerIndex: seq, AccountHash: rootHash}
+	hdr := header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: seq, AccountHash: rootHash}
 	headerData := header.AddRaw(hdr, false)
 	ledgerHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 
@@ -179,10 +179,11 @@ func TestRouter_Issue1663CatchupCascadeRecoversToFull(t *testing.T) {
 	rootHash, rootData, wire := buildSelfHealSourceState(t)
 	targetSeq := closed.Sequence() + maxForwardDeltaGap + 2
 	hdr := header.LedgerHeader{
-		LedgerIndex: targetSeq,
-		ParentHash:  [32]byte{0x41},
-		AccountHash: rootHash,
-		CloseTime:   time.Unix(1_700_000_100, 0),
+		CloseTimeResolution: 10,
+		LedgerIndex:         targetSeq,
+		ParentHash:          [32]byte{0x41},
+		AccountHash:         rootHash,
+		CloseTime:           time.Unix(1_700_000_100, 0),
 	}
 	headerData := header.AddRaw(hdr, false)
 	targetHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)

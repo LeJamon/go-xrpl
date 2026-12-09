@@ -265,6 +265,7 @@ func (o *Overlay) handleInbound(ctx context.Context, conn net.Conn) {
 	peer.SetConsensusControlEvents(o.consensusControlEvents)
 	peer.SetAcquisitionEvents(o.acquisitionEvents)
 	peer.SetManifestMessages(o.manifestMessages)
+	peer.SetManifestEnqueue(o.enqueueManifest)
 	peer.SetInboundReadBudget(o.inboundReadBudget)
 	peer.SetManifestSpoolDir(o.manifestSpoolDir)
 	peer.SetManifestPayloadLimit(o.cfg.MaxManifestPayload)

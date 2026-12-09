@@ -62,24 +62,13 @@ func strandOffersUsed(strand Strand) uint32 {
 	return n
 }
 
-// strandPermRemovals unions every BookStep's unconditional ("perm") removals in
-// the strand. These are rippled's FlowOfferStream::permToRemove offers
-// (self-crossed, authorization-failed, expired, deep-frozen, domain-removed,
-// found-unfunded, and found-tiny). Only this perm subset propagates out of the
-// flow as removableOffers; "became unfunded" / "became tiny" offers are deleted
-// in-band from the working sandbox but are not returned for re-erasure on a
-// discarded (FillOrKill/IoC-kill) crossing. Reference: rippled OfferStream.h
-// permToRemove_; StrandFlow.h ofrsToRmOnFail = union of strand f.ofrsToRm.
-func strandPermRemovals(strand Strand, dst map[[32]byte]bool) {
+func strandInactive(strand Strand) bool {
 	for _, step := range strand {
-		bs, ok := step.(*BookStep)
-		if !ok {
-			continue
-		}
-		for k := range bs.PermRemovals() {
-			dst[k] = true
+		if step.Inactive() {
+			return true
 		}
 	}
+	return false
 }
 
 // ExecuteStrand executes a strand using the two-pass algorithm matching rippled's
@@ -121,6 +110,11 @@ func ExecuteStrand(
 		}
 	}
 
+	for _, step := range strand {
+		if book, ok := step.(*BookStep); ok {
+			clear(book.permRm)
+		}
+	}
 	s := len(strand)
 	ofrsToRm := make(map[[32]byte]bool)
 
@@ -158,7 +152,7 @@ func ExecuteStrand(
 				Sandbox:     nil,
 				OffsToRm:    ofrsToRm,
 				OffersUsed:  strandOffersUsed(strand),
-				Inactive:    true,
+				Inactive:    strandInactive(strand),
 				FatalResult: ter.TesSUCCESS,
 			}
 			if flowErr.fatal {
@@ -191,7 +185,7 @@ func ExecuteStrand(
 
 	// failStrand returns the failed-strand result rippled produces when it
 	// returns Result{strand, ofrsToRm}: success=false, zero in/out, the
-	// offers-to-remove preserved, and inactive. Used for dry strands and for
+	// offers-to-remove and the underlying steps' inactivity preserved. Used for dry strands and for
 	// the re-execution consistency guards below.
 	failStrand := func() StrandResult {
 		restorePermRemovals()
@@ -202,7 +196,7 @@ func ExecuteStrand(
 			Sandbox:    nil,
 			OffsToRm:   ofrsToRm,
 			OffersUsed: strandOffersUsed(strand),
-			Inactive:   true,
+			Inactive:   strandInactive(strand),
 		}
 	}
 
@@ -342,16 +336,6 @@ func ExecuteStrand(
 		return failStrand()
 	}
 
-	// Calculate totals
-	var offersUsed uint32
-	inactive := false
-	for _, step := range strand {
-		offersUsed += step.OffersUsed()
-		if step.Inactive() {
-			inactive = true
-		}
-	}
-
 	restorePermRemovals()
 
 	return StrandResult{
@@ -360,7 +344,7 @@ func ExecuteStrand(
 		Out:        *strandOut,
 		Sandbox:    sb,
 		OffsToRm:   ofrsToRm,
-		OffersUsed: offersUsed,
-		Inactive:   inactive,
+		OffersUsed: strandOffersUsed(strand),
+		Inactive:   strandInactive(strand),
 	}
 }

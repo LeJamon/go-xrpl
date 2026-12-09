@@ -1,6 +1,7 @@
 package payment
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/amendment"
@@ -196,4 +197,54 @@ func TestQualityFromAmountsUnrepresentableRate(t *testing.T) {
 			require.Zero(t, QualityFromAmountsWithNumberContext(test.in, test.out, ctx).Value)
 		})
 	}
+}
+
+func TestQualityCeilOutClampNative(t *testing.T) {
+	in := NewXRPEitherAmount(100_000_000_000_000_000)
+	out := NewIOUEitherAmount(tx.NewIssuedAmount(9_999_999_999_999_995, -15, "USD", "rIssuer"))
+	limit := NewIOUEitherAmount(tx.NewIssuedAmount(9_999_999_999_999_994, -15, "USD", "rIssuer"))
+	quality := QualityFromAmounts(in, out)
+
+	for _, test := range []struct {
+		name    string
+		rules   *amendment.Rules
+		clamped bool
+	}{
+		{name: "without fixCleanup3_5_0", rules: amendment.EmptyRules()},
+		{name: "with fixCleanup3_5_0", rules: amendment.NewRules([][32]byte{amendment.FeatureFixCleanup3_5_0}), clamped: true},
+		{name: "outside a transaction", rules: nil, clamped: true},
+	} {
+		ctx := tx.NumberContextForRules(test.rules)
+		for _, roundUp := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/roundUp=%v", test.name, roundUp), func(t *testing.T) {
+				ceilOut := func() (EitherAmount, EitherAmount) {
+					return quality.CeilOutStrictWithNumberContext(in, out, limit, roundUp, ctx)
+				}
+				if !test.clamped {
+					require.PanicsWithValue(t, "Native currency amount out of range", func() { ceilOut() })
+					return
+				}
+				gotIn, gotOut := ceilOut()
+				require.Equal(t, in, gotIn)
+				require.Equal(t, limit, gotOut)
+			})
+		}
+	}
+}
+
+func TestQualityCeilOutNativeInputForMPTLimit(t *testing.T) {
+	var id [24]byte
+	id[23] = 1
+	in := NewXRPEitherAmount(100_000_000_000_000_000)
+	out := NewMPTEitherAmount(1_000, id)
+	limit := NewMPTEitherAmount(10, id)
+	ctx := tx.NumberContextForRules(nil)
+
+	gotIn, gotOut := QualityFromMantissaExp(1_000_000_000_000_000, 2).CeilOutStrictWithNumberContext(in, out, limit, true, ctx)
+	require.Equal(t, in, gotIn)
+	require.Equal(t, limit, gotOut)
+
+	require.PanicsWithValue(t, "XRPLNumber::operator rep() overflow", func() {
+		QualityFromMantissaExp(1_000_000_000_000_000, 80).CeilOutStrictWithNumberContext(in, out, limit, true, ctx)
+	})
 }

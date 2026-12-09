@@ -9,6 +9,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // ---------------------------------------------------------------------------
@@ -64,7 +65,7 @@ func checkValidPermissionedDomain(tx Transaction, result Result, entries []Invar
 	}
 
 	// Pre-fixCleanup3_1_3: only PermissionedDomainSet with tesSUCCESS.
-	if tx.TxType() != TypePermissionedDomainSet || result != TesSUCCESS || len(statuses) == 0 {
+	if tx.TxType() != protocol.TxTypePermissionedDomainSet || result != TesSUCCESS || len(statuses) == 0 {
 		return nil
 	}
 	return validatePermissionedDomainCredentials(statuses[0].pd)
@@ -90,7 +91,7 @@ func checkValidPermissionedDomainNew(tx Transaction, result Result, statuses []p
 	}
 
 	switch tx.TxType() {
-	case TypePermissionedDomainSet:
+	case protocol.TxTypePermissionedDomainSet:
 		if len(statuses) == 0 {
 			return &InvariantViolation{
 				Name:    "ValidPermissionedDomain",
@@ -105,7 +106,7 @@ func checkValidPermissionedDomainNew(tx Transaction, result Result, statuses []p
 		}
 		return validatePermissionedDomainCredentials(statuses[0].pd)
 
-	case TypePermissionedDomainDelete:
+	case protocol.TxTypePermissionedDomainDelete:
 		if len(statuses) == 0 {
 			return &InvariantViolation{
 				Name:    "ValidPermissionedDomain",
@@ -231,7 +232,7 @@ func checkValidPermissionedDEX(tx Transaction, result Result, entries []Invarian
 
 	// Only check for Payment and OfferCreate with tesSUCCESS.
 	// Reference: rippled lines 1674-1677
-	if (txType != TypePayment && txType != TypeOfferCreate) || result != TesSUCCESS {
+	if (txType != protocol.TxTypePayment && txType != protocol.TxTypeOfferCreate) || result != TesSUCCESS {
 		return nil
 	}
 
@@ -321,7 +322,7 @@ func checkValidPermissionedDEX(tx Transaction, result Result, entries []Invarian
 
 	// For OfferCreate, always check bad hybrids.
 	// Reference: rippled lines 1681-1685
-	if txType == TypeOfferCreate && badHybrids {
+	if txType == protocol.TxTypeOfferCreate && badHybrids {
 		return &InvariantViolation{
 			Name:    "ValidPermissionedDEX",
 			Message: "hybrid offer is malformed",

@@ -291,7 +291,7 @@ func TestLedgerEntryCheck(t *testing.T) {
 				"ledger_index": "validated",
 			},
 			expectError:   true,
-			expectedError: "Invalid field 'check', not hex string.",
+			expectedError: "Invalid field 'check', not hex string or object.",
 		},
 		{
 			name: "Check entry not found",
@@ -397,7 +397,7 @@ func TestLedgerEntryPaymentChannel(t *testing.T) {
 				"ledger_index":    "validated",
 			},
 			expectError:   true,
-			expectedError: "Invalid field 'payment_channel', not hex string.",
+			expectedError: "Invalid field 'payment_channel', not hex string or object.",
 		},
 		{
 			name: "Payment channel not found",
@@ -1249,14 +1249,14 @@ func TestLedgerEntryInvalidParameters(t *testing.T) {
 			params: map[string]any{
 				"check": "A33EC6BB85FB5674",
 			},
-			expectedError: "Invalid field 'check', not hex string.",
+			expectedError: "Invalid field 'check', not hex string or object.",
 		},
 		{
 			name: "Payment channel with invalid hex",
 			params: map[string]any{
 				"payment_channel": "not-valid-hex-at-all",
 			},
-			expectedError: "Invalid field 'payment_channel', not hex string.",
+			expectedError: "Invalid field 'payment_channel', not hex string or object.",
 		},
 		{
 			name: "Directory with invalid hex",
@@ -2660,14 +2660,14 @@ func TestLedgerEntryMalformedRequests(t *testing.T) {
 			params: map[string]any{
 				"check": 12345,
 			},
-			expectedError: "Invalid field 'check', not hex string.",
+			expectedError: "Invalid field 'check', not hex string or object.",
 		},
 		{
 			name: "Payment channel as boolean should fail",
 			params: map[string]any{
 				"payment_channel": true,
 			},
-			expectedError: "Invalid field 'payment_channel', not hex string.",
+			expectedError: "Invalid field 'payment_channel', not hex string or object.",
 		},
 		{
 			name: "Directory as null should fail",
@@ -2830,7 +2830,7 @@ func TestLedgerEntryHexValidation(t *testing.T) {
 			paramName:     "check",
 			paramValue:    "A33EC6BB85FB5674",
 			expectError:   true,
-			expectedError: "Invalid field 'check', not hex string.",
+			expectedError: "Invalid field 'check', not hex string or object.",
 		},
 		// Payment channel validation
 		{
@@ -2845,7 +2845,7 @@ func TestLedgerEntryHexValidation(t *testing.T) {
 			paramName:     "payment_channel",
 			paramValue:    "0xA33EC6BB85FB5674074C4A3A43373BB17645308F3EAE1933E3E35252162B217D",
 			expectError:   true,
-			expectedError: "Invalid field 'payment_channel', not hex string.",
+			expectedError: "Invalid field 'payment_channel', not hex string or object.",
 		},
 		// Directory validation
 		{
@@ -3721,11 +3721,11 @@ func TestLedgerEntrySelectorErrorTokens(t *testing.T) {
 		{"account_root number", `"account_root":1`, "malformedAddress", "Invalid field 'account_root', not AccountID."},
 		{"account_root null", `"account_root":null`, "malformedAddress", "Invalid field 'account_root', not AccountID."},
 		{"did malformed", `"did":"zz"`, "malformedAddress", "Invalid field 'did', not AccountID."},
-		{"check object", `"check":{"index":` + hash + `}`, "malformedRequest", "Invalid field 'check', not hex string."},
-		{"check array", `"check":[]`, "malformedRequest", "Invalid field 'check', not hex string."},
-		{"payment_channel malformed", `"payment_channel":"zz"`, "malformedRequest", "Invalid field 'payment_channel', not hex string."},
-		{"nft_offer malformed", `"nft_offer":"zz"`, "malformedRequest", "Invalid field 'nft_offer', not hex string."},
-		{"signer_list account", `"signer_list":` + account, "malformedRequest", "Invalid field 'signer_list', not hex string."},
+		{"check object", `"check":{"index":` + hash + `}`, "malformedRequest", "Missing field 'account'."},
+		{"check array", `"check":[]`, "malformedRequest", "Invalid field 'check', not hex string or object."},
+		{"payment_channel malformed", `"payment_channel":"zz"`, "malformedRequest", "Invalid field 'payment_channel', not hex string or object."},
+		{"nft_offer malformed", `"nft_offer":"zz"`, "malformedRequest", "Invalid field 'nft_offer', not hex string or object."},
+		{"signer_list account", `"signer_list":` + account, "malformedRequest", "Invalid field 'signer_list', not hex string or object."},
 		{"directory number", `"directory":7`, "malformedRequest", "Invalid field 'directory', not hex string or object."},
 		{"directory null", `"directory":null`, "malformedRequest", "Invalid field 'directory', not hex string or object."},
 		{"directory empty", `"directory":{}`, "malformedRequest", "Must have exactly one of `owner` and `dir_root` fields."},

@@ -102,6 +102,9 @@ func TestLedgerSpecificFlags(t *testing.T) {
 		// ltSPONSORSHIP
 		{"LsfSponsorshipRequireSignForFee", LsfSponsorshipRequireSignForFee, 0x00010000},
 		{"LsfSponsorshipRequireSignForReserve", LsfSponsorshipRequireSignForReserve, 0x00020000},
+
+		// ltLOAN_BROKER
+		{"LsfLoanBrokerPrivate", LsfLoanBrokerPrivate, 0x00010000},
 	}
 
 	oracle := readOracleLedgerFlags(t)

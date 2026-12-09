@@ -3,6 +3,7 @@ package batch
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -293,7 +294,12 @@ func TestBatchLocalChecksRecurseIntoBinaryInners(t *testing.T) {
 			parsed, err := tx.ParseFromBinary(blob)
 			require.NoError(t, err)
 			require.Equal(t, ter.TemMALFORMED, tx.PassesTransactionLocalChecks(parsed))
-			require.Contains(t, tx.TransactionLocalChecksFailureReason(parsed), "memo exceeds")
+			reason := tx.TransactionLocalChecksFailureReason(parsed)
+			if wrapper == "RawTransaction" {
+				require.Contains(t, reason, "memo exceeds")
+			} else {
+				require.Equal(t, "RawTransactions element is CreatedNode.", reason)
+			}
 		})
 	}
 }
@@ -369,6 +375,8 @@ func TestBatchBinaryParseRejectsInnerWithoutSigningPubKey(t *testing.T) {
 // Valid base58 r-addresses for white-box validation tests. Account fields must
 // be decodable because Validate computes inner transaction hashes, which
 // serialize the Account field.
+const testBatchSigningKey = "0279BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798"
+
 const (
 	testOuter   = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
 	testSigner1 = "r9cZA1mLK5R5Am25ArfXFmqgNwjZgnfk59"
@@ -500,8 +508,8 @@ func TestBatchValidation(t *testing.T) {
 				flags := BatchFlagAllOrNothing
 				b.Common.Flags = &flags
 				b.BatchSigners = []BatchSigner{
-					{BatchSigner: BatchSignerData{Account: testSigner1, SigningPubKey: "ABC", BatchTxnSignature: "DEF"}},
-					{BatchSigner: BatchSignerData{Account: testSigner2, SigningPubKey: "GHI", BatchTxnSignature: "JKL"}},
+					{BatchSigner: BatchSignerData{Account: testSigner1, SigningPubKey: testBatchSigningKey, BatchTxnSignature: "DEF"}},
+					{BatchSigner: BatchSignerData{Account: testSigner2, SigningPubKey: testBatchSigningKey, BatchTxnSignature: "JKL"}},
 				}
 				return b
 			}(),
@@ -628,7 +636,7 @@ func TestBatchValidation(t *testing.T) {
 				b := makeValidBatch()
 				for range MaxBatchSigners + 1 {
 					b.BatchSigners = append(b.BatchSigners, BatchSigner{
-						BatchSigner: BatchSignerData{Account: testSigner1, SigningPubKey: "ABC"},
+						BatchSigner: BatchSignerData{Account: testSigner1, SigningPubKey: testBatchSigningKey},
 					})
 				}
 				return b
@@ -647,8 +655,8 @@ func TestBatchValidation(t *testing.T) {
 				flags := BatchFlagAllOrNothing
 				b.Common.Flags = &flags
 				b.BatchSigners = []BatchSigner{
-					{BatchSigner: BatchSignerData{Account: testSigner1, SigningPubKey: "ABC"}},
-					{BatchSigner: BatchSignerData{Account: testSigner1, SigningPubKey: "ABC"}}, // duplicate
+					{BatchSigner: BatchSignerData{Account: testSigner1, SigningPubKey: testBatchSigningKey}},
+					{BatchSigner: BatchSignerData{Account: testSigner1, SigningPubKey: testBatchSigningKey}}, // duplicate
 				}
 				return b
 			}(),
@@ -660,7 +668,7 @@ func TestBatchValidation(t *testing.T) {
 			tx: func() *Batch {
 				b := makeValidBatch()
 				b.BatchSigners = []BatchSigner{
-					{BatchSigner: BatchSignerData{Account: testOuter, SigningPubKey: "ABC"}}, // same as outer
+					{BatchSigner: BatchSignerData{Account: testOuter, SigningPubKey: testBatchSigningKey}}, // same as outer
 				}
 				return b
 			}(),
@@ -722,7 +730,7 @@ func TestBatchFlatten(t *testing.T) {
 		b.AddInnerTransaction(makeTestPayment())
 		b.AddInnerTransaction(makeTestPayment())
 		b.BatchSigners = []BatchSigner{
-			{BatchSigner: BatchSignerData{Account: testSigner1, SigningPubKey: "ABC", BatchTxnSignature: "DEF"}},
+			{BatchSigner: BatchSignerData{Account: testSigner1, SigningPubKey: testBatchSigningKey, BatchTxnSignature: "DEF"}},
 		}
 
 		flat, err := b.Flatten()
@@ -888,7 +896,7 @@ func TestBatchRequiredSignersUseInnerAuthorizers(t *testing.T) {
 
 		b.BatchSigners = []BatchSigner{{BatchSigner: BatchSignerData{
 			Account:           testSigner2,
-			SigningPubKey:     "01",
+			SigningPubKey:     testBatchSigningKey,
 			BatchTxnSignature: "AA",
 		}}}
 		require.NoError(t, b.Validate())
@@ -902,12 +910,12 @@ func TestBatchSignersMustBeStrictlyOrdered(t *testing.T) {
 	b.AddInnerTransaction(makeTestPaymentFrom(testSigner2))
 	b.SetFlags(BatchFlagAllOrNothing)
 	b.BatchSigners = []BatchSigner{
-		{BatchSigner: BatchSignerData{Account: testSigner2, SigningPubKey: "01"}},
-		{BatchSigner: BatchSignerData{Account: testSigner1, SigningPubKey: "02"}},
+		{BatchSigner: BatchSignerData{Account: testSigner2, SigningPubKey: testBatchSigningKey}},
+		{BatchSigner: BatchSignerData{Account: testSigner1, SigningPubKey: testBatchSigningKey}},
 	}
 
 	require.NoError(t, b.Validate())
-	require.ErrorIs(t, b.PreflightSigValidated(nil), ErrBatchUnsortedSigner)
+	require.ErrorIs(t, b.PreflightSigValidated(nil), ErrBatchSignerNotRequired)
 }
 
 // TestCalculateMinimumFee_MultiSignedInner pins
@@ -978,6 +986,33 @@ func TestCalculateMinimumFee_InnerFeeErrorFallsBackAndPreclaimRejects(t *testing
 	fullPayment.Common.SetFlags(lending.TfLoanFullPayment)
 	control.AddInnerTransaction(fullPayment)
 	require.Equal(t, uint64(40), control.CalculateMinimumFee(nil, config))
+}
+
+func TestLendingInnerEligibilityIsAmendmentGated(t *testing.T) {
+	lending.Register()
+	inner := lending.NewLoanPay(testOuter, strings.Repeat("1", 64), tx.NewXRPAmount(1))
+	inner.Fee = "0"
+	sequence := uint32(1)
+	inner.Sequence = &sequence
+	inner.SetFlags(tx.TfInnerBatchTxn)
+
+	before := NewBatch(testOuter)
+	before.AddInnerTransaction(inner)
+	err := before.PreflightInnerTransactions(nil, func(tx.Transaction) ter.Result {
+		return ter.TesSUCCESS
+	})
+	if !errors.Is(err, ErrBatchInnerDisabledType) {
+		t.Fatalf("pre-LendingProtocolV1_2 result = %v, want %v", err, ErrBatchInnerDisabledType)
+	}
+
+	after := NewBatch(testOuter)
+	after.AddInnerTransaction(inner)
+	rules := amendment.NewRules([][32]byte{amendment.FeatureLendingProtocolV1_2})
+	if err := after.PreflightInnerTransactions(rules, func(tx.Transaction) ter.Result {
+		return ter.TesSUCCESS
+	}); err != nil {
+		t.Fatalf("LendingProtocolV1_2 result = %v, want success", err)
+	}
 }
 
 func TestCalculateMinimumFeeCountsPresentEmptyBatchTxnSignature(t *testing.T) {

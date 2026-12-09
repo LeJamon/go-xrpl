@@ -87,9 +87,10 @@ func newFlowCalculationSettings(ledger tx.LedgerView, parentCloseTime uint32) fl
 
 func (s flowCalculationSettings) options() []payment.RippleCalculateOption {
 	options := []payment.RippleCalculateOption{
+		// Path finding runs without transaction rules seated. In particular,
+		// fixReducedOffersV2 must not affect its offer-input calculation.
 		payment.WithAmendments(s.parentCloseTime, false),
-		// Swap rounding reads transaction rules, which are absent during pathfinding.
-		payment.WithAMMAmendments(false, s.fixAMMv1_2),
+		payment.WithAMMAmendments(s.fixAMMv1_2),
 		payment.WithOpenLedger(s.openLedger),
 		payment.WithNumberContext(s.numberContext),
 	}

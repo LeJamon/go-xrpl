@@ -149,6 +149,12 @@ func isFrozen(view state.ReadOnlyLedgerView, id [24]byte, account [20]byte, dept
 		isVaultPseudoAccountFrozen(view, id, account, depth, nil)
 }
 
+// IsVaultPseudoAccountFrozen reports whether account inherits a freeze on a
+// vault's underlying asset through the share issuance id.
+func IsVaultPseudoAccountFrozen(view state.ReadOnlyLedgerView, id [24]byte, account [20]byte) bool {
+	return isVaultPseudoAccountFrozen(view, id, account, 0, nil)
+}
+
 func isVaultPseudoAccountFrozen(view state.ReadOnlyLedgerView, id [24]byte, account [20]byte, depth uint8, issuance *state.MPTokenIssuanceData) bool {
 	rules := view.Rules()
 	if rules == nil || !rules.Enabled(amendment.FeatureSingleAssetVault) {

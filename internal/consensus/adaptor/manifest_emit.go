@@ -28,8 +28,8 @@ type manifestSender interface {
 var _ manifestSender = (*peermanagement.Overlay)(nil)
 
 const (
-	manifestFrameTargetSize = 1 << 20
-	manifestFrameMaxEntries = 100
+	manifestFrameTargetSize = message.HeaderSizeUncompressed + message.DefaultMaxManifestPayload
+	manifestFrameMaxEntries = message.ManifestFrameTargetEntries
 )
 
 // encodeManifestsFrame wraps one or more wire-format manifest STObjects
@@ -305,10 +305,12 @@ func (r *Router) cachedManifestSnapshot() ([][]byte, [][32]byte) {
 }
 
 // selectManifestSnapshot returns all currently listed/trusted manifests and
-// only the configured number of unlisted entries. Selection precedes the
-// shuffle so listed entries cannot be displaced by random ordering.
+// only the configured number of unlisted entries. Probation entries are
+// already excluded by RelaySnapshot, before trust classification. Selection
+// precedes the shuffle so listed entries cannot be displaced by random
+// ordering.
 func (r *Router) selectManifestSnapshot() ([][]byte, [][32]byte, [32]byte) {
-	entries := r.manifests.Snapshot()
+	entries := r.manifests.RelaySnapshot()
 	if len(entries) == 0 {
 		return nil, nil, [32]byte{}
 	}

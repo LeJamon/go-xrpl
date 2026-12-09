@@ -10,6 +10,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 func TestMPTTransferDeletedHoldingAndFailureMatrix(t *testing.T) {
@@ -55,9 +56,9 @@ func TestMPTTransferDeletedHoldingAndFailureMatrix(t *testing.T) {
 			if tc.failed {
 				result = Result(ter.TecPATH_PARTIAL)
 			}
-			violation := checkValidMPTTransfer(stubTx{txType: TypePayment}, result, []InvariantEntry{change}, view, rules)
+			violation := checkValidMPTTransfer(stubTx{txType: protocol.TxTypePayment}, result, []InvariantEntry{change}, view, rules)
 			require.Equal(t, tc.wantViolation, violation != nil, "%v", violation)
-			require.Nil(t, checkValidMPTTransfer(stubTx{txType: TypePayment}, result, []InvariantEntry{change}, view, amendment.EmptyRules()))
+			require.Nil(t, checkValidMPTTransfer(stubTx{txType: protocol.TxTypePayment}, result, []InvariantEntry{change}, view, amendment.EmptyRules()))
 		})
 	}
 
@@ -70,8 +71,8 @@ func TestMPTTransferDeletedHoldingAndFailureMatrix(t *testing.T) {
 			keylet.MPTIssuance(id).Key:           mustSerializeMPTIssuance(t, &state.MPTokenIssuanceData{Issuer: issuer, Sequence: 1}),
 			keylet.MPTokenByID(id, receiver).Key: after,
 		}}
-		require.Nil(t, checkValidMPTBalanceChanges(stubTx{txType: TypePayment}, Result(ter.TecPATH_PARTIAL), []InvariantEntry{change}, view, mptInvariantRulesWithCleanup()))
-		require.NotNil(t, checkValidMPTTransfer(stubTx{txType: TypePayment}, Result(ter.TecPATH_PARTIAL), []InvariantEntry{change}, view, mptInvariantRulesWithCleanup()))
+		require.Nil(t, checkValidMPTBalanceChanges(stubTx{txType: protocol.TxTypePayment}, Result(ter.TecPATH_PARTIAL), []InvariantEntry{change}, view, mptInvariantRulesWithCleanup()))
+		require.NotNil(t, checkValidMPTTransfer(stubTx{txType: protocol.TxTypePayment}, Result(ter.TecPATH_PARTIAL), []InvariantEntry{change}, view, mptInvariantRulesWithCleanup()))
 	})
 }
 
@@ -132,7 +133,7 @@ func TestMPTTransferUsesPretransactionPseudoClassification(t *testing.T) {
 				changes[1].After = nil
 				delete(view.data, keylet.MPTokenByID(id, sender).Key)
 			}
-			violation := checkValidMPTTransfer(stubTx{txType: TypePayment}, TesSUCCESS, changes, view, mptInvariantRulesWithCleanup())
+			violation := checkValidMPTTransfer(stubTx{txType: protocol.TxTypePayment}, TesSUCCESS, changes, view, mptInvariantRulesWithCleanup())
 			require.Equal(t, !tc.beforePseudo && !tc.authorized, violation != nil, "%v", violation)
 		})
 	}

@@ -193,6 +193,9 @@ func (s *Service) loadStoredLedgerByHash(ctx context.Context, hash [32]byte) (*l
 	if err != nil {
 		return nil, fmt.Errorf("%w: deserialize ledger header: %v", errStoredLedgerUnavailable, err)
 	}
+	if err := h.ValidateCloseTimeResolution(); err != nil {
+		return nil, fmt.Errorf("%w: %w", errStoredLedgerUnavailable, err)
+	}
 	if h.Hash != hash || header.CalculateHash(*h) != hash {
 		return nil, fmt.Errorf("%w: stored ledger header does not match requested hash", errStoredLedgerUnavailable)
 	}

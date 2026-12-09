@@ -23,7 +23,10 @@ runs:
       shell: bash
       run: |
         cgo_apt_sources=/etc/apt/sources.list.d/ubuntu.sources
-        test -s "$cgo_apt_sources"
+        if ! test -s "$cgo_apt_sources"; then
+          echo "::error::$cgo_apt_sources is missing on this runner image; pin runs-on to an image that has it"
+          exit 1
+        fi
         cgo_apt_options=(-o "Dir::Etc::sourcelist=$cgo_apt_sources" -o "Dir::Etc::sourceparts=-")
         sudo apt-get "${cgo_apt_options[@]}" update
         sudo apt-get "${cgo_apt_options[@]}" install -y libssl-dev libsecp256k1-dev pkg-config

@@ -150,9 +150,8 @@ func orderingAccount(account string) ([20]byte, error) {
 //   - Consensus build path (rippled RCLConsensus.cpp:512):
 //     `CanonicalTXSet retriableTxs{result.txns.map_->getHash().as_uint256()}`
 //     Salt = SHAMap root of the AGREED tx set. Use ComputeSalt(txs).
-//   - Held-tx replay (rippled LedgerMaster.cpp:461):
-//     `CanonicalTXSet set(...->info().parentHash)`
-//     Salt = open ledger's parent (= LCL) hash.
+//   - Held transaction replay uses the salt assigned to the set when it was
+//     created. Each close seeds the next held set from the open ledger's parent.
 //   - Local-tx pickup (rippled LocalTxs.cpp:126):
 //     `CanonicalTXSet tset(uint256{})`
 //     Zero salt.

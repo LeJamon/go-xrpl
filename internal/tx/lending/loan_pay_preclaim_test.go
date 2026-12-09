@@ -3,6 +3,8 @@ package lending
 import (
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -52,6 +54,16 @@ func (v feeReadOverrideView) Read(k keylet.Keylet) ([]byte, error) {
 		return v.data, v.err
 	}
 	return v.LedgerView.Read(k)
+}
+
+func TestLoanPayZeroIDBaseFee(t *testing.T) {
+	pay := NewLoanPay("rAccount", strings.Repeat("0", 64), tx.NewXRPAmount(1))
+	pay.Signers = make([]tx.SignerWrapper, 2)
+	view := feeReadOverrideView{key: [32]byte{}, err: errors.New("unexpected read of zero LoanID")}
+	cfg := tx.EngineConfig{BaseFee: 10, Rules: amendment.EmptyRules()}
+	fee, err := pay.CalculateBaseFee(view, cfg)
+	require.NoError(t, err)
+	require.Equal(t, uint64(30), fee)
 }
 
 // TestLoanPay_OverpaymentOnNonOverpaymentLoan asserts the fixCleanup3_1_3 TER
@@ -137,29 +149,31 @@ func TestLoanPay_CalculateBaseFeeCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("serializeLoanBroker: %v", err)
 	}
-	vaultBytes, err := binarycodec.Encode(map[string]any{
-		"LedgerEntryType":   "Vault",
-		"Flags":             0,
-		"Sequence":          1,
-		"OwnerNode":         "0",
-		"Owner":             ownerAddr,
-		"Account":           pseudoAddr,
-		"Asset":             map[string]any{"currency": "XRP"},
-		"ShareMPTID":        strings.Repeat("0", 48),
-		"WithdrawalPolicy":  1,
-		"PreviousTxnID":     strings.ToUpper(hex.EncodeToString(previousTxnID[:])),
-		"PreviousTxnLgrSeq": 1,
-	})
-	if err != nil {
-		t.Fatalf("encode vault: %v", err)
+	viewWithAsset := func(asset map[string]any) readOnlyView {
+		vaultBytes, err := binarycodec.Encode(map[string]any{
+			"LedgerEntryType":   "Vault",
+			"Flags":             0,
+			"Sequence":          1,
+			"OwnerNode":         "0",
+			"Owner":             ownerAddr,
+			"Account":           pseudoAddr,
+			"Asset":             asset,
+			"ShareMPTID":        strings.Repeat("0", 48),
+			"WithdrawalPolicy":  1,
+			"PreviousTxnID":     strings.ToUpper(hex.EncodeToString(previousTxnID[:])),
+			"PreviousTxnLgrSeq": 1,
+		})
+		if err != nil {
+			t.Fatalf("encode vault: %v", err)
+		}
+		vaultRaw, _ := hex.DecodeString(vaultBytes)
+		return readOnlyView{data: map[[32]byte][]byte{
+			keylet.LoanByID(loanID).Key:         loanBytes,
+			keylet.LoanBrokerByID(brokerID).Key: brokerBytes,
+			keylet.VaultByID(vaultID).Key:       vaultRaw,
+		}}
 	}
-	vaultRaw, _ := hex.DecodeString(vaultBytes)
-
-	view := readOnlyView{data: map[[32]byte][]byte{
-		keylet.LoanByID(loanID).Key:         loanBytes,
-		keylet.LoanBrokerByID(brokerID).Key: brokerBytes,
-		keylet.VaultByID(vaultID).Key:       vaultRaw,
-	}}
+	view := viewWithAsset(map[string]any{"currency": "XRP"})
 
 	loanIDHex := strings.ToUpper(hex.EncodeToString(loanID[:]))
 	// Amount = 2000 drops = regularPayment * 200: uncapped this estimates 200
@@ -250,6 +264,59 @@ func TestLoanPay_CalculateBaseFeeCap(t *testing.T) {
 	multisignedOverpayment.Common.Signers = make([]tx.SignerWrapper, 2)
 	if got, err := multisignedOverpayment.CalculateBaseFee(view, cfg(true, true)); err != nil || got != 6*10 {
 		t.Errorf("multisigned overpayment: got %d, want %d", got, 6*10)
+	}
+
+	// An XRP Amount is at most 1e17 drops, so an ordinary base fee overflows
+	// only through an issued-currency estimate: 5e19 / 10 is 5e18 payments, or
+	// 1e18 fee increments of 10 drops.
+	iouView := viewWithAsset(map[string]any{"currency": "USD", "issuer": ownerAddr})
+	iouPay := NewLoanPay(ownerAddr, loanIDHex, tx.NewIssuedAmount(5, 19, "USD", ownerAddr))
+	multisignedOverflowPay := NewLoanPay(ownerAddr, loanIDHex, tx.NewXRPAmount(2000))
+	multisignedOverflowPay.Common.Signers = make([]tx.SignerWrapper, 2)
+	for _, tc := range []struct {
+		name    string
+		pay     *LoanPay
+		view    readOnlyView
+		fix313  bool
+		baseFee uint64
+		units   uint64
+	}{
+		{name: "uncapped_increments_ordinary_base_fee", pay: iouPay, view: iouView, baseFee: 10, units: 1_000_000_000_000_000_000},
+		{name: "uncapped_increments_large_base_fee", pay: pay, view: view, baseFee: uint64(math.MaxInt64)/40 + 1, units: 40},
+		{name: "capped_increments_large_base_fee", pay: pay, view: view, fix313: true, baseFee: uint64(math.MaxInt64)/20 + 1, units: 20},
+		{name: "multisigned_capped_increments", pay: multisignedOverflowPay, view: view, fix313: true, baseFee: uint64(math.MaxInt64)/60 + 1, units: 60},
+	} {
+		for _, cleanup := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s_fixCleanup3_5_0=%t", tc.name, cleanup), func(t *testing.T) {
+				ids := [][32]byte{
+					amendment.FeatureLendingProtocol,
+					amendment.FeatureSingleAssetVault,
+					amendment.FeatureMPTokensV1,
+					amendment.FeatureFixCleanup3_2_0,
+				}
+				if tc.fix313 {
+					ids = append(ids, amendment.FeatureFixCleanup3_1_3)
+				}
+				if cleanup {
+					ids = append(ids, amendment.FeatureFixCleanup3_5_0)
+				}
+				rules := amendment.NewRules(ids)
+				require.Greater(t, tc.units*tc.baseFee, uint64(math.MaxInt64))
+
+				fee, err := tc.pay.CalculateBaseFee(tc.view, tx.EngineConfig{BaseFee: tc.baseFee, Rules: rules})
+				if cleanup {
+					var result *ter.ResultError
+					require.ErrorAs(t, err, &result)
+					require.Equal(t, ter.TefEXCEPTION, result.Code)
+					require.Zero(t, fee)
+				} else {
+					// Known difference: rippled's int64 fee goes negative here,
+					// while Go reads the same wrapped bits as an unsigned fee.
+					require.NoError(t, err)
+					require.Equal(t, tc.units*tc.baseFee, fee)
+				}
+			})
+		}
 	}
 
 	for _, v11 := range []bool{false, true} {

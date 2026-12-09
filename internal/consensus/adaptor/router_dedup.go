@@ -306,9 +306,12 @@ func (s *transactionSuppression) removeOldestLocked() {
 }
 
 type suppressionEntry struct {
-	seenAt time.Time
-	peers  map[uint64]struct{}
-	order  *list.Element
+	seenAt    time.Time
+	peers     map[uint64]struct{}
+	order     *list.Element
+	bad       bool
+	hasSigner bool
+	signer    [33]byte
 }
 
 func newMessageSuppression(ttl time.Duration, maxSize int) *messageSuppression {
@@ -338,6 +341,70 @@ func (s *messageSuppression) observe(hash [32]byte) (firstSeen bool, lastSeenAt 
 
 	_, firstSeen, lastSeenAt = s.touchLocked(hash, s.now())
 	return firstSeen, lastSeenAt
+}
+
+// observeValidation records a validation hash before the payload is parsed.
+// A BAD verdict is retained with the bounded entry so later copies can be
+// rejected as invalid data without parsing the same malformed payload again.
+// The signer is cached separately after a successful parse and is returned for
+// duplicate relay-slot accounting.
+func (s *messageSuppression) observeValidation(hash [32]byte) (
+	firstSeen, bad bool,
+	signer [33]byte,
+	hasSigner bool,
+) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, firstSeen, _ := s.touchLocked(hash, s.now())
+	if entry.bad {
+		bad = true
+	}
+	if entry.hasSigner {
+		signer = entry.signer
+		hasSigner = true
+	}
+	return firstSeen, bad, signer, hasSigner
+}
+
+// recordValidationSigner caches the wire signing key extracted by the normal
+// STValidation parser. This avoids a second structural decode on duplicates.
+func (s *messageSuppression) recordValidationSigner(hash [32]byte, signer []byte) {
+	if len(signer) != 33 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.entries[hash]
+	if !ok {
+		return
+	}
+	if now := s.now(); s.expired(entry, now) {
+		s.removeLocked(hash)
+		return
+	}
+	copy(entry.signer[:], signer)
+	entry.hasSigner = true
+}
+
+// markValidationBad records a confirmed malformed or cryptographically
+// invalid validation. It deliberately does not create an entry if admission
+// has already evicted or released the hash.
+func (s *messageSuppression) markValidationBad(hash [32]byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.entries[hash]
+	if !ok {
+		return
+	}
+	now := s.now()
+	if s.expired(entry, now) {
+		s.removeLocked(hash)
+		return
+	}
+	entry.bad = true
+	entry.seenAt = now
+	s.order.MoveToBack(entry.order)
 }
 
 func (s *messageSuppression) allowRetry(hash [32]byte) {

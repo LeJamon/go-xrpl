@@ -407,7 +407,7 @@ func newAcquisitionThroughputFixture(t *testing.T, budget *shamap.AcquisitionBud
 	}))
 	require.NoError(t, base.StoreBatch(t.Context(), stored))
 
-	h := header.LedgerHeader{LedgerIndex: 2043, AccountHash: root}
+	h := header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 2043, AccountHash: root}
 	headerData := header.AddRaw(h, false)
 	ledgerHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 	fixture.budget = budget

@@ -17,13 +17,14 @@ import (
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/peertls"
+	"github.com/LeJamon/go-xrpl/internal/testutil/rippled"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 var (
-	rippledInteropVersion = cmp.Or(os.Getenv("PEERTLS_RIPPLED_VERSION"), "3.3.0")
-	rippledInteropImage   = cmp.Or(os.Getenv("PEERTLS_RIPPLED_IMAGE"), "xrpllabsofficial/xrpld:"+rippledInteropVersion)
+	rippledInteropVersion = cmp.Or(os.Getenv("PEERTLS_RIPPLED_VERSION"), rippled.Pin.Tag)
+	rippledInteropImage   = cmp.Or(os.Getenv("PEERTLS_RIPPLED_IMAGE"), rippled.Pin.Image)
 )
 
 const rippledInteropConfig = `[server]

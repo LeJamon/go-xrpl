@@ -584,8 +584,9 @@ func TestHandleTransactionsBatchMessage_OverflowShedsToTxCounter(t *testing.T) {
 
 // TestHandleGetObjectsMessage_DropsReplyWithoutOutstandingRequest pins
 // the rippled reply-branch behavior at PeerImp.cpp:2540-2594: an
-// inbound query=false frame is parsed but go-xrpl has no fetch-pack
-// acquisition state to satisfy, so we drop without charging.
+// inbound query=false frame with no objects is parsed but go-xrpl has no
+// fetch-pack acquisition state to satisfy, so the empty reply is dropped
+// without a resource fee.
 func TestHandleGetObjectsMessage_DropsReplyWithoutOutstandingRequest(t *testing.T) {
 	id, err := NewIdentity()
 	require.NoError(t, err)
@@ -614,7 +615,7 @@ func TestHandleGetObjectsMessage_DropsReplyWithoutOutstandingRequest(t *testing.
 		Payload:     payload,
 	})
 
-	// Reply with no outstanding request: handler drops with no charge.
+	// An empty reply has no unrequested objects or billable bytes.
 	assert.Zero(t, peer.BadDataCount(),
 		"well-formed but unsolicited TMGetObjects reply must not charge")
 }

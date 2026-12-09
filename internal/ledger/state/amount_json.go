@@ -421,7 +421,7 @@ func currencyFromJSONString(code string) ([20]byte, error) {
 	return keylet.CurrencyBytes(code), nil
 }
 
-// DecodeIssuer accepts a classic address, a 160-bit hex account, or the zero literal.
+// DecodeIssuer accepts a classic address, a 160-bit hexadecimal account ID, or "0".
 func DecodeIssuer(issuer string) ([20]byte, error) {
 	if issuer == "0" {
 		return [20]byte{}, nil

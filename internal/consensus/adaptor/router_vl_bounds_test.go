@@ -65,7 +65,21 @@ func TestRouterValidationVariableLengthBounds(t *testing.T) {
 			assert.Empty(t, engine.getValidations())
 			require.Equal(t, []badDataCall{{peerID: 7, reason: "validation-parse"}}, sender.getBadDataCalls())
 			firstSeen, _ := router.messageSeen.observe(hashValidationSuppression(blob))
-			assert.True(t, firstSeen, "rejected bytes must not enter validation suppression")
+			assert.False(t, firstSeen, "rejected bytes must remain in validation suppression")
+			entry := router.messageSeen.entries[hashValidationSuppression(blob)]
+			require.NotNil(t, entry)
+			assert.True(t, entry.bad, "rejected bytes must retain a confirmed-invalid verdict")
+
+			router.handleMessage(&peermanagement.InboundMessage{
+				PeerID:  8,
+				Type:    message.TypeValidation,
+				Payload: encodePayload(t, &message.Validation{Validation: blob}),
+			})
+			assert.Empty(t, engine.getValidations(), "a confirmed-invalid duplicate must not reach the engine")
+			require.Equal(t, []badDataCall{
+				{peerID: 7, reason: "validation-parse"},
+				{peerID: 8, reason: "validation-known-invalid"},
+			}, sender.getBadDataCalls())
 
 			router.handleMessage(&peermanagement.InboundMessage{
 				PeerID:  7,
@@ -73,7 +87,7 @@ func TestRouterValidationVariableLengthBounds(t *testing.T) {
 				Payload: encodePayload(t, &message.Validation{Validation: validBlob}),
 			})
 			assert.Len(t, engine.getValidations(), 1)
-			assert.Len(t, sender.getBadDataCalls(), 1)
+			assert.Len(t, sender.getBadDataCalls(), 2)
 		})
 	}
 }

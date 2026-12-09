@@ -33,19 +33,21 @@ var deletionBlockerFilter = []entry.Type{
 	entry.TypePermissionedDomain,
 	entry.TypeVault,
 	entry.TypeSponsorship,
+	entry.TypeTransactionProposal,
 }
 
 var sponsorshipSupportedObjectTypes = map[string]bool{
-	"Check":           true,
-	"Credential":      true,
-	"Delegate":        true,
-	"DepositPreauth":  true,
-	"Escrow":          true,
-	"MPToken":         true,
-	"MPTokenIssuance": true,
-	"NFTokenPage":     true,
-	"PayChannel":      true,
-	"SignerList":      true,
+	"Check":               true,
+	"Credential":          true,
+	"Delegate":            true,
+	"DepositPreauth":      true,
+	"Escrow":              true,
+	"MPToken":             true,
+	"MPTokenIssuance":     true,
+	"NFTokenPage":         true,
+	"PayChannel":          true,
+	"SignerList":          true,
+	"TransactionProposal": true,
 }
 
 func accountObjectTypeFilter(raw json.RawMessage, blockersOnly bool) ([]entry.Type, *rpcerrors.RpcError) {

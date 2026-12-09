@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
-
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 )
 
@@ -224,6 +224,24 @@ func TestBatch_NonObjectElement(t *testing.T) {
 	}
 	if got := replies[1]["result"].(map[string]any)["status"]; got != "success" {
 		t.Fatalf("element 1 status = %v, want success", got)
+	}
+}
+
+func TestBatchMalformedDropStopsAfterReply(t *testing.T) {
+	srv := newBatchServer(t)
+	srv.resourceManager = resource.NewManager(nil, nil)
+	pushOverDropThreshold(t, srv.resourceManager, "10.0.0.1")
+
+	response := postBatch(t, srv, `{"method":"batch","params":[42,{"method":"ping"}]}`)
+	var replies []map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &replies); err != nil {
+		t.Fatal(err)
+	}
+	if len(replies) != 1 || replies[0]["request"] != float64(42) {
+		t.Fatalf("expected a single reply for the malformed element, got %v", replies)
+	}
+	if code := nestedBatchError(t, replies[0])["code"]; code != float64(rpcMethodNotFoundCode) {
+		t.Fatalf("malformed element code = %v, want %d", code, rpcMethodNotFoundCode)
 	}
 }
 

@@ -58,10 +58,26 @@ func TestVaultWithdrawWithoutSupply(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			withdraw := NewVaultWithdraw(ctx.Account.Account, makeValidVaultID(), tc.amount)
-			_, _, _, _, _, result := withdraw.withdrawalAmounts(ctx, vd, &state.MPTokenIssuanceData{})
+			_, _, _, _, _, result := withdraw.withdrawalAmounts(ctx, vd, &state.MPTokenIssuanceData{}, tx.TransferRateParity)
 			require.Equal(t, tc.want, result)
 		})
 	}
+}
+
+func TestVaultWithdrawTransferFeeOverflowReturnsPathDry(t *testing.T) {
+	account := [20]byte{1}
+	issuer := [20]byte{2}
+	shareID := keylet.MakeMPTID(1, issuer)
+	assetID := keylet.MakeMPTID(2, issuer)
+	ctx := buildArmsCtx(t, newMPTArmsView(), account, rulesWithFix(true))
+	vd := &vaultData{
+		Account: issuer, ShareMPTID: shareID, AssetIsMPT: true, AssetMPTID: assetID,
+		AssetsTotal: "10", AssetsAvailable: "10", WithdrawalPolicy: VaultStrategyFirstComeFirstServe,
+	}
+	amount := state.NewMPTAmountWithIssuanceID(math.MaxInt64, state.EncodeAccountIDSafe(issuer), hex.EncodeToString(assetID[:]))
+	withdraw := NewVaultWithdraw(ctx.Account.Account, makeValidVaultID(), amount)
+	_, _, _, _, _, result := withdraw.withdrawalAmounts(ctx, vd, &state.MPTokenIssuanceData{OutstandingAmount: 10}, 1_500_000_000)
+	require.Equal(t, ter.TecPATH_DRY, result)
 }
 
 func TestVaultWithdrawLegacyMPTConversion(t *testing.T) {

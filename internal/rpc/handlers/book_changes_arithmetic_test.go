@@ -2,11 +2,11 @@ package handlers
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 
-	"github.com/stretchr/testify/require"
-
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	"github.com/stretchr/testify/require"
 )
 
 func TestComputeBookChangesCanonicalArithmeticAndRendering(t *testing.T) {
@@ -33,11 +33,11 @@ func TestComputeBookChangesCanonicalArithmeticAndRendering(t *testing.T) {
 			wantRate:    "1e-20",
 		},
 		{
-			name:        "quotient above int64 is signed",
+			name:        "quotient above int64 drops a digit",
 			gets:        "95000000000000000",
 			pays:        "1",
 			wantVolumeB: "1",
-			wantRate:    "-8946744073709552e1",
+			wantRate:    "95e15",
 		},
 	}
 
@@ -156,6 +156,15 @@ func TestComputeBookChangesSkipsOverflowingRate(t *testing.T) {
 		Metadata:    metadata,
 	}}))
 	require.Equal(t, []map[string]any{{
+		"mpt_issuance_id_a": rpcMPTID,
+		"currency_b":        issuer + "/USD",
+		"volume_a":          "1800000000000000000",
+		"volume_b":          "9",
+		"open":              "2e17",
+		"high":              "2e17",
+		"low":               "2e17",
+		"close":             "2e17",
+	}, {
 		"currency_a": issuer + "/CCC",
 		"currency_b": issuer + "/DDD",
 		"volume_a":   "5",
@@ -260,4 +269,24 @@ func TestComputeBookChangesSkipsOverflowingMPTVolume(t *testing.T) {
 	}})
 	require.NoError(t, err)
 	require.Equal(t, result, stream)
+}
+
+func TestBookChangeRejectsOverflowingMPTVolume(t *testing.T) {
+	const half = 5_000_000_000_000_000_000
+	volume := state.NewMPTAmountWithIssuanceID(half, "", rpcMPTID)
+	change := bookChange{VolumeA: state.NewXRPAmountFromInt(1), VolumeB: volume}
+	require.False(t, change.addVolume(state.NewXRPAmountFromInt(1), volume))
+	require.Equal(t, int64(1), change.VolumeA.Drops())
+	require.Equal(t, volume, change.VolumeB)
+}
+
+func TestBookChangeXRPVolumeAtInt64Limit(t *testing.T) {
+	oneDrop := state.NewXRPAmountFromInt(1)
+	token := state.NewMPTAmountWithIssuanceID(1, "", rpcMPTID)
+	change := bookChange{VolumeA: state.NewXRPAmountFromInt(math.MaxInt64 - 1), VolumeB: token}
+	require.True(t, change.addVolume(oneDrop, token))
+	require.Equal(t, int64(math.MaxInt64), change.VolumeA.Drops())
+	before := change
+	require.False(t, change.addVolume(oneDrop, token))
+	require.Equal(t, before, change)
 }

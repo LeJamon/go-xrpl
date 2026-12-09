@@ -159,7 +159,15 @@ func (e *Engine) applyWithContext(
 	}
 
 	// Step 4: Calculate and apply fee
-	fee := e.calculateFee(tx)
+	fee, err := e.calculateFee(tx)
+	if err != nil {
+		feeResult := feeErrorResult(err)
+		return txcore.ApplyResult{
+			Result:  feeResult,
+			Applied: false,
+			Message: feeResult.Message(),
+		}
+	}
 
 	// Step 5: Apply the transaction
 	metadata := &txcore.Metadata{
@@ -682,10 +690,5 @@ func (e *Engine) commitPreclaimTec(ctx context.Context, tx txcore.Transaction, t
 		return ter.TefEXCEPTION, 0
 	}
 
-	generatedMeta, applyErr := e.applyTable(tecTable, st.chargedFee)
-	if applyErr != nil {
-		return ter.TefINTERNAL, 0
-	}
-	metadata.AffectedNodes = generatedMeta.AffectedNodes
-	return origResult, st.chargedFee
+	return e.finishTable(st, tecTable, origResult), st.chargedFee
 }

@@ -40,18 +40,27 @@ func ParseJSON(data []byte) (Transaction, error) {
 				return nil, fmt.Errorf("failed to validate transaction template: %w", err)
 			}
 		}
+		if values == nil {
+			if err := json.Unmarshal(data, &values); err != nil {
+				return nil, err
+			}
+		}
+		if arrayElementsFailure(values) != "" {
+			data, err = json.Marshal(projectLegacyArrayFields(values))
+			if err != nil {
+				return nil, err
+			}
+		}
 		var baseTx BaseTx
 		if err := json.Unmarshal(data, &baseTx); err != nil {
 			return nil, fmt.Errorf("failed to parse transaction: %w", err)
 		}
 		baseTx.SetPresentFields(presentFields)
 		baseTx.txType = txType
-		if values == nil {
-			if err := json.Unmarshal(data, &values); err != nil {
-				return nil, fmt.Errorf("failed to parse transaction fields: %w", err)
-			}
-		}
 		baseTx.setFallbackFields(values)
+		if err := saveLegacyArrayFields(&baseTx, values); err != nil {
+			return nil, err
+		}
 		return &baseTx, nil
 	}
 	return tx, err
@@ -128,7 +137,7 @@ func ParseFromDecodedFields(fields map[string]any) (Transaction, error) {
 var ErrTransactionLength = ter.Errorf(ter.TemMALFORMED, "transaction length invalid")
 
 func checkTransactionLength(blob []byte) error {
-	if len(blob) < 32 || len(blob) > 1<<20 {
+	if len(blob) < 32 || len(blob) > MaxVLLength {
 		return ErrTransactionLength
 	}
 	return nil
@@ -171,6 +180,7 @@ func ParseFromFields(fields map[string]any) (Transaction, error) {
 	if parsed != nil {
 		jsonFields = binaryTransactionJSONFields(parsed, fields)
 	}
+	jsonFields = projectLegacyArrayFields(jsonFields)
 	jsonFields = sanitizeRawFee(jsonFields)
 	if decoder, ok := parsed.(binaryFieldsUnmarshaler); ok {
 		if err := decoder.UnmarshalBinaryFields(jsonFields); err != nil {
@@ -197,6 +207,9 @@ func ParseFromFields(fields map[string]any) (Transaction, error) {
 		presentFields[name] = true
 	}
 	parsed.GetCommon().SetPresentFields(presentFields)
+	if err := saveLegacyArrayFields(parsed, fields); err != nil {
+		return nil, err
+	}
 	return parsed, nil
 }
 

@@ -254,47 +254,56 @@ func TestOfferMPTIssuerMayPlaceUnfundedOffer(t *testing.T) {
 	require.Equal(t, int64(500), remainingPays.Drops())
 }
 
-func TestOfferCreateMPTZeroRateCannotPlaceRemainder(t *testing.T) {
+func TestOfferCreateMPTRemainderRestsOnlyAtRepresentableRate(t *testing.T) {
 	var issuer [20]byte
 	copy(issuer[:], []byte("issuer12345678901234"))
 	id := keylet.MakeMPTID(1, issuer)
+	smallestUSD := state.NewIssuedAmountFromValue(state.MinMantissa, state.MinExponent, "USD", state.EncodeAccountIDSafe(issuer))
 
-	view := newOfferMPTLedgerView()
-	view.rules = amendment.NewRulesBuilder().FromPreset(amendment.PresetAllSupported).
-		Enable(amendment.FeatureMPTokensV2).Build()
-	putOfferMPTAccount(t, view, issuer)
-	putOfferMPTIssuance(t, view, id, entry.LsfMPTCanTrade|entry.LsfMPTCanTransfer, 0, math.MaxInt64)
+	for _, test := range []struct {
+		name      string
+		takerGets tx.Amount
+		result    ter.Result
+	}{
+		{name: "rate beyond the IOU range", takerGets: smallestUSD, result: ter.TecKILLED},
+		{name: "quotient beyond uint64", takerGets: tx.NewXRPAmount(1), result: ter.TesSUCCESS},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			view := newOfferMPTLedgerView()
+			view.rules = amendment.NewRulesBuilder().FromPreset(amendment.PresetAllSupported).
+				Enable(amendment.FeatureMPTokensV2).Build()
+			putOfferMPTAccount(t, view, issuer)
+			putOfferMPTIssuance(t, view, id, entry.LsfMPTCanTrade|entry.LsfMPTCanTransfer, 0, math.MaxInt64)
 
-	offer := NewOfferCreate(
-		state.EncodeAccountIDSafe(issuer),
-		tx.NewXRPAmount(1),
-		offerMPTAmount(id, math.MaxInt64),
-	)
-	offer.SetSequence(1)
-	require.Zero(t, state.GetRateWithNumberContext(offer.TakerGets, offer.TakerPays, tx.NumberContextForRules(view.rules)))
-	ctx := &tx.ApplyContext{
-		View:      view,
-		Account:   &state.AccountRoot{Account: offer.Account, Balance: 100_000_000, Sequence: 1},
-		AccountID: issuer,
-		Common:    offer.GetCommon(),
-		Config: tx.EngineConfig{
-			ReserveBase:      10_000_000,
-			ReserveIncrement: 2_000_000,
-			LedgerSequence:   2,
-			Rules:            view.rules,
-		},
-		Log: xrpllog.Discard(),
-		Ctx: context.Background(),
+			offer := NewOfferCreate(state.EncodeAccountIDSafe(issuer), test.takerGets, offerMPTAmount(id, math.MaxInt64))
+			offer.SetSequence(1)
+			rate := state.GetRateWithNumberContext(offer.TakerGets, offer.TakerPays, tx.NumberContextForRules(view.rules))
+			require.Equal(t, test.result == ter.TecKILLED, rate == 0)
+			ctx := &tx.ApplyContext{
+				View:      view,
+				Account:   &state.AccountRoot{Account: offer.Account, Balance: 100_000_000, Sequence: 1},
+				AccountID: issuer,
+				Common:    offer.GetCommon(),
+				Config: tx.EngineConfig{
+					ReserveBase:      10_000_000,
+					ReserveIncrement: 2_000_000,
+					LedgerSequence:   2,
+					Rules:            view.rules,
+				},
+				Log: xrpllog.Discard(),
+				Ctx: context.Background(),
+			}
+
+			sb := payment.NewPaymentSandbox(view)
+			sbCancel := payment.NewPaymentSandbox(view)
+			result, applyMain := offer.applyGuts(ctx, sb, sbCancel)
+			require.Equal(t, test.result, result)
+			require.Equal(t, test.result == ter.TesSUCCESS, applyMain)
+			exists, err := sb.Exists(keylet.Offer(issuer, 1))
+			require.NoError(t, err)
+			require.Equal(t, test.result == ter.TesSUCCESS, exists)
+		})
 	}
-
-	sb := payment.NewPaymentSandbox(view)
-	sbCancel := payment.NewPaymentSandbox(view)
-	result, applyMain := offer.applyGuts(ctx, sb, sbCancel)
-	require.Equal(t, ter.TecKILLED, result)
-	require.False(t, applyMain)
-	exists, err := sb.Exists(keylet.Offer(issuer, 1))
-	require.NoError(t, err)
-	require.False(t, exists)
 }
 
 func TestOfferMPTPreclaimPermissionsAndFunding(t *testing.T) {

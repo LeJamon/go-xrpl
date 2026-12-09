@@ -3,6 +3,7 @@ package payment
 import (
 	"testing"
 
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/stretchr/testify/require"
 )
 
@@ -46,4 +47,27 @@ func TestQualityCompose_Rounding(t *testing.T) {
 			require.Equal(t, want, rhs.Compose(lhs))
 		})
 	}
+}
+
+func TestQualityCompose_BoundedAmountEdges(t *testing.T) {
+	minimum := Quality{Value: (uint64(state.MinExponent+100) << 56) | uint64(state.MinMantissa)}
+	underflow := minimum.Compose(minimum)
+	require.Equal(t, minimum, underflow)
+
+	maximum := Quality{Value: (uint64(state.MaxExponent+100) << 56) | uint64(state.MaxMantissa)}
+	require.PanicsWithValue(t, "IOUAmount overflow", func() {
+		maximum.Compose(maximum)
+	})
+}
+
+// A composed quality whose amount lands just above the IOU range overflows,
+// in either order, while the neighbouring results that fit do not.
+// Reference: rippled Quality.cpp composedQuality (mulRound throws on overflow).
+func TestQualityComposeOverflowsAboveIOURange(t *testing.T) {
+	fee := QualityFromMantissaExp(1250000000000000, -15)
+	limit := QualityFromMantissaExp(9999999999999999, 80)
+	require.PanicsWithValue(t, "IOUAmount overflow", func() { fee.Compose(limit) })
+	require.PanicsWithValue(t, "IOUAmount overflow", func() { limit.Compose(fee) })
+	require.Equal(t, QualityFromMantissaExp(9999999999999999, 80), QualityFromMantissaExp(1000000000000000, -15).Compose(limit))
+	require.Equal(t, QualityFromMantissaExp(1250000000000000, 80), fee.Compose(QualityFromMantissaExp(1000000000000000, 80)))
 }

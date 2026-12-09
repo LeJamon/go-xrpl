@@ -269,6 +269,9 @@ func (v *VaultWithdraw) canWithdrawShares(
 	if result != ter.TesSUCCESS {
 		return result
 	}
+	if rate := withdrawalTransferRate(view, rules, accountID, dstID, vaultAssetOf(vd)); rate != tx.TransferRateParity {
+		assets = assets.MulRatioWithNumberContext(tx.TransferRateParity, rate, false, config.NumberContext())
+	}
 	return canWithdraw(view, accountID, dstID, assets, v.DestinationTag != nil, v.CredentialIDs, config.NumberContext())
 }
 
@@ -283,6 +286,9 @@ func (v *VaultWithdraw) sharesToAssetAmount(
 ) (tx.Amount, ter.Result) {
 	sharesN := tx.NumberContextForRules(rules).FromAmount(v.Amount, state.RoundToNearest)
 	assetsTotalN, _ := vaultNumberForRules(vd.AssetsTotal, rules)
+	if vd.LEVersion == VaultVersionFixedPrecision {
+		assetsTotalN = fixedTotal(mustVaultNumber(vd.AssetsAvailable, rules), mustVaultNumber(vd.AssetsDeployed, rules))
+	}
 	lossN, _ := vaultNumberForRules(vd.LossUnrealized, rules)
 	scale := vaultNumberScale(rules)
 	if waiveLoss {
@@ -344,6 +350,7 @@ func (v *VaultWithdraw) withdrawalAmounts(
 	ctx *tx.ApplyContext,
 	vd *vaultData,
 	issuance *state.MPTokenIssuanceData,
+	rate uint32,
 ) (
 	assetsTotalN, availN, assetsWithdrawnN state.XRPLNumber,
 	shares uint64,
@@ -356,6 +363,9 @@ func (v *VaultWithdraw) withdrawalAmounts(
 	numberScale := vaultNumberScale(rules)
 	assetsTotalN, _ = vaultNumberForRules(vd.AssetsTotal, rules)
 	availN, _ = vaultNumberForRules(vd.AssetsAvailable, rules)
+	if vd.LEVersion == VaultVersionFixedPrecision {
+		assetsTotalN = fixedTotal(availN, mustVaultNumber(vd.AssetsDeployed, rules))
+	}
 	lossN, _ := vaultNumberForRules(vd.LossUnrealized, rules)
 	shareTotalN := state.NewXRPLNumberScaled(
 		int64(issuance.OutstandingAmount),
@@ -388,7 +398,8 @@ func (v *VaultWithdraw) withdrawalAmounts(
 			integral,
 		)
 	} else {
-		shares, assetsWithdrawnN, result = assetWithdrawalAmounts(assetsTotalN, lossN, shareTotalN, amountN, integral, rules.FixCleanup3_4_0Enabled())
+		assetsN := addTransferFee(amountN, integral, rate, ctx.NumberContext())
+		shares, assetsWithdrawnN, result = assetWithdrawalAmounts(assetsTotalN, lossN, shareTotalN, assetsN, integral, rules.FixCleanup3_4_0Enabled())
 		if result != ter.TesSUCCESS {
 			return assetsTotalN, availN, assetsWithdrawnN, 0, fix320, result
 		}
@@ -406,7 +417,11 @@ func (v *VaultWithdraw) withdrawalAmounts(
 		if v.amountIsShares(vd) && assetsWithdrawnN.IsZero() && !assetsTotalN.Sub(lossN).IsZero() {
 			return assetsTotalN, availN, assetsWithdrawnN, shares, fix320, ter.TecPRECISION_LOSS
 		}
-		if debitIsNonZeroDust(assetsTotalN, assetsWithdrawnN, asset) {
+		dustBase := assetsTotalN
+		if vd.LEVersion == VaultVersionFixedPrecision {
+			dustBase = availN
+		}
+		if debitIsNonZeroDust(dustBase, assetsWithdrawnN, asset) {
 			return assetsTotalN, availN, assetsWithdrawnN, shares, fix320, ter.TecPRECISION_LOSS
 		}
 	}
@@ -451,13 +466,21 @@ func (v *VaultWithdraw) Apply(ctx *tx.ApplyContext) ter.Result {
 
 	rules := ctx.Rules()
 	asset := vaultAssetOf(vd)
-	assetsTotalN, availN, assetsWithdrawnN, shares, fix320, result := v.withdrawalAmounts(ctx, vd, issuance)
+	dstID, derr := v.destination(ctx.AccountID)
+	if derr != nil {
+		return ter.TefINTERNAL
+	}
+	rate := withdrawalTransferRate(ctx.View, rules, ctx.AccountID, dstID, asset)
+	assetsTotalN, availN, assetsWithdrawnN, shares, fix320, result := v.withdrawalAmounts(ctx, vd, issuance, rate)
 	if result != ter.TesSUCCESS {
 		return result
 	}
 	fix340 := rules.FixCleanup3_4_0Enabled()
 	integral := asset.IsNative() || asset.IsMPT()
 	isFinal := shares == issuance.OutstandingAmount
+	if vd.LEVersion == VaultVersionFixedPrecision && isFinal && !mustVaultNumber(vd.AssetsDeployed, rules).IsZero() {
+		return ter.TecHAS_OBLIGATIONS
+	}
 	// The caller must hold enough shares.
 	token, terr := readMPToken(ctx.View, keylet.MPTokenByID(vd.ShareMPTID, ctx.AccountID))
 	if terr != nil {
@@ -473,13 +496,26 @@ func (v *VaultWithdraw) Apply(ctx *tx.ApplyContext) ter.Result {
 		if availN.Cmp(assetsWithdrawnN) < 0 {
 			return ter.TecINSUFFICIENT_FUNDS
 		}
-		assetsWithdrawnN, result = clampToAssetsTotalScale(
-			assetsTotalN,
-			assetsWithdrawnN.Negate(),
-			integral,
-		)
-		if result != ter.TesSUCCESS {
-			return result
+		if vd.LEVersion == VaultVersionFixedPrecision {
+			vinfo := &VaultLending{
+				VaultInfo: VaultInfo{Asset: asset}, LEVersion: vd.LEVersion,
+				AssetsTotal: vd.AssetsTotal, AssetsAvailable: vd.AssetsAvailable,
+				AssetsDeployed: vd.AssetsDeployed, YieldUnrealized: vd.YieldUnrealized,
+				Scale: vd.Scale,
+			}
+			assetsWithdrawnN = DebitToPosteriorVaultScale(vinfo, assetsWithdrawnN, rules)
+			if assetsWithdrawnN.IsZero() {
+				return ter.TecPRECISION_LOSS
+			}
+		} else {
+			assetsWithdrawnN, result = clampToAssetsTotalScale(
+				assetsTotalN,
+				assetsWithdrawnN.Negate(),
+				integral,
+			)
+			if result != ter.TesSUCCESS {
+				return result
+			}
 		}
 	}
 
@@ -494,21 +530,33 @@ func (v *VaultWithdraw) Apply(ctx *tx.ApplyContext) ter.Result {
 		// unrealized loss is impossible — the available-assets guard above rejects
 		// it, since a waived loss makes assetsWithdrawn exceed the available total.
 		assetsWithdrawnN = availN
-		vd.AssetsTotal = ""
-		vd.AssetsAvailable = ""
-	} else {
+		if vd.LEVersion != VaultVersionFixedPrecision {
+			vd.AssetsTotal = ""
+			vd.AssetsAvailable = ""
+		}
+	} else if vd.LEVersion != VaultVersionFixedPrecision {
 		vd.AssetsTotal = numberToString(assetsTotalN.Sub(assetsWithdrawnN))
 		vd.AssetsAvailable = numberToString(availN.Sub(assetsWithdrawnN))
 	}
-	if err := associateVaultAsset(vd, rules); err != nil {
-		return ter.TefINTERNAL
+	assetsDeliveredN := SubtractTransferFee(assetsWithdrawnN, integral, rate, ctx.NumberContext())
+	if assetsWithdrawnN.Signum() > 0 && assetsDeliveredN.IsZero() {
+		return ter.TecPRECISION_LOSS
 	}
-	newVault, serr := serializeVaultForRules(vd, rules)
-	if serr != nil {
-		return ter.TefINTERNAL
-	}
-	if uerr := ctx.View.Update(vaultKey, newVault); uerr != nil {
-		return ter.TefINTERNAL
+	if vd.LEVersion == VaultVersionFixedPrecision {
+		if result = UpdateVaultFixedBalances(ctx, vaultKey, assetsWithdrawnN.Negate(), zeroNumberForRules(rules), zeroNumberForRules(rules), zeroNumberForRules(rules)); result != ter.TesSUCCESS {
+			return result
+		}
+	} else {
+		if err := associateVaultAsset(vd, rules); err != nil {
+			return ter.TefINTERNAL
+		}
+		newVault, serr := serializeVaultForRules(vd, rules)
+		if serr != nil {
+			return ter.TefINTERNAL
+		}
+		if uerr := ctx.View.Update(vaultKey, newVault); uerr != nil {
+			return ter.TefINTERNAL
+		}
 	}
 
 	// Burn the redeemed shares.
@@ -523,10 +571,6 @@ func (v *VaultWithdraw) Apply(ctx *tx.ApplyContext) ter.Result {
 
 	// Deliver the asset to the destination, creating a holding when withdrawing
 	// to self.
-	dstID, derr := v.destination(ctx.AccountID)
-	if derr != nil {
-		return ter.TefINTERNAL
-	}
 	if dstID == ctx.AccountID {
 		if !rules.Enabled(amendment.FeatureFixCleanup3_4_0) || !assetsWithdrawnN.IsZero() {
 			if res := addWithdrawDestinationHolding(ctx, asset); res != ter.TesSUCCESS {
@@ -546,9 +590,62 @@ func (v *VaultWithdraw) Apply(ctx *tx.ApplyContext) ter.Result {
 	if herr != nil || holding.Cmp(assetsWithdrawnN) < 0 {
 		return ter.TefINTERNAL
 	}
+	if assetsDeliveredN.Cmp(assetsWithdrawnN) != 0 {
+		return sendAssetThroughIssuer(ctx, vd.Account, dstID, asset, assetsWithdrawnN, assetsDeliveredN)
+	}
 	if res := sendAssetFromVault(ctx, vd.Account, dstID, asset, assetsWithdrawnN); res != ter.TesSUCCESS {
 		return res
 	}
 
 	return ter.TesSUCCESS
+}
+
+// withdrawalTransferRate returns the transfer rate a withdrawal pays. Under
+// fixCleanup3_5_0 a holder other than the issuer withdrawing to another such
+// holder pays the issuer's fee; every other withdrawal is fee-free.
+func withdrawalTransferRate(view tx.ReadOnlyLedgerView, rules *amendment.Rules, account, destination [20]byte, asset tx.Asset) uint32 {
+	if !rules.Enabled(amendment.FeatureFixCleanup3_5_0) || asset.IsNative() || destination == account {
+		return tx.TransferRateParity
+	}
+	if asset.IsMPT() {
+		id, ok := assetMPTID(asset)
+		if !ok || mptIDIssuer(id) == account || mptIDIssuer(id) == destination {
+			return tx.TransferRateParity
+		}
+		return mptutil.TransferRate(view, id)
+	}
+	issuer, err := state.DecodeAccountID(asset.Issuer)
+	if err != nil || issuer == account || issuer == destination {
+		return tx.TransferRateParity
+	}
+	return tx.GetTransferRateByID(view, issuer)
+}
+
+// addTransferFee returns what must leave the sender for n to reach the
+// receiver once the issuer keeps its fee at rate, rounded up.
+func addTransferFee(n state.XRPLNumber, integral bool, rate uint32, numberContext state.NumberContext) state.XRPLNumber {
+	if rate == tx.TransferRateParity {
+		return n
+	}
+	return mulAssetRatio(n, integral, rate, tx.TransferRateParity, true, numberContext)
+}
+
+// SubtractTransferFee returns what reaches the receiver when n leaves the
+// sender and the issuer keeps its fee at rate, rounded down.
+func SubtractTransferFee(n state.XRPLNumber, integral bool, rate uint32, numberContext state.NumberContext) state.XRPLNumber {
+	if rate == tx.TransferRateParity {
+		return n
+	}
+	return mulAssetRatio(n, integral, tx.TransferRateParity, rate, false, numberContext)
+}
+
+// mulAssetRatio returns n * num / den at the asset's precision: exact for an
+// integral asset, rounded to the 16-digit IOU mantissa otherwise.
+func mulAssetRatio(n state.XRPLNumber, integral bool, num, den uint32, roundUp bool, numberContext state.NumberContext) state.XRPLNumber {
+	prototype := state.NewIssuedAmountFromValue(0, 0, "", "")
+	if integral {
+		prototype = state.NewMPTAmountDirect(0, "", "")
+	}
+	amount := numberContext.ToAmount(n, prototype, state.RoundToNearest)
+	return numberContext.FromAmount(amount.MulRatioWithNumberContext(num, den, roundUp, numberContext), state.RoundToNearest)
 }

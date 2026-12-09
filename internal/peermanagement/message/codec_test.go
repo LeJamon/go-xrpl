@@ -165,10 +165,10 @@ func TestHeaderClaimBoundariesAreSymmetric(t *testing.T) {
 		{"ping over", maxPingSize - HeaderSizeUncompressed + 1, TypePing, AlgorithmNone, 0, true},
 		{"ping compressed exact", 100, TypePing, AlgorithmLZ4, maxPingSize - HeaderSizeCompressed, false},
 		{"ping compressed claim over", 100, TypePing, AlgorithmLZ4, maxPingSize - HeaderSizeCompressed + 1, true},
-		{"ping compressed wire above limit", maxPingSize + 1, TypePing, AlgorithmLZ4, 1, false},
-		{"proof universal exact", 100, TypeProofPathResponse, AlgorithmLZ4, MaxMessageSize, false},
+		{"ping compressed wire above limit", maxPingSize + 1, TypePing, AlgorithmLZ4, 1, true},
+		{"proof type limit", 1 << 16, TypeProofPathResponse, AlgorithmLZ4, 4 << 20, false},
 		{"proof universal over", 100, TypeProofPathResponse, AlgorithmLZ4, MaxMessageSize + 1, true},
-		{"replay universal exact", 100, TypeReplayDeltaResponse, AlgorithmLZ4, MaxMessageSize, false},
+		{"replay universal exact", 1 << 20, TypeReplayDeltaResponse, AlgorithmLZ4, MaxMessageSize, false},
 		{"replay universal over", 100, TypeReplayDeltaResponse, AlgorithmLZ4, MaxMessageSize + 1, true},
 		{"wire representable exact", MaxPayloadSize, TypeReplayDeltaResponse, AlgorithmLZ4, MaxMessageSize, false},
 		{"wire unrepresentable", MaxPayloadSize + 1, TypeReplayDeltaResponse, AlgorithmLZ4, MaxMessageSize, true},
@@ -231,12 +231,8 @@ func TestReplayAndProofOutboundBoundaries(t *testing.T) {
 	if _, err := ReadHeader(bytes.NewReader(replayFrame)); err != nil {
 		t.Fatalf("ReadHeader replay above former proof limit: %v", err)
 	}
-	proofFrame, err := BuildWireMessage(TypeProofPathResponse, payload)
-	if err != nil {
-		t.Fatalf("BuildWireMessage proof above former limit: %v", err)
-	}
-	if _, err := ReadHeader(bytes.NewReader(proofFrame)); err != nil {
-		t.Fatalf("ReadHeader proof above former limit: %v", err)
+	if _, err := BuildWireMessage(TypeProofPathResponse, payload); !errors.Is(err, ErrMessageTooLarge) {
+		t.Fatalf("oversized proof frame: %v", err)
 	}
 
 	replayFrame, err = EncodeFrame(&ReplayDeltaResponse{Transactions: [][]byte{payload}})
@@ -251,16 +247,8 @@ func TestReplayAndProofOutboundBoundaries(t *testing.T) {
 		t.Fatalf("replay protobuf payload = %d, want above %d", replayHeader.PayloadSize, formerProofLimit)
 	}
 
-	proofFrame, err = EncodeFrame(&ProofPathResponse{MapType: LedgerMapTransaction, Path: [][]byte{payload}})
-	if err != nil {
-		t.Fatalf("EncodeFrame proof above former limit: %v", err)
-	}
-	proofHeader, err := ReadHeader(bytes.NewReader(proofFrame))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if proofHeader.PayloadSize <= formerProofLimit {
-		t.Fatalf("proof protobuf payload = %d, want above %d", proofHeader.PayloadSize, formerProofLimit)
+	if _, err := EncodeFrame(&ProofPathResponse{MapType: LedgerMapTransaction, Path: [][]byte{payload}}); !errors.Is(err, ErrMessageTooLarge) {
+		t.Fatalf("oversized proof response: %v", err)
 	}
 }
 
@@ -458,7 +446,7 @@ func compressedFrame(t *testing.T, msgType MessageType, wirePayload []byte, unco
 // ceiling.
 func TestReadFrameCaps(t *testing.T) {
 	const mib = 1024 * 1024
-	wire := []byte{0x01, 0x02, 0x03}
+	wire := make([]byte, 300<<10)
 
 	tests := []struct {
 		name       string
@@ -473,8 +461,8 @@ func TestReadFrameCaps(t *testing.T) {
 		{"getobjects_20mib_ok", TypeGetObjects, 20 * mib, false},
 		{"transactions_20mib_ok", TypeTransactions, 20 * mib, false},
 		{"vlcollection_20mib_ok", TypeValidatorListCollection, 20 * mib, false},
-		{"manifests_20mib_ok", TypeManifests, 20 * mib, false},
-		{"proofpath_20mib_ok", TypeProofPathResponse, 20 * mib, false},
+		{"manifests_20mib_rejected", TypeManifests, 20 * mib, true},
+		{"proofpath_20mib_rejected", TypeProofPathResponse, 20 * mib, true},
 		{"unknown_20mib_ok", MessageType(9999), 20 * mib, false},
 		// Request-shaped types keep their stricter hardening caps.
 		{"ping_20mib_claim_rejected", TypePing, 20 * mib, true},
@@ -534,7 +522,7 @@ func TestReadHeaderDoesNotConsumePayload(t *testing.T) {
 }
 
 func TestReadHeaderAndPayloadRejectClaimsBeforeAllocation(t *testing.T) {
-	headerBytes := rawTestHeader(mediumMsgMax+1, TypePing, AlgorithmNone, 0)
+	headerBytes := rawTestHeader(maxPingSize+1, TypePing, AlgorithmNone, 0)
 	reader := bytes.NewReader(append(headerBytes, 0x7f))
 
 	if _, err := ReadHeader(reader); !errors.Is(err, ErrMessageTooLarge) {
@@ -545,9 +533,9 @@ func TestReadHeaderAndPayloadRejectClaimsBeforeAllocation(t *testing.T) {
 	}
 
 	_, err := ReadPayload(bytes.NewReader(nil), Header{
-		PayloadSize:      mediumMsgMax + 1,
+		PayloadSize:      maxPingSize + 1,
 		MessageType:      TypePing,
-		UncompressedSize: mediumMsgMax + 1,
+		UncompressedSize: maxPingSize + 1,
 	})
 	if !errors.Is(err, ErrMessageTooLarge) {
 		t.Fatalf("ReadPayload err = %v, want ErrMessageTooLarge", err)

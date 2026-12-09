@@ -5,22 +5,31 @@ import (
 
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/sign"
+	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 )
 
-// calculateFee calculates the fee for a transaction
-// For multi-signed transactions, the minimum required fee is baseFee * (1 + numSigners)
-func (e *Engine) calculateFee(tx txcore.Transaction) uint64 {
+// calculateFee returns the fee the transaction declares. Internal and test
+// callers that skip required-wire-field validation may omit it; they are
+// charged the ordinary signer + sponsor-signer fee, and a failure to compute
+// that fee fails the transaction rather than charging nothing.
+func (e *Engine) calculateFee(tx txcore.Transaction) (uint64, error) {
 	common := tx.GetCommon()
 	if common.Fee != "" {
 		fee, err := strconv.ParseUint(common.Fee, 10, 64)
 		if err == nil {
-			return fee
+			return fee, nil
 		}
 	}
-	// This fallback is used only by internal/test callers that have not passed
-	// through required-wire-field validation. Keep it identical to the ordinary
-	// signer + sponsor-signer fee formula.
 	return sign.CalculateDefaultBaseFee(tx, e.config)
+}
+
+// feeErrorResult returns the result a failed fee calculation carries, or
+// tefEXCEPTION when it carries none.
+func feeErrorResult(err error) ter.Result {
+	if resultErr, ok := ter.AsResultError(err); ok {
+		return resultErr.Code
+	}
+	return ter.TefEXCEPTION
 }
 
 // parseTxDeclaredFee extracts the fee declared in the transaction itself.

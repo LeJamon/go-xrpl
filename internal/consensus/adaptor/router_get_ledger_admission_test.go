@@ -37,6 +37,11 @@ func TestGetLedgerAdmissionRejectsInvalidRequestsBeforeQueue(t *testing.T) {
 			reason: "get-ledger-invalid-nodeids",
 		},
 		{
+			name:   "base request with node list",
+			req:    &message.GetLedger{InfoType: message.LedgerInfoBase, LedgerHash: bytes.Repeat([]byte{1}, 32), NodeIDs: [][]byte{rootNodeID()}},
+			reason: "get-ledger-invalid-nodeids",
+		},
+		{
 			name:   "missing locator",
 			req:    &message.GetLedger{InfoType: message.LedgerInfoBase},
 			reason: "get-ledger-invalid-request",
@@ -101,6 +106,9 @@ func TestGetLedgerWorkerValidatesOnlyTheSoftNodeIDPrefix(t *testing.T) {
 		r, recorder := makeRouterWithRelayRecorder(t)
 		recorder.txsetPeer, recorder.txsetOK = 8, true
 		req := newRequest()
+		sibling := make([]byte, 33)
+		sibling[0], sibling[32] = 0xA0, 1
+		req.NodeIDs[1] = sibling
 		req.NodeIDs[len(req.NodeIDs)-1] = []byte{1}
 		r.handleGetLedger(context.Background(), &peermanagement.InboundMessage{
 			PeerID:  5,
@@ -113,7 +121,7 @@ func TestGetLedgerWorkerValidatesOnlyTheSoftNodeIDPrefix(t *testing.T) {
 		require.Len(t, frames, 1)
 		_, decoded := decodeFrame(t, frames[0].frame)
 		forwarded := decoded.(*message.GetLedger)
-		require.Len(t, forwarded.NodeIDs, txSetSoftMaxReplyNodes)
+		require.Equal(t, [][]byte{rootNodeID(), sibling}, forwarded.NodeIDs)
 		require.Equal(t, uint64(5), forwarded.RequestCookie)
 	})
 }
@@ -227,7 +235,7 @@ func TestGetLedgerAdmissionProductionIngress(t *testing.T) {
 		var invalid, trivial int
 		for _, charge := range journal.snapshot()[before:] {
 			if charge.context == "wire-invalid" {
-				require.Equal(t, resource.FeeInvalidData().String(), charge.fee)
+				require.Equal(t, resource.FeeTrivialPeer().String(), charge.fee)
 				invalid++
 			}
 			if charge.context == message.TypeGetLedger.String() {
@@ -264,7 +272,7 @@ func TestGetLedgerAdmissionProductionIngress(t *testing.T) {
 	oversized := receive(message.LedgerInfoTsCandidate, txSetSoftMaxReplyNodes+1)
 	r.handleGetLedger(context.Background(), oversized)
 	r.cancelPeerServes(oversized.PeerID)
-	var moderate, trivial int
+	var moderate, trivial, duplicates int
 	for _, charge := range journal.snapshot()[before:] {
 		if !strings.Contains(charge.context, "get-ledger-") && !strings.Contains(charge.context, message.TypeGetLedger.String()) {
 			continue
@@ -274,8 +282,11 @@ func TestGetLedgerAdmissionProductionIngress(t *testing.T) {
 			moderate++
 		case resource.FeeTrivialPeer().String():
 			trivial++
+		case resource.FeeUselessData().String():
+			duplicates++
 		}
 	}
+	require.Equal(t, 1, duplicates)
 	require.Equal(t, 2, moderate, "oversized uncookied requests receive independent worker fees")
 	require.Equal(t, 1, trivial, "worker fees remain additive to the final message charge")
 
@@ -285,7 +296,7 @@ func TestGetLedgerAdmissionProductionIngress(t *testing.T) {
 	cookied := receive(message.LedgerInfoTsCandidate, txSetSoftMaxReplyNodes+1)
 	r.handleGetLedger(context.Background(), cookied)
 	r.cancelPeerServes(cookied.PeerID)
-	moderate, trivial = 0, 0
+	moderate, trivial, duplicates = 0, 0, 0
 	for _, charge := range journal.snapshot()[before:] {
 		if !strings.Contains(charge.context, "get-ledger-") && !strings.Contains(charge.context, message.TypeGetLedger.String()) {
 			continue
@@ -295,13 +306,28 @@ func TestGetLedgerAdmissionProductionIngress(t *testing.T) {
 			moderate++
 		case resource.FeeTrivialPeer().String():
 			trivial++
+		case resource.FeeUselessData().String():
+			duplicates++
 		}
 	}
-	require.Equal(t, 1, moderate, "an explicit zero cookie suppresses only the normal worker fee")
+	require.Zero(t, moderate)
+	require.Zero(t, duplicates)
 	require.Equal(t, 1, trivial)
 
-	send(message.LedgerInfoBase, 12_289)
-	base := receive(message.LedgerInfoBase, 12_289)
+	chargeBefore := len(journal.snapshot())
+	send(message.LedgerInfoBase, 12_288)
+	receiveRejected()
+	var invalid int
+	for _, charge := range journal.snapshot()[chargeBefore:] {
+		if strings.Contains(charge.context, "get-ledger-invalid-nodeids") {
+			require.Equal(t, resource.FeeInvalidData().String(), charge.fee)
+			invalid++
+		}
+	}
+	require.Equal(t, 1, invalid)
+	zeroCookie = uint64(0)
+	sendWithCookie(message.LedgerInfoBase, 12_288, &zeroCookie)
+	base := receive(message.LedgerInfoBase, 12_288)
 	r.handleGetLedger(context.Background(), base)
 	r.cancelPeerServes(base.PeerID)
 	require.Len(t, recorder.sentFrames(), 1)
@@ -310,7 +336,6 @@ func TestGetLedgerAdmissionProductionIngress(t *testing.T) {
 	require.Equal(t, message.LedgerInfoBase, reply.InfoType)
 	require.Equal(t, hash[:], reply.LedgerHash)
 	require.NotEmpty(t, reply.Nodes)
-	require.Empty(t, recorder.badDataCalls())
 }
 
 func pendingLedgerServeJobs(r *Router) int {

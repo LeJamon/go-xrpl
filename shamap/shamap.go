@@ -16,6 +16,7 @@ var (
 	ErrItemNotFound = errors.New("item not found")
 	errInvalidType  = errors.New("invalid node type")
 	errInvalidState = errors.New("invalid state for operation")
+	errItemTooLarge = errors.New("item data exceeds 16 MiB")
 	errItemTooSmall = errors.New("item data too small (minimum 12 bytes)")
 	errNilFamily    = errors.New("family is required for backed SHAMap")
 )

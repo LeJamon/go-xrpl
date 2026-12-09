@@ -202,7 +202,7 @@ func TestSign_SignatureTarget_DisallowedForTransaction(t *testing.T) {
 	assert.Contains(t, err.Message, "disallowed location")
 }
 
-func TestSignFor_SignatureTargetPartialTransaction(t *testing.T) {
+func TestSignFor_SignatureTarget(t *testing.T) {
 	handler := &handlers.SignForMethod{}
 	ctx := &types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1}
 
@@ -222,17 +222,42 @@ func TestSignFor_SignatureTargetPartialTransaction(t *testing.T) {
 	primaryTx := primary["tx_json"].(map[string]any)
 	primaryPubKey := primaryTx["SigningPubKey"]
 	require.NotEmpty(t, primaryPubKey)
-	delete(primaryTx, "TxnSignature")
 	delete(primaryTx, "hash")
 	delete(primaryTx, "DeliverMax")
 
-	params, err := json.Marshal(map[string]any{
+	request := map[string]any{
 		"account":          "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
 		"tx_json":          primaryTx,
 		"passphrase":       "masterpassphrase",
 		"key_type":         "secp256k1",
 		"signature_target": "CounterpartySignature",
-	})
+	}
+	for _, targetKey := range []any{"", primaryPubKey} {
+		primaryTx["CounterpartySignature"] = map[string]any{"SigningPubKey": targetKey}
+		params, err := json.Marshal(request)
+		require.NoError(t, err)
+		result, rpcErr := handler.Handle(signingEnabledContext(ctx), params)
+		require.Nil(t, rpcErr)
+		response := result.(map[string]any)
+		fields := response["tx_json"].(map[string]any)
+		require.Equal(t, primaryPubKey, fields["SigningPubKey"])
+		target := fields["CounterpartySignature"].(map[string]any)
+		require.NotContains(t, target, "SigningPubKey")
+		require.Len(t, target["Signers"], 1)
+
+		raw, err := hex.DecodeString(response["tx_blob"].(string))
+		require.NoError(t, err)
+		parsed, err := txcore.ParseFromBinary(raw)
+		require.NoError(t, err)
+		counterparty := parsed.GetCommon().CounterpartySignature
+		require.NotNil(t, counterparty)
+		require.False(t, counterparty.HasField("SigningPubKey"))
+		require.Len(t, counterparty.Signers, 1)
+	}
+	delete(primaryTx, "CounterpartySignature")
+	delete(primaryTx, "TxnSignature")
+
+	params, err := json.Marshal(request)
 	require.NoError(t, err)
 	result, rpcErr := handler.Handle(signingEnabledContext(ctx), params)
 	require.Nil(t, result)
@@ -426,7 +451,7 @@ func TestSignForSigningPubKeyConversion(t *testing.T) {
 	}
 }
 
-func TestSignFor_RejectsTopLevelTxnSignature(t *testing.T) {
+func TestSignFor_TargetSignatureChecksOnlyTargetTxnSignature(t *testing.T) {
 	handler := &handlers.SignForMethod{}
 	ctx := &types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1}
 	_, rpcErr := handler.Handle(signingEnabledContext(ctx), json.RawMessage(`{
@@ -446,7 +471,10 @@ func TestSignFor_RejectsTopLevelTxnSignature(t *testing.T) {
 		"signature_target": "CounterpartySignature"
 	}`))
 	require.NotNil(t, rpcErr)
-	assert.Equal(t, rpcerrors.RpcALREADY_SINGLE_SIG, rpcErr.Code)
+	// A top-level signature belongs to the primary signer and does not conflict
+	// with a signature targeted at the counterparty object. The deliberately
+	// malformed value still fails the later transaction-signature validation.
+	assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
 }
 
 func TestSignFor_TxnSignatureDoesNotMaskMissingAccount(t *testing.T) {
@@ -559,7 +587,7 @@ func TestSignFor_TxnSignatureDoesNotMaskNonEmptySigningPubKey(t *testing.T) {
 	assert.Equal(t, "When multi-signing 'tx_json.SigningPubKey' must be empty.", rpcErr.Message)
 }
 
-func TestSignFor_TargetTxnSignaturePrecedesTargetLocationValidation(t *testing.T) {
+func TestSignFor_TopLevelTxnSignatureDoesNotMaskTargetValidation(t *testing.T) {
 	handler := &handlers.SignForMethod{}
 	ctx := &types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1}
 	_, rpcErr := handler.Handle(signingEnabledContext(ctx), json.RawMessage(`{
@@ -579,7 +607,7 @@ func TestSignFor_TargetTxnSignaturePrecedesTargetLocationValidation(t *testing.T
 		"signature_target": "CounterpartySignature"
 	}`))
 	require.NotNil(t, rpcErr)
-	assert.Equal(t, rpcerrors.RpcALREADY_SINGLE_SIG, rpcErr.Code)
+	assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
 }
 
 func TestSignFor_MissingFeePrecedesTxnSignature(t *testing.T) {
@@ -640,7 +668,7 @@ func TestSignFor_PreConflictFieldOrder(t *testing.T) {
 	}
 }
 
-func TestSignFor_TxnSignaturePrecedesFullTransactionParsing(t *testing.T) {
+func TestSignFor_TargetTxnSignatureDoesNotMaskFullTransactionParsing(t *testing.T) {
 	tests := []struct {
 		name   string
 		txJSON map[string]any
@@ -676,7 +704,7 @@ func TestSignFor_TxnSignaturePrecedesFullTransactionParsing(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			rpcErr := callTargetSignFor(t, test.txJSON)
 			require.NotNil(t, rpcErr)
-			assert.Equal(t, rpcerrors.RpcALREADY_SINGLE_SIG, rpcErr.Code)
+			assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
 		})
 	}
 }
@@ -729,7 +757,7 @@ func TestSignFor_PaymentFieldsPrecedeTxnSignature(t *testing.T) {
 	}
 }
 
-func TestSign_SignatureTargetRejectsTopLevelSigners(t *testing.T) {
+func TestSign_SignatureTargetChecksOnlyTargetSigners(t *testing.T) {
 	handler := &handlers.SignMethod{}
 	ctx := &types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1}
 	_, rpcErr := handler.Handle(signingEnabledContext(ctx), json.RawMessage(`{
@@ -748,7 +776,7 @@ func TestSign_SignatureTargetRejectsTopLevelSigners(t *testing.T) {
 		"signature_target": "CounterpartySignature"
 	}`))
 	require.NotNil(t, rpcErr)
-	assert.Equal(t, rpcerrors.RpcALREADY_MULTISIG, rpcErr.Code)
+	assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
 }
 
 func TestSign_SignersDoesNotMaskInvalidAccount(t *testing.T) {
@@ -853,6 +881,27 @@ func TestSignFor_RejectsFeePayerSigner(t *testing.T) {
 	assert.Contains(t, rpcErr.Message, "A Signer may not be the transaction's Account")
 }
 
+func TestSignFor_DuplicateSignerPrecedesSelfSigner(t *testing.T) {
+	const signerAccount = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	txJSON := map[string]any{
+		"TransactionType": "Payment",
+		"Account":         signerAccount,
+		"Destination":     "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
+		"Amount":          "1",
+		"Fee":             "10",
+		"Sequence":        1,
+		"SigningPubKey":   "",
+		"Signers":         []any{testSignerWrapper(signerAccount)},
+	}
+
+	_, rpcErr := callSignFor(t, txJSON, signerAccount)
+	require.NotNil(t, rpcErr)
+	assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+	assert.Equal(t,
+		"Duplicate Signers:Signer:Account entries ("+signerAccount+") are not allowed.",
+		rpcErr.Message)
+}
+
 func callSignFor(t *testing.T, txJSON map[string]any, account string) (map[string]any, *rpcerrors.RpcError) {
 	t.Helper()
 	params, err := json.Marshal(map[string]any{
@@ -919,4 +968,183 @@ func accountWithOppositeStringOrder(t *testing.T, reference string) string {
 	}
 	t.Fatal("failed to find AccountID whose byte and base58 orders differ")
 	return ""
+}
+
+// sign_for with a signature_target rejects a TxnSignature in the target object.
+// Reference: rippled TransactionSign.cpp:587-595 (sigJson is the target).
+func TestSignForRejectsTargetTxnSignature(t *testing.T) {
+	handler := &handlers.SignForMethod{}
+	ctx := &types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1}
+	_, rpcErr := handler.Handle(signingEnabledContext(ctx), json.RawMessage(`{
+		"account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+		"tx_json": {
+			"TransactionType": "LoanSet",
+			"Account": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
+			"LoanBrokerID": "0000000000000000000000000000000000000000000000000000000000000000",
+			"PrincipalRequested": "1",
+			"Fee": "10",
+			"Sequence": 1,
+			"SigningPubKey": "03EE83BB432547885C219634A1BC407A9DB0474145D69737D09CCDC63E1DEE7FE3",
+			"CounterpartySignature": {"TxnSignature": "AA"}
+		},
+		"passphrase": "masterpassphrase",
+		"key_type": "secp256k1",
+		"signature_target": "CounterpartySignature"
+	}`))
+	require.NotNil(t, rpcErr)
+	assert.Equal(t, rpcerrors.RpcALREADY_SINGLE_SIG, rpcErr.Code)
+}
+
+// sign with a signature_target rejects Signers in the target object.
+// Reference: rippled TransactionSign.cpp:587-601 (sigJson is the target).
+func TestSignRejectsTargetSigners(t *testing.T) {
+	handler := &handlers.SignMethod{}
+	ctx := &types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1}
+	_, rpcErr := handler.Handle(signingEnabledContext(ctx), json.RawMessage(`{
+		"tx_json": {
+			"TransactionType": "LoanSet",
+			"Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+			"LoanBrokerID": "0000000000000000000000000000000000000000000000000000000000000000",
+			"PrincipalRequested": "1",
+			"Fee": "10",
+			"Sequence": 1,
+			"CounterpartySignature": {"Signers": []}
+		},
+		"passphrase": "counterparty phrase",
+		"key_type": "secp256k1",
+		"offline": true,
+		"signature_target": "CounterpartySignature"
+	}`))
+	require.NotNil(t, rpcErr)
+	assert.Equal(t, rpcerrors.RpcALREADY_MULTISIG, rpcErr.Code)
+}
+
+func signedLoanSetForTarget(t *testing.T) map[string]any {
+	t.Helper()
+	primary := signOffline(t, json.RawMessage(`{
+		"tx_json": {
+			"TransactionType": "LoanSet",
+			"Account": "rHSXa2gvfegaC7767QZGFZjebqkWKMCkTf",
+			"LoanBrokerID": "0000000000000000000000000000000000000000000000000000000000000000",
+			"PrincipalRequested": "1",
+			"Fee": "10",
+			"Sequence": 1
+		},
+		"passphrase": "primary signer phrase",
+		"key_type": "secp256k1",
+		"offline": true
+	}`))
+	txJSON := primary["tx_json"].(map[string]any)
+	delete(txJSON, "hash")
+	return txJSON
+}
+
+// A single-signed transaction gets a multi-signed counterparty signature from
+// sign_for. The top-level TxnSignature is kept, the target has no
+// SigningPubKey, and the target signature verifies from the blob.
+// Reference: rippled TransactionSign.cpp:587-595 and 678-680.
+func TestSignForTargetIgnoresTopLevelTxnSignature(t *testing.T) {
+	txJSON := signedLoanSetForTarget(t)
+	require.NotEmpty(t, txJSON["TxnSignature"])
+	params, err := json.Marshal(map[string]any{
+		"account":          "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+		"tx_json":          txJSON,
+		"passphrase":       "masterpassphrase",
+		"key_type":         "secp256k1",
+		"signature_target": "CounterpartySignature",
+	})
+	require.NoError(t, err)
+	ctx := &types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1}
+	result, rpcErr := (&handlers.SignForMethod{}).Handle(signingEnabledContext(ctx), params)
+	require.Nil(t, rpcErr)
+	resTx := result.(map[string]any)["tx_json"].(map[string]any)
+	assert.Equal(t, txJSON["TxnSignature"], resTx["TxnSignature"])
+	counterparty, ok := resTx["CounterpartySignature"].(map[string]any)
+	require.True(t, ok)
+	assert.NotContains(t, counterparty, "SigningPubKey")
+	assert.NotContains(t, counterparty, "TxnSignature")
+	signers, ok := counterparty["Signers"].([]map[string]any)
+	require.True(t, ok)
+	require.Len(t, signers, 1)
+
+	blob, err := hex.DecodeString(result.(map[string]any)["tx_blob"].(string))
+	require.NoError(t, err)
+	parsed, err := txcore.ParseFromBinary(blob)
+	require.NoError(t, err)
+	cp := parsed.GetCommon().CounterpartySignature
+	require.NotNil(t, cp)
+	assert.False(t, cp.HasField("SigningPubKey"))
+	require.NoError(t, sign.VerifyCounterpartySignature(parsed, cp, false))
+}
+
+// A multi-signed transaction gets a single-signed counterparty signature from
+// sign. The top-level Signers are kept and the target is signed.
+// Reference: rippled TransactionSign.cpp:587-601.
+func TestSignTargetIgnoresTopLevelSigners(t *testing.T) {
+	ctx := &types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1}
+	unsigned := signedLoanSetForTarget(t)
+	delete(unsigned, "TxnSignature")
+	unsigned["SigningPubKey"] = ""
+	forParams, err := json.Marshal(map[string]any{
+		"account":    "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+		"tx_json":    unsigned,
+		"passphrase": "masterpassphrase",
+		"key_type":   "secp256k1",
+	})
+	require.NoError(t, err)
+	multi, rpcErr := (&handlers.SignForMethod{}).Handle(signingEnabledContext(ctx), forParams)
+	require.Nil(t, rpcErr)
+	txJSON := multi.(map[string]any)["tx_json"].(map[string]any)
+	delete(txJSON, "hash")
+	require.NotEmpty(t, txJSON["Signers"])
+	params, err := json.Marshal(map[string]any{
+		"tx_json":          txJSON,
+		"passphrase":       "counterparty phrase",
+		"key_type":         "secp256k1",
+		"offline":          true,
+		"signature_target": "CounterpartySignature",
+	})
+	require.NoError(t, err)
+	result, rpcErr := (&handlers.SignMethod{}).Handle(signingEnabledContext(ctx), params)
+	require.Nil(t, rpcErr)
+	resTx := result.(map[string]any)["tx_json"].(map[string]any)
+	assert.Equal(t, txJSON["Signers"], resTx["Signers"])
+	counterparty, ok := resTx["CounterpartySignature"].(map[string]any)
+	require.True(t, ok)
+	assert.NotEmpty(t, counterparty["SigningPubKey"])
+	assert.NotEmpty(t, counterparty["TxnSignature"])
+
+	blob, err := hex.DecodeString(result.(map[string]any)["tx_blob"].(string))
+	require.NoError(t, err)
+	parsed, err := txcore.ParseFromBinary(blob)
+	require.NoError(t, err)
+	cp := parsed.GetCommon().CounterpartySignature
+	require.NotNil(t, cp)
+	require.NoError(t, sign.VerifyCounterpartySignature(parsed, cp, false))
+}
+
+// sign_for with a signature_target always removes the target's SigningPubKey,
+// even when the caller supplied an empty one.
+// Reference: rippled TransactionSign.cpp:678-680 (makeFieldAbsent).
+func TestSignForTargetDropsCallerEmptySigningPubKey(t *testing.T) {
+	txJSON := signedLoanSetForTarget(t)
+	txJSON["CounterpartySignature"] = map[string]any{"SigningPubKey": ""}
+	params, err := json.Marshal(map[string]any{
+		"account":          "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+		"tx_json":          txJSON,
+		"passphrase":       "masterpassphrase",
+		"key_type":         "secp256k1",
+		"signature_target": "CounterpartySignature",
+	})
+	require.NoError(t, err)
+	ctx := &types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1}
+	result, rpcErr := (&handlers.SignForMethod{}).Handle(signingEnabledContext(ctx), params)
+	require.Nil(t, rpcErr)
+	counterparty := result.(map[string]any)["tx_json"].(map[string]any)["CounterpartySignature"].(map[string]any)
+	assert.NotContains(t, counterparty, "SigningPubKey")
+	blob, err := hex.DecodeString(result.(map[string]any)["tx_blob"].(string))
+	require.NoError(t, err)
+	parsed, err := txcore.ParseFromBinary(blob)
+	require.NoError(t, err)
+	assert.False(t, parsed.GetCommon().CounterpartySignature.HasField("SigningPubKey"))
 }

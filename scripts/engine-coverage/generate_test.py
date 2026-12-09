@@ -3,9 +3,12 @@ import importlib.util
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
+from unittest.mock import patch
 
 
 spec = importlib.util.spec_from_file_location("engine_coverage", Path(__file__).with_name("generate.py"))
@@ -25,6 +28,40 @@ class CoverageProvenanceTest(unittest.TestCase):
         self.assertEqual(inventory["engine"], engine)
         self.assertEqual(inventory["common_fields"]["stage_mapping"], coverage.common_field_stage_mapping())
         self.assertEqual(inventory["evidence"]["checked_in_v4_corpus"], coverage.parse_v4_corpus(repo))
+
+    def test_coverage_doc_count_table_matches_inventory(self):
+        repo = Path(__file__).resolve().parents[2]
+        counts = json.loads((repo / "scripts/engine-coverage/inventory.json").read_text())["counts"]
+        doc = (repo / coverage.COVERAGE_DOC).read_text()
+        self.assertEqual(coverage.with_count_table(doc, counts), doc, "run scripts/engine-coverage/generate.py")
+        stale = dict(counts, oracle_transactions=counts["oracle_transactions"] + 1)
+        self.assertNotEqual(coverage.with_count_table(doc, stale), doc)
+        with self.assertRaisesRegex(ValueError, "do not match"):
+            coverage.with_count_table(doc, dict(counts, new_count=1))
+
+    def test_custom_output_does_not_read_or_write_coverage_doc(self):
+        inventory = {
+            "counts": {"oracle_transactions": 1},
+            "transactions": [{"name": "Fixture"}],
+            "amendments": [],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            oracle = root / "oracle"
+            oracle.mkdir()
+            output = root / "custom.json"
+            missing_doc = root / "missing.md"
+            args = ["generate.py", "--oracle", str(oracle), "--output", str(output)]
+            with ExitStack() as patches:
+                patches.enter_context(patch.object(coverage, "build_inventory", return_value=inventory))
+                patches.enter_context(patch.object(coverage, "oracle_head", return_value=coverage.ORACLE_COMMIT))
+                patches.enter_context(patch.object(coverage, "COVERAGE_DOC", str(missing_doc)))
+                patches.enter_context(patch.object(sys, "argv", args))
+                self.assertEqual(coverage.main(), 0)
+                self.assertEqual(json.loads(output.read_text()), inventory)
+                args.append("--check")
+                self.assertEqual(coverage.main(), 0)
+            self.assertFalse(missing_doc.exists())
 
     def test_fixture_bytes_must_match_manifest(self):
         repo = Path(__file__).resolve().parents[2]

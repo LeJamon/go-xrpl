@@ -2,12 +2,17 @@
 package escrow
 
 import (
+	"encoding/hex"
+
 	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
+	"github.com/LeJamon/go-xrpl/internal/tx/sign"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // EscrowCreate creates an escrow that holds XRP until certain conditions are met.
@@ -32,6 +37,10 @@ type EscrowCreate struct {
 	// Condition is the crypto-condition that must be fulfilled (optional).
 	// Pointer to distinguish "not set" (nil) from "set to empty" (ptr to "").
 	Condition *string `json:"Condition,omitempty" xrpl:"Condition,omitempty"`
+
+	// Data is the initial state for the escrow bytecode.
+	Bytecode *string `json:"Bytecode,omitempty" xrpl:"Bytecode,omitempty"`
+	Data     *string `json:"Data,omitempty" xrpl:"Data,omitempty"`
 }
 
 func NewEscrowCreate(account, destination string, amount tx.Amount) *EscrowCreate {
@@ -90,6 +99,9 @@ func (e *EscrowCreate) CheckExtraFeatures(rules *amendment.Rules) error {
 	if rules.FixCleanup3_2_0Enabled() && e.Amount.IsMPT() && !rules.Enabled(amendment.FeatureMPTokensV1) {
 		return ter.Errorf(ter.TemDISABLED, "MPT escrow requires MPTokensV1")
 	}
+	if (e.Bytecode != nil || e.Data != nil) && !rules.Enabled(amendment.FeatureSmartEscrow) {
+		return ter.Errorf(ter.TemDISABLED, "Bytecode and Data require SmartEscrow")
+	}
 	return nil
 }
 
@@ -127,7 +139,10 @@ func (e *EscrowCreate) PreflightRules(rules *amendment.Rules) error {
 
 	// An escrow must specify a FinishAfter or a Condition, otherwise it could be
 	// finished immediately.
-	if e.FinishAfter == nil && (e.Condition == nil || *e.Condition == "") {
+	if e.Bytecode != nil && e.CancelAfter == nil {
+		return ter.Errorf(ter.TemBAD_EXPIRATION, "Bytecode requires CancelAfter")
+	}
+	if e.FinishAfter == nil && e.Condition == nil && e.Bytecode == nil {
 		return ter.Errorf(ter.TemMALFORMED, "escrow must specify FinishAfter or Condition")
 	}
 
@@ -141,7 +156,39 @@ func (e *EscrowCreate) PreflightRules(rules *amendment.Rules) error {
 		}
 	}
 
+	if e.Data != nil {
+		if e.Bytecode == nil || len(*e.Data) > 2*1024 {
+			return ter.Errorf(ter.TemMALFORMED, "invalid escrow Data")
+		}
+		if _, err := hex.DecodeString(*e.Data); err != nil {
+			return ter.Errorf(ter.TemMALFORMED, "invalid escrow Data encoding")
+		}
+	}
+	if e.Bytecode != nil {
+		if len(*e.Bytecode) == 0 || len(*e.Bytecode) > 2*drops.MaxBytecodeSizeLimit {
+			return ter.Errorf(ter.TemMALFORMED, "invalid Bytecode size")
+		}
+		if _, err := hex.DecodeString(*e.Bytecode); err != nil {
+			return ter.Errorf(ter.TemMALFORMED, "invalid Bytecode encoding")
+		}
+	}
 	return nil
+}
+
+func (e *EscrowCreate) CalculateBaseFee(_ tx.ReadOnlyLedgerView, config tx.EngineConfig) (uint64, error) {
+	fee, err := sign.CalculateMultiSigFee(config.BaseFee, len(e.GetCommon().Signers)+sign.SponsorSignerCount(e), config.Rules)
+	if err != nil || e.Bytecode == nil {
+		return fee, err
+	}
+	extra, err := sign.MulFeeDrops(config.BaseFee, 9, config.Rules)
+	if err != nil {
+		return 0, err
+	}
+	fee, err = sign.AddFeeDrops(fee, extra, config.Rules)
+	if err != nil {
+		return 0, err
+	}
+	return sign.AddFeeDrops(fee, 5*uint64(len(*e.Bytecode)/2), config.Rules)
 }
 
 // Preclaim performs stateful validation for EscrowCreate before doApply.
@@ -206,6 +253,15 @@ func (e *EscrowCreate) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConf
 		}
 	}
 
+	if e.Bytecode != nil {
+		fees := config.Fees().EffectiveSmartEscrowFees()
+		if fees.GasLimit == 0 || fees.BytecodeSizeLimit == 0 {
+			return ter.TefTEMP_DISABLED
+		}
+		if uint32(len(*e.Bytecode)/2) > fees.BytecodeSizeLimit {
+			return ter.TefEXCEEDS_LIMIT
+		}
+	}
 	// Time validation against parent close time. after() means strictly greater
 	// than.
 	// Reference: rippled EscrowCreate.cpp doApply().
@@ -254,6 +310,9 @@ func escrowCreateNonXRPPreflight(rules *amendment.Rules, amount tx.Amount) error
 		if amount.IsZero() || amount.IsNegative() {
 			return ter.Errorf(ter.TemBAD_AMOUNT, "Amount must be positive")
 		}
+		if raw, ok := amount.RawMPTValue(); ok && raw.Magnitude > protocol.MaxMPTokenAmount {
+			return ter.Errorf(ter.TemBAD_AMOUNT, "MPT amount exceeds maximum")
+		}
 		return nil
 	}
 
@@ -288,7 +347,8 @@ func (e *EscrowCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 	// Reserve and funding checks run before the destination checks, matching
 	// rippled's doApply order (reserve/unfunded then the destination block).
 	// Reference: rippled Escrow.cpp:496-509
-	if result := ctx.CheckReserveFor(ctx.AccountID, ctx.Account, ctx.Account.Balance, 1, 0, ter.TecINSUFFICIENT_RESERVE); result != ter.TesSUCCESS {
+	units := tx.EscrowOwnerCount(e.Bytecode)
+	if result := ctx.CheckReserveFor(ctx.AccountID, ctx.Account, ctx.Account.Balance, int(units), 0, ter.TecINSUFFICIENT_RESERVE); result != ter.TesSUCCESS {
 		ctx.Log.Warn("escrow create: insufficient reserve",
 			"balance", ctx.Account.Balance,
 		)
@@ -308,7 +368,7 @@ func (e *EscrowCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 		if result != ter.TesSUCCESS {
 			return result
 		}
-		ownerDelta := 1
+		ownerDelta := int(units)
 		if usesSponsor {
 			ownerDelta = 0
 		}
@@ -466,7 +526,7 @@ func (e *EscrowCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 	escrowData, err := state.SerializeEscrow(accountID, destID, e.Amount, capturedTransferRate,
 		ownerNode, destNode, hasDestNode, issuerNode, hasIssuerNode,
 		e.FinishAfter, e.CancelAfter, condition,
-		e.GetCommon().SourceTag, e.DestinationTag, seqPtr)
+		e.GetCommon().SourceTag, e.DestinationTag, seqPtr, e.Bytecode, e.Data)
 	if err != nil {
 		return ctx.Internal("SerializeEscrow", err)
 	}
@@ -501,7 +561,7 @@ func (e *EscrowCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 		}
 	}
 
-	sponsorAddress, result := tx.IncreaseOwnerCount(ctx, accountID, ctx.Account, 1)
+	sponsorAddress, result := tx.IncreaseOwnerCount(ctx, accountID, ctx.Account, units)
 	if result != ter.TesSUCCESS {
 		return result
 	}

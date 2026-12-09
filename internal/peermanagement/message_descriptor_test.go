@@ -60,7 +60,7 @@ type messageClassification struct {
 var wantMessageClassification = map[message.MessageType]messageClassification{
 	message.TypeManifests:               {"manifests", OutboundClassOrdinary, CategoryManifests},
 	message.TypePing:                    {"general", OutboundClassControl, CategoryBase},
-	message.TypeCluster:                 {"general", OutboundClassOrdinary, CategoryUnknown},
+	message.TypeCluster:                 {"general", OutboundClassOrdinary, CategoryCluster},
 	message.TypeEndpoints:               {"general", OutboundClassOrdinary, CategoryOverlay},
 	message.TypeTransaction:             {"general", OutboundClassOrdinary, CategoryTransaction},
 	message.TypeGetLedger:               {"general", OutboundClassOrdinary, CategoryUnknown},

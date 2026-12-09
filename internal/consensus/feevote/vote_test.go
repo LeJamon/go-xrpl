@@ -365,3 +365,23 @@ func asUint(v any) uint64 {
 	}
 	return 0
 }
+
+func TestSmartEscrowFeeVote(t *testing.T) {
+	active := drops.DefaultSmartEscrowFees()
+	desired := active
+	desired.GasLimit, desired.GasPrice = 0, 3
+	current, target := Stance{SmartEscrow: &active}, Stance{SmartEscrow: &desired}
+	zero := uint32(0)
+	// The invalid price counts toward the current price independently of the gas limit.
+	votes := []Vote{{SmartEscrow: drops.SmartEscrowVotes{GasLimit: &zero, GasPrice: &zero}}, {SmartEscrow: drops.SmartEscrowVotes{GasLimit: &zero}}}
+	blob, err := DoVoting(257, current, target, votes, true)
+	require.NoError(t, err)
+	fields := decodeTx(t, blob)
+	assert.EqualValues(t, 0, asUint(fields["GasLimit"]))
+	assert.EqualValues(t, active.BytecodeSizeLimit, asUint(fields["BytecodeSizeLimit"]))
+	assert.EqualValues(t, active.GasPrice, asUint(fields["GasPrice"]))
+	current.SmartEscrow = nil
+	blob, err = DoVoting(257, current, target, votes, true)
+	require.NoError(t, err)
+	require.Nil(t, blob)
+}

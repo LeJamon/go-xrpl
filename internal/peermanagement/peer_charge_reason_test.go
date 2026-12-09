@@ -36,6 +36,7 @@ func TestChargeForReasonProtocolTiers(t *testing.T) {
 		"have-transactions-hashsize":      resource.FeeMalformedRequest(),
 		"transactions-batch-unnegotiated": resource.FeeMalformedRequest(),
 		"proposal-malformed-pubkey-type":  resource.FeeInvalidSignature(),
+		"proposal-invalid-signature":      resource.FeeInvalidSignature(),
 		"replay-delta-malformed":          resource.FeeMalformedData(),
 		"replay-delta-verify":             resource.FeeInvalidData(),
 		"validation-invalid-signature":    resource.FeeInvalidSignature(),
@@ -46,4 +47,8 @@ func TestChargeForReasonProtocolTiers(t *testing.T) {
 			assert.Equal(t, want, chargeForReason(reason))
 		})
 	}
+}
+
+func TestChargeForReasonOversizedGetObjectsWire(t *testing.T) {
+	assert.Equal(t, OversizedGetObjectByHashFee(true, hardMaxReplyNodes), chargeForReason("get-objects-oversized-wire"))
 }

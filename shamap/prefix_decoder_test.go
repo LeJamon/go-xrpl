@@ -2,6 +2,7 @@ package shamap
 
 import (
 	"crypto/sha512"
+	"errors"
 	"strings"
 	"testing"
 
@@ -107,6 +108,30 @@ func TestPrefixDecodersPreservePayloadValidationLayers(t *testing.T) {
 		copy(expected[:], digest[:32])
 		if _, err := decodeTraversalNode(data, expected); err == nil {
 			t.Fatal("traversal decoder accepted a short item payload")
+		}
+	}
+}
+
+func TestStoredLeafSizeLimit(t *testing.T) {
+	for _, test := range []struct {
+		prefix [4]byte
+		keyed  bool
+	}{
+		{protocol.HashPrefixLeafNode(), true},
+		{protocol.HashPrefixTxNode(), true},
+		{protocol.HashPrefixTransactionID(), false},
+	} {
+		data := prefixedTestNode(test.prefix, MaxItemBytes+1, test.keyed)
+		data[len(data)-2] = 1
+		if _, err := decodePrefixBody(data[:len(data)-1]); err != nil {
+			t.Fatalf("prefix %x at the limit: %v", test.prefix, err)
+		}
+		if _, err := deserializeFromPrefix(data); !errors.Is(err, errItemTooLarge) {
+			t.Fatalf("prefix %x materialization: %v", test.prefix, err)
+		}
+		digest := sha512.Sum512(data)
+		if _, err := decodeTraversalNode(data, [32]byte(digest[:32])); !errors.Is(err, ErrInvalidNodeData) {
+			t.Fatalf("prefix %x traversal: %v", test.prefix, err)
 		}
 	}
 }

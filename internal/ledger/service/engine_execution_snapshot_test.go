@@ -29,11 +29,10 @@ func TestServiceSnapshotExecutionFromDurableParent(t *testing.T) {
 	}
 	compatible := make([]conformance.SnapshotCase, 0, len(cases))
 	skipped := make([]string, 0)
+	// LoadSnapshotCases validates explicit rule presets against the Amendments
+	// SLE. The durable service reconstructs the persisted rules, which are
+	// checked independently against both source ledgers in assertServiceLedger.
 	for _, c := range cases {
-		if !serviceRulesEqual(c.Parent.Ledger.Rules(), c.Parent.EffectiveRules) || !serviceRulesEqual(c.Closed.Ledger.Rules(), c.Closed.EffectiveRules) {
-			skipped = append(skipped, c.Name+": explicit rules do not match Amendments SLE")
-			continue
-		}
 		if c.Fixture.SkipSignatureVerification {
 			skipped = append(skipped, c.Name+": fixture requests signature bypass")
 			continue
@@ -49,7 +48,7 @@ func TestServiceSnapshotExecutionFromDurableParent(t *testing.T) {
 		t.Fatalf("pinned service corpus contains unsupported cases: %s", strings.Join(skipped, ", "))
 	}
 	if len(compatible) == 0 {
-		t.Fatalf("pinned service corpus has no case whose explicit rules equal the parent Amendments SLE rules")
+		t.Fatalf("pinned service corpus has no service-compatible cases")
 	}
 
 	for _, c := range compatible {

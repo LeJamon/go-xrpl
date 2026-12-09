@@ -52,6 +52,7 @@ type valueRangeAccount struct {
 func newValueRangeXRPVault(t *testing.T) *valueRangeXRPVault {
 	t.Helper()
 	env := newLendingEnv(t)
+	setValueRangeCleanup(env, false)
 	owner := jtx.NewAccount("range-owner")
 	borrower := jtx.NewAccount("range-borrower")
 	env.FundAmount(owner, 10_000_000_000)
@@ -72,7 +73,7 @@ func newValueRangeBroker(t *testing.T, kind string) *valueRangeBroker {
 	t.Helper()
 	if kind != "XRP" {
 		f := newLoanSetAssetFixture(t, kind)
-		f.env.Close()
+		setValueRangeCleanup(f.env, false)
 		return &valueRangeBroker{
 			env:       f.env,
 			lender:    f.owner,

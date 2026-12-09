@@ -76,9 +76,10 @@ func TestHeaderDiscoveryWireEnvelope(t *testing.T) {
 		emptyError bool
 		errorFlag  bool
 		wantReason string
+		silentDrop bool
 	}{
 		{name: "fresh at sequence limit", age: 10 * time.Second, gap: 10},
-		{name: "fresh beyond sequence limit", age: 10 * time.Second, gap: 11, wantReason: "ledger-data-sequence"},
+		{name: "fresh beyond sequence limit", age: 10 * time.Second, gap: 11, silentDrop: true},
 		{name: "stale beyond sequence limit", age: 11 * time.Second, gap: 11},
 		{name: "valid header with error flag", age: 11 * time.Second, gap: 11, errorFlag: true},
 		{name: "empty unavailable reply", age: 90 * time.Second, gap: 1, emptyError: true, wantReason: "ledger-data-count"},
@@ -111,7 +112,11 @@ func TestHeaderDiscoveryWireEnvelope(t *testing.T) {
 				PeerID: 7, Type: message.TypeLedgerData, Payload: encodePayload(t, data),
 			})
 			bad := sender.getBadDataCalls()
-			if tc.wantReason != "" {
+			if tc.silentDrop {
+				require.Empty(t, bad)
+				require.Len(t, sender.headerRequests(), 1)
+				require.Empty(t, r.catchupReplay.headerDiscovery.headers)
+			} else if tc.wantReason != "" {
 				require.Len(t, bad, 1)
 				require.Equal(t, tc.wantReason, bad[0].reason)
 				require.Len(t, sender.headerRequests(), 1)

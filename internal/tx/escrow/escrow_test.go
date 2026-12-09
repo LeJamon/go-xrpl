@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 )
@@ -350,7 +351,13 @@ func TestEscrowFinishValidation(t *testing.T) {
 // Reference: rippled Escrow.cpp EscrowFinish::calculateBaseFee.
 func TestEscrowFinishCalculateBaseFee(t *testing.T) {
 	const base = uint64(10)
-	config := tx.EngineConfig{BaseFee: base}
+	config := tx.EngineConfig{
+		BaseFee: base,
+		SmartEscrow: drops.SmartEscrowFees{
+			GasPrice: 2_500_000,
+		},
+		SmartEscrowSet: true,
+	}
 
 	tests := []struct {
 		name        string
@@ -380,6 +387,10 @@ func TestEscrowFinishCalculateBaseFee(t *testing.T) {
 			expected:   base * (1 + 2),
 		},
 		{
+			name:     "gas surcharge uses engine fee schedule",
+			expected: base + 8,
+		},
+		{
 			name:        "fulfillment with two signers",
 			fulfillment: ptrString("A0028000"),
 			numSigners:  2,
@@ -394,6 +405,10 @@ func TestEscrowFinishCalculateBaseFee(t *testing.T) {
 				Owner:         "rAlice",
 				OfferSequence: 1,
 				Fulfillment:   tt.fulfillment,
+			}
+			if tt.name == "gas surcharge uses engine fee schedule" {
+				gas := uint32(3)
+				e.Gas = &gas
 			}
 			if tt.numSigners > 0 {
 				e.Common.Signers = make([]tx.SignerWrapper, tt.numSigners)

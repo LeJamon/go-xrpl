@@ -216,7 +216,7 @@ func (n *NFTokenAcceptOffer) Preclaim(view tx.ReadOnlyLedgerView, config tx.Engi
 				if result != ter.TesSUCCESS {
 					return result
 				}
-				if r := checkNFTTrustlineAuthorized(view, accountID, fee.Currency, issuerID); r != ter.TesSUCCESS {
+				if r := checkNFTTrustlineAuthorized(view, accountID, fee.Currency, issuerID, config); r != ter.TesSUCCESS {
 					return r
 				}
 				if r := checkNFTTrustlineDeepFrozen(view, accountID, fee.Currency, issuerID, rules); r != ter.TesSUCCESS {
@@ -271,12 +271,12 @@ func (n *NFTokenAcceptOffer) Preclaim(view tx.ReadOnlyLedgerView, config tx.Engi
 			if result != ter.TesSUCCESS {
 				return result
 			}
-			if r := checkNFTTrustlineAuthorized(view, buyOffer.Owner, currency, issuerID); r != ter.TesSUCCESS {
+			if r := checkNFTTrustlineAuthorized(view, buyOffer.Owner, currency, issuerID, config); r != ter.TesSUCCESS {
 				return r
 			}
 			// Direct buy offer: seller (acceptor) must be authorized + deep freeze check
 			if sellOffer == nil {
-				if r := checkNFTTrustlineAuthorized(view, accountID, currency, issuerID); r != ter.TesSUCCESS {
+				if r := checkNFTTrustlineAuthorized(view, accountID, currency, issuerID, config); r != ter.TesSUCCESS {
 					return r
 				}
 				// Reference: rippled NFTokenAcceptOffer.cpp preclaim lines 255-261
@@ -330,11 +330,11 @@ func (n *NFTokenAcceptOffer) Preclaim(view tx.ReadOnlyLedgerView, config tx.Engi
 				return result
 			}
 			if rules.Enabled(amendment.FeatureFixEnforceNFTokenTrustlineV2) {
-				if r := checkNFTTrustlineAuthorized(view, sellOffer.Owner, currency, issuerID); r != ter.TesSUCCESS {
+				if r := checkNFTTrustlineAuthorized(view, sellOffer.Owner, currency, issuerID, config); r != ter.TesSUCCESS {
 					return r
 				}
 				if buyOffer == nil {
-					if r := checkNFTTrustlineAuthorized(view, accountID, currency, issuerID); r != ter.TesSUCCESS {
+					if r := checkNFTTrustlineAuthorized(view, accountID, currency, issuerID, config); r != ter.TesSUCCESS {
 						return r
 					}
 				}
@@ -375,7 +375,7 @@ func (n *NFTokenAcceptOffer) Preclaim(view tx.ReadOnlyLedgerView, config tx.Engi
 		if amount.IsMPT() {
 			return ter.TefEXCEPTION
 		}
-		if result := checkNFTTrustlineAuthorized(view, minter, amount.Currency, issuerID); result != ter.TesSUCCESS {
+		if result := checkNFTTrustlineAuthorized(view, minter, amount.Currency, issuerID, config); result != ter.TesSUCCESS {
 			return result
 		}
 		return checkNFTTrustlineDeepFrozen(view, minter, amount.Currency, issuerID, rules)

@@ -14,25 +14,25 @@ import (
 )
 
 var wantPayloadLimits = map[MessageType]uint32{
-	TypeManifests:               MaxMessageSize,
-	TypePing:                    MaxMessageSize,
-	TypeCluster:                 64 * 1024,
-	TypeEndpoints:               64 * 1024,
-	TypeTransaction:             1024 * 1024,
-	TypeGetLedger:               1024 * 1024,
+	TypeManifests:               732000,
+	TypePing:                    1024,
+	TypeCluster:                 MaxMessageSize,
+	TypeEndpoints:               128 << 10,
+	TypeTransaction:             918744 + 1024,
+	TypeGetLedger:               512 << 10,
 	TypeLedgerData:              MaxMessageSize,
-	TypeProposeLedger:           64 * 1024,
-	TypeStatusChange:            64 * 1024,
-	TypeHaveSet:                 64 * 1024,
-	TypeValidation:              64 * 1024,
+	TypeProposeLedger:           1024,
+	TypeStatusChange:            1024,
+	TypeHaveSet:                 1024,
+	TypeValidation:              64 << 10,
 	TypeGetObjects:              MaxMessageSize,
-	TypeSquelch:                 2048,
+	TypeSquelch:                 1024,
 	TypeValidatorListCollection: MaxMessageSize,
-	TypeProofPathReq:            1024 * 1024,
-	TypeProofPathResponse:       MaxMessageSize,
-	TypeReplayDeltaReq:          1024 * 1024,
+	TypeProofPathReq:            1024,
+	TypeProofPathResponse:       4 << 20,
+	TypeReplayDeltaReq:          1024,
 	TypeReplayDeltaResponse:     MaxMessageSize,
-	TypeHaveTransactions:        64 * 1024,
+	TypeHaveTransactions:        512 << 10,
 	TypeTransactions:            MaxMessageSize,
 }
 
@@ -65,13 +65,14 @@ type collectionLimitKey struct {
 }
 
 var wantRootCollectionLimits = map[collectionLimitKey]WireLimitReason{
+	{TypeHaveTransactions, 1}:        WireLimitTransactions,
+	{TypeProofPathResponse, 5}:       WireLimitProofPath,
+	{TypeGetLedger, 5}:               WireLimitGetLedger,
 	{TypeTransactions, 1}:            WireLimitTransactions,
 	{TypeGetObjects, 6}:              WireLimitGetObjects,
 	{TypeLedgerData, 4}:              WireLimitLedgerData,
 	{TypeEndpoints, 3}:               WireLimitEndpoints,
 	{TypeValidatorListCollection, 3}: WireLimitValidatorBlobs,
-	{TypeCluster, 1}:                 WireLimitClusterNodes,
-	{TypeCluster, 2}:                 WireLimitLoadSources,
 }
 
 // TestPreflightRootCollectionLimitsPinned pins which repeated root message
@@ -87,15 +88,21 @@ func TestPreflightRootCollectionLimitsPinned(t *testing.T) {
 		fields := desc.Fields()
 		for i := range fields.Len() {
 			field := fields.Get(i)
-			if !field.IsList() || field.Kind() != protoreflect.MessageKind {
+			if !field.IsList() || field.Kind() != protoreflect.MessageKind && field.Kind() != protoreflect.BytesKind {
 				continue
 			}
 			key := collectionLimitKey{msgType, field.Number()}
 			t.Run(fmt.Sprintf("%s/%d", msgType, field.Number()), func(t *testing.T) {
-				var payload []byte
+				var payload, entry []byte
+				switch msgType {
+				case TypeManifests:
+					entry = protowire.AppendBytes([]byte{0x0a}, make([]byte, 51))
+				case TypeReplayDeltaResponse:
+					entry = make([]byte, 48)
+				}
 				for range flood {
 					payload = protowire.AppendTag(payload, field.Number(), protowire.BytesType)
-					payload = protowire.AppendBytes(payload, nil)
+					payload = protowire.AppendBytes(payload, entry)
 				}
 				err := Preflight(msgType, payload)
 				reason, limited := wantRootCollectionLimits[key]
@@ -138,8 +145,8 @@ func TestCodecTableComplete(t *testing.T) {
 		for _, limit := range c.collections {
 			field := fields.ByNumber(limit.field)
 			require.NotNil(t, field, "%s collection field %d", msgType, limit.field)
-			assert.True(t, field.IsList() && field.Kind() == protoreflect.MessageKind,
-				"%s collection field %d must be a repeated message", msgType, limit.field)
+			assert.True(t, field.IsList() && (field.Kind() == protoreflect.MessageKind || field.Kind() == protoreflect.BytesKind),
+				"%s collection field %d must be length-delimited and repeated", msgType, limit.field)
 			assert.Positive(t, limit.max)
 		}
 	}

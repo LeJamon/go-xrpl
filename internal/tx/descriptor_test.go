@@ -85,7 +85,7 @@ func TestDescriptorReserveSponsorable(t *testing.T) {
 			tx.TypeMPTokenIssuanceSet, tx.TypeTrustSet,
 			tx.TypeCredentialAccept, tx.TypeCredentialCreate,
 			tx.TypeCredentialDelete, tx.TypeAccountSet, tx.TypeRegularKeySet,
-			tx.TypeSponsorshipTransfer,
+			tx.TypeSponsorshipTransfer, tx.TypeTransactionProposalCreate,
 		})
 }
 

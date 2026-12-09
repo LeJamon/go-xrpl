@@ -16,6 +16,29 @@ type resolutionLedger struct {
 func (l *resolutionLedger) CloseTimeResolution() time.Duration { return l.resolution }
 func (l *resolutionLedger) CloseAgree() bool                   { return l.closeAgree }
 
+func TestCanBeCurrentChecksCandidateResolution(t *testing.T) {
+	adaptor := newMockAdaptor()
+	engine := NewEngine(adaptor, DefaultConfig())
+	for _, tt := range []struct {
+		resolution time.Duration
+		want       bool
+	}{
+		{10 * time.Second, true},
+		{120 * time.Second, true},
+		{0, false},
+		{45 * time.Second, false},
+		{30*time.Second + time.Millisecond, false},
+	} {
+		candidate := &resolutionLedger{
+			mockLedger: &mockLedger{seq: 2, closeTime: adaptor.Now()},
+			resolution: tt.resolution,
+		}
+		if got := engine.canBeCurrentLocked(candidate); got != tt.want {
+			t.Errorf("canBeCurrentLocked(%s) = %t, want %t", tt.resolution, got, tt.want)
+		}
+	}
+}
+
 func TestStartRound_SwitchedLedgerUsesConsensusParentResolution(t *testing.T) {
 	adaptor := newMockAdaptor()
 	parent := &resolutionLedger{

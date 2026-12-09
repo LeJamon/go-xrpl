@@ -241,6 +241,9 @@ func (s *Service) loadVerifiedStoredLedgerByHash(ctx context.Context, hash [32]b
 		return nil, svcerr.ErrLedgerNotFound
 	}
 	h := loaded.Header()
+	if err := h.ValidateCloseTimeResolution(); err != nil {
+		return nil, err
+	}
 	if h.AccountHash == ([32]byte{}) {
 		return nil, errors.New("stored ledger has an empty state root")
 	}

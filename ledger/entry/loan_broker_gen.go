@@ -24,6 +24,8 @@ type LoanBroker struct {
 	present              uint64
 	decoded              bool
 	dirty                bool
+	PreviousTxnID        string // Hash256 (uppercase hex)
+	PreviousTxnLgrSeq    uint32
 	Sequence             uint32
 	OwnerNode            string // UInt64 (lowercase hex, no leading zeros)
 	VaultNode            string // UInt64 (lowercase hex, no leading zeros)
@@ -39,9 +41,8 @@ type LoanBroker struct {
 	CoverAvailable       any
 	CoverRateMinimum     uint32
 	CoverRateLiquidation uint32
+	DomainID             string // Hash256 (uppercase hex)
 	Flags                uint32
-	PreviousTxnID        string // Hash256 (uppercase hex)
-	PreviousTxnLgrSeq    uint32
 	LedgerIndex          string // Hash256 (uppercase hex)
 	Sponsor              string // AccountID (base58)
 }
@@ -52,7 +53,9 @@ func (*LoanBroker) Type() Type {
 }
 
 const (
-	loanbrokerBitSequence uint64 = 1 << iota
+	loanbrokerBitPreviousTxnID uint64 = 1 << iota
+	loanbrokerBitPreviousTxnLgrSeq
+	loanbrokerBitSequence
 	loanbrokerBitOwnerNode
 	loanbrokerBitVaultNode
 	loanbrokerBitVaultID
@@ -67,12 +70,25 @@ const (
 	loanbrokerBitCoverAvailable
 	loanbrokerBitCoverRateMinimum
 	loanbrokerBitCoverRateLiquidation
+	loanbrokerBitDomainID
 	loanbrokerBitFlags
-	loanbrokerBitPreviousTxnID
-	loanbrokerBitPreviousTxnLgrSeq
 	loanbrokerBitLedgerIndex
 	loanbrokerBitSponsor
 )
+
+// SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
+func (l *LoanBroker) SetPreviousTxnID(value string) {
+	l.PreviousTxnID = value
+	l.dirty = true
+	l.present |= loanbrokerBitPreviousTxnID
+}
+
+// SetPreviousTxnLgrSeq assigns PreviousTxnLgrSeq and updates its serialized presence.
+func (l *LoanBroker) SetPreviousTxnLgrSeq(value uint32) {
+	l.PreviousTxnLgrSeq = value
+	l.dirty = true
+	l.present |= loanbrokerBitPreviousTxnLgrSeq
+}
 
 // SetSequence assigns Sequence and updates its serialized presence.
 func (l *LoanBroker) SetSequence(value uint32) {
@@ -211,25 +227,18 @@ func (l *LoanBroker) SetCoverRateLiquidation(value uint32) {
 	l.present |= loanbrokerBitCoverRateLiquidation
 }
 
+// SetDomainID assigns DomainID and updates its serialized presence.
+func (l *LoanBroker) SetDomainID(value string) {
+	l.DomainID = value
+	l.dirty = true
+	l.present |= loanbrokerBitDomainID
+}
+
 // SetFlags assigns Flags and updates its serialized presence.
 func (l *LoanBroker) SetFlags(value uint32) {
 	l.Flags = value
 	l.dirty = true
 	l.present |= loanbrokerBitFlags
-}
-
-// SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
-func (l *LoanBroker) SetPreviousTxnID(value string) {
-	l.PreviousTxnID = value
-	l.dirty = true
-	l.present |= loanbrokerBitPreviousTxnID
-}
-
-// SetPreviousTxnLgrSeq assigns PreviousTxnLgrSeq and updates its serialized presence.
-func (l *LoanBroker) SetPreviousTxnLgrSeq(value uint32) {
-	l.PreviousTxnLgrSeq = value
-	l.dirty = true
-	l.present |= loanbrokerBitPreviousTxnLgrSeq
 }
 
 // SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
@@ -244,6 +253,45 @@ func (l *LoanBroker) SetSponsor(value string) {
 	l.Sponsor = value
 	l.dirty = true
 	l.present |= loanbrokerBitSponsor
+}
+
+// HasPreviousTxnID reports whether PreviousTxnID is present.
+func (l *LoanBroker) HasPreviousTxnID() bool {
+	return l != nil && l.present&loanbrokerBitPreviousTxnID != 0
+}
+
+// GetPreviousTxnID returns the typed 256-bit hash.
+func (l *LoanBroker) GetPreviousTxnID() ([32]byte, error) {
+	var result [32]byte
+	if l == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(l.PreviousTxnID, "LoanBroker.PreviousTxnID", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetPreviousTxnIDValue assigns a typed 256-bit hash.
+func (l *LoanBroker) SetPreviousTxnIDValue(value [32]byte) {
+	l.SetPreviousTxnID(hashValueToString(value[:]))
+}
+
+// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
+func (l *LoanBroker) HasPreviousTxnLgrSeq() bool {
+	return l != nil && l.present&loanbrokerBitPreviousTxnLgrSeq != 0
+}
+
+// GetPreviousTxnLgrSeq returns the typed UInt32 value.
+func (l *LoanBroker) GetPreviousTxnLgrSeq() (uint32, error) {
+	if l == nil {
+		return 0, nil
+	}
+	return l.PreviousTxnLgrSeq, nil
+}
+
+// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
+func (l *LoanBroker) SetPreviousTxnLgrSeqValue(value uint32) {
+	l.SetPreviousTxnLgrSeq(value)
 }
 
 // HasSequence reports whether Sequence is present.
@@ -627,6 +675,37 @@ func (l *LoanBroker) SetCoverRateLiquidationValue(value uint32) {
 	l.SetCoverRateLiquidation(value)
 }
 
+// HasDomainID reports whether DomainID is present.
+func (l *LoanBroker) HasDomainID() bool {
+	return l != nil && l.present&loanbrokerBitDomainID != 0
+}
+
+// ClearDomainID removes DomainID from the serialized entry.
+func (l *LoanBroker) ClearDomainID() {
+	if l == nil {
+		return
+	}
+	l.DomainID = ""
+	l.present &^= loanbrokerBitDomainID
+	l.dirty = true
+}
+
+// GetDomainID returns the typed 256-bit hash.
+func (l *LoanBroker) GetDomainID() ([32]byte, error) {
+	var result [32]byte
+	if l == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(l.DomainID, "LoanBroker.DomainID", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetDomainIDValue assigns a typed 256-bit hash.
+func (l *LoanBroker) SetDomainIDValue(value [32]byte) {
+	l.SetDomainID(hashValueToString(value[:]))
+}
+
 // HasFlags reports whether Flags is present.
 func (l *LoanBroker) HasFlags() bool {
 	return l != nil && l.present&loanbrokerBitFlags != 0
@@ -643,45 +722,6 @@ func (l *LoanBroker) GetFlags() (uint32, error) {
 // SetFlagsValue assigns a typed UInt32 value.
 func (l *LoanBroker) SetFlagsValue(value uint32) {
 	l.SetFlags(value)
-}
-
-// HasPreviousTxnID reports whether PreviousTxnID is present.
-func (l *LoanBroker) HasPreviousTxnID() bool {
-	return l != nil && l.present&loanbrokerBitPreviousTxnID != 0
-}
-
-// GetPreviousTxnID returns the typed 256-bit hash.
-func (l *LoanBroker) GetPreviousTxnID() ([32]byte, error) {
-	var result [32]byte
-	if l == nil {
-		return result, nil
-	}
-	raw, err := hashValueFromString(l.PreviousTxnID, "LoanBroker.PreviousTxnID", 32)
-	copy(result[:], raw)
-	return result, err
-}
-
-// SetPreviousTxnIDValue assigns a typed 256-bit hash.
-func (l *LoanBroker) SetPreviousTxnIDValue(value [32]byte) {
-	l.SetPreviousTxnID(hashValueToString(value[:]))
-}
-
-// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
-func (l *LoanBroker) HasPreviousTxnLgrSeq() bool {
-	return l != nil && l.present&loanbrokerBitPreviousTxnLgrSeq != 0
-}
-
-// GetPreviousTxnLgrSeq returns the typed UInt32 value.
-func (l *LoanBroker) GetPreviousTxnLgrSeq() (uint32, error) {
-	if l == nil {
-		return 0, nil
-	}
-	return l.PreviousTxnLgrSeq, nil
-}
-
-// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
-func (l *LoanBroker) SetPreviousTxnLgrSeqValue(value uint32) {
-	l.SetPreviousTxnLgrSeq(value)
 }
 
 // HasLedgerIndex reports whether LedgerIndex is present.
@@ -780,6 +820,12 @@ func (l *LoanBroker) validateRequired() error {
 }
 
 func (l *LoanBroker) validateDecoded() error {
+	if l.present&loanbrokerBitPreviousTxnID == 0 {
+		return errors.New("ledgerfields: LoanBroker: required field PreviousTxnID is missing")
+	}
+	if l.present&loanbrokerBitPreviousTxnLgrSeq == 0 {
+		return errors.New("ledgerfields: LoanBroker: required field PreviousTxnLgrSeq is missing")
+	}
 	if l.present&loanbrokerBitSequence == 0 {
 		return errors.New("ledgerfields: LoanBroker: required field Sequence is missing")
 	}
@@ -827,12 +873,6 @@ func (l *LoanBroker) validateDecoded() error {
 	}
 	if l.present&loanbrokerBitFlags == 0 {
 		return errors.New("ledgerfields: LoanBroker: required field Flags is missing")
-	}
-	if l.present&loanbrokerBitPreviousTxnID == 0 {
-		return errors.New("ledgerfields: LoanBroker: required field PreviousTxnID is missing")
-	}
-	if l.present&loanbrokerBitPreviousTxnLgrSeq == 0 {
-		return errors.New("ledgerfields: LoanBroker: required field PreviousTxnLgrSeq is missing")
 	}
 	return nil
 }
@@ -942,6 +982,9 @@ func (l *LoanBroker) decode(data []byte, legacy bool) error {
 			case 6:
 				l.LedgerIndex = val
 				l.present |= loanbrokerBitLedgerIndex
+			case 34:
+				l.DomainID = val
+				l.present |= loanbrokerBitDomainID
 			case 35:
 				l.VaultID = val
 				l.present |= loanbrokerBitVaultID
@@ -1059,6 +1102,9 @@ func (l *LoanBroker) emitAll(out map[string]any, skipDefault bool) {
 	if l.present&loanbrokerBitCoverRateLiquidation != 0 && !(skipDefault && l.CoverRateLiquidation == 0) {
 		out["CoverRateLiquidation"] = l.CoverRateLiquidation
 	}
+	if l.present&loanbrokerBitDomainID != 0 && !(skipDefault && isZeroHexString(l.DomainID)) {
+		out["DomainID"] = l.DomainID
+	}
 	if l.present&loanbrokerBitFlags != 0 && !(skipDefault && l.Flags == 0) {
 		out["Flags"] = l.Flags
 	}
@@ -1104,6 +1150,7 @@ func (l *LoanBroker) EmitPreviousFields(prev Entry, out map[string]any) {
 	emitIfChangedDeep(out, "CoverAvailable", prv.CoverAvailable, l.CoverAvailable, prv.present&loanbrokerBitCoverAvailable, l.present&loanbrokerBitCoverAvailable)
 	emitIfChangedUint32(out, "CoverRateMinimum", prv.CoverRateMinimum, l.CoverRateMinimum, prv.present&loanbrokerBitCoverRateMinimum, l.present&loanbrokerBitCoverRateMinimum)
 	emitIfChangedUint32(out, "CoverRateLiquidation", prv.CoverRateLiquidation, l.CoverRateLiquidation, prv.present&loanbrokerBitCoverRateLiquidation, l.present&loanbrokerBitCoverRateLiquidation)
+	emitIfChangedString(out, "DomainID", prv.DomainID, l.DomainID, prv.present&loanbrokerBitDomainID, l.present&loanbrokerBitDomainID)
 	emitIfChangedUint32(out, "Flags", prv.Flags, l.Flags, prv.present&loanbrokerBitFlags, l.present&loanbrokerBitFlags)
 	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, l.LedgerIndex, prv.present&loanbrokerBitLedgerIndex, l.present&loanbrokerBitLedgerIndex)
 	emitIfChangedString(out, "Sponsor", prv.Sponsor, l.Sponsor, prv.present&loanbrokerBitSponsor, l.present&loanbrokerBitSponsor)
@@ -1160,6 +1207,9 @@ func (l *LoanBroker) EmitChangeOrigFields(out map[string]any) {
 	if l.present&loanbrokerBitCoverRateLiquidation != 0 {
 		out["CoverRateLiquidation"] = l.CoverRateLiquidation
 	}
+	if l.present&loanbrokerBitDomainID != 0 {
+		out["DomainID"] = l.DomainID
+	}
 	if l.present&loanbrokerBitFlags != 0 {
 		out["Flags"] = l.Flags
 	}
@@ -1210,6 +1260,12 @@ func (l *LoanBroker) ToMap() map[string]any {
 	out := map[string]any{
 		"LedgerEntryType": "LoanBroker",
 	}
+	if l.present&loanbrokerBitPreviousTxnID != 0 {
+		out["PreviousTxnID"] = l.PreviousTxnID
+	}
+	if l.present&loanbrokerBitPreviousTxnLgrSeq != 0 {
+		out["PreviousTxnLgrSeq"] = l.PreviousTxnLgrSeq
+	}
 	if l.present&loanbrokerBitSequence != 0 {
 		out["Sequence"] = l.Sequence
 	}
@@ -1255,14 +1311,11 @@ func (l *LoanBroker) ToMap() map[string]any {
 	if l.present&loanbrokerBitCoverRateLiquidation != 0 {
 		out["CoverRateLiquidation"] = l.CoverRateLiquidation
 	}
+	if l.present&loanbrokerBitDomainID != 0 {
+		out["DomainID"] = l.DomainID
+	}
 	if l.present&loanbrokerBitFlags != 0 {
 		out["Flags"] = l.Flags
-	}
-	if l.present&loanbrokerBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = l.PreviousTxnID
-	}
-	if l.present&loanbrokerBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = l.PreviousTxnLgrSeq
 	}
 	if l.present&loanbrokerBitLedgerIndex != 0 {
 		out["LedgerIndex"] = l.LedgerIndex
@@ -1362,6 +1415,11 @@ func (l *LoanBroker) appendBinary(dst []byte) ([]byte, error) {
 			return nil, err
 		}
 	}
+	if l.present&loanbrokerBitDomainID != 0 {
+		if dst, err = appendHash(append(dst, 0x50, 0x22), l.DomainID, 32); err != nil {
+			return nil, err
+		}
+	}
 	if l.present&loanbrokerBitVaultID != 0 {
 		if dst, err = appendHash(append(dst, 0x50, 0x23), l.VaultID, 32); err != nil {
 			return nil, err
@@ -1439,6 +1497,9 @@ func (l *LoanBroker) encodedSizeHint() int {
 	if l.present&loanbrokerBitLedgerIndex != 0 {
 		size += 33
 	}
+	if l.present&loanbrokerBitDomainID != 0 {
+		size += 34
+	}
 	if l.present&loanbrokerBitVaultID != 0 {
 		size += 34
 	}
@@ -1480,6 +1541,9 @@ func (l *LoanBroker) hasXAddress() bool {
 		return true
 	}
 	if l.present&loanbrokerBitLedgerIndex != 0 && isXAddress(l.LedgerIndex) {
+		return true
+	}
+	if l.present&loanbrokerBitDomainID != 0 && isXAddress(l.DomainID) {
 		return true
 	}
 	if l.present&loanbrokerBitVaultID != 0 && isXAddress(l.VaultID) {

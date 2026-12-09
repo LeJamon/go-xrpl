@@ -14,16 +14,16 @@ import (
 )
 
 const (
-	privateV341FeatureSource = "include/xrpl/protocol/detail/features.macro"
-	privateV341FeatureSHA256 = "1708df2ea0150a3105f13f7f39c42c798ac5addae9833c073fe6df9e9e17208b"
+	oracleFeatureSource = "include/xrpl/protocol/detail/features.macro"
+	oracleFeatureSHA256 = "9c25be7d4fe2b1b5c052b75131ff7f3c83332d6963545992b5b0b48867490065"
 )
 
-type privateV341Fixture struct {
-	Oracle        privateV341Oracle         `json:"oracle"`
-	Registrations []privateV341Registration `json:"registrations"`
+type oracleFixture struct {
+	Oracle        oracleOracle         `json:"oracle"`
+	Registrations []oracleRegistration `json:"registrations"`
 }
 
-type privateV341Oracle struct {
+type oracleOracle struct {
 	Repository   string `json:"repository"`
 	Tag          string `json:"tag"`
 	Commit       string `json:"commit"`
@@ -34,7 +34,7 @@ type privateV341Oracle struct {
 	RetiredCount int    `json:"retired_count"`
 }
 
-type privateV341Registration struct {
+type oracleRegistration struct {
 	Name       string `json:"name"`
 	SourceName string `json:"source_name"`
 	ID         string `json:"id"`
@@ -44,34 +44,25 @@ type privateV341Registration struct {
 	Retired    bool   `json:"retired"`
 }
 
-var privateV341GoOnlyFeatures = []struct {
+var oracleGoOnlyFeatures = []struct {
 	name      string
 	supported Supported
 	vote      VoteBehavior
 	retired   bool
 }{
 	{name: "InvariantsV1_1", supported: SupportedNo, vote: VoteDefaultNo},
-	{name: "NonFungibleTokensV1", supported: SupportedYes, vote: VoteObsolete},
-	{name: "fixNFTokenDirV1", supported: SupportedYes, vote: VoteObsolete},
-	{name: "fixNFTokenNegOffer", supported: SupportedYes, vote: VoteObsolete},
+	{name: "NonFungibleTokensV1", supported: SupportedNo, vote: VoteDefaultNo},
+	{name: "fixNFTokenDirV1", supported: SupportedNo, vote: VoteDefaultNo},
+	{name: "fixNFTokenNegOffer", supported: SupportedNo, vote: VoteDefaultNo},
 }
 
-// privateV341RetiredAhead lists amendments the Go registry retires ahead of
-// the pinned 3.4.1 oracle because a later rippled release running on a live
-// network retires them. Such networks never write the amendment to the
-// Amendments object of a fresh ledger, so it must be permanently enabled.
-var privateV341RetiredAhead = map[string]string{
-	// rippled 3.5 XRPL_RETIRE_FIX(AMMv1_1); the reset testnet runs 3.5.
-	"fixAMMv1_1": "rippled 3.5",
-}
-
-func loadPrivateV341Fixture(t *testing.T) privateV341Fixture {
+func loadOracleFixture(t *testing.T) oracleFixture {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", filepath.FromSlash(rippled.Pin.AmendmentRegistry)))
 	if err != nil {
 		t.Fatalf("read pinned amendment fixture: %v", err)
 	}
-	var fixture privateV341Fixture
+	var fixture oracleFixture
 	if err := json.Unmarshal(data, &fixture); err != nil {
 		t.Fatalf("decode pinned amendment fixture: %v", err)
 	}
@@ -84,11 +75,11 @@ func loadPrivateV341Fixture(t *testing.T) privateV341Fixture {
 	if fixture.Oracle.Commit != rippled.Pin.Commit {
 		t.Fatalf("fixture commit = %q, want %q", fixture.Oracle.Commit, rippled.Pin.Commit)
 	}
-	if fixture.Oracle.Source != privateV341FeatureSource {
-		t.Fatalf("fixture source = %q, want %q", fixture.Oracle.Source, privateV341FeatureSource)
+	if fixture.Oracle.Source != oracleFeatureSource {
+		t.Fatalf("fixture source = %q, want %q", fixture.Oracle.Source, oracleFeatureSource)
 	}
-	if fixture.Oracle.SHA256 != privateV341FeatureSHA256 {
-		t.Fatalf("features.macro SHA-256 = %q, want %q", fixture.Oracle.SHA256, privateV341FeatureSHA256)
+	if fixture.Oracle.SHA256 != oracleFeatureSHA256 {
+		t.Fatalf("features.macro SHA-256 = %q, want %q", fixture.Oracle.SHA256, oracleFeatureSHA256)
 	}
 	if fixture.Oracle.EntryCount != len(fixture.Registrations) {
 		t.Fatalf("fixture entry_count = %d, decoded %d registrations", fixture.Oracle.EntryCount, len(fixture.Registrations))
@@ -137,10 +128,10 @@ func privateFeatureIDHex(name string) string {
 	return strings.ToUpper(hex.EncodeToString(id[:]))
 }
 
-func TestPrivateV341FeatureRegistry(t *testing.T) {
-	fixture := loadPrivateV341Fixture(t)
+func TestOracleFeatureRegistry(t *testing.T) {
+	fixture := loadOracleFixture(t)
 
-	privateNames := make(map[string]privateV341Registration, len(fixture.Registrations))
+	privateNames := make(map[string]oracleRegistration, len(fixture.Registrations))
 	for _, expected := range fixture.Registrations {
 		if _, duplicate := privateNames[expected.Name]; duplicate {
 			t.Fatalf("fixture contains duplicate feature %q", expected.Name)
@@ -181,21 +172,14 @@ func TestPrivateV341FeatureRegistry(t *testing.T) {
 				wantSupported = SupportedYes
 			}
 		}
-		wantRetired := expected.Retired
-		if release, ahead := privateV341RetiredAhead[expected.Name]; ahead {
-			if expected.Retired {
-				t.Errorf("feature %q is retired by the pinned oracle; drop its %s retired-ahead exception", expected.Name, release)
-			}
-			wantVote, wantRetired = VoteObsolete, true
-		}
 		if feature.Supported != wantSupported {
 			t.Errorf("feature %q support = %v, want %v (native backend available=%v)", expected.Name, feature.Supported, wantSupported, mptcrypto.Available())
 		}
 		if feature.Vote != wantVote {
 			t.Errorf("feature %q vote = %v, want %v", expected.Name, feature.Vote, wantVote)
 		}
-		if feature.Retired != wantRetired {
-			t.Errorf("feature %q retired = %v, want %v", expected.Name, feature.Retired, wantRetired)
+		if feature.Retired != expected.Retired {
+			t.Errorf("feature %q retired = %v, want %v", expected.Name, feature.Retired, expected.Retired)
 		}
 	}
 
@@ -206,7 +190,7 @@ func TestPrivateV341FeatureRegistry(t *testing.T) {
 		}
 		registered[feature.Name] = feature
 	}
-	for _, extra := range privateV341GoOnlyFeatures {
+	for _, extra := range oracleGoOnlyFeatures {
 		if _, found := privateNames[extra.name]; found {
 			t.Fatalf("Go-only feature %q unexpectedly occurs in private fixture", extra.name)
 		}
@@ -219,15 +203,15 @@ func TestPrivateV341FeatureRegistry(t *testing.T) {
 			t.Errorf("Go-only feature %q = (%X, %v, %v, retired=%v), want (%X, %v, %v, retired=%v)", extra.name, feature.ID, feature.Supported, feature.Vote, feature.Retired, FeatureID(extra.name), extra.supported, extra.vote, extra.retired)
 		}
 	}
-	if want := len(privateNames) + len(privateV341GoOnlyFeatures); len(registered) != want {
-		t.Fatalf("Go registry has %d features, want %d private registrations plus four intentional entries", len(registered), want)
+	if want := len(privateNames) + len(oracleGoOnlyFeatures); len(registered) != want {
+		t.Fatalf("Go registry has %d features, want %d private registrations plus %d intentional entries", len(registered), len(privateNames), len(oracleGoOnlyFeatures))
 	}
 	for name := range registered {
 		if _, inPrivate := privateNames[name]; inPrivate {
 			continue
 		}
 		foundExtra := false
-		for _, extra := range privateV341GoOnlyFeatures {
+		for _, extra := range oracleGoOnlyFeatures {
 			if extra.name == name {
 				foundExtra = true
 				break
@@ -239,8 +223,8 @@ func TestPrivateV341FeatureRegistry(t *testing.T) {
 	}
 }
 
-func TestPrivateV341DefaultVotingAcrossProfiles(t *testing.T) {
-	fixture := loadPrivateV341Fixture(t)
+func TestOracleDefaultVotingAcrossProfiles(t *testing.T) {
+	fixture := loadOracleFixture(t)
 
 	wantDefaultYes := make(map[string]bool)
 	for _, expected := range fixture.Registrations {

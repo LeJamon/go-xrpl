@@ -390,6 +390,8 @@ func TestAccountOffers_MaxUint32LimitWrap(t *testing.T) {
 	}
 }
 
+// A "0" key and a '+'-prefixed hint parse like rippled's account markers; the
+// zero key then names no owned entry.
 func TestAccountDirMarkers_ParseLikeRippled(t *testing.T) {
 	key, page, present, err := parseDirMarker(strings.Repeat("AB", 32) + ",+7,ignored")
 	if err != nil || !present || page != 7 || key != [32]byte(bytes.Repeat([]byte{0xAB}, 32)) {

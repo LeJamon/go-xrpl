@@ -4,9 +4,11 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 type confidentialMPTView struct {
@@ -57,7 +59,7 @@ func TestValidConfidentialMPTokenConservation(t *testing.T) {
 		{EntryType: entry.TypeMPTokenIssuance, Before: beforeIssuance, After: afterIssuance},
 		{EntryType: entry.TypeMPToken, Before: beforeToken, After: afterToken},
 	}
-	if violation := checkValidConfidentialMPToken(stubTx{txType: TypeConfidentialMPTConvert}, TesSUCCESS, changes, stubView{}, nil); violation != nil {
+	if violation := checkValidConfidentialMPToken(stubTx{txType: protocol.TxTypeConfidentialMPTConvert}, TesSUCCESS, changes, stubView{}, nil); violation != nil {
 		t.Fatalf("balanced Convert invariant = %v", violation)
 	}
 
@@ -66,8 +68,22 @@ func TestValidConfidentialMPTokenConservation(t *testing.T) {
 		Flags: entry.LsfMPTCanHoldConfidentialBalance,
 	})
 	changes[0].After = afterIssuance
-	if violation := checkValidConfidentialMPToken(stubTx{txType: TypeConfidentialMPTConvert}, TesSUCCESS, changes, stubView{}, nil); violation == nil {
+	if violation := checkValidConfidentialMPToken(stubTx{txType: protocol.TxTypeConfidentialMPTConvert}, TesSUCCESS, changes, stubView{}, nil); violation == nil {
 		t.Fatal("unbalanced Convert passed")
+	}
+
+	changes[0].After = beforeIssuance
+	rules := mptTransferRules(amendment.FeatureMPTokensV2)
+	for _, kind := range []TxType{protocol.TxTypeConfidentialMPTMirrorUpdate, protocol.TxTypeConfidentialMPTHolderKeyUpdate} {
+		t.Run(kind.String(), func(t *testing.T) {
+			tx := stubTx{txType: kind}
+			if violation := checkValidMPTBalanceChanges(tx, TesSUCCESS, changes, stubView{}, rules); violation != nil {
+				t.Fatalf("ordinary MPT invariant ran for %v: %v", kind, violation)
+			}
+			if violation := checkValidConfidentialMPToken(tx, TesSUCCESS, changes, stubView{}, rules); violation == nil {
+				t.Fatal("confidential MPT invariant allowed a public balance change")
+			}
+		})
 	}
 }
 
@@ -83,7 +99,7 @@ func TestValidConfidentialMPTokenStateRules(t *testing.T) {
 	inconsistent := mustSerializeConfidentialToken(t, &state.MPTokenData{
 		Account: holder, MPTokenIssuanceID: id, ConfidentialBalanceInbox: []byte{1},
 	})
-	if violation := checkValidConfidentialMPToken(stubTx{txType: TypePayment}, TesSUCCESS,
+	if violation := checkValidConfidentialMPToken(stubTx{txType: protocol.TxTypePayment}, TesSUCCESS,
 		[]InvariantEntry{{EntryType: entry.TypeMPToken, After: inconsistent}}, view, nil); violation == nil {
 		t.Fatal("inconsistent confidential fields passed")
 	}
@@ -100,7 +116,7 @@ func TestValidConfidentialMPTokenStateRules(t *testing.T) {
 	})
 	issuance.Flags = entry.LsfMPTCanHoldConfidentialBalance
 	view.entries[keylet.MPTIssuance(id)] = mustSerializeMPTIssuance(t, issuance)
-	if violation := checkValidConfidentialMPToken(stubTx{txType: TypeConfidentialMPTMergeInbox}, TesSUCCESS,
+	if violation := checkValidConfidentialMPToken(stubTx{txType: protocol.TxTypeConfidentialMPTMergeInbox}, TesSUCCESS,
 		[]InvariantEntry{{EntryType: entry.TypeMPToken, Before: before, After: after}}, view, nil); violation == nil {
 		t.Fatal("spending change without version increment passed")
 	}
@@ -121,13 +137,13 @@ func TestValidConfidentialMPTokenDeletionGuard(t *testing.T) {
 	view := confidentialMPTView{entries: map[keylet.Keylet][]byte{
 		keylet.MPTIssuance(id): mustSerializeMPTIssuance(t, issuance),
 	}}
-	if violation := checkValidConfidentialMPToken(stubTx{txType: TypeMPTokenAuthorize}, TesSUCCESS, deleted, view, nil); violation != nil {
+	if violation := checkValidConfidentialMPToken(stubTx{txType: protocol.TxTypeMPTokenAuthorize}, TesSUCCESS, deleted, view, nil); violation != nil {
 		t.Fatalf("deletion with zero confidential outstanding = %v", violation)
 	}
 
 	issuance.ConfidentialOutstandingAmount = 1
 	view.entries[keylet.MPTIssuance(id)] = mustSerializeMPTIssuance(t, issuance)
-	if violation := checkValidConfidentialMPToken(stubTx{txType: TypeMPTokenAuthorize}, TesSUCCESS, deleted, view, nil); violation == nil {
+	if violation := checkValidConfidentialMPToken(stubTx{txType: protocol.TxTypeMPTokenAuthorize}, TesSUCCESS, deleted, view, nil); violation == nil {
 		t.Fatal("deletion with non-zero confidential outstanding passed")
 	}
 }
@@ -153,7 +169,7 @@ func TestValidConfidentialMPTokenDeletionGuardIsOrderIndependent(t *testing.T) {
 
 	orders := [][]InvariantEntry{{deleted(nonempty), deleted(empty)}, {deleted(empty), deleted(nonempty)}}
 	for i, changes := range orders {
-		if violation := checkValidConfidentialMPToken(stubTx{txType: TypeMPTokenAuthorize}, TesSUCCESS, changes, view, nil); violation == nil {
+		if violation := checkValidConfidentialMPToken(stubTx{txType: protocol.TxTypeMPTokenAuthorize}, TesSUCCESS, changes, view, nil); violation == nil {
 			t.Fatalf("deletion order %d passed", i)
 		}
 	}
@@ -176,7 +192,7 @@ func TestValidConfidentialMPTokenChecksDeleteFinalImage(t *testing.T) {
 	changes := []InvariantEntry{{
 		EntryType: entry.TypeMPToken, Before: before, DeleteFinal: final, IsDelete: true,
 	}}
-	if violation := checkValidConfidentialMPToken(stubTx{txType: TypeMPTokenAuthorize}, TesSUCCESS, changes, view, nil); violation == nil {
+	if violation := checkValidConfidentialMPToken(stubTx{txType: protocol.TxTypeMPTokenAuthorize}, TesSUCCESS, changes, view, nil); violation == nil {
 		t.Fatal("inconsistent final pre-delete image passed")
 	}
 }
@@ -189,7 +205,35 @@ func TestValidConfidentialMPTokenReadError(t *testing.T) {
 	})
 	view := confidentialMPTView{readErr: errors.New("read failed")}
 	changes := []InvariantEntry{{EntryType: entry.TypeMPToken, After: after}}
-	if violation := checkValidConfidentialMPToken(stubTx{txType: TypePayment}, TesSUCCESS, changes, view, nil); violation == nil {
+	if violation := checkValidConfidentialMPToken(stubTx{txType: protocol.TxTypePayment}, TesSUCCESS, changes, view, nil); violation == nil {
 		t.Fatal("issuance read error passed")
+	}
+}
+
+func TestValidConfidentialMPTokenPublicBalanceErase(t *testing.T) {
+	issuer := [20]byte{1}
+	holder := [20]byte{2}
+	id := keylet.MakeMPTID(3, issuer)
+	view := confidentialMPTView{entries: map[keylet.Keylet][]byte{
+		keylet.MPTIssuance(id): mustSerializeMPTIssuance(t, &state.MPTokenIssuanceData{
+			Issuer: issuer, Sequence: 3, OutstandingAmount: 100, ConfidentialOutstandingAmount: 10,
+			Flags: entry.LsfMPTCanHoldConfidentialBalance,
+		}),
+	}}
+	// A holder with no confidential state drains and erases its MPToken while
+	// another holder of the issuance keeps a confidential balance.
+	erased := []InvariantEntry{{
+		EntryType:   entry.TypeMPToken,
+		Before:      mustSerializeConfidentialToken(t, &state.MPTokenData{Account: holder, MPTokenIssuanceID: id, MPTAmount: 5}),
+		DeleteFinal: mustSerializeConfidentialToken(t, &state.MPTokenData{Account: holder, MPTokenIssuanceID: id}),
+		IsDelete:    true,
+	}}
+	withdraw := stubTx{txType: protocol.TxTypeAMMWithdraw}
+	if violation := checkValidConfidentialMPToken(withdraw, TesSUCCESS, erased, view, amendment.NewRules(nil)); violation == nil {
+		t.Fatal("pre-fixCleanup3_5_0 drain-then-erase must trip the confidential gate")
+	}
+	fixed := amendment.NewRules([][32]byte{amendment.FeatureFixCleanup3_5_0})
+	if violation := checkValidConfidentialMPToken(withdraw, TesSUCCESS, erased, view, fixed); violation != nil {
+		t.Fatalf("fixCleanup3_5_0 drain-then-erase: unexpected violation %v", violation)
 	}
 }

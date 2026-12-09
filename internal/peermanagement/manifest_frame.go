@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	manifestSpoolThreshold  = 1 * 1024 * 1024
+	manifestSpoolThreshold  = 256 << 10
 	manifestSpoolBufferSize = 64 * 1024
 )
 
@@ -66,6 +66,7 @@ type ManifestFrame struct {
 	// admitted is set only by the read loop before publication; the spool path
 	// is private and immutable after that point.
 	admitted    bool
+	entryCount  int
 	closed      bool
 	reservation int64
 }
@@ -117,9 +118,11 @@ func (f *ManifestFrame) readPayload(ctx context.Context, validate bool) ([]byte,
 		return nil, err
 	}
 	if validate {
-		if err := message.ValidatePayload(message.TypeManifests, payload); err != nil {
+		count, err := message.ManifestCount(payload)
+		if err != nil {
 			return nil, err
 		}
+		f.entryCount = count
 	}
 	return payload, nil
 }

@@ -5,6 +5,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/stretchr/testify/require"
 )
 
@@ -15,19 +16,27 @@ func TestAccountObjectSponsorshipPresence(t *testing.T) {
 	}{
 		{"no sponsor", "Check", "", false},
 		{"empty sponsor remains present", "Check", "Sponsor", true},
+		{"sponsored proposal", "TransactionProposal", "Sponsor", true},
 		{"low side", "RippleState", "LowSponsor", true},
 		{"high side", "RippleState", "HighSponsor", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fields := map[string]any{"LedgerEntryType": tc.kind, "Flags": uint32(0), "PreviousTxnID": "0", "PreviousTxnLgrSeq": uint32(0)}
-			if tc.kind == "Check" {
+			switch tc.kind {
+			case "Check":
 				fields["Account"] = ""
 				fields["Destination"] = ""
 				fields["SendMax"] = "1"
 				fields["Sequence"] = uint32(1)
 				fields["OwnerNode"] = "0"
 				fields["DestinationNode"] = "0"
-			} else {
+			case "TransactionProposal":
+				fields["Owner"] = ""
+				fields["Expiration"] = uint32(1)
+				fields["OwnerNode"] = "0"
+				fields["ProposedTransaction"] = map[string]any{"TransactionType": "Payment"}
+				require.Contains(t, deletionBlockerFilter, entry.TypeTransactionProposal)
+			case "RippleState":
 				amount := map[string]any{"currency": "USD", "issuer": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", "value": "0"}
 				fields["Balance"], fields["LowLimit"], fields["HighLimit"] = amount, amount, amount
 			}

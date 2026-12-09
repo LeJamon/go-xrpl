@@ -63,17 +63,12 @@ func TestSwapAssetOutHoldsIOUPoolDifferenceAtAmountPrecision(t *testing.T) {
 	tests := []struct {
 		name         string
 		scale        state.MantissaScale
-		preFix       bool
 		outMantissa  int64
 		wantMantissa int64
 	}{
 		{name: "Small", scale: state.MantissaScaleSmall, outMantissa: 7_887_908_752_435_770, wantMantissa: 7_431_116_083_612_777},
 		{name: "Large", scale: state.MantissaScaleLarge, outMantissa: 7_887_908_752_435_770, wantMantissa: 7_431_116_083_607_692},
 		{name: "Large/DifferenceRoundedDown", scale: state.MantissaScaleLarge, outMantissa: 7_887_908_752_431_770, wantMantissa: 7_431_116_083_607_692},
-		{name: "PreFixAMMv1_1/Small", scale: state.MantissaScaleSmall, preFix: true, outMantissa: 7_887_908_752_435_770, wantMantissa: 7_431_116_083_612_777},
-		{name: "PreFixAMMv1_1/Small/DifferenceRoundedUp", scale: state.MantissaScaleSmall, preFix: true, outMantissa: 7_887_908_752_431_770, wantMantissa: 7_431_116_083_602_767},
-		{name: "PreFixAMMv1_1/Large", scale: state.MantissaScaleLarge, preFix: true, outMantissa: 7_887_908_752_435_770, wantMantissa: 7_431_116_083_607_682},
-		{name: "PreFixAMMv1_1/Large/DifferenceRoundedUp", scale: state.MantissaScaleLarge, preFix: true, outMantissa: 7_887_908_752_431_770, wantMantissa: 7_431_116_083_598_262},
 	}
 
 	for _, test := range tests {
@@ -81,10 +76,10 @@ func TestSwapAssetOutHoldsIOUPoolDifferenceAtAmountPrecision(t *testing.T) {
 			m := numberMath{ctx: state.NewNumberContext(test.scale, true)}
 			assetOut := tx.NewIssuedAmount(test.outMantissa, -15, "USD", "issuer")
 
-			got := swapAssetOut(m, poolIn, poolOut, assetOut, 99, !test.preFix)
+			got := swapAssetOut(m, poolIn, poolOut, assetOut, 99)
 			require.Equal(t, tx.NewIssuedAmount(test.wantMantissa, -15, "EUR", "issuer"), got)
 			if test.scale == state.MantissaScaleSmall {
-				require.Equal(t, got, SwapAssetOut(poolIn, poolOut, assetOut, 99, !test.preFix))
+				require.Equal(t, got, SwapAssetOut(poolIn, poolOut, assetOut, 99))
 			}
 		})
 	}
@@ -112,16 +107,13 @@ func TestReduceOfferConvertsAmountTowardsZero(t *testing.T) {
 func TestAMMMaxOfferKeepsWideXRPInputUntilLimited(t *testing.T) {
 	poolIn := tx.NewXRPAmount(2_000_000_000_000_000)
 	poolOut := tx.NewIssuedAmount(100, 0, "USD", "issuer")
-	for _, fixed := range []bool{false, true} {
-		liq := &AMMLiquidity{
-			ammContext:         NewAMMContext([20]byte{}, false, numberMathForRules(amendment.EmptyRules()).ctx),
-			fixAMMSwapRounding: fixed,
-		}
-		offer := liq.safeMaxOffer(poolIn, poolOut)
-		require.NotNil(t, offer)
-		require.Equal(t, int64(198_000_000_000_000_000), offer.AmountIn().Drops())
-		require.Equal(t, "99", offer.AmountOut().Value())
+	liq := &AMMLiquidity{
+		ammContext: NewAMMContext([20]byte{}, false, numberMathForRules(amendment.EmptyRules()).ctx),
 	}
+	offer := liq.safeMaxOffer(poolIn, poolOut)
+	require.NotNil(t, offer)
+	require.Equal(t, int64(198_000_000_000_000_000), offer.AmountIn().Drops())
+	require.Equal(t, "99", offer.AmountOut().Value())
 }
 
 func TestAMMSwapDenominatorBoundaries(t *testing.T) {
@@ -130,25 +122,15 @@ func TestAMMSwapDenominatorBoundaries(t *testing.T) {
 	usd := tx.NewIssuedAmount(100, 0, "USD", "issuer")
 	more := tx.NewIssuedAmount(101, 0, "USD", "issuer")
 	for _, out := range []tx.Amount{usd, more} {
-		require.Equal(t, int64(state.MaxNativeDrops), swapAssetOut(m, xrp, usd, out, 0, true).Drops())
+		require.Equal(t, int64(state.MaxNativeDrops), swapAssetOut(m, xrp, usd, out, 0).Drops())
 	}
-	require.PanicsWithValue(t, "XRPLNumber: divide by zero", func() {
-		swapAssetOut(m, xrp, usd, usd, 0, false)
-	})
-	require.Equal(t, int64(-10_100), swapAssetOut(m, xrp, usd, more, 0, false).Drops())
 
 	zero := tx.NewXRPAmount(0)
-	require.True(t, swapAssetIn(m, zero, usd, zero, 0, true).IsZero())
-	require.PanicsWithValue(t, "XRPLNumber: divide by zero", func() {
-		swapAssetIn(m, zero, usd, zero, 0, false)
-	})
+	require.True(t, swapAssetIn(m, zero, usd, zero, 0).IsZero())
 
 	minIOU := tx.NewIssuedAmount(1_000_000_000_000_000, -96, "USD", "issuer")
 	poolOut := tx.NewIssuedAmount(1_000_000_000_000_001, -96, "USD", "issuer")
-	require.Equal(t, int64(state.MaxNativeDrops), swapAssetOut(m, xrp, poolOut, minIOU, 0, true).Drops())
-	require.PanicsWithValue(t, "XRPLNumber: divide by zero", func() {
-		swapAssetOut(m, xrp, poolOut, minIOU, 0, false)
-	})
+	require.Equal(t, int64(state.MaxNativeDrops), swapAssetOut(m, xrp, poolOut, minIOU, 0).Drops())
 }
 
 func TestAMMSwapsWithWideIntegralInput(t *testing.T) {
@@ -158,14 +140,11 @@ func TestAMMSwapsWithWideIntegralInput(t *testing.T) {
 	for _, test := range []struct {
 		name        string
 		scale       state.MantissaScale
-		fixed       bool
 		wantOut     tx.Amount
 		wantInUnits int64
 	}{
-		{"Small", state.MantissaScaleSmall, true, tx.NewIssuedAmount(4_999_999_999_999_995, -1, "USD", "issuer"), units + 1},
-		{"Small/PreFix", state.MantissaScaleSmall, false, half, units + 1},
-		{"Large", state.MantissaScaleLarge, true, half, units},
-		{"Large/PreFix", state.MantissaScaleLarge, false, half, units},
+		{"Small", state.MantissaScaleSmall, tx.NewIssuedAmount(4_999_999_999_999_995, -1, "USD", "issuer"), units + 1},
+		{"Large", state.MantissaScaleLarge, half, units},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			m := numberMath{ctx: state.NewNumberContext(test.scale, true)}
@@ -173,9 +152,9 @@ func TestAMMSwapsWithWideIntegralInput(t *testing.T) {
 				tx.NewXRPAmount(units),
 				state.NewMPTAmountWithIssuanceID(units, "issuer", ammMPTID),
 			} {
-				out := swapAssetIn(m, poolIn, poolOut, poolIn, 0, test.fixed)
+				out := swapAssetIn(m, poolIn, poolOut, poolIn, 0)
 				require.Equal(t, test.wantOut, out)
-				in := swapAssetOut(m, poolIn, poolOut, half, 0, test.fixed)
+				in := swapAssetOut(m, poolIn, poolOut, half, 0)
 				require.Equal(t, strconv.FormatInt(test.wantInUnits, 10), in.Value())
 				require.Equal(t, poolIn.IsNative(), in.IsNative())
 				require.Equal(t, poolIn.MPTIssuanceID(), in.MPTIssuanceID())

@@ -869,16 +869,23 @@ func TestSignValidatesSuppliedKeyBeforeReplacingIt(t *testing.T) {
 func TestSignRejectsTransactionsThatCannotRoundTrip(t *testing.T) {
 	const destination = "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"
 	ctx := signingEnabledContext(&types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1})
+	const sterilize = "Unable to sterilize transaction."
+	// A path step with nothing but a zero account or issuer is empty, so the
+	// local path check rejects it before the round trip (STTx.cpp:856-862,
+	// TransactionSign.cpp:700-702).
+	const nonCanonicalPath = "A path element is not canonical."
 	for _, test := range []struct {
-		name  string
-		field string
-		value any
+		name    string
+		field   string
+		value   any
+		code    int
+		message string
 	}{
-		{"zero issuer", "SendMax", map[string]any{"currency": "USD", "issuer": "0", "value": "1"}},
-		{"non-native fee with zero issuer", "Fee", map[string]any{"currency": "USD", "issuer": "0", "value": "1"}},
-		{"zero account step", "Paths", []any{[]any{map[string]any{"account": "0"}}}},
-		{"zero issuer after currency step", "Paths", []any{[]any{map[string]any{"currency": "USD"}, map[string]any{"issuer": "0"}}}},
-		{"empty path", "Paths", []any{nil}},
+		{"zero issuer", "SendMax", map[string]any{"currency": "USD", "issuer": "0", "value": "1"}, rpcerrors.RpcINTERNAL, sterilize},
+		{"non-native fee with zero issuer", "Fee", map[string]any{"currency": "USD", "issuer": "0", "value": "1"}, rpcerrors.RpcINTERNAL, sterilize},
+		{"zero account step", "Paths", []any{[]any{map[string]any{"account": "0"}}}, rpcerrors.RpcINVALID_PARAMS, nonCanonicalPath},
+		{"zero issuer after currency step", "Paths", []any{[]any{map[string]any{"currency": "USD"}, map[string]any{"issuer": "0"}}}, rpcerrors.RpcINVALID_PARAMS, nonCanonicalPath},
+		{"empty path", "Paths", []any{nil}, rpcerrors.RpcINTERNAL, sterilize},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fields := map[string]any{
@@ -891,8 +898,8 @@ func TestSignRejectsTransactionsThatCannotRoundTrip(t *testing.T) {
 			result, rpcErr := (&handlers.SignMethod{}).Handle(ctx, params)
 			require.Nil(t, result)
 			require.NotNil(t, rpcErr)
-			assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
-			assert.Equal(t, "Unable to sterilize transaction.", rpcErr.Message)
+			assert.Equal(t, test.code, rpcErr.Code)
+			assert.Equal(t, test.message, rpcErr.Message)
 		})
 	}
 }

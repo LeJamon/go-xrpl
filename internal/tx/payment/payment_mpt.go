@@ -118,7 +118,23 @@ func (p *Payment) applyMPTPayment(ctx *tx.ApplyContext) ter.Result {
 	// Reference: rippled Payment.cpp:560-580
 	amountDeliver := dstAmount
 	isPartialPayment := p.GetFlags()&PaymentFlagPartialPayment != 0
-	if dstAmount > maxMPTokenAmount {
+	if ctx.Rules().Enabled(amendment.FeatureFixCleanup3_5_0) {
+		// MPTs are integral: the cost is exact and rounded up, and an
+		// unrepresentable cost exceeds any SendMax.
+		required, ok := state.TryMPTMulRatio(int64(dstAmount), uint32(rate), mptRateOne, true)
+		exceedsSendMax := !ok || maxSourceAmount < uint64(required)
+		if isPartialPayment && exceedsSendMax {
+			delivered := mptMulRatio(int64(maxSourceAmount), mptRateOne, uint32(rate), false)
+			if delivered <= 0 {
+				return ter.TecPATH_PARTIAL
+			}
+			amountDeliver = uint64(delivered)
+			exceedsSendMax = false
+		}
+		if exceedsSendMax {
+			return ter.TecPATH_PARTIAL
+		}
+	} else if dstAmount > maxMPTokenAmount {
 		// Applying a transfer rate requires a representable signed MPT.
 		if rate != mptRateOne {
 			return ter.TefEXCEPTION
@@ -260,7 +276,12 @@ func (p *Payment) mptDirectTransfer(ctx *tx.ApplyContext, issuance *state.MPToke
 func (p *Payment) mptTransitTransfer(ctx *tx.ApplyContext, issuance *state.MPTokenIssuanceData,
 	issuanceKey keylet.Keylet, amountDeliver, rate uint64, destAccountID [20]byte) ter.Result {
 	// Actual amount sender pays (includes transfer fee)
-	saActual := mptMultiply(amountDeliver, rate, ctx.NumberContext())
+	var saActual uint64
+	if ctx.Rules().Enabled(amendment.FeatureFixCleanup3_5_0) {
+		saActual = uint64(mptMulRatio(int64(amountDeliver), uint32(rate), mptRateOne, true))
+	} else {
+		saActual = mptMultiply(amountDeliver, rate, ctx.NumberContext())
+	}
 
 	// Step 1: Credit receiver (issuer → receiver via rippleCreditMPT)
 	// Outstanding increases by amountDeliver

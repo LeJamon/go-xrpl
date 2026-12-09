@@ -126,7 +126,7 @@ func TestAcceptConsensusResultPropagatesOpenViewFailure(t *testing.T) {
 	require.Equal(t, events, svc.ledgerEventCandidates)
 }
 
-func TestSubmitOpenLedgerTxRetainsPermanentLocalFailure(t *testing.T) {
+func TestSubmitOpenLedgerTxDiscardsMalformedLocalTransaction(t *testing.T) {
 	svc, err := New(DefaultConfig())
 	require.NoError(t, err)
 	require.NoError(t, svc.Start())
@@ -150,7 +150,6 @@ func TestSubmitOpenLedgerTxRetainsPermanentLocalFailure(t *testing.T) {
 	result, err := svc.SubmitOpenLedgerTx(blob, true)
 	require.NoError(t, err)
 	require.Equal(t, openledger.ResultFailure, result)
-	retained, ok := svc.localTxs.Get(hash)
-	require.True(t, ok)
-	require.Equal(t, blob, retained.Blob)
+	_, ok := svc.localTxs.Get(hash)
+	require.False(t, ok)
 }

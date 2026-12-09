@@ -71,7 +71,10 @@ func accountToLoan(loan *loanData, acc *lmath.LoanAccount) {
 // loanMaximumPaymentsPerTransaction / loanPaymentsPerFeeIncrement increments.
 func (l *LoanPay) CalculateBaseFee(view tx.ReadOnlyLedgerView, config tx.EngineConfig) (uint64, error) {
 	number := func(value string) lmath.N { return lendNumForRules(value, config.RequireRules()) }
-	normal := sign.CalculateDefaultBaseFee(l, config)
+	normal, err := sign.CalculateDefaultBaseFee(l, config)
+	if err != nil {
+		return 0, err
+	}
 	if config.RequireRules().Enabled(amendment.FeatureFixCleanup3_4_0) && l.Amount.Signum() <= 0 {
 		return normal, nil
 	}
@@ -79,7 +82,7 @@ func (l *LoanPay) CalculateBaseFee(view tx.ReadOnlyLedgerView, config tx.EngineC
 		return normal, nil
 	}
 	loanID, ok := hashBytes(l.LoanID)
-	if !ok {
+	if !ok || loanID == [32]byte{} {
 		return normal, nil
 	}
 	loan, err := readLoan(view, keylet.LoanByID(loanID))
@@ -125,7 +128,7 @@ func (l *LoanPay) CalculateBaseFee(view tx.ReadOnlyLedgerView, config tx.EngineC
 		threshold := regular.Mul(lmath.FromInt(int64(protocol.LoanMaximumPaymentsPerTransaction)))
 		if amountToLendNumForRules(l.Amount, config.RequireRules()).Cmp(threshold) >= 0 {
 			maxFeeIncrements := protocol.LoanMaximumPaymentsPerTransaction / protocol.LoanPaymentsPerFeeIncrement
-			return uint64(maxFeeIncrements) * normal, nil
+			return sign.MulFeeDrops(uint64(maxFeeIncrements), normal, config.Rules)
 		}
 	}
 	mode := state.RoundDownward
@@ -140,7 +143,7 @@ func (l *LoanPay) CalculateBaseFee(view tx.ReadOnlyLedgerView, config tx.EngineC
 	if feeIncrements < 1 {
 		feeIncrements = 1
 	}
-	return uint64(feeIncrements) * normal, nil
+	return sign.MulFeeDrops(uint64(feeIncrements), normal, config.Rules)
 }
 
 func (l *LoanPay) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) ter.Result {
@@ -229,14 +232,14 @@ func (l *LoanPay) Apply(ctx *tx.ApplyContext) ter.Result {
 	mAsset := mathAsset(asset)
 	integral := mAsset.Integral
 	loanScale := int(loan.LoanScale)
-	openingTotal := tx.NumberContextForRules(ctx.Rules()).ToAmount(number(vinfo.AssetsTotal), l.Amount, state.RoundToNearest)
-	vaultScale := openingTotal.Exponent()
+	fixedPrecision := vinfo.FixedPrecision()
+	vaultScale := vault.VaultScaleForLending(vinfo, ctx.Rules())
 
 	// Where the broker's fee goes: to the owner while cover is above the minimum,
 	// otherwise back into the first-loss cover pool.
 	var minCover lmath.N
 	if ctx.Rules().FixCleanup3_2_0Enabled() {
-		minCover = minimumBrokerCover(number(b.DebtTotal), b.CoverRateMinimum, vaultScale, integral)
+		minCover = minimumBrokerCoverForVault(number(b.DebtTotal), b.CoverRateMinimum, vinfo, ctx.Rules())
 	} else {
 		minCover = brokerCoverRateAtScale(number(b.DebtTotal), b.CoverRateMinimum, loanScale, integral)
 	}
@@ -251,10 +254,19 @@ func (l *LoanPay) Apply(ctx *tx.ApplyContext) ter.Result {
 	}
 
 	// Reverse any impairment before applying the payment.
-	if loan.Flags&LsfLoanImpaired != 0 {
+	wasImpaired := loan.Flags&LsfLoanImpaired != 0
+	var lossReversed lmath.N
+	if wasImpaired {
+		lossReversed = loanVaultExposureForRules(vinfo, loan, ctx.Rules())
 		if r := reverseImpairment(ctx, loan, vinfo, vaultScale); r != ter.TesSUCCESS {
 			return r
 		}
+	}
+	scheduledInterestBefore := lmath.NumScaled(0, 0, lendingNumberScale(ctx.Rules()))
+	if fixedPrecision {
+		scheduledInterestBefore = number(loan.TotalValueOutstanding).
+			Sub(number(loan.PrincipalOutstanding)).
+			Sub(number(loan.ManagementFeeOutstanding))
 	}
 
 	acc := loanToAccount(loan, ctx.Rules())
@@ -273,6 +285,13 @@ func (l *LoanPay) Apply(ctx *tx.ApplyContext) ter.Result {
 		return t
 	}
 	accountToLoan(loan, acc)
+	scheduledInterestDelta := lmath.NumScaled(0, 0, lendingNumberScale(ctx.Rules()))
+	if fixedPrecision {
+		scheduledInterestAfter := number(loan.TotalValueOutstanding).
+			Sub(number(loan.PrincipalOutstanding)).
+			Sub(number(loan.ManagementFeeOutstanding))
+		scheduledInterestDelta = scheduledInterestAfter.Sub(scheduledInterestBefore)
+	}
 	associateLoanAsset(loan, integral, ctx.Rules())
 	if r := updateLoan(ctx, loanKey, loan); r != ter.TesSUCCESS {
 		return r
@@ -281,10 +300,21 @@ func (l *LoanPay) Apply(ctx *tx.ApplyContext) ter.Result {
 	// Vault + broker accounting.
 	accountingDeltas := loanPaymentDeltas(vinfo, parts)
 	rawToVault := parts.PrincipalPaid.Add(parts.InterestPaid)
-	toVaultRounded := lmath.RoundAssetDownward(mAsset, rawToVault, vaultScale)
+	toVaultRounded := rawToVault
+	if fixedPrecision {
+		toVaultRounded = vault.CreditToPosteriorVaultScale(vinfo, rawToVault, ctx.Rules())
+	} else {
+		toVaultRounded = lmath.RoundAssetDownward(mAsset, rawToVault, vaultScale)
+	}
+	if fixedPrecision && toVaultRounded.Signum() == 0 && loan.PaymentRemaining != 0 {
+		return ter.TecPRECISION_LOSS
+	}
 	toBroker := parts.FeePaid
+	if fixedPrecision && !sendFeeToOwner {
+		toBroker = creditToPosteriorBrokerCoverScale(vinfo, b, parts.FeePaid, ctx.Rules())
+	}
 
-	b.DebtTotal = numStr(lmath.AdjustImprecise(mAsset, number(b.DebtTotal), accountingDeltas.debtTotal.Negate(), vaultScale))
+	adjustBrokerDebtTotalForVault(b, vinfo, accountingDeltas.debtTotal.Negate(), vaultScale, ctx.Rules())
 	if !sendFeeToOwner {
 		b.CoverAvailable = numStr(number(b.CoverAvailable).Add(toBroker))
 	}
@@ -293,11 +323,28 @@ func (l *LoanPay) Apply(ctx *tx.ApplyContext) ter.Result {
 		return r
 	}
 
-	if r := creditLoanPayment(vinfo, toVaultRounded, accountingDeltas.assetsTotal, ctx.Rules()); r != ter.TesSUCCESS {
-		return r
-	}
-	if r := vault.UpdateVaultTotals(ctx, vaultKey, vinfo.AssetsTotal, vinfo.AssetsAvailable, vinfo.LossUnrealized); r != ter.TesSUCCESS {
-		return r
+	if fixedPrecision {
+		lossDelta := lmath.NumScaled(0, 0, lendingNumberScale(ctx.Rules()))
+		if wasImpaired {
+			lossDelta = lossReversed.Negate()
+		}
+		if r := vault.UpdateVaultFixedBalances(
+			ctx,
+			vaultKey,
+			toVaultRounded,
+			parts.PrincipalPaid.Negate(),
+			lossDelta,
+			scheduledInterestDelta,
+		); r != ter.TesSUCCESS {
+			return r
+		}
+	} else {
+		if r := creditLoanPayment(vinfo, toVaultRounded, accountingDeltas.assetsTotal, ctx.Rules()); r != ter.TesSUCCESS {
+			return r
+		}
+		if r := vault.UpdateVaultTotals(ctx, vaultKey, vinfo.AssetsTotal, vinfo.AssetsAvailable, vinfo.LossUnrealized); r != ter.TesSUCCESS {
+			return r
+		}
 	}
 
 	// Auth + holdings for the receivers, then move the funds.
@@ -363,7 +410,10 @@ func reverseImpairment(ctx *tx.ApplyContext, loan *loanData, v *vault.VaultLendi
 	if lendNumForRules(v.LossUnrealized, ctx.Rules()).Cmp(loss) < 0 {
 		return ter.TefBAD_LEDGER
 	}
-	newLoss := lmath.AdjustImprecise(asset, lendNumForRules(v.LossUnrealized, ctx.Rules()), loss.Negate(), vaultScale)
+	newLoss := lendNumForRules(v.LossUnrealized, ctx.Rules()).Sub(loss)
+	if !v.FixedPrecision() {
+		newLoss = lmath.AdjustImprecise(asset, lendNumForRules(v.LossUnrealized, ctx.Rules()), loss.Negate(), vaultScale)
+	}
 	v.LossUnrealized = numStr(newLoss)
 	loan.Flags &^= LsfLoanImpaired
 	if !ctx.Rules().Enabled(amendment.FeatureFixCleanup3_4_0) {

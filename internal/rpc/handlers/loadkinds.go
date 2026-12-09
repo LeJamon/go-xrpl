@@ -16,3 +16,11 @@ func setLoadMedium(ctx *types.RpcContext) {
 func setLoadHeavy(ctx *types.RpcContext) {
 	ctx.LoadCost = uint32(resource.FeeHeavyBurdenRPC().Cost())
 }
+
+func setLoadOwnerDirectory(ctx *types.RpcContext, inspected uint32) {
+	if inspected <= 400 {
+		setLoadMedium(ctx)
+		return
+	}
+	setLoadHeavy(ctx)
+}

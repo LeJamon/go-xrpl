@@ -9,10 +9,48 @@ import (
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/lending"
+	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 )
 
 const testAccount = "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"
 const testHash = "1111111111111111111111111111111111111111111111111111111111111111"
+
+func TestLoanSetOverpaymentRate(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		rate    uint32
+		fee     uint32
+		flag    bool
+		cleanup bool
+		want    ter.Result
+	}{
+		{"below", 60_000, 39_999, true, true, ter.TesSUCCESS},
+		{"at_limit", 60_000, 40_000, true, true, ter.TemINVALID},
+		{"above", 60_000, 40_001, true, true, ter.TemINVALID},
+		{"no_overpayment_flag", 60_000, 40_000, false, true, ter.TesSUCCESS},
+		{"before_cleanup", 60_000, 40_000, true, false, ter.TesSUCCESS},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loan := lending.NewLoanSet(testAccount, testHash, "1000")
+			loan.CounterpartySignature = &tx.CounterpartySignature{}
+			loan.OverpaymentInterestRate, loan.OverpaymentFee = &tc.rate, &tc.fee
+			if tc.flag {
+				loan.SetFlags(lending.TfLoanOverpayment)
+			}
+			rules := amendment.EmptyRules()
+			if tc.cleanup {
+				rules = amendment.NewRules([][32]byte{amendment.FeatureFixCleanup3_5_0})
+			}
+			err := loan.PreflightWithFlags(rules, tx.TapNONE)
+			if tc.want == ter.TesSUCCESS && err == nil {
+				return
+			}
+			if result, ok := ter.AsResultError(err); !ok || result.Code != tc.want {
+				t.Fatalf("preflight = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
 
 var registerOnce sync.Once
 

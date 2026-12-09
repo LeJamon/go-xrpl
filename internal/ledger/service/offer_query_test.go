@@ -138,7 +138,7 @@ func insertOffer(t *testing.T, svc *Service, ownerAddr string, sequence uint32, 
 	quality := state.CalculateQualityWithNumberContext(
 		takerGets,
 		takerPays,
-		state.NewNumberContext(state.MantissaScaleSmall, false),
+		tx.NumberContextForRules(nil),
 	)
 	var bookDir [32]byte
 	copy(bookDir[:], bookBase[:])

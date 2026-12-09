@@ -20,6 +20,8 @@ func isPaymentFlowArithmeticPanic(value any) bool {
 		"MPT value overflow",
 		"MPT negate overflow",
 		"MPT subtraction overflow",
+		"MPTAmount overflow",
+		"XRPAmount overflow",
 		"Native currency amount out of range",
 		"Native value overflow",
 		"overflow in muldiv",

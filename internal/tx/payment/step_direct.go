@@ -26,6 +26,7 @@ import (
 //
 // Based on rippled's DirectStepI implementation.
 type DirectStepI struct {
+	parentCloseTime uint32
 	// src is the source account sending IOUs
 	src [20]byte
 
@@ -696,6 +697,19 @@ func (s *DirectStepI) checkAccounts(sb *PaymentSandbox) ter.Result {
 
 // checkLine runs the trust line checks rippled performs after loop detection.
 func (s *DirectStepI) checkLine(sb *PaymentSandbox) ter.Result {
+	if rules := sb.Rules(); rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_5_0) {
+		src, err := state.ReadAccountRoot(sb, s.src)
+		if err != nil {
+			return ter.TefINTERNAL
+		}
+		holder, issuer := s.src, s.dst
+		if src.HasAMMID() {
+			holder, issuer = s.dst, s.src
+		}
+		if result := mptutil.CheckLPTokenAuthorization(sb, holder, issuer, s.currency, s.parentCloseTime); result != ter.TesSUCCESS {
+			return result
+		}
+	}
 	// Offer crossing creates trust lines on demand, so it has nothing to check.
 	if s.offerCrossing {
 		return ter.TesSUCCESS

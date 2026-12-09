@@ -249,7 +249,7 @@ case "$mode" in
     write_common_metadata "$output"
     status_failed=0
     {
-      printf 'required_jobs=lint,lint-advisory,generate,build,build-386,postgres,test,test-mpt-crypto,peer-interop,peer-interop-final,consensus-smoke,consensus-smoke-final,test-repeated,conformance-final\n'
+      printf 'required_jobs=lint,lint-advisory,generate,build,build-386,postgres,test,test-mpt-crypto,peer-interop-final,consensus-smoke-final,test-repeated,conformance-final\n'
       printf 'needs_results=%s\n' "$results_file"
       printf '\n[producer-evidence]\n'
     } >> "$output"
@@ -266,7 +266,7 @@ case "$mode" in
 
     required_jobs=(
       lint lint-advisory generate build build-386 postgres test test-mpt-crypto
-      peer-interop peer-interop-final consensus-smoke consensus-smoke-final
+      peer-interop-final consensus-smoke-final
       test-repeated conformance-final
     )
     for job in "${required_jobs[@]}"; do
@@ -319,9 +319,8 @@ case "$mode" in
       required_producers=(
         lint.txt lint-advisory.txt generate.txt build.txt build-386.txt postgres.txt test-integration-offer.txt test-integration.txt
         test-tx.txt test-core.txt test-libs.txt
-        test-mpt-crypto-ubuntu-latest.txt test-mpt-crypto-macos-latest.txt
-        peer-interop.txt peer-interop-final.txt
-        consensus-smoke-3.3.0.txt consensus-smoke-3.2.0.txt consensus-smoke-final.txt
+        test-mpt-crypto-ubuntu-24.04.txt test-mpt-crypto-macos-latest.txt
+        peer-interop-final.txt consensus-smoke-final.txt
         test-repeated.txt conformance-final.txt
       )
       for producer in "${required_producers[@]}"; do

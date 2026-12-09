@@ -216,7 +216,10 @@ func TestLedgerServeOpenLedgerDoesNotFlushDirtyMaps(t *testing.T) {
 			query := message.QueryTypeIndirect
 			req := &message.GetLedger{
 				InfoType: kind, LedgerSeq: open.Sequence(),
-				NodeIDs: [][]byte{rootNodeID()}, QueryType: &query,
+				QueryType: &query,
+			}
+			if kind != message.LedgerInfoBase {
+				req.NodeIDs = [][]byte{rootNodeID()}
 			}
 			for range 2 {
 				fixture.router.handleMessage(&peermanagement.InboundMessage{

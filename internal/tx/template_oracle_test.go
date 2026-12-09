@@ -43,7 +43,7 @@ func TestTemplateMPTSupportMatchesOracle(t *testing.T) {
 			t.Errorf("%s MPT-supported fields = %v, oracle %v", m[2], got, want)
 		}
 	}
-	if entries != len(txTemplates) {
+	if entries == 0 || entries != len(txTemplates) {
 		t.Errorf("oracle declares %d transaction types, templates %d", entries, len(txTemplates))
 	}
 }

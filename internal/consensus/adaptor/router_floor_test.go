@@ -95,7 +95,7 @@ func TestRouter_HashOnlyHeaderBelowFloorTerminatesConsensusTarget(t *testing.T) 
 	r.catchupReplay.engine = r.engine
 	r.SetMinimumOnlineFloor(stubFloor(100))
 	rootHash, rootData, _ := buildSelfHealSourceState(t)
-	headerData := header.AddRaw(header.LedgerHeader{LedgerIndex: 50, AccountHash: rootHash}, false)
+	headerData := header.AddRaw(header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 50, AccountHash: rootHash}, false)
 	target := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 	r.catchupReplay.consensusRecovery = consensusRecovery{targetHash: target, stepHash: target}
 	acquisition := inbound.New(target, 0, 7, serveTestLogger(), r.catchupReplay.acquisitionOpts()...)
@@ -126,7 +126,7 @@ func TestRouter_HashOnlyHeaderAtFloorIsAdmitted(t *testing.T) {
 	r, _, _, _ := makeRouter(t)
 	r.SetMinimumOnlineFloor(stubFloor(100))
 	rootHash, rootData, _ := buildSelfHealSourceState(t)
-	headerData := header.AddRaw(header.LedgerHeader{LedgerIndex: 100, AccountHash: rootHash}, false)
+	headerData := header.AddRaw(header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 100, AccountHash: rootHash}, false)
 	target := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 	acquisition := inbound.New(target, 0, 7, serveTestLogger(), r.catchupReplay.acquisitionOpts()...)
 

@@ -130,6 +130,22 @@ func (c *Consumer) SetPublicKey(publicKey string) {
 	}
 }
 
+// Retain keeps the same resource entry active until the returned consumer is released.
+func (c *Consumer) Retain() *Consumer {
+	if c == nil || c.state == nil {
+		return nil
+	}
+	c.state.mu.RLock()
+	defer c.state.mu.RUnlock()
+	m, e := c.state.m, c.state.e
+	if m == nil || e == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.acquireLocalLocked(e)
+}
+
 func (c *Consumer) Release() {
 	if c == nil || c.state == nil {
 		return

@@ -388,8 +388,8 @@ func checkPaymentWithRules(txMap map[string]any, params json.RawMessage, doPath 
 		if pathResult == nil {
 			return rpcInternalInvariantError("payment: path construction returned no result")
 		}
-		if pathResult.SourceCurrencyOverflow {
-			return rpcInternalInvariantError("payment: source currency limit exceeded")
+		if pathResult.Failed {
+			return rpcInternalInvariantError("payment: path search failed")
 		}
 		if len(pathResult.Alternatives) == 0 {
 			return nil
@@ -585,7 +585,11 @@ func signTransactionJSON(rpcCtx *types.RpcContext, rawParams json.RawMessage, fi
 	if rpcErr := checkPaymentWithRules(txMap, rawParams, !offline, rpcCtx, rules); rpcErr != nil {
 		return nil, rpcErr
 	}
-	if _, ok := txMap["Signers"]; ok {
+	signatureObject := txMap
+	if signatureTargetPresent {
+		signatureObject, _ = txMap[signatureTarget].(map[string]any)
+	}
+	if _, ok := signatureObject["Signers"]; ok {
 		return nil, rpcErrorAlreadyMultisigned()
 	}
 	if !signatureTargetPresent && !offline {

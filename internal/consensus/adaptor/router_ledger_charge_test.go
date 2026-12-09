@@ -84,24 +84,18 @@ func TestRouter_InboundFramesSelectOnePeerFee(t *testing.T) {
 	}
 
 	r, _ := makeRouterWithRelayRecorder(t)
-	manifestRouter, _, _ := routerWithCache(t, nil, 0, 0)
-	send := func(data message.Message) {
+	writeFrame := func(data message.Message) {
 		t.Helper()
 		frame, err := message.EncodeFrame(data)
 		require.NoError(t, err)
 		require.NoError(t, connection.overlay.overlay.Send(connection.peerID, frame))
-
-		lane := client.overlay.LedgerDataMessages()
-		if data.Type() == message.TypeManifests {
-			lane = client.overlay.ManifestMessages()
-		}
+	}
+	send := func(data message.Message) {
+		t.Helper()
+		writeFrame(data)
 		select {
-		case inbound := <-lane:
-			if data.Type() == message.TypeManifests {
-				manifestRouter.processManifestJob(inbound)
-			} else {
-				r.handleInboundMessage(inbound)
-			}
+		case inbound := <-client.overlay.LedgerDataMessages():
+			r.handleInboundMessage(inbound)
 		case <-time.After(progressTimeout):
 			t.Fatalf("%s did not reach the processing lane", data.Type())
 		}
@@ -178,13 +172,19 @@ func TestRouter_InboundFramesSelectOnePeerFee(t *testing.T) {
 	send(valid)
 	assertOneCharge(before, message.TypeReplayDeltaResponse, resource.FeeTrivialPeer(), "")
 
-	before = len(journal.snapshot())
-	send(&message.Manifests{})
-	assertOneCharge(before, message.TypeManifests, resource.FeeUselessData(), "empty")
-
+	manifestRouter, _, _ := routerWithCache(t, nil, 0, 0)
 	entry := message.Manifest{STObject: buildWireManifest(t, 1, 0x26, 0x27)}
 	before = len(journal.snapshot())
-	send(&message.Manifests{List: []message.Manifest{entry}})
+	writeFrame(&message.Manifests{})
+	writeFrame(&message.Manifests{List: []message.Manifest{entry}})
+	select {
+	case inbound := <-client.overlay.ManifestMessages():
+		assertOneCharge(before, message.TypeManifests, resource.FeeUselessData(), "empty")
+		before = len(journal.snapshot())
+		manifestRouter.processManifestJob(inbound)
+	case <-time.After(progressTimeout):
+		t.Fatal("nonempty manifest did not reach the processing lane")
+	}
 	assertOneCharge(before, message.TypeManifests, resource.FeeTrivialPeer(), "")
 
 	valid.Transactions = nil

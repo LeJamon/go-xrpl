@@ -392,7 +392,8 @@ func DecodeBytesAllowOverCap(b []byte) (map[string]any, error) {
 	return st.ToJSONStrict(p)
 }
 
-// DecodeBytesGeneric accepts a top-level object-end marker and preserves raw wire amounts.
+// DecodeBytesGeneric decodes a generic STObject, keeping raw wire amounts and
+// numeric codes that have no registered name.
 func DecodeBytesGeneric(b []byte) (map[string]any, error) {
 	p := serdes.NewGenericObjectParser(b, definitions.Get())
 	st := types.NewSTObject(serdes.NewBinarySerializer(serdes.DefaultFieldIDCodec()))

@@ -25,6 +25,7 @@ func TestBatchInnerWrappers(t *testing.T) {
 		for _, wrapper := range innerWrappers {
 			t.Run(fmt.Sprintf("fix=%t/%s", enabled, wrapper), func(t *testing.T) {
 				env := newBatchEnv(t)
+				env.DisableFeature("fixCleanup3_5_0")
 				env.EnableFeature("BatchV1_1")
 				if enabled {
 					env.EnableFeature("fixBatchV1_2")
@@ -144,6 +145,7 @@ func TestBatchWrapperWireIdentity(t *testing.T) {
 
 func TestBatchWrapperChangeInvalidatesOuterSignature(t *testing.T) {
 	env := newBatchEnv(t)
+	env.DisableFeature("fixCleanup3_5_0")
 	env.DisableFeature("fixBatchV1_2")
 	alice, bob := jtx.NewAccount("alice"), jtx.NewAccount("bob")
 	env.Fund(alice, bob)

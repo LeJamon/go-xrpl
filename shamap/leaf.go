@@ -230,6 +230,9 @@ func newAccountStateLeafFromWire(data []byte) (*leafNode, error) {
 	}
 	stateData := nodeData[:keyStart]
 	item := NewItem(key, stateData)
+	if item == nil {
+		return nil, errItemTooLarge
+	}
 	node, err := newLeafNode(leafAccountState, item)
 	if err != nil {
 		return nil, err
@@ -256,6 +259,9 @@ func newTransactionLeafFromWire(data []byte) (*leafNode, error) {
 	nodeData := data[:len(data)-1]
 	key := sha512half.Sum(protocol.HashPrefixTransactionID().Bytes(), nodeData)
 	item := NewItem(key, nodeData)
+	if item == nil {
+		return nil, errItemTooLarge
+	}
 	node, err := newLeafNode(leafTransaction, item)
 	if err != nil {
 		return nil, err
@@ -283,6 +289,9 @@ func newTransactionWithMetaLeafFromWire(data []byte) (*leafNode, error) {
 	copy(key[:], nodeData[keyStart:])
 	txData := nodeData[:keyStart]
 	item := NewItem(key, txData)
+	if item == nil {
+		return nil, errItemTooLarge
+	}
 	node, err := newLeafNode(leafTransactionWithMeta, item)
 	if err != nil {
 		return nil, err

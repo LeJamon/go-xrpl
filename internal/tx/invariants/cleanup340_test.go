@@ -7,6 +7,7 @@ import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/stretchr/testify/require"
 )
 
@@ -28,7 +29,7 @@ func TestPermissionedDEXCleanup340ConsumedOffer(t *testing.T) {
 					change.DeleteFinal = final
 				}
 				domain := [32]byte{9}
-				transaction := domainTx{stubTx: stubTx{txType: TypeOfferCreate}, domain: &domain}
+				transaction := domainTx{stubTx: stubTx{txType: protocol.TxTypeOfferCreate}, domain: &domain}
 				rules := amendment.NewRulesBuilder().FromPreset(amendment.PresetAllSupported)
 				if enabled {
 					rules.Enable(amendment.FeatureFixCleanup3_4_0)

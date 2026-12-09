@@ -20,11 +20,14 @@ func newLedgerNodeChargeAcquisition(t *testing.T, r *Router, transaction bool) (
 	t.Helper()
 
 	seq := r.adaptor.LedgerService().GetClosedLedger().Sequence()
-	h := header.LedgerHeader{LedgerIndex: seq}
+	h := header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: seq}
 	var source *shamap.SHAMap
 	var opts []inbound.Option
 	if transaction {
 		source, h.TxHash, _ = buildTxSetForTest(t, 2)
+		// The state is local to a transaction-only acquisition, but its header
+		// still names one: a zero account hash names no ledger at all.
+		h.AccountHash = [32]byte{0xA5}
 		opts = append(opts, inbound.WithTransactionOnly())
 	} else {
 		source = shamap.New(shamap.TypeState)

@@ -571,13 +571,17 @@ func TestSimulateMethod_SignedMultisig(t *testing.T) {
 		assert.True(t, feeProbe.HasField("SigningPubKey"))
 		assert.True(t, feeProbe.HasField("TxnSignature"))
 		require.NotNil(t, feeProbe.SponsorSignature)
+		assert.False(t, feeProbe.SponsorSignature.HasField("SigningPubKey"),
+			"SponsorSignature with Signers must not be autofilled with SigningPubKey")
+		assert.True(t, feeProbe.SponsorSignature.HasField("TxnSignature"))
 		require.Len(t, feeProbe.SponsorSignature.Signers, 1)
 		assert.Equal(t, validAccountAddress, feeProbe.SponsorSignature.Signers[0].Signer.Account)
 		response := result.(map[string]any)
 		txJSON := response["tx_json"].(map[string]any)
 		sponsor, ok := txJSON["SponsorSignature"].(map[string]any)
 		require.True(t, ok)
-		assert.Equal(t, "", sponsor["SigningPubKey"])
+		assert.NotContains(t, sponsor, "SigningPubKey",
+			"SponsorSignature with Signers must not be autofilled with SigningPubKey")
 		assert.Equal(t, "", sponsor["TxnSignature"])
 		signers, ok := sponsor["Signers"].([]any)
 		require.True(t, ok)
@@ -684,6 +688,69 @@ func TestSimulateMethod_InnerBatchFlagRejected(t *testing.T) {
 			assert.Equal(t, "tfInnerBatchTxn flag is not allowed on top-level transactions.", rpcErr.Message)
 		})
 	}
+}
+
+// rippled 3.5.0-rc1 (#8568) lets only admins simulate a transaction carrying
+// Bytecode or Gas, since simulate cannot charge for running WASM.
+func TestSimulateMethod_WasmFieldsRequireAdmin(t *testing.T) {
+	escrowCreate := func() map[string]any {
+		return map[string]any{
+			"TransactionType": "EscrowCreate",
+			"Account":         validAccountAddress,
+			"Destination":     validAccountAddress,
+			"Amount":          "1000000",
+			"CancelAfter":     1_000_000_000,
+		}
+	}
+	escrowFinish := func() map[string]any {
+		return map[string]any{
+			"TransactionType": "EscrowFinish",
+			"Account":         validAccountAddress,
+			"Owner":           validAccountAddress,
+			"OfferSequence":   1,
+		}
+	}
+	withField := func(build func() map[string]any, field string, value any) func() map[string]any {
+		return func() map[string]any {
+			tx := build()
+			tx[field] = value
+			return tx
+		}
+	}
+	wasmTxs := map[string]func() map[string]any{
+		"bytecode":         withField(escrowCreate, "Bytecode", "0061736D01000000"),
+		"invalid_bytecode": withField(escrowCreate, "Bytecode", "DEADBEEF"),
+		"gas":              withField(escrowFinish, "Gas", 10_000),
+	}
+	simulate := func(role types.Role, txJSON map[string]any) *rpcerrors.RpcError {
+		ctx := &types.RpcContext{
+			Context:    context.Background(),
+			Role:       role,
+			ApiVersion: types.ApiVersion2,
+			Services:   newSimulateTestServices(newMockLedgerServiceSimulate()),
+		}
+		paramsJSON, err := json.Marshal(map[string]any{"tx_json": txJSON})
+		require.NoError(t, err)
+		_, rpcErr := (&handlers.SimulateMethod{}).Handle(ctx, paramsJSON)
+		return rpcErr
+	}
+
+	for name, txJSON := range wasmTxs {
+		t.Run(name, func(t *testing.T) {
+			for _, role := range []types.Role{types.RoleGuest, types.RoleUser, types.RoleIdentified, types.RoleProxy} {
+				rpcErr := simulate(role, txJSON())
+				require.NotNil(t, rpcErr)
+				assert.Equal(t, rpcerrors.RpcNO_PERMISSION, rpcErr.Code)
+				assert.Equal(t, "noPermission", rpcErr.ErrorString)
+				assert.Equal(t, "WASM transactions are only supported in admin mode.", rpcErr.Message)
+			}
+			assert.Nil(t, simulate(types.RoleAdmin, txJSON()))
+		})
+	}
+
+	// Without these fields, simulate runs as usual.
+	assert.Nil(t, simulate(types.RoleUser, escrowCreate()))
+	assert.Nil(t, simulate(types.RoleUser, escrowFinish()))
 }
 
 func TestSimulateMethod_SuccessfulSimulation(t *testing.T) {
@@ -948,7 +1015,9 @@ func TestSimulateMethodBinaryRejectsInvalidPathElement(t *testing.T) {
 	}
 }
 
-func TestSimulateMethodBinaryUsesGenericObjectDecode(t *testing.T) {
+// A tx_blob is decoded as a generic STObject, which rejects a top-level
+// end-of-object marker (STObject.cpp:229-235, Simulate.cpp:208-216).
+func TestSimulateMethodBinaryRejectsTopLevelObjectEndMarker(t *testing.T) {
 	blob, err := binarycodec.Encode(map[string]any{
 		"TransactionType": "AccountSet",
 		"Account":         validAccountAddress,
@@ -969,10 +1038,10 @@ func TestSimulateMethodBinaryUsesGenericObjectDecode(t *testing.T) {
 	require.NoError(t, err)
 
 	result, rpcErr := (&handlers.SimulateMethod{}).Handle(ctx, paramsJSON)
-	require.Nil(t, rpcErr)
-	response, ok := result.(map[string]any)
-	require.True(t, ok)
-	require.Contains(t, response, "tx_json")
+	require.Nil(t, result)
+	require.NotNil(t, rpcErr)
+	assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+	assert.Equal(t, "Invalid field 'tx_blob'.", rpcErr.Message)
 }
 
 func TestSimulateUnknownNumericTransactionType(t *testing.T) {

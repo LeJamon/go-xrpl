@@ -270,23 +270,13 @@ func TestTransactionEntryNonStringTxHash(t *testing.T) {
 		Services:   newTransactionEntryTestServices(mock),
 	}
 
-	for _, tc := range []struct {
-		txHash      string
-		errorString string
-		code        int
-	}{
-		{txHash: `5`, errorString: "malformedRequest", code: rpcerrors.RpcUNKNOWN},
-		{txHash: `true`, errorString: "malformedRequest", code: rpcerrors.RpcUNKNOWN},
-		{txHash: `null`, errorString: "malformedRequest", code: rpcerrors.RpcUNKNOWN},
-		{txHash: `[]`, errorString: "internal", code: rpcerrors.RpcINTERNAL},
-		{txHash: `{}`, errorString: "internal", code: rpcerrors.RpcINTERNAL},
-	} {
-		t.Run(tc.txHash, func(t *testing.T) {
-			result, rpcErr := method.Handle(ctx, json.RawMessage(`{"tx_hash":`+tc.txHash+`,"ledger_index":"validated"}`))
+	for _, txHash := range []string{`0`, `5`, `true`, `null`, `[]`, `{}`} {
+		t.Run(txHash, func(t *testing.T) {
+			result, rpcErr := method.Handle(ctx, json.RawMessage(`{"tx_hash":`+txHash+`,"ledger_index":"validated"}`))
 			assert.Nil(t, result)
 			require.NotNil(t, rpcErr)
-			assert.Equal(t, tc.errorString, rpcErr.ErrorString)
-			assert.Equal(t, tc.code, rpcErr.Code)
+			assert.Equal(t, "malformedRequest", rpcErr.ErrorString)
+			assert.Equal(t, rpcerrors.RpcUNKNOWN, rpcErr.Code)
 		})
 	}
 }
@@ -447,7 +437,6 @@ func TestTransactionEntryTxNotFound(t *testing.T) {
 	for _, txHash := range []string{
 		`"E2FE8D4AF3FCC3944DDF6CD8CDDC5E3F0AD50863EF8919AFEF10CB6408CD4D05"`,
 		`"0"`,
-		`0`,
 	} {
 		t.Run(txHash, func(t *testing.T) {
 			result, rpcErr := method.Handle(ctx, json.RawMessage(`{"tx_hash":`+txHash+`,"ledger_index":"validated"}`))

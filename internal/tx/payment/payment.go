@@ -296,10 +296,12 @@ func (p *Payment) validate(rules *amendment.Rules) error {
 		}
 	}
 
-	for _, path := range p.Paths {
-		for _, elem := range path {
-			if elem.Account == "" && elem.Currency == "" && elem.Issuer == "" && elem.MPTIssuanceID == "" {
-				return ter.Errorf(ter.TemBAD_PATH, "path element has no account, currency, issuer, or MPT issuance")
+	if rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_5_0) {
+		for _, path := range p.Paths {
+			for _, elem := range path {
+				if !tx.CanonicalPathStep(elem.Account, elem.Currency, elem.Issuer, elem.MPTIssuanceID) {
+					return ter.Errorf(ter.TemBAD_PATH, "non-canonical path element")
+				}
 			}
 		}
 	}

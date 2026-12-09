@@ -18,7 +18,8 @@
 #
 # Knobs (env vars):
 #   GOXRPL_IMAGE        image to use for goxrpl-0 (default: goxrpl:latest)
-#   RIPPLED_IMAGE       image to use for rippled-0,1 (default: xrpllabsofficial/xrpld:3.3.0)
+#   RIPPLED_IMAGE       image to use for rippled-0,1 (default: the pinned ORACLE_IMAGE;
+#                       build it with docker build -t <image> scripts/peer-interop)
 #   MIN_SEQ_EMPTY       minimum validated seq for the empty-ledger phase (default 15)
 #   PAYMENT_COUNT       payments to submit (default 5)
 #   BOOT_TIMEOUT        seconds to wait for the network to validate seq>=MIN_SEQ_EMPTY (default 180)
@@ -31,7 +32,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 COMPOSE_FILE="$SCRIPT_DIR/docker-compose.yml"
 
 GOXRPL_IMAGE="${GOXRPL_IMAGE:-goxrpl:latest}"
-RIPPLED_IMAGE="${RIPPLED_IMAGE:-xrpllabsofficial/xrpld:3.3.0}"
+RIPPLED_IMAGE="${RIPPLED_IMAGE:-$(sed -n 's/^ORACLE_IMAGE=//p' "$SCRIPT_DIR/../../internal/testutil/rippled/pin.env")}"
 MIN_SEQ_EMPTY="${MIN_SEQ_EMPTY:-15}"
 PAYMENT_COUNT="${PAYMENT_COUNT:-5}"
 BOOT_TIMEOUT="${BOOT_TIMEOUT:-180}"
@@ -359,6 +360,9 @@ if ! wait_validated_at_least "$MIN_SEQ_EMPTY" "$BOOT_TIMEOUT"; then
     log "phase 1 failed — dumping container logs"
     compose logs --no-color --tail=80
     exit 1
+fi
+if [[ "${CHECK_RPC_READER:-0}" == "1" ]]; then
+    python3 "$SCRIPT_DIR/rpc-reader.py" "$(rpc_url rippled-0)" "$(rpc_url goxrpl-0)" || exit 1
 fi
 if ! assert_hashes_agree "phase 1 / empty"; then
     log "phase 1 hash divergence — dumping container logs"

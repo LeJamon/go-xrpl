@@ -24,11 +24,6 @@ type DirectoryNode struct {
 	present           uint64
 	decoded           bool
 	dirty             bool
-	Flags             uint32
-	RootIndex         string // Hash256 (uppercase hex)
-	Indexes           []string
-	IndexNext         string // UInt64 (lowercase hex, no leading zeros)
-	IndexPrevious     string // UInt64 (lowercase hex, no leading zeros)
 	Owner             string // AccountID (base58)
 	TakerPaysCurrency string // Hash160 (uppercase hex)
 	TakerPaysIssuer   string // Hash160 (uppercase hex)
@@ -37,10 +32,15 @@ type DirectoryNode struct {
 	TakerGetsIssuer   string // Hash160 (uppercase hex)
 	TakerGetsMPT      string
 	ExchangeRate      string // UInt64 (lowercase hex, no leading zeros)
+	Indexes           []string
+	RootIndex         string // Hash256 (uppercase hex)
+	IndexNext         string // UInt64 (lowercase hex, no leading zeros)
+	IndexPrevious     string // UInt64 (lowercase hex, no leading zeros)
 	NFTokenID         string // Hash256 (uppercase hex)
-	DomainID          string // Hash256 (uppercase hex)
 	PreviousTxnID     string // Hash256 (uppercase hex)
 	PreviousTxnLgrSeq uint32
+	DomainID          string // Hash256 (uppercase hex)
+	Flags             uint32
 	LedgerIndex       string // Hash256 (uppercase hex)
 	Sponsor           string // AccountID (base58)
 }
@@ -51,12 +51,7 @@ func (*DirectoryNode) Type() Type {
 }
 
 const (
-	directorynodeBitFlags uint64 = 1 << iota
-	directorynodeBitRootIndex
-	directorynodeBitIndexes
-	directorynodeBitIndexNext
-	directorynodeBitIndexPrevious
-	directorynodeBitOwner
+	directorynodeBitOwner uint64 = 1 << iota
 	directorynodeBitTakerPaysCurrency
 	directorynodeBitTakerPaysIssuer
 	directorynodeBitTakerPaysMPT
@@ -64,48 +59,18 @@ const (
 	directorynodeBitTakerGetsIssuer
 	directorynodeBitTakerGetsMPT
 	directorynodeBitExchangeRate
+	directorynodeBitIndexes
+	directorynodeBitRootIndex
+	directorynodeBitIndexNext
+	directorynodeBitIndexPrevious
 	directorynodeBitNFTokenID
-	directorynodeBitDomainID
 	directorynodeBitPreviousTxnID
 	directorynodeBitPreviousTxnLgrSeq
+	directorynodeBitDomainID
+	directorynodeBitFlags
 	directorynodeBitLedgerIndex
 	directorynodeBitSponsor
 )
-
-// SetFlags assigns Flags and updates its serialized presence.
-func (d *DirectoryNode) SetFlags(value uint32) {
-	d.Flags = value
-	d.dirty = true
-	d.present |= directorynodeBitFlags
-}
-
-// SetRootIndex assigns RootIndex and updates its serialized presence.
-func (d *DirectoryNode) SetRootIndex(value string) {
-	d.RootIndex = value
-	d.dirty = true
-	d.present |= directorynodeBitRootIndex
-}
-
-// SetIndexes assigns Indexes and updates its serialized presence.
-func (d *DirectoryNode) SetIndexes(value []string) {
-	d.Indexes = value
-	d.dirty = true
-	d.present |= directorynodeBitIndexes
-}
-
-// SetIndexNext assigns IndexNext and updates its serialized presence.
-func (d *DirectoryNode) SetIndexNext(value string) {
-	d.IndexNext = value
-	d.dirty = true
-	d.present |= directorynodeBitIndexNext
-}
-
-// SetIndexPrevious assigns IndexPrevious and updates its serialized presence.
-func (d *DirectoryNode) SetIndexPrevious(value string) {
-	d.IndexPrevious = value
-	d.dirty = true
-	d.present |= directorynodeBitIndexPrevious
-}
 
 // SetOwner assigns Owner and updates its serialized presence.
 func (d *DirectoryNode) SetOwner(value string) {
@@ -163,18 +128,39 @@ func (d *DirectoryNode) SetExchangeRate(value string) {
 	d.present |= directorynodeBitExchangeRate
 }
 
+// SetIndexes assigns Indexes and updates its serialized presence.
+func (d *DirectoryNode) SetIndexes(value []string) {
+	d.Indexes = value
+	d.dirty = true
+	d.present |= directorynodeBitIndexes
+}
+
+// SetRootIndex assigns RootIndex and updates its serialized presence.
+func (d *DirectoryNode) SetRootIndex(value string) {
+	d.RootIndex = value
+	d.dirty = true
+	d.present |= directorynodeBitRootIndex
+}
+
+// SetIndexNext assigns IndexNext and updates its serialized presence.
+func (d *DirectoryNode) SetIndexNext(value string) {
+	d.IndexNext = value
+	d.dirty = true
+	d.present |= directorynodeBitIndexNext
+}
+
+// SetIndexPrevious assigns IndexPrevious and updates its serialized presence.
+func (d *DirectoryNode) SetIndexPrevious(value string) {
+	d.IndexPrevious = value
+	d.dirty = true
+	d.present |= directorynodeBitIndexPrevious
+}
+
 // SetNFTokenID assigns NFTokenID and updates its serialized presence.
 func (d *DirectoryNode) SetNFTokenID(value string) {
 	d.NFTokenID = value
 	d.dirty = true
 	d.present |= directorynodeBitNFTokenID
-}
-
-// SetDomainID assigns DomainID and updates its serialized presence.
-func (d *DirectoryNode) SetDomainID(value string) {
-	d.DomainID = value
-	d.dirty = true
-	d.present |= directorynodeBitDomainID
 }
 
 // SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
@@ -191,6 +177,20 @@ func (d *DirectoryNode) SetPreviousTxnLgrSeq(value uint32) {
 	d.present |= directorynodeBitPreviousTxnLgrSeq
 }
 
+// SetDomainID assigns DomainID and updates its serialized presence.
+func (d *DirectoryNode) SetDomainID(value string) {
+	d.DomainID = value
+	d.dirty = true
+	d.present |= directorynodeBitDomainID
+}
+
+// SetFlags assigns Flags and updates its serialized presence.
+func (d *DirectoryNode) SetFlags(value uint32) {
+	d.Flags = value
+	d.dirty = true
+	d.present |= directorynodeBitFlags
+}
+
 // SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
 func (d *DirectoryNode) SetLedgerIndex(value string) {
 	d.LedgerIndex = value
@@ -203,119 +203,6 @@ func (d *DirectoryNode) SetSponsor(value string) {
 	d.Sponsor = value
 	d.dirty = true
 	d.present |= directorynodeBitSponsor
-}
-
-// HasFlags reports whether Flags is present.
-func (d *DirectoryNode) HasFlags() bool {
-	return d != nil && d.present&directorynodeBitFlags != 0
-}
-
-// GetFlags returns the typed UInt32 value.
-func (d *DirectoryNode) GetFlags() (uint32, error) {
-	if d == nil {
-		return 0, nil
-	}
-	return d.Flags, nil
-}
-
-// SetFlagsValue assigns a typed UInt32 value.
-func (d *DirectoryNode) SetFlagsValue(value uint32) {
-	d.SetFlags(value)
-}
-
-// HasRootIndex reports whether RootIndex is present.
-func (d *DirectoryNode) HasRootIndex() bool {
-	return d != nil && d.present&directorynodeBitRootIndex != 0
-}
-
-// GetRootIndex returns the typed 256-bit hash.
-func (d *DirectoryNode) GetRootIndex() ([32]byte, error) {
-	var result [32]byte
-	if d == nil {
-		return result, nil
-	}
-	raw, err := hashValueFromString(d.RootIndex, "DirectoryNode.RootIndex", 32)
-	copy(result[:], raw)
-	return result, err
-}
-
-// SetRootIndexValue assigns a typed 256-bit hash.
-func (d *DirectoryNode) SetRootIndexValue(value [32]byte) {
-	d.SetRootIndex(hashValueToString(value[:]))
-}
-
-// HasIndexes reports whether Indexes is present.
-func (d *DirectoryNode) HasIndexes() bool {
-	return d != nil && d.present&directorynodeBitIndexes != 0
-}
-
-// GetIndexes returns the typed Vector256 values.
-func (d *DirectoryNode) GetIndexes() (Vector256Value, error) {
-	if d == nil || d.Indexes == nil {
-		return nil, nil
-	}
-	return vector256ValueFromStrings(d.Indexes, "DirectoryNode.Indexes")
-}
-
-// SetIndexesValue assigns typed Vector256 values.
-func (d *DirectoryNode) SetIndexesValue(value Vector256Value) {
-	d.SetIndexes(vector256ValueToStrings(value))
-}
-
-// HasIndexNext reports whether IndexNext is present.
-func (d *DirectoryNode) HasIndexNext() bool {
-	return d != nil && d.present&directorynodeBitIndexNext != 0
-}
-
-// ClearIndexNext removes IndexNext from the serialized entry.
-func (d *DirectoryNode) ClearIndexNext() {
-	if d == nil {
-		return
-	}
-	d.IndexNext = ""
-	d.present &^= directorynodeBitIndexNext
-	d.dirty = true
-}
-
-// GetIndexNext returns the typed UInt64 value.
-func (d *DirectoryNode) GetIndexNext() (uint64, error) {
-	if d == nil {
-		return 0, nil
-	}
-	return uint64ValueFromString(d.IndexNext, "DirectoryNode.IndexNext", false)
-}
-
-// SetIndexNextValue assigns a typed UInt64 value.
-func (d *DirectoryNode) SetIndexNextValue(value uint64) {
-	d.SetIndexNext(uint64ValueToString(value, false))
-}
-
-// HasIndexPrevious reports whether IndexPrevious is present.
-func (d *DirectoryNode) HasIndexPrevious() bool {
-	return d != nil && d.present&directorynodeBitIndexPrevious != 0
-}
-
-// ClearIndexPrevious removes IndexPrevious from the serialized entry.
-func (d *DirectoryNode) ClearIndexPrevious() {
-	if d == nil {
-		return
-	}
-	d.IndexPrevious = ""
-	d.present &^= directorynodeBitIndexPrevious
-	d.dirty = true
-}
-
-// GetIndexPrevious returns the typed UInt64 value.
-func (d *DirectoryNode) GetIndexPrevious() (uint64, error) {
-	if d == nil {
-		return 0, nil
-	}
-	return uint64ValueFromString(d.IndexPrevious, "DirectoryNode.IndexPrevious", false)
-}
-
-// SetIndexPreviousValue assigns a typed UInt64 value.
-func (d *DirectoryNode) SetIndexPreviousValue(value uint64) {
-	d.SetIndexPrevious(uint64ValueToString(value, false))
 }
 
 // HasOwner reports whether Owner is present.
@@ -565,6 +452,101 @@ func (d *DirectoryNode) SetExchangeRateValue(value uint64) {
 	d.SetExchangeRate(uint64ValueToString(value, false))
 }
 
+// HasIndexes reports whether Indexes is present.
+func (d *DirectoryNode) HasIndexes() bool {
+	return d != nil && d.present&directorynodeBitIndexes != 0
+}
+
+// GetIndexes returns the typed Vector256 values.
+func (d *DirectoryNode) GetIndexes() (Vector256Value, error) {
+	if d == nil || d.Indexes == nil {
+		return nil, nil
+	}
+	return vector256ValueFromStrings(d.Indexes, "DirectoryNode.Indexes")
+}
+
+// SetIndexesValue assigns typed Vector256 values.
+func (d *DirectoryNode) SetIndexesValue(value Vector256Value) {
+	d.SetIndexes(vector256ValueToStrings(value))
+}
+
+// HasRootIndex reports whether RootIndex is present.
+func (d *DirectoryNode) HasRootIndex() bool {
+	return d != nil && d.present&directorynodeBitRootIndex != 0
+}
+
+// GetRootIndex returns the typed 256-bit hash.
+func (d *DirectoryNode) GetRootIndex() ([32]byte, error) {
+	var result [32]byte
+	if d == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(d.RootIndex, "DirectoryNode.RootIndex", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetRootIndexValue assigns a typed 256-bit hash.
+func (d *DirectoryNode) SetRootIndexValue(value [32]byte) {
+	d.SetRootIndex(hashValueToString(value[:]))
+}
+
+// HasIndexNext reports whether IndexNext is present.
+func (d *DirectoryNode) HasIndexNext() bool {
+	return d != nil && d.present&directorynodeBitIndexNext != 0
+}
+
+// ClearIndexNext removes IndexNext from the serialized entry.
+func (d *DirectoryNode) ClearIndexNext() {
+	if d == nil {
+		return
+	}
+	d.IndexNext = ""
+	d.present &^= directorynodeBitIndexNext
+	d.dirty = true
+}
+
+// GetIndexNext returns the typed UInt64 value.
+func (d *DirectoryNode) GetIndexNext() (uint64, error) {
+	if d == nil {
+		return 0, nil
+	}
+	return uint64ValueFromString(d.IndexNext, "DirectoryNode.IndexNext", false)
+}
+
+// SetIndexNextValue assigns a typed UInt64 value.
+func (d *DirectoryNode) SetIndexNextValue(value uint64) {
+	d.SetIndexNext(uint64ValueToString(value, false))
+}
+
+// HasIndexPrevious reports whether IndexPrevious is present.
+func (d *DirectoryNode) HasIndexPrevious() bool {
+	return d != nil && d.present&directorynodeBitIndexPrevious != 0
+}
+
+// ClearIndexPrevious removes IndexPrevious from the serialized entry.
+func (d *DirectoryNode) ClearIndexPrevious() {
+	if d == nil {
+		return
+	}
+	d.IndexPrevious = ""
+	d.present &^= directorynodeBitIndexPrevious
+	d.dirty = true
+}
+
+// GetIndexPrevious returns the typed UInt64 value.
+func (d *DirectoryNode) GetIndexPrevious() (uint64, error) {
+	if d == nil {
+		return 0, nil
+	}
+	return uint64ValueFromString(d.IndexPrevious, "DirectoryNode.IndexPrevious", false)
+}
+
+// SetIndexPreviousValue assigns a typed UInt64 value.
+func (d *DirectoryNode) SetIndexPreviousValue(value uint64) {
+	d.SetIndexPrevious(uint64ValueToString(value, false))
+}
+
 // HasNFTokenID reports whether NFTokenID is present.
 func (d *DirectoryNode) HasNFTokenID() bool {
 	return d != nil && d.present&directorynodeBitNFTokenID != 0
@@ -594,37 +576,6 @@ func (d *DirectoryNode) GetNFTokenID() ([32]byte, error) {
 // SetNFTokenIDValue assigns a typed 256-bit hash.
 func (d *DirectoryNode) SetNFTokenIDValue(value [32]byte) {
 	d.SetNFTokenID(hashValueToString(value[:]))
-}
-
-// HasDomainID reports whether DomainID is present.
-func (d *DirectoryNode) HasDomainID() bool {
-	return d != nil && d.present&directorynodeBitDomainID != 0
-}
-
-// ClearDomainID removes DomainID from the serialized entry.
-func (d *DirectoryNode) ClearDomainID() {
-	if d == nil {
-		return
-	}
-	d.DomainID = ""
-	d.present &^= directorynodeBitDomainID
-	d.dirty = true
-}
-
-// GetDomainID returns the typed 256-bit hash.
-func (d *DirectoryNode) GetDomainID() ([32]byte, error) {
-	var result [32]byte
-	if d == nil {
-		return result, nil
-	}
-	raw, err := hashValueFromString(d.DomainID, "DirectoryNode.DomainID", 32)
-	copy(result[:], raw)
-	return result, err
-}
-
-// SetDomainIDValue assigns a typed 256-bit hash.
-func (d *DirectoryNode) SetDomainIDValue(value [32]byte) {
-	d.SetDomainID(hashValueToString(value[:]))
 }
 
 // HasPreviousTxnID reports whether PreviousTxnID is present.
@@ -684,6 +635,55 @@ func (d *DirectoryNode) GetPreviousTxnLgrSeq() (uint32, error) {
 // SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
 func (d *DirectoryNode) SetPreviousTxnLgrSeqValue(value uint32) {
 	d.SetPreviousTxnLgrSeq(value)
+}
+
+// HasDomainID reports whether DomainID is present.
+func (d *DirectoryNode) HasDomainID() bool {
+	return d != nil && d.present&directorynodeBitDomainID != 0
+}
+
+// ClearDomainID removes DomainID from the serialized entry.
+func (d *DirectoryNode) ClearDomainID() {
+	if d == nil {
+		return
+	}
+	d.DomainID = ""
+	d.present &^= directorynodeBitDomainID
+	d.dirty = true
+}
+
+// GetDomainID returns the typed 256-bit hash.
+func (d *DirectoryNode) GetDomainID() ([32]byte, error) {
+	var result [32]byte
+	if d == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(d.DomainID, "DirectoryNode.DomainID", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetDomainIDValue assigns a typed 256-bit hash.
+func (d *DirectoryNode) SetDomainIDValue(value [32]byte) {
+	d.SetDomainID(hashValueToString(value[:]))
+}
+
+// HasFlags reports whether Flags is present.
+func (d *DirectoryNode) HasFlags() bool {
+	return d != nil && d.present&directorynodeBitFlags != 0
+}
+
+// GetFlags returns the typed UInt32 value.
+func (d *DirectoryNode) GetFlags() (uint32, error) {
+	if d == nil {
+		return 0, nil
+	}
+	return d.Flags, nil
+}
+
+// SetFlagsValue assigns a typed UInt32 value.
+func (d *DirectoryNode) SetFlagsValue(value uint32) {
+	d.SetFlags(value)
 }
 
 // HasLedgerIndex reports whether LedgerIndex is present.
@@ -754,27 +754,27 @@ func (d *DirectoryNode) validateRequired() error {
 	if d.decoded && !d.dirty {
 		return nil
 	}
-	if d.present&directorynodeBitFlags == 0 {
-		return errors.New("ledgerfields: DirectoryNode: required field Flags is not set")
+	if d.present&directorynodeBitIndexes == 0 {
+		return errors.New("ledgerfields: DirectoryNode: required field Indexes is not set")
 	}
 	if d.present&directorynodeBitRootIndex == 0 {
 		return errors.New("ledgerfields: DirectoryNode: required field RootIndex is not set")
 	}
-	if d.present&directorynodeBitIndexes == 0 {
-		return errors.New("ledgerfields: DirectoryNode: required field Indexes is not set")
+	if d.present&directorynodeBitFlags == 0 {
+		return errors.New("ledgerfields: DirectoryNode: required field Flags is not set")
 	}
 	return nil
 }
 
 func (d *DirectoryNode) validateDecoded() error {
-	if d.present&directorynodeBitFlags == 0 {
-		return errors.New("ledgerfields: DirectoryNode: required field Flags is missing")
+	if d.present&directorynodeBitIndexes == 0 {
+		return errors.New("ledgerfields: DirectoryNode: required field Indexes is missing")
 	}
 	if d.present&directorynodeBitRootIndex == 0 {
 		return errors.New("ledgerfields: DirectoryNode: required field RootIndex is missing")
 	}
-	if d.present&directorynodeBitIndexes == 0 {
-		return errors.New("ledgerfields: DirectoryNode: required field Indexes is missing")
+	if d.present&directorynodeBitFlags == 0 {
+		return errors.New("ledgerfields: DirectoryNode: required field Flags is missing")
 	}
 	return nil
 }
@@ -966,15 +966,6 @@ func (d *DirectoryNode) decode(data []byte, legacy bool) error {
 // "zero" value for CreatedNode.NewFields to match rippled, which omits
 // defaulted fields from NewFields.
 func (d *DirectoryNode) emitAll(out map[string]any, skipDefault bool) {
-	if d.present&directorynodeBitFlags != 0 && !(skipDefault && d.Flags == 0) {
-		out["Flags"] = d.Flags
-	}
-	if d.present&directorynodeBitIndexNext != 0 && !(skipDefault && isZeroHexString(d.IndexNext)) {
-		out["IndexNext"] = d.IndexNext
-	}
-	if d.present&directorynodeBitIndexPrevious != 0 && !(skipDefault && isZeroHexString(d.IndexPrevious)) {
-		out["IndexPrevious"] = d.IndexPrevious
-	}
 	if d.present&directorynodeBitOwner != 0 && !(skipDefault && d.Owner == "") {
 		out["Owner"] = d.Owner
 	}
@@ -999,11 +990,20 @@ func (d *DirectoryNode) emitAll(out map[string]any, skipDefault bool) {
 	if d.present&directorynodeBitExchangeRate != 0 && !(skipDefault && isZeroHexString(d.ExchangeRate)) {
 		out["ExchangeRate"] = d.ExchangeRate
 	}
+	if d.present&directorynodeBitIndexNext != 0 && !(skipDefault && isZeroHexString(d.IndexNext)) {
+		out["IndexNext"] = d.IndexNext
+	}
+	if d.present&directorynodeBitIndexPrevious != 0 && !(skipDefault && isZeroHexString(d.IndexPrevious)) {
+		out["IndexPrevious"] = d.IndexPrevious
+	}
 	if d.present&directorynodeBitNFTokenID != 0 && !(skipDefault && isZeroHexString(d.NFTokenID)) {
 		out["NFTokenID"] = d.NFTokenID
 	}
 	if d.present&directorynodeBitDomainID != 0 && !(skipDefault && isZeroHexString(d.DomainID)) {
 		out["DomainID"] = d.DomainID
+	}
+	if d.present&directorynodeBitFlags != 0 && !(skipDefault && d.Flags == 0) {
+		out["Flags"] = d.Flags
 	}
 	if d.present&directorynodeBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(d.LedgerIndex)) {
 		out["LedgerIndex"] = d.LedgerIndex
@@ -1035,9 +1035,6 @@ func (d *DirectoryNode) EmitPreviousFields(prev Entry, out map[string]any) {
 	if !ok || prv == nil {
 		return
 	}
-	emitIfChangedUint32(out, "Flags", prv.Flags, d.Flags, prv.present&directorynodeBitFlags, d.present&directorynodeBitFlags)
-	emitIfChangedString(out, "IndexNext", prv.IndexNext, d.IndexNext, prv.present&directorynodeBitIndexNext, d.present&directorynodeBitIndexNext)
-	emitIfChangedString(out, "IndexPrevious", prv.IndexPrevious, d.IndexPrevious, prv.present&directorynodeBitIndexPrevious, d.present&directorynodeBitIndexPrevious)
 	emitIfChangedString(out, "Owner", prv.Owner, d.Owner, prv.present&directorynodeBitOwner, d.present&directorynodeBitOwner)
 	emitIfChangedString(out, "TakerPaysCurrency", prv.TakerPaysCurrency, d.TakerPaysCurrency, prv.present&directorynodeBitTakerPaysCurrency, d.present&directorynodeBitTakerPaysCurrency)
 	emitIfChangedString(out, "TakerPaysIssuer", prv.TakerPaysIssuer, d.TakerPaysIssuer, prv.present&directorynodeBitTakerPaysIssuer, d.present&directorynodeBitTakerPaysIssuer)
@@ -1046,8 +1043,11 @@ func (d *DirectoryNode) EmitPreviousFields(prev Entry, out map[string]any) {
 	emitIfChangedString(out, "TakerGetsIssuer", prv.TakerGetsIssuer, d.TakerGetsIssuer, prv.present&directorynodeBitTakerGetsIssuer, d.present&directorynodeBitTakerGetsIssuer)
 	emitIfChangedString(out, "TakerGetsMPT", prv.TakerGetsMPT, d.TakerGetsMPT, prv.present&directorynodeBitTakerGetsMPT, d.present&directorynodeBitTakerGetsMPT)
 	emitIfChangedString(out, "ExchangeRate", prv.ExchangeRate, d.ExchangeRate, prv.present&directorynodeBitExchangeRate, d.present&directorynodeBitExchangeRate)
+	emitIfChangedString(out, "IndexNext", prv.IndexNext, d.IndexNext, prv.present&directorynodeBitIndexNext, d.present&directorynodeBitIndexNext)
+	emitIfChangedString(out, "IndexPrevious", prv.IndexPrevious, d.IndexPrevious, prv.present&directorynodeBitIndexPrevious, d.present&directorynodeBitIndexPrevious)
 	emitIfChangedString(out, "NFTokenID", prv.NFTokenID, d.NFTokenID, prv.present&directorynodeBitNFTokenID, d.present&directorynodeBitNFTokenID)
 	emitIfChangedString(out, "DomainID", prv.DomainID, d.DomainID, prv.present&directorynodeBitDomainID, d.present&directorynodeBitDomainID)
+	emitIfChangedUint32(out, "Flags", prv.Flags, d.Flags, prv.present&directorynodeBitFlags, d.present&directorynodeBitFlags)
 	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, d.LedgerIndex, prv.present&directorynodeBitLedgerIndex, d.present&directorynodeBitLedgerIndex)
 	emitIfChangedString(out, "Sponsor", prv.Sponsor, d.Sponsor, prv.present&directorynodeBitSponsor, d.present&directorynodeBitSponsor)
 }
@@ -1058,15 +1058,6 @@ func (d *DirectoryNode) EmitPreviousFields(prev Entry, out map[string]any) {
 // (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
 // level) cannot trip a spurious STI_NOTPRESENT emission.
 func (d *DirectoryNode) EmitChangeOrigFields(out map[string]any) {
-	if d.present&directorynodeBitFlags != 0 {
-		out["Flags"] = d.Flags
-	}
-	if d.present&directorynodeBitIndexNext != 0 {
-		out["IndexNext"] = d.IndexNext
-	}
-	if d.present&directorynodeBitIndexPrevious != 0 {
-		out["IndexPrevious"] = d.IndexPrevious
-	}
 	if d.present&directorynodeBitOwner != 0 {
 		out["Owner"] = d.Owner
 	}
@@ -1091,11 +1082,20 @@ func (d *DirectoryNode) EmitChangeOrigFields(out map[string]any) {
 	if d.present&directorynodeBitExchangeRate != 0 {
 		out["ExchangeRate"] = d.ExchangeRate
 	}
+	if d.present&directorynodeBitIndexNext != 0 {
+		out["IndexNext"] = d.IndexNext
+	}
+	if d.present&directorynodeBitIndexPrevious != 0 {
+		out["IndexPrevious"] = d.IndexPrevious
+	}
 	if d.present&directorynodeBitNFTokenID != 0 {
 		out["NFTokenID"] = d.NFTokenID
 	}
 	if d.present&directorynodeBitDomainID != 0 {
 		out["DomainID"] = d.DomainID
+	}
+	if d.present&directorynodeBitFlags != 0 {
+		out["Flags"] = d.Flags
 	}
 	if d.present&directorynodeBitLedgerIndex != 0 {
 		out["LedgerIndex"] = d.LedgerIndex
@@ -1144,21 +1144,6 @@ func (d *DirectoryNode) ToMap() map[string]any {
 	out := map[string]any{
 		"LedgerEntryType": "DirectoryNode",
 	}
-	if d.present&directorynodeBitFlags != 0 {
-		out["Flags"] = d.Flags
-	}
-	if d.present&directorynodeBitRootIndex != 0 {
-		out["RootIndex"] = d.RootIndex
-	}
-	if d.present&directorynodeBitIndexes != 0 {
-		out["Indexes"] = d.Indexes
-	}
-	if d.present&directorynodeBitIndexNext != 0 {
-		out["IndexNext"] = d.IndexNext
-	}
-	if d.present&directorynodeBitIndexPrevious != 0 {
-		out["IndexPrevious"] = d.IndexPrevious
-	}
 	if d.present&directorynodeBitOwner != 0 {
 		out["Owner"] = d.Owner
 	}
@@ -1183,17 +1168,32 @@ func (d *DirectoryNode) ToMap() map[string]any {
 	if d.present&directorynodeBitExchangeRate != 0 {
 		out["ExchangeRate"] = d.ExchangeRate
 	}
+	if d.present&directorynodeBitIndexes != 0 {
+		out["Indexes"] = d.Indexes
+	}
+	if d.present&directorynodeBitRootIndex != 0 {
+		out["RootIndex"] = d.RootIndex
+	}
+	if d.present&directorynodeBitIndexNext != 0 {
+		out["IndexNext"] = d.IndexNext
+	}
+	if d.present&directorynodeBitIndexPrevious != 0 {
+		out["IndexPrevious"] = d.IndexPrevious
+	}
 	if d.present&directorynodeBitNFTokenID != 0 {
 		out["NFTokenID"] = d.NFTokenID
-	}
-	if d.present&directorynodeBitDomainID != 0 {
-		out["DomainID"] = d.DomainID
 	}
 	if d.present&directorynodeBitPreviousTxnID != 0 {
 		out["PreviousTxnID"] = d.PreviousTxnID
 	}
 	if d.present&directorynodeBitPreviousTxnLgrSeq != 0 {
 		out["PreviousTxnLgrSeq"] = d.PreviousTxnLgrSeq
+	}
+	if d.present&directorynodeBitDomainID != 0 {
+		out["DomainID"] = d.DomainID
+	}
+	if d.present&directorynodeBitFlags != 0 {
+		out["Flags"] = d.Flags
 	}
 	if d.present&directorynodeBitLedgerIndex != 0 {
 		out["LedgerIndex"] = d.LedgerIndex

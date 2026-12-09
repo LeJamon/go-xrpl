@@ -39,6 +39,10 @@ const (
 	TapRETRY     ApplyFlags = 0x20   // Not the tx's last pass — tec from preclaim is not applied
 	TapUNLIMITED ApplyFlags = 0x400  // Privileged source
 	TapDRY_RUN   ApplyFlags = 0x1000 // Simulation; bypasses signature validity in preflight2
+	// TapProposal marks the preflight of a transaction stored by
+	// TransactionProposalCreate. Auxiliary signatures are collected after the
+	// proposal is created, so their presence checks are deferred to submission.
+	TapProposal ApplyFlags = 0x2000
 )
 
 // EngineConfig holds configuration for the transaction engine
@@ -51,6 +55,12 @@ type EngineConfig struct {
 
 	// ReserveIncrement is the owner reserve increment in drops
 	ReserveIncrement uint64
+
+	// SmartEscrow is the parent ledger's extension fee schedule. It is captured
+	// when an engine is created and remains fixed while that ledger is applied;
+	// a SetFee pseudo-transaction in the same ledger must not change it.
+	SmartEscrow    drops.SmartEscrowFees
+	SmartEscrowSet bool
 
 	// LedgerSequence is the current ledger sequence
 	LedgerSequence uint32
@@ -114,6 +124,8 @@ type EngineConfig struct {
 	// preclaim are not applied (likelyToClaimFee = false), allowing the
 	// tx to be retried on the next pass. TapDRY_RUN marks simulation and
 	// bypasses preflight2 signature validity while retaining authorization.
+	// TapProposal defers auxiliary signature-presence checks while a proposed
+	// transaction is stored unsigned.
 	// Reference: rippled Transactor.cpp / BuildLedger.cpp
 	ApplyFlags ApplyFlags
 
@@ -138,9 +150,11 @@ type EngineConfig struct {
 // Fees returns the signed amounts carried by the ledger.
 func (c EngineConfig) Fees() drops.Fees {
 	return drops.Fees{
-		Base:      drops.XRPAmount(c.BaseFee),
-		Reserve:   drops.XRPAmount(c.ReserveBase),
-		Increment: drops.XRPAmount(c.ReserveIncrement),
+		SmartEscrow:    c.SmartEscrow,
+		SmartEscrowSet: c.SmartEscrowSet || c.SmartEscrow != (drops.SmartEscrowFees{}),
+		Base:           drops.XRPAmount(c.BaseFee),
+		Reserve:        drops.XRPAmount(c.ReserveBase),
+		Increment:      drops.XRPAmount(c.ReserveIncrement),
 	}
 }
 
@@ -174,28 +188,29 @@ func (c EngineConfig) RequireRules() *amendment.Rules {
 
 // NumberContextForRules selects the Number scale rippled installs for rules.
 // A nil Rules pointer represents work outside a ledger transaction and uses the
-// corrected large scale.
+// corrected large scale and the MPTokensV2 and fixCleanup3_5_0 arithmetic.
 func NumberContextForRules(rules *amendment.Rules) state.NumberContext {
 	if rules == nil {
 		return state.NewNumberContext(
-			state.MantissaScaleForRulesWithFixes(false, false, false, false, false),
+			state.MantissaScaleForRulesWithFixes(false, false, false, false),
 			true,
-		)
+		).WithMPTokensV2(true).WithFixCleanup3_5_0(true)
 	}
 	return state.NewNumberContext(state.MantissaScaleForRulesWithFixes(
 		true,
-		rules.Enabled(amendment.FeatureSingleAssetVault),
-		rules.Enabled(amendment.FeatureLendingProtocol),
+		rules.Enabled(amendment.FeatureSingleAssetVault) || rules.Enabled(amendment.FeatureLendingProtocol) || rules.MPTokensV2Enabled(),
 		rules.FixCleanup3_2_0Enabled(),
 		rules.FixCleanup3_3_0Enabled(),
-	), true).WithMPTokensV2(rules.MPTokensV2Enabled())
+	), true).WithMPTokensV2(rules.MPTokensV2Enabled()).
+		WithFixCleanup3_5_0(rules.Enabled(amendment.FeatureFixCleanup3_5_0))
 }
 
 // NumberContext returns the immutable Number context for this transaction.
 func (c EngineConfig) NumberContext() state.NumberContext {
 	if c.NumberContextOverride != nil {
 		mptokensV2 := c.Rules != nil && c.Rules.MPTokensV2Enabled()
-		return c.NumberContextOverride.WithMPTokensV2(mptokensV2)
+		fixCleanup350 := c.Rules != nil && c.Rules.Enabled(amendment.FeatureFixCleanup3_5_0)
+		return c.NumberContextOverride.WithMPTokensV2(mptokensV2).WithFixCleanup3_5_0(fixCleanup350)
 	}
 	return NumberContextForRules(c.RequireRules())
 }
@@ -353,7 +368,7 @@ func bindCanonicalRawBytes(tx Transaction, canonical []byte) error {
 		tx.SetRawBytes(canonical)
 		return nil
 	}
-	currentFields, err := currentTransactionFields(tx)
+	currentFields, err := CurrentTransactionFields(tx)
 	if err != nil {
 		return err
 	}
@@ -377,7 +392,7 @@ func bindCanonicalRawBytes(tx Transaction, canonical []byte) error {
 }
 
 func serializeCurrentTransaction(tx Transaction) ([]byte, error) {
-	txMap, err := currentTransactionFields(tx)
+	txMap, err := CurrentTransactionFields(tx)
 	if err != nil {
 		return nil, err
 	}
@@ -396,11 +411,16 @@ func encodeCurrentTransactionFields(tx Transaction, fields map[string]any) ([]by
 	return binarycodec.EncodeBytes(fields)
 }
 
-func currentTransactionFields(tx Transaction) (map[string]any, error) {
+// CurrentTransactionFields returns the wire fields for the current transaction values.
+func CurrentTransactionFields(tx Transaction) (map[string]any, error) {
 	txMap, err := tx.Flatten()
 	if err != nil {
 		return nil, err
 	}
+	if txMap == nil {
+		txMap = make(map[string]any)
+	}
+	tx.GetCommon().restoreArrayFields(txMap)
 	PopulateRequiredWireFields(txMap, tx.GetCommon())
 	return txMap, nil
 }

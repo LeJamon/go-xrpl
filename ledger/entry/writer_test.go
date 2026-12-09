@@ -2,6 +2,7 @@ package entry
 
 import (
 	"bytes"
+	"maps"
 	"strings"
 	"testing"
 
@@ -60,6 +61,11 @@ func TestWriterStyles(t *testing.T) {
 }
 
 func TestFreshEncodeValidatesRequiredFields(t *testing.T) {
+	var dir DirectoryNode
+	if _, err := dir.Encode(); err == nil || !strings.Contains(err.Error(), "required field Indexes is not set") {
+		t.Fatalf("Encode empty DirectoryNode error = %v, want missing Indexes", err)
+	}
+
 	check := completeWriterCheck(false)
 	_, err := check.Encode()
 	if err == nil || !strings.Contains(err.Error(), "required field Flags") {
@@ -185,6 +191,34 @@ func TestDecodeEnforcesLedgerTemplate(t *testing.T) {
 	var account AccountRoot
 	if err := account.Decode(explicitDefault); err == nil || !strings.Contains(err.Error(), "default field MintedNFTokens is explicitly set") {
 		t.Fatalf("Decode explicit default error = %v", err)
+	}
+}
+
+func TestDecodeReportsFirstTemplateViolation(t *testing.T) {
+	account := maps.Clone(coverageFixtures["AccountRoot"])
+	delete(account, "Flags")
+	account["MintedNFTokens"] = uint32(0)
+	account["SponsoredOwnerCount"] = uint32(0)
+
+	for _, tt := range []struct {
+		entryType string
+		fields    map[string]any
+		want      string
+	}{
+		{"DirectoryNode", map[string]any{}, "required field Indexes is missing"},
+		{"Vault", map[string]any{}, "required field PreviousTxnID is missing"},
+		{"AccountRoot", account, "default field MintedNFTokens is explicitly set"},
+	} {
+		t.Run(tt.entryType, func(t *testing.T) {
+			tt.fields["LedgerEntryType"] = tt.entryType
+			blob, err := binarycodec.EncodeBytes(tt.fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := NewByName(tt.entryType).Decode(blob); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Decode error = %v, want %q", err, tt.want)
+			}
+		})
 	}
 }
 

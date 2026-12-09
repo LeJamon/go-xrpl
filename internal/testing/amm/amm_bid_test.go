@@ -214,6 +214,7 @@ func TestBid(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/cleanup=%t", tc.name, cleanup), func(t *testing.T) {
 				env := setupAMMProfile(t, true)
 				if !cleanup {
+					env.DisableFeature("fixCleanup3_5_0")
 					env.DisableFeature("fixCleanup3_4_0")
 					env.Close()
 				}
@@ -531,4 +532,28 @@ func TestBidAuthAccountsPrecedence(t *testing.T) {
 
 		jtx.RequireTxFail(t, result, ter.TemMALFORMED.String())
 	})
+}
+
+func TestBidCleanup350PriceAndFloor(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		bid    int
+		result string
+	}{
+		{"zero price", 0, "tecPRECISION_LOSS"},
+		{"at floor", 9_999_000, "tesSUCCESS"},
+		{"below floor", 9_999_001, "tecAMM_FAILED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setupAMMProfile(t, true)
+			env.DisableFeature("fixCleanup3_4_0")
+			env.EnableFeature("fixCleanup3_5_0")
+			env.Close()
+			bid := amm.AMMBid(env.Alice, amm.XRP(), env.USD)
+			if tc.bid != 0 {
+				bid.BidMin(env.LPTokenAmountFromLedger(amm.XRP(), env.USD, float64(tc.bid)))
+			}
+			amm.ExpectTER(t, env.Submit(bid.Build()), tc.result)
+		})
+	}
 }

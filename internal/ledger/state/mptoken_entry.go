@@ -26,6 +26,9 @@ type MPTokenIssuanceData struct {
 	ImmutableFlags                uint32 // soeDEFAULT: immutable capability and field bits, 0 when absent
 	Sponsor                       string
 	IssuerEncryptionKey           []byte
+	InitialIssuerEncryptionKey    []byte
+	IssuerKeyEpoch                *uint32
+	AuditorKeyEpoch               *uint32
 	AuditorEncryptionKey          []byte
 	ConfidentialOutstandingAmount uint64
 
@@ -53,6 +56,10 @@ type MPTokenData struct {
 	IssuerEncryptedBalance      []byte
 	AuditorEncryptedBalance     []byte
 	HolderEncryptionKey         []byte
+	IssuerMirrorEncryptionKey   []byte
+	RecoveryKey                 []byte
+	IssuerKeyMirrorEpoch        *uint32
+	AuditorKeyMirrorEpoch       *uint32
 
 	// Threading fields — see MPTokenIssuanceData.
 	PreviousTxnID     [32]byte
@@ -146,6 +153,18 @@ func ParseMPTokenIssuance(data []byte) (*MPTokenIssuanceData, error) {
 			return nil, fmt.Errorf("failed to decode MPTokenIssuance.ImmutableFlags: %w", err)
 		}
 	}
+	if decoded.HasIssuerKeyEpoch() {
+		issuance.IssuerKeyEpoch = new(decoded.IssuerKeyEpoch)
+	}
+	if decoded.HasAuditorKeyEpoch() {
+		issuance.AuditorKeyEpoch = new(decoded.AuditorKeyEpoch)
+	}
+	if decoded.HasInitialIssuerEncryptionKey() {
+		issuance.InitialIssuerEncryptionKey, err = decoded.GetInitialIssuerEncryptionKey()
+		if err != nil {
+			return nil, fmt.Errorf("decode MPTokenIssuance.InitialIssuerEncryptionKey: %w", err)
+		}
+	}
 	if decoded.HasIssuerEncryptionKey() {
 		value, err := decoded.GetIssuerEncryptionKey()
 		if err != nil {
@@ -235,6 +254,19 @@ func SerializeMPTokenIssuance(issuance *MPTokenIssuanceData) ([]byte, error) {
 		entry.ClearReferenceHolding()
 	}
 	entry.SetImmutableFlagsValue(issuance.ImmutableFlags)
+	if issuance.IssuerKeyEpoch != nil {
+		entry.SetIssuerKeyEpoch(*issuance.IssuerKeyEpoch)
+	} else {
+		entry.ClearIssuerKeyEpoch()
+	}
+	if issuance.AuditorKeyEpoch != nil {
+		entry.SetAuditorKeyEpoch(*issuance.AuditorKeyEpoch)
+	} else {
+		entry.ClearAuditorKeyEpoch()
+	}
+	if err := setOptionalMPTokenBlob("MPTokenIssuance.InitialIssuerEncryptionKey", issuance.InitialIssuerEncryptionKey, entry.HasInitialIssuerEncryptionKey, entry.GetInitialIssuerEncryptionKey, entry.SetInitialIssuerEncryptionKeyValue, entry.ClearInitialIssuerEncryptionKey); err != nil {
+		return nil, err
+	}
 	if err := setOptionalMPTokenBlob(
 		"MPTokenIssuance.IssuerEncryptionKey",
 		issuance.IssuerEncryptionKey,
@@ -356,6 +388,24 @@ func ParseMPToken(data []byte) (*MPTokenData, error) {
 		}
 		token.AuditorEncryptedBalance = append([]byte(nil), token.AuditorEncryptedBalance...)
 	}
+	if decoded.HasIssuerKeyMirrorEpoch() {
+		token.IssuerKeyMirrorEpoch = new(decoded.IssuerKeyMirrorEpoch)
+	}
+	if decoded.HasAuditorKeyMirrorEpoch() {
+		token.AuditorKeyMirrorEpoch = new(decoded.AuditorKeyMirrorEpoch)
+	}
+	if decoded.HasIssuerMirrorEncryptionKey() {
+		token.IssuerMirrorEncryptionKey, err = decoded.GetIssuerMirrorEncryptionKey()
+		if err != nil {
+			return nil, fmt.Errorf("decode MPToken.IssuerMirrorEncryptionKey: %w", err)
+		}
+	}
+	if decoded.HasRecoveryKey() {
+		token.RecoveryKey, err = decoded.GetRecoveryKey()
+		if err != nil {
+			return nil, fmt.Errorf("decode MPToken.RecoveryKey: %w", err)
+		}
+	}
 	if decoded.HasHolderEncryptionKey() {
 		var err error
 		token.HolderEncryptionKey, err = decoded.GetHolderEncryptionKey()
@@ -450,6 +500,22 @@ func SerializeMPToken(token *MPTokenData) ([]byte, error) {
 		entry.SetAuditorEncryptedBalanceValue,
 		entry.ClearAuditorEncryptedBalance,
 	); err != nil {
+		return nil, err
+	}
+	if token.IssuerKeyMirrorEpoch != nil {
+		entry.SetIssuerKeyMirrorEpoch(*token.IssuerKeyMirrorEpoch)
+	} else {
+		entry.ClearIssuerKeyMirrorEpoch()
+	}
+	if token.AuditorKeyMirrorEpoch != nil {
+		entry.SetAuditorKeyMirrorEpoch(*token.AuditorKeyMirrorEpoch)
+	} else {
+		entry.ClearAuditorKeyMirrorEpoch()
+	}
+	if err := setOptionalMPTokenBlob("MPToken.IssuerMirrorEncryptionKey", token.IssuerMirrorEncryptionKey, entry.HasIssuerMirrorEncryptionKey, entry.GetIssuerMirrorEncryptionKey, entry.SetIssuerMirrorEncryptionKeyValue, entry.ClearIssuerMirrorEncryptionKey); err != nil {
+		return nil, err
+	}
+	if err := setOptionalMPTokenBlob("MPToken.RecoveryKey", token.RecoveryKey, entry.HasRecoveryKey, entry.GetRecoveryKey, entry.SetRecoveryKeyValue, entry.ClearRecoveryKey); err != nil {
 		return nil, err
 	}
 	if err := setOptionalMPTokenBlob(

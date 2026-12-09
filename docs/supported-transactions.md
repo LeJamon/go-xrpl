@@ -6,7 +6,7 @@ Transaction types registered with the engine, generated from the `tx.Register`
 registry (`internal/tx`). Each runs the full Validate → Preflight → Preclaim →
 Apply pipeline. The numeric code is the XRPL `TransactionType` field value.
 
-Total: 82 transaction types.
+Total: 86 transaction types.
 
 | Transaction type | Type code |
 |------------------|-----------|
@@ -27,7 +27,9 @@ Total: 82 transaction types.
 | `ConfidentialMPTClawback` | 89 |
 | `ConfidentialMPTConvert` | 85 |
 | `ConfidentialMPTConvertBack` | 87 |
+| `ConfidentialMPTHolderKeyUpdate` | 93 |
 | `ConfidentialMPTMergeInbox` | 86 |
+| `ConfidentialMPTMirrorUpdate` | 92 |
 | `ConfidentialMPTSend` | 88 |
 | `CredentialAccept` | 59 |
 | `CredentialCreate` | 58 |
@@ -76,6 +78,8 @@ Total: 82 transaction types.
 | `SponsorshipSet` | 91 |
 | `SponsorshipTransfer` | 90 |
 | `TicketCreate` | 10 |
+| `TransactionProposalCancel` | 94 |
+| `TransactionProposalCreate` | 95 |
 | `TrustSet` | 20 |
 | `UNLModify` | 102 |
 | `VaultClawback` | 70 |

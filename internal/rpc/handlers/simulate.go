@@ -191,6 +191,15 @@ func (m *SimulateMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (
 	if parsedTx.GetCommon().GetFlags()&tx.TfInnerBatchTxn != 0 {
 		return nil, rpcerrors.RpcErrorInvalidParams("tfInnerBatchTxn flag is not allowed on top-level transactions.")
 	}
+	// Bytecode or Gas means the transaction may run WASM, which simulate
+	// cannot charge for, so only admins may run it. Checked on shape, before
+	// the engine runs (rippled Simulate.cpp, #8568).
+	_, hasBytecode := txJsonMap["Bytecode"]
+	_, hasGas := txJsonMap["Gas"]
+	if (hasBytecode || hasGas) && !ctx.Role.IsAdmin() {
+		return nil, rpcerrors.NewRpcError(rpcerrors.RpcNO_PERMISSION, "noPermission", "noPermission",
+			"WASM transactions are only supported in admin mode.")
+	}
 
 	canonicalMap, err := flattenCanonicalTransaction(parsedTx, txJsonMap)
 	if err != nil {
@@ -263,7 +272,8 @@ func (m *SimulateMethod) RequiredCondition() types.Condition {
 // (Simulate.cpp:79-131). The prefix identifies the top-level transaction or
 // nested SponsorSignature in invalid-field responses.
 func autofillSignatureObject(signature map[string]any, prefix string, rejectSigned bool) *rpcerrors.RpcError {
-	if _, ok := signature["SigningPubKey"]; !ok {
+	_, hasSigners := signature["Signers"]
+	if _, ok := signature["SigningPubKey"]; !ok && !(prefix != "tx" && hasSigners) {
 		signature["SigningPubKey"] = ""
 	}
 

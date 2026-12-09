@@ -1,7 +1,10 @@
 package tx
 
 import (
+	"bytes"
 	"encoding/hex"
+	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
@@ -150,7 +153,7 @@ func TestParseFromBinary_MissingRequiredField(t *testing.T) {
 func TestParseFromBinary_RejectsInvalidLength(t *testing.T) {
 	for _, blob := range [][]byte{
 		make([]byte, 31),
-		make([]byte, (1<<20)+1),
+		make([]byte, MaxVLLength+1),
 	} {
 		_, err := ParseFromBinary(blob)
 		if err == nil {
@@ -407,5 +410,50 @@ func TestParseFromBinaryRequiredFieldOrder(t *testing.T) {
 				t.Fatalf("error = %v, want temMALFORMED: %s", err, want)
 			}
 		})
+	}
+}
+
+func TestLegacyArrayWrapperPreservesWire(t *testing.T) {
+	fields := baseCommon("AccountSet")
+	fields["Memos"] = []any{map[string]any{"TemplateEntry": map[string]any{"MemoData": "AB"}}}
+	raw := encodeTx(t, fields)
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromJSON, err := ParseJSON(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromWire, err := ParseFromBinary(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, transaction := range []Transaction{fromJSON, fromWire} {
+		if ArrayElementsValid(transaction) || PassesTransactionLocalChecks(transaction) != ter.TemMALFORMED {
+			t.Fatalf("%T accepted a mismatched memo wrapper", transaction)
+		}
+		if len(transaction.GetCommon().Memos) != 1 || transaction.GetCommon().Memos[0].Memo.MemoData != "AB" {
+			t.Fatal("historical projection lost the memo data")
+		}
+		current, err := serializeCurrentTransaction(transaction)
+		if err != nil || !bytes.Equal(raw, current) {
+			t.Fatalf("historical wire changed: %X, %v", current, err)
+		}
+		rendered, err := ToJSON(transaction)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(rendered, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(decoded["Memos"], fields["Memos"]) {
+			t.Fatalf("JSON round-trip changed the memo wrapper: %v", decoded["Memos"])
+		}
+		transaction.GetCommon().Memos[0].Memo.MemoData = "CD"
+		if !ArrayElementsValid(transaction) {
+			t.Fatal("edited memo retained the historical wrapper")
+		}
 	}
 }

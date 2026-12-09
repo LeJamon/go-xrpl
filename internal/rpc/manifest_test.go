@@ -67,7 +67,7 @@ func newRPCManifestFixtureWithDomain(t *testing.T, domain string) rpcManifestFix
 	m, err := manifest.Deserialize(serialized)
 	require.NoError(t, err)
 	cache := manifest.NewCache()
-	require.Equal(t, manifest.Accepted, cache.ApplyManifest(m))
+	require.Equal(t, manifest.Accepted, cache.ApplyManifest(m, manifest.Uncapped))
 
 	return rpcManifestFixture{
 		cache:      cache,

@@ -92,7 +92,6 @@ func TestAMMOfferCrossingSwapOutKeepsIOUPoolDifferencePrecision(t *testing.T) {
 	tests := []struct {
 		name              string
 		largeScale        bool
-		disableFixAMMv1_1 bool
 		takerPaysMantissa int64
 		wantCarolEUR      string
 		wantPoolEUR       string
@@ -122,40 +121,6 @@ func TestAMMOfferCrossingSwapOutKeepsIOUPoolDifferencePrecision(t *testing.T) {
 			wantPoolEUR:       "18807.94868462407",
 			wantPoolUSD:       "19975.96655714332",
 		},
-		{
-			name:              "PreFixAMMv1_1/Large",
-			largeScale:        true,
-			disableFixAMMv1_1: true,
-			takerPaysMantissa: 7_887_908_752_435_770,
-			wantCarolEUR:      "2.068883916392318",
-			wantPoolEUR:       "18807.94868462407",
-			wantPoolUSD:       "19975.96655714332",
-		},
-		{
-			name:              "PreFixAMMv1_1/Large/DifferenceRoundedUp",
-			largeScale:        true,
-			disableFixAMMv1_1: true,
-			takerPaysMantissa: 7_887_908_752_431_770,
-			wantCarolEUR:      "2.068883916401738",
-			wantPoolEUR:       "18807.94868462406",
-			wantPoolUSD:       "19975.96655714333",
-		},
-		{
-			name:              "PreFixAMMv1_1/Small",
-			disableFixAMMv1_1: true,
-			takerPaysMantissa: 7_887_908_752_435_770,
-			wantCarolEUR:      "2.068883916387223",
-			wantPoolEUR:       "18807.94868462407",
-			wantPoolUSD:       "19975.96655714332",
-		},
-		{
-			name:              "PreFixAMMv1_1/Small/DifferenceRoundedUp",
-			disableFixAMMv1_1: true,
-			takerPaysMantissa: 7_887_908_752_431_770,
-			wantCarolEUR:      "2.068883916397233",
-			wantPoolEUR:       "18807.94868462406",
-			wantPoolUSD:       "19975.96655714333",
-		},
 	}
 
 	for _, test := range tests {
@@ -164,9 +129,6 @@ func TestAMMOfferCrossingSwapOutKeepsIOUPoolDifferencePrecision(t *testing.T) {
 			if !test.largeScale {
 				env.DisableFeature("SingleAssetVault")
 				env.DisableFeature("LendingProtocol")
-			}
-			if test.disableFixAMMv1_1 {
-				env.DisableFeature("fixAMMv1_1")
 			}
 			env.Fund()
 			for _, holder := range []*jtx.Account{env.Alice, env.Carol} {
@@ -214,15 +176,12 @@ func TestAMMOfferCrossingSwapOutKeepsIOUPoolDifferencePrecision(t *testing.T) {
 	}
 }
 
-func newWideXRPPoolEnv(t *testing.T, largeScale, disableFixAMMv1_1 bool, poolDrops, carolUSD int64) (*amm.AMMTestEnv, *jtx.Account) {
+func newWideXRPPoolEnv(t *testing.T, largeScale bool, poolDrops, carolUSD int64) (*amm.AMMTestEnv, *jtx.Account) {
 	t.Helper()
 	env := amm.NewAMMTestEnv(t)
 	if !largeScale {
 		env.DisableFeature("SingleAssetVault")
 		env.DisableFeature("LendingProtocol")
-	}
-	if disableFixAMMv1_1 {
-		env.DisableFeature("fixAMMv1_1")
 	}
 	env.Fund()
 	env.FundAmount(env.Bob, uint64(poolDrops)+uint64(jtx.XRP(100_000)))
@@ -263,18 +222,17 @@ func requireCarolOfferCrossed(t *testing.T, env *amm.AMMTestEnv, offer tx.Transa
 
 func TestAMMOfferCrossingOnWideXRPPoolMatchesAmountTypeRounding(t *testing.T) {
 	tests := []struct {
-		name              string
-		largeScale        bool
-		disableFixAMMv1_1 bool
-		poolDrops         int64
-		xrpIn             bool
-		withoutBookOffer  bool
-		sell              bool
-		offerDrops        int64
-		offerUSD          int64
-		wantCarolUSD      string
-		wantPoolDrops     uint64
-		wantPoolUSD       string
+		name             string
+		largeScale       bool
+		poolDrops        int64
+		xrpIn            bool
+		withoutBookOffer bool
+		sell             bool
+		offerDrops       int64
+		offerUSD         int64
+		wantCarolUSD     string
+		wantPoolDrops    uint64
+		wantPoolUSD      string
 	}{
 		{
 			name:          "Small",
@@ -295,26 +253,6 @@ func TestAMMOfferCrossingOnWideXRPPoolMatchesAmountTypeRounding(t *testing.T) {
 			wantPoolUSD:   "1000081.086838232",
 		},
 		{
-			name:              "PreFixAMMv1_1/Small/DifferenceExact",
-			disableFixAMMv1_1: true,
-			poolDrops:         12_345_678_901_234_561,
-			offerDrops:        7_777_777_777_006,
-			offerUSD:          1_000,
-			wantCarolUSD:      "368.9781325322069",
-			wantPoolDrops:     12_337_901_123_457_555,
-			wantPoolUSD:       "1000631.021867468",
-		},
-		{
-			name:              "PreFixAMMv1_1/Small",
-			disableFixAMMv1_1: true,
-			poolDrops:         12_345_678_901_234_567,
-			offerDrops:        1_000_000_000_003,
-			offerUSD:          1_000,
-			wantCarolUSD:      "918.9131617691515",
-			wantPoolDrops:     12_344_678_901_234_564,
-			wantPoolUSD:       "1000081.086838231",
-		},
-		{
 			name:          "Small/PoolRoundedUp",
 			poolDrops:     12_345_678_901_234_561,
 			offerDrops:    1_000_000_000_007,
@@ -331,16 +269,6 @@ func TestAMMOfferCrossingOnWideXRPPoolMatchesAmountTypeRounding(t *testing.T) {
 			wantCarolUSD:  "918.9131617681505",
 			wantPoolDrops: 12_344_678_901_234_558,
 			wantPoolUSD:   "1000081.086838232",
-		},
-		{
-			name:              "PreFixAMMv1_1/Small/PoolRoundedToNearest",
-			disableFixAMMv1_1: true,
-			poolDrops:         12_345_678_901_234_561,
-			offerDrops:        1_000_000_000_003,
-			offerUSD:          1_000,
-			wantCarolUSD:      "918.9131617691515",
-			wantPoolDrops:     12_344_678_901_234_558,
-			wantPoolUSD:       "1000081.086838231",
 		},
 		{
 			name:          "Small/Sell",
@@ -361,17 +289,6 @@ func TestAMMOfferCrossingOnWideXRPPoolMatchesAmountTypeRounding(t *testing.T) {
 			wantCarolUSD:  "950",
 			wantPoolDrops: 12_345_062_259_202_201,
 			wantPoolUSD:   "1000050",
-		},
-		{
-			name:              "PreFixAMMv1_1/Small/Sell/PoolRoundedToNearest",
-			disableFixAMMv1_1: true,
-			poolDrops:         12_345_678_901_234_561,
-			sell:              true,
-			offerDrops:        1_000_000,
-			offerUSD:          50,
-			wantCarolUSD:      "950",
-			wantPoolDrops:     12_345_062_259_202_181,
-			wantPoolUSD:       "1000050",
 		},
 		{
 			name:          "Small/XRPIn",
@@ -426,22 +343,11 @@ func TestAMMOfferCrossingOnWideXRPPoolMatchesAmountTypeRounding(t *testing.T) {
 			wantPoolDrops: 12_344_678_901_234_564,
 			wantPoolUSD:   "1000081.086838231",
 		},
-		{
-			name:              "PreFixAMMv1_1/Large",
-			largeScale:        true,
-			disableFixAMMv1_1: true,
-			poolDrops:         12_345_678_901_234_567,
-			offerDrops:        1_000_000_000_003,
-			offerUSD:          1_000,
-			wantCarolUSD:      "918.9131617693066",
-			wantPoolDrops:     12_344_678_901_234_564,
-			wantPoolUSD:       "1000081.086838231",
-		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			env, ammAccount := newWideXRPPoolEnv(t, test.largeScale, test.disableFixAMMv1_1, test.poolDrops, 1_000)
+			env, ammAccount := newWideXRPPoolEnv(t, test.largeScale, test.poolDrops, 1_000)
 			if test.xrpIn && !test.withoutBookOffer {
 				jtx.RequireTxSuccess(t, env.Submit(offerbuild.OfferCreate(
 					env.GW,
@@ -500,7 +406,7 @@ func TestAMMOfferCrossingTakerGetsSizingDoublesXRPPoolExactly(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			env, ammAccount := newWideXRPPoolEnv(t, test.largeScale, false, 10_000_000_000_000_005, 20_000)
+			env, ammAccount := newWideXRPPoolEnv(t, test.largeScale, 10_000_000_000_000_005, 20_000)
 			jtx.RequireTxSuccess(t, env.Submit(offerbuild.OfferCreate(
 				env.Bob,
 				tx.NewIssuedAmount(50, 0, "USD", env.GW.Address),

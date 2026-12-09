@@ -3,9 +3,11 @@ package oversizemeta_test
 import (
 	"testing"
 
+	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/testing/offer"
 	"github.com/LeJamon/go-xrpl/internal/testing/payment"
+	"github.com/LeJamon/go-xrpl/internal/tx"
 	txpayment "github.com/LeJamon/go-xrpl/internal/tx/payment"
 	"github.com/stretchr/testify/require"
 )
@@ -18,6 +20,7 @@ func TestOversizeMetaBytesBelowEntryCap(t *testing.T) {
 	const offersPerBook = 990
 
 	env := jtx.NewTestEnv(t)
+	env.EnableOpenLedgerReplay()
 	gw := jtx.NewAccount("gw")
 	owner := jtx.NewAccount("owner")
 	alice := jtx.NewAccount("alice")
@@ -47,28 +50,36 @@ func TestOversizeMetaBytesBelowEntryCap(t *testing.T) {
 		env.Close()
 	}
 
-	pay := func(amount float64) jtx.TxResult {
-		return env.Submit(payment.PayIssued(alice, bob, gw.IOU("USD", amount)).
+	pay := func(amount float64) tx.Transaction {
+		return payment.PayIssued(alice, bob, gw.IOU("USD", amount)).
 			SendMax(gw.IOU("AAA", amount)).
 			Paths([][]txpayment.PathStep{{
 				{Currency: "BBB", Issuer: gw.Address},
 				{Currency: "CCC", Issuer: gw.Address},
 			}}).
 			PartialPayment().
-			Build())
+			Build()
 	}
 
-	small := pay(10)
-	jtx.RequireTxSuccess(t, small)
+	jtx.RequireTxSuccess(t, env.Submit(pay(10)))
 	env.Close()
 
 	// The rest of the books is ~2.9k offers and their pages, well under 5200
 	// entries, but its metadata (~1.1 KB per USD) would exceed 918744 bytes.
-	result := pay(offersPerBook)
-	require.Equal(t, "tecOVERSIZE", result.Code)
-	require.NotNil(t, result.Metadata)
-	require.Len(t, result.Metadata.AffectedNodes, 1, "tecOVERSIZE keeps only the fee charge")
+	large := pay(offersPerBook)
+	jtx.RequireTxSuccess(t, env.Submit(large))
 	env.Close()
+	id, err := tx.ComputeTransactionHash(large)
+	require.NoError(t, err)
+	leaf, found, err := env.LastClosedLedger().GetTransaction(id)
+	require.NoError(t, err)
+	require.True(t, found)
+	_, rawMeta, err := tx.SplitTxWithMetaBlobStrict(leaf)
+	require.NoError(t, err)
+	meta, err := binarycodec.DecodeBytes(rawMeta)
+	require.NoError(t, err)
+	require.Equal(t, "tecOVERSIZE", meta["TransactionResult"])
+	require.Len(t, meta["AffectedNodes"], 1)
 	jtx.RequireIOUBalance(t, env, bob, gw, "USD", 10)
 	jtx.RequireIOUBalance(t, env, alice, gw, "AAA", 3*offersPerBook-10)
 }

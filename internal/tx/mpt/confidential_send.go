@@ -169,6 +169,9 @@ func (c *ConfidentialMPTSend) Preclaim(view tx.ReadOnlyLedgerView, config tx.Eng
 	if len(destinationToken.HolderEncryptionKey) == 0 || len(destinationToken.ConfidentialBalanceInbox) == 0 || len(destinationToken.IssuerEncryptedBalance) == 0 {
 		return ter.TecNO_PERMISSION
 	}
+	if rotationEnabled(view.Rules()) && (!mirrorsCurrent(issuance, senderToken) || !mirrorsCurrent(issuance, destinationToken)) {
+		return ter.TecNO_PERMISSION
+	}
 	if requiresAuditor && (len(senderToken.AuditorEncryptedBalance) == 0 || len(destinationToken.AuditorEncryptedBalance) == 0) {
 		return ter.TefINTERNAL
 	}

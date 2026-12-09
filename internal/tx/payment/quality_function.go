@@ -180,6 +180,9 @@ func (qf *QualityFunction) SatisfiesAvgQ(q Quality, out state.XRPLNumber) bool {
 	return left.Cmp(right) >= 0
 }
 
+// withinRelativeDistanceAmounts reports whether two amounts differ by less than
+// dist relative to the larger one: (max - min) / max < dist, with the ratio
+// taken in Number arithmetic.
 func withinRelativeDistanceAmounts(ctx state.NumberContext, a, b EitherAmount, dist state.XRPLNumber) bool {
 	if a.Compare(b) == 0 {
 		return true

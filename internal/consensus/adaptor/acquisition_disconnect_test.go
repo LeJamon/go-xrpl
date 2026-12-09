@@ -133,7 +133,7 @@ func newDisconnectFrontier(
 	require.NoError(t, err)
 	rootData, err := source.SerializeRoot()
 	require.NoError(t, err)
-	ledgerHeader := header.LedgerHeader{LedgerIndex: 200}
+	ledgerHeader := header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 200}
 	baseNodes := []message.LedgerNode{{}}
 	var stateReplies []message.LedgerNode
 	if transaction {

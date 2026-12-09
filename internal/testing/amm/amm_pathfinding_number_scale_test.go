@@ -70,7 +70,7 @@ func TestAMMPathfinderUsesRulesFreeNumberScale(t *testing.T) {
 			request.SetSearchLevel(7)
 			result := request.Execute(view)
 			require.Len(t, result.Alternatives, 1, scale.name)
-			require.Equal(t, "1.234756477081112", result.Alternatives[0].SourceAmount.Value(), scale.name)
+			require.Equal(t, "1.234756477081113", result.Alternatives[0].SourceAmount.Value(), scale.name)
 		}
 	})
 }

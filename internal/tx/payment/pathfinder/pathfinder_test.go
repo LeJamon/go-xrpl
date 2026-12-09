@@ -2664,6 +2664,58 @@ func TestNewPathRequest_WithSourceCurrencies(t *testing.T) {
 	require.True(t, pr.convertAll)
 }
 
+func TestPathRequestResultSourceAssetCountDeduplicates(t *testing.T) {
+	src := testAccountID(1)
+	dst := testAccountID(2)
+	issuer := testAccountID(3)
+	request := NewPathRequest(src, dst, state.NewXRPAmountFromInt(1), nil, []payment.Issue{
+		{Currency: "USD", Issuer: issuer},
+		{Currency: "USD", Issuer: issuer},
+		{Currency: "EUR", Issuer: issuer},
+	}, false)
+
+	result := request.Execute(newMockLedger())
+	require.False(t, result.Failed)
+	require.Equal(t, 2, result.SourceAssetCount)
+}
+
+func TestPathRequestResultSourceAssetCountSurvivesNoAlternatives(t *testing.T) {
+	src := testAccountID(1)
+	dst := testAccountID(2)
+	request := NewPathRequest(src, dst, state.NewXRPAmountFromInt(1), nil, []payment.Issue{
+		{Currency: "USD", Issuer: testAccountID(3)},
+	}, false)
+
+	result := request.Execute(newMockLedger())
+	require.False(t, result.Failed)
+	require.Empty(t, result.Alternatives)
+	require.Equal(t, 1, result.SourceAssetCount)
+}
+
+func TestPathRequestResultSourceAssetCountIncludesAutoDiscoveredAssets(t *testing.T) {
+	ledger := newMockLedger()
+	src := testAccountID(1)
+	dst := testAccountID(2)
+	peer := testAccountID(3)
+	for _, account := range [][20]byte{src, dst, peer} {
+		addAccount(t, ledger, account, 10_000_000_000, 0)
+	}
+	low, high := src, peer
+	if compareAccountIDs(low, high) > 0 {
+		low, high = high, low
+	}
+	balance := 50.0
+	if low != src {
+		balance = -balance
+	}
+	addRippleState(t, ledger, low, high, "USD", balance, 1000, 1000, 0)
+
+	request := NewPathRequest(src, dst, state.NewXRPAmountFromInt(1), nil, nil, false)
+	result := request.Execute(ledger)
+	require.False(t, result.Failed)
+	require.Equal(t, 2, result.SourceAssetCount)
+}
+
 // Test 39: CompletePaths and PathRanks accessors
 
 func TestPathfinder_Accessors(t *testing.T) {
