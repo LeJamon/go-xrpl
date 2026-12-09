@@ -24,14 +24,12 @@ func (m decodedImages) lookup(data []byte, entryType entry.Type) entry.Entry {
 	return nil
 }
 
-// remember records model as the decoded form of data.
 func (m decodedImages) remember(data []byte, model entry.Entry) {
 	if m != nil && len(data) != 0 {
 		m[imageKey{&data[0], len(data)}] = model
 	}
 }
 
-// decode returns data decoded as entryType, decoding it at most once.
 func (m decodedImages) decode(data []byte, entryType entry.Type) (entry.Entry, error) {
 	if model := m.lookup(data, entryType); model != nil {
 		return model, nil

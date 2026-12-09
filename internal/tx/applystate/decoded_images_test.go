@@ -23,8 +23,6 @@ func previewWithImages(t *testing.T, table *ApplyStateTable, images decodedImage
 	return meta, staged
 }
 
-// The memoised pass must produce exactly what decoding every image afresh
-// produces: the same metadata, threaded images and thread-only owners.
 func TestDecodedImagesMatchFreshDecodes(t *testing.T) {
 	alice, bob, carol := [20]byte{1}, [20]byte{2}, [20]byte{3}
 	addr := state.EncodeAccountIDSafe

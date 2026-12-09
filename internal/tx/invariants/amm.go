@@ -291,7 +291,6 @@ func checkValidAMM(tx Transaction, result Result, entries []InvariantEntry, view
 					ammPoolChanged = true
 				}
 			} else if e.EntryType == entry.TypeAccountRoot {
-				// Check for a present AMMID (AMM pseudo-account).
 				acct, err := e.accountRoot(e.After)
 				if err == nil && acct.HasAMMID() {
 					ammPoolChanged = true

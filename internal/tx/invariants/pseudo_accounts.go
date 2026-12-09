@@ -68,8 +68,6 @@ func checkValidPseudoAccounts(entries []InvariantEntry, rules *amendment.Rules) 
 	return nil
 }
 
-// validatePseudoAccount enforces the pseudo-account invariants against e, a
-// modified/created AccountRoot whose final state is after.
 func validatePseudoAccount(e InvariantEntry, after *state.AccountRoot, sponsorshipPresent ...bool) *InvariantViolation {
 	if n := after.PseudoAccountFieldCount(); n != 1 {
 		return &InvariantViolation{

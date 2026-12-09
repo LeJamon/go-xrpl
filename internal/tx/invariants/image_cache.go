@@ -12,8 +12,6 @@ import (
 // mutated, because every other checker sees the same value.
 type imageCache [3]decodedImage
 
-// decodedImage holds an image's generated model and the parsed forms built
-// from it, so each image is decoded once whichever forms the checkers need.
 type decodedImage struct {
 	model    decodeResult[decodedLendingEntry]
 	account  decodeResult[*state.AccountRoot]
