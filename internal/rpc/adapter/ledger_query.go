@@ -44,7 +44,11 @@ func (a *LedgerServiceAdapter) GetLedgerRange(ctx context.Context, minSeq, maxSe
 
 // GetLedgerEntry retrieves a specific ledger entry by its index/key
 func (a *LedgerServiceAdapter) GetLedgerEntry(ctx context.Context, entryKey [32]byte, ledgerIndex string) (*types.LedgerEntryResult, error) {
-	result, err := a.svc.GetLedgerEntry(ctx, entryKey, ledgerIndex)
+	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
+	}
+	result, err := query.LedgerEntry(ctx, l, validated, entryKey)
 	if err != nil {
 		return nil, err
 	}
@@ -61,16 +65,16 @@ func (a *LedgerServiceAdapter) GetLedgerEntry(ctx context.Context, entryKey [32]
 
 // GetLedgerData retrieves all ledger state entries with pagination
 func (a *LedgerServiceAdapter) GetLedgerData(ctx context.Context, ledgerIndex string, limit uint32, marker string) (*types.LedgerDataResult, error) {
-	result, err := a.svc.GetLedgerData(ctx, ledgerIndex, limit, marker)
+	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}
-	return adaptLedgerDataResult(result), nil
+	return GetLedgerDataForLedger(ctx, l, validated, limit, marker)
 }
 
 // GetLedgerDataForLedger pages the supplied ledger without resolving its sequence again.
 func GetLedgerDataForLedger(ctx context.Context, target *ledger.Ledger, validated bool, limit uint32, marker string) (*types.LedgerDataResult, error) {
-	result, err := query.GetLedgerDataForLedger(ctx, target, validated, limit, marker)
+	result, err := query.LedgerData(ctx, target, validated, limit, marker)
 	if err != nil {
 		return nil, err
 	}

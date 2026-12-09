@@ -373,28 +373,19 @@ func (a *ledgerAdapter) GetAccountInfo(ctx context.Context, account string, ledg
 // it, and convert to the result type. The production adapter package has the
 // canonical service-to-types conversions for reference.
 
-// accountQuery resolves the ledger and account an account query runs against.
-func (a *ledgerAdapter) accountQuery(ctx context.Context, account, ledgerIndex string) (*ledger.Ledger, [20]byte, bool, error) {
+func (a *ledgerAdapter) queryLedger(ctx context.Context, ledgerIndex string) (*ledger.Ledger, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, [20]byte{}, false, err
+		return nil, false, err
 	}
-	target, validated, err := a.resolveLedger(ledgerIndex)
-	if err != nil {
-		return nil, [20]byte{}, false, err
-	}
-	_, accountIDBytes, err := addresscodec.DecodeClassicAddressToAccountID(account)
-	if err != nil {
-		return nil, [20]byte{}, false, fmt.Errorf("%w: %v", svcerr.ErrAccountMalformed, err)
-	}
-	return target, [20]byte(accountIDBytes), validated, nil
+	return a.resolveLedger(ledgerIndex)
 }
 
 func (a *ledgerAdapter) GetAccountLines(ctx context.Context, account string, ledgerIndex string, peer string, limit uint32, marker string) (*types.AccountLinesResult, error) {
-	target, accountID, validated, err := a.accountQuery(ctx, account, ledgerIndex)
+	target, validated, err := a.queryLedger(ctx, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}
-	result, err := ledgerservice.QueryAccountLines(ctx, target, account, accountID, validated, peer, limit, marker)
+	result, err := query.AccountLines(ctx, target, validated, account, peer, limit, marker)
 	if err != nil {
 		return nil, err
 	}
@@ -418,11 +409,11 @@ func (a *ledgerAdapter) GetAccountLines(ctx context.Context, account string, led
 }
 
 func (a *ledgerAdapter) GetAccountOffers(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*types.AccountOffersResult, error) {
-	target, accountID, validated, err := a.accountQuery(ctx, account, ledgerIndex)
+	target, validated, err := a.queryLedger(ctx, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}
-	result, err := ledgerservice.QueryAccountOffers(ctx, target, account, accountID, validated, limit, marker)
+	result, err := query.AccountOffers(ctx, target, validated, account, limit, marker)
 	if err != nil {
 		return nil, err
 	}
@@ -637,20 +628,11 @@ func (a *ledgerAdapter) GetAccountCurrencies(_ context.Context, _ string, _ stri
 }
 
 func (a *ledgerAdapter) GetAccountObjects(ctx context.Context, account, ledgerIndex string, filter []entry.Type, limit uint32, marker string) (*types.AccountObjectsResult, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	target, validated, err := a.resolveLedger(ledgerIndex)
+	target, validated, err := a.queryLedger(ctx, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}
-	_, accountIDBytes, err := addresscodec.DecodeClassicAddressToAccountID(account)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", svcerr.ErrAccountMalformed, err)
-	}
-	var accountID [20]byte
-	copy(accountID[:], accountIDBytes)
-	result, err := ledgerservice.QueryAccountObjects(ctx, target, account, accountID, validated, filter, limit, marker)
+	result, err := query.AccountObjects(ctx, target, validated, account, filter, limit, marker)
 	if err != nil {
 		return nil, err
 	}

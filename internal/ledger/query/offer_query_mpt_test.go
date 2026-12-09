@@ -1,4 +1,4 @@
-package service
+package query
 
 import (
 	"context"
@@ -29,11 +29,11 @@ func TestGetBookOffersMPTFunding(t *testing.T) {
 		{"minimum fee", 9_000_000_000_000_000_000, 9_000_000_000_000_000_000, 1, "8999910000899991000", "9999900"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			svc := newOfferTestService(t)
+			l := newTestLedger(t)
 			issuerAddr, issuer := addressFromBytes(t, 0x61)
 			ownerAddr, owner := addressFromBytes(t, 0x71)
-			insertAccountRoot(t, svc, issuerAddr, 1_000_000_000, 0)
-			insertAccountRoot(t, svc, ownerAddr, 1_000_000_000, 0)
+			insertAccountRoot(t, l, issuerAddr, 1_000_000_000, 0)
+			insertAccountRoot(t, l, ownerAddr, 1_000_000_000, 0)
 
 			maximum := uint64(math.MaxInt64)
 			id := keylet.MakeMPTID(7, issuer)
@@ -46,7 +46,7 @@ func TestGetBookOffersMPTFunding(t *testing.T) {
 			}
 			issuanceData, err := state.SerializeMPTokenIssuance(issuance)
 			require.NoError(t, err)
-			require.NoError(t, svc.openLedger.Insert(keylet.MPTIssuance(id), issuanceData))
+			require.NoError(t, l.Insert(keylet.MPTIssuance(id), issuanceData))
 
 			holdingData, err := state.SerializeMPToken(&state.MPTokenData{
 				Account:           owner,
@@ -54,17 +54,17 @@ func TestGetBookOffersMPTFunding(t *testing.T) {
 				MPTAmount:         uint64(tc.funds),
 			})
 			require.NoError(t, err)
-			require.NoError(t, svc.openLedger.Insert(keylet.MPTokenByID(id, owner), holdingData))
+			require.NoError(t, l.Insert(keylet.MPTokenByID(id, owner), holdingData))
 
 			idString := mptutil.EncodeID(id)
 			mptModel := state.NewMPTAmountWithIssuanceID(0, issuerAddr, idString)
-			insertOffer(t, svc, ownerAddr, 1,
+			insertOffer(t, l, ownerAddr, 1,
 				tx.NewXRPAmount(10_000_000),
 				state.NewMPTAmountWithIssuanceID(tc.offer, issuerAddr, idString),
 			)
 
-			result, err := svc.GetBookOffers(
-				context.Background(), mptModel, tx.NewXRPAmount(0), "", "", "current", 10, "", false,
+			result, err := BookOffers(
+				context.Background(), l, false, mptModel, tx.NewXRPAmount(0), "", "", 10, "", false,
 			)
 			require.NoError(t, err)
 			require.Len(t, result.Offers, 1)
@@ -80,17 +80,17 @@ func TestGetBookOffersMPTFunding(t *testing.T) {
 }
 
 func TestGetBookOffersCapsFundedPaysAtXRPMaximum(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuer, _ := addressFromBytes(t, 0x61)
 	owner, _ := addressFromBytes(t, 0x71)
-	insertAccountRoot(t, svc, issuer, 1_000_000_000, 0)
-	insertAccountRoot(t, svc, owner, 1_000_000_000, 0)
-	insertTrustLine(t, svc, owner, issuer, "USD", "9.999999999999994")
+	insertAccountRoot(t, l, issuer, 1_000_000_000, 0)
+	insertAccountRoot(t, l, owner, 1_000_000_000, 0)
+	insertTrustLine(t, l, owner, issuer, "USD", "9.999999999999994")
 	gets := tx.NewIssuedAmount(9_999_999_999_999_995, -15, "USD", issuer)
 	pays := tx.NewXRPAmount(int64(state.MaxNativeDrops))
-	insertOffer(t, svc, owner, 1, pays, gets)
+	insertOffer(t, l, owner, 1, pays, gets)
 
-	result, err := svc.GetBookOffers(context.Background(), gets, pays, "", "", "current", 10, "", false)
+	result, err := BookOffers(context.Background(), l, false, gets, pays, "", "", 10, "", false)
 	require.NoError(t, err)
 	require.Len(t, result.Offers, 1)
 	require.Equal(t, "100000000000000000", result.Offers[0].TakerPaysFunded)
@@ -104,11 +104,11 @@ func TestGetBookOffersCapsFundedPaysAtXRPMaximum(t *testing.T) {
 func TestGetBookOffersMPTFundedPays(t *testing.T) {
 	for _, locked := range []bool{false, true} {
 		t.Run(map[bool]string{false: "funded", true: "globally frozen"}[locked], func(t *testing.T) {
-			svc := newOfferTestService(t)
+			l := newTestLedger(t)
 			issuerAddr, issuer := addressFromBytes(t, 0x62)
 			ownerAddr, _ := addressFromBytes(t, 0x72)
-			insertAccountRoot(t, svc, issuerAddr, 1_000_000_000, 0)
-			insertAccountRoot(t, svc, ownerAddr, 10_000_080, 0)
+			insertAccountRoot(t, l, issuerAddr, 1_000_000_000, 0)
+			insertAccountRoot(t, l, ownerAddr, 10_000_080, 0)
 
 			maximum := uint64(1_000)
 			flags := uint32(0)
@@ -123,17 +123,17 @@ func TestGetBookOffersMPTFundedPays(t *testing.T) {
 				Flags:         flags,
 			})
 			require.NoError(t, err)
-			require.NoError(t, svc.openLedger.Insert(keylet.MPTIssuance(id), issuanceData))
+			require.NoError(t, l.Insert(keylet.MPTIssuance(id), issuanceData))
 
 			idString := mptutil.EncodeID(id)
 			mptModel := state.NewMPTAmountWithIssuanceID(0, issuerAddr, idString)
-			insertOffer(t, svc, ownerAddr, 1,
+			insertOffer(t, l, ownerAddr, 1,
 				state.NewMPTAmountWithIssuanceID(1_000, issuerAddr, idString),
 				tx.NewXRPAmount(100),
 			)
 
-			result, err := svc.GetBookOffers(
-				context.Background(), tx.NewXRPAmount(0), mptModel, "", "", "current", 10, "", false,
+			result, err := BookOffers(
+				context.Background(), l, false, tx.NewXRPAmount(0), mptModel, "", "", 10, "", false,
 			)
 			require.NoError(t, err)
 			require.Len(t, result.Offers, 1)
@@ -153,9 +153,9 @@ func TestGetBookOffersMPTFundedPays(t *testing.T) {
 }
 
 func TestGetBookOffersIssuerOwnedMPTAtIssuanceLimit(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuerAddr, issuer := addressFromBytes(t, 0x63)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000, 0)
 
 	maximum := uint64(100)
 	id := keylet.MakeMPTID(9, issuer)
@@ -166,17 +166,17 @@ func TestGetBookOffersIssuerOwnedMPTAtIssuanceLimit(t *testing.T) {
 		MaximumAmount:     &maximum,
 	})
 	require.NoError(t, err)
-	require.NoError(t, svc.openLedger.Insert(keylet.MPTIssuance(id), issuanceData))
+	require.NoError(t, l.Insert(keylet.MPTIssuance(id), issuanceData))
 
 	idString := mptutil.EncodeID(id)
 	mptModel := state.NewMPTAmountWithIssuanceID(0, issuerAddr, idString)
-	insertOffer(t, svc, issuerAddr, 1,
+	insertOffer(t, l, issuerAddr, 1,
 		tx.NewXRPAmount(10_000_000),
 		state.NewMPTAmountWithIssuanceID(100, issuerAddr, idString),
 	)
 
-	result, err := svc.GetBookOffers(
-		context.Background(), mptModel, tx.NewXRPAmount(0), "", "", "current", 10, "", false,
+	result, err := BookOffers(
+		context.Background(), l, false, mptModel, tx.NewXRPAmount(0), "", "", 10, "", false,
 	)
 	require.NoError(t, err)
 	require.Len(t, result.Offers, 1)
@@ -189,9 +189,9 @@ func TestGetBookOffersIssuerOwnedMPTAtIssuanceLimit(t *testing.T) {
 }
 
 func TestGetBookOffersIssuerOwnedMPTUsesRunningIssuanceHeadroom(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuerAddr, issuer := addressFromBytes(t, 0x65)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000, 0)
 
 	maximum := uint64(100)
 	id := keylet.MakeMPTID(11, issuer)
@@ -203,21 +203,21 @@ func TestGetBookOffersIssuerOwnedMPTUsesRunningIssuanceHeadroom(t *testing.T) {
 		MaximumAmount:     &maximum,
 	})
 	require.NoError(t, err)
-	require.NoError(t, svc.openLedger.Insert(keylet.MPTIssuance(id), issuanceData))
+	require.NoError(t, l.Insert(keylet.MPTIssuance(id), issuanceData))
 
 	idString := mptutil.EncodeID(id)
 	mptModel := state.NewMPTAmountWithIssuanceID(0, issuerAddr, idString)
-	insertOffer(t, svc, issuerAddr, 1,
+	insertOffer(t, l, issuerAddr, 1,
 		tx.NewXRPAmount(10_000_000),
 		state.NewMPTAmountWithIssuanceID(20, issuerAddr, idString),
 	)
-	insertOffer(t, svc, issuerAddr, 2,
+	insertOffer(t, l, issuerAddr, 2,
 		tx.NewXRPAmount(80_000_000),
 		state.NewMPTAmountWithIssuanceID(80, issuerAddr, idString),
 	)
 
-	result, err := svc.GetBookOffers(
-		context.Background(), mptModel, tx.NewXRPAmount(0), "", "", "current", 10, "", false,
+	result, err := BookOffers(
+		context.Background(), l, false, mptModel, tx.NewXRPAmount(0), "", "", 10, "", false,
 	)
 	require.NoError(t, err)
 	require.Len(t, result.Offers, 2)
@@ -234,11 +234,11 @@ func TestGetBookOffersIssuerOwnedMPTUsesRunningIssuanceHeadroom(t *testing.T) {
 }
 
 func TestGetBookOffersMPTRejectsUnauthorizedHolding(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuerAddr, issuer := addressFromBytes(t, 0x66)
 	ownerAddr, owner := addressFromBytes(t, 0x76)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000, 0)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000, 0)
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000, 0)
 
 	maximum := uint64(100)
 	id := keylet.MakeMPTID(12, issuer)
@@ -250,24 +250,24 @@ func TestGetBookOffersMPTRejectsUnauthorizedHolding(t *testing.T) {
 		Flags:             entry.LsfMPTRequireAuth,
 	})
 	require.NoError(t, err)
-	require.NoError(t, svc.openLedger.Insert(keylet.MPTIssuance(id), issuanceData))
+	require.NoError(t, l.Insert(keylet.MPTIssuance(id), issuanceData))
 	holdingData, err := state.SerializeMPToken(&state.MPTokenData{
 		Account:           owner,
 		MPTokenIssuanceID: id,
 		MPTAmount:         50,
 	})
 	require.NoError(t, err)
-	require.NoError(t, svc.openLedger.Insert(keylet.MPTokenByID(id, owner), holdingData))
+	require.NoError(t, l.Insert(keylet.MPTokenByID(id, owner), holdingData))
 
 	idString := mptutil.EncodeID(id)
 	mptModel := state.NewMPTAmountWithIssuanceID(0, issuerAddr, idString)
-	insertOffer(t, svc, ownerAddr, 1,
+	insertOffer(t, l, ownerAddr, 1,
 		tx.NewXRPAmount(10_000_000),
 		state.NewMPTAmountWithIssuanceID(50, issuerAddr, idString),
 	)
 
-	result, err := svc.GetBookOffers(
-		context.Background(), mptModel, tx.NewXRPAmount(0), "", "", "current", 10, "", false,
+	result, err := BookOffers(
+		context.Background(), l, false, mptModel, tx.NewXRPAmount(0), "", "", 10, "", false,
 	)
 	require.NoError(t, err)
 	require.Len(t, result.Offers, 1)
@@ -337,21 +337,21 @@ func TestNewDirRateUsesRPCNumberSemantics(t *testing.T) {
 }
 
 func TestGetBookOffersMPTFundedPaysNearestEven(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuerAddr, issuer := addressFromBytes(t, 0x64)
 	ownerAddr, _ := addressFromBytes(t, 0x74)
-	insertAccountRoot(t, svc, ownerAddr, 10_000_003, 0)
+	insertAccountRoot(t, l, ownerAddr, 10_000_003, 0)
 
 	id := keylet.MakeMPTID(10, issuer)
 	idString := mptutil.EncodeID(id)
 	mptModel := state.NewMPTAmountWithIssuanceID(0, issuerAddr, idString)
-	insertOffer(t, svc, ownerAddr, 1,
+	insertOffer(t, l, ownerAddr, 1,
 		state.NewMPTAmountWithIssuanceID(3, issuerAddr, idString),
 		tx.NewXRPAmount(6),
 	)
 
-	result, err := svc.GetBookOffers(
-		context.Background(), tx.NewXRPAmount(0), mptModel, "", "", "current", 10, "", false,
+	result, err := BookOffers(
+		context.Background(), l, false, tx.NewXRPAmount(0), mptModel, "", "", 10, "", false,
 	)
 	require.NoError(t, err)
 	require.Len(t, result.Offers, 1)
@@ -373,27 +373,27 @@ func TestGetBookOffersMPTTransferFeeConsumesRoundedBalance(t *testing.T) {
 		{"odd tie rounds up", 6, "57"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			svc := newOfferTestService(t)
+			l := newTestLedger(t)
 			issuerAddr, issuer := addressFromBytes(t, 0x61)
 			ownerAddr, owner := addressFromBytes(t, 0x71)
-			insertAccountRoot(t, svc, issuerAddr, 1_000_000_000, 0)
-			insertAccountRoot(t, svc, ownerAddr, 1_000_000_000, 0)
+			insertAccountRoot(t, l, issuerAddr, 1_000_000_000, 0)
+			insertAccountRoot(t, l, ownerAddr, 1_000_000_000, 0)
 			id := keylet.MakeMPTID(7, issuer)
 			issuanceData, err := state.SerializeMPTokenIssuance(&state.MPTokenIssuanceData{
 				Issuer: issuer, Sequence: 7, OutstandingAmount: 80, TransferFee: 25_000,
 			})
 			require.NoError(t, err)
-			require.NoError(t, svc.openLedger.Insert(keylet.MPTIssuance(id), issuanceData))
+			require.NoError(t, l.Insert(keylet.MPTIssuance(id), issuanceData))
 			holdingData, err := state.SerializeMPToken(&state.MPTokenData{
 				Account: owner, MPTokenIssuanceID: id, MPTAmount: 80,
 			})
 			require.NoError(t, err)
-			require.NoError(t, svc.openLedger.Insert(keylet.MPTokenByID(id, owner), holdingData))
+			require.NoError(t, l.Insert(keylet.MPTokenByID(id, owner), holdingData))
 			idString := mptutil.EncodeID(id)
 			for i, amount := range []int64{test.first, 100} {
-				insertOffer(t, svc, ownerAddr, uint32(i+1), tx.NewXRPAmount(amount*1_000_000), state.NewMPTAmountWithIssuanceID(amount, issuerAddr, idString))
+				insertOffer(t, l, ownerAddr, uint32(i+1), tx.NewXRPAmount(amount*1_000_000), state.NewMPTAmountWithIssuanceID(amount, issuerAddr, idString))
 			}
-			result, err := svc.GetBookOffers(context.Background(), state.NewMPTAmountWithIssuanceID(0, issuerAddr, idString), tx.NewXRPAmount(0), "", "", "current", 10, "", false)
+			result, err := BookOffers(context.Background(), l, false, state.NewMPTAmountWithIssuanceID(0, issuerAddr, idString), tx.NewXRPAmount(0), "", "", 10, "", false)
 			require.NoError(t, err)
 			require.Len(t, result.Offers, 2)
 			require.Equal(t, "80", result.Offers[0].OwnerFunds)
@@ -408,28 +408,28 @@ func TestGetBookOffersMPTTransferFeeConsumesRoundedBalance(t *testing.T) {
 // transfer fee, a maker holding 3 MPT pays 2 for its first 1-MPT offer, which
 // leaves nothing for the second.
 func TestGetBookOffersMPTSmallestTransferFeeRoundsOwnerCostUp(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuerAddr, issuer := addressFromBytes(t, 0x62)
 	ownerAddr, owner := addressFromBytes(t, 0x72)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000, 0)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000, 0)
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000, 0)
 	id := keylet.MakeMPTID(9, issuer)
 	issuanceData, err := state.SerializeMPTokenIssuance(&state.MPTokenIssuanceData{
 		Issuer: issuer, Sequence: 9, OutstandingAmount: 3, TransferFee: 1,
 	})
 	require.NoError(t, err)
-	require.NoError(t, svc.openLedger.Insert(keylet.MPTIssuance(id), issuanceData))
+	require.NoError(t, l.Insert(keylet.MPTIssuance(id), issuanceData))
 	holdingData, err := state.SerializeMPToken(&state.MPTokenData{
 		Account: owner, MPTokenIssuanceID: id, MPTAmount: 3,
 	})
 	require.NoError(t, err)
-	require.NoError(t, svc.openLedger.Insert(keylet.MPTokenByID(id, owner), holdingData))
+	require.NoError(t, l.Insert(keylet.MPTokenByID(id, owner), holdingData))
 	idString := mptutil.EncodeID(id)
 	for seq := uint32(1); seq <= 2; seq++ {
-		insertOffer(t, svc, ownerAddr, seq, tx.NewXRPAmount(1_000_000), state.NewMPTAmountWithIssuanceID(1, issuerAddr, idString))
+		insertOffer(t, l, ownerAddr, seq, tx.NewXRPAmount(1_000_000), state.NewMPTAmountWithIssuanceID(1, issuerAddr, idString))
 	}
 
-	result, err := svc.GetBookOffers(context.Background(), state.NewMPTAmountWithIssuanceID(0, issuerAddr, idString), tx.NewXRPAmount(0), "", "", "current", 10, "", false)
+	result, err := BookOffers(context.Background(), l, false, state.NewMPTAmountWithIssuanceID(0, issuerAddr, idString), tx.NewXRPAmount(0), "", "", 10, "", false)
 	require.NoError(t, err)
 	require.Len(t, result.Offers, 2)
 	require.Equal(t, "3", result.Offers[0].OwnerFunds)

@@ -15,6 +15,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus/adaptor"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/testing/payment"
@@ -261,7 +262,11 @@ func TestOpenLedger_ConvergenceUnderOrderShuffling(t *testing.T) {
 	// close didn't land the accounts where we think it did, which would
 	// make every test-workload submit fail and obscure the convergence
 	// question.
-	if info, err := svcA.GetAccountInfo(context.Background(), sendersA[0].Address, "current"); err != nil {
+	currentA, _, err := svcA.ResolveLedger(context.Background(), "current")
+	if err != nil {
+		t.Fatalf("pre-flight ResolveLedger: %v", err)
+	}
+	if info, err := query.AccountInfo(context.Background(), currentA, false, sendersA[0].Address); err != nil {
 		t.Fatalf("pre-flight GetAccountInfo(sender[0]) err = %v (account missing post-funding-close)", err)
 	} else if info.Sequence != seqStartA {
 		t.Fatalf("pre-flight sender[0].Sequence = %d, want %d (DeletableAccounts assumption wrong; test must use info.Sequence as the payment seq)", info.Sequence, seqStartA)

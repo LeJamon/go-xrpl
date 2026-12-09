@@ -1,4 +1,4 @@
-package service
+package query
 
 import (
 	"bytes"
@@ -14,10 +14,11 @@ import (
 
 	"github.com/LeJamon/go-xrpl/codec/addresscodec"
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
-	"github.com/LeJamon/go-xrpl/internal/ledger/query"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // nftIDFromByte builds a deterministic 32-byte NFTokenID from a seed.
@@ -34,12 +35,12 @@ func nftIDFromByte(seed byte) [32]byte {
 // inserts it under a real NFTokenOffer keylet. The returned key is what the NFT
 // directory must reference. amount is either a drops string (XRP), an
 // {currency,issuer,value} map (IOU), or an {mpt_issuance_id,value} map (MPT).
-func insertNFTokenOfferEntry(t *testing.T, svc *Service, ownerAddr string, seq uint32, tokenID [32]byte, amount any, flags uint32, dest string, expiration *uint32) [32]byte {
+func insertNFTokenOfferEntry(t *testing.T, l *ledger.Ledger, ownerAddr string, seq uint32, tokenID [32]byte, amount any, flags uint32, dest string, expiration *uint32) [32]byte {
 	t.Helper()
-	return insertNFTokenOfferEntryAtNode(t, svc, ownerAddr, seq, tokenID, amount, flags, dest, expiration, 0)
+	return insertNFTokenOfferEntryAtNode(t, l, ownerAddr, seq, tokenID, amount, flags, dest, expiration, 0)
 }
 
-func insertNFTokenOfferEntryAtNode(t *testing.T, svc *Service, ownerAddr string, seq uint32, tokenID [32]byte, amount any, flags uint32, dest string, expiration *uint32, offerNode uint64) [32]byte {
+func insertNFTokenOfferEntryAtNode(t *testing.T, l *ledger.Ledger, ownerAddr string, seq uint32, tokenID [32]byte, amount any, flags uint32, dest string, expiration *uint32, offerNode uint64) [32]byte {
 	t.Helper()
 	_, ownerBytes, err := addresscodec.DecodeClassicAddressToAccountID(ownerAddr)
 	if err != nil {
@@ -71,7 +72,7 @@ func insertNFTokenOfferEntryAtNode(t *testing.T, svc *Service, ownerAddr string,
 		t.Fatalf("encode NFTokenOffer: %v", err)
 	}
 	k := keylet.NFTokenOffer(ownerID, seq)
-	if err := svc.openLedger.Insert(k, data); err != nil {
+	if err := l.Insert(k, data); err != nil {
 		t.Fatalf("insert NFTokenOffer: %v", err)
 	}
 	return k.Key
@@ -79,12 +80,12 @@ func insertNFTokenOfferEntryAtNode(t *testing.T, svc *Service, ownerAddr string,
 
 // insertNFTDir creates the buy/sell offer directory for an NFToken containing
 // the given offer keys (in order), so parseDirectoryIndexesForNFT can walk it.
-func insertNFTDir(t *testing.T, svc *Service, nftID [32]byte, offerKeys [][32]byte, isSell bool) {
+func insertNFTDir(t *testing.T, l *ledger.Ledger, nftID [32]byte, offerKeys [][32]byte, isSell bool) {
 	t.Helper()
-	insertNFTDirPages(t, svc, nftID, [][][32]byte{offerKeys}, isSell)
+	insertNFTDirPages(t, l, nftID, [][][32]byte{offerKeys}, isSell)
 }
 
-func insertNFTDirPages(t *testing.T, svc *Service, nftID [32]byte, pages [][][32]byte, isSell bool) {
+func insertNFTDirPages(t *testing.T, l *ledger.Ledger, nftID [32]byte, pages [][][32]byte, isSell bool) {
 	t.Helper()
 	var dirKey keylet.Keylet
 	if isSell {
@@ -110,7 +111,7 @@ func insertNFTDirPages(t *testing.T, svc *Service, nftID [32]byte, pages [][][32
 			t.Fatalf("serialize directory page %d: %v", pageNumber, err)
 		}
 		pageKey := keylet.DirPage(dirKey.Key, uint64(pageNumber))
-		if err := svc.openLedger.Insert(pageKey, data); err != nil {
+		if err := l.Insert(pageKey, data); err != nil {
 			t.Fatalf("insert NFT directory page %d: %v", pageNumber, err)
 		}
 	}
@@ -125,27 +126,27 @@ func TestGetNFTOffers_MultiPageBoundaries(t *testing.T) {
 				side = "sell"
 			}
 			t.Run(side+"/"+strconv.Itoa(total), func(t *testing.T) {
-				svc := newOfferTestService(t)
+				l := newTestLedger(t)
 				owner, _ := addressFromBytes(t, 0x30)
 				nftID := nftIDFromByte(0xC0)
-				query := svc.GetNFTBuyOffers
+				query := NFTBuyOffers
 				var flags uint32
 				if sell {
-					query, flags = svc.GetNFTSellOffers, 1
+					query, flags = NFTSellOffers, 1
 				}
 				keys := make([][32]byte, total)
 				for i := range keys {
-					keys[i] = insertNFTokenOfferEntryAtNode(t, svc, owner, uint32(i+1), nftID, "1000000", flags, "", nil, uint64(i/32))
+					keys[i] = insertNFTokenOfferEntryAtNode(t, l, owner, uint32(i+1), nftID, "1000000", flags, "", nil, uint64(i/32))
 				}
 				pages := slices.Collect(slices.Chunk(keys, 32))
 				for _, page := range pages {
 					slices.SortFunc(page, func(a, b [32]byte) int { return bytes.Compare(a[:], b[:]) })
 				}
-				insertNFTDirPages(t, svc, nftID, pages, sell)
+				insertNFTDirPages(t, l, nftID, pages, sell)
 
 				var marker string
 				for start := 0; start < total; start += limit {
-					result, err := query(t.Context(), nftID, "current", limit, marker)
+					result, err := query(t.Context(), l, false, nftID, limit, marker)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -154,14 +155,14 @@ func TestGetNFTOffers_MultiPageBoundaries(t *testing.T) {
 						t.Fatalf("page at %d has %d offers, want %d", start, len(result.Offers), end-start)
 					}
 					for i, key := range keys[start:end] {
-						if got := result.Offers[i].NFTOfferIndex; got != formatHashHex(key) {
-							t.Fatalf("offer %d = %s, want %s", start+i, got, formatHashHex(key))
+						if got := result.Offers[i].NFTOfferIndex; got != protocol.Hash256Hex(key) {
+							t.Fatalf("offer %d = %s, want %s", start+i, got, protocol.Hash256Hex(key))
 						}
 					}
 					var wantMarker string
 					var wantLimit uint32
 					if end < total {
-						wantMarker, wantLimit = formatHashHex(keys[end]), limit
+						wantMarker, wantLimit = protocol.Hash256Hex(keys[end]), limit
 					}
 					if result.Marker != wantMarker || result.Limit != wantLimit {
 						t.Fatalf("marker = %q limit = %d, want %q and %d", result.Marker, result.Limit, wantMarker, wantLimit)
@@ -174,25 +175,25 @@ func TestGetNFTOffers_MultiPageBoundaries(t *testing.T) {
 }
 
 func TestGetNFTOffers_DirectoryNotFound(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	nftID := nftIDFromByte(0x10)
 
-	_, err := svc.GetNFTBuyOffers(context.Background(), nftID, "current", 0, "")
+	_, err := NFTBuyOffers(context.Background(), l, false, nftID, 0, "")
 	if !errors.Is(err, svcerr.ErrObjectNotFound) {
 		t.Fatalf("missing buy directory must yield ErrObjectNotFound, got %v", err)
 	}
-	_, err = svc.GetNFTSellOffers(context.Background(), nftID, "current", 0, "")
+	_, err = NFTSellOffers(context.Background(), l, false, nftID, 0, "")
 	if !errors.Is(err, svcerr.ErrObjectNotFound) {
 		t.Fatalf("missing sell directory must yield ErrObjectNotFound, got %v", err)
 	}
 }
 
 func TestGetNFTOffers_EmptyDirectory(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	nftID := nftIDFromByte(0x20)
-	insertNFTDir(t, svc, nftID, nil, false)
+	insertNFTDir(t, l, nftID, nil, false)
 
-	res, err := svc.GetNFTBuyOffers(context.Background(), nftID, "current", 0, "")
+	res, err := NFTBuyOffers(context.Background(), l, false, nftID, 0, "")
 	if err != nil {
 		t.Fatalf("GetNFTBuyOffers: %v", err)
 	}
@@ -205,7 +206,7 @@ func TestGetNFTOffers_EmptyDirectory(t *testing.T) {
 }
 
 func TestGetNFTSellOffers_XRPAndIOU(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	ownerAddr, _ := addressFromBytes(t, 0x30)
 	issuerAddr, _ := addressFromBytes(t, 0x40)
 	nftID := nftIDFromByte(0x50)
@@ -213,14 +214,14 @@ func TestGetNFTSellOffers_XRPAndIOU(t *testing.T) {
 	exp := uint32(800000000)
 	destAddr, _ := addressFromBytes(t, 0x60)
 
-	xrpKey := insertNFTokenOfferEntry(t, svc, ownerAddr, 1, nftID, "2500000", 1, "", nil)
-	legacyKey := insertNFTokenOfferEntry(t, svc, ownerAddr, 3, nftID, "-100", 1, "", nil)
-	iouKey := insertNFTokenOfferEntry(t, svc, ownerAddr, 2, nftID,
+	xrpKey := insertNFTokenOfferEntry(t, l, ownerAddr, 1, nftID, "2500000", 1, "", nil)
+	legacyKey := insertNFTokenOfferEntry(t, l, ownerAddr, 3, nftID, "-100", 1, "", nil)
+	iouKey := insertNFTokenOfferEntry(t, l, ownerAddr, 2, nftID,
 		map[string]any{"currency": "USD", "issuer": issuerAddr, "value": "100"},
 		1, destAddr, &exp)
-	insertNFTDir(t, svc, nftID, [][32]byte{xrpKey, iouKey, legacyKey}, true)
+	insertNFTDir(t, l, nftID, [][32]byte{xrpKey, iouKey, legacyKey}, true)
 
-	res, err := svc.GetNFTSellOffers(context.Background(), nftID, "current", 10, "")
+	res, err := NFTSellOffers(context.Background(), l, false, nftID, 10, "")
 	if err != nil {
 		t.Fatalf("GetNFTSellOffers: %v", err)
 	}
@@ -228,13 +229,13 @@ func TestGetNFTSellOffers_XRPAndIOU(t *testing.T) {
 		t.Fatalf("expected 3 sell offers, got %d", len(res.Offers))
 	}
 
-	byIndex := map[string]query.NFTOfferInfo{}
+	byIndex := map[string]NFTOfferInfo{}
 	for _, o := range res.Offers {
 		byIndex[o.NFTOfferIndex] = o
 	}
 
-	xrpOffer := byIndex[formatHashHex(xrpKey)]
-	if got := byIndex[formatHashHex(legacyKey)].Amount; got != "-100" {
+	xrpOffer := byIndex[protocol.Hash256Hex(xrpKey)]
+	if got := byIndex[protocol.Hash256Hex(legacyKey)].Amount; got != "-100" {
 		t.Errorf("historical negative XRP offer amount = %v, want -100", got)
 	}
 	if amt, ok := xrpOffer.Amount.(string); !ok || amt != "2500000" {
@@ -244,7 +245,7 @@ func TestGetNFTSellOffers_XRPAndIOU(t *testing.T) {
 		t.Errorf("XRP offer owner = %s, want %s", xrpOffer.Owner, ownerAddr)
 	}
 
-	iouOffer := byIndex[formatHashHex(iouKey)]
+	iouOffer := byIndex[protocol.Hash256Hex(iouKey)]
 	amtMap, ok := iouOffer.Amount.(map[string]string)
 	if !ok {
 		t.Fatalf("IOU offer amount should be a map, got %T", iouOffer.Amount)
@@ -261,17 +262,17 @@ func TestGetNFTSellOffers_XRPAndIOU(t *testing.T) {
 }
 
 func TestGetNFTSellOffers_MPTAmount(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	ownerAddr, _ := addressFromBytes(t, 0x30)
 	nftID := nftIDFromByte(0x51)
 	const mptID = "00000001B5F762798A53D543A014CAF8B297CFF8F2F937E8"
 
-	offerKey := insertNFTokenOfferEntry(t, svc, ownerAddr, 1, nftID,
+	offerKey := insertNFTokenOfferEntry(t, l, ownerAddr, 1, nftID,
 		map[string]any{"mpt_issuance_id": mptID, "value": "-9223372036854775807"},
 		1, "", nil)
-	insertNFTDir(t, svc, nftID, [][32]byte{offerKey}, true)
+	insertNFTDir(t, l, nftID, [][32]byte{offerKey}, true)
 
-	result, err := svc.GetNFTSellOffers(t.Context(), nftID, "current", 1, "")
+	result, err := NFTSellOffers(t.Context(), l, false, nftID, 1, "")
 	if err != nil {
 		t.Fatalf("GetNFTSellOffers: %v", err)
 	}
@@ -288,20 +289,20 @@ func TestGetNFTSellOffers_MPTAmount(t *testing.T) {
 }
 
 func TestGetNFTBuyOffers_Pagination(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	ownerAddr, _ := addressFromBytes(t, 0x30)
 	nftID := nftIDFromByte(0x70)
 
 	const total = 3
 	keys := make([][32]byte, 0, total)
 	for i := 0; i < total; i++ {
-		k := insertNFTokenOfferEntry(t, svc, ownerAddr, uint32(i+1), nftID, "1000000", 0, "", nil)
+		k := insertNFTokenOfferEntry(t, l, ownerAddr, uint32(i+1), nftID, "1000000", 0, "", nil)
 		keys = append(keys, k)
 	}
-	insertNFTDir(t, svc, nftID, keys, false)
+	insertNFTDir(t, l, nftID, keys, false)
 
 	// Page 1: limit 2 over 3 offers → 2 returned plus a marker.
-	page1, err := svc.GetNFTBuyOffers(context.Background(), nftID, "current", 2, "")
+	page1, err := NFTBuyOffers(context.Background(), l, false, nftID, 2, "")
 	if err != nil {
 		t.Fatalf("page1: %v", err)
 	}
@@ -313,7 +314,7 @@ func TestGetNFTBuyOffers_Pagination(t *testing.T) {
 	}
 
 	// Page 2: feed the marker back → remaining offer, no further marker.
-	page2, err := svc.GetNFTBuyOffers(context.Background(), nftID, "current", 2, page1.Marker)
+	page2, err := NFTBuyOffers(context.Background(), l, false, nftID, 2, page1.Marker)
 	if err != nil {
 		t.Fatalf("page2: %v", err)
 	}
@@ -334,18 +335,18 @@ func TestGetNFTBuyOffers_Pagination(t *testing.T) {
 }
 
 func TestGetNFTOffers_InvalidMarkers(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	ownerAddr, _ := addressFromBytes(t, 0x30)
 	nftID := nftIDFromByte(0x80)
 	otherNFT := nftIDFromByte(0x90)
 
-	k1 := insertNFTokenOfferEntry(t, svc, ownerAddr, 1, nftID, "1000000", 0, "", nil)
-	insertNFTDir(t, svc, nftID, [][32]byte{k1}, false)
+	k1 := insertNFTokenOfferEntry(t, l, ownerAddr, 1, nftID, "1000000", 0, "", nil)
+	insertNFTDir(t, l, nftID, [][32]byte{k1}, false)
 
 	// An offer for a different NFT, not in this directory.
-	wrongNFTKey := insertNFTokenOfferEntry(t, svc, ownerAddr, 2, otherNFT, "1000000", 0, "", nil)
+	wrongNFTKey := insertNFTokenOfferEntry(t, l, ownerAddr, 2, otherNFT, "1000000", 0, "", nil)
 	// A well-formed offer for THIS nft but absent from the directory.
-	notInDirKey := insertNFTokenOfferEntry(t, svc, ownerAddr, 3, nftID, "1000000", 0, "", nil)
+	notInDirKey := insertNFTokenOfferEntry(t, l, ownerAddr, 3, nftID, "1000000", 0, "", nil)
 
 	cases := []struct {
 		name   string
@@ -355,12 +356,12 @@ func TestGetNFTOffers_InvalidMarkers(t *testing.T) {
 		{"wrong-length", "DEADBEEF"},
 		{"zero-shorthand", "0"},
 		{"missing", strings.Repeat("F", 64)},
-		{"wrong-nft", formatHashHex(wrongNFTKey)},
-		{"not-in-directory", formatHashHex(notInDirKey)},
+		{"wrong-nft", protocol.Hash256Hex(wrongNFTKey)},
+		{"not-in-directory", protocol.Hash256Hex(notInDirKey)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := svc.GetNFTBuyOffers(context.Background(), nftID, "current", 2, tc.marker)
+			_, err := NFTBuyOffers(context.Background(), l, false, nftID, 2, tc.marker)
 			if !errors.Is(err, svcerr.ErrInvalidMarker) {
 				t.Fatalf("marker %q: want ErrInvalidMarker, got %v", tc.marker, err)
 			}
@@ -369,13 +370,13 @@ func TestGetNFTOffers_InvalidMarkers(t *testing.T) {
 }
 
 func TestGetNFTOffersMarkerHintAndEarlyStop(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	owner, _ := addressFromBytes(t, 0x30)
 	nftID := nftIDFromByte(0xA1)
-	rootOffer := insertNFTokenOfferEntry(t, svc, owner, 1, nftID, "100", 0, "", nil)
-	markerOffer := insertNFTokenOfferEntryAtNode(t, svc, owner, 2, nftID, "200", 0, "", nil, 1)
-	nextOffer := insertNFTokenOfferEntry(t, svc, owner, 3, nftID, "300", 0, "", nil)
-	insertNFTDirPages(t, svc, nftID, [][][32]byte{{rootOffer}, {markerOffer, nextOffer}, nil}, false)
+	rootOffer := insertNFTokenOfferEntry(t, l, owner, 1, nftID, "100", 0, "", nil)
+	markerOffer := insertNFTokenOfferEntryAtNode(t, l, owner, 2, nftID, "200", 0, "", nil, 1)
+	nextOffer := insertNFTokenOfferEntry(t, l, owner, 3, nftID, "300", 0, "", nil)
+	insertNFTDirPages(t, l, nftID, [][][32]byte{{rootOffer}, {markerOffer, nextOffer}, nil}, false)
 
 	dir := keylet.NFTBuys(nftID)
 	// Both skipping the hint and reading past the lookahead offer would reach an unreadable page.
@@ -384,43 +385,43 @@ func TestGetNFTOffersMarkerHintAndEarlyStop(t *testing.T) {
 		t.Fatal("expected malformed directory page to fail decoding")
 	}
 	for _, n := range []uint64{0, 2} {
-		if err := svc.openLedger.Update(keylet.DirPage(dir.Key, n), unreadable[:]); err != nil {
+		if err := l.Update(keylet.DirPage(dir.Key, n), unreadable[:]); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	result, err := svc.GetNFTBuyOffers(context.Background(), nftID, "current", 1, formatHashHex(markerOffer))
+	result, err := NFTBuyOffers(context.Background(), l, false, nftID, 1, protocol.Hash256Hex(markerOffer))
 	if err != nil {
 		t.Fatalf("marker hint query: %v", err)
 	}
-	if len(result.Offers) != 1 || result.Offers[0].NFTOfferIndex != formatHashHex(markerOffer) {
+	if len(result.Offers) != 1 || result.Offers[0].NFTOfferIndex != protocol.Hash256Hex(markerOffer) {
 		t.Fatalf("offers = %+v, want marker offer only", result.Offers)
 	}
-	if result.Marker != formatHashHex(nextOffer) || result.Limit != 1 {
-		t.Fatalf("marker = %q limit = %d, want %q and 1", result.Marker, result.Limit, formatHashHex(nextOffer))
+	if result.Marker != protocol.Hash256Hex(nextOffer) || result.Limit != 1 {
+		t.Fatalf("marker = %q limit = %d, want %q and 1", result.Marker, result.Limit, protocol.Hash256Hex(nextOffer))
 	}
 }
 
 func TestGetNFTOffersMarkerHintFallsBackToRoot(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	owner, _ := addressFromBytes(t, 0x30)
 	nftID := nftIDFromByte(0xA2)
-	rootOffer := insertNFTokenOfferEntry(t, svc, owner, 1, nftID, "100", 0, "", nil)
-	unrelatedOffer := insertNFTokenOfferEntry(t, svc, owner, 2, nftID, "200", 0, "", nil)
-	markerOffer := insertNFTokenOfferEntryAtNode(t, svc, owner, 3, nftID, "300", 0, "", nil, 1)
-	nextOffer := insertNFTokenOfferEntry(t, svc, owner, 4, nftID, "400", 0, "", nil)
+	rootOffer := insertNFTokenOfferEntry(t, l, owner, 1, nftID, "100", 0, "", nil)
+	unrelatedOffer := insertNFTokenOfferEntry(t, l, owner, 2, nftID, "200", 0, "", nil)
+	markerOffer := insertNFTokenOfferEntryAtNode(t, l, owner, 3, nftID, "300", 0, "", nil, 1)
+	nextOffer := insertNFTokenOfferEntry(t, l, owner, 4, nftID, "400", 0, "", nil)
 
-	insertNFTDirPages(t, svc, nftID, [][][32]byte{{rootOffer}, {unrelatedOffer}, {markerOffer, nextOffer}}, false)
+	insertNFTDirPages(t, l, nftID, [][][32]byte{{rootOffer}, {unrelatedOffer}, {markerOffer, nextOffer}}, false)
 
-	result, err := svc.GetNFTBuyOffers(context.Background(), nftID, "current", 1, formatHashHex(markerOffer))
+	result, err := NFTBuyOffers(context.Background(), l, false, nftID, 1, protocol.Hash256Hex(markerOffer))
 	if err != nil {
 		t.Fatalf("fallback marker query: %v", err)
 	}
-	if len(result.Offers) != 1 || result.Offers[0].NFTOfferIndex != formatHashHex(markerOffer) {
+	if len(result.Offers) != 1 || result.Offers[0].NFTOfferIndex != protocol.Hash256Hex(markerOffer) {
 		t.Fatalf("offers = %+v, want marker offer only", result.Offers)
 	}
-	if result.Marker != formatHashHex(nextOffer) || result.Limit != 1 {
-		t.Fatalf("marker = %q limit = %d, want %q and 1", result.Marker, result.Limit, formatHashHex(nextOffer))
+	if result.Marker != protocol.Hash256Hex(nextOffer) || result.Limit != 1 {
+		t.Fatalf("marker = %q limit = %d, want %q and 1", result.Marker, result.Limit, protocol.Hash256Hex(nextOffer))
 	}
 }
 
@@ -467,35 +468,35 @@ func TestParseNFTokenOfferForQuery_OwnerDualRead(t *testing.T) {
 func TestGetNFTOffersMarkerSideBeforeDirectoryWalk(t *testing.T) {
 	for _, sell := range []bool{false, true} {
 		t.Run(map[bool]string{false: "buy", true: "sell"}[sell], func(t *testing.T) {
-			svc := newOfferTestService(t)
+			l := newTestLedger(t)
 			owner, _ := addressFromBytes(t, 0x30)
 			nftID := nftIDFromByte(0x10)
 			flags := uint32(0)
 			if sell {
 				flags = 1
 			}
-			matching := insertNFTokenOfferEntry(t, svc, owner, 1, nftID, "100", flags, "", nil)
-			opposite := insertNFTokenOfferEntry(t, svc, owner, 2, nftID, "200", flags^1, "", nil)
-			insertNFTDir(t, svc, nftID, [][32]byte{matching, opposite}, sell)
-			query := svc.GetNFTBuyOffers
+			matching := insertNFTokenOfferEntry(t, l, owner, 1, nftID, "100", flags, "", nil)
+			opposite := insertNFTokenOfferEntry(t, l, owner, 2, nftID, "200", flags^1, "", nil)
+			insertNFTDir(t, l, nftID, [][32]byte{matching, opposite}, sell)
+			query := NFTBuyOffers
 			if sell {
-				query = svc.GetNFTSellOffers
+				query = NFTSellOffers
 			}
-			result, err := query(context.Background(), nftID, "current", 2, formatHashHex(matching))
-			if err != nil || len(result.Offers) == 0 || result.Offers[0].NFTOfferIndex != formatHashHex(matching) {
+			result, err := query(context.Background(), l, false, nftID, 2, protocol.Hash256Hex(matching))
+			if err != nil || len(result.Offers) == 0 || result.Offers[0].NFTOfferIndex != protocol.Hash256Hex(matching) {
 				t.Fatalf("same-side marker result=%+v error=%v", result, err)
 			}
-			if _, err := query(context.Background(), nftID, "current", 2, formatHashHex(opposite)); !errors.Is(err, svcerr.ErrInvalidMarker) {
+			if _, err := query(context.Background(), l, false, nftID, 2, protocol.Hash256Hex(opposite)); !errors.Is(err, svcerr.ErrInvalidMarker) {
 				t.Fatalf("opposite-side marker: %v", err)
 			}
 			dir := keylet.NFTBuys(nftID)
 			if sell {
 				dir = keylet.NFTSells(nftID)
 			}
-			if err := svc.openLedger.Update(dir, []byte{0x11, 0, 0x64, 255, 255, 255, 255, 255, 255, 255, 255, 255}); err != nil {
+			if err := l.Update(dir, []byte{0x11, 0, 0x64, 255, 255, 255, 255, 255, 255, 255, 255, 255}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := query(context.Background(), nftID, "current", 2, formatHashHex(opposite)); !errors.Is(err, svcerr.ErrInvalidMarker) {
+			if _, err := query(context.Background(), l, false, nftID, 2, protocol.Hash256Hex(opposite)); !errors.Is(err, svcerr.ErrInvalidMarker) {
 				t.Fatalf("opposite-side marker must be rejected before unreadable directory: %v", err)
 			}
 		})
@@ -503,14 +504,14 @@ func TestGetNFTOffersMarkerSideBeforeDirectoryWalk(t *testing.T) {
 }
 
 func TestGetNFTOffersLimitPagesLikeForEachItemAfter(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	owner, _ := addressFromBytes(t, 0x30)
 	nftID := nftIDFromByte(0xA0)
 	keys := make([][32]byte, 0, 3)
 	for seq := uint32(1); seq <= 3; seq++ {
-		keys = append(keys, insertNFTokenOfferEntry(t, svc, owner, seq, nftID, "1000000", 0, "", nil))
+		keys = append(keys, insertNFTokenOfferEntry(t, l, owner, seq, nftID, "1000000", 0, "", nil))
 	}
-	insertNFTDir(t, svc, nftID, keys, false)
+	insertNFTDir(t, l, nftID, keys, false)
 
 	tests := []struct {
 		name       string
@@ -521,14 +522,14 @@ func TestGetNFTOffersLimitPagesLikeForEachItemAfter(t *testing.T) {
 		wantLimit  uint32
 	}{
 		{name: "wrapped reserve returns the first offer only", limit: math.MaxUint32, wantOffers: keys[:1]},
-		{name: "marker keeps the full limit", limit: math.MaxUint32, marker: formatHashHex(keys[0]), wantOffers: keys},
+		{name: "marker keeps the full limit", limit: math.MaxUint32, marker: protocol.Hash256Hex(keys[0]), wantOffers: keys},
 		{name: "one below the wrap pages normally", limit: math.MaxUint32 - 1, wantOffers: keys},
-		{name: "limit one", limit: 1, wantOffers: keys[:1], wantMarker: formatHashHex(keys[1]), wantLimit: 1},
-		{name: "limit one after marker", limit: 1, marker: formatHashHex(keys[0]), wantOffers: keys[:1], wantMarker: formatHashHex(keys[1]), wantLimit: 1},
+		{name: "limit one", limit: 1, wantOffers: keys[:1], wantMarker: protocol.Hash256Hex(keys[1]), wantLimit: 1},
+		{name: "limit one after marker", limit: 1, marker: protocol.Hash256Hex(keys[0]), wantOffers: keys[:1], wantMarker: protocol.Hash256Hex(keys[1]), wantLimit: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := svc.GetNFTBuyOffers(context.Background(), nftID, "current", tt.limit, tt.marker)
+			result, err := NFTBuyOffers(context.Background(), l, false, nftID, tt.limit, tt.marker)
 			if err != nil {
 				t.Fatalf("GetNFTBuyOffers: %v", err)
 			}
@@ -538,7 +539,7 @@ func TestGetNFTOffersLimitPagesLikeForEachItemAfter(t *testing.T) {
 			}
 			want := make([]string, 0, len(tt.wantOffers))
 			for _, key := range tt.wantOffers {
-				want = append(want, formatHashHex(key))
+				want = append(want, protocol.Hash256Hex(key))
 			}
 			if strings.Join(got, ",") != strings.Join(want, ",") {
 				t.Fatalf("offers = %v, want %v", got, want)
@@ -551,16 +552,16 @@ func TestGetNFTOffersLimitPagesLikeForEachItemAfter(t *testing.T) {
 }
 
 func TestGetNFTOffersAllocationDoesNotScaleWithLimit(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	owner, _ := addressFromBytes(t, 0x30)
 	nftID := nftIDFromByte(0xB0)
-	first := insertNFTokenOfferEntry(t, svc, owner, 1, nftID, "1000000", 0, "", nil)
-	second := insertNFTokenOfferEntry(t, svc, owner, 2, nftID, "1000000", 0, "", nil)
-	insertNFTDir(t, svc, nftID, [][32]byte{first, second}, false)
+	first := insertNFTokenOfferEntry(t, l, owner, 1, nftID, "1000000", 0, "", nil)
+	second := insertNFTokenOfferEntry(t, l, owner, 2, nftID, "1000000", 0, "", nil)
+	insertNFTDir(t, l, nftID, [][32]byte{first, second}, false)
 
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	result, err := svc.GetNFTBuyOffers(context.Background(), nftID, "current", math.MaxUint32, formatHashHex(first))
+	result, err := NFTBuyOffers(context.Background(), l, false, nftID, math.MaxUint32, protocol.Hash256Hex(first))
 	runtime.ReadMemStats(&after)
 	if err != nil {
 		t.Fatalf("GetNFTBuyOffers: %v", err)

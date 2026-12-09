@@ -25,9 +25,9 @@ func TestConsensusAcceptanceMalformedEntryPreservesAgreedSalt(t *testing.T) {
 	_, err := svc.AcceptConsensusResult(t.Context(), parent, [][]byte{fundAlice, fundBob}, nil, parent.CloseTime().Add(10*time.Second), true)
 	require.NoError(t, err)
 
-	aliceInfo, err := svc.GetAccountInfo(t.Context(), alice.Address, "closed")
+	aliceInfo, err := accountInfo(t.Context(), svc, alice.Address, "closed")
 	require.NoError(t, err)
-	bobInfo, err := svc.GetAccountInfo(t.Context(), bob.Address, "closed")
+	bobInfo, err := accountInfo(t.Context(), svc, bob.Address, "closed")
 	require.NoError(t, err)
 	aliceBlob, aliceHash := buildSignedPaymentBlob(t, env, alice, master, 1_000_000, aliceInfo.Sequence)
 	bobBlob, bobHash := buildSignedPaymentBlob(t, env, bob, master, 1_000_000, bobInfo.Sequence)

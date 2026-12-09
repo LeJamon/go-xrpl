@@ -132,9 +132,9 @@ func TestServiceRoleSubmissionRechecksPublishedRules(t *testing.T) {
 						signingRules = initialRules
 					}
 					blob, hash := sponsoredRoleRuleBlob(t, sponsor, signingRules)
-					masterBefore, err := svc.GetAccountInfo(context.Background(), jtx.MasterAccount().Address, "current")
+					masterBefore, err := accountInfo(context.Background(), svc, jtx.MasterAccount().Address, "current")
 					require.NoError(t, err)
-					sponsorBefore, err := svc.GetAccountInfo(context.Background(), sponsor.Address, "current")
+					sponsorBefore, err := accountInfo(context.Background(), svc, sponsor.Address, "current")
 					require.NoError(t, err)
 					stateBefore, err := svc.openLedgerView.Current().StateMapHash()
 					require.NoError(t, err)

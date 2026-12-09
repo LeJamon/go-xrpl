@@ -13,6 +13,7 @@ import (
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	rpcadapter "github.com/LeJamon/go-xrpl/internal/rpc/adapter"
@@ -227,7 +228,9 @@ func TestAccountObjectsMissingChildrenPreserveStorageErrors(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, open.AdoptState(replacement))
 
-	result, queryErr := svc.GetAccountObjects(t.Context(), accountObjectsOwner, "current", []entry.Type{entry.TypeOffer}, 2, "")
+	current, validated, err := svc.ResolveLedger(t.Context(), "current")
+	require.NoError(t, err)
+	result, queryErr := query.AccountObjects(t.Context(), current, validated, accountObjectsOwner, []entry.Type{entry.TypeOffer}, 2, "")
 	require.Nil(t, result)
 	require.ErrorIs(t, queryErr, family.err)
 	require.Positive(t, family.failures)

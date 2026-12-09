@@ -1,4 +1,4 @@
-package service
+package query
 
 import (
 	"context"
@@ -11,12 +11,13 @@ import (
 
 	"github.com/LeJamon/go-xrpl/codec/addresscodec"
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
-	"github.com/LeJamon/go-xrpl/internal/ledger/query"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/LeJamon/go-xrpl/shamap"
 )
 
@@ -34,12 +35,12 @@ func addressFromBytes(t *testing.T, seed byte) (string, [20]byte) {
 	return addr, id
 }
 
-func insertAccountRoot(t *testing.T, svc *Service, addr string, balanceDrops uint64, transferRate uint32) [20]byte {
+func insertAccountRoot(t *testing.T, l *ledger.Ledger, addr string, balanceDrops uint64, transferRate uint32) [20]byte {
 	t.Helper()
-	return insertAccountRootWithFlags(t, svc, addr, balanceDrops, transferRate, 0)
+	return insertAccountRootWithFlags(t, l, addr, balanceDrops, transferRate, 0)
 }
 
-func insertAccountRootWithFlags(t *testing.T, svc *Service, addr string, balanceDrops uint64, transferRate, flags uint32) [20]byte {
+func insertAccountRootWithFlags(t *testing.T, l *ledger.Ledger, addr string, balanceDrops uint64, transferRate, flags uint32) [20]byte {
 	t.Helper()
 	_, idBytes, err := addresscodec.DecodeClassicAddressToAccountID(addr)
 	if err != nil {
@@ -58,7 +59,7 @@ func insertAccountRootWithFlags(t *testing.T, svc *Service, addr string, balance
 	if err != nil {
 		t.Fatalf("serialize account root: %v", err)
 	}
-	if err := svc.openLedger.Insert(keylet.Account(id), data); err != nil {
+	if err := l.Insert(keylet.Account(id), data); err != nil {
 		t.Fatalf("insert account root: %v", err)
 	}
 	return id
@@ -67,7 +68,7 @@ func insertAccountRootWithFlags(t *testing.T, svc *Service, addr string, balance
 // insertTrustLine creates a RippleState entry between owner and issuer for the
 // given currency, with `ownerBalance` available to the owner. The sign convention
 // follows rippled: Balance is positive when the LOW account holds the IOU.
-func insertTrustLine(t *testing.T, svc *Service, ownerAddr, issuerAddr, currency, ownerBalance string) {
+func insertTrustLine(t *testing.T, l *ledger.Ledger, ownerAddr, issuerAddr, currency, ownerBalance string) {
 	t.Helper()
 	_, ownerBytes, err := addresscodec.DecodeClassicAddressToAccountID(ownerAddr)
 	if err != nil {
@@ -108,12 +109,12 @@ func insertTrustLine(t *testing.T, svc *Service, ownerAddr, issuerAddr, currency
 	if err != nil {
 		t.Fatalf("serialize ripple state: %v", err)
 	}
-	if err := svc.openLedger.Insert(keylet.Line(ownerID, issuerID, currency), data); err != nil {
+	if err := l.Insert(keylet.Line(ownerID, issuerID, currency), data); err != nil {
 		t.Fatalf("insert trust line: %v", err)
 	}
 }
 
-func insertOffer(t *testing.T, svc *Service, ownerAddr string, sequence uint32, takerPays, takerGets tx.Amount) [32]byte {
+func insertOffer(t *testing.T, l *ledger.Ledger, ownerAddr string, sequence uint32, takerPays, takerGets tx.Amount) [32]byte {
 	t.Helper()
 	_, idBytes, err := addresscodec.DecodeClassicAddressToAccountID(ownerAddr)
 	if err != nil {
@@ -158,7 +159,7 @@ func insertOffer(t *testing.T, svc *Service, ownerAddr string, sequence uint32, 
 	// Insert the offer key into the book directory so the directory walk
 	// reaches it. Mirrors rippled's dirAdd from CreateOffer apply path.
 	dirKeylet := keylet.Keylet{Type: entry.TypeDirectoryNode, Key: bookDir}
-	bookDirResult, derr := state.DirInsert(svc.openLedger, dirKeylet, k.Key, true, func(d *state.DirectoryNode) {
+	bookDirResult, derr := state.DirInsert(l, dirKeylet, k.Key, true, func(d *state.DirectoryNode) {
 		if paySide.IsMPT {
 			id := paySide.MPTID
 			d.TakerPaysMPT = &id
@@ -181,7 +182,7 @@ func insertOffer(t *testing.T, svc *Service, ownerAddr string, sequence uint32, 
 
 	// Also link the offer into the owner directory, as CreateOffer does, so
 	// account_objects (which walks the owner directory) reaches it.
-	ownerDirResult, derr := state.DirInsert(svc.openLedger, keylet.OwnerDir(id), k.Key, false, nil)
+	ownerDirResult, derr := state.DirInsert(l, keylet.OwnerDir(id), k.Key, false, nil)
 	if derr != nil {
 		t.Fatalf("owner dir insert: %v", derr)
 	}
@@ -191,59 +192,44 @@ func insertOffer(t *testing.T, svc *Service, ownerAddr string, sequence uint32, 
 	if err != nil {
 		t.Fatalf("serialize offer: %v", err)
 	}
-	if err := svc.openLedger.Insert(k, data); err != nil {
+	if err := l.Insert(k, data); err != nil {
 		t.Fatalf("insert offer: %v", err)
 	}
 
 	return k.Key
 }
 
-func newOfferTestService(t *testing.T) *Service {
-	t.Helper()
-	svc, err := New(DefaultConfig())
-	if err != nil {
-		t.Fatalf("new service: %v", err)
-	}
-	if err := svc.Start(); err != nil {
-		t.Fatalf("start service: %v", err)
-	}
-	t.Cleanup(svc.Stop)
-	// Query fixtures inject SLEs into the published candidate.
-	svc.openLedger = svc.openLedgerView.Current()
-	return svc
-}
-
 // TestGetBookOffers_XRP_OwnerFundsAndUnfunded covers the XRP-side ledger path:
 // owner_funds tracks the spendable XRP (balance minus reserve) and underfunded
 // offers get taker_gets_funded / taker_pays_funded fields.
 func TestGetBookOffers_XRP_OwnerFundsAndUnfunded(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 
 	issuerAddr, _ := addressFromBytes(t, 0x10)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
 
 	wellFundedAddr, _ := addressFromBytes(t, 0x20)
-	insertAccountRoot(t, svc, wellFundedAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, wellFundedAddr, 1_000_000_000_000, 0)
 
 	underFundedAddr, _ := addressFromBytes(t, 0x30)
 	// Just over the base reserve so liquid XRP is small.
-	insertAccountRoot(t, svc, underFundedAddr, 11_000_000, 0)
+	insertAccountRoot(t, l, underFundedAddr, 11_000_000, 0)
 
 	usd := state.NewIssuedAmountFromFloat64(0, "USD", issuerAddr)
 	xrpModel := tx.NewXRPAmount(0)
 
 	// Well-funded: offer selling 10 XRP for 100 USD.
-	insertOffer(t, svc, wellFundedAddr, 1,
+	insertOffer(t, l, wellFundedAddr, 1,
 		state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
 		tx.NewXRPAmount(10_000_000),
 	)
 	// Underfunded: offer selling 10 XRP for 50 USD, but liquid XRP is only ~1 XRP.
-	insertOffer(t, svc, underFundedAddr, 1,
+	insertOffer(t, l, underFundedAddr, 1,
 		state.NewIssuedAmountFromFloat64(50, "USD", issuerAddr),
 		tx.NewXRPAmount(10_000_000),
 	)
 
-	result, err := svc.GetBookOffers(context.Background(), xrpModel, usd, "", "", "current", 10, "", false)
+	result, err := BookOffers(context.Background(), l, false, xrpModel, usd, "", "", 10, "", false)
 	if err != nil {
 		t.Fatalf("GetBookOffers: %v", err)
 	}
@@ -251,7 +237,7 @@ func TestGetBookOffers_XRP_OwnerFundsAndUnfunded(t *testing.T) {
 		t.Fatalf("expected 2 offers, got %d", len(result.Offers))
 	}
 
-	byOwner := map[string]query.BookOffer{}
+	byOwner := map[string]BookOffer{}
 	for _, o := range result.Offers {
 		byOwner[o.Account] = o
 	}
@@ -287,19 +273,19 @@ func TestGetBookOffers_XRP_OwnerFundsAndUnfunded(t *testing.T) {
 // the first offer surfaced for a given owner, matching rippled's
 // firstOwnerOffer behavior.
 func TestGetBookOffers_OwnerFundsOncePerOwner(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuerAddr, _ := addressFromBytes(t, 0x40)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
 	ownerAddr, _ := addressFromBytes(t, 0x50)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
 
 	// Two offers from the same owner at different qualities — owner_funds is
 	// emitted on the better-priced offer only.
-	insertOffer(t, svc, ownerAddr, 1,
+	insertOffer(t, l, ownerAddr, 1,
 		state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
 		tx.NewXRPAmount(10_000_000),
 	)
-	insertOffer(t, svc, ownerAddr, 2,
+	insertOffer(t, l, ownerAddr, 2,
 		state.NewIssuedAmountFromFloat64(200, "USD", issuerAddr),
 		tx.NewXRPAmount(10_000_000),
 	)
@@ -307,7 +293,7 @@ func TestGetBookOffers_OwnerFundsOncePerOwner(t *testing.T) {
 	usd := state.NewIssuedAmountFromFloat64(0, "USD", issuerAddr)
 	xrpModel := tx.NewXRPAmount(0)
 
-	result, err := svc.GetBookOffers(context.Background(), xrpModel, usd, "", "", "current", 10, "", false)
+	result, err := BookOffers(context.Background(), l, false, xrpModel, usd, "", "", 10, "", false)
 	if err != nil {
 		t.Fatalf("GetBookOffers: %v", err)
 	}
@@ -327,21 +313,21 @@ func TestGetBookOffers_OwnerFundsOncePerOwner(t *testing.T) {
 // offer owner is the issuer of taker_gets — rippled treats this as fully
 // funded with no transfer-fee reduction.
 func TestGetBookOffers_IssuerOwnIOUFullyFunded(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuerAddr, _ := addressFromBytes(t, 0x60)
 	// Non-trivial transfer rate to verify the issuer-self path skips it.
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 1_200_000_000)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 1_200_000_000)
 
 	usd := state.NewIssuedAmountFromFloat64(0, "USD", issuerAddr)
 	xrpModel := tx.NewXRPAmount(0)
 
 	// Issuer's own offer: takerGets = their own USD.
-	insertOffer(t, svc, issuerAddr, 1,
+	insertOffer(t, l, issuerAddr, 1,
 		tx.NewXRPAmount(10_000_000),
 		state.NewIssuedAmountFromFloat64(50, "USD", issuerAddr),
 	)
 
-	result, err := svc.GetBookOffers(context.Background(), usd, xrpModel, "", "", "current", 10, "", false)
+	result, err := BookOffers(context.Background(), l, false, usd, xrpModel, "", "", 10, "", false)
 	if err != nil {
 		t.Fatalf("GetBookOffers: %v", err)
 	}
@@ -363,23 +349,23 @@ func TestGetBookOffers_IssuerOwnIOUFullyFunded(t *testing.T) {
 // of taker_gets, every offer surfaced for that owner reports owner_funds equal
 // to the offer's own taker_gets value (rippled NetworkOPs.cpp:4514,4607-4608).
 func TestGetBookOffers_IssuerOwnIOU_AllOffersEmitOwnerFunds(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuerAddr, _ := addressFromBytes(t, 0x70)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
 
 	// Two own-IOU offers from the same issuer at different qualities.
-	insertOffer(t, svc, issuerAddr, 1,
+	insertOffer(t, l, issuerAddr, 1,
 		tx.NewXRPAmount(10_000_000),
 		state.NewIssuedAmountFromFloat64(50, "USD", issuerAddr),
 	)
-	insertOffer(t, svc, issuerAddr, 2,
+	insertOffer(t, l, issuerAddr, 2,
 		tx.NewXRPAmount(40_000_000),
 		state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
 	)
 
 	usd := state.NewIssuedAmountFromFloat64(0, "USD", issuerAddr)
 	xrpModel := tx.NewXRPAmount(0)
-	result, err := svc.GetBookOffers(context.Background(), usd, xrpModel, "", "", "current", 10, "", false)
+	result, err := BookOffers(context.Background(), l, false, usd, xrpModel, "", "", 10, "", false)
 	if err != nil {
 		t.Fatalf("GetBookOffers: %v", err)
 	}
@@ -397,7 +383,7 @@ func TestGetBookOffers_IssuerOwnIOU_AllOffersEmitOwnerFunds(t *testing.T) {
 // no hybrid) directly into a domain-scoped book directory. It mirrors the
 // rippled CreateOffer apply path for `tfHybrid == 0`: the offer lives in
 // the domain book only.
-func insertPermissionedOffer(t *testing.T, svc *Service, ownerAddr string, sequence uint32, takerPays, takerGets tx.Amount, domainID [32]byte) [32]byte {
+func insertPermissionedOffer(t *testing.T, l *ledger.Ledger, ownerAddr string, sequence uint32, takerPays, takerGets tx.Amount, domainID [32]byte) [32]byte {
 	t.Helper()
 	_, idBytes, err := addresscodec.DecodeClassicAddressToAccountID(ownerAddr)
 	if err != nil {
@@ -434,12 +420,12 @@ func insertPermissionedOffer(t *testing.T, svc *Service, ownerAddr string, seque
 		t.Fatalf("serialize offer: %v", err)
 	}
 	k := keylet.Offer(id, sequence)
-	if err := svc.openLedger.Insert(k, data); err != nil {
+	if err := l.Insert(k, data); err != nil {
 		t.Fatalf("insert offer: %v", err)
 	}
 
 	dirKeylet := keylet.Keylet{Type: entry.TypeDirectoryNode, Key: bookDir}
-	if _, derr := state.DirInsert(svc.openLedger, dirKeylet, k.Key, true, func(d *state.DirectoryNode) {
+	if _, derr := state.DirInsert(l, dirKeylet, k.Key, true, func(d *state.DirectoryNode) {
 		d.TakerPaysCurrency = payCurr
 		d.TakerPaysIssuer = payIssuer
 		d.TakerGetsCurrency = getsCurr
@@ -459,18 +445,18 @@ func insertPermissionedOffer(t *testing.T, svc *Service, ownerAddr string, seque
 // a domain-scoped query. Mirrors rippled NetworkOPs.cpp:4443-4444 where
 // getBookBase() embeds the domain in the directory hash.
 func TestGetBookOffers_PermissionedOfferHiddenFromOpenBook(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuerAddr, _ := addressFromBytes(t, 0x80)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
 
 	openOwnerAddr, _ := addressFromBytes(t, 0x82)
-	insertAccountRoot(t, svc, openOwnerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, openOwnerAddr, 1_000_000_000_000, 0)
 
 	domOwnerAddr, _ := addressFromBytes(t, 0x84)
-	insertAccountRoot(t, svc, domOwnerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, domOwnerAddr, 1_000_000_000_000, 0)
 
 	// Open offer.
-	insertOffer(t, svc, openOwnerAddr, 1,
+	insertOffer(t, l, openOwnerAddr, 1,
 		state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
 		tx.NewXRPAmount(10_000_000),
 	)
@@ -479,7 +465,7 @@ func TestGetBookOffers_PermissionedOfferHiddenFromOpenBook(t *testing.T) {
 	for i := range domainID {
 		domainID[i] = byte(0x90 + i)
 	}
-	insertPermissionedOffer(t, svc, domOwnerAddr, 2,
+	insertPermissionedOffer(t, l, domOwnerAddr, 2,
 		state.NewIssuedAmountFromFloat64(200, "USD", issuerAddr),
 		tx.NewXRPAmount(10_000_000),
 		domainID,
@@ -489,7 +475,7 @@ func TestGetBookOffers_PermissionedOfferHiddenFromOpenBook(t *testing.T) {
 	xrpModel := tx.NewXRPAmount(0)
 
 	// Open book: only the open offer.
-	openResult, err := svc.GetBookOffers(context.Background(), xrpModel, usd, "", "", "current", 10, "", false)
+	openResult, err := BookOffers(context.Background(), l, false, xrpModel, usd, "", "", 10, "", false)
 	if err != nil {
 		t.Fatalf("open GetBookOffers: %v", err)
 	}
@@ -502,7 +488,7 @@ func TestGetBookOffers_PermissionedOfferHiddenFromOpenBook(t *testing.T) {
 
 	// Domain book: only the permissioned offer.
 	domainHex := strings.ToUpper(hex.EncodeToString(domainID[:]))
-	domResult, err := svc.GetBookOffers(context.Background(), xrpModel, usd, "", domainHex, "current", 10, "", false)
+	domResult, err := BookOffers(context.Background(), l, false, xrpModel, usd, "", domainHex, 10, "", false)
 	if err != nil {
 		t.Fatalf("domain GetBookOffers: %v", err)
 	}
@@ -520,31 +506,31 @@ func TestGetBookOffers_PermissionedOfferHiddenFromOpenBook(t *testing.T) {
 // saOwnerPays. The XRP-only setup lets us avoid trust lines while still
 // exercising the default `umBalance` branch.
 func TestGetBookOffers_RunningBalanceConsumesAcrossOffers(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 
 	issuerAddr, _ := addressFromBytes(t, 0x90)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
 
 	ownerAddr, _ := addressFromBytes(t, 0x92)
 	// Account balance just enough to cover one offer plus reserve: 10.6 XRP
 	// after the 10 XRP base reserve leaves ~0.6 XRP liquid.
-	insertAccountRoot(t, svc, ownerAddr, 10_600_000, 0)
+	insertAccountRoot(t, l, ownerAddr, 10_600_000, 0)
 
 	// Two offers from the same owner at different qualities. Each sells
 	// 0.6 XRP; total is more than the liquid balance, so the second offer
 	// must come back partially-funded.
-	insertOffer(t, svc, ownerAddr, 1,
+	insertOffer(t, l, ownerAddr, 1,
 		state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
 		tx.NewXRPAmount(600_000),
 	)
-	insertOffer(t, svc, ownerAddr, 2,
+	insertOffer(t, l, ownerAddr, 2,
 		state.NewIssuedAmountFromFloat64(200, "USD", issuerAddr),
 		tx.NewXRPAmount(600_000),
 	)
 
 	usd := state.NewIssuedAmountFromFloat64(0, "USD", issuerAddr)
 	xrpModel := tx.NewXRPAmount(0)
-	result, err := svc.GetBookOffers(context.Background(), xrpModel, usd, "", "", "current", 10, "", false)
+	result, err := BookOffers(context.Background(), l, false, xrpModel, usd, "", "", 10, "", false)
 	if err != nil {
 		t.Fatalf("GetBookOffers: %v", err)
 	}
@@ -590,30 +576,30 @@ func TestGetBookOffers_RunningBalanceConsumesAcrossOffers(t *testing.T) {
 // both *_funded fields zeroed, AND firstOwnerOffer stays true so owner_funds
 // is emitted on every offer (not just the first one per owner).
 func TestGetBookOffers_GlobalFreezeMarksAllUnfunded(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 
 	issuerAddr, _ := addressFromBytes(t, 0xA0)
-	insertAccountRootWithFlags(t, svc, issuerAddr, 1_000_000_000_000, 0, state.LsfGlobalFreeze)
+	insertAccountRootWithFlags(t, l, issuerAddr, 1_000_000_000_000, 0, state.LsfGlobalFreeze)
 
 	ownerAddr, _ := addressFromBytes(t, 0xA2)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
 	// Owner has plenty of USD on their trust line.
-	insertTrustLine(t, svc, ownerAddr, issuerAddr, "USD", "1000")
+	insertTrustLine(t, l, ownerAddr, issuerAddr, "USD", "1000")
 
 	// Two offers from the same owner. Without freeze, the second would omit
 	// owner_funds. With freeze, both must emit owner_funds = "0".
-	insertOffer(t, svc, ownerAddr, 1,
+	insertOffer(t, l, ownerAddr, 1,
 		tx.NewXRPAmount(10_000_000),
 		state.NewIssuedAmountFromFloat64(50, "USD", issuerAddr),
 	)
-	insertOffer(t, svc, ownerAddr, 2,
+	insertOffer(t, l, ownerAddr, 2,
 		tx.NewXRPAmount(20_000_000),
 		state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
 	)
 
 	usd := state.NewIssuedAmountFromFloat64(0, "USD", issuerAddr)
 	xrpModel := tx.NewXRPAmount(0)
-	result, err := svc.GetBookOffers(context.Background(), usd, xrpModel, "", "", "current", 10, "", false)
+	result, err := BookOffers(context.Background(), l, false, usd, xrpModel, "", "", 10, "", false)
 	if err != nil {
 		t.Fatalf("GetBookOffers: %v", err)
 	}
@@ -637,25 +623,25 @@ func TestGetBookOffers_GlobalFreezeMarksAllUnfunded(t *testing.T) {
 // enough balance for the face value of the offer must come back partially
 // funded once the rate is applied.
 func TestGetBookOffers_TransferRateAdjustsFunded(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 
 	// Issuer with 20% transfer fee (1.2e9 = 1.2 in rippled Rate semantics).
 	issuerAddr, _ := addressFromBytes(t, 0xB0)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 1_200_000_000)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 1_200_000_000)
 
 	ownerAddr, _ := addressFromBytes(t, 0xB2)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
 	// Owner has exactly the face value of the offer on its trust line.
-	insertTrustLine(t, svc, ownerAddr, issuerAddr, "USD", "100")
+	insertTrustLine(t, l, ownerAddr, issuerAddr, "USD", "100")
 
-	insertOffer(t, svc, ownerAddr, 1,
+	insertOffer(t, l, ownerAddr, 1,
 		tx.NewXRPAmount(10_000_000),
 		state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
 	)
 
 	usd := state.NewIssuedAmountFromFloat64(0, "USD", issuerAddr)
 	xrpModel := tx.NewXRPAmount(0)
-	result, err := svc.GetBookOffers(context.Background(), usd, xrpModel, "", "", "current", 10, "", false)
+	result, err := BookOffers(context.Background(), l, false, usd, xrpModel, "", "", 10, "", false)
 	if err != nil {
 		t.Fatalf("GetBookOffers: %v", err)
 	}
@@ -683,18 +669,18 @@ func TestGetBookOffers_TransferRateAdjustsFunded(t *testing.T) {
 // rippled's NetworkOPsImp::getBookPage ignores its jvMarker parameter
 // (NetworkOPs.cpp:4627) so there is no rippled fixture to mirror.
 func TestGetBookOffers_MarkerPagination(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 
 	issuerAddr, _ := addressFromBytes(t, 0xA0)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
 	ownerAddr, _ := addressFromBytes(t, 0xB0)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
 
 	// Distinct qualities so each offer lives in its own BookDirectory; the
 	// page size below straddles directory boundaries.
 	const totalOffers = 12
 	for i := range totalOffers {
-		insertOffer(t, svc, ownerAddr, uint32(i+1),
+		insertOffer(t, l, ownerAddr, uint32(i+1),
 			state.NewIssuedAmountFromFloat64(float64(100+i), "USD", issuerAddr),
 			tx.NewXRPAmount(10_000_000),
 		)
@@ -707,7 +693,7 @@ func TestGetBookOffers_MarkerPagination(t *testing.T) {
 	var collected []string
 	marker := ""
 	for page := range 10 {
-		result, err := svc.GetBookOffers(context.Background(), xrpModel, usd, "", "", "current", pageSize, marker, false)
+		result, err := BookOffers(context.Background(), l, false, xrpModel, usd, "", "", pageSize, marker, false)
 		if err != nil {
 			t.Fatalf("page %d: GetBookOffers: %v", page, err)
 		}
@@ -747,18 +733,18 @@ func TestGetBookOffers_MarkerPagination(t *testing.T) {
 // invalid_field_error("marker"), AccountOffers.cpp:107-121). The
 // stale-marker tier is exercised separately in TestGetBookOffers_MarkerStale.
 func TestGetBookOffers_MarkerInvalid(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuerAddr, _ := addressFromBytes(t, 0xC0)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
 	ownerAddr, _ := addressFromBytes(t, 0xD0)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
 
-	insertOffer(t, svc, ownerAddr, 1,
+	insertOffer(t, l, ownerAddr, 1,
 		state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
 		tx.NewXRPAmount(10_000_000),
 	)
 	// Offer in a *different* book (USD/EUR) for the wrong-book case.
-	eurOfferKey := insertOffer(t, svc, ownerAddr, 2,
+	eurOfferKey := insertOffer(t, l, ownerAddr, 2,
 		state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
 		state.NewIssuedAmountFromFloat64(100, "EUR", issuerAddr),
 	)
@@ -772,11 +758,11 @@ func TestGetBookOffers_MarkerInvalid(t *testing.T) {
 	}{
 		{"non-hex", strings.Repeat("Z", 64)},
 		{"wrong-length", "DEADBEEF"},
-		{"wrong-book", formatHashHex(eurOfferKey)},
+		{"wrong-book", protocol.Hash256Hex(eurOfferKey)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := svc.GetBookOffers(context.Background(), xrpModel, usd, "", "", "current", 5, tc.marker, false)
+			_, err := BookOffers(context.Background(), l, false, xrpModel, usd, "", "", 5, tc.marker, false)
 			if !errors.Is(err, svcerr.ErrInvalidMarker) {
 				t.Fatalf("expected ErrInvalidMarker, got %v", err)
 			}
@@ -793,13 +779,13 @@ func TestGetBookOffers_MarkerInvalid(t *testing.T) {
 // pointed to by the marker does not exist" branch, which rippled returns
 // as rpcINVALID_PARAMS rather than invalid_field_error.
 func TestGetBookOffers_MarkerStale(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuerAddr, _ := addressFromBytes(t, 0xC4)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
 	ownerAddr, _ := addressFromBytes(t, 0xD4)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
 
-	insertOffer(t, svc, ownerAddr, 1,
+	insertOffer(t, l, ownerAddr, 1,
 		state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
 		tx.NewXRPAmount(10_000_000),
 	)
@@ -807,8 +793,8 @@ func TestGetBookOffers_MarkerStale(t *testing.T) {
 	usd := state.NewIssuedAmountFromFloat64(0, "USD", issuerAddr)
 	xrpModel := tx.NewXRPAmount(0)
 
-	_, err := svc.GetBookOffers(
-		context.Background(), xrpModel, usd, "", "", "current", 5,
+	_, err := BookOffers(
+		context.Background(), l, false, xrpModel, usd, "", "", 5,
 		strings.Repeat("0", 64), false,
 	)
 	if !errors.Is(err, svcerr.ErrStaleMarker) {
@@ -825,13 +811,13 @@ func TestGetBookOffers_MarkerStale(t *testing.T) {
 // before any offer is recorded and the result carries a 64-zero marker
 // that breaks the next paginated request.
 func TestGetBookOffers_LimitZeroEmitsNoMarker(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuerAddr, _ := addressFromBytes(t, 0xC8)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
 	ownerAddr, _ := addressFromBytes(t, 0xD8)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
 
-	insertOffer(t, svc, ownerAddr, 1,
+	insertOffer(t, l, ownerAddr, 1,
 		state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
 		tx.NewXRPAmount(10_000_000),
 	)
@@ -839,7 +825,7 @@ func TestGetBookOffers_LimitZeroEmitsNoMarker(t *testing.T) {
 	usd := state.NewIssuedAmountFromFloat64(0, "USD", issuerAddr)
 	xrpModel := tx.NewXRPAmount(0)
 
-	result, err := svc.GetBookOffers(context.Background(), xrpModel, usd, "", "", "current", 0, "", false)
+	result, err := BookOffers(context.Background(), l, false, xrpModel, usd, "", "", 0, "", false)
 	if err != nil {
 		t.Fatalf("GetBookOffers(limit=0): %v", err)
 	}
@@ -858,23 +844,23 @@ func TestGetBookOffers_LimitZeroEmitsNoMarker(t *testing.T) {
 // leaks raw bytes through any of these fields would corrupt every JSON
 // response that flows through GetBookOffers.
 func TestGetBookOffers_HashFieldsAreUppercaseHex(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 
 	issuerAddr, _ := addressFromBytes(t, 0x10)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
 
 	sellerAddr, _ := addressFromBytes(t, 0x20)
-	insertAccountRoot(t, svc, sellerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, sellerAddr, 1_000_000_000_000, 0)
 
 	usd := state.NewIssuedAmountFromFloat64(0, "USD", issuerAddr)
 	xrpModel := tx.NewXRPAmount(0)
 
-	insertOffer(t, svc, sellerAddr, 1,
+	insertOffer(t, l, sellerAddr, 1,
 		state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
 		tx.NewXRPAmount(10_000_000),
 	)
 
-	result, err := svc.GetBookOffers(context.Background(), xrpModel, usd, "", "", "current", 10, "", false)
+	result, err := BookOffers(context.Background(), l, false, xrpModel, usd, "", "", 10, "", false)
 	if err != nil {
 		t.Fatalf("GetBookOffers: %v", err)
 	}
@@ -909,23 +895,23 @@ func TestGetBookOffers_HashFieldsAreUppercaseHex(t *testing.T) {
 // for a non-issuer owner with a non-parity rate — `taker_gets_funded` stays
 // equal to taker_gets.
 func TestGetBookOffers_TransferRateSkippedWhenTakerIsIssuer(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 
 	issuerAddr, _ := addressFromBytes(t, 0xC0)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 1_200_000_000)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 1_200_000_000)
 
 	ownerAddr, _ := addressFromBytes(t, 0xC2)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
-	insertTrustLine(t, svc, ownerAddr, issuerAddr, "USD", "100")
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
+	insertTrustLine(t, l, ownerAddr, issuerAddr, "USD", "100")
 
-	insertOffer(t, svc, ownerAddr, 1,
+	insertOffer(t, l, ownerAddr, 1,
 		tx.NewXRPAmount(10_000_000),
 		state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
 	)
 
 	usd := state.NewIssuedAmountFromFloat64(0, "USD", issuerAddr)
 	xrpModel := tx.NewXRPAmount(0)
-	result, err := svc.GetBookOffers(context.Background(), usd, xrpModel, issuerAddr, "", "current", 10, "", false)
+	result, err := BookOffers(context.Background(), l, false, usd, xrpModel, issuerAddr, "", 10, "", false)
 	if err != nil {
 		t.Fatalf("GetBookOffers: %v", err)
 	}
@@ -946,24 +932,24 @@ func TestGetBookOffers_TransferRateSkippedWhenTakerIsIssuer(t *testing.T) {
 // both owners must surface owner_funds AND both must be reported partially
 // funded.
 func TestGetBookOffers_TransferRateAcrossOwners(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 
 	issuerAddr, _ := addressFromBytes(t, 0xD0)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 1_200_000_000)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 1_200_000_000)
 
 	owner1Addr, _ := addressFromBytes(t, 0xD2)
-	insertAccountRoot(t, svc, owner1Addr, 1_000_000_000_000, 0)
-	insertTrustLine(t, svc, owner1Addr, issuerAddr, "USD", "100")
+	insertAccountRoot(t, l, owner1Addr, 1_000_000_000_000, 0)
+	insertTrustLine(t, l, owner1Addr, issuerAddr, "USD", "100")
 
 	owner2Addr, _ := addressFromBytes(t, 0xD4)
-	insertAccountRoot(t, svc, owner2Addr, 1_000_000_000_000, 0)
-	insertTrustLine(t, svc, owner2Addr, issuerAddr, "USD", "100")
+	insertAccountRoot(t, l, owner2Addr, 1_000_000_000_000, 0)
+	insertTrustLine(t, l, owner2Addr, issuerAddr, "USD", "100")
 
-	insertOffer(t, svc, owner1Addr, 1,
+	insertOffer(t, l, owner1Addr, 1,
 		tx.NewXRPAmount(10_000_000),
 		state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
 	)
-	insertOffer(t, svc, owner2Addr, 1,
+	insertOffer(t, l, owner2Addr, 1,
 		tx.NewXRPAmount(20_000_000),
 		state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
 	)
@@ -972,7 +958,7 @@ func TestGetBookOffers_TransferRateAcrossOwners(t *testing.T) {
 	xrpModel := tx.NewXRPAmount(0)
 	// Pass a third-party taker so the issuer-skip carve-out doesn't kick in.
 	thirdParty, _ := addressFromBytes(t, 0xDE)
-	result, err := svc.GetBookOffers(context.Background(), usd, xrpModel, thirdParty, "", "current", 10, "", false)
+	result, err := BookOffers(context.Background(), l, false, usd, xrpModel, thirdParty, "", 10, "", false)
 	if err != nil {
 		t.Fatalf("GetBookOffers: %v", err)
 	}
@@ -994,25 +980,25 @@ func TestGetBookOffers_TransferRateAcrossOwners(t *testing.T) {
 // (offer_query.go:85-86). Freezing the takerPays issuer must also trip the
 // freeze branch even though the offer's owner has plenty of takerGets.
 func TestGetBookOffers_BothSidesFrozen(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 
 	getsIssuerAddr, _ := addressFromBytes(t, 0xE0)
-	insertAccountRoot(t, svc, getsIssuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, getsIssuerAddr, 1_000_000_000_000, 0)
 	paysIssuerAddr, _ := addressFromBytes(t, 0xE2)
-	insertAccountRootWithFlags(t, svc, paysIssuerAddr, 1_000_000_000_000, 0, state.LsfGlobalFreeze)
+	insertAccountRootWithFlags(t, l, paysIssuerAddr, 1_000_000_000_000, 0, state.LsfGlobalFreeze)
 
 	ownerAddr, _ := addressFromBytes(t, 0xE4)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
-	insertTrustLine(t, svc, ownerAddr, getsIssuerAddr, "USD", "1000")
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
+	insertTrustLine(t, l, ownerAddr, getsIssuerAddr, "USD", "1000")
 
-	insertOffer(t, svc, ownerAddr, 1,
+	insertOffer(t, l, ownerAddr, 1,
 		state.NewIssuedAmountFromFloat64(50, "EUR", paysIssuerAddr),
 		state.NewIssuedAmountFromFloat64(100, "USD", getsIssuerAddr),
 	)
 
 	usd := state.NewIssuedAmountFromFloat64(0, "USD", getsIssuerAddr)
 	eur := state.NewIssuedAmountFromFloat64(0, "EUR", paysIssuerAddr)
-	result, err := svc.GetBookOffers(context.Background(), usd, eur, "", "", "current", 10, "", false)
+	result, err := BookOffers(context.Background(), l, false, usd, eur, "", "", 10, "", false)
 	if err != nil {
 		t.Fatalf("GetBookOffers: %v", err)
 	}
@@ -1035,23 +1021,23 @@ func TestGetBookOffers_BothSidesFrozen(t *testing.T) {
 // regression that might key the freeze branch off the owner instead of the
 // issuer.
 func TestGetBookOffers_FrozenIssuerDistinctFromOwner(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 
 	issuerAddr, _ := addressFromBytes(t, 0xF0)
-	insertAccountRootWithFlags(t, svc, issuerAddr, 1_000_000_000_000, 0, state.LsfGlobalFreeze)
+	insertAccountRootWithFlags(t, l, issuerAddr, 1_000_000_000_000, 0, state.LsfGlobalFreeze)
 
 	ownerAddr, _ := addressFromBytes(t, 0xF2)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
-	insertTrustLine(t, svc, ownerAddr, issuerAddr, "USD", "1000")
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
+	insertTrustLine(t, l, ownerAddr, issuerAddr, "USD", "1000")
 
-	insertOffer(t, svc, ownerAddr, 1,
+	insertOffer(t, l, ownerAddr, 1,
 		tx.NewXRPAmount(10_000_000),
 		state.NewIssuedAmountFromFloat64(50, "USD", issuerAddr),
 	)
 
 	usd := state.NewIssuedAmountFromFloat64(0, "USD", issuerAddr)
 	xrpModel := tx.NewXRPAmount(0)
-	result, err := svc.GetBookOffers(context.Background(), usd, xrpModel, "", "", "current", 10, "", false)
+	result, err := BookOffers(context.Background(), l, false, usd, xrpModel, "", "", 10, "", false)
 	if err != nil {
 		t.Fatalf("GetBookOffers: %v", err)
 	}
@@ -1074,38 +1060,38 @@ func TestGetBookOffers_FrozenIssuerDistinctFromOwner(t *testing.T) {
 // each owner reports its own owner_funds independently, and each owner's
 // second offer reuses the running balance from its first.
 func TestGetBookOffers_MultiOwnerDrainsTrustline(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 
 	issuerAddr, _ := addressFromBytes(t, 0xA8)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
 
 	aliceAddr, _ := addressFromBytes(t, 0xAA)
-	insertAccountRoot(t, svc, aliceAddr, 1_000_000_000_000, 0)
-	insertTrustLine(t, svc, aliceAddr, issuerAddr, "USD", "60")
+	insertAccountRoot(t, l, aliceAddr, 1_000_000_000_000, 0)
+	insertTrustLine(t, l, aliceAddr, issuerAddr, "USD", "60")
 
 	bobAddr, _ := addressFromBytes(t, 0xAC)
-	insertAccountRoot(t, svc, bobAddr, 1_000_000_000_000, 0)
-	insertTrustLine(t, svc, bobAddr, issuerAddr, "USD", "30")
+	insertAccountRoot(t, l, bobAddr, 1_000_000_000_000, 0)
+	insertTrustLine(t, l, bobAddr, issuerAddr, "USD", "30")
 
 	// Alice: two offers selling 50 USD then 20 USD — total > balance so the
 	// second offer must come back partially funded.
-	insertOffer(t, svc, aliceAddr, 1,
+	insertOffer(t, l, aliceAddr, 1,
 		tx.NewXRPAmount(10_000_000),
 		state.NewIssuedAmountFromFloat64(50, "USD", issuerAddr),
 	)
-	insertOffer(t, svc, aliceAddr, 2,
+	insertOffer(t, l, aliceAddr, 2,
 		tx.NewXRPAmount(20_000_000),
 		state.NewIssuedAmountFromFloat64(20, "USD", issuerAddr),
 	)
 	// Bob: one fully-funded offer at a different price.
-	insertOffer(t, svc, bobAddr, 1,
+	insertOffer(t, l, bobAddr, 1,
 		tx.NewXRPAmount(15_000_000),
 		state.NewIssuedAmountFromFloat64(25, "USD", issuerAddr),
 	)
 
 	usd := state.NewIssuedAmountFromFloat64(0, "USD", issuerAddr)
 	xrpModel := tx.NewXRPAmount(0)
-	result, err := svc.GetBookOffers(context.Background(), usd, xrpModel, "", "", "current", 10, "", false)
+	result, err := BookOffers(context.Background(), l, false, usd, xrpModel, "", "", 10, "", false)
 	if err != nil {
 		t.Fatalf("GetBookOffers: %v", err)
 	}
@@ -1113,7 +1099,7 @@ func TestGetBookOffers_MultiOwnerDrainsTrustline(t *testing.T) {
 		t.Fatalf("expected 3 offers, got %d", len(result.Offers))
 	}
 
-	var aliceOffers, bobOffers []query.BookOffer
+	var aliceOffers, bobOffers []BookOffer
 	for _, o := range result.Offers {
 		switch o.Account {
 		case aliceAddr:
@@ -1156,20 +1142,20 @@ func TestGetBookOffers_MultiOwnerDrainsTrustline(t *testing.T) {
 // withProofs=true emits a SHAMap proof per offer that verifies against
 // the queried ledger's state-map root (account_hash).
 func TestGetBookOffers_WithProofs_VerifiesAgainstAccountHash(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuerAddr, _ := addressFromBytes(t, 0x80)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
 	ownerAddr, _ := addressFromBytes(t, 0x81)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
 
-	offerKey := insertOffer(t, svc, ownerAddr, 1,
+	offerKey := insertOffer(t, l, ownerAddr, 1,
 		state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
 		tx.NewXRPAmount(10_000_000),
 	)
 
 	usd := state.NewIssuedAmountFromFloat64(0, "USD", issuerAddr)
 	xrpModel := tx.NewXRPAmount(0)
-	result, err := svc.GetBookOffers(context.Background(), xrpModel, usd, "", "", "current", 10, "", true)
+	result, err := BookOffers(context.Background(), l, false, xrpModel, usd, "", "", 10, "", true)
 	if err != nil {
 		t.Fatalf("GetBookOffers: %v", err)
 	}
@@ -1181,7 +1167,7 @@ func TestGetBookOffers_WithProofs_VerifiesAgainstAccountHash(t *testing.T) {
 		t.Fatalf("withProofs=true must populate Proof, got empty slice")
 	}
 
-	snap, err := svc.openLedger.StateMapSnapshot()
+	snap, err := l.StateMapSnapshot()
 	if err != nil {
 		t.Fatalf("snapshot state map: %v", err)
 	}
@@ -1211,19 +1197,19 @@ func TestGetBookOffers_WithProofs_VerifiesAgainstAccountHash(t *testing.T) {
 // (withProofs=false) request never sets the Proof field, so the JSON
 // response keeps `proof` omitted via the BookOffer `omitempty` tag.
 func TestGetBookOffers_WithProofsFalse_OmitsProof(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuerAddr, _ := addressFromBytes(t, 0x90)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
 	ownerAddr, _ := addressFromBytes(t, 0x91)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
-	insertOffer(t, svc, ownerAddr, 1,
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
+	insertOffer(t, l, ownerAddr, 1,
 		state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
 		tx.NewXRPAmount(10_000_000),
 	)
 
 	usd := state.NewIssuedAmountFromFloat64(0, "USD", issuerAddr)
 	xrpModel := tx.NewXRPAmount(0)
-	result, err := svc.GetBookOffers(context.Background(), xrpModel, usd, "", "", "current", 10, "", false)
+	result, err := BookOffers(context.Background(), l, false, xrpModel, usd, "", "", 10, "", false)
 	if err != nil {
 		t.Fatalf("GetBookOffers: %v", err)
 	}
@@ -1235,36 +1221,36 @@ func TestGetBookOffers_WithProofsFalse_OmitsProof(t *testing.T) {
 	}
 }
 
-// TestGetOwnerInfo_WalksOwnerDirectory drives owner_info through the real
-// service: it walks the account's owner directory, groups offers and trust
+// TestGetOwnerInfo_WalksOwnerDirectory drives owner_info against a real
+// ledger: it walks the account's owner directory, groups offers and trust
 // lines, and confirms each object's raw bytes round-trip through
 // binarycodec.Decode (the same decode the handler performs). This covers the
-// live decode path and "current" ledger resolution that the handler-level
-// mocks cannot exercise. Mirrors rippled NetworkOPsImp::getOwnerInfo.
+// live decode path that the handler-level mocks cannot exercise. Mirrors
+// rippled NetworkOPsImp::getOwnerInfo.
 func TestGetOwnerInfo_WalksOwnerDirectory(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 
 	issuerAddr, issuerID := addressFromBytes(t, 0x10)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
 
 	ownerAddr, ownerID := addressFromBytes(t, 0x20)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
 
-	offerKey := insertOffer(t, svc, ownerAddr, 1,
+	offerKey := insertOffer(t, l, ownerAddr, 1,
 		state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
 		tx.NewXRPAmount(10_000_000),
 	)
-	insertTrustLine(t, svc, ownerAddr, issuerAddr, "USD", "500")
+	insertTrustLine(t, l, ownerAddr, issuerAddr, "USD", "500")
 	lineKey := keylet.Line(ownerID, issuerID, "USD").Key
 
 	// insertOffer already links the offer into the owner directory (as
 	// CreateOffer's dirAdd does); link the trust line here too, mirroring
 	// dirAdd in the rippled apply path — owner_info walks this directory.
-	if _, err := state.DirInsert(svc.openLedger, keylet.OwnerDir(ownerID), lineKey, false, nil); err != nil {
+	if _, err := state.DirInsert(l, keylet.OwnerDir(ownerID), lineKey, false, nil); err != nil {
 		t.Fatalf("owner dir insert: %v", err)
 	}
 
-	result, err := svc.GetOwnerInfo(context.Background(), ownerAddr, "current")
+	result, err := OwnerInfo(context.Background(), l, false, ownerAddr)
 	if err != nil {
 		t.Fatalf("GetOwnerInfo: %v", err)
 	}
@@ -1304,7 +1290,7 @@ func TestGetOwnerInfo_WalksOwnerDirectory(t *testing.T) {
 	// An account with no owner directory yields empty groups (no error),
 	// matching rippled's empty result for an account that owns nothing.
 	strangerAddr, _ := addressFromBytes(t, 0x99)
-	empty, err := svc.GetOwnerInfo(context.Background(), strangerAddr, "current")
+	empty, err := OwnerInfo(context.Background(), l, false, strangerAddr)
 	if err != nil {
 		t.Fatalf("GetOwnerInfo(stranger): %v", err)
 	}
@@ -1328,27 +1314,27 @@ func TestGetBookOffers_TransferRateFundingAndDebit(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			svc := newOfferTestService(t)
+			l := newTestLedger(t)
 
 			issuerAddr, _ := addressFromBytes(t, 0xE0)
-			insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, tc.rate)
+			insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, tc.rate)
 
 			ownerAddr, _ := addressFromBytes(t, 0xE2)
-			insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
-			insertTrustLine(t, svc, ownerAddr, issuerAddr, "USD", tc.ownerFunds)
+			insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
+			insertTrustLine(t, l, ownerAddr, issuerAddr, "USD", tc.ownerFunds)
 
-			insertOffer(t, svc, ownerAddr, 1,
+			insertOffer(t, l, ownerAddr, 1,
 				tx.NewXRPAmount(10_000_000),
 				state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
 			)
-			insertOffer(t, svc, ownerAddr, 2,
+			insertOffer(t, l, ownerAddr, 2,
 				tx.NewXRPAmount(20_000_000),
 				state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
 			)
 
 			usd := state.NewIssuedAmountFromFloat64(0, "USD", issuerAddr)
 			thirdParty, _ := addressFromBytes(t, 0xEE)
-			result, err := svc.GetBookOffers(context.Background(), usd, tx.NewXRPAmount(0), thirdParty, "", "current", 10, "", false)
+			result, err := BookOffers(context.Background(), l, false, usd, tx.NewXRPAmount(0), thirdParty, "", 10, "", false)
 			if err != nil {
 				t.Fatalf("GetBookOffers: %v", err)
 			}

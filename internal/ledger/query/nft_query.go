@@ -1,11 +1,11 @@
-package service
+package query
 
 import (
 	"context"
 	"slices"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
-	"github.com/LeJamon/go-xrpl/internal/ledger/query"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/keylet"
@@ -13,32 +13,21 @@ import (
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
-// GetNFTBuyOffers retrieves buy offers for an NFToken
+// NFTBuyOffers retrieves buy offers for an NFToken
 // Reference: rippled NFTOffers.cpp enumerateNFTOffers with nft_buys keylet
-func (s *Service) GetNFTBuyOffers(ctx context.Context, nftID [32]byte, ledgerIndex string, limit uint32, marker string) (*query.NFTOffersResult, error) {
-	return s.getNFTOffers(ctx, nftID, ledgerIndex, limit, marker, false)
+func NFTBuyOffers(ctx context.Context, targetLedger *ledger.Ledger, validated bool, nftID [32]byte, limit uint32, marker string) (*NFTOffersResult, error) {
+	return nftOffers(ctx, targetLedger, validated, nftID, limit, marker, false)
 }
 
-// GetNFTSellOffers retrieves sell offers for an NFToken
+// NFTSellOffers retrieves sell offers for an NFToken
 // Reference: rippled NFTOffers.cpp enumerateNFTOffers with nft_sells keylet
-func (s *Service) GetNFTSellOffers(ctx context.Context, nftID [32]byte, ledgerIndex string, limit uint32, marker string) (*query.NFTOffersResult, error) {
-	return s.getNFTOffers(ctx, nftID, ledgerIndex, limit, marker, true)
+func NFTSellOffers(ctx context.Context, targetLedger *ledger.Ledger, validated bool, nftID [32]byte, limit uint32, marker string) (*NFTOffersResult, error) {
+	return nftOffers(ctx, targetLedger, validated, nftID, limit, marker, true)
 }
 
-// getNFTOffers is the common implementation for both buy and sell offers
+// nftOffers is the common implementation for both buy and sell offers
 // Reference: rippled NFTOffers.cpp enumerateNFTOffers
-func (s *Service) getNFTOffers(ctx context.Context, nftID [32]byte, ledgerIndex string, limit uint32, marker string, isSellOffers bool) (*query.NFTOffersResult, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	targetLedger, validated, err := s.resolveLedgerForQuery(ctx, ledgerIndex)
-	if err != nil {
-		if err == svcerr.ErrLedgerNotFound {
-			return nil, svcerr.ErrLedgerNotFound
-		}
-		return nil, err
-	}
-
+func nftOffers(ctx context.Context, targetLedger *ledger.Ledger, validated bool, nftID [32]byte, limit uint32, marker string, isSellOffers bool) (*NFTOffersResult, error) {
 	// Get the directory keylet for buy or sell offers
 	var dirKey keylet.Keylet
 	if isSellOffers {
@@ -56,9 +45,9 @@ func (s *Service) getNFTOffers(ctx context.Context, nftID [32]byte, ledgerIndex 
 		return nil, svcerr.ErrObjectNotFound
 	}
 
-	result := &query.NFTOffersResult{
+	result := &NFTOffersResult{
 		NFTID:       protocol.Hash256Hex(nftID),
-		Offers:      make([]query.NFTOfferInfo, 0),
+		Offers:      make([]NFTOfferInfo, 0),
 		LedgerIndex: targetLedger.Sequence(),
 		LedgerHash:  targetLedger.Hash(),
 		Validated:   validated,
@@ -102,7 +91,7 @@ func (s *Service) getNFTOffers(ctx context.Context, nftID [32]byte, ledgerIndex 
 		if err != nil || markerOffer.NFTokenID != nftID || (markerOffer.Flags&ledgerentry.LsfSellNFToken != 0) != isSellOffers {
 			return nil, svcerr.ErrInvalidMarker
 		}
-		offerInfo, err := s.buildNFTOfferInfo(markerKey, markerOffer)
+		offerInfo, err := buildNFTOfferInfo(markerKey, markerOffer)
 		if err != nil {
 			return nil, err
 		}
@@ -162,7 +151,7 @@ func (s *Service) getNFTOffers(ctx context.Context, nftID [32]byte, ledgerIndex 
 				result.Marker = protocol.Hash256Hex(offerKey)
 				return result, nil
 			}
-			offerInfo, err := s.buildNFTOfferInfo(offerKey, offer)
+			offerInfo, err := buildNFTOfferInfo(offerKey, offer)
 			if err != nil {
 				return nil, err
 			}
@@ -187,8 +176,8 @@ func (s *Service) getNFTOffers(ctx context.Context, nftID [32]byte, ledgerIndex 
 }
 
 // buildNFTOfferInfo converts a parsed offer to the RPC response format
-func (s *Service) buildNFTOfferInfo(offerKey [32]byte, offer *state.NFTokenOfferData) (query.NFTOfferInfo, error) {
-	info := query.NFTOfferInfo{
+func buildNFTOfferInfo(offerKey [32]byte, offer *state.NFTokenOfferData) (NFTOfferInfo, error) {
+	info := NFTOfferInfo{
 		NFTOfferIndex: protocol.Hash256Hex(offerKey),
 		Flags:         offer.Flags,
 	}
