@@ -6,7 +6,6 @@ import (
 	tx "github.com/LeJamon/go-xrpl/internal/tx"
 )
 
-// qualityFromFloat64 encodes a float64 rate back to Quality format
 func qualityFromFloat64(rate float64) Quality {
 	if rate <= 0 {
 		return Quality{Value: 0}
@@ -30,7 +29,6 @@ func qualityFromFloat64(rate float64) Quality {
 		}
 	}
 
-	// Clamp exponent
 	if exponent < -100 {
 		return Quality{Value: 0}
 	}

@@ -13,7 +13,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 )
 
-// NewRouter creates a new Router.
 func NewRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *peermanagement.InboundMessage) *Router {
 	network := routerNetworkConfig{}
 	if adaptor != nil {
@@ -31,15 +30,6 @@ func (r *Router) lifecycleContext() context.Context {
 	return r.lifecycleCtx
 }
 
-// cachedManifestFrames returns the encoded TMManifests frames for the
-// current state of the manifest cache, building it on demand and
-// reusing it across calls until the cache's Sequence advances — so a
-// burst of post-handshake emissions reuses the same encoded bytes
-// instead of re-walking the cache per peer.
-//
-// Returns nil when the cache is unwired, empty, or fails to encode.
-// Encode failures are NOT cached so a transient error doesn't pin a
-// stale frame; the next caller re-attempts.
 func (r *Router) cachedManifestFrames() [][]byte {
 	frames, _ := r.cachedManifestSnapshot()
 	return frames
@@ -80,15 +70,6 @@ func (c *catchupReplayCoordinator) catchupInFlight() int {
 	return c.fetchTracker.CountReason(inbound.ReasonConsensus) + c.replayer.Count()
 }
 
-// startLedgerAcquisitionLegacy requests the full ledger (header + state
-// tree) from a peer using the legacy mtGET_LEDGER protocol. This is the
-// fallback path when the parent isn't locally available or replay-delta
-// verification fails.
-//
-// Callers that enter via startLedgerAcquisition already consult
-// isAcquiring across both paths — but we still re-check here because
-// maintenanceTick and the replay-delta fallback paths can enter
-// directly, bypassing the unified entry point.
 func (c *catchupReplayCoordinator) startLedgerAcquisitionLegacy(seq uint32, hash [32]byte, peerID uint64) {
 	if c.stoppedForShutdown() {
 		return
@@ -158,9 +139,6 @@ func (c *catchupReplayCoordinator) prepareReplayLedgerForPublication(
 	return svc.PrepareReplayLedger(ctx, l, parentProof)
 }
 
-// handleInboundLedgerData feeds LedgerData to the given InboundLedger
-// acquisition (already matched by hash in handleLedgerData). Returns true if
-// the data was consumed by the acquisition.
 func (r *Router) handleInboundLedgerData(il *inbound.Ledger, ld *message.LedgerData, peerID uint64) bool {
 	consumed, _ := r.catchupReplay.handleInboundLedgerDataOwned(il, ld, peerID, nil)
 	return consumed

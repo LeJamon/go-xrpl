@@ -213,9 +213,6 @@ func TestWalkMapParallel_RootOnlyReportsEveryBranch(t *testing.T) {
 	}
 }
 
-// TestWalkMapParallel_MaxMissingHonored verifies walkMapParallel respects
-// the maxMissing bound and returns exactly that many entries when at least
-// that many are available.
 func TestWalkMapParallel_MaxMissingHonored(t *testing.T) {
 	source := New(TypeState)
 	for branch := range byte(16) {

@@ -155,10 +155,6 @@ func (a *invariantsTxAdapter) GetAmount2Asset() invariants.Asset {
 	return invariants.Asset{}
 }
 
-// wrapTxForInvariantsWithContext wraps a tx.Transaction as an
-// invariants.Transaction. The adapter implements all optional invariant
-// interfaces by delegating to the underlying transaction and converting types
-// where needed.
 func wrapTxForInvariantsWithContext(tx txcore.Transaction, context invariantsTxContext) invariants.Transaction {
 	return &invariantsTxAdapter{tx: tx, context: context}
 }

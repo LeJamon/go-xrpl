@@ -168,7 +168,6 @@ func TestDiscard_WithNamed_ReturnEquivalent(t *testing.T) {
 	}
 }
 
-// TestSetRoot_Root verifies SetRoot/Root delegation.
 func TestSetRoot_Root(t *testing.T) {
 	original := Root()
 	defer SetRoot(original)
