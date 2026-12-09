@@ -10,7 +10,14 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protowire"
 )
+
+func repeatedHashes(count int) []byte {
+	field := protowire.AppendTag(nil, 1, protowire.BytesType)
+	field = protowire.AppendBytes(field, make([]byte, 32))
+	return bytes.Repeat(field, count)
+}
 
 func TestPeerReadLoop_TooManyEntriesChargesInvalidData(t *testing.T) {
 	for _, test := range []struct {
@@ -21,7 +28,11 @@ func TestPeerReadLoop_TooManyEntriesChargesInvalidData(t *testing.T) {
 	}{
 		{"transactions unnegotiated", message.TypeTransactions, peerRepeatedTransactionField(10_001), false},
 		{"transactions negotiated", message.TypeTransactions, peerRepeatedTransactionField(10_001), true},
+		{"have transactions unnegotiated", message.TypeHaveTransactions, repeatedHashes(10_001), false},
+		{"have transactions negotiated", message.TypeHaveTransactions, repeatedHashes(10_001), true},
 		{"validator list blobs", message.TypeValidatorListCollection, peerValidatorListCollectionPayload(2, 6), false},
+		{"cap before malformed bytes", message.TypeTransactions, append(peerRepeatedTransactionField(10_001), 0x15, 1, 2, 3), true},
+		{"cap before missing version", message.TypeEndpoints, peerEndpointEntries(1_024), false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			frame, err := message.BuildWireMessage(test.msgType, test.payload)

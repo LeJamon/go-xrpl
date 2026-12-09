@@ -2095,8 +2095,6 @@ func wirePreflightChargeReason(err error) string {
 			return "transactions-batch-too-large"
 		case message.WireLimitValidatorBlobs:
 			return "vl-coll-too-many-blobs"
-		case message.WireLimitValidatorVersion:
-			return "vl-coll-wrong-version"
 		}
 	}
 	return "wire-invalid"

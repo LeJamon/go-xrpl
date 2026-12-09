@@ -30,17 +30,16 @@ var (
 type WireLimitReason string
 
 const (
-	WireLimitDepth            WireLimitReason = "nesting-depth"
-	WireLimitFieldCount       WireLimitReason = "field-count"
-	WireLimitTransactions     WireLimitReason = "transactions"
-	WireLimitGetObjects       WireLimitReason = "get-objects"
-	WireLimitGetLedger        WireLimitReason = "get-ledger-nodes"
-	WireLimitLedgerData       WireLimitReason = "ledger-data-nodes"
-	WireLimitEndpoints        WireLimitReason = "endpoints"
-	WireLimitValidatorBlobs   WireLimitReason = "validator-blobs"
-	WireLimitValidatorVersion WireLimitReason = "validator-version"
-	WireLimitProofPath        WireLimitReason = "proof-path"
-	WireLimitEntrySize        WireLimitReason = "entry-size"
+	WireLimitDepth          WireLimitReason = "nesting-depth"
+	WireLimitFieldCount     WireLimitReason = "field-count"
+	WireLimitTransactions   WireLimitReason = "transactions"
+	WireLimitGetObjects     WireLimitReason = "get-objects"
+	WireLimitGetLedger      WireLimitReason = "get-ledger-nodes"
+	WireLimitLedgerData     WireLimitReason = "ledger-data-nodes"
+	WireLimitEndpoints      WireLimitReason = "endpoints"
+	WireLimitValidatorBlobs WireLimitReason = "validator-blobs"
+	WireLimitProofPath      WireLimitReason = "proof-path"
+	WireLimitEntrySize      WireLimitReason = "entry-size"
 )
 
 type WireLimitError struct {
@@ -85,13 +84,10 @@ type wireScanState struct {
 	msgType          MessageType
 	collections      []collectionLimit
 	collectionCounts [maxCollectionLimits]int
-	deferredLimit    *WireLimitError
 	wirePayloadInfo
 	validateRequired bool
 
-	validatorVersion    uint32
-	validatorVersionSet bool
-	getLedgerNodes      int
+	getLedgerNodes int
 }
 
 func Preflight(msgType MessageType, data []byte) error {
@@ -131,18 +127,6 @@ func scanWirePayload(
 	if consumed != len(data) {
 		return wirePayloadInfo{}, malformedWire(consumed, "unexpected end group")
 	}
-	if msgType == TypeGetLedger &&
-		state.getLedgerNodes > maxGetLedgerNodes {
-		return wirePayloadInfo{}, wireLimit(WireLimitGetLedger, maxGetLedgerNodes, state.getLedgerNodes)
-	}
-	if state.deferredLimit != nil {
-		if msgType == TypeValidatorListCollection &&
-			state.deferredLimit.Reason == WireLimitValidatorBlobs &&
-			state.validatorVersionSet && state.validatorVersion < 2 {
-			return wirePayloadInfo{}, wireLimit(WireLimitValidatorVersion, 2, int(state.validatorVersion))
-		}
-		return wirePayloadInfo{}, state.deferredLimit
-	}
 	return state.wirePayloadInfo, nil
 }
 
@@ -176,6 +160,11 @@ func (s *wireScanState) scanMessage(
 		if wireType == protowire.StartGroupType || wireType == protowire.EndGroupType {
 			return 0, wireLimit(WireLimitFieldCount, limit, limit+1)
 		}
+		if depth == 1 {
+			if err := s.countEntry(field, wireType); err != nil {
+				return 0, err
+			}
+		}
 		value := data[offset:]
 		valueLen, err := s.scanValue(value, field, wireType, depth)
 		if err != nil {
@@ -199,9 +188,7 @@ func (s *wireScanState) scanMessage(
 			}
 		}
 		if depth == 1 {
-			if err := s.observeRootField(field, wireType, value); err != nil {
-				return 0, malformedWireAt(err, fieldOffset)
-			}
+			s.observeRootField(field, wireType)
 		}
 		required.observe(field, wireType, value)
 		offset += valueLen
@@ -269,29 +256,30 @@ func (s *wireScanState) scanValue(
 func (s *wireScanState) observeRootField(
 	field protoreflect.FieldDescriptor,
 	wireType protowire.Type,
-	data []byte,
-) error {
+) {
 	if field == nil {
-		return nil
-	}
-	if s.msgType == TypeValidatorListCollection && field.Number() == 1 && wireType == protowire.VarintType {
-		value, n := protowire.ConsumeVarint(data)
-		if n < 0 {
-			return protowire.ParseError(n)
-		}
-		s.validatorVersion = uint32(value)
-		s.validatorVersionSet = true
-	}
-	if s.msgType == TypeGetLedger && field.Number() == 5 && wireType == protowire.BytesType {
-		s.getLedgerNodes++
+		return
 	}
 	if wireType != protowire.BytesType || !field.IsList() {
-		return nil
+		return
 	}
 	if s.msgType == TypeManifests && field.Number() == 1 {
 		s.manifestCount++
 	}
+}
 
+// countEntry counts a capped repeated root field at its tag, so an entry past
+// the cap is rejected before the bytes after it are read.
+func (s *wireScanState) countEntry(field protoreflect.FieldDescriptor, wireType protowire.Type) error {
+	if field == nil || !field.IsList() || wireType != protowire.BytesType {
+		return nil
+	}
+	if s.msgType == TypeGetLedger && field.Number() == 5 {
+		s.getLedgerNodes++
+		if s.getLedgerNodes > maxGetLedgerNodes {
+			return wireLimit(WireLimitGetLedger, maxGetLedgerNodes, s.getLedgerNodes)
+		}
+	}
 	for i, limit := range s.collections {
 		if limit.field != field.Number() {
 			continue
@@ -299,13 +287,7 @@ func (s *wireScanState) observeRootField(
 		s.collectionCounts[i]++
 		count := s.collectionCounts[i]
 		if count > limit.max {
-			if s.deferredLimit == nil {
-				s.deferredLimit = &WireLimitError{
-					Reason:   limit.reason,
-					Limit:    limit.max,
-					Observed: count,
-				}
-			}
+			return wireLimit(limit.reason, limit.max, count)
 		}
 		return nil
 	}

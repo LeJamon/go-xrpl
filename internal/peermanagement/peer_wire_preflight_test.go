@@ -159,10 +159,10 @@ func TestPeerWirePreflightChargesAndDropsBeforeDispatch(t *testing.T) {
 			category:        CategoryValidatorList,
 		},
 		{
-			name:            "validator list collection wrong version",
+			name:            "validator list collection old version",
 			msgType:         message.TypeValidatorListCollection,
 			payload:         peerValidatorListCollectionPayload(1, 6),
-			preflightReason: "vl-coll-wrong-version",
+			preflightReason: "vl-coll-too-many-blobs",
 			category:        CategoryValidatorList,
 		},
 	}
@@ -270,23 +270,20 @@ func TestPeerEndpointsOverEntryCapRejectedBeforeDispatch(t *testing.T) {
 	entries := peerEndpointEntries(1_024)
 	versionTwo := []byte{0x08, 2}
 	tests := []struct {
-		name           string
-		payload        []byte
-		wantFrameError bool
+		name    string
+		payload []byte
 	}{
 		{
 			name:    "initialized oversized",
 			payload: slices.Concat(versionTwo, entries),
 		},
 		{
-			name:           "incomplete entry after size limit",
-			payload:        slices.Concat(versionTwo, entries, peerRepeatedMessageField(3, 1)),
-			wantFrameError: true,
+			name:    "incomplete entry after size limit",
+			payload: slices.Concat(versionTwo, entries, peerRepeatedMessageField(3, 1)),
 		},
 		{
-			name:           "missing version after oversized list",
-			payload:        entries,
-			wantFrameError: true,
+			name:    "missing version after oversized list",
+			payload: entries,
 		},
 		{
 			name:    "version last",
@@ -313,18 +310,7 @@ func TestPeerEndpointsOverEntryCapRejectedBeforeDispatch(t *testing.T) {
 			peer.attachUsage(consumer, func() {})
 			peer.bufReader = bufio.NewReader(bytes.NewReader(frame))
 
-			err = peer.readLoop(context.Background())
-			if test.wantFrameError {
-				var frameErr *FrameReadError
-				require.ErrorAs(t, err, &frameErr)
-				require.Equal(t, message.TypeEndpoints, frameErr.MessageType)
-				require.Empty(t, events)
-				require.Positive(t, peer.BadDataCount())
-				require.Zero(t, peer.traffic.TotalStats().MessagesIn)
-				return
-			}
-
-			require.ErrorIs(t, err, io.EOF)
+			require.ErrorIs(t, peer.readLoop(context.Background()), io.EOF)
 			require.Empty(t, events)
 			reference := manager.NewInboundEndpoint("192.0.2.2:51235")
 			reference.Charge(resource.FeeInvalidData(), "reference")
