@@ -345,13 +345,9 @@ on Linux or in an `ubuntu:22.04` container) and take `sha256sum` of
 `usr/bin/xrpld`; set it in the Dockerfile and `ORACLE_BINARY_SHA256`.
 
 `just test-docker` builds the image, verifies binary, version line and commit
-through `scripts/acceptance/oracle-image.sh`, and runs the live peer tests. The
-`consensus-smoke` CI matrix and the default in
-`internal/peermanagement/handshake_interop_test.go` name older public releases
-on purpose (backward interop). Optionally add the release you are leaving
-there, with its producer name in `required_producers` in
-`scripts/acceptance/final-evidence.sh` and the lists in
-`internal/testing/conformance/acceptance_evidence_test.go`.
+through `scripts/acceptance/oracle-image.sh`, and runs the live peer tests.
+The live peer tests and the consensus smoke run against the pinned image only;
+their defaults read the pin, so nothing else names the release.
 
 Complete when `go test ./internal/testutil/rippled` (Dockerfile matches the
 pin) and `just test-docker` pass.
