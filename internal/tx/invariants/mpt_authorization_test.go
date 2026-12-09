@@ -121,7 +121,7 @@ func TestValidMPTIssuance_AuthorizationRejectsIssuanceChanges(t *testing.T) {
 func TestValidMPTIssuance_AMMCreateHoldingCap(t *testing.T) {
 	created := mptInvariantEntry(t, addrHolderA, addrIssuer, false)
 	for count := 0; count <= 3; count++ {
-		v := checkValidMPTIssuance(stubTx{txType: TypeAMMCreate}, TesSUCCESS,
+		v := checkValidMPTIssuance(stubTx{txType: protocol.TxTypeAMMCreate}, TesSUCCESS,
 			slices.Repeat([]InvariantEntry{created}, count), stubView{}, amendment.AllSupportedRules())
 		if count <= 2 {
 			require.Nil(t, v)

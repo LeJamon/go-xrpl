@@ -17,13 +17,6 @@ import (
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
-// Loan transaction type codes not yet named in the protocol package.
-const (
-	ttLoanSet    TxType = 80
-	ttLoanManage TxType = 82
-	ttLoanPay    TxType = 84
-)
-
 // vvMaxMPTokenAmount is the default share-supply cap (2^63-1) when a share
 // issuance omits MaximumAmount.
 const vvMaxMPTokenAmount = protocol.MaxMPTokenAmount
@@ -639,12 +632,13 @@ func (c *vvChecker) finalizeUpdate() string {
 
 	if len(c.beforeVault) != 0 &&
 		afterVault.lossUnrealized.Cmp(c.beforeVault[0].lossUnrealized) != 0 &&
-		c.txType != ttLoanManage && c.txType != ttLoanPay {
+		c.txType != protocol.TxTypeLoanManage && c.txType != protocol.TxTypeLoanPay {
 		return "vault transaction must not change loss unrealized"
 	}
 	if afterVault.leVersion == vault.VaultVersionFixedPrecision && len(c.beforeVault) != 0 {
 		beforeVault := c.beforeVault[0]
-		fixedBalanceWriter := c.txType == ttLoanSet || c.txType == ttLoanPay || c.txType == ttLoanManage
+		fixedBalanceWriter := c.txType == protocol.TxTypeLoanSet ||
+			c.txType == protocol.TxTypeLoanPay || c.txType == protocol.TxTypeLoanManage
 		if afterVault.assetsDeployed.Cmp(beforeVault.assetsDeployed) != 0 &&
 			!fixedBalanceWriter {
 			return "vault transaction must not change AssetsDeployed"
@@ -678,12 +672,12 @@ func (c *vvChecker) finalizeUpdate() string {
 		return c.finalizeWithdraw(afterVault)
 	case protocol.TxTypeVaultClawback:
 		return c.finalizeClawback(afterVault, beforeShares)
-	case ttLoanSet:
+	case protocol.TxTypeLoanSet:
 		if c.vaultPhase(afterVault) != vault.VaultPhaseNoPhase && c.vaultPhase(afterVault) != vault.VaultPhaseInvestment {
 			return "loan origination only allowed in Investment phase"
 		}
 		return ""
-	case ttLoanManage, ttLoanPay:
+	case protocol.TxTypeLoanManage, protocol.TxTypeLoanPay:
 		return ""
 	default:
 		return ""

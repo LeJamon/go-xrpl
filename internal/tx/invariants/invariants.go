@@ -144,44 +144,6 @@ func WithParentCloseTime(view ReadView, parentCloseTime uint32) ReadView {
 // 45/46 that ValidNewAccountRoot permits) comes from protocol.
 type TxType = protocol.TxType
 
-// Transaction type constants used by invariant checks, aliased from the
-// protocol package.
-const (
-	TypePayment                    = protocol.TxTypePayment
-	TypeEscrowFinish               = protocol.TxTypeEscrowFinish
-	TypeOfferCreate                = protocol.TxTypeOfferCreate
-	TypeCheckCash                  = protocol.TxTypeCheckCash
-	TypeAccountDelete              = protocol.TxTypeAccountDelete
-	TypeNFTokenMint                = protocol.TxTypeNFTokenMint
-	TypeNFTokenBurn                = protocol.TxTypeNFTokenBurn
-	TypeClawback                   = protocol.TxTypeClawback
-	TypeAMMClawback                = protocol.TxTypeAMMClawback
-	TypeAMMCreate                  = protocol.TxTypeAMMCreate
-	TypeAMMDeposit                 = protocol.TxTypeAMMDeposit
-	TypeAMMWithdraw                = protocol.TxTypeAMMWithdraw
-	TypeAMMVote                    = protocol.TxTypeAMMVote
-	TypeAMMBid                     = protocol.TxTypeAMMBid
-	TypeAMMDelete                  = protocol.TxTypeAMMDelete
-	TypeMPTokenIssuanceCreate      = protocol.TxTypeMPTokenIssuanceCreate
-	TypeMPTokenIssuanceDestroy     = protocol.TxTypeMPTokenIssuanceDestroy
-	TypeMPTokenIssuanceSet         = protocol.TxTypeMPTokenIssuanceSet
-	TypeMPTokenAuthorize           = protocol.TxTypeMPTokenAuthorize
-	TypeConfidentialMPTConvert     = protocol.TxTypeConfidentialMPTConvert
-	TypeConfidentialMPTMergeInbox  = protocol.TxTypeConfidentialMPTMergeInbox
-	TypeConfidentialMPTConvertBack = protocol.TxTypeConfidentialMPTConvertBack
-	TypeConfidentialMPTSend        = protocol.TxTypeConfidentialMPTSend
-	TypeConfidentialMPTClawback    = protocol.TxTypeConfidentialMPTClawback
-	TypePermissionedDomainSet      = protocol.TxTypePermissionedDomainSet
-	TypePermissionedDomainDelete   = protocol.TxTypePermissionedDomainDelete
-	TypeVaultCreate                = protocol.TxTypeVaultCreate
-	TypeVaultDelete                = protocol.TxTypeVaultDelete
-	TypeVaultDeposit               = protocol.TxTypeVaultDeposit
-	TypeBatch                      = protocol.TxTypeBatch
-	TypeSponsorshipTransfer        = protocol.TxTypeSponsorshipTransfer
-	TypeTransactionProposalCancel  = protocol.TxTypeTransactionProposalCancel
-	TypeTransactionProposalCreate  = protocol.TxTypeTransactionProposalCreate
-)
-
 // Result represents a transaction result code.
 type Result int
 
