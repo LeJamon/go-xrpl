@@ -1,8 +1,8 @@
 // Package grpc implements the XRPLedgerAPIService gRPC surface mirroring
 // rippled's binary-only ledger RPCs (the API surface consumed by Clio):
 // GetLedger, GetLedgerEntry, GetLedgerData and GetLedgerDiff. Ledger lookups
-// are delegated to the existing internal/ledger/service.Service so the gRPC
-// and JSON-RPC surfaces stay behaviourally consistent.
+// are delegated through LedgerLookup to the same ledger service that backs
+// JSON-RPC, so the two surfaces stay behaviourally consistent.
 package grpc
 
 import (
@@ -20,8 +20,8 @@ import (
 	rpcv1 "github.com/LeJamon/go-xrpl/internal/grpc/pb/org/xrpl/rpc/v1"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	ledgerselector "github.com/LeJamon/go-xrpl/internal/ledger/selector"
-	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/keylet"
@@ -43,7 +43,7 @@ type LedgerLookup interface {
 	GetValidatedLedgerAge() time.Duration
 	GetOpenLedger() *ledger.Ledger
 	IsStandalone() bool
-	GetLedgerEntry(ctx context.Context, entryKey [32]byte, ledgerIndex string) (*service.LedgerEntryResult, error)
+	GetLedgerEntry(ctx context.Context, entryKey [32]byte, ledgerIndex string) (*query.LedgerEntryResult, error)
 }
 
 type Server struct {

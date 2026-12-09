@@ -6,7 +6,7 @@ import (
 	"strconv"
 
 	"github.com/LeJamon/go-xrpl/codec/addresscodec"
-	"github.com/LeJamon/go-xrpl/internal/ledger/service"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
@@ -241,7 +241,7 @@ func (a *LedgerServiceAdapter) GetOwnerInfo(ctx context.Context, account string,
 	}, nil
 }
 
-func toRPCAccountObjectItems(items []service.AccountObjectItem) []types.AccountObjectItem {
+func toRPCAccountObjectItems(items []query.AccountObjectItem) []types.AccountObjectItem {
 	out := make([]types.AccountObjectItem, len(items))
 	for i, obj := range items {
 		out[i] = types.AccountObjectItem{
@@ -310,7 +310,7 @@ func (a *LedgerServiceAdapter) GetAccountCurrencies(ctx context.Context, account
 }
 
 type accountCurrenciesPagerBackend interface {
-	GetAccountCurrenciesPage(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*service.AccountCurrenciesResult, error)
+	GetAccountCurrenciesPage(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*query.AccountCurrenciesResult, error)
 }
 
 func (a *LedgerServiceAdapter) GetAccountCurrenciesPage(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*types.AccountCurrenciesResult, error) {

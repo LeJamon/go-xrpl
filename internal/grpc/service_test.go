@@ -18,7 +18,7 @@ import (
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
-	"github.com/LeJamon/go-xrpl/internal/ledger/service"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/shamap"
@@ -70,7 +70,7 @@ func (f *fakeLookup) GetLedgerBySequence(seq uint32) (*ledger.Ledger, error) {
 func (f *fakeLookup) GetClosedLedger() *ledger.Ledger    { return f.closed }
 func (f *fakeLookup) GetValidatedLedger() *ledger.Ledger { return f.validated }
 func (f *fakeLookup) GetOpenLedger() *ledger.Ledger      { return f.openLedger }
-func (f *fakeLookup) GetLedgerEntry(_ context.Context, key [32]byte, ledgerIndex string) (*service.LedgerEntryResult, error) {
+func (f *fakeLookup) GetLedgerEntry(_ context.Context, key [32]byte, ledgerIndex string) (*query.LedgerEntryResult, error) {
 	f.entryIndex = ledgerIndex
 	if f.entryErr != nil {
 		return nil, f.entryErr
@@ -87,7 +87,7 @@ func (f *fakeLookup) GetLedgerEntry(_ context.Context, key [32]byte, ledgerIndex
 	if err != nil {
 		return nil, svcerr.ErrLedgerEntryNotFound
 	}
-	return &service.LedgerEntryResult{
+	return &query.LedgerEntryResult{
 		LedgerIndex: f.validated.Sequence(),
 		LedgerHash:  f.validated.Hash(),
 		Node:        data,

@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger"
-	"github.com/LeJamon/go-xrpl/internal/ledger/service"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 )
@@ -70,14 +70,14 @@ func (a *LedgerServiceAdapter) GetLedgerData(ctx context.Context, ledgerIndex st
 
 // GetLedgerDataForLedger pages the supplied ledger without resolving its sequence again.
 func GetLedgerDataForLedger(ctx context.Context, target *ledger.Ledger, validated bool, limit uint32, marker string) (*types.LedgerDataResult, error) {
-	result, err := service.GetLedgerDataForLedger(ctx, target, validated, limit, marker)
+	result, err := query.GetLedgerDataForLedger(ctx, target, validated, limit, marker)
 	if err != nil {
 		return nil, err
 	}
 	return adaptLedgerDataResult(result), nil
 }
 
-func adaptLedgerDataResult(result *service.LedgerDataResult) *types.LedgerDataResult {
+func adaptLedgerDataResult(result *query.LedgerDataResult) *types.LedgerDataResult {
 	state := make([]types.LedgerDataItem, len(result.State))
 	for i, item := range result.State {
 		state[i] = types.LedgerDataItem{Index: item.Index, Data: item.Data}

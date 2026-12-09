@@ -12,6 +12,7 @@ import (
 	"github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	ledgerservice "github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
@@ -749,7 +750,7 @@ func (r *ledgerReaderAdapter) GetLedgerData(ctx context.Context, limit uint32, m
 }
 
 func (r *ledgerReaderAdapter) DepositAuthorized(ctx context.Context, sourceAccount, destinationAccount string, credentials []string) (bool, error) {
-	return ledgerservice.DepositAuthorized(ctx, r.l, sourceAccount, destinationAccount, credentials)
+	return query.DepositAuthorized(ctx, r.l, sourceAccount, destinationAccount, credentials)
 }
 
 func (r *ledgerReaderAdapter) LedgerAmendmentRules() *amendment.Rules {

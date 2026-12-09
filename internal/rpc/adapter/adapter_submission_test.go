@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/testing/accountset"
@@ -16,9 +17,9 @@ import (
 )
 
 func TestAdaptSubmitResultCopiesLedgerState(t *testing.T) {
-	source := &service.SubmitResult{
+	source := &query.SubmitResult{
 		Result: ter.TesSUCCESS,
-		CurrentLedgerState: &service.SubmitLedgerState{
+		CurrentLedgerState: &query.SubmitLedgerState{
 			ValidatedLedgerIndex:     17,
 			OpenLedgerCost:           123,
 			AccountSequenceNext:      9,
@@ -42,7 +43,7 @@ func TestAdaptSubmitResultCopiesLedgerState(t *testing.T) {
 func TestAdaptSubmitResultPreservesFeeFailure(t *testing.T) {
 	for _, code := range []ter.Result{ter.TefEXCEPTION, ter.TefINTERNAL} {
 		t.Run(code.String(), func(t *testing.T) {
-			adapted := adaptSubmitResult(&service.SubmitResult{Result: code}, false)
+			adapted := adaptSubmitResult(&query.SubmitResult{Result: code}, false)
 			require.Equal(t, code.String(), adapted.EngineResult)
 			require.Equal(t, int(code), adapted.EngineResultCode)
 			require.False(t, adapted.Applied)
@@ -53,7 +54,7 @@ func TestAdaptSubmitResultPreservesFeeFailure(t *testing.T) {
 }
 
 func TestAdaptMalformedSubmission(t *testing.T) {
-	result := adaptSubmitResult(&service.SubmitResult{Result: ter.TemMALFORMED}, false)
+	result := adaptSubmitResult(&query.SubmitResult{Result: ter.TemMALFORMED}, false)
 	require.False(t, result.Kept)
 	require.False(t, result.Accepted())
 }

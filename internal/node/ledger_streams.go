@@ -6,6 +6,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/rpc"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
@@ -14,7 +15,7 @@ import (
 
 type ledgerInfoService interface {
 	GetValidatedLedger() *ledger.Ledger
-	GetServerInfo() service.ServerInfo
+	GetServerInfo() query.ServerInfo
 }
 
 type ledgerInfoAdapter struct {
@@ -76,7 +77,7 @@ func serverPublishesValidatedRange(state string) bool {
 	}
 }
 
-func buildLedgerCloseEvent(event *service.LedgerAcceptedEvent, serverInfo service.ServerInfo) *rpc.LedgerCloseEvent {
+func buildLedgerCloseEvent(event *service.LedgerAcceptedEvent, serverInfo query.ServerInfo) *rpc.LedgerCloseEvent {
 	if event == nil || event.LedgerInfo == nil || event.Ledger == nil {
 		return nil
 	}

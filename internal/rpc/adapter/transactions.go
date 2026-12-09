@@ -3,7 +3,7 @@ package adapter
 import (
 	"context"
 
-	"github.com/LeJamon/go-xrpl/internal/ledger/service"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 )
 
@@ -26,7 +26,7 @@ func (a *LedgerServiceAdapter) GetTransactionWithRange(ctx context.Context, txHa
 	return rpcTransactionInfo(result), rpcTxSearchResult(searched), err
 }
 
-func rpcTransactionInfo(result *service.TransactionResult) *types.TransactionInfo {
+func rpcTransactionInfo(result *query.TransactionResult) *types.TransactionInfo {
 	ledgerHash := ""
 	if result.LedgerHash != ([32]byte{}) {
 		ledgerHash = formatLedgerHash(result.LedgerHash)

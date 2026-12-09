@@ -6,7 +6,7 @@ import (
 	"fmt"
 
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
-	ledgerService "github.com/LeJamon/go-xrpl/internal/ledger/service"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
@@ -45,7 +45,7 @@ func internalSubmitResult() *types.SubmitResult {
 	return errorSubmitResult(ter.TefINTERNAL)
 }
 
-func adaptSubmitResult(result *ledgerService.SubmitResult, broadcast bool) *types.SubmitResult {
+func adaptSubmitResult(result *query.SubmitResult, broadcast bool) *types.SubmitResult {
 	if result == nil {
 		return nil
 	}
