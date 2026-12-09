@@ -1,11 +1,10 @@
 package handlers
 
 import (
-	"encoding/hex"
 	"encoding/json"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
+	"github.com/LeJamon/go-xrpl/protocol"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
@@ -93,9 +92,9 @@ func (m *VaultInfoMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 	issuanceID := keylet.MakeMPTID(issuance.Sequence, issuer)
 	vaultDecoded := vault.ToMap()
 	mptIssuanceDecoded := issuance.ToMap()
-	vaultDecoded["index"] = strings.ToUpper(hex.EncodeToString(vaultKey[:]))
-	mptIssuanceDecoded["index"] = strings.ToUpper(hex.EncodeToString(mptIssuanceKey[:]))
-	mptIssuanceDecoded["mpt_issuance_id"] = strings.ToUpper(hex.EncodeToString(issuanceID[:]))
+	vaultDecoded["index"] = protocol.UpperHex(vaultKey[:])
+	mptIssuanceDecoded["index"] = protocol.UpperHex(mptIssuanceKey[:])
+	mptIssuanceDecoded["mpt_issuance_id"] = protocol.UpperHex(issuanceID[:])
 	vaultDecoded["shares"] = mptIssuanceDecoded
 	response["vault"] = vaultDecoded
 	return response, nil

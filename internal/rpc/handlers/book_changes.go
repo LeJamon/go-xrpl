@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/protocol"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
@@ -147,7 +147,7 @@ func formatBookChanges(l BookChangesHeader, changes map[string]*bookChange) map[
 	return map[string]any{
 		"type":         "bookChanges",
 		"ledger_index": l.Sequence(),
-		"ledger_hash":  strings.ToUpper(hex.EncodeToString(ledgerHash[:])),
+		"ledger_hash":  protocol.UpperHex(ledgerHash[:]),
 		"ledger_time":  l.CloseTime(),
 		"validated":    l.IsValidated(),
 		"changes":      changesArr,

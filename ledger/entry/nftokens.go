@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 func (r *streamReader) readNFTokens() ([]NFTokenValue, error) {
@@ -88,10 +90,10 @@ func nftokensToAny(tokens []NFTokenValue) []any {
 	for i, token := range tokens {
 		object := make(map[string]any, 2)
 		if token.HasNFTokenID() {
-			object["NFTokenID"] = upperHex(token.NFTokenID[:])
+			object["NFTokenID"] = protocol.UpperHex(token.NFTokenID[:])
 		}
 		if token.HasURI() {
-			object["URI"] = upperHex(token.URI)
+			object["URI"] = protocol.UpperHex(token.URI)
 		}
 		result[i] = map[string]any{"NFToken": object}
 	}

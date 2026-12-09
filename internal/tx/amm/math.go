@@ -1,13 +1,12 @@
 package amm
 
 import (
-	"fmt"
-
 	"github.com/LeJamon/go-xrpl/crypto/sha512half"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 func isAMMAmountOverflowPanic(value any) bool {
@@ -113,7 +112,7 @@ func GenerateAMMLPTCurrencyForAssets(asset1, asset2 tx.Asset) string {
 	var lptCurrency [20]byte
 	lptCurrency[0] = 0x03
 	copy(lptCurrency[1:], hash[:19])
-	return fmt.Sprintf("%X", lptCurrency)
+	return protocol.UpperHex(lptCurrency[:])
 }
 
 func ammLPTSeed(asset tx.Asset) []byte {

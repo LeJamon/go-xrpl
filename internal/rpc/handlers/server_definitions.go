@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"maps"
 	"sort"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/protocol"
 
 	definitions "github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
 	"github.com/LeJamon/go-xrpl/crypto/sha512half"
@@ -113,7 +113,7 @@ func buildServerDefinitions() {
 		panic("server_definitions: encode definitions: " + err.Error())
 	}
 	sum := sha512half.Sum(encoded)
-	serverDefsHash = strings.ToUpper(hex.EncodeToString(sum[:]))
+	serverDefsHash = protocol.UpperHex(sum[:])
 }
 
 func (m *ServerDefinitionsMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {

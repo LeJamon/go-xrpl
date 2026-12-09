@@ -204,7 +204,7 @@ func TestLedgerClosedWireMatrix(t *testing.T) {
 								if !xrpFees {
 									want += `,"fee_ref":10`
 								}
-								want += fmt.Sprintf(`,"ledger_hash":"%s","ledger_index":%d,"ledger_time":%d,"network_id":%d,"reserve_base":%d,"reserve_inc":%d,"txn_count":2`, upperHex(hash[:]), source.Sequence(), protocol.ToRippleTime(source.CloseTime()), networkID, wantReserveBase, wantReserveInc)
+								want += fmt.Sprintf(`,"ledger_hash":"%s","ledger_index":%d,"ledger_time":%d,"network_id":%d,"reserve_base":%d,"reserve_inc":%d,"txn_count":2`, protocol.UpperHex(hash[:]), source.Sequence(), protocol.ToRippleTime(source.CloseTime()), networkID, wantReserveBase, wantReserveInc)
 								if serverPublishesValidatedRange(state) {
 									want += fmt.Sprintf(`,"validated_ledgers":"%s"`, complete)
 								}
@@ -475,18 +475,6 @@ func BenchmarkPublishManifestWithoutSubscribers(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		publishManifestIfSubscribed(publisher, m)
-	}
-}
-
-func TestUpperHex(t *testing.T) {
-	// Mirrors rippled strHex/to_string (boost::algorithm::hex): hex
-	// digits A-F are uppercase so stream fields agree with the RPC
-	// layer and with other nodes' streams (#787).
-	if got := upperHex([]byte{0xde, 0xad, 0xbe, 0xef}); got != "DEADBEEF" {
-		t.Errorf("upperHex = %q, want DEADBEEF", got)
-	}
-	if got := upperHex(nil); got != "" {
-		t.Errorf("upperHex(nil) = %q, want empty", got)
 	}
 }
 

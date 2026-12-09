@@ -11,6 +11,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 type assetKind uint8
@@ -53,14 +54,14 @@ func SnapshotBook(request types.BookRequest) (takerPays, takerGets types.Amount,
 		return types.Amount{}, types.Amount{}, "", rpcerrors.RpcErrorInternal()
 	}
 	if book.domainPresent {
-		domain = strings.ToUpper(hex.EncodeToString(book.domain[:]))
+		domain = protocol.UpperHex(book.domain[:])
 	}
 	return takerPays, takerGets, domain, nil
 }
 
 func (asset asset) amount() (types.Amount, bool) {
 	if asset.kind == assetMPT {
-		return types.Amount{MPTIssuanceID: strings.ToUpper(hex.EncodeToString(asset.mpt[:]))}, true
+		return types.Amount{MPTIssuanceID: protocol.UpperHex(asset.mpt[:])}, true
 	}
 	currency, err := codecTypes.DecodeCurrencyCode(asset.currency[:])
 	if err != nil {

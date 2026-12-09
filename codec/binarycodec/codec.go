@@ -11,6 +11,7 @@ import (
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/serdes"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/types"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 var (
@@ -76,24 +77,6 @@ const (
 	SponsorRole
 )
 
-// hexUpperTable mirrors encoding/hex.encodeStd but in uppercase so we can
-// write hex directly into a []byte without an extra ToUpper pass over the
-// concatenated result. The signing helpers below run on every outbound tx,
-// so avoiding the redundant copy/uppercase saves measurable allocs.
-const hexUpperTable = "0123456789ABCDEF"
-
-func appendHexUpper(dst, src []byte) []byte {
-	for _, b := range src {
-		dst = append(dst, hexUpperTable[b>>4], hexUpperTable[b&0x0f])
-	}
-	return dst
-}
-
-func hexUpper(src []byte) string {
-	buf := make([]byte, 0, len(src)*2)
-	return string(appendHexUpper(buf, src))
-}
-
 // EncodeBytes encodes a JSON transaction object directly to canonical binary
 // bytes. Prefer this over Encode on hot paths that immediately re-decode.
 // EncodeBytes does not mutate the caller-supplied map. An unknown field name
@@ -134,7 +117,7 @@ func Encode(json map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return hexUpper(b), nil
+	return protocol.UpperHex(b), nil
 }
 
 // EncodeForMultisigning encodes a transaction into binary format in preparation for providing one
@@ -196,7 +179,7 @@ func encodeSigningFields(fields map[string]any, signer *string, role SigningRole
 	if err != nil {
 		return "", err
 	}
-	return prefix + hexUpper(encoded) + hexUpper(suffix), nil
+	return prefix + protocol.UpperHex(encoded) + protocol.UpperHex(suffix), nil
 }
 
 func signingPrefix(role SigningRole, multiSigning, cleanupEnabled bool) (string, error) {
@@ -271,7 +254,7 @@ func EncodeForSigningClaim(json map[string]any) (string, error) {
 	amount[6] = byte(drops >> 8)
 	amount[7] = byte(drops)
 
-	return paymentChannelClaimPrefix + hexUpper(channel) + hexUpper(amount), nil
+	return paymentChannelClaimPrefix + protocol.UpperHex(channel) + protocol.UpperHex(amount), nil
 }
 
 // EncodeForSigningBatch encodes a batch transaction into binary format in preparation for signing.
@@ -335,15 +318,15 @@ func EncodeForSigningBatch(json map[string]any) (string, error) {
 	totalSize := len(batchPrefix) + 2*len(accountID) + 8 + 2*len(flagsBytes) + 2*len(txIDsLengthBytes) + txIDsLength*2*types.HashLengthBytes
 	buf := make([]byte, 0, totalSize)
 	buf = append(buf, batchPrefix...)
-	buf = appendHexUpper(buf, accountID)
+	buf = protocol.AppendUpperHex(buf, accountID)
 	sequenceBytes := make([]byte, 4)
 	sequenceBytes[0] = byte(sequence >> 24)
 	sequenceBytes[1] = byte(sequence >> 16)
 	sequenceBytes[2] = byte(sequence >> 8)
 	sequenceBytes[3] = byte(sequence)
-	buf = appendHexUpper(buf, sequenceBytes)
-	buf = appendHexUpper(buf, flagsBytes)
-	buf = appendHexUpper(buf, txIDsLengthBytes)
+	buf = protocol.AppendUpperHex(buf, sequenceBytes)
+	buf = protocol.AppendUpperHex(buf, flagsBytes)
+	buf = protocol.AppendUpperHex(buf, txIDsLengthBytes)
 
 	for _, txID := range txIDsInterface {
 		hash256 := types.NewHash256()
@@ -351,7 +334,7 @@ func EncodeForSigningBatch(json map[string]any) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		buf = appendHexUpper(buf, txIDBytes)
+		buf = protocol.AppendUpperHex(buf, txIDBytes)
 	}
 
 	return string(buf), nil

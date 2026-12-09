@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
+	"github.com/LeJamon/go-xrpl/protocol"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	ledgerselector "github.com/LeJamon/go-xrpl/internal/ledger/selector"
@@ -223,7 +224,7 @@ func parseTakerBookAsset(inner map[string]json.RawMessage, isPay bool) (types.Am
 	}
 	var issuer [20]byte
 	copy(issuer[:], id[4:])
-	return types.Amount{MPTIssuanceID: strings.ToUpper(hex.EncodeToString(id[:]))}, issuer, nil
+	return types.Amount{MPTIssuanceID: protocol.UpperHex(id[:])}, issuer, nil
 }
 
 func sameBookAsset(a types.Amount, aIssuer [20]byte, b types.Amount, bIssuer [20]byte) bool {

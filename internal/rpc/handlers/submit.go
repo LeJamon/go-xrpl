@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
+	"github.com/LeJamon/go-xrpl/protocol"
 
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/crypto/sha512half"
@@ -66,7 +67,7 @@ func (m *SubmitMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (re
 		if canonicalErr != nil {
 			return nil, rpcerrors.RpcErrorInvalidTransaction(canonicalErr.Error())
 		}
-		canonicalBlobHex := strings.ToUpper(hex.EncodeToString(canonicalBlobBytes))
+		canonicalBlobHex := protocol.UpperHex(canonicalBlobBytes)
 
 		signatureReason := sign.CheckSTTxSignature(parsed, transactionRulesForContext(ctx), true)
 		if signatureReason != "" {
@@ -204,7 +205,7 @@ func CalculateTxHash(txBlobHex string) string {
 
 	data := append(prefix, txBytes...)
 	hash := sha512half.Sum(data)
-	return strings.ToUpper(hex.EncodeToString(hash[:]))
+	return protocol.UpperHex(hash[:])
 }
 
 func (m *SubmitMethod) RequiredRole() types.Role {

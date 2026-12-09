@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/protocol"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
@@ -64,7 +64,7 @@ func (m *ChannelVerifyMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 	if err != nil || len(sigBytes) == 0 {
 		return nil, rpcerrors.RpcErrorInvalidParams("")
 	}
-	sigHex := strings.ToUpper(hex.EncodeToString(sigBytes))
+	sigHex := protocol.UpperHex(sigBytes)
 
 	// Serialize the payment channel claim message
 	// Message format: HashPrefix('CLM\0') + channel_id (32 bytes) + amount (8 bytes)
@@ -106,11 +106,11 @@ func parsePublicKey(pubKey string) (pubKeyHex string, err error) {
 
 	pubKeyBytes, decodeErr := addresscodec.DecodeAccountPublicKey(pubKey)
 	if decodeErr == nil && crypto.PublicKeyType(pubKeyBytes) != crypto.KeyTypeUnknown && !crypto.WeakEd25519Key(pubKeyBytes) {
-		return strings.ToUpper(hex.EncodeToString(pubKeyBytes)), nil
+		return protocol.UpperHex(pubKeyBytes), nil
 	}
 	pubKeyBytes, hexErr := decodeChannelHex(pubKey)
 	if hexErr == nil && crypto.PublicKeyType(pubKeyBytes) != crypto.KeyTypeUnknown && !crypto.WeakEd25519Key(pubKeyBytes) {
-		return strings.ToUpper(hex.EncodeToString(pubKeyBytes)), nil
+		return protocol.UpperHex(pubKeyBytes), nil
 	}
 
 	return "", fmt.Errorf("invalid public key")

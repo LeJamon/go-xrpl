@@ -3,12 +3,12 @@ package jtx
 import (
 	"crypto/sha512"
 	"encoding/hex"
-	"strings"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	ed25519 "github.com/LeJamon/go-xrpl/crypto/ed25519"
 	secp256k1 "github.com/LeJamon/go-xrpl/crypto/secp256k1"
 	"github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // KeyType constants for account key derivation.
@@ -164,12 +164,12 @@ func NewAccountFromPassphraseWithKeyType(name, passphrase, keyType string) *Acco
 
 // PublicKeyHex returns the public key as a hex string (uppercase).
 func (a *Account) PublicKeyHex() string {
-	return strings.ToUpper(hex.EncodeToString(a.PublicKey))
+	return protocol.UpperHex(a.PublicKey)
 }
 
 // PrivateKeyHex returns the private key as a hex string (uppercase).
 func (a *Account) PrivateKeyHex() string {
-	return strings.ToUpper(hex.EncodeToString(a.PrivateKey))
+	return protocol.UpperHex(a.PrivateKey)
 }
 
 // AccountID returns the 20-byte account ID.

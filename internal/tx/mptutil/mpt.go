@@ -5,7 +5,6 @@ import (
 	"errors"
 	"math"
 	"math/big"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
@@ -71,7 +70,7 @@ func DecodeID(value string) ([24]byte, error) {
 }
 
 func EncodeID(id [24]byte) string {
-	return strings.ToUpper(hex.EncodeToString(id[:]))
+	return protocol.UpperHex(id[:])
 }
 
 func Issuer(id [24]byte) [20]byte {

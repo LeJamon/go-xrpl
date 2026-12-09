@@ -8,6 +8,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/internal/decimal"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/types"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 const (
@@ -49,7 +50,7 @@ func EncodeQuality(quality string) (string, error) {
 
 	serialized := make([]byte, 8)
 	binary.BigEndian.PutUint64(serialized, uint64(parts.Exponent+100)<<56|parts.Mantissa)
-	return strings.ToUpper(hex.EncodeToString(serialized)), nil
+	return protocol.UpperHex(serialized), nil
 }
 
 // DecodeQuality decodes a quality amount from a hex string to a string.

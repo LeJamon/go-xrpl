@@ -3,6 +3,8 @@ package ledgertrie
 import (
 	"fmt"
 	"strconv"
+
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // GetJSON returns a JSON-serializable snapshot of the trie's support state:
@@ -27,7 +29,7 @@ func (n *node) getJSON() map[string]any {
 	startID := n.s.startID()
 	res := map[string]any{
 		"span":          fmt.Sprintf("%X[%d,%d)", tip.ID[:], n.s.start, n.s.end),
-		"startID":       fmt.Sprintf("%X", startID[:]),
+		"startID":       protocol.UpperHex(startID[:]),
 		"seq":           tip.Seq,
 		"tipSupport":    n.tipSupport,
 		"branchSupport": n.branchSupport,

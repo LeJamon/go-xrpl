@@ -3,12 +3,11 @@ package protocol
 import (
 	"encoding/hex"
 	"fmt"
-	"strings"
 )
 
 // Hash256Hex returns the canonical uppercase JSON representation of a Hash256.
 func Hash256Hex(hash [32]byte) string {
-	return strings.ToUpper(hex.EncodeToString(hash[:]))
+	return UpperHex(hash[:])
 }
 
 // Hash256FromHex parses exactly 32 bytes of case-insensitive hexadecimal input.

@@ -1,13 +1,13 @@
 package tx
 
 import (
-	"encoding/hex"
 	"reflect"
 	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // uint64ToUpperHex matches fmt.Sprintf("%X", v) but avoids the fmt
@@ -219,7 +219,7 @@ func ReflectFlatten(tx Transaction) (map[string]any, error) {
 				for i := range 32 {
 					buf[i] = byte(val.Index(i).Uint())
 				}
-				m[f.name] = strings.ToUpper(hex.EncodeToString(buf[:]))
+				m[f.name] = protocol.UpperHex(buf[:])
 			} else {
 				m[f.name] = val.Interface()
 			}

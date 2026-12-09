@@ -459,7 +459,7 @@ func runSpecializedVault(t testing.TB) *specializedState {
 	s.submit(owner, create, specializedSubmitOptions{Want: ter.TesSUCCESS, Applied: true, SequenceStep: 1})
 	s.close()
 	vaultKey := keylet.Vault(owner.AccountID(), sequence)
-	vaultID := strings.ToUpper(hex.EncodeToString(vaultKey.Key[:]))
+	vaultID := protocol.UpperHex(vaultKey.Key[:])
 	if !s.env.VaultExists(vaultID) {
 		t.Fatalf("Vault trace did not create a vault")
 	}
@@ -491,7 +491,7 @@ func runSpecializedLoanBroker(t testing.TB) *specializedState {
 	s.submit(owner, create, specializedSubmitOptions{Want: ter.TesSUCCESS, Applied: true, SequenceStep: 1})
 	s.close()
 	vaultKey := keylet.Vault(owner.AccountID(), vaultSequence)
-	vaultID := strings.ToUpper(hex.EncodeToString(vaultKey.Key[:]))
+	vaultID := protocol.UpperHex(vaultKey.Key[:])
 	s.submit(owner, vaulttx.NewVaultDeposit(owner.Address, vaultID, tx.NewXRPAmount(2_000_000_000)), specializedSubmitOptions{Want: ter.TesSUCCESS, Applied: true, SequenceStep: 1})
 	s.close()
 	s.closeToParentCloseTime(subscription + 1)
@@ -499,7 +499,7 @@ func runSpecializedLoanBroker(t testing.TB) *specializedState {
 	s.submit(owner, lending.NewLoanBrokerSet(owner.Address, vaultID), specializedSubmitOptions{Want: ter.TesSUCCESS, Applied: true, SequenceStep: 1})
 	s.close()
 	brokerKey := keylet.LoanBroker(owner.AccountID(), brokerSequence)
-	brokerID := strings.ToUpper(hex.EncodeToString(brokerKey.Key[:]))
+	brokerID := protocol.UpperHex(brokerKey.Key[:])
 	loanSet := lending.NewLoanSet(borrower.Address, brokerID, "1000")
 	interval := uint32(60)
 	payments := uint32(2)
@@ -521,7 +521,7 @@ func runSpecializedLoanBroker(t testing.TB) *specializedState {
 	s.submit(borrower, loanSet, specializedSubmitOptions{Want: ter.TesSUCCESS, Applied: true, SequenceStep: 1})
 	s.close()
 	loanKey := keylet.Loan(brokerKey.Key, 1)
-	loanID := strings.ToUpper(hex.EncodeToString(loanKey.Key[:]))
+	loanID := protocol.UpperHex(loanKey.Key[:])
 	s.submit(owner, lending.NewLoanManage(owner.Address, loanID), specializedSubmitOptions{Want: ter.TesSUCCESS, Applied: true, SequenceStep: 1})
 	s.close()
 	s.submit(borrower, lending.NewLoanPay(borrower.Address, loanID, tx.NewXRPAmount(500)), specializedSubmitOptions{Want: ter.TesSUCCESS, Applied: true, SequenceStep: 1})
@@ -641,7 +641,7 @@ func runSpecializedPseudoWithProfile(t testing.TB, profile amendmentProfile) *sp
 	var amendmentHash [32]byte
 	copy(amendmentHash[:], amendment.FeatureAMM[:])
 	pseudoTx := &pseudo.EnableAmendment{BaseTx: *tx.NewBaseTx(tx.TypeAmendment, protocol.ZeroAccount)}
-	pseudoTx.Amendment = strings.ToUpper(hex.EncodeToString(amendmentHash[:]))
+	pseudoTx.Amendment = protocol.UpperHex(amendmentHash[:])
 	pseudoTx.Fee = "0"
 	zero := uint32(0)
 	pseudoTx.Sequence = &zero

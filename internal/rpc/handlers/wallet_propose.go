@@ -10,6 +10,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/protocol"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/crypto/ed25519"
@@ -89,7 +90,7 @@ func (m *WalletProposeMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 	}
 
 	masterKey, _ := rfc1751.SeedToEnglish(entropy)
-	seedHexStr := strings.ToUpper(hex.EncodeToString(entropy))
+	seedHexStr := protocol.UpperHex(entropy)
 
 	response := map[string]any{
 		"account_id":      accountID,

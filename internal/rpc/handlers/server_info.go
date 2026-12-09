@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math/bits"
@@ -114,7 +113,7 @@ func ServerSubscriptionState(services *types.ServiceGraph, admin bool) map[strin
 		}
 	}
 	result := map[string]any{
-		"random":        strings.ToUpper(hex.EncodeToString(random)),
+		"random":        protocol.UpperHex(random),
 		"server_status": status,
 		"load_base":     clipToUint32(load.LoadBase),
 		"load_factor":   clipToUint32(load.LoadFactorServer),
@@ -348,8 +347,8 @@ func buildServerInfo(ctx *types.RpcContext, human bool) map[string]any {
 	}
 
 	// Ledger hashes (uppercase hex, matching rippled)
-	validatedLedgerHash := strings.ToUpper(fmt.Sprintf("%064x", serverInfo.ValidatedLedgerHash))
-	closedLedgerHash := strings.ToUpper(fmt.Sprintf("%064x", serverInfo.ClosedLedgerHash))
+	validatedLedgerHash := protocol.Hash256Hex(serverInfo.ValidatedLedgerHash)
+	closedLedgerHash := protocol.Hash256Hex(serverInfo.ClosedLedgerHash)
 
 	// Server state — use actual operating mode from service
 	serverState := serverInfo.ServerState

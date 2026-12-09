@@ -5,6 +5,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/manifest"
 	"github.com/LeJamon/go-xrpl/internal/rpc"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // Mirrors NetworkOPs::pubManifest (NetworkOPs.cpp:2229-2265): the
@@ -29,7 +30,7 @@ func buildManifestEvent(m *manifest.Manifest) *rpc.ManifestEvent {
 		masterSig,
 		sig,
 		m.Domain(),
-		upperHex(m.Serialized()),
+		protocol.UpperHex(m.Serialized()),
 		m.Sequence(),
 	)
 }

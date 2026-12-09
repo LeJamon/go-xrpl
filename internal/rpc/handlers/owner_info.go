@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
+	"github.com/LeJamon/go-xrpl/protocol"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
@@ -109,7 +110,7 @@ func decodeOwnerObject(obj types.AccountObjectItem) map[string]any {
 		return map[string]any{
 			"index":           strings.ToUpper(obj.Index),
 			"LedgerEntryType": obj.LedgerEntryType,
-			"data":            strings.ToUpper(hexData),
+			"data":            protocol.UpperHex(obj.Data),
 		}
 	}
 	decoded["index"] = strings.ToUpper(obj.Index)

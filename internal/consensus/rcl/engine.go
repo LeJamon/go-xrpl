@@ -1346,7 +1346,7 @@ func (e *Engine) GetJSON(full bool) map[string]any {
 				if !trusted(nodeID) {
 					continue
 				}
-				ppj[fmt.Sprintf("%X", nodeID[:])] = proposalJSON(p)
+				ppj[protocol.UpperHex(nodeID[:])] = proposalJSON(p)
 			}
 			ret["peer_positions"] = ppj
 		}
@@ -1354,7 +1354,7 @@ func (e *Engine) GetJSON(full bool) map[string]any {
 		if len(e.acquiredTxSets) > 0 {
 			acq := make([]string, 0, len(e.acquiredTxSets))
 			for id := range e.acquiredTxSets {
-				acq = append(acq, fmt.Sprintf("%X", id[:]))
+				acq = append(acq, protocol.UpperHex(id[:]))
 			}
 			ret["acquired"] = acq
 		}
@@ -1362,7 +1362,7 @@ func (e *Engine) GetJSON(full bool) map[string]any {
 		if disputeCount > 0 {
 			dsj := make(map[string]any, disputeCount)
 			for _, d := range e.disputeTracker.all() {
-				dsj[fmt.Sprintf("%X", d.TxID[:])] = disputeJSON(d)
+				dsj[protocol.UpperHex(d.TxID[:])] = disputeJSON(d)
 			}
 			ret["disputes"] = dsj
 		}
@@ -1379,7 +1379,7 @@ func (e *Engine) GetJSON(full bool) map[string]any {
 			deadIDs := e.proposalTracker.deadNodeIDs()
 			dnj := make([]string, 0, len(deadIDs))
 			for _, nodeID := range deadIDs {
-				dnj = append(dnj, fmt.Sprintf("%X", nodeID[:]))
+				dnj = append(dnj, protocol.UpperHex(nodeID[:]))
 			}
 			ret["dead_nodes"] = dnj
 		}
@@ -1395,12 +1395,12 @@ func (e *Engine) GetJSON(full bool) map[string]any {
 // seqLeave) omits transaction_hash/propose_seq.
 func proposalJSON(p *consensus.Proposal) map[string]any {
 	j := map[string]any{
-		"previous_ledger": fmt.Sprintf("%X", p.PreviousLedger[:]),
+		"previous_ledger": protocol.UpperHex(p.PreviousLedger[:]),
 		// close_time is a string, not a bare integer.
 		"close_time": fmt.Sprintf("%d", protocol.RippleSeconds(p.CloseTime)),
 	}
 	if p.Position != 0xFFFFFFFF { // not a bow-out (seqLeave)
-		j["transaction_hash"] = fmt.Sprintf("%X", p.TxSet[:])
+		j["transaction_hash"] = protocol.UpperHex(p.TxSet[:])
 		j["propose_seq"] = p.Position
 	}
 	return j
@@ -1415,7 +1415,7 @@ func disputeJSON(d *consensus.DisputedTx) map[string]any {
 	if len(d.Votes) > 0 {
 		votes := make(map[string]any, len(d.Votes))
 		for nodeID, vote := range d.Votes {
-			votes[fmt.Sprintf("%X", nodeID[:])] = vote
+			votes[protocol.UpperHex(nodeID[:])] = vote
 		}
 		j["votes"] = votes
 	}

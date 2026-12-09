@@ -8,6 +8,7 @@ import (
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // AmountValue is the typed JSON shape used by an XRPL Amount field.
@@ -163,7 +164,7 @@ func hashValueFromString(value, field string, length int) ([]byte, error) {
 }
 
 func hashValueToString(value []byte) string {
-	return strings.ToUpper(hex.EncodeToString(value))
+	return protocol.UpperHex(value)
 }
 
 func blobValueFromString(value, field string) ([]byte, error) {
@@ -181,7 +182,7 @@ func blobValueFromString(value, field string) ([]byte, error) {
 }
 
 func blobValueToString(value []byte) string {
-	return strings.ToUpper(hex.EncodeToString(value))
+	return protocol.UpperHex(value)
 }
 
 func accountIDValueFromString(value, field string) ([20]byte, error) {

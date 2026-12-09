@@ -9,11 +9,11 @@ import (
 	"fmt"
 	"math"
 	"strconv"
-	"strings"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/internal/decimal"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/serdes"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 const (
@@ -415,7 +415,7 @@ func deserializeMPTIssuanceID(data []byte) (string, error) {
 		return "", errInsufficientMPTBytes
 	}
 	idBytes := data[:MPTIssuanceIDByteLength]
-	return strings.ToUpper(hex.EncodeToString(idBytes)), nil
+	return protocol.UpperHex(idBytes), nil
 }
 
 // deserializeMPTAmount deserializes a complete MPT amount binary representation into its

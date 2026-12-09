@@ -13,6 +13,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // VaultCreate creates a new vault.
@@ -425,7 +426,7 @@ func (v *VaultCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 			}
 			holdingKey = keylet.Line(pseudoID, issuerID, asset.Currency).Key
 		}
-		refHex := strings.ToUpper(hex.EncodeToString(holdingKey[:]))
+		refHex := protocol.UpperHex(holdingKey[:])
 		issuance.ReferenceHolding = &refHex
 	}
 
