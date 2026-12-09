@@ -85,8 +85,10 @@ When implementing or fixing a feature:
    Batch and reserve-sponsor eligibility) in its package's `Register()` via
    `tx.Register()`; `internal/tx/all.RegisterAll()` calls every package's
    `Register()` explicitly at startup. A new type also needs its code and name
-   in `protocol/transaction_type.go`, its field template in
-   `internal/tx/template.go`, and its wire definition in `definitions.json`.
+   in `protocol/transaction_type.go` (then `go generate ./internal/tx` writes
+   its `tx.Type…` alias), its field template in `internal/tx/template.go`, and a
+   regenerated `definitions.json`; the full list is in
+   [the upgrade runbook](docs/upgrading-rippled.md#6-transactions-ledger-entries-regeneration).
 4. **Run the build, tests, and lint** (below) until green, plus the conformance
    summary for the area you touched.
 

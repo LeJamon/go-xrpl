@@ -5,6 +5,8 @@ per-release evidence logs ([release-3.4.1.md](release-3.4.1.md),
 [v3.3.0.md](v3.3.0.md)) record what one upgrade found; this page is the
 procedure. Work through the steps in order: each one ends with the test that
 says it is complete, and later steps assume the earlier ones are green.
+[Known manual work](#known-manual-work) lists what no generator or test does
+for you.
 
 ## The pin
 
@@ -16,10 +18,14 @@ version-named fixture locations. Go tests read it as `rippled.Pin`, CI through
 parse the file directly.
 
 `TestPinnedIdentityIsNotDuplicated` checks the pinned commits and directory
-names. `TestReleaseTagIsNotHardCoded` checks code for the current and previous
-release tags and tracked file names for compact spellings. Both tests reject
-unused exemptions. `scripts/peer-interop/Dockerfile` cannot read the pin, so
-`TestOracleDockerfileMatchesPin` compares its literals with it instead.
+names. `TestReleaseTagIsNotHardCoded` checks the current and previous release
+tags in Go string literals and identifiers, scripts and workflow configuration.
+It also checks tracked file names for compact spellings. In
+`.github/workflows/ci.yml`, only job display names and branch filters may name
+the release. Both tests report unused exemptions. Remove stale entries after
+the bump and review prose and Go comments in step 10.
+`TestOracleDockerfileMatchesPin` checks the package URL and checksums in
+`scripts/peer-interop/Dockerfile` against the pin.
 
 ## Prerequisites
 
@@ -40,22 +46,54 @@ git clone --branch "$NEW" git@github.com:XRPLF/xrpld-private.git ../rippled-work
 git -C ../rippled-worktrees/v$NEW-oracle rev-parse HEAD      # ORACLE_COMMIT
 git ls-remote https://github.com/XRPLF/rippled.git "refs/tags/$NEW^{}"   # ORACLE_PUBLIC_COMMIT
 git -C ../rippled-worktrees/v$NEW-oracle diff --name-only "$OLD" "$NEW"
+git -C ../rippled-worktrees/v$NEW-oracle log --oneline --no-merges "$OLD..$NEW"
 ```
 
-The last command is the work list. Give every file a disposition in a new
-`docs/release-<NEW>.md`, modelled on the "Complete upstream release delta"
-table in release-3.4.1.md.
+The last two commands are the work list. Most of an upgrade is behavioural
+parity in existing transactors, RPC, peer and consensus code, which no step
+below generates; the commit list is the better unit for that work. Give every
+upstream change a disposition, either in a new `docs/release-<NEW>.md`
+(modelled on the "Complete upstream release delta" table in release-3.4.1.md)
+or in a tracking issue that `docs/release-<NEW>.md` links to.
+
+## Release candidates
+
+Work can start from a release candidate tag. Until the final tag:
+
+- Keep the pin on the current final release. CI checks fixture provenance
+  against the pin, so a fixture regenerated from a candidate fails there. Keep
+  candidate-derived fixtures in separately named files.
+- Register candidate amendments with the candidate's `Supported` and
+  `VoteBehavior`, and recheck every value against the final `features.macro`:
+  they can change between candidate and final.
+- A transaction or ledger-entry type that decodes but is not implemented yet
+  stays gated on its amendment. Give each completeness test it trips an
+  explicit staged list that fails once the gap closes, and remove those lists
+  with the pin bump.
+
+A long-lived release branch is merged with `main` repeatedly. Resolve conflicts
+in generated files by regenerating them from the merged inputs, never by hand:
+
+```sh
+go generate ./ledger/entry/... ./internal/tx
+GOXRPL_ORACLE_DIR=$(cd ../rippled-worktrees/v$OLD-oracle && pwd) go generate ./codec/binarycodec/definitions
+python3 scripts/engine-coverage/generate.py --oracle ../rippled-worktrees/v$OLD-oracle
+just docs-gen-fast
+```
 
 ## 1. Bump the pin
 
 Manual. Edit `pin.env`:
 
-- `ORACLE_TAG`, `ORACLE_COMMIT`, `ORACLE_PUBLIC_COMMIT`, `ORACLE_CHECKOUT`,
-  `ORACLE_IMAGE`, `ORACLE_PACKAGE_URL`.
+- `ORACLE_TAG`, `ORACLE_COMMIT`, `ORACLE_PUBLIC_COMMIT`, `ORACLE_CHECKOUT`.
+- `ORACLE_IMAGE`, `ORACLE_PACKAGE_URL`, `ORACLE_PACKAGE_SHA256`,
+  `ORACLE_BINARY_SHA256` change together with `scripts/peer-interop/Dockerfile`
+  (step 9). `TestPinIsSelfConsistent` requires the image and URL to name the new
+  tag, and `TestOracleDockerfileMatchesPin` requires the Dockerfile to match the
+  pin. If the package is already published, do step 9's checksum work now;
+  otherwise that test fails until step 9.
 - `ORACLE_PRIOR_*` identifies the previous release for historical fixtures.
   The inventory checks in step 2 require the new release checkout.
-- `ORACLE_PACKAGE_SHA256`, `ORACLE_BINARY_SHA256`: step 9, once the package is
-  published.
 - `ORACLE_CORPUS`, `ORACLE_FINAL_OUTCOMES`, `ORACLE_AMENDMENT_REGISTRY`,
   `ORACLE_DEFINITIONS_*`: updated by the steps that regenerate those artefacts.
   New artefacts go in new version-named paths; do not rename the old ones in
@@ -68,14 +106,18 @@ the remaining work list.
 ## 2. Protocol inventory sources
 
 Manual. `sourceHashes` in `internal/testutil/rippled/source.go` pins the SHA-256
-of the seven oracle files the inventory tests parse. Recompute each one that
-changed:
+of the seven oracle files the inventory tests parse. Recompute them:
 
 ```sh
-shasum -a 256 ../rippled-worktrees/v$NEW-oracle/include/xrpl/protocol/detail/sfields.macro
+for f in SField.h detail/sfields.macro detail/transactions.macro detail/ledger_entries.macro TER.h LedgerFormats.h; do
+  shasum -a 256 "../rippled-worktrees/v$NEW-oracle/include/xrpl/protocol/$f"
+done
+shasum -a 256 ../rippled-worktrees/v$NEW-oracle/src/libxrpl/protocol/LedgerFormats.cpp
 ```
 
-Complete when `go test ./internal/testutil/rippled` passes.
+`go test ./internal/testutil/rippled` reads only `LedgerFormats.h`; the other
+six hashes are exercised by the tests in steps 3 and 6. Complete when that
+package passes (apart from `TestOracleDockerfileMatchesPin` before step 9).
 
 ## 3. Definitions
 
@@ -87,7 +129,11 @@ Complete when `go test ./internal/testutil/rippled` passes.
 GOXRPL_ORACLE_DIR=$(cd ../rippled-worktrees/v$NEW-oracle && pwd) go generate ./codec/binarycodec/definitions
 ```
 
+The generator preserves the order of existing entries and appends new ones.
 The inventory test derives expected counts from the pinned oracle sources.
+If the release introduces a new field macro, update the shared parser in
+`codec/binarycodec/definitions/oracle_parsers_test.go`, the independent count
+in `final_inventory_test.go` and the fixture generator in step 4.
 Add any new result codes to `internal/tx/ter/result.go`.
 
 Complete when these pass:
@@ -102,7 +148,8 @@ just test-pkg './internal/tx/ter -run TestResultDefinitionsLockstep'
 The response tables in `internal/rpc/handlers/server_definitions_tables.go` are
 manual: diff the formats and flags in `src/libxrpl/protocol/TxFormats.cpp`,
 `LedgerFormats.cpp`, and `include/xrpl/protocol/TxFlags.h` / `LedgerFormats.h`.
-The expected hashes are generated from the private checkout:
+A new transaction type with flags, or a new ledger flag, needs a row here. The
+expected hashes are generated from the private checkout:
 
 ```sh
 python3 internal/rpc/testdata/server_definitions_final_oracle.py \
@@ -127,13 +174,17 @@ python3 amendment/testdata/generate_oracle_registry.py \
   ../rippled-worktrees/v$NEW-oracle --output amendment/testdata/private${NEW}_registry.json
 ```
 
+The generator rejects any `features.macro` line it cannot parse, such as a new
+`VoteBehavior` value; extend its patterns rather than editing the output.
+
 Then, manually, in `amendment/registry.go`: add each new `XRPL_FEATURE` /
-`XRPL_FIX` with the oracle's `Supported` and `VoteBehavior`, and move each
-`XRPL_RETIRE_*` entry to `registerRetired`. Retiring an amendment also means
-deleting the pre-amendment code path it guarded; grep for its `Feature…`
-constant. Update `oracleFeatureSHA256` in `amendment/final_oracle_test.go`
-to the fixture's `oracle.sha256`, and `oracleGoOnlyFeatures` if the set of
-Go-only registrations changed.
+`XRPL_FIX` with the oracle's `Supported` and `VoteBehavior`, update changed
+votes (an amendment can become `Obsolete`), and move each `XRPL_RETIRE_*` entry
+to `registerRetired`. Retiring an amendment also means deleting the
+pre-amendment code path it guarded; grep for its `Feature…` constant. Update
+`oracleFeatureSHA256` in `amendment/final_oracle_test.go` to the fixture's
+`oracle.sha256`, and `oracleGoOnlyFeatures` if the set of Go-only registrations
+changed.
 
 Complete when `just test-pkg ./amendment/...` passes
 (`TestOracleFeatureRegistry`, `TestOracleDefaultVotingAcrossProfiles`).
@@ -144,40 +195,68 @@ network.
 
 Manual, guided by the release delta. Follow
 [CONTRIBUTING.md](../CONTRIBUTING.md#the-implement-against-rippled-loop) for
-each new or changed transactor: `protocol/transaction_type.go`, a package under
-`internal/tx/<type>/` registered through `internal/tx/all`, and mirrored tests
-under `internal/testing/<feature>/`. Declare ledger entries in
-`ledger/entry/schema`. Regenerate the ledger entries, peer messages and
-transaction type aliases with the same command CI uses.
+each new or changed transactor. A new transaction type touches:
+
+- `protocol/transaction_type.go` (code and name); then
+  `go generate ./internal/tx` writes the `tx.Type…` aliases;
+- a package under `internal/tx/<type>/` with one `tx.Descriptor`, registered
+  through `internal/tx/all`;
+- its field template in `internal/tx/template.go`;
+- its flags in `server_definitions_tables.go` (step 4);
+- the golden tables in `internal/tx/delegate/registry_test.go` (every type)
+  and `internal/tx/descriptor_test.go` (reserve-sponsorable and
+  Batch-disallowed types), which fail until updated;
+- mirrored tests under `internal/testing/<feature>/`.
+
+Ledger entries are declared in `ledger/entry/schema`; the package comment in
+`schema/spec.go` lists the steps, and `go generate` emits the typed model, the
+`entry.Type…` constant and `entry.New`. CI regenerates the ledger entries,
+peer messages and transaction type aliases together.
 
 ```sh
 go generate ./ledger/entry/... ./internal/peermanagement/proto ./internal/tx
 ```
 
-The second path regenerates `xrpl.pb.go` and is only needed when the oracle's
-`include/xrpl/proto/xrpl.proto` changed. Mirror that diff by hand into
-`internal/peermanagement/proto/xrpl.proto` first; the Go file is not a verbatim
-copy.
+List each entry's macro fields in `ledger_entries.macro` order:
+`schema.Formats()`, which `server_definitions` serves, is derived from that
+order, and `TestSpecCoversRippledMacro` checks it. The `ledger_entry` selector
+(`internal/rpc/handlers/ledger_entry.go`) and the deletion-blocker and
+sponsorship tables in `internal/rpc/handlers/account_objects.go` need a decision
+for every new type; their completeness tests name any type that lacks one. No
+test covers hand-written accessors in `internal/ledger/state` for new fields on
+existing entries (`fee_settings.go`, `escrow_entry.go`, `mptoken_entry.go`).
 
-After committing the generated files, verify the paths are clean and run the
-drift tests.
+The second `go generate` path regenerates `xrpl.pb.go` and is only needed when
+the oracle's `include/xrpl/proto/xrpl.proto` changed. Mirror that diff by hand
+into `internal/peermanagement/proto/xrpl.proto` first; the Go file is not a
+verbatim copy.
+
+After committing the generated files, repeat the generation command above.
+Check the generated paths for drift and run the completeness tests.
 
 ```sh
 changes=$(git status --porcelain --untracked-files=all -- ledger/entry internal/peermanagement/proto/xrpl.pb.go internal/tx/txtypes_gen.go)
 test -z "$changes"
-just test-pkg './ledger/entry/...'
+just test-pkg './ledger/entry/... ./keylet/...'
 just test-pkg './internal/tx/cmd/txtypegen'
+just test-pkg './internal/tx -run Oracle'
+just test-pkg './internal/tx/delegate -run EveryRegisteredType'
+just test-pkg './internal/rpc/... -run TestAccountObjectsTablesDecideEveryLedgerEntryType'
+just test-pkg './internal/rpc/... -run TestLedgerEntry'
 ```
 
-`TestSpecCoversRippledMacro`, `TestSerializationStylesMatchRippledTag` and
-`TestLedgerSpecificFlags` are the oracle comparisons.
+`TestSpecCoversRippledMacro`, `TestSerializationStylesMatchRippledTag`,
+`TestLedgerSpecificFlags`, `TestDescriptorsMatchOracleTxSettings` and
+`TestTemplateMPTSupportMatchesOracle` are the oracle comparisons;
+`TestEveryLedgerEntryTypeHasKeylet` names a missing keylet.
 
 ## 7. Fixtures and the conformance corpus
 
 Requires the private checkout and a rippled build. Commit the recorder sources
 in `scripts/oracle/` first (the manifest binds them to a commit); update
 `oracle_tag` / `oracle_commit` in `strict-corpus-config.json` and the matching
-constants in `strict_recorder.cpp`. Then record into a new directory:
+constants in `strict_recorder.cpp`, and add recorder cases for the release's
+new transaction types. Then record into a new directory:
 
 ```sh
 python3 scripts/oracle/record-v4.py --clean-build --record \
@@ -199,6 +278,8 @@ corpus's, copy any normalized final outcomes from
 directory to the strict manifest generator. The amendment profile matrix
 (`pinnedProfile` in `internal/testing/conformance/pinned_corpus.go`) is
 release-specific: revise it if the release's gating amendments differ.
+`ORACLE_FINAL_OUTCOMES` is re-recorded the same way; its README names its
+recorder.
 
 The Batch wrapper, checked-payment-addition, vault send-assets and Negative UNL
 fixtures each have a test that asserts the commit used for the recording.
@@ -216,16 +297,24 @@ Existing enginefuzz corpus inputs select frozen amendment profiles. Preserve
 their names, feature sets and fingerprints across oracle upgrades so the same
 inputs continue to exercise the same rules.
 
-Refresh the checked-in coverage inventory and its count table in `docs/engine-coverage.md`.
+If the release adds a transactor method that the coverage inventory should
+index, add it to `METHODS` in `scripts/engine-coverage/generate.py`. Then
+regenerate the inventory and its count table in `docs/engine-coverage.md`.
 
 ```sh
 python3 scripts/engine-coverage/generate.py --oracle ../rippled-worktrees/v$NEW-oracle
 ```
 
-Complete when `python3 scripts/engine-coverage/generate.py --oracle … --check`,
-`python3 -B scripts/engine-coverage/generate_test.py`,
-`python3 -B scripts/oracle/record-v4_test.py` and
-`go test ./internal/testing/conformance ./internal/testing/batch/...` pass.
+Complete when these pass:
+
+```sh
+python3 scripts/engine-coverage/generate.py --oracle ../rippled-worktrees/v$NEW-oracle --check
+python3 -B scripts/engine-coverage/generate_test.py
+python3 -B scripts/oracle/record-v4_test.py
+go test ./internal/testing/conformance ./internal/testing/batch/...
+go test ./internal/tx/payment ./internal/tx/vault ./internal/ledger/service \
+  -run 'TestCheckedAmountAdditionOracle|TestSendAssetsOracle|TestAcceptConsensusResult_UNLModifyVote'
+```
 
 ## 8. Conformance triage
 
@@ -259,31 +348,46 @@ on Linux or in an `ubuntu:22.04` container) and take `sha256sum` of
 through `scripts/acceptance/oracle-image.sh`, and runs the live peer tests. The
 `consensus-smoke` CI matrix and the default in
 `internal/peermanagement/handshake_interop_test.go` name older public releases
-on purpose (backward interop); add the release you are leaving there if it
-should stay covered, and its producer name to `required_producers` in
+on purpose (backward interop). Optionally add the release you are leaving
+there, with its producer name in `required_producers` in
 `scripts/acceptance/final-evidence.sh` and the lists in
 `internal/testing/conformance/acceptance_evidence_test.go`.
 
 Complete when `go test ./internal/testutil/rippled` (Dockerfile matches the
 pin) and `just test-docker` pass.
 
-## 10. Generated docs
+## 10. Generated docs and stale literals
 
 ```sh
 just docs-check      # fails if the registry-derived catalogs are stale
 just docs-gen        # also reruns the corpus for docs/conformance-status.md
 ```
 
-Commit the regenerated catalogs. Review release references in `README.md`,
-`CONTRIBUTING.md`, `CLAUDE.md`, `docs/conformance.md` and `docs/engine-coverage.md`
-by hand. The pin guard skips prose.
+Commit the regenerated catalogs. Search for references to the previous
+release in prose, Go comments and dotted file names that the tag guard skips.
+
+```sh
+OLD_ID="$(printf %s "$OLD" | tr . _)|[Vv]$(printf %s "$OLD" | tr -d .)"
+git grep -n -F "$OLD" -- ':!docs/release-*' ':!**/testdata/**' ':!scripts/oracle/recorded/**'
+git grep -n -E "$OLD_ID"
+git ls-files | grep -F "$OLD"
+```
+
+Update each hit that describes the current target; leave history and amendment
+names (`fixCleanup…`). Prose that names the release is updated by hand: `README.md`,
+`CONTRIBUTING.md`, `CLAUDE.md`, `docs/conformance.md`,
+`docs/engine-execution-evidence.md` and `docs/engine-coverage.md`. The count
+table in `docs/engine-coverage.md` is written by
+`scripts/engine-coverage/generate.py`, and its `--check` fails when the table is
+stale.
 
 ## 11. Release evidence
 
-Finish `docs/release-<NEW>.md`: oracle identity, the release-delta table, the
-definitions and amendment results from steps 3–5, and the closure checklist.
-The three CI job names that mention the release and the `branches:` trigger in
-`.github/workflows/ci.yml` are literals; rename them here.
+Finish `docs/release-<NEW>.md`: oracle identity, the release delta (or a link
+to the tracking issue), the definitions and amendment results from steps 3–5,
+and the closure checklist. The three CI job names that mention the release and
+the `branches:` trigger in `.github/workflows/ci.yml` are literals; rename them
+here.
 
 Before pushing, run `just build-all`, `just test`, `just vet` and
 `golangci-lint run --config .golangci.yml ./...`. Complete when the
@@ -291,3 +395,18 @@ Before pushing, run `just build-all`, `just test`, `just vet` and
 every producer through `scripts/acceptance/final-evidence.sh aggregate` and
 rejects mixed oracle identities, so a pin that disagrees with any recorded
 artefact fails there.
+
+## Known manual work
+
+No generator or completeness test covers these; budget for them:
+
+- Behavioural parity in existing transactors, invariants, payment paths, RPC,
+  peer protocol and consensus. This is most of an upgrade.
+- The `server_definitions` tables, `sourceHashes` and amendment registrations.
+- Hand-written `internal/ledger/state` accessors for new fields (step 6).
+- Parser and generator changes when rippled introduces a new macro form, and
+  generator support for new shapes (an inner object without a template, for
+  example).
+- Recorder cases for new transaction types, and the smaller fixtures in step 7.
+- Prose and Go comments that name a release (step 10), the CI job
+  names and branch trigger, and the release evidence document.
