@@ -247,7 +247,7 @@ func VerifySignature(tx txcore.Transaction, mustBeFullyCanonical bool) error {
 
 	// Check if this is a multi-signed transaction
 	if IsMultiSigned(tx) {
-		return errors.New("multi-signed transaction: use VerifyMultiSignature with a SignerListLookup")
+		return errors.New("single-signature verification requires a single-signed transaction")
 	}
 
 	// Check that we have a signature
