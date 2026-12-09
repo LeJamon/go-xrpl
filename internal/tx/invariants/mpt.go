@@ -422,14 +422,13 @@ func checkValidConfidentialMPToken(transaction Transaction, result Result, entri
 			}
 			change := get(after.MPTokenIssuanceID)
 			change.publicDelta.Add(change.publicDelta, new(big.Int).SetUint64(after.MPTAmount))
-			hasInbox := len(after.ConfidentialBalanceInbox) != 0
-			hasSpending := len(after.ConfidentialBalanceSpending) != 0
-			hasIssuer := len(after.IssuerEncryptedBalance) != 0
-			hasAuditor := len(after.AuditorEncryptedBalance) != 0
+			hasInbox := after.ConfidentialBalanceInbox != nil
+			hasSpending := after.ConfidentialBalanceSpending != nil
+			hasIssuer := after.IssuerEncryptedBalance != nil
+			hasAuditor := after.AuditorEncryptedBalance != nil
 			change.badConsistency = change.badConsistency || hasInbox != hasSpending || hasInbox != hasIssuer || hasAuditor && !hasIssuer
 			change.changedConfidentialField = change.changedConfidentialField || confidentialBalancesChanged(before, after)
-			if before != nil && len(before.ConfidentialBalanceSpending) != 0 &&
-				!bytes.Equal(before.ConfidentialBalanceSpending, after.ConfidentialBalanceSpending) &&
+			if before != nil && presentBalanceDiffers(before.ConfidentialBalanceSpending, after.ConfidentialBalanceSpending) &&
 				before.ConfidentialBalanceVersion == after.ConfidentialBalanceVersion {
 				change.badVersion = true
 			}
@@ -480,18 +479,22 @@ func checkValidConfidentialMPToken(transaction Transaction, result Result, entri
 }
 
 func hasEncryptedBalances(token *state.MPTokenData) bool {
-	return len(token.ConfidentialBalanceInbox) != 0 || len(token.ConfidentialBalanceSpending) != 0 ||
-		len(token.IssuerEncryptedBalance) != 0 || len(token.AuditorEncryptedBalance) != 0
+	return token.ConfidentialBalanceInbox != nil || token.ConfidentialBalanceSpending != nil ||
+		token.IssuerEncryptedBalance != nil || token.AuditorEncryptedBalance != nil
+}
+
+func presentBalanceDiffers(value, other []byte) bool {
+	return value != nil && (other == nil || !bytes.Equal(value, other))
 }
 
 func confidentialBalancesChanged(before, after *state.MPTokenData) bool {
 	if before == nil {
 		return hasEncryptedBalances(after)
 	}
-	return len(after.ConfidentialBalanceInbox) != 0 && !bytes.Equal(before.ConfidentialBalanceInbox, after.ConfidentialBalanceInbox) ||
-		len(after.ConfidentialBalanceSpending) != 0 && !bytes.Equal(before.ConfidentialBalanceSpending, after.ConfidentialBalanceSpending) ||
-		len(after.IssuerEncryptedBalance) != 0 && !bytes.Equal(before.IssuerEncryptedBalance, after.IssuerEncryptedBalance) ||
-		len(after.AuditorEncryptedBalance) != 0 && !bytes.Equal(before.AuditorEncryptedBalance, after.AuditorEncryptedBalance)
+	return presentBalanceDiffers(after.ConfidentialBalanceInbox, before.ConfidentialBalanceInbox) ||
+		presentBalanceDiffers(after.ConfidentialBalanceSpending, before.ConfidentialBalanceSpending) ||
+		presentBalanceDiffers(after.IssuerEncryptedBalance, before.IssuerEncryptedBalance) ||
+		presentBalanceDiffers(after.AuditorEncryptedBalance, before.AuditorEncryptedBalance)
 }
 
 func confidentialViolation(message string) *InvariantViolation {

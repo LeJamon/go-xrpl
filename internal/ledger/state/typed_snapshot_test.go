@@ -337,6 +337,20 @@ func TestMPTokenPreservesPresentEmptyAccountAndBlobs(t *testing.T) {
 	if !bytes.Equal(encoded, raw) {
 		t.Fatalf("present-empty account/blob fields changed bytes\nwant %X\n got %X", raw, encoded)
 	}
+	if token.ConfidentialBalanceInbox == nil || token.ConfidentialBalanceSpending != nil {
+		t.Fatal("expected a present empty inbox and an absent spending balance")
+	}
+	token.ConfidentialBalanceInbox = nil
+	encoded, err = SerializeMPToken(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wire.Decode(encoded); err != nil {
+		t.Fatal(err)
+	}
+	if wire.HasConfidentialBalanceInbox() {
+		t.Fatal("cleared inbox is still present")
+	}
 }
 
 func TestDirectoryPreservesEmptyOwnerWireValue(t *testing.T) {
