@@ -559,14 +559,6 @@ func (p *Peer) compressionNegotiated() bool {
 		p.capabilities.SupportsCompression()
 }
 
-func (p *Peer) txReduceRelayNegotiated() bool {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return p.handshakeCfg.EnableTxReduceRelay &&
-		p.capabilities != nil &&
-		p.capabilities.HasFeature(FeatureTxReduceRelay)
-}
-
 func (p *Peer) prepareOutboundFrame(data []byte) ([]byte, bool) {
 	header, err := message.DecodeHeader(data)
 	if err != nil {
@@ -1414,10 +1406,9 @@ func (p *Peer) readLoop(ctx context.Context) error {
 			}
 		}
 		var decodedEndpoints *message.Endpoints
-		var endpointsOversized bool
 		var manifestCount int
 		if header.MessageType == message.TypeEndpoints {
-			decodedEndpoints, endpointsOversized, err = message.DecodeEndpointsForPeer(payload)
+			decodedEndpoints, err = message.DecodeEndpointsForPeer(payload)
 		} else if header.MessageType == message.TypeManifests {
 			manifestCount, err = message.ManifestCount(payload)
 		} else {
@@ -1432,13 +1423,6 @@ func (p *Peer) readLoop(ctx context.Context) error {
 			}
 			p.traffic.AddCount(p.inboundCategory(header.MessageType, payload), true, int(payloadWireSize))
 			reason := wirePreflightChargeReason(err)
-			if !p.txReduceRelayNegotiated() {
-				switch {
-				case header.MessageType == message.TypeTransactions &&
-					limitErr.Reason == message.WireLimitTransactions:
-					reason = "transactions-batch-unnegotiated"
-				}
-			}
 			p.chargeRejectedFrame(header.MessageType, chargeForReason(reason), reason)
 			releaseRetainedReservation()
 			if header.MessageType == message.TypeManifests && p.onBootstrapReady != nil {
@@ -1449,15 +1433,14 @@ func (p *Peer) readLoop(ctx context.Context) error {
 		p.traffic.AddCount(p.inboundCategory(header.MessageType, payload), true, int(payloadWireSize))
 
 		delivered := p.dispatchEvent(Event{
-			Type:               EventMessageReceived,
-			PeerID:             p.id,
-			MessageType:        header.MessageType,
-			Payload:            payload,
-			WireSize:           payloadWireSize,
-			decodedEndpoints:   decodedEndpoints,
-			endpointsOversized: endpointsOversized,
-			manifestCount:      manifestCount,
-			reservation:        newInboundReservation(p.inboundReadBudget, retainedReservation),
+			Type:             EventMessageReceived,
+			PeerID:           p.id,
+			MessageType:      header.MessageType,
+			Payload:          payload,
+			WireSize:         payloadWireSize,
+			decodedEndpoints: decodedEndpoints,
+			manifestCount:    manifestCount,
+			reservation:      newInboundReservation(p.inboundReadBudget, retainedReservation),
 		})
 		retainedReservation = 0
 		if !delivered && header.MessageType == message.TypeManifests && p.onBootstrapReady != nil {
@@ -2020,10 +2003,12 @@ func chargeForReason(reason string) resource.Charge {
 	case "replay-delta-verify",
 		"squelch-duration",
 		"squelch-malformed-pubkey",
+		"transactions-batch-too-large",
+		"vl-coll-too-many-blobs",
+		"endpoints-too-large",
 		"wire-invalid":
 		return resource.FeeInvalidData()
-	case "endpoints-too-large",
-		"cluster-no-pubkey",
+	case "cluster-no-pubkey",
 		"cluster-not-member",
 		"validation-not-current":
 		return resource.FeeUselessData()
@@ -2050,7 +2035,6 @@ func chargeForReason(reason string) resource.Charge {
 		"get-objects-transactions-oversize",
 		"get-objects-ledgerhash",
 		"have-transactions-unnegotiated",
-		"transactions-batch-too-large",
 		"have-transactions-hashsize",
 		"transactions-batch-unnegotiated",
 		"have-set-hashsize",
@@ -2110,7 +2094,7 @@ func wirePreflightChargeReason(err error) string {
 		case message.WireLimitTransactions:
 			return "transactions-batch-too-large"
 		case message.WireLimitValidatorBlobs:
-			return "vl-coll-heavy-too-many-blobs"
+			return "vl-coll-too-many-blobs"
 		case message.WireLimitValidatorVersion:
 			return "vl-coll-wrong-version"
 		}

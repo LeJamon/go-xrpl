@@ -82,11 +82,10 @@ var wireDescriptors = func() (descriptors [len(codecs)]protoreflect.MessageDescr
 }()
 
 type wireScanState struct {
-	msgType            MessageType
-	collections        []collectionLimit
-	collectionCounts   [maxCollectionLimits]int
-	deferEndpointLimit bool
-	deferredLimit      *WireLimitError
+	msgType          MessageType
+	collections      []collectionLimit
+	collectionCounts [maxCollectionLimits]int
+	deferredLimit    *WireLimitError
 	wirePayloadInfo
 	validateRequired bool
 
@@ -96,27 +95,24 @@ type wireScanState struct {
 }
 
 func Preflight(msgType MessageType, data []byte) error {
-	_, err := scanWirePayload(msgType, data, false, false)
+	_, err := scanWirePayload(msgType, data, false)
 	return err
 }
 
 // ValidatePayload checks framing and proto2 initialization without decoding the message into memory.
 func ValidatePayload(msgType MessageType, data []byte) error {
-	_, err := scanWirePayload(msgType, data, true, false)
+	_, err := scanWirePayload(msgType, data, true)
 	return err
 }
 
 type wirePayloadInfo struct {
-	endpointVersion uint32
-	endpointCount   int
-	manifestCount   int
+	manifestCount int
 }
 
 func scanWirePayload(
 	msgType MessageType,
 	data []byte,
 	validateRequired bool,
-	deferEndpointLimit bool,
 ) (wirePayloadInfo, error) {
 	codec, ok := codecFor(msgType)
 	if !ok {
@@ -124,10 +120,9 @@ func scanWirePayload(
 	}
 	descriptor := wireDescriptors[msgType]
 	state := wireScanState{
-		msgType:            msgType,
-		collections:        codec.collections,
-		deferEndpointLimit: deferEndpointLimit,
-		validateRequired:   validateRequired,
+		msgType:          msgType,
+		collections:      codec.collections,
+		validateRequired: validateRequired,
 	}
 	consumed, err := state.scanMessage(data, descriptor, 1)
 	if err != nil {
@@ -279,10 +274,6 @@ func (s *wireScanState) observeRootField(
 	if field == nil {
 		return nil
 	}
-	if s.deferEndpointLimit && field.Number() == 1 && wireType == protowire.VarintType {
-		value, _ := protowire.ConsumeVarint(data)
-		s.endpointVersion = uint32(value)
-	}
 	if s.msgType == TypeValidatorListCollection && field.Number() == 1 && wireType == protowire.VarintType {
 		value, n := protowire.ConsumeVarint(data)
 		if n < 0 {
@@ -307,9 +298,7 @@ func (s *wireScanState) observeRootField(
 		}
 		s.collectionCounts[i]++
 		count := s.collectionCounts[i]
-		if s.deferEndpointLimit && limit.reason == WireLimitEndpoints {
-			s.endpointCount = count
-		} else if count > limit.max {
+		if count > limit.max {
 			if s.deferredLimit == nil {
 				s.deferredLimit = &WireLimitError{
 					Reason:   limit.reason,

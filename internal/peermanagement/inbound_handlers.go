@@ -640,21 +640,19 @@ func (o *Overlay) handleEndpointsMessage(evt Event) {
 	}
 
 	eps := evt.decodedEndpoints
-	oversized := evt.endpointsOversized
 	if eps == nil {
-		decoded, decodedOversized, err := message.DecodeEndpointsForPeer(evt.Payload)
+		decoded, err := message.DecodeEndpointsForPeer(evt.Payload)
 		if err != nil {
 			o.selectMessageCharge(&evt, resource.FeeInvalidData(), "endpoints-decode")
 			return
 		}
 		eps = decoded
-		oversized = decodedOversized
 	}
 	if eps.Version != 2 {
 		return
 	}
 
-	if oversized || len(eps.EndpointsV2) >= endpointsIngestMaxEntries {
+	if len(eps.EndpointsV2) >= endpointsIngestMaxEntries {
 		o.selectMessageCharge(&evt, resource.FeeUselessData(), "endpoints too large")
 		return
 	}

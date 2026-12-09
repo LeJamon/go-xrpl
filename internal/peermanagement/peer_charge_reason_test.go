@@ -40,7 +40,9 @@ func TestChargeForReasonProtocolTiers(t *testing.T) {
 		"replay-delta-malformed":          resource.FeeMalformedData(),
 		"replay-delta-verify":             resource.FeeInvalidData(),
 		"validation-invalid-signature":    resource.FeeInvalidSignature(),
-		"vl-coll-heavy-too-many-blobs":    resource.FeeHeavyBurdenPeer(),
+		"vl-coll-too-many-blobs":          resource.FeeInvalidData(),
+		"transactions-batch-too-large":    resource.FeeInvalidData(),
+		"endpoints-too-large":             resource.FeeInvalidData(),
 	}
 	for reason, want := range tests {
 		t.Run(reason, func(t *testing.T) {

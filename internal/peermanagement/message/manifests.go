@@ -26,7 +26,7 @@ const (
 )
 
 func ManifestCount(payload []byte) (int, error) {
-	info, err := scanWirePayload(TypeManifests, payload, true, false)
+	info, err := scanWirePayload(TypeManifests, payload, true)
 	return info.manifestCount, err
 }
 

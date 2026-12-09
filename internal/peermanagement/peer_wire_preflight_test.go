@@ -155,7 +155,7 @@ func TestPeerWirePreflightChargesAndDropsBeforeDispatch(t *testing.T) {
 			name:            "validator list collection supported version",
 			msgType:         message.TypeValidatorListCollection,
 			payload:         peerValidatorListCollectionPayload(2, 6),
-			preflightReason: "vl-coll-heavy-too-many-blobs",
+			preflightReason: "vl-coll-too-many-blobs",
 			category:        CategoryValidatorList,
 		},
 		{
@@ -266,21 +266,17 @@ func TestHandleGetObjectsOversizedPrecedesInvalidLedgerHash(t *testing.T) {
 	require.Contains(t, charges.String(), "oversized get object ($99576)")
 }
 
-func TestPeerEndpointsOversizeAdmissionCarriesVersionAndLimit(t *testing.T) {
+func TestPeerEndpointsOverEntryCapRejectedBeforeDispatch(t *testing.T) {
 	entries := peerEndpointEntries(1_024)
 	versionTwo := []byte{0x08, 2}
 	tests := []struct {
 		name           string
 		payload        []byte
-		wantVersion    uint32
-		wantOversized  bool
 		wantFrameError bool
 	}{
 		{
-			name:          "initialized oversized",
-			payload:       slices.Concat(versionTwo, entries),
-			wantVersion:   2,
-			wantOversized: true,
+			name:    "initialized oversized",
+			payload: slices.Concat(versionTwo, entries),
 		},
 		{
 			name:           "incomplete entry after size limit",
@@ -293,16 +289,12 @@ func TestPeerEndpointsOversizeAdmissionCarriesVersionAndLimit(t *testing.T) {
 			wantFrameError: true,
 		},
 		{
-			name:          "version last",
-			payload:       slices.Concat(entries, versionTwo),
-			wantVersion:   2,
-			wantOversized: true,
+			name:    "version last",
+			payload: slices.Concat(entries, versionTwo),
 		},
 		{
-			name:          "duplicate version uses last value",
-			payload:       slices.Concat([]byte{0x08, 1}, entries, versionTwo),
-			wantVersion:   2,
-			wantOversized: true,
+			name:    "version one",
+			payload: slices.Concat([]byte{0x08, 1}, entries),
 		},
 	}
 
@@ -333,13 +325,10 @@ func TestPeerEndpointsOversizeAdmissionCarriesVersionAndLimit(t *testing.T) {
 			}
 
 			require.ErrorIs(t, err, io.EOF)
-			require.Len(t, events, 1)
-			event := <-events
-			require.NotNil(t, event.decodedEndpoints)
-			require.Equal(t, test.wantVersion, event.decodedEndpoints.Version)
-			require.Equal(t, test.wantOversized, event.endpointsOversized)
-			require.Empty(t, event.decodedEndpoints.EndpointsV2)
-			event.release()
+			require.Empty(t, events)
+			reference := manager.NewInboundEndpoint("192.0.2.2:51235")
+			reference.Charge(resource.FeeInvalidData(), "reference")
+			require.Equal(t, reference.Balance(), consumer.Balance())
 		})
 	}
 }
