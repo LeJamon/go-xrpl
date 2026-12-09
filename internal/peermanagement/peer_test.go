@@ -268,7 +268,7 @@ func TestPeerReadLoopSkipsUnknownMessage(t *testing.T) {
 	evt := <-events
 	assert.Equal(t, message.TypePing, evt.MessageType)
 	assert.Equal(t, knownPayload, evt.Payload)
-	assert.Zero(t, peer.BadDataCount())
+	assert.Positive(t, peer.BadDataCount())
 
 	unknownStats := peer.traffic.Stats(CategoryUnknown)
 	assert.Zero(t, unknownStats.MessagesIn)

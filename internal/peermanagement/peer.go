@@ -1396,6 +1396,7 @@ func (p *Peer) readLoop(ctx context.Context) error {
 
 		if !message.IsKnownMessageType(header.MessageType) {
 			releaseRetainedReservation()
+			p.Charge(resource.FeeUselessData(), "unknown type")
 			continue
 		}
 		if header.MessageType == message.TypeManifests {
