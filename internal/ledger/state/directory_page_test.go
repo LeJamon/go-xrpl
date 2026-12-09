@@ -12,11 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// stubView is an in-memory LedgerView for exercising the DirInsert/DirRemove
-// page-management logic in isolation. It mirrors the read/write semantics of
-// the production snapshotView (internal/ledger/service/snapshot_view.go): Read
-// returns (nil, nil) on a miss, and Insert/Update both upsert. Keys are taken
-// from keylet.Key only, exactly as the SHAMap-backed view does.
+// stubView keys entries by ledger index. Reads return (nil, nil) on a miss,
+// and both Insert and Update upsert.
 type stubView struct {
 	entries map[[32]byte][]byte
 	rules   *amendment.Rules
