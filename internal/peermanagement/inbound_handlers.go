@@ -528,6 +528,7 @@ func (o *Overlay) handleHaveTransactionsMessage(evt Event) {
 	}
 
 	missing := make([]message.IndexedObject, 0, len(ht.Hashes))
+	seen := make(map[[32]byte]struct{}, min(len(ht.Hashes), MaxTxQueueSize))
 	for _, h := range ht.Hashes {
 		if len(h) != 32 {
 			o.IncPeerBadData(evt.PeerID, "have-transactions-hashsize")
@@ -535,6 +536,11 @@ func (o *Overlay) handleHaveTransactionsMessage(evt Event) {
 		}
 		var hash [32]byte
 		copy(hash[:], h)
+		// The peer serves a repeated hash once and charges for the repeat.
+		if _, repeated := seen[hash]; repeated {
+			continue
+		}
+		seen[hash] = struct{}{}
 		if _, present := o.lookupTxRecord(hash); present {
 			// Rippled removes this hash from the peer's deferred queue when the
 			// peer confirms it already has the transaction.
