@@ -19,9 +19,6 @@ import (
 
 var updateDefinitions = flag.Bool("update", false, "regenerate definitions.json from the pinned rippled oracle")
 
-// TestDefinitionsJSONGenerated requires definitions.json to be exactly what
-// the pinned oracle's protocol sources generate. With -update it rewrites the
-// file instead.
 func TestDefinitionsJSONGenerated(t *testing.T) {
 	if err := syncDefinitionsJSON("definitions.json", oracleDefinitions(t), *updateDefinitions); err != nil {
 		t.Fatal(err)
@@ -243,8 +240,6 @@ type layout struct {
 	fieldKeys map[string][]string // field name -> info keys
 }
 
-// parseLayout records the order of every entry and field key in a
-// definitions document.
 func parseLayout(doc []byte) (layout, error) {
 	var sections map[string]json.RawMessage
 	if err := json.Unmarshal(doc, &sections); err != nil {

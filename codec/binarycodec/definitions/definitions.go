@@ -4,8 +4,6 @@
 // sources; do not edit it by hand. Regenerate it with
 //
 //	GOXRPL_ORACLE_DIR=/path/to/rippled go generate ./codec/binarycodec/definitions
-//
-// TestDefinitionsJSONGenerated fails when the file and the sources disagree.
 package definitions
 
 // Compile the generator without the runtime package that embeds its output.
