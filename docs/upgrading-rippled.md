@@ -78,13 +78,13 @@ Complete when `go test ./internal/testutil/rippled` passes.
 
 ## 3. Definitions
 
-`codec/binarycodec/definitions/definitions.json` is edited by hand; there is no
-generator. Diff these oracle files against the previous tag and mirror every
-change (new fields, types, transaction and ledger-entry type codes, results):
+`codec/binarycodec/definitions/definitions.json` is generated from the oracle's
+`SField.h`, `sfields.macro`, `transactions.macro`, `ledger_entries.macro` and
+`TER.h`. Run the generator from the repository root.
 
-- `include/xrpl/protocol/SField.h`, `include/xrpl/protocol/detail/sfields.macro`
-- `include/xrpl/protocol/detail/transactions.macro`, `ledger_entries.macro`
-- `include/xrpl/protocol/TER.h`
+```sh
+GOXRPL_ORACLE_DIR=$(cd ../rippled-worktrees/v$NEW-oracle && pwd) go generate ./codec/binarycodec/definitions
+```
 
 Then update the expected counts in
 `codec/binarycodec/definitions/final_inventory_test.go` and, for new result
@@ -93,7 +93,7 @@ codes, `internal/tx/ter/result.go`.
 Complete when these pass:
 
 ```sh
-just test-pkg './codec/binarycodec/definitions -run TestFinalDefinitionsMatchRippled'
+just test-pkg ./codec/binarycodec/definitions
 just test-pkg './internal/tx/ter -run TestResultDefinitionsLockstep'
 ```
 

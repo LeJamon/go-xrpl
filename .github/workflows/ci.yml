@@ -442,6 +442,15 @@ jobs:
           ref: ${{ env.ORACLE_PUBLIC_COMMIT }}
           path: ${{ env.ORACLE_CHECKOUT }}
       - uses: ./.github/actions/setup
+      - name: Regenerate codec definitions
+        run: |
+          definitions=codec/binarycodec/definitions/definitions.json
+          go generate ./codec/binarycodec/definitions
+          git diff --exit-code -- "$definitions"
+          mv "$definitions" "$RUNNER_TEMP/definitions.json"
+          trap 'mv "$RUNNER_TEMP/definitions.json" "$definitions"' EXIT
+          go generate ./codec/binarycodec/definitions
+          go test -run '^TestFinalDefinitionsMatchRippled$' ./codec/binarycodec/definitions
       - name: Run focused release regressions twice
         env:
           GOXRPL_ORACLE_DIR: ${{ github.workspace }}/${{ env.ORACLE_CHECKOUT }}
