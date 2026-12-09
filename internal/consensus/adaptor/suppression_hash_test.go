@@ -263,17 +263,16 @@ func TestSuppression_ValidationInnerBlobDomain_SameHash(t *testing.T) {
 }
 
 func TestValidationDuplicateAfterRelayCreditsCurrentPeer(t *testing.T) {
-	sender := &countingSender{}
-	adaptor := New(Config{LedgerService: newTestLedgerService(t), Sender: sender})
-	router := newTestRouter(&mockEngine{}, adaptor, nil)
+	f := newRouterFixture(t, withEngine(&mockEngine{}), withoutIdentity())
+	setRelayed := markRelayedRecently(f.net)
 	validation := buildTestValidation()
 	validation.SignTime = time.Now()
 	blob := serializeSTValidation(validation)
 	payload := encodePayload(t, &message.Validation{Validation: blob})
 
-	router.handleValidation(&peermanagement.InboundMessage{PeerID: 1, Payload: payload})
-	require.Empty(t, sender.getCalls())
-	sender.setRelayed(hashValidationSuppression(blob))
-	router.handleValidation(&peermanagement.InboundMessage{PeerID: 2, Payload: payload})
-	require.Equal(t, []countingRelaySlotCall{{Validator: validation.SigningPubKey[:], OriginPeer: 2}}, sender.getCalls())
+	f.router.handleValidation(&peermanagement.InboundMessage{PeerID: 1, Payload: payload})
+	require.Empty(t, f.net.calls("UpdateRelaySlot"))
+	setRelayed(hashValidationSuppression(blob))
+	f.router.handleValidation(&peermanagement.InboundMessage{PeerID: 2, Payload: payload})
+	require.Equal(t, []netCall{{method: "UpdateRelaySlot", key: validation.SigningPubKey[:], peer: 2}}, f.net.calls("UpdateRelaySlot"))
 }

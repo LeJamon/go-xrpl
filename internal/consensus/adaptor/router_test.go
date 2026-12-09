@@ -168,10 +168,8 @@ func encodePayload(t *testing.T, msg message.Message) []byte {
 
 func TestRouterDispatchesProposal(t *testing.T) {
 	engine := &mockEngine{}
-	adaptor := newTestAdaptor(t)
 	inbox := make(chan *peermanagement.InboundMessage, 10)
-
-	router := newTestRouter(engine, adaptor, inbox)
+	router := newRouterFixture(t, withEngine(engine), withInbox(inbox)).router
 
 	ctx := t.Context()
 	go router.Run(ctx)
@@ -205,10 +203,8 @@ func TestRouterDispatchesProposal(t *testing.T) {
 
 func TestRouterDispatchesValidation(t *testing.T) {
 	engine := &mockEngine{}
-	adaptor := newTestAdaptor(t)
 	inbox := make(chan *peermanagement.InboundMessage, 10)
-
-	router := newTestRouter(engine, adaptor, inbox)
+	router := newRouterFixture(t, withEngine(engine), withInbox(inbox)).router
 
 	ctx := t.Context()
 	go router.Run(ctx)
@@ -242,10 +238,9 @@ func TestRouterDispatchesValidation(t *testing.T) {
 
 func TestRouterDispatchesTransaction(t *testing.T) {
 	engine := &mockEngine{}
-	a := newTestAdaptor(t)
 	inbox := make(chan *peermanagement.InboundMessage, 10)
-
-	router := newTestRouter(engine, a, inbox)
+	f := newRouterFixture(t, withEngine(engine), withInbox(inbox))
+	router, a := f.router, f.adaptor
 
 	ctx := t.Context()
 	go router.Run(ctx)
@@ -294,10 +289,9 @@ func TestRouterDispatchesTransaction(t *testing.T) {
 // TestRouterDispatchesTransaction (the wire/Payload path).
 func TestRouterDispatchesPreDecodedTransaction(t *testing.T) {
 	engine := &mockEngine{}
-	a := newTestAdaptor(t)
 	inbox := make(chan *peermanagement.InboundMessage, 10)
-
-	router := newTestRouter(engine, a, inbox)
+	f := newRouterFixture(t, withEngine(engine), withInbox(inbox))
+	router, a := f.router, f.adaptor
 
 	ctx := t.Context()
 	go router.Run(ctx)
@@ -372,9 +366,8 @@ func TestRouterRelaysQueuedTransactionAsDeferred(t *testing.T) {
 }
 
 func TestRouterDropsStandaloneBatchInnerTransaction(t *testing.T) {
-	engine := &mockEngine{}
-	a := newTestAdaptor(t)
-	router := newTestRouter(engine, a, nil)
+	f := newRouterFixture(t, withEngine(&mockEngine{}))
+	router, a := f.router, f.adaptor
 
 	env := jtx.NewTestEnv(t)
 	env.SetVerifySignatures(true)
@@ -436,18 +429,12 @@ func TestRouterRelaysSignedDirectBatchSignerOuterOnly(t *testing.T) {
 		Balance:  uint64(jtx.XRP(1_000)),
 		Sequence: 1,
 	})
-	svc, err := ledgerservice.New(ledgerservice.Config{
-		Standalone:    true,
-		Startup:       ledgerservice.StartupConfig{Mode: ledgerservice.StartupFresh},
-		GenesisConfig: genesisConfig,
-	})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
+	f := newRouterFixture(t, withEngine(&mockEngine{}), withUNL(), withServiceConfig(func(c *ledgerservice.Config) {
+		c.Startup = ledgerservice.StartupConfig{Mode: ledgerservice.StartupFresh}
+		c.GenesisConfig = genesisConfig
+	}))
+	router, a, svc := f.router, f.adaptor, f.svc
 	require.True(t, svc.TransactionRules().Enabled(amendment.FeatureBatchV1_1))
-	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
-	require.NoError(t, err)
-	a := New(Config{LedgerService: svc, Identity: identity})
-	router := newTestRouter(&mockEngine{}, a, nil)
 
 	batch := batchtest.NewBatchBuilder(master, 1, 50, batchtx.BatchFlagAllOrNothing).
 		AddInnerTx(batchtest.MakeInnerPaymentXRP(master, bob, 1, 2)).
@@ -595,10 +582,8 @@ func TestRouterRelaysSignedDirectBatchSignerOuterOnly(t *testing.T) {
 
 func TestRouterIgnoresUnknownMessages(t *testing.T) {
 	engine := &mockEngine{}
-	adaptor := newTestAdaptor(t)
 	inbox := make(chan *peermanagement.InboundMessage, 10)
-
-	router := newTestRouter(engine, adaptor, inbox)
+	router := newRouterFixture(t, withEngine(engine), withInbox(inbox)).router
 
 	ctx := t.Context()
 	go router.Run(ctx)
@@ -618,10 +603,8 @@ func TestRouterIgnoresUnknownMessages(t *testing.T) {
 
 func TestRouterHandlesMalformedMessage(t *testing.T) {
 	engine := &mockEngine{}
-	adaptor := newTestAdaptor(t)
 	inbox := make(chan *peermanagement.InboundMessage, 10)
-
-	router := newTestRouter(engine, adaptor, inbox)
+	router := newRouterFixture(t, withEngine(engine), withInbox(inbox)).router
 
 	ctx := t.Context()
 	go router.Run(ctx)
@@ -640,10 +623,8 @@ func TestRouterHandlesMalformedMessage(t *testing.T) {
 
 func TestRouterStopsOnContextCancel(t *testing.T) {
 	engine := &mockEngine{}
-	adaptor := newTestAdaptor(t)
 	inbox := make(chan *peermanagement.InboundMessage, 10)
-
-	router := newTestRouter(engine, adaptor, inbox)
+	router := newRouterFixture(t, withEngine(engine), withInbox(inbox)).router
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -662,47 +643,21 @@ func TestRouterStopsOnContextCancel(t *testing.T) {
 	}
 }
 
-type countingSender struct {
-	noopSender
-	mu      sync.Mutex
-	calls   []countingRelaySlotCall
-	relayed map[[32]byte]bool
-}
-
-type countingRelaySlotCall struct {
-	Validator  []byte
-	OriginPeer uint64
-	SeenPeers  []uint64
-}
-
-func (s *countingSender) UpdateRelaySlot(validator []byte, originPeer uint64, seenPeers []uint64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	cp := make([]byte, len(validator))
-	copy(cp, validator)
-	seenCp := append([]uint64(nil), seenPeers...)
-	s.calls = append(s.calls, countingRelaySlotCall{Validator: cp, OriginPeer: originPeer, SeenPeers: seenCp})
-}
-
-func (s *countingSender) MessageRelayedRecently(suppressionHash [32]byte) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.relayed[suppressionHash]
-}
-
-func (s *countingSender) setRelayed(suppressionHash [32]byte) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.relayed == nil {
-		s.relayed = make(map[[32]byte]bool)
+// markRelayedRecently makes net report the marked suppression hashes as
+// recently relayed.
+func markRelayedRecently(net *fakeNetwork) func([32]byte) {
+	var mu sync.Mutex
+	relayed := make(map[[32]byte]bool)
+	net.messageRelayedRecently = func(hash [32]byte) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return relayed[hash]
 	}
-	s.relayed[suppressionHash] = true
-}
-
-func (s *countingSender) getCalls() []countingRelaySlotCall {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]countingRelaySlotCall(nil), s.calls...)
+	return func(hash [32]byte) {
+		mu.Lock()
+		defer mu.Unlock()
+		relayed[hash] = true
+	}
 }
 
 // TestRouter_UpdateRelaySlot_DuplicatesOnly pins the R4.4 rippled
@@ -719,7 +674,6 @@ func TestRouter_UpdateRelaySlot_DuplicatesOnly(t *testing.T) {
 
 	// Build an adaptor whose trusted set includes the test pubkey so
 	// the trust gate doesn't suppress the UpdateRelaySlot call.
-	svc := newTestLedgerService(t)
 	pubKey := make([]byte, 33)
 	pubKey[0] = 0x02
 	for i := 1; i < 33; i++ {
@@ -728,18 +682,12 @@ func TestRouter_UpdateRelaySlot_DuplicatesOnly(t *testing.T) {
 	var nodeID consensus.NodeID
 	copy(nodeID[:], pubKey)
 
-	sender := &countingSender{}
-	adaptor := New(Config{
-		LedgerService: svc,
-		Sender:        sender,
-		Validators:    []consensus.NodeID{nodeID},
-	})
-
 	inbox := make(chan *peermanagement.InboundMessage, 10)
-	router := newTestRouter(engine, adaptor, inbox)
+	f := newRouterFixture(t, withEngine(engine), withInbox(inbox), withoutIdentity(), withUNL(nodeID))
+	setRelayed := markRelayedRecently(f.net)
 
 	ctx := t.Context()
-	go router.Run(ctx)
+	go f.router.Run(ctx)
 
 	// Single canonical proposal payload — same bytes delivered twice
 	// from different peers is what rippled considers a "duplicate."
@@ -761,10 +709,10 @@ func TestRouter_UpdateRelaySlot_DuplicatesOnly(t *testing.T) {
 	}
 	time.Sleep(30 * time.Millisecond)
 
-	firstRound := sender.getCalls()
+	firstRound := f.net.calls("UpdateRelaySlot")
 	assert.Empty(t, firstRound,
 		"first-seen proposal must NOT feed UpdateRelaySlot (rippled fires only on duplicates)")
-	sender.setRelayed(hashProposalSuppression(proposalFromMessage(proposeSet)))
+	setRelayed(hashProposalSuppression(proposalFromMessage(proposeSet)))
 
 	// Peer B delivers the same bytes: duplicate, MUST fire UpdateRelaySlot.
 	inbox <- &peermanagement.InboundMessage{
@@ -774,10 +722,10 @@ func TestRouter_UpdateRelaySlot_DuplicatesOnly(t *testing.T) {
 	}
 	time.Sleep(30 * time.Millisecond)
 
-	calls := sender.getCalls()
+	calls := f.net.calls("UpdateRelaySlot")
 	require.Len(t, calls, 1,
 		"duplicate proposal from a second peer must fire exactly one UpdateRelaySlot call")
-	assert.Equal(t, uint64(2), calls[0].OriginPeer,
+	assert.Equal(t, uint64(2), calls[0].peer,
 		"UpdateRelaySlot must be fed with the DUPLICATE peer's ID (the second arrival)")
 }
 
@@ -790,23 +738,15 @@ func TestRouter_UpdateRelaySlot_DuplicatesOnly(t *testing.T) {
 func TestRouter_UpdateRelaySlot_UntrustedValidator(t *testing.T) {
 	engine := &mockEngine{}
 
-	svc := newTestLedgerService(t)
-
 	// Adaptor has NO trusted validators — the test pubkey is
 	// therefore untrusted. Rippled still feeds the slot on duplicate
 	// arrivals for this validator.
-	sender := &countingSender{}
-	adaptor := New(Config{
-		LedgerService: svc,
-		Sender:        sender,
-		Validators:    nil, // empty UNL
-	})
-
 	inbox := make(chan *peermanagement.InboundMessage, 10)
-	router := newTestRouter(engine, adaptor, inbox)
+	f := newRouterFixture(t, withEngine(engine), withInbox(inbox), withoutIdentity())
+	setRelayed := markRelayedRecently(f.net)
 
 	ctx := t.Context()
-	go router.Run(ctx)
+	go f.router.Run(ctx)
 
 	untrustedPubKey := make([]byte, 33)
 	untrustedPubKey[0] = 0x02
@@ -826,19 +766,18 @@ func TestRouter_UpdateRelaySlot_UntrustedValidator(t *testing.T) {
 
 	inbox <- &peermanagement.InboundMessage{PeerID: 1, Type: message.TypeProposeLedger, Payload: payload}
 	time.Sleep(30 * time.Millisecond)
-	sender.setRelayed(hashProposalSuppression(proposalFromMessage(proposeSet)))
+	setRelayed(hashProposalSuppression(proposalFromMessage(proposeSet)))
 	inbox <- &peermanagement.InboundMessage{PeerID: 2, Type: message.TypeProposeLedger, Payload: payload}
 	time.Sleep(30 * time.Millisecond)
 
-	calls := sender.getCalls()
+	calls := f.net.calls("UpdateRelaySlot")
 	require.Len(t, calls, 1,
 		"untrusted-validator duplicate MUST still fire UpdateRelaySlot (rippled fires regardless of trust)")
-	assert.Equal(t, uint64(2), calls[0].OriginPeer)
+	assert.Equal(t, uint64(2), calls[0].peer)
 }
 
 func TestRelay_DuplicateAfterRelayFeedsOnlyCurrentSource(t *testing.T) {
 	engine := &mockEngine{}
-	svc := newTestLedgerService(t)
 
 	pubKey := make([]byte, 33)
 	pubKey[0] = 0x02
@@ -848,18 +787,12 @@ func TestRelay_DuplicateAfterRelayFeedsOnlyCurrentSource(t *testing.T) {
 	var nodeID consensus.NodeID
 	copy(nodeID[:], pubKey)
 
-	sender := &countingSender{}
-	adaptor := New(Config{
-		LedgerService: svc,
-		Sender:        sender,
-		Validators:    []consensus.NodeID{nodeID},
-	})
-
 	inbox := make(chan *peermanagement.InboundMessage, 10)
-	router := newTestRouter(engine, adaptor, inbox)
+	f := newRouterFixture(t, withEngine(engine), withInbox(inbox), withoutIdentity(), withUNL(nodeID))
+	setRelayed := markRelayedRecently(f.net)
 
 	ctx := t.Context()
-	go router.Run(ctx)
+	go f.router.Run(ctx)
 
 	proposeSet := &message.ProposeSet{
 		ProposeSeq:     1,
@@ -879,11 +812,11 @@ func TestRelay_DuplicateAfterRelayFeedsOnlyCurrentSource(t *testing.T) {
 		Payload: payload,
 	}
 	time.Sleep(30 * time.Millisecond)
-	require.Empty(t, sender.getCalls(), "first-seen proposal must not feed the slot")
+	require.Empty(t, f.net.calls("UpdateRelaySlot"), "first-seen proposal must not feed the slot")
 
 	seedProposal := proposalFromMessage(proposeSet)
 	seedHash := hashProposalSuppression(seedProposal)
-	sender.setRelayed(seedHash)
+	setRelayed(seedHash)
 
 	inbox <- &peermanagement.InboundMessage{
 		PeerID:  3,
@@ -892,12 +825,12 @@ func TestRelay_DuplicateAfterRelayFeedsOnlyCurrentSource(t *testing.T) {
 	}
 	time.Sleep(30 * time.Millisecond)
 
-	calls := sender.getCalls()
+	calls := f.net.calls("UpdateRelaySlot")
 	require.Len(t, calls, 1, "duplicate proposal must fire exactly one UpdateRelaySlot call")
 	call := calls[0]
-	assert.Equal(t, uint64(3), call.OriginPeer,
+	assert.Equal(t, uint64(3), call.peer,
 		"UpdateRelaySlot must be fed with the DUPLICATE peer's ID as originPeer")
-	assert.Empty(t, call.SeenPeers,
+	assert.Empty(t, call.peers,
 		"the verified first-source set was counted when relay completed")
 }
 
@@ -913,7 +846,6 @@ func TestRelay_DuplicateAfterRelayFeedsOnlyCurrentSource(t *testing.T) {
 // producing earlier squelches than the rest of the network.
 func TestRelay_FirstSeenMessageDoesNotFeedSlot(t *testing.T) {
 	engine := &mockEngine{}
-	svc := newTestLedgerService(t)
 
 	pubKey := make([]byte, 33)
 	pubKey[0] = 0x02
@@ -923,18 +855,12 @@ func TestRelay_FirstSeenMessageDoesNotFeedSlot(t *testing.T) {
 	var nodeID consensus.NodeID
 	copy(nodeID[:], pubKey)
 
-	sender := &countingSender{}
-	adaptor := New(Config{
-		LedgerService: svc,
-		Sender:        sender,
-		Validators:    []consensus.NodeID{nodeID},
-	})
-
 	inbox := make(chan *peermanagement.InboundMessage, 4)
-	router := newTestRouter(engine, adaptor, inbox)
+	f := newRouterFixture(t, withEngine(engine), withInbox(inbox), withoutIdentity(), withUNL(nodeID))
+	setRelayed := markRelayedRecently(f.net)
 
 	ctx := t.Context()
-	go router.Run(ctx)
+	go f.router.Run(ctx)
 
 	proposeSet := &message.ProposeSet{
 		ProposeSeq:     7,
@@ -948,7 +874,7 @@ func TestRelay_FirstSeenMessageDoesNotFeedSlot(t *testing.T) {
 
 	seedProposal := proposalFromMessage(proposeSet)
 	seedHash := hashProposalSuppression(seedProposal)
-	sender.setRelayed(seedHash)
+	setRelayed(seedHash)
 
 	// Deliver the message exactly once — from a fresh peer, no prior
 	// observation. This is the rippled `!added == false` branch in
@@ -961,17 +887,15 @@ func TestRelay_FirstSeenMessageDoesNotFeedSlot(t *testing.T) {
 	}
 	time.Sleep(30 * time.Millisecond)
 
-	calls := sender.getCalls()
+	calls := f.net.calls("UpdateRelaySlot")
 	assert.Empty(t, calls,
 		"first-seen message must NOT feed UpdateRelaySlot, even if the reverse index has entries for its suppression hash")
 }
 
 func TestRouterStopsOnChannelClose(t *testing.T) {
 	engine := &mockEngine{}
-	adaptor := newTestAdaptor(t)
 	inbox := make(chan *peermanagement.InboundMessage, 10)
-
-	router := newTestRouter(engine, adaptor, inbox)
+	router := newRouterFixture(t, withEngine(engine), withInbox(inbox)).router
 
 	done := make(chan struct{})
 	go func() {

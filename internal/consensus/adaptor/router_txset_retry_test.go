@@ -23,12 +23,6 @@ func lastTxSetNodeRequest(t *testing.T, net *fakeNetwork) netCall {
 	return reqs[len(reqs)-1]
 }
 
-func newRetryRouter(t *testing.T) (*Router, *fakeNetwork) {
-	t.Helper()
-	f := newRouterFixture(t, withEngine(&mockEngine{}))
-	return f.router, f.net
-}
-
 // rootOnlyTxSetLedgerData returns a TMLedgerData carrying ONLY the
 // SHAMap root node of a tx-set whose remaining nodes are NOT included.
 // Feeding this to handleTxSetData adds the root and leaves the SHAMap

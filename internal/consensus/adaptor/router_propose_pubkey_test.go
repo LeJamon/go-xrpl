@@ -70,22 +70,22 @@ func TestValidateProposeBounds_AcceptsSecp256k1Prefix(t *testing.T) {
 // event with reason "proposal-malformed-pubkey-type". Mirrors rippled's
 // PeerImp feeInvalidSignature charge path at PeerImp.cpp:1682-1686.
 func TestHandleProposal_Ed25519PubKeyChargesPeer(t *testing.T) {
-	r, rs := makeRouterWithBadDataRecorder(t)
+	f := newRouterFixture(t, withReplaySupport(), withUNL())
 
 	p := makeValidProposeSet()
 	p.NodePubKey = make([]byte, 33)
 	p.NodePubKey[0] = 0xED // ed25519 prefix, length 33 — passes size check
 
-	r.handleMessage(&peermanagement.InboundMessage{
+	f.router.handleMessage(&peermanagement.InboundMessage{
 		PeerID:  77,
 		Type:    message.TypeProposeLedger,
 		Payload: encodePayload(t, p),
 	})
 
-	calls := rs.getBadDataCalls()
+	calls := f.net.calls("IncPeerBadData")
 	require.Len(t, calls, 1,
 		"ed25519-prefixed proposal must trigger exactly one IncPeerBadData call")
-	assert.Equal(t, uint64(77), calls[0].peerID,
+	assert.Equal(t, uint64(77), calls[0].peer,
 		"bad-data must be attributed to the peer that sent the disallowed pubkey")
 	assert.Equal(t, "proposal-malformed-pubkey-type", calls[0].reason,
 		"reason label must be proposal-malformed-pubkey-type so the diagnostic distinguishes the prefix violation from a size violation")

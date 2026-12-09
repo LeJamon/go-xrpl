@@ -28,8 +28,8 @@ func TestRouterProposalAdmissionDropsTrackingAndLoadTrafficBeforeEngine(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			engine := &mockEngine{}
-			adaptor := newTestAdaptor(t)
-			router := newTestRouter(engine, adaptor, nil)
+			f := newRouterFixture(t, withEngine(engine))
+			router, adaptor := f.router, f.adaptor
 			key := make([]byte, 33)
 			key[0] = 0x02
 			if tc.cluster {
@@ -69,8 +69,7 @@ func TestRouterProposalAdmissionDropsTrackingAndLoadTrafficBeforeEngine(t *testi
 
 func TestRouterProposalAdmissionSuppressesBeforeDrop(t *testing.T) {
 	engine := &mockEngine{}
-	adaptor := newTestAdaptor(t)
-	router := newTestRouter(engine, adaptor, nil)
+	router := newRouterFixture(t, withEngine(engine)).router
 	router.setPeerSessionView(&validationPeerSessions{peers: []peermanagement.PeerInfo{{
 		ID:       12,
 		Tracking: peermanagement.PeerTrackingDiverged,
@@ -95,28 +94,23 @@ func TestRouterProposalAdmissionSuppressesBeforeDrop(t *testing.T) {
 	assert.Empty(t, engine.getProposals(), "a suppressed proposal must not be retried")
 }
 
-type proposalSignatureErrorEngine struct {
-	mockEngine
-}
-
-func (e *proposalSignatureErrorEngine) OnProposal(*consensus.Proposal, uint64) error {
-	return fmt.Errorf("%w: test verifier", consensus.ErrInvalidProposalSignature)
-}
-
 func TestRouterProposalSignatureFailureChargesPeer(t *testing.T) {
-	router, sender := makeRouterWithBadDataRecorder(t)
-	router.engine = &proposalSignatureErrorEngine{}
+	engine := &mockEngine{onProposal: func(*consensus.Proposal, uint64) error {
+		return fmt.Errorf("%w: test verifier", consensus.ErrInvalidProposalSignature)
+	}}
+	f := newRouterFixture(t, withEngine(engine), withReplaySupport(), withUNL())
 
 	proposeSet := makeValidProposeSet()
 	proposeSet.NodePubKey = make([]byte, 33)
 	proposeSet.NodePubKey[0] = 0x02
-	router.handleProposal(&peermanagement.InboundMessage{
+	f.router.handleProposal(&peermanagement.InboundMessage{
 		PeerID:  12,
 		Type:    message.TypeProposeLedger,
 		Payload: encodePayload(t, proposeSet),
 	})
 
-	calls := sender.getBadDataCalls()
+	calls := f.net.calls("IncPeerBadData")
 	require.Len(t, calls, 1)
-	assert.Equal(t, badDataCall{peerID: 12, reason: "proposal-invalid-signature"}, calls[0])
+	assert.Equal(t, uint64(12), calls[0].peer)
+	assert.Equal(t, "proposal-invalid-signature", calls[0].reason)
 }

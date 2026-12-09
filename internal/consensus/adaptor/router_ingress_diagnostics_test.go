@@ -188,8 +188,7 @@ func TestSlowValidationIngressIncludesResultAndEngineDurations(t *testing.T) {
 }
 
 func TestSlowRejectedValidationIngressRecordsDisposition(t *testing.T) {
-	adaptor := newTestAdaptor(t)
-	router := newTestRouter(&mockEngine{}, adaptor, nil)
+	router := newRouterFixture(t, withEngine(&mockEngine{})).router
 	var logs bytes.Buffer
 	router.logger = slog.New(slog.NewTextHandler(&logs, nil))
 

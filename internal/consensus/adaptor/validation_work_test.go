@@ -43,38 +43,12 @@ func (e *validationProcessorEngine) processedCount() int {
 	return len(e.processed)
 }
 
-type validationCaptureSender struct {
-	noopSender
-
-	mu      sync.Mutex
-	relayed []*consensus.Validation
-	bad     []string
-	sources map[[32]byte][]uint64
-}
-
-func (s *validationCaptureSender) RelayValidation(
-	validation *consensus.Validation,
-	_ uint64,
-) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.relayed = append(s.relayed, validation)
-	return nil
-}
-
-func (s *validationCaptureSender) IncPeerBadData(_ uint64, reason string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.bad = append(s.bad, reason)
-}
-
-func (s *validationCaptureSender) RecordMessageSource(hash [32]byte, peerID uint64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.sources == nil {
-		s.sources = make(map[[32]byte][]uint64)
+func badDataReasons(net *fakeNetwork) []string {
+	var out []string
+	for _, c := range net.calls("IncPeerBadData") {
+		out = append(out, c.reason)
 	}
-	s.sources[hash] = append(s.sources[hash], peerID)
+	return out
 }
 
 type validationPeerSessions struct {
@@ -211,7 +185,6 @@ func TestValidationWorkLaneLimitsTrustedClaimsPerPeer(t *testing.T) {
 }
 
 func TestRouterTrustedValidationQueueFullShedsWithoutCrypto(t *testing.T) {
-	adaptor := newTestAdaptor(t)
 	engine := &validationProcessorEngine{
 		mockEngine: &mockEngine{},
 		disposition: consensus.ValidationDisposition{
@@ -220,7 +193,7 @@ func TestRouterTrustedValidationQueueFullShedsWithoutCrypto(t *testing.T) {
 			Trusted: true,
 		},
 	}
-	router := newTestRouter(engine, adaptor, nil)
+	router := newRouterFixture(t, withEngine(engine)).router
 	verifyCalls := 0
 	lane := newValidationWorkLane(func(*consensus.Validation) error {
 		verifyCalls++
@@ -297,8 +270,8 @@ func TestRouterValidationAdmissionFailureAllowsDuplicateRetry(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			adaptor := newTestAdaptor(t)
-			router := newTestRouter(&validationProcessorEngine{mockEngine: &mockEngine{}}, adaptor, nil)
+			f := newRouterFixture(t, withEngine(&validationProcessorEngine{mockEngine: &mockEngine{}}))
+			router, adaptor := f.router, f.adaptor
 			lane := router.validationWork
 			lane.trustedWorkers = 0
 			lane.untrustedWorkers = 0
@@ -329,9 +302,8 @@ func TestRouterValidationAdmissionFailureAllowsDuplicateRetry(t *testing.T) {
 }
 
 func TestRouterUntrustedValidationQueueSaturationRateLimited(t *testing.T) {
-	adaptor := newTestAdaptor(t)
 	engine := &validationProcessorEngine{mockEngine: &mockEngine{}}
-	router := newTestRouter(engine, adaptor, nil)
+	router := newRouterFixture(t, withEngine(engine)).router
 	var logs bytes.Buffer
 	router.logger = slog.New(slog.NewTextHandler(&logs, nil))
 	router.catchupReplay.logger = router.logger
@@ -361,9 +333,8 @@ func TestRouterUntrustedValidationQueueSaturationRateLimited(t *testing.T) {
 
 func TestValidationResultBackpressureBoundsUntrustedVerification(t *testing.T) {
 	var verifyCalls atomic.Int64
-	adaptor := newTestAdaptor(t)
 	engine := &validationProcessorEngine{mockEngine: &mockEngine{}}
-	router := newTestRouter(engine, adaptor, nil)
+	router := newRouterFixture(t, withEngine(engine)).router
 	lane := newValidationWorkLane(func(*consensus.Validation) error {
 		verifyCalls.Add(1)
 		return nil
@@ -396,8 +367,7 @@ func TestValidationResultBackpressureBoundsUntrustedVerification(t *testing.T) {
 }
 
 func TestRouterReleasesUntrustedPermitWhenPriorityDrainCancels(t *testing.T) {
-	adaptor := newTestAdaptor(t)
-	router := newTestRouter(&validationProcessorEngine{mockEngine: &mockEngine{}}, adaptor, nil)
+	router := newRouterFixture(t, withEngine(&validationProcessorEngine{mockEngine: &mockEngine{}})).router
 	lane := router.validationWork
 	lane.trustedWorkers = 0
 	lane.untrustedWorkers = 0
@@ -507,9 +477,8 @@ func TestValidationWorkLanePromotesQueuedResultAfterTrustChange(t *testing.T) {
 }
 
 func TestRouterDrainsTrustedValidationResultsBeforeUntrusted(t *testing.T) {
-	adaptor := newTestAdaptor(t)
 	engine := &validationProcessorEngine{mockEngine: &mockEngine{}}
-	router := newTestRouter(engine, adaptor, nil)
+	router := newRouterFixture(t, withEngine(engine)).router
 	lane := router.validationWork
 	require.NotNil(t, lane)
 
@@ -531,9 +500,8 @@ func TestRouterDrainsTrustedValidationResultsBeforeUntrusted(t *testing.T) {
 }
 
 func TestRouterBoundsTrustedValidationDrain(t *testing.T) {
-	adaptor := newTestAdaptor(t)
 	engine := &validationProcessorEngine{mockEngine: &mockEngine{}}
-	router := newTestRouter(engine, adaptor, nil)
+	router := newRouterFixture(t, withEngine(engine)).router
 	lane := router.validationWork
 	require.NotNil(t, lane)
 
@@ -552,14 +520,12 @@ func TestRouterBoundsTrustedValidationDrain(t *testing.T) {
 }
 
 func TestRouterValidationResultChargesOnlyInvalidSignature(t *testing.T) {
-	adaptor := newTestAdaptor(t)
-	sender := &validationCaptureSender{}
-	adaptor.sender = sender
 	engine := &validationProcessorEngine{
 		mockEngine:  &mockEngine{},
 		disposition: consensus.ValidationDisposition{Relay: true},
 	}
-	router := newTestRouter(engine, adaptor, nil)
+	f := newRouterFixture(t, withEngine(engine))
+	router := f.router
 	hash := [32]byte{0xD1}
 	router.messageSeen.observeValidation(hash)
 	validation := &consensus.Validation{LedgerID: consensus.LedgerID{1}, SuppressionHash: hash}
@@ -571,17 +537,14 @@ func TestRouterValidationResultChargesOnlyInvalidSignature(t *testing.T) {
 	})
 
 	require.Zero(t, engine.processedCount())
-	require.Equal(t, []string{"validation-invalid-signature"}, sender.bad)
-	require.Empty(t, sender.relayed)
+	require.Equal(t, []string{"validation-invalid-signature"}, badDataReasons(f.net))
+	require.Empty(t, f.net.calls("RelayValidation"))
 	entry := router.messageSeen.entries[hash]
 	require.NotNil(t, entry)
 	require.True(t, entry.bad, "invalid signatures must poison the bounded validation suppression entry")
 }
 
 func TestRouterValidationResultUsesDispositionForAcquireAndRelay(t *testing.T) {
-	adaptor := newTestAdaptor(t)
-	sender := &validationCaptureSender{}
-	adaptor.sender = sender
 	engine := &validationProcessorEngine{
 		mockEngine: &mockEngine{},
 		disposition: consensus.ValidationDisposition{
@@ -591,7 +554,8 @@ func TestRouterValidationResultUsesDispositionForAcquireAndRelay(t *testing.T) {
 			Relay:   true,
 		},
 	}
-	router := newTestRouter(engine, adaptor, nil)
+	f := newRouterFixture(t, withEngine(engine))
+	router, adaptor := f.router, f.adaptor
 	validation := &consensus.Validation{
 		LedgerID:  consensus.LedgerID{0xAA},
 		LedgerSeq: 77,
@@ -604,7 +568,7 @@ func TestRouterValidationResultUsesDispositionForAcquireAndRelay(t *testing.T) {
 	})
 
 	require.Equal(t, 1, engine.processedCount())
-	require.Len(t, sender.relayed, 1)
+	require.Len(t, f.net.calls("RelayValidation"), 1)
 	entry, ok := router.catchupReplay.seqHash[validation.LedgerSeq]
 	require.True(t, ok, "trusted current validation must enter acquisition bookkeeping")
 	require.Equal(t, [32]byte(validation.LedgerID), entry.hash)
@@ -617,8 +581,8 @@ func TestRouterValidationResultUsesDispositionForAcquireAndRelay(t *testing.T) {
 	})
 	_, ok = router.catchupReplay.seqHash[validation.LedgerSeq]
 	require.False(t, ok, "Byzantine validation must not drive acquisition")
-	require.Len(t, sender.relayed, 2, "valid Byzantine validation must still relay")
-	require.Empty(t, sender.bad, "Byzantine signer behavior must not charge the relay peer")
+	require.Len(t, f.net.calls("RelayValidation"), 2, "valid Byzantine validation must still relay")
+	require.Empty(t, f.net.calls("IncPeerBadData"), "Byzantine signer behavior must not charge the relay peer")
 }
 
 func TestRouterValidationAdmissionDropsUntrustedUnderLoadOrDivergence(t *testing.T) {
@@ -640,14 +604,12 @@ func TestRouterValidationAdmissionDropsUntrustedUnderLoadOrDivergence(t *testing
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			adaptor := newTestAdaptor(t)
-			sender := &validationCaptureSender{}
-			adaptor.sender = sender
 			engine := &validationProcessorEngine{
 				mockEngine:  &mockEngine{},
 				disposition: consensus.ValidationDisposition{Relay: true},
 			}
-			router := newTestRouter(engine, adaptor, nil)
+			f := newRouterFixture(t, withEngine(engine))
+			router, adaptor := f.router, f.adaptor
 			router.setPeerSessionView(&validationPeerSessions{
 				peers: []peermanagement.PeerInfo{{
 					ID:       12,
@@ -674,24 +636,15 @@ func TestRouterValidationAdmissionDropsUntrustedUnderLoadOrDivergence(t *testing
 			})
 
 			require.Zero(t, engine.processedCount())
-			require.Empty(t, sender.bad,
+			require.Empty(t, f.net.calls("IncPeerBadData"),
 				"admission shedding occurs before signature verification")
-			sender.mu.Lock()
-			sourceCount := 0
-			for _, peers := range sender.sources {
-				sourceCount += len(peers)
-			}
-			sender.mu.Unlock()
-			require.Equal(t, 1, sourceCount,
+			require.Equal(t, 1, f.net.count("RecordMessageSource"),
 				"the proven inbound source is recorded before admission shedding")
 		})
 	}
 }
 
 func TestRouterValidationAdmissionKeepsTrustedUnderLocalLoad(t *testing.T) {
-	adaptor := newTestAdaptor(t)
-	adaptor.LedgerService().FeeTrack().RaiseLocalFee()
-	adaptor.LedgerService().FeeTrack().RaiseLocalFee()
 	engine := &validationProcessorEngine{
 		mockEngine: &mockEngine{},
 		disposition: consensus.ValidationDisposition{
@@ -700,7 +653,10 @@ func TestRouterValidationAdmissionKeepsTrustedUnderLocalLoad(t *testing.T) {
 			Trusted: true,
 		},
 	}
-	router := newTestRouter(engine, adaptor, nil)
+	f := newRouterFixture(t, withEngine(engine))
+	router, adaptor := f.router, f.adaptor
+	adaptor.LedgerService().FeeTrack().RaiseLocalFee()
+	adaptor.LedgerService().FeeTrack().RaiseLocalFee()
 	validation := &consensus.Validation{
 		Full:      true,
 		LedgerSeq: 42,

@@ -73,7 +73,8 @@ func makeRouterWithBadDataRecorder(t *testing.T) (*Router, *badDataRecordingSend
 // the "garbage on the wire" case — a peer that ships random bytes
 // should accumulate bad-data credit toward eviction.
 func TestRouter_HandleReplayDeltaResponse_DecodeFailure_ChargesPeer(t *testing.T) {
-	r, rs := makeRouterWithBadDataRecorder(t)
+	f := newRouterFixture(t, withReplaySupport(), withUNL())
+	r := f.router
 
 	// A payload that is not a valid protobuf ReplayDeltaResponse.
 	garbage := []byte{0xFF, 0xFE, 0xFD, 0xFC}
@@ -84,10 +85,10 @@ func TestRouter_HandleReplayDeltaResponse_DecodeFailure_ChargesPeer(t *testing.T
 		Payload: garbage,
 	})
 
-	calls := rs.getBadDataCalls()
+	calls := f.net.calls("IncPeerBadData")
 	require.Len(t, calls, 1,
 		"malformed replay-delta response must trigger exactly one IncPeerBadData call")
-	assert.Equal(t, uint64(42), calls[0].peerID,
+	assert.Equal(t, uint64(42), calls[0].peer,
 		"bad-data must be attributed to the peer that sent the garbage")
 	assert.Equal(t, "replay-delta-malformed", calls[0].reason,
 		"reason label must identify the failure class for diagnostics")
@@ -97,7 +98,8 @@ func TestRouter_HandleReplayDeltaResponse_DecodeFailure_ChargesPeer(t *testing.T
 // verifies that a bad-request reply is charged once despite also failing
 // acquisition verification.
 func TestRouter_HandleReplayDeltaResponse_VerifyFailure_ChargesPeer(t *testing.T) {
-	r, rs := makeRouterWithBadDataRecorder(t)
+	f := newRouterFixture(t, withReplaySupport(), withUNL())
+	r := f.router
 
 	// Arm an acquisition so the verifier runs on the response.
 	target := [32]byte{0xAB}
@@ -119,10 +121,10 @@ func TestRouter_HandleReplayDeltaResponse_VerifyFailure_ChargesPeer(t *testing.T
 		Payload: payload,
 	})
 
-	calls := rs.getBadDataCalls()
+	calls := f.net.calls("IncPeerBadData")
 	require.Len(t, calls, 1,
 		"verification failure must trigger exactly one IncPeerBadData call")
-	assert.Equal(t, uint64(7), calls[0].peerID)
+	assert.Equal(t, uint64(7), calls[0].peer)
 	assert.Equal(t, "replay-delta-verify", calls[0].reason)
 }
 
@@ -137,7 +139,8 @@ func TestRouter_HandleReplayDeltaResponse_ChargesErrorsBeforeRouting(t *testing.
 	} {
 		for _, route := range []string{"stale", "unexpected peer", "missing hash"} {
 			t.Run(tc.name+"/"+route, func(t *testing.T) {
-				r, sender := makeRouterWithBadDataRecorder(t)
+				f := newRouterFixture(t, withReplaySupport(), withUNL())
+				r := f.router
 				parent := r.adaptor.LedgerService().GetClosedLedger()
 				require.NotNil(t, parent)
 				target := [32]byte{0xAC}
@@ -161,17 +164,18 @@ func TestRouter_HandleReplayDeltaResponse_ChargesErrorsBeforeRouting(t *testing.
 					Payload: encodePayload(t, resp),
 				})
 
-				assert.Equal(t, []badDataCall{{peerID: peerID, reason: "replay-delta-verify"}}, sender.getBadDataCalls())
+				assert.Equal(t, []netCall{{method: "IncPeerBadData", peer: peerID, reason: "replay-delta-verify"}}, f.net.calls("IncPeerBadData"))
 				assert.Equal(t, route != "stale", r.catchupReplay.replayer.Has(target))
-				assert.Equal(t, []replayDeltaCall{{peerID: 7, hash: target}}, sender.replayCalls())
-				assert.Empty(t, sender.legacyCalls())
+				assert.Equal(t, []netCall{{method: "RequestReplayDelta", peer: 7, hash: target}}, f.net.calls("RequestReplayDelta"))
+				assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 			})
 		}
 	}
 }
 
 func TestRouter_HandleReplayDeltaResponse_RouteMismatchDoesNotChargePeer(t *testing.T) {
-	r, rs := makeRouterWithBadDataRecorder(t)
+	f := newRouterFixture(t, withReplaySupport(), withUNL())
+	r := f.router
 	svc := r.adaptor.LedgerService()
 	parent := svc.GetClosedLedger()
 	require.NotNil(t, parent)
@@ -186,8 +190,8 @@ func TestRouter_HandleReplayDeltaResponse_RouteMismatchDoesNotChargePeer(t *test
 		PeerID: 7, Type: message.TypeReplayDeltaResponse, Payload: payload,
 	})
 
-	assert.Empty(t, rs.getBadDataCalls())
-	legacy := rs.legacyCalls()
+	assert.Empty(t, f.net.calls("IncPeerBadData"))
+	legacy := f.net.calls("RequestLedgerBaseFromPeer")
 	require.Len(t, legacy, 1)
 	assert.Equal(t, target, legacy[0].hash)
 }
@@ -220,7 +224,8 @@ func TestRouter_HandleReplayDeltaResponse_ChargesOnlyMalformedResponses(t *testi
 	for _, route := range []string{"matched", "unexpected peer", "no acquisition"} {
 		for _, tc := range cases {
 			t.Run(route+"/"+tc.name, func(t *testing.T) {
-				r, sender := makeRouterWithBadDataRecorder(t)
+				f := newRouterFixture(t, withReplaySupport(), withUNL())
+				r := f.router
 				parent := r.adaptor.LedgerService().GetClosedLedger()
 				require.NotNil(t, parent)
 				resp, _, target, seq := buildSuccessorAgainstParent(t, parent)
@@ -241,13 +246,13 @@ func TestRouter_HandleReplayDeltaResponse_ChargesOnlyMalformedResponses(t *testi
 				})
 
 				if tc.malformed {
-					assert.Equal(t, []badDataCall{{peerID: peerID, reason: "replay-delta-malformed"}}, sender.getBadDataCalls())
+					assert.Equal(t, []netCall{{method: "IncPeerBadData", peer: peerID, reason: "replay-delta-malformed"}}, f.net.calls("IncPeerBadData"))
 				} else {
-					assert.Empty(t, sender.getBadDataCalls())
+					assert.Empty(t, f.net.calls("IncPeerBadData"))
 				}
 				if route == "matched" && tc.malformed {
 					assert.False(t, r.catchupReplay.replayer.Has(target))
-					assert.Len(t, sender.legacyCalls(), 1)
+					assert.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 1)
 				}
 			})
 		}
@@ -257,7 +262,8 @@ func TestRouter_HandleReplayDeltaResponse_ChargesOnlyMalformedResponses(t *testi
 func TestReplayResponseFeeFollowsEachPacketAfterAcquisitionFinishes(t *testing.T) {
 	for _, initial := range []string{"ready", "failed"} {
 		t.Run(initial, func(t *testing.T) {
-			r, sender := makeRouterWithBadDataRecorder(t)
+			f := newRouterFixture(t, withReplaySupport(), withUNL())
+			r := f.router
 			svc := r.adaptor.LedgerService()
 			valid, target, _ := buildEmptyClosedSuccessorResponse(t, svc)
 			invalid := *valid
@@ -277,10 +283,10 @@ func TestReplayResponseFeeFollowsEachPacketAfterAcquisitionFinishes(t *testing.T
 					PeerID: 7, Type: message.TypeReplayDeltaResponse, Payload: encodePayload(t, response),
 				})
 			}
-			require.Equal(t, []badDataCall{{peerID: 7, reason: "replay-delta-malformed"}}, sender.getBadDataCalls())
+			require.Equal(t, []netCall{{method: "IncPeerBadData", peer: 7, reason: "replay-delta-malformed"}}, f.net.calls("IncPeerBadData"))
 			require.Same(t, rd, rep.Find(target))
 			require.Equal(t, terminal, rd.State())
-			require.Empty(t, sender.legacyCalls())
+			require.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 		})
 	}
 }
@@ -288,19 +294,21 @@ func TestReplayResponseFeeFollowsEachPacketAfterAcquisitionFinishes(t *testing.T
 func TestRouter_ReplayDeltaResponseChargesInvalidHashLength(t *testing.T) {
 	for _, size := range []int{0, 31, 33} {
 		t.Run(strconv.Itoa(size), func(t *testing.T) {
-			r, sender := makeRouterWithBadDataRecorder(t)
+			f := newRouterFixture(t, withReplaySupport(), withUNL())
+			r := f.router
 			resp, _, _ := buildEmptyClosedSuccessorResponse(t, r.adaptor.LedgerService())
 			resp.LedgerHash = make([]byte, size)
 			r.handleMessage(&peermanagement.InboundMessage{
 				PeerID: 7, Type: message.TypeReplayDeltaResponse, Payload: encodePayload(t, resp),
 			})
-			assert.Equal(t, []badDataCall{{peerID: 7, reason: "replay-delta-malformed"}}, sender.getBadDataCalls())
+			assert.Equal(t, []netCall{{method: "IncPeerBadData", peer: 7, reason: "replay-delta-malformed"}}, f.net.calls("IncPeerBadData"))
 		})
 	}
 }
 
 func TestRouter_HandleReplayDeltaResponse_LocalCheckFailureDoesNotChargePeer(t *testing.T) {
-	r, sender := makeRouterWithBadDataRecorder(t)
+	f := newRouterFixture(t, withReplaySupport(), withUNL())
+	r := f.router
 	parent := r.adaptor.LedgerService().GetClosedLedger()
 	require.NotNil(t, parent)
 	resp, _, _, seq := buildSuccessorAgainstParent(t, parent)
@@ -319,16 +327,17 @@ func TestRouter_HandleReplayDeltaResponse_LocalCheckFailureDoesNotChargePeer(t *
 		Payload: encodePayload(t, resp),
 	})
 
-	assert.Empty(t, sender.getBadDataCalls())
+	assert.Empty(t, f.net.calls("IncPeerBadData"))
 	assert.False(t, r.catchupReplay.replayer.Has(target))
-	assert.Len(t, sender.legacyCalls(), 1)
+	assert.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 1)
 }
 
 // TestRouter_HandleLedgerData_DecodeFailure_ChargesPeer verifies the
 // same pattern for mtLEDGER_DATA — a peer that ships malformed
 // ledger-data accrues bad-data credit.
 func TestRouter_HandleLedgerData_DecodeFailure_ChargesPeer(t *testing.T) {
-	r, rs := makeRouterWithBadDataRecorder(t)
+	f := newRouterFixture(t, withReplaySupport(), withUNL())
+	r := f.router
 
 	garbage := []byte{0xFF, 0xFE, 0xFD}
 
@@ -338,8 +347,8 @@ func TestRouter_HandleLedgerData_DecodeFailure_ChargesPeer(t *testing.T) {
 		Payload: garbage,
 	})
 
-	calls := rs.getBadDataCalls()
+	calls := f.net.calls("IncPeerBadData")
 	require.Len(t, calls, 1)
-	assert.Equal(t, uint64(99), calls[0].peerID)
+	assert.Equal(t, uint64(99), calls[0].peer)
 	assert.Equal(t, "ledger-data-decode", calls[0].reason)
 }

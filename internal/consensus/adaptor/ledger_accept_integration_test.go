@@ -18,8 +18,8 @@ import (
 func TestBroadcastValidationRejectsAuthenticatedConflictBeforeIssuingSequence(t *testing.T) {
 	a := newTestAdaptor(t)
 	t.Cleanup(a.ledgerService.Stop)
-	sender := &acceptValidationSender{emitted: make(chan struct{})}
-	a.sender = sender
+	net := &fakeNetwork{}
+	a.sender = net
 	tracker := rcl.NewValidationTracker(2)
 	nodes := []consensus.NodeID{{1}, {2}}
 	tracker.SetTrustedAndQuorum(nodes, 2)
@@ -32,37 +32,19 @@ func TestBroadcastValidationRejectsAuthenticatedConflictBeforeIssuingSequence(t 
 	}
 	err := a.BroadcastValidation(&consensus.Validation{LedgerID: consensus.LedgerID{8}, LedgerSeq: 100, Full: true})
 	require.ErrorIs(t, err, service.ErrConsensusPublicationStale)
-	require.Empty(t, sender.snapshot())
+	require.Empty(t, broadcastValidations(net))
 	require.Zero(t, a.lastIssuedValidationSeq.Load())
 	require.NoError(t, a.BroadcastValidation(&consensus.Validation{LedgerID: canonical, LedgerSeq: 100, Full: true}))
-	require.Len(t, sender.snapshot(), 1)
+	require.Len(t, broadcastValidations(net), 1)
 	require.Equal(t, uint32(100), a.lastIssuedValidationSeq.Load())
 }
 
-type acceptValidationSender struct {
-	noopSender
-
-	mu          sync.Mutex
-	validations []*consensus.Validation
-	emitted     chan struct{}
-	emittedOnce sync.Once
-}
-
-func (s *acceptValidationSender) BroadcastValidation(validation *consensus.Validation) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	copy := *validation
-	s.validations = append(s.validations, &copy)
-	s.emittedOnce.Do(func() { close(s.emitted) })
-	return nil
-}
-
-func (s *acceptValidationSender) snapshot() []*consensus.Validation {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	validations := make([]*consensus.Validation, len(s.validations))
-	copy(validations, s.validations)
-	return validations
+func broadcastValidations(net *fakeNetwork) []*consensus.Validation {
+	var out []*consensus.Validation
+	for _, c := range net.calls("BroadcastValidation") {
+		out = append(out, c.value.(*consensus.Validation))
+	}
+	return out
 }
 
 type blockedBuildAdaptor struct {
@@ -109,8 +91,14 @@ func (a *blockedBuildAdaptor) releaseBuild() {
 func TestProductionAdaptorAcceptanceKeepsTimerResponsiveDuringBlockedBuild(t *testing.T) {
 	base := newTestAdaptor(t)
 	t.Cleanup(base.ledgerService.Stop)
-	sender := &acceptValidationSender{emitted: make(chan struct{})}
-	base.sender = sender
+	net := &fakeNetwork{}
+	emitted := make(chan struct{})
+	var emittedOnce sync.Once
+	net.broadcastValidation = func(*consensus.Validation) error {
+		emittedOnce.Do(func() { close(emitted) })
+		return nil
+	}
+	base.sender = net
 	base.SetOperatingMode(consensus.OpModeFull)
 
 	blocked := &blockedBuildAdaptor{
@@ -192,12 +180,12 @@ func TestProductionAdaptorAcceptanceKeepsTimerResponsiveDuringBlockedBuild(t *te
 		t.Fatal("production ledger acceptance did not complete")
 	}
 	select {
-	case <-sender.emitted:
+	case <-emitted:
 	case <-time.After(progressTimeout):
 		t.Fatal("production ledger acceptance did not emit a validation")
 	}
 
-	validations := sender.snapshot()
+	validations := broadcastValidations(net)
 	require.Len(t, validations, 1)
 	require.True(t, validations[0].Full)
 	require.Equal(t, closed.Sequence()+1, validations[0].LedgerSeq)
@@ -220,8 +208,8 @@ func TestProductionAdaptorRejectsStaleBuildAndRecoversHeldCanonicalLedger(t *tes
 		[]consensus.NodeID{base.identity.NodeID, secondIdentity.NodeID},
 		[][33]byte{base.identity.MasterKey, secondIdentity.MasterKey},
 	)
-	sender := &acceptValidationSender{emitted: make(chan struct{})}
-	base.sender = sender
+	net := &fakeNetwork{}
+	base.sender = net
 	base.SetOperatingMode(consensus.OpModeFull)
 
 	parent := base.ledgerService.GetClosedLedger()
@@ -316,7 +304,7 @@ func TestProductionAdaptorRejectsStaleBuildAndRecoversHeldCanonicalLedger(t *tes
 	require.Eventually(t, func() bool {
 		return engine.BuildingLedgerSeq() == 0
 	}, progressTimeout, time.Millisecond, "engine acceptance did not reconcile the completed build")
-	require.Empty(t, sender.snapshot(), "stale build must not emit a validation")
+	require.Empty(t, broadcastValidations(net), "stale build must not emit a validation")
 
 	// The canonical candidate is already held locally. The normal recovery path
 	// should adopt it without requesting full state.

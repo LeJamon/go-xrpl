@@ -7,16 +7,12 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
-	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/stretchr/testify/require"
 )
 
 func TestFullyValidatedLogDistinguishesLocalTipFromQuorum(t *testing.T) {
-	svc, err := service.New(service.Config{GenesisConfig: genesis.DefaultConfig()})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
-	t.Cleanup(svc.Stop)
+	svc := newTestService(t, func(c *service.Config) { c.Standalone = false })
 	t.Cleanup(svc.Stop)
 
 	a := New(Config{LedgerService: svc})
@@ -35,9 +31,7 @@ func TestFullyValidatedLogDistinguishesLocalTipFromQuorum(t *testing.T) {
 }
 
 func TestOnLedgerFullyValidatedIgnoresCurrentTip(t *testing.T) {
-	svc, err := service.New(service.Config{GenesisConfig: genesis.DefaultConfig()})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
+	svc := newTestService(t, func(c *service.Config) { c.Standalone = false })
 	t.Cleanup(svc.Stop)
 	closed := svc.GetClosedLedger()
 	require.NotNil(t, closed)
@@ -57,9 +51,7 @@ func TestOnLedgerFullyValidatedIgnoresCurrentTip(t *testing.T) {
 }
 
 func TestValidatedLedgerNotifiesValidationConfigChange(t *testing.T) {
-	svc, err := service.New(service.Config{GenesisConfig: genesis.DefaultConfig()})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
+	svc := newTestService(t, func(c *service.Config) { c.Standalone = false })
 	t.Cleanup(svc.Stop)
 	closed := svc.GetClosedLedger()
 	require.NotNil(t, closed)
