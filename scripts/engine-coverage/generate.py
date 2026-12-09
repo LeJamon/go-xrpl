@@ -1275,7 +1275,9 @@ def main() -> int:
     if oracle is None:
         candidates = [parent / PIN["ORACLE_CHECKOUT"] for parent in (repo.parent, repo.parent.parent)]
         oracle = next((path for path in candidates if path.is_dir()), candidates[0])
-    output = args.output or repo / "scripts/engine-coverage/inventory.json"
+    default_output = repo / "scripts/engine-coverage/inventory.json"
+    output = args.output or default_output
+    canonical_output = output.resolve() == default_output.resolve()
     if not oracle.is_dir():
         raise SystemExit(f"engine coverage: oracle checkout not found: {oracle}")
     head = oracle_head(oracle)
@@ -1285,21 +1287,23 @@ def main() -> int:
         )
     inventory = build_inventory(repo, oracle)
     rendered = json.dumps(inventory, indent=2, sort_keys=False) + "\n"
-    doc_path = repo / COVERAGE_DOC
-    doc = read(doc_path)
-    rendered_doc = with_count_table(doc, inventory["counts"])
+    if canonical_output:
+        doc_path = repo / COVERAGE_DOC
+        doc = read(doc_path)
+        rendered_doc = with_count_table(doc, inventory["counts"])
     if args.check:
         stale = False
         if not output.exists() or output.read_text() != rendered:
             print(f"engine coverage: stale inventory: {output}", file=sys.stderr)
             stale = True
-        if doc != rendered_doc:
+        if canonical_output and doc != rendered_doc:
             print(f"engine coverage: stale count table: {doc_path}", file=sys.stderr)
             stale = True
         return 1 if stale else 0
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(rendered)
-    doc_path.write_text(rendered_doc)
+    if canonical_output:
+        doc_path.write_text(rendered_doc)
     print(f"wrote {output} ({len(inventory['transactions'])} transactions, {len(inventory['amendments'])} amendments)")
     return 0
 

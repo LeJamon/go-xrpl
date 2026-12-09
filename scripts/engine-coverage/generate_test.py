@@ -3,9 +3,11 @@ import importlib.util
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 spec = importlib.util.spec_from_file_location("engine_coverage", Path(__file__).with_name("generate.py"))
@@ -35,6 +37,31 @@ class CoverageProvenanceTest(unittest.TestCase):
         self.assertNotEqual(coverage.with_count_table(doc, stale), doc)
         with self.assertRaisesRegex(ValueError, "do not match"):
             coverage.with_count_table(doc, dict(counts, new_count=1))
+
+    def test_custom_output_does_not_read_or_write_coverage_doc(self):
+        inventory = {
+            "counts": {"oracle_transactions": 1},
+            "transactions": [{"name": "Fixture"}],
+            "amendments": [],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            oracle = root / "oracle"
+            oracle.mkdir()
+            output = root / "custom.json"
+            missing_doc = root / "missing.md"
+            args = ["generate.py", "--oracle", str(oracle), "--output", str(output)]
+            with (
+                patch.object(coverage, "build_inventory", return_value=inventory),
+                patch.object(coverage, "oracle_head", return_value=coverage.ORACLE_COMMIT),
+                patch.object(coverage, "COVERAGE_DOC", str(missing_doc)),
+                patch.object(sys, "argv", args),
+            ):
+                self.assertEqual(coverage.main(), 0)
+                self.assertEqual(json.loads(output.read_text()), inventory)
+                args.append("--check")
+                self.assertEqual(coverage.main(), 0)
+            self.assertFalse(missing_doc.exists())
 
     def test_fixture_bytes_must_match_manifest(self):
         repo = Path(__file__).resolve().parents[2]
