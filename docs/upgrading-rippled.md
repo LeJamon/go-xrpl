@@ -17,16 +17,15 @@ version-named fixture locations. Go tests read it as `rippled.Pin`, CI through
 `./.github/actions/oracle-pin`, and the scripts, generators and `justfile`
 parse the file directly.
 
-`TestPinnedIdentityIsNotDuplicated` fails if the pinned commits, the checkout
-or corpus directory names, or (in code) the tag are hard-coded anywhere outside
-its allow-list. `scripts/peer-interop/Dockerfile` cannot read the pin, so
-`TestOracleDockerfileMatchesPin` compares its literals with it instead.
-
-`TestReleaseTagIsNotHardCoded` also flags the current and previous release
-tags, dotted and compact (`3_4_1`, `V341`), in Go string literals, identifiers,
-script lines and file names. Both tests fail on an allow-list entry that no
-longer exempts anything, so remove stale entries after the bump. Neither test
-reads comments or prose; step 10 covers those.
+`TestPinnedIdentityIsNotDuplicated` checks the pinned commits and directory
+names. `TestReleaseTagIsNotHardCoded` checks the current and previous release
+tags in Go string literals and identifiers, scripts and workflow configuration.
+It also checks tracked file names for compact spellings. In
+`.github/workflows/ci.yml`, only job display names and branch filters may name
+the release. Both tests report unused exemptions. Remove stale entries after
+the bump and review prose and Go comments in step 10.
+`TestOracleDockerfileMatchesPin` checks the package URL and checksums in
+`scripts/peer-interop/Dockerfile` against the pin.
 
 ## Prerequisites
 
@@ -124,21 +123,23 @@ package passes (apart from `TestOracleDockerfileMatchesPin` before step 9).
 
 `codec/binarycodec/definitions/definitions.json` is generated from the oracle's
 `SField.h`, `sfields.macro`, `transactions.macro`, `ledger_entries.macro` and
-`TER.h`:
+`TER.h`. Run the generator from the repository root.
 
 ```sh
 GOXRPL_ORACLE_DIR=$(cd ../rippled-worktrees/v$NEW-oracle && pwd) go generate ./codec/binarycodec/definitions
 ```
 
-Existing entries keep their position; new ones are appended. For new result
-codes, also update `internal/tx/ter/result.go`. If the release declares fields with a macro
-form the parsers do not know (a new `*_SFIELD` macro, for example), teach the
-parser in `final_inventory_test.go` and the generator in step 4.
+The generator preserves the order of existing entries and appends new ones.
+The inventory test derives expected counts from the pinned oracle sources.
+If the release introduces a new field macro, update the shared parser in
+`codec/binarycodec/definitions/oracle_parsers_test.go`, the independent count
+in `final_inventory_test.go` and the fixture generator in step 4.
+Add any new result codes to `internal/tx/ter/result.go`.
 
 Complete when these pass:
 
 ```sh
-just test-pkg './codec/binarycodec/definitions -run TestDefinitionsJSONGenerated|TestFinalDefinitionsMatchRippled'
+just test-pkg ./codec/binarycodec/definitions
 just test-pkg './internal/tx/ter -run TestResultDefinitionsLockstep'
 ```
 
@@ -209,10 +210,11 @@ each new or changed transactor. A new transaction type touches:
 
 Ledger entries are declared in `ledger/entry/schema`; the package comment in
 `schema/spec.go` lists the steps, and `go generate` emits the typed model, the
-`entry.Type…` constant and `entry.New`:
+`entry.Type…` constant and `entry.New`. CI regenerates the ledger entries,
+peer messages and transaction type aliases together.
 
 ```sh
-go generate ./ledger/entry/... ./internal/peermanagement/proto
+go generate ./ledger/entry/... ./internal/peermanagement/proto ./internal/tx
 ```
 
 List each entry's macro fields in `ledger_entries.macro` order:
@@ -229,14 +231,18 @@ the oracle's `include/xrpl/proto/xrpl.proto` changed. Mirror that diff by hand
 into `internal/peermanagement/proto/xrpl.proto` first; the Go file is not a
 verbatim copy.
 
-Complete when the CI `generate` job's check is clean and the drift and
-completeness tests pass:
+After committing the generated files, repeat the generation command above.
+Check the generated paths for drift and run the completeness tests.
 
 ```sh
-git diff --exit-code -- ledger/entry internal/peermanagement/proto/xrpl.pb.go
+changes=$(git status --porcelain --untracked-files=all -- ledger/entry internal/peermanagement/proto/xrpl.pb.go internal/tx/txtypes_gen.go)
+test -z "$changes"
 just test-pkg './ledger/entry/... ./keylet/...'
+just test-pkg './internal/tx/cmd/txtypegen'
 just test-pkg './internal/tx -run Oracle'
 just test-pkg './internal/tx/delegate -run EveryRegisteredType'
+just test-pkg './internal/rpc/... -run TestAccountObjectsTablesDecideEveryLedgerEntryType'
+just test-pkg './internal/rpc/... -run TestLedgerEntry'
 ```
 
 `TestSpecCoversRippledMacro`, `TestSerializationStylesMatchRippledTag`,
@@ -275,23 +281,25 @@ release-specific: revise it if the release's gating amendments differ.
 `ORACLE_FINAL_OUTCOMES` is re-recorded the same way; its README names its
 recorder.
 
-Smaller recorded fixtures live in `internal/testing/batch/testdata/wrapper-oracle/`,
-`internal/tx/payment/testdata/`, `internal/tx/vault/testdata/send_assets_oracle/`
-and `internal/ledger/service/testdata/unl_modify_vote.json`. The vault test
-asserts its fixture's recorded commit (allow-listed in the guard) and survives
-a bump unchanged; the others assert `rippled.Pin.Commit`. Re-record each of
-those, or give its test the vault test's form. Pointing it at
-`rippled.Pin.Prior` holds for one upgrade only. To re-record
-`unl_modify_vote.json`, start a standalone
+The Batch wrapper, checked-payment-addition, vault send-assets and Negative UNL
+fixtures each have a test that asserts the commit used for the recording.
+Keep that provenance across pin bumps. When re-recording a fixture, update its
+expected commit alongside the new recording. The Batch, payment and vault
+recorders live in `internal/testing/batch/testdata/wrapper-oracle/`,
+`internal/tx/payment/testdata/` and `internal/tx/vault/testdata/send_assets_oracle/`.
+To re-record `internal/ledger/service/testdata/unl_modify_vote.json`, start a standalone
 validator with a trusted offline validator and enable `NegativeUNL` and
 `fixPreviousTxnID` in the ledger. Close ledgers until a flag ledger contains the
 disable vote. Capture both headers, the parent state and the child's Negative UNL
 entry with binary `ledger_data`, and the vote and metadata with binary `ledger`.
-The `internal/testing/enginefuzz` amendment profile is frozen and independent of
-the pin; leave it.
 
-Finally refresh the coverage inventory. The generator lists the transactor
-method names it indexes (`METHODS` in `generate.py`); add any new one first.
+Existing enginefuzz corpus inputs select frozen amendment profiles. Preserve
+their names, feature sets and fingerprints across oracle upgrades so the same
+inputs continue to exercise the same rules.
+
+If the release adds a transactor method that the coverage inventory should
+index, add it to `METHODS` in `scripts/engine-coverage/generate.py`. Then
+regenerate the inventory and its count table in `docs/engine-coverage.md`.
 
 ```sh
 python3 scripts/engine-coverage/generate.py --oracle ../rippled-worktrees/v$NEW-oracle
@@ -355,14 +363,14 @@ just docs-check      # fails if the registry-derived catalogs are stale
 just docs-gen        # also reruns the corpus for docs/conformance-status.md
 ```
 
-Commit the regenerated catalogs. The guard does not cover prose, comments or
-the previous release, so list what still names it:
+Commit the regenerated catalogs. Search for references to the previous
+release in prose, Go comments and dotted file names that the tag guard skips.
 
 ```sh
-OLD_ID="$(printf %s "$OLD" | tr . _)|V$(printf %s "$OLD" | tr -d .)"
+OLD_ID="$(printf %s "$OLD" | tr . _)|[Vv]$(printf %s "$OLD" | tr -d .)"
 git grep -n -F "$OLD" -- ':!docs/release-*' ':!**/testdata/**' ':!scripts/oracle/recorded/**'
 git grep -n -E "$OLD_ID"
-git ls-files | grep -E "$OLD_ID"
+git ls-files | grep -F "$OLD"
 ```
 
 Update each hit that describes the current target; leave history and amendment
@@ -400,5 +408,5 @@ No generator or completeness test covers these; budget for them:
   generator support for new shapes (an inner object without a template, for
   example).
 - Recorder cases for new transaction types, and the smaller fixtures in step 7.
-- Prose, comments and identifiers that name a release (step 10), the CI job
+- Prose and Go comments that name a release (step 10), the CI job
   names and branch trigger, and the release evidence document.

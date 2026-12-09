@@ -28,14 +28,6 @@ type FieldHeader struct {
 	FieldCode int32
 }
 
-// CreateFieldHeader creates a new field header.
-func (d *Definitions) CreateFieldHeader(tc, fc int32) FieldHeader {
-	return FieldHeader{
-		TypeCode:  tc,
-		FieldCode: fc,
-	}
-}
-
 type fieldInstanceMap map[string]*FieldInstance
 
 // UnmarshalJSON decodes the FIELDS array of `[name, fieldInfo]` pairs from

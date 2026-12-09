@@ -8,6 +8,7 @@ import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // cleanup313Rules returns a Rules with only fixCleanup3_1_3 enabled, for
@@ -103,7 +104,7 @@ func makeRawHybridOfferBlob(t *testing.T, domainID *[32]byte, additionalBooks *[
 // DomainID and a present empty AdditionalBooks array both satisfy presence and
 // must not trip the invariant; only an absent field or an array of size > 1 does.
 func TestValidPermissionedDEX_HybridDegenerateShapes(t *testing.T) {
-	tx := stubTx{txType: TypeOfferCreate}
+	tx := stubTx{txType: protocol.TxTypeOfferCreate}
 
 	var zero [32]byte
 	var nonZero [32]byte
@@ -152,7 +153,7 @@ func TestValidPermissionedDEX_HybridDegenerateShapes(t *testing.T) {
 // predicate: a hybrid offer is malformed unless it carries both a DomainID and
 // a single-entry AdditionalBooks STArray.
 func TestValidPermissionedDEX_HybridAdditionalBooks(t *testing.T) {
-	tx := stubTx{txType: TypeOfferCreate}
+	tx := stubTx{txType: protocol.TxTypeOfferCreate}
 
 	tests := []struct {
 		name          string
