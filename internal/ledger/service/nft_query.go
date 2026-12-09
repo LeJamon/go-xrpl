@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/keylet"
@@ -12,42 +13,21 @@ import (
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
-// NFTOfferInfo represents an individual NFToken offer for nft_buy_offers/nft_sell_offers RPC
-type NFTOfferInfo struct {
-	NFTOfferIndex string // Hex string of offer key
-	Flags         uint32 // Offer flags
-	Owner         string // Owner address (base58)
-	Amount        any    // XRP drops (string), IOU amount, or MPT amount (maps)
-	Destination   string // Optional destination address
-	Expiration    uint32 // Optional expiration timestamp
-}
-
-// NFTOffersResult contains the result of nft_buy_offers/nft_sell_offers RPC
-type NFTOffersResult struct {
-	NFTID       string         // NFToken ID (hex)
-	Offers      []NFTOfferInfo // Array of offers
-	LedgerIndex uint32         // Ledger sequence
-	LedgerHash  [32]byte       // Ledger hash
-	Validated   bool           // Whether ledger is validated
-	Limit       uint32         // Limit used (only when paginating)
-	Marker      string         // Next page marker (only when more results)
-}
-
 // GetNFTBuyOffers retrieves buy offers for an NFToken
 // Reference: rippled NFTOffers.cpp enumerateNFTOffers with nft_buys keylet
-func (s *Service) GetNFTBuyOffers(ctx context.Context, nftID [32]byte, ledgerIndex string, limit uint32, marker string) (*NFTOffersResult, error) {
+func (s *Service) GetNFTBuyOffers(ctx context.Context, nftID [32]byte, ledgerIndex string, limit uint32, marker string) (*query.NFTOffersResult, error) {
 	return s.getNFTOffers(ctx, nftID, ledgerIndex, limit, marker, false)
 }
 
 // GetNFTSellOffers retrieves sell offers for an NFToken
 // Reference: rippled NFTOffers.cpp enumerateNFTOffers with nft_sells keylet
-func (s *Service) GetNFTSellOffers(ctx context.Context, nftID [32]byte, ledgerIndex string, limit uint32, marker string) (*NFTOffersResult, error) {
+func (s *Service) GetNFTSellOffers(ctx context.Context, nftID [32]byte, ledgerIndex string, limit uint32, marker string) (*query.NFTOffersResult, error) {
 	return s.getNFTOffers(ctx, nftID, ledgerIndex, limit, marker, true)
 }
 
 // getNFTOffers is the common implementation for both buy and sell offers
 // Reference: rippled NFTOffers.cpp enumerateNFTOffers
-func (s *Service) getNFTOffers(ctx context.Context, nftID [32]byte, ledgerIndex string, limit uint32, marker string, isSellOffers bool) (*NFTOffersResult, error) {
+func (s *Service) getNFTOffers(ctx context.Context, nftID [32]byte, ledgerIndex string, limit uint32, marker string, isSellOffers bool) (*query.NFTOffersResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -76,9 +56,9 @@ func (s *Service) getNFTOffers(ctx context.Context, nftID [32]byte, ledgerIndex 
 		return nil, svcerr.ErrObjectNotFound
 	}
 
-	result := &NFTOffersResult{
+	result := &query.NFTOffersResult{
 		NFTID:       protocol.Hash256Hex(nftID),
-		Offers:      make([]NFTOfferInfo, 0),
+		Offers:      make([]query.NFTOfferInfo, 0),
 		LedgerIndex: targetLedger.Sequence(),
 		LedgerHash:  targetLedger.Hash(),
 		Validated:   validated,
@@ -207,8 +187,8 @@ func (s *Service) getNFTOffers(ctx context.Context, nftID [32]byte, ledgerIndex 
 }
 
 // buildNFTOfferInfo converts a parsed offer to the RPC response format
-func (s *Service) buildNFTOfferInfo(offerKey [32]byte, offer *state.NFTokenOfferData) (NFTOfferInfo, error) {
-	info := NFTOfferInfo{
+func (s *Service) buildNFTOfferInfo(offerKey [32]byte, offer *state.NFTokenOfferData) (query.NFTOfferInfo, error) {
+	info := query.NFTOfferInfo{
 		NFTOfferIndex: protocol.Hash256Hex(offerKey),
 		Flags:         offer.Flags,
 	}

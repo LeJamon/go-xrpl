@@ -18,36 +18,15 @@ import (
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
-	"github.com/LeJamon/go-xrpl/internal/tx/credential"
 	"github.com/LeJamon/go-xrpl/internal/tx/nftoken"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/LeJamon/go-xrpl/protocol"
 )
-
-// AccountInfoResult contains account information from the ledger
-type AccountInfoResult struct {
-	Account           string
-	Balance           uint64
-	Flags             uint32
-	OwnerCount        uint32
-	Sequence          uint32
-	RegularKey        string
-	Domain            string
-	EmailHash         string
-	TransferRate      uint32
-	TickSize          uint8
-	PreviousTxnID     [32]byte
-	PreviousTxnLgrSeq uint32
-	LedgerIndex       uint32
-	LedgerHash        [32]byte
-	Validated         bool
-	RawData           []byte   // Raw SLE binary for full deserialization
-	Index             [32]byte // SLE key (keylet hash)
-}
 
 // The marker contains the last entry's key and a decimal page hint.
 // The zero key can be written as "0", and the hint may start with '+'.
@@ -105,8 +84,8 @@ func withAccountQuery[T any](
 }
 
 // GetAccountInfo retrieves account information from the ledger
-func (s *Service) GetAccountInfo(ctx context.Context, account string, ledgerIndex string) (*AccountInfoResult, error) {
-	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*AccountInfoResult, error) {
+func (s *Service) GetAccountInfo(ctx context.Context, account string, ledgerIndex string) (*query.AccountInfoResult, error) {
+	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*query.AccountInfoResult, error) {
 		accountKey := keylet.Account(accountID)
 
 		exists, err := targetLedger.ExistsContext(ctx, accountKey)
@@ -127,7 +106,7 @@ func (s *Service) GetAccountInfo(ctx context.Context, account string, ledgerInde
 			return nil, fmt.Errorf("failed to parse account data: %w", err)
 		}
 
-		return &AccountInfoResult{
+		return &query.AccountInfoResult{
 			Account:           account,
 			Balance:           accountRoot.Balance,
 			Flags:             accountRoot.Flags,
@@ -149,45 +128,15 @@ func (s *Service) GetAccountInfo(ctx context.Context, account string, ledgerInde
 	})
 }
 
-// TrustLine represents a trust line from account_lines RPC
-type TrustLine struct {
-	Account        string `json:"account"`
-	Balance        string `json:"balance"`
-	Currency       string `json:"currency"`
-	Limit          string `json:"limit"`
-	LimitPeer      string `json:"limit_peer"`
-	QualityIn      uint32 `json:"quality_in,omitempty"`
-	QualityOut     uint32 `json:"quality_out,omitempty"`
-	NoRipple       bool   `json:"no_ripple,omitempty"`
-	NoRipplePeer   bool   `json:"no_ripple_peer,omitempty"`
-	Authorized     bool   `json:"authorized,omitempty"`
-	PeerAuthorized bool   `json:"peer_authorized,omitempty"`
-	Freeze         bool   `json:"freeze,omitempty"`
-	FreezePeer     bool   `json:"freeze_peer,omitempty"`
-	DeepFreeze     bool   `json:"deep_freeze,omitempty"`
-	DeepFreezePeer bool   `json:"deep_freeze_peer,omitempty"`
-	HasReserve     bool   `json:"-"`
-}
-
-// AccountLinesResult contains the result of account_lines RPC
-type AccountLinesResult struct {
-	Account     string      `json:"account"`
-	Lines       []TrustLine `json:"lines"`
-	LedgerIndex uint32      `json:"ledger_index"`
-	LedgerHash  [32]byte    `json:"ledger_hash"`
-	Validated   bool        `json:"validated"`
-	Marker      string      `json:"marker,omitempty"`
-}
-
 // GetAccountLines retrieves trust lines for an account
-func (s *Service) GetAccountLines(ctx context.Context, account string, ledgerIndex string, peer string, limit uint32, marker string) (*AccountLinesResult, error) {
-	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*AccountLinesResult, error) {
+func (s *Service) GetAccountLines(ctx context.Context, account string, ledgerIndex string, peer string, limit uint32, marker string) (*query.AccountLinesResult, error) {
+	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*query.AccountLinesResult, error) {
 		return QueryAccountLines(ctx, targetLedger, account, accountID, validated, peer, limit, marker)
 	})
 }
 
 // QueryAccountLines executes account_lines against an already selected ledger.
-func QueryAccountLines(ctx context.Context, targetLedger *ledger.Ledger, account string, accountID [20]byte, validated bool, peer string, limit uint32, marker string) (*AccountLinesResult, error) {
+func QueryAccountLines(ctx context.Context, targetLedger *ledger.Ledger, account string, accountID [20]byte, validated bool, peer string, limit uint32, marker string) (*query.AccountLinesResult, error) {
 	afterKey, hintPage, hasMarker, err := parseDirMarker(marker)
 	if err != nil {
 		return nil, err
@@ -209,7 +158,7 @@ func QueryAccountLines(ctx context.Context, targetLedger *ledger.Ledger, account
 		limit = 200
 	}
 
-	var lines []TrustLine
+	var lines []query.TrustLine
 	visit := func(_ [32]byte, data []byte) {
 		entryType, err := state.DecodeType(data)
 		if err != nil || entryType != entry.TypeRippleState {
@@ -243,7 +192,7 @@ func QueryAccountLines(ctx context.Context, targetLedger *ledger.Ledger, account
 			}
 		}
 
-		line := TrustLine{
+		line := query.TrustLine{
 			Account:  peerAccount,
 			Currency: rs.Balance.Currency,
 		}
@@ -292,7 +241,7 @@ func QueryAccountLines(ctx context.Context, targetLedger *ledger.Ledger, account
 		return nil, svcerr.ErrInvalidMarker
 	}
 
-	return &AccountLinesResult{
+	return &query.AccountLinesResult{
 		Account:     account,
 		Lines:       lines,
 		LedgerIndex: targetLedger.Sequence(),
@@ -302,35 +251,15 @@ func QueryAccountLines(ctx context.Context, targetLedger *ledger.Ledger, account
 	}, nil
 }
 
-// AccountOffer represents an offer from account_offers RPC
-type AccountOffer struct {
-	Flags      uint32 `json:"flags"`
-	Seq        uint32 `json:"seq"`
-	TakerGets  any    `json:"taker_gets"`
-	TakerPays  any    `json:"taker_pays"`
-	Quality    string `json:"quality"`
-	Expiration uint32 `json:"expiration,omitempty"`
-}
-
-// AccountOffersResult contains the result of account_offers RPC
-type AccountOffersResult struct {
-	Account     string         `json:"account"`
-	Offers      []AccountOffer `json:"offers"`
-	LedgerIndex uint32         `json:"ledger_index"`
-	LedgerHash  [32]byte       `json:"ledger_hash"`
-	Validated   bool           `json:"validated"`
-	Marker      string         `json:"marker,omitempty"`
-}
-
 // GetAccountOffers retrieves offers for an account
-func (s *Service) GetAccountOffers(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*AccountOffersResult, error) {
-	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*AccountOffersResult, error) {
+func (s *Service) GetAccountOffers(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*query.AccountOffersResult, error) {
+	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*query.AccountOffersResult, error) {
 		return QueryAccountOffers(ctx, targetLedger, account, accountID, validated, limit, marker)
 	})
 }
 
 // QueryAccountOffers executes account_offers against an already selected ledger.
-func QueryAccountOffers(ctx context.Context, targetLedger *ledger.Ledger, account string, accountID [20]byte, validated bool, limit uint32, marker string) (*AccountOffersResult, error) {
+func QueryAccountOffers(ctx context.Context, targetLedger *ledger.Ledger, account string, accountID [20]byte, validated bool, limit uint32, marker string) (*query.AccountOffersResult, error) {
 	afterKey, hintPage, hasMarker, err := parseDirMarker(marker)
 	if err != nil {
 		return nil, err
@@ -341,7 +270,7 @@ func QueryAccountOffers(ctx context.Context, targetLedger *ledger.Ledger, accoun
 		limit = 200
 	}
 
-	var offers []AccountOffer
+	var offers []query.AccountOffer
 	visit := func(_ [32]byte, data []byte) {
 		entryType, err := state.DecodeType(data)
 		if err != nil || entryType != entry.TypeOffer {
@@ -352,7 +281,7 @@ func QueryAccountOffers(ctx context.Context, targetLedger *ledger.Ledger, accoun
 			return
 		}
 
-		accountOffer := AccountOffer{
+		accountOffer := query.AccountOffer{
 			Flags: offer.Flags,
 			Seq:   offer.Sequence,
 		}
@@ -394,7 +323,7 @@ func QueryAccountOffers(ctx context.Context, targetLedger *ledger.Ledger, accoun
 		return nil, svcerr.ErrStaleMarker
 	}
 
-	return &AccountOffersResult{
+	return &query.AccountOffersResult{
 		Account:     account,
 		Offers:      offers,
 		LedgerIndex: targetLedger.Sequence(),
@@ -404,36 +333,19 @@ func QueryAccountOffers(ctx context.Context, targetLedger *ledger.Ledger, accoun
 	}, nil
 }
 
-// AccountObjectsResult contains account objects
-type AccountObjectsResult struct {
-	Account        string              `json:"account"`
-	AccountObjects []AccountObjectItem `json:"account_objects"`
-	LedgerIndex    uint32              `json:"ledger_index"`
-	LedgerHash     [32]byte            `json:"ledger_hash"`
-	Validated      bool                `json:"validated"`
-	Marker         string              `json:"marker,omitempty"`
-}
-
-// AccountObjectItem represents an account object
-type AccountObjectItem struct {
-	Index           string `json:"index"`
-	LedgerEntryType string `json:"LedgerEntryType"`
-	Data            []byte `json:"data"`
-}
-
 // GetAccountObjects enumerates account objects using a structural type filter.
 // A nil filter selects all objects; a non-nil empty filter still traverses
 // owner-directory entries for pagination but emits no objects. Marker is
 // "<dirIndex>,<entryIndex>" ("0,<pageKey>" in the NFTokenPage region), and
 // limit counts every readable child, not just type-filter matches.
-func (s *Service) GetAccountObjects(ctx context.Context, account string, ledgerIndex string, filter []entry.Type, limit uint32, marker string) (*AccountObjectsResult, error) {
-	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*AccountObjectsResult, error) {
+func (s *Service) GetAccountObjects(ctx context.Context, account string, ledgerIndex string, filter []entry.Type, limit uint32, marker string) (*query.AccountObjectsResult, error) {
+	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*query.AccountObjectsResult, error) {
 		return QueryAccountObjects(ctx, targetLedger, account, accountID, validated, filter, limit, marker)
 	})
 }
 
 // QueryAccountObjects executes account_objects against an already selected ledger.
-func QueryAccountObjects(ctx context.Context, targetLedger *ledger.Ledger, account string, accountID [20]byte, validated bool, filter []entry.Type, limit uint32, marker string) (*AccountObjectsResult, error) {
+func QueryAccountObjects(ctx context.Context, targetLedger *ledger.Ledger, account string, accountID [20]byte, validated bool, filter []entry.Type, limit uint32, marker string) (*query.AccountObjectsResult, error) {
 	accountKey := keylet.Account(accountID)
 	exists, err := targetLedger.ExistsContext(ctx, accountKey)
 	if err != nil {
@@ -456,9 +368,9 @@ func QueryAccountObjects(ctx context.Context, targetLedger *ledger.Ledger, accou
 		dirIndex, entryIndex = di, ei
 	}
 
-	result := &AccountObjectsResult{
+	result := &query.AccountObjectsResult{
 		Account:        account,
-		AccountObjects: make([]AccountObjectItem, 0),
+		AccountObjects: make([]query.AccountObjectItem, 0),
 		LedgerIndex:    targetLedger.Sequence(),
 		LedgerHash:     targetLedger.Hash(),
 		Validated:      validated,
@@ -505,7 +417,7 @@ func markerUint256(s string) ([32]byte, bool) {
 // entries (charged per readable child, not per type-match); sets result.Marker
 // when more remain. A missing dirIndex page or absent entryIndex is an invalid
 // marker.
-func enumerateAccountObjects(ctx context.Context, l *ledger.Ledger, accountID [20]byte, filter []entry.Type, dirIndex, entryIndex [32]byte, limit uint32, result *AccountObjectsResult) error {
+func enumerateAccountObjects(ctx context.Context, l *ledger.Ledger, accountID [20]byte, filter []entry.Type, dirIndex, entryIndex [32]byte, limit uint32, result *query.AccountObjectsResult) error {
 	var zero [32]byte
 	wantType := func(t entry.Type) bool { return filter == nil || slices.Contains(filter, t) }
 
@@ -542,7 +454,7 @@ func enumerateAccountObjects(ctx context.Context, l *ledger.Ledger, accountID [2
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			result.AccountObjects = append(result.AccountObjects, AccountObjectItem{
+			result.AccountObjects = append(result.AccountObjects, query.AccountObjectItem{
 				Index:           protocol.Hash256Hex(pageKey),
 				LedgerEntryType: "NFTokenPage",
 				Data:            pageData,
@@ -625,7 +537,7 @@ func enumerateAccountObjects(ctx context.Context, l *ledger.Ledger, accountID [2
 			} else if t == entry.TypeDirectoryNode {
 				continue
 			} else if wantType(t) {
-				result.AccountObjects = append(result.AccountObjects, AccountObjectItem{
+				result.AccountObjects = append(result.AccountObjects, query.AccountObjectItem{
 					Index:           protocol.Hash256Hex(itemKey),
 					LedgerEntryType: t.String(),
 					Data:            data,
@@ -995,23 +907,14 @@ func ownerDirAfterStrict(
 	return result, nil
 }
 
-// OwnerInfoResult groups an account's owner-directory offers and trust lines.
-type OwnerInfoResult struct {
-	Offers      []AccountObjectItem
-	RippleLines []AccountObjectItem
-	LedgerIndex uint32
-	LedgerHash  [32]byte
-	Validated   bool
-}
-
 // GetOwnerInfo walks the account's owner directory and groups offers and trust
 // lines. Unlike GetAccountObjects it follows every page with no object cap; a
 // missing owner directory yields empty slices.
-func (s *Service) GetOwnerInfo(ctx context.Context, account string, ledgerIndex string) (*OwnerInfoResult, error) {
-	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*OwnerInfoResult, error) {
-		result := &OwnerInfoResult{
-			Offers:      make([]AccountObjectItem, 0),
-			RippleLines: make([]AccountObjectItem, 0),
+func (s *Service) GetOwnerInfo(ctx context.Context, account string, ledgerIndex string) (*query.OwnerInfoResult, error) {
+	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*query.OwnerInfoResult, error) {
+		result := &query.OwnerInfoResult{
+			Offers:      make([]query.AccountObjectItem, 0),
+			RippleLines: make([]query.AccountObjectItem, 0),
 			LedgerIndex: targetLedger.Sequence(),
 			LedgerHash:  targetLedger.Hash(),
 			Validated:   validated,
@@ -1035,13 +938,13 @@ func (s *Service) GetOwnerInfo(ctx context.Context, account string, ledgerIndex 
 			}
 			switch entryType {
 			case entry.TypeOffer:
-				result.Offers = append(result.Offers, AccountObjectItem{
+				result.Offers = append(result.Offers, query.AccountObjectItem{
 					Index:           protocol.Hash256Hex(itemKey),
 					LedgerEntryType: entryType.String(),
 					Data:            data,
 				})
 			case entry.TypeRippleState:
-				result.RippleLines = append(result.RippleLines, AccountObjectItem{
+				result.RippleLines = append(result.RippleLines, query.AccountObjectItem{
 					Index:           protocol.Hash256Hex(itemKey),
 					LedgerEntryType: entryType.String(),
 					Data:            data,
@@ -1057,39 +960,9 @@ func (s *Service) GetOwnerInfo(ctx context.Context, account string, ledgerIndex 
 	})
 }
 
-// AccountChannel represents a payment channel for account_channels RPC
-type AccountChannel struct {
-	ChannelID          string `json:"channel_id"`
-	Account            string `json:"account"`
-	DestinationAccount string `json:"destination_account"`
-	Amount             string `json:"amount"`
-	Balance            string `json:"balance"`
-	SettleDelay        uint32 `json:"settle_delay"`
-	PublicKey          string `json:"public_key,omitempty"`
-	PublicKeyHex       string `json:"public_key_hex,omitempty"`
-	Expiration         uint32 `json:"expiration,omitempty"`
-	CancelAfter        uint32 `json:"cancel_after,omitempty"`
-	SourceTag          uint32 `json:"source_tag,omitempty"`
-	DestinationTag     uint32 `json:"destination_tag,omitempty"`
-	HasCancelAfter     bool   `json:"-"`
-	HasSourceTag       bool   `json:"-"`
-	HasDestTag         bool   `json:"-"`
-}
-
-// AccountChannelsResult contains the result of account_channels RPC
-type AccountChannelsResult struct {
-	Account     string           `json:"account"`
-	Channels    []AccountChannel `json:"channels"`
-	LedgerIndex uint32           `json:"ledger_index"`
-	LedgerHash  [32]byte         `json:"ledger_hash"`
-	Validated   bool             `json:"validated"`
-	Marker      string           `json:"marker,omitempty"`
-	Limit       uint32           `json:"limit,omitempty"`
-}
-
 // GetAccountChannels retrieves payment channels for an account
-func (s *Service) GetAccountChannels(ctx context.Context, account string, destinationAccount string, ledgerIndex string, limit uint32, marker string) (*AccountChannelsResult, error) {
-	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*AccountChannelsResult, error) {
+func (s *Service) GetAccountChannels(ctx context.Context, account string, destinationAccount string, ledgerIndex string, limit uint32, marker string) (*query.AccountChannelsResult, error) {
+	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*query.AccountChannelsResult, error) {
 		afterKey, hintPage, hasMarker, err := parseDirMarker(marker)
 		if err != nil {
 			return nil, err
@@ -1119,7 +992,7 @@ func (s *Service) GetAccountChannels(ctx context.Context, account string, destin
 			limit = 200
 		}
 
-		var channels []AccountChannel
+		var channels []query.AccountChannel
 		visit := func(key [32]byte, data []byte) {
 			entryType, err := state.DecodeType(data)
 			if err != nil || entryType != entry.TypePayChannel {
@@ -1142,7 +1015,7 @@ func (s *Service) GetAccountChannels(ctx context.Context, account string, destin
 			srcAddr, _ := addresscodec.EncodeAccountIDToClassicAddress(payChan.Account[:])
 			destAddr, _ := addresscodec.EncodeAccountIDToClassicAddress(payChan.DestinationID[:])
 
-			channel := AccountChannel{
+			channel := query.AccountChannel{
 				ChannelID:          protocol.Hash256Hex(key),
 				Account:            srcAddr,
 				DestinationAccount: destAddr,
@@ -1188,7 +1061,7 @@ func (s *Service) GetAccountChannels(ctx context.Context, account string, destin
 			return nil, svcerr.ErrInvalidMarker
 		}
 
-		return &AccountChannelsResult{
+		return &query.AccountChannelsResult{
 			Account:     account,
 			Channels:    channels,
 			LedgerIndex: targetLedger.Sequence(),
@@ -1199,27 +1072,16 @@ func (s *Service) GetAccountChannels(ctx context.Context, account string, destin
 	})
 }
 
-// AccountCurrenciesResult contains the result of account_currencies RPC
-type AccountCurrenciesResult struct {
-	ReceiveCurrencies []string `json:"receive_currencies"`
-	SendCurrencies    []string `json:"send_currencies"`
-	LedgerIndex       uint32   `json:"ledger_index"`
-	LedgerHash        [32]byte `json:"ledger_hash"`
-	Validated         bool     `json:"validated"`
-	Marker            string   `json:"marker,omitempty"`
-	Inspected         uint32   `json:"-"`
-}
-
 // GetAccountCurrencies retrieves currencies an account can send and receive
-func (s *Service) GetAccountCurrencies(ctx context.Context, account string, ledgerIndex string) (*AccountCurrenciesResult, error) {
+func (s *Service) GetAccountCurrencies(ctx context.Context, account string, ledgerIndex string) (*query.AccountCurrenciesResult, error) {
 	return s.GetAccountCurrenciesPage(ctx, account, ledgerIndex, 10_000, "")
 }
 
 // GetAccountCurrenciesPage retrieves one owner-directory page of currencies.
 // The walk is bounded by the requested result limit and probes one additional
 // entry only to determine whether a continuation marker is needed.
-func (s *Service) GetAccountCurrenciesPage(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*AccountCurrenciesResult, error) {
-	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*AccountCurrenciesResult, error) {
+func (s *Service) GetAccountCurrenciesPage(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*query.AccountCurrenciesResult, error) {
+	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*query.AccountCurrenciesResult, error) {
 		accountKey := keylet.Account(accountID)
 		exists, err := targetLedger.ExistsContext(ctx, accountKey)
 		if err != nil {
@@ -1294,7 +1156,7 @@ func (s *Service) GetAccountCurrenciesPage(ctx context.Context, account string, 
 			return nil, walkErr
 		}
 
-		return &AccountCurrenciesResult{
+		return &query.AccountCurrenciesResult{
 			ReceiveCurrencies: sortedCurrencyCodes(receiveCurrencies),
 			SendCurrencies:    sortedCurrencyCodes(sendCurrencies),
 			LedgerIndex:       targetLedger.Sequence(),
@@ -1317,27 +1179,6 @@ func sortedCurrencyCodes(currencies map[[20]byte]string) []string {
 	return codes
 }
 
-// NFTInfo represents an individual NFT
-type NFTInfo struct {
-	Flags        uint16
-	Issuer       string
-	NFTokenID    string
-	NFTokenTaxon uint32
-	URI          string
-	NFTSerial    uint32
-	TransferFee  uint16
-}
-
-// AccountNFTsResult contains the result of account_nfts RPC
-type AccountNFTsResult struct {
-	Account     string
-	AccountNFTs []NFTInfo
-	LedgerIndex uint32
-	LedgerHash  [32]byte
-	Validated   bool
-	Marker      string
-}
-
 func parseAccountNFTMarker(marker string) ([32]byte, bool, error) {
 	var markerID [32]byte
 	if marker == "" {
@@ -1357,8 +1198,8 @@ func parseAccountNFTMarker(marker string) ([32]byte, bool, error) {
 	return markerID, true, nil
 }
 
-func (s *Service) GetAccountNFTs(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*AccountNFTsResult, error) {
-	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*AccountNFTsResult, error) {
+func (s *Service) GetAccountNFTs(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*query.AccountNFTsResult, error) {
+	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*query.AccountNFTsResult, error) {
 		accountKey := keylet.Account(accountID)
 		exists, err := targetLedger.ExistsContext(ctx, accountKey)
 		if err != nil {
@@ -1438,9 +1279,9 @@ func (s *Service) GetAccountNFTs(ctx context.Context, account string, ledgerInde
 			current = nftPage{key: lastKey, page: pages[lastKey]}
 		}
 
-		result := &AccountNFTsResult{
+		result := &query.AccountNFTsResult{
 			Account:     account,
-			AccountNFTs: make([]NFTInfo, 0),
+			AccountNFTs: make([]query.NFTInfo, 0),
 			LedgerIndex: targetLedger.Sequence(),
 			LedgerHash:  targetLedger.Hash(),
 			Validated:   validated,
@@ -1496,25 +1337,6 @@ func (s *Service) GetAccountNFTs(ctx context.Context, account string, ledgerInde
 	})
 }
 
-// CurrencyBalance represents a currency balance for gateway_balances
-type CurrencyBalance struct {
-	Currency string
-	Value    string
-}
-
-// GatewayBalancesResult contains the result of gateway_balances RPC
-type GatewayBalancesResult struct {
-	Account        string
-	Obligations    map[string]string            // currency -> value
-	Balances       map[string][]CurrencyBalance // account -> []balance (hotwallets)
-	FrozenBalances map[string][]CurrencyBalance // account -> []balance
-	Assets         map[string][]CurrencyBalance // account -> []balance
-	Locked         map[string]string            // currency -> value (escrows)
-	LedgerIndex    uint32
-	LedgerHash     [32]byte
-	Validated      bool
-}
-
 // addEscrowLocked sums an Escrow into locked by currency ("XRP" or the IOU code).
 // MPT escrows are skipped because this response groups obligations by currency.
 func addEscrowLocked(locked map[string]tx.Amount, data []byte) {
@@ -1561,8 +1383,8 @@ func addIssuedSaturating(existing, add tx.Amount) (result tx.Amount) {
 }
 
 // GetGatewayBalances retrieves obligations and balances for a gateway account
-func (s *Service) GetGatewayBalances(ctx context.Context, account string, hotWallets []string, ledgerIndex string) (*GatewayBalancesResult, error) {
-	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*GatewayBalancesResult, error) {
+func (s *Service) GetGatewayBalances(ctx context.Context, account string, hotWallets []string, ledgerIndex string) (*query.GatewayBalancesResult, error) {
+	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*query.GatewayBalancesResult, error) {
 		hotWalletIDs := make(map[[20]byte]bool)
 		for _, hw := range hotWallets {
 			_, hwIDBytes, err := addresscodec.DecodeClassicAddressToAccountID(hw)
@@ -1574,10 +1396,10 @@ func (s *Service) GetGatewayBalances(ctx context.Context, account string, hotWal
 			hotWalletIDs[hwID] = true
 		}
 
-		obligations := make(map[string]tx.Amount)         // currency -> total obligations
-		hotBalances := make(map[string][]CurrencyBalance) // account -> balances
-		frozenBalances := make(map[string][]CurrencyBalance)
-		assets := make(map[string][]CurrencyBalance)
+		obligations := make(map[string]tx.Amount)               // currency -> total obligations
+		hotBalances := make(map[string][]query.CurrencyBalance) // account -> balances
+		frozenBalances := make(map[string][]query.CurrencyBalance)
+		assets := make(map[string][]query.CurrencyBalance)
 		locked := make(map[string]tx.Amount) // currency -> total escrowed
 
 		// Walk the gateway's owner directory: trust lines and escrows only.
@@ -1654,20 +1476,20 @@ func (s *Service) GetGatewayBalances(ctx context.Context, account string, hotWal
 
 			if hotWalletIDs[peerID] {
 				balanceText := gatewayBalance.Negate().Value()
-				hotBalances[peerAddr] = append(hotBalances[peerAddr], CurrencyBalance{
+				hotBalances[peerAddr] = append(hotBalances[peerAddr], query.CurrencyBalance{
 					Currency: currency,
 					Value:    balanceText,
 				})
 			} else if gatewayBalance.Signum() > 0 {
 				// Gateway holds currency from peer (unusual) — asset.
 				balanceText := gatewayBalance.Value()
-				assets[peerAddr] = append(assets[peerAddr], CurrencyBalance{
+				assets[peerAddr] = append(assets[peerAddr], query.CurrencyBalance{
 					Currency: currency,
 					Value:    balanceText,
 				})
 			} else if isFrozen {
 				balanceText := gatewayBalance.Negate().Value()
-				frozenBalances[peerAddr] = append(frozenBalances[peerAddr], CurrencyBalance{
+				frozenBalances[peerAddr] = append(frozenBalances[peerAddr], query.CurrencyBalance{
 					Currency: currency,
 					Value:    balanceText,
 				})
@@ -1697,7 +1519,7 @@ func (s *Service) GetGatewayBalances(ctx context.Context, account string, hotWal
 			lockedStr[curr] = amt.Value()
 		}
 
-		result := &GatewayBalancesResult{
+		result := &query.GatewayBalancesResult{
 			Account:     account,
 			LedgerIndex: targetLedger.Sequence(),
 			LedgerHash:  targetLedger.Hash(),
@@ -1724,28 +1546,6 @@ func (s *Service) GetGatewayBalances(ctx context.Context, account string, hotWal
 	})
 }
 
-// NoRippleCheckResult contains the result of noripple_check RPC
-type NoRippleCheckResult struct {
-	Problems     []string
-	Transactions []SuggestedTransaction
-	LedgerIndex  uint32
-	LedgerHash   [32]byte
-	Validated    bool
-	Marker       string
-	Inspected    uint32
-}
-
-// SuggestedTransaction represents a suggested transaction to fix NoRipple issues
-type SuggestedTransaction struct {
-	TransactionType string
-	Account         string
-	Fee             string
-	Sequence        uint32
-	SetFlag         uint32
-	Flags           uint32
-	LimitAmount     map[string]any
-}
-
 // TrustSet transaction flags for NoRipple
 const (
 	tfSetNoRipple   uint32 = 0x00020000
@@ -1767,15 +1567,15 @@ func (s *Service) noRippleCheckFee(ctx context.Context, targetLedger *ledger.Led
 }
 
 // GetNoRippleCheck checks trust lines for proper NoRipple flag settings
-func (s *Service) GetNoRippleCheck(ctx context.Context, account string, role string, ledgerIndex string, limit uint32, transactions bool) (*NoRippleCheckResult, error) {
+func (s *Service) GetNoRippleCheck(ctx context.Context, account string, role string, ledgerIndex string, limit uint32, transactions bool) (*query.NoRippleCheckResult, error) {
 	return s.GetNoRippleCheckPage(ctx, account, role, ledgerIndex, limit, "", transactions)
 }
 
 // GetNoRippleCheckPage checks one bounded owner-directory page for trust-line
 // NoRipple problems. Account-level warnings are emitted only on the first
 // page, matching the released RPC contract.
-func (s *Service) GetNoRippleCheckPage(ctx context.Context, account string, role string, ledgerIndex string, limit uint32, marker string, transactions bool) (*NoRippleCheckResult, error) {
-	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*NoRippleCheckResult, error) {
+func (s *Service) GetNoRippleCheckPage(ctx context.Context, account string, role string, ledgerIndex string, limit uint32, marker string, transactions bool) (*query.NoRippleCheckResult, error) {
+	return withAccountQuery(s, ctx, account, ledgerIndex, func(targetLedger *ledger.Ledger, accountID [20]byte, validated bool) (*query.NoRippleCheckResult, error) {
 		accountKey := keylet.Account(accountID)
 		exists, err := targetLedger.ExistsContext(ctx, accountKey)
 		if err != nil {
@@ -1812,7 +1612,7 @@ func (s *Service) GetNoRippleCheckPage(ctx context.Context, account string, role
 		bDefaultRipple := (accountRoot.Flags & state.LsfDefaultRipple) != 0
 
 		var problems []string
-		var suggestedTxs []SuggestedTransaction
+		var suggestedTxs []query.SuggestedTransaction
 		seq := accountRoot.Sequence
 		feeStr := ""
 		feeLoaded := false
@@ -1837,7 +1637,7 @@ func (s *Service) GetNoRippleCheckPage(ctx context.Context, account string, role
 				if err := loadFee(); err != nil {
 					return nil, err
 				}
-				suggestedTxs = append(suggestedTxs, SuggestedTransaction{
+				suggestedTxs = append(suggestedTxs, query.SuggestedTransaction{
 					TransactionType: "AccountSet",
 					Account:         account,
 					Fee:             feeStr,
@@ -1928,7 +1728,7 @@ func (s *Service) GetNoRippleCheckPage(ctx context.Context, account string, role
 							flags = tfSetNoRipple
 						}
 
-						suggestedTxs = append(suggestedTxs, SuggestedTransaction{
+						suggestedTxs = append(suggestedTxs, query.SuggestedTransaction{
 							TransactionType: "TrustSet",
 							Account:         account,
 							Fee:             feeStr,
@@ -1951,7 +1751,7 @@ func (s *Service) GetNoRippleCheckPage(ctx context.Context, account string, role
 			return nil, walkErr
 		}
 
-		return &NoRippleCheckResult{
+		return &query.NoRippleCheckResult{
 			Problems:     problems,
 			Transactions: suggestedTxs,
 			LedgerIndex:  targetLedger.Sequence(),
@@ -1964,7 +1764,7 @@ func (s *Service) GetNoRippleCheckPage(ctx context.Context, account string, role
 }
 
 // extractNFTInfo extracts NFT details from the NFTokenID
-func extractNFTInfo(tokenID [32]byte, uri string) NFTInfo {
+func extractNFTInfo(tokenID [32]byte, uri string) query.NFTInfo {
 	// NFTokenID format (32 bytes):
 	// Bytes 0-1: Flags (2 bytes, big endian)
 	// Bytes 2-3: TransferFee (2 bytes, big endian)
@@ -1985,7 +1785,7 @@ func extractNFTInfo(tokenID [32]byte, uri string) NFTInfo {
 	// The taxon cipher is an XOR mask, so applying it again recovers the taxon.
 	taxon := nftoken.CipheredTaxon(sequence, cipheredTaxon)
 
-	return NFTInfo{
+	return query.NFTInfo{
 		Flags:        flags,
 		Issuer:       issuer,
 		NFTokenID:    protocol.Hash256Hex(tokenID),
@@ -1994,185 +1794,4 @@ func extractNFTInfo(tokenID [32]byte, uri string) NFTInfo {
 		NFTSerial:    sequence,
 		TransferFee:  transferFee,
 	}
-}
-
-// DepositAuthorized checks both accounts and any supplied credentials on one ledger.
-func DepositAuthorized(ctx context.Context, targetLedger *ledger.Ledger, sourceAccount, destinationAccount string, credentials []string) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	_, srcIDBytes, err := addresscodec.DecodeClassicAddressToAccountID(sourceAccount)
-	if err != nil {
-		return false, fmt.Errorf("invalid source_account address: %w", err)
-	}
-	var srcID [20]byte
-	copy(srcID[:], srcIDBytes)
-
-	_, dstIDBytes, err := addresscodec.DecodeClassicAddressToAccountID(destinationAccount)
-	if err != nil {
-		return false, fmt.Errorf("invalid destination_account address: %w", err)
-	}
-	var dstID [20]byte
-	copy(dstID[:], dstIDBytes)
-
-	srcKey := keylet.Account(srcID)
-	exists, err := targetLedger.ExistsContext(ctx, srcKey)
-	if err != nil {
-		return false, fmt.Errorf("failed to check source account existence: %w", err)
-	}
-	if !exists {
-		return false, svcerr.ErrSrcAccountNotFound
-	}
-
-	dstKey := keylet.Account(dstID)
-	dstData, err := targetLedger.ReadContext(ctx, dstKey)
-	if err != nil {
-		return false, fmt.Errorf("failed to read destination account: %w", err)
-	}
-	if dstData == nil {
-		return false, svcerr.ErrDstAccountNotFound
-	}
-	dstAccountRoot, err := state.ParseAccountRoot(dstData)
-	if err != nil {
-		return false, fmt.Errorf("failed to parse destination account data: %w", err)
-	}
-
-	depositAuthRequired := (dstAccountRoot.Flags & state.LsfDepositAuth) != 0
-
-	// Self-deposit is always authorized.
-	sameAccount := srcID == dstID
-
-	// Validate credentials on-ledger if provided.
-	var sortedCredPairs []keylet.CredentialPair
-	credentialsPresent := credentials != nil
-	if credentialsPresent {
-		if len(credentials) == 0 {
-			return false, svcerr.ErrEmptyCredentials
-		}
-		if len(credentials) > 8 {
-			return false, svcerr.ErrTooManyCredentials
-		}
-		sortedCredPairs, err = validateCredentialsOnLedger(ctx, targetLedger, credentials, srcID)
-		if err != nil {
-			return false, err
-		}
-	}
-
-	depositAuthorized := true
-	if depositAuthRequired && !sameAccount {
-		// Direct account-to-account preauth.
-		depositPreauthKey := keylet.DepositPreauth(dstID, srcID)
-		exists, err := targetLedger.ExistsContext(ctx, depositPreauthKey)
-		if err != nil {
-			return false, fmt.Errorf("failed to check deposit preauthorization: %w", err)
-		}
-		depositAuthorized = exists
-
-		// Fall back to credential-based preauth.
-		if !depositAuthorized && credentialsPresent {
-			credPreauthKey := keylet.DepositPreauthCredentials(dstID, sortedCredPairs)
-			exists, err := targetLedger.ExistsContext(ctx, credPreauthKey)
-			if err != nil {
-				return false, fmt.Errorf("failed to check credential deposit preauthorization: %w", err)
-			}
-			depositAuthorized = exists
-		}
-	}
-
-	return depositAuthorized, nil
-}
-
-// validateCredentialsOnLedger checks each credential ID against the ledger
-// (existence, acceptance, expiry, ownership subject==srcAcct, duplicate
-// issuer+type) and returns the sorted pairs for the preauth lookup. Errors wrap
-// svcerr.ErrBadCredentials so the handler maps them via errors.Is.
-func validateCredentialsOnLedger(ctx context.Context, targetLedger *ledger.Ledger, credentials []string, srcAcct [20]byte) ([]keylet.CredentialPair, error) {
-	type credKey struct {
-		issuer         [20]byte
-		credentialType string
-	}
-
-	seen := make(map[credKey]struct{})
-	pairs := make([]keylet.CredentialPair, 0, len(credentials))
-
-	// Parent close time in Ripple-epoch seconds for the expiry check.
-	var parentCloseTimeSecs uint32
-	if t := targetLedger.ParentCloseTime(); !t.IsZero() {
-		switch secs := protocol.RippleSeconds(t); {
-		case secs > math.MaxUint32:
-			parentCloseTimeSecs = math.MaxUint32
-		case secs > 0:
-			parentCloseTimeSecs = uint32(secs)
-		}
-	}
-
-	for _, value := range credentials {
-		var credHash [32]byte
-		if value != "0" {
-			var err error
-			credHash, err = protocol.Hash256FromHex(value)
-			if err != nil {
-				return nil, svcerr.ErrInvalidCredentialFormat
-			}
-		}
-		// A zero key names an entry that cannot exist.
-		if credHash == ([32]byte{}) {
-			return nil, fmt.Errorf("%w: credentials don't exist", svcerr.ErrBadCredentials)
-		}
-
-		credKeylet := keylet.CredentialByID(credHash)
-		credData, err := targetLedger.ReadContext(ctx, credKeylet)
-		if err != nil {
-			return nil, err
-		}
-		if credData == nil {
-			return nil, fmt.Errorf("%w: credentials don't exist", svcerr.ErrBadCredentials)
-		}
-
-		credEntry, err := credential.ParseCredentialEntry(credData)
-		if err != nil {
-			return nil, fmt.Errorf("%w: credentials don't exist", svcerr.ErrBadCredentials)
-		}
-
-		// Check accepted flag.
-		if !credEntry.IsAccepted() {
-			return nil, fmt.Errorf("%w: credentials aren't accepted", svcerr.ErrBadCredentials)
-		}
-
-		// Check expiry.
-		if credential.CheckCredentialExpired(credEntry, parentCloseTimeSecs) {
-			return nil, fmt.Errorf("%w: credentials are expired", svcerr.ErrBadCredentials)
-		}
-
-		// Check ownership: subject must match source account.
-		if credEntry.Subject != srcAcct {
-			return nil, fmt.Errorf("%w: credentials doesn't belong to the root account", svcerr.ErrBadCredentials)
-		}
-
-		// Check for duplicates (same issuer + credentialType).
-		key := credKey{
-			issuer:         credEntry.Issuer,
-			credentialType: string(credEntry.CredentialType),
-		}
-		if _, exists := seen[key]; exists {
-			return nil, fmt.Errorf("%w: duplicates in credentials", svcerr.ErrBadCredentials)
-		}
-		seen[key] = struct{}{}
-
-		pairs = append(pairs, keylet.CredentialPair{
-			Issuer:         credEntry.Issuer,
-			CredentialType: credEntry.CredentialType,
-		})
-	}
-
-	// Sort by (issuer, credentialType) for a deterministic keylet.
-	sort.Slice(pairs, func(i, j int) bool {
-		cmp := bytes.Compare(pairs[i].Issuer[:], pairs[j].Issuer[:])
-		if cmp != 0 {
-			return cmp < 0
-		}
-		return bytes.Compare(pairs[i].CredentialType, pairs[j].CredentialType) < 0
-	})
-
-	return pairs, nil
 }

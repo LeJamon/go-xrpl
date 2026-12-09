@@ -7,6 +7,7 @@ import (
 	"math/bits"
 
 	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	txengine "github.com/LeJamon/go-xrpl/internal/tx/engine"
 	"github.com/LeJamon/go-xrpl/internal/tx/sign"
 
@@ -25,50 +26,6 @@ import (
 	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 )
-
-// SubmitResult contains the result of submitting a transaction
-type SubmitResult struct {
-	// Result is the engine result code
-	Result ter.Result
-
-	// Applied indicates if the transaction was applied to the ledger
-	Applied bool
-
-	// Kept indicates that submission retained the transaction for retry.
-	Kept bool
-
-	// Fee is the fee charged (in drops)
-	Fee uint64
-
-	// Metadata contains the changes made by the transaction
-	Metadata *tx.Metadata
-
-	// Message is a human-readable result message
-	Message string
-
-	// CurrentLedger is the current open ledger sequence
-	CurrentLedger uint32
-	// CurrentLedgerCloseTime is the open-ledger close time in Ripple-epoch seconds.
-	CurrentLedgerCloseTime int64
-
-	// ValidatedLedger is the highest validated ledger sequence
-	ValidatedLedger uint32
-
-	// CurrentLedgerState is the immutable state snapshot captured at submit
-	// time. It is nil when no validated ledger exists or the authoritative
-	// account/fee state could not be derived.
-	CurrentLedgerState *SubmitLedgerState
-}
-
-// SubmitLedgerState contains the current-ledger values returned by submit.
-// The pointer on SubmitResult distinguishes an unavailable snapshot from
-// valid zero-valued fields.
-type SubmitLedgerState struct {
-	ValidatedLedgerIndex     uint32
-	OpenLedgerCost           uint64
-	AccountSequenceNext      uint32
-	AccountSequenceAvailable uint32
-}
 
 // SubmitTransaction is the RPC entry point for tx ingress. It mirrors
 // rippled NetworkOPsImp::processTransaction → openLedger().modify
@@ -92,7 +49,7 @@ type SubmitLedgerState struct {
 //
 // Detached ingress owns one private execution slot. The open-ledger gate is
 // held only while capturing the published inputs and fencing the result.
-func (s *Service) SubmitTransaction(transaction tx.Transaction, rawBlob []byte, failHard bool) (*SubmitResult, error) {
+func (s *Service) SubmitTransaction(transaction tx.Transaction, rawBlob []byte, failHard bool) (*query.SubmitResult, error) {
 	defer s.retryReadyHeld()
 	s.mu.RLock()
 	openLedgerView := s.openLedgerView
@@ -123,7 +80,7 @@ func (s *Service) SubmitTransaction(transaction tx.Transaction, rawBlob []byte, 
 
 	ptx, parseErr := openledger.ParsePendingTx(blob)
 	if parseErr != nil {
-		return &SubmitResult{
+		return &query.SubmitResult{
 			Result:        ter.TemMALFORMED,
 			Message:       ter.TemMALFORMED.Message(),
 			CurrentLedger: openLedgerView.Current().Sequence(),
@@ -210,13 +167,13 @@ func (s *Service) SubmitTransaction(transaction tx.Transaction, rawBlob []byte, 
 			}
 			switch validationErr.kind {
 			case detachedIngressSignatureFailure:
-				return &SubmitResult{
+				return &query.SubmitResult{
 					Result:        ter.TemBAD_SIGNATURE,
 					Message:       ter.TemBAD_SIGNATURE.Message(),
 					CurrentLedger: currentSeq,
 				}, nil
 			case detachedIngressLocalFailure:
-				return &SubmitResult{
+				return &query.SubmitResult{
 					Result:        ter.TemMALFORMED,
 					Message:       ter.TemMALFORMED.Message(),
 					CurrentLedger: currentSeq,
@@ -226,7 +183,7 @@ func (s *Service) SubmitTransaction(transaction tx.Transaction, rawBlob []byte, 
 		return nil, submitErr
 	}
 	currentSeq := current.Sequence()
-	result := &SubmitResult{
+	result := &query.SubmitResult{
 		Result:        outcome.Result,
 		Applied:       outcome.Applied,
 		Kept:          kept || outcome.Result == ter.TerQUEUED,
@@ -255,7 +212,7 @@ func (s *Service) submitLedgerState(
 	cfg openledger.ApplyConfig,
 	validatedLedger *ledger.Ledger,
 	txQueue *txq.TxQ,
-) *SubmitLedgerState {
+) *query.SubmitLedgerState {
 	if current == nil || parsedTx == nil || validatedLedger == nil {
 		return nil
 	}
@@ -313,7 +270,7 @@ func (s *Service) submitLedgerState(
 		availableSeq = feeAndSeq.AvailableSeq
 	}
 
-	return &SubmitLedgerState{
+	return &query.SubmitLedgerState{
 		ValidatedLedgerIndex:     validatedLedger.Sequence(),
 		OpenLedgerCost:           openLedgerCost,
 		AccountSequenceNext:      accountSeq,
@@ -585,26 +542,11 @@ func mulDivU64(a, b, c uint64) (uint64, bool) {
 	return lo / c, true
 }
 
-// TransactionResult contains a transaction and its metadata
-type TransactionResult struct {
-	TxData      []byte
-	LedgerIndex uint32
-	LedgerHash  [32]byte
-	Validated   bool
-	TxIndex     uint32
-	CloseTime   int64
-}
-
-type LedgerContext struct {
-	Hash      [32]byte
-	CloseTime int64
-}
-
 // getOpenTransactionLocked looks up a transaction in the authoritative
 // open-ledger view. The caller must hold s.mu.RLock or s.mu. Accepted leaves
 // carry transaction and metadata; startup replay leaves carry only the raw
 // canonical transaction until the ledger closes.
-func (s *Service) getOpenTransactionLocked(txHash [32]byte) (*TransactionResult, bool, error) {
+func (s *Service) getOpenTransactionLocked(txHash [32]byte) (*query.TransactionResult, bool, error) {
 	if s.openLedgerView == nil {
 		return nil, false, nil
 	}
@@ -640,7 +582,7 @@ func (s *Service) getOpenTransactionLocked(txHash [32]byte) (*TransactionResult,
 	return result, true, nil
 }
 
-func transactionResultFromRawBlob(blob []byte, txHash [32]byte, source string) (*TransactionResult, error) {
+func transactionResultFromRawBlob(blob []byte, txHash [32]byte, source string) (*query.TransactionResult, error) {
 	parsed, err := tx.ParseFromBinary(blob)
 	if err != nil {
 		return nil, fmt.Errorf("%w: parse %s transaction: %v", svcerr.ErrTxnDataCorrupt, source, err)
@@ -656,7 +598,7 @@ func transactionResultFromRawBlob(blob []byte, txHash [32]byte, source string) (
 	if err != nil {
 		return nil, fmt.Errorf("%w: encode %s transaction: %v", svcerr.ErrTxnDataCorrupt, source, err)
 	}
-	return &TransactionResult{
+	return &query.TransactionResult{
 		TxData: txData,
 		// Transactions outside a closed ledger are not validated and have no
 		// ledger metadata. Keep the closed-ledger fields at zero/invalid values.
@@ -665,12 +607,12 @@ func transactionResultFromRawBlob(blob []byte, txHash [32]byte, source string) (
 }
 
 // GetTransaction retrieves a pending or historical transaction by hash.
-func (s *Service) GetTransaction(txHash [32]byte) (*TransactionResult, error) {
+func (s *Service) GetTransaction(txHash [32]byte) (*query.TransactionResult, error) {
 	result, _, err := s.getTransaction(context.Background(), txHash, nil)
 	return result, err
 }
 
-func (s *Service) getCachedTransaction(txHash [32]byte) (*TransactionResult, error) {
+func (s *Service) getCachedTransaction(txHash [32]byte) (*query.TransactionResult, error) {
 	s.mu.RLock()
 	openResult, found, openErr := s.getOpenTransactionLocked(txHash)
 	queue := s.txQueue
@@ -708,7 +650,7 @@ func (s *Service) getCachedTransaction(txHash [32]byte) (*TransactionResult, err
 	return nil, svcerr.ErrTxnNotFound
 }
 
-func (s *Service) getHistoricalTransaction(txHash [32]byte) (*TransactionResult, error) {
+func (s *Service) getHistoricalTransaction(txHash [32]byte) (*query.TransactionResult, error) {
 	s.historyComponent.mu.RLock()
 	defer s.historyComponent.mu.RUnlock()
 
@@ -737,7 +679,7 @@ func (s *Service) getHistoricalTransaction(txHash [32]byte) (*TransactionResult,
 		txIndex = invalidTransactionIndex
 	}
 
-	return &TransactionResult{
+	return &query.TransactionResult{
 		TxData:      txData,
 		LedgerIndex: ledgerSeq,
 		LedgerHash:  l.Hash(),
@@ -747,9 +689,9 @@ func (s *Service) getHistoricalTransaction(txHash [32]byte) (*TransactionResult,
 	}, nil
 }
 
-func (s *Service) GetLedgerContext(ctx context.Context, sequence uint32) (*LedgerContext, error) {
+func (s *Service) GetLedgerContext(ctx context.Context, sequence uint32) (*query.LedgerContext, error) {
 	if l, err := s.GetLedgerBySequence(sequence); err == nil && l != nil {
-		return &LedgerContext{Hash: l.Hash(), CloseTime: protocol.RippleSeconds(l.CloseTime())}, nil
+		return &query.LedgerContext{Hash: l.Hash(), CloseTime: protocol.RippleSeconds(l.CloseTime())}, nil
 	}
 
 	s.mu.RLock()
@@ -765,7 +707,7 @@ func (s *Service) GetLedgerContext(ctx context.Context, sequence uint32) (*Ledge
 	if info == nil {
 		return nil, svcerr.ErrLedgerNotFound
 	}
-	return &LedgerContext{
+	return &query.LedgerContext{
 		Hash:      [32]byte(info.Hash),
 		CloseTime: protocol.RippleSeconds(info.CloseTime),
 	}, nil
@@ -773,14 +715,14 @@ func (s *Service) GetLedgerContext(ctx context.Context, sequence uint32) (*Ledge
 
 // GetTransactionWithRange returns an unvalidated in-memory transaction before
 // consulting the relational transaction table for the requested range.
-func (s *Service) GetTransactionWithRange(ctx context.Context, txHash [32]byte, minLedger, maxLedger uint32) (*TransactionResult, relationaldb.TxSearchResult, error) {
+func (s *Service) GetTransactionWithRange(ctx context.Context, txHash [32]byte, minLedger, maxLedger uint32) (*query.TransactionResult, relationaldb.TxSearchResult, error) {
 	return s.getTransaction(ctx, txHash, &relationaldb.LedgerRange{
 		Min: relationaldb.LedgerIndex(minLedger),
 		Max: relationaldb.LedgerIndex(maxLedger),
 	})
 }
 
-func (s *Service) getTransaction(ctx context.Context, txHash [32]byte, ledgerRange *relationaldb.LedgerRange) (*TransactionResult, relationaldb.TxSearchResult, error) {
+func (s *Service) getTransaction(ctx context.Context, txHash [32]byte, ledgerRange *relationaldb.LedgerRange) (*query.TransactionResult, relationaldb.TxSearchResult, error) {
 	cached, cacheErr := s.getCachedTransaction(txHash)
 	if cacheErr != nil && !errors.Is(cacheErr, svcerr.ErrTxnNotFound) {
 		return nil, relationaldb.TxSearchUnknown, cacheErr
@@ -846,7 +788,7 @@ func (s *Service) getTransaction(ctx context.Context, txHash [32]byte, ledgerRan
 		validated = dbResult.Status == "validated"
 	}
 
-	return &TransactionResult{
+	return &query.TransactionResult{
 		TxData:      txData,
 		LedgerIndex: uint32(dbResult.LedgerSeq),
 		LedgerHash:  ledgerHash,
@@ -858,7 +800,7 @@ func (s *Service) getTransaction(ctx context.Context, txHash [32]byte, ledgerRan
 
 // SimulateTransaction runs a transaction against a snapshot of the open ledger
 // without committing changes. Returns the result and metadata.
-func (s *Service) SimulateTransaction(transaction tx.Transaction) (*SubmitResult, error) {
+func (s *Service) SimulateTransaction(transaction tx.Transaction) (*query.SubmitResult, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -927,7 +869,7 @@ func (s *Service) SimulateTransaction(transaction tx.Transaction) (*SubmitResult
 		applyResult = *last
 	}
 
-	result := &SubmitResult{
+	result := &query.SubmitResult{
 		Result:                 applyResult.Result,
 		Applied:                applyResult.Applied,
 		Fee:                    applyResult.Fee,
@@ -945,26 +887,6 @@ func (s *Service) SimulateTransaction(transaction tx.Transaction) (*SubmitResult
 	return result, nil
 }
 
-// AccountTxResult contains the result of account_tx query
-type AccountTxResult struct {
-	Account      string                        `json:"account"`
-	LedgerMin    uint32                        `json:"ledger_index_min"`
-	LedgerMax    uint32                        `json:"ledger_index_max"`
-	Limit        uint32                        `json:"limit"`
-	Marker       *relationaldb.AccountTxMarker `json:"marker,omitempty"`
-	Transactions []AccountTransaction          `json:"transactions"`
-	Validated    bool                          `json:"validated"`
-}
-
-// AccountTransaction contains transaction data for account_tx
-type AccountTransaction struct {
-	Hash        [32]byte `json:"hash"`
-	LedgerIndex uint32   `json:"ledger_index"`
-	TxnSeq      uint32   `json:"txn_seq"`
-	TxBlob      []byte   `json:"tx_blob,omitempty"`
-	Meta        []byte   `json:"meta,omitempty"`
-}
-
 // UseTxTables reports whether the transaction tables backing the
 // tx-history queries below are available, i.e. a relational DB is
 // configured. Mirrors rippled config().useTxTables().
@@ -974,11 +896,11 @@ func (s *Service) UseTxTables() bool {
 
 // GetAccountTransactionsWithDelegate retrieves delegated transaction history
 // for an account.
-func (s *Service) GetAccountTransactionsWithDelegate(ctx context.Context, account string, ledgerMin, ledgerMax int64, limit uint32, marker *relationaldb.AccountTxMarker, forward bool, delegate *relationaldb.AccountTxDelegateFilter) (*AccountTxResult, error) {
+func (s *Service) GetAccountTransactionsWithDelegate(ctx context.Context, account string, ledgerMin, ledgerMax int64, limit uint32, marker *relationaldb.AccountTxMarker, forward bool, delegate *relationaldb.AccountTxDelegateFilter) (*query.AccountTxResult, error) {
 	return s.getAccountTransactions(ctx, account, ledgerMin, ledgerMax, limit, marker, forward, delegate)
 }
 
-func (s *Service) getAccountTransactions(ctx context.Context, account string, ledgerMin, ledgerMax int64, limit uint32, marker *relationaldb.AccountTxMarker, forward bool, delegate *relationaldb.AccountTxDelegateFilter) (*AccountTxResult, error) {
+func (s *Service) getAccountTransactions(ctx context.Context, account string, ledgerMin, ledgerMax int64, limit uint32, marker *relationaldb.AccountTxMarker, forward bool, delegate *relationaldb.AccountTxDelegateFilter) (*query.AccountTxResult, error) {
 	// Snapshot the validated-seq bound under the lock, then release it before
 	// the DB pages: relationalDB is immutable and the query needs no other
 	// service state, so holding s.mu across the I/O would block consensus close
@@ -1051,18 +973,18 @@ func (s *Service) getAccountTransactions(ctx context.Context, account string, le
 	}
 
 	// Convert to result
-	result := &AccountTxResult{
+	result := &query.AccountTxResult{
 		Account:      account,
 		LedgerMin:    uint32(txResult.LedgerRange.Min),
 		LedgerMax:    uint32(txResult.LedgerRange.Max),
 		Limit:        txResult.Limit,
 		Marker:       txResult.Marker,
-		Transactions: make([]AccountTransaction, 0, len(txResult.Transactions)),
+		Transactions: make([]query.AccountTransaction, 0, len(txResult.Transactions)),
 		Validated:    true,
 	}
 
 	for _, txInfo := range txResult.Transactions {
-		result.Transactions = append(result.Transactions, AccountTransaction{
+		result.Transactions = append(result.Transactions, query.AccountTransaction{
 			Hash:        [32]byte(txInfo.Hash),
 			LedgerIndex: uint32(txInfo.LedgerSeq),
 			TxnSeq:      txInfo.TxnSeq,
@@ -1074,15 +996,9 @@ func (s *Service) getAccountTransactions(ctx context.Context, account string, le
 	return result, nil
 }
 
-// TxHistoryResult contains the result of tx_history query
-type TxHistoryResult struct {
-	Index        uint32               `json:"index"`
-	Transactions []AccountTransaction `json:"txs"`
-}
-
 // GetTransactionHistory retrieves recent transactions.
 // The supplied ctx is forwarded to the relational DB query.
-func (s *Service) GetTransactionHistory(ctx context.Context, startIndex uint32) (*TxHistoryResult, error) {
+func (s *Service) GetTransactionHistory(ctx context.Context, startIndex uint32) (*query.TxHistoryResult, error) {
 	// relationalDB is set once at construction; this read-only query touches no
 	// mutable service state, so it must not hold s.mu while the DB pages — a
 	// slow page would otherwise block consensus close.
@@ -1095,13 +1011,13 @@ func (s *Service) GetTransactionHistory(ctx context.Context, startIndex uint32) 
 		return nil, err
 	}
 
-	result := &TxHistoryResult{
+	result := &query.TxHistoryResult{
 		Index:        startIndex,
-		Transactions: make([]AccountTransaction, 0, len(txInfos)),
+		Transactions: make([]query.AccountTransaction, 0, len(txInfos)),
 	}
 
 	for _, txInfo := range txInfos {
-		result.Transactions = append(result.Transactions, AccountTransaction{
+		result.Transactions = append(result.Transactions, query.AccountTransaction{
 			Hash:        [32]byte(txInfo.Hash),
 			LedgerIndex: uint32(txInfo.LedgerSeq),
 			TxBlob:      txInfo.RawTxn,

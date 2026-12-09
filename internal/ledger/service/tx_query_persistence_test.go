@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 	sqlitedb "github.com/LeJamon/go-xrpl/storage/relationaldb/sqlite"
 	"github.com/stretchr/testify/require"
@@ -113,7 +114,7 @@ func TestGetTransactionWaitsForValidatedPersistence(t *testing.T) {
 	seq, txHash := acceptAndValidatePersistenceTestPayment(t, svc, gated, "tx-query-persistence")
 
 	type result struct {
-		value    *TransactionResult
+		value    *query.TransactionResult
 		searched relationaldb.TxSearchResult
 		err      error
 	}
@@ -166,7 +167,7 @@ func TestGetTransactionWithRangeCancellationDuringValidatedPersistence(t *testin
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	type result struct {
-		value    *TransactionResult
+		value    *query.TransactionResult
 		searched relationaldb.TxSearchResult
 		err      error
 	}

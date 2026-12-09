@@ -14,6 +14,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/codec/addresscodec"
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/keylet"
@@ -227,7 +228,7 @@ func TestGetNFTSellOffers_XRPAndIOU(t *testing.T) {
 		t.Fatalf("expected 3 sell offers, got %d", len(res.Offers))
 	}
 
-	byIndex := map[string]NFTOfferInfo{}
+	byIndex := map[string]query.NFTOfferInfo{}
 	for _, o := range res.Offers {
 		byIndex[o.NFTOfferIndex] = o
 	}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/shamap"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -35,7 +36,7 @@ func TestPublishedFrontier_AdvancesBeforeCallback(t *testing.T) {
 	require.NoError(t, err)
 
 	validated := makeStubLedger(t, 10, [32]byte{0x10}, [32]byte{0x09})
-	var observed ServerInfo
+	var observed query.ServerInfo
 	setEventSinkFunc(svc, func(*LedgerAcceptedEvent) {
 		observed = svc.GetServerInfo()
 	})

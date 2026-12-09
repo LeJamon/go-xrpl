@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
@@ -125,7 +126,7 @@ func TestGetTransactionPreservesRelationalErrors(t *testing.T) {
 	}
 
 	for _, ranged := range []bool{false, true} {
-		var result *TransactionResult
+		var result *query.TransactionResult
 		var lookupErr error
 		if ranged {
 			result, _, lookupErr = svc.GetTransactionWithRange(t.Context(), [32]byte{1}, 1, 2)

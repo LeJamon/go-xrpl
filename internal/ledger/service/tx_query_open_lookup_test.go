@@ -8,6 +8,7 @@ import (
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/testing/payment"
@@ -122,7 +123,7 @@ func TestGetTransactionIgnoresRelayCachesButReturnsHeldPool(t *testing.T) {
 	}
 }
 
-func requireHeldTxOnly(t *testing.T, result *TransactionResult, err error, raw []byte) {
+func requireHeldTxOnly(t *testing.T, result *query.TransactionResult, err error, raw []byte) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf("held transaction lookup: %v", err)

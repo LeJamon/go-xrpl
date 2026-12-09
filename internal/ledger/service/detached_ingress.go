@@ -10,6 +10,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/localtxs"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/replayfault"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/txq"
@@ -144,7 +145,7 @@ type detachedIngressRequest struct {
 
 type detachedIngressCommitData struct {
 	hold        *heldAdmission
-	ledgerState *SubmitLedgerState
+	ledgerState *query.SubmitLedgerState
 	proposed    *SubmittedTxEvent
 }
 
