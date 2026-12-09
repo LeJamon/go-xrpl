@@ -109,8 +109,7 @@ type Entry struct {
 	AllowBadCurrencyDecode bool
 
 	// Fields lists every field carried by this entry type. The macro's fields
-	// must keep ledger_entries.macro order, which Formats reports; Flags and
-	// DecodeOnly fields are not in the macro and may sit anywhere.
+	// must keep ledger_entries.macro order, which Formats reports.
 	Fields []Field
 }
 

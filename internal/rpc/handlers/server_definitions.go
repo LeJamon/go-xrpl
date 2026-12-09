@@ -162,8 +162,6 @@ func txFormatFieldsToJSON(fields []tx.FormatField) []any {
 	return arr
 }
 
-// buildLedgerFormatsSection renders LEDGER_ENTRY_FORMATS from the ledger-entry
-// templates in schema.Specs.
 func buildLedgerFormatsSection() map[string]any {
 	formats := schema.Formats()
 	out := make(map[string]any, len(formats)+1)

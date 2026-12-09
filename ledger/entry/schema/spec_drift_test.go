@@ -13,13 +13,6 @@ import (
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
-// TestSpecCoversRippledMacro fails when an entry type in Specs is missing a
-// field that rippled's ledger_entries.macro lists for the same type, or lists
-// its fields in a different order (Formats, and so server_definitions, reports
-// that order). Catches the class of bug where a new optional field is added in
-// rippled (or to an existing amendment) and ships on the wire without a
-// matching arm on the typed Decode path — which would surface as runtime
-// ErrUnknownField.
 func TestSpecCoversRippledMacro(t *testing.T) {
 	macroPath := rippled.File(t, "include/xrpl/protocol/detail/ledger_entries.macro")
 
