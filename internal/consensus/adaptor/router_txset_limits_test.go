@@ -2,7 +2,6 @@ package adaptor
 
 import (
 	"bytes"
-	"sync"
 	"testing"
 	"time"
 
@@ -12,29 +11,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-type txSetResourceRecordingSender struct {
-	retryRecordingSender
-	mu      sync.Mutex
-	charges []txSetResourceCharge
-}
-
-type txSetResourceCharge struct {
-	peerID uint64
-	reason string
-}
-
-func (s *txSetResourceRecordingSender) IncPeerBadData(peerID uint64, reason string) {
-	s.mu.Lock()
-	s.charges = append(s.charges, txSetResourceCharge{peerID: peerID, reason: reason})
-	s.mu.Unlock()
-}
-
-func (s *txSetResourceRecordingSender) badDataCharges() []txSetResourceCharge {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]txSetResourceCharge(nil), s.charges...)
-}
 
 func resourceTxSetID(value byte) consensus.TxSetID {
 	var id consensus.TxSetID
@@ -63,7 +39,7 @@ func resourceAcquireState(t *testing.T, retained int64) *txSetAcquireState {
 }
 
 func TestTxSetAcquire_ActiveCountBound(t *testing.T) {
-	router, _ := newRetryRouter(t)
+	router := newRouterFixture(t, withEngine(&mockEngine{})).router
 	oldestUpdate := time.Now().Add(-time.Second)
 
 	for i := 0; i < txSetAcquireMaxActive; i++ {
@@ -88,14 +64,14 @@ func TestTxSetAcquire_ActiveCountBound(t *testing.T) {
 }
 
 func TestTxSetAcquire_AdmissionRejectsZeroID(t *testing.T) {
-	router, _ := newRetryRouter(t)
+	router := newRouterFixture(t, withEngine(&mockEngine{})).router
 
 	assert.False(t, router.admitTxSetStillNeeded(consensus.TxSetID{}))
 	assert.Empty(t, router.txSetAcquire)
 }
 
 func TestTxSetAcquire_ActiveCountReclaimsDormantState(t *testing.T) {
-	router, _ := newRetryRouter(t)
+	router := newRouterFixture(t, withEngine(&mockEngine{})).router
 	dormantID := resourceTxSetID(1)
 	dormant := resourceAcquireState(t, 1024)
 	dormant.done = true
@@ -142,18 +118,16 @@ func TestTxSetAcquire_ReplyWorkBound(t *testing.T) {
 
 	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			router, _ := newRetryRouter(t)
-			sender := &txSetResourceRecordingSender{}
-			router.gossip = sender
+			f := newRouterFixture(t, withEngine(&mockEngine{}))
 			id := resourceTxSetID(byte(i + 1))
-			router.handleTxSetData(resourceLedgerData(id, tt.nodes), 7)
+			f.router.handleTxSetData(resourceLedgerData(id, tt.nodes), 7)
 
-			router.txSetAcquireMu.Lock()
-			assert.NotContains(t, router.txSetAcquire, id)
-			router.txSetAcquireMu.Unlock()
+			f.router.txSetAcquireMu.Lock()
+			assert.NotContains(t, f.router.txSetAcquire, id)
+			f.router.txSetAcquireMu.Unlock()
 			assert.Equal(t,
-				[]txSetResourceCharge{{peerID: 7, reason: "txset-resource-limit"}},
-				sender.badDataCharges(),
+				[]badDataCall{{peerID: 7, reason: "txset-resource-limit"}},
+				txSetBadData(f.net),
 			)
 		})
 	}
@@ -161,7 +135,7 @@ func TestTxSetAcquire_ReplyWorkBound(t *testing.T) {
 
 func TestTxSetAcquire_RetainedByteBounds(t *testing.T) {
 	t.Run("per set", func(t *testing.T) {
-		router, _ := newRetryRouter(t)
+		router := newRouterFixture(t, withEngine(&mockEngine{})).router
 		id := resourceTxSetID(1)
 		state := resourceAcquireState(t, txSetAcquireMaxSetBytes-4)
 		router.txSetAcquire[id] = state
@@ -176,7 +150,7 @@ func TestTxSetAcquire_RetainedByteBounds(t *testing.T) {
 	})
 
 	t.Run("global", func(t *testing.T) {
-		router, _ := newRetryRouter(t)
+		router := newRouterFixture(t, withEngine(&mockEngine{})).router
 		currentID := resourceTxSetID(1)
 		current := resourceAcquireState(t, 0)
 		router.txSetAcquire[currentID] = current
@@ -195,7 +169,7 @@ func TestTxSetAcquire_RetainedByteBounds(t *testing.T) {
 	})
 
 	t.Run("global pressure reclaims oldest dormant map", func(t *testing.T) {
-		router, _ := newRetryRouter(t)
+		router := newRouterFixture(t, withEngine(&mockEngine{})).router
 		ld, txSetID := rootOnlyTxSetLedgerData(t, 8)
 		var oldestID consensus.TxSetID
 		for i := 0; i < int(txSetAcquireMaxGlobalBytes/txSetAcquireMaxSetBytes); i++ {
@@ -227,7 +201,7 @@ func TestTxSetAcquire_RetainedByteBounds(t *testing.T) {
 
 	t.Run("rejected first reply leaves no state", func(t *testing.T) {
 		for _, rootData := range [][]byte{nil, {1}} {
-			router, _ := newRetryRouter(t)
+			router := newRouterFixture(t, withEngine(&mockEngine{})).router
 			for i := 0; i < int(txSetAcquireMaxGlobalBytes/txSetAcquireMaxSetBytes); i++ {
 				id := resourceTxSetID(byte(i + 2))
 				router.txSetAcquire[id] = resourceAcquireState(t, txSetAcquireMaxSetBytes)
@@ -247,7 +221,7 @@ func TestTxSetAcquire_RetainedByteBounds(t *testing.T) {
 }
 
 func TestTxSetAcquire_DuplicateNodesDoNotInflateRetainedBytes(t *testing.T) {
-	router, _ := newRetryRouter(t)
+	router := newRouterFixture(t, withEngine(&mockEngine{})).router
 	ld, txSetID := rootOnlyTxSetLedgerData(t, 8)
 	router.MarkTxSetStillNeeded(txSetID)
 
@@ -266,7 +240,7 @@ func TestTxSetAcquire_DuplicateNodesDoNotInflateRetainedBytes(t *testing.T) {
 }
 
 func TestTxSetAcquire_DuplicateHeavyReplyCanUseRemainingSetBudget(t *testing.T) {
-	router, _ := newRetryRouter(t)
+	router := newRouterFixture(t, withEngine(&mockEngine{})).router
 	_, rawID, wireNodes := buildTxSetForTest(t, 8)
 	txSetID := consensus.TxSetID(rawID)
 	root := message.LedgerNode{NodeID: wireNodes[0].NodeID, NodeData: wireNodes[0].Data}
@@ -321,7 +295,7 @@ func TestTxSetAcquire_DuplicateHeavyReplyCanUseRemainingSetBudget(t *testing.T) 
 
 func TestTxSetAcquire_CleanupReleasesRetainedBytes(t *testing.T) {
 	t.Run("completion", func(t *testing.T) {
-		router, _ := newRetryRouter(t)
+		router := newRouterFixture(t, withEngine(&mockEngine{})).router
 		_, rawID, wireNodes := buildTxSetForTest(t, 4)
 		txSetID := consensus.TxSetID(rawID)
 		router.MarkTxSetStillNeeded(txSetID)
@@ -339,7 +313,7 @@ func TestTxSetAcquire_CleanupReleasesRetainedBytes(t *testing.T) {
 	})
 
 	t.Run("recoverable failure", func(t *testing.T) {
-		router, _ := newRetryRouter(t)
+		router := newRouterFixture(t, withEngine(&mockEngine{})).router
 		id := resourceTxSetID(1)
 		state := resourceAcquireState(t, 1024)
 		router.txSetAcquire[id] = state
@@ -356,7 +330,7 @@ func TestTxSetAcquire_CleanupReleasesRetainedBytes(t *testing.T) {
 	})
 
 	t.Run("ttl sweep", func(t *testing.T) {
-		router, _ := newRetryRouter(t)
+		router := newRouterFixture(t, withEngine(&mockEngine{})).router
 		id := resourceTxSetID(1)
 		state := resourceAcquireState(t, 1024)
 		state.lastUpdate = time.Now().Add(-txSetAcquireTTL - time.Second)

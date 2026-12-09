@@ -20,18 +20,6 @@ type blockedTxSetLearningLookup struct {
 	once    sync.Once
 }
 
-type txSetLearningCaptureEngine struct {
-	*mockEngine
-	blobs [][]byte
-}
-
-func (e *txSetLearningCaptureEngine) OnTxSet(id consensus.TxSetID, blobs [][]byte) error {
-	for _, blob := range blobs {
-		e.blobs = append(e.blobs, append([]byte(nil), blob...))
-	}
-	return e.mockEngine.OnTxSet(id, blobs)
-}
-
 func (l *blockedTxSetLearningLookup) OpenLedgerHasTx([32]byte) (bool, error) {
 	l.once.Do(func() { close(l.entered) })
 	<-l.release
@@ -114,7 +102,13 @@ func TestTxSetLearningQueueCopiesBlob(t *testing.T) {
 
 func TestTxSetLearningSaturationPreservesConsensusSet(t *testing.T) {
 	a := newTestAdaptor(t)
-	engine := &txSetLearningCaptureEngine{mockEngine: &mockEngine{}}
+	var blobs [][]byte
+	engine := &mockEngine{onTxSet: func(_ consensus.TxSetID, txs [][]byte) error {
+		for _, blob := range txs {
+			blobs = append(blobs, append([]byte(nil), blob...))
+		}
+		return nil
+	}}
 	r := newTestRouter(engine, a, nil)
 	r.lifecycleState = routerLifecycleRunning
 	r.txSetLearnJobs = make(chan txSetLearnJob, 1)
@@ -127,7 +121,7 @@ func TestTxSetLearningSaturationPreservesConsensusSet(t *testing.T) {
 	require.Equal(t, uint64(1), r.DroppedTxJobs())
 	require.Len(t, r.txSetLearnJobs, 1, "learning must remain bounded")
 	require.Equal(t, []consensus.TxSetID{setID}, engine.txSets)
-	require.Equal(t, [][]byte{blob}, engine.blobs, "shedding optional learning must not discard consensus data")
+	require.Equal(t, [][]byte{blob}, blobs, "shedding optional learning must not discard consensus data")
 }
 
 func TestTxSetLearningRejectedAfterShutdown(t *testing.T) {

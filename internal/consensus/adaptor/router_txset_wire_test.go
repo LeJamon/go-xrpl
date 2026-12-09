@@ -63,6 +63,16 @@ func newTxSetWireAdaptor(t *testing.T) (*Adaptor, *txsetRecordingSender) {
 	return a, rs
 }
 
+func sendToPeerFrames(net *fakeNetwork, peerID uint64) [][]byte {
+	var out [][]byte
+	for _, c := range net.calls("SendToPeer") {
+		if c.peer == peerID {
+			out = append(out, c.frame)
+		}
+	}
+	return out
+}
+
 // decodeFrame strips the 6-byte length+type header that encodeFrame adds
 // and decodes the payload as the indicated message type. Mirrors the
 // router's frame-handling path so tests interrogate exactly the bytes
@@ -112,11 +122,9 @@ func decodeFrame(t *testing.T, frame []byte) (message.MessageType, message.Messa
 //     reconstructs the original blobs — i.e. the wire format
 //     round-trips through the canonical consumer path.
 func TestRouter_GetLedger_TsCandidate_ServesCachedTxSet(t *testing.T) {
-	engine := &mockEngine{}
-	adaptor, rs := newTxSetWireAdaptor(t)
 	inbox := make(chan *peermanagement.InboundMessage, 4)
-
-	router := newTestRouter(engine, adaptor, inbox)
+	f := newRouterFixture(t, withEngine(&mockEngine{}), withInbox(inbox))
+	adaptor, router := f.adaptor, f.router
 
 	ctx := t.Context()
 	go router.Run(ctx)
@@ -150,13 +158,13 @@ func TestRouter_GetLedger_TsCandidate_ServesCachedTxSet(t *testing.T) {
 	}
 
 	require.Eventually(t, func() bool {
-		return len(rs.sentTo(7)) > 0
+		return len(sendToPeerFrames(f.net, 7)) > 0
 	}, progressTimeout, 10*time.Millisecond, "router did not respond to liTS_CANDIDATE request")
 
-	frames := rs.sentTo(7)
+	frames := sendToPeerFrames(f.net, 7)
 	require.Len(t, frames, 1, "expected exactly one response frame")
 
-	msgType, decoded := decodeFrame(t, frames[0].frame)
+	msgType, decoded := decodeFrame(t, frames[0])
 	require.Equal(t, message.TypeLedgerData, msgType)
 	resp, ok := decoded.(*message.LedgerData)
 	require.True(t, ok, "decoded message must be LedgerData")
@@ -219,10 +227,10 @@ func TestRouter_GetLedger_TsCandidate_ServesCachedTxSet(t *testing.T) {
 			}),
 		}
 		require.Eventually(t, func() bool {
-			return len(rs.sentTo(7)) > frameCount
+			return len(sendToPeerFrames(f.net, 7)) > frameCount
 		}, progressTimeout, 10*time.Millisecond, "router did not answer missing-node follow-up")
-		followupFrames := rs.sentTo(7)
-		_, decoded = decodeFrame(t, followupFrames[frameCount].frame)
+		followupFrames := sendToPeerFrames(f.net, 7)
+		_, decoded = decodeFrame(t, followupFrames[frameCount])
 		followup, ok := decoded.(*message.LedgerData)
 		require.True(t, ok, "follow-up must be LedgerData")
 		require.NotEmpty(t, followup.Nodes, "follow-up must make progress")
@@ -244,14 +252,11 @@ func TestRouter_GetLedger_TsCandidate_ServesCachedTxSet(t *testing.T) {
 // through getTxSet without reply when InboundTransactions doesn't
 // have the set and no relay candidate is configured.
 func TestRouter_GetLedger_TsCandidate_UnknownTxSet_NoResponse(t *testing.T) {
-	engine := &mockEngine{}
-	adaptor, rs := newTxSetWireAdaptor(t)
 	inbox := make(chan *peermanagement.InboundMessage, 4)
-
-	router := newTestRouter(engine, adaptor, inbox)
+	f := newRouterFixture(t, withEngine(&mockEngine{}), withInbox(inbox))
 
 	ctx := t.Context()
-	go router.Run(ctx)
+	go f.router.Run(ctx)
 
 	// Hash that's intentionally never cached.
 	unknownID := consensus.TxSetID{0xDE, 0xAD, 0xBE, 0xEF}
@@ -268,7 +273,7 @@ func TestRouter_GetLedger_TsCandidate_UnknownTxSet_NoResponse(t *testing.T) {
 
 	// Give the router time to process and (incorrectly, if regressed) reply.
 	time.Sleep(50 * time.Millisecond)
-	assert.Empty(t, rs.sentTo(9), "router must not respond when tx set is unknown")
+	assert.Empty(t, sendToPeerFrames(f.net, 9), "router must not respond when tx set is unknown")
 }
 
 // TestRouter_LedgerData_TsCandidate_FeedsEngine pins the
@@ -281,10 +286,9 @@ func TestRouter_GetLedger_TsCandidate_UnknownTxSet_NoResponse(t *testing.T) {
 // and stays at propose_seq=0.
 func TestRouter_LedgerData_TsCandidate_FeedsEngine(t *testing.T) {
 	engine := &mockEngine{}
-	adaptor, _ := newTxSetWireAdaptor(t)
 	inbox := make(chan *peermanagement.InboundMessage, 4)
-
-	router := newTestRouter(engine, adaptor, inbox)
+	f := newRouterFixture(t, withEngine(engine), withInbox(inbox))
+	adaptor, router := f.adaptor, f.router
 
 	ctx := t.Context()
 	go router.Run(ctx)
