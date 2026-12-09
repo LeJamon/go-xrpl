@@ -2313,6 +2313,11 @@ func (p *Peer) SendQueueLen() int {
 	return p.outbound.snapshot().TotalFrames
 }
 
+// sendQueueBusy reports too many frames or bytes queued to serve this peer.
+func (p *Peer) sendQueueBusy() bool {
+	return p.outbound != nil && p.outbound.relayedBusy(false)
+}
+
 func (p *Peer) Close() error {
 	p.sendMu.Lock()
 	if p.closed.Swap(true) {

@@ -746,22 +746,23 @@ func (o *Overlay) bumpPeerDisconnectCharges() {
 //
 // loadedLocal is supplied by the caller (LoadFeeTrack.IsLoadedLocal())
 // to keep the overlay free of a fee-track dependency. tx-set candidate
-// (liTS_CANDIDATE) requests must never be passed here — consensus
-// liveness depends on them never being shed.
+// (liTS_CANDIDATE) requests must never be passed here; they are held
+// back only on queued bytes, by ShouldShedRelayedLedgerData.
 func (o *Overlay) ShouldShedLedgerRequest(peerID PeerID, loadedLocal bool) bool {
 	peer, ok := o.getPeer(peerID)
 	if !ok {
 		return false
 	}
-	if peer.SendQueueLen() >= peerSendQueueDropThreshold {
+	if peer.sendQueueBusy() {
 		return true
 	}
 	return loadedLocal && !o.isClusterPeer(peer)
 }
 
 // ShouldShedRelayedLedgerData reports whether the peer's queue is busy for a
-// relayed ledger reply. Candidate replies are exempt from the frame-count gate
-// but share the uncompressed-byte threshold with ordinary ledger replies.
+// relayed ledger reply or a tx set serve. Candidate data is exempt from the
+// frame-count gate but shares the uncompressed-byte threshold with ordinary
+// ledger replies.
 func (o *Overlay) ShouldShedRelayedLedgerData(peerID PeerID, candidate bool) bool {
 	peer, ok := o.getPeer(peerID)
 	return ok && peer.outbound.relayedBusy(candidate)

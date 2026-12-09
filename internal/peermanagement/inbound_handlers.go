@@ -274,19 +274,9 @@ func (o *Overlay) handleGetObjectsMessage(evt Event) {
 			return
 		}
 
-		// Back-pressure gate — mirrors rippled
-		// PeerImp.cpp:2452-2456's send_queue_.size() >=
-		// Tuning::dropSendQueue early-return. Rippled's absolute
-		// threshold is 192 against a much deeper queue; go-xrpl's
-		// peer.send channel is DefaultSendBufferSize=64 deep, so we
-		// gate at 75% (peerSendQueueDropThreshold) to refuse new
-		// heavy work before the channel saturates and the next
-		// Send returns ErrSendBufferFull.
-		peer, peerOK := o.getPeer(evt.PeerID)
-		if peerOK && peer.SendQueueLen() >= peerSendQueueDropThreshold {
+		if o.peerSendQueueBusy(evt.PeerID) {
 			slog.Debug("TMGetObjects dropped: peer send queue saturated",
-				"t", "Overlay", "peer", evt.PeerID,
-				"sendq", peer.SendQueueLen())
+				"t", "Overlay", "peer", evt.PeerID)
 			return
 		}
 		switch gob.ObjType {
@@ -405,6 +395,11 @@ func (o *Overlay) submitRetainedServe(
 	}
 }
 
+func (o *Overlay) peerSendQueueBusy(peerID PeerID) bool {
+	peer, ok := o.getPeer(peerID)
+	return ok && peer.sendQueueBusy()
+}
+
 func (o *Overlay) chargeServePeer(peerID PeerID, fee resource.Charge, reason string) {
 	if o.ledgerSync != nil {
 		o.ledgerSync.mu.RLock()
@@ -435,7 +430,7 @@ func (o *Overlay) chargeServePeer(peerID PeerID, fee resource.Charge, reason str
 // so the send-queue back-pressure gate in handleGetObjectsMessage handles
 // admission while the provider reports its own busy/stale state at execution.
 func (o *Overlay) serveFetchPackContext(ctx context.Context, peerID PeerID, req *message.GetObjectByHash) {
-	if err := ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil || o.peerSendQueueBusy(peerID) {
 		return
 	}
 	if len(req.LedgerHash) != 32 {
@@ -763,6 +758,9 @@ func (o *Overlay) serveDoTransactionsContext(ctx context.Context, peerID PeerID,
 		o.chargeMalformedTransactionRequest(peerID, "get-objects-txn-too-big")
 		return
 	}
+	if o.peerSendQueueBusy(peerID) {
+		return
+	}
 	if o.txRecordProvider == nil {
 		// Negotiated tx-reduce-relay but no lookup wired — silently
 		// drop. An operator who flipped EnableTxReduceRelay but
@@ -936,7 +934,7 @@ func OversizedGetObjectByHashFee(query bool, limit int) resource.Charge {
 // PeerImp.cpp:2538 so a requester polling several peers can tell "I
 // don't have these" from a peer that never answered.
 func (o *Overlay) serveGetObjectsContext(ctx context.Context, peerID PeerID, req *message.GetObjectByHash) {
-	if err := ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil || o.peerSendQueueBusy(peerID) {
 		return
 	}
 	peer, exists := o.getPeer(peerID)

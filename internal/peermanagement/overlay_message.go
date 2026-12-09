@@ -371,8 +371,15 @@ func (o *Overlay) dispatchReplayDeltaRequest(evt Event) {
 	if !ok {
 		return
 	}
+	if o.peerSendQueueBusy(evt.PeerID) {
+		o.selectMessageCharge(&evt, resource.FeeModerateBurdenPeer(), "replay delta request")
+		return
+	}
 	o.submitRetainedServe(evt, resource.FeeModerateBurdenPeer(),
 		func(ctx context.Context) {
+			if o.peerSendQueueBusy(evt.PeerID) {
+				return
+			}
 			if err := o.ledgerSync.HandleMessage(ctx, evt.PeerID, req); err != nil &&
 				!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 				slog.Debug("ReplayDeltaRequest handler error", "t", "Overlay", "peer", evt.PeerID, "err", err)
@@ -397,8 +404,15 @@ func (o *Overlay) dispatchProofPathRequest(evt Event) {
 	if !ok {
 		return
 	}
+	if o.peerSendQueueBusy(evt.PeerID) {
+		o.selectMessageCharge(&evt, resource.FeeModerateBurdenPeer(), "proof path request")
+		return
+	}
 	o.submitRetainedServe(evt, resource.FeeModerateBurdenPeer(),
 		func(ctx context.Context) {
+			if o.peerSendQueueBusy(evt.PeerID) {
+				return
+			}
 			if err := o.ledgerSync.HandleMessage(ctx, evt.PeerID, req); err != nil &&
 				!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 				slog.Debug("ProofPathRequest handler error", "t", "Overlay", "peer", evt.PeerID, "err", err)
