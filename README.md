@@ -52,7 +52,8 @@ go build -o ../tmp/goxrpl ./cmd/goxrpl
 ```
 
 The binary is written to `../tmp/goxrpl`. To compile every package without
-producing the node binary, run `just build-all`.
+producing the node binary, run `just build-all`. `just build-mpt` builds with
+the native confidential MPT backend, which ConfidentialTransfer support needs.
 
 The daemon requires CGO. Its peer TLS handshake uses the OpenSSL C shim, and all
 secp256k1 operations — key derivation, signing, public-key operations, and

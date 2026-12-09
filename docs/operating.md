@@ -35,6 +35,20 @@ just build                 # → ../tmp/goxrpl (CGO + OpenSSL + libsecp256k1)
 The recipe embeds `git describe --tags --always --dirty` in the binary. Set
 `VERSION` explicitly to override it for a packaged build.
 
+`just build` produces a binary without the confidential MPT native backend.
+Such a node reports ConfidentialTransfer as unsupported: it cannot vote for the
+amendment and becomes amendment-blocked once the network enables it. It logs a
+warning at startup, and `goxrpl version` prints `Confidential MPT crypto:
+unavailable`. To build with the backend, which needs Conan and a C++
+toolchain, run:
+
+```bash
+just build-mpt             # → ../tmp/goxrpl, built with -tags mptcrypto
+```
+
+See [crypto/mptcrypto/README.md](../crypto/mptcrypto/README.md) for the
+dependency graph and distribution notes.
+
 The `goxrpl` daemon and packages that reach addresscodec require CGO. Builds
 without CGO are limited to leaves such as Ed25519, SHA-512Half, RFC 1751,
 drops, protocol, amendments, SHAMap, and the key-value/node stores.

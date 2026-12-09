@@ -22,6 +22,11 @@ check-native:
 build:
     ./scripts/build.sh
 
+# Build goxrpl with the confidential MPT native backend (sets up mpt-crypto first).
+build-mpt:
+    ./scripts/setup-mpt-crypto.sh setup
+    eval "$(./scripts/setup-mpt-crypto.sh env)" && GOXRPL_BUILD_TAGS=mptcrypto ./scripts/build.sh
+
 # Compile every package in the module.
 build-all: check-native
     go build ./...

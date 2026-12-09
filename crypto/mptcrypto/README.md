@@ -11,7 +11,7 @@ rippled 3.4.0 (`4a4fded2eba11427c48ce3f24d9c1aea5e7a9d17`):
 - `secp256k1/0.7.1#b1f450b7f78a36fff75bb6934a356f3a`
 - `openssl/3.6.3#f806de8933e3bf6f01016c6a888cee2e`
 
-Run `just setup-mpt-crypto`, then `just test-mpt-crypto`. The test recipe runs
+Run `just build-mpt` to build the daemon with the backend. For the tests, run `just setup-mpt-crypto`, then `just test-mpt-crypto`. The test recipe runs
 the complete upstream 1.0.2 C/C++ suite before the Go bridge tests. Setup uses the
 repository-local `.conan-home` as `CONAN_HOME`, so it neither reads
 nor changes the user's global Conan remotes or cache.
