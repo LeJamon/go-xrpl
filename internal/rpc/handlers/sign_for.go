@@ -27,11 +27,14 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 	if rpcErr := rejectDisabledSigning(ctx); rpcErr != nil {
 		return nil, rpcErr
 	}
+	setLoadHeavy(ctx)
+	if rpcErr := checkFailHardParam(params); rpcErr != nil {
+		return nil, rpcErr
+	}
 	defer func() {
 		result, rpcErr = addSigningDeprecation(result, rpcErr)
 	}()
 
-	setLoadHeavy(ctx)
 	fields, rpcErr := rawJSONFields(params)
 	if rpcErr != nil {
 		return nil, rpcErr

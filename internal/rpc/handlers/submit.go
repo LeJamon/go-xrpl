@@ -192,6 +192,15 @@ func parseSubmitFailHard(raw json.RawMessage) (bool, *rpcerrors.RpcError) {
 	return false, rpcerrors.RpcErrorExpectedField("fail_hard", "boolean")
 }
 
+func checkFailHardParam(params json.RawMessage) *rpcerrors.RpcError {
+	fields, rpcErr := rawJSONFields(params)
+	if rpcErr != nil {
+		return nil
+	}
+	_, rpcErr = parseSubmitFailHard(fields["fail_hard"])
+	return rpcErr
+}
+
 // CalculateTxHash calculates the hash of a signed transaction
 func CalculateTxHash(txBlobHex string) string {
 	// The transaction hash is SHA512Half of prefix + transaction blob

@@ -18,6 +18,9 @@ type SubmitMultisignedMethod struct{ baseHandler }
 
 func (m *SubmitMultisignedMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
 	setLoadHeavy(ctx)
+	if rpcErr := checkFailHardParam(params); rpcErr != nil {
+		return nil, rpcErr
+	}
 	var request struct {
 		TxJson          json.RawMessage `json:"tx_json"`
 		FailHard        bool            `json:"fail_hard,omitempty"`
