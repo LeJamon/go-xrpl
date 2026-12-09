@@ -32,8 +32,10 @@ smoke.
 ## Running locally
 
 ```
-# Build a goxrpl image from your branch first:
+# Build a goxrpl image from your branch and the pinned rippled oracle first:
 docker build --build-arg "VERSION=$(git rev-parse HEAD)" -t goxrpl:latest .
+docker build --platform linux/amd64 \
+  -t "$(sed -n 's/^ORACLE_IMAGE=//p' internal/testutil/rippled/pin.env)" scripts/peer-interop
 
 # Then run the smoke:
 bash scripts/consensus-smoke/smoke.sh
@@ -52,7 +54,7 @@ does not preallocate 3 GiB or cap total process RSS.
 | env var          | default                            | meaning                                       |
 |------------------|------------------------------------|-----------------------------------------------|
 | `GOXRPL_IMAGE`   | `goxrpl:latest`                    | image for goxrpl-0                            |
-| `RIPPLED_IMAGE`  | `xrpllabsofficial/xrpld:3.3.0`    | image for rippled-0,1                         |
+| `RIPPLED_IMAGE`  | pinned `ORACLE_IMAGE`              | image for rippled-0,1                         |
 | `MIN_SEQ_EMPTY`  | `15`                               | seq target for phase 1 (empty ledger)         |
 | `PAYMENT_COUNT`  | `5`                                | number of payments to submit in phase 2       |
 | `BOOT_TIMEOUT`   | `180`                              | seconds to wait for phase 1 to validate       |

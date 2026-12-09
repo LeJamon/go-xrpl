@@ -90,7 +90,7 @@ func TestOracleDockerfileMatchesPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"ADD --checksum=sha256:" + Pin.PackageSHA256 + " " + Pin.PackageURL + " ",
+		"ADD --checksum=sha256:" + Pin.PackageSHA256 + " " + Pin.PackageURL + "?sha256=" + Pin.PackageSHA256 + " ",
 		"'" + Pin.BinarySHA256 + "  /usr/bin/xrpld'",
 	} {
 		if !strings.Contains(string(data), want) {

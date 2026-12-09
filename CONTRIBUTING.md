@@ -54,9 +54,6 @@ byte-identical in the public and private 3.5.0 trees, which is why the public
 checkout is accepted. That equivalence covers these files only, not all release
 behavior; the private commit remains the provenance of the recorded fixtures.
 
-CI's `libs` job additionally checks out rippled 3.2.0 and 3.3.0. No Go test
-reads those checkouts; you do not need them locally.
-
 Use the local checkout for source inspection:
 
 | What you need | Where it lives in `rippled-worktrees/v3.5.0-oracle/` |
