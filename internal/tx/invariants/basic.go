@@ -385,7 +385,7 @@ func checkValidNewAccountRoot(txType string, result Result, entries []InvariantE
 
 // extractNewAccountRootFields scans the binary SLE of a newly created
 // AccountRoot and returns its Sequence, Flags, and whether the entry is a
-// pseudo-account (sfAMMID or sfVaultID set). Returns ok=false if the binary
+// pseudo-account. Returns ok=false if the binary
 // is malformed, if Sequence is missing, or if any UInt32 field code appears
 // more than once (which the XRPL STObject codec disallows). An absent Flags
 // field reads as 0, mirroring rippled's getFlags() rather than failing.
@@ -410,12 +410,7 @@ func extractNewAccountRootFields(data []byte) (seq, flags uint32, pseudo, ok boo
 			}
 		case 5: // Hash256 — sfAMMID (14), sfVaultID (35) or sfLoanBrokerID (37) marks a pseudo-account
 			if f.FieldCode == 14 || f.FieldCode == 35 || f.FieldCode == 37 {
-				for _, b := range f.Value {
-					if b != 0 {
-						pseudo = true
-						break
-					}
-				}
+				pseudo = true
 			}
 		}
 		return nil

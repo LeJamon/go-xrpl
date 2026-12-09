@@ -60,8 +60,16 @@ func TestValidPseudoAccounts_PresenceZeroDesignators(t *testing.T) {
 				"PreviousTxnID":     zero,
 				"PreviousTxnLgrSeq": uint32(0),
 			})
-			if v := checkValidPseudoAccounts([]InvariantEntry{{EntryType: entry.TypeAccountRoot, After: after}}, rules); v != nil {
+			created := []InvariantEntry{{EntryType: entry.TypeAccountRoot, After: after}}
+			if v := checkValidPseudoAccounts(created, rules); v != nil {
 				t.Fatalf("present zero %s: unexpected violation %v", field, v)
+			}
+			view := stubView{seq: 100}
+			if v := checkValidNewAccountRoot("AMMCreate", TesSUCCESS, created, view, rules); v != nil {
+				t.Fatalf("AMMCreate with present zero %s: %v", field, v)
+			}
+			if v := checkValidNewAccountRoot("Payment", TesSUCCESS, created, view, rules); v == nil || !strings.Contains(v.Message, "pseudo-account created by a wrong transaction type") {
+				t.Fatalf("Payment creating a pseudo-account with zero %s: got %v", field, v)
 			}
 		})
 	}
