@@ -534,7 +534,7 @@ func TestStandardReplayPipelineParksUnavailableHeadForBoundedRetries(t *testing.
 	f.router.catchupReplay.acquisitionMu.Unlock()
 
 	for i, peerID := range []uint64{8, 9, 10} {
-		f.net.selectLedgerPeers = selectLedgerPeersFrom(peerID)
+		f.net.selectLedgerPeers = ledgerPeers(peerID)
 		f.router.catchupReplay.acquisitionMu.Lock()
 		entry = f.router.catchupReplay.standardReplay.entries[links[0].seq]
 		entry.availabilityNextRetryAt = time.Time{}
@@ -584,7 +584,7 @@ func TestStandardReplayAvailabilityRetryPrioritizesActionableHead(t *testing.T) 
 	future := f.router.catchupReplay.fetchTracker.Find(links[2].hash)
 	require.NotNil(t, future)
 	f.router.catchupReplay.failInboundAcquisition(future)
-	f.net.selectLedgerPeers = selectLedgerPeersFrom(8)
+	f.net.selectLedgerPeers = ledgerPeers(8)
 	f.router.catchupReplay.acquisitionMu.Lock()
 	f.router.catchupReplay.standardReplay.entries[links[2].seq].availabilityNextRetryAt = time.Time{}
 	f.router.catchupReplay.acquisitionMu.Unlock()
@@ -661,7 +661,7 @@ func TestStandardReplayAvailabilityRetryReusesTriedPeerAfterFreshChoice(t *testi
 	require.NotNil(t, head)
 	f.router.catchupReplay.failInboundAcquisition(head)
 
-	f.net.selectLedgerPeers = selectLedgerPeersFrom(7, 8)
+	f.net.selectLedgerPeers = ledgerPeers(7, 8)
 	f.router.catchupReplay.acquisitionMu.Lock()
 	entry := f.router.catchupReplay.standardReplay.entries[links[0].seq]
 	now := time.Now()
@@ -675,7 +675,7 @@ func TestStandardReplayAvailabilityRetryReusesTriedPeerAfterFreshChoice(t *testi
 	assert.Equal(t, uint64(8), retry.PeerID(), "a fresh peer should be preferred")
 	f.router.catchupReplay.failInboundAcquisition(retry)
 
-	f.net.selectLedgerPeers = selectLedgerPeersFrom(8)
+	f.net.selectLedgerPeers = ledgerPeers(8)
 	f.router.catchupReplay.acquisitionMu.Lock()
 	entry = f.router.catchupReplay.standardReplay.entries[links[0].seq]
 	now = time.Now()
@@ -698,7 +698,7 @@ func TestStandardReplayAvailabilityRetryBackoffBoundaries(t *testing.T) {
 	head := f.router.catchupReplay.fetchTracker.Find(links[0].hash)
 	require.NotNil(t, head)
 	f.router.catchupReplay.failInboundAcquisition(head)
-	f.net.selectLedgerPeers = selectLedgerPeersFrom(8)
+	f.net.selectLedgerPeers = ledgerPeers(8)
 
 	t0 := time.Now()
 	assert.Equal(t, standardReplayAvailabilityRetryWaiting,
@@ -721,7 +721,7 @@ func TestStandardReplayAvailabilityRetryBackoffBoundaries(t *testing.T) {
 	secondDue := entry.availabilityNextRetryAt
 	assert.Equal(t, firstDue.Add(2*time.Second), secondDue)
 	f.router.catchupReplay.acquisitionMu.Unlock()
-	f.net.selectLedgerPeers = selectLedgerPeersFrom(9)
+	f.net.selectLedgerPeers = ledgerPeers(9)
 	assert.Equal(t, standardReplayAvailabilityRetryWaiting,
 		f.router.catchupReplay.retryStandardReplayAvailability(secondDue.Add(-time.Nanosecond)))
 	assert.Equal(t, standardReplayAvailabilityRetryStarted,
@@ -735,7 +735,7 @@ func TestStandardReplayAvailabilityRetryBackoffBoundaries(t *testing.T) {
 	thirdDue := entry.availabilityNextRetryAt
 	assert.Equal(t, secondDue.Add(4*time.Second), thirdDue)
 	f.router.catchupReplay.acquisitionMu.Unlock()
-	f.net.selectLedgerPeers = selectLedgerPeersFrom(10)
+	f.net.selectLedgerPeers = ledgerPeers(10)
 	assert.Equal(t, standardReplayAvailabilityRetryWaiting,
 		f.router.catchupReplay.retryStandardReplayAvailability(thirdDue.Add(-time.Nanosecond)))
 	assert.Equal(t, standardReplayAvailabilityRetryStarted,
@@ -761,7 +761,7 @@ func TestStandardReplayAvailabilityRetryRejectsStaleFailure(t *testing.T) {
 	old := f.router.catchupReplay.fetchTracker.Find(links[0].hash)
 	require.NotNil(t, old)
 	f.router.catchupReplay.failInboundAcquisition(old)
-	f.net.selectLedgerPeers = selectLedgerPeersFrom(8)
+	f.net.selectLedgerPeers = ledgerPeers(8)
 	f.router.catchupReplay.acquisitionMu.Lock()
 	entry := f.router.catchupReplay.standardReplay.entries[links[0].seq]
 	entry.availabilityDeadlineAt = time.Now().Add(standardReplayAvailabilityWaitWindow)

@@ -29,9 +29,7 @@ func newMissingNodeChurnRouter(t *testing.T, errs map[missingNodeTarget]error, r
 	f.net.requestTransactionNodes = func(peerID uint64, _ [32]byte, _ [][]byte, _ uint32, _ bool) error {
 		return errs[missingNodeTarget{peerID: peerID, transaction: true}]
 	}
-	f.net.selectLedgerPeers = func(_ [32]byte, _ uint32, excluded []uint64, max int) []uint64 {
-		return pickPeers(replacements, excluded, max)
-	}
+	f.net.selectLedgerPeers = ledgerPeers(replacements...)
 	return f
 }
 

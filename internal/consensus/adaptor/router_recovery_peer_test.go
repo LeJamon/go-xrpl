@@ -92,7 +92,7 @@ func TestHashOnlyConsensusAcquisitionUsesPeerWithoutAdmittedStatus(t *testing.T)
 			r, svc := f.router, f.svc
 			c := r.catchupReplay
 			r.setPeerSessionView(&testPeerSessions{connected: map[peermanagement.PeerID]bool{7: true}})
-			ledgerPeerPool(f.net, []uint64{7})
+			f.net.selectLedgerPeers = ledgerPeers(7)
 			r.handlePeerConnect(7)
 			hash := [32]byte{0xa4}
 			if tc.receiveStatus {

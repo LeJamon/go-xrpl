@@ -9,13 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func latencyNetwork(latencies map[uint64]time.Duration) *fakeNetwork {
-	return &fakeNetwork{peerLatency: func(peerID uint64) (time.Duration, bool) {
-		latency, ok := latencies[peerID]
-		return latency, ok
-	}}
-}
-
 func TestReplayHeadTailRecoversFromSilentOrPartialPeer(t *testing.T) {
 	for _, partial := range []bool{false, true} {
 		name := "silent"
@@ -27,9 +20,9 @@ func TestReplayHeadTailRecoversFromSilentOrPartialPeer(t *testing.T) {
 				f := newRouterFixture(t, withReplaySupport())
 				t.Cleanup(f.svc.Stop)
 				ledger, replies := newLedgerNodeChargeAcquisition(t, f.router, true)
-				net := latencyNetwork(map[uint64]time.Duration{
+				net := &fakeNetwork{peerLatency: peerLatencies(map[uint64]time.Duration{
 					7: time.Second, 8: 20 * time.Millisecond, 9: 100 * time.Millisecond,
-				})
+				})}
 				c := f.router.catchupReplay
 				c.acquisition = net
 				ledger.AddPeer(8)
@@ -98,9 +91,9 @@ func TestReplayTailCandidatesPreferAvailableLowLatencyPeer(t *testing.T) {
 		ledger.AddPeer(peerID)
 	}
 	c := f.router.catchupReplay
-	c.acquisition = latencyNetwork(map[uint64]time.Duration{
+	c.acquisition = &fakeNetwork{peerLatency: peerLatencies(map[uint64]time.Duration{
 		7: time.Second, 8: 20 * time.Millisecond, 9: 100 * time.Millisecond,
-	})
+	})}
 	require.Equal(t, []uint64{8, 9, 10, 7}, c.replayTailCandidates(ledger, time.Now()))
 	c.recordPeerAvailabilityMiss(8, ledger.Seq(), ledger.Hash(), message.ReplyErrorNoLedger, time.Now())
 	require.Equal(t, []uint64{9, 10, 7}, c.replayTailCandidates(ledger, time.Now()))

@@ -29,7 +29,7 @@ func TestRouter_ReplayDeltaAvailabilityRetriesSuitablePeer(t *testing.T) {
 	parent := f.svc.GetClosedLedger()
 	require.NotNil(t, parent)
 
-	f.net.selectLedgerPeers = selectLedgerPeersFrom(8)
+	f.net.selectLedgerPeers = ledgerPeers(8)
 
 	target := [32]byte{0xA1}
 	seq := parent.Sequence() + 1
@@ -65,7 +65,7 @@ func TestRouter_ReplayDeltaAvailabilitySkipsPeerWithoutReplaySupport(t *testing.
 	parent := f.svc.GetClosedLedger()
 	require.NotNil(t, parent)
 
-	f.net.selectLedgerPeers = selectLedgerPeersFrom(8, 9)
+	f.net.selectLedgerPeers = ledgerPeers(8, 9)
 	f.net.peerSupportsReplay = func(peer uint64) bool { return peer != 8 }
 
 	target := [32]byte{0xA5}
@@ -87,7 +87,7 @@ func TestRouter_ReplayDeltaAvailabilityIgnoresDelayedPriorPeer(t *testing.T) {
 	require.NotNil(t, parent)
 	resp, target, seq := buildEmptyClosedSuccessorResponse(t, svc)
 
-	f.net.selectLedgerPeers = selectLedgerPeersFrom(8)
+	f.net.selectLedgerPeers = ledgerPeers(8)
 	require.NoError(t, f.router.catchupReplay.startReplayDeltaAcquisition(seq, target, 7, parent))
 	sendReplayAvailabilityResponse(t, f.router, 7, target, message.ReplyErrorNoLedger)
 
@@ -166,7 +166,7 @@ func TestRouter_ReplayDeltaAvailabilityFallsBackToTransactionReplayAfterBound(t 
 	parent := f.svc.GetClosedLedger()
 	require.NotNil(t, parent)
 
-	f.net.selectLedgerPeers = selectLedgerPeersFrom(8, 9, 10, 11)
+	f.net.selectLedgerPeers = ledgerPeers(8, 9, 10, 11)
 
 	target := [32]byte{0xA2}
 	seq := parent.Sequence() + 1
@@ -207,7 +207,7 @@ func TestRouter_ReplayDeltaAvailabilityExpiredBudgetDoesNotRestart(t *testing.T)
 	parent := f.svc.GetClosedLedger()
 	require.NotNil(t, parent)
 
-	f.net.selectLedgerPeers = selectLedgerPeersFrom(8)
+	f.net.selectLedgerPeers = ledgerPeers(8)
 
 	target := [32]byte{0xA4}
 	seq := parent.Sequence() + 1

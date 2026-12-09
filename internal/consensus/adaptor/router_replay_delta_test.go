@@ -334,12 +334,6 @@ func makeRouter(t *testing.T) (*Router, *Adaptor, *recordingSender, *service.Ser
 	return r, a, rs, svc
 }
 
-func selectLedgerPeersFrom(pool ...uint64) func([32]byte, uint32, []uint64, int) []uint64 {
-	return func(_ [32]byte, _ uint32, excluded []uint64, max int) []uint64 {
-		return pickPeers(pool, excluded, max)
-	}
-}
-
 func replayDeltaRequest(peer uint64, hash [32]byte) netCall {
 	return netCall{method: "RequestReplayDelta", peer: peer, hash: hash}
 }

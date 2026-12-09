@@ -70,13 +70,6 @@ func stateNodeDepths(net *fakeNetwork) []uint32 {
 	return depths
 }
 
-func setPeerLatencies(net *fakeNetwork, latencies map[uint64]time.Duration) {
-	net.peerLatency = func(peerID uint64) (time.Duration, bool) {
-		latency, ok := latencies[peerID]
-		return latency, ok
-	}
-}
-
 func TestAcquisitionWork_DoesNotBlockRouter(t *testing.T) {
 	engine := &mockEngine{}
 	inbox := make(chan *peermanagement.InboundMessage, 2)
@@ -816,7 +809,7 @@ func TestProcessAcquisitionWork_DuplicatePartialBaseDoesNotRetry(t *testing.T) {
 
 func TestLedgerQueryDepthPresence(t *testing.T) {
 	f := newRouterFixture(t, withoutIdentity(), withoutService())
-	setPeerLatencies(f.net, map[uint64]time.Duration{2: 300 * time.Millisecond})
+	f.net.peerLatency = peerLatencies(map[uint64]time.Duration{2: 300 * time.Millisecond})
 	router := f.router
 	assert.Equal(t, 1, router.ledgerQueryDepth(1, &message.GetLedger{}))
 	assert.Equal(t, 2, router.ledgerQueryDepth(2, &message.GetLedger{}))
@@ -826,7 +819,7 @@ func TestLedgerQueryDepthPresence(t *testing.T) {
 
 func TestSendMissingReplyRequest_UsesPeerLatencyDepth(t *testing.T) {
 	f := newRouterFixture(t, withoutIdentity(), withoutService())
-	setPeerLatencies(f.net, map[uint64]time.Duration{1: 299 * time.Millisecond, 2: 300 * time.Millisecond})
+	f.net.peerLatency = peerLatencies(map[uint64]time.Duration{1: 299 * time.Millisecond, 2: 300 * time.Millisecond})
 	router := f.router
 	ledger := inbound.New([32]byte{1}, 1, 1, serveTestLogger())
 	router.catchupReplay.sendMissingReplyRequest(ledger, inbound.MissingRequest{PeerID: 1, NodeIDs: [][]byte{make([]byte, 33)}})

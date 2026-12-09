@@ -166,7 +166,7 @@ func TestReplayRecoveryRetains177AppliedLedgersAndPreparedSuffix(t *testing.T) {
 	require.NotNil(t, head)
 	c.failInboundAcquisition(head)
 	for attempt := uint8(0); attempt < standardReplayAvailabilityRetryLimit; attempt++ {
-		f.net.selectLedgerPeers = selectLedgerPeersFrom(uint64(8 + attempt))
+		f.net.selectLedgerPeers = ledgerPeers(uint64(8 + attempt))
 		c.retryStandardReplayAvailability(time.Now())
 		entry := c.standardReplay.entries[links[177].seq]
 		require.Equal(t, standardReplayAvailabilityRetryStarted, c.retryStandardReplayAvailability(entry.availabilityNextRetryAt))
@@ -186,7 +186,7 @@ func TestReplayRecoveryRetains177AppliedLedgersAndPreparedSuffix(t *testing.T) {
 	completeIssue1863FullStatePivot(t, f.router, links[177])
 	drainStandardReplayTestPipeline(t, f.router)
 	require.Equal(t, links[178].hash, c.standardReplay.anchorHash)
-	f.net.selectLedgerPeers = selectLedgerPeersFrom(11)
+	f.net.selectLedgerPeers = ledgerPeers(11)
 	c.retryStandardReplayAvailability(time.Now())
 	entry := c.standardReplay.entries[links[179].seq]
 	require.Equal(t, standardReplayAvailabilityRetryStarted, c.retryStandardReplayAvailability(entry.availabilityNextRetryAt))
@@ -261,7 +261,7 @@ func TestReplayRetryReservesResidentCapacityDuringDelayedPivot(t *testing.T) {
 	c.standardReplay.phase = standardReplayPivotReady
 	c.drainStandardReplayPipeline()
 	require.Equal(t, links[0].hash, c.standardReplay.anchorHash)
-	f.net.selectLedgerPeers = selectLedgerPeersFrom(7)
+	f.net.selectLedgerPeers = ledgerPeers(7)
 	now := time.Now()
 	require.Equal(t, standardReplayAvailabilityRetryWaiting, c.retryStandardReplayAvailability(now))
 	require.Equal(t, standardReplayAvailabilityRetryStarted, c.retryStandardReplayAvailability(now.Add(time.Second)))

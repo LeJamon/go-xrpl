@@ -127,7 +127,7 @@ func TestTxSetAcquire_ReplyWorkBound(t *testing.T) {
 			f.router.txSetAcquireMu.Unlock()
 			assert.Equal(t,
 				[]badDataCall{{peerID: 7, reason: "txset-resource-limit"}},
-				txSetBadData(f.net),
+				f.net.badData(),
 			)
 		})
 	}

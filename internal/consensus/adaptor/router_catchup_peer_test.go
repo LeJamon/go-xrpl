@@ -208,7 +208,7 @@ func TestRouter_LegacyAcquisitionSeedsFivePeers(t *testing.T) {
 	r, svc := f.router, f.svc
 	targetSeq := svc.GetClosedLedgerIndex() + 40
 	targetHash := [32]byte{0xE1}
-	ledgerPeerPool(f.net, []uint64{8, 9, 10, 11, 12})
+	f.net.selectLedgerPeers = ledgerPeers(8, 9, 10, 11, 12)
 
 	r.catchupReplay.startLedgerAcquisitionLegacy(targetSeq, targetHash, 7)
 
@@ -227,15 +227,15 @@ func TestRouter_LegacyAcquisitionBroadensOnEachNoProgressInterval(t *testing.T) 
 	r, svc := f.router, f.svc
 	targetSeq := svc.GetClosedLedgerIndex() + 40
 	targetHash := [32]byte{0xE4}
-	ledgerPeerPool(f.net, []uint64{8, 9, 10, 11})
+	f.net.selectLedgerPeers = ledgerPeers(8, 9, 10, 11)
 	r.catchupReplay.startLedgerAcquisitionLegacy(targetSeq, targetHash, 7)
 	il := r.catchupReplay.fetchTracker.Find(targetHash)
 	require.NotNil(t, il)
 	require.Len(t, il.Peers(), acquisitionPeerStart)
 
-	ledgerPeerPool(f.net, []uint64{12, 13, 14, 15})
+	f.net.selectLedgerPeers = ledgerPeers(12, 13, 14, 15)
 	r.catchupReplay.broadenAcquisitionPeers(il)
-	ledgerPeerPool(f.net, []uint64{15, 16, 17})
+	f.net.selectLedgerPeers = ledgerPeers(15, 16, 17)
 	r.catchupReplay.broadenAcquisitionPeers(il)
 
 	assert.ElementsMatch(t, []uint64{7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17}, il.Peers())
@@ -246,7 +246,7 @@ func TestRouter_LegacyAcquisitionKeepsSuccessfulPeers(t *testing.T) {
 	r, svc := f.router, f.svc
 	targetSeq := svc.GetClosedLedgerIndex() + 40
 	targetHash := [32]byte{0xE2}
-	ledgerPeerPool(f.net, []uint64{8, 9, 10, 11})
+	f.net.selectLedgerPeers = ledgerPeers(8, 9, 10, 11)
 	failBaseRequests(f.net, map[uint64]error{
 		8:  peermanagement.ErrPeerNotFound,
 		10: peermanagement.ErrConnectionClosed,
@@ -265,7 +265,7 @@ func TestRouter_LegacyAcquisitionWaitsWhenEveryPeerDisconnects(t *testing.T) {
 	r, svc := f.router, f.svc
 	targetSeq := svc.GetClosedLedgerIndex() + 40
 	targetHash := [32]byte{0xE3}
-	ledgerPeerPool(f.net, []uint64{8, 9, 10, 11})
+	f.net.selectLedgerPeers = ledgerPeers(8, 9, 10, 11)
 	failBaseRequests(f.net, map[uint64]error{
 		7:  peermanagement.ErrPeerNotFound,
 		8:  peermanagement.ErrPeerNotFound,
@@ -444,12 +444,6 @@ func TestRouter_PeerlessAcquisitionSkipsFetchPackEscalation(t *testing.T) {
 
 func failBaseRequests(n *fakeNetwork, errs map[uint64]error) {
 	n.requestLedgerBaseFromPeer = func(peer uint64, _ [32]byte, _ uint32, _ bool) error { return errs[peer] }
-}
-
-func ledgerPeerPool(n *fakeNetwork, pool []uint64) {
-	n.selectLedgerPeers = func(_ [32]byte, _ uint32, excluded []uint64, max int) []uint64 {
-		return pickPeers(pool, excluded, max)
-	}
 }
 
 func containsPeer(peers []uint64, peerID uint64) bool {

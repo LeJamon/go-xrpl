@@ -133,6 +133,35 @@ func pickPeers(pool, excluded []uint64, max int) []uint64 {
 	return out
 }
 
+// ledgerPeers answers SelectLedgerPeers from pool.
+func ledgerPeers(pool ...uint64) func([32]byte, uint32, []uint64, int) []uint64 {
+	return func(_ [32]byte, _ uint32, excluded []uint64, max int) []uint64 {
+		return pickPeers(pool, excluded, max)
+	}
+}
+
+// replayPeers answers ReplayCapablePeersExcluding from pool.
+func replayPeers(pool ...uint64) func([]uint64, int) []uint64 {
+	return func(excluded []uint64, max int) []uint64 {
+		return pickPeers(pool, excluded, max)
+	}
+}
+
+func peerLatencies(latencies map[uint64]time.Duration) func(uint64) (time.Duration, bool) {
+	return func(peerID uint64) (time.Duration, bool) {
+		latency, ok := latencies[peerID]
+		return latency, ok
+	}
+}
+
+func (f *fakeNetwork) badData() []badDataCall {
+	var out []badDataCall
+	for _, c := range f.calls("IncPeerBadData") {
+		out = append(out, badDataCall{peerID: c.peer, reason: c.reason})
+	}
+	return out
+}
+
 func cloneNodes(nodes [][]byte) [][]byte {
 	out := make([][]byte, len(nodes))
 	for i, n := range nodes {

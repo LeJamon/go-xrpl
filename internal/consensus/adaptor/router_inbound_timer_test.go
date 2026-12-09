@@ -40,9 +40,7 @@ func TestMaintenanceRetriesOnConfiguredAcquisitionClock(t *testing.T) {
 	clock := inboundtest.NewFakeClock(time.Unix(1_700_000_000, 0))
 	f := newRouterFixture(t, withoutIdentity(), withoutService(), withHeaderRequests(),
 		withNetwork(func(n *routerNetworkConfig) { n.inboundClock = clock }))
-	f.net.selectLedgerPeers = func(_ [32]byte, _ uint32, excluded []uint64, max int) []uint64 {
-		return pickPeers([]uint64{7}, excluded, max)
-	}
+	f.net.selectLedgerPeers = ledgerPeers(7)
 	router := f.router
 	hash := [32]byte{0x92}
 	trackCatchupPeer(router, 7, 42, hash)

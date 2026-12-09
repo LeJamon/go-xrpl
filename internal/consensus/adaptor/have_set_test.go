@@ -61,7 +61,7 @@ func TestRouterHaveSetMalformedHashReturnsBeforeStateMutation(t *testing.T) {
 
 			assert.Equal(t,
 				[]badDataCall{{peerID: 88, reason: "have-set-hashsize"}},
-				txSetBadData(f.net),
+				f.net.badData(),
 			)
 			assert.Empty(t, f.net.calls("NotePeerHasTxSet"))
 			assert.Empty(t, recordedHaveSetTxSets(engine))
@@ -124,7 +124,7 @@ func TestRouterHaveSetDuplicateChargesUselessData(t *testing.T) {
 	require.Len(t, noted, 1)
 	assert.Equal(t,
 		[]badDataCall{{peerID: 88, reason: "have-set-duplicate"}},
-		txSetBadData(f.net),
+		f.net.badData(),
 	)
 }
 
