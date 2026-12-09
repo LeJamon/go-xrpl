@@ -1,8 +1,6 @@
 // Package grpc implements the XRPLedgerAPIService gRPC surface mirroring
 // rippled's binary-only ledger RPCs (the API surface consumed by Clio):
-// GetLedger, GetLedgerEntry, GetLedgerData and GetLedgerDiff. Ledger lookups
-// are delegated through LedgerLookup to the same ledger service that backs
-// JSON-RPC, so the two surfaces stay behaviourally consistent.
+// GetLedger, GetLedgerEntry, GetLedgerData and GetLedgerDiff.
 package grpc
 
 import (

@@ -64,10 +64,6 @@ func newStubLedger(t *testing.T) *ledger.Ledger {
 	return l
 }
 
-// TestGRPCServer_RoundTrip boots the gRPC listener on an ephemeral port
-// and round-trips ledger requests over a real grpc.NewClient
-// connection, exercising the listener wiring against the live
-// XRPLedgerAPIService.
 func TestGRPCServer_RoundTrip(t *testing.T) {
 	lookup := &stubLookup{validated: newStubLedger(t)}
 	manager := resource.NewManager(nil, nil)
