@@ -84,6 +84,7 @@ type ApplyStateTable struct {
 	txHash           [32]byte
 	txSeq            uint32
 	rules            *amendment.Rules
+	images           decodedImages
 }
 
 type AtomicLedgerView interface {
@@ -450,6 +451,7 @@ func sortedLedgerKeys[V any](entries map[[32]byte]V) [][32]byte {
 // Reference: rippled ApplyStateTable.cpp apply() lines 113-292
 func (t *ApplyStateTable) Apply() (*tx.Metadata, error) {
 	staged := t.clone()
+	staged.images = decodedImages{}
 	staged.applyThreading()
 	metadata, err := staged.applyOrdered(
 		staged.base,
@@ -466,6 +468,7 @@ func (t *ApplyStateTable) Apply() (*tx.Metadata, error) {
 // Preview generates the same metadata as Apply without mutating the base view.
 func (t *ApplyStateTable) Preview() (*tx.Metadata, error) {
 	staged := t.clone()
+	staged.images = decodedImages{}
 	staged.applyThreading()
 	return staged.applyOrdered(
 		nil,
@@ -685,7 +688,7 @@ func (t *ApplyStateTable) applyThreading() {
 		case ActionInsert:
 			// Thread the created entry itself (set PreviousTxnID/PreviousTxnLgrSeq)
 			if isThreadedType(entryType, fixPreviousTxnID) {
-				_, _, newData, changed := threadItem(w.entry.Current, t.txHash, t.txSeq)
+				_, _, newData, changed := t.images.threadItem(w.entry.Current, t.txHash, t.txSeq)
 				if changed {
 					w.entry.Current = newData
 				}
@@ -707,7 +710,7 @@ func (t *ApplyStateTable) applyThreading() {
 			}
 			// Thread the modified entry itself
 			if isThreadedType(entryType, fixPreviousTxnID) {
-				oldPrev, oldPrevSeq, newData, changed := threadItem(w.entry.Current, t.txHash, t.txSeq)
+				oldPrev, oldPrevSeq, newData, changed := t.images.threadItem(w.entry.Current, t.txHash, t.txSeq)
 				// Capture Current's pre-thread PreviousTxn for the node-level
 				// metadata field (mirrors rippled threadItem reading curNode).
 				w.entry.hasThreadPrev = true
@@ -743,7 +746,7 @@ func (t *ApplyStateTable) threadOwners(sourceKey [32]byte, data []byte, entryTyp
 		return
 	}
 
-	owners := getOwnerAccounts(data, entryType)
+	owners := t.images.ownerAccounts(data, entryType)
 	for _, ownerID := range owners {
 		ownerKey := keylet.Account(ownerID)
 
@@ -775,7 +778,7 @@ func (t *ApplyStateTable) threadOwners(sourceKey [32]byte, data []byte, entryTyp
 				// threadOnlyOwners for a bare node.
 				if bytes.Equal(entry.Original, entry.Current) &&
 					bytes.Compare(sourceKey[:], ownerKey.Key[:]) > 0 {
-					oldPrev, oldPrevSeq, newData, changed := threadItem(entry.Current, t.txHash, t.txSeq)
+					oldPrev, oldPrevSeq, newData, changed := t.images.threadItem(entry.Current, t.txHash, t.txSeq)
 					if !changed {
 						continue
 					}
@@ -791,7 +794,7 @@ func (t *ApplyStateTable) threadOwners(sourceKey [32]byte, data []byte, entryTyp
 					}
 					continue
 				}
-				_, _, newData, changed := threadItem(entry.Current, t.txHash, t.txSeq)
+				_, _, newData, changed := t.images.threadItem(entry.Current, t.txHash, t.txSeq)
 				if changed {
 					entry.Current = newData
 				}
@@ -800,7 +803,7 @@ func (t *ApplyStateTable) threadOwners(sourceKey [32]byte, data []byte, entryTyp
 
 			// ActionCache: route into threadOnlyOwners (bare AffectedNode)
 			// rather than promoting to ActionModify.
-			oldPrev, oldPrevSeq, newData, changed := threadItem(entry.Current, t.txHash, t.txSeq)
+			oldPrev, oldPrevSeq, newData, changed := t.images.threadItem(entry.Current, t.txHash, t.txSeq)
 			if !changed {
 				continue
 			}
@@ -823,7 +826,7 @@ func (t *ApplyStateTable) threadOwners(sourceKey [32]byte, data []byte, entryTyp
 				t.record(err)
 				continue // Owner doesn't exist, skip
 			}
-			oldPrev, oldPrevSeq, newData, changed := threadItem(ownerData, t.txHash, t.txSeq)
+			oldPrev, oldPrevSeq, newData, changed := t.images.threadItem(ownerData, t.txHash, t.txSeq)
 			if !changed {
 				continue
 			}
@@ -963,11 +966,8 @@ func (t *ApplyStateTable) buildCreatedNode(key [32]byte, data []byte) (tx.Affect
 		NewFields:       make(map[string]any),
 	}
 
-	entry, err := metadataEntry(entryType)
+	entry, err := t.images.decode(data, entryType)
 	if err != nil {
-		return node, err
-	}
-	if err := entry.Decode(data); err != nil {
 		return node, err
 	}
 	entry.EmitNewFields(node.NewFields)
@@ -1023,18 +1023,12 @@ func (t *ApplyStateTable) buildModifiedNode(key [32]byte, original, current []by
 		PreviousFields:  make(map[string]any),
 	}
 
-	origEntry, err := metadataEntry(entryType)
+	origEntry, err := t.images.decode(original, entryType)
 	if err != nil {
 		return node, err
 	}
-	currEntry, err := metadataEntry(entryType)
+	currEntry, err := t.images.decode(current, entryType)
 	if err != nil {
-		return node, err
-	}
-	if err := origEntry.Decode(original); err != nil {
-		return node, err
-	}
-	if err := currEntry.Decode(current); err != nil {
 		return node, err
 	}
 	// PreviousTxnID/PreviousTxnLgrSeq are only emitted on ModifiedNode
@@ -1109,18 +1103,12 @@ func (t *ApplyStateTable) buildDeletedNode(key [32]byte, original, current []byt
 		PreviousFields:  make(map[string]any),
 	}
 
-	origEntry, err := metadataEntry(entryType)
+	origEntry, err := t.images.decode(original, entryType)
 	if err != nil {
 		return node, err
 	}
-	currEntry, err := metadataEntry(entryType)
+	currEntry, err := t.images.decode(current, entryType)
 	if err != nil {
-		return node, err
-	}
-	if err := origEntry.Decode(original); err != nil {
-		return node, err
-	}
-	if err := currEntry.Decode(current); err != nil {
 		return node, err
 	}
 	node.PreviousTxnID, node.PreviousTxnLgrSeq = origEntry.PreviousTxn()
