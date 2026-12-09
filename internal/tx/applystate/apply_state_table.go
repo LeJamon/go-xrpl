@@ -3,11 +3,9 @@ package applystate
 import (
 	"bytes"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/drops"
@@ -17,6 +15,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/invariants"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // Action represents the type of modification to a ledger entry
@@ -581,8 +580,8 @@ func (t *ApplyStateTable) applyOrdered(
 			node := tx.AffectedNode{
 				NodeType:          "ModifiedNode",
 				LedgerEntryType:   owner.EntryType.String(),
-				LedgerIndex:       strings.ToUpper(hex.EncodeToString(key[:])),
-				PreviousTxnID:     strings.ToUpper(hex.EncodeToString(owner.OldPreviousTxnID[:])),
+				LedgerIndex:       protocol.UpperHex(key[:]),
+				PreviousTxnID:     protocol.UpperHex(owner.OldPreviousTxnID[:]),
 				PreviousTxnLgrSeq: owner.OldPreviousTxnLgrSeq,
 			}
 			metadata.AffectedNodes = append(metadata.AffectedNodes, node)
@@ -962,7 +961,7 @@ func (t *ApplyStateTable) buildCreatedNode(key [32]byte, data []byte) (tx.Affect
 	node := tx.AffectedNode{
 		NodeType:        "CreatedNode",
 		LedgerEntryType: entryType.String(),
-		LedgerIndex:     strings.ToUpper(hex.EncodeToString(key[:])),
+		LedgerIndex:     protocol.UpperHex(key[:]),
 		NewFields:       make(map[string]any),
 	}
 
@@ -1003,7 +1002,7 @@ func (t *ApplyStateTable) modifiedNodePrevTxn(key [32]byte, entryType entry.Type
 		if !e.hasThreadPrev || e.threadPrevTxnID == ([32]byte{}) {
 			return "", 0
 		}
-		return strings.ToUpper(hex.EncodeToString(e.threadPrevTxnID[:])), e.threadPrevTxnLgrSq
+		return protocol.UpperHex(e.threadPrevTxnID[:]), e.threadPrevTxnLgrSq
 	}
 	return origEntry.PreviousTxn()
 }
@@ -1018,7 +1017,7 @@ func (t *ApplyStateTable) buildModifiedNode(key [32]byte, original, current []by
 	node := tx.AffectedNode{
 		NodeType:        "ModifiedNode",
 		LedgerEntryType: entryType.String(),
-		LedgerIndex:     strings.ToUpper(hex.EncodeToString(key[:])),
+		LedgerIndex:     protocol.UpperHex(key[:]),
 		FinalFields:     make(map[string]any),
 		PreviousFields:  make(map[string]any),
 	}
@@ -1098,7 +1097,7 @@ func (t *ApplyStateTable) buildDeletedNode(key [32]byte, original, current []byt
 	node := tx.AffectedNode{
 		NodeType:        "DeletedNode",
 		LedgerEntryType: entryType.String(),
-		LedgerIndex:     strings.ToUpper(hex.EncodeToString(key[:])),
+		LedgerIndex:     protocol.UpperHex(key[:]),
 		FinalFields:     make(map[string]any),
 		PreviousFields:  make(map[string]any),
 	}

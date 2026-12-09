@@ -4,11 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
-	"strings"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/drops"
@@ -658,7 +656,7 @@ func extractOfferProof(ctx context.Context, snap *shamap.SHAMap, key [32]byte) (
 	}
 	out := make([]string, len(proof.Path))
 	for i, node := range proof.Path {
-		out[i] = strings.ToUpper(hex.EncodeToString(node))
+		out[i] = protocol.UpperHex(node)
 	}
 	return out, nil
 }

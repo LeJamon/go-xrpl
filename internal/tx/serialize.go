@@ -1,13 +1,11 @@
 package tx
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"sort"
-	"strings"
 
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
@@ -235,7 +233,7 @@ func MetadataToMap(meta *Metadata) map[string]any {
 		}
 	}
 	if meta.ParentBatchID != nil {
-		result["ParentBatchID"] = strings.ToUpper(hex.EncodeToString(meta.ParentBatchID[:]))
+		result["ParentBatchID"] = protocol.UpperHex(meta.ParentBatchID[:])
 	}
 
 	return result
