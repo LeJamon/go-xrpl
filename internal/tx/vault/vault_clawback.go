@@ -345,9 +345,6 @@ func (v *VaultClawback) clawbackAmounts(
 	integral := asset.IsNative() || asset.IsMPT()
 	assetsRecoveredN = state.NewXRPLNumberScaled(0, 0, numberScale, state.RoundToNearest)
 	if v.clawsBackShares(vd, accountID) {
-		if vd.LEVersion == VaultVersionFixedPrecision && !mustVaultNumber(vd.AssetsDeployed, rules).IsZero() {
-			return assetsTotalN, availN, assetsRecoveredN, 0, ter.TecHAS_OBLIGATIONS
-		}
 		sharesDestroyed = holderMPTBalance(ctx.View, vd.ShareMPTID, holderID)
 	} else {
 		assetsRecoveredN, sharesDestroyed, result = v.assetClawbackAmounts(
@@ -434,6 +431,16 @@ func (v *VaultClawback) assetClawbackAmounts(
 		if assetsRecoveredN.Cmp(availN) > 0 {
 			return assetsRecoveredN, sharesDestroyed, ter.TecINTERNAL
 		}
+	}
+	// On a coarsened fixed-precision vault, an AssetsDeployed below half a unit
+	// of the AssetsAvailable grid rounds away: the conversion equals
+	// AssetsAvailable, the clamp above never runs, and every share would be
+	// burned while loan assets are still deployed.
+	// Reference: rippled VaultClawback.cpp assetsToClawback (368-375).
+	if vd.LEVersion == VaultVersionFixedPrecision &&
+		sharesDestroyed == issuance.OutstandingAmount &&
+		!mustVaultNumber(vd.AssetsDeployed, rules).IsZero() {
+		return assetsRecoveredN, sharesDestroyed, ter.TecHAS_OBLIGATIONS
 	}
 	if fix340 && assetsRecoveredN.Signum() > 0 {
 		if vd.LEVersion == VaultVersionFixedPrecision {

@@ -406,3 +406,47 @@ func clawbackTestToken(t *testing.T, view *mptArmsView, id [24]byte, holder [20]
 	}
 	return token
 }
+
+// TestVaultClawbackFixedPrecisionRefusesBurningAllSharesWhileDeployed covers the
+// issuer asset clawback on a coarsened fixed-precision vault. AssetsDeployed is
+// too small to show in the share conversion, so without the check every share
+// would be burned while loan assets are still deployed.
+// Reference: rippled VaultClawback.cpp assetsToClawback (368-375).
+func TestVaultClawbackFixedPrecisionRefusesBurningAllSharesWhileDeployed(t *testing.T) {
+	cases := []struct {
+		name       string
+		available  string
+		deployed   string
+		wantResult ter.Result
+		wantShares uint64
+	}{
+		{name: "deployed rounds away", available: "1e30", deployed: "1", wantResult: ter.TecHAS_OBLIGATIONS, wantShares: 100},
+		{name: "nothing deployed", available: "1e30", deployed: "0", wantResult: ter.TesSUCCESS, wantShares: 100},
+		{name: "deployed clamps the recovery", available: "100", deployed: "50", wantResult: ter.TesSUCCESS, wantShares: 66},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newVaultClawbackFixture(t, 100)
+			f.ctx.Config.Rules = precisionRules(true)
+			vd := &vaultData{
+				Owner:            f.ownerID,
+				Account:          f.pseudoID,
+				ShareMPTID:       f.shareMPTID,
+				Asset:            tx.Asset{Currency: "USD", Issuer: clawbackTestAddress(t, f.assetIssuerID)},
+				WithdrawalPolicy: VaultStrategyFirstComeFirstServe,
+				LEVersion:        VaultVersionFixedPrecision,
+				AssetsTotal:      tc.available,
+				AssetsAvailable:  tc.available,
+				AssetsDeployed:   tc.deployed,
+			}
+			issuance := clawbackTestIssuance(t, f.view, f.shareMPTID)
+			_, _, _, shares, result := f.txn.clawbackAmounts(f.ctx, vd, issuance, f.assetIssuerID, f.holderID)
+			if result != tc.wantResult {
+				t.Fatalf("clawbackAmounts() result = %v, want %v", result, tc.wantResult)
+			}
+			if shares != tc.wantShares {
+				t.Fatalf("clawbackAmounts() shares = %d, want %d", shares, tc.wantShares)
+			}
+		})
+	}
+}
