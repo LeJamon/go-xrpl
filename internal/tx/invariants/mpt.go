@@ -49,18 +49,18 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 			} else if e.Before == nil {
 				mptIssuancesCreated++
 				if fixCleanup {
-					issuance, err := state.ParseMPTokenIssuance(e.After)
+					issuance, err := e.mpTokenIssuance(e.After)
 					if err != nil {
 						return invalidMPTEntry("MPTokenIssuance", err)
 					}
 					referenceHoldingSetOnCreate = referenceHoldingSetOnCreate || issuance.ReferenceHolding != nil
 				}
 			} else if fixCleanup || fixCleanup350 {
-				before, err := state.ParseMPTokenIssuance(e.Before)
+				before, err := e.mpTokenIssuance(e.Before)
 				if err != nil {
 					return invalidMPTEntry("MPTokenIssuance before", err)
 				}
-				after, err := state.ParseMPTokenIssuance(e.After)
+				after, err := e.mpTokenIssuance(e.After)
 				if err != nil {
 					return invalidMPTEntry("MPTokenIssuance after", err)
 				}
@@ -80,7 +80,7 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 					if final == nil {
 						final = e.Before
 					}
-					token, err := state.ParseMPToken(final)
+					token, err := e.mpToken(final)
 					if err != nil {
 						return invalidMPTEntry("deleted MPToken", err)
 					}
@@ -92,7 +92,7 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 			} else if e.Before == nil {
 				mptokensCreated++
 				if enforceCreatedByIssuer {
-					token, err := state.ParseMPToken(e.After)
+					token, err := e.mpToken(e.After)
 					if err != nil {
 						return invalidMPTEntry("created MPToken", err)
 					}
@@ -101,7 +101,7 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 			}
 		}
 		if fixCleanup && e.IsDelete && e.EntryType == entry.TypeRippleState {
-			line, err := state.ParseRippleState(e.Before)
+			line, err := e.rippleState(e.Before)
 			if err != nil {
 				return invalidMPTEntry("deleted RippleState", err)
 			}
@@ -368,7 +368,7 @@ func checkValidConfidentialMPToken(transaction Transaction, result Result, entri
 		switch ledgerChange.EntryType {
 		case entry.TypeMPTokenIssuance:
 			if ledgerChange.Before != nil {
-				before, err := state.ParseMPTokenIssuance(ledgerChange.Before)
+				before, err := ledgerChange.mpTokenIssuance(ledgerChange.Before)
 				if err != nil {
 					return invalidConfidentialMPT("MPTokenIssuance before", err)
 				}
@@ -381,7 +381,7 @@ func checkValidConfidentialMPToken(transaction Transaction, result Result, entri
 				afterData = ledgerChange.DeleteFinal
 			}
 			if afterData != nil {
-				after, err := state.ParseMPTokenIssuance(afterData)
+				after, err := ledgerChange.mpTokenIssuance(afterData)
 				if err != nil {
 					return invalidConfidentialMPT("MPTokenIssuance after", err)
 				}
@@ -396,7 +396,7 @@ func checkValidConfidentialMPToken(transaction Transaction, result Result, entri
 			var before *state.MPTokenData
 			if ledgerChange.Before != nil {
 				var err error
-				before, err = state.ParseMPToken(ledgerChange.Before)
+				before, err = ledgerChange.mpToken(ledgerChange.Before)
 				if err != nil {
 					return invalidConfidentialMPT("MPToken before", err)
 				}
@@ -416,7 +416,7 @@ func checkValidConfidentialMPToken(transaction Transaction, result Result, entri
 			if afterData == nil {
 				continue
 			}
-			after, err := state.ParseMPToken(afterData)
+			after, err := ledgerChange.mpToken(afterData)
 			if err != nil {
 				return invalidConfidentialMPT("MPToken after", err)
 			}

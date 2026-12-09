@@ -275,7 +275,7 @@ func checkValidPermissionedDEX(tx Transaction, result Result, entries []Invarian
 			}
 
 		case entry.TypeOffer:
-			offer, err := state.ParseLedgerOffer(image)
+			offer, err := e.ledgerOffer(image)
 			if err != nil {
 				return &InvariantViolation{
 					Name:    "ValidPermissionedDEX",

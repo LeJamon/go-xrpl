@@ -147,6 +147,12 @@ func ParseAccountRoot(data []byte) (*AccountRoot, error) {
 	if err := decoded.Decode(data); err != nil {
 		return nil, fmt.Errorf("failed to decode AccountRoot: %w", err)
 	}
+	return AccountRootFromEntry(&decoded)
+}
+
+// AccountRootFromEntry builds the parsed form of a decoded AccountRoot, as
+// ParseAccountRoot does after decoding. The result shares decoded's contents.
+func AccountRootFromEntry(decoded *entry.AccountRoot) (*AccountRoot, error) {
 	balanceValue, err := decoded.GetBalance()
 	if err != nil {
 		return nil, err
@@ -192,7 +198,7 @@ func ParseAccountRoot(data []byte) (*AccountRoot, error) {
 		HasWalletSize:          decoded.HasWalletSize(),
 		TicketCount:            decoded.TicketCount,
 		PreviousTxnLgrSeq:      decoded.PreviousTxnLgrSeq,
-		decoded:                decoded,
+		decoded:                *decoded,
 	}
 	if decoded.HasAccountTxnID() {
 		account.AccountTxnID, err = decoded.GetAccountTxnID()

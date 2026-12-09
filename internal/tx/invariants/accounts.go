@@ -51,7 +51,7 @@ func checkAccountRootsDeletedClean(entries []InvariantEntry, view ReadView, rule
 		if e.Before == nil {
 			continue
 		}
-		acct, err := state.ParseAccountRoot(e.Before)
+		acct, err := e.accountRoot(e.Before)
 		if err != nil {
 			continue
 		}
@@ -59,7 +59,7 @@ func checkAccountRootsDeletedClean(entries []InvariantEntry, view ReadView, rule
 		if finalData == nil {
 			finalData = e.Before
 		}
-		finalAcct, err := state.ParseAccountRoot(finalData)
+		finalAcct, err := e.accountRoot(finalData)
 		if err != nil {
 			return &InvariantViolation{
 				Name:    "AccountRootsDeletedClean",
@@ -78,7 +78,7 @@ func checkAccountRootsDeletedClean(entries []InvariantEntry, view ReadView, rule
 				Message: "account deletion left behind a non-zero owner count",
 			}
 		}
-		hasSponsorship, err := accountRootHasSponsorshipFields(finalData)
+		hasSponsorship, err := accountRootHasSponsorshipFields(e, finalData)
 		if err != nil {
 			return &InvariantViolation{
 				Name:    "AccountRootsDeletedClean",

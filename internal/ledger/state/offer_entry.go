@@ -105,6 +105,12 @@ func parseLedgerOffer(data []byte) (*LedgerOffer, error) {
 	if err := decoded.Decode(data); err != nil {
 		return nil, fmt.Errorf("failed to decode Offer: %w", err)
 	}
+	return LedgerOfferFromEntry(&decoded)
+}
+
+// LedgerOfferFromEntry builds the parsed form of a decoded Offer, as
+// ParseLedgerOffer does after decoding. The result shares decoded's contents.
+func LedgerOfferFromEntry(decoded *ledgerfields.Offer) (*LedgerOffer, error) {
 	takerPaysValue, err := decoded.GetTakerPays()
 	if err != nil {
 		return nil, err
@@ -143,7 +149,7 @@ func parseLedgerOffer(data []byte) (*LedgerOffer, error) {
 		Expiration:        decoded.Expiration,
 		Flags:             decoded.Flags,
 		PreviousTxnLgrSeq: decoded.PreviousTxnLgrSeq,
-		decoded:           decoded,
+		decoded:           *decoded,
 	}
 	if decoded.HasAccount() {
 		offer.Account = decoded.Account

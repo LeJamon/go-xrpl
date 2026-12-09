@@ -1,6 +1,9 @@
 package invariants
 
-import "github.com/LeJamon/go-xrpl/internal/ledger/state"
+import (
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
+)
 
 // imageCache memoises the decoded forms of one entry's images (Before, After,
 // DeleteFinal) for a single CheckInvariants call, so the checkers inspecting an
@@ -9,10 +12,16 @@ import "github.com/LeJamon/go-xrpl/internal/ledger/state"
 // mutated, because every other checker sees the same value.
 type imageCache [3]decodedImage
 
+// decodedImage holds an image's generated model and the parsed forms built
+// from it, so each image is decoded once whichever forms the checkers need.
 type decodedImage struct {
-	account decodeResult[*state.AccountRoot]
-	line    decodeResult[*state.RippleState]
-	model   decodeResult[decodedLendingEntry]
+	model    decodeResult[decodedLendingEntry]
+	account  decodeResult[*state.AccountRoot]
+	line     decodeResult[*state.RippleState]
+	token    decodeResult[*state.MPTokenData]
+	issuance decodeResult[*state.MPTokenIssuanceData]
+	dir      decodeResult[*state.DirectoryNode]
+	offer    decodeResult[*state.LedgerOffer]
 }
 
 type decodeResult[T any] struct {
@@ -55,18 +64,52 @@ func (e InvariantEntry) image(data []byte) *decodedImage {
 	return nil
 }
 
-func (e InvariantEntry) accountRoot(data []byte) (*state.AccountRoot, error) {
-	if img := e.image(data); img != nil {
-		return img.account.get(data, state.ParseAccountRoot)
+// parsed returns the parsed form of data kept in slot. On e's own images it is
+// built from the shared model; when the model does not decode as M, parse
+// decodes the image itself so the error is the one parse reports.
+func parsed[M entry.Entry, T any](e InvariantEntry, data []byte, slot func(*decodedImage) *decodeResult[T], fromModel func(M) (T, error), parse func([]byte) (T, error)) (T, error) {
+	img := e.image(data)
+	if img == nil {
+		return parse(data)
 	}
-	return state.ParseAccountRoot(data)
+	return slot(img).get(data, func(data []byte) (T, error) {
+		if m, err := img.model.get(data, decodeEntry); err == nil {
+			if model, ok := m.model.(M); ok {
+				return fromModel(model)
+			}
+		}
+		return parse(data)
+	})
+}
+
+func (e InvariantEntry) accountRoot(data []byte) (*state.AccountRoot, error) {
+	return parsed(e, data, func(img *decodedImage) *decodeResult[*state.AccountRoot] { return &img.account },
+		state.AccountRootFromEntry, state.ParseAccountRoot)
 }
 
 func (e InvariantEntry) rippleState(data []byte) (*state.RippleState, error) {
-	if img := e.image(data); img != nil {
-		return img.line.get(data, state.ParseRippleState)
-	}
-	return state.ParseRippleState(data)
+	return parsed(e, data, func(img *decodedImage) *decodeResult[*state.RippleState] { return &img.line },
+		state.RippleStateFromEntry, state.ParseRippleState)
+}
+
+func (e InvariantEntry) mpToken(data []byte) (*state.MPTokenData, error) {
+	return parsed(e, data, func(img *decodedImage) *decodeResult[*state.MPTokenData] { return &img.token },
+		state.MPTokenFromEntry, state.ParseMPToken)
+}
+
+func (e InvariantEntry) mpTokenIssuance(data []byte) (*state.MPTokenIssuanceData, error) {
+	return parsed(e, data, func(img *decodedImage) *decodeResult[*state.MPTokenIssuanceData] { return &img.issuance },
+		state.MPTokenIssuanceFromEntry, state.ParseMPTokenIssuance)
+}
+
+func (e InvariantEntry) directoryNode(data []byte) (*state.DirectoryNode, error) {
+	return parsed(e, data, func(img *decodedImage) *decodeResult[*state.DirectoryNode] { return &img.dir },
+		state.DirectoryNodeFromEntry, state.ParseDirectoryNode)
+}
+
+func (e InvariantEntry) ledgerOffer(data []byte) (*state.LedgerOffer, error) {
+	return parsed(e, data, func(img *decodedImage) *decodeResult[*state.LedgerOffer] { return &img.offer },
+		state.LedgerOfferFromEntry, state.ParseLedgerOffer)
 }
 
 func (e InvariantEntry) model(data []byte) (decodedLendingEntry, error) {

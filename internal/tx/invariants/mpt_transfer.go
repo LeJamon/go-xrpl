@@ -72,7 +72,7 @@ func checkValidMPTTransfer(tx Transaction, result Result, entries []InvariantEnt
 	deletedAuthorized := make(map[[32]byte]bool)
 	for _, e := range entries {
 		if e.EntryType == entry.TypeAccountRoot && e.Before != nil {
-			account, err := state.ParseAccountRoot(e.Before)
+			account, err := e.accountRoot(e.Before)
 			if err != nil {
 				return invalidMPTTransfer(fmt.Sprintf("AccountRoot before: %v", err))
 			}
@@ -91,7 +91,7 @@ func checkValidMPTTransfer(tx Transaction, result Result, entries []InvariantEnt
 			if data == nil {
 				return nil
 			}
-			token, err := state.ParseMPToken(data)
+			token, err := e.mpToken(data)
 			if err != nil {
 				return invalidMPTTransfer(fmt.Sprintf("MPToken: %v", err))
 			}
@@ -141,7 +141,7 @@ func checkValidMPTTransfer(tx Transaction, result Result, entries []InvariantEnt
 		} else if e.IsDelete && e.Before != nil {
 			// A deleted MPToken has a zero final balance. Preserve that image
 			// when metadata does not carry sMD_DeleteFinal.
-			token, err := state.ParseMPToken(e.Before)
+			token, err := e.mpToken(e.Before)
 			if err != nil {
 				return invalidMPTTransfer(fmt.Sprintf("deleted MPToken: %v", err))
 			}
@@ -361,7 +361,7 @@ func checkValidMPTBalanceChanges(
 		return change
 	}
 	var overflow bool
-	update := func(data []byte, before bool) error {
+	update := func(e InvariantEntry, data []byte, before bool) error {
 		if data == nil {
 			return nil
 		}
@@ -371,7 +371,7 @@ func checkValidMPTBalanceChanges(
 		}
 		switch typ {
 		case entry.TypeMPTokenIssuance:
-			issuance, err := state.ParseMPTokenIssuance(data)
+			issuance, err := e.mpTokenIssuance(data)
 			if err != nil {
 				return err
 			}
@@ -390,7 +390,7 @@ func checkValidMPTBalanceChanges(
 			}
 			get(id).outstanding[order] = issuance.OutstandingAmount
 		case entry.TypeMPToken:
-			token, err := state.ParseMPToken(data)
+			token, err := e.mpToken(data)
 			if err != nil {
 				return err
 			}
@@ -415,14 +415,14 @@ func checkValidMPTBalanceChanges(
 	}
 
 	for _, change := range entries {
-		if err := update(change.Before, true); err != nil {
+		if err := update(change, change.Before, true); err != nil {
 			return mptBalanceViolation(rules, fmt.Sprintf("could not parse MPT entry: %v", err))
 		}
 		after := change.After
 		if change.IsDelete {
 			after = change.DeleteFinal
 		}
-		if err := update(after, false); err != nil {
+		if err := update(change, after, false); err != nil {
 			return mptBalanceViolation(rules, fmt.Sprintf("could not parse MPT entry: %v", err))
 		}
 	}

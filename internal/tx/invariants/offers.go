@@ -69,11 +69,11 @@ func checkNoZeroEscrow(entries []InvariantEntry, rules *amendment.Rules) *Invari
 			}
 		case entry.TypeMPTokenIssuance:
 			if after != nil {
-				checkMPTokenIssuanceAmounts(after, &violations)
+				checkMPTokenIssuanceAmounts(e, after, &violations)
 			}
 		case entry.TypeMPToken:
 			if after != nil {
-				violations.add(checkMPTokenAmounts(after))
+				violations.add(checkMPTokenAmounts(e, after))
 			}
 		}
 	}
@@ -147,8 +147,8 @@ func checkEscrowAmount(data []byte) *InvariantViolation {
 // checkMPTokenIssuanceAmounts records bound violations, then the
 // OutstandingAmount >= LockedAmount check, which before fixCleanup3_1_3
 // replaced every violation recorded so far.
-func checkMPTokenIssuanceAmounts(data []byte, violations *violationSet) {
-	issuance, err := state.ParseMPTokenIssuance(data)
+func checkMPTokenIssuanceAmounts(e InvariantEntry, data []byte, violations *violationSet) {
+	issuance, err := e.mpTokenIssuance(data)
 	if err != nil {
 		violations.add(&InvariantViolation{
 			Name:    "NoZeroEscrow",
@@ -182,8 +182,8 @@ func checkMPTokenIssuanceAmounts(data []byte, violations *violationSet) {
 	violations.assign(v)
 }
 
-func checkMPTokenAmounts(data []byte) *InvariantViolation {
-	token, err := state.ParseMPToken(data)
+func checkMPTokenAmounts(e InvariantEntry, data []byte) *InvariantViolation {
+	token, err := e.mpToken(data)
 	if err != nil {
 		return &InvariantViolation{
 			Name:    "NoZeroEscrow",

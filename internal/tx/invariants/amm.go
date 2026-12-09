@@ -286,7 +286,7 @@ func checkValidAMM(tx Transaction, result Result, entries []InvariantEntry, view
 					ammPoolChanged = true
 				}
 			} else if e.EntryType == entry.TypeMPToken {
-				token, err := state.ParseMPToken(e.After)
+				token, err := e.mpToken(e.After)
 				if err == nil && token.Flags&entry.LsfMPTAMM != 0 {
 					ammPoolChanged = true
 				}

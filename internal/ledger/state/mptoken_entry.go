@@ -74,8 +74,15 @@ func ParseMPTokenIssuance(data []byte) (*MPTokenIssuanceData, error) {
 	if err := decoded.Decode(data); err != nil {
 		return nil, err
 	}
+	return MPTokenIssuanceFromEntry(&decoded)
+}
+
+// MPTokenIssuanceFromEntry builds the parsed form of a decoded MPTokenIssuance,
+// as ParseMPTokenIssuance does after decoding. The result shares decoded's
+// contents.
+func MPTokenIssuanceFromEntry(decoded *ledgerfields.MPTokenIssuance) (*MPTokenIssuanceData, error) {
 	issuance := &MPTokenIssuanceData{
-		decoded: decoded,
+		decoded: *decoded,
 	}
 	var err error
 	issuance.Flags, err = decoded.GetFlags()
@@ -305,8 +312,14 @@ func ParseMPToken(data []byte) (*MPTokenData, error) {
 	if err := decoded.Decode(data); err != nil {
 		return nil, err
 	}
+	return MPTokenFromEntry(&decoded)
+}
+
+// MPTokenFromEntry builds the parsed form of a decoded MPToken, as ParseMPToken
+// does after decoding. The result shares decoded's contents.
+func MPTokenFromEntry(decoded *ledgerfields.MPToken) (*MPTokenData, error) {
 	token := &MPTokenData{
-		decoded: decoded,
+		decoded: *decoded,
 	}
 	var err error
 	token.Flags, err = decoded.GetFlags()

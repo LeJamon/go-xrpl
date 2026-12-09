@@ -42,7 +42,7 @@ func checkValidPseudoAccounts(entries []InvariantEntry, rules *amendment.Rules) 
 			continue
 		}
 
-		after, err := state.ParseAccountRoot(e.After)
+		after, err := e.accountRoot(e.After)
 		if err != nil {
 			return &InvariantViolation{
 				Name:    "ValidPseudoAccounts",
@@ -54,23 +54,23 @@ func checkValidPseudoAccounts(entries []InvariantEntry, rules *amendment.Rules) 
 			continue
 		}
 
-		hasSponsorship, err := accountRootHasSponsorshipFields(e.After)
+		hasSponsorship, err := accountRootHasSponsorshipFields(e, e.After)
 		if err != nil {
 			return &InvariantViolation{
 				Name:    "ValidPseudoAccounts",
 				Message: fmt.Sprintf("could not inspect AccountRoot sponsorship fields: %v", err),
 			}
 		}
-		if v := validatePseudoAccount(e.Before, after, hasSponsorship); v != nil {
+		if v := validatePseudoAccount(e, after, hasSponsorship); v != nil {
 			return v
 		}
 	}
 	return nil
 }
 
-// validatePseudoAccount enforces the pseudo-account invariants against a
-// modified/created AccountRoot. before is the prior image (nil on creation).
-func validatePseudoAccount(before []byte, after *state.AccountRoot, sponsorshipPresent ...bool) *InvariantViolation {
+// validatePseudoAccount enforces the pseudo-account invariants against e, a
+// modified/created AccountRoot whose final state is after.
+func validatePseudoAccount(e InvariantEntry, after *state.AccountRoot, sponsorshipPresent ...bool) *InvariantViolation {
 	if n := after.PseudoAccountFieldCount(); n != 1 {
 		return &InvariantViolation{
 			Name:    "ValidPseudoAccounts",
@@ -78,8 +78,8 @@ func validatePseudoAccount(before []byte, after *state.AccountRoot, sponsorshipP
 		}
 	}
 
-	if before != nil {
-		if prev, err := state.ParseAccountRoot(before); err == nil && prev.Sequence != after.Sequence {
+	if e.Before != nil {
+		if prev, err := e.accountRoot(e.Before); err == nil && prev.Sequence != after.Sequence {
 			return &InvariantViolation{
 				Name:    "ValidPseudoAccounts",
 				Message: "pseudo-account sequence changed",
@@ -137,7 +137,7 @@ func checkPseudoAccountOwnerDirs(entries []InvariantEntry, view ReadView, rules 
 		if e.IsDelete || e.EntryType != entry.TypeDirectoryNode || e.After == nil {
 			continue
 		}
-		after, err := state.ParseDirectoryNode(e.After)
+		after, err := e.directoryNode(e.After)
 		if err != nil {
 			return pseudoOwnerViolation(fmt.Sprintf("could not parse DirectoryNode: %v", err))
 		}
@@ -147,7 +147,7 @@ func checkPseudoAccountOwnerDirs(entries []InvariantEntry, view ReadView, rules 
 		}
 		var before map[[32]byte]struct{}
 		if e.Before != nil {
-			prev, err := state.ParseDirectoryNode(e.Before)
+			prev, err := e.directoryNode(e.Before)
 			if err != nil {
 				return pseudoOwnerViolation(fmt.Sprintf("could not parse DirectoryNode: %v", err))
 			}
