@@ -42,6 +42,12 @@ cmd/goxrpl -> internal/cli -> internal/node -> internal/* -> public packages
 `internal/node` is the composition root: it constructs the subsystems and hands
 each one its dependencies.
 
+Inside `internal/`, the `rpc-no-ledger-service` rule keeps non-test files in
+`internal/rpc`, `internal/grpc` and `internal/ledger/query` from importing
+`internal/ledger/service`. RPC and gRPC call the service through interfaces
+they define. JSON-RPC uses result types from `internal/ledger/query`. gRPC reads
+state objects directly from the selected ledger.
+
 ### Public packages (importable by external consumers)
 
 | Package | Responsibility | rippled analogue |
@@ -67,7 +73,7 @@ each one its dependencies.
 | `cmd/goxrpl`, `internal/cli` | CLI entrypoint (Cobra). Subcommands: `server` (the default), `rpc`, `compare`, `generate-config`, `migrate-rotation-state`, `version`, and `replay` / `replay-range` from `internal/replaytool` |
 | `internal/node` | Composition root. Builds every subsystem in stages, starts them, and shuts them down in order (`runtime.go`) |
 | `internal/tx` | Transaction engine (`engine`), invariant checks (`invariants`), and one subpackage per transaction family; `all` registers them |
-| `internal/ledger` | Ledger type and lifecycle: `service`, `openledger`, `inbound`, `shamapstore`, `cleaner`, `genesis`, `header`, `skiplist`, `selector`, `localtxs`, `negativeunl`, `replayfault`, `state` |
+| `internal/ledger` | Ledger type and lifecycle: `service`, `query` (JSON-RPC result types and snapshot queries), `openledger`, `inbound`, `shamapstore`, `cleaner`, `genesis`, `header`, `skiplist`, `selector`, `localtxs`, `negativeunl`, `replayfault`, `state` |
 | `internal/consensus` | Consensus: the `rcl` engine, the `adaptor` that binds it to the node, the `csf` simulation framework, `ledgertrie`, the vote producers (`feevote`, `amendmentvote`, `negativeunlvote`) and the validation `archive` |
 | `internal/txq` | Transaction queue and fee escalation |
 | `internal/feetrack` | Local load-fee tracker (rippled's `LoadFeeTrack`) |

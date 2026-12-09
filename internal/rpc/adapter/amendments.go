@@ -11,7 +11,7 @@ import (
 
 // SimulateTransaction runs a transaction against a snapshot without committing
 func (a *LedgerServiceAdapter) SimulateTransaction(transaction tx.Transaction) (*types.SubmitResult, error) {
-	result, err := a.backend().SimulateTransaction(transaction)
+	result, err := a.svc.SimulateTransaction(transaction)
 	if err != nil {
 		return internalSubmitResult(), nil
 	}
@@ -42,29 +42,29 @@ func (a *LedgerServiceAdapter) SimulateTransaction(transaction tx.Transaction) (
 // TransactionRules returns the rules used by the ledger service for the
 // current open ledger.
 func (a *LedgerServiceAdapter) TransactionRules() *amendment.Rules {
-	return a.backend().TransactionRules()
+	return a.svc.TransactionRules()
 }
 
 func (a *LedgerServiceAdapter) GetAutofillFee(transaction tx.Transaction, unlimited bool, mult, div int) (uint64, error) {
-	return a.backend().GetAutofillFee(transaction, unlimited, mult, div)
+	return a.svc.GetAutofillFee(transaction, unlimited, mult, div)
 }
 
 func (a *LedgerServiceAdapter) GetAutofillSequence(account string, hasTicketSequence bool) (uint32, error) {
-	return a.backend().GetAutofillSequence(account, hasTicketSequence)
+	return a.svc.GetAutofillSequence(account, hasTicketSequence)
 }
 
 // IsAmendmentBlocked returns true if the server is blocked by unsupported amendments
 func (a *LedgerServiceAdapter) IsAmendmentBlocked() bool {
-	return a.backend().IsAmendmentBlocked()
+	return a.svc.IsAmendmentBlocked()
 }
 
 // Table exposes the live amendment table for RPC introspection
 // (feature command, server_info warnings). May be nil.
 func (a *LedgerServiceAdapter) Table() *amendment.Table {
-	return a.backend().Table()
+	return a.svc.Table()
 }
 
 // SetAmendmentVote records an operator veto/upvote and persists it.
 func (a *LedgerServiceAdapter) SetAmendmentVote(ctx context.Context, id [32]byte, vetoed bool) error {
-	return a.backend().SetAmendmentVote(ctx, id, vetoed)
+	return a.svc.SetAmendmentVote(ctx, id, vetoed)
 }

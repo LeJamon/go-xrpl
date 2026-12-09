@@ -18,6 +18,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger/cleaner"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/manifest"
 	"github.com/LeJamon/go-xrpl/internal/rpc"
@@ -98,7 +99,7 @@ func TestBuildLedgerCloseEventUsesSourceLedgerAndWirePresence(t *testing.T) {
 				},
 				TransactionResults: make([]service.TransactionResultEvent, 2),
 			}
-			got := buildLedgerCloseEvent(event, service.ServerInfo{
+			got := buildLedgerCloseEvent(event, query.ServerInfo{
 				ServerState:     "full",
 				CompleteLedgers: "1-2,4",
 				NetworkID:       0,
@@ -186,7 +187,7 @@ func TestLedgerClosedWireMatrix(t *testing.T) {
 										CloseTime: source.CloseTime(),
 									},
 									TransactionResults: make([]service.TransactionResultEvent, 2),
-								}, service.ServerInfo{
+								}, query.ServerInfo{
 									ServerState:        state,
 									NeedsNetworkLedger: needsNetworkLedger,
 									CompleteLedgers:    complete,

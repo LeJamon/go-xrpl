@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/LeJamon/go-xrpl/drops"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
@@ -22,57 +23,6 @@ import (
 	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/LeJamon/go-xrpl/shamap"
 )
-
-// BookOffer represents an offer in an order book. The wire shape mirrors
-// rippled's SLE-derived JSON (NetworkOPsImp::getBookPage uses
-// sleOffer->getJson(JsonOptions::none)).
-type BookOffer struct {
-	Account           string           `json:"Account"`
-	BookDirectory     string           `json:"BookDirectory"`
-	BookNode          string           `json:"BookNode"`
-	Expiration        uint32           `json:"Expiration,omitempty"`
-	Flags             uint32           `json:"Flags"`
-	LedgerEntryType   string           `json:"LedgerEntryType"`
-	OwnerNode         string           `json:"OwnerNode"`
-	PreviousTxnID     string           `json:"PreviousTxnID"`
-	PreviousTxnLgrSeq uint32           `json:"PreviousTxnLgrSeq"`
-	Sequence          uint32           `json:"Sequence"`
-	TakerGets         any              `json:"TakerGets"`
-	TakerPays         any              `json:"TakerPays"`
-	DomainID          string           `json:"DomainID,omitempty"`
-	AdditionalBooks   []map[string]any `json:"AdditionalBooks,omitempty"`
-	Index             string           `json:"index"`
-	Quality           string           `json:"quality"`
-	OwnerFunds        string           `json:"owner_funds,omitempty"`
-	TakerGetsFunded   any              `json:"taker_gets_funded,omitempty"`
-	TakerPaysFunded   any              `json:"taker_pays_funded,omitempty"`
-	// Proof carries the SHAMap state-tree proof (leaf-to-root, upper-case
-	// hex) for this offer's key when GetBookOffers is called with
-	// withProofs=true. See the GetBookOffers doc for the rippled divergence.
-	Proof []string `json:"proof,omitempty"`
-}
-
-type BookOffersResult struct {
-	LedgerIndex uint32      `json:"ledger_index"`
-	LedgerHash  [32]byte    `json:"ledger_hash"`
-	Offers      []BookOffer `json:"offers"`
-	Validated   bool        `json:"validated"`
-	// Marker is the resume token returned when the book has more offers than
-	// the request's limit. It is the 64-char hex `index` of the last offer
-	// emitted in this page; passing it back in a follow-up request continues
-	// the walk after that offer. go-xrpl extension — rippled accepts a marker
-	// parameter (BookOffers.cpp:201-214) but its NetworkOPsImp::getBookPage
-	// implementation never reads or emits one (NetworkOPs.cpp:4627 comments
-	// out the response field).
-	//
-	// Callers paginating across multiple pages should pin the ledger via
-	// ledger_index or ledger_hash on every follow-up call. The default
-	// "current" ledger advances between calls, so an offer indexed by the
-	// marker can be consumed by a concurrent Payment/OfferCreate; the next
-	// call then returns ErrStaleMarker. Pinning the ledger guarantees the
-	// marker resolves for the duration of the walk.
-	Marker string `json:"marker,omitempty"`
-}
 
 var errStopBookWalk = errors.New("stop book walk")
 
@@ -101,7 +51,7 @@ var errStopBookWalk = errors.New("stop book walk")
 // marker enables paginated walks: pass the empty string for an initial
 // request, then echo back the result.Marker on every follow-up call to
 // resume after the last-emitted offer.
-func (s *Service) GetBookOffers(ctx context.Context, takerGets, takerPays tx.Amount, taker, domainHex, ledgerIndex string, limit uint32, marker string, withProofs bool) (*BookOffersResult, error) {
+func (s *Service) GetBookOffers(ctx context.Context, takerGets, takerPays tx.Amount, taker, domainHex, ledgerIndex string, limit uint32, marker string, withProofs bool) (*query.BookOffersResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -185,7 +135,7 @@ func (s *Service) GetBookOffers(ctx context.Context, takerGets, takerPays tx.Amo
 	// callers concatenating pages will see owner_funds repeated.
 	balances := make(map[string]tx.Amount)
 
-	offers := make([]BookOffer, 0)
+	offers := make([]query.BookOffer, 0)
 	var lastOfferKey [32]byte
 	hitLimit := false
 
@@ -302,7 +252,7 @@ func (s *Service) GetBookOffers(ctx context.Context, takerGets, takerPays tx.Amo
 		return nil, svcerr.ErrStaleMarker
 	}
 
-	result := &BookOffersResult{
+	result := &query.BookOffersResult{
 		LedgerIndex: targetLedger.Sequence(),
 		LedgerHash:  targetLedger.Hash(),
 		Offers:      offers,
@@ -337,8 +287,8 @@ func (s *Service) buildBookOffer(
 	fees drops.Fees,
 	balances map[string]tx.Amount,
 	numberContext state.NumberContext,
-) (BookOffer, error) {
-	bookOffer := BookOffer{
+) (query.BookOffer, error) {
+	bookOffer := query.BookOffer{
 		Account:           offer.Account,
 		BookDirectory:     protocol.Hash256Hex(offer.BookDirectory),
 		BookNode:          fmt.Sprintf("%x", offer.BookNode),
@@ -388,7 +338,7 @@ func (s *Service) buildBookOffer(
 			} else {
 				funds, result := mptutil.IssuerFundsToSelfIssue(view, id)
 				if result == ter.TefINTERNAL {
-					return BookOffer{}, fmt.Errorf("book_offers MPT issuer funds: %s", result)
+					return query.BookOffer{}, fmt.Errorf("book_offers MPT issuer funds: %s", result)
 				}
 				if result != ter.TesSUCCESS {
 					funds = 0
@@ -417,11 +367,11 @@ func (s *Service) buildBookOffer(
 		} else {
 			accountID, decErr := decodeAccountIDLocal(offer.Account)
 			if decErr != nil {
-				return BookOffer{}, decErr
+				return query.BookOffer{}, decErr
 			}
 			funds, fundsErr := accountBookFunds(view, parentCloseTime, accountID, takerGets, fees)
 			if fundsErr != nil {
-				return BookOffer{}, fundsErr
+				return query.BookOffer{}, fundsErr
 			}
 			ownerFunds = funds
 		}
@@ -494,7 +444,7 @@ func (s *Service) buildBookOffer(
 		state.RoundToNearest,
 	)
 	if subErr != nil {
-		return BookOffer{}, fmt.Errorf("book_offers running balance: %w", subErr)
+		return query.BookOffer{}, fmt.Errorf("book_offers running balance: %w", subErr)
 	}
 	balances[offer.Account] = remaining
 

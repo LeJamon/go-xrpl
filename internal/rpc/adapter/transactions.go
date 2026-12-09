@@ -3,13 +3,13 @@ package adapter
 import (
 	"context"
 
-	"github.com/LeJamon/go-xrpl/internal/ledger/service"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 )
 
 // GetTransaction retrieves a transaction by its hash
 func (a *LedgerServiceAdapter) GetTransaction(txHash [32]byte) (*types.TransactionInfo, error) {
-	result, err := a.backend().GetTransaction(txHash)
+	result, err := a.svc.GetTransaction(txHash)
 	if err != nil {
 		return nil, err
 	}
@@ -19,14 +19,14 @@ func (a *LedgerServiceAdapter) GetTransaction(txHash [32]byte) (*types.Transacti
 // GetTransactionWithRange performs the optional transaction-table lookup used
 // by the tx RPC without adding that method to the broad ledger service contract.
 func (a *LedgerServiceAdapter) GetTransactionWithRange(ctx context.Context, txHash [32]byte, minLedger, maxLedger uint32) (*types.TransactionInfo, types.TxSearchResult, error) {
-	result, searched, err := a.backend().GetTransactionWithRange(ctx, txHash, minLedger, maxLedger)
+	result, searched, err := a.svc.GetTransactionWithRange(ctx, txHash, minLedger, maxLedger)
 	if result == nil {
 		return nil, rpcTxSearchResult(searched), err
 	}
 	return rpcTransactionInfo(result), rpcTxSearchResult(searched), err
 }
 
-func rpcTransactionInfo(result *service.TransactionResult) *types.TransactionInfo {
+func rpcTransactionInfo(result *query.TransactionResult) *types.TransactionInfo {
 	ledgerHash := ""
 	if result.LedgerHash != ([32]byte{}) {
 		ledgerHash = formatLedgerHash(result.LedgerHash)
@@ -43,7 +43,7 @@ func rpcTransactionInfo(result *service.TransactionResult) *types.TransactionInf
 
 // GetTransactionHistory retrieves recent transactions
 func (a *LedgerServiceAdapter) GetTransactionHistory(ctx context.Context, startIndex uint32) (*types.TxHistoryResult, error) {
-	result, err := a.backend().GetTransactionHistory(ctx, startIndex)
+	result, err := a.svc.GetTransactionHistory(ctx, startIndex)
 	if err != nil {
 		return nil, err
 	}

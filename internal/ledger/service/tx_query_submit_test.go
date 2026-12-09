@@ -13,6 +13,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
@@ -240,7 +241,7 @@ func TestService_SubmitTransaction_RejectsInnerBatchTransaction(t *testing.T) {
 	}
 }
 
-func submitBlob(t *testing.T, svc *service.Service, blob []byte, failHard bool) *service.SubmitResult {
+func submitBlob(t *testing.T, svc *service.Service, blob []byte, failHard bool) *query.SubmitResult {
 	t.Helper()
 	parsed, err := tx.ParseFromBinary(blob)
 	if err != nil {

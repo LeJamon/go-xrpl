@@ -4,13 +4,13 @@ import (
 	"context"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger"
-	"github.com/LeJamon/go-xrpl/internal/ledger/service"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 )
 
 func (a *LedgerServiceAdapter) GetLedgerContext(ctx context.Context, sequence uint32) (*types.LedgerContext, error) {
-	result, err := a.backend().GetLedgerContext(ctx, sequence)
+	result, err := a.svc.GetLedgerContext(ctx, sequence)
 	if err != nil {
 		return nil, err
 	}
@@ -30,7 +30,7 @@ func rpcTxSearchResult(result relationaldb.TxSearchResult) types.TxSearchResult 
 
 // GetLedgerRange retrieves ledger hashes for a range of sequences
 func (a *LedgerServiceAdapter) GetLedgerRange(ctx context.Context, minSeq, maxSeq uint32) (*types.LedgerRangeResult, error) {
-	result, err := a.backend().GetLedgerRange(ctx, minSeq, maxSeq)
+	result, err := a.svc.GetLedgerRange(ctx, minSeq, maxSeq)
 	if err != nil {
 		return nil, err
 	}
@@ -44,7 +44,7 @@ func (a *LedgerServiceAdapter) GetLedgerRange(ctx context.Context, minSeq, maxSe
 
 // GetLedgerEntry retrieves a specific ledger entry by its index/key
 func (a *LedgerServiceAdapter) GetLedgerEntry(ctx context.Context, entryKey [32]byte, ledgerIndex string) (*types.LedgerEntryResult, error) {
-	result, err := a.backend().GetLedgerEntry(ctx, entryKey, ledgerIndex)
+	result, err := a.svc.GetLedgerEntry(ctx, entryKey, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +61,7 @@ func (a *LedgerServiceAdapter) GetLedgerEntry(ctx context.Context, entryKey [32]
 
 // GetLedgerData retrieves all ledger state entries with pagination
 func (a *LedgerServiceAdapter) GetLedgerData(ctx context.Context, ledgerIndex string, limit uint32, marker string) (*types.LedgerDataResult, error) {
-	result, err := a.backend().GetLedgerData(ctx, ledgerIndex, limit, marker)
+	result, err := a.svc.GetLedgerData(ctx, ledgerIndex, limit, marker)
 	if err != nil {
 		return nil, err
 	}
@@ -70,14 +70,14 @@ func (a *LedgerServiceAdapter) GetLedgerData(ctx context.Context, ledgerIndex st
 
 // GetLedgerDataForLedger pages the supplied ledger without resolving its sequence again.
 func GetLedgerDataForLedger(ctx context.Context, target *ledger.Ledger, validated bool, limit uint32, marker string) (*types.LedgerDataResult, error) {
-	result, err := service.GetLedgerDataForLedger(ctx, target, validated, limit, marker)
+	result, err := query.GetLedgerDataForLedger(ctx, target, validated, limit, marker)
 	if err != nil {
 		return nil, err
 	}
 	return adaptLedgerDataResult(result), nil
 }
 
-func adaptLedgerDataResult(result *service.LedgerDataResult) *types.LedgerDataResult {
+func adaptLedgerDataResult(result *query.LedgerDataResult) *types.LedgerDataResult {
 	state := make([]types.LedgerDataItem, len(result.State))
 	for i, item := range result.State {
 		state[i] = types.LedgerDataItem{Index: item.Index, Data: item.Data}

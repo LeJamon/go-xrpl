@@ -11,6 +11,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/codec/addresscodec"
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
@@ -250,7 +251,7 @@ func TestGetBookOffers_XRP_OwnerFundsAndUnfunded(t *testing.T) {
 		t.Fatalf("expected 2 offers, got %d", len(result.Offers))
 	}
 
-	byOwner := map[string]BookOffer{}
+	byOwner := map[string]query.BookOffer{}
 	for _, o := range result.Offers {
 		byOwner[o.Account] = o
 	}
@@ -1112,7 +1113,7 @@ func TestGetBookOffers_MultiOwnerDrainsTrustline(t *testing.T) {
 		t.Fatalf("expected 3 offers, got %d", len(result.Offers))
 	}
 
-	var aliceOffers, bobOffers []BookOffer
+	var aliceOffers, bobOffers []query.BookOffer
 	for _, o := range result.Offers {
 		switch o.Account {
 		case aliceAddr:

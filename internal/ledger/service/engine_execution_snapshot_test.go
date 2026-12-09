@@ -14,6 +14,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	ledgerheader "github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/testing/conformance"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/txq"
@@ -125,7 +126,7 @@ func runServiceStandaloneSnapshot(t *testing.T, c conformance.SnapshotCase) {
 	}
 }
 
-func submitServiceSequence(t *testing.T, svc *Service, c conformance.SnapshotCase) *SubmitResult {
+func submitServiceSequence(t *testing.T, svc *Service, c conformance.SnapshotCase) *query.SubmitResult {
 	t.Helper()
 	submitServicePriorTransactions(t, svc, "pre_submit", c.PreSubmit)
 	applyServiceOpenLedgerChanges(t, svc, c.Fixture.OpenLedgerInject, c.Fixture.OpenLedgerErase)
@@ -202,7 +203,7 @@ func submitServiceTransaction(
 	blob []byte,
 	hash [32]byte,
 	want conformance.SnapshotSubmit,
-) *SubmitResult {
+) *query.SubmitResult {
 	t.Helper()
 	parsed, err := tx.ParseFromBinary(blob)
 	if err != nil {
@@ -364,7 +365,7 @@ func assertServiceSubmitState(
 	blob []byte,
 	hash [32]byte,
 	want conformance.SnapshotSubmit,
-	result *SubmitResult,
+	result *query.SubmitResult,
 ) error {
 	if svc.openLedgerView == nil || svc.openLedgerView.Current() == nil {
 		return errors.New("submit did not leave an open-ledger view")
