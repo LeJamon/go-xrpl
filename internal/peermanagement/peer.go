@@ -1196,7 +1196,7 @@ func (p *Peer) readLoop(ctx context.Context) error {
 			header, err = &typeLimit.Header, nil
 		}
 		if err == nil && header.Compressed && !p.compressionNegotiated() {
-			p.IncBadData("compression-unnegotiated")
+			p.chargeMalformedFrame()
 			frameReader.finish(false, p.readPolicy.now())
 			return errCompressionUnnegotiated
 		}
@@ -1297,6 +1297,7 @@ func (p *Peer) readLoop(ctx context.Context) error {
 					}
 					continue
 				}
+				p.chargeMalformedFrame()
 				return frameReader.failure(
 					fmt.Errorf("manifest spool admission failed: %w", admissionErr),
 					now,
@@ -1371,11 +1372,8 @@ func (p *Peer) readLoop(ctx context.Context) error {
 				}
 				return frameReader.failure(ErrReadIdle, now)
 			}
-			// Over-budget size claim is protocol abuse — charge so the
-			// reputation system evicts. Other framing errors are
-			// unrecoverable and tear the peer down directly.
-			if errors.Is(err, message.ErrMessageTooLarge) {
-				p.IncBadData("message-too-large")
+			if isMalformedFrame(err) {
+				p.chargeMalformedFrame()
 			}
 			return frameReader.failure(err, now)
 		}
@@ -1407,6 +1405,7 @@ func (p *Peer) readLoop(ctx context.Context) error {
 			payload, err = message.DecompressLZ4(payload, int(header.UncompressedSize))
 			if err != nil {
 				releaseRetainedReservation()
+				p.chargeMalformedFrame()
 				return frameReader.failure(fmt.Errorf("decompress-lz4 failed: %w", err), now)
 			}
 			if retainedReservation > 0 {
@@ -1428,6 +1427,7 @@ func (p *Peer) readLoop(ctx context.Context) error {
 			var limitErr *message.WireLimitError
 			if !errors.As(err, &limitErr) || limitErr.Unverified() {
 				releaseRetainedReservation()
+				p.chargeMalformedFrame()
 				return frameReader.failure(err, now)
 			}
 			p.traffic.AddCount(p.inboundCategory(header.MessageType, payload), true, int(payloadWireSize))
@@ -2020,7 +2020,6 @@ func chargeForReason(reason string) resource.Charge {
 	case "replay-delta-verify",
 		"squelch-duration",
 		"squelch-malformed-pubkey",
-		"message-too-large",
 		"wire-invalid":
 		return resource.FeeInvalidData()
 	case "endpoints-too-large",
@@ -2047,7 +2046,6 @@ func chargeForReason(reason string) resource.Charge {
 		"replay-delta-req-unnegotiated",
 		"replay-delta-resp-unnegotiated",
 		"proof-path-resp-unnegotiated",
-		"compression-unnegotiated",
 		"get-objects-txn-unnegotiated",
 		"get-objects-transactions-oversize",
 		"get-objects-ledgerhash",
@@ -2080,6 +2078,17 @@ func chargeForReason(reason string) resource.Charge {
 		return resource.FeeUselessData()
 	}
 	return resource.FeeInvalidData()
+}
+
+// chargeMalformedFrame charges a frame that leaves no way to find the next one.
+func (p *Peer) chargeMalformedFrame() {
+	p.Charge(resource.FeeMalformedData(), "malformed frame")
+}
+
+func isMalformedFrame(err error) bool {
+	return errors.Is(err, message.ErrMessageTooLarge) ||
+		errors.Is(err, message.ErrInvalidHeader) ||
+		errors.Is(err, message.ErrUnknownCompression)
 }
 
 func (p *Peer) chargeRejectedFrame(kind message.MessageType, charge resource.Charge, reason string) {

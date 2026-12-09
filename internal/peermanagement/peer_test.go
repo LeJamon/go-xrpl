@@ -304,7 +304,7 @@ func TestPeerReadLoopStopsOnKnownCompressedDecodeFailure(t *testing.T) {
 	err = peer.readLoop(context.Background())
 	require.ErrorIs(t, err, message.ErrDecompressFailed)
 	assert.Empty(t, events, "a following frame must not reach a handler")
-	assert.Zero(t, peer.BadDataCount(), "failed decompression must not add a resource fee")
+	assert.Positive(t, peer.BadDataCount(), "failed decompression is a malformed frame")
 	assert.Equal(t, uint64(len(malformed)), peer.metrics.recv.totalBytesSnapshot())
 }
 

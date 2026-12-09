@@ -327,9 +327,8 @@ func TestPeerEndpointsOversizeAdmissionCarriesVersionAndLimit(t *testing.T) {
 				require.ErrorAs(t, err, &frameErr)
 				require.Equal(t, message.TypeEndpoints, frameErr.MessageType)
 				require.Empty(t, events)
-				require.Zero(t, peer.BadDataCount())
+				require.Positive(t, peer.BadDataCount())
 				require.Zero(t, peer.traffic.TotalStats().MessagesIn)
-				require.Zero(t, consumer.Balance())
 				return
 			}
 
@@ -416,14 +415,13 @@ func TestPeerMissingRequiredLedgerFieldTerminatesBeforeAccounting(t *testing.T) 
 	require.ErrorAs(t, err, &frameErr)
 	require.Equal(t, message.TypeLedgerData, frameErr.MessageType)
 	require.Empty(t, events)
-	require.Zero(t, peer.BadDataCount())
-	require.Zero(t, consumer.Balance())
+	require.Positive(t, consumer.Balance())
 	require.Zero(t, peer.traffic.TotalStats().MessagesIn)
 	require.Zero(t, peer.traffic.TotalStats().BytesIn)
 	require.Zero(t, readBudgetUsed(budget))
 }
 
-func TestPeerEndpointsDecodeFailureTerminatesBeforeCharge(t *testing.T) {
+func TestPeerEndpointsDecodeFailureChargesMalformedFrame(t *testing.T) {
 	tests := []struct {
 		name      string
 		payload   []byte
@@ -458,13 +456,13 @@ func TestPeerEndpointsDecodeFailureTerminatesBeforeCharge(t *testing.T) {
 			}
 			require.Equal(t, message.TypeEndpoints, frameErr.MessageType)
 			require.Empty(t, events)
-			require.Zero(t, peer.BadDataCount())
+			require.Positive(t, peer.BadDataCount())
 			require.Zero(t, peer.traffic.TotalStats().MessagesIn)
 		})
 	}
 }
 
-func TestPeerRequiredProofFieldsTerminateBeforeCharge(t *testing.T) {
+func TestPeerRequiredProofFieldsChargeMalformedFrame(t *testing.T) {
 	for _, negotiated := range []bool{false, true} {
 		t.Run(map[bool]string{false: "feature-disabled", true: "feature-negotiated"}[negotiated], func(t *testing.T) {
 			frame, err := message.BuildWireMessage(message.TypeProofPathResponse, nil)
@@ -488,7 +486,7 @@ func TestPeerRequiredProofFieldsTerminateBeforeCharge(t *testing.T) {
 			require.ErrorAs(t, err, &frameErr)
 			require.Equal(t, message.TypeProofPathResponse, frameErr.MessageType)
 			require.Empty(t, events)
-			require.Zero(t, peer.BadDataCount())
+			require.Positive(t, peer.BadDataCount())
 			require.Zero(t, peer.traffic.TotalStats().MessagesIn)
 		})
 	}

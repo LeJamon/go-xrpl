@@ -214,7 +214,6 @@ func TestSpooledManifestDecodeFailureStopsReadLoopBeforeFollowingFrame(t *testin
 	require.ErrorIs(t, err, message.ErrDecompressFailed)
 	require.Empty(t, manifests, "a failed spooled frame must not reach the manifest worker")
 	require.Empty(t, events, "a following frame must not reach a handler")
-	require.Zero(t, peer.BadDataCount(), "failed decompression must not add a resource fee")
 	require.Zero(t, readBudgetUsed(peer.inboundReadBudget))
 	require.Zero(t, peer.traffic.TotalStats().MessagesIn)
 	require.Equal(t, uint64(len(malformed)), peer.metrics.recv.totalBytesSnapshot())
