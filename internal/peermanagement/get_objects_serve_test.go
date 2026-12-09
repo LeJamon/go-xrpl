@@ -87,6 +87,7 @@ func TestServeGetObjects_FetchesAndReplies(t *testing.T) {
 		},
 	}
 	peer := newServeTestPeer(t, PeerID(401))
+	charges := recordPeerCharges(peer)
 	o.peers[peer.ID()] = peer
 
 	req := &message.GetObjectByHash{
@@ -100,7 +101,7 @@ func TestServeGetObjects_FetchesAndReplies(t *testing.T) {
 	}
 	payload, err := message.Encode(req)
 	require.NoError(t, err)
-	o.handleGetObjectsMessage(Event{PeerID: peer.ID(), MessageType: message.TypeGetObjects, Payload: payload})
+	o.onMessageReceived(Event{PeerID: peer.ID(), MessageType: message.TypeGetObjects, Payload: payload})
 
 	assert.Equal(t, 2, lookups)
 
@@ -113,8 +114,7 @@ func TestServeGetObjects_FetchesAndReplies(t *testing.T) {
 	assert.Equal(t, knownBlob, got.Data)
 	assert.Equal(t, uint32(42), got.LedgerSeq, "request ledgerseq is echoed back")
 
-	// A generic by-hash request is charged feeModerateBurdenPeer.
-	assert.Positive(t, peer.Load(), "serving a by-hash request must charge the peer")
+	assert.Contains(t, charges.String(), resource.FeeModerateBurdenPeer().String()+"(serve request admission)")
 }
 
 // TestServeGetObjects_TruncatesAtReplyCap pins rippled PeerImp.cpp:2551-2562
