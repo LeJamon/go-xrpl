@@ -1,19 +1,24 @@
-# Transaction engine execution evidence for private rippled 3.4.1
+# Transaction engine execution evidence
 
 This records bounded engine evidence from [#2016](https://github.com/LeJamon/go-xrpl/issues/2016)
 and the remaining-gap repairs in [#2017](https://github.com/LeJamon/go-xrpl/issues/2017).
 It does not establish whole-node or exhaustive transaction-engine parity.
 The release gate remains [#2017](https://github.com/LeJamon/go-xrpl/issues/2017).
 
-## Candidate and reference
+The execution contract below applies to the oracle and corpus pinned in
+[`pin.env`](../internal/testutil/rippled/pin.env). The candidate, reference and
+counts in the historical sections record the #2016 run against private rippled
+3.4.1.
 
-The initial Go candidate is `v3.4.1` at
-`02f4f17c7d1c1b5676b112ddfa669655bcff4415`. The reference is the clean private
+## Historical candidate and reference
+
+The initial #2016 Go candidate was `v3.4.1` at
+`02f4f17c7d1c1b5676b112ddfa669655bcff4415`. Its reference was the clean private
 `XRPLF/xrpld-private` tag `3.4.1`, commit
-`d147fccf54a500fce586522f28d6044c37fd8d29`. The local reference worktree is
-`rippled-worktrees/v3.4.1-oracle`; its common Git directory belongs to
-`xrpld-private`. Older repository instructions and historical 3.4.0 fixtures
-are not the oracle for this work.
+`d147fccf54a500fce586522f28d6044c37fd8d29`, checked out at
+`rippled-worktrees/v3.4.1-oracle`; that worktree's common Git directory belongs
+to `xrpld-private`. Older repository instructions and historical 3.4.0 fixtures
+were not the oracle for that work.
 
 The original reference binary used for the oracle-only unit checks has SHA-256
 `f05b910157c5e3a416ee723332ce2fbd83cf7e3c02d4a61af09060871e3d6113`.
@@ -115,7 +120,7 @@ property coverage, not exhaustive state generation or all-amendment proof.
 | Codec | `codec/binarycodec/definitions/final_inventory_test.go`, amount wire vectors, bridge wire validation and hash-prefix tests | Current private-oracle execution of every type/field and parser rejection boundary |
 | Crypto | Address/seed derivation vectors, Ed25519 tests, secp256k1 oracle/Wycheproof cases and native backend CI | Full signature matrix beyond the native capability checks required by release CI |
 | Ledger and SHAMap | SHAMap model fuzzing, prefix/node-placement/fetch-pack/sync validation tests; inbound/open-ledger baseline above | Complete ledger behavior beyond the bounded signed C++ snapshots and replay cases below |
-| Consensus and peer | Router transaction-set learning/retry/replay tests, ledger acceptance and peer wire/relay tests | Complete consensus behavior beyond the live private-3.4.1 interop and smoke checks required by release CI |
+| Consensus and peer | Router transaction-set learning/retry/replay tests, ledger acceptance and peer wire/relay tests | Complete consensus behavior beyond the live pinned private-oracle interop and smoke checks required by release CI |
 | RPC | Transport, account, ledger, transaction, subscription and aggregate-price regression suites | Complete current RPC-versus-oracle boundary matrix |
 
 The existence of these tests is an evidence index, not a statement that every
@@ -236,16 +241,17 @@ The source inventory and runtime report intentionally retain unexecuted rows.
 Missing cases cannot be inferred from similarly named Go tests or from an
 enabled amendment. The historical AMM assertions, transient open-view cases,
 queue-history inputs and engine property gaps are addressed above; an unchanged
-issue status alone is not a demonstrated 3.4.1 protocol defect.
+issue status alone is not a demonstrated protocol defect against the pinned
+oracle.
 
-The expanded recording contains 118 cases across 16 amendment profiles. It adds
-four NFT authorization and two missing-MPT escrow cases, persistent invariant
-failure, queue eviction, default network fee thresholds and linked queue history.
-Its source commit, archived recorder, binary and complete build identity are in
-the [corpus manifest](../internal/testing/conformance/testdata/rippled-3.4.1-v4/manifest.json).
+The expanded #2016 recording contained 118 cases across 16 amendment profiles.
+It added four NFT authorization and two missing-MPT escrow cases, persistent
+invariant failure, queue eviction, default network fee thresholds and linked
+queue history. The pinned corpus is `ORACLE_CORPUS`; its `manifest.json` records
+the source commit, archived recorder, binary and complete build identity.
 
 Required runs must execute every case with zero failures, skips or exclusions.
-Four fixed seeds produce 472 complete case executions, followed by the requested
+Each of the four fixed seeds executes every case, followed by the requested
 ten-second seed-2016 soak. All history transitions also execute signed submission,
 close and inbound replay; their transaction and leaf counts are included in the
 runtime totals. Durable service execution covers the same corpus through

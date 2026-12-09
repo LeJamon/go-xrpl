@@ -15,9 +15,10 @@ version-named fixture locations. Go tests read it as `rippled.Pin`, CI through
 `./.github/actions/oracle-pin`, and the scripts, generators and `justfile`
 parse the file directly.
 
-`TestPinnedIdentityIsNotDuplicated` fails if the pinned commits, the checkout
-or corpus directory names, or (in code) the tag are hard-coded anywhere outside
-its allow-list. `scripts/peer-interop/Dockerfile` cannot read the pin, so
+`TestPinnedIdentityIsNotDuplicated` checks the pinned commits and directory
+names. `TestReleaseTagIsNotHardCoded` checks code for the current and previous
+release tags and tracked file names for compact spellings. Both tests reject
+unused exemptions. `scripts/peer-interop/Dockerfile` cannot read the pin, so
 `TestOracleDockerfileMatchesPin` compares its literals with it instead.
 
 ## Prerequisites
@@ -86,9 +87,8 @@ Complete when `go test ./internal/testutil/rippled` passes.
 GOXRPL_ORACLE_DIR=$(cd ../rippled-worktrees/v$NEW-oracle && pwd) go generate ./codec/binarycodec/definitions
 ```
 
-Then update the expected counts in
-`codec/binarycodec/definitions/final_inventory_test.go` and, for new result
-codes, `internal/tx/ter/result.go`.
+The inventory test derives expected counts from the pinned oracle sources.
+Add any new result codes to `internal/tx/ter/result.go`.
 
 Complete when these pass:
 
@@ -123,7 +123,7 @@ Generate the oracle's registry snapshot, then point `ORACLE_AMENDMENT_REGISTRY`
 at the new file:
 
 ```sh
-python3 amendment/testdata/generate_private3_4_1_registry.py \
+python3 amendment/testdata/generate_oracle_registry.py \
   ../rippled-worktrees/v$NEW-oracle --output amendment/testdata/private${NEW}_registry.json
 ```
 
@@ -200,19 +200,23 @@ directory to the strict manifest generator. The amendment profile matrix
 (`pinnedProfile` in `internal/testing/conformance/pinned_corpus.go`) is
 release-specific: revise it if the release's gating amendments differ.
 
-Smaller recorded fixtures assert the pinned commit and must be re-recorded
-against the new release. Each directory documents or carries its recorder:
-`ORACLE_FINAL_OUTCOMES`, `internal/testing/batch/testdata/wrapper-oracle/`,
-`internal/tx/payment/testdata/`, `internal/tx/vault/testdata/send_assets_oracle/`.
-For `internal/ledger/service/testdata/unl_modify_vote.json`, start a standalone
+The Batch wrapper, checked-payment-addition, vault send-assets and Negative UNL
+fixtures each have a test that asserts the commit used for the recording.
+Keep that provenance across pin bumps. When re-recording a fixture, update its
+expected commit alongside the new recording. The Batch, payment and vault
+recorders live in `internal/testing/batch/testdata/wrapper-oracle/`,
+`internal/tx/payment/testdata/` and `internal/tx/vault/testdata/send_assets_oracle/`.
+To re-record `internal/ledger/service/testdata/unl_modify_vote.json`, start a standalone
 validator with a trusted offline validator and enable `NegativeUNL` and
 `fixPreviousTxnID` in the ledger. Close ledgers until a flag ledger contains the
 disable vote. Capture both headers, the parent state and the child's Negative UNL
 entry with binary `ledger_data`, and the vote and metadata with binary `ledger`.
-`internal/testing/enginefuzz` freezes a named amendment profile and its
-fingerprint; rename and re-fingerprint it for the new release.
 
-Finally refresh the coverage inventory:
+Existing enginefuzz corpus inputs select frozen amendment profiles. Preserve
+their names, feature sets and fingerprints across oracle upgrades so the same
+inputs continue to exercise the same rules.
+
+Refresh the checked-in coverage inventory and its count table in `docs/engine-coverage.md`.
 
 ```sh
 python3 scripts/engine-coverage/generate.py --oracle ../rippled-worktrees/v$NEW-oracle
@@ -270,9 +274,9 @@ just docs-check      # fails if the registry-derived catalogs are stale
 just docs-gen        # also reruns the corpus for docs/conformance-status.md
 ```
 
-Commit the regenerated catalogs. Prose that names the release (`README.md`,
-`CONTRIBUTING.md`, `CLAUDE.md`, `docs/conformance.md`,
-`docs/engine-coverage.md`) is updated by hand; the guard does not cover prose.
+Commit the regenerated catalogs. Review release references in `README.md`,
+`CONTRIBUTING.md`, `CLAUDE.md`, `docs/conformance.md` and `docs/engine-coverage.md`
+by hand. The pin guard skips prose.
 
 ## 11. Release evidence
 
