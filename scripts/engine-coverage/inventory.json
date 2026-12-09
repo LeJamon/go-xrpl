@@ -63,7 +63,7 @@
       "validate": {
         "path": "internal/tx/engine/preflight.go",
         "symbols": [
-          "Engine.preflightStructure",
+          "Engine.preflightStructureWithFlags",
           "runTypePreflight",
           "Transaction.Validate"
         ]
@@ -76,7 +76,7 @@
           "Engine.preflight0",
           "checkExtraFeatures",
           "runTypePreflight",
-          "Engine.verifySignatures"
+          "Engine.verifySignaturesWithFlags"
         ]
       },
       "preclaim": {
@@ -150,7 +150,7 @@
       "preclaim": {
         "path": "internal/tx/engine/preclaim.go",
         "symbols": [
-          "Engine.preclaimInner"
+          "Engine.preclaimInnerWithCause"
         ]
       },
       "apply": {
@@ -776,7 +776,7 @@
           {
             "path": "internal/tx/engine/preflight.go",
             "symbols": [
-              "Engine.verifySignatures"
+              "Engine.verifySignaturesWithFlags"
             ]
           },
           {
@@ -856,7 +856,7 @@
           {
             "path": "internal/tx/engine/preflight.go",
             "symbols": [
-              "Engine.verifySignatures"
+              "Engine.verifySignaturesWithFlags"
             ]
           },
           {
@@ -903,8 +903,8 @@
           {
             "path": "internal/tx/sign/signature.go",
             "symbols": [
-              "VerifyMultiSignatureCrypto",
-              "VerifyMultiSignature"
+              "CheckSTTxSignature",
+              "checkSTTxMultiSign"
             ]
           }
         ],
@@ -3236,19 +3236,47 @@
           "kind": "Go source reference; execution is tracked separately"
         },
         {
+          "path": "internal/tx/invariants/lending_loanpay_test.go",
+          "tests": [
+            {
+              "name": "TestValidLoan_LoanPayPostconditionsRequireSuccessfulLoanPay",
+              "line": 207
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/lending_v11_test.go",
+          "tests": [
+            {
+              "name": "TestValidLoanBroker_V11DeletionUsesPreimageAuthorization",
+              "line": 173
+            },
+            {
+              "name": "TestValidLoan_V11DeletionRequiresLoanDelete",
+              "line": 162
+            },
+            {
+              "name": "TestValidLoan_V11LifecycleFlagGates",
+              "line": 134
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
           "path": "internal/tx/invariants/mpt_balance_transfer_test.go",
           "tests": [
             {
               "name": "TestValidMPTBalanceChangesConservesLockedAmount",
-              "line": 44
+              "line": 45
             },
             {
               "name": "TestValidMPTBalanceChangesRejectsFailureAndHonorsGate",
-              "line": 79
+              "line": 80
             },
             {
               "name": "TestValidMPTTransferRequiresCapabilityBetweenHolders",
-              "line": 119
+              "line": 120
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -3258,11 +3286,37 @@
           "tests": [
             {
               "name": "TestMPTTransferDeletedHoldingAndFailureMatrix",
-              "line": 58
+              "line": 59
             },
             {
               "name": "TestMPTTransferUsesPretransactionPseudoClassification",
-              "line": 135
+              "line": 136
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/mpt_transfer_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTTransferRecoveryPathsWaiveCanTransfer",
+              "line": 172
+            },
+            {
+              "name": "TestValidMPTTransferRejectsDEXWithoutCanTrade",
+              "line": 201
+            },
+            {
+              "name": "TestValidMPTTransferRejectsFrozenOrUnauthorizedHolders",
+              "line": 147
+            },
+            {
+              "name": "TestValidMPTTransferRejectsOrphanAndFailedChanges",
+              "line": 216
+            },
+            {
+              "name": "TestValidMPTTransferUsesParentCloseTimeForDomainCredentials",
+              "line": 309
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -3272,11 +3326,11 @@
           "tests": [
             {
               "name": "TestValidPermissionedDomain_PostAmendment",
-              "line": 121
+              "line": 122
             },
             {
               "name": "TestValidPermissionedDomain_PreAmendment",
-              "line": 76
+              "line": 77
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -3286,11 +3340,21 @@
           "tests": [
             {
               "name": "TestTransfersNotFrozen_ParseFailure",
-              "line": 194
+              "line": 195
             },
             {
               "name": "TestTransfersNotFrozen_SameIssuerLineEnforced",
-              "line": 180
+              "line": 181
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 18
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -3300,15 +3364,35 @@
           "tests": [
             {
               "name": "TestValidTransactionProposalInvariantRejectsMismatchedEffects",
-              "line": 126
+              "line": 127
             },
             {
               "name": "TestValidTransactionProposalInvariantRejectsOrphanedProposal",
-              "line": 157
+              "line": 158
             },
             {
               "name": "TestValidTransactionProposalLifecycleInvariant",
-              "line": 108
+              "line": 109
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/vault_test.go",
+          "tests": [
+            {
+              "name": "TestValidVault_StructuralViolations",
+              "line": 304
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/vault_visit_test.go",
+          "tests": [
+            {
+              "name": "TestValidVaultSkipsVisitWithoutVault",
+              "line": 86
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -3318,7 +3402,7 @@
           "tests": [
             {
               "name": "TestTransactionLocalChecksBatchLimits",
-              "line": 256
+              "line": 292
             },
             {
               "name": "TestTransactionLocalChecksFailureReason",
@@ -3326,7 +3410,11 @@
             },
             {
               "name": "TestTransactionMapLocalChecksCountsPresentEmptyMemoFields",
-              "line": 250
+              "line": 286
+            },
+            {
+              "name": "TestTransactionMapLocalChecksPathSet",
+              "line": 395
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -3871,6 +3959,26 @@
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/mpt_authorization_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTIssuance_AuthorizationCaps",
+              "line": 57
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 60
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
         }
       ]
     },
@@ -4064,27 +4172,27 @@
           "tests": [
             {
               "name": "TestAccountSetDomain",
-              "line": 333
+              "line": 336
             },
             {
               "name": "TestAccountSetHelperMethods",
-              "line": 643
+              "line": 646
             },
             {
               "name": "TestAccountSetNFTokenMinter",
-              "line": 441
+              "line": 444
             },
             {
               "name": "TestAccountSetTickSize",
-              "line": 265
+              "line": 268
             },
             {
               "name": "TestAccountSetTransferRate",
-              "line": 185
+              "line": 188
             },
             {
               "name": "TestAccountSetValidation",
-              "line": 39
+              "line": 42
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -4276,6 +4384,16 @@
           "kind": "Go source reference; execution is tracked separately"
         },
         {
+          "path": "internal/tx/invariants/highrisk_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTIssuance_ClearedIssuanceFlags",
+              "line": 521
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
           "path": "internal/tx/sign/base_fee_error_test.go",
           "tests": [
             {
@@ -4315,16 +4433,6 @@
             {
               "name": "TestCalculateBaseFeeWrapsCustomCalculatorView",
               "line": 101
-            }
-          ],
-          "kind": "Go source reference; execution is tracked separately"
-        },
-        {
-          "path": "internal/tx/sign/signature_lookup_886_test.go",
-          "tests": [
-            {
-              "name": "TestVerifyMultiSignature_RegularKeyStorageErrorIsInternal",
-              "line": 138
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -4790,7 +4898,7 @@
           "tests": [
             {
               "name": "TestPermissionedDEXCleanup340ConsumedOffer",
-              "line": 31
+              "line": 32
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -4814,15 +4922,25 @@
           "kind": "Go source reference; execution is tracked separately"
         },
         {
+          "path": "internal/tx/invariants/mpt_transfer_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTTransferRejectsDEXWithoutCanTrade",
+              "line": 195
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
           "path": "internal/tx/invariants/permissioned_hybrid_test.go",
           "tests": [
             {
               "name": "TestValidPermissionedDEX_HybridAdditionalBooks",
-              "line": 155
+              "line": 156
             },
             {
               "name": "TestValidPermissionedDEX_HybridDegenerateShapes",
-              "line": 106
+              "line": 107
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -4832,7 +4950,17 @@
           "tests": [
             {
               "name": "TestParseError_HardFails",
-              "line": 412
+              "line": 413
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 32
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -5248,7 +5376,7 @@
           "tests": [
             {
               "name": "TestTransactionMapLocalChecksArrayErrorOrder",
-              "line": 236
+              "line": 272
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -5770,16 +5898,20 @@
           "path": "internal/tx/paychan/preflight_precedence_test.go",
           "tests": [
             {
+              "name": "TestPayChanClaimPublicKeyWithoutSignature",
+              "line": 95
+            },
+            {
               "name": "TestPayChanClaim_BadAmountBeatsFlagConflict",
-              "line": 58
+              "line": 59
             },
             {
               "name": "TestPayChanClaim_BadSignatureBeatsCheckFields",
-              "line": 73
+              "line": 74
             },
             {
               "name": "TestPayChanClaim_CredentialsExtraFeature",
-              "line": 44
+              "line": 45
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -6135,6 +6267,26 @@
             {
               "name": "TestDescriptorReserveSponsorable",
               "line": 79
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/highrisk_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTIssuance_MayCreatePrivilege",
+              "line": 608
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 31
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -6608,6 +6760,16 @@
           "kind": "Go source reference; execution is tracked separately"
         },
         {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 58
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
           "path": "internal/tx/trustset/trustset_test.go",
           "tests": [
             {
@@ -6775,6 +6937,16 @@
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 19
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
         }
       ]
     },
@@ -6939,6 +7111,16 @@
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 20
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
         }
       ]
     },
@@ -7040,6 +7222,16 @@
             {
               "name": "TestDelegateSet_EveryRegisteredTypeHasDelegationDecision",
               "line": 45
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 21
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -7743,11 +7935,61 @@
           "kind": "Go source reference; execution is tracked separately"
         },
         {
+          "path": "internal/tx/engine/mpt_authorization_invariant_test.go",
+          "tests": [
+            {
+              "name": "TestMPTAuthorizationIssuerThroughAdapter",
+              "line": 48
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/highrisk_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTIssuance_AMMPrivileges",
+              "line": 635
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/mpt_authorization_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTIssuance_AuthorizationCaps",
+              "line": 59
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
           "path": "internal/tx/invariants/mpt_balance_transfer_test.go",
           "tests": [
             {
               "name": "TestValidMPTTransferRequiresCapabilityBetweenHolders",
-              "line": 127
+              "line": 128
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/mpt_transfer_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTTransferRejectsFrozenOrUnauthorizedHolders",
+              "line": 160
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 22
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -7911,7 +8153,17 @@
           "tests": [
             {
               "name": "TestValidAMM_CreateRequiresExactLPTokenBalance",
-              "line": 331
+              "line": 332
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 23
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -8096,11 +8348,11 @@
           "tests": [
             {
               "name": "TestValidAMM_MissingRequiredField",
-              "line": 424
+              "line": 425
             },
             {
               "name": "TestValidAMM_ParseFailure",
-              "line": 385
+              "line": 386
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -8281,8 +8533,42 @@
               "line": 273
             },
             {
+              "name": "TestValidMPTIssuance_AMMPrivileges",
+              "line": 635
+            },
+            {
               "name": "TestValidMPTIssuance_DeletedMPTokenBalance",
               "line": 579
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/mpt_authorization_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTIssuance_AuthorizationCaps",
+              "line": 58
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/mpt_transfer_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTTransferRecoveryPathsWaiveCanTransfer",
+              "line": 173
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 24
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -8599,11 +8885,21 @@
           "kind": "Go source reference; execution is tracked separately"
         },
         {
+          "path": "internal/tx/invariants/amm_bid_floor_test.go",
+          "tests": [
+            {
+              "name": "TestValidAMMBidLPTokenFloor",
+              "line": 44
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
           "path": "internal/tx/invariants/predicate_residuals_test.go",
           "tests": [
             {
               "name": "TestAMMBidFloorAfterSupplyCheck",
-              "line": 308
+              "line": 309
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -8747,6 +9043,16 @@
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 25
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
         }
       ]
     },
@@ -8878,11 +9184,11 @@
           "tests": [
             {
               "name": "TestAllXChainTransactionsRejectMalformedBridge",
-              "line": 161
+              "line": 162
             },
             {
               "name": "TestNativeAmountLegalNetPreflightParity",
-              "line": 135
+              "line": 136
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -9049,11 +9355,11 @@
           "tests": [
             {
               "name": "TestAllXChainTransactionsRejectMalformedBridge",
-              "line": 162
+              "line": 163
             },
             {
               "name": "TestNativeAmountLegalNetPreflightParity",
-              "line": 130
+              "line": 131
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -9218,11 +9524,11 @@
           "tests": [
             {
               "name": "TestAllXChainTransactionsRejectMalformedBridge",
-              "line": 163
+              "line": 164
             },
             {
               "name": "TestNativeAmountLegalNetPreflightParity",
-              "line": 120
+              "line": 121
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -9363,11 +9669,11 @@
           "tests": [
             {
               "name": "TestAllXChainTransactionsRejectMalformedBridge",
-              "line": 164
+              "line": 165
             },
             {
               "name": "TestNativeAmountLegalNetPreflightParity",
-              "line": 125
+              "line": 126
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -9564,6 +9870,16 @@
           "kind": "Go source reference; execution is tracked separately"
         },
         {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 26
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
           "path": "internal/tx/xchain/binary_parse_test.go",
           "tests": [
             {
@@ -9578,7 +9894,11 @@
           "tests": [
             {
               "name": "TestAllXChainTransactionsRejectMalformedBridge",
-              "line": 165
+              "line": 166
+            },
+            {
+              "name": "TestXChainAttestationWeakEd25519Key",
+              "line": 231
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -9783,6 +10103,16 @@
           "kind": "Go source reference; execution is tracked separately"
         },
         {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 27
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
           "path": "internal/tx/xchain/binary_parse_test.go",
           "tests": [
             {
@@ -9797,7 +10127,11 @@
           "tests": [
             {
               "name": "TestAllXChainTransactionsRejectMalformedBridge",
-              "line": 166
+              "line": 167
+            },
+            {
+              "name": "TestXChainAttestationWeakEd25519Key",
+              "line": 242
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -9932,7 +10266,7 @@
           "tests": [
             {
               "name": "TestAllXChainTransactionsRejectMalformedBridge",
-              "line": 160
+              "line": 161
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -10067,7 +10401,7 @@
           "tests": [
             {
               "name": "TestAllXChainTransactionsRejectMalformedBridge",
-              "line": 159
+              "line": 160
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -10839,6 +11173,16 @@
           "kind": "Go source reference; execution is tracked separately"
         },
         {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 28
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
           "path": "internal/tx/mpt/mptoken_test.go",
           "tests": [
             {
@@ -10972,6 +11316,16 @@
             {
               "name": "TestValidMPTIssuance_CreateAndDestroy",
               "line": 492
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 29
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -11346,6 +11700,26 @@
             {
               "name": "TestValidMPTIssuance_DeletedMPTokenBalance",
               "line": 562
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/mpt_authorization_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTIssuance_AuthorizationCaps",
+              "line": 60
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 30
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -12000,11 +12374,11 @@
           "tests": [
             {
               "name": "TestValidPermissionedDomain_PostAmendment",
-              "line": 99
+              "line": 100
             },
             {
               "name": "TestValidPermissionedDomain_PreAmendment",
-              "line": 72
+              "line": 73
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -12014,7 +12388,7 @@
           "tests": [
             {
               "name": "TestParseError_HardFails",
-              "line": 404
+              "line": 405
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -12142,7 +12516,7 @@
           "tests": [
             {
               "name": "TestValidPermissionedDomain_PostAmendment",
-              "line": 100
+              "line": 101
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -12427,49 +12801,49 @@
         "GetFlagsMask": [
           {
             "path": "internal/tx/vault/vault_create.go",
-            "line": 85,
+            "line": 86,
             "symbol": "VaultCreate.GetFlagsMask"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/vault/vault_create.go",
-            "line": 89,
+            "line": 90,
             "symbol": "VaultCreate.Validate"
           }
         ],
         "PreflightRules": [
           {
             "path": "internal/tx/vault/vault_create.go",
-            "line": 173,
+            "line": 174,
             "symbol": "VaultCreate.PreflightRules"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/vault/vault_create.go",
-            "line": 200,
+            "line": 201,
             "symbol": "VaultCreate.RequiredAmendments"
           }
         ],
         "CheckExtraFeatures": [
           {
             "path": "internal/tx/vault/vault_create.go",
-            "line": 247,
+            "line": 248,
             "symbol": "VaultCreate.CheckExtraFeatures"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/vault/vault_create.go",
-            "line": 258,
+            "line": 259,
             "symbol": "VaultCreate.Preclaim"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/vault/vault_create.go",
-            "line": 323,
+            "line": 324,
             "symbol": "VaultCreate.Apply"
           }
         ]
@@ -12534,6 +12908,16 @@
             {
               "name": "TestValidMPTIssuance_ReferenceHolding",
               "line": 761
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 33
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -12696,6 +13080,40 @@
             {
               "name": "TestDescriptorDisallowedInBatch",
               "line": 97
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/vault_test.go",
+          "tests": [
+            {
+              "name": "TestValidVault_EnforceGate",
+              "line": 350
+            },
+            {
+              "name": "TestValidVault_FixedPrecisionBalanceWriters",
+              "line": 1159
+            },
+            {
+              "name": "TestValidVault_FixedPrecisionRejectsUnrepresentableAssetsDeployed",
+              "line": 1104
+            },
+            {
+              "name": "TestValidVault_FixedPrecisionZeroSharesRejectsAssetsDeployed",
+              "line": 1128
+            },
+            {
+              "name": "TestValidVault_IOUAssetReconciliation",
+              "line": 421
+            },
+            {
+              "name": "TestValidVault_LegacyLossWriterRestrictionsRemain",
+              "line": 1207
+            },
+            {
+              "name": "TestValidVault_StructuralViolations",
+              "line": 250
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -12867,6 +13285,26 @@
           "kind": "Go source reference; execution is tracked separately"
         },
         {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 34
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/vault_test.go",
+          "tests": [
+            {
+              "name": "TestValidVault_StructuralViolations",
+              "line": 314
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
           "path": "internal/tx/vault/vault_test.go",
           "tests": [
             {
@@ -13008,6 +13446,46 @@
             {
               "name": "TestValidMPTIssuance_MayAuthorizePrivilege",
               "line": 715
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/mpt_authorization_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTIssuance_AuthorizationCaps",
+              "line": 56
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 35
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/vault_test.go",
+          "tests": [
+            {
+              "name": "TestValidVault_IOUAssetReconciliation",
+              "line": 431
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/vault_visit_test.go",
+          "tests": [
+            {
+              "name": "TestValidVaultSkipsVisitWithoutVault",
+              "line": 84
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -13192,6 +13670,86 @@
           "kind": "Go source reference; execution is tracked separately"
         },
         {
+          "path": "internal/tx/engine/mpt_authorization_invariant_test.go",
+          "tests": [
+            {
+              "name": "TestMPTAuthorizationInvariantRecovery",
+              "line": 70
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/mpt_authorization_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTIssuance_AuthorizationCaps",
+              "line": 51
+            },
+            {
+              "name": "TestValidMPTIssuance_AuthorizationRejectsIssuanceChanges",
+              "line": 107
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/mpt_transfer_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTTransferRecoveryPathsWaiveCanTransfer",
+              "line": 174
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 36
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/vault_test.go",
+          "tests": [
+            {
+              "name": "TestValidVault_DirectCheckWithoutFeeContextDoesNotCreditDestination",
+              "line": 946
+            },
+            {
+              "name": "TestValidVault_IOUAssetReconciliation",
+              "line": 458
+            },
+            {
+              "name": "TestValidVault_IOUScaleBoundaryAmendment",
+              "line": 550
+            },
+            {
+              "name": "TestValidVault_IOUWithdrawDestinationRounding",
+              "line": 611
+            },
+            {
+              "name": "TestValidVault_IOUWithdrawDevnetReplays",
+              "line": 760
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/vault_zero_withdraw_test.go",
+          "tests": [
+            {
+              "name": "TestValidVaultZeroWithdrawalScope",
+              "line": 66
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
           "path": "internal/tx/vault/vault_test.go",
           "tests": [
             {
@@ -13331,6 +13889,30 @@
             {
               "name": "TestDescriptorDisallowedInBatch",
               "line": 98
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/highrisk_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTIssuance_VaultPseudoHoldingDeletion",
+              "line": 805
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/vault_test.go",
+          "tests": [
+            {
+              "name": "TestValidVault_IOUAssetReconciliation",
+              "line": 483
+            },
+            {
+              "name": "TestValidVault_IOUScaleBoundaryAmendment",
+              "line": 564
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -13550,19 +14132,33 @@
           "kind": "Go source reference; execution is tracked separately"
         },
         {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 59
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
           "path": "internal/tx/local_checks_test.go",
           "tests": [
             {
               "name": "TestTransactionLocalChecksBatchLimits",
-              "line": 257
+              "line": 293
             },
             {
               "name": "TestTransactionMapLocalChecksBatchInnerType",
-              "line": 215
+              "line": 251
             },
             {
               "name": "TestTransactionMapLocalChecksBatchLimits",
-              "line": 340
+              "line": 376
+            },
+            {
+              "name": "TestTransactionMapLocalChecksPathSet",
+              "line": 406
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -13785,6 +14381,36 @@
           "kind": "Go source reference; execution is tracked separately"
         },
         {
+          "path": "internal/tx/invariants/highrisk_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTIssuance_MayAuthorizePrivilege",
+              "line": 684
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/mpt_authorization_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTIssuance_AuthorizationCaps",
+              "line": 52
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 37
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
           "path": "internal/tx/lending/lending_test.go",
           "tests": [
             {
@@ -13915,6 +14541,54 @@
             {
               "name": "TestDescriptorDisallowedInBatch",
               "line": 99
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/lending_v11_test.go",
+          "tests": [
+            {
+              "name": "TestValidLoanBroker_V11DeletionAuthorizationUsesBefore",
+              "line": 192
+            },
+            {
+              "name": "TestValidLoanBroker_V11DeletionUsesPreimageAuthorization",
+              "line": 176
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/mpt_authorization_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTIssuance_AuthorizationCaps",
+              "line": 53
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/mpt_transfer_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTTransferRecoveryPathsWaiveCanTransfer",
+              "line": 178
+            },
+            {
+              "name": "TestValidMPTTransferUsesPreTransactionPseudoClassification",
+              "line": 83
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 38
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -14240,6 +14914,36 @@
             {
               "name": "TestDescriptorDisallowedInBatch",
               "line": 100
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/mpt_authorization_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTIssuance_AuthorizationCaps",
+              "line": 54
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/mpt_transfer_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTTransferRecoveryPathsWaiveCanTransfer",
+              "line": 175
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 39
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -14653,11 +15357,69 @@
           "kind": "Go source reference; execution is tracked separately"
         },
         {
+          "path": "internal/tx/engine/mpt_authorization_invariant_test.go",
+          "tests": [
+            {
+              "name": "TestMPTAuthorizationInvariantRecovery",
+              "line": 69
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
           "path": "internal/tx/engine/preflight_precedence_test.go",
           "tests": [
             {
               "name": "TestDelegateRejectsNonDelegatableTypesWithoutGranularPermissions",
               "line": 244
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/lending_v11_test.go",
+          "tests": [
+            {
+              "name": "TestValidLoan_LendingDisabledStillChecksLiveness",
+              "line": 148
+            },
+            {
+              "name": "TestValidLoan_RedemptionScheduleRunsBeforeLendingGate",
+              "line": 228
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/mpt_authorization_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTIssuance_AuthorizationCaps",
+              "line": 50
+            },
+            {
+              "name": "TestValidMPTIssuance_AuthorizationRejectsIssuanceChanges",
+              "line": 107
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 40
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/vault_test.go",
+          "tests": [
+            {
+              "name": "TestValidVault_FixedPrecisionBalanceWriters",
+              "line": 1160
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -14793,6 +15555,16 @@
             {
               "name": "TestDescriptorDisallowedInBatch",
               "line": 101
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/lending_v11_test.go",
+          "tests": [
+            {
+              "name": "TestValidLoan_V11DeletionRequiresLoanDelete",
+              "line": 165
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -14947,6 +15719,72 @@
           "kind": "Go source reference; execution is tracked separately"
         },
         {
+          "path": "internal/tx/invariants/lending_v11_test.go",
+          "tests": [
+            {
+              "name": "TestValidLoan_V11LifecycleFlagGates",
+              "line": 138
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/loan_freeze_test.go",
+          "tests": [
+            {
+              "name": "TestLoanDefaultDoesNotExemptUnrelatedAccount",
+              "line": 183
+            },
+            {
+              "name": "TestLoanDefaultFreezeExemptionIsScoped",
+              "line": 32
+            },
+            {
+              "name": "TestLoanDefaultMPTLockExemptionScope",
+              "line": 236
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/mpt_transfer_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTTransferRejectsIdentityChange",
+              "line": 337
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 41
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/vault_test.go",
+          "tests": [
+            {
+              "name": "TestValidVault_FixedPrecisionBalanceWriters",
+              "line": 1162
+            },
+            {
+              "name": "TestValidVault_FixedPrecisionLossUsesDeployedBalance",
+              "line": 1067
+            },
+            {
+              "name": "TestValidVault_LegacyLossWriterRestrictionsRemain",
+              "line": 1209
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
           "path": "internal/tx/lending/lending_test.go",
           "tests": [
             {
@@ -15081,6 +15919,74 @@
             {
               "name": "TestDescriptorDisallowedInBatch",
               "line": 102
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/lending_loanpay_test.go",
+          "tests": [
+            {
+              "name": "TestValidLoan_LoanPayPostconditionsRequireSuccessfulLoanPay",
+              "line": 204
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/loan_freeze_test.go",
+          "tests": [
+            {
+              "name": "TestLoanDefaultFreezeExemptionIsScoped",
+              "line": 44
+            },
+            {
+              "name": "TestLoanDefaultMPTLockExemptionScope",
+              "line": 238
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/mpt_authorization_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTIssuance_AuthorizationCaps",
+              "line": 55
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/mpt_transfer_test.go",
+          "tests": [
+            {
+              "name": "TestValidMPTTransferRecoveryPathsWaiveCanTransfer",
+              "line": 176
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/privileges_test.go",
+          "tests": [
+            {
+              "name": "TestPrivilegeTable",
+              "line": 42
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
+          "path": "internal/tx/invariants/vault_test.go",
+          "tests": [
+            {
+              "name": "TestValidVault_FixedPrecisionBalanceWriters",
+              "line": 1161
+            },
+            {
+              "name": "TestValidVault_LegacyLossWriterRestrictionsRemain",
+              "line": 1208
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -16836,6 +17742,16 @@
           "kind": "Go source reference; execution is tracked separately"
         },
         {
+          "path": "internal/tx/invariants/confidential_mpt_test.go",
+          "tests": [
+            {
+              "name": "TestValidConfidentialMPTokenConservation",
+              "line": 77
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
           "path": "internal/tx/sign/confidential_fee_test.go",
           "tests": [
             {
@@ -16997,6 +17913,16 @@
           "kind": "Go source reference; execution is tracked separately"
         },
         {
+          "path": "internal/tx/invariants/confidential_mpt_test.go",
+          "tests": [
+            {
+              "name": "TestValidConfidentialMPTokenConservation",
+              "line": 77
+            }
+          ],
+          "kind": "Go source reference; execution is tracked separately"
+        },
+        {
           "path": "internal/tx/mpt/confidential_key_rotation_test.go",
           "tests": [
             {
@@ -17129,11 +18055,11 @@
           "tests": [
             {
               "name": "TestValidTransactionProposalInvariantRejectsMismatchedEffects",
-              "line": 135
+              "line": 136
             },
             {
               "name": "TestValidTransactionProposalLifecycleInvariant",
-              "line": 99
+              "line": 100
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -17279,7 +18205,7 @@
           "tests": [
             {
               "name": "TestValidTransactionProposalLifecycleInvariant",
-              "line": 90
+              "line": 91
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
