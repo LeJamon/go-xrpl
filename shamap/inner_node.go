@@ -31,10 +31,10 @@ type innerNode struct {
 	isBranch uint16
 	// fullBelowGen caches the FullBelowCache generation at which this node
 	// was last proven to have every descendant resident. It is meaningful
-	// only while it equals the cache's current generation (see
-	// isFullBelow); a fresh or wire/store-deserialized node carries 0,
-	// which never matches a live generation. Mirrors rippled's
-	// SHAMapInnerNode::fullBelowGen_. Guarded by mu.
+	// only while it equals the cache's current generation; a fresh or
+	// wire/store-deserialized node carries 0, which never matches a live
+	// generation. Mirrors rippled's SHAMapInnerNode::fullBelowGen_. Guarded
+	// by mu.
 	fullBelowGen uint32
 }
 
@@ -159,15 +159,6 @@ func (n *innerNode) ReleaseChild(index int, child mapNode) bool {
 	}
 	n.children[index] = nil
 	return true
-}
-
-// isFullBelow reports whether this node was proven full-below at the given
-// (current) cache generation. Mirrors rippled
-// SHAMapInnerNode::isFullBelow.
-func (n *innerNode) isFullBelow(generation uint32) bool {
-	n.mu.RLock()
-	defer n.mu.RUnlock()
-	return n.fullBelowGen == generation
 }
 
 // setFullBelowGen records that every descendant is resident as of

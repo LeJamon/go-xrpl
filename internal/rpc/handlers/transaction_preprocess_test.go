@@ -578,3 +578,7 @@ func TestPreprocessTransactionNonCanonicalPathElement(t *testing.T) {
 		})
 	}
 }
+
+func checkPayment(txMap map[string]any, params json.RawMessage, doPath bool, rpcCtx *types.RpcContext) *rpcerrors.RpcError {
+	return checkPaymentWithRules(txMap, params, doPath, rpcCtx, transactionRulesForContext(rpcCtx))
+}

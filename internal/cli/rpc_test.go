@@ -964,3 +964,7 @@ func rpcHTTPResponse(status int, body string) *http.Response {
 		Body:       io.NopCloser(strings.NewReader(body)),
 	}
 }
+
+func (s rpcCommandSpec) command() *cobra.Command {
+	return s.commandWithRunner(nil, nil)
+}

@@ -1,17 +1,12 @@
 package payment
 
 import (
-	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	tx "github.com/LeJamon/go-xrpl/internal/tx"
 )
 
 type numberMath struct {
 	ctx state.NumberContext
-}
-
-func numberMathForRules(rules *amendment.Rules) numberMath {
-	return numberMath{ctx: tx.NumberContextForRules(rules)}
 }
 
 func legacyNumberMath() numberMath {

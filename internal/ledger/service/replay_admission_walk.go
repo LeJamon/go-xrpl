@@ -186,10 +186,6 @@ func (s *Service) walkStoredReplaySnapshot(
 	return stats, nil
 }
 
-func (s *Service) acquireReplayColdWorkspace(ctx context.Context) (int, uint64, func(), error) {
-	return s.acquireReplayWorkspace(ctx, shamap.TypeState)
-}
-
 func (s *Service) acquireReplayWorkspace(ctx context.Context, kind shamap.Type) (int, uint64, func(), error) {
 	desired := resolveStoredSHAMapWorkers(s.config.FastLoadWorkers)
 	if desired <= 0 {

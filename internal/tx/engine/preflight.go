@@ -74,19 +74,17 @@ func (e *Engine) preflightWithFlags(tx txcore.Transaction, flags txcore.ApplyFla
 	// preflightSigValidated — a per-type stage rippled runs AFTER preflight2's
 	// signature verification (Transactor::invokePreflight). A check placed here
 	// (EscrowFinish's CredentialIDs shape check) is therefore trumped by a
-	// bad-signature temINVALID, not the reverse. Reached only once verifySignatures
-	// succeeds, exactly as rippled reaches it only once preflight2 passes.
+	// bad-signature temINVALID, not the reverse. Reached only once
+	// verifySignaturesWithFlags succeeds, exactly as rippled reaches it only
+	// once preflight2 passes.
 	return preflightSigValidated(tx, rules, flags)
 }
 
-// preflightStructure runs the ledger-state-independent preflight checks in
-// rippled's invokePreflight order: the amendment gate and T::checkExtraFeatures,
-// then preflight1 (which invokes preflight0), then the per-type preflight body.
+// preflightStructureWithFlags runs the ledger-state-independent preflight
+// checks in rippled's invokePreflight order: the amendment gate and
+// T::checkExtraFeatures, then preflight1 (which invokes preflight0), then the
+// per-type preflight body.
 // Reference: rippled Transactor.h Transactor::invokePreflight<T>.
-func (e *Engine) preflightStructure(tx txcore.Transaction, common *txcore.Common) ter.Result {
-	return e.preflightStructureWithFlags(tx, common, e.config.ApplyFlags)
-}
-
 func (e *Engine) preflightStructureWithFlags(tx txcore.Transaction, common *txcore.Common, flags txcore.ApplyFlags) ter.Result {
 	rules := e.rules()
 	if tx.TxType() == txcore.TypeClawback {
@@ -441,13 +439,9 @@ func (e *Engine) preflightSequence(common *txcore.Common, hasParentBatch bool) t
 	return ter.TesSUCCESS
 }
 
-// verifySignatures performs cryptographic signature verification (single or multi)
-// when SkipSignatureVerification is false. Authorization checks (master/regular
-// key) live in preclaim.
-func (e *Engine) verifySignatures(tx txcore.Transaction) ter.Result {
-	return e.verifySignaturesWithFlags(tx, e.config.ApplyFlags)
-}
-
+// verifySignaturesWithFlags performs cryptographic signature verification
+// (single or multi) when SkipSignatureVerification is false. Authorization
+// checks (master/regular key) live in preclaim.
 func (e *Engine) verifySignaturesWithFlags(tx txcore.Transaction, flags txcore.ApplyFlags) ter.Result {
 	common := tx.GetCommon()
 	if e.config.SkipSignatureVerification || flags&txcore.TapDRY_RUN != 0 {
@@ -478,15 +472,8 @@ func (e *Engine) verifySignaturesWithFlags(tx txcore.Transaction, flags txcore.A
 	return ter.TesSUCCESS
 }
 
-// PrewarmSignature cryptographically verifies all signatures ahead of the
-// open-ledger apply strand and caches a positive verdict on the transaction, so
-// the in-strand signature check skips the repeat verification.
-// This moves the dominant per-tx cost — ECDSA/EdDSA verification — off the
-// apply mutex onto the ingress workers, where it runs concurrently, mirroring
-// rippled caching SF_SIGGOOD in checkValidity before the apply strand (#1105).
-//
-// It returns a signature error to ingress callers and never caches a negative
-// verdict. Authorization against ledger signer lists remains in preclaim.
+// ErrInvalidSignature is returned by PrewarmSignatureWithRules when a
+// signature fails cryptographic verification.
 var ErrInvalidSignature = errors.New("invalid transaction signature")
 
 // PrewarmSignature retains the legacy pre-cleanup rules behavior for callers
@@ -495,8 +482,16 @@ func PrewarmSignature(txn txcore.Transaction) error {
 	return PrewarmSignatureWithRules(txn, nil)
 }
 
-// PrewarmSignatureWithRules is PrewarmSignature with the amendment rules that
-// determine the signature namespace and nested role-signature payload.
+// PrewarmSignatureWithRules cryptographically verifies all signatures ahead of
+// the open-ledger apply strand and caches a positive verdict on the
+// transaction, so the in-strand signature check skips the repeat verification.
+// This moves the dominant per-tx cost — ECDSA/EdDSA verification — off the
+// apply mutex onto the ingress workers, where it runs concurrently, mirroring
+// rippled caching SF_SIGGOOD in checkValidity before the apply strand (#1105).
+// rules determine the signature namespace and nested role-signature payload.
+//
+// It returns a signature error to ingress callers and never caches a negative
+// verdict. Authorization against ledger signer lists remains in preclaim.
 func PrewarmSignatureWithRules(txn txcore.Transaction, rules *amendment.Rules) error {
 	if txn == nil {
 		return nil

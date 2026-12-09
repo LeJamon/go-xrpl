@@ -361,46 +361,6 @@ func CanonicalizeDrops(mantissa int64, exponent int) int64 {
 	return value
 }
 
-// CanonicalizeDropsStrict is the strict (canonicalizeRoundStrict) native variant:
-// it tracks whether any digits were actually dropped and forces a round-up (add
-// 10) only when rounding up away from a true remainder, otherwise adds 9.
-func CanonicalizeDropsStrict(mantissa int64, exponent int, roundUp bool) int64 {
-	if mantissa == 0 {
-		return 0
-	}
-	value := mantissa
-	if value < 0 {
-		value = -value
-	}
-	guardNativeOffset(exponent)
-	for exponent > 0 {
-		guardNativeDrops(value)
-		value *= 10
-		exponent--
-	}
-	if exponent < 0 {
-		hadRemainder := false
-		for exponent < -1 {
-			newValue := value / 10
-			if value != newValue*10 {
-				hadRemainder = true
-			}
-			value = newValue
-			exponent++
-		}
-		adder := int64(9)
-		if hadRemainder && roundUp {
-			adder = 10
-		}
-		value = (value + adder) / 10
-	}
-	guardNativeDrops(value)
-	if mantissa < 0 {
-		return -value
-	}
-	return value
-}
-
 // canonicalizeDropsNoRound converts a positive (amount, offset) magnitude to XRP
 // drops on the not-rounding-away-from-zero native path. The non-strict variant
 // installs no Number rounding-mode guard, so post-switchover STAmount::canonicalize

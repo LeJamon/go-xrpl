@@ -63,12 +63,6 @@ func (p *Peer) removeTxQueue(hash [32]byte) {
 	}
 }
 
-func (p *Peer) txQueueLen() int {
-	p.txQueueMu.Lock()
-	defer p.txQueueMu.Unlock()
-	return len(p.txQueue)
-}
-
 // sendTxQueue emits one queued hash batch. The queue is committed only after
 // the frame is accepted by Peer.Send, so a bounded-queue failure leaves the
 // hashes available for the next timer tick.

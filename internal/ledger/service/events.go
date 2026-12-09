@@ -533,19 +533,6 @@ type stagedTransactionResults struct {
 	ledgerSeq        uint32
 }
 
-// collectTransactionResults is the history-safe entry point for callers that
-// are not already inside a frontier/history mutation.
-func (s *Service) collectTransactionResults(l transactionResultSource, ledgerSeq uint32, ledgerHash [32]byte) ([]TransactionResultEvent, error) {
-	staged, err := stageTransactionResults(l, ledgerSeq, ledgerHash)
-	if err != nil {
-		return nil, err
-	}
-	s.historyComponent.mu.Lock()
-	defer s.historyComponent.mu.Unlock()
-	s.commitTransactionResultsLocked(staged)
-	return staged.results, nil
-}
-
 // collectTransactionResultsLocked gathers per-tx results and updates the
 // history component's transaction indexes. Caller holds historyComponent.mu.
 func (s *Service) collectTransactionResultsLocked(l transactionResultSource, ledgerSeq uint32, ledgerHash [32]byte) ([]TransactionResultEvent, error) {

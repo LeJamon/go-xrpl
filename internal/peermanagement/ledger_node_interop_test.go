@@ -31,7 +31,7 @@ func TestLedgerNodeDepth_Interop_RippledDocker(t *testing.T) {
 			require.NoError(t, err)
 			events := make(chan Event, 128)
 			peer := NewPeer(1, endpoint, false, identity, events)
-			peer.handshakeCfg = DefaultHandshakeConfig()
+			peer.handshakeCfg = defaultHandshakeConfig()
 			peer.handshakeCfg.NetworkID = 1
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()

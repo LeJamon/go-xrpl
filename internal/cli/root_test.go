@@ -161,3 +161,7 @@ func TestConfigLoadsOnlyForCommandsThatRequireIt(t *testing.T) {
 		t.Fatalf("rpc with missing --conf error = %v, want configuration error", err)
 	}
 }
+
+func NewRootCommand(streams IOStreams) *cobra.Command {
+	return newRootCommand(streams, defaultCommandDependencies())
+}

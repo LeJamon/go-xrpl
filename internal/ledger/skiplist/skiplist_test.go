@@ -218,3 +218,12 @@ func TestUpdateOnMap_CreatedSkipListHasNoFirstLedgerSequence(t *testing.T) {
 		t.Errorf("freshly created skip list has FirstLedgerSequence; rippled does not set it on creation")
 	}
 }
+
+func (f *LedgerHashesFields) HasFirstLedgerSequence() bool {
+	return f != nil && f.hasFirst
+}
+
+func (f *LedgerHashesFields) SetFirstLedgerSequence(value uint32) {
+	f.FirstLedgerSequence = value
+	f.hasFirst = true
+}

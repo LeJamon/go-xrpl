@@ -410,9 +410,3 @@ func ledgerParentCloseTime(view tx.LedgerView) uint32 {
 func issueFromTxAmount(amt tx.Amount) payment.Issue {
 	return payment.GetIssue(amt)
 }
-
-// AccountExists checks if an account exists in the ledger.
-func AccountExists(ledger tx.LedgerView, account [20]byte) bool {
-	exists, _ := ledger.Exists(keylet.Account(account))
-	return exists
-}

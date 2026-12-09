@@ -168,7 +168,7 @@ func TestXRPLNumber_ToIOUAmountValue(t *testing.T) {
 func TestXRPLNumber_ToIOUAmountValue_Underflow(t *testing.T) {
 	t.Parallel()
 	// An un-normalized number with exponent below IOUAmount min (-96).
-	n := newXRPLNumberRaw(1000000000000000, -100)
+	n := newXRPLNumberRawUnsigned(1000000000000000, -100)
 	iou := n.ToIOUAmountValue()
 	require.True(t, iou.IsZero())
 }

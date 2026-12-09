@@ -239,7 +239,7 @@ type Peer struct {
 	// Peer struct outlives the handshake, and the field stays "" if no
 	// supported XRPL/X.Y survived NegotiateProtocolVersion /
 	// VerifyOutboundProtocolVersion. Production peers reach PeersJSON
-	// only after addPeer (post-handshake), so the empty case is
+	// only after addPeerWithUsage (post-handshake), so the empty case is
 	// test-only — but we still emit it unconditionally to match
 	// rippled's wire shape.
 	protocolVersion string
@@ -279,12 +279,6 @@ type pingInFlight struct {
 
 type PeerConfig struct {
 	PeerTLSConfig *peertls.Config
-}
-
-// DefaultPeerConfig returns defaults; callers must set PeerTLSConfig
-// before Connect.
-func DefaultPeerConfig() PeerConfig {
-	return PeerConfig{}
 }
 
 func NewPeer(id PeerID, endpoint Endpoint, inbound bool, identity *Identity, events chan<- Event) *Peer {
@@ -693,10 +687,6 @@ func (p *Peer) Tracking() PeerTracking {
 	return PeerTracking(p.tracking.Load())
 }
 
-func (p *Peer) setTracking(t PeerTracking) {
-	p.tracking.Store(int32(t))
-}
-
 // acceptEndpoints reports whether an inbound TMEndpoints frame from this
 // peer may be processed now, arming the next window when it may. Mirrors
 // rippled's per-slot whenAcceptEndpoints gate (PeerFinder secondsPerMessage):
@@ -774,14 +764,6 @@ func (p *Peer) ProtocolVersion() string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.protocolVersion
-}
-
-// setProtocolVersion is for tests; production paths set protocolVersion
-// inline under p.mu alongside capabilities.
-func (p *Peer) setProtocolVersion(v string) {
-	p.mu.Lock()
-	p.protocolVersion = v
-	p.mu.Unlock()
 }
 
 // ClosedLedger reports the peer's last closed-ledger hint, or ok=false.
@@ -1713,7 +1695,7 @@ const (
 	pingProbeInterval = 15 * time.Second
 	// pingInFlightTTL bounds map growth between successful pongs. Set
 	// equal to pingTimeout so recordPingSent's GC sweep cannot evict
-	// an entry that staleInFlightPing would still treat as live: any
+	// an entry that pingTimeoutStatus would still treat as live: any
 	// entry with age < pingTimeout has age < pingInFlightTTL and is
 	// retained, while stale entries (age >= pingTimeout) trigger the
 	// disconnect on this tick before a future tick's GC could mask
@@ -1765,11 +1747,6 @@ func (p *Peer) pingTimeoutStatus(now time.Time, threshold time.Duration) (seq ui
 		return oldestSeq, age, false, true
 	}
 	return oldestSeq, age, true, false
-}
-
-func (p *Peer) staleInFlightPing(now time.Time, threshold time.Duration) (seq uint32, age time.Duration, ok bool) {
-	seq, age, ok, _ = p.pingTimeoutStatus(now, threshold)
-	return
 }
 
 func (p *Peer) recordPingSent(seq uint32, sentAt time.Time) {
@@ -1835,7 +1812,7 @@ func roundMillisHalfEven(d time.Duration) time.Duration {
 // unanswered. go-xrpl ticks at 15s and may queue several pings while
 // a pong is in transit; without this sweep, a peer that drops one
 // ping per 60s window but otherwise responds promptly would be
-// evicted by staleInFlightPing's oldest-wins check, while rippled
+// evicted by pingTimeoutStatus's oldest-wins check, while rippled
 // would keep it. Clearing older entries makes the disconnect
 // criterion "no pong for ≥pingTimeout" instead of "any single ping
 // ≥pingTimeout old", matching rippled's single-cycle semantics.
@@ -1965,10 +1942,10 @@ func (p *Peer) usageHandle() *resource.Consumer {
 		return nil
 	}
 	// Tests and embedded usages that construct a Peer outside the
-	// addPeer path still need IncBadData / Charge to work. Lazily
+	// addPeerWithUsage path still need IncBadData / Charge to work. Lazily
 	// create a private Manager-backed Consumer so the bad-data path
 	// stays self-contained instead of silently no-op'ing. Production
-	// addPeer attaches a real Consumer before this fallback can fire.
+	// addPeerWithUsage attaches a real Consumer before this fallback can fire.
 	//
 	// The lazily-created Manager is NOT Started — its PeriodicActivity
 	// goroutine never runs, so inactive entries are not aged out. That

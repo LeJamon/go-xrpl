@@ -225,15 +225,6 @@ func ArrayElementTemplate(fieldName string) (string, bool) {
 	return template, ok
 }
 
-// ArrayElementTemplates returns a copy of the canonical STArray element map.
-func ArrayElementTemplates() map[string]string {
-	result := make(map[string]string, len(arrayElementTemplates))
-	for fieldName, template := range arrayElementTemplates {
-		result[fieldName] = template
-	}
-	return result
-}
-
 // String returns the protocol-oriented name of an inner value kind.
 func (k InnerValueKind) String() string {
 	switch k {

@@ -52,9 +52,6 @@ func FromDrops(v int64) N { return num(v, 0) }
 // FromDropsScaled builds an XRP drops or MPT unit count in the transaction-selected range.
 func FromDropsScaled(v int64, scale state.MantissaScale) N { return NumScaled(v, 0, scale) }
 
-// numU builds a large-scale Number from an unsigned integer.
-func numU(v uint32) N { return num(int64(v), 0) }
-
 func numLike(reference N, mantissa int64, exponent int) N {
 	return NumScaled(mantissa, exponent, reference.MantissaScale())
 }
@@ -63,9 +60,8 @@ func numULike(reference N, v uint32) N { return numLike(reference, int64(v), 0) 
 func zeroLike(reference N) N           { return numLike(reference, 0, 0) }
 func oneLike(reference N) N            { return numLike(reference, 1, 0) }
 
-// zero and one in the lending scale.
+// zeroN is zero in the lending scale.
 func zeroN() N { return num(0, 0) }
-func oneN() N  { return num(1, 0) }
 
 // roundToAsset rounds value to the asset's precision at decimal scale under mode
 // (rippled roundToAsset(asset, value, scale, rounding)).
@@ -92,12 +88,8 @@ func tenthBipsOfValue(value N, tenthBips uint32) N {
 	return value.Mul(numULike(value, tenthBips)).Div(numULike(value, protocol.TenthBipsPerUnity))
 }
 
-// TenthBipsOfValue returns value * tenthBips / 100000 (exported for the cover /
-// debt rate computations in the transactors).
-func TenthBipsOfValue(value N, tenthBips uint32) N { return tenthBipsOfValue(value, tenthBips) }
-
-// TenthBipsOfValueRounded is TenthBipsOfValue with an explicit rounding mode on
-// the multiply and divide, mirroring rippled's NumberRoundModeGuard around the
+// TenthBipsOfValueRounded returns value * tenthBips / 100000 with an explicit
+// rounding mode on the multiply and divide, mirroring rippled's NumberRoundModeGuard around the
 // broker cover-rate computations.
 func TenthBipsOfValueRounded(value N, tenthBips uint32, mode state.RoundingMode) N {
 	if tenthBips == 0 || value.IsZero() {
@@ -106,7 +98,7 @@ func TenthBipsOfValueRounded(value N, tenthBips uint32, mode state.RoundingMode)
 	return value.MulRounded(numULike(value, tenthBips), mode).DivRounded(numULike(value, protocol.TenthBipsPerUnity), mode)
 }
 
-// RoundAssetUpward / RoundAssetDownward / RoundAssetNearest expose roundToAsset
+// RoundAssetUpward / RoundAssetDownward expose roundToAsset
 // at a decimal scale under a fixed mode for the transactor cover/debt math.
 func RoundAssetUpward(asset Asset, value N, scale int) N {
 	return roundToAsset(asset, value, scale, state.RoundUpward)
@@ -114,10 +106,6 @@ func RoundAssetUpward(asset Asset, value N, scale int) N {
 
 func RoundAssetDownward(asset Asset, value N, scale int) N {
 	return roundToAsset(asset, value, scale, state.RoundDownward)
-}
-
-func RoundAssetNearest(asset Asset, value N, scale int) N {
-	return roundToAssetNearest(asset, value, scale)
 }
 
 // RoundAssetTowardsZero rounds value to the asset scale toward zero.
@@ -142,13 +130,6 @@ func IsRounded(asset Asset, value N, scale int) bool {
 	down := roundToAsset(asset, value, scale, state.RoundDownward)
 	up := roundToAsset(asset, value, scale, state.RoundUpward)
 	return down.Equal(up)
-}
-
-// LoanPeriodicRate converts an annualized rate (1/10 bips) to a per-period rate,
-// prorated by the payment interval in seconds (rippled loanPeriodicRate,
-// XLS-66 eq. 1).
-func LoanPeriodicRate(interestRate uint32, paymentInterval uint32) N {
-	return tenthBipsOfValue(numU(paymentInterval), interestRate).Div(numU(protocol.SecondsInYear))
 }
 
 func loanPeriodicRateLike(reference N, interestRate uint32, paymentInterval uint32) N {

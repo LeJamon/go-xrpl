@@ -38,13 +38,9 @@ type QualityFunction struct {
 	quality *Quality
 }
 
-// NewCLOBLikeQualityFunction creates a QualityFunction for CLOB-like offers
+// newCLOBLikeQualityFunction creates a QualityFunction for CLOB-like offers
 // (constant quality). m = 0, b = 1/quality.rate().
 // Reference: rippled QualityFunction.cpp QualityFunction(Quality, CLOBLikeTag)
-func NewCLOBLikeQualityFunction(q Quality) *QualityFunction {
-	return newCLOBLikeQualityFunction(legacyNumberMath(), q)
-}
-
 func newCLOBLikeQualityFunction(m numberMath, q Quality) *QualityFunction {
 	rate := q.Rate()
 	if rate.Signum() <= 0 {
@@ -61,7 +57,7 @@ func newCLOBLikeQualityFunction(m numberMath, q Quality) *QualityFunction {
 	}
 }
 
-// NewAMMQualityFunction creates a QualityFunction for AMM (single-path).
+// newAMMQualityFunction creates a QualityFunction for AMM (single-path).
 // Uses the AMM formula:
 //
 //	cfee = 1 - tradingFee / 100000
@@ -72,10 +68,6 @@ func newCLOBLikeQualityFunction(m numberMath, q Quality) *QualityFunction {
 // poolPays is the pool's output balance (amounts.out).
 //
 // Reference: rippled QualityFunction.h AMMTag constructor
-func NewAMMQualityFunction(poolGets, poolPays tx.Amount, tradingFee uint16) *QualityFunction {
-	return newAMMQualityFunction(legacyNumberMath(), poolGets, poolPays, tradingFee)
-}
-
 func newAMMQualityFunction(m numberMath, poolGets, poolPays tx.Amount, tradingFee uint16) *QualityFunction {
 	if poolGets.Signum() <= 0 || poolPays.Signum() <= 0 {
 		return nil

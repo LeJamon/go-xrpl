@@ -3,29 +3,24 @@ package vault
 import (
 	"bytes"
 
-	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 )
 
-// AssetReadView is the minimal read surface PseudoAssetHolds needs, satisfied by
-// both the apply view and the invariant framework's read-only view.
+// AssetReadView is the minimal read surface PseudoAssetHoldsWithNumberContext
+// needs, satisfied by both the apply view and the invariant framework's
+// read-only view.
 type AssetReadView interface {
 	Read(k keylet.Keylet) ([]byte, error)
 }
 
-// PseudoAssetHolds returns how much of the vault's asset (decoded from vaultData)
-// the given pseudo-account holds. Pseudo-accounts have no XRP reserve, so the XRP
-// path returns the full balance (rippled xrpLiquid + isPseudoAccount). A missing
-// trust line / MPToken means zero holdings; ok is false only on a read/parse
-// error. Used by the ValidLoanBroker invariant.
-func PseudoAssetHolds(view AssetReadView, account [20]byte, vaultData []byte, rules *amendment.Rules) (state.XRPLNumber, bool) {
-	return PseudoAssetHoldsWithNumberContext(view, account, vaultData, tx.NumberContextForRules(rules))
-}
-
-// PseudoAssetHoldsWithNumberContext uses the transaction's selected Number context.
+// PseudoAssetHoldsWithNumberContext returns how much of the vault's asset
+// (decoded from vaultData) the given pseudo-account holds. Pseudo-accounts have
+// no XRP reserve, so the XRP path returns the full balance (rippled xrpLiquid
+// + isPseudoAccount). A missing trust line / MPToken means zero holdings; ok is
+// false only on a read/parse error. Used by the ValidLoanBroker invariant.
 func PseudoAssetHoldsWithNumberContext(view AssetReadView, account [20]byte, vaultData []byte, numberContext state.NumberContext) (state.XRPLNumber, bool) {
 	zero := func() state.XRPLNumber { return numberContext.Int(0) }
 	vd, err := parseVault(vaultData)
@@ -86,13 +81,9 @@ func PseudoAssetHoldsWithNumberContext(view AssetReadView, account [20]byte, vau
 	return bal, true
 }
 
-// ParseLedgerNumber parses a serialized NUMBER field's string form into an
-// XRPLNumber; "" and "0" are zero. ok is false on a malformed value.
-func ParseLedgerNumber(s string, rules *amendment.Rules) (state.XRPLNumber, bool) {
-	return ParseLedgerNumberWithNumberContext(s, tx.NumberContextForRules(rules))
-}
-
-// ParseLedgerNumberWithNumberContext parses a NUMBER under the selected transaction context.
+// ParseLedgerNumberWithNumberContext parses a serialized NUMBER field's string
+// form into an XRPLNumber under the selected transaction context; "" and "0"
+// are zero. ok is false on a malformed value.
 func ParseLedgerNumberWithNumberContext(s string, numberContext state.NumberContext) (state.XRPLNumber, bool) {
 	n, err := vaultNumberScaled(s, numberContext.Scale())
 	if err != nil {

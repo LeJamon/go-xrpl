@@ -730,7 +730,7 @@ func (c *catchupReplayCoordinator) maintenanceTick() {
 	// interval escalates (broaden peers, re-request, fetch-pack, and once
 	// aggressive ask for the missing nodes by content hash); an exhausted retry
 	// budget fails the acquisition cleanly instead of re-arming the same stall
-	// forever. Reaping here also unblocks startLedgerAcquisitionLegacy and the
+	// forever. Reaping here also unblocks legacy full-ledger acquisition and the
 	// replay-delta path, both of which refuse to arm while the hash is in flight.
 	now := time.Now()
 

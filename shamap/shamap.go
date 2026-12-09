@@ -520,9 +520,3 @@ func (sm *SHAMap) IsBacked() bool {
 	defer sm.backing.mu.RUnlock()
 	return sm.backing.access.available()
 }
-
-func (sm *SHAMap) fullBelowCache() *FullBelowCache {
-	sm.backing.mu.RLock()
-	defer sm.backing.mu.RUnlock()
-	return sm.backing.fullBelow
-}

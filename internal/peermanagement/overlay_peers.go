@@ -21,7 +21,7 @@ import (
 // rejects an out-of-lifecycle call rather than nil-panic on o.ctx.
 //
 // The outbound-cap check below is best-effort: it is not atomic with
-// addPeer, so concurrent external Connect calls can briefly exceed
+// addPeerWithUsage, so concurrent external Connect calls can briefly exceed
 // MaxOutbound. Autoconnect-originated dials stay bounded by outboundSem;
 // this matters only for direct external callers driving many parallel
 // Connects.
@@ -500,15 +500,6 @@ func (o *Overlay) IsValidatorSquelchedOnPeer(peerID PeerID, validator []byte) bo
 		return false
 	}
 	return !peer.ExpireSquelch(validator)
-}
-
-// addPeer adds a peer to the overlay and binds a resource.Consumer to
-// it. The Consumer's key (IP for inbound, host:port for outbound)
-// persists in the manager after disconnect, so a misbehaving peer that
-// reconnects from the same address inherits its prior balance — this
-// is what enables charge-based blacklisting.
-func (o *Overlay) addPeer(peer *Peer) error {
-	return o.addPeerWithUsage(peer, nil)
 }
 
 func (o *Overlay) addPeerWithUsage(peer *Peer, usage *resource.Consumer) error {

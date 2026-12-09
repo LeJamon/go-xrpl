@@ -238,13 +238,3 @@ func (target pathFindUpdateTarget) current() bool {
 	return target.connection.pathFindSession == target.session &&
 		target.connection.pathFindGeneration == target.generation
 }
-func (target pathFindUpdateTarget) trySend(data []byte) bool {
-	target.connection.mutex.RLock()
-	defer target.connection.mutex.RUnlock()
-
-	if target.connection.pathFindSession != target.session ||
-		target.connection.pathFindGeneration != target.generation {
-		return false
-	}
-	return target.connection.TrySend(data)
-}

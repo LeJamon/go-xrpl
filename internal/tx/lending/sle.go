@@ -71,10 +71,6 @@ type loanBrokerData struct {
 	PreviousTxnLgrSeq    uint32
 }
 
-func serializeLoanBroker(b *loanBrokerData) ([]byte, error) {
-	return serializeLoanBrokerForRules(b, nil)
-}
-
 func serializeLoanBrokerForRules(b *loanBrokerData, rules *amendment.Rules) ([]byte, error) {
 	entry := &ledgerfields.LoanBroker{}
 	entry.SetFlags(b.Flags)
@@ -255,11 +251,6 @@ type loanData struct {
 	Flags                    uint32
 	PreviousTxnID            [32]byte
 	PreviousTxnLgrSeq        uint32
-}
-
-// serializeLoan encodes a Loan entry to canonical binary.
-func serializeLoan(l *loanData) ([]byte, error) {
-	return serializeLoanForRules(l, nil)
 }
 
 func serializeLoanForRules(l *loanData, rules *amendment.Rules) ([]byte, error) {

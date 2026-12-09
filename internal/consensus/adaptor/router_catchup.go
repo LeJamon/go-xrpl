@@ -593,13 +593,6 @@ func (c *catchupReplayCoordinator) recoveryAnchorReachesTarget(anchorSeq uint32,
 	return current == anchorHash
 }
 
-// catchupInFlight counts active consensus-reason acquisitions across both the
-// legacy fetchTracker and the replay-delta replayer. Generic (RPC-driven)
-// acquisitions are excluded so an arbitrary fetch never consumes a catch-up slot.
-func (c *catchupReplayCoordinator) catchupInFlight() int {
-	return c.fetchTracker.CountReason(inbound.ReasonConsensus) + c.replayer.Count()
-}
-
 func (c *catchupReplayCoordinator) protectedCatchupInFlight() int {
 	c.acquisitionMu.Lock()
 	defer c.acquisitionMu.Unlock()
@@ -1489,27 +1482,6 @@ func (c *catchupReplayCoordinator) startReplayDeltaAcquisition(seq uint32, hash 
 		return err
 	}
 	return nil
-}
-
-// startLedgerAcquisitionLegacy requests the full ledger (header + state
-// tree) from a peer using the legacy mtGET_LEDGER protocol. This is the
-// fallback path when the parent isn't locally available or replay-delta
-// verification fails.
-//
-// Callers that enter via startLedgerAcquisition already consult
-// isAcquiring across both paths — but we still re-check here because
-// maintenanceTick and the replay-delta fallback paths can enter
-// directly, bypassing the unified entry point.
-func (c *catchupReplayCoordinator) startLedgerAcquisitionLegacy(seq uint32, hash [32]byte, peerID uint64) {
-	if c.stoppedForShutdown() {
-		return
-	}
-	if _, _, _, err := c.localReplayReplacementCandidate(seq, hash); err == nil {
-		return
-	}
-	c.acquisitionMu.Lock()
-	defer c.acquisitionMu.Unlock()
-	c.startLedgerAcquisitionLegacyLocked(seq, hash, peerID)
 }
 
 // Caller holds acquisitionMu.
@@ -2825,63 +2797,6 @@ func getCandidateLedger(seq uint32) uint32 {
 	return (seq + 255) &^ 255
 }
 
-func (c *catchupReplayCoordinator) storeVerifiedLedger(l *ledger.Ledger) (header.LedgerHeader, bool, error) {
-	if c.stoppedForShutdown() {
-		return header.LedgerHeader{}, false, context.Canceled
-	}
-	svc := c.adaptor.LedgerService()
-	if svc == nil {
-		return header.LedgerHeader{}, false, errors.New("no ledger service")
-	}
-	ctx := c.lifecycleContext()
-	prepared, err := c.prepareReplayLedgerForPublication(ctx, l)
-	if err != nil {
-		return header.LedgerHeader{}, false, err
-	}
-	if !c.lockReplayCommitContext(ctx) {
-		prepared.Release()
-		if err := ctx.Err(); err != nil {
-			return header.LedgerHeader{}, false, err
-		}
-		return header.LedgerHeader{}, false, context.Canceled
-	}
-	defer c.replayCommitMu.Unlock()
-	defer prepared.Release()
-	if c.stoppedForShutdown() {
-		return header.LedgerHeader{}, false, context.Canceled
-	}
-	initialCandidate, err := svc.BootstrapPreparedLedger(ctx, prepared)
-	if err != nil {
-		return header.LedgerHeader{}, false, err
-	}
-	return l.Header(), initialCandidate, nil
-}
-
-// prepareReplayLedgerForPublication performs parent and detached-map
-// admission before replayCommitMu is acquired. A parent proof is an
-// optimization; generic publication remains correct when the parent is not
-// available and the service performs a complete child walk.
-func (c *catchupReplayCoordinator) prepareReplayLedgerForPublication(
-	ctx context.Context,
-	l *ledger.Ledger,
-) (*service.PreparedLedger, error) {
-	if l == nil {
-		return nil, errors.New("nil ledger")
-	}
-	svc := c.adaptor.LedgerService()
-	if svc == nil {
-		return nil, errors.New("no ledger service")
-	}
-	var parentProof *service.PreparedReplayParent
-	if parent, err := svc.GetLedgerByHash(l.ParentHash()); err == nil && parent != nil {
-		parentProof, _ = svc.PrepareReplayParent(ctx, parent)
-	}
-	if parentProof != nil {
-		defer parentProof.Release()
-	}
-	return svc.PrepareReplayLedger(ctx, l, parentProof)
-}
-
 func (c *catchupReplayCoordinator) completeStoredConsensusRecovery(seq uint32, hash, parentHash [32]byte, initialCandidate bool) bool {
 	if c.stoppedForShutdown() {
 		return false
@@ -3623,14 +3538,6 @@ func (r *Router) cacheStaleStateNodes(ld *message.LedgerData) {
 	}
 }
 
-// handleInboundLedgerData feeds LedgerData to the given InboundLedger
-// acquisition (already matched by hash in handleLedgerData). Returns true if
-// the data was consumed by the acquisition.
-func (r *Router) handleInboundLedgerData(il *inbound.Ledger, ld *message.LedgerData, peerID uint64) bool {
-	consumed, _ := r.catchupReplay.handleInboundLedgerDataOwned(il, ld, peerID, nil)
-	return consumed
-}
-
 func (c *catchupReplayCoordinator) handleInboundLedgerDataOwned(
 	il *inbound.Ledger,
 	ld *message.LedgerData,
@@ -3940,22 +3847,6 @@ func (c *catchupReplayCoordinator) broadenAcquisitionPeers(il *inbound.Ledger) [
 		}
 	}
 	return added
-}
-
-// failInboundAcquisition reaps an acquisition whose retry budget is exhausted.
-// For a consensus-driven acquisition it also tells the engine, so a node pinned
-// in wrongLedger on an unacquirable ledger can drop to a recoverable resync
-// rather than starving the ledger loop into a fatal watchdog abort (issue #985).
-func (c *catchupReplayCoordinator) failInboundAcquisition(il *inbound.Ledger) {
-	if il == nil {
-		return
-	}
-	c.failInboundAcquisitionWithSnapshot(
-		il,
-		il.Snapshot(),
-		inboundAcquisitionTimerFailure(il),
-		standardReplayFailureAvailability,
-	)
 }
 
 func inboundAcquisitionTimerFailure(il *inbound.Ledger) error {

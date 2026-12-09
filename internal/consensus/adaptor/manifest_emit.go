@@ -238,7 +238,7 @@ func (r *Router) addPeerToActiveAcquisitions(peerID uint64) {
 	}
 }
 
-// cachedManifestFrames returns the encoded TMManifests frames for the
+// cachedManifestSnapshot returns the encoded TMManifests frames for the
 // current state of the manifest cache, building it on demand and
 // reusing it across calls until the cache's Sequence advances — so a
 // burst of post-handshake emissions reuses the same encoded bytes
@@ -247,11 +247,6 @@ func (r *Router) addPeerToActiveAcquisitions(peerID uint64) {
 // Returns nil when the cache is unwired, empty, or fails to encode.
 // Encode failures are NOT cached so a transient error doesn't pin a
 // stale frame; the next caller re-attempts.
-func (r *Router) cachedManifestFrames() [][]byte {
-	frames, _ := r.cachedManifestSnapshot()
-	return frames
-}
-
 func (r *Router) cachedManifestSnapshot() ([][]byte, [][32]byte) {
 	if r.manifests == nil {
 		return nil, nil

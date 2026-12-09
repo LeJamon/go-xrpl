@@ -24,6 +24,22 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/peertls/shim"
 )
 
+func newConn(inner net.Conn, cfg *Config, isServer bool) (*conn, error) {
+	if inner == nil {
+		return nil, errors.New("peertls: nil connection")
+	}
+	ctx, err := newContext(cfg, isServer)
+	if err != nil {
+		return nil, err
+	}
+	ssl, err := ctx.NewSSL()
+	ctx.Free()
+	if err != nil {
+		return nil, err
+	}
+	return newConnWithEngine(inner, ssl), nil
+}
+
 func generateTestCert(t testing.TB) (certPEM, keyPEM []byte) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

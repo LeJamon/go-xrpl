@@ -1,14 +1,11 @@
 package pathfinder
 
 import (
-	"bytes"
-
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	tx "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/amm"
 	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
 	"github.com/LeJamon/go-xrpl/internal/tx/payment"
-	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
 )
 
@@ -116,25 +113,11 @@ func (bi *BookIndex) IsBookToXRP(issue payment.Issue) bool {
 	return false
 }
 
-// BookExists checks whether a specific book directory exists in the ledger.
-func (bi *BookIndex) BookExists(takerPays, takerGets payment.Issue) bool {
-	base := keylet.BookBase(bookSide(takerPays), bookSide(takerGets), bi.domainID)
-	next, _, ok, err := bi.ledger.Succ(base.Key)
-	return err == nil && ok && bytes.Equal(next[:24], base.Key[:24])
-}
-
 func (bi *BookIndex) includesOffer(offer *state.LedgerOffer) bool {
 	if bi.domainID != nil {
 		return offer.DomainID == *bi.domainID
 	}
 	return offer.DomainID == ([32]byte{}) || offer.AdditionalBookDirectory != ([32]byte{})
-}
-
-func bookSide(issue payment.Issue) keylet.BookSide {
-	if issue.IsMPT {
-		return keylet.MPTSide(issue.MPTID)
-	}
-	return keylet.IssueSide(keylet.CurrencyBytes(issue.Currency), issue.Issuer)
 }
 
 // issueFromAmount extracts an Issue from a state.Amount.

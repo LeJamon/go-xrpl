@@ -148,3 +148,74 @@ func (vt *ValidationTracker) getStats() validationStats {
 		LedgersTracked:     len(vt.validations),
 	}
 }
+
+// getTrustedValidations returns all trusted validations recorded for a ledger
+// hash, including partial validations. Callers that make protocol quorum or
+// voting decisions must use GetTrustedFullValidations instead.
+func (vt *ValidationTracker) getTrustedValidations(ledgerID consensus.LedgerID) []*consensus.Validation {
+	vt.mu.RLock()
+	defer vt.mu.RUnlock()
+
+	ledgerVals, exists := vt.validations[ledgerID]
+	if !exists {
+		return nil
+	}
+	ledgerVals.touch(vt.now())
+
+	var result []*consensus.Validation
+	for nodeID, v := range ledgerVals.vals {
+		if vt.trusted[nodeID] {
+			result = append(result, cloneValidation(v))
+		}
+	}
+	return result
+}
+
+// setNegativeUNL replaces the current negative-UNL set. Validators on
+// the negative-UNL are still considered trusted for message acceptance
+// but are excluded from the quorum count in checkFullValidation —
+// matching rippled's behavior of disabling temporarily-offline
+// validators without removing them from the config. Pass nil or an
+// empty slice to clear the negUNL.
+func (vt *ValidationTracker) setNegativeUNL(nodes []consensus.NodeID) {
+	vt.publicationQuorumMu.RLock()
+	vt.mu.Lock()
+	vt.setNegativeUNLLocked(nodes)
+	// Negative-UNL membership only changes quorum accounting. Trusted
+	// validators remain in the trie so preferred-ledger steering and any
+	// in-flight acquisition state are preserved.
+	vt.recheckFinalityLocked()
+	vt.mu.Unlock()
+	vt.publicationQuorumMu.RUnlock()
+	vt.drainFinality()
+}
+
+// setTrustedQuorumAndNegativeUNL replaces every input to finality accounting
+// under one lock so no intermediate configuration can promote a ledger.
+func (vt *ValidationTracker) setTrustedQuorumAndNegativeUNL(
+	nodes []consensus.NodeID,
+	quorum int,
+	negativeUNL []consensus.NodeID,
+) {
+	vt.updateTrustedQuorumAndNegativeUNL(nodes, quorum, negativeUNL)
+	vt.drainFinality()
+	vt.checkAcquired()
+}
+
+// trustedValidationCount returns the count of trusted validations
+// for a ledger, EXCLUDING validators currently on the negative UNL.
+// Matches rippled's LedgerMaster.cpp:886,952,1120 where every trusted
+// count flows through negativeUNLFilter before comparison — so any
+// consumer of this method (quorum gate, server_info, future LedgerTrie
+// port) sees consistent, filtered numbers.
+func (vt *ValidationTracker) trustedValidationCount(ledgerID consensus.LedgerID) int {
+	vt.mu.RLock()
+	defer vt.mu.RUnlock()
+
+	ledgerVals, exists := vt.validations[ledgerID]
+	if !exists {
+		return 0
+	}
+	ledgerVals.touch(vt.now())
+	return countTrustedExcludingNegUNLLocked(ledgerVals.vals, vt.trusted, vt.negUNL, nil)
+}

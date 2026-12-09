@@ -108,7 +108,7 @@ func TestHandshake_Interop_RippledDocker(t *testing.T) {
 	require.NoError(t, err)
 
 	peer := NewPeer(1, endpoint, false, id, make(chan Event, 1))
-	peer.handshakeCfg = DefaultHandshakeConfig()
+	peer.handshakeCfg = defaultHandshakeConfig()
 	peer.handshakeCfg.UserAgent = "goXRPL/interop-test"
 	peer.handshakeCfg.NetworkID = 1
 	t.Cleanup(func() { _ = peer.Close() })

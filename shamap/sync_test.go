@@ -131,11 +131,10 @@ func TestAddRootNodeErrors(t *testing.T) {
 	}
 }
 
-// TestwalkMap_NotGatedOnState verifies that unlike GetMissingNodes, the
-// named walkMap/walkMapParallel APIs walk the tree regardless of the
-// map's state. This matches rippled's SHAMap::walkMap which has no
-// state precondition.
-func TestWalkMap_NotGatedOnState(t *testing.T) {
+// TestWalkMapParallel_NotGatedOnState verifies that unlike GetMissingNodes,
+// walkMapParallel walks the tree regardless of the map's state. This matches
+// rippled's SHAMap::walkMap which has no state precondition.
+func TestWalkMapParallel_NotGatedOnState(t *testing.T) {
 	source := New(TypeState)
 	for i := range byte(32) {
 		var key [32]byte
@@ -146,9 +145,6 @@ func TestWalkMap_NotGatedOnState(t *testing.T) {
 	}
 
 	// source is modifying — a complete tree.
-	if got := source.walkMap(0, nil); len(got) != 0 {
-		t.Errorf("walkMap on complete modifying map: want 0 missing, got %d", len(got))
-	}
 	if got := source.walkMapParallel(0, nil); len(got) != 0 {
 		t.Errorf("walkMapParallel on complete modifying map: want 0 missing, got %d", len(got))
 	}
@@ -159,11 +155,10 @@ func TestWalkMap_NotGatedOnState(t *testing.T) {
 	}
 }
 
-// TestwalkMap_SerialVsParallelAgree builds a partially-synced destination
-// map and asserts walkMap and walkMapParallel agree on the set of missing
-// nodes. The parallel version may reorder results, so comparison is
-// set-based.
-func TestWalkMap_SerialVsParallelAgree(t *testing.T) {
+// TestWalkMapParallel_RootOnlyReportsEveryBranch builds a root-only
+// destination map and asserts walkMapParallel reports exactly the root's
+// children. The walker may reorder results, so comparison is set-based.
+func TestWalkMapParallel_RootOnlyReportsEveryBranch(t *testing.T) {
 	source := New(TypeState)
 	// Spread keys across every first-nibble branch so the root has all
 	// 16 branches populated and the parallel walker actually has work
@@ -192,41 +187,33 @@ func TestWalkMap_SerialVsParallelAgree(t *testing.T) {
 		t.Fatalf("AddRootNode: %v", err)
 	}
 
-	serial := dest.walkMap(0, nil)
-	parallel := dest.walkMapParallel(0, nil)
-
-	if len(serial) == 0 {
-		t.Fatal("expected missing nodes from a root-only dest, got none")
-	}
-	if len(serial) != len(parallel) {
-		t.Fatalf("serial vs parallel size disagree: serial=%d parallel=%d", len(serial), len(parallel))
-	}
-
-	asSet := func(ms []MissingNode) map[[32]byte]int {
-		m := make(map[[32]byte]int, len(ms))
-		for _, n := range ms {
-			m[n.Hash] = n.Branch
+	want := make(map[[32]byte]int, BranchFactor)
+	for branch := range BranchFactor {
+		if _, hash, isSet := source.tree.root.LoadChild(branch); isSet {
+			want[hash] = branch
 		}
-		return m
 	}
-	s, p := asSet(serial), asSet(parallel)
-	if len(s) != len(serial) || len(p) != len(parallel) {
-		t.Fatalf("duplicate hashes in result: serial uniq=%d/%d parallel uniq=%d/%d",
-			len(s), len(serial), len(p), len(parallel))
+
+	parallel := dest.walkMapParallel(0, nil)
+	if len(parallel) != len(want) {
+		t.Fatalf("walkMapParallel reported %d missing nodes, want %d", len(parallel), len(want))
 	}
-	for h, branch := range s {
-		if pb, ok := p[h]; !ok {
-			t.Errorf("hash %x present in serial but missing from parallel", h[:8])
-		} else if pb != branch {
-			t.Errorf("hash %x: branch mismatch serial=%d parallel=%d", h[:8], branch, pb)
+	seen := make(map[[32]byte]bool, len(parallel))
+	for _, n := range parallel {
+		if seen[n.Hash] {
+			t.Fatalf("duplicate hash %x in result", n.Hash[:8])
+		}
+		seen[n.Hash] = true
+		branch, ok := want[n.Hash]
+		if !ok {
+			t.Errorf("hash %x is not a root child", n.Hash[:8])
+		} else if n.Branch != branch {
+			t.Errorf("hash %x: branch = %d, want %d", n.Hash[:8], n.Branch, branch)
 		}
 	}
 }
 
-// TestwalkMap_MaxMissingHonored verifies both walkers respect the
-// maxMissing bound and return exactly that many entries when at least
-// that many are available.
-func TestWalkMap_MaxMissingHonored(t *testing.T) {
+func TestWalkMapParallel_MaxMissingHonored(t *testing.T) {
 	source := New(TypeState)
 	for branch := range byte(16) {
 		var key [32]byte
@@ -250,16 +237,12 @@ func TestWalkMap_MaxMissingHonored(t *testing.T) {
 	}
 
 	// 16 leaves on distinct first-nibble branches → 16 missing.
-	full := dest.walkMap(0, nil)
+	full := dest.walkMapParallel(0, nil)
 	if len(full) < 4 {
 		t.Fatalf("expected at least 4 missing nodes, got %d", len(full))
 	}
 
 	bound := 3
-	got := dest.walkMap(bound, nil)
-	if len(got) != bound {
-		t.Errorf("walkMap(maxMissing=%d): got %d entries", bound, len(got))
-	}
 
 	// The parallel walker's stop flag lives inside the shared-result
 	// mutex, so an exact bound holds — workers that hit the lock after
@@ -270,13 +253,13 @@ func TestWalkMap_MaxMissingHonored(t *testing.T) {
 	}
 }
 
-// TestwalkMap_BackedLazyLoadAfterRelease pins the conformance behavior
+// TestWalkMapParallel_BackedLazyLoadAfterRelease pins the conformance behavior
 // against rippled's descendNoStore-based walker (SHAMap.cpp:351-357): on
 // a backed map whose in-memory children have been released after a
-// flush, both walkMap and walkMapParallel must reach the on-disk data
+// flush, walkMapParallel must reach the on-disk data
 // via lazy-load and report zero missing nodes — not the false positives
 // that a pure in-memory walker would emit.
-func TestWalkMap_BackedLazyLoadAfterRelease(t *testing.T) {
+func TestWalkMapParallel_BackedLazyLoadAfterRelease(t *testing.T) {
 	family := newMemoryFamily()
 	src, err := NewBacked(TypeState, family)
 	if err != nil {
@@ -306,9 +289,6 @@ func TestWalkMap_BackedLazyLoadAfterRelease(t *testing.T) {
 		t.Fatalf("StoreBatch: %v", err)
 	}
 
-	if got := src.walkMap(0, nil); len(got) != 0 {
-		t.Errorf("walkMap on backed map with released children: want 0 missing, got %d", len(got))
-	}
 	if got := src.walkMapParallel(0, nil); len(got) != 0 {
 		t.Errorf("walkMapParallel on backed map with released children: want 0 missing, got %d", len(got))
 	}

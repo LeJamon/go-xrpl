@@ -32,33 +32,6 @@ func TestUpperHex(t *testing.T) {
 			if got := UpperHex(tt.in); got != tt.want {
 				t.Errorf("UpperHex(%x) = %q, want %q", tt.in, got, tt.want)
 			}
-			if got := string(AppendUpperHex([]byte("x"), tt.in)); got != "x"+tt.want {
-				t.Errorf("AppendUpperHex(%x) = %q, want %q", tt.in, got, "x"+tt.want)
-			}
-		})
-	}
-}
-
-func TestAppendUpperHexOverlap(t *testing.T) {
-	for _, tt := range []struct {
-		name        string
-		prefix, cap int
-		offset      int
-	}{
-		{"same start", 0, 12, 0},
-		{"source inside prefix", 4, 12, 1},
-		{"source crosses prefix", 3, 12, 2},
-		{"source inside output", 2, 12, 4},
-		{"destination grows", 2, 4, 2},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			buf := []byte{0xfa, 0xce, 0x01, 0xab, 0xcd, 0x09, 0xff, 0xee, 0, 0, 0, 0}
-			dst := buf[:tt.prefix:tt.cap]
-			src := buf[tt.offset : tt.offset+3]
-			want := string(dst) + oracleUpperHex(src)
-			if got := string(AppendUpperHex(dst, src)); got != want {
-				t.Errorf("AppendUpperHex = %q, want %q", got, want)
-			}
 		})
 	}
 }
@@ -71,10 +44,6 @@ func TestUpperHexAllocations(t *testing.T) {
 	if n := testing.AllocsPerRun(100, func() { _ = UpperHex(nil) }); n != 0 {
 		t.Errorf("UpperHex(nil) allocations = %v, want 0", n)
 	}
-	dst := make([]byte, 0, 64)
-	if n := testing.AllocsPerRun(100, func() { _ = AppendUpperHex(dst, b) }); n != 0 {
-		t.Errorf("AppendUpperHex allocations = %v, want 0", n)
-	}
 }
 
 func FuzzUpperHex(f *testing.F) {
@@ -85,9 +54,6 @@ func FuzzUpperHex(f *testing.F) {
 		want := oracleUpperHex(b)
 		if got := UpperHex(b); got != want {
 			t.Fatalf("UpperHex(%x) = %q, want %q", b, got, want)
-		}
-		if got := string(AppendUpperHex(nil, b)); got != want {
-			t.Fatalf("AppendUpperHex(nil, %x) = %q, want %q", b, got, want)
 		}
 	})
 }

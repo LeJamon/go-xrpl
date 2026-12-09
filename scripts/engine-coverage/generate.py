@@ -426,7 +426,7 @@ def common_field_stage_mapping() -> list[dict[str, Any]]:
             "stages": ["preflight1", "preflight2", "preclaim"],
             "go": [
                 {"path": "internal/tx/validate.go", "symbols": ["CheckSigningKeys"]},
-                {"path": "internal/tx/engine/preflight.go", "symbols": ["Engine.verifySignatures"]},
+                {"path": "internal/tx/engine/preflight.go", "symbols": ["Engine.verifySignaturesWithFlags"]},
                 {"path": "internal/tx/sign/signature.go", "symbols": ["VerifySignature"]},
             ],
             "oracle": [
@@ -456,7 +456,7 @@ def common_field_stage_mapping() -> list[dict[str, Any]]:
             "classification": "single-signature verification",
             "stages": ["preflight2", "preclaim"],
             "go": [
-                {"path": "internal/tx/engine/preflight.go", "symbols": ["Engine.verifySignatures"]},
+                {"path": "internal/tx/engine/preflight.go", "symbols": ["Engine.verifySignaturesWithFlags"]},
                 {"path": "internal/tx/sign/signature.go", "symbols": ["VerifySignature"]},
             ],
             "oracle": [
@@ -472,7 +472,7 @@ def common_field_stage_mapping() -> list[dict[str, Any]]:
             "stages": ["preflight2", "preclaim"],
             "go": [
                 {"path": "internal/tx/engine/preclaim.go", "symbols": ["Engine.checkMultiSign", "Engine.checkMultiSignForAccount"]},
-                {"path": "internal/tx/sign/signature.go", "symbols": ["VerifyMultiSignatureCrypto", "VerifyMultiSignature"]},
+                {"path": "internal/tx/sign/signature.go", "symbols": ["CheckSTTxSignature", "checkSTTxMultiSign"]},
             ],
             "oracle": [
                 {"path": "src/libxrpl/protocol/STTx.cpp", "symbols": ["STTx::checkSign", "STTx::checkMultiSign"]},
@@ -902,7 +902,7 @@ def build_test_reference_index(
     constants = sorted(set(constants))
     if not constants:
         return {}
-    pattern = re.compile(rf"\b(?P<constant>{'|'.join(map(re.escape, constants))})\b")
+    pattern = re.compile(rf"\b(?:Tx)?(?P<constant>{'|'.join(map(re.escape, constants))})\b")
     reference_index: dict[str, dict[str, dict[str, int]]] = {}
     test_paths = sorted(
         path
@@ -971,8 +971,8 @@ def engine_inventory(repo: Path) -> dict[str, Any]:
         },
         "normal": {
             "entry": {"path": "internal/tx/engine/apply.go", "symbols": ["Engine.Apply", "Engine.ApplyWithContext", "Engine.applyWithContext"]},
-            "validate": {"path": "internal/tx/engine/preflight.go", "symbols": ["Engine.preflightStructure", "runTypePreflight", "Transaction.Validate"]},
-            "preflight": {"path": "internal/tx/engine/preflight.go", "symbols": ["Engine.preflight", "Engine.preflight1", "Engine.preflight0", "checkExtraFeatures", "runTypePreflight", "Engine.verifySignatures"]},
+            "validate": {"path": "internal/tx/engine/preflight.go", "symbols": ["Engine.preflightStructureWithFlags", "runTypePreflight", "Transaction.Validate"]},
+            "preflight": {"path": "internal/tx/engine/preflight.go", "symbols": ["Engine.preflight", "Engine.preflight1", "Engine.preflight0", "checkExtraFeatures", "runTypePreflight", "Engine.verifySignaturesWithFlags"]},
             "preclaim": {"path": "internal/tx/engine/preclaim.go", "symbols": ["Engine.preclaim", "Preclaimer.Preclaim"]},
             "apply": {"path": "internal/tx/engine/do_apply.go", "symbols": ["Engine.doApply", "Engine.invokeApply", "Engine.invokeApplyInner", "Appliable.Apply"]},
             "invariants": {"path": "internal/tx/engine/do_apply.go", "symbols": ["Engine.runInvariants", "Engine.runInvariantsOnTable", "Engine.CheckInnerInvariants"], "checker_path": "internal/tx/invariants/invariants.go", "checker_symbol": "CheckInvariants"},
@@ -986,7 +986,7 @@ def engine_inventory(repo: Path) -> dict[str, Any]:
         },
         "batch_inner": {
             "preflight": {"path": "internal/tx/engine/preflight.go", "symbols": ["Engine.preflightInner", "BatchInnerPreflightRunner.PreflightInnerTransactions"]},
-            "preclaim": {"path": "internal/tx/engine/preclaim.go", "symbols": ["Engine.preclaimInner"]},
+            "preclaim": {"path": "internal/tx/engine/preclaim.go", "symbols": ["Engine.preclaimInnerWithCause"]},
             "apply": {"path": "internal/tx/engine/apply.go", "symbols": ["Engine.ApplyInnerTransaction", "BatchInnerApplier.ApplyInnerTransactions"]},
             "invariants": {"path": "internal/tx/engine/do_apply.go", "symbols": ["Engine.CheckInnerInvariants"]},
         },
@@ -1159,8 +1159,7 @@ def build_inventory(repo: Path, oracle: Path) -> dict[str, Any]:
                     "executed_in_checked_in_corpus": False,
                     "oracle_comparison_executed": False,
                 },
-                "test_references": test_reference_index.get(oracle_row["class"], [])
-                + test_reference_index.get(go_row["go_const"], []),
+                "test_references": test_reference_index.get(go_row["go_const"], []),
             }
         )
 

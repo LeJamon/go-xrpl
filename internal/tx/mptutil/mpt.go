@@ -431,24 +431,12 @@ func TransferRateFromFee(fee uint16) uint32 {
 	return RateOne + 10_000*uint32(fee)
 }
 
-func RequireAuth(view state.ReadOnlyLedgerView, id [24]byte, account [20]byte, strong bool) ter.Result {
-	authType := WeakAuth
-	if strong {
-		authType = StrongAuth
-	}
-	return RequireAuthWithTypeAt(view, id, account, authType, 0)
-}
-
 func RequireAuthAt(view state.ReadOnlyLedgerView, id [24]byte, account [20]byte, strong bool, parentCloseTime uint32) ter.Result {
 	authType := WeakAuth
 	if strong {
 		authType = StrongAuth
 	}
 	return RequireAuthWithTypeAt(view, id, account, authType, parentCloseTime)
-}
-
-func RequireAuthWithType(view state.ReadOnlyLedgerView, id [24]byte, account [20]byte, authType AuthType) ter.Result {
-	return RequireAuthWithTypeAt(view, id, account, authType, 0)
 }
 
 func RequireAuthWithTypeAt(view state.ReadOnlyLedgerView, id [24]byte, account [20]byte, authType AuthType, parentCloseTime uint32) ter.Result {
@@ -649,10 +637,6 @@ func ValidDomain(view state.ReadOnlyLedgerView, domainIDHex string, account [20]
 	return credential.ValidDomain(view, domainID, account, parentCloseTime)
 }
 
-func validDomain(view state.ReadOnlyLedgerView, domainIDHex string, account [20]byte, parentCloseTime uint32) ter.Result {
-	return ValidDomain(view, domainIDHex, account, parentCloseTime)
-}
-
 // VerifyValidDomain is the apply-time counterpart to ValidDomain. It deletes
 // expired credentials before deciding whether the account remains authorized.
 func VerifyValidDomain(ctx *tx.ApplyContext, domainIDHex string, account [20]byte) ter.Result {
@@ -707,10 +691,6 @@ func canTrade(view state.ReadOnlyLedgerView, id [24]byte, depth uint8) ter.Resul
 
 func CanTransfer(view state.ReadOnlyLedgerView, id [24]byte, from, to [20]byte) ter.Result {
 	return canTransfer(view, id, from, to, false, 0)
-}
-
-func CanTransferWithWaive(view state.ReadOnlyLedgerView, id [24]byte, from, to [20]byte, waiveMPTCanTransfer bool) ter.Result {
-	return canTransfer(view, id, from, to, waiveMPTCanTransfer, 0)
 }
 
 func canTransfer(view state.ReadOnlyLedgerView, id [24]byte, from, to [20]byte, waiveMPTCanTransfer bool, depth uint8) ter.Result {
@@ -793,10 +773,6 @@ func CanTransferLPTokenOf(view state.ReadOnlyLedgerView, from, to [20]byte, issu
 		return ter.TefINTERNAL
 	}
 	return checkAsset(asset2)
-}
-
-func canTransferAsset(view state.ReadOnlyLedgerView, asset tx.Asset, from, to [20]byte, depth uint8) ter.Result {
-	return canTransferAssetWithWaive(view, asset, from, to, false, depth)
 }
 
 func canTransferAssetWithWaive(view state.ReadOnlyLedgerView, asset tx.Asset, from, to [20]byte, waiveMPTCanTransfer bool, depth uint8) ter.Result {
@@ -1249,15 +1225,6 @@ func MultiplyRate(amount int64, rate uint32) (int64, bool) {
 		return amount, true
 	}
 	return scaleRate(amount, uint64(rate), uint64(RateOne))
-}
-
-// DivideRate removes an MPT transfer rate, rounding to nearest, even on a tie.
-// The boolean is false when the result cannot be represented as an int64.
-func DivideRate(amount int64, rate uint32) (int64, bool) {
-	if amount == 0 || rate == RateOne {
-		return amount, true
-	}
-	return scaleRate(amount, uint64(RateOne), uint64(rate))
 }
 
 func scaleRate(amount int64, numeratorFactor, denominatorValue uint64) (int64, bool) {

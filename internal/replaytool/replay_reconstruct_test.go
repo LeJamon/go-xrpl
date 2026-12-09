@@ -299,9 +299,9 @@ func TestDivergingObjects(t *testing.T) {
 	goxrpl := putAll(t, map[[32]byte][]byte{idxSame: same, idxDiff: goDiff, idxOnlyGo: goOnly})
 	mainnet := putAll(t, map[[32]byte][]byte{idxSame: same, idxDiff: mainDiff})
 
-	diverging, err := divergingObjects(goxrpl, mainnet)
+	diverging, _, err := divergingObjectsContext(context.Background(), goxrpl, mainnet)
 	if err != nil {
-		t.Fatalf("divergingObjects: %v", err)
+		t.Fatalf("divergingObjectsContext: %v", err)
 	}
 
 	byIndex := map[string]divergingObject{}

@@ -37,11 +37,6 @@ func Probe() (Headroom, error) {
 	return probePlatform(ProbeOptions{})
 }
 
-// ProbeWithOptions runs the probe with injectable file and runtime sources.
-func ProbeWithOptions(options ProbeOptions) (Headroom, error) {
-	return probePlatform(options)
-}
-
 func (o ProbeOptions) readFile(path string) ([]byte, error) {
 	if o.ReadFile != nil {
 		return o.ReadFile(path)

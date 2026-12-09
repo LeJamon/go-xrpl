@@ -3,7 +3,6 @@ package binarycodec
 import (
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
 )
@@ -245,61 +244,5 @@ func FuzzDecodeRoundTrip(f *testing.F) {
 		if !strings.EqualFold(reEncodedHex, reEncoded2Hex) {
 			t.Fatalf("re-encode not idempotent:\n  first:  %s\n  second: %s", reEncodedHex, reEncoded2Hex)
 		}
-	})
-}
-
-func FuzzDecodeQuality(f *testing.F) {
-	// Edge cases
-	f.Add("")
-	f.Add("ZZ")
-
-	// NOTE: Inputs that hex-decode to fewer than 8 bytes (e.g. "00", "FFFF")
-	// trigger a panic in DecodeQuality due to an unchecked slice bound on
-	// line 85 of quality.go: `bytes := decoded[len(decoded)-8:]`.
-	// The fuzzer will discover this class of bug immediately during fuzz runs.
-
-	// 8-byte quality values from quality_test.go
-	f.Add("0000000000000000")
-	f.Add("5500000000000000")
-	f.Add("5D06F4C3362FE1D0")
-	f.Add("640000000BAB9FB0")
-
-	// Longer strings (function takes last 8 bytes)
-	f.Add("00000000000000000000000000000000")
-	f.Add("FFFFFFFFFFFFFFFF")
-
-	f.Fuzz(func(t *testing.T, encoded string) {
-		defer catchPanic(t)
-
-		// Must not panic; errors are expected for malformed input.
-		result, err := DecodeQuality(encoded)
-		if err != nil {
-			return
-		}
-		// If decode succeeded, verify the result is a non-empty string.
-		_ = fmt.Sprintf("%s", result)
-	})
-}
-
-func FuzzDecodeLedgerData(f *testing.F) {
-	// Edge cases
-	f.Add("")
-	f.Add("00")
-	f.Add("FFFF")
-	f.Add("ZZ")
-
-	// Truncated inputs from ledger_data_test.go
-	f.Add("01E914")
-	f.Add("01E91435016340767BF1")
-	f.Add("01E91435016340767BF1C4A3EACEB081770D8ADE216C85445DD6FB002C6B5A2930F2DE")
-
-	// Valid full ledger data
-	f.Add("01E91435016340767BF1C4A3EACEB081770D8ADE216C85445DD6FB002C6B5A2930F2DECE006DA18150CB18F6DD33F6F0990754C962A7CCE62F332FF9C13939B03B864117F0BDA86B6E9B4F873B5C3E520634D343EF5D9D9A4246643D64DAD278BA95DC0EAC6EB5350CF970D521276CDE21276CE60A00")
-
-	f.Fuzz(func(t *testing.T, data string) {
-		defer catchPanic(t)
-
-		// Must not panic; errors are expected for malformed input.
-		_, _ = DecodeLedgerData(data)
 	})
 }

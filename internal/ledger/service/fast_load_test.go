@@ -1586,3 +1586,14 @@ func TestService_GetLedgerByHashTreatsCorruptDescendantAsNotFound(t *testing.T) 
 	require.ErrorIs(t, err, svcerr.ErrLedgerNotFound)
 	require.False(t, errors.Is(err, shamap.ErrInvalidNodeData))
 }
+
+func (s *Service) verifyStoredSHAMapWithTicks(
+	ctx context.Context,
+	root [32]byte,
+	mapType shamap.Type,
+	startedAt time.Time,
+	now func() time.Time,
+	ticks <-chan time.Time,
+) error {
+	return s.verifyStoredSHAMapWithTicksReportPolicy(ctx, root, mapType, startedAt, now, ticks, nil, storedSHAMapVerificationPolicy{})
+}

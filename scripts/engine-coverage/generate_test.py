@@ -29,6 +29,22 @@ class CoverageProvenanceTest(unittest.TestCase):
         self.assertEqual(inventory["common_fields"]["stage_mapping"], coverage.common_field_stage_mapping())
         self.assertEqual(inventory["evidence"]["checked_in_v4_corpus"], coverage.parse_v4_corpus(repo))
 
+    def test_reference_index_includes_protocol_constants_and_tx_aliases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            path = repo / "internal/tx/example_test.go"
+            path.parent.mkdir(parents=True)
+            path.write_text(
+                "package tx_test\n"
+                "func TestProtocol(t *testing.T) { use(protocol.TxTypePayment) }\n"
+                "func TestAlias(t *testing.T) { use(tx.TypePayment) }\n"
+            )
+            index = coverage.build_test_reference_index(repo, ["TypePayment"])
+            self.assertEqual(index["TypePayment"][0]["tests"], [
+                {"name": "TestAlias", "line": 3},
+                {"name": "TestProtocol", "line": 2},
+            ])
+
     def test_coverage_doc_count_table_matches_inventory(self):
         repo = Path(__file__).resolve().parents[2]
         counts = json.loads((repo / "scripts/engine-coverage/inventory.json").read_text())["counts"]

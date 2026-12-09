@@ -1212,8 +1212,3 @@ func (s *PaymentSandbox) Insertions() map[[32]byte][]byte {
 func (s *PaymentSandbox) Deletions() map[[32]byte]bool {
 	return s.deletions
 }
-
-// ZeroIOUAmount creates a zero IOU Amount with the given currency and issuer
-func ZeroIOUAmount(currency, issuer string) tx.Amount {
-	return tx.NewIssuedAmount(0, -100, currency, issuer)
-}

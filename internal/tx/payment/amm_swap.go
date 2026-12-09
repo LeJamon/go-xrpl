@@ -13,15 +13,6 @@ import (
 	tx "github.com/LeJamon/go-xrpl/internal/tx"
 )
 
-func fromNumber(num tx.Amount, prototype tx.Amount) tx.Amount {
-	return fromNumberWithGuard(num, prototype, state.RoundToNearest)
-}
-
-func fromNumberWithGuard(num tx.Amount, prototype tx.Amount, mode state.RoundingMode) tx.Amount {
-	m := legacyNumberMath()
-	return m.toAmount(m.fromAmount(num, mode), prototype, mode)
-}
-
 func (m numberMath) add(a, b state.XRPLNumber) state.XRPLNumber {
 	return a.AddRounded(b, state.RoundToNearest)
 }
@@ -43,33 +34,6 @@ func (m numberMath) fee(tfee uint16, mode state.RoundingMode) state.XRPLNumber {
 
 func (m numberMath) feeMult(tfee uint16, mode state.RoundingMode) state.XRPLNumber {
 	return m.subRounded(m.one(), m.fee(tfee, mode), mode)
-}
-
-// AMMFeeMult returns (1 - tfee/100000) as a fee multiplier.
-// tfee is in basis points (e.g., 500 = 0.5%).
-// Reference: rippled AMMCore.h feeMult()
-func AMMFeeMult(tfee uint16) tx.Amount {
-	m := legacyNumberMath()
-	return m.toAmount(m.feeMult(tfee, state.RoundToNearest), tx.Amount{}, state.RoundToNearest)
-}
-
-// AMMFeeMultHalf returns (1 - tfee/200000).
-// Reference: rippled AMMCore.h feeMultHalf()
-func AMMFeeMultHalf(tfee uint16) tx.Amount {
-	m := legacyNumberMath()
-	result := m.int(int64(tfee)).DivRounded(m.int(200000), state.RoundToNearest)
-	return m.toAmount(m.sub(m.one(), result), tx.Amount{}, state.RoundToNearest)
-}
-
-// AMMGetFee returns tfee/100000 as an Amount using banker's rounding.
-// Reference: rippled AMMCore.h getFee()
-func AMMGetFee(tfee uint16) tx.Amount {
-	return AMMGetFeeRounded(tfee, state.RoundToNearest)
-}
-
-func AMMGetFeeRounded(tfee uint16, mode state.RoundingMode) tx.Amount {
-	m := legacyNumberMath()
-	return m.toAmount(m.fee(tfee, mode), tx.Amount{}, mode)
 }
 
 // SwapAssetIn calculates how much you get out when swapping assetIn into the pool.
@@ -153,22 +117,6 @@ func poolOutDifference(m numberMath, poolOut, assetOut tx.Amount, mode state.Rou
 		panic(err)
 	}
 	return diff
-}
-
-// SolveQuadraticEq computes (-b + sqrt(b^2 - 4*a*c)) / (2*a).
-// Reference: rippled AMMHelpers.cpp solveQuadraticEq()
-func SolveQuadraticEq(a, b, c tx.Amount) tx.Amount {
-	m := legacyNumberMath()
-	result := solveQuadraticEq(m, m.fromAmount(a, state.RoundToNearest), m.fromAmount(b, state.RoundToNearest), m.fromAmount(c, state.RoundToNearest))
-	return m.toAmount(result, a, state.RoundToNearest)
-}
-
-func solveQuadraticEq(m numberMath, a, b, c state.XRPLNumber) state.XRPLNumber {
-	b2 := b.Mul(b)
-	ac4 := m.int(4).Mul(a).Mul(c)
-	d := m.sub(b2, ac4)
-	num := b.Negate().Add(d.Root2())
-	return num.Div(m.int(2).Mul(a))
 }
 
 // SolveQuadraticEqSmallest uses the citardauq formula for better numerical stability.
@@ -437,23 +385,6 @@ func zeroLikeAmount(amt tx.Amount) tx.Amount {
 		return state.NewMPTAmountWithIssuanceID(0, amt.Issuer, amt.MPTIssuanceID())
 	}
 	return state.NewIssuedAmountFromValue(0, -100, amt.Currency, amt.Issuer)
-}
-
-// maxAmountLike returns the maximum amount for the type of the input, using
-// cMaxValue/2 to match rippled's maxAmount<IOUAmount>() / maxAmount<STAmount>().
-// Reference: rippled AMMLiquidity.cpp lines 99-109: maxAmount<T>()
-func maxAmountLike(amt tx.Amount) tx.Amount {
-	if amt.IsNative() {
-		return state.NewXRPAmountFromInt(math.MaxInt64)
-	}
-	if amt.IsMPT() {
-		return state.NewMPTAmountWithIssuanceID(math.MaxInt64, amt.Issuer, amt.MPTIssuanceID())
-	}
-	// Max IOU: mantissa = cMaxValue/2 = 9999999999999999/2 = 4999999999999999
-	// exponent = cMaxOffset = 80
-	// Reference: rippled AMMLiquidity.cpp line 106:
-	//   return IOUAmount(STAmount::cMaxValue / 2, STAmount::cMaxOffset);
-	return state.NewIssuedAmountFromValue(4999999999999999, 80, amt.Currency, amt.Issuer)
 }
 
 // toMaxAmount returns the full maximum amount for the type of the input.

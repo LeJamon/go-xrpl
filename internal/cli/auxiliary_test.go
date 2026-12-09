@@ -281,3 +281,17 @@ type testAddr string
 
 func (a testAddr) Network() string { return "tcp" }
 func (a testAddr) String() string  { return string(a) }
+
+func startAuxiliaryServers(
+	ctx context.Context,
+	cancel context.CancelCauseFunc,
+	getenv func(string) string,
+	listen func(string, string) (net.Listener, error),
+) (*auxiliaryServers, error) {
+	aux, err := bindAuxiliaryServers(getenv, listen)
+	if err != nil {
+		return nil, err
+	}
+	aux.Start(ctx, cancel)
+	return aux, nil
+}

@@ -168,9 +168,9 @@ func TestCanonicalEndpointIdentityHardening(t *testing.T) {
 
 func TestImportReplacementIsTransactional(t *testing.T) {
 	clock := newFakeClock()
-	m := NewManager(clock.Now, testLogger(), WithLimits(Limits{
+	m := NewManagerWithLimits(clock.Now, testLogger(), Limits{
 		MaxEntries: 2, MaxImportedEntries: 2, MaxImports: 1, MaxGossipItems: 2,
-	}))
+	})
 	if err := m.ImportConsumers("origin", Gossip{Items: []GossipItem{{Address: "192.0.2.1", Balance: 900}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -194,16 +194,16 @@ func TestImportReplacementIsTransactional(t *testing.T) {
 	old.Release()
 
 	clock.Advance(GossipExpiration + time.Second)
-	m.periodicActivity()
+	m.PeriodicActivity()
 	if got := m.Stats().ImportOrigins; got != 0 {
 		t.Fatalf("prior import expiry was cancelled by rejected replacement: origins=%d", got)
 	}
 }
 
 func TestImportReplacementCanReuseReleasedEntryCapacity(t *testing.T) {
-	m := NewManager(nil, testLogger(), WithLimits(Limits{
+	m := NewManagerWithLimits(nil, testLogger(), Limits{
 		MaxEntries: 1, MaxImportedEntries: 1, MaxImports: 1, MaxGossipItems: 1,
-	}))
+	})
 	if err := m.ImportConsumers("origin", Gossip{Items: []GossipItem{{Address: "192.0.2.10", Balance: 100}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -216,9 +216,9 @@ func TestImportReplacementCanReuseReleasedEntryCapacity(t *testing.T) {
 }
 
 func TestFailedCapacityPlanDoesNotPartiallyEvict(t *testing.T) {
-	m := NewManager(nil, testLogger(), WithLimits(Limits{
+	m := NewManagerWithLimits(nil, testLogger(), Limits{
 		MaxEntries: 3, MaxImportedEntries: 3, MaxImports: 1, MaxGossipItems: 3,
-	}))
+	})
 	for _, address := range []string{"192.0.2.20", "192.0.2.21"} {
 		consumer := m.NewInboundEndpoint(address)
 		consumer.Release()
@@ -240,9 +240,9 @@ func TestFailedCapacityPlanDoesNotPartiallyEvict(t *testing.T) {
 
 func TestInactiveHighBalanceBecomesEvictableAfterDecay(t *testing.T) {
 	clock := newFakeClock()
-	m := NewManager(clock.Now, testLogger(), WithLimits(Limits{
+	m := NewManagerWithLimits(clock.Now, testLogger(), Limits{
 		MaxEntries: 1, MaxImportedEntries: 1, MaxImports: 1, MaxGossipItems: 1,
-	}))
+	})
 	consumer := m.NewInboundEndpoint("192.0.2.30")
 	consumer.Charge(NewCharge(WarningThreshold*DecayWindowSeconds, "high"), "")
 	consumer.Release()
@@ -255,9 +255,9 @@ func TestInactiveHighBalanceBecomesEvictableAfterDecay(t *testing.T) {
 }
 
 func TestExportConsumersIsBoundedAndKeepsStrongest(t *testing.T) {
-	m := NewManager(nil, testLogger(), WithLimits(Limits{
+	m := NewManagerWithLimits(nil, testLogger(), Limits{
 		MaxEntries: 4, MaxImportedEntries: 4, MaxImports: 1, MaxGossipItems: 2,
-	}))
+	})
 	for i, address := range []string{"192.0.2.40", "192.0.2.41", "192.0.2.42"} {
 		consumer := m.NewInboundEndpoint(address)
 		consumer.Charge(NewCharge((i+1)*MinimumGossipBalance*DecayWindowSeconds, "seed"), "")
@@ -278,9 +278,9 @@ func TestExportConsumersIsBoundedAndKeepsStrongest(t *testing.T) {
 }
 
 func TestRemoteBalanceAggregationDoesNotOverflow(t *testing.T) {
-	m := NewManager(nil, testLogger(), WithLimits(Limits{
+	m := NewManagerWithLimits(nil, testLogger(), Limits{
 		MaxEntries: 1, MaxImportedEntries: 1, MaxImports: 3, MaxGossipItems: 1,
-	}))
+	})
 	for _, origin := range []string{"one", "two", "three"} {
 		if err := m.ImportConsumers(origin, Gossip{Items: []GossipItem{{Address: "192.0.2.50", Balance: math.MaxUint32}}}); err != nil {
 			t.Fatal(err)
@@ -322,9 +322,9 @@ func TestConsumerAliasAndConcurrentDisconnectAreExactlyOnce(t *testing.T) {
 }
 
 func TestImportedEntryLimitHasDistinctError(t *testing.T) {
-	m := NewManager(nil, testLogger(), WithLimits(Limits{
+	m := NewManagerWithLimits(nil, testLogger(), Limits{
 		MaxEntries: 2, MaxImportedEntries: 1, MaxImports: 2, MaxGossipItems: 1,
-	}))
+	})
 	if err := m.ImportConsumers("one", Gossip{Items: []GossipItem{{Address: "192.0.2.70", Balance: 1}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +392,7 @@ func TestImportValidationDeduplicationAndReplacement(t *testing.T) {
 func TestManagerLimitsEvictOnlyLowInactiveEntries(t *testing.T) {
 	clock := newFakeClock()
 	limits := Limits{MaxEntries: 3, MaxImportedEntries: 2, MaxImports: 1, MaxGossipItems: 2}
-	m := NewManager(clock.Now, testLogger(), WithLimits(limits))
+	m := NewManagerWithLimits(clock.Now, testLogger(), limits)
 
 	low := m.NewInboundEndpoint("192.0.2.10")
 	low.Release()
@@ -440,9 +440,9 @@ func TestManagerLimitsEvictOnlyLowInactiveEntries(t *testing.T) {
 
 func TestManagerRejectsWhenOnlyHighReputationRemains(t *testing.T) {
 	clock := newFakeClock()
-	m := NewManager(clock.Now, testLogger(), WithLimits(Limits{
+	m := NewManagerWithLimits(clock.Now, testLogger(), Limits{
 		MaxEntries: 1, MaxImportedEntries: 1, MaxImports: 1, MaxGossipItems: 1,
-	}))
+	})
 	c := m.NewInboundEndpoint("192.0.2.20")
 	c.Charge(NewCharge(WarningThreshold*DecayWindowSeconds, "high"), "")
 	c.Release()
@@ -462,12 +462,12 @@ func TestExpiryHeapIgnoresStaleDeadlines(t *testing.T) {
 	c = m.NewInboundEndpoint("192.0.2.30")
 	c.Release()
 	clock.Advance(201 * time.Second)
-	m.periodicActivity()
+	m.PeriodicActivity()
 	if got := m.Stats().Entries; got != 1 {
 		t.Fatalf("stale expiry removed re-released entry: entries=%d", got)
 	}
 	clock.Advance(100 * time.Second)
-	m.periodicActivity()
+	m.PeriodicActivity()
 	if got := m.Stats().Entries; got != 0 {
 		t.Fatalf("current expiry did not remove entry: entries=%d", got)
 	}

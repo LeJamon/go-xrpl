@@ -8,13 +8,39 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	xrpllog "github.com/LeJamon/go-xrpl/log"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func (s *Server) executeMethod(method string, params json.RawMessage, ctx *types.RpcContext) (any, *rpcerrors.RpcError) {
+	return dispatchMethod(s.registry, s.resourceManager, s.services, ctx, method, params, rpcerrors.RpcErrorForbidden, rpcLog())
+}
+
+func dispatchMethod(
+	registry *types.MethodRegistry,
+	manager *resource.Manager,
+	services *types.ServiceGraph,
+	ctx *types.RpcContext,
+	method string,
+	params json.RawMessage,
+	adminGate func(string) *rpcerrors.RpcError,
+	log xrpllog.Logger,
+) (any, *rpcerrors.RpcError) {
+	if rpcErr := validateApiVersion(ctx); rpcErr != nil {
+		return nil, rpcErr
+	}
+	resolution := resolveMethod(registry, method, ctx.ApiVersion)
+	if rpcErr := admitMethod(manager, ctx, method, resolution, adminGate, true, log); rpcErr != nil {
+		return nil, rpcErr
+	}
+	return dispatchResolvedMethod(services, ctx, method, params, resolution, log)
+}
 
 // condStubHandler is a stub method handler with a configurable precondition,
 // used to exercise the shared dispatch core's conditionMet gate.

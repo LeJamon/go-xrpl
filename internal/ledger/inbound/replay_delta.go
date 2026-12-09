@@ -1122,14 +1122,6 @@ func (r *ReplayDelta) installPrepared(prepared *PreparedReplayResponse) error {
 	return nil
 }
 
-// VerifyReplayDeltaResponse checks a response without an acquisition to
-// match it against. A non-nil error wraps ErrReplayMalformed unless the
-// response reports a peer error.
-func VerifyReplayDeltaResponse(resp *message.ReplayDeltaResponse) error {
-	_, _, _, err := verifyReplayDeltaResponse(context.Background(), resp)
-	return err
-}
-
 func malformedReplay(format string, args ...any) error {
 	return fmt.Errorf("%w: %w", ErrReplayMalformed, fmt.Errorf(format, args...))
 }

@@ -207,7 +207,7 @@ func TestSignedPaymentPathsGolden(t *testing.T) {
 				t.Fatalf("signing hash = %s, want %s", got, tt.signingHash)
 			}
 
-			multisigning, err := EncodeForMultisigning(input, signedPathsAccount)
+			multisigning, err := EncodeForMultisigningRole(input, signedPathsAccount, TransactionRole, false)
 			if err != nil {
 				t.Fatalf("EncodeForMultisigning: %v", err)
 			}

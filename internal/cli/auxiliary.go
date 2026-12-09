@@ -42,20 +42,6 @@ type auxiliaryServerSpec struct {
 	pprof   bool
 }
 
-func startAuxiliaryServers(
-	ctx context.Context,
-	cancel context.CancelCauseFunc,
-	getenv func(string) string,
-	listen func(string, string) (net.Listener, error),
-) (*auxiliaryServers, error) {
-	aux, err := bindAuxiliaryServers(getenv, listen)
-	if err != nil {
-		return nil, err
-	}
-	aux.Start(ctx, cancel)
-	return aux, nil
-}
-
 func bindAuxiliaryServers(
 	getenv func(string) string,
 	listen func(string, string) (net.Listener, error),

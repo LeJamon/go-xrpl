@@ -90,11 +90,6 @@ func NewByName(name string) Entry {
 	return New(info.Type)
 }
 
-// HasTyped reports whether typ has a generated model.
-func HasTyped(typ Type) bool {
-	return New(typ) != nil
-}
-
 // HasTypedName reports whether name resolves to a generated model.
 func HasTypedName(name string) bool {
 	return NewByName(name) != nil

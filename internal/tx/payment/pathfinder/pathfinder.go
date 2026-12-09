@@ -185,16 +185,6 @@ func (pf *Pathfinder) calculationOptions() []payment.RippleCalculateOption {
 	return pf.calculation.options()
 }
 
-// CompletePaths returns the discovered complete paths.
-func (pf *Pathfinder) CompletePaths() [][]payment.PathStep {
-	return pf.completePaths
-}
-
-// PathRanks returns the ranked paths.
-func (pf *Pathfinder) PathRanks() []PathRank {
-	return pf.pathRanks
-}
-
 func (pf *Pathfinder) sourceIssue() payment.Issue {
 	if pf.srcIssue.IsMPT || pf.srcIssue.Currency != "" || pf.srcIssue.Issuer != [20]byte{} {
 		return pf.srcIssue
@@ -1039,8 +1029,4 @@ func pathHasSeenIssue(path []payment.PathStep, account [20]byte, issue payment.I
 		}
 	}
 	return false
-}
-
-func pathHasSeen(path []payment.PathStep, account [20]byte, currency string) bool {
-	return pathHasSeenIssue(path, account, payment.Issue{Currency: currency})
 }

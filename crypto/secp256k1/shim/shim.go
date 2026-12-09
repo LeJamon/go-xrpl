@@ -42,29 +42,6 @@ func SecretKeyValid(secret []byte) bool {
 	return rc == 1
 }
 
-// SecretKeyReduce reduces a 32-byte big-endian candidate modulo the
-// secp256k1 group order and rejects a zero result. The returned scalar owns
-// its backing array and the input is not mutated.
-func SecretKeyReduce(candidate []byte) ([]byte, bool) {
-	if len(candidate) != 32 {
-		return nil, false
-	}
-	if candidate[0]&0x80 == 0 {
-		if !SecretKeyValid(candidate) {
-			return nil, false
-		}
-		return append([]byte(nil), candidate...), true
-	}
-
-	base := make([]byte, 32)
-	base[0] = 0x80
-	defer rootcrypto.SecureErase(base)
-	tweak := append([]byte(nil), candidate...)
-	tweak[0] &= 0x7f
-	defer rootcrypto.SecureErase(tweak)
-	return SecretKeyTweakAdd(base, tweak)
-}
-
 // PublicKeyCreate derives a compressed public key from a 32-byte secret. The
 // returned slice owns its backing array and is independent of secret.
 func PublicKeyCreate(secret []byte) ([]byte, bool) {
