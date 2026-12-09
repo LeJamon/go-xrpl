@@ -416,7 +416,7 @@ func (s *BookStep) forEachOffer(
 		callbackEntered := false
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				if isAMM || !isAmountOverflowPanic(recovered) {
+				if !isAmountOverflowPanic(recovered) {
 					panic(recovered)
 				}
 				rules := sb.Rules()
@@ -424,10 +424,13 @@ func (s *BookStep) forEachOffer(
 					(callbackEntered || !rules.Enabled(amendment.FeatureFixCleanup3_5_0))) {
 					panic(recovered)
 				}
-				if ofrsToRm != nil {
-					ofrsToRm[clobKey] = true
+				// An AMM offer has no key: it is stepped over, not removed.
+				if !isAMM {
+					if ofrsToRm != nil {
+						ofrsToRm[clobKey] = true
+					}
+					s.recordPermRm(clobKey)
 				}
-				s.recordPermRm(clobKey)
 				if !offerAttempted {
 					currentQuality = nil
 				}
