@@ -94,7 +94,7 @@ func (a *TxqAdapter) GetTxInLedger() uint32 {
 	if a.view == nil {
 		return 0
 	}
-	return a.view.TxCount()
+	return a.view.OpenTxCount()
 }
 
 func (a *TxqAdapter) GetAccountSequence(accountID [20]byte) (uint32, error) {

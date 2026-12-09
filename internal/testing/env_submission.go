@@ -465,7 +465,7 @@ func (e *TestEnv) submitViaTxQWithLocal(txn tx.Transaction, local bool) TxResult
 		if _, batch := txn.(tx.BatchInnerApplier); batch && applyResult.Applied {
 			e.needsConsensusBuild = true
 		}
-		e.txInLedger = e.ledger.TxCount()
+		e.txInLedger = e.ledger.OpenTxCount()
 		// After successful apply, pop and retry held transactions for this
 		// account. This mirrors rippled's NetworkOPs::apply which calls
 		// popAcctTransaction after tesSUCCESS.
@@ -560,7 +560,7 @@ func (e *TestEnv) retryHeldBeforeCloseDirect() {
 	); err != nil {
 		e.t.Fatalf("retry held transactions: %v", err)
 	}
-	e.txInLedger = e.ledger.TxCount()
+	e.txInLedger = e.ledger.OpenTxCount()
 	for _, retry := range retries {
 		e.addHeldTransaction(retry.Parsed.GetCommon().Account, retry.Parsed)
 	}
@@ -629,7 +629,7 @@ func (e *TestEnv) drainQueue() {
 		// Accept returns true if any transactions were applied.
 		// We keep looping because applying one transaction might unblock others.
 	}
-	e.txInLedger = e.ledger.TxCount()
+	e.txInLedger = e.ledger.OpenTxCount()
 }
 
 // sortHeldBySequence sorts transactions by SeqProxy key (sequence-typed first,

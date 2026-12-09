@@ -1068,7 +1068,7 @@ func (s *Service) tickLoadFeeLocked() {
 	if current == nil {
 		return
 	}
-	metrics := s.txQueue.Metrics(current.TxCount())
+	metrics := s.txQueue.Metrics(current.OpenTxCount())
 	if metrics.OpenLedgerFeeLevel > metrics.ReferenceFeeLevel {
 		s.feeTrack.RaiseLocalFee()
 	} else {
@@ -2335,7 +2335,7 @@ func (s *Service) TxQMetrics() txq.Metrics {
 	}
 	var txInLedger uint32
 	if current := s.currentOpenLedgerLocked(); current != nil {
-		txInLedger = current.TxCount()
+		txInLedger = current.OpenTxCount()
 	}
 	return s.txQueue.Metrics(txInLedger)
 }

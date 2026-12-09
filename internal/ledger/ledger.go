@@ -127,6 +127,9 @@ type Ledger struct {
 	// rules is fixed while an open ledger applies transactions and is replaced
 	// with the resulting amendment state when that ledger closes.
 	rules *amendment.Rules
+
+	// innerTxCount counts the declared inner txns of Batches applied as an open ledger.
+	innerTxCount uint32
 }
 
 var _ AtomicWriter = (*Ledger)(nil)

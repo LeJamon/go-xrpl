@@ -382,11 +382,71 @@ func TestBatchTxQueue(t *testing.T) {
 			MustBuild()
 		result := env.Submit(batch)
 		jtx.RequireTxSuccess(t, result)
-		checkMetrics(t, env, 0, nil, 3, 2)
+		checkMetrics(t, env, 0, nil, 5, 2)
 
 		result = env.Submit(makeNoopWithFee(carol, env.BaseFee()))
 		jtx.RequireTxFail(t, result, "terQUEUED")
-		checkMetrics(t, env, 1, nil, 3, 2)
+		checkMetrics(t, env, 1, nil, 5, 2)
+	})
+
+	t.Run("tfOnlyOne batch counts its declared inner txns", func(t *testing.T) {
+		cfg := makeSmallQueueConfig(2)
+		env := jtx.NewTestEnvWithTxQ(t, cfg)
+		env.EnableFeatureNow("BatchV1_1")
+
+		alice := jtx.NewAccount("alice")
+		bob := jtx.NewAccount("bob")
+		carol := jtx.NewAccount("carol")
+
+		env.FundAmountNoRipple(alice, uint64(jtx.XRP(10000)))
+		env.FundAmountNoRipple(bob, uint64(jtx.XRP(10000)))
+		env.Close()
+		env.FundAmountNoRipple(carol, uint64(jtx.XRP(10000)))
+		env.Close()
+
+		env.Noop(alice)
+		env.Noop(alice)
+		checkMetrics(t, env, 0, nil, 2, 2)
+
+		aliceSeq := env.Seq(alice)
+		bobSeq := env.Seq(bob)
+		batchFee := CalcBatchFeeFromEnv(env, 1, 2)
+
+		batch := NewBatchBuilder(alice, aliceSeq, batchFee, batchtx.BatchFlagOnlyOne).
+			AddInnerTx(MakeInnerPaymentXRP(alice, bob, 10, aliceSeq+1)).
+			AddInnerTx(MakeInnerPaymentXRP(bob, alice, 5, bobSeq)).
+			AddSigner(bob).
+			MustBuild()
+		jtx.RequireTxSuccess(t, env.Submit(batch))
+		checkMetrics(t, env, 0, nil, 5, 2)
+
+		result := env.Submit(makeNoopWithFee(carol, env.BaseFee()))
+		jtx.RequireTxFail(t, result, "terQUEUED")
+		checkMetrics(t, env, 1, nil, 5, 2)
+	})
+
+	t.Run("inner txns count in the open ledger even if not applied at close", func(t *testing.T) {
+		cfg := makeSmallQueueConfig(1000)
+		env := jtx.NewTestEnvWithTxQ(t, cfg)
+		env.EnableFeatureNow("BatchV1_1")
+
+		alice := jtx.NewAccount("alice")
+		bob := jtx.NewAccount("bob")
+		env.FundAmountNoRipple(alice, uint64(jtx.XRP(10000)))
+		env.FundAmountNoRipple(bob, uint64(jtx.XRP(10000)))
+		env.Close()
+
+		aliceSeq := env.Seq(alice)
+		batchFee := CalcBatchFeeFromEnv(env, 0, 2)
+		batch := NewBatchBuilder(alice, aliceSeq, batchFee, batchtx.BatchFlagAllOrNothing).
+			AddInnerTx(MakeInnerPaymentXRP(alice, bob, 1, aliceSeq+1)).
+			AddInnerTx(MakeInnerPaymentXRP(alice, bob, 100000, aliceSeq+2)).
+			MustBuild()
+		jtx.RequireTxSuccess(t, env.Submit(batch))
+		require.Equal(t, uint32(3), env.TxInLedger())
+
+		env.Close()
+		require.Equal(t, uint32(1), env.LastClosedLedger().TxCount())
 	})
 
 	t.Run("batch behind queued sequence chain is rejected", func(t *testing.T) {

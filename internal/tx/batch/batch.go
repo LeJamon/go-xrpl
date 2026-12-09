@@ -304,8 +304,6 @@ func (b *Batch) GetFlagsMask(rules *amendment.Rules) uint32 {
 }
 
 // InnerTxCount returns the number of inner transactions in the batch.
-// This is used by the test environment to count inner batch transactions
-// for fee metrics in ProcessClosedLedger.
 func (b *Batch) InnerTxCount() int {
 	return len(b.RawTransactions)
 }
