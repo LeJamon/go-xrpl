@@ -1852,10 +1852,10 @@ const maxSquelchesPerPeer = 1000
 
 // AddSquelch records a squelch from this peer. Returns false (and
 // removes any prior entry) on out-of-range duration or when the cap is
-// hit by a NEW validator key. Both rejections charge bad-data fee.
+// hit by a NEW validator key. Only the duration rejection is charged.
 func (p *Peer) AddSquelch(validator []byte, duration time.Duration) bool {
 	ok, reason := p.addSquelch(validator, duration)
-	if !ok {
+	if !ok && reason != "" {
 		p.IncBadData(reason)
 	}
 	return ok
@@ -1875,7 +1875,7 @@ func (p *Peer) addSquelch(validator []byte, duration time.Duration) (bool, strin
 	}
 	p.squelchMu.Unlock()
 	if full {
-		return false, "squelch-map-full"
+		return false, ""
 	}
 	return true, ""
 }
@@ -2020,7 +2020,6 @@ func chargeForReason(reason string) resource.Charge {
 		"ledger-data-base",
 		"ledger-data-state",
 		"squelch-duration",
-		"squelch-map-full",
 		"squelch-malformed-pubkey",
 		"message-too-large",
 		"wire-invalid":

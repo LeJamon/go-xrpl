@@ -539,7 +539,7 @@ func (o *Overlay) handleSquelchMessage(evt Event) {
 		return
 	}
 	duration := time.Duration(sq.SquelchDuration) * time.Second
-	if ok, reason := peer.addSquelch(sq.ValidatorPubKey, duration); !ok {
+	if ok, reason := peer.addSquelch(sq.ValidatorPubKey, duration); !ok && reason != "" {
 		o.selectMessageChargeReason(&evt, reason)
 		slog.Debug("Squelch ignored: invalid duration", "t", "Overlay", "peer", evt.PeerID, "duration", sq.SquelchDuration)
 	}
