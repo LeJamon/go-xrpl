@@ -5,6 +5,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 const pdOwnerAddr = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
@@ -69,11 +70,11 @@ func TestValidPermissionedDomain_PreAmendment(t *testing.T) {
 		entries []InvariantEntry
 		wantV   bool
 	}{
-		{"PDSet valid domain", TypePermissionedDomainSet, TesSUCCESS,
+		{"PDSet valid domain", protocol.TxTypePermissionedDomainSet, TesSUCCESS,
 			[]InvariantEntry{{EntryType: entry.TypePermissionedDomain, After: valid}}, false},
-		{"PDSet unsorted domain", TypePermissionedDomainSet, TesSUCCESS,
+		{"PDSet unsorted domain", protocol.TxTypePermissionedDomainSet, TesSUCCESS,
 			[]InvariantEntry{{EntryType: entry.TypePermissionedDomain, After: bad}}, true},
-		{"Payment touching domain ignored", TypePayment, TesSUCCESS,
+		{"Payment touching domain ignored", protocol.TxTypePayment, TesSUCCESS,
 			[]InvariantEntry{{EntryType: entry.TypePermissionedDomain, After: valid}}, false},
 	}
 	for _, tc := range tests {
@@ -96,8 +97,8 @@ func TestValidPermissionedDomain_PostAmendment(t *testing.T) {
 	bad := unsortedDomainBlob(t)
 	rules := cleanup313Rules()
 
-	set := TypePermissionedDomainSet
-	del := TypePermissionedDomainDelete
+	set := protocol.TxTypePermissionedDomainSet
+	del := protocol.TxTypePermissionedDomainDelete
 
 	tests := []struct {
 		name    string
@@ -118,9 +119,9 @@ func TestValidPermissionedDomain_PostAmendment(t *testing.T) {
 		{"PDDelete modifies (not delete) fails", del, TesSUCCESS,
 			[]InvariantEntry{{EntryType: entry.TypePermissionedDomain, Before: valid, After: valid}}, true},
 		{"PDDelete touches no domain fails", del, TesSUCCESS, nil, true},
-		{"Payment touching domain fails", TypePayment, TesSUCCESS,
+		{"Payment touching domain fails", protocol.TxTypePayment, TesSUCCESS,
 			[]InvariantEntry{{EntryType: entry.TypePermissionedDomain, After: valid}}, true},
-		{"Payment not touching domain ok", TypePayment, TesSUCCESS, nil, false},
+		{"Payment not touching domain ok", protocol.TxTypePayment, TesSUCCESS, nil, false},
 		{"failed PDSet touching domain fails", set, TecINCOMPLETE,
 			[]InvariantEntry{{EntryType: entry.TypePermissionedDomain, After: valid}}, true},
 		{"failed PDSet touching nothing ok", set, TecINCOMPLETE, nil, false},

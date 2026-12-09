@@ -9,6 +9,7 @@ import (
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // ---------------------------------------------------------------------------
@@ -323,7 +324,7 @@ func checkValidAMM(tx Transaction, result Result, entries []InvariantEntry, view
 	txType := tx.TxType()
 	if enforceAMMDelete && ammDeleted {
 		switch txType {
-		case TypeAMMWithdraw, TypeAMMClawback, TypeAMMDelete:
+		case protocol.TxTypeAMMWithdraw, protocol.TxTypeAMMClawback, protocol.TxTypeAMMDelete:
 		default:
 			return &InvariantViolation{
 				Name:    "ValidAMM",
@@ -332,13 +333,13 @@ func checkValidAMM(tx Transaction, result Result, entries []InvariantEntry, view
 		}
 	}
 	switch txType {
-	case TypeAMMCreate:
+	case protocol.TxTypeAMMCreate:
 		return finalizeAMMCreate(tx, view, ammAccount, lptAfter, enforce, numberContext)
-	case TypeAMMDeposit:
+	case protocol.TxTypeAMMDeposit:
 		return finalizeAMMDeposit(tx, view, ammAccount, lptAfter, enforce, numberContext)
-	case TypeAMMClawback, TypeAMMWithdraw:
+	case protocol.TxTypeAMMClawback, protocol.TxTypeAMMWithdraw:
 		return finalizeAMMWithdraw(tx, view, ammAccount, lptAfter, ammDeleted, enforce, enforceAMMDelete, numberContext)
-	case TypeAMMBid:
+	case protocol.TxTypeAMMBid:
 		switch {
 		case ammPoolChanged:
 			if enforce {
@@ -356,11 +357,11 @@ func checkValidAMM(tx Transaction, result Result, entries []InvariantEntry, view
 				}
 			}
 		}
-	case TypeAMMVote:
+	case protocol.TxTypeAMMVote:
 		return finalizeAMMVote(ammPoolChanged, lptBefore, lptAfter, enforce)
-	case TypeAMMDelete:
+	case protocol.TxTypeAMMDelete:
 		return finalizeAMMDelete(ammAccount, ammDeleted, lptBeforeDeletion, result, enforce, enforceAMMDelete)
-	case TypeCheckCash, TypeOfferCreate, TypePayment:
+	case protocol.TxTypeCheckCash, protocol.TxTypeOfferCreate, protocol.TxTypePayment:
 		return finalizeAMMDEX(ammAccount, enforce)
 	}
 

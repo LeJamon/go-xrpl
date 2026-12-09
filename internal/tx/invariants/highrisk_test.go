@@ -93,7 +93,7 @@ func TestFrozenAccountHoldingTwoIssuers(t *testing.T) {
 		frozenLine(t, addrIssuer, addrHolderA, "10", "5", 0), frozenLine(t, addrIssuer, addrHolderB, "2", "7", 0),
 	}
 	check := func(rules *amendment.Rules) *InvariantViolation {
-		return checkTransfersNotFrozen(stubTx{txType: TypePayment}, entries, stubView{}, rules)
+		return checkTransfersNotFrozen(stubTx{txType: protocol.TxTypePayment}, entries, stubView{}, rules)
 	}
 	historical := amendment.NewRules([][32]byte{amendment.FeatureDeepFreeze})
 	active := amendment.NewRules([][32]byte{amendment.FeatureDeepFreeze, amendment.FeatureFixCleanup3_5_0})
@@ -112,7 +112,7 @@ func TestFrozenAccountHoldingTwoIssuers(t *testing.T) {
 // Reference: rippled InvariantCheck.cpp TransfersNotFrozen (lines 652-926).
 func TestTransfersNotFrozen_GlobalFreeze(t *testing.T) {
 	rules := amendment.AllSupportedRules() // DeepFreeze enabled → enforced
-	tx := stubTx{txType: TypePayment}
+	tx := stubTx{txType: protocol.TxTypePayment}
 
 	frozen := frozenTransferEntries(t, state.LsfGlobalFreeze)
 	if v := checkTransfersNotFrozen(tx, frozen, stubView{}, rules); v == nil {
@@ -133,7 +133,7 @@ func TestTransfersNotFrozen_GlobalFreeze(t *testing.T) {
 // Reference: rippled InvariantCheck.cpp lines 706-707.
 func TestTransfersNotFrozen_AmendmentGate(t *testing.T) {
 	rules := amendment.EmptyRules() // DeepFreeze disabled → not enforced
-	tx := stubTx{txType: TypePayment}
+	tx := stubTx{txType: protocol.TxTypePayment}
 
 	frozen := frozenTransferEntries(t, state.LsfGlobalFreeze)
 	if v := checkTransfersNotFrozen(tx, frozen, stubView{}, rules); v != nil {
@@ -163,7 +163,7 @@ func ammSLE(t *testing.T, account, lptValue string) []byte {
 // Reference: rippled InvariantCheck.cpp finalizeVote (lines 1774-1790).
 func TestValidAMM_VoteMustNotChangePool(t *testing.T) {
 	rules := amendment.AllSupportedRules() // fixAMMv1_3 enabled → enforced
-	tx := stubTx{txType: TypeAMMVote}
+	tx := stubTx{txType: protocol.TxTypeAMMVote}
 
 	changed := []InvariantEntry{{
 		EntryType: entry.TypeAMM,
@@ -197,7 +197,7 @@ func TestValidAMM_VoteMustNotChangePool(t *testing.T) {
 // Reference: rippled InvariantCheck.cpp finalizeVote (line 1776).
 func TestValidAMM_VoteRejectsLPTokenIssueChange(t *testing.T) {
 	rules := amendment.AllSupportedRules()
-	tx := stubTx{txType: TypeAMMVote}
+	tx := stubTx{txType: protocol.TxTypeAMMVote}
 
 	before := ammSLE(t, addrIssuer, "1000")
 	after := mustEncode(t, map[string]any{
@@ -233,7 +233,7 @@ func TestValidAMM_VoteDetectsMPTPoolChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	changes := []InvariantEntry{{EntryType: entry.TypeMPToken, After: token}}
-	if v := checkValidAMM(stubTx{txType: TypeAMMVote}, TesSUCCESS, changes, stubView{}, rules); v == nil {
+	if v := checkValidAMM(stubTx{txType: protocol.TxTypeAMMVote}, TesSUCCESS, changes, stubView{}, rules); v == nil {
 		t.Fatal("expected ValidAMM violation: AMMVote changed MPT pool holding")
 	}
 }
@@ -243,7 +243,7 @@ func TestValidAMM_VoteDetectsMPTPoolChange(t *testing.T) {
 // Reference: rippled InvariantCheck.cpp finalizeDelete (lines 1864-1880).
 func TestValidAMM_DeleteMustRemoveObject(t *testing.T) {
 	rules := amendment.AllSupportedRules()
-	tx := stubTx{txType: TypeAMMDelete}
+	tx := stubTx{txType: protocol.TxTypeAMMDelete}
 
 	stillThere := []InvariantEntry{{EntryType: entry.TypeAMM, After: ammSLE(t, addrIssuer, "1000")}}
 	if v := checkValidAMM(tx, TesSUCCESS, stillThere, stubView{}, rules); v == nil {
@@ -270,7 +270,7 @@ func TestValidAMM_LastWithdrawDeletionBeforeCleanup(t *testing.T) {
 		Before:    ammSLE(t, addrIssuer, "0"),
 		IsDelete:  true,
 	}}
-	if v := checkValidAMM(stubTx{txType: TypeAMMWithdraw}, TesSUCCESS, removed, stubView{}, rules); v != nil {
+	if v := checkValidAMM(stubTx{txType: protocol.TxTypeAMMWithdraw}, TesSUCCESS, removed, stubView{}, rules); v != nil {
 		t.Fatalf("last withdraw with cleanup disabled: unexpected violation %v", v)
 	}
 }
@@ -283,7 +283,7 @@ type clawbackTx struct {
 	amount  Amount
 }
 
-func (t clawbackTx) TxType() TxType                   { return TypeClawback }
+func (t clawbackTx) TxType() TxType                   { return protocol.TxTypeClawback }
 func (t clawbackTx) TxAccount() string                { return t.account }
 func (t clawbackTx) TxHasField(string) bool           { return false }
 func (t clawbackTx) Flatten() (map[string]any, error) { return map[string]any{}, nil }
@@ -303,7 +303,7 @@ func (v lineView) Read(k keylet.Keylet) ([]byte, error) { return v.line, nil }
 // trust line and one MPToken; more than one of either trips ValidClawback.
 // Reference: rippled InvariantCheck.cpp ValidClawback (lines 1288-1362).
 func TestValidClawback_TooManyEntries(t *testing.T) {
-	tx := stubTx{txType: TypeClawback}
+	tx := stubTx{txType: protocol.TxTypeClawback}
 	line := clawbackLine(t, 1)
 
 	twoLines := []InvariantEntry{
@@ -342,7 +342,7 @@ func TestValidClawback_TooManyEntries(t *testing.T) {
 // any trust line or MPToken.
 // Reference: rippled InvariantCheck.cpp lines 1344-1361.
 func TestValidClawback_ChangesOnFailure(t *testing.T) {
-	tx := stubTx{txType: TypeClawback}
+	tx := stubTx{txType: protocol.TxTypeClawback}
 	const failure Result = 100 // any non-tesSUCCESS result
 
 	changed := []InvariantEntry{{EntryType: entry.TypeRippleState, Before: clawbackLine(t, 1)}}
@@ -479,7 +479,7 @@ func TestValidMPTIssuance_CreateAndDestroy(t *testing.T) {
 	created := mptIssuanceInvariantEntry(t, nil, false)
 	deleted := mptIssuanceInvariantEntry(t, nil, true)
 
-	create := stubTx{txType: TypeMPTokenIssuanceCreate}
+	create := stubTx{txType: protocol.TxTypeMPTokenIssuanceCreate}
 	if v := checkValidMPTIssuance(create, TesSUCCESS, []InvariantEntry{created}, stubView{}, amendment.AllSupportedRules()); v != nil {
 		t.Fatalf("create exactly one issuance: unexpected violation %v", v)
 	}
@@ -489,7 +489,7 @@ func TestValidMPTIssuance_CreateAndDestroy(t *testing.T) {
 		t.Fatalf("unexpected violation name %q", v.Name)
 	}
 
-	destroy := stubTx{txType: TypeMPTokenIssuanceDestroy}
+	destroy := stubTx{txType: protocol.TxTypeMPTokenIssuanceDestroy}
 	if v := checkValidMPTIssuance(destroy, TesSUCCESS, []InvariantEntry{deleted}, stubView{}, amendment.AllSupportedRules()); v != nil {
 		t.Fatalf("destroy exactly one issuance: unexpected violation %v", v)
 	}
@@ -559,7 +559,7 @@ func TestValidMPTIssuance_DeletedMPTokenBalance(t *testing.T) {
 		}
 		return data
 	}
-	unauthorize := holderTx{stubTx: stubTx{txType: TypeMPTokenAuthorize}}
+	unauthorize := holderTx{stubTx: stubTx{txType: protocol.TxTypeMPTokenAuthorize}}
 	fixed := amendment.NewRules([][32]byte{amendment.FeatureFixCleanup3_5_0})
 	funded := []InvariantEntry{{EntryType: entry.TypeMPToken, Before: token(5), DeleteFinal: token(5), IsDelete: true}}
 	drained := []InvariantEntry{{EntryType: entry.TypeMPToken, Before: token(5), DeleteFinal: token(0), IsDelete: true}}
@@ -576,7 +576,7 @@ func TestValidMPTIssuance_DeletedMPTokenBalance(t *testing.T) {
 
 	sibling := []InvariantEntry{funded[0], drained[0]}
 	for _, order := range [][]InvariantEntry{sibling, {sibling[1], sibling[0]}} {
-		if v := checkValidMPTIssuance(stubTx{txType: TypeAMMWithdraw}, TesSUCCESS, order, stubView{}, fixed); v == nil || !strings.Contains(v.Message, "non-zero balance") {
+		if v := checkValidMPTIssuance(stubTx{txType: protocol.TxTypeAMMWithdraw}, TesSUCCESS, order, stubView{}, fixed); v == nil || !strings.Contains(v.Message, "non-zero balance") {
 			t.Fatalf("funded erase beside an empty sibling under fixCleanup3_5_0: violation = %v", v)
 		}
 	}
@@ -589,12 +589,12 @@ func TestValidMPTIssuance_DeletedMPTokenBalance(t *testing.T) {
 func TestValidMPTIssuance_AuthorizeByActor(t *testing.T) {
 	mptoken := []InvariantEntry{mptInvariantEntry(t, addrHolderA, addrIssuer, false)}
 
-	byHolder := holderTx{stubTx: stubTx{txType: TypeMPTokenAuthorize}, hasHolder: false}
+	byHolder := holderTx{stubTx: stubTx{txType: protocol.TxTypeMPTokenAuthorize}, hasHolder: false}
 	if v := checkValidMPTIssuance(byHolder, TesSUCCESS, mptoken, stubView{}, amendment.AllSupportedRules()); v != nil {
 		t.Fatalf("holder authorize creating one mptoken: unexpected violation %v", v)
 	}
 
-	byIssuer := holderTx{stubTx: stubTx{txType: TypeMPTokenAuthorize}, hasHolder: true}
+	byIssuer := holderTx{stubTx: stubTx{txType: protocol.TxTypeMPTokenAuthorize}, hasHolder: true}
 	if v := checkValidMPTIssuance(byIssuer, TesSUCCESS, mptoken, stubView{}, amendment.AllSupportedRules()); v == nil {
 		t.Fatal("expected ValidMPTIssuance violation: issuer authorize created an mptoken")
 	} else if v.Name != "ValidMPTIssuance" {
@@ -658,7 +658,7 @@ func TestValidMPTIssuance_AMMPrivileges(t *testing.T) {
 		t.Fatal("expected issuer-submitted AMMWithdraw creating an MPToken to violate ValidMPTIssuance")
 	}
 
-	ammDelete := stubTx{txType: TypeAMMDelete}
+	ammDelete := stubTx{txType: protocol.TxTypeAMMDelete}
 	for _, result := range []Result{TesSUCCESS, TecINCOMPLETE} {
 		for count := 0; count <= 2; count++ {
 			entries := make([]InvariantEntry, count)
@@ -712,7 +712,7 @@ func TestValidMPTIssuance_MayAuthorizePrivilege(t *testing.T) {
 	}
 
 	withoutLending := amendment.NewRulesBuilder().Enable(amendment.FeatureSingleAssetVault).Build()
-	vaultDeposit := stubTx{txType: TypeVaultDeposit}
+	vaultDeposit := stubTx{txType: protocol.TxTypeVaultDeposit}
 	if v := checkValidMPTIssuance(
 		vaultDeposit,
 		TesSUCCESS,
@@ -731,7 +731,7 @@ func TestValidMPTIssuance_MayAuthorizePrivilege(t *testing.T) {
 
 func TestValidMPTIssuance_EscrowFinishFeatureGate(t *testing.T) {
 	issuance := []InvariantEntry{mptIssuanceInvariantEntry(t, nil, false)}
-	escrowFinish := stubTx{txType: TypeEscrowFinish}
+	escrowFinish := stubTx{txType: protocol.TxTypeEscrowFinish}
 
 	if v := checkValidMPTIssuance(escrowFinish, TesSUCCESS, issuance, stubView{}, amendment.EmptyRules()); v != nil {
 		t.Fatalf("pre-amendment EscrowFinish was constrained: %v", v)
@@ -749,7 +749,7 @@ func TestValidMPTIssuance_ReferenceHolding(t *testing.T) {
 	created := mptIssuanceInvariantEntry(t, &referenceA, false)
 
 	if v := checkValidMPTIssuance(
-		stubTx{txType: TypeMPTokenIssuanceCreate},
+		stubTx{txType: protocol.TxTypeMPTokenIssuanceCreate},
 		TesSUCCESS,
 		[]InvariantEntry{created},
 		stubView{},
@@ -758,7 +758,7 @@ func TestValidMPTIssuance_ReferenceHolding(t *testing.T) {
 		t.Fatal("expected non-VaultCreate ReferenceHolding initialization to violate ValidMPTIssuance")
 	}
 	if v := checkValidMPTIssuance(
-		stubTx{txType: TypeVaultCreate},
+		stubTx{txType: protocol.TxTypeVaultCreate},
 		TesSUCCESS,
 		[]InvariantEntry{created},
 		stubView{},
@@ -771,7 +771,7 @@ func TestValidMPTIssuance_ReferenceHolding(t *testing.T) {
 	after := mptIssuanceInvariantEntry(t, &referenceB, false).After
 	modified := InvariantEntry{EntryType: entry.TypeMPTokenIssuance, Before: before, After: after}
 	if v := checkValidMPTIssuance(
-		stubTx{txType: TypePayment},
+		stubTx{txType: protocol.TxTypePayment},
 		TesSUCCESS,
 		[]InvariantEntry{modified},
 		stubView{},
@@ -814,7 +814,7 @@ func TestValidMPTIssuance_VaultPseudoHoldingDeletion(t *testing.T) {
 	line := frozenLine(t, addrHolderA, addrIssuer, "0", "0", 0)
 	deletedLine := InvariantEntry{EntryType: entry.TypeRippleState, Before: line.After, IsDelete: true}
 	if v := checkValidMPTIssuance(
-		stubTx{txType: TypePayment},
+		stubTx{txType: protocol.TxTypePayment},
 		TesSUCCESS,
 		[]InvariantEntry{deletedLine},
 		view,
@@ -825,7 +825,7 @@ func TestValidMPTIssuance_VaultPseudoHoldingDeletion(t *testing.T) {
 
 	deletedIssuance := mptIssuanceInvariantEntry(t, nil, true)
 	if v := checkValidMPTIssuance(
-		stubTx{txType: TypeVaultDelete},
+		stubTx{txType: protocol.TxTypeVaultDelete},
 		TesSUCCESS,
 		[]InvariantEntry{deletedToken, deletedIssuance},
 		view,
@@ -839,7 +839,7 @@ func TestValidMPTIssuance_VaultPseudoHoldingDeletion(t *testing.T) {
 // touch MPT objects (here Payment) must trip when one is created.
 // Reference: rippled InvariantCheck.cpp lines 1524-1533.
 func TestValidMPTIssuance_UnexpectedChanges(t *testing.T) {
-	tx := stubTx{txType: TypePayment}
+	tx := stubTx{txType: protocol.TxTypePayment}
 
 	created := []InvariantEntry{mptIssuanceInvariantEntry(t, nil, false)}
 	if v := checkValidMPTIssuance(tx, TesSUCCESS, created, stubView{}, amendment.AllSupportedRules()); v == nil {
@@ -956,8 +956,8 @@ func domainHash(b byte) [32]byte {
 // Reference: rippled InvariantCheck.cpp ValidPermissionedDEX (lines 1690-1696).
 func TestValidPermissionedDEX_DomainExistence(t *testing.T) {
 	d := domainHash(0x01)
-	withDomain := domainTx{stubTx: stubTx{txType: TypeOfferCreate}, domain: &d}
-	noDomain := domainTx{stubTx: stubTx{txType: TypeOfferCreate}}
+	withDomain := domainTx{stubTx: stubTx{txType: protocol.TxTypeOfferCreate}, domain: &d}
+	noDomain := domainTx{stubTx: stubTx{txType: protocol.TxTypeOfferCreate}}
 
 	if v := checkValidPermissionedDEX(withDomain, TesSUCCESS, nil, existsView{exists: false}, nil); v == nil {
 		t.Fatal("expected ValidPermissionedDEX violation: domain doesn't exist")
@@ -979,7 +979,7 @@ func TestValidPermissionedDEX_DomainExistence(t *testing.T) {
 // Reference: rippled InvariantCheck.cpp lines 1700-1708.
 func TestValidPermissionedDEX_WrongDomain(t *testing.T) {
 	d1, d2 := domainHash(0x01), domainHash(0x02)
-	tx := domainTx{stubTx: stubTx{txType: TypeOfferCreate}, domain: &d1}
+	tx := domainTx{stubTx: stubTx{txType: protocol.TxTypeOfferCreate}, domain: &d1}
 	view := existsView{exists: true}
 
 	matching := []InvariantEntry{{EntryType: entry.TypeDirectoryNode, After: dirNodeWithDomain(t, d1)}}
@@ -1002,7 +1002,7 @@ func TestValidPermissionedDEX_WrongDomain(t *testing.T) {
 // Reference: rippled InvariantCheck.cpp:1645.
 func TestValidPermissionedDEX_PresentZeroDomain(t *testing.T) {
 	d1 := domainHash(0x01)
-	tx := domainTx{stubTx: stubTx{txType: TypeOfferCreate}, domain: &d1}
+	tx := domainTx{stubTx: stubTx{txType: protocol.TxTypeOfferCreate}, domain: &d1}
 	view := existsView{exists: true}
 
 	var zero [32]byte
