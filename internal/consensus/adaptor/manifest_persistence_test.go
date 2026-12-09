@@ -65,7 +65,10 @@ func TestComponentsStopPersistsRoleFilteredManifestsAndReportsFailures(t *testin
 			require.True(t, engineStopped, "manifest snapshot ran before the engine stopped")
 		},
 	}
-	engine := &lifecycleTestEngine{stopCheck: func() { engineStopped = true }}
+	engine := &mockEngine{stop: func() error {
+		engineStopped = true
+		return nil
+	}}
 	components := &Components{
 		Engine:                  engine,
 		ValidatorManifests:      validatorCache,

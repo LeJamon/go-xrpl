@@ -45,8 +45,6 @@ func TestRvl_CollectionChargeUsesInboundLifecycle(t *testing.T) {
 	}
 	slog.SetDefault(previousLogger)
 
-	r, sender := makeRouterWithBadDataRecorder(t)
-	r.overlay = client.overlay
 	publisherSeeds := []byte{0x41, 0x43, 0x45}
 	keys := make([]validatorlist.PublisherKey, 0, len(publisherSeeds))
 	for _, seed := range publisherSeeds {
@@ -54,7 +52,10 @@ func TestRvl_CollectionChargeUsesInboundLifecycle(t *testing.T) {
 	}
 	agg, err := validatorlist.New(validatorlist.Config{PublisherKeys: keys, Threshold: 1})
 	require.NoError(t, err)
-	r.SetValidatorListAggregator(agg)
+	f := newRouterFixture(t, withReplaySupport(), withUNL(), withDeps(func(d *routerDeps) {
+		d.overlay = client.overlay
+		d.validatorList = agg
+	}))
 
 	send := func(coll *message.ValidatorListCollection) {
 		t.Helper()
@@ -68,7 +69,7 @@ func TestRvl_CollectionChargeUsesInboundLifecycle(t *testing.T) {
 			t.Fatal("validator-list collection did not reach consensus lane")
 		}
 		require.Equal(t, message.TypeValidatorListCollection, inbound.Type)
-		r.handleInboundMessage(inbound)
+		f.router.handleInboundMessage(inbound)
 	}
 
 	check := func(name string, coll *message.ValidatorListCollection, want resource.Charge, wantContext string) {
@@ -84,7 +85,7 @@ func TestRvl_CollectionChargeUsesInboundLifecycle(t *testing.T) {
 		require.Len(t, charges, 1, "%s must retain exactly one message charge", name)
 		require.Equal(t, want.String(), charges[0].fee, name)
 		require.Contains(t, charges[0].context, wantContext, name)
-		require.Empty(t, sender.getBadDataCalls(), "%s must not use bad-data fallback", name)
+		require.Empty(t, f.net.calls("IncPeerBadData"), "%s must not use bad-data fallback", name)
 	}
 
 	check("empty", &message.ValidatorListCollection{Version: 2}, resource.FeeHeavyBurdenPeer(), "vl-coll-no-blobs")

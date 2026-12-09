@@ -35,8 +35,6 @@ func TestRouterHandlePeerConnectSendsCachedListsOnlyToInboundPeers(t *testing.T)
 			{ID: 43, Inbound: false},
 		},
 	}
-	router, _, _ := routerWithCache(t, peerSender, 0, 0)
-
 	fixture := newTokenFixture(t, 0x78, 3)
 	identity, err := newValidatorIdentityFromToken(fixture.tokenBlock)
 	require.NoError(t, err)
@@ -60,10 +58,10 @@ func TestRouterHandlePeerConnectSendsCachedListsOnlyToInboundPeers(t *testing.T)
 
 	listSender := &connectValidatorListSender{}
 	agg.SetBroadcaster(listSender)
-	router.validatorList = agg
+	f, _, _ := newManifestFixture(t, peerSender, 0, 0, withDeps(func(d *routerDeps) { d.validatorList = agg }))
 
-	router.handlePeerConnect(42)
-	router.handlePeerConnect(43)
+	f.router.handlePeerConnect(42)
+	f.router.handlePeerConnect(43)
 	require.Equal(t, []uint64{42}, listSender.peers)
 }
 
