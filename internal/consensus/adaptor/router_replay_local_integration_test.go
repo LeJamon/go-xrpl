@@ -10,15 +10,15 @@ import (
 )
 
 func TestLocalReplayReplacementResumesWithoutPeer(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
-	_, err := svc.AcceptLedger(context.Background())
+	f := newRouterFixture(t, withReplaySupport())
+	_, err := f.svc.AcceptLedger(context.Background())
 	require.NoError(t, err)
-	links := buildStandardReplayTestChain(t, r, svc.GetClosedLedger(), 3)
-	armStandardReplayTestPipeline(t, r, a, sender, links)
-	c := r.catchupReplay
-	completeStandardReplayTestLink(t, r, links[0])
-	completeStandardReplayTestLink(t, r, links[2])
-	storeRecoveryLedger(t, svc, links[1].ledger)
+	links := buildStandardReplayTestChain(t, f.router, f.svc.GetClosedLedger(), 3)
+	armStandardReplayPipeline(t, f, links)
+	c := f.router.catchupReplay
+	completeStandardReplayTestLink(t, f.router, links[0])
+	completeStandardReplayTestLink(t, f.router, links[2])
+	storeRecoveryLedger(t, f.svc, links[1].ledger)
 	c.peersMu.Lock()
 	for id := range c.peerStates {
 		delete(c.peerStates, id)
@@ -26,27 +26,27 @@ func TestLocalReplayReplacementResumesWithoutPeer(t *testing.T) {
 	c.peersMu.Unlock()
 	_, available := c.resolveAcquisitionPeer(links[1].seq, links[1].hash, 0)
 	require.False(t, available)
-	requests := len(sender.legacyCalls())
+	requests := len(f.net.calls("RequestLedgerBaseFromPeer"))
 	generation := c.standardReplay.generation
 	require.True(t, c.reserveStandardReplayReplacement(generation, links[1].seq, links[1].hash, 0, time.Now()))
-	drainStandardReplayTestPipeline(t, r)
+	drainStandardReplayTestPipeline(t, f.router)
 	assert.Nil(t, c.standardReplay.replacement)
 	assert.False(t, c.standardReplay.isActive())
 	assert.Equal(t, generation, c.standardReplay.generation)
-	assert.Len(t, sender.legacyCalls(), requests)
+	assert.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), requests)
 	assert.Equal(t, uint64(2), c.replayPipelineApplied.Load())
-	held, err := svc.GetLedgerByHash(links[2].hash)
+	held, err := f.svc.GetLedgerByHash(links[2].hash)
 	require.NoError(t, err)
 	require.NotNil(t, held)
 }
 
 func TestLocalReplayReplacementRequiresCurrentIdentity(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
-	_, err := svc.AcceptLedger(context.Background())
+	f := newRouterFixture(t, withReplaySupport())
+	_, err := f.svc.AcceptLedger(context.Background())
 	require.NoError(t, err)
-	links := buildStandardReplayTestChain(t, r, svc.GetClosedLedger(), 2)
-	armStandardReplayTestPipeline(t, r, a, sender, links)
-	c := r.catchupReplay
+	links := buildStandardReplayTestChain(t, f.router, f.svc.GetClosedLedger(), 2)
+	armStandardReplayPipeline(t, f, links)
+	c := f.router.catchupReplay
 	generation, anchor := c.standardReplay.generation, c.standardReplay.anchorHash
 	c.peersMu.Lock()
 	for id := range c.peerStates {
@@ -57,7 +57,7 @@ func TestLocalReplayReplacementRequiresCurrentIdentity(t *testing.T) {
 	replacement := c.standardReplay.replacement
 	require.NotNil(t, replacement)
 	require.Nil(t, replacement.acquisition)
-	storeRecoveryLedger(t, svc, links[0].ledger)
+	storeRecoveryLedger(t, f.svc, links[0].ledger)
 	h, state, txs, err := c.localReplayReplacementCandidate(links[0].seq, links[0].hash)
 	require.NoError(t, err)
 	stale := *replacement

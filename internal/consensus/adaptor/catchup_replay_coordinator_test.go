@@ -59,23 +59,23 @@ func TestAcquisitionMemoryChannelsAreCached(t *testing.T) {
 }
 
 func TestCatchupCoordinatorRejectsSameHashRetiredCompletion(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
-	_, err := svc.AcceptLedger(context.Background())
+	f := newRouterFixture(t, withReplaySupport())
+	_, err := f.svc.AcceptLedger(context.Background())
 	require.NoError(t, err)
-	base := svc.GetClosedLedger()
-	links := buildStandardReplayTestChain(t, r, base, 2)
-	armStandardReplayTestPipeline(t, r, a, sender, links)
-	c := r.catchupReplay
+	base := f.svc.GetClosedLedger()
+	links := buildStandardReplayTestChain(t, f.router, base, 2)
+	armStandardReplayPipeline(t, f, links)
+	c := f.router.catchupReplay
 	old := c.fetchTracker.Find(links[0].hash)
 	require.NotNil(t, old)
-	generation := r.FastSyncMetrics().ReplayPipelineGeneration
-	r.ClearFetchInfo()
-	armStandardReplayTestPipeline(t, r, a, sender, links)
+	generation := f.router.FastSyncMetrics().ReplayPipelineGeneration
+	f.router.ClearFetchInfo()
+	armStandardReplayPipeline(t, f, links)
 	replacement := c.fetchTracker.Find(links[0].hash)
 	require.NotNil(t, replacement)
 	require.NotSame(t, old, replacement)
-	require.Greater(t, r.FastSyncMetrics().ReplayPipelineGeneration, generation)
-	before := r.FastSyncMetrics()
+	require.Greater(t, f.router.FastSyncMetrics().ReplayPipelineGeneration, generation)
+	before := f.router.FastSyncMetrics()
 	ack := make(chan struct{})
 	c.handleAcquisitionWorkResult(acquisitionWorkResult{ledger: old, complete: true, ack: ack})
 	select {
@@ -84,20 +84,20 @@ func TestCatchupCoordinatorRejectsSameHashRetiredCompletion(t *testing.T) {
 		t.Fatal("retired completion was not acknowledged")
 	}
 	require.Same(t, replacement, c.fetchTracker.Find(links[0].hash))
-	require.Equal(t, before.ReplayPipelineReady, r.FastSyncMetrics().ReplayPipelineReady)
-	require.Equal(t, before.ReplayPipelineApplied, r.FastSyncMetrics().ReplayPipelineApplied)
+	require.Equal(t, before.ReplayPipelineReady, f.router.FastSyncMetrics().ReplayPipelineReady)
+	require.Equal(t, before.ReplayPipelineApplied, f.router.FastSyncMetrics().ReplayPipelineApplied)
 	require.Empty(t, c.standardReplayDrainWake)
-	require.Equal(t, base.Hash(), svc.GetClosedLedger().Hash())
+	require.Equal(t, base.Hash(), f.svc.GetClosedLedger().Hash())
 	for _, link := range links {
-		completeStandardReplayTestLink(t, r, link)
+		completeStandardReplayTestLink(t, f.router, link)
 	}
-	drainStandardReplayTestWakes(t, r)
-	require.Equal(t, uint64(len(links)), r.FastSyncMetrics().ReplayPipelineApplied)
+	drainStandardReplayTestWakes(t, f.router)
+	require.Equal(t, uint64(len(links)), f.router.FastSyncMetrics().ReplayPipelineApplied)
 }
 
 func TestCatchupCoordinatorYieldRearmsSameGenerationOnce(t *testing.T) {
-	r, _, _, _ := makeRouter(t)
-	c := r.catchupReplay
+	f := newRouterFixture(t, withReplaySupport())
+	c := f.router.catchupReplay
 	c.standardReplay = standardReplayPipeline{
 		phase: standardReplayPivotReady, generation: 7, anchorSeq: 10,
 		entries: map[uint32]*standardReplayEntry{11: {readyAt: time.Now()}},
@@ -120,12 +120,12 @@ func TestCatchupCoordinatorYieldRearmsSameGenerationOnce(t *testing.T) {
 }
 
 func TestCatchupCoordinatorShutdownDuringReplayHandoff(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
-	_, err := svc.AcceptLedger(context.Background())
+	f := newRouterFixture(t, withReplaySupport())
+	_, err := f.svc.AcceptLedger(context.Background())
 	require.NoError(t, err)
-	links := buildStandardReplayTestChain(t, r, svc.GetClosedLedger(), 2)
-	armStandardReplayTestPipeline(t, r, a, sender, links)
-	c := r.catchupReplay
+	links := buildStandardReplayTestChain(t, f.router, f.svc.GetClosedLedger(), 2)
+	armStandardReplayPipeline(t, f, links)
+	c := f.router.catchupReplay
 	entered, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
@@ -136,7 +136,7 @@ func TestCatchupCoordinatorShutdownDuringReplayHandoff(t *testing.T) {
 			<-release
 		}
 	}}
-	completeStandardReplayTestLink(t, r, links[1])
+	completeStandardReplayTestLink(t, f.router, links[1])
 	first := c.fetchTracker.Find(links[0].hash)
 	require.NotNil(t, first)
 	require.NoError(t, first.GotBase([]message.LedgerNode{{NodeData: links[0].response.LedgerHeader}, {NodeData: []byte{1}}}))
@@ -148,7 +148,7 @@ func TestCatchupCoordinatorShutdownDuringReplayHandoff(t *testing.T) {
 		t.Fatal("replay did not reach handoff")
 	}
 	stopped := make(chan struct{})
-	go func() { r.StopAcquisitions(); close(stopped) }()
+	go func() { f.router.StopAcquisitions(); close(stopped) }()
 	select {
 	case <-stopped:
 	case <-time.After(progressTimeout):
@@ -166,24 +166,24 @@ func TestCatchupCoordinatorShutdownDuringReplayHandoff(t *testing.T) {
 	require.Empty(t, c.standardReplayDrainWake)
 	require.Empty(t, c.fetchTracker.Active())
 	require.False(t, c.startLedgerAcquisition(links[1].seq+1, [32]byte{9}, 7))
-	before := r.FastSyncMetrics().ReplayPipelineApplied
+	before := f.router.FastSyncMetrics().ReplayPipelineApplied
 	c.maintenanceTick()
 	c.drainStandardReplayPipeline()
-	require.Equal(t, before, r.FastSyncMetrics().ReplayPipelineApplied)
+	require.Equal(t, before, f.router.FastSyncMetrics().ReplayPipelineApplied)
 	require.Empty(t, c.standardReplayDrainWake)
 }
 
 func TestCatchupCoordinatorShutdownRejectsReplayAndAncestryRearm(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
-	_, err := svc.AcceptLedger(context.Background())
+	f := newRouterFixture(t, withReplaySupport())
+	_, err := f.svc.AcceptLedger(context.Background())
 	require.NoError(t, err)
-	base := svc.GetClosedLedger()
-	links := buildStandardReplayTestChain(t, r, base, 2)
-	c := r.catchupReplay
+	base := f.svc.GetClosedLedger()
+	links := buildStandardReplayTestChain(t, f.router, base, 2)
+	c := f.router.catchupReplay
 	target := links[len(links)-1]
 	c.recordValidationCatchupTarget(target.seq, target.hash, 7, catchupSourceQuorum)
-	r.StopAcquisitions()
-	require.False(t, c.tryArmStandardReplayPipeline(svc, base, target.seq, target.hash, 7))
+	f.router.StopAcquisitions()
+	require.False(t, c.tryArmStandardReplayPipeline(f.svc, base, target.seq, target.hash, 7))
 	require.False(t, c.beginFrozenPivotRecovery(target.seq, target.hash, 7))
 	require.False(t, c.startHeaderParentDiscovery(base, target.seq, target.hash, 7, catchupSourceQuorum))
 	require.False(t, c.standardReplay.isActive())

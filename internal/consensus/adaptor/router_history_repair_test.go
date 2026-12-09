@@ -99,9 +99,7 @@ func startHistoryRepairService(t *testing.T, cfg service.Config) *service.Servic
 	if cfg.NodeStore != nil {
 		cfg.SHAMapFamily = backend.New(cfg.NodeStore)
 	}
-	svc, err := service.New(cfg)
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
+	svc := newTestService(t, func(c *service.Config) { *c = cfg })
 	t.Cleanup(svc.Stop)
 	return svc
 }
@@ -115,13 +113,12 @@ func acceptUntil(t *testing.T, svc *service.Service, seq uint32) {
 	}
 }
 
-func newHistoryRepairRouter(t *testing.T, svc *service.Service, depth uint32) (*Router, *recordingSender) {
+func newHistoryRepairRouter(t *testing.T, svc *service.Service, depth uint32) (*Router, *fakeNetwork) {
 	t.Helper()
-	a, sender := newRecordingAdaptor(t, svc)
-	r := newTestRouter(nil, a, make(chan *peermanagement.InboundMessage, 1))
-	r.catchupReplay.configureHistoryBackfill(true, depth, false)
-	trackCatchupPeer(r, 7, svc.GetValidatedLedgerIndex())
-	return r, sender
+	f := newRouterFixture(t, withService(svc), withReplaySupport())
+	f.router.catchupReplay.configureHistoryBackfill(true, depth, false)
+	trackCatchupPeer(f.router, 7, svc.GetValidatedLedgerIndex())
+	return f.router, f.net
 }
 
 func newRouterWithHistoryGap(t *testing.T) (*Router, *recordingSender, *service.Service, uint32, [32]byte) {
@@ -156,15 +153,11 @@ func runHistoryBackfill(svc *service.Service, r *Router, done func() bool) {
 
 func writeLedgerHistory(t *testing.T, db nodestore.Database, relational relationaldb.RepositoryManager, tip uint32) *service.Service {
 	t.Helper()
-	writer, err := service.New(service.Config{
-		Standalone:    true,
-		GenesisConfig: genesis.DefaultConfig(),
-		NodeStore:     db,
-		SHAMapFamily:  backend.New(db),
-		RelationalDB:  relational,
+	writer := newTestService(t, func(c *service.Config) {
+		c.NodeStore = db
+		c.SHAMapFamily = backend.New(db)
+		c.RelationalDB = relational
 	})
-	require.NoError(t, err)
-	require.NoError(t, writer.Start())
 	acceptUntil(t, writer, tip)
 	return writer
 }
@@ -216,7 +209,7 @@ func TestHistoryBackfillRetargetsResidentHoleLocally(t *testing.T) {
 
 			runHistoryBackfill(svc, r, func() bool { return svc.HasCompleteLedger(hole) })
 			require.True(t, svc.HasCompleteLedger(hole))
-			require.Empty(t, sender.legacyCalls())
+			require.Empty(t, sender.calls("RequestLedgerBaseFromPeer"))
 		})
 	}
 }
@@ -307,7 +300,7 @@ func TestHistoryBackfillRequestsAndRepairsMissingDeepAnchor(t *testing.T) {
 
 	r, sender := newHistoryRepairRouter(t, svc, 600)
 	r.catchupReplay.armHistoryBackfill()
-	calls := sender.legacyCalls()
+	calls := sender.calls("RequestLedgerBaseFromPeer")
 	require.Len(t, calls, 1)
 	require.Equal(t, uint32(256), calls[0].seq)
 
@@ -317,9 +310,9 @@ func TestHistoryBackfillRequestsAndRepairsMissingDeepAnchor(t *testing.T) {
 	storedAnchor, err = base.Fetch(t.Context(), nodestore.Hash256(anchorHash))
 	require.NoError(t, err)
 	require.NotNil(t, storedAnchor)
-	r.catchupReplay.completeHistoryBackfill(256, anchor.Hash(), anchor.ParentHash(), calls[0].peerID)
+	r.catchupReplay.completeHistoryBackfill(256, anchor.Hash(), anchor.ParentHash(), calls[0].peer)
 	r.catchupReplay.armHistoryBackfill()
-	calls = sender.legacyCalls()
+	calls = sender.calls("RequestLedgerBaseFromPeer")
 	require.Len(t, calls, 2)
 	require.Equal(t, uint32(100), calls[1].seq)
 	require.NoError(t, svc.IngestHistoricalLedgerWithState(context.Background(), &holeHeader, holeState, holeTx))
@@ -339,7 +332,7 @@ func TestHistoryBackfillAcquiresEvictedHole(t *testing.T) {
 	acceptUntil(t, svc, 8)
 	r, sender := newHistoryRepairRouter(t, svc, 6)
 	r.catchupReplay.armHistoryBackfill()
-	require.Empty(t, sender.legacyCalls())
+	require.Empty(t, sender.calls("RequestLedgerBaseFromPeer"))
 
 	hole := svc.GetValidatedLedgerIndex() + 1
 	relational.fail(hole, -1)
@@ -358,7 +351,7 @@ func TestHistoryBackfillAcquiresEvictedHole(t *testing.T) {
 
 	trackCatchupPeer(r, 7, svc.GetValidatedLedgerIndex())
 	r.catchupReplay.armHistoryBackfill()
-	calls := sender.legacyCalls()
+	calls := sender.calls("RequestLedgerBaseFromPeer")
 	require.Len(t, calls, 1)
 	require.Equal(t, hole, calls[0].seq)
 }
@@ -379,8 +372,8 @@ func TestHistoryBackfillReindexesHoleAfterRestart(t *testing.T) {
 	svc := restartFastLoad(t, db, rm)
 	tip := svc.GetValidatedLedgerIndex()
 	r, sender := newHistoryRepairRouter(t, svc, tip-2)
-	runHistoryBackfill(svc, r, func() bool { return len(sender.legacyCalls()) != 0 })
-	calls := sender.legacyCalls()
+	runHistoryBackfill(svc, r, func() bool { return len(sender.calls("RequestLedgerBaseFromPeer")) != 0 })
+	calls := sender.calls("RequestLedgerBaseFromPeer")
 	require.Len(t, calls, 1)
 	require.Equal(t, uint32(hole), calls[0].seq)
 	require.Equal(t, acquired.Hash(), calls[0].hash)

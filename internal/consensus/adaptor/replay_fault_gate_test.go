@@ -26,15 +26,9 @@ func newReplayFaultBlockedAdaptor(t *testing.T) *Adaptor {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(path, fault, 0o600))
 
-	svc, err := service.New(service.Config{
-		ReplayFaultPath: path,
-		Standalone:      true,
-		GenesisConfig:   genesis.DefaultConfig(),
-	})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
+	svc := newTestService(t, func(c *service.Config) { c.ReplayFaultPath = path })
 	t.Cleanup(svc.Stop)
-	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
+	identity, err := NewValidatorIdentity(testValidatorSeed)
 	require.NoError(t, err)
 	return New(Config{
 		LedgerService: svc,

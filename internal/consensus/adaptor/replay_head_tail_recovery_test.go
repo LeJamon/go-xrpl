@@ -37,7 +37,7 @@ func buildCanonicalReplayPaymentSuccessors(
 	parent *ledger.Ledger,
 ) (*service.Service, *ledger.Ledger, *ledger.Ledger) {
 	t.Helper()
-	builder := newTestLedgerService(t)
+	builder := newTestService(t)
 	t.Cleanup(builder.Stop)
 	require.NoError(t, builder.SwitchToPreferredLedger(parent))
 
@@ -117,13 +117,10 @@ func replayPeerSnapshot(t *testing.T, acquisition *inbound.Ledger, peerID uint64
 
 func TestReplayHeadTailRecoversCanonicalPaymentSuccessor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		svc := newTestLedgerService(t)
-		t.Cleanup(svc.Stop)
-		adaptor, sender := newRecordingAdaptor(t, svc)
 		clock := inboundtest.NewFakeClock(time.Unix(1_700_000_000, 0))
-		router := newRouter(nil, adaptor, nil, routerNetworkConfig{
-			acquisition: sender, gossip: sender, txSet: sender, serve: sender, inboundClock: clock,
-		}, routerDeps{})
+		f := newRouterFixture(t, withHeaderRequests(), withNetwork(func(n *routerNetworkConfig) { n.inboundClock = clock }))
+		router, adaptor, svc := f.router, f.adaptor, f.svc
+		t.Cleanup(svc.Stop)
 		parent := svc.GetClosedLedger()
 		require.NotNil(t, parent)
 		_, first, second := buildCanonicalReplayPaymentSuccessors(t, parent)
@@ -139,9 +136,6 @@ func TestReplayHeadTailRecoversCanonicalPaymentSuccessor(t *testing.T) {
 		coordinator.engine = engine
 		coordinator.recordSeqHash(first.Sequence(), first.Hash(), parent.Hash(), true)
 		coordinator.recordSeqHash(second.Sequence(), second.Hash(), first.Hash(), true)
-		sender.mu.Lock()
-		sender.peerSupportsReplay = false
-		sender.mu.Unlock()
 		trackCatchupPeer(router, 7, second.Sequence(), second.Hash())
 		trackCatchupPeer(router, 8, second.Sequence(), second.Hash())
 

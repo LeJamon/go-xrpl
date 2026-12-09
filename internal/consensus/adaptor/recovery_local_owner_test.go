@@ -15,10 +15,10 @@ func TestRecoveryLocalPreparationPreventsGapEscalation(t *testing.T) {
 			name = "delta"
 		}
 		t.Run(name, func(t *testing.T) {
-			r, _, sender, svc := makeRouter(t)
-			c := r.catchupReplay
-			parent := svc.GetClosedLedger()
-			links := buildStandardReplayTestChain(t, r, parent, maxForwardDeltaGap+2)
+			f := newRouterFixture(t, withReplaySupport())
+			c := f.router.catchupReplay
+			parent := f.svc.GetClosedLedger()
+			links := buildStandardReplayTestChain(t, f.router, parent, maxForwardDeltaGap+2)
 			next, target := links[0], links[len(links)-1]
 			if delta {
 				rd, err := c.replayer.Acquire(next.hash, 7, parent)
@@ -34,7 +34,7 @@ func TestRecoveryLocalPreparationPreventsGapEscalation(t *testing.T) {
 			require.True(t, c.localForwardReplayOwnsRecovery(target.seq, target.hash))
 			require.True(t, c.beginFrozenPivotRecovery(target.seq, target.hash, 7))
 			require.False(t, c.standardReplay.isActive(), "local verification must not create a competing pivot")
-			require.Empty(t, sender.legacyCalls())
+			require.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 			// A directly conflicting target must not be protected by old work.
 			require.False(t, c.localForwardReplayOwnsRecovery(next.seq, [32]byte{99}))
 			c.legacyDeltaTask = nil
@@ -45,23 +45,23 @@ func TestRecoveryLocalPreparationPreventsGapEscalation(t *testing.T) {
 }
 
 func TestRecoveryCommittedAnchorSurvivesMovingTargetPastInitialWindow(t *testing.T) {
-	r, _, sender, svc := makeRouter(t)
-	c := r.catchupReplay
-	parent := svc.GetClosedLedger()
-	links := buildStandardReplayTestChain(t, r, parent, maxForwardDeltaGap+3)
+	f := newRouterFixture(t, withReplaySupport())
+	c := f.router.catchupReplay
+	parent := f.svc.GetClosedLedger()
+	links := buildStandardReplayTestChain(t, f.router, parent, maxForwardDeltaGap+3)
 	target := links[len(links)-1]
 	// The just-committed anchor can equal the canonical frontier. A changing
 	// target must not erase it or restore the initial 128-ledger cutoff.
 	c.consensusRecovery = consensusRecovery{anchorSeq: parent.Sequence(), anchorHash: parent.Hash(), targetHash: links[len(links)-2].hash}
-	seq, hash, _, forward, _ := c.recoveryForwardStep(svc, target.seq, target.hash, c.consensusRecovery)
+	seq, hash, _, forward, _ := c.recoveryForwardStep(f.svc, target.seq, target.hash, c.consensusRecovery)
 	require.True(t, forward)
 	require.Equal(t, links[0].seq, seq)
 	require.Equal(t, links[0].hash, hash)
-	trackCatchupPeer(r, 7, target.seq, target.hash)
+	trackCatchupPeer(f.router, 7, target.seq, target.hash)
 	c.recordCatchupTarget(target.seq, target.hash, 7)
 	c.armCatchupTowardTarget()
 	require.False(t, c.standardReplay.isActive(), "moving head abandoned the committed replay anchor")
-	require.NotEmpty(t, sender.replayCalls())
-	require.Equal(t, links[0].hash, sender.replayCalls()[0].hash)
-	require.Empty(t, sender.legacyCalls())
+	require.NotEmpty(t, f.net.calls("RequestReplayDelta"))
+	require.Equal(t, links[0].hash, f.net.calls("RequestReplayDelta")[0].hash)
+	require.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 }

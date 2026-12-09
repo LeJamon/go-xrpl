@@ -20,10 +20,8 @@ func TestReplayHeadDiagnosticsBoundedAcrossHeadChanges(t *testing.T) {
 	first := inbound.New([32]byte{1}, 10, 7, logger)
 	second := inbound.New([32]byte{2}, 11, 8, logger)
 	c := &catchupReplayCoordinator{
-		logger: logger,
-		acquisition: &fixedLatencySender{latencies: map[uint64]time.Duration{
-			7: 20 * time.Millisecond,
-		}},
+		logger:      logger,
+		acquisition: latencyNetwork(map[uint64]time.Duration{7: 20 * time.Millisecond}),
 		standardReplay: standardReplayPipeline{
 			phase: standardReplayPivotReady, anchorSeq: 9,
 			entries: map[uint32]*standardReplayEntry{
