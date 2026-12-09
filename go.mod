@@ -7,7 +7,7 @@ require (
 	github.com/decred/dcrd/crypto/ripemd160 v1.0.2
 	github.com/go-viper/mapstructure/v2 v2.5.0
 	github.com/lib/pq v1.12.3
-	github.com/pierrec/lz4/v4 v4.1.33
+	github.com/pierrec/lz4/v4 v4.1.35
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
 	github.com/spf13/viper v1.21.0
@@ -18,7 +18,7 @@ require (
 	golang.org/x/term v0.48.0
 	golang.org/x/tools v0.53.0
 	google.golang.org/grpc v1.85.0
-	modernc.org/sqlite v1.62.0
+	modernc.org/sqlite v1.64.0
 )
 
 require (
