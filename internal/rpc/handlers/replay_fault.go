@@ -1,12 +1,11 @@
 package handlers
 
 import (
-	"encoding/hex"
-	"strings"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/replayfault"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // replayFaultStatusReader is intentionally narrower than types.LedgerService.
@@ -87,7 +86,7 @@ func replayFaultStatusJSON(status replayfault.Status, blocked bool) map[string]a
 		"recovery":                recovery,
 	}
 	if status.LastTransitionHash != ([32]byte{}) {
-		result["last_transition_hash"] = strings.ToUpper(hex.EncodeToString(status.LastTransitionHash[:]))
+		result["last_transition_hash"] = protocol.UpperHex(status.LastTransitionHash[:])
 	}
 
 	if status.PersistenceError != nil {
@@ -97,8 +96,8 @@ func replayFaultStatusJSON(status replayfault.Status, blocked bool) map[string]a
 		result["fault"] = map[string]any{
 			"id":          fault.ID,
 			"class":       string(fault.Class),
-			"parent_hash": strings.ToUpper(hex.EncodeToString(fault.ParentHash[:])),
-			"target_hash": strings.ToUpper(hex.EncodeToString(fault.TargetHash[:])),
+			"parent_hash": protocol.UpperHex(fault.ParentHash[:]),
+			"target_hash": protocol.UpperHex(fault.TargetHash[:]),
 			"sequence":    fault.Sequence,
 			"message":     fault.Message,
 			"revision":    fault.Revision,

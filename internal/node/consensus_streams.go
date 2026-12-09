@@ -69,15 +69,15 @@ func buildValidationEvent(e *consensus.ValidationReceivedEvent, manifests *manif
 	}
 	signingEnc, _ := addresscodec.EncodeNodePublicKey(v.SigningPubKey[:])
 	ev := rpc.NewValidationEvent(
-		upperHex(v.LedgerID[:]),
+		protocol.UpperHex(v.LedgerID[:]),
 		v.LedgerSeq,
 		signingEnc,
-		upperHex(v.Signature),
+		protocol.UpperHex(v.Signature),
 		protocol.ToRippleTime(v.SignTime),
 		v.Flags,
 		v.Full,
 	)
-	ev.Data = upperHex(canonical)
+	ev.Data = protocol.UpperHex(canonical)
 	ev.NetworkID = networkID
 	ev.GasLimit = v.SmartEscrow.GasLimit
 	ev.BytecodeSizeLimit = v.SmartEscrow.BytecodeSizeLimit
@@ -125,11 +125,11 @@ func buildValidationEvent(e *consensus.ValidationReceivedEvent, manifests *manif
 	if len(v.Amendments) > 0 {
 		ev.Amendments = make([]string, len(v.Amendments))
 		for i, a := range v.Amendments {
-			ev.Amendments[i] = upperHex(a[:])
+			ev.Amendments[i] = protocol.UpperHex(a[:])
 		}
 	}
 	if v.ValidatedHash != [32]byte{} {
-		ev.ValidatedHash = upperHex(v.ValidatedHash[:])
+		ev.ValidatedHash = protocol.UpperHex(v.ValidatedHash[:])
 	}
 	return ev, nil
 }

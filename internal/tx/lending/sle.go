@@ -9,6 +9,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/lending/lmath"
 	ledgerfields "github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // The lending ledger objects carry their NUMBER fields (DebtTotal, CoverAvailable,
@@ -178,7 +179,7 @@ func parseLoanBroker(data []byte) (*loanBrokerData, error) {
 		if derr != nil {
 			return nil, derr
 		}
-		domainID = strings.ToUpper(fmt.Sprintf("%X", id[:]))
+		domainID = protocol.UpperHex(id[:])
 	}
 	flags, err := lb.GetFlags()
 	if err != nil {

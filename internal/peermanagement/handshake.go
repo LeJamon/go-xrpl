@@ -354,8 +354,8 @@ func addHandshakeHeaders(h http.Header, id *Identity, sharedValue []byte, cfg Ha
 	if cfg.LedgerHintProvider != nil {
 		if hints, ok := cfg.LedgerHintProvider(); ok {
 			// Uppercase hex, matching the format rippled emits.
-			h.Set(HeaderClosedLedger, strings.ToUpper(hex.EncodeToString(hints.Closed[:])))
-			h.Set(HeaderPreviousLedger, strings.ToUpper(hex.EncodeToString(hints.Parent[:])))
+			h.Set(HeaderClosedLedger, protocol.UpperHex(hints.Closed[:]))
+			h.Set(HeaderPreviousLedger, protocol.UpperHex(hints.Parent[:]))
 		}
 	}
 }

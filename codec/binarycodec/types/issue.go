@@ -5,10 +5,10 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
-	"strings"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/serdes"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 var (
@@ -158,7 +158,7 @@ func readIssue(p *serdes.BinaryParser) (map[string]any, error) {
 		binary.BigEndian.PutUint32(mptID, sequence)
 		copy(mptID[4:], currencyOrAccount)
 		return map[string]any{
-			"mpt_issuance_id": strings.ToUpper(hex.EncodeToString(mptID)),
+			"mpt_issuance_id": protocol.UpperHex(mptID),
 		}, nil
 	}
 

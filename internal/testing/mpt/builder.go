@@ -713,7 +713,7 @@ func (m *MPTTester) readIssuance() *state.MPTokenIssuanceData {
 // The ID is: sequence (4 bytes big-endian) + account ID (20 bytes) = 24 bytes = 48 hex chars
 func makeMPTIDHex(sequence uint32, account *jtx.Account) string {
 	mptID := keylet.MakeMPTID(sequence, account.ID)
-	return strings.ToUpper(hex.EncodeToString(mptID[:]))
+	return protocol.UpperHex(mptID[:])
 }
 
 // MakeMPTIDHexFromAddr creates a hex-encoded MPTokenIssuanceID from sequence and address string.
@@ -726,7 +726,7 @@ func MakeMPTIDHexFromAddr(sequence uint32, address string) string {
 	var id [20]byte
 	copy(id[:], accountID)
 	mptID := keylet.MakeMPTID(sequence, id)
-	return strings.ToUpper(hex.EncodeToString(mptID[:]))
+	return protocol.UpperHex(mptID[:])
 }
 
 // decodeMPTID converts a hex MPT ID string to [24]byte.

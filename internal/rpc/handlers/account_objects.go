@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -152,7 +151,7 @@ func (m *AccountObjectsMethod) Handle(ctx *types.RpcContext, params json.RawMess
 			objects = append(objects, map[string]any{
 				"index":           strings.ToUpper(obj.Index),
 				"LedgerEntryType": obj.LedgerEntryType,
-				"data":            strings.ToUpper(hex.EncodeToString(obj.Data)),
+				"data":            protocol.UpperHex(obj.Data),
 			})
 			continue
 		}

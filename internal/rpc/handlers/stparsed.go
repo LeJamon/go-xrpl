@@ -14,6 +14,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 func serializedFieldParseMessage(value any, path string, defs *binarycodecdefs.Definitions) string {
@@ -207,7 +208,7 @@ func validateSerializedLeaf(
 			if !ok {
 				return value, fmt.Sprintf("Field '%s' has invalid data.", path)
 			}
-			items[i] = strings.ToUpper(hex.EncodeToString(hash[:]))
+			items[i] = protocol.UpperHex(hash[:])
 		}
 		return items, ""
 	case "PathSet":

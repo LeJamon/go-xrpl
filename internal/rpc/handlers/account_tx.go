@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"bytes"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -186,17 +185,17 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 			"validated": true,
 		}
 
-		txHashHex := strings.ToUpper(hex.EncodeToString(txn.Hash[:]))
+		txHashHex := protocol.UpperHex(txn.Hash[:])
 
 		if binary {
 			// Binary mode
-			txEntry["tx_blob"] = strings.ToUpper(hex.EncodeToString(txn.TxBlob))
+			txEntry["tx_blob"] = protocol.UpperHex(txn.TxBlob)
 			if isV2 {
 				// API v2: meta_blob
-				txEntry["meta_blob"] = strings.ToUpper(hex.EncodeToString(txn.Meta))
+				txEntry["meta_blob"] = protocol.UpperHex(txn.Meta)
 			} else {
 				// API v1: meta
-				txEntry["meta"] = strings.ToUpper(hex.EncodeToString(txn.Meta))
+				txEntry["meta"] = protocol.UpperHex(txn.Meta)
 			}
 			txEntry["ledger_index"] = txn.LedgerIndex
 		} else {
@@ -247,7 +246,7 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 			// Decode metadata
 			metaJSON, metaErr := decodeBinaryObject(txn.Meta)
 			if metaErr != nil {
-				txEntry["meta"] = strings.ToUpper(hex.EncodeToString(txn.Meta))
+				txEntry["meta"] = protocol.UpperHex(txn.Meta)
 			} else {
 				if sourceTxJSON != nil {
 					InjectSyntheticFields(sourceTxJSON, metaJSON, SyntheticMetadataContext{
@@ -263,7 +262,7 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 				txEntry["ledger_index"] = txn.LedgerIndex
 				// API v2: add per-entry ledger_hash and close_time_iso
 				if ledgerInfo.found {
-					txEntry["ledger_hash"] = strings.ToUpper(hex.EncodeToString(ledgerInfo.hash[:]))
+					txEntry["ledger_hash"] = protocol.UpperHex(ledgerInfo.hash[:])
 					if ledgerInfo.closeTimeSec > 0 {
 						txEntry["close_time_iso"] = protocol.FormatCloseTimeISO(protocol.FromRippleTime(uint32(ledgerInfo.closeTimeSec)))
 					}

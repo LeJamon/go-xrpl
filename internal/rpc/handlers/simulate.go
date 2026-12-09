@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
+	"github.com/LeJamon/go-xrpl/protocol"
 
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
@@ -238,7 +239,7 @@ func (m *SimulateMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (
 	// the raw serialized metadata (Simulate.cpp:277-288).
 	if result.Metadata != nil {
 		if binaryOutput {
-			response["meta_blob"] = strings.ToUpper(hex.EncodeToString(result.Metadata.Blob))
+			response["meta_blob"] = protocol.UpperHex(result.Metadata.Blob)
 		} else if metaMap := metadataToMap(result.Metadata.JSON); metaMap != nil {
 			enrichSimulateMeta(metaMap, canonicalMap, SyntheticMetadataContext{
 				LedgerSequence: result.CurrentLedger,

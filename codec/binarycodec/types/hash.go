@@ -4,9 +4,9 @@ package types
 import (
 	"encoding/hex"
 	"fmt"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/serdes"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // InvalidHashLengthError struct is used when the hash length does not meet the expected value.
@@ -62,5 +62,5 @@ func hashToJSON(p *serdes.BinaryParser, length int) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return strings.ToUpper(hex.EncodeToString(b)), nil
+	return protocol.UpperHex(b), nil
 }

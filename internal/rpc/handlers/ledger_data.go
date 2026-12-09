@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -90,7 +89,7 @@ func (m *LedgerDataMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 		if binaryMode {
 			// Binary format: data as uppercase hex and index
 			state = append(state, map[string]any{
-				"data":  strings.ToUpper(hex.EncodeToString(item.Data)),
+				"data":  protocol.UpperHex(item.Data),
 				"index": upperIndex,
 			})
 		} else {
@@ -98,7 +97,7 @@ func (m *LedgerDataMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 			if decodeErr != nil {
 				// Fallback to binary format if deserialization fails
 				state = append(state, map[string]any{
-					"data":  strings.ToUpper(hex.EncodeToString(item.Data)),
+					"data":  protocol.UpperHex(item.Data),
 					"index": upperIndex,
 				})
 			} else {
@@ -107,7 +106,7 @@ func (m *LedgerDataMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 					state = append(state, decodedMap)
 				} else {
 					state = append(state, map[string]any{
-						"data":  strings.ToUpper(hex.EncodeToString(item.Data)),
+						"data":  protocol.UpperHex(item.Data),
 						"index": upperIndex,
 					})
 				}

@@ -4,10 +4,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"strings"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/serdes"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 const (
@@ -322,7 +322,7 @@ func parsePathStep(parser *serdes.BinaryParser, dataType byte) (map[string]any, 
 		if err != nil {
 			return nil, err
 		}
-		step["mpt_issuance_id"] = strings.ToUpper(hex.EncodeToString(bytes))
+		step["mpt_issuance_id"] = protocol.UpperHex(bytes)
 	}
 	if dataType&typeIssuer != 0 {
 		issuer, err := readAccountID(parser)

@@ -4,10 +4,10 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"strconv"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/serdes"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // LedgerData represents the data of a ledger.
@@ -53,21 +53,21 @@ func DecodeLedgerData(data string) (LedgerData, error) {
 		return LedgerData{}, err
 	}
 
-	ledgerData.ParentHash = strings.ToUpper(hex.EncodeToString(parentHash))
+	ledgerData.ParentHash = protocol.UpperHex(parentHash)
 
 	transactionHash, err := parser.ReadBytes(32)
 	if err != nil {
 		return LedgerData{}, err
 	}
 
-	ledgerData.TransactionHash = strings.ToUpper(hex.EncodeToString(transactionHash))
+	ledgerData.TransactionHash = protocol.UpperHex(transactionHash)
 
 	accountHash, err := parser.ReadBytes(32)
 	if err != nil {
 		return LedgerData{}, err
 	}
 
-	ledgerData.AccountHash = strings.ToUpper(hex.EncodeToString(accountHash))
+	ledgerData.AccountHash = protocol.UpperHex(accountHash)
 
 	parentCloseTime, err := parser.ReadBytes(4)
 	if err != nil {

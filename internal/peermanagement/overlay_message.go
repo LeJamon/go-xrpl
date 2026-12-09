@@ -3,7 +3,6 @@ package peermanagement
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"errors"
 	"log/slog"
 	"strings"
@@ -456,7 +455,7 @@ func (o *Overlay) handleStatusChange(evt Event) {
 		var ledgerHash string
 		if sc.HasLedgerHash() {
 			if h, ok := peer.ClosedLedger(); ok {
-				ledgerHash = strings.ToUpper(hex.EncodeToString(h[:]))
+				ledgerHash = protocol.UpperHex(h[:])
 			} else {
 				ledgerHash = strings.Repeat("0", 64)
 			}

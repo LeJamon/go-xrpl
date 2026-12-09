@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
+	"github.com/LeJamon/go-xrpl/protocol"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
@@ -115,7 +115,7 @@ func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 const badFeatureMessage = "Feature unknown or invalid."
 
 func featureHex(id [32]byte) string {
-	return strings.ToUpper(hex.EncodeToString(id[:]))
+	return protocol.UpperHex(id[:])
 }
 
 // knownFeature returns the registry feature rippled's amendment table seeds

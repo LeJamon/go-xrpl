@@ -111,7 +111,7 @@ func buildProposedTxEvent(ev service.SubmittedTxEvent) *rpc.ProposedTransactionE
 		ev.Result.Code,
 		ev.Result.Message,
 		ev.CurrentLedger,
-		upperHex(ev.TxHash[:]),
+		protocol.UpperHex(ev.TxHash[:]),
 	)
 }
 
@@ -178,11 +178,11 @@ func prepareAcceptedPublications(
 			CloseTime:      rippleEpochSeconds(event.LedgerInfo.CloseTime),
 		})
 		if err != nil {
-			return nil, nil, fmt.Errorf("project accepted transaction %s: %w", upperHex(txResult.TxHash[:]), err)
+			return nil, nil, fmt.Errorf("project accepted transaction %s: %w", protocol.UpperHex(txResult.TxHash[:]), err)
 		}
 		txEvent, engineResult, err := buildProjectedValidatedTransactionEvent(txResult, projection, event, defaultNetworkID)
 		if err != nil {
-			return nil, nil, fmt.Errorf("build accepted transaction %s: %w", upperHex(txResult.TxHash[:]), err)
+			return nil, nil, fmt.Errorf("build accepted transaction %s: %w", protocol.UpperHex(txResult.TxHash[:]), err)
 		}
 		bookTransactions = append(bookTransactions, handlers.BookChangesTransaction{
 			TxHash:      txResult.TxHash,
@@ -245,9 +245,9 @@ func buildProjectedValidatedTransactionEvent(
 		EngineResultCode:    int(engineResult),
 		EngineResultMessage: engineResult.Message(),
 		LedgerIndex:         txResult.LedgerIndex,
-		LedgerHash:          upperHex(info.Hash[:]),
+		LedgerHash:          protocol.UpperHex(info.Hash[:]),
 		Meta:                metaJSON,
-		Hash:                upperHex(txResult.TxHash[:]),
+		Hash:                protocol.UpperHex(txResult.TxHash[:]),
 		Validated:           txResult.Validated,
 		Status:              "closed",
 	}

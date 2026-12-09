@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -222,7 +221,7 @@ func (m *TxMethod) buildResponseV1(
 		if storedTx.Meta != nil {
 			metaBlob, err := binarycodec.EncodeBytesTrusted(storedTx.Meta)
 			if err == nil {
-				response["meta"] = strings.ToUpper(hex.EncodeToString(metaBlob))
+				response["meta"] = protocol.UpperHex(metaBlob)
 			}
 		}
 	} else {
@@ -276,7 +275,7 @@ func (m *TxMethod) buildResponseV2(
 		if storedTx.Meta != nil {
 			metaBlob, err := binarycodec.EncodeBytesTrusted(storedTx.Meta)
 			if err == nil {
-				response["meta_blob"] = strings.ToUpper(hex.EncodeToString(metaBlob))
+				response["meta_blob"] = protocol.UpperHex(metaBlob)
 			}
 		}
 	} else {

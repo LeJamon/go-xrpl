@@ -2,12 +2,10 @@ package handlers
 
 import (
 	"bytes"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
@@ -546,7 +544,7 @@ func ammPoolBalanceJSON(ctx *types.RpcContext, ledgerIndex string, ammAccountID 
 				amount, _ = holding.GetMPTAmount()
 			}
 		}
-		return map[string]any{"mpt_issuance_id": strings.ToUpper(hex.EncodeToString(issue.MPTID[:])), "value": strconv.FormatUint(amount, 10)}
+		return map[string]any{"mpt_issuance_id": protocol.UpperHex(issue.MPTID[:]), "value": strconv.FormatUint(amount, 10)}
 	}
 	if issue.IsXRP() {
 		drops := readAMMXRPBalance(ctx, ledgerIndex, ammAccountID)

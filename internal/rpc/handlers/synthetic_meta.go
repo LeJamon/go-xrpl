@@ -1,14 +1,13 @@
 package handlers
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"maps"
 	"math"
 	"sort"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // metadataToMap renders simulation metadata as a mutable JSON object so
@@ -115,7 +114,7 @@ func insertMPTokenIssuanceID(meta map[string]any, txType string) {
 			continue
 		}
 		mptID := keylet.MakeMPTID(seq, accountID)
-		meta["mpt_issuance_id"] = strings.ToUpper(hex.EncodeToString(mptID[:]))
+		meta["mpt_issuance_id"] = protocol.UpperHex(mptID[:])
 		return
 	}
 }

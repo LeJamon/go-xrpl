@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
+	"github.com/LeJamon/go-xrpl/protocol"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
@@ -477,7 +478,7 @@ func (m *LedgerEntryMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 	// "" means the `index` alias (ltANY), which accepts any entry type.
 	expectedType := expectedLedgerEntryType(rawParams)
 
-	computedIndex := strings.ToUpper(hex.EncodeToString(entryKey[:]))
+	computedIndex := protocol.UpperHex(entryKey[:])
 	response["index"] = computedIndex
 	if entryKey == ([32]byte{}) {
 		return nil, rpcerrors.RpcErrorEntryNotFound("").WithExtra(response)
@@ -513,7 +514,7 @@ func (m *LedgerEntryMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 		addLedgerEntryJSONFields(decoded, computedIndex, result.Node)
 		response["node"] = decoded
 	} else {
-		response["node"] = strings.ToUpper(hex.EncodeToString(result.Node))
+		response["node"] = protocol.UpperHex(result.Node)
 	}
 
 	return response, nil
@@ -544,7 +545,7 @@ func addLedgerEntryJSONFields(node map[string]any, index string, data []byte) {
 		return
 	}
 	issuanceID := keylet.MakeMPTID(issuance.Sequence, issuer)
-	node["mpt_issuance_id"] = strings.ToUpper(hex.EncodeToString(issuanceID[:]))
+	node["mpt_issuance_id"] = protocol.UpperHex(issuanceID[:])
 }
 
 func ledgerEntryResponseFields(ledger types.LedgerReader, validated bool) map[string]any {

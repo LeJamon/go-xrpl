@@ -12,6 +12,7 @@ import (
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/tx/depositpreauth"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 type AuthorizeCredentials struct {
@@ -172,5 +173,5 @@ func CredentialIndexHex(subject, issuer *jtx.Account, credentialType string) str
 
 func CredentialBytesIndexHex(subject, issuer *jtx.Account, credentialType []byte) string {
 	k := keylet.Credential(subject.ID, issuer.ID, credentialType)
-	return fmt.Sprintf("%X", k.Key)
+	return protocol.Hash256Hex(k.Key)
 }

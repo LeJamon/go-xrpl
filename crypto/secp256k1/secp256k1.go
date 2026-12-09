@@ -4,11 +4,11 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
-	"strings"
 
 	rootcrypto "github.com/LeJamon/go-xrpl/crypto"
 	"github.com/LeJamon/go-xrpl/crypto/secp256k1/shim"
 	"github.com/LeJamon/go-xrpl/crypto/sha512half"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 const (
@@ -92,7 +92,7 @@ func (c Algorithm) DeriveKeypair(seed []byte, validator bool) (privHex, pubHex s
 		return "", "", err
 	}
 	defer rootcrypto.SecureErase(privateKey)
-	return "00" + strings.ToUpper(hex.EncodeToString(privateKey)), strings.ToUpper(hex.EncodeToString(publicKey)), nil
+	return "00" + protocol.UpperHex(privateKey), protocol.UpperHex(publicKey), nil
 }
 
 // DeriveKeypairBytes derives a keypair from a seed and returns owned raw key
@@ -196,7 +196,7 @@ func (c Algorithm) Sign(msg, privKey string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return strings.ToUpper(hex.EncodeToString(sig)), nil
+	return protocol.UpperHex(sig), nil
 }
 
 // SignDigest signs a pre-computed 32-byte digest directly without re-hashing.

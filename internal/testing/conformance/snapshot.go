@@ -907,7 +907,7 @@ func assertSnapshotQueueDetails(details []*txq.CandidateDetails, metrics txq.Met
 		if detail == nil {
 			return fmt.Errorf("submission queue item %d is nil", i)
 		}
-		actual := strings.ToUpper(hex.EncodeToString(detail.TxBlob))
+		actual := protocol.UpperHex(detail.TxBlob)
 		if actual != strings.ToUpper(expected.TxBlobs[i]) {
 			return fmt.Errorf("submission queue item %d signed bytes differ", i)
 		}

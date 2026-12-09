@@ -2,9 +2,7 @@ package node
 
 import (
 	"bytes"
-	"encoding/hex"
 	"slices"
-	"strings"
 
 	rpctypes "github.com/LeJamon/go-xrpl/internal/rpc/types"
 	validatorlist "github.com/LeJamon/go-xrpl/internal/validator/list"
@@ -123,7 +121,7 @@ func publisherInfos(snap []validatorlist.PublisherInfo) []rpctypes.ValidatorList
 	out := make([]rpctypes.ValidatorListPublisherInfo, 0, len(snap))
 	for _, s := range snap {
 		info := rpctypes.ValidatorListPublisherInfo{
-			PublicKeyHex:     strings.ToUpper(hex.EncodeToString(s.MasterKey[:])),
+			PublicKeyHex:     protocol.UpperHex(s.MasterKey[:]),
 			Available:        s.Status == validatorlist.StatusAvailable,
 			Status:           s.Status.String(),
 			Sequence:         s.Sequence,

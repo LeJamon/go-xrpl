@@ -8,6 +8,7 @@ import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	ledgerfields "github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // vaultData is the parsed form of an ltVAULT ledger entry.
@@ -47,7 +48,7 @@ type vaultData struct {
 
 func (v *vaultData) assetToIssueValue() ledgerfields.IssueValue {
 	if v.AssetIsMPT {
-		return ledgerfields.IssueValue{MPTIssuanceID: strings.ToUpper(hex.EncodeToString(v.AssetMPTID[:]))}
+		return ledgerfields.IssueValue{MPTIssuanceID: protocol.UpperHex(v.AssetMPTID[:])}
 	}
 	if isNativeAsset(v.Asset) {
 		return ledgerfields.IssueValue{Currency: "XRP"}

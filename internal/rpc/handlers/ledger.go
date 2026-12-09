@@ -102,7 +102,7 @@ func (m *LedgerMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (an
 		var decodeErr error
 		var ownerFundsErr error
 		visit := func(txHashKey [32]byte, txData []byte) bool {
-			hashStr := strings.ToUpper(hex.EncodeToString(txHashKey[:]))
+			hashStr := protocol.UpperHex(txHashKey[:])
 			if options["expand"] {
 				txEntry, err := expandTransaction(
 					txData,
@@ -229,7 +229,7 @@ func buildLedgerJSON(l types.LedgerReader, binaryMode, full bool, apiVersion int
 		txHash, stateHash := ledgerMapHashes(l)
 		return map[string]any{
 			"closed": true,
-			"ledger_data": strings.ToUpper(hex.EncodeToString(ledgerheader.AddRaw(ledgerheader.LedgerHeader{
+			"ledger_data": protocol.UpperHex(ledgerheader.AddRaw(ledgerheader.LedgerHeader{
 				LedgerIndex:         l.Sequence(),
 				ParentCloseTime:     protocol.FromRippleTime(uint32(max(l.ParentCloseTime(), 0))),
 				ParentHash:          l.ParentHash(),
@@ -239,13 +239,13 @@ func buildLedgerJSON(l types.LedgerReader, binaryMode, full bool, apiVersion int
 				CloseFlags:          l.CloseFlags(),
 				CloseTimeResolution: uint8(l.CloseTimeResolution()),
 				CloseTime:           protocol.FromRippleTime(uint32(max(l.CloseTime(), 0))),
-			}, false))),
+			}, false)),
 		}, nil
 	}
 
 	parentHash := l.ParentHash()
 	result := map[string]any{
-		"parent_hash": strings.ToUpper(hex.EncodeToString(parentHash[:])),
+		"parent_hash": protocol.UpperHex(parentHash[:]),
 	}
 	if apiVersion > 1 {
 		result["ledger_index"] = l.Sequence()
@@ -421,7 +421,7 @@ func dumpAccountState(ctx *types.RpcContext, l types.LedgerReader, binary, expan
 		case binary:
 			state = append(state, map[string]any{
 				"hash":    upperIndex,
-				"tx_blob": strings.ToUpper(hex.EncodeToString(data)),
+				"tx_blob": protocol.UpperHex(data),
 			})
 		case expanded:
 			decoded, err := deserializeLedgerEntry(data)
@@ -562,7 +562,7 @@ func buildLedgerQueueData(
 // or tx_blob in non-expanded / binary modes, otherwise the flattened tx
 // fields with the hash injected.
 func buildQueueTxBody(qtx types.QueuedTxInfo, binary, expanded bool, apiVersion int) any {
-	hashStr := strings.ToUpper(hex.EncodeToString(qtx.TxID[:]))
+	hashStr := protocol.UpperHex(qtx.TxID[:])
 	if !expanded {
 		return hashStr
 	}
@@ -659,9 +659,9 @@ func expandStoredTransaction(
 			metaBlob, err := binarycodec.EncodeBytesTrusted(storedTx.Meta)
 			if err == nil {
 				if apiVersion > 1 {
-					txEntry["meta_blob"] = strings.ToUpper(hex.EncodeToString(metaBlob))
+					txEntry["meta_blob"] = protocol.UpperHex(metaBlob)
 				} else {
-					txEntry["meta"] = strings.ToUpper(hex.EncodeToString(metaBlob))
+					txEntry["meta"] = protocol.UpperHex(metaBlob)
 				}
 			} else {
 				return nil, fmt.Errorf("encode transaction metadata: %w", err)

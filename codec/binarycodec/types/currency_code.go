@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/hex"
 	"strings"
+
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // DecodeCurrencyCode decodes a 20-byte currency into its canonical string form
@@ -43,7 +45,7 @@ func decodeCurrencyCode(data []byte) (string, error) {
 		return string(data[12:15]), nil
 	}
 
-	return strings.ToUpper(hex.EncodeToString(data)), nil
+	return protocol.UpperHex(data), nil
 }
 
 // A decoded noCurrency value renders as "1", which is not valid user input.

@@ -1,10 +1,8 @@
 package handlers
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"strconv"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
@@ -70,7 +68,7 @@ func (m *LedgerHeaderMethod) Handle(ctx *types.RpcContext, params json.RawMessag
 		CloseTimeResolution: uint8(targetLedger.CloseTimeResolution()),
 		CloseTime:           protocol.FromRippleTime(uint32(max(targetLedger.CloseTime(), 0))),
 	}, false)
-	response["ledger_data"] = strings.ToUpper(hex.EncodeToString(ledgerData))
+	response["ledger_data"] = protocol.UpperHex(ledgerData)
 
 	// Build the nested "ledger" JSON object (equivalent to addJson with options=0).
 	// Reference: rippled LedgerToJson.cpp fillJson()

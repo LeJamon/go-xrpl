@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
+	"github.com/LeJamon/go-xrpl/protocol"
 
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/crypto/ed25519"
@@ -122,7 +123,7 @@ func parseChannelID(raw json.RawMessage) (string, *rpcerrors.RpcError) {
 	if !ok {
 		return "", rpcerrors.RpcErrorChannelMalformed()
 	}
-	return strings.ToUpper(hex.EncodeToString(channelID[:])), nil
+	return protocol.UpperHex(channelID[:]), nil
 }
 
 // parseChannelDrops requires a JSON string holding an unsigned 64-bit drop
