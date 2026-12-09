@@ -23,12 +23,7 @@ import (
 
 func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEntry, view ReadView, rules *amendment.Rules) *InvariantViolation {
 	// visitEntry phase: count created/deleted MPTokenIssuance and MPToken entries.
-	// In rippled, visitEntry receives (isDelete, before, after) where `after` is
-	// always the SLE data (even for deletions). In Go's CollectEntries, deleted
-	// entries have After=nil but EntryType is set from Before data. We use
-	// EntryType + IsDelete + Before==nil to match rippled's counting logic:
-	//   Created = !isDelete && before==nil  (entry with After data, no Before)
-	//   Deleted = isDelete                  (entry marked as erased)
+	// For erasures, DeleteFinal is the Go equivalent of rippled's after image.
 	var mptIssuancesCreated, mptIssuancesDeleted int
 	var mptokensCreated, mptokensDeleted int
 	var referenceHoldingSetOnCreate, referenceHoldingMutated bool
@@ -43,32 +38,40 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 		(rules.Enabled(amendment.FeatureSingleAssetVault) || rules.Enabled(amendment.FeatureLendingProtocol))
 
 	for _, e := range entries {
+		after := e.After
+		if e.IsDelete {
+			after = e.DeleteFinal
+		}
+		if after == nil {
+			continue
+		}
+
 		if e.EntryType == entry.TypeMPTokenIssuance {
 			if e.IsDelete {
 				mptIssuancesDeleted++
 			} else if e.Before == nil {
 				mptIssuancesCreated++
 				if fixCleanup {
-					issuance, err := state.ParseMPTokenIssuance(e.After)
+					issuance, err := e.mpTokenIssuance(after)
 					if err != nil {
 						return invalidMPTEntry("MPTokenIssuance", err)
 					}
 					referenceHoldingSetOnCreate = referenceHoldingSetOnCreate || issuance.ReferenceHolding != nil
 				}
 			} else if fixCleanup || fixCleanup350 {
-				before, err := state.ParseMPTokenIssuance(e.Before)
+				before, err := e.mpTokenIssuance(e.Before)
 				if err != nil {
 					return invalidMPTEntry("MPTokenIssuance before", err)
 				}
-				after, err := state.ParseMPTokenIssuance(e.After)
+				afterIssuance, err := e.mpTokenIssuance(after)
 				if err != nil {
 					return invalidMPTEntry("MPTokenIssuance after", err)
 				}
 				// lsfMPTLocked is the only issuance flag with a legal clear path.
-				issuanceFlagsCleared |= before.Flags &^ after.Flags &^ entry.LsfMPTLocked
+				issuanceFlagsCleared |= before.Flags &^ afterIssuance.Flags &^ entry.LsfMPTLocked
 				if fixCleanup {
 					referenceHoldingMutated = referenceHoldingMutated ||
-						!sameOptionalString(before.ReferenceHolding, after.ReferenceHolding)
+						!sameOptionalString(before.ReferenceHolding, afterIssuance.ReferenceHolding)
 				}
 			}
 		}
@@ -76,11 +79,7 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 			if e.IsDelete {
 				mptokensDeleted++
 				if fixCleanup || fixCleanup350 {
-					final := e.DeleteFinal
-					if final == nil {
-						final = e.Before
-					}
-					token, err := state.ParseMPToken(final)
+					token, err := e.mpToken(after)
 					if err != nil {
 						return invalidMPTEntry("deleted MPToken", err)
 					}
@@ -92,7 +91,7 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 			} else if e.Before == nil {
 				mptokensCreated++
 				if enforceCreatedByIssuer {
-					token, err := state.ParseMPToken(e.After)
+					token, err := e.mpToken(after)
 					if err != nil {
 						return invalidMPTEntry("created MPToken", err)
 					}
@@ -101,7 +100,7 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 			}
 		}
 		if fixCleanup && e.IsDelete && e.EntryType == entry.TypeRippleState {
-			line, err := state.ParseRippleState(e.Before)
+			line, err := e.rippleState(after)
 			if err != nil {
 				return invalidMPTEntry("deleted RippleState", err)
 			}
@@ -368,7 +367,7 @@ func checkValidConfidentialMPToken(transaction Transaction, result Result, entri
 		switch ledgerChange.EntryType {
 		case entry.TypeMPTokenIssuance:
 			if ledgerChange.Before != nil {
-				before, err := state.ParseMPTokenIssuance(ledgerChange.Before)
+				before, err := ledgerChange.mpTokenIssuance(ledgerChange.Before)
 				if err != nil {
 					return invalidConfidentialMPT("MPTokenIssuance before", err)
 				}
@@ -381,7 +380,7 @@ func checkValidConfidentialMPToken(transaction Transaction, result Result, entri
 				afterData = ledgerChange.DeleteFinal
 			}
 			if afterData != nil {
-				after, err := state.ParseMPTokenIssuance(afterData)
+				after, err := ledgerChange.mpTokenIssuance(afterData)
 				if err != nil {
 					return invalidConfidentialMPT("MPTokenIssuance after", err)
 				}
@@ -396,7 +395,7 @@ func checkValidConfidentialMPToken(transaction Transaction, result Result, entri
 			var before *state.MPTokenData
 			if ledgerChange.Before != nil {
 				var err error
-				before, err = state.ParseMPToken(ledgerChange.Before)
+				before, err = ledgerChange.mpToken(ledgerChange.Before)
 				if err != nil {
 					return invalidConfidentialMPT("MPToken before", err)
 				}
@@ -416,20 +415,19 @@ func checkValidConfidentialMPToken(transaction Transaction, result Result, entri
 			if afterData == nil {
 				continue
 			}
-			after, err := state.ParseMPToken(afterData)
+			after, err := ledgerChange.mpToken(afterData)
 			if err != nil {
 				return invalidConfidentialMPT("MPToken after", err)
 			}
 			change := get(after.MPTokenIssuanceID)
 			change.publicDelta.Add(change.publicDelta, new(big.Int).SetUint64(after.MPTAmount))
-			hasInbox := len(after.ConfidentialBalanceInbox) != 0
-			hasSpending := len(after.ConfidentialBalanceSpending) != 0
-			hasIssuer := len(after.IssuerEncryptedBalance) != 0
-			hasAuditor := len(after.AuditorEncryptedBalance) != 0
+			hasInbox := after.ConfidentialBalanceInbox != nil
+			hasSpending := after.ConfidentialBalanceSpending != nil
+			hasIssuer := after.IssuerEncryptedBalance != nil
+			hasAuditor := after.AuditorEncryptedBalance != nil
 			change.badConsistency = change.badConsistency || hasInbox != hasSpending || hasInbox != hasIssuer || hasAuditor && !hasIssuer
 			change.changedConfidentialField = change.changedConfidentialField || confidentialBalancesChanged(before, after)
-			if before != nil && len(before.ConfidentialBalanceSpending) != 0 &&
-				!bytes.Equal(before.ConfidentialBalanceSpending, after.ConfidentialBalanceSpending) &&
+			if before != nil && presentBalanceDiffers(before.ConfidentialBalanceSpending, after.ConfidentialBalanceSpending) &&
 				before.ConfidentialBalanceVersion == after.ConfidentialBalanceVersion {
 				change.badVersion = true
 			}
@@ -480,18 +478,22 @@ func checkValidConfidentialMPToken(transaction Transaction, result Result, entri
 }
 
 func hasEncryptedBalances(token *state.MPTokenData) bool {
-	return len(token.ConfidentialBalanceInbox) != 0 || len(token.ConfidentialBalanceSpending) != 0 ||
-		len(token.IssuerEncryptedBalance) != 0 || len(token.AuditorEncryptedBalance) != 0
+	return token.ConfidentialBalanceInbox != nil || token.ConfidentialBalanceSpending != nil ||
+		token.IssuerEncryptedBalance != nil || token.AuditorEncryptedBalance != nil
+}
+
+func presentBalanceDiffers(value, other []byte) bool {
+	return value != nil && (other == nil || !bytes.Equal(value, other))
 }
 
 func confidentialBalancesChanged(before, after *state.MPTokenData) bool {
 	if before == nil {
 		return hasEncryptedBalances(after)
 	}
-	return len(after.ConfidentialBalanceInbox) != 0 && !bytes.Equal(before.ConfidentialBalanceInbox, after.ConfidentialBalanceInbox) ||
-		len(after.ConfidentialBalanceSpending) != 0 && !bytes.Equal(before.ConfidentialBalanceSpending, after.ConfidentialBalanceSpending) ||
-		len(after.IssuerEncryptedBalance) != 0 && !bytes.Equal(before.IssuerEncryptedBalance, after.IssuerEncryptedBalance) ||
-		len(after.AuditorEncryptedBalance) != 0 && !bytes.Equal(before.AuditorEncryptedBalance, after.AuditorEncryptedBalance)
+	return presentBalanceDiffers(after.ConfidentialBalanceInbox, before.ConfidentialBalanceInbox) ||
+		presentBalanceDiffers(after.ConfidentialBalanceSpending, before.ConfidentialBalanceSpending) ||
+		presentBalanceDiffers(after.IssuerEncryptedBalance, before.IssuerEncryptedBalance) ||
+		presentBalanceDiffers(after.AuditorEncryptedBalance, before.AuditorEncryptedBalance)
 }
 
 func confidentialViolation(message string) *InvariantViolation {

@@ -296,7 +296,7 @@ func (t *TrustSet) Apply(ctx *tx.ApplyContext) ter.Result {
 	// for a non-empty AMM.
 	// Reference: rippled SetTrust.cpp lines 273-309
 	if issuerAccount != nil && issuerAccount.IsPseudoAccount() {
-		if issuerAccount.AMMID != [32]byte{} {
+		if issuerAccount.HasAMMID() {
 			if trustLineExists {
 				// Allow modification of existing trust lines to AMM accounts.
 			} else {
@@ -320,7 +320,7 @@ func (t *TrustSet) Apply(ctx *tx.ApplyContext) ter.Result {
 				}
 				// LP token trust line to non-empty AMM — allow creation
 			}
-		} else if issuerAccount.VaultID != [32]byte{} || issuerAccount.LoanBrokerID != [32]byte{} {
+		} else if issuerAccount.HasVaultID() || issuerAccount.HasLoanBrokerID() {
 			if !trustLineExists {
 				return ter.TecNO_PERMISSION
 			}

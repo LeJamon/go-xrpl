@@ -714,9 +714,8 @@ func (e *Engine) removeDeletedTrustLines(tecTable *applystate.ApplyStateTable, k
 			continue
 		}
 
-		zeroHash := [32]byte{}
-		ammLow := lowAcct.AMMID != zeroHash
-		ammHigh := highAcct.AMMID != zeroHash
+		ammLow := lowAcct.HasAMMID()
+		ammHigh := highAcct.HasAMMID()
 		if ammLow == ammHigh {
 			e.logger.Error("failed to re-delete AMM trust line", "reason", "invalid AMM ownership")
 			continue

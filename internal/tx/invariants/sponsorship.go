@@ -243,16 +243,21 @@ func decodeSponsorshipState(e InvariantEntry, data []byte) (sponsorshipState, er
 // accountRootHasSponsorshipFields is used by deletion and pseudo-account
 // checks. AccountRoot's parsed model intentionally exposes values, while this
 // helper checks serialized field presence so an explicit zero is still caught.
-func accountRootHasSponsorshipFields(data []byte) (bool, error) {
+func accountRootHasSponsorshipFields(e InvariantEntry, data []byte) (bool, error) {
 	if data == nil {
 		return false, nil
 	}
-	decoded := entry.New(entry.TypeAccountRoot)
-	if decoded == nil {
-		return false, fmt.Errorf("AccountRoot decoder is not registered")
-	}
-	if err := decoded.Decode(data); err != nil {
-		return false, err
+	var decoded entry.Entry
+	if m, err := e.model(data); err == nil && m.typ == entry.TypeAccountRoot {
+		decoded = m.model
+	} else {
+		decoded = entry.New(entry.TypeAccountRoot)
+		if decoded == nil {
+			return false, fmt.Errorf("AccountRoot decoder is not registered")
+		}
+		if err := decoded.Decode(data); err != nil {
+			return false, err
+		}
 	}
 	if sponsorship, ok := decoded.(interface {
 		HasSponsoredOwnerCount() bool

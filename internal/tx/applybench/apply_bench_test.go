@@ -4,19 +4,24 @@
 package applybench_test
 
 import (
+	"encoding/hex"
+	"strings"
 	"testing"
 
-	"github.com/LeJamon/go-xrpl/amendment"
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
+	ammbuild "github.com/LeJamon/go-xrpl/internal/testing/amm"
 	"github.com/LeJamon/go-xrpl/internal/testing/nft"
 	offerbuild "github.com/LeJamon/go-xrpl/internal/testing/offer"
 	"github.com/LeJamon/go-xrpl/internal/testing/payment"
 	"github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/tx/mpt"
 	"github.com/LeJamon/go-xrpl/internal/tx/sigcache"
+	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
@@ -37,6 +42,8 @@ var applyKinds = []applyKind{
 	{"payment-iou", buildPaymentIOU},
 	{"offer-create-cross", buildOfferCreateCross},
 	{"nftoken-mint", buildNFTokenMint},
+	{"payment-mpt", buildPaymentMPT},
+	{"offer-create-amm", buildOfferCreateAMM},
 }
 
 // BenchmarkApplyTransaction applies one signed transaction blob to a fresh
@@ -143,10 +150,7 @@ func finish(tb testing.TB, env *jtx.TestEnv, signer *jtx.Account, transaction tx
 	if err != nil {
 		tb.Fatal(err)
 	}
-	rules := env.Ledger().Rules()
-	if rules == nil {
-		rules = amendment.AllSupportedRules()
-	}
+	rules := env.Rules()
 	return applyFixture{
 		parent: parent,
 		blob:   blob,
@@ -212,4 +216,41 @@ func buildNFTokenMint(tb testing.TB) applyFixture {
 	minter := jtx.NewAccount("minter")
 	env.FundAmount(minter, uint64(jtx.XRP(10_000)))
 	return finish(tb, env, minter, nft.NFTokenMint(minter, 7).URI("ipfs://bench").Build())
+}
+
+func buildPaymentMPT(tb testing.TB) applyFixture {
+	env := jtx.NewTestEnv(tb)
+	issuer, bob := jtx.NewAccount("issuer"), jtx.NewAccount("bob")
+	env.FundAmount(issuer, uint64(jtx.XRP(10_000)))
+	env.FundAmount(bob, uint64(jtx.XRP(10_000)))
+	env.Close()
+	issuanceSeq := env.Seq(issuer)
+	jtx.RequireTxSuccess(tb, env.Submit(mpt.NewMPTokenIssuanceCreate(issuer.Address)))
+	env.Close()
+	mptID := keylet.MakeMPTID(issuanceSeq, issuer.ID)
+	mptIDHex := strings.ToUpper(hex.EncodeToString(mptID[:]))
+	jtx.RequireTxSuccess(tb, env.Submit(mpt.NewMPTokenAuthorize(bob.Address, mptIDHex)))
+	amount := state.NewMPTAmountWithIssuanceID(25, issuer.Address, mptIDHex)
+	return finish(tb, env, issuer, payment.PayIssued(issuer, bob, amount).Build())
+}
+
+// buildOfferCreateAMM places an offer that crosses an XRP/USD AMM pool with
+// no order book liquidity.
+func buildOfferCreateAMM(tb testing.TB) applyFixture {
+	env := ammbuild.NewAMMTestEnv(tb)
+	env.FundWithIOUs(30_000, 0)
+	jtx.RequireTxSuccess(tb, env.Submit(ammbuild.AMMCreate(env.Alice, ammbuild.XRPAmount(10_000), jtx.USD(env.GW, 10_000)).Build()))
+	carol, before := env.Carol, jtx.USD(env.GW, 30_000)
+	fixture := finish(tb, env.TestEnv, carol, offerbuild.OfferCreate(carol, jtx.USD(env.GW, 100), jtx.XRPTxAmountFromXRP(110)).Build())
+	fixture.check = func(t *testing.T, view *ledger.Ledger) {
+		t.Helper()
+		got, err := tx.AccountFundsNoFreezeStrict(view, carol.ID, before, drops.Fees{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Compare(before) <= 0 {
+			t.Fatalf("carol holds %s USD after crossing the pool, want more than %s", got.Value(), before.Value())
+		}
+	}
+	return fixture
 }

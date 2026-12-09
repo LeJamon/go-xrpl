@@ -390,10 +390,16 @@ func ParseDirectoryNode(data []byte) (*DirectoryNode, error) {
 	if err := decoded.Decode(data); err != nil {
 		return nil, fmt.Errorf("failed to decode DirectoryNode: %w", err)
 	}
+	return DirectoryNodeFromEntry(&decoded)
+}
+
+// DirectoryNodeFromEntry builds the parsed form of a decoded DirectoryNode, as
+// ParseDirectoryNode does after decoding. The result shares decoded's contents.
+func DirectoryNodeFromEntry(decoded *ledgerfields.DirectoryNode) (*DirectoryNode, error) {
 	dir := &DirectoryNode{
 		Flags:             decoded.Flags,
 		PreviousTxnLgrSeq: decoded.PreviousTxnLgrSeq,
-		decoded:           decoded,
+		decoded:           *decoded,
 	}
 	var err error
 	dir.RootIndex, err = decoded.GetRootIndex()

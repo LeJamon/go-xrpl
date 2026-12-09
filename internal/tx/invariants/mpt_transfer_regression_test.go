@@ -21,6 +21,7 @@ func TestMPTTransferDeletedHoldingAndFailureMatrix(t *testing.T) {
 		cleanup, failed, orphan, deleted, changed, wantViolation bool
 	}{
 		{name: "empty orphan deletion", orphan: true, deleted: true},
+		{name: "orphan deletion balance change", orphan: true, deleted: true, changed: true, wantViolation: true},
 		{name: "failed orphan deletion before cleanup", failed: true, orphan: true, deleted: true},
 		{name: "failed orphan deletion after cleanup", cleanup: true, failed: true, orphan: true, deleted: true, wantViolation: true},
 		{name: "orphan increase", orphan: true, changed: true, wantViolation: true},
@@ -61,6 +62,23 @@ func TestMPTTransferDeletedHoldingAndFailureMatrix(t *testing.T) {
 			require.Nil(t, checkValidMPTTransfer(stubTx{txType: protocol.TxTypePayment}, result, []InvariantEntry{change}, view, amendment.EmptyRules()))
 		})
 	}
+
+	t.Run("absent erase image versus zero balance", func(t *testing.T) {
+		encode := func(account [20]byte, amount uint64) []byte {
+			return mustSerializeMPT(t, &state.MPTokenData{Account: account, MPTokenIssuanceID: id, MPTAmount: amount})
+		}
+		changes := []InvariantEntry{
+			{EntryType: entry.TypeMPToken, Key: keylet.MPTokenByID(id, sender).Key, Before: encode(sender, 1), IsDelete: true},
+			{EntryType: entry.TypeMPToken, After: encode(receiver, 1)},
+		}
+		view := mapView{data: map[[32]byte][]byte{
+			keylet.MPTIssuance(id).Key: mustSerializeMPTIssuance(t, &state.MPTokenIssuanceData{Issuer: issuer, Sequence: 1}),
+		}}
+		tx := stubTx{txType: protocol.TxTypePayment}
+		require.Nil(t, checkValidMPTTransfer(tx, TesSUCCESS, changes, view, mptInvariantRules()))
+		changes[0].DeleteFinal = encode(sender, 0)
+		require.NotNil(t, checkValidMPTTransfer(tx, TesSUCCESS, changes, view, mptInvariantRules()))
+	})
 
 	t.Run("failed lock movement", func(t *testing.T) {
 		locked := uint64(5)

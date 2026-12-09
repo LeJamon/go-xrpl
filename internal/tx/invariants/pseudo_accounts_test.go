@@ -44,6 +44,57 @@ func TestValidPseudoAccounts_Valid(t *testing.T) {
 	}
 }
 
+func TestValidPseudoAccounts_PresenceZeroDesignators(t *testing.T) {
+	rules := rulesWithSingleAssetVaultOnly()
+	zero := strings.Repeat("0", 64)
+	for _, field := range []string{"AMMID", "VaultID", "LoanBrokerID"} {
+		t.Run(field, func(t *testing.T) {
+			after := mustEncode(t, map[string]any{
+				"LedgerEntryType":   "AccountRoot",
+				"Account":           testPseudoAddr,
+				"Balance":           "0",
+				"Sequence":          uint32(0),
+				"OwnerCount":        uint32(0),
+				"Flags":             LsfDisableMaster | LsfDefaultRipple | LsfDepositAuth,
+				field:               zero,
+				"PreviousTxnID":     zero,
+				"PreviousTxnLgrSeq": uint32(0),
+			})
+			created := []InvariantEntry{{EntryType: entry.TypeAccountRoot, After: after}}
+			if v := checkValidPseudoAccounts(created, rules); v != nil {
+				t.Fatalf("present zero %s: unexpected violation %v", field, v)
+			}
+			view := stubView{seq: 100}
+			if v := checkValidNewAccountRoot("AMMCreate", TesSUCCESS, created, view, rules); v != nil {
+				t.Fatalf("AMMCreate with present zero %s: %v", field, v)
+			}
+			if v := checkValidNewAccountRoot("Payment", TesSUCCESS, created, view, rules); v == nil || !strings.Contains(v.Message, "pseudo-account created by a wrong transaction type") {
+				t.Fatalf("Payment creating a pseudo-account with zero %s: got %v", field, v)
+			}
+		})
+	}
+}
+
+func TestValidPseudoAccounts_PresentEmptyRegularKey(t *testing.T) {
+	rules := rulesWithSingleAssetVaultOnly()
+	zero := strings.Repeat("0", 64)
+	after := mustEncode(t, map[string]any{
+		"LedgerEntryType":   "AccountRoot",
+		"Account":           testPseudoAddr,
+		"Balance":           "0",
+		"Sequence":          uint32(0),
+		"OwnerCount":        uint32(0),
+		"Flags":             LsfDisableMaster | LsfDefaultRipple | LsfDepositAuth,
+		"VaultID":           zero,
+		"RegularKey":        "",
+		"PreviousTxnID":     zero,
+		"PreviousTxnLgrSeq": uint32(0),
+	})
+	if v := checkValidPseudoAccounts([]InvariantEntry{{EntryType: entry.TypeAccountRoot, After: after}}, rules); v == nil || !strings.Contains(v.Message, "has a regular key") {
+		t.Fatalf("present empty RegularKey: got %v", v)
+	}
+}
+
 // TestValidPseudoAccounts_Violations ports the mutation cases from rippled's
 // testValidPseudoAccounts (Invariants_test.cpp:1560-1640).
 func TestValidPseudoAccounts_Violations(t *testing.T) {

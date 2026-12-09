@@ -38,67 +38,78 @@ func isThreadedType(entryType entry.Type, fixPreviousTxnIDEnabled bool) bool {
 	return true
 }
 
+type threadedEntry interface {
+	entry.Entry
+	Encode() ([]byte, error)
+	HasPreviousTxnID() bool
+	GetPreviousTxnID() ([32]byte, error)
+	SetPreviousTxnIDValue([32]byte)
+	SetPreviousTxnLgrSeq(uint32)
+}
+
+func previousTxn(e threadedEntry) (id [32]byte, seq uint32, err error) {
+	if e.HasPreviousTxnID() {
+		if id, err = e.GetPreviousTxnID(); err != nil {
+			return [32]byte{}, 0, err
+		}
+	}
+	_, seq = e.PreviousTxn()
+	return id, seq, nil
+}
+
 // threadItem updates PreviousTxnID and PreviousTxnLgrSeq on the entry
 // Returns the previous values for metadata inclusion
 // The entry data is modified in place
-func threadItem(data []byte, txHash [32]byte, ledgerSeq uint32) (prevTxnID [32]byte, prevLgrSeq uint32, newData []byte, changed bool) {
+func (m decodedImages) threadItem(data []byte, txHash [32]byte, ledgerSeq uint32) (prevTxnID [32]byte, prevLgrSeq uint32, newData []byte, changed bool) {
 	typ, err := state.DecodeType(data)
 	if err != nil {
 		return prevTxnID, prevLgrSeq, data, false
 	}
-	decoded := entry.New(typ)
-	setter, ok := decoded.(interface {
-		Encode() ([]byte, error)
-		HasPreviousTxnID() bool
-		GetPreviousTxnID() ([32]byte, error)
-		SetPreviousTxnIDValue([32]byte)
-		SetPreviousTxnLgrSeq(uint32)
-	})
-	if !ok {
-		return prevTxnID, prevLgrSeq, data, false
-	}
-	if err := decoded.Decode(data); err != nil {
-		return prevTxnID, prevLgrSeq, data, false
-	}
-
-	// Get current PreviousTxnID and PreviousTxnLgrSeq
-	if setter.HasPreviousTxnID() {
-		prevTxnID, err = setter.GetPreviousTxnID()
+	if known, ok := m.lookup(data, typ).(threadedEntry); ok {
+		prevTxnID, prevLgrSeq, err = previousTxn(known)
 		if err != nil {
 			return [32]byte{}, 0, data, false
 		}
+		if prevTxnID == txHash {
+			return prevTxnID, prevLgrSeq, data, false
+		}
 	}
-	_, prevLgrSeq = decoded.PreviousTxn()
-
-	// Check if already threaded to this transaction
+	decoded, ok := entry.New(typ).(threadedEntry)
+	if !ok {
+		return [32]byte{}, 0, data, false
+	}
+	if err := decoded.Decode(data); err != nil {
+		return [32]byte{}, 0, data, false
+	}
+	prevTxnID, prevLgrSeq, err = previousTxn(decoded)
+	if err != nil {
+		return [32]byte{}, 0, data, false
+	}
 	if prevTxnID == txHash {
+		m.remember(data, decoded)
 		return prevTxnID, prevLgrSeq, data, false
 	}
 
-	setter.SetPreviousTxnIDValue(txHash)
-	setter.SetPreviousTxnLgrSeq(ledgerSeq)
-	newData, err = setter.Encode()
+	decoded.SetPreviousTxnIDValue(txHash)
+	decoded.SetPreviousTxnLgrSeq(ledgerSeq)
+	newData, err = decoded.Encode()
 	if err != nil {
 		return prevTxnID, prevLgrSeq, data, false
 	}
-
+	m.remember(newData, decoded)
 	return prevTxnID, prevLgrSeq, newData, true
 }
 
-// getOwnerAccounts returns the account IDs that own this ledger entry.
+// ownerAccounts returns the account IDs that own this ledger entry.
 // These accounts should have their PreviousTxnID/PreviousTxnLgrSeq updated.
 // Reference: rippled ApplyStateTable.cpp threadOwners() lines 659-695.
-func getOwnerAccounts(data []byte, entryType entry.Type) [][20]byte {
+func (m decodedImages) ownerAccounts(data []byte, entryType entry.Type) [][20]byte {
 	var owners [][20]byte
-
-	decoded := entry.New(entryType)
-	if decoded == nil {
-		return owners
-	}
-	if err := decoded.Decode(data); err != nil {
-		return owners
-	}
 	if entryType == entry.TypeAccountRoot {
+		return owners
+	}
+	decoded, err := m.decode(data, entryType)
+	if err != nil {
 		return owners
 	}
 	addAccount := func(id [20]byte, err error) {

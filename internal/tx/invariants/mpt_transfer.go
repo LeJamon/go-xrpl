@@ -15,11 +15,9 @@ import (
 )
 
 type mptInvariantTransferChange struct {
-	before    uint64
-	beforeSet bool
-	after     uint64
-	afterSet  bool
-	deleted   bool
+	before   uint64
+	after    uint64
+	afterSet bool
 }
 
 // mptInvariantView adapts the invariant read view to the state-layer view used
@@ -72,7 +70,7 @@ func checkValidMPTTransfer(tx Transaction, result Result, entries []InvariantEnt
 	deletedAuthorized := make(map[[32]byte]bool)
 	for _, e := range entries {
 		if e.EntryType == entry.TypeAccountRoot && e.Before != nil {
-			account, err := state.ParseAccountRoot(e.Before)
+			account, err := e.accountRoot(e.Before)
 			if err != nil {
 				return invalidMPTTransfer(fmt.Sprintf("AccountRoot before: %v", err))
 			}
@@ -86,19 +84,13 @@ func checkValidMPTTransfer(tx Transaction, result Result, entries []InvariantEnt
 		if e.EntryType != entry.TypeMPToken {
 			continue
 		}
-		var beforeToken *state.MPTokenData
 		setImage := func(data []byte, before bool) *InvariantViolation {
 			if data == nil {
 				return nil
 			}
-			token, err := state.ParseMPToken(data)
+			token, err := e.mpToken(data)
 			if err != nil {
 				return invalidMPTTransfer(fmt.Sprintf("MPToken: %v", err))
-			}
-			if before {
-				beforeToken = token
-			} else if beforeToken != nil && (beforeToken.MPTokenIssuanceID != token.MPTokenIssuanceID || beforeToken.Account != token.Account) {
-				return invalidMPTTransfer("MPToken issuance or holder changed")
 			}
 			byHolder := changes[token.MPTokenIssuanceID]
 			if byHolder == nil {
@@ -112,9 +104,7 @@ func checkValidMPTTransfer(tx Transaction, result Result, entries []InvariantEnt
 			}
 			if before {
 				change.before = token.MPTAmount
-				change.beforeSet = true
 				if e.IsDelete {
-					change.deleted = true
 					deletedKey := e.Key
 					if deletedKey == ([32]byte{}) {
 						deletedKey = keylet.MPTokenByID(token.MPTokenIssuanceID, token.Account).Key
@@ -134,21 +124,8 @@ func checkValidMPTTransfer(tx Transaction, result Result, entries []InvariantEnt
 		if e.IsDelete {
 			after = e.DeleteFinal
 		}
-		if after != nil {
-			if v := setImage(after, false); v != nil {
-				return v
-			}
-		} else if e.IsDelete && e.Before != nil {
-			// A deleted MPToken has a zero final balance. Preserve that image
-			// when metadata does not carry sMD_DeleteFinal.
-			token, err := state.ParseMPToken(e.Before)
-			if err != nil {
-				return invalidMPTTransfer(fmt.Sprintf("deleted MPToken: %v", err))
-			}
-			byHolder := changes[token.MPTokenIssuanceID]
-			change := byHolder[token.Account]
-			change.after = 0
-			change.afterSet = true
+		if v := setImage(after, false); v != nil {
+			return v
 		}
 	}
 	if fix340Enabled && result != TesSUCCESS && len(deletedAuthorized) != 0 {
@@ -163,7 +140,7 @@ func checkValidMPTTransfer(tx Transaction, result Result, entries []InvariantEnt
 		}
 		if issuanceRaw == nil {
 			for _, change := range byHolder {
-				if !change.deleted && change.afterSet && change.before != change.after {
+				if change.afterSet && change.before != change.after {
 					return invalidMPTTransfer("orphaned MPToken balance changed")
 				}
 			}
@@ -177,24 +154,16 @@ func checkValidMPTTransfer(tx Transaction, result Result, entries []InvariantEnt
 		senders, receivers := 0, 0
 		invalid := false
 		for account, change := range byHolder {
-			before := uint64(0)
-			if change.beforeSet {
-				before = change.before
-			}
-			after := uint64(0)
-			if change.afterSet {
-				after = change.after
-			}
-			if !change.afterSet || before == after {
+			if !change.afterSet || change.before == change.after {
 				continue
 			}
-			if after > before {
+			if change.after > change.before {
 				receivers++
 			} else {
 				senders++
 			}
 			if (!loanDefaultMPTFreezeExempt(loanDefault, issuanceID, account) && mptutil.IsFrozen(viewForMPT, issuanceID, account)) ||
-				!mptTransferAuthorized(viewForMPT, issuanceID, issuer, account, issuance.Flags&entry.LsfMPTRequireAuth != 0, pseudoBefore, pseudoSeen, deletedAuthorized, change) {
+				!mptTransferAuthorized(viewForMPT, issuanceID, issuer, account, issuance.Flags&entry.LsfMPTRequireAuth != 0, pseudoBefore, pseudoSeen, deletedAuthorized) {
 				invalid = true
 			}
 		}
@@ -228,7 +197,6 @@ func mptTransferAuthorized(
 	pseudoBefore map[[20]byte]bool,
 	pseudoSeen map[[20]byte]bool,
 	deletedAuthorized map[[32]byte]bool,
-	change *mptInvariantTransferChange,
 ) bool {
 	if account == issuer || (pseudoSeen[account] && pseudoBefore[account]) {
 		return true
@@ -241,8 +209,8 @@ func mptTransferAuthorized(
 			}
 		}
 	}
-	if change.deleted {
-		return !requireAuth || deletedAuthorized[keylet.MPTokenByID(issuanceID, account).Key]
+	if authorized, ok := deletedAuthorized[keylet.MPTokenByID(issuanceID, account).Key]; ok {
+		return !requireAuth || authorized
 	}
 	parentCloseTime := uint32(0)
 	if provider, ok := view.(interface{ ParentCloseTime() uint32 }); ok {
@@ -361,7 +329,7 @@ func checkValidMPTBalanceChanges(
 		return change
 	}
 	var overflow bool
-	update := func(data []byte, before bool) error {
+	update := func(e InvariantEntry, data []byte, before bool) error {
 		if data == nil {
 			return nil
 		}
@@ -371,7 +339,7 @@ func checkValidMPTBalanceChanges(
 		}
 		switch typ {
 		case entry.TypeMPTokenIssuance:
-			issuance, err := state.ParseMPTokenIssuance(data)
+			issuance, err := e.mpTokenIssuance(data)
 			if err != nil {
 				return err
 			}
@@ -390,7 +358,7 @@ func checkValidMPTBalanceChanges(
 			}
 			get(id).outstanding[order] = issuance.OutstandingAmount
 		case entry.TypeMPToken:
-			token, err := state.ParseMPToken(data)
+			token, err := e.mpToken(data)
 			if err != nil {
 				return err
 			}
@@ -415,14 +383,14 @@ func checkValidMPTBalanceChanges(
 	}
 
 	for _, change := range entries {
-		if err := update(change.Before, true); err != nil {
+		if err := update(change, change.Before, true); err != nil {
 			return mptBalanceViolation(rules, fmt.Sprintf("could not parse MPT entry: %v", err))
 		}
 		after := change.After
 		if change.IsDelete {
 			after = change.DeleteFinal
 		}
-		if err := update(after, false); err != nil {
+		if err := update(change, after, false); err != nil {
 			return mptBalanceViolation(rules, fmt.Sprintf("could not parse MPT entry: %v", err))
 		}
 	}

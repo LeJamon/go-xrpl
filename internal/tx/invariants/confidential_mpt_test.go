@@ -122,6 +122,62 @@ func TestValidConfidentialMPTokenStateRules(t *testing.T) {
 	}
 }
 
+func TestConfidentialMPTEmptyBalanceFields(t *testing.T) {
+	issuer := [20]byte{1}
+	id := keylet.MakeMPTID(3, issuer)
+	encode := func(token state.MPTokenData) []byte {
+		token.Account = [20]byte{2}
+		token.MPTokenIssuanceID = id
+		return mustSerializeConfidentialToken(t, &token)
+	}
+	noBalances := encode(state.MPTokenData{})
+	coreBalances := state.MPTokenData{
+		ConfidentialBalanceInbox: []byte{}, ConfidentialBalanceSpending: []byte{}, IssuerEncryptedBalance: []byte{},
+	}
+	core := encode(coreBalances)
+	withAuditor := coreBalances
+	withAuditor.AuditorEncryptedBalance = []byte{}
+
+	for _, tc := range []struct {
+		name            string
+		before, after   []byte
+		capable, erased bool
+		want            string
+	}{
+		{name: "inbox alone", after: encode(state.MPTokenData{ConfidentialBalanceInbox: []byte{}}), capable: true, want: "MPToken encrypted field existence inconsistency"},
+		{name: "auditor alone", after: encode(state.MPTokenData{AuditorEncryptedBalance: []byte{}}), capable: true, want: "MPToken encrypted field existence inconsistency"},
+		{name: "core fields with capability", after: core, capable: true},
+		{name: "add empty auditor without capability", before: core, after: encode(withAuditor), want: "MPToken encrypted fields changed without issuance capability"},
+		{name: "unchanged core fields", before: core, after: core},
+		{name: "remove empty spending without changing version", before: core, after: noBalances, capable: true, want: "ConfidentialBalanceSpending changed without ConfidentialBalanceVersion"},
+		{name: "remove empty spending with new version", before: core, after: encode(state.MPTokenData{ConfidentialBalanceVersion: 1}), capable: true},
+		{name: "erase with confidential outstanding", before: core, after: core, capable: true, erased: true, want: "MPToken deleted with encrypted fields while ConfidentialOutstandingAmount is non-zero"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issuance := state.MPTokenIssuanceData{Issuer: issuer, Sequence: 3, OutstandingAmount: 1, ConfidentialOutstandingAmount: 1}
+			if tc.capable {
+				issuance.Flags = entry.LsfMPTCanHoldConfidentialBalance
+			}
+			view := confidentialMPTView{entries: map[keylet.Keylet][]byte{
+				keylet.MPTIssuance(id): mustSerializeMPTIssuance(t, &issuance),
+			}}
+			change := InvariantEntry{EntryType: entry.TypeMPToken, Before: tc.before, After: tc.after}
+			if tc.erased {
+				change.IsDelete, change.DeleteFinal, change.After = true, tc.after, nil
+			}
+			changes := withImageCaches([]InvariantEntry{change})
+			v := checkValidConfidentialMPToken(stubTx{txType: protocol.TxTypePayment}, TesSUCCESS, changes, view, nil)
+			if tc.want == "" {
+				if v != nil {
+					t.Fatalf("unexpected violation: %v", v)
+				}
+			} else if v == nil || v.Message != tc.want {
+				t.Fatalf("violation = %v, want %q", v, tc.want)
+			}
+		})
+	}
+}
+
 func TestValidConfidentialMPTokenDeletionGuard(t *testing.T) {
 	issuer := [20]byte{1}
 	holder := [20]byte{2}
