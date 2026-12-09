@@ -227,7 +227,6 @@ func TestAcquisitionWriteFailureIsLocalFailure(t *testing.T) {
 			require.ErrorIs(t, result.persistenceErr, family.err)
 			require.ErrorIs(t, result.persistenceErr, inbound.ErrPersistence)
 			require.Equal(t, standardReplayFailurePersistence, result.failureClass)
-			require.Empty(t, result.badData)
 			require.False(t, result.complete)
 			require.False(t, ledger.IsComplete())
 		})

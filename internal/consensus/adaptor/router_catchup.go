@@ -3556,7 +3556,6 @@ func (c *catchupReplayCoordinator) handleInboundLedgerDataOwned(
 			} else if errors.Is(err, inbound.ErrHeaderRejected) {
 				c.failInboundAcquisitionWithSnapshot(il, il.Snapshot(), err)
 			} else {
-				c.acquisition.IncPeerBadData(peerID, "ledger-data-base")
 				c.discardFailedInboundAcquisitionWithSnapshot(il, il.Snapshot(), err)
 			}
 			return true, false

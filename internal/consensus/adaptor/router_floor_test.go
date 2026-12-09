@@ -111,7 +111,6 @@ func TestRouter_HashOnlyHeaderBelowFloorTerminatesConsensusTarget(t *testing.T) 
 	}})
 	require.True(t, result.remove)
 	require.True(t, result.policyFailure)
-	require.Empty(t, result.badData, "a valid but locally stale header must not blame its peer")
 	r.catchupReplay.handleAcquisitionWorkResult(result)
 
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(target))

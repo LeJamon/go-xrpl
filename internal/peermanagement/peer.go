@@ -2018,8 +2018,6 @@ func chargeForReason(reason string) resource.Charge {
 		"validation-known-invalid":
 		return resource.FeeInvalidData()
 	case "replay-delta-verify",
-		"ledger-data-base",
-		"ledger-data-state",
 		"squelch-duration",
 		"squelch-malformed-pubkey",
 		"message-too-large",
