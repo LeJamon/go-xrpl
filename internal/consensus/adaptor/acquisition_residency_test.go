@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger"
-	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
@@ -27,18 +26,13 @@ func TestAcquiredLedgerSuccessorsReleaseCleanResidency(t *testing.T) {
 	require.NoError(t, err)
 	family := backend.New(db, backend.NodeStoreOptions{CleanCacheBytes: cleanCacheLimit})
 	t.Cleanup(func() { require.NoError(t, family.Close()) })
-	svc, err := service.New(service.Config{
-		Standalone:      true,
-		GenesisConfig:   genesis.DefaultConfig(),
-		NodeStore:       db,
-		SHAMapFamily:    family,
-		LedgerCacheSize: 8,
-	})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
+	f := newRouterFixture(t, withReplaySupport(), withServiceConfig(func(c *service.Config) {
+		c.NodeStore = db
+		c.SHAMapFamily = family
+		c.LedgerCacheSize = 8
+	}))
+	svc, router := f.svc, f.router
 	t.Cleanup(svc.Stop)
-	a, _ := newRecordingAdaptor(t, svc)
-	router := newTestRouter(nil, a, nil)
 	router.SetAcquisitionFamily(family)
 	c := router.catchupReplay
 	c.acquisitionStore.start(ctx)

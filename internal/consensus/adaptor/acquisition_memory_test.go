@@ -20,7 +20,7 @@ import (
 
 func TestAcquisitionInboxWaitsForPendingLedgerCapacity(t *testing.T) {
 	ledger, replies := newWideWorkLedger(t)
-	router := newTestRouter(nil, newTestAdaptor(t), nil)
+	router := newRouterFixture(t).router
 	router.catchupReplay.fetchTracker.Track(ledger)
 	inbox := make(chan *peermanagement.InboundMessage, 1)
 	router.SetAcqInbox(inbox)
@@ -481,18 +481,6 @@ func TestAcquisitionWorkPartialRequestWaitsForReply(t *testing.T) {
 	}
 }
 
-type partialMemoryFamily struct {
-	shamap.Family
-	blocked [32]byte
-}
-
-func (f *partialMemoryFamily) Fetch(ctx context.Context, hash [32]byte) ([]byte, error) {
-	if hash == f.blocked {
-		return nil, shamap.ErrAcquisitionMemory
-	}
-	return f.Family.Fetch(ctx, hash)
-}
-
 func newMissingWorkLedger(t *testing.T, memoryLimited bool) *inbound.Ledger {
 	t.Helper()
 	source := newWideWorkSource(t, 4)
@@ -503,7 +491,14 @@ func newMissingWorkLedger(t *testing.T, memoryLimited bool) *inbound.Ledger {
 	h := header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 2043, AccountHash: root}
 	headerData := header.AddRaw(h, false)
 	hash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
-	family := &partialMemoryFamily{Family: backend.NewMemory()}
+	var blocked [32]byte
+	store := backend.NewMemory()
+	family := &hookFamily{Family: store, fetch: func(ctx context.Context, hash [32]byte) ([]byte, error) {
+		if hash == blocked {
+			return nil, shamap.ErrAcquisitionMemory
+		}
+		return store.Fetch(ctx, hash)
+	}}
 	ledger := inbound.New(hash, h.LedgerIndex, 7, serveTestLogger(), inbound.WithFamily(family))
 	require.NoError(t, ledger.GotBase([]message.LedgerNode{{NodeData: headerData}, {NodeData: rootData}}))
 	wire, err := source.WalkWireNodes()
@@ -512,13 +507,13 @@ func newMissingWorkLedger(t *testing.T, memoryLimited bool) *inbound.Ledger {
 		if node.NodeID[32] == 1 && node.NodeID[0] == 0x10 {
 			reader, err := shamap.DeserializeFromWire(node.Data)
 			require.NoError(t, err)
-			family.blocked = reader.Hash()
+			blocked = reader.Hash()
 			break
 		}
 	}
-	require.NotEqual(t, [32]byte{}, family.blocked)
+	require.NotEqual(t, [32]byte{}, blocked)
 	if !memoryLimited {
-		family.blocked = [32]byte{}
+		blocked = [32]byte{}
 	}
 	return ledger
 }
@@ -527,8 +522,8 @@ func TestSynchronousMissingRequestsKeepMemoryPartial(t *testing.T) {
 	for _, mode := range []string{"reply", "timer", "added peer"} {
 		t.Run(mode, func(t *testing.T) {
 			ledger := newMissingWorkLedger(t, true)
-			sender := &acqRecordingSender{}
-			router := newTestRouter(&mockEngine{}, New(Config{LedgerService: newTestLedgerService(t), Sender: sender}), nil)
+			f := newRouterFixture(t, withEngine(&mockEngine{}), withoutIdentity())
+			router := f.router
 			switch mode {
 			case "reply":
 				router.catchupReplay.requestMissingAcquisitionNodes(ledger, 7)
@@ -537,7 +532,7 @@ func TestSynchronousMissingRequestsKeepMemoryPartial(t *testing.T) {
 			case "added peer":
 				router.catchupReplay.requestMissingAcquisitionNodesFromAddedPeer(ledger, 7)
 			}
-			require.Len(t, sender.stateIndirects(), 1, "resource yield must not discard the partial request")
+			require.Equal(t, 1, f.net.count("RequestStateNodes"), "resource yield must not discard the partial request")
 			require.False(t, ledger.IsComplete())
 		})
 	}

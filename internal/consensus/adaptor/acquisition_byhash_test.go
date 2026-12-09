@@ -8,16 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type byHashPipelineSender struct {
-	acqRecordingSender
-	frames []sentFrame
-}
-
-func (s *byHashPipelineSender) SendPriorityToPeer(peer uint64, frame []byte) error {
-	s.frames = append(s.frames, sentFrame{peerID: peer, frame: frame})
-	return nil
-}
-
 // Peers in this simulation serve only requested objects, not full ledgers or
 // path-based replies. After the initial escalation no timer events are sent.
 func TestAcquisitionByHash_WorkerRefillsOnCacheReplies(t *testing.T) {
@@ -40,8 +30,7 @@ func TestAcquisitionByHash_WorkerRefillsOnCacheReplies(t *testing.T) {
 		delete(cache, hash)
 		return data, ok
 	}
-	sender := &byHashPipelineSender{}
-	router := newTestRouter(nil, New(Config{Sender: sender}), nil)
+	f := newRouterFixture(t, withoutIdentity(), withoutService())
 	events := []acquisitionWorkEvent{{kind: acquisitionWorkTimer, peers: il.Peers(), fetch: fetch}}
 	for round := 0; round < 128 && !il.IsComplete(); round++ {
 		result := processAcquisitionWork(t.Context(), il, events)
@@ -60,12 +49,13 @@ func TestAcquisitionByHash_WorkerRefillsOnCacheReplies(t *testing.T) {
 		seen := make(map[[32]byte]bool)
 		for _, req := range result.requests {
 			require.True(t, req.ByHash)
-			sender.frames = nil
-			require.False(t, router.catchupReplay.sendMissingReplyRequest(il, req))
-			require.Len(t, sender.frames, (len(req.NodeHashes)+maxByHashReplyObjects-1)/maxByHashReplyObjects)
+			sent := f.net.count("SendPriorityToPeer")
+			require.False(t, f.router.catchupReplay.sendMissingReplyRequest(il, req))
+			frames := f.net.calls("SendPriorityToPeer")[sent:]
+			require.Len(t, frames, (len(req.NodeHashes)+maxByHashReplyObjects-1)/maxByHashReplyObjects)
 			outbound := make([][32]byte, 0, len(req.NodeHashes))
-			for _, frame := range sender.frames {
-				require.Equal(t, req.PeerID, frame.peerID)
+			for _, frame := range frames {
+				require.Equal(t, req.PeerID, frame.peer)
 				kind, decoded := decodeFrame(t, frame.frame)
 				require.Equal(t, message.TypeGetObjects, kind)
 				query := decoded.(*message.GetObjectByHash)
@@ -86,7 +76,7 @@ func TestAcquisitionByHash_WorkerRefillsOnCacheReplies(t *testing.T) {
 		events = []acquisitionWorkEvent{{kind: acquisitionWorkLocal, fetch: fetch}}
 	}
 	require.True(t, il.IsComplete())
-	require.Empty(t, sender.stateInd, "peers never supplied path-based state")
+	require.Zero(t, f.net.count("RequestStateNodes"), "peers never supplied path-based state")
 	require.Greater(t, il.Snapshot().StateCacheUseful, uint64(2048))
 	require.Zero(t, il.Snapshot().OutstandingNodes)
 }

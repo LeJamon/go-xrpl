@@ -12,7 +12,7 @@ import (
 
 func TestRetryInboundLedgerAcquisitionsDoesNotDeferForUnrelatedQueuedReply(t *testing.T) {
 	t.Parallel()
-	r, _, _, _ := makeRouter(t)
+	r := newRouterFixture(t, withReplaySupport()).router
 	il := inbound.New([32]byte{0x91}, 42, 7, serveTestLogger())
 	base := time.Now()
 	for i := 1; i <= 6; i++ {
@@ -38,8 +38,12 @@ func TestRetryInboundLedgerAcquisitionsDoesNotDeferForUnrelatedQueuedReply(t *te
 
 func TestMaintenanceRetriesOnConfiguredAcquisitionClock(t *testing.T) {
 	clock := inboundtest.NewFakeClock(time.Unix(1_700_000_000, 0))
-	sender := &recordingSender{acquisitionPeers: []uint64{7}}
-	router := newRouter(nil, New(Config{}), nil, routerNetworkConfig{acquisition: sender, inboundClock: clock}, routerDeps{})
+	f := newRouterFixture(t, withoutIdentity(), withoutService(), withHeaderRequests(),
+		withNetwork(func(n *routerNetworkConfig) { n.inboundClock = clock }))
+	f.net.selectLedgerPeers = func(_ [32]byte, _ uint32, excluded []uint64, max int) []uint64 {
+		return pickPeers([]uint64{7}, excluded, max)
+	}
+	router := f.router
 	hash := [32]byte{0x92}
 	trackCatchupPeer(router, 7, 42, hash)
 	_, started, _ := router.RequestLedger(hash, 42)
@@ -54,6 +58,6 @@ func TestMaintenanceRetriesOnConfiguredAcquisitionClock(t *testing.T) {
 		clock.Advance(time.Nanosecond)
 		router.maintenanceTick()
 		require.Equal(t, retry+1, acquisition.Timeouts())
-		require.Len(t, sender.legacyCalls(), retry+2)
+		require.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), retry+2)
 	}
 }

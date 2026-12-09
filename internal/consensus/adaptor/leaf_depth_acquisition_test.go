@@ -65,7 +65,8 @@ func TestWalkDiscoveredInvalidMapFailsAcquisition(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, sender := makeRouterWithBadDataRecorder(t)
+			f := newRouterFixture(t, withReplaySupport(), withUNL())
+			r := f.router
 			ledger := newStoredLeafDepthAcquisition(t, r)
 			hash := ledger.Hash()
 
@@ -73,7 +74,7 @@ func TestWalkDiscoveredInvalidMapFailsAcquisition(t *testing.T) {
 
 			require.Nil(t, r.catchupReplay.fetchTracker.Find(hash), "acquisition removed")
 			require.True(t, r.catchupReplay.catchupRetryBlocked(hash, time.Now()), "failed, not discarded")
-			require.Empty(t, sender.getBadDataCalls(), "no peer is charged for a walk verdict")
+			require.Empty(t, f.net.calls("IncPeerBadData"), "no peer is charged for a walk verdict")
 		})
 	}
 }
