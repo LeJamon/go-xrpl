@@ -434,7 +434,11 @@ func (s *Server) GetLedgerEntry(ctx context.Context, req *rpcv1.GetLedgerEntryRe
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}
-	resolved, err := s.resolveLedgerContext(ctx, req.GetLedger())
+	specifier := req.GetLedger()
+	if specifier == nil {
+		specifier = &rpcv1.LedgerSpecifier{}
+	}
+	resolved, err := s.resolveLedgerContext(ctx, specifier)
 	if err != nil {
 		return nil, err
 	}
@@ -457,7 +461,7 @@ func (s *Server) GetLedgerEntry(ctx context.Context, req *rpcv1.GetLedgerEntryRe
 			Data: data,
 			Key:  cloneHash(key),
 		},
-		Ledger: req.GetLedger(),
+		Ledger: specifier,
 	}, nil
 }
 

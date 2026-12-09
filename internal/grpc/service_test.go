@@ -11,6 +11,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/LeJamon/go-xrpl/codec/addresscodec"
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
@@ -997,6 +998,9 @@ func TestGRPC_GetLedgerEntry_ReadsSelectedView(t *testing.T) {
 			resp, err := srv.GetLedgerEntry(t.Context(), &rpcv1.GetLedgerEntryRequest{Key: key[:], Ledger: tc.spec})
 			if err != nil {
 				t.Fatal(err)
+			}
+			if !proto.Equal(resp.GetLedger(), tc.spec) {
+				t.Errorf("response ledger = %v, want %v", resp.GetLedger(), tc.spec)
 			}
 			obj := resp.GetLedgerObject()
 			if !bytes.Equal(obj.GetKey(), key[:]) || !bytes.Equal(obj.GetData(), want) {

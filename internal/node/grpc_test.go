@@ -65,7 +65,7 @@ func newStubLedger(t *testing.T) *ledger.Ledger {
 }
 
 // TestGRPCServer_RoundTrip boots the gRPC listener on an ephemeral port
-// and round-trips GetLedger and GetLedgerData over a real grpc.NewClient
+// and round-trips ledger requests over a real grpc.NewClient
 // connection, exercising the listener wiring against the live
 // XRPLedgerAPIService.
 func TestGRPCServer_RoundTrip(t *testing.T) {
@@ -106,6 +106,15 @@ func TestGRPCServer_RoundTrip(t *testing.T) {
 	}
 	if len(ledgerResp.LedgerHeader) != header.SizeWithHash {
 		t.Errorf("ledger_header size=%d, want %d", len(ledgerResp.LedgerHeader), header.SizeWithHash)
+	}
+
+	key := [32]byte{0x01}
+	entryResp, err := client.GetLedgerEntry(ctx, &rpcv1.GetLedgerEntryRequest{Key: key[:]})
+	if err != nil {
+		t.Fatalf("GetLedgerEntry RPC: %v", err)
+	}
+	if spec := entryResp.GetLedger(); spec == nil || spec.GetLedger() != nil {
+		t.Fatalf("response ledger = %v, want a present, empty LedgerSpecifier", spec)
 	}
 
 	dataResp, err := client.GetLedgerData(ctx, &rpcv1.GetLedgerDataRequest{
