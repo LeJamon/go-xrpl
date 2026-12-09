@@ -8,7 +8,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/replayfault"
-	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
@@ -99,8 +98,7 @@ type replayFaultControl interface {
 
 func (a *LedgerServiceAdapter) backend() Backend {
 	if a.svc == nil {
-		// Service methods can return static data or a context error before accessing ledger state.
-		return (*service.Service)(nil)
+		return unavailableBackend{}
 	}
 	return a.svc
 }
