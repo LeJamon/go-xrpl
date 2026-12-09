@@ -95,7 +95,7 @@ func validatePseudoAccount(e InvariantEntry, after *state.AccountRoot, sponsorsh
 		}
 	}
 
-	if after.RegularKey != "" {
+	if after.HasRegularKey() {
 		return &InvariantViolation{
 			Name:    "ValidPseudoAccounts",
 			Message: "pseudo-account has a regular key",

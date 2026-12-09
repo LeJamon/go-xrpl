@@ -238,6 +238,26 @@ func TestValidAMM_VoteDetectsMPTPoolChange(t *testing.T) {
 	}
 }
 
+func TestValidAMM_VoteDetectsPresentZeroAMMID(t *testing.T) {
+	rules := amendment.NewRules([][32]byte{amendment.FeatureFixAMMv1_3})
+	zero := strings.Repeat("0", 64)
+	account := mustEncode(t, map[string]any{
+		"LedgerEntryType":   "AccountRoot",
+		"Account":           addrHolderA,
+		"Balance":           "0",
+		"Sequence":          uint32(0),
+		"OwnerCount":        uint32(0),
+		"Flags":             uint32(0),
+		"AMMID":             zero,
+		"PreviousTxnID":     zero,
+		"PreviousTxnLgrSeq": uint32(0),
+	})
+	entries := []InvariantEntry{{EntryType: entry.TypeAccountRoot, After: account}}
+	if v := checkValidAMM(stubTx{txType: protocol.TxTypeAMMVote}, TesSUCCESS, entries, stubView{}, rules); v == nil {
+		t.Fatal("present zero AMMID did not mark the AMM pool changed")
+	}
+}
+
 // TestValidAMM_DeleteMustRemoveObject: a successful AMMDelete that leaves the
 // AMM object behind must trip ValidAMM; a delete that removes it satisfies.
 // Reference: rippled InvariantCheck.cpp finalizeDelete (lines 1864-1880).

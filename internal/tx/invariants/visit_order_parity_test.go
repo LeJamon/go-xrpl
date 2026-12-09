@@ -3,10 +3,12 @@ package invariants
 import (
 	"bytes"
 	"encoding/binary"
+	"strings"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
 )
 
@@ -37,6 +39,31 @@ func TestAccountRootsDeletedClean_PseudoAccountLinkedObject(t *testing.T) {
 				t.Fatalf("unexpected violation after the linked object was deleted: %v", v)
 			}
 		})
+	}
+}
+
+func TestAccountRootsDeletedClean_PresentZeroAMMID(t *testing.T) {
+	zero := strings.Repeat("0", 64)
+	data := mustEncode(t, map[string]any{
+		"LedgerEntryType":   "AccountRoot",
+		"Account":           testPseudoAddr,
+		"Balance":           "0",
+		"Sequence":          uint32(0),
+		"OwnerCount":        uint32(0),
+		"Flags":             uint32(0),
+		"AMMID":             zero,
+		"PreviousTxnID":     zero,
+		"PreviousTxnLgrSeq": uint32(0),
+	})
+	entries := []InvariantEntry{{EntryType: entry.TypeAccountRoot, IsDelete: true, Before: data, DeleteFinal: data}}
+	rules := rulesWithSingleAssetVault()
+	ammKey := keylet.AMMByID([32]byte{}).Key
+	left := bookMapView{entries: map[[32]byte][]byte{ammKey: {0}}}
+	if v := checkAccountRootsDeletedClean(entries, left, rules); v == nil {
+		t.Fatal("expected violation when the linked zero-ID AMM object survives")
+	}
+	if v := checkAccountRootsDeletedClean(entries, bookMapView{entries: map[[32]byte][]byte{}}, rules); v != nil {
+		t.Fatalf("unexpected violation after the linked zero-ID AMM object was deleted: %v", v)
 	}
 }
 

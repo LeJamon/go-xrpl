@@ -68,22 +68,35 @@ type AccountRoot struct {
 	decoded                entry.AccountRoot
 }
 
+const zeroHash256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+func hash256FieldPresent(value [32]byte, decoded string, decodedPresent bool) bool {
+	return value != [32]byte{} || (decodedPresent && decoded == zeroHash256)
+}
+
 // HasAMMID reports whether the sfAMMID field is present, the faithful equivalent
-// of rippled's sleAcct->isFieldPresent(sfAMMID). AMMID is a SHA-512Half hash that
-// is never zero when set, and the serializer emits it only when non-zero, so a zero
-// value is the canonical representation of an absent field.
+// of rippled's sleAcct->isFieldPresent(sfAMMID). A zero AMMID can still be
+// present in a decoded ledger entry, so presence is retained from the generated
+// entry while preserving value-based construction and clearing of mutable state.
 func (a *AccountRoot) HasAMMID() bool {
-	return a != nil && a.AMMID != [32]byte{}
+	return a != nil && hash256FieldPresent(a.AMMID, a.decoded.AMMID, a.decoded.HasAMMID())
 }
 
 // HasVaultID reports whether the sfVaultID pseudo-account designator is present.
 func (a *AccountRoot) HasVaultID() bool {
-	return a != nil && a.VaultID != [32]byte{}
+	return a != nil && hash256FieldPresent(a.VaultID, a.decoded.VaultID, a.decoded.HasVaultID())
 }
 
 // HasLoanBrokerID reports whether the sfLoanBrokerID pseudo-account designator is present.
 func (a *AccountRoot) HasLoanBrokerID() bool {
-	return a != nil && a.LoanBrokerID != [32]byte{}
+	return a != nil && hash256FieldPresent(a.LoanBrokerID, a.decoded.LoanBrokerID, a.decoded.HasLoanBrokerID())
+}
+
+// HasRegularKey reports whether the sfRegularKey field is present. The empty
+// AccountID is a valid present value on the wire and must not be confused with
+// an absent field.
+func (a *AccountRoot) HasRegularKey() bool {
+	return a != nil && (a.RegularKey != "" || (a.decoded.HasRegularKey() && a.decoded.RegularKey == ""))
 }
 
 // PseudoAccountFieldCount returns how many pseudo-account designator fields
@@ -246,18 +259,6 @@ func SerializeAccountRoot(account *AccountRoot) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	decodedAMMID, err := account.decoded.GetAMMID()
-	if err != nil {
-		return nil, err
-	}
-	decodedVaultID, err := account.decoded.GetVaultID()
-	if err != nil {
-		return nil, err
-	}
-	decodedLoanBrokerID, err := account.decoded.GetLoanBrokerID()
-	if err != nil {
-		return nil, err
-	}
 	sle := account.decoded
 	if account.Balance > binarytypes.MaxDrops {
 		sle.SetBalance(binarytypes.RawXRPAmount{Drops: account.Balance})
@@ -283,7 +284,7 @@ func SerializeAccountRoot(account *AccountRoot) ([]byte, error) {
 	} else {
 		sle.ClearTransferRate()
 	}
-	if account.RegularKey != "" || (account.decoded.HasRegularKey() && account.decoded.RegularKey == account.RegularKey) {
+	if account.HasRegularKey() {
 		sle.SetRegularKey(account.RegularKey)
 	} else {
 		sle.ClearRegularKey()
@@ -333,17 +334,17 @@ func SerializeAccountRoot(account *AccountRoot) ([]byte, error) {
 	} else {
 		sle.ClearWalletSize()
 	}
-	if account.AMMID != [32]byte{} || (account.decoded.HasAMMID() && decodedAMMID == account.AMMID) {
+	if account.HasAMMID() {
 		sle.SetAMMIDValue(account.AMMID)
 	} else {
 		sle.ClearAMMID()
 	}
-	if account.VaultID != [32]byte{} || (account.decoded.HasVaultID() && decodedVaultID == account.VaultID) {
+	if account.HasVaultID() {
 		sle.SetVaultIDValue(account.VaultID)
 	} else {
 		sle.ClearVaultID()
 	}
-	if account.LoanBrokerID != [32]byte{} || (account.decoded.HasLoanBrokerID() && decodedLoanBrokerID == account.LoanBrokerID) {
+	if account.HasLoanBrokerID() {
 		sle.SetLoanBrokerIDValue(account.LoanBrokerID)
 	} else {
 		sle.ClearLoanBrokerID()

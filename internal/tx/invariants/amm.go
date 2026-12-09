@@ -21,7 +21,7 @@ import (
 //
 // visitEntry phase:
 //   - Track AMM entries: extract account ID and LPTokenBalance from before/after
-//   - Track pool changes: RippleState with lsfAMMNode flag, or AccountRoot with non-zero AMMID
+//   - Track pool changes: RippleState with lsfAMMNode flag, or AccountRoot with AMMID present
 //
 // finalize phase — dispatch by tx type:
 //   AMMVote: LP tokens and pool must not change
@@ -232,7 +232,7 @@ func checkValidAMM(tx Transaction, result Result, entries []InvariantEntry, view
 	// --- visitEntry phase ---
 	// Track AMM entries: extract account ID and LPTokenBalance from before/after.
 	// Track pool changes: RippleState with lsfAMMNode, MPToken with lsfMPTAMM,
-	// or AccountRoot with a non-zero AMMID.
+	// or AccountRoot with AMMID present.
 	var (
 		ammAccount        *[20]byte
 		lptAfter          *Amount
@@ -291,13 +291,10 @@ func checkValidAMM(tx Transaction, result Result, entries []InvariantEntry, view
 					ammPoolChanged = true
 				}
 			} else if e.EntryType == entry.TypeAccountRoot {
-				// Check for non-zero AMMID (AMM pseudo-account)
+				// Check for a present AMMID (AMM pseudo-account).
 				acct, err := e.accountRoot(e.After)
-				if err == nil {
-					var zeroHash [32]byte
-					if acct.AMMID != zeroHash {
-						ammPoolChanged = true
-					}
+				if err == nil && acct.HasAMMID() {
+					ammPoolChanged = true
 				}
 			}
 		}

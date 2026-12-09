@@ -44,6 +44,49 @@ func TestValidPseudoAccounts_Valid(t *testing.T) {
 	}
 }
 
+func TestValidPseudoAccounts_PresenceZeroDesignators(t *testing.T) {
+	rules := rulesWithSingleAssetVaultOnly()
+	zero := strings.Repeat("0", 64)
+	for _, field := range []string{"AMMID", "VaultID", "LoanBrokerID"} {
+		t.Run(field, func(t *testing.T) {
+			after := mustEncode(t, map[string]any{
+				"LedgerEntryType":   "AccountRoot",
+				"Account":           testPseudoAddr,
+				"Balance":           "0",
+				"Sequence":          uint32(0),
+				"OwnerCount":        uint32(0),
+				"Flags":             uint32(LsfDisableMaster | LsfDefaultRipple | LsfDepositAuth),
+				field:               zero,
+				"PreviousTxnID":     zero,
+				"PreviousTxnLgrSeq": uint32(0),
+			})
+			if v := checkValidPseudoAccounts([]InvariantEntry{{EntryType: entry.TypeAccountRoot, After: after}}, rules); v != nil {
+				t.Fatalf("present zero %s: unexpected violation %v", field, v)
+			}
+		})
+	}
+}
+
+func TestValidPseudoAccounts_PresentEmptyRegularKey(t *testing.T) {
+	rules := rulesWithSingleAssetVaultOnly()
+	zero := strings.Repeat("0", 64)
+	after := mustEncode(t, map[string]any{
+		"LedgerEntryType":   "AccountRoot",
+		"Account":           testPseudoAddr,
+		"Balance":           "0",
+		"Sequence":          uint32(0),
+		"OwnerCount":        uint32(0),
+		"Flags":             uint32(LsfDisableMaster | LsfDefaultRipple | LsfDepositAuth),
+		"VaultID":           zero,
+		"RegularKey":        "",
+		"PreviousTxnID":     zero,
+		"PreviousTxnLgrSeq": uint32(0),
+	})
+	if v := checkValidPseudoAccounts([]InvariantEntry{{EntryType: entry.TypeAccountRoot, After: after}}, rules); v == nil || !strings.Contains(v.Message, "has a regular key") {
+		t.Fatalf("present empty RegularKey: got %v", v)
+	}
+}
+
 // TestValidPseudoAccounts_Violations ports the mutation cases from rippled's
 // testValidPseudoAccounts (Invariants_test.cpp:1560-1640).
 func TestValidPseudoAccounts_Violations(t *testing.T) {
