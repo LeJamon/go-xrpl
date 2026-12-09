@@ -4,8 +4,10 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/lending/lmath"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/internal/tx/vault"
 )
 
 // TestBrokerMinimumCover_AmendmentScale pins the fixCleanup3_2_0 min-cover scale
@@ -107,4 +109,15 @@ func TestRoundCoverDeposit(t *testing.T) {
 		t.Fatalf("integral roundCoverDeposit = (%s,%v), want (7,tes)", numStr(got), res)
 	}
 	_ = state.RoundToNearest
+}
+
+func TestCreditToPosteriorBrokerCoverScaleTruncatesIntegralAsset(t *testing.T) {
+	v := &vault.VaultLending{
+		VaultInfo: vault.VaultInfo{Asset: tx.Asset{Currency: "XRP"}},
+		LEVersion: vault.VaultVersionFixedPrecision,
+	}
+	b := &loanBrokerData{CoverAvailable: "1000"}
+	if got := creditToPosteriorBrokerCoverScale(v, b, lmath.Num(106, -1), nil); !got.Equal(lmath.FromDrops(10)) {
+		t.Fatalf("creditToPosteriorBrokerCoverScale() = %s, want 10", numStr(got))
+	}
 }
