@@ -43,32 +43,32 @@ func (a *LedgerServiceAdapter) SetTxBroadcaster(fn func(txBlob []byte)) {
 
 // GetCurrentLedgerIndex returns the current open ledger index
 func (a *LedgerServiceAdapter) GetCurrentLedgerIndex() uint32 {
-	return a.backend().GetCurrentLedgerIndex()
+	return a.svc.GetCurrentLedgerIndex()
 }
 
 // GetClosedLedgerIndex returns the last closed ledger index
 func (a *LedgerServiceAdapter) GetClosedLedgerIndex() uint32 {
-	return a.backend().GetClosedLedgerIndex()
+	return a.svc.GetClosedLedgerIndex()
 }
 
 // GetValidatedLedgerIndex returns the highest validated ledger index
 func (a *LedgerServiceAdapter) GetValidatedLedgerIndex() uint32 {
-	return a.backend().GetValidatedLedgerIndex()
+	return a.svc.GetValidatedLedgerIndex()
 }
 
 // AcceptLedger closes the current open ledger (standalone mode only)
 func (a *LedgerServiceAdapter) AcceptLedger(ctx context.Context) (uint32, error) {
-	return a.backend().AcceptLedger(ctx)
+	return a.svc.AcceptLedger(ctx)
 }
 
 // IsStandalone returns true if running in standalone mode
 func (a *LedgerServiceAdapter) IsStandalone() bool {
-	return a.backend().IsStandalone()
+	return a.svc.IsStandalone()
 }
 
 // GetServerInfo returns server status information
 func (a *LedgerServiceAdapter) GetServerInfo() types.LedgerServerInfo {
-	info := a.backend().GetServerInfo()
+	info := a.svc.GetServerInfo()
 	return types.LedgerServerInfo{
 		Standalone:                info.Standalone,
 		ServerState:               info.ServerState,
@@ -97,5 +97,5 @@ func (a *LedgerServiceAdapter) GetServerInfo() types.LedgerServerInfo {
 
 // GetCurrentFees returns the current fee settings.
 func (a *LedgerServiceAdapter) GetCurrentFees() (baseFee, reserveBase, reserveIncrement uint64) {
-	return a.backend().GetCurrentFees()
+	return a.svc.GetCurrentFees()
 }
