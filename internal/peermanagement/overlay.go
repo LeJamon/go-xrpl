@@ -1199,9 +1199,6 @@ func (o *Overlay) submitServeForPeerOwned(
 	if exists && peer.closed.Load() {
 		return false
 	}
-	if exists && admission.Cost() > 0 {
-		peer.Charge(admission, "serve request admission")
-	}
 	o.lifecycleMu.Lock()
 	scheduler := o.serveScheduler
 	serveCtx := o.ctx
@@ -1209,10 +1206,10 @@ func (o *Overlay) submitServeForPeerOwned(
 	o.lifecycleMu.Unlock()
 	if lifecycleState == overlayLifecycleStopping || lifecycleState == overlayLifecycleStopped {
 		o.droppedServeJobs.Add(1)
-		if exists {
-			peer.Charge(resource.FeeRequestNoReply(), "serve scheduler stopped")
-		}
 		return false
+	}
+	if exists && admission.Cost() > 0 {
+		peer.Charge(admission, "serve request admission")
 	}
 	if scheduler == nil {
 		if exists {
