@@ -11,8 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Every ledger entry type's RPC name, the two aliases and "index" must reach a
-// selector parser rather than fall through to "no params".
 func TestLedgerEntryDispatchesEverySelector(t *testing.T) {
 	selectors := []string{"index", "account_root", "ripple_state"}
 	for _, info := range protocol.LedgerEntryTypes() {
