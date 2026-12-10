@@ -14,7 +14,10 @@ func TestSubmitServe_RefusedJobIsNotCharged(t *testing.T) {
 	for _, state := range []overlayLifecycleState{overlayLifecycleStopping, overlayLifecycleRunning} {
 		o := &Overlay{peers: make(map[PeerID]*Peer), lifecycleState: state}
 		o.serveScheduler = NewServeScheduler(t.Context(), ServeSchedulerConfig{})
-		o.serveScheduler.Close()
+		t.Cleanup(o.serveScheduler.Close)
+		if state == overlayLifecycleRunning {
+			o.serveScheduler.Close()
+		}
 		peer := newServeTestPeer(t, PeerID(402))
 		charges := recordPeerCharges(peer)
 		o.peers[peer.ID()] = peer

@@ -199,7 +199,7 @@ func (s *ServeScheduler) SubmitOwned(
 	run func(context.Context),
 	discard func(),
 ) bool {
-	return s.submitOwned(ctx, peerID, 0, run, discard)
+	return s.submitOwned(ctx, peerID, 0, run, discard) == serveAccepted
 }
 
 // SubmitOwnedBytes is SubmitOwned with an explicit retained-byte charge. The
@@ -212,8 +212,16 @@ func (s *ServeScheduler) SubmitOwnedBytes(
 	run func(context.Context),
 	discard func(),
 ) bool {
-	return s.submitOwned(ctx, peerID, retainedBytes, run, discard)
+	return s.submitOwned(ctx, peerID, retainedBytes, run, discard) == serveAccepted
 }
+
+type serveAdmission uint8
+
+const (
+	serveRejected serveAdmission = iota
+	serveFull
+	serveAccepted
+)
 
 func (s *ServeScheduler) submitOwned(
 	ctx context.Context,
@@ -221,15 +229,15 @@ func (s *ServeScheduler) submitOwned(
 	retainedBytes int64,
 	run func(context.Context),
 	discard func(),
-) bool {
+) serveAdmission {
 	if run == nil {
-		return false
+		return serveRejected
 	}
 	if retainedBytes < 0 {
 		s.mu.Lock()
 		s.dropped.Add(1)
 		s.mu.Unlock()
-		return false
+		return serveRejected
 	}
 	if ctx == nil {
 		ctx = s.ctx
@@ -237,18 +245,18 @@ func (s *ServeScheduler) submitOwned(
 	submittedAt := time.Now()
 	jobCtx, cancel := context.WithCancel(ctx)
 	s.mu.Lock()
-	if s.closed || s.pending >= s.maxPending || !s.bytesAvailableLocked(peerID, retainedBytes) {
+	if s.closed || s.ctx.Err() != nil {
 		s.dropped.Add(1)
 		s.mu.Unlock()
 		cancel()
-		return false
+		return serveRejected
 	}
 	queue := s.queues[peerID]
-	if len(queue) >= s.perPeerQueue {
+	if s.pending >= s.maxPending || len(queue) >= s.perPeerQueue || !s.bytesAvailableLocked(peerID, retainedBytes) {
 		s.dropped.Add(1)
 		s.mu.Unlock()
 		cancel()
-		return false
+		return serveFull
 	}
 	if len(queue) == 0 {
 		s.round = append(s.round, peerID)
@@ -270,7 +278,7 @@ func (s *ServeScheduler) submitOwned(
 	}
 	s.signalLocked()
 	s.mu.Unlock()
-	return true
+	return serveAccepted
 }
 
 func recordServeDuration(stats *ServeDurationStats, elapsed time.Duration) {
