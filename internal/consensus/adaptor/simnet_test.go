@@ -391,9 +391,10 @@ func (n *simNet) pump(l *simLink, from uint64, to *simNode) {
 		case <-l.wake:
 		}
 		for f, ok := l.pop(); ok; f, ok = l.pop() {
-			select {
-			case <-time.After(time.Until(f.at)):
-			case <-n.ctx.Done():
+			// Sleep, not a timer channel: under -race, Go 1.26 can fault when
+			// a bubbled timer channel fires.
+			time.Sleep(time.Until(f.at))
+			if n.ctx.Err() != nil {
 				return
 			}
 			header, err := message.DecodeHeader(f.data)
