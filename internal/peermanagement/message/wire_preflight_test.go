@@ -223,6 +223,9 @@ func TestPreflightMalformedWire(t *testing.T) {
 	}{
 		{name: "zero tag", msgType: TypePing, wire: []byte{0}},
 		{name: "invalid wire type", msgType: TypePing, wire: []byte{0x0e}},
+		{name: "six-byte tag", msgType: TypePing, wire: []byte{0x88, 0x80, 0x80, 0x80, 0x80, 0x00, 0x00}},
+		{name: "six-byte length", msgType: TypeTransactions, wire: []byte{0x0a, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00}},
+		{name: "unmatched end group", msgType: TypePing, wire: []byte{0x0c}},
 		{name: "overflowing tag", msgType: TypePing, wire: []byte{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02}},
 		{name: "overflowing varint", msgType: TypePing, wire: append([]byte{0x08}, []byte{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02}...)},
 		{name: "truncated fixed32", msgType: TypePing, wire: []byte{0x15, 1, 2, 3}},
