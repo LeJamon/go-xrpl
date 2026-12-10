@@ -146,9 +146,7 @@ func addEmptyMPTHolding(ctx *tx.ApplyContext, accountID [20]byte, asset tx.Asset
 		}
 	}
 	token := &state.MPTokenData{Account: accountID, MPTokenIssuanceID: id}
-	dir, err := state.DirInsert(ctx.View, keylet.OwnerDir(accountID), tokenKey.Key, false, func(d *state.DirectoryNode) {
-		d.Owner = accountID
-	})
+	dir, err := state.DirInsertOwner(ctx.View, accountID, tokenKey.Key)
 	if err != nil {
 		return 0, ter.TecDIR_FULL
 	}
@@ -430,10 +428,7 @@ func ensureHolderMPToken(ctx *tx.ApplyContext, holderID [20]byte, shareMPTID [24
 	}
 
 	token := &state.MPTokenData{Account: holderID, MPTokenIssuanceID: shareMPTID}
-	ownerDirKey := keylet.OwnerDir(holderID)
-	dir, err := state.DirInsert(ctx.View, ownerDirKey, tokenKey.Key, false, func(d *state.DirectoryNode) {
-		d.Owner = holderID
-	})
+	dir, err := state.DirInsertOwner(ctx.View, holderID, tokenKey.Key)
 	if err != nil {
 		return ter.TecDIR_FULL
 	}

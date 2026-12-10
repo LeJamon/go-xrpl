@@ -239,10 +239,7 @@ func (c *CheckCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 	// Insert check into destination's owner directory (not self-send).
 	// Reference: CreateCheck.cpp L213-228
 	if destID != accountID {
-		destDirKey := keylet.OwnerDir(destID)
-		destResult, err := state.DirInsert(ctx.View, destDirKey, checkKey.Key, false, func(dir *state.DirectoryNode) {
-			dir.Owner = destID
-		})
+		destResult, err := state.DirInsertOwner(ctx.View, destID, checkKey.Key)
 		if err != nil {
 			ctx.Log.Error("check create: destination directory full", "error", err)
 			return ter.TecDIR_FULL
@@ -253,10 +250,7 @@ func (c *CheckCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 
 	// Insert check into owner's owner directory.
 	// Reference: CreateCheck.cpp L230-244
-	ownerDirKey := keylet.OwnerDir(accountID)
-	ownerResult, err := state.DirInsert(ctx.View, ownerDirKey, checkKey.Key, false, func(dir *state.DirectoryNode) {
-		dir.Owner = accountID
-	})
+	ownerResult, err := state.DirInsertOwner(ctx.View, accountID, checkKey.Key)
 	if err != nil {
 		ctx.Log.Error("check create: owner directory full", "error", err)
 		return ter.TecDIR_FULL

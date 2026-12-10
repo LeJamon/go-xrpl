@@ -10,6 +10,7 @@ import (
 	accounttx "github.com/LeJamon/go-xrpl/internal/tx/account"
 	checktx "github.com/LeJamon/go-xrpl/internal/tx/check"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
@@ -74,6 +75,11 @@ func TestCheckCreatePresentEmptyDestinationFundedZeroAccount(t *testing.T) {
 	require.Equal(t, beforeBalance-env.BaseFee(), env.Balance(alice))
 	require.Equal(t, uint32(1), env.OwnerCount(alice))
 	require.True(t, env.LedgerEntryExists(keylet.Check(alice.ID, beforeSequence)))
+	data, err := env.LedgerEntry(keylet.OwnerDir([20]byte{}))
+	require.NoError(t, err)
+	var directory entry.DirectoryNode
+	require.NoError(t, directory.Decode(data))
+	require.Equal(t, protocol.ZeroAccount, directory.Owner)
 }
 
 func TestAccountDeletePresentEmptyDestinationFundedZeroAccount(t *testing.T) {

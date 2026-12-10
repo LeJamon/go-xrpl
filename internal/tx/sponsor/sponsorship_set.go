@@ -307,9 +307,7 @@ func (s *SponsorshipSet) create(
 		object.HasSponsor = true
 	}
 
-	ownerInsert, err := state.DirInsert(ctx.View, keylet.OwnerDir(sponsorID), objectKey.Key, false, func(dir *state.DirectoryNode) {
-		dir.Owner = sponsorID
-	})
+	ownerInsert, err := state.DirInsertOwner(ctx.View, sponsorID, objectKey.Key)
 	if err != nil {
 		if errors.Is(err, state.ErrDirFull) {
 			return ter.TecDIR_FULL
@@ -317,9 +315,7 @@ func (s *SponsorshipSet) create(
 		return ctx.Internal("insert sponsor owner directory", err)
 	}
 	object.OwnerNode = ownerInsert.Page
-	sponseeInsert, err := state.DirInsert(ctx.View, keylet.OwnerDir(sponseeID), objectKey.Key, false, func(dir *state.DirectoryNode) {
-		dir.Owner = sponseeID
-	})
+	sponseeInsert, err := state.DirInsertOwner(ctx.View, sponseeID, objectKey.Key)
 	if err != nil {
 		if errors.Is(err, state.ErrDirFull) {
 			return ter.TecDIR_FULL

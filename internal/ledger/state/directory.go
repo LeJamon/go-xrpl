@@ -49,7 +49,8 @@ type DirectoryNode struct {
 	indexPreviousSet bool
 
 	// Owner directory specific
-	Owner [20]byte // Account that owns this directory (only for owner dirs)
+	Owner    [20]byte // Account that owns this directory (only for owner dirs)
+	ownerSet bool
 
 	// Book directory specific (for offer books)
 	TakerPaysCurrency [20]byte
@@ -233,7 +234,7 @@ func SerializeDirectoryNode(dir *DirectoryNode, isBookDir bool) ([]byte, error) 
 		}
 		ownerUnchanged = original == dir.Owner
 	}
-	if !ownerUnchanged && dir.Owner != zeroAccount {
+	if !ownerUnchanged && (dir.ownerSet || dir.Owner != zeroAccount) {
 		if err := entry.SetOwnerValue(dir.Owner); err != nil {
 			return nil, fmt.Errorf("failed to encode directory owner: %w", err)
 		}
@@ -522,6 +523,14 @@ type DirInsertResult struct {
 
 // dirNodeMaxEntries is the maximum number of entries per directory page (matches rippled)
 const dirNodeMaxEntries = 32
+
+// DirInsertOwner records the owner on every new page, including the zero account.
+func DirInsertOwner(view LedgerView, owner [20]byte, itemKey [32]byte) (*DirInsertResult, error) {
+	return DirInsert(view, keylet.OwnerDir(owner), itemKey, false, func(dir *DirectoryNode) {
+		dir.Owner = owner
+		dir.ownerSet = true
+	})
+}
 
 // DirInsert adds an item to a directory, creating the directory if needed.
 // Returns the page number where the item was inserted.

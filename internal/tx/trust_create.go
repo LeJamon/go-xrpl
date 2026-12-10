@@ -163,20 +163,14 @@ func TrustCreate(view LedgerView, p TrustCreateParams) ter.Result {
 		}
 	}
 
-	lowDirKey := keylet.OwnerDir(lowAccountID)
-	lowDir, err := state.DirInsert(view, lowDirKey, p.LineKey.Key, false, func(dir *state.DirectoryNode) {
-		dir.Owner = lowAccountID
-	})
+	lowDir, err := state.DirInsertOwner(view, lowAccountID, p.LineKey.Key)
 	if err != nil {
 		return ter.TecDIR_FULL
 	}
 	rs.LowNode = lowDir.Page
 	rs.HasLowNode = true
 
-	highDirKey := keylet.OwnerDir(highAccountID)
-	highDir, err := state.DirInsert(view, highDirKey, p.LineKey.Key, false, func(dir *state.DirectoryNode) {
-		dir.Owner = highAccountID
-	})
+	highDir, err := state.DirInsertOwner(view, highAccountID, p.LineKey.Key)
 	if err != nil {
 		return ter.TecDIR_FULL
 	}

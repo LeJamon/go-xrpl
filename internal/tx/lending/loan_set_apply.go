@@ -340,15 +340,11 @@ func (l *LoanSet) Apply(ctx *tx.ApplyContext) ter.Result {
 	loanSeq := b.LoanSequence
 	loanKey := keylet.Loan(brokerID, loanSeq)
 
-	brokerDir, err := state.DirInsert(ctx.View, keylet.OwnerDir(b.Account), loanKey.Key, false, func(d *state.DirectoryNode) {
-		d.Owner = b.Account
-	})
+	brokerDir, err := state.DirInsertOwner(ctx.View, b.Account, loanKey.Key)
 	if err != nil {
 		return ter.TecDIR_FULL
 	}
-	ownerDir, err := state.DirInsert(ctx.View, keylet.OwnerDir(borrower), loanKey.Key, false, func(d *state.DirectoryNode) {
-		d.Owner = borrower
-	})
+	ownerDir, err := state.DirInsertOwner(ctx.View, borrower, loanKey.Key)
 	if err != nil {
 		return ter.TecDIR_FULL
 	}
