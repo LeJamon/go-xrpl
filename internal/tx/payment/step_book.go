@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"slices"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
@@ -221,19 +220,6 @@ func (m amountMultiset) clone() amountMultiset {
 	return amountMultiset{elems: slices.Clone(m.elems)}
 }
 
-func isAmountOverflowPanic(value any) bool {
-	message, ok := value.(string)
-	if !ok {
-		err, isError := value.(error)
-		if !isError {
-			return false
-		}
-		message = err.Error()
-	}
-	message = strings.ToLower(message)
-	return strings.Contains(message, "overflow") || strings.Contains(message, "out of range")
-}
-
 func catchesMPTOverflow(sb *PaymentSandbox, book Book) bool {
 	if sb == nil || (!book.In.IsMPT && !book.Out.IsMPT) {
 		return false
@@ -416,7 +402,7 @@ func (s *BookStep) forEachOffer(
 		callbackEntered := false
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				if isAMM || !isAmountOverflowPanic(recovered) {
+				if !isAmountOverflowPanic(recovered) {
 					panic(recovered)
 				}
 				rules := sb.Rules()
@@ -424,10 +410,13 @@ func (s *BookStep) forEachOffer(
 					(callbackEntered || !rules.Enabled(amendment.FeatureFixCleanup3_5_0))) {
 					panic(recovered)
 				}
-				if ofrsToRm != nil {
-					ofrsToRm[clobKey] = true
+				// AMM offers have no ledger key.
+				if !isAMM {
+					if ofrsToRm != nil {
+						ofrsToRm[clobKey] = true
+					}
+					s.recordPermRm(clobKey)
 				}
-				s.recordPermRm(clobKey)
 				if !offerAttempted {
 					currentQuality = nil
 				}

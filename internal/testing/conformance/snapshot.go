@@ -893,7 +893,7 @@ func assertSnapshotQueue(queue *txq.TxQ, current *ledger.Ledger, expected *snaps
 	if queue == nil || current == nil || expected == nil {
 		return errors.New("queue comparison received nil input")
 	}
-	return assertSnapshotQueueDetails(queue.AllTxs(), queue.Metrics(current.TxCount()), expected)
+	return assertSnapshotQueueDetails(queue.AllTxs(), queue.Metrics(current.OpenTxCount()), expected)
 }
 
 func assertSnapshotQueueDetails(details []*txq.CandidateDetails, metrics txq.Metrics, expected *snapshotQueue) error {

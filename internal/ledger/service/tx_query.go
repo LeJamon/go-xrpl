@@ -265,7 +265,7 @@ func (s *Service) submitLedgerState(
 	availableSeq := accountSeq
 	openLedgerCost := baseFeeForTx
 	if txQueue != nil {
-		feeAndSeq := txQueue.TxRequiredFeeAndSeq(accountID, accountSeq, baseFeeForTx, current.TxCount())
+		feeAndSeq := txQueue.TxRequiredFeeAndSeq(accountID, accountSeq, baseFeeForTx, current.OpenTxCount())
 		openLedgerCost = feeAndSeq.RequiredFee
 		availableSeq = feeAndSeq.AvailableSeq
 	}
@@ -441,7 +441,7 @@ func (s *Service) GetAutofillFee(parsedTx tx.Transaction, unlimited bool, mult, 
 	}
 	fee := loadFee
 	if s.txQueue != nil {
-		feeLevel := s.txQueue.RequiredFeeLevel(current.TxCount())
+		feeLevel := s.txQueue.RequiredFeeLevel(current.OpenTxCount())
 		escalated := txq.FeeLevel(uint64(feeLevel)-1).ToDrops(baseFee) + 1
 		fee = max(fee, escalated)
 	}

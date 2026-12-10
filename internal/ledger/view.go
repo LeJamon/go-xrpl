@@ -47,6 +47,7 @@ func (l *Ledger) SnapshotContext(ctx context.Context) (*Ledger, error) {
 		writable:       false,
 		dropsDestroyed: l.dropsDestroyed,
 		rules:          l.rules,
+		innerTxCount:   l.innerTxCount,
 	}), nil
 }
 
@@ -77,6 +78,7 @@ func (l *Ledger) MutableSnapshot() (*Ledger, error) {
 		writable:       true,
 		dropsDestroyed: l.dropsDestroyed,
 		rules:          l.rules,
+		innerTxCount:   l.innerTxCount,
 	}), nil
 }
 
@@ -107,6 +109,7 @@ func (l *Ledger) MutableSnapshotUnflushed() (*Ledger, error) {
 		writable:       true,
 		dropsDestroyed: l.dropsDestroyed,
 		rules:          l.rules,
+		innerTxCount:   l.innerTxCount,
 	}), nil
 }
 
@@ -227,4 +230,18 @@ func (l *Ledger) TxCount() uint32 {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	return uint32(l.txMap.Size())
+}
+
+// OpenTxCount includes the declared inner transactions of successful Batches.
+func (l *Ledger) OpenTxCount() uint32 {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return uint32(l.txMap.Size()) + l.innerTxCount
+}
+
+// AddInnerTxCount records the declared inner txns of a Batch applied to an open ledger.
+func (l *Ledger) AddInnerTxCount(count uint32) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.innerTxCount += count
 }

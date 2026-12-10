@@ -131,7 +131,7 @@ func (e EitherAmount) checkedAddWithNumberContext(
 	if numberContext.FixCleanup3_5_0Enabled() {
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				if !isPaymentFlowArithmeticPanic(recovered) || !isAmountOverflowPanic(recovered) {
+				if !isAmountOverflowPanic(recovered) {
 					panic(recovered)
 				}
 				sum, ok = EitherAmount{}, false

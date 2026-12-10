@@ -52,8 +52,11 @@ func brokerCoverPosteriorScale(v *vault.VaultLending, coverAvailable, delta lmat
 }
 
 func creditToPosteriorBrokerCoverScale(v *vault.VaultLending, b *loanBrokerData, raw lmath.N, rules *amendment.Rules) lmath.N {
-	if v == nil || b == nil || !v.FixedPrecision() || v.Asset.IsNative() || v.Asset.IsMPT() {
+	if v == nil || b == nil || !v.FixedPrecision() {
 		return raw
+	}
+	if v.Asset.IsNative() || v.Asset.IsMPT() {
+		return raw.RoundToAssetScale(true, 0, state.RoundDownward)
 	}
 	reference := lendNumForRules(b.CoverAvailable, rules)
 	scale := brokerCoverPosteriorScale(v, reference, raw, rules)

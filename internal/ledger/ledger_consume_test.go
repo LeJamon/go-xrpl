@@ -279,3 +279,40 @@ func BenchmarkConsumeState(b *testing.B) {
 		})
 	}
 }
+
+func TestOpenTxCountCarriesInnerTxCount(t *testing.T) {
+	open := newOpenChild(t)
+	open.AddInnerTxCount(2)
+	if got := open.OpenTxCount(); got != 2 {
+		t.Fatalf("OpenTxCount = %d, want 2", got)
+	}
+	if got := open.TxCount(); got != 0 {
+		t.Fatalf("TxCount = %d, want 0", got)
+	}
+
+	next, err := open.MutableSnapshot()
+	if err != nil {
+		t.Fatalf("MutableSnapshot: %v", err)
+	}
+	staged, err := next.MutableSnapshotUnflushed()
+	if err != nil {
+		t.Fatalf("MutableSnapshotUnflushed: %v", err)
+	}
+	staged.AddInnerTxCount(3)
+	if err := next.ConsumeState(staged); err != nil {
+		t.Fatalf("ConsumeState: %v", err)
+	}
+	if got := next.OpenTxCount(); got != 5 {
+		t.Fatalf("OpenTxCount after ConsumeState = %d, want 5", got)
+	}
+	snapshot, err := next.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if got := snapshot.OpenTxCount(); got != 5 {
+		t.Fatalf("snapshot OpenTxCount = %d, want 5", got)
+	}
+	if got := open.OpenTxCount(); got != 2 {
+		t.Fatalf("parent OpenTxCount = %d, want 2", got)
+	}
+}
