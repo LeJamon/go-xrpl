@@ -1243,7 +1243,12 @@ func (o *Overlay) submitServeForPeerOwned(
 		return true
 	}
 	o.droppedServeJobs.Add(1)
-	if (serveCtx != nil && serveCtx.Err() != nil) || o.requireRunning() != nil {
+	select {
+	case <-scheduler.done:
+		return false
+	default:
+	}
+	if scheduler.ctx.Err() != nil || o.requireRunning() != nil {
 		return false
 	}
 	chargeAdmission()
