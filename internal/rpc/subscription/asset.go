@@ -100,8 +100,8 @@ func parseBookRequest(request types.BookRequest, includeTaker bool) (book, *rpce
 	wire, wireDecoded := request.Wire()
 	if includeTaker {
 		if wireDecoded && wire.Taker != nil {
-			var taker string
-			if json.Unmarshal(wire.Taker, &taker) != nil || taker == "" || !isValidXRPLAddress(taker) {
+			taker, ok := jsonString(wire.Taker)
+			if !ok || !isValidXRPLAddress(taker) {
 				return book{}, rpcerrors.RpcErrorActMalformed("Account malformed.")
 			}
 		} else if request.Taker != "" && !isValidXRPLAddress(request.Taker) {
@@ -111,8 +111,8 @@ func parseBookRequest(request types.BookRequest, includeTaker bool) (book, *rpce
 
 	canonicalBook := book{takerPays: pays, takerGets: gets}
 	if wireDecoded && wire.Domain != nil {
-		var domain string
-		if json.Unmarshal(wire.Domain, &domain) != nil || domain == "" || !parseDomain(domain, &canonicalBook.domain) {
+		domain, ok := jsonString(wire.Domain)
+		if !ok || !parseDomain(domain, &canonicalBook.domain) {
 			return book{}, rpcerrors.RpcErrorDomainMalformed("")
 		}
 		canonicalBook.domainPresent = true
