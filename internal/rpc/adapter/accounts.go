@@ -14,7 +14,11 @@ import (
 
 // GetAccountInfo retrieves account information from the ledger
 func (a *LedgerServiceAdapter) GetAccountInfo(ctx context.Context, account string, ledgerIndex string) (*types.AccountInfo, error) {
-	result, err := a.svc.GetAccountInfo(ctx, account, ledgerIndex)
+	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
+	}
+	result, err := query.AccountInfo(ctx, l, validated, account)
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +52,11 @@ func (a *LedgerServiceAdapter) GetAccountInfo(ctx context.Context, account strin
 
 // GetAccountLines retrieves trust lines for an account
 func (a *LedgerServiceAdapter) GetAccountLines(ctx context.Context, account string, ledgerIndex string, peer string, limit uint32, marker string) (*types.AccountLinesResult, error) {
-	result, err := a.svc.GetAccountLines(ctx, account, ledgerIndex, peer, limit, marker)
+	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
+	}
+	result, err := query.AccountLines(ctx, l, validated, account, peer, limit, marker)
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +96,11 @@ func (a *LedgerServiceAdapter) GetAccountLines(ctx context.Context, account stri
 
 // GetAccountOffers retrieves offers for an account
 func (a *LedgerServiceAdapter) GetAccountOffers(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*types.AccountOffersResult, error) {
-	result, err := a.svc.GetAccountOffers(ctx, account, ledgerIndex, limit, marker)
+	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
+	}
+	result, err := query.AccountOffers(ctx, l, validated, account, limit, marker)
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +211,11 @@ func (a *LedgerServiceAdapter) getAccountTransactions(ctx context.Context, accou
 
 // GetAccountObjects retrieves all objects owned by an account
 func (a *LedgerServiceAdapter) GetAccountObjects(ctx context.Context, account string, ledgerIndex string, filter []entry.Type, limit uint32, marker string) (*types.AccountObjectsResult, error) {
-	result, err := a.svc.GetAccountObjects(ctx, account, ledgerIndex, filter, limit, marker)
+	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
+	}
+	result, err := query.AccountObjects(ctx, l, validated, account, filter, limit, marker)
 	if err != nil {
 		return nil, err
 	}
@@ -227,7 +243,11 @@ func (a *LedgerServiceAdapter) GetAccountObjects(ctx context.Context, account st
 // GetOwnerInfo walks the account's owner directory for the owner_info RPC,
 // implementing types.OwnerDirectoryReader.
 func (a *LedgerServiceAdapter) GetOwnerInfo(ctx context.Context, account string, ledgerIndex string) (*types.OwnerInfoResult, error) {
-	result, err := a.svc.GetOwnerInfo(ctx, account, ledgerIndex)
+	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
+	}
+	result, err := query.OwnerInfo(ctx, l, validated, account)
 	if err != nil {
 		return nil, err
 	}
@@ -254,7 +274,11 @@ func toRPCAccountObjectItems(items []query.AccountObjectItem) []types.AccountObj
 }
 
 func (a *LedgerServiceAdapter) GetAccountChannels(ctx context.Context, account string, destinationAccount string, ledgerIndex string, limit uint32, marker string) (*types.AccountChannelsResult, error) {
-	result, err := a.svc.GetAccountChannels(ctx, account, destinationAccount, ledgerIndex, limit, marker)
+	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
+	}
+	result, err := query.AccountChannels(ctx, l, validated, account, destinationAccount, limit, marker)
 	if err != nil {
 		return nil, err
 	}
@@ -293,35 +317,15 @@ func (a *LedgerServiceAdapter) GetAccountChannels(ctx context.Context, account s
 
 // GetAccountCurrencies retrieves currencies an account can send and receive
 func (a *LedgerServiceAdapter) GetAccountCurrencies(ctx context.Context, account string, ledgerIndex string) (*types.AccountCurrenciesResult, error) {
-	result, err := a.svc.GetAccountCurrencies(ctx, account, ledgerIndex)
-	if err != nil {
-		return nil, err
-	}
-
-	return &types.AccountCurrenciesResult{
-		ReceiveCurrencies: result.ReceiveCurrencies,
-		SendCurrencies:    result.SendCurrencies,
-		LedgerIndex:       result.LedgerIndex,
-		LedgerHash:        result.LedgerHash,
-		Validated:         result.Validated,
-		Marker:            result.Marker,
-		Inspected:         result.Inspected,
-	}, nil
-}
-
-type accountCurrenciesPagerBackend interface {
-	GetAccountCurrenciesPage(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*query.AccountCurrenciesResult, error)
+	return a.GetAccountCurrenciesPage(ctx, account, ledgerIndex, 10_000, "")
 }
 
 func (a *LedgerServiceAdapter) GetAccountCurrenciesPage(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*types.AccountCurrenciesResult, error) {
-	backend, ok := a.svc.(accountCurrenciesPagerBackend)
-	if !ok {
-		if marker != "" {
-			return nil, fmt.Errorf("account_currencies marker is unsupported by the ledger backend")
-		}
-		return a.GetAccountCurrencies(ctx, account, ledgerIndex)
+	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
 	}
-	result, err := backend.GetAccountCurrenciesPage(ctx, account, ledgerIndex, limit, marker)
+	result, err := query.AccountCurrencies(ctx, l, validated, account, limit, marker)
 	if err != nil {
 		return nil, err
 	}
@@ -337,7 +341,11 @@ func (a *LedgerServiceAdapter) GetAccountCurrenciesPage(ctx context.Context, acc
 }
 
 func (a *LedgerServiceAdapter) GetAccountNFTs(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*types.AccountNFTsResult, error) {
-	result, err := a.svc.GetAccountNFTs(ctx, account, ledgerIndex, limit, marker)
+	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
+	}
+	result, err := query.AccountNFTs(ctx, l, validated, account, limit, marker)
 	if err != nil {
 		return nil, err
 	}

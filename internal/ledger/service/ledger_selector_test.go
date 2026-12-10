@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"strconv"
 	"strings"
@@ -12,7 +13,7 @@ import (
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
-func TestGetLedgerForQuerySelectors(t *testing.T) {
+func TestResolveLedgerSelectors(t *testing.T) {
 	svc, open, closed, validated := ledgerSelectorService(t)
 
 	tests := []struct {
@@ -34,35 +35,35 @@ func TestGetLedgerForQuerySelectors(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, gotValidated, err := svc.getLedgerForQuery(test.selection)
+			got, gotValidated, err := svc.ResolveLedger(t.Context(), test.selection)
 			if err != nil {
-				t.Fatalf("getLedgerForQuery(%q) returned error: %v", test.selection, err)
+				t.Fatalf("ResolveLedger(%q) returned error: %v", test.selection, err)
 			}
 			if test.wantSnapshot {
 				if got == test.want {
-					t.Fatalf("getLedgerForQuery(%q) returned the mutable open ledger", test.selection)
+					t.Fatalf("ResolveLedger(%q) returned the mutable open ledger", test.selection)
 				}
 				if got.Sequence() != test.want.Sequence() ||
 					got.Hash() != test.want.Hash() ||
 					got.IsOpen() != test.want.IsOpen() ||
 					got.IsClosed() != test.want.IsClosed() ||
 					got.IsValidated() != test.want.IsValidated() {
-					t.Fatalf("getLedgerForQuery(%q) snapshot does not match the selected open ledger", test.selection)
+					t.Fatalf("ResolveLedger(%q) snapshot does not match the selected open ledger", test.selection)
 				}
 			} else if got != test.want {
-				t.Fatalf("getLedgerForQuery(%q) returned ledger %v, want %d", test.selection, got, test.want.Sequence())
+				t.Fatalf("ResolveLedger(%q) returned ledger %v, want %d", test.selection, got, test.want.Sequence())
 			}
 			if gotValidated != test.wantValidated {
-				t.Errorf("getLedgerForQuery(%q) validated = %t, want %t", test.selection, gotValidated, test.wantValidated)
+				t.Errorf("ResolveLedger(%q) validated = %t, want %t", test.selection, gotValidated, test.wantValidated)
 			}
 			if gotValidated != got.IsValidated() {
-				t.Errorf("getLedgerForQuery(%q) validated = %t, ledger reports %t", test.selection, gotValidated, got.IsValidated())
+				t.Errorf("ResolveLedger(%q) validated = %t, ledger reports %t", test.selection, gotValidated, got.IsValidated())
 			}
 		})
 	}
 }
 
-func TestGetLedgerForQueryInvalidSelectors(t *testing.T) {
+func TestResolveLedgerInvalidSelectors(t *testing.T) {
 	svc, _, _, _ := ledgerSelectorService(t)
 	tests := []struct {
 		name      string
@@ -78,18 +79,27 @@ func TestGetLedgerForQueryInvalidSelectors(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, validated, err := svc.getLedgerForQuery(test.selection)
+			got, validated, err := svc.ResolveLedger(t.Context(), test.selection)
 			if !errors.Is(err, test.want) {
-				t.Fatalf("getLedgerForQuery(%q) error = %v, want %v", test.selection, err, test.want)
+				t.Fatalf("ResolveLedger(%q) error = %v, want %v", test.selection, err, test.want)
 			}
 			if got != nil || validated {
-				t.Fatalf("getLedgerForQuery(%q) = (%v, %t), want zero result", test.selection, got, validated)
+				t.Fatalf("ResolveLedger(%q) = (%v, %t), want zero result", test.selection, got, validated)
 			}
 		})
 	}
 }
 
-func TestGetLedgerForQueryMissingTargets(t *testing.T) {
+func TestResolveLedgerCanceledContext(t *testing.T) {
+	svc, _, _, _ := ledgerSelectorService(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := svc.ResolveLedger(ctx, "current"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ResolveLedger error = %v, want context.Canceled", err)
+	}
+}
+
+func TestResolveLedgerMissingTargets(t *testing.T) {
 	svc := &Service{
 		historyComponent: historyComponent{
 			ledgerHistory: make(map[uint32]*ledger.Ledger),
@@ -112,18 +122,18 @@ func TestGetLedgerForQueryMissingTargets(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, validated, err := svc.getLedgerForQuery(test.selection)
+			got, validated, err := svc.ResolveLedger(t.Context(), test.selection)
 			if !errors.Is(err, test.want) {
-				t.Fatalf("getLedgerForQuery(%q) error = %v, want %v", test.selection, err, test.want)
+				t.Fatalf("ResolveLedger(%q) error = %v, want %v", test.selection, err, test.want)
 			}
 			if got != nil || validated {
-				t.Fatalf("getLedgerForQuery(%q) = (%v, %t), want zero result", test.selection, got, validated)
+				t.Fatalf("ResolveLedger(%q) = (%v, %t), want zero result", test.selection, got, validated)
 			}
 		})
 	}
 }
 
-func TestGetLedgerForQueryUsesLedgerValidatedState(t *testing.T) {
+func TestResolveLedgerUsesLedgerValidatedState(t *testing.T) {
 	svc, _, closed, validated := ledgerSelectorService(t)
 	svc.mu.Lock()
 	svc.openLedger = validated
@@ -140,12 +150,12 @@ func TestGetLedgerForQueryUsesLedgerValidatedState(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.selection, func(t *testing.T) {
-			l, got, err := svc.getLedgerForQuery(test.selection)
+			l, got, err := svc.ResolveLedger(t.Context(), test.selection)
 			if err != nil {
-				t.Fatalf("getLedgerForQuery(%q) returned error: %v", test.selection, err)
+				t.Fatalf("ResolveLedger(%q) returned error: %v", test.selection, err)
 			}
 			if got != test.want || got != l.IsValidated() {
-				t.Fatalf("getLedgerForQuery(%q) validated = %t, ledger reports %t, want %t", test.selection, got, l.IsValidated(), test.want)
+				t.Fatalf("ResolveLedger(%q) validated = %t, ledger reports %t, want %t", test.selection, got, l.IsValidated(), test.want)
 			}
 		})
 	}

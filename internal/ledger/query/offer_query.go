@@ -1,4 +1,4 @@
-package service
+package query
 
 import (
 	"bytes"
@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/LeJamon/go-xrpl/drops"
-	"github.com/LeJamon/go-xrpl/internal/ledger/query"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
@@ -24,7 +24,7 @@ import (
 
 var errStopBookWalk = errors.New("stop book walk")
 
-// GetBookOffers retrieves offers from an order book and computes
+// BookOffers retrieves offers from an order book and computes
 // owner_funds / taker_gets_funded / taker_pays_funded for each one, mirroring
 // rippled NetworkOPsImp::getBookPage (NetworkOPs.cpp).
 //
@@ -49,14 +49,7 @@ var errStopBookWalk = errors.New("stop book walk")
 // marker enables paginated walks: pass the empty string for an initial
 // request, then echo back the result.Marker on every follow-up call to
 // resume after the last-emitted offer.
-func (s *Service) GetBookOffers(ctx context.Context, takerGets, takerPays tx.Amount, taker, domainHex, ledgerIndex string, limit uint32, marker string, withProofs bool) (*query.BookOffersResult, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	targetLedger, validated, err := s.resolveLedgerForQuery(ctx, ledgerIndex)
-	if err != nil {
-		return nil, err
-	}
+func BookOffers(ctx context.Context, targetLedger *ledger.Ledger, validated bool, takerGets, takerPays tx.Amount, taker, domainHex string, limit uint32, marker string, withProofs bool) (*BookOffersResult, error) {
 	view := contextLedgerView{Ledger: targetLedger, ctx: ctx}
 	numberContext := tx.NumberContextForRules(nil)
 
@@ -114,7 +107,7 @@ func (s *Service) GetBookOffers(ctx context.Context, takerGets, takerPays tx.Amo
 	bGlobalFreeze := amountGlobalFrozen(view, takerGets) ||
 		amountGlobalFrozen(view, takerPays)
 	rate := amountTransferRate(view, takerGets)
-	fees, err := FeesFromLedgerStrict(ctx, targetLedger)
+	fees, err := targetLedger.FeesContext(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +126,7 @@ func (s *Service) GetBookOffers(ctx context.Context, takerGets, takerPays tx.Amo
 	// callers concatenating pages will see owner_funds repeated.
 	balances := make(map[string]tx.Amount)
 
-	offers := make([]query.BookOffer, 0)
+	offers := make([]BookOffer, 0)
 	var lastOfferKey [32]byte
 	hitLimit := false
 
@@ -212,7 +205,7 @@ func (s *Service) GetBookOffers(ctx context.Context, takerGets, takerPays tx.Amo
 				if perr != nil {
 					return nil
 				}
-				bookOffer, berr := s.buildBookOffer(
+				bookOffer, berr := buildBookOffer(
 					view, parentCloseTime, offer, offerKey, dirQuality, saDirRate,
 					takerGets, taker, getsIssuer, rate, bGlobalFreeze,
 					fees, balances, numberContext,
@@ -250,7 +243,7 @@ func (s *Service) GetBookOffers(ctx context.Context, takerGets, takerPays tx.Amo
 		return nil, svcerr.ErrStaleMarker
 	}
 
-	result := &query.BookOffersResult{
+	result := &BookOffersResult{
 		LedgerIndex: targetLedger.Sequence(),
 		LedgerHash:  targetLedger.Hash(),
 		Offers:      offers,
@@ -271,7 +264,7 @@ func (s *Service) GetBookOffers(ctx context.Context, takerGets, takerPays tx.Amo
 // updates the per-owner running balance map in place, matching rippled's
 // unconditional `umBalance[uOfferOwnerID] = saOwnerFunds - saOwnerPays`
 // at NetworkOPs.cpp:4601.
-func (s *Service) buildBookOffer(
+func buildBookOffer(
 	view tx.LedgerView,
 	parentCloseTime time.Time,
 	offer *state.LedgerOffer,
@@ -285,8 +278,8 @@ func (s *Service) buildBookOffer(
 	fees drops.Fees,
 	balances map[string]tx.Amount,
 	numberContext state.NumberContext,
-) (query.BookOffer, error) {
-	bookOffer := query.BookOffer{
+) (BookOffer, error) {
+	bookOffer := BookOffer{
 		Account:           offer.Account,
 		BookDirectory:     protocol.Hash256Hex(offer.BookDirectory),
 		BookNode:          fmt.Sprintf("%x", offer.BookNode),
@@ -336,7 +329,7 @@ func (s *Service) buildBookOffer(
 			} else {
 				funds, result := mptutil.IssuerFundsToSelfIssue(view, id)
 				if result == ter.TefINTERNAL {
-					return query.BookOffer{}, fmt.Errorf("book_offers MPT issuer funds: %s", result)
+					return BookOffer{}, fmt.Errorf("book_offers MPT issuer funds: %s", result)
 				}
 				if result != ter.TesSUCCESS {
 					funds = 0
@@ -363,13 +356,13 @@ func (s *Service) buildBookOffer(
 			ownerFunds = prev
 			firstOwnerOffer = false
 		} else {
-			accountID, decErr := decodeAccountIDLocal(offer.Account)
+			accountID, decErr := decodeAccountID(offer.Account)
 			if decErr != nil {
-				return query.BookOffer{}, decErr
+				return BookOffer{}, decErr
 			}
 			funds, fundsErr := accountBookFunds(view, parentCloseTime, accountID, takerGets, fees)
 			if fundsErr != nil {
-				return query.BookOffer{}, fundsErr
+				return BookOffer{}, fundsErr
 			}
 			ownerFunds = funds
 		}
@@ -442,7 +435,7 @@ func (s *Service) buildBookOffer(
 		state.RoundToNearest,
 	)
 	if subErr != nil {
-		return query.BookOffer{}, fmt.Errorf("book_offers running balance: %w", subErr)
+		return BookOffer{}, fmt.Errorf("book_offers running balance: %w", subErr)
 	}
 	balances[offer.Account] = remaining
 

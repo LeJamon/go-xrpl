@@ -601,7 +601,7 @@ func TestServiceSubmissionPublishesCurrentOpenLedger(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, selector := range []string{"", "current", strconv.FormatUint(uint64(current.Sequence()), 10)} {
-				entry, err := svc.GetLedgerEntry(t.Context(), accountKey.Key, selector)
+				entry, err := ledgerEntry(t.Context(), svc, accountKey.Key, selector)
 				if err != nil || entry == nil || !bytes.Equal(entry.Node, expectedAccount) {
 					t.Errorf("current account query %q: entry=%+v err=%v", selector, entry, err)
 				}

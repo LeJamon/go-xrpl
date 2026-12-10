@@ -1,4 +1,4 @@
-package service
+package query
 
 import (
 	"bytes"
@@ -11,10 +11,12 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/stretchr/testify/require"
 )
 
@@ -38,10 +40,10 @@ func assertDirMarker(t *testing.T, marker string) {
 }
 
 // ownerDirOrder returns the keys in an account's owner directory in walk order.
-func ownerDirOrder(t *testing.T, svc *Service, id [20]byte) [][32]byte {
+func ownerDirOrder(t *testing.T, l *ledger.Ledger, id [20]byte) [][32]byte {
 	t.Helper()
 	var keys [][32]byte
-	if err := state.DirForEach(svc.openLedger, keylet.OwnerDir(id), func(k [32]byte) error {
+	if err := state.DirForEach(l, keylet.OwnerDir(id), func(k [32]byte) error {
 		keys = append(keys, k)
 		return nil
 	}); err != nil {
@@ -55,20 +57,20 @@ func ownerDirOrder(t *testing.T, svc *Service, id [20]byte) [][32]byte {
 // of the IOU it sells) must not appear in A's results. Walking A's owner
 // directory never reaches B's offer, where the old whole-ledger byte-scan did.
 func TestAccountOffers_ExcludesIssuerOnlyOffer(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuerAddr, issuerID := addressFromBytes(t, 0x10) // A, the IOU issuer
 	ownerAddr, _ := addressFromBytes(t, 0x20)         // B, the offer owner
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
 
 	// B offers to buy A's USD with XRP — A's account ID is embedded as issuer.
-	insertOffer(t, svc, ownerAddr, 1,
+	insertOffer(t, l, ownerAddr, 1,
 		state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
 		tx.NewXRPAmount(10_000_000),
 	)
 
 	// A owns nothing.
-	aOffers, err := svc.GetAccountOffers(context.Background(), issuerAddr, "current", 0, "")
+	aOffers, err := AccountOffers(context.Background(), l, false, issuerAddr, 0, "")
 	if err != nil {
 		t.Fatalf("GetAccountOffers(A): %v", err)
 	}
@@ -77,7 +79,7 @@ func TestAccountOffers_ExcludesIssuerOnlyOffer(t *testing.T) {
 	}
 
 	// account_objects for A must also be empty (no owner-dir entries).
-	aObjects, err := svc.GetAccountObjects(context.Background(), issuerAddr, "current", nil, 0, "")
+	aObjects, err := AccountObjects(context.Background(), l, false, issuerAddr, nil, 0, "")
 	if err != nil {
 		t.Fatalf("GetAccountObjects(A): %v", err)
 	}
@@ -86,7 +88,7 @@ func TestAccountOffers_ExcludesIssuerOnlyOffer(t *testing.T) {
 	}
 
 	// B genuinely owns the offer.
-	bOffers, err := svc.GetAccountOffers(context.Background(), ownerAddr, "current", 0, "")
+	bOffers, err := AccountOffers(context.Background(), l, false, ownerAddr, 0, "")
 	if err != nil {
 		t.Fatalf("GetAccountOffers(B): %v", err)
 	}
@@ -101,15 +103,15 @@ func TestAccountOffers_ExcludesIssuerOnlyOffer(t *testing.T) {
 // channels the account is the *source* of. Querying the destination must return
 // nothing even though the channel sits in its owner directory.
 func TestAccountChannels_ExcludesDestinationChannel(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	srcAddr, _ := addressFromBytes(t, 0x10)
 	dstAddr, _ := addressFromBytes(t, 0x40)
-	insertAccountRoot(t, svc, srcAddr, 1_000_000_000_000, 0)
-	insertAccountRoot(t, svc, dstAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, srcAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, dstAddr, 1_000_000_000_000, 0)
 
-	insertPayChannelEntry(t, svc, srcAddr, dstAddr, 1, nil)
+	insertPayChannelEntry(t, l, srcAddr, dstAddr, 1, nil)
 
-	src, err := svc.GetAccountChannels(context.Background(), srcAddr, "", "current", 0, "")
+	src, err := AccountChannels(context.Background(), l, false, srcAddr, "", 0, "")
 	if err != nil {
 		t.Fatalf("GetAccountChannels(src): %v", err)
 	}
@@ -117,7 +119,7 @@ func TestAccountChannels_ExcludesDestinationChannel(t *testing.T) {
 		t.Fatalf("source must report 1 channel, got %d", len(src.Channels))
 	}
 
-	dst, err := svc.GetAccountChannels(context.Background(), dstAddr, "", "current", 0, "")
+	dst, err := AccountChannels(context.Background(), l, false, dstAddr, "", 0, "")
 	if err != nil {
 		t.Fatalf("GetAccountChannels(dst): %v", err)
 	}
@@ -127,46 +129,46 @@ func TestAccountChannels_ExcludesDestinationChannel(t *testing.T) {
 }
 
 func TestAccountChannels_DestinationMarkerUsesOwnerNode(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	srcAddr, _ := addressFromBytes(t, 0x10)
 	dstAddr, _ := addressFromBytes(t, 0x20)
 	otherAddr, _ := addressFromBytes(t, 0x30)
 	for _, addr := range []string{srcAddr, dstAddr, otherAddr} {
-		insertAccountRoot(t, svc, addr, 1_000_000_000_000, 0)
+		insertAccountRoot(t, l, addr, 1_000_000_000_000, 0)
 	}
 
 	for seq := uint32(1); seq <= 32; seq++ {
-		insertPayChannelEntry(t, svc, srcAddr, otherAddr, seq, nil)
+		insertPayChannelEntry(t, l, srcAddr, otherAddr, seq, nil)
 	}
-	inbound := insertPayChannelEntry(t, svc, srcAddr, dstAddr, 33, nil)
-	outbound := insertPayChannelEntry(t, svc, dstAddr, srcAddr, 2, nil)
+	inbound := insertPayChannelEntry(t, l, srcAddr, dstAddr, 33, nil)
+	outbound := insertPayChannelEntry(t, l, dstAddr, srcAddr, 2, nil)
 
-	first, err := svc.GetAccountChannels(t.Context(), dstAddr, "", "current", 1, "")
+	first, err := AccountChannels(t.Context(), l, false, dstAddr, "", 1, "")
 	require.NoError(t, err)
 	require.Empty(t, first.Channels)
 	require.Equal(t, formatDirMarker(inbound, 1), first.Marker)
 
-	second, err := svc.GetAccountChannels(t.Context(), dstAddr, "", "current", 1, first.Marker)
+	second, err := AccountChannels(t.Context(), l, false, dstAddr, "", 1, first.Marker)
 	require.NoError(t, err)
 	require.Len(t, second.Channels, 1)
-	require.Equal(t, formatHashHex(outbound), second.Channels[0].ChannelID)
+	require.Equal(t, protocol.Hash256Hex(outbound), second.Channels[0].ChannelID)
 	require.Empty(t, second.Marker)
 }
 
 // TestAccountLines_OrderMatchesOwnerDir verifies the lines come back in
 // owner-directory order, not SHAMap-key order.
 func TestAccountLines_OrderMatchesOwnerDir(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	aAddr, aID := addressFromBytes(t, 0x10)
 	bAddr, _ := addressFromBytes(t, 0x40)
 	cAddr, _ := addressFromBytes(t, 0x50)
 	dAddr, _ := addressFromBytes(t, 0x60)
-	insertAccountRoot(t, svc, aAddr, 1_000_000_000_000, 0)
-	insertLineRaw(t, svc, aAddr, bAddr, "USD", "0", "100", "100", 0)
-	insertLineRaw(t, svc, aAddr, cAddr, "EUR", "0", "100", "100", 0)
-	insertLineRaw(t, svc, aAddr, dAddr, "GBP", "0", "100", "100", 0)
+	insertAccountRoot(t, l, aAddr, 1_000_000_000_000, 0)
+	insertLineRaw(t, l, aAddr, bAddr, "USD", "0", "100", "100", 0)
+	insertLineRaw(t, l, aAddr, cAddr, "EUR", "0", "100", "100", 0)
+	insertLineRaw(t, l, aAddr, dAddr, "GBP", "0", "100", "100", 0)
 
-	res, err := svc.GetAccountLines(context.Background(), aAddr, "current", "", 0, "")
+	res, err := AccountLines(context.Background(), l, false, aAddr, "", 0, "")
 	if err != nil {
 		t.Fatalf("GetAccountLines: %v", err)
 	}
@@ -176,8 +178,8 @@ func TestAccountLines_OrderMatchesOwnerDir(t *testing.T) {
 
 	// Expected order: map each owner-dir key to its line currency.
 	wantOrder := make([]string, 0, 3)
-	for _, k := range ownerDirOrder(t, svc, aID) {
-		data, rerr := svc.openLedger.Read(keylet.Keylet{Key: k})
+	for _, k := range ownerDirOrder(t, l, aID) {
+		data, rerr := l.Read(keylet.Keylet{Key: k})
 		if rerr != nil || data == nil {
 			t.Fatalf("read owner-dir entry: %v", rerr)
 		}
@@ -198,20 +200,20 @@ func TestAccountLines_OrderMatchesOwnerDir(t *testing.T) {
 // asserts the full set is returned exactly once, the marker is rippled-shaped,
 // and the final page carries no marker.
 func TestAccountLines_MarkerPagination(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	aAddr, _ := addressFromBytes(t, 0x10)
 	bAddr, _ := addressFromBytes(t, 0x40)
 	cAddr, _ := addressFromBytes(t, 0x50)
 	dAddr, _ := addressFromBytes(t, 0x60)
-	insertAccountRoot(t, svc, aAddr, 1_000_000_000_000, 0)
-	insertLineRaw(t, svc, aAddr, bAddr, "USD", "0", "100", "100", 0)
-	insertLineRaw(t, svc, aAddr, cAddr, "EUR", "0", "100", "100", 0)
-	insertLineRaw(t, svc, aAddr, dAddr, "GBP", "0", "100", "100", 0)
+	insertAccountRoot(t, l, aAddr, 1_000_000_000_000, 0)
+	insertLineRaw(t, l, aAddr, bAddr, "USD", "0", "100", "100", 0)
+	insertLineRaw(t, l, aAddr, cAddr, "EUR", "0", "100", "100", 0)
+	insertLineRaw(t, l, aAddr, dAddr, "GBP", "0", "100", "100", 0)
 
 	seen := map[string]bool{}
 	marker := ""
 	for page := range 10 {
-		res, err := svc.GetAccountLines(context.Background(), aAddr, "current", "", 1, marker)
+		res, err := AccountLines(context.Background(), l, false, aAddr, "", 1, marker)
 		if err != nil {
 			t.Fatalf("page %d: %v", page, err)
 		}
@@ -236,32 +238,32 @@ func TestAccountLines_MarkerPagination(t *testing.T) {
 }
 
 func TestAccountLines_MarkerPaginationAcrossDirPages(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	lowAddr, lowID := addressFromBytes(t, 0x10)
 	highAddr, highID := addressFromBytes(t, 0xD0)
-	insertAccountRoot(t, svc, lowAddr, 1_000_000_000_000, 0)
-	insertAccountRoot(t, svc, highAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, lowAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, highAddr, 1_000_000_000_000, 0)
 
 	for i := range 40 {
 		peer, _ := addressFromBytes(t, byte(0x40+i))
-		insertLineRaw(t, svc, lowAddr, peer, "USD", "0", "100", "100", 0)
-		insertLineRaw(t, svc, peer, highAddr, "USD", "0", "100", "100", 0)
+		insertLineRaw(t, l, lowAddr, peer, "USD", "0", "100", "100", 0)
+		insertLineRaw(t, l, peer, highAddr, "USD", "0", "100", "100", 0)
 	}
 
 	for addr, id := range map[string][20]byte{lowAddr: lowID, highAddr: highID} {
 		t.Run(addr, func(t *testing.T) {
-			order := ownerDirOrder(t, svc, id)
-			all, err := svc.GetAccountLines(t.Context(), addr, "current", "", 40, "")
+			order := ownerDirOrder(t, l, id)
+			all, err := AccountLines(t.Context(), l, false, addr, "", 40, "")
 			require.NoError(t, err)
 			require.Len(t, all.Lines, 40)
 			require.Len(t, order, 40)
 
-			first, err := svc.GetAccountLines(t.Context(), addr, "current", "", 33, "")
+			first, err := AccountLines(t.Context(), l, false, addr, "", 33, "")
 			require.NoError(t, err)
 			require.Equal(t, all.Lines[:33], first.Lines)
 			require.Equal(t, formatDirMarker(order[32], 1), first.Marker)
 
-			second, err := svc.GetAccountLines(t.Context(), addr, "current", "", 33, first.Marker)
+			second, err := AccountLines(t.Context(), l, false, addr, "", 33, first.Marker)
 			require.NoError(t, err)
 			require.Equal(t, all.Lines[33:], second.Lines)
 			require.Empty(t, second.Marker)
@@ -271,13 +273,13 @@ func TestAccountLines_MarkerPaginationAcrossDirPages(t *testing.T) {
 
 // TestAccountOffers_MarkerPagination mirrors the lines pagination walk for offers.
 func TestAccountOffers_MarkerPagination(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuerAddr, _ := addressFromBytes(t, 0x10)
 	ownerAddr, _ := addressFromBytes(t, 0x20)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
 	for seq := uint32(1); seq <= 3; seq++ {
-		insertOffer(t, svc, ownerAddr, seq,
+		insertOffer(t, l, ownerAddr, seq,
 			state.NewIssuedAmountFromFloat64(float64(100*seq), "USD", issuerAddr),
 			tx.NewXRPAmount(10_000_000),
 		)
@@ -286,7 +288,7 @@ func TestAccountOffers_MarkerPagination(t *testing.T) {
 	seen := map[uint32]bool{}
 	marker := ""
 	for page := range 10 {
-		res, err := svc.GetAccountOffers(context.Background(), ownerAddr, "current", 1, marker)
+		res, err := AccountOffers(context.Background(), l, false, ownerAddr, 1, marker)
 		if err != nil {
 			t.Fatalf("page %d: %v", page, err)
 		}
@@ -310,19 +312,19 @@ func TestAccountOffers_MarkerPagination(t *testing.T) {
 
 // TestAccountChannels_MarkerPagination mirrors the pagination walk for channels.
 func TestAccountChannels_MarkerPagination(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	srcAddr, _ := addressFromBytes(t, 0x10)
-	insertAccountRoot(t, svc, srcAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, srcAddr, 1_000_000_000_000, 0)
 	dsts := []byte{0x40, 0x50, 0x60}
 	for i, seed := range dsts {
 		dstAddr, _ := addressFromBytes(t, seed)
-		insertPayChannelEntry(t, svc, srcAddr, dstAddr, uint32(i+1), nil)
+		insertPayChannelEntry(t, l, srcAddr, dstAddr, uint32(i+1), nil)
 	}
 
 	seen := map[string]bool{}
 	marker := ""
 	for page := range 10 {
-		res, err := svc.GetAccountChannels(context.Background(), srcAddr, "", "current", 1, marker)
+		res, err := AccountChannels(context.Background(), l, false, srcAddr, "", 1, marker)
 		if err != nil {
 			t.Fatalf("page %d: %v", page, err)
 		}
@@ -346,20 +348,20 @@ func TestAccountChannels_MarkerPagination(t *testing.T) {
 }
 
 func TestAccountOffers_MaxUint32LimitWrap(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuer, _ := addressFromBytes(t, 0x10)
 	owner, ownerID := addressFromBytes(t, 0x20)
-	insertAccountRoot(t, svc, issuer, 1_000_000_000_000, 0)
-	insertAccountRoot(t, svc, owner, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, issuer, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, owner, 1_000_000_000_000, 0)
 	seqByKey := make(map[[32]byte]uint32)
 	for seq := uint32(1); seq <= 3; seq++ {
-		key := insertOffer(t, svc, owner, seq,
+		key := insertOffer(t, l, owner, seq,
 			state.NewIssuedAmountFromFloat64(float64(seq), "USD", issuer),
 			tx.NewXRPAmount(10_000_000),
 		)
 		seqByKey[key] = seq
 	}
-	order := ownerDirOrder(t, svc, ownerID)
+	order := ownerDirOrder(t, l, ownerID)
 	require.Len(t, order, 3)
 	ordered := make([]uint32, len(order))
 	for i, key := range order {
@@ -378,7 +380,7 @@ func TestAccountOffers_MaxUint32LimitWrap(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			result, err := svc.GetAccountOffers(t.Context(), owner, "current", test.limit, test.marker)
+			result, err := AccountOffers(t.Context(), l, false, owner, test.limit, test.marker)
 			require.NoError(t, err)
 			got := make([]uint32, len(result.Offers))
 			for i, offer := range result.Offers {
@@ -398,26 +400,26 @@ func TestAccountDirMarkers_ParseLikeRippled(t *testing.T) {
 		t.Fatalf("parseDirMarker = %x, %d, %v, %v", key, page, present, err)
 	}
 
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	aAddr, _ := addressFromBytes(t, 0x10)
-	insertAccountRoot(t, svc, aAddr, 1_000_000_000_000, 0)
-	if _, err := svc.GetAccountLines(context.Background(), aAddr, "current", "", 0, "0,0"); !errors.Is(err, svcerr.ErrInvalidMarker) {
+	insertAccountRoot(t, l, aAddr, 1_000_000_000_000, 0)
+	if _, err := AccountLines(context.Background(), l, false, aAddr, "", 0, "0,0"); !errors.Is(err, svcerr.ErrInvalidMarker) {
 		t.Fatalf("lines: want ErrInvalidMarker, got %v", err)
 	}
-	if _, err := svc.GetAccountChannels(context.Background(), aAddr, "", "current", 0, "0,0"); !errors.Is(err, svcerr.ErrInvalidMarker) {
+	if _, err := AccountChannels(context.Background(), l, false, aAddr, "", 0, "0,0"); !errors.Is(err, svcerr.ErrInvalidMarker) {
 		t.Fatalf("channels: want ErrInvalidMarker, got %v", err)
 	}
-	if _, err := svc.GetAccountOffers(context.Background(), aAddr, "current", 0, "0,0"); !errors.Is(err, svcerr.ErrStaleMarker) {
+	if _, err := AccountOffers(context.Background(), l, false, aAddr, 0, "0,0"); !errors.Is(err, svcerr.ErrStaleMarker) {
 		t.Fatalf("offers: want ErrStaleMarker, got %v", err)
 	}
 }
 
 func TestAccountDirMarkers_Invalid(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	aAddr, _ := addressFromBytes(t, 0x10)
 	bAddr, _ := addressFromBytes(t, 0x40)
-	insertAccountRoot(t, svc, aAddr, 1_000_000_000_000, 0)
-	insertLineRaw(t, svc, aAddr, bAddr, "USD", "0", "100", "100", 0)
+	insertAccountRoot(t, l, aAddr, 1_000_000_000_000, 0)
+	insertLineRaw(t, l, aAddr, bAddr, "USD", "0", "100", "100", 0)
 
 	cases := []struct {
 		name   string
@@ -433,15 +435,15 @@ func TestAccountDirMarkers_Invalid(t *testing.T) {
 	for _, tc := range cases {
 		for name, query := range map[string]func() error{
 			"lines": func() error {
-				_, err := svc.GetAccountLines(context.Background(), aAddr, "current", "", 0, tc.marker)
+				_, err := AccountLines(context.Background(), l, false, aAddr, "", 0, tc.marker)
 				return err
 			},
 			"offers": func() error {
-				_, err := svc.GetAccountOffers(context.Background(), aAddr, "current", 0, tc.marker)
+				_, err := AccountOffers(context.Background(), l, false, aAddr, 0, tc.marker)
 				return err
 			},
 			"channels": func() error {
-				_, err := svc.GetAccountChannels(context.Background(), aAddr, "", "current", 0, tc.marker)
+				_, err := AccountChannels(context.Background(), l, false, aAddr, "", 0, tc.marker)
 				return err
 			},
 		} {
@@ -455,20 +457,20 @@ func TestAccountDirMarkers_Invalid(t *testing.T) {
 }
 
 func TestAccountDirMarkers_RejectUnrelatedEntry(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuerAddr, issuerID := addressFromBytes(t, 0x10)
 	queryAddr, queryID := addressFromBytes(t, 0x20)
 	foreignAddr, _ := addressFromBytes(t, 0x40)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
-	insertAccountRoot(t, svc, queryAddr, 1_000_000_000_000, 0)
-	insertAccountRoot(t, svc, foreignAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, queryAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, foreignAddr, 1_000_000_000_000, 0)
 
-	foreignKey := insertOffer(t, svc, foreignAddr, 1,
+	foreignKey := insertOffer(t, l, foreignAddr, 1,
 		state.NewIssuedAmountFromFloat64(1, "USD", issuerAddr),
 		tx.NewXRPAmount(10_000_000),
 	)
-	credential := insertCredentialEntry(t, svc, queryID, issuerID, []byte("marker"), true, nil)
-	page, err := state.DirInsert(svc.openLedger, keylet.OwnerDir(queryID), credential, false, nil)
+	credential := insertCredentialEntry(t, l, queryID, issuerID, []byte("marker"), true, nil)
+	page, err := state.DirInsert(l, keylet.OwnerDir(queryID), credential, false, nil)
 	require.NoError(t, err)
 	markers := map[string]string{
 		"credential in owner directory": formatDirMarker(credential, page.Page),
@@ -477,16 +479,16 @@ func TestAccountDirMarkers_RejectUnrelatedEntry(t *testing.T) {
 	}
 	for name, marker := range markers {
 		t.Run(name, func(t *testing.T) {
-			_, err := svc.GetAccountOffers(context.Background(), queryAddr, "current", 0, marker)
+			_, err := AccountOffers(context.Background(), l, false, queryAddr, 0, marker)
 			if !errors.Is(err, svcerr.ErrStaleMarker) {
 				t.Fatalf("marker %q: want ErrStaleMarker, got %v", marker, err)
 			}
 
-			_, err = svc.GetAccountLines(context.Background(), queryAddr, "current", "", 0, marker)
+			_, err = AccountLines(context.Background(), l, false, queryAddr, "", 0, marker)
 			if !errors.Is(err, svcerr.ErrInvalidMarker) {
 				t.Fatalf("account_lines marker %q: want ErrInvalidMarker, got %v", marker, err)
 			}
-			_, err = svc.GetAccountChannels(context.Background(), queryAddr, "", "current", 0, marker)
+			_, err = AccountChannels(context.Background(), l, false, queryAddr, "", 0, marker)
 			if !errors.Is(err, svcerr.ErrInvalidMarker) {
 				t.Fatalf("account_channels marker %q: want ErrInvalidMarker, got %v", marker, err)
 			}
@@ -532,14 +534,14 @@ func TestOwnerDirMarkerInfo(t *testing.T) {
 }
 
 func TestAccountDirMarkers_CheckUsesSenderPageForDestination(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	senderAddr, sender := addressFromBytes(t, 0x10)
 	destAddr, dest := addressFromBytes(t, 0x20)
-	insertAccountRoot(t, svc, senderAddr, 1_000_000_000_000, 0)
-	insertAccountRoot(t, svc, destAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, senderAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, destAddr, 1_000_000_000_000, 0)
 
 	check := keylet.Check(sender, 1)
-	senderPage, err := state.DirInsert(svc.openLedger, keylet.OwnerDir(sender), check.Key, false, nil)
+	senderPage, err := state.DirInsert(l, keylet.OwnerDir(sender), check.Key, false, nil)
 	require.NoError(t, err)
 	require.Zero(t, senderPage.Page)
 	data, err := state.SerializeCheckFromData(&state.CheckData{
@@ -547,33 +549,33 @@ func TestAccountDirMarkers_CheckUsesSenderPageForDestination(t *testing.T) {
 		OwnerNode: senderPage.Page, DestinationNode: 1, HasDestNode: true,
 	})
 	require.NoError(t, err)
-	require.NoError(t, svc.openLedger.Insert(check, data))
+	require.NoError(t, l.Insert(check, data))
 
 	root := keylet.OwnerDir(dest)
-	first := insertCredentialEntry(t, svc, dest, sender, []byte("first"), true, nil)
-	last := insertCredentialEntry(t, svc, dest, sender, []byte("last"), true, nil)
+	first := insertCredentialEntry(t, l, dest, sender, []byte("first"), true, nil)
+	last := insertCredentialEntry(t, l, dest, sender, []byte("last"), true, nil)
 	for page, node := range []state.DirectoryNode{
 		{RootIndex: root.Key, Indexes: [][32]byte{first}, IndexNext: 1, IndexPrevious: 1},
 		{RootIndex: root.Key, Indexes: [][32]byte{check.Key, last}},
 	} {
 		data, err := state.SerializeDirectoryNode(&node, false)
 		require.NoError(t, err)
-		require.NoError(t, svc.openLedger.Insert(keylet.DirPage(root.Key, uint64(page)), data))
+		require.NoError(t, l.Insert(keylet.DirPage(root.Key, uint64(page)), data))
 	}
 
 	want := formatDirMarker(check.Key, senderPage.Page)
-	for _, marker := range []string{"", want, formatHashHex(check.Key) + ",+0", want + ",ignored"} {
+	for _, marker := range []string{"", want, protocol.Hash256Hex(check.Key) + ",+0", want + ",ignored"} {
 		next := ""
 		if marker == "" {
 			next = want
 		}
-		lines, err := svc.GetAccountLines(t.Context(), destAddr, "current", "", 2, marker)
+		lines, err := AccountLines(t.Context(), l, false, destAddr, "", 2, marker)
 		require.NoError(t, err)
 		require.Equal(t, next, lines.Marker)
-		offers, err := svc.GetAccountOffers(t.Context(), destAddr, "current", 2, marker)
+		offers, err := AccountOffers(t.Context(), l, false, destAddr, 2, marker)
 		require.NoError(t, err)
 		require.Equal(t, next, offers.Marker)
-		channels, err := svc.GetAccountChannels(t.Context(), destAddr, "", "current", 2, marker)
+		channels, err := AccountChannels(t.Context(), l, false, destAddr, "", 2, marker)
 		require.NoError(t, err)
 		require.Equal(t, next, channels.Marker)
 	}
@@ -582,10 +584,10 @@ func TestAccountDirMarkers_CheckUsesSenderPageForDestination(t *testing.T) {
 // ownerDirSpansMultiplePages reports whether id's owner directory chains to more
 // than one page (a non-zero IndexNext on the root), so a test can assert it
 // genuinely exercises the cross-page walk rather than the single-page fast path.
-func ownerDirSpansMultiplePages(t *testing.T, svc *Service, id [20]byte) bool {
+func ownerDirSpansMultiplePages(t *testing.T, l *ledger.Ledger, id [20]byte) bool {
 	t.Helper()
 	root := keylet.OwnerDir(id).Key
-	data, err := svc.openLedger.Read(keylet.Keylet{Key: root})
+	data, err := l.Read(keylet.Keylet{Key: root})
 	if err != nil || data == nil {
 		t.Fatalf("read owner dir root: %v", err)
 	}
@@ -603,20 +605,20 @@ func ownerDirSpansMultiplePages(t *testing.T, svc *Service, id [20]byte) bool {
 // hintPage jump in ownerDirAfter, not just the single-page path the smaller
 // pagination tests cover.
 func TestAccountOffers_MarkerPaginationAcrossDirPages(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuerAddr, _ := addressFromBytes(t, 0x10)
 	ownerAddr, ownerID := addressFromBytes(t, 0x20)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
 
 	const total = 50
 	for seq := uint32(1); seq <= total; seq++ {
-		insertOffer(t, svc, ownerAddr, seq,
+		insertOffer(t, l, ownerAddr, seq,
 			state.NewIssuedAmountFromFloat64(float64(seq), "USD", issuerAddr),
 			tx.NewXRPAmount(10_000_000),
 		)
 	}
-	if !ownerDirSpansMultiplePages(t, svc, ownerID) {
+	if !ownerDirSpansMultiplePages(t, l, ownerID) {
 		t.Fatalf("owner directory must span >1 page for %d offers", total)
 	}
 
@@ -624,7 +626,7 @@ func TestAccountOffers_MarkerPaginationAcrossDirPages(t *testing.T) {
 	crossedPage := false
 	marker := ""
 	for page := range total + 5 {
-		res, err := svc.GetAccountOffers(context.Background(), ownerAddr, "current", 20, marker)
+		res, err := AccountOffers(context.Background(), l, false, ownerAddr, 20, marker)
 		if err != nil {
 			t.Fatalf("page %d: %v", page, err)
 		}
@@ -659,17 +661,17 @@ func TestAccountOffers_MarkerPaginationAcrossDirPages(t *testing.T) {
 // next page returns the matching channel. Mirrors rippled forEachItemAfter,
 // whose lambda counts every visited entry regardless of the filter.
 func TestAccountChannels_ShortFilteredPageKeepsMarker(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	srcAddr, srcID := addressFromBytes(t, 0x10)
 	dAddr, _ := addressFromBytes(t, 0x40)
 	eAddr, _ := addressFromBytes(t, 0x50)
-	insertAccountRoot(t, svc, srcAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, srcAddr, 1_000_000_000_000, 0)
 
-	k1 := insertPayChannelEntry(t, svc, srcAddr, dAddr, 1, nil)
-	k2 := insertPayChannelEntry(t, svc, srcAddr, eAddr, 2, nil)
+	k1 := insertPayChannelEntry(t, l, srcAddr, dAddr, 1, nil)
+	k2 := insertPayChannelEntry(t, l, srcAddr, eAddr, 2, nil)
 	keyToDst := map[[32]byte]string{k1: dAddr, k2: eAddr}
 
-	order := ownerDirOrder(t, svc, srcID)
+	order := ownerDirOrder(t, l, srcID)
 	if len(order) != 2 {
 		t.Fatalf("want 2 owner-dir entries, got %d", len(order))
 	}
@@ -677,7 +679,7 @@ func TestAccountChannels_ShortFilteredPageKeepsMarker(t *testing.T) {
 	// visited is filtered out and the page must come back short.
 	target := keyToDst[order[1]]
 
-	page1, err := svc.GetAccountChannels(context.Background(), srcAddr, target, "current", 1, "")
+	page1, err := AccountChannels(context.Background(), l, false, srcAddr, target, 1, "")
 	if err != nil {
 		t.Fatalf("page1: %v", err)
 	}
@@ -689,7 +691,7 @@ func TestAccountChannels_ShortFilteredPageKeepsMarker(t *testing.T) {
 	}
 	assertDirMarker(t, page1.Marker)
 
-	page2, err := svc.GetAccountChannels(context.Background(), srcAddr, target, "current", 1, page1.Marker)
+	page2, err := AccountChannels(context.Background(), l, false, srcAddr, target, 1, page1.Marker)
 	if err != nil {
 		t.Fatalf("page2: %v", err)
 	}
@@ -709,19 +711,19 @@ func TestAccountChannels_ShortFilteredPageKeepsMarker(t *testing.T) {
 // rippled reads the hint as the second comma-delimited field and ignores the
 // rest (std::getline), so the marker parser must do the same.
 func TestAccountOffers_MarkerIgnoresTrailingSegment(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuerAddr, _ := addressFromBytes(t, 0x10)
 	ownerAddr, _ := addressFromBytes(t, 0x20)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
 	for seq := uint32(1); seq <= 2; seq++ {
-		insertOffer(t, svc, ownerAddr, seq,
+		insertOffer(t, l, ownerAddr, seq,
 			state.NewIssuedAmountFromFloat64(float64(seq), "USD", issuerAddr),
 			tx.NewXRPAmount(10_000_000),
 		)
 	}
 
-	page1, err := svc.GetAccountOffers(context.Background(), ownerAddr, "current", 1, "")
+	page1, err := AccountOffers(context.Background(), l, false, ownerAddr, 1, "")
 	if err != nil {
 		t.Fatalf("page1: %v", err)
 	}
@@ -729,11 +731,11 @@ func TestAccountOffers_MarkerIgnoresTrailingSegment(t *testing.T) {
 		t.Fatal("page1 must carry a marker")
 	}
 
-	clean, err := svc.GetAccountOffers(context.Background(), ownerAddr, "current", 1, page1.Marker)
+	clean, err := AccountOffers(context.Background(), l, false, ownerAddr, 1, page1.Marker)
 	if err != nil {
 		t.Fatalf("clean resume: %v", err)
 	}
-	dirty, err := svc.GetAccountOffers(context.Background(), ownerAddr, "current", 1, page1.Marker+",999")
+	dirty, err := AccountOffers(context.Background(), l, false, ownerAddr, 1, page1.Marker+",999")
 	if err != nil {
 		t.Fatalf("dirty resume (trailing segment must be ignored): %v", err)
 	}
@@ -751,13 +753,13 @@ func TestAccountOffers_MarkerIgnoresTrailingSegment(t *testing.T) {
 // limit=1, the real offer comes back on a single page with no marker — the
 // phantom neither consumes the slot nor becomes a marker.
 func TestAccountOffers_PhantomDirEntryDoesNotConsumeLimit(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuerAddr, _ := addressFromBytes(t, 0x10)
 	ownerAddr, ownerID := addressFromBytes(t, 0x20)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
 
-	insertOffer(t, svc, ownerAddr, 1,
+	insertOffer(t, l, ownerAddr, 1,
 		state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
 		tx.NewXRPAmount(10_000_000),
 	)
@@ -766,11 +768,11 @@ func TestAccountOffers_PhantomDirEntryDoesNotConsumeLimit(t *testing.T) {
 	for i := range phantom {
 		phantom[i] = 0xEE
 	}
-	if _, derr := state.DirInsert(svc.openLedger, keylet.OwnerDir(ownerID), phantom, false, nil); derr != nil {
+	if _, derr := state.DirInsert(l, keylet.OwnerDir(ownerID), phantom, false, nil); derr != nil {
 		t.Fatalf("owner dir insert (phantom): %v", derr)
 	}
 
-	res, err := svc.GetAccountOffers(context.Background(), ownerAddr, "current", 1, "")
+	res, err := AccountOffers(context.Background(), l, false, ownerAddr, 1, "")
 	if err != nil {
 		t.Fatalf("GetAccountOffers: %v", err)
 	}

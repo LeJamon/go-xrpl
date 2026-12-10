@@ -90,39 +90,44 @@ func (s *stubHistorian) SetSeqToKeep(low, high uint32) {
 
 func (s *stubHistorian) GetJSONTrie() map[string]any { return nil }
 
-func TestAdaptor_NegativeUNL_NilVoterReturnsNil(t *testing.T) {
-	// Adaptor constructed without master keys → voter is nil.
-	a := newTestAdaptor(t)
-	require.Nil(t, a.negUNLVoter, "no master keys plumbed: voter must be nil")
-
-	prev := WrapLedger(a.ledgerService.GetClosedLedger())
-	require.NotNil(t, prev)
-
-	blobs := a.GenerateNegativeUNLPseudoTx(prev)
-	assert.Nil(t, blobs, "without a voter, emit no NegativeUNL vote")
-}
-
-func TestAdaptor_NegativeUNL_NilHistorianReturnsNil(t *testing.T) {
-	// Voter present, but historian not yet wired → must not emit.
-	a := newTestAdaptorWithMasters(t)
-	require.NotNil(t, a.negUNLVoter, "fixture must construct a voter")
-	require.Nil(t, a.validationHistorian, "historian not wired yet")
-
-	prev := WrapLedger(a.ledgerService.GetClosedLedger())
-	require.NotNil(t, prev)
-
-	blobs := a.GenerateNegativeUNLPseudoTx(prev)
-	assert.Nil(t, blobs, "without a historian, emit no NegativeUNL vote")
-}
-
-func TestAdaptor_NegativeUNL_NonWrappedLedgerReturnsNil(t *testing.T) {
-	// A consensus.Ledger that isn't a *LedgerWrapper must be silently
-	// skipped — protects against test ledger types or future adapters.
-	a := newTestAdaptorWithMasters(t)
-	a.SetValidationHistorian(&stubHistorian{})
-
-	blobs := a.GenerateNegativeUNLPseudoTx(notWrappedLedger{})
-	assert.Nil(t, blobs)
+func TestAdaptor_GenerateNegativeUNLPseudoTx_EmitsNothing(t *testing.T) {
+	closedLedger := func(a *Adaptor) consensus.Ledger { return WrapLedger(a.ledgerService.GetClosedLedger()) }
+	tests := []struct {
+		name  string
+		setup func(t *testing.T) (*Adaptor, consensus.Ledger)
+	}{
+		{
+			name: "no voter without master keys",
+			setup: func(t *testing.T) (*Adaptor, consensus.Ledger) {
+				a := newTestAdaptor(t)
+				require.Nil(t, a.negUNLVoter)
+				return a, closedLedger(a)
+			},
+		},
+		{
+			name: "no validation historian",
+			setup: func(t *testing.T) (*Adaptor, consensus.Ledger) {
+				a := newTestAdaptorWithMasters(t)
+				require.NotNil(t, a.negUNLVoter)
+				require.Nil(t, a.validationHistorian)
+				return a, closedLedger(a)
+			},
+		},
+		{
+			name: "ledger not wrapped",
+			setup: func(t *testing.T) (*Adaptor, consensus.Ledger) {
+				a := newTestAdaptorWithMasters(t)
+				a.SetValidationHistorian(&stubHistorian{})
+				return a, notWrappedLedger{}
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			a, prev := tc.setup(t)
+			assert.Nil(t, a.GenerateNegativeUNLPseudoTx(prev))
+		})
+	}
 }
 
 func TestAdaptor_NegativeUNL_ExactThresholdLogsError(t *testing.T) {
@@ -137,150 +142,116 @@ func TestAdaptor_NegativeUNL_ExactThresholdLogsError(t *testing.T) {
 	assert.Contains(t, output.String(), "prev_seq=1024")
 }
 
-func TestNegativeUNLState_ParsesEmptySLE(t *testing.T) {
-	a := newTestAdaptor(t)
-	state, err := a.negativeUNLState(&stubLedgerReader{negativeUNLBytes: nil})
-	require.NoError(t, err)
-	assert.Empty(t, state.DisabledKeys)
-	assert.Nil(t, state.ToDisablePending)
-	assert.Nil(t, state.ToReEnablePending)
-}
-
-func TestNegativeUNLState_ParsesPopulatedSLE(t *testing.T) {
-	a := newTestAdaptor(t)
-
-	master1 := make33Byte(0x01)
-	master2 := make33Byte(0x02)
-	masterPending := make33Byte(0x03)
-
-	sle := &pseudo.NegativeUNLSLE{
+func TestNegativeUNLState(t *testing.T) {
+	master1, master2, pending := make33Byte(0x01), make33Byte(0x02), make33Byte(0x03)
+	populated, err := pseudo.SerializeNegativeUNLSLE(&pseudo.NegativeUNLSLE{
 		DisabledValidators: []pseudo.DisabledValidator{
 			{PublicKey: master1[:], FirstLedgerSequence: 256},
 			{PublicKey: master2[:], FirstLedgerSequence: 512},
 		},
-		ValidatorToReEnable: masterPending[:],
-	}
-	encoded, err := pseudo.SerializeNegativeUNLSLE(sle)
+		ValidatorToReEnable: pending[:],
+	})
 	require.NoError(t, err)
 
-	state, err := a.negativeUNLState(&stubLedgerReader{negativeUNLBytes: encoded})
-	require.NoError(t, err)
-
-	require.Len(t, state.DisabledKeys, 2)
-	assert.Equal(t, master1, state.DisabledKeys[0])
-	assert.Equal(t, master2, state.DisabledKeys[1])
-	assert.Nil(t, state.ToDisablePending)
-	require.NotNil(t, state.ToReEnablePending)
-	assert.Equal(t, masterPending, *state.ToReEnablePending)
+	tests := []struct {
+		name         string
+		sle          []byte
+		wantDisabled [][33]byte
+		wantReEnable *[33]byte
+	}{
+		{name: "absent entry"},
+		{name: "disabled validators and pending re-enable", sle: populated, wantDisabled: [][33]byte{master1, master2}, wantReEnable: &pending},
+	}
+	a := newTestAdaptor(t)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			state, err := a.negativeUNLState(&stubLedgerReader{negativeUNLBytes: tc.sle})
+			require.NoError(t, err)
+			if len(tc.wantDisabled) == 0 {
+				assert.Empty(t, state.DisabledKeys)
+			} else {
+				assert.Equal(t, tc.wantDisabled, state.DisabledKeys)
+			}
+			assert.Nil(t, state.ToDisablePending)
+			assert.Equal(t, tc.wantReEnable, state.ToReEnablePending)
+		})
+	}
 }
 
-func TestBuildScoreTable_RejectsShortSkipList(t *testing.T) {
-	a := newTestAdaptor(t)
-	hist := &stubHistorian{}
-
-	scoreTable, ok := a.buildNegativeUNLScoreTable(
-		&stubSkipListProvider{hashes: make([][32]byte, 100)},
-		hist,
-	)
-	assert.False(t, ok, "skip-list shorter than FlagLedgerInterval must abort")
-	assert.Nil(t, scoreTable)
-}
-
-func TestBuildScoreTable_DoesNotGateOnLocalParticipation(t *testing.T) {
-	a := newTestAdaptor(t)
-
-	ancestors := make([][32]byte, protocol.FlagLedgerInterval)
-	for i := range ancestors {
-		ancestors[i] = [32]byte{byte(i), 0xAB}
+// Scoring pins the historian's keep-range before reading so a concurrent
+// ExpireOld cannot prune the window [prevSeq-interval, prevSeq+1+interval).
+// The pin is set before the skip-list length check, as rippled calls
+// setSeqToKeep before its ancestor-count gate, and its low end saturates at 0
+// near the first flag ledger instead of wrapping.
+func TestBuildScoreTable_IncompleteSkipList(t *testing.T) {
+	tests := []struct {
+		name     string
+		prevSeq  uint32
+		hashes   int
+		wantHigh uint32
+	}{
+		{name: "short skip-list", hashes: 100, wantHigh: 1 + protocol.FlagLedgerInterval},
+		{name: "first flag ledger", prevSeq: protocol.FlagLedgerInterval - 1, wantHigh: 2 * protocol.FlagLedgerInterval},
 	}
-
-	myID := consensus.NodeID{0x99}
-	otherID := consensus.NodeID{0xAA}
-
-	const localCount = protocol.FlagLedgerInterval / 2
-	const prevSeq = 2 * protocol.FlagLedgerInterval
-	byLedger := make(map[consensus.LedgerID][]*consensus.Validation, len(ancestors))
-	for i, h := range ancestors {
-		seq := prevSeq - protocol.FlagLedgerInterval + uint32(i)
-		vals := []*consensus.Validation{{NodeID: otherID, LedgerID: consensus.LedgerID(h), LedgerSeq: seq, Full: true}}
-		if uint32(i) < localCount {
-			vals = append(vals, &consensus.Validation{NodeID: myID, LedgerID: consensus.LedgerID(h), LedgerSeq: seq, Full: true})
-		}
-		byLedger[consensus.LedgerID(h)] = vals
+	a := newTestAdaptor(t)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			hist := &stubHistorian{}
+			scoreTable, ok := a.buildNegativeUNLScoreTable(
+				&stubSkipListProvider{seq: tc.prevSeq, hashes: make([][32]byte, tc.hashes)},
+				hist,
+			)
+			require.False(t, ok, "an incomplete skip-list cannot build a table")
+			assert.Nil(t, scoreTable)
+			assert.Zero(t, hist.keepLow, "pin low saturates to 0, not a uint32 underflow")
+			assert.Equal(t, tc.wantHigh, hist.keepHigh)
+		})
 	}
-
-	scoreTable, ok := a.buildNegativeUNLScoreTable(
-		&stubSkipListProvider{seq: prevSeq, hashes: ancestors},
-		&stubHistorian{byLedger: byLedger},
-	)
-	require.True(t, ok, "a full skip-list must build a table regardless of local participation")
-	require.NotNil(t, scoreTable)
-	assert.Equal(t, localCount, scoreTable[myID])
 }
 
 func TestBuildScoreTable_TalliesAcrossAncestors(t *testing.T) {
-	a := newTestAdaptor(t)
-
-	ancestors := make([][32]byte, protocol.FlagLedgerInterval)
-	for i := range ancestors {
-		ancestors[i] = [32]byte{byte(i >> 8), byte(i), 0xCD}
+	local, other := consensus.NodeID{0x11}, consensus.NodeID{0x22}
+	tests := []struct {
+		name      string
+		validated map[consensus.NodeID]uint32
+	}{
+		{
+			name:      "local validator on every ancestor, other on the first 50",
+			validated: map[consensus.NodeID]uint32{local: protocol.FlagLedgerInterval, other: 50},
+		},
+		{
+			// Local participation does not gate building the table.
+			name:      "local validator on half the ancestors",
+			validated: map[consensus.NodeID]uint32{local: protocol.FlagLedgerInterval / 2, other: protocol.FlagLedgerInterval},
+		},
 	}
-
-	myID := consensus.NodeID{0x11}
-	offline := consensus.NodeID{0x22}
-	const prevSeq = 2 * protocol.FlagLedgerInterval // a flag ledger
-
-	byLedger := make(map[consensus.LedgerID][]*consensus.Validation, len(ancestors))
-	for i, h := range ancestors {
-		seq := prevSeq - protocol.FlagLedgerInterval + uint32(i)
-		vals := []*consensus.Validation{{NodeID: myID, LedgerID: consensus.LedgerID(h), LedgerSeq: seq, Full: true}}
-		// `offline` validates only the first 50 ledgers — below the
-		// low water mark (128) so the producer would consider it a
-		// ToDisable candidate.
-		if i < 50 {
-			vals = append(vals, &consensus.Validation{NodeID: offline, LedgerID: consensus.LedgerID(h), LedgerSeq: seq, Full: true})
-		}
-		byLedger[consensus.LedgerID(h)] = vals
-	}
-
-	hist := &stubHistorian{byLedger: byLedger}
-	scoreTable, ok := a.buildNegativeUNLScoreTable(
-		&stubSkipListProvider{seq: prevSeq, hashes: ancestors},
-		hist,
-	)
-	require.True(t, ok, "a full skip-list of FlagLedgerInterval ancestors builds the table")
-	require.NotNil(t, scoreTable)
-
-	assert.Equal(t, protocol.FlagLedgerInterval, scoreTable[myID], "local validator scored on every ancestor")
-	assert.Equal(t, uint32(50), scoreTable[offline], "offline validator scored only on first 50 ancestors")
-
-	// The vote must pin the scan window before reading so a concurrent
-	// ExpireOld can't prune its low end. Window is [prevSeq-interval,
-	// prevSeq+1+interval) with upcoming = prevSeq+1.
-	upcoming := prevSeq + 1
-	assert.Equal(t, upcoming-1-protocol.FlagLedgerInterval, hist.keepLow, "keep-range low pins the oldest scanned ledger")
-	assert.Equal(t, upcoming+protocol.FlagLedgerInterval, hist.keepHigh, "keep-range high mirrors rippled's forward window")
-}
-
-// At the first flag ledger the parent seq is below FlagLedgerInterval, so the
-// pin's widened low end would underflow uint32; it must saturate to 0 (keeping
-// the whole window) rather than wrap and self-clear. The pin is also set
-// before the skip-list length check, so an incomplete skip-list that can't
-// build a table still records the keep-range — as rippled does, calling
-// setSeqToKeep before its ancestor-count gate.
-func TestBuildScoreTable_PinLowSaturatesAtFirstFlagLedger(t *testing.T) {
+	const prevSeq = 2 * protocol.FlagLedgerInterval
 	a := newTestAdaptor(t)
-	hist := &stubHistorian{}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ancestors := make([][32]byte, protocol.FlagLedgerInterval)
+			byLedger := make(map[consensus.LedgerID][]*consensus.Validation, len(ancestors))
+			for i := range ancestors {
+				ancestors[i] = [32]byte{byte(i >> 8), byte(i), 0xCD}
+				id := consensus.LedgerID(ancestors[i])
+				seq := prevSeq - protocol.FlagLedgerInterval + uint32(i)
+				for node, count := range tc.validated {
+					if uint32(i) < count {
+						byLedger[id] = append(byLedger[id], &consensus.Validation{NodeID: node, LedgerID: id, LedgerSeq: seq, Full: true})
+					}
+				}
+			}
 
-	const prevSeq = protocol.FlagLedgerInterval - 1 // parent of the first flag ledger
-	_, ok := a.buildNegativeUNLScoreTable(
-		&stubSkipListProvider{seq: prevSeq}, // empty skip-list → no table
-		hist,
-	)
-	require.False(t, ok, "an incomplete skip-list cannot build a table")
-
-	assert.Equal(t, uint32(0), hist.keepLow, "pin low saturates to 0, not a uint32 underflow")
-	assert.Equal(t, prevSeq+1+protocol.FlagLedgerInterval, hist.keepHigh, "pin high is still upcoming+interval")
+			hist := &stubHistorian{byLedger: byLedger}
+			scoreTable, ok := a.buildNegativeUNLScoreTable(&stubSkipListProvider{seq: prevSeq, hashes: ancestors}, hist)
+			require.True(t, ok, "a full skip-list of FlagLedgerInterval ancestors builds the table")
+			for node, count := range tc.validated {
+				assert.Equal(t, count, scoreTable[node])
+			}
+			assert.Equal(t, prevSeq-protocol.FlagLedgerInterval, hist.keepLow, "keep-range low pins the oldest scanned ledger")
+			assert.Equal(t, prevSeq+1+protocol.FlagLedgerInterval, hist.keepHigh, "keep-range high mirrors rippled's forward window")
+		})
+	}
 }
 
 // TestAdaptor_OnUNLChange_NoVoterIsNoOp covers the no-master-keys

@@ -22,7 +22,11 @@ func (a *LedgerServiceAdapter) GetBookOffers(ctx context.Context, takerGets, tak
 		return nil, err
 	}
 
-	result, err := a.svc.GetBookOffers(ctx, txTakerGets, txTakerPays, taker, domain, ledgerIndex, limit, marker, withProofs)
+	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
+	}
+	result, err := query.BookOffers(ctx, l, validated, txTakerGets, txTakerPays, taker, domain, limit, marker, withProofs)
 	if err != nil {
 		return nil, err
 	}
@@ -84,52 +88,15 @@ func (a *LedgerServiceAdapter) UseTxTables() bool {
 
 // GetNoRippleCheck checks trust lines for proper NoRipple flag settings
 func (a *LedgerServiceAdapter) GetNoRippleCheck(ctx context.Context, account string, role string, ledgerIndex string, limit uint32, transactions bool) (*types.NoRippleCheckResult, error) {
-	result, err := a.svc.GetNoRippleCheck(ctx, account, role, ledgerIndex, limit, transactions)
-	if err != nil {
-		return nil, err
-	}
-
-	// Convert service result to RPC result
-	var txs []types.SuggestedTransaction
-	if len(result.Transactions) > 0 {
-		txs = make([]types.SuggestedTransaction, len(result.Transactions))
-		for i, tx := range result.Transactions {
-			txs[i] = types.SuggestedTransaction{
-				TransactionType: tx.TransactionType,
-				Account:         tx.Account,
-				Fee:             tx.Fee,
-				Sequence:        tx.Sequence,
-				SetFlag:         tx.SetFlag,
-				Flags:           tx.Flags,
-				LimitAmount:     tx.LimitAmount,
-			}
-		}
-	}
-
-	return &types.NoRippleCheckResult{
-		Problems:     result.Problems,
-		Transactions: txs,
-		LedgerIndex:  result.LedgerIndex,
-		LedgerHash:   result.LedgerHash,
-		Validated:    result.Validated,
-		Marker:       result.Marker,
-		Inspected:    result.Inspected,
-	}, nil
-}
-
-type noRippleCheckPagerBackend interface {
-	GetNoRippleCheckPage(ctx context.Context, account string, role string, ledgerIndex string, limit uint32, marker string, transactions bool) (*query.NoRippleCheckResult, error)
+	return a.GetNoRippleCheckPage(ctx, account, role, ledgerIndex, limit, "", transactions)
 }
 
 func (a *LedgerServiceAdapter) GetNoRippleCheckPage(ctx context.Context, account string, role string, ledgerIndex string, limit uint32, marker string, transactions bool) (*types.NoRippleCheckResult, error) {
-	backend, ok := a.svc.(noRippleCheckPagerBackend)
-	if !ok {
-		if marker != "" {
-			return nil, fmt.Errorf("noripple_check marker is unsupported by the ledger backend")
-		}
-		return a.GetNoRippleCheck(ctx, account, role, ledgerIndex, limit, transactions)
+	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
 	}
-	result, err := backend.GetNoRippleCheckPage(ctx, account, role, ledgerIndex, limit, marker, transactions)
+	result, err := query.NoRippleCheck(ctx, l, validated, a.svc.FeeTrack(), account, role, limit, marker, transactions)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +127,11 @@ func (a *LedgerServiceAdapter) GetNoRippleCheckPage(ctx context.Context, account
 }
 
 func (a *LedgerServiceAdapter) GetGatewayBalances(ctx context.Context, account string, hotWallets []string, ledgerIndex string) (*types.GatewayBalancesResult, error) {
-	result, err := a.svc.GetGatewayBalances(ctx, account, hotWallets, ledgerIndex)
+	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
+	}
+	result, err := query.GatewayBalances(ctx, l, validated, account, hotWallets)
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +197,11 @@ func (a *LedgerServiceAdapter) GetGatewayBalances(ctx context.Context, account s
 
 // GetNFTBuyOffers retrieves buy offers for an NFToken
 func (a *LedgerServiceAdapter) GetNFTBuyOffers(ctx context.Context, nftID [32]byte, ledgerIndex string, limit uint32, marker string) (*types.NFTOffersResult, error) {
-	result, err := a.svc.GetNFTBuyOffers(ctx, nftID, ledgerIndex, limit, marker)
+	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
+	}
+	result, err := query.NFTBuyOffers(ctx, l, validated, nftID, limit, marker)
 	if err != nil {
 		return nil, err
 	}
@@ -257,7 +232,11 @@ func (a *LedgerServiceAdapter) GetNFTBuyOffers(ctx context.Context, nftID [32]by
 
 // GetNFTSellOffers retrieves sell offers for an NFToken
 func (a *LedgerServiceAdapter) GetNFTSellOffers(ctx context.Context, nftID [32]byte, ledgerIndex string, limit uint32, marker string) (*types.NFTOffersResult, error) {
-	result, err := a.svc.GetNFTSellOffers(ctx, nftID, ledgerIndex, limit, marker)
+	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
+	}
+	result, err := query.NFTSellOffers(ctx, l, validated, nftID, limit, marker)
 	if err != nil {
 		return nil, err
 	}

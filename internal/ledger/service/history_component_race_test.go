@@ -55,7 +55,7 @@ func TestHistoryQueriesRaceWithLedgerClose(t *testing.T) {
 				if first, last, ok := svc.AvailableLedgerRange(); ok && first > last {
 					report(errors.New("invalid available ledger range"))
 				}
-				if _, _, err := svc.resolveLedgerForQuery(
+				if _, _, err := svc.ResolveLedger(
 					context.Background(),
 					strconv.FormatUint(uint64(seq), 10),
 				); err != nil {

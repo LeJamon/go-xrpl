@@ -113,42 +113,6 @@ func makeRouterWithRelayRecorder(t *testing.T) (*Router, *relayRecorder) {
 	return r, rs
 }
 
-// TestRouter_GetLedger_RelayOnMiss_Ledger pins rippled's getLedger relay:
-// when a peer asks for a ledger we don't have and the request is an original
-// indirect one (query_type present, no cookie), forward it to a peer that
-// advertises the ledger — stamped with request_cookie = the requester's id —
-// rather than dropping it.
-func TestRouter_GetLedger_RelayOnMiss_Ledger(t *testing.T) {
-	r, rs := makeRouterWithRelayRecorder(t)
-	rs.ledgerPeer, rs.ledgerOK = 99, true
-
-	hash := bytes.Repeat([]byte{0xAB}, 32)
-	qt := message.QueryTypeIndirect
-	req := &message.GetLedger{
-		InfoType:   message.LedgerInfoBase,
-		LedgerHash: hash,
-		QueryType:  &qt,
-	}
-	r.handleMessage(&peermanagement.InboundMessage{
-		PeerID:  42,
-		Type:    message.TypeGetLedger,
-		Payload: encodePayload(t, req),
-	})
-
-	sent := rs.sentFrames()
-	require.Len(t, sent, 1, "miss must relay exactly one frame")
-	assert.Equal(t, uint64(99), sent[0].peerID, "relayed to the peer that has the ledger")
-	assert.Equal(t, uint64(42), rs.excludeArg(), "selection must exclude the original requester")
-
-	msgType, decoded := decodeFrame(t, sent[0].frame)
-	require.Equal(t, message.TypeGetLedger, msgType)
-	relayed := decoded.(*message.GetLedger)
-	assert.Equal(t, uint64(42), relayed.RequestCookie, "cookie stamped with the requester id")
-	assert.Equal(t, hash, relayed.LedgerHash)
-	require.NotNil(t, relayed.QueryType)
-	assert.Equal(t, message.QueryTypeIndirect, *relayed.QueryType)
-}
-
 func TestRouter_RelayedLedgerData_DropsReplyForDisconnectedRequester(t *testing.T) {
 	depth := uint32(0)
 
@@ -193,150 +157,87 @@ func TestRouter_RelayedLedgerData_DropsReplyForDisconnectedRequester(t *testing.
 	})
 }
 
-// TestRouter_GetLedger_NoRelayWhenSeqOnly pins rippled's getLedger: a relay
-// is attempted only from the has_ledgerhash() branch (PeerImp.cpp:3165/3175).
-// A seq-only request (no ledger_hash) that misses locally is dropped, never
-// relayed — even when a peer would cover the seq range.
-func TestRouter_GetLedger_NoRelayWhenSeqOnly(t *testing.T) {
-	r, rs := makeRouterWithRelayRecorder(t)
-	rs.ledgerPeer, rs.ledgerOK = 33, true // would relay if the predicate allowed it
-
-	qt := message.QueryTypeIndirect
-	req := &message.GetLedger{
-		InfoType:  message.LedgerInfoBase,
-		LedgerSeq: 4242,
-		QueryType: &qt,
+// A GetLedger miss is relayed only for an original indirect request (query_type
+// present, no request_cookie) that names a ledger or tx-set by hash, and only
+// to a peer that advertises it. The relayed copy is stamped with the
+// requester's id as its cookie and excludes the requester from selection.
+func TestRouter_GetLedger_Relay(t *testing.T) {
+	const requester = 21
+	indirect := func() *message.LedgerQueryType {
+		qt := message.QueryTypeIndirect
+		return &qt
 	}
-	r.handleMessage(&peermanagement.InboundMessage{
-		PeerID:  42,
-		Type:    message.TypeGetLedger,
-		Payload: encodePayload(t, req),
-	})
-
-	assert.Empty(t, rs.sentFrames(), "a seq-only request must not be relayed")
-}
-
-// TestRouter_GetLedger_RelayOnMiss_TxSet pins rippled's getTxSet relay for
-// liTS_CANDIDATE: a tx-set we don't have is forwarded to a peer that
-// advertised it (getPeerWithTree), cookie-stamped for reply routing.
-func TestRouter_GetLedger_RelayOnMiss_TxSet(t *testing.T) {
-	r, rs := makeRouterWithRelayRecorder(t)
-	rs.txsetPeer, rs.txsetOK = 7, true
-
-	hash := bytes.Repeat([]byte{0xCD}, 32)
-	qt := message.QueryTypeIndirect
-	req := &message.GetLedger{
-		InfoType:   message.LedgerInfoTsCandidate,
-		LedgerHash: hash,
-		NodeIDs:    [][]byte{rootNodeID()},
-		QueryType:  &qt,
+	txSetRequest := func(edit func(*message.GetLedger)) *message.GetLedger {
+		req := &message.GetLedger{
+			InfoType:   message.LedgerInfoTsCandidate,
+			LedgerHash: bytes.Repeat([]byte{0xCD}, 32),
+			NodeIDs:    [][]byte{rootNodeID()},
+			QueryType:  indirect(),
+		}
+		if edit != nil {
+			edit(req)
+		}
+		return req
 	}
-	r.handleMessage(&peermanagement.InboundMessage{
-		PeerID:  21,
-		Type:    message.TypeGetLedger,
-		Payload: encodePayload(t, req),
-	})
-
-	sent := rs.sentFrames()
-	require.Len(t, sent, 1)
-	assert.Equal(t, uint64(7), sent[0].peerID)
-	assert.Equal(t, uint64(21), rs.excludeArg())
-
-	_, decoded := decodeFrame(t, sent[0].frame)
-	relayed := decoded.(*message.GetLedger)
-	assert.Equal(t, uint64(21), relayed.RequestCookie)
-	assert.Equal(t, message.LedgerInfoTsCandidate, relayed.InfoType)
-}
-
-// TestRouter_GetLedger_NoRelayWhenCookieSet pins loop prevention: a request
-// that already carries a request_cookie has been relayed once and must never
-// be relayed again, even when query_type is present and we lack the tx-set.
-func TestRouter_GetLedger_NoRelayWhenCookieSet(t *testing.T) {
-	r, rs := makeRouterWithRelayRecorder(t)
-	rs.txsetPeer, rs.txsetOK = 7, true // would relay if the predicate allowed it
-
-	hash := bytes.Repeat([]byte{0xCD}, 32)
-	qt := message.QueryTypeIndirect
-	req := &message.GetLedger{
-		InfoType:      message.LedgerInfoTsCandidate,
-		LedgerHash:    hash,
-		NodeIDs:       [][]byte{rootNodeID()},
-		QueryType:     &qt,
-		RequestCookie: 555, // already relayed by an upstream peer
+	tests := []struct {
+		name      string
+		candidate uint64
+		req       *message.GetLedger
+		relayed   bool
+	}{
+		{
+			name:      "ledger miss relays",
+			candidate: 99,
+			req: &message.GetLedger{
+				InfoType:   message.LedgerInfoBase,
+				LedgerHash: bytes.Repeat([]byte{0xAB}, 32),
+				QueryType:  indirect(),
+			},
+			relayed: true,
+		},
+		{name: "tx-set miss relays", candidate: 7, req: txSetRequest(nil), relayed: true},
+		{
+			// Only the has_ledgerhash branch relays; a seq-only miss is dropped.
+			name:      "sequence-only request",
+			candidate: 33,
+			req:       &message.GetLedger{InfoType: message.LedgerInfoBase, LedgerSeq: 4242, QueryType: indirect()},
+		},
+		{name: "request cookie already set", candidate: 7, req: txSetRequest(func(r *message.GetLedger) { r.RequestCookie = 555 })},
+		{name: "zero request cookie present", candidate: 7, req: txSetRequest(func(r *message.GetLedger) { r.RequestCookieSet = true })},
+		{name: "direct request without query type", candidate: 7, req: txSetRequest(func(r *message.GetLedger) { r.QueryType = nil })},
+		{name: "no peer advertises it", req: txSetRequest(nil)},
 	}
-	r.handleMessage(&peermanagement.InboundMessage{
-		PeerID:  21,
-		Type:    message.TypeGetLedger,
-		Payload: encodePayload(t, req),
-	})
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r, rs := makeRouterWithRelayRecorder(t)
+			rs.ledgerPeer, rs.ledgerOK = tc.candidate, tc.candidate != 0
+			rs.txsetPeer, rs.txsetOK = tc.candidate, tc.candidate != 0
 
-	assert.Empty(t, rs.sentFrames(), "a cookied request must not be relayed again")
-}
+			r.handleMessage(&peermanagement.InboundMessage{
+				PeerID:  requester,
+				Type:    message.TypeGetLedger,
+				Payload: encodePayload(t, tc.req),
+			})
 
-func TestRouter_GetLedger_NoRelayWhenZeroCookiePresent(t *testing.T) {
-	r, rs := makeRouterWithRelayRecorder(t)
-	rs.txsetPeer, rs.txsetOK = 7, true
+			sent := rs.sentFrames()
+			if !tc.relayed {
+				assert.Empty(t, sent)
+				return
+			}
+			require.Len(t, sent, 1, "a miss must relay exactly one frame")
+			assert.Equal(t, tc.candidate, sent[0].peerID)
+			assert.Equal(t, uint64(requester), rs.excludeArg(), "selection must exclude the requester")
 
-	hash := bytes.Repeat([]byte{0xCD}, 32)
-	qt := message.QueryTypeIndirect
-	req := &message.GetLedger{
-		InfoType:         message.LedgerInfoTsCandidate,
-		LedgerHash:       hash,
-		NodeIDs:          [][]byte{rootNodeID()},
-		QueryType:        &qt,
-		RequestCookieSet: true,
+			msgType, decoded := decodeFrame(t, sent[0].frame)
+			require.Equal(t, message.TypeGetLedger, msgType)
+			relayed := decoded.(*message.GetLedger)
+			assert.Equal(t, uint64(requester), relayed.RequestCookie)
+			assert.Equal(t, tc.req.InfoType, relayed.InfoType)
+			assert.Equal(t, tc.req.LedgerHash, relayed.LedgerHash)
+			require.NotNil(t, relayed.QueryType)
+			assert.Equal(t, message.QueryTypeIndirect, *relayed.QueryType)
+		})
 	}
-	r.handleMessage(&peermanagement.InboundMessage{
-		PeerID:  21,
-		Type:    message.TypeGetLedger,
-		Payload: encodePayload(t, req),
-	})
-
-	assert.Empty(t, rs.sentFrames(), "a present zero cookie must prevent relay loops")
-}
-
-// TestRouter_GetLedger_NoRelayWhenQueryTypeAbsent pins that a direct request
-// (no query_type) is never relayed — rippled relays only indirect requests.
-func TestRouter_GetLedger_NoRelayWhenQueryTypeAbsent(t *testing.T) {
-	r, rs := makeRouterWithRelayRecorder(t)
-	rs.txsetPeer, rs.txsetOK = 7, true
-
-	hash := bytes.Repeat([]byte{0xCD}, 32)
-	req := &message.GetLedger{
-		InfoType:   message.LedgerInfoTsCandidate,
-		LedgerHash: hash,
-		NodeIDs:    [][]byte{rootNodeID()},
-	}
-	r.handleMessage(&peermanagement.InboundMessage{
-		PeerID:  21,
-		Type:    message.TypeGetLedger,
-		Payload: encodePayload(t, req),
-	})
-
-	assert.Empty(t, rs.sentFrames(), "a request without query_type must not be relayed")
-}
-
-// TestRouter_GetLedger_NoRelayWhenNoCandidate pins the drop fallback: when no
-// peer advertises the requested data, the request is silently dropped.
-func TestRouter_GetLedger_NoRelayWhenNoCandidate(t *testing.T) {
-	r, rs := makeRouterWithRelayRecorder(t)
-	rs.txsetOK = false // no peer has it
-
-	hash := bytes.Repeat([]byte{0xCD}, 32)
-	qt := message.QueryTypeIndirect
-	req := &message.GetLedger{
-		InfoType:   message.LedgerInfoTsCandidate,
-		LedgerHash: hash,
-		NodeIDs:    [][]byte{rootNodeID()},
-		QueryType:  &qt,
-	}
-	r.handleMessage(&peermanagement.InboundMessage{
-		PeerID:  21,
-		Type:    message.TypeGetLedger,
-		Payload: encodePayload(t, req),
-	})
-
-	assert.Empty(t, rs.sentFrames(), "no candidate peer means the request is dropped")
 }
 
 // TestRouter_LedgerData_RoutedBackByCookie pins rippled's

@@ -1,4 +1,4 @@
-package service
+package query
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/codec/addresscodec"
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
-	"github.com/LeJamon/go-xrpl/internal/ledger/query"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
@@ -22,7 +22,7 @@ import (
 )
 
 // lsfCredentialAccepted mirrors credential.LsfCredentialAccepted; duplicated
-// here to avoid importing the tx/credential package into the service tests.
+// here to avoid importing the tx/credential package into the query tests.
 const lsfCredentialAccepted uint32 = 0x00010000
 
 // buildNFTokenID composes a 32-byte NFTokenID with the supplied flags, transfer
@@ -41,7 +41,7 @@ func buildNFTokenID(flags, transferFee uint16, issuerID [20]byte, taxon, serial 
 // insertNFTokenPageEntry inserts an NFTokenPage owned by the account holding the
 // given tokens. The page key carries the account ID in its first 20 bytes, which
 // is how GetAccountNFTs attributes the page.
-func insertNFTokenPageEntry(t *testing.T, svc *Service, ownerAddr string, tokens []state.NFTokenData) {
+func insertNFTokenPageEntry(t *testing.T, l *ledger.Ledger, ownerAddr string, tokens []state.NFTokenData) {
 	t.Helper()
 	_, ownerBytes, err := addresscodec.DecodeClassicAddressToAccountID(ownerAddr)
 	if err != nil {
@@ -70,12 +70,12 @@ func insertNFTokenPageEntry(t *testing.T, svc *Service, ownerAddr string, tokens
 	if err != nil {
 		t.Fatalf("encode NFTokenPage: %v", err)
 	}
-	if err := svc.openLedger.Insert(keylet.NFTokenPageMax(ownerID), data); err != nil {
+	if err := l.Insert(keylet.NFTokenPageMax(ownerID), data); err != nil {
 		t.Fatalf("insert NFTokenPage: %v", err)
 	}
 }
 
-func insertNFTokenPageAt(t *testing.T, svc *Service, pageKey [32]byte, tokens []state.NFTokenData, next [32]byte) {
+func insertNFTokenPageAt(t *testing.T, l *ledger.Ledger, pageKey [32]byte, tokens []state.NFTokenData, next [32]byte) {
 	t.Helper()
 	data, err := state.SerializeNFTokenPage(&state.NFTokenPageData{
 		NextPageMin: next,
@@ -84,7 +84,7 @@ func insertNFTokenPageAt(t *testing.T, svc *Service, pageKey [32]byte, tokens []
 	if err != nil {
 		t.Fatalf("serialize NFTokenPage: %v", err)
 	}
-	if err := svc.openLedger.Insert(keylet.Keylet{Key: pageKey}, data); err != nil {
+	if err := l.Insert(keylet.Keylet{Key: pageKey}, data); err != nil {
 		t.Fatalf("insert NFTokenPage: %v", err)
 	}
 }
@@ -97,9 +97,9 @@ func accountNFTWithOrder(issuer [20]byte, order byte) [32]byte {
 }
 
 func TestGetAccountNFTs_DecodesTokenFields(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	ownerAddr, _ := addressFromBytes(t, 0x20)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
 
 	issuerAddr, issuerID := addressFromBytes(t, 0x40)
 	const (
@@ -111,11 +111,11 @@ func TestGetAccountNFTs_DecodesTokenFields(t *testing.T) {
 	tokenID := buildNFTokenID(flags, transferFee, issuerID, taxon, serial)
 	uriHex := hex.EncodeToString([]byte("ipfs://test"))
 
-	insertNFTokenPageEntry(t, svc, ownerAddr, []state.NFTokenData{
+	insertNFTokenPageEntry(t, l, ownerAddr, []state.NFTokenData{
 		{NFTokenID: tokenID, URI: uriHex},
 	})
 
-	res, err := svc.GetAccountNFTs(context.Background(), ownerAddr, "current", 0, "")
+	res, err := AccountNFTs(context.Background(), l, false, ownerAddr, 0, "")
 	if err != nil {
 		t.Fatalf("GetAccountNFTs: %v", err)
 	}
@@ -144,7 +144,7 @@ func TestGetAccountNFTs_DecodesTokenFields(t *testing.T) {
 
 	t.Run("account not found", func(t *testing.T) {
 		stranger, _ := addressFromBytes(t, 0x99)
-		_, err := svc.GetAccountNFTs(context.Background(), stranger, "current", 0, "")
+		_, err := AccountNFTs(context.Background(), l, false, stranger, 0, "")
 		if !errors.Is(err, svcerr.ErrAccountNotFound) {
 			t.Fatalf("want ErrAccountNotFound, got %v", err)
 		}
@@ -178,9 +178,9 @@ func TestExtractNFTInfo_RippledTaxonVectors(t *testing.T) {
 }
 
 func TestGetAccountNFTs_MarkerPagination(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	ownerAddr, ownerID := addressFromBytes(t, 0x20)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
 	_, issuerID := addressFromBytes(t, 0x40)
 
 	tokens := [5][32]byte{
@@ -194,63 +194,63 @@ func TestGetAccountNFTs_MarkerPagination(t *testing.T) {
 	pageBoundary[31] = 0x40
 	firstPage := keylet.NFTokenPageForToken(keylet.NFTokenPageMin(ownerID), pageBoundary).Key
 	lastPage := keylet.NFTokenPageMax(ownerID).Key
-	insertNFTokenPageAt(t, svc, firstPage, []state.NFTokenData{
+	insertNFTokenPageAt(t, l, firstPage, []state.NFTokenData{
 		{NFTokenID: tokens[0]},
 		{NFTokenID: tokens[1]},
 	}, lastPage)
-	insertNFTokenPageAt(t, svc, lastPage, []state.NFTokenData{
+	insertNFTokenPageAt(t, l, lastPage, []state.NFTokenData{
 		{NFTokenID: tokens[2]},
 		{NFTokenID: tokens[3]},
 		{NFTokenID: tokens[4]},
 	}, [32]byte{})
 
-	first, err := svc.GetAccountNFTs(context.Background(), ownerAddr, "current", 2, "")
+	first, err := AccountNFTs(context.Background(), l, false, ownerAddr, 2, "")
 	if err != nil {
 		t.Fatalf("first page: %v", err)
 	}
 	if len(first.AccountNFTs) != 2 {
 		t.Fatalf("first page count = %d, want 2", len(first.AccountNFTs))
 	}
-	if first.AccountNFTs[0].NFTokenID != formatHashHex(tokens[0]) ||
-		first.AccountNFTs[1].NFTokenID != formatHashHex(tokens[1]) {
+	if first.AccountNFTs[0].NFTokenID != protocol.Hash256Hex(tokens[0]) ||
+		first.AccountNFTs[1].NFTokenID != protocol.Hash256Hex(tokens[1]) {
 		t.Fatalf("first page order = %#v", first.AccountNFTs)
 	}
-	if first.Marker != formatHashHex(tokens[1]) {
-		t.Fatalf("first marker = %q, want %q", first.Marker, formatHashHex(tokens[1]))
+	if first.Marker != protocol.Hash256Hex(tokens[1]) {
+		t.Fatalf("first marker = %q, want %q", first.Marker, protocol.Hash256Hex(tokens[1]))
 	}
 
-	second, err := svc.GetAccountNFTs(context.Background(), ownerAddr, "current", 2, first.Marker)
+	second, err := AccountNFTs(context.Background(), l, false, ownerAddr, 2, first.Marker)
 	if err != nil {
 		t.Fatalf("second page: %v", err)
 	}
 	if len(second.AccountNFTs) != 2 ||
-		second.AccountNFTs[0].NFTokenID != formatHashHex(tokens[2]) ||
-		second.AccountNFTs[1].NFTokenID != formatHashHex(tokens[3]) {
+		second.AccountNFTs[0].NFTokenID != protocol.Hash256Hex(tokens[2]) ||
+		second.AccountNFTs[1].NFTokenID != protocol.Hash256Hex(tokens[3]) {
 		t.Fatalf("second page order = %#v", second.AccountNFTs)
 	}
-	if second.Marker != formatHashHex(tokens[3]) {
-		t.Fatalf("second marker = %q, want %q", second.Marker, formatHashHex(tokens[3]))
+	if second.Marker != protocol.Hash256Hex(tokens[3]) {
+		t.Fatalf("second marker = %q, want %q", second.Marker, protocol.Hash256Hex(tokens[3]))
 	}
 
-	last, err := svc.GetAccountNFTs(context.Background(), ownerAddr, "current", 2, second.Marker)
+	last, err := AccountNFTs(context.Background(), l, false, ownerAddr, 2, second.Marker)
 	if err != nil {
 		t.Fatalf("last page: %v", err)
 	}
-	if len(last.AccountNFTs) != 1 || last.AccountNFTs[0].NFTokenID != formatHashHex(tokens[4]) {
+	if len(last.AccountNFTs) != 1 || last.AccountNFTs[0].NFTokenID != protocol.Hash256Hex(tokens[4]) {
 		t.Fatalf("last page = %#v", last.AccountNFTs)
 	}
 	if last.Marker != "" {
 		t.Fatalf("terminal marker = %q, want empty", last.Marker)
 	}
 
-	exact, err := svc.GetAccountNFTs(context.Background(), ownerAddr, "current", 2, formatHashHex(tokens[2]))
+	exact, err := AccountNFTs(context.Background(), l, false, ownerAddr, 2, protocol.Hash256Hex(tokens[2]))
 	if err != nil {
 		t.Fatalf("exact-limit page: %v", err)
 	}
-	if len(exact.AccountNFTs) != 2 || exact.Marker != formatHashHex(tokens[4]) {
+	if len(exact.AccountNFTs) != 2 || exact.Marker != protocol.Hash256Hex(tokens[4]) {
 		t.Fatalf("exact-limit page = %#v, marker %q", exact.AccountNFTs, exact.Marker)
 	}
-	afterExact, err := svc.GetAccountNFTs(context.Background(), ownerAddr, "current", 2, exact.Marker)
+	afterExact, err := AccountNFTs(context.Background(), l, false, ownerAddr, 2, exact.Marker)
 	if err != nil {
 		t.Fatalf("after exact-limit page: %v", err)
 	}
@@ -260,24 +260,24 @@ func TestGetAccountNFTs_MarkerPagination(t *testing.T) {
 
 	invalid := tokens[1]
 	invalid[31] = 0x30
-	for _, marker := range []string{"bad", "0", formatHashHex(invalid)} {
-		if _, err := svc.GetAccountNFTs(context.Background(), ownerAddr, "current", 2, marker); !errors.Is(err, svcerr.ErrInvalidMarker) {
+	for _, marker := range []string{"bad", "0", protocol.Hash256Hex(invalid)} {
+		if _, err := AccountNFTs(context.Background(), l, false, ownerAddr, 2, marker); !errors.Is(err, svcerr.ErrInvalidMarker) {
 			t.Errorf("marker %q: got %v, want ErrInvalidMarker", marker, err)
 		}
 	}
 }
 
 func TestGetAccountObjects_NFTLimitWithEmptyOwnerDirectory(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	ownerAddr, ownerID := addressFromBytes(t, 0x20)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
 	issuerAddr, issuerID := addressFromBytes(t, 0x40)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
-	offerKey := insertOffer(t, svc, ownerAddr, 1,
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
+	offerKey := insertOffer(t, l, ownerAddr, 1,
 		state.NewIssuedAmountFromFloat64(1, "USD", issuerAddr),
 		tx.NewXRPAmount(1_000_000),
 	)
-	insertNFTokenPageEntry(t, svc, ownerAddr, []state.NFTokenData{
+	insertNFTokenPageEntry(t, l, ownerAddr, []state.NFTokenData{
 		{NFTokenID: accountNFTWithOrder(issuerID, 1)},
 	})
 
@@ -291,7 +291,7 @@ func TestGetAccountObjects_NFTLimitWithEmptyOwnerDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("serialize empty owner directory: %v", err)
 	}
-	if err := svc.openLedger.Update(ownerDir, rootData); err != nil {
+	if err := l.Update(ownerDir, rootData); err != nil {
 		t.Fatalf("update empty owner directory: %v", err)
 	}
 	pageKey := keylet.DirPage(ownerDir.Key, 1)
@@ -302,11 +302,11 @@ func TestGetAccountObjects_NFTLimitWithEmptyOwnerDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("serialize owner directory page: %v", err)
 	}
-	if err := svc.openLedger.Insert(pageKey, pageData); err != nil {
+	if err := l.Insert(pageKey, pageData); err != nil {
 		t.Fatalf("insert owner directory page: %v", err)
 	}
 
-	emptyFilter, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", []entry.Type{}, 1, "0,0")
+	emptyFilter, err := AccountObjects(context.Background(), l, false, ownerAddr, []entry.Type{}, 1, "0,0")
 	if err != nil {
 		t.Fatalf("GetAccountObjects empty filter: %v", err)
 	}
@@ -314,7 +314,7 @@ func TestGetAccountObjects_NFTLimitWithEmptyOwnerDirectory(t *testing.T) {
 		t.Fatalf("empty-filter account objects = %#v, marker %q; want empty terminal page", emptyFilter.AccountObjects, emptyFilter.Marker)
 	}
 
-	result, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", nil, 1, "")
+	result, err := AccountObjects(context.Background(), l, false, ownerAddr, nil, 1, "")
 	if err != nil {
 		t.Fatalf("GetAccountObjects: %v", err)
 	}
@@ -326,7 +326,7 @@ func TestGetAccountObjects_NFTLimitWithEmptyOwnerDirectory(t *testing.T) {
 		t.Fatalf("marker = %q, want %q", result.Marker, wantMarker)
 	}
 
-	next, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", nil, 1, result.Marker)
+	next, err := AccountObjects(context.Background(), l, false, ownerAddr, nil, 1, result.Marker)
 	if err != nil {
 		t.Fatalf("GetAccountObjects resumed: %v", err)
 	}
@@ -340,7 +340,7 @@ func TestGetAccountObjects_NFTLimitWithEmptyOwnerDirectory(t *testing.T) {
 
 // insertCredentialEntry inserts a Credential ledger entry and returns its key.
 // The hex of that key is the credential ID a client passes to deposit_authorized.
-func insertCredentialEntry(t *testing.T, svc *Service, subjectID, issuerID [20]byte, credType []byte, accepted bool, expiration *uint32) [32]byte {
+func insertCredentialEntry(t *testing.T, l *ledger.Ledger, subjectID, issuerID [20]byte, credType []byte, accepted bool, expiration *uint32) [32]byte {
 	t.Helper()
 	subjectAddr, err := addresscodec.EncodeAccountIDToClassicAddress(subjectID[:])
 	if err != nil {
@@ -372,21 +372,21 @@ func insertCredentialEntry(t *testing.T, svc *Service, subjectID, issuerID [20]b
 		t.Fatalf("encode credential: %v", err)
 	}
 	k := keylet.Credential(subjectID, issuerID, credType)
-	if err := svc.openLedger.Insert(k, data); err != nil {
+	if err := l.Insert(k, data); err != nil {
 		t.Fatalf("insert credential: %v", err)
 	}
 	return k.Key
 }
 
 func TestGetDepositAuthorized_AccountChecks(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	srcAddr, _ := addressFromBytes(t, 0x10)
 	dstAddr, _ := addressFromBytes(t, 0x20)
-	insertAccountRoot(t, svc, srcAddr, 1_000_000_000, 0)
-	insertAccountRoot(t, svc, dstAddr, 1_000_000_000, 0)
+	insertAccountRoot(t, l, srcAddr, 1_000_000_000, 0)
+	insertAccountRoot(t, l, dstAddr, 1_000_000_000, 0)
 
 	t.Run("no deposit auth → authorized", func(t *testing.T) {
-		res, err := query.DepositAuthorized(context.Background(), svc.openLedger, srcAddr, dstAddr, nil)
+		res, err := DepositAuthorized(context.Background(), l, srcAddr, dstAddr, nil)
 		if err != nil {
 			t.Fatalf("GetDepositAuthorized: %v", err)
 		}
@@ -396,17 +396,17 @@ func TestGetDepositAuthorized_AccountChecks(t *testing.T) {
 	})
 
 	t.Run("credential errors use the selected snapshot", func(t *testing.T) {
-		snapshot, err := svc.openLedger.Snapshot()
+		snapshot, err := l.Snapshot()
 		if err != nil {
 			t.Fatal(err)
 		}
 		newDestination, _ := addressFromBytes(t, 0x96)
-		insertAccountRoot(t, svc, newDestination, 1_000_000_000, 0)
-		_, err = query.DepositAuthorized(context.Background(), snapshot, srcAddr, newDestination, []string{})
+		insertAccountRoot(t, l, newDestination, 1_000_000_000, 0)
+		_, err = DepositAuthorized(context.Background(), snapshot, srcAddr, newDestination, []string{})
 		if !errors.Is(err, svcerr.ErrDstAccountNotFound) {
 			t.Fatalf("snapshot: want missing destination, got %v", err)
 		}
-		_, err = query.DepositAuthorized(context.Background(), svc.openLedger, srcAddr, newDestination, []string{})
+		_, err = DepositAuthorized(context.Background(), l, srcAddr, newDestination, []string{})
 		if !errors.Is(err, svcerr.ErrEmptyCredentials) {
 			t.Fatalf("open ledger: want empty credentials, got %v", err)
 		}
@@ -414,7 +414,7 @@ func TestGetDepositAuthorized_AccountChecks(t *testing.T) {
 
 	t.Run("source not found", func(t *testing.T) {
 		stranger, _ := addressFromBytes(t, 0x98)
-		_, err := query.DepositAuthorized(context.Background(), svc.openLedger, stranger, dstAddr, nil)
+		_, err := DepositAuthorized(context.Background(), l, stranger, dstAddr, nil)
 		if !errors.Is(err, svcerr.ErrSrcAccountNotFound) {
 			t.Fatalf("want ErrSrcAccountNotFound, got %v", err)
 		}
@@ -422,7 +422,7 @@ func TestGetDepositAuthorized_AccountChecks(t *testing.T) {
 
 	t.Run("destination not found", func(t *testing.T) {
 		stranger, _ := addressFromBytes(t, 0x97)
-		_, err := query.DepositAuthorized(context.Background(), svc.openLedger, srcAddr, stranger, nil)
+		_, err := DepositAuthorized(context.Background(), l, srcAddr, stranger, nil)
 		if !errors.Is(err, svcerr.ErrDstAccountNotFound) {
 			t.Fatalf("want ErrDstAccountNotFound, got %v", err)
 		}
@@ -430,14 +430,14 @@ func TestGetDepositAuthorized_AccountChecks(t *testing.T) {
 }
 
 func TestGetDepositAuthorized_DepositAuthFlag(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	srcAddr, srcID := addressFromBytes(t, 0x10)
 	dstAddr, dstID := addressFromBytes(t, 0x20)
-	insertAccountRoot(t, svc, srcAddr, 1_000_000_000, 0)
-	insertAccountRootWithFlags(t, svc, dstAddr, 1_000_000_000, 0, state.LsfDepositAuth)
+	insertAccountRoot(t, l, srcAddr, 1_000_000_000, 0)
+	insertAccountRootWithFlags(t, l, dstAddr, 1_000_000_000, 0, state.LsfDepositAuth)
 
 	t.Run("required but no preauth → not authorized", func(t *testing.T) {
-		res, err := query.DepositAuthorized(context.Background(), svc.openLedger, srcAddr, dstAddr, nil)
+		res, err := DepositAuthorized(context.Background(), l, srcAddr, dstAddr, nil)
 		if err != nil {
 			t.Fatalf("GetDepositAuthorized: %v", err)
 		}
@@ -447,7 +447,7 @@ func TestGetDepositAuthorized_DepositAuthFlag(t *testing.T) {
 	})
 
 	t.Run("self deposit always authorized", func(t *testing.T) {
-		res, err := query.DepositAuthorized(context.Background(), svc.openLedger, dstAddr, dstAddr, nil)
+		res, err := DepositAuthorized(context.Background(), l, dstAddr, dstAddr, nil)
 		if err != nil {
 			t.Fatalf("GetDepositAuthorized: %v", err)
 		}
@@ -462,10 +462,10 @@ func TestGetDepositAuthorized_DepositAuthFlag(t *testing.T) {
 		if err != nil {
 			t.Fatalf("serialize deposit preauth: %v", err)
 		}
-		if err := svc.openLedger.Insert(preauthKey, preauthData); err != nil {
+		if err := l.Insert(preauthKey, preauthData); err != nil {
 			t.Fatalf("insert deposit preauth: %v", err)
 		}
-		res, err := query.DepositAuthorized(context.Background(), svc.openLedger, srcAddr, dstAddr, nil)
+		res, err := DepositAuthorized(context.Background(), l, srcAddr, dstAddr, nil)
 		if err != nil {
 			t.Fatalf("GetDepositAuthorized: %v", err)
 		}
@@ -476,17 +476,17 @@ func TestGetDepositAuthorized_DepositAuthFlag(t *testing.T) {
 }
 
 func TestGetDepositAuthorized_Credentials(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	srcAddr, srcID := addressFromBytes(t, 0x10)
 	dstAddr, dstID := addressFromBytes(t, 0x20)
 	issuerAddr, issuerID := addressFromBytes(t, 0x40)
-	insertAccountRoot(t, svc, srcAddr, 1_000_000_000, 0)
-	insertAccountRootWithFlags(t, svc, dstAddr, 1_000_000_000, 0, state.LsfDepositAuth)
+	insertAccountRoot(t, l, srcAddr, 1_000_000_000, 0)
+	insertAccountRootWithFlags(t, l, dstAddr, 1_000_000_000, 0, state.LsfDepositAuth)
 
 	credType := []byte("KYC")
 
 	t.Run("malformed credential hex", func(t *testing.T) {
-		_, err := query.DepositAuthorized(context.Background(), svc.openLedger, srcAddr, dstAddr, []string{"nothex!!"})
+		_, err := DepositAuthorized(context.Background(), l, srcAddr, dstAddr, []string{"nothex!!"})
 		if !errors.Is(err, svcerr.ErrBadCredentials) {
 			t.Fatalf("want ErrBadCredentials, got %v", err)
 		}
@@ -496,7 +496,7 @@ func TestGetDepositAuthorized_Credentials(t *testing.T) {
 	})
 
 	t.Run("first missing credential beats later malformed item", func(t *testing.T) {
-		_, err := query.DepositAuthorized(context.Background(), svc.openLedger, srcAddr, dstAddr, []string{"0", "00"})
+		_, err := DepositAuthorized(context.Background(), l, srcAddr, dstAddr, []string{"0", "00"})
 		if !errors.Is(err, svcerr.ErrBadCredentials) || errors.Is(err, svcerr.ErrInvalidCredentialFormat) {
 			t.Fatalf("want first credential's missing-entry error, got %v", err)
 		}
@@ -504,7 +504,7 @@ func TestGetDepositAuthorized_Credentials(t *testing.T) {
 
 	t.Run("zero credential index", func(t *testing.T) {
 		for _, zero := range []string{"0", strings.Repeat("0", 64)} {
-			_, err := query.DepositAuthorized(context.Background(), svc.openLedger, srcAddr, dstAddr, []string{zero})
+			_, err := DepositAuthorized(context.Background(), l, srcAddr, dstAddr, []string{zero})
 			if !errors.Is(err, svcerr.ErrBadCredentials) || !strings.Contains(err.Error(), "credentials don't exist") {
 				t.Fatalf("%q: want ErrBadCredentials \"credentials don't exist\", got %v", zero, err)
 			}
@@ -512,7 +512,7 @@ func TestGetDepositAuthorized_Credentials(t *testing.T) {
 	})
 
 	t.Run("non-existent credential", func(t *testing.T) {
-		_, err := query.DepositAuthorized(context.Background(), svc.openLedger, srcAddr, dstAddr, []string{strings.Repeat("AB", 32)})
+		_, err := DepositAuthorized(context.Background(), l, srcAddr, dstAddr, []string{strings.Repeat("AB", 32)})
 		if !errors.Is(err, svcerr.ErrBadCredentials) {
 			t.Fatalf("want ErrBadCredentials, got %v", err)
 		}
@@ -522,7 +522,7 @@ func TestGetDepositAuthorized_Credentials(t *testing.T) {
 		// rippled detects duplicates by (issuer, credentialType) read from the
 		// ledger, so identical unknown hashes fail the existence check first.
 		id := strings.Repeat("CD", 32)
-		_, err := query.DepositAuthorized(context.Background(), svc.openLedger, srcAddr, dstAddr, []string{id, id})
+		_, err := DepositAuthorized(context.Background(), l, srcAddr, dstAddr, []string{id, id})
 		if !errors.Is(err, svcerr.ErrBadCredentials) {
 			t.Fatalf("want ErrBadCredentials, got %v", err)
 		}
@@ -532,8 +532,8 @@ func TestGetDepositAuthorized_Credentials(t *testing.T) {
 	})
 
 	t.Run("unaccepted credential", func(t *testing.T) {
-		key := insertCredentialEntry(t, svc, srcID, issuerID, []byte("PENDING"), false, nil)
-		_, err := query.DepositAuthorized(context.Background(), svc.openLedger, srcAddr, dstAddr, []string{formatHashHex(key)})
+		key := insertCredentialEntry(t, l, srcID, issuerID, []byte("PENDING"), false, nil)
+		_, err := DepositAuthorized(context.Background(), l, srcAddr, dstAddr, []string{protocol.Hash256Hex(key)})
 		if !errors.Is(err, svcerr.ErrBadCredentials) {
 			t.Fatalf("want ErrBadCredentials (not accepted), got %v", err)
 		}
@@ -542,17 +542,17 @@ func TestGetDepositAuthorized_Credentials(t *testing.T) {
 	t.Run("wrong subject", func(t *testing.T) {
 		// Credential whose subject is NOT the source account.
 		_, otherID := addressFromBytes(t, 0x50)
-		key := insertCredentialEntry(t, svc, otherID, issuerID, []byte("OTHER"), true, nil)
-		_, err := query.DepositAuthorized(context.Background(), svc.openLedger, srcAddr, dstAddr, []string{formatHashHex(key)})
+		key := insertCredentialEntry(t, l, otherID, issuerID, []byte("OTHER"), true, nil)
+		_, err := DepositAuthorized(context.Background(), l, srcAddr, dstAddr, []string{protocol.Hash256Hex(key)})
 		if !errors.Is(err, svcerr.ErrBadCredentials) {
 			t.Fatalf("want ErrBadCredentials (wrong subject), got %v", err)
 		}
 	})
 
 	t.Run("duplicate credentials", func(t *testing.T) {
-		key := insertCredentialEntry(t, svc, srcID, issuerID, []byte("DUP"), true, nil)
-		hexID := formatHashHex(key)
-		_, err := query.DepositAuthorized(context.Background(), svc.openLedger, srcAddr, dstAddr, []string{hexID, hexID})
+		key := insertCredentialEntry(t, l, srcID, issuerID, []byte("DUP"), true, nil)
+		hexID := protocol.Hash256Hex(key)
+		_, err := DepositAuthorized(context.Background(), l, srcAddr, dstAddr, []string{hexID, hexID})
 		if !errors.Is(err, svcerr.ErrBadCredentials) {
 			t.Fatalf("want ErrBadCredentials (duplicate), got %v", err)
 		}
@@ -564,8 +564,8 @@ func TestGetDepositAuthorized_Credentials(t *testing.T) {
 	t.Run("expired credential", func(t *testing.T) {
 		// Expiration in the distant past (Ripple epoch): parentCloseTime > exp.
 		exp := uint32(1)
-		key := insertCredentialEntry(t, svc, srcID, issuerID, []byte("EXPIRED"), true, &exp)
-		_, err := query.DepositAuthorized(context.Background(), svc.openLedger, srcAddr, dstAddr, []string{formatHashHex(key)})
+		key := insertCredentialEntry(t, l, srcID, issuerID, []byte("EXPIRED"), true, &exp)
+		_, err := DepositAuthorized(context.Background(), l, srcAddr, dstAddr, []string{protocol.Hash256Hex(key)})
 		if !errors.Is(err, svcerr.ErrBadCredentials) {
 			t.Fatalf("want ErrBadCredentials (expired), got %v", err)
 		}
@@ -579,8 +579,8 @@ func TestGetDepositAuthorized_Credentials(t *testing.T) {
 		// comparing a Ripple-epoch expiration with Unix-epoch close time,
 		// which would falsely expire every credential.
 		exp := protocol.ToRippleTime(time.Now().Add(time.Hour))
-		key := insertCredentialEntry(t, svc, srcID, issuerID, []byte("FUTURE"), true, &exp)
-		res, err := query.DepositAuthorized(context.Background(), svc.openLedger, srcAddr, dstAddr, []string{formatHashHex(key)})
+		key := insertCredentialEntry(t, l, srcID, issuerID, []byte("FUTURE"), true, &exp)
+		res, err := DepositAuthorized(context.Background(), l, srcAddr, dstAddr, []string{protocol.Hash256Hex(key)})
 		if err != nil {
 			t.Fatalf("GetDepositAuthorized: %v", err)
 		}
@@ -590,7 +590,7 @@ func TestGetDepositAuthorized_Credentials(t *testing.T) {
 	})
 
 	t.Run("valid credential with credential preauth → authorized", func(t *testing.T) {
-		key := insertCredentialEntry(t, svc, srcID, issuerID, credType, true, nil)
+		key := insertCredentialEntry(t, l, srcID, issuerID, credType, true, nil)
 		pairs := []keylet.CredentialPair{{Issuer: issuerID, CredentialType: credType}}
 		credPreauthKey := keylet.DepositPreauthCredentials(dstID, pairs)
 		credPreauthData, err := state.SerializeDepositPreauthCredentials(dstID, []state.DepositPreauthCredential{
@@ -599,10 +599,10 @@ func TestGetDepositAuthorized_Credentials(t *testing.T) {
 		if err != nil {
 			t.Fatalf("serialize credential preauth: %v", err)
 		}
-		if err := svc.openLedger.Insert(credPreauthKey, credPreauthData); err != nil {
+		if err := l.Insert(credPreauthKey, credPreauthData); err != nil {
 			t.Fatalf("insert credential preauth: %v", err)
 		}
-		res, err := query.DepositAuthorized(context.Background(), svc.openLedger, srcAddr, dstAddr, []string{formatHashHex(key)})
+		res, err := DepositAuthorized(context.Background(), l, srcAddr, dstAddr, []string{protocol.Hash256Hex(key)})
 		if err != nil {
 			t.Fatalf("GetDepositAuthorized: %v", err)
 		}

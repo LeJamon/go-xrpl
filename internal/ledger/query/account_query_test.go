@@ -1,4 +1,4 @@
-package service
+package query
 
 import (
 	"context"
@@ -10,18 +10,21 @@ import (
 
 	"github.com/LeJamon/go-xrpl/codec/addresscodec"
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
+	"github.com/LeJamon/go-xrpl/internal/feetrack"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/stretchr/testify/require"
 )
 
 // insertLineRaw inserts a RippleState (trust line) with full control over the
 // raw sfBalance (from the low account's stored perspective), both limits, and
 // flags. lowAddr must sort before highAddr per the trust-line ordering rule.
-func insertLineRaw(t *testing.T, svc *Service, lowAddr, highAddr, currency, rawBalance, lowLimit, highLimit string, flags uint32) {
+func insertLineRaw(t *testing.T, l *ledger.Ledger, lowAddr, highAddr, currency, rawBalance, lowLimit, highLimit string, flags uint32) {
 	t.Helper()
 	_, lowBytes, err := addresscodec.DecodeClassicAddressToAccountID(lowAddr)
 	if err != nil {
@@ -42,11 +45,11 @@ func insertLineRaw(t *testing.T, svc *Service, lowAddr, highAddr, currency, rawB
 	lowLimitAmt, _ := state.NewIssuedAmountFromDecimalString(lowLimit, currency, lowAddr)
 	highLimitAmt, _ := state.NewIssuedAmountFromDecimalString(highLimit, currency, highAddr)
 	lineKey := keylet.Line(lowID, highID, currency)
-	lowPage, err := state.DirInsert(svc.openLedger, keylet.OwnerDir(lowID), lineKey.Key, false, nil)
+	lowPage, err := state.DirInsert(l, keylet.OwnerDir(lowID), lineKey.Key, false, nil)
 	if err != nil {
 		t.Fatalf("low owner dir insert: %v", err)
 	}
-	highPage, err := state.DirInsert(svc.openLedger, keylet.OwnerDir(highID), lineKey.Key, false, nil)
+	highPage, err := state.DirInsert(l, keylet.OwnerDir(highID), lineKey.Key, false, nil)
 	if err != nil {
 		t.Fatalf("high owner dir insert: %v", err)
 	}
@@ -65,13 +68,13 @@ func insertLineRaw(t *testing.T, svc *Service, lowAddr, highAddr, currency, rawB
 	if err != nil {
 		t.Fatalf("serialize ripple state: %v", err)
 	}
-	if err := svc.openLedger.Insert(lineKey, data); err != nil {
+	if err := l.Insert(lineKey, data); err != nil {
 		t.Fatalf("insert ripple state: %v", err)
 	}
 }
 
 // insertPayChannelEntry inserts a PayChannel ledger entry between src and dst.
-func insertPayChannelEntry(t *testing.T, svc *Service, srcAddr, dstAddr string, seq uint32, mutate func(*state.PayChannelData)) [32]byte {
+func insertPayChannelEntry(t *testing.T, l *ledger.Ledger, srcAddr, dstAddr string, seq uint32, mutate func(*state.PayChannelData)) [32]byte {
 	t.Helper()
 	_, srcBytes, err := addresscodec.DecodeClassicAddressToAccountID(srcAddr)
 	if err != nil {
@@ -86,9 +89,9 @@ func insertPayChannelEntry(t *testing.T, svc *Service, srcAddr, dstAddr string, 
 	copy(dstID[:], dstBytes)
 
 	k := keylet.PayChannel(srcID, dstID, seq)
-	srcPage, err := state.DirInsert(svc.openLedger, keylet.OwnerDir(srcID), k.Key, false, nil)
+	srcPage, err := state.DirInsert(l, keylet.OwnerDir(srcID), k.Key, false, nil)
 	require.NoError(t, err)
-	dstPage, err := state.DirInsert(svc.openLedger, keylet.OwnerDir(dstID), k.Key, false, nil)
+	dstPage, err := state.DirInsert(l, keylet.OwnerDir(dstID), k.Key, false, nil)
 	require.NoError(t, err)
 	pc := &state.PayChannelData{
 		OwnerNode:       srcPage.Page,
@@ -107,7 +110,7 @@ func insertPayChannelEntry(t *testing.T, svc *Service, srcAddr, dstAddr string, 
 	if err != nil {
 		t.Fatalf("serialize pay channel: %v", err)
 	}
-	if err := svc.openLedger.Insert(k, data); err != nil {
+	if err := l.Insert(k, data); err != nil {
 		t.Fatalf("insert pay channel: %v", err)
 	}
 	return k.Key
@@ -116,7 +119,7 @@ func insertPayChannelEntry(t *testing.T, svc *Service, srcAddr, dstAddr string, 
 // insertXRPEscrow inserts an XRP Escrow owned by ownerAddr holding the given
 // drops, wiring it into both the ledger and the owner's directory so the
 // owner-directory query path observes it.
-func insertXRPEscrow(t *testing.T, svc *Service, ownerAddr, destAddr string, seq uint32, drops string) [32]byte {
+func insertXRPEscrow(t *testing.T, l *ledger.Ledger, ownerAddr, destAddr string, seq uint32, drops string) [32]byte {
 	t.Helper()
 	_, ownerBytes, err := addresscodec.DecodeClassicAddressToAccountID(ownerAddr)
 	if err != nil {
@@ -144,17 +147,17 @@ func insertXRPEscrow(t *testing.T, svc *Service, ownerAddr, destAddr string, seq
 	}
 
 	k := keylet.Escrow(ownerID, seq)
-	if err := svc.openLedger.Insert(k, data); err != nil {
+	if err := l.Insert(k, data); err != nil {
 		t.Fatalf("insert escrow: %v", err)
 	}
-	if _, derr := state.DirInsert(svc.openLedger, keylet.OwnerDir(ownerID), k.Key, false, nil); derr != nil {
+	if _, derr := state.DirInsert(l, keylet.OwnerDir(ownerID), k.Key, false, nil); derr != nil {
 		t.Fatalf("owner-dir insert escrow: %v", derr)
 	}
 	return k.Key
 }
 
 func TestGetAccountInfo_FieldsAndErrors(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	addr, idBytes := addressFromBytes(t, 0x10)
 
 	root := &state.AccountRoot{
@@ -168,11 +171,11 @@ func TestGetAccountInfo_FieldsAndErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("serialize account root: %v", err)
 	}
-	if err := svc.openLedger.Insert(keylet.Account(idBytes), data); err != nil {
+	if err := l.Insert(keylet.Account(idBytes), data); err != nil {
 		t.Fatalf("insert account root: %v", err)
 	}
 
-	info, err := svc.GetAccountInfo(context.Background(), addr, "current")
+	info, err := AccountInfo(context.Background(), l, false, addr)
 	if err != nil {
 		t.Fatalf("GetAccountInfo: %v", err)
 	}
@@ -197,39 +200,16 @@ func TestGetAccountInfo_FieldsAndErrors(t *testing.T) {
 
 	t.Run("not found", func(t *testing.T) {
 		stranger, _ := addressFromBytes(t, 0x99)
-		_, err := svc.GetAccountInfo(context.Background(), stranger, "current")
+		_, err := AccountInfo(context.Background(), l, false, stranger)
 		if !errors.Is(err, svcerr.ErrAccountNotFound) {
 			t.Fatalf("want ErrAccountNotFound, got %v", err)
 		}
 	})
 
 	t.Run("malformed address", func(t *testing.T) {
-		_, err := svc.GetAccountInfo(context.Background(), "not-an-address", "current")
+		_, err := AccountInfo(context.Background(), l, false, "not-an-address")
 		if !errors.Is(err, svcerr.ErrAccountMalformed) {
 			t.Fatalf("want ErrAccountMalformed, got %v", err)
-		}
-	})
-
-	t.Run("invalid ledger_index", func(t *testing.T) {
-		_, err := svc.GetAccountInfo(context.Background(), addr, "bogus")
-		if !errors.Is(err, svcerr.ErrInvalidLedgerIndex) {
-			t.Fatalf("want svcerr.ErrInvalidLedgerIndex, got %v", err)
-		}
-	})
-
-	t.Run("numeric ledger not found", func(t *testing.T) {
-		_, err := svc.GetAccountInfo(context.Background(), addr, "999999")
-		if !errors.Is(err, svcerr.ErrLedgerNotFound) {
-			t.Fatalf("want svcerr.ErrLedgerNotFound, got %v", err)
-		}
-	})
-
-	t.Run("cancelled context", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		_, err := svc.GetAccountInfo(ctx, addr, "current")
-		if err == nil {
-			t.Fatalf("want context error, got nil")
 		}
 	})
 }
@@ -239,22 +219,22 @@ func TestGetAccountInfo_FieldsAndErrors(t *testing.T) {
 // (0x00040000) — not the reserve bits that were previously hardcoded. A single
 // trust line is queried from both sides to exercise the low and high branches.
 func TestGetAccountLines_FlagMapping(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 
 	// 0x10-account sorts before 0x40-account, so low = A, high = B.
 	aAddr, _ := addressFromBytes(t, 0x10)
 	bAddr, _ := addressFromBytes(t, 0x40)
-	insertAccountRoot(t, svc, aAddr, 1_000_000_000, 0)
-	insertAccountRoot(t, svc, bAddr, 1_000_000_000, 0)
+	insertAccountRoot(t, l, aAddr, 1_000_000_000, 0)
+	insertAccountRoot(t, l, bAddr, 1_000_000_000, 0)
 
 	// Low side owns the reserve and sets NoRipple; high side sets Auth and
 	// Freeze. Both deep-freeze directions are present to pin perspective mapping.
 	flags := state.LsfLowReserve | state.LsfLowNoRipple | state.LsfHighAuth |
 		state.LsfHighFreeze | state.LsfLowDeepFreeze | state.LsfHighDeepFreeze
-	insertLineRaw(t, svc, aAddr, bAddr, "USD", "0", "100", "200", flags)
+	insertLineRaw(t, l, aAddr, bAddr, "USD", "0", "100", "200", flags)
 
 	t.Run("low account perspective", func(t *testing.T) {
-		res, err := svc.GetAccountLines(context.Background(), aAddr, "current", "", 0, "")
+		res, err := AccountLines(context.Background(), l, false, aAddr, "", 0, "")
 		if err != nil {
 			t.Fatalf("GetAccountLines: %v", err)
 		}
@@ -298,7 +278,7 @@ func TestGetAccountLines_FlagMapping(t *testing.T) {
 	})
 
 	t.Run("high account perspective", func(t *testing.T) {
-		res, err := svc.GetAccountLines(context.Background(), bAddr, "current", "", 0, "")
+		res, err := AccountLines(context.Background(), l, false, bAddr, "", 0, "")
 		if err != nil {
 			t.Fatalf("GetAccountLines: %v", err)
 		}
@@ -334,14 +314,14 @@ func TestGetAccountLines_FlagMapping(t *testing.T) {
 // orientation: a positive stored balance is held by the low account, so the
 // low side reports it unchanged and the high side reports its negation.
 func TestGetAccountLines_BalancePerspective(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 
 	// 0x10-account sorts before 0x40-account, so low = holder, high = issuer.
 	holderAddr, _ := addressFromBytes(t, 0x10)
 	issuerAddr, _ := addressFromBytes(t, 0x40)
-	insertAccountRoot(t, svc, holderAddr, 1_000_000_000, 0)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000, 0)
-	insertLineRaw(t, svc, holderAddr, issuerAddr, "USD", "7", "100", "0", state.LsfLowReserve)
+	insertAccountRoot(t, l, holderAddr, 1_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000, 0)
+	insertLineRaw(t, l, holderAddr, issuerAddr, "USD", "7", "100", "0", state.LsfLowReserve)
 
 	for _, tc := range []struct {
 		name, account, want string
@@ -350,7 +330,7 @@ func TestGetAccountLines_BalancePerspective(t *testing.T) {
 		{"high issuer", issuerAddr, "-7"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res, err := svc.GetAccountLines(context.Background(), tc.account, "current", "", 0, "")
+			res, err := AccountLines(context.Background(), l, false, tc.account, "", 0, "")
 			if err != nil {
 				t.Fatalf("GetAccountLines: %v", err)
 			}
@@ -365,17 +345,17 @@ func TestGetAccountLines_BalancePerspective(t *testing.T) {
 }
 
 func TestGetAccountLines_PeerFilterAndErrors(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	aAddr, _ := addressFromBytes(t, 0x10)
 	bAddr, _ := addressFromBytes(t, 0x40)
 	cAddr, _ := addressFromBytes(t, 0x60)
-	insertAccountRoot(t, svc, aAddr, 1_000_000_000, 0)
+	insertAccountRoot(t, l, aAddr, 1_000_000_000, 0)
 
-	insertLineRaw(t, svc, aAddr, bAddr, "USD", "0", "100", "100", 0)
-	insertLineRaw(t, svc, aAddr, cAddr, "EUR", "0", "100", "100", 0)
+	insertLineRaw(t, l, aAddr, bAddr, "USD", "0", "100", "100", 0)
+	insertLineRaw(t, l, aAddr, cAddr, "EUR", "0", "100", "100", 0)
 
 	t.Run("no filter returns both", func(t *testing.T) {
-		res, err := svc.GetAccountLines(context.Background(), aAddr, "current", "", 0, "")
+		res, err := AccountLines(context.Background(), l, false, aAddr, "", 0, "")
 		if err != nil {
 			t.Fatalf("GetAccountLines: %v", err)
 		}
@@ -385,7 +365,7 @@ func TestGetAccountLines_PeerFilterAndErrors(t *testing.T) {
 	})
 
 	t.Run("peer filter narrows to one", func(t *testing.T) {
-		res, err := svc.GetAccountLines(context.Background(), aAddr, "current", bAddr, 0, "")
+		res, err := AccountLines(context.Background(), l, false, aAddr, bAddr, 0, "")
 		if err != nil {
 			t.Fatalf("GetAccountLines: %v", err)
 		}
@@ -395,14 +375,14 @@ func TestGetAccountLines_PeerFilterAndErrors(t *testing.T) {
 	})
 
 	t.Run("invalid peer address", func(t *testing.T) {
-		_, err := svc.GetAccountLines(context.Background(), aAddr, "current", "nope", 0, "")
+		_, err := AccountLines(context.Background(), l, false, aAddr, "nope", 0, "")
 		if err == nil {
 			t.Fatalf("want error for invalid peer, got nil")
 		}
 	})
 
 	t.Run("malformed account", func(t *testing.T) {
-		_, err := svc.GetAccountLines(context.Background(), "bad", "current", "", 0, "")
+		_, err := AccountLines(context.Background(), l, false, "bad", "", 0, "")
 		if !errors.Is(err, svcerr.ErrAccountMalformed) {
 			t.Fatalf("want ErrAccountMalformed, got %v", err)
 		}
@@ -410,16 +390,16 @@ func TestGetAccountLines_PeerFilterAndErrors(t *testing.T) {
 }
 
 func TestGetAccountCurrencies_SendAndReceive(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	aAddr, _ := addressFromBytes(t, 0x10)
 	bAddr, _ := addressFromBytes(t, 0x40)
-	insertAccountRoot(t, svc, aAddr, 1_000_000_000, 0)
+	insertAccountRoot(t, l, aAddr, 1_000_000_000, 0)
 
 	// A is the low account. Raw balance -50 means (from A's perspective,
 	// negated) A holds +50 → can send. LowLimit 100 > 50 → can also receive.
-	insertLineRaw(t, svc, aAddr, bAddr, "USD", "-50", "100", "100", 0)
+	insertLineRaw(t, l, aAddr, bAddr, "USD", "-50", "100", "100", 0)
 
-	res, err := svc.GetAccountCurrencies(context.Background(), aAddr, "current")
+	res, err := AccountCurrencies(context.Background(), l, false, aAddr, 10_000, "")
 	if err != nil {
 		t.Fatalf("GetAccountCurrencies: %v", err)
 	}
@@ -432,7 +412,7 @@ func TestGetAccountCurrencies_SendAndReceive(t *testing.T) {
 
 	t.Run("account not found", func(t *testing.T) {
 		stranger, _ := addressFromBytes(t, 0x99)
-		_, err := svc.GetAccountCurrencies(context.Background(), stranger, "current")
+		_, err := AccountCurrencies(context.Background(), l, false, stranger, 10_000, "")
 		if !errors.Is(err, svcerr.ErrAccountNotFound) {
 			t.Fatalf("want ErrAccountNotFound, got %v", err)
 		}
@@ -440,15 +420,15 @@ func TestGetAccountCurrencies_SendAndReceive(t *testing.T) {
 }
 
 func TestGetAccountCurrencies_DropsBadCurrencySentinel(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	account, _ := addressFromBytes(t, 0x10)
 	peer, _ := addressFromBytes(t, 0x40)
-	insertAccountRoot(t, svc, account, 1_000_000_000, 0)
+	insertAccountRoot(t, l, account, 1_000_000_000, 0)
 
-	insertLineRaw(t, svc, account, peer, "USD", "-50", "100", "100", 0)
-	insertLineRaw(t, svc, account, peer, "0000000000000000000000005852500000000000", "-50", "100", "100", 0)
+	insertLineRaw(t, l, account, peer, "USD", "-50", "100", "100", 0)
+	insertLineRaw(t, l, account, peer, "0000000000000000000000005852500000000000", "-50", "100", "100", 0)
 
-	res, err := svc.GetAccountCurrencies(context.Background(), account, "current")
+	res, err := AccountCurrencies(context.Background(), l, false, account, 10_000, "")
 	if err != nil {
 		t.Fatalf("GetAccountCurrencies: %v", err)
 	}
@@ -462,17 +442,17 @@ func TestGetAccountCurrencies_DropsBadCurrencySentinel(t *testing.T) {
 }
 
 func TestGetAccountCurrencies_OrdersByCurrencyID(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	account, _ := addressFromBytes(t, 0x10)
 	peer, _ := addressFromBytes(t, 0x40)
-	insertAccountRoot(t, svc, account, 1_000_000_000, 0)
+	insertAccountRoot(t, l, account, 1_000_000_000, 0)
 
 	const low = "0000000000000000000000000000000000000002"
 	const high = "0100000000000000000000000000000000000000"
 	for _, code := range []string{high, "USD", low, "EUR"} {
-		insertLineRaw(t, svc, account, peer, code, "0", "100", "100", 0)
+		insertLineRaw(t, l, account, peer, code, "0", "100", "100", 0)
 	}
-	page, err := svc.GetAccountCurrenciesPage(t.Context(), account, "current", 4, "")
+	page, err := AccountCurrencies(t.Context(), l, false, account, 4, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,23 +463,23 @@ func TestGetAccountCurrencies_OrdersByCurrencyID(t *testing.T) {
 }
 
 func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuerAddr, _ := addressFromBytes(t, 0x10)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
 	ownerAddr, ownerID := addressFromBytes(t, 0x20)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
 
-	insertOffer(t, svc, ownerAddr, 1,
+	insertOffer(t, l, ownerAddr, 1,
 		state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr),
 		tx.NewXRPAmount(10_000_000),
 	)
-	insertOffer(t, svc, ownerAddr, 2,
+	insertOffer(t, l, ownerAddr, 2,
 		state.NewIssuedAmountFromFloat64(200, "USD", issuerAddr),
 		tx.NewXRPAmount(10_000_000),
 	)
 
 	t.Run("all objects", func(t *testing.T) {
-		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", nil, 0, "")
+		res, err := AccountObjects(context.Background(), l, false, ownerAddr, nil, 0, "")
 		if err != nil {
 			t.Fatalf("GetAccountObjects: %v", err)
 		}
@@ -515,7 +495,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 	})
 
 	t.Run("offer type filter", func(t *testing.T) {
-		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", []entry.Type{entry.TypeOffer}, 0, "")
+		res, err := AccountObjects(context.Background(), l, false, ownerAddr, []entry.Type{entry.TypeOffer}, 0, "")
 		if err != nil {
 			t.Fatalf("GetAccountObjects: %v", err)
 		}
@@ -525,7 +505,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 	})
 
 	t.Run("filter excludes other types", func(t *testing.T) {
-		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", []entry.Type{entry.TypeCheck}, 0, "")
+		res, err := AccountObjects(context.Background(), l, false, ownerAddr, []entry.Type{entry.TypeCheck}, 0, "")
 		if err != nil {
 			t.Fatalf("GetAccountObjects: %v", err)
 		}
@@ -535,7 +515,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 	})
 
 	t.Run("limit honored", func(t *testing.T) {
-		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", []entry.Type{entry.TypeOffer}, 1, "")
+		res, err := AccountObjects(context.Background(), l, false, ownerAddr, []entry.Type{entry.TypeOffer}, 1, "")
 		if err != nil {
 			t.Fatalf("GetAccountObjects: %v", err)
 		}
@@ -549,7 +529,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 
 	t.Run("pagination via marker", func(t *testing.T) {
 		// First page: limit 1 yields one Offer plus a resume marker.
-		page1, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", []entry.Type{entry.TypeOffer}, 1, "")
+		page1, err := AccountObjects(context.Background(), l, false, ownerAddr, []entry.Type{entry.TypeOffer}, 1, "")
 		if err != nil {
 			t.Fatalf("GetAccountObjects page1: %v", err)
 		}
@@ -558,7 +538,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 		}
 
 		// Second page: resume from the marker → the remaining Offer, no marker.
-		page2, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", []entry.Type{entry.TypeOffer}, 1, page1.Marker)
+		page2, err := AccountObjects(context.Background(), l, false, ownerAddr, []entry.Type{entry.TypeOffer}, 1, page1.Marker)
 		if err != nil {
 			t.Fatalf("GetAccountObjects page2: %v", err)
 		}
@@ -576,7 +556,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 			{"0,0", page1.Marker},
 			{page1.Marker, ""},
 		} {
-			empty, err := svc.GetAccountObjects(t.Context(), ownerAddr, "current", []entry.Type{}, 1, page.start)
+			empty, err := AccountObjects(t.Context(), l, false, ownerAddr, []entry.Type{}, 1, page.start)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -587,7 +567,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 	})
 
 	t.Run("invalid marker rejected", func(t *testing.T) {
-		_, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", nil, 0, "not-hex")
+		_, err := AccountObjects(context.Background(), l, false, ownerAddr, nil, 0, "not-hex")
 		if !errors.Is(err, svcerr.ErrInvalidMarker) {
 			t.Fatalf("want ErrInvalidMarker, got %v", err)
 		}
@@ -595,7 +575,7 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 
 	t.Run("account not found", func(t *testing.T) {
 		stranger, _ := addressFromBytes(t, 0x99)
-		_, err := svc.GetAccountObjects(context.Background(), stranger, "current", nil, 0, "")
+		_, err := AccountObjects(context.Background(), l, false, stranger, nil, 0, "")
 		if !errors.Is(err, svcerr.ErrAccountNotFound) {
 			t.Fatalf("want ErrAccountNotFound, got %v", err)
 		}
@@ -607,14 +587,14 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 		malformed[0] = 0x11
 		malformed[1] = 0xff
 		malformed[2] = 0xff
-		if err := svc.openLedger.Insert(signerKey, malformed); err != nil {
+		if err := l.Insert(signerKey, malformed); err != nil {
 			t.Fatalf("insert malformed signer list: %v", err)
 		}
-		if _, err := state.DirInsert(svc.openLedger, keylet.OwnerDir(ownerID), signerKey.Key, false, nil); err != nil {
+		if _, err := state.DirInsert(l, keylet.OwnerDir(ownerID), signerKey.Key, false, nil); err != nil {
 			t.Fatalf("owner-dir insert malformed signer list: %v", err)
 		}
 
-		_, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", []entry.Type{entry.TypeSignerList}, 0, "")
+		_, err := AccountObjects(context.Background(), l, false, ownerAddr, []entry.Type{entry.TypeSignerList}, 0, "")
 		if err == nil {
 			t.Fatal("malformed signer list type must not be silently skipped")
 		}
@@ -626,28 +606,28 @@ func TestGetAccountObjects_TypeFilterAndErrors(t *testing.T) {
 // marker round-trip returns every object exactly once across pages (including
 // the IndexNext page transition) and stops with no marker on the last page.
 func TestGetAccountObjects_MarkerPagination(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuerAddr, _ := addressFromBytes(t, 0x10)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
 	ownerAddr, _ := addressFromBytes(t, 0x20)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
 
 	// More than one directory page (32 entries) so IndexNext is exercised.
 	const total = 40
 	want := map[string]bool{}
 	for seq := uint32(1); seq <= total; seq++ {
-		key := insertOffer(t, svc, ownerAddr, seq,
+		key := insertOffer(t, l, ownerAddr, seq,
 			state.NewIssuedAmountFromFloat64(float64(seq), "USD", issuerAddr),
 			tx.NewXRPAmount(10_000_000),
 		)
-		want[formatHashHex(key)] = true
+		want[protocol.Hash256Hex(key)] = true
 	}
 
 	seen := map[string]bool{}
 	marker := ""
 	pages := 0
 	for {
-		res, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", []entry.Type{entry.TypeOffer}, 7, marker)
+		res, err := AccountObjects(context.Background(), l, false, ownerAddr, []entry.Type{entry.TypeOffer}, 7, marker)
 		if err != nil {
 			t.Fatalf("page %d: %v", pages, err)
 		}
@@ -683,7 +663,7 @@ func TestGetAccountObjects_MarkerPagination(t *testing.T) {
 	}
 
 	t.Run("malformed marker (no comma)", func(t *testing.T) {
-		_, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", nil, 10, "deadbeef")
+		_, err := AccountObjects(context.Background(), l, false, ownerAddr, nil, 10, "deadbeef")
 		if !errors.Is(err, svcerr.ErrInvalidMarker) {
 			t.Fatalf("want ErrInvalidMarker, got %v", err)
 		}
@@ -691,7 +671,7 @@ func TestGetAccountObjects_MarkerPagination(t *testing.T) {
 
 	t.Run("marker naming a nonexistent directory page", func(t *testing.T) {
 		badDir := strings.Repeat("AB", 32)
-		_, err := svc.GetAccountObjects(context.Background(), ownerAddr, "current", nil, 10, badDir+","+badDir)
+		_, err := AccountObjects(context.Background(), l, false, ownerAddr, nil, 10, badDir+","+badDir)
 		if !errors.Is(err, svcerr.ErrInvalidMarker) {
 			t.Fatalf("want ErrInvalidMarker, got %v", err)
 		}
@@ -699,13 +679,13 @@ func TestGetAccountObjects_MarkerPagination(t *testing.T) {
 }
 
 func TestGetAccountChannels_FilterAndFields(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	srcAddr, _ := addressFromBytes(t, 0x10)
 	dst1Addr, _ := addressFromBytes(t, 0x40)
 	dst2Addr, _ := addressFromBytes(t, 0x60)
-	insertAccountRoot(t, svc, srcAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, srcAddr, 1_000_000_000_000, 0)
 
-	insertPayChannelEntry(t, svc, srcAddr, dst1Addr, 1, func(pc *state.PayChannelData) {
+	insertPayChannelEntry(t, l, srcAddr, dst1Addr, 1, func(pc *state.PayChannelData) {
 		pc.Amount = 5_000_000
 		pc.Balance = 1_000_000
 		pc.SettleDelay = 120
@@ -714,12 +694,12 @@ func TestGetAccountChannels_FilterAndFields(t *testing.T) {
 		pc.HasSourceTag = true
 		pc.PublicKey = strings.ToLower("023693F15967AE357D0327974AD46FE3C127113B1110D6044FD41E723689F81CC6")
 	})
-	insertPayChannelEntry(t, svc, srcAddr, dst2Addr, 2, func(pc *state.PayChannelData) {
+	insertPayChannelEntry(t, l, srcAddr, dst2Addr, 2, func(pc *state.PayChannelData) {
 		pc.Amount = 9_000_000
 	})
 
 	t.Run("all channels", func(t *testing.T) {
-		res, err := svc.GetAccountChannels(context.Background(), srcAddr, "", "current", 0, "")
+		res, err := AccountChannels(context.Background(), l, false, srcAddr, "", 0, "")
 		if err != nil {
 			t.Fatalf("GetAccountChannels: %v", err)
 		}
@@ -729,7 +709,7 @@ func TestGetAccountChannels_FilterAndFields(t *testing.T) {
 	})
 
 	t.Run("destination filter + field decode", func(t *testing.T) {
-		res, err := svc.GetAccountChannels(context.Background(), srcAddr, dst1Addr, "current", 0, "")
+		res, err := AccountChannels(context.Background(), l, false, srcAddr, dst1Addr, 0, "")
 		if err != nil {
 			t.Fatalf("GetAccountChannels: %v", err)
 		}
@@ -762,14 +742,14 @@ func TestGetAccountChannels_FilterAndFields(t *testing.T) {
 
 	t.Run("account not found", func(t *testing.T) {
 		stranger, _ := addressFromBytes(t, 0x99)
-		_, err := svc.GetAccountChannels(context.Background(), stranger, "", "current", 0, "")
+		_, err := AccountChannels(context.Background(), l, false, stranger, "", 0, "")
 		if !errors.Is(err, svcerr.ErrAccountNotFound) {
 			t.Fatalf("want ErrAccountNotFound, got %v", err)
 		}
 	})
 
 	t.Run("invalid destination", func(t *testing.T) {
-		_, err := svc.GetAccountChannels(context.Background(), srcAddr, "bad", "current", 0, "")
+		_, err := AccountChannels(context.Background(), l, false, srcAddr, "bad", 0, "")
 		if err == nil {
 			t.Fatalf("want error for invalid destination, got nil")
 		}
@@ -777,32 +757,32 @@ func TestGetAccountChannels_FilterAndFields(t *testing.T) {
 }
 
 func TestGetAccountChannels_DefaultLimitBoundary(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	srcAddr, _ := addressFromBytes(t, 0x10)
 	dstAddr, _ := addressFromBytes(t, 0x40)
-	insertAccountRoot(t, svc, srcAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, srcAddr, 1_000_000_000_000, 0)
 
 	const total = 201
 	for i := 0; i < total; i++ {
-		insertPayChannelEntry(t, svc, srcAddr, dstAddr, uint32(i+1), nil)
+		insertPayChannelEntry(t, l, srcAddr, dstAddr, uint32(i+1), nil)
 	}
 
-	first, err := svc.GetAccountChannels(t.Context(), srcAddr, "", "current", 0, "")
+	first, err := AccountChannels(t.Context(), l, false, srcAddr, "", 0, "")
 	require.NoError(t, err)
 	require.Len(t, first.Channels, 200)
 	require.NotEmpty(t, first.Marker)
 
-	second, err := svc.GetAccountChannels(t.Context(), srcAddr, "", "current", 0, first.Marker)
+	second, err := AccountChannels(t.Context(), l, false, srcAddr, "", 0, first.Marker)
 	require.NoError(t, err)
 	require.Len(t, second.Channels, 1)
 	require.Empty(t, second.Marker)
 }
 
 func TestGetGatewayBalances_Categories(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	// Gateway is the low account on every line (smaller seed).
 	gwAddr, _ := addressFromBytes(t, 0x10)
-	insertAccountRoot(t, svc, gwAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, gwAddr, 1_000_000_000_000, 0)
 
 	obligPeer, _ := addressFromBytes(t, 0x40) // normal obligation
 	hotPeer, _ := addressFromBytes(t, 0x50)   // hot wallet
@@ -810,14 +790,14 @@ func TestGetGatewayBalances_Categories(t *testing.T) {
 	frozenPeer, _ := addressFromBytes(t, 0x70)
 
 	// gateway low; raw balance negative ⇒ gateway owes the peer (obligation).
-	insertLineRaw(t, svc, gwAddr, obligPeer, "USD", "-100", "0", "1000", 0)
-	insertLineRaw(t, svc, gwAddr, hotPeer, "USD", "-25", "0", "1000", 0)
+	insertLineRaw(t, l, gwAddr, obligPeer, "USD", "-100", "0", "1000", 0)
+	insertLineRaw(t, l, gwAddr, hotPeer, "USD", "-25", "0", "1000", 0)
 	// positive ⇒ gateway holds the peer's currency (asset).
-	insertLineRaw(t, svc, gwAddr, assetPeer, "EUR", "30", "1000", "0", 0)
+	insertLineRaw(t, l, gwAddr, assetPeer, "EUR", "30", "1000", "0", 0)
 	// negative + low-side freeze ⇒ frozen obligation.
-	insertLineRaw(t, svc, gwAddr, frozenPeer, "USD", "-40", "0", "1000", state.LsfLowFreeze)
+	insertLineRaw(t, l, gwAddr, frozenPeer, "USD", "-40", "0", "1000", state.LsfLowFreeze)
 
-	res, err := svc.GetGatewayBalances(context.Background(), gwAddr, []string{hotPeer}, "current")
+	res, err := GatewayBalances(context.Background(), l, false, gwAddr, []string{hotPeer})
 	if err != nil {
 		t.Fatalf("GetGatewayBalances: %v", err)
 	}
@@ -837,7 +817,7 @@ func TestGetGatewayBalances_Categories(t *testing.T) {
 
 	t.Run("missing account returns empty categories", func(t *testing.T) {
 		stranger, _ := addressFromBytes(t, 0x99)
-		result, err := svc.GetGatewayBalances(context.Background(), stranger, nil, "current")
+		result, err := GatewayBalances(context.Background(), l, false, stranger, nil)
 		if err != nil {
 			t.Fatalf("GetGatewayBalances: %v", err)
 		}
@@ -848,7 +828,7 @@ func TestGetGatewayBalances_Categories(t *testing.T) {
 	})
 
 	t.Run("invalid hot wallet", func(t *testing.T) {
-		_, err := svc.GetGatewayBalances(context.Background(), gwAddr, []string{"bad"}, "current")
+		_, err := GatewayBalances(context.Background(), l, false, gwAddr, []string{"bad"})
 		if err == nil {
 			t.Fatalf("want error for invalid hot wallet, got nil")
 		}
@@ -856,18 +836,18 @@ func TestGetGatewayBalances_Categories(t *testing.T) {
 }
 
 func TestGetGatewayBalances_LockedEscrows(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	gwAddr, _ := addressFromBytes(t, 0x10)
 	destAddr, _ := addressFromBytes(t, 0x40)
-	insertAccountRoot(t, svc, gwAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, gwAddr, 1_000_000_000_000, 0)
 
 	// Two XRP escrows owned by the gateway lock 1.5 XRP total.
-	insertXRPEscrow(t, svc, gwAddr, destAddr, 1, "1000000")
-	insertXRPEscrow(t, svc, gwAddr, destAddr, 2, "500000")
+	insertXRPEscrow(t, l, gwAddr, destAddr, 1, "1000000")
+	insertXRPEscrow(t, l, gwAddr, destAddr, 2, "500000")
 	// An ordinary obligation alongside the escrows must still be reported.
-	insertLineRaw(t, svc, gwAddr, destAddr, "USD", "-100", "0", "1000", 0)
+	insertLineRaw(t, l, gwAddr, destAddr, "USD", "-100", "0", "1000", 0)
 
-	res, err := svc.GetGatewayBalances(context.Background(), gwAddr, nil, "current")
+	res, err := GatewayBalances(context.Background(), l, false, gwAddr, nil)
 	if err != nil {
 		t.Fatalf("GetGatewayBalances: %v", err)
 	}
@@ -884,19 +864,19 @@ func TestGetGatewayBalances_LockedEscrows(t *testing.T) {
 // the account's own lines and excludes a foreign line between third parties that a
 // scan would otherwise visit.
 func TestGetAccountCurrencies_OwnerDirExcludesForeignLines(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	acct, _ := addressFromBytes(t, 0x10)
 	peer, _ := addressFromBytes(t, 0x40)
 	other1, _ := addressFromBytes(t, 0x80)
 	other2, _ := addressFromBytes(t, 0x90)
-	insertAccountRoot(t, svc, acct, 1_000_000_000, 0)
+	insertAccountRoot(t, l, acct, 1_000_000_000, 0)
 
 	// Our line: acct is low; raw balance -10 means acct holds +10 → can send USD.
-	insertLineRaw(t, svc, acct, peer, "USD", "-10", "1000", "1000", 0)
+	insertLineRaw(t, l, acct, peer, "USD", "-10", "1000", "1000", 0)
 	// Foreign line present in the ledger but not in acct's owner directory.
-	insertLineRaw(t, svc, other1, other2, "EUR", "-10", "1000", "1000", 0)
+	insertLineRaw(t, l, other1, other2, "EUR", "-10", "1000", "1000", 0)
 
-	res, err := svc.GetAccountCurrencies(context.Background(), acct, "current")
+	res, err := AccountCurrencies(context.Background(), l, false, acct, 10_000, "")
 	if err != nil {
 		t.Fatalf("GetAccountCurrencies: %v", err)
 	}
@@ -913,14 +893,14 @@ func TestGetAccountCurrencies_OwnerDirExcludesForeignLines(t *testing.T) {
 // sendable iff -balance < the peer's limit. acct is low, holds +100 USD, but the
 // peer's limit (50) is below the holding, so USD is receivable but NOT sendable.
 func TestGetAccountCurrencies_RippledLimitSemantics(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	acct, _ := addressFromBytes(t, 0x10)
 	peer, _ := addressFromBytes(t, 0x40)
-	insertAccountRoot(t, svc, acct, 1_000_000_000, 0)
+	insertAccountRoot(t, l, acct, 1_000_000_000, 0)
 
-	insertLineRaw(t, svc, acct, peer, "USD", "-100", "1000", "50", 0)
+	insertLineRaw(t, l, acct, peer, "USD", "-100", "1000", "50", 0)
 
-	res, err := svc.GetAccountCurrencies(context.Background(), acct, "current")
+	res, err := AccountCurrencies(context.Background(), l, false, acct, 10_000, "")
 	if err != nil {
 		t.Fatalf("GetAccountCurrencies: %v", err)
 	}
@@ -934,15 +914,15 @@ func TestGetAccountCurrencies_RippledLimitSemantics(t *testing.T) {
 
 func TestGetAccountCurrenciesPage_HonorsLargeLimit(t *testing.T) {
 	const limit = 10_001
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	acct, _ := addressFromBytes(t, 0x10)
 	peer, _ := addressFromBytes(t, 0x40)
-	insertAccountRoot(t, svc, acct, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, acct, 1_000_000_000_000, 0)
 	for seq := uint32(1); seq <= limit; seq++ {
-		insertXRPEscrow(t, svc, acct, peer, seq, "1000000")
+		insertXRPEscrow(t, l, acct, peer, seq, "1000000")
 	}
 
-	page, err := svc.GetAccountCurrenciesPage(context.Background(), acct, "current", limit, "")
+	page, err := AccountCurrencies(context.Background(), l, false, acct, limit, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -952,15 +932,15 @@ func TestGetAccountCurrenciesPage_HonorsLargeLimit(t *testing.T) {
 }
 
 func TestGetAccountCurrenciesPage_ResumesAndRejectsWrongHint(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	acct, _ := addressFromBytes(t, 0x10)
 	peerA, _ := addressFromBytes(t, 0x40)
 	peerB, _ := addressFromBytes(t, 0x60)
-	insertAccountRoot(t, svc, acct, 1_000_000_000, 0)
-	insertLineRaw(t, svc, acct, peerA, "USD", "-1", "100", "100", 0)
-	insertLineRaw(t, svc, acct, peerB, "EUR", "-1", "100", "100", 0)
+	insertAccountRoot(t, l, acct, 1_000_000_000, 0)
+	insertLineRaw(t, l, acct, peerA, "USD", "-1", "100", "100", 0)
+	insertLineRaw(t, l, acct, peerB, "EUR", "-1", "100", "100", 0)
 
-	first, err := svc.GetAccountCurrenciesPage(context.Background(), acct, "current", 1, "")
+	first, err := AccountCurrencies(context.Background(), l, false, acct, 1, "")
 	if err != nil {
 		t.Fatalf("first page: %v", err)
 	}
@@ -974,11 +954,11 @@ func TestGetAccountCurrenciesPage_ResumesAndRejectsWrongHint(t *testing.T) {
 	if len(parts) != 2 {
 		t.Fatalf("marker %q is not key,page", first.Marker)
 	}
-	if _, err := svc.GetAccountCurrenciesPage(context.Background(), acct, "current", 1, parts[0]+",999"); !errors.Is(err, svcerr.ErrInvalidMarker) {
+	if _, err := AccountCurrencies(context.Background(), l, false, acct, 1, parts[0]+",999"); !errors.Is(err, svcerr.ErrInvalidMarker) {
 		t.Fatalf("wrong page hint error = %v, want ErrInvalidMarker", err)
 	}
 
-	second, err := svc.GetAccountCurrenciesPage(context.Background(), acct, "current", 1, first.Marker)
+	second, err := AccountCurrencies(context.Background(), l, false, acct, 1, first.Marker)
 	if err != nil {
 		t.Fatalf("second page: %v", err)
 	}
@@ -991,15 +971,15 @@ func TestGetAccountCurrenciesPage_ResumesAndRejectsWrongHint(t *testing.T) {
 }
 
 func TestGetNoRippleCheck_RolesAndProblems(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	gwAddr, _ := addressFromBytes(t, 0x10)
 	peerAddr, _ := addressFromBytes(t, 0x40)
 	// Gateway without DefaultRipple, with a low-side NoRipple line.
-	insertAccountRoot(t, svc, gwAddr, 1_000_000_000, 0)
-	insertLineRaw(t, svc, gwAddr, peerAddr, "USD", "0", "100", "100", state.LsfLowNoRipple)
+	insertAccountRoot(t, l, gwAddr, 1_000_000_000, 0)
+	insertLineRaw(t, l, gwAddr, peerAddr, "USD", "0", "100", "100", state.LsfLowNoRipple)
 
 	t.Run("gateway role flags default-ripple and no-ripple line", func(t *testing.T) {
-		res, err := svc.GetNoRippleCheck(context.Background(), gwAddr, "gateway", "current", 0, true)
+		res, err := NoRippleCheck(context.Background(), l, false, feetrack.New(), gwAddr, "gateway", 0, "", true)
 		if err != nil {
 			t.Fatalf("GetNoRippleCheck: %v", err)
 		}
@@ -1024,7 +1004,7 @@ func TestGetNoRippleCheck_RolesAndProblems(t *testing.T) {
 	})
 
 	t.Run("invalid role", func(t *testing.T) {
-		_, err := svc.GetNoRippleCheck(context.Background(), gwAddr, "banker", "current", 0, false)
+		_, err := NoRippleCheck(context.Background(), l, false, feetrack.New(), gwAddr, "banker", 0, "", false)
 		if err == nil {
 			t.Fatalf("want error for invalid role, got nil")
 		}
@@ -1032,7 +1012,7 @@ func TestGetNoRippleCheck_RolesAndProblems(t *testing.T) {
 
 	t.Run("account not found", func(t *testing.T) {
 		stranger, _ := addressFromBytes(t, 0x99)
-		_, err := svc.GetNoRippleCheck(context.Background(), stranger, "user", "current", 0, false)
+		_, err := NoRippleCheck(context.Background(), l, false, feetrack.New(), stranger, "user", 0, "", false)
 		if !errors.Is(err, svcerr.ErrAccountNotFound) {
 			t.Fatalf("want ErrAccountNotFound, got %v", err)
 		}
@@ -1040,15 +1020,15 @@ func TestGetNoRippleCheck_RolesAndProblems(t *testing.T) {
 }
 
 func TestGetNoRippleCheckPage_ResetsSequenceAfterFirstPage(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	acct, _ := addressFromBytes(t, 0x10)
 	peerA, _ := addressFromBytes(t, 0x40)
 	peerB, _ := addressFromBytes(t, 0x60)
-	insertAccountRoot(t, svc, acct, 1_000_000_000, 0)
-	insertLineRaw(t, svc, acct, peerA, "USD", "0", "100", "100", state.LsfLowNoRipple)
-	insertLineRaw(t, svc, acct, peerB, "EUR", "0", "100", "100", state.LsfLowNoRipple)
+	insertAccountRoot(t, l, acct, 1_000_000_000, 0)
+	insertLineRaw(t, l, acct, peerA, "USD", "0", "100", "100", state.LsfLowNoRipple)
+	insertLineRaw(t, l, acct, peerB, "EUR", "0", "100", "100", state.LsfLowNoRipple)
 
-	first, err := svc.GetNoRippleCheckPage(context.Background(), acct, "gateway", "current", 1, "", true)
+	first, err := NoRippleCheck(context.Background(), l, false, feetrack.New(), acct, "gateway", 1, "", true)
 	if err != nil {
 		t.Fatalf("first page: %v", err)
 	}
@@ -1058,7 +1038,7 @@ func TestGetNoRippleCheckPage_ResetsSequenceAfterFirstPage(t *testing.T) {
 	if len(first.Transactions) == 0 {
 		t.Fatal("first page should include a suggested transaction")
 	}
-	second, err := svc.GetNoRippleCheckPage(context.Background(), acct, "gateway", "current", 1, first.Marker, true)
+	second, err := NoRippleCheck(context.Background(), l, false, feetrack.New(), acct, "gateway", 1, first.Marker, true)
 	if err != nil {
 		t.Fatalf("second page: %v", err)
 	}
@@ -1073,25 +1053,25 @@ func TestGetNoRippleCheckPage_ResetsSequenceAfterFirstPage(t *testing.T) {
 }
 
 func TestGetAccountOffers_FormatsAmounts(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	issuerAddr, _ := addressFromBytes(t, 0x10)
-	insertAccountRoot(t, svc, issuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
 	ownerAddr, _ := addressFromBytes(t, 0x20)
-	insertAccountRoot(t, svc, ownerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, ownerAddr, 1_000_000_000_000, 0)
 
 	// Offer: TakerGets XRP (native), TakerPays IOU.
 	takerPays := state.NewIssuedAmountFromFloat64(100, "USD", issuerAddr)
 	takerGets := tx.NewXRPAmount(10_000_000)
-	insertOffer(t, svc, ownerAddr, 1, takerPays, takerGets)
+	insertOffer(t, l, ownerAddr, 1, takerPays, takerGets)
 	// Offer from a different owner must be excluded.
 	otherAddr, _ := addressFromBytes(t, 0x30)
-	insertAccountRoot(t, svc, otherAddr, 1_000_000_000_000, 0)
-	insertOffer(t, svc, otherAddr, 1,
+	insertAccountRoot(t, l, otherAddr, 1_000_000_000_000, 0)
+	insertOffer(t, l, otherAddr, 1,
 		state.NewIssuedAmountFromFloat64(50, "USD", issuerAddr),
 		tx.NewXRPAmount(10_000_000),
 	)
 
-	res, err := svc.GetAccountOffers(context.Background(), ownerAddr, "current", 0, "")
+	res, err := AccountOffers(context.Background(), l, false, ownerAddr, 0, "")
 	if err != nil {
 		t.Fatalf("GetAccountOffers: %v", err)
 	}
@@ -1128,7 +1108,7 @@ func TestGetAccountOffers_FormatsAmounts(t *testing.T) {
 
 	t.Run("unknown account yields empty offers", func(t *testing.T) {
 		stranger, _ := addressFromBytes(t, 0x99)
-		res, err := svc.GetAccountOffers(context.Background(), stranger, "current", 0, "")
+		res, err := AccountOffers(context.Background(), l, false, stranger, 0, "")
 		if err != nil {
 			t.Fatalf("GetAccountOffers(stranger): %v", err)
 		}
