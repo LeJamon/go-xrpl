@@ -2,7 +2,6 @@ package adaptor
 
 import (
 	"context"
-	"errors"
 
 	"github.com/LeJamon/go-xrpl/internal/membudget"
 	"github.com/LeJamon/go-xrpl/internal/observability"
@@ -18,18 +17,6 @@ const ledgerServeReplyBytes = 8 << 20
 func newLedgerServeMemory() *membudget.Account {
 	account, _ := membudget.New(LedgerServeMemoryBytes).NewAccount("peer_serve", 0, LedgerServeMemoryBytes)
 	return account
-}
-
-// SetLedgerServeMemoryBudget attaches an elastic node-owned account before Run.
-// Serving never waits for credits or borrows protected progress reserves.
-func (r *Router) SetLedgerServeMemoryBudget(account *membudget.Account) error {
-	r.lifecycleMu.Lock()
-	defer r.lifecycleMu.Unlock()
-	if r.lifecycleState != routerLifecycleInitial || account == nil || r.serveMemory.Snapshot().Used != 0 {
-		return errors.New("ledger serving: memory budget must be set before use")
-	}
-	r.serveMemory = account
-	return nil
 }
 
 type ledgerServeWorkspace struct {
@@ -60,11 +47,8 @@ func (r *Router) reserveLedgerServeWorkspace(ctx context.Context, base bool) *le
 		wire: wireBytes, nodes: nodes,
 		reserved: ledgerServeWorkspaceBytes(wireBytes, nodes),
 	}
-	r.lifecycleMu.RLock()
 	workspace.account = r.serveMemory
-	ok := workspace.account != nil && workspace.account.TryReserve(workspace.reserved)
-	r.lifecycleMu.RUnlock()
-	if !ok {
+	if !workspace.account.TryReserve(workspace.reserved) {
 		observability.RecordMemoryAdmission("ledger_serve", "denied")
 		return nil
 	}

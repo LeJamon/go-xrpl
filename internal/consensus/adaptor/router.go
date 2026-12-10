@@ -15,7 +15,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/cluster"
 	validatorlist "github.com/LeJamon/go-xrpl/internal/validator/list"
-	"github.com/LeJamon/go-xrpl/shamap"
 )
 
 // inboundReplayDeltaTickInterval drives the periodic check for
@@ -283,9 +282,10 @@ type routerDeps struct {
 	// manifestUntrustedLimit nil keeps the manifest cache's own limit.
 	manifestUntrustedLimit *int
 
-	peerSessions  peerSessionView
-	floor         MinimumOnlineFloor
 	validatorList *validatorlist.Aggregator
+	// serveMemory nil gives serving a private LedgerServeMemoryBytes budget.
+	serveMemory *membudget.Account
+	catchupDeps
 }
 
 // catchupTarget is the highest (seq,hash) the router is driving a bounded
@@ -388,7 +388,6 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 	if network.serve == nil {
 		network.serve = noop
 	}
-	coord := newCatchupReplayCoordinator(engine, adaptor, network, logger)
 	r := &Router{
 		engine:                 engine,
 		adaptor:                adaptor,
@@ -396,7 +395,7 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 		txSetNet:               network.txSet,
 		acquisition:            network.acquisition,
 		serve:                  network.serve,
-		serveMemory:            newLedgerServeMemory(),
+		serveMemory:            deps.serveMemory,
 		serveReplyBytes:        ledgerServeReplyBytes,
 		inbox:                  inbox,
 		consensusControlInbox:  deps.consensusControlInbox,
@@ -412,13 +411,21 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 		logger:                 logger,
 		peerDisconnectWake:     make(chan struct{}, 1),
 		peerConnectWake:        make(chan struct{}, 1),
-		catchupReplay:          coord,
 		messageSeen:            newMessageSuppression(messageDedupTTL, messageDedupMaxEntries),
 		manifestUntrustedLimit: manifest.DefaultMaxUntrustedCount,
 		txSeen:                 newTransactionSuppression(5*time.Minute, 1<<17),
 		txIngressMemo:          newTransactionIngressMemo(transactionIngressMemoTTL, transactionIngressMemoMaxEntries, transactionIngressMemoMaxBytes),
 		lifecycleCtx:           context.Background(),
 	}
+	if r.serveMemory == nil {
+		r.serveMemory = newLedgerServeMemory()
+	}
+	catchup := deps.catchupDeps
+	if deps.validatorList != nil {
+		catchup.forgetValidatorPeer = deps.validatorList.ForgetPeer
+	}
+	catchup.onPeerDisconnect = r.HandlePeerDisconnect
+	r.catchupReplay = newCatchupReplayCoordinator(engine, adaptor, network, catchup, logger)
 	r.txSetAcquirer = newTxSetAcquirer(txSetAcquirerConfig{
 		network:    network.txSet,
 		chargePeer: network.gossip.IncPeerBadData,
@@ -434,12 +441,6 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 	if deps.manifestUntrustedLimit != nil {
 		r.manifestUntrustedLimit = max(*deps.manifestUntrustedLimit, 0)
 	}
-	coord.setPeerSessionView(deps.peerSessions)
-	coord.setFloor(deps.floor)
-	if deps.validatorList != nil {
-		coord.setValidatorPeerForget(deps.validatorList.ForgetPeer)
-	}
-	coord.onPeerDisconnect = r.HandlePeerDisconnect
 	if adaptor != nil {
 		if _, ok := engine.(consensus.VerifiedValidationProcessor); ok {
 			r.validationWork = newValidationWorkLane(
@@ -464,45 +465,9 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 	}
 	if adaptor != nil && adaptor.LedgerService() != nil {
 		adaptor.LedgerService().SetReplayTargetAuthenticator(r.catchupReplay.replayTargetAuthenticated)
-		adaptor.LedgerService().SetReplayParentAcquirer(coord.acquireReplayParent)
+		adaptor.LedgerService().SetReplayParentAcquirer(r.catchupReplay.acquireReplayParent)
 	}
 	return r
-}
-
-// SetAcquisitionFamily, SetAcquisitionMemory* and SetLedgerServeMemoryBudget
-// are startup-only: the node runtime applies its node-store family and
-// memory budgets after NewFromConfig and before Start, since the budgets
-// commit parent reservations that the runtime owns.
-
-// SetAcquisitionFamily installs the node-store family that backs new inbound
-// ledger acquisitions, so a forked or catching-up node satisfies the shared
-// majority of a state/tx tree from its local store and only fetches the
-// genuinely-missing nodes from peers (issue #1158). A nil family leaves
-// acquisitions unbacked, preserving the fetch-everything path for storeless
-// deployments. Call before Run.
-func (r *Router) SetAcquisitionFamily(family shamap.Family) {
-	if r.catchupReplay != nil {
-		r.catchupReplay.setAcquisitionFamily(family)
-	}
-}
-
-// SetAcquisitionMemoryLimit sets the shared acquisition budget before Run.
-func (r *Router) SetAcquisitionMemoryLimit(limit uint64) {
-	if r.catchupReplay != nil {
-		r.catchupReplay.setAcquisitionMemoryLimit(limit)
-	}
-}
-
-// SetAcquisitionMemoryBudget attaches the acquisition child budget to a
-// node-owned parent account. It must be called before Run; the existing local
-// limit remains an immutable acquisition ceiling while parent admission covers
-// all node-owned consumers. It returns an error if the protected progress
-// minimum cannot be committed.
-func (r *Router) SetAcquisitionMemoryBudget(limit uint64, parent shamap.AcquisitionMemoryAccount) error {
-	if r == nil || r.catchupReplay == nil {
-		return nil
-	}
-	return r.catchupReplay.setAcquisitionMemoryBudget(limit, parent)
 }
 
 // CloseAcquisitionMemoryBudget releases the protected parent commitment after

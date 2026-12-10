@@ -984,10 +984,7 @@ func (c *catchupReplayCoordinator) submitAcquisitionWork(ledger *inbound.Ledger,
 }
 
 func (c *catchupReplayCoordinator) currentAcquisitionWork() *acquisitionWorkLane {
-	c.acquisitionWorkMu.RLock()
-	lane := c.acquisitionWork
-	c.acquisitionWorkMu.RUnlock()
-	return lane
+	return c.acquisitionWork.Load()
 }
 
 func (c *catchupReplayCoordinator) handleAcquisitionWorkResult(result acquisitionWorkResult) {

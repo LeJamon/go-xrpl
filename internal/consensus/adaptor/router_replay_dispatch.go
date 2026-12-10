@@ -191,8 +191,6 @@ func (c *catchupReplayCoordinator) replayResponseMemoryChannels() (<-chan struct
 	if c == nil {
 		return nil, nil
 	}
-	c.acquisitionWorkMu.RLock()
-	defer c.acquisitionWorkMu.RUnlock()
 	budget := c.acquisitionMemory
 	if budget == nil {
 		return nil, nil

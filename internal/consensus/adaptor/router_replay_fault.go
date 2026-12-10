@@ -25,16 +25,12 @@ func (c *catchupReplayCoordinator) replayFaultStatus() (replayfault.Status, bool
 
 func (c *catchupReplayCoordinator) deferFrozenPivotForReplayFault(seq uint32, hash [32]byte) bool {
 	if !c.replayFaultBlocked() {
-		c.replayFaultBlockWarningMu.Lock()
-		c.replayFaultBlockWarningID = ""
-		c.replayFaultBlockWarningMu.Unlock()
+		c.replayFaultBlockWarningID.Store("")
 		return false
 	}
 	status, blocked := c.replayFaultStatus()
 	if !blocked {
-		c.replayFaultBlockWarningMu.Lock()
-		c.replayFaultBlockWarningID = ""
-		c.replayFaultBlockWarningMu.Unlock()
+		c.replayFaultBlockWarningID.Store("")
 		return false
 	}
 
@@ -47,13 +43,7 @@ func (c *catchupReplayCoordinator) deferFrozenPivotForReplayFault(seq uint32, ha
 	if status.PersistenceError != nil && faultID == "" {
 		warningID = status.PersistenceError.Error()
 	}
-	c.replayFaultBlockWarningMu.Lock()
-	shouldLog := c.replayFaultBlockWarningID != warningID
-	if shouldLog {
-		c.replayFaultBlockWarningID = warningID
-	}
-	c.replayFaultBlockWarningMu.Unlock()
-	if shouldLog {
+	if previous, _ := c.replayFaultBlockWarningID.Swap(warningID).(string); previous != warningID {
 		action := "invoke admin replay_recover with fault_id"
 		if faultID == "" {
 			action = "restore readable replay fault journal before invoking admin replay_recover"

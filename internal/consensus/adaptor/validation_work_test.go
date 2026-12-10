@@ -271,14 +271,13 @@ func TestRouterValidationAdmissionFailureAllowsDuplicateRetry(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newRouterFixture(t, withEngine(&validationProcessorEngine{mockEngine: &mockEngine{}}))
+			f := newRouterFixture(t, withEngine(&validationProcessorEngine{mockEngine: &mockEngine{}}), withPeerSessions(&validationPeerSessions{}))
 			router, adaptor := f.router, f.adaptor
 			lane := router.validationWork
 			lane.trustedWorkers = 0
 			lane.untrustedWorkers = 0
 			lane.start(t.Context())
 			defer lane.stop()
-			router.setPeerSessionView(&validationPeerSessions{})
 
 			jobs := tc.queue(lane)
 			for range cap(jobs) {
@@ -609,14 +608,13 @@ func TestRouterValidationAdmissionDropsUntrustedUnderLoadOrDivergence(t *testing
 				mockEngine:  &mockEngine{},
 				disposition: consensus.ValidationDisposition{Relay: true},
 			}
-			f := newRouterFixture(t, withEngine(engine))
-			router, adaptor := f.router, f.adaptor
-			router.setPeerSessionView(&validationPeerSessions{
+			f := newRouterFixture(t, withEngine(engine), withPeerSessions(&validationPeerSessions{
 				peers: []peermanagement.PeerInfo{{
 					ID:       12,
 					Tracking: tc.tracking,
 				}},
-			})
+			}))
+			router, adaptor := f.router, f.adaptor
 			if tc.prepare != nil {
 				tc.prepare(router, adaptor)
 			}

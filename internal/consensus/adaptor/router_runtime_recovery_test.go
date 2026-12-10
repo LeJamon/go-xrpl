@@ -64,10 +64,9 @@ func TestRuntimeRecoveryRepairsThirtyLedgerOutage(t *testing.T) {
 					require.NoError(t, getErr)
 					require.NoError(t, a.OnLedgerSwitched(selected))
 				}
-				f := newRouterFixture(t, withService(svc), withAdaptor(a), withEngine(engine), withHeaderRequests())
-				r := f.router
 				family := &runtimeRecoveryFamily{Family: backend.NewMemory(), delay: delay}
-				r.catchupReplay.acquisitionFamily = family
+				f := newRouterFixture(t, withService(svc), withAdaptor(a), withEngine(engine), withHeaderRequests(), withAcquisitionFamily(family))
+				r := f.router
 				a.SetOperatingMode(consensus.OpModeTracking)
 
 				links := make([]standardReplayTestLink, 0, 30)

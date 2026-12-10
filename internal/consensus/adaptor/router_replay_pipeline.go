@@ -1206,7 +1206,7 @@ func (c *catchupReplayCoordinator) completeStandardReplayPipelineEntryLocked(
 		// real owner is preparing or publishing this exact child.
 		return true, false, false
 	}
-	durable := c.acquisitionStore != nil && c.acquisitionFamily != nil
+	durable := c.acquisitionStore != nil
 	if !durable && txMap != nil {
 		payloadBytes := standardReplayTransactionMapBytes(txMap)
 		if payloadBytes == standardReplayUnknownMapBytes {
@@ -1542,12 +1542,12 @@ func (c *catchupReplayCoordinator) loadStandardReplayTransactionMap(ctx context.
 		if entry.header.TxHash == ([32]byte{}) {
 			return shamap.New(shamap.TypeTransaction), nil
 		}
-		if !entry.durable || c.acquisitionFamily == nil {
+		if !entry.durable || c.acquisitionStore == nil {
 			return nil, errors.New("missing transaction map for non-empty transaction root")
 		}
 		var err error
 		txMap, err = shamap.NewFromRootHashContext(
-			ctx, shamap.TypeTransaction, entry.header.TxHash, c.acquisitionFamily,
+			ctx, shamap.TypeTransaction, entry.header.TxHash, c.acquisitionStore,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("reload prepared transaction map: %w", err)

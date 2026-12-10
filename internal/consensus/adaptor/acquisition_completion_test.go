@@ -24,11 +24,10 @@ func newBlockedAcquisitionCompletion(t *testing.T, reason ...inbound.Reason) (*r
 	t.Cleanup(func() { require.NoError(t, base.Close()) })
 	family := &replayPublicationBarrierFamily{Family: base, entered: make(chan struct{}), resume: make(chan struct{})}
 	resume := sync.OnceFunc(func() { close(family.resume) })
-	f := newRouterFixture(t, withReplaySupport(), withServiceConfig(func(c *service.Config) { c.SHAMapFamily = family }))
+	f := newRouterFixture(t, withReplaySupport(), withServiceConfig(func(c *service.Config) { c.SHAMapFamily = family }),
+		withAcquisitionFamily(family), withAcquisitionMemory(shamap.NewAcquisitionBudget(512<<20)))
 	t.Cleanup(f.svc.Stop)
 	router := f.router
-	router.SetAcquisitionFamily(family)
-	router.SetAcquisitionMemoryLimit(512 << 20)
 	store := router.catchupReplay.acquisitionStore
 	store.start(t.Context())
 	t.Cleanup(store.stopDrain)

@@ -4,12 +4,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound/inboundtest"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
+	"github.com/LeJamon/go-xrpl/shamap"
 )
 
 type ledgerAdvertisement struct {
@@ -218,11 +220,10 @@ func TestRouter_AvailabilityFallbackPrefersServingStandardPeer(t *testing.T) {
 func TestRouter_AvailabilityFallbackAfterLocalAcceptance(t *testing.T) {
 	for _, beforeReply := range []bool{false, true} {
 		t.Run(map[bool]string{false: "fallback before accept", true: "accept before fallback"}[beforeReply], func(t *testing.T) {
-			f := newRouterFixture(t, withReplaySupport())
+			f := newRouterFixture(t, withReplaySupport(), withAcquisitionMemory(shamap.NewAcquisitionBudget(64<<20)))
 			r, svc := f.router, f.svc
 			parent := svc.GetClosedLedger()
 			_, child, hash, seq := buildSuccessorAgainstParent(t, parent)
-			require.NoError(t, r.catchupReplay.setAcquisitionMemoryBudget(64<<20, nil))
 			require.True(t, r.catchupReplay.startLedgerAcquisition(seq, hash, 7))
 			if !beforeReply {
 				sendReplayAvailabilityResponse(t, r, 7, hash, message.ReplyErrorNoLedger)

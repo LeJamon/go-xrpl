@@ -14,10 +14,6 @@ import (
 
 func TestAcquisitionCompletionMemorySurvivesPreparedReplayPlateau(t *testing.T) {
 	const count = 640
-	f := newRouterFixture(t, withReplaySupport())
-	r, svc := f.router, f.svc
-	_, err := svc.AcceptLedger(t.Context())
-	require.NoError(t, err)
 	pool := membudget.New(2 << 30)
 	parent, err := pool.NewAccount("acquisition", 512<<20, 2<<30)
 	require.NoError(t, err)
@@ -25,10 +21,14 @@ func TestAcquisitionCompletionMemorySurvivesPreparedReplayPlateau(t *testing.T) 
 	require.NoError(t, err)
 	cacheBytes := pool.Snapshot().SharedAvailable - (64 << 20)
 	require.True(t, cache.TryReserve(cacheBytes))
-	require.NoError(t, r.SetAcquisitionMemoryBudget(parent.Limit(), parent))
+	budget, err := shamap.NewAcquisitionBudgetWithParent(parent.Limit(), parent)
+	require.NoError(t, err)
 	base := backend.NewMemory()
 	t.Cleanup(func() { require.NoError(t, base.Close()) })
-	r.SetAcquisitionFamily(base)
+	f := newRouterFixture(t, withReplaySupport(), withAcquisitionMemory(budget), withAcquisitionFamily(base))
+	r, svc := f.router, f.svc
+	_, err = svc.AcceptLedger(t.Context())
+	require.NoError(t, err)
 	store := r.catchupReplay.acquisitionStore
 	store.start(t.Context())
 	t.Cleanup(store.stopDrain)
@@ -60,7 +60,6 @@ func TestAcquisitionCompletionMemorySurvivesPreparedReplayPlateau(t *testing.T) 
 	trackCatchupPeer(r, 7, target.seq, target.hash)
 	require.True(t, r.catchupReplay.tryArmStandardReplayPipeline(svc, svc.GetClosedLedger(), target.seq, target.hash, 7))
 	r.catchupReplay.standardReplay.phase = standardReplayAcquiringPivot
-	budget := r.catchupReplay.acquisitionMemory
 	for i, link := range links {
 		il := r.catchupReplay.fetchTracker.Find(link.hash)
 		require.NotNil(t, il, "collector stopped at completion %d", i+1)

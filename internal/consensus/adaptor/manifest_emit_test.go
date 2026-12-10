@@ -160,10 +160,6 @@ func withManifestCache(cache *manifest.Cache) fixtureOption {
 	return withDeps(func(d *routerDeps) { d.manifests = cache })
 }
 
-func withPeerSessions(view peerSessionView) fixtureOption {
-	return withDeps(func(d *routerDeps) { d.peerSessions = view })
-}
-
 // newManifestFixture builds a router with a fresh manifest cache and the
 // given manifest sender. A non-zero seq mints a token-mode identity whose
 // manifest is seeded into the cache, as startup seeds the local manifest;

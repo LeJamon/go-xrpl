@@ -40,7 +40,7 @@ func TestAcquisitionInboxWaitsForPendingLedgerCapacity(t *testing.T) {
 	}
 	lane.start(t.Context())
 	t.Cleanup(lane.stop)
-	router.catchupReplay.acquisitionWork = lane
+	router.catchupReplay.acquisitionWork.Store(lane)
 	require.True(t, lane.submit(first, acquisitionWorkEvent{kind: acquisitionWorkLocal}))
 	<-entered
 	require.True(t, lane.submit(second, acquisitionWorkEvent{kind: acquisitionWorkLocal}))
@@ -325,7 +325,8 @@ func TestAcquisitionWorkMemoryWakeResumesWithoutTimer(t *testing.T) {
 		return batch != nil && batch.waiting
 	}, progressTimeout, time.Millisecond)
 
-	coordinator := &catchupReplayCoordinator{acquisitionWork: lane, acquisitionMemory: budget}
+	coordinator := &catchupReplayCoordinator{acquisitionMemory: budget}
+	coordinator.acquisitionWork.Store(lane)
 	budget.Release(1)
 	require.True(t, budget.Close())
 	coordinator.notifyAcquisitionMemoryAvailable()

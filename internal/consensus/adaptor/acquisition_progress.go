@@ -16,9 +16,7 @@ func (c *catchupReplayCoordinator) reportAcquisitionProgress(ledger *inbound.Led
 	occupancy := len(c.standardReplay.entries)
 	replayPhase := c.standardReplay.phase
 	c.acquisitionMu.Unlock()
-	c.acquisitionWorkMu.RLock()
 	store := c.acquisitionStore
-	c.acquisitionWorkMu.RUnlock()
 	var persistenceBytes, persistencePeak uint64
 	if store != nil {
 		persistenceBytes = store.bytes.Load()

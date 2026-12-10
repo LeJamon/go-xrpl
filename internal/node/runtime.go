@@ -31,6 +31,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/internal/watchdog"
 	xrpllog "github.com/LeJamon/go-xrpl/log"
+	"github.com/LeJamon/go-xrpl/shamap"
 	"github.com/LeJamon/go-xrpl/shamap/backend"
 	"github.com/LeJamon/go-xrpl/storage/nodestore"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
@@ -702,8 +703,23 @@ func (r *nodeRuntime) configureConsensus() error {
 				peermanagement.WithMemoryBudgets(r.memory.inbound, r.memory.outbound, r.memory.outboundCritical))
 		}
 
-		r.consensus, compErr = adaptor.NewFromConfig(ctx, r.appConfig, r.ledger, validationRepo, floor, overlayOpts...)
+		resources := adaptor.Resources{Floor: floor}
+		if r.memory != nil {
+			resources.ServeMemory = r.memory.ledgerServe
+			resources.AcquisitionMemory, compErr = shamap.NewAcquisitionBudgetWithParent(r.memory.acquisition.Limit(), r.memory.acquisition)
+			if compErr != nil {
+				return fmt.Errorf("configure acquisition memory: %w", compErr)
+			}
+		} else {
+			resources.AcquisitionMemory = shamap.NewAcquisitionBudget(r.appConfig.Acquisition.ResolvedMemoryBytes())
+		}
+		// Back inbound acquisitions with the node store (issue #1158).
+		if r.nodeFamily != nil {
+			resources.Family = r.nodeFamily
+		}
+		r.consensus, compErr = adaptor.NewFromConfig(ctx, r.appConfig, r.ledger, validationRepo, resources, overlayOpts...)
 		if compErr != nil {
+			resources.AcquisitionMemory.Close()
 			return fmt.Errorf("create consensus components: %w", compErr)
 		}
 		if router := r.consensus.Router; router != nil {
@@ -732,25 +748,6 @@ func (r *nodeRuntime) configureConsensus() error {
 				validated := r.ledger.GetValidatedLedger()
 				return validated != nil && time.Since(validated.CloseTime()) <= ageThreshold
 			}, recoveryWait)
-		}
-
-		// Back inbound acquisitions with the node store before Start launches the
-		// router loop, so the family is published before any acquisition reads it
-		// (issue #1158).
-		if router := r.consensus.Router; router != nil {
-			if r.memory != nil {
-				if err := router.SetLedgerServeMemoryBudget(r.memory.ledgerServe); err != nil {
-					return fmt.Errorf("configure ledger serving memory: %w", err)
-				}
-				if err := router.SetAcquisitionMemoryBudget(r.memory.acquisition.Limit(), r.memory.acquisition); err != nil {
-					return fmt.Errorf("configure acquisition memory: %w", err)
-				}
-			} else {
-				router.SetAcquisitionMemoryLimit(r.appConfig.Acquisition.ResolvedMemoryBytes())
-			}
-			if r.nodeFamily != nil {
-				router.SetAcquisitionFamily(r.nodeFamily)
-			}
 		}
 
 		if router := r.consensus.Router; router != nil && r.cleanerSource != nil {

@@ -30,10 +30,9 @@ func TestAcquiredLedgerSuccessorsReleaseCleanResidency(t *testing.T) {
 		c.NodeStore = db
 		c.SHAMapFamily = family
 		c.LedgerCacheSize = 8
-	}))
+	}), withAcquisitionFamily(family))
 	svc, router := f.svc, f.router
 	t.Cleanup(svc.Stop)
-	router.SetAcquisitionFamily(family)
 	c := router.catchupReplay
 	c.acquisitionStore.start(ctx)
 	t.Cleanup(c.acquisitionStore.stopDrain)

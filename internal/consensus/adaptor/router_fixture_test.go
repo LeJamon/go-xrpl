@@ -125,6 +125,34 @@ func withDeps(mutate func(*routerDeps)) fixtureOption {
 	return func(c *fixtureConfig) { c.deps = append(c.deps, mutate) }
 }
 
+func withPeerSessions(view peerSessionView) fixtureOption {
+	return withDeps(func(d *routerDeps) { d.peerSessions = view })
+}
+
+func withFloor(floor MinimumOnlineFloor) fixtureOption {
+	return withDeps(func(d *routerDeps) { d.floor = floor })
+}
+
+func withHistory(backfill bool, depth uint32, onlineDelete bool) fixtureOption {
+	return withDeps(func(d *routerDeps) { d.history = &historyPolicy{backfill, depth, onlineDelete} })
+}
+
+func withAcquisitionFamily(family shamap.Family) fixtureOption {
+	return withDeps(func(d *routerDeps) { d.family = family })
+}
+
+func withAcquisitionMemory(budget *shamap.AcquisitionBudget) fixtureOption {
+	return withDeps(func(d *routerDeps) { d.acquisitionMemory = budget })
+}
+
+func (c *fixtureConfig) routerDeps() routerDeps {
+	var deps routerDeps
+	for _, m := range c.deps {
+		m(&deps)
+	}
+	return deps
+}
+
 func newTestService(tb testing.TB, mutate ...func(*service.Config)) *service.Service {
 	tb.Helper()
 	cfg := service.Config{
@@ -185,10 +213,6 @@ func newRouterFixture(tb testing.TB, opts ...fixtureOption) *routerFixture {
 	for _, m := range cfg.network {
 		m(&network)
 	}
-	var deps routerDeps
-	for _, m := range cfg.deps {
-		m(&deps)
-	}
-	f.router = newRouter(cfg.engine, f.adaptor, f.inbox, network, deps)
+	f.router = newRouter(cfg.engine, f.adaptor, f.inbox, network, cfg.routerDeps())
 	return f
 }

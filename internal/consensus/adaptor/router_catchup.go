@@ -2201,7 +2201,7 @@ func (c *catchupReplayCoordinator) invalidateHistoryPeer(peerID uint64) {
 // contiguous). The walk is serial and backward, each header naming its parent;
 // the maintenance tick arms the fetches.
 func (c *catchupReplayCoordinator) startHistoryBackfill(seq uint32, hash [32]byte, peerID uint64, floor uint32) {
-	if !c.historyBackfill || c.historyDepth == 0 || seq == 0 || seq <= floor || hash == ([32]byte{}) {
+	if !c.historyPolicy.backfill || c.historyPolicy.depth == 0 || seq == 0 || seq <= floor || hash == ([32]byte{}) {
 		return
 	}
 	c.historyMu.Lock()
@@ -2350,7 +2350,7 @@ func (c *catchupReplayCoordinator) armHistoryBackfill() {
 		return
 	}
 	c.pruneHistoryBackfill(tip.Sequence())
-	if !c.historyBackfill || c.historyDepth == 0 {
+	if !c.historyPolicy.backfill || c.historyPolicy.depth == 0 {
 		return
 	}
 	if targetSeq, _, _ := c.bestCatchupTarget(); targetSeq > svc.GetClosedLedgerIndex() {
@@ -2565,7 +2565,7 @@ func (c *catchupReplayCoordinator) requestHistoryAcquisition(il *inbound.Ledger,
 		"seq", il.Seq(),
 		"hash", fmt.Sprintf("%x", hash[:8]),
 		"peer", peerID,
-		"ledger_history", c.historyDepth,
+		"ledger_history", c.historyPolicy.depth,
 	)
 	c.requestLedgerBase(il, peerID, "failed to request history ledger base from peer")
 }

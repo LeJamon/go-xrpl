@@ -46,11 +46,10 @@ func TestReplayResponseWorkerBackpressureAndShutdown(t *testing.T) {
 }
 
 func TestReplayResponseWorkerClassifiesAfterMemoryRelease(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport(), withUNL())
-	c := f.router.catchupReplay
 	const capacity = 1 << 20
 	budget := shamap.NewAcquisitionBudget(capacity)
-	require.NoError(t, c.setAcquisitionMemoryBudgetValue(budget))
+	f := newRouterFixture(t, withReplaySupport(), withUNL(), withAcquisitionMemory(budget))
+	c := f.router.catchupReplay
 	require.True(t, budget.TryReserveReplayProcessing(capacity))
 	worker := newReplayResponseWorker(t.Context(), c)
 	t.Cleanup(worker.stop)

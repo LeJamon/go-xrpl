@@ -13,7 +13,13 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 )
 
-func NewRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *peermanagement.InboundMessage) *Router {
+// NewRouter takes its network roles from the adaptor's sender; only
+// dependency options apply.
+func NewRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *peermanagement.InboundMessage, opts ...fixtureOption) *Router {
+	var cfg fixtureConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
 	network := routerNetworkConfig{}
 	if adaptor != nil {
 		network.gossip, _ = adaptor.sender.(gossipNetwork)
@@ -21,7 +27,7 @@ func NewRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 		network.acquisition, _ = adaptor.sender.(ledgerAcquisitionNetwork)
 		network.serve, _ = adaptor.sender.(ledgerServeNetwork)
 	}
-	return newRouter(engine, adaptor, inbox, network, routerDeps{})
+	return newRouter(engine, adaptor, inbox, network, cfg.routerDeps())
 }
 
 func (r *Router) lifecycleContext() context.Context {

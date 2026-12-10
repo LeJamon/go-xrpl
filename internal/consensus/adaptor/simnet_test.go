@@ -186,6 +186,8 @@ func (n *simNet) newNode(id uint64, identity *ValidatorIdentity) *simNode {
 			d.acqInbox = acquisition
 			d.peerSessions = node
 		}),
+		// Backfill would add history fetches to the full-state request counts.
+		withHistory(false, 0, false),
 	}
 	if identity == nil {
 		opts = append(opts, withoutIdentity())
@@ -201,8 +203,6 @@ func (n *simNet) newNode(id uint64, identity *ValidatorIdentity) *simNode {
 	node.router.logger = logger
 	node.router.catchupReplay.logger = logger
 	node.adaptor.logger = logger
-	// Backfill would add history fetches to the full-state request counts.
-	node.router.catchupReplay.configureHistoryBackfill(false, 0, false)
 
 	node.tracker = rcl.NewValidationTracker(1)
 	node.tracker.SetNow(node.adaptor.Now)

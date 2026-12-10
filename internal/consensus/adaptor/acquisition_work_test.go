@@ -91,7 +91,7 @@ func TestAcquisitionWork_DoesNotBlockRouter(t *testing.T) {
 			return acquisitionWorkResult{ledger: ledger}
 		}
 	}
-	router.catchupReplay.acquisitionWork = lane
+	router.catchupReplay.acquisitionWork.Store(lane)
 
 	hash := [32]byte{0xA1}
 	ledger := inbound.New(hash, 42, 7, serveTestLogger())
@@ -464,7 +464,7 @@ func TestHandlePeerConnect_EmitsManifestBeforeAcquisitionTraversalCompletes(t *t
 			return processAcquisitionWork(ctx, ledger, work)
 		}
 	}
-	router.catchupReplay.acquisitionWork = lane
+	router.catchupReplay.acquisitionWork.Store(lane)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {
@@ -536,7 +536,7 @@ func TestHandlePeerConnect_RollsBackAdmissionWhenWorkSubmissionFails(t *testing.
 	router.catchupReplay.acquisition = router.acquisition
 	ledger, _ := newWideWorkLedger(t)
 	router.catchupReplay.fetchTracker.Track(ledger)
-	router.catchupReplay.acquisitionWork = newAcquisitionWorkLane(1)
+	router.catchupReplay.acquisitionWork.Store(newAcquisitionWorkLane(1))
 
 	router.handlePeerConnect(22)
 
@@ -730,7 +730,8 @@ func TestProcessAcquisitionWork_BaseReplyCannotPoisonSharedAcquisition(t *testin
 }
 
 func TestAcquisitionWorkResultPromotesResolvedHashOnlyConsensusLedger(t *testing.T) {
-	router, sender, svc := makeProvisionalWarmRouter(t)
+	router, sender, svc := makeProvisionalWarmRouter(t,
+		withPeerSessions(&testPeerSessions{connected: map[peermanagement.PeerID]bool{7: true}}))
 	closed := svc.GetClosedLedgerIndex()
 	rootHash, rootData, _ := buildSelfHealSourceState(t)
 	pivotHeader := header.LedgerHeader{
@@ -742,7 +743,6 @@ func TestAcquisitionWorkResultPromotesResolvedHashOnlyConsensusLedger(t *testing
 	}
 	pivotHeader.Hash = header.CalculateHash(pivotHeader)
 
-	router.setPeerSessionView(&testPeerSessions{connected: map[peermanagement.PeerID]bool{7: true}})
 	sender.acquisitionPeers = []uint64{7}
 	require.NoError(t, router.catchupReplay.requestConsensusLedger(consensus.LedgerID(pivotHeader.Hash)))
 	pivotAcquisition := router.catchupReplay.fetchTracker.Find(pivotHeader.Hash)
@@ -1092,7 +1092,7 @@ func TestRouter_PendingAcquisitionStillReceivesTimerCheck(t *testing.T) {
 		cancel()
 		lane.stop()
 	}()
-	router.catchupReplay.acquisitionWork = lane
+	router.catchupReplay.acquisitionWork.Store(lane)
 
 	require.True(t, lane.submit(ledger, acquisitionWorkEvent{kind: acquisitionWorkLocal}))
 	<-entered
@@ -1296,7 +1296,7 @@ func TestAcquisitionWorkLane_CancelLedgerPreemptsObsoleteTraversal(t *testing.T)
 func TestRouterClearFetchInfoCancelsActiveAcquisitionWork(t *testing.T) {
 	router := newRouterFixture(t, withEngine(&mockEngine{})).router
 	lane := newAcquisitionWorkLane(1)
-	router.catchupReplay.acquisitionWork = lane
+	router.catchupReplay.acquisitionWork.Store(lane)
 
 	started := make(chan struct{})
 	lane.process = func(ctx context.Context, ledger *inbound.Ledger, _ []acquisitionWorkEvent) acquisitionWorkResult {
@@ -1348,7 +1348,7 @@ func TestAcquisitionWork_PendingReservesTimerEvent(t *testing.T) {
 			}
 		}
 	}()
-	router.catchupReplay.acquisitionWork = lane
+	router.catchupReplay.acquisitionWork.Store(lane)
 	running := inbound.New([32]byte{8}, 8, 8, serveTestLogger())
 	queued := inbound.New([32]byte{9}, 9, 9, serveTestLogger())
 	base := time.Now()
@@ -1417,7 +1417,7 @@ func TestAcquisitionWork_UsefulLargeReplyPrecedesTerminalTimerCheck(t *testing.T
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	lane.start(ctx)
-	router.catchupReplay.acquisitionWork = lane
+	router.catchupReplay.acquisitionWork.Store(lane)
 
 	require.True(t, lane.submit(blocker, acquisitionWorkEvent{kind: acquisitionWorkLocal}))
 	<-blockerEntered
@@ -1593,7 +1593,7 @@ func TestAcquisitionWork_YieldedMissingStateDoesNotCountAsProgress(t *testing.T)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	lane.start(ctx)
-	router.catchupReplay.acquisitionWork = lane
+	router.catchupReplay.acquisitionWork.Store(lane)
 	defer func() {
 		cancel()
 		lane.stop()
@@ -1648,7 +1648,7 @@ func TestRouter_MaintenanceDrainsBufferedReplyBeforeTerminalTimer(t *testing.T) 
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	lane.start(ctx)
-	router.catchupReplay.acquisitionWork = lane
+	router.catchupReplay.acquisitionWork.Store(lane)
 	require.True(t, lane.submit(blocker, acquisitionWorkEvent{kind: acquisitionWorkLocal}))
 	t.Cleanup(func() {
 		cancel()
@@ -1769,7 +1769,7 @@ func TestAcquisitionWorkLane_BaseTimerCheckRearmsAfterRequest(t *testing.T) {
 	lane := newAcquisitionWorkLane(1)
 	ctx, cancel := context.WithCancel(t.Context())
 	lane.start(ctx)
-	router.catchupReplay.acquisitionWork = lane
+	router.catchupReplay.acquisitionWork.Store(lane)
 
 	ledger := inbound.New([32]byte{0xA5}, 46, 7, serveTestLogger())
 	ledger.RearmTimer(time.Now().Add(-time.Hour))
@@ -1859,7 +1859,7 @@ func TestAcquisitionWork_SaturationDefersTimer(t *testing.T) {
 			}
 		}
 	}()
-	router.catchupReplay.acquisitionWork = lane
+	router.catchupReplay.acquisitionWork.Store(lane)
 
 	running := inbound.New([32]byte{1}, 1, 1, serveTestLogger())
 	queued := inbound.New([32]byte{2}, 2, 2, serveTestLogger())

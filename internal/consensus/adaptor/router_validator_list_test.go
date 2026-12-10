@@ -197,12 +197,13 @@ func TestHandleValidatorListCollectionCharges(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			r, rs := makeRouterWithBadDataRecorder(t)
+			var opts []fixtureOption
 			if !tc.withoutList {
 				agg, err := validatorlist.New(validatorlist.Config{})
 				require.NoError(t, err)
-				r.SetValidatorListAggregator(agg)
+				opts = append(opts, withDeps(func(d *routerDeps) { d.validatorList = agg }))
 			}
+			r, rs := makeRouterWithBadDataRecorder(t, opts...)
 			if tc.withoutSeenSet {
 				r.messageSeen = nil
 			}

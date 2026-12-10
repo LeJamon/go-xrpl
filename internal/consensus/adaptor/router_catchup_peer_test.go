@@ -54,10 +54,9 @@ func trackCatchupPeer(r *Router, peerID peermanagement.PeerID, seq uint32, hashe
 }
 
 func TestRouter_DropsQueuedStatusAfterPeerDisconnect(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	r, a, svc := f.router, f.adaptor, f.svc
 	sessions := &testPeerSessions{connected: map[peermanagement.PeerID]bool{1: true, 2: true}}
-	r.setPeerSessionView(sessions)
+	f := newRouterFixture(t, withReplaySupport(), withPeerSessions(sessions))
+	r, a, svc := f.router, f.adaptor, f.svc
 	targetSeq := svc.GetClosedLedgerIndex() + 40
 	targetHash := [32]byte{0xD0}
 	queued := statusChangeMessage(t, 1, targetSeq, targetHash)
@@ -81,9 +80,8 @@ func TestRouter_DropsQueuedStatusAfterPeerDisconnect(t *testing.T) {
 }
 
 func TestRouter_CleansStatusWhenDisconnectRacesDispatch(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
+	f := newRouterFixture(t, withReplaySupport(), withPeerSessions(&disconnectingPeerSession{}))
 	r, a, svc := f.router, f.adaptor, f.svc
-	r.setPeerSessionView(&disconnectingPeerSession{})
 	targetSeq := svc.GetClosedLedgerIndex() + 40
 	targetHash := [32]byte{0xCF}
 
@@ -146,12 +144,11 @@ func TestRouter_QueuesDisconnectCleanupOffOverlayLoop(t *testing.T) {
 }
 
 func TestRouter_CatchupRevalidatesPeerHint(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
+	sessions := &testPeerSessions{connected: map[peermanagement.PeerID]bool{1: false, 2: true}}
+	f := newRouterFixture(t, withReplaySupport(), withPeerSessions(sessions))
 	r, svc := f.router, f.svc
 	targetSeq := svc.GetClosedLedgerIndex() + 40
 	targetHash := [32]byte{0xD1}
-	sessions := &testPeerSessions{connected: map[peermanagement.PeerID]bool{1: false, 2: true}}
-	r.setPeerSessionView(sessions)
 
 	trackCatchupPeer(r, 1, targetSeq, targetHash)
 	trackCatchupPeer(r, 2, targetSeq, targetHash)
@@ -176,12 +173,11 @@ func TestRouter_CatchupDisconnectErrorRetargetsImmediately(t *testing.T) {
 		{name: "connection closed", err: peermanagement.ErrConnectionClosed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newRouterFixture(t, withReplaySupport())
+			sessions := &testPeerSessions{connected: map[peermanagement.PeerID]bool{1: true, 2: true}}
+			f := newRouterFixture(t, withReplaySupport(), withPeerSessions(sessions))
 			r, svc := f.router, f.svc
 			targetSeq := svc.GetClosedLedgerIndex() + 40
 			targetHash := [32]byte{0xD2}
-			sessions := &testPeerSessions{connected: map[peermanagement.PeerID]bool{1: true, 2: true}}
-			r.setPeerSessionView(sessions)
 			trackCatchupPeer(r, 1, targetSeq, targetHash)
 			trackCatchupPeer(r, 2, targetSeq, targetHash)
 			failBaseRequests(f.net, map[uint64]error{1: tc.err})
@@ -212,11 +208,10 @@ func TestRouter_AdmissionDisconnectRunsOutsideAcquisitionLock(t *testing.T) {
 		{name: "frozen pivot rearm", rearm: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newRouterFixture(t, withReplaySupport())
+			f := newRouterFixture(t, withReplaySupport(), withPeerSessions(&testPeerSessions{connected: map[peermanagement.PeerID]bool{1: true, 2: true}}))
 			c := f.router.catchupReplay
 			seq := f.svc.GetClosedLedgerIndex() + 40
 			hash := [32]byte{0xD3}
-			f.router.setPeerSessionView(&testPeerSessions{connected: map[peermanagement.PeerID]bool{1: true, 2: true}})
 			trackCatchupPeer(f.router, 1, seq, hash)
 			trackCatchupPeer(f.router, 2, seq, hash)
 			if tc.rearm {
@@ -385,12 +380,11 @@ func TestRouter_CatchupWaitsWithoutConnectedPeers(t *testing.T) {
 }
 
 func TestRouter_CatchupPeerNotFoundWaitsWithoutReplacement(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
+	sessions := &testPeerSessions{connected: map[peermanagement.PeerID]bool{1: true}}
+	f := newRouterFixture(t, withReplaySupport(), withPeerSessions(sessions))
 	r, svc := f.router, f.svc
 	targetSeq := svc.GetClosedLedgerIndex() + 40
 	targetHash := [32]byte{0xD6}
-	sessions := &testPeerSessions{connected: map[peermanagement.PeerID]bool{1: true}}
-	r.setPeerSessionView(sessions)
 	trackCatchupPeer(r, 1, targetSeq, targetHash)
 	failBaseRequests(f.net, map[uint64]error{1: peermanagement.ErrPeerNotFound})
 
@@ -422,9 +416,8 @@ func TestRouter_DisconnectRemovesPeerFromActiveAcquisitions(t *testing.T) {
 }
 
 func TestRouter_HistoryPeerNotFoundDoesNotHotLoop(t *testing.T) {
-	r, sender, svc, targetSeq, targetHash := newRouterWithHistoryGap(t)
-	sessions := &testPeerSessions{connected: map[peermanagement.PeerID]bool{1: true}}
-	r.setPeerSessionView(sessions)
+	r, sender, svc, targetSeq, targetHash := newRouterWithHistoryGap(t,
+		withPeerSessions(&testPeerSessions{connected: map[peermanagement.PeerID]bool{1: true}}))
 	trackCatchupPeer(r, 1, svc.GetClosedLedgerIndex())
 	failBaseRequests(sender, map[uint64]error{1: peermanagement.ErrPeerNotFound})
 	r.catchupReplay.startHistoryBackfill(targetSeq, targetHash, 1, 0)
@@ -452,11 +445,10 @@ func TestRouter_GenericAcquisitionRetargetsDisconnectedPeer(t *testing.T) {
 		{name: "connection closed", err: peermanagement.ErrConnectionClosed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newRouterFixture(t, withReplaySupport())
+			f := newRouterFixture(t, withReplaySupport(), withPeerSessions(&testPeerSessions{connected: map[peermanagement.PeerID]bool{1: true, 2: true}}))
 			r, svc := f.router, f.svc
 			targetSeq := svc.GetClosedLedgerIndex() + 40
 			targetHash := [32]byte{0xD9}
-			r.setPeerSessionView(&testPeerSessions{connected: map[peermanagement.PeerID]bool{1: true, 2: true}})
 			trackCatchupPeer(r, 1, targetSeq, targetHash)
 			trackCatchupPeer(r, 2, targetSeq-1)
 			failBaseRequests(f.net, map[uint64]error{1: tc.err})
@@ -479,12 +471,11 @@ func TestRouter_GenericAcquisitionRetargetsDisconnectedPeer(t *testing.T) {
 }
 
 func TestRouter_GenericAcquisitionWaitsForReplacementPeer(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
+	sessions := &testPeerSessions{connected: map[peermanagement.PeerID]bool{1: true}}
+	f := newRouterFixture(t, withReplaySupport(), withPeerSessions(sessions))
 	r, svc := f.router, f.svc
 	targetSeq := svc.GetClosedLedgerIndex() + 40
 	targetHash := [32]byte{0xDA}
-	sessions := &testPeerSessions{connected: map[peermanagement.PeerID]bool{1: true}}
-	r.setPeerSessionView(sessions)
 	trackCatchupPeer(r, 1, targetSeq, targetHash)
 	failBaseRequests(f.net, map[uint64]error{1: peermanagement.ErrPeerNotFound})
 

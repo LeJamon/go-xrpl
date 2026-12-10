@@ -227,11 +227,11 @@ func TestMissingReplyRequest_StaleSessionSkipsSendAndRetargets(t *testing.T) {
 			name = "transaction"
 		}
 		t.Run(name, func(t *testing.T) {
-			f := newMissingNodeChurnRouter(t, nil, 2)
-			router := f.router
-			router.setPeerSessionView(&testPeerSessions{
+			f := newRouterFixture(t, withPeerSessions(&testPeerSessions{
 				connected: map[peermanagement.PeerID]bool{2: true},
-			})
+			}))
+			f.net.selectLedgerPeers = ledgerPeers(2)
+			router := f.router
 			ledger, _ := newDisconnectFrontier(t, transaction)
 			router.catchupReplay.fetchTracker.Track(ledger)
 			trackCatchupPeer(router, 1, ledger.Seq())
@@ -256,11 +256,11 @@ func TestMissingReplyRequest_StaleSessionSkipsSendAndRetargets(t *testing.T) {
 }
 
 func TestAcquisitionWorkResult_StaleTimerSessionSkipsSendAndRetargets(t *testing.T) {
-	f := newMissingNodeChurnRouter(t, nil, 2)
-	router := f.router
-	router.setPeerSessionView(&testPeerSessions{
+	f := newRouterFixture(t, withPeerSessions(&testPeerSessions{
 		connected: map[peermanagement.PeerID]bool{2: true},
-	})
+	}))
+	f.net.selectLedgerPeers = ledgerPeers(2)
+	router := f.router
 	ledger, _ := newDisconnectFrontier(t, false)
 	router.catchupReplay.fetchTracker.Track(ledger)
 	stateIDs, _, complete, err := ledger.CollectMissingRequestContext(t.Context(), false)

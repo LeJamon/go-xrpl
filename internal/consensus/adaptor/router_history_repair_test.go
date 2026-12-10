@@ -115,13 +115,12 @@ func acceptUntil(t *testing.T, svc *service.Service, seq uint32) {
 
 func newHistoryRepairRouter(t *testing.T, svc *service.Service, depth uint32) (*Router, *fakeNetwork) {
 	t.Helper()
-	f := newRouterFixture(t, withService(svc), withReplaySupport())
-	f.router.catchupReplay.configureHistoryBackfill(true, depth, false)
+	f := newRouterFixture(t, withService(svc), withReplaySupport(), withHistory(true, depth, false))
 	trackCatchupPeer(f.router, 7, svc.GetValidatedLedgerIndex())
 	return f.router, f.net
 }
 
-func newRouterWithHistoryGap(t *testing.T) (*Router, *fakeNetwork, *service.Service, uint32, [32]byte) {
+func newRouterWithHistoryGap(t *testing.T, opts ...fixtureOption) (*Router, *fakeNetwork, *service.Service, uint32, [32]byte) {
 	t.Helper()
 	const gap uint32 = 4
 	db, rm := newHistoryRepairStores(t)
@@ -135,8 +134,9 @@ func newRouterWithHistoryGap(t *testing.T) (*Router, *fakeNetwork, *service.Serv
 	hash, ok, err := svc.CanonicalLedgerHash(t.Context(), gap)
 	require.NoError(t, err)
 	require.True(t, ok)
-	f := newRouterFixture(t, withService(svc), withReplaySupport(), withInbox(make(chan *peermanagement.InboundMessage, 1)))
-	f.router.catchupReplay.configureHistoryBackfill(true, 6, false)
+	opts = append(opts, withService(svc), withReplaySupport(), withInbox(make(chan *peermanagement.InboundMessage, 1)),
+		withHistory(true, 6, false))
+	f := newRouterFixture(t, opts...)
 	return f.router, f.net, svc, gap, hash
 }
 

@@ -49,7 +49,7 @@ func (s *badDataRecordingSender) getBadDataCalls() []badDataCall {
 // records replay/legacy calls (inherited from recordingSender) AND
 // captures IncPeerBadData calls — the only surface the router touches
 // to charge a peer for misbehavior.
-func makeRouterWithBadDataRecorder(t *testing.T) (*Router, *badDataRecordingSender) {
+func makeRouterWithBadDataRecorder(t *testing.T, opts ...fixtureOption) (*Router, *badDataRecordingSender) {
 	t.Helper()
 	svc := newTestLedgerService(t)
 	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
@@ -63,7 +63,7 @@ func makeRouterWithBadDataRecorder(t *testing.T) (*Router, *badDataRecordingSend
 		Identity:      identity,
 	})
 	inbox := make(chan *peermanagement.InboundMessage, 8)
-	r := newTestRouter(nil, a, inbox)
+	r := newTestRouter(nil, a, inbox, opts...)
 	return r, rs
 }
 
