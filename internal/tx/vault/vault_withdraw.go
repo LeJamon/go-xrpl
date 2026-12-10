@@ -127,11 +127,15 @@ func (v *VaultWithdraw) amountIsShares(vd *vaultData) bool {
 		strings.EqualFold(v.Amount.MPTIssuanceID(), hex.EncodeToString(vd.ShareMPTID[:]))
 }
 
+func (v *VaultWithdraw) hasDestination() bool {
+	return v.FieldPresent("Destination", v.Destination != "")
+}
+
 func (v *VaultWithdraw) destination(accountID [20]byte) ([20]byte, error) {
-	if v.Destination == "" {
+	if !v.hasDestination() {
 		return accountID, nil
 	}
-	return state.DecodeAccountID(v.Destination)
+	return tx.DecodeAccountIDField(v.Destination, true)
 }
 
 func checkVaultShareFrozen(view tx.ReadOnlyLedgerView, account [20]byte, vd *vaultData) ter.Result {

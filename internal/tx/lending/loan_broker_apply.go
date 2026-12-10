@@ -537,18 +537,25 @@ func (l *LoanBrokerCoverDeposit) Apply(ctx *tx.ApplyContext) ter.Result {
 
 // -------------------- LoanBrokerCoverWithdraw --------------------
 
+func (l *LoanBrokerCoverWithdraw) hasDestination() bool {
+	return l.FieldPresent("Destination", l.Destination != "")
+}
+
+func (l *LoanBrokerCoverWithdraw) destination(accountID [20]byte) ([20]byte, error) {
+	if !l.hasDestination() {
+		return accountID, nil
+	}
+	return tx.DecodeAccountIDField(l.Destination, true)
+}
+
 func (l *LoanBrokerCoverWithdraw) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) ter.Result {
 	accountID, err := state.DecodeAccountID(l.Account)
 	if err != nil {
 		return ter.TemBAD_SRC_ACCOUNT
 	}
-	dstID := accountID
-	if l.Destination != "" {
-		id, derr := state.DecodeAccountID(l.Destination)
-		if derr != nil {
-			return ter.TemMALFORMED
-		}
-		dstID = id
+	dstID, derr := l.destination(accountID)
+	if derr != nil {
+		return ter.TemMALFORMED
 	}
 	if tx.IsPseudoAccountID(view, dstID) {
 		return ter.TecPSEUDO_ACCOUNT
@@ -683,13 +690,9 @@ func (l *LoanBrokerCoverWithdraw) Preclaim(view tx.ReadOnlyLedgerView, config tx
 
 func (l *LoanBrokerCoverWithdraw) Apply(ctx *tx.ApplyContext) ter.Result {
 	accountID := ctx.AccountID
-	dstID := accountID
-	if l.Destination != "" {
-		id, derr := state.DecodeAccountID(l.Destination)
-		if derr != nil {
-			return ter.TefINTERNAL
-		}
-		dstID = id
+	dstID, derr := l.destination(accountID)
+	if derr != nil {
+		return ter.TefINTERNAL
 	}
 	brokerID, ok := hashBytes(l.LoanBrokerID)
 	if !ok {
