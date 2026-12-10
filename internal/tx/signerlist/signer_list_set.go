@@ -211,7 +211,6 @@ func (s *SetRegularKey) Apply(ctx *tx.ApplyContext) ter.Result {
 		}
 		ctx.Account.RegularKey = s.RegularKey
 		if ctx.Account.RegularKey == "" {
-			// A zero-length RegularKey is present and sets the default account.
 			ctx.Account.RegularKey = protocol.ZeroAccount
 		}
 	} else {

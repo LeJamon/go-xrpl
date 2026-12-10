@@ -70,7 +70,6 @@ func (m *MPTokenAuthorize) Validate() error {
 	return nil
 }
 
-// HasHolder reports whether Holder is present; used by the ValidMPTIssuance invariant.
 func (m *MPTokenAuthorize) HasHolder() bool {
 	return m.FieldPresent("Holder", m.Holder != "")
 }

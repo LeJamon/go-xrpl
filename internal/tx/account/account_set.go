@@ -529,7 +529,6 @@ func (a *AccountSet) Apply(ctx *tx.ApplyContext) ter.Result {
 	if uSetFlag == AccountSetFlagAuthorizedNFTokenMinter {
 		account.NFTokenMinter = a.NFTokenMinter
 		if account.NFTokenMinter == "" {
-			// A zero-length NFTokenMinter is present and sets the default account.
 			account.NFTokenMinter = protocol.ZeroAccount
 		}
 	}

@@ -451,7 +451,6 @@ func (x *XChainAddClaimAttestation) GetFlagsMask(rules *amendment.Rules) uint32 
 	return tx.TfUniversalMask
 }
 
-// withPresentAccounts returns a copy whose present zero-length account fields hold the zero account.
 func (x *XChainAddClaimAttestation) withPresentAccounts() *XChainAddClaimAttestation {
 	c := *x
 	common := x.GetCommon()
@@ -563,7 +562,6 @@ func (x *XChainAddAccountCreateAttestation) GetFlagsMask(rules *amendment.Rules)
 	return tx.TfUniversalMask
 }
 
-// withPresentAccounts returns a copy whose present zero-length account fields hold the zero account.
 func (x *XChainAddAccountCreateAttestation) withPresentAccounts() *XChainAddAccountCreateAttestation {
 	c := *x
 	common := x.GetCommon()

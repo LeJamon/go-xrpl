@@ -125,7 +125,6 @@ func (e *TestEnv) SubmitSignedBinary(txn tx.Transaction) TxResult {
 	return e.SubmitSignedBinaryWith(txn, acc)
 }
 
-// SubmitSignedBinaryWith is SubmitSignedBinary signed with signer's key.
 func (e *TestEnv) SubmitSignedBinaryWith(txn tx.Transaction, signer *Account) TxResult {
 	e.t.Helper()
 	if txn == nil || txn.GetCommon() == nil {
