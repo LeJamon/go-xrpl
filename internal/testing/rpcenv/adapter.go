@@ -368,11 +368,6 @@ func (a *ledgerAdapter) GetAccountInfo(ctx context.Context, account string, ledg
 	}, nil
 }
 
-// Methods below return errNotImplemented. To wire one up, follow the
-// GetAccountInfo pattern above: derive the keylet, read the SLE, parse
-// it, and convert to the result type. The production adapter package has the
-// canonical service-to-types conversions for reference.
-
 func (a *ledgerAdapter) queryLedger(ctx context.Context, ledgerIndex string) (*ledger.Ledger, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
@@ -619,8 +614,23 @@ func filterRPCEnvAccountTransactions(account string, accountID relationaldb.Acco
 	return result, nil
 }
 
-func (a *ledgerAdapter) GetAccountChannels(_ context.Context, _ string, _ string, _ string, _ uint32, _ string) (*types.AccountChannelsResult, error) {
-	return nil, errNotImplemented
+func (a *ledgerAdapter) GetAccountChannels(ctx context.Context, account, destination, ledgerIndex string, limit uint32, marker string) (*types.AccountChannelsResult, error) {
+	target, validated, err := a.queryLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
+	}
+	result, err := query.AccountChannels(ctx, target, validated, account, destination, limit, marker)
+	if err != nil {
+		return nil, err
+	}
+	channels := make([]types.AccountChannel, len(result.Channels))
+	for i, channel := range result.Channels {
+		channels[i] = types.AccountChannel(channel)
+	}
+	return &types.AccountChannelsResult{
+		Account: result.Account, Channels: channels, LedgerIndex: result.LedgerIndex,
+		LedgerHash: result.LedgerHash, Validated: result.Validated, Marker: result.Marker, Limit: result.Limit,
+	}, nil
 }
 
 func (a *ledgerAdapter) GetAccountCurrencies(_ context.Context, _ string, _ string) (*types.AccountCurrenciesResult, error) {
