@@ -61,6 +61,7 @@ func TestAccountMarkerOnOwnerDirEntryTypes(t *testing.T) {
 		}{
 			{"account_lines", "lines", "RippleState"},
 			{"account_offers", "offers", "Offer"},
+			{"account_channels", "channels", "PayChannel"},
 		} {
 			t.Run(entryType+"/"+tc.method, func(t *testing.T) {
 				result, rpcErr := env.RPCAs(tc.method, map[string]any{"account": alice.Address, "marker": marker, "ledger_index": "validated"}, types.RoleAdmin, types.ApiVersion2)
