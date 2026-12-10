@@ -1,5 +1,3 @@
-//go:build mptcrypto && cgo
-
 package mptcrypto
 
 import "github.com/LeJamon/go-xrpl/crypto/mptcrypto/internal/native"

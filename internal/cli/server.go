@@ -147,7 +147,9 @@ func (a *application) runServer(cmd *cobra.Command, options *serverOptions) (res
 	serverLog := rootLogger.Named(xrpllog.PartitionServer)
 
 	serverLog.Info("Starting go-xrpl", "version", version.Version)
-	warnIfConfidentialMPTUnavailable(serverLog, mptcrypto.Available())
+	if !mptcrypto.Available() {
+		return fmt.Errorf("confidential MPT crypto backend failed to initialize")
+	}
 
 	auxiliary, err := bindAuxiliaryServers(os.Getenv, net.Listen)
 	if err != nil {
@@ -173,18 +175,6 @@ func (a *application) runServer(cmd *cobra.Command, options *serverOptions) (res
 	)
 	cancel(nil)
 	return errors.Join(nodeErr, auxiliary.Shutdown())
-}
-
-// warnIfConfidentialMPTUnavailable logs when the node was built without the
-// native confidential MPT backend: it cannot vote for ConfidentialTransfer and
-// becomes amendment-blocked once the network enables it.
-func warnIfConfidentialMPTUnavailable(serverLog xrpllog.Logger, available bool) {
-	if available {
-		return
-	}
-	serverLog.Warn("Confidential MPT backend unavailable: ConfidentialTransfer is unsupported, " +
-		"so this node cannot vote for it and becomes amendment-blocked when the network enables it; " +
-		"rebuild with 'just build-mpt'")
 }
 
 func bindStartupFlags(flags *pflag.FlagSet, options *serverOptions) {

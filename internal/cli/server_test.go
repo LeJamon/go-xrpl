@@ -428,17 +428,3 @@ func availableLoopbackAddress(t *testing.T) string {
 	require.NoError(t, listener.Close())
 	return address
 }
-
-func TestWarnIfConfidentialMPTUnavailable(t *testing.T) {
-	var buf bytes.Buffer
-	cfg := &xrpllog.Config{Level: xrpllog.LevelTrace, Format: "text", Output: &buf}
-	logger := xrpllog.New(xrpllog.NewHandler(cfg), cfg)
-
-	warnIfConfidentialMPTUnavailable(logger, true)
-	require.Empty(t, buf.String())
-
-	warnIfConfidentialMPTUnavailable(logger, false)
-	assert.Contains(t, buf.String(), "level=WARN")
-	assert.Contains(t, buf.String(), "just build-mpt")
-	assert.Contains(t, buf.String(), "amendment-blocked")
-}

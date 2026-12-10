@@ -839,11 +839,7 @@ def parse_go_amendments(repo: Path) -> list[dict[str, Any]]:
         if helper == "registerRetired":
             supported = "yes"
         elif helper == "registerFeature" or helper == "registerFix":
-            if "confidentialTransferSupport()" in tail:
-                supported = "conditional"
-                support_condition = "mptcrypto.Available()"
-            else:
-                supported = "no" if "SupportedNo" in tail else "yes"
+            supported = "no" if "SupportedNo" in tail else "yes"
         rows.append(
             {
                 "name": name,

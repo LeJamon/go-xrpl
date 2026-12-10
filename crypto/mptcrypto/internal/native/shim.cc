@@ -1,4 +1,4 @@
-//go:build mptcrypto && cgo
+//go:build cgo
 
 #include "shim.h"
 
