@@ -16,17 +16,17 @@ func (m *SignMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (resu
 		return nil, rpcErr
 	}
 	setLoadHeavy(ctx)
-	if rpcErr := checkFailHardParam(params); rpcErr != nil {
+	fields, rpcErr := rawJSONFields(params)
+	if rpcErr != nil {
+		return addSigningDeprecation(nil, rpcErr)
+	}
+	if _, rpcErr := parseSubmitFailHard(fields["fail_hard"]); rpcErr != nil {
 		return nil, rpcErr
 	}
 	defer func() {
 		result, rpcErr = addSigningDeprecation(result, rpcErr)
 	}()
 
-	fields, rpcErr := rawJSONFields(params)
-	if rpcErr != nil {
-		return nil, rpcErr
-	}
 	signed, rpcErr := signTransactionJSON(ctx, params, fields)
 	if rpcErr != nil {
 		return nil, rpcErr
