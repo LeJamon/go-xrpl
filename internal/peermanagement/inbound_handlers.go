@@ -416,11 +416,7 @@ func (o *Overlay) chargeServePeer(peerID PeerID, fee resource.Charge, reason str
 // A request below the serving range is dropped with an additional malformed
 // request charge. The heavy-burden charge is applied after the provider's
 // busy/stale guard, so a locally busy request is dropped without either a
-// heavy or no-reply charge. Building a pack snapshots the want ledger's
-// state+tx tree and walks up to fetchPackMaxObjects nodes — heavier than
-// rippled's diff. go-xrpl builds the pack inline (no jtPACK job queue to bound),
-// so the send-queue back-pressure gate in handleGetObjectsMessage handles
-// admission while the provider reports its own busy/stale state at execution.
+// heavy or no-reply charge.
 func (o *Overlay) serveFetchPackContext(ctx context.Context, peerID PeerID, req *message.GetObjectByHash) {
 	if err := ctx.Err(); err != nil || o.peerSendQueueBusy(peerID) {
 		return
@@ -523,7 +519,6 @@ func (o *Overlay) handleHaveTransactionsMessage(evt Event) {
 		}
 		var hash [32]byte
 		copy(hash[:], h)
-		// The peer serves a repeated hash once and charges for the repeat.
 		if _, repeated := seen[hash]; repeated {
 			continue
 		}

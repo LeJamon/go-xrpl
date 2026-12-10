@@ -738,16 +738,8 @@ func (o *Overlay) bumpPeerDisconnectCharges() {
 	o.peerDisconnectsCharges.Add(1)
 }
 
-// ShouldShedLedgerRequest reports whether a ledger-BODY request from
-// peerID should be dropped under load. Two gates:
-//   - the peer's send queue is at/over the drop threshold (applies to
-//     every peer, cluster included); or
-//   - the local node is fee-loaded AND the peer is not a cluster member.
-//
-// loadedLocal is supplied by the caller (LoadFeeTrack.IsLoadedLocal())
-// to keep the overlay free of a fee-track dependency. tx-set candidate
-// (liTS_CANDIDATE) requests must never be passed here; they are held
-// back only on queued bytes, by ShouldShedRelayedLedgerData.
+// ShouldShedLedgerRequest checks queue pressure for all ledger-body requests and
+// local load for peers outside the cluster. Candidate requests use ShouldShedRelayedLedgerData.
 func (o *Overlay) ShouldShedLedgerRequest(peerID PeerID, loadedLocal bool) bool {
 	peer, ok := o.getPeer(peerID)
 	if !ok {

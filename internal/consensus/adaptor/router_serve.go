@@ -228,12 +228,6 @@ func (r *Router) handleGetLedger(ctx context.Context, msg *peermanagement.Inboun
 		return
 	}
 
-	// Load-shed ledger-BODY requests under load. The liTS_CANDIDATE branch
-	// above is exempt from this isLoadedLocal gate (only queued bytes hold
-	// a tx-set serve back), so this gate runs only for
-	// liBASE / liAS_NODE / liTX_NODE. (Under extreme load the bounded serve
-	// pool can still shed requests within either bounded class before reaching
-	// here; the requesting peer retries elsewhere.)
 	loadedLocal := false
 	if ft := svc.FeeTrack(); ft != nil {
 		loadedLocal = ft.IsLoadedLocal()
@@ -288,10 +282,7 @@ func (r *Router) handleGetLedger(ctx context.Context, msg *peermanagement.Inboun
 		return
 	}
 
-	// Refuse to serve a ledger online-delete has reclaimed: rippled can't
-	// serve what its store deleted, so neither do we (the in-memory history
-	// window may still hold it). The liTS_CANDIDATE tx-set path returned
-	// above is exempt; only queued bytes hold it back.
+	// The in-memory history can still hold ledgers reclaimed by online deletion.
 	if r.belowFloor(l.Sequence()) {
 		floor := uint32(0)
 		if r.catchupReplay != nil {

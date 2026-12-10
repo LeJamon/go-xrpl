@@ -1832,9 +1832,8 @@ func (p *Peer) Latency() (time.Duration, bool) {
 // entries can still be refreshed once the cap is hit.
 const maxSquelchesPerPeer = 1000
 
-// AddSquelch records a squelch from this peer. Returns false (and
-// removes any prior entry) on out-of-range duration or when the cap is
-// hit by a NEW validator key. Only the duration rejection is charged.
+// AddSquelch removes any existing entry and charges the peer for an invalid duration.
+// Refusing a new key at capacity carries no charge.
 func (p *Peer) AddSquelch(validator []byte, duration time.Duration) bool {
 	ok, reason := p.addSquelch(validator, duration)
 	if !ok && reason != "" {
@@ -1853,9 +1852,7 @@ func (p *Peer) addSquelch(validator []byte, duration time.Duration) (bool, strin
 	p.squelchMu.Lock()
 	_, exists := p.squelchMap[key]
 	if !exists && len(p.squelchMap) >= maxSquelchesPerPeer {
-		// Squelches for keys we no longer relay (for example a rotated
-		// validator signing key) are only cleared on send, so drop the
-		// expired ones before deciding the table is full.
+		// Retired validator keys may never reach the send path that expires them.
 		for k, deadline := range p.squelchMap {
 			if !deadline.After(now) {
 				delete(p.squelchMap, k)
@@ -2073,7 +2070,6 @@ func chargeForReason(reason string) resource.Charge {
 	return resource.FeeInvalidData()
 }
 
-// chargeMalformedFrame charges a frame that leaves no way to find the next one.
 func (p *Peer) chargeMalformedFrame() {
 	p.Charge(resource.FeeMalformedData(), "malformed frame")
 }
@@ -2320,7 +2316,6 @@ func (p *Peer) SendQueueLen() int {
 	return p.outbound.snapshot().TotalFrames
 }
 
-// sendQueueBusy reports too many frames or bytes queued to serve this peer.
 func (p *Peer) sendQueueBusy() bool {
 	return p.outbound != nil && p.outbound.relayedBusy(false)
 }

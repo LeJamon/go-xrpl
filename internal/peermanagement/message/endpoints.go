@@ -2,9 +2,7 @@ package message
 
 import "fmt"
 
-// DecodeEndpointsForPeer validates an inbound TMEndpoints frame, entry cap
-// included, before decoding it, so an oversized frame never makes the
-// protobuf runtime allocate a repeated list that will be discarded.
+// DecodeEndpointsForPeer checks the entry cap before allocating the endpoint list.
 func DecodeEndpointsForPeer(data []byte) (*Endpoints, error) {
 	if len(data) > endpointMsgMax {
 		return nil, fmt.Errorf("endpoints payload exceeds %d bytes", endpointMsgMax)
