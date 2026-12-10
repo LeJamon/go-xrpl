@@ -368,11 +368,6 @@ func (a *ledgerAdapter) GetAccountInfo(ctx context.Context, account string, ledg
 	}, nil
 }
 
-// Methods below return errNotImplemented. To wire one up, follow the
-// GetAccountInfo pattern above: derive the keylet, read the SLE, parse
-// it, and convert to the result type. The production adapter package has the
-// canonical service-to-types conversions for reference.
-
 func (a *ledgerAdapter) queryLedger(ctx context.Context, ledgerIndex string) (*ledger.Ledger, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err

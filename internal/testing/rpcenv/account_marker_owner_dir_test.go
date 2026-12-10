@@ -16,7 +16,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/vault"
 )
 
-// A marker naming any owner-directory entry resumes the walk.
 func TestAccountMarkerOnOwnerDirEntryTypes(t *testing.T) {
 	env := New(t)
 	alice := jtx.NewAccount("alice")

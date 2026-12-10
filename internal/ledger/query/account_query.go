@@ -591,7 +591,6 @@ func indexOfHash(entries [][32]byte, key [32]byte) int {
 	return -1
 }
 
-// ownerDirStartHint returns the owner-directory page a marker on this entry names.
 func ownerDirStartHint(data []byte, accountID [20]byte) (map[string]any, uint64, error) {
 	fields, err := binarycodec.DecodeBytesAllowOverCap(data)
 	if err != nil {
@@ -626,7 +625,6 @@ var ownerDirNodeFields = [...]string{
 	"SubjectNode", "SponseeNode", "LoanBrokerNode", "VaultNode",
 }
 
-// ownerDirHoldsEntry reports whether a page named by the entry's node fields holds it.
 func ownerDirHoldsEntry(ctx context.Context, l *ledger.Ledger, accountID [20]byte, key [32]byte, data []byte) (bool, error) {
 	fields, hint, err := ownerDirStartHint(data, accountID)
 	if err != nil {

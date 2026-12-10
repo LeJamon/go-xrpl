@@ -11,7 +11,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 )
 
-// queue_data spend values are capped at the initial XRP supply.
 func TestAccountInfoQueueSpendIsClamped(t *testing.T) {
 	mock := newMockLedgerService()
 	mock.accountInfo = &types.AccountInfo{

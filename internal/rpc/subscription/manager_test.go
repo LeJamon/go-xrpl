@@ -141,7 +141,6 @@ func TestSnapshotBookReadsStringsThroughFirstNUL(t *testing.T) {
 	require.Equal(t, strings.Repeat("0", 64), domain)
 }
 
-// A book currency or mpt_issuance_id that is not a string is malformed.
 func TestBookAssetNonStringIsMalformed(t *testing.T) {
 	usd := `{"currency":"USD","issuer":"` + testIssuer + `"}`
 	for _, test := range []struct {

@@ -11,7 +11,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 )
 
-// A non-boolean fail_hard is rejected first, without the deprecation notice.
 func TestSigningMethodsRejectNonBooleanFailHard(t *testing.T) {
 	mock := newMockLedgerServiceSubmit()
 	ctx := &types.RpcContext{ApiVersion: types.ApiVersion1, Role: types.RoleAdmin, Services: newSubmitTestServices(mock)}

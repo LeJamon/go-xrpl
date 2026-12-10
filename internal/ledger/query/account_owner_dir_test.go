@@ -495,7 +495,6 @@ func TestAccountDirMarkers_RejectUnrelatedEntry(t *testing.T) {
 	}
 }
 
-// A marker on a Credential, which has no Account field, is accepted.
 func TestAccountDirMarkers_AcceptOwnerDirEntryWithoutAccount(t *testing.T) {
 	l := newTestLedger(t)
 	issuerAddr, issuerID := addressFromBytes(t, 0x10)
