@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
+	"github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
@@ -516,6 +517,16 @@ func TestAccountDirMarkers_AcceptOwnerDirEntryWithoutAccount(t *testing.T) {
 		require.NoError(t, err, marker)
 		require.Empty(t, channels.Channels)
 	}
+}
+
+func TestOwnerDirNodeFields(t *testing.T) {
+	var want []string
+	for name, field := range definitions.Get().Fields() {
+		if field.Type == "UInt64" && strings.HasSuffix(name, "Node") && name != "BookNode" && name != "NFTokenOfferNode" {
+			want = append(want, name)
+		}
+	}
+	require.ElementsMatch(t, want, ownerDirNodeFields[:])
 }
 
 func TestOwnerDirStartHint(t *testing.T) {
