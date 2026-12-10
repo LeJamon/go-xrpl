@@ -132,6 +132,14 @@ func TestSnapshotBookUsesCanonicalAssets(t *testing.T) {
 	assert.Equal(t, "0000000000000000000000000000000000000000000000000000000000000000", domain)
 }
 
+func TestSnapshotBookReadsAssetStringsThroughFirstNUL(t *testing.T) {
+	request := decodeRequest(t, `{"books":[{"taker_pays":{"currency":"USD\u0000suffix","issuer":"`+testIssuer+`\u0000suffix"},"taker_gets":{"mpt_issuance_id":"0\u0000suffix"}}]}`)
+	pays, gets, _, rpcErr := SnapshotBook(request.Books[0])
+	require.Nil(t, rpcErr)
+	require.Equal(t, types.Amount{Currency: "USD", Issuer: testIssuer}, pays)
+	require.Equal(t, types.Amount{MPTIssuanceID: "000000000000000000000000000000000000000000000000"}, gets)
+}
+
 // A book currency or mpt_issuance_id that is not a string is malformed.
 func TestBookAssetNonStringIsMalformed(t *testing.T) {
 	usd := `{"currency":"USD","issuer":"` + testIssuer + `"}`

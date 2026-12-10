@@ -3,6 +3,7 @@ package subscription
 import (
 	"encoding/hex"
 	"encoding/json"
+	"strings"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	codecTypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
@@ -158,8 +159,8 @@ func parseAsset(raw json.RawMessage, isPays bool) (asset, *rpcerrors.RpcError) {
 		}
 		canonicalAsset := asset{kind: assetIssue, currency: keylet.CurrencyBytes(currency)}
 		if hasIssuer {
-			var issuer string
-			if json.Unmarshal(rawIssuer, &issuer) != nil {
+			issuer, ok := jsonString(rawIssuer)
+			if !ok {
 				return asset{}, issuerErr()
 			}
 			issuerID, ok := parseIssuer(issuer)
@@ -201,7 +202,8 @@ func jsonString(raw json.RawMessage) (string, bool) {
 	if json.Unmarshal(raw, &value) != nil || value == nil {
 		return "", false
 	}
-	return *value, true
+	prefix, _, _ := strings.Cut(*value, "\x00")
+	return prefix, true
 }
 
 func parseIssuer(value string) ([20]byte, bool) {
