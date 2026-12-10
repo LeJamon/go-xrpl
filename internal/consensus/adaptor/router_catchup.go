@@ -3540,30 +3540,29 @@ func (c *catchupReplayCoordinator) handleInboundLedgerDataOwned(
 
 	switch ld.InfoType {
 	case message.LedgerInfoBase:
-		if len(ld.Nodes) < 2 {
-			c.logger.Debug("inbound ledger: response has < 2 nodes", "nodes", len(ld.Nodes))
-			c.discardFailedInboundAcquisitionWithSnapshot(
-				il,
-				il.Snapshot(),
-				fmt.Errorf("inbound ledger base response has %d nodes; expected at least 2", len(ld.Nodes)),
-			)
-			return true, false
-		}
-		if err := il.GotBase(ld.Nodes); err != nil {
+		useful, remove, complete, err := applyAcquisitionData(c.lifecycleContext(), il, ld)
+		if err != nil {
 			c.logger.Warn("inbound ledger: GotBase failed", "error", err)
 			if errors.Is(err, inbound.ErrPersistence) {
 				c.discardFailedInboundAcquisition(il, err, standardReplayFailurePersistence)
 			} else if errors.Is(err, inbound.ErrHeaderRejected) {
 				c.failInboundAcquisitionWithSnapshot(il, il.Snapshot(), err)
-			} else {
+			} else if remove {
 				c.discardFailedInboundAcquisitionWithSnapshot(il, il.Snapshot(), err)
 			}
 			return true, false
 		}
 		c.promoteResolvedFrozenPivot(il, peerID)
 
-		if il.IsComplete() {
+		if complete {
 			c.completeInboundLedger(il)
+			return true, false
+		}
+
+		if il.State() == inbound.StateWantBase {
+			if useful > 0 {
+				c.requestAcquisitionBase(il)
+			}
 			return true, false
 		}
 

@@ -3,6 +3,7 @@ package adaptor
 import (
 	"testing"
 
+	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
@@ -30,6 +31,7 @@ func TestRouter_InvalidLedgerBaseIsNotCharged(t *testing.T) {
 			}),
 		})
 		require.Empty(t, sender.getBadDataCalls())
+		require.Same(t, ledger, r.catchupReplay.fetchTracker.Find(ledger.Hash()))
 	})
 
 	t.Run("worker", func(t *testing.T) {
@@ -45,5 +47,21 @@ func TestRouter_InvalidLedgerBaseIsNotCharged(t *testing.T) {
 		}})
 		r.catchupReplay.handleAcquisitionWorkResult(result)
 		require.Empty(t, sender.getBadDataCalls())
+		require.Same(t, ledger, r.catchupReplay.fetchTracker.Find(ledger.Hash()))
 	})
+}
+
+func TestRouter_AcceptsLedgerBaseHeaderAlone(t *testing.T) {
+	r, sender := makeRouterWithBadDataRecorder(t)
+	h := header.LedgerHeader{LedgerIndex: 50, AccountHash: [32]byte{1}, CloseTimeResolution: 10}
+	hash := header.CalculateHash(h)
+	ledger := inbound.New(hash, h.LedgerIndex, 7, serveTestLogger())
+	r.catchupReplay.fetchTracker.Track(ledger)
+	require.True(t, r.handleInboundLedgerData(ledger, &message.LedgerData{
+		InfoType: message.LedgerInfoBase,
+		Nodes:    []message.LedgerNode{{NodeData: header.AddRaw(h, false)}},
+	}, 7))
+	require.Same(t, ledger, r.catchupReplay.fetchTracker.Find(hash))
+	require.True(t, ledger.Snapshot().HaveHeader)
+	require.Empty(t, sender.getBadDataCalls())
 }
