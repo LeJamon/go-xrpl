@@ -204,42 +204,58 @@ func TestRouter_CatchupDisconnectErrorRetargetsImmediately(t *testing.T) {
 }
 
 func TestRouter_AdmissionDisconnectRunsOutsideAcquisitionLock(t *testing.T) {
-	r, _, sender, svc := makeRouter(t)
-	targetSeq := svc.GetClosedLedgerIndex() + 40
-	targetHash := [32]byte{0xD3}
-	r.setPeerSessionView(&testPeerSessions{connected: map[peermanagement.PeerID]bool{1: true, 2: true}})
-	trackCatchupPeer(r, 1, targetSeq, targetHash)
-	trackCatchupPeer(r, 2, targetSeq, targetHash)
-	sender.mu.Lock()
-	sender.legacyBaseErrs = map[uint64]error{1: peermanagement.ErrPeerNotFound}
-	sender.mu.Unlock()
-
-	c := r.catchupReplay
-	var disconnected []peermanagement.PeerID
-	var heldDuringDisconnect []string
-	c.onPeerDisconnect = func(peerID peermanagement.PeerID) {
-		for name, mu := range map[string]*sync.Mutex{"acquisitionMu": &c.acquisitionMu, "replayCommitMu": &c.replayCommitMu} {
-			if !mu.TryLock() {
-				heldDuringDisconnect = append(heldDuringDisconnect, name)
-				continue
+	for _, tc := range []struct {
+		name  string
+		rearm bool
+	}{
+		{name: "catch-up admission"},
+		{name: "frozen pivot rearm", rearm: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRouterFixture(t, withReplaySupport())
+			c := f.router.catchupReplay
+			seq := f.svc.GetClosedLedgerIndex() + 40
+			hash := [32]byte{0xD3}
+			f.router.setPeerSessionView(&testPeerSessions{connected: map[peermanagement.PeerID]bool{1: true, 2: true}})
+			trackCatchupPeer(f.router, 1, seq, hash)
+			trackCatchupPeer(f.router, 2, seq, hash)
+			if tc.rearm {
+				require.True(t, c.beginFrozenPivotRecovery(seq, hash, 1))
+				require.True(t, c.fetchTracker.DiscardExpected(c.fetchTracker.Find(hash)))
+				f.net.reset()
 			}
-			mu.Unlock()
-		}
-		disconnected = append(disconnected, peerID)
-		r.HandlePeerDisconnect(peerID)
+			failBaseRequests(f.net, map[uint64]error{1: peermanagement.ErrPeerNotFound})
+
+			var disconnected []peermanagement.PeerID
+			c.onPeerDisconnect = func(peerID peermanagement.PeerID) {
+				for name, mu := range map[string]*sync.Mutex{"acquisitionMu": &c.acquisitionMu, "replayCommitMu": &c.replayCommitMu} {
+					if mu.TryLock() {
+						mu.Unlock()
+					} else {
+						t.Errorf("%s held during disconnect", name)
+					}
+				}
+				disconnected = append(disconnected, peerID)
+				f.router.HandlePeerDisconnect(peerID)
+			}
+
+			if tc.rearm {
+				require.True(t, c.rebootstrapFrozenPivotIfStalled(time.Now()))
+			} else {
+				c.ensureCatchupAcquisition(seq, hash, 1)
+			}
+
+			assert.Equal(t, []peermanagement.PeerID{1}, disconnected)
+			assert.Equal(t, []netCall{
+				{method: "RequestLedgerBaseFromPeer", peer: 1, hash: hash, seq: seq},
+				{method: "RequestLedgerBaseFromPeer", peer: 2, hash: hash, seq: seq},
+			}, f.net.calls("RequestLedgerBaseFromPeer"))
+			c.peersMu.RLock()
+			_, stale := c.peerStates[1]
+			c.peersMu.RUnlock()
+			assert.False(t, stale)
+		})
 	}
-
-	c.ensureCatchupAcquisition(targetSeq, targetHash, 1)
-
-	assert.Equal(t, []peermanagement.PeerID{1}, disconnected)
-	assert.Empty(t, heldDuringDisconnect)
-	calls := sender.legacyCalls()
-	require.Len(t, calls, 2)
-	assert.Equal(t, uint64(2), calls[1].peerID)
-	c.peersMu.RLock()
-	_, stale := c.peerStates[1]
-	c.peersMu.RUnlock()
-	assert.False(t, stale)
 }
 
 func TestRouter_LegacyAcquisitionSeedsFivePeers(t *testing.T) {
