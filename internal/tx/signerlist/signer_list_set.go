@@ -195,6 +195,7 @@ func (s *SetRegularKey) SetKey(key string) {
 // ClearKey clears the regular key
 func (s *SetRegularKey) ClearKey() {
 	s.RegularKey = ""
+	delete(s.PresentFields, "RegularKey")
 }
 
 // Reference: rippled SetRegularKey.cpp doApply()
