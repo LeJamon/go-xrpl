@@ -52,7 +52,7 @@ They do read and write the node store and, for replay, execute transactions.
 | Header discovery | `router_ancestry.go` | A serial walk of parent hashes from a trusted target back to the local anchor, to authenticate the chain between them. |
 | History policy | `router_history_policy.go` | Backfill of older ledgers, newest first. At most one history acquisition runs, and never in a catch-up slot. |
 | Fetch-pack cache | `fetchpack.go` | Briefly holds nodes from a fetch pack so a stalled acquisition can complete locally. |
-| Tx-set acquisition | `router_txset.go` | Fetching a proposed transaction set by ID during a consensus round. |
+| Tx-set acquisition | `txset_acquirer.go` | Fetching a proposed transaction set by ID during a consensus round. |
 
 The code uses "legacy" for the `TMGetLedger`-based `inbound.Ledger` path, as
 opposed to the replay-delta protocol.

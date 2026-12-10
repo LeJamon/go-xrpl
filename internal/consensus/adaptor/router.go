@@ -226,18 +226,7 @@ type Router struct {
 	manifestFrameLimit  int
 	manifestFrameBuilt  bool
 
-	// In-flight tx-set acquisition state keyed by tx-set ID.
-	// Each entry's SHAMap accumulates across multiple TMLedgerData
-	// responses until the tree is complete and leaves are handed to
-	// engine.OnTxSet.
-	txSetAcquireMu sync.Mutex
-	txSetAcquire   map[consensus.TxSetID]*txSetAcquireState
-
-	// Retry-loop knobs for tx-set acquisition. Set to production defaults by
-	// newRouter; tests inject smaller values via setTxSetRetryKnobsForTest so
-	// they don't sleep for the production 250ms throttle window. See
-	// txSetRetryKnobs for the meaning of each field.
-	txSetRetryKnobs txSetRetryKnobs
+	txSetAcquirer *txSetAcquirer
 
 	lifecycleMu     sync.RWMutex
 	lifecycleState  routerLifecycleState
@@ -428,10 +417,17 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 		manifestUntrustedLimit: manifest.DefaultMaxUntrustedCount,
 		txSeen:                 newTransactionSuppression(5*time.Minute, 1<<17),
 		txIngressMemo:          newTransactionIngressMemo(transactionIngressMemoTTL, transactionIngressMemoMaxEntries, transactionIngressMemoMaxBytes),
-		txSetAcquire:           make(map[consensus.TxSetID]*txSetAcquireState),
-		txSetRetryKnobs:        defaultTxSetRetryKnobs(),
 		lifecycleCtx:           context.Background(),
 	}
+	r.txSetAcquirer = newTxSetAcquirer(txSetAcquirerConfig{
+		network:    network.txSet,
+		chargePeer: network.gossip.IncPeerBadData,
+		localTx:    adaptor.GetTx,
+		deliver:    r.submitTxSetToEngine,
+		learn:      r.submitTxSetLearnJob,
+		now:        time.Now,
+		logger:     logger,
+	})
 	if deps.manifests != nil {
 		r.manifestUntrustedLimit = deps.manifests.MaxUntrustedCount()
 	}
@@ -460,7 +456,7 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 		// Wire the still-needed re-arm so every consensus re-ask of an
 		// in-flight tx-set clears the per-acquisition throttle and
 		// attempt-cap state.
-		adaptor.SetOnTxSetRequested(r.MarkTxSetStillNeeded)
+		adaptor.SetOnTxSetRequested(r.txSetAcquirer.StillNeeded)
 		adaptor.SetOnLedgerRequested(r.catchupReplay.requestConsensusLedger)
 		adaptor.setOnLedgerSwitched(r.catchupReplay.onLedgerSwitched)
 		adaptor.setOnLedgerFullyValidated(r.catchupReplay.onLedgerFullyValidated)
@@ -979,7 +975,7 @@ func (r *Router) submitManifestJob(msg *peermanagement.InboundMessage) {
 func (r *Router) maintenanceTick() {
 	r.reconcilePeerAvailability()
 	r.catchupReplay.maintenanceTick()
-	r.retryStalledTxSetAcquires()
+	r.txSetAcquirer.Tick(time.Now())
 }
 
 // Bounds used to reject malformed TMProposeSet / TMValidation frames

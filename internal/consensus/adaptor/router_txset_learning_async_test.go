@@ -55,7 +55,7 @@ func TestTxSetLearningDoesNotBlockConsensusDelivery(t *testing.T) {
 	data, id, _ := txSetLearningTestData(t)
 	var setID consensus.TxSetID
 	copy(setID[:], data.LedgerHash)
-	r.MarkTxSetStillNeeded(setID)
+	r.txSetAcquirer.StillNeeded(setID)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { r.Run(ctx); close(done) }()
@@ -91,7 +91,7 @@ func TestTxSetLearningQueueCopiesBlob(t *testing.T) {
 	r.txSetLearnJobs = make(chan txSetLearnJob, 1)
 	_, id, blob := txSetLearningTestData(t)
 	wire := txLeafWire(blob)
-	r.learnTxFromLeaf(7, wire)
+	r.txSetAcquirer.learnTxFromLeaf(7, wire)
 	require.Len(t, r.txSetLearnJobs, 1)
 	wire[0] ^= 0xff // the overlay frame may be released/reused immediately
 	job := <-r.txSetLearnJobs
@@ -116,8 +116,8 @@ func TestTxSetLearningSaturationPreservesConsensusSet(t *testing.T) {
 	data, _, blob := txSetLearningTestData(t)
 	var setID consensus.TxSetID
 	copy(setID[:], data.LedgerHash)
-	r.MarkTxSetStillNeeded(setID)
-	r.handleTxSetData(data, 7)
+	r.txSetAcquirer.StillNeeded(setID)
+	r.txSetAcquirer.HandleData(data, 7)
 	require.Equal(t, uint64(1), r.DroppedTxJobs())
 	require.Len(t, r.txSetLearnJobs, 1, "learning must remain bounded")
 	require.Equal(t, []consensus.TxSetID{setID}, engine.txSets)
@@ -132,7 +132,7 @@ func TestTxSetLearningRejectedAfterShutdown(t *testing.T) {
 	r.stopLifecycle()
 	require.Nil(t, r.txSetLearnJobs)
 	_, id, blob := txSetLearningTestData(t)
-	r.learnTxFromLeaf(7, txLeafWire(blob))
+	r.txSetAcquirer.learnTxFromLeaf(7, txLeafWire(blob))
 	require.Equal(t, uint64(1), r.DroppedTxJobs())
 	require.False(t, adaptorHasTx(t, a, id), "shutdown must not fall back to inline admission")
 }

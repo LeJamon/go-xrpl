@@ -56,14 +56,6 @@ func (r *Router) SetValidatorListAggregator(agg *validatorlist.Aggregator) {
 	r.catchupReplay.setValidatorPeerForget(agg.ForgetPeer)
 }
 
-// setTxSetRetryKnobsForTest dials tx-set retry timings down. The lock matches
-// the read in handleTxSetData, so it may race an active inbox goroutine.
-func (r *Router) setTxSetRetryKnobsForTest(knobs txSetRetryKnobs) {
-	r.txSetAcquireMu.Lock()
-	defer r.txSetAcquireMu.Unlock()
-	r.txSetRetryKnobs = knobs
-}
-
 func TestNewRouterAppliesDeps(t *testing.T) {
 	a := New(Config{})
 	consensusControl := make(chan *peermanagement.InboundMessage)

@@ -2,9 +2,10 @@ package adaptor
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
@@ -12,6 +13,40 @@ import (
 	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/LeJamon/go-xrpl/shamap"
 )
+
+// txSetAcquirer fetches proposed transaction sets by ID during a consensus
+// round. Its lock never nests with a router or coordinator lock: requests,
+// charges, delivery and learning all run after it is released.
+type txSetAcquirer struct {
+	txSetAcquirerConfig
+
+	// mu guards the in-flight acquisitions, whose SHAMaps accumulate across
+	// TMLedgerData responses until complete, and the retry knobs, which tests
+	// lower to avoid the production cadence.
+	mu       sync.Mutex
+	acquires map[consensus.TxSetID]*txSetAcquireState
+	knobs    txSetRetryKnobs
+}
+
+type txSetAcquirerConfig struct {
+	network    txSetNetwork
+	chargePeer func(peerID uint64, reason string)
+	localTx    func(consensus.TxID) ([]byte, error)
+	// deliver hands a completed set to consensus.
+	deliver func(consensus.TxSetID, [][]byte)
+	// learn queues an acquired transaction for open-ledger admission.
+	learn  func(txSetLearnJob)
+	now    func() time.Time
+	logger *slog.Logger
+}
+
+func newTxSetAcquirer(cfg txSetAcquirerConfig) *txSetAcquirer {
+	return &txSetAcquirer{
+		txSetAcquirerConfig: cfg,
+		acquires:            make(map[consensus.TxSetID]*txSetAcquireState),
+		knobs:               defaultTxSetRetryKnobs(),
+	}
+}
 
 type txSetAcquireState struct {
 	txMap         *shamap.SHAMap
@@ -31,7 +66,7 @@ type txSetAcquireState struct {
 	stallTicks      int
 	peerNonProgress map[uint64]int
 
-	// timedOut latches once the stall timer (retryStalledTxSetAcquires) has
+	// timedOut latches once the stall timer (Tick) has
 	// re-triggered this acquisition — go-xrpl's analogue of rippled's
 	// TransactionAcquire timeouts_ != 0. Once set, every subsequent
 	// missing-nodes request (inbound or timer) is sent indirect
@@ -40,7 +75,7 @@ type txSetAcquireState struct {
 
 	// dormant latches once stallTicks exceeds MaxStallTicks: the timer stops
 	// actively re-requesting, but the partial SHAMap is RETAINED so a later
-	// MarkTxSetStillNeeded resumes the acquire from where it left off. The TTL
+	// StillNeeded resumes the acquire from where it left off. The TTL
 	// sweep still reclaims a truly-abandoned entry.
 	dormant bool
 
@@ -94,63 +129,63 @@ func txSetReplyBytes(ld *message.LedgerData) (int64, bool) {
 	return total, true
 }
 
-// Caller must hold r.txSetAcquireMu.
-func (r *Router) txSetRetainedBytesLocked() int64 {
+// Caller must hold a.mu.
+func (a *txSetAcquirer) txSetRetainedBytesLocked() int64 {
 	var total int64
-	for _, state := range r.txSetAcquire {
+	for _, state := range a.acquires {
 		total += state.retainedBytes
 	}
 	return total
 }
 
-// Caller must hold r.txSetAcquireMu.
-func (r *Router) makeTxSetByteRoomLocked(state *txSetAcquireState, additional int64) bool {
+// Caller must hold a.mu.
+func (a *txSetAcquirer) makeTxSetByteRoomLocked(state *txSetAcquireState, additional int64) bool {
 	if additional < 0 || additional > txSetAcquireMaxSetBytes-state.retainedBytes {
 		return false
 	}
-	for additional > txSetAcquireMaxGlobalBytes-r.txSetRetainedBytesLocked() {
-		oldestID, ok := r.oldestDoneTxSetAcquireLocked(true, true, state)
+	for additional > txSetAcquireMaxGlobalBytes-a.txSetRetainedBytesLocked() {
+		oldestID, ok := a.oldestDoneTxSetAcquireLocked(true, true, state)
 		if !ok {
 			return false
 		}
-		r.deleteTxSetAcquireLocked(oldestID)
+		a.deleteTxSetAcquireLocked(oldestID)
 	}
 	return true
 }
 
-func (r *Router) reserveTxSetNodeBytes(txSetID consensus.TxSetID, state *txSetAcquireState, txMap *shamap.SHAMap, nodeBytes int64) bool {
-	r.txSetAcquireMu.Lock()
-	defer r.txSetAcquireMu.Unlock()
-	current, ok := r.txSetAcquire[txSetID]
+func (a *txSetAcquirer) reserveTxSetNodeBytes(txSetID consensus.TxSetID, state *txSetAcquireState, txMap *shamap.SHAMap, nodeBytes int64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	current, ok := a.acquires[txSetID]
 	if !ok || current != state || current.txMap != txMap || current.done ||
-		!r.makeTxSetByteRoomLocked(current, nodeBytes) {
+		!a.makeTxSetByteRoomLocked(current, nodeBytes) {
 		return false
 	}
 	current.retainedBytes += nodeBytes
 	return true
 }
 
-func (r *Router) releaseTxSetNodeBytes(txSetID consensus.TxSetID, state *txSetAcquireState, txMap *shamap.SHAMap, nodeBytes int64) {
-	r.txSetAcquireMu.Lock()
-	defer r.txSetAcquireMu.Unlock()
-	current, ok := r.txSetAcquire[txSetID]
+func (a *txSetAcquirer) releaseTxSetNodeBytes(txSetID consensus.TxSetID, state *txSetAcquireState, txMap *shamap.SHAMap, nodeBytes int64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	current, ok := a.acquires[txSetID]
 	if !ok || current != state || current.txMap != txMap {
 		return
 	}
 	current.retainedBytes -= nodeBytes
 }
 
-// Caller must hold r.txSetAcquireMu.
-func (r *Router) releaseTxSetMapLocked(state *txSetAcquireState) {
+// Caller must hold a.mu.
+func (a *txSetAcquirer) releaseTxSetMapLocked(state *txSetAcquireState) {
 	state.txMap = nil
 	state.retainedBytes = 0
 }
 
-// Caller must hold r.txSetAcquireMu.
-func (r *Router) deleteTxSetAcquireLocked(txSetID consensus.TxSetID) {
-	if state, ok := r.txSetAcquire[txSetID]; ok {
-		r.releaseTxSetMapLocked(state)
-		delete(r.txSetAcquire, txSetID)
+// Caller must hold a.mu.
+func (a *txSetAcquirer) deleteTxSetAcquireLocked(txSetID consensus.TxSetID) {
+	if state, ok := a.acquires[txSetID]; ok {
+		a.releaseTxSetMapLocked(state)
+		delete(a.acquires, txSetID)
 	}
 }
 
@@ -163,8 +198,8 @@ func txSetIDLess(left, right consensus.TxSetID) bool {
 	return false
 }
 
-// Caller must hold r.txSetAcquireMu.
-func (r *Router) oldestDoneTxSetAcquireLocked(
+// Caller must hold a.mu.
+func (a *txSetAcquirer) oldestDoneTxSetAcquireLocked(
 	dormant bool,
 	retainedOnly bool,
 	exclude *txSetAcquireState,
@@ -172,7 +207,7 @@ func (r *Router) oldestDoneTxSetAcquireLocked(
 	var oldestID consensus.TxSetID
 	var oldestUpdate time.Time
 	found := false
-	for id, state := range r.txSetAcquire {
+	for id, state := range a.acquires {
 		if state == exclude || !state.done || state.dormant != dormant ||
 			(retainedOnly && state.retainedBytes == 0) {
 			continue
@@ -187,15 +222,15 @@ func (r *Router) oldestDoneTxSetAcquireLocked(
 	return oldestID, found
 }
 
-// Caller must hold r.txSetAcquireMu.
-func (r *Router) makeTxSetAcquireRoomLocked() bool {
-	if len(r.txSetAcquire) < txSetAcquireMaxActive {
+// Caller must hold a.mu.
+func (a *txSetAcquirer) makeTxSetAcquireRoomLocked() bool {
+	if len(a.acquires) < txSetAcquireMaxActive {
 		return true
 	}
 	for _, dormant := range []bool{false, true} {
-		oldestID, ok := r.oldestDoneTxSetAcquireLocked(dormant, false, nil)
+		oldestID, ok := a.oldestDoneTxSetAcquireLocked(dormant, false, nil)
 		if ok {
-			r.deleteTxSetAcquireLocked(oldestID)
+			a.deleteTxSetAcquireLocked(oldestID)
 			return true
 		}
 	}
@@ -206,7 +241,7 @@ func (r *Router) makeTxSetAcquireRoomLocked() bool {
 	var oldestID consensus.TxSetID
 	var oldestUpdate time.Time
 	found := false
-	for id, state := range r.txSetAcquire {
+	for id, state := range a.acquires {
 		if state.done {
 			continue
 		}
@@ -220,7 +255,7 @@ func (r *Router) makeTxSetAcquireRoomLocked() bool {
 	if !found {
 		return false
 	}
-	r.deleteTxSetAcquireLocked(oldestID)
+	a.deleteTxSetAcquireLocked(oldestID)
 	return true
 }
 
@@ -279,7 +314,7 @@ func defaultTxSetRetryKnobs() txSetRetryKnobs {
 // node is already held in txMap and the missing-leaf local-fill (below)
 // re-sources tx leaves from the open-ledger pool, so a cache has no role
 // here.
-func (r *Router) learnTxFromLeaf(originPeer uint64, wire []byte) {
+func (a *txSetAcquirer) learnTxFromLeaf(originPeer uint64, wire []byte) {
 	if len(wire) < 2 || protocol.WireType(wire[len(wire)-1]) != protocol.WireTypeTransaction {
 		return
 	}
@@ -291,7 +326,7 @@ func (r *Router) learnTxFromLeaf(originPeer uint64, wire []byte) {
 	if item == nil {
 		return
 	}
-	r.submitTxSetLearnJob(txSetLearnJob{
+	a.learn(txSetLearnJob{
 		peer: originPeer,
 		id:   item.Key(),
 		blob: bytes.Clone(item.Data()),
@@ -335,53 +370,53 @@ func missingNodeIDs(missing []shamap.MissingNode) [][]byte {
 	return nodeIDs
 }
 
-// handleTxSetData consumes a TMLedgerData{type=liTS_CANDIDATE} response.
-// Each node is a SHAMap node (root/inner/leaf), not a raw transaction.
-// It accumulates nodes across responses, then either finishes (→
-// engine.OnTxSet) or requests missing nodes. State is keyed by tx-set ID
-// so partial responses can resume.
+// HandleData consumes a TMLedgerData{type=liTS_CANDIDATE} response on the
+// router loop. Each node is a SHAMap node (root/inner/leaf), not a raw
+// transaction. It accumulates nodes across responses, then either finishes
+// (→ deliver) or requests missing nodes. State is keyed by tx-set ID so
+// partial responses can resume.
 //
 // originPeer is the peer ID of the sender, used to attribute non-progress
 // for per-peer de-prioritization.
-func (r *Router) handleTxSetData(ld *message.LedgerData, originPeer uint64) {
+func (a *txSetAcquirer) HandleData(ld *message.LedgerData, originPeer uint64) {
 	if len(ld.LedgerHash) != 32 {
 		return
 	}
 	_, withinReplyLimit := txSetReplyBytes(ld)
 	if !withinReplyLimit {
-		r.logger.Info("tx-set sync: reply exceeds resource limit",
+		a.logger.Info("tx-set sync: reply exceeds resource limit",
 			"t", "consensus", "event", "txset-resource-limit",
 			"node_count", len(ld.Nodes))
 		if originPeer != 0 {
-			r.gossip.IncPeerBadData(originPeer, "txset-resource-limit")
+			a.chargePeer(originPeer, "txset-resource-limit")
 		}
 		return
 	}
 	var txSetID consensus.TxSetID
 	copy(txSetID[:], ld.LedgerHash)
 
-	r.txSetAcquireMu.Lock()
-	r.sweepStaleTxSetAcquireLocked()
-	state, exists := r.txSetAcquire[txSetID]
+	a.mu.Lock()
+	a.sweepStaleTxSetAcquireLocked(a.now())
+	state, exists := a.acquires[txSetID]
 	if !exists || state.done {
-		r.txSetAcquireMu.Unlock()
+		a.mu.Unlock()
 		return
 	}
 
 	if len(ld.Nodes) == 0 {
 		state.peerNonProgress[originPeer]++
-		r.txSetAcquireMu.Unlock()
+		a.mu.Unlock()
 		return
 	}
 	for i := range ld.Nodes {
 		node := &ld.Nodes[i]
 		if len(node.NodeData) == 0 {
-			r.txSetAcquireMu.Unlock()
+			a.mu.Unlock()
 			return
 		}
 		id, err := node.SHAMapNodeID()
 		if err != nil {
-			r.txSetAcquireMu.Unlock()
+			a.mu.Unlock()
 			return
 		}
 		node.NodeID = id.Bytes()
@@ -392,33 +427,33 @@ func (r *Router) handleTxSetData(ld *message.LedgerData, originPeer uint64) {
 	if state.txMap == nil {
 		state.txMap = shamap.New(shamap.TypeTransaction)
 		if err := state.txMap.StartSync(); err != nil {
-			r.deleteTxSetAcquireLocked(txSetID)
-			r.txSetAcquireMu.Unlock()
-			r.logger.Info("tx-set sync: StartSync failed",
+			a.deleteTxSetAcquireLocked(txSetID)
+			a.mu.Unlock()
+			a.logger.Info("tx-set sync: StartSync failed",
 				"t", "consensus", "event", "txset-reject",
 				"txset", fmt.Sprintf("%x", txSetID[:8]),
 				"error", err.Error())
 			return
 		}
 	}
-	state.lastUpdate = time.Now()
+	state.lastUpdate = a.now()
 	txMap := state.txMap
 	haveRoot := state.haveRoot
-	r.txSetAcquireMu.Unlock()
+	a.mu.Unlock()
 
 	resourceLimited := false
 	defer func() {
 		if !resourceLimited {
 			return
 		}
-		r.txSetAcquireMu.Lock()
-		state, exists := r.txSetAcquire[txSetID]
+		a.mu.Lock()
+		state, exists := a.acquires[txSetID]
 		if !exists || state.retainedBytes != 0 {
-			r.txSetAcquireMu.Unlock()
+			a.mu.Unlock()
 			return
 		}
-		r.deleteTxSetAcquireLocked(txSetID)
-		r.txSetAcquireMu.Unlock()
+		a.deleteTxSetAcquireLocked(txSetID)
+		a.mu.Unlock()
 	}()
 
 	// Root NodeID is 33 zero bytes. AddRootNode is idempotent
@@ -432,7 +467,7 @@ func (r *Router) handleTxSetData(ld *message.LedgerData, originPeer uint64) {
 			continue
 		}
 		nodeBytes := int64(len(node.NodeID)) + int64(len(node.NodeData))
-		reserved := haveRoot || r.reserveTxSetNodeBytes(txSetID, state, txMap, nodeBytes)
+		reserved := haveRoot || a.reserveTxSetNodeBytes(txSetID, state, txMap, nodeBytes)
 		if !reserved {
 			resourceLimited = true
 			continue
@@ -444,14 +479,14 @@ func (r *Router) handleTxSetData(ld *message.LedgerData, originPeer uint64) {
 		case errors.Is(err, shamap.ErrRootAlreadySet):
 			rootAccepted = true
 			if !haveRoot {
-				r.releaseTxSetNodeBytes(txSetID, state, txMap, nodeBytes)
+				a.releaseTxSetNodeBytes(txSetID, state, txMap, nodeBytes)
 			}
 		default:
 			badRootProvided = true
 			if !haveRoot {
-				r.releaseTxSetNodeBytes(txSetID, state, txMap, nodeBytes)
+				a.releaseTxSetNodeBytes(txSetID, state, txMap, nodeBytes)
 			}
-			r.logger.Info("tx-set sync: AddRootNode failed",
+			a.logger.Info("tx-set sync: AddRootNode failed",
 				"t", "consensus", "event", "txset-reject",
 				"txset", fmt.Sprintf("%x", txSetID[:8]),
 				"error", err.Error())
@@ -460,9 +495,9 @@ func (r *Router) handleTxSetData(ld *message.LedgerData, originPeer uint64) {
 	}
 	if rootAccepted && !haveRoot {
 		haveRoot = true
-		r.txSetAcquireMu.Lock()
+		a.mu.Lock()
 		state.haveRoot = true
-		r.txSetAcquireMu.Unlock()
+		a.mu.Unlock()
 	}
 
 	// Process nodes in wire order. A bad root is tolerated and processing
@@ -477,7 +512,7 @@ func (r *Router) handleTxSetData(ld *message.LedgerData, originPeer uint64) {
 		parsedID, err := shamap.ParseNodeID(node.NodeID)
 		if err != nil {
 			replyValid = false
-			r.logger.Debug("tx-set sync: malformed node ID",
+			a.logger.Debug("tx-set sync: malformed node ID",
 				"t", "consensus", "event", "txset-node-reject",
 				"txset", fmt.Sprintf("%x", txSetID[:8]),
 				"node_id_len", len(node.NodeID),
@@ -485,20 +520,20 @@ func (r *Router) handleTxSetData(ld *message.LedgerData, originPeer uint64) {
 			break
 		}
 		nodeBytes := int64(len(node.NodeID)) + int64(len(node.NodeData))
-		if !r.reserveTxSetNodeBytes(txSetID, state, txMap, nodeBytes) {
+		if !a.reserveTxSetNodeBytes(txSetID, state, txMap, nodeBytes) {
 			resourceLimited = true
 			continue
 		}
 		res, err := txMap.AddKnownNodeByID(parsedID, node.NodeData)
 		if res != shamap.NodeUseful {
-			r.releaseTxSetNodeBytes(txSetID, state, txMap, nodeBytes)
+			a.releaseTxSetNodeBytes(txSetID, state, txMap, nodeBytes)
 		}
 		if res == shamap.NodeReRequest {
 			continue
 		}
 		if res == shamap.NodeInvalid {
 			replyValid = false
-			r.logger.Debug("tx-set sync: node rejected",
+			a.logger.Debug("tx-set sync: node rejected",
 				"t", "consensus", "event", "txset-node-reject",
 				"txset", fmt.Sprintf("%x", txSetID[:8]),
 				"node_id", fmt.Sprintf("%x", node.NodeID),
@@ -511,21 +546,21 @@ func (r *Router) handleTxSetData(ld *message.LedgerData, originPeer uint64) {
 			continue
 		}
 		added++
-		r.learnTxFromLeaf(originPeer, node.NodeData)
+		a.learnTxFromLeaf(originPeer, node.NodeData)
 	}
 
 	if !replyValid {
-		r.txSetAcquireMu.Lock()
+		a.mu.Lock()
 		if originPeer != 0 {
 			state.peerNonProgress[originPeer]++
 		}
-		r.txSetAcquireMu.Unlock()
+		a.mu.Unlock()
 		if !haveRoot {
-			r.txSetAcquireMu.Lock()
+			a.mu.Lock()
 			indirect := state.timedOut
-			r.txSetAcquireMu.Unlock()
-			if err := r.requestTxSetRoot(txSetID, originPeer, indirect); err != nil {
-				r.logger.Info("tx-set sync: root request failed",
+			a.mu.Unlock()
+			if err := a.requestTxSetRoot(txSetID, originPeer, indirect); err != nil {
+				a.logger.Info("tx-set sync: root request failed",
 					"t", "consensus", "event", "txset-reject",
 					"txset", fmt.Sprintf("%x", txSetID[:8]),
 					"error", err.Error())
@@ -535,7 +570,7 @@ func (r *Router) handleTxSetData(ld *message.LedgerData, originPeer uint64) {
 	}
 
 	if !haveRoot {
-		r.txSetAcquireMu.Lock()
+		a.mu.Lock()
 		if originPeer != 0 {
 			if badRootProvided {
 				state.peerNonProgress[originPeer] = 0
@@ -544,16 +579,16 @@ func (r *Router) handleTxSetData(ld *message.LedgerData, originPeer uint64) {
 			}
 		}
 		if badRootProvided {
-			now := time.Now()
+			now := a.now()
 			state.dormant = false
 			state.attempts++
 			state.lastRequest = now
 			state.lastUpdate = now
 		}
 		indirect := state.timedOut
-		r.txSetAcquireMu.Unlock()
-		if err := r.requestTxSetRoot(txSetID, originPeer, indirect); err != nil {
-			r.logger.Info("tx-set sync: root request failed",
+		a.mu.Unlock()
+		if err := a.requestTxSetRoot(txSetID, originPeer, indirect); err != nil {
+			a.logger.Info("tx-set sync: root request failed",
 				"t", "consensus", "event", "txset-reject",
 				"txset", fmt.Sprintf("%x", txSetID[:8]),
 				"error", err.Error())
@@ -569,26 +604,26 @@ func (r *Router) handleTxSetData(ld *message.LedgerData, originPeer uint64) {
 		missing := txMap.GetMissingNodes(256, nil)
 		if len(missing) == 0 {
 			// Root present but the map is inconsistent: terminal. Latch done
-			// and KEEP the entry (TTL reclaims it); MarkTxSetStillNeeded can
+			// and KEEP the entry (TTL reclaims it); StillNeeded can
 			// revive it. Deleting would let the next straggler recreate a fresh
 			// empty acquire.
-			r.markTxSetFailed(txSetID)
-			r.logger.Info("tx-set sync: stuck",
+			a.markTxSetFailed(txSetID)
+			a.logger.Info("tx-set sync: stuck",
 				"t", "consensus", "event", "txset-reject",
 				"txset", fmt.Sprintf("%x", txSetID[:8]),
 				"err", err.Error())
 			return
 		}
 
-		r.txSetAcquireMu.Lock()
-		filledFromPool := r.fillTxSetFromLocalPool(txSetID, state, missing)
-		r.txSetAcquireMu.Unlock()
+		a.mu.Lock()
+		filledFromPool := a.fillTxSetFromLocalPool(txSetID, state, missing)
+		a.mu.Unlock()
 		var remaining []shamap.MissingNode
 		if filledFromPool > 0 {
 			if syncErr := txMap.FinishSync(); syncErr == nil {
 				// Tree complete after local fill — remaining stays empty,
 				// falling through to the leaf-walk + engine feed below.
-				r.logger.Info("tx-set sync: completed via local pool",
+				a.logger.Info("tx-set sync: completed via local pool",
 					"t", "consensus", "event", "txset-local-fill",
 					"txset", fmt.Sprintf("%x", txSetID[:8]),
 					"filled", filledFromPool,
@@ -607,11 +642,10 @@ func (r *Router) handleTxSetData(ld *message.LedgerData, originPeer uint64) {
 		if len(remaining) > 0 {
 			madeProgress := added > 0 || rootAccepted
 			validAllDuplicate := duplicates > 0 && added == 0 && !rootAccepted
-			r.txSetAcquireMu.Lock()
-			// Knobs are read under txSetAcquireMu so a concurrent
-			// setTxSetRetryKnobsForTest (test-only API) can't tear a
+			a.mu.Lock()
+			// Knobs are read under mu so a test override can't tear a
 			// half-updated struct into the hot path.
-			knobs := r.txSetRetryKnobs
+			knobs := a.knobs
 			if !madeProgress && !validAllDuplicate {
 				// No fresh attach: do NOT re-request inline — that would let a
 				// junk/empty-reply peer amplify into a broadcast storm; let the
@@ -619,8 +653,8 @@ func (r *Router) handleTxSetData(ld *message.LedgerData, originPeer uint64) {
 				if originPeer != 0 && !resourceLimited {
 					state.peerNonProgress[originPeer]++
 				}
-				r.txSetAcquireMu.Unlock()
-				r.logger.Debug("tx-set sync: no-progress reply, deferring to timer",
+				a.mu.Unlock()
+				a.logger.Debug("tx-set sync: no-progress reply, deferring to timer",
 					"t", "consensus", "event", "txset-retry-defer",
 					"txset", fmt.Sprintf("%x", txSetID[:8]),
 					"missing", len(remaining),
@@ -640,15 +674,15 @@ func (r *Router) handleTxSetData(ld *message.LedgerData, originPeer uint64) {
 			}
 			state.dormant = false
 			state.attempts++
-			state.lastRequest = time.Now()
+			state.lastRequest = a.now()
 			state.lastUpdate = state.lastRequest
 			excluded := buildExcludedPeers(state.peerNonProgress, knobs.PeerNonProgressThreshold)
 			attempts := state.attempts
 			indirect := state.timedOut
-			r.txSetAcquireMu.Unlock()
+			a.mu.Unlock()
 
 			nodeIDs := missingNodeIDs(remaining)
-			r.logger.Info("tx-set sync: requesting missing nodes",
+			a.logger.Info("tx-set sync: requesting missing nodes",
 				"t", "consensus", "event", "txset-retry",
 				"txset", fmt.Sprintf("%x", txSetID[:8]),
 				"non_root_added", added,
@@ -658,8 +692,8 @@ func (r *Router) handleTxSetData(ld *message.LedgerData, originPeer uint64) {
 				"excluded_peers", len(excluded),
 				"indirect", indirect,
 			)
-			if reqErr := r.requestTxSetMissingNodesUnicast(txSetID, nodeIDs, originPeer, excluded, indirect); reqErr != nil {
-				r.logger.Info("tx-set sync: missing-nodes request failed",
+			if reqErr := a.requestTxSetMissingNodesUnicast(txSetID, nodeIDs, originPeer, excluded, indirect); reqErr != nil {
+				a.logger.Info("tx-set sync: missing-nodes request failed",
 					"t", "consensus", "event", "txset-reject",
 					"txset", fmt.Sprintf("%x", txSetID[:8]),
 					"error", reqErr.Error())
@@ -676,12 +710,12 @@ func (r *Router) handleTxSetData(ld *message.LedgerData, originPeer uint64) {
 		blobs = append(blobs, item.Data())
 		return true
 	}); err != nil {
-		r.deleteTxSetAcquire(txSetID)
+		a.deleteTxSetAcquire(txSetID)
 		return
 	}
-	r.markTxSetComplete(txSetID)
+	a.markTxSetComplete(txSetID)
 
-	r.logger.Info("received tx-set from peer",
+	a.logger.Info("received tx-set from peer",
 		"t", "consensus", "event", "txset-recv",
 		"txset", fmt.Sprintf("%x", txSetID[:8]),
 		"node_count", len(ld.Nodes),
@@ -691,99 +725,78 @@ func (r *Router) handleTxSetData(ld *message.LedgerData, originPeer uint64) {
 		return
 	}
 
-	r.submitTxSetToEngine(txSetID, blobs)
+	a.deliver(txSetID, blobs)
 }
 
-func (r *Router) deleteTxSetAcquire(txSetID consensus.TxSetID) {
-	r.txSetAcquireMu.Lock()
-	r.deleteTxSetAcquireLocked(txSetID)
-	r.txSetAcquireMu.Unlock()
+func (a *txSetAcquirer) deleteTxSetAcquire(txSetID consensus.TxSetID) {
+	a.mu.Lock()
+	a.deleteTxSetAcquireLocked(txSetID)
+	a.mu.Unlock()
 }
 
-func (r *Router) markTxSetComplete(txSetID consensus.TxSetID) {
-	r.txSetAcquireMu.Lock()
-	if state, ok := r.txSetAcquire[txSetID]; ok {
+func (a *txSetAcquirer) markTxSetComplete(txSetID consensus.TxSetID) {
+	a.mu.Lock()
+	if state, ok := a.acquires[txSetID]; ok {
 		state.done = true
 		state.completed = true
-		r.releaseTxSetMapLocked(state)
+		a.releaseTxSetMapLocked(state)
 	}
-	r.txSetAcquireMu.Unlock()
+	a.mu.Unlock()
 }
 
-func (r *Router) markTxSetFailed(txSetID consensus.TxSetID) {
-	r.txSetAcquireMu.Lock()
-	if state, ok := r.txSetAcquire[txSetID]; ok {
+func (a *txSetAcquirer) markTxSetFailed(txSetID consensus.TxSetID) {
+	a.mu.Lock()
+	if state, ok := a.acquires[txSetID]; ok {
 		state.done = true
 		state.dormant = true
 		state.completed = false
 	}
-	r.txSetAcquireMu.Unlock()
+	a.mu.Unlock()
 }
 
 // requestTxSetRoot (re)fetches the SHAMap root (the 33-byte zero node ID) of a
 // tx-set. It unicasts to the replying peer when known, falling back to a
 // broadcast when the origin is unknown. Both paths skip Adaptor.RequestTxSet so
-// onTxSetRequested (MarkTxSetStillNeeded) does not reset the acquire's stall
+// onTxSetRequested (StillNeeded) does not reset the acquire's stall
 // bookkeeping.
-func (r *Router) requestTxSetRoot(txSetID consensus.TxSetID, originPeer uint64, indirect bool) error {
+func (a *txSetAcquirer) requestTxSetRoot(txSetID consensus.TxSetID, originPeer uint64, indirect bool) error {
 	rootID := [][]byte{make([]byte, shamap.NodeIDSize)}
 	if originPeer != 0 {
-		return r.txSetNet.RequestTxSetMissingNodesFromPeer(txSetID, rootID, originPeer, indirect)
+		return a.network.RequestTxSetMissingNodesFromPeer(txSetID, rootID, originPeer, indirect)
 	}
-	return r.txSetNet.RequestTxSetMissingNodes(txSetID, rootID, nil, indirect)
+	return a.network.RequestTxSetMissingNodes(txSetID, rootID, nil, indirect)
 }
 
 // requestTxSetMissingNodesUnicast pipelines the next missing-nodes request to
 // the single replying peer. It falls back to a filtered broadcast only when the
 // origin is unknown (peerID 0, e.g. tests); the excluded set applies solely to
 // that fallback, being irrelevant to a unicast.
-func (r *Router) requestTxSetMissingNodesUnicast(txSetID consensus.TxSetID, nodeIDs [][]byte, originPeer uint64, excluded map[uint64]bool, indirect bool) error {
+func (a *txSetAcquirer) requestTxSetMissingNodesUnicast(txSetID consensus.TxSetID, nodeIDs [][]byte, originPeer uint64, excluded map[uint64]bool, indirect bool) error {
 	if originPeer != 0 {
-		return r.txSetNet.RequestTxSetMissingNodesFromPeer(txSetID, nodeIDs, originPeer, indirect)
+		return a.network.RequestTxSetMissingNodesFromPeer(txSetID, nodeIDs, originPeer, indirect)
 	}
-	return r.txSetNet.RequestTxSetMissingNodes(txSetID, nodeIDs, excluded, indirect)
-}
-
-// submitTxSetToEngine feeds a completed tx-set's blobs to the engine. An
-// engine rejection is logged, not fatal — the engine re-checks the tx-set
-// ID, so a stale or duplicate set is dropped rather than corrupting state.
-func (r *Router) submitTxSetToEngine(txSetID consensus.TxSetID, blobs [][]byte) {
-	// verify signatures off-strand so the accept build hits the sig-cache
-	// instead of a cold check per acquired tx under the apply mutex. Async:
-	// consensus sees the set immediately; anything unreached verifies in-strand.
-	if prewarm := r.prewarmSignatures; prewarm != nil {
-		r.runLifecycleTask(func(ctx context.Context) {
-			prewarm(ctx, blobs)
-		})
-	}
-	if err := r.engine.OnTxSet(txSetID, blobs); err != nil {
-		r.logger.Info("engine rejected tx-set",
-			"t", "consensus", "event", "txset-reject",
-			"error", err.Error(),
-			"txset", fmt.Sprintf("%x", txSetID[:8]),
-			"tx_count", len(blobs))
-	}
+	return a.network.RequestTxSetMissingNodes(txSetID, nodeIDs, excluded, indirect)
 }
 
 // fillTxSetFromLocalPool satisfies as many of the still-missing tx-leaf
 // nodes as it can from the local pending-tx pool, returning the number
 // filled. For tnTRANSACTION_NM the leaf-node hash equals the tx ID, so a
-// single GetTx lookup resolves the leaf — avoiding a peer round-trip for a
-// tx we already hold. Shared by the inbound (handleTxSetData) and timer
-// (retryStalledTxSetAcquires) paths. Both callers run on the Run() goroutine
-// and hold txSetAcquireMu while this updates retained-byte accounting.
-func (r *Router) fillTxSetFromLocalPool(txSetID consensus.TxSetID, state *txSetAcquireState, missing []shamap.MissingNode) int {
+// single localTx lookup resolves the leaf — avoiding a peer round-trip for a
+// tx we already hold. Shared by the inbound (HandleData) and timer
+// (Tick) paths. Both callers run on the router loop and hold mu while this
+// updates retained-byte accounting.
+func (a *txSetAcquirer) fillTxSetFromLocalPool(txSetID consensus.TxSetID, state *txSetAcquireState, missing []shamap.MissingNode) int {
 	filled := 0
 	for _, m := range missing {
-		blob, err := r.adaptor.GetTx(consensus.TxID(m.Hash))
+		blob, err := a.localTx(consensus.TxID(m.Hash))
 		if err != nil || len(blob) == 0 {
 			continue
 		}
 		wire := txLeafWire(blob)
 		nodeBytes := int64(shamap.NodeIDSize) + int64(len(wire))
-		current, ok := r.txSetAcquire[txSetID]
+		current, ok := a.acquires[txSetID]
 		if !ok || current != state || current.txMap == nil ||
-			!r.makeTxSetByteRoomLocked(current, nodeBytes) {
+			!a.makeTxSetByteRoomLocked(current, nodeBytes) {
 			continue
 		}
 		if addErr := current.txMap.AddKnownNode(m.Hash, wire); addErr == nil {
@@ -794,22 +807,23 @@ func (r *Router) fillTxSetFromLocalPool(txSetID consensus.TxSetID, state *txSetA
 	return filled
 }
 
-// MarkTxSetStillNeeded revives recoverable acquisitions while leaving completed
-// acquisitions latched. Timeout history is clamped rather than reset.
-func (r *Router) admitTxSetStillNeeded(txSetID consensus.TxSetID) bool {
+// admitTxSetStillNeeded records a new acquisition or revives a recoverable
+// one, leaving completed acquisitions latched. Timeout history is clamped
+// rather than reset.
+func (a *txSetAcquirer) admitTxSetStillNeeded(txSetID consensus.TxSetID) bool {
 	if txSetID == (consensus.TxSetID{}) {
 		return false
 	}
-	r.txSetAcquireMu.Lock()
-	defer r.txSetAcquireMu.Unlock()
-	r.sweepStaleTxSetAcquireLocked()
-	now := time.Now()
-	state, ok := r.txSetAcquire[txSetID]
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := a.now()
+	a.sweepStaleTxSetAcquireLocked(now)
+	state, ok := a.acquires[txSetID]
 	if !ok {
-		if !r.makeTxSetAcquireRoomLocked() {
+		if !a.makeTxSetAcquireRoomLocked() {
 			return false
 		}
-		r.txSetAcquire[txSetID] = &txSetAcquireState{
+		a.acquires[txSetID] = &txSetAcquireState{
 			startedAt:       now,
 			lastUpdate:      now,
 			lastRequest:     now,
@@ -823,39 +837,40 @@ func (r *Router) admitTxSetStillNeeded(txSetID consensus.TxSetID) bool {
 	}
 	state.done = false
 	state.dormant = false
-	state.stallTicks = min(state.stallTicks, r.txSetRetryKnobs.NormalTimeouts)
+	state.stallTicks = min(state.stallTicks, a.knobs.NormalTimeouts)
 	state.attempts = 0
 	state.lastRequest = now
 	return true
 }
 
-func (r *Router) MarkTxSetStillNeeded(txSetID consensus.TxSetID) {
-	_ = r.admitTxSetStillNeeded(txSetID)
+// StillNeeded runs on the engine goroutine whenever consensus asks for a set.
+func (a *txSetAcquirer) StillNeeded(txSetID consensus.TxSetID) {
+	_ = a.admitTxSetStillNeeded(txSetID)
 }
 
 // sweepStaleTxSetAcquireLocked drops entries older than txSetAcquireTTL.
-// Caller must hold r.txSetAcquireMu.
-func (r *Router) sweepStaleTxSetAcquireLocked() {
-	cutoff := time.Now().Add(-txSetAcquireTTL)
-	for id, state := range r.txSetAcquire {
+// Caller must hold a.mu.
+func (a *txSetAcquirer) sweepStaleTxSetAcquireLocked(now time.Time) {
+	cutoff := now.Add(-txSetAcquireTTL)
+	for id, state := range a.acquires {
 		if state.lastUpdate.Before(cutoff) {
-			r.deleteTxSetAcquireLocked(id)
+			a.deleteTxSetAcquireLocked(id)
 		}
 	}
 }
 
-// retryStalledTxSetAcquires re-requests the still-missing nodes of any
-// in-flight tx-set acquisition whose inbound responses have gone quiet, and
-// sweeps entries past their TTL. It fires every 250ms.
+// Tick re-requests the still-missing nodes of any in-flight tx-set acquisition
+// whose inbound responses have gone quiet, and sweeps entries past their TTL.
+// It fires every 250ms.
 //
-// The inbound path (handleTxSetData) pipelines a re-request on every
+// The inbound path (HandleData) pipelines a re-request on every
 // progressing reply. When a peer falls silent mid-acquire nothing re-requests
 // the remaining nodes, so the acquisition would stall until the 60s TTL sweep;
 // under load that drops the node into wrongLedger and the mixed network below
 // quorum. This timer is the missing driver. Each firing on a stalled acquire
 // is a no-progress tick (stallTicks); past MaxStallTicks the
 // acquire goes dormant, RETAINING its partial map rather than deleting it, so
-// a later MarkTxSetStillNeeded / progressing reply can resume it. Because the
+// a later StillNeeded / progressing reply can resume it. Because the
 // inbound path keeps lastRequest fresh while making progress, the MinInterval
 // gate keeps this timer out of an actively-progressing acquire and only fires
 // once responses stop arriving.
@@ -865,10 +880,9 @@ func (r *Router) sweepStaleTxSetAcquireLocked() {
 // high-throughput stalls this drives, fanning out to find any server fast
 // matters more than minimising duplicate requests.
 //
-// Runs on the Run() message-loop goroutine (same as handleTxSetData), so
-// reading state.txMap here never races the inbound path.
-func (r *Router) retryStalledTxSetAcquires() {
-	now := time.Now()
+// Runs on the router loop (same as HandleData), so reading state.txMap here
+// never races the inbound path.
+func (a *txSetAcquirer) Tick(now time.Time) {
 	type txSetKick struct {
 		id       consensus.TxSetID
 		nodeIDs  [][]byte
@@ -897,10 +911,10 @@ func (r *Router) retryStalledTxSetAcquires() {
 	var terminals []txSetTerminal
 	var rootKicks []consensus.TxSetID
 
-	r.txSetAcquireMu.Lock()
-	r.sweepStaleTxSetAcquireLocked()
-	knobs := r.txSetRetryKnobs
-	for id, state := range r.txSetAcquire {
+	a.mu.Lock()
+	a.sweepStaleTxSetAcquireLocked(now)
+	knobs := a.knobs
+	for id, state := range a.acquires {
 		if state.done {
 			continue
 		}
@@ -911,7 +925,7 @@ func (r *Router) retryStalledTxSetAcquires() {
 			continue
 		}
 		// A dormant acquire has given up actively re-requesting but keeps
-		// its partial map for a MarkTxSetStillNeeded resume; the TTL sweep
+		// its partial map for a StillNeeded resume; the TTL sweep
 		// reclaims it if it stays abandoned.
 		if state.dormant {
 			continue
@@ -952,11 +966,11 @@ func (r *Router) retryStalledTxSetAcquires() {
 		}
 		// Before re-requesting from peers, source any still-missing tx-leaf
 		// nodes from our own pending pool — the same local fill the inbound
-		// path performs (handleTxSetData). If the pool has grown since the
-		// last inbound reply it can complete the tree outright. GetTx is a
-		// local pool read and txMap is owned by this (Run) goroutine, so the
-		// fill is safe under txSetAcquireMu.
-		filled := r.fillTxSetFromLocalPool(id, state, missing)
+		// path performs (HandleData). If the pool has grown since the
+		// last inbound reply it can complete the tree outright. localTx is a
+		// local pool read and txMap is owned by the router loop, so the
+		// fill is safe under mu.
+		filled := a.fillTxSetFromLocalPool(id, state, missing)
 		var finishErr error
 		if filled > 0 {
 			finishErr = state.txMap.FinishSync()
@@ -982,7 +996,7 @@ func (r *Router) retryStalledTxSetAcquires() {
 		state.timedOut = true
 		if state.stallTicks > knobs.MaxStallTicks {
 			// Give up: latch dormant AND done so stragglers are dropped, while
-			// KEEPING the partial map. Only MarkTxSetStillNeeded revives it; the
+			// KEEPING the partial map. Only StillNeeded revives it; the
 			// TTL sweep reclaims it if it stays abandoned.
 			state.dormant = true
 			state.done = true
@@ -998,13 +1012,13 @@ func (r *Router) retryStalledTxSetAcquires() {
 		nodeIDs := missingNodeIDs(missing)
 		kicks = append(kicks, txSetKick{id: id, nodeIDs: nodeIDs, excluded: excluded, attempts: state.attempts, missing: len(missing)})
 	}
-	r.txSetAcquireMu.Unlock()
+	a.mu.Unlock()
 
 	for _, c := range completes {
-		r.finalizeCompletedTxSet(c.id, c.txMap, c.filled)
+		a.finalizeCompletedTxSet(c.id, c.txMap, c.filled)
 	}
 	for _, terminal := range terminals {
-		r.logger.Info("tx-set sync: terminal invalid map",
+		a.logger.Info("tx-set sync: terminal invalid map",
 			"t", "consensus", "event", "txset-reject",
 			"txset", fmt.Sprintf("%x", terminal.id[:8]),
 			"attempts", terminal.attempts,
@@ -1013,9 +1027,9 @@ func (r *Router) retryStalledTxSetAcquires() {
 	}
 	for _, d := range drops {
 		// Dormant + done, not deleted: the partial map is retained so a later
-		// MarkTxSetStillNeeded resumes the acquire, and the TTL sweep reclaims
+		// StillNeeded resumes the acquire, and the TTL sweep reclaims
 		// it if it stays abandoned.
-		r.logger.Info("tx-set sync: stall limit reached, acquire dormant",
+		a.logger.Info("tx-set sync: stall limit reached, acquire dormant",
 			"t", "consensus", "event", "txset-dormant",
 			"txset", fmt.Sprintf("%x", d.id[:8]),
 			"attempts", d.attempts,
@@ -1023,22 +1037,22 @@ func (r *Router) retryStalledTxSetAcquires() {
 		)
 	}
 	for _, id := range rootKicks {
-		r.logger.Info("tx-set sync: timer root re-request",
+		a.logger.Info("tx-set sync: timer root re-request",
 			"t", "consensus", "event", "txset-timer-root",
 			"txset", fmt.Sprintf("%x", id[:8]),
 		)
 		// Broadcast the root fetch (post-stall → indirect). Uses the
 		// missing-nodes path, not RequestTxSet, so onTxSetRequested does not
 		// reset the stall accounting we just advanced.
-		if err := r.requestTxSetRoot(id, 0, true); err != nil {
-			r.logger.Info("tx-set sync: timer root request failed",
+		if err := a.requestTxSetRoot(id, 0, true); err != nil {
+			a.logger.Info("tx-set sync: timer root request failed",
 				"t", "consensus", "event", "txset-reject",
 				"txset", fmt.Sprintf("%x", id[:8]),
 				"error", err.Error())
 		}
 	}
 	for _, k := range kicks {
-		r.logger.Info("tx-set sync: timer re-trigger",
+		a.logger.Info("tx-set sync: timer re-trigger",
 			"t", "consensus", "event", "txset-timer-retry",
 			"txset", fmt.Sprintf("%x", k.id[:8]),
 			"missing", k.missing,
@@ -1046,8 +1060,8 @@ func (r *Router) retryStalledTxSetAcquires() {
 			"excluded_peers", len(k.excluded),
 		)
 		// Timer re-triggers are always post-stall, so always indirect.
-		if err := r.txSetNet.RequestTxSetMissingNodes(k.id, k.nodeIDs, k.excluded, true); err != nil {
-			r.logger.Info("tx-set sync: timer missing-nodes request failed",
+		if err := a.network.RequestTxSetMissingNodes(k.id, k.nodeIDs, k.excluded, true); err != nil {
+			a.logger.Info("tx-set sync: timer missing-nodes request failed",
 				"t", "consensus", "event", "txset-reject",
 				"txset", fmt.Sprintf("%x", k.id[:8]),
 				"error", err.Error())
@@ -1055,27 +1069,27 @@ func (r *Router) retryStalledTxSetAcquires() {
 	}
 }
 
-func (r *Router) finalizeCompletedTxSet(txSetID consensus.TxSetID, txMap *shamap.SHAMap, filled int) {
+func (a *txSetAcquirer) finalizeCompletedTxSet(txSetID consensus.TxSetID, txMap *shamap.SHAMap, filled int) {
 	blobs := make([][]byte, 0)
 	if err := txMap.ForEach(func(item *shamap.Item) bool {
 		blobs = append(blobs, item.Data())
 		return true
 	}); err != nil {
-		r.deleteTxSetAcquire(txSetID)
+		a.deleteTxSetAcquire(txSetID)
 		return
 	}
 	// Keep a lightweight tombstone so stragglers are dropped; the retained
 	// SHAMap payload is released immediately.
-	r.markTxSetComplete(txSetID)
+	a.markTxSetComplete(txSetID)
 	if len(blobs) == 0 {
 		return
 	}
-	r.logger.Info("tx-set sync: completed on retry",
+	a.logger.Info("tx-set sync: completed on retry",
 		"t", "consensus", "event", "txset-complete",
 		"txset", fmt.Sprintf("%x", txSetID[:8]),
 		"filled", filled,
 		"tx_count", len(blobs))
-	r.submitTxSetToEngine(txSetID, blobs)
+	a.deliver(txSetID, blobs)
 }
 
 // isShamapRootNodeID matches the SHAMap root wire encoding (33 zero bytes
