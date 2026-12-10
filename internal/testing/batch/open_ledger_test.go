@@ -44,6 +44,7 @@ func TestTickets(t *testing.T) {
 
 		result := env.Submit(batch)
 		jtx.RequireTxSuccess(t, result)
+		require.Equal(t, env.Ledger().OpenTxCount(), env.TxInLedger())
 		env.Close()
 
 		require.Equal(t, uint32(9), env.OwnerCount(alice), "alice should have 9 owner objects")

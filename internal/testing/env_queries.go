@@ -373,7 +373,7 @@ func (e *TestEnv) ReserveIncrement() uint64 {
 // TxInLedger returns the number of transactions applied to the current open ledger.
 // This is useful for TxQ-related test assertions (e.g., checkMetrics).
 func (e *TestEnv) TxInLedger() uint32 {
-	return e.txInLedger
+	return e.ledger.OpenTxCount()
 }
 
 // EscalatedFee returns the fee (in drops) a transaction should pay to bypass
@@ -387,7 +387,7 @@ func (e *TestEnv) EscalatedFee() uint64 {
 	if e.txQueue == nil {
 		return e.baseFee
 	}
-	feeLevel := e.txQueue.RequiredFeeLevel(e.txInLedger)
+	feeLevel := e.txQueue.RequiredFeeLevel(e.TxInLedger())
 	if uint64(feeLevel) <= txq.BaseLevel {
 		return e.baseFee
 	}
@@ -407,7 +407,7 @@ func (e *TestEnv) OpenLedgerFee(customBaseFee uint64) uint64 {
 	if e.txQueue == nil {
 		return customBaseFee
 	}
-	feeLevel := e.txQueue.RequiredFeeLevel(e.txInLedger)
+	feeLevel := e.txQueue.RequiredFeeLevel(e.TxInLedger())
 	if uint64(feeLevel) <= txq.BaseLevel {
 		return customBaseFee
 	}
@@ -487,5 +487,5 @@ func (e *TestEnv) TxQMetrics() txq.Metrics {
 	if e.txQueue == nil {
 		e.t.Fatal("TxQMetrics: TxQ not configured")
 	}
-	return e.txQueue.Metrics(e.txInLedger)
+	return e.txQueue.Metrics(e.TxInLedger())
 }
