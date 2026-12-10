@@ -61,7 +61,7 @@ func signDecodedClaimAttestation(t *testing.T, att *xchaintx.XChainAddClaimAttes
 		"Amount":                   amountJSON(t, att.Amount),
 		"OtherChainSource":         att.OtherChainSource,
 		"AttestationRewardAccount": att.AttestationRewardAccount,
-		"WasLockingChainSend":      uint8(att.WasLockingChainSend),
+		"WasLockingChainSend":      att.WasLockingChainSend,
 		"Destination":              att.Destination,
 		"XChainBridge":             bridgeJSON(att.XChainBridge),
 	})
