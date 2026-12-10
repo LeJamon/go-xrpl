@@ -24,36 +24,28 @@ go-xrpl has its own architecture and software version policy.
 
 ## Building from source
 
-Building `goxrpl` requires Go 1.26 or later, a C compiler, OpenSSL 3,
-libsecp256k1, and `pkg-config`. The examples use
-[`just`](https://just.systems/) as the task runner, with a raw Go command shown
-for environments where it is not installed.
+Every `goxrpl` node links XRPLF's `mpt-crypto` library for confidential MPT
+transactions. The build uses Conan 2 to compile the locked native dependencies,
+including OpenSSL and libsecp256k1. Install Go 1.26 or later and a C++23 toolchain.
 
-On macOS:
-
-```shell
-brew install openssl@3 secp256k1 pkg-config just
-export PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix secp256k1)/lib/pkgconfig"
-```
-
-On Debian or Ubuntu:
+On macOS with the Xcode Command Line Tools installed:
 
 ```shell
-sudo apt install -y build-essential libssl-dev libsecp256k1-dev pkg-config
+brew install conan cmake autoconf automake libtool pkg-config just
 ```
 
-Build the node from the repository root:
+On Debian or Ubuntu with a C++23-capable compiler:
 
 ```shell
-just build
-
-# Without just
-go build -o ../tmp/goxrpl ./cmd/goxrpl
+sudo apt install -y build-essential cmake autoconf automake libtool perl pkg-config pipx
+pipx install conan==2.18.1
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
-The binary is written to `../tmp/goxrpl`. To compile every package without
-producing the node binary, run `just build-all`. `just build-mpt` builds with
-the native confidential MPT backend, which ConfidentialTransfer support needs.
+Build from the repository root with `just build` or `./scripts/build.sh`.
+Both write the node to `../tmp/goxrpl` and check that its native MPT backend
+initializes. Subsequent builds reuse the compiled Conan packages. To compile
+every Go package, run `just build-all`.
 
 The daemon requires CGO. Its peer TLS handshake uses the OpenSSL C shim, and all
 secp256k1 operations — key derivation, signing, public-key operations, and

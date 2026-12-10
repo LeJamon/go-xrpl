@@ -96,10 +96,11 @@ subtle — it lets reviewers check the port against the original.
 
 The [`justfile`](justfile) is the toolchain entrypoint; all recipes run from the
 repository root. See [docs/operating.md](docs/operating.md#build-requirements) for
-the CGO/OpenSSL prerequisites.
+the native build prerequisites. Run `just setup-mpt-crypto` before running tests
+or lint in a fresh checkout. `just build` also prepares these dependencies.
 
 ```bash
-just build            # build the goxrpl binary (CGO + OpenSSL)
+just build            # build the goxrpl binary
 just build-all        # compile every package
 
 just test             # all tests

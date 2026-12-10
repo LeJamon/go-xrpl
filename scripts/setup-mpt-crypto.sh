@@ -9,7 +9,11 @@ readonly repo_root="$(cd -- "$script_dir/.." && pwd)"
 readonly remote_name="${GOXRPL_MPT_CRYPTO_REMOTE_NAME:-xrplf}"
 readonly remote_url="${GOXRPL_MPT_CRYPTO_REMOTE_URL:-https://conan.xrplf.org/repository/conan/}"
 readonly conan_storage_home="${GOXRPL_MPT_CRYPTO_CONAN_HOME:-$repo_root/.conan-home}"
-readonly output_dir="${GOXRPL_MPT_CRYPTO_OUTPUT_DIR:-$repo_root/.mpt-crypto}"
+output_dir="${GOXRPL_MPT_CRYPTO_OUTPUT_DIR:-$repo_root/.mpt-crypto}"
+if [[ "$output_dir" != /* ]]; then
+    output_dir="$repo_root/$output_dir"
+fi
+readonly output_dir
 go_cache="${GOXRPL_MPT_CRYPTO_GOCACHE:-$output_dir/go-build-cache}"
 if [[ "$go_cache" != /* ]]; then
     go_cache="$repo_root/$go_cache"
@@ -24,7 +28,7 @@ usage() {
     printf '\n' >&2
     printf '  setup  Install the locked mpt-crypto graph and generate PkgConfigDeps.\n' >&2
     printf '  env    Print shell exports for pkg-config and optional C++ overrides.\n' >&2
-    printf '  test   Run upstream 1.0.2 tests, validate linking, then run tagged Go tests.\n' >&2
+    printf '  test   Run upstream 1.0.2 tests, validate linking, then run Go tests.\n' >&2
 }
 
 die() {
@@ -78,6 +82,7 @@ ensure_remote() {
     mkdir -p "$conan_home"
     CONAN_HOME="$conan_home" conan remote add \
         --force \
+        --recipes-only \
         --index 0 \
         "$remote_name" \
         "$remote_url" >/dev/null
@@ -121,7 +126,7 @@ install_graph() {
         --profile:host default \
         --profile:build default \
         --settings:host compiler.cppstd=23 \
-        --build='*' \
+        --build=missing \
         --remote "$remote_name"
 
     [[ -f "$output_dir/mpt-crypto.pc" ]] || die \
@@ -130,8 +135,8 @@ install_graph() {
         "Conan did not generate $output_dir/secp256k1.pc"
 
     # The existing secp cgo shim uses the upstream pkg-config package name.
-    # Alias it to Conan's package so tagged builds cannot mix system and Conan
-    # copies of libsecp256k1 in one process.
+    # Alias it to Conan's package so the node links a single copy of
+    # libsecp256k1.
     cp "$output_dir/secp256k1.pc" "$output_dir/libsecp256k1.pc"
 
     # mpt-crypto and the existing secp shim are separate cgo packages. The shim
@@ -297,7 +302,7 @@ check_static_link() {
         CGO_LDFLAGS="$cgo_ldflags" \
         CGO_CXXFLAGS="$cgo_cxxflags" \
         GOCACHE="$go_cache" \
-        go test -tags mptcrypto -run '^$' ./crypto/mptcrypto >/dev/null
+        go test -run '^$' ./crypto/mptcrypto >/dev/null
     printf '%s\n' 'mpt-crypto static link: ok'
 }
 
@@ -324,7 +329,6 @@ run_upstream_tests() {
 run_tests() {
     local package="${1:-./...}"
     shift || true
-    local test_tags="${GOXRPL_MPT_CRYPTO_TEST_TAGS:-mptcrypto}"
     local runtime_flags
     runtime_flags="$(cxx_runtime_flags)"
     local cgo_ldflags
@@ -341,7 +345,7 @@ run_tests() {
         CGO_LDFLAGS="$cgo_ldflags" \
         CGO_CXXFLAGS="$cgo_cxxflags" \
         GOCACHE="$go_cache" \
-        go test -tags "$test_tags" "$package" "$@"
+        go test "$package" "$@"
 }
 
 main() {

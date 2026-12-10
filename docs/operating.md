@@ -6,48 +6,32 @@ library API, see [pkg.go.dev](https://pkg.go.dev/github.com/LeJamon/go-xrpl).
 
 ## Build requirements
 
-go-xrpl uses native C shims through CGO for two subsystems:
-
-- **OpenSSL** — the peer-to-peer TLS handshake (`peertls`), computing the
-  session-signature shared value that matches rippled's `SSL_get_finished` flow.
-- **libsecp256k1** — every secp256k1 operation, including key derivation,
-  signing, public-key operations, and ECDSA verification on the consensus hot path.
-
-The secp256k1 package has no pure-Go fallback and needs libsecp256k1 plus
-`pkg-config`; the daemon also needs OpenSSL for peer TLS. Install the
-development headers before building:
+Install the [source build prerequisites](../README.md#building-from-source) and
+run the following from the repository root.
 
 ```bash
-# macOS
-brew install openssl@3 secp256k1 pkg-config
-export PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix secp256k1)/lib/pkgconfig"
-
-# Debian / Ubuntu
-sudo apt install -y libssl-dev libsecp256k1-dev pkg-config
+just build
+../tmp/goxrpl version
 ```
 
-Then build:
-
-```bash
-just build                 # → ../tmp/goxrpl (CGO + OpenSSL + libsecp256k1)
-```
+The build prepares the locked OpenSSL, libsecp256k1, and XRPLF `mpt-crypto`
+libraries. The node uses them for peer TLS, signatures, and confidential MPT
+operations. The version command reports `Confidential MPT crypto: available`.
+Every node supports `ConfidentialTransfer` and defaults to voting no on it.
 
 The recipe embeds `git describe --tags --always --dirty` in the binary. Set
-`VERSION` explicitly to override it for a packaged build.
-
-`just build` produces a binary without the confidential MPT native backend.
-Such a node reports ConfidentialTransfer as unsupported: it cannot vote for the
-amendment and becomes amendment-blocked once the network enables it. It logs a
-warning at startup, and `goxrpl version` prints `Confidential MPT crypto:
-unavailable`. To build with the backend, which needs Conan and a C++
-toolchain, run:
+`VERSION` explicitly to override it for a packaged build. For raw `go build`
+and `go test` commands, prepare the libraries and load their environment once
+in your shell.
 
 ```bash
-just build-mpt             # → ../tmp/goxrpl, built with -tags mptcrypto
+./scripts/setup-mpt-crypto.sh setup
+eval "$(./scripts/setup-mpt-crypto.sh env)"
+go build -o ../tmp/goxrpl ./cmd/goxrpl
 ```
 
-See [crypto/mptcrypto/README.md](../crypto/mptcrypto/README.md) for the
-dependency graph and distribution notes.
+The [native backend documentation](../crypto/mptcrypto/README.md) lists the
+dependency revisions and distribution notes.
 
 The `goxrpl` daemon and packages that reach addresscodec require CGO. Builds
 without CGO are limited to leaves such as Ed25519, SHA-512Half, RFC 1751,

@@ -44,9 +44,6 @@ runs:
         echo "$HOME/.local/bin" >> "$GITHUB_PATH"
         pipx install --force conan==2.18.1
 
-    # go-version-file reads the `go` directive from go.mod; the `toolchain`
-    # directive (go1.24.4) then pins the exact compiler the `go` command uses at
-    # build time via GOTOOLCHAIN=auto. One source of truth, no floating "1.24".
     - uses: actions/setup-go@v6
       with:
         go-version-file: go.mod
@@ -57,7 +54,8 @@ runs:
       shell: bash
       run: |
         ./scripts/setup-mpt-crypto.sh setup
-        eval "$(./scripts/setup-mpt-crypto.sh env)"
+        native_env="$(./scripts/setup-mpt-crypto.sh env)"
+        eval "$native_env"
         for variable in CONAN_HOME PKG_CONFIG_PATH GOCACHE GOXRPL_MPT_CRYPTO_CXX_RUNTIME CGO_LDFLAGS CGO_CXXFLAGS; do
           printf '%s=%s\n' "$variable" "${!variable}" >> "$GITHUB_ENV"
         done
@@ -65,7 +63,4 @@ runs:
     - name: Verify native dependencies
       if: inputs.cgo == 'true'
       shell: bash
-      run: |
-        ./scripts/require-native.sh
-        pkg-config --exists mpt-crypto goxrpl-mpt-crypto
-        printf 'mpt-crypto %s\n' "$(pkg-config --modversion mpt-crypto)"
+      run: ./scripts/require-native.sh

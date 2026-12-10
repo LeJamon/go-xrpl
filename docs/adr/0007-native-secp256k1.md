@@ -23,8 +23,8 @@ libsecp256k1. The shim owns native context setup and exposes byte-oriented
 operations to Go; protocol hashing, encoding, and orchestration remain in Go.
 The secp256k1 package is CGO-only and has no pure-Go fallback.
 
-The optional `mptcrypto` build uses the locked Conan graph and resolves its
-libsecp256k1 dependency to the same native package as the project shim.
+The node build uses the locked Conan graph so the MPT backend and the project
+shim link the same libsecp256k1 package.
 
 Portable no-CGO checks may continue for leaves whose production and test
 dependency graph avoids addresscodec: Ed25519, SHA-512Half, RFC 1751, drops,
