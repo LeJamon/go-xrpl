@@ -13,7 +13,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
-	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 type AccountDelete struct {
@@ -94,54 +93,80 @@ func (a *AccountDelete) CalculateBaseFee(_ tx.ReadOnlyLedgerView, config tx.Engi
 
 func (a *AccountDelete) Flatten() (map[string]any, error) { return tx.ReflectFlatten(a) }
 
-func (a *AccountDelete) Apply(ctx *tx.ApplyContext) ter.Result {
-	ctx.Log.Trace("account delete apply",
-		"account", a.Account,
-		"destination", a.Destination,
-	)
-
-	rules := ctx.Rules()
-	destination := a.Destination
-	if destination == "" && a.hasDestination() {
-		destination = protocol.ZeroAccount
+func (a *AccountDelete) destinationAccount(view tx.ReadOnlyLedgerView) (*state.AccountRoot, [20]byte, ter.Result) {
+	destID, err := tx.DecodeAccountIDField(a.Destination, a.hasDestination())
+	if err != nil {
+		return nil, destID, ter.TemINVALID
 	}
-	destAccount, destID, result := ctx.LookupAccount(destination)
+	destination, err := tx.ReadAccountRoot(view, destID)
+	if err != nil {
+		return nil, destID, ter.TefINTERNAL
+	}
+	if destination == nil {
+		return nil, destID, ter.TecNO_DST
+	}
+	return destination, destID, ter.TesSUCCESS
+}
+
+func (a *AccountDelete) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) ter.Result {
+	accountID, err := state.DecodeAccountID(a.Account)
+	if err != nil {
+		return ter.TemBAD_SRC_ACCOUNT
+	}
+	destAccount, destID, result := a.destinationAccount(view)
 	if result != ter.TesSUCCESS {
 		return result
 	}
-	destKey := keylet.Account(destID)
+	rules := config.RequireRules()
 	if (destAccount.Flags&state.LsfRequireDestTag) != 0 && a.DestinationTag == nil {
 		return ter.TecDST_TAG_NEEDED
 	}
 	if a.credentialIDsPresent() && rules.Enabled(amendment.FeatureCredentials) {
-		if result := credential.ValidateCredentialIDs(ctx, a.CredentialIDs); result != ter.TesSUCCESS {
+		if result := credential.ValidCredentials(view, accountID, a.CredentialIDs, rules); result != ter.TesSUCCESS {
 			return result
 		}
 	}
-	if !a.credentialIDsPresent() {
-		if (destAccount.Flags & state.LsfDepositAuth) != 0 {
-			preauthKey := keylet.DepositPreauth(destID, ctx.AccountID)
-			if exists, _ := ctx.View.Exists(preauthKey); !exists {
-				return ter.TecNO_PERMISSION
-			}
+	if !a.credentialIDsPresent() && destAccount.Flags&state.LsfDepositAuth != 0 {
+		exists, err := view.Exists(keylet.DepositPreauth(destID, accountID))
+		if err != nil {
+			return ter.TefINTERNAL
 		}
+		if !exists {
+			return ter.TecNO_PERMISSION
+		}
+	}
+	account, err := tx.ReadAccountRoot(view, accountID)
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	if account == nil {
+		return ter.TerNO_ACCOUNT
 	}
 	// NFToken obligations check — must come BEFORE the sequence too-soon check
 	// to match rippled's DeleteAccount::preclaim() order.
 	if rules.Enabled(amendment.FeatureNonFungibleTokensV1) {
-		if ctx.Account.MintedNFTokens != ctx.Account.BurnedNFTokens {
+		if account.MintedNFTokens != account.BurnedNFTokens {
 			return ter.TecHAS_OBLIGATIONS
 		}
-		first := keylet.NFTokenPageMin(ctx.AccountID)
-		last := keylet.NFTokenPageMax(ctx.AccountID)
-		succKey, _, succFound, succErr := ctx.View.Succ(first.Key)
-		if succErr == nil && succFound && keyLessEqual(succKey, last.Key) {
-			return ter.TecHAS_OBLIGATIONS
+		first := keylet.NFTokenPageMin(accountID)
+		last := keylet.NFTokenPageMax(accountID)
+		succKey, data, found, err := view.Succ(first.Key)
+		if err != nil {
+			return ter.TefINTERNAL
+		}
+		if found && keyLessEqual(succKey, last.Key) {
+			entryType, err := state.DecodeType(data)
+			if err != nil {
+				return ter.TefBAD_LEDGER
+			}
+			if entryType == entry.TypeNFTokenPage {
+				return ter.TecHAS_OBLIGATIONS
+			}
 		}
 	}
 	if rules.Enabled(amendment.FeatureSponsor) {
-		if ctx.Account.HasSponsor {
-			sponsorID, err := state.DecodeAccountID(ctx.Account.Sponsor)
+		if account.HasSponsor {
+			sponsorID, err := state.DecodeAccountID(account.Sponsor)
 			if err != nil {
 				return ter.TefBAD_LEDGER
 			}
@@ -149,42 +174,26 @@ func (a *AccountDelete) Apply(ctx *tx.ApplyContext) ter.Result {
 				return ter.TecNO_SPONSOR_PERMISSION
 			}
 		}
-		if ctx.Account.SponsoringOwnerCount != 0 || ctx.Account.SponsoringAccountCount != 0 {
+		if account.SponsoringOwnerCount != 0 || account.SponsoringAccountCount != 0 {
 			return ter.TecHAS_OBLIGATIONS
 		}
 	}
-	// Check minimum ledger gap: account sequence must be far enough behind the ledger.
-	// Uses addition (seq + 255 > ledgerSeq) instead of subtraction to avoid uint32 underflow.
-	// Reference: rippled DeleteAccount.cpp preclaim():
-	//   constexpr std::uint32_t seqDelta{255};
-	//   if ((*sleAccount)[sfSequence] + seqDelta > ctx.view.seq())
-	//       return tecTOO_SOON;
-	//
-	// Note: In rippled this check is in preclaim() before sequence consumption.
-	// In our engine, Apply() runs after the sequence has already been incremented,
-	// so we use the transaction's Sequence field (pre-increment value) for non-ticket
-	// transactions, and ctx.Account.Sequence (unchanged) for ticket transactions.
 	const seqDelta uint32 = 255
-	acctSeq := ctx.Account.Sequence
-	if a.GetCommon().TicketSequence == nil && a.GetCommon().Sequence != nil {
-		acctSeq = *a.GetCommon().Sequence
-	}
-	if acctSeq+seqDelta > ctx.Config.LedgerSequence {
+	if account.Sequence+seqDelta > config.LedgerSequence {
 		return ter.TecTOO_SOON
 	}
 	firstNFTSeq := uint32(0)
-	if ctx.Account.HasFirstNFTSeq {
-		firstNFTSeq = ctx.Account.FirstNFTokenSequence
+	if account.HasFirstNFTSeq {
+		firstNFTSeq = account.FirstNFTokenSequence
 	}
-	if uint64(firstNFTSeq)+uint64(ctx.Account.MintedNFTokens)+uint64(seqDelta) > uint64(ctx.Config.LedgerSequence) {
+	if firstNFTSeq+account.MintedNFTokens+seqDelta > config.LedgerSequence {
 		return ter.TecTOO_SOON
 	}
 	const maxDeletableDirEntries = 1000
-	ownerDirKey := keylet.OwnerDir(ctx.AccountID)
-	preclaimView := ctx.PreclaimLedger()
+	ownerDirKey := keylet.OwnerDir(accountID)
 	deletableCount := 0
-	if err := state.DirForEach(preclaimView, ownerDirKey, func(itemKey [32]byte) error {
-		data, err := preclaimView.Read(keylet.Keylet{Key: itemKey})
+	if err := state.DirForEach(view, ownerDirKey, func(itemKey [32]byte) error {
+		data, err := view.Read(keylet.Keylet{Key: itemKey})
 		if err != nil || data == nil {
 			return ter.Errorf(ter.TefBAD_LEDGER, "owner directory entry is missing")
 		}
@@ -203,6 +212,27 @@ func (a *AccountDelete) Apply(ctx *tx.ApplyContext) ter.Result {
 		}
 		return ter.TefINTERNAL
 	}
+	return ter.TesSUCCESS
+}
+
+func (a *AccountDelete) Apply(ctx *tx.ApplyContext) ter.Result {
+	ctx.Log.Trace("account delete apply",
+		"account", a.Account,
+		"destination", a.Destination,
+	)
+
+	if ctx.PreclaimView == nil {
+		if result := a.Preclaim(ctx.View, ctx.Config); result != ter.TesSUCCESS {
+			return result
+		}
+	}
+	rules := ctx.Rules()
+	destAccount, destID, result := a.destinationAccount(ctx.View)
+	if result != ter.TesSUCCESS {
+		return result
+	}
+	ownerDirKey := keylet.OwnerDir(ctx.AccountID)
+	destKey := keylet.Account(destID)
 	if a.credentialIDsPresent() {
 		if r := credential.VerifyDepositPreauth(ctx, a.CredentialIDs, ctx.AccountID, destID, destAccount); r != ter.TesSUCCESS {
 			return r
