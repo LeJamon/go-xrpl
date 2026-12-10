@@ -11,6 +11,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/testing/mpt"
 	"github.com/LeJamon/go-xrpl/internal/testing/offer"
 	"github.com/LeJamon/go-xrpl/internal/testing/oracle"
+	"github.com/LeJamon/go-xrpl/internal/testing/paychan"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/vault"
 )
@@ -34,6 +35,7 @@ func TestAccountMarkerOnOwnerDirEntryTypes(t *testing.T) {
 	create := vault.NewVaultCreate(alice.Address, tx.Asset{Currency: "XRP"})
 	create.Common.Fee = "50000000"
 	jtx.RequireTxSuccess(t, env.Submit(create))
+	jtx.RequireTxSuccess(t, env.Submit(paychan.ChannelCreate(alice, bob, jtx.XRP(1), 100, alice.PublicKeyHex()).Build()))
 	env.Trust(alice, jtx.USD(gw2, 1000))
 	jtx.RequireTxSuccess(t, env.Submit(offer.OfferCreateXRP(alice, uint64(jtx.XRP(10)), jtx.USD(gw2, 1), false).Build()))
 	env.Close()

@@ -619,8 +619,23 @@ func filterRPCEnvAccountTransactions(account string, accountID relationaldb.Acco
 	return result, nil
 }
 
-func (a *ledgerAdapter) GetAccountChannels(_ context.Context, _ string, _ string, _ string, _ uint32, _ string) (*types.AccountChannelsResult, error) {
-	return nil, errNotImplemented
+func (a *ledgerAdapter) GetAccountChannels(ctx context.Context, account, destination, ledgerIndex string, limit uint32, marker string) (*types.AccountChannelsResult, error) {
+	target, validated, err := a.queryLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
+	}
+	result, err := query.AccountChannels(ctx, target, validated, account, destination, limit, marker)
+	if err != nil {
+		return nil, err
+	}
+	channels := make([]types.AccountChannel, len(result.Channels))
+	for i, channel := range result.Channels {
+		channels[i] = types.AccountChannel(channel)
+	}
+	return &types.AccountChannelsResult{
+		Account: result.Account, Channels: channels, LedgerIndex: result.LedgerIndex,
+		LedgerHash: result.LedgerHash, Validated: result.Validated, Marker: result.Marker, Limit: result.Limit,
+	}, nil
 }
 
 func (a *ledgerAdapter) GetAccountCurrencies(_ context.Context, _ string, _ string) (*types.AccountCurrenciesResult, error) {
