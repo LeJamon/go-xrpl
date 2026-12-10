@@ -112,12 +112,17 @@ func TestRoundCoverDeposit(t *testing.T) {
 }
 
 func TestCreditToPosteriorBrokerCoverScaleTruncatesIntegralAsset(t *testing.T) {
-	v := &vault.VaultLending{
-		VaultInfo: vault.VaultInfo{Asset: tx.Asset{Currency: "XRP"}},
-		LEVersion: vault.VaultVersionFixedPrecision,
-	}
 	b := &loanBrokerData{CoverAvailable: "1000"}
-	if got := creditToPosteriorBrokerCoverScale(v, b, lmath.Num(106, -1), nil); !got.Equal(lmath.FromDrops(10)) {
-		t.Fatalf("creditToPosteriorBrokerCoverScale() = %s, want 10", numStr(got))
+	for _, asset := range []tx.Asset{
+		{Currency: "XRP"},
+		{MPTIssuanceID: "000000010000000000000000000000000000000000000001"},
+	} {
+		v := &vault.VaultLending{
+			VaultInfo: vault.VaultInfo{Asset: asset},
+			LEVersion: vault.VaultVersionFixedPrecision,
+		}
+		if got := creditToPosteriorBrokerCoverScale(v, b, lmath.Num(106, -1), nil); !got.Equal(lmath.FromDrops(10)) {
+			t.Errorf("broker cover credit for %+v = %s, want 10", asset, numStr(got))
+		}
 	}
 }
