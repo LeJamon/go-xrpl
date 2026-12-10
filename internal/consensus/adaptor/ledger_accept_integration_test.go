@@ -40,8 +40,9 @@ func TestBroadcastValidationRejectsAuthenticatedConflictBeforeIssuingSequence(t 
 }
 
 func broadcastValidations(net *fakeNetwork) []*consensus.Validation {
-	var out []*consensus.Validation
-	for _, c := range net.calls("BroadcastValidation") {
+	calls := net.calls("BroadcastValidation")
+	out := make([]*consensus.Validation, 0, len(calls))
+	for _, c := range calls {
 		out = append(out, c.value.(*consensus.Validation))
 	}
 	return out

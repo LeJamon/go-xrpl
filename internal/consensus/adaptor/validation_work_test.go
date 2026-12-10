@@ -44,8 +44,9 @@ func (e *validationProcessorEngine) processedCount() int {
 }
 
 func badDataReasons(net *fakeNetwork) []string {
-	var out []string
-	for _, c := range net.calls("IncPeerBadData") {
+	calls := net.calls("IncPeerBadData")
+	out := make([]string, 0, len(calls))
+	for _, c := range calls {
 		out = append(out, c.reason)
 	}
 	return out

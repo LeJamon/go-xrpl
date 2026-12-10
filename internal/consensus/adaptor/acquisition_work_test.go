@@ -63,8 +63,9 @@ func (s *orderedAcquisitionManifestSender) SendManifestFrames(peerID peermanagem
 }
 
 func stateNodeDepths(net *fakeNetwork) []uint32 {
-	var depths []uint32
-	for _, c := range net.calls("RequestStateNodes") {
+	calls := net.calls("RequestStateNodes")
+	depths := make([]uint32, 0, len(calls))
+	for _, c := range calls {
 		depths = append(depths, c.depth)
 	}
 	return depths

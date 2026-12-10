@@ -29,8 +29,9 @@ func lastPeerSelection(t *testing.T, net *fakeNetwork) netCall {
 }
 
 func stateNodePeers(net *fakeNetwork) []uint64 {
-	var peers []uint64
-	for _, c := range net.calls("RequestStateNodes") {
+	calls := net.calls("RequestStateNodes")
+	peers := make([]uint64, 0, len(calls))
+	for _, c := range calls {
 		peers = append(peers, c.peer)
 	}
 	return peers

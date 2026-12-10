@@ -12,8 +12,9 @@ import (
 )
 
 func statusEvents(net *fakeNetwork) []message.NodeEvent {
-	var out []message.NodeEvent
-	for _, c := range net.calls("BroadcastStatusChange") {
+	calls := net.calls("BroadcastStatusChange")
+	out := make([]message.NodeEvent, 0, len(calls))
+	for _, c := range calls {
 		out = append(out, c.value.(*message.StatusChange).NewEvent)
 	}
 	return out

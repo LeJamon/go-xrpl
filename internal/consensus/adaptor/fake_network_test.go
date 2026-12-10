@@ -155,8 +155,9 @@ func peerLatencies(latencies map[uint64]time.Duration) func(uint64) (time.Durati
 }
 
 func (f *fakeNetwork) badData() []badDataCall {
-	var out []badDataCall
-	for _, c := range f.calls("IncPeerBadData") {
+	calls := f.calls("IncPeerBadData")
+	out := make([]badDataCall, 0, len(calls))
+	for _, c := range calls {
 		out = append(out, badDataCall{peerID: c.peer, reason: c.reason})
 	}
 	return out
