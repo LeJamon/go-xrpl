@@ -1273,7 +1273,6 @@ func (p *Peer) readLoop(ctx context.Context) error {
 				headerSize = message.HeaderSizeCompressed
 			}
 			p.metrics.recv.addMessage(payloadWireSize + headerSize)
-			p.bootstrapManifest.Store(true)
 			admissionErr := manifestFrame.admit(ctx)
 			if admissionErr != nil {
 				_ = manifestFrame.Close()
@@ -1302,6 +1301,7 @@ func (p *Peer) readLoop(ctx context.Context) error {
 					now,
 				)
 			}
+			p.bootstrapManifest.Store(true)
 			p.traffic.AddCount(CategoryManifests, true, int(payloadWireSize))
 
 			delivered := p.dispatchEvent(Event{
@@ -1391,10 +1391,6 @@ func (p *Peer) readLoop(ctx context.Context) error {
 		}
 		p.metrics.recv.addMessage(wireBytes)
 
-		if header.MessageType == message.TypeManifests {
-			p.bootstrapManifest.Store(true)
-		}
-
 		if header.Compressed {
 			payload, err = message.DecompressLZ4(payload, int(header.UncompressedSize))
 			if err != nil {
@@ -1427,10 +1423,10 @@ func (p *Peer) readLoop(ctx context.Context) error {
 			reason := wirePreflightChargeReason(err)
 			p.chargeRejectedFrame(header.MessageType, chargeForReason(reason), reason)
 			releaseRetainedReservation()
-			if header.MessageType == message.TypeManifests && p.onBootstrapReady != nil {
-				return fmt.Errorf("bootstrap manifests wire preflight failed: %w", err)
-			}
 			continue
+		}
+		if header.MessageType == message.TypeManifests {
+			p.bootstrapManifest.Store(true)
 		}
 		p.traffic.AddCount(p.inboundCategory(header.MessageType, payload), true, int(payloadWireSize))
 
