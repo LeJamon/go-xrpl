@@ -170,6 +170,12 @@ openLedgerMu -> mu -> historyComponent.mu -> component locks (TxQ, configCacheMu
   `replayCommitMu`), on the same goroutine, before returning.
 - `lifecycleMu` serializes task admission with cancellation.
 
+**Tx-set acquirer** (`internal/consensus/adaptor/txset_acquirer.go`, type
+comment): `mu` never nests with a router or coordinator lock. Requests,
+charges, delivery to consensus and transaction learning run after it is
+released. SHAMap work and the open-ledger lookup that fills missing leaves
+may run under it.
+
 **Storage.** The rotating Pebble store (`storage/kvstore/pebble/rotating.go`)
 takes `mu`, then `archiveMu` when needed, then its mutation stripes in ascending
 order.
@@ -194,7 +200,7 @@ than define an order:
   `bootstrapLeaseMu`, `relayedIndexMu`, `listenerMu`, `lifecycleMu`) or the
   `Peer` mutexes (`mu`, `sendMu`, `squelchMu`, `usageMu`, `txQueueMu` and
   others), relative to each other.
-- The `Router` mutexes (`manifestFrameMu`, `txSetAcquireMu`, `lifecycleMu`) and
+- The `Router` mutexes (`manifestFrameMu`, `lifecycleMu`) and
   the `Adaptor` mutexes (`mu`, `trustUpdateMu`, `trustTransitionMu`,
   `peerLCLsMu`, `reqLedgerMu` and others).
 - The remaining `Service` mutexes: `lifecycleMu`, `preferredTransitionMu`,

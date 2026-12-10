@@ -1,6 +1,9 @@
 package adaptor
 
 import (
+	"context"
+	"fmt"
+
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
@@ -57,5 +60,26 @@ func (r *Router) handleTxSetLearnJob(job txSetLearnJob) {
 			job.blob,
 			outcome.Queued,
 		)
+	}
+}
+
+// submitTxSetToEngine feeds a completed tx-set's blobs to the engine. An
+// engine rejection is logged, not fatal — the engine re-checks the tx-set
+// ID, so a stale or duplicate set is dropped rather than corrupting state.
+func (r *Router) submitTxSetToEngine(txSetID consensus.TxSetID, blobs [][]byte) {
+	// verify signatures off-strand so the accept build hits the sig-cache
+	// instead of a cold check per acquired tx under the apply mutex. Async:
+	// consensus sees the set immediately; anything unreached verifies in-strand.
+	if prewarm := r.prewarmSignatures; prewarm != nil {
+		r.runLifecycleTask(func(ctx context.Context) {
+			prewarm(ctx, blobs)
+		})
+	}
+	if err := r.engine.OnTxSet(txSetID, blobs); err != nil {
+		r.logger.Info("engine rejected tx-set",
+			"t", "consensus", "event", "txset-reject",
+			"error", err.Error(),
+			"txset", fmt.Sprintf("%x", txSetID[:8]),
+			"tx_count", len(blobs))
 	}
 }

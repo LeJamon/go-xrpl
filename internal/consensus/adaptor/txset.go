@@ -129,7 +129,7 @@ type txSetCache struct {
 	cache map[consensus.TxSetID]*txSetImpl
 	added map[consensus.TxSetID]time.Time
 	// now is the clock used for expiry; tests override it. Defaults to
-	// time.Now, matching the router's txSetAcquire sweep.
+	// time.Now, matching the tx-set acquirer's sweep.
 	now func() time.Time
 }
 

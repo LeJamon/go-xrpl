@@ -73,7 +73,7 @@ func TestLedgerNodeDepthTxSetAcquisition(t *testing.T) {
 			r, sender, engine := newTxSetIngressRouter(t)
 			_, hash, wire := buildTxSetForTest(t, 16)
 			id := consensus.TxSetID(hash)
-			r.MarkTxSetStillNeeded(id)
+			r.txSetAcquirer.StillNeeded(id)
 			data := ldFromWire(hash, wire)
 			if depth {
 				require.NoError(t, useLedgerNodeDepth(context.Background(), data.Nodes))
@@ -89,12 +89,14 @@ func TestLedgerNodeDepthRejectsMalformedTxSetBeforeInsertion(t *testing.T) {
 	r, sender, engine := newTxSetIngressRouter(t)
 	_, hash, wire := buildTxSetForTest(t, 4)
 	id := consensus.TxSetID(hash)
-	r.MarkTxSetStillNeeded(id)
+	r.txSetAcquirer.StillNeeded(id)
 	data := ldFromWire(hash, wire)
 	data.Nodes = append(data.Nodes, message.LedgerNode{NodeID: wire[0].NodeID, NodeData: []byte{255}})
 	deliverTxSetData(t, r, 5, data)
 	require.Empty(t, engine.txSets)
-	require.Nil(t, r.txSetAcquire[id].txMap)
+	state, ok := r.txSetAcquirer.state(id)
+	require.True(t, ok)
+	require.Nil(t, state.txMap)
 	require.Empty(t, sender.badData())
 }
 
@@ -164,7 +166,7 @@ func TestLedgerNodeDepthServesTxSet(t *testing.T) {
 			require.NoError(t, err)
 			id := txSet.ID()
 			consumer, sender, engine := newTxSetIngressRouter(t)
-			consumer.MarkTxSetStillNeeded(id)
+			consumer.txSetAcquirer.StillNeeded(id)
 			ids := [][]byte{make([]byte, 33)}
 			for i := 0; i < 100 && len(engine.txSets) == 0; i++ {
 				r.serveTxSet(context.Background(), 7, &message.GetLedger{LedgerHash: id[:], InfoType: message.LedgerInfoTsCandidate, NodeIDs: ids, QueryDepth: 64, QueryDepthSet: true})
@@ -182,8 +184,8 @@ func TestLedgerNodeDepthServesTxSet(t *testing.T) {
 				}
 				deliverTxSetData(t, consumer, 7, data)
 				if len(engine.txSets) == 0 {
-					state := consumer.txSetAcquire[id]
-					require.NotNil(t, state)
+					state, ok := consumer.txSetAcquirer.state(id)
+					require.True(t, ok)
 					ids = missingNodeIDs(state.txMap.GetMissingNodes(100, nil))
 					require.NotEmpty(t, ids)
 				}

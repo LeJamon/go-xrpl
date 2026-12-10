@@ -59,7 +59,7 @@ func decodeFrame(t *testing.T, frame []byte) (message.MessageType, message.Messa
 //
 // Prior to the fix, serveTxSet emitted LedgerNode{NodeData: blob}
 // per raw transaction blob with NodeID empty — wire-incompatible
-// with rippled AND with goxrpl's own handleTxSetData consumer.
+// with rippled AND with goxrpl's own tx-set acquirer.
 // The bug was masked in the 3-rippled + 2-goxrpl soak because
 // requestors fan out across peers and rippled's serve produces
 // the correct shape; the goxrpl serve path was never the only
@@ -144,7 +144,7 @@ func TestRouter_GetLedger_TsCandidate_ServesCachedTxSet(t *testing.T) {
 	}
 
 	// Round-trip: feed the response back through SHAMap sync
-	// reconstruction (the same path handleTxSetData uses on inbound),
+	// reconstruction (the same path the tx-set acquirer uses on inbound),
 	// following any missing-node paths exposed by the first reply.
 	reconstructed := shamap.New(shamap.TypeTransaction)
 	require.NoError(t, reconstructed.StartSync())
@@ -252,7 +252,7 @@ func TestRouter_LedgerData_TsCandidate_FeedsEngine(t *testing.T) {
 	require.NotEmpty(t, wireNodes, "expected at least the root + leaves")
 
 	// Convert WalkWireNodes output → LedgerData node entries. Pre-order
-	// guarantees the root arrives first, which handleTxSetData requires
+	// guarantees the root arrives first, which the tx-set acquirer requires
 	// (AddRootNode before AddKnownNodeUnchecked).
 	ldNodes := make([]message.LedgerNode, 0, len(wireNodes))
 	for _, n := range wireNodes {

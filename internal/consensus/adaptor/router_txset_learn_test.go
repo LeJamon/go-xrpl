@@ -83,7 +83,7 @@ func TestRouter_TxSetAcquire_LearnsTransaction(t *testing.T) {
 		InfoType:   message.LedgerInfoTsCandidate,
 		Nodes:      ldNodes,
 	}
-	router.MarkTxSetStillNeeded(consensus.TxSetID(setID))
+	router.txSetAcquirer.StillNeeded(consensus.TxSetID(setID))
 	inbox <- &peermanagement.InboundMessage{
 		PeerID:  5,
 		Type:    message.TypeLedgerData,
@@ -136,7 +136,7 @@ func TestRouterLearnTxFromLeafStopsOnMembershipError(t *testing.T) {
 	wireNodes, err := sm.WalkWireNodes()
 	require.NoError(t, err)
 	for _, node := range wireNodes {
-		router.learnTxFromLeaf(5, node.Data)
+		router.txSetAcquirer.learnTxFromLeaf(5, node.Data)
 	}
 
 	exists, err := a.ledgerService.OpenLedgerHasTx(txHash)
