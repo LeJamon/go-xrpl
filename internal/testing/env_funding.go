@@ -3,9 +3,12 @@ package jtx
 import (
 	"math"
 
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/account"
 	"github.com/LeJamon/go-xrpl/internal/tx/payment"
+	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // Fund funds the specified accounts from the master account with 1000 XRP each.
@@ -119,4 +122,17 @@ func (e *TestEnv) FundAmountNoRipple(acc *Account, amount uint64) {
 		e.t.Fatalf("register account: %v", err)
 	}
 	e.masterPayment(acc, amount, true, "fund account (no ripple)")
+}
+
+// InsertZeroAccount writes an account root for the zero account directly into
+// the ledger, since a Payment cannot target it.
+func (e *TestEnv) InsertZeroAccount() {
+	e.t.Helper()
+	data, err := state.SerializeAccountRoot(&state.AccountRoot{Account: protocol.ZeroAccount, Balance: 1_000_000_000, Sequence: 1})
+	if err != nil {
+		e.t.Fatalf("serialize zero account root: %v", err)
+	}
+	if err := e.ledger.Insert(keylet.Account([20]byte{}), data); err != nil {
+		e.t.Fatalf("insert zero account root: %v", err)
+	}
 }

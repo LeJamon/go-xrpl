@@ -17,8 +17,8 @@ import (
 // the other is the borrower.
 func (l *LoanSet) resolveBorrower(brokerOwner, account [20]byte) (borrower [20]byte, res ter.Result) {
 	counterparty := brokerOwner
-	if l.Counterparty != "" {
-		id, err := state.DecodeAccountID(l.Counterparty)
+	if l.hasCounterparty() {
+		id, err := tx.DecodeAccountIDField(l.Counterparty, true)
 		if err != nil {
 			return borrower, ter.TemMALFORMED
 		}
@@ -48,8 +48,8 @@ func (l *LoanSet) loanSetValueFields() []string {
 // CounterSigner returns the account that must authorise CounterpartySignature:
 // Counterparty when set, otherwise the LoanBroker owner.
 func (l *LoanSet) CounterSigner(view tx.ReadOnlyLedgerView) (string, bool, error) {
-	if l.Counterparty != "" {
-		return l.Counterparty, true, nil
+	if l.hasCounterparty() {
+		return l.GetCounterparty(), true, nil
 	}
 	brokerID, ok := hashBytes(l.LoanBrokerID)
 	if !ok {
@@ -340,15 +340,11 @@ func (l *LoanSet) Apply(ctx *tx.ApplyContext) ter.Result {
 	loanSeq := b.LoanSequence
 	loanKey := keylet.Loan(brokerID, loanSeq)
 
-	brokerDir, err := state.DirInsert(ctx.View, keylet.OwnerDir(b.Account), loanKey.Key, false, func(d *state.DirectoryNode) {
-		d.Owner = b.Account
-	})
+	brokerDir, err := state.DirInsertOwner(ctx.View, b.Account, loanKey.Key)
 	if err != nil {
 		return ter.TecDIR_FULL
 	}
-	ownerDir, err := state.DirInsert(ctx.View, keylet.OwnerDir(borrower), loanKey.Key, false, func(d *state.DirectoryNode) {
-		d.Owner = borrower
-	})
+	ownerDir, err := state.DirInsertOwner(ctx.View, borrower, loanKey.Key)
 	if err != nil {
 		return ter.TecDIR_FULL
 	}

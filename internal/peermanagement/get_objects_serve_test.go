@@ -114,7 +114,7 @@ func TestServeGetObjects_FetchesAndReplies(t *testing.T) {
 	assert.Equal(t, knownBlob, got.Data)
 	assert.Equal(t, uint32(42), got.LedgerSeq, "request ledgerseq is echoed back")
 
-	assert.Contains(t, charges.String(), resource.FeeModerateBurdenPeer().String()+"(serve request admission)")
+	assert.Contains(t, charges.String(), resource.FeeModerateBurdenPeer().String()+"("+message.TypeGetObjects.String()+" serve request admission)")
 }
 
 // TestServeGetObjects_TruncatesAtReplyCap pins rippled PeerImp.cpp:2551-2562

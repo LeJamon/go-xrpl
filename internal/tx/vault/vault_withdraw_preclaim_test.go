@@ -267,6 +267,46 @@ func TestVaultWithdraw_CanTransferPrecedesPolicy(t *testing.T) {
 	})
 }
 
+func TestVaultWithdrawDestinationResolutionPreservesPresence(t *testing.T) {
+	accountID := fill20(0x61)
+	accountAddr, err := state.EncodeAccountID(accountID)
+	if err != nil {
+		t.Fatalf("encode account: %v", err)
+	}
+	newWithdraw := func() *VaultWithdraw {
+		return NewVaultWithdraw(accountAddr, makeValidVaultID(), tx.NewXRPAmount(1))
+	}
+
+	t.Run("omitted destination defaults to submitter", func(t *testing.T) {
+		withdraw := newWithdraw()
+		if err := withdraw.Validate(); err != nil {
+			t.Fatalf("Validate: %v", err)
+		}
+		got, err := withdraw.destination(accountID)
+		if err != nil {
+			t.Fatalf("destination: %v", err)
+		}
+		if got != accountID {
+			t.Fatalf("destination = %x, want submitter %x", got, accountID)
+		}
+	})
+
+	t.Run("present empty destination resolves to zero after rejection", func(t *testing.T) {
+		withdraw := newWithdraw()
+		withdraw.SetPresentFields(map[string]bool{"Destination": true})
+		if err := withdraw.Validate(); err == nil {
+			t.Fatal("Validate succeeded for present empty Destination")
+		}
+		got, err := withdraw.destination(accountID)
+		if err != nil {
+			t.Fatalf("destination: %v", err)
+		}
+		if got != ([20]byte{}) {
+			t.Fatalf("destination = %x, want zero account", got)
+		}
+	})
+}
+
 func TestVaultWithdraw_IOUNoRipplePrecedesPolicy(t *testing.T) {
 	issuerID := fill20(0x41)
 	submitterID := fill20(0x42)

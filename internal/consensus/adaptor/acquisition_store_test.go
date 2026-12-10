@@ -1179,11 +1179,11 @@ func TestRouterRetiresPersistenceOnAbandonedAcquisitionPaths(t *testing.T) {
 			},
 		},
 		{
-			name: "legacy malformed base",
+			name: "rejected ledger header",
 			finish: func(t *testing.T, router *Router, ledger *inbound.Ledger) {
 				require.True(t, router.handleInboundLedgerData(ledger, &message.LedgerData{
 					InfoType: message.LedgerInfoBase,
-					Nodes:    []message.LedgerNode{{NodeData: []byte{1}}},
+					Nodes:    []message.LedgerNode{{NodeData: header.AddRaw(header.LedgerHeader{LedgerIndex: ledger.Seq()}, false)}},
 				}, 7))
 			},
 		},
@@ -1199,8 +1199,9 @@ func TestRouterRetiresPersistenceOnAbandonedAcquisitionPaths(t *testing.T) {
 			defer router.catchupReplay.acquisitionStore.stopDrain()
 
 			scope := router.catchupReplay.acquisitionStore.scope().(*acquisitionStoreScope)
-			hash := [32]byte{0xd0, byte(i)}
-			ledger := inbound.New(hash, uint32(100+i), 7, serveTestLogger(), inbound.WithFamily(scope))
+			seq := uint32(100 + i)
+			hash := header.CalculateHash(header.LedgerHeader{LedgerIndex: seq})
+			ledger := inbound.New(hash, seq, 7, serveTestLogger(), inbound.WithFamily(scope))
 			router.catchupReplay.fetchTracker.Track(ledger)
 			require.NoError(t, scope.StoreBatch(t.Context(), []shamap.FlushEntry{acquisitionEntry(byte(20 + i))}))
 

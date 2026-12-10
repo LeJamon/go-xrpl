@@ -155,14 +155,14 @@ func TestPeerWirePreflightChargesAndDropsBeforeDispatch(t *testing.T) {
 			name:            "validator list collection supported version",
 			msgType:         message.TypeValidatorListCollection,
 			payload:         peerValidatorListCollectionPayload(2, 6),
-			preflightReason: "vl-coll-heavy-too-many-blobs",
+			preflightReason: "vl-coll-too-many-blobs",
 			category:        CategoryValidatorList,
 		},
 		{
-			name:            "validator list collection wrong version",
+			name:            "validator list collection old version",
 			msgType:         message.TypeValidatorListCollection,
 			payload:         peerValidatorListCollectionPayload(1, 6),
-			preflightReason: "vl-coll-wrong-version",
+			preflightReason: "vl-coll-too-many-blobs",
 			category:        CategoryValidatorList,
 		},
 	}
@@ -266,43 +266,32 @@ func TestHandleGetObjectsOversizedPrecedesInvalidLedgerHash(t *testing.T) {
 	require.Contains(t, charges.String(), "oversized get object ($99576)")
 }
 
-func TestPeerEndpointsOversizeAdmissionCarriesVersionAndLimit(t *testing.T) {
+func TestPeerEndpointsOverEntryCapRejectedBeforeDispatch(t *testing.T) {
 	entries := peerEndpointEntries(1_024)
 	versionTwo := []byte{0x08, 2}
 	tests := []struct {
-		name           string
-		payload        []byte
-		wantVersion    uint32
-		wantOversized  bool
-		wantFrameError bool
+		name    string
+		payload []byte
 	}{
 		{
-			name:          "initialized oversized",
-			payload:       slices.Concat(versionTwo, entries),
-			wantVersion:   2,
-			wantOversized: true,
+			name:    "initialized oversized",
+			payload: slices.Concat(versionTwo, entries),
 		},
 		{
-			name:           "incomplete entry after size limit",
-			payload:        slices.Concat(versionTwo, entries, peerRepeatedMessageField(3, 1)),
-			wantFrameError: true,
+			name:    "incomplete entry after size limit",
+			payload: slices.Concat(versionTwo, entries, peerRepeatedMessageField(3, 1)),
 		},
 		{
-			name:           "missing version after oversized list",
-			payload:        entries,
-			wantFrameError: true,
+			name:    "missing version after oversized list",
+			payload: entries,
 		},
 		{
-			name:          "version last",
-			payload:       slices.Concat(entries, versionTwo),
-			wantVersion:   2,
-			wantOversized: true,
+			name:    "version last",
+			payload: slices.Concat(entries, versionTwo),
 		},
 		{
-			name:          "duplicate version uses last value",
-			payload:       slices.Concat([]byte{0x08, 1}, entries, versionTwo),
-			wantVersion:   2,
-			wantOversized: true,
+			name:    "version one",
+			payload: slices.Concat([]byte{0x08, 1}, entries),
 		},
 	}
 
@@ -321,26 +310,11 @@ func TestPeerEndpointsOversizeAdmissionCarriesVersionAndLimit(t *testing.T) {
 			peer.attachUsage(consumer, func() {})
 			peer.bufReader = bufio.NewReader(bytes.NewReader(frame))
 
-			err = peer.readLoop(context.Background())
-			if test.wantFrameError {
-				var frameErr *FrameReadError
-				require.ErrorAs(t, err, &frameErr)
-				require.Equal(t, message.TypeEndpoints, frameErr.MessageType)
-				require.Empty(t, events)
-				require.Zero(t, peer.BadDataCount())
-				require.Zero(t, peer.traffic.TotalStats().MessagesIn)
-				require.Zero(t, consumer.Balance())
-				return
-			}
-
-			require.ErrorIs(t, err, io.EOF)
-			require.Len(t, events, 1)
-			event := <-events
-			require.NotNil(t, event.decodedEndpoints)
-			require.Equal(t, test.wantVersion, event.decodedEndpoints.Version)
-			require.Equal(t, test.wantOversized, event.endpointsOversized)
-			require.Empty(t, event.decodedEndpoints.EndpointsV2)
-			event.release()
+			require.ErrorIs(t, peer.readLoop(context.Background()), io.EOF)
+			require.Empty(t, events)
+			reference := manager.NewInboundEndpoint("192.0.2.2:51235")
+			reference.Charge(resource.FeeInvalidData(), "reference")
+			require.Equal(t, reference.Balance(), consumer.Balance())
 		})
 	}
 }
@@ -416,14 +390,13 @@ func TestPeerMissingRequiredLedgerFieldTerminatesBeforeAccounting(t *testing.T) 
 	require.ErrorAs(t, err, &frameErr)
 	require.Equal(t, message.TypeLedgerData, frameErr.MessageType)
 	require.Empty(t, events)
-	require.Zero(t, peer.BadDataCount())
-	require.Zero(t, consumer.Balance())
+	require.Positive(t, consumer.Balance())
 	require.Zero(t, peer.traffic.TotalStats().MessagesIn)
 	require.Zero(t, peer.traffic.TotalStats().BytesIn)
 	require.Zero(t, readBudgetUsed(budget))
 }
 
-func TestPeerEndpointsDecodeFailureTerminatesBeforeCharge(t *testing.T) {
+func TestPeerEndpointsDecodeFailureChargesMalformedFrame(t *testing.T) {
 	tests := []struct {
 		name      string
 		payload   []byte
@@ -458,13 +431,13 @@ func TestPeerEndpointsDecodeFailureTerminatesBeforeCharge(t *testing.T) {
 			}
 			require.Equal(t, message.TypeEndpoints, frameErr.MessageType)
 			require.Empty(t, events)
-			require.Zero(t, peer.BadDataCount())
+			require.Positive(t, peer.BadDataCount())
 			require.Zero(t, peer.traffic.TotalStats().MessagesIn)
 		})
 	}
 }
 
-func TestPeerRequiredProofFieldsTerminateBeforeCharge(t *testing.T) {
+func TestPeerRequiredProofFieldsChargeMalformedFrame(t *testing.T) {
 	for _, negotiated := range []bool{false, true} {
 		t.Run(map[bool]string{false: "feature-disabled", true: "feature-negotiated"}[negotiated], func(t *testing.T) {
 			frame, err := message.BuildWireMessage(message.TypeProofPathResponse, nil)
@@ -488,7 +461,7 @@ func TestPeerRequiredProofFieldsTerminateBeforeCharge(t *testing.T) {
 			require.ErrorAs(t, err, &frameErr)
 			require.Equal(t, message.TypeProofPathResponse, frameErr.MessageType)
 			require.Empty(t, events)
-			require.Zero(t, peer.BadDataCount())
+			require.Positive(t, peer.BadDataCount())
 			require.Zero(t, peer.traffic.TotalStats().MessagesIn)
 		})
 	}

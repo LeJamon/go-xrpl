@@ -143,6 +143,10 @@ func NewXChainCreateClaimID(account string, bridge XChainBridge, signatureReward
 	}
 }
 
+func (x *XChainCreateClaimID) hasOtherChainSource() bool {
+	return x.FieldPresent("OtherChainSource", x.OtherChainSource != "")
+}
+
 func (x *XChainCreateClaimID) TxType() tx.Type {
 	return tx.TypeXChainCreateClaimID
 }
@@ -161,7 +165,7 @@ func (x *XChainCreateClaimID) Validate() error {
 		return err
 	}
 
-	if x.OtherChainSource == "" {
+	if !x.hasOtherChainSource() {
 		return ter.Errorf(ter.TemMALFORMED, "OtherChainSource is required")
 	}
 	if !x.SignatureReward.IsNative() || x.SignatureReward.IsNegative() || !isLegalNet(x.SignatureReward) {
@@ -281,6 +285,10 @@ func NewXChainClaim(account string, bridge XChainBridge, claimID uint64, destina
 	}
 }
 
+func (x *XChainClaim) hasDestination() bool {
+	return x.FieldPresent("Destination", x.Destination != "")
+}
+
 func (x *XChainClaim) TxType() tx.Type {
 	return tx.TypeXChainClaim
 }
@@ -299,7 +307,7 @@ func (x *XChainClaim) Validate() error {
 		return err
 	}
 
-	if x.Destination == "" {
+	if !x.hasDestination() {
 		return ter.Errorf(ter.TemMALFORMED, "Destination is required")
 	}
 
@@ -366,7 +374,7 @@ func (x *XChainAccountCreateCommit) Validate() error {
 		return err
 	}
 
-	if x.Destination == "" {
+	if !x.FieldPresent("Destination", x.Destination != "") {
 		return ter.Errorf(ter.TemMALFORMED, "Destination is required")
 	}
 
@@ -443,11 +451,22 @@ func (x *XChainAddClaimAttestation) GetFlagsMask(rules *amendment.Rules) uint32 
 	return tx.TfUniversalMask
 }
 
+func (x *XChainAddClaimAttestation) withPresentAccounts() *XChainAddClaimAttestation {
+	c := *x
+	common := x.GetCommon()
+	c.OtherChainSource = presentAccount(common, "OtherChainSource", x.OtherChainSource)
+	c.AttestationRewardAccount = presentAccount(common, "AttestationRewardAccount", x.AttestationRewardAccount)
+	c.AttestationSignerAccount = presentAccount(common, "AttestationSignerAccount", x.AttestationSignerAccount)
+	c.Destination = presentAccount(common, "Destination", x.Destination)
+	return &c
+}
+
 func (x *XChainAddClaimAttestation) Validate() error {
 	return x.PreflightWithRules(nil)
 }
 
 func (x *XChainAddClaimAttestation) PreflightWithRules(rules *amendment.Rules) error {
+	x = x.withPresentAccounts()
 	if err := x.BaseTx.Validate(); err != nil {
 		return err
 	}
@@ -543,11 +562,22 @@ func (x *XChainAddAccountCreateAttestation) GetFlagsMask(rules *amendment.Rules)
 	return tx.TfUniversalMask
 }
 
+func (x *XChainAddAccountCreateAttestation) withPresentAccounts() *XChainAddAccountCreateAttestation {
+	c := *x
+	common := x.GetCommon()
+	c.OtherChainSource = presentAccount(common, "OtherChainSource", x.OtherChainSource)
+	c.Destination = presentAccount(common, "Destination", x.Destination)
+	c.AttestationRewardAccount = presentAccount(common, "AttestationRewardAccount", x.AttestationRewardAccount)
+	c.AttestationSignerAccount = presentAccount(common, "AttestationSignerAccount", x.AttestationSignerAccount)
+	return &c
+}
+
 func (x *XChainAddAccountCreateAttestation) Validate() error {
 	return x.PreflightWithRules(nil)
 }
 
 func (x *XChainAddAccountCreateAttestation) PreflightWithRules(rules *amendment.Rules) error {
+	x = x.withPresentAccounts()
 	if err := x.BaseTx.Validate(); err != nil {
 		return err
 	}

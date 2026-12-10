@@ -17,6 +17,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 const (
@@ -244,6 +245,14 @@ func issueValue(asset tx.Asset) entry.IssueValue {
 		return entry.IssueValue{Currency: "XRP"}
 	}
 	return entry.IssueValue{Currency: asset.Currency, Issuer: asset.Issuer}
+}
+
+// presentAccount returns the zero account for a present zero-length account field.
+func presentAccount(common *tx.Common, name, account string) string {
+	if account == "" && common.HasField(name) {
+		return protocol.ZeroAccount
+	}
+	return account
 }
 
 func flattenXChain(transaction tx.Transaction, bridge XChainBridge) (map[string]any, error) {

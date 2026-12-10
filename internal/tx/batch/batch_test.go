@@ -904,6 +904,25 @@ func TestBatchRequiredSignersUseInnerAuthorizers(t *testing.T) {
 	})
 }
 
+func TestBatchRequiredSignersIncludePresentEmptyCounterparty(t *testing.T) {
+	for _, present := range []bool{false, true} {
+		b := NewBatch(testOuter)
+		loanSet := lending.NewLoanSet(testOuter, strings.Repeat("1", 64), "1")
+		if present {
+			loanSet.SetPresentFields(map[string]bool{"Counterparty": true})
+		}
+		b.AddInnerTransaction(loanSet)
+		b.AddInnerTransaction(makeTestPayment())
+		b.SetFlags(BatchFlagAllOrNothing)
+
+		if present {
+			require.ErrorIs(t, b.PreflightSigValidated(nil), ErrBatchMissingSigner)
+		} else {
+			require.NoError(t, b.PreflightSigValidated(nil))
+		}
+	}
+}
+
 func TestBatchSignersMustBeStrictlyOrdered(t *testing.T) {
 	b := NewBatch(testOuter)
 	b.AddInnerTransaction(makeTestPaymentFrom(testSigner1))

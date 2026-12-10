@@ -35,6 +35,10 @@ func (c *ConfidentialMPTClawback) UnmarshalJSON(data []byte) error {
 
 func (c *ConfidentialMPTClawback) TxType() tx.Type { return tx.TypeConfidentialMPTClawback }
 
+func (c *ConfidentialMPTClawback) hasHolder() bool {
+	return c.FieldPresent("Holder", c.Holder != "")
+}
+
 func (c *ConfidentialMPTClawback) GetFlagsMask(*amendment.Rules) uint32 { return tx.TfUniversalMask }
 
 func (c *ConfidentialMPTClawback) RequiredAmendments() [][32]byte {
@@ -61,7 +65,7 @@ func (c *ConfidentialMPTClawback) Validate() error {
 		return ter.Errorf(ter.TemINVALID, "invalid MPTokenIssuanceID")
 	}
 	accountID, accountErr := state.DecodeAccountID(c.Account)
-	holderID, holderErr := state.DecodeAccountID(c.Holder)
+	holderID, holderErr := tx.DecodeAccountIDField(c.Holder, c.hasHolder())
 	if accountErr != nil || holderErr != nil {
 		return ter.Errorf(ter.TemMALFORMED, "invalid clawback account")
 	}
@@ -90,7 +94,7 @@ func (c *ConfidentialMPTClawback) Preclaim(view tx.ReadOnlyLedgerView, _ tx.Engi
 	if account == nil {
 		return ter.TerNO_ACCOUNT
 	}
-	holderID, err := state.DecodeAccountID(c.Holder)
+	holderID, err := tx.DecodeAccountIDField(c.Holder, c.hasHolder())
 	if err != nil {
 		return ter.TemMALFORMED
 	}
@@ -136,7 +140,7 @@ func (c *ConfidentialMPTClawback) Preclaim(view tx.ReadOnlyLedgerView, _ tx.Engi
 
 func (c *ConfidentialMPTClawback) Apply(ctx *tx.ApplyContext) ter.Result {
 	id, _ := parseConfidentialID(c.MPTokenIssuanceID)
-	holderID, _ := state.DecodeAccountID(c.Holder)
+	holderID, _ := tx.DecodeAccountIDField(c.Holder, c.hasHolder())
 	issuance, issuanceKey, result := mptutil.ReadIssuance(ctx.View, id)
 	if result != ter.TesSUCCESS {
 		return ter.TecINTERNAL

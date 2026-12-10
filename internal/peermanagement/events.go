@@ -192,9 +192,8 @@ type Event struct {
 	// Payload is the message payload (for MessageReceived events).
 	Payload []byte
 
-	decodedEndpoints   *message.Endpoints
-	endpointsOversized bool
-	manifestCount      int
+	decodedEndpoints *message.Endpoints
+	manifestCount    int
 
 	// ManifestFrame carries an oversized manifest payload spooled to disk.
 	ManifestFrame *ManifestFrame

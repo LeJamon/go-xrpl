@@ -123,6 +123,11 @@ func (a *Aggregator) applyListInternalForMaster(globalManifest, localManifest []
 		// gate at ValidatorList.cpp:1373.
 		if manifestAccepted {
 			a.handleRevocation(pubKey, asyncDispatch)
+			if a.saveRevocation != nil {
+				if err := a.saveRevocation(manifestRaw); err != nil {
+					a.logger.Error("validator list: failed to save publisher revocation", "error", err, "publisher", hex.EncodeToString(pubKey[:]))
+				}
+			}
 		}
 		return Untrusted, pubKey, 0
 	}

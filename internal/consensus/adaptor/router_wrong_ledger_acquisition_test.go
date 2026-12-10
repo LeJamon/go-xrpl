@@ -45,7 +45,8 @@ func TestAdaptorRequestLedgerTracksExactConsensusTarget(t *testing.T) {
 			Nodes:      []message.LedgerNode{{NodeData: []byte{1, 2, 3}}},
 		}),
 	})
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(target), "matching reply must be consumed by the tracked acquisition")
+	require.Same(t, il, r.catchupReplay.fetchTracker.Find(target))
+	assert.Zero(t, il.Seq(), "a malformed header cannot establish the target sequence")
 }
 
 func TestHeldConsensusTargetRequiresEngineAcceptance(t *testing.T) {

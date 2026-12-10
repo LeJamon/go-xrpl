@@ -26,6 +26,11 @@ type Store interface {
 	Close() error
 }
 
+// PublisherAdder appends one publisher manifest without rewriting the table.
+type PublisherAdder interface {
+	AddPublisher(context.Context, []byte) error
+}
+
 type sqliteStore struct {
 	mu sync.RWMutex
 	db *sql.DB
@@ -178,6 +183,29 @@ func insertManifestRows(ctx context.Context, tx *sql.Tx, namespace manifestNames
 		if _, err := statement.ExecContext(ctx, append([]byte(nil), raw...)); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (s *sqliteStore) AddPublisher(ctx context.Context, raw []byte) error {
+	if s == nil {
+		return errors.New("manifest store: closed")
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errors.New("manifest store: closed")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("manifest store: begin add publisher: %w", err)
+	}
+	defer tx.Rollback()
+	if err := insertManifestRows(ctx, tx, publisherNamespace, [][]byte{raw}); err != nil {
+		return fmt.Errorf("manifest store: add publisher: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("manifest store: commit add publisher: %w", err)
 	}
 	return nil
 }

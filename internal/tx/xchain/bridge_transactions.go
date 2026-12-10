@@ -268,7 +268,7 @@ func (x *XChainCreateClaimID) Apply(ctx *tx.ApplyContext) ter.Result {
 		return ter.TecINTERNAL
 	}
 	claim.SetXChainClaimIDValue(claimID)
-	otherChainSource, err := state.DecodeAccountID(x.OtherChainSource)
+	otherChainSource, err := tx.DecodeAccountIDField(x.OtherChainSource, x.hasOtherChainSource())
 	if err != nil {
 		return ter.TecINTERNAL
 	}

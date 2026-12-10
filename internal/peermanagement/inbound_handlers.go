@@ -23,14 +23,6 @@ import (
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
-// peerSendQueueDropThreshold gates inbound handlers that would
-// otherwise enqueue heavy outbound work (e.g. handleGetObjectsMessage
-// queries). Mirrors rippled Tuning::dropSendQueue=192 (Tuning.h:49)
-// against its deeper send queue; we scale to 75% of DefaultSendBufferSize so
-// go-xrpl refuses new work before peer.Send returns
-// ErrSendBufferFull.
-const peerSendQueueDropThreshold = (DefaultSendBufferSize * 3) / 4
-
 const (
 	// These allowances exceed the protobuf tags, lengths, and repeated-message
 	// envelope for one reply item, keeping the pre-marshal budget conservative.
@@ -274,19 +266,9 @@ func (o *Overlay) handleGetObjectsMessage(evt Event) {
 			return
 		}
 
-		// Back-pressure gate — mirrors rippled
-		// PeerImp.cpp:2452-2456's send_queue_.size() >=
-		// Tuning::dropSendQueue early-return. Rippled's absolute
-		// threshold is 192 against a much deeper queue; go-xrpl's
-		// peer.send channel is DefaultSendBufferSize=64 deep, so we
-		// gate at 75% (peerSendQueueDropThreshold) to refuse new
-		// heavy work before the channel saturates and the next
-		// Send returns ErrSendBufferFull.
-		peer, peerOK := o.getPeer(evt.PeerID)
-		if peerOK && peer.SendQueueLen() >= peerSendQueueDropThreshold {
+		if o.peerSendQueueBusy(evt.PeerID) {
 			slog.Debug("TMGetObjects dropped: peer send queue saturated",
-				"t", "Overlay", "peer", evt.PeerID,
-				"sendq", peer.SendQueueLen())
+				"t", "Overlay", "peer", evt.PeerID)
 			return
 		}
 		switch gob.ObjType {
@@ -397,12 +379,17 @@ func (o *Overlay) submitRetainedServe(
 	reservation := evt.reservation.retain()
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(reservation.release) }
-	if !o.submitServeForPeerOwned(evt.PeerID, admission, func(ctx context.Context) {
+	if !o.submitServeForPeerOwned(evt, admission, func(ctx context.Context) {
 		defer release()
 		job(ctx)
 	}, release) {
 		release()
 	}
+}
+
+func (o *Overlay) peerSendQueueBusy(peerID PeerID) bool {
+	peer, ok := o.getPeer(peerID)
+	return ok && peer.sendQueueBusy()
 }
 
 func (o *Overlay) chargeServePeer(peerID PeerID, fee resource.Charge, reason string) {
@@ -429,13 +416,9 @@ func (o *Overlay) chargeServePeer(peerID PeerID, fee resource.Charge, reason str
 // A request below the serving range is dropped with an additional malformed
 // request charge. The heavy-burden charge is applied after the provider's
 // busy/stale guard, so a locally busy request is dropped without either a
-// heavy or no-reply charge. Building a pack snapshots the want ledger's
-// state+tx tree and walks up to fetchPackMaxObjects nodes — heavier than
-// rippled's diff. go-xrpl builds the pack inline (no jtPACK job queue to bound),
-// so the send-queue back-pressure gate in handleGetObjectsMessage handles
-// admission while the provider reports its own busy/stale state at execution.
+// heavy or no-reply charge.
 func (o *Overlay) serveFetchPackContext(ctx context.Context, peerID PeerID, req *message.GetObjectByHash) {
-	if err := ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil || o.peerSendQueueBusy(peerID) {
 		return
 	}
 	if len(req.LedgerHash) != 32 {
@@ -528,6 +511,7 @@ func (o *Overlay) handleHaveTransactionsMessage(evt Event) {
 	}
 
 	missing := make([]message.IndexedObject, 0, len(ht.Hashes))
+	seen := make(map[[32]byte]struct{}, min(len(ht.Hashes), MaxTxQueueSize))
 	for _, h := range ht.Hashes {
 		if len(h) != 32 {
 			o.IncPeerBadData(evt.PeerID, "have-transactions-hashsize")
@@ -535,6 +519,10 @@ func (o *Overlay) handleHaveTransactionsMessage(evt Event) {
 		}
 		var hash [32]byte
 		copy(hash[:], h)
+		if _, repeated := seen[hash]; repeated {
+			continue
+		}
+		seen[hash] = struct{}{}
 		if _, present := o.lookupTxRecord(hash); present {
 			// Rippled removes this hash from the peer's deferred queue when the
 			// peer confirms it already has the transaction.
@@ -634,21 +622,19 @@ func (o *Overlay) handleEndpointsMessage(evt Event) {
 	}
 
 	eps := evt.decodedEndpoints
-	oversized := evt.endpointsOversized
 	if eps == nil {
-		decoded, decodedOversized, err := message.DecodeEndpointsForPeer(evt.Payload)
+		decoded, err := message.DecodeEndpointsForPeer(evt.Payload)
 		if err != nil {
 			o.selectMessageCharge(&evt, resource.FeeInvalidData(), "endpoints-decode")
 			return
 		}
 		eps = decoded
-		oversized = decodedOversized
 	}
 	if eps.Version != 2 {
 		return
 	}
 
-	if oversized || len(eps.EndpointsV2) >= endpointsIngestMaxEntries {
+	if len(eps.EndpointsV2) >= endpointsIngestMaxEntries {
 		o.selectMessageCharge(&evt, resource.FeeUselessData(), "endpoints too large")
 		return
 	}
@@ -757,6 +743,9 @@ func (o *Overlay) serveDoTransactionsContext(ctx context.Context, peerID PeerID,
 	}
 	if len(req.Objects) > maxQueueSize {
 		o.chargeMalformedTransactionRequest(peerID, "get-objects-txn-too-big")
+		return
+	}
+	if o.peerSendQueueBusy(peerID) {
 		return
 	}
 	if o.txRecordProvider == nil {
@@ -932,7 +921,7 @@ func OversizedGetObjectByHashFee(query bool, limit int) resource.Charge {
 // PeerImp.cpp:2538 so a requester polling several peers can tell "I
 // don't have these" from a peer that never answered.
 func (o *Overlay) serveGetObjectsContext(ctx context.Context, peerID PeerID, req *message.GetObjectByHash) {
-	if err := ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil || o.peerSendQueueBusy(peerID) {
 		return
 	}
 	peer, exists := o.getPeer(peerID)

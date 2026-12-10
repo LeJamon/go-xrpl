@@ -1065,8 +1065,8 @@ func TestHandleEndpoints_OversizedFrameFee(t *testing.T) {
 			o, peer := newEndpointsTestOverlay(t, PeerID(16))
 			peer.setTracking(tc.tracking)
 			charges := recordPeerCharges(peer)
-			payload := append([]byte{0x08, tc.version}, peerEndpointEntries(endpointsIngestMaxEntries)...)
-			o.onMessageReceived(Event{PeerID: peer.ID(), MessageType: message.TypeEndpoints, Payload: payload})
+			eps := &message.Endpoints{Version: uint32(tc.version), EndpointsV2: make([]message.Endpointv2, endpointsIngestMaxEntries)}
+			o.onMessageReceived(Event{PeerID: peer.ID(), MessageType: message.TypeEndpoints, decodedEndpoints: eps})
 			require.Equal(t, tc.want, charges.String())
 			require.Empty(t, o.discovery.peers)
 		})

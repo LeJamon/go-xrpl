@@ -75,10 +75,7 @@ func TestTxSetIngress_RejectsUnsolicitedCompleteAndPartialData(t *testing.T) {
 	require.Greater(t, len(partialNodes), 1)
 	deliverTxSetData(t, f.router, 12, ldFromWire(partialID, partialNodes[:1]))
 
-	assert.Equal(t, []badDataCall{
-		{peerID: 11, reason: "txset-useless-unneeded"},
-		{peerID: 12, reason: "txset-useless-unneeded"},
-	}, f.net.badData())
+	assert.Empty(t, f.net.badData())
 
 	f.router.txSetAcquireMu.Lock()
 	_, completeAllocated := f.router.txSetAcquire[consensus.TxSetID(completeID)]
@@ -92,21 +89,19 @@ func TestTxSetIngress_RejectsUnsolicitedCompleteAndPartialData(t *testing.T) {
 	assert.Empty(t, engine.txSets, "unsolicited data must not reach Engine.OnTxSet")
 }
 
-func TestTxSetIngress_ChargesMalformedInvalidAndNonProgressData(t *testing.T) {
+func TestTxSetIngress_DropsMalformedAndChargesEmptyData(t *testing.T) {
 	tests := []struct {
 		name   string
 		nodes  []message.LedgerNode
 		reason string
 	}{
 		{
-			name:   "missing node data",
-			nodes:  []message.LedgerNode{{NodeID: make([]byte, shamap.NodeIDSize)}},
-			reason: "ledger-data-decode",
+			name:  "missing node data",
+			nodes: []message.LedgerNode{{NodeID: make([]byte, shamap.NodeIDSize)}},
 		},
 		{
-			name:   "invalid node id",
-			nodes:  []message.LedgerNode{{NodeID: []byte{1}, NodeData: []byte{1}}},
-			reason: "txset-baddata-nodeid",
+			name:  "invalid node id",
+			nodes: []message.LedgerNode{{NodeID: []byte{1}, NodeData: []byte{1}}},
 		},
 		{
 			name:   "empty reply",
@@ -127,10 +122,14 @@ func TestTxSetIngress_ChargesMalformedInvalidAndNonProgressData(t *testing.T) {
 				Nodes:      test.nodes,
 			})
 
-			assert.Equal(t, []badDataCall{{
-				peerID: 20 + uint64(i),
-				reason: test.reason,
-			}}, f.net.badData())
+			if test.reason == "" {
+				assert.Empty(t, f.net.badData())
+			} else {
+				assert.Equal(t, []badDataCall{{
+					peerID: 20 + uint64(i),
+					reason: test.reason,
+				}}, f.net.badData())
+			}
 			f.router.txSetAcquireMu.Lock()
 			state := f.router.txSetAcquire[id]
 			f.router.txSetAcquireMu.Unlock()
@@ -143,7 +142,7 @@ func TestTxSetIngress_ChargesMalformedInvalidAndNonProgressData(t *testing.T) {
 	}
 }
 
-func TestTxSetIngress_ChargesInvalidSHAMapReply(t *testing.T) {
+func TestTxSetIngress_InvalidSHAMapReplyIsNotCharged(t *testing.T) {
 	engine := &mockEngine{}
 	f := newRouterFixture(t, withEngine(engine), withoutIdentity(), withHeaderRequests())
 	_, rawID, wireNodes := buildTxSetForTest(t, 4)
@@ -160,16 +159,13 @@ func TestTxSetIngress_ChargesInvalidSHAMapReply(t *testing.T) {
 		},
 	})
 
-	assert.Equal(t, []badDataCall{{
-		peerID: 31,
-		reason: "txset-useless-nonprogress",
-	}}, f.net.badData())
+	assert.Empty(t, f.net.badData())
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
 	assert.Empty(t, engine.txSets)
 }
 
-func TestTxSetIngress_ChargesPostCompletionStraggler(t *testing.T) {
+func TestTxSetIngress_PostCompletionStragglerIsNotCharged(t *testing.T) {
 	engine := &mockEngine{}
 	f := newRouterFixture(t, withEngine(engine), withoutIdentity(), withHeaderRequests())
 	_, rawID, wireNodes := buildTxSetForTest(t, 4)
@@ -185,10 +181,7 @@ func TestTxSetIngress_ChargesPostCompletionStraggler(t *testing.T) {
 
 	deliverTxSetData(t, f.router, 41, complete)
 
-	assert.Equal(t, []badDataCall{{
-		peerID: 41,
-		reason: "txset-useless-unneeded",
-	}}, f.net.badData())
+	assert.Empty(t, f.net.badData())
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
 	assert.Len(t, engine.txSets, 1, "a straggler must not re-feed Engine.OnTxSet")
@@ -263,10 +256,7 @@ func TestTxSetIngress_BadRootThenNonRootIsInvalid(t *testing.T) {
 		},
 	}, 64)
 
-	require.Equal(t, []badDataCall{{
-		peerID: 64,
-		reason: "txset-useless-nonprogress",
-	}}, f.net.badData())
+	require.Empty(t, f.net.badData())
 	require.Equal(t, 1, len(txSetNodeRequests(f.net)), "the invalid rootless reply still re-requests the root")
 	assert.True(t, isShamapRootNodeID(lastTxSetNodeRequest(t, f.net).nodes[0]))
 

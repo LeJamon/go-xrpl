@@ -1,16 +1,4 @@
 // Copyright (c) go-xrpl contributors.
-//
-// Tests for B2 (PR #264 Round-7): suppression-hash domain must match
-// rippled's proposalUniqueId (sha512Half of an STObject-style serializer
-// over the decoded proposal fields) and sha512Half(val->serialized) for
-// validations (inner STValidation blob, not the TMValidation envelope).
-//
-// These tests are the TDD scaffolding for the replacement of hashPayload
-// in router.go. The key insight being pinned: semantically-equivalent
-// protobuf payloads MUST produce the same suppression hash, so mixed
-// Go/rippled peer dedup doesn't desynchronize just because one peer
-// re-marshaled the TMProposeSet / TMValidation envelope with different
-// framing.
 
 package adaptor
 
@@ -197,19 +185,12 @@ func TestSuppression_ProposalSemanticIdentity_SameHash(t *testing.T) {
 			"regression guard for B2 (router_dedup was hashing raw protobuf payload)")
 }
 
-// TestSuppression_ValidationHash_OfSerializedBlob pins that the
-// validation suppression hash is sha512Half of the inner STValidation
-// blob — matching rippled's `sha512Half(makeSlice(m->validation()))`
-// at PeerImp.cpp:2374. NOT the TMValidation protobuf envelope.
 func TestSuppression_ValidationHash_OfSerializedBlob(t *testing.T) {
 	val := buildTestValidation()
 	blob := serializeSTValidation(val)
 
 	got := hashValidationSuppression(blob)
 
-	// The contract: identical to a direct sha512Half(blob).
-	// Any deviation (e.g., hashing a TMValidation envelope, adding a
-	// prefix, using SHA256) would break dedup parity with rippled.
 	require.NotEqual(t, [32]byte{}, got,
 		"suppression hash over a nonempty blob must not be zero")
 

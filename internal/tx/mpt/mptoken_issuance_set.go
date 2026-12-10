@@ -56,6 +56,10 @@ func NewMPTokenIssuanceSet(account, issuanceID string) *MPTokenIssuanceSet {
 	}
 }
 
+func (m *MPTokenIssuanceSet) hasHolder() bool {
+	return m.FieldPresent("Holder", m.Holder != "")
+}
+
 func (m *MPTokenIssuanceSet) TxType() tx.Type {
 	return tx.TypeMPTokenIssuanceSet
 }
@@ -128,10 +132,10 @@ func (m *MPTokenIssuanceSet) PreflightRules(rules *amendment.Rules) error {
 	}
 
 	// DomainID and Holder cannot both be present.
-	if m.DomainID != nil && m.Holder != "" {
+	if m.DomainID != nil && m.hasHolder() {
 		return ter.Errorf(ter.TemMALFORMED, "cannot specify both DomainID and Holder")
 	}
-	if enableFlags&MPTokenIssuanceSetFlagSetCanHoldConfidentialBalance != 0 && m.Holder != "" {
+	if enableFlags&MPTokenIssuanceSetFlagSetCanHoldConfidentialBalance != 0 && m.hasHolder() {
 		return ter.Errorf(ter.TemMALFORMED, "confidential balance capability cannot target a holder")
 	}
 
@@ -154,7 +158,7 @@ func (m *MPTokenIssuanceSet) PreflightRules(rules *amendment.Rules) error {
 	}
 
 	if dynamicMPT {
-		if isMutate && m.Holder != "" {
+		if isMutate && m.hasHolder() {
 			return ter.Errorf(ter.TemMALFORMED, "Holder not allowed when mutating issuance")
 		}
 		if isMutate && m.GetFlags()&(MPTokenIssuanceSetFlagLock|MPTokenIssuanceSetFlagUnlock) != 0 {
@@ -183,7 +187,7 @@ func (m *MPTokenIssuanceSet) PreflightRules(rules *amendment.Rules) error {
 		}
 	}
 
-	if m.Holder != "" && (hasIssuerKey || hasAuditorKey) {
+	if m.hasHolder() && (hasIssuerKey || hasAuditorKey) {
 		return ter.Errorf(ter.TemMALFORMED, "encryption keys cannot target a holder")
 	}
 	if hasAuditorKey && !hasIssuerKey && !rotationEnabled(rules) {
@@ -263,8 +267,8 @@ func (m *MPTokenIssuanceSet) Preclaim(view tx.ReadOnlyLedgerView, config tx.Engi
 		return ter.TecNO_PERMISSION
 	}
 
-	if m.Holder != "" {
-		holderID, herr := state.DecodeAccountID(m.Holder)
+	if m.hasHolder() {
+		holderID, herr := tx.DecodeAccountIDField(m.Holder, true)
 		if herr != nil {
 			return ter.TemINVALID
 		}
@@ -377,7 +381,7 @@ func (m *MPTokenIssuanceSet) Apply(ctx *tx.ApplyContext) ter.Result {
 		return ter.TefINTERNAL
 	}
 
-	if m.Holder != "" {
+	if m.hasHolder() {
 		// Targeting a specific holder's MPToken
 		return m.setHolderToken(ctx, issuanceKey, issuance, txFlags)
 	}
@@ -391,7 +395,7 @@ const zeroHash256 = "00000000000000000000000000000000000000000000000000000000000
 
 // setHolderToken modifies a specific holder's MPToken (lock/unlock).
 func (m *MPTokenIssuanceSet) setHolderToken(ctx *tx.ApplyContext, issuanceKey keylet.Keylet, issuance *state.MPTokenIssuanceData, txFlags uint32) ter.Result {
-	holderID, err := state.DecodeAccountID(m.Holder)
+	holderID, err := tx.DecodeAccountIDField(m.Holder, true)
 	if err != nil {
 		return ter.TemINVALID
 	}

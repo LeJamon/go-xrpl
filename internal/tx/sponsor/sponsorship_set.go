@@ -85,6 +85,10 @@ func NewSponsorshipSet(account string) *SponsorshipSet {
 
 func (s *SponsorshipSet) TxType() tx.Type { return tx.TypeSponsorshipSet }
 
+func (s *SponsorshipSet) hasSponsee() bool {
+	return s.FieldPresent("Sponsee", s.Sponsee != "")
+}
+
 // Consequences reports a positive XRP FeeAmountDelta as the potential spend.
 func (s *SponsorshipSet) Consequences() tx.Consequences {
 	if s.FeeAmountDelta == nil || !s.FeeAmountDelta.IsNative() || s.FeeAmountDelta.Signum() <= 0 {
@@ -115,8 +119,8 @@ func (s *SponsorshipSet) Validate() error {
 		return ter.Errorf(ter.TemINVALID_FLAG, "cannot set and clear reserve-signature requirement")
 	}
 
-	hasSponsor := s.CounterpartySponsor != "" || s.GetCommon().HasField("CounterpartySponsor")
-	hasSponsee := s.Sponsee != "" || s.GetCommon().HasField("Sponsee")
+	hasSponsor := s.FieldPresent("CounterpartySponsor", s.CounterpartySponsor != "")
+	hasSponsee := s.hasSponsee()
 	if hasSponsor == hasSponsee {
 		return ter.Errorf(ter.TemMALFORMED, "exactly one of CounterpartySponsor and Sponsee is required")
 	}
@@ -165,16 +169,17 @@ func (s *SponsorshipSet) Validate() error {
 func (s *SponsorshipSet) parties() (sponsorID, sponseeID [20]byte, result ter.Result) {
 	sponsor := s.CounterpartySponsor
 	sponsee := s.Account
-	if s.Sponsee != "" || s.GetCommon().HasField("Sponsee") {
+	hasSponsee := s.hasSponsee()
+	if hasSponsee {
 		sponsor = s.Account
 		sponsee = s.Sponsee
 	}
 	var err error
-	sponsorID, err = state.DecodeAccountID(sponsor)
+	sponsorID, err = tx.DecodeAccountIDField(sponsor, !hasSponsee)
 	if err != nil {
 		return sponsorID, sponseeID, ter.TemMALFORMED
 	}
-	sponseeID, err = state.DecodeAccountID(sponsee)
+	sponseeID, err = tx.DecodeAccountIDField(sponsee, hasSponsee)
 	if err != nil {
 		return sponsorID, sponseeID, ter.TemMALFORMED
 	}
@@ -302,9 +307,7 @@ func (s *SponsorshipSet) create(
 		object.HasSponsor = true
 	}
 
-	ownerInsert, err := state.DirInsert(ctx.View, keylet.OwnerDir(sponsorID), objectKey.Key, false, func(dir *state.DirectoryNode) {
-		dir.Owner = sponsorID
-	})
+	ownerInsert, err := state.DirInsertOwner(ctx.View, sponsorID, objectKey.Key)
 	if err != nil {
 		if errors.Is(err, state.ErrDirFull) {
 			return ter.TecDIR_FULL
@@ -312,9 +315,7 @@ func (s *SponsorshipSet) create(
 		return ctx.Internal("insert sponsor owner directory", err)
 	}
 	object.OwnerNode = ownerInsert.Page
-	sponseeInsert, err := state.DirInsert(ctx.View, keylet.OwnerDir(sponseeID), objectKey.Key, false, func(dir *state.DirectoryNode) {
-		dir.Owner = sponseeID
-	})
+	sponseeInsert, err := state.DirInsertOwner(ctx.View, sponseeID, objectKey.Key)
 	if err != nil {
 		if errors.Is(err, state.ErrDirFull) {
 			return ter.TecDIR_FULL

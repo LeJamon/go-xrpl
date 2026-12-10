@@ -16,7 +16,8 @@ func TestRouter_MalformedMatchingBaseCannotFallThrough(t *testing.T) {
 	r, svc := f.router, f.svc
 	target := [32]byte{0x72}
 	seq := svc.GetClosedLedgerIndex() + 100
-	r.catchupReplay.fetchTracker.Track(inbound.New(target, seq, 7, nil))
+	acquisition := inbound.New(target, seq, 7, nil)
+	r.catchupReplay.fetchTracker.Track(acquisition)
 
 	ld := &message.LedgerData{
 		LedgerHash: target[:],
@@ -30,7 +31,8 @@ func TestRouter_MalformedMatchingBaseCannotFallThrough(t *testing.T) {
 		Payload: encodePayload(t, ld),
 	})
 
-	require.Nil(t, r.catchupReplay.fetchTracker.Find(target))
+	require.Same(t, acquisition, r.catchupReplay.fetchTracker.Find(target))
+	require.False(t, acquisition.Snapshot().HaveHeader)
 	require.True(t, svc.NeedsInitialSync())
 	require.Empty(t, engine.getLedgers())
 }

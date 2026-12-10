@@ -1184,7 +1184,7 @@ func (o *Overlay) consensusControlEventLoop(ctx context.Context) error {
 }
 
 func (o *Overlay) submitServeForPeerOwned(
-	peerID PeerID,
+	evt Event,
 	admission resource.Charge,
 	job func(context.Context),
 	discard func(),
@@ -1192,60 +1192,55 @@ func (o *Overlay) submitServeForPeerOwned(
 	if job == nil {
 		return false
 	}
+	peerID := evt.PeerID
 	peer, exists := o.getPeer(peerID)
 	if peerID != 0 && !exists {
 		return false
 	}
-	if exists && peer.closed.Load() {
-		return false
-	}
-	if exists && admission.Cost() > 0 {
-		peer.Charge(admission, "serve request admission")
-	}
 	o.lifecycleMu.Lock()
-	scheduler := o.serveScheduler
-	serveCtx := o.ctx
-	lifecycleState := o.lifecycleState
-	o.lifecycleMu.Unlock()
-	if lifecycleState == overlayLifecycleStopping || lifecycleState == overlayLifecycleStopped {
+	if o.lifecycleState == overlayLifecycleStopping || o.lifecycleState == overlayLifecycleStopped {
+		o.lifecycleMu.Unlock()
 		o.droppedServeJobs.Add(1)
-		if exists {
-			peer.Charge(resource.FeeRequestNoReply(), "serve scheduler stopped")
-		}
 		return false
-	}
-	if scheduler == nil {
-		if exists {
-			peer.sendMu.RLock()
-			closed := peer.closed.Load() || peer.gracefulClosing
-			peer.sendMu.RUnlock()
-			if closed {
-				return false
-			}
-		}
-		job(context.Background())
-		return true
 	}
 	if exists {
 		peer.sendMu.RLock()
 		if peer.closed.Load() || peer.gracefulClosing {
 			peer.sendMu.RUnlock()
+			o.lifecycleMu.Unlock()
 			return false
 		}
-		accepted := scheduler.SubmitOwned(serveCtx, peerID, job, discard)
-		peer.sendMu.RUnlock()
-		if accepted {
-			return true
-		}
-	} else if scheduler.SubmitOwned(serveCtx, peerID, job, discard) {
-		return true
 	}
-	o.droppedServeJobs.Add(1)
+	scheduler := o.serveScheduler
+	result := serveAccepted
+	if scheduler != nil {
+		result = scheduler.submitOwned(o.ctx, peerID, 0, job, discard)
+	}
 	if exists {
-		peer.Charge(resource.FeeRequestNoReply(), "serve scheduler saturated")
+		peer.sendMu.RUnlock()
 	}
-	slog.Debug("serve job dropped: scheduler saturated", "t", "Overlay", "peer", peerID)
-	return false
+	o.lifecycleMu.Unlock()
+
+	if result != serveAccepted {
+		o.droppedServeJobs.Add(1)
+	}
+	if result == serveRejected {
+		return false
+	}
+	if exists && admission.Cost() > 0 {
+		o.selectMessageCharge(&evt, admission, "serve request admission")
+	}
+	if result == serveFull {
+		if exists {
+			peer.Charge(resource.FeeRequestNoReply(), "serve scheduler saturated")
+		}
+		slog.Debug("serve job dropped: scheduler saturated", "t", "Overlay", "peer", peerID)
+		return false
+	}
+	if scheduler == nil {
+		job(context.Background())
+	}
+	return true
 }
 
 // cancelServePeer disposes queued work and propagates cancellation to any

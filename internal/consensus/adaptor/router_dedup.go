@@ -65,16 +65,9 @@ func hashProposalSuppressionChecked(p *consensus.Proposal) ([32]byte, error) {
 	return sha512half.Sum(buf), nil
 }
 
-// hashValidationSuppression returns the suppression key for a
-// validation: the SHA512-Half of the inner, canonical STValidation blob
-// carried in the `validation` field of the TMValidation envelope — NOT
-// the envelope itself. Callers must pass the decoded inner blob
-// (*message.Validation.Validation) and MUST NOT re-serialize it from the
-// parsed consensus.Validation struct: STValidation field ordering means a
-// round-trip can produce different bytes for a semantically-identical
-// validation, which would desync suppression keys across peers.
+// Preserve the inner STValidation bytes as received. Reserializing can change field order.
 func hashValidationSuppression(serializedSTValidation []byte) [32]byte {
-	return sha512half.Sum(serializedSTValidation)
+	return sha512half.Sum(protocol.HashPrefixValidation().Bytes(), serializedSTValidation)
 }
 
 // appendVLPrefix writes the XRPL variable-length length prefix: for

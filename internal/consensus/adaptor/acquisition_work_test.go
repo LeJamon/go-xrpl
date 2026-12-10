@@ -627,10 +627,10 @@ func TestApplyAcquisitionData_DuplicateBaseIsNotUseful(t *testing.T) {
 	router, closed := f.router, f.svc.GetClosedLedger()
 	ledger := inbound.New(closed.Hash(), closed.Sequence(), 1, serveTestLogger())
 	data := &message.LedgerData{InfoType: message.LedgerInfoBase, Nodes: router.buildLedgerBaseNodes(context.Background(), closed)}
-	first, _, _, _, err := applyAcquisitionData(t.Context(), ledger, data)
+	first, _, _, err := applyAcquisitionData(t.Context(), ledger, data)
 	require.NoError(t, err)
 	assert.Equal(t, 2, first)
-	duplicate, _, _, _, err := applyAcquisitionData(t.Context(), ledger, data)
+	duplicate, _, _, err := applyAcquisitionData(t.Context(), ledger, data)
 	require.NoError(t, err)
 	assert.Zero(t, duplicate)
 }
@@ -639,19 +639,18 @@ func TestApplyAcquisitionData_ZeroAccountHashFailsWithoutCharge(t *testing.T) {
 	headerData := header.AddRaw(header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 200, TxHash: [32]byte{1}}, false)
 	ledgerHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 	ledger := inbound.New(ledgerHash, 200, 1, serveTestLogger())
-	useful, badKind, remove, complete, err := applyAcquisitionData(t.Context(), ledger, &message.LedgerData{
+	useful, remove, complete, err := applyAcquisitionData(t.Context(), ledger, &message.LedgerData{
 		InfoType: message.LedgerInfoBase,
 		Nodes:    []message.LedgerNode{{NodeData: headerData}},
 	})
 	require.ErrorIs(t, err, inbound.ErrHeaderRejected)
 	assert.Zero(t, useful)
-	assert.Empty(t, badKind, "the peer sent the header asked for")
 	assert.True(t, remove)
 	assert.False(t, complete)
 	assert.Equal(t, inbound.StateFailed, ledger.State())
 }
 
-func TestApplyAcquisitionData_InnerAtLeafDepthChargesAndFails(t *testing.T) {
+func TestApplyAcquisitionData_InnerAtLeafDepthFails(t *testing.T) {
 	const leafDepth = 64
 	wires := make([][]byte, leafDepth+1)
 	child := [32]byte{1}
@@ -664,7 +663,7 @@ func TestApplyAcquisitionData_InnerAtLeafDepthChargesAndFails(t *testing.T) {
 	headerData := header.AddRaw(header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 200, AccountHash: child}, false)
 	ledgerHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 	ledger := inbound.New(ledgerHash, 200, 1, serveTestLogger())
-	_, _, _, _, err := applyAcquisitionData(t.Context(), ledger, &message.LedgerData{
+	_, _, _, err := applyAcquisitionData(t.Context(), ledger, &message.LedgerData{
 		InfoType: message.LedgerInfoBase,
 		Nodes:    []message.LedgerNode{{NodeData: headerData}, {NodeData: wires[0]}},
 	})
@@ -676,12 +675,11 @@ func TestApplyAcquisitionData_InnerAtLeafDepthChargesAndFails(t *testing.T) {
 		require.NoError(t, err)
 		nodes = append(nodes, message.LedgerNode{NodeData: wires[depth], NodeID: id.Bytes()})
 	}
-	_, badKind, remove, complete, err := applyAcquisitionData(t.Context(), ledger, &message.LedgerData{
+	_, remove, complete, err := applyAcquisitionData(t.Context(), ledger, &message.LedgerData{
 		InfoType: message.LedgerInfoAsNode,
 		Nodes:    nodes,
 	})
 	require.ErrorIs(t, err, shamap.ErrMapInvalid)
-	assert.Equal(t, "ledger-data-state", badKind)
 	assert.True(t, remove)
 	assert.False(t, complete)
 }
@@ -695,9 +693,8 @@ func TestProcessAcquisitionWork_BaseReplyCannotPoisonSharedAcquisition(t *testin
 	tests := []struct {
 		name       string
 		firstNodes []message.LedgerNode
-		badData    bool
 	}{
-		{name: "malformed", firstNodes: []message.LedgerNode{{NodeData: []byte{0x01}}}, badData: true},
+		{name: "malformed", firstNodes: []message.LedgerNode{{NodeData: []byte{0x01}}}},
 		{name: "header only", firstNodes: valid[:1]},
 	}
 	for _, tt := range tests {
@@ -715,11 +712,6 @@ func TestProcessAcquisitionWork_BaseReplyCannotPoisonSharedAcquisition(t *testin
 			require.NoError(t, first.err)
 			assert.False(t, first.remove)
 			assert.Equal(t, inbound.StateWantBase, ledger.State())
-			if tt.badData {
-				assert.Equal(t, []acquisitionBadData{{peerID: 11, kind: "ledger-data-base"}}, first.badData)
-			} else {
-				assert.Empty(t, first.badData)
-			}
 
 			require.True(t, ledger.AddPeer(22))
 			second := processAcquisitionWork(t.Context(), ledger, []acquisitionWorkEvent{{
@@ -732,7 +724,6 @@ func TestProcessAcquisitionWork_BaseReplyCannotPoisonSharedAcquisition(t *testin
 			}})
 			require.NoError(t, second.err)
 			assert.False(t, second.remove)
-			assert.Empty(t, second.badData)
 			assert.NotEqual(t, inbound.StateWantBase, ledger.State())
 		})
 	}
@@ -1132,7 +1123,6 @@ func TestAcquisitionWork_FailureControlPreemptsBatchedData(t *testing.T) {
 	require.NoError(t, result.err)
 	assert.True(t, result.remove)
 	assert.True(t, result.timerFailure)
-	assert.Empty(t, result.badData)
 }
 
 func TestAcquisitionWork_FailureSnapshotDoesNotScanNodeStore(t *testing.T) {

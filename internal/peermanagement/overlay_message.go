@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/crypto"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	"github.com/LeJamon/go-xrpl/protocol"
@@ -371,8 +372,15 @@ func (o *Overlay) dispatchReplayDeltaRequest(evt Event) {
 	if !ok {
 		return
 	}
-	o.submitRetainedServe(evt, resource.FeeModerateBurdenPeer(),
+	o.selectMessageCharge(&evt, resource.FeeModerateBurdenPeer(), "replay delta request")
+	if o.peerSendQueueBusy(evt.PeerID) {
+		return
+	}
+	o.submitRetainedServe(evt, resource.Charge{},
 		func(ctx context.Context) {
+			if o.peerSendQueueBusy(evt.PeerID) {
+				return
+			}
 			if err := o.ledgerSync.HandleMessage(ctx, evt.PeerID, req); err != nil &&
 				!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 				slog.Debug("ReplayDeltaRequest handler error", "t", "Overlay", "peer", evt.PeerID, "err", err)
@@ -397,8 +405,15 @@ func (o *Overlay) dispatchProofPathRequest(evt Event) {
 	if !ok {
 		return
 	}
-	o.submitRetainedServe(evt, resource.FeeModerateBurdenPeer(),
+	o.selectMessageCharge(&evt, resource.FeeModerateBurdenPeer(), "proof path request")
+	if o.peerSendQueueBusy(evt.PeerID) {
+		return
+	}
+	o.submitRetainedServe(evt, resource.Charge{},
 		func(ctx context.Context) {
+			if o.peerSendQueueBusy(evt.PeerID) {
+				return
+			}
 			if err := o.ledgerSync.HandleMessage(ctx, evt.PeerID, req); err != nil &&
 				!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 				slog.Debug("ProofPathRequest handler error", "t", "Overlay", "peer", evt.PeerID, "err", err)
@@ -510,10 +525,7 @@ func (o *Overlay) handleSquelchMessage(evt Event) {
 	if !ok {
 		return
 	}
-	// Validator pubkey must be a 33-byte compressed secp256k1 point.
-	// Silently dropping would let a peer spam bogus TMSquelch frames
-	// without penalty, so charge bad data.
-	if len(sq.ValidatorPubKey) != 33 {
+	if crypto.PublicKeyType(sq.ValidatorPubKey) == crypto.KeyTypeUnknown {
 		slog.Debug("Squelch malformed pubkey",
 			"t", "Overlay", "peer", evt.PeerID, "len", len(sq.ValidatorPubKey))
 		o.selectMessageChargeReason(&evt, "squelch-malformed-pubkey")
@@ -539,7 +551,7 @@ func (o *Overlay) handleSquelchMessage(evt Event) {
 		return
 	}
 	duration := time.Duration(sq.SquelchDuration) * time.Second
-	if ok, reason := peer.addSquelch(sq.ValidatorPubKey, duration); !ok {
+	if ok, reason := peer.addSquelch(sq.ValidatorPubKey, duration); !ok && reason != "" {
 		o.selectMessageChargeReason(&evt, reason)
 		slog.Debug("Squelch ignored: invalid duration", "t", "Overlay", "peer", evt.PeerID, "duration", sq.SquelchDuration)
 	}

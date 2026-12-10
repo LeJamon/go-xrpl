@@ -71,18 +71,17 @@ func newLedgerNodeChargeAcquisition(t *testing.T, r *Router, transaction bool) (
 	return ledger, valid
 }
 
-func TestRouter_HandleLedgerData_InvalidNodeReference_ChargesOnceAndRecovers(t *testing.T) {
+func TestRouter_HandleLedgerData_InvalidNodeReference_NotChargedAndRecovers(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		infoType    message.LedgerInfoType
-		reason      string
 		transaction bool
 		badHash     bool
 	}{
-		{name: "state", infoType: message.LedgerInfoAsNode, reason: "ledger-data-state"},
-		{name: "transaction", infoType: message.LedgerInfoTxNode, reason: "ledger-data-tx", transaction: true},
-		{name: "state hash mismatch", infoType: message.LedgerInfoAsNode, reason: "ledger-data-state", badHash: true},
-		{name: "transaction hash mismatch", infoType: message.LedgerInfoTxNode, reason: "ledger-data-tx", transaction: true, badHash: true},
+		{name: "state", infoType: message.LedgerInfoAsNode},
+		{name: "transaction", infoType: message.LedgerInfoTxNode, transaction: true},
+		{name: "state hash mismatch", infoType: message.LedgerInfoAsNode, badHash: true},
+		{name: "transaction hash mismatch", infoType: message.LedgerInfoTxNode, transaction: true, badHash: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRouterFixture(t, withReplaySupport(), withUNL())
@@ -117,7 +116,7 @@ func TestRouter_HandleLedgerData_InvalidNodeReference_ChargesOnceAndRecovers(t *
 				}),
 			})
 
-			require.Equal(t, []netCall{{method: "IncPeerBadData", peer: 7, reason: tc.reason}}, f.net.calls("IncPeerBadData"))
+			require.Empty(t, f.net.calls("IncPeerBadData"))
 			afterMalformed := ledger.Snapshot()
 			require.False(t, afterMalformed.Failed)
 			require.Equal(t, before.StateUseful, afterMalformed.StateUseful)
@@ -135,7 +134,7 @@ func TestRouter_HandleLedgerData_InvalidNodeReference_ChargesOnceAndRecovers(t *
 				}),
 			})
 
-			require.Equal(t, []netCall{{method: "IncPeerBadData", peer: 7, reason: tc.reason}}, f.net.calls("IncPeerBadData"))
+			require.Empty(t, f.net.calls("IncPeerBadData"))
 			afterValid := ledger.Snapshot()
 			require.False(t, afterValid.Failed)
 			require.Equal(t, inbound.StateWantState, ledger.State())
@@ -212,7 +211,6 @@ func TestLedgerDataControlStatesDoNotCharge(t *testing.T) {
 				require.True(t, ledger.IsRetired())
 				require.ErrorIs(t, result.err, context.Canceled)
 				require.NotErrorIs(t, result.err, inbound.ErrPersistence)
-				require.Empty(t, result.badData, "worker control states must not charge")
 			})
 		}
 	}

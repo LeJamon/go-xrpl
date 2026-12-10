@@ -1013,9 +1013,7 @@ func EnsureHolding(view state.LedgerView, id [24]byte, holder [20]byte, flags ui
 		return ter.TefINTERNAL
 	}
 
-	dirResult, err := state.DirInsert(view, keylet.OwnerDir(holder), k.Key, false, func(dir *state.DirectoryNode) {
-		dir.Owner = holder
-	})
+	dirResult, err := state.DirInsertOwner(view, holder, k.Key)
 	if err != nil {
 		return ter.TecDIR_FULL
 	}
