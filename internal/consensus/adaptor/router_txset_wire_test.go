@@ -2,7 +2,6 @@ package adaptor
 
 import (
 	"bytes"
-	"sync"
 	"testing"
 	"time"
 
@@ -14,53 +13,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// txsetRecordingSender captures SendToPeer calls so tests can inspect
-// the exact wire frames the router emits when serving a tx-set request.
-// Other tx-set methods are inherited from noopSender so the
-// tests don't have to stub the full surface.
-type txsetRecordingSender struct {
-	noopSender
-	mu         sync.Mutex
-	sentFrames []sentFrame
-}
-
 type sentFrame struct {
 	peerID uint64
 	frame  []byte
 }
 
-func (s *txsetRecordingSender) SendToPeer(peerID uint64, frame []byte) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.sentFrames = append(s.sentFrames, sentFrame{peerID: peerID, frame: append([]byte(nil), frame...)})
-	return nil
-}
-
-func (s *txsetRecordingSender) sentTo(peerID uint64) []sentFrame {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []sentFrame
-	for _, f := range s.sentFrames {
-		if f.peerID == peerID {
-			out = append(out, f)
+func sendToPeerFrames(net *fakeNetwork, peerID uint64) [][]byte {
+	var out [][]byte
+	for _, c := range net.calls("SendToPeer") {
+		if c.peer == peerID {
+			out = append(out, c.frame)
 		}
 	}
 	return out
-}
-
-func newTxSetWireAdaptor(t *testing.T) (*Adaptor, *txsetRecordingSender) {
-	t.Helper()
-	svc := newTestLedgerService(t)
-	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
-	require.NoError(t, err)
-	rs := &txsetRecordingSender{}
-	a := New(Config{
-		LedgerService: svc,
-		Sender:        rs,
-		Identity:      identity,
-		Validators:    []consensus.NodeID{identity.NodeID},
-	})
-	return a, rs
 }
 
 // decodeFrame strips the 6-byte length+type header that encodeFrame adds
@@ -112,11 +77,9 @@ func decodeFrame(t *testing.T, frame []byte) (message.MessageType, message.Messa
 //     reconstructs the original blobs — i.e. the wire format
 //     round-trips through the canonical consumer path.
 func TestRouter_GetLedger_TsCandidate_ServesCachedTxSet(t *testing.T) {
-	engine := &mockEngine{}
-	adaptor, rs := newTxSetWireAdaptor(t)
 	inbox := make(chan *peermanagement.InboundMessage, 4)
-
-	router := newTestRouter(engine, adaptor, inbox)
+	f := newRouterFixture(t, withEngine(&mockEngine{}), withInbox(inbox))
+	adaptor, router := f.adaptor, f.router
 
 	ctx := t.Context()
 	go router.Run(ctx)
@@ -150,13 +113,13 @@ func TestRouter_GetLedger_TsCandidate_ServesCachedTxSet(t *testing.T) {
 	}
 
 	require.Eventually(t, func() bool {
-		return len(rs.sentTo(7)) > 0
+		return len(sendToPeerFrames(f.net, 7)) > 0
 	}, progressTimeout, 10*time.Millisecond, "router did not respond to liTS_CANDIDATE request")
 
-	frames := rs.sentTo(7)
+	frames := sendToPeerFrames(f.net, 7)
 	require.Len(t, frames, 1, "expected exactly one response frame")
 
-	msgType, decoded := decodeFrame(t, frames[0].frame)
+	msgType, decoded := decodeFrame(t, frames[0])
 	require.Equal(t, message.TypeLedgerData, msgType)
 	resp, ok := decoded.(*message.LedgerData)
 	require.True(t, ok, "decoded message must be LedgerData")
@@ -219,10 +182,10 @@ func TestRouter_GetLedger_TsCandidate_ServesCachedTxSet(t *testing.T) {
 			}),
 		}
 		require.Eventually(t, func() bool {
-			return len(rs.sentTo(7)) > frameCount
+			return len(sendToPeerFrames(f.net, 7)) > frameCount
 		}, progressTimeout, 10*time.Millisecond, "router did not answer missing-node follow-up")
-		followupFrames := rs.sentTo(7)
-		_, decoded = decodeFrame(t, followupFrames[frameCount].frame)
+		followupFrames := sendToPeerFrames(f.net, 7)
+		_, decoded = decodeFrame(t, followupFrames[frameCount])
 		followup, ok := decoded.(*message.LedgerData)
 		require.True(t, ok, "follow-up must be LedgerData")
 		require.NotEmpty(t, followup.Nodes, "follow-up must make progress")
@@ -244,14 +207,11 @@ func TestRouter_GetLedger_TsCandidate_ServesCachedTxSet(t *testing.T) {
 // through getTxSet without reply when InboundTransactions doesn't
 // have the set and no relay candidate is configured.
 func TestRouter_GetLedger_TsCandidate_UnknownTxSet_NoResponse(t *testing.T) {
-	engine := &mockEngine{}
-	adaptor, rs := newTxSetWireAdaptor(t)
 	inbox := make(chan *peermanagement.InboundMessage, 4)
-
-	router := newTestRouter(engine, adaptor, inbox)
+	f := newRouterFixture(t, withEngine(&mockEngine{}), withInbox(inbox))
 
 	ctx := t.Context()
-	go router.Run(ctx)
+	go f.router.Run(ctx)
 
 	// Hash that's intentionally never cached.
 	unknownID := consensus.TxSetID{0xDE, 0xAD, 0xBE, 0xEF}
@@ -268,7 +228,7 @@ func TestRouter_GetLedger_TsCandidate_UnknownTxSet_NoResponse(t *testing.T) {
 
 	// Give the router time to process and (incorrectly, if regressed) reply.
 	time.Sleep(50 * time.Millisecond)
-	assert.Empty(t, rs.sentTo(9), "router must not respond when tx set is unknown")
+	assert.Empty(t, sendToPeerFrames(f.net, 9), "router must not respond when tx set is unknown")
 }
 
 // TestRouter_LedgerData_TsCandidate_FeedsEngine pins the
@@ -281,10 +241,9 @@ func TestRouter_GetLedger_TsCandidate_UnknownTxSet_NoResponse(t *testing.T) {
 // and stays at propose_seq=0.
 func TestRouter_LedgerData_TsCandidate_FeedsEngine(t *testing.T) {
 	engine := &mockEngine{}
-	adaptor, _ := newTxSetWireAdaptor(t)
 	inbox := make(chan *peermanagement.InboundMessage, 4)
-
-	router := newTestRouter(engine, adaptor, inbox)
+	f := newRouterFixture(t, withEngine(engine), withInbox(inbox))
+	adaptor, router := f.adaptor, f.router
 
 	ctx := t.Context()
 	go router.Run(ctx)

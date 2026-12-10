@@ -46,15 +46,15 @@ func TestReplayResponseWorkerBackpressureAndShutdown(t *testing.T) {
 }
 
 func TestReplayResponseWorkerClassifiesAfterMemoryRelease(t *testing.T) {
-	r, recorder := makeRouterWithBadDataRecorder(t)
-	c := r.catchupReplay
+	f := newRouterFixture(t, withReplaySupport(), withUNL())
+	c := f.router.catchupReplay
 	const capacity = 1 << 20
 	budget := shamap.NewAcquisitionBudget(capacity)
 	require.NoError(t, c.setAcquisitionMemoryBudgetValue(budget))
 	require.True(t, budget.TryReserveReplayProcessing(capacity))
 	worker := newReplayResponseWorker(t.Context(), c)
 	t.Cleanup(worker.stop)
-	resp, _, _ := buildEmptyClosedSuccessorResponse(t, r.adaptor.LedgerService())
+	resp, _, _ := buildEmptyClosedSuccessorResponse(t, f.svc)
 	// The leaf meets the 48-byte wire minimum but is not a transaction.
 	resp.Transactions = [][]byte{make([]byte, 48)}
 	job := replayResponseJob{msg: &peermanagement.InboundMessage{PeerID: 7, Type: message.TypeReplayDeltaResponse, Payload: encodePayload(t, resp)}}
@@ -73,10 +73,10 @@ func TestReplayResponseWorkerClassifiesAfterMemoryRelease(t *testing.T) {
 	select {
 	case result := <-worker.resultsChannel():
 		require.ErrorIs(t, result.verifyErr, inbound.ErrReplayMalformed)
-		r.handleReplayResponseResult(result)
+		f.router.handleReplayResponseResult(result)
 	case <-time.After(progressTimeout):
 		t.Fatal("worker did not resume after processing memory became available")
 	}
-	require.Equal(t, []badDataCall{{peerID: 7, reason: "replay-delta-malformed"}}, recorder.getBadDataCalls())
+	require.Equal(t, []netCall{{method: "IncPeerBadData", peer: 7, reason: "replay-delta-malformed"}}, f.net.calls("IncPeerBadData"))
 	require.Zero(t, budget.Snapshot().Used)
 }

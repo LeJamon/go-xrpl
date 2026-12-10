@@ -25,10 +25,9 @@ func serveTestLogger() *slog.Logger {
 // header, a go-xrpl node could not catch up from another go-xrpl node.
 func TestServeLedger_BaseAndStateRoundTripToAcquisition(t *testing.T) {
 	t.Parallel()
-	adaptor, _ := newTxSetWireAdaptor(t)
-	router := newTestRouter(&mockEngine{}, adaptor, nil)
+	router := newRouterFixture(t, withEngine(&mockEngine{})).router
 
-	l := adaptor.LedgerService().GetClosedLedger()
+	l := router.adaptor.LedgerService().GetClosedLedger()
 	require.NotNil(t, l)
 	hash := l.Hash()
 	seq := l.Sequence()
@@ -83,10 +82,9 @@ func TestServeLedger_BaseAndStateRoundTripToAcquisition(t *testing.T) {
 // non-empty (PeerImp.cpp:3139-3148).
 func TestBuildLedgerBaseNodes_EmptyTxTreeOmitsTxRoot(t *testing.T) {
 	t.Parallel()
-	adaptor, _ := newTxSetWireAdaptor(t)
-	router := newTestRouter(&mockEngine{}, adaptor, nil)
+	router := newRouterFixture(t, withEngine(&mockEngine{})).router
 
-	l := adaptor.LedgerService().GetClosedLedger()
+	l := router.adaptor.LedgerService().GetClosedLedger()
 	require.NotNil(t, l)
 
 	txHash, err := l.TxMapHash()

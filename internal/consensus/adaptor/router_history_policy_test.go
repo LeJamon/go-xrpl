@@ -21,7 +21,8 @@ func TestHistoryWindowMinimum(t *testing.T) {
 }
 
 func TestHistoryBackfillDisabledDoesNotDisableConsensusAcquisition(t *testing.T) {
-	r, _, sender, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	defer svc.Stop()
 	r.catchupReplay.configureHistoryBackfill(false, 256, false)
 	tip := svc.GetValidatedLedgerIndex()
@@ -32,13 +33,14 @@ func TestHistoryBackfillDisabledDoesNotDisableConsensusAcquisition(t *testing.T)
 	r.catchupReplay.armHistoryBackfill()
 	require.Zero(t, r.catchupReplay.history.seq)
 	require.Nil(t, r.catchupReplay.prepareHistoryAcquisition(tip-1, historyHash, 7))
-	require.Empty(t, sender.legacyCalls())
+	require.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 	require.True(t, r.catchupReplay.startLedgerAcquisition(tip+1, [32]byte{0xC3}, 7))
-	require.NotZero(t, len(sender.replayCalls())+len(sender.legacyCalls()))
+	require.NotZero(t, len(f.net.calls("RequestReplayDelta"))+len(f.net.calls("RequestLedgerBaseFromPeer")))
 }
 
 func TestHistoryBackfillWindowCancelsOnlyExpiredHistory(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	defer svc.Stop()
 	r.catchupReplay.configureHistoryBackfill(true, 256, false)
 	old := inbound.NewHistory([32]byte{1}, 743, 7, r.logger)
@@ -64,7 +66,8 @@ func TestHistoryBackfillWindowCancelsOnlyExpiredHistory(t *testing.T) {
 }
 
 func TestHistoryBackfillWindowCancelsWorkerIO(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	defer svc.Stop()
 	lane := newAcquisitionWorkLane(1)
 	entered := make(chan struct{})
@@ -96,7 +99,8 @@ func TestHistoryBackfillWindowCancelsWorkerIO(t *testing.T) {
 }
 
 func TestHistoryBackfillRespectsWindowAndOnlineFloor(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	defer svc.Stop()
 	for svc.GetValidatedLedgerIndex() < 6 {
 		_, err := svc.AcceptLedger(context.Background())
@@ -117,7 +121,8 @@ func TestHistoryBackfillRespectsWindowAndOnlineFloor(t *testing.T) {
 }
 
 func TestHistoryBackfillLowTipAllowsEveryPriorLedger(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	defer svc.Stop()
 	for svc.GetValidatedLedgerIndex() < 3 {
 		_, err := svc.AcceptLedger(context.Background())
@@ -130,7 +135,8 @@ func TestHistoryBackfillLowTipAllowsEveryPriorLedger(t *testing.T) {
 }
 
 func TestHistoryBackfillDepthOneKeepsParentAndCancelsOlder(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	defer svc.Stop()
 	r.catchupReplay.configureHistoryBackfill(true, 1, false)
 	parent := inbound.NewHistory([32]byte{0x11}, 999, 7, r.logger)
@@ -148,7 +154,8 @@ func TestHistoryBackfillDepthOneKeepsParentAndCancelsOlder(t *testing.T) {
 }
 
 func TestHistoryBackfillMaxTipKeepsInclusiveBoundary(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	defer svc.Stop()
 	const depth = uint32(256)
 	tip := ^uint32(0)
@@ -166,7 +173,8 @@ func TestHistoryBackfillMaxTipKeepsInclusiveBoundary(t *testing.T) {
 }
 
 func TestHistoryBackfillRestartSkipsCompleteLedgers(t *testing.T) {
-	r, _, sender, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	defer svc.Stop()
 	for svc.GetValidatedLedgerIndex() < 8 {
 		_, err := svc.AcceptLedger(context.Background())
@@ -176,11 +184,12 @@ func TestHistoryBackfillRestartSkipsCompleteLedgers(t *testing.T) {
 	trackCatchupPeer(r, 7, 8)
 	r.catchupReplay.armHistoryBackfill()
 	require.Zero(t, r.catchupReplay.history.seq, "all retained history is already complete")
-	require.Empty(t, sender.legacyCalls())
+	require.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 }
 
 func TestHistoryBackfillLateResultCannotReviveDisabledWork(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	defer svc.Stop()
 	r.catchupReplay.configureHistoryBackfill(false, 256, false)
 	il := inbound.NewHistory([32]byte{9}, 1, 7, r.logger)
@@ -192,7 +201,8 @@ func TestHistoryBackfillLateResultCannotReviveDisabledWork(t *testing.T) {
 }
 
 func TestHistoryBackfillNewestMissingFirst(t *testing.T) {
-	r, _, sender, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	defer svc.Stop()
 	for svc.GetValidatedLedgerIndex() < 6 {
 		_, err := svc.AcceptLedger(context.Background())
@@ -207,8 +217,8 @@ func TestHistoryBackfillNewestMissingFirst(t *testing.T) {
 	r.catchupReplay.armHistoryBackfill()
 	require.Nil(t, r.catchupReplay.fetchTracker.Find(old.Hash()), "newer gap must not wait for an older walk")
 	require.NotNil(t, r.catchupReplay.fetchTracker.Find(newestHash))
-	require.Len(t, sender.legacyCalls(), 1)
-	require.EqualValues(t, 5, sender.legacyCalls()[0].seq)
+	require.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 1)
+	require.EqualValues(t, 5, f.net.calls("RequestLedgerBaseFromPeer")[0].seq)
 
 	// Completion advances backward, while a late completion for the replaced
 	// acquisition cannot change the current cursor.
@@ -220,7 +230,8 @@ func TestHistoryBackfillNewestMissingFirst(t *testing.T) {
 }
 
 func TestHistoryBackfillLocalSkipWorkIsBounded(t *testing.T) {
-	r, _, sender, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	defer svc.Stop()
 	for svc.GetValidatedLedgerIndex() < 40 {
 		_, err := svc.AcceptLedger(context.Background())
@@ -233,7 +244,7 @@ func TestHistoryBackfillLocalSkipWorkIsBounded(t *testing.T) {
 	r.catchupReplay.startHistoryBackfill(39, held.Hash(), 0, 0)
 	r.catchupReplay.armHistoryBackfill()
 	require.EqualValues(t, 39-historySkipBudget, r.catchupReplay.history.seq)
-	require.Empty(t, sender.legacyCalls())
+	require.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 	r.catchupReplay.armHistoryBackfill()
 	require.EqualValues(t, 39-2*historySkipBudget, r.catchupReplay.history.seq)
 	r.catchupReplay.armHistoryBackfill()
@@ -241,7 +252,8 @@ func TestHistoryBackfillLocalSkipWorkIsBounded(t *testing.T) {
 }
 
 func TestHistoryBackfillOnlineDeleteRetainsGapsAboveCompleteLedgers(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	defer svc.Stop()
 	for svc.GetValidatedLedgerIndex() < 10 {
 		_, err := svc.AcceptLedger(context.Background())

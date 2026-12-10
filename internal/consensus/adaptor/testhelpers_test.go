@@ -38,14 +38,7 @@ func newLedgerProviderForTest(lookup ledgerLookup) *ledgerProvider {
 }
 
 func newTestRouter(engine consensus.Engine, adaptor *Adaptor, inbox <-chan *peermanagement.InboundMessage) *Router {
-	network := routerNetworkConfig{}
-	if adaptor != nil && adaptor.sender != nil {
-		network.gossip, _ = adaptor.sender.(gossipNetwork)
-		network.txSet, _ = adaptor.sender.(txSetNetwork)
-		network.acquisition, _ = adaptor.sender.(ledgerAcquisitionNetwork)
-		network.serve, _ = adaptor.sender.(ledgerServeNetwork)
-	}
-	return newRouter(engine, adaptor, inbox, network, routerDeps{})
+	return NewRouter(engine, adaptor, inbox)
 }
 
 // newRouterBroadcaster wires the overlay (for peer enumeration + feature

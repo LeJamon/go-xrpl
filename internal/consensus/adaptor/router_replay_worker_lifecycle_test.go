@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
@@ -25,19 +24,16 @@ func newBlockedReplayWorker(t *testing.T) (*Router, *service.Service, standardRe
 	t.Cleanup(func() { require.NoError(t, base.Close()) })
 	family := &replayPublicationBarrierFamily{Family: base, entered: make(chan struct{}), resume: make(chan struct{})}
 	resume := sync.OnceFunc(func() { close(family.resume) })
-	svc, err := service.New(service.Config{
-		Standalone: true, GenesisConfig: genesis.DefaultConfig(), SHAMapFamily: family,
-		ReplayFaultPath: filepath.Join(t.TempDir(), "replay-fault.json"),
-	})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
+	f := newRouterFixture(t, withReplaySupport(), withServiceConfig(func(c *service.Config) {
+		c.SHAMapFamily = family
+		c.ReplayFaultPath = filepath.Join(t.TempDir(), "replay-fault.json")
+	}))
+	router, svc := f.router, f.svc
 	t.Cleanup(svc.Stop)
-	adaptor, sender := newRecordingAdaptor(t, svc)
-	router := newTestRouter(nil, adaptor, nil)
 	router.SetAcquisitionMemoryLimit(2 << 30)
 	c := router.catchupReplay
 	links := buildStandardReplayTestChain(t, router, svc.GetClosedLedger(), 2)
-	armStandardReplayTestPipeline(t, router, adaptor, sender, links)
+	armStandardReplayPipeline(t, f, links)
 	c.standardReplay.phase = standardReplayAcquiringPivot
 	completeStandardReplayTestLink(t, router, links[0])
 	family.root = links[0].ledger.Header().AccountHash
@@ -231,9 +227,9 @@ func (f *replayDiagnosticBarrierFamily) Fetch(ctx context.Context, hash [32]byte
 }
 
 func TestReplayWorkerFailureDiagnosticsDoNotHoldPublicationLock(t *testing.T) {
-	router, _, _, svc := makeRouter(t)
-	c := router.catchupReplay
-	parent := svc.GetClosedLedger()
+	f := newRouterFixture(t, withReplaySupport())
+	c := f.router.catchupReplay
+	parent := f.svc.GetClosedLedger()
 	base := backend.NewMemory()
 	t.Cleanup(func() { require.NoError(t, base.Close()) })
 	source := shamap.New(shamap.TypeTransaction)
@@ -282,5 +278,5 @@ func TestReplayWorkerFailureDiagnosticsDoNotHoldPublicationLock(t *testing.T) {
 		t.Fatal("canceled failure diagnostics did not return")
 	}
 	c.finishStandardReplayDrain(owner)
-	require.False(t, svc.ReplayBlocked())
+	require.False(t, f.svc.ReplayBlocked())
 }

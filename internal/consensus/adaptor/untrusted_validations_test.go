@@ -146,10 +146,10 @@ func TestAdaptor_SetTrustedValidatorsFiresTrustChange(t *testing.T) {
 // for the same untrusted payload.
 func TestRouter_DropUntrustedValidations(t *testing.T) {
 	engine := &mockEngine{}
-	a := newTestAdaptor(t)
-	a.relayValidations = RelayValidationsDropUntrusted
-
-	router := newTestRouter(engine, a, make(chan *peermanagement.InboundMessage))
+	f := newRouterFixture(t, withEngine(engine), withAdaptorConfig(func(c *Config) {
+		c.RelayValidations = RelayValidationsDropUntrusted
+	}))
+	router, a := f.router, f.adaptor
 
 	build := func(node consensus.NodeID, signingKey [33]byte) *peermanagement.InboundMessage {
 		v := &consensus.Validation{
@@ -181,9 +181,9 @@ func TestRouter_DropUntrustedValidations(t *testing.T) {
 
 func TestRouter_DropUntrustedProposals(t *testing.T) {
 	engine := &mockEngine{}
-	a := newTestAdaptor(t)
-	a.relayProposals = RelayProposalsDropUntrusted
-	router := newTestRouter(engine, a, make(chan *peermanagement.InboundMessage))
+	router := newRouterFixture(t, withEngine(engine), withAdaptorConfig(func(c *Config) {
+		c.RelayProposals = RelayProposalsDropUntrusted
+	})).router
 
 	proposal := makeValidProposeSet()
 	proposal.NodePubKey = make([]byte, 33)

@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LeJamon/go-xrpl/internal/consensus"
-	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
@@ -67,31 +65,6 @@ func (f *blockingServingFamily) FetchBounded(ctx context.Context, hash [32]byte,
 	return bounded.FetchBounded(ctx, hash, maxBytes)
 }
 
-type servingFrameRecorder struct {
-	noopSender
-	mu      sync.Mutex
-	frames  []sentFrame
-	sent    chan sentFrame
-	sendErr error
-}
-
-func (s *servingFrameRecorder) SendToPeer(peerID uint64, frame []byte) error {
-	recorded := sentFrame{peerID: peerID, frame: append([]byte(nil), frame...)}
-	s.mu.Lock()
-	s.frames = append(s.frames, recorded)
-	s.mu.Unlock()
-	if s.sent != nil {
-		s.sent <- recorded
-	}
-	return s.sendErr
-}
-
-func (s *servingFrameRecorder) frameCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.frames)
-}
-
 func newServingPeerView(peerIDs ...peermanagement.PeerID) *servingPeerView {
 	connected := make(map[peermanagement.PeerID]bool, len(peerIDs))
 	for _, peerID := range peerIDs {
@@ -140,7 +113,7 @@ func newServingTestRouter(
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	pools := newLedgerServePools(ctx, workers)
-	router := newTestRouter(&mockEngine{}, newTestAdaptor(t), nil)
+	router := newRouterFixture(t, withEngine(&mockEngine{})).router
 	peers := newServingPeerView(peerIDs...)
 	done := installServingPools(t, router, ctx, pools, peers)
 	t.Cleanup(func() {
@@ -159,16 +132,10 @@ func newServingTestRouter(
 func newRealServingRouter(
 	t *testing.T,
 	peerIDs ...peermanagement.PeerID,
-) (*Router, context.Context, *blockingServingFamily, *servingFrameRecorder, *service.Service) {
+) (*Router, *blockingServingFamily, *fakeNetwork, <-chan uint64, *service.Service) {
 	t.Helper()
 	baseFamily := backend.NewMemory()
-	svc, err := service.New(service.Config{
-		Standalone:    true,
-		GenesisConfig: genesis.DefaultConfig(),
-		SHAMapFamily:  baseFamily,
-	})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
+	svc := newTestService(t, func(c *service.Config) { c.SHAMapFamily = baseFamily })
 	t.Cleanup(svc.Stop)
 
 	closed := svc.GetClosedLedger()
@@ -187,16 +154,13 @@ func newRealServingRouter(
 	}
 	closed.SetStateMapFamily(family)
 
-	sender := &servingFrameRecorder{sent: make(chan sentFrame, serveQueueDepth+serveWorkerCount)}
-	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
-	require.NoError(t, err)
-	adaptor := New(Config{
-		LedgerService: svc,
-		Sender:        sender,
-		Identity:      identity,
-		Validators:    []consensus.NodeID{identity.NodeID},
-	})
-	router := newTestRouter(&mockEngine{}, adaptor, nil)
+	f := newRouterFixture(t, withService(svc), withEngine(&mockEngine{}))
+	sent := make(chan uint64, serveQueueDepth+serveWorkerCount)
+	f.net.sendToPeer = func(peerID uint64, _ []byte) error {
+		sent <- peerID
+		return nil
+	}
+	router := f.router
 	ctx := context.Background()
 	_, ok := router.startLifecycle(ctx)
 	require.True(t, ok)
@@ -205,7 +169,7 @@ func newRealServingRouter(
 	router.peerSessions = peers
 	router.lifecycleMu.Unlock()
 	t.Cleanup(router.stopLifecycle)
-	return router, ctx, family, sender, svc
+	return router, family, f.net, sent, svc
 }
 
 func realLedgerRequest(t *testing.T, peerID peermanagement.PeerID, infoType message.LedgerInfoType, l interface {
@@ -372,7 +336,7 @@ func TestRouterServingRealLedgerWorkRemainsClassIndependent(t *testing.T) {
 		for i := range peerIDs {
 			peerIDs[i] = peermanagement.PeerID(i + 1)
 		}
-		router, _, family, sender, svc := newRealServingRouter(t, peerIDs...)
+		router, family, net, sent, svc := newRealServingRouter(t, peerIDs...)
 		closed := svc.GetClosedLedger()
 		require.NotNil(t, closed)
 
@@ -395,17 +359,17 @@ func TestRouterServingRealLedgerWorkRemainsClassIndependent(t *testing.T) {
 		require.True(t, router.handleMessage(realTxSetRequest(t, txPeer, [32]byte(ts.ID()))))
 
 		select {
-		case frame := <-sender.sent:
-			require.Equal(t, uint64(txPeer), frame.peerID, "tx-set class should run while state class is blocked")
+		case peerID := <-sent:
+			require.Equal(t, uint64(txPeer), peerID, "tx-set class should run while state class is blocked")
 		case <-time.After(progressTimeout):
 			t.Fatal("timed out waiting for cached tx-set response")
 		}
-		require.Equal(t, 1, sender.frameCount(), "ordinary response sent before its provider was released")
+		require.Equal(t, 1, net.count("SendToPeer"), "ordinary response sent before its provider was released")
 
 		close(family.release)
 		select {
-		case frame := <-sender.sent:
-			require.NotEqual(t, uint64(txPeer), frame.peerID, "ordinary class should send after provider release")
+		case peerID := <-sent:
+			require.NotEqual(t, uint64(txPeer), peerID, "ordinary class should send after provider release")
 		case <-time.After(progressTimeout):
 			t.Fatal("timed out waiting for ordinary ledger response")
 		}
@@ -413,7 +377,7 @@ func TestRouterServingRealLedgerWorkRemainsClassIndependent(t *testing.T) {
 	})
 
 	t.Run("ordinary ledger response progresses while txset provider is blocked", func(t *testing.T) {
-		router, _, _, sender, svc := newRealServingRouter(t, 1, 2)
+		router, _, net, sent, svc := newRealServingRouter(t, 1, 2)
 		closed := svc.GetClosedLedger()
 		require.NotNil(t, closed)
 
@@ -445,8 +409,8 @@ func TestRouterServingRealLedgerWorkRemainsClassIndependent(t *testing.T) {
 
 		require.True(t, router.handleMessage(realLedgerRequest(t, 1, message.LedgerInfoBase, closed)))
 		select {
-		case frame := <-sender.sent:
-			require.Equal(t, uint64(1), frame.peerID, "ordinary class should run while tx-set class is blocked")
+		case peerID := <-sent:
+			require.Equal(t, uint64(1), peerID, "ordinary class should run while tx-set class is blocked")
 		case <-time.After(progressTimeout):
 			t.Fatal("timed out waiting for ordinary ledger response")
 		}
@@ -456,12 +420,12 @@ func TestRouterServingRealLedgerWorkRemainsClassIndependent(t *testing.T) {
 		awaitServingStats(t, router.servePools[ledgerServeTxSet], func(stats peermanagement.ServeSchedulerStats) bool {
 			return stats.Active == 0 && stats.Queued == 0 && stats.RetainedBytes == 0
 		}, "tx-set cancellation accounting")
-		require.Equal(t, 1, sender.frameCount(), "cancelled tx-set handler must not send")
+		require.Equal(t, 1, net.count("SendToPeer"), "cancelled tx-set handler must not send")
 	})
 }
 
 func TestRouterServingDisconnectCancelsRealHandlerBeforeSend(t *testing.T) {
-	router, _, family, sender, svc := newRealServingRouter(t, 7)
+	router, family, net, _, svc := newRealServingRouter(t, 7)
 	closed := svc.GetClosedLedger()
 	require.NotNil(t, closed)
 	family.block.Store(true)
@@ -475,12 +439,12 @@ func TestRouterServingDisconnectCancelsRealHandlerBeforeSend(t *testing.T) {
 	awaitServingStats(t, router.servePools[ledgerServeOrdinary], func(stats peermanagement.ServeSchedulerStats) bool {
 		return stats.Active == 0 && stats.Queued == 0 && stats.RetainedBytes == 0
 	}, "disconnect scheduler accounting")
-	require.Zero(t, sender.frameCount(), "disconnected handler sent a ledger response")
+	require.Zero(t, net.count("SendToPeer"), "disconnected handler sent a ledger response")
 	require.EqualValues(t, 2, router.servePools[ledgerServeOrdinary].Snapshot().Canceled)
 }
 
 func TestRouterServingLifecycleShutdownCancelsRealHandlerBeforeSend(t *testing.T) {
-	router, _, family, sender, svc := newRealServingRouter(t, 8)
+	router, family, net, _, svc := newRealServingRouter(t, 8)
 	closed := svc.GetClosedLedger()
 	require.NotNil(t, closed)
 	family.block.Store(true)
@@ -491,7 +455,7 @@ func TestRouterServingLifecycleShutdownCancelsRealHandlerBeforeSend(t *testing.T
 	require.Equal(t, 1, router.servePools[ledgerServeOrdinary].Snapshot().Queued)
 	router.stopLifecycle()
 	awaitServing(t, family.exited, "shutdown state provider")
-	require.Zero(t, sender.frameCount(), "shutdown handler sent a ledger response")
+	require.Zero(t, net.count("SendToPeer"), "shutdown handler sent a ledger response")
 	require.EqualValues(t, 2, router.servePools[ledgerServeOrdinary].Snapshot().Canceled)
 	for class, pool := range router.servePools {
 		stats := pool.Snapshot()
@@ -502,8 +466,8 @@ func TestRouterServingLifecycleShutdownCancelsRealHandlerBeforeSend(t *testing.T
 }
 
 func TestRouterServingSendFailureReleasesAdmissionBytes(t *testing.T) {
-	router, _, _, sender, svc := newRealServingRouter(t, 9)
-	sender.sendErr = errors.New("test send failure")
+	router, _, net, _, svc := newRealServingRouter(t, 9)
+	net.sendToPeer = func(uint64, []byte) error { return errors.New("test send failure") }
 	closed := svc.GetClosedLedger()
 	require.NotNil(t, closed)
 
@@ -511,11 +475,11 @@ func TestRouterServingSendFailureReleasesAdmissionBytes(t *testing.T) {
 	awaitServingStats(t, router.servePools[ledgerServeOrdinary], func(stats peermanagement.ServeSchedulerStats) bool {
 		return stats.Completed >= 1 && stats.Active == 0 && stats.Queued == 0 && stats.RetainedBytes == 0
 	}, "send-failure completion and ownership release")
-	require.Equal(t, 1, sender.frameCount(), "send failure should still exercise the peer sender")
+	require.Equal(t, 1, net.count("SendToPeer"), "send failure should still exercise the peer sender")
 }
 
 func TestRouterServingRejectsAtClassCapacity(t *testing.T) {
-	router, _, _, sender, svc := newRealServingRouter(t, 10_000)
+	router, _, net, _, svc := newRealServingRouter(t, 10_000)
 	closed := svc.GetClosedLedger()
 	require.NotNil(t, closed)
 	p := router.servePools[ledgerServeOrdinary]
@@ -530,7 +494,7 @@ func TestRouterServingRejectsAtClassCapacity(t *testing.T) {
 	droppedBefore := router.DroppedServeJobs()
 	require.True(t, router.handleMessage(realLedgerRequest(t, 10_000, message.LedgerInfoBase, closed)))
 	require.Greater(t, router.DroppedServeJobs(), droppedBefore, "router did not account for rejected serving work")
-	require.Zero(t, sender.frameCount(), "rejected serving request reached the sender")
+	require.Zero(t, net.count("SendToPeer"), "rejected serving request reached the sender")
 
 	router.stopLifecycle()
 	stats := p.Snapshot()

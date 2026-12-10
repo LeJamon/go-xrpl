@@ -47,7 +47,7 @@ func TestHandleNodeReply_AcceptsByHashStateNodes(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	r := newTestRouter(nil, newTestAdaptor(t), make(chan *peermanagement.InboundMessage, 1))
+	r := newRouterFixture(t).router
 	armFetchAcquisition(r)
 	requested := make([][32]byte, 0, len(valid)-1)
 	for _, n := range valid[1:] {
@@ -79,7 +79,7 @@ func TestHandleNodeReply_AcceptsByHashStateNodes(t *testing.T) {
 func TestFailInboundAcquisition_NotifiesEngineForConsensus(t *testing.T) {
 	t.Parallel()
 	eng := &mockEngine{}
-	r := newTestRouter(eng, newTestAdaptor(t), make(chan *peermanagement.InboundMessage, 1))
+	r := newRouterFixture(t, withEngine(eng)).router
 	hash := [32]byte{0xDE, 0xAD, 0xBE, 0xEF}
 	il := inbound.New(hash, 50, 7, serveTestLogger())
 	r.catchupReplay.fetchTracker.Track(il)
@@ -97,7 +97,7 @@ func TestFailInboundAcquisition_NotifiesEngineForConsensus(t *testing.T) {
 func TestFailInboundAcquisition_SkipsEngineForGeneric(t *testing.T) {
 	t.Parallel()
 	eng := &mockEngine{}
-	r := newTestRouter(eng, newTestAdaptor(t), make(chan *peermanagement.InboundMessage, 1))
+	r := newRouterFixture(t, withEngine(eng)).router
 	hash := [32]byte{0x0B, 0x0E}
 	il := inbound.NewGeneric(hash, 50, 7, serveTestLogger())
 	r.catchupReplay.fetchTracker.Track(il)

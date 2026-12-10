@@ -14,7 +14,8 @@ import (
 
 func TestAcquisitionCompletionMemorySurvivesPreparedReplayPlateau(t *testing.T) {
 	const count = 640
-	r, _, sender, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	_, err := svc.AcceptLedger(t.Context())
 	require.NoError(t, err)
 	pool := membudget.New(2 << 30)
@@ -54,7 +55,7 @@ func TestAcquisitionCompletionMemorySurvivesPreparedReplayPlateau(t *testing.T) 
 		trees = append(trees, tree)
 		previous = h
 	}
-	sender.peerSupportsReplay = false
+	f.net.peerSupportsReplay = func(uint64) bool { return false }
 	target := links[len(links)-1]
 	trackCatchupPeer(r, 7, target.seq, target.hash)
 	require.True(t, r.catchupReplay.tryArmStandardReplayPipeline(svc, svc.GetClosedLedger(), target.seq, target.hash, 7))

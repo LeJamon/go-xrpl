@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
-	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/shamap/backend"
@@ -59,18 +58,17 @@ func TestRouter_ValidationSchedulingDoesNotWaitForSQLite(t *testing.T) {
 			reads := make(chan []byte, 16)
 			var releaseOnce sync.Once
 			unblock := func() { releaseOnce.Do(func() { close(release) }) }
-			svc, err := service.New(service.Config{
-				Standalone: scenario != "startup-finality", GenesisConfig: genesis.DefaultConfig(),
-				NodeStore: db, SHAMapFamily: backend.New(db),
-				RelationalDB: stalledLedgerManager{rm, stalledLedgerRepository{rm.Ledger(), release, reads}},
-			})
-			require.NoError(t, err)
-			require.NoError(t, svc.Start())
-			a, sender := newRecordingAdaptor(t, svc)
+			f := newRouterFixture(t, withReplaySupport(), withInbox(make(chan *peermanagement.InboundMessage, 1)),
+				withServiceConfig(func(c *service.Config) {
+					c.Standalone = scenario != "startup-finality"
+					c.NodeStore = db
+					c.SHAMapFamily = backend.New(db)
+					c.RelationalDB = stalledLedgerManager{rm, stalledLedgerRepository{rm.Ledger(), release, reads}}
+				}))
 			if scenario == "forward-standard" {
-				sender.peerSupportsReplay = false
+				f.net.peerSupportsReplay = func(uint64) bool { return false }
 			}
-			r := newTestRouter(nil, a, make(chan *peermanagement.InboundMessage, 1))
+			r, a, svc := f.router, f.adaptor, f.svc
 			t.Cleanup(func() {
 				unblock()
 				r.stopLifecycle()
@@ -131,7 +129,7 @@ func TestRouter_ValidationSchedulingDoesNotWaitForSQLite(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, consensus.LedgerID(closed.Hash()), held.ID())
 			} else {
-				require.Positive(t, acquireCount(sender), "a storage miss must still schedule acquisition")
+				require.Positive(t, f.net.count("RequestReplayDelta")+f.net.count("RequestLedgerBaseFromPeer"), "a storage miss must still schedule acquisition")
 			}
 		})
 	}

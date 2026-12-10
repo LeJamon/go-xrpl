@@ -3,7 +3,6 @@ package adaptor
 import (
 	"bytes"
 	"fmt"
-	"sync"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
@@ -11,48 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-type querytypeRecorder struct {
-	recordingSender
-	qmu     sync.Mutex
-	badData []badDataCall
-	sent    []sentFrame
-}
-
-func (s *querytypeRecorder) IncPeerBadData(peerID uint64, reason string) {
-	s.qmu.Lock()
-	defer s.qmu.Unlock()
-	s.badData = append(s.badData, badDataCall{peerID: peerID, reason: reason})
-}
-
-func (s *querytypeRecorder) SendToPeer(peerID uint64, frame []byte) error {
-	s.qmu.Lock()
-	defer s.qmu.Unlock()
-	s.sent = append(s.sent, sentFrame{peerID: peerID, frame: append([]byte(nil), frame...)})
-	return nil
-}
-
-func (s *querytypeRecorder) snapshot() ([]badDataCall, []sentFrame) {
-	s.qmu.Lock()
-	defer s.qmu.Unlock()
-	return append([]badDataCall(nil), s.badData...), append([]sentFrame(nil), s.sent...)
-}
-
-func makeRouterWithQueryTypeRecorder(t *testing.T) (*Router, *querytypeRecorder) {
-	t.Helper()
-	svc := newTestLedgerService(t)
-	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
-	require.NoError(t, err)
-	rs := &querytypeRecorder{recordingSender: recordingSender{peerSupportsReplay: true}}
-	a := New(Config{
-		LedgerService: svc,
-		Sender:        rs,
-		Identity:      identity,
-	})
-	inbox := make(chan *peermanagement.InboundMessage, 8)
-	r := newTestRouter(nil, a, inbox)
-	return r, rs
-}
 
 // TestRouter_GetLedger_QueryTypeValidation pins proto2 closed-enum behavior:
 // unknown wire values become unknown fields, so rippled observes query_type as
@@ -65,8 +22,8 @@ func TestRouter_GetLedger_QueryTypeValidation(t *testing.T) {
 	}
 
 	t.Run("unknown query_type is treated as absent", func(t *testing.T) {
-		r, rs := makeRouterWithQueryTypeRecorder(t)
-		ts, err := r.adaptor.BuildTxSet(blobs)
+		f := newRouterFixture(t, withReplaySupport(), withUNL())
+		ts, err := f.router.adaptor.BuildTxSet(blobs)
 		require.NoError(t, err)
 		id := ts.ID()
 
@@ -77,21 +34,21 @@ func TestRouter_GetLedger_QueryTypeValidation(t *testing.T) {
 		}
 		payload := encodePayload(t, req)
 		payload = append(payload, 0x38, 0x07)
-		r.handleMessage(&peermanagement.InboundMessage{
+		f.router.handleMessage(&peermanagement.InboundMessage{
 			PeerID:  42,
 			Type:    message.TypeGetLedger,
 			Payload: payload,
 		})
 
-		bd, sent := rs.snapshot()
-		assert.Empty(t, bd)
+		assert.Empty(t, f.net.calls("IncPeerBadData"))
+		sent := f.net.calls("SendToPeer")
 		require.Len(t, sent, 1)
-		assert.Equal(t, uint64(42), sent[0].peerID)
+		assert.Equal(t, uint64(42), sent[0].peer)
 	})
 
 	t.Run("qtINDIRECT serves normally", func(t *testing.T) {
-		r, rs := makeRouterWithQueryTypeRecorder(t)
-		ts, err := r.adaptor.BuildTxSet(blobs)
+		f := newRouterFixture(t, withReplaySupport(), withUNL())
+		ts, err := f.router.adaptor.BuildTxSet(blobs)
 		require.NoError(t, err)
 		id := ts.ID()
 
@@ -102,21 +59,21 @@ func TestRouter_GetLedger_QueryTypeValidation(t *testing.T) {
 			NodeIDs:    [][]byte{rootNodeID()},
 			QueryType:  &valid,
 		}
-		r.handleMessage(&peermanagement.InboundMessage{
+		f.router.handleMessage(&peermanagement.InboundMessage{
 			PeerID:  7,
 			Type:    message.TypeGetLedger,
 			Payload: encodePayload(t, req),
 		})
 
-		bd, sent := rs.snapshot()
-		assert.Empty(t, bd, "qtINDIRECT must not charge bad data")
+		assert.Empty(t, f.net.calls("IncPeerBadData"), "qtINDIRECT must not charge bad data")
+		sent := f.net.calls("SendToPeer")
 		require.Len(t, sent, 1, "qtINDIRECT must serve the cached tx-set")
-		assert.Equal(t, uint64(7), sent[0].peerID)
+		assert.Equal(t, uint64(7), sent[0].peer)
 	})
 
 	t.Run("absent query_type serves normally", func(t *testing.T) {
-		r, rs := makeRouterWithQueryTypeRecorder(t)
-		ts, err := r.adaptor.BuildTxSet(blobs)
+		f := newRouterFixture(t, withReplaySupport(), withUNL())
+		ts, err := f.router.adaptor.BuildTxSet(blobs)
 		require.NoError(t, err)
 		id := ts.ID()
 
@@ -125,25 +82,25 @@ func TestRouter_GetLedger_QueryTypeValidation(t *testing.T) {
 			LedgerHash: id[:],
 			NodeIDs:    [][]byte{rootNodeID()},
 		}
-		r.handleMessage(&peermanagement.InboundMessage{
+		f.router.handleMessage(&peermanagement.InboundMessage{
 			PeerID:  9,
 			Type:    message.TypeGetLedger,
 			Payload: encodePayload(t, req),
 		})
 
-		bd, sent := rs.snapshot()
-		assert.Empty(t, bd, "absent query_type must not charge bad data")
+		assert.Empty(t, f.net.calls("IncPeerBadData"), "absent query_type must not charge bad data")
+		sent := f.net.calls("SendToPeer")
 		require.Len(t, sent, 1, "absent query_type must serve the cached tx-set")
-		assert.Equal(t, uint64(9), sent[0].peerID)
+		assert.Equal(t, uint64(9), sent[0].peer)
 	})
 }
 
 func TestRouter_GetLedger_QueryDepthValidation(t *testing.T) {
-	serve := func(t *testing.T, req *message.GetLedger) ([]badDataCall, []sentFrame) {
+	serve := func(t *testing.T, req *message.GetLedger) (badData, sent []netCall) {
 		t.Helper()
-		r, recorder := makeRouterWithQueryTypeRecorder(t)
+		f := newRouterFixture(t, withReplaySupport(), withUNL())
 		if req.InfoType == message.LedgerInfoTsCandidate {
-			txSet, err := r.adaptor.BuildTxSet([][]byte{bytes.Repeat([]byte{0x33}, 16)})
+			txSet, err := f.router.adaptor.BuildTxSet([][]byte{bytes.Repeat([]byte{0x33}, 16)})
 			require.NoError(t, err)
 			id := txSet.ID()
 			req.LedgerHash = id[:]
@@ -151,12 +108,12 @@ func TestRouter_GetLedger_QueryDepthValidation(t *testing.T) {
 				req.NodeIDs = [][]byte{rootNodeID()}
 			}
 		}
-		r.handleMessage(&peermanagement.InboundMessage{
+		f.router.handleMessage(&peermanagement.InboundMessage{
 			PeerID:  42,
 			Type:    message.TypeGetLedger,
 			Payload: encodePayload(t, req),
 		})
-		return recorder.snapshot()
+		return f.net.calls("IncPeerBadData"), f.net.calls("SendToPeer")
 	}
 
 	t.Run("base rejects explicit zero", func(t *testing.T) {

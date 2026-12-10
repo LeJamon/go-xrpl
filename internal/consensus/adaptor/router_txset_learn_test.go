@@ -112,9 +112,9 @@ func TestRouter_TxSetAcquire_LearnsTransaction(t *testing.T) {
 }
 
 func TestRouterLearnTxFromLeafStopsOnMembershipError(t *testing.T) {
-	a := newTestAdaptor(t)
+	f := newRouterFixture(t, withEngine(&mockEngine{}))
+	a, router := f.adaptor, f.router
 	a.txLookup = failingOpenLedgerTxLookup{err: errors.New("injected transaction membership failure")}
-	router := NewRouter(&mockEngine{}, a, make(chan *peermanagement.InboundMessage))
 
 	env := jtx.NewTestEnv(t)
 	env.SetVerifySignatures(true)

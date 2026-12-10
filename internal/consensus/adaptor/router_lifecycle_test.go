@@ -15,7 +15,7 @@ import (
 func startLifecycleTestRouter(t *testing.T) (*Router, chan *peermanagement.InboundMessage, <-chan struct{}) {
 	t.Helper()
 	inbox := make(chan *peermanagement.InboundMessage)
-	router := NewRouter(&mockEngine{}, newTestAdaptor(t), inbox)
+	router := newRouterFixture(t, withEngine(&mockEngine{}), withInbox(inbox)).router
 	done := make(chan struct{})
 	go func() {
 		router.Run(context.Background())
@@ -82,7 +82,7 @@ func TestRouterRejectsWorkAfterTerminalStop(t *testing.T) {
 }
 
 func TestRouterRejectsTrackedTasksBeforeRun(t *testing.T) {
-	router := NewRouter(&mockEngine{}, newTestAdaptor(t), nil)
+	router := newRouterFixture(t, withEngine(&mockEngine{})).router
 	var ran atomic.Bool
 
 	require.False(t, router.runLifecycleTask(func(context.Context) {
@@ -95,7 +95,7 @@ func TestRouterRejectsTrackedTasksBeforeRun(t *testing.T) {
 func TestRouterRunJoinsOwnedTasksOnCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	inbox := make(chan *peermanagement.InboundMessage)
-	router := NewRouter(&mockEngine{}, newTestAdaptor(t), inbox)
+	router := newRouterFixture(t, withEngine(&mockEngine{}), withInbox(inbox)).router
 	done := make(chan struct{})
 	go func() {
 		router.Run(ctx)
@@ -129,7 +129,7 @@ func TestRouterRunJoinsOwnedTasksOnCancellation(t *testing.T) {
 func TestRouterRunJoinsSignaturePrewarm(t *testing.T) {
 	engine := &mockEngine{}
 	inbox := make(chan *peermanagement.InboundMessage)
-	router := NewRouter(engine, newTestAdaptor(t), inbox)
+	router := newRouterFixture(t, withEngine(engine), withInbox(inbox)).router
 	done := make(chan struct{})
 	go func() {
 		router.Run(context.Background())
@@ -170,7 +170,7 @@ func TestRouterLifecycleAdmissionRacesShutdown(t *testing.T) {
 	const submitters = 128
 
 	inbox := make(chan *peermanagement.InboundMessage)
-	router := NewRouter(&mockEngine{}, newTestAdaptor(t), inbox)
+	router := newRouterFixture(t, withEngine(&mockEngine{}), withInbox(inbox)).router
 	var returned atomic.Bool
 	done := make(chan struct{})
 	go func() {

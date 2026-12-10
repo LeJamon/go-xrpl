@@ -7,12 +7,11 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/rcl"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
-	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/stretchr/testify/require"
 )
 
 func TestFreshNodeSwitchesToNetworkLedgerTwoBeforeFirstValidation(t *testing.T) {
-	svc := adg_newNonStandaloneService(t)
+	svc := newTestService(t, nonStandaloneServiceConfig)
 	t.Cleanup(svc.Stop)
 	a := New(Config{LedgerService: svc})
 	a.SetOperatingMode(consensus.OpModeConnected)
@@ -60,7 +59,7 @@ func TestFreshNodeSwitchesToNetworkLedgerTwoBeforeFirstValidation(t *testing.T) 
 }
 
 func TestSlowInitialAcquisitionWaitsForCurrentConsensusSwitch(t *testing.T) {
-	svc := adg_newNonStandaloneService(t)
+	svc := newTestService(t, nonStandaloneServiceConfig)
 	t.Cleanup(svc.Stop)
 	a := New(Config{LedgerService: svc})
 	a.SetOperatingMode(consensus.OpModeConnected)
@@ -78,7 +77,7 @@ func TestSlowInitialAcquisitionWaitsForCurrentConsensusSwitch(t *testing.T) {
 		Seq:        local.Sequence() + 1,
 		ParentHash: consensus.LedgerID(local.Hash()),
 	}, false))
-	router := newTestRouter(engine, a, make(chan *peermanagement.InboundMessage, 1))
+	router := NewRouter(engine, a, nil)
 
 	now := a.Now()
 	stale := completedCatchUpAcquisitionWithHeader(t, header.LedgerHeader{
@@ -188,7 +187,7 @@ func TestAcquiredValidatedTipSurvivesRecoveryTimerTick(t *testing.T) {
 		ParentHash: consensus.LedgerID(stale.Hash()),
 	}, false))
 
-	router := newTestRouter(engine, a, nil)
+	router := NewRouter(engine, a, nil)
 	router.catchupReplay.consensusRecovery = consensusRecovery{
 		targetHash: targetHeader.Hash,
 		stepHash:   targetHeader.Hash,
@@ -263,7 +262,7 @@ func TestSupersededValidatedCompletionDoesNotOverrideRecoveryTarget(t *testing.T
 	}, false))
 
 	newerPreferred := [32]byte{0xB8}
-	router := newTestRouter(engine, a, make(chan *peermanagement.InboundMessage, 1))
+	router := NewRouter(engine, a, nil)
 	router.catchupReplay.consensusRecovery = consensusRecovery{
 		targetHash: newerPreferred,
 		stepHash:   newerPreferred,

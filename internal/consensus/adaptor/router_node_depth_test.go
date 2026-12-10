@@ -20,13 +20,6 @@ func mismatchedInnerNode(t *testing.T) []byte {
 	return data
 }
 
-type depthServeNetwork struct {
-	*relayRecorder
-	depth bool
-}
-
-func (s *depthServeNetwork) PeerSupportsNodeDepth(uint64) bool { return s.depth }
-
 func TestLedgerNodeDepthRelay(t *testing.T) {
 	_, hash, wire := buildTxSetForTest(t, 4)
 	legacy := ldFromWire(hash, wire)
@@ -35,12 +28,12 @@ func TestLedgerNodeDepthRelay(t *testing.T) {
 	for _, depth := range []bool{false, true} {
 		t.Run(map[bool]string{false: "2.2", true: "2.3"}[depth], func(t *testing.T) {
 			for _, input := range []*message.LedgerData{legacy, modern} {
-				r, recorder := makeRouterWithRelayRecorder(t)
-				r.serve = &depthServeNetwork{recorder, depth}
+				f := newRouterFixture(t, withUNL())
+				f.net.peerSupportsNodeDepth = func(uint64) bool { return depth }
 				incoming := *input
 				incoming.RequestCookie = 77
-				r.handleMessage(&peermanagement.InboundMessage{PeerID: 5, Type: message.TypeLedgerData, Payload: encodePayload(t, &incoming)})
-				frames := recorder.sentFrames()
+				f.router.handleMessage(&peermanagement.InboundMessage{PeerID: 5, Type: message.TypeLedgerData, Payload: encodePayload(t, &incoming)})
+				frames := f.net.calls("SendToPeer")
 				require.Len(t, frames, 1)
 				_, decoded := decodeFrame(t, frames[0].frame)
 				output := decoded.(*message.LedgerData)
@@ -50,7 +43,7 @@ func TestLedgerNodeDepthRelay(t *testing.T) {
 					want = legacy.Nodes
 				}
 				require.Equal(t, want, output.Nodes)
-				require.Empty(t, recorder.badDataCalls())
+				require.Empty(t, f.net.calls("IncPeerBadData"))
 			}
 		})
 	}
@@ -63,13 +56,13 @@ func TestLedgerNodeDepthRelay(t *testing.T) {
 		"excess depth":      {{NodeData: wire[len(wire)-1].Data, Depth: &excessDepth}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r, recorder := makeRouterWithRelayRecorder(t)
+			f := newRouterFixture(t, withUNL())
 			incoming := *modern
 			incoming.RequestCookie = 77
 			incoming.Nodes = nodes
-			r.handleMessage(&peermanagement.InboundMessage{PeerID: 5, Type: message.TypeLedgerData, Payload: encodePayload(t, &incoming)})
-			require.Empty(t, recorder.sentFrames())
-			require.Equal(t, []badDataCall{{peerID: 5, reason: "ledger-data-node"}}, recorder.badDataCalls())
+			f.router.handleMessage(&peermanagement.InboundMessage{PeerID: 5, Type: message.TypeLedgerData, Payload: encodePayload(t, &incoming)})
+			require.Empty(t, f.net.calls("SendToPeer"))
+			require.Equal(t, []netCall{{method: "IncPeerBadData", peer: 5, reason: "ledger-data-node"}}, f.net.calls("IncPeerBadData"))
 		})
 	}
 }
@@ -87,7 +80,7 @@ func TestLedgerNodeDepthTxSetAcquisition(t *testing.T) {
 			}
 			deliverTxSetData(t, r, 5, data)
 			require.Equal(t, []consensus.TxSetID{id}, engine.txSets)
-			require.Empty(t, sender.getBadDataCalls())
+			require.Empty(t, sender.badData())
 		})
 	}
 }
@@ -102,22 +95,23 @@ func TestLedgerNodeDepthRejectsMalformedTxSetBeforeInsertion(t *testing.T) {
 	deliverTxSetData(t, r, 5, data)
 	require.Empty(t, engine.txSets)
 	require.Nil(t, r.txSetAcquire[id].txMap)
-	require.Empty(t, sender.getBadDataCalls())
+	require.Empty(t, sender.badData())
 }
 
 func TestLedgerNodeDepthServesAndAcquiresLedger(t *testing.T) {
 	for _, depth := range []bool{false, true} {
 		t.Run(map[bool]string{false: "2.2", true: "2.3"}[depth], func(t *testing.T) {
-			r, recorder := makeRouterWithRelayRecorder(t)
-			r.serve = &depthServeNetwork{recorder, depth}
+			f := newRouterFixture(t, withUNL())
+			f.net.peerSupportsNodeDepth = func(uint64) bool { return depth }
+			r := f.router
 			ledger := r.adaptor.LedgerService().GetClosedLedger()
 			hash, seq := ledger.Hash(), ledger.Sequence()
 			acquisition := inbound.New(hash, seq, 7, serveTestLogger())
 			request := func(kind message.LedgerInfoType, ids [][]byte) *message.LedgerData {
 				t.Helper()
-				before := len(recorder.sentFrames())
+				before := f.net.count("SendToPeer")
 				r.handleGetLedger(context.Background(), &peermanagement.InboundMessage{PeerID: 7, Type: message.TypeGetLedger, Payload: encodePayload(t, &message.GetLedger{LedgerHash: hash[:], LedgerSeq: seq, InfoType: kind, NodeIDs: ids})})
-				frames := recorder.sentFrames()
+				frames := f.net.calls("SendToPeer")
 				require.Len(t, frames, before+1)
 				_, decoded := decodeFrame(t, frames[before].frame)
 				return decoded.(*message.LedgerData)
@@ -163,8 +157,9 @@ func TestLedgerNodeDepthServesAndAcquiresLedger(t *testing.T) {
 func TestLedgerNodeDepthServesTxSet(t *testing.T) {
 	for _, depth := range []bool{false, true} {
 		t.Run(map[bool]string{false: "2.2", true: "2.3"}[depth], func(t *testing.T) {
-			r, recorder := makeRouterWithRelayRecorder(t)
-			r.serve = &depthServeNetwork{recorder, depth}
+			f := newRouterFixture(t, withUNL())
+			f.net.peerSupportsNodeDepth = func(uint64) bool { return depth }
+			r := f.router
 			txSet, err := r.adaptor.BuildTxSet([][]byte{bytes.Repeat([]byte{1}, 40), bytes.Repeat([]byte{2}, 40)})
 			require.NoError(t, err)
 			id := txSet.ID()
@@ -173,7 +168,7 @@ func TestLedgerNodeDepthServesTxSet(t *testing.T) {
 			ids := [][]byte{make([]byte, 33)}
 			for i := 0; i < 100 && len(engine.txSets) == 0; i++ {
 				r.serveTxSet(context.Background(), 7, &message.GetLedger{LedgerHash: id[:], InfoType: message.LedgerInfoTsCandidate, NodeIDs: ids, QueryDepth: 64, QueryDepthSet: true})
-				frames := recorder.sentFrames()
+				frames := f.net.calls("SendToPeer")
 				require.Len(t, frames, i+1)
 				_, decoded := decodeFrame(t, frames[i].frame)
 				data := decoded.(*message.LedgerData)
@@ -194,7 +189,7 @@ func TestLedgerNodeDepthServesTxSet(t *testing.T) {
 				}
 			}
 			require.Equal(t, []consensus.TxSetID{id}, engine.txSets)
-			require.Empty(t, sender.getBadDataCalls())
+			require.Empty(t, sender.badData())
 		})
 	}
 }

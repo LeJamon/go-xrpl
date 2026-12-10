@@ -289,25 +289,10 @@ func (f *ledgerReplyBenchmarkFixture) request(shape string, policy ledgerReplyBe
 	}
 }
 
-type ledgerReplyBenchmarkNetwork struct{}
-
-func (ledgerReplyBenchmarkNetwork) PeerSupportsNodeDepth(uint64) bool { return false }
-func (ledgerReplyBenchmarkNetwork) SendToPeer(uint64, []byte) error   { return nil }
-func (ledgerReplyBenchmarkNetwork) ShouldShedLedgerRequest(uint64, bool) bool {
-	return false
-}
-func (ledgerReplyBenchmarkNetwork) PeerWithLedger([32]byte, uint32, uint64) (uint64, bool) {
-	return 0, false
-}
-func (ledgerReplyBenchmarkNetwork) PeerLatency(uint64) (time.Duration, bool) {
-	return 0, false
-}
-func (ledgerReplyBenchmarkNetwork) IncPeerBadData(uint64, string) {}
-
 func newLedgerReplyBenchmarkRouter() *Router {
 	return &Router{
 		logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
-		serve:           ledgerReplyBenchmarkNetwork{},
+		serve:           &noopSender{},
 		serveMemory:     newLedgerServeMemory(),
 		serveReplyBytes: ledgerServeReplyBytes,
 		lifecycleCtx:    context.Background(),
@@ -529,13 +514,7 @@ func benchmarkRouterLedgerCloseUnderReplyLoad(b *testing.B, policy ledgerReplyBe
 			Sequence: 1,
 		})
 	}
-	svc, err := service.New(service.Config{Standalone: true, GenesisConfig: cfg})
-	if err != nil {
-		b.Fatal(err)
-	}
-	if err := svc.Start(); err != nil {
-		b.Fatal(err)
-	}
+	svc := newTestService(b, func(c *service.Config) { c.GenesisConfig = cfg })
 	defer svc.Stop()
 
 	router := newLedgerReplyBenchmarkRouter()

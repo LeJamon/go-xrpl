@@ -13,15 +13,15 @@ import (
 )
 
 func TestReplayReplacementRetainsVerifiedProgressWhileAcquiring(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
-	_, err := svc.AcceptLedger(context.Background())
+	f := newRouterFixture(t, withReplaySupport())
+	_, err := f.svc.AcceptLedger(context.Background())
 	require.NoError(t, err)
-	links := buildStandardReplayTestChain(t, r, svc.GetClosedLedger(), 3)
-	armStandardReplayTestPipeline(t, r, a, sender, links)
-	completeStandardReplayTestLink(t, r, links[2])
-	completeStandardReplayTestLink(t, r, links[0])
-	drainStandardReplayTestPipeline(t, r)
-	c := r.catchupReplay
+	links := buildStandardReplayTestChain(t, f.router, f.svc.GetClosedLedger(), 3)
+	armStandardReplayPipeline(t, f, links)
+	completeStandardReplayTestLink(t, f.router, links[2])
+	completeStandardReplayTestLink(t, f.router, links[0])
+	drainStandardReplayTestPipeline(t, f.router)
+	c := f.router.catchupReplay
 	generation := c.standardReplay.generation
 	anchorSeq, anchorHash := c.standardReplay.anchorSeq, c.standardReplay.anchorHash
 	require.Equal(t, links[0].seq, anchorSeq)
@@ -35,7 +35,7 @@ func TestReplayReplacementRetainsVerifiedProgressWhileAcquiring(t *testing.T) {
 	assert.Equal(t, anchorSeq, c.standardReplay.anchorSeq)
 	assert.Equal(t, anchorHash, c.standardReplay.anchorHash)
 	assert.Same(t, suffix, c.standardReplay.entries[links[2].seq])
-	held, err := svc.GetLedgerByHash(anchorHash)
+	held, err := f.svc.GetLedgerByHash(anchorHash)
 	require.NoError(t, err)
 	require.NotNil(t, held)
 	_, err = held.StateMapSnapshot()
@@ -43,14 +43,14 @@ func TestReplayReplacementRetainsVerifiedProgressWhileAcquiring(t *testing.T) {
 }
 
 func TestReplayReplacementAdvancesOnlyAfterVerificationAndResumesSuffix(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
-	_, err := svc.AcceptLedger(context.Background())
+	f := newRouterFixture(t, withReplaySupport())
+	_, err := f.svc.AcceptLedger(context.Background())
 	require.NoError(t, err)
-	links := buildStandardReplayTestChain(t, r, svc.GetClosedLedger(), 3)
-	armStandardReplayTestPipeline(t, r, a, sender, links)
-	completeStandardReplayTestLink(t, r, links[2])
-	completeStandardReplayTestLink(t, r, links[0])
-	c := r.catchupReplay
+	links := buildStandardReplayTestChain(t, f.router, f.svc.GetClosedLedger(), 3)
+	armStandardReplayPipeline(t, f, links)
+	completeStandardReplayTestLink(t, f.router, links[2])
+	completeStandardReplayTestLink(t, f.router, links[0])
+	c := f.router.catchupReplay
 	generation := c.standardReplay.generation
 	require.True(t, c.reserveStandardReplayReplacement(generation, links[1].seq, links[1].hash, 7, time.Now()))
 	acquired := c.fetchTracker.Find(links[1].hash)
@@ -58,12 +58,12 @@ func TestReplayReplacementAdvancesOnlyAfterVerificationAndResumesSuffix(t *testi
 	require.False(t, acquired.TransactionOnly())
 	assert.Equal(t, links[0].hash, c.standardReplay.anchorHash)
 	assert.Equal(t, links[0].seq, c.standardReplay.anchorSeq)
-	completeIssue1863FullStatePivot(t, r, links[1])
+	completeIssue1863FullStatePivot(t, f.router, links[1])
 	assert.Nil(t, c.standardReplay.replacement)
 	assert.Equal(t, generation, c.standardReplay.generation)
-	drainStandardReplayTestPipeline(t, r)
+	drainStandardReplayTestPipeline(t, f.router)
 	for _, link := range links {
-		held, err := svc.GetLedgerByHash(link.hash)
+		held, err := f.svc.GetLedgerByHash(link.hash)
 		require.NoError(t, err)
 		require.NotNil(t, held)
 		assert.Equal(t, link.ledger.Header().AccountHash, held.Header().AccountHash)
@@ -71,13 +71,13 @@ func TestReplayReplacementAdvancesOnlyAfterVerificationAndResumesSuffix(t *testi
 }
 
 func TestReplayReplacementTimeoutRetainsAnchorAndRetriesAfterCooldown(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
-	_, err := svc.AcceptLedger(context.Background())
+	f := newRouterFixture(t, withReplaySupport())
+	_, err := f.svc.AcceptLedger(context.Background())
 	require.NoError(t, err)
-	links := buildStandardReplayTestChain(t, r, svc.GetClosedLedger(), 3)
-	armStandardReplayTestPipeline(t, r, a, sender, links)
-	completeStandardReplayTestLink(t, r, links[0])
-	c := r.catchupReplay
+	links := buildStandardReplayTestChain(t, f.router, f.svc.GetClosedLedger(), 3)
+	armStandardReplayPipeline(t, f, links)
+	completeStandardReplayTestLink(t, f.router, links[0])
+	c := f.router.catchupReplay
 	generation, anchor := c.standardReplay.generation, c.standardReplay.anchorHash
 	require.True(t, c.reserveStandardReplayReplacement(generation, links[1].seq, links[1].hash, 7, time.Now()))
 	old := c.fetchTracker.Find(links[1].hash)
@@ -100,12 +100,12 @@ func TestReplayReplacementTimeoutRetainsAnchorAndRetriesAfterCooldown(t *testing
 }
 
 func TestReplayReplacementRejectsStaleCancellation(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
-	_, err := svc.AcceptLedger(context.Background())
+	f := newRouterFixture(t, withReplaySupport())
+	_, err := f.svc.AcceptLedger(context.Background())
 	require.NoError(t, err)
-	links := buildStandardReplayTestChain(t, r, svc.GetClosedLedger(), 2)
-	armStandardReplayTestPipeline(t, r, a, sender, links)
-	c := r.catchupReplay
+	links := buildStandardReplayTestChain(t, f.router, f.svc.GetClosedLedger(), 2)
+	armStandardReplayPipeline(t, f, links)
+	c := f.router.catchupReplay
 	before := c.standardReplayIdentityLocked()
 	require.True(t, c.reserveStandardReplayReplacement(before.generation, links[0].seq, links[0].hash, 7, time.Now()))
 	acquisition := c.fetchTracker.Find(links[0].hash)
@@ -125,42 +125,42 @@ func TestReplayReplacementRejectsStaleCancellation(t *testing.T) {
 }
 
 func TestReplayCompletionRetiresUnneededReplacement(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
-	_, err := svc.AcceptLedger(context.Background())
+	f := newRouterFixture(t, withReplaySupport())
+	_, err := f.svc.AcceptLedger(context.Background())
 	require.NoError(t, err)
-	links := buildStandardReplayTestChain(t, r, svc.GetClosedLedger(), 3)
-	armStandardReplayTestPipeline(t, r, a, sender, links)
-	completeStandardReplayTestLink(t, r, links[2])
-	completeStandardReplayTestLink(t, r, links[1])
-	c := r.catchupReplay
+	links := buildStandardReplayTestChain(t, f.router, f.svc.GetClosedLedger(), 3)
+	armStandardReplayPipeline(t, f, links)
+	completeStandardReplayTestLink(t, f.router, links[2])
+	completeStandardReplayTestLink(t, f.router, links[1])
+	c := f.router.catchupReplay
 	require.True(t, c.reserveStandardReplayReplacement(c.standardReplay.generation, links[2].seq, links[2].hash, 7, time.Now()))
 	acquisition := c.fetchTracker.Find(links[2].hash)
 	require.NotNil(t, acquisition)
-	completeStandardReplayTestLink(t, r, links[0])
-	drainStandardReplayTestPipeline(t, r)
+	completeStandardReplayTestLink(t, f.router, links[0])
+	drainStandardReplayTestPipeline(t, f.router)
 	assert.Nil(t, c.standardReplay.replacement)
 	assert.Nil(t, c.fetchTracker.Find(links[2].hash))
 	assert.Equal(t, uint64(3), c.replayPipelineApplied.Load())
 }
 
 func TestReplayRecoveryRetains177AppliedLedgersAndPreparedSuffix(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
-	_, err := svc.AcceptLedger(context.Background())
+	f := newRouterFixture(t, withReplaySupport())
+	_, err := f.svc.AcceptLedger(context.Background())
 	require.NoError(t, err)
-	links := buildStandardReplayTestChain(t, r, svc.GetClosedLedger(), 181)
-	armStandardReplayTestPipeline(t, r, a, sender, links[:3])
-	c := r.catchupReplay
+	links := buildStandardReplayTestChain(t, f.router, f.svc.GetClosedLedger(), 181)
+	armStandardReplayPipeline(t, f, links[:3])
+	c := f.router.catchupReplay
 	target := links[len(links)-1]
 	c.recordValidationCatchupTarget(target.seq, target.hash, 7, catchupSourceQuorum)
 	require.True(t, c.continueFrozenPivotRecovery(target.seq, target.hash, 7))
 	generation := c.standardReplay.generation
 	for _, link := range links[:177] {
-		completeStandardReplayTestLink(t, r, link)
-		drainStandardReplayTestPipeline(t, r)
+		completeStandardReplayTestLink(t, f.router, link)
+		drainStandardReplayTestPipeline(t, f.router)
 	}
 	require.Equal(t, uint64(177), c.replayPipelineApplied.Load())
-	completeStandardReplayTestLink(t, r, links[178])
-	completeStandardReplayTestLink(t, r, links[180])
+	completeStandardReplayTestLink(t, f.router, links[178])
+	completeStandardReplayTestLink(t, f.router, links[180])
 	future := c.fetchTracker.Find(links[179].hash)
 	require.NotNil(t, future)
 	c.failInboundAcquisition(future)
@@ -168,9 +168,7 @@ func TestReplayRecoveryRetains177AppliedLedgersAndPreparedSuffix(t *testing.T) {
 	require.NotNil(t, head)
 	c.failInboundAcquisition(head)
 	for attempt := uint8(0); attempt < standardReplayAvailabilityRetryLimit; attempt++ {
-		sender.mu.Lock()
-		sender.acquisitionPeers = []uint64{uint64(8 + attempt)}
-		sender.mu.Unlock()
+		f.net.selectLedgerPeers = ledgerPeers(uint64(8 + attempt))
 		c.retryStandardReplayAvailability(time.Now())
 		entry := c.standardReplay.entries[links[177].seq]
 		require.Equal(t, standardReplayAvailabilityRetryStarted, c.retryStandardReplayAvailability(entry.availabilityNextRetryAt))
@@ -187,22 +185,20 @@ func TestReplayRecoveryRetains177AppliedLedgersAndPreparedSuffix(t *testing.T) {
 	assert.False(t, c.standardReplay.entries[links[180].seq].readyAt.IsZero())
 	assert.True(t, c.standardReplay.entries[links[179].seq].availabilityPending)
 	assert.LessOrEqual(t, len(c.standardReplay.entries), standardReplayPreparedLimit)
-	completeIssue1863FullStatePivot(t, r, links[177])
-	drainStandardReplayTestPipeline(t, r)
+	completeIssue1863FullStatePivot(t, f.router, links[177])
+	drainStandardReplayTestPipeline(t, f.router)
 	require.Equal(t, links[178].hash, c.standardReplay.anchorHash)
-	sender.mu.Lock()
-	sender.acquisitionPeers = []uint64{11}
-	sender.mu.Unlock()
+	f.net.selectLedgerPeers = ledgerPeers(11)
 	c.retryStandardReplayAvailability(time.Now())
 	entry := c.standardReplay.entries[links[179].seq]
 	require.Equal(t, standardReplayAvailabilityRetryStarted, c.retryStandardReplayAvailability(entry.availabilityNextRetryAt))
-	completeStandardReplayTestLink(t, r, links[179])
-	drainStandardReplayTestPipeline(t, r)
+	completeStandardReplayTestLink(t, f.router, links[179])
+	drainStandardReplayTestPipeline(t, f.router)
 	assert.False(t, c.standardReplay.isActive())
 	assert.Equal(t, uint64(180), c.replayPipelineApplied.Load())
 	assert.Equal(t, generation, c.standardReplay.generation)
 	for _, link := range []standardReplayTestLink{links[176], links[177], links[180]} {
-		held, err := svc.GetLedgerByHash(link.hash)
+		held, err := f.svc.GetLedgerByHash(link.hash)
 		require.NoError(t, err)
 		require.NotNil(t, held)
 		assert.Equal(t, link.ledger.Header().AccountHash, held.Header().AccountHash)
@@ -210,15 +206,15 @@ func TestReplayRecoveryRetains177AppliedLedgersAndPreparedSuffix(t *testing.T) {
 }
 
 func TestReplayReplacementAdoptsInFlightAncestorAndKeepsTarget(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
-	_, err := svc.AcceptLedger(context.Background())
+	f := newRouterFixture(t, withReplaySupport())
+	_, err := f.svc.AcceptLedger(context.Background())
 	require.NoError(t, err)
-	links := buildStandardReplayTestChain(t, r, svc.GetClosedLedger(), 5)
-	armStandardReplayTestPipeline(t, r, a, sender, links)
-	c := r.catchupReplay
-	completeStandardReplayTestLink(t, r, links[0])
+	links := buildStandardReplayTestChain(t, f.router, f.svc.GetClosedLedger(), 5)
+	armStandardReplayPipeline(t, f, links)
+	c := f.router.catchupReplay
+	completeStandardReplayTestLink(t, f.router, links[0])
 	for _, link := range links[3:] {
-		completeStandardReplayTestLink(t, r, link)
+		completeStandardReplayTestLink(t, f.router, link)
 		c.recordAcquiredSeqHash(link.seq, link.hash, link.ledger.ParentHash())
 	}
 	target, pivot := links[4], links[2]
@@ -238,27 +234,27 @@ func TestReplayReplacementAdoptsInFlightAncestorAndKeepsTarget(t *testing.T) {
 	assert.Equal(t, pivot.hash, c.standardReplay.replacement.hash)
 	assert.Equal(t, target.hash, c.standardReplay.targetHash)
 	assert.Equal(t, links[0].hash, c.standardReplay.anchorHash)
-	completeIssue1863FullStatePivot(t, r, pivot)
-	drainStandardReplayTestPipeline(t, r)
+	completeIssue1863FullStatePivot(t, f.router, pivot)
+	drainStandardReplayTestPipeline(t, f.router)
 	assert.Equal(t, generation, c.standardReplay.generation)
 	assert.False(t, c.standardReplay.isActive())
-	held, err := svc.GetLedgerByHash(target.hash)
+	held, err := f.svc.GetLedgerByHash(target.hash)
 	require.NoError(t, err)
 	require.NotNil(t, held)
 }
 
 func TestReplayRetryReservesResidentCapacityDuringDelayedPivot(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
-	_, err := svc.AcceptLedger(context.Background())
+	f := newRouterFixture(t, withReplaySupport())
+	_, err := f.svc.AcceptLedger(context.Background())
 	require.NoError(t, err)
-	links := buildStandardReplayTestChain(t, r, svc.GetClosedLedger(), 14)
-	armStandardReplayTestPipeline(t, r, a, sender, links[:3])
-	c := r.catchupReplay
+	links := buildStandardReplayTestChain(t, f.router, f.svc.GetClosedLedger(), 14)
+	armStandardReplayPipeline(t, f, links[:3])
+	c := f.router.catchupReplay
 	target := links[len(links)-1]
 	c.recordValidationCatchupTarget(target.seq, target.hash, 7, catchupSourceQuorum)
 	require.True(t, c.continueFrozenPivotRecovery(target.seq, target.hash, 7))
 	c.standardReplay.phase = standardReplayAcquiringPivot
-	completeStandardReplayTestLink(t, r, links[0])
+	completeStandardReplayTestLink(t, f.router, links[0])
 	c.standardReplay.entries[links[0].seq].durable = true
 	failed := c.fetchTracker.Find(links[1].hash)
 	require.NotNil(t, failed)
@@ -267,9 +263,7 @@ func TestReplayRetryReservesResidentCapacityDuringDelayedPivot(t *testing.T) {
 	c.standardReplay.phase = standardReplayPivotReady
 	c.drainStandardReplayPipeline()
 	require.Equal(t, links[0].hash, c.standardReplay.anchorHash)
-	sender.mu.Lock()
-	sender.acquisitionPeers = []uint64{7}
-	sender.mu.Unlock()
+	f.net.selectLedgerPeers = ledgerPeers(7)
 	now := time.Now()
 	require.Equal(t, standardReplayAvailabilityRetryWaiting, c.retryStandardReplayAvailability(now))
 	require.Equal(t, standardReplayAvailabilityRetryStarted, c.retryStandardReplayAvailability(now.Add(time.Second)))
@@ -284,12 +278,12 @@ func TestReplayRetryReservesResidentCapacityDuringDelayedPivot(t *testing.T) {
 }
 
 func TestReplayReplacementCancellationClearsStandaloneStep(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
-	_, err := svc.AcceptLedger(context.Background())
+	f := newRouterFixture(t, withReplaySupport())
+	_, err := f.svc.AcceptLedger(context.Background())
 	require.NoError(t, err)
-	links := buildStandardReplayTestChain(t, r, svc.GetClosedLedger(), 3)
-	armStandardReplayTestPipeline(t, r, a, sender, links[:2])
-	c := r.catchupReplay
+	links := buildStandardReplayTestChain(t, f.router, f.svc.GetClosedLedger(), 3)
+	armStandardReplayPipeline(t, f, links[:2])
+	c := f.router.catchupReplay
 	require.True(t, c.reserveStandardReplayReplacement(c.standardReplay.generation, links[2].seq, links[2].hash, 7, time.Now()))
 	require.Equal(t, links[2].hash, c.consensusRecovery.stepHash)
 	require.Nil(t, c.standardReplay.entries[links[2].seq])
@@ -300,18 +294,18 @@ func TestReplayReplacementCancellationClearsStandaloneStep(t *testing.T) {
 }
 
 func TestReplayReplacementRemainsOwnedWhenTrustedTargetAdvances(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
-	_, err := svc.AcceptLedger(t.Context())
+	f := newRouterFixture(t, withReplaySupport())
+	_, err := f.svc.AcceptLedger(t.Context())
 	require.NoError(t, err)
-	links := buildStandardReplayTestChain(t, r, svc.GetClosedLedger(), 6)
-	armStandardReplayTestPipeline(t, r, a, sender, links[:2])
-	c := r.catchupReplay
+	links := buildStandardReplayTestChain(t, f.router, f.svc.GetClosedLedger(), 6)
+	armStandardReplayPipeline(t, f, links[:2])
+	c := f.router.catchupReplay
 	require.True(t, c.reserveStandardReplayReplacement(c.standardReplay.generation, links[2].seq, links[2].hash, 7, time.Now()))
 	replacement := c.fetchTracker.Find(links[2].hash)
 	require.NotNil(t, replacement)
 	target := links[5]
 	c.recordValidationCatchupTarget(target.seq, target.hash, 7, catchupSourceQuorum)
-	require.NoError(t, a.RequestLedger(consensus.LedgerID(target.hash)))
+	require.NoError(t, f.adaptor.RequestLedger(consensus.LedgerID(target.hash)))
 	require.Equal(t, target.hash, c.standardReplay.targetHash)
 	now := time.Now()
 	replacement.RearmTimer(now)

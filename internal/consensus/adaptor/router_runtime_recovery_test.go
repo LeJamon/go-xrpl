@@ -9,8 +9,6 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/rcl"
-	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
-	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/LeJamon/go-xrpl/shamap"
@@ -46,9 +44,7 @@ func TestRuntimeRecoveryRepairsThirtyLedgerOutage(t *testing.T) {
 	for _, speculativeCloses := range []int{0, 4, 30, 40} {
 		for _, delay := range []time.Duration{0, 20 * time.Millisecond} {
 			t.Run(fmt.Sprintf("closes=%d/delay=%s", speculativeCloses, delay), func(t *testing.T) {
-				svc, err := service.New(service.Config{GenesisConfig: genesis.DefaultConfig()})
-				require.NoError(t, err)
-				require.NoError(t, svc.Start())
+				svc := newTestService(t, nonStandaloneServiceConfig)
 				t.Cleanup(svc.Stop)
 				base := svc.GetClosedLedger()
 				signTime := base.CloseTime()
@@ -57,17 +53,19 @@ func TestRuntimeRecoveryRepairsThirtyLedgerOutage(t *testing.T) {
 				require.False(t, svc.NeedsInitialSync())
 				require.False(t, svc.IsFastLoadProvisional())
 
-				a, sender := newRecordingAdaptor(t, svc)
+				identity, err := NewValidatorIdentity(testValidatorSeed)
+				require.NoError(t, err)
+				a := New(Config{LedgerService: svc, Identity: identity, Validators: []consensus.NodeID{identity.NodeID}})
 				svc.SetValidatedLedgerAgeClock(func() time.Time { return signTime.Add(90 * time.Second) })
 				require.Equal(t, 90*time.Second, svc.GetValidatedLedgerAge())
-				sender.peerSupportsReplay = false
 				engine := &mockEngine{switchResult: consensus.LedgerSwitchAccepted}
 				engine.switchHook = func(id consensus.LedgerID) {
 					selected, getErr := a.GetLedger(id)
 					require.NoError(t, getErr)
 					require.NoError(t, a.OnLedgerSwitched(selected))
 				}
-				r := newTestRouter(engine, a, nil)
+				f := newRouterFixture(t, withService(svc), withAdaptor(a), withEngine(engine), withHeaderRequests())
+				r := f.router
 				family := &runtimeRecoveryFamily{Family: backend.NewMemory(), delay: delay}
 				r.catchupReplay.acquisitionFamily = family
 				a.SetOperatingMode(consensus.OpModeTracking)
@@ -90,7 +88,7 @@ func TestRuntimeRecoveryRepairsThirtyLedgerOutage(t *testing.T) {
 
 				started := time.Now()
 				r.handleStatusChange(statusChangeMessage(t, 7, target.seq, target.hash))
-				require.Empty(t, sender.legacyCalls(), "peer status must not start an unnecessary full-state pivot")
+				require.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"), "peer status must not start an unnecessary full-state pivot")
 				require.Equal(t, base.Hash(), svc.GetValidatedLedger().Hash())
 
 				tracker := rcl.NewValidationTracker(2)
@@ -116,7 +114,7 @@ func TestRuntimeRecoveryRepairsThirtyLedgerOutage(t *testing.T) {
 				require.Equal(t, deadline, r.catchupReplay.headerDiscovery.deadline)
 				for i := len(links) - 1; i >= 0; i-- {
 					link := links[i]
-					requests := sender.headerRequests()
+					requests := f.net.calls("RequestLedgerHeaderFromPeer")
 					require.NotEmpty(t, requests)
 					require.Equal(t, link.hash, requests[len(requests)-1].hash)
 					r.handleMessage(&peermanagement.InboundMessage{
@@ -157,7 +155,7 @@ func TestRuntimeRecoveryRepairsThirtyLedgerOutage(t *testing.T) {
 				require.Equal(t, consensus.OpModeFull, a.GetOperatingMode())
 				require.Zero(t, family.reads.Load(), "recovery must avoid full-state discovery reads")
 				t.Logf("gap=30 header_requests=%d transaction_requests=%d recovery_elapsed=%s state_reads=%d configured_read_delay=%s",
-					len(sender.headerRequests()), len(sender.legacyCalls()), time.Since(started), family.reads.Load(), delay)
+					len(f.net.calls("RequestLedgerHeaderFromPeer")), len(f.net.calls("RequestLedgerBaseFromPeer")), time.Since(started), family.reads.Load(), delay)
 			})
 		}
 	}

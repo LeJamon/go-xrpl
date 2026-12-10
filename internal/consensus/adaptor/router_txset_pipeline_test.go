@@ -6,29 +6,9 @@ import (
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
-	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/stretchr/testify/require"
 )
-
-// newPipelineRouter is newRetryRouter plus a handle on the mockEngine so
-// the acquisition test can assert the completed set reached the engine.
-func newPipelineRouter(t *testing.T) (*Router, *retryRecordingSender, *mockEngine) {
-	t.Helper()
-	svc := newTestLedgerService(t)
-	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
-	require.NoError(t, err)
-	rs := &retryRecordingSender{}
-	a := New(Config{
-		LedgerService: svc,
-		Sender:        rs,
-		Identity:      identity,
-		Validators:    []consensus.NodeID{identity.NodeID},
-	})
-	eng := &mockEngine{}
-	router := newTestRouter(eng, a, make(chan *peermanagement.InboundMessage, 1))
-	return router, rs, eng
-}
 
 // buildLargeTxSet builds a tx-set of n distinct synthetic tx blobs and
 // returns its canonical ID plus a NodeID→wire-data index used to serve
@@ -69,7 +49,8 @@ func buildLargeTxSet(t *testing.T, n int) (consensus.TxSetID, map[string][]byte)
 // Mirrors rippled's TransactionAcquire::takeNodes → trigger(peer) on every
 // onLedgerData.
 func TestTxSetAcquire_PipelinesOnProgressAtRTT(t *testing.T) {
-	router, rs, eng := newPipelineRouter(t)
+	eng := &mockEngine{}
+	f := newRouterFixture(t, withEngine(eng))
 
 	const leaves = 4000
 	txSetID, byID := buildLargeTxSet(t, leaves)
@@ -99,9 +80,9 @@ func TestTxSetAcquire_PipelinesOnProgressAtRTT(t *testing.T) {
 	}
 
 	missingIDs := func() [][]byte {
-		router.txSetAcquireMu.Lock()
-		defer router.txSetAcquireMu.Unlock()
-		state, ok := router.txSetAcquire[txSetID]
+		f.router.txSetAcquireMu.Lock()
+		defer f.router.txSetAcquireMu.Unlock()
+		state, ok := f.router.txSetAcquire[txSetID]
 		if !ok {
 			return nil
 		}
@@ -110,9 +91,9 @@ func TestTxSetAcquire_PipelinesOnProgressAtRTT(t *testing.T) {
 
 	// stateSnapshot reads (stallTicks, tracked) under the lock.
 	stateSnapshot := func() (int, bool) {
-		router.txSetAcquireMu.Lock()
-		defer router.txSetAcquireMu.Unlock()
-		state, ok := router.txSetAcquire[txSetID]
+		f.router.txSetAcquireMu.Lock()
+		defer f.router.txSetAcquireMu.Unlock()
+		state, ok := f.router.txSetAcquire[txSetID]
 		if !ok {
 			return 0, false
 		}
@@ -123,9 +104,9 @@ func TestTxSetAcquire_PipelinesOnProgressAtRTT(t *testing.T) {
 	// latches the entry done and RETAINS it (stragglers are dropped) rather
 	// than deleting it, so completion is observed via the done flag.
 	doneSnapshot := func() bool {
-		router.txSetAcquireMu.Lock()
-		defer router.txSetAcquireMu.Unlock()
-		state, ok := router.txSetAcquire[txSetID]
+		f.router.txSetAcquireMu.Lock()
+		defer f.router.txSetAcquireMu.Unlock()
+		state, ok := f.router.txSetAcquire[txSetID]
 		return ok && state.done
 	}
 
@@ -134,13 +115,13 @@ func TestTxSetAcquire_PipelinesOnProgressAtRTT(t *testing.T) {
 	// never complete. The pipelining model ignores it for progressing
 	// replies. MaxStallTicks is small so any regression to timer-driven
 	// give-up would surface as a premature dormancy.
-	withRetryKnobs(router, time.Hour, 3, 1_000_000, func() {
-		router.MarkTxSetStillNeeded(txSetID)
+	withRetryKnobs(f.router, time.Hour, 3, 1_000_000, func() {
+		f.router.MarkTxSetStillNeeded(txSetID)
 		// Batch 0: the root. A progressing root reply pipelines exactly one
 		// missing-nodes request immediately.
 		rootID := make([]byte, 33)
-		router.handleTxSetData(serveMissing([][]byte{rootID}, 256), 1)
-		require.Equal(t, 1, rs.calledN(),
+		f.router.handleTxSetData(serveMissing([][]byte{rootID}, 256), 1)
+		require.Equal(t, 1, len(txSetNodeRequests(f.net)),
 			"root reply must pipeline exactly one missing-nodes request")
 
 		requestsAtLastProgress := 1
@@ -162,9 +143,9 @@ func TestTxSetAcquire_PipelinesOnProgressAtRTT(t *testing.T) {
 			// lastRequest is fresh (< MinInterval) so the timer skips this
 			// actively-progressing acquire and the entry survives untouched.
 			if !firedMidTick && step == 2 {
-				before := rs.calledN()
-				router.retryStalledTxSetAcquires()
-				require.Equal(t, before, rs.calledN(),
+				before := len(txSetNodeRequests(f.net))
+				f.router.retryStalledTxSetAcquires()
+				require.Equal(t, before, len(txSetNodeRequests(f.net)),
 					"timer must skip an actively-progressing acquire (fresh lastRequest)")
 				stAfter, stillTracked := stateSnapshot()
 				require.True(t, stillTracked,
@@ -174,15 +155,15 @@ func TestTxSetAcquire_PipelinesOnProgressAtRTT(t *testing.T) {
 				firedMidTick = true
 			}
 
-			prev := rs.calledN()
-			router.handleTxSetData(serveMissing(ids, 256), 1)
+			prev := len(txSetNodeRequests(f.net))
+			f.router.handleTxSetData(serveMissing(ids, 256), 1)
 
 			// (a) Each progressing batch pipelines exactly one more request
 			// IMMEDIATELY, unless it completed the tree (then no re-request).
 			if !doneSnapshot() {
-				require.Equal(t, prev+1, rs.calledN(),
+				require.Equal(t, prev+1, len(txSetNodeRequests(f.net)),
 					"each progressing batch must pipeline exactly one more request (no throttle)")
-				requestsAtLastProgress = rs.calledN()
+				requestsAtLastProgress = len(txSetNodeRequests(f.net))
 			}
 		}
 
@@ -204,51 +185,51 @@ func TestTxSetAcquire_PipelinesOnProgressAtRTT(t *testing.T) {
 }
 
 func TestTxSetAcquire_DormantRetainsMapAndResumes(t *testing.T) {
-	router, rs, _ := newPipelineRouter(t)
+	f := newRouterFixture(t, withEngine(&mockEngine{}))
 	ld, txSetID := rootOnlyTxSetLedgerData(t, 8)
-	router.MarkTxSetStillNeeded(txSetID)
+	f.router.MarkTxSetStillNeeded(txSetID)
 
 	const maxStall = 3
-	withRetryKnobs(router, 0, maxStall, 1_000_000, func() {
-		router.handleTxSetData(ld, 1)
-		require.Equal(t, 1, rs.calledN())
+	withRetryKnobs(f.router, 0, maxStall, 1_000_000, func() {
+		f.router.handleTxSetData(ld, 1)
+		require.Equal(t, 1, len(txSetNodeRequests(f.net)))
 
 		for range maxStall + 1 {
-			router.retryStalledTxSetAcquires()
+			f.router.retryStalledTxSetAcquires()
 		}
 
-		router.txSetAcquireMu.Lock()
-		state, tracked := router.txSetAcquire[txSetID]
+		f.router.txSetAcquireMu.Lock()
+		state, tracked := f.router.txSetAcquire[txSetID]
 		var dormant, resumable bool
 		if tracked {
 			dormant = state.dormant
 			resumable = len(state.txMap.GetMissingNodes(256, nil)) > 0
 		}
-		router.txSetAcquireMu.Unlock()
+		f.router.txSetAcquireMu.Unlock()
 		require.True(t, tracked, "dormant acquire must be RETAINED, not deleted")
 		require.True(t, dormant, "acquire must be dormant after exceeding MaxStallTicks")
 		require.True(t, resumable, "the partial SHAMap must be retained for resume")
 
-		nAtDormant := rs.calledN()
-		router.retryStalledTxSetAcquires()
-		require.Equal(t, nAtDormant, rs.calledN(), "a dormant acquire must not re-request")
+		nAtDormant := len(txSetNodeRequests(f.net))
+		f.router.retryStalledTxSetAcquires()
+		require.Equal(t, nAtDormant, len(txSetNodeRequests(f.net)), "a dormant acquire must not re-request")
 
-		router.MarkTxSetStillNeeded(txSetID)
-		router.handleTxSetData(ld, 1)
-		require.Greater(t, rs.calledN(), nAtDormant,
+		f.router.MarkTxSetStillNeeded(txSetID)
+		f.router.handleTxSetData(ld, 1)
+		require.Greater(t, len(txSetNodeRequests(f.net)), nAtDormant,
 			"a re-armed dormant acquire must resume requesting from its retained partial map")
 
-		router.txSetAcquireMu.Lock()
-		state, tracked = router.txSetAcquire[txSetID]
+		f.router.txSetAcquireMu.Lock()
+		state, tracked = f.router.txSetAcquire[txSetID]
 		stillDormant := tracked && state.dormant
 		stall := 0
 		if tracked {
 			stall = state.stallTicks
 		}
-		router.txSetAcquireMu.Unlock()
+		f.router.txSetAcquireMu.Unlock()
 		require.True(t, tracked)
 		require.False(t, stillDormant, "resuming must clear the dormant latch")
-		require.Equal(t, router.txSetRetryKnobs.NormalTimeouts, stall,
+		require.Equal(t, f.router.txSetRetryKnobs.NormalTimeouts, stall,
 			"resuming must clamp the timeout history to the normal retry threshold")
 	})
 }

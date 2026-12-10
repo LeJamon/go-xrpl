@@ -156,36 +156,42 @@ func frameToManifestBytes(t *testing.T, frame []byte) [][]byte {
 	return out
 }
 
-// routerWithCache builds a router with a fresh manifest cache attached
-// and a fake sender installed. The optional `seed` and `seq` mint a
-// token-mode identity whose manifest is applied to the cache so the
-// emission paths have something to gossip — mirroring the production
-// startup path that seeds the local manifest into the shared cache.
-//
-// Pass empty seed/seq=0 to skip seeding (observer mode: empty cache).
-func routerWithCache(t *testing.T, sender manifestSender, seedKey byte, seq uint32) (*Router, *manifest.Cache, *ValidatorIdentity) {
-	t.Helper()
-	ad := newTestAdaptor(t)
-	cache := manifest.NewCache()
+func withManifestCache(cache *manifest.Cache) fixtureOption {
+	return withDeps(func(d *routerDeps) { d.manifests = cache })
+}
 
+func withPeerSessions(view peerSessionView) fixtureOption {
+	return withDeps(func(d *routerDeps) { d.peerSessions = view })
+}
+
+// newManifestFixture builds a router with a fresh manifest cache and the
+// given manifest sender. A non-zero seq mints a token-mode identity whose
+// manifest is seeded into the cache, as startup seeds the local manifest;
+// seq 0 leaves the cache empty.
+func newManifestFixture(t *testing.T, sender manifestSender, seedKey byte, seq uint32, opts ...fixtureOption) (*routerFixture, *manifest.Cache, *ValidatorIdentity) {
+	t.Helper()
+	cache := manifest.NewCache()
 	var id *ValidatorIdentity
 	if seq != 0 {
 		fix := newTokenFixture(t, seedKey, seq)
 		var err error
 		id, err = newValidatorIdentityFromToken(fix.tokenBlock)
-		if err != nil {
-			t.Fatalf("NewValidatorIdentityFromToken: %v", err)
-		}
-		ad.identity = id
-		if d := cache.ApplyManifest(id.Manifest, manifest.Uncapped); d != manifest.Accepted {
-			t.Fatalf("seed local manifest into cache: %s", d)
-		}
+		require.NoError(t, err)
+		require.Equal(t, manifest.Accepted, cache.ApplyManifest(id.Manifest, manifest.Uncapped), "seed local manifest into cache")
 	}
 
-	router := newTestRouter(&mockEngine{}, ad, nil)
-	router.manifests = cache
-	router.overrideManifestSender = sender
-	return router, cache, id
+	f := newRouterFixture(t, append([]fixtureOption{withEngine(&mockEngine{}), withManifestCache(cache)}, opts...)...)
+	if id != nil {
+		f.adaptor.identity = id
+	}
+	f.router.overrideManifestSender = sender
+	return f, cache, id
+}
+
+func routerWithCache(t *testing.T, sender manifestSender, seedKey byte, seq uint32) (*Router, *manifest.Cache, *ValidatorIdentity) {
+	t.Helper()
+	f, cache, id := newManifestFixture(t, sender, seedKey, seq)
+	return f.router, cache, id
 }
 
 func TestEncodeManifestFramesBoundsFramesAndPreservesOrder(t *testing.T) {
@@ -452,14 +458,12 @@ func TestRouterPeerIsInboundDistinguishesConnectDirection(t *testing.T) {
 }
 
 func TestRouterHandlePeerConnectSeedsHandshakeLedgerHint(t *testing.T) {
-	ad := newTestAdaptor(t)
-	router := newTestRouter(&mockEngine{}, ad, nil)
 	closed := [32]byte{0xAA, 0xBB}
-	router.setPeerSessionView(peerLedgerHints{closed: closed})
+	f := newRouterFixture(t, withEngine(&mockEngine{}), withPeerSessions(peerLedgerHints{closed: closed}))
 
-	router.handlePeerConnect(peermanagement.PeerID(42))
+	f.router.handlePeerConnect(peermanagement.PeerID(42))
 
-	ledgers := ad.PeerReportedLedgers()
+	ledgers := f.adaptor.PeerReportedLedgers()
 	if len(ledgers) != 1 {
 		t.Fatalf("peer ledger hints: got %d entries, want 1", len(ledgers))
 	}
@@ -470,11 +474,11 @@ func TestRouterHandlePeerConnectSeedsHandshakeLedgerHint(t *testing.T) {
 
 func TestRouterQueuedPeerConnectCannotResurrectDisconnectedPeer(t *testing.T) {
 	sender := &fakeManifestSender{}
-	router, _, _ := routerWithCache(t, sender, 0x75, 2)
+	sessions := &testPeerSessions{connected: map[peermanagement.PeerID]bool{22: true}}
+	f, _, _ := newManifestFixture(t, sender, 0x75, 2, withPeerSessions(sessions))
+	router := f.router
 	ledger, _ := newWideWorkLedger(t)
 	router.catchupReplay.fetchTracker.Track(ledger)
-	sessions := &testPeerSessions{connected: map[peermanagement.PeerID]bool{22: true}}
-	router.setPeerSessionView(sessions)
 
 	router.HandlePeerConnect(22)
 	if _, pending := router.pendingPeerConnects.Load(peermanagement.PeerID(22)); !pending {
@@ -501,9 +505,9 @@ func TestRouterQueuedPeerConnectCannotResurrectDisconnectedPeer(t *testing.T) {
 }
 
 func TestRouterAcknowledgesBootstrapOnlyAfterValidManifest(t *testing.T) {
-	router, _, _ := routerWithCache(t, nil, 0, 0)
 	sessions := &peerBootstrapSessions{}
-	router.setPeerSessionView(sessions)
+	f, _, _ := newManifestFixture(t, nil, 0, 0, withPeerSessions(sessions))
+	router := f.router
 
 	router.processManifestJob(&peermanagement.InboundMessage{
 		PeerID:  7,

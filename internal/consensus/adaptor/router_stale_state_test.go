@@ -13,7 +13,8 @@ import (
 )
 
 func TestRouter_RejectsInvalidLedgerDataNodeCountsBeforeCaching(t *testing.T) {
-	r, sender := makeRouterWithBadDataRecorder(t)
+	f := newRouterFixture(t, withReplaySupport(), withUNL())
+	r := f.router
 	closed := r.adaptor.LedgerService().GetClosedLedger()
 	require.NotNil(t, closed)
 	stateMap, err := closed.StateMapSnapshot()
@@ -46,14 +47,15 @@ func TestRouter_RejectsInvalidLedgerDataNodeCountsBeforeCaching(t *testing.T) {
 
 	_, ok := r.catchupReplay.fetchPacks.get(entry.Hash, time.Now())
 	assert.False(t, ok, "oversized reply must be rejected before any node is cached")
-	calls := sender.getBadDataCalls()
+	calls := f.net.calls("IncPeerBadData")
 	require.Len(t, calls, 2)
 	assert.Equal(t, "ledger-data-count", calls[0].reason)
 	assert.Equal(t, "ledger-data-decode", calls[1].reason)
 }
 
 func TestRouter_LateAccountStateNodeWithoutReferenceIsIgnored(t *testing.T) {
-	r, sender := makeRouterWithBadDataRecorder(t)
+	f := newRouterFixture(t, withReplaySupport(), withUNL())
+	r := f.router
 	closed := r.adaptor.LedgerService().GetClosedLedger()
 	require.NotNil(t, closed)
 	stateMap, err := closed.StateMapSnapshot()
@@ -79,7 +81,7 @@ func TestRouter_LateAccountStateNodeWithoutReferenceIsIgnored(t *testing.T) {
 
 	_, ok := r.catchupReplay.fetchPacks.get(entry.Hash, time.Now())
 	assert.False(t, ok)
-	calls := sender.getBadDataCalls()
+	calls := f.net.calls("IncPeerBadData")
 	assert.Empty(t, calls, "an orphan state-node reply is not charged synchronously")
 
 	txHash := [32]byte{0xB4}
@@ -94,5 +96,5 @@ func TestRouter_LateAccountStateNodeWithoutReferenceIsIgnored(t *testing.T) {
 		Type:    message.TypeLedgerData,
 		Payload: encodePayload(t, txReply),
 	})
-	assert.Empty(t, sender.getBadDataCalls(), "an orphan transaction-node reply is not charged synchronously")
+	assert.Empty(t, f.net.calls("IncPeerBadData"), "an orphan transaction-node reply is not charged synchronously")
 }

@@ -183,18 +183,6 @@ func TestAcquisitionReplyResumesAfterAutomaticCheckpoint(t *testing.T) {
 	}
 }
 
-type failingAcquisitionWriteFamily struct {
-	shamap.Family
-	err error
-}
-
-func (f *failingAcquisitionWriteFamily) StoreBatch(ctx context.Context, entries []shamap.FlushEntry) error {
-	if f.err != nil {
-		return f.err
-	}
-	return f.Family.StoreBatch(ctx, entries)
-}
-
 func TestAcquisitionWriteFailureIsLocalFailure(t *testing.T) {
 	for _, baseReply := range []bool{false, true} {
 		name := "state"
@@ -204,7 +192,14 @@ func TestAcquisitionWriteFailureIsLocalFailure(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			source := newWideWorkSource(t, 1)
 			fixture, base := newWantBaseWorkLedger(t, source, []uint64{7})
-			family := &failingAcquisitionWriteFamily{Family: backend.NewMemory()}
+			var writeErr error
+			store := backend.NewMemory()
+			family := &hookFamily{Family: store, storeBatch: func(ctx context.Context, entries []shamap.FlushEntry) error {
+				if writeErr != nil {
+					return writeErr
+				}
+				return store.StoreBatch(ctx, entries)
+			}}
 			ledger := inbound.New(fixture.Hash(), fixture.Seq(), 7, serveTestLogger(), inbound.WithFamily(family))
 			data := &message.LedgerData{InfoType: message.LedgerInfoBase, Nodes: base}
 			if !baseReply {
@@ -219,12 +214,12 @@ func TestAcquisitionWriteFailureIsLocalFailure(t *testing.T) {
 				}
 				require.NotEmpty(t, data.Nodes)
 			}
-			family.err = errors.New("write failed")
+			writeErr = errors.New("write failed")
 			result := processAcquisitionWork(t.Context(), ledger, []acquisitionWorkEvent{{
 				kind: acquisitionWorkData, peerID: 7, data: data,
 			}})
 			require.True(t, result.remove)
-			require.ErrorIs(t, result.persistenceErr, family.err)
+			require.ErrorIs(t, result.persistenceErr, writeErr)
 			require.ErrorIs(t, result.persistenceErr, inbound.ErrPersistence)
 			require.Equal(t, standardReplayFailurePersistence, result.failureClass)
 			require.False(t, result.complete)

@@ -83,7 +83,7 @@ func TestRouter_InboundFramesSelectOnePeerFee(t *testing.T) {
 		t.Fatal("ledger-data source did not connect")
 	}
 
-	r, _ := makeRouterWithRelayRecorder(t)
+	r := newRouterFixture(t, withUNL()).router
 	writeFrame := func(data message.Message) {
 		t.Helper()
 		frame, err := message.EncodeFrame(data)

@@ -22,10 +22,6 @@ func (r *Router) SetAcqInbox(acqInbox <-chan *peermanagement.InboundMessage) {
 	r.acqInbox = acqInbox
 }
 
-func (r *Router) SetManifestInbox(manifestInbox <-chan *peermanagement.InboundMessage) {
-	r.manifestInbox = manifestInbox
-}
-
 func (r *Router) SetMinimumOnlineFloor(floor MinimumOnlineFloor) {
 	r.catchupReplay.setFloor(floor)
 }

@@ -494,7 +494,7 @@ func TestRouterAcquisitionOptionsUseScopedDurableStore(t *testing.T) {
 	require.NoError(t, base.StoreBatch(t.Context(), entries))
 	base.clearCached()
 
-	router := newTestRouter(nil, nil, nil)
+	router := NewRouter(nil, nil, nil)
 	router.SetAcquisitionFamily(base)
 	headerData := header.AddRaw(header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 88, AccountHash: rootHash}, false)
 	ledgerHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
@@ -939,7 +939,7 @@ func TestAcquisitionStoreLaneStopDrainsQueuedWrites(t *testing.T) {
 
 func TestRouterAcquisitionStoreLifecycle(t *testing.T) {
 	inbox := make(chan *peermanagement.InboundMessage)
-	router := newTestRouter(nil, nil, inbox)
+	router := NewRouter(nil, nil, inbox)
 	base := newAcquisitionStoreTestFamily()
 	router.SetAcquisitionFamily(base)
 	require.Same(t, router.catchupReplay.acquisitionStore, router.catchupReplay.acquisitionFamily)
@@ -970,7 +970,7 @@ func TestRouterAcquisitionStoreLifecycle(t *testing.T) {
 func TestCompleteInboundLedgerDiscardsItsOwnPersistenceFailure(t *testing.T) {
 	base := newAcquisitionStoreTestFamily()
 	base.failFirst = true
-	router := newTestRouter(nil, nil, make(chan *peermanagement.InboundMessage))
+	router := NewRouter(nil, nil, make(chan *peermanagement.InboundMessage))
 	router.SetAcquisitionFamily(base)
 	router.catchupReplay.acquisitionStore.start(t.Context())
 	defer router.catchupReplay.acquisitionStore.stopDrain()
@@ -988,7 +988,7 @@ func TestCompleteInboundLedgerDiscardsItsOwnPersistenceFailure(t *testing.T) {
 
 func TestCompleteInboundLedgerPromotesResultMapPersistence(t *testing.T) {
 	base := newAcquisitionStoreTestFamily()
-	router := newTestRouter(nil, newTestAdaptor(t), make(chan *peermanagement.InboundMessage))
+	router := newRouterFixture(t).router
 	router.SetAcquisitionFamily(base)
 	router.catchupReplay.acquisitionStore.start(t.Context())
 	defer router.catchupReplay.acquisitionStore.stopDrain()
@@ -1040,7 +1040,7 @@ func TestCompleteInboundLedgerPromotesResultMapPersistence(t *testing.T) {
 
 func TestStandardReplayReloadsPromotedTransactionMap(t *testing.T) {
 	base := newAcquisitionStoreTestFamily()
-	router := newTestRouter(nil, nil, make(chan *peermanagement.InboundMessage))
+	router := NewRouter(nil, nil, make(chan *peermanagement.InboundMessage))
 	router.SetAcquisitionFamily(base)
 	router.catchupReplay.acquisitionStore.start(t.Context())
 	defer router.catchupReplay.acquisitionStore.stopDrain()
@@ -1073,7 +1073,7 @@ func TestStandardReplayReloadsPromotedTransactionMap(t *testing.T) {
 func TestCompleteInboundLedgerReadyReleasesUnconsumedScopes(t *testing.T) {
 	t.Run("result error", func(t *testing.T) {
 		base := newAcquisitionStoreTestFamily()
-		router := newTestRouter(nil, &Adaptor{}, make(chan *peermanagement.InboundMessage))
+		router := NewRouter(nil, &Adaptor{}, make(chan *peermanagement.InboundMessage))
 		router.SetAcquisitionFamily(base)
 		router.catchupReplay.acquisitionStore.start(t.Context())
 		defer router.catchupReplay.acquisitionStore.stopDrain()
@@ -1089,7 +1089,7 @@ func TestCompleteInboundLedgerReadyReleasesUnconsumedScopes(t *testing.T) {
 
 	t.Run("nil service", func(t *testing.T) {
 		base := newAcquisitionStoreTestFamily()
-		router := newTestRouter(nil, &Adaptor{}, make(chan *peermanagement.InboundMessage))
+		router := NewRouter(nil, &Adaptor{}, make(chan *peermanagement.InboundMessage))
 		router.SetAcquisitionFamily(base)
 		router.catchupReplay.acquisitionStore.start(t.Context())
 		defer router.catchupReplay.acquisitionStore.stopDrain()
@@ -1104,7 +1104,7 @@ func TestCompleteInboundLedgerReadyReleasesUnconsumedScopes(t *testing.T) {
 
 	t.Run("nil adaptor", func(t *testing.T) {
 		base := newAcquisitionStoreTestFamily()
-		router := newTestRouter(nil, nil, make(chan *peermanagement.InboundMessage))
+		router := NewRouter(nil, nil, make(chan *peermanagement.InboundMessage))
 		router.SetAcquisitionFamily(base)
 		router.catchupReplay.acquisitionStore.start(t.Context())
 		defer router.catchupReplay.acquisitionStore.stopDrain()
@@ -1193,7 +1193,7 @@ func TestRouterRetiresPersistenceOnAbandonedAcquisitionPaths(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			base := newAcquisitionStoreTestFamily()
 			base.failFirst = true
-			router := newTestRouter(nil, nil, make(chan *peermanagement.InboundMessage))
+			router := NewRouter(nil, nil, make(chan *peermanagement.InboundMessage))
 			router.SetAcquisitionFamily(base)
 			router.catchupReplay.acquisitionStore.start(t.Context())
 			defer router.catchupReplay.acquisitionStore.stopDrain()
@@ -1216,7 +1216,7 @@ func TestClearThenStaleResultRetiresLaterPersistenceFailure(t *testing.T) {
 	base := newAcquisitionStoreTestFamily()
 	base.blockFirst = make(chan struct{})
 	base.failFirst = true
-	router := newTestRouter(nil, nil, make(chan *peermanagement.InboundMessage))
+	router := NewRouter(nil, nil, make(chan *peermanagement.InboundMessage))
 	router.SetAcquisitionFamily(base)
 	router.catchupReplay.acquisitionStore.start(t.Context())
 	defer router.catchupReplay.acquisitionStore.stopDrain()

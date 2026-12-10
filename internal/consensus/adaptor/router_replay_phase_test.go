@@ -154,8 +154,8 @@ func TestStandardReplayTransitionTable(t *testing.T) {
 }
 
 func TestIllegalStandardReplayTransitionStillApplies(t *testing.T) {
-	r, _, _, _ := makeRouter(t)
-	c := r.catchupReplay
+	f := newRouterFixture(t, withReplaySupport())
+	c := f.router.catchupReplay
 	illegal := standardReplayPhases.expectIllegal(t, c)
 
 	c.acquisitionMu.Lock()

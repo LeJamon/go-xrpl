@@ -14,17 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type proposalAdmissionEngine struct {
-	mockEngine
-	err   error
-	calls int
-}
-
-func (e *proposalAdmissionEngine) OnProposal(*consensus.Proposal, uint64) error {
-	e.calls++
-	return e.err
-}
-
 // TestMessageSuppression_ObserveReturnsLastSeen pins R5.7: observe()
 // must return both first-seen and the prior observation time so the
 // router can gate UpdateRelaySlot on the IDLED window.
@@ -180,10 +169,12 @@ func TestMessageSuppression_AllowRetryRemovesWholeEntry(t *testing.T) {
 }
 
 func TestProposalSuppression_RetainsInvalidProposalAndEvictsOldest(t *testing.T) {
-	router, _ := newRetryRouter(t)
-	engine := &proposalAdmissionEngine{err: consensus.ErrInvalidProposalSignature}
-	router.engine = engine
-	router.catchupReplay.engine = router.engine
+	engineCalls := 0
+	engine := &mockEngine{onProposal: func(*consensus.Proposal, uint64) error {
+		engineCalls++
+		return consensus.ErrInvalidProposalSignature
+	}}
+	router := newRouterFixture(t, withEngine(engine), withInbox(make(chan *peermanagement.InboundMessage, 1))).router
 	router.messageSeen = newMessageSuppression(time.Minute, 2)
 
 	first := [32]byte{1}
@@ -213,7 +204,7 @@ func TestProposalSuppression_RetainsInvalidProposalAndEvictsOldest(t *testing.T)
 	assert.Contains(t, router.messageSeen.entries, second)
 
 	router.handleProposal(inbound)
-	assert.Equal(t, 1, engine.calls, "invalid proposal duplicate must bypass the engine")
+	assert.Equal(t, 1, engineCalls, "invalid proposal duplicate must bypass the engine")
 }
 
 func TestTransactionSuppressionClaimIsAtomic(t *testing.T) {

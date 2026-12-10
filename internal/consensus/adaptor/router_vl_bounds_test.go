@@ -46,10 +46,9 @@ func TestRouterValidationVariableLengthBounds(t *testing.T) {
 				blob = blob[:len(blob)-1]
 			}
 
-			router, sender := makeRouterWithBadDataRecorder(t)
 			engine := &mockEngine{}
-			router.engine = engine
-			router.catchupReplay.engine = router.engine
+			f := newRouterFixture(t, withEngine(engine), withReplaySupport(), withUNL())
+			router := f.router
 			router.handleMessage(&peermanagement.InboundMessage{
 				PeerID:  7,
 				Type:    message.TypeValidation,
@@ -59,11 +58,11 @@ func TestRouterValidationVariableLengthBounds(t *testing.T) {
 			if tc.accepted {
 				require.Len(t, engine.getValidations(), 1)
 				assert.Len(t, engine.getValidations()[0].Amendments, tc.length/32)
-				assert.Empty(t, sender.getBadDataCalls())
+				assert.Empty(t, f.net.calls("IncPeerBadData"))
 				return
 			}
 			assert.Empty(t, engine.getValidations())
-			require.Equal(t, []badDataCall{{peerID: 7, reason: "validation-parse"}}, sender.getBadDataCalls())
+			require.Equal(t, []netCall{{method: "IncPeerBadData", peer: 7, reason: "validation-parse"}}, f.net.calls("IncPeerBadData"))
 			firstSeen, _ := router.messageSeen.observe(hashValidationSuppression(blob))
 			assert.False(t, firstSeen, "rejected bytes must remain in validation suppression")
 			entry := router.messageSeen.entries[hashValidationSuppression(blob)]
@@ -76,10 +75,10 @@ func TestRouterValidationVariableLengthBounds(t *testing.T) {
 				Payload: encodePayload(t, &message.Validation{Validation: blob}),
 			})
 			assert.Empty(t, engine.getValidations(), "a confirmed-invalid duplicate must not reach the engine")
-			require.Equal(t, []badDataCall{
-				{peerID: 7, reason: "validation-parse"},
-				{peerID: 8, reason: "validation-known-invalid"},
-			}, sender.getBadDataCalls())
+			require.Equal(t, []netCall{
+				{method: "IncPeerBadData", peer: 7, reason: "validation-parse"},
+				{method: "IncPeerBadData", peer: 8, reason: "validation-known-invalid"},
+			}, f.net.calls("IncPeerBadData"))
 
 			router.handleMessage(&peermanagement.InboundMessage{
 				PeerID:  7,
@@ -87,7 +86,7 @@ func TestRouterValidationVariableLengthBounds(t *testing.T) {
 				Payload: encodePayload(t, &message.Validation{Validation: validBlob}),
 			})
 			assert.Len(t, engine.getValidations(), 1)
-			assert.Len(t, sender.getBadDataCalls(), 2)
+			assert.Len(t, f.net.calls("IncPeerBadData"), 2)
 		})
 	}
 }

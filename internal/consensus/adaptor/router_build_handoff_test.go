@@ -13,9 +13,8 @@ import (
 func TestRouter_DemotedEngineDoesNotBlockSuccessorAcquisition(t *testing.T) {
 	for _, supportsReplay := range []bool{false, true} {
 		t.Run(fmt.Sprintf("replay_peer=%t", supportsReplay), func(t *testing.T) {
-			svc := newTestLedgerService(t)
-			a, sender := newRecordingAdaptor(t, svc)
-			sender.peerSupportsReplay = supportsReplay
+			a := newTestAdaptor(t)
+			svc := a.ledgerService
 			a.SetOperatingMode(consensus.OpModeFull)
 			a.closeOffsetNs.Store(int64(2 * time.Minute))
 			now := a.Now()
@@ -25,7 +24,12 @@ func TestRouter_DemotedEngineDoesNotBlockSuccessorAcquisition(t *testing.T) {
 			engine := rcl.NewEngine(a, cfg)
 			require.NoError(t, engine.Start(t.Context()))
 			t.Cleanup(func() { require.NoError(t, engine.Stop()) })
-			r := newTestRouter(engine, a, nil)
+			network := withHeaderRequests()
+			if supportsReplay {
+				network = withReplaySupport()
+			}
+			f := newRouterFixture(t, withService(svc), withAdaptor(a), withEngine(engine), network)
+			r := f.router
 			base := svc.GetClosedLedger()
 			require.NoError(t, engine.StartRound(consensus.RoundID{
 				Seq: base.Sequence() + 1, ParentHash: consensus.LedgerID(base.Hash()),
@@ -47,12 +51,12 @@ func TestRouter_DemotedEngineDoesNotBlockSuccessorAcquisition(t *testing.T) {
 			r.catchupReplay.armValidatedLedgerAcquisition(link.seq, link.hash)
 			if supportsReplay {
 				require.True(t, r.catchupReplay.replayer.Has(link.hash), "parked establish must not reserve the replay successor")
-				require.Len(t, sender.replayCalls(), 1)
+				require.Len(t, f.net.calls("RequestReplayDelta"), 1)
 			} else {
 				acquisition := r.catchupReplay.fetchTracker.Find(link.hash)
 				require.NotNil(t, acquisition, "classic peers must also start recovery immediately")
 				require.True(t, acquisition.TransactionOnly(), "reuse the local parent instead of acquiring full state")
-				require.Len(t, sender.legacyCalls(), 1)
+				require.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 1)
 			}
 		})
 	}

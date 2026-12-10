@@ -33,8 +33,8 @@ func testProductionAdaptorRetainsQuorumConflict(t *testing.T, depth int) {
 	a := newTestAdaptor(t)
 	t.Cleanup(a.ledgerService.Stop)
 	a.SetOnLedgerRequested(func(consensus.LedgerID) error { return nil })
-	sender := &acceptValidationSender{emitted: make(chan struct{})}
-	a.sender = sender
+	net := &fakeNetwork{}
+	a.sender = net
 
 	nodes := make([]consensus.NodeID, 1, 5)
 	nodes[0] = a.identity.NodeID
@@ -159,5 +159,5 @@ func testProductionAdaptorRetainsQuorumConflict(t *testing.T, depth int) {
 	err = a.BroadcastValidation(validation)
 	require.ErrorIs(t, err, service.ErrConsensusPublicationStale)
 	require.Zero(t, a.lastIssuedValidationSeq.Load())
-	require.Empty(t, sender.snapshot())
+	require.Empty(t, broadcastValidations(net))
 }

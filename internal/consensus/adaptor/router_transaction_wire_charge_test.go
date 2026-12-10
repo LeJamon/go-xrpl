@@ -46,8 +46,8 @@ func TestRouterTransactionWireCharges(t *testing.T) {
 				t.Fatal("transaction source did not connect")
 			}
 
-			a := newTestAdaptor(t)
-			router := newTestRouter(&mockEngine{}, a, nil)
+			f := newRouterFixture(t, withEngine(&mockEngine{}))
+			a, router := f.adaptor, f.router
 			validBlob := routerSignedPaymentWithMemo(t, "")
 			pending, err := openledger.ParsePendingTx(validBlob)
 			require.NoError(t, err)

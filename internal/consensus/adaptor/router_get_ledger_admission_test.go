@@ -17,7 +17,8 @@ import (
 )
 
 func TestGetLedgerAdmissionRejectsInvalidRequestsBeforeQueue(t *testing.T) {
-	r, recorder := makeRouterWithRelayRecorder(t)
+	f := newRouterFixture(t, withUNL())
+	r := f.router
 	r.lifecycleState = routerLifecycleRunning
 	r.servePools = newLedgerServePools(context.Background(), 2)
 	t.Cleanup(func() {
@@ -67,7 +68,7 @@ func TestGetLedgerAdmissionRejectsInvalidRequestsBeforeQueue(t *testing.T) {
 			}
 			require.False(t, r.handleMessage(msg))
 			require.Zero(t, pendingLedgerServeJobs(r), "invalid requests must not enter the serve queue")
-			calls := recorder.badDataCalls()
+			calls := f.net.calls("IncPeerBadData")
 			require.Len(t, calls, i+1)
 			require.Equal(t, test.reason, calls[i].reason)
 		})
@@ -90,34 +91,34 @@ func TestGetLedgerWorkerValidatesOnlyTheSoftNodeIDPrefix(t *testing.T) {
 	}
 
 	t.Run("malformed prefix is rejected", func(t *testing.T) {
-		r, recorder := makeRouterWithRelayRecorder(t)
+		f := newRouterFixture(t, withUNL())
 		req := newRequest()
 		req.NodeIDs[0] = []byte{1}
-		r.handleGetLedger(context.Background(), &peermanagement.InboundMessage{
+		f.router.handleGetLedger(context.Background(), &peermanagement.InboundMessage{
 			PeerID:  4,
 			Type:    message.TypeGetLedger,
 			Payload: encodePayload(t, req),
 		})
-		require.Equal(t, []badDataCall{{peerID: 4, reason: "get-ledger-invalid-nodeid"}}, recorder.badDataCalls())
-		require.Empty(t, recorder.sentFrames())
+		require.Equal(t, []netCall{{method: "IncPeerBadData", peer: 4, reason: "get-ledger-invalid-nodeid"}}, f.net.calls("IncPeerBadData"))
+		require.Empty(t, f.net.calls("SendToPeer"))
 	})
 
 	t.Run("malformed tail is ignored and relay is truncated", func(t *testing.T) {
-		r, recorder := makeRouterWithRelayRecorder(t)
-		recorder.txsetPeer, recorder.txsetOK = 8, true
+		f := newRouterFixture(t, withUNL())
+		f.net.peerWithTxSet = func([32]byte, uint64) (uint64, bool) { return 8, true }
 		req := newRequest()
 		sibling := make([]byte, 33)
 		sibling[0], sibling[32] = 0xA0, 1
 		req.NodeIDs[1] = sibling
 		req.NodeIDs[len(req.NodeIDs)-1] = []byte{1}
-		r.handleGetLedger(context.Background(), &peermanagement.InboundMessage{
+		f.router.handleGetLedger(context.Background(), &peermanagement.InboundMessage{
 			PeerID:  5,
 			Type:    message.TypeGetLedger,
 			Payload: encodePayload(t, req),
 		})
 
-		require.Empty(t, recorder.badDataCalls())
-		frames := recorder.sentFrames()
+		require.Empty(t, f.net.calls("IncPeerBadData"))
+		frames := f.net.calls("SendToPeer")
 		require.Len(t, frames, 1)
 		_, decoded := decodeFrame(t, frames[0].frame)
 		forwarded := decoded.(*message.GetLedger)
@@ -149,7 +150,8 @@ func TestGetLedgerAdmissionProductionIngress(t *testing.T) {
 		t.Fatal("ledger request source did not connect")
 	}
 
-	r, recorder := makeRouterWithRelayRecorder(t)
+	f := newRouterFixture(t, withUNL())
+	r := f.router
 	r.lifecycleState = routerLifecycleRunning
 	r.servePools = newLedgerServePools(context.Background(), 2)
 	t.Cleanup(func() {
@@ -245,7 +247,7 @@ func TestGetLedgerAdmissionProductionIngress(t *testing.T) {
 		}
 		require.Equal(t, 1, invalid)
 		require.Equal(t, 1, trivial, "only the admitted request receives a message-close charge")
-		require.Empty(t, recorder.sentFrames())
+		require.Empty(t, f.net.calls("SendToPeer"))
 		require.Zero(t, r.DroppedServeJobs())
 	}
 
@@ -330,8 +332,8 @@ func TestGetLedgerAdmissionProductionIngress(t *testing.T) {
 	base := receive(message.LedgerInfoBase, 12_288)
 	r.handleGetLedger(context.Background(), base)
 	r.cancelPeerServes(base.PeerID)
-	require.Len(t, recorder.sentFrames(), 1)
-	_, decoded := decodeFrame(t, recorder.sentFrames()[0].frame)
+	require.Len(t, f.net.calls("SendToPeer"), 1)
+	_, decoded := decodeFrame(t, f.net.calls("SendToPeer")[0].frame)
 	reply := decoded.(*message.LedgerData)
 	require.Equal(t, message.LedgerInfoBase, reply.InfoType)
 	require.Equal(t, hash[:], reply.LedgerHash)

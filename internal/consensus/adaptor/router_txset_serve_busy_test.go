@@ -10,7 +10,7 @@ import (
 )
 
 type busyCandidateServeNetwork struct {
-	workspaceServeNetwork
+	*fakeNetwork
 	busy bool
 }
 
@@ -21,25 +21,18 @@ func (n *busyCandidateServeNetwork) ShouldShedRelayedLedgerData(_ uint64, candid
 func TestRouter_TxSetRequestHeldBackWhileSendQueueOverBytes(t *testing.T) {
 	for _, busy := range []bool{false, true} {
 		t.Run(map[bool]string{false: "idle", true: "over bytes"}[busy], func(t *testing.T) {
-			a, _ := newTxSetWireAdaptor(t)
-			r := newTestRouter(&mockEngine{}, a, nil)
-			var sends int
-			r.serve = &busyCandidateServeNetwork{
-				workspaceServeNetwork: workspaceServeNetwork{send: func([]byte) error {
-					sends++
-					return nil
-				}},
-				busy: busy,
-			}
-			r.handleGetLedger(context.Background(), &peermanagement.InboundMessage{
+			serve := &busyCandidateServeNetwork{busy: busy}
+			f := newRouterFixture(t, withEngine(&mockEngine{}), withNetwork(func(n *routerNetworkConfig) { n.serve = serve }))
+			serve.fakeNetwork = f.net
+			f.router.handleGetLedger(context.Background(), &peermanagement.InboundMessage{
 				PeerID:  7,
 				Type:    message.TypeGetLedger,
-				Payload: encodePayload(t, workspaceTxSetRequest(t, a)),
+				Payload: encodePayload(t, workspaceTxSetRequest(t, f.adaptor)),
 			})
 			if busy {
-				require.Zero(t, sends)
+				require.Zero(t, f.net.count("SendToPeer"))
 			} else {
-				require.Equal(t, 1, sends)
+				require.Equal(t, 1, f.net.count("SendToPeer"))
 			}
 		})
 	}

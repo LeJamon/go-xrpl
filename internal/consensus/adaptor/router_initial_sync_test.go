@@ -1,7 +1,6 @@
 package adaptor
 
 import (
-	"sync"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
@@ -11,17 +10,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type trackingCheckSender struct {
-	noopSender
-	mu   sync.Mutex
-	seqs []uint32
-}
-
 func TestRouter_MalformedMatchingBaseCannotFallThrough(t *testing.T) {
-	svc := adg_newNonStandaloneService(t)
 	engine := &mockEngine{}
-	a := New(Config{LedgerService: svc})
-	r := newTestRouter(engine, a, make(chan *peermanagement.InboundMessage, 1))
+	f := newRouterFixture(t, withServiceConfig(nonStandaloneServiceConfig), withoutIdentity(), withEngine(engine))
+	r, svc := f.router, f.svc
 	target := [32]byte{0x72}
 	seq := svc.GetClosedLedgerIndex() + 100
 	acquisition := inbound.New(target, seq, 7, nil)
@@ -45,17 +37,10 @@ func TestRouter_MalformedMatchingBaseCannotFallThrough(t *testing.T) {
 	require.Empty(t, engine.getLedgers())
 }
 
-func (s *trackingCheckSender) CheckTracking(seq uint32) {
-	s.mu.Lock()
-	s.seqs = append(s.seqs, seq)
-	s.mu.Unlock()
-}
-
 func TestRouter_UnmatchedBaseCannotAdoptHeader(t *testing.T) {
-	svc := adg_newNonStandaloneService(t)
 	engine := &mockEngine{}
-	a := New(Config{LedgerService: svc})
-	r := newTestRouter(engine, a, make(chan *peermanagement.InboundMessage, 1))
+	f := newRouterFixture(t, withServiceConfig(nonStandaloneServiceConfig), withoutIdentity(), withEngine(engine))
+	r, a, svc := f.router, f.adaptor, f.svc
 
 	closed := svc.GetClosedLedger()
 	require.NotNil(t, closed)
@@ -86,23 +71,21 @@ func TestRouter_UnmatchedBaseCannotAdoptHeader(t *testing.T) {
 }
 
 func TestAdaptor_ValidationQuorumChecksPeerTrackingDuringInitialSync(t *testing.T) {
-	svc := adg_newNonStandaloneService(t)
-	sender := &trackingCheckSender{}
-	a := New(Config{LedgerService: svc, Sender: sender})
+	svc := newTestService(t, nonStandaloneServiceConfig)
+	net := &fakeNetwork{}
+	a := New(Config{LedgerService: svc, Sender: net})
 	target := consensus.LedgerID{0x44}
 
 	a.OnLedgerFullyValidated(target, 10_000)
 
-	sender.mu.Lock()
-	require.Equal(t, []uint32{10_000}, sender.seqs)
-	sender.mu.Unlock()
+	require.Equal(t, []netCall{{method: "CheckTracking", seq: 10_000}}, net.calls("CheckTracking"))
 	require.True(t, svc.NeedsInitialSync())
 	require.Nil(t, svc.GetValidatedLedger())
 	require.Zero(t, svc.GetValidatedLedgerIndex())
 }
 
 func TestAdaptor_ValidationQuorumConfirmsCurrentInitialLedger(t *testing.T) {
-	svc := adg_newNonStandaloneService(t)
+	svc := newTestService(t, nonStandaloneServiceConfig)
 	a := New(Config{LedgerService: svc})
 	closed := svc.GetClosedLedger()
 	require.NotNil(t, closed)
@@ -120,9 +103,8 @@ func TestAdaptor_ValidationQuorumConfirmsCurrentInitialLedger(t *testing.T) {
 }
 
 func TestRouter_InitialSyncFarPeerStatusRequiresCorroboration(t *testing.T) {
-	svc := adg_newNonStandaloneService(t)
-	a, sender := newRecordingAdaptor(t, svc)
-	r := newTestRouter(nil, a, make(chan *peermanagement.InboundMessage, 2))
+	f := newRouterFixture(t, withServiceConfig(nonStandaloneServiceConfig), withReplaySupport())
+	r, a, svc := f.router, f.adaptor, f.svc
 	closed := svc.GetClosedLedgerIndex()
 	targetSeq := closed + maxForwardDeltaGap + 1
 	targetHash := [32]byte{0x91}
@@ -136,7 +118,7 @@ func TestRouter_InitialSyncFarPeerStatusRequiresCorroboration(t *testing.T) {
 	require.False(t, admitted)
 	require.True(t, staged)
 	require.Empty(t, a.PeerReportedLedgers())
-	require.Zero(t, acquireCount(sender))
+	require.Zero(t, acquireRequestCount(f.net))
 	require.Equal(t, catchupTarget{}, r.catchupReplay.catchup)
 
 	r.handleStatusChange(statusChangeMessage(t, 8, targetSeq, targetHash))
@@ -146,16 +128,15 @@ func TestRouter_InitialSyncFarPeerStatusRequiresCorroboration(t *testing.T) {
 	require.Empty(t, r.catchupReplay.peerStatusCandidates)
 	r.catchupReplay.peersMu.RUnlock()
 	require.Len(t, a.PeerReportedLedgers(), 2)
-	require.GreaterOrEqual(t, acquireCount(sender), 1)
+	require.GreaterOrEqual(t, acquireRequestCount(f.net), 1)
 	seq, hash, _ := r.catchupReplay.bestCatchupTarget()
 	require.Equal(t, targetSeq, seq)
 	require.Equal(t, targetHash, hash)
 }
 
 func TestRouter_InitialSyncStagedFarPeerPromotedByTrustedTarget(t *testing.T) {
-	svc := adg_newNonStandaloneService(t)
-	a, sender := newRecordingAdaptor(t, svc)
-	r := newTestRouter(nil, a, make(chan *peermanagement.InboundMessage, 1))
+	f := newRouterFixture(t, withServiceConfig(nonStandaloneServiceConfig), withReplaySupport())
+	r, a, svc := f.router, f.adaptor, f.svc
 	targetSeq := svc.GetClosedLedgerIndex() + maxForwardDeltaGap + 1
 	targetHash := [32]byte{0x92}
 
@@ -164,7 +145,7 @@ func TestRouter_InitialSyncStagedFarPeerPromotedByTrustedTarget(t *testing.T) {
 	_, staged := r.catchupReplay.peerStatusCandidates[7]
 	r.catchupReplay.peersMu.RUnlock()
 	require.True(t, staged)
-	require.Zero(t, acquireCount(sender))
+	require.Zero(t, acquireRequestCount(f.net))
 
 	r.catchupReplay.onLedgerFullyValidated(targetSeq, targetHash)
 
@@ -175,5 +156,5 @@ func TestRouter_InitialSyncStagedFarPeerPromotedByTrustedTarget(t *testing.T) {
 	require.True(t, admitted)
 	require.False(t, staged)
 	require.Equal(t, []consensus.LedgerID{consensus.LedgerID(targetHash)}, a.PeerReportedLedgers())
-	require.GreaterOrEqual(t, acquireCount(sender), 1)
+	require.GreaterOrEqual(t, acquireRequestCount(f.net), 1)
 }
