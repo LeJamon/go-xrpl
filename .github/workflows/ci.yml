@@ -394,12 +394,10 @@ jobs:
         run: ./scripts/setup-mpt-crypto.sh test ./amendment/... ./crypto/mptcrypto/... ./crypto/secp256k1/... ./internal/tx/mpt/... ./internal/testing/mpt/...
       - name: Exercise native secp under race and cgocheck2
         run: |
-          eval "$(./scripts/setup-mpt-crypto.sh env)"
           GOEXPERIMENT=cgocheck2 CGO_ENABLED=1 \
             go test -race -count=1 -timeout 15m ./crypto/secp256k1/...
       - name: Check native amendment activation and consensus gates
         run: |
-          eval "$(./scripts/setup-mpt-crypto.sh env)"
           CGO_ENABLED=1 go test -race -count=1 -timeout 10m \
             ./internal/consensus/adaptor ./internal/consensus/rcl ./internal/rpc \
             -run 'Amendment|SetOperatingMode'
@@ -411,7 +409,6 @@ jobs:
           EVIDENCE_STATUS: ${{ job.status }}
           EVIDENCE_COMMAND: >-
             ./scripts/setup-mpt-crypto.sh test ./amendment/... ./crypto/mptcrypto/... ./crypto/secp256k1/... ./internal/tx/mpt/... ./internal/testing/mpt/...;
-            eval "$(./scripts/setup-mpt-crypto.sh env)";
             GOEXPERIMENT=cgocheck2 CGO_ENABLED=1 go test -race -count=1 -timeout 15m ./crypto/secp256k1/...;
             CGO_ENABLED=1 go test -race -count=1 -timeout 10m ./internal/consensus/adaptor ./internal/consensus/rcl ./internal/rpc -run 'Amendment|SetOperatingMode'
         run: scripts/acceptance/final-evidence.sh producer
