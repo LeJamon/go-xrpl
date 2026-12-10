@@ -82,7 +82,6 @@ ensure_remote() {
     mkdir -p "$conan_home"
     CONAN_HOME="$conan_home" conan remote add \
         --force \
-        --recipes-only \
         --index 0 \
         "$remote_name" \
         "$remote_url" >/dev/null
@@ -120,14 +119,19 @@ install_graph() {
     # The recipe is built with C++23 by XRPLF. Override only the host language
     # standard; the detected compiler/libcxx/OS/architecture remain native to
     # the current macOS or Linux host.
-    CONAN_HOME="$conan_home" conan install "$requirements_file" \
-        --lockfile "$lock_file" \
-        --output-folder "$output_dir" \
-        --profile:host default \
-        --profile:build default \
-        --settings:host compiler.cppstd=23 \
-        --build=missing \
-        --remote "$remote_name"
+    local -a install_args=(
+        "$requirements_file"
+        --lockfile "$lock_file"
+        --output-folder "$output_dir"
+        --profile:host default
+        --profile:build default
+        --settings:host compiler.cppstd=23
+    )
+    # Reuse a complete local graph. On a cache miss, build the locked sources
+    # so the upstream CTest binaries are available alongside the libraries.
+    if ! CONAN_HOME="$conan_home" conan install "${install_args[@]}" --no-remote --build=never >/dev/null 2>&1; then
+        CONAN_HOME="$conan_home" conan install "${install_args[@]}" --remote "$remote_name" --build='*'
+    fi
 
     [[ -f "$output_dir/mpt-crypto.pc" ]] || die \
         "Conan did not generate $output_dir/mpt-crypto.pc"
