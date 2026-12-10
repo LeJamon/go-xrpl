@@ -37,27 +37,15 @@ func isAmountOverflowPanic(value any) bool {
 	}
 }
 
-// STAmount also reports range failures during canonicalization and multiplication.
-// These reach the outer flow handler when an offer catches only arithmetic overflow.
-func isAmountRangePanic(value any) bool {
-	message := flowPanicMessage(value)
-	switch message {
-	case "MPT amount out of range", "MPT value overflow",
-		"Native currency amount out of range", "Native value overflow":
-		return true
-	default:
-		return isAmountOverflowPanic(message)
-	}
-}
-
 func isPaymentFlowArithmeticPanic(value any) bool {
 	message := flowPanicMessage(value)
 	switch message {
-	case "division by zero",
-		"cannot take square root of negative amount":
+	case "MPT amount out of range", "MPT value overflow",
+		"Native currency amount out of range", "Native value overflow",
+		"division by zero", "cannot take square root of negative amount":
 		return true
 	default:
-		return isAmountRangePanic(message)
+		return isAmountOverflowPanic(message)
 	}
 }
 
