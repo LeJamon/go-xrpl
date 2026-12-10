@@ -23,14 +23,6 @@ import (
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
-// peerSendQueueDropThreshold gates inbound handlers that would
-// otherwise enqueue heavy outbound work (e.g. handleGetObjectsMessage
-// queries). Mirrors rippled Tuning::dropSendQueue=192 (Tuning.h:49)
-// against its deeper send queue; we scale to 75% of DefaultSendBufferSize so
-// go-xrpl refuses new work before peer.Send returns
-// ErrSendBufferFull.
-const peerSendQueueDropThreshold = (DefaultSendBufferSize * 3) / 4
-
 const (
 	// These allowances exceed the protobuf tags, lengths, and repeated-message
 	// envelope for one reply item, keeping the pre-marshal budget conservative.

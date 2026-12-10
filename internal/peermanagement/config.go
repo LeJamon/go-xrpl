@@ -46,6 +46,7 @@ const (
 	outboundCriticalByteReserve    = 2 * 1024 * 1024
 	outboundNonCriticalByteMaximum = message.MaxMessageSize + message.HeaderSizeCompressed
 	outboundRetainedByteMaximum    = outboundNonCriticalByteMaximum + outboundCriticalByteReserve
+	peerSendQueueDropThreshold     = 192
 	relayedSendQueueByteThreshold  = 32 * 1024 * 1024
 	maxOutboundReservedPeers       = (math.MaxInt64 - int64(outboundNonCriticalByteMaximum)) / int64(outboundCriticalByteReserve)
 
