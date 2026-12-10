@@ -29,6 +29,15 @@ func TestPeerAddSquelch_FullTableIsNotCharged(t *testing.T) {
 	require.Zero(t, peer.BadDataCount())
 }
 
+func TestPeerAddSquelch_ReclaimsExpiredSlot(t *testing.T) {
+	peer := newServeTestPeer(t, 3)
+	fillSquelchTable(peer)
+	peer.squelchMap["active-key-0000"] = time.Now().Add(-time.Second)
+	require.True(t, peer.AddSquelch([]byte("next"), MinUnsquelchExpire))
+	require.NotContains(t, peer.squelchMap, "active-key-0000")
+	require.Len(t, peer.squelchMap, maxSquelchesPerPeer)
+}
+
 func TestOverlay_InboundSquelch_FullTableIsNotCharged(t *testing.T) {
 	id, err := NewIdentity()
 	require.NoError(t, err)
