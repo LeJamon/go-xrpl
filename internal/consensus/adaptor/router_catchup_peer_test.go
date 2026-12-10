@@ -203,6 +203,92 @@ func TestRouter_CatchupDisconnectErrorRetargetsImmediately(t *testing.T) {
 	}
 }
 
+func TestRouter_AdmissionDisconnectRunsOutsideAcquisitionLock(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		rearm bool
+	}{
+		{name: "catch-up admission"},
+		{name: "frozen pivot rearm", rearm: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRouterFixture(t, withReplaySupport())
+			c := f.router.catchupReplay
+			seq := f.svc.GetClosedLedgerIndex() + 40
+			hash := [32]byte{0xD3}
+			f.router.setPeerSessionView(&testPeerSessions{connected: map[peermanagement.PeerID]bool{1: true, 2: true}})
+			trackCatchupPeer(f.router, 1, seq, hash)
+			trackCatchupPeer(f.router, 2, seq, hash)
+			if tc.rearm {
+				require.True(t, c.beginFrozenPivotRecovery(seq, hash, 1))
+				require.True(t, c.fetchTracker.DiscardExpected(c.fetchTracker.Find(hash)))
+				f.net.reset()
+			}
+			failBaseRequests(f.net, map[uint64]error{1: peermanagement.ErrPeerNotFound})
+
+			var disconnected []peermanagement.PeerID
+			c.onPeerDisconnect = func(peerID peermanagement.PeerID) {
+				for name, mu := range map[string]*sync.Mutex{"acquisitionMu": &c.acquisitionMu, "replayCommitMu": &c.replayCommitMu} {
+					if mu.TryLock() {
+						mu.Unlock()
+					} else {
+						t.Errorf("%s held during disconnect", name)
+					}
+				}
+				disconnected = append(disconnected, peerID)
+				f.router.HandlePeerDisconnect(peerID)
+			}
+
+			if tc.rearm {
+				require.True(t, c.rebootstrapFrozenPivotIfStalled(time.Now()))
+			} else {
+				c.ensureCatchupAcquisition(seq, hash, 1)
+			}
+
+			assert.Equal(t, []peermanagement.PeerID{1}, disconnected)
+			assert.Equal(t, []netCall{
+				{method: "RequestLedgerBaseFromPeer", peer: 1, hash: hash, seq: seq},
+				{method: "RequestLedgerBaseFromPeer", peer: 2, hash: hash, seq: seq},
+			}, f.net.calls("RequestLedgerBaseFromPeer"))
+			c.peersMu.RLock()
+			_, stale := c.peerStates[1]
+			c.peersMu.RUnlock()
+			assert.False(t, stale)
+		})
+	}
+}
+
+func TestRouter_ReplayAdmissionSkipsPeersAwaitingDisconnect(t *testing.T) {
+	f := newRouterFixture(t, withReplaySupport())
+	c := f.router.catchupReplay
+	seq := f.svc.GetClosedLedgerIndex() + 1
+	firstHash, secondHash := [32]byte{0xD4}, [32]byte{0xD5}
+	trackCatchupPeer(f.router, 1, seq+1)
+	trackCatchupPeer(f.router, 2, seq+1)
+	failBaseRequests(f.net, map[uint64]error{1: peermanagement.ErrConnectionClosed})
+	var disconnected []peermanagement.PeerID
+	c.onPeerDisconnect = func(peerID peermanagement.PeerID) {
+		disconnected = append(disconnected, peerID)
+		f.router.HandlePeerDisconnect(peerID)
+	}
+
+	c.acquisitionMu.Lock()
+	first, _ := c.startLedgerReplayAcquisitionLegacyLocked(seq, firstHash, 1)
+	second, _ := c.startLedgerReplayAcquisitionLegacyLocked(seq+1, secondHash, 1)
+	c.unlockAcquisition()
+
+	assert.Equal(t, []netCall{
+		{method: "RequestLedgerBaseFromPeer", peer: 1, hash: firstHash, seq: seq},
+		{method: "RequestLedgerBaseFromPeer", peer: 2, hash: firstHash, seq: seq},
+		{method: "RequestLedgerBaseFromPeer", peer: 2, hash: secondHash, seq: seq + 1},
+	}, f.net.calls("RequestLedgerBaseFromPeer"))
+	assert.Equal(t, []peermanagement.PeerID{1}, disconnected)
+	require.NotNil(t, first)
+	require.NotNil(t, second)
+	assert.Equal(t, []uint64{2}, first.Peers())
+	assert.Equal(t, []uint64{2}, second.Peers())
+}
+
 func TestRouter_LegacyAcquisitionSeedsFivePeers(t *testing.T) {
 	f := newRouterFixture(t, withReplaySupport())
 	r, svc := f.router, f.svc

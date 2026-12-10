@@ -232,7 +232,7 @@ func (c *catchupReplayCoordinator) retryStandardReplayReplacement(now time.Time)
 			}
 		}
 	}
-	c.acquisitionMu.Unlock()
+	c.unlockAcquisition()
 	c.retireLegacyAcquisitions(retired)
 }
 

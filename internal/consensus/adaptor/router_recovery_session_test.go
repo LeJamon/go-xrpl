@@ -417,7 +417,7 @@ func TestFrozenPivotRecoveryRebootstrapWaitsForProvisionalFullState(t *testing.T
 		sampleAnchorSeq:  frontierSeq,
 		stalledSamples:   standardReplayStallWindows - 1,
 	}
-	r.catchupReplay.acquisitionMu.Unlock()
+	r.catchupReplay.unlockAcquisition()
 	require.NotNil(t, r.catchupReplay.fetchTracker.Find(obsoleteHash))
 
 	require.True(t, r.catchupReplay.rebootstrapFrozenPivotIfStalled(started.Add(standardReplayProgressWindow)))

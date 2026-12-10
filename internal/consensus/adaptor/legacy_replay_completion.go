@@ -126,7 +126,7 @@ func (c *catchupReplayCoordinator) finishLegacyTransactionReplay(result *acquisi
 			c.requireReplayFullStateLocked(h.LedgerIndex, h.Hash)
 		}
 		c.startLedgerAcquisitionLegacyLocked(h.LedgerIndex, h.Hash, peerID)
-		c.acquisitionMu.Unlock()
+		c.unlockAcquisition()
 		return
 	}
 	if err := c.publishLegacyReplay(result.prepared, h); err != nil {

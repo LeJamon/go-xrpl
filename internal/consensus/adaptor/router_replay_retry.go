@@ -117,7 +117,7 @@ func (c *catchupReplayCoordinator) retryStandardReplayAvailability(now time.Time
 
 	il, _ := c.startLedgerReplayAcquisitionLegacyLocked(entry.seq, entry.hash, peerID)
 	if il == nil || !il.TransactionOnly() {
-		c.acquisitionMu.Unlock()
+		c.unlockAcquisition()
 		return standardReplayAvailabilityRetryWaiting
 	}
 	entry.acquisition = il
@@ -132,7 +132,7 @@ func (c *catchupReplayCoordinator) retryStandardReplayAvailability(now time.Time
 	c.logger.Debug("retrying unavailable replay head", "generation", entry.generation,
 		"anchor_seq", c.standardReplay.anchorSeq, "seq", entry.seq, "peer", peerID,
 		"attempt", entry.availabilityRetries, "retained_entries", len(c.standardReplay.entries))
-	c.acquisitionMu.Unlock()
+	c.unlockAcquisition()
 	return standardReplayAvailabilityRetryStarted
 }
 

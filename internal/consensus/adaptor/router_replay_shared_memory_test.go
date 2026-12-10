@@ -271,7 +271,7 @@ func TestLegacyReplayMemoryWaitPreservesPaymentAndAvoidsSelfWake(t *testing.T) {
 	trackCatchupPeer(f.router, 7, target.Sequence(), hash)
 	f.router.catchupReplay.acquisitionMu.Lock()
 	il, _ := f.router.catchupReplay.startLedgerReplayAcquisitionLegacyLocked(target.Sequence(), hash, 7)
-	f.router.catchupReplay.acquisitionMu.Unlock()
+	f.router.catchupReplay.unlockAcquisition()
 	require.NotNil(t, il)
 	// Leave the cold-walk workspace available, forcing the decoded payload's
 	// second admission to fail and roll that workspace back.

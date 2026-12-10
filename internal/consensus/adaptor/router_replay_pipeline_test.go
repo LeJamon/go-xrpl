@@ -453,7 +453,7 @@ func TestStandardReplayPipelineDefersUnrelatedFullStateAcquisition(t *testing.T)
 	f.router.catchupReplay.acquisitionMu.Lock()
 	require.True(t, f.router.catchupReplay.canAdmitCatchupLocked(fullStateHash, maxConcurrentCatchup))
 	f.router.catchupReplay.startLedgerAcquisitionLegacyLocked(links[len(links)-1].seq+1, fullStateHash, 7)
-	f.router.catchupReplay.acquisitionMu.Unlock()
+	f.router.catchupReplay.unlockAcquisition()
 	fullState := f.router.catchupReplay.fetchTracker.Find(fullStateHash)
 	assert.Nil(t, fullState)
 	assert.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), len(links))
@@ -468,7 +468,7 @@ func TestStandardReplayPipelineReplacesRedundantFullStateAcquisition(t *testing.
 
 	f.router.catchupReplay.acquisitionMu.Lock()
 	f.router.catchupReplay.startLedgerAcquisitionLegacyLocked(links[0].seq, links[0].hash, 7)
-	f.router.catchupReplay.acquisitionMu.Unlock()
+	f.router.catchupReplay.unlockAcquisition()
 	require.NoError(t, f.adaptor.RequestLedger(consensus.LedgerID(links[len(links)-1].hash)))
 
 	head := f.router.catchupReplay.fetchTracker.Find(links[0].hash)
@@ -952,7 +952,7 @@ func TestStandardReplayPipelineFallbackRespectsProtectedLimit(t *testing.T) {
 		admission := f.router.catchupReplay.startFrozenPivotReplacementLocked(links[len(links)-1].seq+uint32(i)+1, hash, 7)
 		require.Equal(t, fullStateAdmissionStarted, admission.outcome)
 	}
-	f.router.catchupReplay.acquisitionMu.Unlock()
+	f.router.catchupReplay.unlockAcquisition()
 	require.Equal(t, maxConcurrentCatchup, f.router.catchupReplay.protectedCatchupInFlight())
 
 	head := f.router.catchupReplay.fetchTracker.Find(links[0].hash)

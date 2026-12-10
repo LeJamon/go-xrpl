@@ -40,7 +40,7 @@ func TestReplayFallbackHistoryBoundsActiveGenericAcquisitions(t *testing.T) {
 	assert.False(t, joined.TransactionOnly())
 	require.ErrorContains(t, c.startReplayDeltaAcquisition(evicted.Seq(), evicted.Hash(), 1, nil), "requires full-state acquisition")
 	assert.False(t, c.replayer.Has(evicted.Hash()))
-	c.acquisitionMu.Unlock()
+	c.unlockAcquisition()
 
 	_, _, removed := c.removeInboundAcquisitionWithSession(evicted, evicted.Snapshot(), false)
 	require.True(t, removed)
@@ -52,7 +52,7 @@ func TestReplayFallbackHistoryBoundsActiveGenericAcquisitions(t *testing.T) {
 	require.NotNil(t, retried)
 	require.NotSame(t, evicted, retried)
 	assert.False(t, retried.TransactionOnly())
-	c.acquisitionMu.Unlock()
+	c.unlockAcquisition()
 
 	canceled := active[3]
 	require.True(t, canceled.FullStateRequired())

@@ -777,7 +777,7 @@ func (c *catchupReplayCoordinator) tryArmStandardReplayPipeline(
 		if existing := c.standardReplay.entries[link.seq]; existing != nil {
 			if existing.hash != link.hash || existing.parentHash != link.parentHash {
 				cancelIdentity := c.standardReplayIdentityLocked()
-				c.acquisitionMu.Unlock()
+				c.unlockAcquisition()
 				c.cancelStandardReplayPipelineIdentity(cancelIdentity, "entry_conflict")
 				return false
 			}
@@ -863,11 +863,11 @@ func (c *catchupReplayCoordinator) tryArmStandardReplayPipeline(
 	armed := !initial || len(c.standardReplay.entries) > 0 || c.standardReplay.memoryCollectorBlocked
 	if !armed {
 		cancelIdentity := c.standardReplayIdentityLocked()
-		c.acquisitionMu.Unlock()
+		c.unlockAcquisition()
 		c.cancelStandardReplayPipelineIdentity(cancelIdentity, "empty_pipeline")
 		return false
 	}
-	c.acquisitionMu.Unlock()
+	c.unlockAcquisition()
 	if backpressureStarted {
 		c.logger.Info("standard replay collector paused at prepared capacity",
 			"pivot_seq", backpressurePivotSeq,
