@@ -1184,7 +1184,7 @@ func (o *Overlay) consensusControlEventLoop(ctx context.Context) error {
 }
 
 func (o *Overlay) submitServeForPeerOwned(
-	peerID PeerID,
+	evt Event,
 	admission resource.Charge,
 	job func(context.Context),
 	discard func(),
@@ -1192,6 +1192,7 @@ func (o *Overlay) submitServeForPeerOwned(
 	if job == nil {
 		return false
 	}
+	peerID := evt.PeerID
 	peer, exists := o.getPeer(peerID)
 	if peerID != 0 && !exists {
 		return false
@@ -1208,8 +1209,10 @@ func (o *Overlay) submitServeForPeerOwned(
 		o.droppedServeJobs.Add(1)
 		return false
 	}
-	if exists && admission.Cost() > 0 {
-		peer.Charge(admission, "serve request admission")
+	chargeAdmission := func() {
+		if exists && admission.Cost() > 0 {
+			o.selectMessageCharge(&evt, admission, "serve request admission")
+		}
 	}
 	if scheduler == nil {
 		if exists {
@@ -1220,6 +1223,7 @@ func (o *Overlay) submitServeForPeerOwned(
 				return false
 			}
 		}
+		chargeAdmission()
 		job(context.Background())
 		return true
 	}
@@ -1232,12 +1236,17 @@ func (o *Overlay) submitServeForPeerOwned(
 		accepted := scheduler.SubmitOwned(serveCtx, peerID, job, discard)
 		peer.sendMu.RUnlock()
 		if accepted {
+			chargeAdmission()
 			return true
 		}
 	} else if scheduler.SubmitOwned(serveCtx, peerID, job, discard) {
 		return true
 	}
 	o.droppedServeJobs.Add(1)
+	if (serveCtx != nil && serveCtx.Err() != nil) || o.requireRunning() != nil {
+		return false
+	}
+	chargeAdmission()
 	if exists {
 		peer.Charge(resource.FeeRequestNoReply(), "serve scheduler saturated")
 	}

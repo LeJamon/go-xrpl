@@ -371,11 +371,11 @@ func (o *Overlay) dispatchReplayDeltaRequest(evt Event) {
 	if !ok {
 		return
 	}
+	o.selectMessageCharge(&evt, resource.FeeModerateBurdenPeer(), "replay delta request")
 	if o.peerSendQueueBusy(evt.PeerID) {
-		o.selectMessageCharge(&evt, resource.FeeModerateBurdenPeer(), "replay delta request")
 		return
 	}
-	o.submitRetainedServe(evt, resource.FeeModerateBurdenPeer(),
+	o.submitRetainedServe(evt, resource.Charge{},
 		func(ctx context.Context) {
 			if o.peerSendQueueBusy(evt.PeerID) {
 				return
@@ -404,11 +404,11 @@ func (o *Overlay) dispatchProofPathRequest(evt Event) {
 	if !ok {
 		return
 	}
+	o.selectMessageCharge(&evt, resource.FeeModerateBurdenPeer(), "proof path request")
 	if o.peerSendQueueBusy(evt.PeerID) {
-		o.selectMessageCharge(&evt, resource.FeeModerateBurdenPeer(), "proof path request")
 		return
 	}
-	o.submitRetainedServe(evt, resource.FeeModerateBurdenPeer(),
+	o.submitRetainedServe(evt, resource.Charge{},
 		func(ctx context.Context) {
 			if o.peerSendQueueBusy(evt.PeerID) {
 				return

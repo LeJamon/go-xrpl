@@ -387,7 +387,7 @@ func (o *Overlay) submitRetainedServe(
 	reservation := evt.reservation.retain()
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(reservation.release) }
-	if !o.submitServeForPeerOwned(evt.PeerID, admission, func(ctx context.Context) {
+	if !o.submitServeForPeerOwned(evt, admission, func(ctx context.Context) {
 		defer release()
 		job(ctx)
 	}, release) {

@@ -394,7 +394,7 @@ func TestServeSchedulerRecoversTaskPanic(t *testing.T) {
 		t.Fatal("panicking peer was not closed")
 	}
 	if overlay.submitServeForPeerOwned(
-		peer.ID(), resource.NewCharge(0, "test"), func(context.Context) {}, nil,
+		Event{PeerID: peer.ID()}, resource.NewCharge(0, "test"), func(context.Context) {}, nil,
 	) {
 		t.Fatal("overlay accepted serve work from the closed peer")
 	}
@@ -427,7 +427,7 @@ func TestOverlayServeAdmissionSerializesWithPeerClose(t *testing.T) {
 	submitDone := make(chan bool, 1)
 	go func() {
 		submitDone <- overlay.submitServeForPeerOwned(
-			peer.ID(), resource.NewCharge(0, "test"), func(context.Context) {}, nil,
+			Event{PeerID: peer.ID()}, resource.NewCharge(0, "test"), func(context.Context) {}, nil,
 		)
 	}()
 
