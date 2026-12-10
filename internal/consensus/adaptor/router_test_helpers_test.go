@@ -78,7 +78,7 @@ func (c *catchupReplayCoordinator) startLedgerAcquisitionLegacy(seq uint32, hash
 		return
 	}
 	c.acquisitionMu.Lock()
-	defer c.acquisitionMu.Unlock()
+	defer c.unlockAcquisition()
 	c.startLedgerAcquisitionLegacyLocked(seq, hash, peerID)
 }
 

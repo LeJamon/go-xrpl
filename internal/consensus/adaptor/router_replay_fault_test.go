@@ -106,7 +106,7 @@ func TestReplayFaultRepairCannotBeRearmedByValidationNotifications(t *testing.T)
 		require.False(t, started)
 		f.router.catchupReplay.acquisitionMu.Lock()
 		f.router.catchupReplay.startLedgerAcquisitionLegacyLocked(parent.Sequence(), parent.Hash(), 7)
-		f.router.catchupReplay.acquisitionMu.Unlock()
+		f.router.catchupReplay.unlockAcquisition()
 	}
 	require.Nil(t, f.router.catchupReplay.fetchTracker.Find(parent.Hash()))
 	require.Equal(t, before, len(f.net.calls("RequestLedgerBaseFromPeer")))

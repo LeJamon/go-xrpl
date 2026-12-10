@@ -224,7 +224,7 @@ func TestReplayReplacementAdoptsInFlightAncestorAndKeepsTarget(t *testing.T) {
 	c.acquisitionMu.Lock()
 	require.True(t, c.discardInboundAcquisitionLocked(old))
 	admission := c.startFrozenPivotReplacementLocked(pivot.seq, pivot.hash, 7)
-	c.acquisitionMu.Unlock()
+	c.unlockAcquisition()
 	c.retireLegacyAcquisitions([]*inbound.Ledger{old})
 	require.Equal(t, fullStateAdmissionStarted, admission.outcome)
 	generation := c.standardReplay.generation

@@ -256,7 +256,7 @@ func (c *catchupReplayCoordinator) beginFrozenPivotRecovery(seq uint32, hash [32
 			if admission.outcome == fullStateAdmissionDeferred {
 				c.rememberFrozenPivotPendingLocked(seq, hash, peerID)
 			}
-			c.acquisitionMu.Unlock()
+			c.unlockAcquisition()
 			if baseRelease != nil {
 				baseRelease()
 			}
@@ -265,7 +265,7 @@ func (c *catchupReplayCoordinator) beginFrozenPivotRecovery(seq uint32, hash [32
 		il = admission.acquisition
 	}
 	if il == nil || il.TransactionOnly() {
-		c.acquisitionMu.Unlock()
+		c.unlockAcquisition()
 		if baseRelease != nil {
 			baseRelease()
 		}
@@ -304,7 +304,7 @@ func (c *catchupReplayCoordinator) beginFrozenPivotRecovery(seq uint32, hash [32
 		}
 	}
 	c.clearFrozenPivotPendingLocked(seq, hash)
-	c.acquisitionMu.Unlock()
+	c.unlockAcquisition()
 	if pivotSeq < seq {
 		c.refillStandardReplayCollector(pivotPeerID)
 	}
@@ -637,8 +637,7 @@ func (c *catchupReplayCoordinator) rearmFrozenPivotAcquisition(
 			c.consensusRecovery.stepHash = hash
 		}
 	}
-	c.acquisitionMu.Unlock()
-	c.replayCommitMu.Unlock()
+	c.unlockAcquisition(&c.replayCommitMu)
 	if acquisition == nil {
 		return false
 	}

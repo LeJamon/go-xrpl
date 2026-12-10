@@ -24,7 +24,9 @@ import (
 // Canonical publication and cancellation take replayCommitMu before acquisitionMu;
 // publication holds replayCommitMu only through storage. Router-side completion
 // rechecks the generation before advancing the anchor. Acquisition retirement
-// and worker waits occur after releasing these locks.
+// and worker waits occur after releasing these locks. A request that fails with
+// a peer disconnect under acquisitionMu queues the peer in disconnectedPeers;
+// the holder reports it through unlockAcquisition once the locks are released.
 // catchupMu protects the target and cooldowns, seqHashMu protects ancestry,
 // historyMu protects backfill, and peersMu protects peer ledger observations.
 // Header discovery takes headerDiscoveryMu before catchupMu or seqHashMu.
@@ -116,6 +118,7 @@ type catchupReplayCoordinator struct {
 	replayPipelinePersistUs              atomic.Uint64
 
 	acquisitionMu             sync.Mutex
+	disconnectedPeers         []peermanagement.PeerID
 	replayFaultBlockWarningMu sync.Mutex
 	replayFaultBlockWarningID string
 	replayAvailabilityRetries map[[32]byte]replayAvailabilityRetryState
@@ -628,7 +631,7 @@ func newCatchupReplayCoordinator(engine consensus.RouterEngine, adaptor *Adaptor
 
 func (c *catchupReplayCoordinator) acquireReplayParent(seq uint32, hash [32]byte) error {
 	c.acquisitionMu.Lock()
-	defer c.acquisitionMu.Unlock()
+	defer c.unlockAcquisition()
 	c.startLedgerAcquisitionLegacyModeLocked(seq, hash, 0, true)
 	if !c.isAcquiringLocked(hash) {
 		return fmt.Errorf("could not acquire replay parent %x", hash)

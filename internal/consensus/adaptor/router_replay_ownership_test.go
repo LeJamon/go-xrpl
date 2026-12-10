@@ -43,7 +43,7 @@ func TestReplayOwnershipSurvivesTransactionHandoff(t *testing.T) {
 	c.acquisitionMu.Lock()
 	require.Error(t, c.startReplayDeltaAcquisition(link.seq, link.hash, 7, parent))
 	il, created := c.startLedgerReplayAcquisitionLegacyLocked(link.seq, link.hash, 7)
-	c.acquisitionMu.Unlock()
+	c.unlockAcquisition()
 	require.False(t, created)
 	require.Nil(t, il, "legacy fallback duplicated a prepared replay")
 	require.False(t, c.replayer.Has(link.hash))

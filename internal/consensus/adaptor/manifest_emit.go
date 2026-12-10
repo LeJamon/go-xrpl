@@ -222,7 +222,7 @@ func (c *catchupReplayCoordinator) addPeerToActiveAcquisitions(peerID uint64) {
 			continue
 		}
 		if ledger.State() == inbound.StateWantBase {
-			c.requestLedgerBaseFromPeer(ledger, peerID, "failed to request ledger base from added peer")
+			c.requestLedgerBaseFromPeer(ledger, peerID, "failed to request ledger base from added peer", c.onPeerDisconnect)
 			continue
 		}
 		if c.submitAcquisitionWork(ledger, acquisitionWorkEvent{kind: acquisitionWorkAdded, peerID: peerID}) {

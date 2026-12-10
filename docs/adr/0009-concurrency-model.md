@@ -163,6 +163,11 @@ openLedgerMu -> mu -> historyComponent.mu -> component locks (TxQ, configCacheMu
   ownership; `catchupMu` the target and cooldowns; `seqHashMu` ancestry;
   `historyMu` backfill; `peersMu` peer ledger observations.
 - Acquisition retirement and worker waits happen after these locks are released.
+- A ledger-base request that fails with a peer disconnect while `acquisitionMu`
+  is held queues the peer instead of running the disconnect handler, which takes
+  router, coordinator and adaptor locks and can change the operating mode. The
+  lock holder runs the handler after releasing `acquisitionMu` (and
+  `replayCommitMu`), on the same goroutine, before returning.
 - `lifecycleMu` serializes task admission with cancellation.
 
 **Storage.** The rotating Pebble store (`storage/kvstore/pebble/rotating.go`)

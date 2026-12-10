@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
@@ -917,7 +918,7 @@ func (c *catchupReplayCoordinator) armPendingConsensusLedger() bool {
 		if started {
 			c.consensusRecovery.stepHash = acquisitionHash
 		}
-		c.acquisitionMu.Unlock()
+		c.unlockAcquisition()
 		return started
 	}
 }
@@ -1311,7 +1312,7 @@ func (c *catchupReplayCoordinator) refreshCatchupAcquisitionPeer(il *inbound.Led
 	if peerID == 0 || il.State() != inbound.StateWantBase || slices.Contains(il.Peers(), peerID) {
 		return
 	}
-	c.requestLedgerBase(il, peerID, "failed to request ledger base from replacement peer")
+	c.requestLedgerBase(il, peerID, "failed to request ledger base from replacement peer", c.onPeerDisconnect)
 }
 
 // startLedgerAcquisition picks the best available ledger-acquisition
@@ -1347,7 +1348,7 @@ func (c *catchupReplayCoordinator) startLedgerAcquisitionFromParent(seq uint32, 
 		return true
 	}
 	c.acquisitionMu.Lock()
-	defer c.acquisitionMu.Unlock()
+	defer c.unlockAcquisition()
 	if step := c.consensusRecovery.stepHash; step != ([32]byte{}) && step != hash && c.isAcquiringLocked(step) {
 		return false
 	}
@@ -1531,12 +1532,12 @@ func (c *catchupReplayCoordinator) startLedgerReplayAcquisitionLegacyLocked(seq 
 	c.seedAcquisitionPeers(il)
 	requested := false
 	for _, candidate := range il.Peers() {
-		if c.requestLedgerBaseFromPeer(il, candidate, "failed to request replay ledger base from peer") {
+		if c.requestLedgerBaseFromPeer(il, candidate, "failed to request replay ledger base from peer", c.deferPeerDisconnectLocked) {
 			requested = true
 		}
 	}
 	if !requested {
-		c.requestLedgerBase(il, 0, "failed to request replay ledger base from peer")
+		c.requestLedgerBase(il, 0, "failed to request replay ledger base from peer", c.deferPeerDisconnectLocked)
 	}
 	return il, true
 }
@@ -1688,12 +1689,12 @@ func (c *catchupReplayCoordinator) admitFullStateLocked(
 	attempted := make(map[uint64]struct{})
 	for _, candidate := range il.Peers() {
 		attempted[candidate] = struct{}{}
-		if c.requestLedgerBaseFromPeer(il, candidate, "failed to request ledger base from peer") {
+		if c.requestLedgerBaseFromPeer(il, candidate, "failed to request ledger base from peer", c.deferPeerDisconnectLocked) {
 			requested = true
 		}
 	}
 	if !requested {
-		c.requestLedgerBaseExcluding(il, 0, "failed to request ledger base from peer", attempted)
+		c.requestLedgerBaseExcluding(il, 0, "failed to request ledger base from peer", attempted, c.deferPeerDisconnectLocked)
 	}
 	return fullStateAdmission{outcome: fullStateAdmissionStarted, acquisition: il}
 }
@@ -1871,7 +1872,7 @@ func (c *catchupReplayCoordinator) fallbackReplayAcquisitionForTargetMode(
 					c.consensusRecovery.stepHash = hash
 				}
 				c.clearReplayAvailabilityRetryLocked(hash)
-				c.acquisitionMu.Unlock()
+				c.unlockAcquisition()
 				return
 			}
 		}
@@ -1883,7 +1884,7 @@ func (c *catchupReplayCoordinator) fallbackReplayAcquisitionForTargetMode(
 	if target != ([32]byte{}) && c.fetchTracker.Find(hash) != nil {
 		c.consensusRecovery.stepHash = hash
 	}
-	c.acquisitionMu.Unlock()
+	c.unlockAcquisition()
 }
 
 func (c *catchupReplayCoordinator) replayParentUsable(seq uint32, parent *ledger.Ledger) bool {
@@ -2116,11 +2117,11 @@ func (c *catchupReplayCoordinator) seedAcquisitionPeers(il *inbound.Ledger) {
 	}
 }
 
-func (c *catchupReplayCoordinator) requestLedgerBase(il *inbound.Ledger, peerID uint64, logMessage string) bool {
-	return c.requestLedgerBaseExcluding(il, peerID, logMessage, make(map[uint64]struct{}))
+func (c *catchupReplayCoordinator) requestLedgerBase(il *inbound.Ledger, peerID uint64, logMessage string, disconnected func(peermanagement.PeerID)) bool {
+	return c.requestLedgerBaseExcluding(il, peerID, logMessage, make(map[uint64]struct{}), disconnected)
 }
 
-func (c *catchupReplayCoordinator) requestLedgerBaseExcluding(il *inbound.Ledger, peerID uint64, logMessage string, excluded map[uint64]struct{}) bool {
+func (c *catchupReplayCoordinator) requestLedgerBaseExcluding(il *inbound.Ledger, peerID uint64, logMessage string, excluded map[uint64]struct{}, disconnected func(peermanagement.PeerID)) bool {
 	for {
 		if peerID == 0 {
 			var ok bool
@@ -2130,7 +2131,7 @@ func (c *catchupReplayCoordinator) requestLedgerBaseExcluding(il *inbound.Ledger
 			}
 		}
 
-		if c.requestLedgerBaseFromPeer(il, peerID, logMessage) {
+		if c.requestLedgerBaseFromPeer(il, peerID, logMessage, disconnected) {
 			return true
 		}
 		excluded[peerID] = struct{}{}
@@ -2138,7 +2139,10 @@ func (c *catchupReplayCoordinator) requestLedgerBaseExcluding(il *inbound.Ledger
 	}
 }
 
-func (c *catchupReplayCoordinator) requestLedgerBaseFromPeer(il *inbound.Ledger, peerID uint64, logMessage string) bool {
+// requestLedgerBaseFromPeer passes a peer whose send failed with a disconnect
+// to disconnected: c.onPeerDisconnect, or c.deferPeerDisconnectLocked when the
+// caller holds acquisitionMu.
+func (c *catchupReplayCoordinator) requestLedgerBaseFromPeer(il *inbound.Ledger, peerID uint64, logMessage string, disconnected func(peermanagement.PeerID)) bool {
 	if c.stoppedForShutdown() {
 		return false
 	}
@@ -2152,8 +2156,28 @@ func (c *catchupReplayCoordinator) requestLedgerBaseFromPeer(il *inbound.Ledger,
 		return true
 	}
 	il.RemovePeer(peerID)
-	c.onPeerDisconnect(peermanagement.PeerID(peerID))
+	disconnected(peermanagement.PeerID(peerID))
 	return false
+}
+
+// Caller holds acquisitionMu and releases it through unlockAcquisition.
+func (c *catchupReplayCoordinator) deferPeerDisconnectLocked(peerID peermanagement.PeerID) {
+	c.disconnectedPeers = append(c.disconnectedPeers, peerID)
+}
+
+// unlockAcquisition releases acquisitionMu, then outer, and only then reports the
+// peers queued by deferPeerDisconnectLocked: the disconnect handler takes router,
+// coordinator and adaptor locks.
+func (c *catchupReplayCoordinator) unlockAcquisition(outer ...*sync.Mutex) {
+	disconnected := c.disconnectedPeers
+	c.disconnectedPeers = nil
+	c.acquisitionMu.Unlock()
+	for _, mu := range outer {
+		mu.Unlock()
+	}
+	for _, peerID := range disconnected {
+		c.onPeerDisconnect(peerID)
+	}
 }
 
 func isAcquisitionDisconnectError(err error) bool {
@@ -2544,7 +2568,7 @@ func (c *catchupReplayCoordinator) requestHistoryAcquisition(il *inbound.Ledger,
 		"peer", peerID,
 		"ledger_history", c.historyDepth,
 	)
-	c.requestLedgerBase(il, peerID, "failed to request history ledger base from peer")
+	c.requestLedgerBase(il, peerID, "failed to request history ledger base from peer", c.onPeerDisconnect)
 }
 
 // FetchInfo returns the inbound-ledger acquisition snapshot served by the
@@ -2784,7 +2808,7 @@ func (c *catchupReplayCoordinator) startGenericAcquisition(hash [32]byte, seq ui
 			"hash", fmt.Sprintf("%x", hash[:8]),
 			"peer", peerID,
 		)
-		c.requestLedgerBase(il, peerID, "ledger_request: failed to request ledger base")
+		c.requestLedgerBase(il, peerID, "ledger_request: failed to request ledger base", c.onPeerDisconnect)
 	}
 	return inbound.AcquisitionJSON(il.Snapshot()), true
 }
@@ -3788,7 +3812,7 @@ func (c *catchupReplayCoordinator) escalateAcquisition(il *inbound.Ledger) bool 
 func (c *catchupReplayCoordinator) requestAcquisitionBase(il *inbound.Ledger) {
 	requested := false
 	for _, peerID := range il.Peers() {
-		if c.requestLedgerBaseFromPeer(il, peerID, "failed to retry ledger base request") {
+		if c.requestLedgerBaseFromPeer(il, peerID, "failed to retry ledger base request", c.onPeerDisconnect) {
 			requested = true
 		}
 	}
@@ -3799,7 +3823,7 @@ func (c *catchupReplayCoordinator) requestAcquisitionBase(il *inbound.Ledger) {
 	if !ok {
 		return
 	}
-	c.requestLedgerBase(il, peerID, "failed to retry ledger base request")
+	c.requestLedgerBase(il, peerID, "failed to retry ledger base request", c.onPeerDisconnect)
 }
 
 const acquisitionPeerBroaden = 3
