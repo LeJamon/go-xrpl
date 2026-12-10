@@ -10,6 +10,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // Common errors
@@ -554,6 +555,34 @@ func (c *Common) FieldPresent(name string, typedPresent bool) bool {
 	return typedPresent || c != nil && c.HasField(name)
 }
 
+// DelegateAccount returns sfDelegate and whether it is present. A present
+// zero-length field is the zero account.
+func (c *Common) DelegateAccount() (string, bool) {
+	return presentAccount(c.Delegate, c.FieldPresent("Delegate", c.Delegate != ""))
+}
+
+// SponsorAccount returns sfSponsor and whether it is present. A present
+// zero-length field is the zero account.
+func (c *Common) SponsorAccount() (string, bool) {
+	return presentAccount(c.Sponsor, c.FieldPresent("Sponsor", c.Sponsor != ""))
+}
+
+// Initiator returns the account that authorizes the transaction: the delegate
+// when sfDelegate is present, otherwise the source account.
+func (c *Common) Initiator() string {
+	if delegate, ok := c.DelegateAccount(); ok {
+		return delegate
+	}
+	return c.Account
+}
+
+func presentAccount(account string, present bool) (string, bool) {
+	if account == "" && present {
+		return protocol.ZeroAccount, true
+	}
+	return account, present
+}
+
 // SignatureCacheLegacyRole reports whether this transaction uses the
 // pre-cleanup role-signature namespace. Only nested role-signature prefixes
 // change with fixCleanup3_4_0; their legacy verdicts remain separate from the
@@ -787,10 +816,10 @@ func (c *Common) ToMap() map[string]any {
 	if c.CounterpartySignature != nil {
 		m["CounterpartySignature"] = c.CounterpartySignature.ToMap()
 	}
-	if c.Delegate != "" {
+	if _, ok := c.DelegateAccount(); ok {
 		m["Delegate"] = c.Delegate
 	}
-	if c.Sponsor != "" {
+	if _, ok := c.SponsorAccount(); ok {
 		m["Sponsor"] = c.Sponsor
 	}
 	if c.SponsorFlags != nil {

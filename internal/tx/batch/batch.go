@@ -426,7 +426,7 @@ func (b *Batch) PreflightInnerTransactions(rules *amendment.Rules, preflight fun
 		// Inner transactions have Fee=0, so fee sponsorship is nonsensical and
 		// explicitly rejected by rippled. Reserve sponsorship remains allowed
 		// for the transaction types on the common allow-list.
-		if innerCommon.Sponsor != "" && innerCommon.SponsorFlags != nil &&
+		if _, sponsored := innerCommon.SponsorAccount(); sponsored && innerCommon.SponsorFlags != nil &&
 			*innerCommon.SponsorFlags&tx.SpfSponsorFee != 0 {
 			return ErrBatchInnerFeeSponsored
 		}
@@ -501,11 +501,7 @@ func (b *Batch) requiredBatchSigners() map[string]struct{} {
 			continue
 		}
 		common := inner.GetCommon()
-		authorizer := common.Account
-		if common.Delegate != "" {
-			authorizer = common.Delegate
-		}
-		if authorizer != b.Account {
+		if authorizer := common.Initiator(); authorizer != b.Account {
 			required[authorizer] = struct{}{}
 		}
 		if cp, ok := inner.(tx.CounterpartyProvider); ok {
@@ -513,8 +509,8 @@ func (b *Batch) requiredBatchSigners() map[string]struct{} {
 				required[counterparty] = struct{}{}
 			}
 		}
-		if common.SponsorSignature != nil && common.Sponsor != "" && common.Sponsor != b.Account {
-			required[common.Sponsor] = struct{}{}
+		if sponsor, ok := common.SponsorAccount(); ok && common.SponsorSignature != nil && sponsor != b.Account {
+			required[sponsor] = struct{}{}
 		}
 	}
 	return required

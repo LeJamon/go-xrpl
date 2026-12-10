@@ -13,7 +13,8 @@ import (
 var errNotValidXChainBridge = errors.New("not a valid xchain bridge")
 
 // accountVLLength is the length prefix a door account carries on the wire: a
-// bridge door is serialized like an STAccount, a VL-prefixed 160-bit value.
+// bridge door is serialized like an STAccount, a VL-prefixed 160-bit value, or
+// a zero-length value for the default account.
 const accountVLLength = 20
 
 // XChainBridge is the codec for the XChainBridge type: two door accounts and
@@ -56,12 +57,16 @@ func (x *XChainBridge) fromFields(json any, source fieldSource) ([]byte, error) 
 		if !ok {
 			return nil, fmt.Errorf("%w: %s must be a string", errNotValidXChainBridge, f.door)
 		}
-		_, doorID, err := addresscodec.DecodeClassicAddressToAccountID(door)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %s: %w", errNotValidXChainBridge, f.door, errDecodeClassicAddress)
+		if door == "" && source != jsonFields {
+			out = append(out, 0)
+		} else {
+			_, doorID, err := addresscodec.DecodeClassicAddressToAccountID(door)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %s: %w", errNotValidXChainBridge, f.door, errDecodeClassicAddress)
+			}
+			out = append(out, accountVLLength)
+			out = append(out, doorID...)
 		}
-		out = append(out, accountVLLength)
-		out = append(out, doorID...)
 
 		issueJSON, ok := v[f.issue]
 		if !ok {
@@ -91,18 +96,22 @@ func (x *XChainBridge) ToJSON(p *serdes.BinaryParser, _ ...int) (any, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", f.door, err)
 		}
-		if vlen != accountVLLength {
+		switch vlen {
+		case 0:
+			json[f.door] = ""
+		case accountVLLength:
+			doorBytes, err := p.ReadBytes(accountVLLength)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", f.door, err)
+			}
+			door, err := addresscodec.Encode(doorBytes, []byte{addresscodec.AccountAddressPrefix}, addresscodec.AccountAddressLength)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", f.door, err)
+			}
+			json[f.door] = door
+		default:
 			return nil, fmt.Errorf("%w: %s has invalid STAccount size %d", errNotValidXChainBridge, f.door, vlen)
 		}
-		doorBytes, err := p.ReadBytes(accountVLLength)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", f.door, err)
-		}
-		door, err := addresscodec.Encode(doorBytes, []byte{addresscodec.AccountAddressPrefix}, addresscodec.AccountAddressLength)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", f.door, err)
-		}
-		json[f.door] = door
 
 		issue, err := readIssue(p)
 		if err != nil {

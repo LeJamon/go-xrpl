@@ -104,13 +104,7 @@ func (x *XChainCreateBridge) Apply(ctx *tx.ApplyContext) ter.Result {
 			return ter.TecINTERNAL
 		}
 	}
-	bridgeSpecValue, err := bridgeValue(x.XChainBridge)
-	if err != nil {
-		return ter.TecINTERNAL
-	}
-	if err := bridge.SetXChainBridgeValue(bridgeSpecValue); err != nil {
-		return ter.TecINTERNAL
-	}
+	bridge.SetXChainBridge(bridgeMap(x.XChainBridge))
 	bridge.SetXChainClaimIDValue(0)
 	bridge.SetXChainAccountCreateCountValue(0)
 	bridge.SetXChainAccountClaimCountValue(0)
@@ -260,13 +254,7 @@ func (x *XChainCreateClaimID) Apply(ctx *tx.ApplyContext) ter.Result {
 	if err := claim.SetAccountValue(accountID); err != nil {
 		return ter.TecINTERNAL
 	}
-	bridgeSpecValue, err := bridgeValue(x.XChainBridge)
-	if err != nil {
-		return ter.TecINTERNAL
-	}
-	if err := claim.SetXChainBridgeValue(bridgeSpecValue); err != nil {
-		return ter.TecINTERNAL
-	}
+	claim.SetXChainBridge(bridgeMap(x.XChainBridge))
 	claim.SetXChainClaimIDValue(claimID)
 	otherChainSource, err := tx.DecodeAccountIDField(x.OtherChainSource, x.hasOtherChainSource())
 	if err != nil {
