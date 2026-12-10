@@ -93,7 +93,7 @@ include their repairs; earlier green corpus runs do not resolve new cases.
 common-field and apply-flag cases. The stable `go-v3.4.1-supported` and AMM-off
 profiles are encoded in each input and have checked fingerprints. They retain
 Go compatibility-only registrations and therefore are not described as exact
-C++ capability sets. Native confidential MPT support has separate tagged tests.
+C++ capability sets. Native confidential MPT tests run in the default suite.
 
 The harness rejects unknown, internal, exception, bad-ledger and invariant-failure
 results. It observes handler and invariant calls, checks non-applied state/fee

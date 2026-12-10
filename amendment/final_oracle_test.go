@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/LeJamon/go-xrpl/crypto/mptcrypto"
 	"github.com/LeJamon/go-xrpl/internal/testutil/rippled"
 )
 
@@ -166,14 +165,8 @@ func TestOracleFeatureRegistry(t *testing.T) {
 		if feature.ID != FeatureID(expected.Name) {
 			t.Errorf("Go feature %q stores an ID different from its name", expected.Name)
 		}
-		if expected.Name == "ConfidentialTransfer" {
-			wantSupported = SupportedNo
-			if mptcrypto.Available() {
-				wantSupported = SupportedYes
-			}
-		}
 		if feature.Supported != wantSupported {
-			t.Errorf("feature %q support = %v, want %v (native backend available=%v)", expected.Name, feature.Supported, wantSupported, mptcrypto.Available())
+			t.Errorf("feature %q support = %v, want %v", expected.Name, feature.Supported, wantSupported)
 		}
 		if feature.Vote != wantVote {
 			t.Errorf("feature %q vote = %v, want %v", expected.Name, feature.Vote, wantVote)
@@ -269,7 +262,7 @@ func TestOracleDefaultVotingAcrossProfiles(t *testing.T) {
 	if confidential == nil || confidential.Vote != VoteDefaultNo {
 		t.Fatalf("ConfidentialTransfer must remain registered with VoteDefaultNo in every profile")
 	}
-	if got, want := confidential.Supported == SupportedYes, mptcrypto.Available(); got != want {
-		t.Fatalf("ConfidentialTransfer support = %v, want backend availability %v", got, want)
+	if confidential.Supported != SupportedYes {
+		t.Fatalf("ConfidentialTransfer support = %v, want SupportedYes", confidential.Supported)
 	}
 }

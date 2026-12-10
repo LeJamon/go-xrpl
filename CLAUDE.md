@@ -33,12 +33,9 @@ A `justfile` consolidates the toolchain (CGO + OpenSSL env vars, test groupings
 matching CI, conformance harness). Install `just` with `brew install just`. **All
 `just` recipes run from the repository root.**
 
-The daemon requires CGO and links OpenSSL / libsecp256k1 via `pkg-config`. All
-secp256k1 key, signing, and verification operations use the native C shim; there
-is no pure-Go secp256k1 fallback. On macOS:
-`brew install openssl@3 secp256k1 pkg-config`; on Debian/Ubuntu: `libssl-dev
-libsecp256k1-dev`. The justfile auto-resolves Homebrew's OpenSSL and
-libsecp256k1 pkg-config paths.
+The daemon requires CGO. `just build` compiles the pinned XRPLF `mpt-crypto`,
+OpenSSL and libsecp256k1 libraries with Conan. See [the build requirements](README.md#building-from-source).
+Run `just setup-mpt-crypto` before running tests directly in a fresh checkout.
 
 `CGO_ENABLED=0` remains supported only for leaves whose production and test
 dependency graph avoids addresscodec: Ed25519, SHA-512Half, RFC 1751, drops,
@@ -48,7 +45,7 @@ transitively. It cannot build the daemon or any package that imports secp256k1.
 
 ```bash
 just                 # discover recipes
-just build           # CGO + OpenSSL → ../tmp/goxrpl
+just build           # build ../tmp/goxrpl
 just build-all       # full module compile
 
 just test            # everything
@@ -76,7 +73,8 @@ just dev             # hot reload (needs `air`)
 ### Raw commands (no `just`)
 
 ```bash
-go build -o ./tmp/goxrpl ./cmd/goxrpl     # build
+./scripts/build.sh                         # build ../tmp/goxrpl
+eval "$(./scripts/setup-mpt-crypto.sh env)"
 go test ./...                              # all tests
 go test ./internal/tx/offer/...            # one package
 ./scripts/conformance-summary.sh          # conformance against the pinned corpus

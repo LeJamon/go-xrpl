@@ -9,8 +9,6 @@ import (
 	"encoding/hex"
 	"slices"
 	"testing"
-
-	"github.com/LeJamon/go-xrpl/crypto/mptcrypto"
 )
 
 func TestFeatureID(t *testing.T) {
@@ -205,16 +203,11 @@ func TestConfidentialTransferFeatureRegistration(t *testing.T) {
 	if confidential == nil {
 		t.Fatal("ConfidentialTransfer feature not found")
 	}
-	wantSupported := mptcrypto.Available()
-	wantSupport := SupportedNo
-	if wantSupported {
-		wantSupport = SupportedYes
+	if confidential.Supported != SupportedYes || confidential.Vote != VoteDefaultNo {
+		t.Errorf("ConfidentialTransfer support/vote = (%v, %v), want (SupportedYes, VoteDefaultNo)", confidential.Supported, confidential.Vote)
 	}
-	if confidential.Supported != wantSupport || confidential.Vote != VoteDefaultNo {
-		t.Errorf("ConfidentialTransfer support/vote = (%v, %v), want (%v, VoteDefaultNo)", confidential.Supported, confidential.Vote, wantSupport)
-	}
-	if got := AllSupportedRules().Enabled(FeatureConfidentialTransfer); got != wantSupported {
-		t.Errorf("ConfidentialTransfer all-supported state = %v, want %v", got, wantSupported)
+	if !AllSupportedRules().Enabled(FeatureConfidentialTransfer) {
+		t.Error("ConfidentialTransfer must be enabled by the all-supported preset")
 	}
 	foundSupported := false
 	for _, supported := range SupportedFeatures() {
@@ -223,30 +216,30 @@ func TestConfidentialTransferFeatureRegistration(t *testing.T) {
 			break
 		}
 	}
-	if foundSupported != wantSupported {
-		t.Errorf("ConfidentialTransfer SupportedFeatures membership = %v, want %v", foundSupported, wantSupported)
+	if !foundSupported {
+		t.Error("ConfidentialTransfer must be listed among supported features")
 	}
 	table := NewTable()
-	if table.IsSupported(FeatureConfidentialTransfer) != wantSupported {
-		t.Errorf("ConfidentialTransfer table support = %v, want %v", table.IsSupported(FeatureConfidentialTransfer), wantSupported)
+	if !table.IsSupported(FeatureConfidentialTransfer) {
+		t.Error("ConfidentialTransfer must be supported by a new table")
 	}
 	if slices.Contains(table.Desired(), FeatureConfidentialTransfer) {
 		t.Error("default-no ConfidentialTransfer was desired without an explicit upvote")
 	}
 	table.UpVote(FeatureConfidentialTransfer)
-	if got := slices.Contains(table.Desired(), FeatureConfidentialTransfer); got != wantSupported {
-		t.Errorf("upvoted ConfidentialTransfer desired state = %v, want %v", got, wantSupported)
+	if !slices.Contains(table.Desired(), FeatureConfidentialTransfer) {
+		t.Error("upvoted ConfidentialTransfer must be desired")
 	}
 	table.Enable(FeatureConfidentialTransfer)
-	if got := table.HasUnsupportedEnabled(); got != !wantSupported {
-		t.Errorf("ConfidentialTransfer enabled table unsupported state = %v, want %v", got, !wantSupported)
+	if table.HasUnsupportedEnabled() {
+		t.Error("supported ConfidentialTransfer must not be marked unsupported")
 	}
-	if got := slices.Contains(table.UnsupportedEnabledIDs(), FeatureConfidentialTransfer); got != !wantSupported {
-		t.Errorf("ConfidentialTransfer unsupported-enabled state = %v, want %v", got, !wantSupported)
+	if slices.Contains(table.UnsupportedEnabledIDs(), FeatureConfidentialTransfer) {
+		t.Error("supported ConfidentialTransfer must not be listed as unsupported")
 	}
 	table.DoValidatedLedger(1, map[[32]byte]bool{FeatureConfidentialTransfer: true}, nil)
-	if got := table.IsBlocked(); got != !wantSupported {
-		t.Errorf("ConfidentialTransfer validated table blocked state = %v, want %v", got, !wantSupported)
+	if table.IsBlocked() {
+		t.Error("supported ConfidentialTransfer must not block a validated table")
 	}
 }
 

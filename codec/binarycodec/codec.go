@@ -287,8 +287,8 @@ func DecodeLedgerFields(b []byte) (map[string]any, error) {
 }
 
 // DecodeMetadata decodes transaction metadata with generic STObject
-// semantics. A top-level object end marker terminates the object, as it does
-// for rippled's STObject(SerialIter&) constructor.
+// semantics. A top-level object end marker is rejected as an object
+// terminator, matching the other top-level decoders.
 func DecodeMetadata(b []byte) (map[string]any, error) {
 	p := serdes.NewBinaryParserAllowOverCap(b, definitions.Get())
 	st := types.NewSTObject(serdes.NewBinarySerializer(serdes.DefaultFieldIDCodec()))

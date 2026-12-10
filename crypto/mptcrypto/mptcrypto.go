@@ -1,3 +1,5 @@
+//go:build cgo
+
 // Package mptcrypto provides confidential MPT cryptographic operations.
 package mptcrypto
 

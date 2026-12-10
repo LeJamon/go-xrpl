@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"github.com/LeJamon/go-xrpl/config"
+	"github.com/LeJamon/go-xrpl/crypto/mptcrypto"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/node"
 	xrpllog "github.com/LeJamon/go-xrpl/log"
@@ -146,6 +147,9 @@ func (a *application) runServer(cmd *cobra.Command, options *serverOptions) (res
 	serverLog := rootLogger.Named(xrpllog.PartitionServer)
 
 	serverLog.Info("Starting go-xrpl", "version", version.Version)
+	if !mptcrypto.Available() {
+		return fmt.Errorf("confidential MPT crypto backend failed to initialize")
+	}
 
 	auxiliary, err := bindAuxiliaryServers(os.Getenv, net.Listen)
 	if err != nil {
