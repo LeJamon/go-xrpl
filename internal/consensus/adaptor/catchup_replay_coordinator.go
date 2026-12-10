@@ -93,29 +93,7 @@ type catchupReplayCoordinator struct {
 	linkageWait        catchupLinkageWait
 	peerStatusEvidence bool
 
-	completionRecheckAccepted            atomic.Uint64
-	completionRecheckRejectedNoEvidence  atomic.Uint64
-	completionRecheckRejectedBelowQuorum atomic.Uint64
-	completionRecheckRejectedUnavailable atomic.Uint64
-	targetSuperseded                     atomic.Uint64
-	obsoleteAcquisitionCompleted         atomic.Uint64
-	replayDeltaRequested                 atomic.Uint64
-	replayDeltaNoLedger                  atomic.Uint64
-	replayDeltaNoNode                    atomic.Uint64
-	replayDeltaAvailabilityFallbacks     atomic.Uint64
-	recoveryLocallySatisfied             atomic.Uint64
-	replayPipelineRequested              atomic.Uint64
-	replayPipelineReady                  atomic.Uint64
-	replayPipelineApplied                atomic.Uint64
-	replayPipelineDiscarded              atomic.Uint64
-	replayPipelineRetried                atomic.Uint64
-	replayPipelineFallbacks              atomic.Uint64
-	replayPipelineBackpressureEvents     atomic.Uint64
-	replayPipelineRetargetFailures       atomic.Uint64
-	replayPipelineAcquireUs              atomic.Uint64
-	replayPipelineReadyWaitUs            atomic.Uint64
-	replayPipelineApplyUs                atomic.Uint64
-	replayPipelinePersistUs              atomic.Uint64
+	fastSyncCounters
 
 	acquisitionMu             sync.Mutex
 	disconnectedPeers         []peermanagement.PeerID
@@ -149,6 +127,33 @@ type catchupReplayCoordinator struct {
 	seqHashMu     sync.Mutex
 	seqHash       map[uint32]ledgerHashEntry
 	seqHashAnchor uint32
+}
+
+// fastSyncCounters are monotonic outcome counters read by FastSyncMetrics.
+type fastSyncCounters struct {
+	completionRecheckAccepted            atomic.Uint64
+	completionRecheckRejectedNoEvidence  atomic.Uint64
+	completionRecheckRejectedBelowQuorum atomic.Uint64
+	completionRecheckRejectedUnavailable atomic.Uint64
+	targetSuperseded                     atomic.Uint64
+	obsoleteAcquisitionCompleted         atomic.Uint64
+	replayDeltaRequested                 atomic.Uint64
+	replayDeltaNoLedger                  atomic.Uint64
+	replayDeltaNoNode                    atomic.Uint64
+	replayDeltaAvailabilityFallbacks     atomic.Uint64
+	recoveryLocallySatisfied             atomic.Uint64
+	replayPipelineRequested              atomic.Uint64
+	replayPipelineReady                  atomic.Uint64
+	replayPipelineApplied                atomic.Uint64
+	replayPipelineDiscarded              atomic.Uint64
+	replayPipelineRetried                atomic.Uint64
+	replayPipelineFallbacks              atomic.Uint64
+	replayPipelineBackpressureEvents     atomic.Uint64
+	replayPipelineRetargetFailures       atomic.Uint64
+	replayPipelineAcquireUs              atomic.Uint64
+	replayPipelineReadyWaitUs            atomic.Uint64
+	replayPipelineApplyUs                atomic.Uint64
+	replayPipelinePersistUs              atomic.Uint64
 }
 
 func (c *catchupReplayCoordinator) beginShutdown() bool {
