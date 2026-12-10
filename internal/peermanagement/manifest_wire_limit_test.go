@@ -48,6 +48,23 @@ func appendUncompressedFrame(t *testing.T, wire *bytes.Buffer, msgType message.M
 	require.NoError(t, err)
 }
 
+func TestBootstrapKeepsReadingAfterRejectedManifest(t *testing.T) {
+	peer, manifests, events := newManifestLimitTestPeer(t, false)
+	peer.onBootstrapReady = func() {}
+	var wire bytes.Buffer
+	appendUncompressedFrame(t, &wire, message.TypeManifests, []byte{0x0a, 0x00})
+	appendUncompressedFrame(t, &wire, message.TypePing, []byte{0x08, 0x00})
+	peer.bufReader = bufio.NewReader(bytes.NewReader(wire.Bytes()))
+
+	require.ErrorIs(t, peer.readLoop(t.Context()), io.EOF)
+	require.Empty(t, manifests)
+	require.False(t, peer.bootstrapManifest.Load())
+	require.Len(t, events, 1)
+	ping := <-events
+	require.Equal(t, message.TypePing, ping.MessageType)
+	ping.release()
+}
+
 func TestManifestWireLimitUncompressedBoundariesAndDrop(t *testing.T) {
 	limit := DefaultMaxManifestPayload
 	exact := manifestPayloadAtSize(limit)

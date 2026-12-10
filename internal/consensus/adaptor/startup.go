@@ -503,6 +503,12 @@ func NewFromConfig(
 		for i, k := range publisherKeys {
 			pkSlice[i] = validatorlist.PublisherKey(k)
 		}
+		var saveRevocation func([]byte) error
+		if adder, ok := manifestStore.(manifest.PublisherAdder); ok {
+			saveRevocation = func(raw []byte) error {
+				return adder.AddPublisher(context.Background(), raw)
+			}
+		}
 		vlAgg, err = validatorlist.New(validatorlist.Config{
 			PublisherKeys:        pkSlice,
 			SiteURIs:             append([]string(nil), appCfg.Validators.ValidatorListSites...),
@@ -510,6 +516,7 @@ func NewFromConfig(
 			StaticValidatorCount: len(masterKeys),
 			ValidatorManifests:   validatorManifests,
 			PublisherManifests:   publisherManifests,
+			SaveRevocation:       saveRevocation,
 			Logger:               slog.Default().With("component", "validator-list-aggregator"),
 		})
 		if err != nil {

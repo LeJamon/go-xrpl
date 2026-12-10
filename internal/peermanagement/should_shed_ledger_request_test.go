@@ -43,9 +43,11 @@ func TestShouldShedLedgerRequest(t *testing.T) {
 		o := &Overlay{peers: make(map[PeerID]*Peer)}
 		p := relayTestPeer(t, ident, 1, true)
 		o.peers[1] = p
-		for range peerSendQueueDropThreshold {
-			require.NoError(t, p.Send([]byte{0x00}))
+		for range 191 {
+			require.NoError(t, p.outbound.enqueueReliable(OutboundClassConsensus, []byte{0}))
 		}
+		assert.False(t, o.ShouldShedLedgerRequest(1, false))
+		require.NoError(t, p.outbound.enqueueReliable(OutboundClassConsensus, []byte{0}))
 		assert.True(t, o.ShouldShedLedgerRequest(1, false),
 			"send_queue_ >= dropSendQueue → drop (PeerImp.cpp:3322)")
 	})

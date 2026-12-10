@@ -274,7 +274,7 @@ func TestOutboundQueueRelayedAdmissionGatesBytesAndExemptsCandidatesFromCount(t 
 		queue := newOutboundQueue()
 		queue.mu.Lock()
 		queue.totalFrames = peerSendQueueDropThreshold
-		queue.classFrames[OutboundClassOrdinary] = peerSendQueueDropThreshold
+		queue.classFrames[OutboundClassConsensus] = peerSendQueueDropThreshold
 		queue.mu.Unlock()
 
 		require.False(t, queue.relayedBusy(true))

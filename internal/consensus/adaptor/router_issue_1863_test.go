@@ -159,20 +159,27 @@ func TestIssue1863StalePivotCompletionCannotInstallReplacementGeneration(t *test
 	assert.Equal(t, pivotHash, r.catchupReplay.standardReplay.pivotHash)
 }
 
-func TestIssue1863MalformedPivotReplyRetiresSession(t *testing.T) {
+func TestIssue1863PivotReplyPreservesSessionOwnership(t *testing.T) {
 	r, _, _, svc := makeRouter(t)
 	pivotSeq := svc.GetClosedLedgerIndex() + maxForwardDeltaGap + 1
-	pivotHash := [32]byte{0x1f}
+	invalidHeader := header.LedgerHeader{LedgerIndex: pivotSeq, CloseTimeResolution: 10}
+	pivotHash := header.CalculateHash(invalidHeader)
 	require.True(t, r.catchupReplay.beginFrozenPivotRecovery(pivotSeq, pivotHash, 7))
 	pivot := r.catchupReplay.fetchTracker.Find(pivotHash)
 	require.NotNil(t, pivot)
 
-	consumed := r.handleInboundLedgerData(pivot, &message.LedgerData{
+	require.True(t, r.handleInboundLedgerData(pivot, &message.LedgerData{
 		InfoType: message.LedgerInfoBase,
 		Nodes:    []message.LedgerNode{{NodeData: []byte{0x01}}},
-	}, 7)
+	}, 7))
+	require.True(t, r.catchupReplay.standardReplay.isActive())
+	require.Same(t, pivot, r.catchupReplay.fetchTracker.Find(pivotHash))
 
-	assert.True(t, consumed)
+	// The requested header itself proves the ledger has an empty state tree.
+	require.True(t, r.handleInboundLedgerData(pivot, &message.LedgerData{
+		InfoType: message.LedgerInfoBase,
+		Nodes:    []message.LedgerNode{{NodeData: header.AddRaw(invalidHeader, false)}},
+	}, 7))
 	assert.False(t, r.catchupReplay.standardReplay.isActive())
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(pivotHash))
 }

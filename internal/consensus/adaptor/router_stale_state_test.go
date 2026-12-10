@@ -12,56 +12,6 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
-func TestRouter_LateAccountStateNodesEnterFetchPackOnly(t *testing.T) {
-	r, sender := makeRouterWithBadDataRecorder(t)
-	closed := r.adaptor.LedgerService().GetClosedLedger()
-	require.NotNil(t, closed)
-	stateMap, err := closed.StateMapSnapshot()
-	require.NoError(t, err)
-	wire, err := stateMap.WalkWireNodes()
-	require.NoError(t, err)
-	require.NotEmpty(t, wire)
-	entry, err := shamap.FlushEntryFromWire(wire[0].Data, closed.Sequence(), shamap.TypeState)
-	require.NoError(t, err)
-	hash := [32]byte{0xA1}
-	stateReply := &message.LedgerData{
-		LedgerHash: hash[:],
-		LedgerSeq:  closed.Sequence(),
-		InfoType:   message.LedgerInfoAsNode,
-		Nodes: []message.LedgerNode{
-			{NodeID: wire[0].NodeID, NodeData: wire[0].Data},
-			{NodeID: wire[0].NodeID, NodeData: []byte{0xFF}},
-		},
-	}
-	r.handleMessage(&peermanagement.InboundMessage{
-		PeerID:  7,
-		Type:    message.TypeLedgerData,
-		Payload: encodePayload(t, stateReply),
-	})
-
-	stored, ok := r.catchupReplay.fetchPacks.get(entry.Hash, time.Now())
-	require.True(t, ok)
-	assert.Equal(t, entry.Data, stored)
-	calls := sender.getBadDataCalls()
-	assert.Empty(t, calls)
-
-	txHash := [32]byte{0xA2}
-	txReply := &message.LedgerData{
-		LedgerHash: txHash[:],
-		LedgerSeq:  closed.Sequence(),
-		InfoType:   message.LedgerInfoTxNode,
-		Nodes:      []message.LedgerNode{{NodeID: wire[0].NodeID, NodeData: wire[0].Data}},
-	}
-	r.catchupReplay.fetchPacks = newFetchPackCache()
-	r.handleMessage(&peermanagement.InboundMessage{
-		PeerID:  8,
-		Type:    message.TypeLedgerData,
-		Payload: encodePayload(t, txReply),
-	})
-	_, ok = r.catchupReplay.fetchPacks.get(entry.Hash, time.Now())
-	assert.False(t, ok, "late transaction nodes must not enter the stale state cache")
-}
-
 func TestRouter_RejectsInvalidLedgerDataNodeCountsBeforeCaching(t *testing.T) {
 	r, sender := makeRouterWithBadDataRecorder(t)
 	closed := r.adaptor.LedgerService().GetClosedLedger()

@@ -3509,33 +3509,7 @@ func (r *Router) handleLedgerData(msg *peermanagement.InboundMessage) bool {
 			return transferred
 		}
 	}
-	if il == nil && ld.InfoType == message.LedgerInfoAsNode {
-		r.cacheStaleStateNodes(ld)
-	}
 	return false
-}
-
-func (c *catchupReplayCoordinator) cacheStaleStateNodes(ld *message.LedgerData) {
-	if c.stoppedForShutdown() {
-		return
-	}
-	now := time.Now()
-	for _, node := range ld.Nodes {
-		if _, err := node.SHAMapNodeID(); err != nil {
-			return
-		}
-		entry, err := shamap.FlushEntryFromWire(node.NodeData, ld.LedgerSeq, shamap.TypeState)
-		if err != nil {
-			return
-		}
-		c.fetchPacks.add(entry.Hash, entry.Data, now)
-	}
-}
-
-func (r *Router) cacheStaleStateNodes(ld *message.LedgerData) {
-	if r.catchupReplay != nil {
-		r.catchupReplay.cacheStaleStateNodes(ld)
-	}
 }
 
 func (c *catchupReplayCoordinator) handleInboundLedgerDataOwned(
@@ -3566,31 +3540,29 @@ func (c *catchupReplayCoordinator) handleInboundLedgerDataOwned(
 
 	switch ld.InfoType {
 	case message.LedgerInfoBase:
-		if len(ld.Nodes) < 2 {
-			c.logger.Debug("inbound ledger: response has < 2 nodes", "nodes", len(ld.Nodes))
-			c.discardFailedInboundAcquisitionWithSnapshot(
-				il,
-				il.Snapshot(),
-				fmt.Errorf("inbound ledger base response has %d nodes; expected at least 2", len(ld.Nodes)),
-			)
-			return true, false
-		}
-		if err := il.GotBase(ld.Nodes); err != nil {
+		useful, remove, complete, err := applyAcquisitionData(c.lifecycleContext(), il, ld)
+		if err != nil {
 			c.logger.Warn("inbound ledger: GotBase failed", "error", err)
 			if errors.Is(err, inbound.ErrPersistence) {
 				c.discardFailedInboundAcquisition(il, err, standardReplayFailurePersistence)
 			} else if errors.Is(err, inbound.ErrHeaderRejected) {
 				c.failInboundAcquisitionWithSnapshot(il, il.Snapshot(), err)
-			} else {
-				c.acquisition.IncPeerBadData(peerID, "ledger-data-base")
+			} else if remove {
 				c.discardFailedInboundAcquisitionWithSnapshot(il, il.Snapshot(), err)
 			}
 			return true, false
 		}
 		c.promoteResolvedFrozenPivot(il, peerID)
 
-		if il.IsComplete() {
+		if complete {
 			c.completeInboundLedger(il)
+			return true, false
+		}
+
+		if il.State() == inbound.StateWantBase {
+			if useful > 0 {
+				c.requestAcquisitionBase(il)
+			}
 			return true, false
 		}
 
