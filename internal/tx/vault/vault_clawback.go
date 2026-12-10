@@ -35,6 +35,10 @@ func NewVaultClawback(account, vaultID, holder string) *VaultClawback {
 	}
 }
 
+func (v *VaultClawback) hasHolder() bool {
+	return v.FieldPresent("Holder", v.Holder != "")
+}
+
 func (v *VaultClawback) TxType() tx.Type {
 	return tx.TypeVaultClawback
 }
@@ -61,7 +65,7 @@ func (v *VaultClawback) Validate() error {
 		return ter.Errorf(ter.TemMALFORMED, "VaultID must be a valid 256-bit hash")
 	}
 
-	if v.Holder == "" {
+	if !v.hasHolder() {
 		return ErrVaultHolderRequired
 	}
 
@@ -121,7 +125,7 @@ func (v *VaultClawback) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineCon
 	if err != nil {
 		return ter.TemBAD_SRC_ACCOUNT
 	}
-	holderID, herr := state.DecodeAccountID(v.Holder)
+	holderID, herr := tx.DecodeAccountIDField(v.Holder, v.hasHolder())
 	if herr != nil {
 		return ter.TemMALFORMED
 	}
@@ -243,7 +247,7 @@ func (v *VaultClawback) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineCon
 // the corresponding assets to the issuer. Reference: rippled VaultClawback::doApply.
 func (v *VaultClawback) Apply(ctx *tx.ApplyContext) ter.Result {
 	accountID := ctx.AccountID
-	holderID, herr := state.DecodeAccountID(v.Holder)
+	holderID, herr := tx.DecodeAccountIDField(v.Holder, v.hasHolder())
 	if herr != nil {
 		return ter.TefINTERNAL
 	}

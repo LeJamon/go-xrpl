@@ -9,6 +9,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // SignerListSet sets or clears a list of signers for multi-signing.
@@ -194,20 +195,24 @@ func (s *SetRegularKey) SetKey(key string) {
 // ClearKey clears the regular key
 func (s *SetRegularKey) ClearKey() {
 	s.RegularKey = ""
+	delete(s.PresentFields, "RegularKey")
 }
 
 // Reference: rippled SetRegularKey.cpp doApply()
 func (s *SetRegularKey) Apply(ctx *tx.ApplyContext) ter.Result {
-	if s.RegularKey != "" {
+	if s.FieldPresent("RegularKey", s.RegularKey != "") {
 		ctx.Log.Trace("set regular key apply",
 			"account", s.Account,
 			"regularKey", s.RegularKey,
 		)
 		// Setting a regular key
-		if _, err := state.DecodeAccountID(s.RegularKey); err != nil {
+		if _, err := tx.DecodeAccountIDField(s.RegularKey, true); err != nil {
 			return ter.TemINVALID
 		}
 		ctx.Account.RegularKey = s.RegularKey
+		if ctx.Account.RegularKey == "" {
+			ctx.Account.RegularKey = protocol.ZeroAccount
+		}
 	} else {
 		ctx.Log.Trace("set regular key apply",
 			"account", s.Account,

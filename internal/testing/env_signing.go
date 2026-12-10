@@ -122,9 +122,16 @@ func (e *TestEnv) SubmitSignedBinary(txn tx.Transaction) TxResult {
 	if acc == nil {
 		e.t.Fatalf("SubmitSignedBinary: account %s not registered in test env", txn.GetCommon().Account)
 	}
+	return e.SubmitSignedBinaryWith(txn, acc)
+}
 
+func (e *TestEnv) SubmitSignedBinaryWith(txn tx.Transaction, signer *Account) TxResult {
+	e.t.Helper()
+	if txn == nil || txn.GetCommon() == nil {
+		e.t.Fatal("SubmitSignedBinaryWith: nil transaction")
+	}
 	e.autoFillForSigning(txn)
-	e.signReal(txn, acc)
+	e.signReal(txn, signer)
 	blob, err := tx.SerializeTransaction(txn)
 	if err != nil {
 		e.t.Fatalf("SubmitSignedBinary: serialize: %v", err)

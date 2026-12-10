@@ -70,10 +70,8 @@ func (m *MPTokenAuthorize) Validate() error {
 	return nil
 }
 
-// HasHolder returns true if the Holder field is present (non-empty).
-// Implements tx.holderFieldProvider for the ValidMPTIssuance invariant checker.
 func (m *MPTokenAuthorize) HasHolder() bool {
-	return m.Holder != ""
+	return m.FieldPresent("Holder", m.Holder != "")
 }
 
 func (m *MPTokenAuthorize) Flatten() (map[string]any, error) {
@@ -110,7 +108,7 @@ func (m *MPTokenAuthorize) Preclaim(view tx.ReadOnlyLedgerView, config tx.Engine
 		return ter.TemBAD_SRC_ACCOUNT
 	}
 
-	if m.Holder == "" {
+	if !m.HasHolder() {
 		tokenKey := keylet.MPToken(issuanceKey.Key, accountID)
 		if txFlags&MPTokenAuthorizeFlagUnauthorize != 0 {
 			tokenRaw, rerr := view.Read(tokenKey)
@@ -185,7 +183,7 @@ func (m *MPTokenAuthorize) Preclaim(view tx.ReadOnlyLedgerView, config tx.Engine
 		return ter.TesSUCCESS
 	}
 
-	holderID, herr := state.DecodeAccountID(m.Holder)
+	holderID, herr := tx.DecodeAccountIDField(m.Holder, true)
 	if herr != nil {
 		return ter.TemINVALID
 	}
@@ -245,7 +243,7 @@ func (m *MPTokenAuthorize) Apply(ctx *tx.ApplyContext) ter.Result {
 	issuanceKey := keylet.MPTIssuance(mptID)
 	txFlags := m.GetFlags()
 
-	if m.Holder == "" {
+	if !m.HasHolder() {
 		// Holder path: submitter is a holder (not issuer)
 		return m.applyHolderPath(ctx, mptID, issuanceKey, txFlags)
 	}
@@ -366,7 +364,7 @@ func (m *MPTokenAuthorize) holderAuthorize(ctx *tx.ApplyContext, mptID [24]byte,
 func (m *MPTokenAuthorize) applyIssuerPath(ctx *tx.ApplyContext, issuanceKey keylet.Keylet, txFlags uint32) ter.Result {
 	// Decode holder account. Existence, issuance, issuer, RequireAuth, and holder
 	// MPToken gates run in Preclaim; the token is read here for the flag toggle.
-	holderID, err := state.DecodeAccountID(m.Holder)
+	holderID, err := tx.DecodeAccountIDField(m.Holder, true)
 	if err != nil {
 		return ter.TemINVALID
 	}

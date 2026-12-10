@@ -255,7 +255,7 @@ func (l *LoanBrokerCoverWithdraw) validate(rules *amendment.Rules) error {
 	if !tx.IsLegalNetAmount(l.Amount) || l.Amount.Signum() <= 0 {
 		return ter.Errorf(ter.TemBAD_AMOUNT, "Amount must be positive")
 	}
-	if l.Destination != "" && isZeroAccount(l.Destination) {
+	if l.FieldPresent("Destination", l.Destination != "") && isZeroAccount(l.Destination) {
 		return ter.Errorf(ter.TemMALFORMED, "Destination cannot be zero")
 	}
 	return credential.CheckFieldsWithRules(l.CredentialIDs, l.CredentialIDs != nil || l.HasField("CredentialIDs"), "duplicate credentials", rules)
@@ -367,7 +367,17 @@ func NewLoanSet(account, loanBrokerID, principalRequested string) *LoanSet {
 
 func (l *LoanSet) TxType() tx.Type { return tx.TypeLoanSet }
 
-func (l *LoanSet) GetCounterparty() string { return l.Counterparty }
+func (l *LoanSet) hasCounterparty() bool {
+	return l.FieldPresent("Counterparty", l.Counterparty != "")
+}
+
+// GetCounterparty returns the zero account for a present zero-length Counterparty.
+func (l *LoanSet) GetCounterparty() string {
+	if l.Counterparty == "" && l.hasCounterparty() {
+		return protocol.ZeroAccount
+	}
+	return l.Counterparty
+}
 
 // GetFlagsMask adopts the engine FlagsMasker seam with the LoanSet invalid-flags
 // mask (rippled LoanSet::getFlagsMask = tfLoanSetMask), checked at preflight0.
@@ -391,7 +401,7 @@ func (l *LoanSet) PreflightWithFlags(rules *amendment.Rules, flags tx.ApplyFlags
 	}
 	counterSig := l.CounterpartySignature
 	if l.GetFlags()&tx.TfInnerBatchTxn != 0 {
-		if rules != nil && rules.Enabled(amendment.FeatureBatchV1_1) && !l.FieldPresent("Counterparty", l.Counterparty != "") {
+		if rules != nil && rules.Enabled(amendment.FeatureBatchV1_1) && !l.hasCounterparty() {
 			return ter.Errorf(ter.TemBAD_SIGNER, "inner LoanSet requires a Counterparty")
 		}
 	} else if counterSig == nil && flags&tx.TapProposal == 0 {

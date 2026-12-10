@@ -50,6 +50,10 @@ func NewDelegateSet(account string) *DelegateSet {
 	}
 }
 
+func (d *DelegateSet) hasAuthorize() bool {
+	return d.FieldPresent("Authorize", d.Authorize != "")
+}
+
 func (d *DelegateSet) TxType() tx.Type {
 	return tx.TypeDelegateSet
 }
@@ -107,7 +111,7 @@ func (d *DelegateSet) Validate() error {
 func (d *DelegateSet) Flatten() (map[string]any, error) {
 	m := d.BaseTx.GetCommon().ToMap()
 
-	if d.Authorize != "" {
+	if d.hasAuthorize() {
 		m["Authorize"] = d.Authorize
 	}
 
@@ -157,7 +161,7 @@ func (d *DelegateSet) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfi
 	if acctErr != nil {
 		return ter.TemBAD_SRC_ACCOUNT
 	}
-	authorizeID, err := state.DecodeAccountID(d.Authorize)
+	authorizeID, err := tx.DecodeAccountIDField(d.Authorize, d.hasAuthorize())
 	if err != nil {
 		return ter.TecNO_TARGET
 	}
@@ -191,7 +195,7 @@ func (d *DelegateSet) Apply(ctx *tx.ApplyContext) ter.Result {
 		"permissions", d.Permissions,
 	)
 
-	authorizeID, err := state.DecodeAccountID(d.Authorize)
+	authorizeID, err := tx.DecodeAccountIDField(d.Authorize, d.hasAuthorize())
 	if err != nil {
 		return ter.TecNO_TARGET
 	}
@@ -242,18 +246,14 @@ func (d *DelegateSet) Apply(ctx *tx.ApplyContext) ter.Result {
 	}
 
 	// Add to the delegating account's owner directory (OwnerNode).
-	ownerDir, dirErr := state.DirInsert(ctx.View, keylet.OwnerDir(ctx.AccountID), delegateKey.Key, false, func(dir *state.DirectoryNode) {
-		dir.Owner = ctx.AccountID
-	})
+	ownerDir, dirErr := state.DirInsertOwner(ctx.View, ctx.AccountID, delegateKey.Key)
 	if dirErr != nil {
 		return ter.TecDIR_FULL
 	}
 
 	// Add to the authorized account's owner directory (DestinationNode) so the
 	// entry is found and cleaned up when either account is deleted.
-	authDir, authErr := state.DirInsert(ctx.View, keylet.OwnerDir(authorizeID), delegateKey.Key, false, func(dir *state.DirectoryNode) {
-		dir.Owner = authorizeID
-	})
+	authDir, authErr := state.DirInsertOwner(ctx.View, authorizeID, delegateKey.Key)
 	if authErr != nil {
 		return ter.TecDIR_FULL
 	}

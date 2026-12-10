@@ -160,6 +160,46 @@ func TestLoanBrokerCoverWithdrawTransferabilityWaiver(t *testing.T) {
 	}
 }
 
+func TestLoanBrokerCoverWithdrawDestinationResolutionPreservesPresence(t *testing.T) {
+	accountID := repeatedAccountID(0x36)
+	accountAddr, err := state.EncodeAccountID(accountID)
+	if err != nil {
+		t.Fatalf("encode account: %v", err)
+	}
+	newWithdraw := func() *LoanBrokerCoverWithdraw {
+		return NewLoanBrokerCoverWithdraw(accountAddr, strings.Repeat("AB", 32), tx.NewXRPAmount(1))
+	}
+
+	t.Run("omitted destination defaults to submitter", func(t *testing.T) {
+		withdraw := newWithdraw()
+		if err := withdraw.Validate(); err != nil {
+			t.Fatalf("Validate: %v", err)
+		}
+		got, err := withdraw.destination(accountID)
+		if err != nil {
+			t.Fatalf("destination: %v", err)
+		}
+		if got != accountID {
+			t.Fatalf("destination = %x, want submitter %x", got, accountID)
+		}
+	})
+
+	t.Run("present empty destination resolves to zero after rejection", func(t *testing.T) {
+		withdraw := newWithdraw()
+		withdraw.SetPresentFields(map[string]bool{"Destination": true})
+		if err := withdraw.Validate(); err == nil {
+			t.Fatal("Validate succeeded for present empty Destination")
+		}
+		got, err := withdraw.destination(accountID)
+		if err != nil {
+			t.Fatalf("destination: %v", err)
+		}
+		if got != ([20]byte{}) {
+			t.Fatalf("destination = %x, want zero account", got)
+		}
+	})
+}
+
 func TestLoanBrokerCoverWithdrawAuthModeDependsOnDestination(t *testing.T) {
 	t.Run("self withdrawal uses weak auth", func(t *testing.T) {
 		fixture := newCoverAuthFixture(t)
