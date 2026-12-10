@@ -834,22 +834,12 @@ def parse_go_amendments(repo: Path) -> list[dict[str, Any]]:
         r'\b(registerFeature|registerFix|registerRetired)\("([^"]+)"([^\n]*)', text
     ):
         helper, name, tail = match.groups()
-        supported = None
-        support_condition = None
-        if helper == "registerRetired":
-            supported = "yes"
-        elif helper == "registerFeature" or helper == "registerFix":
-            if "confidentialTransferSupport()" in tail:
-                supported = "conditional"
-                support_condition = "mptcrypto.Available()"
-            else:
-                supported = "no" if "SupportedNo" in tail else "yes"
         rows.append(
             {
                 "name": name,
                 "kind": {"registerFeature": "feature", "registerFix": "fix", "registerRetired": "retired"}[helper],
-                "supported": supported,
-                "support_condition": support_condition,
+                "supported": "no" if "SupportedNo" in tail else "yes",
+                "support_condition": None,
             }
         )
     return rows

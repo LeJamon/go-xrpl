@@ -87,14 +87,11 @@ func (a *TxqAdapter) GetParentHash() [32]byte {
 	return a.view.ParentHash()
 }
 
-// GetTxInLedger returns the number of transactions already applied to the
-// open view. Used by FeeMetrics::ScaleFeeLevel to compute the escalated
-// open-ledger fee level.
 func (a *TxqAdapter) GetTxInLedger() uint32 {
 	if a.view == nil {
 		return 0
 	}
-	return a.view.TxCount()
+	return a.view.OpenTxCount()
 }
 
 func (a *TxqAdapter) GetAccountSequence(accountID [20]byte) (uint32, error) {
@@ -193,8 +190,7 @@ func (a *TxqAdapter) applyTransactionWithFlags(txn tx.Transaction, flags tx.Appl
 	engineCfg.ApplyFlags = flags
 	engineCfg.EnforceLoadFee = true
 	engineCfg.OffersConsidered = a.cfg.OffersConsidered
-	engine := txengine.NewEngine(a.view, engineCfg)
-	engine.SetBaseTxCount(a.view.TxCount())
+	engine := txengine.NewEngineForLedger(a.view, engineCfg)
 	if flags&tx.TapDRY_RUN != 0 {
 		applyRes := engine.Apply(txn)
 		a.lastApply = &applyRes

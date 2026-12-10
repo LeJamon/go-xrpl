@@ -159,6 +159,7 @@ func (l *Ledger) AdoptState(src *Ledger) error {
 		return fmt.Errorf("detach adopted transaction map: %w", err)
 	}
 	dropsDestroyed := src.dropsDestroyed
+	innerTxCount := src.innerTxCount
 	src.mu.RUnlock()
 
 	l.mu.Lock()
@@ -169,6 +170,7 @@ func (l *Ledger) AdoptState(src *Ledger) error {
 	l.stateMap = stateMap
 	l.txMap = txMap
 	l.dropsDestroyed = dropsDestroyed
+	l.innerTxCount = innerTxCount
 	return nil
 }
 
@@ -199,6 +201,7 @@ func (l *Ledger) ConsumeState(src *Ledger) error {
 	l.stateMap = src.stateMap
 	l.txMap = src.txMap
 	l.dropsDestroyed = src.dropsDestroyed
+	l.innerTxCount = src.innerTxCount
 	src.invalidateMutableStateLocked()
 	return nil
 }
@@ -213,5 +216,6 @@ func (l *Ledger) invalidateMutableStateLocked() {
 	l.stateMap = shamap.New(shamap.TypeState)
 	l.txMap = shamap.New(shamap.TypeTransaction)
 	l.dropsDestroyed = 0
+	l.innerTxCount = 0
 	l.writable = false
 }

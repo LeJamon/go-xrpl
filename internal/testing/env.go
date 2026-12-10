@@ -115,10 +115,6 @@ type TestEnv struct {
 	// the field before calling Submit.
 	txQApplyFlags tx.ApplyFlags
 
-	// txInLedger tracks the number of transactions applied to the current open
-	// ledger. Reset on Close(). Used by TxQ for fee escalation computation.
-	txInLedger uint32
-
 	// invariantViolationHook, when set, is installed on the per-submit engine
 	// to force an invariant violation. Used by invariant-escalation tests; nil
 	// for every normal submission.

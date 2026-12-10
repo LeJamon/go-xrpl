@@ -1,14 +1,14 @@
 name: "Setup Go + native toolchain"
 description: >
   Sets up Go (version pinned via go.mod's go/toolchain directives) with build
-  caching, and installs the native headers (OpenSSL, libsecp256k1) used by the
-  peer TLS and secp256k1 shims. Cross-platform (apt on Linux, brew on macOS).
+  caching, and installs the native build prerequisites and locked MPT crypto
+  library used by the node. Cross-platform (apt on Linux, brew on macOS).
   Centralizes the setup every CI job repeats so the Go version and dependency
   list live in one place.
 
 inputs:
   cgo:
-    description: "Enable CGO and install native headers (OpenSSL + libsecp256k1)."
+    description: "Enable CGO and install the MPT crypto library."
     default: "true"
 
 runs:
@@ -18,7 +18,7 @@ runs:
       shell: bash
       run: echo "CGO_ENABLED=${{ inputs.cgo == 'true' && '1' || '0' }}" >> "$GITHUB_ENV"
 
-    - name: Install CGO dev headers (Linux)
+    - name: Install native build prerequisites (Linux)
       if: inputs.cgo == 'true' && runner.os == 'Linux'
       shell: bash
       run: |
@@ -29,28 +29,38 @@ runs:
         fi
         cgo_apt_options=(-o "Dir::Etc::sourcelist=$cgo_apt_sources" -o "Dir::Etc::sourceparts=-")
         sudo apt-get "${cgo_apt_options[@]}" update
-        sudo apt-get "${cgo_apt_options[@]}" install -y libssl-dev libsecp256k1-dev pkg-config
+        sudo apt-get "${cgo_apt_options[@]}" install -y autoconf automake cmake g++ libtool make perl pkg-config pipx
 
-    - name: Install CGO dev headers (macOS)
+    - name: Install native build prerequisites (macOS)
       if: inputs.cgo == 'true' && runner.os == 'macOS'
       shell: bash
       run: |
-        brew install openssl@3 secp256k1 pkg-config
-        echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix secp256k1)/lib/pkgconfig" >> "$GITHUB_ENV"
+        brew install autoconf automake cmake libtool pkg-config pipx
 
-    - name: Verify native pkg-config metadata
+    - name: Install Conan
       if: inputs.cgo == 'true'
       shell: bash
       run: |
-        pkg-config --exists libssl libcrypto libsecp256k1
-        printf 'OpenSSL %s; libsecp256k1 %s\n' \
-          "$(pkg-config --modversion libssl)" \
-          "$(pkg-config --modversion libsecp256k1)"
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        pipx install --force conan==2.18.1
 
-    # go-version-file reads the `go` directive from go.mod; the `toolchain`
-    # directive (go1.24.4) then pins the exact compiler the `go` command uses at
-    # build time via GOTOOLCHAIN=auto. One source of truth, no floating "1.24".
     - uses: actions/setup-go@v6
       with:
         go-version-file: go.mod
         cache: true
+
+    - name: Build native MPT crypto dependency
+      if: inputs.cgo == 'true'
+      shell: bash
+      run: |
+        ./scripts/setup-mpt-crypto.sh setup
+        native_env="$(./scripts/setup-mpt-crypto.sh env)"
+        eval "$native_env"
+        for variable in CONAN_HOME PKG_CONFIG_PATH GOCACHE GOXRPL_MPT_CRYPTO_CXX_RUNTIME CGO_LDFLAGS CGO_CXXFLAGS; do
+          printf '%s=%s\n' "$variable" "${!variable}" >> "$GITHUB_ENV"
+        done
+
+    - name: Verify native dependencies
+      if: inputs.cgo == 'true'
+      shell: bash
+      run: ./scripts/require-native.sh

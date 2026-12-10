@@ -13,6 +13,7 @@ import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
+	"github.com/LeJamon/go-xrpl/drops"
 	ledgerselector "github.com/LeJamon/go-xrpl/internal/ledger/selector"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
@@ -318,9 +319,9 @@ func buildAccountQueueData(services *types.ServiceGraph, account string) map[str
 			jvTx["LastLedgerSequence"] = tx.LastValid
 		}
 		jvTx["fee"] = strconv.FormatUint(tx.Fee, 10)
-		spend := tx.MaxSpendDrops
+		spend := min(tx.MaxSpendDrops, uint64(drops.MaxDrops))
 		jvTx["max_spend_drops"] = strconv.FormatUint(spend, 10)
-		totalSpend += spend
+		totalSpend = min(totalSpend+spend, uint64(drops.MaxDrops))
 		if tx.AuthChange {
 			anyAuthChanged = true
 		}

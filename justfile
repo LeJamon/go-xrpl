@@ -2,10 +2,10 @@
 #
 # Install just: `brew install just` or `cargo install just`.
 
-# Honor an existing PKG_CONFIG_PATH; otherwise resolve Homebrew openssl@3
-# + secp256k1 on macOS so the CGO shims build out of the box. Linux's
-# distro -dev packages already register on the default pkg-config path.
-export PKG_CONFIG_PATH := env_var_or_default("PKG_CONFIG_PATH", `command -v brew >/dev/null 2>&1 && { paths=""; for pkg in openssl@3 secp256k1; do p=$(brew --prefix $pkg 2>/dev/null); [ -d "$p/lib/pkgconfig" ] && paths="${paths:+$paths:}$p/lib/pkgconfig"; done; echo "$paths"; } || echo ""`)
+mpt_pkgconfig := absolute_path(env_var_or_default("GOXRPL_MPT_CRYPTO_OUTPUT_DIR", ".mpt-crypto"))
+extra_pkgconfig := env_var_or_default("PKG_CONFIG_PATH", "")
+export PKG_CONFIG_PATH := mpt_pkgconfig + if extra_pkgconfig == "" { "" } else { ":" + extra_pkgconfig }
+export GOCACHE := absolute_path(env_var_or_default("GOXRPL_MPT_CRYPTO_GOCACHE", mpt_pkgconfig / "go-build-cache"))
 export CGO_ENABLED := env_var_or_default("CGO_ENABLED", "1")
 
 golangci_version := "v2.11.3"
@@ -18,19 +18,19 @@ default:
 check-native:
     ./scripts/require-native.sh
 
-# Build the goxrpl binary into ../tmp/goxrpl (CGO + OpenSSL + libsecp256k1).
+# Build the native dependencies and the goxrpl binary into ../tmp/goxrpl.
 build:
     ./scripts/build.sh
 
 # Compile every package in the module.
-build-all: check-native
+build-all: setup-mpt-crypto check-native
     go build ./...
 
-# Install the locked optional mpt-crypto dependency into a project-local cache.
+# Install the locked mpt-crypto dependency into a project-local cache.
 setup-mpt-crypto:
     ./scripts/setup-mpt-crypto.sh setup
 
-# Print the environment needed by an mptcrypto-tagged build.
+# Print the environment for running Go commands directly.
 mpt-crypto-env:
     @./scripts/setup-mpt-crypto.sh env
 
@@ -171,11 +171,11 @@ conformance *args:
     ./scripts/conformance-summary.sh {{args}}
 
 # Hot-reload dev server (needs `air`).
-dev:
+dev: setup-mpt-crypto
     cd cmd/goxrpl && air
 
 # Run the server without hot-reload.
-run:
+run: setup-mpt-crypto
     go run ./cmd/goxrpl
 
 # Regenerate the registry catalogs and the pinned corpus status page.

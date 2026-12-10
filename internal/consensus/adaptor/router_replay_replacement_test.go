@@ -20,9 +20,11 @@ func TestReplayReplacementRetainsVerifiedProgressWhileAcquiring(t *testing.T) {
 	armStandardReplayPipeline(t, f, links)
 	completeStandardReplayTestLink(t, f.router, links[2])
 	completeStandardReplayTestLink(t, f.router, links[0])
+	drainStandardReplayTestPipeline(t, f.router)
 	c := f.router.catchupReplay
 	generation := c.standardReplay.generation
 	anchorSeq, anchorHash := c.standardReplay.anchorSeq, c.standardReplay.anchorHash
+	require.Equal(t, links[0].seq, anchorSeq)
 	suffix := c.standardReplay.entries[links[2].seq]
 	c.recordValidationCatchupTarget(links[2].seq, links[2].hash, 7, catchupSourceQuorum)
 	c.standardReplay.stalledSamples = standardReplayStallWindows

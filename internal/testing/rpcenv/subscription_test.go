@@ -82,6 +82,10 @@ func TestSubscriptionBookWireCoercionAndHexIssuer(t *testing.T) {
 	require.Equal(t, "error", malformed["status"])
 	require.Equal(t, "srcCurMalformed", malformed["error"])
 
+	null := websocketJSON(t, client, `{"command":"subscribe","id":7,"books":[{"taker_pays":{"currency":null},"taker_gets":{"currency":"USD","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"}}]}`)
+	require.Equal(t, "error", null["status"])
+	require.Equal(t, "srcCurMalformed", null["error"])
+
 	valid := websocketJSON(t, client, `{"command":"subscribe","id":4,"books":[{"taker_pays":{"currency":"XRP","issuer":"0"},"taker_gets":{"currency":"USD","issuer":"B5F762798A53D543A014CAF8B297CFF8F2F937E8"}}]}`)
 	require.Equal(t, "success", valid["status"])
 }

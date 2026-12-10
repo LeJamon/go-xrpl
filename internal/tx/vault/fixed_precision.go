@@ -123,8 +123,11 @@ func posteriorScale(v *VaultLending, reference, delta state.XRPLNumber, rules *a
 // remains on the posterior asset grid. It returns an effective amount that may
 // be smaller than raw by a sub-ULP remainder.
 func CreditToPosteriorVaultScale(v *VaultLending, raw state.XRPLNumber, rules *amendment.Rules) state.XRPLNumber {
-	if v == nil || !v.FixedPrecision() || vaultAssetIntegral(v.Asset) {
+	if v == nil || !v.FixedPrecision() {
 		return raw
+	}
+	if vaultAssetIntegral(v.Asset) {
+		return raw.RoundToAssetScale(true, 0, state.RoundDownward)
 	}
 	reference := mustVaultNumber(v.AssetsAvailable, rules)
 	post := reference.AddRounded(raw, state.RoundDownward)

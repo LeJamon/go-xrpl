@@ -7,6 +7,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 )
 
 // BlockProcessor handles batch application of transactions to a ledger.
@@ -179,6 +180,10 @@ func (bp *BlockProcessor) applyTransaction(
 			if err := staged.AddTransactionWithMeta(innerHash, innerWithMeta); err != nil {
 				return result, fmt.Errorf("stage batch inner metadata: %w", err)
 			}
+		}
+		if inner, ok := transaction.(interface{ InnerTxCount() int }); ok &&
+			stagedEngine.config.IsViewOpen() && applyResult.Result == ter.TesSUCCESS {
+			staged.AddInnerTxCount(uint32(inner.InnerTxCount()))
 		}
 		if err := base.ConsumeState(staged); err != nil {
 			return result, fmt.Errorf("commit transaction state and metadata: %w", err)

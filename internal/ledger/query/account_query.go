@@ -591,37 +591,65 @@ func indexOfHash(entries [][32]byte, key [32]byte) int {
 	return -1
 }
 
-func ownerDirMarkerInfo(key [32]byte, data []byte, accountID [20]byte) (related bool, node string, err error) {
+func ownerDirStartHint(data []byte, accountID [20]byte) (map[string]any, uint64, error) {
 	fields, err := binarycodec.DecodeBytesAllowOverCap(data)
 	if err != nil {
-		return false, "", fmt.Errorf("decode owner-directory entry: %w", err)
+		return nil, 0, fmt.Errorf("decode owner-directory entry: %w", err)
 	}
 	address, err := addresscodec.EncodeAccountIDToClassicAddress(accountID[:])
 	if err != nil {
-		return false, "", err
+		return nil, 0, err
 	}
 
 	nodeField := "OwnerNode"
-	switch {
-	case fields["LedgerEntryType"] == "RippleState":
+	if fields["LedgerEntryType"] == "RippleState" {
 		low, _ := fields["LowLimit"].(map[string]any)
 		high, _ := fields["HighLimit"].(map[string]any)
 		switch {
 		case low["issuer"] == address:
-			related, nodeField = true, "LowNode"
+			nodeField = "LowNode"
 		case high["issuer"] == address:
-			related, nodeField = true, "HighNode"
+			nodeField = "HighNode"
 		}
-	case fields["Account"] != nil:
-		related = fields["Account"] == address || fields["Destination"] == address
-	case fields["LedgerEntryType"] == "SignerList":
-		related = key == keylet.SignerList(accountID).Key
-	case fields["LedgerEntryType"] == "NFTokenOffer":
-		related = fields["Owner"] == address
 	}
+	node, _ := fields[nodeField].(string)
+	if node == "" {
+		return fields, 0, nil
+	}
+	hint, err := strconv.ParseUint(node, 16, 64)
+	return fields, hint, err
+}
 
-	node, _ = fields[nodeField].(string)
-	return related, node, nil
+var ownerDirNodeFields = [...]string{
+	"OwnerNode", "LowNode", "HighNode", "DestinationNode", "IssuerNode",
+	"SubjectNode", "SponseeNode", "LoanBrokerNode", "VaultNode",
+}
+
+func ownerDirHoldsEntry(ctx context.Context, l *ledger.Ledger, accountID [20]byte, key [32]byte, data []byte) (bool, error) {
+	fields, hint, err := ownerDirStartHint(data, accountID)
+	if err != nil {
+		return false, err
+	}
+	if held, err := ownerDirMarkerOnPage(ctx, l, accountID, key, hint); err != nil || held {
+		return held, err
+	}
+	for _, name := range ownerDirNodeFields {
+		node, ok := fields[name].(string)
+		if !ok {
+			continue
+		}
+		page, err := strconv.ParseUint(node, 16, 64)
+		if err != nil {
+			return false, err
+		}
+		if page == hint {
+			continue
+		}
+		if held, err := ownerDirMarkerOnPage(ctx, l, accountID, key, page); err != nil || held {
+			return held, err
+		}
+	}
+	return false, nil
 }
 
 // ownerDirAfter walks accountID's owner directory, invoking visit per entry and
@@ -669,7 +697,7 @@ func ownerDirAfter(
 		if markerData == nil {
 			return "", false, nil
 		}
-		related, _, derr := ownerDirMarkerInfo(afterKey, markerData, accountID)
+		related, derr := ownerDirHoldsEntry(ctx, l, accountID, afterKey, markerData)
 		if derr != nil {
 			return "", false, derr
 		}
@@ -745,16 +773,9 @@ func ownerDirAfter(
 	}
 
 	if hasMore {
-		_, markerNode, err := ownerDirMarkerInfo(markerKey, markerData, accountID)
+		_, markerHint, err := ownerDirStartHint(markerData, accountID)
 		if err != nil {
 			return "", found, err
-		}
-		markerHint := uint64(0)
-		if markerNode != "" {
-			markerHint, err = strconv.ParseUint(markerNode, 16, 64)
-			if err != nil {
-				return "", found, err
-			}
 		}
 		marker = formatDirMarker(markerKey, markerHint)
 	}

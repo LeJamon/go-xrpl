@@ -29,7 +29,7 @@
   "source_sha256": {
     "protocol/transaction_type.go": "7d210d3eef8f602f7aa64fc2e28dd62c31156820264220ba89d5dd13641e42aa",
     "internal/tx/template.go": "3aac0fc789124b4b1b69b66b789cfc04b9efad274a4956f4e54cbbee43e2068c",
-    "amendment/registry.go": "97aeb03b86d86abe44703f85f8c7fecddfef35d63ccd2234000a30fb575499c1"
+    "amendment/registry.go": "41f8e3d4e42fe102380c539b08e948839725b92e7c89584e539689a5915f85db"
   },
   "engine": {
     "registry": {
@@ -1291,8 +1291,8 @@
       "go": {
         "name": "ConfidentialTransfer",
         "kind": "feature",
-        "supported": "conditional",
-        "support_condition": "mptcrypto.Available()"
+        "supported": "yes",
+        "support_condition": null
       },
       "oracle": {
         "name": "ConfidentialTransfer",
@@ -3195,8 +3195,12 @@
           "path": "internal/tx/invariants/confidential_mpt_test.go",
           "tests": [
             {
+              "name": "TestConfidentialMPTEmptyBalanceFields",
+              "line": 169
+            },
+            {
               "name": "TestValidConfidentialMPTokenReadError",
-              "line": 208
+              "line": 264
             },
             {
               "name": "TestValidConfidentialMPTokenStateRules",
@@ -3222,15 +3226,15 @@
             },
             {
               "name": "TestValidMPTIssuance_ReferenceHolding",
-              "line": 774
+              "line": 794
             },
             {
               "name": "TestValidMPTIssuance_UnexpectedChanges",
-              "line": 842
+              "line": 873
             },
             {
               "name": "TestValidMPTIssuance_VaultPseudoHoldingDeletion",
-              "line": 817
+              "line": 837
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -3286,11 +3290,11 @@
           "tests": [
             {
               "name": "TestMPTTransferDeletedHoldingAndFailureMatrix",
-              "line": 59
+              "line": 60
             },
             {
               "name": "TestMPTTransferUsesPretransactionPseudoClassification",
-              "line": 136
+              "line": 154
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -3955,7 +3959,7 @@
           "tests": [
             {
               "name": "TestValidMPTIssuance_EscrowFinishFeatureGate",
-              "line": 734
+              "line": 754
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -4388,7 +4392,7 @@
           "tests": [
             {
               "name": "TestValidMPTIssuance_ClearedIssuanceFlags",
-              "line": 521
+              "line": 541
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -4899,6 +4903,14 @@
             {
               "name": "TestPermissionedDEXCleanup340ConsumedOffer",
               "line": 32
+            },
+            {
+              "name": "TestPermissionedDEXPresentZeroDomainID",
+              "line": 113
+            },
+            {
+              "name": "TestPermissionedDEXUsesFinalImageByAmendment",
+              "line": 65
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -4908,15 +4920,15 @@
           "tests": [
             {
               "name": "TestValidPermissionedDEX_DomainExistence",
-              "line": 959
+              "line": 990
             },
             {
               "name": "TestValidPermissionedDEX_PresentZeroDomain",
-              "line": 1005
+              "line": 1036
             },
             {
               "name": "TestValidPermissionedDEX_WrongDomain",
-              "line": 982
+              "line": 1013
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -6276,7 +6288,7 @@
           "tests": [
             {
               "name": "TestValidMPTIssuance_MayCreatePrivilege",
-              "line": 608
+              "line": 628
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -7773,11 +7785,11 @@
           "tests": [
             {
               "name": "TestValidClawback_ChangesOnFailure",
-              "line": 345
+              "line": 365
             },
             {
               "name": "TestValidClawback_TooManyEntries",
-              "line": 306
+              "line": 326
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -7949,7 +7961,7 @@
           "tests": [
             {
               "name": "TestValidMPTIssuance_AMMPrivileges",
-              "line": 635
+              "line": 655
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -8520,7 +8532,7 @@
           "tests": [
             {
               "name": "TestValidConfidentialMPTokenPublicBalanceErase",
-              "line": 231
+              "line": 287
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -8530,15 +8542,15 @@
           "tests": [
             {
               "name": "TestValidAMM_LastWithdrawDeletionBeforeCleanup",
-              "line": 273
+              "line": 293
             },
             {
               "name": "TestValidMPTIssuance_AMMPrivileges",
-              "line": 635
+              "line": 655
             },
             {
               "name": "TestValidMPTIssuance_DeletedMPTokenBalance",
-              "line": 579
+              "line": 599
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -8713,6 +8725,10 @@
             {
               "name": "TestValidAMM_VoteDetectsMPTPoolChange",
               "line": 236
+            },
+            {
+              "name": "TestValidAMM_VoteDetectsPresentZeroAMMID",
+              "line": 256
             },
             {
               "name": "TestValidAMM_VoteMustNotChangePool",
@@ -9035,11 +9051,11 @@
           "tests": [
             {
               "name": "TestValidAMM_DeleteMustRemoveObject",
-              "line": 246
+              "line": 266
             },
             {
               "name": "TestValidMPTIssuance_AMMPrivileges",
-              "line": 661
+              "line": 681
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -11163,11 +11179,11 @@
           "tests": [
             {
               "name": "TestValidMPTIssuance_CreateAndDestroy",
-              "line": 482
+              "line": 502
             },
             {
               "name": "TestValidMPTIssuance_ReferenceHolding",
-              "line": 752
+              "line": 772
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -11315,7 +11331,7 @@
           "tests": [
             {
               "name": "TestValidMPTIssuance_CreateAndDestroy",
-              "line": 492
+              "line": 512
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -11677,15 +11693,15 @@
           "tests": [
             {
               "name": "TestValidConfidentialMPTokenChecksDeleteFinalImage",
-              "line": 195
+              "line": 251
             },
             {
               "name": "TestValidConfidentialMPTokenDeletionGuard",
-              "line": 140
+              "line": 196
             },
             {
               "name": "TestValidConfidentialMPTokenDeletionGuardIsOrderIndependent",
-              "line": 172
+              "line": 228
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -11695,11 +11711,11 @@
           "tests": [
             {
               "name": "TestValidMPTIssuance_AuthorizeByActor",
-              "line": 592
+              "line": 612
             },
             {
               "name": "TestValidMPTIssuance_DeletedMPTokenBalance",
-              "line": 562
+              "line": 582
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -12907,7 +12923,7 @@
           "tests": [
             {
               "name": "TestValidMPTIssuance_ReferenceHolding",
-              "line": 761
+              "line": 781
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -13279,7 +13295,7 @@
           "tests": [
             {
               "name": "TestValidMPTIssuance_VaultPseudoHoldingDeletion",
-              "line": 828
+              "line": 859
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -13445,7 +13461,7 @@
           "tests": [
             {
               "name": "TestValidMPTIssuance_MayAuthorizePrivilege",
-              "line": 715
+              "line": 735
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -13898,7 +13914,7 @@
           "tests": [
             {
               "name": "TestValidMPTIssuance_VaultPseudoHoldingDeletion",
-              "line": 805
+              "line": 825
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -13991,63 +14007,63 @@
         "PreflightInnerTransactions": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 347,
+            "line": 345,
             "symbol": "Batch.PreflightInnerTransactions"
           }
         ],
         "ValidateBatchOuter": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 551,
+            "line": 549,
             "symbol": "Batch.ValidateBatchOuter"
           }
         ],
         "Validate": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 589,
+            "line": 587,
             "symbol": "Batch.Validate"
           }
         ],
         "PreflightSigValidated": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 600,
+            "line": 598,
             "symbol": "Batch.PreflightSigValidated"
           }
         ],
         "PreflightSigValidatedWithFlags": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 604,
+            "line": 602,
             "symbol": "Batch.PreflightSigValidatedWithFlags"
           }
         ],
         "Preclaim": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 755,
+            "line": 753,
             "symbol": "Batch.Preclaim"
           }
         ],
         "RequiredAmendments": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 772,
+            "line": 770,
             "symbol": "Batch.RequiredAmendments"
           }
         ],
         "Apply": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 800,
+            "line": 798,
             "symbol": "Batch.Apply"
           }
         ],
         "ApplyInnerTransactions": [
           {
             "path": "internal/tx/batch/batch.go",
-            "line": 806,
+            "line": 804,
             "symbol": "Batch.ApplyInnerTransactions"
           }
         ]
@@ -14385,7 +14401,7 @@
           "tests": [
             {
               "name": "TestValidMPTIssuance_MayAuthorizePrivilege",
-              "line": 684
+              "line": 704
             }
           ],
           "kind": "Go source reference; execution is tracked separately"
@@ -15750,7 +15766,7 @@
           "path": "internal/tx/invariants/mpt_transfer_test.go",
           "tests": [
             {
-              "name": "TestValidMPTTransferRejectsIdentityChange",
+              "name": "TestValidMPTTransferTracksImagesByIdentity",
               "line": 337
             }
           ],

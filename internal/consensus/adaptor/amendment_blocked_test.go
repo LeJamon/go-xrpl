@@ -7,7 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/LeJamon/go-xrpl/amendment"
-	"github.com/LeJamon/go-xrpl/crypto/mptcrypto"
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 )
@@ -76,7 +75,7 @@ func TestSetOperatingMode_ConfidentialTransferCapability(t *testing.T) {
 			} else {
 				tbl.DoValidatedLedger(256, nil, map[[32]byte]uint32{feature.ID: 1_000_000})
 			}
-			wantBlocked := enabled && !mptcrypto.Available()
+			wantBlocked := false
 			require.Equal(t, wantBlocked, a.IsAmendmentBlocked())
 			a.SetOperatingMode(consensus.OpModeFull)
 			wantMode := consensus.OpModeFull

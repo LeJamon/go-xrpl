@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/amendment"
-	"github.com/LeJamon/go-xrpl/crypto/mptcrypto"
 	"github.com/LeJamon/go-xrpl/internal/testutil/rippled"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/all"
@@ -246,28 +245,15 @@ func checkAmendmentRegistry(t *testing.T, rows []coverageAmendment) {
 			t.Errorf("amendment %q has no support status", feature.Name)
 			continue
 		}
-		if *row.Go.Supported != "conditional" && row.Go.SupportCondition != "" {
-			t.Errorf("amendment %q has a condition for support state %q: %q", feature.Name, *row.Go.Supported, row.Go.SupportCondition)
+		if row.Go.SupportCondition != "" {
+			t.Errorf("amendment %q has an unexpected support condition %q", feature.Name, row.Go.SupportCondition)
 		}
-		switch *row.Go.Supported {
-		case "yes", "no":
-			want := "no"
-			if feature.IsSupported() {
-				want = "yes"
-			}
-			if *row.Go.Supported != want {
-				t.Errorf("amendment %q support = %q, runtime is %q", feature.Name, *row.Go.Supported, want)
-			}
-		case "conditional":
-			if feature.Name != "ConfidentialTransfer" || row.Go.SupportCondition != "mptcrypto.Available()" {
-				t.Errorf("amendment %q has unknown conditional support %q", feature.Name, row.Go.SupportCondition)
-				continue
-			}
-			if feature.IsSupported() != mptcrypto.Available() {
-				t.Errorf("amendment %q support does not match mptcrypto.Available()", feature.Name)
-			}
-		default:
-			t.Errorf("amendment %q has unknown support state %q", feature.Name, *row.Go.Supported)
+		want := "no"
+		if feature.IsSupported() {
+			want = "yes"
+		}
+		if *row.Go.Supported != want {
+			t.Errorf("amendment %q support = %q, runtime is %q", feature.Name, *row.Go.Supported, want)
 		}
 	}
 }

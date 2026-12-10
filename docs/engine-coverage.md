@@ -150,6 +150,6 @@ GOCACHE=/private/tmp/issue-2016-go-cache \
 
 `TestEngineCoverageInventory` decodes both oracle and Go field rows and compares
 them directly, reconciles all runtime transaction and amendment names, checks
-conditional support against the known `mptcrypto.Available()` condition, checks
-all 20 stage-mapping rows, and rejects duplicate/missing registry rows. It does
+support status against the runtime registry, checks all 20 stage-mapping rows,
+and rejects duplicate/missing registry rows. It does
 not trust a stored field-match boolean or infer parity from test names.

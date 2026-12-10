@@ -490,3 +490,22 @@ func TestVaultClawbackMPTRequestedAmountHonorsCleanup340(t *testing.T) {
 		})
 	}
 }
+
+func TestCreditToPosteriorVaultScaleTruncatesIntegralAsset(t *testing.T) {
+	rules := precisionRules(true)
+	raw, want := mustVaultNumber("10.6", rules), mustVaultNumber("10", rules)
+	for _, asset := range []tx.Asset{
+		{Currency: "XRP"},
+		{MPTIssuanceID: "000000010000000000000000000000000000000000000001"},
+	} {
+		v := &VaultLending{
+			VaultInfo:       VaultInfo{Asset: asset},
+			LEVersion:       VaultVersionFixedPrecision,
+			AssetsTotal:     "1000",
+			AssetsAvailable: "1000",
+		}
+		if got := CreditToPosteriorVaultScale(v, raw, rules); got.Cmp(want) != 0 {
+			t.Errorf("vault credit for %+v = %s, want %s", asset, got, want)
+		}
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
+	"github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
@@ -459,7 +460,7 @@ func TestAccountDirMarkers_Invalid(t *testing.T) {
 func TestAccountDirMarkers_RejectUnrelatedEntry(t *testing.T) {
 	l := newTestLedger(t)
 	issuerAddr, issuerID := addressFromBytes(t, 0x10)
-	queryAddr, queryID := addressFromBytes(t, 0x20)
+	queryAddr, _ := addressFromBytes(t, 0x20)
 	foreignAddr, _ := addressFromBytes(t, 0x40)
 	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
 	insertAccountRoot(t, l, queryAddr, 1_000_000_000_000, 0)
@@ -469,13 +470,11 @@ func TestAccountDirMarkers_RejectUnrelatedEntry(t *testing.T) {
 		state.NewIssuedAmountFromFloat64(1, "USD", issuerAddr),
 		tx.NewXRPAmount(10_000_000),
 	)
-	credential := insertCredentialEntry(t, l, queryID, issuerID, []byte("marker"), true, nil)
-	page, err := state.DirInsert(l, keylet.OwnerDir(queryID), credential, false, nil)
-	require.NoError(t, err)
+	credential := insertCredentialEntry(t, l, issuerID, issuerID, []byte("marker"), true, nil)
 	markers := map[string]string{
-		"credential in owner directory": formatDirMarker(credential, page.Page),
-		"missing":                       strings.Repeat("AB", 32) + ",0",
-		"foreign":                       formatDirMarker(foreignKey, 0),
+		"credential outside owner directory": formatDirMarker(credential, 0),
+		"missing":                            strings.Repeat("AB", 32) + ",0",
+		"foreign":                            formatDirMarker(foreignKey, 0),
 	}
 	for name, marker := range markers {
 		t.Run(name, func(t *testing.T) {
@@ -496,7 +495,40 @@ func TestAccountDirMarkers_RejectUnrelatedEntry(t *testing.T) {
 	}
 }
 
-func TestOwnerDirMarkerInfo(t *testing.T) {
+func TestAccountDirMarkers_AcceptOwnerDirEntryWithoutAccount(t *testing.T) {
+	l := newTestLedger(t)
+	issuerAddr, issuerID := addressFromBytes(t, 0x10)
+	queryAddr, queryID := addressFromBytes(t, 0x20)
+	insertAccountRoot(t, l, issuerAddr, 1_000_000_000_000, 0)
+	insertAccountRoot(t, l, queryAddr, 1_000_000_000_000, 0)
+
+	credential := insertCredentialEntry(t, l, queryID, issuerID, []byte("marker"), true, nil)
+	page, err := state.DirInsert(l, keylet.OwnerDir(queryID), credential, false, nil)
+	require.NoError(t, err)
+	for _, marker := range []string{formatDirMarker(credential, page.Page), formatDirMarker(credential, 5)} {
+		lines, err := AccountLines(t.Context(), l, false, queryAddr, "", 0, marker)
+		require.NoError(t, err, marker)
+		require.Empty(t, lines.Lines)
+		offers, err := AccountOffers(t.Context(), l, false, queryAddr, 0, marker)
+		require.NoError(t, err, marker)
+		require.Empty(t, offers.Offers)
+		channels, err := AccountChannels(t.Context(), l, false, queryAddr, "", 0, marker)
+		require.NoError(t, err, marker)
+		require.Empty(t, channels.Channels)
+	}
+}
+
+func TestOwnerDirNodeFields(t *testing.T) {
+	var want []string
+	for name, field := range definitions.Get().Fields() {
+		if field.Type == "UInt64" && strings.HasSuffix(name, "Node") && name != "BookNode" && name != "NFTokenOfferNode" {
+			want = append(want, name)
+		}
+	}
+	require.ElementsMatch(t, want, ownerDirNodeFields[:])
+}
+
+func TestOwnerDirStartHint(t *testing.T) {
 	lowAddr, low := addressFromBytes(t, 0x10)
 	highAddr, high := addressFromBytes(t, 0x20)
 	line := map[string]any{
@@ -510,25 +542,20 @@ func TestOwnerDirMarkerInfo(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		fields  map[string]any
-		key     keylet.Keylet
 		account [20]byte
-		related bool
-		node    string
+		hint    uint64
 	}{
-		{"low trust line side", line, keylet.Line(low, high, "USD"), low, true, "a"},
-		{"high trust line side", line, keylet.Line(low, high, "USD"), high, true, "10"},
-		{"own signer list", signerList, keylet.SignerList(low), low, true, "1"},
-		{"foreign signer list", signerList, keylet.SignerList(low), high, false, "1"},
-		{"NFT offer owner", nftOffer, keylet.NFTokenOffer(low, 1), low, true, ""},
-		{"NFT offer destination", nftOffer, keylet.NFTokenOffer(low, 1), high, false, ""},
+		{"low trust line side", line, low, 10},
+		{"high trust line side", line, high, 16},
+		{"signer list", signerList, low, 1},
+		{"no owner node", nftOffer, low, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data, err := binarycodec.EncodeBytes(tc.fields)
 			require.NoError(t, err)
-			related, node, err := ownerDirMarkerInfo(tc.key.Key, data, tc.account)
+			_, hint, err := ownerDirStartHint(data, tc.account)
 			require.NoError(t, err)
-			require.Equal(t, tc.related, related)
-			require.Equal(t, tc.node, node)
+			require.Equal(t, tc.hint, hint)
 		})
 	}
 }
