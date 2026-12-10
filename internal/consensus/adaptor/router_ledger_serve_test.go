@@ -33,9 +33,11 @@ func TestServeLedger_BaseAndStateRoundTripToAcquisition(t *testing.T) {
 	seq := l.Sequence()
 
 	// Serve the base: header (118-byte wire form, no trailing hash) + state root.
-	// The genesis ledger has no transactions, so there is no node[2].
+	// The genesis ledger has no transactions, so there is no node[2], mirroring
+	// rippled sendLedgerBase, which appends the tx root only when the tx tree
+	// is non-empty.
 	baseNodes := router.buildLedgerBaseNodes(context.Background(), l)
-	require.GreaterOrEqual(t, len(baseNodes), 2, "base must carry header + state root")
+	require.Len(t, baseNodes, 2, "empty tx tree must omit the tx root (header + state root only)")
 	require.Equal(t, header.SizeBase, len(baseNodes[0].NodeData),
 		"node[0] must be the 118-byte rippled wire header (no trailing hash)")
 
@@ -74,23 +76,4 @@ func TestServeLedger_BaseAndStateRoundTripToAcquisition(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, wantStateHash, gotStateHash,
 		"acquired state root must match the served ledger")
-}
-
-// TestBuildLedgerBaseNodes_EmptyTxTreeOmitsTxRoot pins that a ledger with no
-// transactions yields exactly header + state root (no node[2]), mirroring
-// rippled sendLedgerBase which appends the tx root only when the tx tree is
-// non-empty (PeerImp.cpp:3139-3148).
-func TestBuildLedgerBaseNodes_EmptyTxTreeOmitsTxRoot(t *testing.T) {
-	t.Parallel()
-	router := newRouterFixture(t, withEngine(&mockEngine{})).router
-
-	l := router.adaptor.LedgerService().GetClosedLedger()
-	require.NotNil(t, l)
-
-	txHash, err := l.TxMapHash()
-	require.NoError(t, err)
-	require.Equal(t, [32]byte{}, txHash, "fixture precondition: genesis has an empty tx tree")
-
-	nodes := router.buildLedgerBaseNodes(context.Background(), l)
-	require.Len(t, nodes, 2, "empty tx tree must omit the tx root (header + state root only)")
 }

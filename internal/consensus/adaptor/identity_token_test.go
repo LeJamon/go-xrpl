@@ -307,7 +307,7 @@ func TestNewValidatorIdentityFromConfig_Dispatch(t *testing.T) {
 	if id == nil {
 		t.Fatal("seed-only config must produce identity")
 	}
-	if id.Manifest != nil {
+	if id.Manifest != nil || id.SerializedMfst != nil {
 		t.Fatal("seed-only config must not carry a manifest")
 	}
 	if id.MasterKey != id.SigningKey {

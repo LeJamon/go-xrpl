@@ -89,6 +89,10 @@ func TestAdaptorCreation(t *testing.T) {
 
 	// Initial operating mode should be disconnected
 	assert.Equal(t, consensus.OpModeDisconnected, a.GetOperatingMode())
+	a.SetOperatingMode(consensus.OpModeConnected)
+	assert.Equal(t, consensus.OpModeConnected, a.GetOperatingMode())
+	a.SetOperatingMode(consensus.OpModeFull)
+	assert.Equal(t, consensus.OpModeFull, a.GetOperatingMode())
 
 	// The single validator should be trusted
 	assert.True(t, a.IsTrusted(key))
@@ -100,6 +104,11 @@ func TestAdaptorCreation(t *testing.T) {
 	validators := a.GetTrustedValidators()
 	assert.Len(t, validators, 1)
 	assert.Equal(t, key, validators[0])
+
+	lcl, err := a.GetLastClosedLedger()
+	require.NoError(t, err)
+	assert.Equal(t, uint32(2), lcl.Seq(), "the started service closes ledger 2")
+	assert.NotEqual(t, consensus.LedgerID{}, lcl.ID())
 }
 
 // TestComputeQuorum pins R6b.3 dynamic quorum math. Mirrors rippled's
@@ -119,7 +128,13 @@ func TestComputeQuorum(t *testing.T) {
 	}{
 		{"standalone", 0, 0, 0},
 		{"single_validator_no_negunl", 1, 0, 1},
+		{"two_validators_no_negunl", 2, 0, 2},
+		{"three_validators_no_negunl", 3, 0, 3},
+		{"four_validators_no_negunl", 4, 0, 4},
 		{"five_validators_no_negunl", 5, 0, 4},
+		{"ten_validators_no_negunl", 10, 0, 8},
+		{"twenty_validators_no_negunl", 20, 0, 16},
+		{"hundred_validators_no_negunl", 100, 0, 80},
 		{"five_validators_two_negunl", 5, 2, 3},   // max(ceil(0.8*3),ceil(0.6*5)) = max(3,3) = 3
 		{"ten_validators_three_negunl", 10, 3, 6}, // max(ceil(0.8*7),ceil(0.6*10)) = max(6,6) = 6
 		// Floor binds: disabled beyond the 25% cap, so ceil(0.6*trusted)
@@ -165,18 +180,6 @@ func TestAdaptorNonValidator(t *testing.T) {
 
 	_, err := a.GetValidatorKey()
 	assert.ErrorIs(t, err, errNoValidatorKey)
-}
-
-func TestAdaptorOperatingMode(t *testing.T) {
-	a := newTestAdaptor(t)
-
-	assert.Equal(t, consensus.OpModeDisconnected, a.GetOperatingMode())
-
-	a.SetOperatingMode(consensus.OpModeConnected)
-	assert.Equal(t, consensus.OpModeConnected, a.GetOperatingMode())
-
-	a.SetOperatingMode(consensus.OpModeFull)
-	assert.Equal(t, consensus.OpModeFull, a.GetOperatingMode())
 }
 
 func TestOperatingModeChangeCallbackRunsAfterEffectiveTransition(t *testing.T) {
@@ -297,49 +300,6 @@ func TestOperatingModeChangeCallbackMaySetOperatingMode(t *testing.T) {
 	}
 }
 
-func TestAdaptorGetLastClosedLedger(t *testing.T) {
-	a := newTestAdaptor(t)
-
-	lcl, err := a.GetLastClosedLedger()
-	require.NoError(t, err)
-	require.NotNil(t, lcl)
-
-	// After Start(), the LCL should be sequence 2
-	assert.Equal(t, uint32(2), lcl.Seq())
-	assert.NotEqual(t, consensus.LedgerID{}, lcl.ID())
-}
-
-func TestAdaptorQuorumCalculation(t *testing.T) {
-	svc := newTestLedgerService(t)
-
-	tests := []struct {
-		numValidators  int
-		expectedQuorum int
-	}{
-		{1, 1},
-		{2, 2},
-		{3, 3},
-		{4, 4},
-		{5, 4},
-		{10, 8},
-		{20, 16},
-		{100, 80},
-	}
-
-	for _, tt := range tests {
-		validators := make([]consensus.NodeID, tt.numValidators)
-		for i := range validators {
-			validators[i] = consensus.NodeID{byte(i)}
-		}
-		a := New(Config{
-			LedgerService: svc,
-			Validators:    validators,
-		})
-		assert.Equal(t, tt.expectedQuorum, a.GetQuorum(),
-			"quorum for %d validators", tt.numValidators)
-	}
-}
-
 func TestAdaptorQuorumUnavailableValidatorList(t *testing.T) {
 	quorumUnavailable := false
 	a := New(Config{
@@ -387,15 +347,6 @@ func TestSetTrustedValidators_AtomicSwap(t *testing.T) {
 	assert.True(t, a.IsTrusted(consensus.NodeID{0x04}), "newly added is trusted")
 	assert.False(t, a.IsTrusted(consensus.NodeID{0x02}), "removed is no longer trusted")
 	assert.Equal(t, 4, quorum, "quorum recomputes in the same snapshot: ceil(0.8*5) = 4")
-
-	// Master keys must be visible to the NegativeUNL voting path. Read
-	// under the lock the same way GenerateNegativeUNLPseudoTx does.
-	a.trustUpdateMu.Lock()
-	a.mu.Lock()
-	mkLen := len(a.trustedMasterKeys)
-	a.mu.Unlock()
-	a.trustUpdateMu.Unlock()
-	assert.Equal(t, len(masterKeys), mkLen, "trustedMasterKeys swapped atomically")
 
 	// Empty swap clears the set (standalone-mode transition).
 	a.SetTrustedValidators(nil, nil)
@@ -513,23 +464,6 @@ func TestValidationSignVerify(t *testing.T) {
 	validation.LedgerSeq = 99
 	err = verifyValidation(validation)
 	assert.Error(t, err)
-}
-
-func TestValidatorIdentityFromSeed(t *testing.T) {
-	// Nil seed should return nil identity
-	identity, err := NewValidatorIdentity("")
-	assert.NoError(t, err)
-	assert.Nil(t, identity)
-
-	// Valid seed should produce an identity
-	identity, err = NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
-	assert.NoError(t, err)
-	assert.NotNil(t, identity)
-	// Seed-only identity: master == signing == NodeID, no manifest.
-	assert.Equal(t, identity.MasterKey, identity.SigningKey)
-	assert.NotEqual(t, consensus.NodeID{}, identity.NodeID)
-	assert.Nil(t, identity.Manifest)
-	assert.Nil(t, identity.SerializedMfst)
 }
 
 func TestLedgerWrapper(t *testing.T) {

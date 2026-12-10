@@ -58,50 +58,43 @@ func (s *relayAccountingChargeRecorder) AdmitRelayedRequest(uint64, resource.Cha
 func (s *relayAccountingChargeRecorder) HasRelayedAllowance(uint64) bool { return true }
 
 func TestRouter_SendLedgerResponseChargesSerializedReply(t *testing.T) {
-	charged := &ledgerReplyChargeRecorder{}
-	f := newRouterFixture(t, withUNL(), withNetwork(func(n *routerNetworkConfig) { n.serve = charged }))
-	charged.fakeNetwork = f.net
-	r := f.router
-
-	resp := &message.LedgerData{
-		LedgerHash: bytes.Repeat([]byte{0xAB}, 32),
-		InfoType:   message.LedgerInfoBase,
-		Nodes: []message.LedgerNode{{
-			NodeData: bytes.Repeat([]byte{0xCD}, (1<<20)+4096),
-		}},
+	tests := []struct {
+		name       string
+		relayed    bool
+		wantReason string
+	}{
+		{name: "direct reply", wantReason: "TMGetLedger: reply size"},
+		{name: "relayed reply records the served balance", relayed: true, wantReason: "TMGetLedger: relayed reply size"},
 	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			charged := &ledgerReplyChargeRecorder{}
+			f := newRouterFixture(t, withUNL(), withNetwork(func(n *routerNetworkConfig) { n.serve = charged }))
+			charged.fakeNetwork = f.net
+			resp := &message.LedgerData{
+				LedgerHash:       bytes.Repeat([]byte{0xAB}, 32),
+				InfoType:         message.LedgerInfoBase,
+				RequestCookieSet: tc.relayed,
+				Nodes:            []message.LedgerNode{{NodeData: bytes.Repeat([]byte{0xCD}, (1<<20)+4096)}},
+			}
+			if tc.relayed {
+				resp.RequestCookie = 11
+			}
 
-	require.True(t, r.sendLedgerResponse(t.Context(), testLedgerServeWorkspace(), 7, resp))
-	frames := f.net.calls("SendToPeer")
-	require.Len(t, frames, 1)
-	require.Len(t, charged.charges, 1)
-	require.Equal(t, resource.ReplyBytesFee(len(frames[0].frame)).Cost(), charged.charges[0].Cost())
-	require.Equal(t, "TMGetLedger: reply size", charged.reasons[0])
-}
-
-func TestRouter_SendLedgerResponseRecordsRelayedReplyBalance(t *testing.T) {
-	charged := &ledgerReplyChargeRecorder{}
-	f := newRouterFixture(t, withUNL(), withNetwork(func(n *routerNetworkConfig) { n.serve = charged }))
-	charged.fakeNetwork = f.net
-	r := f.router
-
-	resp := &message.LedgerData{
-		LedgerHash:       bytes.Repeat([]byte{0xAB}, 32),
-		InfoType:         message.LedgerInfoBase,
-		RequestCookie:    11,
-		RequestCookieSet: true,
-		Nodes: []message.LedgerNode{{
-			NodeData: bytes.Repeat([]byte{0xCD}, (1<<20)+4096),
-		}},
+			require.True(t, f.router.sendLedgerResponse(t.Context(), testLedgerServeWorkspace(), 7, resp))
+			frames := f.net.calls("SendToPeer")
+			require.Len(t, frames, 1)
+			require.Len(t, charged.charges, 1)
+			require.Equal(t, resource.ReplyBytesFee(len(frames[0].frame)).Cost(), charged.charges[0].Cost())
+			require.Equal(t, tc.wantReason, charged.reasons[0])
+			if tc.relayed {
+				require.Len(t, charged.servedRelayed, 1)
+				require.Equal(t, charged.charges[0].Cost(), charged.servedRelayed[0].Cost())
+			} else {
+				require.Empty(t, charged.servedRelayed)
+			}
+		})
 	}
-
-	require.True(t, r.sendLedgerResponse(t.Context(), testLedgerServeWorkspace(), 7, resp))
-	frames := f.net.calls("SendToPeer")
-	require.Len(t, frames, 1)
-	require.Len(t, charged.charges, 1)
-	require.Len(t, charged.servedRelayed, 1)
-	require.Equal(t, charged.charges[0].Cost(), charged.servedRelayed[0].Cost())
-	require.Equal(t, "TMGetLedger: relayed reply size", charged.reasons[0])
 }
 
 func TestRouter_RelayedLedgerDataChargesForwardedReply(t *testing.T) {
