@@ -140,10 +140,6 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
-	feePayer := transaction.GetCommon().Account
-	if transaction.GetCommon().Delegate != "" {
-		feePayer = transaction.GetCommon().Delegate
-	}
 	derivedAccount, derivationErr := addresscodec.EncodeClassicAddressFromPublicKeyHex(publicKey)
 	if derivationErr != nil {
 		return nil, rpcInternalError("sign_for: account address derivation failed", derivationErr)
@@ -185,7 +181,7 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 		SigningPubKey: publicKey,
 		TxnSignature:  signature,
 	}})
-	canonicalSigners, signerErr := normalizeTypedSigners(canonicalSigners, feePayer)
+	canonicalSigners, signerErr := normalizeTypedSigners(canonicalSigners, common.Initiator())
 	if signerErr != nil {
 		return nil, signerErr
 	}

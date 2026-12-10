@@ -14,6 +14,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/sigcache"
 	"github.com/LeJamon/go-xrpl/internal/tx/sign"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // preflight performs initial validation on the transaction.
@@ -334,7 +335,11 @@ func checkDelegate(transaction txcore.Transaction, common *txcore.Common, rules 
 	if !rules.Enabled(amendment.FeaturePermissionDelegationV1_1) {
 		return ter.TemDISABLED
 	}
-	if delegate == common.Account {
+	account := common.Account
+	if account == "" && common.HasField("Account") {
+		account = protocol.ZeroAccount
+	}
+	if delegate == account {
 		return ter.TemBAD_SIGNER
 	}
 	if !txcore.IsTransactionDelegable(transaction.TxType()) &&

@@ -67,8 +67,9 @@ func (s *SponsorshipTransfer) validate(flags tx.ApplyFlags) error {
 	}
 
 	isCreateOrReassign := transactionFlags&(SponsorshipTransferFlagCreate|SponsorshipTransferFlagReassign) != 0
+	_, hasSponsor := s.SponsorAccount()
 	if isCreateOrReassign {
-		if s.GetCommon().Sponsor == "" {
+		if !hasSponsor {
 			return ter.Errorf(ter.TemMALFORMED, "Sponsor is required")
 		}
 		if s.GetCommon().SponsorFlags == nil || *s.GetCommon().SponsorFlags&tx.SpfSponsorReserve == 0 {
@@ -83,7 +84,7 @@ func (s *SponsorshipTransfer) validate(flags tx.ApplyFlags) error {
 		return nil
 	}
 
-	if s.GetCommon().Sponsor != "" || s.GetCommon().SponsorFlags != nil {
+	if hasSponsor || s.SponsorFlags != nil {
 		return ter.Errorf(ter.TemMALFORMED, "ending sponsorship cannot define a new sponsor")
 	}
 	if s.Sponsee != "" && s.Sponsee == s.Account {
@@ -137,6 +138,9 @@ func (s *SponsorshipTransfer) Preclaim(view tx.ReadOnlyLedgerView, _ tx.EngineCo
 
 	targetSponsored := sponseeAccount.HasSponsor
 	currentSponsor := sponseeAccount.Sponsor
+	if targetSponsored && currentSponsor == "" {
+		currentSponsor = protocol.ZeroAccount
+	}
 	if s.ObjectID != "" {
 		objectID, err := parseObjectID(s.ObjectID)
 		if err != nil {
@@ -150,12 +154,13 @@ func (s *SponsorshipTransfer) Preclaim(view tx.ReadOnlyLedgerView, _ tx.EngineCo
 	}
 
 	flags := s.GetCommon().GetFlags()
+	newSponsor, hasSponsor := s.SponsorAccount()
 	if flags&SponsorshipTransferFlagCreate != 0 {
-		if s.GetCommon().Sponsor == "" || targetSponsored {
+		if !hasSponsor || targetSponsored {
 			return ter.TecNO_PERMISSION
 		}
 	} else if flags&SponsorshipTransferFlagReassign != 0 {
-		if s.GetCommon().Sponsor == "" || !targetSponsored || currentSponsor == s.GetCommon().Sponsor {
+		if !hasSponsor || !targetSponsored || currentSponsor == newSponsor {
 			return ter.TecNO_PERMISSION
 		}
 	} else {
@@ -203,7 +208,8 @@ func (s *SponsorshipTransfer) applyObject(
 	isCreate := flags&SponsorshipTransferFlagCreate != 0
 	isReassign := flags&SponsorshipTransferFlagReassign != 0
 	if isCreate || isReassign {
-		newSponsorID, err := state.DecodeAccountID(s.GetCommon().Sponsor)
+		newSponsorAddress, _ := s.SponsorAccount()
+		newSponsorID, err := state.DecodeAccountID(newSponsorAddress)
 		if err != nil {
 			return ter.TefINTERNAL
 		}
@@ -225,7 +231,7 @@ func (s *SponsorshipTransfer) applyObject(
 				return ter.TefINTERNAL
 			}
 			oldSponsorID, err := state.DecodeAccountID(oldSponsorAddress)
-			if err != nil {
+			if err != nil || oldSponsorID == ([20]byte{}) {
 				return ter.TefINTERNAL
 			}
 			oldSponsor, result := accountForApply(ctx, oldSponsorID)
@@ -240,7 +246,7 @@ func (s *SponsorshipTransfer) applyObject(
 		if !incrementCount(&newSponsor.SponsoringOwnerCount, target.ownerCount) {
 			return ter.TecINTERNAL
 		}
-		encoded, err := target.encodeWithSponsor(s.GetCommon().Sponsor)
+		encoded, err := target.encodeWithSponsor(newSponsorAddress)
 		if err != nil {
 			return ctx.Internal("encode sponsored object", err)
 		}
@@ -261,7 +267,7 @@ func (s *SponsorshipTransfer) applyObject(
 		return ter.TefINTERNAL
 	}
 	oldSponsorID, err := state.DecodeAccountID(oldSponsorAddress)
-	if err != nil {
+	if err != nil || oldSponsorID == ([20]byte{}) {
 		return ter.TefINTERNAL
 	}
 	oldSponsor, result := accountForApply(ctx, oldSponsorID)
@@ -303,7 +309,8 @@ func (s *SponsorshipTransfer) applyAccount(
 	isCreate := flags&SponsorshipTransferFlagCreate != 0
 	isReassign := flags&SponsorshipTransferFlagReassign != 0
 	if isCreate || isReassign {
-		newSponsorID, err := state.DecodeAccountID(s.GetCommon().Sponsor)
+		newSponsorAddress, _ := s.SponsorAccount()
+		newSponsorID, err := state.DecodeAccountID(newSponsorAddress)
 		if err != nil {
 			return ter.TefINTERNAL
 		}
@@ -316,7 +323,7 @@ func (s *SponsorshipTransfer) applyAccount(
 		}
 		if isReassign {
 			oldSponsorID, err := state.DecodeAccountID(sponsee.Sponsor)
-			if err != nil {
+			if err != nil || oldSponsorID == ([20]byte{}) {
 				return ter.TefINTERNAL
 			}
 			oldSponsor, result := accountForApply(ctx, oldSponsorID)
@@ -330,7 +337,7 @@ func (s *SponsorshipTransfer) applyAccount(
 		if !incrementCount(&newSponsor.SponsoringAccountCount, 1) {
 			return ter.TecINTERNAL
 		}
-		sponsee.Sponsor = s.GetCommon().Sponsor
+		sponsee.Sponsor = newSponsorAddress
 		sponsee.HasSponsor = true
 		if result := writeAccount(ctx, sponseeID, sponsee); result != ter.TesSUCCESS {
 			return result
@@ -339,7 +346,7 @@ func (s *SponsorshipTransfer) applyAccount(
 	}
 
 	oldSponsorID, err := state.DecodeAccountID(sponsee.Sponsor)
-	if err != nil {
+	if err != nil || oldSponsorID == ([20]byte{}) {
 		return ter.TefINTERNAL
 	}
 	oldSponsor, result := accountForApply(ctx, oldSponsorID)
