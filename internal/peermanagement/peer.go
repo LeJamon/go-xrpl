@@ -1161,6 +1161,22 @@ func discardMessagePayload(r io.Reader, header message.Header) error {
 	return nil
 }
 
+func (p *Peer) rejectFrameHeader(header message.Header, oversized bool) bool {
+	switch {
+	case !message.IsKnownMessageType(header.MessageType):
+		p.Charge(resource.FeeUselessData(), "unknown type")
+	case header.MessageType == message.TypeCluster && (p.clusterMember == nil || !p.clusterMember()):
+		p.Charge(resource.FeeUselessData(), "cluster message from non-member")
+	case oversized:
+		p.chargeRejectedFrame(header.MessageType, resource.FeeUselessData(), "oversized message")
+	case header.MessageType == message.TypeManifests && p.manifestFrameExceedsLimit(header):
+		p.Charge(resource.FeeTrivialPeer(), "manifest exceeds configured size")
+	default:
+		return false
+	}
+	return true
+}
+
 func (p *Peer) readLoop(ctx context.Context) error {
 	var outstandingManifest <-chan struct{}
 	for {
@@ -1192,8 +1208,7 @@ func (p *Peer) readLoop(ctx context.Context) error {
 			frameReader.finish(false, p.readPolicy.now())
 			return errCompressionUnnegotiated
 		}
-		outsideCluster := err == nil && header.MessageType == message.TypeCluster && (p.clusterMember == nil || !p.clusterMember())
-		if err == nil && (typeLimit != nil || outsideCluster || header.MessageType == message.TypeManifests && p.manifestFrameExceedsLimit(*header)) {
+		if err == nil && p.rejectFrameHeader(*header, typeLimit != nil) {
 			_ = frameReader.setHeader(*header)
 			discardErr := discardMessagePayload(frameReader, *header)
 			now := p.readPolicy.now()
@@ -1206,14 +1221,6 @@ func (p *Peer) readLoop(ctx context.Context) error {
 					return nil
 				}
 				return frameReader.failure(discardErr, now)
-			}
-			switch {
-			case outsideCluster:
-				p.Charge(resource.FeeUselessData(), "cluster message from non-member")
-			case typeLimit != nil:
-				p.chargeRejectedFrame(header.MessageType, resource.FeeUselessData(), "oversized message")
-			default:
-				p.Charge(resource.FeeTrivialPeer(), "manifest exceeds configured size")
 			}
 			p.metrics.recv.addMessage(uint64(header.TotalSize()))
 			continue
@@ -1384,11 +1391,6 @@ func (p *Peer) readLoop(ctx context.Context) error {
 		}
 		p.metrics.recv.addMessage(wireBytes)
 
-		if !message.IsKnownMessageType(header.MessageType) {
-			releaseRetainedReservation()
-			p.Charge(resource.FeeUselessData(), "unknown type")
-			continue
-		}
 		if header.MessageType == message.TypeManifests {
 			p.bootstrapManifest.Store(true)
 		}

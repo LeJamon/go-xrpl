@@ -144,32 +144,44 @@ func encodeHeader(buf []byte, header Header) {
 	}
 }
 
+func headerSizeFromMarker(marker byte) (int, error) {
+	if marker&0x80 != 0 {
+		return HeaderSizeCompressed, nil
+	}
+	if marker&UncompressedFlagMask != 0 {
+		return 0, ErrInvalidHeader
+	}
+	return HeaderSizeUncompressed, nil
+}
+
 // DecodeHeader decodes a message header from the provided buffer.
 // The buffer must contain at least 6 bytes. If the message is compressed,
 // an additional 4 bytes will be read.
 func DecodeHeader(buf []byte) (*Header, error) {
-	if len(buf) < HeaderSizeUncompressed {
+	if len(buf) == 0 {
+		return nil, ErrTruncatedMessage
+	}
+	size, err := headerSizeFromMarker(buf[0])
+	if err != nil {
+		return nil, err
+	}
+	if len(buf) < size {
 		return nil, ErrTruncatedMessage
 	}
 
 	firstFour := binary.BigEndian.Uint32(buf[0:4])
 	algorithm := AlgorithmNone
-	if buf[0]&0x80 != 0 {
+	if size == HeaderSizeCompressed {
 		if buf[0]&CompressionReservedMask != 0 {
 			return nil, ErrInvalidHeader
 		}
 		algorithm = CompressionAlgorithm(buf[0] & CompressionFlagMask)
-	} else if buf[0]&UncompressedFlagMask != 0 {
-		return nil, ErrInvalidHeader
 	}
 
 	payloadSize := firstFour & MaxPayloadSize
 	msgType := MessageType(binary.BigEndian.Uint16(buf[4:6]))
 	uncompressedSize := payloadSize
 	if algorithm != AlgorithmNone {
-		if len(buf) < HeaderSizeCompressed {
-			return nil, ErrTruncatedMessage
-		}
 		uncompressedSize = binary.BigEndian.Uint32(buf[6:10])
 	}
 	header, err := newHeader(payloadSize, msgType, algorithm, uncompressedSize)
@@ -181,22 +193,24 @@ func DecodeHeader(buf []byte) (*Header, error) {
 
 // ReadHeader reads and validates exactly one message header.
 func ReadHeader(r io.Reader) (*Header, error) {
-	headerBuf := make([]byte, HeaderSizeCompressed)
-	if _, err := io.ReadFull(r, headerBuf[:HeaderSizeUncompressed]); err != nil {
+	var buf [HeaderSizeCompressed]byte
+	n, err := io.ReadAtLeast(r, buf[:HeaderSizeUncompressed], 1)
+	if err != nil {
 		return nil, fmt.Errorf("failed to read header: %w: %w", ErrTruncatedMessage, err)
 	}
-
-	if headerBuf[0]&0x80 != 0 {
-		if _, err := io.ReadFull(r, headerBuf[HeaderSizeUncompressed:HeaderSizeCompressed]); err != nil {
-			return nil, fmt.Errorf("failed to read compressed header: %w: %w", ErrTruncatedMessage, err)
-		}
-	}
-
-	header, err := DecodeHeader(headerBuf)
+	size, err := headerSizeFromMarker(buf[0])
 	if err != nil {
 		return nil, err
 	}
-	return header, nil
+	if n < size {
+		if _, err := io.ReadFull(r, buf[n:size]); err != nil {
+			if err == io.EOF && n != HeaderSizeUncompressed {
+				err = io.ErrUnexpectedEOF
+			}
+			return nil, fmt.Errorf("failed to read header: %w: %w", ErrTruncatedMessage, err)
+		}
+	}
+	return DecodeHeader(buf[:size])
 }
 
 // ReadPayload reads exactly the payload declared by a validated header.

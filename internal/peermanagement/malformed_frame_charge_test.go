@@ -62,6 +62,7 @@ func TestPeerReadLoop_ChargesMalformedFrame(t *testing.T) {
 	}{
 		"unparsable payload":       {frame: pingFrame},
 		"invalid header flags":     {frame: badFlags},
+		"invalid header marker":    {frame: badFlags[:1]},
 		"unnegotiated compression": {frame: compressed},
 		"spooled manifests lz4":    {frame: spooled, setup: []func(*Peer){spool}},
 	} {
