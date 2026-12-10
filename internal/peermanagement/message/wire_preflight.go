@@ -9,9 +9,10 @@ import (
 )
 
 const (
-	maxWireDepth     = 100
-	maxUnknownFields = 16
-	maxTransactions  = 10_000
+	maxWireDepth        = 100
+	maxTagOrLengthBytes = 5
+	maxUnknownFields    = 16
+	maxTransactions     = 10_000
 	// The wire envelope is twice the semantic reply cap. Queries are rejected
 	// at the semantic cap after decoding so their subtype-specific charge can
 	// be selected; replies use their own acquisition cap.
@@ -86,6 +87,7 @@ type wireScanState struct {
 	collectionCounts [maxCollectionLimits]int
 	wirePayloadInfo
 	validateRequired bool
+	missingRequired  error
 
 	getLedgerNodes int
 }
@@ -127,7 +129,7 @@ func scanWirePayload(
 	if consumed != len(data) {
 		return wirePayloadInfo{}, malformedWire(consumed, "unexpected end group")
 	}
-	return state.wirePayloadInfo, nil
+	return state.wirePayloadInfo, state.missingRequired
 }
 
 func (s *wireScanState) scanMessage(
@@ -148,7 +150,7 @@ func (s *wireScanState) scanMessage(
 	for offset := 0; offset < len(data); {
 		fieldOffset := offset
 		number, wireType, tagLen := protowire.ConsumeTag(data[offset:])
-		if tagLen < 0 || number < protowire.MinValidNumber || number > protowire.MaxValidNumber {
+		if tagLen < 0 || tagLen > maxTagOrLengthBytes || number < protowire.MinValidNumber || number > protowire.MaxValidNumber {
 			return 0, malformedWire(fieldOffset, "invalid tag")
 		}
 		offset += tagLen
@@ -157,7 +159,7 @@ func (s *wireScanState) scanMessage(
 		if descriptor != nil {
 			field = descriptor.Fields().ByNumber(number)
 		}
-		if wireType == protowire.StartGroupType || wireType == protowire.EndGroupType {
+		if wireType == protowire.StartGroupType {
 			return 0, wireLimit(WireLimitFieldCount, limit, limit+1)
 		}
 		if depth == 1 {
@@ -193,8 +195,9 @@ func (s *wireScanState) scanMessage(
 		required.observe(field, wireType, value)
 		offset += valueLen
 	}
-	if err := required.check(); err != nil {
-		return 0, err
+	// Required fields are checked by the protobuf parse after the wire limits.
+	if s.missingRequired == nil {
+		s.missingRequired = required.check()
 	}
 	return len(data), nil
 }
@@ -226,6 +229,9 @@ func (s *wireScanState) scanValue(
 		value, n := protowire.ConsumeBytes(data)
 		if n < 0 {
 			return 0, protowire.ParseError(n)
+		}
+		if n-len(value) > maxTagOrLengthBytes {
+			return 0, errors.New("invalid length")
 		}
 		if depth == 1 && field != nil {
 			minimum := 0

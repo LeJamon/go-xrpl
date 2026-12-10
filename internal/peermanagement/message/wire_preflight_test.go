@@ -101,6 +101,9 @@ func TestValidatePayloadCollectionLimitsPrecedeRequiredFields(t *testing.T) {
 
 	requireWireLimit(t, ValidatePayload(TypeValidatorListCollection, validator), WireLimitValidatorBlobs, maxValidatorBlobs, maxValidatorBlobs+1)
 
+	incompleteBlobs := repeatedMessageField(3, maxValidatorBlobs+1, nil)
+	requireWireLimit(t, ValidatePayload(TypeValidatorListCollection, incompleteBlobs), WireLimitValidatorBlobs, maxValidatorBlobs, maxValidatorBlobs+1)
+
 	validatorV1 := append(append([]byte(nil), validator...), enumField(1, 1)...)
 	requireWireLimit(t, ValidatePayload(TypeValidatorListCollection, validatorV1), WireLimitValidatorBlobs, maxValidatorBlobs, maxValidatorBlobs+1)
 	validatorV2 := append(append([]byte(nil), validator...), enumField(1, 2)...)
