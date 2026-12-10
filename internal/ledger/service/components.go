@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger"
-	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 )
 
 type persistenceWorker struct {
@@ -93,10 +92,4 @@ type historyComponent struct {
 	sweepCancel             context.CancelFunc
 	sweepDone               chan struct{}
 	sweepInterval           time.Duration
-}
-
-type queryFacade struct {
-	service      *Service
-	history      *historyComponent
-	relationalDB relationaldb.RepositoryManager
 }

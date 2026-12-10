@@ -45,8 +45,17 @@ each one its dependencies.
 Inside `internal/`, the `rpc-no-ledger-service` rule keeps non-test files in
 `internal/rpc`, `internal/grpc` and `internal/ledger/query` from importing
 `internal/ledger/service`. RPC and gRPC call the service through interfaces
-they define. JSON-RPC uses result types from `internal/ledger/query`. gRPC reads
-state objects directly from the selected ledger.
+they define.
+
+JSON-RPC reads go through two steps. The service's `ResolveLedger` turns a
+`ledger_index` or `ledger_hash` selector into an immutable ledger snapshot.
+The RPC adapter then runs a function from `internal/ledger/query`, such as
+`query.AccountLines`, against that snapshot. `query` is a leaf package. It
+holds the result types and the read-only account, order-book, NFT-offer and
+ledger entry/data queries, and never imports the service. Work that needs
+service state stays on the service: submit, simulate, autofill, transaction
+lookups, history and ledger ranges. gRPC selects its ledger itself and reads
+state objects directly from it.
 
 ### Public packages (importable by external consumers)
 

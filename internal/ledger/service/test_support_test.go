@@ -31,10 +31,6 @@ func DefaultConfig() Config {
 	}
 }
 
-func (s *Service) getLedgerForQuery(ledgerIndex string) (*ledger.Ledger, bool, error) {
-	return s.resolveLedgerForQuery(context.Background(), ledgerIndex)
-}
-
 func (s *Service) persistValidatedTip(ctx context.Context, l *ledger.Ledger) error {
 	return s.persistValidatedTipJob(ctx, l, false, nil, s.replayPersistenceProof(l.Header()))
 }

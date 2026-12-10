@@ -1,8 +1,7 @@
-package service
+package query
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"testing"
 
@@ -14,20 +13,20 @@ import (
 	"github.com/LeJamon/go-xrpl/keylet"
 )
 
-func newNoRippleFeeLedger(t *testing.T, svc *Service, seq uint32, account string, accountID [20]byte, baseFee drops.XRPAmount) string {
+func newNoRippleFeeLedger(t *testing.T, seq uint32, account string, accountID [20]byte, baseFee drops.XRPAmount) *ledger.Ledger {
 	t.Helper()
-	stateMap, err := svc.genesisLedger.StateMapSnapshot()
+	genesisLedger := newGenesisLedger(t)
+	stateMap, err := genesisLedger.StateMapSnapshot()
 	if err != nil {
 		t.Fatalf("StateMapSnapshot: %v", err)
 	}
-	txMap, err := svc.genesisLedger.TxMapSnapshot()
+	txMap, err := genesisLedger.TxMapSnapshot()
 	if err != nil {
 		t.Fatalf("TxMapSnapshot: %v", err)
 	}
 
 	var h header.LedgerHeader
 	h.LedgerIndex = seq
-	h.Hash[0] = byte(seq)
 	hist, err := ledger.NewOpenWithHeader(h, stateMap, txMap, drops.Fees{
 		Base:      baseFee,
 		Reserve:   drops.DefaultReserveBase,
@@ -61,20 +60,16 @@ func newNoRippleFeeLedger(t *testing.T, svc *Service, seq uint32, account string
 		t.Fatalf("update fee settings in history: %v", err)
 	}
 
-	svc.mu.Lock()
-	svc.putHistoryLocked(hist)
-	svc.mu.Unlock()
-
-	hash := hist.Hash()
-	return hex.EncodeToString(hash[:])
+	return hist
 }
 
 func TestGetNoRippleCheck_SuggestedFeesFollowLoad(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	gwAddr, _ := addressFromBytes(t, 0x10)
 	peerAddr, _ := addressFromBytes(t, 0x40)
-	insertAccountRoot(t, svc, gwAddr, 1_000_000_000, 0)
-	insertLineRaw(t, svc, gwAddr, peerAddr, "USD", "0", "100", "100", state.LsfLowNoRipple)
+	insertAccountRoot(t, l, gwAddr, 1_000_000_000, 0)
+	insertLineRaw(t, l, gwAddr, peerAddr, "USD", "0", "100", "100", state.LsfLowNoRipple)
+	ft := feetrack.New()
 
 	for _, tc := range []struct {
 		name      string
@@ -85,8 +80,8 @@ func TestGetNoRippleCheck_SuggestedFeesFollowLoad(t *testing.T) {
 		{name: "loaded", remoteFee: 512, wantFee: "20"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			svc.FeeTrack().SetRemoteFee(tc.remoteFee)
-			result, err := svc.GetNoRippleCheck(context.Background(), gwAddr, "gateway", "current", 0, true)
+			ft.SetRemoteFee(tc.remoteFee)
+			result, err := NoRippleCheck(context.Background(), l, false, ft, gwAddr, "gateway", 0, "", true)
 			if err != nil {
 				t.Fatalf("GetNoRippleCheck: %v", err)
 			}
@@ -103,18 +98,18 @@ func TestGetNoRippleCheck_SuggestedFeesFollowLoad(t *testing.T) {
 }
 
 func TestNoRippleCheckProblemsWithoutSuggestionsSkipFeeSettings(t *testing.T) {
-	svc := newOfferTestService(t)
+	l := newTestLedger(t)
 	account, _ := addressFromBytes(t, 0x10)
 	peer, _ := addressFromBytes(t, 0x40)
-	insertAccountRoot(t, svc, account, 1_000_000_000, 0)
-	insertLineRaw(t, svc, account, peer, "USD", "0", "100", "100", 0)
-	if err := svc.openLedger.Update(keylet.Fees(), make([]byte, 12)); err != nil {
+	insertAccountRoot(t, l, account, 1_000_000_000, 0)
+	insertLineRaw(t, l, account, peer, "USD", "0", "100", "100", 0)
+	if err := l.Update(keylet.Fees(), make([]byte, 12)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.openLedger.FeesContext(t.Context()); err == nil {
+	if _, err := l.FeesContext(t.Context()); err == nil {
 		t.Fatal("expected unreadable FeeSettings")
 	}
-	result, err := svc.GetNoRippleCheck(t.Context(), account, "user", "current", 0, false)
+	result, err := NoRippleCheck(t.Context(), l, false, feetrack.New(), account, "user", 0, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,11 +119,10 @@ func TestNoRippleCheckProblemsWithoutSuggestionsSkipFeeSettings(t *testing.T) {
 }
 
 func TestGetNoRippleCheck_UsesSelectedLedgerFee(t *testing.T) {
-	svc := newOfferTestService(t)
 	account, accountID := addressFromBytes(t, 0x10)
-	ledgerHash := newNoRippleFeeLedger(t, svc, 2, account, accountID, 42)
+	l := newNoRippleFeeLedger(t, 2, account, accountID, 42)
 
-	result, err := svc.GetNoRippleCheck(context.Background(), account, "gateway", ledgerHash, 0, true)
+	result, err := NoRippleCheck(context.Background(), l, false, feetrack.New(), account, "gateway", 0, "", true)
 	if err != nil {
 		t.Fatalf("GetNoRippleCheck: %v", err)
 	}
@@ -141,11 +135,10 @@ func TestGetNoRippleCheck_UsesSelectedLedgerFee(t *testing.T) {
 }
 
 func TestGetNoRippleCheck_ClipsSuggestedFeeToJSONInteger(t *testing.T) {
-	svc := newOfferTestService(t)
 	account, accountID := addressFromBytes(t, 0x20)
-	ledgerHash := newNoRippleFeeLedger(t, svc, 3, account, accountID, drops.XRPAmount(1<<31))
+	l := newNoRippleFeeLedger(t, 3, account, accountID, drops.XRPAmount(1<<31))
 
-	result, err := svc.GetNoRippleCheck(context.Background(), account, "gateway", ledgerHash, 0, true)
+	result, err := NoRippleCheck(context.Background(), l, false, feetrack.New(), account, "gateway", 0, "", true)
 	if err != nil {
 		t.Fatalf("GetNoRippleCheck: %v", err)
 	}
@@ -158,15 +151,15 @@ func TestGetNoRippleCheck_ClipsSuggestedFeeToJSONInteger(t *testing.T) {
 }
 
 func TestGetNoRippleCheck_FeeOverflowPropagatesOnlyWhenNeeded(t *testing.T) {
-	svc := newOfferTestService(t)
 	account, accountID := addressFromBytes(t, 0x30)
-	ledgerHash := newNoRippleFeeLedger(t, svc, 4, account, accountID, drops.MaxDrops)
-	svc.FeeTrack().SetRemoteFee(256_000_000)
+	l := newNoRippleFeeLedger(t, 4, account, accountID, drops.MaxDrops)
+	ft := feetrack.New()
+	ft.SetRemoteFee(256_000_000)
 
-	if _, err := svc.GetNoRippleCheck(context.Background(), account, "gateway", ledgerHash, 0, false); err != nil {
+	if _, err := NoRippleCheck(context.Background(), l, false, ft, account, "gateway", 0, "", false); err != nil {
 		t.Fatalf("transactions=false should not load AccountSet fee: %v", err)
 	}
-	_, err := svc.GetNoRippleCheck(context.Background(), account, "gateway", ledgerHash, 0, true)
+	_, err := NoRippleCheck(context.Background(), l, false, ft, account, "gateway", 0, "", true)
 	if !errors.Is(err, feetrack.ErrOverflow) {
 		t.Fatalf("transactions=true error = %v, want feetrack.ErrOverflow", err)
 	}

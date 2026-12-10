@@ -91,7 +91,7 @@ func TestService_GetLedgerByHashLoadsEvictedLedgerFromNodeStore(t *testing.T) {
 	svc.putHistoryLocked(conflicting)
 	svc.mu.Unlock()
 
-	entryResult, err := svc.GetLedgerEntry(ctx, entryKey, hex.EncodeToString(wantHash[:]))
+	entryResult, err := ledgerEntry(ctx, svc, entryKey, hex.EncodeToString(wantHash[:]))
 	require.NoError(t, err)
 	require.Equal(t, entryData, entryResult.Node)
 	require.Equal(t, wantHash, entryResult.LedgerHash)
@@ -140,14 +140,14 @@ func TestService_GetLedgerByHashLoadsEvictedLedgerFromNodeStore(t *testing.T) {
 		svc.mu.Unlock()
 	}
 	clearPersistedCache()
-	accountInfo, err := svc.GetAccountInfo(ctx, "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", hex.EncodeToString(wantHash[:]))
+	info, err := accountInfo(ctx, svc, "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh", hex.EncodeToString(wantHash[:]))
 	require.NoError(t, err)
-	require.NotNil(t, accountInfo)
+	require.NotNil(t, info)
 
 	clearPersistedCache()
-	ledgerData, err := svc.GetLedgerData(ctx, hex.EncodeToString(wantHash[:]), 1, "")
+	selected, _, err := svc.ResolveLedger(ctx, hex.EncodeToString(wantHash[:]))
 	require.NoError(t, err)
-	require.Equal(t, wantHash, ledgerData.LedgerHash)
+	require.Equal(t, wantHash, selected.Hash())
 }
 
 func TestService_GetLedgerByHashRejectsNodeStoreOnlyLedger(t *testing.T) {
@@ -185,7 +185,7 @@ func TestService_GetLedgerByHashRejectsNodeStoreOnlyLedger(t *testing.T) {
 	require.Nil(t, loaded)
 	require.ErrorIs(t, err, svcerr.ErrLedgerNotFound)
 
-	_, err = svc.GetLedgerEntry(ctx, entryKey, hex.EncodeToString(closedHash[:]))
+	_, err = ledgerEntry(ctx, svc, entryKey, hex.EncodeToString(closedHash[:]))
 	require.ErrorIs(t, err, svcerr.ErrLedgerNotFound)
 
 	require.NoError(t, closed.SetValidated())
@@ -197,7 +197,7 @@ func TestService_GetLedgerByHashRejectsNodeStoreOnlyLedger(t *testing.T) {
 	require.NoError(t, err)
 	require.NotSame(t, closed, persisted)
 	require.True(t, persisted.IsValidated())
-	result, err := svc.GetLedgerEntry(ctx, entryKey, hex.EncodeToString(closedHash[:]))
+	result, err := ledgerEntry(ctx, svc, entryKey, hex.EncodeToString(closedHash[:]))
 	require.NoError(t, err)
 	require.True(t, result.Validated)
 }
@@ -330,7 +330,7 @@ func TestService_GetLedgerByHashReturnsNotFoundWithoutPersistedLedger(t *testing
 
 		_, err = svc.GetLedgerByHash(missingHash)
 		require.ErrorIs(t, err, svcerr.ErrLedgerNotFound)
-		_, err = svc.GetNFTBuyOffers(ctx, [32]byte{}, hex.EncodeToString(missingHash[:]), 1, "")
+		_, _, err = svc.ResolveLedger(ctx, hex.EncodeToString(missingHash[:]))
 		require.ErrorIs(t, err, svcerr.ErrLedgerNotFound)
 	})
 

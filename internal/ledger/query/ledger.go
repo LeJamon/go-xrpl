@@ -6,6 +6,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
+	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
@@ -60,8 +61,33 @@ type LedgerDataItem struct {
 	Data  []byte `json:"data"`
 }
 
-// GetLedgerDataForLedger reads the page and its header from the same ledger snapshot.
-func GetLedgerDataForLedger(
+// LedgerEntry reads the ledger entry stored under entryKey.
+func LedgerEntry(ctx context.Context, targetLedger *ledger.Ledger, validated bool, entryKey [32]byte) (*LedgerEntryResult, error) {
+	k := keylet.Keylet{Key: entryKey}
+	exists, err := targetLedger.ExistsContext(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, svcerr.ErrLedgerEntryNotFound
+	}
+
+	data, err := targetLedger.ReadContext(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+
+	return &LedgerEntryResult{
+		Index:       protocol.Hash256Hex(entryKey),
+		LedgerIndex: targetLedger.Sequence(),
+		LedgerHash:  targetLedger.Hash(),
+		Node:        data,
+		Validated:   validated,
+	}, nil
+}
+
+// LedgerData reads the page and its header from the same ledger snapshot.
+func LedgerData(
 	ctx context.Context,
 	targetLedger *ledger.Ledger,
 	validated bool,

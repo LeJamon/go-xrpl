@@ -5,11 +5,11 @@ import (
 	"reflect"
 
 	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/replayfault"
 	"github.com/LeJamon/go-xrpl/internal/tx"
-	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 )
 
@@ -17,8 +17,6 @@ import (
 type Backend interface {
 	ledgerControl
 	ledgerReader
-	accountQuerier
-	marketQuerier
 	transactionHistory
 	transactionSubmitter
 	amendmentControl
@@ -32,6 +30,7 @@ type ledgerControl interface {
 	IsStandalone() bool
 	GetServerInfo() query.ServerInfo
 	GetCurrentFees() (baseFee, reserveBase, reserveIncrement uint64)
+	FeeTrack() *feetrack.LoadFeeTrack
 	AcceptLedger(ctx context.Context) (uint32, error)
 }
 
@@ -43,32 +42,12 @@ type ledgerReader interface {
 	GetLedgerBySequence(seq uint32) (*ledger.Ledger, error)
 	GetGenesisAccount() (string, error)
 	GetLedgerContext(ctx context.Context, sequence uint32) (*query.LedgerContext, error)
-	GetLedgerData(ctx context.Context, ledgerIndex string, limit uint32, marker string) (*query.LedgerDataResult, error)
-	GetLedgerEntry(ctx context.Context, entryKey [32]byte, ledgerIndex string) (*query.LedgerEntryResult, error)
 	GetLedgerRange(ctx context.Context, minSeq, maxSeq uint32) (*query.LedgerRangeResult, error)
-}
-
-type accountQuerier interface {
-	GetAccountInfo(ctx context.Context, account, ledgerIndex string) (*query.AccountInfoResult, error)
-	GetAccountChannels(ctx context.Context, account, destinationAccount, ledgerIndex string, limit uint32, marker string) (*query.AccountChannelsResult, error)
-	GetAccountCurrencies(ctx context.Context, account, ledgerIndex string) (*query.AccountCurrenciesResult, error)
-	GetAccountLines(ctx context.Context, account, ledgerIndex, peer string, limit uint32, marker string) (*query.AccountLinesResult, error)
-	GetAccountNFTs(ctx context.Context, account, ledgerIndex string, limit uint32, marker string) (*query.AccountNFTsResult, error)
-	GetAccountObjects(ctx context.Context, account, ledgerIndex string, filter []entry.Type, limit uint32, marker string) (*query.AccountObjectsResult, error)
-	GetAccountOffers(ctx context.Context, account, ledgerIndex string, limit uint32, marker string) (*query.AccountOffersResult, error)
-	GetAccountTransactionsWithDelegate(ctx context.Context, account string, ledgerMin, ledgerMax int64, limit uint32, marker *relationaldb.AccountTxMarker, forward bool, delegate *relationaldb.AccountTxDelegateFilter) (*query.AccountTxResult, error)
-	GetOwnerInfo(ctx context.Context, account, ledgerIndex string) (*query.OwnerInfoResult, error)
-}
-
-type marketQuerier interface {
-	GetBookOffers(ctx context.Context, takerGets, takerPays tx.Amount, taker, domainHex, ledgerIndex string, limit uint32, marker string, withProofs bool) (*query.BookOffersResult, error)
-	GetGatewayBalances(ctx context.Context, account string, hotWallets []string, ledgerIndex string) (*query.GatewayBalancesResult, error)
-	GetNFTBuyOffers(ctx context.Context, nftID [32]byte, ledgerIndex string, limit uint32, marker string) (*query.NFTOffersResult, error)
-	GetNFTSellOffers(ctx context.Context, nftID [32]byte, ledgerIndex string, limit uint32, marker string) (*query.NFTOffersResult, error)
-	GetNoRippleCheck(ctx context.Context, account, role, ledgerIndex string, limit uint32, transactions bool) (*query.NoRippleCheckResult, error)
+	ResolveLedger(ctx context.Context, ledgerIndex string) (*ledger.Ledger, bool, error)
 }
 
 type transactionHistory interface {
+	GetAccountTransactionsWithDelegate(ctx context.Context, account string, ledgerMin, ledgerMax int64, limit uint32, marker *relationaldb.AccountTxMarker, forward bool, delegate *relationaldb.AccountTxDelegateFilter) (*query.AccountTxResult, error)
 	GetTransaction(txHash [32]byte) (*query.TransactionResult, error)
 	GetTransactionHistory(ctx context.Context, startIndex uint32) (*query.TxHistoryResult, error)
 	GetTransactionWithRange(ctx context.Context, txHash [32]byte, minLedger, maxLedger uint32) (*query.TransactionResult, relationaldb.TxSearchResult, error)
