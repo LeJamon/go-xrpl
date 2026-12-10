@@ -84,7 +84,7 @@ func (s *BookStep) adjustedQualityWithFees(
 ) (q Quality, ok bool) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			if !isAmountOverflowPanic(recovered) || v.Rules() == nil || !v.Rules().Enabled(amendment.FeatureFixCleanup3_5_0) {
+			if !isAmountRangePanic(recovered) || v.Rules() == nil || !v.Rules().Enabled(amendment.FeatureFixCleanup3_5_0) {
 				panic(recovered)
 			}
 			ok = false

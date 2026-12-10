@@ -435,7 +435,7 @@ func offerCrossingLimit(input tx.Amount, output, balance EitherAmount, rate uint
 func grossOfferInput(input tx.Amount, rate uint32, ctx state.NumberContext) (gross EitherAmount, ok bool) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			if !isAmountOverflowPanic(recovered) {
+			if !isAmountRangePanic(recovered) {
 				panic(recovered)
 			}
 			gross, ok = EitherAmount{}, false

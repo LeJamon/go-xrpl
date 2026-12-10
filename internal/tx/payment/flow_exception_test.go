@@ -87,7 +87,16 @@ func TestRippleCalculateDoesNotHideUnexpectedPanics(t *testing.T) {
 
 func TestAmountOverflowPanic(t *testing.T) {
 	require.True(t, isAmountOverflowPanic("IOUAmount overflow"))
-	require.True(t, isAmountOverflowPanic(errors.New("Native currency amount out of range")))
+	require.True(t, isAmountOverflowPanic(errors.New("XRPLNumber::multiplication overflow")))
+	require.True(t, isAmountOverflowPanic("XRPLNumber::addition overflow"))
+	require.True(t, isAmountOverflowPanic("XRPLNumber: divide by zero"))
+	for _, message := range []string{
+		"Native currency amount out of range", "Native value overflow",
+		"MPT amount out of range", "MPT value overflow",
+	} {
+		require.False(t, isAmountOverflowPanic(message), message)
+		require.True(t, IsFlowArithmeticPanic(message), message)
+	}
 	require.False(t, isAmountOverflowPanic(errors.New("storage cache overflow")))
 	require.False(t, isAmountOverflowPanic("runtime error: index out of range [1] with length 1"))
 	require.False(t, isAmountOverflowPanic("division by zero"))
