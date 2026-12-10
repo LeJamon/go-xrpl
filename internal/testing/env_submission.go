@@ -323,11 +323,7 @@ func (e *TestEnv) SetApplyObserverForTest(observer txengine.ApplyObserver) {
 	e.applyObserver = observer
 }
 
-func (e *TestEnv) applyStaged(
-	txn tx.Transaction,
-	config tx.EngineConfig,
-	transactionCount uint32,
-) stagedApplyResult {
+func (e *TestEnv) applyStaged(txn tx.Transaction, config tx.EngineConfig) stagedApplyResult {
 	var observed stagedApplyResult
 	blob, err := tx.SerializeTransaction(txn)
 	if err != nil {
@@ -335,8 +331,7 @@ func (e *TestEnv) applyStaged(
 		if snapshotErr != nil {
 			e.t.Fatalf("snapshot malformed transaction apply: %v", snapshotErr)
 		}
-		engine := txengine.NewEngine(staged, config)
-		engine.SetBaseTxCount(transactionCount)
+		engine := txengine.NewEngineForLedger(staged, config)
 		engine.SetApplyObserverForTest(e.observeApplyPhases(observed.observe))
 		if e.invariantViolationHook != nil {
 			engine.SetInvariantViolationHookForTest(e.invariantViolationHook)
@@ -351,8 +346,7 @@ func (e *TestEnv) applyStaged(
 	if err := tx.BindRawBytes(txn, blob); err != nil {
 		e.t.Fatalf("bind serialized transaction: %v", err)
 	}
-	engine := txengine.NewEngine(e.ledger, config)
-	engine.SetBaseTxCount(transactionCount)
+	engine := txengine.NewEngineForLedger(e.ledger, config)
 	engine.SetApplyObserverForTest(e.observeApplyPhases(observed.observe))
 	if e.invariantViolationHook != nil {
 		engine.SetInvariantViolationHookForTest(e.invariantViolationHook)
@@ -409,7 +403,7 @@ func (e *TestEnv) applyDirect(txn tx.Transaction, flags tx.ApplyFlags) TxResult 
 
 	// Open-ledger admission commits only the outer Batch. Consensus replay at
 	// close applies the inner transactions in canonical order.
-	applyResult := e.applyStaged(txn, engineConfig, e.ledger.TxCount())
+	applyResult := e.applyStaged(txn, engineConfig)
 	if _, batch := txn.(tx.BatchInnerApplier); batch && applyResult.Applied {
 		e.needsConsensusBuild = true
 	}

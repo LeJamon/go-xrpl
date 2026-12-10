@@ -4,6 +4,7 @@ import (
 	"sync/atomic"
 
 	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/applystate"
@@ -118,6 +119,18 @@ func NewEngine(view applystate.AtomicLedgerView, config txcore.EngineConfig) *En
 		logger:      logger.Named(xrpllog.PartitionTx),
 		stateErrors: stateErrors,
 	}
+}
+
+// NewEngineForLedger initializes the next metadata index. An open-ledger dry
+// run sees the declared Batch inners even though they have no stored entries.
+func NewEngineForLedger(view *ledger.Ledger, config txcore.EngineConfig) *Engine {
+	engine := NewEngine(view, config)
+	if config.IsViewOpen() && config.ApplyFlags&txcore.TapDRY_RUN != 0 {
+		engine.SetBaseTxCount(view.OpenTxCount())
+	} else {
+		engine.SetBaseTxCount(view.TxCount())
+	}
+	return engine
 }
 
 // InvariantViolationValue describes a detected invariant violation. Exported so

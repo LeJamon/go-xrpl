@@ -193,8 +193,7 @@ func (a *TxqAdapter) applyTransactionWithFlags(txn tx.Transaction, flags tx.Appl
 	engineCfg.ApplyFlags = flags
 	engineCfg.EnforceLoadFee = true
 	engineCfg.OffersConsidered = a.cfg.OffersConsidered
-	engine := txengine.NewEngine(a.view, engineCfg)
-	engine.SetBaseTxCount(a.view.TxCount())
+	engine := txengine.NewEngineForLedger(a.view, engineCfg)
 	if flags&tx.TapDRY_RUN != 0 {
 		applyRes := engine.Apply(txn)
 		a.lastApply = &applyRes

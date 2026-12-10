@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
+	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
 	ledgerservice "github.com/LeJamon/go-xrpl/internal/ledger/service"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/tx"
@@ -445,6 +446,23 @@ func TestBatchTxQueue(t *testing.T) {
 			MustBuild()
 		jtx.RequireTxSuccess(t, env.Submit(batch))
 		require.Equal(t, uint32(3), env.TxInLedger())
+
+		snapshot, err := env.Ledger().MutableSnapshot()
+		require.NoError(t, err)
+		adapter := openledger.NewTxqAdapter(snapshot, openledger.ApplyConfig{
+			BaseFee:          env.BaseFee(),
+			ReserveBase:      env.ReserveBase(),
+			ReserveIncrement: env.ReserveIncrement(),
+			LedgerSequence:   env.LedgerSeq(),
+			Rules:            env.Rules(),
+		})
+		simulated := makeNoopWithFee(bob, env.BaseFee())
+		simulated.SetSequence(env.Seq(bob))
+		result, applied := adapter.ApplyTransactionWithFlags(simulated, tx.TapDRY_RUN)
+		require.Equal(t, ter.TesSUCCESS, result)
+		require.False(t, applied)
+		require.NotNil(t, adapter.LastApplyResult().Metadata)
+		require.Equal(t, uint32(3), adapter.LastApplyResult().Metadata.TransactionIndex)
 
 		env.Close()
 		require.Equal(t, uint32(1), env.LastClosedLedger().TxCount())

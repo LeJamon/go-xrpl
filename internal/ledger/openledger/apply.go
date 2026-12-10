@@ -247,13 +247,7 @@ func applyOneSingle(view *ledger.Ledger, transaction tx.Transaction, blob []byte
 	if retry {
 		engineConfig.ApplyFlags |= tx.TapRETRY
 	}
-	engine := txengine.NewEngine(view, engineConfig)
-	// Seed the engine's txCount from the view so the TransactionIndex assigned
-	// to this tx reflects all txs already in the open view — mirrors rippled's
-	// OpenView::txCount() = baseTxCount_ + txs_.size(). Without this seed, a
-	// non-TxQ Submit path hitting applyOneSingle twice in a row on the same
-	// view would assign TransactionIndex=0 to both txs.
-	engine.SetBaseTxCount(view.TxCount())
+	engine := txengine.NewEngineForLedger(view, engineConfig)
 	bp := txengine.NewBlockProcessor(engine)
 	logger := cfg.Logger
 	if logger == nil {
@@ -503,20 +497,10 @@ func applyTxsWithOwnership(
 		if certainRetry {
 			engineConfig.ApplyFlags |= tx.TapRETRY
 		}
-		engine := txengine.NewEngine(view, engineConfig)
+		engine := txengine.NewEngineForLedger(view, engineConfig)
 		if cfg.ApplyObserver != nil {
 			engine.SetApplyObserverForTest(cfg.ApplyObserver)
 		}
-		// Issue #470: the per-pass engine's txCount starts at 0. Without
-		// re-seeding from the view's current tx count, txs committed on a
-		// retry pass would re-use TxIndex values already assigned to txs
-		// from the initial pass, producing duplicate TransactionIndex
-		// values in metadata — observable as identical TxIndex on
-		// different txs in the same ledger, which forks the SHAMap
-		// tx+meta root from rippled. Mirrors rippled OpenView::txCount()
-		// = baseTxCount_ + txs_.size() where baseTxCount_ accumulates
-		// across the build's apply passes.
-		engine.SetBaseTxCount(view.TxCount())
 		return txengine.NewBlockProcessor(engine)
 	}
 
