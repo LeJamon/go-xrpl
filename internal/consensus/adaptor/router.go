@@ -10,6 +10,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
+	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/manifest"
 	"github.com/LeJamon/go-xrpl/internal/membudget"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
@@ -454,18 +455,21 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 		if svc := adaptor.LedgerService(); svc != nil {
 			r.prewarmSignatures = svc.PrewarmSignaturesContext
 		}
-		// Wire the still-needed re-arm so every consensus re-ask of an
-		// in-flight tx-set clears the per-acquisition throttle and
-		// attempt-cap state.
-		adaptor.SetOnTxSetRequested(r.txSetAcquirer.StillNeeded)
-		adaptor.SetOnLedgerRequested(r.catchupReplay.requestConsensusLedger)
-		adaptor.setOnLedgerSwitched(r.catchupReplay.onLedgerSwitched)
-		adaptor.setOnLedgerFullyValidated(r.catchupReplay.onLedgerFullyValidated)
-		adaptor.setOnLedgerBuilt(r.catchupReplay.onLedgerBuilt)
+		// Every consensus re-ask of an in-flight tx-set clears the
+		// per-acquisition throttle and attempt-cap state.
+		adaptor.setLedgerEvents(ledgerEvents{
+			txSetRequested:       r.txSetAcquirer.StillNeeded,
+			ledgerRequested:      r.catchupReplay.requestConsensusLedger,
+			ledgerSwitched:       r.catchupReplay.onLedgerSwitched,
+			ledgerFullyValidated: r.catchupReplay.onLedgerFullyValidated,
+			ledgerBuilt:          r.catchupReplay.onLedgerBuilt,
+		})
 	}
 	if adaptor != nil && adaptor.LedgerService() != nil {
-		adaptor.LedgerService().SetReplayTargetAuthenticator(r.catchupReplay.replayTargetAuthenticated)
-		adaptor.LedgerService().SetReplayParentAcquirer(r.catchupReplay.acquireReplayParent)
+		adaptor.LedgerService().SetReplayHooks(service.ReplayHooks{
+			AuthenticateTarget: r.catchupReplay.replayTargetAuthenticated,
+			AcquireParent:      r.catchupReplay.acquireReplayParent,
+		})
 	}
 	return r
 }

@@ -41,7 +41,7 @@ func TestOnLedgerFullyValidatedIgnoresCurrentTip(t *testing.T) {
 
 	a := New(Config{LedgerService: svc})
 	calls := 0
-	a.onLedgerFullyValidated = func(uint32, [32]byte) { calls++ }
+	a.events.ledgerFullyValidated = func(uint32, [32]byte) { calls++ }
 	validated := svc.GetValidatedLedger()
 	require.NotNil(t, validated)
 

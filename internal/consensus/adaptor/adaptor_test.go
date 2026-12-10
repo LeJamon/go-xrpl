@@ -1152,9 +1152,9 @@ func TestPreparedPreferredSwitchRetainsPrepublicationHistoryFloor(t *testing.T) 
 	}
 
 	var gotFloor uint32
-	a.setOnLedgerSwitched(func(_ uint32, _, _ [32]byte, floor uint32) {
+	a.events.ledgerSwitched = func(_ uint32, _, _ [32]byte, floor uint32) {
 		gotFloor = floor
-	})
+	}
 	prepared, err := a.PreparePreferredLedger(t.Context(), WrapLedger(selected))
 	require.NoError(t, err)
 	require.NoError(t, prepared.Wait(t.Context()))
@@ -1359,15 +1359,15 @@ func adg_newNonStandaloneService(t *testing.T) *service.Service {
 	return svc
 }
 
-func TestAdaptorSetOnTxSetRequested(t *testing.T) {
+func TestAdaptorTxSetRequestedEvent(t *testing.T) {
 	a := newTestAdaptor(t)
 
 	var called bool
 	var capturedID consensus.TxSetID
-	a.SetOnTxSetRequested(func(id consensus.TxSetID) {
+	a.events.txSetRequested = func(id consensus.TxSetID) {
 		called = true
 		capturedID = id
-	})
+	}
 
 	want := consensus.TxSetID{0xAB, 0xCD}
 	_ = a.RequestTxSet(want)

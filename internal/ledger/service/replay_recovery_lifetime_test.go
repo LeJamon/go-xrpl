@@ -44,13 +44,15 @@ func prepareStateBaseRepairLifetime(t *testing.T, path string) (*stateBaseRecert
 	f.svc.replayFaults = faults
 	f.invalidate(t)
 	f.svc.invalidateCompleteLedger(f.validated.Sequence())
-	f.svc.SetReplayTargetAuthenticator(func(h header.LedgerHeader) bool { return h.Hash == f.validated.Hash() })
 	repairCalls := new(int)
-	f.svc.SetReplayParentAcquirer(func(seq uint32, hash [32]byte) error {
-		*repairCalls++
-		require.Equal(t, f.validated.Sequence(), seq)
-		require.Equal(t, f.validated.Hash(), hash)
-		return nil
+	f.svc.SetReplayHooks(ReplayHooks{
+		AuthenticateTarget: func(h header.LedgerHeader) bool { return h.Hash == f.validated.Hash() },
+		AcquireParent: func(seq uint32, hash [32]byte) error {
+			*repairCalls++
+			require.Equal(t, f.validated.Sequence(), seq)
+			require.Equal(t, f.validated.Hash(), hash)
+			return nil
+		},
 	})
 	f.svc.recordStateBaseRecertificationFailure(t.Context(), f.validated.Header(), shamap.TypeState, &shamap.MissingNodeError{Hash: f.childHash})
 	fault := f.svc.replayFaults.Snapshot()
@@ -205,7 +207,7 @@ func prepareGenericParentRepairLifetime(t *testing.T, path string) (*Service, re
 		Sequence: target.Sequence(), Evidence: raw,
 	}))
 	repairCalls := new(int)
-	svc.SetReplayParentAcquirer(func(seq uint32, hash [32]byte) error {
+	svc.SetReplayHooks(ReplayHooks{AcquireParent: func(seq uint32, hash [32]byte) error {
 		*repairCalls++
 		require.Equal(t, parent.Sequence(), seq)
 		require.Equal(t, parent.Hash(), hash)
@@ -215,7 +217,7 @@ func prepareGenericParentRepairLifetime(t *testing.T, path string) (*Service, re
 		require.NoError(t, txErr)
 		h := parent.Header()
 		return svc.StoreLedgerWithState(t.Context(), &h, stateMap, txMap)
-	})
+	}})
 	fault := svc.replayFaults.Snapshot()
 	require.NotNil(t, fault)
 	require.NoError(t, svc.requestReplayParentRepair(*fault, evidence))
@@ -292,7 +294,7 @@ func TestExecutionRepairRetainsExactTargetAfterDurableFaultFailure(t *testing.T)
 		Sequence: h.LedgerIndex, Evidence: raw,
 	}))
 	repairCalls := new(int)
-	svc.SetReplayParentAcquirer(func(seq uint32, hash [32]byte) error {
+	svc.SetReplayHooks(ReplayHooks{AcquireParent: func(seq uint32, hash [32]byte) error {
 		*repairCalls++
 		require.Equal(t, h.LedgerIndex, seq)
 		require.Equal(t, h.Hash, hash)
@@ -301,7 +303,7 @@ func TestExecutionRepairRetainsExactTargetAfterDurableFaultFailure(t *testing.T)
 		txMap, txErr := closed.TxMapSnapshot()
 		require.NoError(t, txErr)
 		return svc.StoreLedgerWithState(t.Context(), &h, stateMap, txMap)
-	})
+	}})
 	fault := svc.replayFaults.Snapshot()
 	require.NotNil(t, fault)
 	require.NoError(t, svc.requestReplayParentRepair(*fault, evidence))

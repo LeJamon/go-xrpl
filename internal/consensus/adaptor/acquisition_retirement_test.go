@@ -194,8 +194,8 @@ func TestRouterIssue2072LedgerBuiltRetiresPausedTransactionOnlyAcquisition(t *te
 	require.True(t, snapshot.HaveHeader)
 
 	// Exercise the local-ledger-built retirement callback while persistence is paused.
-	require.NotNil(t, a.onLedgerBuilt)
-	a.onLedgerBuilt(fixture.seq, fixture.hash)
+	require.NotNil(t, a.events.ledgerBuilt)
+	a.events.ledgerBuilt(fixture.seq, fixture.hash)
 	replacement := inbound.New(fixture.hash, fixture.seq, 8, logger)
 	r.catchupReplay.fetchTracker.Track(replacement)
 	defer func() {

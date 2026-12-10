@@ -17,7 +17,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
-	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/ledger/localtxs"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
@@ -193,7 +192,7 @@ func (m *ingressMetrics) snapshot() IngressMetricsSnapshot {
 // Service manages the ledger lifecycle
 type Service struct {
 	replayRepairTarget *ledger.Ledger
-	replayAuthenticate func(header.LedgerHeader) bool
+	replayHooks        ReplayHooks
 	replayAcquiredHash [32]byte
 	replayFaults       *replayfault.Store
 	replayVerifiedHash [32]byte
@@ -203,7 +202,6 @@ type Service struct {
 	// recovery cannot outlive the service.
 	replayRecoveryCancel context.CancelFunc
 	replayRepairParent   *ledger.Ledger
-	replayAcquireParent  func(uint32, [32]byte) error
 	lifecycleMu          sync.Mutex
 	lifecycleState       serviceLifecycleState
 	// lifecycleCtx is canceled as soon as Stop begins so detached work that is
