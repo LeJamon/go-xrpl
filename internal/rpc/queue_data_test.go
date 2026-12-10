@@ -181,7 +181,7 @@ func TestLedgerQueueData_RealQueue(t *testing.T) {
 					SeqValue:         5,
 					FeeLevel:         256,
 					Fee:              10,
-					MaxSpendDrops:    1000010,
+					MaxSpendDrops:    100_000_000_000_000_010,
 					LastValid:        20,
 					AuthChange:       true,
 					RetriesRemaining: 10,
@@ -206,7 +206,7 @@ func TestLedgerQueueData_RealQueue(t *testing.T) {
 	entry := qd[0].(map[string]any)
 	assert.Equal(t, "256", entry["fee_level"])
 	assert.Equal(t, "10", entry["fee"])
-	assert.Equal(t, "1000010", entry["max_spend_drops"])
+	assert.Equal(t, "100000000000000010", entry["max_spend_drops"])
 	assert.Equal(t, true, entry["auth_change"])
 	assert.Equal(t, queueTestAccount, entry["account"])
 	assert.EqualValues(t, 10, entry["retries_remaining"])
