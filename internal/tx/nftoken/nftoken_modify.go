@@ -1,8 +1,6 @@
 package nftoken
 
 import (
-	"encoding/hex"
-
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
@@ -83,44 +81,23 @@ func (n *NFTokenModify) RequiredAmendments() [][32]byte {
 	return [][32]byte{amendment.FeatureDynamicNFT}
 }
 
-func (n *NFTokenModify) tokenID() ([32]byte, error) {
-	tokenIDBytes, err := hex.DecodeString(n.NFTokenID)
-	if err != nil || len(tokenIDBytes) != 32 {
-		return [32]byte{}, ter.Errorf(ter.TemINVALID, "invalid NFTokenID")
-	}
-	var tokenID [32]byte
-	copy(tokenID[:], tokenIDBytes)
-	return tokenID, nil
-}
-
-func (n *NFTokenModify) ownerID(accountID [20]byte) ([20]byte, error) {
-	if n.FieldPresent("Owner", n.Owner != "") {
-		return tx.DecodeAccountIDField(n.Owner, true)
-	}
-	return accountID, nil
-}
-
 func (n *NFTokenModify) preclaim(
 	view tx.ReadOnlyLedgerView,
 	accountID [20]byte,
 	tokenID [32]byte,
-) ([20]byte, ter.Result) {
-	ownerID, err := n.ownerID(accountID)
-	if err != nil {
-		return [20]byte{}, ter.TemINVALID
-	}
-
+	ownerID [20]byte,
+) ter.Result {
 	// --- Preclaim checks ---
 
 	// Verify the token exists
 	// Reference: rippled NFTokenModify.cpp preclaim:60
 	if _, _, _, found := findToken(view, ownerID, tokenID); !found {
-		return ownerID, ter.TecNO_ENTRY
+		return ter.TecNO_ENTRY
 	}
 
 	// Reference: rippled NFTokenModify.cpp preclaim:64
 	if getNFTFlagsFromID(tokenID)&NFTokenFlagMutable == 0 {
-		return ownerID, ter.TecNO_PERMISSION
+		return ter.TecNO_PERMISSION
 	}
 
 	// Verify permissions: account must be the issuer or the issuer's authorized minter
@@ -130,17 +107,17 @@ func (n *NFTokenModify) preclaim(
 		issuerKey := keylet.Account(issuerID)
 		issuerData, err := view.Read(issuerKey)
 		if err != nil || issuerData == nil {
-			return ownerID, ter.TecINTERNAL
+			return ter.TecINTERNAL
 		}
 		issuerAccount, err := state.ParseAccountRoot(issuerData)
 		if err != nil {
-			return ownerID, ter.TecINTERNAL
+			return ter.TecINTERNAL
 		}
 		if issuerAccount.NFTokenMinter != n.Account {
-			return ownerID, ter.TecNO_PERMISSION
+			return ter.TecNO_PERMISSION
 		}
 	}
-	return ownerID, ter.TesSUCCESS
+	return ter.TesSUCCESS
 }
 
 func (n *NFTokenModify) Preclaim(view tx.ReadOnlyLedgerView, _ tx.EngineConfig) ter.Result {
@@ -148,12 +125,11 @@ func (n *NFTokenModify) Preclaim(view tx.ReadOnlyLedgerView, _ tx.EngineConfig) 
 	if err != nil {
 		return ter.TemBAD_SRC_ACCOUNT
 	}
-	tokenID, err := n.tokenID()
+	tokenID, ownerID, err := resolveTokenAndOwner(&n.BaseTx, n.NFTokenID, n.Owner, accountID)
 	if err != nil {
 		return ter.TemINVALID
 	}
-	_, result := n.preclaim(view, accountID, tokenID)
-	return result
+	return n.preclaim(view, accountID, tokenID, ownerID)
 }
 
 // Reference: rippled NFTokenModify.cpp doApply
@@ -164,13 +140,14 @@ func (n *NFTokenModify) Apply(ctx *tx.ApplyContext) ter.Result {
 	)
 
 	accountID := ctx.AccountID
-	tokenID, err := n.tokenID()
+	tokenID, ownerID, err := resolveTokenAndOwner(&n.BaseTx, n.NFTokenID, n.Owner, accountID)
 	if err != nil {
 		return ter.TemINVALID
 	}
-	ownerID, result := n.preclaim(ctx.View, accountID, tokenID)
-	if result != ter.TesSUCCESS {
-		return result
+	if ctx.PreclaimView == nil {
+		if result := n.preclaim(ctx.View, accountID, tokenID, ownerID); result != ter.TesSUCCESS {
+			return result
+		}
 	}
 
 	// --- doApply: changeTokenURI ---

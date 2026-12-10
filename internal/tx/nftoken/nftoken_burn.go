@@ -1,8 +1,6 @@
 package nftoken
 
 import (
-	"encoding/hex"
-
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
@@ -60,37 +58,15 @@ func (n *NFTokenBurn) RequiredAmendments() [][32]byte {
 	return nil
 }
 
-func (n *NFTokenBurn) tokenID() ([32]byte, error) {
-	tokenIDBytes, err := hex.DecodeString(n.NFTokenID)
-	if err != nil || len(tokenIDBytes) != 32 {
-		return [32]byte{}, ter.Errorf(ter.TemINVALID, "invalid NFTokenID")
-	}
-
-	var tokenID [32]byte
-	copy(tokenID[:], tokenIDBytes)
-	return tokenID, nil
-}
-
-func (n *NFTokenBurn) ownerID(accountID [20]byte) ([20]byte, error) {
-	if n.FieldPresent("Owner", n.Owner != "") {
-		return tx.DecodeAccountIDField(n.Owner, true)
-	}
-	return accountID, nil
-}
-
 func (n *NFTokenBurn) preclaim(
 	view tx.ReadOnlyLedgerView,
 	accountID [20]byte,
 	tokenID [32]byte,
-) ([20]byte, ter.Result) {
-	ownerID, err := n.ownerID(accountID)
-	if err != nil {
-		return [20]byte{}, ter.TemINVALID
-	}
-
+	ownerID [20]byte,
+) ter.Result {
 	// Find the NFToken using proper page traversal
 	if _, _, _, found := findToken(view, ownerID, tokenID); !found {
-		return ownerID, ter.TecNO_ENTRY
+		return ter.TecNO_ENTRY
 	}
 
 	// Verify burn authorization before any other preclaim check. The owner can
@@ -101,7 +77,7 @@ func (n *NFTokenBurn) preclaim(
 	if ownerID != accountID {
 		nftFlags := getNFTFlagsFromID(tokenID)
 		if nftFlags&NFTokenFlagBurnable == 0 {
-			return ownerID, ter.TecNO_PERMISSION
+			return ter.TecNO_PERMISSION
 		}
 
 		issuerID := getNFTIssuer(tokenID)
@@ -109,22 +85,22 @@ func (n *NFTokenBurn) preclaim(
 			issuerKey := keylet.Account(issuerID)
 			issuerData, err := view.Read(issuerKey)
 			if err != nil {
-				return ownerID, ter.TefINTERNAL
+				return ter.TefINTERNAL
 			}
 			// A missing issuer account cannot designate a minter, so the burn
 			// proceeds; only an existing issuer's minter restriction applies.
 			if issuerData != nil {
 				issuerAccount, err := state.ParseAccountRoot(issuerData)
 				if err != nil {
-					return ownerID, ter.TefINTERNAL
+					return ter.TefINTERNAL
 				}
 				if issuerAccount.NFTokenMinter != n.Account {
-					return ownerID, ter.TecNO_PERMISSION
+					return ter.TecNO_PERMISSION
 				}
 			}
 		}
 	}
-	return ownerID, ter.TesSUCCESS
+	return ter.TesSUCCESS
 }
 
 func (n *NFTokenBurn) Preclaim(view tx.ReadOnlyLedgerView, _ tx.EngineConfig) ter.Result {
@@ -132,12 +108,11 @@ func (n *NFTokenBurn) Preclaim(view tx.ReadOnlyLedgerView, _ tx.EngineConfig) te
 	if err != nil {
 		return ter.TemBAD_SRC_ACCOUNT
 	}
-	tokenID, err := n.tokenID()
+	tokenID, ownerID, err := resolveTokenAndOwner(&n.BaseTx, n.NFTokenID, n.Owner, accountID)
 	if err != nil {
 		return ter.TemINVALID
 	}
-	_, result := n.preclaim(view, accountID, tokenID)
-	return result
+	return n.preclaim(view, accountID, tokenID, ownerID)
 }
 
 // Reference: rippled NFTokenBurn.cpp doApply
@@ -148,18 +123,19 @@ func (n *NFTokenBurn) Apply(ctx *tx.ApplyContext) ter.Result {
 	)
 
 	accountID := ctx.AccountID
-	tokenID, err := n.tokenID()
+	tokenID, ownerID, err := resolveTokenAndOwner(&n.BaseTx, n.NFTokenID, n.Owner, accountID)
 	if err != nil {
 		return ter.TemINVALID
 	}
-	ownerID, result := n.preclaim(ctx.View, accountID, tokenID)
-	if result != ter.TesSUCCESS {
-		if result == ter.TecNO_ENTRY {
-			ctx.Log.Warn("nftoken burn: token not found",
-				"tokenID", n.NFTokenID,
-			)
+	if ctx.PreclaimView == nil {
+		if result := n.preclaim(ctx.View, accountID, tokenID, ownerID); result != ter.TesSUCCESS {
+			if result == ter.TecNO_ENTRY {
+				ctx.Log.Warn("nftoken burn: token not found",
+					"tokenID", n.NFTokenID,
+				)
+			}
+			return result
 		}
-		return result
 	}
 
 	// Remove the token using proper page management (handles merging)
