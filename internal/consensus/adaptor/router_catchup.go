@@ -2141,9 +2141,6 @@ func (c *catchupReplayCoordinator) requestLedgerBaseExcluding(il *inbound.Ledger
 	}
 }
 
-// requestLedgerBaseFromPeer passes a peer whose send failed with a disconnect
-// to disconnected: c.onPeerDisconnect, or c.deferPeerDisconnectLocked when the
-// caller holds acquisitionMu.
 func (c *catchupReplayCoordinator) requestLedgerBaseFromPeer(il *inbound.Ledger, peerID uint64, logMessage string, disconnected func(peermanagement.PeerID)) bool {
 	if c.stoppedForShutdown() {
 		return false
