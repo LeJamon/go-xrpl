@@ -58,6 +58,65 @@ func readSponsorFeeTestAccount(t *testing.T, view txcore.LedgerView, sponsorID [
 	return account
 }
 
+func TestFeePayerUsesPresentEmptyDelegateAndSponsor(t *testing.T) {
+	var sourceID [20]byte
+	sourceID[0] = 9
+	feeFlags := txcore.SpfSponsorFee
+	common := &txcore.Common{
+		Account:       state.EncodeAccountIDSafe(sourceID),
+		SponsorFlags:  &feeFlags,
+		PresentFields: map[string]bool{"Sponsor": true},
+	}
+
+	engine := &Engine{view: newMockBaseView()}
+	payer, result := engine.getFeePayer(common)
+	if result != ter.TesSUCCESS {
+		t.Fatalf("getFeePayer with present-empty Sponsor = %s, want tesSUCCESS", result)
+	}
+	if payer.payerTy != feePayerSponsorCoSigned || payer.accountID != ([20]byte{}) {
+		t.Fatalf("present-empty Sponsor payer = %+v, want zero-account co-signed payer", payer)
+	}
+
+	common = &txcore.Common{
+		Account:       state.EncodeAccountIDSafe(sourceID),
+		PresentFields: map[string]bool{"Delegate": true},
+	}
+	payer, result = engine.getFeePayer(common)
+	if result != ter.TesSUCCESS {
+		t.Fatalf("getFeePayer with present-empty Delegate = %s, want tesSUCCESS", result)
+	}
+	if payer.payerTy != feePayerDelegate || payer.accountID != ([20]byte{}) {
+		t.Fatalf("present-empty Delegate payer = %+v, want zero-account delegate payer", payer)
+	}
+
+	var sponsorID [20]byte
+	sponsorID[0] = 10
+	sponsorshipData, err := state.SerializeSponsorship(&state.SponsorshipData{
+		Owner:   sponsorID,
+		Sponsee: [20]byte{},
+	})
+	if err != nil {
+		t.Fatalf("SerializeSponsorship: %v", err)
+	}
+	view := newMockBaseView()
+	if err := view.Insert(keylet.Sponsorship(sponsorID, [20]byte{}), sponsorshipData); err != nil {
+		t.Fatalf("Insert sponsorship: %v", err)
+	}
+	common = &txcore.Common{
+		Account:       state.EncodeAccountIDSafe(sourceID),
+		Sponsor:       state.EncodeAccountIDSafe(sponsorID),
+		SponsorFlags:  &feeFlags,
+		PresentFields: map[string]bool{"Delegate": true, "Sponsor": true},
+	}
+	payer, result = (&Engine{view: view}).getFeePayer(common)
+	if result != ter.TesSUCCESS {
+		t.Fatalf("getFeePayer with present-empty Delegate relationship = %s, want tesSUCCESS", result)
+	}
+	if payer.payerTy != feePayerSponsorPreFunded || payer.accountID != sponsorID {
+		t.Fatalf("present-empty Delegate relationship payer = %+v, want pre-funded sponsor", payer)
+	}
+}
+
 func TestFeePayerBalanceAndSpendableHonorsNegativeReserve(t *testing.T) {
 	reserve := drops.XRPAmount(-10)
 	engine, _, payer, _ := sponsorFeeTestFixture(t, 5, reserve)

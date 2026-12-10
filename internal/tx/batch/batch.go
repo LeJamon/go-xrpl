@@ -426,8 +426,7 @@ func (b *Batch) PreflightInnerTransactions(rules *amendment.Rules, preflight fun
 		// Inner transactions have Fee=0, so fee sponsorship is nonsensical and
 		// explicitly rejected by rippled. Reserve sponsorship remains allowed
 		// for the transaction types on the common allow-list.
-		if _, sponsored := innerCommon.SponsorAccount(); sponsored && innerCommon.SponsorFlags != nil &&
-			*innerCommon.SponsorFlags&tx.SpfSponsorFee != 0 {
+		if _, sponsored := innerCommon.FeeSponsorAccount(); sponsored {
 			return ErrBatchInnerFeeSponsored
 		}
 		if preflight(inner) != ter.TesSUCCESS {

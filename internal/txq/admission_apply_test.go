@@ -382,6 +382,21 @@ func TestAcceptPreflightFailureMarksDropPenalty(t *testing.T) {
 	require.Equal(t, ter.TemMALFORMED, candidate.LastResult)
 }
 
+func TestCanBeHeldRejectsPresentEmptyDelegateAndFeeSponsor(t *testing.T) {
+	feeFlags := tx.SpfSponsorFee
+	q := mustNew(makeAdmissionConfig())
+	for name, common := range map[string]*tx.Common{
+		"delegate":    {PresentFields: map[string]bool{"Delegate": true}},
+		"fee sponsor": {SponsorFlags: &feeFlags, PresentFields: map[string]bool{"Sponsor": true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rejected, result := q.canBeHeld(tx.TypePayment, common, 0, 1, nil, nil, NewSeqProxySequence(1), 1)
+			require.True(t, rejected)
+			require.Equal(t, ter.TelCAN_NOT_QUEUE, result.Result)
+		})
+	}
+}
+
 func TestApplyRejectsDelegatedTransactionFromQueue(t *testing.T) {
 	q := mustNew(makeAdmissionConfig())
 	ctx := &stubApplyCtx{

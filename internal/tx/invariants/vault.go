@@ -336,13 +336,13 @@ func (c *vvChecker) feePayerForCorrection() ([20]byte, bool) {
 	if c.flat != nil {
 		if flattenedUint32Field(c.flat, "SponsorFlags")&txcore.SpfSponsorFee != 0 {
 			if sponsor, ok := c.flat["Sponsor"].(string); ok {
-				if id, err := state.DecodeAccountID(sponsor); err == nil {
+				if id, err := txcore.DecodeAccountIDField(sponsor, true); err == nil {
 					return id, false
 				}
 			}
 		}
 		if delegate, ok := c.flat["Delegate"].(string); ok {
-			if id, err := state.DecodeAccountID(delegate); err == nil {
+			if id, err := txcore.DecodeAccountIDField(delegate, true); err == nil {
 				return id, false
 			}
 		}

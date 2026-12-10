@@ -841,6 +841,22 @@ func TestValidVault_FeePayerAttributionAndZeroNormalization(t *testing.T) {
 			wantPresent: false,
 		},
 		{
+			name:        "zero-length delegate pays the fee",
+			rules:       fixedRules,
+			flat:        map[string]any{"Delegate": ""},
+			id:          [20]byte{},
+			delta:       negativeFeeDelta,
+			wantPresent: false,
+		},
+		{
+			name:        "zero-length fee sponsor takes precedence over delegate",
+			rules:       fixedRules,
+			flat:        map[string]any{"Sponsor": "", "SponsorFlags": txcore.SpfSponsorFee, "Delegate": delegateAddr},
+			id:          [20]byte{},
+			delta:       negativeFeeDelta,
+			wantPresent: false,
+		},
+		{
 			name:        "fixed sender remains fee debit under delegation",
 			rules:       fixedRules,
 			flat:        map[string]any{"Delegate": delegateAddr},

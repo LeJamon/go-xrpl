@@ -113,13 +113,17 @@ func AccountReserveAmountForView(view ReadOnlyLedgerView, config EngineConfig, a
 func (ctx *ApplyContext) reserveSponsorFor(accountID [20]byte, account *state.AccountRoot) (*state.AccountRoot, [20]byte, ter.Result) {
 	var zero [20]byte
 	if ctx == nil || ctx.Common == nil || account == nil || accountID != ctx.AccountID ||
-		ctx.Common.Sponsor == "" || ctx.Common.SponsorFlags == nil ||
+		ctx.Common.SponsorFlags == nil ||
 		*ctx.Common.SponsorFlags&SpfSponsorReserve == 0 ||
 		!ctx.Rules().Enabled(amendment.FeatureSponsor) || account.IsPseudoAccount() {
 		return nil, zero, ter.TesSUCCESS
 	}
+	sponsorAddress, hasSponsor := ctx.Common.SponsorAccount()
+	if !hasSponsor {
+		return nil, zero, ter.TesSUCCESS
+	}
 
-	sponsorID, err := state.DecodeAccountID(ctx.Common.Sponsor)
+	sponsorID, err := state.DecodeAccountID(sponsorAddress)
 	if err != nil {
 		return nil, zero, ter.TecINTERNAL
 	}
@@ -253,7 +257,7 @@ func IncreaseOwnerCount(ctx *ApplyContext, accountID [20]byte, account *state.Ac
 	if err := updateAccountOnView(ctx.View, sponsorID, sponsor); err != nil {
 		return "", ter.TefINTERNAL
 	}
-	return ctx.Common.Sponsor, ter.TesSUCCESS
+	return state.EncodeAccountIDSafe(sponsorID), ter.TesSUCCESS
 }
 
 // DecreaseOwnerCount decreases the raw owner count and the matching sponsored

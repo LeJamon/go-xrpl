@@ -652,7 +652,6 @@ func (e *Engine) commitPreclaimTec(ctx context.Context, tx txcore.Transaction, t
 		originalAccountData: accountData,
 		fee:                 fee,
 		chargedFee:          fee,
-		isDelegated:         common.Delegate != "",
 		feePayer:            payer,
 		isTicket:            common.TicketSequence != nil,
 		txHash:              txHash,

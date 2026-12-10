@@ -43,7 +43,6 @@ type applyState struct {
 	// clamped at zero while Apply runs; a destination credit can settle this
 	// debt before invariant checks.
 	externalFeeDebt uint64
-	isDelegated     bool
 	feePayer        feePayer
 	isTicket        bool
 	txHash          [32]byte
@@ -120,7 +119,6 @@ func (e *Engine) doApply(ctx context.Context, tx txcore.Transaction, baseFee uin
 		fee:                 fee,
 		baseFee:             baseFee,
 		chargedFee:          fee,
-		isDelegated:         common.Delegate != "",
 		feePayer:            payer,
 		isTicket:            common.TicketSequence != nil,
 		txHash:              txHash,

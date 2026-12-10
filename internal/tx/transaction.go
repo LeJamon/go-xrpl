@@ -567,6 +567,14 @@ func (c *Common) SponsorAccount() (string, bool) {
 	return presentAccount(c.Sponsor, c.FieldPresent("Sponsor", c.Sponsor != ""))
 }
 
+// FeeSponsorAccount returns the sponsor when its flags include fee sponsorship.
+func (c *Common) FeeSponsorAccount() (string, bool) {
+	if c == nil || c.SponsorFlags == nil || *c.SponsorFlags&SpfSponsorFee == 0 {
+		return "", false
+	}
+	return c.SponsorAccount()
+}
+
 // Initiator returns the account that authorizes the transaction: the delegate
 // when sfDelegate is present, otherwise the source account.
 func (c *Common) Initiator() string {

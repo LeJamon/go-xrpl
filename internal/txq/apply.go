@@ -763,10 +763,10 @@ func (q *TxQ) canBeHeld(txType tx.Type, common *tx.Common, flags tx.ApplyFlags, 
 	if txType == tx.TypeBatch {
 		return true, ApplyResult{Result: ter.TelCAN_NOT_QUEUE, Applied: false}
 	}
-	if common.Delegate != "" {
+	if _, delegated := common.DelegateAccount(); delegated {
 		return true, ApplyResult{Result: ter.TelCAN_NOT_QUEUE, Applied: false}
 	}
-	if common.Sponsor != "" && common.SponsorFlags != nil && *common.SponsorFlags&tx.SpfSponsorFee != 0 {
+	if _, sponsored := common.FeeSponsorAccount(); sponsored {
 		return true, ApplyResult{Result: ter.TelCAN_NOT_QUEUE, Applied: false}
 	}
 	if common.LastLedgerSequence != nil &&
