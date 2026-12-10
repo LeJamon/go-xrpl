@@ -159,9 +159,8 @@ jobs:
           ../tmp/goxrpl version |
             grep --fixed-strings --line-regexp "go-xrpl version ${expected}"
           ../tmp/goxrpl version |
-            grep --fixed-strings --line-regexp "Confidential MPT crypto: unavailable"
+            grep --fixed-strings --line-regexp "Confidential MPT crypto: available"
       - name: Record built artifact
-        id: binary
         env:
           EVIDENCE_DIR: ${{ runner.temp }}/issue-1908-producer-build
         run: |
@@ -169,13 +168,6 @@ jobs:
           sha256sum ../tmp/goxrpl > "$EVIDENCE_DIR/goxrpl-binary.sha256"
           go version -m ../tmp/goxrpl > "$EVIDENCE_DIR/goxrpl-build-info.txt"
           ../tmp/goxrpl version > "$EVIDENCE_DIR/goxrpl-default-version.txt"
-          printf 'path=%s\n' "$(realpath ../tmp/goxrpl)" >> "$GITHUB_OUTPUT"
-      - name: Retain built artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: goxrpl-${{ github.sha }}-linux-amd64
-          path: ${{ steps.binary.outputs.path }}
-          if-no-files-found: error
       - name: Record producer evidence
         if: always()
         env:
@@ -185,7 +177,7 @@ jobs:
           EVIDENCE_COMMAND: >-
             ./scripts/build.sh;
             ../tmp/goxrpl version | grep --fixed-strings --line-regexp "go-xrpl version $(git describe --tags --always --dirty)";
-            ../tmp/goxrpl version | grep --fixed-strings --line-regexp "Confidential MPT crypto: unavailable";
+            ../tmp/goxrpl version | grep --fixed-strings --line-regexp "Confidential MPT crypto: available";
             sha256sum ../tmp/goxrpl; go version -m ../tmp/goxrpl
         run: scripts/acceptance/final-evidence.sh producer
       - name: Upload producer evidence
@@ -398,8 +390,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
-      - name: Install Conan
-        run: pipx install conan==2.18.1
       - name: Build and test native backend
         run: ./scripts/setup-mpt-crypto.sh test ./amendment/... ./crypto/mptcrypto/... ./crypto/secp256k1/... ./internal/tx/mpt/... ./internal/testing/mpt/...
       - name: Exercise native secp under race and cgocheck2
@@ -410,7 +400,7 @@ jobs:
       - name: Check native amendment activation and consensus gates
         run: |
           eval "$(./scripts/setup-mpt-crypto.sh env)"
-          CGO_ENABLED=1 go test -tags mptcrypto -race -count=1 -timeout 10m \
+          CGO_ENABLED=1 go test -race -count=1 -timeout 10m \
             ./internal/consensus/adaptor ./internal/consensus/rcl ./internal/rpc \
             -run 'Amendment|SetOperatingMode'
       - name: Record producer evidence
@@ -423,7 +413,7 @@ jobs:
             ./scripts/setup-mpt-crypto.sh test ./amendment/... ./crypto/mptcrypto/... ./crypto/secp256k1/... ./internal/tx/mpt/... ./internal/testing/mpt/...;
             eval "$(./scripts/setup-mpt-crypto.sh env)";
             GOEXPERIMENT=cgocheck2 CGO_ENABLED=1 go test -race -count=1 -timeout 15m ./crypto/secp256k1/...;
-            CGO_ENABLED=1 go test -tags mptcrypto -race -count=1 -timeout 10m ./internal/consensus/adaptor ./internal/consensus/rcl ./internal/rpc -run 'Amendment|SetOperatingMode'
+            CGO_ENABLED=1 go test -race -count=1 -timeout 10m ./internal/consensus/adaptor ./internal/consensus/rcl ./internal/rpc -run 'Amendment|SetOperatingMode'
         run: scripts/acceptance/final-evidence.sh producer
       - name: Upload producer evidence
         if: always()
