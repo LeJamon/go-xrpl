@@ -336,7 +336,7 @@ func checkDelegate(transaction txcore.Transaction, common *txcore.Common, rules 
 		return ter.TemDISABLED
 	}
 	account := common.Account
-	if account == "" && common.HasField("Account") {
+	if account == "" {
 		account = protocol.ZeroAccount
 	}
 	if delegate == account {

@@ -242,7 +242,8 @@ func TestDelegateSelfComparisonWithZeroAccount(t *testing.T) {
 		delegate      string
 		want          ter.Result
 	}{
-		{"missing source", "", false, "", ter.TemBAD_SRC_ACCOUNT},
+		{"missing source and zero delegate", "", false, "", ter.TemBAD_SIGNER},
+		{"missing source and nonzero delegate", "", false, precedenceSourceAddr, ter.TemBAD_SRC_ACCOUNT},
 		{"both zero length", "", true, "", ter.TemBAD_SIGNER},
 		{"explicit zero delegate", "", true, protocol.ZeroAccount, ter.TemBAD_SIGNER},
 		{"explicit zero source", protocol.ZeroAccount, true, "", ter.TemBAD_SIGNER},
