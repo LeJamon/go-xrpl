@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"slices"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
@@ -219,19 +218,6 @@ func (m *amountMultiset) sum(
 
 func (m amountMultiset) clone() amountMultiset {
 	return amountMultiset{elems: slices.Clone(m.elems)}
-}
-
-func isAmountOverflowPanic(value any) bool {
-	message, ok := value.(string)
-	if !ok {
-		err, isError := value.(error)
-		if !isError {
-			return false
-		}
-		message = err.Error()
-	}
-	message = strings.ToLower(message)
-	return strings.Contains(message, "overflow") || strings.Contains(message, "out of range")
 }
 
 func catchesMPTOverflow(sb *PaymentSandbox, book Book) bool {

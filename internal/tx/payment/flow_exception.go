@@ -1,19 +1,18 @@
 package payment
 
-// isPaymentFlowArithmeticPanic identifies the explicit protocol arithmetic
-// exceptions used by Amount/Number. An allowlist is intentional: Go runtime
-// panics, storage failures and arbitrary messages containing "overflow" must
-// still reach the engine's non-applied tefEXCEPTION boundary.
-func isPaymentFlowArithmeticPanic(value any) bool {
-	message, ok := value.(string)
-	if !ok {
-		err, isError := value.(error)
-		if !isError {
-			return false
-		}
-		message = err.Error()
+func flowPanicMessage(value any) string {
+	switch v := value.(type) {
+	case string:
+		return v
+	case error:
+		return v.Error()
+	default:
+		return ""
 	}
-	switch message {
+}
+
+func isAmountOverflowPanic(value any) bool {
+	switch flowPanicMessage(value) {
 	case "IOUAmount overflow",
 		"MPT amount out of range",
 		"MPT mulRatio overflow",
@@ -31,14 +30,23 @@ func isPaymentFlowArithmeticPanic(value any) bool {
 		"XRPLNumber::normalize overflow",
 		"XRPLNumber::operator rep() overflow",
 		"XRPLNumber::operator rep() rounding overflow",
-		"XRPLNumber::shiftExponent overflow",
-		"XRPLNumber::root2 nan",
+		"XRPLNumber::shiftExponent overflow":
+		return true
+	default:
+		return false
+	}
+}
+
+func isPaymentFlowArithmeticPanic(value any) bool {
+	message := flowPanicMessage(value)
+	switch message {
+	case "XRPLNumber::root2 nan",
 		"XRPLNumber: divide by zero",
 		"division by zero",
 		"cannot take square root of negative amount":
 		return true
 	default:
-		return false
+		return isAmountOverflowPanic(message)
 	}
 }
 
