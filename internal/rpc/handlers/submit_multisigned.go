@@ -119,15 +119,12 @@ func (m *SubmitMultisignedMethod) Handle(ctx *types.RpcContext, params json.RawM
 	if ok && len(signers) == 0 {
 		return nil, rpcerrors.RpcErrorInvalidParams("tx_json.Signers array may not be empty.")
 	}
-	feePayer := transaction.GetCommon().Account
-	if delegate := transaction.GetCommon().Delegate; delegate != "" {
-		feePayer = delegate
-	}
-	normalizedSigners, rpcErr := normalizeTypedSigners(transaction.GetCommon().Signers, feePayer)
+	common := transaction.GetCommon()
+	normalizedSigners, rpcErr := normalizeTypedSigners(common.Signers, common.Initiator())
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
-	transaction.GetCommon().Signers = normalizedSigners
+	common.Signers = normalizedSigners
 
 	canonicalMap, encErr := flattenCanonicalTransaction(transaction, txMap)
 	if encErr != nil {

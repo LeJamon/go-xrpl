@@ -27,24 +27,15 @@ type feePayer struct {
 	known     bool
 }
 
-func isFeeSponsored(common *txcore.Common) bool {
-	return common != nil && common.Sponsor != "" && common.SponsorFlags != nil &&
-		*common.SponsorFlags&txcore.SpfSponsorFee != 0
-}
-
 // getFeePayer mirrors Transactor::getFeePayer. A relationship SLE is preferred
 // whenever it exists, even when the transaction also carries SponsorSignature.
 func (e *Engine) getFeePayer(common *txcore.Common) (feePayer, ter.Result) {
-	if isFeeSponsored(common) {
-		sponsorID, err := state.DecodeAccountID(common.Sponsor)
+	if sponsor, ok := common.FeeSponsorAccount(); ok {
+		sponsorID, err := state.DecodeAccountID(sponsor)
 		if err != nil {
 			return feePayer{}, ter.TerNO_ACCOUNT
 		}
-		initiator := common.Account
-		if common.Delegate != "" {
-			initiator = common.Delegate
-		}
-		initiatorID, err := state.DecodeAccountID(initiator)
+		initiatorID, err := state.DecodeAccountID(common.Initiator())
 		if err != nil {
 			return feePayer{}, ter.TerNO_ACCOUNT
 		}
@@ -69,14 +60,15 @@ func (e *Engine) getFeePayer(common *txcore.Common) (feePayer, ter.Result) {
 		}, ter.TesSUCCESS
 	}
 
-	if common.Delegate == "" {
+	delegate, hasDelegate := common.DelegateAccount()
+	if !hasDelegate {
 		accountID, err := state.DecodeAccountID(common.Account)
 		if err != nil {
 			return feePayer{payerTy: feePayerAccount}, ter.TesSUCCESS
 		}
 		return feePayer{payerTy: feePayerAccount, accountID: accountID, known: true}, ter.TesSUCCESS
 	}
-	payerID, err := state.DecodeAccountID(common.Delegate)
+	payerID, err := state.DecodeAccountID(delegate)
 	if err != nil {
 		return feePayer{}, ter.TerNO_ACCOUNT
 	}
@@ -159,7 +151,7 @@ func (e *Engine) feePayerBalanceAndSpendable(payer feePayer, source *state.Accou
 }
 
 func (st *applyState) hasExternalFeePayer() bool {
-	return st.isDelegated || st.feePayer.payerTy != feePayerAccount
+	return st.feePayer.payerTy != feePayerAccount
 }
 
 // payExternalFeeOnTable charges Delegate, SponsorCoSigned, and

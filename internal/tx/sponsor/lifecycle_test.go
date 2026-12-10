@@ -150,6 +150,18 @@ func TestSponsorshipTransferPreflightMatrix(t *testing.T) {
 		want ter.Result
 	}{
 		{"object create", func() *SponsorshipTransfer { return validObject(SponsorshipTransferFlagCreate) }, ter.TesSUCCESS},
+		{"object reassign to present-empty sponsor", func() *SponsorshipTransfer {
+			txn := validObject(SponsorshipTransferFlagReassign)
+			txn.Sponsor = ""
+			txn.SetPresentFields(map[string]bool{"Sponsor": true})
+			return txn
+		}, ter.TesSUCCESS},
+		{"end with present-empty sponsor", func() *SponsorshipTransfer {
+			txn := NewSponsorshipTransfer(account)
+			txn.SetFlags(SponsorshipTransferFlagEnd)
+			txn.SetPresentFields(map[string]bool{"Sponsor": true})
+			return txn
+		}, ter.TemMALFORMED},
 		{"no operation", func() *SponsorshipTransfer { return NewSponsorshipTransfer(account) }, ter.TemINVALID_FLAG},
 		{"multiple operations", func() *SponsorshipTransfer {
 			return validObject(SponsorshipTransferFlagCreate | SponsorshipTransferFlagEnd)

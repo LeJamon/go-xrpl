@@ -14,6 +14,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/sigcache"
 	"github.com/LeJamon/go-xrpl/internal/tx/sign"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // preflight performs initial validation on the transaction.
@@ -327,13 +328,18 @@ func preflightInnerBatchFlag(common *txcore.Common, rules *amendment.Rules, hasP
 // checkDelegate validates the sfDelegate field.
 // Reference: rippled Transactor.cpp preflight1 (delegate block, before preflight0).
 func checkDelegate(transaction txcore.Transaction, common *txcore.Common, rules *amendment.Rules) ter.Result {
-	if common.Delegate == "" {
+	delegate, ok := common.DelegateAccount()
+	if !ok {
 		return ter.TesSUCCESS
 	}
 	if !rules.Enabled(amendment.FeaturePermissionDelegationV1_1) {
 		return ter.TemDISABLED
 	}
-	if common.Delegate == common.Account {
+	account := common.Account
+	if account == "" {
+		account = protocol.ZeroAccount
+	}
+	if delegate == account {
 		return ter.TemBAD_SIGNER
 	}
 	if !txcore.IsTransactionDelegable(transaction.TxType()) &&
@@ -344,7 +350,7 @@ func checkDelegate(transaction txcore.Transaction, common *txcore.Common, rules 
 }
 
 func checkSponsorFields(transaction txcore.Transaction, common *txcore.Common, rules *amendment.Rules) ter.Result {
-	hasSponsor := common.Sponsor != "" || common.HasField("Sponsor")
+	sponsor, hasSponsor := common.SponsorAccount()
 	hasSponsorFlags := common.SponsorFlags != nil || common.HasField("SponsorFlags")
 	hasSponsorSignature := common.SponsorSignature != nil || common.HasField("SponsorSignature")
 	if !hasSponsor && !hasSponsorFlags && !hasSponsorSignature {
@@ -374,7 +380,7 @@ func checkSponsorFields(transaction txcore.Transaction, common *txcore.Common, r
 			return ter.TemINVALID_FLAG
 		}
 	}
-	if hasSponsor && common.Sponsor == common.Account {
+	if hasSponsor && sponsor == common.Account {
 		return ter.TemMALFORMED
 	}
 	if sig := common.SponsorSignature; sig != nil {

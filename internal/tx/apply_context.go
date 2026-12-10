@@ -213,10 +213,10 @@ func (ctx *ApplyContext) SourcePaysFee() bool {
 	if ctx.Common == nil {
 		return true
 	}
-	if ctx.Common.Sponsor != "" && ctx.Common.SponsorFlags != nil && *ctx.Common.SponsorFlags&SpfSponsorFee != 0 {
-		return ctx.Common.Sponsor == ctx.Common.Account
+	if sponsor, ok := ctx.Common.FeeSponsorAccount(); ok {
+		return sponsor == ctx.Common.Account
 	}
-	return ctx.Common.Delegate == "" || ctx.Common.Delegate == ctx.Common.Account
+	return ctx.Common.Initiator() == ctx.Common.Account
 }
 
 // PreclaimLedger returns the ledger as preclaim sees it, before fee, sequence,

@@ -424,3 +424,60 @@ func TestXChainBridge_NativeCurrencyAliasesRoundTrip(t *testing.T) {
 		require.Equal(t, encoded, reencoded)
 	}
 }
+
+func TestXChainBridge_ZeroLengthDoors(t *testing.T) {
+	const (
+		door        = "r3e7qTG44Mg8pHXgxPtyRx286Re5Urtx2p"
+		accountZero = "rrrrrrrrrrrrrrrrrrrrrhoLvTp"
+	)
+	bridgeBytes := func(locking, issuing []byte) []byte {
+		var out []byte
+		for _, door := range [][]byte{locking, issuing} {
+			out = append(out, byte(len(door)))
+			out = append(out, door...)
+			out = append(out, make([]byte, 20)...)
+		}
+		return out
+	}
+	bridgeJSON := func(locking, issuing string) map[string]any {
+		bridge := xrpXrpBridgeJSON()
+		bridge["LockingChainDoor"] = locking
+		bridge["IssuingChainDoor"] = issuing
+		return bridge
+	}
+
+	for _, tc := range []struct {
+		name  string
+		input []byte
+		want  map[string]any
+	}{
+		{"empty locking door", bridgeBytes(nil, doorAccountID), bridgeJSON("", door)},
+		{"empty issuing door", bridgeBytes(doorAccountID, nil), bridgeJSON(door, "")},
+		{"both doors empty", bridgeBytes(nil, nil), bridgeJSON("", "")},
+		{"explicit zero door", bridgeBytes(make([]byte, 20), doorAccountID), bridgeJSON(accountZero, door)},
+		{"ordinary doors", bridgeBytes(doorAccountID, doorAccountID), bridgeJSON(door, door)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decoded, err := (&XChainBridge{}).ToJSON(testParser(tc.input))
+			require.NoError(t, err)
+			require.Equal(t, tc.want, decoded)
+			reencoded, err := EncodeDecodedValue("XChainBridge", decoded)
+			require.NoError(t, err)
+			require.Equal(t, tc.input, reencoded)
+		})
+	}
+
+	t.Run("JSON door must be an address", func(t *testing.T) {
+		_, err := (&XChainBridge{}).FromJSON(bridgeJSON("", door))
+		require.ErrorIs(t, err, errNotValidXChainBridge)
+		_, err = (&XChainBridge{}).FromJSON(bridgeJSON(door, ""))
+		require.ErrorIs(t, err, errNotValidXChainBridge)
+	})
+
+	t.Run("invalid nonzero door length", func(t *testing.T) {
+		for _, size := range []int{1, 19, 21} {
+			_, err := (&XChainBridge{}).ToJSON(testParser(bridgeBytes(make([]byte, size), doorAccountID)))
+			require.ErrorIs(t, err, errNotValidXChainBridge, "size %d", size)
+		}
+	})
+}

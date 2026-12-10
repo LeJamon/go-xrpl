@@ -196,11 +196,7 @@ func checkSTTxMultiSign(transaction txcore.Transaction) string {
 		return "Invalid Signers array size."
 	}
 
-	feePayer := common.Account
-	if common.Delegate != "" {
-		feePayer = common.Delegate
-	}
-	feePayerID, err := state.DecodeAccountID(feePayer)
+	feePayerID, err := state.DecodeAccountID(common.Initiator())
 	if err != nil {
 		return "Invalid multisigner."
 	}

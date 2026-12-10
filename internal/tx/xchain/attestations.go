@@ -971,13 +971,7 @@ func (x *XChainAddAccountCreateAttestation) apply(ctx *tx.ApplyContext) ter.Resu
 		if err := claim.SetAccountValue(bridgeAccountID); err != nil {
 			return ter.TecINTERNAL
 		}
-		bridgeSpecValue, err := bridgeValue(x.XChainBridge)
-		if err != nil {
-			return ter.TecINTERNAL
-		}
-		if err := claim.SetXChainBridgeValue(bridgeSpecValue); err != nil {
-			return ter.TecINTERNAL
-		}
+		claim.SetXChainBridge(bridgeMap(x.XChainBridge))
 		claim.SetXChainAccountCreateCountValue(x.XChainAccountCreateCount)
 		if err := claim.SetXChainCreateAccountAttestationsValue(values); err != nil {
 			return ter.TecINTERNAL

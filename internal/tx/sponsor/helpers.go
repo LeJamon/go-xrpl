@@ -64,16 +64,16 @@ func loadSponsorship(view tx.ReadOnlyLedgerView, sponsorID, sponseeID [20]byte) 
 }
 
 func commonSponsorPermission(view tx.ReadOnlyLedgerView, common *tx.Common) ter.Result {
-	if common.Sponsor == "" {
+	sponsor, hasSponsor := common.SponsorAccount()
+	if !hasSponsor {
 		return ter.TesSUCCESS
 	}
-
-	sponsorID, err := state.DecodeAccountID(common.Sponsor)
+	if _, delegated := common.DelegateAccount(); delegated && common.SponsorFlags != nil && *common.SponsorFlags&tx.SpfSponsorReserve != 0 {
+		return ter.TemINVALID
+	}
+	sponsorID, err := state.DecodeAccountID(sponsor)
 	if err != nil {
 		return ter.TerNO_ACCOUNT
-	}
-	if common.Delegate != "" && common.SponsorFlags != nil && *common.SponsorFlags&tx.SpfSponsorReserve != 0 {
-		return ter.TemINVALID
 	}
 	if sponsor, result := readAccount(view, sponsorID); result != ter.TesSUCCESS || sponsor == nil {
 		return result
@@ -82,11 +82,7 @@ func commonSponsorPermission(view tx.ReadOnlyLedgerView, common *tx.Common) ter.
 		return ter.TesSUCCESS
 	}
 
-	initiator := common.Account
-	if common.Delegate != "" {
-		initiator = common.Delegate
-	}
-	initiatorID, err := state.DecodeAccountID(initiator)
+	initiatorID, err := state.DecodeAccountID(common.Initiator())
 	if err != nil {
 		return ter.TerNO_PERMISSION
 	}
