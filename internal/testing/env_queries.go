@@ -370,8 +370,6 @@ func (e *TestEnv) ReserveIncrement() uint64 {
 	return e.reserveIncrement
 }
 
-// TxInLedger returns the number of transactions applied to the current open ledger.
-// This is useful for TxQ-related test assertions (e.g., checkMetrics).
 func (e *TestEnv) TxInLedger() uint32 {
 	return e.ledger.OpenTxCount()
 }

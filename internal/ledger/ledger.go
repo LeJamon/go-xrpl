@@ -128,7 +128,6 @@ type Ledger struct {
 	// with the resulting amendment state when that ledger closes.
 	rules *amendment.Rules
 
-	// innerTxCount counts the declared inner txns of Batches applied as an open ledger.
 	innerTxCount uint32
 }
 

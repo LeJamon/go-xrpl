@@ -410,7 +410,7 @@ func (s *BookStep) forEachOffer(
 					(callbackEntered || !rules.Enabled(amendment.FeatureFixCleanup3_5_0))) {
 					panic(recovered)
 				}
-				// An AMM offer has no key: it is stepped over, not removed.
+				// AMM offers have no ledger key.
 				if !isAMM {
 					if ofrsToRm != nil {
 						ofrsToRm[clobKey] = true

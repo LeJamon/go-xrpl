@@ -232,7 +232,7 @@ func (l *Ledger) TxCount() uint32 {
 	return uint32(l.txMap.Size())
 }
 
-// OpenTxCount is the tx count fee escalation and the TxQ see, inner Batch txns included.
+// OpenTxCount includes the declared inner transactions of successful Batches.
 func (l *Ledger) OpenTxCount() uint32 {
 	l.mu.RLock()
 	defer l.mu.RUnlock()

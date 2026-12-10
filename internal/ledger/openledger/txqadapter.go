@@ -87,9 +87,6 @@ func (a *TxqAdapter) GetParentHash() [32]byte {
 	return a.view.ParentHash()
 }
 
-// GetTxInLedger returns the number of transactions already applied to the
-// open view. Used by FeeMetrics::ScaleFeeLevel to compute the escalated
-// open-ledger fee level.
 func (a *TxqAdapter) GetTxInLedger() uint32 {
 	if a.view == nil {
 		return 0
