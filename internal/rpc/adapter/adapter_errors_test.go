@@ -3,19 +3,13 @@ package adapter
 import (
 	"testing"
 
-	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
-	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/stretchr/testify/require"
 )
 
 func TestLedgerReaderAdapterPreservesHeaderRootsAndRules(t *testing.T) {
-	svc, err := service.New(service.Config{Standalone: true, GenesisConfig: genesis.DefaultConfig()})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
-	t.Cleanup(svc.Stop)
-
+	svc := newStandaloneService(t)
 	closed := svc.GetClosedLedger()
 	require.NotNil(t, closed)
 	reader, err := NewLedgerServiceAdapter(svc).GetLedgerBySequence(closed.Sequence())
@@ -34,11 +28,7 @@ func TestLedgerReaderAdapterPreservesHeaderRootsAndRules(t *testing.T) {
 }
 
 func TestLedgerReaderAdapterReturnsOpenHeaderRoots(t *testing.T) {
-	svc, err := service.New(service.Config{Standalone: true, GenesisConfig: genesis.DefaultConfig()})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
-	t.Cleanup(svc.Stop)
-
+	svc := newStandaloneService(t)
 	open := svc.GetOpenLedger()
 	require.NotNil(t, open)
 	parent := svc.GetClosedLedger()
@@ -68,13 +58,8 @@ func TestLedgerReaderAdapterReturnsOpenHeaderRoots(t *testing.T) {
 }
 
 func TestLedgerServiceAdapterRejectsMalformedTransactionBlob(t *testing.T) {
-	svc, err := service.New(service.Config{Standalone: true, GenesisConfig: genesis.DefaultConfig()})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
-	t.Cleanup(svc.Stop)
-
 	txJSON := []byte(`{"TransactionType":"AccountSet","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Fee":"10","Sequence":1,"SigningPubKey":""}`)
-	_, err = NewLedgerServiceAdapter(svc).SubmitTransaction(txJSON, "not-hex")
+	_, err := NewLedgerServiceAdapter(nil).SubmitTransaction(txJSON, "not-hex")
 	require.Error(t, err)
 	require.ErrorContains(t, err, "decode tx_blob")
 }

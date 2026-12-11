@@ -1,8 +1,11 @@
 package adapter
 
 import (
+	"context"
 	"testing"
 
+	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/replayfault"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/stretchr/testify/require"
@@ -12,11 +15,26 @@ type fakeBackend struct {
 	Backend
 	validated uint32
 	status    replayfault.Status
+	err       error
 }
 
-func (f *fakeBackend) GetValidatedLedgerIndex() uint32       { return f.validated }
-func (f *fakeBackend) ReplayFaultStatus() replayfault.Status { return f.status }
-func (f *fakeBackend) ReplayBlocked() bool                   { return f.status.Blocked }
+func (f *fakeBackend) GetValidatedLedgerIndex() uint32                    { return f.validated }
+func (f *fakeBackend) ReplayFaultStatus() replayfault.Status              { return f.status }
+func (f *fakeBackend) ReplayBlocked() bool                                { return f.status.Blocked }
+func (f *fakeBackend) GetLedgerBySequence(uint32) (*ledger.Ledger, error) { return nil, f.err }
+func (f *fakeBackend) GetLedgerByHash([32]byte) (*ledger.Ledger, error)   { return nil, f.err }
+func (f *fakeBackend) GetLedgerByHashContext(context.Context, [32]byte) (*ledger.Ledger, error) {
+	return nil, f.err
+}
+
+func newStandaloneService(t *testing.T) *service.Service {
+	t.Helper()
+	svc, err := service.New(service.Config{Standalone: true, GenesisConfig: genesis.DefaultConfig()})
+	require.NoError(t, err)
+	require.NoError(t, svc.Start())
+	t.Cleanup(svc.Stop)
+	return svc
+}
 
 func TestLedgerServiceAdapterDelegatesToBackend(t *testing.T) {
 	status := replayfault.Status{FollowerMode: true}

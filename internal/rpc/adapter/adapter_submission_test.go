@@ -60,13 +60,8 @@ func TestAdaptMalformedSubmission(t *testing.T) {
 }
 
 func TestAdapterSubmissionSmoke(t *testing.T) {
-	svc, err := service.New(service.Config{Standalone: true, GenesisConfig: genesis.DefaultConfig()})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
-	t.Cleanup(svc.Stop)
-
 	var relayed []byte
-	adapter := NewLedgerServiceAdapter(svc)
+	adapter := NewLedgerServiceAdapter(newStandaloneService(t))
 	adapter.SetTxBroadcaster(func(blob []byte) { relayed = append([]byte(nil), blob...) })
 	env := jtx.NewTestEnv(t)
 	env.SetVerifySignatures(true)
