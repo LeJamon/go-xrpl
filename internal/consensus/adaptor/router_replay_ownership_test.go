@@ -220,9 +220,8 @@ func TestLegacyReplayColdParentDoesNotBlockRouter(t *testing.T) {
 				closed := svc.GetClosedLedger()
 				inbox <- statusChangeMessage(t, 17, closed.Sequence(), closed.Hash())
 				require.Eventually(t, func() bool {
-					c.peersMu.RLock()
-					defer c.peersMu.RUnlock()
-					return c.peerStates[17] != nil
+					_, ok := c.view.peer(17)
+					return ok
 				}, progressTimeout, time.Millisecond, "cold legacy replay blocked Router.Run")
 				require.True(t, c.isAcquiring(hash), "worker lost acquisition ownership")
 				if outcome == "replaced" {

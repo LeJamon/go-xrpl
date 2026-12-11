@@ -188,7 +188,7 @@ func (c *catchupReplayCoordinator) retryStandardReplayReplacement(now time.Time)
 			continue
 		}
 		if candidate.Hash() == hash && candidate.Seq() == seq ||
-			c.canAdoptKnownFrozenPivot(candidate.Seq(), candidate.Hash(), targetSeq, targetHash) {
+			c.view.AcquiredChainReaches(candidate.Seq(), candidate.Hash(), targetSeq, targetHash) {
 			survivor = candidate
 			seq, hash, hint = candidate.Seq(), candidate.Hash(), candidate.PeerID()
 			break

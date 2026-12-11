@@ -222,7 +222,7 @@ func TestKnownFrozenPivotAdoptionRequiresVerifiedTrustedAncestry(t *testing.T) {
 		r.catchupReplay.recordAcquiredSeqHash(targetSeq, targetHash, pivotHash)
 		r.catchupReplay.recordValidationCatchupTarget(targetSeq, targetHash, 7, catchupSourceQuorum)
 
-		assert.True(t, r.catchupReplay.canAdoptKnownFrozenPivot(pivotSeq, pivotHash, targetSeq, targetHash))
+		assert.True(t, r.catchupReplay.view.AcquiredChainReaches(pivotSeq, pivotHash, targetSeq, targetHash))
 	})
 
 	t.Run("peer target or missing link is rejected", func(t *testing.T) {
@@ -235,7 +235,7 @@ func TestKnownFrozenPivotAdoptionRequiresVerifiedTrustedAncestry(t *testing.T) {
 		// The sequence is nearby, but the intermediate parent link is absent.
 		r.catchupReplay.recordAcquiredSeqHash(targetSeq, targetHash, [32]byte{0xec})
 		r.catchupReplay.recordCatchupTarget(targetSeq, targetHash, 7)
-		assert.False(t, r.catchupReplay.canAdoptKnownFrozenPivot(pivotSeq, pivotHash, targetSeq, targetHash))
+		assert.False(t, r.catchupReplay.view.AcquiredChainReaches(pivotSeq, pivotHash, targetSeq, targetHash))
 
 		// Even a complete link is not adoptable when the current target is only
 		// peer gossip. This uses a fresh coordinator so the target can be reset.
@@ -246,7 +246,7 @@ func TestKnownFrozenPivotAdoptionRequiresVerifiedTrustedAncestry(t *testing.T) {
 		targetHash2 := [32]byte{0xee}
 		r2.catchupReplay.recordAcquiredSeqHash(targetSeq2, targetHash2, pivotHash2)
 		r2.catchupReplay.recordCatchupTarget(targetSeq2, targetHash2, 7)
-		assert.False(t, r2.catchupReplay.canAdoptKnownFrozenPivot(pivotSeq2, pivotHash2, targetSeq2, targetHash2))
+		assert.False(t, r2.catchupReplay.view.AcquiredChainReaches(pivotSeq2, pivotHash2, targetSeq2, targetHash2))
 	})
 }
 

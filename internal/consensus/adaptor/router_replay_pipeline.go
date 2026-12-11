@@ -163,7 +163,7 @@ func (c *catchupReplayCoordinator) standardReplayLinks(
 	links := make([]standardReplayLink, 0, standardReplayPipelineWindow)
 	parentHash := anchorHash
 	for seq := anchorSeq + 1; seq <= targetSeq && len(links) < standardReplayPipelineWindow; seq++ {
-		entry, ok := c.lookupSeqHash(seq)
+		entry, ok := c.view.SeqHash(seq)
 		if !ok || entry.hash == ([32]byte{}) || !entry.haveParent {
 			if len(links) == 0 {
 				return nil, standardReplayLinkUnknown
@@ -223,7 +223,7 @@ func (c *catchupReplayCoordinator) standardReplayBase(
 	var advancedLinks []standardReplayLink
 	for base != nil && base.Sequence() < targetSeq {
 		nextSeq := base.Sequence() + 1
-		link, ok := c.lookupSeqHash(nextSeq)
+		link, ok := c.view.SeqHash(nextSeq)
 		if !ok || !link.haveParent || link.parentHash != base.Hash() || link.hash == ([32]byte{}) {
 			break
 		}
@@ -397,7 +397,7 @@ func (c *catchupReplayCoordinator) standardReplayChainReachesAnchorLocked(startS
 	}
 	parentHash := startHash
 	for seq := startSeq + 1; seq != 0; seq++ {
-		entry, ok := c.lookupSeqHash(seq)
+		entry, ok := c.view.SeqHash(seq)
 		if !ok || !entry.haveParent || entry.hash == ([32]byte{}) || entry.parentHash != parentHash {
 			return false
 		}

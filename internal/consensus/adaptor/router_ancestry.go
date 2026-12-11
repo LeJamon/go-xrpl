@@ -58,6 +58,10 @@ type headerDiscoverySession struct {
 	headers       map[uint32]header.LedgerHeader
 }
 
+func (current *headerDiscoverySession) target() catchupTarget {
+	return catchupTarget{seq: current.targetSeq, hash: current.targetHash, source: current.targetSource}
+}
+
 func (c *catchupReplayCoordinator) startHeaderParentDiscovery(
 	base *ledger.Ledger,
 	targetSeq uint32,
@@ -79,9 +83,7 @@ func (c *catchupReplayCoordinator) startHeaderParentDiscovery(
 	// Recheck the frontier at admission. Callers snapshot it before doing
 	// service work, so a newer peer-only or withdrawn target must not start a
 	// walk for stale evidence.
-	c.catchupMu.Lock()
-	currentTarget := c.catchup
-	c.catchupMu.Unlock()
+	currentTarget := c.view.Target()
 	if !trustedHeaderDiscoverySource(currentTarget.source) ||
 		currentTarget.seq != targetSeq || currentTarget.hash != targetHash {
 		return false
@@ -110,10 +112,7 @@ func (c *catchupReplayCoordinator) startHeaderParentDiscovery(
 				c.headerDiscoveryMu.Unlock()
 				return true
 			}
-			c.catchupMu.Lock()
-			trusted := c.headerDiscoveryTargetStillTrustedLocked(current)
-			c.catchupMu.Unlock()
-			if !trusted {
+			if !c.view.StillTrusts(current.target()) {
 				current.repairAfter = time.Time{}
 				c.headerDiscoveryMu.Unlock()
 				return false
@@ -178,7 +177,7 @@ func (c *catchupReplayCoordinator) headerDiscoveryNeeded(base *ledger.Ledger, ta
 	}
 	parentHash := base.Hash()
 	for seq := base.Sequence() + 1; ; seq++ {
-		entry, ok := c.lookupSeqHash(seq)
+		entry, ok := c.view.SeqHash(seq)
 		if !ok || entry.hash == ([32]byte{}) || !entry.haveParent || entry.parentHash != parentHash {
 			return true
 		}
@@ -241,7 +240,7 @@ func (c *catchupReplayCoordinator) maybeStartHeaderParentDiscovery(target catchu
 	c.acquisitionMu.Lock()
 	activePivotReachesTarget := c.standardReplay.isActive() &&
 		c.standardReplay.pivotSeq < target.seq &&
-		c.recoveryAnchorReachesTarget(
+		c.view.Reaches(
 			c.standardReplay.pivotSeq,
 			c.standardReplay.pivotHash,
 			target.hash,
@@ -264,24 +263,6 @@ func (c *catchupReplayCoordinator) maybeStartHeaderParentDiscovery(target catchu
 	}
 	if !c.startHeaderParentDiscovery(base, target.seq, target.hash, peerHint, target.source) {
 		return false
-	}
-	return true
-}
-
-// Caller holds catchupMu.
-func (c *catchupReplayCoordinator) headerDiscoveryTargetStillTrustedLocked(current *headerDiscoverySession) bool {
-	if current == nil || !trustedHeaderDiscoverySource(current.targetSource) {
-		return false
-	}
-	target := c.catchup
-	if !trustedHeaderDiscoverySource(target.source) || target.hash == ([32]byte{}) {
-		return false
-	}
-	if target.seq < current.targetSeq {
-		return false
-	}
-	if target.seq == current.targetSeq {
-		return target.hash == current.targetHash
 	}
 	return true
 }
@@ -647,7 +628,7 @@ func decodePeerLedgerHeader(data []byte) (*header.LedgerHeader, error) {
 }
 
 func (c *catchupReplayCoordinator) headerDiscoveryEntryConflicts(seq uint32, hash, parentHash [32]byte) bool {
-	entry, ok := c.lookupSeqHash(seq)
+	entry, ok := c.view.SeqHash(seq)
 	if ok && entry.hash != ([32]byte{}) && entry.hash != hash && entry.source >= seqHashSourceValidation {
 		return true
 	}
@@ -756,20 +737,14 @@ func (c *catchupReplayCoordinator) finishHeaderDiscovery(generation uint64, peer
 		}
 	}
 
-	// Keep the target trust check and sequence-map transaction under their
-	// respective locks. Once publication starts, target movement is handled by
-	// the next arm rather than reported as a failed partially-published walk.
+	// The target trust check and the sequence-map commit are one view
+	// transaction. Once publication starts, target movement is handled by the
+	// next arm rather than reported as a failed partially-published walk.
 	localAnchor := c.localSeqHashAnchor()
-	c.catchupMu.Lock()
-	trusted := !c.stoppedForShutdown() && c.headerDiscoveryTargetStillTrustedLocked(current) &&
-		(current.deadline.IsZero() || time.Now().Before(current.deadline))
-	committed := false
-	if trusted {
-		c.seqHashMu.Lock()
-		committed = c.recordAcquiredSeqHashChainLocked(chain, localAnchor)
-		c.seqHashMu.Unlock()
+	trusted, committed := false, false
+	if !c.stoppedForShutdown() && (current.deadline.IsZero() || time.Now().Before(current.deadline)) {
+		trusted, committed = c.view.CommitHeaderChain(current.target(), chain, localAnchor)
 	}
-	c.catchupMu.Unlock()
 	if !trusted || !committed {
 		current.pending = false
 		current.terminal = true

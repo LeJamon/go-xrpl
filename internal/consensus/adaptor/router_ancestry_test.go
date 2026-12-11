@@ -112,7 +112,7 @@ func TestRouter_HeaderDiscoveryCommitsVerifiedChain(t *testing.T) {
 			assert.Equal(t, links[i-1].hash, requests[len(requests)-1].hash)
 		}
 		for _, link := range links {
-			_, known := f.router.catchupReplay.lookupSeqHash(link.seq)
+			_, known := f.router.catchupReplay.view.SeqHash(link.seq)
 			if i > 0 {
 				assert.False(t, known, "partial header walk must not publish sequence %d", link.seq)
 			}
@@ -120,7 +120,7 @@ func TestRouter_HeaderDiscoveryCommitsVerifiedChain(t *testing.T) {
 	}
 
 	for _, link := range links {
-		entry, known := f.router.catchupReplay.lookupSeqHash(link.seq)
+		entry, known := f.router.catchupReplay.view.SeqHash(link.seq)
 		require.True(t, known)
 		assert.Equal(t, link.hash, entry.hash)
 		assert.Equal(t, link.ledger.ParentHash(), entry.parentHash)
@@ -160,7 +160,7 @@ func TestRouter_HeaderDiscoveryRetriesMalformedHeaderOnAlternatePeer(t *testing.
 	assert.Equal(t, "ledger-header-ancestry", bad[0].reason)
 
 	sendTestHeaderReply(t, f.router, 8, link)
-	entry, known := f.router.catchupReplay.lookupSeqHash(link.seq)
+	entry, known := f.router.catchupReplay.view.SeqHash(link.seq)
 	require.True(t, known)
 	assert.Equal(t, link.hash, entry.hash)
 }
@@ -219,7 +219,7 @@ func TestRouter_HeaderDiscoveryRejectsMalformedErrorReply(t *testing.T) {
 	require.Len(t, f.net.calls("IncPeerBadData"), 1)
 	assert.Equal(t, "ledger-header-ancestry", f.net.calls("IncPeerBadData")[0].reason)
 	sendTestHeaderReply(t, f.router, 8, link)
-	_, known := f.router.catchupReplay.lookupSeqHash(link.seq)
+	_, known := f.router.catchupReplay.view.SeqHash(link.seq)
 	assert.True(t, known)
 }
 
@@ -281,7 +281,7 @@ func TestRouter_HeaderDiscoveryRejectsReplyAfterDeadline(t *testing.T) {
 		Nodes:      []message.LedgerNode{{NodeData: link.response.LedgerHeader}},
 	}, 7)
 	assert.True(t, handled)
-	_, known := f.router.catchupReplay.lookupSeqHash(link.seq)
+	_, known := f.router.catchupReplay.view.SeqHash(link.seq)
 	assert.False(t, known, "a reply arriving after the session deadline must not publish")
 	f.router.catchupReplay.headerDiscoveryMu.Lock()
 	assert.True(t, f.router.catchupReplay.headerDiscovery.terminal)
@@ -335,7 +335,7 @@ func TestRouter_HeaderDiscoveryValidWrongParentFallsBackWithoutChargingPeer(t *t
 	assert.Empty(t, bad, "a valid header on the wrong branch is a conflict, not malformed peer data")
 	assert.Len(t, f.net.calls("RequestLedgerHeaderFromPeer"), 1)
 	assert.NotEmpty(t, f.net.calls("RequestLedgerBaseFromPeer"), "conflicting ancestry must fall back to a full-state acquisition")
-	entry, known := f.router.catchupReplay.lookupSeqHash(wrongTarget.seq)
+	entry, known := f.router.catchupReplay.view.SeqHash(wrongTarget.seq)
 	assert.False(t, known)
 	assert.Equal(t, [32]byte{}, entry.hash)
 	f.router.catchupReplay.headerDiscoveryMu.Lock()
@@ -365,7 +365,7 @@ func TestRouter_HeaderDiscoveryWrongEmbeddedSequenceIsConflict(t *testing.T) {
 	f.router.catchupReplay.headerDiscoveryMu.Lock()
 	assert.True(t, f.router.catchupReplay.headerDiscovery.terminal)
 	f.router.catchupReplay.headerDiscoveryMu.Unlock()
-	_, known := f.router.catchupReplay.lookupSeqHash(wrong.seq)
+	_, known := f.router.catchupReplay.view.SeqHash(wrong.seq)
 	assert.False(t, known)
 }
 
@@ -389,7 +389,7 @@ func TestRouter_HeaderDiscoveryPublishesNoPrefixAfterLateConflict(t *testing.T) 
 	// before publishing first's acquired sequence entry.
 	sendTestHeaderReply(t, f.router, 7, first)
 	for _, seq := range []uint32{first.seq, second.seq} {
-		_, known := f.router.catchupReplay.lookupSeqHash(seq)
+		_, known := f.router.catchupReplay.view.SeqHash(seq)
 		assert.False(t, known, "conflicting walk must not publish prefix at %d", seq)
 	}
 	f.router.catchupReplay.headerDiscoveryMu.Lock()
@@ -413,11 +413,11 @@ func TestRouter_HeaderDiscoveryDropsOutOfOrderPeerReply(t *testing.T) {
 		Nodes:      []message.LedgerNode{{NodeData: link.response.LedgerHeader}},
 	}, 8)
 	assert.Len(t, f.net.calls("RequestLedgerHeaderFromPeer"), 1)
-	_, known := f.router.catchupReplay.lookupSeqHash(link.seq)
+	_, known := f.router.catchupReplay.view.SeqHash(link.seq)
 	assert.False(t, known)
 
 	sendTestHeaderReply(t, f.router, 7, link)
-	_, known = f.router.catchupReplay.lookupSeqHash(link.seq)
+	_, known = f.router.catchupReplay.view.SeqHash(link.seq)
 	assert.True(t, known)
 }
 
@@ -441,7 +441,7 @@ func TestRouter_HeaderDiscoveryIgnoresDuplicatePriorReply(t *testing.T) {
 	assert.Empty(t, f.net.calls("IncPeerBadData"))
 
 	sendTestHeaderReply(t, f.router, 7, first)
-	entry, known := f.router.catchupReplay.lookupSeqHash(first.seq)
+	entry, known := f.router.catchupReplay.view.SeqHash(first.seq)
 	require.True(t, known)
 	assert.Equal(t, first.hash, entry.hash)
 }
@@ -461,6 +461,6 @@ func TestRouter_HeaderDiscoveryCancellationDoesNotPublishStaleReply(t *testing.T
 		Nodes:      []message.LedgerNode{{NodeData: link.response.LedgerHeader}},
 	}, 7)
 	assert.True(t, handled)
-	_, known := f.router.catchupReplay.lookupSeqHash(link.seq)
+	_, known := f.router.catchupReplay.view.SeqHash(link.seq)
 	assert.False(t, known, "canceled generation must not commit a stale header")
 }

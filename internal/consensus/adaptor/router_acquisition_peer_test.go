@@ -148,9 +148,7 @@ func TestRouter_AvailabilityMissRemembersNewHeadsAndRangeAdvance(t *testing.T) {
 	peer, ok := r.catchupReplay.resolveReplayPeer(seq+5, [32]byte{0xb3}, 7)
 	require.True(t, ok)
 	assert.Equal(t, uint64(7), peer)
-	r.catchupReplay.peersMu.RLock()
-	assert.Empty(t, r.catchupReplay.peerAvailabilityMisses)
-	r.catchupReplay.peersMu.RUnlock()
+	assert.Empty(t, r.catchupReplay.view.availabilityMisses())
 }
 
 func TestRouter_AvailabilityMissBounds(t *testing.T) {
@@ -162,14 +160,14 @@ func TestRouter_AvailabilityMissBounds(t *testing.T) {
 	for id := uint64(1); id <= peerAvailabilityLimit+10; id++ {
 		c.recordPeerAvailabilityMiss(id, 100, hash, message.ReplyErrorNoLedger, now.Add(time.Duration(id)))
 	}
-	require.Len(t, c.peerAvailabilityMisses, peerAvailabilityLimit)
-	assert.NotContains(t, c.peerAvailabilityMisses, uint64(1))
+	require.Len(t, c.view.availabilityMisses(), peerAvailabilityLimit)
+	assert.NotContains(t, c.view.availabilityMisses(), uint64(1))
 	assert.Equal(t, peerUnavailable, c.acquisitionPeerRank(11, 101, [32]byte{0xb5}, now))
 	assert.Equal(t, peerUnknown, c.acquisitionPeerRank(11, 101, [32]byte{0xb5}, now.Add(peerAvailabilityTTL+time.Second)))
 	c.recordPeerAvailabilityMiss(12, 100, hash, message.ReplyErrorNoNode, now)
 	assert.Equal(t, peerUnknown, c.acquisitionPeerRank(12, 101, [32]byte{0xb5}, now), "a missing node does not imply missing newer ledgers")
 	c.handlePeerDisconnect(peermanagement.PeerID(12))
-	assert.NotContains(t, c.peerAvailabilityMisses, uint64(12))
+	assert.NotContains(t, c.view.availabilityMisses(), uint64(12))
 	f.net.selectLedgerPeers = ledgerPeers(13)
 	peer, ok := c.resolveAcquisitionPeer(101, [32]byte{0xb5}, 13)
 	require.True(t, ok, "availability penalties must not block standard recovery")

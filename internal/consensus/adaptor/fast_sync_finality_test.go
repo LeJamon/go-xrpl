@@ -132,16 +132,14 @@ func TestFastSyncFinalityMoreThan256TargetsUseLiveEvidence(t *testing.T) {
 		}
 	}
 
-	seq, hash, _ := r.catchupReplay.bestCatchupTarget()
+	target := r.catchupReplay.view.Target()
+	seq, hash := target.seq, target.hash
 	require.Equal(t, finalSeq, seq)
 	require.Equal(t, hashes[targets-1], hash)
 	require.Equal(t, uint64(targets-1), r.FastSyncMetrics().TargetSuperseded)
 
 	r.catchupReplay.completeStoredConsensusRecovery(10_000, hashes[0], [32]byte{}, false)
-	require.Equal(t, hash, func() [32]byte {
-		_, current, _ := r.catchupReplay.bestCatchupTarget()
-		return current
-	}())
+	require.Equal(t, hash, r.catchupReplay.view.Target().hash)
 	require.Equal(t, uint64(1), r.FastSyncMetrics().ObsoleteAcquisitionCompleted)
 	require.Equal(t, 2, tracker.rechecks[consensus.LedgerID(hashes[0])])
 

@@ -1138,11 +1138,9 @@ func TestRouter_ValidatedTargetArmsAcquisition(t *testing.T) {
 	f := newRouterFixture(t, withReplaySupport())
 
 	const peerID peermanagement.PeerID = 7
-	f.router.catchupReplay.peersMu.Lock()
-	f.router.catchupReplay.peerStates[peerID] = &peerLedgerState{
+	f.router.catchupReplay.view.setPeer(peerID, peerLedgerState{
 		LedgerSeq: f.svc.GetClosedLedgerIndex() + 100,
-	}
-	f.router.catchupReplay.peersMu.Unlock()
+	})
 
 	// Hash is arbitrary — the trusted target should first be resolved through
 	// header ancestry, because no parent links are known yet.

@@ -67,56 +67,8 @@ func (c *catchupReplayCoordinator) retryPendingFrozenPivot() bool {
 	return c.beginFrozenPivotRecovery(intent.seq, intent.hash, intent.peerID)
 }
 
-// Adoption requires acquired headers linking the survivor to the trusted target.
-func (c *catchupReplayCoordinator) canAdoptKnownFrozenPivot(
-	pivotSeq uint32,
-	pivotHash [32]byte,
-	targetSeq uint32,
-	targetHash [32]byte,
-) bool {
-	if pivotSeq == 0 || pivotHash == ([32]byte{}) || targetSeq <= pivotSeq || targetHash == ([32]byte{}) {
-		return false
-	}
-
-	c.catchupMu.Lock()
-	target := c.catchup
-	c.catchupMu.Unlock()
-	if target.seq != targetSeq || target.hash != targetHash || target.source == catchupSourcePeer {
-		return false
-	}
-
-	c.seqHashMu.Lock()
-	targetEntry, ok := c.seqHash[targetSeq]
-	if !ok || targetEntry.hash != targetHash || targetEntry.source < seqHashSourceAcquired {
-		c.seqHashMu.Unlock()
-		return false
-	}
-
-	current := targetHash
-	for seq := targetSeq; seq > pivotSeq; seq-- {
-		entry, found := c.seqHash[seq]
-		if !found || entry.hash != current || !entry.haveParent ||
-			entry.source < seqHashSourceAcquired || entry.parentFrom < seqHashSourceAcquired {
-			c.seqHashMu.Unlock()
-			return false
-		}
-		current = entry.parentHash
-	}
-	c.seqHashMu.Unlock()
-	if current != pivotHash {
-		return false
-	}
-
-	c.catchupMu.Lock()
-	defer c.catchupMu.Unlock()
-	return c.catchup.seq == targetSeq && c.catchup.hash == targetHash && c.catchup.source != catchupSourcePeer
-}
-
 func (c *catchupReplayCoordinator) knownFrozenPivotCandidate(targetSeq uint32, targetHash [32]byte) (*inbound.Ledger, bool) {
-	c.catchupMu.Lock()
-	target := c.catchup
-	c.catchupMu.Unlock()
-	if target.seq != targetSeq || target.hash != targetHash || target.source == catchupSourcePeer {
+	if !c.view.TrustsTarget(targetSeq, targetHash) {
 		return nil, false
 	}
 	if c.adaptor == nil || c.adaptor.LedgerService() == nil {
@@ -130,7 +82,7 @@ func (c *catchupReplayCoordinator) knownFrozenPivotCandidate(targetSeq uint32, t
 			candidate.Seq() <= closedSeq || candidate.Seq() >= targetSeq {
 			continue
 		}
-		if !c.canAdoptKnownFrozenPivot(candidate.Seq(), candidate.Hash(), targetSeq, targetHash) {
+		if !c.view.AcquiredChainReaches(candidate.Seq(), candidate.Hash(), targetSeq, targetHash) {
 			missingAncestry = true
 			continue
 		}
@@ -203,10 +155,7 @@ func (c *catchupReplayCoordinator) beginFrozenPivotRecovery(seq uint32, hash [32
 	if survivor == nil && missingAncestry && c.adaptor != nil {
 		if svc := c.adaptor.LedgerService(); svc != nil {
 			if base := svc.GetValidatedLedger(); base != nil {
-				c.catchupMu.Lock()
-				target := c.catchup
-				c.catchupMu.Unlock()
-				if target.seq == seq && target.hash == hash && target.source != catchupSourcePeer {
+				if target := c.view.Target(); target.seq == seq && target.hash == hash && target.source != catchupSourcePeer {
 					c.startHeaderParentDiscovery(base, seq, hash, peerID, target.source)
 				}
 			}
@@ -240,10 +189,7 @@ func (c *catchupReplayCoordinator) beginFrozenPivotRecovery(seq uint32, hash [32
 	pivotSeq, pivotHash, pivotPeerID := seq, hash, peerID
 	var il *inbound.Ledger
 	if survivor != nil && c.fetchTracker.Find(survivor.Hash()) == survivor {
-		c.catchupMu.Lock()
-		target := c.catchup
-		c.catchupMu.Unlock()
-		if target.seq == seq && target.hash == hash && target.source != catchupSourcePeer {
+		if c.view.TrustsTarget(seq, hash) {
 			pivotSeq, pivotHash, pivotPeerID = survivor.Seq(), survivor.Hash(), survivor.PeerID()
 			admission := c.startLedgerAcquisitionLegacyModeLocked(pivotSeq, pivotHash, pivotPeerID, false)
 			if admission.outcome == fullStateAdmissionJoined && admission.acquisition == survivor {
@@ -355,10 +301,7 @@ func (c *catchupReplayCoordinator) continueFrozenPivotRecovery(seq uint32, hash 
 		return false
 	}
 
-	c.catchupMu.Lock()
-	trustedReplacement := c.catchup.source != catchupSourcePeer &&
-		c.catchup.seq == seq && c.catchup.hash == hash
-	c.catchupMu.Unlock()
+	trustedReplacement := c.view.TrustsTarget(seq, hash)
 
 	c.acquisitionMu.Lock()
 	if !c.standardReplay.isActive() {
@@ -740,9 +683,7 @@ func (c *catchupReplayCoordinator) retargetFrozenPivot(
 	reason frozenPivotRetargetReason,
 	now time.Time,
 ) bool {
-	c.catchupMu.Lock()
-	target := c.catchup
-	c.catchupMu.Unlock()
+	target := c.view.Target()
 	if target.source != catchupSourceQuorum || target.seq <= frontierSeq || target.hash == ([32]byte{}) {
 		c.replayPipelineRetargetFailures.Add(1)
 		c.logger.Warn("cannot retarget frozen recovery pivot without a newer quorum target",

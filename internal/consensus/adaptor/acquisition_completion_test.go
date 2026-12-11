@@ -147,9 +147,8 @@ func TestAcquisitionCompletionKeepsRouterAndSuccessorCollectionResponsive(t *tes
 			parent := svc.GetClosedLedger()
 			control <- statusChangeMessage(t, 17, parent.Sequence(), parent.Hash())
 			require.Eventually(t, func() bool {
-				c.peersMu.RLock()
-				defer c.peersMu.RUnlock()
-				return c.peerStates[17] != nil && c.peerStates[17].LedgerHash == parent.Hash()
+				state, ok := c.view.peer(17)
+				return ok && state.LedgerHash == parent.Hash()
 			}, progressTimeout, time.Millisecond, "router stopped processing control messages")
 			if !shutdown {
 				resume()

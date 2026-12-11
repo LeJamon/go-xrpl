@@ -44,7 +44,7 @@ func TestRouter_CatchupFanoutBoundedByCap(t *testing.T) {
 	assert.Equal(t, 1, r.catchupReplay.catchupInFlight(),
 		"moving trusted tips must keep one frozen full-state pivot")
 
-	tSeq, _, _ := r.catchupReplay.bestCatchupTarget()
+	tSeq := r.catchupReplay.view.Target().seq
 	assert.Equal(t, highest, tSeq,
 		"the recorded catch-up target must be the highest tip seen")
 }
@@ -115,7 +115,7 @@ func TestRouter_CatchupEligibilityGate_RejectsAtOrBelowValidated(t *testing.T) {
 	r.catchupReplay.maybeAcquireFromValidation(v, 7)
 
 	assert.Zero(t, acquireRequestCount(f.net), "a tip at/below the validated index must not arm")
-	tSeq, _, _ := r.catchupReplay.bestCatchupTarget()
+	tSeq := r.catchupReplay.view.Target().seq
 	assert.Zero(t, tSeq, "an ineligible tip must not be recorded as a catch-up target")
 }
 

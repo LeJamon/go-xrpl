@@ -67,9 +67,7 @@ func buildBackedLargeReplayTarget(t *testing.T, parent *ledger.Ledger) standardR
 }
 
 func clearReplayPeers(c *catchupReplayCoordinator) {
-	c.peersMu.Lock()
-	clear(c.peerStates)
-	c.peersMu.Unlock()
+	c.view.clearPeers()
 }
 
 func TestLocalReplayReplacementProgressesAcrossVerificationBudgets(t *testing.T) {

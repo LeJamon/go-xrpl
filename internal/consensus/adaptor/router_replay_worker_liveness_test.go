@@ -126,10 +126,8 @@ func TestRouterReplayPublicationKeepsMessageLanesResponsive(t *testing.T) {
 				}
 			}
 			require.Eventually(t, func() bool {
-				c.peersMu.RLock()
-				defer c.peersMu.RUnlock()
 				for id := peermanagement.PeerID(10); id < 18; id++ {
-					if state := c.peerStates[id]; state == nil || state.LedgerHash != parent.Hash() {
+					if state, ok := c.view.peer(id); !ok || state.LedgerHash != parent.Hash() {
 						return false
 					}
 				}
@@ -137,9 +135,8 @@ func TestRouterReplayPublicationKeepsMessageLanesResponsive(t *testing.T) {
 			}, progressTimeout, time.Millisecond)
 			router.queuePeerDisconnect(17)
 			require.Eventually(t, func() bool {
-				c.peersMu.RLock()
-				defer c.peersMu.RUnlock()
-				return c.peerStates[17] == nil
+				_, ok := c.view.peer(17)
+				return !ok
 			}, progressTimeout, time.Millisecond, "peer lifecycle cleanup stalled")
 
 			if !shutdown {

@@ -60,7 +60,7 @@ func TestPendingFrozenPivotWaitsForConnectedPeerAfterCapacityDeferral(t *testing
 			if tc.admitStatus {
 				trackCatchupPeer(r, tc.peerID, targetSeq, targetHash)
 			} else {
-				require.Empty(t, c.peerStates)
+				require.Empty(t, c.view.Peers())
 			}
 			r.maintenanceTick()
 
@@ -96,9 +96,10 @@ func TestHashOnlyConsensusAcquisitionUsesPeerWithoutAdmittedStatus(t *testing.T)
 			if tc.receiveStatus {
 				seq := svc.GetClosedLedgerIndex() + maxForwardDeltaGap + 1
 				r.handleMessage(statusChangeMessage(t, 7, seq, hash))
-				require.Contains(t, c.peerStatusCandidates, peermanagement.PeerID(7))
+				_, staged := c.view.candidate(7)
+				require.True(t, staged)
 			}
-			require.Empty(t, c.peerStates)
+			require.Empty(t, c.view.Peers())
 			require.NoError(t, c.requestConsensusLedger(consensus.LedgerID(hash)))
 
 			acquisition := c.fetchTracker.Find(hash)

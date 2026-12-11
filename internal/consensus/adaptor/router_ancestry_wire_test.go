@@ -50,7 +50,7 @@ func TestHeaderDiscoveryWireHeaderForms(t *testing.T) {
 					Nodes:    []message.LedgerNode{{NodeData: data}},
 				}),
 			})
-			entry, published := f.router.catchupReplay.lookupSeqHash(link.seq)
+			entry, published := f.router.catchupReplay.view.SeqHash(link.seq)
 			if tc.accepted {
 				require.True(t, published)
 				require.True(t, entry.haveParent)

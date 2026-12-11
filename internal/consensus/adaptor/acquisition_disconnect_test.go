@@ -146,9 +146,7 @@ func TestAcquisitionWorkResult_RecoversStaleTimerTargets(t *testing.T) {
 		assert.ElementsMatch(t, calls[0].nodes, calls[1].nodes)
 		assert.NotContains(t, ledger.Peers(), uint64(1))
 		assert.Contains(t, ledger.Peers(), uint64(2))
-		router.catchupReplay.peersMu.RLock()
-		_, stale := router.catchupReplay.peerStates[1]
-		router.catchupReplay.peersMu.RUnlock()
+		_, stale := router.catchupReplay.view.peer(1)
 		assert.False(t, stale)
 	})
 

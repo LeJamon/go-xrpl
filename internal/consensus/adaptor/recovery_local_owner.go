@@ -28,14 +28,14 @@ func (c *catchupReplayCoordinator) localForwardReplayOwnsRecovery(targetSeq uint
 		if h.LedgerIndex != parent.Sequence()+1 || h.ParentHash != parent.Hash() {
 			continue
 		}
-		if entry, known := c.lookupSeqHash(h.LedgerIndex); known && entry.hash != h.Hash {
+		if entry, known := c.view.SeqHash(h.LedgerIndex); known && entry.hash != h.Hash {
 			continue
 		}
 		// Known contradictory ancestry releases the lease. Missing ancestry
 		// does not discard a locally owned successor while verification runs.
 		seq, hash := targetSeq, targetHash
 		for steps := 0; seq > h.LedgerIndex && steps < seqHashRetain; steps++ {
-			entry, known := c.lookupSeqHash(seq)
+			entry, known := c.view.SeqHash(seq)
 			if !known || entry.hash != hash || !entry.haveParent {
 				return true
 			}

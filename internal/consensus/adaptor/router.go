@@ -27,19 +27,6 @@ import (
 // short-circuits in the common case of no pending work).
 const inboundReplayDeltaTickInterval = 100 * time.Millisecond
 
-// peerLedgerState tracks the latest ledger info reported by a peer.
-type peerLedgerState struct {
-	LedgerSeq  uint32
-	LedgerHash [32]byte
-	parentHash [32]byte
-	haveParent bool
-}
-
-type peerStatusCandidate struct {
-	peerLedgerState
-	peerID peermanagement.PeerID
-}
-
 type peerSessionView interface {
 	IsPeerConnected(peermanagement.PeerID) bool
 }
@@ -289,57 +276,12 @@ type routerDeps struct {
 	catchupDeps
 }
 
-// catchupTarget is the highest (seq,hash) the router is driving a bounded
-// consensus catch-up toward, plus the peer that last advertised it.
-type catchupTarget struct {
-	seq    uint32
-	hash   [32]byte
-	peerID uint64
-	source catchupTargetSource
-}
-
-type catchupLinkageWait struct {
-	closed uint32
-	seq    uint32
-	hash   [32]byte
-	since  time.Time
-}
-
-type catchupTargetSource uint8
-
-const (
-	catchupSourcePeer catchupTargetSource = iota
-	catchupSourceValidation
-	catchupSourceQuorum
-)
-
 type consensusRecovery struct {
 	targetHash [32]byte
 	stepHash   [32]byte
 	anchorHash [32]byte
 	anchorSeq  uint32
 }
-
-// ledgerHashEntry is the network's view of one ledger sequence: its hash and,
-// when a status_change revealed it, its parent's hash. Trusted validations carry
-// no parent link (hash only); status_change gossip populates both. haveParent
-// distinguishes a real zero parent hash from "not yet learned".
-type ledgerHashEntry struct {
-	hash       [32]byte
-	parentHash [32]byte
-	haveParent bool
-	source     seqHashSource
-	parentFrom seqHashSource
-}
-
-type seqHashSource uint8
-
-const (
-	seqHashSourcePeer seqHashSource = iota
-	seqHashSourceAcquired
-	seqHashSourceValidation
-	seqHashSourceQuorum
-)
 
 // txWorkerCount bounds the goroutines draining inbound peer transactions off
 // the consensus Run loop, and txQueueDepth bounds the pending backlog before

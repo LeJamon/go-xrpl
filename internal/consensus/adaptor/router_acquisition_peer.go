@@ -36,7 +36,7 @@ func (c *catchupReplayCoordinator) resolveAcquisitionPeer(seq uint32, hash [32]b
 
 func (c *catchupReplayCoordinator) resolveReplayPeer(seq uint32, hash [32]byte, preferred uint64) (uint64, bool) {
 	if hash == ([32]byte{}) {
-		if entry, ok := c.lookupSeqHash(seq); ok {
+		if entry, ok := c.view.SeqHash(seq); ok {
 			hash = entry.hash
 		}
 	}
@@ -46,12 +46,11 @@ func (c *catchupReplayCoordinator) resolveReplayPeer(seq uint32, hash [32]byte, 
 // Availability outranks both the forwarding hint and replay support. Unknown
 // advertisements remain usable; a lagging topology can still use standard fetches.
 func (c *catchupReplayCoordinator) chooseAcquisitionPeer(seq uint32, hash [32]byte, preferred uint64, excluded map[uint64]struct{}, replayOnly bool) (uint64, bool) {
-	c.peersMu.RLock()
-	ids := make([]uint64, 0, len(c.peerStates)+1)
-	for id := range c.peerStates {
-		ids = append(ids, uint64(id))
+	peers := c.view.Peers()
+	ids := make([]uint64, 0, len(peers)+1)
+	for _, peer := range peers {
+		ids = append(ids, uint64(peer.peerID))
 	}
-	c.peersMu.RUnlock()
 	ids = appendUniquePeer(ids, preferred)
 	skip := make([]uint64, 0, len(excluded))
 	for id := range excluded {
@@ -97,71 +96,10 @@ func (c *catchupReplayCoordinator) chooseAcquisitionPeer(seq uint32, hash [32]by
 
 func (c *catchupReplayCoordinator) acquisitionPeerRank(peerID uint64, seq uint32, hash [32]byte, now time.Time) int {
 	has, first, last := c.acquisition.PeerLedgerAvailability(peerID, hash, seq)
-	c.peersMu.Lock()
-	defer c.peersMu.Unlock()
-	var state peerLedgerState
-	if st := c.peerStates[peermanagement.PeerID(peerID)]; st != nil {
-		state = *st
-	}
-	advertised := has || hash != ([32]byte{}) && (hash == state.LedgerHash || state.haveParent && hash == state.parentHash)
-	if miss, ok := c.peerAvailabilityMisses[peerID]; ok {
-		newAdvertisement := advertised &&
-			(hash == miss.hash && !miss.advertised || miss.newer && seq > miss.seq)
-		advanced := last > miss.last || state.LedgerSeq > miss.closed || newAdvertisement
-		if !now.Before(miss.expiresAt) || advanced {
-			delete(c.peerAvailabilityMisses, peerID)
-		} else if hash == miss.hash || seq != 0 && (seq == miss.seq || miss.newer && seq > miss.seq) {
-			return peerUnavailable
-		}
-	}
-	if advertised {
-		return peerAdvertised
-	}
-	if seq != 0 && first != 0 && last != 0 {
-		if seq < first || seq > last {
-			return peerBehind
-		}
-		return peerUnknown
-	}
-	if seq != 0 && state.LedgerSeq != 0 && state.LedgerSeq < seq {
-		return peerBehind
-	}
-	return peerUnknown
+	return c.view.RankPeer(peerID, seq, hash, now, has, first, last)
 }
 
 func (c *catchupReplayCoordinator) recordPeerAvailabilityMiss(peerID uint64, seq uint32, hash [32]byte, reply message.ReplyError, now time.Time) {
 	advertised, _, last := c.acquisition.PeerLedgerAvailability(peerID, hash, seq)
-	c.peersMu.Lock()
-	defer c.peersMu.Unlock()
-	if c.peerAvailabilityMisses == nil {
-		c.peerAvailabilityMisses = make(map[uint64]peerAvailabilityMiss)
-	}
-	var oldest uint64
-	var oldestExpiry time.Time
-	for id, miss := range c.peerAvailabilityMisses {
-		if !now.Before(miss.expiresAt) {
-			delete(c.peerAvailabilityMisses, id)
-			continue
-		}
-		if oldest == 0 || miss.expiresAt.Before(oldestExpiry) {
-			oldest, oldestExpiry = id, miss.expiresAt
-		}
-	}
-	if _, exists := c.peerAvailabilityMisses[peerID]; !exists && len(c.peerAvailabilityMisses) >= peerAvailabilityLimit {
-		delete(c.peerAvailabilityMisses, oldest)
-	}
-	var closed uint32
-	if st := c.peerStates[peermanagement.PeerID(peerID)]; st != nil {
-		closed = st.LedgerSeq
-		advertised = advertised || hash == st.LedgerHash || st.haveParent && hash == st.parentHash
-	}
-	if prior, ok := c.peerAvailabilityMisses[peerID]; ok && prior.newer && seq < prior.seq &&
-		last <= prior.last && closed <= prior.closed {
-		return
-	}
-	c.peerAvailabilityMisses[peerID] = peerAvailabilityMiss{
-		hash: hash, seq: seq, last: last, closed: closed, advertised: advertised,
-		newer:     reply == message.ReplyErrorNoLedger && seq >= last && seq >= closed,
-		expiresAt: now.Add(peerAvailabilityTTL),
-	}
+	c.view.RecordAvailabilityMiss(peerID, seq, hash, reply, now, advertised, last)
 }

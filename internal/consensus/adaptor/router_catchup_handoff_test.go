@@ -19,9 +19,7 @@ func recordPreferredPeerCatchupTarget(
 	seq uint32,
 	hash [32]byte,
 ) {
-	r.catchupReplay.peersMu.Lock()
-	r.catchupReplay.peerStates[peerID] = &peerLedgerState{LedgerSeq: seq, LedgerHash: hash}
-	r.catchupReplay.peersMu.Unlock()
+	r.catchupReplay.view.setPeer(peerID, peerLedgerState{LedgerSeq: seq, LedgerHash: hash})
 	r.adaptor.UpdatePeerLCL(uint64(peerID), consensus.LedgerID(hash))
 	r.catchupReplay.recordCatchupTarget(seq, hash, uint64(peerID))
 }

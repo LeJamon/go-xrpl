@@ -449,8 +449,9 @@ func TestPendingConsensusLedgerReportsBlockedStart(t *testing.T) {
 	r := f.router
 	targetHash := [32]byte{0xA4}
 	r.catchupReplay.consensusRecovery.targetHash = targetHash
-	r.catchupReplay.catchupFailures = make(map[[32]byte]time.Time)
-	r.catchupReplay.catchupFailures[targetHash] = time.Now().Add(time.Minute)
+	r.catchupReplay.acquisitionMu.Lock()
+	r.catchupReplay.catchupFailures = map[[32]byte]time.Time{targetHash: time.Now().Add(time.Minute)}
+	r.catchupReplay.acquisitionMu.Unlock()
 
 	require.False(t, r.catchupReplay.armPendingConsensusLedger())
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(targetHash))
@@ -724,8 +725,8 @@ func TestFrozenPivotBootstrapFailureRearmsTrustedTarget(t *testing.T) {
 
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(pivotHash))
 	assert.False(t, r.catchupReplay.standardReplay.isActive())
-	assert.Equal(t, replacement.Seq(), r.catchupReplay.catchup.seq)
-	assert.Equal(t, replacement.Hash(), r.catchupReplay.catchup.hash)
+	assert.Equal(t, replacement.Seq(), r.catchupReplay.view.Target().seq)
+	assert.Equal(t, replacement.Hash(), r.catchupReplay.view.Target().hash)
 	require.Len(t, f.net.calls("RequestLedgerHeaderFromPeer"), 1)
 	assert.Equal(t, replacement.Seq(), f.net.calls("RequestLedgerHeaderFromPeer")[0].seq)
 	assert.Equal(t, replacement.Hash(), f.net.calls("RequestLedgerHeaderFromPeer")[0].hash)
