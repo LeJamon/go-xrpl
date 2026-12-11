@@ -95,7 +95,7 @@ func TestRouter_GetLedger_HashSeqlessGatesOnLtype(t *testing.T) {
 		require.Len(t, sent, 1, "ltCLOSED must serve the closed ledger")
 		assert.Equal(t, uint64(11), sent[0].peer)
 
-		l := r.adaptor.LedgerService().GetClosedLedger()
+		l := r.adaptor.ledgerService.GetClosedLedger()
 		require.NotNil(t, l)
 		hash := l.Hash()
 
@@ -122,7 +122,7 @@ func TestGetLedgerFutureSequenceCharge(t *testing.T) {
 	f := newRouterFixture(t, withReplaySupport(), withUNL())
 	request := &message.GetLedger{
 		InfoType:         message.LedgerInfoBase,
-		LedgerSeq:        f.router.adaptor.LedgerService().GetValidatedLedgerIndex() + 11,
+		LedgerSeq:        f.router.adaptor.ledgerService.GetValidatedLedgerIndex() + 11,
 		RequestCookieSet: true,
 	}
 	dispatch := func() bool {

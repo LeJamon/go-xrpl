@@ -15,7 +15,7 @@ func TestRouter_InvalidLedgerBaseIsNotCharged(t *testing.T) {
 
 	t.Run("inline", func(t *testing.T) {
 		r, sender := makeRouterWithBadDataRecorder(t)
-		seq := r.adaptor.LedgerService().GetClosedLedger().Sequence()
+		seq := r.adaptor.ledgerService.GetClosedLedger().Sequence()
 		hash := [32]byte{0xB5}
 		ledger := inbound.New(hash, seq, 7, serveTestLogger())
 		r.catchupReplay.fetchTracker.Track(ledger)
@@ -36,7 +36,7 @@ func TestRouter_InvalidLedgerBaseIsNotCharged(t *testing.T) {
 
 	t.Run("worker", func(t *testing.T) {
 		r, sender := makeRouterWithBadDataRecorder(t)
-		seq := r.adaptor.LedgerService().GetClosedLedger().Sequence()
+		seq := r.adaptor.ledgerService.GetClosedLedger().Sequence()
 		ledger := inbound.New([32]byte{0xB6}, seq, 7, serveTestLogger())
 		r.catchupReplay.fetchTracker.Track(ledger)
 

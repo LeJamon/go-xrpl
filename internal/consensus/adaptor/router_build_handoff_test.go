@@ -14,7 +14,7 @@ func TestRouter_DemotedEngineDoesNotBlockSuccessorAcquisition(t *testing.T) {
 	for _, supportsReplay := range []bool{false, true} {
 		t.Run(fmt.Sprintf("replay_peer=%t", supportsReplay), func(t *testing.T) {
 			a := newTestAdaptor(t)
-			svc := a.ledgerService
+			svc := a.realService()
 			a.SetOperatingMode(consensus.OpModeFull)
 			a.closeOffsetNs.Store(int64(2 * time.Minute))
 			now := a.Now()

@@ -59,7 +59,7 @@ type Adaptor struct {
 	// a few times per round, so RWMutex isn't justified.
 	mu sync.Mutex
 
-	ledgerService      *service.Service
+	ledgerService      LedgerService
 	txLookup           openLedgerTxLookup
 	sender             consensusNetwork
 	identity           *ValidatorIdentity
@@ -313,8 +313,44 @@ func parseRelayProposalsPolicy(s string) RelayProposalsPolicy {
 	}
 }
 
+// LedgerService is the ledger service as consensus wiring uses it: the
+// Adaptor's own calls plus the views it hands the router, the catch-up
+// coordinator and the peer ledger provider.
+type LedgerService interface {
+	catchupLedgers
+	routerLedgers
+	providerLedgers
+	openLedgerTxLookup
+
+	AdoptedLedgerBySequence(seq uint32) (*ledger.Ledger, error)
+	AdvertisableLedgerRange() (first, last uint32, ok bool)
+	IsAmendmentBlocked() bool
+	IsStandalone() bool
+	TransactionRules() *amendment.Rules
+	MaxPersistedLedgerSeq(ctx context.Context) uint32
+	Table() *amendment.Table
+
+	AcceptConsensusResultWithPublicationGuard(ctx context.Context, parent *ledger.Ledger, txBlobs, disputedBlobs [][]byte, closeTime time.Time, closeTimeCorrect bool, guard func(*ledger.Ledger) (func(), error)) (uint32, error)
+	PreparePreferredLedger(ctx context.Context, parent *ledger.Ledger) (*service.PreparedPreferredLedger, error)
+	SwitchToPreferredLedger(parent *ledger.Ledger) error
+	SetValidatedLedgerAt(seq uint32, expectedHash [32]byte, signTime time.Time)
+	AuthenticateReplayFault(seq uint32, hash [32]byte)
+	WithValidatorDuty(fn func() error) error
+	SetLastConsensusRoundTime(d time.Duration)
+	SetValidatedLedgerAgeClock(now func() time.Time)
+	SetOnValidatedLedger(handler func(seq uint32, hash, parentHash [32]byte))
+	SetServerStateFunc(fn func() string)
+
+	OpenLedgerTxs() [][]byte
+	OpenLedgerGetTx(hash [32]byte) ([]byte, bool)
+	SubmitOpenLedgerTxDetailed(blob []byte, local bool) (openledger.SubmitOutcome, error)
+	SubmitOpenLedgerTxDetailedOwned(pending openledger.PendingTx, local bool) (openledger.SubmitOutcome, error)
+	LearnOpenLedgerTx(blob []byte) (openledger.SubmitOutcome, error)
+	RetryHeldTransactions()
+}
+
 type Config struct {
-	LedgerService *service.Service
+	LedgerService LedgerService
 	Sender        consensusNetwork
 	OnTxSetBuilt  func(consensus.TxSetID)
 	Identity      *ValidatorIdentity
@@ -753,11 +789,6 @@ func (a *Adaptor) GetParentLedgerForReplay(seq uint32) *ledger.Ledger {
 		return nil
 	}
 	return parent
-}
-
-// LedgerService returns the underlying ledger service for direct queries.
-func (a *Adaptor) LedgerService() *service.Service {
-	return a.ledgerService
 }
 
 // NetworkValidatedLedgerSeq is the trusted quorum frontier, not an arbitrary

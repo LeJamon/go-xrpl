@@ -140,7 +140,7 @@ func TestSlowInitialAcquisitionWaitsForCurrentConsensusSwitch(t *testing.T) {
 
 func TestAcquiredValidatedTipSurvivesRecoveryTimerTick(t *testing.T) {
 	a := newTestAdaptor(t)
-	svc := a.ledgerService
+	svc := a.realService()
 	stale := svc.GetClosedLedger()
 	require.NotNil(t, stale)
 	cfg := rcl.DefaultConfig()
@@ -216,7 +216,7 @@ func TestAcquiredValidatedTipSurvivesRecoveryTimerTick(t *testing.T) {
 
 func TestSupersededValidatedCompletionDoesNotOverrideRecoveryTarget(t *testing.T) {
 	a := newTestAdaptor(t)
-	svc := a.ledgerService
+	svc := a.realService()
 	stale := svc.GetClosedLedger()
 	require.NotNil(t, stale)
 	cfg := rcl.DefaultConfig()

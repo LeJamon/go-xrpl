@@ -8,15 +8,11 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
-	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 )
 
 func (c *catchupReplayCoordinator) historySequenceAllowed(seq uint32) bool {
-	if c.adaptor == nil {
-		return false
-	}
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil {
 		return false
 	}
@@ -28,10 +24,10 @@ func (c *catchupReplayCoordinator) historyRetained(tip, seq uint32) bool {
 }
 
 func (c *catchupReplayCoordinator) completeLedgerBelow(seq uint32) bool {
-	if c.adaptor == nil || c.adaptor.LedgerService() == nil {
+	if c.ledgers == nil {
 		return false
 	}
-	_, complete := c.adaptor.LedgerService().CompleteLedgerBelow(seq)
+	_, complete := c.ledgers.CompleteLedgerBelow(seq)
 	return complete
 }
 
@@ -77,10 +73,7 @@ func (c *catchupReplayCoordinator) discardHistoryAcquisition(il *inbound.Ledger,
 // never in the consensus catch-up slot. Nothing runs while validated persists
 // are failing, since the history would fail to persist as well.
 func (c *catchupReplayCoordinator) armHistoryBackfill() {
-	if c.adaptor == nil {
-		return
-	}
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil {
 		return
 	}
@@ -226,7 +219,7 @@ func (c *catchupReplayCoordinator) armHistoryBackfill() {
 // prevMissing). A failed persist opens a hole after the walk has passed, so a
 // cursor that only moves backward would never revisit it. The walk stops at
 // the newest completed ledger beneath the hole.
-func (c *catchupReplayCoordinator) retargetHistoryGap(svc *service.Service, tip uint32) {
+func (c *catchupReplayCoordinator) retargetHistoryGap(svc catchupLedgers, tip uint32) {
 	missing, ok := svc.NewestMissingLedger(tip)
 	if !ok || !c.historySequenceAllowed(missing) {
 		return

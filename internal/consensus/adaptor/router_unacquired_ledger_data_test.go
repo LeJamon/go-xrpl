@@ -13,7 +13,7 @@ import (
 
 func TestRouter_StateNodesForUnacquiredLedgerAreDiscarded(t *testing.T) {
 	r, sender := makeRouterWithBadDataRecorder(t)
-	closed := r.adaptor.LedgerService().GetClosedLedger()
+	closed := r.adaptor.ledgerService.GetClosedLedger()
 	require.NotNil(t, closed)
 	stateMap, err := closed.StateMapSnapshot()
 	require.NoError(t, err)

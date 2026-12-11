@@ -63,11 +63,11 @@ func (c *catchupReplayCoordinator) cancelFrozenPivotForHeaderDiscovery(
 // modes on their existing full-state path and only walks when the validated
 // anchor's ancestry is actually unknown.
 func (c *catchupReplayCoordinator) maybeStartHeaderParentDiscovery(target catchupTarget, peerHint uint64) bool {
-	if c == nil || c.adaptor == nil || target.seq == 0 ||
+	if c == nil || target.seq == 0 ||
 		!trustedHeaderDiscoverySource(target.source) {
 		return false
 	}
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil || svc.NeedsInitialSync() || svc.IsFastLoadProvisional() {
 		return false
 	}
@@ -102,10 +102,10 @@ func (c *catchupReplayCoordinator) maybeStartHeaderParentDiscovery(target catchu
 }
 
 func (c *catchupReplayCoordinator) heldReplayBase(seq uint32, hash [32]byte) error {
-	if c.adaptor == nil || c.adaptor.LedgerService() == nil {
+	if c.ledgers == nil {
 		return errors.New("ledger service is unavailable")
 	}
-	base, err := c.adaptor.LedgerService().GetLedgerByHash(hash)
+	base, err := c.ledgers.GetLedgerByHash(hash)
 	if err != nil || base == nil || base.Sequence() != seq || base.Hash() != hash {
 		return errors.New("validated replay base is no longer available")
 	}

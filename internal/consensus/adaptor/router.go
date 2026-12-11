@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
+	"github.com/LeJamon/go-xrpl/internal/feetrack"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/manifest"
@@ -29,6 +31,20 @@ const inboundReplayDeltaTickInterval = 100 * time.Millisecond
 
 type peerSessionView interface {
 	IsPeerConnected(peermanagement.PeerID) bool
+}
+
+// routerLedgers is what the router asks of the ledger service to admit and
+// serve peer traffic.
+type routerLedgers interface {
+	FeeTrack() *feetrack.LoadFeeTrack
+	EarliestFetch() uint32
+	GetClosedLedger() *ledger.Ledger
+	GetLedgerByHashContext(ctx context.Context, hash [32]byte) (*ledger.Ledger, error)
+	GetLedgerBySequenceContext(ctx context.Context, seq uint32) (*ledger.Ledger, error)
+	GetValidatedLedgerIndex() uint32
+	GetValidatedLedgerAge() time.Duration
+	PrewarmSignaturesContext(ctx context.Context, blobs [][]byte)
+	SetReplayHooks(hooks service.ReplayHooks)
 }
 
 // routerOverlay is the overlay surface the router calls directly, outside
@@ -106,6 +122,7 @@ type peerBootstrapAcknowledger interface {
 type Router struct {
 	engine      consensus.RouterEngine
 	adaptor     *Adaptor
+	ledgers     routerLedgers
 	gossip      gossipNetwork
 	txSetNet    txSetNetwork
 	acquisition ledgerAcquisitionNetwork
@@ -385,6 +402,7 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 		r.manifestUntrustedLimit = max(*deps.manifestUntrustedLimit, 0)
 	}
 	if adaptor != nil {
+		r.ledgers = adaptor.ledgerService
 		if _, ok := engine.(consensus.VerifiedValidationProcessor); ok {
 			r.validationWork = newValidationWorkLane(
 				adaptor.VerifyValidation,
@@ -394,8 +412,8 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 				adaptor.IsTrusted,
 			)
 		}
-		if svc := adaptor.LedgerService(); svc != nil {
-			r.prewarmSignatures = svc.PrewarmSignaturesContext
+		if r.ledgers != nil {
+			r.prewarmSignatures = r.ledgers.PrewarmSignaturesContext
 		}
 		// Every consensus re-ask of an in-flight tx-set clears the
 		// per-acquisition throttle and attempt-cap state.
@@ -407,8 +425,8 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 			ledgerBuilt:          r.catchupReplay.onLedgerBuilt,
 		})
 	}
-	if adaptor != nil && adaptor.LedgerService() != nil {
-		adaptor.LedgerService().SetReplayHooks(service.ReplayHooks{
+	if r.ledgers != nil {
+		r.ledgers.SetReplayHooks(service.ReplayHooks{
 			AuthenticateTarget: r.catchupReplay.replayTargetAuthenticated,
 			AcquireParent:      r.catchupReplay.acquireReplayParent,
 		})

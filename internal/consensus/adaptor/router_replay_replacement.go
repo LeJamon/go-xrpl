@@ -47,10 +47,10 @@ func (c *catchupReplayCoordinator) localReplayReplacementCandidate(
 	seq uint32,
 	hash [32]byte,
 ) (*header.LedgerHeader, *shamap.SHAMap, *shamap.SHAMap, error) {
-	if seq == 0 || hash == ([32]byte{}) || c.adaptor == nil || c.stoppedForShutdown() {
+	if seq == 0 || hash == ([32]byte{}) || c.stoppedForShutdown() {
 		return nil, nil, nil, errLocalReplayCandidateUnavailable
 	}
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil {
 		return nil, nil, nil, errLocalReplayCandidateUnavailable
 	}
@@ -282,7 +282,7 @@ func (c *catchupReplayCoordinator) completeStandardReplayReplacement(il *inbound
 	replacement.installing = true
 	c.acquisitionMu.Unlock()
 	defer il.ReleaseAcquisitionMemory()
-	initial, err := c.adaptor.LedgerService().BootstrapPreparedLedger(c.lifecycleContext(), prepared)
+	initial, err := c.ledgers.BootstrapPreparedLedger(c.lifecycleContext(), prepared)
 	if err != nil {
 		c.replayCommitMu.Unlock()
 		c.recordReplayAcquisitionFailure(il, err)
@@ -322,7 +322,7 @@ func (c *catchupReplayCoordinator) completeLocalStandardReplayReplacement(
 	ctx, cancel := context.WithTimeout(c.lifecycleContext(), standardReplayLocalCandidateCheckTimeout)
 	defer cancel()
 	ctx = shamap.WithTraversalBudget(ctx, standardReplayLocalCandidateCheckNodes)
-	initial, err := c.adaptor.LedgerService().BootstrapLedgerWithState(ctx, h, stateMap, txMap)
+	initial, err := c.ledgers.BootstrapLedgerWithState(ctx, h, stateMap, txMap)
 	if err != nil {
 		c.acquisitionMu.Lock()
 		if c.standardReplay.isActive() && c.standardReplay.generation == generation &&

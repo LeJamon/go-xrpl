@@ -716,7 +716,7 @@ func TestRouter_OurLCLMatchesPeers(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			a := newTestAdaptor(t)
 			router := newTestRouter(&mockEngine{}, a, make(chan *peermanagement.InboundMessage, 4))
-			closed := a.LedgerService().GetClosedLedger()
+			closed := a.ledgerService.GetClosedLedger()
 			require.NotNil(t, closed)
 
 			if test.peers != nil {

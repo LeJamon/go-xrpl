@@ -13,7 +13,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/ledger/replayfault"
-	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
@@ -38,7 +37,7 @@ func (c *catchupReplayCoordinator) handleStatusChange(sc *message.StatusChange, 
 	if c.stoppedForShutdown() {
 		return
 	}
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	fastLoadProvisional := svc != nil && svc.IsFastLoadProvisional()
 	c.logger.Info("peer status change",
 		"peer", peerID,
@@ -106,7 +105,7 @@ func (c *catchupReplayCoordinator) handleStatusChange(sc *message.StatusChange, 
 		// advertising Full before it starts catch-up. Remaining Full would let a
 		// validator keep proposing and issuing full validations on its stale LCL.
 		if c.adaptor.GetOperatingMode() == consensus.OpModeFull && sc.LedgerSeq > 1 {
-			svc := c.adaptor.LedgerService()
+			svc := c.ledgers
 			if svc != nil {
 				ourSeq := svc.GetClosedLedgerIndex()
 				if aheadByMoreThan(sc.LedgerSeq, ourSeq, 2) {
@@ -135,7 +134,7 @@ func (c *catchupReplayCoordinator) handleStatusChange(sc *message.StatusChange, 
 		// While not in Full mode, keep catching up until we're within 1 ledger
 		// of the network.
 		if c.adaptor.GetOperatingMode() != consensus.OpModeFull && sc.LedgerSeq > 1 {
-			svc := c.adaptor.LedgerService()
+			svc := c.ledgers
 			if svc != nil {
 				ourSeq := svc.GetClosedLedgerIndex()
 				if aheadByMoreThan(sc.LedgerSeq, ourSeq, 1) {
@@ -162,7 +161,7 @@ func (c *catchupReplayCoordinator) peerLedgerIsPreferred(hash [32]byte) bool {
 }
 
 func (c *catchupReplayCoordinator) needsStartupLedgerConfirmation() bool {
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	return svc != nil && (svc.NeedsInitialSync() || svc.IsFastLoadProvisional())
 }
 
@@ -272,7 +271,7 @@ func (c *catchupReplayCoordinator) reconcilePeerSeqHash(seq uint32) {
 
 func (c *catchupReplayCoordinator) preferredPeerParent(seq uint32, support map[[32]byte]int) ([32]byte, bool) {
 	if seq > 1 && c.adaptor != nil {
-		if svc := c.adaptor.LedgerService(); svc != nil {
+		if svc := c.ledgers; svc != nil {
 			if parent, err := svc.GetLedgerBySequence(seq - 1); err == nil && parent != nil {
 				if support[parent.Hash()] > 0 {
 					return parent.Hash(), true
@@ -310,10 +309,7 @@ func (c *catchupReplayCoordinator) recordSeqHashFrom(
 }
 
 func (c *catchupReplayCoordinator) localSeqHashAnchor() uint32 {
-	if c.adaptor == nil {
-		return 0
-	}
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil {
 		return 0
 	}
@@ -451,7 +447,7 @@ func (c *catchupReplayCoordinator) armPendingConsensusLedger() bool {
 		if hash == ([32]byte{}) {
 			return false
 		}
-		svc := c.adaptor.LedgerService()
+		svc := c.ledgers
 		if svc != nil {
 			if held, ok := svc.GetCachedLedgerByHash(hash); ok {
 				if svc.NeedsInitialSync() || svc.IsFastLoadProvisional() {
@@ -559,7 +555,7 @@ func (c *catchupReplayCoordinator) armPendingConsensusLedger() bool {
 // catchupReplayBase keeps recovery on the verified branch even when an observer
 // has closed newer, noncanonical ledgers. A speculative close is not replay
 // progress. Prefer it only when the recorded network chain agrees with it.
-func (c *catchupReplayCoordinator) catchupReplayBase(svc *service.Service) *ledger.Ledger {
+func (c *catchupReplayCoordinator) catchupReplayBase(svc catchupLedgers) *ledger.Ledger {
 	closed := svc.GetClosedLedger()
 	validated := svc.GetValidatedLedger()
 	if validated == nil || closed == nil {
@@ -578,7 +574,7 @@ func (c *catchupReplayCoordinator) catchupReplayBase(svc *service.Service) *ledg
 }
 
 func (c *catchupReplayCoordinator) recoveryForwardStep(
-	svc *service.Service,
+	svc catchupLedgers,
 	targetSeq uint32,
 	targetHash [32]byte,
 	recovery consensusRecovery,
@@ -644,10 +640,7 @@ func (c *catchupReplayCoordinator) recoveryForwardStep(
 }
 
 func (c *catchupReplayCoordinator) armCatchupTowardTargetWithPeer(peerHint uint64) {
-	if c.adaptor == nil {
-		return
-	}
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil {
 		return
 	}
@@ -781,7 +774,7 @@ func (c *catchupReplayCoordinator) armCatchupTowardTargetWithPeer(peerHint uint6
 // branch is linked directly to the local closed ledger. A missing or
 // conflicting parent link remains unknown ancestry and is handled by the
 // bounded header walk after trusted evidence arrives.
-func (c *catchupReplayCoordinator) forwardDeltaStep(svc *service.Service, closed, tipSeq uint32) (seq uint32, hash [32]byte, ok bool) {
+func (c *catchupReplayCoordinator) forwardDeltaStep(svc catchupLedgers, closed, tipSeq uint32) (seq uint32, hash [32]byte, ok bool) {
 	if svc == nil || tipSeq < closed || tipSeq-closed > maxForwardDeltaGap {
 		return 0, [32]byte{}, false
 	}
@@ -811,17 +804,17 @@ func (c *catchupReplayCoordinator) forwardDeltaStep(svc *service.Service, closed
 }
 
 func (c *catchupReplayCoordinator) notePeerStatusEvidence(seq uint32, hash [32]byte) {
-	if seq == 0 || hash == ([32]byte{}) || c.adaptor == nil {
+	if seq == 0 || hash == ([32]byte{}) {
 		return
 	}
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil {
 		return
 	}
 	c.view.NotePeerStatusEvidence(svc.GetClosedLedgerIndex(), seq, hash, time.Now())
 }
 
-func (c *catchupReplayCoordinator) forwardLinkagePending(svc *service.Service, closed, tipSeq uint32) bool {
+func (c *catchupReplayCoordinator) forwardLinkagePending(svc catchupLedgers, closed, tipSeq uint32) bool {
 	if tipSeq <= closed+1 || tipSeq-closed > maxForwardDeltaGap {
 		return false
 	}
@@ -863,7 +856,7 @@ func (c *catchupReplayCoordinator) ensureCatchupAcquisitionWithPriority(
 	peerID uint64,
 	source catchupTargetSource,
 ) {
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil {
 		return
 	}
@@ -968,7 +961,7 @@ func (c *catchupReplayCoordinator) startLedgerAcquisitionWithParentLocked(seq ui
 	// Already held locally (built or just adopted): never re-download. Without
 	// this latch a consensus retrigger refetches the just-adopted ledger in a
 	// tight loop, flooding peers past rippled's resource drop threshold.
-	if svc := c.adaptor.LedgerService(); svc != nil {
+	if svc := c.ledgers; svc != nil {
 		if _, held := svc.GetCachedLedgerByHash(hash); held {
 			return
 		}
@@ -1087,7 +1080,7 @@ func (c *catchupReplayCoordinator) startLedgerReplayAcquisitionLegacyLocked(seq 
 	if c.replayer.Has(hash) {
 		return nil, false
 	}
-	if svc := c.adaptor.LedgerService(); svc != nil {
+	if svc := c.ledgers; svc != nil {
 		if _, held := svc.GetCachedLedgerByHash(hash); held {
 			return nil, false
 		}
@@ -1167,7 +1160,7 @@ func (c *catchupReplayCoordinator) admitFullStateLocked(
 	repair := purpose == fullStateAdmissionRepair || purpose == fullStateAdmissionReplacement
 	repairParent := false
 	if repair && c.replayFaultBlocked() {
-		if svc := c.adaptor.LedgerService(); svc != nil {
+		if svc := c.ledgers; svc != nil {
 			repairParent = svc.ReplayRecoveryParent(hash)
 		}
 	}
@@ -1184,7 +1177,7 @@ func (c *catchupReplayCoordinator) admitFullStateLocked(
 		c.standardReplay.pivotHandoff.acquisition.Hash() == hash {
 		return fullStateAdmission{outcome: fullStateAdmissionDeferred}
 	}
-	if svc := c.adaptor.LedgerService(); svc != nil && !repairParent && purpose != fullStateAdmissionReplacement {
+	if svc := c.ledgers; svc != nil && !repairParent && purpose != fullStateAdmissionReplacement {
 		if held, ok := svc.GetCachedLedgerByHash(hash); ok {
 			heldSeq := seq
 			if heldSeq == 0 {
@@ -1259,7 +1252,7 @@ func (c *catchupReplayCoordinator) admitFullStateLocked(
 
 // Caller holds acquisitionMu.
 func (c *catchupReplayCoordinator) canAdmitProvisionalFullStateLocked(hash [32]byte) bool {
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil || !svc.IsFastLoadProvisional() {
 		return true
 	}
@@ -1327,7 +1320,7 @@ func (c *catchupReplayCoordinator) fallbackReplayAcquisitionForTargetMode(
 	availability bool,
 ) {
 	c.acquisitionMu.Lock()
-	if svc := c.adaptor.LedgerService(); svc != nil {
+	if svc := c.ledgers; svc != nil {
 		if _, held := svc.GetCachedLedgerByHash(hash); held {
 			c.clearReplayAvailabilityRetryLocked(hash)
 			c.acquisitionMu.Unlock()
@@ -1371,7 +1364,7 @@ func (c *catchupReplayCoordinator) fallbackReplayAcquisitionForTargetMode(
 			return
 		}
 		nextSeq, nextHash, _, replay, _ := c.recoveryForwardStep(
-			c.adaptor.LedgerService(),
+			c.ledgers,
 			targetSeq,
 			target,
 			c.consensusRecovery,
@@ -1447,10 +1440,7 @@ func (c *catchupReplayCoordinator) replayParentUsable(seq uint32, parent *ledger
 	if parent == nil || !parent.IsClosed() || parent.Sequence()+1 != seq || parent.Hash() == ([32]byte{}) {
 		return false
 	}
-	if c.adaptor == nil {
-		return false
-	}
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil {
 		return false
 	}
@@ -1622,7 +1612,7 @@ func (c *catchupReplayCoordinator) requestConsensusLedger(id consensus.LedgerID)
 	if c.continueFrozenPivotRecovery(seq, hash, 0) {
 		return nil
 	}
-	if svc := c.adaptor.LedgerService(); svc != nil && seq > svc.GetClosedLedgerIndex() {
+	if svc := c.ledgers; svc != nil && seq > svc.GetClosedLedgerIndex() {
 		held, _ := svc.GetCachedLedgerByHash(hash)
 		provenReplay := held != nil && held.Sequence() == seq && held.Hash() == hash
 		_, _, _, forwardReplay, discardAnchor := c.recoveryForwardStep(svc, seq, hash, recovery)
@@ -1804,8 +1794,8 @@ func (c *catchupReplayCoordinator) onLedgerSwitched(seq uint32, _ [32]byte, pare
 func (c *catchupReplayCoordinator) onLedgerFullyValidated(seq uint32, hash [32]byte) {
 	// This callback also observes remote quorums before their ledger is local.
 	// Retention follows our installed validated state, not an uninstalled head.
-	if c.adaptor != nil && c.adaptor.LedgerService() != nil {
-		c.pruneHistoryBackfill(c.adaptor.LedgerService().GetValidatedLedgerIndex())
+	if c.ledgers != nil {
+		c.pruneHistoryBackfill(c.ledgers.GetValidatedLedgerIndex())
 	}
 	c.recordSeqHash(seq, hash, [32]byte{}, false)
 	if c.locallySatisfiesLedger(seq, hash) {
@@ -2051,7 +2041,7 @@ func (c *catchupReplayCoordinator) RequestLedger(hash [32]byte, seq uint32) (acq
 		if seq == 0 {
 			return nil, false, false
 		}
-		svc := c.adaptor.LedgerService()
+		svc := c.ledgers
 		if svc == nil {
 			return nil, false, false
 		}
@@ -2107,7 +2097,7 @@ func (c *catchupReplayCoordinator) startGenericAcquisition(hash [32]byte, seq ui
 	if c.stoppedForShutdown() {
 		return nil, false
 	}
-	if svc := c.adaptor.LedgerService(); svc != nil {
+	if svc := c.ledgers; svc != nil {
 		status := svc.ReplayFaultStatus()
 		if status.Blocked && (status.Fault == nil || hash == status.Fault.ParentHash || hash == status.Fault.TargetHash) {
 			return nil, false
@@ -2226,7 +2216,7 @@ func (c *catchupReplayCoordinator) promoteCompletedLedger(seq uint32, hash [32]b
 	if result != validationRecheckAccepted {
 		return
 	}
-	if svc := c.adaptor.LedgerService(); svc != nil {
+	if svc := c.ledgers; svc != nil {
 		svc.PromoteStoredValidatedLedgerAtContext(c.lifecycleContext(), seq, hash, signTime)
 	}
 }
@@ -2437,7 +2427,7 @@ func (c *catchupReplayCoordinator) maybeAcquireFromValidation(v *consensus.Valid
 	// (same-branch check). Validations carry no parent hash.
 	c.recordValidationSeqHash(v.LedgerSeq, [32]byte(v.LedgerID))
 
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil {
 		return
 	}
@@ -2498,7 +2488,7 @@ func (c *catchupReplayCoordinator) armValidatedLedgerAcquisition(seq uint32, has
 	if seq == 0 {
 		return
 	}
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil {
 		return
 	}
@@ -2596,7 +2586,7 @@ func (c *catchupReplayCoordinator) onLedgerBuilt(seq uint32, hash [32]byte) {
 // in-flight acquisitions, so switching to backward-walk later is a
 // localized change in this function.
 func (c *catchupReplayCoordinator) checkBehind(peerSeq uint32, peerHash [32]byte, peerID uint64) {
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil {
 		return
 	}
@@ -2689,7 +2679,7 @@ func (c *catchupReplayCoordinator) credibleCatchupFrontier() catchupTarget {
 // majority of tracked peers report. Returns true if we have no peer data
 // (to avoid blocking startup).
 func (c *catchupReplayCoordinator) ourLCLMatchesPeers() bool {
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil {
 		return true
 	}
@@ -3177,7 +3167,7 @@ func (c *catchupReplayCoordinator) recordReplayAcquisitionFailure(il *inbound.Le
 	}
 	c.acquisitionMu.Lock()
 	defer c.acquisitionMu.Unlock()
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil {
 		return
 	}
@@ -3430,7 +3420,7 @@ func (c *catchupReplayCoordinator) publishInboundLedger(result *acquisitionCompl
 	}
 	h, txMap := &result.header, result.txMap
 	var err error
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	peerID := il.PeerID()
 
 	// A forward child fetched from a standard rippled peer contains only its

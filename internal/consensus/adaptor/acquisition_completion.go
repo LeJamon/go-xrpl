@@ -161,11 +161,11 @@ func (c *catchupReplayCoordinator) prepareAcquisitionCompletion(ctx context.Cont
 			result.err = context.Canceled
 		}
 	}()
-	if c.adaptor == nil || c.adaptor.LedgerService() == nil {
+	if c.ledgers == nil {
 		result.err = errors.New("inbound ledger: ledger service unavailable")
 		return result
 	}
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	result.releaseAdmission, result.err = svc.AcquireStateAdmission(ctx)
 	if result.err != nil {
 		return result

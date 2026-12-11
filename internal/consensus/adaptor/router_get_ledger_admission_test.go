@@ -159,7 +159,7 @@ func TestGetLedgerAdmissionProductionIngress(t *testing.T) {
 			pool.Close()
 		}
 	})
-	ledger := r.adaptor.LedgerService().GetClosedLedger()
+	ledger := r.adaptor.ledgerService.GetClosedLedger()
 	hash := ledger.Hash()
 	sendWithCookie := func(infoType message.LedgerInfoType, count int, cookie *uint64) {
 		t.Helper()

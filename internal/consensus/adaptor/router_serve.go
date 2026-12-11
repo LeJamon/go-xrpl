@@ -46,7 +46,7 @@ type ledgerRelayAccounting interface {
 }
 
 func (r *Router) invalidFutureLedgerSequence(seq uint32) bool {
-	svc := r.adaptor.LedgerService()
+	svc := r.ledgers
 	if svc == nil || svc.GetValidatedLedgerAge() > 10*time.Second {
 		return false
 	}
@@ -223,7 +223,7 @@ func (r *Router) handleGetLedger(ctx context.Context, msg *peermanagement.Inboun
 		return
 	}
 
-	svc := r.adaptor.LedgerService()
+	svc := r.ledgers
 	if svc == nil {
 		return
 	}
