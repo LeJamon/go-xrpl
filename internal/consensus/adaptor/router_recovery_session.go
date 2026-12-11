@@ -156,7 +156,7 @@ func (c *catchupReplayCoordinator) beginFrozenPivotRecovery(seq uint32, hash [32
 		if svc := c.adaptor.LedgerService(); svc != nil {
 			if base := svc.GetValidatedLedger(); base != nil {
 				if target := c.view.Target(); target.seq == seq && target.hash == hash && target.source != catchupSourcePeer {
-					c.startHeaderParentDiscovery(base, seq, hash, peerID, target.source)
+					c.headerDiscovery.Start(base.Sequence(), base.Hash(), target, peerID)
 				}
 			}
 		}
@@ -594,7 +594,7 @@ func (c *catchupReplayCoordinator) rearmFrozenPivotAcquisition(
 }
 
 func (c *catchupReplayCoordinator) rebootstrapFrozenPivotIfStalled(now time.Time) bool {
-	if c.headerDiscoveryRepairPending(now) {
+	if c.headerDiscovery.RepairPending(now) {
 		return false
 	}
 	c.acquisitionMu.Lock()

@@ -388,7 +388,7 @@ func TestHistoryBackfillWaitsForConsensusCatchup(t *testing.T) {
 	closed := svc.GetClosedLedgerIndex()
 	catchupHash := [32]byte{0xC2}
 	trackCatchupPeer(r, 7, closed+10)
-	r.catchupReplay.startHistoryBackfill(historySeq, historyHash, 7, 0)
+	r.catchupReplay.historyBackfill.Start(historySeq, historyHash, 7, 0)
 	r.catchupReplay.recordCatchupTarget(closed+10, catchupHash, 7)
 
 	r.catchupReplay.armHistoryBackfill()
@@ -405,15 +405,12 @@ func TestSupersededHistoryCompletionDoesNotOverwriteNewWalk(t *testing.T) {
 	r := newRouterFixture(t, withReplaySupport()).router
 	oldHash := [32]byte{0xC3}
 	newHash := [32]byte{0xC4}
-	r.catchupReplay.startHistoryBackfill(90, oldHash, 7, 10)
-	r.catchupReplay.startHistoryBackfill(190, newHash, 8, 20)
+	r.catchupReplay.historyBackfill.Start(90, oldHash, 7, 10)
+	r.catchupReplay.historyBackfill.Start(190, newHash, 8, 20)
 
-	r.catchupReplay.completeHistoryBackfill(90, oldHash, [32]byte{0xC2}, 7)
+	r.catchupReplay.historyBackfill.Complete(90, oldHash, [32]byte{0xC2}, 7)
 
-	r.catchupReplay.historyMu.Lock()
-	defer r.catchupReplay.historyMu.Unlock()
-	assert.Equal(t, catchupTarget{seq: 190, hash: newHash, peerID: 8}, r.catchupReplay.history)
-	assert.Equal(t, uint32(20), r.catchupReplay.historyFloor)
+	assert.Equal(t, historyCursor{target: catchupTarget{seq: 190, hash: newHash, peerID: 8}, floor: 20}, r.catchupReplay.historyBackfill.Next())
 }
 
 func TestBehindPeerCannotPromoteWhileNetworkTargetIsAhead(t *testing.T) {

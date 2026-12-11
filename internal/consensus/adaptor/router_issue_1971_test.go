@@ -32,7 +32,7 @@ func TestHeaderDiscoveryPreservesVerifiedReplayPipeline(t *testing.T) {
 	for i := len(links) - 1; i >= 0; i-- {
 		sendTestHeaderReply(t, r, 7, links[i])
 	}
-	require.Nil(t, r.catchupReplay.headerDiscovery)
+	require.Nil(t, r.catchupReplay.headerDiscovery.session)
 	require.True(t, r.catchupReplay.standardReplay.isActive())
 	require.Equal(t, generation, r.catchupReplay.standardReplay.generation)
 	require.NotNil(t, r.catchupReplay.fetchTracker.Find(links[0].hash))

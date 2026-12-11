@@ -185,9 +185,9 @@ func TestCatchupCoordinatorShutdownRejectsReplayAndAncestryRearm(t *testing.T) {
 	f.router.StopAcquisitions()
 	require.False(t, c.tryArmStandardReplayPipeline(f.svc, base, target.seq, target.hash, 7))
 	require.False(t, c.beginFrozenPivotRecovery(target.seq, target.hash, 7))
-	require.False(t, c.startHeaderParentDiscovery(base, target.seq, target.hash, 7, catchupSourceQuorum))
+	require.False(t, c.headerDiscovery.Start(base.Sequence(), base.Hash(), quorumTarget(target), 7))
 	require.False(t, c.standardReplay.isActive())
-	require.Nil(t, c.headerDiscovery)
+	require.Nil(t, c.headerDiscovery.session)
 	require.Empty(t, c.fetchTracker.Active())
 	require.Empty(t, c.standardReplayDrainWake)
 }

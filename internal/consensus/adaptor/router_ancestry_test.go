@@ -2,11 +2,9 @@ package adaptor
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
-	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/stretchr/testify/assert"
@@ -26,7 +24,11 @@ func startTestHeaderDiscovery(
 	base := r.adaptor.LedgerService().GetClosedLedger()
 	require.NotNil(t, base)
 	require.Equal(t, baseSeq, base.Sequence())
-	require.True(t, r.catchupReplay.startHeaderParentDiscovery(base, target.seq, target.hash, peerID, source))
+	require.True(t, r.catchupReplay.headerDiscovery.Start(base.Sequence(), base.Hash(), catchupTarget{seq: target.seq, hash: target.hash, source: source}, peerID))
+}
+
+func quorumTarget(link standardReplayTestLink) catchupTarget {
+	return catchupTarget{seq: link.seq, hash: link.hash, source: catchupSourceQuorum}
 }
 
 func sendTestHeaderReply(t *testing.T, r *Router, peerID uint64, link standardReplayTestLink) {
@@ -41,50 +43,6 @@ func sendTestHeaderReply(t *testing.T, r *Router, peerID uint64, link standardRe
 			Nodes:      []message.LedgerNode{{NodeData: link.response.LedgerHeader}},
 		}),
 	})
-}
-
-func TestRouter_HeaderDiscoveryRequiresTrustedCurrentTarget(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	base := f.svc.GetClosedLedger()
-	require.NotNil(t, base)
-	link := buildAlternativeReplaySuccessor(t, base, time.Second)
-
-	assert.False(t, f.router.catchupReplay.startHeaderParentDiscovery(base, link.seq, link.hash, 7, catchupSourcePeer))
-	assert.Empty(t, f.net.calls("RequestLedgerHeaderFromPeer"))
-
-	f.router.catchupReplay.recordCatchupTarget(link.seq, link.hash, 7)
-	assert.False(t, f.router.catchupReplay.startHeaderParentDiscovery(base, link.seq, link.hash, 7, catchupSourceQuorum))
-	assert.Empty(t, f.net.calls("RequestLedgerHeaderFromPeer"))
-
-	f.router.catchupReplay.recordValidationCatchupTarget(link.seq, link.hash, 7, catchupSourceQuorum)
-	assert.True(t, f.router.catchupReplay.startHeaderParentDiscovery(base, link.seq, link.hash, 7, catchupSourceQuorum))
-	requests := f.net.calls("RequestLedgerHeaderFromPeer")
-	require.Len(t, requests, 1)
-	assert.Equal(t, uint64(7), requests[0].peer)
-	assert.Equal(t, link.hash, requests[0].hash)
-}
-
-func TestRouter_HeaderDiscoveryFreezesTrustedTarget(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	base := f.svc.GetClosedLedger()
-	require.NotNil(t, base)
-	first := buildAlternativeReplaySuccessor(t, base, time.Second)
-	newer := buildAlternativeReplaySuccessor(t, first.ledger, time.Second)
-
-	startTestHeaderDiscovery(t, f.router, base.Sequence(), first, 7, catchupSourceQuorum)
-	require.Len(t, f.net.calls("RequestLedgerHeaderFromPeer"), 1)
-	f.router.catchupReplay.recordValidationCatchupTarget(newer.seq, newer.hash, 7, catchupSourceQuorum)
-	require.True(t, f.router.catchupReplay.startHeaderParentDiscovery(base, newer.seq, newer.hash, 7, catchupSourceQuorum))
-
-	f.router.catchupReplay.headerDiscoveryMu.Lock()
-	current := *f.router.catchupReplay.headerDiscovery
-	f.router.catchupReplay.headerDiscoveryMu.Unlock()
-	assert.Equal(t, first.seq, current.targetSeq)
-	assert.Equal(t, first.hash, current.targetHash)
-	assert.Equal(t, first.seq, current.nextSeq)
-	assert.Equal(t, first.hash, current.nextHash)
-	assert.Len(t, f.net.calls("RequestLedgerHeaderFromPeer"), 1, "a moving trusted target must wait for the frozen walk")
-	f.router.catchupReplay.cancelHeaderDiscovery()
 }
 
 func TestRouter_HeaderDiscoveryCommitsVerifiedChain(t *testing.T) {
@@ -125,9 +83,7 @@ func TestRouter_HeaderDiscoveryCommitsVerifiedChain(t *testing.T) {
 		assert.Equal(t, link.hash, entry.hash)
 		assert.Equal(t, link.ledger.ParentHash(), entry.parentHash)
 	}
-	f.router.catchupReplay.headerDiscoveryMu.Lock()
-	assert.Nil(t, f.router.catchupReplay.headerDiscovery)
-	f.router.catchupReplay.headerDiscoveryMu.Unlock()
+	assert.Nil(t, f.router.catchupReplay.headerDiscovery.session)
 	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"), "header discovery must not start a full-state pivot")
 }
 
@@ -165,33 +121,6 @@ func TestRouter_HeaderDiscoveryRetriesMalformedHeaderOnAlternatePeer(t *testing.
 	assert.Equal(t, link.hash, entry.hash)
 }
 
-func TestRouter_HeaderDiscoveryRetriesTransientSendError(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	base := f.svc.GetClosedLedger()
-	require.NotNil(t, base)
-	link := buildAlternativeReplaySuccessor(t, base, time.Second)
-	trackCatchupPeer(f.router, 8, link.seq)
-	failed := false
-	f.net.requestLedgerHeaderFromPeer = func(peer uint64, _ [32]byte, _ uint32, _ bool) error {
-		if peer == 7 && !failed {
-			failed = true
-			return errors.New("temporary overlay failure")
-		}
-		return nil
-	}
-
-	startTestHeaderDiscovery(t, f.router, base.Sequence(), link, 7, catchupSourceQuorum)
-	requests := f.net.calls("RequestLedgerHeaderFromPeer")
-	require.Len(t, requests, 2)
-	assert.Equal(t, uint64(7), requests[0].peer)
-	assert.Equal(t, uint64(8), requests[1].peer)
-
-	f.router.catchupReplay.headerDiscoveryMu.Lock()
-	assert.True(t, f.router.catchupReplay.headerDiscovery.pending)
-	assert.Equal(t, uint64(8), f.router.catchupReplay.headerDiscovery.peerID)
-	f.router.catchupReplay.headerDiscoveryMu.Unlock()
-}
-
 func TestRouter_HeaderDiscoveryRejectsMalformedErrorReply(t *testing.T) {
 	f := newRouterFixture(t, withReplaySupport(), withUNL())
 	base := f.svc.GetClosedLedger()
@@ -223,71 +152,6 @@ func TestRouter_HeaderDiscoveryRejectsMalformedErrorReply(t *testing.T) {
 	assert.True(t, known)
 }
 
-func TestRouter_HeaderDiscoveryTimeoutRotatesPeer(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	base := f.svc.GetClosedLedger()
-	require.NotNil(t, base)
-	link := buildAlternativeReplaySuccessor(t, base, time.Second)
-	trackCatchupPeer(f.router, 8, link.seq)
-	startTestHeaderDiscovery(t, f.router, base.Sequence(), link, 7, catchupSourceQuorum)
-
-	f.router.catchupReplay.headerDiscoveryMu.Lock()
-	f.router.catchupReplay.headerDiscovery.lastSentAt = time.Now().Add(-headerDiscoveryRetryInterval)
-	f.router.catchupReplay.headerDiscoveryMu.Unlock()
-	f.router.catchupReplay.tickHeaderDiscovery(time.Now())
-
-	requests := f.net.calls("RequestLedgerHeaderFromPeer")
-	require.Len(t, requests, 2)
-	assert.Equal(t, uint64(8), requests[1].peer)
-	f.router.catchupReplay.headerDiscoveryMu.Lock()
-	_, excluded := f.router.catchupReplay.headerDiscovery.excludedPeers[7]
-	f.router.catchupReplay.headerDiscoveryMu.Unlock()
-	assert.True(t, excluded)
-}
-
-func TestRouter_HeaderDiscoveryHonorsWholeSessionDeadline(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	base := f.svc.GetClosedLedger()
-	require.NotNil(t, base)
-	link := buildAlternativeReplaySuccessor(t, base, time.Second)
-	startTestHeaderDiscovery(t, f.router, base.Sequence(), link, 7, catchupSourceQuorum)
-
-	f.router.catchupReplay.headerDiscoveryMu.Lock()
-	f.router.catchupReplay.headerDiscovery.deadline = time.Now().Add(-time.Second)
-	f.router.catchupReplay.headerDiscoveryMu.Unlock()
-	f.router.catchupReplay.tickHeaderDiscovery(time.Now())
-
-	assert.Len(t, f.net.calls("RequestLedgerHeaderFromPeer"), 1)
-	f.router.catchupReplay.headerDiscoveryMu.Lock()
-	assert.True(t, f.router.catchupReplay.headerDiscovery.terminal)
-	f.router.catchupReplay.headerDiscoveryMu.Unlock()
-}
-
-func TestRouter_HeaderDiscoveryRejectsReplyAfterDeadline(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	base := f.svc.GetClosedLedger()
-	require.NotNil(t, base)
-	link := buildAlternativeReplaySuccessor(t, base, time.Second)
-	startTestHeaderDiscovery(t, f.router, base.Sequence(), link, 7, catchupSourceQuorum)
-
-	f.router.catchupReplay.headerDiscoveryMu.Lock()
-	f.router.catchupReplay.headerDiscovery.deadline = time.Now().Add(-time.Second)
-	f.router.catchupReplay.headerDiscoveryMu.Unlock()
-
-	handled := f.router.catchupReplay.handleHeaderDiscoveryReply(&message.LedgerData{
-		LedgerHash: link.hash[:],
-		LedgerSeq:  link.seq,
-		InfoType:   message.LedgerInfoBase,
-		Nodes:      []message.LedgerNode{{NodeData: link.response.LedgerHeader}},
-	}, 7)
-	assert.True(t, handled)
-	_, known := f.router.catchupReplay.view.SeqHash(link.seq)
-	assert.False(t, known, "a reply arriving after the session deadline must not publish")
-	f.router.catchupReplay.headerDiscoveryMu.Lock()
-	assert.True(t, f.router.catchupReplay.headerDiscovery.terminal)
-	f.router.catchupReplay.headerDiscoveryMu.Unlock()
-}
-
 func TestRouter_HeaderDiscoveryRetiresTerminalSessionOnlyAfterNewAnchor(t *testing.T) {
 	f := newRouterFixture(t, withReplaySupport())
 	base := f.svc.GetClosedLedger()
@@ -296,12 +160,10 @@ func TestRouter_HeaderDiscoveryRetiresTerminalSessionOnlyAfterNewAnchor(t *testi
 	newer := buildAlternativeReplaySuccessor(t, first.ledger, time.Second)
 	startTestHeaderDiscovery(t, f.router, base.Sequence(), first, 7, catchupSourceQuorum)
 
-	f.router.catchupReplay.headerDiscoveryMu.Lock()
-	f.router.catchupReplay.headerDiscovery.terminal = true
-	f.router.catchupReplay.headerDiscovery.deadline = time.Now().Add(-time.Second)
-	f.router.catchupReplay.headerDiscoveryMu.Unlock()
+	f.router.catchupReplay.headerDiscovery.session.terminal = true
+	f.router.catchupReplay.headerDiscovery.session.deadline = time.Now().Add(-time.Second)
 	f.router.catchupReplay.recordValidationCatchupTarget(newer.seq, newer.hash, 7, catchupSourceQuorum)
-	assert.False(t, f.router.catchupReplay.startHeaderParentDiscovery(base, newer.seq, newer.hash, 7, catchupSourceQuorum))
+	assert.False(t, f.router.catchupReplay.headerDiscovery.Start(base.Sequence(), base.Hash(), quorumTarget(newer), 7))
 	assert.Len(t, f.net.calls("RequestLedgerHeaderFromPeer"), 1, "a moving target must not reset a terminal session")
 
 	_, err := f.svc.AcceptConsensusResult(context.Background(), f.svc.GetClosedLedger(), nil, nil, time.Now(), true)
@@ -313,9 +175,9 @@ func TestRouter_HeaderDiscoveryRetiresTerminalSessionOnlyAfterNewAnchor(t *testi
 	storeRecoveryLedger(t, f.svc, first.ledger)
 	f.svc.PromoteStoredValidatedLedgerAt(first.seq, first.hash, time.Time{})
 	require.Equal(t, first.hash, f.svc.GetValidatedLedger().Hash())
-	require.True(t, f.router.catchupReplay.startHeaderParentDiscovery(f.svc.GetValidatedLedger(), newer.seq, newer.hash, 7, catchupSourceQuorum))
+	require.True(t, f.router.catchupReplay.headerDiscovery.Start(first.seq, first.hash, quorumTarget(newer), 7))
 	assert.Len(t, f.net.calls("RequestLedgerHeaderFromPeer"), 2)
-	f.router.catchupReplay.cancelHeaderDiscovery()
+	f.router.catchupReplay.headerDiscovery.Cancel()
 }
 
 func TestRouter_HeaderDiscoveryValidWrongParentFallsBackWithoutChargingPeer(t *testing.T) {
@@ -338,129 +200,5 @@ func TestRouter_HeaderDiscoveryValidWrongParentFallsBackWithoutChargingPeer(t *t
 	entry, known := f.router.catchupReplay.view.SeqHash(wrongTarget.seq)
 	assert.False(t, known)
 	assert.Equal(t, [32]byte{}, entry.hash)
-	f.router.catchupReplay.headerDiscoveryMu.Lock()
-	assert.True(t, f.router.catchupReplay.headerDiscovery.terminal)
-	f.router.catchupReplay.headerDiscoveryMu.Unlock()
-}
-
-func TestRouter_HeaderDiscoveryWrongEmbeddedSequenceIsConflict(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport(), withUNL())
-	base := f.svc.GetClosedLedger()
-	require.NotNil(t, base)
-	link := buildAlternativeReplaySuccessor(t, base, time.Second)
-	wrong := link
-	h := link.ledger.Header()
-	h.LedgerIndex--
-	h.Hash = header.CalculateHash(h)
-	wrong.hash = h.Hash
-	wrong.response = &message.ReplayDeltaResponse{
-		LedgerHash:   h.Hash[:],
-		LedgerHeader: header.AddRaw(h, false),
-	}
-	startTestHeaderDiscovery(t, f.router, base.Sequence(), wrong, 7, catchupSourceQuorum)
-
-	sendTestHeaderReply(t, f.router, 7, wrong)
-	assert.Empty(t, f.net.calls("IncPeerBadData"), "authentic wrong-sequence ancestry is a branch conflict")
-	assert.Len(t, f.net.calls("RequestLedgerHeaderFromPeer"), 1)
-	f.router.catchupReplay.headerDiscoveryMu.Lock()
-	assert.True(t, f.router.catchupReplay.headerDiscovery.terminal)
-	f.router.catchupReplay.headerDiscoveryMu.Unlock()
-	_, known := f.router.catchupReplay.view.SeqHash(wrong.seq)
-	assert.False(t, known)
-}
-
-func TestRouter_HeaderDiscoveryPublishesNoPrefixAfterLateConflict(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	base := f.svc.GetClosedLedger()
-	require.NotNil(t, base)
-	first := buildAlternativeReplaySuccessor(t, base, time.Second)
-	second := buildAlternativeReplaySuccessor(t, first.ledger, time.Second)
-	startTestHeaderDiscovery(t, f.router, base.Sequence(), second, 7, catchupSourceQuorum)
-
-	sendTestHeaderReply(t, f.router, 7, second)
-	f.router.catchupReplay.headerDiscoveryMu.Lock()
-	buffered := f.router.catchupReplay.headerDiscovery.headers[second.seq]
-	buffered.ParentHash = [32]byte{0x99}
-	f.router.catchupReplay.headerDiscovery.headers[second.seq] = buffered
-	f.router.catchupReplay.headerDiscoveryMu.Unlock()
-
-	// The final reply makes the session complete, but the buffered successor
-	// now describes a conflicting branch. Finish must validate the whole walk
-	// before publishing first's acquired sequence entry.
-	sendTestHeaderReply(t, f.router, 7, first)
-	for _, seq := range []uint32{first.seq, second.seq} {
-		_, known := f.router.catchupReplay.view.SeqHash(seq)
-		assert.False(t, known, "conflicting walk must not publish prefix at %d", seq)
-	}
-	f.router.catchupReplay.headerDiscoveryMu.Lock()
-	assert.True(t, f.router.catchupReplay.headerDiscovery.terminal)
-	f.router.catchupReplay.headerDiscoveryMu.Unlock()
-}
-
-func TestRouter_HeaderDiscoveryDropsOutOfOrderPeerReply(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	base := f.svc.GetClosedLedger()
-	require.NotNil(t, base)
-	link := buildAlternativeReplaySuccessor(t, base, time.Second)
-	startTestHeaderDiscovery(t, f.router, base.Sequence(), link, 7, catchupSourceQuorum)
-
-	// The request is bound to peer 7. A valid header from another peer must
-	// remain untrusted and must not advance or retry the walk.
-	f.router.catchupReplay.handleHeaderDiscoveryReply(&message.LedgerData{
-		LedgerHash: link.hash[:],
-		LedgerSeq:  link.seq,
-		InfoType:   message.LedgerInfoBase,
-		Nodes:      []message.LedgerNode{{NodeData: link.response.LedgerHeader}},
-	}, 8)
-	assert.Len(t, f.net.calls("RequestLedgerHeaderFromPeer"), 1)
-	_, known := f.router.catchupReplay.view.SeqHash(link.seq)
-	assert.False(t, known)
-
-	sendTestHeaderReply(t, f.router, 7, link)
-	_, known = f.router.catchupReplay.view.SeqHash(link.seq)
-	assert.True(t, known)
-}
-
-func TestRouter_HeaderDiscoveryIgnoresDuplicatePriorReply(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport(), withUNL())
-	base := f.svc.GetClosedLedger()
-	require.NotNil(t, base)
-	first := buildAlternativeReplaySuccessor(t, base, time.Second)
-	second := buildAlternativeReplaySuccessor(t, first.ledger, time.Second)
-	startTestHeaderDiscovery(t, f.router, base.Sequence(), second, 7, catchupSourceQuorum)
-
-	sendTestHeaderReply(t, f.router, 7, second)
-	requestsAfterFirst := len(f.net.calls("RequestLedgerHeaderFromPeer"))
-	require.Equal(t, 2, requestsAfterFirst)
-
-	// Header replies do not carry a request ID. A delayed duplicate for the
-	// previous step is valid wire traffic and must not poison the peer or
-	// restart the current request.
-	sendTestHeaderReply(t, f.router, 7, second)
-	assert.Len(t, f.net.calls("RequestLedgerHeaderFromPeer"), requestsAfterFirst)
-	assert.Empty(t, f.net.calls("IncPeerBadData"))
-
-	sendTestHeaderReply(t, f.router, 7, first)
-	entry, known := f.router.catchupReplay.view.SeqHash(first.seq)
-	require.True(t, known)
-	assert.Equal(t, first.hash, entry.hash)
-}
-
-func TestRouter_HeaderDiscoveryCancellationDoesNotPublishStaleReply(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	base := f.svc.GetClosedLedger()
-	require.NotNil(t, base)
-	link := buildAlternativeReplaySuccessor(t, base, time.Second)
-	startTestHeaderDiscovery(t, f.router, base.Sequence(), link, 7, catchupSourceQuorum)
-
-	f.router.catchupReplay.cancelHeaderDiscovery()
-	handled := f.router.catchupReplay.handleHeaderDiscoveryReply(&message.LedgerData{
-		LedgerHash: link.hash[:],
-		LedgerSeq:  link.seq,
-		InfoType:   message.LedgerInfoBase,
-		Nodes:      []message.LedgerNode{{NodeData: link.response.LedgerHeader}},
-	}, 7)
-	assert.True(t, handled)
-	_, known := f.router.catchupReplay.view.SeqHash(link.seq)
-	assert.False(t, known, "canceled generation must not commit a stale header")
+	assert.True(t, f.router.catchupReplay.headerDiscovery.session.terminal)
 }

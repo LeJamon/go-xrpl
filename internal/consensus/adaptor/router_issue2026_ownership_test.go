@@ -105,9 +105,7 @@ func TestFrozenPivotRecoveryStartsHeaderDiscoveryForUnknownSurvivorAncestry(t *t
 	r.catchupReplay.recordValidationCatchupTarget(targetSeq, targetHash, 8, catchupSourceQuorum)
 
 	assert.False(t, r.catchupReplay.beginFrozenPivotRecovery(targetSeq, targetHash, 8))
-	r.catchupReplay.headerDiscoveryMu.Lock()
-	discovery := r.catchupReplay.headerDiscovery
-	r.catchupReplay.headerDiscoveryMu.Unlock()
+	discovery := r.catchupReplay.headerDiscovery.session
 	require.NotNil(t, discovery)
 	assert.Equal(t, targetSeq, discovery.targetSeq)
 	assert.Equal(t, targetHash, discovery.targetHash)
