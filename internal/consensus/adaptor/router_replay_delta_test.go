@@ -1053,10 +1053,8 @@ func TestRouter_InitialReplaySwitchSchedulesHistoryBackfill(t *testing.T) {
 	})
 
 	require.Equal(t, []consensus.LedgerID{consensus.LedgerID(targetHash)}, engine.getLedgers())
-	r.catchupReplay.historyMu.Lock()
-	assert.Equal(t, catchupTarget{seq: anchorSeq, hash: anchorHash}, r.catchupReplay.history)
-	assert.Equal(t, closed.Sequence(), r.catchupReplay.historyFloor)
-	r.catchupReplay.historyMu.Unlock()
+	assert.Equal(t, historyCursor{target: catchupTarget{seq: anchorSeq, hash: anchorHash}, floor: closed.Sequence()},
+		r.catchupReplay.historyBackfill.Next())
 }
 
 func TestRouter_LaterPreferredInitialSwitchSchedulesHistoryBackfill(t *testing.T) {
@@ -1085,16 +1083,12 @@ func TestRouter_LaterPreferredInitialSwitchSchedulesHistoryBackfill(t *testing.T
 		initialCandidate,
 	))
 
-	r.catchupReplay.historyMu.Lock()
-	assert.Equal(t, catchupTarget{}, r.catchupReplay.history)
-	r.catchupReplay.historyMu.Unlock()
+	assert.Equal(t, catchupTarget{}, r.catchupReplay.historyBackfill.Next().target)
 
 	require.NoError(t, a.OnLedgerSwitched(WrapLedger(selected)))
 
-	r.catchupReplay.historyMu.Lock()
-	assert.Equal(t, catchupTarget{seq: anchorSeq, hash: anchorHash}, r.catchupReplay.history)
-	assert.Equal(t, closed.Sequence(), r.catchupReplay.historyFloor)
-	r.catchupReplay.historyMu.Unlock()
+	assert.Equal(t, historyCursor{target: catchupTarget{seq: anchorSeq, hash: anchorHash}, floor: closed.Sequence()},
+		r.catchupReplay.historyBackfill.Next())
 }
 
 func TestSwitchedLedgerHistoryFloorFallsBackFromForkedClosedLedger(t *testing.T) {

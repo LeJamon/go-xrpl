@@ -159,7 +159,11 @@ openLedgerMu -> mu -> historyComponent.mu -> component locks (TxQ, configCacheMu
 - `replayCommitMu` is taken before `acquisitionMu`. Publication holds
   `replayCommitMu` only through storage.
 - `acquisitionMu` guards replay generations, retries, recovery, drain
-  ownership and the failed catch-up cooldown; `historyMu` guards backfill.
+  ownership and the failed catch-up cooldown.
+- History backfill (`history_backfill.go`) guards its cursor with its own lock,
+  which is never nested with another coordinator lock. The coordinator reads
+  the cursor, does ledger and acquisition work unlocked, and commits a move only
+  while the cursor is unchanged.
 - The network view (`network_view.go`) guards peer ledger tips, ancestry and
   the catch-up target with one lock. It is a leaf: the view holds no callbacks,
   so it never calls out while locked. It may be taken under `acquisitionMu` or

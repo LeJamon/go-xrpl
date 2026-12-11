@@ -51,7 +51,7 @@ They do read and write the node store and, for replay, execute transactions.
 | Frozen-pivot recovery | `router_recovery_session.go`, `preferred_recovery.go`, `recovery_local_owner.go` | A full-state acquisition of one pinned target ledger, used as the new base when the node cannot replay forward from what it holds. |
 | Legacy delta path | `legacy_replay_completion.go` | Detached completion for single-ledger replay outside the pipeline: verified replay deltas and transaction-only acquisitions. |
 | Header discovery | `header_discovery.go` | A serial walk of parent hashes from a trusted target back to the local anchor, to authenticate the chain between them. |
-| History policy | `router_history_policy.go` | Backfill of older ledgers, newest first. At most one history acquisition runs, and never in a catch-up slot. |
+| History backfill | `history_backfill.go`, `router_history_policy.go` | Backfill of older ledgers, newest first: the walk's cursor and retention policy, and the acquisitions the coordinator starts for it. At most one history acquisition runs, and never in a catch-up slot. |
 | Fetch-pack cache | `fetchpack.go` | Briefly holds nodes from a fetch pack so a stalled acquisition can complete locally. |
 | Tx-set acquisition | `txset_acquirer.go` | Fetching a proposed transaction set by ID during a consensus round. |
 

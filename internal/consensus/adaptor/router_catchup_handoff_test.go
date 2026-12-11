@@ -189,13 +189,10 @@ func TestBusyInitialCandidateRetainsTargetForRetry(t *testing.T) {
 		consensus.LedgerID(hdr.Hash),
 	}, engine.getLedgers())
 
-	r.catchupReplay.historyMu.Lock()
-	assert.Equal(t, catchupTarget{
+	assert.Equal(t, historyCursor{target: catchupTarget{
 		seq:  hdr.LedgerIndex - 1,
 		hash: hdr.ParentHash,
-	}, r.catchupReplay.history)
-	assert.Zero(t, r.catchupReplay.historyFloor)
-	r.catchupReplay.historyMu.Unlock()
+	}}, r.catchupReplay.historyBackfill.Next())
 }
 
 func TestStoredConsensusCandidateRetriesUntilEngineAccepts(t *testing.T) {

@@ -14,7 +14,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/ledger/replayfault"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
-	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
@@ -52,7 +51,7 @@ func (c *catchupReplayCoordinator) handleStatusChange(sc *message.StatusChange, 
 
 	if sc.NewEvent == message.NodeEventLostSync {
 		c.view.ForgetStatus(peerID)
-		c.invalidateHistoryPeer(uint64(peerID))
+		c.historyBackfill.PeerGone(uint64(peerID))
 		c.adaptor.UpdatePeerLCL(uint64(peerID), consensus.LedgerID{})
 		return
 	}
@@ -1765,34 +1764,11 @@ func isReplayAvailabilityError(err message.ReplyError) bool {
 	return err == message.ReplyErrorNoNode || err == message.ReplyErrorNoLedger
 }
 
-func (c *catchupReplayCoordinator) invalidateHistoryPeer(peerID uint64) {
-	c.historyMu.Lock()
-	defer c.historyMu.Unlock()
-	if c.history.peerID == peerID {
-		c.history.peerID = 0
-	}
-}
-
-// startHistoryBackfill records the next skipped ledger to backfill after a
-// jump-adopt, bounded below by floor (the pre-jump closed seq — already
-// contiguous). The walk is serial and backward, each header naming its parent;
-// the maintenance tick arms the fetches.
-func (c *catchupReplayCoordinator) startHistoryBackfill(seq uint32, hash [32]byte, peerID uint64, floor uint32) {
-	if !c.historyPolicy.backfill || c.historyPolicy.depth == 0 || seq == 0 || seq <= floor || hash == ([32]byte{}) {
-		return
-	}
-	c.historyMu.Lock()
-	c.history = catchupTarget{seq: seq, hash: hash, peerID: peerID}
-	c.historyFloor = floor
-	c.historyResumeSeq = 0
-	c.historyMu.Unlock()
-}
-
 func (c *catchupReplayCoordinator) onLedgerSwitched(seq uint32, _ [32]byte, parentHash [32]byte, historyFloor uint32) {
 	if seq == 0 {
 		return
 	}
-	c.startHistoryBackfill(seq-1, parentHash, 0, historyFloor)
+	c.historyBackfill.Start(seq-1, parentHash, 0, historyFloor)
 }
 
 func (c *catchupReplayCoordinator) onLedgerFullyValidated(seq uint32, hash [32]byte) {
@@ -1895,256 +1871,6 @@ func (c *catchupReplayCoordinator) obsoleteCatchupVictimLocked(targetSeq uint32)
 
 func hashLess(left, right [32]byte) bool {
 	return bytes.Compare(left[:], right[:]) < 0
-}
-
-func (c *catchupReplayCoordinator) completeHistoryBackfill(seq uint32, hash, parentHash [32]byte, peerID uint64) {
-	if seq == 0 {
-		return
-	}
-	c.historyMu.Lock()
-	defer c.historyMu.Unlock()
-	if c.history.seq == seq && c.history.hash == hash {
-		c.history = catchupTarget{seq: seq - 1, hash: parentHash, peerID: peerID}
-	}
-}
-
-// armHistoryBackfill drives one backward history-backfill acquisition from the
-// maintenance tick (rippled fetchForHistory from doAdvance). Locally-held
-// ledgers advance the walk without a fetch; it ends at the gap floor, the
-// online-delete floor, or genesis. At most one ReasonHistory acquisition runs,
-// never in the consensus catch-up slot. Nothing runs while validated persists
-// are failing, since the history would fail to persist as well.
-func (c *catchupReplayCoordinator) armHistoryBackfill() {
-	if c.adaptor == nil {
-		return
-	}
-	svc := c.adaptor.LedgerService()
-	if svc == nil {
-		return
-	}
-	tip := svc.GetValidatedLedger()
-	if tip == nil {
-		return
-	}
-	c.pruneHistoryBackfill(tip.Sequence())
-	if !c.historyPolicy.backfill || c.historyPolicy.depth == 0 {
-		return
-	}
-	if c.view.Target().seq > svc.GetClosedLedgerIndex() {
-		return
-	}
-	if svc.GetValidatedLedgerIndex() != svc.GetClosedLedgerIndex() {
-		return
-	}
-	if failures, _ := svc.ValidatedPersistFailures(); failures != 0 {
-		return
-	}
-	c.retargetHistoryGap(svc, tip.Sequence())
-	c.historyMu.Lock()
-	target := c.history
-	floor := c.historyFloor
-	c.historyMu.Unlock()
-	if target.seq == 0 {
-		return
-	}
-	for skipped := 0; ; skipped++ {
-		if !c.historySequenceAllowed(target.seq) || target.seq <= floor || target.hash == ([32]byte{}) {
-			c.historyMu.Lock()
-			if c.history == target && c.historyFloor == floor {
-				c.history = catchupTarget{}
-				c.historyFloor = 0
-				c.historyResumeSeq = 0
-			}
-			c.historyMu.Unlock()
-			return
-		}
-		// Do not perform an unbounded history scan on the consensus router.
-		if skipped == historySkipBudget {
-			return
-		}
-		var (
-			held     *ledger.Ledger
-			err      error
-			notFound bool
-		)
-		func() {
-			lookupCtx, cancelLookup := context.WithTimeout(c.lifecycleContext(), 100*time.Millisecond)
-			defer cancelLookup()
-			releaseAdmission, admissionErr := svc.AcquireStateAdmission(lookupCtx)
-			if admissionErr != nil {
-				err = admissionErr
-				return
-			}
-			defer releaseAdmission()
-			held, err = svc.GetLedgerByHashContext(lookupCtx, target.hash)
-			if errors.Is(err, svcerr.ErrLedgerNotFound) || (err == nil && held == nil) {
-				notFound = true
-				return
-			}
-			if err != nil {
-				return
-			}
-			// Fully acquired ledgers can already be stored by hash without being
-			// adopted into canonical history (e.g. a previous startup candidate).
-			// Preserve that local promotion path; merely cached headers are not
-			// returned by this service lookup. Already-complete history needs no
-			// repeated transaction indexing or persistence enqueue.
-			if svc.HasCompleteLedgerHash(target.seq, target.hash) {
-				return
-			}
-			// A resident validated ledger whose persist failed only needs it
-			// queued again; its tree may not be durable yet.
-			if svc.RequeueResidentLedger(target.seq, target.hash) {
-				return
-			}
-			hdr := held.Header()
-			stateMap, snapshotErr := held.StateMapSnapshotContext(lookupCtx)
-			if snapshotErr != nil {
-				err = snapshotErr
-				return
-			}
-			txMap, snapshotErr := held.TxMapSnapshotContext(lookupCtx)
-			if snapshotErr != nil {
-				err = snapshotErr
-				return
-			}
-			// History is optional background work. Its local verification must
-			// honor the same bounded admission as the lookup, rather than park
-			// Router.Run behind a foreground state-verification lease.
-			if err = svc.IngestHistoricalLedgerWithState(lookupCtx, &hdr, stateMap, txMap); err != nil {
-				c.logger.Warn("history backfill: held ledger ingest failed", "error", err, "seq", target.seq)
-			}
-		}()
-		if notFound {
-			break
-		}
-		if err != nil {
-			// A transient read failure of known-complete history is not a
-			// reason to start another full-state network acquisition.
-			return
-		}
-		if held == nil {
-			return
-		}
-		next := catchupTarget{seq: target.seq - 1, hash: held.ParentHash(), peerID: target.peerID}
-		c.historyMu.Lock()
-		resumeSeq := c.historyResumeSeq
-		if c.history != target || c.historyFloor != floor {
-			c.historyMu.Unlock()
-			return
-		}
-		c.history = next
-		c.historyMu.Unlock()
-		if resumeSeq != 0 && resumeSeq < target.seq {
-			// The aligned anchor has been held locally. Leave the parent cursor
-			// in place so the next maintenance tick can resolve the original gap
-			// through the canonical lookup path without walking every parent.
-			return
-		}
-		target = next
-	}
-	c.historyMu.Lock()
-	stillCurrent := c.history == target && c.historyFloor == floor
-	c.historyMu.Unlock()
-	if !stillCurrent {
-		return
-	}
-	// A newer jump can leave an older, still-in-window history walk alive.
-	// Prefer the newest missing ledger instead of waiting for that walk.
-	for _, candidate := range c.fetchTracker.Active() {
-		if candidate.Reason() == inbound.ReasonHistory && candidate.Hash() != target.hash {
-			c.discardHistoryAcquisition(candidate, "newer_history_target")
-		}
-	}
-	if c.fetchTracker.CountReason(inbound.ReasonHistory) >= 1 || c.isAcquiring(target.hash) {
-		return
-	}
-	peer, ok := c.resolveAcquisitionPeer(target.seq, target.hash, target.peerID)
-	if !ok {
-		return
-	}
-	c.historyMu.Lock()
-	if c.history != target || c.historyFloor != floor {
-		c.historyMu.Unlock()
-		return
-	}
-	il := c.prepareHistoryAcquisition(target.seq, target.hash, peer)
-	c.historyMu.Unlock()
-	if il == nil {
-		return
-	}
-	c.requestHistoryAcquisition(il, peer)
-}
-
-// retargetHistoryGap points the walk at the newest ledger missing from the
-// completed set when the walk is idle or below it (rippled doAdvance →
-// prevMissing). A failed persist opens a hole after the walk has passed, so a
-// cursor that only moves backward would never revisit it. The walk stops at
-// the newest completed ledger beneath the hole.
-func (c *catchupReplayCoordinator) retargetHistoryGap(svc *service.Service, tip uint32) {
-	missing, ok := svc.NewestMissingLedger(tip)
-	if !ok || !c.historySequenceAllowed(missing) {
-		return
-	}
-	gapSeq := missing
-	c.historyMu.Lock()
-	current := c.history
-	resumeSeq := c.historyResumeSeq
-	c.historyMu.Unlock()
-	if missing < current.seq && (resumeSeq == 0 || resumeSeq != missing) {
-		return
-	}
-	lookupCtx, cancelLookup := context.WithTimeout(c.lifecycleContext(), 100*time.Millisecond)
-	hash, targetSeq, ok, err := svc.CleanerReacquireTarget(lookupCtx, missing)
-	cancelLookup()
-	if err != nil || !ok || targetSeq < missing || targetSeq >= tip {
-		return
-	}
-	floor, _ := svc.CompleteLedgerBelow(gapSeq)
-	c.historyMu.Lock()
-	if c.history == current {
-		c.history = catchupTarget{seq: targetSeq, hash: hash, peerID: current.peerID}
-		c.historyFloor = floor
-		if targetSeq == gapSeq {
-			c.historyResumeSeq = 0
-		} else {
-			c.historyResumeSeq = gapSeq
-		}
-	}
-	c.historyMu.Unlock()
-}
-
-func (c *catchupReplayCoordinator) prepareHistoryAcquisition(seq uint32, hash [32]byte, peerID uint64) *inbound.Ledger {
-	if c.stoppedForShutdown() {
-		return nil
-	}
-	if !c.historySequenceAllowed(seq) || c.replayer.Has(hash) {
-		return nil
-	}
-	il, created := c.fetchTracker.GetOrCreateWithSequence(hash, seq, func() *inbound.Ledger {
-		return inbound.NewHistory(hash, seq, peerID, c.logger, c.acquisitionOpts()...)
-	})
-	if !created {
-		return nil
-	}
-	return il
-}
-
-// requestHistoryAcquisition requests a skipped historical ledger (header +
-// state) over legacy mtGET_LEDGER. Replay-delta doesn't apply: the walk is
-// backward, so the parent is never locally available.
-func (c *catchupReplayCoordinator) requestHistoryAcquisition(il *inbound.Ledger, peerID uint64) {
-	if c.stoppedForShutdown() {
-		return
-	}
-	hash := il.Hash()
-	c.logger.Info("starting history backfill acquisition",
-		"seq", il.Seq(),
-		"hash", fmt.Sprintf("%x", hash[:8]),
-		"peer", peerID,
-		"ledger_history", c.historyPolicy.depth,
-	)
-	c.requestLedgerBase(il, peerID, "failed to request history ledger base from peer")
 }
 
 // FetchInfo returns the inbound-ledger acquisition snapshot served by the
@@ -3771,7 +3497,7 @@ func (c *catchupReplayCoordinator) publishInboundLedger(result *acquisitionCompl
 		if recoveryTarget {
 			c.completeStoredConsensusRecovery(h.LedgerIndex, h.Hash, h.ParentHash, false)
 		} else {
-			c.completeHistoryBackfill(h.LedgerIndex, h.Hash, h.ParentHash, peerID)
+			c.historyBackfill.Complete(h.LedgerIndex, h.Hash, h.ParentHash, peerID)
 		}
 		return
 	}

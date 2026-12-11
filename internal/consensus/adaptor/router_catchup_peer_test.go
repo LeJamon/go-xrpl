@@ -409,7 +409,7 @@ func TestRouter_HistoryPeerNotFoundDoesNotHotLoop(t *testing.T) {
 		withPeerSessions(&testPeerSessions{connected: map[peermanagement.PeerID]bool{1: true}}))
 	trackCatchupPeer(r, 1, svc.GetClosedLedgerIndex())
 	failBaseRequests(sender, map[uint64]error{1: peermanagement.ErrPeerNotFound})
-	r.catchupReplay.startHistoryBackfill(targetSeq, targetHash, 1, 0)
+	r.catchupReplay.historyBackfill.Start(targetSeq, targetHash, 1, 0)
 
 	for range 20 {
 		r.maintenanceTick()
@@ -419,10 +419,7 @@ func TestRouter_HistoryPeerNotFoundDoesNotHotLoop(t *testing.T) {
 	il := r.catchupReplay.fetchTracker.Find(targetHash)
 	require.NotNil(t, il)
 	assert.Empty(t, il.Peers())
-	r.catchupReplay.historyMu.Lock()
-	preferred := r.catchupReplay.history.peerID
-	r.catchupReplay.historyMu.Unlock()
-	assert.Zero(t, preferred)
+	assert.Zero(t, r.catchupReplay.historyBackfill.Next().target.peerID)
 }
 
 func TestRouter_GenericAcquisitionRetargetsDisconnectedPeer(t *testing.T) {

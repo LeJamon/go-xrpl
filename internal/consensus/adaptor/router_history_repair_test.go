@@ -227,14 +227,10 @@ func TestHistoryBackfillRefreshesSameSequenceHash(t *testing.T) {
 	relational.fail(hole, 0)
 	tip := svc.GetValidatedLedgerIndex()
 	r, _ := newHistoryRepairRouter(t, svc, tip-2)
-	r.catchupReplay.historyMu.Lock()
-	r.catchupReplay.history = catchupTarget{seq: hole, hash: [32]byte{0xFA}, peerID: 42}
-	r.catchupReplay.historyMu.Unlock()
+	r.catchupReplay.historyBackfill.Start(hole, [32]byte{0xFA}, 42, 0)
 
 	r.catchupReplay.retargetHistoryGap(svc, tip)
-	r.catchupReplay.historyMu.Lock()
-	target := r.catchupReplay.history
-	r.catchupReplay.historyMu.Unlock()
+	target := r.catchupReplay.historyBackfill.Next().target
 	canonical, ok, err := svc.CanonicalLedgerHash(context.Background(), hole)
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -243,13 +239,9 @@ func TestHistoryBackfillRefreshesSameSequenceHash(t *testing.T) {
 	require.Equal(t, uint64(42), target.peerID)
 	require.Equal(t, acquired.Hash(), canonical)
 
-	r.catchupReplay.historyMu.Lock()
-	r.catchupReplay.history = catchupTarget{seq: hole + 1, hash: [32]byte{0xFB}, peerID: 43}
-	r.catchupReplay.historyMu.Unlock()
+	r.catchupReplay.historyBackfill.Start(hole+1, [32]byte{0xFB}, 43, 0)
 	r.catchupReplay.retargetHistoryGap(svc, tip)
-	r.catchupReplay.historyMu.Lock()
-	target = r.catchupReplay.history
-	r.catchupReplay.historyMu.Unlock()
+	target = r.catchupReplay.historyBackfill.Next().target
 	require.Equal(t, uint32(hole+1), target.seq)
 	require.Equal(t, [32]byte{0xFB}, target.hash)
 	require.Equal(t, uint64(43), target.peerID)
@@ -309,7 +301,7 @@ func TestHistoryBackfillRequestsAndRepairsMissingDeepAnchor(t *testing.T) {
 	storedAnchor, err = base.Fetch(t.Context(), nodestore.Hash256(anchorHash))
 	require.NoError(t, err)
 	require.NotNil(t, storedAnchor)
-	r.catchupReplay.completeHistoryBackfill(256, anchor.Hash(), anchor.ParentHash(), calls[0].peer)
+	r.catchupReplay.historyBackfill.Complete(256, anchor.Hash(), anchor.ParentHash(), calls[0].peer)
 	r.catchupReplay.armHistoryBackfill()
 	calls = sender.calls("RequestLedgerBaseFromPeer")
 	require.Len(t, calls, 2)
