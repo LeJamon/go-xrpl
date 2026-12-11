@@ -395,13 +395,11 @@ func (c *catchupReplayCoordinator) retireLocallySatisfiedLedger(seq uint32, hash
 	}
 	handoffComplete := c.consensusHandoffComplete(seq, hash)
 
-	c.replayCommitMu.Lock()
-	c.acquisitionMu.Lock()
+	c.lockCommit()
 	c.clearFrozenPivotPendingLocked(seq, hash)
 	if c.standardReplay.isActive() && c.standardReplay.pivotHandoff != nil &&
 		c.standardReplay.pivotSeq == seq && c.standardReplay.pivotHash == hash {
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		return false
 	}
 	retirement := standardReplayRetirement{}
@@ -430,8 +428,7 @@ func (c *catchupReplayCoordinator) retireLocallySatisfiedLedger(seq uint32, hash
 		c.consensusRecovery.stepHash = [32]byte{}
 		releasedRecovery = true
 	}
-	c.acquisitionMu.Unlock()
-	c.replayCommitMu.Unlock()
+	c.unlockCommit()
 
 	retiredLegacy := len(retirement.ledgers)
 	c.retireStandardReplay(retirement)
@@ -557,15 +554,13 @@ func (c *catchupReplayCoordinator) rearmFrozenPivotAcquisition(
 		return false
 	}
 
-	c.replayCommitMu.Lock()
-	c.acquisitionMu.Lock()
+	c.lockCommit()
 	if !c.standardReplay.isActive() || c.standardReplay.generation != generation ||
 		c.standardReplay.isPivotReady() || c.standardReplay.pivotHandoff != nil ||
 		c.standardReplay.pivotSeq != seq || c.standardReplay.pivotHash != hash ||
 		c.fetchTracker.Find(hash) != nil || c.replayer.Has(hash) ||
 		!c.canAdmitCatchupLocked(hash, maxConcurrentSpeculativeCatchup) {
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		return false
 	}
 	admission := c.startFrozenPivotReplacementLocked(seq, hash, peerID)
@@ -580,7 +575,7 @@ func (c *catchupReplayCoordinator) rearmFrozenPivotAcquisition(
 			c.consensusRecovery.stepHash = hash
 		}
 	}
-	c.unlockAcquisition(&c.replayCommitMu)
+	c.unlockCommit()
 	if acquisition == nil {
 		return false
 	}
@@ -717,35 +712,29 @@ func (c *catchupReplayCoordinator) retargetFrozenPivot(
 		return false
 	}
 
-	c.replayCommitMu.Lock()
-	c.acquisitionMu.Lock()
+	c.lockCommit()
 	stallCurrent := reason == frozenPivotRetargetStalled && c.standardReplay.isPivotReady() &&
 		!c.standardReplay.isApplying() && c.standardReplay.stalledSamples >= standardReplayStallWindows
 	if !c.standardReplay.isActive() || c.standardReplay.generation != generation ||
 		c.standardReplay.anchorSeq != frontierSeq || !stallCurrent {
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		return false
 	}
-	c.acquisitionMu.Unlock()
-	c.replayCommitMu.Unlock()
+	c.unlockCommit()
 	return c.reserveStandardReplayReplacement(generation, target.seq, target.hash, peerID, now)
 }
 
 func (c *catchupReplayCoordinator) failFrozenPivotHandoff(handoff standardReplayPivotHandoff) bool {
-	c.replayCommitMu.Lock()
-	c.acquisitionMu.Lock()
+	c.lockCommit()
 	if !c.standardReplayPivotHandoffMatchesLocked(handoff) || c.standardReplay.isPivotReady() {
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		return false
 	}
 	retired := c.cancelStandardReplayPipelineLocked("pivot_handoff_failed")
 	if c.consensusRecovery.stepHash == handoff.hash {
 		c.consensusRecovery.stepHash = [32]byte{}
 	}
-	c.acquisitionMu.Unlock()
-	c.replayCommitMu.Unlock()
+	c.unlockCommit()
 	c.retireStandardReplay(retired)
 	return true
 }

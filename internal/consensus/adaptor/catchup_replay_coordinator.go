@@ -22,12 +22,14 @@ import (
 // and ledger callbacks may execute concurrently with the router loop.
 //
 // acquisitionMu guards replay generations, retries, recovery, and drain ownership.
-// Canonical publication and cancellation take replayCommitMu before acquisitionMu;
-// publication holds replayCommitMu only through storage. Router-side completion
-// rechecks the generation before advancing the anchor. Acquisition retirement
-// and worker waits occur after releasing these locks. A request that fails with
-// a peer disconnect under acquisitionMu queues the peer in disconnectedPeers;
-// the holder reports it through unlockAcquisition once the locks are released.
+// lockCommit takes replayCommitMu before acquisitionMu; unlockCommit releases
+// both. Publication holds replayCommitMu only through storage, after releasing
+// acquisitionMu early or having taken replayCommitMu alone (lockCommitContext
+// polls for it). Router-side completion rechecks the generation before
+// advancing the anchor. Acquisition retirement and worker waits occur after
+// releasing these locks. A request that fails with a peer disconnect under
+// acquisitionMu queues the peer in disconnectedPeers; the holder reports it
+// once the locks are released.
 // acquisitionMu also guards the failed catch-up cooldown. The network view
 // (peers, ancestry, target) locks itself as a leaf: it may be taken under
 // acquisitionMu or the header discovery lock and never calls out. Header
@@ -327,8 +329,7 @@ func (c *catchupReplayCoordinator) stopAcquisitions() (legacy, replay int) {
 	if c == nil || !c.beginShutdown() {
 		return 0, 0
 	}
-	c.replayCommitMu.Lock()
-	c.acquisitionMu.Lock()
+	c.lockCommit()
 	var legacyLedgers []*inbound.Ledger
 	if c.fetchTracker != nil {
 		legacyLedgers = c.fetchTracker.Stop()
@@ -342,8 +343,7 @@ func (c *catchupReplayCoordinator) stopAcquisitions() (legacy, replay int) {
 	c.pendingFrozenPivot = frozenPivotPendingIntent{}
 	c.lastHandoffSeq = 0
 	c.catchupFailures = nil
-	c.acquisitionMu.Unlock()
-	c.replayCommitMu.Unlock()
+	c.unlockCommit()
 	c.localReplayMu.Lock()
 	c.localReplayCandidates = nil
 	c.localReplayMu.Unlock()

@@ -102,8 +102,7 @@ func TestRouterReplayPublicationKeepsMessageLanesResponsive(t *testing.T) {
 			case <-time.After(progressTimeout):
 				t.Fatal("replay did not reach post-apply durable state verification")
 			}
-			require.True(t, c.replayCommitMu.TryLock(), "cold verification held the replay publication mutex")
-			c.replayCommitMu.Unlock()
+			require.True(t, c.commitLockFree(), "cold verification held the replay publication mutex")
 
 			tail := links[1]
 			acquisition <- &peermanagement.InboundMessage{

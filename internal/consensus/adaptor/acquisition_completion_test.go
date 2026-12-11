@@ -130,13 +130,7 @@ func TestAcquisitionCompletionKeepsRouterAndSuccessorCollectionResponsive(t *tes
 			case <-time.After(progressTimeout):
 				t.Fatal("completion did not reach durable verification")
 			}
-			require.Eventually(t, func() bool {
-				if !c.replayCommitMu.TryLock() {
-					return false
-				}
-				c.replayCommitMu.Unlock()
-				return true
-			}, progressTimeout, time.Millisecond, "full-state walk held publication lock")
+			require.Eventually(t, c.commitLockFree, progressTimeout, time.Millisecond, "full-state walk held publication lock")
 			for _, link := range links {
 				acquisition <- &peermanagement.InboundMessage{PeerID: 7, Type: message.TypeLedgerData,
 					Payload: encodePayload(t, &message.LedgerData{LedgerHash: link.hash[:], LedgerSeq: link.seq,

@@ -1755,6 +1755,36 @@ func (c *catchupReplayCoordinator) unlockAcquisition(outer ...*sync.Mutex) {
 	}
 }
 
+// lockCommit takes replayCommitMu, then acquisitionMu: the only order in which
+// both are held.
+func (c *catchupReplayCoordinator) lockCommit() {
+	c.replayCommitMu.Lock()
+	c.acquisitionMu.Lock()
+}
+
+func (c *catchupReplayCoordinator) unlockCommit() {
+	c.unlockAcquisition(&c.replayCommitMu)
+}
+
+// lockCommitContext takes replayCommitMu alone, polling so that a canceled
+// publication stops waiting.
+func (c *catchupReplayCoordinator) lockCommitContext(ctx context.Context) bool {
+	for {
+		if c.replayCommitMu.TryLock() {
+			return true
+		}
+		timer := time.NewTimer(time.Millisecond)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				<-timer.C
+			}
+			return false
+		case <-timer.C:
+		}
+	}
+}
+
 func isAcquisitionDisconnectError(err error) bool {
 	return errors.Is(err, peermanagement.ErrPeerNotFound) ||
 		errors.Is(err, peermanagement.ErrConnectionClosed)
@@ -1785,8 +1815,7 @@ func (c *catchupReplayCoordinator) onLedgerFullyValidated(seq uint32, hash [32]b
 	removed := make(map[[32]byte]struct{})
 	var legacy []*inbound.Ledger
 
-	c.replayCommitMu.Lock()
-	c.acquisitionMu.Lock()
+	c.lockCommit()
 	for _, candidate := range c.fetchTracker.Active() {
 		if candidate.Reason() != inbound.ReasonConsensus ||
 			candidate.Seq() != seq || candidate.Hash() == hash {
@@ -1825,8 +1854,7 @@ func (c *catchupReplayCoordinator) onLedgerFullyValidated(seq uint32, hash [32]b
 	if _, ok := removed[c.consensusRecovery.targetHash]; ok {
 		c.consensusRecovery = consensusRecovery{}
 	}
-	c.acquisitionMu.Unlock()
-	c.replayCommitMu.Unlock()
+	c.unlockCommit()
 
 	c.recordValidationCatchupTarget(seq, hash, 0, catchupSourceQuorum)
 
@@ -1972,15 +2000,13 @@ func (c *catchupReplayCoordinator) ClearFetchInfo() {
 	if c.stoppedForShutdown() {
 		return
 	}
-	c.replayCommitMu.Lock()
-	c.acquisitionMu.Lock()
+	c.lockCommit()
 	ledgers := c.fetchTracker.Clear()
 	for _, il := range ledgers {
 		c.restoreReplayFallbackLocked(il)
 	}
 	retirement := c.cancelStandardReplayPipelineLocked("fetch_info_clear")
-	c.acquisitionMu.Unlock()
-	c.replayCommitMu.Unlock()
+	c.unlockCommit()
 	c.retireLegacyAcquisitions(ledgers)
 	c.retireStandardReplay(retirement)
 }
@@ -3175,8 +3201,7 @@ func (c *catchupReplayCoordinator) removeInboundAcquisitionWithSession(
 	if il == nil {
 		return standardReplayRetirement{}, false, false
 	}
-	c.replayCommitMu.Lock()
-	c.acquisitionMu.Lock()
+	c.lockCommit()
 	owned := c.ownsFrozenPivotAcquisitionLocked(il)
 	removed := false
 	if discard {
@@ -3194,8 +3219,7 @@ func (c *catchupReplayCoordinator) removeInboundAcquisitionWithSession(
 			c.consensusRecovery.stepHash = [32]byte{}
 		}
 	}
-	c.acquisitionMu.Unlock()
-	c.replayCommitMu.Unlock()
+	c.unlockCommit()
 	return retirement, owned, removed
 }
 

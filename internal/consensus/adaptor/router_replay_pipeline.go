@@ -266,12 +266,10 @@ func (c *catchupReplayCoordinator) advanceStandardReplayAnchor(
 		return identity, standardReplayRetirement{}, true
 	}
 
-	c.replayCommitMu.Lock()
-	c.acquisitionMu.Lock()
+	c.lockCommit()
 	if !c.standardReplayIdentityMatchesLocked(identity) {
 		current := c.standardReplayIdentityLocked()
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		return current, standardReplayRetirement{}, false
 	}
 
@@ -283,15 +281,13 @@ func (c *catchupReplayCoordinator) advanceStandardReplayAnchor(
 	for _, link := range links {
 		if link.seq != anchorSeq+1 || link.parentHash != anchorHash || link.hash == ([32]byte{}) {
 			current := c.standardReplayIdentityLocked()
-			c.acquisitionMu.Unlock()
-			c.replayCommitMu.Unlock()
+			c.unlockCommit()
 			return current, standardReplayRetirement{}, false
 		}
 		if entry := c.standardReplay.entries[link.seq]; entry != nil &&
 			(entry.hash != link.hash || entry.parentHash != link.parentHash) {
 			current := c.standardReplayIdentityLocked()
-			c.acquisitionMu.Unlock()
-			c.replayCommitMu.Unlock()
+			c.unlockCommit()
 			return current, standardReplayRetirement{}, false
 		}
 		anchorSeq = link.seq
@@ -299,8 +295,7 @@ func (c *catchupReplayCoordinator) advanceStandardReplayAnchor(
 	}
 	if base == nil || base.Sequence() != anchorSeq || base.Hash() != anchorHash {
 		current := c.standardReplayIdentityLocked()
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		return current, standardReplayRetirement{}, false
 	}
 
@@ -344,8 +339,7 @@ func (c *catchupReplayCoordinator) advanceStandardReplayAnchor(
 	}
 	c.updateStandardReplayHeadBlockLocked(time.Now())
 	updated := c.standardReplayIdentityLocked()
-	c.acquisitionMu.Unlock()
-	c.replayCommitMu.Unlock()
+	c.unlockCommit()
 	if startDrain {
 		c.scheduleStandardReplayDrain()
 	}
@@ -441,43 +435,37 @@ func (c *catchupReplayCoordinator) reconcileStandardReplayAfterHeaderDiscovery(
 		bySeq[h.LedgerIndex] = h
 	}
 
-	c.replayCommitMu.Lock()
-	c.acquisitionMu.Lock()
+	c.lockCommit()
 	if !c.standardReplay.isActive() {
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		return
 	}
 	if !c.standardReplay.isPivotReady() || c.standardReplay.anchorSeq < baseSeq ||
 		(c.standardReplay.anchorSeq == baseSeq && c.standardReplay.anchorHash != baseHash) ||
 		targetHash == ([32]byte{}) {
 		retired := c.cancelStandardReplayPipelineLocked("header_discovery_conflict")
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		c.retireStandardReplay(retired)
 		return
 	}
 	if targetSeq < c.standardReplay.anchorSeq {
 		if !c.standardReplayChainReachesAnchorLocked(targetSeq, targetHash) {
 			retired := c.cancelStandardReplayPipelineLocked("header_discovery_conflict")
-			c.acquisitionMu.Unlock()
-			c.replayCommitMu.Unlock()
+			c.unlockCommit()
 			c.retireStandardReplay(retired)
 			return
 		}
 		// The replay already advanced beyond the frozen discovery target while
 		// headers were in flight. The proven target is an ancestor, so it must
 		// not lower the active pipeline's frontier or discard its prepared tail.
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		return
 	}
 	if c.standardReplay.anchorSeq > baseSeq {
 		anchor, ok := bySeq[c.standardReplay.anchorSeq]
 		if !ok || anchor.Hash != c.standardReplay.anchorHash {
 			retired := c.cancelStandardReplayPipelineLocked("header_discovery_conflict")
-			c.acquisitionMu.Unlock()
-			c.replayCommitMu.Unlock()
+			c.unlockCommit()
 			c.retireStandardReplay(retired)
 			return
 		}
@@ -606,8 +594,7 @@ func (c *catchupReplayCoordinator) reconcileStandardReplayAfterHeaderDiscovery(
 		}
 	}
 	c.updateStandardReplayHeadBlockLocked(time.Now())
-	c.acquisitionMu.Unlock()
-	c.replayCommitMu.Unlock()
+	c.unlockCommit()
 	if discardedEntries > 0 {
 		c.logStandardReplayCancellation(
 			"header_discovery_conflict",
@@ -958,18 +945,15 @@ func (c *catchupReplayCoordinator) cancelStandardReplayPipelineIdentity(
 	identity standardReplayIdentity,
 	reason string,
 ) (standardReplayIdentity, bool) {
-	c.replayCommitMu.Lock()
-	c.acquisitionMu.Lock()
+	c.lockCommit()
 	if !c.standardReplayIdentityMatchesLocked(identity) {
 		current := c.standardReplayIdentityLocked()
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		return current, false
 	}
 	retired := c.cancelStandardReplayPipelineLocked(reason)
 	current := c.standardReplayIdentityLocked()
-	c.acquisitionMu.Unlock()
-	c.replayCommitMu.Unlock()
+	c.unlockCommit()
 	c.retireStandardReplay(retired)
 	return current, true
 }

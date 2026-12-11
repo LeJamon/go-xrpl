@@ -1051,7 +1051,7 @@ func TestStandardReplayCancellationWaitsBeforeInvalidatingGeneration(t *testing.
 		entries:    make(map[uint32]*standardReplayEntry),
 	}
 
-	r.catchupReplay.replayCommitMu.Lock()
+	release := r.catchupReplay.holdCommit()
 	done := make(chan struct{})
 	go func() {
 		r.StopAcquisitions()
@@ -1065,7 +1065,7 @@ func TestStandardReplayCancellationWaitsBeforeInvalidatingGeneration(t *testing.
 	require.True(t, r.catchupReplay.standardReplay.isActive())
 	require.Equal(t, uint64(7), r.catchupReplay.standardReplay.generation)
 
-	r.catchupReplay.replayCommitMu.Unlock()
+	release()
 	require.Eventually(t, func() bool {
 		select {
 		case <-done:

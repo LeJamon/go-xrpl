@@ -156,8 +156,11 @@ openLedgerMu -> mu -> historyComponent.mu -> component locks (TxQ, configCacheMu
 **Catch-up replay coordinator**
 (`internal/consensus/adaptor/catchup_replay_coordinator.go`, type comment):
 
-- `replayCommitMu` is taken before `acquisitionMu`. Publication holds
-  `replayCommitMu` only through storage.
+- `replayCommitMu` is taken before `acquisitionMu`. A section that starts
+  with both takes them with `lockCommit` and releases them with `unlockCommit`.
+  Publication holds `replayCommitMu` only through storage: it may release
+  `acquisitionMu` early, or take `replayCommitMu` alone (`lockCommitContext`
+  polls for it so cancellation ends the wait) and then `acquisitionMu`.
 - `acquisitionMu` guards replay generations, retries, recovery, drain
   ownership and the failed catch-up cooldown.
 - History backfill (`history_backfill.go`) guards its cursor with its own lock,
