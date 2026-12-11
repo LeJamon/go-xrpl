@@ -9,9 +9,10 @@
 //     struct, and one codecs entry: payload cap, bounded repeated root
 //     fields, and the protobuf codec.
 //  3. Add one messageDescriptors entry: inbound peer lane, overlay route,
-//     feature gate, outbound send class and traffic category.
-//  4. Write the handler: a handleLocally case when the overlay consumes
-//     the message (routeNone, or a pre-forward observer), otherwise the
+//     feature gate, overlay handler, outbound send class and traffic
+//     category.
+//  4. Write the handler: the entry's handle when the overlay consumes the
+//     message (routeNone, or a pre-forward observer), otherwise the
 //     consumer of the route's channel.
 //
 // The completeness and pinning tests in message_descriptor_test.go and

@@ -45,9 +45,11 @@ type featureGate struct {
 // message type. The wire codec, payload cap and collection limits live in
 // the message package's codec table.
 type messageDescriptor struct {
-	lane     inboundLane
-	route    overlayRoute
-	gate     *featureGate
+	lane  inboundLane
+	route overlayRoute
+	gate  *featureGate
+	// handle is the overlay's own handler, run before forwarding to route.
+	handle   func(*Overlay, Event)
 	outbound OutboundSendClass
 	traffic  TrafficCategory
 }
@@ -67,146 +69,162 @@ func ledgerReplayGate(reason string) *featureGate {
 }
 
 // messageDescriptors is indexed by message type; a nil slot is unlisted.
-var messageDescriptors = [...]*messageDescriptor{
-	message.TypeManifests: {
-		lane:     laneManifests,
-		route:    routeGeneral,
-		outbound: OutboundClassOrdinary,
-		traffic:  CategoryManifests,
-	},
-	message.TypePing: {
-		lane:     laneGeneral,
-		route:    routeNone,
-		outbound: OutboundClassControl,
-		traffic:  CategoryBase,
-	},
-	message.TypeCluster: {
-		lane:     laneGeneral,
-		route:    routeNone,
-		outbound: OutboundClassOrdinary,
-		traffic:  CategoryCluster,
-	},
-	message.TypeEndpoints: {
-		lane:     laneGeneral,
-		route:    routeNone,
-		outbound: OutboundClassOrdinary,
-		traffic:  CategoryOverlay,
-	},
-	message.TypeTransaction: {
-		lane:     laneGeneral,
-		route:    routeTransaction,
-		outbound: OutboundClassOrdinary,
-		traffic:  CategoryTransaction,
-	},
-	message.TypeGetLedger: {
-		lane:     laneGeneral,
-		route:    routeGeneral,
-		outbound: OutboundClassOrdinary,
-		traffic:  CategoryUnknown,
-	},
-	message.TypeLedgerData: {
-		lane:     laneAcquisition,
-		route:    routeLedgerData,
-		outbound: OutboundClassOrdinary,
-		traffic:  CategoryUnknown,
-	},
-	message.TypeProposeLedger: {
-		lane:     laneConsensus,
-		route:    routeConsensus,
-		outbound: OutboundClassConsensus,
-		traffic:  CategoryProposal,
-	},
-	// The overlay refreshes per-peer ledger state and peer_status before the
-	// router sees the same frame.
-	message.TypeStatusChange: {
-		lane:     laneConsensusControl,
-		route:    routeConsensusControl,
-		outbound: OutboundClassControl,
-		traffic:  CategoryBase,
-	},
-	message.TypeHaveSet: {
-		lane:     laneConsensusControl,
-		route:    routeConsensusControl,
-		outbound: OutboundClassControl,
-		traffic:  CategoryUnknown,
-	},
-	message.TypeValidation: {
-		lane:     laneConsensus,
-		route:    routeConsensus,
-		outbound: OutboundClassConsensus,
-		traffic:  CategoryValidation,
-	},
-	message.TypeGetObjects: {
-		lane:     laneAcquisition,
-		route:    routeNone,
-		outbound: OutboundClassOrdinary,
-		traffic:  CategoryUnknown,
-	},
-	// Accepted without a vpReduceRelay gate, as rippled does: the feature
-	// governs what we send, and applying a squelch only suppresses our own
-	// relaying.
-	message.TypeSquelch: {
-		lane:     laneGeneral,
-		route:    routeNone,
-		outbound: OutboundClassControl,
-		traffic:  CategorySquelch,
-	},
-	message.TypeValidatorListCollection: {
-		lane:     laneConsensus,
-		route:    routeConsensus,
-		outbound: OutboundClassConsensus,
-		traffic:  CategoryValidatorList,
-	},
-	message.TypeProofPathReq: {
-		lane:     laneGeneral,
-		route:    routeNone,
-		gate:     ledgerReplayGate("proof path request disabled"),
-		outbound: OutboundClassOrdinary,
-		traffic:  CategoryProofPathRequest,
-	},
-	message.TypeProofPathResponse: {
-		lane:     laneAcquisition,
-		route:    routeLedgerData,
-		gate:     ledgerReplayGate("proof path response disabled"),
-		outbound: OutboundClassOrdinary,
-		traffic:  CategoryProofPathResponse,
-	},
-	message.TypeReplayDeltaReq: {
-		lane:     laneGeneral,
-		route:    routeNone,
-		gate:     ledgerReplayGate("replay delta request disabled"),
-		outbound: OutboundClassOrdinary,
-		traffic:  CategoryReplayDeltaRequest,
-	},
-	message.TypeReplayDeltaResponse: {
-		lane:     laneAcquisition,
-		route:    routeLedgerData,
-		gate:     ledgerReplayGate("replay delta response disabled"),
-		outbound: OutboundClassOrdinary,
-		traffic:  CategoryReplayDeltaResponse,
-	},
-	message.TypeHaveTransactions: {
-		lane:  laneGeneral,
-		route: routeNone,
-		gate: &featureGate{
-			feature:            FeatureTxReduceRelay,
-			localTxReduceRelay: true,
-			reason:             "have-transactions-unnegotiated",
+var messageDescriptors []*messageDescriptor
+
+// The handlers reach describeMessage through the send path, so a
+// package-level initializer would be an initialization cycle.
+func init() {
+	messageDescriptors = []*messageDescriptor{
+		message.TypeManifests: {
+			lane:     laneManifests,
+			route:    routeGeneral,
+			outbound: OutboundClassOrdinary,
+			traffic:  CategoryManifests,
 		},
-		outbound: OutboundClassOrdinary,
-		traffic:  CategoryHaveTransactions,
-	},
-	message.TypeTransactions: {
-		lane:  laneGeneral,
-		route: routeNone,
-		gate: &featureGate{
-			feature:            FeatureTxReduceRelay,
-			localTxReduceRelay: true,
-			reason:             "transactions-batch-unnegotiated",
+		message.TypePing: {
+			lane:     laneGeneral,
+			route:    routeNone,
+			handle:   (*Overlay).handlePingMessage,
+			outbound: OutboundClassControl,
+			traffic:  CategoryBase,
 		},
-		outbound: OutboundClassOrdinary,
-		traffic:  CategoryRequestedTransactions,
-	},
+		message.TypeCluster: {
+			lane:     laneGeneral,
+			route:    routeNone,
+			handle:   (*Overlay).handleClusterMessage,
+			outbound: OutboundClassOrdinary,
+			traffic:  CategoryCluster,
+		},
+		message.TypeEndpoints: {
+			lane:     laneGeneral,
+			route:    routeNone,
+			handle:   (*Overlay).handleEndpointsMessage,
+			outbound: OutboundClassOrdinary,
+			traffic:  CategoryOverlay,
+		},
+		message.TypeTransaction: {
+			lane:     laneGeneral,
+			route:    routeTransaction,
+			outbound: OutboundClassOrdinary,
+			traffic:  CategoryTransaction,
+		},
+		message.TypeGetLedger: {
+			lane:     laneGeneral,
+			route:    routeGeneral,
+			outbound: OutboundClassOrdinary,
+			traffic:  CategoryUnknown,
+		},
+		message.TypeLedgerData: {
+			lane:     laneAcquisition,
+			route:    routeLedgerData,
+			outbound: OutboundClassOrdinary,
+			traffic:  CategoryUnknown,
+		},
+		message.TypeProposeLedger: {
+			lane:     laneConsensus,
+			route:    routeConsensus,
+			outbound: OutboundClassConsensus,
+			traffic:  CategoryProposal,
+		},
+		// The overlay refreshes per-peer ledger state and peer_status before the
+		// router sees the same frame.
+		message.TypeStatusChange: {
+			lane:     laneConsensusControl,
+			route:    routeConsensusControl,
+			handle:   (*Overlay).handleStatusChange,
+			outbound: OutboundClassControl,
+			traffic:  CategoryBase,
+		},
+		message.TypeHaveSet: {
+			lane:     laneConsensusControl,
+			route:    routeConsensusControl,
+			outbound: OutboundClassControl,
+			traffic:  CategoryUnknown,
+		},
+		message.TypeValidation: {
+			lane:     laneConsensus,
+			route:    routeConsensus,
+			outbound: OutboundClassConsensus,
+			traffic:  CategoryValidation,
+		},
+		message.TypeGetObjects: {
+			lane:     laneAcquisition,
+			route:    routeNone,
+			handle:   (*Overlay).handleGetObjectsMessage,
+			outbound: OutboundClassOrdinary,
+			traffic:  CategoryUnknown,
+		},
+		// Accepted without a vpReduceRelay gate, as rippled does: the feature
+		// governs what we send, and applying a squelch only suppresses our own
+		// relaying.
+		message.TypeSquelch: {
+			lane:     laneGeneral,
+			route:    routeNone,
+			handle:   (*Overlay).handleSquelchMessage,
+			outbound: OutboundClassControl,
+			traffic:  CategorySquelch,
+		},
+		message.TypeValidatorListCollection: {
+			lane:     laneConsensus,
+			route:    routeConsensus,
+			outbound: OutboundClassConsensus,
+			traffic:  CategoryValidatorList,
+		},
+		message.TypeProofPathReq: {
+			lane:     laneGeneral,
+			route:    routeNone,
+			gate:     ledgerReplayGate("proof path request disabled"),
+			handle:   (*Overlay).dispatchProofPathRequest,
+			outbound: OutboundClassOrdinary,
+			traffic:  CategoryProofPathRequest,
+		},
+		message.TypeProofPathResponse: {
+			lane:     laneAcquisition,
+			route:    routeLedgerData,
+			gate:     ledgerReplayGate("proof path response disabled"),
+			outbound: OutboundClassOrdinary,
+			traffic:  CategoryProofPathResponse,
+		},
+		message.TypeReplayDeltaReq: {
+			lane:     laneGeneral,
+			route:    routeNone,
+			gate:     ledgerReplayGate("replay delta request disabled"),
+			handle:   (*Overlay).dispatchReplayDeltaRequest,
+			outbound: OutboundClassOrdinary,
+			traffic:  CategoryReplayDeltaRequest,
+		},
+		message.TypeReplayDeltaResponse: {
+			lane:     laneAcquisition,
+			route:    routeLedgerData,
+			gate:     ledgerReplayGate("replay delta response disabled"),
+			outbound: OutboundClassOrdinary,
+			traffic:  CategoryReplayDeltaResponse,
+		},
+		message.TypeHaveTransactions: {
+			lane:  laneGeneral,
+			route: routeNone,
+			gate: &featureGate{
+				feature:            FeatureTxReduceRelay,
+				localTxReduceRelay: true,
+				reason:             "have-transactions-unnegotiated",
+			},
+			handle:   (*Overlay).handleHaveTransactionsMessage,
+			outbound: OutboundClassOrdinary,
+			traffic:  CategoryHaveTransactions,
+		},
+		message.TypeTransactions: {
+			lane:  laneGeneral,
+			route: routeNone,
+			gate: &featureGate{
+				feature:            FeatureTxReduceRelay,
+				localTxReduceRelay: true,
+				reason:             "transactions-batch-unnegotiated",
+			},
+			handle:   (*Overlay).handleTransactionsBatchMessage,
+			outbound: OutboundClassOrdinary,
+			traffic:  CategoryRequestedTransactions,
+		},
+	}
 }
 
 func describeMessage(t message.MessageType) *messageDescriptor {

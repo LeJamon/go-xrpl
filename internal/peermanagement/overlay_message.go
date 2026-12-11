@@ -120,7 +120,9 @@ func (o *Overlay) onMessageReceived(evt Event) {
 	if !o.admitGated(&evt, desc.gate) {
 		return
 	}
-	o.handleLocally(evt)
+	if desc.handle != nil {
+		desc.handle(o, evt)
+	}
 	if desc.route != routeNone {
 		o.forwardInbound(&evt, desc.route)
 	}
@@ -139,41 +141,6 @@ func (o *Overlay) admitGated(evt *Event, gate *featureGate) bool {
 		"type", evt.MessageType.String(), "feature", gate.feature.String(), "peer", evt.PeerID)
 	o.selectMessageCharge(evt, resource.FeeMalformedRequest(), gate.reason)
 	return false
-}
-
-// handleLocally runs the overlay's own handler for the message types it
-// processes itself; other types pass through untouched.
-func (o *Overlay) handleLocally(evt Event) {
-	switch evt.MessageType {
-	case message.TypePing:
-		if o.handlePing(evt) {
-			o.acknowledgePeerBootstrapPing(evt.PeerID)
-		}
-	case message.TypeSquelch:
-		if !o.PeerSupports(evt.PeerID, FeatureVpReduceRelay) {
-			slog.Debug("TMSquelch from peer without vprr feature; accepting (matches rippled)",
-				"t", "Overlay", "peer", evt.PeerID)
-		}
-		o.handleSquelchMessage(evt)
-	case message.TypeStatusChange:
-		// The router also needs this frame for its peer-LCL view and
-		// initial-sync acquisition (issue #381); the descriptor forwards it.
-		o.handleStatusChange(evt)
-	case message.TypeReplayDeltaReq:
-		o.dispatchReplayDeltaRequest(evt)
-	case message.TypeProofPathReq:
-		o.dispatchProofPathRequest(evt)
-	case message.TypeCluster:
-		o.handleClusterMessage(evt)
-	case message.TypeGetObjects:
-		o.handleGetObjectsMessage(evt)
-	case message.TypeHaveTransactions:
-		o.handleHaveTransactionsMessage(evt)
-	case message.TypeTransactions:
-		o.handleTransactionsBatchMessage(evt)
-	case message.TypeEndpoints:
-		o.handleEndpointsMessage(evt)
-	}
 }
 
 func (o *Overlay) forwardInbound(evt *Event, route overlayRoute) {
@@ -515,6 +482,10 @@ func (o *Overlay) handleStatusChange(evt Event) {
 // handleSquelchMessage processes an inbound TMSquelch from a peer and
 // updates the per-peer validator squelch table.
 func (o *Overlay) handleSquelchMessage(evt Event) {
+	if !o.PeerSupports(evt.PeerID, FeatureVpReduceRelay) {
+		slog.Debug("TMSquelch from peer without vprr feature; accepting (matches rippled)",
+			"t", "Overlay", "peer", evt.PeerID)
+	}
 	decoded, err := message.Decode(message.TypeSquelch, evt.Payload)
 	if err != nil {
 		slog.Debug("Squelch decode failed", "t", "Overlay", "peer", evt.PeerID, "err", err)
@@ -554,6 +525,12 @@ func (o *Overlay) handleSquelchMessage(evt Event) {
 	if ok, reason := peer.addSquelch(sq.ValidatorPubKey, duration); !ok && reason != "" {
 		o.selectMessageChargeReason(&evt, reason)
 		slog.Debug("Squelch ignored: invalid duration", "t", "Overlay", "peer", evt.PeerID, "duration", sq.SquelchDuration)
+	}
+}
+
+func (o *Overlay) handlePingMessage(evt Event) {
+	if o.handlePing(evt) {
+		o.acknowledgePeerBootstrapPing(evt.PeerID)
 	}
 }
 
