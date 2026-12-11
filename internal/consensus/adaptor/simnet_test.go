@@ -666,14 +666,23 @@ func (n *simNet) waitStateRequest(node *simNode) *simNode {
 }
 
 // A follower that missed a few ledgers replays them from its own closed
-// ledger without fetching any state.
+// ledger without fetching any state, even while a peer floods it with
+// another network's sequences (#1663).
 func TestSimnetLaggingNodeCatchesUp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		n := newSimNet(t, 3, 1, 0)
-		lag := n.nodes[3]
+		n := newSimNet(t, 3, 2, 0)
+		lag, outlier := n.nodes[3], n.nodes[4]
 		n.connectAll(n.validators()...)
 		n.closeLedgers(20)
 		n.connectAll(n.nodes...)
+		for i := range uint32(seqHashRetain + 10) {
+			require.NoError(t, n.broadcast(outlier, 0, &message.StatusChange{
+				NewEvent:           message.NodeEventClosingLedger,
+				LedgerSeq:          106_400_000 + i,
+				LedgerHash:         []byte{31: 0xee},
+				LedgerHashPrevious: []byte{31: 0xed},
+			}))
+		}
 		n.waitSynced(lag, time.Minute)
 		require.Empty(t, lag.fullStateFetches())
 	})
