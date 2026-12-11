@@ -47,10 +47,7 @@ func (c *catchupReplayCoordinator) standardReplayMemoryAccount() *shamap.Acquisi
 	if c == nil {
 		return nil
 	}
-	c.acquisitionWorkMu.RLock()
-	account := c.acquisitionMemory
-	c.acquisitionWorkMu.RUnlock()
-	return account
+	return c.acquisitionMemory
 }
 
 func reserveStandardReplayMemory(account *shamap.AcquisitionBudget, kind standardReplayMemoryKind, bytes uint64) bool {
@@ -205,7 +202,7 @@ func standardReplayTransactionMapBytes(txMap *shamap.SHAMap) uint64 {
 }
 
 func (c *catchupReplayCoordinator) installStandardReplayMemoryWake() {
-	c.setAcquisitionMemoryWake(c.retryStandardReplayMemory)
+	c.standardReplayMemoryWake.Store(true)
 }
 
 func (c *catchupReplayCoordinator) retryStandardReplayMemory() {

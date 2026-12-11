@@ -28,21 +28,20 @@ func TestRouterProposalAdmissionDropsTrackingAndLoadTrafficBeforeEngine(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			engine := &mockEngine{}
-			f := newRouterFixture(t, withEngine(engine))
-			router, adaptor := f.router, f.adaptor
 			key := make([]byte, 33)
 			key[0] = 0x02
+			f := newRouterFixture(t, withEngine(engine), withPeerSessions(&validationPeerSessions{peers: []peermanagement.PeerInfo{{
+				ID:             12,
+				PublicKeyBytes: key,
+				Tracking:       tc.tracking,
+			}}}))
+			router, adaptor := f.router, f.adaptor
 			if tc.cluster {
 				overlay, err := peermanagement.New(peermanagement.WithDataDir(t.TempDir()))
 				require.NoError(t, err)
 				router.overlay = overlay
 				require.True(t, overlay.Cluster().Update(key, "", 0, time.Now()))
 			}
-			router.setPeerSessionView(&validationPeerSessions{peers: []peermanagement.PeerInfo{{
-				ID:             12,
-				PublicKeyBytes: key,
-				Tracking:       tc.tracking,
-			}}})
 			if tc.loaded {
 				adaptor.LedgerService().FeeTrack().RaiseLocalFee()
 				adaptor.LedgerService().FeeTrack().RaiseLocalFee()
@@ -69,11 +68,10 @@ func TestRouterProposalAdmissionDropsTrackingAndLoadTrafficBeforeEngine(t *testi
 
 func TestRouterProposalAdmissionSuppressesBeforeDrop(t *testing.T) {
 	engine := &mockEngine{}
-	router := newRouterFixture(t, withEngine(engine)).router
-	router.setPeerSessionView(&validationPeerSessions{peers: []peermanagement.PeerInfo{{
+	router := newRouterFixture(t, withEngine(engine), withPeerSessions(&validationPeerSessions{peers: []peermanagement.PeerInfo{{
 		ID:       12,
 		Tracking: peermanagement.PeerTrackingDiverged,
-	}}})
+	}}})).router
 
 	proposeSet := makeValidProposeSet()
 	proposeSet.NodePubKey = make([]byte, 33)

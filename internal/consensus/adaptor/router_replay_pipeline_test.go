@@ -227,14 +227,12 @@ func TestStandardReplayPipelineBoundsAndRefillsWindow(t *testing.T) {
 }
 
 func TestStandardReplayHeadProgressSurvivesFutureMemoryQuota(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	_, err := f.svc.AcceptLedger(context.Background())
-	require.NoError(t, err)
-
 	parentBudget := shamap.NewAcquisitionBudget(4 << 30)
-	f.router.SetAcquisitionMemoryBudget(4<<30, parentBudget)
-	budget := f.router.catchupReplay.acquisitionMemory
-	require.NotNil(t, budget)
+	budget, err := shamap.NewAcquisitionBudgetWithParent(4<<30, parentBudget)
+	require.NoError(t, err)
+	f := newRouterFixture(t, withReplaySupport(), withAcquisitionMemory(budget))
+	_, err = f.svc.AcceptLedger(context.Background())
+	require.NoError(t, err)
 
 	const chunk = uint64(1 << 20)
 	var held uint64
@@ -271,10 +269,10 @@ func TestStandardReplayHeadProgressSurvivesFutureMemoryQuota(t *testing.T) {
 }
 
 func TestStandardReplayMemoryWakeObservesParentRelease(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
 	parentBudget := shamap.NewAcquisitionBudget(4 << 30)
-	require.NoError(t, f.router.SetAcquisitionMemoryBudget(4<<30, parentBudget))
-	budget := f.router.catchupReplay.acquisitionMemory
+	budget, err := shamap.NewAcquisitionBudgetWithParent(4<<30, parentBudget)
+	require.NoError(t, err)
+	f := newRouterFixture(t, withReplaySupport(), withAcquisitionMemory(budget))
 	const protected = uint64(512 << 20)
 	const held = uint64(4<<30) - protected
 	require.True(t, parentBudget.TryReserve(held))
@@ -304,10 +302,10 @@ func TestStandardReplayMemoryWakeObservesParentRelease(t *testing.T) {
 }
 
 func TestStandardReplayFutureMemoryWaitDoesNotStarveReadyHead(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
 	parentBudget := shamap.NewAcquisitionBudget(64 << 20)
-	require.NoError(t, f.router.SetAcquisitionMemoryBudget(20<<20, parentBudget))
-	c := f.router.catchupReplay
+	budget, err := shamap.NewAcquisitionBudgetWithParent(20<<20, parentBudget)
+	require.NoError(t, err)
+	c := newRouterFixture(t, withReplaySupport(), withAcquisitionMemory(budget)).router.catchupReplay
 	future, admitted := c.reserveStandardReplayEntryMemory(false)
 	require.True(t, admitted)
 	head, admitted := c.reserveStandardReplayEntryMemory(true)
@@ -1145,11 +1143,11 @@ func TestStandardReplayHandoffKeepsSessionWhenTargetAdvances(t *testing.T) {
 }
 
 func TestReplayProcessingWaitHasPriorityOverFutureTopUp(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
 	parent := shamap.NewAcquisitionBudget(1 << 30)
-	require.NoError(t, f.router.SetAcquisitionMemoryBudget(1<<30, parent))
+	budget, err := shamap.NewAcquisitionBudgetWithParent(1<<30, parent)
+	require.NoError(t, err)
+	f := newRouterFixture(t, withReplaySupport(), withAcquisitionMemory(budget))
 	c := f.router.catchupReplay
-	budget := c.acquisitionMemory
 	head, ok := c.reserveStandardReplayEntryMemory(true)
 	require.True(t, ok)
 	future, ok := c.reserveStandardReplayEntryMemory(false)

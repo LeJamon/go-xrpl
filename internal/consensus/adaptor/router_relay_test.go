@@ -97,7 +97,7 @@ func (s *relayRecorder) excludeArg() uint64 {
 	return s.lastExclude
 }
 
-func makeRouterWithRelayRecorder(t *testing.T) (*Router, *relayRecorder) {
+func makeRouterWithRelayRecorder(t *testing.T, opts ...fixtureOption) (*Router, *relayRecorder) {
 	t.Helper()
 	svc := newTestLedgerService(t)
 	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
@@ -109,7 +109,7 @@ func makeRouterWithRelayRecorder(t *testing.T) (*Router, *relayRecorder) {
 		Identity:      identity,
 	})
 	inbox := make(chan *peermanagement.InboundMessage, 8)
-	r := newTestRouter(nil, a, inbox)
+	r := newTestRouter(nil, a, inbox, opts...)
 	return r, rs
 }
 
@@ -134,11 +134,10 @@ func TestRouter_RelayedLedgerData_DropsReplyForDisconnectedRequester(t *testing.
 	}
 
 	t.Run("connected requester validates reply", func(t *testing.T) {
-		r, rs := makeRouterWithRelayRecorder(t)
-		r.setPeerSessionView(&testPeerSessions{connected: map[peermanagement.PeerID]bool{
+		r, rs := makeRouterWithRelayRecorder(t, withPeerSessions(&testPeerSessions{connected: map[peermanagement.PeerID]bool{
 			42: true,
 			99: true,
-		}})
+		}}))
 
 		send(t, r, data)
 
@@ -147,8 +146,7 @@ func TestRouter_RelayedLedgerData_DropsReplyForDisconnectedRequester(t *testing.
 	})
 
 	t.Run("disconnected requester is dropped before validation", func(t *testing.T) {
-		r, rs := makeRouterWithRelayRecorder(t)
-		r.setPeerSessionView(&testPeerSessions{connected: map[peermanagement.PeerID]bool{42: true}})
+		r, rs := makeRouterWithRelayRecorder(t, withPeerSessions(&testPeerSessions{connected: map[peermanagement.PeerID]bool{42: true}}))
 
 		send(t, r, data)
 

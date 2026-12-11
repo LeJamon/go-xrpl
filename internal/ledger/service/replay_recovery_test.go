@@ -51,11 +51,11 @@ func TestStartReplayFaultRecoveryAdmitsExactIDAndPublishesFailure(t *testing.T) 
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	svc.SetReplayParentAcquirer(func(uint32, [32]byte) error {
+	svc.SetReplayHooks(ReplayHooks{AcquireParent: func(uint32, [32]byte) error {
 		close(entered)
 		<-release
 		return errors.New("acquisition failed")
-	})
+	}})
 
 	require.ErrorIs(t, svc.StartReplayFaultRecovery("stale-id"), replayfault.ErrFaultIDMismatch)
 	require.NoError(t, svc.StartReplayFaultRecovery(fault.ID))

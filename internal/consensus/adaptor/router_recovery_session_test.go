@@ -81,7 +81,8 @@ func TestFrozenPivotRecoverySurvivesUnknownSequenceConsensusRequest(t *testing.T
 }
 
 func TestHashOnlyConsensusAcquisitionPromotesAfterHeaderResolution(t *testing.T) {
-	r, sender, svc := makeProvisionalWarmRouter(t)
+	r, sender, svc := makeProvisionalWarmRouter(t,
+		withPeerSessions(&testPeerSessions{connected: map[peermanagement.PeerID]bool{7: true}}))
 	closed := svc.GetClosedLedgerIndex()
 	rootHash, rootData, _ := buildSelfHealSourceState(t)
 	pivotHeader := header.LedgerHeader{
@@ -95,7 +96,6 @@ func TestHashOnlyConsensusAcquisitionPromotesAfterHeaderResolution(t *testing.T)
 
 	// Consensus arrives before any hash -> sequence bookkeeping, reproducing
 	// the live startup order. This creates one ordinary hash-only acquisition.
-	r.setPeerSessionView(&testPeerSessions{connected: map[peermanagement.PeerID]bool{7: true}})
 	sender.acquisitionPeers = []uint64{7}
 	require.NoError(t, r.catchupReplay.requestConsensusLedger(consensus.LedgerID(pivotHeader.Hash)))
 	pivotAcquisition := r.catchupReplay.fetchTracker.Find(pivotHeader.Hash)

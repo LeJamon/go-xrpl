@@ -2,11 +2,13 @@ package adaptor
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/stretchr/testify/require"
+
+	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 )
 
 func TestHistoryWindowMinimum(t *testing.T) {
@@ -21,10 +23,9 @@ func TestHistoryWindowMinimum(t *testing.T) {
 }
 
 func TestHistoryBackfillDisabledDoesNotDisableConsensusAcquisition(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
+	f := newRouterFixture(t, withReplaySupport(), withHistory(false, 256, false))
 	r, svc := f.router, f.svc
 	defer svc.Stop()
-	r.catchupReplay.configureHistoryBackfill(false, 256, false)
 	tip := svc.GetValidatedLedgerIndex()
 	historyHash := [32]byte{0xC1}
 	trackCatchupPeer(r, 7, tip+10)
@@ -39,10 +40,9 @@ func TestHistoryBackfillDisabledDoesNotDisableConsensusAcquisition(t *testing.T)
 }
 
 func TestHistoryBackfillWindowCancelsOnlyExpiredHistory(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
+	f := newRouterFixture(t, withReplaySupport(), withHistory(true, 256, false))
 	r, svc := f.router, f.svc
 	defer svc.Stop()
-	r.catchupReplay.configureHistoryBackfill(true, 256, false)
 	old := inbound.NewHistory([32]byte{1}, 743, 7, r.logger)
 	keep := inbound.NewHistory([32]byte{2}, 744, 7, r.logger)
 	consensus := inbound.New([32]byte{3}, 700, 7, r.logger)
@@ -78,7 +78,7 @@ func TestHistoryBackfillWindowCancelsWorkerIO(t *testing.T) {
 	}
 	lane.start(t.Context())
 	defer lane.stop()
-	r.catchupReplay.acquisitionWork = lane
+	r.catchupReplay.acquisitionWork.Store(lane)
 	il := inbound.NewHistory([32]byte{5}, 743, 7, r.logger)
 	r.catchupReplay.fetchTracker.Track(il)
 	require.True(t, lane.submit(il, acquisitionWorkEvent{kind: acquisitionWorkLocal}))
@@ -99,46 +99,44 @@ func TestHistoryBackfillWindowCancelsWorkerIO(t *testing.T) {
 }
 
 func TestHistoryBackfillRespectsWindowAndOnlineFloor(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	r, svc := f.router, f.svc
+	svc := newTestService(t)
 	defer svc.Stop()
 	for svc.GetValidatedLedgerIndex() < 6 {
 		_, err := svc.AcceptLedger(context.Background())
 		require.NoError(t, err)
 	}
-	r.catchupReplay.configureHistoryBackfill(true, 3, false) // [3,6], history [3,5]
+	floor := &settableFloor{}
+	r := newRouterFixture(t, withService(svc), withReplaySupport(), withFloor(floor), withHistory(true, 3, false)).router // [3,6], history [3,5]
 	require.False(t, r.catchupReplay.historySequenceAllowed(2))
 	require.True(t, r.catchupReplay.historySequenceAllowed(3))
 	require.True(t, r.catchupReplay.historySequenceAllowed(5))
 	require.False(t, r.catchupReplay.historySequenceAllowed(6))
-	r.SetMinimumOnlineFloor(stubFloor(5))
+	floor.Store(5)
 	require.False(t, r.catchupReplay.historySequenceAllowed(3))
 	require.True(t, r.catchupReplay.historySequenceAllowed(5))
-	r.catchupReplay.configureHistoryBackfill(true, 0, false)
-	require.False(t, r.catchupReplay.historySequenceAllowed(5))
-	r.catchupReplay.configureHistoryBackfill(true, 1, false)
-	require.True(t, r.catchupReplay.historySequenceAllowed(5))
+	for depth, allowed := range map[uint32]bool{0: false, 1: true} {
+		r := newRouterFixture(t, withService(svc), withReplaySupport(), withFloor(floor), withHistory(true, depth, false)).router
+		require.Equal(t, allowed, r.catchupReplay.historySequenceAllowed(5), "depth %d", depth)
+	}
 }
 
 func TestHistoryBackfillLowTipAllowsEveryPriorLedger(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
+	f := newRouterFixture(t, withReplaySupport(), withHistory(true, 256, false))
 	r, svc := f.router, f.svc
 	defer svc.Stop()
 	for svc.GetValidatedLedgerIndex() < 3 {
 		_, err := svc.AcceptLedger(context.Background())
 		require.NoError(t, err)
 	}
-	r.catchupReplay.configureHistoryBackfill(true, 256, false)
 	require.True(t, r.catchupReplay.historySequenceAllowed(1))
 	require.True(t, r.catchupReplay.historySequenceAllowed(2))
 	require.False(t, r.catchupReplay.historySequenceAllowed(3))
 }
 
 func TestHistoryBackfillDepthOneKeepsParentAndCancelsOlder(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
+	f := newRouterFixture(t, withReplaySupport(), withHistory(true, 1, false))
 	r, svc := f.router, f.svc
 	defer svc.Stop()
-	r.catchupReplay.configureHistoryBackfill(true, 1, false)
 	parent := inbound.NewHistory([32]byte{0x11}, 999, 7, r.logger)
 	older := inbound.NewHistory([32]byte{0x12}, 998, 7, r.logger)
 	for _, il := range []*inbound.Ledger{parent, older} {
@@ -154,10 +152,10 @@ func TestHistoryBackfillDepthOneKeepsParentAndCancelsOlder(t *testing.T) {
 }
 
 func TestHistoryBackfillMaxTipKeepsInclusiveBoundary(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
+	const depth = uint32(256)
+	f := newRouterFixture(t, withReplaySupport(), withHistory(true, depth, false))
 	r, svc := f.router, f.svc
 	defer svc.Stop()
-	const depth = uint32(256)
 	tip := ^uint32(0)
 	minimum := tip - depth
 	boundary := inbound.NewHistory([32]byte{0x21}, minimum, 7, r.logger)
@@ -165,7 +163,6 @@ func TestHistoryBackfillMaxTipKeepsInclusiveBoundary(t *testing.T) {
 	for _, il := range []*inbound.Ledger{boundary, older} {
 		r.catchupReplay.fetchTracker.Track(il)
 	}
-	r.catchupReplay.configureHistoryBackfill(true, depth, false)
 	r.catchupReplay.startHistoryBackfill(boundary.Seq(), boundary.Hash(), 7, 0)
 	r.catchupReplay.pruneHistoryBackfill(tip)
 	require.Same(t, boundary, r.catchupReplay.fetchTracker.Find(boundary.Hash()))
@@ -173,14 +170,13 @@ func TestHistoryBackfillMaxTipKeepsInclusiveBoundary(t *testing.T) {
 }
 
 func TestHistoryBackfillRestartSkipsCompleteLedgers(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
+	f := newRouterFixture(t, withReplaySupport(), withHistory(true, 3, false))
 	r, svc := f.router, f.svc
 	defer svc.Stop()
 	for svc.GetValidatedLedgerIndex() < 8 {
 		_, err := svc.AcceptLedger(context.Background())
 		require.NoError(t, err)
 	}
-	r.catchupReplay.configureHistoryBackfill(true, 3, false)
 	trackCatchupPeer(r, 7, 8)
 	r.catchupReplay.armHistoryBackfill()
 	require.Zero(t, r.catchupReplay.history.seq, "all retained history is already complete")
@@ -188,10 +184,9 @@ func TestHistoryBackfillRestartSkipsCompleteLedgers(t *testing.T) {
 }
 
 func TestHistoryBackfillLateResultCannotReviveDisabledWork(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
+	f := newRouterFixture(t, withReplaySupport(), withHistory(false, 256, false))
 	r, svc := f.router, f.svc
 	defer svc.Stop()
-	r.catchupReplay.configureHistoryBackfill(false, 256, false)
 	il := inbound.NewHistory([32]byte{9}, 1, 7, r.logger)
 	r.catchupReplay.fetchTracker.Track(il)
 	r.catchupReplay.handleAcquisitionWorkResult(acquisitionWorkResult{ledger: il, yielded: true})
@@ -201,14 +196,13 @@ func TestHistoryBackfillLateResultCannotReviveDisabledWork(t *testing.T) {
 }
 
 func TestHistoryBackfillNewestMissingFirst(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
+	f := newRouterFixture(t, withReplaySupport(), withHistory(true, 3, false))
 	r, svc := f.router, f.svc
 	defer svc.Stop()
 	for svc.GetValidatedLedgerIndex() < 6 {
 		_, err := svc.AcceptLedger(context.Background())
 		require.NoError(t, err)
 	}
-	r.catchupReplay.configureHistoryBackfill(true, 3, false)
 	trackCatchupPeer(r, 7, 6)
 	old := inbound.NewHistory([32]byte{0xA1}, 4, 7, r.logger)
 	r.catchupReplay.fetchTracker.Track(old)
@@ -230,14 +224,13 @@ func TestHistoryBackfillNewestMissingFirst(t *testing.T) {
 }
 
 func TestHistoryBackfillLocalSkipWorkIsBounded(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
+	f := newRouterFixture(t, withReplaySupport(), withHistory(true, 256, false))
 	r, svc := f.router, f.svc
 	defer svc.Stop()
 	for svc.GetValidatedLedgerIndex() < 40 {
 		_, err := svc.AcceptLedger(context.Background())
 		require.NoError(t, err)
 	}
-	r.catchupReplay.configureHistoryBackfill(true, 256, false)
 	trackCatchupPeer(r, 7, 40)
 	held, err := svc.GetLedgerBySequence(39)
 	require.NoError(t, err)
@@ -252,32 +245,35 @@ func TestHistoryBackfillLocalSkipWorkIsBounded(t *testing.T) {
 }
 
 func TestHistoryBackfillOnlineDeleteRetainsGapsAboveCompleteLedgers(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	r, svc := f.router, f.svc
+	svc := newTestService(t)
 	defer svc.Stop()
 	for svc.GetValidatedLedgerIndex() < 10 {
 		_, err := svc.AcceptLedger(context.Background())
 		require.NoError(t, err)
 	}
 	tip := svc.GetValidatedLedgerIndex()
-	r.SetMinimumOnlineFloor(stubFloor(4))
-	r.catchupReplay.configureHistoryBackfill(true, 3, false) // window [7,10)
-	require.False(t, r.catchupReplay.historySequenceAllowed(5))
-	r.catchupReplay.configureHistoryBackfill(true, 3, true)
+	floor := &settableFloor{}
+	floor.Store(4)
+	window := newRouterFixture(t, withService(svc), withReplaySupport(), withFloor(floor), withHistory(true, 3, false)).router // window [7,10)
+	require.False(t, window.catchupReplay.historySequenceAllowed(5))
+	r := newRouterFixture(t, withService(svc), withReplaySupport(), withFloor(floor), withHistory(true, 3, true)).router
 	require.True(t, r.catchupReplay.historySequenceAllowed(5), "above minimumOnline and a completed ledger")
 	require.False(t, r.catchupReplay.historySequenceAllowed(3), "below minimumOnline")
-	r.SetMinimumOnlineFloor(stubFloor(1))
+	floor.Store(1)
 	require.True(t, r.catchupReplay.historySequenceAllowed(3))
 	require.False(t, r.catchupReplay.historySequenceAllowed(1), "no completed ledger beneath")
-	r.SetMinimumOnlineFloor(nil)
+	floor.Store(0)
 	require.False(t, r.catchupReplay.historySequenceAllowed(3), "unknown minimumOnline")
 
-	r.SetMinimumOnlineFloor(stubFloor(4))
-	il := inbound.NewHistory([32]byte{0x31}, 5, 7, r.logger)
-	r.catchupReplay.fetchTracker.Track(il)
-	r.catchupReplay.pruneHistoryBackfill(tip)
-	require.Same(t, il, r.catchupReplay.fetchTracker.Find(il.Hash()))
-	r.catchupReplay.configureHistoryBackfill(true, 3, false)
-	r.catchupReplay.pruneHistoryBackfill(tip)
-	require.Nil(t, r.catchupReplay.fetchTracker.Find(il.Hash()))
+	floor.Store(4)
+	for router, retained := range map[*Router]bool{r: true, window: false} {
+		il := inbound.NewHistory([32]byte{0x31}, 5, 7, router.logger)
+		router.catchupReplay.fetchTracker.Track(il)
+		router.catchupReplay.pruneHistoryBackfill(tip)
+		require.Equal(t, retained, router.catchupReplay.fetchTracker.Find(il.Hash()) == il)
+	}
 }
+
+type settableFloor struct{ atomic.Uint32 }
+
+func (f *settableFloor) MinimumOnline() uint32 { return f.Load() }

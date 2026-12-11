@@ -147,7 +147,7 @@ func TestNewFromConfigFailsWhenManifestStoreCannotLoad(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
 
-	components, err := NewFromConfig(context.Background(), &config.Config{DatabasePath: dir}, nil, nil, nil)
+	components, err := NewFromConfig(context.Background(), &config.Config{DatabasePath: dir}, nil, nil, Resources{})
 	require.Nil(t, components)
 	require.ErrorContains(t, err, "load manifest store")
 	require.ErrorContains(t, err, "RawData")
@@ -158,7 +158,7 @@ func TestNewFromConfigRejectsInvalidManifestCacheLimit(t *testing.T) {
 	components, err := NewFromConfig(context.Background(), &config.Config{
 		DatabasePath: t.TempDir(),
 		Overlay:      config.OverlayConfig{MaxUntrustedCount: &value},
-	}, nil, nil, nil)
+	}, nil, nil, Resources{})
 	require.Nil(t, components)
 	require.ErrorContains(t, err, "validate overlay config")
 	require.ErrorContains(t, err, "max_untrusted_count")

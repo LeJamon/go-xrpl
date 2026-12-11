@@ -816,7 +816,7 @@ func TestNewFromConfigWiresOverlayLanes(t *testing.T) {
 	t.Cleanup(svc.Stop)
 	cfg := &config.Config{DatabasePath: t.TempDir()}
 	const bufferSize = 17
-	c, err := NewFromConfig(t.Context(), cfg, svc, nil, nil, peermanagement.WithMessageBufferSize(bufferSize))
+	c, err := NewFromConfig(t.Context(), cfg, svc, nil, Resources{}, peermanagement.WithMessageBufferSize(bufferSize))
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, c.Stop()) })
 

@@ -70,10 +70,9 @@ func TestRouterReplayPublicationKeepsMessageLanesResponsive(t *testing.T) {
 			inbox := make(chan *peermanagement.InboundMessage, 1)
 			control := make(chan *peermanagement.InboundMessage, 1)
 			acquisition := make(chan *peermanagement.InboundMessage, 1)
-			router := newTestRouter(nil, adaptor, inbox)
+			router := newTestRouter(nil, adaptor, inbox, withAcquisitionMemory(shamap.NewAcquisitionBudget(2<<30)))
 			router.SetConsensusControlInbox(control)
 			router.SetAcqInbox(acquisition)
-			router.SetAcquisitionMemoryLimit(2 << 30)
 			c := router.catchupReplay
 			links := buildStandardReplayTestChain(t, router, svc.GetClosedLedger(), 2)
 			armStandardReplayTestPipeline(t, router, adaptor, sender, links)

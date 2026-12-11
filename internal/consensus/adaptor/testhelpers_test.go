@@ -37,8 +37,8 @@ func newLedgerProviderForTest(lookup ledgerLookup) *ledgerProvider {
 	return &ledgerProvider{svc: lookup}
 }
 
-func newTestRouter(engine consensus.Engine, adaptor *Adaptor, inbox <-chan *peermanagement.InboundMessage) *Router {
-	return NewRouter(engine, adaptor, inbox)
+func newTestRouter(engine consensus.Engine, adaptor *Adaptor, inbox <-chan *peermanagement.InboundMessage, opts ...fixtureOption) *Router {
+	return NewRouter(engine, adaptor, inbox, opts...)
 }
 
 // newRouterBroadcaster wires the overlay (for peer enumeration + feature

@@ -164,13 +164,15 @@ func requireStateBaseRecertificationUnavailable(t *testing.T, f *stateBaseRecert
 func TestStateBaseRecertificationRejectsMissingDurableDescendantWithWarmCache(t *testing.T) {
 	f := newStateBaseRecertificationFixture(t)
 	ctx := context.Background()
-	f.svc.SetReplayTargetAuthenticator(func(h header.LedgerHeader) bool { return h.Hash == f.validated.Hash() })
 	var repairCalls int
-	f.svc.SetReplayParentAcquirer(func(seq uint32, hash [32]byte) error {
-		repairCalls++
-		require.Equal(t, f.validated.Sequence(), seq)
-		require.Equal(t, f.validated.Hash(), hash)
-		return nil
+	f.svc.SetReplayHooks(ReplayHooks{
+		AuthenticateTarget: func(h header.LedgerHeader) bool { return h.Hash == f.validated.Hash() },
+		AcquireParent: func(seq uint32, hash [32]byte) error {
+			repairCalls++
+			require.Equal(t, f.validated.Sequence(), seq)
+			require.Equal(t, f.validated.Hash(), hash)
+			return nil
+		},
 	})
 
 	provider, ok := f.svc.shamapFamily.(interface {
@@ -256,13 +258,15 @@ func TestStateBaseRecertificationFaultRequiresExactRepairBeforeResume(t *testing
 	require.Positive(t, deleted)
 	f.invalidate(t)
 	f.svc.invalidateCompleteLedger(f.validated.Sequence())
-	f.svc.SetReplayTargetAuthenticator(func(h header.LedgerHeader) bool { return h.Hash == f.validated.Hash() })
 	var repairCalls int
-	f.svc.SetReplayParentAcquirer(func(seq uint32, hash [32]byte) error {
-		repairCalls++
-		require.Equal(t, f.validated.Sequence(), seq)
-		require.Equal(t, f.validated.Hash(), hash)
-		return nil
+	f.svc.SetReplayHooks(ReplayHooks{
+		AuthenticateTarget: func(h header.LedgerHeader) bool { return h.Hash == f.validated.Hash() },
+		AcquireParent: func(seq uint32, hash [32]byte) error {
+			repairCalls++
+			require.Equal(t, f.validated.Sequence(), seq)
+			require.Equal(t, f.validated.Hash(), hash)
+			return nil
+		},
 	})
 	f.svc.recordStateBaseRecertificationFailure(t.Context(), f.validated.Header(), shamap.TypeState, &shamap.MissingNodeError{Hash: f.childHash})
 	fault := f.svc.replayFaults.Snapshot()
@@ -297,12 +301,12 @@ func TestStateBaseRecertificationFailureIgnoresSupersededFrontier(t *testing.T) 
 	replacement, err := ledger.NewFromHeader(replacementHeader, stateMap, txMap, f.validated.Fees())
 	require.NoError(t, err)
 	require.NoError(t, replacement.SetValidated())
-	f.svc.SetReplayTargetAuthenticator(func(header.LedgerHeader) bool {
+	f.svc.SetReplayHooks(ReplayHooks{AuthenticateTarget: func(header.LedgerHeader) bool {
 		f.svc.mu.Lock()
 		f.svc.validatedLedger = replacement
 		f.svc.mu.Unlock()
 		return true
-	})
+	}})
 
 	f.svc.recordStateBaseRecertificationFailure(t.Context(), f.validated.Header(), shamap.TypeState, &shamap.MissingNodeError{Hash: f.childHash})
 	require.False(t, f.svc.ReplayBlocked())
@@ -313,13 +317,15 @@ func TestStateBaseRecertificationRepairSyncFailureRetainsExactTarget(t *testing.
 	f := newStateBaseRecertificationFixture(t)
 	f.invalidate(t)
 	f.svc.invalidateCompleteLedger(f.validated.Sequence())
-	f.svc.SetReplayTargetAuthenticator(func(h header.LedgerHeader) bool { return h.Hash == f.validated.Hash() })
 	var repairCalls int
-	f.svc.SetReplayParentAcquirer(func(seq uint32, hash [32]byte) error {
-		repairCalls++
-		require.Equal(t, f.validated.Sequence(), seq)
-		require.Equal(t, f.validated.Hash(), hash)
-		return nil
+	f.svc.SetReplayHooks(ReplayHooks{
+		AuthenticateTarget: func(h header.LedgerHeader) bool { return h.Hash == f.validated.Hash() },
+		AcquireParent: func(seq uint32, hash [32]byte) error {
+			repairCalls++
+			require.Equal(t, f.validated.Sequence(), seq)
+			require.Equal(t, f.validated.Hash(), hash)
+			return nil
+		},
 	})
 	f.svc.recordStateBaseRecertificationFailure(t.Context(), f.validated.Header(), shamap.TypeState, &shamap.MissingNodeError{Hash: f.childHash})
 	fault := f.svc.replayFaults.Snapshot()

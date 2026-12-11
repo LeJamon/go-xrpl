@@ -144,8 +144,8 @@ func (a *Adaptor) OnConsensusReached(ledger consensus.Ledger, validations []*con
 	}
 
 	a.maybePromoteAfterConsensus(ledger)
-	if a.onLedgerBuilt != nil {
-		a.onLedgerBuilt(ledger.Seq(), [32]byte(ledger.ID()))
+	if a.events.ledgerBuilt != nil {
+		a.events.ledgerBuilt(ledger.Seq(), [32]byte(ledger.ID()))
 	}
 }
 
@@ -348,8 +348,8 @@ func (a *Adaptor) OnLedgerFullyValidated(ledgerID consensus.LedgerID, seq uint32
 			return
 		}
 	}
-	if a.onLedgerFullyValidated != nil {
-		a.onLedgerFullyValidated(seq, hash)
+	if a.events.ledgerFullyValidated != nil {
+		a.events.ledgerFullyValidated(seq, hash)
 	}
 	startupConfirmation := a.ledgerService.NeedsInitialSync() ||
 		a.ledgerService.IsFastLoadProvisional()
@@ -561,8 +561,8 @@ func (a *Adaptor) emitLedgerSwitchedWithHistoryFloor(
 	}
 	id := ledger.ID()
 	parent := ledger.ParentID()
-	if switched && a.onLedgerSwitched != nil {
-		a.onLedgerSwitched(ledger.Seq(), [32]byte(id), [32]byte(parent), historyFloor)
+	if switched && a.events.ledgerSwitched != nil {
+		a.events.ledgerSwitched(ledger.Seq(), [32]byte(id), [32]byte(parent), historyFloor)
 	}
 	a.broadcastSwitchedLedger(ledger.Seq(), id[:], parent[:])
 	return nil

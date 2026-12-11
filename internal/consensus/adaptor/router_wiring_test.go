@@ -22,10 +22,6 @@ func (r *Router) SetAcqInbox(acqInbox <-chan *peermanagement.InboundMessage) {
 	r.acqInbox = acqInbox
 }
 
-func (r *Router) SetMinimumOnlineFloor(floor MinimumOnlineFloor) {
-	r.catchupReplay.setFloor(floor)
-}
-
 func (r *Router) SetManifestCache(cache *manifest.Cache, overlay routerOverlay) {
 	r.manifests = cache
 	r.overlay = overlay
@@ -40,20 +36,6 @@ func (r *Router) SetManifestClassifier(classify func([33]byte) manifest.Manifest
 
 func (r *Router) SetManifestUntrustedLimit(limit int) {
 	r.manifestUntrustedLimit = max(limit, 0)
-}
-
-func (r *Router) setPeerSessionView(view peerSessionView) {
-	r.peerSessions = view
-	r.catchupReplay.setPeerSessionView(view)
-}
-
-func (r *Router) SetValidatorListAggregator(agg *validatorlist.Aggregator) {
-	r.validatorList = agg
-	if agg == nil {
-		r.catchupReplay.setValidatorPeerForget(nil)
-		return
-	}
-	r.catchupReplay.setValidatorPeerForget(agg.ForgetPeer)
 }
 
 func TestNewRouterAppliesDeps(t *testing.T) {
@@ -81,9 +63,8 @@ func TestNewRouterAppliesDeps(t *testing.T) {
 		overlay:                overlay,
 		manifestClassify:       func([33]byte) manifest.ManifestRateLimitCapPolicy { return manifest.Capped },
 		manifestUntrustedLimit: &limit,
-		peerSessions:           overlay,
-		floor:                  floor,
 		validatorList:          agg,
+		catchupDeps:            catchupDeps{peerSessions: overlay, floor: floor},
 	})
 
 	require.Equal(t, (<-chan *peermanagement.InboundMessage)(consensusControl), r.consensusControlInbox)

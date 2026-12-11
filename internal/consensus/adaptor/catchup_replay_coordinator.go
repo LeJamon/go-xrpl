@@ -17,7 +17,8 @@ import (
 
 // catchupReplayCoordinator owns acquisition, catch-up targets, and replay. Router
 // delivers peer events and worker results and drives bounded replay batches.
-// Configuration and dependencies are fixed before Run; RPC acquisition requests
+// Configuration, dependencies, the store lane and the memory budget are fixed at
+// construction; Run publishes the work lane atomically. RPC acquisition requests
 // and ledger callbacks may execute concurrently with the router loop.
 //
 // acquisitionMu guards replay generations, retries, recovery, and drain ownership.
@@ -45,9 +46,7 @@ type catchupReplayCoordinator struct {
 	forgetValidatorPeer func(uint64)
 	onPeerDisconnect    func(peermanagement.PeerID)
 
-	historyBackfill     bool
-	historyDepth        uint32
-	historyOnlineDelete bool
+	historyPolicy historyPolicy
 
 	peersMu                   sync.RWMutex
 	peerStates                map[peermanagement.PeerID]*peerLedgerState
@@ -71,15 +70,14 @@ type catchupReplayCoordinator struct {
 	objectRequests peerObjectRequests
 	inboundClock   inbound.Clock
 
-	acquisitionWorkMu        sync.RWMutex
-	acquisitionFamily        shamap.Family
-	acquisitionMemory        *shamap.AcquisitionBudget
+	acquisitionMemory *shamap.AcquisitionBudget
+	acquisitionStore  *acquisitionStoreLane
+	// acquisitionWork is published by Router.Run; without it work runs inline.
+	acquisitionWork          atomic.Pointer[acquisitionWorkLane]
+	standardReplayMemoryWake atomic.Bool
+	// The cached budget wake channels are owned by the Router loop.
 	acquisitionMemoryCh      <-chan struct{}
 	acquisitionMemoryLocalCh <-chan struct{}
-	acquisitionStore         *acquisitionStoreLane
-	acquisitionWork          *acquisitionWorkLane
-	acquisitionMemoryWakeMu  sync.RWMutex
-	acquisitionMemoryWake    func()
 	completionMu             sync.Mutex
 	completionTasks          [2]*acquisitionCompletionTask
 	legacyDeltaTask          *legacyDeltaTask
@@ -93,34 +91,11 @@ type catchupReplayCoordinator struct {
 	linkageWait        catchupLinkageWait
 	peerStatusEvidence bool
 
-	completionRecheckAccepted            atomic.Uint64
-	completionRecheckRejectedNoEvidence  atomic.Uint64
-	completionRecheckRejectedBelowQuorum atomic.Uint64
-	completionRecheckRejectedUnavailable atomic.Uint64
-	targetSuperseded                     atomic.Uint64
-	obsoleteAcquisitionCompleted         atomic.Uint64
-	replayDeltaRequested                 atomic.Uint64
-	replayDeltaNoLedger                  atomic.Uint64
-	replayDeltaNoNode                    atomic.Uint64
-	replayDeltaAvailabilityFallbacks     atomic.Uint64
-	recoveryLocallySatisfied             atomic.Uint64
-	replayPipelineRequested              atomic.Uint64
-	replayPipelineReady                  atomic.Uint64
-	replayPipelineApplied                atomic.Uint64
-	replayPipelineDiscarded              atomic.Uint64
-	replayPipelineRetried                atomic.Uint64
-	replayPipelineFallbacks              atomic.Uint64
-	replayPipelineBackpressureEvents     atomic.Uint64
-	replayPipelineRetargetFailures       atomic.Uint64
-	replayPipelineAcquireUs              atomic.Uint64
-	replayPipelineReadyWaitUs            atomic.Uint64
-	replayPipelineApplyUs                atomic.Uint64
-	replayPipelinePersistUs              atomic.Uint64
+	fastSyncCounters
 
 	acquisitionMu             sync.Mutex
 	disconnectedPeers         []peermanagement.PeerID
-	replayFaultBlockWarningMu sync.Mutex
-	replayFaultBlockWarningID string
+	replayFaultBlockWarningID atomic.Value
 	replayAvailabilityRetries map[[32]byte]replayAvailabilityRetryState
 	replayFallbackRequired    map[[32]byte]uint32
 	replayCommitMu            sync.Mutex
@@ -151,6 +126,33 @@ type catchupReplayCoordinator struct {
 	seqHashAnchor uint32
 }
 
+// fastSyncCounters are monotonic outcome counters read by FastSyncMetrics.
+type fastSyncCounters struct {
+	completionRecheckAccepted            atomic.Uint64
+	completionRecheckRejectedNoEvidence  atomic.Uint64
+	completionRecheckRejectedBelowQuorum atomic.Uint64
+	completionRecheckRejectedUnavailable atomic.Uint64
+	targetSuperseded                     atomic.Uint64
+	obsoleteAcquisitionCompleted         atomic.Uint64
+	replayDeltaRequested                 atomic.Uint64
+	replayDeltaNoLedger                  atomic.Uint64
+	replayDeltaNoNode                    atomic.Uint64
+	replayDeltaAvailabilityFallbacks     atomic.Uint64
+	recoveryLocallySatisfied             atomic.Uint64
+	replayPipelineRequested              atomic.Uint64
+	replayPipelineReady                  atomic.Uint64
+	replayPipelineApplied                atomic.Uint64
+	replayPipelineDiscarded              atomic.Uint64
+	replayPipelineRetried                atomic.Uint64
+	replayPipelineFallbacks              atomic.Uint64
+	replayPipelineBackpressureEvents     atomic.Uint64
+	replayPipelineRetargetFailures       atomic.Uint64
+	replayPipelineAcquireUs              atomic.Uint64
+	replayPipelineReadyWaitUs            atomic.Uint64
+	replayPipelineApplyUs                atomic.Uint64
+	replayPipelinePersistUs              atomic.Uint64
+}
+
 func (c *catchupReplayCoordinator) beginShutdown() bool {
 	if !c.stopped.CompareAndSwap(false, true) {
 		return false
@@ -164,98 +166,14 @@ func (c *catchupReplayCoordinator) beginShutdown() bool {
 	return true
 }
 
-func (c *catchupReplayCoordinator) setPeerSessionView(view peerSessionView) {
-	c.peerSessions = view
-}
-
-func (c *catchupReplayCoordinator) setValidatorPeerForget(forget func(uint64)) {
-	c.forgetValidatorPeer = forget
-}
-
-func (c *catchupReplayCoordinator) setAcquisitionFamily(family shamap.Family) {
-	c.acquisitionWorkMu.Lock()
-	defer c.acquisitionWorkMu.Unlock()
-	if family == nil {
-		c.acquisitionFamily = nil
-		c.acquisitionStore = nil
-		return
-	}
-	c.acquisitionStore = newAcquisitionStoreLane(family, c.logger, acquisitionStoreQueueDepth)
-	if c.acquisitionMemory == nil {
-		c.acquisitionMemory = shamap.NewAcquisitionBudget(0)
-	}
-	c.acquisitionStore.memory = c.acquisitionMemory
-	if c.replayer != nil {
-		c.replayer.SetMemoryBudget(c.acquisitionMemory)
-	}
-	c.acquisitionFamily = c.acquisitionStore
-}
-
-func (c *catchupReplayCoordinator) setAcquisitionMemoryLimit(limit uint64) {
-	_ = c.setAcquisitionMemoryBudget(limit, nil)
-}
-
-func (c *catchupReplayCoordinator) setAcquisitionMemoryBudget(limit uint64, parent shamap.AcquisitionMemoryAccount) error {
-	var budget *shamap.AcquisitionBudget
-	if parent == nil {
-		budget = shamap.NewAcquisitionBudget(limit)
-	} else {
-		var err error
-		budget, err = shamap.NewAcquisitionBudgetWithParent(limit, parent)
-		if err != nil {
-			return err
-		}
-	}
-	return c.setAcquisitionMemoryBudgetValue(budget)
-}
-
-func (c *catchupReplayCoordinator) setAcquisitionMemoryBudgetValue(budget *shamap.AcquisitionBudget) error {
-	c.acquisitionWorkMu.Lock()
-	defer c.acquisitionWorkMu.Unlock()
-	if c.acquisitionMemory != nil && !c.acquisitionMemory.Close() {
-		_ = budget.Close()
-		return errors.New("acquisition memory budget still has active owners")
-	}
-	c.acquisitionMemory = budget
-	c.acquisitionMemoryCh = nil
-	c.acquisitionMemoryLocalCh = nil
-	if c.acquisitionStore != nil {
-		c.acquisitionStore.memory = c.acquisitionMemory
-	}
-	if c.replayer != nil {
-		c.replayer.SetMemoryBudget(c.acquisitionMemory)
-	}
-	return nil
-}
-
 func (c *catchupReplayCoordinator) closeAcquisitionMemoryBudget() bool {
-	if c == nil {
-		return true
-	}
-	c.acquisitionWorkMu.RLock()
-	budget := c.acquisitionMemory
-	c.acquisitionWorkMu.RUnlock()
-	if budget == nil {
-		return true
-	}
-	if !budget.Close() {
-		return false
-	}
-	c.acquisitionWorkMu.Lock()
-	if c.acquisitionMemory == budget {
-		c.acquisitionMemoryCh = nil
-		c.acquisitionMemoryLocalCh = nil
-	}
-	c.acquisitionWorkMu.Unlock()
-	return true
+	return c == nil || c.acquisitionMemory.Close()
 }
 
 func (c *catchupReplayCoordinator) acquisitionMemoryChangedChannel() <-chan struct{} {
 	if c == nil {
 		return nil
 	}
-	c.acquisitionWorkMu.Lock()
-	defer c.acquisitionWorkMu.Unlock()
 	budget := c.acquisitionMemory
 	if budget == nil {
 		return nil
@@ -270,8 +188,6 @@ func (c *catchupReplayCoordinator) acquisitionMemoryLocalChangedChannel() <-chan
 	if c == nil {
 		return nil
 	}
-	c.acquisitionWorkMu.Lock()
-	defer c.acquisitionWorkMu.Unlock()
 	budget := c.acquisitionMemory
 	if budget == nil {
 		return nil
@@ -280,18 +196,6 @@ func (c *catchupReplayCoordinator) acquisitionMemoryLocalChangedChannel() <-chan
 		c.acquisitionMemoryLocalCh = budget.LocalChanged()
 	}
 	return c.acquisitionMemoryLocalCh
-}
-
-// setAcquisitionMemoryWake installs the serialized callback used by replay
-// pipeline owners that retain work after an admission miss. The callback runs
-// on the Router loop after a budget wake; it must not start its own goroutine.
-func (c *catchupReplayCoordinator) setAcquisitionMemoryWake(wake func()) {
-	if c == nil {
-		return
-	}
-	c.acquisitionMemoryWakeMu.Lock()
-	c.acquisitionMemoryWake = wake
-	c.acquisitionMemoryWakeMu.Unlock()
 }
 
 func (c *catchupReplayCoordinator) notifyAcquisitionMemoryAvailable() {
@@ -303,19 +207,14 @@ func (c *catchupReplayCoordinator) notifyAcquisitionMemoryAvailable() {
 	// that work must have a channel to close or it could be lost between select
 	// iterations. A single release may close the parent and local channels
 	// together, so refresh both even when only one case was selected.
-	c.acquisitionWorkMu.Lock()
 	c.acquisitionMemoryCh = nil
 	c.acquisitionMemoryLocalCh = nil
 	if budget := c.acquisitionMemory; budget != nil {
 		c.acquisitionMemoryCh = budget.Changed()
 		c.acquisitionMemoryLocalCh = budget.LocalChanged()
 	}
-	c.acquisitionWorkMu.Unlock()
-	c.acquisitionMemoryWakeMu.RLock()
-	wake := c.acquisitionMemoryWake
-	c.acquisitionMemoryWakeMu.RUnlock()
-	if wake != nil {
-		wake()
+	if c.standardReplayMemoryWake.Load() {
+		c.retryStandardReplayMemory()
 	}
 }
 
@@ -342,10 +241,6 @@ func (c *catchupReplayCoordinator) retryAcquisitionMemoryWaiters() {
 		}
 		c.submitAcquisitionWork(ledger, acquisitionWorkEvent{kind: acquisitionWorkContinue})
 	}
-}
-
-func (c *catchupReplayCoordinator) setFloor(floor MinimumOnlineFloor) {
-	c.floor = floor
 }
 
 func (c *catchupReplayCoordinator) minimumOnline() uint32 {
@@ -411,26 +306,20 @@ func (c *catchupReplayCoordinator) startAcquisitionWork(ctx context.Context) (*a
 	if c == nil {
 		return nil, func() {}
 	}
-	c.acquisitionWorkMu.Lock()
 	store := c.acquisitionStore
 	if store != nil {
 		store.start(ctx)
 	}
-	work := c.acquisitionWork
+	work := c.acquisitionWork.Load()
 	if work == nil {
 		work = newAcquisitionWorkLane(acquisitionWorkQueueDepth)
-		c.acquisitionWork = work
+		c.acquisitionWork.Store(work)
 	}
-	c.acquisitionWorkMu.Unlock()
 	work.flush = c.flushAcquisitionStore
 	work.start(ctx)
 	return work, func() {
 		work.stop()
-		c.acquisitionWorkMu.Lock()
-		if c.acquisitionWork == work {
-			c.acquisitionWork = nil
-		}
-		c.acquisitionWorkMu.Unlock()
+		c.acquisitionWork.CompareAndSwap(work, nil)
 		if store != nil {
 			store.stopDrain()
 		}
@@ -517,15 +406,11 @@ func (c *catchupReplayCoordinator) admitInboundHeader(seq uint32) error {
 
 func (c *catchupReplayCoordinator) acquisitionOpts() []inbound.Option {
 	opts := []inbound.Option{inbound.WithHeaderAdmission(c.admitInboundHeader), inbound.WithClock(c.inboundClock)}
-	c.acquisitionWorkMu.RLock()
-	store := c.acquisitionStore
-	memory := c.acquisitionMemory
-	c.acquisitionWorkMu.RUnlock()
-	if store != nil {
-		opts = append(opts, inbound.WithFamily(store.scope()))
+	if c.acquisitionStore != nil {
+		opts = append(opts, inbound.WithFamily(c.acquisitionStore.scope()))
 	}
-	if memory != nil {
-		opts = append(opts, inbound.WithAcquisitionBudget(memory))
+	if c.acquisitionMemory != nil {
+		opts = append(opts, inbound.WithAcquisitionBudget(c.acquisitionMemory))
 	}
 	return opts
 }
@@ -602,17 +487,39 @@ func (c *catchupReplayCoordinator) stoppedForShutdown() bool {
 	return c.stopped.Load()
 }
 
-func newCatchupReplayCoordinator(engine consensus.RouterEngine, adaptor *Adaptor, network routerNetworkConfig, logger *slog.Logger) *catchupReplayCoordinator {
+// catchupDeps are the coordinator's collaborators, fixed at construction.
+type catchupDeps struct {
+	peerSessions        peerSessionView
+	floor               MinimumOnlineFloor
+	forgetValidatorPeer func(uint64)
+	onPeerDisconnect    func(peermanagement.PeerID)
+	// history nil keeps the default 256-ledger backfill.
+	history *historyPolicy
+	// family nil leaves acquisitions unbacked.
+	family            shamap.Family
+	acquisitionMemory *shamap.AcquisitionBudget
+}
+
+func newCatchupReplayCoordinator(engine consensus.RouterEngine, adaptor *Adaptor, network routerNetworkConfig, deps catchupDeps, logger *slog.Logger) *catchupReplayCoordinator {
 	if network.inboundClock == nil {
 		network.inboundClock = inbound.SystemClock
 	}
-	return &catchupReplayCoordinator{
+	history := historyPolicy{backfill: true, depth: 256}
+	if deps.history != nil {
+		history = *deps.history
+		logger.Info("Historical ledger backfill configured", "backfill", history.backfill,
+			"ledger_history", history.depth, "online_delete", history.onlineDelete)
+	}
+	c := &catchupReplayCoordinator{
 		engine:                    engine,
 		adaptor:                   adaptor,
 		acquisition:               network.acquisition,
+		peerSessions:              deps.peerSessions,
 		logger:                    logger,
-		historyBackfill:           true,
-		historyDepth:              256,
+		floor:                     deps.floor,
+		forgetValidatorPeer:       deps.forgetValidatorPeer,
+		onPeerDisconnect:          deps.onPeerDisconnect,
+		historyPolicy:             history,
 		peerStates:                make(map[peermanagement.PeerID]*peerLedgerState),
 		peerStatusCandidates:      make(map[peermanagement.PeerID]peerStatusCandidate),
 		replayer:                  inbound.NewReplayer(logger, network.inboundClock, inbound.DefaultMaxInFlightReplays),
@@ -626,7 +533,19 @@ func newCatchupReplayCoordinator(engine consensus.RouterEngine, adaptor *Adaptor
 		standardReplayResults:     make(chan *standardReplayDrainResult, 1),
 		seqHash:                   make(map[uint32]ledgerHashEntry),
 		lifecycleCtx:              context.Background(),
+		acquisitionMemory:         deps.acquisitionMemory,
 	}
+	if deps.family != nil {
+		if c.acquisitionMemory == nil {
+			c.acquisitionMemory = shamap.NewAcquisitionBudget(0)
+		}
+		c.acquisitionStore = newAcquisitionStoreLane(deps.family, logger, acquisitionStoreQueueDepth)
+		c.acquisitionStore.memory = c.acquisitionMemory
+	}
+	if c.acquisitionMemory != nil {
+		c.replayer.SetMemoryBudget(c.acquisitionMemory)
+	}
+	return c
 }
 
 func (c *catchupReplayCoordinator) acquireReplayParent(seq uint32, hash [32]byte) error {

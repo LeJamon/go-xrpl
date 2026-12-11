@@ -140,7 +140,7 @@ func TestRouter_Issue1663CatchupCascadeRecoversToFull(t *testing.T) {
 		cancel()
 		lane.stop()
 	}()
-	r.catchupReplay.acquisitionWork = lane
+	r.catchupReplay.acquisitionWork.Store(lane)
 
 	now := base.Add(3900 * time.Millisecond)
 	for range 2 {
@@ -338,8 +338,8 @@ func TestRouter_Issue1677ConsensusRecoveryCallbackDoesNotReenterEngineLock(t *te
 		hash [32]byte
 	}
 	built := make(chan builtTarget, 1)
-	onLedgerBuilt := a.onLedgerBuilt
-	a.setOnLedgerBuilt(func(seq uint32, hash [32]byte) {
+	onLedgerBuilt := a.events.ledgerBuilt
+	a.events.ledgerBuilt = func(seq uint32, hash [32]byte) {
 		r.catchupReplay.catchupMu.Lock()
 		r.catchupReplay.catchup = catchupTarget{seq: seq, hash: hash, source: catchupSourceQuorum}
 		r.catchupReplay.catchupMu.Unlock()
@@ -357,7 +357,7 @@ func TestRouter_Issue1677ConsensusRecoveryCallbackDoesNotReenterEngineLock(t *te
 		r.catchupReplay.acquisitionMu.Unlock()
 		built <- builtTarget{seq: seq, hash: hash}
 		onLedgerBuilt(seq, hash)
-	})
+	}
 
 	round := consensus.RoundID{
 		Seq:        parent.Sequence() + 1,

@@ -21,9 +21,11 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/manifest"
+	"github.com/LeJamon/go-xrpl/internal/membudget"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	validatorlist "github.com/LeJamon/go-xrpl/internal/validator/list"
+	"github.com/LeJamon/go-xrpl/shamap"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 )
 
@@ -392,21 +394,30 @@ func manifestCountSource(configured bool) string {
 	return "default"
 }
 
+// Resources are node-owned stores and memory budgets the consensus components
+// use. The zero value leaves acquisitions unbacked and unrestricted.
+type Resources struct {
+	// Floor is the online-delete retention floor (a *shamapstore.Rotator in
+	// production); nil when online_delete is off.
+	Floor             MinimumOnlineFloor
+	Family            shamap.Family
+	AcquisitionMemory *shamap.AcquisitionBudget
+	// ServeMemory nil gives ledger serving a private budget.
+	ServeMemory *membudget.Account
+}
+
 // NewFromConfig creates and wires all consensus/networking components from the app config.
 //
 // validationRepo is optional — pass nil to disable the on-disk validation
 // archive. When non-nil and [validation_archive] is enabled in config,
 // stale validations are persisted via a batched async writer.
-// floor is the online-delete retention floor (a *shamapstore.Rotator in
-// production). Pass nil when online_delete is off: acquisition and serving are
-// then unrestricted, leaving the standalone / feature-disabled path unchanged.
 // overlayOpts are applied after the config-derived overlay options.
 func NewFromConfig(
 	ctx context.Context,
 	appCfg *config.Config,
 	ledgerSvc *service.Service,
 	validationRepo relationaldb.ValidationRepository,
-	floor MinimumOnlineFloor,
+	res Resources,
 	overlayOpts ...peermanagement.Option,
 ) (_ *Components, err error) {
 	if err := appCfg.Overlay.Validate(); err != nil {
@@ -478,7 +489,7 @@ func NewFromConfig(
 	// internal/ledger, so the adapter installed here lets both layers
 	// reach the ledger without breaking that layering boundary.
 	ledgerProvider := newLedgerProvider(ledgerSvc)
-	ledgerProvider.SetMinimumOnlineFloor(floor)
+	ledgerProvider.SetMinimumOnlineFloor(res.Floor)
 	overlay.LedgerSync().SetProvider(ledgerProvider)
 
 	// Load UNL from config — retain both NodeID (for trust/quorum
@@ -593,12 +604,20 @@ func NewFromConfig(
 			return manifest.Capped
 		},
 		manifestUntrustedLimit: &maxUntrustedCount,
-		peerSessions:           overlay,
-		floor:                  floor,
 		validatorList:          vlAgg,
+		serveMemory:            res.ServeMemory,
+		catchupDeps: catchupDeps{
+			peerSessions: overlay,
+			floor:        res.Floor,
+			history: &historyPolicy{
+				backfill:     appCfg.ResolvedBackfill(),
+				depth:        appCfg.GetLedgerHistoryUint32(),
+				onlineDelete: appCfg.NodeDB.IsOnlineDeleteEnabled(),
+			},
+			family:            res.Family,
+			acquisitionMemory: res.AcquisitionMemory,
+		},
 	})
-	router.catchupReplay.configureHistoryBackfill(appCfg.ResolvedBackfill(), appCfg.GetLedgerHistoryUint32(),
-		appCfg.NodeDB.IsOnlineDeleteEnabled())
 
 	var vlPoller *validatorlist.SitePoller
 	if vlAgg != nil {

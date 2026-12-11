@@ -198,10 +198,10 @@ func TestProductionAdaptorAcceptanceKeepsTimerResponsiveDuringBlockedBuild(t *te
 func TestProductionAdaptorRejectsStaleBuildAndRecoversHeldCanonicalLedger(t *testing.T) {
 	base := newTestAdaptor(t)
 	var requests atomic.Int32
-	base.SetOnLedgerRequested(func(consensus.LedgerID) error {
+	base.events.ledgerRequested = func(consensus.LedgerID) error {
 		requests.Add(1)
 		return nil
-	})
+	}
 	t.Cleanup(base.ledgerService.Stop)
 	secondIdentity, err := NewValidatorIdentity("sn3nxiW7v8KXzPzAqzyHXbSSKNuN9")
 	require.NoError(t, err)

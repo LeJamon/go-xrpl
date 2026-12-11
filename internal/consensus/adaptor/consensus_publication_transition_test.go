@@ -32,7 +32,7 @@ func testProductionAdaptorRetainsQuorumConflict(t *testing.T, depth int) {
 	t.Helper()
 	a := newTestAdaptor(t)
 	t.Cleanup(a.ledgerService.Stop)
-	a.SetOnLedgerRequested(func(consensus.LedgerID) error { return nil })
+	a.events.ledgerRequested = func(consensus.LedgerID) error { return nil }
 	net := &fakeNetwork{}
 	a.sender = net
 

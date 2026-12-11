@@ -33,19 +33,19 @@ func (f *blockedReplayRootFamily) Fetch(ctx context.Context, hash [32]byte) ([]b
 }
 
 func TestReplayCancellationKeepsActiveDrainMemoryUntilItReturns(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	t.Cleanup(f.svc.Stop)
-	target := paymentReplayLedger(t, f.svc.GetClosedLedger())
+	svc := newTestService(t)
+	t.Cleanup(svc.Stop)
+	target := paymentReplayLedger(t, svc.GetClosedLedger())
 	hash := target.Hash()
 	parent := shamap.NewAcquisitionBudget(2 << 30)
-	require.NoError(t, f.router.SetAcquisitionMemoryBudget(2<<30, parent))
-	budget := f.router.catchupReplay.acquisitionMemory
+	budget, err := shamap.NewAcquisitionBudgetWithParent(2<<30, parent)
+	require.NoError(t, err)
 	base := backend.NewMemory()
 	t.Cleanup(func() { require.NoError(t, base.Close()) })
 	family := &blockedReplayRootFamily{Family: base, root: target.Header().TxHash, entered: make(chan struct{}), resume: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(family.resume) })
 	defer release()
-	f.router.SetAcquisitionFamily(family)
+	f := newRouterFixture(t, withService(svc), withReplaySupport(), withAcquisitionMemory(budget), withAcquisitionFamily(family))
 	store := f.router.catchupReplay.acquisitionStore
 	store.start(t.Context())
 	t.Cleanup(store.stopDrain)

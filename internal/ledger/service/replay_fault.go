@@ -675,7 +675,7 @@ func (s *Service) revalidateReplayFault(ctx context.Context, id string, onStarte
 		}
 		if !evidence.Authenticated {
 			s.mu.RLock()
-			authenticate := s.replayAuthenticate
+			authenticate := s.replayHooks.AuthenticateTarget
 			s.mu.RUnlock()
 			live := authenticate != nil && authenticate(evidence.Target)
 			if !live && !s.replayFaultAuthenticationMatches(fault) {
@@ -859,9 +859,17 @@ func (s *Service) revalidateStateBaseRecertificationFault(ctx context.Context, f
 	return reservation, nil
 }
 
-func (s *Service) SetReplayParentAcquirer(acquire func(uint32, [32]byte) error) {
+// ReplayHooks connect replay-fault repair to network acquisition.
+type ReplayHooks struct {
+	// AuthenticateTarget reports whether trusted validations back the header.
+	AuthenticateTarget func(header.LedgerHeader) bool
+	// AcquireParent requests the replay parent ledger from peers.
+	AcquireParent func(seq uint32, hash [32]byte) error
+}
+
+func (s *Service) SetReplayHooks(hooks ReplayHooks) {
 	s.mu.Lock()
-	s.replayAcquireParent = acquire
+	s.replayHooks = hooks
 	s.mu.Unlock()
 }
 
@@ -915,7 +923,7 @@ func (s *Service) requestReplayParentRepair(fault replayfault.Fault, evidence re
 		return errors.New("replay parent acquisition budget exhausted")
 	}
 	s.mu.RLock()
-	acquire := s.replayAcquireParent
+	acquire := s.replayHooks.AcquireParent
 	s.mu.RUnlock()
 	if acquire == nil {
 		return errors.New("replay parent acquisition unavailable")
@@ -974,7 +982,7 @@ func (s *Service) recordStateBaseRecertificationFailure(ctx context.Context, h h
 	}
 	s.mu.RLock()
 	current := s.validatedLedger != nil && s.validatedLedger.IsValidated() && s.validatedLedger.Hash() == h.Hash
-	authenticate := s.replayAuthenticate
+	authenticate := s.replayHooks.AuthenticateTarget
 	s.mu.RUnlock()
 	if !current || h.Hash == ([32]byte{}) {
 		return
@@ -1010,7 +1018,7 @@ func (s *Service) recordExecutionStateFailure(ctx context.Context, parent *ledge
 	}
 	s.mu.RLock()
 	current := s.closedLedger != nil && s.closedLedger.Hash() == h.Hash && s.closedLedger.Sequence() == h.LedgerIndex
-	authenticate := s.replayAuthenticate
+	authenticate := s.replayHooks.AuthenticateTarget
 	s.mu.RUnlock()
 	if !current {
 		return
@@ -1256,12 +1264,6 @@ func (s *Service) RecordReplayPreparationFailure(ctx context.Context, h header.L
 			_ = s.requestReplayParentRepair(*fault, evidence)
 		}
 	}
-}
-
-func (s *Service) SetReplayTargetAuthenticator(authenticate func(header.LedgerHeader) bool) {
-	s.mu.Lock()
-	s.replayAuthenticate = authenticate
-	s.mu.Unlock()
 }
 
 func (s *Service) RecordReplayAcquisitionFailure(hash [32]byte, cause error) {

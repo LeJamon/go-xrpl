@@ -54,7 +54,7 @@ func TestStandardReplayBaseRetiresObsoleteReplacementAfterStoredAdvance(t *testi
 		{name: "unrelated recovery step", replacementIndex: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newRouterFixture(t, withReplaySupport())
+			f := newRouterFixture(t, withReplaySupport(), withPeerSessions(&testPeerSessions{}))
 			_, err := f.svc.AcceptLedger(t.Context())
 			require.NoError(t, err)
 			base := f.svc.GetClosedLedger()
@@ -106,7 +106,6 @@ func TestStandardReplayBaseRetiresObsoleteReplacementAfterStoredAdvance(t *testi
 
 			// No peer is available and no suffix is ready; the only progress comes
 			// from the complete locally stored prefix.
-			f.router.setPeerSessionView(&testPeerSessions{})
 			_, connected := c.resolveAcquisitionPeer(replacement.seq, replacement.hash, replacement.peerID)
 			require.False(t, connected)
 			_, updated, current := c.standardReplayBase(f.svc, base, links[3].seq, links[3].hash)
@@ -141,7 +140,7 @@ func TestRetryStandardReplayReplacementRetiresObsoleteBeforeRetryGates(t *testin
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newRouterFixture(t, withReplaySupport())
+			f := newRouterFixture(t, withReplaySupport(), withPeerSessions(&testPeerSessions{}))
 			base := f.svc.GetClosedLedger()
 			seq := base.Sequence() + 1
 			hash := [32]byte{0xa2}
@@ -172,7 +171,6 @@ func TestRetryStandardReplayReplacementRetiresObsoleteBeforeRetryGates(t *testin
 				replacement: replacement,
 			}
 			c.consensusRecovery.stepHash = hash
-			f.router.setPeerSessionView(&testPeerSessions{})
 			_, connected := c.resolveAcquisitionPeer(replacement.seq, replacement.hash, replacement.peerID)
 			require.False(t, connected)
 

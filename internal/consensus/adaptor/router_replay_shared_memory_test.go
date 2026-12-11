@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
@@ -11,7 +13,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/testing/payment"
-	"github.com/stretchr/testify/require"
+	"github.com/LeJamon/go-xrpl/shamap"
 )
 
 func completePaymentReplayTestLink(t *testing.T, r *Router, link standardReplayTestLink, source *ledger.Ledger) {
@@ -87,7 +89,14 @@ func paymentReplayLedger(t *testing.T, parent *ledger.Ledger) *ledger.Ledger {
 }
 
 func TestStandardReplaySharedMemoryWakeAppliesPaymentAfterParentCacheRelease(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
+	pool := membudget.New(2 << 30)
+	parent, err := pool.NewAccount("acquisition", 512<<20, 2<<30)
+	require.NoError(t, err)
+	cache, err := pool.NewAccount("optional_cache", 0, 2<<30)
+	require.NoError(t, err)
+	budget, err := shamap.NewAcquisitionBudgetWithParent(parent.Limit(), parent)
+	require.NoError(t, err)
+	f := newRouterFixture(t, withReplaySupport(), withAcquisitionMemory(budget))
 	t.Cleanup(func() {
 		f.router.StopAcquisitions()
 		_ = f.router.CloseAcquisitionMemoryBudget()
@@ -98,18 +107,6 @@ func TestStandardReplaySharedMemoryWakeAppliesPaymentAfterParentCacheRelease(t *
 	require.NotNil(t, routerParent)
 	sourceTarget := paymentReplayLedger(t, routerParent)
 	sourceHash := sourceTarget.Hash()
-
-	pool := membudget.New(2 << 30)
-	parent, err := pool.NewAccount("acquisition", 512<<20, 2<<30)
-	require.NoError(t, err)
-	cache, err := pool.NewAccount("optional_cache", 0, 2<<30)
-	require.NoError(t, err)
-	require.NoError(t, f.router.SetAcquisitionMemoryBudget(parent.Limit(), parent))
-
-	f.router.catchupReplay.acquisitionWorkMu.RLock()
-	budget := f.router.catchupReplay.acquisitionMemory
-	f.router.catchupReplay.acquisitionWorkMu.RUnlock()
-	require.NotNil(t, budget)
 
 	const processingFill = 512 << 20
 	require.True(t, budget.TryReserveReplayProcessing(processingFill))
@@ -243,7 +240,14 @@ func TestStandardReplaySharedMemoryWakeAppliesPaymentAfterParentCacheRelease(t *
 }
 
 func TestLegacyReplayMemoryWaitPreservesPaymentAndAvoidsSelfWake(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
+	pool := membudget.New(2 << 30)
+	parent, err := pool.NewAccount("acquisition", 512<<20, 2<<30)
+	require.NoError(t, err)
+	cache, err := pool.NewAccount("cache", 0, 2<<30)
+	require.NoError(t, err)
+	budget, err := shamap.NewAcquisitionBudgetWithParent(2<<30, parent)
+	require.NoError(t, err)
+	f := newRouterFixture(t, withReplaySupport(), withAcquisitionMemory(budget))
 	t.Cleanup(func() {
 		f.svc.Stop()
 	})
@@ -251,13 +255,6 @@ func TestLegacyReplayMemoryWaitPreservesPaymentAndAvoidsSelfWake(t *testing.T) {
 	require.NotNil(t, routerParent)
 	target := paymentReplayLedger(t, routerParent)
 	hash := target.Hash()
-	pool := membudget.New(2 << 30)
-	parent, err := pool.NewAccount("acquisition", 512<<20, 2<<30)
-	require.NoError(t, err)
-	cache, err := pool.NewAccount("cache", 0, 2<<30)
-	require.NoError(t, err)
-	require.NoError(t, f.router.SetAcquisitionMemoryBudget(2<<30, parent))
-	budget := f.router.catchupReplay.acquisitionMemory
 	const held = 512 << 20
 	require.True(t, budget.TryReserveReplayProcessing(held))
 	cacheBytes := uint64(0)

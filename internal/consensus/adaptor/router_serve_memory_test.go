@@ -78,14 +78,14 @@ func TestLedgerServeWorkspaceRelease(t *testing.T) {
 }
 
 func TestLedgerServeWorkspaceConcurrentCeiling(t *testing.T) {
-	f := newRouterFixture(t, withEngine(&mockEngine{}))
-	a, r := f.adaptor, f.router
-	r.serveReplyBytes = 2048
-	req := workspaceTxSetRequest(t, a)
-	reservation := ledgerServeWorkspaceBytes(r.serveReplyBytes, txSetHardMaxReplyNodes)
+	const replyBytes = 2048
+	reservation := ledgerServeWorkspaceBytes(replyBytes, txSetHardMaxReplyNodes)
 	account, err := membudget.New(2*reservation).NewAccount("peer_serve", 0, 2*reservation)
 	require.NoError(t, err)
-	require.NoError(t, r.SetLedgerServeMemoryBudget(account))
+	f := newRouterFixture(t, withEngine(&mockEngine{}), withDeps(func(d *routerDeps) { d.serveMemory = account }))
+	a, r := f.adaptor, f.router
+	r.serveReplyBytes = replyBytes
+	req := workspaceTxSetRequest(t, a)
 	entered, release := make(chan struct{}, 8), make(chan struct{})
 	var releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
@@ -127,14 +127,13 @@ func TestLedgerServeWorkspaceConcurrentCeiling(t *testing.T) {
 }
 
 func TestLedgerServeWorkspaceCannotConsumeProgressReserve(t *testing.T) {
-	r := NewRouter(&mockEngine{}, nil, nil)
-	bytes := ledgerServeWorkspaceBytes(r.serveReplyBytes, txSetHardMaxReplyNodes)
+	bytes := ledgerServeWorkspaceBytes(ledgerServeReplyBytes, txSetHardMaxReplyNodes)
 	pool := membudget.New(bytes)
 	progress, err := pool.NewAccount("persistence", bytes, bytes)
 	require.NoError(t, err)
 	serving, err := pool.NewAccount("peer_serve", 0, bytes)
 	require.NoError(t, err)
-	require.NoError(t, r.SetLedgerServeMemoryBudget(serving))
+	r := NewRouter(&mockEngine{}, nil, nil, withDeps(func(d *routerDeps) { d.serveMemory = serving }))
 	require.Nil(t, r.reserveLedgerServeWorkspace(t.Context(), false))
 	require.True(t, progress.TryReserve(bytes))
 	progress.Release(bytes)

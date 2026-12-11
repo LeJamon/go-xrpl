@@ -27,10 +27,9 @@ func newBlockedReplayWorker(t *testing.T) (*Router, *service.Service, standardRe
 	f := newRouterFixture(t, withReplaySupport(), withServiceConfig(func(c *service.Config) {
 		c.SHAMapFamily = family
 		c.ReplayFaultPath = filepath.Join(t.TempDir(), "replay-fault.json")
-	}))
+	}), withAcquisitionMemory(shamap.NewAcquisitionBudget(2<<30)))
 	router, svc := f.router, f.svc
 	t.Cleanup(svc.Stop)
-	router.SetAcquisitionMemoryLimit(2 << 30)
 	c := router.catchupReplay
 	links := buildStandardReplayTestChain(t, router, svc.GetClosedLedger(), 2)
 	armStandardReplayPipeline(t, f, links)

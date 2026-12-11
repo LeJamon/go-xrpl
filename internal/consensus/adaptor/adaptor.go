@@ -136,20 +136,8 @@ type Adaptor struct {
 	// flapping when a flaky validator drops briefly.
 	trustedVotes *trustedVotes
 
-	// onTxSetRequested fires before every RequestTxSet broadcast so the router
-	// can re-arm its in-flight tx-set acquisition state. nil-safe.
-	onTxSetRequested func(consensus.TxSetID)
-
-	// onLedgerRequested turns the engine's exact wrong-LCL choice into a
-	// tracked consensus acquisition. nil keeps the direct-sender fallback used
-	// by standalone adaptors and focused tests.
-	onLedgerRequested func(consensus.LedgerID) error
-
-	// Set once by newRouter before the engine starts.
-	onLedgerSwitched func(seq uint32, hash, parentHash [32]byte, historyFloor uint32)
-	// Set once by newRouter before validation processing starts.
-	onLedgerFullyValidated func(seq uint32, hash [32]byte)
-	onLedgerBuilt          func(seq uint32, hash [32]byte)
+	// events is installed once by newRouter before the engine starts.
+	events ledgerEvents
 
 	// onTxSetBuilt fires when BuildTxSet caches a new tx set, so the overlay
 	// can broadcast mtHAVE_SET{tsHAVE} for it. nil-safe.
@@ -697,46 +685,39 @@ func (a *Adaptor) UpdateRelaySlot(validatorKey []byte, originPeer uint64, seenPe
 	a.sender.UpdateRelaySlot(validatorKey, originPeer, seenPeers)
 }
 
-// The router callbacks below are installed by newRouter, which needs the
-// adaptor to be built first; they are set once before Start and not
-// concurrency-safe.
-
-// SetOnTxSetRequested registers a callback invoked at the start of every
-// RequestTxSet, so the router can reset throttle/attempt bookkeeping on the
-// in-flight acquisition.
-func (a *Adaptor) SetOnTxSetRequested(cb func(consensus.TxSetID)) {
-	a.onTxSetRequested = cb
+// ledgerEvents are the router's hooks into consensus; a nil hook is skipped.
+type ledgerEvents struct {
+	// txSetRequested fires before every RequestTxSet broadcast so the router
+	// can re-arm its in-flight tx-set acquisition state.
+	txSetRequested func(consensus.TxSetID)
+	// ledgerRequested turns the engine's exact wrong-LCL choice into a tracked
+	// consensus acquisition. nil keeps the direct-sender fallback used by
+	// standalone adaptors and focused tests.
+	ledgerRequested      func(consensus.LedgerID) error
+	ledgerSwitched       func(seq uint32, hash, parentHash [32]byte, historyFloor uint32)
+	ledgerFullyValidated func(seq uint32, hash [32]byte)
+	ledgerBuilt          func(seq uint32, hash [32]byte)
 }
 
-func (a *Adaptor) SetOnLedgerRequested(cb func(consensus.LedgerID) error) {
-	a.onLedgerRequested = cb
-}
-
-func (a *Adaptor) setOnLedgerSwitched(cb func(uint32, [32]byte, [32]byte, uint32)) {
-	a.onLedgerSwitched = cb
-}
-
-func (a *Adaptor) setOnLedgerFullyValidated(cb func(uint32, [32]byte)) {
-	a.onLedgerFullyValidated = cb
-}
-
-func (a *Adaptor) setOnLedgerBuilt(cb func(uint32, [32]byte)) {
-	a.onLedgerBuilt = cb
+// setLedgerEvents is called by newRouter, which needs the adaptor built first;
+// it runs once before Start and is not concurrency-safe.
+func (a *Adaptor) setLedgerEvents(events ledgerEvents) {
+	a.events = events
 }
 
 func (a *Adaptor) RequestTxSet(id consensus.TxSetID) error {
 	if id == (consensus.TxSetID{}) {
 		return nil
 	}
-	if a.onTxSetRequested != nil {
-		a.onTxSetRequested(id)
+	if a.events.txSetRequested != nil {
+		a.events.txSetRequested(id)
 	}
 	return a.sender.RequestTxSet(id)
 }
 
 func (a *Adaptor) RequestLedger(id consensus.LedgerID) error {
-	if a.onLedgerRequested != nil {
-		return a.onLedgerRequested(id)
+	if a.events.ledgerRequested != nil {
+		return a.events.ledgerRequested(id)
 	}
 
 	// Each call is a BROADCAST TMGetLedger charged at every peer, and checkLedger

@@ -169,6 +169,9 @@ openLedgerMu -> mu -> historyComponent.mu -> component locks (TxQ, configCacheMu
   lock holder runs the handler after releasing `acquisitionMu` (and
   `replayCommitMu`), on the same goroutine, before returning.
 - `lifecycleMu` serializes task admission with cancellation.
+- The store lane, node-store family and memory budget are fixed at
+  construction, and `Run` publishes the work lane atomically, so reading them
+  takes no lock.
 
 **Tx-set acquirer** (`internal/consensus/adaptor/txset_acquirer.go`, type
 comment): `mu` never nests with a router or coordinator lock. Requests,
