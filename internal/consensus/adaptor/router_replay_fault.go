@@ -77,7 +77,8 @@ func (c *catchupReplayCoordinator) replayTargetAuthenticated(h header.LedgerHead
 	targetSeq, targetHash := c.standardReplay.targetSeq, c.standardReplay.targetHash
 	c.acquisitionMu.Unlock()
 	if targetSeq <= h.LedgerIndex {
-		targetSeq, targetHash, _ = c.bestCatchupTarget()
+		target := c.view.Target()
+		targetSeq, targetHash = target.seq, target.hash
 	}
 	if targetSeq <= h.LedgerIndex {
 		return false
@@ -87,7 +88,7 @@ func (c *catchupReplayCoordinator) replayTargetAuthenticated(h header.LedgerHead
 	}
 	hash := h.Hash
 	for seq := h.LedgerIndex + 1; seq != 0 && seq <= targetSeq; seq++ {
-		entry, ok := c.lookupSeqHash(seq)
+		entry, ok := c.view.SeqHash(seq)
 		if !ok || !entry.haveParent || entry.parentHash != hash || entry.parentFrom == seqHashSourcePeer {
 			return false
 		}

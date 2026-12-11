@@ -42,7 +42,8 @@ They do read and write the node store and, for replay, execute transactions.
 | Component | Where | Owns |
 |-----------|-------|------|
 | Router | `router.go`, `router_dispatch.go` | Reads the overlay's inbound lanes, dispatches peer frames, and drives the coordinator from its run loop and a 100 ms tick; the coordinator owns the catch-up state. |
-| Catch-up replay coordinator | `catchup_replay_coordinator.go`, `router_catchup.go` | The catch-up target, every acquisition, the replay machinery, ancestry and history backfill. |
+| Catch-up replay coordinator | `catchup_replay_coordinator.go`, `router_catchup.go` | Every acquisition, the replay machinery and history backfill. |
+| Network view | `network_view.go` | Peer ledger tips, the sequence-to-hash ancestry and the catch-up target. |
 | Standard replay pipeline | `router_replay_pipeline.go`, `router_replay_worker.go`, `router_replay_owner.go` | A window of consecutive ledgers fetched transaction-only and applied in order onto an anchor. Preparation runs on workers; only the router advances the frontier. |
 | Acquisition work lane | `acquisition_work.go` | One goroutine that walks SHAMaps for in-flight acquisitions off the router loop. |
 | Acquisition store lane | `acquisition_store.go` | One goroutine that persists verified inbound nodes in arrival order while keeping them readable. |

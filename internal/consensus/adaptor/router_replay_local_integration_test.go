@@ -19,11 +19,7 @@ func TestLocalReplayReplacementResumesWithoutPeer(t *testing.T) {
 	completeStandardReplayTestLink(t, f.router, links[0])
 	completeStandardReplayTestLink(t, f.router, links[2])
 	storeRecoveryLedger(t, f.svc, links[1].ledger)
-	c.peersMu.Lock()
-	for id := range c.peerStates {
-		delete(c.peerStates, id)
-	}
-	c.peersMu.Unlock()
+	c.view.clearPeers()
 	_, available := c.resolveAcquisitionPeer(links[1].seq, links[1].hash, 0)
 	require.False(t, available)
 	requests := len(f.net.calls("RequestLedgerBaseFromPeer"))
@@ -48,11 +44,7 @@ func TestLocalReplayReplacementRequiresCurrentIdentity(t *testing.T) {
 	armStandardReplayPipeline(t, f, links)
 	c := f.router.catchupReplay
 	generation, anchor := c.standardReplay.generation, c.standardReplay.anchorHash
-	c.peersMu.Lock()
-	for id := range c.peerStates {
-		delete(c.peerStates, id)
-	}
-	c.peersMu.Unlock()
+	c.view.clearPeers()
 	require.True(t, c.reserveStandardReplayReplacement(generation, links[0].seq, links[0].hash, 0, time.Now()))
 	replacement := c.standardReplay.replacement
 	require.NotNil(t, replacement)

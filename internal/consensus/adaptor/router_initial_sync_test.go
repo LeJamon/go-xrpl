@@ -111,25 +111,22 @@ func TestRouter_InitialSyncFarPeerStatusRequiresCorroboration(t *testing.T) {
 
 	r.handleStatusChange(statusChangeMessage(t, 7, targetSeq, targetHash))
 
-	r.catchupReplay.peersMu.RLock()
-	_, admitted := r.catchupReplay.peerStates[7]
-	_, staged := r.catchupReplay.peerStatusCandidates[7]
-	r.catchupReplay.peersMu.RUnlock()
+	_, admitted := r.catchupReplay.view.peer(7)
+	_, staged := r.catchupReplay.view.candidate(7)
 	require.False(t, admitted)
 	require.True(t, staged)
 	require.Empty(t, a.PeerReportedLedgers())
 	require.Zero(t, acquireRequestCount(f.net))
-	require.Equal(t, catchupTarget{}, r.catchupReplay.catchup)
+	require.Equal(t, catchupTarget{}, r.catchupReplay.view.Target())
 
 	r.handleStatusChange(statusChangeMessage(t, 8, targetSeq, targetHash))
 
-	r.catchupReplay.peersMu.RLock()
-	require.Len(t, r.catchupReplay.peerStates, 2)
-	require.Empty(t, r.catchupReplay.peerStatusCandidates)
-	r.catchupReplay.peersMu.RUnlock()
+	require.Len(t, r.catchupReplay.view.Peers(), 2)
+	require.Zero(t, r.catchupReplay.view.candidateCount())
 	require.Len(t, a.PeerReportedLedgers(), 2)
 	require.GreaterOrEqual(t, acquireRequestCount(f.net), 1)
-	seq, hash, _ := r.catchupReplay.bestCatchupTarget()
+	target := r.catchupReplay.view.Target()
+	seq, hash := target.seq, target.hash
 	require.Equal(t, targetSeq, seq)
 	require.Equal(t, targetHash, hash)
 }
@@ -141,18 +138,14 @@ func TestRouter_InitialSyncStagedFarPeerPromotedByTrustedTarget(t *testing.T) {
 	targetHash := [32]byte{0x92}
 
 	r.handleStatusChange(statusChangeMessage(t, 7, targetSeq, targetHash))
-	r.catchupReplay.peersMu.RLock()
-	_, staged := r.catchupReplay.peerStatusCandidates[7]
-	r.catchupReplay.peersMu.RUnlock()
+	_, staged := r.catchupReplay.view.candidate(7)
 	require.True(t, staged)
 	require.Zero(t, acquireRequestCount(f.net))
 
 	r.catchupReplay.onLedgerFullyValidated(targetSeq, targetHash)
 
-	r.catchupReplay.peersMu.RLock()
-	_, admitted := r.catchupReplay.peerStates[7]
-	_, staged = r.catchupReplay.peerStatusCandidates[7]
-	r.catchupReplay.peersMu.RUnlock()
+	_, admitted := r.catchupReplay.view.peer(7)
+	_, staged = r.catchupReplay.view.candidate(7)
 	require.True(t, admitted)
 	require.False(t, staged)
 	require.Equal(t, []consensus.LedgerID{consensus.LedgerID(targetHash)}, a.PeerReportedLedgers())

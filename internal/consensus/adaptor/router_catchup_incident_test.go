@@ -112,7 +112,7 @@ func TestRouter_Issue1663CatchupCascadeRecoversToFull(t *testing.T) {
 			t, 9, outlierBase+offset, [32]byte{0xee}, [32]byte{0xed}, true,
 		))
 	}
-	entry, ok := r.catchupReplay.lookupSeqHash(closed.Sequence() + 1)
+	entry, ok := r.catchupReplay.view.SeqHash(closed.Sequence() + 1)
 	require.True(t, ok)
 	require.Equal(t, nextHash, entry.hash)
 	require.Equal(t, closed.Hash(), entry.parentHash)
@@ -340,9 +340,7 @@ func TestRouter_Issue1677ConsensusRecoveryCallbackDoesNotReenterEngineLock(t *te
 	built := make(chan builtTarget, 1)
 	onLedgerBuilt := a.events.ledgerBuilt
 	a.events.ledgerBuilt = func(seq uint32, hash [32]byte) {
-		r.catchupReplay.catchupMu.Lock()
-		r.catchupReplay.catchup = catchupTarget{seq: seq, hash: hash, source: catchupSourceQuorum}
-		r.catchupReplay.catchupMu.Unlock()
+		r.catchupReplay.view.setTarget(catchupTarget{seq: seq, hash: hash, source: catchupSourceQuorum})
 		r.catchupReplay.acquisitionMu.Lock()
 		r.catchupReplay.standardReplay = standardReplayPipeline{
 			phase:      standardReplayPivotReady,

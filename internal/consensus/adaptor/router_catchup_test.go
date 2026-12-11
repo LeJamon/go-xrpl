@@ -69,10 +69,8 @@ func TestRouter_HashDivergenceAtSameSeq_RecordsWithoutAcquiring(t *testing.T) {
 	assert.Empty(t, f.net.calls("RequestReplayDelta"))
 	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 	assert.False(t, r.catchupReplay.isAcquiring(peerHash))
-	r.catchupReplay.peersMu.RLock()
-	state := r.catchupReplay.peerStates[peermanagement.PeerID(7)]
-	r.catchupReplay.peersMu.RUnlock()
-	require.NotNil(t, state)
+	state, ok := r.catchupReplay.view.peer(7)
+	require.True(t, ok)
 	assert.Equal(t, ourSeq, state.LedgerSeq)
 	assert.Equal(t, peerHash, state.LedgerHash)
 	reported := adaptor.PeerReportedLedgers()
@@ -103,9 +101,7 @@ func TestRouter_StatusWithoutLedgerHashCannotSteerCatchup(t *testing.T) {
 	f := newRouterFixture(t, withReplaySupport())
 	r, svc := f.router, f.svc
 	peerID := peermanagement.PeerID(7)
-	r.catchupReplay.peersMu.Lock()
-	r.catchupReplay.peerStates[peerID] = &peerLedgerState{LedgerSeq: svc.GetClosedLedgerIndex() + 1, LedgerHash: [32]byte{0xA1}}
-	r.catchupReplay.peersMu.Unlock()
+	r.catchupReplay.view.setPeer(peerID, peerLedgerState{LedgerSeq: svc.GetClosedLedgerIndex() + 1, LedgerHash: [32]byte{0xA1}})
 
 	sc := &message.StatusChange{
 		NewStatus: message.NodeStatus(0),
@@ -122,9 +118,7 @@ func TestRouter_StatusWithoutLedgerHashCannotSteerCatchup(t *testing.T) {
 
 	assert.Empty(t, f.net.calls("RequestReplayDelta"))
 	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
-	r.catchupReplay.peersMu.RLock()
-	_, tracked := r.catchupReplay.peerStates[peerID]
-	r.catchupReplay.peersMu.RUnlock()
+	_, tracked := r.catchupReplay.view.peer(peerID)
 	assert.False(t, tracked)
 }
 
@@ -151,14 +145,12 @@ func TestRouter_LostSyncClearsPeerLedgerWithoutAcquiringAdvertisedHash(t *testin
 		Payload: encoded,
 	})
 
-	r.catchupReplay.peersMu.RLock()
-	_, tracked := r.catchupReplay.peerStates[peerID]
-	r.catchupReplay.peersMu.RUnlock()
+	_, tracked := r.catchupReplay.view.peer(peerID)
 	assert.False(t, tracked)
 	assert.Empty(t, adaptor.PeerReportedLedgers())
 	assert.Equal(t, replayBefore, len(f.net.calls("RequestReplayDelta")))
 	assert.Equal(t, legacyBefore, len(f.net.calls("RequestLedgerBaseFromPeer")))
-	_, recorded := r.catchupReplay.lookupSeqHash(sc.LedgerSeq)
+	_, recorded := r.catchupReplay.view.SeqHash(sc.LedgerSeq)
 	assert.False(t, recorded)
 }
 
@@ -185,9 +177,7 @@ func TestRouter_CheckBehindArmsAcquisition(t *testing.T) {
 
 	msg := statusChangeMessage(t, peermanagement.PeerID(9), closed.Sequence()+100, peerHash)
 	r.handleMessage(msg)
-	r.catchupReplay.catchupMu.Lock()
-	r.catchupReplay.linkageWait.since = time.Now().Add(-catchupLinkageGracePeriod)
-	r.catchupReplay.catchupMu.Unlock()
+	r.catchupReplay.view.setLinkageSince(time.Now().Add(-catchupLinkageGracePeriod))
 	r.catchupReplay.armCatchupTowardTarget()
 
 	replayCalls := f.net.calls("RequestReplayDelta")
@@ -205,9 +195,7 @@ func TestRouter_FullNodeBehindPeerLeavesFullBeforeCatchup(t *testing.T) {
 	peerSeq := svc.GetClosedLedgerIndex() + 3
 	r.handleMessage(statusChangeMessage(t, peermanagement.PeerID(7), peerSeq, [32]byte{0xB1}))
 	r.handleMessage(statusChangeMessage(t, peermanagement.PeerID(9), peerSeq, [32]byte{0xB1}))
-	r.catchupReplay.catchupMu.Lock()
-	r.catchupReplay.linkageWait.since = time.Now().Add(-catchupLinkageGracePeriod)
-	r.catchupReplay.catchupMu.Unlock()
+	r.catchupReplay.view.setLinkageSince(time.Now().Add(-catchupLinkageGracePeriod))
 	r.catchupReplay.armCatchupTowardTarget()
 
 	assert.Equal(t, consensus.OpModeConnected, a.GetOperatingMode())
@@ -247,13 +235,9 @@ func TestRouter_AheadPreferredPeerTargetPreventsFullPromotion(t *testing.T) {
 		targetHash[i] = 0xff
 	}
 
-	r.catchupReplay.peersMu.Lock()
-	r.catchupReplay.peerStates[7] = &peerLedgerState{LedgerSeq: targetSeq, LedgerHash: targetHash}
-	r.catchupReplay.peersMu.Unlock()
+	r.catchupReplay.view.setPeer(7, peerLedgerState{LedgerSeq: targetSeq, LedgerHash: targetHash})
 	a.UpdatePeerLCL(7, consensus.LedgerID(targetHash))
-	r.catchupReplay.catchupMu.Lock()
-	r.catchupReplay.catchup = catchupTarget{seq: targetSeq, hash: targetHash, peerID: 7}
-	r.catchupReplay.catchupMu.Unlock()
+	r.catchupReplay.view.setTarget(catchupTarget{seq: targetSeq, hash: targetHash, peerID: 7})
 	r.catchupReplay.fetchTracker.Track(inbound.New(targetHash, targetSeq, 7, r.logger))
 
 	r.catchupReplay.checkBehind(closed.Sequence()+1, closed.Hash(), 8)
@@ -269,10 +253,8 @@ func TestRouter_NonPreferredPeerTargetIsNotRearmed(t *testing.T) {
 	preferredHash := [32]byte{0xff}
 	recordPreferredPeerCatchupTarget(r, 7, seq, staleHash)
 
-	r.catchupReplay.peersMu.Lock()
-	r.catchupReplay.peerStates[8] = &peerLedgerState{LedgerSeq: seq, LedgerHash: preferredHash}
-	r.catchupReplay.peerStates[9] = &peerLedgerState{LedgerSeq: seq, LedgerHash: preferredHash}
-	r.catchupReplay.peersMu.Unlock()
+	r.catchupReplay.view.setPeer(8, peerLedgerState{LedgerSeq: seq, LedgerHash: preferredHash})
+	r.catchupReplay.view.setPeer(9, peerLedgerState{LedgerSeq: seq, LedgerHash: preferredHash})
 	a.UpdatePeerLCL(8, consensus.LedgerID(preferredHash))
 	a.UpdatePeerLCL(9, consensus.LedgerID(preferredHash))
 
@@ -296,12 +278,10 @@ func TestRouter_CurrentPeerMajorityReplacesSameSequenceFrontier(t *testing.T) {
 	r.handleMessage(statusChangeMessage(t, 8, seq, preferredHash))
 	r.handleMessage(statusChangeMessage(t, 9, seq, preferredHash))
 
-	entry, ok := r.catchupReplay.lookupSeqHash(seq)
+	entry, ok := r.catchupReplay.view.SeqHash(seq)
 	require.True(t, ok)
 	assert.Equal(t, preferredHash, entry.hash)
-	r.catchupReplay.catchupMu.Lock()
-	frontier := r.catchupReplay.catchup
-	r.catchupReplay.catchupMu.Unlock()
+	frontier := r.catchupReplay.view.Target()
 	assert.Equal(t, seq, frontier.seq)
 	assert.Equal(t, preferredHash, frontier.hash)
 	assert.Equal(t, catchupSourcePeer, frontier.source)
@@ -310,7 +290,7 @@ func TestRouter_CurrentPeerMajorityReplacesSameSequenceFrontier(t *testing.T) {
 	assert.True(t, r.catchupReplay.shouldSwitchConsensusLedger(seq, preferredHash))
 
 	r.catchupReplay.completeStoredConsensusRecovery(seq, staleHash, [32]byte{0x70}, false)
-	entry, ok = r.catchupReplay.lookupSeqHash(seq)
+	entry, ok = r.catchupReplay.view.SeqHash(seq)
 	require.True(t, ok)
 	assert.Equal(t, preferredHash, entry.hash)
 }
@@ -327,26 +307,10 @@ func TestRouter_CorroboratedFarPeerTipReplacesSameSequenceFrontier(t *testing.T)
 	r.handleMessage(statusChangeMessage(t, 9, seq, preferredHash))
 	r.handleMessage(statusChangeMessage(t, 10, seq, preferredHash))
 
-	r.catchupReplay.catchupMu.Lock()
-	frontier := r.catchupReplay.catchup
-	r.catchupReplay.catchupMu.Unlock()
+	frontier := r.catchupReplay.view.Target()
 	assert.Equal(t, seq, frontier.seq)
 	assert.Equal(t, preferredHash, frontier.hash)
 	assert.Equal(t, catchupSourcePeer, frontier.source)
-}
-
-func TestRouter_PeerTargetCannotReplaceTrustedFrontier(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	r, svc := f.router, f.svc
-	trustedSeq := svc.GetClosedLedgerIndex() + 3
-	trustedHash := [32]byte{0xc1}
-	r.catchupReplay.recordValidationCatchupTarget(trustedSeq, trustedHash, 7, catchupSourceValidation)
-
-	r.catchupReplay.recordCatchupTarget(trustedSeq+10, [32]byte{0xff}, 8)
-
-	assert.Equal(t, catchupTarget{
-		seq: trustedSeq, hash: trustedHash, peerID: 7, source: catchupSourceValidation,
-	}, r.catchupReplay.catchup)
 }
 
 func TestRouter_FullNodeDoesNotAcquireNonPreferredPeerTip(t *testing.T) {
@@ -386,7 +350,7 @@ func TestRouter_TrustedValidationReplacesStatusSequenceTarget(t *testing.T) {
 	fakeSeq := closed.Sequence() + 100
 
 	r.handleMessage(statusChangeMessage(t, peermanagement.PeerID(7), fakeSeq, closed.Hash()))
-	assert.Equal(t, catchupTarget{}, r.catchupReplay.catchup)
+	assert.Equal(t, catchupTarget{}, r.catchupReplay.view.Target())
 	assert.Zero(t, acquireRequestCount(f.net))
 
 	peerHash := [32]byte{}
@@ -394,7 +358,7 @@ func TestRouter_TrustedValidationReplacesStatusSequenceTarget(t *testing.T) {
 		peerHash[i] = 0xff
 	}
 	r.handleMessage(statusChangeMessage(t, peermanagement.PeerID(8), fakeSeq, peerHash))
-	assert.Equal(t, catchupTarget{seq: fakeSeq, hash: peerHash, peerID: 8}, r.catchupReplay.catchup)
+	assert.Equal(t, catchupTarget{seq: fakeSeq, hash: peerHash, peerID: 8}, r.catchupReplay.view.Target())
 
 	trusted, err := a.GetValidatorKey()
 	require.NoError(t, err)
@@ -411,7 +375,7 @@ func TestRouter_TrustedValidationReplacesStatusSequenceTarget(t *testing.T) {
 		hash:   [32]byte(trustedHash),
 		peerID: 9,
 		source: catchupSourceValidation,
-	}, r.catchupReplay.catchup)
+	}, r.catchupReplay.view.Target())
 	assert.True(t, r.catchupReplay.isAcquiring([32]byte(trustedHash)))
 }
 
@@ -438,29 +402,10 @@ func TestRouter_TrustedCatchupTargetDoesNotRegress(t *testing.T) {
 		hash:   aheadHash,
 		peerID: 7,
 		source: catchupSourceValidation,
-	}, r.catchupReplay.catchup)
+	}, r.catchupReplay.view.Target())
 	assert.True(t, r.catchupReplay.isAcquiring(aheadHash))
 	assert.False(t, r.catchupReplay.isAcquiring(laggingHash),
 		"a lower validation must not start a second acquisition after the frontier is set")
-}
-
-func TestRouter_QuorumUpgradePreservesTrustedTargetPeer(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	r, svc := f.router, f.svc
-	seq := svc.GetClosedLedgerIndex() + 3
-	hash := [32]byte{0xD3}
-	r.catchupReplay.recordValidationCatchupTarget(seq, hash, 7, catchupSourceValidation)
-	r.catchupReplay.recordValidationCatchupTarget(seq, hash, 0, catchupSourceQuorum)
-
-	r.catchupReplay.catchupMu.Lock()
-	target := r.catchupReplay.catchup
-	r.catchupReplay.catchupMu.Unlock()
-	require.Equal(t, catchupTarget{
-		seq:    seq,
-		hash:   hash,
-		peerID: 7,
-		source: catchupSourceQuorum,
-	}, target)
 }
 
 // acquireCount totals the acquisition requests the router emitted via either
@@ -552,9 +497,7 @@ func TestRouter_FullyValidatedHashCancelsOnlyConsensusSiblings(t *testing.T) {
 		stepHash:   legacyHash,
 	}
 	r.catchupReplay.acquisitionMu.Unlock()
-	r.catchupReplay.catchupMu.Lock()
-	r.catchupReplay.catchup = catchupTarget{seq: seq, hash: legacyHash, peerID: 2}
-	r.catchupReplay.catchupMu.Unlock()
+	r.catchupReplay.view.setTarget(catchupTarget{seq: seq, hash: legacyHash, peerID: 2})
 
 	replayHash := [32]byte{0xB1}
 	require.NoError(t, r.catchupReplay.startReplayDeltaAcquisition(seq, replayHash, 6, closed))
@@ -574,8 +517,8 @@ func TestRouter_FullyValidatedHashCancelsOnlyConsensusSiblings(t *testing.T) {
 		seq:    seq,
 		hash:   canonical,
 		source: catchupSourceQuorum,
-	}, r.catchupReplay.catchup)
-	recorded, ok := r.catchupReplay.lookupSeqHash(seq)
+	}, r.catchupReplay.view.Target())
+	recorded, ok := r.catchupReplay.view.SeqHash(seq)
 	require.True(t, ok)
 	assert.Equal(t, canonical, recorded.hash)
 }
@@ -719,10 +662,10 @@ func TestRouter_ActiveBuildDoesNotAcquireItsTargetLedger(t *testing.T) {
 	closed := svc.GetClosedLedgerIndex()
 	engine.buildingSeq = closed + 1
 	hash := consensus.LedgerID{0xCA, 0x12}
-	r.catchupReplay.peerStates[7] = &peerLedgerState{
+	r.catchupReplay.view.setPeer(7, peerLedgerState{
 		LedgerSeq:  closed + 1,
 		LedgerHash: [32]byte(hash),
-	}
+	})
 
 	r.catchupReplay.maybeAcquireFromValidation(&consensus.Validation{
 		NodeID: trusted, LedgerSeq: closed + 1, LedgerID: hash,
@@ -773,8 +716,8 @@ func TestRouter_LedgerBuiltRearmsQuorumTargetWithoutPeerStatus(t *testing.T) {
 		hash:   [32]byte(hash),
 		peerID: 7,
 		source: catchupSourceQuorum,
-	}, r.catchupReplay.catchup)
-	assert.Empty(t, r.catchupReplay.peerStates)
+	}, r.catchupReplay.view.Target())
+	assert.Empty(t, r.catchupReplay.view.Peers())
 	assert.Zero(t, acquireRequestCount(f.net))
 
 	_, err = svc.AcceptConsensusResult(

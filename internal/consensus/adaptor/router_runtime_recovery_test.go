@@ -83,7 +83,7 @@ func TestRuntimeRecoveryRepairsThirtyLedgerOutage(t *testing.T) {
 				require.Equal(t, base.Hash(), svc.GetValidatedLedger().Hash())
 				require.Equal(t, base.Sequence()+uint32(speculativeCloses), svc.GetClosedLedgerIndex())
 				target := links[len(links)-1]
-				require.False(t, r.catchupReplay.recoveryAnchorReachesTarget(base.Sequence(), base.Hash(), target.hash))
+				require.False(t, r.catchupReplay.view.Reaches(base.Sequence(), base.Hash(), target.hash))
 
 				started := time.Now()
 				r.handleStatusChange(statusChangeMessage(t, 7, target.seq, target.hash))

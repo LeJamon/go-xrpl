@@ -171,14 +171,12 @@ func TestContinueFrozenPivotRecoveryKeepsPreparedTailForLowerTarget(t *testing.T
 	links := buildStandardReplayTestChain(t, r, base, 3)
 	armStandardReplayTestPipeline(t, r, a, sender, links)
 
-	r.catchupReplay.catchupMu.Lock()
-	r.catchupReplay.catchup = catchupTarget{
+	r.catchupReplay.view.setTarget(catchupTarget{
 		seq:    links[0].seq,
 		hash:   links[0].hash,
 		peerID: 7,
 		source: catchupSourceQuorum,
-	}
-	r.catchupReplay.catchupMu.Unlock()
+	})
 	require.True(t, r.catchupReplay.continueFrozenPivotRecovery(links[0].seq, links[0].hash, 7))
 	require.True(t, r.catchupReplay.standardReplay.isActive())
 	require.NotNil(t, r.catchupReplay.standardReplay.entries[links[1].seq])

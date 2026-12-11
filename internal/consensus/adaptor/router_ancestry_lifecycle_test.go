@@ -30,7 +30,7 @@ func TestHeaderDiscoveryLateCanceledReplyDoesNotChargePeer(t *testing.T) {
 	sendTestHeaderReply(t, f.router, 7, target)
 	require.Empty(t, f.net.calls("IncPeerBadData"))
 	require.Nil(t, f.router.catchupReplay.headerDiscovery)
-	_, published := f.router.catchupReplay.lookupSeqHash(target.seq)
+	_, published := f.router.catchupReplay.view.SeqHash(target.seq)
 	require.False(t, published)
 }
 
@@ -91,10 +91,10 @@ func TestHeaderDiscoveryReplacesWeakerAcquiredBranch(t *testing.T) {
 	startTestHeaderDiscovery(t, f.router, base.Sequence(), second, 7, catchupSourceQuorum)
 	sendTestHeaderReply(t, f.router, 7, second)
 	sendTestHeaderReply(t, f.router, 7, first)
-	entry, known := f.router.catchupReplay.lookupSeqHash(first.seq)
+	entry, known := f.router.catchupReplay.view.SeqHash(first.seq)
 	require.True(t, known)
 	require.Equal(t, first.hash, entry.hash)
-	require.True(t, f.router.catchupReplay.recoveryAnchorReachesTarget(base.Sequence(), base.Hash(), second.hash))
+	require.True(t, f.router.catchupReplay.view.Reaches(base.Sequence(), base.Hash(), second.hash))
 }
 
 func TestHeaderDiscoveryRetiresSameTargetFullStatePivot(t *testing.T) {
@@ -110,7 +110,7 @@ func TestHeaderDiscoveryRetiresSameTargetFullStatePivot(t *testing.T) {
 	require.False(t, f.router.catchupReplay.standardReplay.isActive())
 	require.Nil(t, f.router.catchupReplay.fetchTracker.Find(target.hash))
 	sendTestHeaderReply(t, f.router, 7, target)
-	entry, known := f.router.catchupReplay.lookupSeqHash(target.seq)
+	entry, known := f.router.catchupReplay.view.SeqHash(target.seq)
 	require.True(t, known)
 	require.Equal(t, target.hash, entry.hash)
 }

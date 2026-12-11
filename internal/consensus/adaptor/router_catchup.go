@@ -11,7 +11,6 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
-	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/ledger/replayfault"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
@@ -52,11 +51,7 @@ func (c *catchupReplayCoordinator) handleStatusChange(sc *message.StatusChange, 
 	)
 
 	if sc.NewEvent == message.NodeEventLostSync {
-		c.peersMu.Lock()
-		delete(c.peerStates, peerID)
-		delete(c.peerStatusCandidates, peerID)
-		c.peersMu.Unlock()
-		c.invalidateCatchupPeer(uint64(peerID))
+		c.view.ForgetStatus(peerID)
 		c.invalidateHistoryPeer(uint64(peerID))
 		c.adaptor.UpdatePeerLCL(uint64(peerID), consensus.LedgerID{})
 		return
@@ -68,11 +63,7 @@ func (c *catchupReplayCoordinator) handleStatusChange(sc *message.StatusChange, 
 			copy(peerHash[:], sc.LedgerHash)
 		}
 		if peerHash == ([32]byte{}) {
-			c.peersMu.Lock()
-			delete(c.peerStates, peerID)
-			delete(c.peerStatusCandidates, peerID)
-			c.peersMu.Unlock()
-			c.invalidateCatchupPeer(uint64(peerID))
+			c.view.ForgetStatus(peerID)
 			c.adaptor.UpdatePeerLCL(uint64(peerID), consensus.LedgerID{})
 			return
 		}
@@ -82,7 +73,7 @@ func (c *catchupReplayCoordinator) handleStatusChange(sc *message.StatusChange, 
 			copy(parentHash[:], sc.LedgerHashPrevious)
 		}
 
-		admitted := c.admitPeerStatus(peerStatusCandidate{
+		admitted := c.view.AdmitStatus(peerStatus{
 			peerLedgerState: peerLedgerState{
 				LedgerSeq:  sc.LedgerSeq,
 				LedgerHash: peerHash,
@@ -90,7 +81,7 @@ func (c *catchupReplayCoordinator) handleStatusChange(sc *message.StatusChange, 
 				haveParent: haveParent,
 			},
 			peerID: peerID,
-		})
+		}, c.localSeqHashAnchor())
 		if len(admitted) == 0 {
 			return
 		}
@@ -106,7 +97,7 @@ func (c *catchupReplayCoordinator) handleStatusChange(sc *message.StatusChange, 
 		// real state data.
 		if c.needsStartupLedgerConfirmation() && sc.LedgerSeq > 1 {
 			if c.peerLedgerIsPreferred(peerHash) ||
-				c.isValidationCatchupTarget(sc.LedgerSeq, peerHash) {
+				c.view.TrustsTarget(sc.LedgerSeq, peerHash) {
 				c.ensureCatchupAcquisition(sc.LedgerSeq, peerHash, uint64(peerID))
 			}
 			return
@@ -162,46 +153,6 @@ func (c *catchupReplayCoordinator) handleStatusChange(sc *message.StatusChange, 
 	}
 }
 
-func (c *catchupReplayCoordinator) admitPeerStatus(status peerStatusCandidate) []peerStatusCandidate {
-	if c.isValidationCatchupTarget(status.LedgerSeq, status.LedgerHash) ||
-		c.peerStatusWithinAnchor(status.LedgerSeq) {
-		c.peersMu.Lock()
-		delete(c.peerStatusCandidates, status.peerID)
-		c.peerStates[status.peerID] = &peerLedgerState{
-			LedgerSeq:  status.LedgerSeq,
-			LedgerHash: status.LedgerHash,
-			parentHash: status.parentHash,
-			haveParent: status.haveParent,
-		}
-		c.peersMu.Unlock()
-		return []peerStatusCandidate{status}
-	}
-
-	c.peersMu.Lock()
-	c.peerStatusCandidates[status.peerID] = status
-	matching := make([]peerStatusCandidate, 0, 2)
-	for _, candidate := range c.peerStatusCandidates {
-		if candidate.LedgerSeq == status.LedgerSeq && candidate.LedgerHash == status.LedgerHash {
-			matching = append(matching, candidate)
-		}
-	}
-	if len(matching) < 2 {
-		c.peersMu.Unlock()
-		return nil
-	}
-	for _, candidate := range matching {
-		delete(c.peerStatusCandidates, candidate.peerID)
-		c.peerStates[candidate.peerID] = &peerLedgerState{
-			LedgerSeq:  candidate.LedgerSeq,
-			LedgerHash: candidate.LedgerHash,
-			parentHash: candidate.parentHash,
-			haveParent: candidate.haveParent,
-		}
-	}
-	c.peersMu.Unlock()
-	return matching
-}
-
 func (c *catchupReplayCoordinator) peerLedgerIsPreferred(hash [32]byte) bool {
 	closed, err := c.adaptor.GetLastClosedLedger()
 	if err != nil || closed == nil {
@@ -254,45 +205,27 @@ func (c *catchupReplayCoordinator) recordAcquiredSeqHash(seq uint32, hash, paren
 	c.recordSeqHashFrom(seq, hash, parentHash, true, seqHashSourceAcquired)
 }
 
-func (c *catchupReplayCoordinator) recordPeerSeqHash(seq uint32, hash, parentHash [32]byte, haveParent bool) {
-	c.recordSeqHashFrom(seq, hash, parentHash, haveParent, seqHashSourcePeer)
-}
-
 func (c *catchupReplayCoordinator) reconcilePeerSeqHash(seq uint32) {
-	type peerEvidence struct {
-		peerID     uint64
-		hash       [32]byte
-		parentHash [32]byte
-		haveParent bool
-	}
-	c.peersMu.RLock()
-	peers := make([]peerEvidence, 0, len(c.peerStates))
+	var peers []peerStatus
 	hashSupport := make(map[[32]byte]int)
-	for peerID, state := range c.peerStates {
-		if state == nil || state.LedgerSeq != seq {
-			continue
+	for _, peer := range c.view.Peers() {
+		if peer.LedgerSeq == seq {
+			peers = append(peers, peer)
+			hashSupport[peer.LedgerHash]++
 		}
-		peers = append(peers, peerEvidence{
-			peerID:     uint64(peerID),
-			hash:       state.LedgerHash,
-			parentHash: state.parentHash,
-			haveParent: state.haveParent,
-		})
-		hashSupport[state.LedgerHash]++
 	}
-	c.peersMu.RUnlock()
 	if len(peers) == 0 {
 		return
 	}
 
-	entry, known := c.lookupSeqHash(seq)
+	entry, known := c.view.SeqHash(seq)
 	chosenHash := entry.hash
 	chosenPreferred := false
 	if !known || entry.source < seqHashSourceValidation {
 		chosenHash = [32]byte{}
 		for _, peer := range peers {
-			if c.peerLedgerIsPreferred(peer.hash) {
-				chosenHash = peer.hash
+			if c.peerLedgerIsPreferred(peer.LedgerHash) {
+				chosenHash = peer.LedgerHash
 				chosenPreferred = true
 				break
 			}
@@ -313,11 +246,11 @@ func (c *catchupReplayCoordinator) reconcilePeerSeqHash(seq uint32) {
 	parents := make(map[[32]byte]int)
 	var peerID uint64
 	for _, peer := range peers {
-		if peer.hash != chosenHash {
+		if peer.LedgerHash != chosenHash {
 			continue
 		}
-		if peerID == 0 || peer.peerID < peerID {
-			peerID = peer.peerID
+		if peerID == 0 || uint64(peer.peerID) < peerID {
+			peerID = uint64(peer.peerID)
 		}
 		if peer.haveParent {
 			parents[peer.parentHash]++
@@ -327,31 +260,15 @@ func (c *catchupReplayCoordinator) reconcilePeerSeqHash(seq uint32) {
 		return
 	}
 	parentHash, haveParent := c.preferredPeerParent(seq, parents)
-	c.recordPeerSeqHash(seq, chosenHash, parentHash, haveParent)
-	if !haveParent {
-		c.seqHashMu.Lock()
-		entry = c.seqHash[seq]
-		if entry.hash == chosenHash && entry.parentFrom == seqHashSourcePeer {
-			entry.parentHash = [32]byte{}
-			entry.haveParent = false
-			entry.parentFrom = seqHashSourcePeer
-			c.seqHash[seq] = entry
-		}
-		if len(parents) > 1 && seq > 1 {
-			parent := c.seqHash[seq-1]
-			if parent.source == seqHashSourcePeer {
-				delete(c.seqHash, seq-1)
-			}
-		}
-		c.seqHashMu.Unlock()
-	}
-
-	c.catchupMu.Lock()
-	if chosenPreferred && c.catchup.source == catchupSourcePeer && c.catchup.seq == seq {
-		c.catchup.hash = chosenHash
-		c.catchup.peerID = peerID
-	}
-	c.catchupMu.Unlock()
+	c.view.Reconcile(peerSeqHashVote{
+		seq:         seq,
+		hash:        chosenHash,
+		peerID:      peerID,
+		preferred:   chosenPreferred,
+		parentHash:  parentHash,
+		haveParent:  haveParent,
+		splitParent: len(parents) > 1,
+	}, c.localSeqHashAnchor())
 }
 
 func (c *catchupReplayCoordinator) preferredPeerParent(seq uint32, support map[[32]byte]int) ([32]byte, bool) {
@@ -390,115 +307,7 @@ func (c *catchupReplayCoordinator) recordSeqHashFrom(
 	haveParent bool,
 	source seqHashSource,
 ) {
-	if seq == 0 || hash == ([32]byte{}) {
-		return
-	}
-	localAnchor := c.localSeqHashAnchor()
-
-	c.seqHashMu.Lock()
-	defer c.seqHashMu.Unlock()
-
-	if localAnchor > c.seqHashAnchor {
-		c.seqHashAnchor = localAnchor
-	}
-	if source >= seqHashSourceValidation && seq > c.seqHashAnchor {
-		c.seqHashAnchor = seq
-	}
-	c.pruneSeqHashLocked()
-	if source < seqHashSourceValidation && !seqHashWithinAnchor(seq, c.seqHashAnchor) {
-		return
-	}
-
-	e := c.seqHash[seq]
-	if e.hash != ([32]byte{}) && e.hash != hash {
-		if source < e.source ||
-			(source == e.source && source != seqHashSourcePeer && source != seqHashSourceQuorum) {
-			return
-		}
-		e = ledgerHashEntry{}
-	}
-	e.hash = hash
-	if source > e.source {
-		e.source = source
-	}
-	if haveParent && (!e.haveParent || source > e.parentFrom ||
-		(source == seqHashSourcePeer && e.parentFrom == seqHashSourcePeer)) {
-		e.parentHash = parentHash
-		e.haveParent = true
-		e.parentFrom = source
-	}
-	c.seqHash[seq] = e
-
-	// The parent linkage also names seq-1's own hash; seed it (parentless) so a
-	// same-branch check against our closed seq succeeds without a direct
-	// validation for it.
-	if haveParent && seq > 1 {
-		pe := c.seqHash[seq-1]
-		if pe.hash == ([32]byte{}) || pe.hash == parentHash || source > pe.source ||
-			(source == seqHashSourcePeer && pe.source == seqHashSourcePeer) {
-			if pe.hash != ([32]byte{}) && pe.hash != parentHash {
-				pe = ledgerHashEntry{}
-			}
-			pe.hash = parentHash
-			if source > pe.source {
-				pe.source = source
-			}
-			c.seqHash[seq-1] = pe
-		}
-	}
-
-	c.pruneSeqHashLocked()
-}
-
-// Caller holds seqHashMu.
-func (c *catchupReplayCoordinator) recordAcquiredSeqHashChainLocked(
-	headers []header.LedgerHeader,
-	localAnchor uint32,
-) bool {
-	if len(headers) == 0 {
-		return true
-	}
-	anchor := c.seqHashAnchor
-	if localAnchor > anchor {
-		anchor = localAnchor
-	}
-	for _, h := range headers {
-		if !seqHashWithinAnchor(h.LedgerIndex, anchor) {
-			return false
-		}
-		e := c.seqHash[h.LedgerIndex]
-		if e.hash != ([32]byte{}) && e.hash != h.Hash && e.source >= seqHashSourceValidation {
-			return false
-		}
-		if e.haveParent && e.parentHash != h.ParentHash && e.parentFrom >= seqHashSourceValidation {
-			return false
-		}
-	}
-	baseSeq := headers[0].LedgerIndex - 1
-	baseHash := headers[0].ParentHash
-	base := c.seqHash[baseSeq]
-	if base.hash != ([32]byte{}) && base.hash != baseHash && base.source >= seqHashSourceValidation {
-		return false
-	}
-	if base.hash != baseHash {
-		base = ledgerHashEntry{hash: baseHash}
-	}
-	base.source = max(base.source, seqHashSourceAcquired)
-	c.seqHash[baseSeq] = base
-	for _, h := range headers {
-		e := c.seqHash[h.LedgerIndex]
-		if e.hash != h.Hash {
-			e = ledgerHashEntry{hash: h.Hash}
-		}
-		e.source = max(e.source, seqHashSourceAcquired)
-		e.parentHash = h.ParentHash
-		e.haveParent = true
-		e.parentFrom = max(e.parentFrom, seqHashSourceAcquired)
-		c.seqHash[h.LedgerIndex] = e
-	}
-	c.seqHashAnchor = anchor
-	c.pruneSeqHashLocked()
-	return true
+	c.view.RecordSeqHash(seq, hash, parentHash, haveParent, source, c.localSeqHashAnchor())
 }
 
 func (c *catchupReplayCoordinator) localSeqHashAnchor() uint32 {
@@ -514,84 +323,6 @@ func (c *catchupReplayCoordinator) localSeqHashAnchor() uint32 {
 		anchor = validated
 	}
 	return anchor
-}
-
-func (c *catchupReplayCoordinator) peerStatusWithinAnchor(seq uint32) bool {
-	localAnchor := c.localSeqHashAnchor()
-	c.seqHashMu.Lock()
-	defer c.seqHashMu.Unlock()
-	if localAnchor > c.seqHashAnchor {
-		c.seqHashAnchor = localAnchor
-	}
-	c.pruneSeqHashLocked()
-	anchor := c.seqHashAnchor
-	if anchor == 0 {
-		return false
-	}
-	if seq >= anchor {
-		return seq-anchor <= maxForwardDeltaGap
-	}
-	return anchor-seq <= maxForwardDeltaGap
-}
-
-func seqHashWithinAnchor(seq, anchor uint32) bool {
-	if anchor == 0 {
-		return false
-	}
-	floor := uint32(0)
-	if anchor > seqHashRetain {
-		floor = anchor - seqHashRetain
-	}
-	ceiling := anchor + maxForwardDeltaGap
-	if ceiling < anchor {
-		ceiling = ^uint32(0)
-	}
-	return seq >= floor && seq <= ceiling
-}
-
-func (c *catchupReplayCoordinator) pruneSeqHashLocked() {
-	for s := range c.seqHash {
-		if !seqHashWithinAnchor(s, c.seqHashAnchor) {
-			delete(c.seqHash, s)
-		}
-	}
-}
-
-// lookupSeqHash returns the recorded network view for a ledger sequence.
-func (c *catchupReplayCoordinator) lookupSeqHash(seq uint32) (ledgerHashEntry, bool) {
-	c.seqHashMu.Lock()
-	defer c.seqHashMu.Unlock()
-	e, ok := c.seqHash[seq]
-	return e, ok
-}
-
-func (c *catchupReplayCoordinator) lookupSeqForHash(hash [32]byte) (uint32, bool) {
-	c.seqHashMu.Lock()
-	defer c.seqHashMu.Unlock()
-	for seq, entry := range c.seqHash {
-		if entry.hash == hash {
-			return seq, true
-		}
-	}
-	return 0, false
-}
-
-// recoveryAnchorReachesTarget proves that anchor is on the recorded parent
-// chain of target. Missing linkage is treated as unknown rather than ancestry.
-func (c *catchupReplayCoordinator) recoveryAnchorReachesTarget(anchorSeq uint32, anchorHash, targetHash [32]byte) bool {
-	targetSeq, ok := c.lookupSeqForHash(targetHash)
-	if !ok || anchorSeq > targetSeq {
-		return false
-	}
-	current := targetHash
-	for seq := targetSeq; seq > anchorSeq; seq-- {
-		entry, found := c.lookupSeqHash(seq)
-		if !found || entry.hash != current || !entry.haveParent {
-			return false
-		}
-		current = entry.parentHash
-	}
-	return current == anchorHash
 }
 
 func (c *catchupReplayCoordinator) protectedCatchupInFlight() int {
@@ -618,19 +349,7 @@ func (c *catchupReplayCoordinator) protectedCatchupInFlightLocked() int {
 // recordCatchupTarget raises the single consensus catch-up target or refreshes
 // its preferred peer when another peer advertises the same ledger.
 func (c *catchupReplayCoordinator) recordCatchupTarget(seq uint32, hash [32]byte, peerID uint64) {
-	c.catchupMu.Lock()
-	defer c.catchupMu.Unlock()
-	if c.catchup.source != catchupSourcePeer {
-		if c.catchup.hash == hash {
-			c.catchup.peerID = peerID
-		}
-		return
-	}
-	if seq > c.catchup.seq {
-		c.catchup = catchupTarget{seq: seq, hash: hash, peerID: peerID}
-	} else if seq == c.catchup.seq {
-		c.catchup = catchupTarget{seq: seq, hash: hash, peerID: peerID}
-	}
+	c.view.RecordTarget(seq, hash, peerID, catchupSourcePeer)
 }
 
 func (c *catchupReplayCoordinator) recordValidationCatchupTarget(
@@ -639,61 +358,17 @@ func (c *catchupReplayCoordinator) recordValidationCatchupTarget(
 	peerID uint64,
 	source catchupTargetSource,
 ) {
-	c.catchupMu.Lock()
-	previous := c.catchup
-	// Trusted evidence replaces a peer-derived target at any sequence. Once
-	// validation-driven, only a higher sequence or same-sequence quorum can
-	// move the frontier.
-	if c.catchup.source == catchupSourcePeer ||
-		(source == catchupSourceQuorum && seq == c.catchup.seq) ||
-		seq > c.catchup.seq {
-		if peerID == 0 && previous.seq == seq && previous.hash == hash {
-			peerID = previous.peerID
-		}
-		c.catchup = catchupTarget{seq: seq, hash: hash, peerID: peerID, source: source}
-	} else if seq == c.catchup.seq && hash == c.catchup.hash {
-		if peerID != 0 {
-			c.catchup.peerID = peerID
-		}
-	}
-	if previous.hash != ([32]byte{}) && previous.hash != c.catchup.hash &&
-		previous.source != catchupSourcePeer && c.catchup.source != catchupSourcePeer {
+	target, superseded := c.view.RecordTarget(seq, hash, peerID, source)
+	if superseded {
 		c.targetSuperseded.Add(1)
 	}
-	if source != catchupSourcePeer &&
-		(previous.seq != c.catchup.seq || previous.hash != c.catchup.hash) {
-		// Keep a status advertisement attached to the same target when quorum
-		// evidence arrives. That evidence is what makes a header walk
-		// actionable; a different trusted target must establish a fresh grace
-		// window instead of inheriting an old peer hint.
-		c.peerStatusEvidence = false
-	}
-	target := c.catchup
-	c.catchupMu.Unlock()
-
 	if target.source != catchupSourcePeer {
 		c.promotePeerStatusCandidates(target.seq, target.hash)
 	}
 }
 
 func (c *catchupReplayCoordinator) promotePeerStatusCandidates(seq uint32, hash [32]byte) {
-	c.peersMu.Lock()
-	matching := make([]peerStatusCandidate, 0, 1)
-	for peerID, candidate := range c.peerStatusCandidates {
-		if candidate.LedgerSeq != seq || candidate.LedgerHash != hash {
-			continue
-		}
-		matching = append(matching, candidate)
-		delete(c.peerStatusCandidates, peerID)
-		c.peerStates[peerID] = &peerLedgerState{
-			LedgerSeq:  seq,
-			LedgerHash: hash,
-			parentHash: candidate.parentHash,
-			haveParent: candidate.haveParent,
-		}
-	}
-	c.peersMu.Unlock()
-
+	matching := c.view.PromoteCandidates(seq, hash)
 	for _, candidate := range matching {
 		c.adaptor.UpdatePeerLCL(uint64(candidate.peerID), consensus.LedgerID(hash))
 	}
@@ -703,50 +378,11 @@ func (c *catchupReplayCoordinator) promotePeerStatusCandidates(seq uint32, hash 
 	}
 }
 
-func (c *catchupReplayCoordinator) isValidationCatchupTarget(seq uint32, hash [32]byte) bool {
-	c.catchupMu.Lock()
-	defer c.catchupMu.Unlock()
-	return c.catchup.source != catchupSourcePeer &&
-		c.catchup.seq == seq &&
-		c.catchup.hash == hash
-}
-
-func (c *catchupReplayCoordinator) invalidateCatchupPeer(peerID uint64) {
-	type peerTip struct {
-		peerID uint64
-		seq    uint32
-		hash   [32]byte
-	}
-	c.peersMu.RLock()
-	peers := make([]peerTip, 0, len(c.peerStates))
-	for id, state := range c.peerStates {
-		peers = append(peers, peerTip{peerID: uint64(id), seq: state.LedgerSeq, hash: state.LedgerHash})
-	}
-	c.peersMu.RUnlock()
-
-	c.catchupMu.Lock()
-	defer c.catchupMu.Unlock()
-	if c.catchup.peerID != peerID {
-		return
-	}
-	if c.catchup.source != catchupSourcePeer {
-		c.catchup.peerID = 0
-		return
-	}
-	for _, peer := range peers {
-		if peer.seq == c.catchup.seq && peer.hash == c.catchup.hash {
-			c.catchup.peerID = peer.peerID
-			return
-		}
-	}
-	c.catchup = catchupTarget{}
-}
-
 const catchupFailureCooldown = 5 * time.Minute
 
 func (c *catchupReplayCoordinator) markFailedCatchupAcquisition(hash [32]byte) {
-	c.catchupMu.Lock()
-	defer c.catchupMu.Unlock()
+	c.acquisitionMu.Lock()
+	defer c.acquisitionMu.Unlock()
 	if c.catchupFailures == nil {
 		c.catchupFailures = make(map[[32]byte]time.Time)
 	}
@@ -760,21 +396,19 @@ func (c *catchupReplayCoordinator) markFailedCatchupAcquisition(hash [32]byte) {
 }
 
 func (c *catchupReplayCoordinator) catchupRetryBlocked(hash [32]byte, now time.Time) bool {
-	c.catchupMu.Lock()
-	defer c.catchupMu.Unlock()
+	c.acquisitionMu.Lock()
+	defer c.acquisitionMu.Unlock()
+	return c.catchupRetryBlockedLocked(hash, now)
+}
+
+// Caller holds acquisitionMu.
+func (c *catchupReplayCoordinator) catchupRetryBlockedLocked(hash [32]byte, now time.Time) bool {
 	retryAfter, ok := c.catchupFailures[hash]
 	if ok && !now.Before(retryAfter) {
 		delete(c.catchupFailures, hash)
 		return false
 	}
 	return ok
-}
-
-// bestCatchupTarget returns the current highest recorded catch-up target.
-func (c *catchupReplayCoordinator) bestCatchupTarget() (seq uint32, hash [32]byte, peerID uint64) {
-	c.catchupMu.Lock()
-	defer c.catchupMu.Unlock()
-	return c.catchup.seq, c.catchup.hash, c.catchup.peerID
 }
 
 func (c *catchupReplayCoordinator) armCatchupTowardTarget() {
@@ -835,7 +469,7 @@ func (c *catchupReplayCoordinator) armPendingConsensusLedger() bool {
 				return false
 			}
 		}
-		seq, known := c.lookupSeqForHash(hash)
+		seq, known := c.view.SeqFor(hash)
 		var nextSeq uint32
 		var nextHash [32]byte
 		var parent *ledger.Ledger
@@ -938,7 +572,7 @@ func (c *catchupReplayCoordinator) catchupReplayBase(svc *service.Service) *ledg
 	if validated.Sequence() >= closed.Sequence() {
 		return validated
 	}
-	if entry, ok := c.lookupSeqHash(closed.Sequence()); ok && entry.hash == closed.Hash() {
+	if entry, ok := c.view.SeqHash(closed.Sequence()); ok && entry.hash == closed.Hash() {
 		return closed
 	}
 	return validated
@@ -964,7 +598,7 @@ func (c *catchupReplayCoordinator) recoveryForwardStep(
 		anchor, held := svc.GetCachedLedgerByHash(recovery.anchorHash)
 		anchorUsable := recovery.anchorSeq >= parent.Sequence() && recovery.anchorSeq < targetSeq &&
 			targetSeq-recovery.anchorSeq <= seqHashRetain &&
-			c.recoveryAnchorReachesTarget(recovery.anchorSeq, recovery.anchorHash, targetHash) &&
+			c.view.Reaches(recovery.anchorSeq, recovery.anchorHash, targetHash) &&
 			held && anchor.Sequence() == recovery.anchorSeq &&
 			anchor.Hash() == recovery.anchorHash
 		if anchorUsable {
@@ -980,7 +614,7 @@ func (c *catchupReplayCoordinator) recoveryForwardStep(
 
 	for parent.Sequence() < targetSeq {
 		nextSeq := parent.Sequence() + 1
-		entry, known := c.lookupSeqHash(nextSeq)
+		entry, known := c.view.SeqHash(nextSeq)
 		if !known || entry.hash == ([32]byte{}) {
 			return 0, [32]byte{}, nil, false, discardAnchor
 		}
@@ -992,7 +626,7 @@ func (c *catchupReplayCoordinator) recoveryForwardStep(
 			if entry.parentHash != parentHash {
 				return 0, [32]byte{}, nil, false, discardAnchor
 			}
-		} else if current, ok := c.lookupSeqHash(parent.Sequence()); (!ok || current.hash != parentHash) && !svc.IsFastLoadProvisional() {
+		} else if current, ok := c.view.SeqHash(parent.Sequence()); (!ok || current.hash != parentHash) && !svc.IsFastLoadProvisional() {
 			return 0, [32]byte{}, nil, false, discardAnchor
 		}
 
@@ -1073,7 +707,7 @@ func (c *catchupReplayCoordinator) armCatchupTowardTargetWithPeer(peerHint uint6
 		return
 	}
 	if closedLedger != nil && tSeq-closed <= maxForwardDeltaGap &&
-		c.recoveryAnchorReachesTarget(closedLedger.Sequence(), closedLedger.Hash(), tHash) {
+		c.view.Reaches(closedLedger.Sequence(), closedLedger.Hash(), tHash) {
 		if _, replayPeerFound := c.resolveReplayPeer(closedLedger.Sequence()+1, [32]byte{}, peerHint); !replayPeerFound &&
 			c.tryArmStandardReplayPipeline(svc, closedLedger, tSeq, tHash, peerHint) {
 			return
@@ -1086,7 +720,7 @@ func (c *catchupReplayCoordinator) armCatchupTowardTargetWithPeer(peerHint uint6
 	if target.source == catchupSourcePeer || svc.IsFastLoadProvisional() {
 		if seq, hash, ok := c.forwardDeltaStep(svc, actualClosed, tSeq); ok &&
 			!c.locallySatisfiesLedger(seq, hash) {
-			c.clearPeerStatusEvidence(actualClosed, tSeq, tHash)
+			c.view.ClearPeerStatusEvidence(actualClosed, tSeq, tHash)
 			peer, found := c.resolveAcquisitionPeer(seq, hash, peerHint)
 			if !found {
 				return
@@ -1099,13 +733,13 @@ func (c *catchupReplayCoordinator) armCatchupTowardTargetWithPeer(peerHint uint6
 		}
 	}
 	if target.source == catchupSourcePeer && !svc.NeedsInitialSync() &&
-		!svc.IsFastLoadProvisional() && c.peerStatusEvidencePending(actualClosed, tSeq, tHash) {
+		!svc.IsFastLoadProvisional() && c.view.PeerStatusEvidencePending(actualClosed, tSeq, tHash) {
 		if c.forwardLinkagePending(svc, actualClosed, tSeq) {
-			if c.withinCatchupLinkageGrace(actualClosed, tSeq, tHash, time.Now()) {
+			if c.view.WithinLinkageGrace(actualClosed, tSeq, tHash, time.Now()) {
 				return
 			}
 		}
-		c.clearPeerStatusEvidence(actualClosed, tSeq, tHash)
+		c.view.ClearPeerStatusEvidence(actualClosed, tSeq, tHash)
 	}
 
 	c.acquisitionMu.Lock()
@@ -1130,7 +764,7 @@ func (c *catchupReplayCoordinator) armCatchupTowardTargetWithPeer(peerHint uint6
 		return
 	}
 	if svc.IsFastLoadProvisional() && c.forwardLinkagePending(svc, actualClosed, tSeq) {
-		if c.withinCatchupLinkageGrace(actualClosed, tSeq, tHash, time.Now()) {
+		if c.view.WithinLinkageGrace(actualClosed, tSeq, tHash, time.Now()) {
 			return
 		}
 	}
@@ -1153,7 +787,7 @@ func (c *catchupReplayCoordinator) forwardDeltaStep(svc *service.Service, closed
 		return 0, [32]byte{}, false
 	}
 	next := closed + 1
-	entry, known := c.lookupSeqHash(next)
+	entry, known := c.view.SeqHash(next)
 	if !known || entry.hash == ([32]byte{}) {
 		return 0, [32]byte{}, false
 	}
@@ -1168,34 +802,13 @@ func (c *catchupReplayCoordinator) forwardDeltaStep(svc *service.Service, closed
 		sameBranch = entry.parentHash == closedHash
 	} else if svc.IsFastLoadProvisional() {
 		sameBranch = true
-	} else if cEntry, okC := c.lookupSeqHash(closed); okC && cEntry.hash != ([32]byte{}) {
+	} else if cEntry, okC := c.view.SeqHash(closed); okC && cEntry.hash != ([32]byte{}) {
 		sameBranch = cEntry.hash == closedHash
 	}
 	if !sameBranch {
 		return 0, [32]byte{}, false
 	}
 	return next, entry.hash, true
-}
-
-func (c *catchupReplayCoordinator) withinCatchupLinkageGrace(
-	closed, seq uint32,
-	hash [32]byte,
-	now time.Time,
-) bool {
-	c.catchupMu.Lock()
-	defer c.catchupMu.Unlock()
-	if c.linkageWait.closed != closed || c.linkageWait.since.IsZero() {
-		c.linkageWait = catchupLinkageWait{
-			closed: closed,
-			seq:    seq,
-			hash:   hash,
-			since:  now,
-		}
-		return true
-	}
-	c.linkageWait.seq = seq
-	c.linkageWait.hash = hash
-	return now.Sub(c.linkageWait.since) < catchupLinkageGracePeriod
 }
 
 func (c *catchupReplayCoordinator) notePeerStatusEvidence(seq uint32, hash [32]byte) {
@@ -1206,50 +819,16 @@ func (c *catchupReplayCoordinator) notePeerStatusEvidence(seq uint32, hash [32]b
 	if svc == nil {
 		return
 	}
-	closed := svc.GetClosedLedgerIndex()
-	now := time.Now()
-	c.catchupMu.Lock()
-	if !c.peerStatusEvidence || c.linkageWait.closed != closed ||
-		c.linkageWait.seq != seq || c.linkageWait.hash != hash || c.linkageWait.since.IsZero() {
-		c.linkageWait = catchupLinkageWait{
-			closed: closed,
-			seq:    seq,
-			hash:   hash,
-			since:  now,
-		}
-	}
-	c.peerStatusEvidence = true
-	c.catchupMu.Unlock()
-}
-
-func (c *catchupReplayCoordinator) peerStatusEvidencePending(closed, seq uint32, hash [32]byte) bool {
-	c.catchupMu.Lock()
-	pending := c.peerStatusEvidence &&
-		c.catchup.source == catchupSourcePeer &&
-		c.catchup.seq == seq && c.catchup.hash == hash &&
-		c.linkageWait.closed == closed &&
-		c.linkageWait.seq == seq && c.linkageWait.hash == hash &&
-		!c.linkageWait.since.IsZero()
-	c.catchupMu.Unlock()
-	return pending
-}
-
-func (c *catchupReplayCoordinator) clearPeerStatusEvidence(closed, seq uint32, hash [32]byte) {
-	c.catchupMu.Lock()
-	if c.peerStatusEvidence && c.linkageWait.closed == closed &&
-		c.linkageWait.seq == seq && c.linkageWait.hash == hash {
-		c.peerStatusEvidence = false
-	}
-	c.catchupMu.Unlock()
+	c.view.NotePeerStatusEvidence(svc.GetClosedLedgerIndex(), seq, hash, time.Now())
 }
 
 func (c *catchupReplayCoordinator) forwardLinkagePending(svc *service.Service, closed, tipSeq uint32) bool {
 	if tipSeq <= closed+1 || tipSeq-closed > maxForwardDeltaGap {
 		return false
 	}
-	next, known := c.lookupSeqHash(closed + 1)
+	next, known := c.view.SeqHash(closed + 1)
 	if !known || next.hash == ([32]byte{}) {
-		tip, tipKnown := c.lookupSeqHash(tipSeq)
+		tip, tipKnown := c.view.SeqHash(tipSeq)
 		return !tipKnown || !tip.haveParent
 	}
 	closedLedger := svc.GetClosedLedger()
@@ -1259,7 +838,7 @@ func (c *catchupReplayCoordinator) forwardLinkagePending(svc *service.Service, c
 	if next.haveParent {
 		return false
 	}
-	current, known := c.lookupSeqHash(closed)
+	current, known := c.view.SeqHash(closed)
 	return !known || current.hash == ([32]byte{})
 }
 
@@ -1373,7 +952,7 @@ func (c *catchupReplayCoordinator) startLedgerAcquisitionWithParentLocked(seq ui
 	if c.stoppedForShutdown() {
 		return
 	}
-	if c.catchupRetryBlocked(hash, time.Now()) {
+	if c.catchupRetryBlockedLocked(hash, time.Now()) {
 		return
 	}
 	// Unified dedup across BOTH acquisition paths. A prior fix only
@@ -1596,7 +1175,7 @@ func (c *catchupReplayCoordinator) admitFullStateLocked(
 	if c.replayFaultBlocked() && !repairParent {
 		return fullStateAdmission{outcome: fullStateAdmissionRejected}
 	}
-	if c.catchupRetryBlocked(hash, time.Now()) {
+	if c.catchupRetryBlockedLocked(hash, time.Now()) {
 		return fullStateAdmission{outcome: fullStateAdmissionDeferred}
 	}
 	if !repairParent && seq != 0 && c.belowFloor(seq) {
@@ -1770,10 +1349,8 @@ func (c *catchupReplayCoordinator) fallbackReplayAcquisitionForTargetMode(
 				return
 			}
 		} else {
-			c.catchupMu.Lock()
-			current := c.catchup.seq == expected.seq && c.catchup.hash == expected.hash
-			c.catchupMu.Unlock()
-			if !current {
+			target := c.view.Target()
+			if target.seq != expected.seq || target.hash != expected.hash {
 				c.clearReplayAvailabilityRetryLocked(hash)
 				c.acquisitionMu.Unlock()
 				return
@@ -1786,7 +1363,7 @@ func (c *catchupReplayCoordinator) fallbackReplayAcquisitionForTargetMode(
 		return
 	}
 	if target != ([32]byte{}) && target != hash {
-		targetSeq, known := c.lookupSeqForHash(target)
+		targetSeq, known := c.view.SeqFor(target)
 		if !known {
 			c.clearReplayAvailabilityRetryLocked(hash)
 			c.consensusRecovery.stepHash = [32]byte{}
@@ -2042,7 +1619,7 @@ func (c *catchupReplayCoordinator) requestConsensusLedger(id consensus.LedgerID)
 		c.consensusRecovery.stepHash = [32]byte{}
 	}
 	c.acquisitionMu.Unlock()
-	seq, _ := c.lookupSeqForHash(hash)
+	seq, _ := c.view.SeqFor(hash)
 	if c.continueFrozenPivotRecovery(seq, hash, 0) {
 		return nil
 	}
@@ -2353,7 +1930,7 @@ func (c *catchupReplayCoordinator) armHistoryBackfill() {
 	if !c.historyPolicy.backfill || c.historyPolicy.depth == 0 {
 		return
 	}
-	if targetSeq, _, _ := c.bestCatchupTarget(); targetSeq > svc.GetClosedLedgerIndex() {
+	if c.view.Target().seq > svc.GetClosedLedgerIndex() {
 		return
 	}
 	if svc.GetValidatedLedgerIndex() != svc.GetClosedLedgerIndex() {
@@ -2607,12 +2184,10 @@ func (c *catchupReplayCoordinator) FastSyncMetrics() FastSyncMetrics {
 			pivotStateRate = uint64(float64(pivot.Snapshot().StateUseful) / elapsed.Seconds())
 		}
 	}
-	c.catchupMu.Lock()
 	trustedHeadSeq := uint32(0)
-	if c.catchup.source == catchupSourceQuorum {
-		trustedHeadSeq = c.catchup.seq
+	if target := c.view.Target(); target.source == catchupSourceQuorum {
+		trustedHeadSeq = target.seq
 	}
-	c.catchupMu.Unlock()
 	return FastSyncMetrics{
 		CompletionRecheckAccepted:            c.completionRecheckAccepted.Load(),
 		CompletionRecheckRejectedNoEvidence:  c.completionRecheckRejectedNoEvidence.Load(),
@@ -2964,12 +2539,12 @@ func (c *catchupReplayCoordinator) finishConsensusRecoveryStep(seq uint32, hash 
 		}
 		if target != hash {
 			currentAnchorUsable := c.consensusRecovery.anchorHash != ([32]byte{}) &&
-				c.recoveryAnchorReachesTarget(
+				c.view.Reaches(
 					c.consensusRecovery.anchorSeq,
 					c.consensusRecovery.anchorHash,
 					target,
 				)
-			if c.recoveryAnchorReachesTarget(seq, hash, target) &&
+			if c.view.Reaches(seq, hash, target) &&
 				(!currentAnchorUsable || seq > c.consensusRecovery.anchorSeq) {
 				c.consensusRecovery.anchorSeq = seq
 				c.consensusRecovery.anchorHash = hash
@@ -3042,9 +2617,9 @@ func (c *catchupReplayCoordinator) finishInitialLedgerSwitch(
 		c.consensusRecovery.targetHash = [32]byte{}
 	}
 	if target != ([32]byte{}) && target != hash &&
-		c.recoveryAnchorReachesTarget(seq, hash, target) {
+		c.view.Reaches(seq, hash, target) {
 		currentAnchorUsable := c.consensusRecovery.anchorHash != ([32]byte{}) &&
-			c.recoveryAnchorReachesTarget(
+			c.view.Reaches(
 				c.consensusRecovery.anchorSeq,
 				c.consensusRecovery.anchorHash,
 				target,
@@ -3197,27 +2772,19 @@ func (c *catchupReplayCoordinator) armValidatedLedgerAcquisition(seq uint32, has
 
 	// Walk peers in ID order so the chosen peer (and the emitted log)
 	// is reproducible across runs. Any peer with the hash can serve it.
-	c.peersMu.RLock()
-	peerIDs := make([]peermanagement.PeerID, 0, len(c.peerStates))
-	for pid := range c.peerStates {
-		peerIDs = append(peerIDs, pid)
-	}
-	slices.Sort(peerIDs)
 	var (
 		preferredPeerID uint64
 		fallbackPeerID  uint64
 	)
-	for _, pid := range peerIDs {
-		st := c.peerStates[pid]
+	for _, peer := range c.view.Peers() {
 		if fallbackPeerID == 0 {
-			fallbackPeerID = uint64(pid)
+			fallbackPeerID = uint64(peer.peerID)
 		}
-		if st != nil && st.LedgerSeq >= seq {
-			preferredPeerID = uint64(pid)
+		if peer.LedgerSeq >= seq {
+			preferredPeerID = uint64(peer.peerID)
 			break
 		}
 	}
-	c.peersMu.RUnlock()
 	if preferredPeerID == 0 {
 		preferredPeerID = fallbackPeerID
 	}
@@ -3352,22 +2919,14 @@ func (c *catchupReplayCoordinator) catchupFrontierIsCredible(target catchupTarge
 		return true
 	}
 
-	found := false
-	c.peersMu.RLock()
-	for _, state := range c.peerStates {
-		if state != nil && state.LedgerSeq == target.seq && state.LedgerHash == target.hash {
-			found = true
-			break
-		}
-	}
-	c.peersMu.RUnlock()
+	found := slices.ContainsFunc(c.view.Peers(), func(peer peerStatus) bool {
+		return peer.LedgerSeq == target.seq && peer.LedgerHash == target.hash
+	})
 	return found && c.peerLedgerIsPreferred(target.hash)
 }
 
 func (c *catchupReplayCoordinator) credibleCatchupFrontier() catchupTarget {
-	c.catchupMu.Lock()
-	target := c.catchup
-	c.catchupMu.Unlock()
+	target := c.view.Target()
 	if !c.catchupFrontierIsCredible(target) {
 		return catchupTarget{}
 	}
@@ -3389,16 +2948,14 @@ func (c *catchupReplayCoordinator) ourLCLMatchesPeers() bool {
 	ourHash := closedLedger.Hash()
 	ourSeq := svc.GetClosedLedgerIndex()
 
-	c.peersMu.RLock()
-	defer c.peersMu.RUnlock()
-
-	if len(c.peerStates) == 0 {
+	peers := c.view.Peers()
+	if len(peers) == 0 {
 		return true
 	}
 
 	matching := 0
 	total := 0
-	for _, ps := range c.peerStates {
+	for _, ps := range peers {
 		if ps.LedgerSeq == ourSeq {
 			total++
 			if ps.LedgerHash == ourHash {

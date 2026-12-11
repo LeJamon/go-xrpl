@@ -267,7 +267,8 @@ func TestSpeculativeAcquisitionDefersDuringConsensusRecovery(t *testing.T) {
 	require.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 1)
 
 	r.catchupReplay.recordCatchupTarget(targetSeq+1, speculativeHash, 7)
-	seq, hash, peer := r.catchupReplay.bestCatchupTarget()
+	target := r.catchupReplay.view.Target()
+	seq, hash, peer := target.seq, target.hash, target.peerID
 	assert.Equal(t, targetSeq+1, seq)
 	assert.Equal(t, speculativeHash, hash)
 	assert.Equal(t, uint64(7), peer)
@@ -394,9 +395,7 @@ func TestHistoryBackfillWaitsForConsensusCatchup(t *testing.T) {
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(historyHash))
 	assert.Empty(t, sender.calls("RequestLedgerBaseFromPeer"))
 
-	r.catchupReplay.catchupMu.Lock()
-	r.catchupReplay.catchup = catchupTarget{}
-	r.catchupReplay.catchupMu.Unlock()
+	r.catchupReplay.view.setTarget(catchupTarget{})
 	r.catchupReplay.armHistoryBackfill()
 	require.NotNil(t, r.catchupReplay.fetchTracker.Find(historyHash))
 	assert.Len(t, sender.calls("RequestLedgerBaseFromPeer"), 1)
@@ -431,7 +430,8 @@ func TestBehindPeerCannotPromoteWhileNetworkTargetIsAhead(t *testing.T) {
 	assert.Equal(t, consensus.OpModeTracking, a.GetOperatingMode())
 	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(lowHash))
-	seq, hash, peerID := r.catchupReplay.bestCatchupTarget()
+	target := r.catchupReplay.view.Target()
+	seq, hash, peerID := target.seq, target.hash, target.peerID
 	assert.Equal(t, closed+10, seq)
 	assert.Equal(t, targetHash, hash)
 	assert.Equal(t, uint64(7), peerID)
@@ -444,10 +444,8 @@ func TestOutlierPeerSequenceCannotBlockPromotion(t *testing.T) {
 	closed := svc.GetClosedLedger()
 	require.NotNil(t, closed)
 
-	r.catchupReplay.peersMu.Lock()
-	r.catchupReplay.peerStates[7] = &peerLedgerState{LedgerSeq: closed.Sequence(), LedgerHash: closed.Hash()}
-	r.catchupReplay.peerStates[9] = &peerLedgerState{LedgerSeq: 106_000_000, LedgerHash: [32]byte{0xee}}
-	r.catchupReplay.peersMu.Unlock()
+	r.catchupReplay.view.setPeer(7, peerLedgerState{LedgerSeq: closed.Sequence(), LedgerHash: closed.Hash()})
+	r.catchupReplay.view.setPeer(9, peerLedgerState{LedgerSeq: 106_000_000, LedgerHash: [32]byte{0xee}})
 
 	r.catchupReplay.checkBehind(closed.Sequence(), closed.Hash(), 7)
 

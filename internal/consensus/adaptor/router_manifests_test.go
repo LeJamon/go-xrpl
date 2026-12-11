@@ -462,10 +462,8 @@ func TestRouter_ManifestWorkerDoesNotBlockDispatch(t *testing.T) {
 	ledgerHash[0] = 0xAB
 	inbox <- statusChangeMessage(t, 9, 1, ledgerHash)
 	require.Eventually(t, func() bool {
-		router.catchupReplay.peersMu.RLock()
-		state := router.catchupReplay.peerStates[9]
-		router.catchupReplay.peersMu.RUnlock()
-		return state != nil && state.LedgerSeq == 1 && state.LedgerHash == ledgerHash
+		state, ok := router.catchupReplay.view.peer(9)
+		return ok && state.LedgerSeq == 1 && state.LedgerHash == ledgerHash
 	}, progressTimeout, 5*time.Millisecond)
 
 	releaseWorker()
@@ -535,10 +533,8 @@ func TestRouter_ManifestWorkerJoinsOnShutdown(t *testing.T) {
 	ledgerHash[0] = 0xCD
 	inbox <- statusChangeMessage(t, 3, 1, ledgerHash)
 	require.Eventually(t, func() bool {
-		router.catchupReplay.peersMu.RLock()
-		state := router.catchupReplay.peerStates[3]
-		router.catchupReplay.peersMu.RUnlock()
-		return state != nil && state.LedgerHash == ledgerHash
+		state, ok := router.catchupReplay.view.peer(3)
+		return ok && state.LedgerHash == ledgerHash
 	}, progressTimeout, 5*time.Millisecond)
 
 	cancel()

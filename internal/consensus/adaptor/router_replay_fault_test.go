@@ -73,10 +73,8 @@ func TestReplayFaultAuthenticationRequiresVerifiedAncestry(t *testing.T) {
 	f.router.catchupReplay.standardReplay.targetSeq = last.seq
 	f.router.catchupReplay.standardReplay.targetHash = last.hash
 	f.router.catchupReplay.acquisitionMu.Unlock()
-	f.router.catchupReplay.seqHashMu.Lock()
-	delete(f.router.catchupReplay.seqHash, last.seq)
-	f.router.catchupReplay.seqHashMu.Unlock()
-	f.router.catchupReplay.recordPeerSeqHash(last.seq, last.hash, first.hash, true)
+	f.router.catchupReplay.view.forgetSeqHash(last.seq)
+	f.router.catchupReplay.recordSeqHashFrom(last.seq, last.hash, first.hash, true, seqHashSourcePeer)
 	require.False(t, f.router.catchupReplay.replayTargetAuthenticated(first.ledger.Header()))
 	f.router.catchupReplay.recordAcquiredSeqHash(last.seq, last.hash, first.hash)
 	require.True(t, f.router.catchupReplay.replayTargetAuthenticated(first.ledger.Header()))

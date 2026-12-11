@@ -48,7 +48,7 @@ func TestHeaderDiscoveryRepairsEmptyReplayPipelineWithoutAdvancingBase(t *testin
 	require.NotZero(t, peer)
 	sendTestHeaderReply(t, f.router, peer, second)
 	sendTestHeaderReply(t, f.router, peer, first)
-	entry, found := f.router.catchupReplay.lookupSeqHash(first.seq)
+	entry, found := f.router.catchupReplay.view.SeqHash(first.seq)
 	require.True(t, found)
 	require.Equal(t, base.Hash(), entry.parentHash)
 	acquisition := f.router.catchupReplay.fetchTracker.Find(first.hash)

@@ -28,9 +28,9 @@ import (
 // and worker waits occur after releasing these locks. A request that fails with
 // a peer disconnect under acquisitionMu queues the peer in disconnectedPeers;
 // the holder reports it through unlockAcquisition once the locks are released.
-// catchupMu protects the target and cooldowns, seqHashMu protects ancestry,
-// historyMu protects backfill, and peersMu protects peer ledger observations.
-// Header discovery takes headerDiscoveryMu before catchupMu or seqHashMu.
+// acquisitionMu also guards the failed catch-up cooldown; historyMu guards
+// backfill. The network view (peers, ancestry, target) locks itself as a leaf:
+// it may be taken under acquisitionMu or headerDiscoveryMu and never calls out.
 // lifecycleMu serializes task admission with cancellation; tasks are joined before
 // the acquisition work lane and persistence lane are drained on Router shutdown.
 type catchupReplayCoordinator struct {
@@ -48,10 +48,7 @@ type catchupReplayCoordinator struct {
 
 	historyPolicy historyPolicy
 
-	peersMu                   sync.RWMutex
-	peerStates                map[peermanagement.PeerID]*peerLedgerState
-	peerAvailabilityMisses    map[uint64]peerAvailabilityMiss
-	peerStatusCandidates      map[peermanagement.PeerID]peerStatusCandidate
+	view                      *networkView
 	headerDiscoveryMu         sync.Mutex
 	headerDiscovery           *headerDiscoverySession
 	headerDiscoveryGeneration uint64
@@ -85,15 +82,10 @@ type catchupReplayCoordinator struct {
 	completionResults        chan *acquisitionCompletionResult
 	completionWake           chan struct{}
 
-	catchupMu          sync.Mutex
-	catchup            catchupTarget
-	catchupFailures    map[[32]byte]time.Time
-	linkageWait        catchupLinkageWait
-	peerStatusEvidence bool
-
 	fastSyncCounters
 
 	acquisitionMu             sync.Mutex
+	catchupFailures           map[[32]byte]time.Time
 	disconnectedPeers         []peermanagement.PeerID
 	replayFaultBlockWarningID atomic.Value
 	replayAvailabilityRetries map[[32]byte]replayAvailabilityRetryState
@@ -120,10 +112,6 @@ type catchupReplayCoordinator struct {
 	// currently being acquired. It lets the next maintenance tick re-resolve
 	// that gap after the anchor is ingested without walking every parent.
 	historyResumeSeq uint32
-
-	seqHashMu     sync.Mutex
-	seqHash       map[uint32]ledgerHashEntry
-	seqHashAnchor uint32
 }
 
 // fastSyncCounters are monotonic outcome counters read by FastSyncMetrics.
@@ -362,18 +350,14 @@ func (c *catchupReplayCoordinator) stopAcquisitions() (legacy, replay int) {
 	c.consensusRecovery = consensusRecovery{}
 	c.pendingFrozenPivot = frozenPivotPendingIntent{}
 	c.lastHandoffSeq = 0
+	c.catchupFailures = nil
 	c.acquisitionMu.Unlock()
 	c.replayCommitMu.Unlock()
 	c.localReplayMu.Lock()
 	c.localReplayCandidates = nil
 	c.localReplayMu.Unlock()
 
-	c.catchupMu.Lock()
-	c.catchup = catchupTarget{}
-	c.catchupFailures = nil
-	c.linkageWait = catchupLinkageWait{}
-	c.peerStatusEvidence = false
-	c.catchupMu.Unlock()
+	c.view.ClearTarget()
 	c.cancelHeaderDiscovery()
 	c.retireLegacyAcquisitions(legacyLedgers)
 	if releaseDone := c.retireStandardReplay(retirement); releaseDone != nil {
@@ -473,12 +457,7 @@ func (c *catchupReplayCoordinator) forgetPeer(peerID peermanagement.PeerID) {
 	if c.stoppedForShutdown() {
 		return
 	}
-	c.peersMu.Lock()
-	delete(c.peerStates, peerID)
-	delete(c.peerAvailabilityMisses, uint64(peerID))
-	delete(c.peerStatusCandidates, peerID)
-	c.peersMu.Unlock()
-	c.invalidateCatchupPeer(uint64(peerID))
+	c.view.ForgetPeer(peerID)
 	c.headerDiscoveryPeerDisconnected(uint64(peerID))
 	c.invalidateHistoryPeer(uint64(peerID))
 }
@@ -520,8 +499,7 @@ func newCatchupReplayCoordinator(engine consensus.RouterEngine, adaptor *Adaptor
 		forgetValidatorPeer:       deps.forgetValidatorPeer,
 		onPeerDisconnect:          deps.onPeerDisconnect,
 		historyPolicy:             history,
-		peerStates:                make(map[peermanagement.PeerID]*peerLedgerState),
-		peerStatusCandidates:      make(map[peermanagement.PeerID]peerStatusCandidate),
+		view:                      newNetworkView(),
 		replayer:                  inbound.NewReplayer(logger, network.inboundClock, inbound.DefaultMaxInFlightReplays),
 		fetchTracker:              inbound.NewTrackerWithClockAndSweepInterval(network.inboundClock, network.inboundSweepInterval),
 		fetchPacks:                newFetchPackCache(),
@@ -531,7 +509,6 @@ func newCatchupReplayCoordinator(engine consensus.RouterEngine, adaptor *Adaptor
 		replayFallbackRequired:    make(map[[32]byte]uint32),
 		standardReplayDrainWake:   make(chan struct{}, 1),
 		standardReplayResults:     make(chan *standardReplayDrainResult, 1),
-		seqHash:                   make(map[uint32]ledgerHashEntry),
 		lifecycleCtx:              context.Background(),
 		acquisitionMemory:         deps.acquisitionMemory,
 	}

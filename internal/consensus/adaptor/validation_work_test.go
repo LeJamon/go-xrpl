@@ -569,17 +569,17 @@ func TestRouterValidationResultUsesDispositionForAcquireAndRelay(t *testing.T) {
 
 	require.Equal(t, 1, engine.processedCount())
 	require.Len(t, f.net.calls("RelayValidation"), 1)
-	entry, ok := router.catchupReplay.seqHash[validation.LedgerSeq]
+	entry, ok := router.catchupReplay.view.SeqHash(validation.LedgerSeq)
 	require.True(t, ok, "trusted current validation must enter acquisition bookkeeping")
 	require.Equal(t, [32]byte(validation.LedgerID), entry.hash)
 
 	engine.disposition.Status = consensus.ValidationConflicting
-	delete(router.catchupReplay.seqHash, validation.LedgerSeq)
+	router.catchupReplay.view.forgetSeqHash(validation.LedgerSeq)
 	router.handleValidationWorkResult(validationWorkResult{
 		validation: validation,
 		origin:     consensus.ValidationOrigin{PeerID: 9},
 	})
-	_, ok = router.catchupReplay.seqHash[validation.LedgerSeq]
+	_, ok = router.catchupReplay.view.SeqHash(validation.LedgerSeq)
 	require.False(t, ok, "Byzantine validation must not drive acquisition")
 	require.Len(t, f.net.calls("RelayValidation"), 2, "valid Byzantine validation must still relay")
 	require.Empty(t, f.net.calls("IncPeerBadData"), "Byzantine signer behavior must not charge the relay peer")

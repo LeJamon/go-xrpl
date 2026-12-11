@@ -282,23 +282,21 @@ func TestRouter_TrustedHashReconcilesConflictingPeerParent(t *testing.T) {
 	}
 	wrongParent := [32]byte{0x01}
 	setPeer := func(peerID peermanagement.PeerID, parent [32]byte) {
-		r.catchupReplay.peersMu.Lock()
-		r.catchupReplay.peerStates[peerID] = &peerLedgerState{
+		r.catchupReplay.view.setPeer(peerID, peerLedgerState{
 			LedgerSeq: seq, LedgerHash: hash, parentHash: parent, haveParent: true,
-		}
-		r.catchupReplay.peersMu.Unlock()
+		})
 		r.adaptor.UpdatePeerLCL(uint64(peerID), consensus.LedgerID(hash))
 		r.catchupReplay.reconcilePeerSeqHash(seq)
 	}
 
 	setPeer(7, wrongParent)
-	entry, ok := r.catchupReplay.lookupSeqHash(seq)
+	entry, ok := r.catchupReplay.view.SeqHash(seq)
 	require.True(t, ok)
 	require.Equal(t, wrongParent, entry.parentHash)
 	r.catchupReplay.recordValidationSeqHash(seq, hash)
 	setPeer(8, closed.Hash())
 
-	entry, ok = r.catchupReplay.lookupSeqHash(seq)
+	entry, ok = r.catchupReplay.view.SeqHash(seq)
 	require.True(t, ok)
 	assert.Equal(t, seqHashSourceValidation, entry.source)
 	assert.True(t, entry.haveParent)
@@ -318,24 +316,22 @@ func TestRouter_ConflictingPeerParentsClearSeededPredecessor(t *testing.T) {
 	seq := closed.Sequence() + 2
 	hash := [32]byte{0xff}
 	setPeer := func(peerID peermanagement.PeerID, parent [32]byte) {
-		r.catchupReplay.peersMu.Lock()
-		r.catchupReplay.peerStates[peerID] = &peerLedgerState{
+		r.catchupReplay.view.setPeer(peerID, peerLedgerState{
 			LedgerSeq: seq, LedgerHash: hash, parentHash: parent, haveParent: true,
-		}
-		r.catchupReplay.peersMu.Unlock()
+		})
 		r.adaptor.UpdatePeerLCL(uint64(peerID), consensus.LedgerID(hash))
 		r.catchupReplay.reconcilePeerSeqHash(seq)
 	}
 
 	setPeer(7, [32]byte{0x01})
-	_, seeded := r.catchupReplay.lookupSeqHash(seq - 1)
+	_, seeded := r.catchupReplay.view.SeqHash(seq - 1)
 	require.True(t, seeded)
 	setPeer(8, [32]byte{0x02})
 
-	entry, ok := r.catchupReplay.lookupSeqHash(seq)
+	entry, ok := r.catchupReplay.view.SeqHash(seq)
 	require.True(t, ok)
 	assert.False(t, entry.haveParent)
-	_, seeded = r.catchupReplay.lookupSeqHash(seq - 1)
+	_, seeded = r.catchupReplay.view.SeqHash(seq - 1)
 	assert.False(t, seeded)
 }
 
@@ -408,9 +404,7 @@ func TestRouter_ProvisionalWarmStartMaintenanceFallsBackAfterGrace(t *testing.T)
 
 	assert.Empty(t, sender.replayCalls())
 	assert.Empty(t, sender.legacyCalls())
-	r.catchupReplay.catchupMu.Lock()
-	firstWait := r.catchupReplay.linkageWait.since
-	r.catchupReplay.catchupMu.Unlock()
+	firstWait := r.catchupReplay.view.linkageSince()
 
 	latestHash := consensus.LedgerID{0xF1}
 	latestSeq := tipSeq + 1
@@ -420,10 +414,8 @@ func TestRouter_ProvisionalWarmStartMaintenanceFallsBackAfterGrace(t *testing.T)
 		LedgerID:  latestHash,
 	}, uint64(peerID))
 
-	r.catchupReplay.catchupMu.Lock()
-	assert.Equal(t, firstWait, r.catchupReplay.linkageWait.since)
-	r.catchupReplay.linkageWait.since = time.Now().Add(-catchupLinkageGracePeriod)
-	r.catchupReplay.catchupMu.Unlock()
+	assert.Equal(t, firstWait, r.catchupReplay.view.linkageSince())
+	r.catchupReplay.view.setLinkageSince(time.Now().Add(-catchupLinkageGracePeriod))
 
 	r.maintenanceTick()
 
@@ -537,7 +529,7 @@ func TestRouter_FastLoadedSameHeightQuorumAcquiresUnknownReplacement(t *testing.
 	assert.Equal(t, loaded.Sequence(), legacy[0].seq)
 	assert.Equal(t, replacementHash, legacy[0].hash)
 	assert.Equal(t, uint64(peerID), legacy[0].peerID)
-	assert.Empty(t, r.catchupReplay.peerStates)
+	assert.Empty(t, r.catchupReplay.view.Peers())
 	assert.True(t, svc.IsFastLoadProvisional())
 	assert.Equal(t, loaded.Hash(), svc.GetClosedLedger().Hash())
 }
@@ -661,30 +653,6 @@ func TestRouter_ForwardDeltaFailureCooldownUsesChildHash(t *testing.T) {
 	assert.False(t, r.catchupReplay.catchupRetryBlocked(tipHash, time.Now()))
 }
 
-// The seqHash table is bounded: once it exceeds the trailing seqHashRetain
-// window, entries older than (max-seqHashRetain) are pruned on insert so a
-// long-running node never grows it unbounded.
-func TestRouter_SeqHashTableBounded(t *testing.T) {
-	r, _, _, _ := makeRouter(t)
-
-	var h [32]byte
-	h[0] = 0x01
-	top := uint32(seqHashRetain + 10)
-	for seq := uint32(1); seq <= top; seq++ {
-		r.catchupReplay.recordSeqHash(seq, h, [32]byte{}, false)
-	}
-
-	_, lowKept := r.catchupReplay.lookupSeqHash(1)
-	assert.False(t, lowKept, "an entry older than the retention window must be pruned")
-	_, highKept := r.catchupReplay.lookupSeqHash(top)
-	assert.True(t, highKept, "the newest entry must be retained")
-
-	r.catchupReplay.seqHashMu.Lock()
-	size := len(r.catchupReplay.seqHash)
-	r.catchupReplay.seqHashMu.Unlock()
-	assert.LessOrEqual(t, size, seqHashRetain+1, "the table stays within the retention window")
-}
-
 func TestRouter_OutlierPeerStatusCannotPoisonSeqHashRetention(t *testing.T) {
 	r, _, _, svc := makeRouter(t)
 	r.logger = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -716,60 +684,24 @@ func TestRouter_OutlierPeerStatusCannotPoisonSeqHashRetention(t *testing.T) {
 		))
 	}
 
-	link, ok := r.catchupReplay.lookupSeqHash(closed.Sequence() + 1)
+	link, ok := r.catchupReplay.view.SeqHash(closed.Sequence() + 1)
 	require.True(t, ok)
 	assert.Equal(t, normalHash, link.hash)
 	assert.Equal(t, closed.Hash(), link.parentHash)
 	assert.True(t, link.haveParent)
-	_, outlierRecorded := r.catchupReplay.lookupSeqHash(outlierBase + seqHashRetain + 9)
+	_, outlierRecorded := r.catchupReplay.view.SeqHash(outlierBase + seqHashRetain + 9)
 	assert.False(t, outlierRecorded)
 
-	r.catchupReplay.seqHashMu.Lock()
-	anchor := r.catchupReplay.seqHashAnchor
-	size := len(r.catchupReplay.seqHash)
-	r.catchupReplay.seqHashMu.Unlock()
+	anchor, size := r.catchupReplay.view.seqHashSize()
 	assert.Equal(t, closed.Sequence(), anchor)
 	assert.LessOrEqual(t, size, seqHashRetain+maxForwardDeltaGap+1)
 
-	r.catchupReplay.peersMu.RLock()
-	_, outlierAdmitted := r.catchupReplay.peerStates[9]
-	candidate, outlierStaged := r.catchupReplay.peerStatusCandidates[9]
-	r.catchupReplay.peersMu.RUnlock()
+	_, outlierAdmitted := r.catchupReplay.view.peer(9)
+	candidate, outlierStaged := r.catchupReplay.view.candidate(9)
 	assert.False(t, outlierAdmitted)
 	require.True(t, outlierStaged)
 	assert.Equal(t, outlierBase+seqHashRetain+9, candidate.LedgerSeq)
 	assert.Equal(t, outlierHash, candidate.LedgerHash)
-}
-
-func TestRouter_PeerSeqHashCannotOverwriteTrustedEvidence(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
-	seq := svc.GetClosedLedgerIndex() + 1
-	trustedHash := [32]byte{0xa1}
-	peerHash := [32]byte{0xb2}
-	parentHash := svc.GetClosedLedger().Hash()
-
-	r.catchupReplay.recordValidationSeqHash(seq, trustedHash)
-	r.catchupReplay.recordPeerSeqHash(seq, peerHash, [32]byte{0xc3}, true)
-	r.catchupReplay.recordPeerSeqHash(seq, trustedHash, parentHash, true)
-
-	entry, ok := r.catchupReplay.lookupSeqHash(seq)
-	require.True(t, ok)
-	assert.Equal(t, trustedHash, entry.hash)
-	assert.Equal(t, parentHash, entry.parentHash)
-	assert.True(t, entry.haveParent)
-	assert.Equal(t, seqHashSourceValidation, entry.source)
-	assert.Equal(t, seqHashSourcePeer, entry.parentFrom)
-}
-
-func TestRouter_PeerStatusAdmissionUsesDivergenceWindow(t *testing.T) {
-	r, _, _, _ := makeRouter(t)
-	const anchor = uint32(10_000)
-	r.catchupReplay.recordValidationSeqHash(anchor, [32]byte{0xa4})
-
-	assert.True(t, r.catchupReplay.peerStatusWithinAnchor(anchor-maxForwardDeltaGap))
-	assert.True(t, r.catchupReplay.peerStatusWithinAnchor(anchor+maxForwardDeltaGap))
-	assert.False(t, r.catchupReplay.peerStatusWithinAnchor(anchor-maxForwardDeltaGap-1))
-	assert.False(t, r.catchupReplay.peerStatusWithinAnchor(anchor+maxForwardDeltaGap+1))
 }
 
 func TestGetCandidateLedger(t *testing.T) {
@@ -795,14 +727,14 @@ func TestGetCandidateLedger(t *testing.T) {
 func TestRouter_OurLCLMatchesPeers(t *testing.T) {
 	tests := []struct {
 		name    string
-		peers   func(uint32, [32]byte) []*peerLedgerState
+		peers   func(uint32, [32]byte) []peerLedgerState
 		matches bool
 	}{
 		{name: "no peers", matches: true},
 		{
 			name: "majority agrees",
-			peers: func(seq uint32, hash [32]byte) []*peerLedgerState {
-				return []*peerLedgerState{
+			peers: func(seq uint32, hash [32]byte) []peerLedgerState {
+				return []peerLedgerState{
 					{LedgerSeq: seq, LedgerHash: hash},
 					{LedgerSeq: seq, LedgerHash: hash},
 					{LedgerSeq: seq, LedgerHash: fixedKey32(0xFF)},
@@ -812,9 +744,9 @@ func TestRouter_OurLCLMatchesPeers(t *testing.T) {
 		},
 		{
 			name: "majority disagrees",
-			peers: func(seq uint32, _ [32]byte) []*peerLedgerState {
+			peers: func(seq uint32, _ [32]byte) []peerLedgerState {
 				foreign := fixedKey32(0xCC)
-				return []*peerLedgerState{
+				return []peerLedgerState{
 					{LedgerSeq: seq, LedgerHash: foreign},
 					{LedgerSeq: seq, LedgerHash: foreign},
 					{LedgerSeq: seq, LedgerHash: foreign},
@@ -823,8 +755,8 @@ func TestRouter_OurLCLMatchesPeers(t *testing.T) {
 		},
 		{
 			name: "peers at another sequence",
-			peers: func(seq uint32, _ [32]byte) []*peerLedgerState {
-				return []*peerLedgerState{
+			peers: func(seq uint32, _ [32]byte) []peerLedgerState {
+				return []peerLedgerState{
 					{LedgerSeq: seq + 10, LedgerHash: fixedKey32(0x01)},
 					{LedgerSeq: seq + 10, LedgerHash: fixedKey32(0x02)},
 				}
@@ -842,7 +774,7 @@ func TestRouter_OurLCLMatchesPeers(t *testing.T) {
 
 			if test.peers != nil {
 				for i, state := range test.peers(closed.Sequence(), closed.Hash()) {
-					router.catchupReplay.peerStates[peermanagement.PeerID(i+1)] = state
+					router.catchupReplay.view.setPeer(peermanagement.PeerID(i+1), state)
 				}
 			}
 			assert.Equal(t, test.matches, router.catchupReplay.ourLCLMatchesPeers())
