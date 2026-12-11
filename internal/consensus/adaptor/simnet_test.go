@@ -688,9 +688,10 @@ func TestSimnetLaggingNodeCatchesUp(t *testing.T) {
 	})
 }
 
-// A follower too far behind to replay fetches one state pivot. Closing faster
-// than it can replay then walks the trusted head more than maxForwardDeltaGap
-// past the pivot; it must keep replaying from that pivot (#1668).
+// A follower too far behind to replay fetches one state pivot. The trusted
+// head moves more than maxForwardDeltaGap while the pivot is in flight; the
+// follower must replay forward from that pivot rather than chase the head
+// with another full-state fetch (#1668).
 func TestSimnetMovingTarget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n := newSimNet(t, 3, 1, 0)
@@ -698,8 +699,11 @@ func TestSimnetMovingTarget(t *testing.T) {
 		n.connectAll(n.validators()...)
 		n.closeLedgers(maxForwardDeltaGap + 12)
 		n.connectAll(n.nodes...)
-		n.closeLedgers(1)
-		n.closeEvery(maxForwardDeltaGap+16, 20*time.Millisecond)
+		n.close()
+		peer := n.waitStateRequest(lag)
+		n.setFault(peer, lag, simStall)
+		n.closeEvery(maxForwardDeltaGap+16, 5*time.Millisecond)
+		n.setFault(peer, lag, 0)
 		n.waitSynced(lag, 2*time.Minute)
 		require.Len(t, lag.fullStateFetches(), 1)
 	})

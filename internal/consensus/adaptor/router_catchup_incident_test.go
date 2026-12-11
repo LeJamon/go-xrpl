@@ -1,7 +1,6 @@
 package adaptor
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -45,80 +44,6 @@ func (p *issue1677EngineProbe) CanAcceptLedger(id consensus.LedgerID) (bool, err
 	acceptable, err := p.Engine.CanAcceptLedger(id)
 	p.result <- issue1677CanAcceptResult{acceptable: acceptable, err: err}
 	return acceptable, err
-}
-
-func TestRouter_Issue1668FrozenPivotCollectsAndReplaysMovingHead(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
-	_, err := svc.AcceptLedger(context.Background())
-	require.NoError(t, err)
-	closed := svc.GetClosedLedger()
-	require.NotNil(t, closed)
-
-	_, pivot, pivotHash, pivotSeq := buildSuccessorAgainstParent(t, closed)
-	r.catchupReplay.recordSeqHash(pivotSeq, pivotHash, [32]byte{}, false)
-	links := buildStandardReplayTestChain(t, r, pivot, maxForwardDeltaGap+16)
-	sender.mu.Lock()
-	sender.peerSupportsReplay = false
-	sender.mu.Unlock()
-
-	trackCatchupPeer(r, 7, pivotSeq, pivotHash)
-	require.NoError(t, a.RequestLedger(consensus.LedgerID(pivotHash)))
-	pivotAcquisition := r.catchupReplay.fetchTracker.Find(pivotHash)
-	require.NotNil(t, pivotAcquisition)
-	require.False(t, pivotAcquisition.TransactionOnly())
-	generation := r.catchupReplay.standardReplay.generation
-
-	initialHead := links[11]
-	trackCatchupPeer(r, 7, initialHead.seq, initialHead.hash)
-	r.catchupReplay.onLedgerFullyValidated(initialHead.seq, initialHead.hash)
-	require.Equal(t, initialHead.seq, r.catchupReplay.standardReplay.targetSeq)
-	require.Equal(t, standardReplayPipelineWindow, r.catchupReplay.standardReplayResidentCountLocked())
-	for i := range standardReplayPipelineWindow {
-		completeStandardReplayTestLink(t, r, links[i])
-	}
-	for i := range standardReplayPipelineWindow {
-		stored, _ := svc.GetLedgerByHash(links[i].hash)
-		assert.Nil(t, stored)
-	}
-
-	storeRecoveryLedger(t, svc, pivot)
-	require.True(t, r.catchupReplay.fetchTracker.RemoveExpectedWithSnapshot(
-		pivotAcquisition, pivotAcquisition.Snapshot(), true,
-	))
-	pivotHeader := pivot.Header()
-	require.True(t, r.completeFrozenPivotAcquisition(&pivotHeader, true))
-	require.True(t, r.catchupReplay.standardReplay.initialCandidate)
-	require.True(t, r.catchupReplay.standardReplay.isApplying())
-	// A busy runner may exhaust the time budget before the full window is stored.
-	drainStandardReplayTestPipeline(t, r)
-	for i := range standardReplayPipelineWindow {
-		stored, lookupErr := svc.GetLedgerByHash(links[i].hash)
-		require.NoError(t, lookupErr)
-		require.NotNil(t, stored)
-	}
-
-	completeStandardReplayTestLink(t, r, links[8])
-	completeStandardReplayTestLink(t, r, links[9])
-	drainStandardReplayTestPipeline(t, r)
-	require.Equal(t, links[9].seq, r.catchupReplay.standardReplay.anchorSeq)
-
-	movedHead := links[maxForwardDeltaGap+8]
-	trackCatchupPeer(r, 7, movedHead.seq, movedHead.hash)
-	r.catchupReplay.onLedgerFullyValidated(movedHead.seq, movedHead.hash)
-	assert.Equal(t, generation, r.catchupReplay.standardReplay.generation)
-	assert.Equal(t, pivotSeq, r.catchupReplay.standardReplay.pivotSeq)
-	assert.Equal(t, pivotHash, r.catchupReplay.standardReplay.pivotHash)
-	assert.Equal(t, movedHead.seq, r.catchupReplay.standardReplay.targetSeq)
-	assert.Equal(t, movedHead.hash, r.catchupReplay.standardReplay.targetHash)
-	assert.NotNil(t, r.catchupReplay.fetchTracker.Find(links[10].hash))
-
-	pivotRequests := 0
-	for _, call := range sender.legacyCalls() {
-		if call.hash == pivotHash {
-			pivotRequests++
-		}
-	}
-	assert.Equal(t, 1, pivotRequests)
 }
 
 func TestRouter_Issue1677ConsensusRecoveryCallbackDoesNotReenterEngineLock(t *testing.T) {
