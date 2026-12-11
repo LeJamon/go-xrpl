@@ -3,6 +3,7 @@ package adaptor
 import (
 	"context"
 	"errors"
+	"sync"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
@@ -88,6 +89,20 @@ func (c *catchupReplayCoordinator) startLedgerAcquisitionLegacy(seq uint32, hash
 	c.startLedgerAcquisitionLegacyLocked(seq, hash, peerID)
 }
 
+// holdCommit holds the publication lock alone, as an in-flight store does.
+func (c *catchupReplayCoordinator) holdCommit() (release func()) {
+	c.replayCommitMu.Lock()
+	return sync.OnceFunc(c.replayCommitMu.Unlock)
+}
+
+func (c *catchupReplayCoordinator) commitLockFree() bool {
+	if !c.replayCommitMu.TryLock() {
+		return false
+	}
+	c.replayCommitMu.Unlock()
+	return true
+}
+
 func (c *catchupReplayCoordinator) storeVerifiedLedger(l *ledger.Ledger) (header.LedgerHeader, bool, error) {
 	if c.stoppedForShutdown() {
 		return header.LedgerHeader{}, false, context.Canceled
@@ -101,7 +116,7 @@ func (c *catchupReplayCoordinator) storeVerifiedLedger(l *ledger.Ledger) (header
 	if err != nil {
 		return header.LedgerHeader{}, false, err
 	}
-	if !c.lockReplayCommitContext(ctx) {
+	if !c.lockCommitContext(ctx) {
 		prepared.Release()
 		if err := ctx.Err(); err != nil {
 			return header.LedgerHeader{}, false, err

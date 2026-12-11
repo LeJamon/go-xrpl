@@ -370,7 +370,7 @@ func (c *catchupReplayCoordinator) prepareStandardReplayDrainResult(
 	result.ledgerStats = prepared.Stats()
 	result.header = derived.Header()
 	lockStarted := time.Now()
-	locked := c.lockReplayCommitContext(ctx)
+	locked := c.lockCommitContext(ctx)
 	result.lockWaitDuration = time.Since(lockStarted)
 	if !locked {
 		result.err = ctx.Err()
@@ -436,23 +436,6 @@ func (c *catchupReplayCoordinator) finishStandardReplayWorkerFailure(
 	return result
 }
 
-func (c *catchupReplayCoordinator) lockReplayCommitContext(ctx context.Context) bool {
-	for {
-		if c.replayCommitMu.TryLock() {
-			return true
-		}
-		timer := time.NewTimer(time.Millisecond)
-		select {
-		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
-			return false
-		case <-timer.C:
-		}
-	}
-}
-
 func (c *catchupReplayCoordinator) enqueueStandardReplayDrainResult(
 	owner *standardReplayDrainOwner,
 	result *standardReplayDrainResult,
@@ -489,15 +472,13 @@ func (c *catchupReplayCoordinator) handleStandardReplayDrainResult(result *stand
 	owner := result.owner
 	defer c.finishStandardReplayDrain(owner)
 	defer result.releaseResources()
-	c.replayCommitMu.Lock()
-	c.acquisitionMu.Lock()
+	c.lockCommit()
 	current := c.standardReplayDrainOwner == owner && c.standardReplay.isActive() &&
 		c.standardReplay.generation == result.generation &&
 		c.standardReplay.entries[result.entry.seq] == result.entry &&
 		c.standardReplay.anchorSeq+1 == result.entry.seq
 	if !current || owner.workCtx.Err() != nil || c.stoppedForShutdown() {
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		return
 	}
 	// Cancellation owns queued results; this handler owns a claimed result
@@ -505,8 +486,7 @@ func (c *catchupReplayCoordinator) handleStandardReplayDrainResult(result *stand
 	owner.result = nil
 	if result.err != nil {
 		if errors.Is(result.err, context.Canceled) || errors.Is(result.err, context.DeadlineExceeded) {
-			c.acquisitionMu.Unlock()
-			c.replayCommitMu.Unlock()
+			c.unlockCommit()
 			return
 		}
 		if errors.Is(result.err, inbound.ErrReplayMemory) {
@@ -520,13 +500,11 @@ func (c *catchupReplayCoordinator) handleStandardReplayDrainResult(result *stand
 			c.markStandardReplayMemoryWaitLocked(standardReplayMemoryWaitProcessing, required)
 			owner.memoryWait = true
 			c.updateStandardReplayHeadBlockLocked(time.Now())
-			c.acquisitionMu.Unlock()
-			c.replayCommitMu.Unlock()
+			c.unlockCommit()
 			return
 		}
 		retired, target, current := c.discardStandardReplayHeadLocked(result.entry, result.generation)
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		result.releaseResources()
 		c.retireStandardReplay(retired)
 		if current {
@@ -558,8 +536,7 @@ func (c *catchupReplayCoordinator) handleStandardReplayDrainResult(result *stand
 	if reachedTarget {
 		initialCandidate = initialCandidate || c.standardReplay.initialCandidate
 	}
-	c.acquisitionMu.Unlock()
-	c.replayCommitMu.Unlock()
+	c.unlockCommit()
 	if supersededReplacement != nil {
 		c.retireLegacyAcquisitions([]*inbound.Ledger{supersededReplacement})
 	}

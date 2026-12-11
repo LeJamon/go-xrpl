@@ -138,7 +138,7 @@ func (c *catchupReplayCoordinator) finishLegacyTransactionReplay(result *acquisi
 // handoff. There are no cold tree walks in publication.
 func (c *catchupReplayCoordinator) publishLegacyReplay(prepared *service.PreparedLedger, h header.LedgerHeader) error {
 	ctx := c.lifecycleContext()
-	if prepared == nil || c.stoppedForShutdown() || !c.lockReplayCommitContext(ctx) {
+	if prepared == nil || c.stoppedForShutdown() || !c.lockCommitContext(ctx) {
 		return context.Canceled
 	}
 	if c.stoppedForShutdown() {

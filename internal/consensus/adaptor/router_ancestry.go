@@ -39,17 +39,14 @@ func (c *catchupReplayCoordinator) cancelFrozenPivotForHeaderDiscovery(
 	targetSeq uint32,
 	targetHash [32]byte,
 ) {
-	c.replayCommitMu.Lock()
-	c.acquisitionMu.Lock()
+	c.lockCommit()
 	if !c.standardReplay.isActive() {
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		return
 	}
 	if c.standardReplay.isPivotReady() &&
 		c.standardReplayHeaderDiscoveryCompatibleLocked(baseSeq, baseHash, targetSeq, targetHash) {
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		return
 	}
 	reason := "header_discovery_speculative"
@@ -57,8 +54,7 @@ func (c *catchupReplayCoordinator) cancelFrozenPivotForHeaderDiscovery(
 		reason = "header_discovery_conflict"
 	}
 	retired := c.cancelStandardReplayPipelineLocked(reason)
-	c.acquisitionMu.Unlock()
-	c.replayCommitMu.Unlock()
+	c.unlockCommit()
 	c.retireStandardReplay(retired)
 }
 

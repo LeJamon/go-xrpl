@@ -211,8 +211,7 @@ func TestRetryStandardReplayReplacementWaitsForReplayCommitBeforeRetirement(t *t
 
 	done := make(chan struct{})
 	func() {
-		c.replayCommitMu.Lock()
-		defer c.replayCommitMu.Unlock()
+		defer c.holdCommit()()
 		go func() {
 			c.retryStandardReplayReplacement(time.Now())
 			close(done)

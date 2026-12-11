@@ -116,8 +116,7 @@ func TestReplayWorkerQueuedResultCannotAdvanceRetiredGeneration(t *testing.T) {
 func TestReplayWorkerShutdownCancelsCommitLockWait(t *testing.T) {
 	router, svc, link, resume := newBlockedReplayWorker(t)
 	c := router.catchupReplay
-	c.replayCommitMu.Lock()
-	unlock := sync.OnceFunc(c.replayCommitMu.Unlock)
+	unlock := c.holdCommit()
 	defer unlock()
 	resume()
 	done := make(chan struct{})
@@ -268,8 +267,7 @@ func TestReplayWorkerFailureDiagnosticsDoNotHoldPublicationLock(t *testing.T) {
 	case <-time.After(progressTimeout):
 		t.Fatal("failure diagnostics did not walk the cold transaction tree")
 	}
-	require.True(t, c.replayCommitMu.TryLock(), "failure diagnostics held the publication lock")
-	c.replayCommitMu.Unlock()
+	require.True(t, c.commitLockFree(), "failure diagnostics held the publication lock")
 	owner.cancelWork()
 	select {
 	case <-done:
