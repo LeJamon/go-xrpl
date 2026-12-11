@@ -17,9 +17,14 @@ import (
 	"github.com/LeJamon/go-xrpl/crypto/secp256k1"
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/rcl"
+	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
+	"github.com/LeJamon/go-xrpl/shamap/backend"
+	"github.com/LeJamon/go-xrpl/storage/kvstore/memorydb"
+	"github.com/LeJamon/go-xrpl/storage/nodestore"
+	sqlitedb "github.com/LeJamon/go-xrpl/storage/relationaldb/sqlite"
 )
 
 const (
@@ -63,6 +68,7 @@ type simFrame struct {
 type simNet struct {
 	t     *testing.T
 	ctx   context.Context
+	mu    sync.RWMutex
 	nodes []*simNode
 	links map[[2]uint64]*simLink
 	unl   []consensus.NodeID
@@ -76,8 +82,18 @@ type simNode struct {
 	*routerFixture
 	sim     *simNet
 	id      uint64
+	store   *simStore
 	tracker *rcl.ValidationTracker
 	lanes   map[message.MessageType]chan *peermanagement.InboundMessage
+	stop    context.CancelFunc
+	stopped chan struct{}
+}
+
+// simStore is a durable follower's node store and relational database; it
+// outlives the node across restarts.
+type simStore struct {
+	db *nodestore.KVDatabase
+	rm *sqlitedb.RepositoryManager
 }
 
 // simEngine stands in for rcl.Engine: trusted validations reach quorum through
@@ -114,7 +130,9 @@ func (e *simEngine) TrySwitchToLedger(id consensus.LedgerID) (consensus.LedgerSw
 	return consensus.LedgerSwitchAccepted, nil
 }
 
-func newSimNet(t *testing.T, validators, followers int) *simNet {
+// newSimNet builds validators, then in-memory followers, then durable
+// followers that can restart.
+func newSimNet(t *testing.T, validators, followers, durable int) *simNet {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	n := &simNet{t: t, ctx: ctx, links: make(map[[2]uint64]*simLink), env: jtx.NewTestEnv(t)}
@@ -128,26 +146,27 @@ func newSimNet(t *testing.T, validators, followers int) *simNet {
 		require.NoError(t, err)
 		n.unl = append(n.unl, identities[i].NodeID)
 	}
-	for i := range validators + followers {
-		var identity *ValidatorIdentity
-		if i < validators {
-			identity = identities[i]
+	for i := range validators + followers + durable {
+		switch {
+		case i < validators:
+			n.nodes = append(n.nodes, n.newNode(uint64(i+1), identities[i], nil))
+		case i < validators+followers:
+			n.nodes = append(n.nodes, n.newNode(uint64(i+1), nil, nil))
+		default:
+			n.nodes = append(n.nodes, n.newNode(uint64(i+1), nil, newSimStore(t)))
 		}
-		n.nodes = append(n.nodes, n.newNode(uint64(i+1), identity))
 	}
 	for _, a := range n.nodes {
 		for _, b := range n.nodes {
 			if a != b {
 				l := &simLink{wake: make(chan struct{}, 1)}
 				n.links[[2]uint64{a.id, b.id}] = l
-				go n.pump(l, a.id, b)
+				go n.pump(l, a.id, b.id)
 			}
 		}
 	}
-	quorum := n.nodes[0].adaptor.GetQuorum()
 	for _, node := range n.nodes {
-		node.tracker.SetTrustedAndQuorum(n.unl, quorum)
-		go node.router.Run(ctx)
+		n.start(node)
 	}
 	t.Cleanup(func() {
 		cancel()
@@ -155,6 +174,10 @@ func newSimNet(t *testing.T, validators, followers int) *simNet {
 		for _, node := range n.nodes {
 			node.router.StopAcquisitions()
 			node.svc.Stop()
+			if node.store != nil {
+				require.NoError(t, node.store.rm.Close())
+				require.NoError(t, node.store.db.Close())
+			}
 		}
 		for _, identity := range identities {
 			require.NoError(t, identity.Close())
@@ -163,8 +186,27 @@ func newSimNet(t *testing.T, validators, followers int) *simNet {
 	return n
 }
 
-func (n *simNet) newNode(id uint64, identity *ValidatorIdentity) *simNode {
-	node := &simNode{sim: n, id: id}
+// simFamily reads durable nodes on the caller's goroutine: the backend's
+// process-wide read pool cannot outlive a synctest bubble.
+type simFamily struct {
+	*backend.NodeStore
+	db *nodestore.KVDatabase
+}
+
+func (f simFamily) FetchDurable(ctx context.Context, hash [32]byte) ([]byte, error) {
+	return f.db.FetchDataUncached(ctx, nodestore.Hash256(hash))
+}
+
+func newSimStore(t *testing.T) *simStore {
+	db, err := nodestore.NewKVDatabase(memorydb.New(), nodestore.DatabaseConfig{})
+	require.NoError(t, err)
+	rm, err := sqlitedb.NewRepositoryManager(t.Context(), t.TempDir(), sqlitedb.Settings{})
+	require.NoError(t, err)
+	return &simStore{db: db, rm: rm}
+}
+
+func (n *simNet) newNode(id uint64, identity *ValidatorIdentity, store *simStore) *simNode {
+	node := &simNode{sim: n, id: id, store: store}
 	consensusLane := make(chan *peermanagement.InboundMessage, 256)
 	control := make(chan *peermanagement.InboundMessage, 256)
 	general := make(chan *peermanagement.InboundMessage, 256)
@@ -189,6 +231,18 @@ func (n *simNet) newNode(id uint64, identity *ValidatorIdentity) *simNode {
 		// Backfill would add history fetches to the full-state request counts.
 		withHistory(false, 0, false),
 	}
+	if store != nil {
+		family := simFamily{NodeStore: backend.New(store.db), db: store.db}
+		// Configured as the node runtime does: fast load starts the service
+		// from its newest persisted validated ledger.
+		opts = append(opts, withAcquisitionFamily(family), withServiceConfig(func(c *service.Config) {
+			c.Standalone = false
+			c.NodeStore = store.db
+			c.SHAMapFamily = family
+			c.RelationalDB = store.rm
+			c.FastLoad = true
+		}))
+	}
 	if identity == nil {
 		opts = append(opts, withoutIdentity())
 	} else {
@@ -210,6 +264,46 @@ func (n *simNet) newNode(id uint64, identity *ValidatorIdentity) *simNode {
 	node.adaptor.SetValidationHistorian(node.tracker)
 	n.wire(node)
 	return node
+}
+
+func (n *simNet) start(node *simNode) {
+	node.tracker.SetTrustedAndQuorum(n.unl, n.nodes[0].adaptor.GetQuorum())
+	ctx, stop := context.WithCancel(n.ctx)
+	node.stop, node.stopped = stop, make(chan struct{})
+	go func() {
+		defer close(node.stopped)
+		node.router.Run(ctx)
+	}()
+}
+
+// shutdown takes node off the network and stops it in node shutdown order,
+// leaving its storage open.
+func (n *simNet) shutdown(node *simNode) {
+	n.t.Helper()
+	for _, peer := range n.nodes {
+		if peer != node {
+			n.disconnect(node, peer)
+		}
+	}
+	node.router.StopAcquisitions()
+	node.svc.StopStateBaseRecertification()
+	node.stop()
+	<-node.stopped
+	require.NoError(n.t, node.adaptor.StopLedgerAccept())
+	node.svc.Stop()
+	require.True(n.t, node.router.CloseAcquisitionMemoryBudget())
+	_, err := node.svc.PrepareFastLoadCheckpoint(n.ctx)
+	require.NoError(n.t, err)
+}
+
+// restart builds a fresh node on the storage a shut-down node left behind.
+func (n *simNet) restart(node *simNode) *simNode {
+	fresh := n.newNode(node.id, nil, node.store)
+	n.start(fresh)
+	n.mu.Lock()
+	n.nodes[node.id-1] = fresh
+	n.mu.Unlock()
+	return fresh
 }
 
 // wire routes the outbound calls of node's router and adaptor through the links.
@@ -261,13 +355,19 @@ func (n *simNet) wire(node *simNode) {
 	}
 }
 
-func (n *simNet) node(id uint64) *simNode { return n.nodes[id-1] }
+func (n *simNet) node(id uint64) *simNode {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return n.nodes[id-1]
+}
 
 func (n *simNet) link(from, to uint64) *simLink { return n.links[[2]uint64{from, to}] }
 
 func (n *simNet) validators() []*simNode { return n.nodes[:len(n.unl)] }
 
 func (n *simNet) peers(node *simNode) []uint64 {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
 	var out []uint64
 	for _, peer := range n.nodes {
 		if peer != node && node.IsPeerConnected(peermanagement.PeerID(peer.id)) {
@@ -382,8 +482,9 @@ func (l *simLink) pop() (simFrame, bool) {
 }
 
 // pump plays the peer read loop: frames arrive in order after the link
-// latency, and a full lane blocks only this link.
-func (n *simNet) pump(l *simLink, from uint64, to *simNode) {
+// latency, and a full lane blocks only this link. Frames for a stopped node
+// are dropped.
+func (n *simNet) pump(l *simLink, from, toID uint64) {
 	for {
 		select {
 		case <-n.ctx.Done():
@@ -399,9 +500,10 @@ func (n *simNet) pump(l *simLink, from uint64, to *simNode) {
 			}
 			header, err := message.DecodeHeader(f.data)
 			if err != nil {
-				n.t.Errorf("link %d->%d: %v", from, to.id, err)
+				n.t.Errorf("link %d->%d: %v", from, toID, err)
 				return
 			}
+			to := n.node(toID)
 			lane, ok := to.lanes[header.MessageType]
 			if !ok {
 				continue
@@ -415,6 +517,7 @@ func (n *simNet) pump(l *simLink, from uint64, to *simNode) {
 			}
 			select {
 			case lane <- msg:
+			case <-to.stopped:
 			case <-n.ctx.Done():
 				return
 			}
@@ -537,12 +640,12 @@ func (n *simNet) waitSynced(node *simNode, within time.Duration) {
 	for {
 		tip := n.nodes[0].svc.GetClosedLedger()
 		validated := node.svc.GetValidatedLedger()
-		if validated.Hash() == tip.Hash() && node.adaptor.GetOperatingMode() == consensus.OpModeFull {
+		if validated != nil && validated.Hash() == tip.Hash() && node.adaptor.GetOperatingMode() == consensus.OpModeFull {
 			return
 		}
 		if time.Now().After(deadline) {
 			n.t.Fatalf("node %d not synced within %v: tip %d, validated %d, closed %d, mode %v",
-				node.id, within, tip.Sequence(), validated.Sequence(), node.svc.GetClosedLedgerIndex(),
+				node.id, within, tip.Sequence(), node.svc.GetValidatedLedgerIndex(), node.svc.GetClosedLedgerIndex(),
 				node.adaptor.GetOperatingMode())
 		}
 		n.closeLedgers(1)
@@ -566,7 +669,7 @@ func (n *simNet) waitStateRequest(node *simNode) *simNode {
 // ledger without fetching any state.
 func TestSimnetLaggingNodeCatchesUp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		n := newSimNet(t, 3, 1)
+		n := newSimNet(t, 3, 1, 0)
 		lag := n.nodes[3]
 		n.connectAll(n.validators()...)
 		n.closeLedgers(20)
@@ -581,7 +684,7 @@ func TestSimnetLaggingNodeCatchesUp(t *testing.T) {
 // past the pivot; it must keep replaying from that pivot (#1668).
 func TestSimnetMovingTarget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		n := newSimNet(t, 3, 1)
+		n := newSimNet(t, 3, 1, 0)
 		lag := n.nodes[3]
 		n.connectAll(n.validators()...)
 		n.closeLedgers(maxForwardDeltaGap + 12)
@@ -608,7 +711,7 @@ func TestSimnetServingPeerLost(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				n := newSimNet(t, 3, 1)
+				n := newSimNet(t, 3, 1, 0)
 				lag := n.nodes[3]
 				n.connectAll(n.validators()...)
 				n.closeLedgers(maxForwardDeltaGap + 12)
@@ -620,4 +723,33 @@ func TestSimnetServingPeerLost(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A follower restarted after downtime resumes from the validated ledger it
+// persisted, not from genesis, and catches up.
+func TestSimnetRestartCatchesUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := newSimNet(t, 3, 0, 1)
+		lag := n.nodes[3]
+		n.connectAll(n.nodes...)
+		n.waitSynced(lag, time.Minute)
+		validated := lag.svc.GetValidatedLedger()
+		n.shutdown(lag)
+		n.closeLedgers(30)
+
+		lag = n.restart(lag)
+		loaded := lag.svc.GetClosedLedger()
+		require.GreaterOrEqual(t, loaded.Sequence(), validated.Sequence())
+		canonical, err := n.nodes[0].svc.GetLedgerBySequence(loaded.Sequence())
+		require.NoError(t, err)
+		require.Equal(t, canonical.Hash(), loaded.Hash())
+		require.True(t, lag.svc.IsFastLoadProvisional())
+
+		n.connectAll(n.nodes...)
+		n.waitSynced(lag, time.Minute)
+		// A provisional fast-loaded ledger has no recorded link to the trusted
+		// tip, so recovery makes exactly one state jump to it rather than
+		// replaying the gap.
+		require.Len(t, lag.fullStateFetches(), 1)
+	})
 }
