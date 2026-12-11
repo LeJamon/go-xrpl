@@ -726,7 +726,6 @@ func New(opts ...Option) (*Overlay, error) {
 		instanceCookie:           cookie,
 		discovery:                NewDiscovery(&cfg, events),
 		autoconnectWake:          make(chan struct{}, 1),
-		ledgerSync:               NewLedgerSyncHandler(events),
 		peers:                    make(map[PeerID]*Peer),
 		peerKeys:                 make(map[string]PeerID),
 		peerEndpoints:            make(map[string]PeerID),
@@ -781,17 +780,19 @@ func New(opts ...Option) (*Overlay, error) {
 	// Both are set at construction — Relay never swaps them at runtime.
 	o.relay = NewRelay(&cfg, o.handleSquelch, o.chargeIgnoredSquelch)
 
-	o.ledgerSync.SetPeerLedgerHintLookup(o.PeersWithClosedLedger)
-	o.ledgerSync.SetChargePeer(func(peerID PeerID, fee resource.Charge, reason string) {
-		if peer, ok := o.getPeer(peerID); ok {
-			peer.Charge(fee, reason)
-		}
-	})
-	o.ledgerSync.SetPrioritySender(func(ctx context.Context, peerID PeerID, frame []byte) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return o.SendPriority(peerID, frame)
+	o.ledgerSync = newLedgerSyncHandler(events, ledgerSyncHooks{
+		prioritySender: func(ctx context.Context, peerID PeerID, frame []byte) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return o.SendPriority(peerID, frame)
+		},
+		chargePeer: func(peerID PeerID, fee resource.Charge, reason string) {
+			if peer, ok := o.getPeer(peerID); ok {
+				peer.Charge(fee, reason)
+			}
+		},
+		peerHintLookup: o.PeersWithClosedLedger,
 	})
 
 	return o, nil

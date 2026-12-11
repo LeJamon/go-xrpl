@@ -52,8 +52,8 @@ func TestPeerReadLoop_ChargesMalformedFrame(t *testing.T) {
 		peer.handshakeCfg.EnableCompression = true
 		peer.capabilities = NewPeerCapabilities()
 		peer.capabilities.Features.Enable(FeatureCompression)
-		peer.SetManifestPayloadLimit(manifestSpoolThreshold + 1)
-		peer.SetManifestSpoolDir(t.TempDir())
+		peer.manifestPayloadLimit = manifestSpoolThreshold + 1
+		peer.manifestSpoolDir = t.TempDir()
 	}
 
 	for name, tc := range map[string]struct {

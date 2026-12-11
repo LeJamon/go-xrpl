@@ -376,13 +376,15 @@ func TestPeerMissingRequiredLedgerFieldTerminatesBeforeAccounting(t *testing.T) 
 	identity, err := NewIdentity()
 	require.NoError(t, err)
 	events := make(chan Event, 1)
-	peer := NewPeer(PeerID(220), Endpoint{Host: "192.0.2.1", Port: 51235}, false, identity, events)
+	budget := newReadBudget(int64(len(frame) + len(payload)))
+	peer := newPeer(PeerID(220), Endpoint{Host: "192.0.2.1", Port: 51235}, false, identity, peerIntake{
+		events:            events,
+		inboundReadBudget: budget,
+	})
 	t.Cleanup(func() { require.NoError(t, peer.Close()) })
 	manager := resource.NewManager(nil, nil)
 	consumer := manager.NewInboundEndpoint(peer.Endpoint().String())
 	peer.attachUsage(consumer, func() {})
-	budget := newReadBudget(int64(len(frame) + len(payload)))
-	peer.SetInboundReadBudget(budget)
 	peer.bufReader = bufio.NewReader(bytes.NewReader(frame))
 
 	err = peer.readLoop(context.Background())
@@ -531,7 +533,11 @@ func TestPeerGetLedgerLimitChargesOnceAndReleasesBudget(t *testing.T) {
 			identity, err := NewIdentity()
 			require.NoError(t, err)
 			events := make(chan Event, 1)
-			peer := NewPeer(1, Endpoint{Host: "192.0.2.1", Port: 51235}, false, identity, events)
+			budget := newReadBudget(int64(len(frame) + len(payload)))
+			peer := newPeer(1, Endpoint{Host: "192.0.2.1", Port: 51235}, false, identity, peerIntake{
+				events:            events,
+				inboundReadBudget: budget,
+			})
 			now := time.Now()
 			manager := resource.NewManager(func() time.Time { return now }, nil)
 			consumer := manager.NewInboundEndpoint(peer.Endpoint().String())
@@ -542,8 +548,6 @@ func TestPeerGetLedgerLimitChargesOnceAndReleasesBudget(t *testing.T) {
 				peer.capabilities = NewPeerCapabilities()
 				peer.capabilities.Features.Enable(FeatureCompression)
 			}
-			budget := newReadBudget(int64(len(frame) + len(payload)))
-			peer.SetInboundReadBudget(budget)
 			peer.bufReader = bufio.NewReader(bytes.NewReader(frame))
 
 			require.ErrorIs(t, peer.readLoop(t.Context()), io.EOF)

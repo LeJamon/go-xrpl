@@ -116,11 +116,13 @@ func observePeerLane(t *testing.T, msgType message.MessageType) string {
 	consensus := make(chan Event, 1)
 	control := make(chan Event, 1)
 	acquisition := make(chan Event, 1)
-	peer := NewPeer(PeerID(1), Endpoint{Host: "127.0.0.1", Port: 1}, false, id, events)
-	peer.SetManifestMessages(manifests)
-	peer.SetConsensusEvents(consensus)
-	peer.SetConsensusControlEvents(control)
-	peer.SetAcquisitionEvents(acquisition)
+	peer := newPeer(PeerID(1), Endpoint{Host: "127.0.0.1", Port: 1}, false, id, peerIntake{
+		events:                 events,
+		consensusEvents:        consensus,
+		consensusControlEvents: control,
+		acquisitionEvents:      acquisition,
+		manifestMessages:       manifests,
+	})
 
 	require.True(t, peer.dispatchEvent(Event{Type: EventMessageReceived, PeerID: 1, MessageType: msgType}))
 	lanes := map[string]int{

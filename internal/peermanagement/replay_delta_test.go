@@ -108,11 +108,11 @@ func TestReplayDeltaRequest_PrioritySenderBypassesSharedEvents(t *testing.T) {
 	}
 	var gotPeer PeerID
 	var gotFrame []byte
-	h.SetPrioritySender(func(_ context.Context, peerID PeerID, frame []byte) error {
+	h.prioritySender = func(_ context.Context, peerID PeerID, frame []byte) error {
 		gotPeer = peerID
 		gotFrame = frame
 		return nil
-	})
+	}
 	require.NoError(t, h.HandleMessage(context.Background(), PeerID(9), &message.ReplayDeltaRequest{LedgerHash: fixedHash()}))
 	assert.Equal(t, PeerID(9), gotPeer)
 	require.NotEmpty(t, gotFrame)
@@ -242,14 +242,14 @@ func TestReplayDeltaRequest_OversizedResponseRejectedAfterOneEncoding(t *testing
 		return nil, message.ErrMessageTooLarge
 	}
 	var sent bool
-	h.SetPrioritySender(func(context.Context, PeerID, []byte) error {
+	h.prioritySender = func(context.Context, PeerID, []byte) error {
 		sent = true
 		return nil
-	})
+	}
 	var chargedReason string
-	h.SetChargePeer(func(_ PeerID, _ resource.Charge, reason string) {
+	h.chargePeer = func(_ PeerID, _ resource.Charge, reason string) {
 		chargedReason = reason
-	})
+	}
 
 	err := h.HandleMessage(context.Background(), PeerID(11), &message.ReplayDeltaRequest{LedgerHash: fixedHash()})
 	require.NoError(t, err)

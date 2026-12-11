@@ -119,10 +119,7 @@ type LedgerSyncHandler struct {
 	// Event channel for sending responses
 	events chan<- Event
 
-	// prioritySender delivers completed responses directly to the peer's
-	// bounded acquisition lane. It avoids routing replies through the lossy
-	// shared event channel when the overlay is running.
-	prioritySender func(context.Context, PeerID, []byte) error
+	ledgerSyncHooks
 
 	encodeFrame func(message.Message) ([]byte, error)
 
@@ -130,12 +127,16 @@ type LedgerSyncHandler struct {
 	// because the events channel was full (slow consumer). Exposed via
 	// DroppedResponses so the overlay can aggregate into server_info.
 	droppedResponses atomic.Uint64
+}
 
-	// chargePeer is wired by the Overlay so request accounting stays with the
-	// peer that originated the work. It is optional for standalone handlers.
-	chargePeer func(PeerID, resource.Charge, string)
-
-	// peerHintLookup is wired by the Overlay (see SetPeerLedgerHintLookup).
+// ledgerSyncHooks connect a handler to the overlay that owns it. Each is
+// optional for a standalone handler.
+type ledgerSyncHooks struct {
+	// prioritySender delivers completed responses directly to the peer's
+	// bounded acquisition lane instead of the lossy shared event channel.
+	prioritySender func(context.Context, PeerID, []byte) error
+	// chargePeer keeps request accounting with the originating peer.
+	chargePeer     func(PeerID, resource.Charge, string)
 	peerHintLookup func(target [32]byte) []PeerID
 }
 
@@ -148,9 +149,14 @@ func (h *LedgerSyncHandler) DroppedResponses() uint64 {
 
 // NewLedgerSyncHandler creates a new ledger sync handler.
 func NewLedgerSyncHandler(events chan<- Event) *LedgerSyncHandler {
+	return newLedgerSyncHandler(events, ledgerSyncHooks{})
+}
+
+func newLedgerSyncHandler(events chan<- Event, hooks ledgerSyncHooks) *LedgerSyncHandler {
 	return &LedgerSyncHandler{
-		events:      events,
-		encodeFrame: message.EncodeFrame,
+		events:          events,
+		ledgerSyncHooks: hooks,
+		encodeFrame:     message.EncodeFrame,
 	}
 }
 
@@ -161,24 +167,9 @@ func (h *LedgerSyncHandler) SetProvider(provider LedgerProvider) {
 	h.provider = provider
 }
 
-func (h *LedgerSyncHandler) SetChargePeer(fn func(PeerID, resource.Charge, string)) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.chargePeer = fn
-}
-
-func (h *LedgerSyncHandler) SetPrioritySender(fn func(context.Context, PeerID, []byte) error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.prioritySender = fn
-}
-
 func (h *LedgerSyncHandler) charge(peerID PeerID, fee resource.Charge, reason string) {
-	h.mu.RLock()
-	fn := h.chargePeer
-	h.mu.RUnlock()
-	if fn != nil {
-		fn(peerID, fee, reason)
+	if h.chargePeer != nil {
+		h.chargePeer(peerID, fee, reason)
 	}
 }
 
@@ -220,19 +211,10 @@ func (h *LedgerSyncHandler) MakeFetchPackContext(ctx context.Context, haveLedger
 // replicate rippled's PeerImp::hasLedger(hash, seq) range/recent-set
 // logic used by InboundLedger catchup.
 func (h *LedgerSyncHandler) PreferredPeersForLedger(target [32]byte) []PeerID {
-	h.mu.RLock()
-	lookup := h.peerHintLookup
-	h.mu.RUnlock()
-	if lookup == nil {
+	if h.peerHintLookup == nil {
 		return nil
 	}
-	return lookup(target)
-}
-
-func (h *LedgerSyncHandler) SetPeerLedgerHintLookup(fn func(target [32]byte) []PeerID) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.peerHintLookup = fn
+	return h.peerHintLookup(target)
 }
 
 // HandleMessage handles a ledger sync request the overlay dispatches to this
@@ -353,23 +335,19 @@ func (h *LedgerSyncHandler) sendProofPathResponse(ctx context.Context, peerID Pe
 	if err := ctx.Err(); err != nil {
 		return
 	}
-	h.mu.RLock()
-	prioritySender := h.prioritySender
-	events := h.events
-	h.mu.RUnlock()
-	if prioritySender != nil {
-		if err := prioritySender(ctx, peerID, frame); err != nil && ctx.Err() == nil {
+	if h.prioritySender != nil {
+		if err := h.prioritySender(ctx, peerID, frame); err != nil && ctx.Err() == nil {
 			h.droppedResponses.Add(1)
 			h.charge(peerID, resource.FeeRequestNoReply(), "proof path response send failed")
 			slog.Debug("ProofPath priority response failed", "t", "LedgerSync", "peer", peerID, "err", err)
 		}
 		return
 	}
-	if events == nil {
+	if h.events == nil {
 		return
 	}
 	select {
-	case events <- Event{Type: EventLedgerResponse, PeerID: peerID, Payload: frame}:
+	case h.events <- Event{Type: EventLedgerResponse, PeerID: peerID, Payload: frame}:
 	default:
 		h.droppedResponses.Add(1)
 		slog.Warn("ProofPath response dropped: events channel full",
@@ -455,23 +433,19 @@ func (h *LedgerSyncHandler) sendReplayDeltaResponse(ctx context.Context, peerID 
 	if err := ctx.Err(); err != nil {
 		return
 	}
-	h.mu.RLock()
-	prioritySender := h.prioritySender
-	events := h.events
-	h.mu.RUnlock()
-	if prioritySender != nil {
-		if err := prioritySender(ctx, peerID, frame); err != nil && ctx.Err() == nil {
+	if h.prioritySender != nil {
+		if err := h.prioritySender(ctx, peerID, frame); err != nil && ctx.Err() == nil {
 			h.droppedResponses.Add(1)
 			h.charge(peerID, resource.FeeRequestNoReply(), "replay delta response send failed")
 			slog.Debug("ReplayDelta priority response failed", "t", "LedgerSync", "peer", peerID, "err", err)
 		}
 		return
 	}
-	if events == nil {
+	if h.events == nil {
 		return
 	}
 	select {
-	case events <- Event{Type: EventLedgerResponse, PeerID: peerID, Payload: frame}:
+	case h.events <- Event{Type: EventLedgerResponse, PeerID: peerID, Payload: frame}:
 	default:
 		h.droppedResponses.Add(1)
 		slog.Warn("ReplayDelta response dropped: events channel full",

@@ -23,14 +23,14 @@ func manifestPayloadAtSize(size int) []byte {
 	return protowire.AppendBytes(payload, make([]byte, valueLen))
 }
 
-func newManifestLimitTestPeer(t *testing.T, compressed bool) (*Peer, chan *InboundMessage, chan Event) {
+func newManifestLimitTestPeer(t *testing.T, compressed bool, intake peerIntake) (*Peer, chan *InboundMessage, chan Event) {
 	t.Helper()
 	identity, err := NewIdentity()
 	require.NoError(t, err)
 	manifestMessages := make(chan *InboundMessage, 2)
 	events := make(chan Event, 2)
-	peer := NewPeer(1, Endpoint{Host: "127.0.0.1", Port: 51235}, false, identity, events)
-	peer.SetManifestMessages(manifestMessages)
+	intake.events, intake.manifestMessages = events, manifestMessages
+	peer := newPeer(1, Endpoint{Host: "127.0.0.1", Port: 51235}, false, identity, intake)
 	if compressed {
 		peer.handshakeCfg.EnableCompression = true
 		peer.capabilities = NewPeerCapabilities()
@@ -49,7 +49,7 @@ func appendUncompressedFrame(t *testing.T, wire *bytes.Buffer, msgType message.M
 }
 
 func TestBootstrapKeepsReadingAfterRejectedManifest(t *testing.T) {
-	peer, manifests, events := newManifestLimitTestPeer(t, false)
+	peer, manifests, events := newManifestLimitTestPeer(t, false, peerIntake{})
 	peer.onBootstrapReady = func() {}
 	var wire bytes.Buffer
 	appendUncompressedFrame(t, &wire, message.TypeManifests, []byte{0x0a, 0x00})
@@ -76,9 +76,10 @@ func TestManifestWireLimitUncompressedBoundariesAndDrop(t *testing.T) {
 
 	spoolDir, err := prepareManifestSpoolDir(t.TempDir())
 	require.NoError(t, err)
-	peer, manifestMessages, events := newManifestLimitTestPeer(t, false)
-	peer.SetInboundReadBudget(newReadBudget(int64(limit + 2)))
-	peer.SetManifestSpoolDir(spoolDir)
+	peer, manifestMessages, events := newManifestLimitTestPeer(t, false, peerIntake{
+		inboundReadBudget: newReadBudget(int64(limit + 2)),
+		manifestSpoolDir:  spoolDir,
+	})
 	peer.bufReader = bufio.NewReader(bytes.NewReader(wire.Bytes()))
 
 	err = peer.readLoop(context.Background())
@@ -143,9 +144,10 @@ func TestPeerRejectsUnnegotiatedCompressionAtHeader(t *testing.T) {
 	underlying := &headerOnlyReader{data: header}
 	spoolDir, err := prepareManifestSpoolDir(t.TempDir())
 	require.NoError(t, err)
-	peer, _, _ := newManifestLimitTestPeer(t, false)
-	peer.SetInboundReadBudget(newReadBudget(int64(DefaultMaxManifestPayload)))
-	peer.SetManifestSpoolDir(spoolDir)
+	peer, _, _ := newManifestLimitTestPeer(t, false, peerIntake{
+		inboundReadBudget: newReadBudget(int64(DefaultMaxManifestPayload)),
+		manifestSpoolDir:  spoolDir,
+	})
 	peer.bufReader = bufio.NewReader(underlying)
 
 	err = peer.readLoop(context.Background())
@@ -184,8 +186,7 @@ func TestManifestWireLimitCompressedClaimsDropWithoutDecode(t *testing.T) {
 			wire.Write(compressedManifestFrame(t, tt.wirePayload, tt.declaredUncompressed))
 			appendUncompressedFrame(t, &wire, message.TypePing, []byte{0x08, 0x00})
 
-			peer, manifestMessages, events := newManifestLimitTestPeer(t, true)
-			peer.SetInboundReadBudget(newReadBudget(int64(limit)))
+			peer, manifestMessages, events := newManifestLimitTestPeer(t, true, peerIntake{inboundReadBudget: newReadBudget(int64(limit))})
 			peer.bufReader = bufio.NewReader(bytes.NewReader(wire.Bytes()))
 
 			err := peer.readLoop(context.Background())
@@ -220,9 +221,10 @@ func TestManifestWireLimitCompressedExactLimitDispatches(t *testing.T) {
 
 	spoolDir, err := prepareManifestSpoolDir(t.TempDir())
 	require.NoError(t, err)
-	peer, manifestMessages, events := newManifestLimitTestPeer(t, true)
-	peer.SetInboundReadBudget(newReadBudget(int64(limit + len(compressed))))
-	peer.SetManifestSpoolDir(spoolDir)
+	peer, manifestMessages, events := newManifestLimitTestPeer(t, true, peerIntake{
+		inboundReadBudget: newReadBudget(int64(limit + len(compressed))),
+		manifestSpoolDir:  spoolDir,
+	})
 	peer.bufReader = bufio.NewReader(bytes.NewReader(wire.Bytes()))
 
 	err = peer.readLoop(context.Background())
@@ -247,7 +249,7 @@ func TestManifestWireLimitCompressedExactLimitDispatches(t *testing.T) {
 func TestManifestWireLimitPreservesCompressionNegotiationFailure(t *testing.T) {
 	limit := uint32(DefaultMaxManifestPayload)
 	wire := compressedManifestFrame(t, bytes.Repeat([]byte{0x4d}, int(limit)+1), limit)
-	peer, _, _ := newManifestLimitTestPeer(t, false)
+	peer, _, _ := newManifestLimitTestPeer(t, false, peerIntake{})
 	peer.bufReader = bufio.NewReader(bytes.NewReader(wire))
 
 	err := peer.readLoop(context.Background())

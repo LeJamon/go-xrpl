@@ -113,16 +113,7 @@ func (o *Overlay) connectReservedContext(connectCtx context.Context, addr string
 	}
 
 	peerID := PeerID(o.nextID.Add(1))
-	peer := NewPeer(peerID, endpoint, false, o.identity, o.events)
-	peer.SetDroppedEventsCounter(&o.droppedEvents)
-	peer.SetConsensusEvents(o.consensusEvents)
-	peer.SetConsensusControlEvents(o.consensusControlEvents)
-	peer.SetAcquisitionEvents(o.acquisitionEvents)
-	peer.SetManifestMessages(o.manifestMessages)
-	peer.SetManifestEnqueue(o.enqueueManifest)
-	peer.SetInboundReadBudget(o.inboundReadBudget)
-	peer.SetManifestSpoolDir(o.manifestSpoolDir)
-	peer.SetManifestPayloadLimit(o.cfg.MaxManifestPayload)
+	peer := newPeer(peerID, endpoint, false, o.identity, o.peerIntake())
 	peer.handshakeCfg = o.handshakeConfigFor()
 	peer.onRedirect = func(peerIPs []string) {
 		o.ingestRedirectEndpoints(peerIPs, peerID)
@@ -866,4 +857,19 @@ func (o *Overlay) reconcileDiscoveryConnected() {
 	o.peersMu.RUnlock()
 	o.discovery.SyncConnectedState(exactAddrs)
 	o.discovery.SyncConnectedHosts(hosts)
+}
+
+func (o *Overlay) peerIntake() peerIntake {
+	return peerIntake{
+		events:                 o.events,
+		consensusEvents:        o.consensusEvents,
+		consensusControlEvents: o.consensusControlEvents,
+		acquisitionEvents:      o.acquisitionEvents,
+		manifestMessages:       o.manifestMessages,
+		manifestEnqueue:        o.enqueueManifest,
+		inboundReadBudget:      o.inboundReadBudget,
+		manifestSpoolDir:       o.manifestSpoolDir,
+		manifestPayloadLimit:   o.cfg.MaxManifestPayload,
+		droppedEvents:          &o.droppedEvents,
+	}
 }

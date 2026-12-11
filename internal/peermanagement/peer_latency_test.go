@@ -12,10 +12,17 @@ import (
 // latency / pings-in-flight machinery (no transport).
 func newLatencyTestPeer(t *testing.T) *Peer {
 	t.Helper()
+	return newIntakeTestPeer(t, peerIntake{})
+}
+
+func newIntakeTestPeer(t *testing.T, intake peerIntake) *Peer {
+	t.Helper()
 	id, err := NewIdentity()
 	require.NoError(t, err)
-	events := make(chan Event, 1)
-	return NewPeer(PeerID(1), Endpoint{Host: "192.0.2.1", Port: 51235}, false, id, events)
+	if intake.events == nil {
+		intake.events = make(chan Event, 1)
+	}
+	return newPeer(PeerID(1), Endpoint{Host: "192.0.2.1", Port: 51235}, false, id, intake)
 }
 
 func TestPeer_Latency_UnsetByDefault(t *testing.T) {

@@ -99,27 +99,13 @@ type Peer struct {
 	bootstrapManifest        atomic.Bool
 	bootstrapManifestPending atomic.Bool
 
-	outbound               *outboundQueue
-	sendMu                 sync.RWMutex
-	gracefulClosing        bool
-	outboundProgress       chan struct{}
-	outboundErrMu          sync.Mutex
-	outboundErr            error
-	events                 chan<- Event
-	consensusEvents        chan<- Event
-	consensusControlEvents chan<- Event
-	acquisitionEvents      chan<- Event
-	manifestMessages       chan<- *InboundMessage
-	manifestEnqueue        func(*InboundMessage) bool
-	inboundReadBudget      *readBudget
-	manifestSpoolDir       string
-	manifestPayloadLimit   uint32
-
-	// droppedEvents counts non-blocking event sends that fell through
-	// because the overlay event loop was wedged. nil until wired by
-	// Overlay; back-pressure must surface as a counter rather than
-	// deadlocking the read hot path.
-	droppedEvents *atomic.Uint64
+	outbound         *outboundQueue
+	sendMu           sync.RWMutex
+	gracefulClosing  bool
+	outboundProgress chan struct{}
+	outboundErrMu    sync.Mutex
+	outboundErr      error
+	peerIntake
 
 	// runWG joins read/write/ping goroutines so callers of Run observe
 	// a fully-quiesced peer rather than racing against goroutines
@@ -281,17 +267,39 @@ type PeerConfig struct {
 	PeerTLSConfig *peertls.Config
 }
 
+// peerIntake is where a peer's read loop delivers inbound frames, fixed at
+// construction. A lane left nil falls back to events.
+type peerIntake struct {
+	events                 chan<- Event
+	consensusEvents        chan<- Event
+	consensusControlEvents chan<- Event
+	acquisitionEvents      chan<- Event
+	manifestMessages       chan<- *InboundMessage
+	manifestEnqueue        func(*InboundMessage) bool
+	inboundReadBudget      *readBudget
+	manifestSpoolDir       string
+	// Zero means DefaultMaxManifestPayload.
+	manifestPayloadLimit uint32
+
+	// droppedEvents counts best-effort sends refused by a full events lane,
+	// so back-pressure surfaces as a counter instead of blocking the read loop.
+	droppedEvents *atomic.Uint64
+}
+
 func NewPeer(id PeerID, endpoint Endpoint, inbound bool, identity *Identity, events chan<- Event) *Peer {
+	return newPeer(id, endpoint, inbound, identity, peerIntake{events: events})
+}
+
+func newPeer(id PeerID, endpoint Endpoint, inbound bool, identity *Identity, intake peerIntake) *Peer {
 	return &Peer{
 		id:                    id,
 		endpoint:              endpoint,
 		inbound:               inbound,
 		identity:              identity,
 		state:                 PeerStateDisconnected,
-		manifestPayloadLimit:  DefaultMaxManifestPayload,
 		outbound:              newOutboundQueue(),
 		outboundProgress:      make(chan struct{}, 1),
-		events:                events,
+		peerIntake:            intake,
 		traffic:               NewTrafficCounter(),
 		metrics:               newPeerMetrics(nil),
 		squelchMap:            make(map[string]time.Time),
@@ -307,49 +315,6 @@ func NewPeer(id PeerID, endpoint Endpoint, inbound bool, identity *Identity, eve
 		createdAt: time.Now(),
 		closeCh:   make(chan struct{}),
 	}
-}
-
-// SetDroppedEventsCounter wires the counter dispatchEvent bumps on
-// non-blocking sends that fall through. Safe to call once before Run.
-func (p *Peer) SetDroppedEventsCounter(c *atomic.Uint64) {
-	p.droppedEvents = c
-}
-
-func (p *Peer) SetAcquisitionEvents(events chan<- Event) {
-	p.acquisitionEvents = events
-}
-
-func (p *Peer) SetConsensusEvents(events chan<- Event) {
-	p.consensusEvents = events
-}
-
-func (p *Peer) SetConsensusControlEvents(events chan<- Event) {
-	p.consensusControlEvents = events
-}
-
-func (p *Peer) SetManifestMessages(messages chan<- *InboundMessage) {
-	p.manifestMessages = messages
-}
-
-// SetManifestEnqueue installs the non-blocking manifest intake callback used
-// by the overlay's bounded queue. It is set before the peer read loop starts.
-func (p *Peer) SetManifestEnqueue(enqueue func(*InboundMessage) bool) {
-	p.manifestEnqueue = enqueue
-}
-
-func (p *Peer) SetInboundReadBudget(budget *readBudget) {
-	p.inboundReadBudget = budget
-}
-
-func (p *Peer) SetManifestSpoolDir(dir string) {
-	p.manifestSpoolDir = dir
-}
-
-func (p *Peer) SetManifestPayloadLimit(size uint32) {
-	if size == 0 {
-		size = DefaultMaxManifestPayload
-	}
-	p.manifestPayloadLimit = size
 }
 
 func (p *Peer) manifestFrameExceedsLimit(header message.Header) bool {

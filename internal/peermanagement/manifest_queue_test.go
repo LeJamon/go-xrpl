@@ -61,7 +61,7 @@ func TestManifestIntakeCharges(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			o := newManifestQueueTestOverlay()
 			_, peer, consumer := newTransactionAccountingOverlay(t, 0, false)
-			peer.SetManifestEnqueue(o.enqueueManifest)
+			peer.manifestEnqueue = o.enqueueManifest
 			o.manifestQueuedBytes = manifestQueueMaxBytes
 			if tc.atPeerLimit {
 				o.manifestByPeer[peer.ID()] = manifestQueueMaxPerPeer

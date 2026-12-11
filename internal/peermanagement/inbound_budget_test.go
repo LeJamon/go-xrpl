@@ -44,10 +44,8 @@ func TestInboundBulkBudgetFollowsMessageThroughConsumer(t *testing.T) {
 
 	budget := newReadBudget(int64(len(payload)))
 	events := make(chan Event, 2)
-	first := newLatencyTestPeer(t)
+	first := newIntakeTestPeer(t, peerIntake{acquisitionEvents: events, inboundReadBudget: budget})
 	first.bufReader = bufio.NewReader(bytes.NewReader(frame))
-	first.SetAcquisitionEvents(events)
-	first.SetInboundReadBudget(budget)
 	firstDone := make(chan error, 1)
 	go func() { firstDone <- first.readLoop(context.Background()) }()
 
@@ -55,10 +53,8 @@ func TestInboundBulkBudgetFollowsMessageThroughConsumer(t *testing.T) {
 	require.Equal(t, int64(len(payload)), readBudgetUsed(budget))
 
 	secondReader := &countingReader{reader: bytes.NewReader(frame)}
-	second := newLatencyTestPeer(t)
+	second := newIntakeTestPeer(t, peerIntake{acquisitionEvents: events, inboundReadBudget: budget})
 	second.bufReader = bufio.NewReader(secondReader)
-	second.SetAcquisitionEvents(events)
-	second.SetInboundReadBudget(budget)
 	secondDone := make(chan error, 1)
 	go func() { secondDone <- second.readLoop(context.Background()) }()
 
@@ -97,15 +93,16 @@ func TestCompressedManifestSpoolSharesInboundBudget(t *testing.T) {
 	require.NoError(t, err)
 	budget := newReadBudget(int64(3 * len(payload)))
 	manifests := make(chan *InboundMessage, 1)
-	peer := newLatencyTestPeer(t)
-	peer.SetManifestPayloadLimit(uint32(len(payload)))
+	peer := newIntakeTestPeer(t, peerIntake{
+		manifestMessages:     manifests,
+		inboundReadBudget:    budget,
+		manifestSpoolDir:     spoolDir,
+		manifestPayloadLimit: uint32(len(payload)),
+	})
 	peer.bufReader = bufio.NewReader(bytes.NewReader(wire))
 	peer.handshakeCfg.EnableCompression = true
 	peer.capabilities = NewPeerCapabilities()
 	peer.capabilities.Features.Enable(FeatureCompression)
-	peer.SetManifestMessages(manifests)
-	peer.SetInboundReadBudget(budget)
-	peer.SetManifestSpoolDir(spoolDir)
 	done := make(chan error, 1)
 	go func() { done <- peer.readLoop(context.Background()) }()
 
@@ -130,15 +127,13 @@ func TestUnnegotiatedCompressedManifestRejectedBeforeSpooling(t *testing.T) {
 	spoolDir, err := prepareManifestSpoolDir(t.TempDir())
 	require.NoError(t, err)
 	budget := newReadBudget(int64(3 * message.MaxMessageSize))
-	peer := newLatencyTestPeer(t)
+	peer := newIntakeTestPeer(t, peerIntake{inboundReadBudget: budget, manifestSpoolDir: spoolDir})
 	peer.bufReader = bufio.NewReader(bytes.NewReader(rawTestWireMessage(
 		message.TypeManifests,
 		bytes.Repeat([]byte{0xff}, (manifestSpoolThreshold+1)/255+1),
 		message.AlgorithmLZ4,
 		manifestSpoolThreshold+1,
 	)))
-	peer.SetInboundReadBudget(budget)
-	peer.SetManifestSpoolDir(spoolDir)
 
 	err = peer.readLoop(context.Background())
 	require.ErrorIs(t, err, errCompressionUnnegotiated)
@@ -458,12 +453,13 @@ func TestOverlayShutdownReleasesQueuedManifestSpool(t *testing.T) {
 	require.NoError(t, err)
 	budget := newReadBudget(int64(2 * len(payload)))
 	manifests := make(chan *InboundMessage, 1)
-	peer := newLatencyTestPeer(t)
-	peer.SetManifestPayloadLimit(uint32(len(payload)))
+	peer := newIntakeTestPeer(t, peerIntake{
+		manifestMessages:     manifests,
+		inboundReadBudget:    budget,
+		manifestSpoolDir:     spoolDir,
+		manifestPayloadLimit: uint32(len(payload)),
+	})
 	peer.bufReader = bufio.NewReader(bytes.NewReader(wire))
-	peer.SetManifestMessages(manifests)
-	peer.SetInboundReadBudget(budget)
-	peer.SetManifestSpoolDir(spoolDir)
 	done := make(chan error, 1)
 	go func() { done <- peer.readLoop(context.Background()) }()
 

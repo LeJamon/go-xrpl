@@ -16,9 +16,10 @@ func BenchmarkLedgerSyncResponseEncoding(b *testing.B) {
 		for i := range path {
 			path[i] = chunk
 		}
-		h := NewLedgerSyncHandler(nil)
+		h := newLedgerSyncHandler(nil, ledgerSyncHooks{
+			prioritySender: func(context.Context, PeerID, []byte) error { return nil },
+		})
 		h.SetProvider(&fakeProofPathProvider{header: chunk, path: path})
-		h.SetPrioritySender(func(context.Context, PeerID, []byte) error { return nil })
 		req := &message.ProofPathRequest{
 			Key:        fixedKey(),
 			LedgerHash: fixedHash(),
@@ -40,9 +41,10 @@ func BenchmarkLedgerSyncResponseEncoding(b *testing.B) {
 		for i := range txLeaves {
 			txLeaves[i] = chunk
 		}
-		h := NewLedgerSyncHandler(nil)
+		h := newLedgerSyncHandler(nil, ledgerSyncHooks{
+			prioritySender: func(context.Context, PeerID, []byte) error { return nil },
+		})
 		h.SetProvider(&fakeReplayDeltaProvider{header: chunk, txLeaves: txLeaves})
-		h.SetPrioritySender(func(context.Context, PeerID, []byte) error { return nil })
 		req := &message.ReplayDeltaRequest{LedgerHash: fixedHash()}
 
 		b.ReportAllocs()

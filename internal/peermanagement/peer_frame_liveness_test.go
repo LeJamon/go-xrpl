@@ -168,9 +168,8 @@ func TestPeerBulkSequenceQueueIsBounded(t *testing.T) {
 }
 
 func TestPeerManifestDispatchBackpressuresUntilCapacity(t *testing.T) {
-	peer := newLatencyTestPeer(t)
 	manifestMessages := make(chan *InboundMessage, 1)
-	peer.SetManifestMessages(manifestMessages)
+	peer := newIntakeTestPeer(t, peerIntake{manifestMessages: manifestMessages})
 	manifestMessages <- &InboundMessage{}
 
 	delivered := make(chan bool, 1)
@@ -212,10 +211,8 @@ func TestPeerManifestReadBudgetBoundsPayloadAllocation(t *testing.T) {
 
 	firstQueue := make(chan *InboundMessage, 1)
 	firstQueue <- &InboundMessage{}
-	first := newLatencyTestPeer(t)
+	first := newIntakeTestPeer(t, peerIntake{manifestMessages: firstQueue, inboundReadBudget: budget})
 	first.bufReader = bufio.NewReader(bytes.NewReader(frame))
-	first.SetManifestMessages(firstQueue)
-	first.SetInboundReadBudget(budget)
 	firstDone := make(chan error, 1)
 	go func() { firstDone <- first.readLoop(context.Background()) }()
 	require.Eventually(t, func() bool {
@@ -226,10 +223,8 @@ func TestPeerManifestReadBudgetBoundsPayloadAllocation(t *testing.T) {
 
 	secondReader := &countingReader{reader: bytes.NewReader(frame)}
 	secondQueue := make(chan *InboundMessage, 1)
-	second := newLatencyTestPeer(t)
+	second := newIntakeTestPeer(t, peerIntake{manifestMessages: secondQueue, inboundReadBudget: budget})
 	second.bufReader = bufio.NewReader(secondReader)
-	second.SetManifestMessages(secondQueue)
-	second.SetInboundReadBudget(budget)
 	secondDone := make(chan error, 1)
 	go func() { secondDone <- second.readLoop(context.Background()) }()
 

@@ -99,16 +99,17 @@ func TestOversizedManifestPeersDoNotBlockLedgerFrames(t *testing.T) {
 	done := make(chan error, 2)
 
 	for i := 1; i <= 2; i++ {
-		peer := newLatencyTestPeer(t)
+		peer := newIntakeTestPeer(t, peerIntake{
+			acquisitionEvents:    acquisitionEvents,
+			manifestMessages:     manifestMessages,
+			inboundReadBudget:    budget,
+			manifestSpoolDir:     spoolDir,
+			manifestPayloadLimit: uint32(len(manifestPayload)),
+		})
 		peer.id = PeerID(i)
-		peer.SetManifestPayloadLimit(uint32(len(manifestPayload)))
 		peer.bufReader = bufio.NewReader(bytes.NewReader(
 			manifestAndLedgerFrames(t, manifestPayload, []byte{byte(i)}),
 		))
-		peer.SetManifestMessages(manifestMessages)
-		peer.SetInboundReadBudget(budget)
-		peer.SetManifestSpoolDir(spoolDir)
-		peer.SetAcquisitionEvents(acquisitionEvents)
 		go func() {
 			done <- peer.readLoop(context.Background())
 		}()
@@ -163,11 +164,12 @@ func TestSpooledManifestTrafficCountsInitializedFrames(t *testing.T) {
 			wire, err := message.CompressLZ4(payload)
 			require.NoError(t, err)
 			require.NotEmpty(t, wire)
-			peer, manifests, _ := newManifestLimitTestPeer(t, true)
-			charges := recordPeerCharges(peer)
-			peer.SetManifestPayloadLimit(uint32(len(payload)))
 			spoolDir := t.TempDir()
-			peer.SetManifestSpoolDir(spoolDir)
+			peer, manifests, _ := newManifestLimitTestPeer(t, true, peerIntake{
+				manifestSpoolDir:     spoolDir,
+				manifestPayloadLimit: uint32(len(payload)),
+			})
+			charges := recordPeerCharges(peer)
 			peer.bufReader = bufio.NewReader(bytes.NewReader(compressedManifestFrame(t, wire, uint32(len(payload)))))
 			if tc.missingField {
 				require.ErrorIs(t, peer.readLoop(t.Context()), io.EOF)
@@ -200,10 +202,11 @@ func TestSpooledManifestTrafficCountsInitializedFrames(t *testing.T) {
 
 func TestSpooledManifestDecodeFailureStopsReadLoopBeforeFollowingFrame(t *testing.T) {
 	spoolDir := t.TempDir()
-	peer, manifests, events := newManifestLimitTestPeer(t, true)
-	peer.SetManifestPayloadLimit(manifestSpoolThreshold + 1)
-	peer.SetManifestSpoolDir(spoolDir)
-	peer.SetInboundReadBudget(newReadBudget(int64(2*manifestSpoolThreshold + 2)))
+	peer, manifests, events := newManifestLimitTestPeer(t, true, peerIntake{
+		inboundReadBudget:    newReadBudget(int64(2*manifestSpoolThreshold + 2)),
+		manifestSpoolDir:     spoolDir,
+		manifestPayloadLimit: manifestSpoolThreshold + 1,
+	})
 
 	malformed := compressedManifestFrame(t, bytes.Repeat([]byte{0xff}, (manifestSpoolThreshold+1)/255+1), uint32(manifestSpoolThreshold+1))
 	following, err := message.BuildWireMessage(message.TypePing, []byte{0x08, 0x00})
@@ -244,15 +247,16 @@ func TestSecondOversizedManifestBlocksOnlyItsPeer(t *testing.T) {
 		wire.Write(frame)
 	}
 
-	peer := newLatencyTestPeer(t)
-	peer.SetManifestPayloadLimit(uint32(len(manifestPayload)))
-	peer.bufReader = bufio.NewReader(bytes.NewReader(wire.Bytes()))
 	manifestMessages := make(chan *InboundMessage, 2)
 	acquisitionEvents := make(chan Event, 2)
-	peer.SetManifestMessages(manifestMessages)
-	peer.SetInboundReadBudget(newReadBudget(int64(2*len(manifestPayload) + len(firstPayload) + len(secondPayload))))
-	peer.SetManifestSpoolDir(spoolDir)
-	peer.SetAcquisitionEvents(acquisitionEvents)
+	peer := newIntakeTestPeer(t, peerIntake{
+		acquisitionEvents:    acquisitionEvents,
+		manifestMessages:     manifestMessages,
+		inboundReadBudget:    newReadBudget(int64(2*len(manifestPayload) + len(firstPayload) + len(secondPayload))),
+		manifestSpoolDir:     spoolDir,
+		manifestPayloadLimit: uint32(len(manifestPayload)),
+	})
+	peer.bufReader = bufio.NewReader(bytes.NewReader(wire.Bytes()))
 	var bootstrapReady atomic.Int32
 	peer.onBootstrapReady = func() {
 		bootstrapReady.Add(1)
