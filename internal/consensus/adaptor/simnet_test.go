@@ -710,7 +710,9 @@ func TestSimnetMovingTarget(t *testing.T) {
 }
 
 // The peer serving a follower's state pivot fails mid-acquisition; the
-// follower must finish the pivot from another peer.
+// follower must finish the pivot from another peer. When every peer stops
+// serving long enough for replay fetches to exhaust their retries, the
+// follower must resume the same session once they return (#2026).
 func TestSimnetServingPeerLost(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -721,6 +723,18 @@ func TestSimnetServingPeerLost(t *testing.T) {
 		{"drop", func(n *simNet, lag, peer *simNode) { n.setFault(lag, peer, simDrop) }},
 		{"no-ledger", func(n *simNet, lag, peer *simNode) { n.setFault(lag, peer, simNoLedger) }},
 		{"bad-data", func(n *simNet, lag, peer *simNode) { n.setFault(peer, lag, simBadData) }},
+		{"outage", func(n *simNet, lag, peer *simNode) {
+			n.setFault(peer, lag, simStall)
+			n.closeLedgers(3)
+			n.setFault(peer, lag, 0)
+			for _, v := range n.validators() {
+				n.setFault(lag, v, simNoLedger)
+			}
+			n.closeLedgers(15)
+			for _, v := range n.validators() {
+				n.setFault(lag, v, 0)
+			}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
