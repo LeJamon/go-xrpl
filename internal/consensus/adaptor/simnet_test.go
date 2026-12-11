@@ -170,6 +170,8 @@ func newSimNet(t *testing.T, validators, followers, durable int) *simNet {
 	}
 	t.Cleanup(func() {
 		cancel()
+		// Wake pumps sleeping on an in-flight frame so they see the cancel.
+		time.Sleep(simLatency)
 		synctest.Wait()
 		for _, node := range n.nodes {
 			node.router.StopAcquisitions()
