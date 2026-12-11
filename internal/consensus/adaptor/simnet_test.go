@@ -170,6 +170,8 @@ func newSimNet(t *testing.T, validators, followers, durable int) *simNet {
 	}
 	t.Cleanup(func() {
 		cancel()
+		// Wake pumps sleeping on an in-flight frame so they see the cancel.
+		time.Sleep(simLatency)
 		synctest.Wait()
 		for _, node := range n.nodes {
 			node.router.StopAcquisitions()
@@ -666,22 +668,32 @@ func (n *simNet) waitStateRequest(node *simNode) *simNode {
 }
 
 // A follower that missed a few ledgers replays them from its own closed
-// ledger without fetching any state.
+// ledger without fetching any state, even while a peer floods it with
+// another network's sequences (#1663).
 func TestSimnetLaggingNodeCatchesUp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		n := newSimNet(t, 3, 1, 0)
-		lag := n.nodes[3]
+		n := newSimNet(t, 3, 2, 0)
+		lag, outlier := n.nodes[3], n.nodes[4]
 		n.connectAll(n.validators()...)
 		n.closeLedgers(20)
 		n.connectAll(n.nodes...)
+		for i := range uint32(seqHashRetain + 10) {
+			require.NoError(t, n.broadcast(outlier, 0, &message.StatusChange{
+				NewEvent:           message.NodeEventClosingLedger,
+				LedgerSeq:          106_400_000 + i,
+				LedgerHash:         []byte{31: 0xee},
+				LedgerHashPrevious: []byte{31: 0xed},
+			}))
+		}
 		n.waitSynced(lag, time.Minute)
 		require.Empty(t, lag.fullStateFetches())
 	})
 }
 
-// A follower too far behind to replay fetches one state pivot. Closing faster
-// than it can replay then walks the trusted head more than maxForwardDeltaGap
-// past the pivot; it must keep replaying from that pivot (#1668).
+// A follower too far behind to replay fetches one state pivot. The trusted
+// head moves more than maxForwardDeltaGap while the pivot is in flight; the
+// follower must replay forward from that pivot rather than chase the head
+// with another full-state fetch (#1668).
 func TestSimnetMovingTarget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n := newSimNet(t, 3, 1, 0)
@@ -689,15 +701,20 @@ func TestSimnetMovingTarget(t *testing.T) {
 		n.connectAll(n.validators()...)
 		n.closeLedgers(maxForwardDeltaGap + 12)
 		n.connectAll(n.nodes...)
-		n.closeLedgers(1)
-		n.closeEvery(maxForwardDeltaGap+16, 20*time.Millisecond)
+		n.close()
+		peer := n.waitStateRequest(lag)
+		n.setFault(peer, lag, simStall)
+		n.closeEvery(maxForwardDeltaGap+16, 5*time.Millisecond)
+		n.setFault(peer, lag, 0)
 		n.waitSynced(lag, 2*time.Minute)
 		require.Len(t, lag.fullStateFetches(), 1)
 	})
 }
 
 // The peer serving a follower's state pivot fails mid-acquisition; the
-// follower must finish the pivot from another peer.
+// follower must finish the pivot from another peer. When every peer stops
+// serving long enough for replay fetches to exhaust their retries, the
+// follower must resume the same session once they return (#2026).
 func TestSimnetServingPeerLost(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -708,6 +725,18 @@ func TestSimnetServingPeerLost(t *testing.T) {
 		{"drop", func(n *simNet, lag, peer *simNode) { n.setFault(lag, peer, simDrop) }},
 		{"no-ledger", func(n *simNet, lag, peer *simNode) { n.setFault(lag, peer, simNoLedger) }},
 		{"bad-data", func(n *simNet, lag, peer *simNode) { n.setFault(peer, lag, simBadData) }},
+		{"outage", func(n *simNet, lag, peer *simNode) {
+			n.setFault(peer, lag, simStall)
+			n.closeLedgers(3)
+			n.setFault(peer, lag, 0)
+			for _, v := range n.validators() {
+				n.setFault(lag, v, simNoLedger)
+			}
+			n.closeLedgers(15)
+			for _, v := range n.validators() {
+				n.setFault(lag, v, 0)
+			}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

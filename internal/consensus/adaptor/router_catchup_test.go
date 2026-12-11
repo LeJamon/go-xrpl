@@ -408,12 +408,6 @@ func TestRouter_TrustedCatchupTargetDoesNotRegress(t *testing.T) {
 		"a lower validation must not start a second acquisition after the frontier is set")
 }
 
-// acquireCount totals the acquisition requests the router emitted via either
-// the replay-delta or the legacy GET_LEDGER path.
-func acquireCount(rs *recordingSender) int {
-	return len(rs.replayCalls()) + len(rs.legacyCalls())
-}
-
 func acquireRequestCount(n *fakeNetwork) int {
 	return len(n.calls("RequestReplayDelta", "RequestLedgerBaseFromPeer"))
 }

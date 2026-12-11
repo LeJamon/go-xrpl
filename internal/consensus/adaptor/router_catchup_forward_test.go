@@ -2,8 +2,6 @@ package adaptor
 
 import (
 	"context"
-	"io"
-	"log/slog"
 	"testing"
 	"time"
 
@@ -651,57 +649,6 @@ func TestRouter_ForwardDeltaFailureCooldownUsesChildHash(t *testing.T) {
 	assert.Empty(t, rs.legacyCalls())
 	assert.True(t, r.catchupReplay.catchupRetryBlocked(nextHash, time.Now()))
 	assert.False(t, r.catchupReplay.catchupRetryBlocked(tipHash, time.Now()))
-}
-
-func TestRouter_OutlierPeerStatusCannotPoisonSeqHashRetention(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
-	r.logger = slog.New(slog.NewTextHandler(io.Discard, nil))
-	r.catchupReplay.logger = r.logger
-	closed := svc.GetClosedLedger()
-	require.NotNil(t, closed)
-	r.catchupReplay.recordSeqHash(closed.Sequence(), closed.Hash(), [32]byte{}, false)
-
-	normalHash := [32]byte{0xff}
-	r.handleStatusChange(statusChangeMessageWithParent(
-		t,
-		7,
-		closed.Sequence()+1,
-		normalHash,
-		closed.Hash(),
-		true,
-	))
-
-	outlierHash := [32]byte{0x01}
-	const outlierBase = uint32(106_000_000)
-	for offset := uint32(0); offset < seqHashRetain+10; offset++ {
-		r.handleStatusChange(statusChangeMessageWithParent(
-			t,
-			9,
-			outlierBase+offset,
-			outlierHash,
-			[32]byte{0x02},
-			true,
-		))
-	}
-
-	link, ok := r.catchupReplay.view.SeqHash(closed.Sequence() + 1)
-	require.True(t, ok)
-	assert.Equal(t, normalHash, link.hash)
-	assert.Equal(t, closed.Hash(), link.parentHash)
-	assert.True(t, link.haveParent)
-	_, outlierRecorded := r.catchupReplay.view.SeqHash(outlierBase + seqHashRetain + 9)
-	assert.False(t, outlierRecorded)
-
-	anchor, size := r.catchupReplay.view.seqHashSize()
-	assert.Equal(t, closed.Sequence(), anchor)
-	assert.LessOrEqual(t, size, seqHashRetain+maxForwardDeltaGap+1)
-
-	_, outlierAdmitted := r.catchupReplay.view.peer(9)
-	candidate, outlierStaged := r.catchupReplay.view.candidate(9)
-	assert.False(t, outlierAdmitted)
-	require.True(t, outlierStaged)
-	assert.Equal(t, outlierBase+seqHashRetain+9, candidate.LedgerSeq)
-	assert.Equal(t, outlierHash, candidate.LedgerHash)
 }
 
 func TestGetCandidateLedger(t *testing.T) {
