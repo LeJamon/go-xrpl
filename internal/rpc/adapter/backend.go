@@ -82,10 +82,5 @@ func isNilBackend(b Backend) bool {
 		return true
 	}
 	v := reflect.ValueOf(b)
-	switch v.Kind() {
-	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
-		return v.IsNil()
-	default:
-		return false
-	}
+	return v.Kind() == reflect.Pointer && v.IsNil()
 }
