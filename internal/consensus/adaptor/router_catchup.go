@@ -3047,7 +3047,7 @@ func (r *Router) handleLedgerData(msg *peermanagement.InboundMessage) bool {
 		}
 		return false
 	}
-	if r.catchupReplay.handleHeaderDiscoveryReply(ld, uint64(msg.PeerID)) {
+	if r.catchupReplay.headerDiscovery.HandleReply(ld, uint64(msg.PeerID)) {
 		return false
 	}
 

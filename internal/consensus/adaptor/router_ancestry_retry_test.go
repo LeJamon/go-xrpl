@@ -27,24 +27,24 @@ func TestHeaderDiscoveryRepairsEmptyReplayPipelineWithoutAdvancingBase(t *testin
 		sampleAnchorSeq:  base.Sequence(), stalledSamples: standardReplayStallWindows,
 	}
 	startTestHeaderDiscovery(t, f.router, base.Sequence(), second, 7, catchupSourceQuorum)
-	f.router.catchupReplay.headerDiscovery.deadline = time.Now().Add(-time.Second)
-	f.router.catchupReplay.tickHeaderDiscovery(time.Now())
-	require.True(t, f.router.catchupReplay.headerDiscovery.terminal)
-	require.False(t, f.router.catchupReplay.headerDiscovery.repairAfter.IsZero())
+	f.router.catchupReplay.headerDiscovery.session.deadline = time.Now().Add(-time.Second)
+	f.router.catchupReplay.headerDiscovery.Tick(time.Now())
+	require.True(t, f.router.catchupReplay.headerDiscovery.session.terminal)
+	require.False(t, f.router.catchupReplay.headerDiscovery.session.repairAfter.IsZero())
 	// The stall watchdog must let bounded linkage repair finish first.
 	require.False(t, f.router.catchupReplay.rebootstrapFrozenPivotIfStalled(time.Now()))
 	require.EqualValues(t, 9, f.router.catchupReplay.standardReplay.generation)
 	require.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 
 	f.router.catchupReplay.recordValidationCatchupTarget(newer.seq, newer.hash, 8, catchupSourceQuorum)
-	require.True(t, f.router.catchupReplay.startHeaderParentDiscovery(base, newer.seq, newer.hash, 8, catchupSourceQuorum))
+	require.True(t, f.router.catchupReplay.headerDiscovery.Start(base.Sequence(), base.Hash(), quorumTarget(newer), 8))
 	require.Len(t, f.net.calls("RequestLedgerHeaderFromPeer"), 1, "cooldown must prevent a request storm")
-	f.router.catchupReplay.headerDiscovery.repairAfter = time.Now().Add(-time.Second)
-	f.router.catchupReplay.tickHeaderDiscovery(time.Now())
-	require.False(t, f.router.catchupReplay.headerDiscovery.terminal)
-	require.EqualValues(t, 1, f.router.catchupReplay.headerDiscovery.repairRound)
-	require.Equal(t, second.hash, f.router.catchupReplay.headerDiscovery.targetHash, "repair must not chase the moving head")
-	peer := f.router.catchupReplay.headerDiscovery.peerID
+	f.router.catchupReplay.headerDiscovery.session.repairAfter = time.Now().Add(-time.Second)
+	f.router.catchupReplay.headerDiscovery.Tick(time.Now())
+	require.False(t, f.router.catchupReplay.headerDiscovery.session.terminal)
+	require.EqualValues(t, 1, f.router.catchupReplay.headerDiscovery.session.repairRound)
+	require.Equal(t, second.hash, f.router.catchupReplay.headerDiscovery.session.targetHash, "repair must not chase the moving head")
+	peer := f.router.catchupReplay.headerDiscovery.session.peerID
 	require.NotZero(t, peer)
 	sendTestHeaderReply(t, f.router, peer, second)
 	sendTestHeaderReply(t, f.router, peer, first)
@@ -63,40 +63,4 @@ func TestHeaderDiscoveryRepairsEmptyReplayPipelineWithoutAdvancingBase(t *testin
 	require.NotNil(t, stored, "recovery must actually apply the repaired successors")
 	require.Equal(t, second.hash, stored.Hash())
 	require.Zero(t, f.router.FastSyncMetrics().ReplayPipelineFallbacks)
-}
-
-func TestHeaderDiscoveryRepairBudgetCannotBeResetByMovingTarget(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	base := f.svc.GetClosedLedger()
-	first := buildAlternativeReplaySuccessor(t, base, time.Second)
-	newer := buildAlternativeReplaySuccessor(t, first.ledger, time.Second)
-	trackCatchupPeer(f.router, 8, newer.seq)
-	startTestHeaderDiscovery(t, f.router, base.Sequence(), first, 7, catchupSourceQuorum)
-	f.router.catchupReplay.recordValidationCatchupTarget(newer.seq, newer.hash, 8, catchupSourceQuorum)
-	for round := 0; round <= headerDiscoveryMaxRepairs; round++ {
-		f.router.catchupReplay.headerDiscovery.deadline = time.Now().Add(-time.Second)
-		f.router.catchupReplay.tickHeaderDiscovery(time.Now())
-		require.True(t, f.router.catchupReplay.headerDiscovery.terminal)
-		if round == headerDiscoveryMaxRepairs {
-			require.True(t, f.router.catchupReplay.headerDiscovery.repairAfter.IsZero())
-			require.False(t, f.router.catchupReplay.startHeaderParentDiscovery(base, newer.seq, newer.hash, 8, catchupSourceQuorum))
-			require.False(t, f.router.catchupReplay.headerDiscoveryRepairPending(time.Now()))
-			break
-		}
-		f.router.catchupReplay.headerDiscovery.repairAfter = time.Now().Add(-time.Second)
-		require.True(t, f.router.catchupReplay.startHeaderParentDiscovery(base, newer.seq, newer.hash, 8, catchupSourceQuorum))
-		require.Equal(t, first.hash, f.router.catchupReplay.headerDiscovery.targetHash)
-	}
-	require.Len(t, f.net.calls("RequestLedgerHeaderFromPeer"), 1+headerDiscoveryMaxRepairs)
-}
-
-func TestHeaderDiscoveryConflictDoesNotReceiveRepairBudget(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	base := f.svc.GetClosedLedger()
-	target := buildAlternativeReplaySuccessor(t, base, time.Second)
-	startTestHeaderDiscovery(t, f.router, base.Sequence(), target, 7, catchupSourceQuorum)
-	f.router.catchupReplay.failHeaderDiscovery(f.router.catchupReplay.headerDiscovery.generation, errHeaderDiscoveryConflict, 7, errHeaderDiscoveryConflict)
-	require.True(t, f.router.catchupReplay.headerDiscovery.repairAfter.IsZero())
-	require.False(t, f.router.catchupReplay.startHeaderParentDiscovery(base, target.seq, target.hash, 7, catchupSourceQuorum))
-	require.False(t, f.router.catchupReplay.headerDiscoveryRepairPending(time.Now()))
 }

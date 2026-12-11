@@ -26,7 +26,7 @@ func TestRecoveryHeaderDiscoveryAndAvailabilityPreservePreparedSuccessors(t *tes
 	require.False(t, prepared.readyAt.IsZero())
 	requests := len(sender.legacyCalls())
 	r.catchupReplay.recordValidationCatchupTarget(links[2].seq, links[2].hash, 7, catchupSourceQuorum)
-	require.True(t, r.catchupReplay.startHeaderParentDiscovery(links[0].ledger, links[2].seq, links[2].hash, 7, catchupSourceQuorum))
+	require.True(t, r.catchupReplay.headerDiscovery.Start(links[0].ledger.Sequence(), links[0].ledger.Hash(), quorumTarget(links[2]), 7))
 	for i := 2; i >= 1; i-- {
 		sendTestHeaderReply(t, r, 7, links[i])
 	}

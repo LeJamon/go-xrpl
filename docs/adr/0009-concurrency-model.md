@@ -163,8 +163,12 @@ openLedgerMu -> mu -> historyComponent.mu -> component locks (TxQ, configCacheMu
 - The network view (`network_view.go`) guards peer ledger tips, ancestry and
   the catch-up target with one lock. It is a leaf: the view holds no callbacks,
   so it never calls out while locked. It may be taken under `acquisitionMu` or
-  `headerDiscoveryMu`. Header discovery checks the trusted target and commits
-  its header chain in one view transaction.
+  the header discovery lock.
+- Header discovery (`header_discovery.go`) owns the header walk under its own
+  lock, which is taken before the view's and never under another coordinator
+  lock. It checks the trusted target and commits its header chain in one view
+  transaction. Requests and coordinator callbacks run after the lock is
+  released, on the same goroutine.
 - Acquisition retirement and worker waits happen after these locks are released.
 - A ledger-base request that fails with a peer disconnect while `acquisitionMu`
   is held queues the peer instead of running the disconnect handler, which takes

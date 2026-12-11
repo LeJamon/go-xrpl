@@ -30,7 +30,9 @@ import (
 // the holder reports it through unlockAcquisition once the locks are released.
 // acquisitionMu also guards the failed catch-up cooldown; historyMu guards
 // backfill. The network view (peers, ancestry, target) locks itself as a leaf:
-// it may be taken under acquisitionMu or headerDiscoveryMu and never calls out.
+// it may be taken under acquisitionMu or the header discovery lock and never
+// calls out. Header discovery is never locked under a coordinator lock and
+// calls back into the coordinator only after releasing its own.
 // lifecycleMu serializes task admission with cancellation; tasks are joined before
 // the acquisition work lane and persistence lane are drained on Router shutdown.
 type catchupReplayCoordinator struct {
@@ -48,11 +50,8 @@ type catchupReplayCoordinator struct {
 
 	historyPolicy historyPolicy
 
-	view                      *networkView
-	headerDiscoveryMu         sync.Mutex
-	headerDiscovery           *headerDiscoverySession
-	headerDiscoveryGeneration uint64
-	retiredHeaderRequests     map[[32]byte]time.Time
+	view            *networkView
+	headerDiscovery *headerDiscovery
 
 	// Lifecycle is independent of Router's wire/event dispatch. Tasks started
 	// by a transition are canceled before acquisition registries are retired.
@@ -358,7 +357,7 @@ func (c *catchupReplayCoordinator) stopAcquisitions() (legacy, replay int) {
 	c.localReplayMu.Unlock()
 
 	c.view.ClearTarget()
-	c.cancelHeaderDiscovery()
+	c.headerDiscovery.Cancel()
 	c.retireLegacyAcquisitions(legacyLedgers)
 	if releaseDone := c.retireStandardReplay(retirement); releaseDone != nil {
 		<-releaseDone
@@ -458,7 +457,7 @@ func (c *catchupReplayCoordinator) forgetPeer(peerID peermanagement.PeerID) {
 		return
 	}
 	c.view.ForgetPeer(peerID)
-	c.headerDiscoveryPeerDisconnected(uint64(peerID))
+	c.headerDiscovery.PeerGone(uint64(peerID))
 	c.invalidateHistoryPeer(uint64(peerID))
 }
 
@@ -519,6 +518,8 @@ func newCatchupReplayCoordinator(engine consensus.RouterEngine, adaptor *Adaptor
 		c.acquisitionStore = newAcquisitionStoreLane(deps.family, logger, acquisitionStoreQueueDepth)
 		c.acquisitionStore.memory = c.acquisitionMemory
 	}
+	headers, _ := c.acquisition.(headerDiscoveryNetwork)
+	c.headerDiscovery = &headerDiscovery{view: c.view, network: headers, host: c, stopped: &c.stopped, logger: logger}
 	if c.acquisitionMemory != nil {
 		c.replayer.SetMemoryBudget(c.acquisitionMemory)
 	}
@@ -643,7 +644,7 @@ func (c *catchupReplayCoordinator) maintenanceTick() {
 	c.retryInboundLedgerAcquisitions(c.inboundClock.Now())
 	c.retryReplayHeadTail(now)
 	c.reportReplayHead(now)
-	c.tickHeaderDiscovery(now)
+	c.headerDiscovery.Tick(now)
 	c.retryStandardReplayReplacement(now)
 	c.rebootstrapFrozenPivotIfStalled(now)
 

@@ -26,10 +26,10 @@ func TestHeaderDiscoveryLateCanceledReplyDoesNotChargePeer(t *testing.T) {
 	svc.SetValidatedLedgerAgeClock(func() time.Time { return signTime.Add(90 * time.Second) })
 	require.False(t, f.router.invalidFutureLedgerSequence(target.seq))
 	startTestHeaderDiscovery(t, f.router, base.Sequence(), target, 7, catchupSourceQuorum)
-	f.router.catchupReplay.cancelHeaderDiscovery()
+	f.router.catchupReplay.headerDiscovery.Cancel()
 	sendTestHeaderReply(t, f.router, 7, target)
 	require.Empty(t, f.net.calls("IncPeerBadData"))
-	require.Nil(t, f.router.catchupReplay.headerDiscovery)
+	require.Nil(t, f.router.catchupReplay.headerDiscovery.session)
 	_, published := f.router.catchupReplay.view.SeqHash(target.seq)
 	require.False(t, published)
 }

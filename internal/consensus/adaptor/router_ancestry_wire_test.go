@@ -115,15 +115,15 @@ func TestHeaderDiscoveryWireEnvelope(t *testing.T) {
 			if tc.silentDrop {
 				require.Empty(t, bad)
 				require.Len(t, f.net.calls("RequestLedgerHeaderFromPeer"), 1)
-				require.Empty(t, f.router.catchupReplay.headerDiscovery.headers)
+				require.Empty(t, f.router.catchupReplay.headerDiscovery.session.headers)
 			} else if tc.wantReason != "" {
 				require.Len(t, bad, 1)
 				require.Equal(t, tc.wantReason, bad[0].reason)
 				require.Len(t, f.net.calls("RequestLedgerHeaderFromPeer"), 1)
-				require.Empty(t, f.router.catchupReplay.headerDiscovery.headers)
+				require.Empty(t, f.router.catchupReplay.headerDiscovery.session.headers)
 			} else {
 				require.Empty(t, bad)
-				require.Contains(t, f.router.catchupReplay.headerDiscovery.headers, target.seq)
+				require.Contains(t, f.router.catchupReplay.headerDiscovery.session.headers, target.seq)
 				require.Len(t, f.net.calls("RequestLedgerHeaderFromPeer"), 2)
 			}
 			require.Equal(t, base.Hash(), svc.GetValidatedLedger().Hash())
@@ -143,12 +143,12 @@ func TestHeaderDiscoveryWaitsForValidationWindow(t *testing.T) {
 	f.router.catchupReplay.recordValidationCatchupTarget(target.seq, target.hash, 7, catchupSourceQuorum)
 	f.svc.SetValidatedLedgerAgeClock(func() time.Time { return base.CloseTime().Add(10 * time.Second) })
 	f.router.catchupReplay.armCatchupTowardTargetWithPeer(7)
-	require.Nil(t, f.router.catchupReplay.headerDiscovery)
+	require.Nil(t, f.router.catchupReplay.headerDiscovery.session)
 	require.Empty(t, f.net.calls("RequestLedgerHeaderFromPeer"))
 	require.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 	f.svc.SetValidatedLedgerAgeClock(func() time.Time { return base.CloseTime().Add(11 * time.Second) })
 	f.router.catchupReplay.armCatchupTowardTargetWithPeer(7)
-	require.NotNil(t, f.router.catchupReplay.headerDiscovery)
+	require.NotNil(t, f.router.catchupReplay.headerDiscovery.session)
 	require.Len(t, f.net.calls("RequestLedgerHeaderFromPeer"), 1)
 	require.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 }

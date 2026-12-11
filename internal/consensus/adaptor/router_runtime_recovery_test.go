@@ -104,13 +104,13 @@ func TestRuntimeRecoveryRepairsThirtyLedgerOutage(t *testing.T) {
 				r.catchupReplay.onLedgerFullyValidated(target.seq, target.hash)
 				r.catchupReplay.armConsensusCatchup()
 				require.Equal(t, 90*time.Second, svc.GetValidatedLedgerAge())
-				require.NotNil(t, r.catchupReplay.headerDiscovery)
-				generation := r.catchupReplay.headerDiscovery.generation
-				deadline := r.catchupReplay.headerDiscovery.deadline
+				require.NotNil(t, r.catchupReplay.headerDiscovery.session)
+				generation := r.catchupReplay.headerDiscovery.session.generation
+				deadline := r.catchupReplay.headerDiscovery.session.deadline
 				r.catchupReplay.onLedgerBuilt(svc.GetClosedLedgerIndex(), svc.GetClosedLedger().Hash())
-				require.NotNil(t, r.catchupReplay.headerDiscovery)
-				require.Equal(t, generation, r.catchupReplay.headerDiscovery.generation)
-				require.Equal(t, deadline, r.catchupReplay.headerDiscovery.deadline)
+				require.NotNil(t, r.catchupReplay.headerDiscovery.session)
+				require.Equal(t, generation, r.catchupReplay.headerDiscovery.session.generation)
+				require.Equal(t, deadline, r.catchupReplay.headerDiscovery.session.deadline)
 				for i := len(links) - 1; i >= 0; i-- {
 					link := links[i]
 					requests := f.net.calls("RequestLedgerHeaderFromPeer")
