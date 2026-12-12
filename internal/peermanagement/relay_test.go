@@ -312,10 +312,6 @@ func TestValidatorSlotGetSelected(t *testing.T) {
 	}
 }
 
-// TestRelay_DeleteIdlePeers_EvictsStaleEntries pins the periodic sweep: an
-// idle peer is reset but kept, and the slot itself is dropped once its last
-// selection is older than MaxUnsquelchExpireDefault, so r.slots does not
-// leak entries for validators we no longer see.
 func TestRelay_DeleteIdlePeers_EvictsStaleEntries(t *testing.T) {
 	cfg := &Config{
 		EnableReduceRelay: true,
@@ -345,7 +341,6 @@ func TestRelay_DeleteIdlePeers_EvictsStaleEntries(t *testing.T) {
 		t.Fatalf("precondition: PeerID(1) should exist before sweep")
 	}
 
-	// Past Idled the peer is reset but kept, and the slot stays.
 	relay.deleteIdlePeers(time.Now().Add(Idled + time.Second))
 	slot.mu.RLock()
 	peer, exists := slot.peers[PeerID(1)]
@@ -360,8 +355,6 @@ func TestRelay_DeleteIdlePeers_EvictsStaleEntries(t *testing.T) {
 		t.Fatal("slot dropped before its last selection aged out")
 	}
 
-	// Past MaxUnsquelchExpireDefault since the slot's last selection
-	// (its creation here), the slot is dropped.
 	relay.deleteIdlePeers(time.Now().Add(MaxUnsquelchExpireDefault + time.Second))
 	relay.mu.RLock()
 	_, stillThere = relay.slots[string(validator)]
@@ -608,9 +601,6 @@ func TestRelay_UnsquelchedPeerRelayDoesNotCharge(t *testing.T) {
 	}
 }
 
-// TestRelay_DeleteIdlePeers_DemotesSelectedBelowQuorum pins the sweep of an
-// idle selected peer: the slot is demoted back to Counting so future updates
-// can re-select, and the idle peers are reset but kept.
 func TestRelay_DeleteIdlePeers_DemotesSelectedBelowQuorum(t *testing.T) {
 	mock := newMockSquelchCallback()
 	slot := NewValidatorSlot(5, mock.callback)
@@ -645,8 +635,6 @@ func TestRelay_DeleteIdlePeers_DemotesSelectedBelowQuorum(t *testing.T) {
 
 	relay.deleteIdlePeers(now)
 
-	// Slot must still exist but must have been demoted to Counting
-	// because idle selected peers were swept.
 	relay.mu.RLock()
 	_, stillThere := relay.slots[string(validator)]
 	relay.mu.RUnlock()

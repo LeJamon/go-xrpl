@@ -5,16 +5,11 @@ import (
 	"time"
 )
 
-// newSelectedRelaySlot drives a fresh Relay through one selection round for
-// validator with peers 1..n (n > MaxSelectedPeers) and returns the relay, its
-// slot and the IDs left Squelched by the round.
 func newSelectedRelaySlot(t *testing.T, validator []byte, n int, mock *mockSquelchCallback) (*Relay, *ValidatorSlot, []PeerID) {
 	t.Helper()
 	relay := NewRelay(&Config{EnableVPReduceRelay: true, Clock: time.Now}, mock.callback, nil)
 	relay.startTime = time.Now().Add(-WaitOnBootup - time.Minute)
 
-	// The first message of each peer resets every count (initCounting), so
-	// register all peers before counting.
 	for id := 1; id <= n; id++ {
 		relay.OnMessage(validator, PeerID(id))
 	}
@@ -48,18 +43,11 @@ func newSelectedRelaySlot(t *testing.T, validator []byte, n int, mock *mockSquel
 	return relay, slot, squelched
 }
 
-// rippled 3.4.1 Slots::deleteIdlePeers (Slot.h:842-860) erases a slot once
-// its last selection is older than kMaxUnsquelchExpireDefault, even while its
-// peers keep relaying. The next message then starts a new slot whose
-// lastSelected_ is fresh. Without that, a slot that fell back to Counting
-// more than 2*kMaxUnsquelchExpireDefault after its last selection resets its
-// counts on every message (Slot.h:349-355) and never selects again.
 func TestRelay_DeleteIdlePeers_ErasesSlotAfterLastSelectionAges(t *testing.T) {
 	validator := []byte("validator-slot-aging")
 	mock := newMockSquelchCallback()
 	relay, slot, _ := newSelectedRelaySlot(t, validator, MaxSelectedPeers+1, mock)
 
-	// Every peer is still active; only the last selection is old.
 	slot.mu.Lock()
 	slot.lastSelected = time.Now().Add(-2*MaxUnsquelchExpireDefault - time.Second)
 	var selected PeerID
@@ -71,7 +59,6 @@ func TestRelay_DeleteIdlePeers_ErasesSlotAfterLastSelectionAges(t *testing.T) {
 	}
 	slot.mu.Unlock()
 
-	// A selected peer leaves: the slot falls back to Counting.
 	relay.RemovePeer(selected)
 	relay.deleteIdlePeers(time.Now())
 
@@ -82,8 +69,6 @@ func TestRelay_DeleteIdlePeers_ErasesSlotAfterLastSelectionAges(t *testing.T) {
 		t.Fatal("slot whose last selection is older than MaxUnsquelchExpireDefault was kept")
 	}
 
-	// The remaining peers and a newcomer keep relaying: a new selection
-	// round must happen and squelch the peer that is not selected.
 	mock.mu.Lock()
 	mock.squelched = make(map[PeerID]time.Duration)
 	mock.mu.Unlock()
@@ -109,19 +94,12 @@ func TestRelay_DeleteIdlePeers_ErasesSlotAfterLastSelectionAges(t *testing.T) {
 	}
 }
 
-// rippled 3.4.1 Slot::deleteIdlePeer (Slot.h:276-295) calls
-// deletePeer(validator, id, false): an idle peer is reset but kept. A peer
-// that honours our squelch goes quiet, so it stays in the slot as Squelched,
-// and when a selected peer later disconnects, Slot::deletePeer
-// (Slot.h:446-490) unsquelches it.
 func TestRelay_DeleteIdlePeers_KeepsIdleSquelchedPeerForUnsquelch(t *testing.T) {
 	validator := []byte("validator-idle-squelched")
 	mock := newMockSquelchCallback()
 	relay, slot, squelched := newSelectedRelaySlot(t, validator, MaxSelectedPeers+1, mock)
 	quiet := squelched[0]
 
-	// The squelched peer honours the squelch and stops relaying; the
-	// selected peers keep relaying.
 	sweep := time.Now().Add(Idled + time.Second)
 	slot.mu.Lock()
 	var selected PeerID

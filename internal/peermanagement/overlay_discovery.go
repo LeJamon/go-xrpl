@@ -145,11 +145,7 @@ func (o *Overlay) autoconnect(ctx context.Context) {
 
 // maintenanceLoop performs periodic maintenance tasks.
 func (o *Overlay) maintenanceLoop(ctx context.Context) error {
-	// idleSweepTicker drives the reduce-relay idle sweep. Cadence is
-	// Idled/2 (4s) so an idle peer is reset within ~1.5x the idle
-	// threshold. The sweep also drops slots whose last selection has
-	// aged out, so r.slots does not accumulate entries for validators
-	// we no longer see.
+	// idleSweepTicker drives the reduce-relay idle sweep every Idled/2 (4s).
 	idleSweepTicker := time.NewTicker(Idled / 2)
 	defer idleSweepTicker.Stop()
 

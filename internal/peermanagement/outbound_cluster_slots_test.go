@@ -8,10 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// An outbound peer that is a cluster member takes a reserved slot in rippled
-// (ConnectAttempt activates it with reserved = cluster membership, and
-// Counts::adjust keeps reserved slots out of outActive), so it does not use
-// up one of the MaxOutbound ordinary slots.
 func TestOrdinaryOutboundCount_ExcludesClusterPeers(t *testing.T) {
 	clusterID, err := NewIdentity()
 	require.NoError(t, err)

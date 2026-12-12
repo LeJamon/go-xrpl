@@ -263,8 +263,7 @@ func (s *ValidatorSlot) DeletePeer(validator []byte, peerID PeerID, erase bool) 
 	}
 }
 
-// deletePeerLocked runs under s.mu. Removing a selected peer resets the slot
-// to Counting and returns the unsquelch calls for the squelched peers.
+// deletePeerLocked runs under s.mu and returns the unsquelch calls of a removed selected peer.
 func (s *ValidatorSlot) deletePeerLocked(peerID PeerID, now time.Time, erase bool) []squelchCall {
 	peer, exists := s.peers[peerID]
 	if !exists {
@@ -300,10 +299,7 @@ func (s *ValidatorSlot) deletePeerLocked(peerID PeerID, now time.Time, erase boo
 	return pendingSquelch
 }
 
-// deleteIdlePeers resets every peer whose last message is older than Idled
-// without erasing it, so a peer that honours our squelch and goes quiet is
-// still unsquelched when a selected peer leaves. An idle selected peer resets
-// the slot to Counting.
+// deleteIdlePeers resets idle peers without erasing them, so a quiet squelched peer is still unsquelched.
 func (s *ValidatorSlot) deleteIdlePeers(validator []byte, now time.Time) {
 	s.mu.Lock()
 	var pendingSquelch []squelchCall
@@ -437,12 +433,7 @@ func (r *Relay) RemovePeer(peerID PeerID) {
 	}
 }
 
-// deleteIdlePeers is the periodic sweep: it resets idle peers in every slot
-// and drops each slot whose last selection is older than
-// MaxUnsquelchExpireDefault. A dropped slot is recreated by the next message
-// with a fresh selection clock; keeping it would leave a slot that fell back
-// to Counting long after its last selection resetting its counts on every
-// message, so it would never select again.
+// deleteIdlePeers resets idle peers and drops slots whose last selection is older than MaxUnsquelchExpireDefault.
 //
 // Takes `now` explicitly so tests can drive the sweep clock
 // deterministically; callers in production pass time.Now().
