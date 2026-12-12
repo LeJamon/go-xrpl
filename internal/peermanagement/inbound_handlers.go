@@ -393,14 +393,9 @@ func (o *Overlay) peerSendQueueBusy(peerID PeerID) bool {
 }
 
 func (o *Overlay) chargeServePeer(peerID PeerID, fee resource.Charge, reason string) {
-	if o.ledgerSync != nil {
-		o.ledgerSync.mu.RLock()
-		charge := o.ledgerSync.chargePeer
-		o.ledgerSync.mu.RUnlock()
-		if charge != nil {
-			charge(peerID, fee, reason)
-			return
-		}
+	if o.ledgerSync != nil && o.ledgerSync.chargePeer != nil {
+		o.ledgerSync.chargePeer(peerID, fee, reason)
+		return
 	}
 	if peer, ok := o.getPeer(peerID); ok {
 		peer.Charge(fee, reason)

@@ -116,11 +116,13 @@ func observePeerLane(t *testing.T, msgType message.MessageType) string {
 	consensus := make(chan Event, 1)
 	control := make(chan Event, 1)
 	acquisition := make(chan Event, 1)
-	peer := NewPeer(PeerID(1), Endpoint{Host: "127.0.0.1", Port: 1}, false, id, events)
-	peer.SetManifestMessages(manifests)
-	peer.SetConsensusEvents(consensus)
-	peer.SetConsensusControlEvents(control)
-	peer.SetAcquisitionEvents(acquisition)
+	peer := newPeer(PeerID(1), Endpoint{Host: "127.0.0.1", Port: 1}, false, id, peerIntake{
+		events:                 events,
+		consensusEvents:        consensus,
+		consensusControlEvents: control,
+		acquisitionEvents:      acquisition,
+		manifestMessages:       manifests,
+	})
 
 	require.True(t, peer.dispatchEvent(Event{Type: EventMessageReceived, PeerID: 1, MessageType: msgType}))
 	lanes := map[string]int{
@@ -352,8 +354,9 @@ func TestWireMessageTypesMatchProtoEnum(t *testing.T) {
 }
 
 // TestMessageDescriptorsComplete requires exactly one descriptor per wire
-// type the codec table knows, an explicit routing pin for each, and a gate
-// reason wherever a gate is declared.
+// type the codec table knows, an explicit routing pin for each, a gate
+// reason wherever a gate is declared, and a handler for every type the
+// overlay does not forward.
 func TestMessageDescriptorsComplete(t *testing.T) {
 	for code, d := range messageDescriptors {
 		msgType := message.MessageType(code)
@@ -366,6 +369,9 @@ func TestMessageDescriptorsComplete(t *testing.T) {
 		assert.True(t, pinned, "%s has no routing pin", msgType)
 		if d.gate != nil {
 			assert.NotEmpty(t, d.gate.reason, msgType.String())
+		}
+		if d.route == routeNone {
+			assert.NotNil(t, d.handle, msgType.String())
 		}
 	}
 	for _, msgType := range allWireMessageTypes {

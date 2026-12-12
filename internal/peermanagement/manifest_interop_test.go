@@ -49,9 +49,11 @@ func newManifestInteropPeer(t *testing.T, addr string, payloadLimit uint32) *man
 
 	manifests := make(chan *InboundMessage, 8)
 	events := make(chan Event, 16)
-	peer := NewPeer(1, endpoint, false, identity, events)
-	peer.SetManifestMessages(manifests)
-	peer.SetManifestPayloadLimit(payloadLimit)
+	peer := newPeer(1, endpoint, false, identity, peerIntake{
+		events:               events,
+		manifestMessages:     manifests,
+		manifestPayloadLimit: payloadLimit,
+	})
 	peer.handshakeCfg = defaultHandshakeConfig()
 	peer.handshakeCfg.UserAgent = "goXRPL/manifest-interop"
 	peer.handshakeCfg.NetworkID = 1

@@ -37,21 +37,19 @@ func newFetchPackTestOverlay(t *testing.T, prov LedgerProvider) (*Overlay, *Peer
 	id, err := NewIdentity()
 	require.NoError(t, err)
 	events := make(chan Event, 8)
+	peer := NewPeer(PeerID(7), Endpoint{Host: "127.0.0.1", Port: 51235}, false, id, make(chan Event, 1))
 	o := &Overlay{
 		cfg:        Config{},
-		peers:      make(map[PeerID]*Peer),
+		peers:      map[PeerID]*Peer{peer.ID(): peer},
 		events:     events,
 		messages:   make(chan *InboundMessage, 8),
 		ledgerData: make(chan *InboundMessage, 8),
 		cluster:    cluster.New(),
-		ledgerSync: NewLedgerSyncHandler(events),
+		ledgerSync: newLedgerSyncHandler(events, ledgerSyncHooks{chargePeer: func(_ PeerID, fee resource.Charge, reason string) {
+			peer.Charge(fee, reason)
+		}}),
 	}
 	o.ledgerSync.SetProvider(prov)
-	peer := NewPeer(PeerID(7), Endpoint{Host: "127.0.0.1", Port: 51235}, false, id, make(chan Event, 1))
-	o.peers[peer.ID()] = peer
-	o.ledgerSync.SetChargePeer(func(_ PeerID, fee resource.Charge, reason string) {
-		peer.Charge(fee, reason)
-	})
 	return o, peer
 }
 
@@ -105,9 +103,9 @@ func TestServeFetchPack_EmptyPackNoReply(t *testing.T) {
 	prov := &fakeFetchPackProvider{objects: nil}
 	o, peer := newFetchPackTestOverlay(t, prov)
 	var charges []resource.Charge
-	o.ledgerSync.SetChargePeer(func(_ PeerID, fee resource.Charge, _ string) {
+	o.ledgerSync.chargePeer = func(_ PeerID, fee resource.Charge, _ string) {
 		charges = append(charges, fee)
-	})
+	}
 
 	payload, err := message.Encode(&message.GetObjectByHash{
 		ObjType:    message.ObjectTypeFetchPack,
@@ -134,9 +132,9 @@ func TestServeFetchPack_TooEarlyAddsMalformedCharge(t *testing.T) {
 	prov := &fakeFetchPackProvider{err: errors.Join(ErrFetchPackTooEarly)}
 	o, peer := newFetchPackTestOverlay(t, prov)
 	var charges []resource.Charge
-	o.ledgerSync.SetChargePeer(func(_ PeerID, fee resource.Charge, _ string) {
+	o.ledgerSync.chargePeer = func(_ PeerID, fee resource.Charge, _ string) {
 		charges = append(charges, fee)
-	})
+	}
 
 	o.serveFetchPackContext(context.Background(), peer.ID(), &message.GetObjectByHash{
 		ObjType:    message.ObjectTypeFetchPack,
@@ -155,9 +153,9 @@ func TestServeFetchPack_BusyProviderIsNotCharged(t *testing.T) {
 	prov := &fakeFetchPackProvider{err: ErrFetchPackBusy}
 	o, peer := newFetchPackTestOverlay(t, prov)
 	var charges []resource.Charge
-	o.ledgerSync.SetChargePeer(func(_ PeerID, fee resource.Charge, _ string) {
+	o.ledgerSync.chargePeer = func(_ PeerID, fee resource.Charge, _ string) {
 		charges = append(charges, fee)
-	})
+	}
 
 	o.serveFetchPackContext(context.Background(), peer.ID(), &message.GetObjectByHash{
 		ObjType:    message.ObjectTypeFetchPack,

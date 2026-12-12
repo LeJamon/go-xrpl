@@ -64,9 +64,10 @@ func TestLedgerSyncContextProviderCancellation(t *testing.T) {
 
 func TestLedgerSyncChargesMalformedAndUnavailable(t *testing.T) {
 	events := make(chan Event, 4)
-	h := NewLedgerSyncHandler(events)
 	var charges []resource.Charge
-	h.SetChargePeer(func(_ PeerID, fee resource.Charge, _ string) { charges = append(charges, fee) })
+	h := newLedgerSyncHandler(events, ledgerSyncHooks{
+		chargePeer: func(_ PeerID, fee resource.Charge, _ string) { charges = append(charges, fee) },
+	})
 	if err := h.HandleMessage(context.Background(), 1, &message.ReplayDeltaRequest{LedgerHash: []byte{1}}); !errors.Is(err, ErrPeerBadRequest) {
 		t.Fatalf("malformed request error = %v, want ErrPeerBadRequest", err)
 	}

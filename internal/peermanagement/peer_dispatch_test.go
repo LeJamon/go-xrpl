@@ -17,9 +17,8 @@ func TestPeer_DispatchEvent_NonBlocking(t *testing.T) {
 	require.NoError(t, err)
 
 	events := make(chan Event, 1)
-	peer := NewPeer(PeerID(1), Endpoint{Host: "127.0.0.1", Port: 1}, false, id, events)
 	var dropped atomic.Uint64
-	peer.SetDroppedEventsCounter(&dropped)
+	peer := newPeer(PeerID(1), Endpoint{Host: "127.0.0.1", Port: 1}, false, id, peerIntake{events: events, droppedEvents: &dropped})
 
 	peer.dispatchEvent(Event{Type: EventMessageReceived, PeerID: 1})
 	assert.Equal(t, uint64(0), dropped.Load())
@@ -76,8 +75,7 @@ func TestPeer_DispatchEventCarriesIngressMetadata(t *testing.T) {
 
 		events := make(chan Event, 1)
 		acquisition := make(chan Event, 1)
-		peer := NewPeer(PeerID(1), Endpoint{Host: "127.0.0.1", Port: 1}, false, id, events)
-		peer.SetAcquisitionEvents(acquisition)
+		peer := newPeer(PeerID(1), Endpoint{Host: "127.0.0.1", Port: 1}, false, id, peerIntake{events: events, acquisitionEvents: acquisition})
 
 		require.True(t, peer.dispatchEvent(Event{
 			Type:        EventMessageReceived,
@@ -133,8 +131,7 @@ func TestPeer_DispatchEvent_BackpressuresAcquisitionSeparately(t *testing.T) {
 	events := make(chan Event, 1)
 	events <- Event{Type: EventMessageReceived, MessageType: message.TypeValidation}
 	acquisition := make(chan Event, 1)
-	peer := NewPeer(PeerID(1), Endpoint{Host: "127.0.0.1", Port: 1}, false, id, events)
-	peer.SetAcquisitionEvents(acquisition)
+	peer := newPeer(PeerID(1), Endpoint{Host: "127.0.0.1", Port: 1}, false, id, peerIntake{events: events, acquisitionEvents: acquisition})
 
 	first := Event{Type: EventMessageReceived, MessageType: message.TypeLedgerData}
 	require.True(t, peer.dispatchEvent(first))
@@ -165,8 +162,7 @@ func TestPeer_DispatchEvent_BackpressuresConsensusSeparately(t *testing.T) {
 			require.NoError(t, err)
 			events := make(chan Event, 1)
 			consensus := make(chan Event, 1)
-			peer := NewPeer(PeerID(1), Endpoint{Host: "127.0.0.1", Port: 1}, false, id, events)
-			peer.SetConsensusEvents(consensus)
+			peer := newPeer(PeerID(1), Endpoint{Host: "127.0.0.1", Port: 1}, false, id, peerIntake{events: events, consensusEvents: consensus})
 
 			evt := Event{Type: EventMessageReceived, MessageType: msgType}
 			require.True(t, peer.dispatchEvent(evt))
@@ -200,8 +196,7 @@ func TestPeer_DispatchEvent_BackpressuresConsensusControlSeparately(t *testing.T
 			require.NoError(t, err)
 			events := make(chan Event, 1)
 			control := make(chan Event, 1)
-			peer := NewPeer(PeerID(1), Endpoint{Host: "127.0.0.1", Port: 1}, false, id, events)
-			peer.SetConsensusControlEvents(control)
+			peer := newPeer(PeerID(1), Endpoint{Host: "127.0.0.1", Port: 1}, false, id, peerIntake{events: events, consensusControlEvents: control})
 
 			evt := Event{Type: EventMessageReceived, MessageType: msgType}
 			require.True(t, peer.dispatchEvent(evt))
@@ -229,18 +224,19 @@ func TestPeer_DispatchEvent_ConsensusBackpressureReleasesOnClose(t *testing.T) {
 	tests := []struct {
 		name    string
 		msgType message.MessageType
-		wire    func(*Peer, chan<- Event)
+		intake  func(chan<- Event) peerIntake
 	}{
-		{"priority", message.TypeValidation, (*Peer).SetConsensusEvents},
-		{"control", message.TypeStatusChange, (*Peer).SetConsensusControlEvents},
+		{"priority", message.TypeValidation, func(lane chan<- Event) peerIntake { return peerIntake{consensusEvents: lane} }},
+		{"control", message.TypeStatusChange, func(lane chan<- Event) peerIntake { return peerIntake{consensusControlEvents: lane} }},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			id, err := NewIdentity()
 			require.NoError(t, err)
 			lane := make(chan Event, 1)
-			peer := NewPeer(PeerID(1), Endpoint{Host: "127.0.0.1", Port: 1}, false, id, make(chan Event, 1))
-			tc.wire(peer, lane)
+			intake := tc.intake(lane)
+			intake.events = make(chan Event, 1)
+			peer := newPeer(PeerID(1), Endpoint{Host: "127.0.0.1", Port: 1}, false, id, intake)
 			evt := Event{Type: EventMessageReceived, MessageType: tc.msgType}
 			require.True(t, peer.dispatchEvent(evt))
 
@@ -297,8 +293,7 @@ func TestConsensusPriorityLanePreservesValidatorListValidationOrder(t *testing.T
 		consensusMessages: make(chan *InboundMessage, 2),
 		stopCh:            make(chan struct{}),
 	}
-	peer := NewPeer(PeerID(1), Endpoint{Host: "127.0.0.1", Port: 1}, false, id, make(chan Event, 1))
-	peer.SetConsensusEvents(o.consensusEvents)
+	peer := newPeer(PeerID(1), Endpoint{Host: "127.0.0.1", Port: 1}, false, id, peerIntake{events: make(chan Event, 1), consensusEvents: o.consensusEvents})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	loopDone := make(chan error, 1)

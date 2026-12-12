@@ -242,16 +242,7 @@ func (o *Overlay) handleInbound(ctx context.Context, conn net.Conn) {
 	}()
 
 	peerID := PeerID(o.nextID.Add(1))
-	peer := NewPeer(peerID, endpoint, true, o.identity, o.events)
-	peer.SetDroppedEventsCounter(&o.droppedEvents)
-	peer.SetConsensusEvents(o.consensusEvents)
-	peer.SetConsensusControlEvents(o.consensusControlEvents)
-	peer.SetAcquisitionEvents(o.acquisitionEvents)
-	peer.SetManifestMessages(o.manifestMessages)
-	peer.SetManifestEnqueue(o.enqueueManifest)
-	peer.SetInboundReadBudget(o.inboundReadBudget)
-	peer.SetManifestSpoolDir(o.manifestSpoolDir)
-	peer.SetManifestPayloadLimit(o.cfg.MaxManifestPayload)
+	peer := newPeer(peerID, endpoint, true, o.identity, o.peerIntake())
 	if !o.reserveInboundIP(endpoint.Host) {
 		slog.Info("Inbound rejected: IP connection limit reached",
 			"t", "Overlay", "remote", remoteAddr)
