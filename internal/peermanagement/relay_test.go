@@ -312,7 +312,7 @@ func TestValidatorSlotGetSelected(t *testing.T) {
 	}
 }
 
-func TestRelay_DeleteIdlePeers_EvictsStaleEntries(t *testing.T) {
+func TestRelay_DeleteIdlePeers_KeepsIdlePeerAndDropsAgedSlot(t *testing.T) {
 	cfg := &Config{
 		EnableReduceRelay: true,
 		Clock:             time.Now,
@@ -601,14 +601,11 @@ func TestRelay_UnsquelchedPeerRelayDoesNotCharge(t *testing.T) {
 	}
 }
 
-func TestRelay_DeleteIdlePeers_DemotesSelectedBelowQuorum(t *testing.T) {
+func TestRelay_DeleteIdlePeers_IdleSelectedPeerDemotesSlot(t *testing.T) {
 	mock := newMockSquelchCallback()
 	slot := NewValidatorSlot(5, mock.callback)
 
-	// Install 5 peers directly as Selected (bypassing the counting
-	// state machine) so the slot starts in RelaySlotSelected. Use a
-	// recent lastMessage for 2 of them and a stale lastMessage for 3
-	// so the sweep evicts three and leaves two.
+	// Five selected peers, three of them idle.
 	now := time.Now()
 	fresh := now.Add(-time.Second)             // within Idled window
 	stale := now.Add(-(Idled + 2*time.Second)) // past Idled

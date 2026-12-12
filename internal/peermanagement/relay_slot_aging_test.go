@@ -131,3 +131,22 @@ func TestRelay_DeleteIdlePeers_KeepsIdleSquelchedPeerForUnsquelch(t *testing.T) 
 		t.Fatalf("unsquelched %v, want [%v]", mock.unsquelched, quiet)
 	}
 }
+
+func TestRelay_DeleteIdlePeers_IdleSelectedPeerUnsquelches(t *testing.T) {
+	mock := newMockSquelchCallback()
+	relay, slot, squelched := newSelectedRelaySlot(t, []byte("validator-idle-selected"), MaxSelectedPeers+1, mock)
+
+	relay.deleteIdlePeers(time.Now().Add(Idled + time.Second))
+
+	slot.mu.RLock()
+	state := slot.state
+	slot.mu.RUnlock()
+	if state != RelaySlotCounting {
+		t.Fatalf("slot state = %v, want counting", state)
+	}
+	mock.mu.Lock()
+	defer mock.mu.Unlock()
+	if len(mock.unsquelched) != 1 || mock.unsquelched[0] != squelched[0] {
+		t.Fatalf("unsquelched %v, want [%v]", mock.unsquelched, squelched[0])
+	}
+}
