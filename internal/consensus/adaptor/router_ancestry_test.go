@@ -21,7 +21,7 @@ func startTestHeaderDiscovery(
 ) {
 	t.Helper()
 	r.catchupReplay.recordValidationCatchupTarget(target.seq, target.hash, peerID, source)
-	base := r.adaptor.LedgerService().GetClosedLedger()
+	base := r.adaptor.ledgerService.GetClosedLedger()
 	require.NotNil(t, base)
 	require.Equal(t, baseSeq, base.Sequence())
 	require.True(t, r.catchupReplay.headerDiscovery.Start(base.Sequence(), base.Hash(), catchupTarget{seq: target.seq, hash: target.hash, source: source}, peerID))

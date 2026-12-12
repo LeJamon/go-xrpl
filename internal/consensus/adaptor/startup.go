@@ -19,7 +19,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus/archive"
 	"github.com/LeJamon/go-xrpl/internal/consensus/rcl"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
-	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/manifest"
 	"github.com/LeJamon/go-xrpl/internal/membudget"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
@@ -415,7 +414,7 @@ type Resources struct {
 func NewFromConfig(
 	ctx context.Context,
 	appCfg *config.Config,
-	ledgerSvc *service.Service,
+	ledgerSvc LedgerService,
 	validationRepo relationaldb.ValidationRepository,
 	res Resources,
 	overlayOpts ...peermanagement.Option,

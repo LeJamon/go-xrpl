@@ -40,7 +40,7 @@ func newStoredLeafDepthAcquisition(t *testing.T, r *Router) *inbound.Ledger {
 	}
 	require.NoError(t, family.StoreBatch(t.Context(), entries))
 
-	seq := r.adaptor.LedgerService().GetClosedLedger().Sequence() + 1
+	seq := r.adaptor.ledgerService.GetClosedLedger().Sequence() + 1
 	headerData := header.AddRaw(header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: seq, AccountHash: child}, false)
 	ledgerHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 	ledger := inbound.New(ledgerHash, seq, 7, serveTestLogger(), inbound.WithFamily(family))

@@ -8,14 +8,11 @@ import (
 )
 
 func (c *catchupReplayCoordinator) replayFaultBlocked() bool {
-	return c.adaptor != nil && c.adaptor.LedgerService() != nil && c.adaptor.LedgerService().ReplayBlocked()
+	return c.ledgers != nil && c.ledgers.ReplayBlocked()
 }
 
 func (c *catchupReplayCoordinator) replayFaultStatus() (replayfault.Status, bool) {
-	if c.adaptor == nil {
-		return replayfault.Status{}, false
-	}
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil {
 		return replayfault.Status{}, false
 	}

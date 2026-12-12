@@ -1,11 +1,11 @@
 // The ledger provider implements peermanagement.LedgerProvider over
-// *service.Service. It is wired into the overlay by NewFromConfig so
+// the ledger service. It is wired into the overlay by NewFromConfig so
 // peer-side replay, proof-path, and fetch-pack handlers can answer real
 // requests instead of silently dropping them.
 //
 // This adapter lives in this layer (not in internal/peermanagement)
-// because it needs to import internal/ledger and internal/ledger/service —
-// imports the peermanagement layer is forbidden from making.
+// because it needs to import internal/ledger, which the peermanagement
+// layer is forbidden from importing.
 package adaptor
 
 import (
@@ -14,17 +14,18 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
-	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/LeJamon/go-xrpl/shamap"
 )
 
-// ledgerLookup is the minimal slice of *service.Service the provider needs.
+// ledgerLookup is the minimal slice of the ledger service the provider
+// serves from.
 // Pulling it behind an interface keeps the provider trivially unit-testable
 // (no requirement to spin up a full service in every test) without expanding
 // the production type's surface.
@@ -35,6 +36,13 @@ type ledgerLookup interface {
 
 type ledgerLookupContext interface {
 	GetLedgerByHashContext(ctx context.Context, hash [32]byte) (*ledger.Ledger, error)
+}
+
+// providerLedgers adds the load and freshness reads newLedgerProvider binds.
+type providerLedgers interface {
+	ledgerLookup
+	FeeTrack() *feetrack.LoadFeeTrack
+	GetValidatedLedgerAge() time.Duration
 }
 
 // MinimumOnlineFloor reports the lowest ledger sequence the node still retains
@@ -58,9 +66,9 @@ type ledgerProvider struct {
 
 // newLedgerProvider constructs a LedgerProvider backed by the supplied
 // ledger service. The returned value is safe for concurrent use because
-// every call delegates to *service.Service, which carries its own
+// every call delegates to the ledger service, which carries its own
 // synchronization.
-func newLedgerProvider(svc *service.Service) *ledgerProvider {
+func newLedgerProvider(svc providerLedgers) *ledgerProvider {
 	return &ledgerProvider{
 		svc:          svc,
 		loadedLocal:  func() bool { return svc.FeeTrack() != nil && svc.FeeTrack().IsLoadedLocal() },

@@ -9,7 +9,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
-	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/shamap"
 )
 
@@ -190,7 +189,7 @@ func (c *catchupReplayCoordinator) standardReplayLinks(
 }
 
 func (c *catchupReplayCoordinator) standardReplayBase(
-	svc *service.Service,
+	svc catchupLedgers,
 	fallback *ledger.Ledger,
 	targetSeq uint32,
 	targetHash [32]byte,
@@ -637,7 +636,7 @@ func (c *catchupReplayCoordinator) reconcileStandardReplayTarget(targetSeq uint3
 }
 
 func (c *catchupReplayCoordinator) tryArmStandardReplayPipeline(
-	svc *service.Service,
+	svc catchupLedgers,
 	anchor *ledger.Ledger,
 	targetSeq uint32,
 	targetHash [32]byte,
@@ -1336,10 +1335,10 @@ func (c *catchupReplayCoordinator) refillStandardReplayCollector(peerHint uint64
 	targetSeq := c.standardReplay.targetSeq
 	targetHash := c.standardReplay.targetHash
 	c.acquisitionMu.Unlock()
-	if !active || targetSeq == 0 || targetHash == ([32]byte{}) || c.adaptor == nil {
+	if !active || targetSeq == 0 || targetHash == ([32]byte{}) {
 		return false
 	}
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil {
 		return false
 	}

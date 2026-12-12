@@ -366,7 +366,7 @@ func (c *catchupReplayCoordinator) haveLedgerSeq(seq uint32) bool {
 	if seq == 0 {
 		return false
 	}
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil {
 		return false
 	}
@@ -414,7 +414,7 @@ func (c *catchupReplayCoordinator) tryFetchPackEscalation(il *inbound.Ledger) bo
 	if peerID == 0 {
 		return false
 	}
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil {
 		return false
 	}

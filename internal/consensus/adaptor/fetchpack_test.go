@@ -501,7 +501,7 @@ func TestHandleFetchPackReply_VerifiesAndCaches(t *testing.T) {
 
 func TestHaveLedgerSeqRequiresCompleteLedger(t *testing.T) {
 	r := newRouterFixture(t).router
-	open := r.adaptor.LedgerService().GetOpenLedger()
+	open := r.adaptor.realService().GetOpenLedger()
 	require.NotNil(t, open)
 
 	assert.False(t, r.catchupReplay.haveLedgerSeq(open.Sequence()))

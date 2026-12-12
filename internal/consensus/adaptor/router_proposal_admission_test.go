@@ -43,8 +43,8 @@ func TestRouterProposalAdmissionDropsTrackingAndLoadTrafficBeforeEngine(t *testi
 				require.True(t, overlay.Cluster().Update(key, "", 0, time.Now()))
 			}
 			if tc.loaded {
-				adaptor.LedgerService().FeeTrack().RaiseLocalFee()
-				adaptor.LedgerService().FeeTrack().RaiseLocalFee()
+				adaptor.ledgerService.FeeTrack().RaiseLocalFee()
+				adaptor.ledgerService.FeeTrack().RaiseLocalFee()
 			}
 
 			proposeSet := makeValidProposeSet()

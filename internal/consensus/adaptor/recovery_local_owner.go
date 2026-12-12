@@ -5,10 +5,10 @@ import "github.com/LeJamon/go-xrpl/internal/ledger/header"
 // Only completed network work with an active local preparation owns this
 // lease. Unresponsive peers retain their ordinary acquisition timeouts.
 func (c *catchupReplayCoordinator) localForwardReplayOwnsRecovery(targetSeq uint32, targetHash [32]byte) bool {
-	if c.adaptor == nil || c.adaptor.LedgerService() == nil || c.adaptor.LedgerService().ReplayBlocked() {
+	if c.ledgers == nil || c.ledgers.ReplayBlocked() {
 		return false
 	}
-	parent := c.catchupReplayBase(c.adaptor.LedgerService())
+	parent := c.catchupReplayBase(c.ledgers)
 	if parent == nil || parent.Sequence() == ^uint32(0) || targetSeq <= parent.Sequence() {
 		return false
 	}

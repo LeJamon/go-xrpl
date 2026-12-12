@@ -39,7 +39,7 @@ func TestLedgerServeWorkspaceRelease(t *testing.T) {
 				defer cancel()
 				req := workspaceTxSetRequest(t, a)
 				if kind != message.LedgerInfoTsCandidate {
-					l := a.LedgerService().GetClosedLedger()
+					l := a.ledgerService.GetClosedLedger()
 					hash := l.Hash()
 					req.LedgerHash, req.LedgerSeq, req.InfoType = hash[:], l.Sequence(), kind
 				}
@@ -156,7 +156,7 @@ func TestLedgerServeWorkspaceEarlyReturns(t *testing.T) {
 				req.InfoType = message.LedgerInfoAsNode
 				req.LedgerHash = bytes.Repeat([]byte{0xff}, 32)
 			case "missing_path":
-				l := a.LedgerService().GetClosedLedger()
+				l := a.ledgerService.GetClosedLedger()
 				hash := l.Hash()
 				req.LedgerHash, req.InfoType = hash[:], message.LedgerInfoAsNode
 				req.NodeIDs = [][]byte{append(bytes.Repeat([]byte{0xff}, 32), 64)}
@@ -179,7 +179,7 @@ func TestLedgerServeOpenLedgerDoesNotFlushDirtyMaps(t *testing.T) {
 	for _, kind := range []message.LedgerInfoType{message.LedgerInfoBase, message.LedgerInfoAsNode, message.LedgerInfoTxNode} {
 		t.Run(fmt.Sprint(kind), func(t *testing.T) {
 			fixture := newRouterServeFixture(t, false)
-			svc := fixture.router.adaptor.LedgerService()
+			svc := fixture.router.adaptor.realService()
 			open := svc.GetOpenLedger()
 			require.NotNil(t, open)
 			require.True(t, open.IsOpen())

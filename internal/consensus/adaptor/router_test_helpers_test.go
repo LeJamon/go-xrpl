@@ -107,7 +107,7 @@ func (c *catchupReplayCoordinator) storeVerifiedLedger(l *ledger.Ledger) (header
 	if c.stoppedForShutdown() {
 		return header.LedgerHeader{}, false, context.Canceled
 	}
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil {
 		return header.LedgerHeader{}, false, errors.New("no ledger service")
 	}
@@ -146,7 +146,7 @@ func (c *catchupReplayCoordinator) prepareReplayLedgerForPublication(
 	if l == nil {
 		return nil, errors.New("nil ledger")
 	}
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil {
 		return nil, errors.New("no ledger service")
 	}

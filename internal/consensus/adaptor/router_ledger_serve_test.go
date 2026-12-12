@@ -27,7 +27,7 @@ func TestServeLedger_BaseAndStateRoundTripToAcquisition(t *testing.T) {
 	t.Parallel()
 	router := newRouterFixture(t, withEngine(&mockEngine{})).router
 
-	l := router.adaptor.LedgerService().GetClosedLedger()
+	l := router.adaptor.ledgerService.GetClosedLedger()
 	require.NotNil(t, l)
 	hash := l.Hash()
 	seq := l.Sequence()

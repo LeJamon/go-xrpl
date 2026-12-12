@@ -594,8 +594,8 @@ func TestRouterValidationAdmissionDropsUntrustedUnderLoadOrDivergence(t *testing
 		{
 			name: "local load",
 			prepare: func(_ *Router, adaptor *Adaptor) {
-				adaptor.LedgerService().FeeTrack().RaiseLocalFee()
-				adaptor.LedgerService().FeeTrack().RaiseLocalFee()
+				adaptor.ledgerService.FeeTrack().RaiseLocalFee()
+				adaptor.ledgerService.FeeTrack().RaiseLocalFee()
 			},
 		},
 		{
@@ -654,8 +654,8 @@ func TestRouterValidationAdmissionKeepsTrustedUnderLocalLoad(t *testing.T) {
 	}
 	f := newRouterFixture(t, withEngine(engine))
 	router, adaptor := f.router, f.adaptor
-	adaptor.LedgerService().FeeTrack().RaiseLocalFee()
-	adaptor.LedgerService().FeeTrack().RaiseLocalFee()
+	adaptor.ledgerService.FeeTrack().RaiseLocalFee()
+	adaptor.ledgerService.FeeTrack().RaiseLocalFee()
 	validation := &consensus.Validation{
 		Full:      true,
 		LedgerSeq: 42,
