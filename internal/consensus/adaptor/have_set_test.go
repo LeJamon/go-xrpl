@@ -40,10 +40,9 @@ func TestRouterHaveSetMalformedHashReturnsBeforeStateMutation(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			status := test.status
-			r, sender := makeRouterWithRelayRecorder(t)
 			engine := &mockEngine{}
-			r.engine = engine
-			r.catchupReplay.engine = r.engine
+			f := newRouterFixture(t, withEngine(engine), withUNL())
+			r := f.router
 
 			empty, err := newTxSet(nil)
 			require.NoError(t, err)
@@ -62,19 +61,18 @@ func TestRouterHaveSetMalformedHashReturnsBeforeStateMutation(t *testing.T) {
 
 			assert.Equal(t,
 				[]badDataCall{{peerID: 88, reason: "have-set-hashsize"}},
-				sender.badDataCalls(),
+				f.net.badData(),
 			)
-			assert.Empty(t, sender.notedTxSets())
+			assert.Empty(t, f.net.calls("NotePeerHasTxSet"))
 			assert.Empty(t, recordedHaveSetTxSets(engine))
 		})
 	}
 }
 
 func TestRouterHaveSetNeedDoesNotMutatePeerOrEngineState(t *testing.T) {
-	r, sender := makeRouterWithRelayRecorder(t)
 	engine := &mockEngine{}
-	r.engine = engine
-	r.catchupReplay.engine = r.engine
+	f := newRouterFixture(t, withEngine(engine), withUNL())
+	r := f.router
 
 	txSet, err := newTxSet([][]byte{bytes.Repeat([]byte{0x01}, 12)})
 	require.NoError(t, err)
@@ -88,13 +86,26 @@ func TestRouterHaveSetNeedDoesNotMutatePeerOrEngineState(t *testing.T) {
 		Payload: encodePayload(t, have),
 	})
 
-	assert.Empty(t, sender.badDataCalls())
-	assert.Empty(t, sender.notedTxSets())
+	assert.Empty(t, f.net.calls("IncPeerBadData"))
+	assert.Empty(t, f.net.calls("NotePeerHasTxSet"))
 	assert.Empty(t, recordedHaveSetTxSets(engine))
 }
 
 func TestRouterHaveSetDuplicateChargesUselessData(t *testing.T) {
-	r, sender := makeRouterWithRelayRecorder(t)
+	f := newRouterFixture(t, withUNL())
+	type peerTxSet struct {
+		peer uint64
+		hash [32]byte
+	}
+	noted := map[peerTxSet]bool{}
+	f.net.notePeerHasTxSet = func(peer uint64, hash [32]byte) bool {
+		key := peerTxSet{peer, hash}
+		if noted[key] {
+			return false
+		}
+		noted[key] = true
+		return true
+	}
 	have := &message.HaveTransactionSet{
 		Status: message.TxSetStatusHave,
 		Hash:   bytes.Repeat([]byte{0x9A}, 32),
@@ -105,15 +116,15 @@ func TestRouterHaveSetDuplicateChargesUselessData(t *testing.T) {
 		Payload: encodePayload(t, have),
 	}
 
-	r.handleMessage(inbound)
-	assert.Empty(t, sender.badDataCalls())
+	f.router.handleMessage(inbound)
+	assert.Empty(t, f.net.calls("IncPeerBadData"))
 
-	r.handleMessage(inbound)
+	f.router.handleMessage(inbound)
 
-	require.Len(t, sender.notedTxSets(), 1)
+	require.Len(t, noted, 1)
 	assert.Equal(t,
 		[]badDataCall{{peerID: 88, reason: "have-set-duplicate"}},
-		sender.badDataCalls(),
+		f.net.badData(),
 	)
 }
 

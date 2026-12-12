@@ -3,7 +3,6 @@ package payment
 import (
 	"bytes"
 	"fmt"
-	"math"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
@@ -48,6 +47,10 @@ func (s *BookStep) getNextOfferSkipVisited(sb *PaymentSandbox, afView *PaymentSa
 		if !found {
 			return nil, [32]byte{}, nil
 		}
+		if cursor.rawTip == nil && s.ranked {
+			q := QualityFromKey(cursor.root)
+			cursor.rawTip = &q
+		}
 		if visited[offerKey] {
 			continue
 		}
@@ -69,6 +72,9 @@ func (s *BookStep) getNextOfferSkipVisited(sb *PaymentSandbox, afView *PaymentSa
 				}
 			}
 			if !reYieldOwnOffer {
+				if err := DeleteOfferAtomically(sb, offerKey); err != nil {
+					return nil, [32]byte{}, &offerCleanupError{cause: err}
+				}
 				continue
 			}
 		}
@@ -87,8 +93,10 @@ func (s *BookStep) getNextOfferSkipVisited(sb *PaymentSandbox, afView *PaymentSa
 		// stops the *crossing* at a FUNDED, non-groomable beyond-limit tip. So
 		// at a beyond-limit page we yield an offer only when step() would groom
 		// it — zero funds, a tiny-quality offer whose funds are unchanged from
-		// the pristine afView, an expired offer, or a domain-removed offer —
-		// and let forEachOffer / the expiry/domain branch remove it. The taker's OWN
+		// the pristine afView, an expired offer, a domain-removed offer, or
+		// one whose owner may not hold TakerPays (execOffer's auth check runs
+		// before checkQualityThreshold) — and let forEachOffer / the
+		// expiry/domain branch remove it. The taker's OWN
 		// offer on the default path (a self-cross) is also yielded: rippled
 		// removes a self-crossed own offer "even if no crossing occurs". A
 		// FUNDED, non-groomable non-own beyond-limit offer (and any BECAME-
@@ -124,6 +132,9 @@ func (s *BookStep) getNextOfferSkipVisited(sb *PaymentSandbox, afView *PaymentSa
 								}
 							}
 						}
+						if !groomable && s.offerDomainMismatch(sb, probeOffer) {
+							throwFlowError(ter.TecINTERNAL)
+						}
 						if !groomable {
 							groomable = s.offerOutOfDomain(sb, probeOffer)
 						}
@@ -131,6 +142,16 @@ func (s *BookStep) getNextOfferSkipVisited(sb *PaymentSandbox, afView *PaymentSa
 							groomable, err = s.isFoundPermGroomable(sb, afView, probeOffer)
 							if err != nil {
 								return nil, [32]byte{}, err
+							}
+						}
+						if !groomable {
+							ownerID, decodeErr := state.DecodeAccountID(probeOffer.Account)
+							if decodeErr == nil {
+								mayHold, holdErr := s.offerOwnerMayHoldIn(sb, afView, ownerID)
+								if holdErr != nil {
+									return nil, [32]byte{}, holdErr
+								}
+								groomable = !mayHold
 							}
 						}
 					}
@@ -177,10 +198,6 @@ func (s *BookStep) getNextOfferSkipVisited(sb *PaymentSandbox, afView *PaymentSa
 			continue
 		}
 
-		if rules := sb.Rules(); rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_4_0) && s.domainID != nil && offer.DomainID != *s.domainID {
-			throwFlowError(ter.TecINTERNAL)
-		}
-
 		// The single funded/groom rule, applied to every offer the walk
 		// steps onto and read from the live working sandbox — rippled's
 		// OfferStream::step. A deep-frozen or zero-amount offer is a
@@ -198,8 +215,7 @@ func (s *BookStep) getNextOfferSkipVisited(sb *PaymentSandbox, afView *PaymentSa
 			continue
 		}
 		if offer.TakerPays.IsZero() || offer.TakerGets.IsZero() {
-			ofrsToRm[offerKey] = true
-			s.recordPermRm(offerKey)
+			s.removeSteppedOffer(sb, offer, offerKey, offerOwner, ofrsToRm)
 			continue
 		}
 		deepFrozen, err := s.isDeepFrozenIssue(sb, offerOwner, s.book.In)
@@ -207,9 +223,11 @@ func (s *BookStep) getNextOfferSkipVisited(sb *PaymentSandbox, afView *PaymentSa
 			return nil, [32]byte{}, err
 		}
 		if deepFrozen {
-			ofrsToRm[offerKey] = true
-			s.recordPermRm(offerKey)
+			s.removeSteppedOffer(sb, offer, offerKey, offerOwner, ofrsToRm)
 			continue
+		}
+		if s.offerDomainMismatch(sb, offer) {
+			throwFlowError(ter.TecINTERNAL)
 		}
 
 		// Domain membership check: if the offer has a DomainID (domain or
@@ -220,8 +238,7 @@ func (s *BookStep) getNextOfferSkipVisited(sb *PaymentSandbox, afView *PaymentSa
 		// expired hybrid offers remain usable in the open book.
 		// Reference: rippled OfferStream.cpp lines 294-303
 		if s.offerOutOfDomain(sb, offer) {
-			ofrsToRm[offerKey] = true
-			s.recordPermRm(offerKey)
+			s.removeSteppedOffer(sb, offer, offerKey, offerOwner, ofrsToRm)
 			continue
 		}
 		groomed, err := s.groomUnfundedOffer(sb, afView, offer, offerKey, offerOwner, ofrsToRm)
@@ -363,6 +380,12 @@ func (s *BookStep) offerExpired(offer *state.LedgerOffer) bool {
 		offer.Expiration <= s.parentCloseTime
 }
 
+func (s *BookStep) offerDomainMismatch(sb *PaymentSandbox, offer *state.LedgerOffer) bool {
+	rules := sb.Rules()
+	return rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_4_0) &&
+		s.domainID != nil && (!offer.HasDomainID() || offer.DomainID != *s.domainID)
+}
+
 // offerOutOfDomain reports whether a domain/hybrid offer's owner has left the
 // offer's DomainID (or lost the gating credential), which rippled treats as
 // unfunded and grooms quality-blind, ahead of the crossing quality threshold.
@@ -375,8 +398,7 @@ func (s *BookStep) offerOutOfDomain(sb *PaymentSandbox, offer *state.LedgerOffer
 			return false
 		}
 	}
-	var zeroDomainID [32]byte
-	if offer.DomainID == zeroDomainID {
+	if !offer.HasDomainID() {
 		return false
 	}
 	return !permissioneddomain.OfferInDomain(sb, offer, offer.DomainID, s.parentCloseTime)
@@ -409,8 +431,7 @@ func (s *BookStep) groomUnfundedOffer(sb, afView *PaymentSandbox, offer *state.L
 			return false, err
 		}
 		if fundsAf.IsZero() {
-			ofrsToRm[offerKey] = true
-			s.recordPermRm(offerKey)
+			s.removeSteppedOffer(sb, offer, offerKey, owner, ofrsToRm)
 		} else {
 			s.dropBecameOffer(sb, offer, owner)
 		}
@@ -418,8 +439,7 @@ func (s *BookStep) groomUnfundedOffer(sb, afView *PaymentSandbox, offer *state.L
 	}
 	shouldRemove, overflow := s.shouldRmSmallIncreasedQOfferSafe(sb, offer, funds)
 	if overflow {
-		ofrsToRm[offerKey] = true
-		s.recordPermRm(offerKey)
+		s.removeSteppedOffer(sb, offer, offerKey, owner, ofrsToRm)
 		return true, nil
 	}
 	if shouldRemove {
@@ -428,14 +448,25 @@ func (s *BookStep) groomUnfundedOffer(sb, afView *PaymentSandbox, offer *state.L
 			return false, err
 		}
 		if fundsAf.Compare(funds) == 0 {
-			ofrsToRm[offerKey] = true
-			s.recordPermRm(offerKey)
+			s.removeSteppedOffer(sb, offer, offerKey, owner, ofrsToRm)
 		} else {
 			s.dropBecameOffer(sb, offer, owner)
 		}
 		return true, nil
 	}
 	return false, nil
+}
+
+// removeSteppedOffer permanently removes an offer the book walk stepped over.
+// Besides recording it for the flow's cleanup, the offer is erased from the
+// working sandbox right away: BookTip::step deletes each tip from the view as the
+// walk advances past it, so the removals land in book order. Left to the flow's
+// key-sorted cleanup alone, offers sharing owner-directory pages would empty and
+// unlink those pages in a different order (testnet ledger 22465396).
+func (s *BookStep) removeSteppedOffer(sb *PaymentSandbox, offer *state.LedgerOffer, offerKey [32]byte, owner [20]byte, ofrsToRm map[[32]byte]bool) {
+	ofrsToRm[offerKey] = true
+	s.recordPermRm(offerKey)
+	_ = s.deleteOffer(sb, offer, owner)
 }
 
 // dropBecameOffer deletes a BECAME-unfunded/tiny offer straight from the working
@@ -577,45 +608,46 @@ func (s *BookStep) isOfferOwnerAuthorized(
 	return false, nil
 }
 
-// isDeepFrozen checks if an account's trust line for the given currency/issuer
-// has either the high or low deep freeze flag set.
-// Deep freeze is more restrictive than regular freeze — it prevents both
-// sending AND receiving, and causes existing offers to be removed.
-// XRP cannot be frozen, so this always returns false for XRP.
-// If the account is the issuer, deep freeze does not apply.
-// Reference: rippled View.cpp isDeepFrozen(view, account, currency, issuer)
-func (s *BookStep) isDeepFrozen(sb *PaymentSandbox, account [20]byte, currency string, issuer [20]byte) (bool, error) {
-	// XRP cannot be frozen
-	if currency == "" || currency == "XRP" {
-		return false, nil
+// offerOwnerMayHoldIn reports whether the offer owner may hold the book's
+// input asset and trade its MPTs. An offer that fails this is removed whether
+// or not it would cross, because the check runs ahead of the quality threshold.
+func (s *BookStep) offerOwnerMayHoldIn(sb, afView *PaymentSandbox, owner [20]byte) (bool, error) {
+	if owner != s.book.In.Issuer {
+		authView := afView
+		if rules := sb.Rules(); rules != nil && rules.MPTokensV2Enabled() {
+			authView = sb
+		}
+		switch {
+		case s.book.In.IsMPT:
+			if mptutil.RequireAuthAt(authView, s.book.In.MPTID, owner, false, s.parentCloseTime) != ter.TesSUCCESS {
+				return false, nil
+			}
+		case !s.book.In.IsXRP():
+			authorized, err := s.isOfferOwnerAuthorized(authView, owner, s.book.In.Issuer, s.book.In.Currency)
+			if err != nil || !authorized {
+				return false, err
+			}
+		}
 	}
-
-	// Issuer is never deep frozen for their own currency
-	if issuer == account {
-		return false, nil
+	if rules := sb.Rules(); rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_5_0) {
+		for _, issue := range [...]Issue{s.book.In, s.book.Out} {
+			if !issue.IsXRP() && !issue.IsMPT && mptutil.CheckLPTokenAuthorization(afView, owner, issue.Issuer, issue.Currency, s.parentCloseTime) != ter.TesSUCCESS {
+				return false, nil
+			}
+		}
 	}
-
-	lineKey := keylet.Line(account, issuer, currency)
-	lineData, err := sb.Read(lineKey)
-	if err != nil {
-		return false, fmt.Errorf("read deep-freeze trust line: %w", err)
-	}
-	if lineData == nil {
-		return false, nil
-	}
-	rs, err := state.ParseRippleState(lineData)
-	if err != nil {
-		return false, fmt.Errorf("parse deep-freeze trust line: %w", err)
-	}
-
-	return (rs.Flags&state.LsfHighDeepFreeze) != 0 || (rs.Flags&state.LsfLowDeepFreeze) != 0, nil
+	return s.checkMPTDEX(sb, owner), nil
 }
 
 func (s *BookStep) isDeepFrozenIssue(sb *PaymentSandbox, account [20]byte, issue Issue) (bool, error) {
 	if issue.IsMPT {
 		return mptutil.IsFrozen(sb, issue.MPTID, account), nil
 	}
-	return s.isDeepFrozen(sb, account, issue.Currency, issue.Issuer)
+	frozen, err := tx.IsIOUDeepFrozen(sb, account, issue.Issuer, issue.Currency)
+	if err != nil {
+		return false, fmt.Errorf("deep-freeze trust line: %w", err)
+	}
+	return frozen, nil
 }
 
 // getOfferFundedAmount returns the actual amount an offer can deliver based on owner's balance.
@@ -633,58 +665,8 @@ func (s *BookStep) getOfferFundedAmount(sb *PaymentSandbox, offer *state.LedgerO
 	// Funding is determined by the asset the offer owner gives (TakerGets),
 	// which is the offer's authoritative balance and freeze context.
 	if offerTakerGets.IsNative {
-		accountKey := keylet.Account(offerOwner)
-		accountData, err := sb.Read(accountKey)
-		if err != nil || accountData == nil {
-			return ZeroXRPEitherAmount(), nil
-		}
-
-		account, err := state.ParseAccountRoot(accountData)
-		if err != nil {
-			return ZeroXRPEitherAmount(), nil
-		}
-
-		// Use OwnerCountHook to get adjusted owner count (accounts for pending changes)
-		// Reference: rippled View.cpp xrpLiquid() line 627-628
-		counts := sb.OwnerCountsHook(offerOwner, tx.OwnerCounts{
-			Owner: account.OwnerCount, Sponsored: account.SponsoredOwnerCount,
-			Sponsoring: account.SponsoringOwnerCount,
-		})
-		ownerCount := counts.Owner
-
-		// Read reserve values from ledger's FeeSettings
-		// Reference: rippled View.cpp xrpLiquid() reads reserves from fees keylet
-		baseReserve, incrementReserve := GetLedgerReserves(sb)
-		accountWithHook := *account
-		accountWithHook.OwnerCount = counts.Owner
-		accountWithHook.SponsoredOwnerCount = counts.Sponsored
-		accountWithHook.SponsoringOwnerCount = counts.Sponsoring
-		reserveDrops, ok := tx.AccountReserveForView(sb, tx.EngineConfig{
-			ReserveBase: uint64(baseReserve), ReserveIncrement: uint64(incrementReserve),
-		}, &accountWithHook, ownerCount)
-		if !ok || reserveDrops > math.MaxInt64 {
-			return ZeroXRPEitherAmount(), nil
-		}
-		reserve := int64(reserveDrops)
-
-		// Use BalanceHook to get adjusted balance (accounts for pending credits)
-		// Reference: rippled View.cpp xrpLiquid() line 637
-		// For XRP, issuer is the zero account (xrpAccount)
-		xrpIssuer := [20]byte{}
-		xrpAmount := tx.NewXRPAmount(int64(account.Balance))
-		adjustedBalance := sb.BalanceHook(offerOwner, xrpIssuer, xrpAmount)
-		available := adjustedBalance.Drops() - reserve
-
-		if available <= 0 {
-			return ZeroXRPEitherAmount(), nil
-		}
-
-		// Return the raw liquid balance (not capped at offerTakerGets).
-		// Reference: rippled accountFundsHelper calls accountHolds() which returns
-		// the full available balance. The funding cap comparison (funds < ownerGives)
-		// handles the actual cap — capping here breaks ownerPaysTransferFee cases
-		// where ownerGives > offerTakerGets.
-		return NewXRPEitherAmount(available), nil
+		funds := tx.XRPLiquid(sb, offerOwner, 0, sb.fees)
+		return NewXRPEitherAmount(funds.Drops()), nil
 	}
 
 	if offerTakerGets.IsMPT {
@@ -693,7 +675,10 @@ func (s *BookStep) getOfferFundedAmount(sb *PaymentSandbox, offer *state.LedgerO
 		if offerOwner == mptIssuer(offerTakerGets.MPTID) {
 			funds, result = mptutil.IssuerFundsToSelfIssue(sb, offerTakerGets.MPTID)
 		} else {
-			funds, result = mptutil.Funds(sb, offerTakerGets.MPTID, offerOwner, true)
+			funds, result = mptutil.FundsWithAuth(sb, offerTakerGets.MPTID, offerOwner, true, s.parentCloseTime)
+		}
+		if result == ter.TefINTERNAL {
+			return ZeroMPTEitherAmount(offerTakerGets.MPTID), ter.Errorf(result, "reading MPT offer funds")
 		}
 		if result != ter.TesSUCCESS || funds <= 0 {
 			return ZeroMPTEitherAmount(offerTakerGets.MPTID), nil
@@ -708,37 +693,47 @@ func (s *BookStep) getOfferFundedAmount(sb *PaymentSandbox, offer *state.LedgerO
 	}
 	currency := offerTakerGets.IOU.Currency
 
+	issuerAccount, issuerErr := tx.ReadAccountRoot(sb, issuer)
+	var line *state.RippleState
+	lineRead := false
+
 	// Check freeze before returning balance (fhZERO_IF_FROZEN).
 	// If the trust line is frozen or deep frozen, the offer is treated as unfunded.
 	// Reference: rippled accountHolds() lines 407-413:
 	//   if (zeroIfFrozen == fhZERO_IF_FROZEN) {
 	//     if (isFrozen(...) || isDeepFrozen(...)) return false;
 	//   }
-	if offerOwner != issuer {
-		frozen := tx.IsFrozen(sb, offerOwner, tx.Asset{Currency: currency, Issuer: state.EncodeAccountIDSafe(issuer)})
+	if offerOwner != issuer && currency != "" && currency != "XRP" {
+		frozen := tx.IsAccountGlobalFrozen(issuerAccount)
 		if !frozen {
-			frozen, err = s.isDeepFrozen(sb, offerOwner, currency, issuer)
-			if err != nil {
-				return ZeroIOUEitherAmount(currency, state.EncodeAccountIDSafe(issuer)), err
+			var lineErr error
+			line, lineErr = tx.ReadRippleState(sb, offerOwner, issuer, currency)
+			lineRead = true
+			if lineErr != nil {
+				return ZeroIOUEitherAmount(currency, state.EncodeAccountIDSafe(issuer)), fmt.Errorf("deep-freeze trust line: %w", lineErr)
 			}
+			frozen = tx.IsRippleStateFrozenBy(line, issuer, offerOwner) || tx.IsRippleStateDeepFrozen(line)
 		}
 		if frozen {
 			return ZeroIOUEitherAmount(currency, state.EncodeAccountIDSafe(issuer)), nil
 		}
 	}
 	if rules := sb.Rules(); rules != nil && rules.Enabled(amendment.FeatureFixFrozenLPTokenTransfer) {
-		switch tx.LPTokenFrozenForIssuer(sb, offerOwner, issuer) {
-		case tx.LPTokenFrozen, tx.LPTokenAMMUnresolvable:
+		switch mptutil.LPTokenFrozenOf(sb, offerOwner, issuerAccount) {
+		case mptutil.LPTokenFrozen, mptutil.LPTokenAMMUnresolvable:
 			// accountHolds() treats frozen or unresolvable LP backing as zero;
 			// OfferStream then grooms the unfunded offer.
 			return ZeroIOUEitherAmount(currency, state.EncodeAccountIDSafe(issuer)), nil
 		}
 	}
-	if result := mptutil.CanTransferLPToken(sb, offerOwner, offerOwner, issuer); result != ter.TesSUCCESS {
+	if issuerErr != nil || mptutil.CanTransferLPTokenOf(sb, offerOwner, offerOwner, issuerAccount) != ter.TesSUCCESS {
 		return ZeroIOUEitherAmount(currency, state.EncodeAccountIDSafe(issuer)), nil
 	}
 
-	ownerBalance := s.getIOUBalance(sb, offerOwner, issuer, currency)
+	if offerOwner != issuer && !lineRead {
+		line, _ = tx.ReadRippleState(sb, offerOwner, issuer, currency)
+	}
+	ownerBalance := s.getIOUBalance(offerOwner, issuer, currency, line)
 
 	// Subtract deferred credits so self-cross round-trips net to zero, matching
 	// rippled accountHolds() which returns view.balanceHook(account, issuer, amount)
@@ -764,8 +759,9 @@ func (s *BookStep) getOfferFundedAmount(sb *PaymentSandbox, offer *state.LedgerO
 	return ownerBalance, nil
 }
 
-// getIOUBalance returns an account's IOU balance with an issuer
-func (s *BookStep) getIOUBalance(sb *PaymentSandbox, account, issuer [20]byte, currency string) EitherAmount {
+// getIOUBalance returns an account's IOU balance with an issuer, given their
+// trust line as already read (nil when absent or unreadable).
+func (s *BookStep) getIOUBalance(account, issuer [20]byte, currency string, rs *state.RippleState) EitherAmount {
 	issuerStr := state.EncodeAccountIDSafe(issuer)
 
 	if account == issuer {
@@ -773,14 +769,7 @@ func (s *BookStep) getIOUBalance(sb *PaymentSandbox, account, issuer [20]byte, c
 		return NewIOUEitherAmount(tx.NewIssuedAmount(1000000000000000, 15, currency, issuerStr))
 	}
 
-	lineKey := keylet.Line(account, issuer, currency)
-	lineData, err := sb.Read(lineKey)
-	if err != nil || lineData == nil {
-		return ZeroIOUEitherAmount(currency, issuerStr)
-	}
-
-	rs, err := state.ParseRippleState(lineData)
-	if err != nil {
+	if rs == nil {
 		return ZeroIOUEitherAmount(currency, issuerStr)
 	}
 
@@ -901,4 +890,35 @@ func (s *BookStep) shouldRmSmallIncreasedQOffer(sb *PaymentSandbox, offer *state
 	effectiveQuality := QualityFromAmountsWithNumberContext(effectiveIn, effectiveOut, sb.NumberContext())
 	offerQuality := s.offerQuality(offer)
 	return effectiveQuality.WorseThan(offerQuality)
+}
+
+func (s *BookStep) removalDependsOnPriorPass(base, current *PaymentSandbox, key [32]byte) (bool, error) {
+	data, err := base.Read(keylet.Keylet{Key: key})
+	if err != nil || len(data) == 0 {
+		return false, err
+	}
+	offer, err := state.ParseLedgerOffer(data)
+	if err != nil || s.offerExpired(offer) {
+		return false, err
+	}
+	before, err := s.getOfferFundedAmount(base, offer)
+	if err != nil {
+		return false, err
+	}
+	after, err := s.getOfferFundedAmount(current, offer)
+	if err != nil || before.Compare(after) != 0 {
+		return true, err
+	}
+	owner, err := state.DecodeAccountID(offer.Account)
+	if err != nil {
+		return false, err
+	}
+	for _, issue := range [...]Issue{GetIssue(offer.TakerPays), GetIssue(offer.TakerGets)} {
+		if !issue.IsXRP() && !issue.IsMPT &&
+			mptutil.CheckLPTokenAuthorization(base, owner, issue.Issuer, issue.Currency, s.parentCloseTime) == ter.TesSUCCESS &&
+			mptutil.CheckLPTokenAuthorization(current, owner, issue.Issuer, issue.Currency, s.parentCloseTime) != ter.TesSUCCESS {
+			return true, nil
+		}
+	}
+	return false, nil
 }

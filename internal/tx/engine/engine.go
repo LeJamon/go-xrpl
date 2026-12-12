@@ -4,6 +4,7 @@ import (
 	"sync/atomic"
 
 	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/applystate"
@@ -120,6 +121,18 @@ func NewEngine(view applystate.AtomicLedgerView, config txcore.EngineConfig) *En
 	}
 }
 
+// NewEngineForLedger initializes the next metadata index. An open-ledger dry
+// run sees the declared Batch inners even though they have no stored entries.
+func NewEngineForLedger(view *ledger.Ledger, config txcore.EngineConfig) *Engine {
+	engine := NewEngine(view, config)
+	if config.IsViewOpen() && config.ApplyFlags&txcore.TapDRY_RUN != 0 {
+		engine.SetBaseTxCount(view.OpenTxCount())
+	} else {
+		engine.SetBaseTxCount(view.TxCount())
+	}
+	return engine
+}
+
 // InvariantViolationValue describes a detected invariant violation. Exported so
 // test hooks can construct one without importing the invariants package.
 type InvariantViolationValue = invariants.InvariantViolation
@@ -222,13 +235,6 @@ func (e *Engine) SetBaseTxCount(count uint32) {
 	e.txCount.Store(count)
 }
 
-// adjustOwnerCountOnView modifies an account's OwnerCount on a LedgerView.
-// Used by the engine for tecOVERSIZE offer cleanup after the sandbox is discarded.
-// Reference: rippled removeUnfundedOffers() adjusts owner count on the base view.
-func adjustOwnerCountOnView(view txcore.LedgerView, account [20]byte, delta int) {
-	_ = txcore.AdjustOwnerCount(view, account, delta)
-}
-
 // deleteNFTokenOfferOnView deletes an NFTokenOffer from the ledger view,
 // removing it from owner directory, NFTBuys/NFTSells directory, and erasing the SLE.
 // Used for tecEXPIRED re-deletion of expired NFToken offers.
@@ -266,5 +272,5 @@ func deleteNFTokenOfferOnView(view txcore.LedgerView, offerKL keylet.Keylet) {
 	if err := view.Erase(offerKL); err != nil {
 		return
 	}
-	adjustOwnerCountOnView(view, offer.Owner, -1)
+	_ = txcore.AdjustOwnerCount(view, offer.Owner, -1)
 }

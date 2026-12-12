@@ -35,6 +35,10 @@ type outboundCriticalQueueFailureSource interface {
 	OutboundCriticalQueueFailures() (local, shared uint64)
 }
 
+type manifestQueueStatsSource interface {
+	ManifestQueueStats() map[string]any
+}
+
 func (m *PrintMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
 	if ctx.Services == nil || ctx.Services.Ledger() == nil {
 		return nil, rpcInternalInvariantError("print: ledger service unavailable")
@@ -69,6 +73,11 @@ func (m *PrintMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any
 			overlay["outbound_queue"] = map[string]any{
 				"critical_failures_local":  fmt.Sprintf("%d", local),
 				"critical_failures_shared": fmt.Sprintf("%d", shared),
+			}
+		}
+		if stats, ok := ctx.PeerSource.(manifestQueueStatsSource); ok {
+			for key, value := range stats.ManifestQueueStats() {
+				overlay[key] = value
 			}
 		}
 		out["overlay"] = overlay
@@ -266,13 +275,15 @@ func isAllDigits(s string) bool {
 
 // GetCountsMethod handles the get_counts RPC method.
 // Mirrors the subset of rippled GetCounts.cpp that go-xrpl has real data for:
-// the node-store I/O counters, server uptime, and locally-held transactions.
-// rippled's object-type counts, SLE / accepted-ledger cache rates, relational
-// DB sizes and read-thread-pool gauges have no go-xrpl equivalent and are
-// omitted rather than fabricated. The node_* counters are emitted as decimal
-// strings to match rippled's NodeStore::Database::getCountsJson
+// owned runtime object counts, node-store I/O counters, server uptime, and
+// locally-held transactions. Unsupported object types, SLE / accepted-ledger
+// cache rates, relational DB sizes and read-thread-pool gauges are omitted
+// rather than inferred from unrelated metrics. The node_* counters are emitted
+// as decimal strings to match rippled's NodeStore::Database::getCountsJson
 // (Database.cpp:283-288), which stringifies them via std::to_string.
 type GetCountsMethod struct{ adminHandler }
+
+const defaultGetCountsMinCount = 10
 
 // uptimeText renders a duration the way rippled's GetCounts.cpp textTime does:
 // the largest non-zero units in descending order, comma-separated and
@@ -307,6 +318,18 @@ func uptimeText(d time.Duration) string {
 }
 
 func (m *GetCountsMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
+	fields, rpcErr := rawJSONFields(params)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	minCount := defaultGetCountsMinCount
+	if raw, ok := fields["min_count"]; ok {
+		value, valid := jsonCppUInt32Raw(raw)
+		if !valid {
+			return nil, rpcerrors.RpcErrorHandlerException()
+		}
+		minCount = int(int32(value))
+	}
 	if ctx.Services == nil || ctx.Services.Ledger() == nil {
 		return nil, rpcInternalInvariantError("get_counts: ledger service unavailable")
 	}
@@ -327,6 +350,11 @@ func (m *GetCountsMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 	// (GetCounts.cpp:96-100); mirror that gate rather than always emitting 0.
 	if c.LocalTxs > 0 {
 		result["local_txs"] = c.LocalTxs
+	}
+	for name, count := range c.ObjectCounts {
+		if count >= minCount {
+			result[name] = count
+		}
 	}
 
 	if ns := c.NodeStore; ns != nil {

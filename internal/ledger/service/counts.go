@@ -1,18 +1,17 @@
 package service
 
-import "github.com/LeJamon/go-xrpl/shamap"
+import (
+	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/shamap"
+)
 
 // Counts is a snapshot of the runtime counters surfaced by the get_counts RPC.
-// It deliberately includes only counters go-xrpl actually tracks — a strict
-// subset of rippled's GetCounts.cpp: node-store I/O counters and locally-held
-// transactions. rippled's object-type counts, SLE/accepted-ledger caches,
-// node-store caches and uptime have no surfaced go-xrpl equivalent and are
-// omitted rather than fabricated.
 type Counts struct {
-	Standalone bool
-	LocalTxs   int
-	NodeStore  *NodeStoreCounts
-	FullBelow  *FullBelowCounts
+	Standalone   bool
+	LocalTxs     int
+	ObjectCounts map[string]int
+	NodeStore    *NodeStoreCounts
+	FullBelow    *FullBelowCounts
 }
 
 // NodeStoreCounts holds the node store's I/O counters. Fields map 1:1 onto the
@@ -48,18 +47,19 @@ func (s *Service) Counts() Counts {
 	// every close, so it under-reports held txs.
 	s.mu.RLock()
 	localTxs := 0
-	if s.localTxs != nil {
+	if s.UseTxTables() && s.localTxs != nil {
 		localTxs = s.localTxs.Size()
 	}
 	s.mu.RUnlock()
 
 	c := Counts{
-		Standalone: info.Standalone,
-		LocalTxs:   localTxs,
+		Standalone:   info.Standalone,
+		LocalTxs:     localTxs,
+		ObjectCounts: map[string]int{"xrpl::Ledger": ledger.LiveCount()},
 	}
 
 	if s.nodeStore != nil {
-		st := s.nodeStore.Stats()
+		st := s.nodeStore.database().Stats()
 		c.NodeStore = &NodeStoreCounts{
 			Reads:      st.Reads,
 			FetchHits:  st.FetchHits,

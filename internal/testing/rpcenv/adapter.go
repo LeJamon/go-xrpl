@@ -12,12 +12,16 @@ import (
 	"github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	ledgerservice "github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	rpcadapter "github.com/LeJamon/go-xrpl/internal/rpc/adapter"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
+	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 )
@@ -168,6 +172,8 @@ func (a *ledgerAdapter) GetServerInfo() types.LedgerServerInfo {
 	if closed != nil {
 		info.ClosedLedgerSeq = closed.Sequence()
 		info.ClosedLedgerHash = closed.Hash()
+		info.SelectedLedgerFees = closed.Fees()
+		info.SelectedLedgerSmartEscrow = closed.SmartEscrowFees()
 		info.CompleteLedgers = a.completeLedgerRange(closed.Sequence())
 	}
 	if a.haveValidated() {
@@ -235,61 +241,7 @@ func (a *ledgerAdapter) GetLedgerData(ctx context.Context, ledgerIndex string, l
 	if err != nil {
 		return nil, err
 	}
-	if limit == 0 {
-		limit = 200
-	}
-
-	var startKey [32]byte
-	if marker != "" {
-		decoded, decodeErr := hex.DecodeString(marker)
-		if len(marker) != 64 || decodeErr != nil {
-			return nil, svcerr.ErrInvalidMarker
-		}
-		copy(startKey[:], decoded)
-	}
-
-	result := &types.LedgerDataResult{
-		LedgerIndex: target.Sequence(),
-		LedgerHash:  target.Hash(),
-		State:       make([]types.LedgerDataItem, 0, limit),
-		Validated:   validated,
-	}
-	if marker == "" {
-		header := target.Header()
-		result.LedgerHeader = &types.LedgerHeaderInfo{
-			AccountHash:         header.AccountHash,
-			CloseFlags:          header.CloseFlags,
-			CloseTime:           protocol.RippleSeconds(header.CloseTime),
-			CloseTimeHuman:      header.CloseTime.UTC().Format("2006-Jan-02 15:04:05.000000000 UTC"),
-			CloseTimeISO:        protocol.FormatCloseTimeISO(header.CloseTime),
-			CloseTimeResolution: uint32(header.CloseTimeResolution),
-			Closed:              target.IsClosed(),
-			LedgerHash:          header.Hash,
-			LedgerIndex:         header.LedgerIndex,
-			ParentCloseTime:     protocol.RippleSeconds(header.ParentCloseTime),
-			ParentHash:          header.ParentHash,
-			TotalCoins:          header.Drops,
-			TransactionHash:     header.TxHash,
-		}
-	}
-
-	count := uint32(0)
-	err = target.IterateStateFrom(ctx, startKey, func(key [32]byte, data []byte) bool {
-		if count >= limit {
-			result.Marker = protocol.Hash256Hex(ledger.DecrementKey(key))
-			return false
-		}
-		result.State = append(result.State, types.LedgerDataItem{
-			Index: protocol.Hash256Hex(key),
-			Data:  data,
-		})
-		count++
-		return true
-	})
-	if err != nil {
-		return nil, err
-	}
-	return result, nil
+	return rpcadapter.GetLedgerDataForLedger(ctx, target, validated, limit, marker)
 }
 
 func (a *ledgerAdapter) GetClosedLedgerView() (types.LedgerStateView, error) {
@@ -328,7 +280,7 @@ func (a *ledgerAdapter) SubmitTransaction(_ []byte, _ string) (*types.SubmitResu
 	return nil, errNotImplemented
 }
 
-func (a *ledgerAdapter) SimulateTransaction(_ []byte) (*types.SubmitResult, error) {
+func (a *ledgerAdapter) SimulateTransaction(_ tx.Transaction) (*types.SubmitResult, error) {
 	return nil, errNotImplemented
 }
 
@@ -344,7 +296,7 @@ func (a *ledgerAdapter) GetTransactionHistory(_ context.Context, _ uint32) (*typ
 	return nil, errNotImplemented
 }
 
-func (a *ledgerAdapter) GetAutofillFee(_ []byte, _ bool, _, _ int) (uint64, error) {
+func (a *ledgerAdapter) GetAutofillFee(_ tx.Transaction, _ bool, _, _ int) (uint64, error) {
 	return 0, errNotImplemented
 }
 
@@ -416,17 +368,61 @@ func (a *ledgerAdapter) GetAccountInfo(ctx context.Context, account string, ledg
 	}, nil
 }
 
-// Methods below return errNotImplemented. To wire one up, follow the
-// GetAccountInfo pattern above: derive the keylet, read the SLE, parse
-// it, and convert to the result type. The production adapter package has the
-// canonical service-to-types conversions for reference.
-
-func (a *ledgerAdapter) GetAccountLines(_ context.Context, _ string, _ string, _ string, _ uint32, _ string) (*types.AccountLinesResult, error) {
-	return nil, errNotImplemented
+func (a *ledgerAdapter) queryLedger(ctx context.Context, ledgerIndex string) (*ledger.Ledger, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	return a.resolveLedger(ledgerIndex)
 }
 
-func (a *ledgerAdapter) GetAccountOffers(_ context.Context, _ string, _ string, _ uint32, _ string) (*types.AccountOffersResult, error) {
-	return nil, errNotImplemented
+func (a *ledgerAdapter) GetAccountLines(ctx context.Context, account string, ledgerIndex string, peer string, limit uint32, marker string) (*types.AccountLinesResult, error) {
+	target, validated, err := a.queryLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
+	}
+	result, err := query.AccountLines(ctx, target, validated, account, peer, limit, marker)
+	if err != nil {
+		return nil, err
+	}
+	lines := make([]types.TrustLine, len(result.Lines))
+	for i, line := range result.Lines {
+		lines[i] = types.TrustLine{
+			Account: line.Account, Balance: line.Balance, Currency: line.Currency,
+			Limit: line.Limit, LimitPeer: line.LimitPeer,
+			QualityIn: line.QualityIn, QualityOut: line.QualityOut,
+			NoRipple: line.NoRipple, NoRipplePeer: line.NoRipplePeer,
+			Authorized: line.Authorized, PeerAuthorized: line.PeerAuthorized,
+			Freeze: line.Freeze, FreezePeer: line.FreezePeer,
+			DeepFreeze: line.DeepFreeze, DeepFreezePeer: line.DeepFreezePeer,
+			HasReserve: line.HasReserve,
+		}
+	}
+	return &types.AccountLinesResult{
+		Account: result.Account, Lines: lines, LedgerIndex: result.LedgerIndex,
+		LedgerHash: result.LedgerHash, Validated: result.Validated, Marker: result.Marker,
+	}, nil
+}
+
+func (a *ledgerAdapter) GetAccountOffers(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*types.AccountOffersResult, error) {
+	target, validated, err := a.queryLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
+	}
+	result, err := query.AccountOffers(ctx, target, validated, account, limit, marker)
+	if err != nil {
+		return nil, err
+	}
+	offers := make([]types.AccountOffer, len(result.Offers))
+	for i, offer := range result.Offers {
+		offers[i] = types.AccountOffer{
+			Flags: offer.Flags, Seq: offer.Seq, TakerGets: offer.TakerGets,
+			TakerPays: offer.TakerPays, Quality: offer.Quality, Expiration: offer.Expiration,
+		}
+	}
+	return &types.AccountOffersResult{
+		Account: result.Account, Offers: offers, LedgerIndex: result.LedgerIndex,
+		LedgerHash: result.LedgerHash, Validated: result.Validated, Marker: result.Marker,
+	}, nil
 }
 
 func (a *ledgerAdapter) GetAccountTransactions(ctx context.Context, account string, ledgerMin, ledgerMax int64, limit uint32, marker *types.AccountTxMarker, forward bool) (*types.AccountTxResult, error) {
@@ -618,29 +614,35 @@ func filterRPCEnvAccountTransactions(account string, accountID relationaldb.Acco
 	return result, nil
 }
 
-func (a *ledgerAdapter) GetAccountChannels(_ context.Context, _ string, _ string, _ string, _ uint32, _ string) (*types.AccountChannelsResult, error) {
-	return nil, errNotImplemented
+func (a *ledgerAdapter) GetAccountChannels(ctx context.Context, account, destination, ledgerIndex string, limit uint32, marker string) (*types.AccountChannelsResult, error) {
+	target, validated, err := a.queryLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
+	}
+	result, err := query.AccountChannels(ctx, target, validated, account, destination, limit, marker)
+	if err != nil {
+		return nil, err
+	}
+	channels := make([]types.AccountChannel, len(result.Channels))
+	for i, channel := range result.Channels {
+		channels[i] = types.AccountChannel(channel)
+	}
+	return &types.AccountChannelsResult{
+		Account: result.Account, Channels: channels, LedgerIndex: result.LedgerIndex,
+		LedgerHash: result.LedgerHash, Validated: result.Validated, Marker: result.Marker, Limit: result.Limit,
+	}, nil
 }
 
 func (a *ledgerAdapter) GetAccountCurrencies(_ context.Context, _ string, _ string) (*types.AccountCurrenciesResult, error) {
 	return nil, errNotImplemented
 }
 
-func (a *ledgerAdapter) GetAccountObjects(ctx context.Context, account, ledgerIndex, objectType string, limit uint32, marker string) (*types.AccountObjectsResult, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	target, validated, err := a.resolveLedger(ledgerIndex)
+func (a *ledgerAdapter) GetAccountObjects(ctx context.Context, account, ledgerIndex string, filter []entry.Type, limit uint32, marker string) (*types.AccountObjectsResult, error) {
+	target, validated, err := a.queryLedger(ctx, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}
-	_, accountIDBytes, err := addresscodec.DecodeClassicAddressToAccountID(account)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", svcerr.ErrAccountMalformed, err)
-	}
-	var accountID [20]byte
-	copy(accountID[:], accountIDBytes)
-	result, err := ledgerservice.QueryAccountObjects(ctx, target, account, accountID, validated, objectType, limit, marker)
+	result, err := query.AccountObjects(ctx, target, validated, account, filter, limit, marker)
 	if err != nil {
 		return nil, err
 	}
@@ -675,10 +677,6 @@ func (a *ledgerAdapter) GetGatewayBalances(_ context.Context, _ string, _ []stri
 }
 
 func (a *ledgerAdapter) GetNoRippleCheck(_ context.Context, _ string, _ string, _ string, _ uint32, _ bool) (*types.NoRippleCheckResult, error) {
-	return nil, errNotImplemented
-}
-
-func (a *ledgerAdapter) GetDepositAuthorized(_ context.Context, _ string, _ string, _ string, _ []string) (*types.DepositAuthorizedResult, error) {
 	return nil, errNotImplemented
 }
 
@@ -737,6 +735,14 @@ func (r *ledgerReaderAdapter) ForEachTransaction(fn func(txHash [32]byte, txData
 
 func (r *ledgerReaderAdapter) GetLedgerTransaction(txHash [32]byte) ([]byte, bool, error) {
 	return r.l.GetTransaction(txHash)
+}
+
+func (r *ledgerReaderAdapter) GetLedgerData(ctx context.Context, limit uint32, marker string) (*types.LedgerDataResult, error) {
+	return rpcadapter.GetLedgerDataForLedger(ctx, r.l, r.IsValidated(), limit, marker)
+}
+
+func (r *ledgerReaderAdapter) DepositAuthorized(ctx context.Context, sourceAccount, destinationAccount string, credentials []string) (bool, error) {
+	return query.DepositAuthorized(ctx, r.l, sourceAccount, destinationAccount, credentials)
 }
 
 func (r *ledgerReaderAdapter) LedgerAmendmentRules() *amendment.Rules {

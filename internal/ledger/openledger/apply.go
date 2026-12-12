@@ -166,6 +166,18 @@ type ApplyConfig struct {
 // inline-queueing during a replay would re-enter the queue path we are
 // supposed to be draining.
 
+// errTransactionApply marks a failure confined to one transaction's staged
+// apply; the view is left untouched.
+var errTransactionApply = errors.New("transaction apply failed")
+
+// dropsTransaction reports whether err drops only the failing transaction, as
+// rippled does for an exception while building a ledger or on the open
+// ledger's initial pass. Storage causes stay fatal: without the read the node
+// cannot know the transaction's outcome, so it must not close without it.
+func dropsTransaction(err error, mode Mode, retryPass bool) bool {
+	return errors.Is(err, errTransactionApply) && (mode == BuildLedgerMode || !retryPass)
+}
+
 // applyAndClassify runs a single transaction through bp. Applied results are
 // successful regardless of TER; tef/tem/tel results fail; all other non-applied
 // results retry. The engine's apply flags decide whether a tec result is applied.
@@ -182,7 +194,7 @@ func applyAndClassify(bp *txengine.BlockProcessor, transaction tx.Transaction, b
 			"mode", mode,
 			"hash", fmt.Sprintf("%x", result.Hash[:8]),
 			"err", applyErr)
-		return ResultFailure, applyErr
+		return ResultFailure, fmt.Errorf("%w: %w", errTransactionApply, applyErr)
 	}
 	if result.ApplyResult.Cause != nil {
 		logger.Warn("transaction execution cause — staged ledger discarded",
@@ -208,10 +220,13 @@ func applyAndClassify(bp *txengine.BlockProcessor, transaction tx.Transaction, b
 // retry parameter (sets tapRETRY so tec results land in retries instead of
 // committing).
 func applyOneSingle(view *ledger.Ledger, transaction tx.Transaction, blob []byte, retry bool, cfg ApplyConfig) Result {
+	ledgerFees := view.Fees()
 	engineConfig := tx.EngineConfig{
 		BaseFee:                 cfg.BaseFee,
 		ReserveBase:             cfg.ReserveBase,
 		ReserveIncrement:        cfg.ReserveIncrement,
+		SmartEscrow:             ledgerFees.EffectiveSmartEscrowFees(),
+		SmartEscrowSet:          ledgerFees.SmartEscrowSet,
 		LedgerSequence:          cfg.LedgerSequence,
 		NetworkID:               cfg.NetworkID,
 		ParentCloseTime:         cfg.ParentCloseTime,
@@ -232,13 +247,7 @@ func applyOneSingle(view *ledger.Ledger, transaction tx.Transaction, blob []byte
 	if retry {
 		engineConfig.ApplyFlags |= tx.TapRETRY
 	}
-	engine := txengine.NewEngine(view, engineConfig)
-	// Seed the engine's txCount from the view so the TransactionIndex assigned
-	// to this tx reflects all txs already in the open view — mirrors rippled's
-	// OpenView::txCount() = baseTxCount_ + txs_.size(). Without this seed, a
-	// non-TxQ Submit path hitting applyOneSingle twice in a row on the same
-	// view would assign TransactionIndex=0 to both txs.
-	engine.SetBaseTxCount(view.TxCount())
+	engine := txengine.NewEngineForLedger(view, engineConfig)
 	bp := txengine.NewBlockProcessor(engine)
 	logger := cfg.Logger
 	if logger == nil {
@@ -461,10 +470,13 @@ func applyTxsWithOwnership(
 	}
 
 	buildEngine := func(certainRetry, skipSig bool) *txengine.BlockProcessor {
+		ledgerFees := view.Fees()
 		engineConfig := tx.EngineConfig{
 			BaseFee:                 cfg.BaseFee,
 			ReserveBase:             cfg.ReserveBase,
 			ReserveIncrement:        cfg.ReserveIncrement,
+			SmartEscrow:             ledgerFees.EffectiveSmartEscrowFees(),
+			SmartEscrowSet:          ledgerFees.SmartEscrowSet,
 			LedgerSequence:          cfg.LedgerSequence,
 			NetworkID:               cfg.NetworkID,
 			ParentCloseTime:         cfg.ParentCloseTime,
@@ -485,20 +497,10 @@ func applyTxsWithOwnership(
 		if certainRetry {
 			engineConfig.ApplyFlags |= tx.TapRETRY
 		}
-		engine := txengine.NewEngine(view, engineConfig)
+		engine := txengine.NewEngineForLedger(view, engineConfig)
 		if cfg.ApplyObserver != nil {
 			engine.SetApplyObserverForTest(cfg.ApplyObserver)
 		}
-		// Issue #470: the per-pass engine's txCount starts at 0. Without
-		// re-seeding from the view's current tx count, txs committed on a
-		// retry pass would re-use TxIndex values already assigned to txs
-		// from the initial pass, producing duplicate TransactionIndex
-		// values in metadata — observable as identical TxIndex on
-		// different txs in the same ledger, which forks the SHAMap
-		// tx+meta root from rippled. Mirrors rippled OpenView::txCount()
-		// = baseTxCount_ + txs_.size() where baseTxCount_ accumulates
-		// across the build's apply passes.
-		engine.SetBaseTxCount(view.TxCount())
 		return txengine.NewBlockProcessor(engine)
 	}
 
@@ -519,6 +521,9 @@ func applyTxsWithOwnership(
 		}
 		class, err := applyObserved(bp, parsed[i], ptx.Blob, "initial", 0, ptx.Hash)
 		if err != nil {
+			if dropsTransaction(err, cfg.Mode, false) {
+				continue
+			}
 			return fmt.Errorf("openledger.ApplyTxs: apply transaction %x on initial pass: %w", ptx.Hash, err)
 		}
 		switch class {
@@ -559,6 +564,9 @@ func applyTxsWithOwnership(
 			ptx := candidate.pending
 			class, err := applyObserved(bp, candidate.parsed, ptx.Blob, "retry", pass+1, ptx.Hash)
 			if err != nil {
+				if dropsTransaction(err, cfg.Mode, true) {
+					continue
+				}
 				return fmt.Errorf(
 					"openledger.ApplyTxs: apply transaction %x on retry pass %d: %w",
 					ptx.Hash,

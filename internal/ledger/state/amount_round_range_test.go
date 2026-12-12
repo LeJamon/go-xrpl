@@ -14,15 +14,12 @@ const outOfRangeMsg = "Native currency amount out of range"
 // TestCanonicalizeDropsMaxNative locks the cMaxNativeN (10^17) boundary on the
 // native canonicalize helpers, mirroring STAmount::canonicalize. A magnitude of
 // exactly MaxNativeDrops is in range; one drop over, or a scale-up offset above
-// 17, is rejected — both for the round-away-from-zero (CanonicalizeDrops{,Strict})
+// 17, is rejected — both for the round-away-from-zero (CanonicalizeDrops)
 // and the no-round (canonicalizeDropsNoRound) tails.
 func TestCanonicalizeDropsMaxNative(t *testing.T) {
 	// 1e16 scaled up by one decade lands exactly on cMaxNativeN: in range.
 	if got := CanonicalizeDrops(10_000_000_000_000_000, 1); got != maxNativeDrops {
 		t.Fatalf("CanonicalizeDrops at cMaxNativeN = %d, want %d", got, maxNativeDrops)
-	}
-	if got := CanonicalizeDropsStrict(10_000_000_000_000_000, 1, true); got != maxNativeDrops {
-		t.Fatalf("CanonicalizeDropsStrict at cMaxNativeN = %d, want %d", got, maxNativeDrops)
 	}
 
 	// One drop over the ceiling must be rejected, not returned.
@@ -32,8 +29,6 @@ func TestCanonicalizeDropsMaxNative(t *testing.T) {
 	}{
 		{"CanonicalizeDrops over ceiling", func() int64 { return CanonicalizeDrops(10_000_000_000_000_001, 1) }},
 		{"CanonicalizeDrops offset>17", func() int64 { return CanonicalizeDrops(1, 18) }},
-		{"CanonicalizeDropsStrict over ceiling", func() int64 { return CanonicalizeDropsStrict(10_000_000_000_000_001, 1, false) }},
-		{"CanonicalizeDropsStrict offset>17", func() int64 { return CanonicalizeDropsStrict(1, 18, true) }},
 		{"canonicalizeDropsNoRound truncate over ceiling", func() int64 {
 			return canonicalizeDropsNoRound(
 				20_000_000_000_000_000,

@@ -38,7 +38,7 @@ func TestCompleteLedgers_EvictedSequenceLoadsFromNodeStore(t *testing.T) {
 	require.Equal(t, want.Hash(), got.Hash())
 	require.True(t, got.IsValidated())
 
-	selected, validated, err := svc.getLedgerForQuery(strconv.FormatUint(uint64(want.Sequence()), 10))
+	selected, validated, err := svc.ResolveLedger(t.Context(), strconv.FormatUint(uint64(want.Sequence()), 10))
 	require.NoError(t, err)
 	require.True(t, validated)
 	require.Equal(t, want.Hash(), selected.Hash())

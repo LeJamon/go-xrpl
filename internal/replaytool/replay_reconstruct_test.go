@@ -299,9 +299,9 @@ func TestDivergingObjects(t *testing.T) {
 	goxrpl := putAll(t, map[[32]byte][]byte{idxSame: same, idxDiff: goDiff, idxOnlyGo: goOnly})
 	mainnet := putAll(t, map[[32]byte][]byte{idxSame: same, idxDiff: mainDiff})
 
-	diverging, err := divergingObjects(goxrpl, mainnet)
+	diverging, _, err := divergingObjectsContext(context.Background(), goxrpl, mainnet)
 	if err != nil {
-		t.Fatalf("divergingObjects: %v", err)
+		t.Fatalf("divergingObjectsContext: %v", err)
 	}
 
 	byIndex := map[string]divergingObject{}
@@ -1542,7 +1542,7 @@ func TestRecordMembership_LastOperationWins(t *testing.T) {
 // or the issuer page's sfIndexes diverges from mainnet.
 func TestReconstructFromMeta_EscrowIssuerDir(t *testing.T) {
 	const destination = "rrrrrrrrrrrrrrrrrrrrBZbvji"
-	const issuer = "rrrrrrrrrrrrrrrrrrrrrhoLvTp"
+	const issuer = "r3kmLJN5D28dHuH8vZNUZpMC43pEHpaocV"
 
 	issuerID, err := state.DecodeAccountID(issuer)
 	if err != nil {
@@ -2109,6 +2109,9 @@ func TestReconstructFromMeta_LoanBrokerVaultResolutionErrors(t *testing.T) {
 			entries: map[[32]byte][]byte{vaultKey: encodeSLE(t, map[string]any{
 				"LedgerEntryType": "Vault", "Flags": 0, "Sequence": uint32(1),
 				"OwnerNode": "0", "Owner": testAccount,
+				"Asset":      map[string]any{"currency": "XRP"},
+				"ShareMPTID": strings.Repeat("0", 48), "WithdrawalPolicy": 1,
+				"PreviousTxnID": strings.Repeat("0", 64), "PreviousTxnLgrSeq": uint32(0),
 			})},
 			want: "required field Account is missing",
 		},

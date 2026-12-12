@@ -6,11 +6,13 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/testing/payment"
 	"github.com/LeJamon/go-xrpl/internal/testing/rpcenv"
 	"github.com/LeJamon/go-xrpl/internal/testing/trustset"
 	"github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/stretchr/testify/require"
 )
 
@@ -231,6 +233,26 @@ func TestRipplePathFind_ParseErrors(t *testing.T) {
 			wantError: "srcCurMalformed", wantCode: 69,
 		},
 		{
+			name: "source_currencies null currency",
+			params: map[string]any{
+				"source_account":      alice.Address,
+				"destination_account": bob.Address,
+				"destination_amount":  usd5,
+				"source_currencies":   []map[string]any{{"currency": nil}},
+			},
+			wantError: "srcCurMalformed", wantCode: 69,
+		},
+		{
+			name: "source_currencies MPT with issuer",
+			params: map[string]any{
+				"source_account":      alice.Address,
+				"destination_account": bob.Address,
+				"destination_amount":  usd5,
+				"source_currencies":   []map[string]any{{"mpt_issuance_id": "0", "issuer": gw.Address}},
+			},
+			wantError: "srcCurMalformed", wantCode: 69,
+		},
+		{
 			name: "source_currencies XRP with issuer",
 			params: map[string]any{
 				"source_account":      alice.Address,
@@ -288,6 +310,14 @@ func TestRipplePathFind_LedgerChecks(t *testing.T) {
 	env, gw, alice, bob := newPathFindEnv(t)
 	ghost := jtx.NewAccount("ghost") // never funded
 
+	partial, err := binarycodec.EncodeBytes(map[string]any{
+		"LedgerEntryType": "FeeSettings", "Flags": uint32(0), "BaseFeeDrops": "17",
+	})
+	require.NoError(t, err)
+	require.NoError(t, env.Ledger().Update(keylet.Fees(), partial))
+	env.Close()
+	require.EqualValues(t, env.ReserveBase(), env.LastClosedLedger().Fees().Reserve)
+
 	t.Run("source account not found", func(t *testing.T) {
 		_, rpcErr := env.RPC("ripple_path_find", map[string]any{
 			"source_account":      ghost.Address,
@@ -319,6 +349,7 @@ func TestRipplePathFind_LedgerChecks(t *testing.T) {
 		})
 		require.NotNil(t, rpcErr)
 		require.Equal(t, "dstAmtMalformed", rpcErr.ErrorString)
+		require.Equal(t, 51, rpcErr.Code)
 	})
 
 	t.Run("XRP at reserve to non-existent destination", func(t *testing.T) {
@@ -330,11 +361,51 @@ func TestRipplePathFind_LedgerChecks(t *testing.T) {
 		})
 		require.Nil(t, rpcErr)
 		resp := asJSONMap(t, result)
-		// XRP to XRP never needs explicit path steps.
-		for _, a := range resp["alternatives"].([]any) {
-			require.Empty(t, a.(map[string]any)["paths_computed"])
-		}
+		require.Equal(t, []any{}, resp["alternatives"])
 	})
+}
+
+func TestRipplePathFind_XRPToXRPHasNoAlternative(t *testing.T) {
+	env, _, alice, bob := newPathFindEnv(t)
+
+	for _, tc := range []struct {
+		name   string
+		params map[string]any
+	}{
+		{
+			name: "account source currencies",
+			params: map[string]any{
+				"source_account":      alice.Address,
+				"destination_account": bob.Address,
+				"destination_amount":  "1000000",
+			},
+		},
+		{
+			name: "XRP source currency",
+			params: map[string]any{
+				"source_account":      alice.Address,
+				"destination_account": bob.Address,
+				"destination_amount":  "1000000",
+				"source_currencies":   []map[string]any{{"currency": "XRP"}},
+			},
+		},
+		{
+			name: "convert all with XRP send_max",
+			params: map[string]any{
+				"source_account":      alice.Address,
+				"destination_account": bob.Address,
+				"destination_amount":  "-1",
+				"send_max":            "1000000",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, rpcErr := env.RPC("ripple_path_find", tc.params)
+			require.Nil(t, rpcErr)
+			resp := asJSONMap(t, result)
+			require.Equal(t, []any{}, resp["alternatives"])
+		})
+	}
 }
 
 // TestRipplePathFind_LedgerSelection covers explicit ledger_index /

@@ -60,7 +60,7 @@ func TestApplyListCommitRejectsManifestStateChangedDuringVerification(t *testing
 			result <- d
 		}()
 		<-entered
-		got := publisherCache.ApplyManifest(parsedRevocation)
+		got := publisherCache.ApplyManifest(parsedRevocation, manifest.Uncapped)
 		close(release)
 		if got != manifest.Accepted {
 			t.Fatalf("revocation ApplyManifest: got %s", got)
@@ -107,7 +107,7 @@ func TestApplyListCommitRejectsManifestStateChangedDuringVerification(t *testing
 			result <- d
 		}()
 		<-entered
-		got := publisherCache.ApplyManifest(parsedRotation)
+		got := publisherCache.ApplyManifest(parsedRotation, manifest.Uncapped)
 		close(release)
 		if got != manifest.Accepted {
 			t.Fatalf("rotation ApplyManifest: got %s", got)

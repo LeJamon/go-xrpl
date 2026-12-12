@@ -1,7 +1,6 @@
 package adaptor
 
 import (
-	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,17 +13,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-type proposalAdmissionEngine struct {
-	mockEngine
-	err   error
-	calls int
-}
-
-func (e *proposalAdmissionEngine) OnProposal(*consensus.Proposal, uint64) error {
-	e.calls++
-	return e.err
-}
 
 // TestMessageSuppression_ObserveReturnsLastSeen pins R5.7: observe()
 // must return both first-seen and the prior observation time so the
@@ -180,11 +168,13 @@ func TestMessageSuppression_AllowRetryRemovesWholeEntry(t *testing.T) {
 	assert.False(t, s.peerHasHash(hash, 11))
 }
 
-func TestProposalSuppression_AdmitsOnlyAfterEngineAcceptance(t *testing.T) {
-	router, _ := newRetryRouter(t)
-	engine := &proposalAdmissionEngine{err: errors.New("invalid proposal")}
-	router.engine = engine
-	router.catchupReplay.engine = router.engine
+func TestProposalSuppression_RetainsInvalidProposalAndEvictsOldest(t *testing.T) {
+	engineCalls := 0
+	engine := &mockEngine{onProposal: func(*consensus.Proposal, uint64) error {
+		engineCalls++
+		return consensus.ErrInvalidProposalSignature
+	}}
+	router := newRouterFixture(t, withEngine(engine), withInbox(make(chan *peermanagement.InboundMessage, 1))).router
 	router.messageSeen = newMessageSuppression(time.Minute, 2)
 
 	first := [32]byte{1}
@@ -209,17 +199,12 @@ func TestProposalSuppression_AdmitsOnlyAfterEngineAcceptance(t *testing.T) {
 	}
 
 	router.handleProposal(inbound)
-	assert.NotContains(t, router.messageSeen.entries, hash)
-	assert.Contains(t, router.messageSeen.entries, first)
+	assert.Contains(t, router.messageSeen.entries, hash)
+	assert.NotContains(t, router.messageSeen.entries, first)
 	assert.Contains(t, router.messageSeen.entries, second)
 
-	engine.err = nil
 	router.handleProposal(inbound)
-	require.Contains(t, router.messageSeen.entries, hash)
-	assert.Equal(t, 2, engine.calls)
-
-	router.handleProposal(inbound)
-	assert.Equal(t, 2, engine.calls, "accepted duplicate must bypass the engine")
+	assert.Equal(t, 1, engineCalls, "invalid proposal duplicate must bypass the engine")
 }
 
 func TestTransactionSuppressionClaimIsAtomic(t *testing.T) {

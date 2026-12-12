@@ -11,6 +11,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
+	"github.com/LeJamon/go-xrpl/internal/ledger/inbound/inboundtest"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
@@ -36,7 +37,7 @@ func buildCanonicalReplayPaymentSuccessors(
 	parent *ledger.Ledger,
 ) (*service.Service, *ledger.Ledger, *ledger.Ledger) {
 	t.Helper()
-	builder := newTestLedgerService(t)
+	builder := newTestService(t)
 	t.Cleanup(builder.Stop)
 	require.NoError(t, builder.SwitchToPreferredLedger(parent))
 
@@ -116,7 +117,9 @@ func replayPeerSnapshot(t *testing.T, acquisition *inbound.Ledger, peerID uint64
 
 func TestReplayHeadTailRecoversCanonicalPaymentSuccessor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		router, adaptor, sender, svc := makeRouter(t)
+		clock := inboundtest.NewFakeClock(time.Unix(1_700_000_000, 0))
+		f := newRouterFixture(t, withHeaderRequests(), withNetwork(func(n *routerNetworkConfig) { n.inboundClock = clock }))
+		router, adaptor, svc := f.router, f.adaptor, f.svc
 		t.Cleanup(svc.Stop)
 		parent := svc.GetClosedLedger()
 		require.NotNil(t, parent)
@@ -133,9 +136,6 @@ func TestReplayHeadTailRecoversCanonicalPaymentSuccessor(t *testing.T) {
 		coordinator.engine = engine
 		coordinator.recordSeqHash(first.Sequence(), first.Hash(), parent.Hash(), true)
 		coordinator.recordSeqHash(second.Sequence(), second.Hash(), first.Hash(), true)
-		sender.mu.Lock()
-		sender.peerSupportsReplay = false
-		sender.mu.Unlock()
 		trackCatchupPeer(router, 7, second.Sequence(), second.Hash())
 		trackCatchupPeer(router, 8, second.Sequence(), second.Hash())
 
@@ -191,7 +191,7 @@ func TestReplayHeadTailRecoversCanonicalPaymentSuccessor(t *testing.T) {
 		require.False(t, tailReady.IsZero(), "successor completion must be retained behind the blocked head")
 
 		require.True(t, head.AddPeer(8))
-		time.Sleep(time.Second)
+		clock.Advance(time.Second)
 		coordinator.retryReplayHeadTail(time.Now())
 		synctest.Wait()
 		headSnapshot = head.Snapshot()

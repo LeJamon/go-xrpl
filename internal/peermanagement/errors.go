@@ -165,15 +165,6 @@ func (e *PeerError) Unwrap() error {
 	return e.Err
 }
 
-// NewPeerError creates a new PeerError.
-func NewPeerError(peerID PeerID, op string, err error) *PeerError {
-	return &PeerError{
-		PeerID: peerID,
-		Op:     op,
-		Err:    err,
-	}
-}
-
 // NewEndpointError creates a new PeerError with endpoint context.
 func NewEndpointError(endpoint Endpoint, op string, err error) *PeerError {
 	return &PeerError{

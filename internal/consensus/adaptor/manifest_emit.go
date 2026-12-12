@@ -28,8 +28,8 @@ type manifestSender interface {
 var _ manifestSender = (*peermanagement.Overlay)(nil)
 
 const (
-	manifestFrameTargetSize = 1 << 20
-	manifestFrameMaxEntries = 100
+	manifestFrameTargetSize = message.HeaderSizeUncompressed + message.DefaultMaxManifestPayload
+	manifestFrameMaxEntries = message.ManifestFrameTargetEntries
 )
 
 // encodeManifestsFrame wraps one or more wire-format manifest STObjects
@@ -222,7 +222,7 @@ func (c *catchupReplayCoordinator) addPeerToActiveAcquisitions(peerID uint64) {
 			continue
 		}
 		if ledger.State() == inbound.StateWantBase {
-			c.requestLedgerBaseFromPeer(ledger, peerID, "failed to request ledger base from added peer")
+			c.requestLedgerBaseFromPeer(ledger, peerID, "failed to request ledger base from added peer", c.onPeerDisconnect)
 			continue
 		}
 		if c.submitAcquisitionWork(ledger, acquisitionWorkEvent{kind: acquisitionWorkAdded, peerID: peerID}) {
@@ -238,7 +238,7 @@ func (r *Router) addPeerToActiveAcquisitions(peerID uint64) {
 	}
 }
 
-// cachedManifestFrames returns the encoded TMManifests frames for the
+// cachedManifestSnapshot returns the encoded TMManifests frames for the
 // current state of the manifest cache, building it on demand and
 // reusing it across calls until the cache's Sequence advances — so a
 // burst of post-handshake emissions reuses the same encoded bytes
@@ -247,11 +247,6 @@ func (r *Router) addPeerToActiveAcquisitions(peerID uint64) {
 // Returns nil when the cache is unwired, empty, or fails to encode.
 // Encode failures are NOT cached so a transient error doesn't pin a
 // stale frame; the next caller re-attempts.
-func (r *Router) cachedManifestFrames() [][]byte {
-	frames, _ := r.cachedManifestSnapshot()
-	return frames
-}
-
 func (r *Router) cachedManifestSnapshot() ([][]byte, [][32]byte) {
 	if r.manifests == nil {
 		return nil, nil
@@ -305,10 +300,12 @@ func (r *Router) cachedManifestSnapshot() ([][]byte, [][32]byte) {
 }
 
 // selectManifestSnapshot returns all currently listed/trusted manifests and
-// only the configured number of unlisted entries. Selection precedes the
-// shuffle so listed entries cannot be displaced by random ordering.
+// only the configured number of unlisted entries. Probation entries are
+// already excluded by RelaySnapshot, before trust classification. Selection
+// precedes the shuffle so listed entries cannot be displaced by random
+// ordering.
 func (r *Router) selectManifestSnapshot() ([][]byte, [][32]byte, [32]byte) {
-	entries := r.manifests.Snapshot()
+	entries := r.manifests.RelaySnapshot()
 	if len(entries) == 0 {
 		return nil, nil, [32]byte{}
 	}

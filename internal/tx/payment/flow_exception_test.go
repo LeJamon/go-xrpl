@@ -5,6 +5,7 @@ import (
 	"maps"
 	"testing"
 
+	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
@@ -84,6 +85,23 @@ func TestRippleCalculateDoesNotHideUnexpectedPanics(t *testing.T) {
 	require.Panics(t, func() { run() })
 }
 
+func TestAmountOverflowPanic(t *testing.T) {
+	require.True(t, isAmountOverflowPanic("IOUAmount overflow"))
+	require.True(t, isAmountOverflowPanic(errors.New("XRPLNumber::multiplication overflow")))
+	require.True(t, isAmountOverflowPanic("XRPLNumber::addition overflow"))
+	require.True(t, isAmountOverflowPanic("XRPLNumber: divide by zero"))
+	for _, message := range []string{
+		"Native currency amount out of range", "Native value overflow",
+		"MPT amount out of range", "MPT value overflow",
+	} {
+		require.False(t, isAmountOverflowPanic(message), message)
+		require.True(t, IsFlowArithmeticPanic(message), message)
+	}
+	require.False(t, isAmountOverflowPanic(errors.New("storage cache overflow")))
+	require.False(t, isAmountOverflowPanic("runtime error: index out of range [1] with length 1"))
+	require.False(t, isAmountOverflowPanic("division by zero"))
+}
+
 func exceptionPayment(t *testing.T, stage string, raise func()) (*paymentFlowExceptionView, func() RippleCalculateResult) {
 	t.Helper()
 	src, dst, issuer := [20]byte{1}, [20]byte{2}, [20]byte{3}
@@ -94,7 +112,7 @@ func exceptionPayment(t *testing.T, stage string, raise func()) (*paymentFlowExc
 	view.createTrustLine(dst, issuer, "USD", 0, 100, 100)
 	return view, func() RippleCalculateResult {
 		sendMax := tx.NewXRPAmount(90_000_000)
-		return RippleCalculate(view, src, dst,
+		return RippleCalculate(newPaymentSandbox(view, drops.DefaultFees()), src, dst,
 			tx.NewIssuedAmount(20, 0, "USD", state.EncodeAccountIDSafe(issuer)),
 			&sendMax, nil, true, true, false, [32]byte{1}, 21485530)
 	}

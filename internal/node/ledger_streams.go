@@ -1,11 +1,9 @@
 package node
 
 import (
-	"encoding/hex"
-	"strings"
-
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/rpc"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
@@ -14,7 +12,7 @@ import (
 
 type ledgerInfoService interface {
 	GetValidatedLedger() *ledger.Ledger
-	GetServerInfo() service.ServerInfo
+	GetServerInfo() query.ServerInfo
 }
 
 type ledgerInfoAdapter struct {
@@ -49,9 +47,10 @@ func (a *ledgerInfoAdapter) GetCurrentLedgerInfo() *types.LedgerSubscribeInfo {
 	xrpFeesEnabled := validatedLedger.Rules() != nil && validatedLedger.Rules().XRPFeesEnabled()
 
 	return &types.LedgerSubscribeInfo{
+		SmartEscrowFields:       types.LedgerSmartEscrowFields(validatedLedger.SmartEscrowFees()),
 		LedgerAvailable:         true,
 		LedgerIndex:             validatedLedger.Sequence(),
-		LedgerHash:              upperHex(hash[:]),
+		LedgerHash:              protocol.UpperHex(hash[:]),
 		LedgerTime:              ledgerTime,
 		FeeBase:                 jsonClippedXRPAmount(int64(baseFee)),
 		FeeRef:                  deprecatedFeeReferenceUnits,
@@ -75,7 +74,7 @@ func serverPublishesValidatedRange(state string) bool {
 	}
 }
 
-func buildLedgerCloseEvent(event *service.LedgerAcceptedEvent, serverInfo service.ServerInfo) *rpc.LedgerCloseEvent {
+func buildLedgerCloseEvent(event *service.LedgerAcceptedEvent, serverInfo query.ServerInfo) *rpc.LedgerCloseEvent {
 	if event == nil || event.LedgerInfo == nil || event.Ledger == nil {
 		return nil
 	}
@@ -91,9 +90,10 @@ func buildLedgerCloseEvent(event *service.LedgerAcceptedEvent, serverInfo servic
 		validatedLedgers = serverInfo.CompleteLedgers
 	}
 	return &rpc.LedgerCloseEvent{
+		SmartEscrowFields:       types.LedgerSmartEscrowFields(event.Ledger.SmartEscrowFees()),
 		Type:                    "ledgerClosed",
 		LedgerIndex:             event.LedgerInfo.Sequence,
-		LedgerHash:              upperHex(event.LedgerInfo.Hash[:]),
+		LedgerHash:              protocol.UpperHex(event.LedgerInfo.Hash[:]),
 		LedgerTime:              protocol.ToRippleTime(event.LedgerInfo.CloseTime),
 		FeeBase:                 jsonClippedXRPAmount(int64(baseFee)),
 		FeeRef:                  feeRef,
@@ -104,10 +104,6 @@ func buildLedgerCloseEvent(event *service.LedgerAcceptedEvent, serverInfo servic
 		ValidatedLedgers:        validatedLedgers,
 		ValidatedLedgersPresent: validatedLedgersPresent,
 	}
-}
-
-func upperHex(b []byte) string {
-	return strings.ToUpper(hex.EncodeToString(b))
 }
 
 func jsonClippedXRPAmount(value int64) int32 {

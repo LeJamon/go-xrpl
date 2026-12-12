@@ -17,9 +17,12 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/testing/trustset"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/account"
+	"github.com/LeJamon/go-xrpl/internal/tx/engine"
 	"github.com/LeJamon/go-xrpl/internal/tx/nftoken"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/LeJamon/go-xrpl/protocol"
+	"github.com/stretchr/testify/require"
 )
 
 // TestDiagnosticMultiPage verifies NFTokenPage handling with multiple pages
@@ -2374,6 +2377,17 @@ func TestIOUWithTransferFee(t *testing.T) {
 			checkBalance(secondarySeller, "XAU", 388)
 			checkBalance(broker, "XAU", 5100)
 		})
+
+		t.Run("IssuerBuysWithLargeIOU", func(t *testing.T) {
+			reinit()
+			price := jtx.IssuedCurrencyFromMantissa(gw, "XAU", 1, 16)
+			nftID := mintNFT(minter)
+			offerID := createSellOffer(minter, nftID, price)
+			result := env.Submit(nft.NFTokenAcceptSellOffer(gw, offerID).Build())
+			jtx.RequireTxSuccess(t, result)
+			env.Close()
+			checkBalance(minter, "XAU", 1e16)
+		})
 	})
 }
 
@@ -2892,45 +2906,67 @@ func TestFixNFTokenRemint(t *testing.T) {
 // Reference: rippled NFToken_test.cpp testFeatMintWithOffer
 // ===========================================================================
 func TestNFTokenMintOffer(t *testing.T) {
-	env := jtx.NewTestEnv(t)
+	t.Run("Disabled", func(t *testing.T) {
+		env := jtx.NewTestEnv(t)
+		env.DisableFeature("NFTokenMintOffer")
+		alice, buyer := jtx.NewAccount("alice"), jtx.NewAccount("buyer")
+		env.Fund(alice, buyer)
+		env.Close()
 
-	alice := jtx.NewAccount("alice")
-	buyer := jtx.NewAccount("buyer")
-	env.Fund(alice, buyer)
-	env.Close()
-
-	// Test: Mint with amount creates offer (requires featureNFTokenMintOffer)
-	t.Run("MintWithAmount", func(t *testing.T) {
-		result := env.Submit(nft.NFTokenMint(alice, 0).
-			Transferable().
-			Amount(tx.NewXRPAmount(1000000)).
-			Destination(buyer).
-			Build())
-		// Depending on whether featureNFTokenMintOffer is enabled
-		if result.Code == "temDISABLED" {
-			t.Log("featureNFTokenMintOffer not enabled, test passes as expected")
-			return
+		for _, mint := range []*nft.NFTokenMintBuilder{
+			nft.NFTokenMint(alice, 0).Amount(tx.NewXRPAmount(1)),
+			nft.NFTokenMint(alice, 0).Destination(buyer),
+			nft.NFTokenMint(alice, 0).Expiration(1),
+		} {
+			jtx.RequireTxFail(t, env.Submit(mint.Build()), "temDISABLED")
 		}
-		if result.Success {
+	})
+
+	for _, tc := range []struct {
+		name            string
+		withOfferFields bool
+	}{
+		{name: "MintWithDestinationAndExpiration", withOfferFields: true},
+		{name: "MintWithAmountOnly"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := jtx.NewTestEnv(t)
+			env.EnableFeature("NFTokenMintOffer")
+			alice := jtx.NewAccount("alice")
+			buyer := jtx.NewAccount("buyer")
+			env.FundAmount(alice, env.ReserveBase()+2*env.ReserveIncrement())
+			env.Fund(buyer)
 			env.Close()
-			// Verify offer was created (ownerCount should be 2: NFT + offer)
+
+			sequence, balance := env.Seq(alice), env.Balance(alice)
+			offerKey := keylet.NFTokenOffer(alice.ID, sequence)
+			mint := nft.NFTokenMint(alice, 0).Transferable().Amount(tx.NewXRPAmount(1_000_000))
+			var expiration uint32
+			if tc.withOfferFields {
+				expiration = uint32(env.Now().Unix()-protocol.RippleEpochUnix) + 25
+				mint.Destination(buyer).Expiration(expiration)
+			}
+			result := env.Submit(mint.Build())
+			jtx.RequireTxSuccess(t, result)
+			env.Close()
+			require.Equal(t, env.BaseFee(), result.Fee)
+			jtx.RequireSequence(t, env, alice, sequence+1)
+			jtx.RequireBalance(t, env, alice, balance-result.Fee)
 			jtx.RequireOwnerCount(t, env, alice, 2)
-		}
-	})
 
-	// Test: Amount field without destination/expiration requires amendment
-	t.Run("MintWithAmountOnly", func(t *testing.T) {
-		result := env.Submit(nft.NFTokenMint(alice, 1).
-			Transferable().
-			Amount(tx.NewXRPAmount(1000000)).
-			Build())
-		// Without destination, this should fail
-		if result.Code == "temDISABLED" || result.Code == "temMALFORMED" {
-			// Expected
-		}
-	})
-
-	env.Close()
+			data, err := env.LedgerEntry(offerKey)
+			require.NoError(t, err)
+			offer, err := state.ParseNFTokenOffer(data)
+			require.NoError(t, err)
+			require.Equal(t, entry.LsfSellNFToken, offer.Flags)
+			require.Equal(t, tx.NewXRPAmount(1_000_000), offer.Amount)
+			require.Equal(t, expiration, offer.Expiration)
+			require.Equal(t, tc.withOfferFields, offer.HasDestination)
+			if tc.withOfferFields {
+				require.Equal(t, buyer.ID, offer.Destination)
+			}
+		})
+	}
 }
 
 // ===========================================================================
@@ -3175,6 +3211,183 @@ func TestFixAutoTrustLine(t *testing.T) {
 				t.Fatalf("issuer AUD final: got %v, want 5", bal)
 			}
 		})
+	}
+}
+
+func TestNFTokenAcceptOfferMinterTrustLineCheckedOnlyInPreclaim(t *testing.T) {
+	type wantState struct {
+		minterUSD, sellerUSD, buyerUSD, brokerUSD float64
+		minterLine                                bool
+		minterOwners                              uint32
+	}
+	cases := []struct {
+		mode        string
+		minterLine  string
+		want        wantState
+		enforceCode string
+	}{
+		{"brokered-by-minter", "debt", wantState{400, 400, 0, 0, true, 1}, "tesSUCCESS"},
+		{"brokered-by-minter", "removed", wantState{600, 400, 0, 0, true, 1}, "tecNO_LINE"},
+		{"brokered-by-third-party", "debt", wantState{200, 400, 0, 200, true, 0}, "tesSUCCESS"},
+		{"brokered-by-third-party", "removed", wantState{400, 400, 0, 200, true, 1}, "tecNO_LINE"},
+		{"direct-sell", "debt", wantState{0, 200, 600, 0, false, 0}, "tesSUCCESS"},
+		{"direct-sell", "removed", wantState{200, 200, 600, 0, true, 1}, "tecNO_LINE"},
+		{"direct-buy", "debt", wantState{0, 200, 600, 0, false, 0}, "tesSUCCESS"},
+		{"direct-buy", "removed", wantState{200, 200, 600, 0, true, 1}, "tecNO_LINE"},
+	}
+
+	for _, enforceV2 := range []bool{false, true} {
+		for _, enforce := range []bool{false, true} {
+			for _, createTrustLines := range []bool{false, true} {
+				for _, tc := range cases {
+					name := fmt.Sprintf("enforceV2=%t/enforce=%t/createTrustLines=%t/%s/%s", enforceV2, enforce, createTrustLines, tc.mode, tc.minterLine)
+					t.Run(name, func(t *testing.T) {
+						env := jtx.NewTestEnv(t)
+						if !enforceV2 {
+							env.DisableFeature("fixEnforceNFTokenTrustlineV2")
+						}
+						if !enforce {
+							env.DisableFeature("fixEnforceNFTokenTrustline")
+						}
+						if createTrustLines {
+							env.DisableFeature("fixRemoveNFTokenAutoTrustLine")
+						}
+						gw := jtx.NewAccount("gateway")
+						minter := jtx.NewAccount("minter")
+						seller := jtx.NewAccount("seller")
+						buyer := jtx.NewAccount("buyer")
+						broker := jtx.NewAccount("broker")
+						env.Fund(gw, minter, seller, buyer, broker)
+						env.Close()
+
+						usd := func(v float64) tx.Amount { return gw.IOU("USD", v) }
+						for _, acc := range []*jtx.Account{seller, buyer, broker} {
+							jtx.RequireTxSuccess(t, env.Submit(trustset.TrustSet(acc, usd(2_000)).Build()))
+						}
+						if tc.minterLine == "debt" {
+							jtx.RequireTxSuccess(t, env.Submit(trustset.TrustSet(gw, minter.IOU("USD", 200)).Build()))
+						} else {
+							jtx.RequireTxSuccess(t, env.Submit(trustset.TrustSet(minter, usd(1)).Build()))
+						}
+						env.Close()
+						jtx.RequireTxSuccess(t, env.Submit(payment.PayIssued(gw, buyer, usd(1_000)).Build()))
+						if tc.minterLine == "debt" {
+							jtx.RequireTxSuccess(t, env.Submit(payment.PayIssued(minter, gw, minter.IOU("USD", 200)).Build()))
+							env.Close()
+							jtx.RequireTxSuccess(t, env.Submit(trustset.TrustSet(gw, minter.IOU("USD", 0)).Build()))
+						}
+						env.Close()
+
+						flags := nftoken.NFTokenFlagTransferable
+						mint := nft.NFTokenMint(minter, 0).Transferable().TransferFee(50_000)
+						if createTrustLines {
+							flags |= nftoken.NFTokenFlagTrustLine
+							mint = mint.TrustLine()
+						}
+						nftID := nft.GetNextNFTokenID(env, minter, 0, flags, 50_000)
+						jtx.RequireTxSuccess(t, env.Submit(mint.Build()))
+						env.Close()
+						giveaway := nft.GetOfferIndex(env, minter)
+						jtx.RequireTxSuccess(t, env.Submit(nft.NFTokenCreateSellOffer(minter, nftID, tx.NewXRPAmount(0)).Destination(seller).Build()))
+						env.Close()
+						jtx.RequireTxSuccess(t, env.Submit(nft.NFTokenAcceptSellOffer(seller, giveaway).Build()))
+						env.Close()
+
+						var submitter *jtx.Account
+						var accept tx.Transaction
+						switch tc.mode {
+						case "direct-sell":
+							offer := nft.GetOfferIndex(env, seller)
+							jtx.RequireTxSuccess(t, env.Submit(nft.NFTokenCreateSellOffer(seller, nftID, usd(400)).Build()))
+							submitter = buyer
+							accept = nft.NFTokenAcceptSellOffer(buyer, offer).Build()
+						case "direct-buy":
+							offer := nft.GetOfferIndex(env, buyer)
+							jtx.RequireTxSuccess(t, env.Submit(nft.NFTokenCreateBuyOffer(buyer, nftID, usd(400), seller).Build()))
+							submitter = seller
+							accept = nft.NFTokenAcceptBuyOffer(seller, offer).Build()
+						default:
+							sellOffer := nft.GetOfferIndex(env, seller)
+							jtx.RequireTxSuccess(t, env.Submit(nft.NFTokenCreateSellOffer(seller, nftID, usd(400)).Build()))
+							buyOffer := nft.GetOfferIndex(env, buyer)
+							jtx.RequireTxSuccess(t, env.Submit(nft.NFTokenCreateBuyOffer(buyer, nftID, usd(1_000), seller).Build()))
+							submitter = broker
+							if tc.mode == "brokered-by-minter" {
+								submitter = minter
+							}
+							accept = nft.NFTokenBrokeredSale(submitter, sellOffer, buyOffer).BrokerFee(usd(200)).Build()
+						}
+						env.Close()
+						if tc.minterLine == "removed" {
+							jtx.RequireTxSuccess(t, env.Submit(trustset.TrustSet(minter, usd(0)).Build()))
+							env.Close()
+							require.False(t, env.LedgerEntryExists(keylet.Line(minter.ID, gw.ID, "USD")))
+						}
+
+						accounts := []*jtx.Account{gw, minter, seller, buyer, broker}
+						owners := make(map[*jtx.Account]uint32, len(accounts))
+						usdBefore := make(map[*jtx.Account]float64, len(accounts))
+						for _, acc := range accounts {
+							owners[acc] = env.OwnerCount(acc)
+							usdBefore[acc] = env.BalanceIOU(acc, "USD", gw)
+						}
+						minterLineBefore := env.LedgerEntryExists(keylet.Line(minter.ID, gw.ID, "USD"))
+						wantBalance, wantSequence := env.Balance(submitter)-env.BaseFee(), env.Seq(submitter)+1
+
+						want := "tesSUCCESS"
+						if enforce && !createTrustLines {
+							want = tc.enforceCode
+						}
+						common := accept.GetCommon()
+						common.Fee = fmt.Sprintf("%d", env.BaseFee())
+						sequence := env.Seq(submitter)
+						common.Sequence = &sequence
+						env.SignWith(accept, submitter)
+						hash, err := tx.ComputeTransactionHash(accept)
+						require.NoError(t, err)
+						preclaimEngine := engine.NewEngine(env.Ledger(), tx.EngineConfig{
+							BaseFee:                   env.BaseFee(),
+							ReserveBase:               env.ReserveBase(),
+							ReserveIncrement:          env.ReserveIncrement(),
+							LedgerSequence:            env.LedgerSeq(),
+							ParentCloseTime:           protocol.ToRippleTime(env.Ledger().ParentCloseTime()),
+							Rules:                     env.Rules(),
+							OpenLedger:                true,
+							SkipSignatureVerification: true,
+						})
+						require.Equal(t, want, preclaimEngine.Preclaim(accept, hash).String())
+						result := env.Submit(accept)
+						require.Equal(t, want, result.Code)
+						require.True(t, result.Applied)
+						require.Equal(t, env.BaseFee(), result.Fee)
+						require.NotNil(t, result.Metadata)
+						require.Equal(t, want, result.Metadata.TransactionResult.String())
+						env.Close()
+
+						jtx.RequireBalance(t, env, submitter, wantBalance)
+						jtx.RequireSequence(t, env, submitter, wantSequence)
+						if want != "tesSUCCESS" {
+							for _, acc := range accounts {
+								jtx.RequireOwnerCount(t, env, acc, owners[acc])
+								assertIOUBalance(t, env, acc, gw, "USD", usdBefore[acc])
+							}
+							require.Equal(t, minterLineBefore, env.LedgerEntryExists(keylet.Line(minter.ID, gw.ID, "USD")))
+							return
+						}
+						jtx.RequireOwnerCount(t, env, gw, 0)
+						jtx.RequireOwnerCount(t, env, minter, tc.want.minterOwners)
+						jtx.RequireOwnerCount(t, env, seller, 1)
+						jtx.RequireOwnerCount(t, env, buyer, 2)
+						jtx.RequireOwnerCount(t, env, broker, 1)
+						assertIOUBalance(t, env, minter, gw, "USD", tc.want.minterUSD)
+						assertIOUBalance(t, env, seller, gw, "USD", tc.want.sellerUSD)
+						assertIOUBalance(t, env, buyer, gw, "USD", tc.want.buyerUSD)
+						assertIOUBalance(t, env, broker, gw, "USD", tc.want.brokerUSD)
+						require.Equal(t, tc.want.minterLine, env.LedgerEntryExists(keylet.Line(minter.ID, gw.ID, "USD")))
+					})
+				}
+			}
+		}
 	}
 }
 

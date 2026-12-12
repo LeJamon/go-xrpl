@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
+
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
-var errNotFound = errors.New("statecompare: ledger not found")
+// ErrNotFound indicates a ledger or archive blob is unavailable.
+var ErrNotFound = errors.New("statecompare: ledger not found")
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -98,7 +101,7 @@ func (m *sqlManifest) snapshot(ctx context.Context, requested uint32) (*LedgerSn
 		&blobOffset,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("ledger %d: %w", requested, errNotFound)
+		return nil, fmt.Errorf("ledger %d: %w", requested, ErrNotFound)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("querying ledger %d snapshot: %w", requested, err)
@@ -109,8 +112,8 @@ func (m *sqlManifest) snapshot(ctx context.Context, requested uint32) (*LedgerSn
 	if snapshot.CloseTime < 0 || snapshot.CloseTime > math.MaxUint32 {
 		return nil, fmt.Errorf("ledger %d close_time %d is outside uint32", requested, snapshot.CloseTime)
 	}
-	if closeResolution < 0 || closeResolution > math.MaxUint8 {
-		return nil, fmt.Errorf("ledger %d close_time_resolution %d is outside uint8", requested, closeResolution)
+	if closeResolution < 0 || closeResolution > math.MaxUint8 || !protocol.ValidCloseTimeResolution(uint32(closeResolution)) {
+		return nil, fmt.Errorf("ledger %d has invalid close_time_resolution %d", requested, closeResolution)
 	}
 	if closeFlags < 0 || closeFlags > math.MaxUint8 {
 		return nil, fmt.Errorf("ledger %d close_flags %d is outside uint8", requested, closeFlags)
@@ -174,7 +177,7 @@ func (m *sqlManifest) checkpoint(ctx context.Context, requested uint32) (checkpo
 		&sizeBytes,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return checkpointManifest{}, fmt.Errorf("checkpoint %d: %w", requested, errNotFound)
+		return checkpointManifest{}, fmt.Errorf("checkpoint %d: %w", requested, ErrNotFound)
 	}
 	if err != nil {
 		return checkpointManifest{}, fmt.Errorf("querying checkpoint %d: %w", requested, err)

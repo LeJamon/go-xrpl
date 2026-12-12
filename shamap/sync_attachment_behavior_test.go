@@ -1,7 +1,6 @@
 package shamap
 
 import (
-	"context"
 	"errors"
 	"testing"
 )
@@ -136,46 +135,6 @@ func TestSme_AddKnownNodeHashMismatch(t *testing.T) {
 			t.Errorf("AddKnownNode with wrong hash: want ErrNodeHashMismatch, got %v", err)
 		}
 		break
-	}
-}
-
-func TestSme_WalkSubtreeStopsOnReport(t *testing.T) {
-	source := New(TypeState)
-	for branch := byte(0); branch < 4; branch++ {
-		k := sme_keyFromByte(branch << 4)
-		if err := source.Put(k, sme_data12(branch)); err != nil {
-			t.Fatalf("Put: %v", err)
-		}
-	}
-	rootHash, _ := source.Hash()
-	rootData, _ := source.SerializeRoot()
-	dest := New(TypeState)
-	if err := dest.AddRootNode(rootHash, rootData); err != nil {
-		t.Fatalf("AddRootNode: %v", err)
-	}
-
-	count := 0
-	stop, err := walkSubtreeForMissing(
-		context.Background(), dest,
-		dest.tree.root,
-		newRootNodeID(),
-		dest.tree.root.Hash(),
-		0,
-		&defaultSyncFilter{},
-		false,
-		func(MissingNode) bool {
-			count++
-			return true
-		},
-	)
-	if err != nil {
-		t.Fatalf("walkSubtreeForMissing: %v", err)
-	}
-	if !stop {
-		t.Error("walkSubtreeForMissing: expected stop=true when report returns true")
-	}
-	if count != 1 {
-		t.Errorf("walkSubtreeForMissing: expected 1 report call, got %d", count)
 	}
 }
 

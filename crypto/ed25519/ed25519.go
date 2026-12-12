@@ -4,10 +4,10 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"errors"
-	"strings"
 
 	rootcrypto "github.com/LeJamon/go-xrpl/crypto"
 	"github.com/LeJamon/go-xrpl/crypto/sha512half"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 const (
@@ -58,11 +58,11 @@ func (c Algorithm) DeriveKeypair(decodedSeed []byte, validator bool) (privHex, p
 	privKey := ed25519.NewKeyFromSeed(rawPriv[:])
 	pubKey := privKey.Public().(ed25519.PublicKey)
 
-	public := strings.ToUpper(hex.EncodeToString(append([]byte{ed25519Prefix}, pubKey...)))
+	public := protocol.UpperHex(append([]byte{ed25519Prefix}, pubKey...))
 	// The XRPL private-key encoding is the 0xED prefix + the 32-byte seed, i.e.
 	// the first 33 bytes of the prefixed expanded key (seed || public).
 	prefixedPriv := append([]byte{ed25519Prefix}, privKey...)
-	private := strings.ToUpper(hex.EncodeToString(prefixedPriv[:33]))
+	private := protocol.UpperHex(prefixedPriv[:33])
 	return private, public, nil
 }
 
@@ -93,7 +93,7 @@ func (c Algorithm) Sign(msg, privKey string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return strings.ToUpper(hex.EncodeToString(sig)), nil
+	return protocol.UpperHex(sig), nil
 }
 
 // ValidateBytes verifies sig over msg with pubKey (33 bytes: 0xED prefix +

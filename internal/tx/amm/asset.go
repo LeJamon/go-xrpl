@@ -54,21 +54,6 @@ func matchesAsset(amt *tx.Amount, asset tx.Asset) bool {
 	return amt.Currency == asset.Currency && amt.Issuer == asset.Issuer
 }
 
-// insufficientLPTokenReserve reports whether the account lacks the XRP reserve
-// for one additional owned object (the LP token trust line). It mirrors
-// rippled's xrpLiquid(view, account, 1) <= 0 guard: the liquid balance, after
-// reserving for ownerCount+1 objects, must be strictly positive — equality
-// fails. The account balance read from the unmodified Preclaim view is already
-// the pre-fee balance, matching rippled's preclaim.
-// Reference: rippled AMMCreate.cpp:145-159, AMMDeposit.cpp:353-362
-func insufficientLPTokenReserve(view tx.ReadOnlyLedgerView, account *state.AccountRoot, config tx.EngineConfig) bool {
-	reserve, ok := tx.AccountReserveForView(view, config, account, tx.ConfineOwnerCount(account.OwnerCount, 1))
-	if !ok {
-		return true
-	}
-	return int64(account.Balance)-int64(reserve) <= 0
-}
-
 // mapAmountsToAssetOrder returns (amt1, amt2) reordered so amt1 carries the
 // issue of asset1 and amt2 the other. Either input may be nil. When neither
 // amount matches asset1, the original order is preserved.

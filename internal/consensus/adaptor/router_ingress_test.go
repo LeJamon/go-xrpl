@@ -215,8 +215,7 @@ func TestTransactionIngressMemoVerifiesDigestCollision(t *testing.T) {
 }
 
 func TestRouterTransactionIngressMemoSkipsDuplicateParse(t *testing.T) {
-	a := newTestAdaptor(t)
-	router := newTestRouter(&mockEngine{}, a, nil)
+	router := newRouterFixture(t, withEngine(&mockEngine{})).router
 	env := jtx.NewTestEnv(t)
 	blob := routerSignedPaymentWithFee(t, env, jtx.MasterAccount(), jtx.NewAccount("ingress-destination"), 10, 1)
 
@@ -234,7 +233,7 @@ func TestRouterTransactionIngressMemoSkipsDuplicateParse(t *testing.T) {
 }
 
 func TestRouterTransactionIngressMemoCanonicalAliasStillDedupes(t *testing.T) {
-	router := newTestRouter(&mockEngine{}, newTestAdaptor(t), nil)
+	router := newRouterFixture(t, withEngine(&mockEngine{})).router
 	canonical := benchmarkIngressBatch(t, 1, 2)
 	require.GreaterOrEqual(t, len(canonical), 8)
 	alias := append([]byte(nil), canonical[3:8]...)
@@ -254,8 +253,7 @@ func TestRouterTransactionIngressMemoCanonicalAliasStillDedupes(t *testing.T) {
 }
 
 func TestRouterTransactionIngressMemoCoalescesConcurrentFanout(t *testing.T) {
-	a := newTestAdaptor(t)
-	router := newTestRouter(&mockEngine{}, a, nil)
+	router := newRouterFixture(t, withEngine(&mockEngine{})).router
 	env := jtx.NewTestEnv(t)
 	blob := routerSignedPaymentWithFee(t, env, jtx.MasterAccount(), jtx.NewAccount("concurrent-ingress-destination"), 10, 1)
 
@@ -284,7 +282,7 @@ func TestRouterTransactionIngressMemoCoalescesConcurrentFanout(t *testing.T) {
 }
 
 func TestRouterTransactionIngressMemoPreservesMalformedCharge(t *testing.T) {
-	router := newTestRouter(&mockEngine{}, newTestAdaptor(t), nil)
+	router := newRouterFixture(t, withEngine(&mockEngine{})).router
 	blob := []byte{0xff, 0x00, 0x01}
 	first := router.handleTransaction(routerIngressMessage(blob, 1))
 	second := router.handleTransaction(routerIngressMessage(blob, 2))
@@ -362,26 +360,12 @@ func newBenchmarkIngressRouter(b *testing.B, memoEnabled bool) *Router {
 		Address: destination.Address,
 		Balance: 1_000_000_000,
 	}}
-	svc, err := ledgerservice.New(ledgerservice.Config{
-		Standalone:    true,
-		GenesisConfig: genesisConfig,
-		Startup:       ledgerservice.StartupConfig{Mode: ledgerservice.StartupFresh},
-	})
-	if err != nil {
-		b.Fatal(err)
-	}
-	if err := svc.Start(); err != nil {
-		b.Fatal(err)
-	}
-	b.Cleanup(svc.Stop)
-	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
-	if err != nil {
-		b.Fatal(err)
-	}
-	router := newTestRouter(&mockEngine{}, New(Config{
-		LedgerService: svc,
-		Identity:      identity,
-	}), nil)
+	f := newRouterFixture(b, withEngine(&mockEngine{}), withUNL(), withServiceConfig(func(c *ledgerservice.Config) {
+		c.GenesisConfig = genesisConfig
+		c.Startup = ledgerservice.StartupConfig{Mode: ledgerservice.StartupFresh}
+	}))
+	b.Cleanup(f.svc.Stop)
+	router := f.router
 	if !memoEnabled {
 		router.txIngressMemo = nil
 	}

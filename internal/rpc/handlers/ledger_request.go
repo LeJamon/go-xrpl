@@ -6,7 +6,6 @@ import (
 	"errors"
 	"math"
 	"strconv"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
@@ -27,19 +26,19 @@ func ledgerInfoJSON(l types.LedgerReader) map[string]any {
 
 	result := map[string]any{
 		"accepted":              true,
-		"account_hash":          strings.ToUpper(hex.EncodeToString(stateHash[:])),
+		"account_hash":          protocol.UpperHex(stateHash[:]),
 		"close_flags":           l.CloseFlags(),
 		"close_time":            closeTimeSec,
 		"close_time_resolution": l.CloseTimeResolution(),
 		"closed":                l.IsClosed(),
-		"ledger_hash":           strings.ToUpper(hex.EncodeToString(hash[:])),
+		"ledger_hash":           protocol.UpperHex(hash[:]),
 		"ledger_index":          seqStr,
 		"parent_close_time":     l.ParentCloseTime(),
-		"parent_hash":           strings.ToUpper(hex.EncodeToString(parent[:])),
+		"parent_hash":           protocol.UpperHex(parent[:]),
 		"seqNum":                seqStr,
 		"totalCoins":            strconv.FormatUint(l.TotalDrops(), 10),
 		"total_coins":           strconv.FormatUint(l.TotalDrops(), 10),
-		"transaction_hash":      strings.ToUpper(hex.EncodeToString(txHash[:])),
+		"transaction_hash":      protocol.UpperHex(txHash[:]),
 	}
 	if closeTimeSec > 0 {
 		closeTime := protocol.FromRippleTime(uint32(closeTimeSec))

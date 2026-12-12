@@ -3,6 +3,7 @@ package rpc
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
@@ -176,8 +177,9 @@ func TestWalletPropose_InvalidKeyType(t *testing.T) {
 	params := json.RawMessage(`{"key_type": "invalid"}`)
 	_, err := handler.Handle(ctx, params)
 	require.NotNil(t, err)
-	assert.Equal(t, rpcerrors.RpcBAD_KEY_TYPE, err.Code)
-	assert.Equal(t, "badKeyType", err.ErrorString)
+	assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, err.Code)
+	assert.Equal(t, "invalidParams", err.ErrorString)
+	assert.Equal(t, "Invalid parameters.", err.Message)
 }
 
 func TestWalletPropose_InvalidSeed(t *testing.T) {
@@ -260,6 +262,162 @@ func TestWalletPropose_Metadata(t *testing.T) {
 	})
 }
 
+func TestWalletPropose_SeedResolution(t *testing.T) {
+	const (
+		aliceAccount = "rpUVSDF5SLDWfw67yPEx16eU7p7UHmDSCp"
+		aliceSeed    = "shEonzD7pxzzjWbWBWD9jRfk1QJYu"
+		aliceEdSeed  = "sEdTi8ntuTcRaJnYLjaCV4CAeURcHVD"
+		aliceEdAcct  = "rwSSkb6d767oywc87bYSeHhpzmUhwQRRdm"
+		lowEntropy   = "This wallet was generated using a user-supplied passphrase that has low entropy and is vulnerable to brute-force attacks."
+		highEntropy  = "This wallet was generated using a user-supplied passphrase. It may be vulnerable to brute-force attacks."
+	)
+
+	tests := []struct {
+		name       string
+		params     string
+		account    string
+		keyType    string
+		masterSeed string
+		warning    string
+	}{
+		{name: "passphrase holding a base58 seed", params: `{"passphrase":"` + aliceSeed + `"}`, account: aliceAccount, keyType: "secp256k1", masterSeed: aliceSeed},
+		{name: "passphrase holding a hex seed", params: `{"passphrase":"00000000000000000000000000000000"}`, account: "rGCkuB7PBr5tNy68tPEABEtcdno4hE6Y7f", keyType: "secp256k1", masterSeed: "sp6JS7f14BuwFY8Mw6bTtLKWauoUs"},
+		{name: "passphrase holding RFC 1751 words", params: `{"passphrase":"MAD BODY ACE MINT OKAY HUB WHAT DATA SACK FLAT DANA MATH"}`, account: "rhcfR9Cg98qCxHpCcPBmMonbDBXo84wyTn", keyType: "secp256k1", masterSeed: "shHM53KPZ87Gwdqarm1bAmPeXg8Tn"},
+		{name: "seed in xrpl.js Ed25519 encoding", params: `{"seed":"` + aliceEdSeed + `"}`, account: aliceEdAcct, keyType: "ed25519", masterSeed: aliceSeed},
+		{name: "passphrase in xrpl.js Ed25519 encoding", params: `{"passphrase":"` + aliceEdSeed + `"}`, account: aliceEdAcct, keyType: "ed25519", masterSeed: aliceSeed},
+		{name: "Ed25519 seed takes precedence over seed_hex", params: `{"seed":"` + aliceEdSeed + `","seed_hex":"zz"}`, account: aliceEdAcct, keyType: "ed25519", masterSeed: aliceSeed},
+		{name: "Ed25519 wallet reports a family seed", params: `{"key_type":"ed25519","passphrase":"masterpassphrase"}`, account: "rGWrZyQqhTp9Xu7G5Pkayo7bXjH4k4QYpf", keyType: "ed25519", masterSeed: "snoPBrXtMeMyMHUVTgbuqAfg1SUTb", warning: lowEntropy},
+		{name: "entropy counts bytes", params: `{"passphrase":"日本語のパスフレーズ"}`, account: "rBVC5wLP2gzskAkRDJNHAmd8ZfPijedpD8", keyType: "secp256k1", masterSeed: "ssbxRUF8kALUVyQ6XAUnpNBXomEeR", warning: highEntropy},
+		{name: "passphrase of 0 is the zero seed", params: `{"passphrase":"0"}`, account: "rGCkuB7PBr5tNy68tPEABEtcdno4hE6Y7f", keyType: "secp256k1", masterSeed: "sp6JS7f14BuwFY8Mw6bTtLKWauoUs", warning: lowEntropy},
+		{name: "seed_hex of 0 is the zero seed", params: `{"seed_hex":"0"}`, account: "rGCkuB7PBr5tNy68tPEABEtcdno4hE6Y7f", keyType: "secp256k1", masterSeed: "sp6JS7f14BuwFY8Mw6bTtLKWauoUs"},
+		{name: "Ed25519 seed_hex of 0", params: `{"seed_hex":"0","key_type":"ed25519"}`, account: "r9zRhGr7b6xPekLvT6wP4qNdWMryaumZS7", keyType: "ed25519", masterSeed: "sp6JS7f14BuwFY8Mw6bTtLKWauoUs"},
+		{name: "node public token with a bad key type byte is a passphrase", params: `{"passphrase":"n9Q4jQEShZ8NRw7RrexfHeEdqkULxyfZAJerUATaN44xFj8kFvfV"}`, account: "rUWvbmF4QDxf3YP65kzwmgRdoBcY1qbgbn", keyType: "secp256k1", masterSeed: "ssPDkUiFQCK1fAi13D6AE3JBgbMZU", warning: highEntropy},
+		{name: "account token with 21 bytes is a passphrase", params: `{"passphrase":"rrrrrrrrrrrrrrrrrrrrrra5oA2D"}`, account: "rnUhcfhUyk9AWExXx7T4ujev3YvrBPTTrJ", keyType: "secp256k1", masterSeed: "ssxhxds6xAcFNSvYAWWq8Q5n4qW2p", warning: lowEntropy},
+		{name: "node private token with 31 bytes is a passphrase", params: `{"passphrase":"EaVqCfJH8V5GfEMHPPKsTYQic3sWx3cRC2meqTRvpm8ViZArZ"}`, account: "r4bPFZBAb4ZorCyeYAHbxocpaAqiDiPMtQ", keyType: "secp256k1", masterSeed: "snwXSuar8Z8zkTQuK6RnQ3v1dWSkJ", warning: highEntropy},
+		{name: "passphrase cut at NUL", params: `{"passphrase":"0\u0000x"}`, account: "rGCkuB7PBr5tNy68tPEABEtcdno4hE6Y7f", keyType: "secp256k1", masterSeed: "sp6JS7f14BuwFY8Mw6bTtLKWauoUs", warning: lowEntropy},
+		{name: "seed cut at NUL", params: `{"seed":"` + aliceSeed + `\u0000x"}`, account: aliceAccount, keyType: "secp256k1", masterSeed: aliceSeed},
+		{name: "seed_hex cut at NUL", params: `{"seed_hex":"0\u0000zz"}`, account: "rGCkuB7PBr5tNy68tPEABEtcdno4hE6Y7f", keyType: "secp256k1", masterSeed: "sp6JS7f14BuwFY8Mw6bTtLKWauoUs"},
+		{name: "Ed25519 passphrase cut at NUL", params: `{"passphrase":"` + aliceEdSeed + `\u0000x"}`, account: aliceEdAcct, keyType: "ed25519", masterSeed: aliceSeed},
+		{name: "Ed25519 seed cut at NUL", params: `{"seed":"` + aliceEdSeed + `\u0000x"}`, account: aliceEdAcct, keyType: "ed25519", masterSeed: aliceSeed},
+		{name: "key_type cut at NUL", params: `{"key_type":"ed25519\u0000x","seed_hex":"0"}`, account: "r9zRhGr7b6xPekLvT6wP4qNdWMryaumZS7", keyType: "ed25519", masterSeed: "sp6JS7f14BuwFY8Mw6bTtLKWauoUs"},
+		{name: "warning reads the passphrase cut at NUL", params: `{"passphrase":"a\u0000Zq8#vP2!mK9@xL4$wR7^tN1&yB6*cJ3"}`, account: "rnUy2SHTrB9DubsPmkJZUXTf5FcNDGrYEA", keyType: "secp256k1", masterSeed: "ss3ZBtHP76JCkoQAt6Pq9hyGE4Kuf", warning: lowEntropy},
+	}
+
+	handler := &handlers.WalletProposeMethod{}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			result, rpcErr := handler.Handle(&types.RpcContext{ApiVersion: types.ApiVersion1}, json.RawMessage(tc.params))
+			require.Nil(t, rpcErr)
+			resultMap := result.(map[string]any)
+			assert.Equal(t, tc.account, resultMap["account_id"])
+			assert.Equal(t, tc.keyType, resultMap["key_type"])
+			assert.Equal(t, tc.masterSeed, resultMap["master_seed"])
+			if tc.warning == "" {
+				assert.NotContains(t, resultMap, "warning")
+			} else {
+				assert.Equal(t, tc.warning, resultMap["warning"])
+			}
+		})
+	}
+}
+
+func TestWalletPropose_PassphraseWhitespace(t *testing.T) {
+	const phrase = "MAD BODY ACE MINT OKAY HUB WHAT DATA SACK FLAT DANA MATH"
+	tests := []struct {
+		name       string
+		passphrase string
+		seedHex    string
+		account    string
+	}{
+		{
+			name:       "ASCII whitespace",
+			passphrase: "\t\n" + strings.ReplaceAll(phrase, " ", " \t\r\n\v\f") + "\r\n",
+			seedHex:    "71ED064155FFADFA38782C5E0158CB26",
+			account:    "rhcfR9Cg98qCxHpCcPBmMonbDBXo84wyTn",
+		},
+		{
+			name:       "nonbreaking separators",
+			passphrase: strings.ReplaceAll(phrase, " ", "\u00a0"),
+			seedHex:    "F12FE7EC3CBC28E029080A892823DAC4",
+			account:    "rG5oq9gDT9HJj5fZXpZ2UXPRLTbvqEqSQ4",
+		},
+		{
+			name:       "nonbreaking prefix",
+			passphrase: "\u00a0" + phrase,
+			seedHex:    "B8158A3517D9ADC3480D543489419BF9",
+			account:    "rhfBmNS8zZaZzso422chkZsSFaLdW6fktL",
+		},
+		{
+			name:       "nonbreaking suffix",
+			passphrase: phrase + "\u00a0",
+			seedHex:    "DD33F1F6A003A1FB12D4C9E6D0707049",
+			account:    "rhp1oe8VS7MfJgRAYDAS3kcCE9RoAnkira",
+		},
+		{
+			name:       "em space separators",
+			passphrase: strings.ReplaceAll(phrase, " ", "\u2003"),
+			seedHex:    "D9C806380C2F3A6AB011C2B096775321",
+			account:    "r9K3izv4ojKRxfgbdwp7apE1jyRK5oD5qv",
+		},
+	}
+
+	handler := &handlers.WalletProposeMethod{}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			params, err := json.Marshal(map[string]string{"passphrase": tc.passphrase})
+			require.NoError(t, err)
+			result, rpcErr := handler.Handle(&types.RpcContext{ApiVersion: types.ApiVersion1}, params)
+			require.Nil(t, rpcErr)
+			resultMap := result.(map[string]any)
+			assert.Equal(t, tc.seedHex, resultMap["master_seed_hex"])
+			assert.Equal(t, tc.account, resultMap["account_id"])
+			assert.Equal(t, "secp256k1", resultMap["key_type"])
+			assert.Equal(t, "This wallet was generated using a user-supplied passphrase. It may be vulnerable to brute-force attacks.", resultMap["warning"])
+		})
+	}
+}
+
+func TestWalletPropose_SeedErrors(t *testing.T) {
+	const exactlyOne = "Exactly one of the following must be specified: passphrase, seed or seed_hex"
+
+	tests := []struct {
+		name    string
+		params  string
+		code    int
+		message string
+	}{
+		{name: "empty passphrase", params: `{"passphrase":""}`, code: rpcerrors.RpcBAD_SEED, message: "Disallowed seed."},
+		{name: "empty seed", params: `{"seed":""}`, code: rpcerrors.RpcBAD_SEED, message: "Disallowed seed."},
+		{name: "empty seed_hex", params: `{"seed_hex":""}`, code: rpcerrors.RpcBAD_SEED, message: "Disallowed seed."},
+		{name: "passphrase holding an account", params: `{"passphrase":"rpUVSDF5SLDWfw67yPEx16eU7p7UHmDSCp"}`, code: rpcerrors.RpcBAD_SEED, message: "Disallowed seed."},
+		{name: "passphrase holding a node public key", params: `{"passphrase":"n9JYAWtvksy4DZSeCSzB8t1o4z9ovKCQt33FVVUtWYWYv3SbwZCR"}`, code: rpcerrors.RpcBAD_SEED, message: "Disallowed seed."},
+		{name: "passphrase holding an account secret key", params: `{"passphrase":"p9akeNa1rAwBPKjkLVs7YVMU3BEXQcpLA9SG2JESx4qSekgvWHE"}`, code: rpcerrors.RpcBAD_SEED, message: "Disallowed seed."},
+		{name: "seed_hex shorter than 128 bits", params: `{"seed_hex":"00"}`, code: rpcerrors.RpcBAD_SEED, message: "Disallowed seed."},
+		{name: "Ed25519 seed with secp256k1 key type", params: `{"seed":"sEdTi8ntuTcRaJnYLjaCV4CAeURcHVD","key_type":"secp256k1"}`, code: rpcerrors.RpcBAD_SEED, message: "Disallowed seed."},
+		{name: "seed and passphrase", params: `{"seed":"shEonzD7pxzzjWbWBWD9jRfk1QJYu","passphrase":"x"}`, code: rpcerrors.RpcINVALID_PARAMS, message: exactlyOne},
+		{name: "passphrase checked before an Ed25519 seed", params: `{"passphrase":"x","seed":"sEdTi8ntuTcRaJnYLjaCV4CAeURcHVD"}`, code: rpcerrors.RpcINVALID_PARAMS, message: exactlyOne},
+		{name: "seed_hex and passphrase", params: `{"seed_hex":"00000000000000000000000000000000","passphrase":"x"}`, code: rpcerrors.RpcINVALID_PARAMS, message: exactlyOne},
+		{name: "non-string seed", params: `{"seed":5}`, code: rpcerrors.RpcINVALID_PARAMS, message: "Invalid field 'seed', not string."},
+		{name: "non-string passphrase", params: `{"passphrase":5}`, code: rpcerrors.RpcINVALID_PARAMS, message: "Invalid field 'passphrase', not string."},
+		{name: "non-string key type", params: `{"key_type":5}`, code: rpcerrors.RpcINVALID_PARAMS, message: "Invalid field 'key_type', not string."},
+		{name: "key type is case sensitive", params: `{"key_type":"ED25519","passphrase":"x"}`, code: rpcerrors.RpcINVALID_PARAMS, message: "Invalid parameters."},
+		{name: "passphrase starting with NUL", params: `{"passphrase":"\u0000abc"}`, code: rpcerrors.RpcBAD_SEED, message: "Disallowed seed."},
+		{name: "seed starting with NUL", params: `{"seed":"\u0000shEonzD7pxzzjWbWBWD9jRfk1QJYu"}`, code: rpcerrors.RpcBAD_SEED, message: "Disallowed seed."},
+		{name: "seed_hex of a NUL", params: `{"seed_hex":"\u0000"}`, code: rpcerrors.RpcBAD_SEED, message: "Disallowed seed."},
+		{name: "key type starting with NUL", params: `{"key_type":"\u0000ed25519","seed_hex":"0"}`, code: rpcerrors.RpcINVALID_PARAMS, message: "Invalid parameters."},
+	}
+
+	handler := &handlers.WalletProposeMethod{}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, rpcErr := handler.Handle(&types.RpcContext{ApiVersion: types.ApiVersion1}, json.RawMessage(tc.params))
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, tc.code, rpcErr.Code)
+			assert.Equal(t, tc.message, rpcErr.Message)
+		})
+	}
+}
+
 // Sign Tests
 
 func TestSign_MissingTxJson(t *testing.T) {
@@ -273,11 +431,21 @@ func TestSign_MissingTxJson(t *testing.T) {
 		Services:   services,
 	}
 
-	params := json.RawMessage(`{"secret": "sn3nxiW7v8KXzPzAqzyHXbSSKNuN9"}`)
-	_, err := handler.Handle(signingEnabledContext(ctx), params)
-	require.NotNil(t, err)
-	assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, err.Code)
-	assert.Contains(t, err.Message, "tx_json")
+	for _, tc := range []struct {
+		params  string
+		message string
+	}{
+		{params: `{"secret": "sn3nxiW7v8KXzPzAqzyHXbSSKNuN9"}`, message: "Missing field 'tx_json'."},
+		{params: `{"secret": "not a seed"}`, message: "Missing field 'tx_json'."},
+		{params: `{}`, message: "Missing field 'secret'."},
+	} {
+		t.Run(tc.params, func(t *testing.T) {
+			_, err := handler.Handle(signingEnabledContext(ctx), json.RawMessage(tc.params))
+			require.NotNil(t, err)
+			assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, err.Code)
+			assert.Equal(t, tc.message, err.Message)
+		})
+	}
 }
 
 func TestSign_MissingCredentials(t *testing.T) {
@@ -393,6 +561,34 @@ func TestSign_CredentialFieldPresence(t *testing.T) {
 			message:     "Invalid field 'secret', not string.",
 		},
 		{
+			name:        "seed hex shorter than 128 bits",
+			apiVersion:  types.ApiVersion1,
+			credentials: `"seed_hex":"00","key_type":"secp256k1"`,
+			code:        rpcerrors.RpcBAD_SEED,
+			message:     "Disallowed seed.",
+		},
+		{
+			name:        "secret starting with NUL",
+			apiVersion:  types.ApiVersion1,
+			credentials: `"secret":"\u0000abc"`,
+			code:        rpcerrors.RpcBAD_SEED,
+			message:     "Invalid field 'secret'.",
+		},
+		{
+			name:        "passphrase starting with NUL",
+			apiVersion:  types.ApiVersion1,
+			credentials: `"passphrase":"\u0000abc","key_type":"secp256k1"`,
+			code:        rpcerrors.RpcBAD_SEED,
+			message:     "Disallowed seed.",
+		},
+		{
+			name:        "key_type starting with NUL",
+			apiVersion:  types.ApiVersion1,
+			credentials: `"seed_hex":"0","key_type":"\u0000ed25519"`,
+			code:        rpcerrors.RpcINVALID_PARAMS,
+			message:     "Invalid field 'key_type'.",
+		},
+		{
 			name:        "ed seed rejects explicit secp key type",
 			apiVersion:  types.ApiVersion2,
 			credentials: `"seed":"sEdTzRkEgPoxDG1mJ6WkSucHWnMkm1H","key_type":"secp256k1"`,
@@ -426,6 +622,73 @@ func TestSign_LegacySecretRejectsKeyTokens(t *testing.T) {
 			require.NotNil(t, rpcErr)
 			assert.Equal(t, rpcerrors.RpcBAD_SEED, rpcErr.Code)
 			assert.Equal(t, "Invalid field 'secret'.", rpcErr.Message)
+		})
+	}
+}
+
+func TestSign_ZeroSeedCredentials(t *testing.T) {
+	const (
+		secpAccount = "rGCkuB7PBr5tNy68tPEABEtcdno4hE6Y7f"
+		secpKey     = "0390A196799EE412284A5D80BF78C3E84CBB80E1437A0AECD9ADF94D7FEAAFA284"
+		edAccount   = "r9zRhGr7b6xPekLvT6wP4qNdWMryaumZS7"
+		edKey       = "ED1A7C082846CFF58FF9A892BA4BA2593151CCF1DBA59F37714CC9ED39824AF85F"
+	)
+
+	tests := []struct {
+		name        string
+		signFor     bool
+		account     string
+		credentials map[string]any
+		publicKey   string
+	}{
+		{name: "secret", account: secpAccount, credentials: map[string]any{"secret": "0"}, publicKey: secpKey},
+		{name: "passphrase", account: secpAccount, credentials: map[string]any{"passphrase": "0", "key_type": "secp256k1"}, publicKey: secpKey},
+		{name: "seed_hex", account: secpAccount, credentials: map[string]any{"seed_hex": "0", "key_type": "secp256k1"}, publicKey: secpKey},
+		{name: "Ed25519 seed_hex", account: edAccount, credentials: map[string]any{"seed_hex": "0", "key_type": "ed25519"}, publicKey: edKey},
+		{name: "sign_for secret", signFor: true, account: secpAccount, credentials: map[string]any{"secret": "0"}, publicKey: secpKey},
+		{name: "secret cut at NUL", account: secpAccount, credentials: map[string]any{"secret": "0\x00x"}, publicKey: secpKey},
+		{name: "passphrase cut at NUL", account: secpAccount, credentials: map[string]any{"passphrase": "0\x00x", "key_type": "secp256k1"}, publicKey: secpKey},
+		{name: "seed cut at NUL", account: secpAccount, credentials: map[string]any{"seed": "sp6JS7f14BuwFY8Mw6bTtLKWauoUs\x00x", "key_type": "secp256k1"}, publicKey: secpKey},
+		{name: "seed_hex cut at NUL", account: secpAccount, credentials: map[string]any{"seed_hex": "0\x00x", "key_type": "secp256k1"}, publicKey: secpKey},
+		{name: "key_type cut at NUL", account: edAccount, credentials: map[string]any{"seed_hex": "0\x00x", "key_type": "ed25519\x00x"}, publicKey: edKey},
+		{name: "Ed25519 secret cut at NUL", account: "rwSSkb6d767oywc87bYSeHhpzmUhwQRRdm", credentials: map[string]any{"secret": "sEdTi8ntuTcRaJnYLjaCV4CAeURcHVD\x00x"}, publicKey: "ED68C86FDDFED0909B4F7BC5477617BBEB05DAEF9C4D71C1114B30F2F85304523F"},
+		{name: "sign_for secret cut at NUL", signFor: true, account: secpAccount, credentials: map[string]any{"secret": "0\x00x"}, publicKey: secpKey},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			txJSON := map[string]any{
+				"TransactionType": "AccountSet",
+				"Account":         tc.account,
+				"Fee":             "10",
+				"Sequence":        1,
+			}
+			params := map[string]any{"offline": true, "tx_json": txJSON}
+			for key, value := range tc.credentials {
+				params[key] = value
+			}
+			var handler types.MethodHandler = &handlers.SignMethod{}
+			if tc.signFor {
+				txJSON["Account"] = "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe"
+				txJSON["SigningPubKey"] = ""
+				params["account"] = tc.account
+				handler = &handlers.SignForMethod{}
+			}
+			raw, err := json.Marshal(params)
+			require.NoError(t, err)
+
+			result, rpcErr := handler.Handle(signingEnabledContext(&types.RpcContext{ApiVersion: types.ApiVersion1}), raw)
+			require.Nil(t, rpcErr)
+			signed := result.(map[string]any)["tx_json"].(map[string]any)
+			if tc.signFor {
+				signers := signed["Signers"].([]map[string]any)
+				require.Len(t, signers, 1)
+				signer := signers[0]["Signer"].(map[string]any)
+				assert.Equal(t, tc.account, signer["Account"])
+				assert.Equal(t, tc.publicKey, signer["SigningPubKey"])
+				return
+			}
+			assert.Equal(t, tc.publicKey, signed["SigningPubKey"])
 		})
 	}
 }
@@ -577,6 +840,190 @@ func TestSign_OfflineMode(t *testing.T) {
 	assert.Contains(t, txJson, "TxnSignature")
 	assert.Contains(t, txJson, "SigningPubKey")
 	assert.Contains(t, txJson, "hash")
+}
+
+func TestSignValidatesSuppliedKeyBeforeReplacingIt(t *testing.T) {
+	for _, target := range []string{"", "SponsorSignature"} {
+		fields := map[string]any{
+			"TransactionType": "AccountSet", "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+			"Fee": "10", "Sequence": 1, "SigningPubKey": "invalid",
+		}
+		request := map[string]any{"secret": "masterpassphrase", "offline": true, "tx_json": fields}
+		path := "tx_json.SigningPubKey"
+		if target != "" {
+			request["signature_target"] = target
+			fields["SigningPubKey"] = ""
+			fields[target] = map[string]any{"SigningPubKey": "invalid"}
+			path = "tx_json." + target + ".SigningPubKey"
+		}
+		params, err := json.Marshal(request)
+		require.NoError(t, err)
+		ctx := signingEnabledContext(&types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1})
+		_, rpcErr := (&handlers.SignMethod{}).Handle(ctx, params)
+		require.NotNil(t, rpcErr)
+		assert.Equal(t, rpcerrors.RpcINVALID_PARAMS, rpcErr.Code)
+		assert.Equal(t, "Field '"+path+"' has invalid data.", rpcErr.Message)
+	}
+}
+
+func TestSignRejectsTransactionsThatCannotRoundTrip(t *testing.T) {
+	const destination = "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"
+	ctx := signingEnabledContext(&types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1})
+	const sterilize = "Unable to sterilize transaction."
+	// A path step with nothing but a zero account or issuer is empty, so the
+	// local path check rejects it before the round trip (STTx.cpp:856-862,
+	// TransactionSign.cpp:700-702).
+	const nonCanonicalPath = "A path element is not canonical."
+	for _, test := range []struct {
+		name    string
+		field   string
+		value   any
+		code    int
+		message string
+	}{
+		{"zero issuer", "SendMax", map[string]any{"currency": "USD", "issuer": "0", "value": "1"}, rpcerrors.RpcINTERNAL, sterilize},
+		{"non-native fee with zero issuer", "Fee", map[string]any{"currency": "USD", "issuer": "0", "value": "1"}, rpcerrors.RpcINTERNAL, sterilize},
+		{"zero account step", "Paths", []any{[]any{map[string]any{"account": "0"}}}, rpcerrors.RpcINVALID_PARAMS, nonCanonicalPath},
+		{"zero issuer after currency step", "Paths", []any{[]any{map[string]any{"currency": "USD"}, map[string]any{"issuer": "0"}}}, rpcerrors.RpcINVALID_PARAMS, nonCanonicalPath},
+		{"empty path", "Paths", []any{nil}, rpcerrors.RpcINTERNAL, sterilize},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fields := map[string]any{
+				"TransactionType": "Payment", "Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+				"Destination": destination, "Amount": "100", "Fee": "10", "Sequence": 1,
+			}
+			fields[test.field] = test.value
+			params, err := json.Marshal(map[string]any{"tx_json": fields, "offline": true, "secret": "masterpassphrase"})
+			require.NoError(t, err)
+			result, rpcErr := (&handlers.SignMethod{}).Handle(ctx, params)
+			require.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, test.code, rpcErr.Code)
+			assert.Equal(t, test.message, rpcErr.Message)
+		})
+	}
+}
+
+func TestSign_OfflineParsesHexShorthandsAndEchoesPathTypes(t *testing.T) {
+	handler := &handlers.SignMethod{}
+	ctx := &types.RpcContext{
+		Context:    context.Background(),
+		ApiVersion: types.ApiVersion1,
+	}
+	params := json.RawMessage(`{
+		"tx_json": {
+			"TransactionType": "Payment",
+			"Account": "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
+			"Destination": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
+			"Amount": {"currency": "USD", "issuer": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK", "value": "1"},
+			"SendMax": "100",
+			"Fee": "10",
+			"Sequence": 1,
+			"InvoiceID": "0",
+			"Memos": [{"Memo": {"MemoData": "616"}}],
+			"Paths": [
+				[{"account": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"}, {"currency": "XRP"}],
+				[{"currency": "USD", "issuer": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"}]
+			]
+		},
+		"passphrase": "masterpassphrase",
+		"key_type": "secp256k1",
+		"offline": true
+	}`)
+
+	result, rpcErr := handler.Handle(signingEnabledContext(ctx), params)
+	require.Nil(t, rpcErr)
+	resultMap := result.(map[string]any)
+	assert.Equal(t, "12000024000000015011000000000000000000000000000000000000000000000000000000000000000061D4838D7EA4C680000000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F68400000000000000A69400000000000006473210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD02074473045022100C25C04D09AF06B4B4D39EAE1F7AAA7953860C22A54B80A4C3789FC610C98AA19022042737E1B489F8FBAEF3A55D419BD9C6B529D0F9263B78D3F0083316C116C87C48114B5F762798A53D543A014CAF8B297CFF8F2F937E88314F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90FF9EA7D020616E1F1011201F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F100000000000000000000000000000000000000000FF300000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F00", resultMap["tx_blob"])
+
+	txJSON := resultMap["tx_json"].(map[string]any)
+	assert.Equal(t, strings.Repeat("0", 64), txJSON["InvoiceID"])
+	memos, err := json.Marshal(txJSON["Memos"])
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"Memo":{"MemoData":"0616"}}]`, string(memos))
+	paths, err := json.Marshal(txJSON["Paths"])
+	require.NoError(t, err)
+	assert.JSONEq(t, `[
+		[{"account":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","type":1},{"currency":"XRP","type":16}],
+		[{"currency":"USD","issuer":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","type":48}]
+	]`, string(paths))
+}
+
+func TestSign_OfflineHexAccountsMatchRippled(t *testing.T) {
+	tests := []struct {
+		name     string
+		txJSON   string
+		variants []string
+		blob     string
+	}{
+		{
+			name:   "zero DomainID",
+			txJSON: `{"TransactionType":"Payment","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","Amount":"1000","Fee":"10","Sequence":1,"DomainID":"0"}`,
+			variants: []string{
+				`{"TransactionType":"Payment","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh\u0000tail","Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK\u0000tail","Amount":"1000","Fee":"10","Sequence":1,"DomainID":"0\u0000tail"}`,
+			},
+			blob: "1200002400000001502200000000000000000000000000000000000000000000000000000000000000006140000000000003E868400000000000000A73210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD02074463044022069D40FA18604D9EB3EF841C84C6F5D1F6AEC3A990AF2B3F74F3458320260028A022035A82EE01310929A9390114CC1D4AEB429A214F7A221733DF2DA8692710832EE8114B5F762798A53D543A014CAF8B297CFF8F2F937E88314F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F",
+		},
+		{
+			name:   "lowercase hex path account",
+			txJSON: `{"TransactionType":"Payment","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","Amount":{"currency":"USD","issuer":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","value":"1"},"Fee":"10","Sequence":1,"SendMax":"100","Paths":[[{"account":"f51dfc2a09d62cbba1dfbdd4691dac96ad98b90f"}]]}`,
+			variants: []string{
+				`{"TransactionType":"Payment","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","Amount":{"currency\u0000suffix":"USD","issuer":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","value":"1"},"Fee":"10","Sequence":1,"SendMax":"100","Paths\u0000suffix":[[{"account\u0000suffix":"f51dfc2a09d62cbba1dfbdd4691dac96ad98b90f"}]]}`,
+			},
+			blob: "120000240000000161D4838D7EA4C680000000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F68400000000000000A69400000000000006473210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD02074473045022100E78261582FD623E309154478C60241214DE345245F7CD78FF12863582BAE23E002204C901011AFA8D202E4F0DFA911EE132D1CC0DE428D8A3F9E455BB1D5FF7A95F58114B5F762798A53D543A014CAF8B297CFF8F2F937E88314F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F011201F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F00",
+		},
+		{
+			name:   "zero path issuer",
+			txJSON: `{"TransactionType":"Payment","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","Amount":{"currency":"USD","issuer":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","value":"1"},"Fee":"10","Sequence":1,"SendMax":"100","Paths":[[{"currency":"USD","issuer":"0"}]]}`,
+			blob:   "120000240000000161D4838D7EA4C680000000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F68400000000000000A69400000000000006473210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD02074463044022050A82CF0BB816008C5E303B908F7E9782E93EF13E9E3A9E905D32903FC05512E0220268D7424B0603A246158BF8EB3272DC5E4EC762823BBE9FACC81974F0993989B8114B5F762798A53D543A014CAF8B297CFF8F2F937E88314F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F011210000000000000000000000000555344000000000000",
+		},
+		{
+			name:   "empty path account",
+			txJSON: `{"TransactionType":"Payment","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","Amount":{"currency":"USD","issuer":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","value":"1"},"Fee":"10","Sequence":1,"SendMax":"100","Paths":[[{"account":"","currency":"USD"}]]}`,
+			blob:   "120000240000000161D4838D7EA4C680000000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F68400000000000000A69400000000000006473210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD02074463044022050A82CF0BB816008C5E303B908F7E9782E93EF13E9E3A9E905D32903FC05512E0220268D7424B0603A246158BF8EB3272DC5E4EC762823BBE9FACC81974F0993989B8114B5F762798A53D543A014CAF8B297CFF8F2F937E88314F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F011210000000000000000000000000555344000000000000",
+		},
+		{
+			name:   "empty path currency",
+			txJSON: `{"TransactionType":"Payment","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","Amount":{"currency":"USD","issuer":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","value":"1"},"Fee":"10","Sequence":1,"SendMax":"100","Paths":[[{"account":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","currency":""}]]}`,
+			blob:   "120000240000000161D4838D7EA4C680000000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F68400000000000000A69400000000000006473210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD02074473045022100E78261582FD623E309154478C60241214DE345245F7CD78FF12863582BAE23E002204C901011AFA8D202E4F0DFA911EE132D1CC0DE428D8A3F9E455BB1D5FF7A95F58114B5F762798A53D543A014CAF8B297CFF8F2F937E88314F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F011201F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F00",
+		},
+		{
+			name:   "hex path account and issuer",
+			txJSON: `{"TransactionType":"Payment","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","Amount":{"currency":"USD","issuer":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","value":"1"},"Fee":"10","Sequence":1,"SendMax":"100","Paths":[[{"account":"B5F762798A53D543A014CAF8B297CFF8F2F937E8"},{"currency":"USD","issuer":"F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F"}]]}`,
+			blob:   "120000240000000161D4838D7EA4C680000000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F68400000000000000A69400000000000006473210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD0207447304502210083BF14838227EE0D5B33C0DE2B9B515525C9A3C48E4A7FF0F19947DB5F319DAD02207B57139C20A74058BFE614958F2A191AF5DE015EBAC32A4DD876548D618980598114B5F762798A53D543A014CAF8B297CFF8F2F937E88314F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F011201B5F762798A53D543A014CAF8B297CFF8F2F937E8300000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F00",
+		},
+		{
+			name:   "hex Amount issuer",
+			txJSON: `{"TransactionType":"Payment","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","Amount":{"currency":"USD","issuer":"F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F","value":"1"},"Fee":"10","Sequence":1}`,
+			blob:   "120000240000000161D4838D7EA4C680000000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F68400000000000000A73210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD02074473045022100E7893982934199D1C0A8D9C20356DA841A2C19CFDFA529FB523F0882EF0914F202206C31CC3AF14C6B9012067E6E381D087ECECA0252E7C4F2A40028CD962B136D4C8114B5F762798A53D543A014CAF8B297CFF8F2F937E88314F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F",
+		},
+		{
+			name:   "hex DeliverMin issuer",
+			txJSON: `{"TransactionType":"Payment","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Destination":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","Amount":{"currency":"USD","issuer":"rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK","value":"1"},"Fee":"10","Sequence":1,"SendMax":"100","Flags":131072,"DeliverMin":{"currency":"USD","issuer":"F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F","value":"1"}}`,
+			blob:   "1200002200020000240000000161D4838D7EA4C680000000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F68400000000000000A6940000000000000646AD4838D7EA4C680000000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F73210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD02074473045022100C46C8766C1F0AC672C392E3728F543D6BBDA4E972DE70A2CA8E2028A961F31750220304605FCC37BC05AC0069851C8C3923165DE248E68F6D3B9D4C31B1BC9180CDC8114B5F762798A53D543A014CAF8B297CFF8F2F937E88314F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F",
+		},
+		{
+			name:   "hex LimitAmount issuer",
+			txJSON: `{"TransactionType":"TrustSet","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Fee":"10","Sequence":1,"LimitAmount":{"currency":"USD","issuer":"F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F","value":"10"}}`,
+			blob:   "120014240000000163D4C38D7EA4C680000000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F68400000000000000A73210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD02074463044022027E49403304575ECB870D9076952E5216FAED9F0034E7089E654886591A9C27802204BF02D805A1678610B1D7D1B0B30D24B51BC254F4E4993EA4445495C289165288114B5F762798A53D543A014CAF8B297CFF8F2F937E8",
+		},
+		{
+			name:   "hex TakerGets issuer",
+			txJSON: `{"TransactionType":"OfferCreate","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Fee":"10","Sequence":1,"TakerPays":"100","TakerGets":{"currency":"USD","issuer":"F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F","value":"10"}}`,
+			blob:   "120007240000000164400000000000006465D4C38D7EA4C680000000000000000000000000005553440000000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B90F68400000000000000A73210330E7FC9D56BB25D6893BA3F317AE5BCF33B3291BD63DB32654A313222F7FD02074473045022100C5A74D5683DCC4EF5C6A5678EA5A33E0A3FE918AABE15CF253F3F1E2D568C0E5022074BB32EA77020CB4D83CEC5D6E3C993F2550ABEDAD9622287055DACAD2BBEA5C8114B5F762798A53D543A014CAF8B297CFF8F2F937E8",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, txJSON := range append([]string{tc.txJSON}, tc.variants...) {
+				params := json.RawMessage(`{"secret":"masterpassphrase","offline":true,"tx_json":` + txJSON + `}`)
+				result, rpcErr := (&handlers.SignMethod{}).Handle(signingEnabledContext(&types.RpcContext{Context: context.Background(), ApiVersion: types.ApiVersion1}), params)
+				require.Nil(t, rpcErr)
+				assert.Equal(t, tc.blob, result.(map[string]any)["tx_blob"])
+			}
+		})
+	}
 }
 
 func TestSign_SrcActNotFound(t *testing.T) {

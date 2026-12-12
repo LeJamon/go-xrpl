@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"sort"
 
-	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
-
+	codec "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	ledgerselector "github.com/LeJamon/go-xrpl/internal/ledger/selector"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
+	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/payment"
 	"github.com/LeJamon/go-xrpl/internal/tx/payment/pathfinder"
 	"github.com/LeJamon/go-xrpl/keylet"
@@ -51,6 +53,45 @@ type pathAlternativeJSON struct {
 // ripplePathFindMethod handles the ripple_path_find RPC method.
 // Reference: rippled RipplePathFind.cpp + PathRequest::parseJson/isValid.
 type ripplePathFindMethod struct{ baseHandler }
+
+// ValidatePathFindAccounts applies the ledger-dependent checks shared by the
+// path_find APIs. The request must have an existing source account. A missing
+// destination is only valid for native XRP payments that meet the effective
+// account reserve; convert-all requests intentionally bypass that reserve
+// check, matching rippled's PathRequest::isValid. operation identifies the
+// caller in internal lookup diagnostics.
+func ValidatePathFindAccounts(
+	view types.LedgerStateView,
+	srcAccount, dstAccount [20]byte,
+	dstAmount state.Amount,
+	convertAll bool,
+	operation string,
+) *rpcerrors.RpcError {
+	if exists, err := view.Exists(keylet.Account(srcAccount)); err != nil {
+		return rpcInternalError(operation+": source account lookup failed", err)
+	} else if !exists {
+		return rpcerrors.RpcErrorSrcActNotFound("Source account not found.")
+	}
+
+	if exists, err := view.Exists(keylet.Account(dstAccount)); err != nil {
+		return rpcInternalError(operation+": destination account lookup failed", err)
+	} else if !exists {
+		if !dstAmount.IsNative() {
+			return rpcerrors.RpcErrorActNotFound("Account not found.")
+		}
+		if !convertAll {
+			fees, err := state.FeesForView(view)
+			if err != nil {
+				return rpcInternalError(operation+": fee settings lookup failed", err)
+			}
+			if dstAmount.Drops() < int64(fees.Reserve) {
+				return rpcerrors.RpcErrorDstAmtMalformed("Destination amount/currency/issuer is malformed.")
+			}
+		}
+	}
+
+	return nil
+}
 
 func (m *ripplePathFindMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
 	if rpcErr := RequirePathSearch(ctx); rpcErr != nil {
@@ -100,99 +141,17 @@ func (m *ripplePathFindMethod) Handle(ctx *types.RpcContext, params json.RawMess
 		}
 	}
 
-	// Field validation follows rippled PathRequest::parseJson order exactly.
-	rawSrc, ok := probe["source_account"]
-	if !ok {
-		return nil, rpcerrors.RpcErrorSrcActMissing("Source account not provided.")
-	}
-	rawDst, ok := probe["destination_account"]
-	if !ok {
-		return nil, rpcerrors.RpcErrorDstActMissing("Destination account not provided.")
-	}
-	rawDstAmount, ok := probe["destination_amount"]
-	if !ok {
-		return nil, rpcerrors.RpcErrorDstAmtMissing("Destination amount/currency/issuer is missing.")
-	}
-
-	srcAccount, ok := decodeAccountRaw(rawSrc)
-	if !ok {
-		return nil, rpcerrors.RpcErrorSrcActMalformed("Source account is malformed.")
-	}
-	dstAccount, ok := decodeAccountRaw(rawDst)
-	if !ok {
-		return nil, rpcerrors.RpcErrorDstActMalformed("Destination account is malformed.")
-	}
-
-	dstAmount, err := state.AmountFromJSON(rawDstAmount)
-	if err != nil || !pathfinder.IsValidAsset(dstAmount) {
-		return nil, rpcerrors.RpcErrorDstAmtMalformed("Destination amount/currency/issuer is malformed.")
-	}
-
-	// destination_amount of exactly -1 selects convert-all mode.
-	// Reference: rippled PathRequest::parseJson convert_all_ check.
-	convertAll := dstAmount.Value() == "-1"
-	if !convertAll && dstAmount.Signum() <= 0 {
-		return nil, rpcerrors.RpcErrorDstAmtMalformed("Destination amount/currency/issuer is malformed.")
-	}
-
-	var sendMax *state.Amount
-	if rawSendMax, hasSendMax := probe["send_max"]; hasSendMax {
-		// send_max requires destination_amount to be -1.
-		if !convertAll {
-			return nil, rpcerrors.RpcErrorDstAmtMalformed("Destination amount/currency/issuer is malformed.")
-		}
-		amt, smErr := state.AmountFromJSON(rawSendMax)
-		if smErr != nil || !pathfinder.IsValidAsset(amt) || (amt.Signum() <= 0 && amt.Value() != "-1") {
-			return nil, rpcerrors.RpcErrorSendMaxMalformed("SendMax amount malformed.")
-		}
-		sendMax = &amt
-	}
-
-	srcCurrencies, rpcErr := parseSourceCurrencies(probe, srcAccount, sendMax)
+	request, rpcErr := ParsePathFindRequest(probe)
 	if rpcErr != nil {
 		return nil, rpcErr
-	}
-
-	var domainID *[32]byte
-	if rawDomain, ok := probe["domain"]; ok {
-		var parsed bool
-		domainID, parsed = types.ParsePathFindDomain(rawDomain)
-		if !parsed {
-			return nil, rpcerrors.RpcErrorDomainMalformed("Domain is malformed.")
-		}
 	}
 	if view == nil {
 		return nil, rpcerrors.NewRpcError(rpcerrors.RpcNO_CURRENT, "noCurrent", "noCurrent", "Current ledger is unavailable.")
 	}
 
 	// Existence checks. Reference: rippled PathRequest::isValid.
-	if exists, err := view.Exists(keylet.Account(srcAccount)); err != nil {
-		return nil, rpcInternalError("ripple_path_find: source account lookup failed", err)
-	} else if !exists {
-		return nil, rpcerrors.RpcErrorSrcActNotFound("Source account not found.")
-	}
-	if exists, err := view.Exists(keylet.Account(dstAccount)); err != nil {
-		return nil, rpcInternalError("ripple_path_find: destination account lookup failed", err)
-	} else if !exists {
-		// Only XRP can be sent to a non-existent account, and the payment
-		// must meet the account reserve.
-		if !dstAmount.IsNative() {
-			return nil, rpcerrors.RpcErrorActNotFound("Account not found.")
-		}
-		if !convertAll {
-			feeData, feeErr := view.Read(keylet.Fees())
-			if feeErr != nil {
-				return nil, rpcInternalError("ripple_path_find: fee settings lookup failed", feeErr)
-			}
-			fees, feeErr := state.ParseFeeSettings(feeData)
-			if feeErr != nil {
-				return nil, rpcInternalError("ripple_path_find: fee settings parsing failed", feeErr)
-			}
-			reserveBase := fees.GetReserveBase()
-			if dstAmount.Drops() < int64(reserveBase) {
-				return nil, rpcerrors.RpcErrorDstAmtMalformed("Destination amount/currency/issuer is malformed.")
-			}
-		}
+	if rpcErr := ValidatePathFindAccounts(view, request.SourceAccount, request.DestinationAccount, request.DestinationAmount, request.ConvertAll, "ripple_path_find"); rpcErr != nil {
+		return nil, rpcErr
 	}
 
 	// Run pathfinding at the production search level (rippled PATH_SEARCH).
@@ -203,20 +162,20 @@ func (m *ripplePathFindMethod) Handle(ctx *types.RpcContext, params json.RawMess
 		}
 		defer release()
 	}
-	pr := pathfinder.NewPathRequest(srcAccount, dstAccount, dstAmount, sendMax, srcCurrencies, convertAll)
-	pr.SetDomainID(domainID)
+	pr := request.NewSearch()
 	result := pr.Execute(view)
-	if result.SourceCurrencyOverflow {
-		return nil, rpcInternalInvariantError("ripple_path_find: source currency limit exceeded")
+	if result.Failed {
+		return nil, rpcInternalInvariantError("ripple_path_find: path search failed")
 	}
+	ctx.ChargeAdditional(resource.FeePathFind(result.SourceAssetCount))
 
 	response := ripplePathFindResponse{
-		DestinationAccount:    state.EncodeAccountIDSafe(dstAccount),
-		DestinationAmount:     formatAmountJSON(dstAmount),
+		DestinationAccount:    state.EncodeAccountIDSafe(request.DestinationAccount),
+		DestinationAmount:     formatAmountJSON(request.DestinationAmount),
 		DestinationCurrencies: result.DestinationCurrencies,
 		FullReply:             true, // legacy path always does a full reply (!fast)
 		ID:                    probe["id"],
-		SourceAccount:         state.EncodeAccountIDSafe(srcAccount),
+		SourceAccount:         state.EncodeAccountIDSafe(request.SourceAccount),
 	}
 
 	if meta != nil {
@@ -241,7 +200,7 @@ func (m *ripplePathFindMethod) Handle(ctx *types.RpcContext, params json.RawMess
 			PathsComputed:  pathsComputed,
 			SourceAmount:   formatAmountJSON(alt.SourceAmount),
 		}
-		if convertAll {
+		if request.ConvertAll {
 			jAlt.DestinationAmount = formatAmountJSON(alt.DestinationAmount)
 		}
 		response.Alternatives = append(response.Alternatives, jAlt)
@@ -269,32 +228,129 @@ func (m *ripplePathFindMethod) Handle(ctx *types.RpcContext, params json.RawMess
 	return flat, nil
 }
 
-// decodeAccountRaw decodes a JSON string into an AccountID. Returns false
-// for non-string values or malformed addresses.
-func decodeAccountRaw(raw json.RawMessage) ([20]byte, bool) {
-	var addr string
-	if err := json.Unmarshal(raw, &addr); err != nil {
-		return [20]byte{}, false
-	}
-	id, err := state.DecodeAccountID(addr)
-	if err != nil {
-		return [20]byte{}, false
-	}
-	return id, true
+type PathFindRequest struct {
+	SourceAccount      [20]byte
+	DestinationAccount [20]byte
+	DestinationAmount  state.Amount
+	SendMax            *state.Amount
+	SourceCurrencies   []payment.Issue
+	ConvertAll         bool
+	DomainID           *[32]byte
 }
 
-// parseSourceCurrencies validates the optional source_currencies array,
-// following rippled PathRequest::parseJson: max 18 entries, mandatory
-// currency, optional issuer, XRP may not carry an issuer, a missing issuer
-// defaults to the source account, and entries are reconciled against
-// send_max when present.
+func (r *PathFindRequest) NewSearch() *pathfinder.PathRequest {
+	request := pathfinder.NewPathRequest(r.SourceAccount, r.DestinationAccount, r.DestinationAmount, r.SendMax, r.SourceCurrencies, r.ConvertAll)
+	request.SetDomainID(r.DomainID)
+	return request
+}
+
+func ParsePathFindRequest(probe map[string]json.RawMessage) (*PathFindRequest, *rpcerrors.RpcError) {
+	rawSrc, ok := probe["source_account"]
+	if !ok {
+		return nil, rpcerrors.RpcErrorSrcActMissing("Source account not provided.")
+	}
+	rawDst, ok := probe["destination_account"]
+	if !ok {
+		return nil, rpcerrors.RpcErrorDstActMissing("Destination account not provided.")
+	}
+	rawDstAmount, ok := probe["destination_amount"]
+	if !ok {
+		return nil, rpcerrors.RpcErrorDstAmtMissing("Destination amount/currency/issuer is missing.")
+	}
+
+	srcAccount, rpcErr := decodePathAccount(rawSrc, rpcerrors.RpcErrorSrcActMalformed("Source account is malformed."))
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	dstAccount, rpcErr := decodePathAccount(rawDst, rpcerrors.RpcErrorDstActMalformed("Destination account is malformed."))
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+
+	dstAmount, err := parsePathFindAmount(rawDstAmount)
+	if err != nil || !pathfinder.IsValidAsset(dstAmount) {
+		return nil, rpcerrors.RpcErrorDstAmtMalformed("Destination amount/currency/issuer is malformed.")
+	}
+
+	// destination_amount of exactly -1 selects convert-all mode.
+	convertAll := dstAmount.Value() == "-1"
+	if !convertAll && dstAmount.Signum() <= 0 {
+		return nil, rpcerrors.RpcErrorDstAmtMalformed("Destination amount/currency/issuer is malformed.")
+	}
+
+	var sendMax *state.Amount
+	if rawSendMax, hasSendMax := probe["send_max"]; hasSendMax {
+		// send_max requires destination_amount to be -1.
+		if !convertAll {
+			return nil, rpcerrors.RpcErrorDstAmtMalformed("Destination amount/currency/issuer is malformed.")
+		}
+		amt, smErr := parsePathFindAmount(rawSendMax)
+		if smErr != nil || !pathfinder.IsValidAsset(amt) || (amt.Signum() <= 0 && amt.Value() != "-1") {
+			return nil, rpcerrors.RpcErrorSendMaxMalformed("SendMax amount malformed.")
+		}
+		sendMax = &amt
+	}
+
+	srcCurrencies, rpcErr := parseSourceCurrencies(probe["source_currencies"], srcAccount, sendMax)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+
+	var domainID *[32]byte
+	if rawDomain, ok := probe["domain"]; ok {
+		var parsed bool
+		domainID, parsed = types.ParsePathFindDomain(rawDomain)
+		if !parsed {
+			return nil, rpcerrors.RpcErrorDomainMalformed("Domain is malformed.")
+		}
+	}
+	return &PathFindRequest{
+		SourceAccount:      srcAccount,
+		DestinationAccount: dstAccount,
+		DestinationAmount:  dstAmount,
+		SendMax:            sendMax,
+		SourceCurrencies:   srcCurrencies,
+		ConvertAll:         convertAll,
+		DomainID:           domainID,
+	}, nil
+}
+
+func decodePathAccount(raw json.RawMessage, malformed *rpcerrors.RpcError) ([20]byte, *rpcerrors.RpcError) {
+	if len(raw) != 0 && (raw[0] == '{' || raw[0] == '[') {
+		return [20]byte{}, rpcerrors.RpcErrorInternal()
+	}
+	value, ok := rawJSONString(raw)
+	if !ok {
+		return [20]byte{}, malformed
+	}
+	id, err := state.DecodeAccountID(value)
+	if err != nil {
+		return [20]byte{}, malformed
+	}
+	return id, nil
+}
+
+// parsePathFindAmount normalizes issued currencies for trust line and book lookups.
+func parsePathFindAmount(raw json.RawMessage) (state.Amount, error) {
+	amount, err := tx.NumberContextForRules(nil).AmountFromJSON(raw)
+	if err == nil && !amount.IsNative() && !amount.IsMPT() {
+		amount.Currency = pathFindCurrency(amount.Currency)
+	}
+	return amount, err
+}
+
+func pathFindCurrency(code string) string {
+	raw := keylet.CurrencyBytes(code)
+	currency, _ := codec.DecodeCurrencyCode(raw[:])
+	return currency
+}
+
 func parseSourceCurrencies(
-	probe map[string]json.RawMessage,
+	rawSC json.RawMessage,
 	srcAccount [20]byte,
 	sendMax *state.Amount,
 ) ([]payment.Issue, *rpcerrors.RpcError) {
-	rawSC, ok := probe["source_currencies"]
-	if !ok {
+	if rawSC == nil {
 		return nil, nil
 	}
 
@@ -325,15 +381,17 @@ func parseSourceCurrencies(
 		rawCurrency, hasCurrency := fields["currency"]
 		rawMPT, hasMPT := fields["mpt_issuance_id"]
 		_, hasIssuer := fields["issuer"]
-		if hasCurrency == hasMPT {
+		if hasCurrency == hasMPT || (hasMPT && hasIssuer) {
 			return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
 		}
-		if hasMPT && hasIssuer {
-			return nil, rpcerrors.RpcErrorSrcIsrMalformed("Source issuer is malformed.")
-		}
 		if hasMPT {
-			var mptID string
-			if err := json.Unmarshal(rawMPT, &mptID); err != nil {
+			// An MPT asset may not carry another asset member; reject it before
+			// parsing the identifier.
+			if hasIssuer {
+				return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
+			}
+			mptID, ok := rawJSONString(rawMPT)
+			if !ok {
 				return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
 			}
 			id, ok := pathfinder.ParseSourceMPTID(mptID)
@@ -341,28 +399,26 @@ func parseSourceCurrencies(
 				return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
 			}
 			issue := payment.NewMPTIssue(id)
-			if sendMax != nil {
-				if !issue.Equal(sendMaxIssue) {
-					continue
-				}
+			if sendMax != nil && !issue.Equal(sendMaxIssue) {
+				continue
 			}
 			add(issue)
 			continue
 		}
-		var currencyValue string
-		if err := json.Unmarshal(rawCurrency, &currencyValue); err != nil || !keylet.IsValidCurrencyCode(currencyValue) {
+		currencyValue, ok := rawJSONString(rawCurrency)
+		if !ok || !keylet.IsValidCurrencyCode(currencyValue) {
 			return nil, rpcerrors.RpcErrorSrcCurMalformed("Source currency is malformed.")
 		}
-		currency := canonCurrency(currencyValue)
+		currency := pathFindCurrency(currencyValue)
 		isXRPCur := currency == "XRP"
 
 		var issuerID [20]byte
 		if rawIssuer, hasIssuer := fields["issuer"]; hasIssuer {
-			var issuerStr string
-			if err := json.Unmarshal(rawIssuer, &issuerStr); err != nil {
+			issuerStr, ok := rawJSONString(rawIssuer)
+			if !ok {
 				return nil, rpcerrors.RpcErrorSrcIsrMalformed("Source issuer is malformed.")
 			}
-			id, err := state.DecodeAccountID(issuerStr)
+			id, err := state.DecodeIssuer(issuerStr)
 			if err != nil {
 				return nil, rpcerrors.RpcErrorSrcIsrMalformed("Source issuer is malformed.")
 			}
@@ -379,7 +435,7 @@ func parseSourceCurrencies(
 
 		if sendMax != nil {
 			// If the currencies don't match, ignore the source currency.
-			if sendMaxIssue.IsMPT || currency != canonCurrency(sendMaxIssue.Currency) {
+			if sendMaxIssue.IsMPT || keylet.CurrencyBytes(currency) != keylet.CurrencyBytes(sendMaxIssue.Currency) {
 				continue
 			}
 			// If neither issuer is the source and they are not equal, the
@@ -387,19 +443,9 @@ func parseSourceCurrencies(
 			if issuerID != srcAccount && sendMaxIssue.Issuer != srcAccount && issuerID != sendMaxIssue.Issuer {
 				return nil, rpcerrors.RpcErrorSrcIsrMalformed("Source issuer is malformed.")
 			}
-			// If both are the source, use the source; otherwise use the one
-			// that's not the source.
-			if issuerID != srcAccount {
-				add(payment.Issue{Currency: currency, Issuer: issuerID})
-			} else if sendMaxIssue.Issuer != srcAccount {
-				add(payment.Issue{Currency: currency, Issuer: sendMaxIssue.Issuer})
-			} else {
-				add(payment.Issue{Currency: currency, Issuer: srcAccount})
+			if issuerID == srcAccount {
+				issuerID = sendMaxIssue.Issuer
 			}
-			if !isXRPCur {
-				add(payment.Issue{Currency: currency, Issuer: srcAccount})
-			}
-			continue
 		}
 
 		add(payment.Issue{Currency: currency, Issuer: issuerID})

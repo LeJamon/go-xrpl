@@ -12,6 +12,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/tx"
+	accounttx "github.com/LeJamon/go-xrpl/internal/tx/account"
 	batchtx "github.com/LeJamon/go-xrpl/internal/tx/batch"
 	"github.com/LeJamon/go-xrpl/internal/tx/payment"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
@@ -24,6 +25,18 @@ func newBatchEnv(t *testing.T) *jtx.TestEnv {
 	t.Helper()
 	env := jtx.NewTestEnv(t)
 	env.EnableFeatureNow("BatchV1_1")
+	return env
+}
+
+// newBatchEnvWithCleanup is newBatchEnv with fixCleanup3_5_0 set as asked.
+func newBatchEnvWithCleanup(t *testing.T, cleanup bool) *jtx.TestEnv {
+	t.Helper()
+	env := newBatchEnv(t)
+	if cleanup {
+		env.EnableFeature("fixCleanup3_5_0")
+	} else {
+		env.DisableFeature("fixCleanup3_5_0")
+	}
 	return env
 }
 
@@ -113,6 +126,120 @@ func TestInnerSetRegularKeyDoesNotReceiveFreePasswordChange(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, regularKey.Address, account.RegularKey)
 	require.Zero(t, account.Flags&state.LsfPasswordSpent)
+}
+
+func TestInnerAccountSetMasterKeyFlagsNeedMasterKey(t *testing.T) {
+	setFlag := func(account *jtx.Account, sequence, flag uint32) tx.Transaction {
+		accountSet := accounttx.NewAccountSet(account.Address)
+		accountSet.Fee = "0"
+		accountSet.SigningPubKey = ""
+		accountSet.SetSequence(sequence)
+		accountSet.SetFlags(tx.TfInnerBatchTxn)
+		accountSet.SetFlag = &flag
+		return accountSet
+	}
+	setRegularKey := func(account, regularKey *jtx.Account, sequence uint32) tx.Transaction {
+		inner := jtx.NewSetRegularKeyTx(account, regularKey)
+		inner.GetCommon().Fee = "0"
+		inner.GetCommon().SigningPubKey = ""
+		inner.GetCommon().SetSequence(sequence)
+		inner.GetCommon().SetFlags(tx.TfInnerBatchTxn)
+		return inner
+	}
+	noFreezeThenRequireDest := func(alice, _ *jtx.Account, seq uint32) []tx.Transaction {
+		return []tx.Transaction{
+			setFlag(alice, seq+1, accounttx.AccountSetFlagNoFreeze),
+			setFlag(alice, seq+2, accounttx.AccountSetFlagRequireDest),
+		}
+	}
+	for _, tc := range []struct {
+		name          string
+		batchFlags    uint32
+		inner         func(alice, regularKey *jtx.Account, seq uint32) []tx.Transaction
+		innerResults  []ter.Result
+		sequenceDelta uint32
+		regularKeySet bool
+		flags         uint32
+	}{
+		{
+			name:       "all-or-nothing/disable-master",
+			batchFlags: batchtx.BatchFlagAllOrNothing,
+			inner: func(alice, regularKey *jtx.Account, seq uint32) []tx.Transaction {
+				return []tx.Transaction{setRegularKey(alice, regularKey, seq+1), setFlag(alice, seq+2, accounttx.AccountSetFlagDisableMaster)}
+			},
+			sequenceDelta: 1,
+		},
+		{
+			name:       "independent/disable-master",
+			batchFlags: batchtx.BatchFlagIndependent,
+			inner: func(alice, regularKey *jtx.Account, seq uint32) []tx.Transaction {
+				return []tx.Transaction{setRegularKey(alice, regularKey, seq+1), setFlag(alice, seq+2, accounttx.AccountSetFlagDisableMaster)}
+			},
+			innerResults:  []ter.Result{ter.TesSUCCESS, ter.TecNEED_MASTER_KEY},
+			sequenceDelta: 3,
+			regularKeySet: true,
+		},
+		{
+			name:          "independent/no-freeze",
+			batchFlags:    batchtx.BatchFlagIndependent,
+			inner:         noFreezeThenRequireDest,
+			innerResults:  []ter.Result{ter.TecNEED_MASTER_KEY, ter.TesSUCCESS},
+			sequenceDelta: 3,
+			flags:         state.LsfRequireDestTag,
+		},
+		{
+			name:          "only-one/no-freeze",
+			batchFlags:    batchtx.BatchFlagOnlyOne,
+			inner:         noFreezeThenRequireDest,
+			innerResults:  []ter.Result{ter.TecNEED_MASTER_KEY, ter.TesSUCCESS},
+			sequenceDelta: 3,
+			flags:         state.LsfRequireDestTag,
+		},
+		{
+			name:          "until-failure/no-freeze",
+			batchFlags:    batchtx.BatchFlagUntilFailure,
+			inner:         noFreezeThenRequireDest,
+			innerResults:  []ter.Result{ter.TecNEED_MASTER_KEY},
+			sequenceDelta: 2,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newBatchEnv(t)
+			alice := jtx.NewAccount("alice")
+			regularKey := jtx.NewAccount("regular-key")
+			env.Fund(alice)
+			env.Close()
+
+			seq, balance := env.Seq(alice), env.Balance(alice)
+			fee := CalcBatchFeeFromEnv(env, 0, 2)
+			builder := NewBatchBuilder(alice, seq, fee, tc.batchFlags)
+			for _, inner := range tc.inner(alice, regularKey, seq) {
+				builder.AddInnerTx(inner)
+			}
+			batch := builder.MustBuild()
+			result := env.Submit(batch)
+			jtx.RequireTxSuccess(t, result)
+			require.Equal(t, fee, result.Fee)
+			require.NotNil(t, result.Metadata)
+			require.Equal(t, ter.TesSUCCESS, result.Metadata.TransactionResult)
+			env.Close()
+
+			requireBatchLedgerData(t, env, batch, result, tc.innerResults...)
+			jtx.RequireSequence(t, env, alice, seq+tc.sequenceDelta)
+			jtx.RequireBalance(t, env, alice, balance-fee)
+			jtx.RequireOwnerCount(t, env, alice, 0)
+			data, err := env.Ledger().Read(keylet.Account(alice.ID))
+			require.NoError(t, err)
+			account, err := state.ParseAccountRoot(data)
+			require.NoError(t, err)
+			require.Equal(t, tc.flags, account.Flags&(state.LsfDisableMaster|state.LsfNoFreeze|state.LsfRequireDestTag))
+			if tc.regularKeySet {
+				require.Equal(t, regularKey.Address, account.RegularKey)
+			} else {
+				require.Empty(t, account.RegularKey)
+			}
+		})
+	}
 }
 
 func TestEnabled(t *testing.T) {

@@ -6,18 +6,49 @@ import (
 	"sort"
 
 	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/amendmentvote"
 	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
-	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/version"
 )
 
 func (a *Adaptor) IsValidator() bool {
-	return a.identity != nil && !a.replayBlocked()
+	return a.identity != nil && a.validatorIdentityActive() && !a.replayBlocked()
+}
+
+func (a *Adaptor) validatorIdentityActive() bool {
+	if a == nil || a.identity == nil || a.identity.Manifest == nil || a.validatorManifests == nil {
+		return true
+	}
+	return a.validatorManifests.WithCurrent(
+		a.identity.MasterKey,
+		a.identity.SigningKey,
+		a.identity.Manifest.Sequence(),
+		func() {},
+	)
+}
+
+func (a *Adaptor) withValidatorIdentity(fn func() error) error {
+	if a.identity == nil {
+		return errNoValidatorKey
+	}
+	if a.identity.Manifest == nil || a.validatorManifests == nil {
+		return a.withValidatorDuty(fn)
+	}
+	var err error
+	if !a.validatorManifests.WithCurrent(
+		a.identity.MasterKey,
+		a.identity.SigningKey,
+		a.identity.Manifest.Sequence(),
+		func() { err = a.withValidatorDuty(fn) },
+	) {
+		return errValidatorManifestInactive
+	}
+	return err
 }
 
 func (a *Adaptor) GetValidatorKey() (consensus.NodeID, error) {
@@ -41,7 +72,7 @@ func (a *Adaptor) SignProposal(proposal *consensus.Proposal) error {
 	if a.identity == nil {
 		return errNoValidatorKey
 	}
-	return a.withValidatorDuty(func() error {
+	return a.withValidatorIdentity(func() error {
 		return a.identity.SignProposal(proposal)
 	})
 }
@@ -50,7 +81,7 @@ func (a *Adaptor) SignValidation(validation *consensus.Validation) error {
 	if a.identity == nil {
 		return errNoValidatorKey
 	}
-	return a.withValidatorDuty(func() error {
+	return a.withValidatorIdentity(func() error {
 		return a.identity.SignValidation(validation)
 	})
 }
@@ -73,22 +104,10 @@ func (a *Adaptor) IsTrusted(node consensus.NodeID) bool {
 	return ok
 }
 
-// SetListedLookup installs the validator-list membership resolver
-// (Aggregator.IsListed). Wired once at startup when publisher trust is
-// configured; nil (the default) means nothing is listed.
-func (a *Adaptor) SetListedLookup(fn func(consensus.NodeID) bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.listedFn = fn
-}
-
 // IsListed implements consensus.ListedOracle: whether node appears in at
 // least one live publisher list without (necessarily) being trusted.
 func (a *Adaptor) IsListed(node consensus.NodeID) bool {
-	a.mu.Lock()
-	fn := a.listedFn
-	a.mu.Unlock()
-	return fn != nil && fn(node)
+	return a.listedFn != nil && a.listedFn(node)
 }
 
 // RelayUntrustedValidations implements consensus.ValidationRelayPolicy:
@@ -101,6 +120,19 @@ func (a *Adaptor) RelayUntrustedValidations() bool {
 // then sheds untrusted validations before signature verification.
 func (a *Adaptor) DropUntrustedValidations() bool {
 	return a.relayValidations == RelayValidationsDropUntrusted
+}
+
+// RelayUntrustedProposals implements consensus.ProposalRelayPolicy. A true
+// result only permits verified gossip forwarding; the consensus engine still
+// excludes the proposal from local state because its signer is untrusted.
+func (a *Adaptor) RelayUntrustedProposals() bool {
+	return a.relayProposals == RelayProposalsAll
+}
+
+// DropUntrustedProposals reports the "drop_untrusted" stance; the router
+// sheds untrusted proposals before signature verification.
+func (a *Adaptor) DropUntrustedProposals() bool {
+	return a.relayProposals == RelayProposalsDropUntrusted
 }
 
 func (a *Adaptor) OnTrustChanged(fn func([]consensus.NodeID, int)) {
@@ -269,11 +301,6 @@ func (a *Adaptor) SetTrustedValidators(validators []consensus.NodeID, masterKeys
 func (a *Adaptor) GetQuorum() int {
 	_, quorum := a.GetTrustedValidatorsAndQuorum()
 	return quorum
-}
-
-// SetQuorumUnavailableFunc wires the publisher-availability quorum gate.
-func (a *Adaptor) SetQuorumUnavailableFunc(fn func() bool) {
-	a.quorumUnavailable = fn
 }
 
 func (a *Adaptor) publisherQuorumUnavailable() bool {
@@ -445,17 +472,23 @@ func (a *Adaptor) GetFeeVote(current consensus.Ledger) consensus.FeeVoteResult {
 	}
 	result.PostXRPFees = a.IsFeatureEnabledOnLedger(current, "XRPFees")
 
-	data, err := wrapped.Unwrap().Read(keylet.Fees())
-	if err != nil || len(data) == 0 {
-		return result
+	fees := wrapped.Unwrap().Fees()
+	if a.IsFeatureEnabledOnLedger(current, "SmartEscrow") {
+		schedule := fees.EffectiveSmartEscrowFees()
+		target := a.feeVote.SmartEscrow.WithDefaults()
+		if target.GasLimit <= drops.MaxGasLimit && target.GasLimit != schedule.GasLimit {
+			result.SmartEscrow.GasLimit = &target.GasLimit
+		}
+		if target.BytecodeSizeLimit <= drops.MaxBytecodeSizeLimit && target.BytecodeSizeLimit != schedule.BytecodeSizeLimit {
+			result.SmartEscrow.BytecodeSizeLimit = &target.BytecodeSizeLimit
+		}
+		if target.GasPrice > 0 && target.GasPrice != schedule.GasPrice {
+			result.SmartEscrow.GasPrice = &target.GasPrice
+		}
 	}
-	fees, err := state.ParseFeeSettings(data)
-	if err != nil {
-		return result
-	}
-	result.BaseFeeSet = result.BaseFee != fees.GetBaseFee()
-	result.ReserveBaseSet = result.ReserveBase != fees.GetReserveBase()
-	result.ReserveIncrementSet = result.ReserveIncrement != fees.GetReserveIncrement()
+	result.BaseFeeSet = drops.XRPAmount(result.BaseFee) != fees.Base
+	result.ReserveBaseSet = drops.XRPAmount(result.ReserveBase) != fees.Reserve
+	result.ReserveIncrementSet = drops.XRPAmount(result.ReserveIncrement) != fees.Increment
 	if !result.BaseFeeSet {
 		result.BaseFee = 0
 	}
@@ -594,12 +627,6 @@ func (a *Adaptor) IsStandalone() bool {
 	return a.ledgerService.IsStandalone()
 }
 
-// SetUNLBlockedFunc wires the validator-list aggregator's lock-down flag
-// into the consensus bow-out gate. Must be called before the engine starts.
-func (a *Adaptor) SetUNLBlockedFunc(fn func() bool) {
-	a.unlBlocked = fn
-}
-
 // IsUNLBlocked reports the validator-list UNL lock-down. Always false when
 // no publisher lists are configured.
 func (a *Adaptor) IsUNLBlocked() bool {
@@ -607,12 +634,6 @@ func (a *Adaptor) IsUNLBlocked() bool {
 		return false
 	}
 	return a.unlBlocked()
-}
-
-// SetUNLRefreshFunc wires the aggregator's per-round trust refresh. Must be
-// called before the engine starts.
-func (a *Adaptor) SetUNLRefreshFunc(fn func()) {
-	a.refreshUNL = fn
 }
 
 // RefreshUNLState kicks off a live re-evaluation of the aggregator's trust

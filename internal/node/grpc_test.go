@@ -18,8 +18,6 @@ import (
 	rpcv1 "github.com/LeJamon/go-xrpl/internal/grpc/pb/org/xrpl/rpc/v1"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
-	"github.com/LeJamon/go-xrpl/internal/ledger/service"
-	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	xrpllog "github.com/LeJamon/go-xrpl/log"
 	"github.com/LeJamon/go-xrpl/shamap"
@@ -38,9 +36,6 @@ func (s *stubLookup) GetValidatedLedger() *ledger.Ledger                 { retur
 func (s *stubLookup) GetOpenLedger() *ledger.Ledger                      { return s.validated }
 func (s *stubLookup) GetValidatedLedgerAge() time.Duration               { return 0 }
 func (s *stubLookup) IsStandalone() bool                                 { return true }
-func (s *stubLookup) GetLedgerEntry(context.Context, [32]byte, string) (*service.LedgerEntryResult, error) {
-	return nil, svcerr.ErrLedgerEntryNotFound
-}
 
 var _ xrplgrpc.LedgerLookup = (*stubLookup)(nil)
 
@@ -69,10 +64,6 @@ func newStubLedger(t *testing.T) *ledger.Ledger {
 	return l
 }
 
-// TestGRPCServer_RoundTrip boots the gRPC listener on an ephemeral port
-// and round-trips GetLedger and GetLedgerData over a real grpc.NewClient
-// connection, exercising the listener wiring against the live
-// XRPLedgerAPIService.
 func TestGRPCServer_RoundTrip(t *testing.T) {
 	lookup := &stubLookup{validated: newStubLedger(t)}
 	manager := resource.NewManager(nil, nil)
@@ -95,7 +86,7 @@ func TestGRPCServer_RoundTrip(t *testing.T) {
 	defer conn.Close()
 
 	client := rpcv1.NewXRPLedgerAPIServiceClient(conn)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), progressTimeout)
 	defer cancel()
 
 	ledgerResp, err := client.GetLedger(ctx, &rpcv1.GetLedgerRequest{
@@ -111,6 +102,15 @@ func TestGRPCServer_RoundTrip(t *testing.T) {
 	}
 	if len(ledgerResp.LedgerHeader) != header.SizeWithHash {
 		t.Errorf("ledger_header size=%d, want %d", len(ledgerResp.LedgerHeader), header.SizeWithHash)
+	}
+
+	key := [32]byte{0x01}
+	entryResp, err := client.GetLedgerEntry(ctx, &rpcv1.GetLedgerEntryRequest{Key: key[:]})
+	if err != nil {
+		t.Fatalf("GetLedgerEntry RPC: %v", err)
+	}
+	if spec := entryResp.GetLedger(); spec == nil || spec.GetLedger() != nil {
+		t.Fatalf("response ledger = %v, want a present, empty LedgerSpecifier", spec)
 	}
 
 	dataResp, err := client.GetLedgerData(ctx, &rpcv1.GetLedgerDataRequest{
@@ -208,7 +208,7 @@ func TestGRPCServer_RequestLimit(t *testing.T) {
 	for range 2 {
 		select {
 		case <-entered:
-		case <-time.After(time.Second):
+		case <-time.After(progressTimeout):
 			t.Fatal("request did not enter the handler")
 		}
 	}
@@ -249,7 +249,7 @@ func TestGRPCServer_CancellationReleasesAdmission(t *testing.T) {
 	}()
 	select {
 	case <-started:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("request did not enter the handler")
 	}
 	cancel()
@@ -258,7 +258,7 @@ func TestGRPCServer_CancellationReleasesAdmission(t *testing.T) {
 		if err != context.Canceled {
 			t.Fatalf("canceled request error = %v, want %v", err, context.Canceled)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("canceled request did not exit")
 	}
 

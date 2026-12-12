@@ -8,6 +8,11 @@ import (
 	"time"
 )
 
+// close stops the drain goroutine after writing everything currently queued.
+func (w *asyncWriter) close() {
+	w.closeOnce.Do(func() { close(w.done) })
+}
+
 // syncBuf is a concurrency-safe io.Writer so the drain goroutine and the test
 // goroutine never race on the underlying buffer.
 type syncBuf struct {

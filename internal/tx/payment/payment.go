@@ -1,12 +1,16 @@
 package payment
 
 import (
+	"encoding/hex"
+	"encoding/json"
+
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	tx "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/credential"
 	"github.com/LeJamon/go-xrpl/internal/tx/permissioneddomain"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // Payment transaction moves value from one account to another.
@@ -59,6 +63,24 @@ type PathStep struct {
 	TypeHex       string `json:"type_hex,omitempty"`
 }
 
+func (p *PathStep) UnmarshalJSON(data []byte) error {
+	type plain PathStep
+	value := plain(*p)
+	fields := struct {
+		*plain
+		Currency *string `json:"currency"`
+	}{plain: &value}
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	// Only an explicit currency identifies an asset on this step.
+	if fields.Currency != nil {
+		value.Currency = tx.NormalizeNativeCurrency(*fields.Currency)
+	}
+	*p = PathStep(value)
+	return nil
+}
+
 // Payment flags
 const (
 	// tfNoDirectRipple prevents direct rippling (tfNoRippleDirect in rippled)
@@ -105,6 +127,19 @@ func NewPayment(account, destination string, amount tx.Amount) *Payment {
 
 func (p *Payment) TxType() tx.Type {
 	return tx.TypePayment
+}
+
+// Consequences reports the XRP the payment may spend: SendMax when present,
+// otherwise Amount, and nothing when that amount is not XRP.
+func (p *Payment) Consequences() tx.Consequences {
+	maxAmount := p.Amount
+	if p.SendMax != nil {
+		maxAmount = *p.SendMax
+	}
+	if !maxAmount.IsNative() {
+		return tx.Consequences{}
+	}
+	return tx.Consequences{PotentialSpend: uint64(maxAmount.Drops())}
 }
 
 // GetDomainID exposes the payment's DomainID to the ValidPermissionedDEX invariant.
@@ -261,10 +296,12 @@ func (p *Payment) validate(rules *amendment.Rules) error {
 		}
 	}
 
-	for _, path := range p.Paths {
-		for _, elem := range path {
-			if elem.Account == "" && elem.Currency == "" && elem.Issuer == "" && elem.MPTIssuanceID == "" {
-				return ter.Errorf(ter.TemBAD_PATH, "path element has no account, currency, issuer, or MPT issuance")
+	if rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_5_0) {
+		for _, path := range p.Paths {
+			for _, elem := range path {
+				if !tx.CanonicalPathStep(elem.Account, elem.Currency, elem.Issuer, elem.MPTIssuanceID) {
+					return ter.Errorf(ter.TemBAD_PATH, "non-canonical path element")
+				}
 			}
 		}
 	}
@@ -279,7 +316,7 @@ func (p *Payment) validate(rules *amendment.Rules) error {
 
 func badPaymentAsset(a tx.Amount, mpTokensV2 bool) bool {
 	if !a.IsNative() && !a.IsMPT() {
-		return a.Currency == tx.BadCurrency
+		return tx.IsBadCurrency(a.Currency)
 	}
 	if !mpTokensV2 || !a.IsMPT() {
 		return false
@@ -350,7 +387,7 @@ func (p *Payment) PreclaimWithError(view tx.ReadOnlyLedgerView, config tx.Engine
 				}
 			}
 			// The delivered amount must cover the account reserve.
-			if uint64(p.Amount.Drops()) < config.ReserveBase &&
+			if tx.BalanceLessThan(uint64(p.Amount.Drops()), config.Fees().Reserve) &&
 				p.GetFlags()&PaymentFlagSponsorCreatedAccount == 0 {
 				return ter.TecNO_DST_INSUF_XRP, nil
 			}
@@ -437,6 +474,18 @@ func partialNewDestinationResult(config tx.EngineConfig) ter.Result {
 	return ter.TesSUCCESS
 }
 
+func canonicalPathAccount(account string) string {
+	if len(account) == 40 {
+		if raw, err := hex.DecodeString(account); err == nil {
+			account = state.EncodeAccountIDSafe([20]byte(raw))
+		}
+	}
+	if account == protocol.ZeroAccount || account == "0" {
+		return ""
+	}
+	return account
+}
+
 func (p *Payment) Flatten() (map[string]any, error) {
 	m, err := tx.ReflectFlatten(p)
 	if err != nil {
@@ -450,18 +499,24 @@ func (p *Payment) Flatten() (map[string]any, error) {
 			pathSteps := make([]any, len(path))
 			for j, step := range path {
 				stepMap := make(map[string]any)
-				if step.Account != "" {
-					stepMap["account"] = step.Account
+				var stepType uint8
+				if account := canonicalPathAccount(step.Account); account != "" {
+					stepMap["account"] = account
+					stepType |= PathTypeAccount
 				}
 				if step.Currency != "" {
 					stepMap["currency"] = step.Currency
+					stepType |= PathTypeCurrency
 				}
-				if step.Issuer != "" {
-					stepMap["issuer"] = step.Issuer
+				if issuer := canonicalPathAccount(step.Issuer); issuer != "" {
+					stepMap["issuer"] = issuer
+					stepType |= PathTypeIssuer
 				}
 				if step.MPTIssuanceID != "" {
 					stepMap["mpt_issuance_id"] = step.MPTIssuanceID
+					stepType |= PathTypeMPT
 				}
+				stepMap["type"] = int(stepType)
 				pathSteps[j] = stepMap
 			}
 			pathSet[i] = pathSteps

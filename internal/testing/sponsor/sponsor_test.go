@@ -18,6 +18,7 @@ import (
 	sponsortx "github.com/LeJamon/go-xrpl/internal/tx/sponsor"
 	trustsettx "github.com/LeJamon/go-xrpl/internal/tx/trustset"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/stretchr/testify/require"
 )
 
@@ -522,6 +523,24 @@ func TestSponsorshipTransferObjectCreateReassignEnd(t *testing.T) {
 		"ending sponsorship does not refund prefunded reserve capacity")
 }
 
+func TestSponsorshipTransferZeroObjectID(t *testing.T) {
+	env, sponsee, _, sponsor1, _ := sponsorEnv(t)
+	env.EnableFeature("fixCleanup3_5_0")
+	env.Close()
+
+	zero := keylet.Keylet{}
+	seq := env.Seq(sponsee)
+	require.Equal(t, "temMALFORMED", transferObject(env, sponsee, zero, nil, sponsortx.SponsorshipTransferFlagEnd).Code)
+	require.Equal(t, "temMALFORMED", transferObject(env, sponsee, zero, sponsor1, sponsortx.SponsorshipTransferFlagCreate).Code)
+	require.Equal(t, "temMALFORMED", transferObject(env, sponsee, zero, sponsor1, sponsortx.SponsorshipTransferFlagReassign).Code)
+	require.Equal(t, seq, env.Seq(sponsee))
+
+	legacy, legacySponsee, _, _, _ := sponsorEnv(t)
+	legacy.DisableFeature("fixCleanup3_5_0")
+	legacy.Close()
+	require.Equal(t, "tecNO_ENTRY", transferObject(legacy, legacySponsee, zero, nil, sponsortx.SponsorshipTransferFlagEnd).Code)
+}
+
 func TestSponsoredCheckCreateAndDeleteLifecycle(t *testing.T) {
 	env, sponsee, destination, sponsor, _ := sponsorEnv(t)
 	remaining := int32(1)
@@ -619,6 +638,42 @@ func TestSponsorshipTransferCosignedObjectReserveBoundary(t *testing.T) {
 	require.True(t, present)
 	require.Equal(t, sponsor.Address, gotSponsor)
 	require.Equal(t, uint32(1), accountState(t, env, sponsor).SponsoringOwnerCount)
+}
+
+func TestSponsorshipTransferPresentEmptySponsor(t *testing.T) {
+	env, sponsee, _, _, _ := sponsorEnv(t)
+	view := env.Ledger()
+	zero := [20]byte{}
+	root := &state.AccountRoot{Account: protocol.ZeroAccount, Balance: uint64(jtx.XRP(2_000)), Sequence: 1}
+	data, err := state.SerializeAccountRoot(root)
+	require.NoError(t, err)
+	require.NoError(t, view.Insert(keylet.Account(zero), data))
+
+	create := sponsortx.NewSponsorshipTransfer(sponsee.Address)
+	create.SetFlags(sponsortx.SponsorshipTransferFlagCreate)
+	create.SetPresentFields(map[string]bool{"Sponsor": true})
+	flags := tx.SpfSponsorReserve
+	create.SponsorFlags = &flags
+	create.SponsorSignature = &tx.SponsorSignature{}
+	ctx := &tx.ApplyContext{
+		View: view, AccountID: sponsee.ID, Account: accountState(t, env, sponsee),
+		Common: create.GetCommon(), Config: tx.EngineConfig{Rules: env.Rules()},
+	}
+	require.NoError(t, create.Validate())
+	require.Equal(t, "tesSUCCESS", create.Preclaim(view, ctx.Config).String())
+	require.Equal(t, "tesSUCCESS", create.Apply(ctx).String())
+	require.True(t, ctx.Account.HasSponsor)
+	require.Equal(t, protocol.ZeroAccount, ctx.Account.Sponsor)
+	updated, err := tx.ReadAccountRoot(view, zero)
+	require.NoError(t, err)
+	require.NotNil(t, updated)
+	require.Equal(t, uint32(1), updated.SponsoringAccountCount)
+
+	end := sponsortx.NewSponsorshipTransfer(sponsee.Address)
+	end.SetFlags(sponsortx.SponsorshipTransferFlagEnd)
+	ctx.Common = end.GetCommon()
+	require.Equal(t, "tefINTERNAL", end.Apply(ctx).String())
+	require.True(t, ctx.Account.HasSponsor)
 }
 
 func TestSponsorshipTransferAccountCreateReassignEnd(t *testing.T) {

@@ -66,6 +66,10 @@ const (
 	fieldLoadFee        = 24
 	fieldReserveBase    = 31
 	fieldReserveInc     = 32
+	// SmartEscrow fee votes.
+	fieldGasLimit          = 81
+	fieldBytecodeSizeLimit = 82
+	fieldGasPrice          = 83
 
 	// UINT64 fields (type 3)
 	fieldBaseFee       = 5
@@ -140,18 +144,23 @@ const (
 		requiredSignature
 )
 
+const minValidationBytes = 50
+
 func validationFieldKey(typeCode, fieldCode int) uint32 {
 	return uint32(typeCode)<<16 | uint32(fieldCode)
 }
 
 var validationTemplate = map[uint32]validationFieldSpec{
-	validationFieldKey(typeUINT32, fieldFlags):          {name: "Flags", requiredBit: requiredFlags},
-	validationFieldKey(typeUINT32, fieldLedgerSequence): {name: "LedgerSequence", requiredBit: requiredLedgerSequence},
-	validationFieldKey(typeUINT32, fieldCloseTime):      {name: "CloseTime"},
-	validationFieldKey(typeUINT32, fieldSigningTime):    {name: "SigningTime", requiredBit: requiredSigningTime},
-	validationFieldKey(typeUINT32, fieldLoadFee):        {name: "LoadFee"},
-	validationFieldKey(typeUINT32, fieldReserveBase):    {name: "ReserveBase"},
-	validationFieldKey(typeUINT32, fieldReserveInc):     {name: "ReserveIncrement"},
+	validationFieldKey(typeUINT32, fieldFlags):             {name: "Flags", requiredBit: requiredFlags},
+	validationFieldKey(typeUINT32, fieldLedgerSequence):    {name: "LedgerSequence", requiredBit: requiredLedgerSequence},
+	validationFieldKey(typeUINT32, fieldCloseTime):         {name: "CloseTime"},
+	validationFieldKey(typeUINT32, fieldSigningTime):       {name: "SigningTime", requiredBit: requiredSigningTime},
+	validationFieldKey(typeUINT32, fieldLoadFee):           {name: "LoadFee"},
+	validationFieldKey(typeUINT32, fieldReserveBase):       {name: "ReserveBase"},
+	validationFieldKey(typeUINT32, fieldReserveInc):        {name: "ReserveIncrement"},
+	validationFieldKey(typeUINT32, fieldGasLimit):          {name: "GasLimit"},
+	validationFieldKey(typeUINT32, fieldBytecodeSizeLimit): {name: "BytecodeSizeLimit"},
+	validationFieldKey(typeUINT32, fieldGasPrice):          {name: "GasPrice"},
 
 	validationFieldKey(typeUINT64, fieldBaseFee):       {name: "BaseFee"},
 	validationFieldKey(typeUINT64, fieldCookie):        {name: "Cookie", defaultZero: true},
@@ -181,7 +190,7 @@ type validationSigningField struct {
 // bytes of all fields except sfSignature, suitable for signature verification.
 // sfSigningPubKey is included in SigningData (isSigningField=true per XRPL spec).
 func parseSTValidation(data []byte) (*consensus.Validation, error) {
-	if len(data) < 50 {
+	if len(data) < minValidationBytes {
 		return nil, fmt.Errorf("stvalidation: data too short (%d bytes)", len(data))
 	}
 
@@ -286,6 +295,15 @@ func parseSTValidation(data []byte) (*consensus.Validation, error) {
 		case typeCode == typeUINT32 && fieldCode == fieldReserveInc:
 			v.SetReserveIncrement(binary.BigEndian.Uint32(fieldData))
 
+		case typeCode == typeUINT32 && fieldCode == fieldGasLimit:
+			amount := binary.BigEndian.Uint32(fieldData)
+			v.SmartEscrow.GasLimit = &amount
+		case typeCode == typeUINT32 && fieldCode == fieldBytecodeSizeLimit:
+			amount := binary.BigEndian.Uint32(fieldData)
+			v.SmartEscrow.BytecodeSizeLimit = &amount
+		case typeCode == typeUINT32 && fieldCode == fieldGasPrice:
+			amount := binary.BigEndian.Uint32(fieldData)
+			v.SmartEscrow.GasPrice = &amount
 		case typeCode == typeUINT64 && fieldCode == fieldBaseFee:
 			v.SetBaseFee(binary.BigEndian.Uint64(fieldData))
 
@@ -428,6 +446,19 @@ func serializeSTValidationModeChecked(v *consensus.Validation, includeSignature 
 	if v.HasReserveIncrement() {
 		buf = appendFieldHeader(buf, typeUINT32, fieldReserveInc)
 		buf = binary.BigEndian.AppendUint32(buf, v.ReserveIncrement)
+	}
+
+	if vote := v.SmartEscrow.GasLimit; vote != nil {
+		buf = appendFieldHeader(buf, typeUINT32, fieldGasLimit)
+		buf = binary.BigEndian.AppendUint32(buf, *vote)
+	}
+	if vote := v.SmartEscrow.BytecodeSizeLimit; vote != nil {
+		buf = appendFieldHeader(buf, typeUINT32, fieldBytecodeSizeLimit)
+		buf = binary.BigEndian.AppendUint32(buf, *vote)
+	}
+	if vote := v.SmartEscrow.GasPrice; vote != nil {
+		buf = appendFieldHeader(buf, typeUINT32, fieldGasPrice)
+		buf = binary.BigEndian.AppendUint32(buf, *vote)
 	}
 
 	// --- UINT64 fields (type 3) ---

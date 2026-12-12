@@ -33,7 +33,8 @@ func TestRouter_LedgerDataDiagnostics(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r, _, _, svc := makeRouter(t)
+			f := newRouterFixture(t, withReplaySupport())
+			r, svc := f.router, f.svc
 			var output bytes.Buffer
 			r.logger = slog.New(slog.NewJSONHandler(&output, nil))
 			r.catchupReplay.logger = r.logger

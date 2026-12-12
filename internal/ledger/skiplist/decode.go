@@ -22,15 +22,6 @@ type LedgerHashesFields struct {
 	hasSponsor          bool
 }
 
-func (f *LedgerHashesFields) HasFirstLedgerSequence() bool {
-	return f != nil && f.hasFirst
-}
-
-func (f *LedgerHashesFields) SetFirstLedgerSequence(value uint32) {
-	f.FirstLedgerSequence = value
-	f.hasFirst = true
-}
-
 func decodeLedgerHashes(data []byte) (*LedgerHashesFields, [][32]byte, error) {
 	fields := &LedgerHashesFields{}
 	reader := ledgerHashesReader{data: data}

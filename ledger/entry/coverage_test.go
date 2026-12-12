@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/crypto/sha512half"
 	"github.com/LeJamon/go-xrpl/ledger/entry/schema"
 	"github.com/LeJamon/go-xrpl/protocol"
@@ -290,6 +289,9 @@ var coverageFixtures = map[string]map[string]any{
 		"BaseFeeDrops":          fxXRP,
 		"ReserveBaseDrops":      fxXRP,
 		"ReserveIncrementDrops": fxXRP,
+		"GasLimit":              uint32(1000000),
+		"BytecodeSizeLimit":     uint32(100000),
+		"GasPrice":              uint32(1),
 		"Flags":                 uint32(0),
 		"PreviousTxnID":         fxHash256,
 		"PreviousTxnLgrSeq":     uint32(9),
@@ -302,6 +304,8 @@ var coverageFixtures = map[string]map[string]any{
 		"Condition":         fxBlob,
 		"CancelAfter":       uint32(600),
 		"FinishAfter":       uint32(500),
+		"Bytecode":          fxBlob,
+		"Data":              fxBlob,
 		"SourceTag":         uint32(11),
 		"DestinationTag":    uint32(22),
 		"OwnerNode":         "0",
@@ -366,6 +370,9 @@ var coverageFixtures = map[string]map[string]any{
 		"ReferenceHolding":              fxHash256,
 		"IssuerEncryptionKey":           fxBlob,
 		"AuditorEncryptionKey":          fxBlob,
+		"IssuerKeyEpoch":                uint32(1),
+		"AuditorKeyEpoch":               uint32(2),
+		"InitialIssuerEncryptionKey":    fxBlob,
 		"ConfidentialOutstandingAmount": "1",
 		"Flags":                         uint32(0),
 		"PreviousTxnID":                 fxHash256,
@@ -385,6 +392,10 @@ var coverageFixtures = map[string]map[string]any{
 		"ConfidentialBalanceVersion":  uint32(1),
 		"IssuerEncryptedBalance":      fxBlob,
 		"AuditorEncryptedBalance":     fxBlob,
+		"IssuerKeyMirrorEpoch":        uint32(1),
+		"AuditorKeyMirrorEpoch":       uint32(2),
+		"IssuerMirrorEncryptionKey":   fxBlob,
+		"RecoveryKey":                 fxBlob,
 		"HolderEncryptionKey":         fxBlob,
 	},
 	"Oracle": {
@@ -448,6 +459,8 @@ var coverageFixtures = map[string]map[string]any{
 		"AssetsAvailable":   "500",
 		"AssetsMaximum":     "10000",
 		"LossUnrealized":    "1",
+		"YieldUnrealized":   "2",
+		"AssetsDeployed":    "3",
 		"ShareMPTID":        fxHash192,
 		"WithdrawalPolicy":  uint32(1),
 		"Scale":             uint32(6),
@@ -471,6 +484,7 @@ var coverageFixtures = map[string]map[string]any{
 		"CoverAvailable":       "500",
 		"CoverRateMinimum":     uint32(1000),
 		"CoverRateLiquidation": uint32(1100),
+		"DomainID":             fxHashB,
 		"Flags":                uint32(0),
 		"PreviousTxnID":        fxHash256,
 		"PreviousTxnLgrSeq":    uint32(9),
@@ -518,6 +532,20 @@ var coverageFixtures = map[string]map[string]any{
 		"Flags":               uint32(0x00030000),
 		"Sponsor":             fxAccount,
 	},
+	"TransactionProposal": {
+		"PreviousTxnID":     fxHash256,
+		"PreviousTxnLgrSeq": uint32(9),
+		"Owner":             fxAccount,
+		"ProposedTransaction": map[string]any{
+			"TransactionType": "AccountSet",
+			"Account":         fxIssuer,
+			"Sequence":        uint32(3),
+			"Fee":             "12",
+		},
+		"Expiration": uint32(800),
+		"OwnerNode":  "0",
+		"Flags":      uint32(0),
+	},
 }
 
 // encodeIface is the typed-Encode contract every generated entry satisfies.
@@ -532,22 +560,9 @@ type hashIface interface {
 type toMapIface interface{ ToMap() map[string]any }
 
 func TestGeneratedSLE_RoundTripAndAccessors(t *testing.T) {
-	for name, fixture := range coverageFixtures {
+	for name := range coverageFixtures {
 		t.Run(name, func(t *testing.T) {
-			// Real SLE blobs carry LedgerEntryType, and ToMap re-emits it; add
-			// it here so the canonical bytes line up with the typed Encode.
-			input := make(map[string]any, len(fixture)+1)
-			for k, v := range fixture {
-				input[k] = v
-			}
-			if _, ok := input["Sponsor"]; !ok {
-				input["Sponsor"] = fxAccount
-			}
-			input["LedgerEntryType"] = name
-			canonical, err := binarycodec.EncodeBytes(input)
-			if err != nil {
-				t.Fatalf("EncodeBytes: %v", err)
-			}
+			canonical := fixtureBlob(t, name)
 
 			cur := NewByName(name)
 			if cur == nil {

@@ -2,11 +2,10 @@
 package types
 
 import (
-	"encoding/hex"
 	"fmt"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/serdes"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // HashLengthBytes is the byte length of a hash in Vector256.
@@ -89,7 +88,7 @@ func (v *Vector256) ToJSON(p *serdes.BinaryParser, opts ...int) (any, error) {
 	}
 	value := make([]string, 0, len(b)/HashLengthBytes)
 	for i := 0; i < len(b); i += HashLengthBytes {
-		value = append(value, strings.ToUpper(hex.EncodeToString(b[i:i+HashLengthBytes])))
+		value = append(value, protocol.UpperHex(b[i:i+HashLengthBytes]))
 	}
 
 	return value, nil

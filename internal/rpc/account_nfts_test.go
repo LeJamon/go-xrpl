@@ -10,6 +10,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/stretchr/testify/assert"
@@ -679,6 +680,7 @@ func TestAccountNFTsPagination(t *testing.T) {
 	bobAccount := "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"
 
 	t.Run("Limit parameter restricts result count", func(t *testing.T) {
+		ctx.LoadCost = uint32(resource.FeeReferenceRPC().Cost())
 		// Guest requests use rippled's minimum account_nfts page size of 20.
 		nfts := make([]types.NFTInfo, 21)
 		for i := range nfts {
@@ -727,6 +729,7 @@ func TestAccountNFTsPagination(t *testing.T) {
 		assert.NotContains(t, resp, "ledger_hash")
 		assert.NotContains(t, resp, "ledger_index")
 		assert.Empty(t, mock.accountNFTsMarker)
+		assert.EqualValues(t, resource.FeeReferenceRPC().Cost(), ctx.LoadCost)
 	})
 
 	t.Run("Marker continues pagination", func(t *testing.T) {
@@ -755,16 +758,19 @@ func TestAccountNFTsPagination(t *testing.T) {
 		}
 		mock.accountNFTsErr = nil
 
+		const marker = "00000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B9000000000000000003"
 		params := map[string]any{
 			"account": bobAccount,
 			"limit":   4,
-			"marker":  "00000000F51DFC2A09D62CBBA1DFBDD4691DAC96AD98B9000000000000000003",
+			"marker":  marker + "\x00suffix",
 		}
 		paramsJSON, err := json.Marshal(params)
 		require.NoError(t, err)
 
+		ctx.LoadCost = uint32(resource.FeeReferenceRPC().Cost())
 		result, rpcErr := method.Handle(ctx, paramsJSON)
 		require.Nil(t, rpcErr)
+		assert.EqualValues(t, resource.FeeMediumBurdenRPC().Cost(), ctx.LoadCost)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -775,7 +781,7 @@ func TestAccountNFTsPagination(t *testing.T) {
 
 		nftsResp := resp["account_nfts"].([]any)
 		assert.Len(t, nftsResp, 2, "Should have 2 NFTs from marker")
-		assert.Equal(t, params["marker"], mock.accountNFTsMarker)
+		assert.Equal(t, marker, mock.accountNFTsMarker)
 		assert.NotContains(t, resp, "marker")
 		assert.NotContains(t, resp, "limit")
 		assert.Equal(t, bobAccount, resp["account"])

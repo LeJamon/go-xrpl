@@ -1,8 +1,6 @@
 package payment
 
 import (
-	"math"
-
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	tx "github.com/LeJamon/go-xrpl/internal/tx"
 )
@@ -40,13 +38,9 @@ type QualityFunction struct {
 	quality *Quality
 }
 
-// NewCLOBLikeQualityFunction creates a QualityFunction for CLOB-like offers
+// newCLOBLikeQualityFunction creates a QualityFunction for CLOB-like offers
 // (constant quality). m = 0, b = 1/quality.rate().
 // Reference: rippled QualityFunction.cpp QualityFunction(Quality, CLOBLikeTag)
-func NewCLOBLikeQualityFunction(q Quality) *QualityFunction {
-	return newCLOBLikeQualityFunction(legacyNumberMath(), q)
-}
-
 func newCLOBLikeQualityFunction(m numberMath, q Quality) *QualityFunction {
 	rate := q.Rate()
 	if rate.Signum() <= 0 {
@@ -63,7 +57,7 @@ func newCLOBLikeQualityFunction(m numberMath, q Quality) *QualityFunction {
 	}
 }
 
-// NewAMMQualityFunction creates a QualityFunction for AMM (single-path).
+// newAMMQualityFunction creates a QualityFunction for AMM (single-path).
 // Uses the AMM formula:
 //
 //	cfee = 1 - tradingFee / 100000
@@ -74,10 +68,6 @@ func newCLOBLikeQualityFunction(m numberMath, q Quality) *QualityFunction {
 // poolPays is the pool's output balance (amounts.out).
 //
 // Reference: rippled QualityFunction.h AMMTag constructor
-func NewAMMQualityFunction(poolGets, poolPays tx.Amount, tradingFee uint16) *QualityFunction {
-	return newAMMQualityFunction(legacyNumberMath(), poolGets, poolPays, tradingFee)
-}
-
 func newAMMQualityFunction(m numberMath, poolGets, poolPays tx.Amount, tradingFee uint16) *QualityFunction {
 	if poolGets.Signum() <= 0 || poolPays.Signum() <= 0 {
 		return nil
@@ -182,42 +172,19 @@ func (qf *QualityFunction) SatisfiesAvgQ(q Quality, out state.XRPLNumber) bool {
 	return left.Cmp(right) >= 0
 }
 
-// withinRelativeDistanceAmounts checks if two EitherAmounts are within
-// a relative distance threshold: |a - b| / max(a, b) < dist.
-// Reference: rippled AMMHelpers.h withinRelativeDistance() for amounts
-func withinRelativeDistanceAmounts(a, b EitherAmount, dist float64) bool {
+// withinRelativeDistanceAmounts reports whether two amounts differ by less than
+// dist relative to the larger one: (max - min) / max < dist, with the ratio
+// taken in Number arithmetic.
+func withinRelativeDistanceAmounts(ctx state.NumberContext, a, b EitherAmount, dist state.XRPLNumber) bool {
 	if a.Compare(b) == 0 {
 		return true
 	}
-
-	// Determine min and max
 	minAmt, maxAmt := a, b
 	if a.Compare(b) > 0 {
 		minAmt, maxAmt = b, a
 	}
-
-	// Compute (max - min) / max
-	diff := maxAmt.Sub(minAmt)
-
-	var ratio float64
-	if maxAmt.IsNative {
-		if maxAmt.XRP == 0 {
-			return false
-		}
-		ratio = float64(diff.XRP) / float64(maxAmt.XRP)
-	} else if maxAmt.IsMPT {
-		if maxAmt.MPT == 0 {
-			return true
-		}
-		ratio = math.Abs(float64(diff.MPT) / float64(maxAmt.MPT))
-	} else {
-		maxF := maxAmt.IOU.Float64()
-		if maxF == 0 {
-			return false
-		}
-		diffF := diff.IOU.Float64()
-		ratio = diffF / maxF
-	}
-
-	return ratio < dist
+	diff := maxAmt.SubWithNumberContext(minAmt, ctx)
+	ratio := ctx.FromAmount(FromEitherAmount(diff), state.RoundToNearest).
+		Div(ctx.FromAmount(FromEitherAmount(maxAmt), state.RoundToNearest))
+	return ratio.Cmp(dist) < 0
 }

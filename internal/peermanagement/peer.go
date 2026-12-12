@@ -110,6 +110,7 @@ type Peer struct {
 	consensusControlEvents chan<- Event
 	acquisitionEvents      chan<- Event
 	manifestMessages       chan<- *InboundMessage
+	manifestEnqueue        func(*InboundMessage) bool
 	inboundReadBudget      *readBudget
 	manifestSpoolDir       string
 	manifestPayloadLimit   uint32
@@ -127,6 +128,9 @@ type Peer struct {
 
 	traffic *TrafficCounter
 	metrics *peerMetrics
+	// clusterMember reports whether the remote node is currently a
+	// configured cluster member. Set by the overlay before Run; nil means no.
+	clusterMember func() bool
 
 	// squelchMap: per-validator squelch deadlines. Messages from a
 	// squelched validator are not relayed to this peer until expiry.
@@ -154,6 +158,16 @@ type Peer struct {
 	// concurrent Drop observers each see Disconnect()==true but only
 	// one wins the CAS and fires the metric/log.
 	chargeDropFired atomic.Bool
+
+	// relayMu guards the per-peer relay balances and the requests this peer
+	// is forwarding. These are kept on the peer connection, matching the
+	// accounting direction in rippled: relayedBalance is paid to this peer
+	// when it forwards a request, while servedRelayedBalance is accumulated
+	// when it serves a cookied request.
+	relayMu               sync.Mutex
+	relayedBalance        resource.DecayingBalance
+	servedRelayedBalance  resource.DecayingBalance
+	relayedLedgerRequests map[relayedLedgerRequest]relayedLedgerRequestState
 
 	tracking atomic.Int32
 
@@ -184,10 +198,6 @@ type Peer struct {
 	// can see which peers are shedding outbound frames.
 	sendDrops        atomic.Uint64
 	sendDropsByClass [outboundClassCount]atomic.Uint64
-
-	// consecutiveDecompressFailures: back-to-back LZ4 errors; closed
-	// at maxConsecutiveDecompressFailures.
-	consecutiveDecompressFailures atomic.Uint32
 
 	serverDomain      string
 	networkID         string
@@ -229,7 +239,7 @@ type Peer struct {
 	// Peer struct outlives the handshake, and the field stays "" if no
 	// supported XRPL/X.Y survived NegotiateProtocolVersion /
 	// VerifyOutboundProtocolVersion. Production peers reach PeersJSON
-	// only after addPeer (post-handshake), so the empty case is
+	// only after addPeerWithUsage (post-handshake), so the empty case is
 	// test-only — but we still emit it unconditionally to match
 	// rippled's wire shape.
 	protocolVersion string
@@ -271,28 +281,23 @@ type PeerConfig struct {
 	PeerTLSConfig *peertls.Config
 }
 
-// DefaultPeerConfig returns defaults; callers must set PeerTLSConfig
-// before Connect.
-func DefaultPeerConfig() PeerConfig {
-	return PeerConfig{}
-}
-
 func NewPeer(id PeerID, endpoint Endpoint, inbound bool, identity *Identity, events chan<- Event) *Peer {
 	return &Peer{
-		id:                   id,
-		endpoint:             endpoint,
-		inbound:              inbound,
-		identity:             identity,
-		state:                PeerStateDisconnected,
-		manifestPayloadLimit: DefaultMaxManifestPayload,
-		outbound:             newOutboundQueue(),
-		outboundProgress:     make(chan struct{}, 1),
-		events:               events,
-		traffic:              NewTrafficCounter(),
-		metrics:              newPeerMetrics(nil),
-		squelchMap:           make(map[string]time.Time),
-		txQueueSet:           make(map[[32]byte]struct{}),
-		pingsInFlight:        make(map[uint32]pingInFlight),
+		id:                    id,
+		endpoint:              endpoint,
+		inbound:               inbound,
+		identity:              identity,
+		state:                 PeerStateDisconnected,
+		manifestPayloadLimit:  DefaultMaxManifestPayload,
+		outbound:              newOutboundQueue(),
+		outboundProgress:      make(chan struct{}, 1),
+		events:                events,
+		traffic:               NewTrafficCounter(),
+		metrics:               newPeerMetrics(nil),
+		squelchMap:            make(map[string]time.Time),
+		txQueueSet:            make(map[[32]byte]struct{}),
+		pingsInFlight:         make(map[uint32]pingInFlight),
+		relayedLedgerRequests: make(map[relayedLedgerRequest]relayedLedgerRequestState),
 		readPolicy: peerReadPolicy{
 			now:               time.Now,
 			idleTimeout:       readIdleDeadline,
@@ -324,6 +329,12 @@ func (p *Peer) SetConsensusControlEvents(events chan<- Event) {
 
 func (p *Peer) SetManifestMessages(messages chan<- *InboundMessage) {
 	p.manifestMessages = messages
+}
+
+// SetManifestEnqueue installs the non-blocking manifest intake callback used
+// by the overlay's bounded queue. It is set before the peer read loop starts.
+func (p *Peer) SetManifestEnqueue(enqueue func(*InboundMessage) bool) {
+	p.manifestEnqueue = enqueue
 }
 
 func (p *Peer) SetInboundReadBudget(budget *readBudget) {
@@ -373,42 +384,50 @@ func inboundFrameReservation(header message.Header) int64 {
 func (p *Peer) dispatchEvent(evt Event) bool {
 	if evt.Type == EventMessageReceived {
 		evt.ReceivedAt = time.Now()
-	}
-	if evt.Type == EventMessageReceived && evt.MessageType == message.TypeManifests && p.manifestMessages != nil {
-		msg := evt.inboundMessage()
-		select {
-		case p.manifestMessages <- msg:
-			return true
-		case <-p.closeCh:
-			_ = msg.Close()
-			return false
-		}
-	}
-	if evt.Type == EventMessageReceived && isConsensusPriorityMessageType(evt.MessageType) && p.consensusEvents != nil {
-		select {
-		case p.consensusEvents <- evt:
-			return true
-		case <-p.closeCh:
-			evt.release()
-			return false
-		}
-	}
-	if evt.Type == EventMessageReceived && isConsensusControlMessageType(evt.MessageType) && p.consensusControlEvents != nil {
-		select {
-		case p.consensusControlEvents <- evt:
-			return true
-		case <-p.closeCh:
-			evt.release()
-			return false
-		}
-	}
-	if evt.Type == EventMessageReceived && isAcquisitionMessageType(evt.MessageType) && p.acquisitionEvents != nil {
-		select {
-		case p.acquisitionEvents <- evt:
-			return true
-		case <-p.closeCh:
-			evt.release()
-			return false
+		switch describeMessage(evt.MessageType).lane {
+		case laneManifests:
+			if evt.charge == nil {
+				evt.charge = newMessageCharge(p, evt.MessageType.String())
+			}
+			if p.manifestEnqueue != nil {
+				msg := evt.inboundMessage()
+				if evt.manifestCount == 0 {
+					msg.SelectPeerCharge(resource.FeeUselessData(), "empty")
+					_ = msg.Close()
+					p.acknowledgeBootstrap()
+					return true
+				}
+				if evt.manifestCount > message.ManifestFrameTargetEntries {
+					msg.SelectPeerCharge(resource.FeeModerateBurdenPeer(), "oversize")
+				}
+				if p.manifestEnqueue(msg) {
+					return true
+				}
+				_ = msg.Close()
+				return false
+			}
+			if p.manifestMessages != nil {
+				msg := evt.inboundMessage()
+				select {
+				case p.manifestMessages <- msg:
+					return true
+				case <-p.closeCh:
+					_ = msg.Close()
+					return false
+				}
+			}
+		case laneConsensus:
+			if p.consensusEvents != nil {
+				return p.dispatchBackpressured(p.consensusEvents, evt)
+			}
+		case laneConsensusControl:
+			if p.consensusControlEvents != nil {
+				return p.dispatchBackpressured(p.consensusControlEvents, evt)
+			}
+		case laneAcquisition:
+			if p.acquisitionEvents != nil {
+				return p.dispatchBackpressured(p.acquisitionEvents, evt)
+			}
 		}
 	}
 	if p.events == nil {
@@ -427,34 +446,12 @@ func (p *Peer) dispatchEvent(evt Event) bool {
 	}
 }
 
-func isConsensusPriorityMessageType(msgType message.MessageType) bool {
-	switch msgType {
-	case message.TypeProposeLedger,
-		message.TypeValidation,
-		message.TypeValidatorListCollection:
+func (p *Peer) dispatchBackpressured(lane chan<- Event, evt Event) bool {
+	select {
+	case lane <- evt:
 		return true
-	default:
-		return false
-	}
-}
-
-func isConsensusControlMessageType(msgType message.MessageType) bool {
-	switch msgType {
-	case message.TypeStatusChange, message.TypeHaveSet:
-		return true
-	default:
-		return false
-	}
-}
-
-func isAcquisitionMessageType(msgType message.MessageType) bool {
-	switch msgType {
-	case message.TypeLedgerData,
-		message.TypeReplayDeltaResponse,
-		message.TypeProofPathResponse,
-		message.TypeGetObjects:
-		return true
-	default:
+	case <-p.closeCh:
+		evt.release()
 		return false
 	}
 }
@@ -562,6 +559,27 @@ func (p *Peer) compressionNegotiated() bool {
 		p.capabilities.SupportsCompression()
 }
 
+func (p *Peer) prepareOutboundFrame(data []byte) ([]byte, bool) {
+	header, err := message.DecodeHeader(data)
+	if err != nil {
+		return data, false
+	}
+
+	wire := data
+	if !header.Compressed && p.compressionNegotiated() {
+		wire, _ = message.CompressFrameIfWorthwhile(data)
+	}
+	return wire, true
+}
+
+func (p *Peer) recordOutboundAccepted(data, wire []byte) {
+	header, err := message.DecodeHeader(data)
+	if err != nil {
+		return
+	}
+	p.traffic.AddCount(outboundTrafficCategory(header, data), false, len(wire))
+}
+
 func (p *Peer) applyHandshakeExtras(x HandshakeExtras) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -661,10 +679,6 @@ func (p *Peer) Tracking() PeerTracking {
 	return PeerTracking(p.tracking.Load())
 }
 
-func (p *Peer) setTracking(t PeerTracking) {
-	p.tracking.Store(int32(t))
-}
-
 // acceptEndpoints reports whether an inbound TMEndpoints frame from this
 // peer may be processed now, arming the next window when it may. Mirrors
 // rippled's per-slot whenAcceptEndpoints gate (PeerFinder secondsPerMessage):
@@ -742,14 +756,6 @@ func (p *Peer) ProtocolVersion() string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.protocolVersion
-}
-
-// setProtocolVersion is for tests; production paths set protocolVersion
-// inline under p.mu alongside capabilities.
-func (p *Peer) setProtocolVersion(v string) {
-	p.mu.Lock()
-	p.protocolVersion = v
-	p.mu.Unlock()
 }
 
 // ClosedLedger reports the peer's last closed-ledger hint, or ok=false.
@@ -1155,6 +1161,22 @@ func discardMessagePayload(r io.Reader, header message.Header) error {
 	return nil
 }
 
+func (p *Peer) rejectFrameHeader(header message.Header, oversized bool) bool {
+	switch {
+	case !message.IsKnownMessageType(header.MessageType):
+		p.Charge(resource.FeeUselessData(), "unknown type")
+	case header.MessageType == message.TypeCluster && (p.clusterMember == nil || !p.clusterMember()):
+		p.Charge(resource.FeeUselessData(), "cluster message from non-member")
+	case oversized:
+		p.chargeRejectedFrame(header.MessageType, resource.FeeUselessData(), "oversized message")
+	case header.MessageType == message.TypeManifests && p.manifestFrameExceedsLimit(header):
+		p.Charge(resource.FeeTrivialPeer(), "manifest exceeds configured size")
+	default:
+		return false
+	}
+	return true
+}
+
 func (p *Peer) readLoop(ctx context.Context) error {
 	var outstandingManifest <-chan struct{}
 	for {
@@ -1177,12 +1199,16 @@ func (p *Peer) readLoop(ctx context.Context) error {
 
 		frameReader := p.newFrameProgressReader(reader, conn)
 		header, err := message.ReadHeader(frameReader)
+		var typeLimit *message.TypeSizeError
+		if errors.As(err, &typeLimit) {
+			header, err = &typeLimit.Header, nil
+		}
 		if err == nil && header.Compressed && !p.compressionNegotiated() {
-			p.IncBadData("compression-unnegotiated")
+			p.chargeMalformedFrame()
 			frameReader.finish(false, p.readPolicy.now())
 			return errCompressionUnnegotiated
 		}
-		if err == nil && header.MessageType == message.TypeManifests && p.manifestFrameExceedsLimit(*header) {
+		if err == nil && p.rejectFrameHeader(*header, typeLimit != nil) {
 			_ = frameReader.setHeader(*header)
 			discardErr := discardMessagePayload(frameReader, *header)
 			now := p.readPolicy.now()
@@ -1247,14 +1273,43 @@ func (p *Peer) readLoop(ctx context.Context) error {
 				headerSize = message.HeaderSizeCompressed
 			}
 			p.metrics.recv.addMessage(payloadWireSize + headerSize)
+			admissionErr := manifestFrame.admit(ctx)
+			if admissionErr != nil {
+				_ = manifestFrame.Close()
+				if p.closed.Load() {
+					return nil
+				}
+				now = p.readPolicy.now()
+				if errors.Is(admissionErr, context.Canceled) || errors.Is(admissionErr, context.DeadlineExceeded) {
+					return admissionErr
+				}
+				var limitErr *message.WireLimitError
+				if errors.As(admissionErr, &limitErr) && !limitErr.Unverified() {
+					p.Charge(resource.FeeInvalidData(), "wire-invalid")
+					continue
+				}
+				var localSpoolErr *manifestSpoolLocalError
+				if errors.As(admissionErr, &localSpoolErr) {
+					if p.onBootstrapReady != nil {
+						return frameReader.failure(admissionErr, now)
+					}
+					continue
+				}
+				p.chargeMalformedFrame()
+				return frameReader.failure(
+					fmt.Errorf("manifest spool admission failed: %w", admissionErr),
+					now,
+				)
+			}
 			p.bootstrapManifest.Store(true)
-			p.traffic.AddCount(CategorizeMessage(header.MessageType), true, int(header.PayloadSize))
+			p.traffic.AddCount(CategoryManifests, true, int(payloadWireSize))
 
 			delivered := p.dispatchEvent(Event{
 				Type:          EventMessageReceived,
 				PeerID:        p.id,
 				MessageType:   header.MessageType,
 				ManifestFrame: manifestFrame,
+				manifestCount: manifestFrame.entryCount,
 				WireSize:      payloadWireSize,
 			})
 			if !delivered {
@@ -1316,11 +1371,8 @@ func (p *Peer) readLoop(ctx context.Context) error {
 				}
 				return frameReader.failure(ErrReadIdle, now)
 			}
-			// Over-budget size claim is protocol abuse — charge so the
-			// reputation system evicts. Other framing errors are
-			// unrecoverable and tear the peer down directly.
-			if errors.Is(err, message.ErrMessageTooLarge) {
-				p.IncBadData("message-too-large")
+			if isMalformedFrame(err) {
+				p.chargeMalformedFrame()
 			}
 			return frameReader.failure(err, now)
 		}
@@ -1339,54 +1391,54 @@ func (p *Peer) readLoop(ctx context.Context) error {
 		}
 		p.metrics.recv.addMessage(wireBytes)
 
-		if !message.IsKnownMessageType(header.MessageType) {
+		if header.Compressed {
+			payload, err = message.DecompressLZ4(payload, int(header.UncompressedSize))
+			if err != nil {
+				releaseRetainedReservation()
+				p.chargeMalformedFrame()
+				return frameReader.failure(fmt.Errorf("decompress-lz4 failed: %w", err), now)
+			}
+			if retainedReservation > 0 {
+				p.inboundReadBudget.release(int64(header.PayloadSize))
+				retainedReservation -= int64(header.PayloadSize)
+			}
+		}
+		var decodedEndpoints *message.Endpoints
+		var manifestCount int
+		if header.MessageType == message.TypeEndpoints {
+			decodedEndpoints, err = message.DecodeEndpointsForPeer(payload)
+		} else if header.MessageType == message.TypeManifests {
+			manifestCount, err = message.ManifestCount(payload)
+		} else {
+			err = message.ValidatePayload(header.MessageType, payload)
+		}
+		if err != nil {
+			var limitErr *message.WireLimitError
+			if !errors.As(err, &limitErr) || limitErr.Unverified() {
+				releaseRetainedReservation()
+				p.chargeMalformedFrame()
+				return frameReader.failure(err, now)
+			}
+			p.traffic.AddCount(p.inboundCategory(header.MessageType, payload), true, int(payloadWireSize))
+			reason := wirePreflightChargeReason(err)
+			p.chargeRejectedFrame(header.MessageType, chargeForReason(reason), reason)
 			releaseRetainedReservation()
 			continue
 		}
 		if header.MessageType == message.TypeManifests {
 			p.bootstrapManifest.Store(true)
 		}
-
-		if header.Compressed {
-			payload, err = message.DecompressLZ4(payload, int(header.UncompressedSize))
-			if err != nil {
-				p.IncBadData("decompress-lz4-failed")
-				if header.MessageType == message.TypeManifests && p.onBootstrapReady != nil {
-					releaseRetainedReservation()
-					return fmt.Errorf("bootstrap manifests decompression failed: %w", err)
-				}
-				if p.consecutiveDecompressFailures.Add(1) >= maxConsecutiveDecompressFailures {
-					releaseRetainedReservation()
-					return fmt.Errorf("decompress-lz4 failed %d times in a row: %w",
-						maxConsecutiveDecompressFailures, err)
-				}
-				releaseRetainedReservation()
-				continue
-			}
-			p.consecutiveDecompressFailures.Store(0)
-			if retainedReservation > 0 {
-				p.inboundReadBudget.release(int64(header.PayloadSize))
-				retainedReservation -= int64(header.PayloadSize)
-			}
-		}
-		if err := message.Preflight(header.MessageType, payload); err != nil {
-			reason := wirePreflightChargeReason(err)
-			p.IncBadData(reason)
-			releaseRetainedReservation()
-			if header.MessageType == message.TypeManifests && p.onBootstrapReady != nil {
-				return fmt.Errorf("bootstrap manifests wire preflight failed: %w", err)
-			}
-			continue
-		}
-		p.traffic.AddCount(CategorizeMessage(header.MessageType), true, len(payload))
+		p.traffic.AddCount(p.inboundCategory(header.MessageType, payload), true, int(payloadWireSize))
 
 		delivered := p.dispatchEvent(Event{
-			Type:        EventMessageReceived,
-			PeerID:      p.id,
-			MessageType: header.MessageType,
-			Payload:     payload,
-			WireSize:    payloadWireSize,
-			reservation: newInboundReservation(p.inboundReadBudget, retainedReservation),
+			Type:             EventMessageReceived,
+			PeerID:           p.id,
+			MessageType:      header.MessageType,
+			Payload:          payload,
+			WireSize:         payloadWireSize,
+			decodedEndpoints: decodedEndpoints,
+			manifestCount:    manifestCount,
+			reservation:      newInboundReservation(p.inboundReadBudget, retainedReservation),
 		})
 		retainedReservation = 0
 		if !delivered && header.MessageType == message.TypeManifests && p.onBootstrapReady != nil {
@@ -1423,13 +1475,12 @@ func (p *Peer) writeLoop(ctx context.Context) error {
 
 		wire := data
 		compressionEnabled := p.compressionNegotiated()
-		if header, err := message.DecodeHeader(data); err == nil && header.Compressed {
+		header, headerErr := message.DecodeHeader(data)
+		if headerErr == nil && header.Compressed {
 			if !compressionEnabled {
 				p.completeOutbound(token, errCompressionUnnegotiated)
 				return errCompressionUnnegotiated
 			}
-		} else if compressionEnabled {
-			wire, _ = message.CompressFrameIfWorthwhile(data)
 		}
 
 		if err := conn.SetWriteDeadline(time.Now().Add(p.frameReadBudget(uint32(len(wire))))); err != nil {
@@ -1440,13 +1491,12 @@ func (p *Peer) writeLoop(ctx context.Context) error {
 		if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 			err = ErrWriteIdle
 		}
+		if err == nil {
+			p.metrics.sent.addMessage(uint64(n))
+		}
 		p.completeOutbound(token, err)
 		if err != nil {
 			return err
-		}
-		p.metrics.sent.addMessage(uint64(n))
-		if hdr, derr := message.DecodeHeader(wire); derr == nil {
-			p.traffic.AddCount(CategorizeMessage(hdr.MessageType), false, n)
 		}
 	}
 }
@@ -1627,7 +1677,7 @@ const (
 	pingProbeInterval = 15 * time.Second
 	// pingInFlightTTL bounds map growth between successful pongs. Set
 	// equal to pingTimeout so recordPingSent's GC sweep cannot evict
-	// an entry that staleInFlightPing would still treat as live: any
+	// an entry that pingTimeoutStatus would still treat as live: any
 	// entry with age < pingTimeout has age < pingInFlightTTL and is
 	// retained, while stale entries (age >= pingTimeout) trigger the
 	// disconnect on this tick before a future tick's GC could mask
@@ -1639,10 +1689,6 @@ const (
 	sendqIntervals = 4
 	// targetSendQueue is rippled's retained-frame pressure threshold.
 	targetSendQueue = 128
-	// maxConsecutiveDecompressFailures: close after this many
-	// back-to-back LZ4 errors. A single bad frame still charges
-	// bad-data but resets on the next successful decompress.
-	maxConsecutiveDecompressFailures = 4
 	// readIdleDeadline: belt-and-braces backstop to ErrPingTimeout for
 	// a peer that completes the handshake then goes silent. Set above
 	// pingTimeout so the existing disconnect path stays primary.
@@ -1683,11 +1729,6 @@ func (p *Peer) pingTimeoutStatus(now time.Time, threshold time.Duration) (seq ui
 		return oldestSeq, age, false, true
 	}
 	return oldestSeq, age, true, false
-}
-
-func (p *Peer) staleInFlightPing(now time.Time, threshold time.Duration) (seq uint32, age time.Duration, ok bool) {
-	seq, age, ok, _ = p.pingTimeoutStatus(now, threshold)
-	return
 }
 
 func (p *Peer) recordPingSent(seq uint32, sentAt time.Time) {
@@ -1753,7 +1794,7 @@ func roundMillisHalfEven(d time.Duration) time.Duration {
 // unanswered. go-xrpl ticks at 15s and may queue several pings while
 // a pong is in transit; without this sweep, a peer that drops one
 // ping per 60s window but otherwise responds promptly would be
-// evicted by staleInFlightPing's oldest-wins check, while rippled
+// evicted by pingTimeoutStatus's oldest-wins check, while rippled
 // would keep it. Clearing older entries makes the disconnect
 // criterion "no pong for ≥pingTimeout" instead of "any single ping
 // ≥pingTimeout old", matching rippled's single-cycle semantics.
@@ -1789,14 +1830,13 @@ func (p *Peer) Latency() (time.Duration, bool) {
 
 // maxSquelchesPerPeer bounds memory under adversarial input. Existing
 // entries can still be refreshed once the cap is hit.
-const maxSquelchesPerPeer = 128
+const maxSquelchesPerPeer = 1000
 
-// AddSquelch records a squelch from this peer. Returns false (and
-// removes any prior entry) on out-of-range duration or when the cap is
-// hit by a NEW validator key. Both rejections charge bad-data fee.
+// AddSquelch removes any existing entry and charges the peer for an invalid duration.
+// Refusing a new key at capacity carries no charge.
 func (p *Peer) AddSquelch(validator []byte, duration time.Duration) bool {
 	ok, reason := p.addSquelch(validator, duration)
-	if !ok {
+	if !ok && reason != "" {
 		p.IncBadData(reason)
 	}
 	return ok
@@ -1812,9 +1852,7 @@ func (p *Peer) addSquelch(validator []byte, duration time.Duration) (bool, strin
 	p.squelchMu.Lock()
 	_, exists := p.squelchMap[key]
 	if !exists && len(p.squelchMap) >= maxSquelchesPerPeer {
-		// Squelches for keys we no longer relay (for example a rotated
-		// validator signing key) are only cleared on send, so drop the
-		// expired ones before deciding the table is full.
+		// Retired validator keys may never reach the send path that expires them.
 		for k, deadline := range p.squelchMap {
 			if !deadline.After(now) {
 				delete(p.squelchMap, k)
@@ -1827,7 +1865,7 @@ func (p *Peer) addSquelch(validator []byte, duration time.Duration) (bool, strin
 	}
 	p.squelchMu.Unlock()
 	if full {
-		return false, "squelch-map-full"
+		return false, ""
 	}
 	return true, ""
 }
@@ -1861,6 +1899,17 @@ func (p *Peer) releaseUsage() {
 	p.usageReleased = true
 }
 
+// inboundCategory is the traffic category for a received message. Any peer
+// can send a cluster message, so one from outside the cluster counts as
+// unknown, leaving the cluster category to traffic between members.
+func (p *Peer) inboundCategory(msgType message.MessageType, payload []byte) TrafficCategory {
+	category := categorizeMessagePayload(msgType, payload, true)
+	if category == CategoryCluster && (p.clusterMember == nil || !p.clusterMember()) {
+		return CategoryUnknown
+	}
+	return category
+}
+
 func (p *Peer) resourceGossipOrigin(name string) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -1883,10 +1932,10 @@ func (p *Peer) usageHandle() *resource.Consumer {
 		return nil
 	}
 	// Tests and embedded usages that construct a Peer outside the
-	// addPeer path still need IncBadData / Charge to work. Lazily
+	// addPeerWithUsage path still need IncBadData / Charge to work. Lazily
 	// create a private Manager-backed Consumer so the bad-data path
 	// stays self-contained instead of silently no-op'ing. Production
-	// addPeer attaches a real Consumer before this fallback can fire.
+	// addPeerWithUsage attaches a real Consumer before this fallback can fire.
 	//
 	// The lazily-created Manager is NOT Started — its PeriodicActivity
 	// goroutine never runs, so inactive entries are not aged out. That
@@ -1942,38 +1991,44 @@ func (p *Peer) Charge(fee resource.Charge, context string) resource.Disposition 
 // through to FeeInvalidData.
 func chargeForReason(reason string) resource.Charge {
 	switch reason {
+	case "get-objects-oversized-wire":
+		return OversizedGetObjectByHashFee(true, hardMaxReplyNodes)
 	case "proposal-malformed-sig-size",
 		"proposal-malformed-pubkey-size",
 		"proposal-malformed-pubkey-type",
+		"proposal-invalid-signature",
 		"validation-invalid-signature",
 		"validation-malformed-sig-size":
 		return resource.FeeInvalidSignature()
+	case "validation-malformed-ledger-hash-zero",
+		"validation-malformed-node-id-zero",
+		"validation-malformed-signing-pubkey-zero",
+		"validation-parse",
+		"validation-known-invalid":
+		return resource.FeeInvalidData()
 	case "replay-delta-verify",
-		"ledger-data-base",
-		"ledger-data-state",
 		"squelch-duration",
-		"squelch-map-full",
 		"squelch-malformed-pubkey",
-		"decompress-lz4-failed",
-		"message-too-large",
+		"transactions-batch-too-large",
+		"vl-coll-too-many-blobs",
+		"endpoints-too-large",
 		"wire-invalid":
 		return resource.FeeInvalidData()
-	case "endpoints-too-large",
-		"cluster-no-pubkey",
+	case "cluster-no-pubkey",
 		"cluster-not-member",
 		"validation-not-current":
 		return resource.FeeUselessData()
 	case "manifests-oversize":
 		return resource.FeeModerateBurdenPeer()
-	case "proposal-malformed-prev-ledger-size",
+	case "replay-delta-malformed":
+		return resource.FeeMalformedData()
+	case "validation-too-small",
+		"proposal-malformed-prev-ledger-size",
 		"proposal-malformed-txset-size",
 		"get-ledger-sequence-mismatch",
-		"validation-malformed-ledger-hash-zero",
-		"validation-malformed-node-id-zero",
 		"handshake-malformed-networkid",
 		"handshake-malformed-networktime",
 		"handshake-malformed-extras",
-		"replay-delta-resp-decode",
 		"replay-delta-req-decode",
 		"replay-delta-req-bad",
 		"proof-path-req-decode",
@@ -1982,18 +2037,15 @@ func chargeForReason(reason string) resource.Charge {
 		"replay-delta-req-unnegotiated",
 		"replay-delta-resp-unnegotiated",
 		"proof-path-resp-unnegotiated",
-		"compression-unnegotiated",
 		"get-objects-txn-unnegotiated",
 		"get-objects-transactions-oversize",
 		"get-objects-ledgerhash",
 		"have-transactions-unnegotiated",
-		"transactions-batch-too-large",
 		"have-transactions-hashsize",
 		"transactions-batch-unnegotiated",
 		"have-set-hashsize",
 		"proposal-decode",
 		"validation-decode",
-		"validation-parse",
 		"ledger-data-decode",
 		"squelch-ignored":
 		return resource.FeeMalformedRequest()
@@ -2018,18 +2070,36 @@ func chargeForReason(reason string) resource.Charge {
 	return resource.FeeInvalidData()
 }
 
+func (p *Peer) chargeMalformedFrame() {
+	p.Charge(resource.FeeMalformedData(), "malformed frame")
+}
+
+func isMalformedFrame(err error) bool {
+	return errors.Is(err, message.ErrMessageTooLarge) ||
+		errors.Is(err, message.ErrInvalidHeader) ||
+		errors.Is(err, message.ErrUnknownCompression)
+}
+
+func (p *Peer) chargeRejectedFrame(kind message.MessageType, charge resource.Charge, reason string) {
+	switch kind {
+	case message.TypeValidation, message.TypeProposeLedger, message.TypeGetLedger, message.TypeLedgerData:
+		charge = resource.FeeTrivialPeer()
+	}
+	p.Charge(charge, reason)
+}
+
 func wirePreflightChargeReason(err error) string {
 	var limitErr *message.WireLimitError
 	if errors.As(err, &limitErr) {
 		switch limitErr.Reason {
+		case message.WireLimitGetObjects:
+			return "get-objects-oversized-wire"
 		case message.WireLimitEndpoints:
 			return "endpoints-too-large"
-		case message.WireLimitGetObjectTransactions:
-			return "get-objects-transactions-oversize"
 		case message.WireLimitTransactions:
 			return "transactions-batch-too-large"
 		case message.WireLimitValidatorBlobs:
-			return "vl-coll-heavy-too-many-blobs"
+			return "vl-coll-too-many-blobs"
 		}
 	}
 	return "wire-invalid"
@@ -2119,9 +2189,34 @@ func (p *Peer) Send(data []byte) error {
 		p.largeSendQ.Store(0)
 	}
 	class := outboundClassForFrame(data)
-	if err := p.outbound.enqueueReliable(class, data); err != nil {
+	wire, count := p.prepareOutboundFrame(data)
+	if err := p.outbound.enqueueReliable(class, wire); err != nil {
 		p.recordSendDrop(class, err)
 		return err
+	}
+	if count {
+		p.recordOutboundAccepted(data, wire)
+	}
+	return nil
+}
+
+// SendRelayed admits a ledger reply to the ordinary queue with the
+// relay-specific backpressure policy. Relay drops are ordinary nonfatal send
+// failures; only the normal Send path can signal lifecycle shutdown for
+// critical traffic.
+func (p *Peer) SendRelayed(data []byte) error {
+	p.sendMu.RLock()
+	defer p.sendMu.RUnlock()
+	if p.closed.Load() || p.gracefulClosing {
+		return ErrConnectionClosed
+	}
+	wire, count := p.prepareOutboundFrame(data)
+	if err := p.outbound.enqueueRelayed(wire); err != nil {
+		p.recordSendDrop(OutboundClassOrdinary, err)
+		return err
+	}
+	if count {
+		p.recordOutboundAccepted(data, wire)
 	}
 	return nil
 }
@@ -2131,16 +2226,7 @@ func outboundClassForFrame(data []byte) OutboundSendClass {
 	if err != nil {
 		return OutboundClassOrdinary
 	}
-	switch {
-	case isConsensusPriorityMessageType(header.MessageType):
-		return OutboundClassConsensus
-	case header.MessageType == message.TypePing,
-		header.MessageType == message.TypeSquelch,
-		isConsensusControlMessageType(header.MessageType):
-		return OutboundClassControl
-	default:
-		return OutboundClassOrdinary
-	}
+	return describeMessage(header.MessageType).outbound
 }
 
 // SendPriority admits acquisition traffic to the same reliable FIFO while
@@ -2154,9 +2240,13 @@ func (p *Peer) SendPriority(data []byte) error {
 	if p.SendQueueLen() < targetSendQueue {
 		p.largeSendQ.Store(0)
 	}
-	if err := p.outbound.enqueueReliable(OutboundClassAcquisition, data); err != nil {
+	wire, count := p.prepareOutboundFrame(data)
+	if err := p.outbound.enqueueReliable(OutboundClassAcquisition, wire); err != nil {
 		p.recordSendDrop(OutboundClassAcquisition, err)
 		return err
+	}
+	if count {
+		p.recordOutboundAccepted(data, wire)
 	}
 	return nil
 }
@@ -2169,9 +2259,16 @@ func (p *Peer) SendManifestFrames(frames [][]byte) error {
 	if p.closed.Load() || p.gracefulClosing {
 		return ErrConnectionClosed
 	}
-	if err := p.outbound.enqueueBulk(frames); err != nil {
+	prepared := make([][]byte, len(frames))
+	for i, frame := range frames {
+		prepared[i], _ = p.prepareOutboundFrame(frame)
+	}
+	if err := p.outbound.enqueueBulk(prepared); err != nil {
 		p.recordSendDrop(OutboundClassBulk, err)
 		return err
+	}
+	for i, frame := range frames {
+		p.recordOutboundAccepted(frame, prepared[i])
 	}
 	return nil
 }
@@ -2217,6 +2314,10 @@ func (p *Peer) SendQueueLen() int {
 		return 0
 	}
 	return p.outbound.snapshot().TotalFrames
+}
+
+func (p *Peer) sendQueueBusy() bool {
+	return p.outbound != nil && p.outbound.relayedBusy(false)
 }
 
 func (p *Peer) Close() error {

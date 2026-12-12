@@ -111,11 +111,11 @@ type acquisitionWorkResult struct {
 	replies          []acquisitionReplyStat
 	byHashState      [][32]byte
 	byHashTx         [][32]byte
-	badData          []acquisitionBadData
 	remove           bool
 	canceled         bool
 	timerFailure     bool
 	policyFailure    bool
+	mapInvalid       bool
 	failureClass     standardReplayFailureClass
 	yielded          bool
 	continueRequests bool
@@ -123,7 +123,6 @@ type acquisitionWorkResult struct {
 	memoryWait       bool
 	requestWait      inbound.MissingRequestOutcome
 	timerEscalate    bool
-	timerAt          time.Time
 	rearmTimer       bool
 	localFetch       func([32]byte) ([]byte, bool)
 	retryBase        bool
@@ -151,11 +150,6 @@ func (r *acquisitionWorkResult) setPersistenceError(ctx context.Context, err err
 	}
 	r.persistenceErr = err
 	r.failureClass = standardReplayFailurePersistence
-}
-
-type acquisitionBadData struct {
-	peerID uint64
-	kind   string
 }
 
 type acquisitionReplyStat struct {
@@ -405,7 +399,7 @@ func (l *acquisitionWorkLane) runBatch(batch *acquisitionWorkBatch) bool {
 		result.yielded = true
 		result.rearmTimer = batch.ledger.RecordTraversalProgress(previous) || len(result.requests) > 0
 		if !result.rearmTimer {
-			switch batch.ledger.OnTimer(time.Now()) {
+			switch batch.ledger.OnTimer(batch.ledger.Now()) {
 			case inbound.TimerFailed:
 				result.snapshot = batch.ledger.Snapshot()
 				result.haveSnapshot = true
@@ -414,7 +408,6 @@ func (l *acquisitionWorkLane) runBatch(batch *acquisitionWorkBatch) bool {
 				result.failureClass = standardReplayFailureAvailability
 			case inbound.TimerEscalate:
 				result.timerEscalate = true
-				result.timerAt = time.Now()
 			}
 		}
 	}
@@ -647,7 +640,7 @@ func processAcquisitionWorkWithBudget(ctx context.Context, ledger *inbound.Ledge
 				continue
 			}
 			started := time.Now()
-			useful, received, badKind, remove, complete, err := applyAcquisitionReply(ctx, ledger, event)
+			useful, received, remove, complete, err := applyAcquisitionReply(ctx, ledger, event)
 			event.resume = !errors.Is(err, shamap.ErrAcquisitionMemory)
 			event.useful += useful
 			if event.data != nil {
@@ -687,12 +680,10 @@ func processAcquisitionWorkWithBudget(ctx context.Context, ledger *inbound.Ledge
 					result.remove = true
 					return result
 				}
-				if badKind != "" {
-					result.badData = append(result.badData, acquisitionBadData{peerID: event.peerID, kind: badKind})
-				}
 				if remove {
 					result.err = err
 					result.remove = true
+					result.mapInvalid = errors.Is(err, shamap.ErrMapInvalid)
 					result.policyFailure = errors.Is(err, inbound.ErrHeaderRejected)
 					if result.policyFailure {
 						result.failureClass = standardReplayFailureInvalidData
@@ -778,7 +769,6 @@ func processAcquisitionWorkWithBudget(ctx context.Context, ledger *inbound.Ledge
 			return result
 		case inbound.TimerEscalate:
 			result.timerEscalate = true
-			result.timerAt = timerAt
 			return result
 		case inbound.TimerRefresh:
 			addedPeers = append(addedPeers, acquisitionRequestCandidates(nil, ledger.Peers())...)
@@ -994,10 +984,7 @@ func (c *catchupReplayCoordinator) submitAcquisitionWork(ledger *inbound.Ledger,
 }
 
 func (c *catchupReplayCoordinator) currentAcquisitionWork() *acquisitionWorkLane {
-	c.acquisitionWorkMu.RLock()
-	lane := c.acquisitionWork
-	c.acquisitionWorkMu.RUnlock()
-	return lane
+	return c.acquisitionWork.Load()
 }
 
 func (c *catchupReplayCoordinator) handleAcquisitionWorkResult(result acquisitionWorkResult) {
@@ -1030,16 +1017,18 @@ func (c *catchupReplayCoordinator) handleAcquisitionWorkResult(result acquisitio
 		}
 		return
 	}
+	if errors.Is(result.err, shamap.ErrMapInvalid) && !result.remove {
+		// A walk proved the map cannot exist; no peer can finish it.
+		result.remove, result.mapInvalid = true, true
+		if !result.haveSnapshot {
+			result.snapshot, result.haveSnapshot = ledger.Snapshot(), true
+		}
+	}
 	if result.rearmTimer && !result.complete && !result.remove {
-		defer ledger.RearmTimer(time.Now())
+		defer func() { ledger.RearmTimer(ledger.Now()) }()
 	}
 	c.recordReplayHeadWork(result)
 	c.reportAcquisitionProgress(ledger, result.yielded)
-	for _, bad := range result.badData {
-		if bad.kind != "" {
-			c.acquisition.IncPeerBadData(bad.peerID, bad.kind)
-		}
-	}
 	if result.err != nil && !result.remove {
 		c.logger.Warn("inbound ledger: acquisition worker failed", "error", result.err)
 		return
@@ -1064,7 +1053,7 @@ func (c *catchupReplayCoordinator) handleAcquisitionWorkResult(result acquisitio
 		} else if failureClass == standardReplayFailureNone {
 			failureClass = standardReplayFailureInvalidData
 		}
-		if result.timerFailure || result.policyFailure {
+		if result.timerFailure || result.policyFailure || result.mapInvalid {
 			c.failInboundAcquisitionWithSnapshot(ledger, result.snapshot, cause, failureClass)
 		} else {
 			snapshot := result.snapshot
@@ -1081,8 +1070,8 @@ func (c *catchupReplayCoordinator) handleAcquisitionWorkResult(result acquisitio
 		return
 	}
 	if result.timerEscalate {
-		if !c.escalateAcquisition(ledger, result.timerAt) {
-			ledger.RearmTimer(time.Now())
+		if !c.escalateAcquisition(ledger) {
+			ledger.RearmTimer(ledger.Now())
 		}
 		return
 	}
@@ -1170,11 +1159,7 @@ func (c *catchupReplayCoordinator) sendMissingReplyRequest(ledger *inbound.Ledge
 		if request.Transaction {
 			objType = message.ObjectTypeTransactionNode
 		}
-		var frame []byte
-		frame, err = encodeNodesByHash(ledger.Hash(), ledger.Seq(), request.NodeHashes, objType)
-		if err == nil {
-			err = c.acquisition.SendPriorityToPeer(request.PeerID, frame)
-		}
+		err = c.sendObjectQueries(request.PeerID, ledger.Hash(), ledger.Seq(), request.NodeHashes, objType)
 	} else if request.Transaction {
 		err = c.acquisition.RequestTransactionNodes(request.PeerID, ledger.Hash(), request.NodeIDs, queryDepth, indirect)
 	} else {
@@ -1251,64 +1236,47 @@ func (c *catchupReplayCoordinator) removeStaleAcquisitionPeer(ledger *inbound.Le
 	c.onPeerDisconnect(peermanagement.PeerID(peerID))
 }
 
-func applyAcquisitionReply(ctx context.Context, ledger *inbound.Ledger, event *acquisitionWorkEvent) (useful, received int, badKind string, remove, complete bool, err error) {
+func applyAcquisitionReply(ctx context.Context, ledger *inbound.Ledger, event *acquisitionWorkEvent) (useful, received int, remove, complete bool, err error) {
 	data := event.data
 	if data == nil {
-		return 0, 0, "", false, false, nil
+		return 0, 0, false, false, nil
 	}
 	if data.InfoType != message.LedgerInfoAsNode && data.InfoType != message.LedgerInfoTxNode {
-		useful, badKind, remove, complete, err = applyAcquisitionData(ctx, ledger, data)
-		return useful, len(data.Nodes), badKind, remove, complete, err
+		useful, remove, complete, err = applyAcquisitionData(ctx, ledger, data)
+		return useful, len(data.Nodes), remove, complete, err
 	}
 	if err := inbound.ValidateReplyNodeCount(data.Nodes); err != nil {
-		return 0, len(data.Nodes), "", false, false, err
+		return 0, len(data.Nodes), false, false, err
 	}
 	reply, err := ledger.ApplyMissingReplyContext(ctx, event.peerID, data.InfoType == message.LedgerInfoTxNode, data.Nodes[event.consumed:])
 	event.consumed += reply.Consumed
 	event.fulfilled += reply.Fulfilled
-	if errors.Is(err, inbound.ErrInvalidPeerNode) {
-		badKind = "ledger-data-state"
-		if data.InfoType == message.LedgerInfoTxNode {
-			badKind = "ledger-data-tx"
-		}
-	}
-	remove = errors.Is(err, shamap.ErrNodeSerialization) || errors.Is(err, inbound.ErrPersistence)
-	return reply.Useful, reply.Consumed, badKind, remove, reply.Complete, err
+	remove = errors.Is(err, shamap.ErrNodeSerialization) || errors.Is(err, inbound.ErrPersistence) ||
+		errors.Is(err, shamap.ErrMapInvalid)
+	return reply.Useful, reply.Consumed, remove, reply.Complete, err
 }
 
-func applyAcquisitionData(ctx context.Context, ledger *inbound.Ledger, data *message.LedgerData) (useful int, badKind string, remove, complete bool, err error) {
+func applyAcquisitionData(ctx context.Context, ledger *inbound.Ledger, data *message.LedgerData) (useful int, remove, complete bool, err error) {
 	if data == nil {
-		return 0, "", false, false, nil
+		return 0, false, false, nil
 	}
 	switch data.InfoType {
 	case message.LedgerInfoBase:
 		useful, err = ledger.GotBaseUsefulContext(ctx, data.Nodes)
 		localFailure := errors.Is(err, shamap.ErrNodeSerialization)
 		policyFailure := errors.Is(err, inbound.ErrHeaderRejected)
-		badKind := "ledger-data-base"
-		if localFailure || policyFailure || errors.Is(err, shamap.ErrAcquisitionMemory) {
-			badKind = ""
-		}
-		return useful, badKind, localFailure || policyFailure, ledger.IsComplete(), err
+		return useful, localFailure || policyFailure, ledger.IsComplete(), err
 	case message.LedgerInfoAsNode:
 		var added int
 		added, err = ledger.GotStateNodesUsefulContext(ctx, data.Nodes)
-		localFailure := errors.Is(err, shamap.ErrNodeSerialization)
-		badKind := ""
-		if errors.Is(err, inbound.ErrInvalidPeerNode) {
-			badKind = "ledger-data-state"
-		}
-		return added, badKind, localFailure, ledger.IsComplete(), err
+		localFailure := errors.Is(err, shamap.ErrNodeSerialization) || errors.Is(err, shamap.ErrMapInvalid)
+		return added, localFailure, ledger.IsComplete(), err
 	case message.LedgerInfoTxNode:
 		var added int
 		added, err = ledger.GotTransactionNodesUsefulContext(ctx, data.Nodes)
-		localFailure := errors.Is(err, shamap.ErrNodeSerialization)
-		badKind := ""
-		if errors.Is(err, inbound.ErrInvalidPeerNode) {
-			badKind = "ledger-data-tx"
-		}
-		return added, badKind, localFailure, ledger.IsComplete(), err
+		localFailure := errors.Is(err, shamap.ErrNodeSerialization) || errors.Is(err, shamap.ErrMapInvalid)
+		return added, localFailure, ledger.IsComplete(), err
 	default:
-		return 0, "", false, false, nil
+		return 0, false, false, nil
 	}
 }

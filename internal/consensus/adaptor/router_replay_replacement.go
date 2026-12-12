@@ -117,7 +117,7 @@ func (c *catchupReplayCoordinator) localReplayReplacementCandidate(
 
 func (c *catchupReplayCoordinator) reserveStandardReplayReplacement(generation uint64, seq uint32, hash [32]byte, peerID uint64, now time.Time) bool {
 	c.acquisitionMu.Lock()
-	if c.stoppedForShutdown() || !c.standardReplay.active || !c.standardReplay.pivotReady ||
+	if c.stoppedForShutdown() || !c.standardReplay.isActive() || !c.standardReplay.isPivotReady() ||
 		c.standardReplay.generation != generation || seq <= c.standardReplay.anchorSeq || hash == ([32]byte{}) {
 		c.acquisitionMu.Unlock()
 		return false
@@ -140,41 +140,35 @@ func (c *catchupReplayCoordinator) reserveStandardReplayReplacement(generation u
 }
 
 func (c *catchupReplayCoordinator) retryStandardReplayReplacement(now time.Time) {
-	c.replayCommitMu.Lock()
-	c.acquisitionMu.Lock()
+	c.lockCommit()
 	replacement := c.standardReplay.replacement
-	if c.stoppedForShutdown() || !c.standardReplay.active || replacement == nil ||
+	if c.stoppedForShutdown() || !c.standardReplay.isActive() || replacement == nil ||
 		replacement.generation != c.standardReplay.generation {
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		return
 	}
 	if replacement.seq <= c.standardReplay.anchorSeq {
 		retired := c.discardObsoleteStandardReplayReplacementLocked()
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		if retired != nil {
 			c.retireLegacyAcquisitions([]*inbound.Ledger{retired})
 		}
 		return
 	}
 	if replacement.installing || now.Before(replacement.retryAt) {
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		return
 	}
 	if replacement.acquisition != nil {
 		if c.fetchTracker.Find(replacement.hash) == replacement.acquisition {
-			c.acquisitionMu.Unlock()
-			c.replayCommitMu.Unlock()
+			c.unlockCommit()
 			return
 		}
 		replacement.acquisition = nil
 	}
 	generation, seq, hash, hint := replacement.generation, replacement.seq, replacement.hash, replacement.peerID
 	anchorSeq, targetSeq, targetHash := c.standardReplay.anchorSeq, c.standardReplay.targetSeq, c.standardReplay.targetHash
-	c.acquisitionMu.Unlock()
-	c.replayCommitMu.Unlock()
+	c.unlockCommit()
 	localHeader, stateMap, txMap, err := c.localReplayReplacementCandidate(seq, hash)
 	if errors.Is(err, shamap.ErrTraversalBudget) {
 		return
@@ -188,7 +182,7 @@ func (c *catchupReplayCoordinator) retryStandardReplayReplacement(now time.Time)
 			continue
 		}
 		if candidate.Hash() == hash && candidate.Seq() == seq ||
-			c.canAdoptKnownFrozenPivot(candidate.Seq(), candidate.Hash(), targetSeq, targetHash) {
+			c.view.AcquiredChainReaches(candidate.Seq(), candidate.Hash(), targetSeq, targetHash) {
 			survivor = candidate
 			seq, hash, hint = candidate.Seq(), candidate.Hash(), candidate.PeerID()
 			break
@@ -203,7 +197,7 @@ func (c *catchupReplayCoordinator) retryStandardReplayReplacement(now time.Time)
 		}
 	}
 	c.acquisitionMu.Lock()
-	if c.stoppedForShutdown() || !c.standardReplay.active || c.standardReplay.generation != generation ||
+	if c.stoppedForShutdown() || !c.standardReplay.isActive() || c.standardReplay.generation != generation ||
 		c.standardReplay.replacement != replacement || replacement.acquisition != nil ||
 		c.standardReplay.targetSeq != targetSeq || c.standardReplay.targetHash != targetHash ||
 		c.standardReplay.anchorSeq >= seq ||
@@ -232,14 +226,14 @@ func (c *catchupReplayCoordinator) retryStandardReplayReplacement(now time.Time)
 			}
 		}
 	}
-	c.acquisitionMu.Unlock()
+	c.unlockAcquisition()
 	c.retireLegacyAcquisitions(retired)
 }
 
 // Caller holds replayCommitMu and acquisitionMu.
 func (c *catchupReplayCoordinator) discardObsoleteStandardReplayReplacementLocked() *inbound.Ledger {
 	replacement := c.standardReplay.replacement
-	if !c.standardReplay.active || replacement == nil || replacement.generation != c.standardReplay.generation ||
+	if !c.standardReplay.isActive() || replacement == nil || replacement.generation != c.standardReplay.generation ||
 		replacement.seq > c.standardReplay.anchorSeq {
 		return nil
 	}
@@ -272,19 +266,16 @@ func (c *catchupReplayCoordinator) failStandardReplayReplacement(il *inbound.Led
 }
 
 func (c *catchupReplayCoordinator) completeStandardReplayReplacement(il *inbound.Ledger, h *header.LedgerHeader, prepared *service.PreparedLedger) bool {
-	c.replayCommitMu.Lock()
-	c.acquisitionMu.Lock()
+	c.lockCommit()
 	replacement := c.standardReplay.replacement
-	if !c.standardReplay.active || replacement == nil || replacement.acquisition != il ||
+	if !c.standardReplay.isActive() || replacement == nil || replacement.acquisition != il ||
 		replacement.generation != c.standardReplay.generation {
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		return false
 	}
 	if c.stoppedForShutdown() || h == nil || h.LedgerIndex != replacement.seq || h.Hash != replacement.hash ||
 		!c.fetchTracker.RemoveExpectedWithSnapshot(il, il.Snapshot(), true) {
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		c.retireAcquisitionStore(c.lifecycleContext(), il)
 		return true
 	}
@@ -301,8 +292,7 @@ func (c *catchupReplayCoordinator) completeStandardReplayReplacement(il *inbound
 	}
 	c.acquisitionMu.Lock()
 	retirement, installed := c.installStandardReplayReplacementLocked(replacement, h, initial)
-	c.acquisitionMu.Unlock()
-	c.replayCommitMu.Unlock()
+	c.unlockCommit()
 	if !installed {
 		return true
 	}
@@ -319,14 +309,12 @@ func (c *catchupReplayCoordinator) completeLocalStandardReplayReplacement(
 	if replacement == nil || h == nil || stateMap == nil || txMap == nil {
 		return false
 	}
-	c.replayCommitMu.Lock()
-	c.acquisitionMu.Lock()
-	if c.stoppedForShutdown() || !c.standardReplay.active || c.standardReplay.generation != generation ||
+	c.lockCommit()
+	if c.stoppedForShutdown() || !c.standardReplay.isActive() || c.standardReplay.generation != generation ||
 		c.standardReplay.replacement != replacement || replacement.generation != generation ||
 		replacement.acquisition != nil || replacement.installing || replacement.seq != h.LedgerIndex ||
 		replacement.hash != h.Hash || c.standardReplay.anchorSeq >= h.LedgerIndex {
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		return false
 	}
 	replacement.installing = true
@@ -337,20 +325,18 @@ func (c *catchupReplayCoordinator) completeLocalStandardReplayReplacement(
 	initial, err := c.adaptor.LedgerService().BootstrapLedgerWithState(ctx, h, stateMap, txMap)
 	if err != nil {
 		c.acquisitionMu.Lock()
-		if c.standardReplay.active && c.standardReplay.generation == generation &&
+		if c.standardReplay.isActive() && c.standardReplay.generation == generation &&
 			c.standardReplay.replacement == replacement && replacement.installing {
 			replacement.installing = false
 		}
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		c.logger.Warn("verified local replacement candidate could not be bootstrapped", "seq", h.LedgerIndex,
 			"hash", fmt.Sprintf("%x", h.Hash[:8]), "error", err)
 		return false
 	}
 	c.acquisitionMu.Lock()
 	retirement, installed := c.installStandardReplayReplacementLocked(replacement, h, initial)
-	c.acquisitionMu.Unlock()
-	c.replayCommitMu.Unlock()
+	c.unlockCommit()
 	if !installed {
 		return false
 	}
@@ -363,7 +349,7 @@ func (c *catchupReplayCoordinator) installStandardReplayReplacementLocked(
 	h *header.LedgerHeader,
 	initial bool,
 ) (standardReplayRetirement, bool) {
-	if replacement == nil || h == nil || !c.standardReplay.active ||
+	if replacement == nil || h == nil || !c.standardReplay.isActive() ||
 		c.standardReplay.replacement != replacement || replacement.generation != c.standardReplay.generation ||
 		replacement.seq != h.LedgerIndex || replacement.hash != h.Hash {
 		return standardReplayRetirement{}, false
@@ -415,8 +401,7 @@ func (c *catchupReplayCoordinator) installStandardReplayReplacementLocked(
 	if reachedTarget {
 		retirement.baseLedger, retirement.release = c.standardReplay.baseLedger, c.standardReplay.baseRelease
 		c.standardReplay.baseLedger, c.standardReplay.baseRelease = nil, nil
-		c.standardReplay.active = false
-		c.standardReplay.applying = false
+		c.setStandardReplayPhaseLocked(c.standardReplay.phase.deactivated().withoutDrain())
 		c.standardReplay.backpressured = false
 		for _, entry := range c.standardReplay.entries {
 			c.releaseStandardReplayEntryMemoryLocked(entry)
@@ -435,7 +420,7 @@ func (c *catchupReplayCoordinator) finishStandardReplayReplacement(
 	c.retireStandardReplay(retirement)
 	c.completeStoredConsensusRecovery(h.LedgerIndex, h.Hash, h.ParentHash, initial)
 	c.acquisitionMu.Lock()
-	current := c.standardReplay.active && c.standardReplay.generation == replacement.generation
+	current := c.standardReplay.isActive() && c.standardReplay.generation == replacement.generation
 	c.acquisitionMu.Unlock()
 	if !current {
 		return true

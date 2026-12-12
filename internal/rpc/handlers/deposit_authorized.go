@@ -1,20 +1,14 @@
 package handlers
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
 
-	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
-
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
+	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 )
-
-// maxCredentialsArraySize matches rippled's protocol constant.
-// Reference: rippled/include/xrpl/protocol/Protocol.h maxCredentialsArraySize = 8
-const maxCredentialsArraySize = 8
 
 // DepositAuthorizedMethod handles the deposit_authorized RPC method
 type DepositAuthorizedMethod struct{ baseHandler }
@@ -28,7 +22,7 @@ func (m *DepositAuthorizedMethod) Handle(ctx *types.RpcContext, params json.RawM
 	if !hasSource {
 		return nil, rpcerrors.RpcErrorMissingField("source_account")
 	}
-	sourceAccount, validSource := rawJSONString(sourceRaw)
+	sourceAccount, validSource := strictJsonCppString(sourceRaw)
 	if !validSource {
 		return nil, rpcerrors.RpcErrorExpectedField("source_account", "a string")
 	}
@@ -39,7 +33,7 @@ func (m *DepositAuthorizedMethod) Handle(ctx *types.RpcContext, params json.RawM
 	if !hasDestination {
 		return nil, rpcerrors.RpcErrorMissingField("destination_account")
 	}
-	destinationAccount, validDestination := rawJSONString(destinationRaw)
+	destinationAccount, validDestination := strictJsonCppString(destinationRaw)
 	if !validDestination {
 		return nil, rpcerrors.RpcErrorExpectedField("destination_account", "a string")
 	}
@@ -57,55 +51,29 @@ func (m *DepositAuthorizedMethod) Handle(ctx *types.RpcContext, params json.RawM
 	if ledgerSpecErr != nil {
 		return nil, ledgerSpecErr
 	}
-	ledgerIndex, selErr := resolveLedgerSelector(parsedLedgerSpec)
-	if selErr != nil {
-		return nil, selErr
-	}
 	ledger, validated, lookupErr := lookupLedger(ctx, parsedLedgerSpec)
 	if lookupErr != nil {
 		return nil, lookupErr
 	}
-	lookupExtra := ledgerEntryResponseFields(ledger, validated)
-	if _, err := ctx.Services.Ledger().GetAccountInfo(ctx.Context, sourceAccount, ledgerIndex); err != nil {
-		if errors.Is(err, svcerr.ErrAccountNotFound) {
-			return nil, rpcerrors.RpcErrorSrcActNotFound("Source account not found.").WithExtra(lookupExtra)
-		}
-		return nil, rpcInternalError("deposit_authorized: source account lookup failed", err)
+	response := ledgerEntryResponseFields(ledger, validated)
+	reader, ok := ledger.(types.DepositAuthorizationReader)
+	if !ok {
+		return nil, rpcInternalInvariantError("deposit_authorized: ledger cannot query authorizations")
 	}
-	if _, err := ctx.Services.Ledger().GetAccountInfo(ctx.Context, destinationAccount, ledgerIndex); err != nil {
-		if errors.Is(err, svcerr.ErrAccountNotFound) {
-			return nil, rpcerrors.RpcErrorDstActNotFound("Destination account not found.").WithExtra(lookupExtra)
-		}
-		return nil, rpcInternalError("deposit_authorized: destination account lookup failed", err)
-	}
-
-	var credentials []string
-	if credentialsRaw, ok := rawFields["credentials"]; ok {
-		creds, err := parseCredentialsFormat(credentialsRaw)
-		if err != nil {
-			return nil, err
-		}
-		credentials = creds
-	}
-
-	// The service performs the ledger-side checks (source/destination
-	// existence, credential existence/acceptance/expiry/ownership/duplicates,
-	// and the direct + credential-based preauth lookups).
-	result, err := ctx.Services.Ledger().GetDepositAuthorized(
-		ctx.Context,
-		sourceAccount,
-		destinationAccount,
-		ledgerIndex,
-		credentials,
-	)
+	credentials := depositCredentialIDs(rawFields["credentials"])
+	authorized, err := reader.DepositAuthorized(ctx.Context, sourceAccount, destinationAccount, credentials)
 	if err != nil {
 		switch {
-		case errors.Is(err, svcerr.ErrLedgerNotFound):
-			return nil, rpcerrors.RpcErrorLgrNotFound("ledgerNotFound")
 		case errors.Is(err, svcerr.ErrSrcAccountNotFound):
-			return nil, rpcerrors.RpcErrorSrcActNotFound("Source account not found.").WithExtra(lookupExtra)
+			return nil, rpcerrors.RpcErrorSrcActNotFound("Source account not found.").WithExtra(response)
 		case errors.Is(err, svcerr.ErrDstAccountNotFound):
-			return nil, rpcerrors.RpcErrorDstActNotFound("Destination account not found.").WithExtra(lookupExtra)
+			return nil, rpcerrors.RpcErrorDstActNotFound("Destination account not found.").WithExtra(response)
+		case errors.Is(err, svcerr.ErrEmptyCredentials):
+			return nil, rpcerrors.RpcErrorExpectedField("credentials", "is non-empty array of CredentialID(hash256)")
+		case errors.Is(err, svcerr.ErrTooManyCredentials):
+			return nil, rpcerrors.RpcErrorExpectedField("credentials", "array too long")
+		case errors.Is(err, svcerr.ErrInvalidCredentialFormat):
+			return nil, rpcerrors.RpcErrorExpectedField("credentials", "an array of CredentialID(hash256)")
 		case errors.Is(err, svcerr.ErrBadCredentials):
 			// Detail follows the sentinel as "bad credentials: <detail>";
 			// strip the prefix so the wire message matches rippled's
@@ -114,16 +82,14 @@ func (m *DepositAuthorizedMethod) Handle(ctx *types.RpcContext, params json.RawM
 			if idx := strings.Index(detail, ": "); idx >= 0 {
 				detail = detail[idx+2:]
 			}
-			return nil, rpcerrors.RpcErrorBadCredentials(detail).WithExtra(lookupExtra)
+			return nil, rpcerrors.RpcErrorBadCredentials(detail).WithExtra(response)
 		}
 		return nil, rpcInternalError("deposit_authorized: ledger query failed", err)
 	}
 
-	// Build response
-	response := ledgerEntryResponseFields(ledger, validated)
-	response["source_account"] = result.SourceAccount
-	response["destination_account"] = result.DestinationAccount
-	response["deposit_authorized"] = result.DepositAuthorized
+	response["source_account"] = sourceAccount
+	response["destination_account"] = destinationAccount
+	response["deposit_authorized"] = authorized
 
 	// Echo credentials in response if provided (matches rippled)
 	if len(credentials) > 0 {
@@ -133,44 +99,21 @@ func (m *DepositAuthorizedMethod) Handle(ctx *types.RpcContext, params json.RawM
 	return response, nil
 }
 
-// parseCredentialsFormat validates the credentials array format at the RPC
-// level: a non-empty array, max size, valid hex hashes. Ledger-side
-// validation (existence, acceptance, expiry, ownership, duplicates by
-// issuer+type) is done in the service layer, matching rippled's order —
-// duplicate hashes that don't exist on ledger report "credentials don't
-// exist", not "duplicates in credentials".
-// Reference: rippled DepositAuthorized.cpp credential parsing loop
-func parseCredentialsFormat(raw json.RawMessage) ([]string, *rpcerrors.RpcError) {
+func depositCredentialIDs(raw json.RawMessage) []string {
+	if raw == nil {
+		return nil
+	}
 	var entries []json.RawMessage
-	if err := json.Unmarshal(raw, &entries); err != nil || len(entries) == 0 {
-		return nil, rpcerrors.RpcErrorExpectedField("credentials",
-			"is non-empty array of CredentialID(hash256)")
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return []string{}
 	}
-
-	if len(entries) > maxCredentialsArraySize {
-		return nil, rpcerrors.RpcErrorExpectedField("credentials", "array too long")
+	credentials := make([]string, len(entries))
+	for i, entry := range entries {
+		// A non-string becomes the same invalid ID as an empty string. The ledger
+		// checks each ID in order, so an earlier missing credential takes precedence.
+		credentials[i], _ = strictJsonCppString(entry)
 	}
-
-	credentials := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		var credStr string
-		if err := json.Unmarshal(entry, &credStr); err != nil {
-			return nil, rpcerrors.RpcErrorExpectedField("credentials",
-				"an array of CredentialID(hash256)")
-		}
-		// Each credential must be a valid 64-char hex string (32 bytes / 256 bits)
-		if len(credStr) != 64 {
-			return nil, rpcerrors.RpcErrorExpectedField("credentials",
-				"an array of CredentialID(hash256)")
-		}
-		if _, err := hex.DecodeString(credStr); err != nil {
-			return nil, rpcerrors.RpcErrorExpectedField("credentials",
-				"an array of CredentialID(hash256)")
-		}
-		credentials = append(credentials, credStr)
-	}
-
-	return credentials, nil
+	return credentials
 }
 
 func (m *DepositAuthorizedMethod) RequiredCondition() types.Condition {

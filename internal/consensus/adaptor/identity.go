@@ -18,11 +18,12 @@ import (
 )
 
 var (
-	errNoValidatorKey           = errors.New("no validator key configured")
-	errInvalidSeed              = errors.New("invalid validator seed")
-	errSigningKeyMismatch       = errors.New("signing private key does not match signing public key")
-	errTokenManifestKeyMismatch = errors.New("validator_token: signing key in manifest does not match validation_secret_key")
-	errTokenAndSeed             = errors.New("validator_token and validation_seed are mutually exclusive")
+	errNoValidatorKey            = errors.New("no validator key configured")
+	errInvalidSeed               = errors.New("invalid validator seed")
+	errSigningKeyMismatch        = errors.New("signing private key does not match signing public key")
+	errTokenManifestKeyMismatch  = errors.New("validator_token: signing key in manifest does not match validation_secret_key")
+	errTokenAndSeed              = errors.New("validator_token and validation_seed are mutually exclusive")
+	errValidatorManifestInactive = errors.New("validator manifest is no longer active")
 )
 
 // ValidatorIdentity holds the validator's signing keys and, when

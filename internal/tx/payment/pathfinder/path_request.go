@@ -1,7 +1,9 @@
 package pathfinder
 
 import (
+	"bytes"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
@@ -40,10 +42,8 @@ type PathAlternative struct {
 type PathRequestResult struct {
 	Alternatives          []PathAlternative
 	DestinationCurrencies []string
-	// SourceCurrencyOverflow reports that auto-discovery found more than
-	// maxAutoSrcCur source currencies. rippled fails the whole update with
-	// rpcINTERNAL in this case (PathRequest::findPaths).
-	SourceCurrencyOverflow bool
+	SourceAssetCount      int
+	Failed                bool
 }
 
 // PathRequest represents a single pathfinding request.
@@ -68,7 +68,7 @@ type PathRequest struct {
 // ID, matching rippled's validAsset check.
 func IsValidAsset(amount tx.Amount) bool {
 	issue := payment.GetIssue(amount)
-	return issue.IsConsistent() && (issue.IsMPT || issue.IsXRP() || issue.Currency != tx.BadCurrency)
+	return issue.IsConsistent() && (issue.IsMPT || issue.IsXRP() || !tx.IsBadCurrency(issue.Currency))
 }
 
 // ParseSourceMPTID parses the uint192 syntax accepted for an MPT entry in
@@ -157,7 +157,15 @@ func (pr *PathRequest) adjustSearchLevel(fast, loaded bool) {
 
 // Execute runs the pathfinding algorithm and returns the result.
 // Reference: rippled PathRequest::doUpdate()
-func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
+func (pr *PathRequest) Execute(ledger tx.LedgerView) (result *PathRequestResult) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if !payment.IsFlowArithmeticPanic(recovered) {
+				panic(recovered)
+			}
+			result = &PathRequestResult{Failed: true}
+		}
+	}()
 	cache := NewRippleLineCache(ledger)
 	parentCloseTime := ledgerParentCloseTime(ledger)
 	calculationOptions := newFlowCalculationSettings(ledger, parentCloseTime).options()
@@ -166,7 +174,7 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
 	}
 
 	// Determine source currencies
-	srcCurrencies := pr.sourceCurrencies
+	srcCurrencies := slices.Clone(pr.sourceCurrencies)
 	if len(srcCurrencies) == 0 && pr.sendMax != nil {
 		// Use send_max currency
 		issue := issueFromTxAmount(*pr.sendMax)
@@ -198,7 +206,7 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
 			// More than maxAutoSrcCur auto-discovered currencies fails the
 			// whole request, matching rippled PathRequest::findPaths.
 			if len(srcCurrencies) >= maxAutoSrcCur {
-				return &PathRequestResult{SourceCurrencyOverflow: true}
+				return &PathRequestResult{Failed: true}
 			}
 			// Build issue with source account as issuer (matching rippled)
 			var srcIssue payment.Issue
@@ -213,7 +221,7 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
 		}
 	}
 
-	result := &PathRequestResult{}
+	result = &PathRequestResult{}
 
 	// Compute destination currencies
 	destCurrencies := AccountDestCurrencies(pr.dstAccount, cache)
@@ -242,22 +250,29 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
 		effectiveDstAmount = largestAmount(pr.dstAmount)
 	}
 
+	slices.SortFunc(srcCurrencies, comparePathIssues)
+	srcCurrencies = slices.CompactFunc(srcCurrencies, func(a, b payment.Issue) bool {
+		return comparePathIssues(a, b) == 0
+	})
+	result.SourceAssetCount = len(srcCurrencies)
 	for _, srcIssue := range srcCurrencies {
-		// Determine source amount for this currency
+		rankIssue := srcIssue
+		if !rankIssue.IsXRP() && !rankIssue.IsMPT {
+			rankIssue.Issuer = pr.srcAccount
+		}
 		var srcAmount tx.Amount
 		if pr.sendMax != nil {
 			srcAmount = *pr.sendMax
 		} else if srcIssue.IsXRP() {
-			srcAmount = state.NewXRPAmountFromInt(int64(99999999999)) // Max XRP
+			srcAmount = state.NewXRPAmountFromInt(-1)
 		} else if srcIssue.IsMPT {
 			srcAmount = state.NewMPTAmountWithIssuanceID(
-				int64(protocol.MaxMPTokenAmount),
+				-1,
 				state.EncodeAccountIDSafe(srcIssue.Issuer),
 				mptutil.EncodeID(srcIssue.MPTID),
 			)
 		} else {
-			// Max IOU amount
-			srcAmount = state.NewIssuedAmountFromFloat64(9999999999999999e80, srcIssue.Currency, state.EncodeAccountIDSafe(srcIssue.Issuer))
+			srcAmount = state.NewIssuedAmountFromValue(-1, 0, srcIssue.Currency, state.EncodeAccountIDSafe(rankIssue.Issuer))
 		}
 
 		// Run pathfinding
@@ -265,7 +280,7 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
 			ledger, cache,
 			pr.srcAccount, pr.dstAccount,
 			effectiveDstAmount, srcAmount,
-			srcIssue,
+			rankIssue,
 			pr.convertAll,
 			parentCloseTime,
 		)
@@ -281,16 +296,16 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
 		bestPaths, fullLiquidityPath := pf.GetBestPaths(pr.maxPaths, extraPaths, srcIssue.Issuer)
 		pr.context[srcIssue] = bestPaths
 
+		if pr.sendMax == nil && !srcIssue.IsXRP() && !srcIssue.IsMPT && srcIssue.Issuer != ([20]byte{}) {
+			srcAmount.Issuer = state.EncodeAccountIDSafe(srcIssue.Issuer)
+		}
+
 		// An empty path set is still tried: rippled runs rippleCalc with
 		// default paths allowed, so a working default path yields an
 		// alternative with empty paths_computed (PathRequest::findPaths).
 
-		// Validate the paths via RippleCalculate.
-		// Reference: rippled PathRequest::findPaths() line 592 — default paths ARE allowed
-		// (rcInput is only set for convert_all_, otherwise pInputs is null → defaultPathsAllowed=true).
-		// Use effectiveDstAmount (which is largestAmount for convertAll).
-		validateRC := payment.RippleCalculate(
-			ledger,
+		quote := payment.RippleCalculate(
+			payment.NewPaymentSandbox(ledger),
 			pr.srcAccount, pr.dstAccount,
 			effectiveDstAmount,
 			&srcAmount,
@@ -301,44 +316,29 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
 			[32]byte{}, 0,
 			calculationOptions...,
 		)
-		calcResult := validateRC.Result
 
 		// If insufficient and we have a full-liquidity path, try adding it
-		if !pr.convertAll && len(fullLiquidityPath) > 0 && shouldRetryWithFullLiquidityPath(calcResult) {
+		if !pr.convertAll && len(fullLiquidityPath) > 0 && shouldRetryWithFullLiquidityPath(quote.Result) {
 			bestPaths = append(bestPaths, fullLiquidityPath)
-			calcResult = payment.RippleCalculate(
-				ledger,
+			quote = payment.RippleCalculate(
+				payment.NewPaymentSandbox(ledger),
 				pr.srcAccount, pr.dstAccount,
 				effectiveDstAmount,
 				&srcAmount,
 				bestPaths,
 				true, // add default path
 				false,
-				false,
-				[32]byte{}, 0,
-				calculationOptions...,
-			).Result
-		}
-
-		if calcResult == ter.TesSUCCESS {
-			// Re-run to get actual source and delivered amounts
-			finalRC := payment.RippleCalculate(
-				ledger,
-				pr.srcAccount, pr.dstAccount,
-				effectiveDstAmount,
-				&srcAmount,
-				bestPaths,
-				true, // add default path
-				pr.convertAll,
 				false,
 				[32]byte{}, 0,
 				calculationOptions...,
 			)
+		}
 
+		if quote.Result == ter.TesSUCCESS {
 			// Set the source amount's issuer the way rippled does
 			// (rc.actualAmountIn.setIssuer(sourceAccount)): the explicit
 			// issue account, or the source account itself for IOUs.
-			sourceAmount := payment.FromEitherAmount(finalRC.ActualIn)
+			sourceAmount := payment.FromEitherAmount(quote.ActualIn)
 			if !sourceAmount.IsNative() && !sourceAmount.IsMPT() {
 				if srcIssue.Issuer != ([20]byte{}) {
 					sourceAmount.Issuer = state.EncodeAccountIDSafe(srcIssue.Issuer)
@@ -349,7 +349,7 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
 
 			alt := PathAlternative{
 				SourceAmount:      sourceAmount,
-				DestinationAmount: payment.FromEitherAmount(finalRC.ActualOut),
+				DestinationAmount: payment.FromEitherAmount(quote.ActualOut),
 				PathsComputed:     bestPaths,
 			}
 			result.Alternatives = append(result.Alternatives, alt)
@@ -357,6 +357,26 @@ func (pr *PathRequest) Execute(ledger tx.LedgerView) *PathRequestResult {
 	}
 
 	return result
+}
+
+// comparePathIssues matches Asset ordering used for AMM and book keys: MPT
+// issuance IDs sort before issued assets, which sort by currency then issuer.
+// XRP issuers are equivalent because the issuer is not part of an XRP Issue.
+func comparePathIssues(a, b payment.Issue) int {
+	if a.IsMPT != b.IsMPT {
+		if a.IsMPT {
+			return -1
+		}
+		return 1
+	}
+	if a.IsMPT {
+		return bytes.Compare(a.MPTID[:], b.MPTID[:])
+	}
+	ca, cb := keylet.CurrencyBytes(a.Currency), keylet.CurrencyBytes(b.Currency)
+	if c := bytes.Compare(ca[:], cb[:]); c != 0 || ca == ([20]byte{}) {
+		return c
+	}
+	return bytes.Compare(a.Issuer[:], b.Issuer[:])
 }
 
 func shouldRetryWithFullLiquidityPath(result ter.Result) bool {
@@ -389,10 +409,4 @@ func ledgerParentCloseTime(view tx.LedgerView) uint32 {
 // issueFromTxAmount extracts an Issue from a tx.Amount.
 func issueFromTxAmount(amt tx.Amount) payment.Issue {
 	return payment.GetIssue(amt)
-}
-
-// AccountExists checks if an account exists in the ledger.
-func AccountExists(ledger tx.LedgerView, account [20]byte) bool {
-	exists, _ := ledger.Exists(keylet.Account(account))
-	return exists
 }

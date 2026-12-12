@@ -103,27 +103,6 @@ func (w *asyncWriter) flush(timeout time.Duration) {
 	}
 }
 
-// close stops the drain goroutine after writing everything currently queued.
-// The root logger is a process-lifetime singleton, so production never calls
-// this; it lets a writer created for a test or other transient scope shut its
-// goroutine down rather than leak it. Idempotent.
-func (w *asyncWriter) close() {
-	w.closeOnce.Do(func() { close(w.done) })
-}
-
 func (w *asyncWriter) DroppedRecords() uint64 {
 	return w.dropped.Load()
-}
-
-// DroppedLogRecords returns the records the root logger dropped because its
-// async queue was full, or 0 when async logging is not enabled.
-func DroppedLogRecords() uint64 {
-	cfg := rootCfg.Load()
-	if cfg == nil {
-		return 0
-	}
-	if aw := cfg.asyncOut.Load(); aw != nil {
-		return aw.DroppedRecords()
-	}
-	return 0
 }

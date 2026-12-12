@@ -181,7 +181,7 @@ func runAcquisitionThroughput(t *testing.T, visitSlice int64, budget *shamap.Acq
 		var result acquisitionWorkResult
 		select {
 		case result = <-lane.results():
-		case <-time.After(time.Second):
+		case <-time.After(progressTimeout):
 			t.Fatalf("acquisition stopped responding at step %d: %+v", step, ledger.Snapshot())
 		}
 		require.NoError(t, result.err)
@@ -407,7 +407,7 @@ func newAcquisitionThroughputFixture(t *testing.T, budget *shamap.AcquisitionBud
 	}))
 	require.NoError(t, base.StoreBatch(t.Context(), stored))
 
-	h := header.LedgerHeader{LedgerIndex: 2043, AccountHash: root}
+	h := header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 2043, AccountHash: root}
 	headerData := header.AddRaw(h, false)
 	ledgerHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 	fixture.budget = budget

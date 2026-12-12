@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
+	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
@@ -531,19 +533,6 @@ type stagedTransactionResults struct {
 	ledgerSeq        uint32
 }
 
-// collectTransactionResults is the history-safe entry point for callers that
-// are not already inside a frontier/history mutation.
-func (s *Service) collectTransactionResults(l transactionResultSource, ledgerSeq uint32, ledgerHash [32]byte) ([]TransactionResultEvent, error) {
-	staged, err := stageTransactionResults(l, ledgerSeq, ledgerHash)
-	if err != nil {
-		return nil, err
-	}
-	s.historyComponent.mu.Lock()
-	defer s.historyComponent.mu.Unlock()
-	s.commitTransactionResultsLocked(staged)
-	return staged.results, nil
-}
-
 // collectTransactionResultsLocked gathers per-tx results and updates the
 // history component's transaction indexes. Caller holds historyComponent.mu.
 func (s *Service) collectTransactionResultsLocked(l transactionResultSource, ledgerSeq uint32, ledgerHash [32]byte) ([]TransactionResultEvent, error) {
@@ -628,8 +617,17 @@ func (s *Service) commitTransactionResultsLocked(staged *stagedTransactionResult
 	if staged == nil {
 		return
 	}
+	seq := staged.ledgerSeq
+	if hashes := s.txHashesBySeq[seq]; hashes != nil {
+		s.txHashesBySeq[seq] = slices.DeleteFunc(hashes, func(hash [32]byte) bool {
+			owner, ok := s.txIndex[hash]
+			return !ok || owner != seq
+		})
+	} else if len(staged.results) > 0 {
+		s.txHashesBySeq[seq] = make([][32]byte, 0, len(staged.results))
+	}
 	for _, result := range staged.results {
-		s.txIndex[result.TxHash] = staged.ledgerSeq
+		s.indexTxLocked(result.TxHash, seq)
 	}
 	for txHash, txIndex := range staged.positions {
 		s.txPositionIndex[txHash] = txIndex
@@ -806,14 +804,14 @@ func proposedOwnerFunds(rawSTTx []byte, view *ledger.Ledger) (string, bool, erro
 	if !amount.IsNative() && amount.Issuer == account {
 		return "", false, nil
 	}
-	var reserveBase, reserveInc uint64
+	fees := drops.Fees{}
 	if amount.IsNative() {
-		_, reserveBase, reserveInc, err = readFeesFromLedgerContext(context.Background(), view)
+		fees, err = FeesFromLedgerStrict(context.Background(), view)
 		if err != nil {
 			return "", true, fmt.Errorf("proposed owner funds: read fees: %w", err)
 		}
 	}
-	funds, err := txcore.AccountFundsNoFreezeStrict(view, accountID, amount, reserveBase, reserveInc)
+	funds, err := txcore.AccountFundsNoFreezeStrict(view, accountID, amount, fees)
 	if err != nil {
 		return "", true, err
 	}

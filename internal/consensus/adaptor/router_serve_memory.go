@@ -2,7 +2,6 @@ package adaptor
 
 import (
 	"context"
-	"errors"
 
 	"github.com/LeJamon/go-xrpl/internal/membudget"
 	"github.com/LeJamon/go-xrpl/internal/observability"
@@ -20,23 +19,12 @@ func newLedgerServeMemory() *membudget.Account {
 	return account
 }
 
-// SetLedgerServeMemoryBudget attaches an elastic node-owned account before Run.
-// Serving never waits for credits or borrows protected progress reserves.
-func (r *Router) SetLedgerServeMemoryBudget(account *membudget.Account) error {
-	r.lifecycleMu.Lock()
-	defer r.lifecycleMu.Unlock()
-	if r.lifecycleState != routerLifecycleInitial || account == nil || r.serveMemory.Snapshot().Used != 0 {
-		return errors.New("ledger serving: memory budget must be set before use")
-	}
-	r.serveMemory = account
-	return nil
-}
-
 type ledgerServeWorkspace struct {
-	account  *membudget.Account
-	reserved uint64
-	wire     int
-	nodes    int
+	account       *membudget.Account
+	reserved      uint64
+	wire          int
+	nodes         int
+	softDataBytes int
 }
 
 func ledgerServeWorkspaceBytes(wireBytes, nodes int) uint64 {
@@ -59,13 +47,13 @@ func (r *Router) reserveLedgerServeWorkspace(ctx context.Context, base bool) *le
 		wire: wireBytes, nodes: nodes,
 		reserved: ledgerServeWorkspaceBytes(wireBytes, nodes),
 	}
-	r.lifecycleMu.RLock()
 	workspace.account = r.serveMemory
-	ok := workspace.account != nil && workspace.account.TryReserve(workspace.reserved)
-	r.lifecycleMu.RUnlock()
-	if !ok {
+	if !workspace.account.TryReserve(workspace.reserved) {
 		observability.RecordMemoryAdmission("ledger_serve", "denied")
 		return nil
+	}
+	if !base && wireBytes == ledgerServeReplyBytes {
+		workspace.softDataBytes = ledgerServeReplyBytes
 	}
 	return workspace
 }
@@ -81,9 +69,23 @@ func (w *ledgerServeWorkspace) walkBudget() *shamap.WireBudget {
 	// Leave room for the frame/envelope and each protobuf node's tags and
 	// lengths. NodeDepth references never exceed the legacy 33-byte NodeID.
 	nodes := min(w.nodes, max(0, (w.wire-64)/66))
-	return &shamap.WireBudget{
+	budget := &shamap.WireBudget{
 		RemainingNodes:     nodes,
+		SoftDataBytes:      w.softDataBytes,
 		RemainingWireBytes: max(0, w.wire-64-32*nodes),
 		RemainingWork:      txSetHardMaxReplyNodes * (64 + shamap.BranchFactor + 1),
 	}
+	if w.softDataBytes > 0 {
+		budget.GrowWire = func() int {
+			extra := shamap.MaxItemBytes + 33 + 65*nodes + 64
+			expanded := ledgerServeWorkspaceBytes(w.wire+extra, w.nodes)
+			if !w.account.TryReserve(expanded - w.reserved) {
+				return 0
+			}
+			w.wire += extra
+			w.reserved = expanded
+			return extra
+		}
+	}
+	return budget
 }

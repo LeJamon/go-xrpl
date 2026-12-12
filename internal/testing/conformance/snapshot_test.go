@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -16,12 +15,14 @@ import (
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
+	"github.com/LeJamon/go-xrpl/internal/testutil/rippled"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/all"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/internal/txq"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/shamap"
+	"github.com/stretchr/testify/require"
 )
 
 func minimalSnapshotFixture() snapshotFixture {
@@ -37,7 +38,7 @@ func minimalSnapshotFixture() snapshotFixture {
 		TxBlob:           "00",
 		TxQConfig:        snapshotTxQConfigFromConfig(txq.DefaultConfig()),
 		Submit:           snapshotSubmit{Boundary: snapshotSubmitBoundary, EngineResult: ter.TesSUCCESS.String(), EngineResultCode: int(ter.TesSUCCESS), Applied: true, PostSubmitSLE: []snapshotEntry{}},
-		CloseInput:       snapshotCloseInput{CloseTimeResolution: 2, TxBlobs: []string{}},
+		CloseInput:       snapshotCloseInput{CloseTimeResolution: 10, TxBlobs: []string{}},
 		Parent:           minimalSnapshotLedger(),
 		Closed:           minimalSnapshotLedger(),
 	}
@@ -385,11 +386,7 @@ func TestSnapshotOpenLedgerMutationAuthenticatesAndStaysOpen(t *testing.T) {
 
 func loadSnapshotV4Fixture(t *testing.T, name string) snapshotFixture {
 	t.Helper()
-	_, source, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller failed")
-	}
-	path := filepath.Join(filepath.Dir(source), "testdata", "rippled-3.4.1-v4", name)
+	path := filepath.Join(conformanceRepositoryRoot(), rippled.Pin.Corpus, name)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read v4 fixture %s: %v", path, err)
@@ -404,7 +401,7 @@ func loadSnapshotV4Fixture(t *testing.T, name string) snapshotFixture {
 func TestSnapshotRunsRealSignedBatchFixtures(t *testing.T) {
 	for _, name := range []string{
 		"c0-l0-b1-f0-Batch-canonical.json",
-		"c0-l0-b1-f1-Batch-poisoned-created-node-wrapper.json",
+		"c0-l0-b1-f1-Batch-canonical.json",
 	} {
 		t.Run(name, func(t *testing.T) {
 			fixture := loadSnapshotV4Fixture(t, name)
@@ -566,6 +563,80 @@ func TestSnapshotFeeSettingsPresence(t *testing.T) {
 				t.Fatalf("fee validation error = %v, want error %t", err, tc.bad)
 			}
 		})
+	}
+}
+
+func TestSnapshotSmartEscrowFeeSettingsCompatibility(t *testing.T) {
+	rules := amendment.NewRules([][32]byte{amendment.FeatureSmartEscrow})
+	stateMap := shamap.New(shamap.TypeState)
+	data, err := binarycodec.EncodeBytes(map[string]any{
+		"LedgerEntryType":   "FeeSettings",
+		"Flags":             uint32(0),
+		"GasLimit":          uint32(1234),
+		"BytecodeSizeLimit": uint32(5678),
+		"GasPrice":          uint32(9),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stateMap.Put(keylet.Fees().Key, data); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := resolveSnapshotFees(stateMap, rules, drops.Fees{Base: 10, Reserve: 20, Increment: 30})
+	if err != nil {
+		t.Fatalf("resolve SmartEscrow fees: %v", err)
+	}
+	require.Equal(t, drops.SmartEscrowFees{GasLimit: 1234, BytecodeSizeLimit: 5678, GasPrice: 9}, resolved.SmartEscrow)
+	require.True(t, resolved.SmartEscrowSet)
+
+	emptyState := shamap.New(shamap.TypeState)
+	resolved, err = resolveSnapshotFees(emptyState, rules, drops.Fees{Base: 10, Reserve: 20, Increment: 30})
+	if err != nil {
+		t.Fatalf("resolve default SmartEscrow fees: %v", err)
+	}
+	require.Equal(t, drops.DefaultSmartEscrowFees(), resolved.SmartEscrow)
+	require.False(t, resolved.SmartEscrowSet)
+
+	noExtensionState := shamap.New(shamap.TypeState)
+	data, err = binarycodec.EncodeBytes(map[string]any{
+		"LedgerEntryType":   "FeeSettings",
+		"Flags":             uint32(0),
+		"BaseFee":           "A",
+		"ReferenceFeeUnits": uint32(10),
+		"ReserveBase":       uint32(20),
+		"ReserveIncrement":  uint32(30),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := noExtensionState.Put(keylet.Fees().Key, data); err != nil {
+		t.Fatal(err)
+	}
+	recorded := drops.Fees{
+		Base:           10,
+		Reserve:        20,
+		Increment:      30,
+		SmartEscrowSet: true,
+		SmartEscrow:    drops.DefaultSmartEscrowFees(),
+	}
+	resolved, err = resolveSnapshotFees(noExtensionState, rules, recorded)
+	if err != nil {
+		t.Fatalf("resolve absent SmartEscrow extensions: %v", err)
+	}
+	require.Equal(t, drops.DefaultSmartEscrowFees(), resolved.SmartEscrow)
+	require.False(t, resolved.SmartEscrowSet)
+
+	recorded.SmartEscrow.GasLimit++
+	if err := validateSnapshotFees(noExtensionState, rules, recorded); err == nil {
+		t.Fatal("mismatched SmartEscrow defaults were accepted")
+	}
+
+	bad := drops.Fees{
+		SmartEscrow:    drops.SmartEscrowFees{GasLimit: 99, BytecodeSizeLimit: 5678, GasPrice: 9},
+		SmartEscrowSet: true,
+	}
+	if err := validateSnapshotFees(stateMap, rules, bad); err == nil {
+		t.Fatal("mismatched SmartEscrow fee snapshot was accepted")
 	}
 }
 

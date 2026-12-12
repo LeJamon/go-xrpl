@@ -26,6 +26,9 @@ type MPTokenIssuanceData struct {
 	ImmutableFlags                uint32 // soeDEFAULT: immutable capability and field bits, 0 when absent
 	Sponsor                       string
 	IssuerEncryptionKey           []byte
+	InitialIssuerEncryptionKey    []byte
+	IssuerKeyEpoch                *uint32
+	AuditorKeyEpoch               *uint32
 	AuditorEncryptionKey          []byte
 	ConfidentialOutstandingAmount uint64
 
@@ -40,19 +43,24 @@ type MPTokenIssuanceData struct {
 // MPTokenData holds parsed fields of an MPToken ledger entry.
 // Reference: rippled LedgerFormats.h ltMPTOKEN
 type MPTokenData struct {
-	Account                     [20]byte
-	MPTokenIssuanceID           [24]byte // Hash192 (24 bytes)
-	OwnerNode                   uint64
-	MPTAmount                   uint64
-	LockedAmount                *uint64
-	Flags                       uint32
-	Sponsor                     string
+	Account           [20]byte
+	MPTokenIssuanceID [24]byte // Hash192 (24 bytes)
+	OwnerNode         uint64
+	MPTAmount         uint64
+	LockedAmount      *uint64
+	Flags             uint32
+	Sponsor           string
+	// A nil encrypted balance is absent. A non-nil empty slice is present on the wire.
 	ConfidentialBalanceInbox    []byte
 	ConfidentialBalanceSpending []byte
 	ConfidentialBalanceVersion  uint32
 	IssuerEncryptedBalance      []byte
 	AuditorEncryptedBalance     []byte
 	HolderEncryptionKey         []byte
+	IssuerMirrorEncryptionKey   []byte
+	RecoveryKey                 []byte
+	IssuerKeyMirrorEpoch        *uint32
+	AuditorKeyMirrorEpoch       *uint32
 
 	// Threading fields — see MPTokenIssuanceData.
 	PreviousTxnID     [32]byte
@@ -67,8 +75,15 @@ func ParseMPTokenIssuance(data []byte) (*MPTokenIssuanceData, error) {
 	if err := decoded.Decode(data); err != nil {
 		return nil, err
 	}
+	return MPTokenIssuanceFromEntry(&decoded)
+}
+
+// MPTokenIssuanceFromEntry builds the parsed form of a decoded MPTokenIssuance,
+// as ParseMPTokenIssuance does after decoding. The result shares decoded's
+// contents.
+func MPTokenIssuanceFromEntry(decoded *ledgerfields.MPTokenIssuance) (*MPTokenIssuanceData, error) {
 	issuance := &MPTokenIssuanceData{
-		decoded: decoded,
+		decoded: *decoded,
 	}
 	var err error
 	issuance.Flags, err = decoded.GetFlags()
@@ -144,6 +159,18 @@ func ParseMPTokenIssuance(data []byte) (*MPTokenIssuanceData, error) {
 		issuance.ImmutableFlags, err = decoded.GetImmutableFlags()
 		if err != nil {
 			return nil, fmt.Errorf("failed to decode MPTokenIssuance.ImmutableFlags: %w", err)
+		}
+	}
+	if decoded.HasIssuerKeyEpoch() {
+		issuance.IssuerKeyEpoch = new(decoded.IssuerKeyEpoch)
+	}
+	if decoded.HasAuditorKeyEpoch() {
+		issuance.AuditorKeyEpoch = new(decoded.AuditorKeyEpoch)
+	}
+	if decoded.HasInitialIssuerEncryptionKey() {
+		issuance.InitialIssuerEncryptionKey, err = decoded.GetInitialIssuerEncryptionKey()
+		if err != nil {
+			return nil, fmt.Errorf("decode MPTokenIssuance.InitialIssuerEncryptionKey: %w", err)
 		}
 	}
 	if decoded.HasIssuerEncryptionKey() {
@@ -235,6 +262,19 @@ func SerializeMPTokenIssuance(issuance *MPTokenIssuanceData) ([]byte, error) {
 		entry.ClearReferenceHolding()
 	}
 	entry.SetImmutableFlagsValue(issuance.ImmutableFlags)
+	if issuance.IssuerKeyEpoch != nil {
+		entry.SetIssuerKeyEpoch(*issuance.IssuerKeyEpoch)
+	} else {
+		entry.ClearIssuerKeyEpoch()
+	}
+	if issuance.AuditorKeyEpoch != nil {
+		entry.SetAuditorKeyEpoch(*issuance.AuditorKeyEpoch)
+	} else {
+		entry.ClearAuditorKeyEpoch()
+	}
+	if err := setOptionalMPTokenBlob("MPTokenIssuance.InitialIssuerEncryptionKey", issuance.InitialIssuerEncryptionKey, entry.HasInitialIssuerEncryptionKey, entry.GetInitialIssuerEncryptionKey, entry.SetInitialIssuerEncryptionKeyValue, entry.ClearInitialIssuerEncryptionKey); err != nil {
+		return nil, err
+	}
 	if err := setOptionalMPTokenBlob(
 		"MPTokenIssuance.IssuerEncryptionKey",
 		issuance.IssuerEncryptionKey,
@@ -273,8 +313,14 @@ func ParseMPToken(data []byte) (*MPTokenData, error) {
 	if err := decoded.Decode(data); err != nil {
 		return nil, err
 	}
+	return MPTokenFromEntry(&decoded)
+}
+
+// MPTokenFromEntry builds the parsed form of a decoded MPToken, as ParseMPToken
+// does after decoding. The result shares decoded's contents.
+func MPTokenFromEntry(decoded *ledgerfields.MPToken) (*MPTokenData, error) {
 	token := &MPTokenData{
-		decoded: decoded,
+		decoded: *decoded,
 	}
 	var err error
 	token.Flags, err = decoded.GetFlags()
@@ -320,19 +366,17 @@ func ParseMPToken(data []byte) (*MPTokenData, error) {
 	}
 	if decoded.HasConfidentialBalanceInbox() {
 		var err error
-		token.ConfidentialBalanceInbox, err = decoded.GetConfidentialBalanceInbox()
+		token.ConfidentialBalanceInbox, err = presentMPTokenBlob(decoded.GetConfidentialBalanceInbox())
 		if err != nil {
 			return nil, fmt.Errorf("failed to decode MPToken.ConfidentialBalanceInbox: %w", err)
 		}
-		token.ConfidentialBalanceInbox = append([]byte(nil), token.ConfidentialBalanceInbox...)
 	}
 	if decoded.HasConfidentialBalanceSpending() {
 		var err error
-		token.ConfidentialBalanceSpending, err = decoded.GetConfidentialBalanceSpending()
+		token.ConfidentialBalanceSpending, err = presentMPTokenBlob(decoded.GetConfidentialBalanceSpending())
 		if err != nil {
 			return nil, fmt.Errorf("failed to decode MPToken.ConfidentialBalanceSpending: %w", err)
 		}
-		token.ConfidentialBalanceSpending = append([]byte(nil), token.ConfidentialBalanceSpending...)
 	}
 	if decoded.HasConfidentialBalanceVersion() {
 		token.ConfidentialBalanceVersion, err = decoded.GetConfidentialBalanceVersion()
@@ -342,19 +386,35 @@ func ParseMPToken(data []byte) (*MPTokenData, error) {
 	}
 	if decoded.HasIssuerEncryptedBalance() {
 		var err error
-		token.IssuerEncryptedBalance, err = decoded.GetIssuerEncryptedBalance()
+		token.IssuerEncryptedBalance, err = presentMPTokenBlob(decoded.GetIssuerEncryptedBalance())
 		if err != nil {
 			return nil, fmt.Errorf("failed to decode MPToken.IssuerEncryptedBalance: %w", err)
 		}
-		token.IssuerEncryptedBalance = append([]byte(nil), token.IssuerEncryptedBalance...)
 	}
 	if decoded.HasAuditorEncryptedBalance() {
 		var err error
-		token.AuditorEncryptedBalance, err = decoded.GetAuditorEncryptedBalance()
+		token.AuditorEncryptedBalance, err = presentMPTokenBlob(decoded.GetAuditorEncryptedBalance())
 		if err != nil {
 			return nil, fmt.Errorf("failed to decode MPToken.AuditorEncryptedBalance: %w", err)
 		}
-		token.AuditorEncryptedBalance = append([]byte(nil), token.AuditorEncryptedBalance...)
+	}
+	if decoded.HasIssuerKeyMirrorEpoch() {
+		token.IssuerKeyMirrorEpoch = new(decoded.IssuerKeyMirrorEpoch)
+	}
+	if decoded.HasAuditorKeyMirrorEpoch() {
+		token.AuditorKeyMirrorEpoch = new(decoded.AuditorKeyMirrorEpoch)
+	}
+	if decoded.HasIssuerMirrorEncryptionKey() {
+		token.IssuerMirrorEncryptionKey, err = decoded.GetIssuerMirrorEncryptionKey()
+		if err != nil {
+			return nil, fmt.Errorf("decode MPToken.IssuerMirrorEncryptionKey: %w", err)
+		}
+	}
+	if decoded.HasRecoveryKey() {
+		token.RecoveryKey, err = decoded.GetRecoveryKey()
+		if err != nil {
+			return nil, fmt.Errorf("decode MPToken.RecoveryKey: %w", err)
+		}
 	}
 	if decoded.HasHolderEncryptionKey() {
 		var err error
@@ -411,45 +471,25 @@ func SerializeMPToken(token *MPTokenData) ([]byte, error) {
 	} else {
 		entry.ClearSponsor()
 	}
-	if err := setOptionalMPTokenBlob(
-		"MPToken.ConfidentialBalanceInbox",
-		token.ConfidentialBalanceInbox,
-		entry.HasConfidentialBalanceInbox,
-		entry.GetConfidentialBalanceInbox,
-		entry.SetConfidentialBalanceInboxValue,
-		entry.ClearConfidentialBalanceInbox,
-	); err != nil {
-		return nil, err
-	}
-	if err := setOptionalMPTokenBlob(
-		"MPToken.ConfidentialBalanceSpending",
-		token.ConfidentialBalanceSpending,
-		entry.HasConfidentialBalanceSpending,
-		entry.GetConfidentialBalanceSpending,
-		entry.SetConfidentialBalanceSpendingValue,
-		entry.ClearConfidentialBalanceSpending,
-	); err != nil {
-		return nil, err
-	}
+	setEncryptedBalance(token.ConfidentialBalanceInbox, entry.SetConfidentialBalanceInboxValue, entry.ClearConfidentialBalanceInbox)
+	setEncryptedBalance(token.ConfidentialBalanceSpending, entry.SetConfidentialBalanceSpendingValue, entry.ClearConfidentialBalanceSpending)
 	entry.SetConfidentialBalanceVersionValue(token.ConfidentialBalanceVersion)
-	if err := setOptionalMPTokenBlob(
-		"MPToken.IssuerEncryptedBalance",
-		token.IssuerEncryptedBalance,
-		entry.HasIssuerEncryptedBalance,
-		entry.GetIssuerEncryptedBalance,
-		entry.SetIssuerEncryptedBalanceValue,
-		entry.ClearIssuerEncryptedBalance,
-	); err != nil {
+	setEncryptedBalance(token.IssuerEncryptedBalance, entry.SetIssuerEncryptedBalanceValue, entry.ClearIssuerEncryptedBalance)
+	setEncryptedBalance(token.AuditorEncryptedBalance, entry.SetAuditorEncryptedBalanceValue, entry.ClearAuditorEncryptedBalance)
+	if token.IssuerKeyMirrorEpoch != nil {
+		entry.SetIssuerKeyMirrorEpoch(*token.IssuerKeyMirrorEpoch)
+	} else {
+		entry.ClearIssuerKeyMirrorEpoch()
+	}
+	if token.AuditorKeyMirrorEpoch != nil {
+		entry.SetAuditorKeyMirrorEpoch(*token.AuditorKeyMirrorEpoch)
+	} else {
+		entry.ClearAuditorKeyMirrorEpoch()
+	}
+	if err := setOptionalMPTokenBlob("MPToken.IssuerMirrorEncryptionKey", token.IssuerMirrorEncryptionKey, entry.HasIssuerMirrorEncryptionKey, entry.GetIssuerMirrorEncryptionKey, entry.SetIssuerMirrorEncryptionKeyValue, entry.ClearIssuerMirrorEncryptionKey); err != nil {
 		return nil, err
 	}
-	if err := setOptionalMPTokenBlob(
-		"MPToken.AuditorEncryptedBalance",
-		token.AuditorEncryptedBalance,
-		entry.HasAuditorEncryptedBalance,
-		entry.GetAuditorEncryptedBalance,
-		entry.SetAuditorEncryptedBalanceValue,
-		entry.ClearAuditorEncryptedBalance,
-	); err != nil {
+	if err := setOptionalMPTokenBlob("MPToken.RecoveryKey", token.RecoveryKey, entry.HasRecoveryKey, entry.GetRecoveryKey, entry.SetRecoveryKeyValue, entry.ClearRecoveryKey); err != nil {
 		return nil, err
 	}
 	if err := setOptionalMPTokenBlob(
@@ -466,6 +506,21 @@ func SerializeMPToken(token *MPTokenData) ([]byte, error) {
 	entry.SetPreviousTxnLgrSeqValue(token.PreviousTxnLgrSeq)
 
 	return entry.Encode()
+}
+
+func presentMPTokenBlob(value []byte, err error) ([]byte, error) {
+	if value == nil && err == nil {
+		return []byte{}, nil
+	}
+	return value, err
+}
+
+func setEncryptedBalance(value []byte, set func([]byte), clear func()) {
+	if value == nil {
+		clear()
+		return
+	}
+	set(value)
 }
 
 func setOptionalMPTokenBlob(field string, value []byte, present func() bool, get func() ([]byte, error), set func([]byte), clear func()) error {

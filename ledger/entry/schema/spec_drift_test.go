@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -12,11 +13,6 @@ import (
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
-// TestSpecCoversRippledMacro fails when an entry type in Specs is missing a
-// field that rippled's ledger_entries.macro lists for the same type. Catches
-// the class of bug where a new optional field is added in rippled (or to an
-// existing amendment) and ships on the wire without a matching arm on the
-// typed Decode path — which would surface as runtime ErrUnknownField.
 func TestSpecCoversRippledMacro(t *testing.T) {
 	macroPath := rippled.File(t, "include/xrpl/protocol/detail/ledger_entries.macro")
 
@@ -26,7 +22,7 @@ func TestSpecCoversRippledMacro(t *testing.T) {
 	}
 
 	if len(rippled) != len(Specs) {
-		t.Fatalf("rippled v3.4.1 has %d ledger templates, schema has %d", len(rippled), len(Specs))
+		t.Fatalf("pinned rippled has %d ledger templates, schema has %d", len(rippled), len(Specs))
 	}
 	haveEntries := make(map[string]bool, len(Specs))
 	for _, entry := range Specs {
@@ -49,14 +45,21 @@ func TestSpecCoversRippledMacro(t *testing.T) {
 		}
 
 		have := make(map[string]bool, len(entry.Fields))
+		var ordered []string
 		for _, f := range entry.Fields {
 			have[f.Name] = true
+			if f.Name != "Flags" && !f.DecodeOnly {
+				ordered = append(ordered, f.Name)
+			}
 		}
 
 		for _, rf := range rEntry.Fields {
 			if !have[rf] {
 				t.Errorf("entry %q: rippled lists field %q, schema.go does not", entry.Name, rf)
 			}
+		}
+		if !slices.Equal(ordered, rEntry.Fields) {
+			t.Errorf("entry %q: field order differs from rippled\n schema:  %v\n rippled: %v", entry.Name, ordered, rEntry.Fields)
 		}
 	}
 	for name := range rippled {
@@ -80,7 +83,7 @@ func TestSpecCoversRippledMacro(t *testing.T) {
 		}
 	}
 	if canonical != len(rippled) {
-		t.Errorf("registry has %d canonical entries, rippled v3.4.1 has %d", canonical, len(rippled))
+		t.Errorf("registry has %d canonical entries, pinned rippled has %d", canonical, len(rippled))
 	}
 }
 

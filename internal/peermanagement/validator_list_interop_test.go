@@ -194,7 +194,7 @@ func connectInteropPeer(t *testing.T, ctx context.Context, addr string, id PeerI
 	require.NoError(t, err)
 	events := make(chan Event, 128)
 	peer := NewPeer(id, endpoint, false, identity, events)
-	peer.handshakeCfg = DefaultHandshakeConfig()
+	peer.handshakeCfg = defaultHandshakeConfig()
 	peer.handshakeCfg.NetworkID = 1
 	require.NoError(t, peer.Connect(ctx, PeerConfig{PeerTLSConfig: &peertls.Config{CertPEM: cert, KeyPEM: key}}))
 	require.Equal(t, "XRPL/2.3", peer.ProtocolVersion())
@@ -207,7 +207,7 @@ func waitInteropPeer(t *testing.T, done <-chan error) {
 	t.Helper()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Error("interop peer did not stop")
 	}
 }

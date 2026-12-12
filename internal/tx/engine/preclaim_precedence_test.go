@@ -241,6 +241,33 @@ func TestPreclaimInnerPrecedence_PermissionBeforePseudoAccountAuthorization(t *t
 	}
 }
 
+func TestPreclaimInnerRejectsSignatureFields(t *testing.T) {
+	e := precedenceEngine(t, map[string]*state.AccountRoot{
+		precedenceGenesisAddr: {Account: precedenceGenesisAddr, Balance: 1_000_000, Sequence: 5},
+	})
+	for _, tt := range []struct {
+		name string
+		set  func(*txcore.Common)
+	}{
+		{"signing public key", func(c *txcore.Common) { c.SigningPubKey = precedenceGenesisPubKey }},
+		{"transaction signature", func(c *txcore.Common) { c.TxnSignature = "01" }},
+		{"signers", func(c *txcore.Common) { c.Signers = []txcore.SignerWrapper{{}} }},
+		{"present empty signature", func(c *txcore.Common) { c.SetPresentFields(map[string]bool{"TxnSignature": true}) }},
+		{"present empty signers", func(c *txcore.Common) { c.SetPresentFields(map[string]bool{"Signers": true}) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			txn := txcore.NewBaseTx(txcore.TypeAccountSet, precedenceGenesisAddr)
+			txn.SetSequence(5)
+			txn.SetFlags(txcore.TfInnerBatchTxn)
+			txn.Fee = "0"
+			tt.set(txn.GetCommon())
+			if got := e.preclaimInner(txn, [32]byte{1}); got != ter.TemINVALID_FLAG {
+				t.Fatalf("inner preclaim = %v, want temINVALID_FLAG", got)
+			}
+		})
+	}
+}
+
 func TestBatchSignerPseudoAccountAuthorizationRejected(t *testing.T) {
 	pseudoID := [32]byte{1}
 	e := precedenceEngine(t, map[string]*state.AccountRoot{
@@ -302,8 +329,16 @@ func TestPseudoAccountSigningAmendmentGates(t *testing.T) {
 			common := txn.GetCommon()
 			common.Sponsor = precedenceGenesisAddr
 			common.SponsorSignature = &txcore.SponsorSignature{SigningPubKey: precedenceGenesisPubKey}
-			if got := e.checkSign(txn, common); got != test.want {
+			_, source, _, _ := e.preclaimLoadAccount(common)
+			if got := e.checkSign(txn, common, source); got != test.want {
 				t.Fatalf("Sponsor signer pseudo-account gate = %v, want %v", got, test.want)
+			}
+
+			self := newAccountSet(precedenceGenesisAddr)
+			selfCommon := self.GetCommon()
+			_, pseudoSource, _, _ := e.preclaimLoadAccount(selfCommon)
+			if got := e.checkSign(self, selfCommon, pseudoSource); got != test.want {
+				t.Fatalf("source pseudo-account gate = %v, want %v", got, test.want)
 			}
 		})
 	}
@@ -335,7 +370,8 @@ func TestPseudoSponsorRejectedBeforeDryRunSignatureBypass(t *testing.T) {
 	common.Sponsor = precedenceSourceAddr
 	common.SponsorSignature = &txcore.SponsorSignature{}
 
-	if got := e.checkSign(txn, common); got != ter.TefBAD_AUTH {
+	_, source, _, _ := e.preclaimLoadAccount(common)
+	if got := e.checkSign(txn, common, source); got != ter.TefBAD_AUTH {
 		t.Fatalf("dry-run pseudo-account Sponsor = %v, want TefBAD_AUTH", got)
 	}
 }

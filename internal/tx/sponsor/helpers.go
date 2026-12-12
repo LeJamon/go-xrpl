@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 
+	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
@@ -63,16 +64,16 @@ func loadSponsorship(view tx.ReadOnlyLedgerView, sponsorID, sponseeID [20]byte) 
 }
 
 func commonSponsorPermission(view tx.ReadOnlyLedgerView, common *tx.Common) ter.Result {
-	if common.Sponsor == "" {
+	sponsor, hasSponsor := common.SponsorAccount()
+	if !hasSponsor {
 		return ter.TesSUCCESS
 	}
-
-	sponsorID, err := state.DecodeAccountID(common.Sponsor)
+	if _, delegated := common.DelegateAccount(); delegated && common.SponsorFlags != nil && *common.SponsorFlags&tx.SpfSponsorReserve != 0 {
+		return ter.TemINVALID
+	}
+	sponsorID, err := state.DecodeAccountID(sponsor)
 	if err != nil {
 		return ter.TerNO_ACCOUNT
-	}
-	if common.Delegate != "" && common.SponsorFlags != nil && *common.SponsorFlags&tx.SpfSponsorReserve != 0 {
-		return ter.TemINVALID
 	}
 	if sponsor, result := readAccount(view, sponsorID); result != ter.TesSUCCESS || sponsor == nil {
 		return result
@@ -81,11 +82,7 @@ func commonSponsorPermission(view tx.ReadOnlyLedgerView, common *tx.Common) ter.
 		return ter.TesSUCCESS
 	}
 
-	initiator := common.Account
-	if common.Delegate != "" {
-		initiator = common.Delegate
-	}
-	initiatorID, err := state.DecodeAccountID(initiator)
+	initiatorID, err := state.DecodeAccountID(common.Initiator())
 	if err != nil {
 		return ter.TerNO_PERMISSION
 	}
@@ -135,12 +132,12 @@ func effectiveAccountCount(account *state.AccountRoot, delta uint32) uint32 {
 	return uint32(total)
 }
 
-func reserveRequired(config tx.EngineConfig, account *state.AccountRoot, ownerDelta, accountDelta uint32) (uint64, bool) {
+func reserveRequired(config tx.EngineConfig, account *state.AccountRoot, ownerDelta, accountDelta uint32) (drops.XRPAmount, bool) {
 	owners, ok := effectiveOwnerCount(account, ownerDelta)
 	if !ok {
 		return 0, false
 	}
-	return config.AccountReserveWithCounts(owners, effectiveAccountCount(account, accountDelta)), true
+	return config.AccountReserveWithCountsAmount(owners, effectiveAccountCount(account, accountDelta))
 }
 
 func checkAccountReserve(config tx.EngineConfig, account *state.AccountRoot, balance uint64, ownerDelta, accountDelta uint32, failure ter.Result) ter.Result {
@@ -148,7 +145,7 @@ func checkAccountReserve(config tx.EngineConfig, account *state.AccountRoot, bal
 	if !ok {
 		return ter.TecINTERNAL
 	}
-	if balance < reserve {
+	if !tx.BalanceAtLeast(balance, reserve) {
 		return failure
 	}
 	return ter.TesSUCCESS
@@ -239,6 +236,7 @@ func isSupportedObjectType(entryType entry.Type) bool {
 	switch entryType {
 	case entry.TypeCheck,
 		entry.TypeEscrow,
+		entry.TypeTransactionProposal,
 		entry.TypePayChannel,
 		entry.TypeMPToken,
 		entry.TypeDelegate,
@@ -255,8 +253,23 @@ func isSupportedObjectType(entryType entry.Type) bool {
 
 func (target *sponsoredTarget) resolveOwner(sponseeID [20]byte, sponsee string) bool {
 	switch target.entryType {
+	case entry.TypeTransactionProposal:
+		model, ok := target.model.(*entry.TransactionProposal)
+		if !ok {
+			return false
+		}
+		owner, err := model.GetOwner()
+		target.ownerCount = tx.ProposalOwnerCount(model.ProposedTransaction)
+		return err == nil && owner == sponseeID
+	case entry.TypeEscrow:
+		model, ok := target.model.(*entry.Escrow)
+		if !ok {
+			return false
+		}
+		owner, err := model.GetAccount()
+		target.ownerCount = tx.EscrowOwnerCount(&model.Bytecode)
+		return err == nil && owner == sponseeID
 	case entry.TypeCheck,
-		entry.TypeEscrow,
 		entry.TypePayChannel,
 		entry.TypeMPToken,
 		entry.TypeDelegate,

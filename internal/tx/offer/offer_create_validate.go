@@ -7,7 +7,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
 	"github.com/LeJamon/go-xrpl/internal/tx/permissioneddomain"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
-	"github.com/LeJamon/go-xrpl/keylet"
 )
 
 // Validate runs the rules-free structural preflight checks of OfferCreate, in
@@ -85,10 +84,10 @@ func (o *OfferCreate) Validate() error {
 
 	// Check for bad currency (XRP as non-native currency code)
 	// Reference: lines 126-130
-	if !saTakerPays.IsNative() && !saTakerPays.IsMPT() && saTakerPays.Currency == badCurrency() {
+	if !saTakerPays.IsNative() && !saTakerPays.IsMPT() && tx.IsBadCurrency(saTakerPays.Currency) {
 		return ter.Errorf(ter.TemBAD_CURRENCY, "cannot use XRP as non-native currency code")
 	}
-	if !saTakerGets.IsNative() && !saTakerGets.IsMPT() && saTakerGets.Currency == badCurrency() {
+	if !saTakerGets.IsNative() && !saTakerGets.IsMPT() && tx.IsBadCurrency(saTakerGets.Currency) {
 		return ter.Errorf(ter.TemBAD_CURRENCY, "cannot use XRP as non-native currency code")
 	}
 
@@ -119,12 +118,6 @@ func badOfferMPTAsset(amount tx.Amount) bool {
 	}
 	id, err := mptutil.DecodeID(amount.MPTIssuanceID())
 	return err != nil || mptutil.Issuer(id) == ([20]byte{})
-}
-
-// badCurrency returns the "bad" currency code - using XRP as a non-native currency code
-// Reference: rippled protocol/Issue.h badCurrency()
-func badCurrency() string {
-	return "XRP"
 }
 
 // GetFlagsMask returns the invalid-flags mask enforced by the engine at the
@@ -187,6 +180,7 @@ func (o *OfferCreate) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfi
 	uGetsIssuerID := saTakerGets.Issuer
 
 	// Reference: lines 165-170
+	var paysIssuer *state.AccountRoot
 	if saTakerPays.IsMPT() {
 		id, decodeErr := mptutil.DecodeID(saTakerPays.MPTIssuanceID())
 		if decodeErr != nil {
@@ -196,7 +190,10 @@ func (o *OfferCreate) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfi
 			return ter.TecLOCKED
 		}
 	} else if uPaysIssuerID != "" {
-		if tx.IsGlobalFrozen(view, uPaysIssuerID) {
+		if paysIssuerID, decodeErr := state.DecodeAccountID(uPaysIssuerID); decodeErr == nil {
+			paysIssuer, _ = tx.ReadAccountRoot(view, paysIssuerID)
+		}
+		if tx.IsAccountGlobalFrozen(paysIssuer) {
 			return ter.TecFROZEN
 		}
 	}
@@ -224,7 +221,7 @@ func (o *OfferCreate) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfi
 			return ter.TefINTERNAL
 		}
 		if accountID != mptutil.Issuer(id) {
-			funds, result := mptutil.Funds(view, id, accountID, true)
+			funds, result := mptutil.FundsWithAuth(view, id, accountID, true, config.ParentCloseTime)
 			if result == ter.TefINTERNAL {
 				return result
 			}
@@ -242,7 +239,12 @@ func (o *OfferCreate) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfi
 				return ter.TecUNFUNDED_OFFER
 			}
 		}
-		funds := tx.AccountFunds(view, accountID, saTakerGets, true, config.ReserveBase, config.ReserveIncrement)
+		var funds tx.Amount
+		if saTakerGets.IsNative() {
+			funds = tx.XRPLiquidOf(view, accountID, account, 0, config.Fees())
+		} else {
+			funds = mptutil.AccountFunds(view, accountID, saTakerGets, true, config.Fees())
+		}
 		if funds.Signum() <= 0 {
 			return ter.TecUNFUNDED_OFFER
 		}
@@ -274,7 +276,7 @@ func (o *OfferCreate) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfi
 			if err != nil {
 				return ter.TecNO_ISSUER
 			}
-			result = checkAcceptAsset(view, accountID, paysIssuerID, saTakerPays.Currency, config)
+			result = checkAcceptAsset(view, accountID, paysIssuerID, paysIssuer, saTakerPays.Currency, config)
 		}
 		if result != ter.TesSUCCESS {
 			return result
@@ -330,11 +332,11 @@ func checkAcceptMPT(view tx.ReadOnlyLedgerView, accountID [20]byte, amount tx.Am
 }
 
 // checkAcceptAsset validates that an account can receive an asset.
+// issuerAccount is issuerID's AccountRoot as read from view, nil when absent
+// or unreadable.
 // Reference: rippled CreateOffer.cpp checkAcceptAsset() lines 227-312
-func checkAcceptAsset(view tx.ReadOnlyLedgerView, accountID, issuerID [20]byte, currency string, config tx.EngineConfig) ter.Result {
-	// Read issuer account
-	issuerAccount, err := tx.ReadAccountRoot(view, issuerID)
-	if err != nil || issuerAccount == nil {
+func checkAcceptAsset(view tx.ReadOnlyLedgerView, accountID, issuerID [20]byte, issuerAccount *state.AccountRoot, currency string, config tx.EngineConfig) ter.Result {
+	if issuerAccount == nil {
 		if config.ApplyFlags&tx.TapRETRY != 0 {
 			return ter.TerNO_ACCOUNT
 		}
@@ -348,32 +350,18 @@ func checkAcceptAsset(view tx.ReadOnlyLedgerView, accountID, issuerID [20]byte, 
 		return ter.TesSUCCESS
 	}
 
-	if config.RequireRules().Enabled(amendment.FeatureFixCleanup3_4_0) && issuerAccount.Flags&state.LsfDisallowIncomingTrustline != 0 {
-		line, err := view.Read(keylet.Line(accountID, issuerID, currency))
-		if err != nil || line == nil {
-			if config.ApplyFlags&tx.TapRETRY != 0 {
-				return ter.TerNO_LINE
-			}
-			return ter.TecNO_LINE
+	fixCleanup340 := config.RequireRules().Enabled(amendment.FeatureFixCleanup3_4_0)
+	disallowIncoming := fixCleanup340 && issuerAccount.Flags&state.LsfDisallowIncomingTrustline != 0
+	requireAuth := issuerAccount.Flags&state.LsfRequireAuth != 0
+
+	rs, readErr := tx.ReadRippleState(view, accountID, issuerID, currency)
+	if (readErr != nil || rs == nil) && (requireAuth || disallowIncoming) {
+		if config.ApplyFlags&tx.TapRETRY != 0 {
+			return ter.TerNO_LINE
 		}
+		return ter.TecNO_LINE
 	}
-
-	// Reference: lines 258-282
-	if (issuerAccount.Flags & state.LsfRequireAuth) != 0 {
-		trustLineKey := keylet.Line(accountID, issuerID, currency)
-		trustLineData, err := view.Read(trustLineKey)
-		if err != nil || trustLineData == nil {
-			if config.ApplyFlags&tx.TapRETRY != 0 {
-				return ter.TerNO_LINE
-			}
-			return ter.TecNO_LINE
-		}
-
-		rs, err := state.ParseRippleState(trustLineData)
-		if err != nil {
-			return ter.TecNO_LINE
-		}
-
+	if requireAuth {
 		// Check authorization based on canonical ordering
 		canonicalGT := state.CompareAccountIDs(accountID, issuerID) > 0
 		var isAuthorized bool
@@ -391,21 +379,21 @@ func checkAcceptAsset(view tx.ReadOnlyLedgerView, accountID, issuerID [20]byte, 
 		}
 	}
 
-	// Reference: lines 293-309
-	trustLineKey := keylet.Line(accountID, issuerID, currency)
-	trustLineData, err := view.Read(trustLineKey)
-	if err != nil || trustLineData == nil {
-		// No trustline = OK (will be created if needed)
-		return ter.TesSUCCESS
+	if config.RequireRules().Enabled(amendment.FeatureFixCleanup3_5_0) && issuerAccount.HasAMMID() {
+		result := mptutil.CheckLPTokenAuthorization(view, accountID, issuerID, currency, config.ParentCloseTime)
+		if config.ApplyFlags&tx.TapRETRY != 0 {
+			switch result {
+			case ter.TecNO_LINE:
+				return ter.TerNO_LINE
+			case ter.TecNO_AUTH:
+				return ter.TerNO_AUTH
+			}
+		}
+		if result != ter.TesSUCCESS {
+			return result
+		}
 	}
-
-	rs, err := state.ParseRippleState(trustLineData)
-	if err != nil {
-		return ter.TesSUCCESS
-	}
-
-	deepFrozen := (rs.Flags & (state.LsfLowDeepFreeze | state.LsfHighDeepFreeze)) != 0
-	if deepFrozen {
+	if tx.IsRippleStateDeepFrozen(rs) {
 		return ter.TecFROZEN
 	}
 

@@ -63,20 +63,6 @@ func NewIdentity() (*Identity, error) {
 	return newIdentityFromPrivateKey(privateKey)
 }
 
-func NewIdentityFromSeed(seed []byte) (*Identity, error) {
-	if len(seed) < 16 {
-		return nil, errors.New("seed must be at least 16 bytes")
-	}
-
-	hash := sha512.Sum512(seed)
-	defer rootcrypto.SecureErase(hash[:])
-	privateKey, ok := secp256k1shim.SecretKeyReduce(hash[:32])
-	if !ok {
-		return nil, ErrInvalidPrivateKey
-	}
-	return newIdentityFromPrivateKey(privateKey)
-}
-
 func NewIdentityFromPrivateKey(privKeyHex string) (*Identity, error) {
 	if len(privKeyHex) == 0 {
 		return nil, ErrInvalidPrivateKey
@@ -117,15 +103,6 @@ func newIdentityFromPrivateKey(privateKey []byte) (*Identity, error) {
 		privateKey: privateKey,
 		publicKey:  publicKey,
 	}, nil
-}
-
-func GenerateSeed() ([]byte, error) {
-	seed := make([]byte, 16)
-	_, err := rand.Read(seed)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate random seed: %w", err)
-	}
-	return seed, nil
 }
 
 // Sign hashes message with sha512Half then signs (DER ECDSA).

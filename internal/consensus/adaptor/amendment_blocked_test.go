@@ -7,9 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/LeJamon/go-xrpl/amendment"
-	"github.com/LeJamon/go-xrpl/crypto/mptcrypto"
 	"github.com/LeJamon/go-xrpl/internal/consensus"
-	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 )
 
@@ -18,13 +16,7 @@ import (
 // what transition the sync machinery requests.
 func TestSetOperatingMode_AmendmentBlockedCapsAtConnected(t *testing.T) {
 	tbl := amendment.NewTable()
-	svc, err := service.New(service.Config{
-		Standalone:    true,
-		GenesisConfig: genesis.DefaultConfig(),
-		Table:         tbl,
-	})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
+	svc := newTestService(t, func(c *service.Config) { c.Table = tbl })
 
 	a := New(Config{LedgerService: svc})
 
@@ -54,13 +46,7 @@ func TestSetOperatingMode_SupportedFixBatchV12RemainsUnblocked(t *testing.T) {
 	require.NotNil(t, feature)
 
 	tbl := amendment.NewTable()
-	svc, err := service.New(service.Config{
-		Standalone:    true,
-		GenesisConfig: genesis.DefaultConfig(),
-		Table:         tbl,
-	})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
+	svc := newTestService(t, func(c *service.Config) { c.Table = tbl })
 	t.Cleanup(svc.Stop)
 
 	a := New(Config{LedgerService: svc})
@@ -81,13 +67,7 @@ func TestSetOperatingMode_ConfidentialTransferCapability(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			tbl := amendment.NewTable()
-			svc, err := service.New(service.Config{
-				Standalone:    true,
-				GenesisConfig: genesis.DefaultConfig(),
-				Table:         tbl,
-			})
-			require.NoError(t, err)
-			require.NoError(t, svc.Start())
+			svc := newTestService(t, func(c *service.Config) { c.Table = tbl })
 			t.Cleanup(svc.Stop)
 			a := New(Config{LedgerService: svc})
 			if enabled {
@@ -95,7 +75,7 @@ func TestSetOperatingMode_ConfidentialTransferCapability(t *testing.T) {
 			} else {
 				tbl.DoValidatedLedger(256, nil, map[[32]byte]uint32{feature.ID: 1_000_000})
 			}
-			wantBlocked := enabled && !mptcrypto.Available()
+			wantBlocked := false
 			require.Equal(t, wantBlocked, a.IsAmendmentBlocked())
 			a.SetOperatingMode(consensus.OpModeFull)
 			wantMode := consensus.OpModeFull

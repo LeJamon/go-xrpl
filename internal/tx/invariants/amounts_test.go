@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/amendment"
+	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
 )
 
@@ -46,6 +47,37 @@ func TestHasInvalidAmount_JSON(t *testing.T) {
 				t.Fatalf("HasInvalidAmount(%v) = %v, want %v", tt.fields, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestOverCapMPTTraversesBeyondCanonicalDepth(t *testing.T) {
+	amount := map[string]any{
+		"value":           binarytypes.RawMPTValue{Magnitude: maxMPTAmount + 1},
+		"mpt_issuance_id": "00000000000000000000000000000000000000000000000000",
+	}
+	leaf := map[string]any{"Amount": amount}
+	for i := 0; i < 12; i++ {
+		leaf = map[string]any{"RawTransaction": leaf}
+	}
+	fields := map[string]any{"RawTransactions": []any{leaf}}
+	if !HasOverCapMPT(fields) {
+		t.Fatal("missed full-width amount in nested object")
+	}
+	amount["value"] = "0"
+	if HasOverCapMPT(fields) {
+		t.Fatal("flagged a representable amount")
+	}
+}
+
+func TestHasInvalidAmountInBatch(t *testing.T) {
+	amount := map[string]any{
+		"value":           binarytypes.RawMPTValue{Magnitude: maxMPTAmount + 1},
+		"mpt_issuance_id": "00000000000000000000000000000000000000000000000000",
+	}
+	inner := map[string]any{"TransactionType": "VaultWithdraw", "Amount": amount}
+	fields := map[string]any{"RawTransactions": []map[string]any{{"RawTransaction": inner}}}
+	if !HasInvalidAmount(fields) {
+		t.Fatal("missed noncanonical MPT amount inside a batch")
 	}
 }
 

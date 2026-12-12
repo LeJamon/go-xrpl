@@ -1,12 +1,11 @@
 package replaytool
 
 import (
-	"encoding/hex"
+	"context"
 	"path/filepath"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/drops"
-	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/shamap"
 )
 
@@ -17,21 +16,10 @@ func TestDefaultFees(t *testing.T) {
 	}
 }
 
-func feeIndexKey(t *testing.T) [32]byte {
-	t.Helper()
-	b, err := hex.DecodeString(feeSettingsIndexHex)
-	if err != nil || len(b) != 32 {
-		t.Fatalf("decoding fee index: %v", err)
-	}
-	var key [32]byte
-	copy(key[:], b)
-	return key
-}
-
 func TestExtractFeesFromSHAMap_Default(t *testing.T) {
 	sm := shamap.New(shamap.TypeState)
 	// No FeeSettings entry → defaults.
-	f, err := feesFromStateMap(sm)
+	f, err := feesFromStateMap(context.Background(), sm, drops.DefaultFees())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,25 +29,26 @@ func TestExtractFeesFromSHAMap_Default(t *testing.T) {
 }
 
 func TestExtractFeesFromSHAMap_Modern(t *testing.T) {
-	sm := shamap.New(shamap.TypeState)
-	blob, err := state.SerializeFeeSettings(&state.FeeSettings{
-		XRPFeesMode:           true,
-		BaseFeeDrops:          20,
-		ReserveBaseDrops:      7_500_000,
-		ReserveIncrementDrops: 1_500_000,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := sm.Put(feeIndexKey(t), blob); err != nil {
-		t.Fatalf("seeding fee settings: %v", err)
-	}
-	f, err := feesFromStateMap(sm)
+	sm := fullFeeState(t, drops.Fees{Base: 20, Reserve: 7_500_000, Increment: 1_500_000}, true)
+	f, err := feesFromStateMap(context.Background(), sm, drops.DefaultFees())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if f.Base != 20 || f.Reserve != 7_500_000 || f.Increment != 1_500_000 {
 		t.Errorf("extractFeesFromSHAMap (modern) = %+v", f)
+	}
+}
+
+func TestExtractFeesFromSHAMapAppliesInheritedFields(t *testing.T) {
+	sm := partialFeeState(t, [32]byte{}, 0, true)
+	inherited := drops.Fees{Base: 31, Reserve: 42, Increment: 53}
+	got, err := feesFromStateMap(context.Background(), sm, inherited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := drops.Fees{Base: 0, Reserve: 42, Increment: 53}
+	if got != want {
+		t.Fatalf("feesFromStateMap(partial) = %+v, want %+v", got, want)
 	}
 }
 

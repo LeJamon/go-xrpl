@@ -32,6 +32,13 @@ func replayFaultService(t *testing.T, path string) *Service {
 	return svc
 }
 
+func mustReplayEngineConfig(t testing.TB, svc *Service, parent *ledger.Ledger) tx.EngineConfig {
+	t.Helper()
+	cfg, err := svc.EngineConfigForReplay(context.Background(), parent)
+	require.NoError(t, err)
+	return cfg
+}
+
 func replayFaultTarget(t *testing.T, parent *ledger.Ledger, divergent bool) *ledger.Ledger {
 	t.Helper()
 	closeTime := parent.CloseTime().Add(10 * time.Second)
@@ -59,7 +66,7 @@ func TestReplayFaultPreservesFrontierAndRestartGate(t *testing.T) {
 	target := replayFaultTarget(t, parent, true)
 	replay, err := inbound.NewStoredLedgerReplay(parent, target, nil)
 	require.NoError(t, err)
-	_, err = svc.ApplyReplay(context.Background(), replay, svc.EngineConfigForReplay(parent), true)
+	_, err = svc.ApplyReplay(context.Background(), replay, mustReplayEngineConfig(t, svc, parent), true)
 	require.Error(t, err)
 	require.True(t, svc.ReplayBlocked())
 	require.Same(t, parent, svc.GetClosedLedger())
@@ -75,7 +82,7 @@ func TestReplayFaultPreservesFrontierAndRestartGate(t *testing.T) {
 	require.Eventually(t, func() bool {
 		f := svc.replayFaults.Snapshot()
 		return f != nil && f.Class == replayfault.ExecutionDisagreement
-	}, 5*time.Second, time.Millisecond)
+	}, progressTimeout, time.Millisecond)
 	f := svc.replayFaults.Snapshot()
 	require.Error(t, svc.RevalidateReplayFault(context.Background(), f.ID))
 	svc.Stop()
@@ -84,11 +91,11 @@ func TestReplayFaultPreservesFrontierAndRestartGate(t *testing.T) {
 	require.Equal(t, f.ID, restarted.replayFaults.Snapshot().ID)
 	require.Error(t, restarted.RevalidateReplayFault(context.Background(), f.ID))
 	require.NoError(t, os.Remove(restarted.replayParentPath(f.ID)))
-	restarted.SetReplayParentAcquirer(func(_ uint32, hash [32]byte) error {
+	restarted.SetReplayHooks(ReplayHooks{AcquireParent: func(_ uint32, hash [32]byte) error {
 		require.Equal(t, f.ParentHash, hash)
 		require.True(t, restarted.ReplayRecoveryParent(hash))
 		return nil
-	})
+	}})
 	require.Error(t, restarted.RevalidateReplayFault(context.Background(), f.ID))
 	require.Equal(t, replayfault.ExecutionDisagreement, restarted.replayFaults.Snapshot().Class)
 	require.Equal(t, 1, restarted.replayFaults.Snapshot().AcquisitionAttempts)
@@ -142,13 +149,13 @@ func TestReplayFaultAcquisitionBudgetPersists(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, recordTestReplayFault(svc.replayFaults, replayfault.Fault{Class: replayfault.MissingState, ParentHash: parent.Hash(), TargetHash: target.Hash(), Sequence: target.Sequence(), Evidence: raw}))
 	calls := 0
-	svc.SetReplayParentAcquirer(func(seq uint32, hash [32]byte) error {
+	svc.SetReplayHooks(ReplayHooks{AcquireParent: func(seq uint32, hash [32]byte) error {
 		require.Equal(t, parent.Sequence(), seq)
 		require.Equal(t, parent.Hash(), hash)
 		require.True(t, svc.ReplayRecoveryParent(hash))
 		calls++
 		return errors.New("transient network failure")
-	})
+	}})
 	for i := 0; i < 5; i++ {
 		fault := svc.replayFaults.Snapshot()
 		require.NoError(t, json.Unmarshal(fault.Evidence, &evidence))
@@ -176,7 +183,7 @@ func TestReplayFaultMissingParentRequiresVerifiedRepairAndExplicitResume(t *test
 	svc := replayFaultService(t, filepath.Join(t.TempDir(), "fault.json"))
 	parent := svc.GetClosedLedger()
 	target := replayFaultTarget(t, parent, false)
-	svc.SetReplayParentAcquirer(func(uint32, [32]byte) error { return nil })
+	svc.SetReplayHooks(ReplayHooks{AcquireParent: func(uint32, [32]byte) error { return nil }})
 	svc.RecordReplayPreparationFailure(context.Background(), target.Header(), shamap.New(shamap.TypeTransaction), nil, true, shamap.ErrNodeNotInStore)
 	fault := svc.replayFaults.Snapshot()
 	require.Equal(t, replayfault.MissingState, fault.Class)
@@ -222,7 +229,7 @@ func TestReplayFaultKnownMissingStateSurvivesCanceledDiagnosis(t *testing.T) {
 	fault := svc.replayFaults.Snapshot()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	svc.diagnoseReplayFault(ctx, *fault, evidence, parent, replay, svc.EngineConfigForReplay(parent), shamap.ErrNodeNotInStore)
+	svc.diagnoseReplayFault(ctx, *fault, evidence, parent, replay, mustReplayEngineConfig(t, svc, parent), shamap.ErrNodeNotInStore)
 	require.Equal(t, replayfault.MissingState, svc.replayFaults.Snapshot().Class)
 }
 
@@ -401,7 +408,7 @@ func TestStateBaseRecertificationFaultPersistsAcrossRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "fault.json")
 	svc := replayFaultService(t, path)
 	h := svc.GetValidatedLedger().Header()
-	svc.SetReplayTargetAuthenticator(func(header.LedgerHeader) bool { return true })
+	svc.SetReplayHooks(ReplayHooks{AuthenticateTarget: func(header.LedgerHeader) bool { return true }})
 	svc.recordStateBaseRecertificationFailure(t.Context(), h, shamap.TypeState, &shamap.MissingNodeError{Hash: [32]byte{0x42}})
 	fault := svc.replayFaults.Snapshot()
 	require.NotNil(t, fault)
@@ -435,12 +442,12 @@ func TestExecutionStateFailureIgnoresSupersededClosedFrontier(t *testing.T) {
 	replacement, err := ledger.NewFromHeader(replacementHeader, stateMap, txMap, closed.Fees())
 	require.NoError(t, err)
 
-	svc.SetReplayTargetAuthenticator(func(header.LedgerHeader) bool {
+	svc.SetReplayHooks(ReplayHooks{AuthenticateTarget: func(header.LedgerHeader) bool {
 		svc.mu.Lock()
 		svc.closedLedger = replacement
 		svc.mu.Unlock()
 		return true
-	})
+	}})
 	svc.recordExecutionStateFailure(t.Context(), closed, &shamap.MissingNodeError{Hash: [32]byte{0x43}})
 	require.False(t, svc.ReplayBlocked())
 	require.Same(t, replacement, svc.GetClosedLedger())
@@ -527,13 +534,13 @@ func TestReplayFaultClassifiesIncompleteTransactionInputs(t *testing.T) {
 			require.NoError(t, incomplete.AddRootNode(h.TxHash, root))
 			incomplete.SetFamily(replayUnavailableFamily{data: tc.data})
 			calls := 0
-			svc.SetReplayParentAcquirer(func(seq uint32, hash [32]byte) error {
+			svc.SetReplayHooks(ReplayHooks{AcquireParent: func(seq uint32, hash [32]byte) error {
 				calls++
 				require.Equal(t, h.LedgerIndex, seq)
 				require.Equal(t, h.Hash, hash)
 				require.True(t, svc.ReplayRecoveryParent(hash))
 				return nil
-			})
+			}})
 			svc.RecordReplayPreparationFailure(context.Background(), h, incomplete, parent, true, errors.New("transaction input unavailable"))
 			require.Equal(t, tc.class, svc.replayFaults.Snapshot().Class)
 			require.Equal(t, 1, calls)
@@ -548,7 +555,7 @@ func TestReplayPreparationCanceledInputWalkClearsIntent(t *testing.T) {
 	target := replayFaultTarget(t, parent, false)
 	txMap := shamap.New(shamap.TypeTransaction)
 	require.NoError(t, txMap.PutWithNodeType([32]byte{0x42}, []byte("transaction bytes fixture"), shamap.NodeTypeTransactionWithMeta))
-	svc.SetReplayParentAcquirer(func(uint32, [32]byte) error { return nil })
+	svc.SetReplayHooks(ReplayHooks{AcquireParent: func(uint32, [32]byte) error { return nil }})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -580,13 +587,13 @@ func TestReplayPreparationCancellationDuringInputWalkClearsIntent(t *testing.T) 
 	}()
 	select {
 	case <-family.started:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("transaction walk did not reach the blocking family")
 	}
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("canceled transaction walk did not return")
 	}
 	require.Nil(t, svc.replayFaults.Snapshot())
@@ -639,12 +646,12 @@ func TestReplayFaultPersistsReproducedMetadataDisagreement(t *testing.T) {
 	require.NoError(t, err)
 	replay, err := inbound.NewStoredLedgerReplay(parent, target, nil)
 	require.NoError(t, err)
-	_, err = svc.ApplyReplay(context.Background(), replay, svc.EngineConfigForReplay(parent), true)
+	_, err = svc.ApplyReplay(context.Background(), replay, mustReplayEngineConfig(t, svc, parent), true)
 	require.ErrorIs(t, err, inbound.ErrReplayMetadataDiverged)
 	require.Eventually(t, func() bool {
 		f := svc.replayFaults.Snapshot()
 		return f != nil && f.Class == replayfault.ExecutionDisagreement
-	}, 5*time.Second, time.Millisecond)
+	}, progressTimeout, time.Millisecond)
 	fault := svc.replayFaults.Snapshot()
 	var evidence replayEvidence
 	require.NoError(t, json.Unmarshal(fault.Evidence, &evidence))
@@ -666,4 +673,220 @@ func recordTestReplayFault(store *replayfault.Store, fault replayfault.Fault) er
 		return err
 	}
 	return store.FailReplay(id, fault)
+}
+
+func TestReplayFaultQuorumAuthenticationSurvivesRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fault.json")
+	svc := replayFaultService(t, path)
+	parent := svc.GetClosedLedger()
+	target := replayFaultTarget(t, parent, false)
+	evidence := replayEvidence{Parent: parent.Header(), Target: target.Header(), Fees: parent.Fees(), ParentSnapshot: true}
+	raw, err := json.Marshal(evidence)
+	require.NoError(t, err)
+	require.NoError(t, recordTestReplayFault(svc.replayFaults, replayfault.Fault{Class: replayfault.ExecutionDisagreement, ParentHash: parent.Hash(), TargetHash: target.Hash(), Sequence: target.Sequence(), Message: "previous engine disagreed", Evidence: raw}))
+	fault := svc.replayFaults.Snapshot()
+	_, err = svc.captureReplayParent(context.Background(), fault.ID, parent)
+	require.NoError(t, err)
+	require.ErrorContains(t, svc.RevalidateReplayFault(context.Background(), fault.ID), "lacks trusted-validation authentication")
+
+	svc.AuthenticateReplayFault(target.Sequence(), [32]byte{0x01})
+	require.False(t, svc.replayFaults.Snapshot().Authenticated)
+	svc.AuthenticateReplayFault(target.Sequence(), target.Hash())
+	require.True(t, svc.replayFaults.Snapshot().Authenticated)
+	svc.Stop()
+
+	restarted := replayFaultService(t, path)
+	require.True(t, restarted.ReplayBlocked())
+	require.NoError(t, restarted.RevalidateReplayFault(context.Background(), fault.ID))
+	require.False(t, restarted.ReplayBlocked())
+}
+
+func TestReplayFaultAuthenticatedByQuorumBeforeFailure(t *testing.T) {
+	svc := replayFaultService(t, filepath.Join(t.TempDir(), "fault.json"))
+	parent := svc.GetClosedLedger()
+	target := replayFaultTarget(t, parent, true)
+	svc.AuthenticateReplayFault(target.Sequence(), target.Hash())
+	replay, err := inbound.NewStoredLedgerReplay(parent, target, nil)
+	require.NoError(t, err)
+	_, err = svc.ApplyReplay(context.Background(), replay, mustReplayEngineConfig(t, svc, parent), false)
+	require.Error(t, err)
+	require.True(t, svc.replayFaults.Snapshot().Authenticated)
+	require.Eventually(t, func() bool {
+		f := svc.replayFaults.Snapshot()
+		return f != nil && f.Class == replayfault.ExecutionDisagreement && f.Authenticated
+	}, progressTimeout, time.Millisecond)
+}
+
+func TestReplayFaultAuthenticatedDuringRecovery(t *testing.T) {
+	svc := replayFaultService(t, "")
+	parent := svc.GetClosedLedger()
+	target := replayFaultTarget(t, parent, false)
+	raw, err := json.Marshal(replayEvidence{Parent: parent.Header(), Target: target.Header(), Fees: parent.Fees()})
+	require.NoError(t, err)
+	require.NoError(t, recordTestReplayFault(svc.replayFaults, replayfault.Fault{
+		Sequence: target.Sequence(), TargetHash: target.Hash(), ParentHash: parent.Hash(), Evidence: raw,
+	}))
+	svc.SetReplayHooks(ReplayHooks{AuthenticateTarget: func(h header.LedgerHeader) bool {
+		svc.AuthenticateReplayFault(h.LedgerIndex, h.Hash)
+		return false
+	}})
+	require.NoError(t, svc.RevalidateReplayFault(t.Context(), svc.replayFaults.Snapshot().ID))
+	require.False(t, svc.ReplayBlocked())
+}
+
+func TestReplayFaultDiagnosisUsesPersistedAuthenticationOnParentFailure(t *testing.T) {
+	svc := replayFaultService(t, "")
+	parent := svc.GetClosedLedger()
+	target := replayFaultTarget(t, parent, false)
+	evidence := replayEvidence{Parent: parent.Header(), Target: target.Header(), NetworkID: svc.config.NetworkID}
+	raw, err := json.Marshal(evidence)
+	require.NoError(t, err)
+	require.NoError(t, recordTestReplayFault(svc.replayFaults, replayfault.Fault{
+		Class:         replayfault.Unclassified,
+		ParentHash:    parent.Hash(),
+		TargetHash:    target.Hash(),
+		Sequence:      target.Sequence(),
+		Evidence:      raw,
+		Authenticated: true,
+	}))
+	fault := svc.replayFaults.Snapshot()
+	replay, err := inbound.NewStoredLedgerReplay(parent, target, nil)
+	require.NoError(t, err)
+	var repairCalls int
+	svc.SetReplayHooks(ReplayHooks{AcquireParent: func(seq uint32, hash [32]byte) error {
+		repairCalls++
+		require.Equal(t, parent.Sequence(), seq)
+		require.Equal(t, parent.Hash(), hash)
+		return nil
+	}})
+
+	svc.diagnoseReplayFault(context.Background(), *fault, evidence, nil, replay, mustReplayEngineConfig(t, svc, parent), errors.New("replay parent unavailable"))
+
+	require.Equal(t, 1, repairCalls)
+	updated := svc.replayFaults.Snapshot()
+	require.Equal(t, replayfault.MissingState, updated.Class)
+	require.True(t, updated.Authenticated)
+	var updatedEvidence replayEvidence
+	require.NoError(t, json.Unmarshal(updated.Evidence, &updatedEvidence))
+	require.True(t, updatedEvidence.Authenticated)
+}
+
+func TestReplayFaultCachedAuthenticationDrivesLiveRepair(t *testing.T) {
+	tests := []struct {
+		name   string
+		origin string
+		target func(*Service) *ledger.Ledger
+		run    func(*Service, header.LedgerHeader, error)
+	}{
+		{
+			name:   "state base recertification",
+			origin: replayFaultOriginStateBaseRecertification,
+			target: func(svc *Service) *ledger.Ledger { return svc.GetValidatedLedger() },
+			run: func(svc *Service, h header.LedgerHeader, cause error) {
+				svc.recordStateBaseRecertificationFailure(context.Background(), h, shamap.TypeState, cause)
+			},
+		},
+		{
+			name:   "execution",
+			origin: replayFaultOriginExecution,
+			target: func(svc *Service) *ledger.Ledger { return svc.GetClosedLedger() },
+			run: func(svc *Service, h header.LedgerHeader, cause error) {
+				svc.recordExecutionStateFailure(context.Background(), svc.GetClosedLedger(), cause)
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			svc := replayFaultService(t, "")
+			target := test.target(svc)
+			h := target.Header()
+			svc.AuthenticateReplayFault(h.LedgerIndex, h.Hash)
+			var repairCalls int
+			svc.SetReplayHooks(ReplayHooks{
+				AuthenticateTarget: func(header.LedgerHeader) bool { return false },
+				AcquireParent: func(seq uint32, hash [32]byte) error {
+					repairCalls++
+					require.Equal(t, h.LedgerIndex, seq)
+					require.Equal(t, h.Hash, hash)
+					return nil
+				},
+			})
+
+			test.run(svc, h, &shamap.MissingNodeError{Hash: [32]byte{0x42}})
+
+			require.Equal(t, 1, repairCalls)
+			fault := svc.replayFaults.Snapshot()
+			require.NotNil(t, fault)
+			require.True(t, fault.Authenticated)
+			var evidence replayEvidence
+			require.NoError(t, json.Unmarshal(fault.Evidence, &evidence))
+			require.Equal(t, test.origin, evidence.Origin)
+			require.True(t, evidence.Authenticated)
+		})
+	}
+}
+
+func TestReplayFaultLiveRepairRejectsDifferentOrigin(t *testing.T) {
+	svc := replayFaultService(t, "")
+	h := svc.GetValidatedLedger().Header()
+	evidence := replayEvidence{
+		Origin:         replayFaultOriginExecution,
+		Target:         h,
+		NetworkID:      svc.config.NetworkID,
+		RepairHash:     h.Hash,
+		RepairSequence: h.LedgerIndex,
+	}
+	raw, err := json.Marshal(evidence)
+	require.NoError(t, err)
+	require.NoError(t, recordTestReplayFault(svc.replayFaults, replayfault.Fault{
+		Class:         replayfault.MissingState,
+		ParentHash:    h.ParentHash,
+		TargetHash:    h.Hash,
+		Sequence:      h.LedgerIndex,
+		Evidence:      raw,
+		Authenticated: true,
+	}))
+	var repairCalls int
+	svc.SetReplayHooks(ReplayHooks{AcquireParent: func(uint32, [32]byte) error {
+		repairCalls++
+		return nil
+	}})
+
+	svc.recordStateBaseRecertificationFailure(context.Background(), h, shamap.TypeState, &shamap.MissingNodeError{Hash: [32]byte{0x43}})
+
+	require.Zero(t, repairCalls)
+	require.True(t, svc.ReplayBlocked())
+}
+
+func TestReplayFaultStartupActionRefreshesAfterQuorumAuthentication(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fault.json")
+	svc := replayFaultService(t, path)
+	parent := svc.GetClosedLedger()
+	target := replayFaultTarget(t, parent, false)
+	evidence := replayEvidence{Parent: parent.Header(), Target: target.Header(), NetworkID: svc.config.NetworkID}
+	raw, err := json.Marshal(evidence)
+	require.NoError(t, err)
+	require.NoError(t, recordTestReplayFault(svc.replayFaults, replayfault.Fault{
+		Class:      replayfault.Unclassified,
+		ParentHash: parent.Hash(),
+		TargetHash: target.Hash(),
+		Sequence:   target.Sequence(),
+		Evidence:   raw,
+	}))
+	failure := &storedSHAMapVerificationFailure{
+		mapType: shamap.TypeState,
+		err:     &shamap.MissingNodeError{Hash: [32]byte{0x44}},
+	}
+	svc.recordStartupVerificationFailure(t.Context(), parent.Header(), failure)
+	require.Equal(t, replayStartupUnauthenticatedAction, svc.ReplayFaultStatus().Recovery.OperatorAction)
+
+	svc.AuthenticateReplayFault(target.Sequence(), target.Hash())
+	status := svc.ReplayFaultStatus()
+	require.Equal(t, replayStartupAuthenticatedAction, status.Recovery.OperatorAction)
+	require.Equal(t, replayStartupAuthenticatedAction, status.Fault.OperatorAction)
+	svc.Stop()
+	restarted := replayFaultService(t, path)
+	require.Equal(t, replayStartupAuthenticatedAction, restarted.ReplayFaultStatus().Recovery.OperatorAction)
+	restarted.recordStartupVerificationFailure(t.Context(), parent.Header(), failure)
+	require.Equal(t, replayStartupAuthenticatedAction, restarted.replayFaults.Snapshot().OperatorAction)
 }

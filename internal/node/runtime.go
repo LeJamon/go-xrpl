@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/config"
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/adaptor"
@@ -27,9 +29,9 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/rpc/subscription"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
-	validatorlist "github.com/LeJamon/go-xrpl/internal/validator/list"
 	"github.com/LeJamon/go-xrpl/internal/watchdog"
 	xrpllog "github.com/LeJamon/go-xrpl/log"
+	"github.com/LeJamon/go-xrpl/shamap"
 	"github.com/LeJamon/go-xrpl/shamap/backend"
 	"github.com/LeJamon/go-xrpl/storage/nodestore"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
@@ -78,6 +80,7 @@ type nodeRuntime struct {
 	shutdowner                    types.Shutdowner
 	stopSampler                   func()
 	stopWatchdog                  func()
+	stopLoadManager               func()
 	stopMemoryMetrics             func()
 	stopSHAMapMetrics             func()
 	stopNodeStoreMetrics          func()
@@ -219,6 +222,7 @@ func (r *nodeRuntime) configureLedger() error {
 	ctx := r.ctx
 	genesisFile := r.appConfig.GenesisFile
 	var genesisConfig genesis.Config
+	var genesisJSONConfig *config.GenesisConfig
 	if genesisFile != "" {
 		genesisJSON, err := config.LoadGenesisJSON(genesisFile)
 		if err != nil {
@@ -231,6 +235,7 @@ func (r *nodeRuntime) configureLedger() error {
 		if err != nil {
 			return fmt.Errorf("parse genesis configuration %q: %w", genesisFile, err)
 		}
+		genesisJSONConfig = genesisCfg
 		genesisConfig = genesis.Config{
 			TotalXRP:            genesisCfg.TotalXRP,
 			CloseTimeResolution: genesisCfg.CloseTimeResolution,
@@ -238,6 +243,8 @@ func (r *nodeRuntime) configureLedger() error {
 				BaseFee:          genesisCfg.BaseFee,
 				ReserveBase:      genesisCfg.ReserveBase,
 				ReserveIncrement: genesisCfg.ReserveIncrement,
+				SmartEscrow:      genesisCfg.SmartEscrowVotes.WithDefaults(),
+				SmartEscrowSet:   slices.Contains(genesisCfg.Amendments, amendment.FeatureSmartEscrow),
 			},
 			Amendments: genesisCfg.Amendments,
 		}
@@ -257,6 +264,7 @@ func (r *nodeRuntime) configureLedger() error {
 		}
 		r.serverLog.Info("Genesis config using built-in defaults")
 	}
+	applyGenesisVotingSmartEscrowFees(&genesisConfig, genesisJSONConfig, r.appConfig.Voting)
 
 	networkID, err := r.appConfig.ResolvedNetworkID()
 	if err != nil {
@@ -280,22 +288,23 @@ func (r *nodeRuntime) configureLedger() error {
 	}
 
 	cfg := service.Config{
-		ReplayFaultPath: replayFaultPath(r.appConfig),
-		Standalone:      r.standalone,
-		NodeSize:        r.appConfig.NodeSize,
-		SweepInterval:   r.appConfig.ResolvedSweepInterval(),
-		FetchDepth:      effectivePeerFetchDepth(r.appConfig.GetFetchDepthUint32(), r.appConfig.NodeDB.OnlineDelete),
-		LedgerCacheSize: uint32(r.appConfig.ResolvedLedgerCacheSize()),
-		NetworkID:       uint32(networkID),
-		NodeStore:       r.nodeStore,
-		SHAMapFamily:    r.nodeFamily,
-		FastLoad:        r.appConfig.NodeDB.FastLoad,
-		FastLoadWorkers: r.appConfig.NodeDB.FastLoadWorkers,
-		RelationalDB:    r.repo,
-		Logger:          r.rootLogger,
-		Table:           amendmentTable,
-		TxQ:             &txqCfg,
-		Startup:         r.startup,
+		ReplayFaultPath:     replayFaultPath(r.appConfig),
+		Standalone:          r.standalone,
+		NodeSize:            r.appConfig.NodeSize,
+		SweepInterval:       r.appConfig.ResolvedSweepInterval(),
+		FetchDepth:          effectivePeerFetchDepth(r.appConfig.GetFetchDepthUint32(), r.appConfig.NodeDB.OnlineDelete),
+		LedgerCacheSize:     uint32(r.appConfig.ResolvedLedgerCacheSize()),
+		NetworkID:           uint32(networkID),
+		NodeStore:           r.nodeStore,
+		SHAMapFamily:        r.nodeFamily,
+		FastLoad:            r.appConfig.NodeDB.FastLoad,
+		FastLoadWorkers:     r.appConfig.NodeDB.FastLoadWorkers,
+		RelationalDB:        r.repo,
+		Logger:              r.rootLogger,
+		Table:               amendmentTable,
+		TxQ:                 &txqCfg,
+		LocalLoadFeeUpdates: r.appConfig.LocalLoadFeeUpdates,
+		Startup:             r.startup,
 	}
 	if r.memory != nil {
 		cfg.RelayMemory = r.memory.relay
@@ -311,6 +320,10 @@ func (r *nodeRuntime) configureLedger() error {
 	}
 	cfg.GenesisConfig = genesisConfig
 	configuredFees := configuredLedgerLoadFees(r.appConfig)
+	if slices.Contains(genesisConfig.Amendments, amendment.FeatureSmartEscrow) {
+		configuredFees.SmartEscrow = genesisConfig.Fees.SmartEscrow
+		configuredFees.SmartEscrowSet = genesisConfig.Fees.SmartEscrowSet
+	}
 	cfg.ConfiguredFees = &configuredFees
 
 	r.ledger, err = service.New(cfg)
@@ -325,6 +338,26 @@ func (r *nodeRuntime) configureLedger() error {
 		return err
 	}
 	return nil
+}
+
+func applyGenesisVotingSmartEscrowFees(dst *genesis.Config, source *config.GenesisConfig, voting config.VotingConfig) {
+	if dst == nil || !slices.Contains(dst.Amendments, amendment.FeatureSmartEscrow) {
+		return
+	}
+	votes := voting.SmartEscrowVotes()
+	if source != nil {
+		if source.SmartEscrowVotes.GasLimit != nil {
+			votes.GasLimit = source.SmartEscrowVotes.GasLimit
+		}
+		if source.SmartEscrowVotes.BytecodeSizeLimit != nil {
+			votes.BytecodeSizeLimit = source.SmartEscrowVotes.BytecodeSizeLimit
+		}
+		if source.SmartEscrowVotes.GasPrice != nil {
+			votes.GasPrice = source.SmartEscrowVotes.GasPrice
+		}
+	}
+	dst.Fees.SmartEscrow = votes.WithDefaults()
+	dst.Fees.SmartEscrowSet = true
 }
 
 func replayFaultPath(appCfg *config.Config) string {
@@ -407,7 +440,10 @@ func (r *nodeRuntime) configureMaintenance() error {
 				}
 				r.rotator.SetStateRefresh(
 					r.ledger.RefreshValidatedState,
-					r.nodeFamily.SetMinimumLedgerSeq,
+					func(minimumOnline uint32) {
+						r.ledger.AdvanceMinimumOnlineFloor(minimumOnline)
+						r.nodeFamily.SetMinimumLedgerSeq(minimumOnline)
+					},
 					func() func() {
 						r.ledger.InvalidateFastLoadCheckpointEligibility()
 						finish := r.nodeFamily.BeginPrune()
@@ -444,6 +480,7 @@ func (r *nodeRuntime) configureMaintenance() error {
 	}
 	if r.appConfig.NodeDB.EarliestSeq > 0 || r.rotator != nil {
 		r.ledger.SetMinimumOnlineFunc(r.retentionFloor)
+		r.ledger.AdvanceMinimumOnlineFloor(r.retentionFloor())
 		if r.nodeFamily != nil {
 			r.nodeFamily.SetMinimumLedgerSeq(r.retentionFloor())
 		}
@@ -480,15 +517,13 @@ func (r *nodeRuntime) configureMaintenance() error {
 		return queuedTxInfos(ledgerSvcRef.QueueAllTxs())
 	}
 
-	// get_counts surfaces node-store I/O counters and locally-held
-	// transactions. Available in both standalone and consensus modes since it
-	// only needs the ledger service.
 	r.services.GetCounts = func() types.CountsResult {
 		c := ledgerSvcRef.Counts()
 		res := types.CountsResult{
 			Standalone: c.Standalone,
 			LocalTxs:   c.LocalTxs,
 		}
+		res.ObjectCounts = c.ObjectCounts
 		if c.NodeStore != nil {
 			res.NodeStore = &types.NodeStoreCounts{
 				Reads:      c.NodeStore.Reads,
@@ -599,8 +634,92 @@ func (r *nodeRuntime) configureConsensus() error {
 		if r.appConfig.NodeDB.EarliestSeq > 0 || r.rotator != nil {
 			floor = minimumOnlineFloorFunc(r.retentionFloor)
 		}
-		r.consensus, compErr = adaptor.NewFromConfig(ctx, r.appConfig, r.ledger, validationRepo, floor)
+
+		overlayOpts := []peermanagement.Option{
+			// Closed-Ledger / Previous-Ledger hints (Handshake.cpp:219-223).
+			peermanagement.WithLedgerHintProvider(func() (peermanagement.LedgerHints, bool) {
+				cl := r.ledger.GetClosedLedger()
+				if cl == nil {
+					return peermanagement.LedgerHints{}, false
+				}
+				return peermanagement.LedgerHints{Closed: cl.Hash(), Parent: cl.ParentHash()}, true
+			}),
+			peermanagement.WithValidLedgerProvider(func() (uint32, time.Duration, bool) {
+				vl := r.ledger.GetValidatedLedger()
+				if vl == nil {
+					return 0, 0, false
+				}
+				age := time.Since(vl.CloseTime())
+				return vl.Sequence(), age, true
+			}),
+			// Authoritative transaction-cache lookup for the tx-reduce-relay
+			// reply path (TMGetObjectByHash{otTRANSACTIONS} → TMTransactions
+			// reply). It includes queued transactions, not just the current
+			// open-ledger view. Always wired; Config.EnableTxReduceRelay gates
+			// its use downstream.
+			peermanagement.WithTxRecordProvider(func(hash [32]byte) (peermanagement.TxRecord, bool) {
+				blob, included, deferred, ok := r.ledger.TransactionForRelay(hash)
+				if !ok {
+					return peermanagement.TxRecord{}, false
+				}
+				status := message.TxStatusNew
+				if included {
+					status = message.TxStatusCurrent
+				}
+				return peermanagement.TxRecord{
+					RawTransaction: blob,
+					Status:         status,
+					Deferred:       deferred,
+				}, true
+			}),
+		}
+		// Generic node-object lookup for the TMGetObjectByHash by-hash serve
+		// path (PeerImp.cpp:2483-2538). An in-memory deployment leaves it
+		// unset and the serve path drops the request without charging.
+		if r.nodeStore != nil {
+			overlayOpts = append(overlayOpts, peermanagement.WithNodeObjectProvider(func(hash [32]byte) ([]byte, bool) {
+				node, err := r.nodeStore.Fetch(ctx, nodestore.Hash256(hash))
+				if err != nil || node == nil {
+					return nil, false
+				}
+				return node.Data, true
+			}))
+		}
+		// LoadFeeTrack ingress + outbound self-load advertisement.
+		// Mirrors the rippled wiring split:
+		//   - PeerImp.cpp:1193 setClusterFee(median) on inbound TMCluster
+		//   - NetworkOPs.cpp:1189-1195 self-entry sources getLocalFee()
+		//     only while the validated ledger is at most four minutes old
+		if ft := r.ledger.FeeTrack(); ft != nil {
+			overlayOpts = append(overlayOpts,
+				peermanagement.WithClusterFeeSink(ft.SetClusterFee),
+				peermanagement.WithLocalLoadFeeProvider(func() (uint32, time.Duration) {
+					return ft.LocalFee(), r.ledger.GetValidatedLedgerAge()
+				}),
+			)
+		}
+		if r.memory != nil {
+			overlayOpts = append(overlayOpts,
+				peermanagement.WithMemoryBudgets(r.memory.inbound, r.memory.outbound, r.memory.outboundCritical))
+		}
+
+		resources := adaptor.Resources{Floor: floor}
+		if r.memory != nil {
+			resources.ServeMemory = r.memory.ledgerServe
+			resources.AcquisitionMemory, compErr = shamap.NewAcquisitionBudgetWithParent(r.memory.acquisition.Limit(), r.memory.acquisition)
+			if compErr != nil {
+				return fmt.Errorf("configure acquisition memory: %w", compErr)
+			}
+		} else {
+			resources.AcquisitionMemory = shamap.NewAcquisitionBudget(r.appConfig.Acquisition.ResolvedMemoryBytes())
+		}
+		// Back inbound acquisitions with the node store (issue #1158).
+		if r.nodeFamily != nil {
+			resources.Family = r.nodeFamily
+		}
+		r.consensus, compErr = adaptor.NewFromConfig(ctx, r.appConfig, r.ledger, validationRepo, resources, overlayOpts...)
 		if compErr != nil {
+			resources.AcquisitionMemory.Close()
 			return fmt.Errorf("create consensus components: %w", compErr)
 		}
 		if router := r.consensus.Router; router != nil {
@@ -611,11 +730,6 @@ func (r *nodeRuntime) configureConsensus() error {
 					TxSet:  snapshot.TxSet,
 				}
 			})
-		}
-		if r.memory != nil {
-			if err := r.consensus.Overlay.SetMemoryBudgets(r.memory.inbound, r.memory.outbound, r.memory.outboundCritical); err != nil {
-				return fmt.Errorf("configure peer memory: %w", err)
-			}
 		}
 		r.resourceManager = r.consensus.Overlay.ResourceManager()
 		if r.rotator != nil {
@@ -636,25 +750,6 @@ func (r *nodeRuntime) configureConsensus() error {
 			}, recoveryWait)
 		}
 
-		// Back inbound acquisitions with the node store before Start launches the
-		// router loop, so the family is published before any acquisition reads it
-		// (issue #1158).
-		if router := r.consensus.Router; router != nil {
-			if r.memory != nil {
-				if err := router.SetLedgerServeMemoryBudget(r.memory.ledgerServe); err != nil {
-					return fmt.Errorf("configure ledger serving memory: %w", err)
-				}
-				if err := router.SetAcquisitionMemoryBudget(r.memory.acquisition.Limit(), r.memory.acquisition); err != nil {
-					return fmt.Errorf("configure acquisition memory: %w", err)
-				}
-			} else {
-				router.SetAcquisitionMemoryLimit(r.appConfig.Acquisition.ResolvedMemoryBytes())
-			}
-			if r.nodeFamily != nil {
-				router.SetAcquisitionFamily(r.nodeFamily)
-			}
-		}
-
 		if router := r.consensus.Router; router != nil && r.cleanerSource != nil {
 			r.cleanerSource.SetReacquire(func(ctx context.Context, hash [32]byte, seq uint32) error {
 				if err := ctx.Err(); err != nil {
@@ -671,81 +766,11 @@ func (r *nodeRuntime) configureConsensus() error {
 		// Wire transaction relay: when a tx is submitted via RPC,
 		// broadcast it to peers. LocalTxs holding is handled inside
 		// service.SubmitTransaction so the broadcaster only relays.
-		overlay := r.consensus.Overlay
-
-		// Closed-Ledger / Previous-Ledger hints (Handshake.cpp:219-223).
-		overlay.SetLedgerHintProvider(func() (peermanagement.LedgerHints, bool) {
-			cl := r.ledger.GetClosedLedger()
-			if cl == nil {
-				return peermanagement.LedgerHints{}, false
-			}
-			return peermanagement.LedgerHints{Closed: cl.Hash(), Parent: cl.ParentHash()}, true
-		})
-
-		overlay.SetValidLedgerProvider(func() (uint32, time.Duration, bool) {
-			vl := r.ledger.GetValidatedLedger()
-			if vl == nil {
-				return 0, 0, false
-			}
-			age := time.Since(vl.CloseTime())
-			return vl.Sequence(), age, true
-		})
-		broadcastTx := newTxBroadcaster(overlay)
+		broadcastTx := newTxBroadcaster(r.consensus.Overlay)
 		r.ledgerAdapter.SetTxBroadcaster(broadcastTx)
 		// Wire OpenLedger.Accept's relay callback so recovered txs are
 		// re-broadcast post-LCL (rippled OpenLedger.cpp:120-150).
 		r.ledger.SetTxRelay(broadcastTx)
-
-		// Wire the authoritative transaction-cache lookup used by the
-		// tx-reduce-relay reply path (TMGetObjectByHash{otTRANSACTIONS} →
-		// TMTransactions reply). It includes queued transactions, not just
-		// the current open-ledger view.
-		// Feature-gated downstream by Config.EnableTxReduceRelay; the
-		// providers themselves are always wired so a flip of the
-		// config flag doesn't require a restart-and-rewire.
-		overlay.SetTxRecordProvider(func(hash [32]byte) (peermanagement.TxRecord, bool) {
-			blob, included, deferred, ok := r.ledger.TransactionForRelay(hash)
-			if !ok {
-				return peermanagement.TxRecord{}, false
-			}
-			status := message.TxStatusNew
-			if included {
-				status = message.TxStatusCurrent
-			}
-			return peermanagement.TxRecord{
-				RawTransaction: blob,
-				Status:         status,
-				Deferred:       deferred,
-			}, true
-		})
-		overlay.SetOpenLedgerHashesProvider(r.ledger.OpenLedgerTxHashes)
-
-		// Wire the generic node-object lookup used by the
-		// TMGetObjectByHash by-hash serve path (PeerImp.cpp:2483-2538).
-		// Only wired when a node store is configured; an in-memory
-		// deployment leaves the provider nil and the serve path drops
-		// the request without charging.
-		if r.nodeStore != nil {
-			overlay.SetNodeObjectProvider(func(hash [32]byte) ([]byte, bool) {
-				node, err := r.nodeStore.Fetch(ctx, nodestore.Hash256(hash))
-				if err != nil || node == nil {
-					return nil, false
-				}
-				return node.Data, true
-			})
-		}
-
-		// LoadFeeTrack ingress + outbound self-load advertisement.
-		// Mirrors the rippled wiring split:
-		//   - PeerImp.cpp:1193 setClusterFee(median) on inbound TMCluster
-		//   - NetworkOPs.cpp:1189-1195 self-entry sources getLocalFee()
-		//     only while the validated ledger is at most four minutes old
-		if ft := r.ledger.FeeTrack(); ft != nil {
-			overlay.SetClusterFeeSink(ft.SetClusterFee)
-			overlay.SetLocalLoadFeeProvider(func() (uint32, time.Duration) {
-				return ft.LocalFee(), r.ledger.GetValidatedLedgerAge()
-			})
-		}
 
 		r.services.NodePublicKey = r.consensus.Overlay.NodePublicKey()
 		engine := r.consensus.Engine
@@ -918,12 +943,15 @@ func (r *nodeRuntime) configureConsensus() error {
 		// RPC reads for external queries.
 		r.services.Manifests = r.consensus.ValidatorManifests
 
-		// Expose the publisher-list aggregator (when configured) to
-		// the `validators` and `validator_list_sites` RPC methods.
-		// nil-safe: NewRPCReader returns an inert reader when the
-		// aggregator is nil, so the handlers return empty arrays in
-		// that case rather than panicking.
-		r.services.ValidatorList = validatorlist.NewRPCReader(r.consensus.ValidatorList)
+		var revokedMasterKey func([33]byte) bool
+		if manifests := r.consensus.ValidatorManifests; manifests != nil {
+			revokedMasterKey = manifests.Revoked
+		}
+		r.services.ValidatorList = &validatorListReader{
+			agg:               r.consensus.ValidatorList,
+			trustedMasterKeys: r.consensus.Adaptor.GetTrustedMasterKeys,
+			revokedMasterKey:  revokedMasterKey,
+		}
 
 		// Surface UNL-blocked state (validator list expired) so conditionMet
 		// can return rpcEXPIRED_VALIDATOR_LIST, mirroring rippled's
@@ -1032,15 +1060,22 @@ func (r *nodeRuntime) bindRPC() error {
 	if r.services == nil {
 		return errors.New("bind RPC: service graph builder is unavailable")
 	}
+	disabledRPCs := r.appConfig.DisabledPublicRPCNames()
+	if err := rpc.ValidateDisabledPublicRPCs(disabledRPCs); err != nil {
+		return fmt.Errorf("validate disabled public RPCs: %w", err)
+	}
 	r.services.ResourceBlacklist = r.resourceManager.BlacklistJSON
 	var peerSource types.PeerSource
 	if r.consensus != nil && r.consensus.Overlay != nil {
 		peerSource = r.consensus.Overlay
 	}
-	manager := subscription.NewManager()
+	manager := subscription.NewManagerWithLimit(r.appConfig.ResolvedMaxSubscriptionsPerConnection())
 	r.services.Shutdown = r.shutdowner
 	r.services.SubscriptionMetrics = manager.Metrics
-	ledgerInfo := &ledgerInfoAdapter{ledgerService: r.ledger}
+	ledgerInfo := &ledgerInfoAdapter{}
+	if r.ledger != nil {
+		ledgerInfo.ledgerService = r.ledger
+	}
 	graph, err := r.services.Build()
 	if err != nil {
 		return fmt.Errorf("build RPC service graph: %w", err)
@@ -1053,11 +1088,12 @@ func (r *nodeRuntime) bindRPC() error {
 	// the transport WriteTimeout (see httpWriteTimeout) so a timed-out request
 	// can still serialize its error envelope.
 	r.httpServer = rpc.NewServer(rpc.ServerOptions{
-		Timeout:          rpcDispatchTimeout,
-		Services:         graph,
-		ResourceManager:  r.resourceManager,
-		PeerSource:       peerSource,
-		URLSubscriptions: urlSubscriptions,
+		Timeout:            rpcDispatchTimeout,
+		Services:           graph,
+		ResourceManager:    r.resourceManager,
+		PeerSource:         peerSource,
+		URLSubscriptions:   urlSubscriptions,
+		DisabledPublicRPCs: disabledRPCs,
 	})
 
 	pingInterval := time.Duration(r.appConfig.WebsocketPingFrequency) * time.Second
@@ -1070,6 +1106,7 @@ func (r *nodeRuntime) bindRPC() error {
 		LedgerInfoProvider:  ledgerInfo,
 		SubscriptionManager: manager,
 		URLSubscriptions:    urlSubscriptions,
+		DisabledPublicRPCs:  disabledRPCs,
 	})
 
 	r.publisher = rpc.NewPublisher(r.wsServer.SubscriptionManager())
@@ -1286,6 +1323,7 @@ func (r *nodeRuntime) start() error {
 			return fmt.Errorf("start watchdog: %w", err)
 		}
 	}
+	r.startLoadManager()
 	return nil
 }
 
@@ -1312,6 +1350,9 @@ func (r *nodeRuntime) wait() error {
 }
 
 func (r *nodeRuntime) stopRuntime() {
+	if r.stopLoadManager != nil {
+		r.stopLoadManager()
+	}
 	if r.stopWatchdog != nil {
 		r.stopWatchdog()
 	}

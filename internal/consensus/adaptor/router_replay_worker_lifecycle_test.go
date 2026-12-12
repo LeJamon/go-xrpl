@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
@@ -25,24 +24,20 @@ func newBlockedReplayWorker(t *testing.T) (*Router, *service.Service, standardRe
 	t.Cleanup(func() { require.NoError(t, base.Close()) })
 	family := &replayPublicationBarrierFamily{Family: base, entered: make(chan struct{}), resume: make(chan struct{})}
 	resume := sync.OnceFunc(func() { close(family.resume) })
-	svc, err := service.New(service.Config{
-		Standalone: true, GenesisConfig: genesis.DefaultConfig(), SHAMapFamily: family,
-		ReplayFaultPath: filepath.Join(t.TempDir(), "replay-fault.json"),
-	})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
+	f := newRouterFixture(t, withReplaySupport(), withServiceConfig(func(c *service.Config) {
+		c.SHAMapFamily = family
+		c.ReplayFaultPath = filepath.Join(t.TempDir(), "replay-fault.json")
+	}), withAcquisitionMemory(shamap.NewAcquisitionBudget(2<<30)))
+	router, svc := f.router, f.svc
 	t.Cleanup(svc.Stop)
-	adaptor, sender := newRecordingAdaptor(t, svc)
-	router := newTestRouter(nil, adaptor, nil)
-	router.SetAcquisitionMemoryLimit(2 << 30)
 	c := router.catchupReplay
 	links := buildStandardReplayTestChain(t, router, svc.GetClosedLedger(), 2)
-	armStandardReplayTestPipeline(t, router, adaptor, sender, links)
-	c.standardReplay.pivotReady = false
+	armStandardReplayPipeline(t, f, links)
+	c.standardReplay.phase = standardReplayAcquiringPivot
 	completeStandardReplayTestLink(t, router, links[0])
 	family.root = links[0].ledger.Header().AccountHash
 	family.blocked.Store(true)
-	c.standardReplay.pivotReady = true
+	c.standardReplay.phase = standardReplayPivotReady
 	c.startTasks(t.Context())
 	t.Cleanup(func() {
 		resume()
@@ -53,7 +48,7 @@ func newBlockedReplayWorker(t *testing.T) (*Router, *service.Service, standardRe
 	c.startStandardReplayDrain()
 	select {
 	case <-family.entered:
-	case <-time.After(3 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("worker did not reach durable verification")
 	}
 	return router, svc, links[0], resume
@@ -79,7 +74,7 @@ func TestReplayWorkerCancellationRetainsSingleOwner(t *testing.T) {
 		c.acquisitionMu.Lock()
 		defer c.acquisitionMu.Unlock()
 		return c.standardReplayDrainOwner == nil
-	}, time.Second, time.Millisecond)
+	}, progressTimeout, time.Millisecond)
 	_, err := svc.GetLedgerByHash(link.hash)
 	require.ErrorIs(t, err, svcerr.ErrLedgerNotFound)
 	require.Zero(t, c.replayPipelineApplied.Load())
@@ -93,7 +88,7 @@ func TestReplayWorkerQueuedResultCannotAdvanceRetiredGeneration(t *testing.T) {
 	var result *standardReplayDrainResult
 	select {
 	case result = <-c.standardReplayResults:
-	case <-time.After(3 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("worker did not queue its prepared result")
 	}
 	require.NoError(t, result.err)
@@ -121,15 +116,14 @@ func TestReplayWorkerQueuedResultCannotAdvanceRetiredGeneration(t *testing.T) {
 func TestReplayWorkerShutdownCancelsCommitLockWait(t *testing.T) {
 	router, svc, link, resume := newBlockedReplayWorker(t)
 	c := router.catchupReplay
-	c.replayCommitMu.Lock()
-	unlock := sync.OnceFunc(c.replayCommitMu.Unlock)
+	unlock := c.holdCommit()
 	defer unlock()
 	resume()
 	done := make(chan struct{})
 	go func() { c.stopTasks(); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("worker shutdown waited for the publication lock")
 	}
 	unlock()
@@ -149,7 +143,7 @@ func TestReplayWorkerRechecksFaultGateBeforePublication(t *testing.T) {
 	case result := <-c.standardReplayResults:
 		require.Error(t, result.err)
 		c.handleStandardReplayDrainResult(result)
-	case <-time.After(3 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("fault-gated worker did not finish")
 	}
 	_, err := svc.GetLedgerByHash(link.hash)
@@ -178,7 +172,7 @@ func TestReplayWorkerClaimedResultRetainsResourcesDuringCancellation(t *testing.
 	var result *standardReplayDrainResult
 	select {
 	case result = <-c.standardReplayResults:
-	case <-time.After(3 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("worker did not finish preparation")
 	}
 	require.NoError(t, result.err)
@@ -193,7 +187,7 @@ func TestReplayWorkerClaimedResultRetainsResourcesDuringCancellation(t *testing.
 	go func() { c.handleStandardReplayDrainResult(result); close(done) }()
 	select {
 	case <-barrier.entered:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("result handler did not reach activation")
 	}
 	c.acquisitionMu.Lock()
@@ -207,7 +201,7 @@ func TestReplayWorkerClaimedResultRetainsResourcesDuringCancellation(t *testing.
 	release()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("claimed result did not retire")
 	}
 	require.Nil(t, result.prepared)
@@ -231,9 +225,9 @@ func (f *replayDiagnosticBarrierFamily) Fetch(ctx context.Context, hash [32]byte
 }
 
 func TestReplayWorkerFailureDiagnosticsDoNotHoldPublicationLock(t *testing.T) {
-	router, _, _, svc := makeRouter(t)
-	c := router.catchupReplay
-	parent := svc.GetClosedLedger()
+	f := newRouterFixture(t, withReplaySupport())
+	c := f.router.catchupReplay
+	parent := f.svc.GetClosedLedger()
 	base := backend.NewMemory()
 	t.Cleanup(func() { require.NoError(t, base.Close()) })
 	source := shamap.New(shamap.TypeTransaction)
@@ -254,8 +248,7 @@ func TestReplayWorkerFailureDiagnosticsDoNotHoldPublicationLock(t *testing.T) {
 	h.TxHash = root
 	h.Hash = header.CalculateHash(h)
 	entry := &standardReplayEntry{seq: h.LedgerIndex, hash: h.Hash, parentHash: h.ParentHash, header: h, readyAt: time.Now()}
-	c.standardReplay.active = true
-	c.standardReplay.pivotReady = true
+	c.standardReplay.phase = standardReplayPivotReady
 	c.standardReplay.anchorSeq = parent.Sequence()
 	c.standardReplay.entries = map[uint32]*standardReplayEntry{entry.seq: entry}
 	owner := c.beginStandardReplayDrain()
@@ -271,17 +264,16 @@ func TestReplayWorkerFailureDiagnosticsDoNotHoldPublicationLock(t *testing.T) {
 	}()
 	select {
 	case <-family.entered:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("failure diagnostics did not walk the cold transaction tree")
 	}
-	require.True(t, c.replayCommitMu.TryLock(), "failure diagnostics held the publication lock")
-	c.replayCommitMu.Unlock()
+	require.True(t, c.commitLockFree(), "failure diagnostics held the publication lock")
 	owner.cancelWork()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("canceled failure diagnostics did not return")
 	}
 	c.finishStandardReplayDrain(owner)
-	require.False(t, svc.ReplayBlocked())
+	require.False(t, f.svc.ReplayBlocked())
 }

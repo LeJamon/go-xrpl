@@ -24,9 +24,11 @@ var (
 
 // BinaryParser parses binary-encoded XRPL data into field instances based on definitions.
 type BinaryParser struct {
-	data         []byte
-	definitions  *definitions.Definitions
-	allowOverCap bool
+	data                []byte
+	definitions         *definitions.Definitions
+	allowOverCap        bool
+	preserveRawMPT      bool
+	numericUnknownEnums bool
 }
 
 // NewBinaryParser returns a new BinaryParser initialized with the given data.
@@ -37,22 +39,41 @@ func NewBinaryParser(d []byte, definitions *definitions.Definitions) *BinaryPars
 	}
 }
 
-// NewBinaryParserAllowOverCap returns a parser for transaction wire data. The
-// native amount deserializer preserves an over-cap magnitude as a raw amount so
-// transaction preflight can return temBAD_AMOUNT. Generic object decoding stays
-// strict through NewBinaryParser.
+// NewBinaryParserAllowOverCap retains wire-only XRP and MPT values when decoding transactions.
 func NewBinaryParserAllowOverCap(d []byte, definitions *definitions.Definitions) *BinaryParser {
 	return &BinaryParser{
-		data:         d,
-		definitions:  definitions,
-		allowOverCap: true,
+		data:           d,
+		definitions:    definitions,
+		allowOverCap:   true,
+		preserveRawMPT: true,
 	}
 }
 
-// AllowsOverCap reports whether native amounts above the JSON supply cap should
-// be retained as raw wire values by this parser.
+// NewBinaryParserPreserveRawMPT preserves legacy token amounts in stored ledger data.
+func NewBinaryParserPreserveRawMPT(d []byte, definitions *definitions.Definitions) *BinaryParser {
+	return &BinaryParser{data: d, definitions: definitions, preserveRawMPT: true}
+}
+
+// PreservesRawMPT reports whether MPT wire magnitudes and signed zero survive decoding.
+func (p *BinaryParser) PreservesRawMPT() bool {
+	return p.preserveRawMPT
+}
+
+// AllowsOverCap reports whether the parser accepts XRP above the supply cap.
 func (p *BinaryParser) AllowsOverCap() bool {
 	return p.allowOverCap
+}
+
+// NewGenericObjectParser retains wire amounts and numeric codes without a registered name.
+func NewGenericObjectParser(data []byte, definitions *definitions.Definitions) *BinaryParser {
+	p := NewBinaryParserAllowOverCap(data, definitions)
+	p.numericUnknownEnums = true
+	return p
+}
+
+// NumericUnknownEnums reports whether unregistered field codes stay numeric in JSON.
+func (p *BinaryParser) NumericUnknownEnums() bool {
+	return p.numericUnknownEnums
 }
 
 // ReadField reads the next field in the data.

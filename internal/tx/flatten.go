@@ -1,14 +1,13 @@
 package tx
 
 import (
-	"encoding/hex"
 	"reflect"
 	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
-	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // uint64ToUpperHex matches fmt.Sprintf("%X", v) but avoids the fmt
@@ -220,7 +219,7 @@ func ReflectFlatten(tx Transaction) (map[string]any, error) {
 				for i := range 32 {
 					buf[i] = byte(val.Index(i).Uint())
 				}
-				m[f.name] = strings.ToUpper(hex.EncodeToString(buf[:]))
+				m[f.name] = protocol.UpperHex(buf[:])
 			} else {
 				m[f.name] = val.Interface()
 			}
@@ -236,29 +235,7 @@ func ReflectFlatten(tx Transaction) (map[string]any, error) {
 // Issued currency amounts are returned as a map with value/currency/issuer.
 // Note: The binary codec expects map[string]any, not map[string]string.
 func flattenAmount(a Amount) any {
-	if a.IsNative() {
-		drops := a.Drops()
-		magnitude := uint64(drops)
-		negative := drops < 0
-		if negative {
-			magnitude = uint64(-(drops + 1)) + 1
-		}
-		if magnitude > uint64(binarytypes.MaxDrops) {
-			return binarytypes.RawXRPAmount{Drops: magnitude, Negative: negative}
-		}
-		return a.Value()
-	}
-	if a.IsMPT() {
-		return map[string]any{
-			"value":           a.Value(),
-			"mpt_issuance_id": a.MPTIssuanceID(),
-		}
-	}
-	return map[string]any{
-		"value":    a.Value(),
-		"currency": a.Currency,
-		"issuer":   a.Issuer,
-	}
+	return a.BinaryValue()
 }
 
 // flattenAsset converts an Asset to its serializable Issue form.
@@ -274,7 +251,7 @@ func flattenAsset(a Asset) map[string]any {
 		}
 	}
 	// XRP is represented by currency "XRP" with no issuer
-	if a.Currency == "" || a.Currency == "XRP" {
+	if a.IsNative() {
 		return map[string]any{
 			"currency": "XRP",
 		}

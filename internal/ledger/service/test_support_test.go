@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	appconfig "github.com/LeJamon/go-xrpl/config"
@@ -17,6 +18,8 @@ import (
 
 const historyWindow = uint32(appconfig.DefaultLedgerCacheSize)
 
+const progressTimeout = 15 * time.Second
+
 func formatRange(min, max uint32) string {
 	return strconv.FormatUint(uint64(min), 10) + "-" + strconv.FormatUint(uint64(max), 10)
 }
@@ -26,10 +29,6 @@ func DefaultConfig() Config {
 		Standalone:    true,
 		GenesisConfig: genesis.DefaultConfig(),
 	}
-}
-
-func (s *Service) getLedgerForQuery(ledgerIndex string) (*ledger.Ledger, bool, error) {
-	return s.resolveLedgerForQuery(context.Background(), ledgerIndex)
 }
 
 func (s *Service) persistValidatedTip(ctx context.Context, l *ledger.Ledger) error {

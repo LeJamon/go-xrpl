@@ -285,7 +285,7 @@ func TestNewValidatorIdentityFromConfig_Dispatch(t *testing.T) {
 	}
 
 	// Both set → mutual-exclusion error.
-	if _, err := newValidatorIdentityFromConfig("snoPBrXtMeMyMHUVTgbuqAfg1SUTb", "anything"); err == nil {
+	if _, err := newValidatorIdentityFromConfig(testValidatorSeed, "anything"); err == nil {
 		t.Fatal("expected error when both seed and token configured")
 	}
 
@@ -300,14 +300,14 @@ func TestNewValidatorIdentityFromConfig_Dispatch(t *testing.T) {
 	}
 
 	// Seed only → seed path (manifest stays nil).
-	id, err = newValidatorIdentityFromConfig("snoPBrXtMeMyMHUVTgbuqAfg1SUTb", "")
+	id, err = newValidatorIdentityFromConfig(testValidatorSeed, "")
 	if err != nil {
 		t.Fatalf("seed-only config: %v", err)
 	}
 	if id == nil {
 		t.Fatal("seed-only config must produce identity")
 	}
-	if id.Manifest != nil {
+	if id.Manifest != nil || id.SerializedMfst != nil {
 		t.Fatal("seed-only config must not carry a manifest")
 	}
 	if id.MasterKey != id.SigningKey {

@@ -241,6 +241,9 @@ func (s *Service) loadVerifiedStoredLedgerByHash(ctx context.Context, hash [32]b
 		return nil, svcerr.ErrLedgerNotFound
 	}
 	h := loaded.Header()
+	if err := h.ValidateCloseTimeResolution(); err != nil {
+		return nil, err
+	}
 	if h.AccountHash == ([32]byte{}) {
 		return nil, errors.New("stored ledger has an empty state root")
 	}
@@ -319,7 +322,10 @@ func (s *Service) applyStartupReplayLocked(ctx context.Context) (*ledger.Ledger,
 		s.startupReplay = nil
 		return nil, false, nil
 	}
-	cfg := s.EngineConfigForReplay(s.closedLedger)
+	cfg, err := s.EngineConfigForReplay(ctx, parent)
+	if err != nil {
+		return nil, true, err
+	}
 	replayed, err := s.applyReplay(ctx, s.startupReplay, cfg, false, true)
 	if err != nil {
 		return nil, true, fmt.Errorf("apply startup replay: %w", err)

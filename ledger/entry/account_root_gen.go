@@ -6,6 +6,7 @@
 package entry
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -23,33 +24,35 @@ type AccountRoot struct {
 	present                uint64
 	decoded                bool
 	dirty                  bool
+	decodedOverCap         *overCapBalance
 	Account                string // AccountID (base58)
-	Balance                any    // Amount (XRP string | IOU map)
 	Sequence               uint32
+	Balance                any // Amount (XRP string | IOU map)
 	OwnerCount             uint32
-	SponsoredOwnerCount    uint32
-	SponsoringOwnerCount   uint32
-	SponsoringAccountCount uint32
-	Flags                  uint32
+	PreviousTxnID          string // Hash256 (uppercase hex)
+	PreviousTxnLgrSeq      uint32
+	AccountTxnID           string // Hash256 (uppercase hex)
 	RegularKey             string // AccountID (base58)
-	Domain                 string // Blob (uppercase hex)
 	EmailHash              string // Hash128 (uppercase hex)
+	WalletLocator          string // Hash256 (uppercase hex)
+	WalletSize             uint32
 	MessageKey             string // Blob (uppercase hex)
 	TransferRate           uint32
+	Domain                 string // Blob (uppercase hex)
 	TickSize               int
+	TicketCount            uint32
 	NFTokenMinter          string // AccountID (base58)
 	MintedNFTokens         uint32
 	BurnedNFTokens         uint32
 	FirstNFTokenSequence   uint32
-	AccountTxnID           string // Hash256 (uppercase hex)
-	WalletLocator          string // Hash256 (uppercase hex)
-	TicketCount            uint32
+	SponsoredOwnerCount    uint32
+	SponsoringOwnerCount   uint32
+	SponsoringAccountCount uint32
 	AMMID                  string // Hash256 (uppercase hex)
 	VaultID                string // Hash256 (uppercase hex)
 	LoanBrokerID           string // Hash256 (uppercase hex)
-	WalletSize             uint32
-	PreviousTxnID          string // Hash256 (uppercase hex)
-	PreviousTxnLgrSeq      uint32
+	Flags                  uint32
+	LedgerIndex            string // Hash256 (uppercase hex)
 	Sponsor                string // AccountID (base58)
 }
 
@@ -60,32 +63,33 @@ func (*AccountRoot) Type() Type {
 
 const (
 	accountrootBitAccount uint64 = 1 << iota
-	accountrootBitBalance
 	accountrootBitSequence
+	accountrootBitBalance
 	accountrootBitOwnerCount
-	accountrootBitSponsoredOwnerCount
-	accountrootBitSponsoringOwnerCount
-	accountrootBitSponsoringAccountCount
-	accountrootBitFlags
+	accountrootBitPreviousTxnID
+	accountrootBitPreviousTxnLgrSeq
+	accountrootBitAccountTxnID
 	accountrootBitRegularKey
-	accountrootBitDomain
 	accountrootBitEmailHash
+	accountrootBitWalletLocator
+	accountrootBitWalletSize
 	accountrootBitMessageKey
 	accountrootBitTransferRate
+	accountrootBitDomain
 	accountrootBitTickSize
+	accountrootBitTicketCount
 	accountrootBitNFTokenMinter
 	accountrootBitMintedNFTokens
 	accountrootBitBurnedNFTokens
 	accountrootBitFirstNFTokenSequence
-	accountrootBitAccountTxnID
-	accountrootBitWalletLocator
-	accountrootBitTicketCount
+	accountrootBitSponsoredOwnerCount
+	accountrootBitSponsoringOwnerCount
+	accountrootBitSponsoringAccountCount
 	accountrootBitAMMID
 	accountrootBitVaultID
 	accountrootBitLoanBrokerID
-	accountrootBitWalletSize
-	accountrootBitPreviousTxnID
-	accountrootBitPreviousTxnLgrSeq
+	accountrootBitFlags
+	accountrootBitLedgerIndex
 	accountrootBitSponsor
 )
 
@@ -96,18 +100,19 @@ func (a *AccountRoot) SetAccount(value string) {
 	a.present |= accountrootBitAccount
 }
 
-// SetBalance assigns Balance and updates its serialized presence.
-func (a *AccountRoot) SetBalance(value any) {
-	a.Balance = value
-	a.dirty = true
-	a.present |= accountrootBitBalance
-}
-
 // SetSequence assigns Sequence and updates its serialized presence.
 func (a *AccountRoot) SetSequence(value uint32) {
 	a.Sequence = value
 	a.dirty = true
 	a.present |= accountrootBitSequence
+}
+
+// SetBalance assigns Balance and updates its serialized presence.
+func (a *AccountRoot) SetBalance(value any) {
+	a.decodedOverCap = nil
+	a.Balance = value
+	a.dirty = true
+	a.present |= accountrootBitBalance
 }
 
 // SetOwnerCount assigns OwnerCount and updates its serialized presence.
@@ -117,44 +122,25 @@ func (a *AccountRoot) SetOwnerCount(value uint32) {
 	a.present |= accountrootBitOwnerCount
 }
 
-// SetSponsoredOwnerCount assigns SponsoredOwnerCount and updates its serialized presence.
-func (a *AccountRoot) SetSponsoredOwnerCount(value uint32) {
-	a.SponsoredOwnerCount = value
+// SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
+func (a *AccountRoot) SetPreviousTxnID(value string) {
+	a.PreviousTxnID = value
 	a.dirty = true
-	if value == 0 {
-		a.present &^= accountrootBitSponsoredOwnerCount
-		return
-	}
-	a.present |= accountrootBitSponsoredOwnerCount
+	a.present |= accountrootBitPreviousTxnID
 }
 
-// SetSponsoringOwnerCount assigns SponsoringOwnerCount and updates its serialized presence.
-func (a *AccountRoot) SetSponsoringOwnerCount(value uint32) {
-	a.SponsoringOwnerCount = value
+// SetPreviousTxnLgrSeq assigns PreviousTxnLgrSeq and updates its serialized presence.
+func (a *AccountRoot) SetPreviousTxnLgrSeq(value uint32) {
+	a.PreviousTxnLgrSeq = value
 	a.dirty = true
-	if value == 0 {
-		a.present &^= accountrootBitSponsoringOwnerCount
-		return
-	}
-	a.present |= accountrootBitSponsoringOwnerCount
+	a.present |= accountrootBitPreviousTxnLgrSeq
 }
 
-// SetSponsoringAccountCount assigns SponsoringAccountCount and updates its serialized presence.
-func (a *AccountRoot) SetSponsoringAccountCount(value uint32) {
-	a.SponsoringAccountCount = value
+// SetAccountTxnID assigns AccountTxnID and updates its serialized presence.
+func (a *AccountRoot) SetAccountTxnID(value string) {
+	a.AccountTxnID = value
 	a.dirty = true
-	if value == 0 {
-		a.present &^= accountrootBitSponsoringAccountCount
-		return
-	}
-	a.present |= accountrootBitSponsoringAccountCount
-}
-
-// SetFlags assigns Flags and updates its serialized presence.
-func (a *AccountRoot) SetFlags(value uint32) {
-	a.Flags = value
-	a.dirty = true
-	a.present |= accountrootBitFlags
+	a.present |= accountrootBitAccountTxnID
 }
 
 // SetRegularKey assigns RegularKey and updates its serialized presence.
@@ -164,18 +150,25 @@ func (a *AccountRoot) SetRegularKey(value string) {
 	a.present |= accountrootBitRegularKey
 }
 
-// SetDomain assigns Domain and updates its serialized presence.
-func (a *AccountRoot) SetDomain(value string) {
-	a.Domain = value
-	a.dirty = true
-	a.present |= accountrootBitDomain
-}
-
 // SetEmailHash assigns EmailHash and updates its serialized presence.
 func (a *AccountRoot) SetEmailHash(value string) {
 	a.EmailHash = value
 	a.dirty = true
 	a.present |= accountrootBitEmailHash
+}
+
+// SetWalletLocator assigns WalletLocator and updates its serialized presence.
+func (a *AccountRoot) SetWalletLocator(value string) {
+	a.WalletLocator = value
+	a.dirty = true
+	a.present |= accountrootBitWalletLocator
+}
+
+// SetWalletSize assigns WalletSize and updates its serialized presence.
+func (a *AccountRoot) SetWalletSize(value uint32) {
+	a.WalletSize = value
+	a.dirty = true
+	a.present |= accountrootBitWalletSize
 }
 
 // SetMessageKey assigns MessageKey and updates its serialized presence.
@@ -192,11 +185,25 @@ func (a *AccountRoot) SetTransferRate(value uint32) {
 	a.present |= accountrootBitTransferRate
 }
 
+// SetDomain assigns Domain and updates its serialized presence.
+func (a *AccountRoot) SetDomain(value string) {
+	a.Domain = value
+	a.dirty = true
+	a.present |= accountrootBitDomain
+}
+
 // SetTickSize assigns TickSize and updates its serialized presence.
 func (a *AccountRoot) SetTickSize(value uint8) {
 	a.TickSize = int(value)
 	a.dirty = true
 	a.present |= accountrootBitTickSize
+}
+
+// SetTicketCount assigns TicketCount and updates its serialized presence.
+func (a *AccountRoot) SetTicketCount(value uint32) {
+	a.TicketCount = value
+	a.dirty = true
+	a.present |= accountrootBitTicketCount
 }
 
 // SetNFTokenMinter assigns NFTokenMinter and updates its serialized presence.
@@ -235,25 +242,37 @@ func (a *AccountRoot) SetFirstNFTokenSequence(value uint32) {
 	a.present |= accountrootBitFirstNFTokenSequence
 }
 
-// SetAccountTxnID assigns AccountTxnID and updates its serialized presence.
-func (a *AccountRoot) SetAccountTxnID(value string) {
-	a.AccountTxnID = value
+// SetSponsoredOwnerCount assigns SponsoredOwnerCount and updates its serialized presence.
+func (a *AccountRoot) SetSponsoredOwnerCount(value uint32) {
+	a.SponsoredOwnerCount = value
 	a.dirty = true
-	a.present |= accountrootBitAccountTxnID
+	if value == 0 {
+		a.present &^= accountrootBitSponsoredOwnerCount
+		return
+	}
+	a.present |= accountrootBitSponsoredOwnerCount
 }
 
-// SetWalletLocator assigns WalletLocator and updates its serialized presence.
-func (a *AccountRoot) SetWalletLocator(value string) {
-	a.WalletLocator = value
+// SetSponsoringOwnerCount assigns SponsoringOwnerCount and updates its serialized presence.
+func (a *AccountRoot) SetSponsoringOwnerCount(value uint32) {
+	a.SponsoringOwnerCount = value
 	a.dirty = true
-	a.present |= accountrootBitWalletLocator
+	if value == 0 {
+		a.present &^= accountrootBitSponsoringOwnerCount
+		return
+	}
+	a.present |= accountrootBitSponsoringOwnerCount
 }
 
-// SetTicketCount assigns TicketCount and updates its serialized presence.
-func (a *AccountRoot) SetTicketCount(value uint32) {
-	a.TicketCount = value
+// SetSponsoringAccountCount assigns SponsoringAccountCount and updates its serialized presence.
+func (a *AccountRoot) SetSponsoringAccountCount(value uint32) {
+	a.SponsoringAccountCount = value
 	a.dirty = true
-	a.present |= accountrootBitTicketCount
+	if value == 0 {
+		a.present &^= accountrootBitSponsoringAccountCount
+		return
+	}
+	a.present |= accountrootBitSponsoringAccountCount
 }
 
 // SetAMMID assigns AMMID and updates its serialized presence.
@@ -277,25 +296,18 @@ func (a *AccountRoot) SetLoanBrokerID(value string) {
 	a.present |= accountrootBitLoanBrokerID
 }
 
-// SetWalletSize assigns WalletSize and updates its serialized presence.
-func (a *AccountRoot) SetWalletSize(value uint32) {
-	a.WalletSize = value
+// SetFlags assigns Flags and updates its serialized presence.
+func (a *AccountRoot) SetFlags(value uint32) {
+	a.Flags = value
 	a.dirty = true
-	a.present |= accountrootBitWalletSize
+	a.present |= accountrootBitFlags
 }
 
-// SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
-func (a *AccountRoot) SetPreviousTxnID(value string) {
-	a.PreviousTxnID = value
+// SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
+func (a *AccountRoot) SetLedgerIndex(value string) {
+	a.LedgerIndex = value
 	a.dirty = true
-	a.present |= accountrootBitPreviousTxnID
-}
-
-// SetPreviousTxnLgrSeq assigns PreviousTxnLgrSeq and updates its serialized presence.
-func (a *AccountRoot) SetPreviousTxnLgrSeq(value uint32) {
-	a.PreviousTxnLgrSeq = value
-	a.dirty = true
-	a.present |= accountrootBitPreviousTxnLgrSeq
+	a.present |= accountrootBitLedgerIndex
 }
 
 // SetSponsor assigns Sponsor and updates its serialized presence.
@@ -328,6 +340,24 @@ func (a *AccountRoot) SetAccountValue(value [20]byte) error {
 	return nil
 }
 
+// HasSequence reports whether Sequence is present.
+func (a *AccountRoot) HasSequence() bool {
+	return a != nil && a.present&accountrootBitSequence != 0
+}
+
+// GetSequence returns the typed UInt32 value.
+func (a *AccountRoot) GetSequence() (uint32, error) {
+	if a == nil {
+		return 0, nil
+	}
+	return a.Sequence, nil
+}
+
+// SetSequenceValue assigns a typed UInt32 value.
+func (a *AccountRoot) SetSequenceValue(value uint32) {
+	a.SetSequence(value)
+}
+
 // HasBalance reports whether Balance is present.
 func (a *AccountRoot) HasBalance() bool {
 	return a != nil && a.present&accountrootBitBalance != 0
@@ -351,24 +381,6 @@ func (a *AccountRoot) SetBalanceValue(value AmountValue) error {
 	return nil
 }
 
-// HasSequence reports whether Sequence is present.
-func (a *AccountRoot) HasSequence() bool {
-	return a != nil && a.present&accountrootBitSequence != 0
-}
-
-// GetSequence returns the typed UInt32 value.
-func (a *AccountRoot) GetSequence() (uint32, error) {
-	if a == nil {
-		return 0, nil
-	}
-	return a.Sequence, nil
-}
-
-// SetSequenceValue assigns a typed UInt32 value.
-func (a *AccountRoot) SetSequenceValue(value uint32) {
-	a.SetSequence(value)
-}
-
 // HasOwnerCount reports whether OwnerCount is present.
 func (a *AccountRoot) HasOwnerCount() bool {
 	return a != nil && a.present&accountrootBitOwnerCount != 0
@@ -387,106 +399,74 @@ func (a *AccountRoot) SetOwnerCountValue(value uint32) {
 	a.SetOwnerCount(value)
 }
 
-// HasSponsoredOwnerCount reports whether SponsoredOwnerCount is present.
-func (a *AccountRoot) HasSponsoredOwnerCount() bool {
-	return a != nil && a.present&accountrootBitSponsoredOwnerCount != 0
+// HasPreviousTxnID reports whether PreviousTxnID is present.
+func (a *AccountRoot) HasPreviousTxnID() bool {
+	return a != nil && a.present&accountrootBitPreviousTxnID != 0
 }
 
-// ClearSponsoredOwnerCount removes SponsoredOwnerCount from the serialized entry.
-func (a *AccountRoot) ClearSponsoredOwnerCount() {
+// GetPreviousTxnID returns the typed 256-bit hash.
+func (a *AccountRoot) GetPreviousTxnID() ([32]byte, error) {
+	var result [32]byte
+	if a == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(a.PreviousTxnID, "AccountRoot.PreviousTxnID", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetPreviousTxnIDValue assigns a typed 256-bit hash.
+func (a *AccountRoot) SetPreviousTxnIDValue(value [32]byte) {
+	a.SetPreviousTxnID(hashValueToString(value[:]))
+}
+
+// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
+func (a *AccountRoot) HasPreviousTxnLgrSeq() bool {
+	return a != nil && a.present&accountrootBitPreviousTxnLgrSeq != 0
+}
+
+// GetPreviousTxnLgrSeq returns the typed UInt32 value.
+func (a *AccountRoot) GetPreviousTxnLgrSeq() (uint32, error) {
+	if a == nil {
+		return 0, nil
+	}
+	return a.PreviousTxnLgrSeq, nil
+}
+
+// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
+func (a *AccountRoot) SetPreviousTxnLgrSeqValue(value uint32) {
+	a.SetPreviousTxnLgrSeq(value)
+}
+
+// HasAccountTxnID reports whether AccountTxnID is present.
+func (a *AccountRoot) HasAccountTxnID() bool {
+	return a != nil && a.present&accountrootBitAccountTxnID != 0
+}
+
+// ClearAccountTxnID removes AccountTxnID from the serialized entry.
+func (a *AccountRoot) ClearAccountTxnID() {
 	if a == nil {
 		return
 	}
-	a.SponsoredOwnerCount = 0
-	a.present &^= accountrootBitSponsoredOwnerCount
+	a.AccountTxnID = ""
+	a.present &^= accountrootBitAccountTxnID
 	a.dirty = true
 }
 
-// GetSponsoredOwnerCount returns the typed UInt32 value.
-func (a *AccountRoot) GetSponsoredOwnerCount() (uint32, error) {
+// GetAccountTxnID returns the typed 256-bit hash.
+func (a *AccountRoot) GetAccountTxnID() ([32]byte, error) {
+	var result [32]byte
 	if a == nil {
-		return 0, nil
+		return result, nil
 	}
-	return a.SponsoredOwnerCount, nil
+	raw, err := hashValueFromString(a.AccountTxnID, "AccountRoot.AccountTxnID", 32)
+	copy(result[:], raw)
+	return result, err
 }
 
-// SetSponsoredOwnerCountValue assigns a typed UInt32 value.
-func (a *AccountRoot) SetSponsoredOwnerCountValue(value uint32) {
-	a.SetSponsoredOwnerCount(value)
-}
-
-// HasSponsoringOwnerCount reports whether SponsoringOwnerCount is present.
-func (a *AccountRoot) HasSponsoringOwnerCount() bool {
-	return a != nil && a.present&accountrootBitSponsoringOwnerCount != 0
-}
-
-// ClearSponsoringOwnerCount removes SponsoringOwnerCount from the serialized entry.
-func (a *AccountRoot) ClearSponsoringOwnerCount() {
-	if a == nil {
-		return
-	}
-	a.SponsoringOwnerCount = 0
-	a.present &^= accountrootBitSponsoringOwnerCount
-	a.dirty = true
-}
-
-// GetSponsoringOwnerCount returns the typed UInt32 value.
-func (a *AccountRoot) GetSponsoringOwnerCount() (uint32, error) {
-	if a == nil {
-		return 0, nil
-	}
-	return a.SponsoringOwnerCount, nil
-}
-
-// SetSponsoringOwnerCountValue assigns a typed UInt32 value.
-func (a *AccountRoot) SetSponsoringOwnerCountValue(value uint32) {
-	a.SetSponsoringOwnerCount(value)
-}
-
-// HasSponsoringAccountCount reports whether SponsoringAccountCount is present.
-func (a *AccountRoot) HasSponsoringAccountCount() bool {
-	return a != nil && a.present&accountrootBitSponsoringAccountCount != 0
-}
-
-// ClearSponsoringAccountCount removes SponsoringAccountCount from the serialized entry.
-func (a *AccountRoot) ClearSponsoringAccountCount() {
-	if a == nil {
-		return
-	}
-	a.SponsoringAccountCount = 0
-	a.present &^= accountrootBitSponsoringAccountCount
-	a.dirty = true
-}
-
-// GetSponsoringAccountCount returns the typed UInt32 value.
-func (a *AccountRoot) GetSponsoringAccountCount() (uint32, error) {
-	if a == nil {
-		return 0, nil
-	}
-	return a.SponsoringAccountCount, nil
-}
-
-// SetSponsoringAccountCountValue assigns a typed UInt32 value.
-func (a *AccountRoot) SetSponsoringAccountCountValue(value uint32) {
-	a.SetSponsoringAccountCount(value)
-}
-
-// HasFlags reports whether Flags is present.
-func (a *AccountRoot) HasFlags() bool {
-	return a != nil && a.present&accountrootBitFlags != 0
-}
-
-// GetFlags returns the typed UInt32 value.
-func (a *AccountRoot) GetFlags() (uint32, error) {
-	if a == nil {
-		return 0, nil
-	}
-	return a.Flags, nil
-}
-
-// SetFlagsValue assigns a typed UInt32 value.
-func (a *AccountRoot) SetFlagsValue(value uint32) {
-	a.SetFlags(value)
+// SetAccountTxnIDValue assigns a typed 256-bit hash.
+func (a *AccountRoot) SetAccountTxnIDValue(value [32]byte) {
+	a.SetAccountTxnID(hashValueToString(value[:]))
 }
 
 // HasRegularKey reports whether RegularKey is present.
@@ -522,34 +502,6 @@ func (a *AccountRoot) SetRegularKeyValue(value [20]byte) error {
 	return nil
 }
 
-// HasDomain reports whether Domain is present.
-func (a *AccountRoot) HasDomain() bool {
-	return a != nil && a.present&accountrootBitDomain != 0
-}
-
-// ClearDomain removes Domain from the serialized entry.
-func (a *AccountRoot) ClearDomain() {
-	if a == nil {
-		return
-	}
-	a.Domain = ""
-	a.present &^= accountrootBitDomain
-	a.dirty = true
-}
-
-// GetDomain returns the raw bytes of the Blob field.
-func (a *AccountRoot) GetDomain() ([]byte, error) {
-	if a == nil {
-		return nil, nil
-	}
-	return blobValueFromString(a.Domain, "AccountRoot.Domain")
-}
-
-// SetDomainValue assigns a Blob from raw bytes.
-func (a *AccountRoot) SetDomainValue(value []byte) {
-	a.SetDomain(blobValueToString(value))
-}
-
 // HasEmailHash reports whether EmailHash is present.
 func (a *AccountRoot) HasEmailHash() bool {
 	return a != nil && a.present&accountrootBitEmailHash != 0
@@ -579,6 +531,65 @@ func (a *AccountRoot) GetEmailHash() ([16]byte, error) {
 // SetEmailHashValue assigns a typed 128-bit hash.
 func (a *AccountRoot) SetEmailHashValue(value [16]byte) {
 	a.SetEmailHash(hashValueToString(value[:]))
+}
+
+// HasWalletLocator reports whether WalletLocator is present.
+func (a *AccountRoot) HasWalletLocator() bool {
+	return a != nil && a.present&accountrootBitWalletLocator != 0
+}
+
+// ClearWalletLocator removes WalletLocator from the serialized entry.
+func (a *AccountRoot) ClearWalletLocator() {
+	if a == nil {
+		return
+	}
+	a.WalletLocator = ""
+	a.present &^= accountrootBitWalletLocator
+	a.dirty = true
+}
+
+// GetWalletLocator returns the typed 256-bit hash.
+func (a *AccountRoot) GetWalletLocator() ([32]byte, error) {
+	var result [32]byte
+	if a == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(a.WalletLocator, "AccountRoot.WalletLocator", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetWalletLocatorValue assigns a typed 256-bit hash.
+func (a *AccountRoot) SetWalletLocatorValue(value [32]byte) {
+	a.SetWalletLocator(hashValueToString(value[:]))
+}
+
+// HasWalletSize reports whether WalletSize is present.
+func (a *AccountRoot) HasWalletSize() bool {
+	return a != nil && a.present&accountrootBitWalletSize != 0
+}
+
+// ClearWalletSize removes WalletSize from the serialized entry.
+func (a *AccountRoot) ClearWalletSize() {
+	if a == nil {
+		return
+	}
+	a.WalletSize = 0
+	a.present &^= accountrootBitWalletSize
+	a.dirty = true
+}
+
+// GetWalletSize returns the typed UInt32 value.
+func (a *AccountRoot) GetWalletSize() (uint32, error) {
+	if a == nil {
+		return 0, nil
+	}
+	return a.WalletSize, nil
+}
+
+// SetWalletSizeValue assigns a typed UInt32 value.
+func (a *AccountRoot) SetWalletSizeValue(value uint32) {
+	a.SetWalletSize(value)
 }
 
 // HasMessageKey reports whether MessageKey is present.
@@ -637,6 +648,34 @@ func (a *AccountRoot) SetTransferRateValue(value uint32) {
 	a.SetTransferRate(value)
 }
 
+// HasDomain reports whether Domain is present.
+func (a *AccountRoot) HasDomain() bool {
+	return a != nil && a.present&accountrootBitDomain != 0
+}
+
+// ClearDomain removes Domain from the serialized entry.
+func (a *AccountRoot) ClearDomain() {
+	if a == nil {
+		return
+	}
+	a.Domain = ""
+	a.present &^= accountrootBitDomain
+	a.dirty = true
+}
+
+// GetDomain returns the raw bytes of the Blob field.
+func (a *AccountRoot) GetDomain() ([]byte, error) {
+	if a == nil {
+		return nil, nil
+	}
+	return blobValueFromString(a.Domain, "AccountRoot.Domain")
+}
+
+// SetDomainValue assigns a Blob from raw bytes.
+func (a *AccountRoot) SetDomainValue(value []byte) {
+	a.SetDomain(blobValueToString(value))
+}
+
 // HasTickSize reports whether TickSize is present.
 func (a *AccountRoot) HasTickSize() bool {
 	return a != nil && a.present&accountrootBitTickSize != 0
@@ -661,6 +700,34 @@ func (a *AccountRoot) GetTickSize() (uint8, error) {
 		return 0, fmt.Errorf("ledgerfields: AccountRoot.TickSize: value %d is out of range for UInt8", a.TickSize)
 	}
 	return uint8(a.TickSize), nil
+}
+
+// HasTicketCount reports whether TicketCount is present.
+func (a *AccountRoot) HasTicketCount() bool {
+	return a != nil && a.present&accountrootBitTicketCount != 0
+}
+
+// ClearTicketCount removes TicketCount from the serialized entry.
+func (a *AccountRoot) ClearTicketCount() {
+	if a == nil {
+		return
+	}
+	a.TicketCount = 0
+	a.present &^= accountrootBitTicketCount
+	a.dirty = true
+}
+
+// GetTicketCount returns the typed UInt32 value.
+func (a *AccountRoot) GetTicketCount() (uint32, error) {
+	if a == nil {
+		return 0, nil
+	}
+	return a.TicketCount, nil
+}
+
+// SetTicketCountValue assigns a typed UInt32 value.
+func (a *AccountRoot) SetTicketCountValue(value uint32) {
+	a.SetTicketCount(value)
 }
 
 // HasNFTokenMinter reports whether NFTokenMinter is present.
@@ -780,94 +847,88 @@ func (a *AccountRoot) SetFirstNFTokenSequenceValue(value uint32) {
 	a.SetFirstNFTokenSequence(value)
 }
 
-// HasAccountTxnID reports whether AccountTxnID is present.
-func (a *AccountRoot) HasAccountTxnID() bool {
-	return a != nil && a.present&accountrootBitAccountTxnID != 0
+// HasSponsoredOwnerCount reports whether SponsoredOwnerCount is present.
+func (a *AccountRoot) HasSponsoredOwnerCount() bool {
+	return a != nil && a.present&accountrootBitSponsoredOwnerCount != 0
 }
 
-// ClearAccountTxnID removes AccountTxnID from the serialized entry.
-func (a *AccountRoot) ClearAccountTxnID() {
+// ClearSponsoredOwnerCount removes SponsoredOwnerCount from the serialized entry.
+func (a *AccountRoot) ClearSponsoredOwnerCount() {
 	if a == nil {
 		return
 	}
-	a.AccountTxnID = ""
-	a.present &^= accountrootBitAccountTxnID
+	a.SponsoredOwnerCount = 0
+	a.present &^= accountrootBitSponsoredOwnerCount
 	a.dirty = true
 }
 
-// GetAccountTxnID returns the typed 256-bit hash.
-func (a *AccountRoot) GetAccountTxnID() ([32]byte, error) {
-	var result [32]byte
-	if a == nil {
-		return result, nil
-	}
-	raw, err := hashValueFromString(a.AccountTxnID, "AccountRoot.AccountTxnID", 32)
-	copy(result[:], raw)
-	return result, err
-}
-
-// SetAccountTxnIDValue assigns a typed 256-bit hash.
-func (a *AccountRoot) SetAccountTxnIDValue(value [32]byte) {
-	a.SetAccountTxnID(hashValueToString(value[:]))
-}
-
-// HasWalletLocator reports whether WalletLocator is present.
-func (a *AccountRoot) HasWalletLocator() bool {
-	return a != nil && a.present&accountrootBitWalletLocator != 0
-}
-
-// ClearWalletLocator removes WalletLocator from the serialized entry.
-func (a *AccountRoot) ClearWalletLocator() {
-	if a == nil {
-		return
-	}
-	a.WalletLocator = ""
-	a.present &^= accountrootBitWalletLocator
-	a.dirty = true
-}
-
-// GetWalletLocator returns the typed 256-bit hash.
-func (a *AccountRoot) GetWalletLocator() ([32]byte, error) {
-	var result [32]byte
-	if a == nil {
-		return result, nil
-	}
-	raw, err := hashValueFromString(a.WalletLocator, "AccountRoot.WalletLocator", 32)
-	copy(result[:], raw)
-	return result, err
-}
-
-// SetWalletLocatorValue assigns a typed 256-bit hash.
-func (a *AccountRoot) SetWalletLocatorValue(value [32]byte) {
-	a.SetWalletLocator(hashValueToString(value[:]))
-}
-
-// HasTicketCount reports whether TicketCount is present.
-func (a *AccountRoot) HasTicketCount() bool {
-	return a != nil && a.present&accountrootBitTicketCount != 0
-}
-
-// ClearTicketCount removes TicketCount from the serialized entry.
-func (a *AccountRoot) ClearTicketCount() {
-	if a == nil {
-		return
-	}
-	a.TicketCount = 0
-	a.present &^= accountrootBitTicketCount
-	a.dirty = true
-}
-
-// GetTicketCount returns the typed UInt32 value.
-func (a *AccountRoot) GetTicketCount() (uint32, error) {
+// GetSponsoredOwnerCount returns the typed UInt32 value.
+func (a *AccountRoot) GetSponsoredOwnerCount() (uint32, error) {
 	if a == nil {
 		return 0, nil
 	}
-	return a.TicketCount, nil
+	return a.SponsoredOwnerCount, nil
 }
 
-// SetTicketCountValue assigns a typed UInt32 value.
-func (a *AccountRoot) SetTicketCountValue(value uint32) {
-	a.SetTicketCount(value)
+// SetSponsoredOwnerCountValue assigns a typed UInt32 value.
+func (a *AccountRoot) SetSponsoredOwnerCountValue(value uint32) {
+	a.SetSponsoredOwnerCount(value)
+}
+
+// HasSponsoringOwnerCount reports whether SponsoringOwnerCount is present.
+func (a *AccountRoot) HasSponsoringOwnerCount() bool {
+	return a != nil && a.present&accountrootBitSponsoringOwnerCount != 0
+}
+
+// ClearSponsoringOwnerCount removes SponsoringOwnerCount from the serialized entry.
+func (a *AccountRoot) ClearSponsoringOwnerCount() {
+	if a == nil {
+		return
+	}
+	a.SponsoringOwnerCount = 0
+	a.present &^= accountrootBitSponsoringOwnerCount
+	a.dirty = true
+}
+
+// GetSponsoringOwnerCount returns the typed UInt32 value.
+func (a *AccountRoot) GetSponsoringOwnerCount() (uint32, error) {
+	if a == nil {
+		return 0, nil
+	}
+	return a.SponsoringOwnerCount, nil
+}
+
+// SetSponsoringOwnerCountValue assigns a typed UInt32 value.
+func (a *AccountRoot) SetSponsoringOwnerCountValue(value uint32) {
+	a.SetSponsoringOwnerCount(value)
+}
+
+// HasSponsoringAccountCount reports whether SponsoringAccountCount is present.
+func (a *AccountRoot) HasSponsoringAccountCount() bool {
+	return a != nil && a.present&accountrootBitSponsoringAccountCount != 0
+}
+
+// ClearSponsoringAccountCount removes SponsoringAccountCount from the serialized entry.
+func (a *AccountRoot) ClearSponsoringAccountCount() {
+	if a == nil {
+		return
+	}
+	a.SponsoringAccountCount = 0
+	a.present &^= accountrootBitSponsoringAccountCount
+	a.dirty = true
+}
+
+// GetSponsoringAccountCount returns the typed UInt32 value.
+func (a *AccountRoot) GetSponsoringAccountCount() (uint32, error) {
+	if a == nil {
+		return 0, nil
+	}
+	return a.SponsoringAccountCount, nil
+}
+
+// SetSponsoringAccountCountValue assigns a typed UInt32 value.
+func (a *AccountRoot) SetSponsoringAccountCountValue(value uint32) {
+	a.SetSponsoringAccountCount(value)
 }
 
 // HasAMMID reports whether AMMID is present.
@@ -963,71 +1024,53 @@ func (a *AccountRoot) SetLoanBrokerIDValue(value [32]byte) {
 	a.SetLoanBrokerID(hashValueToString(value[:]))
 }
 
-// HasWalletSize reports whether WalletSize is present.
-func (a *AccountRoot) HasWalletSize() bool {
-	return a != nil && a.present&accountrootBitWalletSize != 0
+// HasFlags reports whether Flags is present.
+func (a *AccountRoot) HasFlags() bool {
+	return a != nil && a.present&accountrootBitFlags != 0
 }
 
-// ClearWalletSize removes WalletSize from the serialized entry.
-func (a *AccountRoot) ClearWalletSize() {
-	if a == nil {
-		return
-	}
-	a.WalletSize = 0
-	a.present &^= accountrootBitWalletSize
-	a.dirty = true
-}
-
-// GetWalletSize returns the typed UInt32 value.
-func (a *AccountRoot) GetWalletSize() (uint32, error) {
+// GetFlags returns the typed UInt32 value.
+func (a *AccountRoot) GetFlags() (uint32, error) {
 	if a == nil {
 		return 0, nil
 	}
-	return a.WalletSize, nil
+	return a.Flags, nil
 }
 
-// SetWalletSizeValue assigns a typed UInt32 value.
-func (a *AccountRoot) SetWalletSizeValue(value uint32) {
-	a.SetWalletSize(value)
+// SetFlagsValue assigns a typed UInt32 value.
+func (a *AccountRoot) SetFlagsValue(value uint32) {
+	a.SetFlags(value)
 }
 
-// HasPreviousTxnID reports whether PreviousTxnID is present.
-func (a *AccountRoot) HasPreviousTxnID() bool {
-	return a != nil && a.present&accountrootBitPreviousTxnID != 0
+// HasLedgerIndex reports whether LedgerIndex is present.
+func (a *AccountRoot) HasLedgerIndex() bool {
+	return a != nil && a.present&accountrootBitLedgerIndex != 0
 }
 
-// GetPreviousTxnID returns the typed 256-bit hash.
-func (a *AccountRoot) GetPreviousTxnID() ([32]byte, error) {
+// ClearLedgerIndex removes LedgerIndex from the serialized entry.
+func (a *AccountRoot) ClearLedgerIndex() {
+	if a == nil {
+		return
+	}
+	a.LedgerIndex = ""
+	a.present &^= accountrootBitLedgerIndex
+	a.dirty = true
+}
+
+// GetLedgerIndex returns the typed 256-bit hash.
+func (a *AccountRoot) GetLedgerIndex() ([32]byte, error) {
 	var result [32]byte
 	if a == nil {
 		return result, nil
 	}
-	raw, err := hashValueFromString(a.PreviousTxnID, "AccountRoot.PreviousTxnID", 32)
+	raw, err := hashValueFromString(a.LedgerIndex, "AccountRoot.LedgerIndex", 32)
 	copy(result[:], raw)
 	return result, err
 }
 
-// SetPreviousTxnIDValue assigns a typed 256-bit hash.
-func (a *AccountRoot) SetPreviousTxnIDValue(value [32]byte) {
-	a.SetPreviousTxnID(hashValueToString(value[:]))
-}
-
-// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
-func (a *AccountRoot) HasPreviousTxnLgrSeq() bool {
-	return a != nil && a.present&accountrootBitPreviousTxnLgrSeq != 0
-}
-
-// GetPreviousTxnLgrSeq returns the typed UInt32 value.
-func (a *AccountRoot) GetPreviousTxnLgrSeq() (uint32, error) {
-	if a == nil {
-		return 0, nil
-	}
-	return a.PreviousTxnLgrSeq, nil
-}
-
-// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
-func (a *AccountRoot) SetPreviousTxnLgrSeqValue(value uint32) {
-	a.SetPreviousTxnLgrSeq(value)
+// SetLedgerIndexValue assigns a typed 256-bit hash.
+func (a *AccountRoot) SetLedgerIndexValue(value [32]byte) {
+	a.SetLedgerIndex(hashValueToString(value[:]))
 }
 
 // HasSponsor reports whether Sponsor is present.
@@ -1070,11 +1113,11 @@ func (a *AccountRoot) validateRequired() error {
 	if a.present&accountrootBitAccount == 0 {
 		return errors.New("ledgerfields: AccountRoot: required field Account is not set")
 	}
-	if a.present&accountrootBitBalance == 0 {
-		return errors.New("ledgerfields: AccountRoot: required field Balance is not set")
-	}
 	if a.present&accountrootBitSequence == 0 {
 		return errors.New("ledgerfields: AccountRoot: required field Sequence is not set")
+	}
+	if a.present&accountrootBitBalance == 0 {
+		return errors.New("ledgerfields: AccountRoot: required field Balance is not set")
 	}
 	if a.present&accountrootBitOwnerCount == 0 {
 		return errors.New("ledgerfields: AccountRoot: required field OwnerCount is not set")
@@ -1089,14 +1132,26 @@ func (a *AccountRoot) validateDecoded() error {
 	if a.present&accountrootBitAccount == 0 {
 		return errors.New("ledgerfields: AccountRoot: required field Account is missing")
 	}
-	if a.present&accountrootBitBalance == 0 {
-		return errors.New("ledgerfields: AccountRoot: required field Balance is missing")
-	}
 	if a.present&accountrootBitSequence == 0 {
 		return errors.New("ledgerfields: AccountRoot: required field Sequence is missing")
 	}
+	if a.present&accountrootBitBalance == 0 {
+		return errors.New("ledgerfields: AccountRoot: required field Balance is missing")
+	}
 	if a.present&accountrootBitOwnerCount == 0 {
 		return errors.New("ledgerfields: AccountRoot: required field OwnerCount is missing")
+	}
+	if a.present&accountrootBitPreviousTxnID == 0 {
+		return errors.New("ledgerfields: AccountRoot: required field PreviousTxnID is missing")
+	}
+	if a.present&accountrootBitPreviousTxnLgrSeq == 0 {
+		return errors.New("ledgerfields: AccountRoot: required field PreviousTxnLgrSeq is missing")
+	}
+	if a.present&accountrootBitMintedNFTokens != 0 && a.MintedNFTokens == 0 {
+		return errors.New("ledgerfields: AccountRoot: default field MintedNFTokens is explicitly set")
+	}
+	if a.present&accountrootBitBurnedNFTokens != 0 && a.BurnedNFTokens == 0 {
+		return errors.New("ledgerfields: AccountRoot: default field BurnedNFTokens is explicitly set")
 	}
 	if a.present&accountrootBitSponsoredOwnerCount != 0 && a.SponsoredOwnerCount == 0 {
 		return errors.New("ledgerfields: AccountRoot: default field SponsoredOwnerCount is explicitly set")
@@ -1109,18 +1164,6 @@ func (a *AccountRoot) validateDecoded() error {
 	}
 	if a.present&accountrootBitFlags == 0 {
 		return errors.New("ledgerfields: AccountRoot: required field Flags is missing")
-	}
-	if a.present&accountrootBitMintedNFTokens != 0 && a.MintedNFTokens == 0 {
-		return errors.New("ledgerfields: AccountRoot: default field MintedNFTokens is explicitly set")
-	}
-	if a.present&accountrootBitBurnedNFTokens != 0 && a.BurnedNFTokens == 0 {
-		return errors.New("ledgerfields: AccountRoot: default field BurnedNFTokens is explicitly set")
-	}
-	if a.present&accountrootBitPreviousTxnID == 0 {
-		return errors.New("ledgerfields: AccountRoot: required field PreviousTxnID is missing")
-	}
-	if a.present&accountrootBitPreviousTxnLgrSeq == 0 {
-		return errors.New("ledgerfields: AccountRoot: required field PreviousTxnLgrSeq is missing")
 	}
 	return nil
 }
@@ -1235,6 +1278,9 @@ func (a *AccountRoot) decode(data []byte, legacy bool) error {
 			case 5:
 				a.PreviousTxnID = val
 				a.present |= accountrootBitPreviousTxnID
+			case 6:
+				a.LedgerIndex = val
+				a.present |= accountrootBitLedgerIndex
 			case 7:
 				a.WalletLocator = val
 				a.present |= accountrootBitWalletLocator
@@ -1254,16 +1300,15 @@ func (a *AccountRoot) decode(data []byte, legacy bool) error {
 				return newErrUnknownField("AccountRoot", typeCode, fieldCode)
 			}
 		case 6: // Amount
-			val, err := sr.readAmount()
+			val, overCap, err := sr.readAccountBalance()
 			if err != nil {
 				return err
 			}
 			switch fieldCode {
 			case 2:
-				if s, ok := val.(string); ok {
-					a.Balance = s
-					a.present |= accountrootBitBalance
-				}
+				a.Balance = val
+				a.decodedOverCap = overCap
+				a.present |= accountrootBitBalance
 			default:
 				return newErrUnknownField("AccountRoot", typeCode, fieldCode)
 			}
@@ -1337,35 +1382,29 @@ func (a *AccountRoot) emitAll(out map[string]any, skipDefault bool) {
 	if a.present&accountrootBitAccount != 0 && !(skipDefault && a.Account == "") {
 		out["Account"] = a.Account
 	}
-	if a.present&accountrootBitBalance != 0 && !(skipDefault && amountIsDefault(a.Balance)) {
-		out["Balance"] = a.Balance
-	}
 	if a.present&accountrootBitSequence != 0 && !(skipDefault && a.Sequence == 0) {
 		out["Sequence"] = a.Sequence
+	}
+	if a.present&accountrootBitBalance != 0 && !(skipDefault && amountIsDefault(a.Balance)) {
+		out["Balance"] = a.Balance
 	}
 	if a.present&accountrootBitOwnerCount != 0 && !(skipDefault && a.OwnerCount == 0) {
 		out["OwnerCount"] = a.OwnerCount
 	}
-	if a.present&accountrootBitSponsoredOwnerCount != 0 && !(skipDefault && a.SponsoredOwnerCount == 0) {
-		out["SponsoredOwnerCount"] = a.SponsoredOwnerCount
-	}
-	if a.present&accountrootBitSponsoringOwnerCount != 0 && !(skipDefault && a.SponsoringOwnerCount == 0) {
-		out["SponsoringOwnerCount"] = a.SponsoringOwnerCount
-	}
-	if a.present&accountrootBitSponsoringAccountCount != 0 && !(skipDefault && a.SponsoringAccountCount == 0) {
-		out["SponsoringAccountCount"] = a.SponsoringAccountCount
-	}
-	if a.present&accountrootBitFlags != 0 && !(skipDefault && a.Flags == 0) {
-		out["Flags"] = a.Flags
+	if a.present&accountrootBitAccountTxnID != 0 && !(skipDefault && isZeroHexString(a.AccountTxnID)) {
+		out["AccountTxnID"] = a.AccountTxnID
 	}
 	if a.present&accountrootBitRegularKey != 0 && !(skipDefault && a.RegularKey == "") {
 		out["RegularKey"] = a.RegularKey
 	}
-	if a.present&accountrootBitDomain != 0 && !(skipDefault && a.Domain == "") {
-		out["Domain"] = a.Domain
-	}
 	if a.present&accountrootBitEmailHash != 0 && !(skipDefault && isZeroHexString(a.EmailHash)) {
 		out["EmailHash"] = a.EmailHash
+	}
+	if a.present&accountrootBitWalletLocator != 0 && !(skipDefault && isZeroHexString(a.WalletLocator)) {
+		out["WalletLocator"] = a.WalletLocator
+	}
+	if a.present&accountrootBitWalletSize != 0 && !(skipDefault && a.WalletSize == 0) {
+		out["WalletSize"] = a.WalletSize
 	}
 	if a.present&accountrootBitMessageKey != 0 && !(skipDefault && a.MessageKey == "") {
 		out["MessageKey"] = a.MessageKey
@@ -1373,8 +1412,14 @@ func (a *AccountRoot) emitAll(out map[string]any, skipDefault bool) {
 	if a.present&accountrootBitTransferRate != 0 && !(skipDefault && a.TransferRate == 0) {
 		out["TransferRate"] = a.TransferRate
 	}
+	if a.present&accountrootBitDomain != 0 && !(skipDefault && a.Domain == "") {
+		out["Domain"] = a.Domain
+	}
 	if a.present&accountrootBitTickSize != 0 && !(skipDefault && a.TickSize == 0) {
 		out["TickSize"] = a.TickSize
+	}
+	if a.present&accountrootBitTicketCount != 0 && !(skipDefault && a.TicketCount == 0) {
+		out["TicketCount"] = a.TicketCount
 	}
 	if a.present&accountrootBitNFTokenMinter != 0 && !(skipDefault && a.NFTokenMinter == "") {
 		out["NFTokenMinter"] = a.NFTokenMinter
@@ -1388,14 +1433,14 @@ func (a *AccountRoot) emitAll(out map[string]any, skipDefault bool) {
 	if a.present&accountrootBitFirstNFTokenSequence != 0 && !(skipDefault && a.FirstNFTokenSequence == 0) {
 		out["FirstNFTokenSequence"] = a.FirstNFTokenSequence
 	}
-	if a.present&accountrootBitAccountTxnID != 0 && !(skipDefault && isZeroHexString(a.AccountTxnID)) {
-		out["AccountTxnID"] = a.AccountTxnID
+	if a.present&accountrootBitSponsoredOwnerCount != 0 && !(skipDefault && a.SponsoredOwnerCount == 0) {
+		out["SponsoredOwnerCount"] = a.SponsoredOwnerCount
 	}
-	if a.present&accountrootBitWalletLocator != 0 && !(skipDefault && isZeroHexString(a.WalletLocator)) {
-		out["WalletLocator"] = a.WalletLocator
+	if a.present&accountrootBitSponsoringOwnerCount != 0 && !(skipDefault && a.SponsoringOwnerCount == 0) {
+		out["SponsoringOwnerCount"] = a.SponsoringOwnerCount
 	}
-	if a.present&accountrootBitTicketCount != 0 && !(skipDefault && a.TicketCount == 0) {
-		out["TicketCount"] = a.TicketCount
+	if a.present&accountrootBitSponsoringAccountCount != 0 && !(skipDefault && a.SponsoringAccountCount == 0) {
+		out["SponsoringAccountCount"] = a.SponsoringAccountCount
 	}
 	if a.present&accountrootBitAMMID != 0 && !(skipDefault && isZeroHexString(a.AMMID)) {
 		out["AMMID"] = a.AMMID
@@ -1406,8 +1451,11 @@ func (a *AccountRoot) emitAll(out map[string]any, skipDefault bool) {
 	if a.present&accountrootBitLoanBrokerID != 0 && !(skipDefault && isZeroHexString(a.LoanBrokerID)) {
 		out["LoanBrokerID"] = a.LoanBrokerID
 	}
-	if a.present&accountrootBitWalletSize != 0 && !(skipDefault && a.WalletSize == 0) {
-		out["WalletSize"] = a.WalletSize
+	if a.present&accountrootBitFlags != 0 && !(skipDefault && a.Flags == 0) {
+		out["Flags"] = a.Flags
+	}
+	if a.present&accountrootBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(a.LedgerIndex)) {
+		out["LedgerIndex"] = a.LedgerIndex
 	}
 	if a.present&accountrootBitSponsor != 0 && !(skipDefault && a.Sponsor == "") {
 		out["Sponsor"] = a.Sponsor
@@ -1434,30 +1482,31 @@ func (a *AccountRoot) EmitPreviousFields(prev Entry, out map[string]any) {
 		return
 	}
 	emitIfChangedString(out, "Account", prv.Account, a.Account, prv.present&accountrootBitAccount, a.present&accountrootBitAccount)
-	emitIfChangedAmount(out, "Balance", prv.Balance, a.Balance, prv.present&accountrootBitBalance, a.present&accountrootBitBalance)
 	emitIfChangedUint32(out, "Sequence", prv.Sequence, a.Sequence, prv.present&accountrootBitSequence, a.present&accountrootBitSequence)
+	emitIfChangedAmount(out, "Balance", prv.Balance, a.Balance, prv.present&accountrootBitBalance, a.present&accountrootBitBalance)
 	emitIfChangedUint32(out, "OwnerCount", prv.OwnerCount, a.OwnerCount, prv.present&accountrootBitOwnerCount, a.present&accountrootBitOwnerCount)
-	emitIfChangedUint32(out, "SponsoredOwnerCount", prv.SponsoredOwnerCount, a.SponsoredOwnerCount, prv.present&accountrootBitSponsoredOwnerCount, a.present&accountrootBitSponsoredOwnerCount)
-	emitIfChangedUint32(out, "SponsoringOwnerCount", prv.SponsoringOwnerCount, a.SponsoringOwnerCount, prv.present&accountrootBitSponsoringOwnerCount, a.present&accountrootBitSponsoringOwnerCount)
-	emitIfChangedUint32(out, "SponsoringAccountCount", prv.SponsoringAccountCount, a.SponsoringAccountCount, prv.present&accountrootBitSponsoringAccountCount, a.present&accountrootBitSponsoringAccountCount)
-	emitIfChangedUint32(out, "Flags", prv.Flags, a.Flags, prv.present&accountrootBitFlags, a.present&accountrootBitFlags)
+	emitIfChangedString(out, "AccountTxnID", prv.AccountTxnID, a.AccountTxnID, prv.present&accountrootBitAccountTxnID, a.present&accountrootBitAccountTxnID)
 	emitIfChangedString(out, "RegularKey", prv.RegularKey, a.RegularKey, prv.present&accountrootBitRegularKey, a.present&accountrootBitRegularKey)
-	emitIfChangedString(out, "Domain", prv.Domain, a.Domain, prv.present&accountrootBitDomain, a.present&accountrootBitDomain)
 	emitIfChangedString(out, "EmailHash", prv.EmailHash, a.EmailHash, prv.present&accountrootBitEmailHash, a.present&accountrootBitEmailHash)
+	emitIfChangedString(out, "WalletLocator", prv.WalletLocator, a.WalletLocator, prv.present&accountrootBitWalletLocator, a.present&accountrootBitWalletLocator)
+	emitIfChangedUint32(out, "WalletSize", prv.WalletSize, a.WalletSize, prv.present&accountrootBitWalletSize, a.present&accountrootBitWalletSize)
 	emitIfChangedString(out, "MessageKey", prv.MessageKey, a.MessageKey, prv.present&accountrootBitMessageKey, a.present&accountrootBitMessageKey)
 	emitIfChangedUint32(out, "TransferRate", prv.TransferRate, a.TransferRate, prv.present&accountrootBitTransferRate, a.present&accountrootBitTransferRate)
+	emitIfChangedString(out, "Domain", prv.Domain, a.Domain, prv.present&accountrootBitDomain, a.present&accountrootBitDomain)
 	emitIfChangedInt(out, "TickSize", prv.TickSize, a.TickSize, prv.present&accountrootBitTickSize, a.present&accountrootBitTickSize)
+	emitIfChangedUint32(out, "TicketCount", prv.TicketCount, a.TicketCount, prv.present&accountrootBitTicketCount, a.present&accountrootBitTicketCount)
 	emitIfChangedString(out, "NFTokenMinter", prv.NFTokenMinter, a.NFTokenMinter, prv.present&accountrootBitNFTokenMinter, a.present&accountrootBitNFTokenMinter)
 	emitIfChangedUint32(out, "MintedNFTokens", prv.MintedNFTokens, a.MintedNFTokens, prv.present&accountrootBitMintedNFTokens, a.present&accountrootBitMintedNFTokens)
 	emitIfChangedUint32(out, "BurnedNFTokens", prv.BurnedNFTokens, a.BurnedNFTokens, prv.present&accountrootBitBurnedNFTokens, a.present&accountrootBitBurnedNFTokens)
 	emitIfChangedUint32(out, "FirstNFTokenSequence", prv.FirstNFTokenSequence, a.FirstNFTokenSequence, prv.present&accountrootBitFirstNFTokenSequence, a.present&accountrootBitFirstNFTokenSequence)
-	emitIfChangedString(out, "AccountTxnID", prv.AccountTxnID, a.AccountTxnID, prv.present&accountrootBitAccountTxnID, a.present&accountrootBitAccountTxnID)
-	emitIfChangedString(out, "WalletLocator", prv.WalletLocator, a.WalletLocator, prv.present&accountrootBitWalletLocator, a.present&accountrootBitWalletLocator)
-	emitIfChangedUint32(out, "TicketCount", prv.TicketCount, a.TicketCount, prv.present&accountrootBitTicketCount, a.present&accountrootBitTicketCount)
+	emitIfChangedUint32(out, "SponsoredOwnerCount", prv.SponsoredOwnerCount, a.SponsoredOwnerCount, prv.present&accountrootBitSponsoredOwnerCount, a.present&accountrootBitSponsoredOwnerCount)
+	emitIfChangedUint32(out, "SponsoringOwnerCount", prv.SponsoringOwnerCount, a.SponsoringOwnerCount, prv.present&accountrootBitSponsoringOwnerCount, a.present&accountrootBitSponsoringOwnerCount)
+	emitIfChangedUint32(out, "SponsoringAccountCount", prv.SponsoringAccountCount, a.SponsoringAccountCount, prv.present&accountrootBitSponsoringAccountCount, a.present&accountrootBitSponsoringAccountCount)
 	emitIfChangedString(out, "AMMID", prv.AMMID, a.AMMID, prv.present&accountrootBitAMMID, a.present&accountrootBitAMMID)
 	emitIfChangedString(out, "VaultID", prv.VaultID, a.VaultID, prv.present&accountrootBitVaultID, a.present&accountrootBitVaultID)
 	emitIfChangedString(out, "LoanBrokerID", prv.LoanBrokerID, a.LoanBrokerID, prv.present&accountrootBitLoanBrokerID, a.present&accountrootBitLoanBrokerID)
-	emitIfChangedUint32(out, "WalletSize", prv.WalletSize, a.WalletSize, prv.present&accountrootBitWalletSize, a.present&accountrootBitWalletSize)
+	emitIfChangedUint32(out, "Flags", prv.Flags, a.Flags, prv.present&accountrootBitFlags, a.present&accountrootBitFlags)
+	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, a.LedgerIndex, prv.present&accountrootBitLedgerIndex, a.present&accountrootBitLedgerIndex)
 	emitIfChangedString(out, "Sponsor", prv.Sponsor, a.Sponsor, prv.present&accountrootBitSponsor, a.present&accountrootBitSponsor)
 }
 
@@ -1470,35 +1519,29 @@ func (a *AccountRoot) EmitChangeOrigFields(out map[string]any) {
 	if a.present&accountrootBitAccount != 0 {
 		out["Account"] = a.Account
 	}
-	if a.present&accountrootBitBalance != 0 {
-		out["Balance"] = a.Balance
-	}
 	if a.present&accountrootBitSequence != 0 {
 		out["Sequence"] = a.Sequence
+	}
+	if a.present&accountrootBitBalance != 0 {
+		out["Balance"] = a.Balance
 	}
 	if a.present&accountrootBitOwnerCount != 0 {
 		out["OwnerCount"] = a.OwnerCount
 	}
-	if a.present&accountrootBitSponsoredOwnerCount != 0 {
-		out["SponsoredOwnerCount"] = a.SponsoredOwnerCount
-	}
-	if a.present&accountrootBitSponsoringOwnerCount != 0 {
-		out["SponsoringOwnerCount"] = a.SponsoringOwnerCount
-	}
-	if a.present&accountrootBitSponsoringAccountCount != 0 {
-		out["SponsoringAccountCount"] = a.SponsoringAccountCount
-	}
-	if a.present&accountrootBitFlags != 0 {
-		out["Flags"] = a.Flags
+	if a.present&accountrootBitAccountTxnID != 0 {
+		out["AccountTxnID"] = a.AccountTxnID
 	}
 	if a.present&accountrootBitRegularKey != 0 {
 		out["RegularKey"] = a.RegularKey
 	}
-	if a.present&accountrootBitDomain != 0 {
-		out["Domain"] = a.Domain
-	}
 	if a.present&accountrootBitEmailHash != 0 {
 		out["EmailHash"] = a.EmailHash
+	}
+	if a.present&accountrootBitWalletLocator != 0 {
+		out["WalletLocator"] = a.WalletLocator
+	}
+	if a.present&accountrootBitWalletSize != 0 {
+		out["WalletSize"] = a.WalletSize
 	}
 	if a.present&accountrootBitMessageKey != 0 {
 		out["MessageKey"] = a.MessageKey
@@ -1506,8 +1549,14 @@ func (a *AccountRoot) EmitChangeOrigFields(out map[string]any) {
 	if a.present&accountrootBitTransferRate != 0 {
 		out["TransferRate"] = a.TransferRate
 	}
+	if a.present&accountrootBitDomain != 0 {
+		out["Domain"] = a.Domain
+	}
 	if a.present&accountrootBitTickSize != 0 {
 		out["TickSize"] = a.TickSize
+	}
+	if a.present&accountrootBitTicketCount != 0 {
+		out["TicketCount"] = a.TicketCount
 	}
 	if a.present&accountrootBitNFTokenMinter != 0 {
 		out["NFTokenMinter"] = a.NFTokenMinter
@@ -1521,14 +1570,14 @@ func (a *AccountRoot) EmitChangeOrigFields(out map[string]any) {
 	if a.present&accountrootBitFirstNFTokenSequence != 0 {
 		out["FirstNFTokenSequence"] = a.FirstNFTokenSequence
 	}
-	if a.present&accountrootBitAccountTxnID != 0 {
-		out["AccountTxnID"] = a.AccountTxnID
+	if a.present&accountrootBitSponsoredOwnerCount != 0 {
+		out["SponsoredOwnerCount"] = a.SponsoredOwnerCount
 	}
-	if a.present&accountrootBitWalletLocator != 0 {
-		out["WalletLocator"] = a.WalletLocator
+	if a.present&accountrootBitSponsoringOwnerCount != 0 {
+		out["SponsoringOwnerCount"] = a.SponsoringOwnerCount
 	}
-	if a.present&accountrootBitTicketCount != 0 {
-		out["TicketCount"] = a.TicketCount
+	if a.present&accountrootBitSponsoringAccountCount != 0 {
+		out["SponsoringAccountCount"] = a.SponsoringAccountCount
 	}
 	if a.present&accountrootBitAMMID != 0 {
 		out["AMMID"] = a.AMMID
@@ -1539,8 +1588,11 @@ func (a *AccountRoot) EmitChangeOrigFields(out map[string]any) {
 	if a.present&accountrootBitLoanBrokerID != 0 {
 		out["LoanBrokerID"] = a.LoanBrokerID
 	}
-	if a.present&accountrootBitWalletSize != 0 {
-		out["WalletSize"] = a.WalletSize
+	if a.present&accountrootBitFlags != 0 {
+		out["Flags"] = a.Flags
+	}
+	if a.present&accountrootBitLedgerIndex != 0 {
+		out["LedgerIndex"] = a.LedgerIndex
 	}
 	if a.present&accountrootBitSponsor != 0 {
 		out["Sponsor"] = a.Sponsor
@@ -1579,7 +1631,7 @@ func (a *AccountRoot) PreviousTxn() (string, uint32) {
 }
 
 // ToMap returns the canonical JSON-map representation of the receiver,
-// suitable for binarycodec.EncodeBytes. Includes every present field —
+// suitable for binarycodec.EncodeDecodedFields. Includes every present field —
 // metadata-excluded fields (sMD_Never) too — plus the LedgerEntryType
 // header that every SLE blob carries.
 func (a *AccountRoot) ToMap() map[string]any {
@@ -1589,35 +1641,35 @@ func (a *AccountRoot) ToMap() map[string]any {
 	if a.present&accountrootBitAccount != 0 {
 		out["Account"] = a.Account
 	}
-	if a.present&accountrootBitBalance != 0 {
-		out["Balance"] = a.Balance
-	}
 	if a.present&accountrootBitSequence != 0 {
 		out["Sequence"] = a.Sequence
+	}
+	if a.present&accountrootBitBalance != 0 {
+		out["Balance"] = a.Balance
 	}
 	if a.present&accountrootBitOwnerCount != 0 {
 		out["OwnerCount"] = a.OwnerCount
 	}
-	if a.present&accountrootBitSponsoredOwnerCount != 0 {
-		out["SponsoredOwnerCount"] = a.SponsoredOwnerCount
+	if a.present&accountrootBitPreviousTxnID != 0 {
+		out["PreviousTxnID"] = a.PreviousTxnID
 	}
-	if a.present&accountrootBitSponsoringOwnerCount != 0 {
-		out["SponsoringOwnerCount"] = a.SponsoringOwnerCount
+	if a.present&accountrootBitPreviousTxnLgrSeq != 0 {
+		out["PreviousTxnLgrSeq"] = a.PreviousTxnLgrSeq
 	}
-	if a.present&accountrootBitSponsoringAccountCount != 0 {
-		out["SponsoringAccountCount"] = a.SponsoringAccountCount
-	}
-	if a.present&accountrootBitFlags != 0 {
-		out["Flags"] = a.Flags
+	if a.present&accountrootBitAccountTxnID != 0 {
+		out["AccountTxnID"] = a.AccountTxnID
 	}
 	if a.present&accountrootBitRegularKey != 0 {
 		out["RegularKey"] = a.RegularKey
 	}
-	if a.present&accountrootBitDomain != 0 {
-		out["Domain"] = a.Domain
-	}
 	if a.present&accountrootBitEmailHash != 0 {
 		out["EmailHash"] = a.EmailHash
+	}
+	if a.present&accountrootBitWalletLocator != 0 {
+		out["WalletLocator"] = a.WalletLocator
+	}
+	if a.present&accountrootBitWalletSize != 0 {
+		out["WalletSize"] = a.WalletSize
 	}
 	if a.present&accountrootBitMessageKey != 0 {
 		out["MessageKey"] = a.MessageKey
@@ -1625,8 +1677,14 @@ func (a *AccountRoot) ToMap() map[string]any {
 	if a.present&accountrootBitTransferRate != 0 {
 		out["TransferRate"] = a.TransferRate
 	}
+	if a.present&accountrootBitDomain != 0 {
+		out["Domain"] = a.Domain
+	}
 	if a.present&accountrootBitTickSize != 0 {
 		out["TickSize"] = a.TickSize
+	}
+	if a.present&accountrootBitTicketCount != 0 {
+		out["TicketCount"] = a.TicketCount
 	}
 	if a.present&accountrootBitNFTokenMinter != 0 {
 		out["NFTokenMinter"] = a.NFTokenMinter
@@ -1640,14 +1698,14 @@ func (a *AccountRoot) ToMap() map[string]any {
 	if a.present&accountrootBitFirstNFTokenSequence != 0 {
 		out["FirstNFTokenSequence"] = a.FirstNFTokenSequence
 	}
-	if a.present&accountrootBitAccountTxnID != 0 {
-		out["AccountTxnID"] = a.AccountTxnID
+	if a.present&accountrootBitSponsoredOwnerCount != 0 {
+		out["SponsoredOwnerCount"] = a.SponsoredOwnerCount
 	}
-	if a.present&accountrootBitWalletLocator != 0 {
-		out["WalletLocator"] = a.WalletLocator
+	if a.present&accountrootBitSponsoringOwnerCount != 0 {
+		out["SponsoringOwnerCount"] = a.SponsoringOwnerCount
 	}
-	if a.present&accountrootBitTicketCount != 0 {
-		out["TicketCount"] = a.TicketCount
+	if a.present&accountrootBitSponsoringAccountCount != 0 {
+		out["SponsoringAccountCount"] = a.SponsoringAccountCount
 	}
 	if a.present&accountrootBitAMMID != 0 {
 		out["AMMID"] = a.AMMID
@@ -1658,14 +1716,11 @@ func (a *AccountRoot) ToMap() map[string]any {
 	if a.present&accountrootBitLoanBrokerID != 0 {
 		out["LoanBrokerID"] = a.LoanBrokerID
 	}
-	if a.present&accountrootBitWalletSize != 0 {
-		out["WalletSize"] = a.WalletSize
+	if a.present&accountrootBitFlags != 0 {
+		out["Flags"] = a.Flags
 	}
-	if a.present&accountrootBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = a.PreviousTxnID
-	}
-	if a.present&accountrootBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = a.PreviousTxnLgrSeq
+	if a.present&accountrootBitLedgerIndex != 0 {
+		out["LedgerIndex"] = a.LedgerIndex
 	}
 	if a.present&accountrootBitSponsor != 0 {
 		out["Sponsor"] = a.Sponsor
@@ -1676,17 +1731,318 @@ func (a *AccountRoot) ToMap() map[string]any {
 // Encode serializes the receiver to canonical XRPL binary. Legacy decode
 // aliases and non-canonical input ordering are emitted in canonical form.
 func (a *AccountRoot) Encode() ([]byte, error) {
-	if err := a.validateRequired(); err != nil {
+	if err := a.validateEncode(); err != nil {
+		return nil, err
+	}
+	if a.hasXAddress() {
+		return a.encodeViaMap()
+	}
+	data, err := a.appendBinary(make([]byte, 0, a.encodedSizeHint()))
+	if encodeParityCheck {
+		verifyEncodeParity(a, data, err)
+	}
+	return data, err
+}
+
+// encodeViaMap is the reference encoder: it serializes ToMap through
+// binarycodec.EncodeDecodedFields. It is kept as the differential-test oracle for the
+// direct binary writer.
+func (a *AccountRoot) encodeViaMap() ([]byte, error) {
+	if err := a.validateEncode(); err != nil {
 		return nil, err
 	}
 	out := a.ToMap()
+	if a.decodedOverCap != nil {
+		out["Balance"] = a.balanceForEncode()
+	}
 	if a.present&accountrootBitPreviousTxnID == 0 {
 		out["PreviousTxnID"] = "0000000000000000000000000000000000000000000000000000000000000000"
 	}
 	if a.present&accountrootBitPreviousTxnLgrSeq == 0 {
 		out["PreviousTxnLgrSeq"] = uint32(0)
 	}
-	return binarycodec.EncodeBytes(out)
+	return binarycodec.EncodeDecodedFields(out)
+}
+
+// appendBinary appends the canonical binary form of the receiver to dst:
+// every present field, plus defaults for absent threading fields, in
+// (type code, field code) order.
+func (a *AccountRoot) appendBinary(dst []byte) ([]byte, error) {
+	var err error
+	dst = append(dst, 0x11, 0x00, 0x61)
+	if a.present&accountrootBitFlags != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), a.Flags)
+	}
+	if a.present&accountrootBitSequence != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x24), a.Sequence)
+	}
+	if a.present&accountrootBitPreviousTxnLgrSeq != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), a.PreviousTxnLgrSeq)
+	} else {
+		dst = append(dst, 0x25, 0, 0, 0, 0)
+	}
+	if a.present&accountrootBitTransferRate != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2B), a.TransferRate)
+	}
+	if a.present&accountrootBitWalletSize != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2C), a.WalletSize)
+	}
+	if a.present&accountrootBitOwnerCount != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2D), a.OwnerCount)
+	}
+	if a.present&accountrootBitTicketCount != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x28), a.TicketCount)
+	}
+	if a.present&accountrootBitMintedNFTokens != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x2B), a.MintedNFTokens)
+	}
+	if a.present&accountrootBitBurnedNFTokens != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x2C), a.BurnedNFTokens)
+	}
+	if a.present&accountrootBitFirstNFTokenSequence != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x32), a.FirstNFTokenSequence)
+	}
+	if a.present&accountrootBitSponsoredOwnerCount != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x46), a.SponsoredOwnerCount)
+	}
+	if a.present&accountrootBitSponsoringOwnerCount != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x47), a.SponsoringOwnerCount)
+	}
+	if a.present&accountrootBitSponsoringAccountCount != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x48), a.SponsoringAccountCount)
+	}
+	if a.present&accountrootBitEmailHash != 0 {
+		if dst, err = appendHash(append(dst, 0x41), a.EmailHash, 16); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitPreviousTxnID != 0 {
+		if dst, err = appendHash(append(dst, 0x55), a.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	} else {
+		dst = append(append(dst, 0x55), zeroHash[:]...)
+	}
+	if a.present&accountrootBitLedgerIndex != 0 {
+		if dst, err = appendHash(append(dst, 0x56), a.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitWalletLocator != 0 {
+		if dst, err = appendHash(append(dst, 0x57), a.WalletLocator, 32); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitAccountTxnID != 0 {
+		if dst, err = appendHash(append(dst, 0x59), a.AccountTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitAMMID != 0 {
+		if dst, err = appendHash(append(dst, 0x5E), a.AMMID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitVaultID != 0 {
+		if dst, err = appendHash(append(dst, 0x50, 0x23), a.VaultID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitLoanBrokerID != 0 {
+		if dst, err = appendHash(append(dst, 0x50, 0x25), a.LoanBrokerID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitBalance != 0 {
+		if dst, err = appendAmount(append(dst, 0x62), a.balanceForEncode()); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitMessageKey != 0 {
+		if dst, err = appendBlob(append(dst, 0x72), a.MessageKey); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitDomain != 0 {
+		if dst, err = appendBlob(append(dst, 0x77), a.Domain); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitAccount != 0 {
+		if dst, err = appendAccountID(append(dst, 0x81), a.Account); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitRegularKey != 0 {
+		if dst, err = appendAccountID(append(dst, 0x88), a.RegularKey); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitNFTokenMinter != 0 {
+		if dst, err = appendAccountID(append(dst, 0x89), a.NFTokenMinter); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitSponsor != 0 {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), a.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitTickSize != 0 {
+		if dst, err = appendUInt8(append(dst, 0x00, 0x10, 0x10), a.TickSize); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+// encodedSizeHint is the encoded length of the receiver, short only by the
+// nested objects and arrays it does not estimate.
+func (a *AccountRoot) encodedSizeHint() int {
+	size := 41
+	if a.present&accountrootBitFlags != 0 {
+		size += 5
+	}
+	if a.present&accountrootBitSequence != 0 {
+		size += 5
+	}
+	if a.present&accountrootBitTransferRate != 0 {
+		size += 5
+	}
+	if a.present&accountrootBitWalletSize != 0 {
+		size += 5
+	}
+	if a.present&accountrootBitOwnerCount != 0 {
+		size += 5
+	}
+	if a.present&accountrootBitTicketCount != 0 {
+		size += 6
+	}
+	if a.present&accountrootBitMintedNFTokens != 0 {
+		size += 6
+	}
+	if a.present&accountrootBitBurnedNFTokens != 0 {
+		size += 6
+	}
+	if a.present&accountrootBitFirstNFTokenSequence != 0 {
+		size += 6
+	}
+	if a.present&accountrootBitSponsoredOwnerCount != 0 {
+		size += 6
+	}
+	if a.present&accountrootBitSponsoringOwnerCount != 0 {
+		size += 6
+	}
+	if a.present&accountrootBitSponsoringAccountCount != 0 {
+		size += 6
+	}
+	if a.present&accountrootBitEmailHash != 0 {
+		size += 17
+	}
+	if a.present&accountrootBitLedgerIndex != 0 {
+		size += 33
+	}
+	if a.present&accountrootBitWalletLocator != 0 {
+		size += 33
+	}
+	if a.present&accountrootBitAccountTxnID != 0 {
+		size += 33
+	}
+	if a.present&accountrootBitAMMID != 0 {
+		size += 33
+	}
+	if a.present&accountrootBitVaultID != 0 {
+		size += 34
+	}
+	if a.present&accountrootBitLoanBrokerID != 0 {
+		size += 34
+	}
+	if a.present&accountrootBitBalance != 0 {
+		size += 1 + amountEncodedLen(a.Balance)
+	}
+	if a.present&accountrootBitMessageKey != 0 {
+		size += 1 + blobEncodedLen(a.MessageKey)
+	}
+	if a.present&accountrootBitDomain != 0 {
+		size += 1 + blobEncodedLen(a.Domain)
+	}
+	if a.present&accountrootBitAccount != 0 {
+		size += 1 + accountIDEncodedLen(a.Account)
+	}
+	if a.present&accountrootBitRegularKey != 0 {
+		size += 1 + accountIDEncodedLen(a.RegularKey)
+	}
+	if a.present&accountrootBitNFTokenMinter != 0 {
+		size += 1 + accountIDEncodedLen(a.NFTokenMinter)
+	}
+	if a.present&accountrootBitSponsor != 0 {
+		size += 2 + accountIDEncodedLen(a.Sponsor)
+	}
+	if a.present&accountrootBitTickSize != 0 {
+		size += 4
+	}
+	return size
+}
+
+// hasXAddress reports whether a present top-level string value is an
+// X-address. The map encoder rewrites those, and may add a tag field, so such
+// entries are encoded through it.
+func (a *AccountRoot) hasXAddress() bool {
+	if a.present&accountrootBitEmailHash != 0 && isXAddress(a.EmailHash) {
+		return true
+	}
+	if a.present&accountrootBitPreviousTxnID != 0 && isXAddress(a.PreviousTxnID) {
+		return true
+	}
+	if a.present&accountrootBitLedgerIndex != 0 && isXAddress(a.LedgerIndex) {
+		return true
+	}
+	if a.present&accountrootBitWalletLocator != 0 && isXAddress(a.WalletLocator) {
+		return true
+	}
+	if a.present&accountrootBitAccountTxnID != 0 && isXAddress(a.AccountTxnID) {
+		return true
+	}
+	if a.present&accountrootBitAMMID != 0 && isXAddress(a.AMMID) {
+		return true
+	}
+	if a.present&accountrootBitVaultID != 0 && isXAddress(a.VaultID) {
+		return true
+	}
+	if a.present&accountrootBitLoanBrokerID != 0 && isXAddress(a.LoanBrokerID) {
+		return true
+	}
+	if a.present&accountrootBitBalance != 0 && isXAddressValue(a.Balance) {
+		return true
+	}
+	if a.present&accountrootBitMessageKey != 0 && isXAddress(a.MessageKey) {
+		return true
+	}
+	if a.present&accountrootBitDomain != 0 && isXAddress(a.Domain) {
+		return true
+	}
+	if a.present&accountrootBitAccount != 0 && isXAddress(a.Account) {
+		return true
+	}
+	if a.present&accountrootBitRegularKey != 0 && isXAddress(a.RegularKey) {
+		return true
+	}
+	if a.present&accountrootBitNFTokenMinter != 0 && isXAddress(a.NFTokenMinter) {
+		return true
+	}
+	if a.present&accountrootBitSponsor != 0 && isXAddress(a.Sponsor) {
+		return true
+	}
+	return false
+}
+
+// validateEncode runs the checks shared by every encoder before any field is
+// serialized.
+func (a *AccountRoot) validateEncode() error {
+	if err := a.validateRequired(); err != nil {
+		return err
+	}
+	return nil
 }
 
 // Hash returns the SHAMap account-state leaf hash for this entry,

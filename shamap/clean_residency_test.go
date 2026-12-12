@@ -17,6 +17,14 @@ type cleanResidencyFamily struct {
 	storeErr error
 }
 
+func (c *CleanResidency) lookup(hash [32]byte) (mapNode, bool) {
+	return c.lookupForPolicy(hash, ReadForeground)
+}
+
+func (c *CleanResidency) insertForGeneration(generation uint64, hash [32]byte, body prefixNodeBody) {
+	c.insertForPolicy(generation, hash, body, ReadForeground)
+}
+
 func (f *cleanResidencyFamily) Fetch(ctx context.Context, hash [32]byte) ([]byte, error) {
 	f.fetches.Add(1)
 	return f.memoryFamily.Fetch(ctx, hash)

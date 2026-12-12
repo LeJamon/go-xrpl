@@ -279,24 +279,6 @@ func ensureOwnerDirContains(t *testing.T, ledger *mockLedgerView, account [20]by
 	ledger.entries[dirK.Key] = data
 }
 
-// addBookDir creates a book directory entry so BookExists can find it.
-func addBookDir(t *testing.T, ledger *mockLedgerView, takerPays, takerGets payment.Issue) {
-	addBookDirWithDomain(t, ledger, takerPays, takerGets, nil)
-}
-
-func addBookDirWithDomain(t *testing.T, ledger *mockLedgerView, takerPays, takerGets payment.Issue, domainID *[32]byte) {
-	t.Helper()
-	base := keylet.BookBase(bookSide(takerPays), bookSide(takerGets), domainID)
-	k := keylet.Quality(base, 1)
-
-	dir := &state.DirectoryNode{
-		RootIndex: k.Key,
-	}
-	data, err := state.SerializeDirectoryNode(dir, true)
-	require.NoError(t, err, "serialize BookDir")
-	ledger.entries[k.Key] = data
-}
-
 // Test 1: Path type tables
 
 func TestPathTable_Entries(t *testing.T) {
@@ -437,12 +419,6 @@ func TestClassifyPayment_EmptySrcCurrencyIsXRP(t *testing.T) {
 }
 
 // Test 3: RippleLineCache
-
-func TestRippleLineCache_GetLedger(t *testing.T) {
-	ledger := newMockLedger()
-	cache := NewRippleLineCache(ledger)
-	require.Equal(t, ledger, cache.GetLedger())
-}
 
 func TestRippleLineCache_EmptyAccount(t *testing.T) {
 	ledger := newMockLedger()
@@ -805,55 +781,6 @@ func TestBookIndex_IsBookToXRP(t *testing.T) {
 
 	eurIssue := payment.Issue{Currency: "EUR", Issuer: gw}
 	require.False(t, bi.IsBookToXRP(eurIssue), "no book from EUR to XRP")
-}
-
-func TestBookIndex_BookExists(t *testing.T) {
-	ledger := newMockLedger()
-	gw := testAccountID(3)
-
-	xrpIssue := payment.Issue{Currency: "XRP"}
-	usdIssue := payment.Issue{Currency: "USD", Issuer: gw}
-
-	addBookDir(t, ledger, xrpIssue, usdIssue)
-
-	bi := NewBookIndex(ledger)
-	require.True(t, bi.BookExists(xrpIssue, usdIssue), "book directory should exist")
-	require.False(t, bi.BookExists(usdIssue, xrpIssue), "reverse book should not exist")
-}
-
-func TestBookIndexBookExistsUsesPermissionedDomain(t *testing.T) {
-	ledger := newMockLedger()
-	gw := testAccountID(3)
-	xrpIssue := payment.Issue{Currency: "XRP"}
-	usdIssue := payment.Issue{Currency: "USD", Issuer: gw}
-	domainID := [32]byte{31: 1}
-	addBookDirWithDomain(t, ledger, xrpIssue, usdIssue, &domainID)
-
-	restricted := newBookIndexForDomain(ledger, &domainID)
-	require.True(t, restricted.BookExists(xrpIssue, usdIssue))
-	require.False(t, NewBookIndex(ledger).BookExists(xrpIssue, usdIssue))
-}
-
-// TestBookIndex_BookExists_HexCurrency is a regression test for the old
-// currencyTo20 hex gap: 40-char hex currencies were encoded as all-zeros (the
-// XRP currency), so every distinct hex currency collided onto the same book
-// key. keylet.CurrencyBytes decodes the hex, so the books stay distinct.
-func TestBookIndex_BookExists_HexCurrency(t *testing.T) {
-	ledger := newMockLedger()
-	gw := testAccountID(3)
-
-	xrpIssue := payment.Issue{Currency: "XRP"}
-	hexA := payment.Issue{Currency: "0158415500000000C1F76FF6ECB0BAC600000000", Issuer: gw}
-	hexB := payment.Issue{Currency: "025841550000000000000000000000000000BEEF", Issuer: gw}
-
-	addBookDir(t, ledger, hexA, xrpIssue)
-
-	bi := NewBookIndex(ledger)
-	require.True(t, bi.BookExists(hexA, xrpIssue), "the hex-A book must be found")
-	require.False(t, bi.BookExists(hexB, xrpIssue),
-		"a distinct hex currency must not collide onto the hex-A book key")
-	require.False(t, bi.BookExists(xrpIssue, xrpIssue),
-		"an XRP book must not collide onto a hex-currency book key")
 }
 
 func TestBookIndex_LazyBuild(t *testing.T) {
@@ -1529,6 +1456,30 @@ func TestGetPathLiquidityDoesNotReuseConsumedOffer(t *testing.T) {
 	require.Zero(t, liquidity.Compare(payment.ToEitherAmount(takerGets)))
 }
 
+func TestGetPathLiquidityKeepsOfferReserveAcrossProbes(t *testing.T) {
+	ledger := newMockLedger()
+	issuer, maker, dst := testAccountID(1), testAccountID(2), testAccountID(3)
+	addAccount(t, ledger, issuer, 100_000_000, 0)
+	addAccount(t, ledger, dst, 100_000_000, 0)
+	addAccountWithOwnerCount(t, ledger, maker, 20_000_000, 0, 3)
+	addRippleState(t, ledger, issuer, maker, "USD", 0, 0, 100, 0)
+	usd := func(value float64) state.Amount {
+		return state.NewIssuedAmountFromFloat64(value, "USD", testAccountAddress(issuer))
+	}
+	for i, price := range []float64{4, 8} {
+		sequence := uint32(i + 1)
+		addOfferToBook(t, ledger, maker, sequence, usd(price), state.NewXRPAmountFromInt(4_000_000), [32]byte{})
+		ensureOwnerDirContains(t, ledger, maker, keylet.Offer(maker, sequence).Key)
+	}
+
+	pf := NewPathfinder(ledger, NewRippleLineCache(ledger), issuer, dst,
+		state.NewXRPAmountFromInt(8_000_000), usd(12), "USD", issuer, false)
+	path := []payment.PathStep{{Currency: "XRP", Type: 0x10}}
+	liquidity, _, ok := pf.getPathLiquidity(path, state.NewXRPAmountFromInt(4_000_000))
+	require.True(t, ok)
+	require.Equal(t, payment.NewXRPEitherAmount(4_000_000), liquidity)
+}
+
 func TestShouldRetryWithFullLiquidityPath(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -1712,22 +1663,6 @@ func TestNewPathRequest_WithSendMax(t *testing.T) {
 
 	pr := NewPathRequest(src, dst, dstAmt, &sendMax, nil, false)
 	require.NotNil(t, pr.sendMax)
-}
-
-// Test 18: AccountExists
-
-func TestAccountExists_Exists(t *testing.T) {
-	ledger := newMockLedger()
-	acct := testAccountID(1)
-	addAccount(t, ledger, acct, 10000000000, 0)
-
-	require.True(t, AccountExists(ledger, acct))
-}
-
-func TestAccountExists_DoesNotExist(t *testing.T) {
-	ledger := newMockLedger()
-	acct := testAccountID(1)
-	require.False(t, AccountExists(ledger, acct))
 }
 
 // Test 19: addPathsForType memoization
@@ -2456,29 +2391,18 @@ func TestPathRank_MixedCriteria(t *testing.T) {
 	require.Equal(t, 0, ranks[2].Index, "worst quality last despite high liquidity")
 }
 
-// Test 34: FindPaths — XRP destination when dest doesn't exist
-
-func TestFindPaths_DestNotExist_XRPAllowed(t *testing.T) {
-	// XRP payments to non-existent destination may still proceed
-	// (account can be created if amount >= reserve)
+func TestFindPathsNewAccountReserve(t *testing.T) {
 	ledger := newMockLedger()
-	src := testAccountID(1)
-	dst := testAccountID(2)
+	src, dst := testAccountID(1), testAccountID(2)
+	addAccount(t, ledger, src, 10_000_000_000, 0)
+	reserve := int64(drops.DefaultReserveBase)
 
-	addAccount(t, ledger, src, 10000000000, 0)
-	// dst NOT in ledger
-
-	cache := NewRippleLineCache(ledger)
-	dstAmt := state.NewXRPAmountFromInt(1000000)
-
-	pf := NewPathfinder(ledger, cache, src, dst,
-		dstAmt, state.NewXRPAmountFromInt(2000000),
-		"XRP", [20]byte{}, false,
-	)
-
-	result := pf.FindPaths(testSearchLevel)
-	// XRP-to-XRP pathfinding should succeed even when dest doesn't exist
-	require.True(t, result, "XRP payment to non-existent dest should not fail at pathfinding stage")
+	for _, amount := range []int64{reserve - 1, reserve, reserve + 1} {
+		dstAmount := state.NewXRPAmountFromInt(amount)
+		pf := NewPathfinder(ledger, NewRippleLineCache(ledger), src, dst,
+			dstAmount, dstAmount, "XRP", [20]byte{}, false)
+		require.Equal(t, amount >= reserve, pf.FindPaths(testSearchLevel), "destination amount %d", amount)
+	}
 }
 
 // Test 35: buildPathFindTrustLine balance negation
@@ -2651,12 +2575,56 @@ func TestNewPathRequest_WithSourceCurrencies(t *testing.T) {
 	require.True(t, pr.convertAll)
 }
 
-// Test 39: CompletePaths and PathRanks accessors
+func TestPathRequestResultSourceAssetCountDeduplicates(t *testing.T) {
+	src := testAccountID(1)
+	dst := testAccountID(2)
+	issuer := testAccountID(3)
+	request := NewPathRequest(src, dst, state.NewXRPAmountFromInt(1), nil, []payment.Issue{
+		{Currency: "USD", Issuer: issuer},
+		{Currency: "USD", Issuer: issuer},
+		{Currency: "EUR", Issuer: issuer},
+	}, false)
 
-func TestPathfinder_Accessors(t *testing.T) {
-	pf := &Pathfinder{}
-	require.Nil(t, pf.CompletePaths(), "new pathfinder should have nil complete paths")
-	require.Nil(t, pf.PathRanks(), "new pathfinder should have nil path ranks")
+	result := request.Execute(newMockLedger())
+	require.False(t, result.Failed)
+	require.Equal(t, 2, result.SourceAssetCount)
+}
+
+func TestPathRequestResultSourceAssetCountSurvivesNoAlternatives(t *testing.T) {
+	src := testAccountID(1)
+	dst := testAccountID(2)
+	request := NewPathRequest(src, dst, state.NewXRPAmountFromInt(1), nil, []payment.Issue{
+		{Currency: "USD", Issuer: testAccountID(3)},
+	}, false)
+
+	result := request.Execute(newMockLedger())
+	require.False(t, result.Failed)
+	require.Empty(t, result.Alternatives)
+	require.Equal(t, 1, result.SourceAssetCount)
+}
+
+func TestPathRequestResultSourceAssetCountIncludesAutoDiscoveredAssets(t *testing.T) {
+	ledger := newMockLedger()
+	src := testAccountID(1)
+	dst := testAccountID(2)
+	peer := testAccountID(3)
+	for _, account := range [][20]byte{src, dst, peer} {
+		addAccount(t, ledger, account, 10_000_000_000, 0)
+	}
+	low, high := src, peer
+	if compareAccountIDs(low, high) > 0 {
+		low, high = high, low
+	}
+	balance := 50.0
+	if low != src {
+		balance = -balance
+	}
+	addRippleState(t, ledger, low, high, "USD", balance, 1000, 1000, 0)
+
+	request := NewPathRequest(src, dst, state.NewXRPAmountFromInt(1), nil, nil, false)
+	result := request.Execute(ledger)
+	require.False(t, result.Failed)
+	require.Equal(t, 2, result.SourceAssetCount)
 }
 
 // Test 40: isNoRippleOut with single-step path from source

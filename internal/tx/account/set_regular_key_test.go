@@ -167,9 +167,17 @@ func TestSetRegularKeyHelperMethods(t *testing.T) {
 	t.Run("ClearKey", func(t *testing.T) {
 		tx := signerlist.NewSetRegularKey("rAlice")
 		tx.SetKey("rBob")
+		tx.SetPresentFields(map[string]bool{"RegularKey": true})
 		tx.ClearKey()
 		if tx.RegularKey != "" {
 			t.Errorf("expected RegularKey to be empty, got %v", tx.RegularKey)
+		}
+		fields, err := tx.Flatten()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := fields["RegularKey"]; ok {
+			t.Error("cleared RegularKey is still present on the wire")
 		}
 	})
 

@@ -12,31 +12,31 @@ import (
 )
 
 func TestHeaderDiscoveryLateCanceledReplyDoesNotChargePeer(t *testing.T) {
-	r, sender := makeRouterWithBadDataRecorder(t)
-	base := r.adaptor.LedgerService().GetClosedLedger()
+	f := newRouterFixture(t, withReplaySupport(), withUNL())
+	base := f.svc.GetClosedLedger()
 	parent := base
 	var target standardReplayTestLink
 	for range 30 {
 		target = buildAlternativeReplaySuccessor(t, parent, time.Second)
 		parent = target.ledger
 	}
-	svc := r.adaptor.LedgerService()
+	svc := f.svc
 	signTime := base.CloseTime()
 	svc.SetValidatedLedgerAt(base.Sequence(), base.Hash(), signTime)
 	svc.SetValidatedLedgerAgeClock(func() time.Time { return signTime.Add(90 * time.Second) })
-	require.False(t, r.invalidFutureLedgerSequence(target.seq))
-	startTestHeaderDiscovery(t, r, base.Sequence(), target, 7, catchupSourceQuorum)
-	r.catchupReplay.cancelHeaderDiscovery()
-	sendTestHeaderReply(t, r, 7, target)
-	require.Empty(t, sender.getBadDataCalls())
-	require.Nil(t, r.catchupReplay.headerDiscovery)
-	_, published := r.catchupReplay.lookupSeqHash(target.seq)
+	require.False(t, f.router.invalidFutureLedgerSequence(target.seq))
+	startTestHeaderDiscovery(t, f.router, base.Sequence(), target, 7, catchupSourceQuorum)
+	f.router.catchupReplay.headerDiscovery.Cancel()
+	sendTestHeaderReply(t, f.router, 7, target)
+	require.Empty(t, f.net.calls("IncPeerBadData"))
+	require.Nil(t, f.router.catchupReplay.headerDiscovery.session)
+	_, published := f.router.catchupReplay.view.SeqHash(target.seq)
 	require.False(t, published)
 }
 
 func TestRequestedRecoveryTransactionReplyRespectsValidationWindow(t *testing.T) {
-	r, sender := makeRouterWithBadDataRecorder(t)
-	seq := r.adaptor.LedgerService().GetValidatedLedgerIndex() + 30
+	f := newRouterFixture(t, withReplaySupport(), withUNL())
+	seq := f.svc.GetValidatedLedgerIndex() + 30
 	paymentService := closedLedgerWithPayment(t)
 	t.Cleanup(paymentService.Stop)
 	paymentLedger := paymentService.GetClosedLedger()
@@ -48,70 +48,69 @@ func TestRequestedRecoveryTransactionReplyRespectsValidationWindow(t *testing.T)
 	wire, err := txMap.WalkWireNodes()
 	require.NoError(t, err)
 	require.Greater(t, len(wire), 1)
-	il := inbound.New(hash, seq, 7, r.logger, inbound.WithTransactionOnly())
+	il := inbound.New(hash, seq, 7, f.router.logger, inbound.WithTransactionOnly())
 	require.NoError(t, il.GotBase([]message.LedgerNode{
 		{NodeData: header.AddRaw(h, false)}, {}, {NodeData: wire[0].Data},
 	}))
 	require.False(t, il.IsComplete())
-	r.catchupReplay.recordValidationCatchupTarget(seq, hash, 7, catchupSourceQuorum)
-	r.catchupReplay.fetchTracker.Track(il)
-	require.True(t, r.invalidFutureLedgerSequence(seq))
+	f.router.catchupReplay.recordValidationCatchupTarget(seq, hash, 7, catchupSourceQuorum)
+	f.router.catchupReplay.fetchTracker.Track(il)
+	require.True(t, f.router.invalidFutureLedgerSequence(seq))
 	data := &message.LedgerData{
 		LedgerHash: hash[:], LedgerSeq: seq, InfoType: message.LedgerInfoTxNode,
 	}
 	for _, node := range wire[1:] {
 		data.Nodes = append(data.Nodes, message.LedgerNode{NodeID: node.NodeID, NodeData: node.Data})
 	}
-	r.handleMessage(&peermanagement.InboundMessage{
+	f.router.handleMessage(&peermanagement.InboundMessage{
 		PeerID: 7, Type: message.TypeLedgerData, Payload: encodePayload(t, data),
 	})
-	bad := sender.getBadDataCalls()
-	require.Len(t, bad, 1)
-	require.Equal(t, "ledger-data-sequence", bad[0].reason)
+	bad := f.net.calls("IncPeerBadData")
+	require.Empty(t, bad)
 	require.False(t, il.IsComplete())
-	svc := r.adaptor.LedgerService()
+	svc := f.svc
 	base := svc.GetValidatedLedger()
 	signTime := base.CloseTime()
 	svc.SetValidatedLedgerAt(base.Sequence(), base.Hash(), signTime)
 	svc.SetValidatedLedgerAgeClock(func() time.Time { return signTime.Add(90 * time.Second) })
-	require.False(t, r.invalidFutureLedgerSequence(seq))
-	r.handleMessage(&peermanagement.InboundMessage{
+	require.False(t, f.router.invalidFutureLedgerSequence(seq))
+	f.router.handleMessage(&peermanagement.InboundMessage{
 		PeerID: 7, Type: message.TypeLedgerData, Payload: encodePayload(t, data),
 	})
-	require.Len(t, sender.getBadDataCalls(), 1)
+	require.Empty(t, f.net.calls("IncPeerBadData"))
 	require.True(t, il.IsComplete())
 }
 
 func TestHeaderDiscoveryReplacesWeakerAcquiredBranch(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
-	base := svc.GetClosedLedger()
+	f := newRouterFixture(t, withReplaySupport())
+	base := f.svc.GetClosedLedger()
 	first := buildAlternativeReplaySuccessor(t, base, time.Second)
 	second := buildAlternativeReplaySuccessor(t, first.ledger, time.Second)
 	old := buildAlternativeReplaySuccessor(t, base, 2*time.Second)
-	r.catchupReplay.recordAcquiredSeqHash(old.seq, old.hash, base.Hash())
-	startTestHeaderDiscovery(t, r, base.Sequence(), second, 7, catchupSourceQuorum)
-	sendTestHeaderReply(t, r, 7, second)
-	sendTestHeaderReply(t, r, 7, first)
-	entry, known := r.catchupReplay.lookupSeqHash(first.seq)
+	f.router.catchupReplay.recordAcquiredSeqHash(old.seq, old.hash, base.Hash())
+	startTestHeaderDiscovery(t, f.router, base.Sequence(), second, 7, catchupSourceQuorum)
+	sendTestHeaderReply(t, f.router, 7, second)
+	sendTestHeaderReply(t, f.router, 7, first)
+	entry, known := f.router.catchupReplay.view.SeqHash(first.seq)
 	require.True(t, known)
 	require.Equal(t, first.hash, entry.hash)
-	require.True(t, r.catchupReplay.recoveryAnchorReachesTarget(base.Sequence(), base.Hash(), second.hash))
+	require.True(t, f.router.catchupReplay.view.Reaches(base.Sequence(), base.Hash(), second.hash))
 }
 
 func TestHeaderDiscoveryRetiresSameTargetFullStatePivot(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
-	base := svc.GetClosedLedger()
+	f := newRouterFixture(t, withReplaySupport())
+	base := f.svc.GetClosedLedger()
 	target := buildAlternativeReplaySuccessor(t, base, time.Second)
-	require.True(t, r.catchupReplay.beginFrozenPivotRecovery(target.seq, target.hash, 7))
-	acquisition := r.catchupReplay.fetchTracker.Find(target.hash)
+	require.True(t, f.router.catchupReplay.beginFrozenPivotRecovery(target.seq, target.hash, 7))
+	acquisition := f.router.catchupReplay.fetchTracker.Find(target.hash)
 	require.NotNil(t, acquisition)
 	require.False(t, acquisition.TransactionOnly())
-	require.True(t, r.catchupReplay.standardReplay.active)
-	startTestHeaderDiscovery(t, r, base.Sequence(), target, 7, catchupSourceQuorum)
-	require.False(t, r.catchupReplay.standardReplay.active)
-	require.Nil(t, r.catchupReplay.fetchTracker.Find(target.hash))
-	sendTestHeaderReply(t, r, 7, target)
-	entry, known := r.catchupReplay.lookupSeqHash(target.seq)
+	require.True(t, f.router.catchupReplay.standardReplay.isActive())
+	startTestHeaderDiscovery(t, f.router, base.Sequence(), target, 7, catchupSourceQuorum)
+	require.False(t, f.router.catchupReplay.standardReplay.isActive())
+	require.Nil(t, f.router.catchupReplay.fetchTracker.Find(target.hash))
+	sendTestHeaderReply(t, f.router, 7, target)
+	entry, known := f.router.catchupReplay.view.SeqHash(target.seq)
 	require.True(t, known)
 	require.Equal(t, target.hash, entry.hash)
 }

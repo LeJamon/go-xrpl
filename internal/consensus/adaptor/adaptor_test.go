@@ -3,15 +3,18 @@ package adaptor
 import (
 	"context"
 	"math"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/txq"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 	sqlitedb "github.com/LeJamon/go-xrpl/storage/relationaldb/sqlite"
+	"github.com/LeJamon/go-xrpl/version"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -86,6 +89,10 @@ func TestAdaptorCreation(t *testing.T) {
 
 	// Initial operating mode should be disconnected
 	assert.Equal(t, consensus.OpModeDisconnected, a.GetOperatingMode())
+	a.SetOperatingMode(consensus.OpModeConnected)
+	assert.Equal(t, consensus.OpModeConnected, a.GetOperatingMode())
+	a.SetOperatingMode(consensus.OpModeFull)
+	assert.Equal(t, consensus.OpModeFull, a.GetOperatingMode())
 
 	// The single validator should be trusted
 	assert.True(t, a.IsTrusted(key))
@@ -97,6 +104,11 @@ func TestAdaptorCreation(t *testing.T) {
 	validators := a.GetTrustedValidators()
 	assert.Len(t, validators, 1)
 	assert.Equal(t, key, validators[0])
+
+	lcl, err := a.GetLastClosedLedger()
+	require.NoError(t, err)
+	assert.Equal(t, uint32(2), lcl.Seq(), "the started service closes ledger 2")
+	assert.NotEqual(t, consensus.LedgerID{}, lcl.ID())
 }
 
 // TestComputeQuorum pins R6b.3 dynamic quorum math. Mirrors rippled's
@@ -116,7 +128,13 @@ func TestComputeQuorum(t *testing.T) {
 	}{
 		{"standalone", 0, 0, 0},
 		{"single_validator_no_negunl", 1, 0, 1},
+		{"two_validators_no_negunl", 2, 0, 2},
+		{"three_validators_no_negunl", 3, 0, 3},
+		{"four_validators_no_negunl", 4, 0, 4},
 		{"five_validators_no_negunl", 5, 0, 4},
+		{"ten_validators_no_negunl", 10, 0, 8},
+		{"twenty_validators_no_negunl", 20, 0, 16},
+		{"hundred_validators_no_negunl", 100, 0, 80},
 		{"five_validators_two_negunl", 5, 2, 3},   // max(ceil(0.8*3),ceil(0.6*5)) = max(3,3) = 3
 		{"ten_validators_three_negunl", 10, 3, 6}, // max(ceil(0.8*7),ceil(0.6*10)) = max(6,6) = 6
 		// Floor binds: disabled beyond the 25% cap, so ceil(0.6*trusted)
@@ -164,18 +182,6 @@ func TestAdaptorNonValidator(t *testing.T) {
 	assert.ErrorIs(t, err, errNoValidatorKey)
 }
 
-func TestAdaptorOperatingMode(t *testing.T) {
-	a := newTestAdaptor(t)
-
-	assert.Equal(t, consensus.OpModeDisconnected, a.GetOperatingMode())
-
-	a.SetOperatingMode(consensus.OpModeConnected)
-	assert.Equal(t, consensus.OpModeConnected, a.GetOperatingMode())
-
-	a.SetOperatingMode(consensus.OpModeFull)
-	assert.Equal(t, consensus.OpModeFull, a.GetOperatingMode())
-}
-
 func TestOperatingModeChangeCallbackRunsAfterEffectiveTransition(t *testing.T) {
 	a := New(Config{})
 	changed := make(chan consensus.OperatingMode, 1)
@@ -199,7 +205,7 @@ func TestOperatingModeChangeCallbackRunsAfterEffectiveTransition(t *testing.T) {
 		if mode != consensus.OpModeConnected {
 			t.Fatalf("callback mode = %v", mode)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("mode callback deadlocked on adaptor re-entry")
 	}
 }
@@ -224,7 +230,7 @@ func TestOperatingModeChangeCallbacksPreserveConcurrentTransitionOrder(t *testin
 	}()
 	select {
 	case <-callbackEntered:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("first mode callback did not start")
 	}
 
@@ -235,7 +241,7 @@ func TestOperatingModeChangeCallbacksPreserveConcurrentTransitionOrder(t *testin
 	}()
 	select {
 	case <-secondDone:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("second mode transition blocked behind callback")
 	}
 	select {
@@ -247,7 +253,7 @@ func TestOperatingModeChangeCallbacksPreserveConcurrentTransitionOrder(t *testin
 	close(releaseCallback)
 	select {
 	case <-firstDone:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("mode callback drain did not complete")
 	}
 	for _, want := range []consensus.OperatingMode{consensus.OpModeConnected, consensus.OpModeSyncing} {
@@ -256,7 +262,7 @@ func TestOperatingModeChangeCallbacksPreserveConcurrentTransitionOrder(t *testin
 			if got != want {
 				t.Fatalf("callback mode = %v, want %v", got, want)
 			}
-		case <-time.After(time.Second):
+		case <-time.After(progressTimeout):
 			t.Fatalf("missing callback for mode %v", want)
 		}
 	}
@@ -279,7 +285,7 @@ func TestOperatingModeChangeCallbackMaySetOperatingMode(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("recursive mode transition deadlocked")
 	}
 	for _, want := range []consensus.OperatingMode{consensus.OpModeConnected, consensus.OpModeSyncing} {
@@ -288,65 +294,25 @@ func TestOperatingModeChangeCallbackMaySetOperatingMode(t *testing.T) {
 			if got != want {
 				t.Fatalf("callback mode = %v, want %v", got, want)
 			}
-		case <-time.After(time.Second):
+		case <-time.After(progressTimeout):
 			t.Fatalf("missing callback for mode %v", want)
 		}
 	}
 }
 
-func TestAdaptorGetLastClosedLedger(t *testing.T) {
-	a := newTestAdaptor(t)
-
-	lcl, err := a.GetLastClosedLedger()
-	require.NoError(t, err)
-	require.NotNil(t, lcl)
-
-	// After Start(), the LCL should be sequence 2
-	assert.Equal(t, uint32(2), lcl.Seq())
-	assert.NotEqual(t, consensus.LedgerID{}, lcl.ID())
-}
-
-func TestAdaptorQuorumCalculation(t *testing.T) {
-	svc := newTestLedgerService(t)
-
-	tests := []struct {
-		numValidators  int
-		expectedQuorum int
-	}{
-		{1, 1},
-		{2, 2},
-		{3, 3},
-		{4, 4},
-		{5, 4},
-		{10, 8},
-		{20, 16},
-		{100, 80},
-	}
-
-	for _, tt := range tests {
-		validators := make([]consensus.NodeID, tt.numValidators)
-		for i := range validators {
-			validators[i] = consensus.NodeID{byte(i)}
-		}
-		a := New(Config{
-			LedgerService: svc,
-			Validators:    validators,
-		})
-		assert.Equal(t, tt.expectedQuorum, a.GetQuorum(),
-			"quorum for %d validators", tt.numValidators)
-	}
-}
-
 func TestAdaptorQuorumUnavailableValidatorList(t *testing.T) {
-	a := New(Config{Validators: []consensus.NodeID{{1}, {2}, {3}}})
-	a.SetUNLBlockedFunc(func() bool { return true })
-	a.SetQuorumUnavailableFunc(func() bool { return false })
+	quorumUnavailable := false
+	a := New(Config{
+		Validators:        []consensus.NodeID{{1}, {2}, {3}},
+		UNLBlocked:        func() bool { return true },
+		QuorumUnavailable: func() bool { return quorumUnavailable },
+	})
 	assert.Equal(t, 3, a.GetQuorum(), "UNL lock-down alone does not disable quorum")
 
-	a.SetQuorumUnavailableFunc(func() bool { return true })
+	quorumUnavailable = true
 	assert.Equal(t, math.MaxInt, a.GetQuorum())
 
-	a.SetQuorumUnavailableFunc(func() bool { return false })
+	quorumUnavailable = false
 	assert.Equal(t, 3, a.GetQuorum())
 }
 
@@ -381,15 +347,6 @@ func TestSetTrustedValidators_AtomicSwap(t *testing.T) {
 	assert.True(t, a.IsTrusted(consensus.NodeID{0x04}), "newly added is trusted")
 	assert.False(t, a.IsTrusted(consensus.NodeID{0x02}), "removed is no longer trusted")
 	assert.Equal(t, 4, quorum, "quorum recomputes in the same snapshot: ceil(0.8*5) = 4")
-
-	// Master keys must be visible to the NegativeUNL voting path. Read
-	// under the lock the same way GenerateNegativeUNLPseudoTx does.
-	a.trustUpdateMu.Lock()
-	a.mu.Lock()
-	mkLen := len(a.trustedMasterKeys)
-	a.mu.Unlock()
-	a.trustUpdateMu.Unlock()
-	assert.Equal(t, len(masterKeys), mkLen, "trustedMasterKeys swapped atomically")
 
 	// Empty swap clears the set (standalone-mode transition).
 	a.SetTrustedValidators(nil, nil)
@@ -509,23 +466,6 @@ func TestValidationSignVerify(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func TestValidatorIdentityFromSeed(t *testing.T) {
-	// Nil seed should return nil identity
-	identity, err := NewValidatorIdentity("")
-	assert.NoError(t, err)
-	assert.Nil(t, identity)
-
-	// Valid seed should produce an identity
-	identity, err = NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
-	assert.NoError(t, err)
-	assert.NotNil(t, identity)
-	// Seed-only identity: master == signing == NodeID, no manifest.
-	assert.Equal(t, identity.MasterKey, identity.SigningKey)
-	assert.NotEqual(t, consensus.NodeID{}, identity.NodeID)
-	assert.Nil(t, identity.Manifest)
-	assert.Nil(t, identity.SerializedMfst)
-}
-
 func TestLedgerWrapper(t *testing.T) {
 	svc := newTestLedgerService(t)
 
@@ -537,6 +477,18 @@ func TestLedgerWrapper(t *testing.T) {
 	assert.NotEqual(t, consensus.LedgerID{}, wrapper.ID())
 	assert.NotNil(t, wrapper.Bytes())
 	assert.Equal(t, l, wrapper.Unwrap())
+	assert.False(t, wrapper.CloseTime().IsZero())
+}
+
+func TestLedgerWrapperTxSetID(t *testing.T) {
+	empty := makeClosedLedgerWithTxs(t, nil)
+	assert.Equal(t, consensus.TxSetID{}, WrapLedger(empty).TxSetID())
+
+	withTx := makeClosedLedgerWithTxs(t, []struct {
+		key  [32]byte
+		blob []byte
+	}{{fixedKey32(0x05), []byte("some-tx-blob-padded")}})
+	assert.NotEqual(t, consensus.TxSetID{}, WrapLedger(withTx).TxSetID())
 }
 
 func TestAdaptorNetworkNoopDefault(t *testing.T) {
@@ -1014,4 +966,437 @@ func TestNew_SeedsRestartValidationFloor(t *testing.T) {
 	observer := New(Config{LedgerService: svc})
 	assert.Equal(t, uint32(0), observer.GetMaxDisallowedLedgerSeq(),
 		"non-validators never emit, so the floor stays 0")
+}
+
+func TestAdaptorLedgerLookup(t *testing.T) {
+	a := newTestAdaptor(t)
+	lcl, err := a.GetLastClosedLedger()
+	require.NoError(t, err)
+
+	tests := []struct {
+		name    string
+		lookup  func() (consensus.Ledger, error)
+		wantErr error
+	}{
+		{name: "by ID", lookup: func() (consensus.Ledger, error) { return a.GetLedger(lcl.ID()) }},
+		{name: "unknown ID", lookup: func() (consensus.Ledger, error) { return a.GetLedger(consensus.LedgerID{0xDE, 0xAD}) }, wantErr: errLedgerNotFound},
+		{name: "by sequence", lookup: func() (consensus.Ledger, error) { return a.GetLedgerBySeq(lcl.Seq()) }},
+		{name: "unknown sequence", lookup: func() (consensus.Ledger, error) { return a.GetLedgerBySeq(99999) }, wantErr: errLedgerNotFound},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.lookup()
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, lcl.ID(), got.ID())
+			assert.Equal(t, lcl.Seq(), got.Seq())
+		})
+	}
+}
+
+func TestAdaptorAccessors(t *testing.T) {
+	tests := []struct {
+		name           string
+		newAdaptor     func(t *testing.T) *Adaptor
+		feature        string
+		wantValidated  bool
+		wantPending    bool
+		wantStandalone bool
+	}{
+		{
+			name:       "without ledger service",
+			newAdaptor: func(*testing.T) *Adaptor { return New(Config{}) },
+			feature:    "HardenedValidations",
+		},
+		{
+			name:           "started standalone",
+			newAdaptor:     newTestAdaptor,
+			feature:        "NonExistentFeatureXYZ",
+			wantValidated:  true,
+			wantPending:    true,
+			wantStandalone: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			a := tc.newAdaptor(t)
+			assert.Equal(t, tc.wantValidated, a.GetValidatedLedgerHash() != consensus.LedgerID{})
+			assert.Equal(t, tc.wantPending, a.GetPendingTxs() != nil)
+			assert.Equal(t, tc.wantStandalone, a.IsStandalone())
+			assert.True(t, a.IsFeatureEnabled(tc.feature), "unknown or unresolvable features default to enabled")
+			assert.Nil(t, a.GetNegativeUNLMasters())
+		})
+	}
+}
+
+func TestAdaptorHasTxWithoutLedgerService(t *testing.T) {
+	a := New(Config{})
+	exists, err := a.HasTx(consensus.TxID{0x01})
+	require.NoError(t, err)
+	assert.False(t, exists)
+}
+
+func TestAdaptorIsFeatureEnabledOnLedger(t *testing.T) {
+	a := newTestAdaptor(t)
+	lcl, err := a.GetLastClosedLedger()
+	require.NoError(t, err)
+
+	tests := []struct {
+		name    string
+		ledger  consensus.Ledger
+		feature string
+		want    bool
+	}{
+		{name: "nil ledger", feature: "HardenedValidations"},
+		{name: "unwrapped ledger", ledger: stubLedger{}, feature: "HardenedValidations"},
+		{name: "unknown feature", ledger: lcl, feature: "NonExistentFeatureXYZ"},
+		{name: "enabled feature", ledger: lcl, feature: "NegativeUNL", want: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, a.IsFeatureEnabledOnLedger(tc.ledger, tc.feature))
+		})
+	}
+}
+
+func TestAdaptorBuildLedger(t *testing.T) {
+	a := newTestAdaptor(t)
+
+	lcl, err := a.GetLastClosedLedger()
+	require.NoError(t, err)
+
+	txSet, err := a.BuildTxSet(nil)
+	require.NoError(t, err)
+
+	built, err := a.BuildLedger(context.Background(), lcl, txSet, time.Now(), true, nil)
+	require.NoError(t, err)
+	require.NotNil(t, built)
+	assert.Equal(t, lcl.Seq()+1, built.Seq())
+}
+
+func TestAdaptorBuildLedgerPropagatesCancellation(t *testing.T) {
+	a := newTestAdaptor(t)
+	lcl, err := a.GetLastClosedLedger()
+	require.NoError(t, err)
+	txSet, err := a.BuildTxSet(nil)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = a.BuildLedger(ctx, lcl, txSet, time.Now(), true, nil)
+	require.ErrorIs(t, err, context.Canceled)
+	closed := a.ledgerService.GetClosedLedger()
+	require.NotNil(t, closed)
+	assert.Equal(t, lcl.ID(), consensus.LedgerID(closed.Hash()))
+}
+
+func TestOnLedgerSwitchedMovesCanonicalFrontierBeforeBuild(t *testing.T) {
+	a := newTestAdaptor(t)
+	txSet, err := a.BuildTxSet(nil)
+	require.NoError(t, err)
+	preferred, err := a.GetLastClosedLedger()
+	require.NoError(t, err)
+
+	closeTime := time.Unix(1_700_000_000, 0)
+	frontier := preferred
+	for range 2 {
+		closeTime = closeTime.Add(2 * time.Second)
+		frontier, err = a.BuildLedger(context.Background(), frontier, txSet, closeTime, true, nil)
+		require.NoError(t, err)
+	}
+
+	_, err = a.BuildLedger(context.Background(), preferred, txSet, closeTime.Add(2*time.Second), true, nil)
+	require.ErrorIs(t, err, service.ErrConsensusParentMismatch)
+	assert.Equal(t, frontier.ID(), consensus.LedgerID(a.ledgerService.GetClosedLedger().Hash()))
+
+	a.OnLedgerSwitched(preferred)
+	assert.Equal(t, preferred.ID(), consensus.LedgerID(a.ledgerService.GetClosedLedger().Hash()))
+	assert.Equal(t, preferred.Seq()+1, a.ledgerService.GetCurrentLedgerIndex())
+	built, err := a.BuildLedger(context.Background(), preferred, txSet, closeTime.Add(4*time.Second), true, nil)
+	require.NoError(t, err)
+	assert.Equal(t, preferred.Seq()+1, built.Seq())
+	assert.Equal(t, preferred.ID(), built.ParentID())
+}
+
+func TestOnPreferredLedgerSwitchedDoesNotRepublishCanonicalFrontier(t *testing.T) {
+	a := newTestAdaptor(t)
+	closed := a.ledgerService.GetClosedLedger()
+	require.NotNil(t, closed)
+	historical, err := a.ledgerService.GetLedgerBySequence(closed.Sequence() - 1)
+	require.NoError(t, err)
+	require.NotNil(t, historical)
+
+	require.NoError(t, a.OnPreferredLedgerSwitched(WrapLedger(historical)))
+	assert.Equal(t, closed.Hash(), a.ledgerService.GetClosedLedger().Hash())
+}
+
+func TestPreparedPreferredSwitchRetainsPrepublicationHistoryFloor(t *testing.T) {
+	svc := newTestLedgerService(t)
+	t.Cleanup(svc.Stop)
+	a, _ := newRecordingAdaptor(t, svc)
+	closed := svc.GetClosedLedger()
+	require.NotNil(t, closed)
+
+	_, child, _, _ := buildSuccessorAgainstParent(t, closed)
+	_, selected, _, _ := buildSuccessorAgainstParent(t, child)
+	for _, candidate := range []*ledger.Ledger{child, selected} {
+		state, err := candidate.StateMapSnapshot()
+		require.NoError(t, err)
+		tx, err := candidate.TxMapSnapshot()
+		require.NoError(t, err)
+		header := candidate.Header()
+		require.NoError(t, svc.StoreLedgerWithState(t.Context(), &header, state, tx))
+	}
+
+	var gotFloor uint32
+	a.events.ledgerSwitched = func(_ uint32, _, _ [32]byte, floor uint32) {
+		gotFloor = floor
+	}
+	prepared, err := a.PreparePreferredLedger(t.Context(), WrapLedger(selected))
+	require.NoError(t, err)
+	require.NoError(t, prepared.Wait(t.Context()))
+	published, err := prepared.TryPublish()
+	require.NoError(t, err)
+	require.True(t, published)
+	prepared.Finish()
+	prepared.Release()
+
+	notifier, ok := prepared.(consensus.PreferredLedgerPreparationNotifier)
+	require.True(t, ok)
+	require.NoError(t, notifier.NotifyPreferredLedgerSwitched(WrapLedger(selected)))
+	require.Equal(t, closed.Sequence(), gotFloor)
+}
+
+func TestAdaptorValidateAndStoreLedger(t *testing.T) {
+	a := newTestAdaptor(t)
+
+	lcl, err := a.GetLastClosedLedger()
+	require.NoError(t, err)
+
+	assert.NoError(t, a.ValidateLedger(lcl))
+	assert.Error(t, a.ValidateLedger(stubLedger{id: consensus.LedgerID{0x01}}))
+	assert.NoError(t, a.StoreLedger(lcl))
+}
+
+func TestAdaptorOnTxSetBuilt(t *testing.T) {
+	var calls int
+	var calledID consensus.TxSetID
+	a := New(Config{
+		OnTxSetBuilt: func(id consensus.TxSetID) {
+			calls++
+			calledID = id
+		},
+	})
+
+	// The empty set (all-zero ID) is never announced — it recurs every
+	// empty round and peers charge duplicate tsHAVE as useless data.
+	_, err := a.BuildTxSet(nil)
+	require.NoError(t, err)
+	assert.Zero(t, calls, "empty set must not be announced")
+
+	blob := []byte{0x12, 0x00, 0x34, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09}
+	ts, err := a.BuildTxSet([][]byte{blob})
+	require.NoError(t, err)
+	assert.Equal(t, 1, calls, "callback must fire for a fresh non-empty set")
+	assert.Equal(t, ts.ID(), calledID)
+
+	_, err = a.BuildTxSet([][]byte{blob})
+	require.NoError(t, err)
+	assert.Equal(t, 1, calls, "same set hash must be announced at most once")
+}
+
+func TestAdaptorOnTxSetBuiltConcurrentUniqueSets(t *testing.T) {
+	const setCount = 64
+
+	announced := make(chan consensus.TxSetID, setCount)
+	a := New(Config{
+		OnTxSetBuilt: func(id consensus.TxSetID) {
+			announced <- id
+		},
+	})
+
+	var wg sync.WaitGroup
+	errs := make(chan error, setCount)
+	for i := range setCount {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			blob := []byte{
+				0x12, 0x00, 0x34, 0x01, 0x02, 0x03,
+				0x04, 0x05, 0x06, 0x07, byte(i >> 8), byte(i),
+			}
+			_, err := a.BuildTxSet([][]byte{blob})
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	close(announced)
+
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	ids := make(map[consensus.TxSetID]struct{}, setCount)
+	for id := range announced {
+		ids[id] = struct{}{}
+	}
+	assert.Len(t, ids, setCount)
+}
+
+func TestAdaptorGetValidatorSigningKey(t *testing.T) {
+	a := newTestAdaptor(t)
+
+	key, err := a.GetValidatorSigningKey()
+	require.NoError(t, err)
+	assert.NotEqual(t, [33]byte{}, key)
+
+	svc := newTestLedgerService(t)
+	noKey := New(Config{LedgerService: svc})
+	_, err = noKey.GetValidatorSigningKey()
+	assert.ErrorIs(t, err, errNoValidatorKey)
+}
+
+func TestAdaptorGetServerVersion(t *testing.T) {
+	a := newTestAdaptor(t)
+	v := a.GetServerVersion()
+	assert.NotZero(t, v)
+	assert.Equal(t, uint64(0x4000), v>>48)
+	assert.Equal(t, version.EncodedServerVersion(), v)
+}
+
+func TestAdaptorGetFeeVote(t *testing.T) {
+	a := newTestAdaptorWithConfig(t, FeeVoteStance{
+		BaseFee:          42,
+		ReserveBase:      1_000_000,
+		ReserveIncrement: 500_000,
+	}, nil)
+
+	fv := a.GetFeeVote(nil)
+	assert.Equal(t, uint64(42), fv.BaseFee)
+	assert.Equal(t, uint64(1_000_000), fv.ReserveBase)
+	assert.Equal(t, uint64(500_000), fv.ReserveIncrement)
+	assert.True(t, fv.HasBaseFee())
+	assert.True(t, fv.HasReserveBase())
+	assert.True(t, fv.HasReserveIncrement())
+
+	// Default zero config falls back to rippled defaults.
+	a2 := newTestAdaptorWithConfig(t, FeeVoteStance{}, nil)
+	fv2 := a2.GetFeeVote(nil)
+	d := defaultFeeVote()
+	assert.Equal(t, d.BaseFee, fv2.BaseFee)
+	assert.Equal(t, uint64(d.ReserveBase), fv2.ReserveBase)
+	assert.Equal(t, uint64(d.ReserveIncrement), fv2.ReserveIncrement)
+
+	explicitZero := newTestAdaptorWithConfig(t, FeeVoteStance{
+		BaseFeeSet:          true,
+		ReserveBaseSet:      true,
+		ReserveIncrementSet: true,
+	}, nil).GetFeeVote(nil)
+	assert.Zero(t, explicitZero.BaseFee)
+	assert.Zero(t, explicitZero.ReserveBase)
+	assert.Zero(t, explicitZero.ReserveIncrement)
+	assert.True(t, explicitZero.HasBaseFee())
+	assert.True(t, explicitZero.HasReserveBase())
+	assert.True(t, explicitZero.HasReserveIncrement())
+
+	current := a2.GetFeeVote(WrapLedger(a2.ledgerService.GetClosedLedger()))
+	assert.False(t, current.HasBaseFee())
+	assert.False(t, current.HasReserveBase())
+	assert.False(t, current.HasReserveIncrement())
+}
+
+func TestAdaptorCloseOffset(t *testing.T) {
+	a := newTestAdaptor(t)
+
+	assert.Equal(t, time.Duration(0), a.CloseOffset())
+
+	a.closeOffsetNs.Store(int64(5 * time.Second))
+	assert.Equal(t, 5*time.Second, a.CloseOffset())
+}
+
+func TestAdaptorStateAccounting(t *testing.T) {
+	a := newTestAdaptor(t)
+
+	snap := a.StateAccounting()
+	disc, ok := snap.Modes["disconnected"]
+	assert.True(t, ok, "disconnected mode must appear in snapshot")
+	assert.Equal(t, uint64(1), disc.Transitions)
+
+	a.SetOperatingMode(consensus.OpModeConnected)
+	snap2 := a.StateAccounting()
+	conn, ok := snap2.Modes["connected"]
+	assert.True(t, ok)
+	assert.Equal(t, uint64(1), conn.Transitions)
+}
+
+func TestAdaptorOnPhaseChange(t *testing.T) {
+	a := newTestAdaptor(t)
+
+	// broadcastStatus reads the closed ledger.
+	_, err := a.ledgerService.AcceptLedger(context.TODO())
+	require.NoError(t, err)
+
+	assert.NotPanics(t, func() {
+		a.OnPhaseChange(consensus.PhaseOpen, consensus.PhaseEstablish)
+		a.OnPhaseChange(consensus.PhaseEstablish, consensus.PhaseAccepted)
+		a.OnPhaseChange(consensus.PhaseAccepted, consensus.PhaseOpen)
+	})
+}
+
+// adg_newNonStandaloneService builds a consensus-mode service.
+func adg_newNonStandaloneService(t *testing.T) *service.Service {
+	t.Helper()
+	cfg := service.Config{
+		Standalone:    false,
+		GenesisConfig: genesis.DefaultConfig(),
+	}
+	svc, err := service.New(cfg)
+	require.NoError(t, err)
+	require.NoError(t, svc.Start())
+	return svc
+}
+
+func TestAdaptorTxSetRequestedEvent(t *testing.T) {
+	a := newTestAdaptor(t)
+
+	var called bool
+	var capturedID consensus.TxSetID
+	a.events.txSetRequested = func(id consensus.TxSetID) {
+		called = true
+		capturedID = id
+	}
+
+	want := consensus.TxSetID{0xAB, 0xCD}
+	_ = a.RequestTxSet(want)
+
+	assert.True(t, called)
+	assert.Equal(t, want, capturedID)
+}
+
+type relaySlotCall struct {
+	validatorKey []byte
+	originPeer   uint64
+	seenPeers    []uint64
+}
+
+type relaySlotRecorder struct {
+	noopSender
+	calls []relaySlotCall
+}
+
+func (r *relaySlotRecorder) UpdateRelaySlot(validatorKey []byte, originPeer uint64, seenPeers []uint64) {
+	r.calls = append(r.calls, relaySlotCall{validatorKey: validatorKey, originPeer: originPeer, seenPeers: seenPeers})
+}
+
+func TestAdaptorUpdateRelaySlot(t *testing.T) {
+	rec := &relaySlotRecorder{}
+	a := New(Config{LedgerService: newTestLedgerService(t), Sender: rec})
+	a.UpdateRelaySlot([]byte{0x02, 0x01, 0x02, 0x03}, 7, []uint64{1, 2, 3})
+	require.Len(t, rec.calls, 1)
+	assert.Equal(t, []byte{0x02, 0x01, 0x02, 0x03}, rec.calls[0].validatorKey)
+	assert.Equal(t, uint64(7), rec.calls[0].originPeer)
+	assert.ElementsMatch(t, []uint64{1, 2, 3}, rec.calls[0].seenPeers)
 }

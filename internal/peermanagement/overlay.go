@@ -46,11 +46,20 @@ type Overlay struct {
 	// instanceCookie: immutable post-New, lock-free.
 	instanceCookie uint64
 
-	// Higher-layer callbacks (avoid importing internal/ledger here).
-	providersMu         sync.RWMutex
-	ledgerHintProvider  func() (LedgerHints, bool)
-	validLedgerProvider func() (seq uint32, age time.Duration, ok bool)
-	httpProviders       HTTPProviders
+	// Higher-layer hooks fixed by New from Config (avoid importing
+	// internal/ledger here). Immutable afterwards, so read without locking;
+	// each is nil-safe.
+	ledgerHintProvider   func() (LedgerHints, bool)
+	validLedgerProvider  func() (seq uint32, age time.Duration, ok bool)
+	txRecordProvider     func(hash [32]byte) (TxRecord, bool)
+	nodeObjectProvider   func(hash [32]byte) ([]byte, bool)
+	clusterFeeSink       func(fee uint32)
+	localLoadFeeProvider func() (uint32, time.Duration)
+
+	// providersMu guards the late-bound hooks below. Their implementers are
+	// built from the overlay itself, so they cannot be supplied to New.
+	providersMu   sync.RWMutex
+	httpProviders HTTPProviders
 	// peerStatusPublisher: optional sink for pubPeerStatus updates.
 	// Wired by the RPC layer to broadcast over the peer_status
 	// WebSocket subscription. nil-safe — no-op when unset (tests,
@@ -136,11 +145,20 @@ type Overlay struct {
 	messages                 chan *InboundMessage
 	txMessages               chan *InboundMessage
 	// manifestMessages is fed directly by peer read loops with bounded
-	// backpressure. Signature verification is intentionally isolated from both
-	// the overlay event loop and the consensus router.
-	manifestMessages  chan *InboundMessage
-	inboundReadBudget *readBudget
-	manifestSpoolDir  string
+	// admission. Signature verification is intentionally isolated from both the
+	// overlay event loop and the consensus router.
+	manifestMessages       chan *InboundMessage
+	manifestQueueMu        sync.Mutex
+	manifestByPeer         map[PeerID]int
+	manifestDeadPeers      map[PeerID]int
+	manifestQueued         int
+	manifestQueuedBytes    uint64
+	manifestQueueHighWater uint64
+	manifestOverflowDrops  uint64
+	manifestDeadPeerDrops  uint64
+	manifestPerPeerCapHits uint64
+	inboundReadBudget      *readBudget
+	manifestSpoolDir       string
 
 	// ledgerData carries acquisition replies (mtLEDGER_DATA, by-hash objects,
 	// and replay/proof-path responses) on a bounded backpressure path. This
@@ -167,43 +185,6 @@ type Overlay struct {
 	// contract as onPeerDisconnect: runs on the event loop, must not
 	// block. Guarded by providersMu.
 	onPeerConnect func(PeerID)
-
-	// txProvider is the legacy open-ledger-only lookup retained for embedded
-	// callers. Production wiring uses txRecordProvider so queued transactions
-	// are included in reduce-relay replies. Guarded by providersMu.
-	txProvider func(hash [32]byte) ([]byte, bool)
-
-	// txRecordProvider is the authoritative transaction-cache lookup used by
-	// reduce-relay replies. It includes queued transactions, which are not part
-	// of the open-ledger view exposed by txProvider.
-	txRecordProvider func(hash [32]byte) (TxRecord, bool)
-
-	// nodeObjectProvider returns the raw node-store blob for a content
-	// hash. Wired by the server at startup so the generic TMGetObjectByHash serve
-	// path (handleGetObjectsMessage → serveGetObjects) can answer a
-	// peer's by-hash query without importing storage/nodestore lifecycle
-	// into this package. nil-safe — the serve path drops without
-	// charging when unwired (an overlay deployed without a backing
-	// store, or tests). Guarded by providersMu.
-	nodeObjectProvider func(hash [32]byte) ([]byte, bool)
-
-	// openLedgerHashesProvider is retained for compatibility with older
-	// embedded callers; per-peer deferred queues now drive
-	// TMHaveTransactions emission. Guarded by providersMu.
-	openLedgerHashesProvider func() [][32]byte
-
-	// clusterFeeSink is invoked by handleClusterMessage after the
-	// registry-update loop with the median LoadFee across members
-	// reported within the last cluster-fee window. nil-safe — the
-	// inbound handler skips the median computation when unwired.
-	// Guarded by providersMu.
-	clusterFeeSink func(fee uint32)
-
-	// localLoadFeeProvider returns the local node's current load fee and
-	// validated-ledger age. Wired into sendClusterUpdate so stale nodes
-	// advertise zero load. nil-safe — sendClusterUpdate falls back to 0
-	// when unwired. Guarded by providersMu.
-	localLoadFeeProvider func() (uint32, time.Duration)
 
 	// localNodeIdentity is the raw 33-byte compressed NodePublic of
 	// THIS node. Used by the cluster timer to insert ourselves into
@@ -481,7 +462,6 @@ func (o *Overlay) NotePeerHasTxSet(peerID PeerID, hash [32]byte) bool {
 	return false
 }
 
-// SetLedgerHintProvider wires the hint source; nil suppresses headers.
 // generateInstanceCookie draws a cookie uniform in [1, MaxUint64];
 // only 0 is rejected.
 func generateInstanceCookie() (uint64, error) {
@@ -540,15 +520,6 @@ func (o *Overlay) selectMessageCharge(evt *Event, fee resource.Charge, chargeCon
 
 func (o *Overlay) selectMessageChargeReason(evt *Event, reason string) {
 	o.selectMessageCharge(evt, chargeForReason(reason), reason)
-}
-
-// peerNegotiatedLedgerReplay reports whether the peer identified by
-// peerID advertised the ledger-replay feature during handshake. Used
-// to gate serving mtREPLAY_DELTA_REQ and mtPROOF_PATH_REQ: these
-// frames from a peer that didn't negotiate the feature indicate a
-// protocol violation.
-func (o *Overlay) peerNegotiatedLedgerReplay(peerID PeerID) bool {
-	return o.PeerSupports(peerID, FeatureLedgerReplay)
 }
 
 // PeerSupports reports whether the peer identified by peerID has
@@ -769,7 +740,9 @@ func New(opts ...Option) (*Overlay, error) {
 		consensusControlMessages: make(chan *InboundMessage, messageBufferSize(cfg.MessageBufferSize)),
 		messages:                 make(chan *InboundMessage, messageBufferSize(cfg.MessageBufferSize)),
 		txMessages:               make(chan *InboundMessage, txLaneBufferSize(cfg.MaxTransactions)),
-		manifestMessages:         make(chan *InboundMessage, manifestMessageBufferSize(cfg.MaxPeers)),
+		manifestMessages:         make(chan *InboundMessage, manifestQueueMaxMessages),
+		manifestByPeer:           make(map[PeerID]int),
+		manifestDeadPeers:        make(map[PeerID]int),
 		inboundReadBudget:        newReadBudget(cfg.InboundRetainedBytes),
 		manifestSpoolDir:         manifestSpoolDir,
 		ledgerData:               make(chan *InboundMessage, DefaultLedgerDataBufferSize),
@@ -782,7 +755,16 @@ func New(opts ...Option) (*Overlay, error) {
 		outboundSem:              make(chan struct{}, outboundCap),
 		resourceManager:          resource.NewManagerWithLimits(cfg.Clock, nil, cfg.ResourceLimits),
 		outboundBudget:           newOutboundBudget(cfg.OutboundRetainedBytes, cfg.MaxPeers),
+		ledgerHintProvider:       cfg.LedgerHintProvider,
+		validLedgerProvider:      cfg.ValidLedgerProvider,
+		txRecordProvider:         cfg.TxRecordProvider,
+		nodeObjectProvider:       cfg.NodeObjectProvider,
+		clusterFeeSink:           cfg.ClusterFeeSink,
+		localLoadFeeProvider:     cfg.LocalLoadFeeProvider,
 	}
+	o.inboundReadBudget.parent = cfg.InboundMemory
+	o.outboundBudget.parent = cfg.OutboundMemory
+	o.outboundBudget.criticalParent = cfg.OutboundCriticalMemory
 	if identity != nil {
 		o.localNodeIdentity = identity.PublicKey()
 	}
@@ -1125,6 +1107,20 @@ func (o *Overlay) releaseQueuedInbound() {
 			}
 		}
 	}
+	drainManifestMessages := func(messages <-chan *InboundMessage) {
+		for {
+			select {
+			case msg, ok := <-messages:
+				if !ok {
+					return
+				}
+				o.DequeueManifest(msg)
+				_ = msg.Close()
+			default:
+				return
+			}
+		}
+	}
 
 	drainEvents(o.events)
 	drainEvents(o.consensusEvents)
@@ -1134,7 +1130,7 @@ func (o *Overlay) releaseQueuedInbound() {
 	drainMessages(o.consensusControlMessages)
 	drainMessages(o.messages)
 	drainMessages(o.txMessages)
-	drainMessages(o.manifestMessages)
+	drainManifestMessages(o.manifestMessages)
 	drainMessages(o.ledgerData)
 }
 
@@ -1188,7 +1184,7 @@ func (o *Overlay) consensusControlEventLoop(ctx context.Context) error {
 }
 
 func (o *Overlay) submitServeForPeerOwned(
-	peerID PeerID,
+	evt Event,
 	admission resource.Charge,
 	job func(context.Context),
 	discard func(),
@@ -1196,60 +1192,55 @@ func (o *Overlay) submitServeForPeerOwned(
 	if job == nil {
 		return false
 	}
+	peerID := evt.PeerID
 	peer, exists := o.getPeer(peerID)
 	if peerID != 0 && !exists {
 		return false
 	}
-	if exists && peer.closed.Load() {
-		return false
-	}
-	if exists && admission.Cost() > 0 {
-		peer.Charge(admission, "serve request admission")
-	}
 	o.lifecycleMu.Lock()
-	scheduler := o.serveScheduler
-	serveCtx := o.ctx
-	lifecycleState := o.lifecycleState
-	o.lifecycleMu.Unlock()
-	if lifecycleState == overlayLifecycleStopping || lifecycleState == overlayLifecycleStopped {
+	if o.lifecycleState == overlayLifecycleStopping || o.lifecycleState == overlayLifecycleStopped {
+		o.lifecycleMu.Unlock()
 		o.droppedServeJobs.Add(1)
-		if exists {
-			peer.Charge(resource.FeeRequestNoReply(), "serve scheduler stopped")
-		}
 		return false
-	}
-	if scheduler == nil {
-		if exists {
-			peer.sendMu.RLock()
-			closed := peer.closed.Load() || peer.gracefulClosing
-			peer.sendMu.RUnlock()
-			if closed {
-				return false
-			}
-		}
-		job(context.Background())
-		return true
 	}
 	if exists {
 		peer.sendMu.RLock()
 		if peer.closed.Load() || peer.gracefulClosing {
 			peer.sendMu.RUnlock()
+			o.lifecycleMu.Unlock()
 			return false
 		}
-		accepted := scheduler.SubmitOwned(serveCtx, peerID, job, discard)
-		peer.sendMu.RUnlock()
-		if accepted {
-			return true
-		}
-	} else if scheduler.SubmitOwned(serveCtx, peerID, job, discard) {
-		return true
 	}
-	o.droppedServeJobs.Add(1)
+	scheduler := o.serveScheduler
+	result := serveAccepted
+	if scheduler != nil {
+		result = scheduler.submitOwned(o.ctx, peerID, 0, job, discard)
+	}
 	if exists {
-		peer.Charge(resource.FeeRequestNoReply(), "serve scheduler saturated")
+		peer.sendMu.RUnlock()
 	}
-	slog.Debug("serve job dropped: scheduler saturated", "t", "Overlay", "peer", peerID)
-	return false
+	o.lifecycleMu.Unlock()
+
+	if result != serveAccepted {
+		o.droppedServeJobs.Add(1)
+	}
+	if result == serveRejected {
+		return false
+	}
+	if exists && admission.Cost() > 0 {
+		o.selectMessageCharge(&evt, admission, "serve request admission")
+	}
+	if result == serveFull {
+		if exists {
+			peer.Charge(resource.FeeRequestNoReply(), "serve scheduler saturated")
+		}
+		slog.Debug("serve job dropped: scheduler saturated", "t", "Overlay", "peer", peerID)
+		return false
+	}
+	if scheduler == nil {
+		job(context.Background())
+	}
+	return true
 }
 
 // cancelServePeer disposes queued work and propagates cancellation to any

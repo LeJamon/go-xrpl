@@ -9,11 +9,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/subscription"
@@ -28,6 +30,52 @@ type blockingWriteConn struct {
 	closed       chan struct{}
 	startOnce    sync.Once
 	closeOnce    sync.Once
+}
+
+func TestMalformedMessageDropDrainsReplyBeforeClose(t *testing.T) {
+	manager := resource.NewManager(nil, nil)
+	ws := NewWebSocketServer(WebSocketServerOptions{Timeout: time.Second, ResourceManager: manager})
+	_, adminNet, err := net.ParseCIDR("10.0.0.0/8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := &PortContext{AdminNets: []net.IPNet{*adminNet}}
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws.ServeHTTP(w, r.WithContext(WithPortContext(r.Context(), port)))
+	}))
+	defer httpSrv.Close()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = ws.Close(ctx)
+	}()
+
+	client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(httpSrv.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer client.Close()
+
+	pushOverDropThreshold(t, manager, "127.0.0.1")
+	if err := client.WriteMessage(websocket.TextMessage, []byte("   {")); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	messageType, body, err := client.ReadMessage()
+	if err != nil {
+		t.Fatalf("read malformed reply: %v", err)
+	}
+	if messageType != websocket.TextMessage || string(body) != `{"error":"jsonInvalid","type":"error","value":"   {"}`+"\n" {
+		t.Fatalf("malformed reply = %q (type %d)", body, messageType)
+	}
+
+	_, _, err = client.ReadMessage()
+	closeErr, ok := err.(*websocket.CloseError)
+	if !ok || closeErr.Code != websocket.ClosePolicyViolation {
+		t.Fatalf("close after malformed reply = %v, want policy violation", err)
+	}
 }
 
 func (c *blockingWriteConn) Write(p []byte) (int, error) {
@@ -853,7 +901,11 @@ func TestWebSocketRedactsIDAndPreservesItInHandlerParams(t *testing.T) {
 
 func TestWebSocketCommandParamsPreservesRawReal(t *testing.T) {
 	message := []byte(`{"command":"subscribe","api_version":1,"id":{"SeCrEt":"private-id"},"real":0.0}`)
-	params, err := websocketCommandParams(message, map[string]any{
+	document, err := parseRPCDocument(message)
+	if err != nil {
+		t.Fatalf("parse command: %v", err)
+	}
+	params, err := websocketCommandParamsFromDocument(document, map[string]any{
 		"id": map[string]any{"SeCrEt": maskedValue},
 	})
 	if err != nil {
@@ -939,15 +991,87 @@ func TestWebSocketSpecialCommandDecodeErrorsAreFixed(t *testing.T) {
 	}
 }
 
-func TestWebSocketRejectsTrailingJSON(t *testing.T) {
+func TestWebSocketUsesFirstRootBeforeTrailingJSON(t *testing.T) {
 	ws := NewWebSocketServer(WebSocketServerOptions{Timeout: 30 * time.Second, Registry: mustTestMethodRegistry(t, map[string]types.MethodHandler{
 		"ping": &stubHandler{},
 	})})
 
 	body := wsRawRoundTrip(t, ws, `{"command":"ping","id":7}{"command":"ping","id":8}`)
-	const want = `{"error":"jsonInvalid","type":"error","value":"<redacted>"}`
+	const want = `{"id":7,"result":{"ok":true},"status":"success","type":"response"}`
 	if got := string(body); got != want {
-		t.Fatalf("trailing JSON response = %s, want %s", got, want)
+		t.Fatalf("trailing JSON response = %s, want first-root response %s", got, want)
+	}
+}
+
+func TestWebSocketTrailingRawNULUsesCompletedRequest(t *testing.T) {
+	received := make(chan json.RawMessage, 3)
+	ws := NewWebSocketServer(WebSocketServerOptions{Timeout: 30 * time.Second, Registry: mustTestMethodRegistry(t, map[string]types.MethodHandler{
+		"capture": &stubHandler{
+			handle: func(_ *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
+				received <- append(json.RawMessage(nil), params...)
+				return map[string]any{"ok": true}, nil
+			},
+		},
+	})})
+
+	tests := []struct {
+		name       string
+		request    string
+		wantParams string
+	}{
+		{
+			name:       "bare NUL",
+			request:    `{"command":"capture","value":"kept"}` + "\x00",
+			wantParams: `{"value":"kept"}`,
+		},
+		{
+			name:       "bytes after NUL",
+			request:    `{"command":"capture","value":"kept"}` + "\x00ignored",
+			wantParams: `{"value":"kept"}`,
+		},
+		{
+			name:       "quoted NUL before sentinel",
+			request:    `{"command":"capture","value":"keep` + "\x00" + `tail"}` + "\x00ignored",
+			wantParams: `{"value":"keep"}`,
+		},
+		{
+			// The reader stops after the root value (json_reader.cpp:96-115).
+			name:       "bytes after the root value",
+			request:    `{"command":"capture","value":"kept"}trailing` + "\x00",
+			wantParams: `{"value":"kept"}`,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			body := wsRawRoundTrip(t, ws, test.request)
+			const wantResponse = `{"result":{"ok":true},"status":"success","type":"response"}`
+			if got := string(body); got != wantResponse {
+				t.Fatalf("response = %s, want %s", got, wantResponse)
+			}
+			var params json.RawMessage
+			select {
+			case params = <-received:
+			case <-time.After(time.Second):
+				t.Fatal("capture handler was not called")
+			}
+			if got := string(params); got != test.wantParams {
+				t.Fatalf("handler params = %s, want %s", got, test.wantParams)
+			}
+		})
+	}
+
+	// jsonInvalid echoes the request bytes up to the first NUL.
+	for _, test := range []struct{ request, echoed string }{
+		{`{"command":"capture","value":"kept"` + "\x00" + `}`, `{"command":"capture","value":"kept"`},
+	} {
+		body := wsRawRoundTrip(t, ws, test.request)
+		var got struct{ Error, Type, Value string }
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatalf("decode response %q: %v", body, err)
+		}
+		if got.Error != "jsonInvalid" || got.Type != "error" || got.Value != test.echoed {
+			t.Fatalf("response = %s, want jsonInvalid echoing %q", body, test.echoed)
+		}
 	}
 }
 
@@ -967,24 +1091,92 @@ func TestWebSocketJSONDispatchUsesServerRegistry(t *testing.T) {
 func TestWebSocketJSONInvalidWireEnvelope(t *testing.T) {
 	ws := NewWebSocketServer(WebSocketServerOptions{Timeout: 30 * time.Second})
 	tests := []struct {
-		name    string
-		request string
-		want    string
+		name, request, quoted string
 	}{
-		{name: "malformed", request: `{`, want: `{"error":"jsonInvalid","type":"error","value":"<redacted>"}`},
-		{name: "oversized", request: strings.Repeat(" ", maxRequestBytes+1), want: `{"error":"jsonInvalid","type":"error","value":"<redacted>"}`},
-		{name: "null", request: `null`, want: `{"error":"jsonInvalid","type":"error","value":"null"}`},
-		{name: "scalar", request: `7`, want: `{"error":"jsonInvalid","type":"error","value":"7"}`},
-		{name: "redacted array", request: `[{"secret":"private seed","nested":{"Seed":"nested seed"}}]`, want: `{"error":"jsonInvalid","type":"error","value":"[{\"nested\":{\"Seed\":\"<masked>\"},\"secret\":\"<masked>\"}]"}`},
+		{"malformed", `   {`, `"   {"`},
+		{"duplicate after NUL", `{"command":"sign","tx_json":{"Memos":[{"Memo":null,"Memo\u0000tail":{}}]}}`, `"{\"command\":\"sign\",\"tx_json\":{\"Memos\":[{\"Memo\":null,\"Memo\\u0000tail\":{}}]}}"`},
+		{"null", `null`, `"null"`},
+		{"scalar", `7`, `"7"`},
+		{"formatted array", `   [1, 2]   `, `"   [1, 2]   "`},
+		{"original field order and spacing", `[{"secret":"sample", "a":1}]`, `"[{\"secret\":\"sample\", \"a\":1}]"`},
+		{"embedded NUL", "{\x00tail", `"{"`},
+		{"textual NUL escape", `[ "\u0000" ]`, `"[ \"\\u0000\" ]"`},
+		{"control characters", "{\b\f\n\r\t\x0b\x1f", `"{\b\f\n\r\t\u000B\u001F"`},
+		{"unicode separators and slash", "{\u2028/\u2029", "\"{\u2028/\u2029\""},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			body := wsRawRoundTrip(t, ws, test.request)
-			if got := string(body); got != test.want {
-				t.Fatalf("response = %s, want %s", got, test.want)
+			want := `{"error":"jsonInvalid","type":"error","value":` + test.quoted + "}\n"
+			if string(body) != want {
+				t.Fatalf("frame = %q, want %q", body, want)
 			}
-			if strings.Contains(string(body), "private seed") || strings.Contains(string(body), "nested seed") {
-				t.Fatalf("response leaked a credential: %s", body)
+		})
+	}
+}
+
+func TestWebSocketJSONInvalidEchoByteLimit(t *testing.T) {
+	ws := NewWebSocketServer(WebSocketServerOptions{Timeout: 30 * time.Second})
+	longArray := "[" + strings.Repeat(`{"secret":"sample"},`, 20) + `{}]`
+	spaces := strings.Repeat(" ", 252)
+	tests := []struct {
+		name, request, want string
+	}{
+		{"long array", longArray, longArray[:256]},
+		{"exact limit", spaces + "🌍", spaces + "🌍"},
+		{"complete final rune", spaces + "🌍!", spaces + "🌍"},
+		{"split final rune", spaces + "  🌍", spaces + "  "},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			body := wsRawRoundTrip(t, ws, test.request)
+			var response struct{ Value string }
+			if err := json.Unmarshal(body, &response); err != nil {
+				t.Fatalf("decode frame %q: %v", body, err)
+			}
+			if response.Value != test.want {
+				t.Fatalf("value = %q, want %q", response.Value, test.want)
+			}
+		})
+	}
+}
+
+func TestWebSocketFrameErrors(t *testing.T) {
+	ws := NewWebSocketServer(WebSocketServerOptions{Timeout: 30 * time.Second})
+	httpSrv := httptest.NewServer(http.HandlerFunc(ws.ServeHTTP))
+	defer httpSrv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(httpSrv.URL, "http")
+	for _, test := range []struct {
+		name        string
+		messageType int
+		payload     string
+		closeCode   int
+		wantFrame   string
+	}{
+		{"oversized", websocket.TextMessage, strings.Repeat(" ", maxRequestBytes+1), websocket.CloseMessageTooBig, ""},
+		{"invalid UTF-8 text", websocket.TextMessage, "{\xff", websocket.CloseInvalidFramePayloadData, ""},
+		{"binary", websocket.BinaryMessage, "{\xff", 0, `{"error":"jsonInvalid","type":"error","value":"{` + "\xff\"}\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err := conn.WriteMessage(test.messageType, []byte(test.payload)); err != nil {
+				t.Fatal(err)
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			messageType, frame, err := conn.ReadMessage()
+			if test.closeCode != 0 {
+				if !websocket.IsCloseError(err, test.closeCode) {
+					t.Fatalf("read = %v, want close code %d", err, test.closeCode)
+				}
+				return
+			}
+			if err != nil || messageType != websocket.TextMessage || string(frame) != test.wantFrame {
+				t.Fatalf("read = (%d, %q, %v), want text frame %q", messageType, frame, err, test.wantFrame)
 			}
 		})
 	}
@@ -1000,7 +1192,7 @@ func TestWebSocketJSONIntegerBounds(t *testing.T) {
 		`{"command":"ping","id":-2147483649}`,
 	} {
 		body := wsRawRoundTrip(t, ws, request)
-		const want = `{"error":"jsonInvalid","type":"error","value":"<redacted>"}`
+		want := `{"error":"jsonInvalid","type":"error","value":` + strconv.Quote(request) + "}\n"
 		if got := string(body); got != want {
 			t.Fatalf("response for %s = %s, want %s", request, got, want)
 		}

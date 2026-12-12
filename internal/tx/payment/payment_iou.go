@@ -131,7 +131,7 @@ func (p *Payment) applyRipplePayment(ctx *tx.ApplyContext, senderID, destID [20]
 		// Insufficient payment to meet the account reserve (accountReserve(0)).
 		// Reference: rippled Payment.cpp:319-331
 		amountDrops := uint64(p.Amount.Drops())
-		if amountDrops < ctx.Config.AccountReserve(0) {
+		if tx.BalanceLessThan(amountDrops, ctx.Config.Fees().Reserve) {
 			return ter.TecNO_DST_INSUF_XRP
 		}
 
@@ -153,8 +153,11 @@ func (p *Payment) applyRipplePayment(ctx *tx.ApplyContext, senderID, destID [20]
 			return ter.TefINTERNAL
 		}
 
-		// A freshly created account carries no flags, so destination-tag and
-		// deposit-authorization checks do not apply.
+		// A freshly created account carries no flags, but supplied credentials
+		// are still verified so that expired ones are removed (tecEXPIRED).
+		if result := p.checkFlowDestPreamble(ctx, senderID, destID, newAccount); result != ter.TesSUCCESS {
+			return result
+		}
 		return p.applyFlowPaymentWithPaths(ctx, senderID, destID)
 	}
 
@@ -203,10 +206,7 @@ func (p *Payment) applyFlowPaymentWithPaths(ctx *tx.ApplyContext, senderID, dest
 			ctx.Config.ParentCloseTime,
 			rules.Enabled(amendment.FeatureFixReducedOffersV2),
 		),
-		WithAMMAmendments(
-			rules.Enabled(amendment.FeatureFixAMMv1_1),
-			rules.Enabled(amendment.FeatureFixAMMv1_2),
-		),
+		WithAMMAmendments(rules.Enabled(amendment.FeatureFixAMMv1_2)),
 		WithOpenLedger(ctx.Config.IsViewOpen()),
 		WithNumberContext(ctx.NumberContext()),
 	}
@@ -238,7 +238,7 @@ func (p *Payment) applyFlowPaymentWithPaths(ctx *tx.ApplyContext, senderID, dest
 	}
 
 	rc := RippleCalculate(
-		ctx.View,
+		NewPaymentSandboxForApply(ctx),
 		senderID,
 		destID,
 		p.Amount,
@@ -299,14 +299,7 @@ func (p *Payment) applyFlowPaymentWithPaths(ctx *tx.ApplyContext, senderID, dest
 	// Emitting it on full payments or on a tec result forks the transaction
 	// tree from rippled — observed as a mixed-network transaction_hash
 	// divergence (identical account_hash) at low seqs before amendments settle.
-	//
-	// The delivered amount carries the requested Amount's issue (currency and
-	// issuer), taking only the value from the flow engine. This mirrors
-	// rippled's actualAmountOut = toSTAmount(flowOut.out, dstIssue), where
-	// dstIssue is the delivered Amount's issue. The flow engine's own output
-	// amount may carry a different (path-internal) issuer.
-	// Reference: rippled Flow.cpp:49,79.
-	deliveredAmt := deliveredWithDstIssue(actualOut, p.Amount)
+	deliveredAmt := FromEitherAmount(actualOut)
 	if result == ter.TesSUCCESS && deliveredAmt.Compare(p.Amount) != 0 {
 		ctx.Metadata.DeliveredAmount = &deliveredAmt
 	}
@@ -323,7 +316,7 @@ func (p *Payment) ApplyExactIOUFlow(ctx *tx.ApplyContext, senderID, destID [20]b
 	rules := ctx.Rules()
 
 	rc := RippleCalculate(
-		ctx.View,
+		NewPaymentSandboxForApply(ctx),
 		senderID,
 		destID,
 		p.Amount,
@@ -338,10 +331,7 @@ func (p *Payment) ApplyExactIOUFlow(ctx *tx.ApplyContext, senderID, destID [20]b
 			ctx.Config.ParentCloseTime,
 			rules.Enabled(amendment.FeatureFixReducedOffersV2),
 		),
-		WithAMMAmendments(
-			rules.Enabled(amendment.FeatureFixAMMv1_1),
-			rules.Enabled(amendment.FeatureFixAMMv1_2),
-		),
+		WithAMMAmendments(rules.Enabled(amendment.FeatureFixAMMv1_2)),
 		WithOpenLedger(ctx.Config.IsViewOpen()),
 		WithNumberContext(ctx.NumberContext()),
 		WithOffersConsidered(ctx.Config.OffersConsidered),
@@ -388,24 +378,5 @@ func (p *Payment) getMaxSourceAmount(srcAccount [20]byte) tx.Amount {
 		iou.Exponent(),
 		p.Amount.Currency,
 		state.EncodeAccountIDSafe(srcAccount),
-	)
-}
-
-// deliveredWithDstIssue returns the flow engine's delivered amount carrying the
-// requested Amount's issue. Only the value comes from the flow output; the
-// currency and issuer are taken from dstAmount. This mirrors rippled's
-// actualAmountOut = toSTAmount(flowOut.out, dstIssue).
-// Reference: rippled Flow.cpp:49,79.
-func deliveredWithDstIssue(actualOut EitherAmount, dstAmount tx.Amount) tx.Amount {
-	out := FromEitherAmount(actualOut)
-	if out.IsNative() || dstAmount.IsNative() || dstAmount.IsMPT() {
-		return out
-	}
-	iou := out.IOU()
-	return state.NewIssuedAmountFromValue(
-		iou.Mantissa(),
-		iou.Exponent(),
-		dstAmount.Currency,
-		dstAmount.Issuer,
 	)
 }

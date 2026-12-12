@@ -148,7 +148,8 @@ func TestMPTAccountLinksAllowHolderBalanceWhenIssuanceIsMaxed(t *testing.T) {
 
 func TestIsValidAssetRejectsBadCurrency(t *testing.T) {
 	issuer := state.EncodeAccountIDSafe(testAccountID(0x81))
-	require.False(t, IsValidAsset(state.NewIssuedAmountFromFloat64(1, tx.BadCurrency, issuer)))
+	require.False(t, IsValidAsset(state.NewIssuedAmountFromFloat64(1, "XRP", issuer)))
+	require.False(t, IsValidAsset(state.NewIssuedAmountFromFloat64(1, "0000000000000000000000005852500000000000", issuer)))
 	require.True(t, IsValidAsset(state.NewXRPAmountFromInt(1)))
 	require.True(t, IsValidAsset(state.NewIssuedAmountFromFloat64(1, "USD", issuer)))
 }
@@ -163,16 +164,10 @@ func (l *configuredPathfinderLedger) Rules() *amendment.Rules { return l.rules }
 func (l *configuredPathfinderLedger) IsOpen() bool            { return l.open }
 
 func TestFlowCalculationSettingsUseLedgerRulesAndTiming(t *testing.T) {
-	rules := amendment.NewRules([][32]byte{
-		amendment.FeatureFixReducedOffersV2,
-		amendment.FeatureFixAMMv1_1,
-		amendment.FeatureFixAMMv1_2,
-	})
+	rules := amendment.NewRules([][32]byte{amendment.FeatureFixAMMv1_2})
 	ledger := &configuredPathfinderLedger{mockLedgerView: newMockLedger(), rules: rules, open: true}
 	settings := newFlowCalculationSettings(ledger, 1234)
 	require.Equal(t, uint32(1234), settings.parentCloseTime)
-	require.True(t, settings.fixReducedOffersV2)
-	require.True(t, settings.fixAMMv1_1)
 	require.True(t, settings.fixAMMv1_2)
 	require.True(t, settings.openLedger)
 }

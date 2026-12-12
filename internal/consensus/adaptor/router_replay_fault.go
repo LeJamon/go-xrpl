@@ -25,16 +25,12 @@ func (c *catchupReplayCoordinator) replayFaultStatus() (replayfault.Status, bool
 
 func (c *catchupReplayCoordinator) deferFrozenPivotForReplayFault(seq uint32, hash [32]byte) bool {
 	if !c.replayFaultBlocked() {
-		c.replayFaultBlockWarningMu.Lock()
-		c.replayFaultBlockWarningID = ""
-		c.replayFaultBlockWarningMu.Unlock()
+		c.replayFaultBlockWarningID.Store("")
 		return false
 	}
 	status, blocked := c.replayFaultStatus()
 	if !blocked {
-		c.replayFaultBlockWarningMu.Lock()
-		c.replayFaultBlockWarningID = ""
-		c.replayFaultBlockWarningMu.Unlock()
+		c.replayFaultBlockWarningID.Store("")
 		return false
 	}
 
@@ -47,13 +43,7 @@ func (c *catchupReplayCoordinator) deferFrozenPivotForReplayFault(seq uint32, ha
 	if status.PersistenceError != nil && faultID == "" {
 		warningID = status.PersistenceError.Error()
 	}
-	c.replayFaultBlockWarningMu.Lock()
-	shouldLog := c.replayFaultBlockWarningID != warningID
-	if shouldLog {
-		c.replayFaultBlockWarningID = warningID
-	}
-	c.replayFaultBlockWarningMu.Unlock()
-	if shouldLog {
+	if previous, _ := c.replayFaultBlockWarningID.Swap(warningID).(string); previous != warningID {
 		action := "invoke admin replay_recover with fault_id"
 		if faultID == "" {
 			action = "restore readable replay fault journal before invoking admin replay_recover"
@@ -87,7 +77,8 @@ func (c *catchupReplayCoordinator) replayTargetAuthenticated(h header.LedgerHead
 	targetSeq, targetHash := c.standardReplay.targetSeq, c.standardReplay.targetHash
 	c.acquisitionMu.Unlock()
 	if targetSeq <= h.LedgerIndex {
-		targetSeq, targetHash, _ = c.bestCatchupTarget()
+		target := c.view.Target()
+		targetSeq, targetHash = target.seq, target.hash
 	}
 	if targetSeq <= h.LedgerIndex {
 		return false
@@ -97,7 +88,7 @@ func (c *catchupReplayCoordinator) replayTargetAuthenticated(h header.LedgerHead
 	}
 	hash := h.Hash
 	for seq := h.LedgerIndex + 1; seq != 0 && seq <= targetSeq; seq++ {
-		entry, ok := c.lookupSeqHash(seq)
+		entry, ok := c.view.SeqHash(seq)
 		if !ok || !entry.haveParent || entry.parentHash != hash || entry.parentFrom == seqHashSourcePeer {
 			return false
 		}

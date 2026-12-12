@@ -2,6 +2,7 @@ package peermanagement
 
 import (
 	"bytes"
+	"context"
 	"testing"
 	"time"
 
@@ -130,10 +131,10 @@ func TestSendClusterUpdate_GatesSelfLoadOnValidatedLedgerAge(t *testing.T) {
 				events:            make(chan Event, 8),
 				cluster:           clusterReg,
 				localNodeIdentity: localIdentity.PublicKey(),
+				localLoadFeeProvider: func() (uint32, time.Duration) {
+					return 512, test.age
+				},
 			}
-			o.SetLocalLoadFeeProvider(func() (uint32, time.Duration) {
-				return 512, test.age
-			})
 
 			peer := NewPeer(
 				PeerID(304),
@@ -177,26 +178,29 @@ func TestSendTxQueueAnnounce_FeatureDisabled_NoEmit(t *testing.T) {
 	id, err := NewIdentity()
 	require.NoError(t, err)
 
-	hashesProvided := false
 	o := &Overlay{
 		cfg:     Config{EnableTxReduceRelay: false},
 		peers:   make(map[PeerID]*Peer),
 		events:  make(chan Event, 8),
 		cluster: cluster.New(),
-		openLedgerHashesProvider: func() [][32]byte {
-			hashesProvided = true
-			return [][32]byte{{0x01}, {0x02}}
-		},
 	}
 
+	caps := NewPeerCapabilities()
+	caps.Features.Enable(FeatureTxReduceRelay)
 	endpoint := Endpoint{Host: "127.0.0.1", Port: 51235}
 	peer := NewPeer(PeerID(202), endpoint, false, id, make(chan Event, 1))
+	peer.setState(PeerStateConnected)
+	peer.capabilities = caps
 	o.peers[peer.ID()] = peer
 
-	o.sendTxQueueAnnounce()
+	sent := false
+	o.sendTxQueueAnnounceWith(func(*Peer) error {
+		sent = true
+		return nil
+	})
 
-	assert.False(t, hashesProvided,
-		"sendTxQueueAnnounce must skip the provider call when EnableTxReduceRelay=false")
+	assert.False(t, sent,
+		"sendTxQueueAnnounce must not emit when EnableTxReduceRelay=false")
 }
 
 func TestSendTxQueueAnnounce_NoProvider_NoOp(t *testing.T) {
@@ -288,13 +292,13 @@ func TestSendTxQueueAnnounce_ReleasesPeersLockBeforeEnqueue(t *testing.T) {
 	}()
 	select {
 	case <-writerAcquired:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("peersMu writer blocked while relay enqueue was in progress")
 	}
 	close(release)
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("relay announce did not finish")
 	}
 }
@@ -333,7 +337,7 @@ func TestBroadcastHaveTxSet_BuildsValidFrame(t *testing.T) {
 
 // TestServeDoTransactions_FetchesViaProvider verifies the
 // TMGetObjectByHash{otTRANSACTIONS} reply path: requested hashes are
-// looked up via the configured txProvider, found blobs are packed
+// looked up via the configured txRecordProvider, found blobs are packed
 // into a TMTransactions reply, and a missing hash aborts with a malformed
 // request charge.
 // Mirrors rippled's PeerImp::doTransactions
@@ -354,10 +358,10 @@ func TestServeDoTransactions_FetchesViaProvider(t *testing.T) {
 		peers:   make(map[PeerID]*Peer),
 		events:  make(chan Event, 8),
 		cluster: cluster.New(),
-		txProvider: func(h [32]byte) ([]byte, bool) {
+		txRecordProvider: func(h [32]byte) (TxRecord, bool) {
 			lookups++
 			blob, ok := provided[h]
-			return blob, ok
+			return TxRecord{RawTransaction: blob, Status: message.TxStatusCurrent}, ok
 		},
 	}
 
@@ -373,10 +377,10 @@ func TestServeDoTransactions_FetchesViaProvider(t *testing.T) {
 			{Hash: missingHash[:]},
 		},
 	}
-	o.serveDoTransactions(peer.ID(), req)
+	o.serveDoTransactionsContext(context.Background(), peer.ID(), req)
 
 	assert.Equal(t, 2, lookups,
-		"serveDoTransactions must consult the provider for every requested hash")
+		"serveDoTransactionsContext must consult the provider for every requested hash")
 	// The peer.Send call may have failed (no real socket) — we don't
 	// assert on it. The behavioural guarantee is that the provider
 	// was consulted for both hashes and the handler returned cleanly.
@@ -406,7 +410,7 @@ func TestServeDoTransactions_UsesCacheStateAndRejectsMissing(t *testing.T) {
 	peer := NewPeer(PeerID(8), Endpoint{Host: "127.0.0.1", Port: 51235}, false, id, make(chan Event, 1))
 	o.peers[peer.ID()] = peer
 
-	o.serveDoTransactions(peer.ID(), &message.GetObjectByHash{
+	o.serveDoTransactionsContext(context.Background(), peer.ID(), &message.GetObjectByHash{
 		ObjType: message.ObjectTypeTransactions,
 		Query:   true,
 		Objects: []message.IndexedObject{{Hash: includedHash[:]}, {Hash: queuedHash[:]}},
@@ -426,7 +430,7 @@ func TestServeDoTransactions_UsesCacheStateAndRejectsMissing(t *testing.T) {
 	assert.NotZero(t, reply.Transactions[0].ReceiveTimestamp)
 	assert.NotZero(t, reply.Transactions[1].ReceiveTimestamp)
 
-	o.serveDoTransactions(peer.ID(), &message.GetObjectByHash{
+	o.serveDoTransactionsContext(context.Background(), peer.ID(), &message.GetObjectByHash{
 		ObjType: message.ObjectTypeTransactions,
 		Query:   true,
 		Objects: []message.IndexedObject{{Hash: includedHash[:]}, {Hash: missingHash[:]}},
@@ -457,7 +461,7 @@ func TestServeDoTransactions_RejectsMoreThanCacheCap(t *testing.T) {
 		objects[i].Hash = make([]byte, 32)
 		objects[i].Hash[0] = byte(i)
 	}
-	o.serveDoTransactions(peer.ID(), &message.GetObjectByHash{
+	o.serveDoTransactionsContext(context.Background(), peer.ID(), &message.GetObjectByHash{
 		ObjType: message.ObjectTypeTransactions,
 		Query:   true,
 		Objects: objects,

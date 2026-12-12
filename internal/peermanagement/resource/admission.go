@@ -87,6 +87,14 @@ func (m *Manager) admit(e *entry, reservation Charge) (*Admission, Disposition) 
 	return &Admission{manager: m, entry: e, reserved: reserved}, disposition(projected)
 }
 
+// Charge records work performed during the request, before Finish releases its reservation.
+func (a *Admission) Charge(fee Charge, chargeContext string) Disposition {
+	if a == nil || a.manager == nil || a.entry == nil {
+		return Ok
+	}
+	return a.manager.charge(a.entry, fee, chargeContext)
+}
+
 func (a *Admission) Finish(actual Charge, chargeContext string) Completion {
 	if a == nil || a.manager == nil || a.entry == nil {
 		return Completion{Disposition: Ok}

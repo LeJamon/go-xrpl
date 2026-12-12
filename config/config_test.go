@@ -932,15 +932,6 @@ func TestConfigValidation_TxQMaximumBelowMinimum(t *testing.T) {
 	assert.Contains(t, err.Error(), "minimum_txn_in_ledger (32) exceeds maximum_txn_in_ledger (10)")
 }
 
-// TestValidatePortString_TrailingGarbage: Sscanf used to accept
-// "51235abc"; strconv.Atoi must reject it.
-func TestValidatePortString_TrailingGarbage(t *testing.T) {
-	require.NoError(t, validatePortString("51235"))
-	require.Error(t, validatePortString("51235abc"))
-	require.Error(t, validatePortString(""))
-	require.Error(t, validatePortString("0"))
-}
-
 func TestConfigHelperMethods(t *testing.T) {
 	cacheSize := 300
 	config := &Config{
@@ -969,6 +960,35 @@ func TestConfigHelperMethods_Defaults(t *testing.T) {
 	assert.Equal(t, 256, config.ResolvedLedgerHistory())
 	assert.Equal(t, DefaultLedgerCacheSize, config.ResolvedLedgerCacheSize())
 	assert.Equal(t, defaultFetchDepth, config.ResolvedFetchDepth())
+	assert.True(t, config.LocalLoadFeeUpdatesEnabled())
+}
+
+func TestLoadConfigLocalLoadFeeUpdates(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		setting string
+		want    bool
+	}{
+		{name: "default", want: true},
+		{name: "enabled", setting: "local_load_fee_updates = true", want: true},
+		{name: "disabled", setting: "local_load_fee_updates = false", want: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			contents := minimalTestConfig()
+			if test.setting != "" {
+				contents = test.setting + "\n" + contents
+			}
+			config, err := writeAndLoad(t, contents)
+			require.NoError(t, err)
+			require.Equal(t, test.want, config.LocalLoadFeeUpdatesEnabled())
+		})
+	}
+}
+
+func TestLoadConfigDisabledPublicRPCNamesIgnoreValues(t *testing.T) {
+	config, err := writeAndLoad(t, minimalTestConfig()+"\n[disabled_public_rpcs]\nsimulate = false\nping = true\n")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ping", "simulate"}, config.DisabledPublicRPCNames())
 }
 
 func TestLoadConfigLedgerCacheSize(t *testing.T) {

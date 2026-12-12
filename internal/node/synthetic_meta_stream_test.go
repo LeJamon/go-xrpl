@@ -11,6 +11,7 @@ import (
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
+	rpcadapter "github.com/LeJamon/go-xrpl/internal/rpc/adapter"
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
@@ -178,6 +179,74 @@ func TestBuildValidatedTransactionEventRejectsCorruptLeaf(t *testing.T) {
 		require.Error(t, err)
 		require.Nil(t, event)
 	}
+}
+
+func TestAcceptedBookChangesFollowLedgerHashOrder(t *testing.T) {
+	const issuer = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	usd := func(value string) map[string]any {
+		return map[string]any{"currency": "USD", "issuer": issuer, "value": value}
+	}
+	svc, err := service.New(service.Config{
+		Standalone:    true,
+		Startup:       service.StartupConfig{Mode: service.StartupFresh},
+		GenesisConfig: genesis.DefaultConfig(),
+	})
+	require.NoError(t, err)
+	require.NoError(t, svc.Start())
+	t.Cleanup(svc.Stop)
+
+	view := svc.GetOpenLedger()
+	event := &service.LedgerAcceptedEvent{LedgerInfo: &service.LedgerInfo{Sequence: view.Sequence(), Validated: true}}
+	for i, fill := range []struct {
+		hash       [32]byte
+		drops, usd string
+	}{
+		{[32]byte{2}, "30000000000000000", "6e95"},
+		{[32]byte{1}, "10000000000000000", "5e95"},
+	} {
+		txJSON := map[string]any{
+			"TransactionType": "OfferCreate",
+			"Account":         issuer,
+			"Fee":             "10",
+			"Sequence":        uint32(i + 1),
+			"SigningPubKey":   "",
+			"TakerPays":       usd(fill.usd),
+			"TakerGets":       fill.drops,
+		}
+		meta := map[string]any{
+			"TransactionIndex":  uint32(i),
+			"TransactionResult": "tesSUCCESS",
+			"AffectedNodes": []any{map[string]any{"ModifiedNode": map[string]any{
+				"LedgerEntryType": "Offer",
+				"LedgerIndex":     strings.Repeat("A", 64),
+				"PreviousFields":  map[string]any{"TakerPays": fill.drops, "TakerGets": usd(fill.usd)},
+				"FinalFields":     map[string]any{"TakerPays": "0", "TakerGets": usd("0")},
+			}}},
+		}
+		data := validatedTransactionDataWithMetadata(t, txJSON, meta)
+		require.NoError(t, view.AddTransactionWithMeta(fill.hash, data))
+		event.TransactionResults = append(event.TransactionResults, service.TransactionResultEvent{
+			TxHash: fill.hash, TxData: data, Validated: true, LedgerIndex: view.Sequence(),
+		})
+	}
+
+	publications, books, err := prepareAcceptedPublications(event, 0)
+	require.NoError(t, err)
+	require.Len(t, publications, 2)
+	require.Equal(t, uint32(0), publications[0].projection.transactionIndex)
+	require.Equal(t, uint32(1), publications[1].projection.transactionIndex)
+
+	reader, err := rpcadapter.NewLedgerServiceAdapter(svc).GetLedgerBySequence(view.Sequence())
+	require.NoError(t, err)
+	rpcResult := handlers.ComputeBookChanges(reader)
+	require.Equal(t, []map[string]any{{
+		"currency_a": "XRP_drops", "currency_b": issuer + "/USD",
+		"volume_a": "10000000000000000", "volume_b": "5e95",
+		"open": "2e-80", "close": "2e-80", "low": "2e-80", "high": "2e-80",
+	}}, rpcResult["changes"])
+	streamResult, err := handlers.ComputeBookChangesFromTransactionsStrict(reader, books)
+	require.NoError(t, err)
+	require.Equal(t, rpcResult, streamResult)
 }
 
 func TestPrepareAcceptedPublicationsRejectsWholeLedger(t *testing.T) {

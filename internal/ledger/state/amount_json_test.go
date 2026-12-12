@@ -119,9 +119,8 @@ func TestAmountFromJSON_IOU(t *testing.T) {
 		{"array form", `["5","USD","` + testIssuer + `"]`, "5", "USD"},
 		{"slash string form", `"5/USD/` + testIssuer + `"`, "5", "USD"},
 		{"comma separators", `"5,USD,` + testIssuer + `"`, "5", "USD"},
-		// One round-half-even step on the 4 digits beyond 16: ...1615 < half.
-		{"uint64-max mantissa", iouJSON("18446744073709551615", "USD", testIssuer),
-			"1844674407370955e4", "USD"},
+		{"uint64-max mantissa", iouJSON("18446744073709551615", "USD", testIssuer), "-1", "USD"},
+		{"negated uint64-max mantissa", iouJSON("-18446744073709551615", "USD", testIssuer), "1", "USD"},
 		{"near max IOU magnitude", iouJSON("1e85", "USD", testIssuer), "1000000000000000e70", "USD"},
 	}
 	for _, tt := range tests {
@@ -143,6 +142,19 @@ func TestAmountFromJSON_IOU(t *testing.T) {
 				t.Fatalf("value = %q, want %q", got, tt.value)
 			}
 		})
+	}
+}
+
+func TestAmountFromJSON_IOUAcceptsZeroIssuerLiteral(t *testing.T) {
+	amt, err := AmountFromJSON(json.RawMessage(`{"currency":"USD","issuer":"0","value":"5"}`))
+	if err != nil {
+		t.Fatalf("AmountFromJSON zero issuer: %v", err)
+	}
+	if amt.IsNative() {
+		t.Fatal("AmountFromJSON zero issuer: want issued amount")
+	}
+	if amt.Issuer != EncodeAccountIDSafe([20]byte{}) {
+		t.Fatalf("issuer = %q, want zero account", amt.Issuer)
 	}
 }
 
@@ -188,11 +200,35 @@ func TestAmountFromJSON_IOUErrors(t *testing.T) {
 		{"slash form without issuer", `"5/USD"`},
 		// Past the IOU range (max mantissa 9999999999999999 at exponent 80).
 		{"exponent overflow", iouJSON("1e97", "USD", testIssuer)},
+		{"combined exponent below int32", iouJSON("1.00e-2147483647", "USD", testIssuer)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if _, err := AmountFromJSON(json.RawMessage(tt.input)); err == nil {
 				t.Fatalf("AmountFromJSON(%s): want error", tt.input)
+			}
+		})
+	}
+}
+
+func TestAmountFromJSON_AllZeroIssuerFormsCanonicalize(t *testing.T) {
+	const zeroIssuer = "rrrrrrrrrrrrrrrrrrrrrhoLvTp"
+	for _, input := range []string{
+		`{"currency":"USD","issuer":"0","value":"5"}`,
+		`{"currency":"USD","issuer":"0000000000000000000000000000000000000000","value":"5"}`,
+		`{"currency":"USD","issuer":"` + zeroIssuer + `","value":"5"}`,
+		`["5","USD","0"]`,
+		`["5","USD","0000000000000000000000000000000000000000"]`,
+		`["5","USD","` + zeroIssuer + `"]`,
+		`"5/USD/0"`,
+	} {
+		t.Run(input, func(t *testing.T) {
+			amount, err := AmountFromJSON(json.RawMessage(input))
+			if err != nil {
+				t.Fatalf("AmountFromJSON(%s): %v", input, err)
+			}
+			if amount.IsNative() || amount.Issuer != zeroIssuer {
+				t.Fatalf("AmountFromJSON(%s) issuer = %q, want %q", input, amount.Issuer, zeroIssuer)
 			}
 		})
 	}
@@ -223,6 +259,7 @@ func TestAmountFromJSON_MPT(t *testing.T) {
 		{"bad issuance id", `{"mpt_issuance_id":"ABCD","value":"1"}`},
 		{"fractional mpt", `{"mpt_issuance_id":"` + testMPTID + `","value":"1.5"}`},
 		{"mpt out of range", `{"mpt_issuance_id":"` + testMPTID + `","value":"9223372036854775808"}`},
+		{"mpt zero exponent out of range", `{"mpt_issuance_id":"` + testMPTID + `","value":"0e2147483648"}`},
 	}
 	for _, tt := range errCases {
 		t.Run(tt.name, func(t *testing.T) {
@@ -230,6 +267,15 @@ func TestAmountFromJSON_MPT(t *testing.T) {
 				t.Fatalf("AmountFromJSON(%s): want error", tt.input)
 			}
 		})
+	}
+
+	zeroAtExponentLimit, err := AmountFromJSON(json.RawMessage(
+		`{"mpt_issuance_id":"` + testMPTID + `","value":"0e2147483647"}`))
+	if err != nil {
+		t.Fatalf("MPT zero at int32 exponent limit: %v", err)
+	}
+	if raw, ok := zeroAtExponentLimit.MPTRaw(); !ok || raw != 0 {
+		t.Fatalf("MPT zero at int32 exponent limit = %d/%v, want 0/true", raw, ok)
 	}
 }
 

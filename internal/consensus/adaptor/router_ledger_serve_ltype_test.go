@@ -18,16 +18,15 @@ import (
 // charges the peer and serves nothing. An ltype outside [ltACCEPTED, ltCLOSED]
 // is treated as absent by the proto2 parser.
 func TestRouter_GetLedger_HashSeqlessGatesOnLtype(t *testing.T) {
-	send := func(t *testing.T, req *message.GetLedger) (*Router, []badDataCall, []sentFrame) {
+	send := func(t *testing.T, req *message.GetLedger) (r *Router, badData, sent []netCall) {
 		t.Helper()
-		r, rs := makeRouterWithQueryTypeRecorder(t)
-		r.handleMessage(&peermanagement.InboundMessage{
+		f := newRouterFixture(t, withReplaySupport(), withUNL())
+		f.router.handleMessage(&peermanagement.InboundMessage{
 			PeerID:  11,
 			Type:    message.TypeGetLedger,
 			Payload: encodePayload(t, req),
 		})
-		bd, sent := rs.snapshot()
-		return r, bd, sent
+		return f.router, f.net.calls("IncPeerBadData"), f.net.calls("SendToPeer")
 	}
 
 	t.Run("absent ltype is invalid: charges bad data, serves nothing", func(t *testing.T) {
@@ -36,7 +35,7 @@ func TestRouter_GetLedger_HashSeqlessGatesOnLtype(t *testing.T) {
 			LType:    message.LedgerTypeAccepted,
 		})
 		require.Len(t, bd, 1, "a hash/seq-less request without ltCLOSED is malformed")
-		assert.Equal(t, uint64(11), bd[0].peerID)
+		assert.Equal(t, uint64(11), bd[0].peer)
 		assert.Equal(t, "get-ledger-invalid-request", bd[0].reason)
 		assert.Empty(t, sent, "malformed request must not serve the closed ledger")
 	})
@@ -52,17 +51,17 @@ func TestRouter_GetLedger_HashSeqlessGatesOnLtype(t *testing.T) {
 	})
 
 	t.Run("unknown ltype normalizes to absent", func(t *testing.T) {
-		r, rs := makeRouterWithQueryTypeRecorder(t)
+		f := newRouterFixture(t, withReplaySupport(), withUNL())
 		payload := encodePayload(t, &message.GetLedger{InfoType: message.LedgerInfoBase})
 		payload = protowire.AppendTag(payload, 2, protowire.VarintType)
 		payload = protowire.AppendVarint(payload, 7)
 
-		r.handleMessage(&peermanagement.InboundMessage{
+		f.router.handleMessage(&peermanagement.InboundMessage{
 			PeerID:  11,
 			Type:    message.TypeGetLedger,
 			Payload: payload,
 		})
-		bd, sent := rs.snapshot()
+		bd, sent := f.net.calls("IncPeerBadData"), f.net.calls("SendToPeer")
 		require.Len(t, bd, 1, "an unknown optional enum is absent after proto2 parsing")
 		assert.Equal(t, "get-ledger-invalid-request", bd[0].reason)
 		assert.Empty(t, sent, "an absent ltype must not serve anything")
@@ -94,7 +93,7 @@ func TestRouter_GetLedger_HashSeqlessGatesOnLtype(t *testing.T) {
 		})
 		require.Empty(t, bd, "a hash/seq-less ltCLOSED request is well-formed")
 		require.Len(t, sent, 1, "ltCLOSED must serve the closed ledger")
-		assert.Equal(t, uint64(11), sent[0].peerID)
+		assert.Equal(t, uint64(11), sent[0].peer)
 
 		l := r.adaptor.LedgerService().GetClosedLedger()
 		require.NotNil(t, l)
@@ -114,7 +113,26 @@ func TestRouter_GetLedger_HashSeqlessGatesOnLtype(t *testing.T) {
 			LType:      message.LedgerTypeClosed,
 			LedgerHash: []byte{},
 		})
-		require.Equal(t, []badDataCall{{peerID: 11, reason: "get-ledger-invalid-hash"}}, bd)
+		require.Equal(t, []netCall{{method: "IncPeerBadData", peer: 11, reason: "get-ledger-invalid-hash"}}, bd)
 		assert.Empty(t, sent)
 	})
+}
+
+func TestGetLedgerFutureSequenceCharge(t *testing.T) {
+	f := newRouterFixture(t, withReplaySupport(), withUNL())
+	request := &message.GetLedger{
+		InfoType:         message.LedgerInfoBase,
+		LedgerSeq:        f.router.adaptor.LedgerService().GetValidatedLedgerIndex() + 11,
+		RequestCookieSet: true,
+	}
+	dispatch := func() bool {
+		return f.router.handleMessage(&peermanagement.InboundMessage{
+			PeerID: 11, Type: message.TypeGetLedger, Payload: encodePayload(t, request),
+		})
+	}
+	require.False(t, dispatch())
+	require.Empty(t, f.net.calls("IncPeerBadData"))
+	request.RequestCookieSet = false
+	require.False(t, dispatch())
+	require.Equal(t, []netCall{{method: "IncPeerBadData", peer: 11, reason: "get-ledger-invalid-sequence"}}, f.net.calls("IncPeerBadData"))
 }

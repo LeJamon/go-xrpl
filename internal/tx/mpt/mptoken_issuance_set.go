@@ -1,8 +1,9 @@
 package mpt
 
 import (
+	"bytes"
 	"encoding/hex"
-	"encoding/json"
+	"math"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/crypto/mptcrypto"
@@ -46,29 +47,6 @@ type MPTokenIssuanceSet struct {
 
 	IssuerEncryptionKey  *string `json:"IssuerEncryptionKey,omitempty" xrpl:"IssuerEncryptionKey,omitempty"`
 	AuditorEncryptionKey *string `json:"AuditorEncryptionKey,omitempty" xrpl:"AuditorEncryptionKey,omitempty"`
-
-	// hasDomainID tracks whether the DomainID field was present in the parsed JSON.
-	// This is needed because DomainID can be the zero hash (clearing the domain).
-	hasDomainID bool
-}
-
-// UnmarshalJSON handles DomainID field presence tracking.
-func (m *MPTokenIssuanceSet) UnmarshalJSON(data []byte) error {
-	type Alias MPTokenIssuanceSet
-	aux := &struct {
-		DomainID *string `json:"DomainID,omitempty"`
-		*Alias
-	}{
-		Alias: (*Alias)(m),
-	}
-	if err := json.Unmarshal(data, aux); err != nil {
-		return err
-	}
-	if aux.DomainID != nil {
-		m.DomainID = aux.DomainID
-		m.hasDomainID = true
-	}
-	return nil
 }
 
 func NewMPTokenIssuanceSet(account, issuanceID string) *MPTokenIssuanceSet {
@@ -76,6 +54,10 @@ func NewMPTokenIssuanceSet(account, issuanceID string) *MPTokenIssuanceSet {
 		BaseTx:            *tx.NewBaseTx(tx.TypeMPTokenIssuanceSet, account),
 		MPTokenIssuanceID: issuanceID,
 	}
+}
+
+func (m *MPTokenIssuanceSet) hasHolder() bool {
+	return m.FieldPresent("Holder", m.Holder != "")
 }
 
 func (m *MPTokenIssuanceSet) TxType() tx.Type {
@@ -150,10 +132,10 @@ func (m *MPTokenIssuanceSet) PreflightRules(rules *amendment.Rules) error {
 	}
 
 	// DomainID and Holder cannot both be present.
-	if m.hasDomainID && m.Holder != "" {
+	if m.DomainID != nil && m.hasHolder() {
 		return ter.Errorf(ter.TemMALFORMED, "cannot specify both DomainID and Holder")
 	}
-	if enableFlags&MPTokenIssuanceSetFlagSetCanHoldConfidentialBalance != 0 && m.Holder != "" {
+	if enableFlags&MPTokenIssuanceSetFlagSetCanHoldConfidentialBalance != 0 && m.hasHolder() {
 		return ter.Errorf(ter.TemMALFORMED, "confidential balance capability cannot target a holder")
 	}
 
@@ -170,13 +152,13 @@ func (m *MPTokenIssuanceSet) PreflightRules(rules *amendment.Rules) error {
 	// Under the amendments that extend this transaction, it must change something.
 	if rules.Enabled(amendment.FeatureSingleAssetVault) || dynamicMPT ||
 		rules.Enabled(amendment.FeatureConfidentialTransfer) {
-		if m.GetFlags() == 0 && !m.hasDomainID && !hasIssuerKey && !hasAuditorKey && !isMutate {
+		if m.GetFlags() == 0 && m.DomainID == nil && !hasIssuerKey && !hasAuditorKey && !isMutate {
 			return ter.Errorf(ter.TemMALFORMED, "MPTokenIssuanceSet changes nothing")
 		}
 	}
 
 	if dynamicMPT {
-		if isMutate && m.Holder != "" {
+		if isMutate && m.hasHolder() {
 			return ter.Errorf(ter.TemMALFORMED, "Holder not allowed when mutating issuance")
 		}
 		if isMutate && m.GetFlags()&(MPTokenIssuanceSetFlagLock|MPTokenIssuanceSetFlagUnlock) != 0 {
@@ -205,10 +187,10 @@ func (m *MPTokenIssuanceSet) PreflightRules(rules *amendment.Rules) error {
 		}
 	}
 
-	if m.Holder != "" && (hasIssuerKey || hasAuditorKey) {
+	if m.hasHolder() && (hasIssuerKey || hasAuditorKey) {
 		return ter.Errorf(ter.TemMALFORMED, "encryption keys cannot target a holder")
 	}
-	if hasAuditorKey && !hasIssuerKey {
+	if hasAuditorKey && !hasIssuerKey && !rotationEnabled(rules) {
 		return ter.Errorf(ter.TemMALFORMED, "AuditorEncryptionKey requires IssuerEncryptionKey")
 	}
 	if hasIssuerKey {
@@ -235,7 +217,7 @@ func (m *MPTokenIssuanceSet) RequiredAmendments() [][32]byte {
 	amendments := [][32]byte{amendment.FeatureMPTokensV1}
 	// DomainID requires both PermissionedDomains and SingleAssetVault
 	// Reference: rippled MPTokenIssuanceSet.cpp:35-38
-	if m.hasDomainID {
+	if m.DomainID != nil {
 		amendments = append(amendments, amendment.FeaturePermissionedDomains, amendment.FeatureSingleAssetVault)
 	}
 	return amendments
@@ -285,8 +267,8 @@ func (m *MPTokenIssuanceSet) Preclaim(view tx.ReadOnlyLedgerView, config tx.Engi
 		return ter.TecNO_PERMISSION
 	}
 
-	if m.Holder != "" {
-		holderID, herr := state.DecodeAccountID(m.Holder)
+	if m.hasHolder() {
+		holderID, herr := tx.DecodeAccountIDField(m.Holder, true)
 		if herr != nil {
 			return ter.TemINVALID
 		}
@@ -299,11 +281,11 @@ func (m *MPTokenIssuanceSet) Preclaim(view tx.ReadOnlyLedgerView, config tx.Engi
 		return ter.TesSUCCESS
 	}
 
-	if m.hasDomainID {
+	if m.DomainID != nil {
 		if issuance.Flags&entry.LsfMPTRequireAuth == 0 {
 			return ter.TecNO_PERMISSION
 		}
-		if m.DomainID != nil && *m.DomainID != zeroHash256 {
+		if *m.DomainID != zeroHash256 {
 			db, derr := hex.DecodeString(*m.DomainID)
 			if derr != nil || len(db) != 32 {
 				return ter.TefINTERNAL
@@ -319,11 +301,9 @@ func (m *MPTokenIssuanceSet) Preclaim(view tx.ReadOnlyLedgerView, config tx.Engi
 	if result := m.checkImmutablePermissions(issuance, txFlags); result != ter.TesSUCCESS {
 		return result
 	}
-	if m.IssuerEncryptionKey != nil && len(issuance.IssuerEncryptionKey) != 0 {
-		return ter.TecNO_PERMISSION
-	}
-	if m.AuditorEncryptionKey != nil && len(issuance.AuditorEncryptionKey) != 0 {
-		return ter.TecNO_PERMISSION
+	canRotate := rotationEnabled(rules)
+	if result := m.checkEncryptionKeys(issuance, canRotate); result != ter.TesSUCCESS {
+		return result
 	}
 	enablesConfidential := txFlags&MPTokenIssuanceSetFlagSetCanHoldConfidentialBalance != 0
 	if m.IssuerEncryptionKey != nil && issuance.Flags&entry.LsfMPTCanHoldConfidentialBalance == 0 && !enablesConfidential {
@@ -332,8 +312,35 @@ func (m *MPTokenIssuanceSet) Preclaim(view tx.ReadOnlyLedgerView, config tx.Engi
 	if m.AuditorEncryptionKey != nil && issuance.Flags&entry.LsfMPTCanHoldConfidentialBalance == 0 && !enablesConfidential {
 		return ter.TecNO_PERMISSION
 	}
-	if (m.IssuerEncryptionKey != nil || m.AuditorEncryptionKey != nil || enablesConfidential) &&
+	if (enablesConfidential || (!canRotate && (m.IssuerEncryptionKey != nil || m.AuditorEncryptionKey != nil))) &&
 		issuance.ConfidentialOutstandingAmount > 0 {
+		return ter.TecNO_PERMISSION
+	}
+	return ter.TesSUCCESS
+}
+
+func (m *MPTokenIssuanceSet) checkEncryptionKeys(i *state.MPTokenIssuanceData, canRotate bool) ter.Result {
+	rotateIssuer := m.IssuerEncryptionKey != nil && len(i.IssuerEncryptionKey) != 0
+	rotateAuditor := m.AuditorEncryptionKey != nil && len(i.AuditorEncryptionKey) != 0
+	if !canRotate && (rotateIssuer || rotateAuditor) {
+		return ter.TecNO_PERMISSION
+	}
+	if canRotate && m.AuditorEncryptionKey != nil && len(i.AuditorEncryptionKey) == 0 && len(i.IssuerEncryptionKey) == 0 && m.IssuerEncryptionKey == nil {
+		return ter.TecNO_PERMISSION
+	}
+	if rotateIssuer {
+		key, _ := hex.DecodeString(*m.IssuerEncryptionKey)
+		if bytes.Equal(i.IssuerEncryptionKey, key) {
+			return ter.TecDUPLICATE
+		}
+	}
+	if rotateAuditor {
+		key, _ := hex.DecodeString(*m.AuditorEncryptionKey)
+		if bytes.Equal(i.AuditorEncryptionKey, key) {
+			return ter.TecDUPLICATE
+		}
+	}
+	if (rotateIssuer && keyEpoch(i.IssuerKeyEpoch) == math.MaxUint32) || (rotateAuditor && keyEpoch(i.AuditorKeyEpoch) == math.MaxUint32) {
 		return ter.TecNO_PERMISSION
 	}
 	return ter.TesSUCCESS
@@ -374,7 +381,7 @@ func (m *MPTokenIssuanceSet) Apply(ctx *tx.ApplyContext) ter.Result {
 		return ter.TefINTERNAL
 	}
 
-	if m.Holder != "" {
+	if m.hasHolder() {
 		// Targeting a specific holder's MPToken
 		return m.setHolderToken(ctx, issuanceKey, issuance, txFlags)
 	}
@@ -388,7 +395,7 @@ const zeroHash256 = "00000000000000000000000000000000000000000000000000000000000
 
 // setHolderToken modifies a specific holder's MPToken (lock/unlock).
 func (m *MPTokenIssuanceSet) setHolderToken(ctx *tx.ApplyContext, issuanceKey keylet.Keylet, issuance *state.MPTokenIssuanceData, txFlags uint32) ter.Result {
-	holderID, err := state.DecodeAccountID(m.Holder)
+	holderID, err := tx.DecodeAccountIDField(m.Holder, true)
 	if err != nil {
 		return ter.TemINVALID
 	}
@@ -470,15 +477,32 @@ func (m *MPTokenIssuanceSet) setIssuance(ctx *tx.ApplyContext, issuanceKey keyle
 	}
 
 	if m.IssuerEncryptionKey != nil {
+		if len(issuance.IssuerEncryptionKey) != 0 {
+			epoch := keyEpoch(issuance.IssuerKeyEpoch)
+			if !rotationEnabled(ctx.Config.Rules) || epoch == math.MaxUint32 {
+				return ter.TecINTERNAL
+			}
+			if issuance.IssuerKeyEpoch == nil {
+				issuance.InitialIssuerEncryptionKey = issuance.IssuerEncryptionKey
+			}
+			issuance.IssuerKeyEpoch = new(epoch + 1)
+		}
 		issuance.IssuerEncryptionKey, _ = decodeConfidentialField(*m.IssuerEncryptionKey, mptcrypto.PublicKeySize)
 	}
 	if m.AuditorEncryptionKey != nil {
+		if len(issuance.AuditorEncryptionKey) != 0 {
+			epoch := keyEpoch(issuance.AuditorKeyEpoch)
+			if !rotationEnabled(ctx.Config.Rules) || epoch == math.MaxUint32 {
+				return ter.TecINTERNAL
+			}
+			issuance.AuditorKeyEpoch = new(epoch + 1)
+		}
 		issuance.AuditorEncryptionKey, _ = decodeConfidentialField(*m.AuditorEncryptionKey, mptcrypto.PublicKeySize)
 	}
 
 	// Handle DomainID update
 	// Reference: rippled MPTokenIssuanceSet.cpp:186-202
-	if m.hasDomainID && m.DomainID != nil {
+	if m.DomainID != nil {
 		if *m.DomainID != zeroHash256 {
 			issuance.DomainID = m.DomainID
 		} else {

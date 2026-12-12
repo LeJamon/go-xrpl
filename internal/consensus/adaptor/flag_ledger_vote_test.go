@@ -259,33 +259,32 @@ func TestFeeVote_ExplicitZeroSurvivesVotingPipeline(t *testing.T) {
 	}
 }
 
-// TestExcludeNegativeUNL_DropsBannedValidators is a pure-helper
-// test of the negUNL filter at RCLConsensus.cpp:358: validations
-// signed by validators in the negUNL set are dropped before the
-// quorum count and before vote tallying.
-func TestExcludeNegativeUNL_DropsBannedValidators(t *testing.T) {
-	good := consensus.NodeID{0x01}
-	banned := consensus.NodeID{0x02}
-	keep := consensus.NodeID{0x03}
-	vals := []*consensus.Validation{
-		{NodeID: good},
-		{NodeID: banned},
-		{NodeID: keep},
+// Validations signed by validators on the negative UNL are dropped before the
+// quorum count and vote tally; an empty negative UNL passes input through.
+func TestExcludeNegativeUNL(t *testing.T) {
+	good, banned, keep := consensus.NodeID{0x01}, consensus.NodeID{0x02}, consensus.NodeID{0x03}
+	tests := []struct {
+		name   string
+		signed []consensus.NodeID
+		negUNL []consensus.NodeID
+		want   []consensus.NodeID
+	}{
+		{name: "drops banned validators", signed: []consensus.NodeID{good, banned, keep}, negUNL: []consensus.NodeID{banned}, want: []consensus.NodeID{good, keep}},
+		{name: "empty negative UNL passes through", signed: []consensus.NodeID{good}, want: []consensus.NodeID{good}},
 	}
-
-	out := excludeNegativeUNL(vals, []consensus.NodeID{banned})
-	require.Len(t, out, 2, "one validator on negUNL → two validations remain")
-	assert.Equal(t, good, out[0].NodeID)
-	assert.Equal(t, keep, out[1].NodeID)
-}
-
-// TestExcludeNegativeUNL_EmptyNegUNLPassesThrough verifies the
-// no-allocation fast path: an empty negUNL returns the input slice
-// header unchanged.
-func TestExcludeNegativeUNL_EmptyNegUNLPassesThrough(t *testing.T) {
-	vals := []*consensus.Validation{{NodeID: consensus.NodeID{0x01}}}
-	out := excludeNegativeUNL(vals, nil)
-	assert.Equal(t, vals, out, "empty negUNL → unchanged input")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			vals := make([]*consensus.Validation, len(tc.signed))
+			for i, id := range tc.signed {
+				vals[i] = &consensus.Validation{NodeID: id}
+			}
+			var got []consensus.NodeID
+			for _, v := range excludeNegativeUNL(vals, tc.negUNL) {
+				got = append(got, v.NodeID)
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
 
 // TestGenerateFlagLedgerPseudoTxs_AmendmentVoteSeedsGotMajority
@@ -504,7 +503,7 @@ func TestAmendmentStances_ConfigOverridesUpvote(t *testing.T) {
 // an obsolete amendment's vote. Listing such an amendment in
 // Config.AmendmentVote must NOT promote it to VoteUp.
 func TestAmendmentStances_ConfigCannotOverrideObsolete(t *testing.T) {
-	target := amendment.FeatureByName("NonFungibleTokensV1")
+	target := amendment.FeatureByName("MultiSign")
 	require.NotNil(t, target)
 	require.Equal(t, amendment.VoteObsolete, target.Vote,
 		"test premise: target must be VoteObsolete (registry changed?)")
@@ -524,45 +523,27 @@ func TestAmendmentStances_ConfigCannotOverrideObsolete(t *testing.T) {
 		"Config.AmendmentVote must NOT promote obsolete amendments to VoteUp")
 }
 
-// TestFeeVote_EmptyConfigUsesRippledDefaults pins Item 1: with no
-// FeeVote stanza in the config, adaptor.New() must seed each field
-// from rippled's FeeSetup defaults (Config.h:65-78) so an
-// unconfigured validator votes toward those defaults rather than
-// no-change.
-func TestFeeVote_EmptyConfigUsesRippledDefaults(t *testing.T) {
-	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
-	require.NoError(t, err)
-	a := New(Config{
-		LedgerService: newTestLedgerService(t),
-		Identity:      identity,
-		Validators:    []consensus.NodeID{identity.NodeID},
-	})
-	assert.EqualValues(t, 10, a.feeVote.BaseFee,
-		"empty BaseFee → rippled FeeSetup default reference_fee=10")
-	assert.EqualValues(t, 10_000_000, a.feeVote.ReserveBase,
-		"empty ReserveBase → rippled 3.2.0 default account_reserve=10 XRP")
-	assert.EqualValues(t, 2_000_000, a.feeVote.ReserveIncrement,
-		"empty ReserveIncrement → rippled 3.2.0 default owner_reserve=2 XRP")
-}
-
-// TestFeeVote_PartialConfigKeepsExplicitFields verifies the
-// per-field substitution: an operator who sets BaseFee but leaves
-// reserves zero must keep their explicit BaseFee and inherit the
-// rippled defaults for the unset reserve fields.
-func TestFeeVote_PartialConfigKeepsExplicitFields(t *testing.T) {
-	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
-	require.NoError(t, err)
-	a := New(Config{
-		LedgerService: newTestLedgerService(t),
-		Identity:      identity,
-		Validators:    []consensus.NodeID{identity.NodeID},
-		FeeVote:       FeeVoteStance{BaseFee: 25}, // reserves left zero
-	})
-	assert.EqualValues(t, 25, a.feeVote.BaseFee, "explicit BaseFee preserved")
-	assert.EqualValues(t, 10_000_000, a.feeVote.ReserveBase,
-		"unset ReserveBase → rippled 3.2.0 default")
-	assert.EqualValues(t, 2_000_000, a.feeVote.ReserveIncrement,
-		"unset ReserveIncrement → rippled 3.2.0 default")
+// TestFeeVote_ConfigDefaultsToRippledFeeSetup pins Item 1: adaptor.New()
+// seeds each unset FeeVote field from rippled's FeeSetup defaults
+// (Config.h:65-78), so an unconfigured validator votes toward those
+// defaults rather than no-change, while explicit fields are kept.
+func TestFeeVote_ConfigDefaultsToRippledFeeSetup(t *testing.T) {
+	tests := []struct {
+		name        string
+		config      FeeVoteStance
+		wantBaseFee uint64
+	}{
+		{name: "empty config uses reference_fee", wantBaseFee: 10},
+		{name: "explicit base fee is kept", config: FeeVoteStance{BaseFee: 25}, wantBaseFee: 25},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestAdaptorWithConfig(t, tc.config, nil)
+			assert.EqualValues(t, tc.wantBaseFee, a.feeVote.BaseFee)
+			assert.EqualValues(t, 10_000_000, a.feeVote.ReserveBase, "rippled 3.2.0 default account_reserve=10 XRP")
+			assert.EqualValues(t, 2_000_000, a.feeVote.ReserveIncrement, "rippled 3.2.0 default owner_reserve=2 XRP")
+		})
+	}
 }
 
 // TestParseAmendmentsSLEBytes_FailsClosedOnGarbage pins Item 2:

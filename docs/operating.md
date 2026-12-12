@@ -6,34 +6,32 @@ library API, see [pkg.go.dev](https://pkg.go.dev/github.com/LeJamon/go-xrpl).
 
 ## Build requirements
 
-go-xrpl uses native C shims through CGO for two subsystems:
-
-- **OpenSSL** — the peer-to-peer TLS handshake (`peertls`), computing the
-  session-signature shared value that matches rippled's `SSL_get_finished` flow.
-- **libsecp256k1** — every secp256k1 operation, including key derivation,
-  signing, public-key operations, and ECDSA verification on the consensus hot path.
-
-The secp256k1 package has no pure-Go fallback and needs libsecp256k1 plus
-`pkg-config`; the daemon also needs OpenSSL for peer TLS. Install the
-development headers before building:
+Install the [source build prerequisites](../README.md#building-from-source) and
+run the following from the repository root.
 
 ```bash
-# macOS
-brew install openssl@3 secp256k1 pkg-config
-export PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix secp256k1)/lib/pkgconfig"
-
-# Debian / Ubuntu
-sudo apt install -y libssl-dev libsecp256k1-dev pkg-config
+just build
+../tmp/goxrpl version
 ```
 
-Then build:
-
-```bash
-just build                 # → ../tmp/goxrpl (CGO + OpenSSL + libsecp256k1)
-```
+The build prepares the locked OpenSSL, libsecp256k1, and XRPLF `mpt-crypto`
+libraries. The node uses them for peer TLS, signatures, and confidential MPT
+operations. The version command reports `Confidential MPT crypto: available`.
+Every node supports `ConfidentialTransfer` and defaults to voting no on it.
 
 The recipe embeds `git describe --tags --always --dirty` in the binary. Set
-`VERSION` explicitly to override it for a packaged build.
+`VERSION` explicitly to override it for a packaged build. For raw `go build`
+and `go test` commands, prepare the libraries and load their environment once
+in your shell.
+
+```bash
+./scripts/setup-mpt-crypto.sh setup
+eval "$(./scripts/setup-mpt-crypto.sh env)"
+go build -o ../tmp/goxrpl ./cmd/goxrpl
+```
+
+The [native backend documentation](../crypto/mptcrypto/README.md) lists the
+dependency revisions and distribution notes.
 
 The `goxrpl` daemon and packages that reach addresscodec require CGO. Builds
 without CGO are limited to leaves such as Ed25519, SHA-512Half, RFC 1751,
@@ -207,11 +205,12 @@ protocol = "http"
 admin = ["127.0.0.1"]
 ```
 
-Expose only the proxy's TLS listener publicly. Configure the proxy to replace,
-not append to, client-supplied `Forwarded`, `X-Forwarded-For`, and `X-Real-IP`
-headers, and strip any client-supplied `X-User` header before setting trusted
-forwarding headers itself. Never use a broad `secure_gateway` network when a
-single proxy address is sufficient.
+Expose only the proxy's TLS listener publicly. Configure the proxy to strip
+client-supplied forwarding and `X-User` headers before setting its own. Use
+`Forwarded` or `X-Forwarded-For` to identify the client. When `Forwarded` is
+present, goXRPL uses it even if `X-Forwarded-For` is also present. An empty or
+invalid `Forwarded` value attributes the request to the proxy address. Scope
+`secure_gateway` to the proxy's address.
 
 Keep admin HTTP and WebSocket ports separate, loopback-only, and absent from the
 public proxy configuration. The peer port is different: its TLS handshake feeds
@@ -230,6 +229,28 @@ valid) so the node does not dial out. Validator operation additionally requires
 
 Fields are grouped as they appear in `goxrpl.toml`. TOML requires all top-level
 keys to precede any `[section]` header.
+
+### Unknown keys
+
+A misspelled key stops startup. The loader reports the file and the unknown
+keys in sorted order. For example, two typos in the main configuration produce
+this error.
+
+```text
+unknown configuration keys in /etc/goxrpl/goxrpl.toml: node_db.online_delette, peers_maxx
+```
+
+Key names are case-insensitive. The check covers the main file, including
+nested tables and active port sections, and a TOML `validators_file`.
+
+- `[logging.partitions]` accepts arbitrary partition names.
+- `[server].ports` must list at least one port. Each name identifies a table
+  whose settings follow the port schema.
+- An unlisted `[port_*]` table can stay in the file while its port is disabled.
+  The loader ignores the contents of that table.
+
+Environment variables do not override TOML keys. The server separately reads
+`GOXRPL_PPROF` and `GOXRPL_METRICS` to configure diagnostic listeners.
 
 ### Top-level — peer protocol
 
@@ -481,6 +502,20 @@ synced and the swap is durable. An interrupted refresh restarts its state-tree
 walk from the root; any records that remain in the writable generation are
 reused, but every live node is read again.
 
+The node store records its record-format version (currently `1`) in a reserved
+marker record. A database created before the marker existed is stamped on its
+first writable open, with no manual step. Startup fails with
+`unsupported nodestore format version` when the database was written by a build
+using a different format; run a build that supports that version. The marker is
+separate from the rotating store's `<path>.generations.json` manifest, which
+versions the generation directories rather than the records inside them.
+
+Before upgrading a plain Pebble store, take an offline backup if you may need
+to roll back. Builds that predate the marker can read version 1 nodes, but
+their `DeleteBefore` pruning scan stops at the marker with `data corrupt`.
+Restore the pre-upgrade backup before using that pruning path on an older
+build. Generation-based pruning uses a directory swap and is unaffected.
+
 ### `[sqlite]` — relational index databases
 
 Schema version 6 stores ledger headers alongside transaction and account indexes
@@ -573,6 +608,25 @@ go-xrpl keeps content-addressed state separate from queryable indexes (see
   is the default and needs no external service; a PostgreSQL backend
   ([`storage/relationaldb/postgres`](../storage/relationaldb/postgres)) is
   available for shared deployments.
+
+The node keeps following the chain when a validated ledger fails to persist.
+It writes the relational indexes after the node store saves the ledger. A
+failed data write leaves a gap in `complete_ledgers`. A failure publishing
+the tip for an already durable ledger leaves that ledger in the range.
+
+After a successful validated save, the node retries recent failed writes from
+memory, including when peer backfill is disabled. With backfill enabled, it
+can acquire older gaps within `ledger_history` from peers. Online deletion
+limits local retries to ledgers at or above the retention floor.
+
+During a clean shutdown, queued writes are settled first. If the current
+validated tip is the retained owner of a failed save, it receives one final
+queued attempt before the persistence worker drains and exits.
+
+While validated saves keep failing, `server_info` and `server_state` include
+a go-xrpl-specific `ledger_persistence` object with `consecutive_failures` and
+`last_failed_seq`. The peer-port `/health` endpoint also reports a persistence
+warning. A successful validated save clears the warning.
 
 ## See also
 

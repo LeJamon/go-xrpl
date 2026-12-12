@@ -60,7 +60,7 @@ func closeLedger(t *testing.T, svc *service.Service) {
 
 func accountSeq(t *testing.T, svc *service.Service, address string) uint32 {
 	t.Helper()
-	info, err := svc.GetAccountInfo(context.Background(), address, "current")
+	info, err := accountInfo(context.Background(), svc, address, "current")
 	if err != nil {
 		t.Fatalf("GetAccountInfo(%s): %v", address, err)
 	}

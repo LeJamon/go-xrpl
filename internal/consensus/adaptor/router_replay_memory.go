@@ -47,10 +47,7 @@ func (c *catchupReplayCoordinator) standardReplayMemoryAccount() *shamap.Acquisi
 	if c == nil {
 		return nil
 	}
-	c.acquisitionWorkMu.RLock()
-	account := c.acquisitionMemory
-	c.acquisitionWorkMu.RUnlock()
-	return account
+	return c.acquisitionMemory
 }
 
 func reserveStandardReplayMemory(account *shamap.AcquisitionBudget, kind standardReplayMemoryKind, bytes uint64) bool {
@@ -205,7 +202,7 @@ func standardReplayTransactionMapBytes(txMap *shamap.SHAMap) uint64 {
 }
 
 func (c *catchupReplayCoordinator) installStandardReplayMemoryWake() {
-	c.setAcquisitionMemoryWake(c.retryStandardReplayMemory)
+	c.standardReplayMemoryWake.Store(true)
 }
 
 func (c *catchupReplayCoordinator) retryStandardReplayMemory() {
@@ -215,7 +212,7 @@ func (c *catchupReplayCoordinator) retryStandardReplayMemory() {
 		c.acquisitionMu.Unlock()
 		return
 	}
-	if c.standardReplay.active && c.standardReplay.memoryWait {
+	if c.standardReplay.isActive() && c.standardReplay.memoryWait {
 		if !probeStandardReplayMemory(account, c.standardReplay.memoryWaitKind, c.standardReplay.memoryWaitBytes) {
 			c.acquisitionMu.Unlock()
 			return
@@ -224,7 +221,7 @@ func (c *catchupReplayCoordinator) retryStandardReplayMemory() {
 		c.standardReplay.memoryWaitKind = 0
 		c.standardReplay.memoryWaitBytes = 0
 	}
-	if c.standardReplay.active && (c.standardReplay.applying || c.scheduleReadyStandardReplayDrainLocked()) {
+	if c.standardReplay.isActive() && (c.standardReplay.isApplying() || c.scheduleReadyStandardReplayDrainLocked()) {
 		c.acquisitionMu.Unlock()
 		return
 	}
@@ -247,12 +244,12 @@ func (c *catchupReplayCoordinator) retryStandardReplayMemory() {
 		return
 	}
 	var retired []*inbound.Ledger
-	if c.standardReplay.active && c.standardReplay.memoryFutureWait {
+	if c.standardReplay.isActive() && c.standardReplay.memoryFutureWait {
 		retired = c.retryStandardReplayMemoryEntriesLocked()
 	}
 	ready := c.scheduleReadyStandardReplayDrainLocked()
-	collectorRetry := c.standardReplay.active && c.standardReplay.memoryCollectorBlocked && !ready
-	if head := c.standardReplay.entries[c.standardReplay.anchorSeq+1]; c.standardReplay.pivotReady && head != nil && head.replayMemoryPending {
+	collectorRetry := c.standardReplay.isActive() && c.standardReplay.memoryCollectorBlocked && !ready
+	if head := c.standardReplay.entries[c.standardReplay.anchorSeq+1]; c.standardReplay.isPivotReady() && head != nil && head.replayMemoryPending {
 		collectorRetry = false
 	}
 	collectorPeer := c.standardReplay.memoryCollectorPeerHint

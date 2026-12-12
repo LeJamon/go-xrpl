@@ -20,11 +20,14 @@ func newLedgerNodeChargeAcquisition(t *testing.T, r *Router, transaction bool) (
 	t.Helper()
 
 	seq := r.adaptor.LedgerService().GetClosedLedger().Sequence()
-	h := header.LedgerHeader{LedgerIndex: seq}
+	h := header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: seq}
 	var source *shamap.SHAMap
 	var opts []inbound.Option
 	if transaction {
 		source, h.TxHash, _ = buildTxSetForTest(t, 2)
+		// The state is local to a transaction-only acquisition, but its header
+		// still names one: a zero account hash names no ledger at all.
+		h.AccountHash = [32]byte{0xA5}
 		opts = append(opts, inbound.WithTransactionOnly())
 	} else {
 		source = shamap.New(shamap.TypeState)
@@ -68,21 +71,21 @@ func newLedgerNodeChargeAcquisition(t *testing.T, r *Router, transaction bool) (
 	return ledger, valid
 }
 
-func TestRouter_HandleLedgerData_InvalidNodeReference_ChargesOnceAndRecovers(t *testing.T) {
+func TestRouter_HandleLedgerData_InvalidNodeReference_NotChargedAndRecovers(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		infoType    message.LedgerInfoType
-		reason      string
 		transaction bool
 		badHash     bool
 	}{
-		{name: "state", infoType: message.LedgerInfoAsNode, reason: "ledger-data-state"},
-		{name: "transaction", infoType: message.LedgerInfoTxNode, reason: "ledger-data-tx", transaction: true},
-		{name: "state hash mismatch", infoType: message.LedgerInfoAsNode, reason: "ledger-data-state", badHash: true},
-		{name: "transaction hash mismatch", infoType: message.LedgerInfoTxNode, reason: "ledger-data-tx", transaction: true, badHash: true},
+		{name: "state", infoType: message.LedgerInfoAsNode},
+		{name: "transaction", infoType: message.LedgerInfoTxNode, transaction: true},
+		{name: "state hash mismatch", infoType: message.LedgerInfoAsNode, badHash: true},
+		{name: "transaction hash mismatch", infoType: message.LedgerInfoTxNode, transaction: true, badHash: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, sender := makeRouterWithBadDataRecorder(t)
+			f := newRouterFixture(t, withReplaySupport(), withUNL())
+			r := f.router
 			ledger, valid := newLedgerNodeChargeAcquisition(t, r, tc.transaction)
 			hash := ledger.Hash()
 
@@ -113,7 +116,7 @@ func TestRouter_HandleLedgerData_InvalidNodeReference_ChargesOnceAndRecovers(t *
 				}),
 			})
 
-			require.Equal(t, []badDataCall{{peerID: 7, reason: tc.reason}}, sender.getBadDataCalls())
+			require.Empty(t, f.net.calls("IncPeerBadData"))
 			afterMalformed := ledger.Snapshot()
 			require.False(t, afterMalformed.Failed)
 			require.Equal(t, before.StateUseful, afterMalformed.StateUseful)
@@ -131,7 +134,7 @@ func TestRouter_HandleLedgerData_InvalidNodeReference_ChargesOnceAndRecovers(t *
 				}),
 			})
 
-			require.Equal(t, []badDataCall{{peerID: 7, reason: tc.reason}}, sender.getBadDataCalls())
+			require.Empty(t, f.net.calls("IncPeerBadData"))
 			afterValid := ledger.Snapshot()
 			require.False(t, afterValid.Failed)
 			require.Equal(t, inbound.StateWantState, ledger.State())
@@ -189,7 +192,8 @@ func TestLedgerDataControlStatesDoNotCharge(t *testing.T) {
 			{name: "transaction", infoType: message.LedgerInfoTxNode},
 		} {
 			t.Run(tc.name+"/"+info.name, func(t *testing.T) {
-				r, sender := makeRouterWithBadDataRecorder(t)
+				f := newRouterFixture(t, withReplaySupport(), withUNL())
+				r := f.router
 				ledger := tc.setup(t, r)
 				data := &message.LedgerData{
 					InfoType: info.infoType,
@@ -197,7 +201,7 @@ func TestLedgerDataControlStatesDoNotCharge(t *testing.T) {
 				}
 
 				require.True(t, r.handleInboundLedgerData(ledger, data, 7))
-				require.Empty(t, sender.getBadDataCalls(), "synchronous control states must not charge")
+				require.Empty(t, f.net.calls("IncPeerBadData"), "synchronous control states must not charge")
 
 				result := processAcquisitionWork(t.Context(), ledger, []acquisitionWorkEvent{{
 					kind:   acquisitionWorkData,
@@ -207,7 +211,6 @@ func TestLedgerDataControlStatesDoNotCharge(t *testing.T) {
 				require.True(t, ledger.IsRetired())
 				require.ErrorIs(t, result.err, context.Canceled)
 				require.NotErrorIs(t, result.err, inbound.ErrPersistence)
-				require.Empty(t, result.badData, "worker control states must not charge")
 			})
 		}
 	}

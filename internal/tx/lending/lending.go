@@ -24,6 +24,8 @@ type LoanBrokerSet struct {
 	DebtMaximum          *string `json:"DebtMaximum,omitempty" xrpl:"DebtMaximum,omitempty"`
 	CoverRateMinimum     *uint32 `json:"CoverRateMinimum,omitempty" xrpl:"CoverRateMinimum,omitempty"`
 	CoverRateLiquidation *uint32 `json:"CoverRateLiquidation,omitempty" xrpl:"CoverRateLiquidation,omitempty"`
+	// DomainID identifies the permissioned domain for a private broker.
+	DomainID *string `json:"DomainID,omitempty" xrpl:"DomainID,omitempty"`
 }
 
 // NewLoanBrokerSet creates a LoanBrokerSet transaction.
@@ -36,9 +38,17 @@ func NewLoanBrokerSet(account, vaultID string) *LoanBrokerSet {
 
 func (l *LoanBrokerSet) TxType() tx.Type { return tx.TypeLoanBrokerSet }
 
-// GetFlagsMask adopts the engine FlagsMasker seam. LoanBrokerSet defines no
-// type-specific flags, so it uses the base universal mask, checked at preflight0.
+// tfLoanBrokerPrivate marks a LoanBroker private to its permissioned domain
+// (LendingProtocolV1_2).
+const tfLoanBrokerPrivate uint32 = 0x00010000
+
+// GetFlagsMask adopts the engine FlagsMasker seam, checked at preflight0.
+// LendingProtocolV1_2 adds tfLoanBrokerPrivate; before it only the universal
+// flags are allowed.
 func (l *LoanBrokerSet) GetFlagsMask(rules *amendment.Rules) uint32 {
+	if rules != nil && rules.Enabled(amendment.FeatureLendingProtocolV1_2) {
+		return tx.TfUniversalMask &^ tfLoanBrokerPrivate
+	}
 	return tx.TfUniversalMask
 }
 
@@ -71,6 +81,21 @@ func (l *LoanBrokerSet) Validate() error {
 		if isZeroHashStr(*l.LoanBrokerID) {
 			return ter.Errorf(ter.TemINVALID, "LoanBrokerID cannot be zero")
 		}
+		if l.GetFlags()&tfLoanBrokerPrivate != 0 {
+			return ter.Errorf(ter.TemINVALID, "private flag cannot be changed on an existing LoanBroker")
+		}
+	}
+	if l.DomainID != nil {
+		if _, err := tx.ParseHash256NonZero(*l.DomainID); err != nil &&
+			(l.LoanBrokerID == nil || !isZeroHashStr(*l.DomainID)) {
+			return ter.Errorf(ter.TemMALFORMED, "DomainID must be a valid 256-bit hash")
+		}
+		if l.LoanBrokerID == nil && isZeroHashStr(*l.DomainID) {
+			return ter.Errorf(ter.TemMALFORMED, "DomainID cannot be zero")
+		}
+		if l.LoanBrokerID == nil && l.GetFlags()&tfLoanBrokerPrivate == 0 {
+			return ter.Errorf(ter.TemINVALID, "public LoanBroker cannot have a DomainID")
+		}
 	}
 	if isZeroHashStr(l.VaultID) {
 		return ter.Errorf(ter.TemINVALID, "VaultID cannot be zero")
@@ -85,6 +110,18 @@ func (l *LoanBrokerSet) Validate() error {
 
 func (l *LoanBrokerSet) Flatten() (map[string]any, error) { return tx.ReflectFlatten(l) }
 func (l *LoanBrokerSet) RequiredAmendments() [][32]byte   { return requiredLending() }
+
+// CheckExtraFeatures rejects the LendingProtocolV1_2 DomainID while that
+// amendment is disabled.
+func (l *LoanBrokerSet) CheckExtraFeatures(rules *amendment.Rules) error {
+	if l.DomainID != nil && !rules.Enabled(amendment.FeatureLendingProtocolV1_2) {
+		return ter.Errorf(ter.TemDISABLED, "DomainID requires LendingProtocolV1_2")
+	}
+	if l.DomainID != nil && !rules.Enabled(amendment.FeaturePermissionedDomains) {
+		return ter.Errorf(ter.TemDISABLED, "DomainID requires PermissionedDomains")
+	}
+	return nil
+}
 
 // LoanBrokerDelete deletes a Loan Broker.
 type LoanBrokerDelete struct {
@@ -218,7 +255,7 @@ func (l *LoanBrokerCoverWithdraw) validate(rules *amendment.Rules) error {
 	if !tx.IsLegalNetAmount(l.Amount) || l.Amount.Signum() <= 0 {
 		return ter.Errorf(ter.TemBAD_AMOUNT, "Amount must be positive")
 	}
-	if l.Destination != "" && isZeroAccount(l.Destination) {
+	if l.FieldPresent("Destination", l.Destination != "") && isZeroAccount(l.Destination) {
 		return ter.Errorf(ter.TemMALFORMED, "Destination cannot be zero")
 	}
 	return credential.CheckFieldsWithRules(l.CredentialIDs, l.CredentialIDs != nil || l.HasField("CredentialIDs"), "duplicate credentials", rules)
@@ -330,7 +367,17 @@ func NewLoanSet(account, loanBrokerID, principalRequested string) *LoanSet {
 
 func (l *LoanSet) TxType() tx.Type { return tx.TypeLoanSet }
 
-func (l *LoanSet) GetCounterparty() string { return l.Counterparty }
+func (l *LoanSet) hasCounterparty() bool {
+	return l.FieldPresent("Counterparty", l.Counterparty != "")
+}
+
+// GetCounterparty returns the zero account for a present zero-length Counterparty.
+func (l *LoanSet) GetCounterparty() string {
+	if l.Counterparty == "" && l.hasCounterparty() {
+		return protocol.ZeroAccount
+	}
+	return l.Counterparty
+}
 
 // GetFlagsMask adopts the engine FlagsMasker seam with the LoanSet invalid-flags
 // mask (rippled LoanSet::getFlagsMask = tfLoanSetMask), checked at preflight0.
@@ -339,6 +386,10 @@ func (l *LoanSet) GetFlagsMask(rules *amendment.Rules) uint32 {
 }
 
 func (l *LoanSet) Validate() error {
+	return l.PreflightWithFlags(nil, tx.TapNONE)
+}
+
+func (l *LoanSet) PreflightWithFlags(rules *amendment.Rules, flags tx.ApplyFlags) error {
 	if err := l.BaseTx.Validate(); err != nil {
 		return err
 	}
@@ -348,10 +399,20 @@ func (l *LoanSet) Validate() error {
 	if l.PrincipalRequested == "" {
 		return ter.Errorf(ter.TemMALFORMED, "PrincipalRequested is required")
 	}
-	// A LoanSet must carry a CounterpartySignature, except as a batch inner tx.
-	hasCounterSig := l.GetCommon().CounterpartySignature != nil
-	if l.GetFlags()&tx.TfInnerBatchTxn == 0 && !hasCounterSig {
+	counterSig := l.CounterpartySignature
+	if l.GetFlags()&tx.TfInnerBatchTxn != 0 {
+		if rules != nil && rules.Enabled(amendment.FeatureBatchV1_1) && !l.hasCounterparty() {
+			return ter.Errorf(ter.TemBAD_SIGNER, "inner LoanSet requires a Counterparty")
+		}
+	} else if counterSig == nil && flags&tx.TapProposal == 0 {
 		return ter.Errorf(ter.TemBAD_SIGNER, "LoanSet requires a CounterpartySignature")
+	}
+	if counterSig != nil {
+		innerEmpty := l.GetFlags()&tx.TfInnerBatchTxn == 0 && counterSig.HasField("SigningPubKey") &&
+			(counterSig.HasField("Signers") || counterSig.Signers != nil)
+		if err := tx.CheckSigningKeys(counterSig.SigningPubKey, counterSig.Signers, innerEmpty, rules); err != nil {
+			return err
+		}
 	}
 	if l.Data != nil && !validDataLength(*l.Data, maxDataPayloadLength) {
 		return ter.Errorf(ter.TemINVALID, "Data too long")
@@ -376,6 +437,10 @@ func (l *LoanSet) Validate() error {
 		!validRangeU32(l.OverpaymentInterestRate, protocol.MaxOverpaymentInterestRate) {
 		return ter.Errorf(ter.TemINVALID, "rate out of range")
 	}
+	if rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_5_0) && l.GetFlags()&TfLoanOverpayment != 0 &&
+		valOr(l.OverpaymentInterestRate, 0)+valOr(l.OverpaymentFee, 0) >= protocol.TenthBipsPerUnity {
+		return ter.Errorf(ter.TemINVALID, "combined overpayment interest and fee must be below 100%%")
+	}
 	if l.PaymentTotal != nil && *l.PaymentTotal == 0 {
 		return ter.Errorf(ter.TemINVALID, "PaymentTotal must be positive")
 	}
@@ -390,6 +455,13 @@ func (l *LoanSet) Validate() error {
 		if *l.GracePeriod < defaultGracePeriod || *l.GracePeriod > maxGrace {
 			return ter.Errorf(ter.TemINVALID, "GracePeriod out of range")
 		}
+	}
+	if flags&tx.TapDRY_RUN != 0 && counterSig != nil {
+		var key *string
+		if counterSig.SigningPubKey != "" || counterSig.HasField("SigningPubKey") {
+			key = &counterSig.SigningPubKey
+		}
+		return tx.CheckSimulateKeys(key, counterSig.TxnSignature, counterSig.Signers, counterSig.HasField("Signers"))
 	}
 	if isZeroHashStr(l.LoanBrokerID) {
 		return ter.Errorf(ter.TemINVALID, "LoanBrokerID cannot be zero")

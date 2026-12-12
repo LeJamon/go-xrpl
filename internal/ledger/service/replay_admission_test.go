@@ -480,7 +480,7 @@ func TestReplayAdmissionPreparationPropagatesCancellation(t *testing.T) {
 func TestReplayAdmissionWorkspaceUsesSharedBudget(t *testing.T) {
 	budget := &relayTestMemory{limit: replayAdmissionColdWorkspaceBytes * 4}
 	svc := &Service{config: Config{PersistenceMemory: budget, FastLoadWorkers: 4}}
-	workers, workspace, release, err := svc.acquireReplayColdWorkspace(t.Context())
+	workers, workspace, release, err := svc.acquireReplayWorkspace(t.Context(), shamap.TypeState)
 	require.NoError(t, err)
 	require.Equal(t, 3, workers, "one workspace remains reserved for transactions")
 	require.Equal(t, uint64(replayAdmissionColdWorkspaceBytes*3), workspace)
@@ -555,7 +555,7 @@ func TestReplayAdmissionColdWalkReaderCapAndWorkspace(t *testing.T) {
 func TestReplayAdmissionWorkspaceRejectsInsufficientCapacityAndHonorsCancellation(t *testing.T) {
 	tooSmall := &relayTestMemory{limit: replayAdmissionColdWorkspaceBytes - 1}
 	svc := &Service{config: Config{PersistenceMemory: tooSmall}}
-	_, _, _, err := svc.acquireReplayColdWorkspace(t.Context())
+	_, _, _, err := svc.acquireReplayWorkspace(t.Context(), shamap.TypeState)
 	require.ErrorIs(t, err, ErrReplayAdmissionWorkspace)
 
 	budget := &relayTestMemory{limit: replayAdmissionColdWorkspaceBytes}
@@ -563,7 +563,7 @@ func TestReplayAdmissionWorkspaceRejectsInsufficientCapacityAndHonorsCancellatio
 	defer budget.Release(replayAdmissionColdWorkspaceBytes)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
-	_, _, _, err = (&Service{config: Config{PersistenceMemory: budget}}).acquireReplayColdWorkspace(ctx)
+	_, _, _, err = (&Service{config: Config{PersistenceMemory: budget}}).acquireReplayWorkspace(ctx, shamap.TypeState)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
@@ -628,7 +628,7 @@ func TestReplayAdmissionPreparationKeepsStopBehindColdWalk(t *testing.T) {
 	proof.Release()
 	select {
 	case <-stopped:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("Stop did not drain replay preparation")
 	}
 }
@@ -812,7 +812,7 @@ func TestReplayAdmissionStopWaitsForPublishedProofRelease(t *testing.T) {
 	prepared.Release()
 	select {
 	case <-stopped:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("Stop did not drain the published proof lifetime")
 	}
 	svc.replayProofMu.Lock()

@@ -132,9 +132,9 @@ func TestServiceRoleSubmissionRechecksPublishedRules(t *testing.T) {
 						signingRules = initialRules
 					}
 					blob, hash := sponsoredRoleRuleBlob(t, sponsor, signingRules)
-					masterBefore, err := svc.GetAccountInfo(context.Background(), jtx.MasterAccount().Address, "current")
+					masterBefore, err := accountInfo(context.Background(), svc, jtx.MasterAccount().Address, "current")
 					require.NoError(t, err)
-					sponsorBefore, err := svc.GetAccountInfo(context.Background(), sponsor.Address, "current")
+					sponsorBefore, err := accountInfo(context.Background(), svc, sponsor.Address, "current")
 					require.NoError(t, err)
 					stateBefore, err := svc.openLedgerView.Current().StateMapHash()
 					require.NoError(t, err)
@@ -174,7 +174,7 @@ func TestServiceRoleSubmissionRechecksPublishedRules(t *testing.T) {
 					}()
 					require.Eventually(t, func() bool {
 						return svc.openLedgerMu.Snapshot().QueuedIngress == 1
-					}, 5*time.Second, time.Millisecond)
+					}, progressTimeout, time.Millisecond)
 					next, err := openledger.New(svc.GetClosedLedger(), openledger.Config{Rules: finalRules, Logger: svc.logger})
 					require.NoError(t, err)
 					svc.mu.Lock()

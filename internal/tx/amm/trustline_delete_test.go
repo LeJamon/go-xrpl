@@ -11,6 +11,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/stretchr/testify/require"
 )
 
@@ -202,6 +203,21 @@ func TestDeleteAMMTrustLineDirectoryMismatch(t *testing.T) {
 			assertTrustDeleteFailureState(t, fixture)
 		})
 	}
+}
+
+func TestDeleteAMMTrustLinePresentZeroAMMID(t *testing.T) {
+	fixture := newTrustDeleteFixture(t, true, true)
+	key := keylet.Account(fixture.lowID)
+	var account entry.AccountRoot
+	require.NoError(t, account.Decode(fixture.view.entries[key.Key]))
+	account.SetAMMIDValue([32]byte{})
+	data, err := account.Encode()
+	require.NoError(t, err)
+	require.NoError(t, fixture.view.Update(key, data))
+
+	result := deleteAMMTrustLine(fixture.view, fixture.lineKey, fixture.rippleState, fixture.lowID)
+	require.Equal(t, ter.TesSUCCESS, result)
+	require.Contains(t, fixture.view.erased, fixture.lineKey.Key)
 }
 
 func TestDeleteAMMTrustLineStorageError(t *testing.T) {

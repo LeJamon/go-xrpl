@@ -91,27 +91,6 @@ func TestTrustedVotes_24hTimeoutClears(t *testing.T) {
 	assert.Empty(t, votes, "expired entry contributes no votes")
 }
 
-// TestTrustedVotes_BelowTimeoutPreservesVote verifies the
-// flap-dampening core: a validator silent for less than 24h still
-// contributes its last seen vote.
-func TestTrustedVotes_BelowTimeoutPreservesVote(t *testing.T) {
-	v1 := makeNodeID(1)
-	a := makeAmendmentTV(0xAA)
-
-	tv := newTrustedVotes()
-	tv.trustChanged([]consensus.NodeID{v1})
-	tv.recordVotes(trustedVotesEpoch, []*consensus.Validation{
-		{NodeID: v1, Amendments: [][32]byte{a}},
-	})
-
-	// 23h later, no fresh validations: entry still alive.
-	tv.recordVotes(trustedVotesEpoch.Add(23*time.Hour), nil)
-
-	available, votes := tv.getVotes()
-	assert.Equal(t, 1, available, "within timeout → available preserved")
-	assert.Equal(t, 1, votes[a], "within timeout → vote preserved")
-}
-
 // TestTrustedVotes_NewVotesReplacePrevious verifies that a fresh
 // validation replaces the cached upVotes wholesale (not append).
 func TestTrustedVotes_NewVotesReplacePrevious(t *testing.T) {

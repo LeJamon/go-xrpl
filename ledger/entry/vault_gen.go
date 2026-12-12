@@ -6,6 +6,7 @@
 package entry
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -23,6 +24,8 @@ type Vault struct {
 	present           uint64
 	decoded           bool
 	dirty             bool
+	PreviousTxnID     string // Hash256 (uppercase hex)
+	PreviousTxnLgrSeq uint32
 	Sequence          uint32
 	OwnerNode         string // UInt64 (lowercase hex, no leading zeros)
 	Owner             string // AccountID (base58)
@@ -33,6 +36,8 @@ type Vault struct {
 	AssetsAvailable   any
 	AssetsMaximum     any
 	LossUnrealized    any
+	YieldUnrealized   any
+	AssetsDeployed    any
 	ShareMPTID        string
 	WithdrawalPolicy  int
 	Scale             int
@@ -41,8 +46,7 @@ type Vault struct {
 	SubscriptionDate  uint32
 	RedemptionDate    uint32
 	Flags             uint32
-	PreviousTxnID     string // Hash256 (uppercase hex)
-	PreviousTxnLgrSeq uint32
+	LedgerIndex       string // Hash256 (uppercase hex)
 	Sponsor           string // AccountID (base58)
 }
 
@@ -52,7 +56,9 @@ func (*Vault) Type() Type {
 }
 
 const (
-	vaultBitSequence uint64 = 1 << iota
+	vaultBitPreviousTxnID uint64 = 1 << iota
+	vaultBitPreviousTxnLgrSeq
+	vaultBitSequence
 	vaultBitOwnerNode
 	vaultBitOwner
 	vaultBitAccount
@@ -62,6 +68,8 @@ const (
 	vaultBitAssetsAvailable
 	vaultBitAssetsMaximum
 	vaultBitLossUnrealized
+	vaultBitYieldUnrealized
+	vaultBitAssetsDeployed
 	vaultBitShareMPTID
 	vaultBitWithdrawalPolicy
 	vaultBitScale
@@ -70,10 +78,23 @@ const (
 	vaultBitSubscriptionDate
 	vaultBitRedemptionDate
 	vaultBitFlags
-	vaultBitPreviousTxnID
-	vaultBitPreviousTxnLgrSeq
+	vaultBitLedgerIndex
 	vaultBitSponsor
 )
+
+// SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
+func (v *Vault) SetPreviousTxnID(value string) {
+	v.PreviousTxnID = value
+	v.dirty = true
+	v.present |= vaultBitPreviousTxnID
+}
+
+// SetPreviousTxnLgrSeq assigns PreviousTxnLgrSeq and updates its serialized presence.
+func (v *Vault) SetPreviousTxnLgrSeq(value uint32) {
+	v.PreviousTxnLgrSeq = value
+	v.dirty = true
+	v.present |= vaultBitPreviousTxnLgrSeq
+}
 
 // SetSequence assigns Sequence and updates its serialized presence.
 func (v *Vault) SetSequence(value uint32) {
@@ -161,6 +182,28 @@ func (v *Vault) SetLossUnrealized(value any) {
 	v.present |= vaultBitLossUnrealized
 }
 
+// SetYieldUnrealized assigns YieldUnrealized and updates its serialized presence.
+func (v *Vault) SetYieldUnrealized(value any) {
+	v.YieldUnrealized = value
+	v.dirty = true
+	if value == nil || (numberIsDefault(value)) {
+		v.present &^= vaultBitYieldUnrealized
+		return
+	}
+	v.present |= vaultBitYieldUnrealized
+}
+
+// SetAssetsDeployed assigns AssetsDeployed and updates its serialized presence.
+func (v *Vault) SetAssetsDeployed(value any) {
+	v.AssetsDeployed = value
+	v.dirty = true
+	if value == nil || (numberIsDefault(value)) {
+		v.present &^= vaultBitAssetsDeployed
+		return
+	}
+	v.present |= vaultBitAssetsDeployed
+}
+
 // SetShareMPTID assigns ShareMPTID and updates its serialized presence.
 func (v *Vault) SetShareMPTID(value string) {
 	v.ShareMPTID = value
@@ -229,18 +272,11 @@ func (v *Vault) SetFlags(value uint32) {
 	v.present |= vaultBitFlags
 }
 
-// SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
-func (v *Vault) SetPreviousTxnID(value string) {
-	v.PreviousTxnID = value
+// SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
+func (v *Vault) SetLedgerIndex(value string) {
+	v.LedgerIndex = value
 	v.dirty = true
-	v.present |= vaultBitPreviousTxnID
-}
-
-// SetPreviousTxnLgrSeq assigns PreviousTxnLgrSeq and updates its serialized presence.
-func (v *Vault) SetPreviousTxnLgrSeq(value uint32) {
-	v.PreviousTxnLgrSeq = value
-	v.dirty = true
-	v.present |= vaultBitPreviousTxnLgrSeq
+	v.present |= vaultBitLedgerIndex
 }
 
 // SetSponsor assigns Sponsor and updates its serialized presence.
@@ -248,6 +284,45 @@ func (v *Vault) SetSponsor(value string) {
 	v.Sponsor = value
 	v.dirty = true
 	v.present |= vaultBitSponsor
+}
+
+// HasPreviousTxnID reports whether PreviousTxnID is present.
+func (v *Vault) HasPreviousTxnID() bool {
+	return v != nil && v.present&vaultBitPreviousTxnID != 0
+}
+
+// GetPreviousTxnID returns the typed 256-bit hash.
+func (v *Vault) GetPreviousTxnID() ([32]byte, error) {
+	var result [32]byte
+	if v == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(v.PreviousTxnID, "Vault.PreviousTxnID", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetPreviousTxnIDValue assigns a typed 256-bit hash.
+func (v *Vault) SetPreviousTxnIDValue(value [32]byte) {
+	v.SetPreviousTxnID(hashValueToString(value[:]))
+}
+
+// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
+func (v *Vault) HasPreviousTxnLgrSeq() bool {
+	return v != nil && v.present&vaultBitPreviousTxnLgrSeq != 0
+}
+
+// GetPreviousTxnLgrSeq returns the typed UInt32 value.
+func (v *Vault) GetPreviousTxnLgrSeq() (uint32, error) {
+	if v == nil {
+		return 0, nil
+	}
+	return v.PreviousTxnLgrSeq, nil
+}
+
+// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
+func (v *Vault) SetPreviousTxnLgrSeqValue(value uint32) {
+	v.SetPreviousTxnLgrSeq(value)
 }
 
 // HasSequence reports whether Sequence is present.
@@ -515,6 +590,72 @@ func (v *Vault) SetLossUnrealizedValue(value NumberValue) error {
 	return nil
 }
 
+// HasYieldUnrealized reports whether YieldUnrealized is present.
+func (v *Vault) HasYieldUnrealized() bool {
+	return v != nil && v.present&vaultBitYieldUnrealized != 0
+}
+
+// ClearYieldUnrealized removes YieldUnrealized from the serialized entry.
+func (v *Vault) ClearYieldUnrealized() {
+	if v == nil {
+		return
+	}
+	v.YieldUnrealized = nil
+	v.present &^= vaultBitYieldUnrealized
+	v.dirty = true
+}
+
+// GetYieldUnrealized returns the exact decoded Number text.
+func (v *Vault) GetYieldUnrealized() (NumberValue, error) {
+	if v == nil || v.YieldUnrealized == nil {
+		return "0", nil
+	}
+	return numberValueFromAny(v.YieldUnrealized, "Vault.YieldUnrealized")
+}
+
+// SetYieldUnrealizedValue assigns an exact Number text value.
+func (v *Vault) SetYieldUnrealizedValue(value NumberValue) error {
+	encoded, err := numberValueToAny(value, "Vault.YieldUnrealized")
+	if err != nil {
+		return err
+	}
+	v.SetYieldUnrealized(encoded)
+	return nil
+}
+
+// HasAssetsDeployed reports whether AssetsDeployed is present.
+func (v *Vault) HasAssetsDeployed() bool {
+	return v != nil && v.present&vaultBitAssetsDeployed != 0
+}
+
+// ClearAssetsDeployed removes AssetsDeployed from the serialized entry.
+func (v *Vault) ClearAssetsDeployed() {
+	if v == nil {
+		return
+	}
+	v.AssetsDeployed = nil
+	v.present &^= vaultBitAssetsDeployed
+	v.dirty = true
+}
+
+// GetAssetsDeployed returns the exact decoded Number text.
+func (v *Vault) GetAssetsDeployed() (NumberValue, error) {
+	if v == nil || v.AssetsDeployed == nil {
+		return "0", nil
+	}
+	return numberValueFromAny(v.AssetsDeployed, "Vault.AssetsDeployed")
+}
+
+// SetAssetsDeployedValue assigns an exact Number text value.
+func (v *Vault) SetAssetsDeployedValue(value NumberValue) error {
+	encoded, err := numberValueToAny(value, "Vault.AssetsDeployed")
+	if err != nil {
+		return err
+	}
+	v.SetAssetsDeployed(encoded)
+	return nil
+}
+
 // HasShareMPTID reports whether ShareMPTID is present.
 func (v *Vault) HasShareMPTID() bool {
 	return v != nil && v.present&vaultBitShareMPTID != 0
@@ -704,43 +845,35 @@ func (v *Vault) SetFlagsValue(value uint32) {
 	v.SetFlags(value)
 }
 
-// HasPreviousTxnID reports whether PreviousTxnID is present.
-func (v *Vault) HasPreviousTxnID() bool {
-	return v != nil && v.present&vaultBitPreviousTxnID != 0
+// HasLedgerIndex reports whether LedgerIndex is present.
+func (v *Vault) HasLedgerIndex() bool {
+	return v != nil && v.present&vaultBitLedgerIndex != 0
 }
 
-// GetPreviousTxnID returns the typed 256-bit hash.
-func (v *Vault) GetPreviousTxnID() ([32]byte, error) {
+// ClearLedgerIndex removes LedgerIndex from the serialized entry.
+func (v *Vault) ClearLedgerIndex() {
+	if v == nil {
+		return
+	}
+	v.LedgerIndex = ""
+	v.present &^= vaultBitLedgerIndex
+	v.dirty = true
+}
+
+// GetLedgerIndex returns the typed 256-bit hash.
+func (v *Vault) GetLedgerIndex() ([32]byte, error) {
 	var result [32]byte
 	if v == nil {
 		return result, nil
 	}
-	raw, err := hashValueFromString(v.PreviousTxnID, "Vault.PreviousTxnID", 32)
+	raw, err := hashValueFromString(v.LedgerIndex, "Vault.LedgerIndex", 32)
 	copy(result[:], raw)
 	return result, err
 }
 
-// SetPreviousTxnIDValue assigns a typed 256-bit hash.
-func (v *Vault) SetPreviousTxnIDValue(value [32]byte) {
-	v.SetPreviousTxnID(hashValueToString(value[:]))
-}
-
-// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
-func (v *Vault) HasPreviousTxnLgrSeq() bool {
-	return v != nil && v.present&vaultBitPreviousTxnLgrSeq != 0
-}
-
-// GetPreviousTxnLgrSeq returns the typed UInt32 value.
-func (v *Vault) GetPreviousTxnLgrSeq() (uint32, error) {
-	if v == nil {
-		return 0, nil
-	}
-	return v.PreviousTxnLgrSeq, nil
-}
-
-// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
-func (v *Vault) SetPreviousTxnLgrSeqValue(value uint32) {
-	v.SetPreviousTxnLgrSeq(value)
+// SetLedgerIndexValue assigns a typed 256-bit hash.
+func (v *Vault) SetLedgerIndexValue(value [32]byte) {
+	v.SetLedgerIndex(hashValueToString(value[:]))
 }
 
 // HasSponsor reports whether Sponsor is present.
@@ -808,6 +941,12 @@ func (v *Vault) validateRequired() error {
 }
 
 func (v *Vault) validateDecoded() error {
+	if v.present&vaultBitPreviousTxnID == 0 {
+		return errors.New("ledgerfields: Vault: required field PreviousTxnID is missing")
+	}
+	if v.present&vaultBitPreviousTxnLgrSeq == 0 {
+		return errors.New("ledgerfields: Vault: required field PreviousTxnLgrSeq is missing")
+	}
 	if v.present&vaultBitSequence == 0 {
 		return errors.New("ledgerfields: Vault: required field Sequence is missing")
 	}
@@ -835,6 +974,12 @@ func (v *Vault) validateDecoded() error {
 	if v.present&vaultBitLossUnrealized != 0 && numberIsDefault(v.LossUnrealized) {
 		return errors.New("ledgerfields: Vault: default field LossUnrealized is explicitly set")
 	}
+	if v.present&vaultBitYieldUnrealized != 0 && numberIsDefault(v.YieldUnrealized) {
+		return errors.New("ledgerfields: Vault: default field YieldUnrealized is explicitly set")
+	}
+	if v.present&vaultBitAssetsDeployed != 0 && numberIsDefault(v.AssetsDeployed) {
+		return errors.New("ledgerfields: Vault: default field AssetsDeployed is explicitly set")
+	}
 	if v.present&vaultBitShareMPTID == 0 {
 		return errors.New("ledgerfields: Vault: required field ShareMPTID is missing")
 	}
@@ -852,12 +997,6 @@ func (v *Vault) validateDecoded() error {
 	}
 	if v.present&vaultBitFlags == 0 {
 		return errors.New("ledgerfields: Vault: required field Flags is missing")
-	}
-	if v.present&vaultBitPreviousTxnID == 0 {
-		return errors.New("ledgerfields: Vault: required field PreviousTxnID is missing")
-	}
-	if v.present&vaultBitPreviousTxnLgrSeq == 0 {
-		return errors.New("ledgerfields: Vault: required field PreviousTxnLgrSeq is missing")
 	}
 	return nil
 }
@@ -948,6 +1087,9 @@ func (v *Vault) decode(data []byte, legacy bool) error {
 			case 5:
 				v.PreviousTxnID = val
 				v.present |= vaultBitPreviousTxnID
+			case 6:
+				v.LedgerIndex = val
+				v.present |= vaultBitLedgerIndex
 			default:
 				return newErrUnknownField("Vault", typeCode, fieldCode)
 			}
@@ -999,6 +1141,12 @@ func (v *Vault) decode(data []byte, legacy bool) error {
 			case 5:
 				v.LossUnrealized = val
 				v.present |= vaultBitLossUnrealized
+			case 18:
+				v.YieldUnrealized = val
+				v.present |= vaultBitYieldUnrealized
+			case 19:
+				v.AssetsDeployed = val
+				v.present |= vaultBitAssetsDeployed
 			default:
 				return newErrUnknownField("Vault", typeCode, fieldCode)
 			}
@@ -1096,6 +1244,12 @@ func (v *Vault) emitAll(out map[string]any, skipDefault bool) {
 	if v.present&vaultBitLossUnrealized != 0 && !(skipDefault && numberIsDefault(v.LossUnrealized)) {
 		out["LossUnrealized"] = v.LossUnrealized
 	}
+	if v.present&vaultBitYieldUnrealized != 0 && !(skipDefault && numberIsDefault(v.YieldUnrealized)) {
+		out["YieldUnrealized"] = v.YieldUnrealized
+	}
+	if v.present&vaultBitAssetsDeployed != 0 && !(skipDefault && numberIsDefault(v.AssetsDeployed)) {
+		out["AssetsDeployed"] = v.AssetsDeployed
+	}
 	if v.present&vaultBitShareMPTID != 0 && !(skipDefault && isZeroHexString(v.ShareMPTID)) {
 		out["ShareMPTID"] = v.ShareMPTID
 	}
@@ -1119,6 +1273,9 @@ func (v *Vault) emitAll(out map[string]any, skipDefault bool) {
 	}
 	if v.present&vaultBitFlags != 0 && !(skipDefault && v.Flags == 0) {
 		out["Flags"] = v.Flags
+	}
+	if v.present&vaultBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(v.LedgerIndex)) {
+		out["LedgerIndex"] = v.LedgerIndex
 	}
 	if v.present&vaultBitSponsor != 0 && !(skipDefault && v.Sponsor == "") {
 		out["Sponsor"] = v.Sponsor
@@ -1154,6 +1311,8 @@ func (v *Vault) EmitPreviousFields(prev Entry, out map[string]any) {
 	emitIfChangedDeep(out, "AssetsAvailable", prv.AssetsAvailable, v.AssetsAvailable, prv.present&vaultBitAssetsAvailable, v.present&vaultBitAssetsAvailable)
 	emitIfChangedDeep(out, "AssetsMaximum", prv.AssetsMaximum, v.AssetsMaximum, prv.present&vaultBitAssetsMaximum, v.present&vaultBitAssetsMaximum)
 	emitIfChangedDeep(out, "LossUnrealized", prv.LossUnrealized, v.LossUnrealized, prv.present&vaultBitLossUnrealized, v.present&vaultBitLossUnrealized)
+	emitIfChangedDeep(out, "YieldUnrealized", prv.YieldUnrealized, v.YieldUnrealized, prv.present&vaultBitYieldUnrealized, v.present&vaultBitYieldUnrealized)
+	emitIfChangedDeep(out, "AssetsDeployed", prv.AssetsDeployed, v.AssetsDeployed, prv.present&vaultBitAssetsDeployed, v.present&vaultBitAssetsDeployed)
 	emitIfChangedString(out, "ShareMPTID", prv.ShareMPTID, v.ShareMPTID, prv.present&vaultBitShareMPTID, v.present&vaultBitShareMPTID)
 	emitIfChangedInt(out, "WithdrawalPolicy", prv.WithdrawalPolicy, v.WithdrawalPolicy, prv.present&vaultBitWithdrawalPolicy, v.present&vaultBitWithdrawalPolicy)
 	emitIfChangedInt(out, "Scale", prv.Scale, v.Scale, prv.present&vaultBitScale, v.present&vaultBitScale)
@@ -1162,6 +1321,7 @@ func (v *Vault) EmitPreviousFields(prev Entry, out map[string]any) {
 	emitIfChangedUint32(out, "SubscriptionDate", prv.SubscriptionDate, v.SubscriptionDate, prv.present&vaultBitSubscriptionDate, v.present&vaultBitSubscriptionDate)
 	emitIfChangedUint32(out, "RedemptionDate", prv.RedemptionDate, v.RedemptionDate, prv.present&vaultBitRedemptionDate, v.present&vaultBitRedemptionDate)
 	emitIfChangedUint32(out, "Flags", prv.Flags, v.Flags, prv.present&vaultBitFlags, v.present&vaultBitFlags)
+	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, v.LedgerIndex, prv.present&vaultBitLedgerIndex, v.present&vaultBitLedgerIndex)
 	emitIfChangedString(out, "Sponsor", prv.Sponsor, v.Sponsor, prv.present&vaultBitSponsor, v.present&vaultBitSponsor)
 }
 
@@ -1201,6 +1361,12 @@ func (v *Vault) EmitChangeOrigFields(out map[string]any) {
 	if v.present&vaultBitLossUnrealized != 0 {
 		out["LossUnrealized"] = v.LossUnrealized
 	}
+	if v.present&vaultBitYieldUnrealized != 0 {
+		out["YieldUnrealized"] = v.YieldUnrealized
+	}
+	if v.present&vaultBitAssetsDeployed != 0 {
+		out["AssetsDeployed"] = v.AssetsDeployed
+	}
 	if v.present&vaultBitShareMPTID != 0 {
 		out["ShareMPTID"] = v.ShareMPTID
 	}
@@ -1224,6 +1390,9 @@ func (v *Vault) EmitChangeOrigFields(out map[string]any) {
 	}
 	if v.present&vaultBitFlags != 0 {
 		out["Flags"] = v.Flags
+	}
+	if v.present&vaultBitLedgerIndex != 0 {
+		out["LedgerIndex"] = v.LedgerIndex
 	}
 	if v.present&vaultBitSponsor != 0 {
 		out["Sponsor"] = v.Sponsor
@@ -1262,12 +1431,18 @@ func (v *Vault) PreviousTxn() (string, uint32) {
 }
 
 // ToMap returns the canonical JSON-map representation of the receiver,
-// suitable for binarycodec.EncodeBytes. Includes every present field —
+// suitable for binarycodec.EncodeDecodedFields. Includes every present field —
 // metadata-excluded fields (sMD_Never) too — plus the LedgerEntryType
 // header that every SLE blob carries.
 func (v *Vault) ToMap() map[string]any {
 	out := map[string]any{
 		"LedgerEntryType": "Vault",
+	}
+	if v.present&vaultBitPreviousTxnID != 0 {
+		out["PreviousTxnID"] = v.PreviousTxnID
+	}
+	if v.present&vaultBitPreviousTxnLgrSeq != 0 {
+		out["PreviousTxnLgrSeq"] = v.PreviousTxnLgrSeq
 	}
 	if v.present&vaultBitSequence != 0 {
 		out["Sequence"] = v.Sequence
@@ -1299,6 +1474,12 @@ func (v *Vault) ToMap() map[string]any {
 	if v.present&vaultBitLossUnrealized != 0 {
 		out["LossUnrealized"] = v.LossUnrealized
 	}
+	if v.present&vaultBitYieldUnrealized != 0 {
+		out["YieldUnrealized"] = v.YieldUnrealized
+	}
+	if v.present&vaultBitAssetsDeployed != 0 {
+		out["AssetsDeployed"] = v.AssetsDeployed
+	}
 	if v.present&vaultBitShareMPTID != 0 {
 		out["ShareMPTID"] = v.ShareMPTID
 	}
@@ -1323,11 +1504,8 @@ func (v *Vault) ToMap() map[string]any {
 	if v.present&vaultBitFlags != 0 {
 		out["Flags"] = v.Flags
 	}
-	if v.present&vaultBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = v.PreviousTxnID
-	}
-	if v.present&vaultBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = v.PreviousTxnLgrSeq
+	if v.present&vaultBitLedgerIndex != 0 {
+		out["LedgerIndex"] = v.LedgerIndex
 	}
 	if v.present&vaultBitSponsor != 0 {
 		out["Sponsor"] = v.Sponsor
@@ -1338,7 +1516,24 @@ func (v *Vault) ToMap() map[string]any {
 // Encode serializes the receiver to canonical XRPL binary. Legacy decode
 // aliases and non-canonical input ordering are emitted in canonical form.
 func (v *Vault) Encode() ([]byte, error) {
-	if err := v.validateRequired(); err != nil {
+	if err := v.validateEncode(); err != nil {
+		return nil, err
+	}
+	if v.hasXAddress() {
+		return v.encodeViaMap()
+	}
+	data, err := v.appendBinary(make([]byte, 0, v.encodedSizeHint()))
+	if encodeParityCheck {
+		verifyEncodeParity(v, data, err)
+	}
+	return data, err
+}
+
+// encodeViaMap is the reference encoder: it serializes ToMap through
+// binarycodec.EncodeDecodedFields. It is kept as the differential-test oracle for the
+// direct binary writer.
+func (v *Vault) encodeViaMap() ([]byte, error) {
+	if err := v.validateEncode(); err != nil {
 		return nil, err
 	}
 	out := v.ToMap()
@@ -1348,7 +1543,264 @@ func (v *Vault) Encode() ([]byte, error) {
 	if v.present&vaultBitPreviousTxnLgrSeq == 0 {
 		out["PreviousTxnLgrSeq"] = uint32(0)
 	}
-	return binarycodec.EncodeBytes(out)
+	return binarycodec.EncodeDecodedFields(out)
+}
+
+// appendBinary appends the canonical binary form of the receiver to dst:
+// every present field, plus defaults for absent threading fields, in
+// (type code, field code) order.
+func (v *Vault) appendBinary(dst []byte) ([]byte, error) {
+	var err error
+	dst = append(dst, 0x11, 0x00, 0x84)
+	if v.present&vaultBitFlags != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), v.Flags)
+	}
+	if v.present&vaultBitSequence != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x24), v.Sequence)
+	}
+	if v.present&vaultBitPreviousTxnLgrSeq != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), v.PreviousTxnLgrSeq)
+	} else {
+		dst = append(dst, 0x25, 0, 0, 0, 0)
+	}
+	if v.present&vaultBitSubscriptionDate != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x4B), v.SubscriptionDate)
+	}
+	if v.present&vaultBitRedemptionDate != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x4C), v.RedemptionDate)
+	}
+	if v.present&vaultBitOwnerNode != 0 {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), v.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitPreviousTxnID != 0 {
+		if dst, err = appendHash(append(dst, 0x55), v.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	} else {
+		dst = append(append(dst, 0x55), zeroHash[:]...)
+	}
+	if v.present&vaultBitLedgerIndex != 0 {
+		if dst, err = appendHash(append(dst, 0x56), v.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitData != 0 {
+		if dst, err = appendBlob(append(dst, 0x70, 0x1B), v.Data); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitAccount != 0 {
+		if dst, err = appendAccountID(append(dst, 0x81), v.Account); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitOwner != 0 {
+		if dst, err = appendAccountID(append(dst, 0x82), v.Owner); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitSponsor != 0 {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), v.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitAssetsAvailable != 0 {
+		if dst, err = appendCodecValue(append(dst, 0x92), "Number", v.AssetsAvailable); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitAssetsMaximum != 0 {
+		if dst, err = appendCodecValue(append(dst, 0x93), "Number", v.AssetsMaximum); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitAssetsTotal != 0 {
+		if dst, err = appendCodecValue(append(dst, 0x94), "Number", v.AssetsTotal); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitLossUnrealized != 0 {
+		if dst, err = appendCodecValue(append(dst, 0x95), "Number", v.LossUnrealized); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitYieldUnrealized != 0 {
+		if dst, err = appendCodecValue(append(dst, 0x90, 0x12), "Number", v.YieldUnrealized); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitAssetsDeployed != 0 {
+		if dst, err = appendCodecValue(append(dst, 0x90, 0x13), "Number", v.AssetsDeployed); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitScale != 0 {
+		if dst, err = appendUInt8(append(dst, 0x04, 0x10), v.Scale); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitLEVersion != 0 {
+		if dst, err = appendUInt8(append(dst, 0x06, 0x10), v.LEVersion); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitWithdrawalPolicy != 0 {
+		if dst, err = appendUInt8(append(dst, 0x00, 0x10, 0x14), v.WithdrawalPolicy); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitVaultKind != 0 {
+		if dst, err = appendUInt8(append(dst, 0x00, 0x10, 0x16), v.VaultKind); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitShareMPTID != 0 {
+		if dst, err = appendHash(append(dst, 0x02, 0x15), v.ShareMPTID, 24); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitAsset != 0 {
+		if dst, err = appendCodecValue(append(dst, 0x03, 0x18), "Issue", v.Asset); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+// encodedSizeHint is the encoded length of the receiver, short only by the
+// nested objects and arrays it does not estimate.
+func (v *Vault) encodedSizeHint() int {
+	size := 41
+	if v.present&vaultBitFlags != 0 {
+		size += 5
+	}
+	if v.present&vaultBitSequence != 0 {
+		size += 5
+	}
+	if v.present&vaultBitSubscriptionDate != 0 {
+		size += 6
+	}
+	if v.present&vaultBitRedemptionDate != 0 {
+		size += 6
+	}
+	if v.present&vaultBitOwnerNode != 0 {
+		size += 9
+	}
+	if v.present&vaultBitLedgerIndex != 0 {
+		size += 33
+	}
+	if v.present&vaultBitData != 0 {
+		size += 2 + blobEncodedLen(v.Data)
+	}
+	if v.present&vaultBitAccount != 0 {
+		size += 1 + accountIDEncodedLen(v.Account)
+	}
+	if v.present&vaultBitOwner != 0 {
+		size += 1 + accountIDEncodedLen(v.Owner)
+	}
+	if v.present&vaultBitSponsor != 0 {
+		size += 2 + accountIDEncodedLen(v.Sponsor)
+	}
+	if v.present&vaultBitAssetsAvailable != 0 {
+		size += 13
+	}
+	if v.present&vaultBitAssetsMaximum != 0 {
+		size += 13
+	}
+	if v.present&vaultBitAssetsTotal != 0 {
+		size += 13
+	}
+	if v.present&vaultBitLossUnrealized != 0 {
+		size += 13
+	}
+	if v.present&vaultBitYieldUnrealized != 0 {
+		size += 14
+	}
+	if v.present&vaultBitAssetsDeployed != 0 {
+		size += 14
+	}
+	if v.present&vaultBitScale != 0 {
+		size += 3
+	}
+	if v.present&vaultBitLEVersion != 0 {
+		size += 3
+	}
+	if v.present&vaultBitWithdrawalPolicy != 0 {
+		size += 4
+	}
+	if v.present&vaultBitVaultKind != 0 {
+		size += 4
+	}
+	if v.present&vaultBitShareMPTID != 0 {
+		size += 26
+	}
+	if v.present&vaultBitAsset != 0 {
+		size += 46
+	}
+	return size
+}
+
+// hasXAddress reports whether a present top-level string value is an
+// X-address. The map encoder rewrites those, and may add a tag field, so such
+// entries are encoded through it.
+func (v *Vault) hasXAddress() bool {
+	if v.present&vaultBitOwnerNode != 0 && isXAddress(v.OwnerNode) {
+		return true
+	}
+	if v.present&vaultBitPreviousTxnID != 0 && isXAddress(v.PreviousTxnID) {
+		return true
+	}
+	if v.present&vaultBitLedgerIndex != 0 && isXAddress(v.LedgerIndex) {
+		return true
+	}
+	if v.present&vaultBitData != 0 && isXAddress(v.Data) {
+		return true
+	}
+	if v.present&vaultBitAccount != 0 && isXAddress(v.Account) {
+		return true
+	}
+	if v.present&vaultBitOwner != 0 && isXAddress(v.Owner) {
+		return true
+	}
+	if v.present&vaultBitSponsor != 0 && isXAddress(v.Sponsor) {
+		return true
+	}
+	if v.present&vaultBitAssetsAvailable != 0 && isXAddressValue(v.AssetsAvailable) {
+		return true
+	}
+	if v.present&vaultBitAssetsMaximum != 0 && isXAddressValue(v.AssetsMaximum) {
+		return true
+	}
+	if v.present&vaultBitAssetsTotal != 0 && isXAddressValue(v.AssetsTotal) {
+		return true
+	}
+	if v.present&vaultBitLossUnrealized != 0 && isXAddressValue(v.LossUnrealized) {
+		return true
+	}
+	if v.present&vaultBitYieldUnrealized != 0 && isXAddressValue(v.YieldUnrealized) {
+		return true
+	}
+	if v.present&vaultBitAssetsDeployed != 0 && isXAddressValue(v.AssetsDeployed) {
+		return true
+	}
+	if v.present&vaultBitShareMPTID != 0 && isXAddress(v.ShareMPTID) {
+		return true
+	}
+	if v.present&vaultBitAsset != 0 && isXAddressValue(v.Asset) {
+		return true
+	}
+	return false
+}
+
+// validateEncode runs the checks shared by every encoder before any field is
+// serialized.
+func (v *Vault) validateEncode() error {
+	if err := v.validateRequired(); err != nil {
+		return err
+	}
+	return nil
 }
 
 // Hash returns the SHAMap account-state leaf hash for this entry,

@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"fmt"
 
+	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	ledgerfields "github.com/LeJamon/go-xrpl/ledger/entry"
 )
 
@@ -54,12 +55,39 @@ func SerializeNFTokenOffer(
 	ownerNode, offerNode uint64,
 	destination string, expiration *uint32,
 ) ([]byte, error) {
-	entry := &ledgerfields.NFTokenOffer{}
-	if err := entry.SetOwnerValue(ownerID); err != nil {
-		return nil, fmt.Errorf("failed to encode owner address: %w", err)
+	entry, err := newNFTokenOfferEntry(ownerID, tokenID, flags, ownerNode, offerNode, destination, expiration)
+	if err != nil {
+		return nil, err
 	}
 	if err := entry.SetAmountValue(amount); err != nil {
 		return nil, fmt.Errorf("failed to encode NFTokenOffer amount: %w", err)
+	}
+	return entry.Encode()
+}
+
+// SerializeNFTokenOfferFromAmount preserves historical XRP and MPT price encodings.
+func SerializeNFTokenOfferFromAmount(
+	ownerID [20]byte, tokenID [32]byte,
+	amount Amount, flags uint32,
+	ownerNode, offerNode uint64,
+	destination string, expiration *uint32,
+) ([]byte, error) {
+	entry, err := newNFTokenOfferEntry(ownerID, tokenID, flags, ownerNode, offerNode, destination, expiration)
+	if err != nil {
+		return nil, err
+	}
+	entry.SetAmount(amount.BinaryValue())
+	return entry.Encode()
+}
+
+func newNFTokenOfferEntry(
+	ownerID [20]byte, tokenID [32]byte,
+	flags uint32, ownerNode, offerNode uint64,
+	destination string, expiration *uint32,
+) (*ledgerfields.NFTokenOffer, error) {
+	entry := &ledgerfields.NFTokenOffer{}
+	if err := entry.SetOwnerValue(ownerID); err != nil {
+		return nil, fmt.Errorf("failed to encode owner address: %w", err)
 	}
 	entry.SetNFTokenIDValue(tokenID)
 	entry.SetOwnerNodeValue(ownerNode)
@@ -74,7 +102,7 @@ func SerializeNFTokenOffer(
 		entry.SetDestination(destination)
 	}
 
-	return entry.Encode()
+	return entry, nil
 }
 
 // NFTokenPageData represents an NFToken page ledger entry
@@ -97,28 +125,15 @@ type NFTokenData struct {
 
 // NFTokenOfferData represents an NFToken offer ledger entry
 type NFTokenOfferData struct {
-	Owner     [20]byte
-	NFTokenID [32]byte
-	Amount    uint64
-	// Negative records the sign of the offer Amount, which Amount (a uint64)
-	// cannot represent. Pre-fixNFTokenNegOffer offers may carry a negative
-	// amount; consumers use this instead of re-scanning the raw SLE bytes.
-	Negative         bool
-	AmountIOU        *NFTIOUAmount // For IOU amounts
+	Owner            [20]byte
+	NFTokenID        [32]byte
+	Amount           Amount
 	Flags            uint32
 	Destination      [20]byte
 	Expiration       uint32
 	HasDestination   bool
 	OwnerNode        uint64 // Page in owner directory where this offer is listed
 	NFTokenOfferNode uint64 // Page in NFTBuys/NFTSells directory where this offer is listed
-}
-
-// NFTIOUAmount represents an IOU amount for NFToken offers
-// This is a simplified version for NFToken offer storage
-type NFTIOUAmount struct {
-	Currency string
-	Issuer   [20]byte
-	Value    string
 }
 
 // ParseNFTokenPage parses an NFToken page from binary data
@@ -207,44 +222,39 @@ func parseNFTokenOffer(entry *ledgerfields.NFTokenOffer) (*NFTokenOfferData, err
 	if err != nil {
 		return nil, err
 	}
-	amountValue, err := entry.GetAmount()
+	amount, err := decodeNFTokenOfferAmount(entry)
 	if err != nil {
 		return nil, err
 	}
-	offer := &NFTokenOfferData{
+	return &NFTokenOfferData{
 		Owner:            owner,
 		NFTokenID:        tokenID,
+		Amount:           amount,
 		Flags:            flags,
 		Expiration:       expiration,
 		Destination:      destination,
 		HasDestination:   entry.HasDestination(),
 		OwnerNode:        ownerNode,
 		NFTokenOfferNode: offerNode,
-	}
-	amount, err := decodeLedgerAmount("NFTokenOffer.Amount", amountValue)
-	if err != nil {
-		return nil, err
-	}
-	switch {
-	case amount.IsNative():
-		drops := amount.Drops()
-		if drops < 0 {
+	}, nil
+}
+
+func decodeNFTokenOfferAmount(entry *ledgerfields.NFTokenOffer) (Amount, error) {
+	if raw, ok := entry.Amount.(binarytypes.RawXRPAmount); ok {
+		drops := int64(raw.Drops)
+		if raw.Negative {
 			drops = -drops
 		}
-		offer.Amount = uint64(drops)
-		offer.Negative = amount.IsNegative()
-	case !amount.IsMPT():
-		offer.Negative = amount.IsNegative()
-		issuer, err := DecodeAccountID(amount.Issuer)
-		if err != nil {
-			return nil, err
-		}
-		offer.AmountIOU = &NFTIOUAmount{
-			Currency: amount.Currency,
-			Issuer:   issuer,
-			Value:    amount.IOU().String(),
+		return NewXRPAmountFromInt(drops), nil
+	}
+	value, err := entry.GetAmount()
+	if err != nil {
+		return Amount{}, err
+	}
+	if fields, ok := entry.Amount.(map[string]any); ok {
+		if raw, ok := fields["value"].(binarytypes.RawMPTValue); ok {
+			return NewMPTAmountWithIssuanceID(0, "", value.MPTIssuanceID).WithRawMPTValue(raw), nil
 		}
 	}
-
-	return offer, nil
+	return decodeLedgerAmount("NFTokenOffer.Amount", value)
 }

@@ -3,7 +3,6 @@ package handlers
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -236,6 +235,7 @@ func (f *requestField[T]) UnmarshalJSON(data []byte) error {
 type jsonCppBoolField struct {
 	value   bool
 	present bool
+	isBool  bool
 }
 
 func (f *jsonCppBoolField) UnmarshalJSON(data []byte) error {
@@ -243,6 +243,7 @@ func (f *jsonCppBoolField) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &value); err != nil {
 		return err
 	}
+	_, f.isBool = value.(bool)
 	f.value = jsonCppBoolRaw(data)
 	f.present = true
 	return nil
@@ -299,34 +300,21 @@ func parseLedgerSpecifier(params json.RawMessage) (types.LedgerSpecifier, bool, 
 	if rpcErr := validateJsonCppIntegerRange(params); rpcErr != nil {
 		return types.LedgerSpecifier{}, false, rpcErr
 	}
-	hasSelector, rpcErr := ledgerRequestHasSelector(params)
-	if rpcErr != nil {
-		return types.LedgerSpecifier{}, false, rpcErr
-	}
-	if !hasSelector {
-		return types.LedgerSpecifier{}, false, nil
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(params, &fields); err != nil {
-		return types.LedgerSpecifier{}, false, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
-	}
 	var spec types.LedgerSpecifier
-	if raw, ok := fields["ledger_hash"]; ok {
-		_ = json.Unmarshal(raw, &spec.LedgerHash)
-		return spec, true, nil
+	fields, rpcErr := rawJSONFields(params)
+	if rpcErr != nil {
+		return spec, false, rpcErr
 	}
-	name := "ledger_index"
-	raw, ok := fields[name]
-	if !ok {
-		name = "ledger"
-		raw = fields[name]
+	name, value, rpcErr := ledgerSelectorField(fields)
+	if rpcErr != nil || name == "" {
+		return spec, false, rpcErr
 	}
-	var value string
-	if err := json.Unmarshal(raw, &value); err != nil {
-		value = strings.TrimSpace(string(raw))
-		if value == "-0" {
-			value = "0"
+	if name == "ledger_hash" {
+		if _, ok := parseUint256Hex(value); !ok {
+			return spec, false, rpcerrors.RpcErrorExpectedField(name, "hex string")
 		}
+		spec.LedgerHash = value
+		return spec, true, nil
 	}
 	if name == "ledger" {
 		spec.Ledger = types.LedgerIndex(value)
@@ -413,6 +401,19 @@ func preflightAccountPage(
 	if rpcErr != nil {
 		return "", nil, rpcErr
 	}
+	return resolveAccountPage(ctx, selection, account, internalDetail, includeLedgerFieldsOnError)
+}
+
+// resolveAccountPage resolves an already parsed ledger selector, then rejects
+// a malformed account (with the ledger fields when includeLedgerFieldsOnError)
+// and an account missing from that ledger.
+func resolveAccountPage(
+	ctx *types.RpcContext,
+	selection ledgerselector.Selector,
+	account string,
+	internalDetail string,
+	includeLedgerFieldsOnError bool,
+) (string, map[string]any, *rpcerrors.RpcError) {
 	resolved, rpcErr := resolveLedgerSelection(ctx, selection)
 	if rpcErr != nil {
 		return "", nil, rpcErr
@@ -434,6 +435,22 @@ func preflightAccountPage(
 	return ledgerIndex, ledgerFields, nil
 }
 
+// validAccountMarker reports whether marker has the "<hash256>,<hint>" shape
+// of an owner-directory resume marker. The hint may carry a leading '+', and
+// anything after a second comma is ignored.
+func validAccountMarker(marker string) bool {
+	key, rest, found := strings.Cut(marker, ",")
+	if !found {
+		return false
+	}
+	if _, ok := parseUint256Hex(key); !ok {
+		return false
+	}
+	hint, _, _ := strings.Cut(rest, ",")
+	_, err := strconv.ParseUint(strings.TrimPrefix(hint, "+"), 10, 64)
+	return err == nil
+}
+
 func mergeLedgerFields(response, ledgerFields map[string]any) {
 	for key, value := range ledgerFields {
 		response[key] = value
@@ -451,8 +468,8 @@ func accountPageParams(params json.RawMessage) (map[string]json.RawMessage, stri
 	if !ok {
 		return fields, "", rpcerrors.RpcErrorMissingField("account")
 	}
-	var account string
-	if isJSONNull(rawAccount) || json.Unmarshal(rawAccount, &account) != nil {
+	account, ok := strictJsonCppString(rawAccount)
+	if !ok {
 		return fields, "", rpcerrors.RpcErrorInvalidField("account")
 	}
 	return fields, account, nil
@@ -469,7 +486,7 @@ func parseLedgerSelectorParams(
 	if err := json.Unmarshal(params, &raw); err != nil {
 		return ledgerselector.Selector{}, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid parameters: %v", err))
 	}
-	return parseRawLedgerSelector(raw, defaultSelection, lookupLedgerSelectorErrors)
+	return parseRawLedgerSelector(raw, defaultSelection)
 }
 
 func parseLedgerSelectorInput(
@@ -482,101 +499,77 @@ func parseLedgerSelectorInput(
 	case json.RawMessage:
 		return parseLedgerSelectorParams(value, defaultSelection)
 	case types.LedgerSpecifier:
-		raw := make(map[string]json.RawMessage, 3)
-		if value.Ledger != "" {
-			raw["ledger"] = json.RawMessage(strconv.Quote(value.Ledger.String()))
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return ledgerselector.Selector{}, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
 		}
-		if value.LedgerHash != "" {
-			raw["ledger_hash"] = json.RawMessage(strconv.Quote(value.LedgerHash))
-		}
-		if value.LedgerIndex != "" {
-			raw["ledger_index"] = json.RawMessage(strconv.Quote(value.LedgerIndex.String()))
-		}
-		return parseRawLedgerSelector(raw, defaultSelection, lookupLedgerSelectorErrors)
+		return parseLedgerSelectorParams(raw, defaultSelection)
 	default:
 		return ledgerselector.Selector{}, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
 	}
 }
 
-type rawLedgerSelectorErrors struct {
-	hashType       func() *rpcerrors.RpcError
-	hashMalformed  func() *rpcerrors.RpcError
-	indexType      func(field string) *rpcerrors.RpcError
-	indexMalformed func(field string) *rpcerrors.RpcError
-}
-
-var lookupLedgerSelectorErrors = rawLedgerSelectorErrors{
-	hashType: func() *rpcerrors.RpcError {
-		return rpcerrors.RpcErrorExpectedField("ledger_hash", "hex string")
-	},
-	hashMalformed: func() *rpcerrors.RpcError {
-		return rpcerrors.RpcErrorExpectedField("ledger_hash", "hex string")
-	},
-	indexType: func(field string) *rpcerrors.RpcError {
-		return rpcerrors.RpcErrorExpectedField(field, "string or number")
-	},
-	indexMalformed: func(field string) *rpcerrors.RpcError {
-		return rpcerrors.RpcErrorExpectedField(field, "string or number")
-	},
+func ledgerSelectorField(fields map[string]json.RawMessage) (string, string, *rpcerrors.RpcError) {
+	var name string
+	for _, field := range []string{"ledger", "ledger_hash", "ledger_index"} {
+		if _, ok := fields[field]; !ok {
+			continue
+		}
+		if name == "ledger" {
+			return "", "", rpcerrors.RpcErrorInvalidParams("Exactly one of 'ledger', 'ledger_hash', or 'ledger_index' can be specified.")
+		}
+		if name != "" {
+			return "", "", rpcerrors.RpcErrorInvalidParams("Exactly one of 'ledger_hash' or 'ledger_index' can be specified.")
+		}
+		name = field
+	}
+	if name == "" {
+		return "", "", nil
+	}
+	raw := fields[name]
+	if value, ok := strictJsonCppString(raw); ok {
+		return name, value, nil
+	}
+	if name == "ledger_hash" {
+		return "", "", rpcerrors.RpcErrorExpectedField(name, "hex string")
+	}
+	value := strings.TrimSpace(string(raw))
+	if _, err := strconv.ParseInt(value, 10, 64); err != nil {
+		return "", "", rpcerrors.RpcErrorExpectedField(name, "string or number")
+	}
+	if value == "-0" {
+		value = "0"
+	}
+	return name, value, nil
 }
 
 func parseRawLedgerSelector(
 	raw map[string]json.RawMessage,
 	defaultSelection ledgerselector.Selector,
-	errorStyle rawLedgerSelectorErrors,
 ) (ledgerselector.Selector, *rpcerrors.RpcError) {
-	rawLedger, hasLedger := raw["ledger"]
-	rawHash, hasHash := raw["ledger_hash"]
-	rawIndex, hasIndex := raw["ledger_index"]
-	selectorCount := 0
-	for _, present := range []bool{hasLedger, hasHash, hasIndex} {
-		if present {
-			selectorCount++
-		}
+	field, value, rpcErr := ledgerSelectorField(raw)
+	if rpcErr != nil {
+		return ledgerselector.Selector{}, rpcErr
 	}
-	if selectorCount > 1 {
-		if hasLedger {
-			return ledgerselector.Selector{}, rpcerrors.RpcErrorInvalidParams(
-				"Exactly one of 'ledger', 'ledger_hash', or 'ledger_index' can be specified.",
-			)
-		}
-		return ledgerselector.Selector{}, rpcerrors.RpcErrorInvalidParams(
-			"Exactly one of 'ledger_hash' or 'ledger_index' can be specified.",
-		)
-	}
-	if selectorCount == 0 {
+	if field == "" {
 		return defaultSelection, nil
 	}
-
-	spec := types.LedgerSpecifier{}
-	if hasHash {
-		if isJSONNull(rawHash) || json.Unmarshal(rawHash, &spec.LedgerHash) != nil {
-			return ledgerselector.Selector{}, errorStyle.hashType()
-		}
-		selection, err := ledgerselector.ParseHash(spec.LedgerHash)
-		if err != nil {
-			return ledgerselector.Selector{}, errorStyle.hashMalformed()
-		}
-		return selection, nil
-	}
-
-	field := "ledger_index"
-	value := rawIndex
-	if hasLedger {
-		field = "ledger"
-		value = rawLedger
-	}
-	var index types.LedgerIndex
-	if isJSONNull(value) || json.Unmarshal(value, &index) != nil {
-		return ledgerselector.Selector{}, errorStyle.indexType(field)
-	}
 	parse := ledgerselector.ParseIndex
-	if hasLedger {
+	switch field {
+	case "ledger_hash":
+		parse = ledgerselector.ParseHash
+	case "ledger":
 		parse = ledgerselector.Parse
 	}
-	selection, err := parse(index.String())
-	if err != nil || selection.Kind() == ledgerselector.KindAbsent {
-		return ledgerselector.Selector{}, errorStyle.indexMalformed(field)
+	selection, err := parse(value)
+	if errors.Is(err, ledgerselector.ErrInvalidHash) {
+		return ledgerselector.Selector{}, rpcerrors.RpcErrorExpectedField(field, "hex string")
+	}
+	if err != nil {
+		return ledgerselector.Selector{}, rpcerrors.RpcErrorExpectedField(field, "string or number")
+	}
+	if selection.Kind() == ledgerselector.KindAbsent {
+		return ledgerselector.Current(), nil
 	}
 	return selection, nil
 }
@@ -704,11 +697,8 @@ func markerString(marker json.RawMessage) (string, *rpcerrors.RpcError) {
 	if marker == nil {
 		return "", nil
 	}
-	if isJSONNull(marker) {
-		return "", rpcerrors.RpcErrorExpectedField("marker", "string")
-	}
-	var s string
-	if err := json.Unmarshal(marker, &s); err != nil {
+	s, ok := strictJsonCppString(marker)
+	if !ok {
 		return "", rpcerrors.RpcErrorExpectedField("marker", "string")
 	}
 	return s, nil
@@ -767,15 +757,16 @@ type limitRange struct {
 
 // Tuning constants matching rippled/src/xrpld/rpc/detail/Tuning.h
 var (
-	limitAccountLines    = limitRange{10, 200, 400}
-	limitAccountChannels = limitRange{10, 200, 400}
-	limitAccountObjects  = limitRange{10, 200, 400}
-	limitAccountOffers   = limitRange{10, 200, 400}
-	limitAccountTx       = limitRange{10, 200, 400}
-	limitBookOffers      = limitRange{1, 60, 100}
-	limitNoRippleCheck   = limitRange{10, 300, 400}
-	limitAccountNFTokens = limitRange{20, 100, 400}
-	limitNFTOffers       = limitRange{50, 250, 500}
+	limitAccountLines      = limitRange{10, 200, 400}
+	limitAccountChannels   = limitRange{10, 200, 400}
+	limitAccountCurrencies = limitRange{10, 10_000, 10_000}
+	limitAccountObjects    = limitRange{10, 200, 400}
+	limitAccountOffers     = limitRange{10, 200, 400}
+	limitAccountTx         = limitRange{10, 200, 400}
+	limitBookOffers        = limitRange{1, 60, 100}
+	limitNoRippleCheck     = limitRange{10, 300, 400}
+	limitAccountNFTokens   = limitRange{20, 100, 400}
+	limitNFTOffers         = limitRange{50, 250, 500}
 
 	// LedgerData limits from rippled Tuning.h: pageLength(isBinary)
 	// Binary mode: binaryPageLength = 2048
@@ -794,8 +785,8 @@ func readLimitField(params json.RawMessage, r limitRange, unlimited bool) (uint3
 	if !present || isJSONNull(raw) {
 		return r.Default, nil
 	}
-	var v uint32
-	if err := json.Unmarshal(raw, &v); err != nil {
+	v, ok := parseJSONUInt32(raw)
+	if !ok {
 		return 0, rpcerrors.RpcErrorExpectedField("limit", "unsigned integer")
 	}
 	if v == 0 {
@@ -826,16 +817,6 @@ func rawLimitField(params json.RawMessage) (json.RawMessage, bool) {
 	return raw, ok
 }
 
-// arraySizeRpcError maps a binarycodec.Encode failure that is a JSON array-size
-// overflow to invalidParams (matching rippled's STParsedJSON cap), returning nil
-// for any other error so the caller keeps its existing mapping.
-func arraySizeRpcError(err error) *rpcerrors.RpcError {
-	if msg, ok := binarycodec.AsArrayTooLargeError(err); ok {
-		return rpcerrors.RpcErrorInvalidParams(msg)
-	}
-	return nil
-}
-
 // baseHandler provides default implementations of RequiredRole (RoleGuest),
 // SupportedApiVersions ([1,2,3]), and RequiredCondition (NoCondition).
 // Embed this in handler structs to avoid repeating these 3 boilerplate methods.
@@ -857,7 +838,7 @@ func (adminHandler) SupportedApiVersions() []int {
 func (adminHandler) RequiredCondition() types.Condition { return types.NoCondition }
 
 func decodeBinaryObject(data []byte) (map[string]any, error) {
-	return binarycodec.Decode(hex.EncodeToString(data))
+	return binarycodec.DecodeLedgerFields(data)
 }
 
 func decodeTransactionBinaryObject(data []byte) (map[string]any, error) {
@@ -975,7 +956,7 @@ func decodeTxBlobWithMetadataMode(data []byte, requireMetadataFields, preserveEm
 		if decErr == nil {
 			st := StoredTransaction{TxJSON: txJSON}
 			if len(metaBytes) > 0 {
-				metaJSON, metaErr := binarycodec.DecodeBytes(metaBytes)
+				metaJSON, metaErr := binarycodec.DecodeLedgerFields(metaBytes)
 				if metaErr != nil {
 					return StoredTransaction{}, fmt.Errorf("decode transaction metadata: %w", metaErr)
 				}

@@ -4,6 +4,7 @@ import (
 	"strconv"
 
 	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
@@ -51,6 +52,10 @@ type SetFee struct {
 
 	// LedgerSequence is the ledger sequence for this fee change
 	LedgerSequence *uint32 `json:"LedgerSequence,omitempty" xrpl:"LedgerSequence,omitempty"`
+
+	GasLimit          *uint32 `json:"GasLimit,omitempty" xrpl:"GasLimit,omitempty"`
+	BytecodeSizeLimit *uint32 `json:"BytecodeSizeLimit,omitempty" xrpl:"BytecodeSizeLimit,omitempty"`
+	GasPrice          *uint32 `json:"GasPrice,omitempty" xrpl:"GasPrice,omitempty"`
 
 	// parsedCache memoises parseFields across Validate / PreclaimPseudo / Apply.
 	parsedCache *parsedFeeFields `json:"-" xrpl:"-"`
@@ -107,6 +112,17 @@ func (s *SetFee) PreclaimPseudo(rules *amendment.Rules) ter.Result {
 			return ter.TemDISABLED
 		}
 	}
+	smartEscrow := rules != nil && rules.Enabled(amendment.FeatureSmartEscrow)
+	if smartEscrow {
+		if s.GasLimit == nil || s.BytecodeSizeLimit == nil || s.GasPrice == nil {
+			return ter.TemMALFORMED
+		}
+		if *s.GasLimit > drops.MaxGasLimit || *s.BytecodeSizeLimit > drops.MaxBytecodeSizeLimit || *s.GasPrice == 0 {
+			return ter.TemBAD_FEE
+		}
+	} else if s.GasLimit != nil || s.BytecodeSizeLimit != nil || s.GasPrice != nil {
+		return ter.TemDISABLED
+	}
 
 	if _, err := s.parsedOrError(); err != nil {
 		return ter.TemMALFORMED
@@ -127,9 +143,9 @@ func (s *SetFee) hasModernFields() bool {
 
 type parsedFeeFields struct {
 	baseFee               uint64
-	baseFeeDrops          uint64
-	reserveBaseDrops      uint64
-	reserveIncrementDrops uint64
+	baseFeeDrops          drops.XRPAmount
+	reserveBaseDrops      drops.XRPAmount
+	reserveIncrementDrops drops.XRPAmount
 }
 
 // parsedOrError returns the memoised numeric values, parsing on first call.
@@ -178,6 +194,49 @@ func (s *SetFee) parseFields() (parsedFeeFields, error) {
 		out.reserveIncrementDrops = v
 	}
 	return out, nil
+}
+
+// FeeSchedule returns the complete fee schedule carried by this SetFee.
+// Consensus fee updates include every active field.
+func (s *SetFee) FeeSchedule() (drops.Fees, error) {
+	parsed, err := s.parsedOrError()
+	if err != nil {
+		return drops.Fees{}, err
+	}
+	var smartFees drops.SmartEscrowFees
+	if s.GasLimit != nil || s.BytecodeSizeLimit != nil || s.GasPrice != nil {
+		if s.GasLimit == nil || s.BytecodeSizeLimit == nil || s.GasPrice == nil {
+			return drops.Fees{}, ErrSetFeeMalformed
+		}
+		smartFees = drops.SmartEscrowFees{GasLimit: *s.GasLimit, BytecodeSizeLimit: *s.BytecodeSizeLimit, GasPrice: *s.GasPrice}
+	}
+	modern := s.hasModernFields()
+	legacy := s.hasLegacyFields()
+	if modern && legacy {
+		return drops.Fees{}, ErrSetFeeMalformed
+	}
+	if modern {
+		if s.BaseFeeDrops == "" || s.ReserveBaseDrops == "" || s.ReserveIncrementDrops == "" {
+			return drops.Fees{}, ErrSetFeeMalformed
+		}
+		return drops.Fees{
+			SmartEscrow:    smartFees,
+			SmartEscrowSet: s.GasLimit != nil || s.BytecodeSizeLimit != nil || s.GasPrice != nil,
+			Base:           parsed.baseFeeDrops,
+			Reserve:        parsed.reserveBaseDrops,
+			Increment:      parsed.reserveIncrementDrops,
+		}, nil
+	}
+	if s.BaseFee == "" || s.ReferenceFeeUnits == nil || s.ReserveBase == nil || s.ReserveIncrement == nil {
+		return drops.Fees{}, ErrSetFeeMalformed
+	}
+	return drops.Fees{
+		SmartEscrow:    smartFees,
+		SmartEscrowSet: s.GasLimit != nil || s.BytecodeSizeLimit != nil || s.GasPrice != nil,
+		Base:           drops.XRPAmount(parsed.baseFee),
+		Reserve:        drops.XRPAmount(*s.ReserveBase),
+		Increment:      drops.XRPAmount(*s.ReserveIncrement),
+	}, nil
 }
 
 func (s *SetFee) Flatten() (map[string]any, error) {
@@ -236,6 +295,12 @@ func (s *SetFee) Apply(ctx *tx.ApplyContext) ter.Result {
 	xrpFeesEnabled := ctx.Config.Rules != nil && ctx.Config.Rules.XRPFeesEnabled()
 
 	feeSettings.XRPFeesMode = xrpFeesEnabled
+	if ctx.Config.Rules != nil && ctx.Config.Rules.Enabled(amendment.FeatureSmartEscrow) {
+		if s.GasLimit == nil || s.BytecodeSizeLimit == nil || s.GasPrice == nil {
+			return ter.TemMALFORMED
+		}
+		feeSettings.SetSmartEscrowFees(drops.SmartEscrowFees{GasLimit: *s.GasLimit, BytecodeSizeLimit: *s.BytecodeSizeLimit, GasPrice: *s.GasPrice})
+	}
 
 	if xrpFeesEnabled {
 		feeSettings.BaseFeeDrops = parsed.baseFeeDrops
@@ -287,9 +352,9 @@ func (s *SetFee) Apply(ctx *tx.ApplyContext) ter.Result {
 	return ter.TesSUCCESS
 }
 
-// parseDropsAmount parses a decimal drops amount string to uint64.
-func parseDropsAmount(s string) (uint64, error) {
-	return strconv.ParseUint(s, 10, 64)
+func parseDropsAmount(s string) (drops.XRPAmount, error) {
+	v, err := strconv.ParseInt(s, 10, 64)
+	return drops.XRPAmount(v), err
 }
 
 // parseHexUint64 parses a hex string to uint64.

@@ -7,6 +7,7 @@ import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // preflightEngine builds an engine over an empty mock view with the given rules
@@ -61,6 +62,7 @@ func TestSponsorFieldsAmendmentGate(t *testing.T) {
 
 	inner := newAccountSet(precedenceSourceAddr)
 	inner.Sponsor = precedenceGenesisAddr
+	inner.SetFlags(txcore.TfInnerBatchTxn)
 	if got := preflightEngine(disabledRules).preflightInner(inner); got != ter.TemDISABLED {
 		t.Fatalf("inner preflight with Sponsor disabled = %v, want temDISABLED", got)
 	}
@@ -229,6 +231,32 @@ func TestPreflightPrecedence_DelegateBeforeNetworkID(t *testing.T) {
 			t.Fatalf("preflight = %v, want TemDISABLED", got)
 		}
 	})
+}
+
+func TestDelegateSelfComparisonWithZeroAccount(t *testing.T) {
+	e := preflightEngine(allRules())
+	for _, tc := range []struct {
+		name          string
+		source        string
+		sourcePresent bool
+		delegate      string
+		want          ter.Result
+	}{
+		{"missing source and zero delegate", "", false, "", ter.TemBAD_SIGNER},
+		{"missing source and nonzero delegate", "", false, precedenceSourceAddr, ter.TemBAD_SRC_ACCOUNT},
+		{"both zero length", "", true, "", ter.TemBAD_SIGNER},
+		{"explicit zero delegate", "", true, protocol.ZeroAccount, ter.TemBAD_SIGNER},
+		{"explicit zero source", protocol.ZeroAccount, true, "", ter.TemBAD_SIGNER},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx := newAccountSet(tc.source)
+			tx.Delegate = tc.delegate
+			tx.SetPresentFields(map[string]bool{"Account": tc.sourcePresent, "Delegate": true})
+			if got := e.preflight(tx); got != tc.want {
+				t.Fatalf("preflight = %v, want %v", got, tc.want)
+			}
+		})
+	}
 }
 
 func TestDelegateRejectsNonDelegatableTypesWithoutGranularPermissions(t *testing.T) {

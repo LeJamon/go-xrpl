@@ -29,7 +29,44 @@ type gossipNetwork interface {
 	RelayValidation(validation *consensus.Validation, exceptPeer uint64) error
 }
 
-func (r *Router) handleMessage(msg *peermanagement.InboundMessage) (transferred bool) {
+// A handler returning true has taken ownership of the inbound frame.
+type inboundHandler func(*Router, *peermanagement.InboundMessage) bool
+
+func inlineHandler(handle func(*Router, *peermanagement.InboundMessage)) inboundHandler {
+	return func(r *Router, msg *peermanagement.InboundMessage) bool {
+		handle(r, msg)
+		return false
+	}
+}
+
+var inboundHandlers = [...]inboundHandler{
+	message.TypeProposeLedger:           inlineHandler((*Router).handleProposal),
+	message.TypeValidation:              inlineHandler((*Router).handleValidation),
+	message.TypeHaveSet:                 inlineHandler((*Router).handleHaveSet),
+	message.TypeStatusChange:            inlineHandler((*Router).handleStatusChange),
+	message.TypeLedgerData:              (*Router).handleLedgerData,
+	message.TypeGetObjects:              inlineHandler((*Router).handleFetchPackReply),
+	message.TypeReplayDeltaResponse:     (*Router).submitReplayDeltaResponse,
+	message.TypeManifests:               inlineHandler((*Router).submitManifestJob),
+	message.TypeValidatorListCollection: inlineHandler((*Router).handleValidatorListCollection),
+	message.TypeProofPathResponse:       inlineHandler((*Router).handleProofPathResponse),
+	message.TypeTransaction: func(r *Router, msg *peermanagement.InboundMessage) bool {
+		r.submitTxJob(msg)
+		return true
+	},
+	message.TypeGetLedger: func(r *Router, msg *peermanagement.InboundMessage) bool {
+		if !r.validateGetLedgerMessage(msg) {
+			return false
+		}
+		if !r.admitRelayedGetLedger(msg.PeerID, msg.GetLedger) {
+			return false
+		}
+		r.submitServeJob(msg)
+		return true
+	},
+}
+
+func (r *Router) handleMessage(msg *peermanagement.InboundMessage) bool {
 	defer r.recoverFrame(msg, "dispatch")
 
 	msgType := msg.Type
@@ -43,51 +80,10 @@ func (r *Router) handleMessage(msg *peermanagement.InboundMessage) (transferred 
 		}
 	}()
 
-	switch msgType {
-	case message.TypeProposeLedger:
-		r.handleProposal(msg)
-	case message.TypeValidation:
-		r.handleValidation(msg)
-	case message.TypeTransaction:
-		// Offload to the bounded worker pool so a transaction flood can't
-		// starve proposal / validation / ledger-acquisition handling, which
-		// share this goroutine. Mirrors rippled dispatching inbound
-		// TMTransaction onto its jtTRANSACTION job queue rather than handling
-		// it on the read strand.
-		r.submitTxJob(msg)
-		transferred = true
-	case message.TypeHaveSet:
-		r.handleHaveSet(msg)
-	case message.TypeStatusChange:
-		r.handleStatusChange(msg)
-	case message.TypeGetLedger:
-		if reason := r.validateGetLedgerMessage(msg); reason != "" {
-			r.chargeGetLedgerAdmission(msg, reason)
-			return false
-		}
-		// Offload the serve to the bounded worker pool so building a large
-		// reply (notably the 15k-tx tx-set in serveTxSet) can't stall
-		// proposal / validation / acquisition-reply handling on this
-		// goroutine. Inline when the pool isn't running (synchronous tests).
-		r.submitServeJob(msg)
-		transferred = true
-	case message.TypeLedgerData:
-		transferred = r.handleLedgerData(msg)
-	case message.TypeGetObjects:
-		// Only fetch-pack REPLIES reach the router; the overlay serves
-		// otFETCH_PACK requests inline and forwards replies here (see
-		// handleGetObjectsMessage). handleFetchPackReply ignores anything
-		// that isn't an otFETCH_PACK reply.
-		r.handleFetchPackReply(msg)
-	case message.TypeReplayDeltaResponse:
-		r.handleReplayDeltaResponse(msg)
-	case message.TypeManifests:
-		r.submitManifestJob(msg)
-	case message.TypeValidatorListCollection:
-		r.handleValidatorListCollection(msg)
-	default:
+	if int(msgType) >= len(inboundHandlers) || inboundHandlers[msgType] == nil {
+		return false
 	}
-	return transferred
+	return inboundHandlers[msgType](r, msg)
 }
 
 func (r *Router) handleInboundMessage(msg *peermanagement.InboundMessage) {
@@ -121,21 +117,23 @@ func (r *Router) handleManifests(msg *peermanagement.InboundMessage) bool {
 		msg.SelectPeerCharge(resource.FeeUselessData(), "empty")
 		return true
 	}
-	if count > manifestFrameMaxEntries && !msg.SelectPeerCharge(resource.FeeModerateBurdenPeer(), "manifests-oversize") {
+	if count > manifestFrameMaxEntries && !msg.SelectPeerCharge(resource.FeeModerateBurdenPeer(), "oversize") {
 		r.gossip.IncPeerBadData(uint64(msg.PeerID), "manifests-oversize")
 	}
 
 	accepted := make([][]byte, 0, min(count, manifestFrameMaxEntries))
 	valid := false
-	badManifest := false
 	untrusted := 0
 	skippedUntrusted := false
+	stop := false
 	_, _ = message.WalkManifests(msg.Payload, func(wire []byte) {
+		if stop {
+			return
+		}
 		parsed, err := manifest.Deserialize(wire)
 		if err != nil {
 			r.logger.Debug("manifest parse failed",
 				"error", err, "peer", msg.PeerID)
-			badManifest = true
 			return
 		}
 		hash := parsed.Hash()
@@ -155,12 +153,17 @@ func (r *Router) handleManifests(msg *peermanagement.InboundMessage) bool {
 		switch d := r.manifests.ApplyManifest(parsed, policy); d {
 		case manifest.Accepted:
 			valid = true
-			accepted = append(accepted, wire)
+			if r.manifests.RelayEligible(parsed.MasterKey()) {
+				accepted = append(accepted, wire)
+			}
 			if r.messageSeen != nil {
 				r.messageSeen.observe(hash)
 			}
-		case manifest.Invalid, manifest.BadMasterKey, manifest.BadEphemeralKey:
-			badManifest = true
+		case manifest.AcceptedProbation, manifest.UntrustedThrottled:
+			valid = true
+			if r.messageSeen != nil {
+				r.messageSeen.observe(hash)
+			}
 		case manifest.Stale:
 			valid = true
 			if r.messageSeen != nil {
@@ -168,13 +171,13 @@ func (r *Router) handleManifests(msg *peermanagement.InboundMessage) bool {
 			}
 		case manifest.UntrustedCapacity:
 			valid = true
+		case manifest.Invalid:
+			msg.SelectPeerCharge(resource.FeeInvalidSignature(), "invalid manifest")
+			stop = true
 		}
 	})
-	if skippedUntrusted && !msg.SelectPeerCharge(resource.FeeMalformedRequest(), "manifests-untrusted-limit") {
+	if skippedUntrusted && !msg.ChargePeer(resource.FeeMalformedRequest(), "too many untrusted manifests") {
 		r.gossip.IncPeerBadData(uint64(msg.PeerID), "manifests-untrusted-limit")
-	}
-	if badManifest {
-		r.gossip.IncPeerBadData(uint64(msg.PeerID), "manifest-invalid")
 	}
 	r.relayManifests(accepted)
 	return valid
@@ -237,18 +240,20 @@ func (r *Router) handleProposal(msg *peermanagement.InboundMessage) {
 
 	proposal = proposalFromMessage(proposeSet)
 	r.resolveMasterNodeID(&proposal.NodeID, proposal.SigningPubKey)
+	origin, tracking := r.validationPeerContext(msg.PeerID)
+	proposal.OriginCluster = origin.Cluster
 	originPeer := uint64(msg.PeerID)
+	trusted := r.adaptor != nil && r.adaptor.IsTrusted(proposal.NodeID)
 
-	// Check duplicate-status before OnProposal, but do not admit a new hash to
-	// durable suppression until signature verification and engine acceptance.
-	// Hash the DECODED fields via hashProposalSuppression. Hashing
-	// the raw protobuf envelope would desync dedup from peers
-	// that see the same message with different optional-field framing
-	// (e.g., deprecated `hops` included or omitted) — same semantic
-	// proposal, but different byte payload.
-	//
-	// Stash the hash on the Proposal so the downstream relay path
-	// can thread it to Overlay's reverse index without recomputing.
+	// Operator opt-out ([relay_proposals] = drop_untrusted): shed proposals
+	// signed outside our UNL before duplicate bookkeeping and signature
+	// verification. This keeps the ingress path aligned with rippled's
+	// RELAY_UNTRUSTED_PROPOSALS == -1 behavior.
+	if r.adaptor != nil && r.adaptor.DropUntrustedProposals() && !trusted {
+		outcome = "untrusted-dropped"
+		return
+	}
+
 	suppressionHash, err := hashProposalSuppressionChecked(proposal)
 	if err != nil {
 		outcome = "hash-rejected"
@@ -265,11 +270,15 @@ func (r *Router) handleProposal(msg *peermanagement.InboundMessage) {
 	// Rippled counts a duplicate for reduce-relay only after the first copy
 	// was relayed. Sources received before that point are accumulated and
 	// counted atomically by RelayFromValidator.
-	if r.messageSeen.seenRecently(suppressionHash) {
+	if first, _ := r.messageSeen.observe(suppressionHash); !first {
 		outcome = "duplicate"
 		if r.gossip.MessageRelayedRecently(suppressionHash) {
 			r.gossip.UpdateRelaySlot(proposal.SigningPubKey[:], originPeer, nil)
 		}
+		return
+	}
+	if !trusted && (tracking == peermanagement.PeerTrackingDiverged || (!proposal.OriginCluster && r.isLoadedLocal())) {
+		outcome = "tracking-rejected"
 		return
 	}
 
@@ -279,11 +288,16 @@ func (r *Router) handleProposal(msg *peermanagement.InboundMessage) {
 		engineElapsed = time.Since(engineStarted)
 		outcome = "engine-rejected"
 		r.logger.Debug("engine rejected proposal", "error", err, "peer", msg.PeerID)
+		if errors.Is(err, consensus.ErrInvalidProposalSignature) && !proposal.OriginCluster {
+			const reason = "proposal-invalid-signature"
+			if !msg.SelectPeerCharge(resource.FeeInvalidSignature(), reason) {
+				r.gossip.IncPeerBadData(uint64(msg.PeerID), reason)
+			}
+		}
 		return
 	}
 	engineElapsed = time.Since(engineStarted)
 	outcome = "accepted"
-	r.messageSeen.observe(suppressionHash)
 }
 
 func (r *Router) handleValidation(msg *peermanagement.InboundMessage) {
@@ -324,14 +338,41 @@ func (r *Router) handleValidation(msg *peermanagement.InboundMessage) {
 		return
 	}
 
+	originPeer := uint64(msg.PeerID)
+	if len(val.Validation) < minValidationBytes {
+		outcome = "too-small"
+		r.logger.Debug("dropping too-small validation", "peer", msg.PeerID, "size", len(val.Validation))
+		if !msg.SelectPeerCharge(resource.FeeMalformedRequest(), "validation-too-small") {
+			r.gossip.IncPeerBadData(uint64(msg.PeerID), "validation-too-small")
+		}
+		return
+	}
+
+	suppressionHash := hashValidationSuppression(val.Validation)
+	firstSeen, bad := r.observeValidation(suppressionHash, originPeer)
+	if !firstSeen {
+		outcome = "duplicate"
+		if bad {
+			outcome = "duplicate-invalid"
+			if !msg.SelectPeerCharge(resource.FeeInvalidData(), "validation-known-invalid") {
+				r.gossip.IncPeerBadData(uint64(msg.PeerID), "validation-known-invalid")
+			}
+		}
+		return
+	}
+
 	validation, err = validationFromMessage(val, r.adaptor.Now())
 	if err != nil {
 		outcome = "parse-rejected"
 		r.logger.Warn("failed to parse validation", "error", err, "peer", msg.PeerID)
-		r.gossip.IncPeerBadData(uint64(msg.PeerID), "validation-parse")
+		r.messageSeen.markValidationBad(suppressionHash)
+		if !msg.SelectPeerCharge(resource.FeeInvalidData(), "validation-parse") {
+			r.gossip.IncPeerBadData(uint64(msg.PeerID), "validation-parse")
+		}
 		return
 	}
 	r.resolveMasterNodeID(&validation.NodeID, validation.SigningPubKey)
+	r.messageSeen.recordValidationSigner(suppressionHash, validation.SigningPubKey[:])
 
 	// Post-parse bounds: the validation struct must carry sane hash
 	// and signature sizes. Same rationale as in handleProposal.
@@ -339,7 +380,15 @@ func (r *Router) handleValidation(msg *peermanagement.InboundMessage) {
 		outcome = "bounds-rejected"
 		r.logger.Debug("dropping malformed validation",
 			"peer", msg.PeerID, "bad_field", badField)
-		r.gossip.IncPeerBadData(uint64(msg.PeerID), "validation-malformed-"+badField)
+		r.messageSeen.markValidationBad(suppressionHash)
+		fee := resource.FeeInvalidData()
+		if badField == "sig-size" {
+			fee = resource.FeeInvalidSignature()
+		}
+		reason := "validation-malformed-" + badField
+		if !msg.SelectPeerCharge(fee, reason) {
+			r.gossip.IncPeerBadData(uint64(msg.PeerID), reason)
+		}
 		return
 	}
 
@@ -371,21 +420,7 @@ func (r *Router) handleValidation(msg *peermanagement.InboundMessage) {
 		return
 	}
 
-	originPeer := uint64(msg.PeerID)
-
-	// Observe-before-engine for consistent duplicate accounting. Hash
-	// the INNER STValidation blob carried in TMValidation.validation.
-	// Hashing the TMValidation envelope instead would desync dedup the
-	// same way handleProposal would if it hashed the TMProposeSet
-	// envelope: deprecated outer fields vary, inner canonical blob does
-	// not. We use the raw inbound bytes here — NOT a re-serialized copy
-	// — so a lossy or reordered round-trip can't silently diverge the
-	// hash. Stash the hash on the Validation so the downstream relay
-	// path can thread it to Overlay's reverse index without recomputing.
-	suppressionHash := hashValidationSuppression(val.Validation)
 	validation.SuppressionHash = suppressionHash
-	r.gossip.RecordMessageSource(suppressionHash, originPeer)
-	firstSeen, _ := r.messageSeen.observe(suppressionHash)
 
 	// Drop duplicates before the engine path (re-running OnValidation
 	// just re-verifies ECDSA, dominating CPU under gossip fan-out).
@@ -393,14 +428,6 @@ func (r *Router) handleValidation(msg *peermanagement.InboundMessage) {
 	//
 	// Sources received before the verified first relay are accumulated by the
 	// overlay. Later duplicates feed only their current origin into the slot.
-	if !firstSeen {
-		outcome = "duplicate"
-		if r.gossip.MessageRelayedRecently(suppressionHash) {
-			r.gossip.UpdateRelaySlot(validation.SigningPubKey[:], originPeer, nil)
-		}
-		return
-	}
-
 	origin, tracking := r.validationPeerContext(msg.PeerID)
 	if !trusted && (tracking == peermanagement.PeerTrackingDiverged || r.isLoadedLocal()) {
 		outcome = "tracking-rejected"
@@ -436,6 +463,15 @@ func (r *Router) handleValidation(msg *peermanagement.InboundMessage) {
 	if admissionOutcome != validationWorkQueued && admissionOutcome != validationWorkProcessedSynchronously {
 		r.messageSeen.allowRetry(suppressionHash)
 	}
+}
+
+func (r *Router) observeValidation(hash [32]byte, peer uint64) (firstSeen, bad bool) {
+	r.gossip.RecordMessageSource(hash, peer)
+	first, bad, signer, hasSigner := r.messageSeen.observeValidation(hash)
+	if !first && !bad && hasSigner && r.gossip.MessageRelayedRecently(hash) {
+		r.gossip.UpdateRelaySlot(signer[:], peer, nil)
+	}
+	return first, bad
 }
 
 type validationWorkAdmissionOutcome uint8
@@ -521,6 +557,9 @@ func (r *Router) handleValidationWorkResult(result validationWorkResult) {
 			"event", "validation-invalid-signature",
 			"error", result.err,
 			"peer", result.origin.PeerID)
+		if result.validation != nil {
+			r.messageSeen.markValidationBad(result.validation.SuppressionHash)
+		}
 		r.gossip.IncPeerBadData(result.origin.PeerID, "validation-invalid-signature")
 		return
 	}
@@ -541,6 +580,11 @@ func (r *Router) handleValidationWorkResult(result validationWorkResult) {
 			"error", err,
 			"peer", result.origin.PeerID)
 		return
+	}
+	if r.manifests != nil {
+		if wire := r.manifests.NoteKeyUse([33]byte(result.validation.SigningPubKey)); len(wire) != 0 {
+			r.relayManifests([][]byte{wire})
+		}
 	}
 	outcome = disposition.Status.String()
 
@@ -624,7 +668,7 @@ func (r *Router) validationPeerContext(
 			continue
 		}
 		tracking = peer.Tracking
-		if r.overlay != nil && r.overlay.Cluster() != nil && len(peer.PublicKeyBytes) != 0 {
+		if r.overlay != nil {
 			_, origin.Cluster = r.overlay.Cluster().Member(peer.PublicKeyBytes)
 		}
 		break
@@ -647,9 +691,7 @@ func (r *Router) isLoadedLocal() bool {
 // preserved untouched, so non-rotated validators still round-trip
 // through the engine on the signing-derived NodeID.
 //
-// The manifest cache is installed on the router via SetManifestCache
-// before Run(). When the cache is nil (tests constructing a bare
-// router), this is a no-op and the parser default stands.
+// Without a manifest cache, the signing-derived NodeID is retained.
 func (r *Router) resolveMasterNodeID(nid *consensus.NodeID, signing consensus.SigningPubKey) {
 	if r.manifests == nil {
 		return

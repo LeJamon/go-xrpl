@@ -6,6 +6,7 @@
 package entry
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -31,6 +32,7 @@ type Delegate struct {
 	Flags             uint32
 	PreviousTxnID     string // Hash256 (uppercase hex)
 	PreviousTxnLgrSeq uint32
+	LedgerIndex       string // Hash256 (uppercase hex)
 	Sponsor           string // AccountID (base58)
 }
 
@@ -48,6 +50,7 @@ const (
 	delegateBitFlags
 	delegateBitPreviousTxnID
 	delegateBitPreviousTxnLgrSeq
+	delegateBitLedgerIndex
 	delegateBitSponsor
 )
 
@@ -105,6 +108,13 @@ func (d *Delegate) SetPreviousTxnLgrSeq(value uint32) {
 	d.PreviousTxnLgrSeq = value
 	d.dirty = true
 	d.present |= delegateBitPreviousTxnLgrSeq
+}
+
+// SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
+func (d *Delegate) SetLedgerIndex(value string) {
+	d.LedgerIndex = value
+	d.dirty = true
+	d.present |= delegateBitLedgerIndex
 }
 
 // SetSponsor assigns Sponsor and updates its serialized presence.
@@ -286,6 +296,37 @@ func (d *Delegate) SetPreviousTxnLgrSeqValue(value uint32) {
 	d.SetPreviousTxnLgrSeq(value)
 }
 
+// HasLedgerIndex reports whether LedgerIndex is present.
+func (d *Delegate) HasLedgerIndex() bool {
+	return d != nil && d.present&delegateBitLedgerIndex != 0
+}
+
+// ClearLedgerIndex removes LedgerIndex from the serialized entry.
+func (d *Delegate) ClearLedgerIndex() {
+	if d == nil {
+		return
+	}
+	d.LedgerIndex = ""
+	d.present &^= delegateBitLedgerIndex
+	d.dirty = true
+}
+
+// GetLedgerIndex returns the typed 256-bit hash.
+func (d *Delegate) GetLedgerIndex() ([32]byte, error) {
+	var result [32]byte
+	if d == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(d.LedgerIndex, "Delegate.LedgerIndex", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetLedgerIndexValue assigns a typed 256-bit hash.
+func (d *Delegate) SetLedgerIndexValue(value [32]byte) {
+	d.SetLedgerIndex(hashValueToString(value[:]))
+}
+
 // HasSponsor reports whether Sponsor is present.
 func (d *Delegate) HasSponsor() bool {
 	return d != nil && d.present&delegateBitSponsor != 0
@@ -450,6 +491,9 @@ func (d *Delegate) decode(data []byte, legacy bool) error {
 			case 5:
 				d.PreviousTxnID = val
 				d.present |= delegateBitPreviousTxnID
+			case 6:
+				d.LedgerIndex = val
+				d.present |= delegateBitLedgerIndex
 			default:
 				return newErrUnknownField("Delegate", typeCode, fieldCode)
 			}
@@ -519,6 +563,9 @@ func (d *Delegate) emitAll(out map[string]any, skipDefault bool) {
 	if d.present&delegateBitFlags != 0 && !(skipDefault && d.Flags == 0) {
 		out["Flags"] = d.Flags
 	}
+	if d.present&delegateBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(d.LedgerIndex)) {
+		out["LedgerIndex"] = d.LedgerIndex
+	}
 	if d.present&delegateBitSponsor != 0 && !(skipDefault && d.Sponsor == "") {
 		out["Sponsor"] = d.Sponsor
 	}
@@ -549,6 +596,7 @@ func (d *Delegate) EmitPreviousFields(prev Entry, out map[string]any) {
 	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, d.OwnerNode, prv.present&delegateBitOwnerNode, d.present&delegateBitOwnerNode)
 	emitIfChangedString(out, "DestinationNode", prv.DestinationNode, d.DestinationNode, prv.present&delegateBitDestinationNode, d.present&delegateBitDestinationNode)
 	emitIfChangedUint32(out, "Flags", prv.Flags, d.Flags, prv.present&delegateBitFlags, d.present&delegateBitFlags)
+	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, d.LedgerIndex, prv.present&delegateBitLedgerIndex, d.present&delegateBitLedgerIndex)
 	emitIfChangedString(out, "Sponsor", prv.Sponsor, d.Sponsor, prv.present&delegateBitSponsor, d.present&delegateBitSponsor)
 }
 
@@ -575,6 +623,9 @@ func (d *Delegate) EmitChangeOrigFields(out map[string]any) {
 	}
 	if d.present&delegateBitFlags != 0 {
 		out["Flags"] = d.Flags
+	}
+	if d.present&delegateBitLedgerIndex != 0 {
+		out["LedgerIndex"] = d.LedgerIndex
 	}
 	if d.present&delegateBitSponsor != 0 {
 		out["Sponsor"] = d.Sponsor
@@ -613,7 +664,7 @@ func (d *Delegate) PreviousTxn() (string, uint32) {
 }
 
 // ToMap returns the canonical JSON-map representation of the receiver,
-// suitable for binarycodec.EncodeBytes. Includes every present field —
+// suitable for binarycodec.EncodeDecodedFields. Includes every present field —
 // metadata-excluded fields (sMD_Never) too — plus the LedgerEntryType
 // header that every SLE blob carries.
 func (d *Delegate) ToMap() map[string]any {
@@ -644,6 +695,9 @@ func (d *Delegate) ToMap() map[string]any {
 	if d.present&delegateBitPreviousTxnLgrSeq != 0 {
 		out["PreviousTxnLgrSeq"] = d.PreviousTxnLgrSeq
 	}
+	if d.present&delegateBitLedgerIndex != 0 {
+		out["LedgerIndex"] = d.LedgerIndex
+	}
 	if d.present&delegateBitSponsor != 0 {
 		out["Sponsor"] = d.Sponsor
 	}
@@ -653,13 +707,25 @@ func (d *Delegate) ToMap() map[string]any {
 // Encode serializes the receiver to canonical XRPL binary. Legacy decode
 // aliases and non-canonical input ordering are emitted in canonical form.
 func (d *Delegate) Encode() ([]byte, error) {
-	if err := d.validateRequired(); err != nil {
+	if err := d.validateEncode(); err != nil {
 		return nil, err
 	}
-	if d.present&delegateBitPermissions != 0 {
-		if err := validateSTArrayForEncode("Permissions", d.Permissions); err != nil {
-			return nil, err
-		}
+	if d.hasXAddress() {
+		return d.encodeViaMap()
+	}
+	data, err := d.appendBinary(make([]byte, 0, d.encodedSizeHint()))
+	if encodeParityCheck {
+		verifyEncodeParity(d, data, err)
+	}
+	return data, err
+}
+
+// encodeViaMap is the reference encoder: it serializes ToMap through
+// binarycodec.EncodeDecodedFields. It is kept as the differential-test oracle for the
+// direct binary writer.
+func (d *Delegate) encodeViaMap() ([]byte, error) {
+	if err := d.validateEncode(); err != nil {
+		return nil, err
 	}
 	out := d.ToMap()
 	if d.present&delegateBitPreviousTxnID == 0 {
@@ -668,7 +734,136 @@ func (d *Delegate) Encode() ([]byte, error) {
 	if d.present&delegateBitPreviousTxnLgrSeq == 0 {
 		out["PreviousTxnLgrSeq"] = uint32(0)
 	}
-	return binarycodec.EncodeBytes(out)
+	return binarycodec.EncodeDecodedFields(out)
+}
+
+// appendBinary appends the canonical binary form of the receiver to dst:
+// every present field, plus defaults for absent threading fields, in
+// (type code, field code) order.
+func (d *Delegate) appendBinary(dst []byte) ([]byte, error) {
+	var err error
+	dst = append(dst, 0x11, 0x00, 0x83)
+	if d.present&delegateBitFlags != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), d.Flags)
+	}
+	if d.present&delegateBitPreviousTxnLgrSeq != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), d.PreviousTxnLgrSeq)
+	} else {
+		dst = append(dst, 0x25, 0, 0, 0, 0)
+	}
+	if d.present&delegateBitOwnerNode != 0 {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), d.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&delegateBitDestinationNode != 0 {
+		if dst, err = appendUInt64Hex(append(dst, 0x39), d.DestinationNode); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&delegateBitPreviousTxnID != 0 {
+		if dst, err = appendHash(append(dst, 0x55), d.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	} else {
+		dst = append(append(dst, 0x55), zeroHash[:]...)
+	}
+	if d.present&delegateBitLedgerIndex != 0 {
+		if dst, err = appendHash(append(dst, 0x56), d.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&delegateBitAccount != 0 {
+		if dst, err = appendAccountID(append(dst, 0x81), d.Account); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&delegateBitAuthorize != 0 {
+		if dst, err = appendAccountID(append(dst, 0x85), d.Authorize); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&delegateBitSponsor != 0 {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), d.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&delegateBitPermissions != 0 {
+		if dst, err = appendSTArray(append(dst, 0xF0, 0x1D), d.Permissions); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+// encodedSizeHint is the encoded length of the receiver, short only by the
+// nested objects and arrays it does not estimate.
+func (d *Delegate) encodedSizeHint() int {
+	size := 41
+	if d.present&delegateBitFlags != 0 {
+		size += 5
+	}
+	if d.present&delegateBitOwnerNode != 0 {
+		size += 9
+	}
+	if d.present&delegateBitDestinationNode != 0 {
+		size += 9
+	}
+	if d.present&delegateBitLedgerIndex != 0 {
+		size += 33
+	}
+	if d.present&delegateBitAccount != 0 {
+		size += 1 + accountIDEncodedLen(d.Account)
+	}
+	if d.present&delegateBitAuthorize != 0 {
+		size += 1 + accountIDEncodedLen(d.Authorize)
+	}
+	if d.present&delegateBitSponsor != 0 {
+		size += 2 + accountIDEncodedLen(d.Sponsor)
+	}
+	return size
+}
+
+// hasXAddress reports whether a present top-level string value is an
+// X-address. The map encoder rewrites those, and may add a tag field, so such
+// entries are encoded through it.
+func (d *Delegate) hasXAddress() bool {
+	if d.present&delegateBitOwnerNode != 0 && isXAddress(d.OwnerNode) {
+		return true
+	}
+	if d.present&delegateBitDestinationNode != 0 && isXAddress(d.DestinationNode) {
+		return true
+	}
+	if d.present&delegateBitPreviousTxnID != 0 && isXAddress(d.PreviousTxnID) {
+		return true
+	}
+	if d.present&delegateBitLedgerIndex != 0 && isXAddress(d.LedgerIndex) {
+		return true
+	}
+	if d.present&delegateBitAccount != 0 && isXAddress(d.Account) {
+		return true
+	}
+	if d.present&delegateBitAuthorize != 0 && isXAddress(d.Authorize) {
+		return true
+	}
+	if d.present&delegateBitSponsor != 0 && isXAddress(d.Sponsor) {
+		return true
+	}
+	return false
+}
+
+// validateEncode runs the checks shared by every encoder before any field is
+// serialized.
+func (d *Delegate) validateEncode() error {
+	if err := d.validateRequired(); err != nil {
+		return err
+	}
+	if d.present&delegateBitPermissions != 0 {
+		if err := validateSTArrayForEncode("Permissions", d.Permissions); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Hash returns the SHAMap account-state leaf hash for this entry,

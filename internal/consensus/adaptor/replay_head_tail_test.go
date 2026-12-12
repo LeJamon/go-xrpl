@@ -17,21 +17,18 @@ func TestReplayHeadTailRecoversFromSilentOrPartialPeer(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				r, _, _, svc := makeRouter(t)
-				t.Cleanup(svc.Stop)
-				ledger, replies := newLedgerNodeChargeAcquisition(t, r, true)
-				sender := &fixedLatencySender{
-					acqRecordingSender: &acqRecordingSender{},
-					latencies: map[uint64]time.Duration{
-						7: time.Second, 8: 20 * time.Millisecond, 9: 100 * time.Millisecond,
-					},
-				}
-				c := r.catchupReplay
-				c.acquisition = sender
+				f := newRouterFixture(t, withReplaySupport())
+				t.Cleanup(f.svc.Stop)
+				ledger, replies := newLedgerNodeChargeAcquisition(t, f.router, true)
+				net := &fakeNetwork{peerLatency: peerLatencies(map[uint64]time.Duration{
+					7: time.Second, 8: 20 * time.Millisecond, 9: 100 * time.Millisecond,
+				})}
+				c := f.router.catchupReplay
+				c.acquisition = net
 				ledger.AddPeer(8)
 				ledger.AddPeer(9)
 				c.standardReplay = standardReplayPipeline{
-					active: true, pivotReady: true, anchorSeq: ledger.Seq() - 1,
+					phase: standardReplayPivotReady, anchorSeq: ledger.Seq() - 1,
 					entries: map[uint32]*standardReplayEntry{
 						ledger.Seq(): {seq: ledger.Seq(), hash: ledger.Hash(), acquisition: ledger, requestedAt: time.Now()},
 					},
@@ -49,27 +46,27 @@ func TestReplayHeadTailRecoversFromSilentOrPartialPeer(t *testing.T) {
 					require.False(t, c.sendMissingReplyRequest(ledger, plan.Requests[0]))
 					replies = replies[1:]
 				}
-				before := len(sender.txInd)
+				before := net.count("RequestTransactionNodes")
 				c.retryReplayHeadTail(time.Now())
-				require.Len(t, sender.txInd, before)
+				require.Equal(t, before, net.count("RequestTransactionNodes"))
 				time.Sleep(time.Second)
 				c.retryInboundLedgerAcquisitions(time.Now())
-				require.Len(t, sender.txInd, before, "the ordinary retry timer has not fired")
-				c.standardReplay.pivotReady = false
+				require.Equal(t, before, net.count("RequestTransactionNodes"), "the ordinary retry timer has not fired")
+				c.standardReplay.phase = standardReplayAcquiringPivot
 				c.retryReplayHeadTail(time.Now())
-				require.Len(t, sender.txInd, before, "a missing parent must not enable head hedging")
-				c.standardReplay.pivotReady = true
+				require.Equal(t, before, net.count("RequestTransactionNodes"), "a missing parent must not enable head hedging")
+				c.standardReplay.phase = standardReplayPivotReady
 				c.standardReplay.anchorSeq--
 				c.retryReplayHeadTail(time.Now())
-				require.Len(t, sender.txInd, before, "future entries must not hedge")
+				require.Equal(t, before, net.count("RequestTransactionNodes"), "future entries must not hedge")
 				c.standardReplay.anchorSeq++
 				c.retryReplayHeadTail(time.Now())
-				require.Len(t, sender.txInd, before+1)
+				require.Equal(t, before+1, net.count("RequestTransactionNodes"))
 				require.Equal(t, uint64(8), c.replayHeadDiagnostics.lastPeer)
 				for range 10 {
 					c.retryReplayHeadTail(time.Now())
 				}
-				require.Len(t, sender.txInd, before+1, "ticks must not amplify the hedge")
+				require.Equal(t, before+1, net.count("RequestTransactionNodes"), "ticks must not amplify the hedge")
 				result, err := ledger.ApplyMissingReplyContext(t.Context(), 8, true, replies)
 				require.NoError(t, err)
 				require.True(t, result.Complete)
@@ -80,26 +77,23 @@ func TestReplayHeadTailRecoversFromSilentOrPartialPeer(t *testing.T) {
 				require.NoError(t, err)
 				require.Zero(t, late.Useful)
 				c.retryReplayHeadTail(time.Now())
-				require.Len(t, sender.txInd, before+1)
+				require.Equal(t, before+1, net.count("RequestTransactionNodes"))
 			})
 		})
 	}
 }
 
 func TestReplayTailCandidatesPreferAvailableLowLatencyPeer(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
-	t.Cleanup(svc.Stop)
-	ledger, _ := newLedgerNodeChargeAcquisition(t, r, true)
+	f := newRouterFixture(t, withReplaySupport())
+	t.Cleanup(f.svc.Stop)
+	ledger, _ := newLedgerNodeChargeAcquisition(t, f.router, true)
 	for _, peerID := range []uint64{8, 9, 10} {
 		ledger.AddPeer(peerID)
 	}
-	c := r.catchupReplay
-	c.acquisition = &fixedLatencySender{
-		acqRecordingSender: &acqRecordingSender{},
-		latencies: map[uint64]time.Duration{
-			7: time.Second, 8: 20 * time.Millisecond, 9: 100 * time.Millisecond,
-		},
-	}
+	c := f.router.catchupReplay
+	c.acquisition = &fakeNetwork{peerLatency: peerLatencies(map[uint64]time.Duration{
+		7: time.Second, 8: 20 * time.Millisecond, 9: 100 * time.Millisecond,
+	})}
 	require.Equal(t, []uint64{8, 9, 10, 7}, c.replayTailCandidates(ledger, time.Now()))
 	c.recordPeerAvailabilityMiss(8, ledger.Seq(), ledger.Hash(), message.ReplyErrorNoLedger, time.Now())
 	require.Equal(t, []uint64{9, 10, 7}, c.replayTailCandidates(ledger, time.Now()))

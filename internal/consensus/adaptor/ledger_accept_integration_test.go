@@ -11,14 +11,15 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus/rcl"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
+	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/stretchr/testify/require"
 )
 
 func TestBroadcastValidationRejectsAuthenticatedConflictBeforeIssuingSequence(t *testing.T) {
 	a := newTestAdaptor(t)
 	t.Cleanup(a.ledgerService.Stop)
-	sender := &acceptValidationSender{emitted: make(chan struct{})}
-	a.sender = sender
+	net := &fakeNetwork{}
+	a.sender = net
 	tracker := rcl.NewValidationTracker(2)
 	nodes := []consensus.NodeID{{1}, {2}}
 	tracker.SetTrustedAndQuorum(nodes, 2)
@@ -31,37 +32,20 @@ func TestBroadcastValidationRejectsAuthenticatedConflictBeforeIssuingSequence(t 
 	}
 	err := a.BroadcastValidation(&consensus.Validation{LedgerID: consensus.LedgerID{8}, LedgerSeq: 100, Full: true})
 	require.ErrorIs(t, err, service.ErrConsensusPublicationStale)
-	require.Empty(t, sender.snapshot())
+	require.Empty(t, broadcastValidations(net))
 	require.Zero(t, a.lastIssuedValidationSeq.Load())
 	require.NoError(t, a.BroadcastValidation(&consensus.Validation{LedgerID: canonical, LedgerSeq: 100, Full: true}))
-	require.Len(t, sender.snapshot(), 1)
+	require.Len(t, broadcastValidations(net), 1)
 	require.Equal(t, uint32(100), a.lastIssuedValidationSeq.Load())
 }
 
-type acceptValidationSender struct {
-	noopSender
-
-	mu          sync.Mutex
-	validations []*consensus.Validation
-	emitted     chan struct{}
-	emittedOnce sync.Once
-}
-
-func (s *acceptValidationSender) BroadcastValidation(validation *consensus.Validation) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	copy := *validation
-	s.validations = append(s.validations, &copy)
-	s.emittedOnce.Do(func() { close(s.emitted) })
-	return nil
-}
-
-func (s *acceptValidationSender) snapshot() []*consensus.Validation {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	validations := make([]*consensus.Validation, len(s.validations))
-	copy(validations, s.validations)
-	return validations
+func broadcastValidations(net *fakeNetwork) []*consensus.Validation {
+	calls := net.calls("BroadcastValidation")
+	out := make([]*consensus.Validation, 0, len(calls))
+	for _, c := range calls {
+		out = append(out, c.value.(*consensus.Validation))
+	}
+	return out
 }
 
 type blockedBuildAdaptor struct {
@@ -108,8 +92,14 @@ func (a *blockedBuildAdaptor) releaseBuild() {
 func TestProductionAdaptorAcceptanceKeepsTimerResponsiveDuringBlockedBuild(t *testing.T) {
 	base := newTestAdaptor(t)
 	t.Cleanup(base.ledgerService.Stop)
-	sender := &acceptValidationSender{emitted: make(chan struct{})}
-	base.sender = sender
+	net := &fakeNetwork{}
+	emitted := make(chan struct{})
+	var emittedOnce sync.Once
+	net.broadcastValidation = func(*consensus.Validation) error {
+		emittedOnce.Do(func() { close(emitted) })
+		return nil
+	}
+	base.sender = net
 	base.SetOperatingMode(consensus.OpModeFull)
 
 	blocked := &blockedBuildAdaptor{
@@ -120,8 +110,9 @@ func TestProductionAdaptorAcceptanceKeepsTimerResponsiveDuringBlockedBuild(t *te
 	}
 	config := rcl.DefaultConfig()
 	config.ManualTick = true
-	clockNow := time.Now()
-	config.Clock = func() time.Time { return clockNow }
+	clock := jtx.NewManualClock()
+	clock.Set(time.Now())
+	config.Clock = clock.Now
 	config.Timing.LedgerMinClose = 0
 	config.Timing.LedgerIdleInterval = 0
 	config.Timing.LedgerMinConsensus = 0
@@ -134,7 +125,7 @@ func TestProductionAdaptorAcceptanceKeepsTimerResponsiveDuringBlockedBuild(t *te
 		blocked.releaseBuild()
 		select {
 		case <-blocked.completed:
-		case <-time.After(time.Second):
+		case <-time.After(progressTimeout):
 			t.Error("production ledger acceptance did not complete during cleanup")
 		}
 		require.NoError(t, engine.Stop())
@@ -155,18 +146,18 @@ func TestProductionAdaptorAcceptanceKeepsTimerResponsiveDuringBlockedBuild(t *te
 		}()
 		select {
 		case <-done:
-		case <-time.After(time.Second):
+		case <-time.After(progressTimeout):
 			t.Fatal("consensus timer blocked before the deferred acceptance started")
 		}
 	}
 	runTick()
 	runTick()
-	clockNow = clockNow.Add(2 * time.Millisecond)
+	clock.Advance(2 * time.Millisecond)
 	runTick()
 
 	select {
 	case <-blocked.entered:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("production acceptance did not enter the blocked build")
 	}
 
@@ -179,23 +170,23 @@ func TestProductionAdaptorAcceptanceKeepsTimerResponsiveDuringBlockedBuild(t *te
 	}()
 	select {
 	case <-tickDone:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("consensus timer waited for the blocked production ledger build")
 	}
 
 	blocked.releaseBuild()
 	select {
 	case <-blocked.completed:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("production ledger acceptance did not complete")
 	}
 	select {
-	case <-sender.emitted:
-	case <-time.After(time.Second):
+	case <-emitted:
+	case <-time.After(progressTimeout):
 		t.Fatal("production ledger acceptance did not emit a validation")
 	}
 
-	validations := sender.snapshot()
+	validations := broadcastValidations(net)
 	require.Len(t, validations, 1)
 	require.True(t, validations[0].Full)
 	require.Equal(t, closed.Sequence()+1, validations[0].LedgerSeq)
@@ -207,10 +198,10 @@ func TestProductionAdaptorAcceptanceKeepsTimerResponsiveDuringBlockedBuild(t *te
 func TestProductionAdaptorRejectsStaleBuildAndRecoversHeldCanonicalLedger(t *testing.T) {
 	base := newTestAdaptor(t)
 	var requests atomic.Int32
-	base.SetOnLedgerRequested(func(consensus.LedgerID) error {
+	base.events.ledgerRequested = func(consensus.LedgerID) error {
 		requests.Add(1)
 		return nil
-	})
+	}
 	t.Cleanup(base.ledgerService.Stop)
 	secondIdentity, err := NewValidatorIdentity("sn3nxiW7v8KXzPzAqzyHXbSSKNuN9")
 	require.NoError(t, err)
@@ -218,8 +209,8 @@ func TestProductionAdaptorRejectsStaleBuildAndRecoversHeldCanonicalLedger(t *tes
 		[]consensus.NodeID{base.identity.NodeID, secondIdentity.NodeID},
 		[][33]byte{base.identity.MasterKey, secondIdentity.MasterKey},
 	)
-	sender := &acceptValidationSender{emitted: make(chan struct{})}
-	base.sender = sender
+	net := &fakeNetwork{}
+	base.sender = net
 	base.SetOperatingMode(consensus.OpModeFull)
 
 	parent := base.ledgerService.GetClosedLedger()
@@ -236,8 +227,6 @@ func TestProductionAdaptorRejectsStaleBuildAndRecoversHeldCanonicalLedger(t *tes
 	require.NoError(t, base.ledgerService.StoreLedgerWithState(t.Context(), &header, stateMap, txMap))
 	_, held := base.ledgerService.GetCachedLedgerByHash(canonical.Hash())
 	require.True(t, held, "canonical recovery ledger was not held locally")
-	base.ledgerService.PromoteStoredValidatedLedgerAt(canonical.Sequence(), canonical.Hash(), canonical.CloseTime())
-	require.Equal(t, canonical.Hash(), base.ledgerService.GetValidatedLedger().Hash())
 	require.Equal(t, parent.Hash(), base.ledgerService.GetClosedLedger().Hash())
 
 	blocked := &blockedBuildAdaptor{
@@ -248,8 +237,9 @@ func TestProductionAdaptorRejectsStaleBuildAndRecoversHeldCanonicalLedger(t *tes
 	}
 	config := rcl.DefaultConfig()
 	config.ManualTick = true
-	clockNow := time.Now()
-	config.Clock = func() time.Time { return clockNow }
+	clock := jtx.NewManualClock()
+	clock.Set(time.Now())
+	config.Clock = clock.Now
 	config.Timing.LedgerMinClose = 0
 	config.Timing.LedgerIdleInterval = 0
 	config.Timing.LedgerMinConsensus = 0
@@ -261,7 +251,7 @@ func TestProductionAdaptorRejectsStaleBuildAndRecoversHeldCanonicalLedger(t *tes
 		blocked.releaseBuild()
 		select {
 		case <-blocked.completed:
-		case <-time.After(time.Second):
+		case <-time.After(progressTimeout):
 			t.Error("production stale-build acceptance did not complete during cleanup")
 		}
 		require.NoError(t, engine.Stop())
@@ -275,15 +265,23 @@ func TestProductionAdaptorRejectsStaleBuildAndRecoversHeldCanonicalLedger(t *tes
 		for range 3 {
 			engine.TimerEntry()
 		}
-		clockNow = clockNow.Add(2 * time.Millisecond)
+		clock.Advance(2 * time.Millisecond)
 		engine.TimerEntry()
 	}
 	driveToAcceptance()
 	select {
 	case <-blocked.entered:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("production acceptance did not enter the blocked build")
 	}
+	base.ledgerService.PromoteStoredValidatedLedgerAt(canonical.Sequence(), canonical.Hash(), canonical.CloseTime())
+	require.Equal(t, canonical.Hash(), base.ledgerService.GetValidatedLedger().Hash())
+
+	// A recovery request made while the production build is still running must
+	// remain busy until the acceptance job has reconciled its result.
+	result, err := engine.TrySwitchToLedger(consensus.LedgerID(canonical.Hash()))
+	require.NoError(t, err)
+	require.Equal(t, consensus.LedgerSwitchBusy, result)
 
 	validationTime := base.Now()
 	for _, identity := range []*ValidatorIdentity{base.identity, secondIdentity} {
@@ -301,21 +299,20 @@ func TestProductionAdaptorRejectsStaleBuildAndRecoversHeldCanonicalLedger(t *tes
 	blocked.releaseBuild()
 	select {
 	case <-blocked.completed:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("stale production acceptance did not complete")
 	}
-	require.Empty(t, sender.snapshot(), "stale build must not emit a validation")
+	require.Eventually(t, func() bool {
+		return engine.BuildingLedgerSeq() == 0
+	}, progressTimeout, time.Millisecond, "engine acceptance did not reconcile the completed build")
+	require.Empty(t, broadcastValidations(net), "stale build must not emit a validation")
 
 	// The canonical candidate is already held locally. The normal recovery path
 	// should adopt it without requesting full state.
-	clockNow = clockNow.Add(time.Second)
-	result, err := engine.TrySwitchToLedger(consensus.LedgerID(canonical.Hash()))
-	require.NoError(t, err)
-	require.Equal(t, consensus.LedgerSwitchBusy, result)
 	require.Eventually(t, func() bool {
 		closed := base.ledgerService.GetClosedLedger()
 		return closed != nil && closed.Hash() == canonical.Hash()
-	}, time.Second, time.Millisecond)
+	}, progressTimeout, time.Millisecond)
 	require.Equal(t, canonical.Hash(), base.ledgerService.GetClosedLedger().Hash())
 	require.Zero(t, requests.Load(), "held canonical ledger must not trigger acquisition")
 	require.False(t, base.ledgerService.ReplayBlocked())

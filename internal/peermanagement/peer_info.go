@@ -1,12 +1,11 @@
 package peermanagement
 
 import (
-	"encoding/hex"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // PeerInfo is a read-only snapshot of peer state.
@@ -66,7 +65,7 @@ func (p *Peer) Info() PeerInfo {
 
 	var closedLedger string
 	if p.hasClosedLedger {
-		closedLedger = strings.ToUpper(hex.EncodeToString(p.closedLedger[:]))
+		closedLedger = protocol.UpperHex(p.closedLedger[:])
 	}
 
 	var completeLedgers string

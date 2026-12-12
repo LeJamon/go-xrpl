@@ -158,5 +158,3 @@ func TestSerializeAccountRootGeneratedOmissionsAndErrors(t *testing.T) {
 		t.Error("missing required Account must fail")
 	}
 }
-
-const zeroHash256 = "0000000000000000000000000000000000000000000000000000000000000000"

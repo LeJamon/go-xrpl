@@ -10,16 +10,17 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/amendment"
-	"github.com/LeJamon/go-xrpl/crypto/mptcrypto"
+	"github.com/LeJamon/go-xrpl/internal/testutil/rippled"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/all"
 )
 
-const (
-	coverageInventorySchema = 1
-	coverageOracleRepo      = "XRPLF/xrpld-private"
-	coverageOracleTag       = "3.4.1"
-	coverageOracleCommit    = "d147fccf54a500fce586522f28d6044c37fd8d29"
+const coverageInventorySchema = 1
+
+var (
+	coverageOracleRepo   = rippled.Pin.Repository
+	coverageOracleTag    = rippled.Pin.Tag
+	coverageOracleCommit = rippled.Pin.Commit
 )
 
 type coverageInventory struct {
@@ -120,11 +121,11 @@ func TestEngineCoverageInventory(t *testing.T) {
 func checkInventoryCounts(t *testing.T, inventory coverageInventory) {
 	t.Helper()
 	want := map[string]int{
-		"oracle_transactions":         82,
-		"go_runtime_transaction_rows": 82,
+		"oracle_transactions":         86,
+		"go_runtime_transaction_rows": 86,
 		"go_legacy_enum_rows":         4,
-		"oracle_amendments":           108,
-		"go_amendments":               112,
+		"oracle_amendments":           113,
+		"go_amendments":               117,
 		"go_only_amendments":          4,
 		"common_fields":               20,
 	}
@@ -212,11 +213,11 @@ func checkAmendmentRegistry(t *testing.T, rows []coverageAmendment) {
 			goOnlyCount++
 		}
 	}
-	if got := goCount; got != 112 {
-		t.Errorf("inventory Go amendment rows = %d, want 112", got)
+	if got := goCount; got != 117 {
+		t.Errorf("inventory Go amendment rows = %d, want 117", got)
 	}
-	if got := oracleCount; got != 108 {
-		t.Errorf("inventory oracle amendment rows = %d, want 108", got)
+	if got := oracleCount; got != 113 {
+		t.Errorf("inventory oracle amendment rows = %d, want 113", got)
 	}
 	if got := goOnlyCount; got != 4 {
 		t.Errorf("inventory Go-only amendment rows = %d, want 4", got)
@@ -244,28 +245,15 @@ func checkAmendmentRegistry(t *testing.T, rows []coverageAmendment) {
 			t.Errorf("amendment %q has no support status", feature.Name)
 			continue
 		}
-		if *row.Go.Supported != "conditional" && row.Go.SupportCondition != "" {
-			t.Errorf("amendment %q has a condition for support state %q: %q", feature.Name, *row.Go.Supported, row.Go.SupportCondition)
+		if row.Go.SupportCondition != "" {
+			t.Errorf("amendment %q has an unexpected support condition %q", feature.Name, row.Go.SupportCondition)
 		}
-		switch *row.Go.Supported {
-		case "yes", "no":
-			want := "no"
-			if feature.IsSupported() {
-				want = "yes"
-			}
-			if *row.Go.Supported != want {
-				t.Errorf("amendment %q support = %q, runtime is %q", feature.Name, *row.Go.Supported, want)
-			}
-		case "conditional":
-			if feature.Name != "ConfidentialTransfer" || row.Go.SupportCondition != "mptcrypto.Available()" {
-				t.Errorf("amendment %q has unknown conditional support %q", feature.Name, row.Go.SupportCondition)
-				continue
-			}
-			if feature.IsSupported() != mptcrypto.Available() {
-				t.Errorf("amendment %q support does not match mptcrypto.Available()", feature.Name)
-			}
-		default:
-			t.Errorf("amendment %q has unknown support state %q", feature.Name, *row.Go.Supported)
+		want := "no"
+		if feature.IsSupported() {
+			want = "yes"
+		}
+		if *row.Go.Supported != want {
+			t.Errorf("amendment %q support = %q, runtime is %q", feature.Name, *row.Go.Supported, want)
 		}
 	}
 }

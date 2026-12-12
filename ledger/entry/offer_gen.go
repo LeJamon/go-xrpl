@@ -6,6 +6,7 @@
 package entry
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -30,12 +31,13 @@ type Offer struct {
 	BookDirectory     string // Hash256 (uppercase hex)
 	BookNode          string // UInt64 (lowercase hex, no leading zeros)
 	OwnerNode         string // UInt64 (lowercase hex, no leading zeros)
-	Expiration        uint32
-	Flags             uint32
-	DomainID          string // Hash256 (uppercase hex)
-	AdditionalBooks   []any
 	PreviousTxnID     string // Hash256 (uppercase hex)
 	PreviousTxnLgrSeq uint32
+	Expiration        uint32
+	DomainID          string // Hash256 (uppercase hex)
+	AdditionalBooks   []any
+	Flags             uint32
+	LedgerIndex       string // Hash256 (uppercase hex)
 	Sponsor           string // AccountID (base58)
 }
 
@@ -52,12 +54,13 @@ const (
 	offerBitBookDirectory
 	offerBitBookNode
 	offerBitOwnerNode
-	offerBitExpiration
-	offerBitFlags
-	offerBitDomainID
-	offerBitAdditionalBooks
 	offerBitPreviousTxnID
 	offerBitPreviousTxnLgrSeq
+	offerBitExpiration
+	offerBitDomainID
+	offerBitAdditionalBooks
+	offerBitFlags
+	offerBitLedgerIndex
 	offerBitSponsor
 )
 
@@ -110,18 +113,25 @@ func (o *Offer) SetOwnerNode(value string) {
 	o.present |= offerBitOwnerNode
 }
 
+// SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
+func (o *Offer) SetPreviousTxnID(value string) {
+	o.PreviousTxnID = value
+	o.dirty = true
+	o.present |= offerBitPreviousTxnID
+}
+
+// SetPreviousTxnLgrSeq assigns PreviousTxnLgrSeq and updates its serialized presence.
+func (o *Offer) SetPreviousTxnLgrSeq(value uint32) {
+	o.PreviousTxnLgrSeq = value
+	o.dirty = true
+	o.present |= offerBitPreviousTxnLgrSeq
+}
+
 // SetExpiration assigns Expiration and updates its serialized presence.
 func (o *Offer) SetExpiration(value uint32) {
 	o.Expiration = value
 	o.dirty = true
 	o.present |= offerBitExpiration
-}
-
-// SetFlags assigns Flags and updates its serialized presence.
-func (o *Offer) SetFlags(value uint32) {
-	o.Flags = value
-	o.dirty = true
-	o.present |= offerBitFlags
 }
 
 // SetDomainID assigns DomainID and updates its serialized presence.
@@ -138,18 +148,18 @@ func (o *Offer) SetAdditionalBooks(value []any) {
 	o.present |= offerBitAdditionalBooks
 }
 
-// SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
-func (o *Offer) SetPreviousTxnID(value string) {
-	o.PreviousTxnID = value
+// SetFlags assigns Flags and updates its serialized presence.
+func (o *Offer) SetFlags(value uint32) {
+	o.Flags = value
 	o.dirty = true
-	o.present |= offerBitPreviousTxnID
+	o.present |= offerBitFlags
 }
 
-// SetPreviousTxnLgrSeq assigns PreviousTxnLgrSeq and updates its serialized presence.
-func (o *Offer) SetPreviousTxnLgrSeq(value uint32) {
-	o.PreviousTxnLgrSeq = value
+// SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
+func (o *Offer) SetLedgerIndex(value string) {
+	o.LedgerIndex = value
 	o.dirty = true
-	o.present |= offerBitPreviousTxnLgrSeq
+	o.present |= offerBitLedgerIndex
 }
 
 // SetSponsor assigns Sponsor and updates its serialized presence.
@@ -303,6 +313,45 @@ func (o *Offer) SetOwnerNodeValue(value uint64) {
 	o.SetOwnerNode(uint64ValueToString(value, false))
 }
 
+// HasPreviousTxnID reports whether PreviousTxnID is present.
+func (o *Offer) HasPreviousTxnID() bool {
+	return o != nil && o.present&offerBitPreviousTxnID != 0
+}
+
+// GetPreviousTxnID returns the typed 256-bit hash.
+func (o *Offer) GetPreviousTxnID() ([32]byte, error) {
+	var result [32]byte
+	if o == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(o.PreviousTxnID, "Offer.PreviousTxnID", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetPreviousTxnIDValue assigns a typed 256-bit hash.
+func (o *Offer) SetPreviousTxnIDValue(value [32]byte) {
+	o.SetPreviousTxnID(hashValueToString(value[:]))
+}
+
+// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
+func (o *Offer) HasPreviousTxnLgrSeq() bool {
+	return o != nil && o.present&offerBitPreviousTxnLgrSeq != 0
+}
+
+// GetPreviousTxnLgrSeq returns the typed UInt32 value.
+func (o *Offer) GetPreviousTxnLgrSeq() (uint32, error) {
+	if o == nil {
+		return 0, nil
+	}
+	return o.PreviousTxnLgrSeq, nil
+}
+
+// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
+func (o *Offer) SetPreviousTxnLgrSeqValue(value uint32) {
+	o.SetPreviousTxnLgrSeq(value)
+}
+
 // HasExpiration reports whether Expiration is present.
 func (o *Offer) HasExpiration() bool {
 	return o != nil && o.present&offerBitExpiration != 0
@@ -329,24 +378,6 @@ func (o *Offer) GetExpiration() (uint32, error) {
 // SetExpirationValue assigns a typed UInt32 value.
 func (o *Offer) SetExpirationValue(value uint32) {
 	o.SetExpiration(value)
-}
-
-// HasFlags reports whether Flags is present.
-func (o *Offer) HasFlags() bool {
-	return o != nil && o.present&offerBitFlags != 0
-}
-
-// GetFlags returns the typed UInt32 value.
-func (o *Offer) GetFlags() (uint32, error) {
-	if o == nil {
-		return 0, nil
-	}
-	return o.Flags, nil
-}
-
-// SetFlagsValue assigns a typed UInt32 value.
-func (o *Offer) SetFlagsValue(value uint32) {
-	o.SetFlags(value)
 }
 
 // HasDomainID reports whether DomainID is present.
@@ -413,43 +444,53 @@ func (o *Offer) SetAdditionalBooksValue(value []BookValue) error {
 	return nil
 }
 
-// HasPreviousTxnID reports whether PreviousTxnID is present.
-func (o *Offer) HasPreviousTxnID() bool {
-	return o != nil && o.present&offerBitPreviousTxnID != 0
+// HasFlags reports whether Flags is present.
+func (o *Offer) HasFlags() bool {
+	return o != nil && o.present&offerBitFlags != 0
 }
 
-// GetPreviousTxnID returns the typed 256-bit hash.
-func (o *Offer) GetPreviousTxnID() ([32]byte, error) {
+// GetFlags returns the typed UInt32 value.
+func (o *Offer) GetFlags() (uint32, error) {
+	if o == nil {
+		return 0, nil
+	}
+	return o.Flags, nil
+}
+
+// SetFlagsValue assigns a typed UInt32 value.
+func (o *Offer) SetFlagsValue(value uint32) {
+	o.SetFlags(value)
+}
+
+// HasLedgerIndex reports whether LedgerIndex is present.
+func (o *Offer) HasLedgerIndex() bool {
+	return o != nil && o.present&offerBitLedgerIndex != 0
+}
+
+// ClearLedgerIndex removes LedgerIndex from the serialized entry.
+func (o *Offer) ClearLedgerIndex() {
+	if o == nil {
+		return
+	}
+	o.LedgerIndex = ""
+	o.present &^= offerBitLedgerIndex
+	o.dirty = true
+}
+
+// GetLedgerIndex returns the typed 256-bit hash.
+func (o *Offer) GetLedgerIndex() ([32]byte, error) {
 	var result [32]byte
 	if o == nil {
 		return result, nil
 	}
-	raw, err := hashValueFromString(o.PreviousTxnID, "Offer.PreviousTxnID", 32)
+	raw, err := hashValueFromString(o.LedgerIndex, "Offer.LedgerIndex", 32)
 	copy(result[:], raw)
 	return result, err
 }
 
-// SetPreviousTxnIDValue assigns a typed 256-bit hash.
-func (o *Offer) SetPreviousTxnIDValue(value [32]byte) {
-	o.SetPreviousTxnID(hashValueToString(value[:]))
-}
-
-// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
-func (o *Offer) HasPreviousTxnLgrSeq() bool {
-	return o != nil && o.present&offerBitPreviousTxnLgrSeq != 0
-}
-
-// GetPreviousTxnLgrSeq returns the typed UInt32 value.
-func (o *Offer) GetPreviousTxnLgrSeq() (uint32, error) {
-	if o == nil {
-		return 0, nil
-	}
-	return o.PreviousTxnLgrSeq, nil
-}
-
-// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
-func (o *Offer) SetPreviousTxnLgrSeqValue(value uint32) {
-	o.SetPreviousTxnLgrSeq(value)
+// SetLedgerIndexValue assigns a typed 256-bit hash.
+func (o *Offer) SetLedgerIndexValue(value [32]byte) {
+	o.SetLedgerIndex(hashValueToString(value[:]))
 }
 
 // HasSponsor reports whether Sponsor is present.
@@ -538,14 +579,14 @@ func (o *Offer) validateDecoded() error {
 	if o.present&offerBitOwnerNode == 0 {
 		return errors.New("ledgerfields: Offer: required field OwnerNode is missing")
 	}
-	if o.present&offerBitFlags == 0 {
-		return errors.New("ledgerfields: Offer: required field Flags is missing")
-	}
 	if o.present&offerBitPreviousTxnID == 0 {
 		return errors.New("ledgerfields: Offer: required field PreviousTxnID is missing")
 	}
 	if o.present&offerBitPreviousTxnLgrSeq == 0 {
 		return errors.New("ledgerfields: Offer: required field PreviousTxnLgrSeq is missing")
+	}
+	if o.present&offerBitFlags == 0 {
+		return errors.New("ledgerfields: Offer: required field Flags is missing")
 	}
 	return nil
 }
@@ -640,6 +681,9 @@ func (o *Offer) decode(data []byte, legacy bool) error {
 			case 5:
 				o.PreviousTxnID = val
 				o.present |= offerBitPreviousTxnID
+			case 6:
+				o.LedgerIndex = val
+				o.present |= offerBitLedgerIndex
 			case 16:
 				o.BookDirectory = val
 				o.present |= offerBitBookDirectory
@@ -733,14 +777,17 @@ func (o *Offer) emitAll(out map[string]any, skipDefault bool) {
 	if o.present&offerBitExpiration != 0 && !(skipDefault && o.Expiration == 0) {
 		out["Expiration"] = o.Expiration
 	}
-	if o.present&offerBitFlags != 0 && !(skipDefault && o.Flags == 0) {
-		out["Flags"] = o.Flags
-	}
 	if o.present&offerBitDomainID != 0 && !(skipDefault && isZeroHexString(o.DomainID)) {
 		out["DomainID"] = o.DomainID
 	}
 	if o.present&offerBitAdditionalBooks != 0 && !(skipDefault && len(o.AdditionalBooks) == 0) {
 		out["AdditionalBooks"] = o.AdditionalBooks
+	}
+	if o.present&offerBitFlags != 0 && !(skipDefault && o.Flags == 0) {
+		out["Flags"] = o.Flags
+	}
+	if o.present&offerBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(o.LedgerIndex)) {
+		out["LedgerIndex"] = o.LedgerIndex
 	}
 	if o.present&offerBitSponsor != 0 && !(skipDefault && o.Sponsor == "") {
 		out["Sponsor"] = o.Sponsor
@@ -774,9 +821,10 @@ func (o *Offer) EmitPreviousFields(prev Entry, out map[string]any) {
 	emitIfChangedString(out, "BookNode", prv.BookNode, o.BookNode, prv.present&offerBitBookNode, o.present&offerBitBookNode)
 	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, o.OwnerNode, prv.present&offerBitOwnerNode, o.present&offerBitOwnerNode)
 	emitIfChangedUint32(out, "Expiration", prv.Expiration, o.Expiration, prv.present&offerBitExpiration, o.present&offerBitExpiration)
-	emitIfChangedUint32(out, "Flags", prv.Flags, o.Flags, prv.present&offerBitFlags, o.present&offerBitFlags)
 	emitIfChangedString(out, "DomainID", prv.DomainID, o.DomainID, prv.present&offerBitDomainID, o.present&offerBitDomainID)
 	emitIfChangedDeep(out, "AdditionalBooks", prv.AdditionalBooks, o.AdditionalBooks, prv.present&offerBitAdditionalBooks, o.present&offerBitAdditionalBooks)
+	emitIfChangedUint32(out, "Flags", prv.Flags, o.Flags, prv.present&offerBitFlags, o.present&offerBitFlags)
+	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, o.LedgerIndex, prv.present&offerBitLedgerIndex, o.present&offerBitLedgerIndex)
 	emitIfChangedString(out, "Sponsor", prv.Sponsor, o.Sponsor, prv.present&offerBitSponsor, o.present&offerBitSponsor)
 }
 
@@ -810,14 +858,17 @@ func (o *Offer) EmitChangeOrigFields(out map[string]any) {
 	if o.present&offerBitExpiration != 0 {
 		out["Expiration"] = o.Expiration
 	}
-	if o.present&offerBitFlags != 0 {
-		out["Flags"] = o.Flags
-	}
 	if o.present&offerBitDomainID != 0 {
 		out["DomainID"] = o.DomainID
 	}
 	if o.present&offerBitAdditionalBooks != 0 {
 		out["AdditionalBooks"] = o.AdditionalBooks
+	}
+	if o.present&offerBitFlags != 0 {
+		out["Flags"] = o.Flags
+	}
+	if o.present&offerBitLedgerIndex != 0 {
+		out["LedgerIndex"] = o.LedgerIndex
 	}
 	if o.present&offerBitSponsor != 0 {
 		out["Sponsor"] = o.Sponsor
@@ -856,7 +907,7 @@ func (o *Offer) PreviousTxn() (string, uint32) {
 }
 
 // ToMap returns the canonical JSON-map representation of the receiver,
-// suitable for binarycodec.EncodeBytes. Includes every present field —
+// suitable for binarycodec.EncodeDecodedFields. Includes every present field —
 // metadata-excluded fields (sMD_Never) too — plus the LedgerEntryType
 // header that every SLE blob carries.
 func (o *Offer) ToMap() map[string]any {
@@ -884,11 +935,14 @@ func (o *Offer) ToMap() map[string]any {
 	if o.present&offerBitOwnerNode != 0 {
 		out["OwnerNode"] = o.OwnerNode
 	}
+	if o.present&offerBitPreviousTxnID != 0 {
+		out["PreviousTxnID"] = o.PreviousTxnID
+	}
+	if o.present&offerBitPreviousTxnLgrSeq != 0 {
+		out["PreviousTxnLgrSeq"] = o.PreviousTxnLgrSeq
+	}
 	if o.present&offerBitExpiration != 0 {
 		out["Expiration"] = o.Expiration
-	}
-	if o.present&offerBitFlags != 0 {
-		out["Flags"] = o.Flags
 	}
 	if o.present&offerBitDomainID != 0 {
 		out["DomainID"] = o.DomainID
@@ -896,11 +950,11 @@ func (o *Offer) ToMap() map[string]any {
 	if o.present&offerBitAdditionalBooks != 0 {
 		out["AdditionalBooks"] = o.AdditionalBooks
 	}
-	if o.present&offerBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = o.PreviousTxnID
+	if o.present&offerBitFlags != 0 {
+		out["Flags"] = o.Flags
 	}
-	if o.present&offerBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = o.PreviousTxnLgrSeq
+	if o.present&offerBitLedgerIndex != 0 {
+		out["LedgerIndex"] = o.LedgerIndex
 	}
 	if o.present&offerBitSponsor != 0 {
 		out["Sponsor"] = o.Sponsor
@@ -911,13 +965,25 @@ func (o *Offer) ToMap() map[string]any {
 // Encode serializes the receiver to canonical XRPL binary. Legacy decode
 // aliases and non-canonical input ordering are emitted in canonical form.
 func (o *Offer) Encode() ([]byte, error) {
-	if err := o.validateRequired(); err != nil {
+	if err := o.validateEncode(); err != nil {
 		return nil, err
 	}
-	if o.present&offerBitAdditionalBooks != 0 {
-		if err := validateSTArrayForEncode("AdditionalBooks", o.AdditionalBooks); err != nil {
-			return nil, err
-		}
+	if o.hasXAddress() {
+		return o.encodeViaMap()
+	}
+	data, err := o.appendBinary(make([]byte, 0, o.encodedSizeHint()))
+	if encodeParityCheck {
+		verifyEncodeParity(o, data, err)
+	}
+	return data, err
+}
+
+// encodeViaMap is the reference encoder: it serializes ToMap through
+// binarycodec.EncodeDecodedFields. It is kept as the differential-test oracle for the
+// direct binary writer.
+func (o *Offer) encodeViaMap() ([]byte, error) {
+	if err := o.validateEncode(); err != nil {
+		return nil, err
 	}
 	out := o.ToMap()
 	if o.present&offerBitPreviousTxnID == 0 {
@@ -926,7 +992,181 @@ func (o *Offer) Encode() ([]byte, error) {
 	if o.present&offerBitPreviousTxnLgrSeq == 0 {
 		out["PreviousTxnLgrSeq"] = uint32(0)
 	}
-	return binarycodec.EncodeBytes(out)
+	return binarycodec.EncodeDecodedFields(out)
+}
+
+// appendBinary appends the canonical binary form of the receiver to dst:
+// every present field, plus defaults for absent threading fields, in
+// (type code, field code) order.
+func (o *Offer) appendBinary(dst []byte) ([]byte, error) {
+	var err error
+	dst = append(dst, 0x11, 0x00, 0x6F)
+	if o.present&offerBitFlags != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), o.Flags)
+	}
+	if o.present&offerBitSequence != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x24), o.Sequence)
+	}
+	if o.present&offerBitPreviousTxnLgrSeq != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), o.PreviousTxnLgrSeq)
+	} else {
+		dst = append(dst, 0x25, 0, 0, 0, 0)
+	}
+	if o.present&offerBitExpiration != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2A), o.Expiration)
+	}
+	if o.present&offerBitBookNode != 0 {
+		if dst, err = appendUInt64Hex(append(dst, 0x33), o.BookNode); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&offerBitOwnerNode != 0 {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), o.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&offerBitPreviousTxnID != 0 {
+		if dst, err = appendHash(append(dst, 0x55), o.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	} else {
+		dst = append(append(dst, 0x55), zeroHash[:]...)
+	}
+	if o.present&offerBitLedgerIndex != 0 {
+		if dst, err = appendHash(append(dst, 0x56), o.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&offerBitBookDirectory != 0 {
+		if dst, err = appendHash(append(dst, 0x50, 0x10), o.BookDirectory, 32); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&offerBitDomainID != 0 {
+		if dst, err = appendHash(append(dst, 0x50, 0x22), o.DomainID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&offerBitTakerPays != 0 {
+		if dst, err = appendAmount(append(dst, 0x64), o.TakerPays); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&offerBitTakerGets != 0 {
+		if dst, err = appendAmount(append(dst, 0x65), o.TakerGets); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&offerBitAccount != 0 {
+		if dst, err = appendAccountID(append(dst, 0x81), o.Account); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&offerBitSponsor != 0 {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), o.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&offerBitAdditionalBooks != 0 {
+		if dst, err = appendSTArray(append(dst, 0xFD), o.AdditionalBooks); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+// encodedSizeHint is the encoded length of the receiver, short only by the
+// nested objects and arrays it does not estimate.
+func (o *Offer) encodedSizeHint() int {
+	size := 41
+	if o.present&offerBitFlags != 0 {
+		size += 5
+	}
+	if o.present&offerBitSequence != 0 {
+		size += 5
+	}
+	if o.present&offerBitExpiration != 0 {
+		size += 5
+	}
+	if o.present&offerBitBookNode != 0 {
+		size += 9
+	}
+	if o.present&offerBitOwnerNode != 0 {
+		size += 9
+	}
+	if o.present&offerBitLedgerIndex != 0 {
+		size += 33
+	}
+	if o.present&offerBitBookDirectory != 0 {
+		size += 34
+	}
+	if o.present&offerBitDomainID != 0 {
+		size += 34
+	}
+	if o.present&offerBitTakerPays != 0 {
+		size += 1 + amountEncodedLen(o.TakerPays)
+	}
+	if o.present&offerBitTakerGets != 0 {
+		size += 1 + amountEncodedLen(o.TakerGets)
+	}
+	if o.present&offerBitAccount != 0 {
+		size += 1 + accountIDEncodedLen(o.Account)
+	}
+	if o.present&offerBitSponsor != 0 {
+		size += 2 + accountIDEncodedLen(o.Sponsor)
+	}
+	return size
+}
+
+// hasXAddress reports whether a present top-level string value is an
+// X-address. The map encoder rewrites those, and may add a tag field, so such
+// entries are encoded through it.
+func (o *Offer) hasXAddress() bool {
+	if o.present&offerBitBookNode != 0 && isXAddress(o.BookNode) {
+		return true
+	}
+	if o.present&offerBitOwnerNode != 0 && isXAddress(o.OwnerNode) {
+		return true
+	}
+	if o.present&offerBitPreviousTxnID != 0 && isXAddress(o.PreviousTxnID) {
+		return true
+	}
+	if o.present&offerBitLedgerIndex != 0 && isXAddress(o.LedgerIndex) {
+		return true
+	}
+	if o.present&offerBitBookDirectory != 0 && isXAddress(o.BookDirectory) {
+		return true
+	}
+	if o.present&offerBitDomainID != 0 && isXAddress(o.DomainID) {
+		return true
+	}
+	if o.present&offerBitTakerPays != 0 && isXAddressValue(o.TakerPays) {
+		return true
+	}
+	if o.present&offerBitTakerGets != 0 && isXAddressValue(o.TakerGets) {
+		return true
+	}
+	if o.present&offerBitAccount != 0 && isXAddress(o.Account) {
+		return true
+	}
+	if o.present&offerBitSponsor != 0 && isXAddress(o.Sponsor) {
+		return true
+	}
+	return false
+}
+
+// validateEncode runs the checks shared by every encoder before any field is
+// serialized.
+func (o *Offer) validateEncode() error {
+	if err := o.validateRequired(); err != nil {
+		return err
+	}
+	if o.present&offerBitAdditionalBooks != 0 {
+		if err := validateSTArrayForEncode("AdditionalBooks", o.AdditionalBooks); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Hash returns the SHAMap account-state leaf hash for this entry,

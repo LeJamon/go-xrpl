@@ -65,11 +65,6 @@ func NewCache(maxEntries int, ttl time.Duration, clock func() time.Time) *Cache 
 	}
 }
 
-// Has reports whether id is a known verified-good transaction.
-func (c *Cache) Has(id [32]byte) bool {
-	return c.HasWithRules(id, false)
-}
-
 // HasWithRules reports whether id is a known verified-good transaction in the
 // requested signature namespace. legacyRole is true only for a transaction
 // carrying a role signature while fixCleanup3_4_0 is disabled.
@@ -83,11 +78,6 @@ func (c *Cache) HasWithRules(id [32]byte, legacyRole bool) bool {
 	}
 	_, ok := c.prev[key]
 	return ok
-}
-
-// Add records id as verified-good.
-func (c *Cache) Add(id [32]byte) {
-	c.AddWithRules(id, false)
 }
 
 // AddWithRules records id as verified-good in the requested signature

@@ -70,9 +70,9 @@ func drainReplayDeltaResponse(t *testing.T, events chan Event) *message.ReplayDe
 func TestReplayDeltaRequest_Success(t *testing.T) {
 	header := []byte("ledger-header-bytes")
 	txLeaves := [][]byte{
-		[]byte("tx-leaf-1"),
-		[]byte("tx-leaf-2"),
-		[]byte("tx-leaf-3"),
+		bytes.Repeat([]byte("tx-leaf-1"), 6),
+		bytes.Repeat([]byte("tx-leaf-2"), 6),
+		bytes.Repeat([]byte("tx-leaf-3"), 6),
 	}
 	provider := &fakeReplayDeltaProvider{header: header, txLeaves: txLeaves}
 

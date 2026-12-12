@@ -50,8 +50,8 @@ func (o *OfferCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 func (o *OfferCreate) ApplyCreate(ctx *tx.ApplyContext) ter.Result {
 	// Create TWO independent sandboxes from ctx.View
 	// Reference: rippled CreateOffer.cpp lines 938-941
-	sb := payment.NewPaymentSandbox(ctx.View)
-	sbCancel := payment.NewPaymentSandbox(ctx.View)
+	sb := payment.NewPaymentSandboxForApply(ctx)
+	sbCancel := payment.NewPaymentSandboxForApply(ctx)
 
 	sb.SetTransactionContext(ctx.TxHash, ctx.Config.LedgerSequence)
 	sbCancel.SetTransactionContext(ctx.TxHash, ctx.Config.LedgerSequence)
@@ -182,11 +182,7 @@ func (o *OfferCreate) applyGuts(ctx *tx.ApplyContext, sb, sbCancel *payment.Paym
 		return ter.TesSUCCESS, true // Crossing happened - apply main sandbox
 	}
 
-	// An MPT offer whose quality is zero cannot be represented by a book
-	// directory. It may still cross existing liquidity, but leaving a remainder
-	// at the zero-quality base key would make that remainder permanently
-	// unreachable.
-	if rules := ctx.Rules(); rules != nil && rules.MPTokensV2Enabled() && uRate == 0 {
+	if rules := ctx.Rules(); rules != nil && rules.MPTokensV2Enabled() && !offerRemainderFits(sb, saTakerPays, uRate) {
 		if !crossed {
 			return ter.TecKILLED, false
 		}
@@ -204,8 +200,11 @@ func (o *OfferCreate) applyGuts(ctx *tx.ApplyContext, sb, sbCancel *payment.Paym
 			ownerCount = sbAccount.OwnerCount
 		}
 	}
-	reserve := ctx.AccountReserve(ownerCount + 1)
-	if mPriorBalance < reserve {
+	reserve, ok := ctx.AccountReserveAmount(ownerCount + 1)
+	if !ok {
+		return ter.TefINTERNAL, true
+	}
+	if !tx.BalanceAtLeast(mPriorBalance, reserve) {
 		if !crossed {
 			return ter.TecINSUF_RESERVE_OFFER, true
 		}

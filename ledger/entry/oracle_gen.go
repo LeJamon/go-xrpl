@@ -6,6 +6,7 @@
 package entry
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -34,6 +35,7 @@ type Oracle struct {
 	Flags             uint32
 	PreviousTxnID     string // Hash256 (uppercase hex)
 	PreviousTxnLgrSeq uint32
+	LedgerIndex       string // Hash256 (uppercase hex)
 	Sponsor           string // AccountID (base58)
 }
 
@@ -54,6 +56,7 @@ const (
 	oracleBitFlags
 	oracleBitPreviousTxnID
 	oracleBitPreviousTxnLgrSeq
+	oracleBitLedgerIndex
 	oracleBitSponsor
 )
 
@@ -132,6 +135,13 @@ func (o *Oracle) SetPreviousTxnLgrSeq(value uint32) {
 	o.PreviousTxnLgrSeq = value
 	o.dirty = true
 	o.present |= oracleBitPreviousTxnLgrSeq
+}
+
+// SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
+func (o *Oracle) SetLedgerIndex(value string) {
+	o.LedgerIndex = value
+	o.dirty = true
+	o.present |= oracleBitLedgerIndex
 }
 
 // SetSponsor assigns Sponsor and updates its serialized presence.
@@ -372,6 +382,37 @@ func (o *Oracle) SetPreviousTxnLgrSeqValue(value uint32) {
 	o.SetPreviousTxnLgrSeq(value)
 }
 
+// HasLedgerIndex reports whether LedgerIndex is present.
+func (o *Oracle) HasLedgerIndex() bool {
+	return o != nil && o.present&oracleBitLedgerIndex != 0
+}
+
+// ClearLedgerIndex removes LedgerIndex from the serialized entry.
+func (o *Oracle) ClearLedgerIndex() {
+	if o == nil {
+		return
+	}
+	o.LedgerIndex = ""
+	o.present &^= oracleBitLedgerIndex
+	o.dirty = true
+}
+
+// GetLedgerIndex returns the typed 256-bit hash.
+func (o *Oracle) GetLedgerIndex() ([32]byte, error) {
+	var result [32]byte
+	if o == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(o.LedgerIndex, "Oracle.LedgerIndex", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetLedgerIndexValue assigns a typed 256-bit hash.
+func (o *Oracle) SetLedgerIndexValue(value [32]byte) {
+	o.SetLedgerIndex(hashValueToString(value[:]))
+}
+
 // HasSponsor reports whether Sponsor is present.
 func (o *Oracle) HasSponsor() bool {
 	return o != nil && o.present&oracleBitSponsor != 0
@@ -547,6 +588,9 @@ func (o *Oracle) decode(data []byte, legacy bool) error {
 			case 5:
 				o.PreviousTxnID = val
 				o.present |= oracleBitPreviousTxnID
+			case 6:
+				o.LedgerIndex = val
+				o.present |= oracleBitLedgerIndex
 			default:
 				return newErrUnknownField("Oracle", typeCode, fieldCode)
 			}
@@ -640,6 +684,9 @@ func (o *Oracle) emitAll(out map[string]any, skipDefault bool) {
 	if o.present&oracleBitFlags != 0 && !(skipDefault && o.Flags == 0) {
 		out["Flags"] = o.Flags
 	}
+	if o.present&oracleBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(o.LedgerIndex)) {
+		out["LedgerIndex"] = o.LedgerIndex
+	}
 	if o.present&oracleBitSponsor != 0 && !(skipDefault && o.Sponsor == "") {
 		out["Sponsor"] = o.Sponsor
 	}
@@ -673,6 +720,7 @@ func (o *Oracle) EmitPreviousFields(prev Entry, out map[string]any) {
 	emitIfChangedString(out, "URI", prv.URI, o.URI, prv.present&oracleBitURI, o.present&oracleBitURI)
 	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, o.OwnerNode, prv.present&oracleBitOwnerNode, o.present&oracleBitOwnerNode)
 	emitIfChangedUint32(out, "Flags", prv.Flags, o.Flags, prv.present&oracleBitFlags, o.present&oracleBitFlags)
+	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, o.LedgerIndex, prv.present&oracleBitLedgerIndex, o.present&oracleBitLedgerIndex)
 	emitIfChangedString(out, "Sponsor", prv.Sponsor, o.Sponsor, prv.present&oracleBitSponsor, o.present&oracleBitSponsor)
 }
 
@@ -708,6 +756,9 @@ func (o *Oracle) EmitChangeOrigFields(out map[string]any) {
 	}
 	if o.present&oracleBitFlags != 0 {
 		out["Flags"] = o.Flags
+	}
+	if o.present&oracleBitLedgerIndex != 0 {
+		out["LedgerIndex"] = o.LedgerIndex
 	}
 	if o.present&oracleBitSponsor != 0 {
 		out["Sponsor"] = o.Sponsor
@@ -746,7 +797,7 @@ func (o *Oracle) PreviousTxn() (string, uint32) {
 }
 
 // ToMap returns the canonical JSON-map representation of the receiver,
-// suitable for binarycodec.EncodeBytes. Includes every present field —
+// suitable for binarycodec.EncodeDecodedFields. Includes every present field —
 // metadata-excluded fields (sMD_Never) too — plus the LedgerEntryType
 // header that every SLE blob carries.
 func (o *Oracle) ToMap() map[string]any {
@@ -786,6 +837,9 @@ func (o *Oracle) ToMap() map[string]any {
 	if o.present&oracleBitPreviousTxnLgrSeq != 0 {
 		out["PreviousTxnLgrSeq"] = o.PreviousTxnLgrSeq
 	}
+	if o.present&oracleBitLedgerIndex != 0 {
+		out["LedgerIndex"] = o.LedgerIndex
+	}
 	if o.present&oracleBitSponsor != 0 {
 		out["Sponsor"] = o.Sponsor
 	}
@@ -795,13 +849,25 @@ func (o *Oracle) ToMap() map[string]any {
 // Encode serializes the receiver to canonical XRPL binary. Legacy decode
 // aliases and non-canonical input ordering are emitted in canonical form.
 func (o *Oracle) Encode() ([]byte, error) {
-	if err := o.validateRequired(); err != nil {
+	if err := o.validateEncode(); err != nil {
 		return nil, err
 	}
-	if o.present&oracleBitPriceDataSeries != 0 {
-		if err := validateSTArrayForEncode("PriceDataSeries", o.PriceDataSeries); err != nil {
-			return nil, err
-		}
+	if o.hasXAddress() {
+		return o.encodeViaMap()
+	}
+	data, err := o.appendBinary(make([]byte, 0, o.encodedSizeHint()))
+	if encodeParityCheck {
+		verifyEncodeParity(o, data, err)
+	}
+	return data, err
+}
+
+// encodeViaMap is the reference encoder: it serializes ToMap through
+// binarycodec.EncodeDecodedFields. It is kept as the differential-test oracle for the
+// direct binary writer.
+func (o *Oracle) encodeViaMap() ([]byte, error) {
+	if err := o.validateEncode(); err != nil {
+		return nil, err
 	}
 	out := o.ToMap()
 	if o.present&oracleBitPreviousTxnID == 0 {
@@ -810,7 +876,159 @@ func (o *Oracle) Encode() ([]byte, error) {
 	if o.present&oracleBitPreviousTxnLgrSeq == 0 {
 		out["PreviousTxnLgrSeq"] = uint32(0)
 	}
-	return binarycodec.EncodeBytes(out)
+	return binarycodec.EncodeDecodedFields(out)
+}
+
+// appendBinary appends the canonical binary form of the receiver to dst:
+// every present field, plus defaults for absent threading fields, in
+// (type code, field code) order.
+func (o *Oracle) appendBinary(dst []byte) ([]byte, error) {
+	var err error
+	dst = append(dst, 0x11, 0x00, 0x80)
+	if o.present&oracleBitFlags != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), o.Flags)
+	}
+	if o.present&oracleBitPreviousTxnLgrSeq != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), o.PreviousTxnLgrSeq)
+	} else {
+		dst = append(dst, 0x25, 0, 0, 0, 0)
+	}
+	if o.present&oracleBitLastUpdateTime != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2F), o.LastUpdateTime)
+	}
+	if o.present&oracleBitOracleDocumentID != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x33), o.OracleDocumentID)
+	}
+	if o.present&oracleBitOwnerNode != 0 {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), o.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&oracleBitPreviousTxnID != 0 {
+		if dst, err = appendHash(append(dst, 0x55), o.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	} else {
+		dst = append(append(dst, 0x55), zeroHash[:]...)
+	}
+	if o.present&oracleBitLedgerIndex != 0 {
+		if dst, err = appendHash(append(dst, 0x56), o.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&oracleBitURI != 0 {
+		if dst, err = appendBlob(append(dst, 0x75), o.URI); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&oracleBitAssetClass != 0 {
+		if dst, err = appendBlob(append(dst, 0x70, 0x1C), o.AssetClass); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&oracleBitProvider != 0 {
+		if dst, err = appendBlob(append(dst, 0x70, 0x1D), o.Provider); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&oracleBitOwner != 0 {
+		if dst, err = appendAccountID(append(dst, 0x82), o.Owner); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&oracleBitSponsor != 0 {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), o.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&oracleBitPriceDataSeries != 0 {
+		if dst, err = appendSTArray(append(dst, 0xF0, 0x18), o.PriceDataSeries); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+// encodedSizeHint is the encoded length of the receiver, short only by the
+// nested objects and arrays it does not estimate.
+func (o *Oracle) encodedSizeHint() int {
+	size := 41
+	if o.present&oracleBitFlags != 0 {
+		size += 5
+	}
+	if o.present&oracleBitLastUpdateTime != 0 {
+		size += 5
+	}
+	if o.present&oracleBitOracleDocumentID != 0 {
+		size += 6
+	}
+	if o.present&oracleBitOwnerNode != 0 {
+		size += 9
+	}
+	if o.present&oracleBitLedgerIndex != 0 {
+		size += 33
+	}
+	if o.present&oracleBitURI != 0 {
+		size += 1 + blobEncodedLen(o.URI)
+	}
+	if o.present&oracleBitAssetClass != 0 {
+		size += 2 + blobEncodedLen(o.AssetClass)
+	}
+	if o.present&oracleBitProvider != 0 {
+		size += 2 + blobEncodedLen(o.Provider)
+	}
+	if o.present&oracleBitOwner != 0 {
+		size += 1 + accountIDEncodedLen(o.Owner)
+	}
+	if o.present&oracleBitSponsor != 0 {
+		size += 2 + accountIDEncodedLen(o.Sponsor)
+	}
+	return size
+}
+
+// hasXAddress reports whether a present top-level string value is an
+// X-address. The map encoder rewrites those, and may add a tag field, so such
+// entries are encoded through it.
+func (o *Oracle) hasXAddress() bool {
+	if o.present&oracleBitOwnerNode != 0 && isXAddress(o.OwnerNode) {
+		return true
+	}
+	if o.present&oracleBitPreviousTxnID != 0 && isXAddress(o.PreviousTxnID) {
+		return true
+	}
+	if o.present&oracleBitLedgerIndex != 0 && isXAddress(o.LedgerIndex) {
+		return true
+	}
+	if o.present&oracleBitURI != 0 && isXAddress(o.URI) {
+		return true
+	}
+	if o.present&oracleBitAssetClass != 0 && isXAddress(o.AssetClass) {
+		return true
+	}
+	if o.present&oracleBitProvider != 0 && isXAddress(o.Provider) {
+		return true
+	}
+	if o.present&oracleBitOwner != 0 && isXAddress(o.Owner) {
+		return true
+	}
+	if o.present&oracleBitSponsor != 0 && isXAddress(o.Sponsor) {
+		return true
+	}
+	return false
+}
+
+// validateEncode runs the checks shared by every encoder before any field is
+// serialized.
+func (o *Oracle) validateEncode() error {
+	if err := o.validateRequired(); err != nil {
+		return err
+	}
+	if o.present&oracleBitPriceDataSeries != 0 {
+		if err := validateSTArrayForEncode("PriceDataSeries", o.PriceDataSeries); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Hash returns the SHAMap account-state leaf hash for this entry,

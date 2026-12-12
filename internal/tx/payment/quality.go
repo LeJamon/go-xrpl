@@ -3,7 +3,6 @@ package payment
 import (
 	"encoding/binary"
 	"math"
-	"math/big"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	tx "github.com/LeJamon/go-xrpl/internal/tx"
@@ -118,18 +117,8 @@ func QualityFromMantissaExp(mantissa uint64, exponent int) Quality {
 	return QualityFromAmounts(v, one)
 }
 
-// Increment returns a Quality that is slightly better (lower value).
-// This is used for passive offers where we only want to cross against
-// offers with STRICTLY better quality.
-// Reference: rippled CreateOffer.cpp line 364: ++threshold (which does --m_value).
-// In rippled's Quality encoding, lower m_value = better quality. So ++threshold
-// makes the threshold better, and the check "offer >= threshold" then only passes
-// for offers that are strictly better than the original passive-offer quality.
-// Our encoding matches rippled: lower Value = better quality, so Increment() decrements.
+// Increment returns the next better encoded quality.
 func (q Quality) Increment() Quality {
-	if q.Value == 0 {
-		return q // Already at min, can't decrement
-	}
 	return Quality{Value: q.Value - 1}
 }
 
@@ -207,9 +196,7 @@ func (q Quality) CeilOutStrictWithNumberContext(
 		// drops. Routing through the IOU MulRoundStrict first collapses the
 		// product to a 16-digit mantissa and discards any sub-drop remainder, so
 		// the subsequent drops canonicalize has nothing left to round up.
-		resultInEither = NewXRPEitherAmount(
-			state.MulRoundNativeStrictWithNumberContext(limitAmt, qRate, numberContext, roundUp),
-		)
+		resultInEither = ceilOutNativeIn(limitAmt, qRate, amtIn, roundUp, numberContext)
 	} else if amtIn.IsMPT {
 		value := state.MulRoundMPTStrictWithNumberContext(limitAmt, qRate, numberContext, roundUp)
 		resultInEither = NewMPTEitherAmount(value, amtIn.MPTID)
@@ -232,6 +219,30 @@ func (q Quality) CeilOutStrictWithNumberContext(
 	}
 
 	return resultInEither, limit
+}
+
+// ceilOutNativeIn computes the XRP input for a limited output. Under
+// fixCleanup3_5_0 an input above the XRP supply yields amtIn, which the
+// caller's clamp would return anyway.
+func ceilOutNativeIn(
+	limitAmt, qRate tx.Amount,
+	amtIn EitherAmount,
+	roundUp bool,
+	numberContext state.NumberContext,
+) (result EitherAmount) {
+	if numberContext.FixCleanup3_5_0Enabled() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				if recovered != "Native currency amount out of range" {
+					panic(recovered)
+				}
+				result = amtIn
+			}
+		}()
+	}
+	return NewXRPEitherAmount(
+		state.MulRoundNativeStrictWithNumberContext(limitAmt, qRate, numberContext, roundUp),
+	)
 }
 
 // CeilIn limits the input amount and recalculates output using divRound (non-strict).
@@ -375,105 +386,41 @@ func (q Quality) CeilInStrictWithNumberContext(
 	return limit, resultOutEither
 }
 
-// Compose multiplies two qualities together using exact STAmount arithmetic.
-// This matches rippled's composed_quality() in Quality.cpp which uses mulRound().
-//
-// Algorithm:
-//  1. Extract mantissa/exponent from each quality (STAmount-like encoding)
-//  2. Multiply mantissas, divide by 10^14 with round-up (mulRound with roundUp=true)
-//  3. Canonicalize result mantissa to [10^15, 10^16-1] with round-up
-//  4. Encode back to quality format
-//
-// Reference: rippled Quality.cpp composed_quality() lines 157-180
+// Compose multiplies two qualities using the legacy STAmount arithmetic used by
+// quality calculations outside a ledger flow.
 func (q Quality) Compose(other Quality) Quality {
+	return q.composeWithNumberContext(
+		other,
+		state.NewNumberContext(state.MantissaScaleSmall, false),
+	)
+}
+
+// composeWithNumberContext multiplies two qualities under the flow's amount
+// arithmetic. MulRoundWithNumberContext preserves mulRound's bounded exponent
+// handling, including positive underflow rounding and overflow exceptions.
+func (q Quality) composeWithNumberContext(other Quality, numberContext state.NumberContext) Quality {
 	if q.Value == 0 || other.Value == 0 {
 		return Quality{Value: 0}
 	}
 
-	m1 := int64(q.Value & 0x00FFFFFFFFFFFFFF)
-	e1 := int((q.Value >> 56)) - 100
-	m2 := int64(other.Value & 0x00FFFFFFFFFFFFFF)
-	e2 := int((other.Value >> 56)) - 100
-
-	if m1 == 0 || m2 == 0 {
+	lhsRate := q.Rate()
+	rhsRate := other.Rate()
+	if lhsRate.IsZero() || rhsRate.IsZero() {
 		return Quality{Value: 0}
 	}
 
-	// mulRound(lhs_rate, rhs_rate, asset, roundUp=true) for positive values:
-	// amount = (m1 * m2 + 10^14 - 1) / 10^14
-	// Reference: rippled STAmount.cpp mulRoundImpl lines 1599-1610
-	bigM1 := new(big.Int).SetInt64(m1)
-	bigM2 := new(big.Int).SetInt64(m2)
-	product := new(big.Int).Mul(bigM1, bigM2)
-
-	tenTo14 := new(big.Int).SetInt64(100000000000000)  // 10^14
-	tenTo14m1 := new(big.Int).SetInt64(99999999999999) // 10^14 - 1
-	product.Add(product, tenTo14m1)                    // round up
-	product.Div(product, tenTo14)
-
-	offset := e1 + e2 + 14
-
-	// canonicalizeRound with roundUp=true
-	// Reference: rippled STAmount.cpp canonicalizeRound
-	minMantissa := new(big.Int).SetInt64(1000000000000000) // 10^15
-	maxMantissa := new(big.Int).SetInt64(9999999999999999) // 10^16 - 1
-	ten := big.NewInt(10)
-	nine := big.NewInt(9)
-
-	// Scale up if too small
-	for product.Cmp(minMantissa) < 0 && product.Sign() > 0 {
-		product.Mul(product, ten)
-		offset--
-	}
-	// Scale down if too large, rounding up: (amount + 9) / 10
-	for product.Cmp(maxMantissa) > 0 {
-		product.Add(product, nine)
-		product.Div(product, ten)
-		offset++
-	}
-
-	storedExponent := uint64(offset + 100)
-	storedMantissa := product.Uint64()
+	rate := state.MulRoundWithNumberContext(
+		lhsRate,
+		rhsRate,
+		lhsRate.Currency,
+		lhsRate.Issuer,
+		numberContext,
+		true,
+	)
+	storedExponent := uint64(rate.Exponent() + 100)
+	storedMantissa := uint64(rate.Mantissa())
 
 	return Quality{Value: (storedExponent << 56) | storedMantissa}
-}
-
-// qualityFromFloat64 encodes a float64 rate back to Quality format
-func qualityFromFloat64(rate float64) Quality {
-	if rate <= 0 {
-		return Quality{Value: 0}
-	}
-
-	// Normalize mantissa to [10^15, 10^16)
-	exponent := 0
-	mantissa := rate
-
-	minMantissa := 1e15
-	maxMantissa := 1e16
-
-	if mantissa != 0 {
-		for mantissa < minMantissa {
-			mantissa *= 10
-			exponent--
-		}
-		for mantissa >= maxMantissa {
-			mantissa /= 10
-			exponent++
-		}
-	}
-
-	// Clamp exponent
-	if exponent < -100 {
-		return Quality{Value: 0}
-	}
-	if exponent > 155 {
-		return Quality{Value: ^uint64(0)}
-	}
-
-	storedExponent := uint64(exponent + 100)
-	storedMantissa := uint64(mantissa)
-
-	return Quality{Value: (storedExponent << 56) | (storedMantissa & 0x00FFFFFFFFFFFFFF)}
 }
 
 // pow10 returns 10^n for small n values

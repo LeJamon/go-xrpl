@@ -168,7 +168,6 @@ func TestDiscard_WithNamed_ReturnEquivalent(t *testing.T) {
 	}
 }
 
-// TestSetRoot_Root verifies SetRoot/Root and package-level delegation.
 func TestSetRoot_Root(t *testing.T) {
 	original := Root()
 	defer SetRoot(original)
@@ -179,9 +178,9 @@ func TestSetRoot_Root(t *testing.T) {
 		t.Error("Root() should return the logger set by SetRoot()")
 	}
 
-	Info("root-delegation")
+	Root().Info("root-delegation")
 	if !strings.Contains(buf.String(), "root-delegation") {
-		t.Errorf("package-level Info() did not delegate to root: %q", buf.String())
+		t.Errorf("Root().Info() did not delegate to root: %q", buf.String())
 	}
 }
 

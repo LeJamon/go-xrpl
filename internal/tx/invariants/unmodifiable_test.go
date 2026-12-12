@@ -107,3 +107,23 @@ func TestNoModifiedUnmodifiableFields_Gating(t *testing.T) {
 		t.Fatalf("disabled amendment: unexpected violation %v", v)
 	}
 }
+
+func TestNoModifiedUnmodifiableFields_LoanBrokerFlags(t *testing.T) {
+	before := encodeSLE(t, loanBrokerInvariantMap(0, "0"))
+	afterMap := loanBrokerInvariantMap(0, "0")
+	afterMap["Flags"] = entry.LsfLoanBrokerPrivate
+	after := encodeSLE(t, afterMap)
+	entries := []InvariantEntry{{EntryType: entry.TypeLoanBroker, Before: before, After: after}}
+
+	if v := checkNoModifiedUnmodifiableFields(entries, lendingV11Rules()); v != nil {
+		t.Fatalf("LendingProtocolV1_1: unexpected violation %v", v)
+	}
+	v12 := amendment.NewRules([][32]byte{
+		amendment.FeatureLendingProtocol,
+		amendment.FeatureLendingProtocolV1_1,
+		amendment.FeatureLendingProtocolV1_2,
+	})
+	if v := checkNoModifiedUnmodifiableFields(entries, v12); v == nil {
+		t.Fatal("LendingProtocolV1_2: expected violation for changed LoanBroker Flags")
+	}
+}

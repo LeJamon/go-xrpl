@@ -3,11 +3,9 @@ package applystate
 import (
 	"bytes"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/drops"
@@ -17,6 +15,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/invariants"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // Action represents the type of modification to a ledger entry
@@ -84,6 +83,7 @@ type ApplyStateTable struct {
 	txHash           [32]byte
 	txSeq            uint32
 	rules            *amendment.Rules
+	images           decodedImages
 }
 
 type AtomicLedgerView interface {
@@ -226,12 +226,19 @@ func (t *ApplyStateTable) Exists(k keylet.Keylet) (bool, error) {
 	return exists, t.record(err)
 }
 
+// IsTracked reports whether the apply table has already observed this ledger
+// index in the current transaction view.
+func (t *ApplyStateTable) IsTracked(key [32]byte) bool {
+	_, ok := t.items[key]
+	return ok
+}
+
 // Insert adds a new entry
 func (t *ApplyStateTable) Insert(k keylet.Keylet, data []byte) error {
 	// Check if already exists in tracking
 	if entry, exists := t.items[k.Key]; exists {
 		if entry.Action != ActionErase {
-			return fmt.Errorf("entry already exists")
+			return ledgercore.ErrEntryExists
 		}
 		// Re-inserting a deleted entry becomes a modify
 		entry.Action = ActionModify
@@ -243,13 +250,12 @@ func (t *ApplyStateTable) Insert(k keylet.Keylet, data []byte) error {
 		return nil
 	}
 
-	// Check base
-	exists, err := t.base.Exists(k)
+	exists, err := t.base.Exists(keylet.Keylet{Type: entry.TypeAny, Key: k.Key})
 	if err != nil {
 		return t.record(err)
 	}
 	if exists {
-		return fmt.Errorf("entry already exists")
+		return ledgercore.ErrParentEntryExists
 	}
 
 	// Track as insert
@@ -444,6 +450,7 @@ func sortedLedgerKeys[V any](entries map[[32]byte]V) [][32]byte {
 // Reference: rippled ApplyStateTable.cpp apply() lines 113-292
 func (t *ApplyStateTable) Apply() (*tx.Metadata, error) {
 	staged := t.clone()
+	staged.images = decodedImages{}
 	staged.applyThreading()
 	metadata, err := staged.applyOrdered(
 		staged.base,
@@ -460,6 +467,7 @@ func (t *ApplyStateTable) Apply() (*tx.Metadata, error) {
 // Preview generates the same metadata as Apply without mutating the base view.
 func (t *ApplyStateTable) Preview() (*tx.Metadata, error) {
 	staged := t.clone()
+	staged.images = decodedImages{}
 	staged.applyThreading()
 	return staged.applyOrdered(
 		nil,
@@ -481,6 +489,21 @@ func (t *ApplyStateTable) ApplyUnthreaded() error {
 	}
 	t.adopt(staged)
 	return nil
+}
+
+// PreviewAndApplyUnthreaded returns Preview's metadata, then commits the
+// changes without threading as ApplyUnthreaded does, building metadata once.
+// Skipping the unthreaded build loses no failure: threading re-encodes only
+// entries that decode, so the preview decodes every image it would have.
+func (t *ApplyStateTable) PreviewAndApplyUnthreaded() (*tx.Metadata, error) {
+	metadata, err := t.Preview()
+	if err != nil {
+		return nil, err
+	}
+	if err := t.commit(t.base, sortedLedgerKeys(t.items), sortedLedgerKeys(t.threadOnlyOwners)); err != nil {
+		return nil, err
+	}
+	return metadata, nil
 }
 
 func (t *ApplyStateTable) applyOrdered(
@@ -557,8 +580,8 @@ func (t *ApplyStateTable) applyOrdered(
 			node := tx.AffectedNode{
 				NodeType:          "ModifiedNode",
 				LedgerEntryType:   owner.EntryType.String(),
-				LedgerIndex:       strings.ToUpper(hex.EncodeToString(key[:])),
-				PreviousTxnID:     strings.ToUpper(hex.EncodeToString(owner.OldPreviousTxnID[:])),
+				LedgerIndex:       protocol.UpperHex(key[:]),
+				PreviousTxnID:     protocol.UpperHex(owner.OldPreviousTxnID[:]),
 				PreviousTxnLgrSeq: owner.OldPreviousTxnLgrSeq,
 			}
 			metadata.AffectedNodes = append(metadata.AffectedNodes, node)
@@ -570,6 +593,14 @@ func (t *ApplyStateTable) applyOrdered(
 	}
 
 	// Metadata builders may fail; keep the base unchanged until all succeed.
+	if err := t.commit(atomicBase, itemKeys, ownerKeys); err != nil {
+		return nil, err
+	}
+	return metadata, nil
+}
+
+// commit writes the tracked changes to atomicBase in one atomic step.
+func (t *ApplyStateTable) commit(atomicBase ledgercore.AtomicWriter, itemKeys, ownerKeys [][32]byte) error {
 	err := atomicBase.ApplyAtomically(func(base ledgercore.Writer) error {
 		for _, key := range itemKeys {
 			entry := t.items[key]
@@ -606,11 +637,7 @@ func (t *ApplyStateTable) applyOrdered(
 		}
 		return nil
 	})
-	if err != nil {
-		return nil, t.record(err)
-	}
-
-	return metadata, nil
+	return t.record(err)
 }
 
 // effectiveRules returns the amendment rules for this apply table.
@@ -660,7 +687,7 @@ func (t *ApplyStateTable) applyThreading() {
 		case ActionInsert:
 			// Thread the created entry itself (set PreviousTxnID/PreviousTxnLgrSeq)
 			if isThreadedType(entryType, fixPreviousTxnID) {
-				_, _, newData, changed := threadItem(w.entry.Current, t.txHash, t.txSeq)
+				_, _, newData, changed := t.images.threadItem(w.entry.Current, t.txHash, t.txSeq)
 				if changed {
 					w.entry.Current = newData
 				}
@@ -682,7 +709,7 @@ func (t *ApplyStateTable) applyThreading() {
 			}
 			// Thread the modified entry itself
 			if isThreadedType(entryType, fixPreviousTxnID) {
-				oldPrev, oldPrevSeq, newData, changed := threadItem(w.entry.Current, t.txHash, t.txSeq)
+				oldPrev, oldPrevSeq, newData, changed := t.images.threadItem(w.entry.Current, t.txHash, t.txSeq)
 				// Capture Current's pre-thread PreviousTxn for the node-level
 				// metadata field (mirrors rippled threadItem reading curNode).
 				w.entry.hasThreadPrev = true
@@ -718,7 +745,7 @@ func (t *ApplyStateTable) threadOwners(sourceKey [32]byte, data []byte, entryTyp
 		return
 	}
 
-	owners := getOwnerAccounts(data, entryType)
+	owners := t.images.ownerAccounts(data, entryType)
 	for _, ownerID := range owners {
 		ownerKey := keylet.Account(ownerID)
 
@@ -750,7 +777,7 @@ func (t *ApplyStateTable) threadOwners(sourceKey [32]byte, data []byte, entryTyp
 				// threadOnlyOwners for a bare node.
 				if bytes.Equal(entry.Original, entry.Current) &&
 					bytes.Compare(sourceKey[:], ownerKey.Key[:]) > 0 {
-					oldPrev, oldPrevSeq, newData, changed := threadItem(entry.Current, t.txHash, t.txSeq)
+					oldPrev, oldPrevSeq, newData, changed := t.images.threadItem(entry.Current, t.txHash, t.txSeq)
 					if !changed {
 						continue
 					}
@@ -766,7 +793,7 @@ func (t *ApplyStateTable) threadOwners(sourceKey [32]byte, data []byte, entryTyp
 					}
 					continue
 				}
-				_, _, newData, changed := threadItem(entry.Current, t.txHash, t.txSeq)
+				_, _, newData, changed := t.images.threadItem(entry.Current, t.txHash, t.txSeq)
 				if changed {
 					entry.Current = newData
 				}
@@ -775,7 +802,7 @@ func (t *ApplyStateTable) threadOwners(sourceKey [32]byte, data []byte, entryTyp
 
 			// ActionCache: route into threadOnlyOwners (bare AffectedNode)
 			// rather than promoting to ActionModify.
-			oldPrev, oldPrevSeq, newData, changed := threadItem(entry.Current, t.txHash, t.txSeq)
+			oldPrev, oldPrevSeq, newData, changed := t.images.threadItem(entry.Current, t.txHash, t.txSeq)
 			if !changed {
 				continue
 			}
@@ -798,7 +825,7 @@ func (t *ApplyStateTable) threadOwners(sourceKey [32]byte, data []byte, entryTyp
 				t.record(err)
 				continue // Owner doesn't exist, skip
 			}
-			oldPrev, oldPrevSeq, newData, changed := threadItem(ownerData, t.txHash, t.txSeq)
+			oldPrev, oldPrevSeq, newData, changed := t.images.threadItem(ownerData, t.txHash, t.txSeq)
 			if !changed {
 				continue
 			}
@@ -843,7 +870,8 @@ func (t *ApplyStateTable) DropsDestroyed() drops.XRPAmount {
 // Must be called BEFORE Apply() — entries are still in the table at this point.
 func (t *ApplyStateTable) CollectEntries() []invariants.InvariantEntry {
 	var entries []invariants.InvariantEntry
-	for key, entry := range t.items {
+	for _, key := range sortedLedgerKeys(t.items) {
+		entry := t.items[key]
 		if entry.Action == ActionCache {
 			continue
 		}
@@ -933,15 +961,12 @@ func (t *ApplyStateTable) buildCreatedNode(key [32]byte, data []byte) (tx.Affect
 	node := tx.AffectedNode{
 		NodeType:        "CreatedNode",
 		LedgerEntryType: entryType.String(),
-		LedgerIndex:     strings.ToUpper(hex.EncodeToString(key[:])),
+		LedgerIndex:     protocol.UpperHex(key[:]),
 		NewFields:       make(map[string]any),
 	}
 
-	entry, err := metadataEntry(entryType)
+	entry, err := t.images.decode(data, entryType)
 	if err != nil {
-		return node, err
-	}
-	if err := entry.Decode(data); err != nil {
 		return node, err
 	}
 	entry.EmitNewFields(node.NewFields)
@@ -977,7 +1002,7 @@ func (t *ApplyStateTable) modifiedNodePrevTxn(key [32]byte, entryType entry.Type
 		if !e.hasThreadPrev || e.threadPrevTxnID == ([32]byte{}) {
 			return "", 0
 		}
-		return strings.ToUpper(hex.EncodeToString(e.threadPrevTxnID[:])), e.threadPrevTxnLgrSq
+		return protocol.UpperHex(e.threadPrevTxnID[:]), e.threadPrevTxnLgrSq
 	}
 	return origEntry.PreviousTxn()
 }
@@ -992,23 +1017,17 @@ func (t *ApplyStateTable) buildModifiedNode(key [32]byte, original, current []by
 	node := tx.AffectedNode{
 		NodeType:        "ModifiedNode",
 		LedgerEntryType: entryType.String(),
-		LedgerIndex:     strings.ToUpper(hex.EncodeToString(key[:])),
+		LedgerIndex:     protocol.UpperHex(key[:]),
 		FinalFields:     make(map[string]any),
 		PreviousFields:  make(map[string]any),
 	}
 
-	origEntry, err := metadataEntry(entryType)
+	origEntry, err := t.images.decode(original, entryType)
 	if err != nil {
 		return node, err
 	}
-	currEntry, err := metadataEntry(entryType)
+	currEntry, err := t.images.decode(current, entryType)
 	if err != nil {
-		return node, err
-	}
-	if err := origEntry.Decode(original); err != nil {
-		return node, err
-	}
-	if err := currEntry.Decode(current); err != nil {
 		return node, err
 	}
 	// PreviousTxnID/PreviousTxnLgrSeq are only emitted on ModifiedNode
@@ -1036,35 +1055,8 @@ func (t *ApplyStateTable) buildModifiedNode(key [32]byte, original, current []by
 	}
 	currEntry.EmitPreviousFields(origEntry, node.PreviousFields)
 	currEntry.EmitFinalFields(node.FinalFields)
-	// Detect rippled's "prevs holds an STI_NOTPRESENT entry" case
-	// (ApplyStateTable.cpp:209-220, with the STObject iterator
-	// surfacing template NOTPRESENT placeholders per STObject.cpp:
-	// 156-168). When orig has an absent-in-instance template field
-	// that cur has set, and the field carries sMD_ChangeOrig, rippled
-	// emplaces the NOTPRESENT obj into prevs — making prevs.empty()
-	// false (so the `if (!prevs.empty()) emplace_back(prevs)` gate
-	// fires) while serializing zero inner bytes. The wire effect is
-	// an empty `PreviousFields: {}` (`E6 E1`).
-	//
-	// Goxrpl uses generated EmitChangeOrigFields to enumerate the
-	// MetaDefault (sMD_ChangeOrig-bearing) field set on each side.
-	// MetaAlways fields like RootIndex are excluded — they appear in
-	// FinalFields but lack sMD_ChangeOrig at the rippled level, so a
-	// future MetaAlways field that transitions absent→present on a
-	// Modify must not trip this heuristic. Only fires when no real
-	// PreviousFields diff exists — a non-empty PreviousFields already
-	// produces the wire wrapper.
 	if len(node.PreviousFields) == 0 {
-		origChangeOrig := make(map[string]any)
-		origEntry.EmitChangeOrigFields(origChangeOrig)
-		curChangeOrig := make(map[string]any)
-		currEntry.EmitChangeOrigFields(curChangeOrig)
-		for name := range curChangeOrig {
-			if _, hadInOrig := origChangeOrig[name]; !hadInOrig {
-				node.EmitEmptyPreviousFields = true
-				break
-			}
-		}
+		node.EmitEmptyPreviousFields = setsAbsentChangeOrigField(origEntry, currEntry)
 	}
 	if len(node.PreviousFields) == 0 {
 		node.PreviousFields = nil
@@ -1073,6 +1065,24 @@ func (t *ApplyStateTable) buildModifiedNode(key [32]byte, original, current []by
 		node.FinalFields = nil
 	}
 	return node, nil
+}
+
+// setsAbsentChangeOrigField reports whether cur sets an sMD_ChangeOrig field
+// that orig lacks. rippled records the original's not-present template slot
+// in PreviousFields for such a field; it serializes to nothing, so the node
+// carries an empty PreviousFields object. MetaAlways-only fields such as
+// RootIndex are excluded because they lack sMD_ChangeOrig.
+func setsAbsentChangeOrigField(orig, cur entry.Entry) bool {
+	origFields := make(map[string]any)
+	orig.EmitChangeOrigFields(origFields)
+	curFields := make(map[string]any)
+	cur.EmitChangeOrigFields(curFields)
+	for name := range curFields {
+		if _, ok := origFields[name]; !ok {
+			return true
+		}
+	}
+	return false
 }
 
 // buildDeletedNode creates metadata for a deleted entry
@@ -1087,23 +1097,17 @@ func (t *ApplyStateTable) buildDeletedNode(key [32]byte, original, current []byt
 	node := tx.AffectedNode{
 		NodeType:        "DeletedNode",
 		LedgerEntryType: entryType.String(),
-		LedgerIndex:     strings.ToUpper(hex.EncodeToString(key[:])),
+		LedgerIndex:     protocol.UpperHex(key[:]),
 		FinalFields:     make(map[string]any),
 		PreviousFields:  make(map[string]any),
 	}
 
-	origEntry, err := metadataEntry(entryType)
+	origEntry, err := t.images.decode(original, entryType)
 	if err != nil {
 		return node, err
 	}
-	currEntry, err := metadataEntry(entryType)
+	currEntry, err := t.images.decode(current, entryType)
 	if err != nil {
-		return node, err
-	}
-	if err := origEntry.Decode(original); err != nil {
-		return node, err
-	}
-	if err := currEntry.Decode(current); err != nil {
 		return node, err
 	}
 	node.PreviousTxnID, node.PreviousTxnLgrSeq = origEntry.PreviousTxn()
@@ -1111,6 +1115,7 @@ func (t *ApplyStateTable) buildDeletedNode(key [32]byte, original, current []byt
 	currEntry.EmitDeleteFinalFields(node.FinalFields)
 	restoreDeletedNodePrevTxn(node.FinalFields, node.PreviousTxnID, node.PreviousTxnLgrSeq)
 	if len(node.PreviousFields) == 0 {
+		node.EmitEmptyPreviousFields = setsAbsentChangeOrigField(origEntry, currEntry)
 		node.PreviousFields = nil
 	}
 	if len(node.FinalFields) == 0 {

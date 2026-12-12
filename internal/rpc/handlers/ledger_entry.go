@@ -5,15 +5,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
+	"github.com/LeJamon/go-xrpl/protocol"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
-	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/keylet"
@@ -70,8 +70,7 @@ func (m *LedgerEntryMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 			// whose index needs no parameters (rippled LedgerEntry.cpp
 			// parseIndex, apiVersion > 2): amendments/fee/nunl/hashes.
 			if ctx.ApiVersion >= types.ApiVersion3 {
-				var s string
-				if err := json.Unmarshal(raw, &s); err == nil {
+				if s, ok := strictJsonCppString(raw); ok {
 					if k, ok := fixedIndexShortcut(s); ok {
 						entryKey = k
 						keySet = true
@@ -79,7 +78,7 @@ func (m *LedgerEntryMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 				}
 			}
 			if !keySet {
-				entryKey, rpcErr = parseHex256(raw, "index")
+				entryKey, rpcErr = parseSelectorHexID(raw, "index")
 				if rpcErr != nil {
 					return nil, rpcErr
 				}
@@ -98,13 +97,9 @@ func (m *LedgerEntryMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 			if !ok {
 				continue
 			}
-			var addr string
-			if err := json.Unmarshal(raw, &addr); err != nil {
-				return nil, rpcerrors.RpcErrorInvalidParams("Invalid " + field)
-			}
-			accountID, err := decodeAccountID(addr)
-			if err != nil {
-				return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid %s address: %v", field, err))
+			accountID, ok := parseAccountIDRaw(raw)
+			if !ok {
+				return nil, rpcerrors.RpcErrorMalformedField("malformedAddress", field, "AccountID")
 			}
 			entryKey = keylet.Account(accountID).Key
 			keySet = true
@@ -144,10 +139,10 @@ func (m *LedgerEntryMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 		}
 	}
 
-	// check: string (hex ID)
+	// check: string (hex) or { account, seq }
 	if !keySet {
 		if raw, ok := rawParams["check"]; ok {
-			entryKey, rpcErr = parseHex256(raw, "check")
+			entryKey, rpcErr = parseCheckKeylet(raw)
 			if rpcErr != nil {
 				return nil, rpcErr
 			}
@@ -191,13 +186,9 @@ func (m *LedgerEntryMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 	// did: string (account address) — rippled only accepts address, no hex fallback
 	if !keySet {
 		if raw, ok := rawParams["did"]; ok {
-			var addr string
-			if err := json.Unmarshal(raw, &addr); err != nil {
-				return nil, rpcerrors.RpcErrorInvalidParams("Invalid did")
-			}
-			accountID, err := decodeAccountID(addr)
-			if err != nil {
-				return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid did address: %v", err))
+			accountID, ok := parseAccountIDRaw(raw)
+			if !ok {
+				return nil, rpcerrors.RpcErrorMalformedField("malformedAddress", "did", "AccountID")
 			}
 			entryKey = keylet.DID(accountID).Key
 			keySet = true
@@ -281,16 +272,10 @@ func (m *LedgerEntryMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 	// mpt_issuance: string (hex issuance ID, 24 bytes / 48 chars) — rippled only accepts string
 	if !keySet {
 		if raw, ok := rawParams["mpt_issuance"]; ok {
-			var idHex string
-			if err := json.Unmarshal(raw, &idHex); err != nil {
-				return nil, rpcerrors.RpcErrorInvalidParams("Invalid mpt_issuance")
+			mptID, ok := parseHash192Raw(raw)
+			if !ok {
+				return nil, rpcerrors.RpcErrorMalformedField("malformedMPTokenIssuance", "mpt_issuance", "Hash192")
 			}
-			decoded, err := hex.DecodeString(idHex)
-			if err != nil || len(decoded) != 24 {
-				return nil, rpcerrors.RpcErrorInvalidParams("Invalid mpt_issuance: must be 48-character hex string (24 bytes)")
-			}
-			var mptID [24]byte
-			copy(mptID[:], decoded)
 			entryKey = keylet.MPTIssuance(mptID).Key
 			keySet = true
 		}
@@ -310,7 +295,7 @@ func (m *LedgerEntryMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 	// nft_page: string (hex ID)
 	if !keySet {
 		if raw, ok := rawParams["nft_page"]; ok {
-			entryKey, rpcErr = parseHex256(raw, "nft_page")
+			entryKey, rpcErr = parseSelectorHexID(raw, "nft_page")
 			if rpcErr != nil {
 				return nil, rpcErr
 			}
@@ -328,10 +313,10 @@ func (m *LedgerEntryMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 		}
 	}
 
-	// nft_offer: string (hex ID)
+	// nft_offer: string (hex) or { owner, seq }
 	if !keySet {
 		if raw, ok := rawParams["nft_offer"]; ok {
-			entryKey, rpcErr = parseHex256(raw, "nft_offer")
+			entryKey, rpcErr = parseNFTokenOfferKeylet(raw)
 			if rpcErr != nil {
 				return nil, rpcErr
 			}
@@ -361,10 +346,10 @@ func (m *LedgerEntryMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 		}
 	}
 
-	// payment_channel: string (hex ID)
+	// payment_channel: string (hex) or { account, destination, seq }
 	if !keySet {
 		if raw, ok := rawParams["payment_channel"]; ok {
-			entryKey, rpcErr = parseHex256(raw, "payment_channel")
+			entryKey, rpcErr = parsePayChannelKeylet(raw)
 			if rpcErr != nil {
 				return nil, rpcErr
 			}
@@ -405,10 +390,21 @@ func (m *LedgerEntryMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 		}
 	}
 
-	// signer_list: string (hex object index)
+	// signer_list: string (hex) or { account }
 	if !keySet {
 		if raw, ok := rawParams["signer_list"]; ok {
-			entryKey, rpcErr = parseHex256(raw, "signer_list")
+			entryKey, rpcErr = parseSignerListKeylet(raw)
+			if rpcErr != nil {
+				return nil, rpcErr
+			}
+			keySet = true
+		}
+	}
+
+	// sponsorship: string (hex) or { sponsor, sponsee }
+	if !keySet {
+		if raw, ok := rawParams["sponsorship"]; ok {
+			entryKey, rpcErr = parseSponsorshipKeylet(raw)
 			if rpcErr != nil {
 				return nil, rpcErr
 			}
@@ -420,6 +416,17 @@ func (m *LedgerEntryMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 	if !keySet {
 		if raw, ok := rawParams["ticket"]; ok {
 			entryKey, rpcErr = parseTicketKeylet(raw)
+			if rpcErr != nil {
+				return nil, rpcErr
+			}
+			keySet = true
+		}
+	}
+
+	// transaction_proposal: string (hex) or { account, ticket_seq }
+	if !keySet {
+		if raw, ok := rawParams["transaction_proposal"]; ok {
+			entryKey, rpcErr = parseTransactionProposalKeylet(raw)
 			if rpcErr != nil {
 				return nil, rpcErr
 			}
@@ -471,8 +478,11 @@ func (m *LedgerEntryMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 	// "" means the `index` alias (ltANY), which accepts any entry type.
 	expectedType := expectedLedgerEntryType(rawParams)
 
-	computedIndex := strings.ToUpper(hex.EncodeToString(entryKey[:]))
+	computedIndex := protocol.UpperHex(entryKey[:])
 	response["index"] = computedIndex
+	if entryKey == ([32]byte{}) {
+		return nil, rpcerrors.RpcErrorEntryNotFound("").WithExtra(response)
+	}
 
 	result, err := ctx.Services.Ledger().GetLedgerEntry(ctx.Context, entryKey, ledgerIndex)
 	if err != nil {
@@ -504,7 +514,7 @@ func (m *LedgerEntryMethod) Handle(ctx *types.RpcContext, params json.RawMessage
 		addLedgerEntryJSONFields(decoded, computedIndex, result.Node)
 		response["node"] = decoded
 	} else {
-		response["node"] = strings.ToUpper(hex.EncodeToString(result.Node))
+		response["node"] = protocol.UpperHex(result.Node)
 	}
 
 	return response, nil
@@ -535,7 +545,7 @@ func addLedgerEntryJSONFields(node map[string]any, index string, data []byte) {
 		return
 	}
 	issuanceID := keylet.MakeMPTID(issuance.Sequence, issuer)
-	node["mpt_issuance_id"] = strings.ToUpper(hex.EncodeToString(issuanceID[:]))
+	node["mpt_issuance_id"] = protocol.UpperHex(issuanceID[:])
 }
 
 func ledgerEntryResponseFields(ledger types.LedgerReader, validated bool) map[string]any {
@@ -583,7 +593,7 @@ func jsonCppAsBool(raw json.RawMessage) bool {
 // nodes are binary (binarycodec); the test path supplies JSON directly, so a
 // JSON fallback keeps both working. Returns an error only when neither decodes.
 func decodeLedgerEntryNode(node []byte) (map[string]any, error) {
-	if decoded, err := binarycodec.Decode(hex.EncodeToString(node)); err == nil {
+	if decoded, err := deserializeLedgerEntry(node); err == nil {
 		return decoded, nil
 	}
 	var m map[string]any
@@ -629,7 +639,9 @@ var ledgerEntryFilterTypes = []struct {
 	{"ripple_state", "RippleState"},
 	{"state", "RippleState"},
 	{"signer_list", "SignerList"},
+	{"sponsorship", "Sponsorship"},
 	{"ticket", "Ticket"},
+	{"transaction_proposal", "TransactionProposal"},
 	{"vault", "Vault"},
 	{"xchain_owned_claim_id", "XChainOwnedClaimID"},
 	{"xchain_owned_create_account_claim_id", "XChainOwnedCreateAccountClaimID"},
@@ -643,6 +655,7 @@ var ledgerEntrySelectorFields = []string{
 	"nft_page",
 	"signer_list",
 	"ticket",
+	"transaction_proposal",
 	"account",
 	"directory",
 	"amendments",
@@ -666,6 +679,7 @@ var ledgerEntrySelectorFields = []string{
 	"vault",
 	"loan_broker",
 	"loan",
+	"sponsorship",
 	"index",
 	"account_root",
 	"ripple_state",
@@ -722,7 +736,7 @@ func parseBridgeKeylet(rawParams map[string]json.RawMessage, raw json.RawMessage
 		return [32]byte{}, rpcerrors.RpcErrorMalformedField("malformedRequest", "bridge", "hex string or object")
 	}
 
-	bridge, _, rpcErr := parseXChainBridge(raw)
+	bridge, rpcErr := parseXChainBridge(raw)
 	if rpcErr != nil {
 		return [32]byte{}, rpcErr
 	}
@@ -732,29 +746,17 @@ func parseBridgeKeylet(rawParams map[string]json.RawMessage, raw json.RawMessage
 		return [32]byte{}, rpcErr
 	}
 
-	lockingDoor, _ := decodeAccountID(bridge.LockingChainDoor)
-	issuingDoor, _ := decodeAccountID(bridge.IssuingChainDoor)
-	var issue map[string]any
 	switch bridgeAccount {
-	case lockingDoor:
-		issue = bridge.LockingChainIssue
-	case issuingDoor:
-		issue = bridge.IssuingChainIssue
+	case bridge.LockingDoor:
+		return keylet.Bridge(bridgeAccount, bridge.LockingCurrency).Key, nil
+	case bridge.IssuingDoor:
+		return keylet.Bridge(bridgeAccount, bridge.IssuingCurrency).Key, nil
 	default:
 		return [32]byte{}, rpcerrors.NewRpcError(rpcerrors.RpcINVALID_PARAMS, "malformedRequest", "malformedRequest", "")
 	}
-	currency, _ := issue["currency"].(string)
-	return keylet.Bridge(bridgeAccount, keylet.CurrencyBytes(currency)).Key, nil
 }
 
-type parsedXChainBridge struct {
-	LockingChainDoor  string
-	LockingChainIssue map[string]any
-	IssuingChainDoor  string
-	IssuingChainIssue map[string]any
-}
-
-func parseXChainBridge(raw json.RawMessage) (parsedXChainBridge, keylet.XChainBridge, *rpcerrors.RpcError) {
+func parseXChainBridge(raw json.RawMessage) (keylet.XChainBridge, *rpcerrors.RpcError) {
 	var rawFields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &rawFields); err != nil || rawFields == nil {
 		rawFields = make(map[string]json.RawMessage)
@@ -762,9 +764,10 @@ func parseXChainBridge(raw json.RawMessage) (parsedXChainBridge, keylet.XChainBr
 	for _, field := range []string{"LockingChainDoor", "LockingChainIssue", "IssuingChainDoor", "IssuingChainIssue"} {
 		value, ok := rawFields[field]
 		if !ok || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
-			return parsedXChainBridge{}, keylet.XChainBridge{}, rpcerrors.RpcErrorMalformedRequestMissingField(field)
+			return keylet.XChainBridge{}, rpcerrors.RpcErrorMalformedRequestMissingField(field)
 		}
 	}
+	var lockingDoor, issuingDoor [20]byte
 	for _, door := range []struct {
 		field string
 		token string
@@ -772,30 +775,26 @@ func parseXChainBridge(raw json.RawMessage) (parsedXChainBridge, keylet.XChainBr
 		{"LockingChainDoor", "malformedLockingChainDoor"},
 		{"IssuingChainDoor", "malformedIssuingChainDoor"},
 	} {
-		var account string
-		if err := json.Unmarshal(rawFields[door.field], &account); err != nil {
-			return parsedXChainBridge{}, keylet.XChainBridge{}, rpcerrors.RpcErrorMalformedField(door.token, door.field, "AccountID")
+		account, ok := strictJsonCppString(rawFields[door.field])
+		if !ok {
+			return keylet.XChainBridge{}, rpcerrors.RpcErrorMalformedField(door.token, door.field, "AccountID")
 		}
 		accountID, err := decodeAccountID(account)
 		if err != nil || accountID == ([20]byte{}) {
-			return parsedXChainBridge{}, keylet.XChainBridge{}, rpcerrors.RpcErrorMalformedField(door.token, door.field, "AccountID")
+			return keylet.XChainBridge{}, rpcerrors.RpcErrorMalformedField(door.token, door.field, "AccountID")
+		}
+		if door.field == "LockingChainDoor" {
+			lockingDoor = accountID
+		} else {
+			issuingDoor = accountID
 		}
 	}
 
-	var bridgeKey keylet.XChainBridge
-	var err error
-	bridgeKey.LockingDoor, err = decodeAccountID(stringField(rawFields["LockingChainDoor"]))
-	if err != nil {
-		return parsedXChainBridge{}, keylet.XChainBridge{}, rpcerrors.RpcErrorMalformedField("malformedLockingChainDoor", "LockingChainDoor", "AccountID")
-	}
-	bridgeKey.IssuingDoor, err = decodeAccountID(stringField(rawFields["IssuingChainDoor"]))
-	if err != nil {
-		return parsedXChainBridge{}, keylet.XChainBridge{}, rpcerrors.RpcErrorMalformedField("malformedIssuingChainDoor", "IssuingChainDoor", "AccountID")
-	}
+	bridgeKey := keylet.XChainBridge{LockingDoor: lockingDoor, IssuingDoor: issuingDoor}
 	for _, field := range []string{"LockingChainIssue", "IssuingChainIssue"} {
 		currency, issuer, rpcErr := parseBridgeIssue(rawFields[field], field)
 		if rpcErr != nil {
-			return parsedXChainBridge{}, keylet.XChainBridge{}, rpcErr
+			return keylet.XChainBridge{}, rpcErr
 		}
 		if field == "LockingChainIssue" {
 			bridgeKey.LockingCurrency = currency
@@ -806,20 +805,7 @@ func parseXChainBridge(raw json.RawMessage) (parsedXChainBridge, keylet.XChainBr
 		}
 	}
 
-	var value map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	_ = decoder.Decode(&value)
-	lockingDoor, _ := value["LockingChainDoor"].(string)
-	lockingIssue, _ := value["LockingChainIssue"].(map[string]any)
-	issuingDoor, _ := value["IssuingChainDoor"].(string)
-	issuingIssue, _ := value["IssuingChainIssue"].(map[string]any)
-	return parsedXChainBridge{
-		LockingChainDoor:  lockingDoor,
-		LockingChainIssue: lockingIssue,
-		IssuingChainDoor:  issuingDoor,
-		IssuingChainIssue: issuingIssue,
-	}, bridgeKey, nil
+	return bridgeKey, nil
 }
 
 func parseXChainClaimKeylet(raw json.RawMessage, createAccount bool) ([32]byte, *rpcerrors.RpcError) {
@@ -835,7 +821,7 @@ func parseXChainClaimKeylet(raw json.RawMessage, createAccount bool) ([32]byte, 
 	if !isJSONObject(raw) {
 		return [32]byte{}, rpcerrors.RpcErrorMalformedField("malformedRequest", field, "hex string or object")
 	}
-	_, bridge, rpcErr := parseXChainBridge(raw)
+	bridge, rpcErr := parseXChainBridge(raw)
 	if rpcErr != nil {
 		return [32]byte{}, rpcErr
 	}
@@ -858,12 +844,6 @@ func isJSONObject(raw json.RawMessage) bool {
 	return len(trimmed) != 0 && trimmed[0] == '{'
 }
 
-func stringField(raw json.RawMessage) string {
-	var value string
-	_ = json.Unmarshal(raw, &value)
-	return value
-}
-
 func parseBridgeIssue(raw json.RawMessage, field string) ([20]byte, [20]byte, *rpcerrors.RpcError) {
 	var issue map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &issue); err != nil || issue == nil {
@@ -876,8 +856,8 @@ func parseBridgeIssue(raw json.RawMessage, field string) ([20]byte, [20]byte, *r
 	if !ok {
 		return [20]byte{}, [20]byte{}, rpcerrors.RpcErrorMalformedField("malformedIssue", field, "Issue")
 	}
-	var currencyText string
-	if err := json.Unmarshal(currencyRaw, &currencyText); err != nil {
+	currencyText, ok := strictJsonCppString(currencyRaw)
+	if !ok {
 		return [20]byte{}, [20]byte{}, rpcerrors.RpcErrorMalformedField("malformedIssue", field, "Issue")
 	}
 	currency, err := keylet.ParseCurrency(currencyText)
@@ -894,7 +874,10 @@ func parseBridgeIssue(raw json.RawMessage, field string) ([20]byte, [20]byte, *r
 	if !hasIssuer {
 		return [20]byte{}, [20]byte{}, rpcerrors.RpcErrorMalformedField("malformedIssue", field, "Issue")
 	}
-	issuerText := stringField(issuerRaw)
+	issuerText, ok := strictJsonCppString(issuerRaw)
+	if !ok {
+		return [20]byte{}, [20]byte{}, rpcerrors.RpcErrorMalformedField("malformedIssue", field, "Issue")
+	}
 	issuer, err := decodeAccountID(issuerText)
 	if err != nil || issuer == ([20]byte{}) || issuer == noAccountID {
 		return [20]byte{}, [20]byte{}, rpcerrors.RpcErrorMalformedField("malformedIssue", field, "Issue")
@@ -961,137 +944,113 @@ func fixedIndexShortcut(s string) ([32]byte, bool) {
 	return [32]byte{}, false
 }
 
-// parseHex256 parses a JSON value as a 64-character hex string (32 bytes)
-func parseHex256(raw json.RawMessage, fieldName string) ([32]byte, *rpcerrors.RpcError) {
-	var result [32]byte
-	var hexStr string
-	if err := json.Unmarshal(raw, &hexStr); err != nil {
-		if fieldName == "index" {
-			return result, rpcerrors.RpcErrorMalformedField("malformedRequest", fieldName, "hex string")
-		}
-		return result, rpcerrors.RpcErrorInvalidParams("Invalid " + fieldName + ": must be hex string")
-	}
-	decoded, err := hex.DecodeString(hexStr)
-	if err != nil || len(decoded) != 32 {
-		if fieldName == "index" {
-			return result, rpcerrors.RpcErrorMalformedField("malformedRequest", fieldName, "hex string")
-		}
-		return result, rpcerrors.RpcErrorInvalidParams("Invalid " + fieldName + ": must be 64-character hex string")
-	}
-	copy(result[:], decoded)
-	return result, nil
-}
-
-// tryParseHex256 attempts to parse raw JSON as a 64-char hex string.
+// tryParseHex256 attempts to parse raw JSON as a 64-char hex string or "0".
 // Returns the parsed key and true on success, or zero-value and false if the
 // raw value is not a string or not valid 32-byte hex (caller should try object form).
 func tryParseHex256(raw json.RawMessage) ([32]byte, bool) {
-	var hexStr string
-	if err := json.Unmarshal(raw, &hexStr); err != nil {
+	hexStr, ok := strictJsonCppString(raw)
+	if !ok {
 		return [32]byte{}, false
 	}
-	decoded, err := hex.DecodeString(hexStr)
-	if err != nil || len(decoded) != 32 {
-		return [32]byte{}, false
-	}
-	var result [32]byte
-	copy(result[:], decoded)
-	return result, true
+	return parseUint256Hex(hexStr)
 }
 
 // parseAMMKeylet parses an AMM specifier: string (hex) or { asset, asset2 }
-// Reference: rippled LedgerEntry.cpp parseAMM()
 func parseAMMKeylet(raw json.RawMessage) ([32]byte, *rpcerrors.RpcError) {
-	// Try hex string first
-	if key, ok := tryParseHex256(raw); ok {
-		return key, nil
+	obj, ok := asJSONObject(raw)
+	if !ok {
+		return parseSelectorHexOrObjectID(raw, "amm")
 	}
-
-	// Try object form
-	var req struct {
-		Asset  json.RawMessage `json:"asset"`
-		Asset2 json.RawMessage `json:"asset2"`
+	for _, field := range []string{"asset", "asset2"} {
+		if isJSONFieldAbsent(obj, field) {
+			return [32]byte{}, rpcerrors.RpcErrorMalformedRequestMissingField(field)
+		}
 	}
-	if err := json.Unmarshal(raw, &req); err != nil {
-		return [32]byte{}, rpcerrors.RpcErrorInvalidParams("Invalid amm params")
-	}
-
-	if req.Asset == nil || req.Asset2 == nil {
-		return [32]byte{}, rpcerrors.RpcErrorInvalidParams("Invalid amm params: asset and asset2 required")
-	}
-
-	issue1Currency, issue1Issuer, err := parseCurrencyIssuer(req.Asset)
+	asset, err := parseAMMAsset(obj["asset"])
 	if err != nil {
-		return [32]byte{}, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid amm asset: %v", err))
+		return [32]byte{}, rpcerrors.RpcErrorMalformedField("malformedRequest", "asset", "Asset")
 	}
-	issue2Currency, issue2Issuer, err := parseCurrencyIssuer(req.Asset2)
+	asset2, err := parseAMMAsset(obj["asset2"])
 	if err != nil {
-		return [32]byte{}, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid amm asset2: %v", err))
+		return [32]byte{}, rpcerrors.RpcErrorMalformedField("malformedRequest", "asset2", "Asset")
 	}
-
-	return keylet.AMM(issue1Issuer, issue1Currency, issue2Issuer, issue2Currency).Key, nil
+	return keylet.AMMAsset(asset.bookSide(), asset2.bookSide()).Key, nil
 }
 
-// parseCredentialKeylet parses a credential specifier: string (hex) or { subject, issuer, credential_type }
-// Reference: rippled LedgerEntry.cpp parseCredential()
-func parseCredentialKeylet(raw json.RawMessage) ([32]byte, *rpcerrors.RpcError) {
-	// Try hex string first
-	if key, ok := tryParseHex256(raw); ok {
-		return key, nil
+// parseCheckKeylet parses a check specifier: string (hex) or { account, seq }.
+func parseCheckKeylet(raw json.RawMessage) ([32]byte, *rpcerrors.RpcError) {
+	obj, ok := asJSONObject(raw)
+	if !ok {
+		return parseSelectorHexOrObjectID(raw, "check")
 	}
+	account, rpcErr := requiredAccountIDField(obj, "account", "malformedAddress")
+	if rpcErr != nil {
+		return [32]byte{}, rpcErr
+	}
+	seq, rpcErr := requiredUInt32Field(obj, "seq", "malformedRequest")
+	if rpcErr != nil {
+		return [32]byte{}, rpcErr
+	}
+	return keylet.Check(account, seq).Key, nil
+}
 
-	// Try object form
-	var req struct {
-		Subject        string `json:"subject"`
-		Issuer         string `json:"issuer"`
-		CredentialType string `json:"credential_type"`
+// parseCredentialKeylet parses a credential specifier: string (hex) or
+// { subject, issuer, credential_type }
+func parseCredentialKeylet(raw json.RawMessage) ([32]byte, *rpcerrors.RpcError) {
+	obj, ok := asJSONObject(raw)
+	if !ok {
+		return parseSelectorHexOrObjectID(raw, "credential")
 	}
-	if err := json.Unmarshal(raw, &req); err != nil {
-		return [32]byte{}, rpcerrors.RpcErrorInvalidParams("Invalid credential params")
+	subject, rpcErr := requiredAccountIDField(obj, "subject", "malformedRequest")
+	if rpcErr != nil {
+		return [32]byte{}, rpcErr
 	}
-	subjectID, err := decodeAccountID(req.Subject)
-	if err != nil {
-		return [32]byte{}, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid credential subject: %v", err))
+	issuer, rpcErr := requiredAccountIDField(obj, "issuer", "malformedRequest")
+	if rpcErr != nil {
+		return [32]byte{}, rpcErr
 	}
-	issuerID, err := decodeAccountID(req.Issuer)
-	if err != nil {
-		return [32]byte{}, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid credential issuer: %v", err))
+	if isJSONFieldAbsent(obj, "credential_type") {
+		return [32]byte{}, rpcerrors.RpcErrorMalformedRequestMissingField("credential_type")
 	}
-	credType, err := hex.DecodeString(req.CredentialType)
-	if err != nil {
-		return [32]byte{}, rpcerrors.RpcErrorInvalidParams("Invalid credential_type: must be hex string")
+	credType, ok := parseHexBlobRaw(obj["credential_type"], maxCredentialTypeLength)
+	if !ok {
+		return [32]byte{}, rpcerrors.RpcErrorMalformedField("malformedRequest", "credential_type", "hex string")
 	}
-	return keylet.Credential(subjectID, issuerID, credType).Key, nil
+	return keylet.Credential(subject, issuer, credType).Key, nil
 }
 
 // parseDelegateKeylet parses a delegate specifier: string (hex) or { account, authorize }
-// Reference: rippled LedgerEntry.cpp parseDelegate()
 func parseDelegateKeylet(raw json.RawMessage) ([32]byte, *rpcerrors.RpcError) {
-	// Try hex string first
-	if key, ok := tryParseHex256(raw); ok {
-		return key, nil
+	obj, ok := asJSONObject(raw)
+	if !ok {
+		return parseSelectorHexOrObjectID(raw, "delegate")
 	}
+	account, rpcErr := requiredAccountIDField(obj, "account", "malformedAddress")
+	if rpcErr != nil {
+		return [32]byte{}, rpcErr
+	}
+	authorize, rpcErr := requiredAccountIDField(obj, "authorize", "malformedAddress")
+	if rpcErr != nil {
+		return [32]byte{}, rpcErr
+	}
+	return keylet.Delegate(account, authorize).Key, nil
+}
 
-	// Try object form
-	var req struct {
-		Account   string `json:"account"`
-		Authorize string `json:"authorize"`
+// parseSponsorshipKeylet parses a sponsorship specifier: string (hex) or { sponsor, sponsee }
+func parseSponsorshipKeylet(raw json.RawMessage) ([32]byte, *rpcerrors.RpcError) {
+	obj, ok := asJSONObject(raw)
+	if !ok {
+		return parseSelectorHexOrObjectID(raw, "sponsorship")
 	}
-	if err := json.Unmarshal(raw, &req); err != nil {
-		return [32]byte{}, rpcerrors.RpcErrorInvalidParams("Invalid delegate params")
+	sponsor, rpcErr := requiredAccountIDField(obj, "sponsor", "malformedSponsor")
+	if rpcErr != nil {
+		return [32]byte{}, rpcErr
 	}
-	if req.Account == "" || req.Authorize == "" {
-		return [32]byte{}, rpcerrors.RpcErrorInvalidParams("Invalid delegate params: account and authorize required")
+	sponsee, rpcErr := requiredAccountIDField(obj, "sponsee", "malformedSponsee")
+	if rpcErr != nil {
+		return [32]byte{}, rpcErr
 	}
-	accountID, err := decodeAccountID(req.Account)
-	if err != nil {
-		return [32]byte{}, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid delegate account: %v", err))
-	}
-	authorizeID, err := decodeAccountID(req.Authorize)
-	if err != nil {
-		return [32]byte{}, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid delegate authorize: %v", err))
-	}
-	return keylet.Delegate(accountID, authorizeID).Key, nil
+	return keylet.Sponsorship(sponsor, sponsee).Key, nil
 }
 
 // parseDepositPreauthKeylet parses a deposit_preauth specifier:
@@ -1188,14 +1147,8 @@ func parseAuthorizedCredentials(raw json.RawMessage) ([]keylet.CredentialPair, *
 		if rpcErr != nil {
 			return nil, rpcErr
 		}
-		var credentialTypeText string
-		if err := json.Unmarshal(entry["credential_type"], &credentialTypeText); err != nil {
-			return nil, rpcerrors.RpcErrorMalformedField(
-				"malformedAuthorizedCredentials", "credential_type", "hex string",
-			)
-		}
-		credentialType, err := hex.DecodeString(credentialTypeText)
-		if err != nil || len(credentialType) == 0 || len(credentialType) > 64 {
+		credentialType, ok := parseHexBlobRaw(entry["credential_type"], maxCredentialTypeLength)
+		if !ok {
 			return nil, rpcerrors.RpcErrorMalformedField(
 				"malformedAuthorizedCredentials", "credential_type", "hex string",
 			)
@@ -1223,52 +1176,43 @@ func parseAuthorizedCredentials(raw json.RawMessage) ([]keylet.CredentialPair, *
 	return credentials, nil
 }
 
-// parseDirectoryKeylet parses a directory specifier: string (hex) or { owner, sub_index }
-// Reference: rippled LedgerEntry.cpp parseDirectory()
+// parseDirectoryKeylet parses a directory specifier: string (hex) or
+// { owner | dir_root, sub_index }
 func parseDirectoryKeylet(raw json.RawMessage) ([32]byte, *rpcerrors.RpcError) {
-	if raw == nil || string(raw) == "null" {
-		return [32]byte{}, rpcerrors.RpcErrorInvalidParams("Invalid directory params")
+	obj, ok := asJSONObject(raw)
+	if !ok {
+		return parseSelectorHexOrObjectID(raw, "directory")
 	}
 
-	// Try as string first (direct hex ID)
-	if key, ok := tryParseHex256(raw); ok {
-		return key, nil
-	}
-
-	// Try as object { owner, sub_index } or { dir_root, sub_index }
-	var req struct {
-		Owner    string `json:"owner"`
-		DirRoot  string `json:"dir_root"`
-		SubIndex uint64 `json:"sub_index"`
-	}
-	if err := json.Unmarshal(raw, &req); err != nil {
-		return [32]byte{}, rpcerrors.RpcErrorInvalidParams("Invalid directory params")
-	}
-
-	if req.DirRoot != "" {
-		if req.Owner != "" {
-			// May not specify both dir_root and owner
-			return [32]byte{}, rpcerrors.RpcErrorInvalidParams("Invalid directory: may not specify both dir_root and owner")
+	var subIndex uint64
+	if rawSubIndex, ok := obj["sub_index"]; ok {
+		value, ok := parseJSONConvertibleUInt(rawSubIndex)
+		if !ok {
+			return [32]byte{}, rpcerrors.RpcErrorMalformedField("malformedRequest", "sub_index", "number")
 		}
-		decoded, err := hex.DecodeString(req.DirRoot)
-		if err != nil || len(decoded) != 32 {
-			return [32]byte{}, rpcerrors.RpcErrorInvalidParams("Invalid dir_root")
-		}
-		var rootKey [32]byte
-		copy(rootKey[:], decoded)
-		return keylet.DirPage(rootKey, req.SubIndex).Key, nil
+		subIndex = uint64(value)
 	}
 
-	if req.Owner != "" {
-		accountID, err := decodeAccountID(req.Owner)
-		if err != nil {
-			return [32]byte{}, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid directory owner: %v", err))
-		}
-		ownerDir := keylet.OwnerDir(accountID)
-		return keylet.DirPage(ownerDir.Key, req.SubIndex).Key, nil
+	_, hasOwner := obj["owner"]
+	_, hasDirRoot := obj["dir_root"]
+	if hasOwner == hasDirRoot {
+		return [32]byte{}, rpcerrors.NewRpcError(rpcerrors.RpcINVALID_PARAMS, "malformedRequest", "malformedRequest",
+			"Must have exactly one of `owner` and `dir_root` fields.")
 	}
 
-	return [32]byte{}, rpcerrors.RpcErrorInvalidParams("directory requires owner or dir_root")
+	if hasDirRoot {
+		root, ok := tryParseHex256(obj["dir_root"])
+		if !ok {
+			return [32]byte{}, rpcerrors.RpcErrorMalformedField("malformedDirRoot", "dir_root", "hash")
+		}
+		return keylet.DirPage(root, subIndex).Key, nil
+	}
+
+	owner, ok := parseAccountIDRaw(obj["owner"])
+	if !ok {
+		return [32]byte{}, rpcerrors.RpcErrorMalformedField("malformedAddress", "owner", "AccountID")
+	}
+	return keylet.DirPage(keylet.OwnerDir(owner).Key, subIndex).Key, nil
 }
 
 // parseEscrowKeylet parses an escrow specifier: string (hex) or { owner, seq }
@@ -1340,7 +1284,7 @@ func asJSONObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {
 }
 
 // parseSelectorHexID resolves a non-object selector as a 64-char hex object
-// index, mirroring rippled's parseObjectID: an unparseable value yields the
+// index or "0", mirroring rippled's parseObjectID: an unparseable value yields the
 // "malformedRequest" token with an expected-hex-string message.
 func parseSelectorHexID(raw json.RawMessage, field string) ([32]byte, *rpcerrors.RpcError) {
 	if key, ok := tryParseHex256(raw); ok {
@@ -1364,7 +1308,7 @@ func isJSONFieldAbsent(obj map[string]json.RawMessage, field string) bool {
 }
 
 // requiredHash256Field mirrors rippled requiredUInt256: a required 64-char hex
-// field. Absent → malformedRequest; present but unparseable → field token.
+// field or "0". Absent → malformedRequest; present but unparseable → field token.
 func requiredHash256Field(obj map[string]json.RawMessage, field, token string) ([32]byte, *rpcerrors.RpcError) {
 	if isJSONFieldAbsent(obj, field) {
 		return [32]byte{}, rpcerrors.RpcErrorMalformedRequestMissingField(field)
@@ -1388,8 +1332,8 @@ func requiredAccountIDField(obj map[string]json.RawMessage, field, token string)
 }
 
 func parseAccountIDRaw(raw json.RawMessage) ([20]byte, bool) {
-	var value string
-	if err := json.Unmarshal(raw, &value); err != nil {
+	value, ok := strictJsonCppString(raw)
+	if !ok {
 		return [20]byte{}, false
 	}
 	account, err := decodeAccountID(value)
@@ -1414,9 +1358,8 @@ func parseUInt32(raw json.RawMessage) (uint32, bool) {
 	if string(bytes.TrimSpace(raw)) == "-0" {
 		return 0, true
 	}
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		n, err := strconv.ParseUint(s, 10, 32)
+	if s, ok := strictJsonCppString(raw); ok {
+		n, err := strconv.ParseUint(strings.TrimPrefix(s, "+"), 10, 32)
 		return uint32(n), err == nil
 	}
 	var num json.Number
@@ -1428,32 +1371,93 @@ func parseUInt32(raw json.RawMessage) (uint32, bool) {
 }
 
 // parseMPTokenKeylet parses an mptoken specifier: string (hex) or { mpt_issuance_id, account }
-// Reference: rippled LedgerEntry.cpp parseMPToken()
 func parseMPTokenKeylet(raw json.RawMessage) ([32]byte, *rpcerrors.RpcError) {
-	// Try hex string first
-	if key, ok := tryParseHex256(raw); ok {
-		return key, nil
+	obj, ok := asJSONObject(raw)
+	if !ok {
+		return parseSelectorHexOrObjectID(raw, "mptoken")
 	}
+	if isJSONFieldAbsent(obj, "mpt_issuance_id") {
+		return [32]byte{}, rpcerrors.RpcErrorMalformedRequestMissingField("mpt_issuance_id")
+	}
+	mptID, ok := parseHash192Raw(obj["mpt_issuance_id"])
+	if !ok {
+		return [32]byte{}, rpcerrors.RpcErrorMalformedField("malformedMPTIssuanceID", "mpt_issuance_id", "Hash192")
+	}
+	account, rpcErr := requiredAccountIDField(obj, "account", "malformedAccount")
+	if rpcErr != nil {
+		return [32]byte{}, rpcErr
+	}
+	return keylet.MPTokenByID(mptID, account).Key, nil
+}
 
-	// Try object form
-	var req struct {
-		MPTIssuanceID string `json:"mpt_issuance_id"`
-		Account       string `json:"account"`
+// parseHash192Raw accepts a JSON string holding 48 hex characters or "0".
+func parseHash192Raw(raw json.RawMessage) ([24]byte, bool) {
+	value, ok := strictJsonCppString(raw)
+	if !ok {
+		return [24]byte{}, false
 	}
-	if err := json.Unmarshal(raw, &req); err != nil {
-		return [32]byte{}, rpcerrors.RpcErrorInvalidParams("Invalid mptoken params")
+	return parseUint192Hex(value)
+}
+
+const maxCredentialTypeLength = 64
+
+// parseHexBlobRaw accepts a non-empty JSON hex string of at most maxLength
+// bytes. An odd number of digits is read with an implied leading zero.
+func parseHexBlobRaw(raw json.RawMessage, maxLength int) ([]byte, bool) {
+	value, ok := strictJsonCppString(raw)
+	if !ok {
+		return nil, false
 	}
-	idBytes, err := hex.DecodeString(req.MPTIssuanceID)
-	if err != nil || len(idBytes) != 24 {
-		return [32]byte{}, rpcerrors.RpcErrorInvalidParams("Invalid mpt_issuance_id")
+	if len(value)%2 == 1 {
+		value = "0" + value
 	}
-	var mptID [24]byte
-	copy(mptID[:], idBytes)
-	accountID, err := decodeAccountID(req.Account)
-	if err != nil {
-		return [32]byte{}, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid mptoken account: %v", err))
+	blob, err := hex.DecodeString(value)
+	if err != nil || len(blob) == 0 || len(blob) > maxLength {
+		return nil, false
 	}
-	return keylet.MPTokenByID(mptID, accountID).Key, nil
+	return blob, true
+}
+
+// parseJSONConvertibleUInt accepts null and non-negative uint32 values,
+// allowing a double-epsilon tolerance for real values before truncation.
+func parseJSONConvertibleUInt(raw json.RawMessage) (uint32, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if bytes.Equal(trimmed, []byte("null")) {
+		return 0, true
+	}
+	if len(trimmed) == 0 || trimmed[0] == '"' {
+		return 0, false
+	}
+	var number json.Number
+	if err := json.Unmarshal(trimmed, &number); err != nil {
+		return 0, false
+	}
+	if value, err := strconv.ParseUint(number.String(), 10, 32); err == nil {
+		return uint32(value), true
+	}
+	value, err := number.Float64()
+	if err != nil || value < 0 || value > math.MaxUint32 || math.Abs(math.Round(value)-value) >= 0x1p-52 {
+		return 0, false
+	}
+	return uint32(value), true
+}
+
+// parseNFTokenOfferKeylet parses an nft_offer specifier: string (hex) or
+// { owner, seq }.
+func parseNFTokenOfferKeylet(raw json.RawMessage) ([32]byte, *rpcerrors.RpcError) {
+	obj, ok := asJSONObject(raw)
+	if !ok {
+		return parseSelectorHexOrObjectID(raw, "nft_offer")
+	}
+	owner, rpcErr := requiredAccountIDField(obj, "owner", "malformedOwner")
+	if rpcErr != nil {
+		return [32]byte{}, rpcErr
+	}
+	seq, rpcErr := requiredUInt32Field(obj, "seq", "malformedRequest")
+	if rpcErr != nil {
+		return [32]byte{}, rpcErr
+	}
+	return keylet.NFTokenOffer(owner, seq).Key, nil
 }
 
 // parseOfferKeylet parses an offer specifier: string (hex) or { account, seq }
@@ -1490,6 +1494,28 @@ func parseOracleKeylet(raw json.RawMessage) ([32]byte, *rpcerrors.RpcError) {
 		return [32]byte{}, rpcErr
 	}
 	return keylet.Oracle(account, documentID).Key, nil
+}
+
+// parsePayChannelKeylet parses a payment_channel specifier: string (hex) or
+// { account, destination, seq }.
+func parsePayChannelKeylet(raw json.RawMessage) ([32]byte, *rpcerrors.RpcError) {
+	obj, ok := asJSONObject(raw)
+	if !ok {
+		return parseSelectorHexOrObjectID(raw, "payment_channel")
+	}
+	account, rpcErr := requiredAccountIDField(obj, "account", "malformedAddress")
+	if rpcErr != nil {
+		return [32]byte{}, rpcErr
+	}
+	destination, rpcErr := requiredAccountIDField(obj, "destination", "malformedAddress")
+	if rpcErr != nil {
+		return [32]byte{}, rpcErr
+	}
+	seq, rpcErr := requiredUInt32Field(obj, "seq", "malformedRequest")
+	if rpcErr != nil {
+		return [32]byte{}, rpcErr
+	}
+	return keylet.PayChannel(account, destination, seq).Key, nil
 }
 
 // parsePermissionedDomainKeylet parses a permissioned_domain specifier: string (hex) or { account, seq }
@@ -1539,12 +1565,26 @@ func parseRippleStateKeylet(raw json.RawMessage, selector string) ([32]byte, *rp
 		)
 	}
 
-	var currency string
-	if err := json.Unmarshal(obj["currency"], &currency); err != nil ||
+	currency, ok := strictJsonCppString(obj["currency"])
+	if !ok ||
 		currency == "" || !keylet.IsValidCurrencyCode(currency) {
 		return [32]byte{}, rpcerrors.RpcErrorMalformedField("malformedCurrency", "currency", "Currency")
 	}
 	return keylet.Line(account1, account2, currency).Key, nil
+}
+
+// parseSignerListKeylet parses a signer_list specifier: string (hex) or
+// { account }.
+func parseSignerListKeylet(raw json.RawMessage) ([32]byte, *rpcerrors.RpcError) {
+	obj, ok := asJSONObject(raw)
+	if !ok {
+		return parseSelectorHexOrObjectID(raw, "signer_list")
+	}
+	account, rpcErr := requiredAccountIDField(obj, "account", "malformedAddress")
+	if rpcErr != nil {
+		return [32]byte{}, rpcErr
+	}
+	return keylet.SignerList(account).Key, nil
 }
 
 // parseTicketKeylet parses a ticket specifier: string (hex) or { account, ticket_seq }
@@ -1565,6 +1605,22 @@ func parseTicketKeylet(raw json.RawMessage) ([32]byte, *rpcerrors.RpcError) {
 	return keylet.Ticket(account, ticketSeq).Key, nil
 }
 
+func parseTransactionProposalKeylet(raw json.RawMessage) ([32]byte, *rpcerrors.RpcError) {
+	obj, ok := asJSONObject(raw)
+	if !ok {
+		return parseSelectorHexID(raw, "transaction_proposal")
+	}
+	account, rpcErr := requiredAccountIDField(obj, "account", "malformedAddress")
+	if rpcErr != nil {
+		return [32]byte{}, rpcErr
+	}
+	ticketSeq, rpcErr := requiredUInt32Field(obj, "ticket_seq", "malformedRequest")
+	if rpcErr != nil {
+		return [32]byte{}, rpcErr
+	}
+	return keylet.TransactionProposal(account, ticketSeq).Key, nil
+}
+
 // parseVaultKeylet parses a vault specifier: string (hex) or { owner, seq }
 // Reference: rippled LedgerEntry.cpp parseVault()
 func parseVaultKeylet(raw json.RawMessage) ([32]byte, *rpcerrors.RpcError) {
@@ -1581,32 +1637,4 @@ func parseVaultKeylet(raw json.RawMessage) ([32]byte, *rpcerrors.RpcError) {
 		return [32]byte{}, rpcErr
 	}
 	return keylet.Vault(owner, seq).Key, nil
-}
-
-// parseCurrencyIssuer parses a currency specifier (e.g., {"currency":"USD","issuer":"rXXX"} or {"currency":"XRP"})
-func parseCurrencyIssuer(raw json.RawMessage) (currency [20]byte, issuer [20]byte, err error) {
-	var req struct {
-		Currency string `json:"currency"`
-		Issuer   string `json:"issuer,omitempty"`
-	}
-	if err := json.Unmarshal(raw, &req); err != nil {
-		return currency, issuer, err
-	}
-
-	// Canonical write-path encoder; matches AMMCreate's keying.
-	currency = keylet.CurrencyBytes(req.Currency)
-
-	if req.Issuer != "" {
-		issuer, err = decodeAccountID(req.Issuer)
-		if err != nil {
-			return currency, issuer, err
-		}
-		// rippled issueFromJson (Issue.cpp) rejects the two reserved AccountIDs —
-		// xrpAccount() (ACCOUNT_ZERO) and noAccount() (ACCOUNT_ONE) — as an issuer.
-		if issuer == noAccountID || issuer == xrpAccountID {
-			return currency, issuer, errors.New("issuer must be a valid account")
-		}
-	}
-
-	return currency, issuer, nil
 }

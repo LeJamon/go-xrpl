@@ -22,6 +22,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
+	"github.com/LeJamon/go-xrpl/internal/ledger/inbound/inboundtest"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/LeJamon/go-xrpl/protocol"
@@ -85,7 +86,7 @@ func makeImmutableLedger(t *testing.T, txCount int) (parent, child *ledger.Ledge
 	open, err := ledger.NewOpen(parent, time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC))
 	require.NoError(t, err)
 	for i := range txCount {
-		payload := []byte{0x10, 0x20, 0x30, byte(i), 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x01}
+		payload := inboundtest.AccountSetBytes(t, uint32(i+1))
 		blob, id := makeTxLeaf(t, payload, uint32(i))
 		require.NoError(t, open.AddTransactionWithMeta(id, blob))
 	}
@@ -486,15 +487,9 @@ func TestTwoOverlay_Squelch_RoundTrip(t *testing.T) {
 	peerBOnA := infosA[0].ID // A's view of B (inbound)
 	peerAOnB := infosB[0].ID // B's view of A (outbound)
 
-	// A 33-byte secp256k1-compressed validator pub-key. The receiver
-	// rejects keys without a 0x02, 0x03 or 0xED prefix, like rippled's
-	// publicKeyType; the remaining bytes are irrelevant, only the map-key
-	// round-trip is under test.
-	validator := make([]byte, 33)
-	for i := range validator {
-		validator[i] = byte(0x10 | i)
-	}
-	validator[0] = 0x02
+	validatorIdentity, err := peermanagement.NewIdentity()
+	require.NoError(t, err)
+	validator := validatorIdentity.PublicKey()
 
 	// A squelches V on its view of B (peerBOnA). The overlay sends a
 	// TMSquelch frame to B; B's handleSquelchMessage records it on its

@@ -262,22 +262,6 @@ func (m operationMutex) TryLock() bool {
 	}
 }
 
-func newConn(inner net.Conn, cfg *Config, isServer bool) (*conn, error) {
-	if inner == nil {
-		return nil, errors.New("peertls: nil connection")
-	}
-	ctx, err := newContext(cfg, isServer)
-	if err != nil {
-		return nil, err
-	}
-	ssl, err := ctx.NewSSL()
-	ctx.Free()
-	if err != nil {
-		return nil, err
-	}
-	return newConnWithEngine(inner, ssl), nil
-}
-
 func newConnWithEngine(inner net.Conn, ssl tlsEngine) *conn {
 	return &conn{
 		inner:           inner,

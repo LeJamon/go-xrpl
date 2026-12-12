@@ -50,8 +50,9 @@ type frozenBalanceChange struct {
 // frozenIssuerChanges groups balance changes by senders (balance decrease)
 // and receivers (balance increase) for a single issuer.
 type frozenIssuerChanges struct {
-	senders   []frozenBalanceChange
-	receivers []frozenBalanceChange
+	hasIssuerLeg bool
+	senders      []frozenBalanceChange
+	receivers    []frozenBalanceChange
 }
 
 // frozenIssueKey is the map key for grouping changes by {currency, issuer}.
@@ -154,7 +155,7 @@ func checkTransfersNotFrozen(
 
 		if afterType == entry.TypeAccountRoot {
 			// Store as possible issuer for finalize phase.
-			acct, err := state.ParseAccountRoot(afterData)
+			acct, err := e.accountRoot(afterData)
 			if err != nil {
 				if enforce {
 					return &InvariantViolation{
@@ -186,7 +187,7 @@ func checkTransfersNotFrozen(
 		// --- calculateBalanceChange ---
 		// Parse the trust line from the "after" data (never nil in rippled;
 		// in Go, for deletions we use Before).
-		afterRS, err := state.ParseRippleState(afterData)
+		afterRS, err := e.rippleState(afterData)
 		if err != nil {
 			if enforce {
 				return &InvariantViolation{
@@ -208,7 +209,7 @@ func checkTransfersNotFrozen(
 		var balanceBefore, balanceAfter state.Amount
 
 		if e.Before != nil {
-			beforeRS, err := state.ParseRippleState(e.Before)
+			beforeRS, err := e.rippleState(e.Before)
 			if err != nil {
 				if enforce {
 					return &InvariantViolation{
@@ -232,7 +233,7 @@ func checkTransfersNotFrozen(
 		} else {
 			if e.After != nil {
 				// Use the actual after data (not the "before" fallback).
-				actualAfterRS, err := state.ParseRippleState(e.After)
+				actualAfterRS, err := e.rippleState(e.After)
 				if err != nil {
 					if enforce {
 						return &InvariantViolation{
@@ -281,11 +282,12 @@ func checkTransfersNotFrozen(
 		lowIssueKey := frozenIssueKey{currency: currency, issuer: afterRS.HighLimit.Issuer}
 		highIssueKey := frozenIssueKey{currency: currency, issuer: afterRS.LowLimit.Issuer}
 
-		recordFrozenBalance(balanceChanges, lowIssueKey, frozenBalanceChange{
+		beforeSign, afterSign := balanceBefore.Signum(), balanceAfter.Signum()
+		recordFrozenBalance(balanceChanges, lowIssueKey, beforeSign > 0 || afterSign > 0, frozenBalanceChange{
 			lineData:          afterRS,
 			balanceChangeSign: balanceChangeSign,
 		})
-		recordFrozenBalance(balanceChanges, highIssueKey, frozenBalanceChange{
+		recordFrozenBalance(balanceChanges, highIssueKey, beforeSign < 0 || afterSign < 0, frozenBalanceChange{
 			lineData:          afterRS,
 			balanceChangeSign: -balanceChangeSign,
 		})
@@ -310,7 +312,9 @@ func checkTransfersNotFrozen(
 			continue
 		}
 
-		// Validate this issuer's changes.
+		if rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_5_0) && !changes.hasIssuerLeg {
+			continue
+		}
 		if v := validateFrozenIssuerChanges(issuerAcct, changes, tx, enforce, loanDefaultExemption, fixCleanup3_4_0); v != nil {
 			return v
 		}
@@ -421,6 +425,7 @@ func findLoanDefaultFreezeExemption(tx Transaction, view ReadView, rules *amendm
 func recordFrozenBalance(
 	balanceChanges map[frozenIssueKey]*frozenIssuerChanges,
 	key frozenIssueKey,
+	issuerLeg bool,
 	change frozenBalanceChange,
 ) {
 	changes, ok := balanceChanges[key]
@@ -428,6 +433,7 @@ func recordFrozenBalance(
 		changes = &frozenIssuerChanges{}
 		balanceChanges[key] = changes
 	}
+	changes.hasIssuerLeg = changes.hasIssuerLeg || issuerLeg
 	if change.balanceChangeSign < 0 {
 		changes.senders = append(changes.senders, change)
 	} else {

@@ -2,7 +2,6 @@ package adaptor
 
 import (
 	"context"
-	"sync"
 	"testing"
 	"time"
 
@@ -12,27 +11,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// scRecordingSender records broadcast status changes; any other
-// consensusNetwork method panics via the nil embedded interface.
-type scRecordingSender struct {
-	consensusNetwork
-	mu  sync.Mutex
-	scs []*message.StatusChange
-}
-
-func (s *scRecordingSender) BroadcastStatusChange(sc *message.StatusChange) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.scs = append(s.scs, sc)
-	return nil
-}
-
-func (s *scRecordingSender) events() []message.NodeEvent {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]message.NodeEvent, len(s.scs))
-	for i, sc := range s.scs {
-		out[i] = sc.NewEvent
+func statusEvents(net *fakeNetwork) []message.NodeEvent {
+	calls := net.calls("BroadcastStatusChange")
+	out := make([]message.NodeEvent, 0, len(calls))
+	for _, c := range calls {
+		out = append(out, c.value.(*message.StatusChange).NewEvent)
 	}
 	return out
 }
@@ -42,9 +25,9 @@ func (s *scRecordingSender) events() []message.NodeEvent {
 // entering wrongLedger itself announces LOST_SYNC (the engine pins without
 // running rounds, so no phase-driven status would go out).
 func TestStatusChange_WrongLedgerSubstitutesLostSync(t *testing.T) {
-	sender := &scRecordingSender{}
+	net := &fakeNetwork{}
 	svc := newTestLedgerService(t)
-	a := New(Config{LedgerService: svc, Sender: sender})
+	a := New(Config{LedgerService: svc, Sender: net})
 
 	_, err := svc.AcceptLedger(context.TODO())
 	require.NoError(t, err)
@@ -59,14 +42,14 @@ func TestStatusChange_WrongLedgerSubstitutesLostSync(t *testing.T) {
 		message.NodeEventLostSync, // wrongLedger entry
 		message.NodeEventLostSync, // substituted for CLOSING_LEDGER
 		message.NodeEventLostSync, // substituted for ACCEPTED_LEDGER
-	}, sender.events())
+	}, statusEvents(net))
 
 	// Recovery restores the normal events.
 	a.OnModeChange(consensus.ModeWrongLedger, consensus.ModeObserving)
 	a.OnPhaseChange(consensus.PhaseOpen, consensus.PhaseEstablish)
 	a.OnPhaseChange(consensus.PhaseEstablish, consensus.PhaseAccepted)
 
-	events := sender.events()
+	events := statusEvents(net)
 	require.Len(t, events, 5)
 	assert.Equal(t, message.NodeEventClosingLedger, events[3])
 	assert.Equal(t, message.NodeEventAcceptedLedger, events[4])
@@ -89,7 +72,7 @@ func TestStatusChange_WrongLedgerDemotionPolicy(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			svc := newTestLedgerService(t)
-			a := New(Config{LedgerService: svc, Sender: &scRecordingSender{}})
+			a := New(Config{LedgerService: svc, Sender: &fakeNetwork{}})
 			a.SetOperatingMode(tt.initial)
 
 			a.OnModeChange(consensus.ModeObserving, tt.newMode)
@@ -101,7 +84,7 @@ func TestStatusChange_WrongLedgerDemotionPolicy(t *testing.T) {
 
 func TestStatusChange_WrongLedgerBlocksStaleOperatingModePromotion(t *testing.T) {
 	svc := newTestLedgerService(t)
-	a := New(Config{LedgerService: svc, Sender: &scRecordingSender{}})
+	a := New(Config{LedgerService: svc, Sender: &fakeNetwork{}})
 	a.SetOperatingMode(consensus.OpModeFull)
 	a.OnModeChange(consensus.ModeProposing, consensus.ModeWrongLedger)
 
@@ -123,7 +106,7 @@ func TestStatusChange_WrongLedgerBlocksStaleOperatingModePromotion(t *testing.T)
 
 func TestStatusChange_WrongLedgerDoesNotOverwriteConcurrentDisconnect(t *testing.T) {
 	svc := newTestLedgerService(t)
-	a := New(Config{LedgerService: svc, Sender: &scRecordingSender{}})
+	a := New(Config{LedgerService: svc, Sender: &fakeNetwork{}})
 	a.SetOperatingMode(consensus.OpModeFull)
 
 	a.mu.Lock()
@@ -140,7 +123,7 @@ func TestStatusChange_WrongLedgerDoesNotOverwriteConcurrentDisconnect(t *testing
 	}()
 	require.Eventually(t, func() bool {
 		return consensus.Mode(a.consensusMode.Load()) == consensus.ModeWrongLedger
-	}, time.Second, time.Millisecond)
+	}, progressTimeout, time.Millisecond)
 
 	a.setOperatingModeLocked(consensus.OpModeDisconnected)
 	a.mu.Unlock()
@@ -148,7 +131,7 @@ func TestStatusChange_WrongLedgerDoesNotOverwriteConcurrentDisconnect(t *testing
 
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("OnModeChange did not complete")
 	}
 	require.Equal(t, consensus.OpModeDisconnected, a.GetOperatingMode())
@@ -158,17 +141,16 @@ func TestStatusChange_WrongLedgerDoesNotOverwriteConcurrentDisconnect(t *testing
 // like rippled's switchLastClosedLedger message, no status or validated-range
 // fields.
 func TestStatusChange_OnLedgerSwitchedPayload(t *testing.T) {
-	sender := &scRecordingSender{}
+	net := &fakeNetwork{}
 	svc := newTestLedgerService(t)
-	a := New(Config{LedgerService: svc, Sender: sender})
+	a := New(Config{LedgerService: svc, Sender: net})
 
 	l := stubLedger{id: consensus.LedgerID{0xAA}, seq: 42, parentID: consensus.LedgerID{0xBB}}
 	a.OnLedgerSwitched(l)
 
-	sender.mu.Lock()
-	defer sender.mu.Unlock()
-	require.Len(t, sender.scs, 1)
-	sc := sender.scs[0]
+	calls := net.calls("BroadcastStatusChange")
+	require.Len(t, calls, 1)
+	sc := calls[0].value.(*message.StatusChange)
 	assert.Equal(t, message.NodeEventSwitchedLedger, sc.NewEvent)
 	assert.Equal(t, uint32(42), sc.LedgerSeq)
 	assert.Equal(t, l.id[:], sc.LedgerHash)
@@ -183,9 +165,9 @@ func TestStatusChange_OnLedgerSwitchedPayload(t *testing.T) {
 // record, as rippled's notify() sends none) and advertises the range we
 // durably serve — clamped up to the online-delete floor, not genesis..tip.
 func TestStatusChange_OmitsNewStatusAdvertisesServedRange(t *testing.T) {
-	sender := &scRecordingSender{}
+	net := &fakeNetwork{}
 	svc := adg_newNonStandaloneService(t)
-	a := New(Config{LedgerService: svc, Sender: sender})
+	a := New(Config{LedgerService: svc, Sender: net})
 
 	parent := svc.GetClosedLedger()
 	require.NotNil(t, parent)
@@ -195,10 +177,9 @@ func TestStatusChange_OmitsNewStatusAdvertisesServedRange(t *testing.T) {
 
 	a.OnPhaseChange(consensus.PhaseOpen, consensus.PhaseEstablish)
 
-	sender.mu.Lock()
-	defer sender.mu.Unlock()
-	require.Len(t, sender.scs, 1)
-	sc := sender.scs[0]
+	calls := net.calls("BroadcastStatusChange")
+	require.Len(t, calls, 1)
+	sc := calls[0].value.(*message.StatusChange)
 	assert.Equal(t, message.NodeEventClosingLedger, sc.NewEvent)
 	assert.Equal(t, message.NodeStatus(0), sc.NewStatus)
 	assert.Equal(t, closedSeq, sc.LedgerSeq)

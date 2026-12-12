@@ -16,6 +16,7 @@ func TestRecoveryHeaderDiscoveryAndAvailabilityPreservePreparedSuccessors(t *tes
 	armStandardReplayTestPipeline(t, r, a, sender, links)
 	completeStandardReplayTestLink(t, r, links[2])
 	completeStandardReplayTestLink(t, r, links[0])
+	drainStandardReplayTestPipeline(t, r)
 	svc.PromoteStoredValidatedLedgerAt(links[0].seq, links[0].hash, links[0].ledger.CloseTime())
 	require.Equal(t, links[0].hash, svc.GetValidatedLedger().Hash())
 
@@ -25,7 +26,7 @@ func TestRecoveryHeaderDiscoveryAndAvailabilityPreservePreparedSuccessors(t *tes
 	require.False(t, prepared.readyAt.IsZero())
 	requests := len(sender.legacyCalls())
 	r.catchupReplay.recordValidationCatchupTarget(links[2].seq, links[2].hash, 7, catchupSourceQuorum)
-	require.True(t, r.catchupReplay.startHeaderParentDiscovery(links[0].ledger, links[2].seq, links[2].hash, 7, catchupSourceQuorum))
+	require.True(t, r.catchupReplay.headerDiscovery.Start(links[0].ledger.Sequence(), links[0].ledger.Hash(), quorumTarget(links[2]), 7))
 	for i := 2; i >= 1; i-- {
 		sendTestHeaderReply(t, r, 7, links[i])
 	}
@@ -48,6 +49,7 @@ func TestRecoveryHeaderDiscoveryAndAvailabilityPreservePreparedSuccessors(t *tes
 	require.NotNil(t, acquisition)
 	require.True(t, acquisition.TransactionOnly())
 	completeStandardReplayTestLink(t, r, links[1])
+	drainStandardReplayTestPipeline(t, r)
 	for _, link := range links {
 		stored, err := svc.GetLedgerByHash(link.hash)
 		require.NoError(t, err)

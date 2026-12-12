@@ -1,11 +1,10 @@
 package handlers
 
 import (
-	"encoding/hex"
 	"encoding/json"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
+	"github.com/LeJamon/go-xrpl/protocol"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
@@ -93,9 +92,9 @@ func (m *VaultInfoMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 	issuanceID := keylet.MakeMPTID(issuance.Sequence, issuer)
 	vaultDecoded := vault.ToMap()
 	mptIssuanceDecoded := issuance.ToMap()
-	vaultDecoded["index"] = strings.ToUpper(hex.EncodeToString(vaultKey[:]))
-	mptIssuanceDecoded["index"] = strings.ToUpper(hex.EncodeToString(mptIssuanceKey[:]))
-	mptIssuanceDecoded["mpt_issuance_id"] = strings.ToUpper(hex.EncodeToString(issuanceID[:]))
+	vaultDecoded["index"] = protocol.UpperHex(vaultKey[:])
+	mptIssuanceDecoded["index"] = protocol.UpperHex(mptIssuanceKey[:])
+	mptIssuanceDecoded["mpt_issuance_id"] = protocol.UpperHex(issuanceID[:])
 	vaultDecoded["shares"] = mptIssuanceDecoded
 	response["vault"] = vaultDecoded
 	return response, nil
@@ -107,11 +106,11 @@ func parseVaultInfoKey(params map[string]json.RawMessage) ([32]byte, *rpcerrors.
 	seqRaw, hasSeq := params["seq"]
 
 	if hasVaultID && !hasOwner && !hasSeq {
-		vaultID, ok := rawJSONString(vaultIDRaw)
+		vaultID, ok := strictJsonCppString(vaultIDRaw)
 		if !ok {
 			return [32]byte{}, rpcerrors.RpcErrorExpectedField("vault_id", "hex string")
 		}
-		vaultKey, ok := parseVaultInfoID(vaultID)
+		vaultKey, ok := parseUint256Hex(vaultID)
 		if !ok {
 			return [32]byte{}, rpcerrors.RpcErrorExpectedField("vault_id", "hex string")
 		}
@@ -119,7 +118,7 @@ func parseVaultInfoKey(params map[string]json.RawMessage) ([32]byte, *rpcerrors.
 	}
 
 	if !hasVaultID && hasOwner && hasSeq {
-		owner, ok := rawJSONString(ownerRaw)
+		owner, ok := strictJsonCppString(ownerRaw)
 		if !ok {
 			return [32]byte{}, rpcerrors.RpcErrorActMalformed("Invalid field 'owner', not AccountID.")
 		}
@@ -135,22 +134,6 @@ func parseVaultInfoKey(params map[string]json.RawMessage) ([32]byte, *rpcerrors.
 	}
 
 	return [32]byte{}, rpcerrors.RpcErrorInvalidParams("Must specify either 'vault_id' or both 'owner' and 'seq'.")
-}
-
-func parseVaultInfoID(value string) ([32]byte, bool) {
-	var key [32]byte
-	if value == "0" {
-		return key, true
-	}
-	if len(value) != 64 {
-		return key, false
-	}
-	decoded, err := hex.DecodeString(value)
-	if err != nil {
-		return key, false
-	}
-	copy(key[:], decoded)
-	return key, true
 }
 
 func vaultInfoLedgerFields(ledger types.LedgerReader, validated bool) map[string]any {

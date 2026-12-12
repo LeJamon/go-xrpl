@@ -327,6 +327,8 @@ type Aggregator struct {
 	// after verification and before the commit-time recheck.
 	beforeListCommit func()
 
+	saveRevocation func(raw []byte) error
+
 	logger *slog.Logger
 
 	// bcaster is the overlay/encoder surface BroadcastLatest delivers
@@ -392,8 +394,10 @@ type Config struct {
 	StaticValidatorCount int
 	ValidatorManifests   *manifest.Cache
 	PublisherManifests   *manifest.Cache
-	Clock                func() time.Time
-	Logger               *slog.Logger
+	// SaveRevocation persists an accepted publisher revocation at once.
+	SaveRevocation func(raw []byte) error
+	Clock          func() time.Time
+	Logger         *slog.Logger
 }
 
 // New constructs an Aggregator from the operator-supplied config.
@@ -490,6 +494,7 @@ func New(cfg Config) (*Aggregator, error) {
 		publisherManifests:   publisherManifests,
 		threshold:            threshold,
 		staticValidatorCount: staticValidatorCount,
+		saveRevocation:       cfg.SaveRevocation,
 		clock:                clock,
 		logger:               logger,
 		peerSeq:              make(map[uint64]map[PublisherKey]uint32),

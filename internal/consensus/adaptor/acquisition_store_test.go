@@ -494,9 +494,8 @@ func TestRouterAcquisitionOptionsUseScopedDurableStore(t *testing.T) {
 	require.NoError(t, base.StoreBatch(t.Context(), entries))
 	base.clearCached()
 
-	router := newTestRouter(nil, nil, nil)
-	router.SetAcquisitionFamily(base)
-	headerData := header.AddRaw(header.LedgerHeader{LedgerIndex: 88, AccountHash: rootHash}, false)
+	router := NewRouter(nil, nil, nil, withAcquisitionFamily(base))
+	headerData := header.AddRaw(header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 88, AccountHash: rootHash}, false)
 	ledgerHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 
 	acquired := inbound.New(ledgerHash, 88, 7, serveTestLogger(), router.catchupReplay.acquisitionOpts()...)
@@ -811,7 +810,7 @@ func TestAcquisitionStoreScopePromoteWaitsForAdmittedWrite(t *testing.T) {
 		defer lane.pendingMu.RUnlock()
 		_, ok := lane.pending[pendingAcquisitionKey{scope: scope.id, hash: second.Hash}]
 		return ok
-	}, time.Second, time.Millisecond)
+	}, progressTimeout, time.Millisecond)
 	promoteDone := make(chan error, 1)
 	go func() {
 		_, err := scope.Promote(t.Context())
@@ -855,7 +854,7 @@ func TestAcquisitionStoreScopeCheckpointWaitsForAdmittedWrite(t *testing.T) {
 		defer lane.pendingMu.RUnlock()
 		_, ok := lane.pending[pendingAcquisitionKey{scope: scope.id, hash: second.Hash}]
 		return ok
-	}, time.Second, time.Millisecond)
+	}, progressTimeout, time.Millisecond)
 
 	checkpointDone := make(chan error, 1)
 	go func() {
@@ -896,7 +895,7 @@ func TestAcquisitionStoreLaneStopCancelsBlockedWrites(t *testing.T) {
 	}()
 	select {
 	case <-stopped:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("stop did not cancel the blocked write")
 	}
 }
@@ -925,7 +924,7 @@ func TestAcquisitionStoreLaneStopDrainsQueuedWrites(t *testing.T) {
 	close(base.blockFirst)
 	select {
 	case <-stopped:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("stop did not finish after draining queued persistence")
 	}
 
@@ -939,10 +938,8 @@ func TestAcquisitionStoreLaneStopDrainsQueuedWrites(t *testing.T) {
 
 func TestRouterAcquisitionStoreLifecycle(t *testing.T) {
 	inbox := make(chan *peermanagement.InboundMessage)
-	router := newTestRouter(nil, nil, inbox)
 	base := newAcquisitionStoreTestFamily()
-	router.SetAcquisitionFamily(base)
-	require.Same(t, router.catchupReplay.acquisitionStore, router.catchupReplay.acquisitionFamily)
+	router := NewRouter(nil, nil, inbox, withAcquisitionFamily(base))
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
@@ -954,11 +951,11 @@ func TestRouterAcquisitionStoreLifecycle(t *testing.T) {
 		router.catchupReplay.acquisitionStore.lifecycleMu.RLock()
 		defer router.catchupReplay.acquisitionStore.lifecycleMu.RUnlock()
 		return router.catchupReplay.acquisitionStore.done != nil
-	}, time.Second, time.Millisecond)
+	}, progressTimeout, time.Millisecond)
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("router did not drain acquisition persistence on shutdown")
 	}
 	router.catchupReplay.acquisitionStore.lifecycleMu.RLock()
@@ -970,8 +967,7 @@ func TestRouterAcquisitionStoreLifecycle(t *testing.T) {
 func TestCompleteInboundLedgerDiscardsItsOwnPersistenceFailure(t *testing.T) {
 	base := newAcquisitionStoreTestFamily()
 	base.failFirst = true
-	router := newTestRouter(nil, nil, make(chan *peermanagement.InboundMessage))
-	router.SetAcquisitionFamily(base)
+	router := NewRouter(nil, nil, make(chan *peermanagement.InboundMessage), withAcquisitionFamily(base))
 	router.catchupReplay.acquisitionStore.start(t.Context())
 	defer router.catchupReplay.acquisitionStore.stopDrain()
 
@@ -988,8 +984,7 @@ func TestCompleteInboundLedgerDiscardsItsOwnPersistenceFailure(t *testing.T) {
 
 func TestCompleteInboundLedgerPromotesResultMapPersistence(t *testing.T) {
 	base := newAcquisitionStoreTestFamily()
-	router := newTestRouter(nil, newTestAdaptor(t), make(chan *peermanagement.InboundMessage))
-	router.SetAcquisitionFamily(base)
+	router := newRouterFixture(t, withAcquisitionFamily(base)).router
 	router.catchupReplay.acquisitionStore.start(t.Context())
 	defer router.catchupReplay.acquisitionStore.stopDrain()
 
@@ -1040,8 +1035,7 @@ func TestCompleteInboundLedgerPromotesResultMapPersistence(t *testing.T) {
 
 func TestStandardReplayReloadsPromotedTransactionMap(t *testing.T) {
 	base := newAcquisitionStoreTestFamily()
-	router := newTestRouter(nil, nil, make(chan *peermanagement.InboundMessage))
-	router.SetAcquisitionFamily(base)
+	router := NewRouter(nil, nil, make(chan *peermanagement.InboundMessage), withAcquisitionFamily(base))
 	router.catchupReplay.acquisitionStore.start(t.Context())
 	defer router.catchupReplay.acquisitionStore.stopDrain()
 
@@ -1073,8 +1067,7 @@ func TestStandardReplayReloadsPromotedTransactionMap(t *testing.T) {
 func TestCompleteInboundLedgerReadyReleasesUnconsumedScopes(t *testing.T) {
 	t.Run("result error", func(t *testing.T) {
 		base := newAcquisitionStoreTestFamily()
-		router := newTestRouter(nil, &Adaptor{}, make(chan *peermanagement.InboundMessage))
-		router.SetAcquisitionFamily(base)
+		router := NewRouter(nil, &Adaptor{}, make(chan *peermanagement.InboundMessage), withAcquisitionFamily(base))
 		router.catchupReplay.acquisitionStore.start(t.Context())
 		defer router.catchupReplay.acquisitionStore.stopDrain()
 
@@ -1089,8 +1082,7 @@ func TestCompleteInboundLedgerReadyReleasesUnconsumedScopes(t *testing.T) {
 
 	t.Run("nil service", func(t *testing.T) {
 		base := newAcquisitionStoreTestFamily()
-		router := newTestRouter(nil, &Adaptor{}, make(chan *peermanagement.InboundMessage))
-		router.SetAcquisitionFamily(base)
+		router := NewRouter(nil, &Adaptor{}, make(chan *peermanagement.InboundMessage), withAcquisitionFamily(base))
 		router.catchupReplay.acquisitionStore.start(t.Context())
 		defer router.catchupReplay.acquisitionStore.stopDrain()
 
@@ -1104,8 +1096,7 @@ func TestCompleteInboundLedgerReadyReleasesUnconsumedScopes(t *testing.T) {
 
 	t.Run("nil adaptor", func(t *testing.T) {
 		base := newAcquisitionStoreTestFamily()
-		router := newTestRouter(nil, nil, make(chan *peermanagement.InboundMessage))
-		router.SetAcquisitionFamily(base)
+		router := NewRouter(nil, nil, make(chan *peermanagement.InboundMessage), withAcquisitionFamily(base))
 		router.catchupReplay.acquisitionStore.start(t.Context())
 		defer router.catchupReplay.acquisitionStore.stopDrain()
 
@@ -1121,7 +1112,7 @@ func TestCompleteInboundLedgerReadyReleasesUnconsumedScopes(t *testing.T) {
 func completedScopedAcquisition(t *testing.T, scope *acquisitionStoreScope, seq uint32) (*inbound.Ledger, [32]byte) {
 	t.Helper()
 	rootHash, rootData, wire := buildSelfHealSourceState(t)
-	hdr := header.LedgerHeader{LedgerIndex: seq, AccountHash: rootHash}
+	hdr := header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: seq, AccountHash: rootHash}
 	headerData := header.AddRaw(hdr, false)
 	ledgerHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 	acquired := inbound.New(ledgerHash, seq, 7, serveTestLogger(), inbound.WithFamily(scope))
@@ -1179,11 +1170,11 @@ func TestRouterRetiresPersistenceOnAbandonedAcquisitionPaths(t *testing.T) {
 			},
 		},
 		{
-			name: "legacy malformed base",
+			name: "rejected ledger header",
 			finish: func(t *testing.T, router *Router, ledger *inbound.Ledger) {
 				require.True(t, router.handleInboundLedgerData(ledger, &message.LedgerData{
 					InfoType: message.LedgerInfoBase,
-					Nodes:    []message.LedgerNode{{NodeData: []byte{1}}},
+					Nodes:    []message.LedgerNode{{NodeData: header.AddRaw(header.LedgerHeader{LedgerIndex: ledger.Seq()}, false)}},
 				}, 7))
 			},
 		},
@@ -1193,14 +1184,14 @@ func TestRouterRetiresPersistenceOnAbandonedAcquisitionPaths(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			base := newAcquisitionStoreTestFamily()
 			base.failFirst = true
-			router := newTestRouter(nil, nil, make(chan *peermanagement.InboundMessage))
-			router.SetAcquisitionFamily(base)
+			router := NewRouter(nil, nil, make(chan *peermanagement.InboundMessage), withAcquisitionFamily(base))
 			router.catchupReplay.acquisitionStore.start(t.Context())
 			defer router.catchupReplay.acquisitionStore.stopDrain()
 
 			scope := router.catchupReplay.acquisitionStore.scope().(*acquisitionStoreScope)
-			hash := [32]byte{0xd0, byte(i)}
-			ledger := inbound.New(hash, uint32(100+i), 7, serveTestLogger(), inbound.WithFamily(scope))
+			seq := uint32(100 + i)
+			hash := header.CalculateHash(header.LedgerHeader{LedgerIndex: seq})
+			ledger := inbound.New(hash, seq, 7, serveTestLogger(), inbound.WithFamily(scope))
 			router.catchupReplay.fetchTracker.Track(ledger)
 			require.NoError(t, scope.StoreBatch(t.Context(), []shamap.FlushEntry{acquisitionEntry(byte(20 + i))}))
 
@@ -1215,8 +1206,7 @@ func TestClearThenStaleResultRetiresLaterPersistenceFailure(t *testing.T) {
 	base := newAcquisitionStoreTestFamily()
 	base.blockFirst = make(chan struct{})
 	base.failFirst = true
-	router := newTestRouter(nil, nil, make(chan *peermanagement.InboundMessage))
-	router.SetAcquisitionFamily(base)
+	router := NewRouter(nil, nil, make(chan *peermanagement.InboundMessage), withAcquisitionFamily(base))
 	router.catchupReplay.acquisitionStore.start(t.Context())
 	defer router.catchupReplay.acquisitionStore.stopDrain()
 
@@ -1234,7 +1224,7 @@ func TestClearThenStaleResultRetiresLaterPersistenceFailure(t *testing.T) {
 	}()
 	select {
 	case <-cleared:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("scope retirement blocked behind persistence")
 	}
 

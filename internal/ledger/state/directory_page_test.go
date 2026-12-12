@@ -12,11 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// stubView is an in-memory LedgerView for exercising the DirInsert/DirRemove
-// page-management logic in isolation. It mirrors the read/write semantics of
-// the production snapshotView (internal/ledger/service/snapshot_view.go): Read
-// returns (nil, nil) on a miss, and Insert/Update both upsert. Keys are taken
-// from keylet.Key only, exactly as the SHAMap-backed view does.
+// stubView keys entries by ledger index. Reads return (nil, nil) on a miss,
+// and both Insert and Update upsert.
 type stubView struct {
 	entries map[[32]byte][]byte
 	rules   *amendment.Rules
@@ -244,7 +241,7 @@ func TestDirInsert_SortsWithinPageAndRejectsDuplicate(t *testing.T) {
 	}
 
 	_, err := DirInsert(v, dir, itemKeyN(3), false, nil)
-	require.Error(t, err, "re-inserting an existing key must fail")
+	require.ErrorIs(t, err, ErrMalformedDirectory)
 	assert.Contains(t, err.Error(), "double insertion")
 }
 
@@ -261,6 +258,8 @@ func TestDirInsert_PreserveOrderAppends(t *testing.T) {
 		_, err := DirInsert(v, dir, itemKeyN(n), true, nil)
 		require.NoErrorf(t, err, "insert %d", n)
 	}
+	_, err := DirInsert(v, dir, itemKeyN(order[0]), true, nil)
+	require.ErrorIs(t, err, ErrMalformedDirectory)
 
 	root := v.page(t, dir, 0)
 	require.Len(t, root.Indexes, len(order))
@@ -687,22 +686,26 @@ func TestEmptyDirDeleteRejectsMalformedChain(t *testing.T) {
 			assert.True(t, v.hasPage(dir, 0))
 		})
 	}
+}
 
-	t.Run("missing legacy last page", func(t *testing.T) {
-		v := newStubView()
-		dir := testDir()
-		root := &DirectoryNode{RootIndex: dir.Key}
-		root.SetIndexNext(1)
-		root.SetIndexPrevious(1)
-		data, err := SerializeDirectoryNode(root, false)
-		require.NoError(t, err)
-		require.NoError(t, v.Insert(dir, data))
+func TestDirectoryOperationsRejectMissingLastPage(t *testing.T) {
+	t.Parallel()
 
-		deleted, err := EmptyDirDelete(v, dir)
-		require.ErrorIs(t, err, ErrMalformedDirectory)
-		assert.False(t, deleted)
-		assert.True(t, v.hasPage(dir, 0))
-	})
+	v := newStubView()
+	dir := testDir()
+	root := &DirectoryNode{RootIndex: dir.Key}
+	root.SetIndexNext(1)
+	root.SetIndexPrevious(1)
+	data, err := SerializeDirectoryNode(root, false)
+	require.NoError(t, err)
+	require.NoError(t, v.Insert(dir, data))
+
+	_, err = DirInsert(v, dir, itemKeyN(1), false, nil)
+	require.ErrorIs(t, err, ErrMalformedDirectory)
+	deleted, err := EmptyDirDelete(v, dir)
+	require.ErrorIs(t, err, ErrMalformedDirectory)
+	assert.False(t, deleted)
+	assert.True(t, v.hasPage(dir, 0))
 }
 
 func TestEmptyDirDeletePropagatesEraseFailure(t *testing.T) {

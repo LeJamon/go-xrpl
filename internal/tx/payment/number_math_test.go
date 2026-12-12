@@ -1,6 +1,7 @@
 package payment
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -22,27 +23,6 @@ func TestPaymentNumberMathUsesRulesScale(t *testing.T) {
 	require.Equal(t, state.MantissaScaleSmall, numberMathForRules(amendment.EmptyRules()).ctx.Scale())
 }
 
-func TestSolveQuadraticEqRetainsRulesScale(t *testing.T) {
-	small := legacyNumberMath()
-	large := numberMath{ctx: state.NewNumberContext(state.MantissaScaleLarge, true)}
-
-	coefficients := func(m numberMath) (state.XRPLNumber, state.XRPLNumber, state.XRPLNumber) {
-		three := m.int(3)
-		return m.int(2).Div(three), m.int(1).Div(three), m.int(-1).Div(three)
-	}
-
-	a, b, c := coefficients(small)
-	smallRoot := solveQuadraticEq(small, a, b, c)
-	a, b, c = coefficients(large)
-	largeRoot := solveQuadraticEq(large, a, b, c)
-
-	require.Equal(t, state.MantissaScaleSmall, smallRoot.MantissaScale())
-	require.Equal(t, state.MantissaScaleLarge, largeRoot.MantissaScale())
-	require.Equal(t, "0.5000000000000002", smallRoot.String())
-	require.Equal(t, "0.5000000000000000002", largeRoot.String())
-	require.False(t, smallRoot.Equal(largeRoot))
-}
-
 func TestAMMQualityFunctionKeepsNumberContext(t *testing.T) {
 	m := numberMath{ctx: state.NewNumberContext(state.MantissaScaleLarge, true)}
 	poolGets := state.NewXRPAmountFromInt(10_000_000)
@@ -53,4 +33,111 @@ func TestAMMQualityFunctionKeepsNumberContext(t *testing.T) {
 	require.Equal(t, state.MantissaScaleLarge, qf.math.ctx.Scale())
 	require.Equal(t, state.MantissaScaleLarge, qf.m.MantissaScale())
 	require.Equal(t, state.MantissaScaleLarge, qf.b.MantissaScale())
+}
+
+func TestSwapAssetOutHoldsIOUPoolDifferenceAtAmountPrecision(t *testing.T) {
+	poolIn := tx.NewIssuedAmount(1_880_051_756_854_046, -11, "EUR", "issuer")
+	poolOut := tx.NewIssuedAmount(1_998_385_446_589_576, -11, "USD", "issuer")
+
+	tests := []struct {
+		name         string
+		scale        state.MantissaScale
+		outMantissa  int64
+		wantMantissa int64
+	}{
+		{name: "Small", scale: state.MantissaScaleSmall, outMantissa: 7_887_908_752_435_770, wantMantissa: 7_431_116_083_612_777},
+		{name: "Large", scale: state.MantissaScaleLarge, outMantissa: 7_887_908_752_435_770, wantMantissa: 7_431_116_083_607_692},
+		{name: "Large/DifferenceRoundedDown", scale: state.MantissaScaleLarge, outMantissa: 7_887_908_752_431_770, wantMantissa: 7_431_116_083_607_692},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			m := numberMath{ctx: state.NewNumberContext(test.scale, true)}
+			assetOut := tx.NewIssuedAmount(test.outMantissa, -15, "USD", "issuer")
+
+			got := swapAssetOut(m, poolIn, poolOut, assetOut, 99)
+			require.Equal(t, tx.NewIssuedAmount(test.wantMantissa, -15, "EUR", "issuer"), got)
+			if test.scale == state.MantissaScaleSmall {
+				require.Equal(t, got, SwapAssetOut(poolIn, poolOut, assetOut, 99))
+			}
+		})
+	}
+}
+
+func TestReduceOfferConvertsAmountTowardsZero(t *testing.T) {
+	tests := []struct {
+		name      string
+		scale     state.MantissaScale
+		wantDrops int64
+	}{
+		{name: "Small", scale: state.MantissaScaleSmall, wantDrops: 12_344_444_333_344_430},
+		{name: "Large", scale: state.MantissaScaleLarge, wantDrops: 12_344_444_333_344_443},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			m := numberMath{ctx: state.NewNumberContext(test.scale, true)}
+			got := reduceOffer(m, state.NewXRPAmountFromInt(12_345_678_901_234_567))
+			require.Equal(t, test.wantDrops, got.Drops())
+		})
+	}
+}
+
+func TestAMMMaxOfferKeepsWideXRPInputUntilLimited(t *testing.T) {
+	poolIn := tx.NewXRPAmount(2_000_000_000_000_000)
+	poolOut := tx.NewIssuedAmount(100, 0, "USD", "issuer")
+	liq := &AMMLiquidity{
+		ammContext: NewAMMContext([20]byte{}, false, numberMathForRules(amendment.EmptyRules()).ctx),
+	}
+	offer := liq.safeMaxOffer(poolIn, poolOut)
+	require.NotNil(t, offer)
+	require.Equal(t, int64(198_000_000_000_000_000), offer.AmountIn().Drops())
+	require.Equal(t, "99", offer.AmountOut().Value())
+}
+
+func TestAMMSwapDenominatorBoundaries(t *testing.T) {
+	m := numberMathForRules(amendment.EmptyRules())
+	xrp := tx.NewXRPAmount(100)
+	usd := tx.NewIssuedAmount(100, 0, "USD", "issuer")
+	more := tx.NewIssuedAmount(101, 0, "USD", "issuer")
+	for _, out := range []tx.Amount{usd, more} {
+		require.Equal(t, int64(state.MaxNativeDrops), swapAssetOut(m, xrp, usd, out, 0).Drops())
+	}
+
+	zero := tx.NewXRPAmount(0)
+	require.True(t, swapAssetIn(m, zero, usd, zero, 0).IsZero())
+
+	minIOU := tx.NewIssuedAmount(1_000_000_000_000_000, -96, "USD", "issuer")
+	poolOut := tx.NewIssuedAmount(1_000_000_000_000_001, -96, "USD", "issuer")
+	require.Equal(t, int64(state.MaxNativeDrops), swapAssetOut(m, xrp, poolOut, minIOU, 0).Drops())
+}
+
+func TestAMMSwapsWithWideIntegralInput(t *testing.T) {
+	const units = int64(10_000_000_000_000_009)
+	poolOut := tx.NewIssuedAmount(1_000_000_000_000_000, 0, "USD", "issuer")
+	half := tx.NewIssuedAmount(500_000_000_000_000, 0, "USD", "issuer")
+	for _, test := range []struct {
+		name        string
+		scale       state.MantissaScale
+		wantOut     tx.Amount
+		wantInUnits int64
+	}{
+		{"Small", state.MantissaScaleSmall, tx.NewIssuedAmount(4_999_999_999_999_995, -1, "USD", "issuer"), units + 1},
+		{"Large", state.MantissaScaleLarge, half, units},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			m := numberMath{ctx: state.NewNumberContext(test.scale, true)}
+			for _, poolIn := range []tx.Amount{
+				tx.NewXRPAmount(units),
+				state.NewMPTAmountWithIssuanceID(units, "issuer", ammMPTID),
+			} {
+				out := swapAssetIn(m, poolIn, poolOut, poolIn, 0)
+				require.Equal(t, test.wantOut, out)
+				in := swapAssetOut(m, poolIn, poolOut, half, 0)
+				require.Equal(t, strconv.FormatInt(test.wantInUnits, 10), in.Value())
+				require.Equal(t, poolIn.IsNative(), in.IsNative())
+				require.Equal(t, poolIn.MPTIssuanceID(), in.MPTIssuanceID())
+			}
+		})
+	}
 }

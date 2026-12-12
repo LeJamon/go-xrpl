@@ -24,7 +24,7 @@ func TestFrozenPivotRecoveryDefersAtCapacityAndRetriesOnePendingIntent(t *testin
 
 	assert.False(t, r.catchupReplay.beginFrozenPivotRecovery(targetSeq, targetHash, 8))
 	assert.Equal(t, generation, r.catchupReplay.standardReplay.generation)
-	assert.False(t, r.catchupReplay.standardReplay.active)
+	assert.False(t, r.catchupReplay.standardReplay.isActive())
 	assert.Same(t, survivor, r.catchupReplay.fetchTracker.Find(survivorHash))
 	r.catchupReplay.acquisitionMu.Lock()
 	assert.Equal(t, frozenPivotPendingIntent{seq: targetSeq, hash: targetHash, peerID: 8}, r.catchupReplay.pendingFrozenPivot)
@@ -38,9 +38,9 @@ func TestFrozenPivotRecoveryDefersAtCapacityAndRetriesOnePendingIntent(t *testin
 	require.Eventually(t, func() bool {
 		r.catchupReplay.acquisitionMu.Lock()
 		defer r.catchupReplay.acquisitionMu.Unlock()
-		return r.catchupReplay.standardReplay.active &&
+		return r.catchupReplay.standardReplay.isActive() &&
 			r.catchupReplay.standardReplay.pivotHash == targetHash
-	}, time.Second, time.Millisecond)
+	}, progressTimeout, time.Millisecond)
 	assert.Equal(t, generation+1, r.catchupReplay.standardReplay.generation)
 	assert.NotNil(t, r.catchupReplay.fetchTracker.Find(targetHash))
 	assert.Len(t, sender.legacyCalls(), 2)
@@ -61,7 +61,7 @@ func TestFrozenPivotRecoveryAdoptsVerifiedKnownSequenceSurvivor(t *testing.T) {
 
 	r.catchupReplay.acquisitionMu.Lock()
 	r.catchupReplay.startLedgerAcquisitionLegacyLocked(pivotSeq, pivotHash, 7)
-	r.catchupReplay.acquisitionMu.Unlock()
+	r.catchupReplay.unlockAcquisition()
 	survivor := r.catchupReplay.fetchTracker.Find(pivotHash)
 	require.NotNil(t, survivor)
 	require.False(t, survivor.TransactionOnly())
@@ -72,7 +72,7 @@ func TestFrozenPivotRecoveryAdoptsVerifiedKnownSequenceSurvivor(t *testing.T) {
 
 	require.True(t, r.catchupReplay.beginFrozenPivotRecovery(targetSeq, targetHash, 8))
 	r.catchupReplay.acquisitionMu.Lock()
-	assert.True(t, r.catchupReplay.standardReplay.active)
+	assert.True(t, r.catchupReplay.standardReplay.isActive())
 	assert.Equal(t, pivotSeq, r.catchupReplay.standardReplay.pivotSeq)
 	assert.Equal(t, pivotHash, r.catchupReplay.standardReplay.pivotHash)
 	assert.Equal(t, targetSeq, r.catchupReplay.standardReplay.targetSeq)
@@ -100,14 +100,12 @@ func TestFrozenPivotRecoveryStartsHeaderDiscoveryForUnknownSurvivorAncestry(t *t
 
 	r.catchupReplay.acquisitionMu.Lock()
 	r.catchupReplay.startLedgerAcquisitionLegacyLocked(pivotSeq, pivotHash, 7)
-	r.catchupReplay.acquisitionMu.Unlock()
+	r.catchupReplay.unlockAcquisition()
 	require.NotNil(t, r.catchupReplay.fetchTracker.Find(pivotHash))
 	r.catchupReplay.recordValidationCatchupTarget(targetSeq, targetHash, 8, catchupSourceQuorum)
 
 	assert.False(t, r.catchupReplay.beginFrozenPivotRecovery(targetSeq, targetHash, 8))
-	r.catchupReplay.headerDiscoveryMu.Lock()
-	discovery := r.catchupReplay.headerDiscovery
-	r.catchupReplay.headerDiscoveryMu.Unlock()
+	discovery := r.catchupReplay.headerDiscovery.session
 	require.NotNil(t, discovery)
 	assert.Equal(t, targetSeq, discovery.targetSeq)
 	assert.Equal(t, targetHash, discovery.targetHash)
@@ -133,7 +131,7 @@ func TestFullStateAdmissionDefersUnrelatedGenericAcquisition(t *testing.T) {
 	admission := r.catchupReplay.admitFullStateLocked(
 		targetSeq, targetHash, 7, fullStateAdmissionCatchup,
 	)
-	r.catchupReplay.acquisitionMu.Unlock()
+	r.catchupReplay.unlockAcquisition()
 
 	assert.Equal(t, fullStateAdmissionDeferred, admission.outcome)
 	assert.Same(t, generic, r.catchupReplay.fetchTracker.Find(targetHash))
@@ -154,7 +152,7 @@ func TestPendingFrozenPivotUsesLatestTrustedTarget(t *testing.T) {
 
 	require.True(t, r.catchupReplay.retryPendingFrozenPivot())
 	r.catchupReplay.acquisitionMu.Lock()
-	assert.True(t, r.catchupReplay.standardReplay.active)
+	assert.True(t, r.catchupReplay.standardReplay.isActive())
 	assert.Equal(t, oldSeq, r.catchupReplay.standardReplay.targetSeq)
 	assert.Equal(t, newHash, r.catchupReplay.standardReplay.targetHash)
 	r.catchupReplay.acquisitionMu.Unlock()
@@ -174,7 +172,7 @@ func TestFrozenPivotRecoveryBlocksRegularFullStateDuringActiveSession(t *testing
 	generation := r.catchupReplay.standardReplay.generation
 
 	r.catchupReplay.acquisitionMu.Lock()
-	r.catchupReplay.standardReplay.pivotReady = true
+	r.catchupReplay.standardReplay.phase = standardReplayPivotReady
 	r.catchupReplay.standardReplay.targetSeq = pivotSeq + 1
 	r.catchupReplay.standardReplay.targetHash = targetHash
 	r.catchupReplay.standardReplay.entries[pivotSeq+1] = &standardReplayEntry{
@@ -186,7 +184,7 @@ func TestFrozenPivotRecoveryBlocksRegularFullStateDuringActiveSession(t *testing
 	// validation/consensus caller cannot start a second full-state walk for it.
 	r.catchupReplay.startLedgerAcquisitionLegacyLocked(pivotSeq+1, targetHash, 8)
 	r.catchupReplay.startLedgerAcquisitionLegacyLocked(pivotSeq+1, otherHash, 8)
-	r.catchupReplay.acquisitionMu.Unlock()
+	r.catchupReplay.unlockAcquisition()
 
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(targetHash))
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(otherHash))
@@ -203,7 +201,7 @@ func TestFrozenPivotReplacementAdmissionExplicitlyBypassesReplayOwner(t *testing
 	require.True(t, r.catchupReplay.beginFrozenPivotRecovery(pivotSeq, pivotHash, 7))
 	r.catchupReplay.acquisitionMu.Lock()
 	admission := r.catchupReplay.startFrozenPivotReplacementLocked(pivotSeq+1, replacementHash, 8)
-	r.catchupReplay.acquisitionMu.Unlock()
+	r.catchupReplay.unlockAcquisition()
 
 	assert.Equal(t, fullStateAdmissionStarted, admission.outcome)
 	assert.NotNil(t, admission.acquisition)
@@ -222,7 +220,7 @@ func TestKnownFrozenPivotAdoptionRequiresVerifiedTrustedAncestry(t *testing.T) {
 		r.catchupReplay.recordAcquiredSeqHash(targetSeq, targetHash, pivotHash)
 		r.catchupReplay.recordValidationCatchupTarget(targetSeq, targetHash, 7, catchupSourceQuorum)
 
-		assert.True(t, r.catchupReplay.canAdoptKnownFrozenPivot(pivotSeq, pivotHash, targetSeq, targetHash))
+		assert.True(t, r.catchupReplay.view.AcquiredChainReaches(pivotSeq, pivotHash, targetSeq, targetHash))
 	})
 
 	t.Run("peer target or missing link is rejected", func(t *testing.T) {
@@ -235,7 +233,7 @@ func TestKnownFrozenPivotAdoptionRequiresVerifiedTrustedAncestry(t *testing.T) {
 		// The sequence is nearby, but the intermediate parent link is absent.
 		r.catchupReplay.recordAcquiredSeqHash(targetSeq, targetHash, [32]byte{0xec})
 		r.catchupReplay.recordCatchupTarget(targetSeq, targetHash, 7)
-		assert.False(t, r.catchupReplay.canAdoptKnownFrozenPivot(pivotSeq, pivotHash, targetSeq, targetHash))
+		assert.False(t, r.catchupReplay.view.AcquiredChainReaches(pivotSeq, pivotHash, targetSeq, targetHash))
 
 		// Even a complete link is not adoptable when the current target is only
 		// peer gossip. This uses a fresh coordinator so the target can be reset.
@@ -246,7 +244,7 @@ func TestKnownFrozenPivotAdoptionRequiresVerifiedTrustedAncestry(t *testing.T) {
 		targetHash2 := [32]byte{0xee}
 		r2.catchupReplay.recordAcquiredSeqHash(targetSeq2, targetHash2, pivotHash2)
 		r2.catchupReplay.recordCatchupTarget(targetSeq2, targetHash2, 7)
-		assert.False(t, r2.catchupReplay.canAdoptKnownFrozenPivot(pivotSeq2, pivotHash2, targetSeq2, targetHash2))
+		assert.False(t, r2.catchupReplay.view.AcquiredChainReaches(pivotSeq2, pivotHash2, targetSeq2, targetHash2))
 	})
 }
 
@@ -271,10 +269,10 @@ func TestFullStateAdmissionRejectsConflictingKnownSequence(t *testing.T) {
 	require.NotNil(t, original)
 	c.acquisitionMu.Lock()
 	admission := c.admitFullStateLocked(seq+1, hash, 7, fullStateAdmissionCatchup)
-	c.acquisitionMu.Unlock()
+	c.unlockAcquisition()
 	assert.Equal(t, fullStateAdmissionRejected, admission.outcome)
 	assert.Equal(t, seq, original.Seq())
-	assert.False(t, c.standardReplay.active)
+	assert.False(t, c.standardReplay.isActive())
 }
 
 func TestPendingFrozenPivotPrefersTrustedTargetOverHigherPendingSequence(t *testing.T) {

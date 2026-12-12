@@ -102,28 +102,29 @@ func TestLedgerSpecificFlags(t *testing.T) {
 		// ltSPONSORSHIP
 		{"LsfSponsorshipRequireSignForFee", LsfSponsorshipRequireSignForFee, 0x00010000},
 		{"LsfSponsorshipRequireSignForReserve", LsfSponsorshipRequireSignForReserve, 0x00020000},
+
+		// ltLOAN_BROKER
+		{"LsfLoanBrokerPrivate", LsfLoanBrokerPrivate, 0x00010000},
 	}
 
+	oracle := readOracleLedgerFlags(t)
 	for _, tt := range tests {
 		if tt.got != tt.want {
 			t.Errorf("%s = 0x%08X, want 0x%08X", tt.name, tt.got, tt.want)
 		}
-	}
-
-	oracle := readOracleLedgerFlags(t)
-	if len(oracle) != len(tests) {
-		t.Fatalf("rippled has %d ledger flags, Go has %d", len(oracle), len(tests))
-	}
-	for _, tt := range tests {
 		oracleName := strings.ToLower(tt.name[:1]) + tt.name[1:]
 		want, ok := oracle[oracleName]
 		if !ok {
-			t.Errorf("%s is absent from rippled LedgerFormats.h", tt.name)
+			t.Errorf("%s is duplicated in the test table or absent from rippled LedgerFormats.h", tt.name)
 			continue
 		}
 		if tt.got != want {
 			t.Errorf("%s = 0x%08X, rippled = 0x%08X", tt.name, tt.got, want)
 		}
+		delete(oracle, oracleName)
+	}
+	for name := range oracle {
+		t.Errorf("rippled flag %s is missing from the Go flag table", name)
 	}
 }
 

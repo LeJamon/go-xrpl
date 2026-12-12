@@ -175,7 +175,6 @@ func (s *Service) runSpeculativeSuccessors() {
 				} else if err = j.ctx.Err(); err == nil {
 					s.openLedgerView = p.openView
 					s.txQueue = p.queue
-					s.tickLoadFeeLocked()
 					s.speculativeSuccessor = nil
 					published = true
 				}

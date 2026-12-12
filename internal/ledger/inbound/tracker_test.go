@@ -91,6 +91,9 @@ func trackerHistoryCounts(tr *Tracker) (terminal, failures int) {
 // bytes and rejects a mismatch (mirroring rippled's takeHeader), so tests
 // driving a real acquisition must request the header's true byte-level hash.
 func encodeHeader(h header.LedgerHeader) (data []byte, hash [32]byte) {
+	if h.CloseTimeResolution == 0 {
+		h.CloseTimeResolution = 30
+	}
 	data = header.AddRaw(h, false)
 	return data, sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), data)
 }
@@ -627,7 +630,7 @@ func TestTracker_InfoUsesCachedFrontierWithoutStoreReads(t *testing.T) {
 		if !ok || len(needed) == 0 {
 			t.Fatalf("cached state frontier missing: %#v", entry)
 		}
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(progressTimeout):
 		t.Fatal("fetch_info blocked on a backing-store traversal")
 	}
 	select {
@@ -703,12 +706,12 @@ func TestTracker_InfoDoesNotWaitForWorkerStoreRead(t *testing.T) {
 	}()
 	select {
 	case <-applied:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("state reply application performed a backing-store completeness walk")
 	}
 	select {
 	case <-family.entered:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("state worker did not block in the backing store")
 	}
 
@@ -720,7 +723,7 @@ func TestTracker_InfoDoesNotWaitForWorkerStoreRead(t *testing.T) {
 		if !ok || entry["have_header"] != true {
 			t.Fatalf("cached acquisition snapshot missing: %#v", info)
 		}
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(progressTimeout):
 		t.Fatal("fetch_info waited for the worker's backing-store read")
 	}
 
@@ -730,7 +733,7 @@ func TestTracker_InfoDoesNotWaitForWorkerStoreRead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("state worker did not resume")
 	}
 }
@@ -921,4 +924,8 @@ func TestTracker_FailedEntryCarriesRichShape(t *testing.T) {
 	if _, hasPeers := entry["peers"]; hasPeers {
 		t.Errorf("failed entry must not report peers, got %#v", entry)
 	}
+}
+
+func NewTracker() *Tracker {
+	return NewTrackerWithClockAndSweepInterval(SystemClock, defaultTrackerSweepInterval)
 }

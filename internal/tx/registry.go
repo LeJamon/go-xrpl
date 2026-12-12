@@ -12,34 +12,46 @@ import (
 // ErrUnknownTransactionType is returned when a transaction type is unknown
 var ErrUnknownTransactionType = errors.New("unknown transaction type")
 
-// registry holds all registered transaction type factories
 var (
 	registryMu sync.RWMutex
-	registry   = make(map[Type]func() Transaction)
+	registry   = make(map[Type]Descriptor)
 )
 
-// Register registers a transaction type factory. Called from init() in each
-// transaction type file. Panics on duplicate registration so a copy-paste bug
-// that swaps one tx type's behavior for another's fails loudly at init time
-// instead of silently overwriting.
-func Register(t Type, factory func() Transaction) {
+// Register records a transaction type's descriptor. It panics on a duplicate
+// type or an incomplete or inconsistent descriptor, so a forgotten attribute
+// fails at startup instead of silently taking a default.
+func Register(d Descriptor) {
+	if err := d.validate(); err != nil {
+		panic(fmt.Sprintf("tx: invalid descriptor for transaction type %d (%s): %v", d.Type, d.Type.String(), err))
+	}
 	registryMu.Lock()
 	defer registryMu.Unlock()
-	if _, exists := registry[t]; exists {
-		panic(fmt.Sprintf("tx: transaction type %d (%s) already registered", t, t.String()))
+	if _, exists := registry[d.Type]; exists {
+		panic(fmt.Sprintf("tx: transaction type %d (%s) already registered", d.Type, d.Type.String()))
 	}
-	registry[t] = factory
+	registry[d.Type] = d
 }
 
-// NewFromType creates a new transaction of the given type using the registered factory.
-func NewFromType(txType Type) (Transaction, error) {
+func Lookup(t Type) (Descriptor, bool) {
 	registryMu.RLock()
-	factory, ok := registry[txType]
+	d, ok := registry[t]
 	registryMu.RUnlock()
+	return d, ok
+}
+
+// PrivilegesOf returns the privileges declared for txType; an unregistered
+// type has none.
+func PrivilegesOf(txType Type) Privilege {
+	d, _ := Lookup(txType)
+	return d.Privileges
+}
+
+func NewFromType(txType Type) (Transaction, error) {
+	d, ok := Lookup(txType)
 	if !ok {
 		return nil, ErrUnknownTransactionType
 	}
-	return factory(), nil
+	return d.New(), nil
 }
 
 // FromJSON creates a Transaction from a JSON object
@@ -55,18 +67,18 @@ func FromJSON(data []byte) (Transaction, error) {
 	if !ok {
 		return nil, ErrUnknownTransactionType
 	}
+	var fields map[string]any
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, err
+	}
 	if txType == TypeBatch {
-		var fields map[string]any
-		if err := json.Unmarshal(data, &fields); err != nil {
-			return nil, err
-		}
 		if reason := batchMapConstructionChecksFailureReason(fields); reason != "" {
 			return nil, ter.Errorf(ter.TemMALFORMED, "%s", reason)
 		}
 	}
-	presentFields, err := jsonPresentFields(data)
-	if err != nil {
-		return nil, err
+	presentFields := make(map[string]bool, len(fields))
+	for name := range fields {
+		presentFields[name] = true
 	}
 	if txType == TypeClawback {
 		if err := checkTemplate(txType, presentFields); err != nil {
@@ -79,11 +91,19 @@ func FromJSON(data []byte) (Transaction, error) {
 		return nil, err
 	}
 
+	if arrayElementsFailure(fields) != "" {
+		data, err = json.Marshal(projectLegacyArrayFields(fields))
+		if err != nil {
+			return nil, err
+		}
+	}
 	if err := json.Unmarshal(data, tx); err != nil {
 		return nil, err
 	}
 	tx.GetCommon().SetPresentFields(presentFields)
-
+	if err := saveLegacyArrayFields(tx, fields); err != nil {
+		return nil, err
+	}
 	return tx, nil
 }
 
@@ -105,6 +125,7 @@ func ToJSON(tx Transaction) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	tx.GetCommon().restoreArrayFields(flat)
 	return json.Marshal(flat)
 }
 

@@ -4,6 +4,7 @@ import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 )
 
@@ -32,75 +33,8 @@ func offerNativeDropsWithNumberContext(
 	))
 }
 
-// offerDivRound divides num by den using rippled's divRound (non-strict)
-// algorithm with native-aware canonicalization. The muldiv and IOU-overflow
-// canonicalize core is shared with the state package; the native (XRP-drops)
-// path and the zero-returns-zero contract are offer-layer specifics.
-func offerDivRound(num, den tx.Amount, native bool, currency, issuer string, roundUp bool) tx.Amount {
-	return offerDivRoundWithNumberContext(
-		num,
-		den,
-		native,
-		currency,
-		issuer,
-		roundUp,
-		state.NewNumberContext(state.MantissaScaleSmall, false),
-	)
-}
-
-func offerDivRoundWithNumberContext(
-	num, den tx.Amount,
-	native bool,
-	currency, issuer string,
-	roundUp bool,
-	numberContext state.NumberContext,
-) tx.Amount {
-	if den.IsZero() || num.IsZero() {
-		if native {
-			return tx.NewXRPAmount(0)
-		}
-		return tx.NewIssuedAmount(0, -100, currency, issuer)
-	}
-	numVal, numOff := state.PrepareMulDivOperand(num)
-	denVal, denOff := state.PrepareMulDivOperand(den)
-	resultNegative := num.IsNegative() != den.IsNegative()
-	addSlop := resultNegative != roundUp
-
-	amount := state.DivMantissas(numVal, denVal, addSlop)
-	offset := numOff - denOff - 17
-	if native {
-		return offerNativeDropsWithNumberContext(amount, offset, resultNegative, roundUp, addSlop, false, numberContext)
-	}
-	if addSlop {
-		amount, offset = state.CanonicalizeRoundIOUOverflow(amount, offset)
-	}
-	return state.FinalizeRoundIOUWithNumberContext(
-		amount,
-		offset,
-		resultNegative,
-		roundUp,
-		currency,
-		issuer,
-		0,
-		false,
-		numberContext,
-	)
-}
-
-// offerDivRoundStrict divides num by den using rippled's divRoundStrict
-// algorithm with native-aware canonicalization.
-func offerDivRoundStrict(num, den tx.Amount, native bool, currency, issuer string, roundUp bool) tx.Amount {
-	return offerDivRoundStrictWithNumberContext(
-		num,
-		den,
-		native,
-		currency,
-		issuer,
-		roundUp,
-		state.NewNumberContext(state.MantissaScaleSmall, false),
-	)
-}
-
+// offerDivRoundStrictWithNumberContext divides num by den using rippled's
+// divRoundStrict algorithm with native-aware canonicalization.
 func offerDivRoundStrictWithNumberContext(
 	num, den tx.Amount,
 	native bool,
@@ -113,6 +47,12 @@ func offerDivRoundStrictWithNumberContext(
 			return tx.NewXRPAmount(0)
 		}
 		return tx.NewIssuedAmount(0, -100, currency, issuer)
+	}
+	if numberContext.MPTokensV2Enabled() && (num.IsMPT() || den.IsMPT()) {
+		if native {
+			return tx.NewXRPAmount(state.DivRoundNativeStrictWithNumberContext(num, den, numberContext, roundUp))
+		}
+		return state.DivRoundStrictWithNumberContext(num, den, currency, issuer, numberContext, roundUp)
 	}
 	numVal, numOff := state.PrepareMulDivOperand(num)
 	denVal, denOff := state.PrepareMulDivOperand(den)
@@ -144,20 +84,8 @@ func offerDivRoundStrictWithNumberContext(
 	)
 }
 
-// offerMulRound multiplies v1 by v2 using rippled's mulRound (non-strict)
-// algorithm with native-aware canonicalization.
-func offerMulRound(v1, v2 tx.Amount, native bool, currency, issuer string, roundUp bool) tx.Amount {
-	return offerMulRoundWithNumberContext(
-		v1,
-		v2,
-		native,
-		currency,
-		issuer,
-		roundUp,
-		state.NewNumberContext(state.MantissaScaleSmall, false),
-	)
-}
-
+// offerMulRoundWithNumberContext multiplies v1 by v2 using rippled's mulRound
+// (non-strict) algorithm with native-aware canonicalization.
 func offerMulRoundWithNumberContext(
 	v1, v2 tx.Amount,
 	native bool,
@@ -170,6 +98,12 @@ func offerMulRoundWithNumberContext(
 			return tx.NewXRPAmount(0)
 		}
 		return tx.NewIssuedAmount(0, -100, currency, issuer)
+	}
+	if numberContext.MPTokensV2Enabled() && (v1.IsMPT() || v2.IsMPT()) {
+		if native {
+			return tx.NewXRPAmount(state.MulRoundNativeWithNumberContext(v1, v2, numberContext, roundUp))
+		}
+		return state.MulRoundWithNumberContext(v1, v2, currency, issuer, numberContext, roundUp)
 	}
 	value1, offset1 := state.PrepareMulDivOperand(v1)
 	value2, offset2 := state.PrepareMulDivOperand(v2)
@@ -197,16 +131,6 @@ func offerMulRoundWithNumberContext(
 	)
 }
 
-func offerMulRoundLike(v1, v2, resultAsset tx.Amount, roundUp bool) tx.Amount {
-	return offerMulRoundLikeWithNumberContext(
-		v1,
-		v2,
-		resultAsset,
-		roundUp,
-		state.NewNumberContext(state.MantissaScaleSmall, false),
-	)
-}
-
 func offerMulRoundLikeWithNumberContext(
 	v1, v2, resultAsset tx.Amount,
 	roundUp bool,
@@ -224,16 +148,6 @@ func offerMulRoundLikeWithNumberContext(
 		)
 	}
 	return newMPTAmountLike(resultAsset, state.MulRoundMPTWithNumberContext(v1, v2, numberContext, roundUp))
-}
-
-func offerDivRoundStrictLike(num, den, resultAsset tx.Amount, roundUp bool) tx.Amount {
-	return offerDivRoundStrictLikeWithNumberContext(
-		num,
-		den,
-		resultAsset,
-		roundUp,
-		state.NewNumberContext(state.MantissaScaleSmall, false),
-	)
 }
 
 func offerDivRoundStrictLikeWithNumberContext(
@@ -257,7 +171,7 @@ func offerDivRoundStrictLikeWithNumberContext(
 
 // applyTickSize applies tick size rounding to offer amounts.
 // Reference: rippled CreateOffer.cpp lines 643-685
-func applyTickSize(view tx.LedgerView, takerPays, takerGets tx.Amount, bSell bool, rules *amendment.Rules, numberContexts ...state.NumberContext) (tx.Amount, tx.Amount) {
+func applyTickSize(view tx.LedgerView, takerPays, takerGets tx.Amount, bSell bool, rules *amendment.Rules, numberContexts ...state.NumberContext) (tx.Amount, tx.Amount, ter.Result) {
 	numberContext := tx.NumberContextForRules(rules)
 	if len(numberContexts) > 0 {
 		numberContext = numberContexts[0]
@@ -280,7 +194,7 @@ func applyTickSize(view tx.LedgerView, takerPays, takerGets tx.Amount, bSell boo
 
 	// If no tick size applies, return unchanged
 	if tickSize >= maxTickSize {
-		return takerPays, takerGets
+		return takerPays, takerGets, ter.TesSUCCESS
 	}
 
 	// Apply tick size rounding
@@ -294,6 +208,12 @@ func applyTickSize(view tx.LedgerView, takerPays, takerGets tx.Amount, bSell boo
 			takerPays = multiplyByQuality(takerGets, roundedQuality, takerPays.Currency, takerPays.Issuer, rules, numberContext)
 		}
 	} else if !takerGets.IsMPT() {
+		// A zero quality (in/out underflowed or overflowed) is a division by
+		// zero, which rippled raises as an exception: the transaction is
+		// discarded with tefEXCEPTION.
+		if roundedQuality == 0 {
+			return takerPays, takerGets, ter.TefEXCEPTION
+		}
 		// Round TakerGets
 		takerGets = divideByQualityWithNumberContext(
 			takerPays,
@@ -304,7 +224,7 @@ func applyTickSize(view tx.LedgerView, takerPays, takerGets tx.Amount, bSell boo
 		)
 	}
 
-	return takerPays, takerGets
+	return takerPays, takerGets, ter.TesSUCCESS
 }
 
 // getTickSize returns the tick size for an issuer.

@@ -2,7 +2,6 @@ package adaptor
 
 import (
 	"errors"
-	"sync"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/crypto/sha512half"
@@ -21,93 +20,21 @@ type missingNodeTarget struct {
 	transaction bool
 }
 
-type missingNodeSendCall struct {
-	missingNodeTarget
-	nodeIDs    [][]byte
-	queryDepth uint32
-}
-
-type missingNodeChurnSender struct {
-	noopSender
-	mu           sync.Mutex
-	errs         map[missingNodeTarget]error
-	replacements []uint64
-	calls        []missingNodeSendCall
-}
-
-func (s *missingNodeChurnSender) RequestStateNodes(
-	peerID uint64,
-	_ [32]byte,
-	nodeIDs [][]byte,
-	queryDepth uint32,
-	_ bool,
-) error {
-	return s.record(peerID, false, nodeIDs, queryDepth)
-}
-
-func (s *missingNodeChurnSender) RequestTransactionNodes(
-	peerID uint64,
-	_ [32]byte,
-	nodeIDs [][]byte,
-	queryDepth uint32,
-	_ bool,
-) error {
-	return s.record(peerID, true, nodeIDs, queryDepth)
-}
-
-func (s *missingNodeChurnSender) record(
-	peerID uint64,
-	transaction bool,
-	nodeIDs [][]byte,
-	queryDepth uint32,
-) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	target := missingNodeTarget{peerID: peerID, transaction: transaction}
-	s.calls = append(s.calls, missingNodeSendCall{
-		missingNodeTarget: target,
-		nodeIDs:           append([][]byte(nil), nodeIDs...),
-		queryDepth:        queryDepth,
-	})
-	return s.errs[target]
-}
-
-func (s *missingNodeChurnSender) SelectLedgerPeers(
-	_ [32]byte,
-	_ uint32,
-	excluded []uint64,
-	maxPeers int,
-) []uint64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	skip := make(map[uint64]struct{}, len(excluded))
-	for _, peerID := range excluded {
-		skip[peerID] = struct{}{}
-	}
-	selected := make([]uint64, 0, maxPeers)
-	for _, peerID := range s.replacements {
-		if _, excluded := skip[peerID]; excluded {
-			continue
-		}
-		selected = append(selected, peerID)
-		if len(selected) == maxPeers {
-			break
-		}
-	}
-	return selected
-}
-
-func (s *missingNodeChurnSender) snapshotCalls() []missingNodeSendCall {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]missingNodeSendCall(nil), s.calls...)
-}
-
-func newMissingNodeChurnRouter(t *testing.T, sender *missingNodeChurnSender) *Router {
+func newMissingNodeChurnRouter(t *testing.T, errs map[missingNodeTarget]error, replacements ...uint64) *routerFixture {
 	t.Helper()
-	adaptor := newTestAdaptor(t)
-	adaptor.sender = sender
-	return newTestRouter(nil, adaptor, nil)
+	f := newRouterFixture(t)
+	f.net.requestStateNodes = func(peerID uint64, _ [32]byte, _ [][]byte, _ uint32, _ bool) error {
+		return errs[missingNodeTarget{peerID: peerID}]
+	}
+	f.net.requestTransactionNodes = func(peerID uint64, _ [32]byte, _ [][]byte, _ uint32, _ bool) error {
+		return errs[missingNodeTarget{peerID: peerID, transaction: true}]
+	}
+	f.net.selectLedgerPeers = ledgerPeers(replacements...)
+	return f
+}
+
+func missingNodeCalls(f *routerFixture) []netCall {
+	return f.net.calls("RequestStateNodes", "RequestTransactionNodes")
 }
 
 func newDisconnectFrontier(
@@ -133,7 +60,7 @@ func newDisconnectFrontier(
 	require.NoError(t, err)
 	rootData, err := source.SerializeRoot()
 	require.NoError(t, err)
-	ledgerHeader := header.LedgerHeader{LedgerIndex: 200}
+	ledgerHeader := header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 200}
 	baseNodes := []message.LedgerNode{{}}
 	var stateReplies []message.LedgerNode
 	if transaction {
@@ -195,13 +122,10 @@ func newDisconnectFrontier(
 
 func TestAcquisitionWorkResult_RecoversStaleTimerTargets(t *testing.T) {
 	t.Run("all stale retargets exact batch", func(t *testing.T) {
-		sender := &missingNodeChurnSender{
-			errs: map[missingNodeTarget]error{
-				{peerID: 1}: peermanagement.ErrPeerNotFound,
-			},
-			replacements: []uint64{2},
-		}
-		router := newMissingNodeChurnRouter(t, sender)
+		f := newMissingNodeChurnRouter(t, map[missingNodeTarget]error{
+			{peerID: 1}: peermanagement.ErrPeerNotFound,
+		}, 2)
+		router := f.router
 		ledger, _ := newDisconnectFrontier(t, false)
 		router.catchupReplay.fetchTracker.Track(ledger)
 		trackCatchupPeer(router, 1, ledger.Seq())
@@ -216,25 +140,21 @@ func TestAcquisitionWorkResult_RecoversStaleTimerTargets(t *testing.T) {
 			stateIDs: stateIDs,
 		})
 
-		calls := sender.snapshotCalls()
+		calls := missingNodeCalls(f)
 		require.Len(t, calls, 2)
-		assert.Equal(t, []uint64{1, 2}, []uint64{calls[0].peerID, calls[1].peerID})
-		assert.ElementsMatch(t, calls[0].nodeIDs, calls[1].nodeIDs)
+		assert.Equal(t, []uint64{1, 2}, []uint64{calls[0].peer, calls[1].peer})
+		assert.ElementsMatch(t, calls[0].nodes, calls[1].nodes)
 		assert.NotContains(t, ledger.Peers(), uint64(1))
 		assert.Contains(t, ledger.Peers(), uint64(2))
-		router.catchupReplay.peersMu.RLock()
-		_, stale := router.catchupReplay.peerStates[1]
-		router.catchupReplay.peersMu.RUnlock()
+		_, stale := router.catchupReplay.view.peer(1)
 		assert.False(t, stale)
 	})
 
 	t.Run("mixed fanout keeps live delivery", func(t *testing.T) {
-		sender := &missingNodeChurnSender{
-			errs: map[missingNodeTarget]error{
-				{peerID: 1}: peermanagement.ErrConnectionClosed,
-			},
-		}
-		router := newMissingNodeChurnRouter(t, sender)
+		f := newMissingNodeChurnRouter(t, map[missingNodeTarget]error{
+			{peerID: 1}: peermanagement.ErrConnectionClosed,
+		})
+		router := f.router
 		ledger, _ := newDisconnectFrontier(t, false)
 		require.True(t, ledger.AddPeer(2))
 		router.catchupReplay.fetchTracker.Track(ledger)
@@ -248,10 +168,10 @@ func TestAcquisitionWorkResult_RecoversStaleTimerTargets(t *testing.T) {
 			stateIDs: stateIDs,
 		})
 
-		calls := sender.snapshotCalls()
+		calls := missingNodeCalls(f)
 		require.Len(t, calls, 2)
-		assert.Equal(t, []uint64{1, 2}, []uint64{calls[0].peerID, calls[1].peerID})
-		assert.ElementsMatch(t, calls[0].nodeIDs, calls[1].nodeIDs)
+		assert.Equal(t, []uint64{1, 2}, []uint64{calls[0].peer, calls[1].peer})
+		assert.ElementsMatch(t, calls[0].nodes, calls[1].nodes)
 		assert.NotContains(t, ledger.Peers(), uint64(1))
 		assert.Contains(t, ledger.Peers(), uint64(2))
 	})
@@ -269,11 +189,8 @@ func TestMissingReplyRequest_DisconnectErrorsReleaseAndRetarget(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			target := missingNodeTarget{peerID: 1, transaction: tc.transaction}
-			sender := &missingNodeChurnSender{
-				errs:         map[missingNodeTarget]error{target: tc.err},
-				replacements: []uint64{2},
-			}
-			router := newMissingNodeChurnRouter(t, sender)
+			f := newMissingNodeChurnRouter(t, map[missingNodeTarget]error{target: tc.err}, 2)
+			router := f.router
 			ledger, _ := newDisconnectFrontier(t, tc.transaction)
 			router.catchupReplay.fetchTracker.Track(ledger)
 			trackCatchupPeer(router, 1, ledger.Seq())
@@ -288,12 +205,12 @@ func TestMissingReplyRequest_DisconnectErrorsReleaseAndRetarget(t *testing.T) {
 				requests: requests,
 			})
 
-			calls := sender.snapshotCalls()
+			calls := missingNodeCalls(f)
 			require.Len(t, calls, 2)
-			assert.Equal(t, []uint64{1, 2}, []uint64{calls[0].peerID, calls[1].peerID})
-			assert.Equal(t, tc.transaction, calls[1].transaction)
-			assert.ElementsMatch(t, calls[0].nodeIDs, calls[1].nodeIDs)
-			assert.Equal(t, uint32(1), calls[1].queryDepth)
+			assert.Equal(t, []uint64{1, 2}, []uint64{calls[0].peer, calls[1].peer})
+			assert.Equal(t, tc.transaction, calls[1].method == "RequestTransactionNodes")
+			assert.ElementsMatch(t, calls[0].nodes, calls[1].nodes)
+			assert.Equal(t, uint32(1), calls[1].depth)
 			assert.NotContains(t, ledger.Peers(), uint64(1))
 			assert.Contains(t, ledger.Peers(), uint64(2))
 			assert.Equal(t, 1, ledger.Snapshot().RequestPeers)
@@ -308,11 +225,11 @@ func TestMissingReplyRequest_StaleSessionSkipsSendAndRetargets(t *testing.T) {
 			name = "transaction"
 		}
 		t.Run(name, func(t *testing.T) {
-			sender := &missingNodeChurnSender{replacements: []uint64{2}}
-			router := newMissingNodeChurnRouter(t, sender)
-			router.setPeerSessionView(&testPeerSessions{
+			f := newRouterFixture(t, withPeerSessions(&testPeerSessions{
 				connected: map[peermanagement.PeerID]bool{2: true},
-			})
+			}))
+			f.net.selectLedgerPeers = ledgerPeers(2)
+			router := f.router
 			ledger, _ := newDisconnectFrontier(t, transaction)
 			router.catchupReplay.fetchTracker.Track(ledger)
 			trackCatchupPeer(router, 1, ledger.Seq())
@@ -326,10 +243,10 @@ func TestMissingReplyRequest_StaleSessionSkipsSendAndRetargets(t *testing.T) {
 				requests: requests,
 			})
 
-			calls := sender.snapshotCalls()
+			calls := missingNodeCalls(f)
 			require.Len(t, calls, 1)
-			assert.Equal(t, uint64(2), calls[0].peerID)
-			assert.Equal(t, transaction, calls[0].transaction)
+			assert.Equal(t, uint64(2), calls[0].peer)
+			assert.Equal(t, transaction, calls[0].method == "RequestTransactionNodes")
 			assert.NotContains(t, ledger.Peers(), uint64(1))
 			assert.Contains(t, ledger.Peers(), uint64(2))
 		})
@@ -337,11 +254,11 @@ func TestMissingReplyRequest_StaleSessionSkipsSendAndRetargets(t *testing.T) {
 }
 
 func TestAcquisitionWorkResult_StaleTimerSessionSkipsSendAndRetargets(t *testing.T) {
-	sender := &missingNodeChurnSender{replacements: []uint64{2}}
-	router := newMissingNodeChurnRouter(t, sender)
-	router.setPeerSessionView(&testPeerSessions{
+	f := newRouterFixture(t, withPeerSessions(&testPeerSessions{
 		connected: map[peermanagement.PeerID]bool{2: true},
-	})
+	}))
+	f.net.selectLedgerPeers = ledgerPeers(2)
+	router := f.router
 	ledger, _ := newDisconnectFrontier(t, false)
 	router.catchupReplay.fetchTracker.Track(ledger)
 	stateIDs, _, complete, err := ledger.CollectMissingRequestContext(t.Context(), false)
@@ -355,42 +272,37 @@ func TestAcquisitionWorkResult_StaleTimerSessionSkipsSendAndRetargets(t *testing
 		stateIDs: stateIDs,
 	})
 
-	calls := sender.snapshotCalls()
+	calls := missingNodeCalls(f)
 	require.Len(t, calls, 1)
-	assert.Equal(t, uint64(2), calls[0].peerID)
+	assert.Equal(t, uint64(2), calls[0].peer)
 	assert.NotContains(t, ledger.Peers(), uint64(1))
 	assert.Contains(t, ledger.Peers(), uint64(2))
 }
 
 func TestRequestMissingAcquisitionNodes_MixedStaleLiveFanout(t *testing.T) {
-	sender := &missingNodeChurnSender{
-		errs: map[missingNodeTarget]error{
-			{peerID: 1}: peermanagement.ErrPeerNotFound,
-		},
-	}
-	router := newMissingNodeChurnRouter(t, sender)
+	f := newMissingNodeChurnRouter(t, map[missingNodeTarget]error{
+		{peerID: 1}: peermanagement.ErrPeerNotFound,
+	})
+	router := f.router
 	ledger, _ := newDisconnectFrontier(t, false)
 	require.True(t, ledger.AddPeer(2))
 	router.catchupReplay.fetchTracker.Track(ledger)
 
 	router.catchupReplay.requestMissingAcquisitionNodes(ledger, 0)
 
-	calls := sender.snapshotCalls()
+	calls := missingNodeCalls(f)
 	require.Len(t, calls, 2)
-	assert.Equal(t, []uint64{1, 2}, []uint64{calls[0].peerID, calls[1].peerID})
+	assert.Equal(t, []uint64{1, 2}, []uint64{calls[0].peer, calls[1].peer})
 	assert.NotContains(t, ledger.Peers(), uint64(1))
 	assert.Contains(t, ledger.Peers(), uint64(2))
 }
 
 func TestMissingNodeRecovery_ChurnIsBoundedAndCompletes(t *testing.T) {
-	sender := &missingNodeChurnSender{
-		errs: map[missingNodeTarget]error{
-			{peerID: 1}: peermanagement.ErrPeerNotFound,
-			{peerID: 2}: peermanagement.ErrConnectionClosed,
-		},
-		replacements: []uint64{2},
-	}
-	router := newMissingNodeChurnRouter(t, sender)
+	f := newMissingNodeChurnRouter(t, map[missingNodeTarget]error{
+		{peerID: 1}: peermanagement.ErrPeerNotFound,
+		{peerID: 2}: peermanagement.ErrConnectionClosed,
+	}, 2)
+	router := f.router
 	ledger, replies := newDisconnectFrontier(t, false)
 	router.catchupReplay.fetchTracker.Track(ledger)
 	stateIDs, _, complete, err := ledger.CollectMissingRequestContext(t.Context(), false)
@@ -403,18 +315,18 @@ func TestMissingNodeRecovery_ChurnIsBoundedAndCompletes(t *testing.T) {
 		stateIDs: stateIDs,
 	})
 
-	calls := sender.snapshotCalls()
+	calls := missingNodeCalls(f)
 	require.Len(t, calls, 2)
-	assert.Equal(t, []uint64{1, 2}, []uint64{calls[0].peerID, calls[1].peerID})
+	assert.Equal(t, []uint64{1, 2}, []uint64{calls[0].peer, calls[1].peer})
 	assert.Empty(t, ledger.Peers())
-	assert.Len(t, sender.snapshotCalls(), 2)
+	assert.Len(t, missingNodeCalls(f), 2)
 
 	router.handlePeerConnect(3)
 
-	calls = sender.snapshotCalls()
+	calls = missingNodeCalls(f)
 	require.Len(t, calls, 3)
-	assert.Equal(t, uint64(3), calls[2].peerID)
-	assert.ElementsMatch(t, calls[0].nodeIDs, calls[2].nodeIDs)
+	assert.Equal(t, uint64(3), calls[2].peer)
+	assert.ElementsMatch(t, calls[0].nodes, calls[2].nodes)
 	require.NoError(t, ledger.GotStateNodes(replies))
 	_, _, complete, err = ledger.CollectMissingRequestContext(t.Context(), false)
 	require.NoError(t, err)
@@ -423,12 +335,10 @@ func TestMissingNodeRecovery_ChurnIsBoundedAndCompletes(t *testing.T) {
 }
 
 func TestMissingNodeRecovery_LatePeerAfterNoReplacement(t *testing.T) {
-	sender := &missingNodeChurnSender{
-		errs: map[missingNodeTarget]error{
-			{peerID: 1}: peermanagement.ErrPeerNotFound,
-		},
-	}
-	router := newMissingNodeChurnRouter(t, sender)
+	f := newMissingNodeChurnRouter(t, map[missingNodeTarget]error{
+		{peerID: 1}: peermanagement.ErrPeerNotFound,
+	})
+	router := f.router
 	ledger, _ := newDisconnectFrontier(t, false)
 	router.catchupReplay.fetchTracker.Track(ledger)
 	stateIDs, _, complete, err := ledger.CollectMissingRequestContext(t.Context(), false)
@@ -441,27 +351,24 @@ func TestMissingNodeRecovery_LatePeerAfterNoReplacement(t *testing.T) {
 		stateIDs: stateIDs,
 	})
 
-	calls := sender.snapshotCalls()
+	calls := missingNodeCalls(f)
 	require.Len(t, calls, 1)
-	assert.Equal(t, uint64(1), calls[0].peerID)
+	assert.Equal(t, uint64(1), calls[0].peer)
 
 	router.handlePeerConnect(2)
 
-	calls = sender.snapshotCalls()
+	calls = missingNodeCalls(f)
 	require.Len(t, calls, 2)
-	assert.Equal(t, uint64(2), calls[1].peerID)
-	assert.ElementsMatch(t, calls[0].nodeIDs, calls[1].nodeIDs)
+	assert.Equal(t, uint64(2), calls[1].peer)
+	assert.ElementsMatch(t, calls[0].nodes, calls[1].nodes)
 }
 
 func TestMissingReplyRequest_NonDisconnectErrorDoesNotEvictOrRetarget(t *testing.T) {
 	sendErr := errors.New("temporary queue failure")
-	sender := &missingNodeChurnSender{
-		errs: map[missingNodeTarget]error{
-			{peerID: 1}: sendErr,
-		},
-		replacements: []uint64{2},
-	}
-	router := newMissingNodeChurnRouter(t, sender)
+	f := newMissingNodeChurnRouter(t, map[missingNodeTarget]error{
+		{peerID: 1}: sendErr,
+	}, 2)
+	router := f.router
 	ledger, _ := newDisconnectFrontier(t, false)
 	router.catchupReplay.fetchTracker.Track(ledger)
 	requests, complete, err := ledger.CollectMissingReplyRequestsContext(t.Context(), []uint64{1})
@@ -474,7 +381,7 @@ func TestMissingReplyRequest_NonDisconnectErrorDoesNotEvictOrRetarget(t *testing
 		requests: requests,
 	})
 
-	assert.Len(t, sender.snapshotCalls(), 1)
+	assert.Len(t, missingNodeCalls(f), 1)
 	assert.Contains(t, ledger.Peers(), uint64(1))
 	assert.NotContains(t, ledger.Peers(), uint64(2))
 	assert.Zero(t, ledger.Snapshot().RequestPeers)

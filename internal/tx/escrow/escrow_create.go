@@ -2,11 +2,17 @@
 package escrow
 
 import (
+	"encoding/hex"
+
 	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
+	"github.com/LeJamon/go-xrpl/internal/tx/sign"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // EscrowCreate creates an escrow that holds XRP until certain conditions are met.
@@ -31,6 +37,10 @@ type EscrowCreate struct {
 	// Condition is the crypto-condition that must be fulfilled (optional).
 	// Pointer to distinguish "not set" (nil) from "set to empty" (ptr to "").
 	Condition *string `json:"Condition,omitempty" xrpl:"Condition,omitempty"`
+
+	// Data is the initial state for the escrow bytecode.
+	Bytecode *string `json:"Bytecode,omitempty" xrpl:"Bytecode,omitempty"`
+	Data     *string `json:"Data,omitempty" xrpl:"Data,omitempty"`
 }
 
 func NewEscrowCreate(account, destination string, amount tx.Amount) *EscrowCreate {
@@ -43,6 +53,15 @@ func NewEscrowCreate(account, destination string, amount tx.Amount) *EscrowCreat
 
 func (e *EscrowCreate) TxType() tx.Type {
 	return tx.TypeEscrowCreate
+}
+
+// Consequences reports Amount as the potential spend when it is XRP; token
+// escrows spend no XRP.
+func (e *EscrowCreate) Consequences() tx.Consequences {
+	if !e.Amount.IsNative() {
+		return tx.Consequences{}
+	}
+	return tx.Consequences{PotentialSpend: uint64(e.Amount.Drops())}
 }
 
 // Reference: rippled Escrow.cpp EscrowCreate::preflight()
@@ -79,6 +98,9 @@ func (e *EscrowCreate) GetFlagsMask(rules *amendment.Rules) uint32 {
 func (e *EscrowCreate) CheckExtraFeatures(rules *amendment.Rules) error {
 	if rules.FixCleanup3_2_0Enabled() && e.Amount.IsMPT() && !rules.Enabled(amendment.FeatureMPTokensV1) {
 		return ter.Errorf(ter.TemDISABLED, "MPT escrow requires MPTokensV1")
+	}
+	if (e.Bytecode != nil || e.Data != nil) && !rules.Enabled(amendment.FeatureSmartEscrow) {
+		return ter.Errorf(ter.TemDISABLED, "Bytecode and Data require SmartEscrow")
 	}
 	return nil
 }
@@ -117,7 +139,10 @@ func (e *EscrowCreate) PreflightRules(rules *amendment.Rules) error {
 
 	// An escrow must specify a FinishAfter or a Condition, otherwise it could be
 	// finished immediately.
-	if e.FinishAfter == nil && (e.Condition == nil || *e.Condition == "") {
+	if e.Bytecode != nil && e.CancelAfter == nil {
+		return ter.Errorf(ter.TemBAD_EXPIRATION, "Bytecode requires CancelAfter")
+	}
+	if e.FinishAfter == nil && e.Condition == nil && e.Bytecode == nil {
 		return ter.Errorf(ter.TemMALFORMED, "escrow must specify FinishAfter or Condition")
 	}
 
@@ -131,7 +156,39 @@ func (e *EscrowCreate) PreflightRules(rules *amendment.Rules) error {
 		}
 	}
 
+	if e.Data != nil {
+		if e.Bytecode == nil || len(*e.Data) > 2*1024 {
+			return ter.Errorf(ter.TemMALFORMED, "invalid escrow Data")
+		}
+		if _, err := hex.DecodeString(*e.Data); err != nil {
+			return ter.Errorf(ter.TemMALFORMED, "invalid escrow Data encoding")
+		}
+	}
+	if e.Bytecode != nil {
+		if len(*e.Bytecode) == 0 || len(*e.Bytecode) > 2*drops.MaxBytecodeSizeLimit {
+			return ter.Errorf(ter.TemMALFORMED, "invalid Bytecode size")
+		}
+		if _, err := hex.DecodeString(*e.Bytecode); err != nil {
+			return ter.Errorf(ter.TemMALFORMED, "invalid Bytecode encoding")
+		}
+	}
 	return nil
+}
+
+func (e *EscrowCreate) CalculateBaseFee(_ tx.ReadOnlyLedgerView, config tx.EngineConfig) (uint64, error) {
+	fee, err := sign.CalculateMultiSigFee(config.BaseFee, len(e.GetCommon().Signers)+sign.SponsorSignerCount(e), config.Rules)
+	if err != nil || e.Bytecode == nil {
+		return fee, err
+	}
+	extra, err := sign.MulFeeDrops(config.BaseFee, 9, config.Rules)
+	if err != nil {
+		return 0, err
+	}
+	fee, err = sign.AddFeeDrops(fee, extra, config.Rules)
+	if err != nil {
+		return 0, err
+	}
+	return sign.AddFeeDrops(fee, 5*uint64(len(*e.Bytecode)/2), config.Rules)
 }
 
 // Preclaim performs stateful validation for EscrowCreate before doApply.
@@ -196,6 +253,15 @@ func (e *EscrowCreate) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConf
 		}
 	}
 
+	if e.Bytecode != nil {
+		fees := config.Fees().EffectiveSmartEscrowFees()
+		if fees.GasLimit == 0 || fees.BytecodeSizeLimit == 0 {
+			return ter.TefTEMP_DISABLED
+		}
+		if uint32(len(*e.Bytecode)/2) > fees.BytecodeSizeLimit {
+			return ter.TefEXCEEDS_LIMIT
+		}
+	}
 	// Time validation against parent close time. after() means strictly greater
 	// than.
 	// Reference: rippled EscrowCreate.cpp doApply().
@@ -244,13 +310,16 @@ func escrowCreateNonXRPPreflight(rules *amendment.Rules, amount tx.Amount) error
 		if amount.IsZero() || amount.IsNegative() {
 			return ter.Errorf(ter.TemBAD_AMOUNT, "Amount must be positive")
 		}
+		if raw, ok := amount.RawMPTValue(); ok && raw.Magnitude > protocol.MaxMPTokenAmount {
+			return ter.Errorf(ter.TemBAD_AMOUNT, "MPT amount exceeds maximum")
+		}
 		return nil
 	}
 
 	if amount.IsZero() || amount.IsNegative() {
 		return ter.Errorf(ter.TemBAD_AMOUNT, "Amount must be positive")
 	}
-	if amount.Currency == "" || amount.Currency == "XRP" {
+	if amount.Currency == "" || tx.IsBadCurrency(amount.Currency) {
 		return ter.Errorf(ter.TemBAD_CURRENCY, "cannot escrow XRP as IOU")
 	}
 	return nil
@@ -278,7 +347,8 @@ func (e *EscrowCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 	// Reserve and funding checks run before the destination checks, matching
 	// rippled's doApply order (reserve/unfunded then the destination block).
 	// Reference: rippled Escrow.cpp:496-509
-	if result := ctx.CheckReserveFor(ctx.AccountID, ctx.Account, ctx.Account.Balance, 1, 0, ter.TecINSUFFICIENT_RESERVE); result != ter.TesSUCCESS {
+	units := tx.EscrowOwnerCount(e.Bytecode)
+	if result := ctx.CheckReserveFor(ctx.AccountID, ctx.Account, ctx.Account.Balance, int(units), 0, ter.TecINSUFFICIENT_RESERVE); result != ter.TesSUCCESS {
 		ctx.Log.Warn("escrow create: insufficient reserve",
 			"balance", ctx.Account.Balance,
 		)
@@ -298,16 +368,16 @@ func (e *EscrowCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 		if result != ter.TesSUCCESS {
 			return result
 		}
-		ownerDelta := 1
+		ownerDelta := int(units)
 		if usesSponsor {
 			ownerDelta = 0
 		}
-		sourceReserve, ok := tx.RequiredAccountReserve(ctx.Config, ctx.Account, ownerDelta, 0)
+		sourceReserve, ok := tx.RequiredAccountReserveAmount(ctx.Config, ctx.Account, ownerDelta, 0)
 		if !ok {
 			return ter.TefINTERNAL
 		}
 		amount := uint64(drops)
-		if ctx.Account.Balance < amount || ctx.Account.Balance-amount < sourceReserve {
+		if !tx.MeetsReserveAfterDebit(ctx.Account.Balance, amount, sourceReserve) {
 			ctx.Log.Warn("escrow create: unfunded",
 				"balance", ctx.Account.Balance,
 				"amount", amount,
@@ -370,23 +440,17 @@ func (e *EscrowCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 			if parseErr != nil {
 				return ctx.Internal("parse MPT issuance", parseErr)
 			}
-			capturedTransferRate = getMPTTransferRate(issuance.TransferFee)
+			capturedTransferRate = mptutil.TransferRateFromFee(issuance.TransferFee)
 		} else {
 			issuerID, issuerErr := state.DecodeAccountID(e.Amount.Issuer)
 			if issuerErr != nil {
 				return ctx.Internal("decode IOU issuer", issuerErr)
 			}
-			issuer, readErr := tx.ReadAccountRoot(ctx.View, issuerID)
+			rate, readErr := tx.ReadTransferRate(ctx.View, issuerID)
 			if readErr != nil {
 				return ctx.Internal("read IOU issuer", readErr)
 			}
-			if issuer == nil {
-				return ter.TecNO_ISSUER
-			}
-			capturedTransferRate = issuer.TransferRate
-			if capturedTransferRate == 0 {
-				capturedTransferRate = parityRate
-			}
+			capturedTransferRate = rate
 		}
 	}
 
@@ -462,28 +526,19 @@ func (e *EscrowCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 	escrowData, err := state.SerializeEscrow(accountID, destID, e.Amount, capturedTransferRate,
 		ownerNode, destNode, hasDestNode, issuerNode, hasIssuerNode,
 		e.FinishAfter, e.CancelAfter, condition,
-		e.GetCommon().SourceTag, e.DestinationTag, seqPtr)
+		e.GetCommon().SourceTag, e.DestinationTag, seqPtr, e.Bytecode, e.Data)
 	if err != nil {
 		return ctx.Internal("SerializeEscrow", err)
 	}
-	sponsorAddress, result := tx.IncreaseOwnerCount(ctx, accountID, ctx.Account, 1)
-	if result != ter.TesSUCCESS {
-		return result
-	}
-	escrowData, err = tx.SetLedgerEntrySponsor(escrowData, "Sponsor", sponsorAddress)
-	if err != nil {
-		return ctx.Internal("EscrowCreate.SetSponsor", err)
-	}
 
-	// Insert escrow - creation tracked automatically by ApplyStateTable
-	if err := ctx.View.Insert(escrowKey, escrowData); err != nil {
-		return ctx.Internal("insert escrow", err)
-	}
-
-	// Deduct the escrow amount from the sender.
-	// Reference: rippled Escrow.cpp:587-599
+	// Deduct the escrow amount from the sender before charging the escrow's
+	// owner reserve: an IOU lock that exhausts the holding releases the source's
+	// trust-line reserve through the view, which ctx.Account must absorb first.
 	if isNative {
 		// XRP: deduct from account balance
+		if ctx.Account.Balance < uint64(e.Amount.Drops()) {
+			return ter.TecINVARIANT_FAILED
+		}
 		ctx.Account.Balance -= uint64(e.Amount.Drops())
 	} else if e.Amount.IsMPT() {
 		// MPT: lock via MPToken/MPTIssuance fields
@@ -501,41 +556,34 @@ func (e *EscrowCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 		if issuerID == accountID {
 			return ter.TecINTERNAL
 		}
-		if lockResult := escrowLockIOU(
-			ctx.View,
-			accountID,
-			issuerID,
-			e.Amount,
-			ctx.NumberContext(),
-		); lockResult != ter.TesSUCCESS {
+		if lockResult := escrowLockIOU(ctx, accountID, issuerID, e.Amount); lockResult != ter.TesSUCCESS {
 			return lockResult
 		}
+	}
+
+	sponsorAddress, result := tx.IncreaseOwnerCount(ctx, accountID, ctx.Account, units)
+	if result != ter.TesSUCCESS {
+		return result
+	}
+	escrowData, err = tx.SetLedgerEntrySponsor(escrowData, "Sponsor", sponsorAddress)
+	if err != nil {
+		return ctx.Internal("EscrowCreate.SetSponsor", err)
+	}
+
+	// Insert escrow - creation tracked automatically by ApplyStateTable
+	if err := ctx.View.Insert(escrowKey, escrowData); err != nil {
+		return ctx.Internal("insert escrow", err)
 	}
 
 	return ter.TesSUCCESS
 }
 
 // escrowLockIOU locks an IOU amount by transferring it from sender to issuer
-// via the trust line. This is the Go equivalent of rippled's
-// escrowLockApplyHelper<Issue> which calls rippleCredit(sender, issuer, amount).
+// via the trust line, the equivalent of rippled's escrowLockApplyHelper<Issue>.
 //
-// rippled's rippleCredit() auto-creates trust lines if absent, but escrow
-// locking intentionally does not: the sender must already hold the IOU, so a
-// missing line means there is no balance to escrow (tecNO_LINE). A genuine view
-// read error is the corrupt-ledger case (tecINTERNAL).
-// Reference: rippled Escrow.cpp:408-431
-func escrowLockIOU(
-	view tx.LedgerView,
-	senderID, issuerID [20]byte,
-	amount tx.Amount,
-	numberContext state.NumberContext,
-) ter.Result {
-	return rippleCreditEscrow(
-		view,
-		senderID,
-		issuerID,
-		amount,
-		ter.TecNO_LINE,
-		numberContext,
-	)
+// rippled's credit auto-creates an absent line, but escrow locking does not:
+// the sender must already hold the IOU, so a missing line means there is no
+// balance to escrow (tecNO_LINE).
+func escrowLockIOU(ctx *tx.ApplyContext, senderID, issuerID [20]byte, amount tx.Amount) ter.Result {
+	return rippleCreditEscrow(ctx, senderID, issuerID, amount)
 }

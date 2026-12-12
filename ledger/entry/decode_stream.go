@@ -11,6 +11,7 @@ import (
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/serdes"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/types"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // streamReader is a zero-allocation cursor over an XRPL binary blob. It is
@@ -135,7 +136,7 @@ func (r *streamReader) readHash(n int) (string, error) {
 	if r.pos+n > len(r.data) {
 		return "", errors.New("ledgerfields: out of bounds reading Hash")
 	}
-	s := upperHex(r.data[r.pos : r.pos+n])
+	s := protocol.UpperHex(r.data[r.pos : r.pos+n])
 	r.pos += n
 	return s, nil
 }
@@ -207,28 +208,64 @@ func (r *streamReader) readBlobHex() (string, error) {
 	if r.pos+n > len(r.data) {
 		return "", errors.New("ledgerfields: out of bounds reading Blob")
 	}
-	s := upperHex(r.data[r.pos : r.pos+n])
+	s := protocol.UpperHex(r.data[r.pos : r.pos+n])
 	r.pos += n
 	return s, nil
 }
 
-// readAmount decodes an XRP-only Amount through the canonical codec.
-func (r *streamReader) readAmount() (any, error) {
-	sub := serdes.NewBinaryParser(r.data[r.pos:], definitions.Get())
+// AccountRoot exposes the decimal balance even when only its original wire
+// representation can encode a magnitude above the XRP supply cap.
+type overCapBalance struct {
+	decimal string
+	raw     types.RawXRPAmount
+}
+
+func (r *streamReader) readAccountBalance() (string, *overCapBalance, error) {
+	sub := serdes.NewBinaryParserAllowOverCap(r.data[r.pos:], definitions.Get())
 	start := sub.Remaining()
-	value, err := (&types.Amount{}).ToJSONAllowOverCap(sub)
+	value, err := (&types.Amount{}).ToJSON(sub)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	r.pos += start - sub.Remaining()
-	if _, ok := value.(string); !ok {
-		return nil, errUnsupportedAmount
+	switch v := value.(type) {
+	case string:
+		return v, nil, nil
+	case types.RawXRPAmount:
+		decimal := strconv.FormatUint(v.Drops, 10)
+		if v.Negative {
+			decimal = "-" + decimal
+		}
+		return decimal, &overCapBalance{decimal: decimal, raw: v}, nil
+	default:
+		return "", nil, errUnsupportedAmount
 	}
-	return value, nil
 }
 
 func (r *streamReader) readAmountAny() (any, error) {
 	return r.decodeViaCodec(&types.Amount{}, -1)
+}
+
+func (r *streamReader) readAmountAnyAllowOverCap() (any, error) {
+	sub := serdes.NewBinaryParserAllowOverCap(r.data[r.pos:], definitions.Get())
+	start := sub.Remaining()
+	value, err := (&types.Amount{}).ToJSON(sub)
+	if err != nil {
+		return nil, err
+	}
+	r.pos += start - sub.Remaining()
+	return value, nil
+}
+
+func (r *streamReader) readAmountAnyAllowRawMPT() (any, error) {
+	sub := serdes.NewBinaryParserPreserveRawMPT(r.data[r.pos:], definitions.Get())
+	start := sub.Remaining()
+	value, err := (&types.Amount{}).ToJSON(sub)
+	if err != nil {
+		return nil, err
+	}
+	r.pos += start - sub.Remaining()
+	return value, nil
 }
 
 var (
@@ -282,7 +319,7 @@ func (r *streamReader) readVector256() ([]string, error) {
 	out := make([]string, 0, n/32)
 	end := r.pos + n
 	for r.pos < end {
-		out = append(out, upperHex(r.data[r.pos:r.pos+32]))
+		out = append(out, protocol.UpperHex(r.data[r.pos:r.pos+32]))
 		r.pos += 32
 	}
 	return out, nil
@@ -366,16 +403,4 @@ func (r *streamReader) decodeViaCodec(st types.SerializedType, vlen int) (any, e
 	consumed := startRem - sub.Remaining()
 	r.pos += consumed
 	return v, nil
-}
-
-// upperHex is hex.EncodeToString uppercased without the intermediate
-// allocation produced by strings.ToUpper.
-func upperHex(b []byte) string {
-	const hextable = "0123456789ABCDEF"
-	buf := make([]byte, len(b)*2)
-	for i, v := range b {
-		buf[i*2] = hextable[v>>4]
-		buf[i*2+1] = hextable[v&0x0F]
-	}
-	return string(buf)
 }

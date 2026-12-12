@@ -438,7 +438,7 @@ func parseFeatureID(value string) ([32]byte, string, error) {
 }
 
 func featureIDString(id [32]byte) string {
-	return strings.ToUpper(hex.EncodeToString(id[:]))
+	return protocol.UpperHex(id[:])
 }
 
 func compactJSON(value json.RawMessage) string {

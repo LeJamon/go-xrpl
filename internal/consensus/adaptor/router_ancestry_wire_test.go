@@ -30,10 +30,10 @@ func TestHeaderDiscoveryWireHeaderForms(t *testing.T) {
 		{name: "truncated", truncate: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, sender := makeRouterWithBadDataRecorder(t)
-			base := r.adaptor.LedgerService().GetClosedLedger()
+			f := newRouterFixture(t, withReplaySupport(), withUNL())
+			base := f.svc.GetClosedLedger()
 			link := buildAlternativeReplaySuccessor(t, base, time.Second)
-			startTestHeaderDiscovery(t, r, base.Sequence(), link, 7, catchupSourceQuorum)
+			startTestHeaderDiscovery(t, f.router, base.Sequence(), link, 7, catchupSourceQuorum)
 			data := header.AddRaw(link.ledger.Header(), false)
 			data = append(data, make([]byte, tc.suffix)...)
 			if tc.prefixed {
@@ -42,7 +42,7 @@ func TestHeaderDiscoveryWireHeaderForms(t *testing.T) {
 			if tc.truncate {
 				data = data[:header.SizeBase-1]
 			}
-			r.handleMessage(&peermanagement.InboundMessage{
+			f.router.handleMessage(&peermanagement.InboundMessage{
 				PeerID: 7, Type: message.TypeLedgerData,
 				Payload: encodePayload(t, &message.LedgerData{
 					LedgerHash: link.hash[:], LedgerSeq: link.seq,
@@ -50,20 +50,20 @@ func TestHeaderDiscoveryWireHeaderForms(t *testing.T) {
 					Nodes:    []message.LedgerNode{{NodeData: data}},
 				}),
 			})
-			entry, published := r.catchupReplay.lookupSeqHash(link.seq)
+			entry, published := f.router.catchupReplay.view.SeqHash(link.seq)
 			if tc.accepted {
 				require.True(t, published)
 				require.True(t, entry.haveParent)
 				require.Equal(t, link.hash, entry.hash)
 				require.Equal(t, base.Hash(), entry.parentHash)
-				require.Empty(t, sender.getBadDataCalls())
+				require.Empty(t, f.net.calls("IncPeerBadData"))
 			} else {
 				require.False(t, published)
-				bad := sender.getBadDataCalls()
+				bad := f.net.calls("IncPeerBadData")
 				require.Len(t, bad, 1)
 				require.Equal(t, "ledger-header-ancestry", bad[0].reason)
 			}
-			require.Equal(t, base.Hash(), r.adaptor.LedgerService().GetValidatedLedger().Hash())
+			require.Equal(t, base.Hash(), f.svc.GetValidatedLedger().Hash())
 		})
 	}
 }
@@ -76,16 +76,17 @@ func TestHeaderDiscoveryWireEnvelope(t *testing.T) {
 		emptyError bool
 		errorFlag  bool
 		wantReason string
+		silentDrop bool
 	}{
 		{name: "fresh at sequence limit", age: 10 * time.Second, gap: 10},
-		{name: "fresh beyond sequence limit", age: 10 * time.Second, gap: 11, wantReason: "ledger-data-sequence"},
+		{name: "fresh beyond sequence limit", age: 10 * time.Second, gap: 11, silentDrop: true},
 		{name: "stale beyond sequence limit", age: 11 * time.Second, gap: 11},
 		{name: "valid header with error flag", age: 11 * time.Second, gap: 11, errorFlag: true},
 		{name: "empty unavailable reply", age: 90 * time.Second, gap: 1, emptyError: true, wantReason: "ledger-data-count"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, sender := makeRouterWithBadDataRecorder(t)
-			svc := r.adaptor.LedgerService()
+			f := newRouterFixture(t, withReplaySupport(), withUNL())
+			svc := f.svc
 			base := svc.GetClosedLedger()
 			svc.SetValidatedLedgerAgeClock(func() time.Time { return base.CloseTime().Add(tc.age) })
 			require.Equal(t, tc.age, svc.GetValidatedLedgerAge())
@@ -95,7 +96,7 @@ func TestHeaderDiscoveryWireEnvelope(t *testing.T) {
 				target = buildAlternativeReplaySuccessor(t, parent, time.Second)
 				parent = target.ledger
 			}
-			startTestHeaderDiscovery(t, r, base.Sequence(), target, 7, catchupSourceQuorum)
+			startTestHeaderDiscovery(t, f.router, base.Sequence(), target, 7, catchupSourceQuorum)
 			data := &message.LedgerData{
 				LedgerHash: target.hash[:], LedgerSeq: target.seq, InfoType: message.LedgerInfoBase,
 				Nodes: []message.LedgerNode{{NodeData: target.response.LedgerHeader}},
@@ -107,19 +108,23 @@ func TestHeaderDiscoveryWireEnvelope(t *testing.T) {
 				data.Error = message.ReplyErrorNoLedger
 				data.ErrorSet = true
 			}
-			r.handleMessage(&peermanagement.InboundMessage{
+			f.router.handleMessage(&peermanagement.InboundMessage{
 				PeerID: 7, Type: message.TypeLedgerData, Payload: encodePayload(t, data),
 			})
-			bad := sender.getBadDataCalls()
-			if tc.wantReason != "" {
+			bad := f.net.calls("IncPeerBadData")
+			if tc.silentDrop {
+				require.Empty(t, bad)
+				require.Len(t, f.net.calls("RequestLedgerHeaderFromPeer"), 1)
+				require.Empty(t, f.router.catchupReplay.headerDiscovery.session.headers)
+			} else if tc.wantReason != "" {
 				require.Len(t, bad, 1)
 				require.Equal(t, tc.wantReason, bad[0].reason)
-				require.Len(t, sender.headerRequests(), 1)
-				require.Empty(t, r.catchupReplay.headerDiscovery.headers)
+				require.Len(t, f.net.calls("RequestLedgerHeaderFromPeer"), 1)
+				require.Empty(t, f.router.catchupReplay.headerDiscovery.session.headers)
 			} else {
 				require.Empty(t, bad)
-				require.Contains(t, r.catchupReplay.headerDiscovery.headers, target.seq)
-				require.Len(t, sender.headerRequests(), 2)
+				require.Contains(t, f.router.catchupReplay.headerDiscovery.session.headers, target.seq)
+				require.Len(t, f.net.calls("RequestLedgerHeaderFromPeer"), 2)
 			}
 			require.Equal(t, base.Hash(), svc.GetValidatedLedger().Hash())
 		})
@@ -127,23 +132,23 @@ func TestHeaderDiscoveryWireEnvelope(t *testing.T) {
 }
 
 func TestHeaderDiscoveryWaitsForValidationWindow(t *testing.T) {
-	r, _, sender, svc := makeRouter(t)
-	base := svc.GetClosedLedger()
+	f := newRouterFixture(t, withReplaySupport())
+	base := f.svc.GetClosedLedger()
 	parent := base
 	var target standardReplayTestLink
 	for range 30 {
 		target = buildAlternativeReplaySuccessor(t, parent, time.Second)
 		parent = target.ledger
 	}
-	r.catchupReplay.recordValidationCatchupTarget(target.seq, target.hash, 7, catchupSourceQuorum)
-	svc.SetValidatedLedgerAgeClock(func() time.Time { return base.CloseTime().Add(10 * time.Second) })
-	r.catchupReplay.armCatchupTowardTargetWithPeer(7)
-	require.Nil(t, r.catchupReplay.headerDiscovery)
-	require.Empty(t, sender.headerRequests())
-	require.Empty(t, sender.legacyCalls())
-	svc.SetValidatedLedgerAgeClock(func() time.Time { return base.CloseTime().Add(11 * time.Second) })
-	r.catchupReplay.armCatchupTowardTargetWithPeer(7)
-	require.NotNil(t, r.catchupReplay.headerDiscovery)
-	require.Len(t, sender.headerRequests(), 1)
-	require.Empty(t, sender.legacyCalls())
+	f.router.catchupReplay.recordValidationCatchupTarget(target.seq, target.hash, 7, catchupSourceQuorum)
+	f.svc.SetValidatedLedgerAgeClock(func() time.Time { return base.CloseTime().Add(10 * time.Second) })
+	f.router.catchupReplay.armCatchupTowardTargetWithPeer(7)
+	require.Nil(t, f.router.catchupReplay.headerDiscovery.session)
+	require.Empty(t, f.net.calls("RequestLedgerHeaderFromPeer"))
+	require.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
+	f.svc.SetValidatedLedgerAgeClock(func() time.Time { return base.CloseTime().Add(11 * time.Second) })
+	f.router.catchupReplay.armCatchupTowardTargetWithPeer(7)
+	require.NotNil(t, f.router.catchupReplay.headerDiscovery.session)
+	require.Len(t, f.net.calls("RequestLedgerHeaderFromPeer"), 1)
+	require.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 }

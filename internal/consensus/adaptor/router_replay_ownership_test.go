@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
@@ -21,13 +20,13 @@ import (
 // A completed fetch is removed from the tracker before its replay is published.
 // Recovery must continue to see its owner throughout that interval.
 func TestReplayOwnershipSurvivesTransactionHandoff(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
-	c := r.catchupReplay
-	parent := svc.GetClosedLedger()
-	links := buildStandardReplayTestChain(t, r, parent, 2)
-	armStandardReplayTestPipeline(t, r, a, sender, links)
-	c.standardReplay.pivotReady = false
-	completeStandardReplayTestLink(t, r, links[0])
+	f := newRouterFixture(t, withReplaySupport())
+	c := f.router.catchupReplay
+	parent := f.svc.GetClosedLedger()
+	links := buildStandardReplayTestChain(t, f.router, parent, 2)
+	armStandardReplayPipeline(t, f, links)
+	c.standardReplay.phase = standardReplayAcquiringPivot
+	completeStandardReplayTestLink(t, f.router, links[0])
 	link := links[0]
 	require.Nil(t, c.fetchTracker.Find(link.hash))
 	entry := c.standardReplay.entries[link.seq]
@@ -35,18 +34,16 @@ func TestReplayOwnershipSurvivesTransactionHandoff(t *testing.T) {
 	require.False(t, entry.readyAt.IsZero())
 
 	require.True(t, c.isAcquiring(link.hash), "prepared replay lost ownership when its fetch completed")
-	sender.mu.Lock()
-	sender.peerSupportsReplay = true
-	sender.mu.Unlock()
-	before := len(sender.legacyCalls())
+	f.net.peerSupportsReplay = func(uint64) bool { return true }
+	before := len(f.net.calls("RequestLedgerBaseFromPeer"))
 	require.True(t, c.startLedgerAcquisitionFromParent(link.seq, link.hash, 7, parent))
-	require.Empty(t, sender.replayCalls(), "recovery duplicated a prepared replay")
-	require.Len(t, sender.legacyCalls(), before)
+	require.Empty(t, f.net.calls("RequestReplayDelta"), "recovery duplicated a prepared replay")
+	require.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), before)
 
 	c.acquisitionMu.Lock()
 	require.Error(t, c.startReplayDeltaAcquisition(link.seq, link.hash, 7, parent))
 	il, created := c.startLedgerReplayAcquisitionLegacyLocked(link.seq, link.hash, 7)
-	c.acquisitionMu.Unlock()
+	c.unlockAcquisition()
 	require.False(t, created)
 	require.Nil(t, il, "legacy fallback duplicated a prepared replay")
 	require.False(t, c.replayer.Has(link.hash))
@@ -72,12 +69,9 @@ func TestLegacyReplayReusesVerifiedParentProof(t *testing.T) {
 			base := backend.NewMemory()
 			t.Cleanup(func() { require.NoError(t, base.Close()) })
 			family := &legacyReplayProofFamily{replayPublicationBarrierFamily: replayPublicationBarrierFamily{Family: base}}
-			svc, err := service.New(service.Config{Standalone: true, GenesisConfig: genesis.DefaultConfig(), SHAMapFamily: family})
-			require.NoError(t, err)
-			require.NoError(t, svc.Start())
+			f := newRouterFixture(t, withReplaySupport(), withServiceConfig(func(c *service.Config) { c.SHAMapFamily = family }))
+			r, svc := f.router, f.svc
 			t.Cleanup(svc.Stop)
-			a, _ := newRecordingAdaptor(t, svc)
-			r := newTestRouter(nil, a, nil)
 			state, err := shamap.NewBacked(shamap.TypeState, family)
 			require.NoError(t, err)
 			for i := range 4096 {
@@ -86,7 +80,7 @@ func TestLegacyReplayReusesVerifiedParentProof(t *testing.T) {
 			}
 			root, err := state.Hash()
 			require.NoError(t, err)
-			h := header.LedgerHeader{LedgerIndex: 100, AccountHash: root, Drops: svc.GetClosedLedger().TotalDrops()}
+			h := header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 100, AccountHash: root, Drops: svc.GetClosedLedger().TotalDrops()}
 			h.Hash = header.CalculateHash(h)
 			prepared, err := svc.PrepareAcquiredLedger(t.Context(), &h, state, nil)
 			require.NoError(t, err)
@@ -116,12 +110,12 @@ func TestLegacyReplayReusesVerifiedParentProof(t *testing.T) {
 }
 
 func TestReplayOwnershipDiscardsDuplicateCompletion(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
-	c := r.catchupReplay
-	links := buildStandardReplayTestChain(t, r, svc.GetClosedLedger(), 2)
-	armStandardReplayTestPipeline(t, r, a, sender, links)
-	c.standardReplay.pivotReady = false
-	completeStandardReplayTestLink(t, r, links[0])
+	f := newRouterFixture(t, withReplaySupport())
+	c := f.router.catchupReplay
+	links := buildStandardReplayTestChain(t, f.router, f.svc.GetClosedLedger(), 2)
+	armStandardReplayPipeline(t, f, links)
+	c.standardReplay.phase = standardReplayAcquiringPivot
+	completeStandardReplayTestLink(t, f.router, links[0])
 	link := links[0]
 	entry := c.standardReplay.entries[link.seq]
 	readyAt := entry.readyAt
@@ -134,7 +128,7 @@ func TestReplayOwnershipDiscardsDuplicateCompletion(t *testing.T) {
 	require.False(t, start)
 	require.False(t, retain)
 	require.Equal(t, readyAt, entry.readyAt)
-	require.Equal(t, uint64(1), r.FastSyncMetrics().ReplayPipelineReady)
+	require.Equal(t, uint64(1), f.router.FastSyncMetrics().ReplayPipelineReady)
 
 	// Ownership also survives local-memory or peer-availability waits; the
 	// pipeline's bounded retry scheduler remains responsible for this entry.
@@ -170,13 +164,11 @@ func TestLegacyReplayColdParentDoesNotBlockRouter(t *testing.T) {
 				}}
 				family.epoch.Store(1)
 				resume := sync.OnceFunc(func() { close(family.resume) })
-				svc, err := service.New(service.Config{Standalone: true, GenesisConfig: genesis.DefaultConfig(), SHAMapFamily: family})
-				require.NoError(t, err)
-				require.NoError(t, svc.Start())
-				t.Cleanup(svc.Stop)
-				a, _ := newRecordingAdaptor(t, svc)
 				inbox := make(chan *peermanagement.InboundMessage, 4)
-				router := newTestRouter(nil, a, inbox)
+				f := newRouterFixture(t, withReplaySupport(), withInbox(inbox),
+					withServiceConfig(func(c *service.Config) { c.SHAMapFamily = family }))
+				router, svc := f.router, f.svc
+				t.Cleanup(svc.Stop)
 				c := router.catchupReplay
 				state, err := shamap.NewBacked(shamap.TypeState, family)
 				require.NoError(t, err)
@@ -185,7 +177,7 @@ func TestLegacyReplayColdParentDoesNotBlockRouter(t *testing.T) {
 				}
 				root, err := state.Hash()
 				require.NoError(t, err)
-				h := header.LedgerHeader{LedgerIndex: 100, AccountHash: root, Drops: svc.GetClosedLedger().TotalDrops()}
+				h := header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 100, AccountHash: root, Drops: svc.GetClosedLedger().TotalDrops()}
 				h.Hash = header.CalculateHash(h)
 				prepared, err := svc.PrepareAcquiredLedger(t.Context(), &h, state, nil)
 				require.NoError(t, err)
@@ -214,24 +206,23 @@ func TestLegacyReplayColdParentDoesNotBlockRouter(t *testing.T) {
 					resume()
 					select {
 					case <-done:
-					case <-time.After(3 * time.Second):
+					case <-time.After(progressTimeout):
 						t.Error("router did not join legacy completion")
 					}
 					router.StopAcquisitions()
 				})
 				select {
 				case <-family.entered:
-				case <-time.After(3 * time.Second):
+				case <-time.After(progressTimeout):
 					t.Fatal("cold parent verification never started")
 				}
 				// This message must be processed while the parent read is blocked.
 				closed := svc.GetClosedLedger()
 				inbox <- statusChangeMessage(t, 17, closed.Sequence(), closed.Hash())
 				require.Eventually(t, func() bool {
-					c.peersMu.RLock()
-					defer c.peersMu.RUnlock()
-					return c.peerStates[17] != nil
-				}, time.Second, time.Millisecond, "cold legacy replay blocked Router.Run")
+					_, ok := c.view.peer(17)
+					return ok
+				}, progressTimeout, time.Millisecond, "cold legacy replay blocked Router.Run")
 				require.True(t, c.isAcquiring(hash), "worker lost acquisition ownership")
 				if outcome == "replaced" {
 					if il != nil {
@@ -246,19 +237,19 @@ func TestLegacyReplayColdParentDoesNotBlockRouter(t *testing.T) {
 				if outcome != "shutdown" {
 					resume()
 					if outcome == "publish" {
-						require.Eventually(t, func() bool { stored, err := svc.GetLedgerByHash(hash); return err == nil && stored != nil }, 3*time.Second, time.Millisecond)
+						require.Eventually(t, func() bool { stored, err := svc.GetLedgerByHash(hash); return err == nil && stored != nil }, progressTimeout, time.Millisecond)
 					} else {
 						require.Eventually(t, func() bool {
 							c.completionMu.Lock()
 							defer c.completionMu.Unlock()
 							return c.completionTasks[1] == nil && c.legacyDeltaTask == nil
-						}, 3*time.Second, time.Millisecond)
+						}, progressTimeout, time.Millisecond)
 					}
 				}
 				cancel()
 				select {
 				case <-done:
-				case <-time.After(3 * time.Second):
+				case <-time.After(progressTimeout):
 					t.Fatal("shutdown did not cancel the cold parent read")
 				}
 				if outcome != "publish" {

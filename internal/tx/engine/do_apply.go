@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"sort"
 
+	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/drops"
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/applystate"
 	"github.com/LeJamon/go-xrpl/internal/tx/credential"
 	"github.com/LeJamon/go-xrpl/internal/tx/invariants"
+	"github.com/LeJamon/go-xrpl/internal/tx/proposal"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
@@ -30,19 +33,22 @@ type applyState struct {
 	account             *state.AccountRoot
 	originalAccountData []byte
 	fee                 uint64
+	baseFee             uint64
 	// chargedFee is the fee actually deducted from the payer. It equals fee on
-	// the success path, but the tec/invariant recovery paths clamp it to the
-	// payer's balance (rippled Transactor::reset() — `if (fee > balance) fee =
-	// balance`). The caller in apply.go reads it back to destroy / report only
-	// the fee that was really charged.
-	chargedFee  uint64
-	isDelegated bool
-	feePayer    feePayer
-	isTicket    bool
-	txHash      [32]byte
-	metadata    *txcore.Metadata
-	table       *applystate.ApplyStateTable
-	ctx         context.Context
+	// the success path; recovery clamps it to the authorized spendable amount
+	// (rippled Transactor::reset() — `if (fee > spendable) fee = spendable`).
+	chargedFee uint64
+	// externalFeeDebt carries the signed deficit when a co-signed sponsor's
+	// spendable allowance exceeds its serialized balance. The account image is
+	// clamped at zero while Apply runs; a destination credit can settle this
+	// debt before invariant checks.
+	externalFeeDebt uint64
+	feePayer        feePayer
+	isTicket        bool
+	txHash          [32]byte
+	metadata        *txcore.Metadata
+	table           *applystate.ApplyStateTable
+	ctx             context.Context
 }
 
 // sourceFeeCharged is the fee deducted from the source account for this tx — the
@@ -57,12 +63,16 @@ func (st *applyState) sourceFeeCharged() uint64 {
 
 // doApply applies the transaction to the ledger
 // For tec results, only fee/sequence changes are applied; transaction effects are discarded.
+// applied reports whether a table was committed, which the caller must not
+// re-derive from result: an invariant reset can turn any committed outcome into
+// tecINVARIANT_FAILED, which is applied even on a retry pass.
 // Reference: rippled Transactor.cpp - tec results claim fee but don't apply effects
-func (e *Engine) doApply(ctx context.Context, tx txcore.Transaction, metadata *txcore.Metadata, txHash [32]byte) (result ter.Result, chargedFee uint64) {
+func (e *Engine) doApply(ctx context.Context, tx txcore.Transaction, baseFee uint64, metadata *txcore.Metadata, txHash [32]byte) (result ter.Result, chargedFee uint64, applied bool) {
 	defer func() {
 		if e.stateError() != nil {
 			result = ter.TefEXCEPTION
 			chargedFee = 0
+			applied = false
 		}
 	}()
 	common := tx.GetCommon()
@@ -72,18 +82,21 @@ func (e *Engine) doApply(ctx context.Context, tx txcore.Transaction, metadata *t
 	// Read sender account directly from view
 	accountData, err := e.view.Read(accountKey)
 	if err != nil {
-		return ter.TefINTERNAL, 0
+		return ter.TefINTERNAL, 0, false
 	}
 
 	account, err := state.ParseAccountRoot(accountData)
 	if err != nil {
-		return ter.TefINTERNAL, 0
+		return ter.TefINTERNAL, 0, false
 	}
 
-	fee := e.calculateFee(tx)
+	fee, err := e.calculateFee(tx)
+	if err != nil {
+		return feeErrorResult(err), 0, false
+	}
 	payer, payerResult := e.getFeePayer(common)
 	if payerResult != ter.TesSUCCESS {
-		return payerResult, 0
+		return payerResult, 0, false
 	}
 
 	// Save original serialized account data for tec recovery.
@@ -104,8 +117,8 @@ func (e *Engine) doApply(ctx context.Context, tx txcore.Transaction, metadata *t
 		account:             account,
 		originalAccountData: originalAccountData,
 		fee:                 fee,
+		baseFee:             baseFee,
 		chargedFee:          fee,
-		isDelegated:         common.Delegate != "",
 		feePayer:            payer,
 		isTicket:            common.TicketSequence != nil,
 		txHash:              txHash,
@@ -117,11 +130,11 @@ func (e *Engine) doApply(ctx context.Context, tx txcore.Transaction, metadata *t
 	// payFee + consumeSeqProxy + AccountTxnID threading: apply pre-doApply()
 	// account mutations (rippled Transactor::apply()).
 	if result := e.applyPreApplyAccountChanges(st); result != ter.TesSUCCESS {
-		return result, 0
+		return result, 0, false
 	}
 
 	if result := e.payExternalFeeOnTable(st, table, false); result != ter.TesSUCCESS {
-		return result, 0
+		return result, 0, false
 	}
 
 	// Consume ticket BEFORE Apply, matching rippled's Transactor::apply()
@@ -130,7 +143,7 @@ func (e *Engine) doApply(ctx context.Context, tx txcore.Transaction, metadata *t
 	// consumed ticket is already gone.
 	if st.isTicket {
 		if result := e.consumeTicket(st, table); result != ter.TesSUCCESS {
-			return result, 0
+			return result, 0, false
 		}
 	}
 
@@ -138,7 +151,7 @@ func (e *Engine) doApply(ctx context.Context, tx txcore.Transaction, metadata *t
 	e.observeApplyPhase(ApplyPhaseTransaction)
 	result = e.invokeApply(st)
 	if cause := e.stateError(); cause != nil {
-		return ter.TefEXCEPTION, 0
+		return ter.TefEXCEPTION, 0, false
 	}
 
 	// If tx.Apply() returned a non-applied result (tem*/tef*/ter*), discard all
@@ -147,7 +160,7 @@ func (e *Engine) doApply(ctx context.Context, tx txcore.Transaction, metadata *t
 	// read failure) that rippled would have caught earlier; discarding here keeps
 	// them fee-free and side-effect-free.
 	if !result.IsSuccess() && !result.IsTec() {
-		return result, 0
+		return result, 0, false
 	}
 
 	// Check for oversize metadata: if the transaction touched more than 5200
@@ -173,7 +186,7 @@ func (e *Engine) doApply(ctx context.Context, tx txcore.Transaction, metadata *t
 	//       ctx_.discard(); applied = false; }
 	// This takes precedence over the retry handling and the hard-fail commit.
 	if result.IsTec() && (e.config.ApplyFlags&txcore.TapFAIL_HARD) != 0 {
-		return result, 0
+		return result, 0, false
 	}
 
 	// When TapRETRY is set, a generic tec result is NOT applied (no fee, no
@@ -187,10 +200,11 @@ func (e *Engine) doApply(ctx context.Context, tx txcore.Transaction, metadata *t
 	if result.IsTec() && (e.config.ApplyFlags&txcore.TapRETRY) != 0 && !isReapplyOnRetryTec(result) {
 		// Retry pass: discard all changes, don't commit fee/sequence.
 		// The transaction will be retried on the next pass without TapRETRY.
-		return result, 0
+		return result, 0, false
 	}
 	if result.IsTec() {
-		return e.applyTecRecovery(st, result), st.chargedFee
+		r := e.applyTecRecovery(st, result)
+		return r, st.chargedFee, r.IsTec()
 	}
 
 	// For success, apply all changes through the table
@@ -198,36 +212,34 @@ func (e *Engine) doApply(ctx context.Context, tx txcore.Transaction, metadata *t
 	if !table.IsErased(accountKey) {
 		updatedData, err := state.SerializeAccountRoot(account)
 		if err != nil {
-			return ter.TefINTERNAL, 0
+			return ter.TefINTERNAL, 0, false
 		}
 
 		if err := table.Update(accountKey, updatedData); err != nil {
-			return ter.TefINTERNAL, 0
+			return ter.TefINTERNAL, 0, false
 		}
+	}
+	if r := e.settleExternalFeeDebt(st, table); r != ter.TesSUCCESS {
+		return r, 0, false
 	}
 
 	// Run invariant checks BEFORE committing — entries are still inspectable in the table.
 	// Reference: rippled Transactor::apply() — invariant check runs before ctx_->apply().
 	if r, handled := e.runInvariants(st, result); handled {
 		if e.stateError() != nil {
-			return ter.TefEXCEPTION, 0
+			return ter.TefEXCEPTION, 0, false
 		}
-		return r, st.chargedFee
+		return r, st.chargedFee, r.IsTec()
 	}
 	if e.stateError() != nil {
-		return ter.TefEXCEPTION, 0
+		return ter.TefEXCEPTION, 0, false
 	}
 
-	// Apply all tracked changes to the base view and generate metadata automatically
-	generatedMeta, err := e.applyTable(table, st.chargedFee)
-	if err != nil {
-		return ter.TefINTERNAL, 0
+	r := e.finishTable(st, table, result)
+	if !r.IsApplied() {
+		return r, 0, false
 	}
-
-	// Copy generated metadata to the output
-	metadata.AffectedNodes = generatedMeta.AffectedNodes
-
-	return result, st.chargedFee
+	return r, st.chargedFee, true
 }
 
 // applyPreApplyAccountChanges charges the fee, consumes an account sequence,
@@ -281,6 +293,11 @@ func (e *Engine) consumeTicket(st *applyState, table *applystate.ApplyStateTable
 	if r := e.eraseTicketEntry(st, table); r != ter.TesSUCCESS {
 		return r
 	}
+	if data, err := table.Read(st.accountKey); err == nil && data != nil {
+		if account, parseErr := state.ParseAccountRoot(data); parseErr == nil {
+			*st.account = *account
+		}
+	}
 	if st.account.OwnerCount > 0 {
 		st.account.OwnerCount--
 	}
@@ -321,14 +338,24 @@ func (e *Engine) invokeApplySafely(txHash [32]byte, apply func() ter.Result) (re
 }
 
 func (e *Engine) invokeApplyInner(st *applyState) ter.Result {
+	if !e.rules().FixCleanup3_2_0Enabled() {
+		if result := checkLegacyMPTExecution(st.tx); result != ter.TesSUCCESS {
+			return result
+		}
+	}
 	sigWithMaster := txcore.SignedWithMasterKey(e.config.SkipSignatureVerification, st.common)
 
 	ctx := &txcore.ApplyContext{
-		View:             st.table,
+		View: st.table,
+		PreclaimView: rulesView{
+			ReadOnlyLedgerView: txcore.NewReadOnlyLedgerView(e.view),
+			rules:              e.rules(),
+		},
 		Account:          st.account,
 		AccountID:        st.accountID,
 		Common:           st.common,
 		SourceFeeCharged: st.sourceFeeCharged(),
+		BaseFee:          st.baseFee,
 		Config:           e.config,
 		TxHash:           st.txHash,
 		Metadata:         st.metadata,
@@ -342,6 +369,39 @@ func (e *Engine) invokeApplyInner(st *applyState) ter.Result {
 		return appliable.Apply(ctx)
 	}
 	return ter.TefINTERNAL
+}
+
+// Legacy preflight permits full-width quantities. Keep them out of handlers
+// that still use signed arithmetic, while preserving earlier preclaim results.
+func checkLegacyMPTExecution(tx txcore.Transaction) ter.Result {
+	fields, err := tx.Flatten()
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	if !invariants.HasOverCapMPT(fields) {
+		return ter.TesSUCCESS
+	}
+	fields = maps.Clone(fields)
+	switch tx.TxType() {
+	case txcore.TypeBatch:
+		// Each inner transaction reaches this check in its own apply context.
+		delete(fields, "RawTransactions")
+	case txcore.TypeVaultWithdraw, txcore.TypeClawback, txcore.TypeEscrowCreate:
+		delete(fields, "Amount")
+	case txcore.TypeCheckCreate:
+		delete(fields, "SendMax")
+	case txcore.TypeCheckCash:
+		delete(fields, "Amount")
+		delete(fields, "DeliverMin")
+	case txcore.TypePayment:
+		delete(fields, "Amount")
+		delete(fields, "DeliverMin")
+		delete(fields, "SendMax")
+	}
+	if invariants.HasOverCapMPT(fields) {
+		return ter.TemBAD_AMOUNT
+	}
+	return ter.TesSUCCESS
 }
 
 // isReapplyOnRetryTec reports whether a tec returned from doApply must still be
@@ -479,13 +539,7 @@ func (e *Engine) applyTecRecovery(st *applyState, result ter.Result) ter.Result 
 	if e.stateError() != nil {
 		return ter.TefEXCEPTION
 	}
-	generatedMeta, applyErr := e.applyTable(tecTable, st.chargedFee)
-	if applyErr != nil {
-		return ter.TefINTERNAL
-	}
-	st.metadata.AffectedNodes = generatedMeta.AffectedNodes
-
-	return result
+	return e.finishTable(st, tecTable, result)
 }
 
 const (
@@ -596,6 +650,18 @@ func (e *Engine) eraseTicketEntry(st *applyState, table *applystate.ApplyStateTa
 	if err := table.Erase(ticketKey); err != nil {
 		return ter.TefINTERNAL
 	}
+	if e.rules().Enabled(amendment.FeatureCosign) {
+		proposalKey := keylet.TransactionProposal(st.accountID, *st.common.TicketSequence)
+		exists, err := table.Exists(proposalKey)
+		if err != nil {
+			return ter.TefBAD_LEDGER
+		}
+		if exists {
+			if result := proposal.DeleteProposal(table, proposalKey); result != ter.TesSUCCESS {
+				return result
+			}
+		}
+	}
 	return ter.TesSUCCESS
 }
 
@@ -646,9 +712,8 @@ func (e *Engine) removeDeletedTrustLines(tecTable *applystate.ApplyStateTable, k
 			continue
 		}
 
-		zeroHash := [32]byte{}
-		ammLow := lowAcct.AMMID != zeroHash
-		ammHigh := highAcct.AMMID != zeroHash
+		ammLow := lowAcct.HasAMMID()
+		ammHigh := highAcct.HasAMMID()
 		if ammLow == ammHigh {
 			e.logger.Error("failed to re-delete AMM trust line", "reason", "invalid AMM ownership")
 			continue
@@ -728,6 +793,13 @@ func (e *Engine) removeUnfundedOffers(tecTable *applystate.ApplyStateTable, keys
 // on the restored account.
 // Reference: rippled Transactor.cpp reset() lines 998-1052.
 func (e *Engine) writeRecoveryAccount(st *applyState, tecTable *applystate.ApplyStateTable, recoveredAccount *state.AccountRoot) ter.Result {
+	if st.isTicket {
+		if data, err := tecTable.Read(st.accountKey); err == nil && data != nil {
+			if account, parseErr := state.ParseAccountRoot(data); parseErr == nil {
+				recoveredAccount = account
+			}
+		}
+	}
 	// An external delegate or sponsor pays instead of the source account.
 	// Reference: rippled Transactor.cpp reset().
 	if !st.hasExternalFeePayer() {
@@ -806,18 +878,24 @@ func (e *Engine) runInvariantsOnTable(st *applyState, result ter.Result, table *
 			e.logger.Error("invariant check panic recovered, returning tecINVARIANT_FAILED",
 				"txHash", fmt.Sprintf("%x", st.txHash), "panic", rec)
 			txDeclaredFee := parseTxDeclaredFee(st.tx, st.fee)
-			r = e.applyInvariantViolation(st, txDeclaredFee)
+			r = e.resetToFeeClaim(st, ter.TecINVARIANT_FAILED, txDeclaredFee)
 			handled = true
 		}
 	}()
 	invEntries := table.CollectEntries()
 	txDeclaredFee := parseTxDeclaredFee(st.tx, st.fee)
 	// The XRP-conservation checks compare the net balance delta against the fee
-	// ACTUALLY charged, which the tec/recovery paths clamp to the payer's balance
-	// (st.chargedFee). rippled passes the clamped fee from reset() into
-	// checkInvariants (Transactor.cpp:1195, 1222); passing the unclamped declared
-	// fee would make XRPNotCreated see a phantom imbalance when a fee was clamped.
+	// ACTUALLY charged (st.chargedFee). Rippled passes the fee selected by reset()
+	// into checkInvariants (Transactor.cpp:1195, 1222); passing the unclamped
+	// declared fee would make XRPNotCreated see a phantom imbalance when recovery
+	// caps the authorized allowance.
 	violation := invariants.CheckInvariants(wrapTxForInvariantsWithContext(st.tx, invariantsContextForApply(st, e.config.ParentCloseTime)), invariants.Result(result), st.chargedFee, txDeclaredFee, invEntries, invariants.WithParentCloseTime(table, e.config.ParentCloseTime), e.rules(), e.config.NumberContext())
+	if violation == nil && st.externalFeeDebt != 0 {
+		violation = &invariants.InvariantViolation{
+			Name:    "XRPBalanceChecks",
+			Message: fmt.Sprintf("external fee payer remains short by %d drops", st.externalFeeDebt),
+		}
+	}
 	if violation == nil && e.invariantViolationHook != nil {
 		violation = e.invariantViolationHook(result, table)
 	}
@@ -832,7 +910,7 @@ func (e *Engine) runInvariantsOnTable(st *applyState, result ter.Result, table *
 		"txHash", fmt.Sprintf("%x", st.txHash),
 		"invariant", violation.Name,
 		"detail", violation.Message)
-	return e.applyInvariantViolation(st, txDeclaredFee), true
+	return e.resetToFeeClaim(st, ter.TecINVARIANT_FAILED, txDeclaredFee), true
 }
 
 // CheckInnerInvariants runs the invariant pass for a single Batch inner
@@ -896,20 +974,8 @@ func (e *Engine) CheckInnerInvariants(innerTx txcore.Transaction, result ter.Res
 // fee — so XRPNotCreated/TransactionFeeCheck see zero on the inner delta.
 const innerFeeNone uint64 = 0
 
-// applyInvariantViolation handles the tecINVARIANT_FAILED reset path: discard
-// the sandbox, charge fee/seq/ticket, then run a second invariant check on the
-// fee-only state. If that also violates, escalate to tefINVARIANT_FAILED.
-//
-// The second-pass invariant check is wrapped in its own panic-recover so that
-// a panic from CheckInvariants (or invTecTable.Apply) on a fee-only state
-// cannot escape this function — mirroring rippled's checkInvariantsHelper
-// (ApplyContext.cpp:97-148), which wraps both the initial and recovery passes
-// in the same try/catch and escalates via failInvariantCheck. Without this,
-// a defense-in-depth panic on the recovery state would propagate out of
-// runInvariants (whose own defer has already fired) and crash the engine.
-//
-// Reference: rippled Transactor.cpp lines 1224-1238.
-func (e *Engine) applyInvariantViolation(st *applyState, txDeclaredFee uint64) (result ter.Result) {
+// resetToFeeClaim discards the original effects and verifies the fee-only ledger delta.
+func (e *Engine) resetToFeeClaim(st *applyState, claim ter.Result, txDeclaredFee uint64) (result ter.Result) {
 	defer func() {
 		if r := recover(); r != nil {
 			e.logger.Error("invariant recovery panic — escalating to tefINVARIANT_FAILED",
@@ -917,27 +983,27 @@ func (e *Engine) applyInvariantViolation(st *applyState, txDeclaredFee uint64) (
 			result = ter.TefINVARIANT_FAILED
 		}
 	}()
+	st.metadata.DeliveredAmount = nil
 	// Don't call table.Apply() — discard all transaction effects.
 	// Create a fresh tecTable for fee-only changes.
-	invTecTable := applystate.NewApplyStateTableWithErrorRecorder(e.view, st.txHash, e.config.LedgerSequence, e.rules(), e.stateErrors.record)
+	feeTable := applystate.NewApplyStateTableWithErrorRecorder(e.view, st.txHash, e.config.LedgerSequence, e.rules(), e.stateErrors.record)
 
-	// Consume ticket through invTecTable if needed.
 	if st.isTicket {
-		if r := e.consumeTicketForRecovery(st, invTecTable); r != ter.TesSUCCESS {
+		if r := e.consumeTicketForRecovery(st, feeTable); r != ter.TesSUCCESS {
 			return r
 		}
 	}
 
 	// Restore account to original state, then apply only fee/sequence.
-	invAccount, invErr := state.ParseAccountRoot(st.originalAccountData)
-	if invErr != nil {
+	account, err := state.ParseAccountRoot(st.originalAccountData)
+	if err != nil {
 		return ter.TefINTERNAL
 	}
-	if r := e.writeRecoveryAccount(st, invTecTable, invAccount); r != ter.TesSUCCESS {
+	if r := e.writeRecoveryAccount(st, feeTable, account); r != ter.TesSUCCESS {
 		return r
 	}
 
-	if r := e.payExternalFeeOnTable(st, invTecTable, true); r != ter.TesSUCCESS {
+	if r := e.payExternalFeeOnTable(st, feeTable, true); r != ter.TesSUCCESS {
 		return r
 	}
 	if e.stateError() != nil {
@@ -948,12 +1014,16 @@ func (e *Engine) applyInvariantViolation(st *applyState, txDeclaredFee uint64) (
 	// Reference: rippled Transactor.cpp lines 1234-1238
 	// If fee-only state also violates invariants, escalate to tefINVARIANT_FAILED
 	// and do NOT apply anything (transaction is completely rejected).
-	invEntries2 := invTecTable.CollectEntries()
-	// Use the clamped charged fee here too — writeRecoveryAccount above may have
-	// reduced st.chargedFee to the payer's balance.
-	violation2 := invariants.CheckInvariants(wrapTxForInvariantsWithContext(st.tx, invariantsContextForApply(st, e.config.ParentCloseTime)), invariants.Result(ter.TecINVARIANT_FAILED), st.chargedFee, txDeclaredFee, invEntries2, invariants.WithParentCloseTime(invTecTable, e.config.ParentCloseTime), e.rules(), e.config.NumberContext())
+	invEntries2 := feeTable.CollectEntries()
+	violation2 := invariants.CheckInvariants(wrapTxForInvariantsWithContext(st.tx, invariantsContextForApply(st, e.config.ParentCloseTime)), invariants.Result(claim), st.chargedFee, txDeclaredFee, invEntries2, invariants.WithParentCloseTime(feeTable, e.config.ParentCloseTime), e.rules(), e.config.NumberContext())
+	if violation2 == nil && st.externalFeeDebt != 0 {
+		violation2 = &invariants.InvariantViolation{
+			Name:    "XRPBalanceChecks",
+			Message: fmt.Sprintf("external fee payer remains short by %d drops", st.externalFeeDebt),
+		}
+	}
 	if violation2 == nil && e.invariantViolationHook != nil {
-		violation2 = e.invariantViolationHook(ter.TecINVARIANT_FAILED, invTecTable)
+		violation2 = e.invariantViolationHook(claim, feeTable)
 	}
 	if violation2 != nil {
 		// The fee-only recovery itself still violates a protocol invariant, so
@@ -965,13 +1035,72 @@ func (e *Engine) applyInvariantViolation(st *applyState, txDeclaredFee uint64) (
 	if e.stateError() != nil {
 		return ter.TefEXCEPTION
 	}
-	generatedMeta, applyErr := e.applyTable(invTecTable, st.chargedFee)
-	if applyErr != nil {
+	if claim == ter.TecOVERSIZE {
+		if r := e.commitTable(st, feeTable, claim); r != claim {
+			st.chargedFee = 0
+			return r
+		}
+		return claim
+	}
+	return e.finishTable(st, feeTable, claim)
+}
+
+func (e *Engine) finishTable(st *applyState, table *applystate.ApplyStateTable, result ter.Result) ter.Result {
+	if r := e.commitTable(st, table, result); r != ter.TefTOO_BIG {
+		return r
+	}
+	return e.resetToFeeClaim(st, ter.TecOVERSIZE, parseTxDeclaredFee(st.tx, st.fee))
+}
+
+func (e *Engine) commitTable(st *applyState, table *applystate.ApplyStateTable, result ter.Result) ter.Result {
+	if !e.config.IsViewOpen() || e.config.ApplyFlags&txcore.TapDRY_RUN != 0 {
+		oversize, err := metadataExceedsVLLimit(table, st.metadata, result)
+		if err != nil {
+			return ter.TefINTERNAL
+		}
+		if oversize {
+			return ter.TefTOO_BIG
+		}
+	}
+	generated, err := e.applyTable(table, st.chargedFee)
+	if err != nil {
 		return ter.TefINTERNAL
 	}
-	st.metadata.AffectedNodes = generatedMeta.AffectedNodes
+	st.metadata.AffectedNodes = generated.AffectedNodes
+	return result
+}
 
-	return ter.TecINVARIANT_FAILED
+// metadataNodeOverheadBound over-approximates what one table item adds to the
+// metadata beyond its original and current images (node wrapper, LedgerIndex,
+// field groups, threading fields and owner nodes created only to thread it).
+const metadataNodeOverheadBound = 1024
+
+// metadataExceedsVLLimit reports whether the metadata this table would commit
+// with result serializes longer than txcore.MaxVLLength. A cheap upper bound
+// skips the exact preview for all but very large tables.
+func metadataExceedsVLLimit(table *applystate.ApplyStateTable, metadata *txcore.Metadata, result ter.Result) (bool, error) {
+	bound := int64(metadataNodeOverheadBound)
+	for _, item := range table.GetItems() {
+		bound += int64(len(item.Original)) + int64(len(item.Current)) + metadataNodeOverheadBound
+		if bound > txcore.MaxVLLength {
+			break
+		}
+	}
+	if bound <= txcore.MaxVLLength {
+		return false, nil
+	}
+	preview, err := table.Preview()
+	if err != nil {
+		return false, err
+	}
+	meta := *metadata
+	meta.AffectedNodes = preview.AffectedNodes
+	meta.TransactionResult = result
+	blob, err := txcore.SerializeMetadata(&meta)
+	if err != nil {
+		return false, err
+	}
+	return len(blob) > txcore.MaxVLLength, nil
 }
 
 func (e *Engine) applyTable(table *applystate.ApplyStateTable, fee uint64) (*txcore.Metadata, error) {
@@ -985,11 +1114,7 @@ func (e *Engine) applyTable(table *applystate.ApplyStateTable, fee uint64) (*txc
 	}
 	if e.config.IsViewOpen() {
 		// Keep diagnostic metadata without committing its threading to the open view.
-		metadata, err := table.Preview()
-		if err != nil {
-			return nil, err
-		}
-		return metadata, table.ApplyUnthreaded()
+		return table.PreviewAndApplyUnthreaded()
 	}
 	return table.Apply()
 }

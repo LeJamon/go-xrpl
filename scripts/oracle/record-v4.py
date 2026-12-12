@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import io
 import json
@@ -12,21 +13,185 @@ import shlex
 import shutil
 import subprocess
 import tarfile
+import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
 
-ORACLE_COMMIT = "d147fccf54a500fce586522f28d6044c37fd8d29"
-ORACLE_TAG = "3.4.1"
-ORACLE_REPOSITORY = "XRPLF/xrpld-private"
-OLD_BINARY_SHA256 = "f05b910157c5e3a416ee723332ce2fbd83cf7e3c02d4a61af09060871e3d6113"
+PIN_PATH = "internal/testutil/rippled/pin.env"
+PIN = dict(
+    line.split("=", 1)
+    for line in (Path(__file__).resolve().parents[2] / PIN_PATH).read_text().splitlines()
+    if line and not line.startswith("#")
+)
+ORACLE_COMMIT = PIN["ORACLE_COMMIT"]
+ORACLE_TAG = PIN["ORACLE_TAG"]
+ORACLE_REPOSITORY = PIN["ORACLE_REPOSITORY"]
+ORACLE_VERSION = f"xrpld version {ORACLE_TAG}"
 CONAN_REMOTE_NAME = "xrplf"
 CONAN_REMOTE_URL = "https://conan.xrplf.org/repository/conan/"
 RECORDER_SOURCE_PATHS = (
+    PIN_PATH,
     "scripts/oracle/record-v4.py",
     "scripts/oracle/record-v4.sh",
     "scripts/oracle/strict-corpus-config.json",
     "scripts/oracle/strict_recorder.cpp",
 )
+STRICT_FIXTURE_COUNT = 110
+FINAL_OUTCOME_FILES = {
+    "AMMCreate-amm-create-two-iou-directory-boundary":
+        "amm-create-two-iou-directory-boundary.json",
+    "AMMDeposit-amm-deposit-freeze-before-auth":
+        "amm-deposit-freeze-before-auth.json",
+    "AMMWithdraw-amm-withdraw-canonical-asset-precedence":
+        "amm-withdraw-canonical-asset-precedence.json",
+    "AMMWithdraw-amm-withdraw-reversed-owner-directory-boundary":
+        "amm-withdraw-reversed-owner-directory-boundary.json",
+    "Batch-batch-inner-loanset-counterparty":
+        "batch-inner-loanset-counterparty.json",
+    "LoanBrokerCoverWithdraw-audit-cover-withdraw-legacy-deep-freeze":
+        "loan-broker-cover-withdraw-legacy-freeze.json",
+    "PermissionedDomainSet-ticket-pre-fixCleanup3_1_3":
+        "permissioned-domain-ticket-prefx.fixture.json",
+    "PermissionedDomainSet-ticket-second-prefxCleanup3_1_3":
+        "permissioned-domain-ticket-second-prefx.fixture.json",
+}
+FINAL_OUTCOME_PROFILES = {
+    "AMMCreate-amm-create-two-iou-directory-boundary": "c1-l1-b1-f1",
+    "AMMDeposit-amm-deposit-freeze-before-auth": "c1-l1-b1-f1",
+    "AMMWithdraw-amm-withdraw-canonical-asset-precedence": "c1-l1-b1-f1",
+    "AMMWithdraw-amm-withdraw-reversed-owner-directory-boundary": "c1-l1-b1-f1",
+    "Batch-batch-inner-loanset-counterparty": "c1-l1-b1-f1",
+    "LoanBrokerCoverWithdraw-audit-cover-withdraw-legacy-deep-freeze": "c0-l0-b1-f1",
+    "PermissionedDomainSet-ticket-pre-fixCleanup3_1_3": "c0-l0-b0-f0",
+    "PermissionedDomainSet-ticket-second-prefxCleanup3_1_3": "c0-l0-b0-f0",
+}
+STRICT_CASE_GROUPS = (
+    (
+        (
+            "c0-l0-b0-f0",
+            "c0-l0-b0-f1",
+            "c0-l1-b0-f0",
+            "c0-l1-b0-f1",
+            "c1-l0-b0-f0",
+            "c1-l0-b0-f1",
+            "c1-l1-b0-f0",
+            "c1-l1-b0-f1",
+        ),
+        (("Payment", "valid"),),
+    ),
+    (
+        ("c0-l0-b1-f0", "c0-l1-b1-f0", "c1-l0-b1-f0", "c1-l1-b1-f0"),
+        (
+            ("Batch", "all-or-nothing-rollback"),
+            ("Batch", "canonical"),
+            ("Batch", "independent-mixed"),
+            ("Batch", "only-one-mixed"),
+            ("Batch", "until-failure"),
+        ),
+    ),
+    (
+        ("c0-l0-b1-f1", "c0-l1-b1-f1", "c1-l0-b1-f1"),
+        (
+            ("AccountSet", "require-destination"),
+            ("Batch", "all-or-nothing-rollback"),
+            ("Batch", "canonical"),
+            ("Batch", "independent-mixed"),
+            ("Batch", "only-one-mixed"),
+            ("Batch", "until-failure"),
+            ("Payment", "valid"),
+            ("TicketCreate", "one-ticket"),
+            ("TrustSet", "gateway-usd-limit"),
+            ("VaultCreate", "xrp-vault-create"),
+        ),
+    ),
+    (
+        ("c1-l1-b1-f1",),
+        (
+            ("AccountSet", "consumed-ticket"),
+            ("AccountSet", "expired-last-ledger"),
+            ("AccountSet", "first-error-fee-before-flags"),
+            ("AccountSet", "future-sequence"),
+            ("AccountSet", "invalid-flags"),
+            ("AccountSet", "low-fee"),
+            ("AccountSet", "master-disabled"),
+            ("AccountSet", "missing-ticket"),
+            ("AccountSet", "multisign-missing-quorum"),
+            ("AccountSet", "multisign-valid-quorum"),
+            ("AccountSet", "negative-fee"),
+            ("AccountSet", "network-id-missing"),
+            ("AccountSet", "network-id-noncanonical"),
+            ("AccountSet", "network-id-wrong"),
+            ("AccountSet", "past-sequence"),
+            ("AccountSet", "persistent-fee-invariant-recovery"),
+            ("AccountSet", "queue-default-network-thresholds"),
+            ("AccountSet", "queue-multi-candidate-eviction-order"),
+            ("AccountSet", "queue-multi-ledger-history"),
+            ("AccountSet", "queued-low-fee"),
+            ("AccountSet", "regular-key"),
+            ("AccountSet", "require-destination"),
+            ("AccountSet", "service-boundary-amendments"),
+            ("AccountSet", "valid-ticket"),
+            ("AccountSet", "wrong-key"),
+            ("AccountSet", "wrong-prior-transaction"),
+            ("Batch", "all-or-nothing-rollback"),
+            ("Batch", "canonical"),
+            ("Batch", "independent-mixed"),
+            ("Batch", "only-one-mixed"),
+            ("Batch", "until-failure"),
+            ("EscrowCancel", "malformed-escrow-cancel-refund"),
+            ("EscrowToken", "MPT_Cancel_Preclaim"),
+            ("EscrowToken", "MPT_Finish_Preclaim"),
+            ("LoanBrokerSet", "closed-ended-vault"),
+            ("NFTokenAcceptOffer", "expired-sell-offer-cleanup"),
+            ("NFTokenAuth", "Authorized_broker_tries_to_bridge_offers_from_unauthorized_buyer."),
+            ("NFTokenAuth", "Seller_tries_to_accept_buy_offer_from_unauth_buyer"),
+            ("NFTokenAuth", "Unauthorized_buyer_tries_to_accept_sell_offer"),
+            ("NFTokenAuth", "Unauthorized_buyer_tries_to_create_buy_offer"),
+            ("OfferCreate", "expired-offer-cleanup"),
+            ("Payment", "delegate-permission-denied"),
+            ("Payment", "delegate-sponsor-fee-payer"),
+            ("Payment", "seed2016-payment-0-valid-base-fee"),
+            ("Payment", "seed2016-payment-1-insufficient-balance"),
+            ("Payment", "seed2016-payment-2-valid-fee-edge"),
+            ("Payment", "seed2016-payment-3-future-sequence"),
+            ("Payment", "valid"),
+            ("TicketCreate", "insufficient-reserve"),
+            ("TicketCreate", "one-ticket"),
+            ("TrustSet", "gateway-usd-limit"),
+            ("VaultCreate", "xrp-vault-create"),
+        ),
+    ),
+)
+
+
+def strict_fixture_inventory() -> dict[str, dict[str, str]]:
+    inventory = {}
+    for profiles, cases in STRICT_CASE_GROUPS:
+        for profile in profiles:
+            for family, testcase in cases:
+                name = f"{profile}-{family}-{testcase}.json"
+                if name in inventory:
+                    raise RuntimeError(f"duplicate strict fixture case: {name}")
+                inventory[name] = {
+                    "fixture_version": "v4",
+                    "oracle_repository": ORACLE_REPOSITORY,
+                    "oracle_tag": ORACLE_TAG,
+                    "oracle_commit": ORACLE_COMMIT,
+                    "suite": "app/StrictOracleRecorder",
+                    "family": family,
+                    "profile": profile,
+                    "testcase": testcase,
+                }
+    return inventory
+
+
+STRICT_FIXTURE_INVENTORY = strict_fixture_inventory()
+if len(STRICT_FIXTURE_INVENTORY) != STRICT_FIXTURE_COUNT:
+    raise RuntimeError(
+        "strict fixture inventory count does not match the recorder contract: "
+        f"{len(STRICT_FIXTURE_INVENTORY)} != {STRICT_FIXTURE_COUNT}"
+    )
 
 
 def sha256(path: Path) -> str:
@@ -59,6 +224,102 @@ def recorder_source_git_identity(repo: Path) -> dict[str, str]:
         text=True,
     )
     return {"commit": commit, "status": status}
+
+
+def require_clean_recorder_inputs(identity: dict[str, str]) -> None:
+    if identity["status"]:
+        raise SystemExit(
+            "recorder inputs must be committed before --record; "
+            f"git status is not clean:\n{identity['status']}"
+        )
+
+
+def read_fixture(path: Path, label: str) -> dict:
+    if path.is_symlink() or not path.is_file():
+        raise SystemExit(f"{label} must be a regular file: {path.name}")
+    try:
+        fixture = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise SystemExit(f"{label} is not valid JSON: {path.name}: {error}") from error
+    if not isinstance(fixture, dict):
+        raise SystemExit(f"{label} must be a JSON object: {path.name}")
+    return fixture
+
+
+def validate_fixture_identity(
+    path: Path,
+    *,
+    label: str,
+    expected: dict[str, str],
+) -> None:
+    fixture = read_fixture(path, label)
+    identity = {
+        "fixture_version": fixture.get("fixture_version"),
+        "oracle_repository": fixture.get("oracle_repository"),
+        "oracle_tag": fixture.get("oracle_tag"),
+        "oracle_commit": fixture.get("oracle_commit"),
+        "suite": fixture.get("suite"),
+        "testcase": fixture.get("testcase"),
+        "family": fixture.get("family"),
+        "profile": fixture.get("profile"),
+    }
+    for key, value in expected.items():
+        if identity.get(key) != value:
+            raise SystemExit(
+                f"{label} identity mismatch for {path.name}: "
+                f"{key}={identity.get(key)!r}, want {value!r}"
+            )
+
+
+def validate_strict_fixtures(
+    fixtures: dict[str, Path], inventory: dict[str, dict[str, str]]
+) -> None:
+    expected_names = set(inventory)
+    actual_names = set(fixtures)
+    if actual_names != expected_names:
+        missing = sorted(expected_names - actual_names)
+        unexpected = sorted(actual_names - expected_names)
+        raise SystemExit(
+            "recorder strict fixture inventory mismatch; "
+            f"missing={missing}, unexpected={unexpected}"
+        )
+    for name, path in fixtures.items():
+        metadata = inventory[name]
+        validate_fixture_identity(
+            path,
+            label="strict fixture",
+            expected=metadata,
+        )
+
+
+def validate_final_outcomes(outcomes: dict[str, Path]) -> None:
+    expected_names = set(FINAL_OUTCOME_FILES.values())
+    actual_names = set(outcomes)
+    if actual_names != expected_names:
+        missing = sorted(expected_names - actual_names)
+        unexpected = sorted(actual_names - expected_names)
+        if missing and not unexpected:
+            raise SystemExit("recorder did not emit final outcomes: " + ", ".join(missing))
+        raise SystemExit(
+            "recorder final outcome inventory mismatch; "
+            f"missing={missing}, unexpected={unexpected}"
+        )
+    for case, filename in FINAL_OUTCOME_FILES.items():
+        family, testcase = case.split("-", 1)
+        validate_fixture_identity(
+            outcomes[filename],
+            label="final outcome",
+            expected={
+                "fixture_version": "v4",
+                "oracle_repository": ORACLE_REPOSITORY,
+                "oracle_tag": ORACLE_TAG,
+                "oracle_commit": ORACLE_COMMIT,
+                "suite": "app/StrictOracleRecorder",
+                "family": family,
+                "testcase": testcase,
+                "profile": FINAL_OUTCOME_PROFILES[case],
+            },
+        )
 
 
 def run(
@@ -129,6 +390,9 @@ def verify_config(config: Path) -> dict:
         "network_id": 0,
         "apply_flags": 0,
         "skip_signature_verification": False,
+        "signature_policy": "real canonical signatures with Application::checkSigs(true)",
+        "snapshot_policy": "raw ledger header, effective rule IDs, fee schedule, raw SLE bytes, raw transaction and metadata bytes",
+        "submit_policy": "open_ledger boundary, engine_result token and numeric TER, applied/queued flags, uint64 fee, complete current open-ledger SLE bytes",
         "txq_config": expected_txq,
         "fees": {
             "reference_fee_drops": 10,
@@ -310,41 +574,17 @@ def verify_config(config: Path) -> dict:
         raise SystemExit(
             "strict-corpus-config.json scenario overrides do not match recorder scenarios"
         )
+    if values.get("batch_wrapper_policy") != (
+        "canonical RawTransaction only; non-declared array elements are rejected during "
+        "final-tag transaction construction before the open-ledger submit result exists"
+    ):
+        raise SystemExit("strict-corpus-config.json batch wrapper policy does not match recorder")
     if values.get("submission_policy") != (
         "one direct submit RPC per signed tx_blob; optional pre_submit history uses the same "
         "open ledger and queue; no retries or output-derived setup"
     ):
         raise SystemExit("strict-corpus-config.json submission policy does not match recorder")
     return values
-
-
-def verify_instrumented_source(oracle: Path, instrumented: Path) -> str:
-    """Prove the optimized production object tree came from this oracle commit."""
-    if not instrumented.is_dir():
-        raise SystemExit(f"instrumented source is missing: {instrumented}")
-    oracle_files = {
-        path.relative_to(oracle)
-        for path in oracle.rglob("*")
-        if path.is_file() and ".git" not in path.parts
-    }
-    instrumented_files = {
-        path.relative_to(instrumented)
-        for path in instrumented.rglob("*")
-        if path.is_file() and ".git" not in path.parts
-    }
-    if oracle_files != instrumented_files:
-        raise SystemExit("instrumented source file set differs from exact oracle source")
-    allowed = {Path("src/test/app/Batch_test.cpp")}
-    changed = set()
-    for relative in oracle_files:
-        if sha256(oracle / relative) != sha256(instrumented / relative):
-            changed.add(relative)
-    if changed != allowed:
-        raise SystemExit(
-            "instrumented source differs from exact oracle outside the allowed prior "
-            f"recorder patch: {sorted(str(path) for path in changed)}"
-        )
-    return sha256(instrumented / "src/test/app/Batch_test.cpp")
 
 
 def clean_source(oracle: Path, destination: Path, recorder_source: Path) -> None:
@@ -408,6 +648,8 @@ def clean_build(
         "--profile:build=default",
         "--settings:host=build_type=Release",
         "--settings:build=build_type=Release",
+        "--settings:host=compiler.cppstd=gnu23",
+        "--settings:build=compiler.cppstd=gnu23",
         "--options:host=xrpl/*:xrpld=True",
         "--options:host=xrpl/*:tests=True",
         "--conf:host=tools.build:jobs=4",
@@ -429,7 +671,15 @@ def clean_build(
         "-Dxrpld=ON",
         "-Dtests=ON",
     ]
-    run(cmake, log=clean_root / "cmake-configure.log")
+    cmake_env = os.environ.copy()
+    cmake_env.update(
+        {
+            "FORCE_XRPLD_VERSION": ORACLE_TAG,
+            "GITHUB_BRANCH_NAME": ORACLE_TAG,
+            "GITHUB_HEAD_SHA": ORACLE_COMMIT,
+        }
+    )
+    run(cmake, log=clean_root / "cmake-configure.log", env=cmake_env)
     build_command = [
         "cmake",
         "--build",
@@ -480,6 +730,10 @@ def clean_build(
             ),
             "configure_command": cmake,
             "configure_command_sha256": sha256_text(shlex.join(cmake)),
+            "configure_environment": {
+                key: cmake_env[key]
+                for key in ("FORCE_XRPLD_VERSION", "GITHUB_BRANCH_NAME", "GITHUB_HEAD_SHA")
+            },
             "build_command": build_command,
             "build_command_sha256": sha256_text(shlex.join(build_command)),
             "recorder_compile_command": recorder_compile_text,
@@ -490,171 +744,136 @@ def clean_build(
     )
 
 
-def copy_build(old_build: Path, build: Path) -> None:
-    if build.exists():
-        return
-    build.parent.mkdir(parents=True, exist_ok=True)
-    # Hardlink the verified production objects into a private build directory. No
-    # existing object is rebuilt or opened for writing by the recorder linker.
-    run(
-        [
-            "rsync",
-            "-a",
-            "--link-dest=" + str(old_build) + "/",
-            str(old_build) + "/",
-            str(build) + "/",
-        ]
-    )
-
-
-def compile_recorder(
-    *, old_build: Path, build: Path, recorder_source: Path
-) -> tuple[Path, str, str]:
-    if build.resolve() == old_build.resolve():
-        raise SystemExit("recorder build must not alias the verified production build")
-    compile_commands = json.loads((old_build / "compile_commands.json").read_text())
-    selected = next(
-        entry
-        for entry in compile_commands
-        if entry["file"].endswith("/src/test/app/Batch_test.cpp")
-        and "/CMakeFiles/xrpld.dir/" in entry["output"]
-    )
-    strict_relative = Path("CMakeFiles/xrpld.dir/src/test/app/StrictOracleRecorder_test.cpp.o")
-    strict_object = build / strict_relative
-    strict_object.parent.mkdir(parents=True, exist_ok=True)
-    old_object_suffix = "CMakeFiles/xrpld.dir/src/test/app/Batch_test.cpp.o"
-    old_dep_suffix = old_object_suffix + ".d"
-    args = shlex.split(selected["command"])
-    for index, argument in enumerate(args):
-        if argument == selected["file"]:
-            args[index] = str(recorder_source)
-        elif argument.endswith(old_dep_suffix):
-            args[index] = str(strict_object.with_suffix(".d")) if argument.startswith("/") else str(strict_relative.with_suffix(".d"))
-        elif argument.endswith(old_object_suffix):
-            args[index] = str(strict_object) if argument.startswith("/") else str(strict_relative)
-    # The command in compile_commands uses an absolute output path in this build.
-    if str(recorder_source) not in args or (
-        str(strict_relative) not in args and str(strict_object) not in args
-    ):
-        raise RuntimeError("could not specialize the pinned test compile command")
-    compile_text = shlex.join(args)
-    compile_hash = hashlib.sha256(compile_text.encode()).hexdigest()
-
-    commands = subprocess.check_output(
-        ["ninja", "-C", str(old_build), "-t", "commands", "xrpld"], text=True
-    ).splitlines()
-    link_line = next(
-        line
-        for line in reversed(commands)
-        if "CMakeFiles/xrpld.dir/" in line and " -o xrpld" in line
-    )
-    if link_line.startswith(": && "):
-        link_line = link_line[4:]
-    if link_line.endswith(" && :"):
-        link_line = link_line[:-5]
-    link_args = shlex.split(link_line)
-    try:
-        output_index = link_args.index("-o")
-    except ValueError as error:
-        raise RuntimeError("pinned xrpld link command has no output argument") from error
-    output = build / "xrpld"
-    output.unlink(missing_ok=True)
-    run(link_args, cwd=build)
-    if sha256(output) != OLD_BINARY_SHA256:
-        raise SystemExit(
-            "reused build objects do not reproduce the verified production binary; "
-            "use --clean-build"
+def publish_recording(
+    recording: Path,
+    fixture_dir: Path,
+    final_outcomes_dir: Path | None,
+    *,
+    strict_inventory: dict[str, dict[str, str]] | None = None,
+    require_final_outcomes: bool = False,
+) -> tuple[int, int]:
+    if strict_inventory is None:
+        strict_inventory = STRICT_FIXTURE_INVENTORY
+    strict, outcomes = {}, {}
+    for path in sorted(recording.glob("*.json")):
+        final_name = next(
+            (
+                final_name
+                for case, final_name in FINAL_OUTCOME_FILES.items()
+                if path.name.endswith(f"-{case}.json")
+            ),
+            None,
         )
-    run(args, cwd=build)
-    link_args.insert(output_index, str(strict_relative))
-    link_text = shlex.join(link_args)
-    link_hash = hashlib.sha256(link_text.encode()).hexdigest()
-    output.unlink()
-    run(link_args, cwd=build)
-    return output, compile_hash, link_hash
+        if final_name is None:
+            strict[path.name] = path
+            continue
+        if final_name in outcomes:
+            raise SystemExit(f"recorder emitted duplicate final outcome: {final_name}")
+        outcomes[final_name] = path
+
+    outputs = {fixture_dir.resolve(): strict}
+    if final_outcomes_dir is None:
+        if outcomes:
+            raise SystemExit(
+                "recorder emitted final outcomes; rerun with --final-outcomes-dir"
+            )
+        if require_final_outcomes:
+            raise SystemExit("recorder did not emit the required final outcomes")
+    else:
+        if final_outcomes_dir.resolve() in outputs:
+            raise SystemExit("--final-outcomes-dir must differ from --fixture-dir")
+        validate_final_outcomes(outcomes)
+        outputs[final_outcomes_dir.resolve()] = outcomes
+    validate_strict_fixtures(strict, strict_inventory)
+
+    with ExitStack() as scratch, ExitStack() as rollback:
+        for directory in sorted(outputs):
+            directory.mkdir(parents=True, exist_ok=True)
+            fd = os.open(directory, os.O_RDONLY)
+            scratch.callback(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+
+        for directory, files in outputs.items():
+            stage = Path(scratch.enter_context(tempfile.TemporaryDirectory(dir=directory)))
+            backup = stage / "previous"
+            backup.mkdir()
+            for name, source in files.items():
+                shutil.copyfile(source, stage / name)
+            for old in directory.glob("*.json"):
+                if old.is_dir():
+                    raise IsADirectoryError(old)
+                old.replace(backup / old.name)
+                rollback.callback((backup / old.name).replace, old)
+            for name in files:
+                target = directory / name
+                (stage / name).replace(target)
+                rollback.callback(target.unlink)
+        rollback.pop_all()
+    return len(strict), len(outcomes)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
+    repository = Path(__file__).resolve().parents[2]
+    oracle_candidates = [parent / PIN["ORACLE_CHECKOUT"] for parent in (repository, *repository.parents)]
+    default_oracle = next((path for path in oracle_candidates if path.is_dir()), oracle_candidates[0])
+    parser.add_argument("--oracle", type=Path, default=default_oracle)
     parser.add_argument(
-        "--oracle",
-        type=Path,
-        default=Path(__file__).resolve().parents[4] / "rippled-worktrees/v3.4.1-oracle",
-    )
-    parser.add_argument(
-        "--old-build", type=Path, default=Path("/private/tmp/issue-2011-oracle-build")
-    )
-    parser.add_argument(
-        "--build-root", type=Path, default=Path("/private/tmp/issue-2015-oracle-build")
+        "--build-root", type=Path, default=Path(tempfile.gettempdir()) / f"rippled-{ORACLE_TAG}-recorder"
     )
     parser.add_argument(
         "--fixture-dir",
         type=Path,
-        default=Path(__file__).resolve().parents[2]
-        / "internal/testing/conformance/testdata/rippled-3.4.1-v4",
+        default=Path(__file__).resolve().parents[2] / PIN["ORACLE_CORPUS"],
+    )
+    parser.add_argument(
+        "--final-outcomes-dir",
+        type=Path,
+        help="write the recorder's eight final-outcome fixtures separately",
     )
     parser.add_argument(
         "--clean-build",
         action="store_true",
-        help="archive the exact oracle commit and perform a clean Conan/CMake/Ninja build",
+        help="build from the exact pinned commit (the default)",
     )
     parser.add_argument("--record", action="store_true")
     args = parser.parse_args()
 
+    if args.record and args.final_outcomes_dir is None:
+        parser.error("--record requires --final-outcomes-dir")
+    if (
+        args.final_outcomes_dir is not None
+        and args.fixture_dir.resolve() == args.final_outcomes_dir.resolve()
+    ):
+        raise SystemExit("--final-outcomes-dir must differ from --fixture-dir")
+
     oracle = args.oracle.resolve()
-    old_build = args.old_build.resolve()
     build_root = args.build_root.resolve()
-    build = build_root / "build"
     recorder_source = Path(__file__).with_name("strict_recorder.cpp").resolve()
     config = Path(__file__).with_name("strict-corpus-config.json").resolve()
-    repository = Path(__file__).resolve().parents[2]
     recorder_git = recorder_source_git_identity(repository)
+    if args.record:
+        require_clean_recorder_inputs(recorder_git)
     if not oracle.is_dir() or not recorder_source.is_file():
         raise SystemExit("exact oracle checkout and recorder source are required")
     oracle_identity = check_oracle(oracle)
     config_values = verify_config(config)
-    if args.clean_build:
-        strict_binary, compile_hash, link_hash, clean_identity = clean_build(
-            oracle=oracle, build_root=build_root, recorder_source=recorder_source
-        )
-        production_binary = strict_binary
-        instrumented_batch_hash = None
-        build_method = "git archive exact oracle commit; Conan lockfile; clean CMake/Ninja xrpld target"
-    else:
-        if not old_build.is_dir():
-            raise SystemExit("verified old build is required unless --clean-build is used")
-        production_binary = old_build / "build/xrpld"
-        if sha256(production_binary) != OLD_BINARY_SHA256:
-            raise SystemExit("verified 3.4.1 production binary hash changed")
-        instrumented_batch_hash = verify_instrumented_source(
-            oracle, old_build / "source"
-        )
-        version_output = subprocess.check_output([str(production_binary), "--version"], text=True)
-        version = version_output.splitlines()[0].strip()
-        if version != "xrpld version 3.4.1":
-            raise SystemExit(f"unexpected production binary version: {version_output.strip()}")
-        copy_build(old_build / "build", build)
-        strict_binary, compile_hash, link_hash = compile_recorder(
-            old_build=old_build / "build", build=build, recorder_source=recorder_source
-        )
-        clean_identity = {}
-        build_method = "production objects verified by exact binary relink; newly compiled recorder object; relinked xrpld"
-        version_output = subprocess.check_output([str(strict_binary), "--version"], text=True)
-        version = version_output.splitlines()[0].strip()
-    if args.clean_build:
-        version_output = subprocess.check_output([str(strict_binary), "--version"], text=True)
-        version = version_output.splitlines()[0].strip()
-    if version != "xrpld version 3.4.1":
+    strict_binary, compile_hash, link_hash, clean_identity = clean_build(
+        oracle=oracle, build_root=build_root, recorder_source=recorder_source
+    )
+    version_output = subprocess.check_output([str(strict_binary), "--version"], text=True)
+    version = version_output.splitlines()[0].strip()
+    if version != ORACLE_VERSION:
         raise SystemExit(f"unexpected recorder binary version: {version_output.strip()}")
     strict_hash = sha256(strict_binary)
     identity = {
         "oracle": oracle_identity,
         "production_source": str(oracle),
-        "verified_production_binary": str(production_binary),
-        "verified_production_binary_sha256": sha256(production_binary),
+        "verified_production_binary": str(strict_binary),
+        "verified_production_binary_sha256": strict_hash,
         "verified_production_binary_version": version,
-        "instrumented_source_root": str(old_build / "source") if not args.clean_build else None,
-        "instrumented_batch_test_sha256": instrumented_batch_hash,
+        "instrumented_source_root": None,
+        "instrumented_batch_test_sha256": None,
         "recorder_source": str(recorder_source),
         "recorder_source_sha256": sha256(recorder_source),
         "recorder_source_git": recorder_git,
@@ -665,7 +884,7 @@ def main() -> None:
         "link_command_sha256": link_hash,
         "strict_binary": str(strict_binary),
         "strict_binary_sha256": strict_hash,
-        "build_method": build_method,
+        "build_method": "git archive exact oracle commit; Conan lockfile; clean CMake/Ninja xrpld target",
         "clean_build": clean_identity,
     }
     build_root.mkdir(parents=True, exist_ok=True)
@@ -674,22 +893,22 @@ def main() -> None:
 
     if not args.record:
         return
-    args.fixture_dir.mkdir(parents=True, exist_ok=True)
-    for path in args.fixture_dir.glob("*.json"):
-        path.unlink()
     record_log = build_root / "record-v4.log"
-    env = os.environ.copy()
-    env["GOXRPL_V4_FIXTURE_DIR"] = str(args.fixture_dir)
-    print("+", shlex.join([str(strict_binary), "--unittest=StrictOracleRecorder", "--unittest-jobs", "1"]))
-    with record_log.open("w", encoding="utf-8") as stream:
-        subprocess.run(
-            [str(strict_binary), "--unittest=StrictOracleRecorder", "--unittest-jobs", "1"],
-            env=env,
-            check=True,
-            stdout=stream,
-            stderr=subprocess.STDOUT,
+    command = [str(strict_binary), "--unittest=StrictOracleRecorder", "--unittest-jobs", "1"]
+    print("+", shlex.join(command))
+    with tempfile.TemporaryDirectory(dir=build_root) as recording:
+        env = {**os.environ, "GOXRPL_V4_FIXTURE_DIR": str(Path(recording).resolve())}
+        with record_log.open("w", encoding="utf-8") as stream:
+            subprocess.run(command, env=env, check=True, stdout=stream, stderr=subprocess.STDOUT)
+        strict_count, final_count = publish_recording(
+            Path(recording),
+            args.fixture_dir,
+            args.final_outcomes_dir,
+            require_final_outcomes=True,
         )
-    print(f"recorded {len(list(args.fixture_dir.glob('*.json')))} fixtures")
+    print(f"recorded {strict_count} strict fixtures")
+    if args.final_outcomes_dir is not None:
+        print(f"recorded {final_count} final outcomes")
 
 
 if __name__ == "__main__":

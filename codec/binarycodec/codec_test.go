@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/stretchr/testify/require"
 )
@@ -677,7 +676,7 @@ func TestEncodeForMultisigning(t *testing.T) {
 	for _, tc := range tt {
 		t.Run(tc.description, func(t *testing.T) {
 			t.Parallel()
-			got, err := EncodeForMultisigning(tc.json, tc.accountID)
+			got, err := EncodeForMultisigningRole(tc.json, tc.accountID, TransactionRole, false)
 
 			if tc.expectedErr != nil {
 				require.EqualError(t, err, tc.expectedErr.Error())
@@ -896,199 +895,13 @@ func TestEncode_DoesNotMutateInput(t *testing.T) {
 		"Sequence":        uint32(1),
 		"SigningPubKey":   signingPubKey,
 	}
-	_, err = EncodeForMultisigning(multisigInput, "rweYz56rfmQ98cAdRaeTxQS9wVMGnrdsFp")
+	_, err = EncodeForMultisigningRole(multisigInput, "rweYz56rfmQ98cAdRaeTxQS9wVMGnrdsFp", TransactionRole, false)
 	require.NoError(t, err)
 	require.Equal(t, signingPubKey, multisigInput["SigningPubKey"],
 		"EncodeForMultisigning must not clear caller's SigningPubKey")
 }
 
-func TestEncodeForSigningBatch(t *testing.T) {
-	t.Parallel()
-	tt := []struct {
-		description string
-		input       map[string]any
-		output      string
-		expectedErr error
-	}{
-		{
-			description: "pass - encode batch with multiple txIDs",
-			input: map[string]any{
-				"flags": uint32(1),
-				"txIDs": []string{
-					"ABE4871E9083DF66727045D49DEEDD3A6F166EB7F8D1E92FE868F02E76B2C5CA",
-					"795AAC88B59E95C3497609749127E69F12958BC016C600C770AEEB1474C840B4",
-				},
-			},
-			output:      "424348000000000000000000000000000000000000000000000000070000000100000002ABE4871E9083DF66727045D49DEEDD3A6F166EB7F8D1E92FE868F02E76B2C5CA795AAC88B59E95C3497609749127E69F12958BC016C600C770AEEB1474C840B4",
-			expectedErr: nil,
-		},
-		{
-			description: "pass - encode batch with zero flags",
-			input: map[string]any{
-				"flags": uint32(0),
-				"txIDs": []string{
-					"1111111111111111111111111111111111111111111111111111111111111111",
-				},
-			},
-			output:      "4243480000000000000000000000000000000000000000000000000700000000000000011111111111111111111111111111111111111111111111111111111111111111",
-			expectedErr: nil,
-		},
-		{
-			description: "fail - batch missing account field",
-			input: map[string]any{
-				"sequence": uint32(7),
-				"flags":    uint32(1),
-				"txIDs":    []string{},
-			},
-			expectedErr: ErrBatchAccountFieldNotFound,
-		},
-		{
-			description: "fail - batch account has wrong type",
-			input: map[string]any{
-				"account":  7,
-				"sequence": uint32(7),
-				"flags":    uint32(1),
-				"txIDs":    []string{},
-			},
-			expectedErr: ErrBatchAccountNotString,
-		},
-		{
-			description: "fail - batch account is not a classic address",
-			input: map[string]any{
-				"account":  "not-a-classic-address",
-				"sequence": uint32(7),
-				"flags":    uint32(1),
-				"txIDs":    []string{},
-			},
-			expectedErr: addresscodec.ErrInvalidClassicAddress,
-		},
-		{
-			description: "fail - batch missing sequence field",
-			input: map[string]any{
-				"account": "rrrrrrrrrrrrrrrrrrrrrhoLvTp",
-				"flags":   uint32(1),
-				"txIDs":   []string{},
-			},
-			expectedErr: ErrBatchSequenceFieldNotFound,
-		},
-		{
-			description: "fail - batch sequence has wrong type",
-			input: map[string]any{
-				"account":  "rrrrrrrrrrrrrrrrrrrrrhoLvTp",
-				"sequence": 7,
-				"flags":    uint32(1),
-				"txIDs":    []string{},
-			},
-			expectedErr: ErrBatchSequenceNotUInt32,
-		},
-		{
-			description: "fail - batch exceeds maximum txIDs",
-			input: map[string]any{
-				"flags": uint32(1),
-				"txIDs": make([]string, 9),
-			},
-			expectedErr: ErrBatchTooManyTxIDs,
-		},
-		{
-			description: "fail - batch has malformed txID",
-			input: map[string]any{
-				"flags": uint32(1),
-				"txIDs": []string{"00"},
-			},
-			expectedErr: &types.InvalidHashLengthError{Expected: 32},
-		},
-		{
-			description: "fail - batch missing flags field",
-			input: map[string]any{
-				"txIDs": []string{
-					"E3FE6EA3D48F0C2B639448020EA4F03D4F4F8FFDB243A852A0F59177921B4879",
-				},
-			},
-			output:      "",
-			expectedErr: ErrBatchFlagsFieldNotFound,
-		},
-		{
-			description: "fail - batch missing txIDs field",
-			input: map[string]any{
-				"flags": uint32(12345),
-			},
-			output:      "",
-			expectedErr: ErrBatchTxIDsFieldNotFound,
-		},
-		{
-			description: "fail - batch with invalid txIDs type",
-			input: map[string]any{
-				"flags": uint32(12345),
-				"txIDs": "not_an_array",
-			},
-			output:      "",
-			expectedErr: ErrBatchTxIDsNotArray,
-		},
-		{
-			description: "fail - batch with non-string txID",
-			input: map[string]any{
-				"flags": uint32(12345),
-				"txIDs": []int{
-					123, //
-				},
-			},
-			output:      "",
-			expectedErr: ErrBatchTxIDsNotArray,
-		},
-		{
-			description: "fail - batch with invalid flags type",
-			input: map[string]any{
-				"flags": "invalid_flags_type",
-				"txIDs": []string{
-					"ABE4871E9083DF66727045D49DEEDD3A6F166EB7F8D1E92FE868F02E76B2C5CA",
-				},
-			},
-			output:      "",
-			expectedErr: ErrBatchFlagsNotUInt32,
-		},
-		{
-			description: "fail - batch with flags as int instead of uint32",
-			input: map[string]any{
-				"flags": 123,
-				"txIDs": []string{
-					"ABE4871E9083DF66727045D49DEEDD3A6F166EB7F8D1E92FE868F02E76B2C5CA",
-				},
-			},
-			output:      "",
-			expectedErr: ErrBatchFlagsNotUInt32,
-		},
-	}
-
-	for _, tc := range tt {
-		t.Run(tc.description, func(t *testing.T) {
-			t.Parallel()
-			if _, present := tc.input["account"]; !present && tc.expectedErr != ErrBatchAccountFieldNotFound {
-				tc.input["account"] = "rrrrrrrrrrrrrrrrrrrrrhoLvTp"
-			}
-			if _, present := tc.input["sequence"]; !present && tc.expectedErr != ErrBatchSequenceFieldNotFound {
-				tc.input["sequence"] = uint32(7)
-			}
-			got, err := EncodeForSigningBatch(tc.input)
-
-			if tc.expectedErr != nil {
-				require.EqualError(t, err, tc.expectedErr.Error())
-				require.Empty(t, got)
-			} else {
-				require.NoError(t, err)
-				require.Equal(t, tc.output, got)
-			}
-		})
-	}
-}
-
-// TestDecode_AcceptsTruncatedNestedContainers asserts a nested container whose
-// end marker (and anything after it) is truncated away still decodes, matching
-// rippled: STObject::set and the STArray SerialIter constructor loop while the
-// iterator has data and return the fields parsed so far without requiring the
-// 0xE1/0xF1 terminator (STObject.cpp:243, STArray.cpp:65). Rejecting these blobs
-// would diverge from rippled on a consensus-relevant decode path (the lenient
-// behaviour was already restored once in #680 after an over-strict attempt).
-func TestDecode_AcceptsTruncatedNestedContainers(t *testing.T) {
+func TestDecode_RejectsTruncatedNestedContainers(t *testing.T) {
 	t.Parallel()
 	encoded, err := Encode(map[string]any{
 		"Memos": []any{
@@ -1101,21 +914,13 @@ func TestDecode_AcceptsTruncatedNestedContainers(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Sanity: the full blob decodes and ends with ObjectEndMarker (E1) +
-	// ArrayEndMarker (F1).
-	want, err := Decode(encoded)
+	_, err = Decode(encoded)
 	require.NoError(t, err)
 	require.True(t, strings.HasSuffix(encoded, "E1F1"))
-
-	// Dropping the array terminator still decodes to the same partial object.
-	got, err := Decode(encoded[:len(encoded)-2])
-	require.NoError(t, err)
-	require.Equal(t, want, got)
-
-	// Dropping the object terminator as well also decodes to the same object.
-	got, err = Decode(encoded[:len(encoded)-4])
-	require.NoError(t, err)
-	require.Equal(t, want, got)
+	_, err = Decode(encoded[:len(encoded)-2])
+	require.ErrorContains(t, err, "missing end-of-array marker")
+	_, err = Decode(encoded[:len(encoded)-4])
+	require.ErrorContains(t, err, "missing end-of-object marker")
 }
 
 // TestEncodeDecode_LowercaseCurrencyRoundTrip asserts a lowercase ISO currency

@@ -80,7 +80,7 @@ func TestPriorBalanceExcludesDelegatedFee(t *testing.T) {
 	if got := (&applyState{fee: 5000}).sourceFeeCharged(); got != 5000 {
 		t.Fatalf("normal sourceFeeCharged = %d, want 5000", got)
 	}
-	if got := (&applyState{fee: 5000, isDelegated: true}).sourceFeeCharged(); got != 0 {
+	if got := (&applyState{fee: 5000, feePayer: feePayer{payerTy: feePayerDelegate}}).sourceFeeCharged(); got != 0 {
 		t.Fatalf("delegated sourceFeeCharged = %d, want 0", got)
 	}
 

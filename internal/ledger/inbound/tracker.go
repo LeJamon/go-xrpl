@@ -1,11 +1,11 @@
 package inbound
 
 import (
-	"fmt"
 	"strconv"
 	"sync"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/LeJamon/go-xrpl/shamap"
 )
 
@@ -48,11 +48,6 @@ type failureRecord struct {
 type terminalRecord struct {
 	snap Snapshot
 	at   time.Time
-}
-
-// NewTracker returns an empty Tracker.
-func NewTracker() *Tracker {
-	return NewTrackerWithClockAndSweepInterval(SystemClock, defaultTrackerSweepInterval)
 }
 
 // NewTrackerWithClock returns an empty Tracker driven by clock. A nil clock
@@ -367,7 +362,7 @@ func acquisitionKey(seq uint32, hash [32]byte) string {
 	if seq > 1 {
 		return strconv.FormatUint(uint64(seq), 10)
 	}
-	return fmt.Sprintf("%X", hash)
+	return protocol.Hash256Hex(hash)
 }
 
 // AcquisitionJSON mirrors rippled's InboundLedger::getJson
@@ -377,7 +372,7 @@ func acquisitionKey(seq uint32, hash [32]byte) string {
 // scanned at least once.
 func AcquisitionJSON(snap Snapshot) map[string]any {
 	entry := map[string]any{
-		"hash":                           fmt.Sprintf("%X", snap.Hash),
+		"hash":                           protocol.Hash256Hex(snap.Hash),
 		"have_header":                    snap.HaveHeader,
 		"request_peers":                  snap.RequestPeers,
 		"state_received_total":           snap.StateReceived,
@@ -454,7 +449,7 @@ func cursorMemoryJSON(stats shamap.BackedWalkStats) map[string]any {
 func hashList(hs [][32]byte) []any {
 	out := make([]any, 0, len(hs))
 	for _, h := range hs {
-		out = append(out, fmt.Sprintf("%X", h))
+		out = append(out, protocol.Hash256Hex(h))
 	}
 	return out
 }

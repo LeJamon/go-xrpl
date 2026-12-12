@@ -43,7 +43,7 @@ func signedPaymentFrame(t *testing.T, env *jtx.TestEnv, seq uint32) ([]byte, con
 // a depth-1 queue is pre-filled and no worker drains it, so the non-blocking
 // send sheds on every call.
 func TestSubmitTxJobShedsWhenPoolSaturated(t *testing.T) {
-	r := newTestRouter(&mockEngine{}, newTestAdaptor(t), make(chan *peermanagement.InboundMessage, 1))
+	r := newRouterFixture(t, withEngine(&mockEngine{})).router
 
 	// Install a full queue with no drainers so every submit sheds.
 	r.lifecycleState = routerLifecycleRunning
@@ -69,8 +69,8 @@ func TestSubmitTxJobShedsWhenPoolSaturated(t *testing.T) {
 // goroutine. The transaction is observable via HasTx immediately, with no
 // sleep — that absence of a sleep is the assertion that the path is synchronous.
 func TestSubmitTxJobInlineFallback(t *testing.T) {
-	a := newTestAdaptor(t)
-	r := newTestRouter(&mockEngine{}, a, make(chan *peermanagement.InboundMessage, 1))
+	f := newRouterFixture(t, withEngine(&mockEngine{}))
+	a, r := f.adaptor, f.router
 	require.Nil(t, r.txJobs, "pool must be unstarted so submitTxJob takes the inline path")
 
 	env := jtx.NewTestEnv(t)
@@ -111,7 +111,7 @@ func TestRunDrainsTxLane(t *testing.T) {
 	}
 
 	require.Eventually(t, func() bool { return adaptorHasTx(t, a, txID) },
-		2*time.Second, 5*time.Millisecond,
+		progressTimeout, 5*time.Millisecond,
 		"Run must drain the tx lane and apply the transaction")
 }
 

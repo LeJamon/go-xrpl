@@ -39,6 +39,6 @@ main
 worktrees/
 tasks/
 
-# Optional native Confidential MPT dependency state.
+# Native Confidential MPT dependency state.
 .conan-home/
 .mpt-crypto/

@@ -123,7 +123,7 @@ func reconstructFromMetaWithRules(
 		if len(m.Blob) == 0 {
 			return nil, fmt.Errorf("metadata for tx %d is empty", i)
 		}
-		meta, err := binarycodec.Decode(hex.EncodeToString(m.Blob))
+		meta, err := binarycodec.DecodeLedgerFields(m.Blob)
 		if err != nil {
 			return nil, fmt.Errorf("decoding metadata for tx %d: %w", i, err)
 		}
@@ -298,7 +298,7 @@ func currentObject(state *shamap.SHAMap, idx [32]byte, fields map[string]any) (m
 		return nil, err
 	}
 	if found && item != nil {
-		decoded, err := binarycodec.Decode(hex.EncodeToString(item.Data()))
+		decoded, err := binarycodec.DecodeLedgerFields(item.Data())
 		if err != nil {
 			return nil, fmt.Errorf("decoding object: %w", err)
 		}
@@ -309,13 +309,9 @@ func currentObject(state *shamap.SHAMap, idx [32]byte, fields map[string]any) (m
 
 // putEncoded encodes obj to canonical SLE bytes and stores it at idx.
 func putEncoded(state *shamap.SHAMap, idx [32]byte, obj map[string]any) error {
-	encoded, err := binarycodec.Encode(obj)
+	raw, err := binarycodec.EncodeDecodedFields(obj)
 	if err != nil {
 		return fmt.Errorf("encoding object: %w", err)
-	}
-	raw, err := hex.DecodeString(encoded)
-	if err != nil {
-		return fmt.Errorf("decoding encoded hex: %w", err)
 	}
 	if obj["LedgerEntryType"] != "DirectoryNode" || obj["Indexes"] != nil {
 		if err := validateEncodedEntry(obj, raw); err != nil {
@@ -360,19 +356,14 @@ func validatePendingDirectories(state *shamap.SHAMap, pending map[[32]byte]struc
 	return nil
 }
 
-// divergingObjects returns the objects that differ between goXRPL's post-state
-// and mainnet's reconstructed post-state, with both serialized sides and a
-// decoded view for readability.
 const (
 	maxDiagnosticObjects = 1000
 	maxDiagnosticBytes   = 16 << 20
 )
 
-func divergingObjects(goxrpl, mainnet *shamap.SHAMap) ([]divergingObject, error) {
-	objects, _, err := divergingObjectsContext(context.Background(), goxrpl, mainnet)
-	return objects, err
-}
-
+// divergingObjectsContext returns the objects that differ between goXRPL's
+// post-state and mainnet's reconstructed post-state, with both serialized
+// sides and a decoded view for readability.
 func divergingObjectsContext(ctx context.Context, goxrpl, mainnet *shamap.SHAMap) ([]divergingObject, bool, error) {
 	return divergingObjectsContextBounded(ctx, goxrpl, mainnet, maxDiagnosticBytes)
 }

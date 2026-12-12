@@ -17,10 +17,12 @@ func TestValidMPTIssuance_AuthorizationCaps(t *testing.T) {
 	oneChange := []counts{{0, 0}, {1, 0}, {0, 1}}
 	created := mptInvariantEntry(t, addrHolderA, addrIssuer, false)
 	deleted := mptInvariantEntry(t, addrHolderB, addrIssuer, true)
-	for flags := 0; flags < 16; flags++ {
+	oneEach := []counts{{0, 0}, {1, 0}, {0, 1}, {1, 1}}
+	for flags := 0; flags < 32; flags++ {
 		lending, cleanup := flags&1 != 0, flags&2 != 0
 		v11, mptV2 := flags&4 != 0, flags&8 != 0
-		name := fmt.Sprintf("lending=%t/cleanup=%t/v11=%t/mptV2=%t", lending, cleanup, v11, mptV2)
+		cleanup350 := flags&16 != 0
+		name := fmt.Sprintf("lending=%t/cleanup=%t/v11=%t/mptV2=%t/cleanup350=%t", lending, cleanup, v11, mptV2, cleanup350)
 		t.Run(name, func(t *testing.T) {
 			builder := amendment.NewRulesBuilder().Enable(amendment.FeatureSingleAssetVault)
 			features := map[[32]byte]bool{
@@ -28,6 +30,7 @@ func TestValidMPTIssuance_AuthorizationCaps(t *testing.T) {
 				amendment.FeatureFixCleanup3_4_0:     cleanup,
 				amendment.FeatureLendingProtocolV1_1: v11,
 				amendment.FeatureMPTokensV2:          mptV2,
+				amendment.FeatureFixCleanup3_5_0:     cleanup350,
 			}
 			for feature, enabled := range features {
 				if enabled {
@@ -45,7 +48,7 @@ func TestValidMPTIssuance_AuthorizationCaps(t *testing.T) {
 				allowed []counts
 			}{
 				{protocol.TxTypeLoanSet, []counts{{0, 0}, {1, 0}, {2, 0}}},
-				{protocol.TxTypeVaultWithdraw, []counts{{0, 0}, {1, 0}, {0, 1}, {1, 1}}},
+				{protocol.TxTypeVaultWithdraw, oneEach},
 				{protocol.TxTypeLoanBrokerSet, oneChange},
 				{protocol.TxTypeLoanBrokerDelete, oneChange},
 				{protocol.TxTypeLoanBrokerCoverWithdraw, oneChange},
@@ -65,6 +68,9 @@ func TestValidMPTIssuance_AuthorizationCaps(t *testing.T) {
 								allowed := !lending || slices.Contains(oneChange, counts{c, d})
 								if lending && cleanup {
 									allowed = slices.Contains(tc.allowed, counts{c, d})
+								}
+								if lending && cleanup350 && tc.txType == protocol.TxTypeLoanBrokerDelete {
+									allowed = slices.Contains(oneEach, counts{c, d})
 								}
 								if issuer {
 									allowed = c == 0 && d == 0
@@ -115,7 +121,7 @@ func TestValidMPTIssuance_AuthorizationRejectsIssuanceChanges(t *testing.T) {
 func TestValidMPTIssuance_AMMCreateHoldingCap(t *testing.T) {
 	created := mptInvariantEntry(t, addrHolderA, addrIssuer, false)
 	for count := 0; count <= 3; count++ {
-		v := checkValidMPTIssuance(stubTx{txType: TypeAMMCreate}, TesSUCCESS,
+		v := checkValidMPTIssuance(stubTx{txType: protocol.TxTypeAMMCreate}, TesSUCCESS,
 			slices.Repeat([]InvariantEntry{created}, count), stubView{}, amendment.AllSupportedRules())
 		if count <= 2 {
 			require.Nil(t, v)

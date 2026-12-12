@@ -18,12 +18,14 @@ import (
 	clawbacktx "github.com/LeJamon/go-xrpl/internal/tx/clawback"
 	depositpreauthtx "github.com/LeJamon/go-xrpl/internal/tx/depositpreauth"
 	escrowtx "github.com/LeJamon/go-xrpl/internal/tx/escrow"
+	"github.com/LeJamon/go-xrpl/internal/tx/ledgerstatefix"
 	paychantx "github.com/LeJamon/go-xrpl/internal/tx/paychan"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 )
 
 const (
 	accountZero = "rrrrrrrrrrrrrrrrrrrrrhoLvTp"
+	iouIssuer   = "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"
 	mptID       = "000000000000000000000001000000000000000000000001"
 )
 
@@ -170,6 +172,39 @@ func TestTypedAccountFieldPresence(t *testing.T) {
 	}
 }
 
+func TestLedgerStateFixPresentEmptyOwner(t *testing.T) {
+	all.RegisterAll()
+	alice := jtx.NewAccount("ledger-fix-owner")
+	rules := amendment.AllSupportedRules()
+	for _, tc := range []struct {
+		name string
+		fix  *ledgerstatefix.LedgerStateFix
+		want ter.Result
+	}{
+		{"page repair", ledgerstatefix.NewNFTokenPageLinkFix(alice.Address, ""), ter.TesSUCCESS},
+		{"book repair", ledgerstatefix.NewBookExchangeRateFix(alice.Address, strings.Repeat("AB", 32)), ter.TemINVALID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.fix.SetPresentFields(map[string]bool{"Owner": true})
+			prepareWire(tc.fix, alice.PublicKeyHex())
+			fields, err := tc.fix.Flatten()
+			require.NoError(t, err)
+			require.Equal(t, "", fields["Owner"])
+			blob, err := binarycodec.EncodeBytes(fields)
+			require.NoError(t, err)
+			parsed, err := txcore.ParseFromBinary(blob)
+			require.NoError(t, err)
+			fix := parsed.(*ledgerstatefix.LedgerStateFix)
+			require.True(t, fix.HasField("Owner"))
+			err = fix.Validate()
+			if err == nil {
+				err = fix.PreflightRules(rules)
+			}
+			require.Equal(t, tc.want, errorCode(t, err))
+		})
+	}
+}
+
 func TestPresentEmptyWireRoundTrips(t *testing.T) {
 	all.RegisterAll()
 	alice := jtx.NewAccount("wire-presence-alice")
@@ -186,7 +221,7 @@ func TestPresentEmptyWireRoundTrips(t *testing.T) {
 			name:  "Clawback Holder",
 			field: "Holder",
 			build: func() txcore.Transaction {
-				return clawbacktx.NewClawback(alice.Address, txcore.NewIssuedAmountFromFloat64(1, "USD", accountZero))
+				return clawbacktx.NewClawback(alice.Address, txcore.NewIssuedAmountFromFloat64(1, "USD", iouIssuer))
 			},
 			check: func(transaction txcore.Transaction) ter.Result {
 				return errorCode(t, transaction.(*clawbacktx.Clawback).PreflightRules(amendment.AllSupportedRules()))
@@ -322,7 +357,7 @@ func TestPresentEmptyEngineResults(t *testing.T) {
 			wantCode: "temMALFORMED",
 			build: func(alice *jtx.Account) txcore.Transaction {
 				transaction := clawbacktx.NewClawback(
-					alice.Address, txcore.NewIssuedAmountFromFloat64(1, "USD", accountZero))
+					alice.Address, txcore.NewIssuedAmountFromFloat64(1, "USD", iouIssuer))
 				transaction.SetPresentFields(map[string]bool{"Holder": true})
 				return transaction
 			},

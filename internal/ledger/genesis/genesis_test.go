@@ -349,6 +349,54 @@ func TestCreateGenesisLedgerModernFees(t *testing.T) {
 	t.Logf("Genesis with modern fees created successfully")
 }
 
+func TestCreateGenesisLedgerPersistsSmartEscrowFees(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		fees drops.SmartEscrowFees
+	}{
+		{
+			name: "configured",
+			fees: drops.SmartEscrowFees{GasLimit: 1234, BytecodeSizeLimit: 5678, GasPrice: 9},
+		},
+		{name: "explicit zero limits", fees: drops.SmartEscrowFees{GasPrice: 1}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := Config{
+				Fees: DefaultFees{
+					BaseFee:          10,
+					ReserveBase:      drops.DropsPerXRP * 10,
+					ReserveIncrement: drops.DropsPerXRP * 2,
+					SmartEscrow:      test.fees,
+					SmartEscrowSet:   true,
+				},
+				Amendments: [][32]byte{amendment.FeatureSmartEscrow},
+			}
+			genesis, err := Create(cfg)
+			if err != nil {
+				t.Fatalf("Create: %v", err)
+			}
+			item, found, err := genesis.StateMap.Get(keylet.Fees().Key)
+			if err != nil || !found {
+				t.Fatalf("read FeeSettings = (%v, %v), want present entry", found, err)
+			}
+			settings, err := state.ParseFeeSettings(item.Data())
+			if err != nil {
+				t.Fatalf("parse FeeSettings: %v", err)
+			}
+			if !settings.HasSmartEscrowFees() {
+				t.Fatal("FeeSettings omitted SmartEscrow fields")
+			}
+			got := settings.ApplyTo(drops.DefaultFees()).SmartEscrow
+			if got != test.fees {
+				t.Fatalf("SmartEscrow fees = %+v, want %+v", got, test.fees)
+			}
+		})
+	}
+}
+
 func TestCreateRejectsInvalidFeeSettings(t *testing.T) {
 	t.Parallel()
 
@@ -364,6 +412,7 @@ func TestCreateRejectsInvalidFeeSettings(t *testing.T) {
 		{"modern ReserveIncrement above MaxDrops", true, DefaultFees{ReserveIncrement: drops.MaxDrops + 1}, "ReserveIncrement"},
 		{"legacy ReserveBase above UInt32", false, DefaultFees{ReserveBase: math.MaxUint32 + 1}, "ReserveBase"},
 		{"legacy ReserveIncrement above UInt32", false, DefaultFees{ReserveIncrement: math.MaxUint32 + 1}, "ReserveIncrement"},
+		{"SmartEscrow zero GasPrice", false, DefaultFees{SmartEscrow: drops.SmartEscrowFees{GasPrice: 0}, SmartEscrowSet: true}, "GasPrice"},
 	}
 
 	for _, test := range tests {
@@ -371,6 +420,9 @@ func TestCreateRejectsInvalidFeeSettings(t *testing.T) {
 			cfg := Config{Fees: test.fees}
 			if test.modern {
 				cfg.Amendments = [][32]byte{amendment.FeatureXRPFees}
+			}
+			if strings.HasPrefix(test.name, "SmartEscrow") {
+				cfg.Amendments = [][32]byte{amendment.FeatureSmartEscrow}
 			}
 			ledger, err := Create(cfg)
 			if err == nil || ledger != nil {
@@ -438,8 +490,8 @@ func TestCreatePreservesFeeSettingsBoundaries(t *testing.T) {
 			if fees.IsUsingModernFees() != test.modern {
 				t.Fatalf("modern format = %v, want %v", fees.IsUsingModernFees(), test.modern)
 			}
-			if got := [3]uint64{fees.GetBaseFee(), fees.GetReserveBase(), fees.GetReserveIncrement()}; got != [3]uint64{
-				uint64(test.fees.BaseFee), uint64(test.fees.ReserveBase), uint64(test.fees.ReserveIncrement),
+			if got := [3]drops.XRPAmount{fees.GetBaseFee(), fees.GetReserveBase(), fees.GetReserveIncrement()}; got != [3]drops.XRPAmount{
+				test.fees.BaseFee, test.fees.ReserveBase, test.fees.ReserveIncrement,
 			} {
 				t.Fatalf("fee amounts = %v, want %v", got, test.fees)
 			}

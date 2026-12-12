@@ -13,6 +13,8 @@ import (
 	binarycodectypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 func serializedFieldParseMessage(value any, path string, defs *binarycodecdefs.Definitions) string {
@@ -50,6 +52,7 @@ func serializedFieldParseMessage(value any, path string, defs *binarycodecdefs.D
 			}
 		case "STArray":
 			if fieldValue == nil {
+				object[name] = []any{}
 				continue
 			}
 			items, ok := fieldValue.([]any)
@@ -142,30 +145,31 @@ func validateSerializedLeaf(
 	case "Int32":
 		return validateInt32(value, path)
 	case "Amount":
-		switch value.(type) {
-		case string, json.Number:
-			raw, err := json.Marshal(value)
-			if err != nil {
-				return value, fmt.Sprintf("Field '%s' has invalid data.", path)
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return value, fmt.Sprintf("Field '%s' has invalid data.", path)
+		}
+		amount, err := state.AmountFromJSON(raw)
+		if err != nil {
+			return value, fmt.Sprintf("Field '%s' has invalid data.", path)
+		}
+		switch {
+		case amount.IsNative():
+			value = amount.Value()
+		case amount.IsMPT():
+			value = map[string]any{
+				"value":           amount.Value(),
+				"mpt_issuance_id": amount.MPTIssuanceID(),
 			}
-			amount, err := state.AmountFromJSON(raw)
-			if err != nil {
-				return value, fmt.Sprintf("Field '%s' has invalid data.", path)
+		default:
+			var number any = amount.Value()
+			if object, ok := value.(map[string]any); ok {
+				number = object["value"]
 			}
-			switch {
-			case amount.IsNative():
-				value = amount.Value()
-			case amount.IsMPT():
-				value = map[string]any{
-					"value":           amount.Value(),
-					"mpt_issuance_id": amount.MPTIssuanceID(),
-				}
-			default:
-				value = map[string]any{
-					"value":    amount.Value(),
-					"currency": amount.Currency,
-					"issuer":   amount.Issuer,
-				}
+			value = map[string]any{
+				"value":    number,
+				"currency": amount.Currency,
+				"issuer":   amount.Issuer,
 			}
 		}
 	case "Hash128":
@@ -180,17 +184,45 @@ func validateSerializedLeaf(
 		return validateBlob(value, path)
 	case "AccountID":
 		return validateAccount(value, path)
-	case "Vector256", "PathSet":
+	case "Vector256":
 		if value == nil {
-			return value, ""
+			return []any{}, ""
 		}
-		items, ok := value.([]any)
-		if !ok {
-			return value, fmt.Sprintf("Field '%s' must be a JSON array.", path)
+		items, message := serializedArrayItems(value, path)
+		if message != "" {
+			return value, message
 		}
 		if len(items) == 0 {
 			return value, ""
 		}
+		for i, item := range items {
+			text, ok := item.(string)
+			if !ok {
+				if _, n, integer := integerNumericValue(item); !integer || n != 0 {
+					return value, fmt.Sprintf("Field '%s' has invalid data.", path)
+				}
+				text = "0"
+			}
+			text, _, _ = strings.Cut(text, "\x00")
+			hash, ok := parseUint256Hex(text)
+			if !ok {
+				return value, fmt.Sprintf("Field '%s' has invalid data.", path)
+			}
+			items[i] = protocol.UpperHex(hash[:])
+		}
+		return items, ""
+	case "PathSet":
+		if value == nil {
+			return value, ""
+		}
+		items, message := serializedArrayItems(value, path)
+		if message != "" {
+			return value, message
+		}
+		if len(items) == 0 {
+			return value, ""
+		}
+		return items, normalizePathSteps(items, path)
 	}
 
 	serializedType := binarycodectypes.SerializedTypeFor(fieldType)
@@ -203,15 +235,30 @@ func validateSerializedLeaf(
 	return value, ""
 }
 
+func serializedArrayItems(value any, path string) ([]any, string) {
+	items, ok := value.([]any)
+	if !ok {
+		return nil, fmt.Sprintf("Field '%s' must be a JSON array.", path)
+	}
+	if len(items) > binarycodectypes.MaxJSONArrayElements {
+		return nil, fmt.Sprintf(
+			"Field '%s' exceeds allowed JSON array size of %d elements per field.",
+			path, binarycodectypes.MaxJSONArrayElements)
+	}
+	return items, ""
+}
+
 func validateUInt8(name string, value any, path string, defs *binarycodecdefs.Definitions) (any, string) {
 	if text, ok := value.(string); ok {
-		if name == "TransactionResult" {
-			if code, err := defs.TransactionResultCode(text); err == nil {
-				return uint8(code), ""
+		if text != "" && (text[0] < '0' || text[0] > '9') {
+			if name != "TransactionResult" {
+				return value, fmt.Sprintf("Field '%s' has bad type.", path)
 			}
-		}
-		if !isUnsignedDecimal(text) {
-			return value, fmt.Sprintf("Field '%s' has bad type.", path)
+			code, err := defs.TransactionResultCode(text)
+			if err != nil || code < 0 || code > math.MaxUint8 {
+				return value, fmt.Sprintf("Field '%s' is out of range.", path)
+			}
+			return uint8(code), ""
 		}
 		n, err := strconv.ParseUint(text, 10, 8)
 		if err != nil {
@@ -234,7 +281,7 @@ func validateUInt16(name string, value any, path string, defs *binarycodecdefs.D
 	if text, ok := value.(string); ok {
 		switch name {
 		case "TransactionType":
-			if code, err := defs.TransactionTypeCode(text); err == nil {
+			if code, err := defs.TransactionTypeCode(text); err == nil && code >= 0 {
 				return uint16(code), ""
 			}
 		case "LedgerEntryType":
@@ -265,11 +312,13 @@ func validateUInt16(name string, value any, path string, defs *binarycodecdefs.D
 func validateUInt32(name string, value any, path string, defs *binarycodecdefs.Definitions) (any, string) {
 	if text, ok := value.(string); ok {
 		if name == "PermissionValue" {
-			if code, err := defs.DelegatablePermissionValue(text); err == nil {
-				return uint32(code), ""
+			code, err := defs.DelegatablePermissionValue(text)
+			if err != nil {
+				return value, fmt.Sprintf("Field '%s' has invalid data.", path)
 			}
+			return uint32(code), ""
 		}
-		n, err := strconv.ParseUint(text, 10, 32)
+		n, err := strconv.ParseUint(strings.TrimPrefix(text, "+"), 10, 32)
 		if err != nil {
 			return value, fmt.Sprintf("Field '%s' has invalid data.", path)
 		}
@@ -337,14 +386,14 @@ func validateHash(value any, path string, size int) (any, string) {
 	if !ok {
 		return value, fmt.Sprintf("Field '%s' has bad type.", path)
 	}
-	if text == "" {
-		return value, ""
+	if text == "" || text == "0" {
+		return strings.Repeat("0", size*2), ""
 	}
 	decoded, err := hex.DecodeString(text)
 	if err != nil || len(decoded) != size {
 		return value, fmt.Sprintf("Field '%s' has invalid data.", path)
 	}
-	return value, ""
+	return strings.ToUpper(text), ""
 }
 
 func validateBlob(value any, path string) (any, string) {
@@ -352,10 +401,13 @@ func validateBlob(value any, path string) (any, string) {
 	if !ok {
 		return value, fmt.Sprintf("Field '%s' has bad type.", path)
 	}
+	if len(text)%2 != 0 {
+		text = "0" + text
+	}
 	if _, err := hex.DecodeString(text); err != nil {
 		return value, fmt.Sprintf("Field '%s' has invalid data.", path)
 	}
-	return value, ""
+	return strings.ToUpper(text), ""
 }
 
 func validateAccount(value any, path string) (any, string) {
@@ -363,15 +415,17 @@ func validateAccount(value any, path string) (any, string) {
 	if !ok {
 		return value, fmt.Sprintf("Field '%s' has bad type.", path)
 	}
-	if len(text) == 40 {
-		if decoded, err := hex.DecodeString(text); err == nil && len(decoded) == 20 {
-			return value, ""
-		}
+	if account, err := parseSerializedAccount(text); err == nil {
+		return state.EncodeAccountIDSafe(account), ""
 	}
-	if !types.IsValidClassicAddress(text) {
-		return value, fmt.Sprintf("Field '%s' has invalid data.", path)
+	return value, fmt.Sprintf("Field '%s' has invalid data.", path)
+}
+
+func parseSerializedAccount(text string) ([20]byte, error) {
+	if raw, ok := parseBaseUintHex(text, 20); ok {
+		return [20]byte(raw), nil
 	}
-	return value, ""
+	return state.DecodeAccountID(text)
 }
 
 func integerNumericValue(value any) (negative bool, magnitude uint64, ok bool) {
@@ -420,14 +474,100 @@ func signedMagnitude(value int64) (negative bool, magnitude uint64, ok bool) {
 	return false, uint64(value), true
 }
 
-func isUnsignedDecimal(value string) bool {
-	if value == "" {
-		return false
-	}
-	for _, digit := range value {
-		if digit < '0' || digit > '9' {
-			return false
+// A zero account or issuer is present during parsing but sets no path type bit
+// (STParsedJSON.cpp:813-834, 877-895).
+func normalizePathSteps(paths []any, path string) string {
+	for i, item := range paths {
+		if item == nil {
+			paths[i] = []any{}
+			continue
+		}
+		steps, ok := item.([]any)
+		if !ok {
+			return fmt.Sprintf("Field '%s[%d]' must be a JSON array.", path, i)
+		}
+		if len(steps) > binarycodectypes.MaxJSONArrayElements {
+			return fmt.Sprintf(
+				"Field '%s[%d]' exceeds allowed JSON array size of %d elements per field.",
+				path, i, binarycodectypes.MaxJSONArrayElements)
+		}
+		for j, step := range steps {
+			element, ok := step.(map[string]any)
+			if !ok || element == nil {
+				return fmt.Sprintf("Field '%s[%d][%d]' is not a JSON object.", path, i, j)
+			}
+			name := fmt.Sprintf("%s[%d][%d]", path, i, j)
+			normalized, message := parsePathElement(element, name, path)
+			if message != "" {
+				return message
+			}
+			steps[j] = normalized
 		}
 	}
-	return true
+	return ""
+}
+
+func parsePathElement(element map[string]any, name, path string) (map[string]any, string) {
+	_, hasCurrency := element["currency"]
+	_, hasMPT := element["mpt_issuance_id"]
+	if hasCurrency && hasMPT {
+		return nil, "Invalid Asset."
+	}
+	asset := "currency"
+	if hasMPT {
+		asset = "mpt_issuance_id"
+	}
+
+	step := make(map[string]any, 3)
+	var mptIssuer []byte
+	present := false
+	for _, key := range []string{"account", asset, "issuer"} {
+		value := element[key]
+		if !types.JSONValueNonEmpty(value) {
+			continue
+		}
+		present = true
+		text, ok := value.(string)
+		if !ok {
+			return nil, fmt.Sprintf("Field '%s.%s' must be a string.", name, key)
+		}
+		text, _, _ = strings.Cut(text, "\x00")
+		switch key {
+		case "currency":
+			if !keylet.IsValidCurrencyCode(text) {
+				return nil, fmt.Sprintf("Field '%s.currency' has invalid data.", name)
+			}
+			step[key] = text
+		case "mpt_issuance_id":
+			id, ok := parseBaseUintHex(text, 24)
+			if !ok {
+				return nil, fmt.Sprintf("Field '%s.mpt_issuance_id' has invalid data.", name)
+			}
+			mptIssuer = id[4:]
+			if [20]byte(mptIssuer) == ([20]byte{}) {
+				return nil, fmt.Sprintf("Field '%s.account' has invalid data.", name)
+			}
+			step[key] = strings.ToUpper(text)
+		default:
+			id, err := parseSerializedAccount(text)
+			if err != nil {
+				return nil, fmt.Sprintf("Field '%s.%s' has invalid data.", name, key)
+			}
+			if key == "issuer" && hasMPT {
+				if mptIssuer == nil {
+					return nil, fmt.Sprintf("Field '%s' has invalid data.", path)
+				}
+				if id != [20]byte(mptIssuer) {
+					return nil, fmt.Sprintf("Field '%s.issuer' has invalid data.", name)
+				}
+			}
+			if id != ([20]byte{}) {
+				step[key] = state.EncodeAccountIDSafe(id)
+			}
+		}
+	}
+	if !present {
+		return nil, fmt.Sprintf("Field '%s' has invalid data.", name)
+	}
+	return step, ""
 }

@@ -267,6 +267,46 @@ func TestVaultWithdraw_CanTransferPrecedesPolicy(t *testing.T) {
 	})
 }
 
+func TestVaultWithdrawDestinationResolutionPreservesPresence(t *testing.T) {
+	accountID := fill20(0x61)
+	accountAddr, err := state.EncodeAccountID(accountID)
+	if err != nil {
+		t.Fatalf("encode account: %v", err)
+	}
+	newWithdraw := func() *VaultWithdraw {
+		return NewVaultWithdraw(accountAddr, makeValidVaultID(), tx.NewXRPAmount(1))
+	}
+
+	t.Run("omitted destination defaults to submitter", func(t *testing.T) {
+		withdraw := newWithdraw()
+		if err := withdraw.Validate(); err != nil {
+			t.Fatalf("Validate: %v", err)
+		}
+		got, err := withdraw.destination(accountID)
+		if err != nil {
+			t.Fatalf("destination: %v", err)
+		}
+		if got != accountID {
+			t.Fatalf("destination = %x, want submitter %x", got, accountID)
+		}
+	})
+
+	t.Run("present empty destination resolves to zero after rejection", func(t *testing.T) {
+		withdraw := newWithdraw()
+		withdraw.SetPresentFields(map[string]bool{"Destination": true})
+		if err := withdraw.Validate(); err == nil {
+			t.Fatal("Validate succeeded for present empty Destination")
+		}
+		got, err := withdraw.destination(accountID)
+		if err != nil {
+			t.Fatalf("destination: %v", err)
+		}
+		if got != ([20]byte{}) {
+			t.Fatalf("destination = %x, want zero account", got)
+		}
+	})
+}
+
 func TestVaultWithdraw_IOUNoRipplePrecedesPolicy(t *testing.T) {
 	issuerID := fill20(0x41)
 	submitterID := fill20(0x42)
@@ -515,7 +555,7 @@ func TestVaultWithdraw_AssetWithdrawalRoundsSharesToNearest(t *testing.T) {
 	assetsTotal, _ := vaultNumber("6666.5")
 	shareTotal := state.NewXRPLNumber(5_000_000_000, 0)
 	assets := state.NewXRPLNumber(1000, 0)
-	shares, payout := assetWithdrawalAmounts(
+	shares, payout, result := assetWithdrawalAmounts(
 		assetsTotal,
 		state.NewXRPLNumber(0, 0),
 		shareTotal,
@@ -523,8 +563,8 @@ func TestVaultWithdraw_AssetWithdrawalRoundsSharesToNearest(t *testing.T) {
 		false,
 		false,
 	)
-	if got := shares.ToInt64WithMode(state.RoundTowardsZero); got != 750_018_750 {
-		t.Fatalf("shares = %d, want 750018750", got)
+	if result != ter.TesSUCCESS || shares != 750_018_750 {
+		t.Fatalf("got %v, %d shares, want tesSUCCESS, 750018750 shares", result, shares)
 	}
 	wantPayout := assetsTotal.Mul(state.NewXRPLNumber(750_018_750, 0)).Div(shareTotal)
 	if payout.Cmp(wantPayout) != 0 {

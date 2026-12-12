@@ -133,20 +133,6 @@ func DecodeXAddressWithTagPresence(xAddress string) (accountID []byte, tag *uint
 	return xAddressBytes[2:22], tag, network, nil
 }
 
-// XAddressToClassicAddress converts the x-address to a classic address.
-// It returns the classic address, tag and network.
-// If the x-address is invalid, it returns an error.
-func XAddressToClassicAddress(xAddress string) (classicAddress string, tag uint32, network Network, err error) {
-	classicAddress, tagPtr, network, err := XAddressToClassicAddressWithTagPresence(xAddress)
-	if err != nil {
-		return "", 0, Mainnet, err
-	}
-	if tagPtr != nil {
-		tag = *tagPtr
-	}
-	return classicAddress, tag, network, nil
-}
-
 // XAddressToClassicAddressWithTagPresence converts the x-address to a classic
 // address while preserving whether its optional tag is present.
 func XAddressToClassicAddressWithTagPresence(xAddress string) (classicAddress string, tag *uint32, network Network, err error) {

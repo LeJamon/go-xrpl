@@ -108,7 +108,7 @@ func TestRemoveRemovableOffersPropagatesCleanupFailure(t *testing.T) {
 	sb := payment.NewPaymentSandbox(view)
 	sbCancel := payment.NewPaymentSandbox(view)
 
-	err := removeRemovableOffers(sb, sbCancel, map[[32]byte]bool{offerKey: true}, nil)
+	err := removeRemovableOffers(sb, sbCancel, map[[32]byte]bool{offerKey: true})
 
 	require.Error(t, err)
 	require.Equal(t, ter.TefINTERNAL, cleanupResult(err))
@@ -126,7 +126,6 @@ func TestRemoveRemovableOffersAdjustsSponsoredCountersInBothSandboxes(t *testing
 	err := removeRemovableOffers(
 		sb,
 		sbCancel,
-		map[[32]byte]bool{fixture.offerKey.Key: true},
 		map[[32]byte]bool{fixture.offerKey.Key: true},
 	)
 	require.NoError(t, err)

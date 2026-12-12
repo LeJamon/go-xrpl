@@ -28,7 +28,7 @@ type loanAccountingDeltas struct {
 }
 
 func cashBasisEnabled(v *vault.VaultLending) bool {
-	return v != nil && v.LEVersion == vault.VaultVersionCashBasis
+	return v != nil && v.LEVersion >= vault.VaultVersionCashBasis
 }
 
 func loanOriginationDeltas(
@@ -79,7 +79,10 @@ func owedToVaultForRules(l *loanData, rules *amendment.Rules) lmath.N {
 }
 
 func vaultScaleOfForRules(v *vault.VaultLending, integral bool, rules *amendment.Rules) int {
-	return lendNumForRules(v.AssetsTotal, rules).AssetExponent(integral, state.RoundToNearest)
+	if v != nil {
+		return vault.VaultScaleForLending(v, rules)
+	}
+	return lendNumForRules("0", rules).AssetExponent(integral, state.RoundToNearest)
 }
 
 // -------------------- LoanDelete --------------------
@@ -289,7 +292,9 @@ func (l *LoanManage) associateEntities(ctx *tx.ApplyContext, loanKey, brokerKey,
 	if verr != nil || v == nil {
 		return ter.TefBAD_LEDGER
 	}
-	associateVaultAsset(v, integral, ctx.Rules())
+	if r := associateVaultAsset(v, ctx.Rules()); r != ter.TesSUCCESS {
+		return r
+	}
 	return vault.UpdateVaultTotals(ctx, vaultKey, v.AssetsTotal, v.AssetsAvailable, v.LossUnrealized)
 }
 
@@ -306,13 +311,20 @@ func (l *LoanManage) impairLoan(ctx *tx.ApplyContext, loanKey keylet.Keylet, loa
 	integral := asset.Integral
 	scale := vaultScaleOfForRules(v, integral, ctx.Rules())
 	loss := loanVaultExposureForRules(v, loan, ctx.Rules())
-	newLoss := lmath.AdjustImprecise(asset, lendNumForRules(v.LossUnrealized, ctx.Rules()), loss, scale)
+	newLoss := lendNumForRules(v.LossUnrealized, ctx.Rules()).Add(loss)
+	if !v.FixedPrecision() {
+		newLoss = lmath.AdjustImprecise(asset, lendNumForRules(v.LossUnrealized, ctx.Rules()), loss, scale)
+	}
 	// Loss cannot exceed the vault's committed-but-unavailable assets.
-	committed := lendNumForRules(v.AssetsTotal, ctx.Rules()).Sub(lendNumForRules(v.AssetsAvailable, ctx.Rules()))
+	committed := v.AssetsTotalNumber(ctx.Rules()).Sub(lendNumForRules(v.AssetsAvailable, ctx.Rules()))
 	if newLoss.Cmp(committed) > 0 {
 		return ter.TecLIMIT_EXCEEDED
 	}
-	if res := vault.UpdateVaultTotals(ctx, vaultKey, v.AssetsTotal, v.AssetsAvailable, numStr(newLoss)); res != ter.TesSUCCESS {
+	if v.FixedPrecision() {
+		if res := vault.UpdateVaultFixedBalances(ctx, vaultKey, lmath.NumScaled(0, 0, lendingNumberScale(ctx.Rules())), lmath.NumScaled(0, 0, lendingNumberScale(ctx.Rules())), loss, lmath.NumScaled(0, 0, lendingNumberScale(ctx.Rules()))); res != ter.TesSUCCESS {
+			return res
+		}
+	} else if res := vault.UpdateVaultTotals(ctx, vaultKey, v.AssetsTotal, v.AssetsAvailable, numStr(newLoss)); res != ter.TesSUCCESS {
 		return res
 	}
 	loan.Flags |= LsfLoanImpaired
@@ -330,8 +342,15 @@ func (l *LoanManage) unimpairLoan(ctx *tx.ApplyContext, loanKey keylet.Keylet, l
 	if lendNumForRules(v.LossUnrealized, ctx.Rules()).Cmp(loss) < 0 {
 		return ter.TefBAD_LEDGER
 	}
-	newLoss := lmath.AdjustImprecise(asset, lendNumForRules(v.LossUnrealized, ctx.Rules()), loss.Negate(), scale)
-	if res := vault.UpdateVaultTotals(ctx, vaultKey, v.AssetsTotal, v.AssetsAvailable, numStr(newLoss)); res != ter.TesSUCCESS {
+	newLoss := lendNumForRules(v.LossUnrealized, ctx.Rules()).Sub(loss)
+	if !v.FixedPrecision() {
+		newLoss = lmath.AdjustImprecise(asset, lendNumForRules(v.LossUnrealized, ctx.Rules()), loss.Negate(), scale)
+	}
+	if v.FixedPrecision() {
+		if res := vault.UpdateVaultFixedBalances(ctx, vaultKey, lmath.NumScaled(0, 0, lendingNumberScale(ctx.Rules())), lmath.NumScaled(0, 0, lendingNumberScale(ctx.Rules())), loss.Negate(), lmath.NumScaled(0, 0, lendingNumberScale(ctx.Rules()))); res != ter.TesSUCCESS {
+			return res
+		}
+	} else if res := vault.UpdateVaultTotals(ctx, vaultKey, v.AssetsTotal, v.AssetsAvailable, numStr(newLoss)); res != ter.TesSUCCESS {
 		return res
 	}
 	loan.Flags &^= LsfLoanImpaired
@@ -351,6 +370,9 @@ func (l *LoanManage) unimpairLoan(ctx *tx.ApplyContext, loanKey keylet.Keylet, l
 }
 
 func (l *LoanManage) defaultLoan(ctx *tx.ApplyContext, loanKey keylet.Keylet, loan *loanData, brokerKey keylet.Keylet, b *loanBrokerData, vaultKey keylet.Keylet, v *vault.VaultLending) ter.Result {
+	if v.FixedPrecision() {
+		return l.defaultLoanFixed(ctx, loanKey, loan, brokerKey, b, vaultKey, v)
+	}
 	asset := mathAsset(v.Asset)
 	integral := asset.Integral
 	loanScale := int(loan.LoanScale)
@@ -420,6 +442,57 @@ func (l *LoanManage) defaultLoan(ctx *tx.ApplyContext, loanKey keylet.Keylet, lo
 	}
 
 	// Move the covered amount from the broker pseudo to the vault pseudo.
+	if covered.Signum() > 0 {
+		return vault.SendAsset(ctx, b.Account, v.Account, v.Asset, covered)
+	}
+	return ter.TesSUCCESS
+}
+
+func (l *LoanManage) defaultLoanFixed(ctx *tx.ApplyContext, loanKey keylet.Keylet, loan *loanData, brokerKey keylet.Keylet, b *loanBrokerData, vaultKey keylet.Keylet, v *vault.VaultLending) ter.Result {
+	rules := ctx.Rules()
+	principal := lendNumForRules(loan.PrincipalOutstanding, rules)
+	scheduledInterest := lendNumForRules(loan.TotalValueOutstanding, rules).
+		Sub(lendNumForRules(loan.PrincipalOutstanding, rules)).
+		Sub(lendNumForRules(loan.ManagementFeeOutstanding, rules))
+	debtTotal := lendNumForRules(b.DebtTotal, rules)
+	minimumCover := lmath.TenthBipsOfValueRounded(debtTotal, b.CoverRateMinimum, state.RoundUpward)
+	liquidationCover := lmath.TenthBipsOfValueRounded(minimumCover, b.CoverRateLiquidation, state.RoundUpward)
+	if liquidationCover.Cmp(principal) > 0 {
+		liquidationCover = principal
+	}
+	coverAvailable := lendNumForRules(b.CoverAvailable, rules)
+	if liquidationCover.Cmp(coverAvailable) > 0 {
+		liquidationCover = coverAvailable
+	}
+	covered := vault.CreditToPosteriorVaultScale(v, liquidationCover, rules)
+	if covered.Cmp(coverAvailable) > 0 {
+		covered = coverAvailable
+	}
+	lossDelta := lmath.NumScaled(0, 0, lendingNumberScale(rules))
+	if loan.Flags&LsfLoanImpaired != 0 {
+		lossDelta = principal.Negate()
+	}
+	if r := vault.UpdateVaultFixedBalances(ctx, vaultKey, covered, principal.Negate(), lossDelta, scheduledInterest.Negate()); r != ter.TesSUCCESS {
+		return r
+	}
+	if debtTotal.Cmp(principal) < 0 || coverAvailable.Cmp(covered) < 0 {
+		return ter.TefBAD_LEDGER
+	}
+	b.DebtTotal = numStr(debtTotal.Sub(principal))
+	b.CoverAvailable = numStr(coverAvailable.Sub(covered))
+	associateBrokerAsset(b, assetIntegral(v.Asset), rules)
+	if r := updateBroker(ctx, brokerKey, b); r != ter.TesSUCCESS {
+		return r
+	}
+	loan.Flags |= LsfLoanDefault
+	loan.TotalValueOutstanding = ""
+	loan.PrincipalOutstanding = ""
+	loan.ManagementFeeOutstanding = ""
+	loan.PaymentRemaining = 0
+	loan.NextPaymentDueDate = 0
+	if r := updateLoan(ctx, loanKey, loan); r != ter.TesSUCCESS {
+		return r
+	}
 	if covered.Signum() > 0 {
 		return vault.SendAsset(ctx, b.Account, v.Account, v.Asset, covered)
 	}

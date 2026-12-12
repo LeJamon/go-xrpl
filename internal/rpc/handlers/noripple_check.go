@@ -24,22 +24,35 @@ func (m *NoRippleCheckMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 	if !hasAccount {
 		return nil, rpcerrors.RpcErrorMissingField("account")
 	}
+	account, validAccount := strictJsonCppString(accountRaw)
+	if !validAccount {
+		return nil, rpcerrors.RpcErrorInvalidField("account")
+	}
+	if !types.IsValidClassicAddress(account) {
+		return nil, rpcerrors.RpcErrorActMalformed("Account malformed.")
+	}
 	roleRaw, hasRole := rawFields["role"]
 	if !hasRole {
 		return nil, rpcerrors.RpcErrorMissingField("role")
 	}
-	account, validAccount := rawJSONString(accountRaw)
-	if !validAccount {
-		return nil, rpcerrors.RpcErrorInvalidField("account")
+	role, validRole := strictJsonCppString(roleRaw)
+	if !validRole {
+		return nil, rpcerrors.RpcErrorExpectedField("role", "string")
 	}
-	role, validRole := jsonCppStringRaw(roleRaw)
-	if !validRole || (role != "gateway" && role != "user") {
+	if role != "gateway" && role != "user" {
 		return nil, rpcerrors.RpcErrorInvalidField("role")
 	}
-
 	limit, limitErr := readLimitField(params, limitNoRippleCheck, ctx.Role.IsUnlimited())
 	if limitErr != nil {
 		return nil, limitErr
+	}
+
+	marker, markerErr := markerString(rawFields["marker"])
+	if markerErr != nil {
+		return nil, markerErr
+	}
+	if _, present := rawFields["marker"]; present && !validAccountMarker(marker) {
+		return nil, rpcerrors.RpcErrorInvalidField("marker")
 	}
 
 	transactions := false
@@ -71,27 +84,26 @@ func (m *NoRippleCheckMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 	}
 	ledgerIndex := strconv.FormatUint(uint64(ledger.Sequence()), 10)
 	response := ledgerEntryResponseFields(ledger, validated)
-	if transactions {
-		response["transactions"] = []map[string]any{}
-	}
-	if !types.IsValidClassicAddress(account) {
-		return nil, rpcerrors.RpcErrorActMalformed("Account malformed.").WithExtra(response)
-	}
 
-	result, err := ctx.Services.Ledger().GetNoRippleCheck(
-		ctx.Context,
-		account,
-		role,
-		ledgerIndex,
-		limit,
-		transactions,
-	)
+	var result *types.NoRippleCheckResult
+	var err error
+	if pager, ok := ctx.Services.Ledger().(types.NoRippleCheckPager); ok {
+		result, err = pager.GetNoRippleCheckPage(ctx.Context, account, role, ledgerIndex, limit, marker, transactions)
+	} else {
+		if marker != "" {
+			return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+		}
+		result, err = ctx.Services.Ledger().GetNoRippleCheck(ctx.Context, account, role, ledgerIndex, limit, transactions)
+	}
 	if err != nil {
 		if errors.Is(err, svcerr.ErrAccountMalformed) {
 			return nil, rpcerrors.RpcErrorActMalformed("Account malformed.")
 		}
 		if errors.Is(err, svcerr.ErrLedgerNotFound) {
 			return nil, rpcerrors.RpcErrorLgrNotFound("ledgerNotFound")
+		}
+		if errors.Is(err, svcerr.ErrInvalidMarker) {
+			return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
 		}
 		return nil, mapAccountQueryErr(err, "noripple_check: ledger query failed")
 	}
@@ -105,9 +117,8 @@ func (m *NoRippleCheckMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 		response["problems"] = []string{}
 	}
 
-	// When transactions=true, rippled always includes the transactions array
-	// even if empty. Reference: NoRippleCheck.cpp line 108:
-	//   jvTransactions = transactions ? (result[jss::transactions] = Json::arrayValue) : dummy;
+	// A successful request with transactions=true always carries the array,
+	// even when empty.
 	if transactions {
 		if len(result.Transactions) > 0 {
 			transactions := make([]map[string]any, len(result.Transactions))
@@ -138,6 +149,11 @@ func (m *NoRippleCheckMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 			response["transactions"] = []map[string]any{}
 		}
 	}
+	if result.Marker != "" {
+		response["limit"] = limit
+		response["marker"] = result.Marker
+	}
+	setLoadOwnerDirectory(ctx, result.Inspected)
 
 	return response, nil
 }

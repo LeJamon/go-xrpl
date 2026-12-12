@@ -9,7 +9,6 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/rcl"
-	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
@@ -91,15 +90,11 @@ func (b *routerPreferredRecoveryBudget) signalLocked() {
 
 func TestRouterRun_PreferredRecoveryKeepsIngressResponsive(t *testing.T) {
 	budget := newRouterPreferredRecoveryBudget(2 * shamap.DirtyWorkspaceBytes)
-	svc, err := service.New(service.Config{
-		Standalone:        true,
-		GenesisConfig:     genesis.DefaultConfig(),
-		PersistenceMemory: budget,
-	})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
+	svc := newTestService(t, func(cfg *service.Config) { cfg.PersistenceMemory = budget })
 
-	a, _ := newRecordingAdaptor(t, svc)
+	identity, err := NewValidatorIdentity(testValidatorSeed)
+	require.NoError(t, err)
+	a := New(Config{LedgerService: svc, Identity: identity, Validators: []consensus.NodeID{identity.NodeID}})
 	a.SetOperatingMode(consensus.OpModeConnected)
 
 	cfg := rcl.DefaultConfig()
@@ -122,7 +117,7 @@ func TestRouterRun_PreferredRecoveryKeepsIngressResponsive(t *testing.T) {
 	require.NoError(t, svc.StoreLedgerWithState(t.Context(), &header, state, tx))
 
 	inbox := make(chan *peermanagement.InboundMessage, 8)
-	router := newTestRouter(e, a, inbox)
+	router := newRouterFixture(t, withService(svc), withAdaptor(a), withEngine(e), withInbox(inbox), withReplaySupport()).router
 	routerCtx, cancelRouter := context.WithCancel(t.Context())
 	routerDone := make(chan struct{})
 	go func() {
@@ -135,7 +130,7 @@ func TestRouterRun_PreferredRecoveryKeepsIngressResponsive(t *testing.T) {
 		cancelRouter()
 		select {
 		case <-routerDone:
-		case <-time.After(time.Second):
+		case <-time.After(progressTimeout):
 			t.Errorf("Router.Run did not stop")
 		}
 		require.NoError(t, e.Stop())
@@ -149,7 +144,7 @@ func TestRouterRun_PreferredRecoveryKeepsIngressResponsive(t *testing.T) {
 	e.TimerEntry()
 	require.Eventually(t, func() bool {
 		return budget.attempts.Load() > 0
-	}, time.Second, time.Millisecond,
+	}, progressTimeout, time.Millisecond,
 		"preferred recovery must wait on the detached preparation budget")
 
 	heartbeatDone := make(chan struct{})
@@ -159,7 +154,7 @@ func TestRouterRun_PreferredRecoveryKeepsIngressResponsive(t *testing.T) {
 	}()
 	select {
 	case <-heartbeatDone:
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(progressTimeout):
 		t.Fatal("heartbeat blocked behind preferred preparation")
 	}
 
@@ -173,7 +168,7 @@ func TestRouterRun_PreferredRecoveryKeepsIngressResponsive(t *testing.T) {
 			}
 		}
 		return false
-	}, time.Second, time.Millisecond, "Router.Run must process peer control while recovery waits")
+	}, progressTimeout, time.Millisecond, "Router.Run must process peer control while recovery waits")
 
 	validation := &consensus.Validation{
 		Full:      true,
@@ -198,11 +193,11 @@ func TestRouterRun_PreferredRecoveryKeepsIngressResponsive(t *testing.T) {
 		return len(historian.GetTrustedFullValidations(
 			consensus.LedgerID(target.Hash()), target.Sequence(),
 		)) > 0
-	}, time.Second, time.Millisecond, "trusted validation must be ingested while recovery waits")
+	}, progressTimeout, time.Millisecond, "trusted validation must be ingested while recovery waits")
 
 	budget.Unblock()
 	require.Eventually(t, func() bool {
 		current := svc.GetClosedLedger()
 		return current != nil && current.Hash() == target.Hash() && e.Mode() == consensus.ModeSwitchedLedger
-	}, time.Second, 5*time.Millisecond, "preferred recovery must complete after the budget is released")
+	}, progressTimeout, 5*time.Millisecond, "preferred recovery must complete after the budget is released")
 }

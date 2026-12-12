@@ -5,9 +5,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/serdes"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // ErrNoLengthPrefix error is raised when no length prefix size is given.
@@ -47,5 +47,5 @@ func (b *Blob) ToJSON(p *serdes.BinaryParser, opts ...int) (any, error) {
 		return nil, err
 	}
 	// Convert the bytes to a hexadecimal string and return it.
-	return strings.ToUpper(hex.EncodeToString(val)), nil
+	return protocol.UpperHex(val), nil
 }

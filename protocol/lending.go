@@ -14,16 +14,6 @@ const (
 	SecondsInYear uint32 = 365 * 24 * 60 * 60
 )
 
-// PercentageToBips converts a whole-percent value to bips (p% -> p*100 bips).
-func PercentageToBips(percentage uint32) uint32 {
-	return percentage * BipsPerUnity / 100
-}
-
-// PercentageToTenthBips converts a whole-percent value to 1/10 bips.
-func PercentageToTenthBips(percentage uint32) uint32 {
-	return percentage * TenthBipsPerUnity / 100
-}
-
 // Lending rate and payment caps.
 const (
 	// MaxManagementFeeRate is the maximum loan-broker management fee: 10% in

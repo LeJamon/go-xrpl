@@ -2,24 +2,16 @@ package adaptor
 
 import (
 	"testing"
-	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
+	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func newCatchupHandoffRouter(t *testing.T) (*Router, *Adaptor, *mockEngine) {
-	t.Helper()
-	r, a, _, _ := makeRouter(t)
-	engine := &mockEngine{switchResult: consensus.LedgerSwitchAccepted}
-	r.engine = engine
-	r.catchupReplay.engine = r.engine
-	a.SetOperatingMode(consensus.OpModeConnected)
-	return r, a, engine
-}
+func nonStandaloneServiceConfig(cfg *service.Config) { cfg.Standalone = false }
 
 func recordPreferredPeerCatchupTarget(
 	r *Router,
@@ -27,15 +19,16 @@ func recordPreferredPeerCatchupTarget(
 	seq uint32,
 	hash [32]byte,
 ) {
-	r.catchupReplay.peersMu.Lock()
-	r.catchupReplay.peerStates[peerID] = &peerLedgerState{LedgerSeq: seq, LedgerHash: hash}
-	r.catchupReplay.peersMu.Unlock()
+	r.catchupReplay.view.setPeer(peerID, peerLedgerState{LedgerSeq: seq, LedgerHash: hash})
 	r.adaptor.UpdatePeerLCL(uint64(peerID), consensus.LedgerID(hash))
 	r.catchupReplay.recordCatchupTarget(seq, hash, uint64(peerID))
 }
 
 func TestFarCatchupCompletionRemainsStoreOnly(t *testing.T) {
-	r, a, engine := newCatchupHandoffRouter(t)
+	engine := &mockEngine{switchResult: consensus.LedgerSwitchAccepted}
+	f := newRouterFixture(t, withEngine(engine), withReplaySupport())
+	r, a := f.router, f.adaptor
+	a.SetOperatingMode(consensus.OpModeConnected)
 	recordPreferredPeerCatchupTarget(r, 7, 105, [32]byte{0xA5})
 
 	r.catchupReplay.completeStoredConsensusRecovery(100, [32]byte{0xA0}, [32]byte{0x9F}, false)
@@ -46,7 +39,10 @@ func TestFarCatchupCompletionRemainsStoreOnly(t *testing.T) {
 }
 
 func TestCatchupCompletionAtFrontierNotifiesOnce(t *testing.T) {
-	r, a, engine := newCatchupHandoffRouter(t)
+	engine := &mockEngine{switchResult: consensus.LedgerSwitchAccepted}
+	f := newRouterFixture(t, withEngine(engine), withReplaySupport())
+	r, a := f.router, f.adaptor
+	a.SetOperatingMode(consensus.OpModeConnected)
 	hash := [32]byte{0xB0}
 	r.catchupReplay.recordCatchupTarget(101, [32]byte{0xB1}, 7)
 
@@ -59,7 +55,10 @@ func TestCatchupCompletionAtFrontierNotifiesOnce(t *testing.T) {
 }
 
 func TestExactConsensusRecoveryBypassesFrontierAndHandoffGuard(t *testing.T) {
-	r, a, engine := newCatchupHandoffRouter(t)
+	engine := &mockEngine{switchResult: consensus.LedgerSwitchAccepted}
+	f := newRouterFixture(t, withEngine(engine), withReplaySupport())
+	r, a := f.router, f.adaptor
+	a.SetOperatingMode(consensus.OpModeConnected)
 	target := [32]byte{0xC0}
 	r.catchupReplay.recordCatchupTarget(300, [32]byte{0xC3}, 7)
 	r.catchupReplay.lastHandoffSeq = 200
@@ -74,7 +73,10 @@ func TestExactConsensusRecoveryBypassesFrontierAndHandoffGuard(t *testing.T) {
 }
 
 func TestOlderCatchupCompletionDoesNotRegressConsensus(t *testing.T) {
-	r, _, engine := newCatchupHandoffRouter(t)
+	engine := &mockEngine{switchResult: consensus.LedgerSwitchAccepted}
+	f := newRouterFixture(t, withEngine(engine), withReplaySupport())
+	r := f.router
+	f.adaptor.SetOperatingMode(consensus.OpModeConnected)
 	newer := [32]byte{0xD0}
 	older := [32]byte{0xCF}
 	r.catchupReplay.recordCatchupTarget(100, newer, 7)
@@ -87,7 +89,10 @@ func TestOlderCatchupCompletionDoesNotRegressConsensus(t *testing.T) {
 }
 
 func TestMovingCatchupFrontierEventuallyNotifies(t *testing.T) {
-	r, _, engine := newCatchupHandoffRouter(t)
+	engine := &mockEngine{switchResult: consensus.LedgerSwitchAccepted}
+	f := newRouterFixture(t, withEngine(engine), withReplaySupport())
+	r := f.router
+	f.adaptor.SetOperatingMode(consensus.OpModeConnected)
 	recordPreferredPeerCatchupTarget(r, 7, 105, [32]byte{0xE5})
 
 	r.catchupReplay.completeStoredConsensusRecovery(100, [32]byte{0xE0}, [32]byte{0xDF}, false)
@@ -101,7 +106,10 @@ func TestMovingCatchupFrontierEventuallyNotifies(t *testing.T) {
 }
 
 func TestInitialBootstrapNotifiesBehindFrontier(t *testing.T) {
-	r, a, engine := newCatchupHandoffRouter(t)
+	engine := &mockEngine{switchResult: consensus.LedgerSwitchAccepted}
+	f := newRouterFixture(t, withEngine(engine), withReplaySupport())
+	r, a := f.router, f.adaptor
+	a.SetOperatingMode(consensus.OpModeConnected)
 	engine.switchResult = consensus.LedgerSwitchAccepted
 	hash := [32]byte{0xF0}
 	r.catchupReplay.recordCatchupTarget(200, [32]byte{0xF2}, 7)
@@ -114,7 +122,10 @@ func TestInitialBootstrapNotifiesBehindFrontier(t *testing.T) {
 }
 
 func TestRejectedInitialCandidateRemainsStoreOnlyAnchor(t *testing.T) {
-	r, a, engine := newCatchupHandoffRouter(t)
+	engine := &mockEngine{switchResult: consensus.LedgerSwitchAccepted}
+	f := newRouterFixture(t, withEngine(engine), withReplaySupport())
+	r, a := f.router, f.adaptor
+	a.SetOperatingMode(consensus.OpModeConnected)
 	engine.switchResult = consensus.LedgerSwitchRejected
 	hash := [32]byte{0xF1}
 	r.catchupReplay.consensusRecovery = consensusRecovery{targetHash: hash, stepHash: hash}
@@ -129,18 +140,17 @@ func TestRejectedInitialCandidateRemainsStoreOnlyAnchor(t *testing.T) {
 }
 
 func TestBusyInitialCandidateRetainsTargetForRetry(t *testing.T) {
-	svc := adg_newNonStandaloneService(t)
+	svc := newTestService(t, nonStandaloneServiceConfig)
 	t.Cleanup(svc.Stop)
-	a := New(Config{LedgerService: svc})
+	engine := &mockEngine{switchResult: consensus.LedgerSwitchBusy}
+	f := newRouterFixture(t, withService(svc), withoutIdentity(), withEngine(engine))
+	r, a := f.router, f.adaptor
 	a.SetOperatingMode(consensus.OpModeConnected)
-	engine := &mockEngine{}
 	engine.switchHook = func(id consensus.LedgerID) {
 		selected, err := a.GetLedger(id)
 		require.NoError(t, err)
 		require.NoError(t, a.OnLedgerSwitched(selected))
 	}
-	engine.switchResult = consensus.LedgerSwitchBusy
-	r := newTestRouter(engine, a, nil)
 
 	local := svc.GetClosedLedger()
 	require.NotNil(t, local)
@@ -179,13 +189,10 @@ func TestBusyInitialCandidateRetainsTargetForRetry(t *testing.T) {
 		consensus.LedgerID(hdr.Hash),
 	}, engine.getLedgers())
 
-	r.catchupReplay.historyMu.Lock()
-	assert.Equal(t, catchupTarget{
+	assert.Equal(t, historyCursor{target: catchupTarget{
 		seq:  hdr.LedgerIndex - 1,
 		hash: hdr.ParentHash,
-	}, r.catchupReplay.history)
-	assert.Zero(t, r.catchupReplay.historyFloor)
-	r.catchupReplay.historyMu.Unlock()
+	}}, r.catchupReplay.historyBackfill.Next())
 }
 
 func TestStoredConsensusCandidateRetriesUntilEngineAccepts(t *testing.T) {
@@ -199,21 +206,21 @@ func TestStoredConsensusCandidateRetriesUntilEngineAccepts(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			svc := adg_newNonStandaloneService(t)
+			svc := newTestService(t, nonStandaloneServiceConfig)
 			t.Cleanup(svc.Stop)
 			local := svc.GetClosedLedger()
 			require.NotNil(t, local)
 			require.NoError(t, svc.SwitchToPreferredLedger(local))
 
-			a := New(Config{LedgerService: svc})
-			a.SetOperatingMode(consensus.OpModeConnected)
 			engine := &mockEngine{switchResult: tt.firstResult}
+			f := newRouterFixture(t, withService(svc), withoutIdentity(), withEngine(engine))
+			r, a := f.router, f.adaptor
+			a.SetOperatingMode(consensus.OpModeConnected)
 			engine.switchHook = func(id consensus.LedgerID) {
 				selected, err := a.GetLedger(id)
 				require.NoError(t, err)
 				require.NoError(t, a.OnLedgerSwitched(selected))
 			}
-			r := newTestRouter(engine, a, nil)
 			_, started := r.startLifecycle(t.Context())
 			require.True(t, started)
 			t.Cleanup(r.stopLifecycle)
@@ -231,14 +238,8 @@ func TestStoredConsensusCandidateRetriesUntilEngineAccepts(t *testing.T) {
 			require.False(t, initialCandidate)
 
 			r.catchupReplay.onLedgerFullyValidated(hdr.LedgerIndex, hdr.Hash)
-			require.Eventually(t, func() bool {
-				if len(engine.getLedgers()) != 1 {
-					return false
-				}
-				r.catchupReplay.acquisitionMu.Lock()
-				defer r.catchupReplay.acquisitionMu.Unlock()
-				return r.catchupReplay.consensusRecovery.targetHash == hdr.Hash
-			}, time.Second, time.Millisecond)
+			r.catchupReplay.lifecycleWG.Wait()
+			require.Equal(t, []consensus.LedgerID{consensus.LedgerID(hdr.Hash)}, engine.getLedgers())
 
 			assert.Equal(t, local.Hash(), svc.GetClosedLedger().Hash())
 			assert.Equal(t, consensus.OpModeConnected, a.GetOperatingMode())
@@ -247,6 +248,7 @@ func TestStoredConsensusCandidateRetriesUntilEngineAccepts(t *testing.T) {
 
 			engine.switchResult = consensus.LedgerSwitchAccepted
 			r.maintenanceTick()
+			r.catchupReplay.lifecycleWG.Wait()
 
 			assert.Equal(t, hdr.Hash, svc.GetClosedLedger().Hash())
 			assert.Equal(t, consensus.OpModeTracking, a.GetOperatingMode())

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
+	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
@@ -18,25 +18,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newBlockedAcquisitionCompletion(t *testing.T, reason ...inbound.Reason) (*Router, *service.Service, *inbound.Ledger, *replayPublicationBarrierFamily, func()) {
+func newBlockedAcquisitionCompletion(t *testing.T, reason ...inbound.Reason) (*routerFixture, *inbound.Ledger, *replayPublicationBarrierFamily, func()) {
 	t.Helper()
 	base := backend.NewMemory()
 	t.Cleanup(func() { require.NoError(t, base.Close()) })
 	family := &replayPublicationBarrierFamily{Family: base, entered: make(chan struct{}), resume: make(chan struct{})}
 	resume := sync.OnceFunc(func() { close(family.resume) })
-	svc, err := service.New(service.Config{Standalone: true, GenesisConfig: genesis.DefaultConfig(), SHAMapFamily: family})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
-	t.Cleanup(svc.Stop)
-	adaptor, _ := newRecordingAdaptor(t, svc)
-	router := newTestRouter(nil, adaptor, make(chan *peermanagement.InboundMessage, 1))
-	router.SetAcquisitionFamily(family)
-	router.SetAcquisitionMemoryLimit(512 << 20)
+	f := newRouterFixture(t, withReplaySupport(), withServiceConfig(func(c *service.Config) { c.SHAMapFamily = family }),
+		withAcquisitionFamily(family), withAcquisitionMemory(shamap.NewAcquisitionBudget(512<<20)))
+	t.Cleanup(f.svc.Stop)
+	router := f.router
 	store := router.catchupReplay.acquisitionStore
 	store.start(t.Context())
 	t.Cleanup(store.stopDrain)
 	root, rootData, wire := buildSelfHealSourceState(t)
-	h := header.LedgerHeader{LedgerIndex: 100, AccountHash: root}
+	h := header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 100, AccountHash: root}
 	h.Hash = header.CalculateHash(h)
 	newLedger := inbound.NewGeneric
 	if len(reason) > 0 && reason[0] == inbound.ReasonConsensus {
@@ -57,7 +53,7 @@ func newBlockedAcquisitionCompletion(t *testing.T, reason ...inbound.Reason) (*R
 		router.catchupReplay.stopTasks()
 		router.StopAcquisitions()
 	})
-	return router, svc, il, family, resume
+	return f, il, family, resume
 }
 
 func TestFullAcquisitionCompletionReleasesRequestMemory(t *testing.T) {
@@ -67,13 +63,14 @@ func TestFullAcquisitionCompletionReleasesRequestMemory(t *testing.T) {
 			if mode == "generic" {
 				reason = inbound.ReasonGeneric
 			}
-			router, svc, il, _, resume := newBlockedAcquisitionCompletion(t, reason)
+			f, il, _, resume := newBlockedAcquisitionCompletion(t, reason)
+			router, svc := f.router, f.svc
 			resume()
 			c := router.catchupReplay
 			if mode == "replacement" {
 				parent := svc.GetClosedLedger()
 				c.standardReplay = standardReplayPipeline{
-					generation: 1, active: true, pivotReady: true,
+					generation: 1, phase: standardReplayPivotReady,
 					anchorSeq: parent.Sequence(), anchorHash: parent.Hash(),
 					targetSeq: il.Seq(), targetHash: il.Hash(),
 					replacement: &standardReplayReplacement{generation: 1, seq: il.Seq(), hash: il.Hash(), acquisition: il},
@@ -103,15 +100,19 @@ func TestAcquisitionCompletionKeepsRouterAndSuccessorCollectionResponsive(t *tes
 			name = "shutdown"
 		}
 		t.Run(name, func(t *testing.T) {
-			router, svc, il, family, resume := newBlockedAcquisitionCompletion(t)
+			f, il, family, resume := newBlockedAcquisitionCompletion(t)
+			router, svc := f.router, f.svc
 			c := router.catchupReplay
 			control := make(chan *peermanagement.InboundMessage, 1)
 			acquisition := make(chan *peermanagement.InboundMessage, 1)
 			router.SetConsensusControlInbox(control)
 			router.SetAcqInbox(acquisition)
 			links := buildStandardReplayTestChain(t, router, svc.GetClosedLedger(), 2)
-			armStandardReplayTestPipeline(t, router, router.adaptor, router.adaptor.sender.(*recordingSender), links)
-			c.standardReplay.pivotReady = false
+			target := links[len(links)-1]
+			f.net.peerSupportsReplay = func(uint64) bool { return false }
+			trackCatchupPeer(router, 7, target.seq, target.hash)
+			require.NoError(t, router.adaptor.RequestLedger(consensus.LedgerID(target.hash)))
+			c.standardReplay.phase = standardReplayAcquiringPivot
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan struct{})
 			go func() { router.Run(ctx); close(done) }()
@@ -120,44 +121,37 @@ func TestAcquisitionCompletionKeepsRouterAndSuccessorCollectionResponsive(t *tes
 				resume()
 				select {
 				case <-done:
-				case <-time.After(3 * time.Second):
+				case <-time.After(progressTimeout):
 					t.Error("router did not join completion workers")
 				}
 			})
 			select {
 			case <-family.entered:
-			case <-time.After(3 * time.Second):
+			case <-time.After(progressTimeout):
 				t.Fatal("completion did not reach durable verification")
 			}
-			require.Eventually(t, func() bool {
-				if !c.replayCommitMu.TryLock() {
-					return false
-				}
-				c.replayCommitMu.Unlock()
-				return true
-			}, time.Second, time.Millisecond, "full-state walk held publication lock")
+			require.Eventually(t, c.commitLockFree, progressTimeout, time.Millisecond, "full-state walk held publication lock")
 			for _, link := range links {
 				acquisition <- &peermanagement.InboundMessage{PeerID: 7, Type: message.TypeLedgerData,
 					Payload: encodePayload(t, &message.LedgerData{LedgerHash: link.hash[:], LedgerSeq: link.seq,
 						InfoType: message.LedgerInfoBase, Nodes: []message.LedgerNode{{NodeData: link.response.LedgerHeader}, {NodeData: []byte{1}}}})}
 			}
-			require.Eventually(t, func() bool { return router.FastSyncMetrics().ReplayPipelineReady == 2 }, 3*time.Second, time.Millisecond,
+			require.Eventually(t, func() bool { return router.FastSyncMetrics().ReplayPipelineReady == 2 }, progressTimeout, time.Millisecond,
 				"transaction-only completions stalled behind full-state verification")
 			parent := svc.GetClosedLedger()
 			control <- statusChangeMessage(t, 17, parent.Sequence(), parent.Hash())
 			require.Eventually(t, func() bool {
-				c.peersMu.RLock()
-				defer c.peersMu.RUnlock()
-				return c.peerStates[17] != nil && c.peerStates[17].LedgerHash == parent.Hash()
-			}, time.Second, time.Millisecond, "router stopped processing control messages")
+				state, ok := c.view.peer(17)
+				return ok && state.LedgerHash == parent.Hash()
+			}, progressTimeout, time.Millisecond, "router stopped processing control messages")
 			if !shutdown {
 				resume()
-				require.Eventually(t, func() bool { return c.fetchTracker.Find(il.Hash()) == nil }, 3*time.Second, time.Millisecond)
+				require.Eventually(t, func() bool { return c.fetchTracker.Find(il.Hash()) == nil }, progressTimeout, time.Millisecond)
 			}
 			cancel()
 			select {
 			case <-done:
-			case <-time.After(3 * time.Second):
+			case <-time.After(progressTimeout):
 				t.Fatal("shutdown waited for blocked verification instead of canceling it")
 			}
 			stored, err := svc.GetLedgerByHash(il.Hash())
@@ -173,13 +167,13 @@ func TestAcquisitionCompletionKeepsRouterAndSuccessorCollectionResponsive(t *tes
 }
 
 func TestAcquisitionCompletionRejectsReplacedIdentityAndReleasesSlot(t *testing.T) {
-	router, svc, il, family, resume := newBlockedAcquisitionCompletion(t)
-	c := router.catchupReplay
+	f, il, family, resume := newBlockedAcquisitionCompletion(t)
+	svc, c := f.svc, f.router.catchupReplay
 	c.startTasks(t.Context())
 	c.completeInboundLedgerReady(il)
 	select {
 	case <-family.entered:
-	case <-time.After(3 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("verification did not start")
 	}
 	c.completionMu.Lock()
@@ -196,7 +190,7 @@ func TestAcquisitionCompletionRejectsReplacedIdentityAndReleasesSlot(t *testing.
 	var result *acquisitionCompletionResult
 	select {
 	case result = <-c.completionResults:
-	case <-time.After(3 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("verification did not finish")
 	}
 	require.NoError(t, result.err)
@@ -214,13 +208,13 @@ func TestAcquisitionCompletionRejectsReplacedIdentityAndReleasesSlot(t *testing.
 }
 
 func TestAcquisitionCompletionRetirementCancelsDetachedVerification(t *testing.T) {
-	router, svc, il, family, _ := newBlockedAcquisitionCompletion(t)
-	c := router.catchupReplay
+	f, il, family, _ := newBlockedAcquisitionCompletion(t)
+	svc, c := f.svc, f.router.catchupReplay
 	c.startTasks(t.Context())
 	c.completeInboundLedgerReady(il)
 	select {
 	case <-family.entered:
-	case <-time.After(3 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("verification did not start")
 	}
 
@@ -231,7 +225,7 @@ func TestAcquisitionCompletionRetirementCancelsDetachedVerification(t *testing.T
 	}()
 	select {
 	case <-retired:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("retirement waited for durable verification")
 	}
 	require.True(t, il.IsRetired())
@@ -242,7 +236,7 @@ func TestAcquisitionCompletionRetirementCancelsDetachedVerification(t *testing.T
 		c.completionMu.Lock()
 		defer c.completionMu.Unlock()
 		return c.completionTasks[0] == nil
-	}, time.Second, time.Millisecond, "retired verification retained its worker slot")
+	}, progressTimeout, time.Millisecond, "retired verification retained its worker slot")
 	c.stopTasks()
 	require.Same(t, replacement, c.fetchTracker.Find(il.Hash()))
 	_, err := svc.GetLedgerByHash(il.Hash())

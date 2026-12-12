@@ -3,6 +3,7 @@ package lending
 import (
 	"context"
 	"encoding/hex"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/internal/tx/vault"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
 	xrpllog "github.com/LeJamon/go-xrpl/log"
@@ -212,6 +214,147 @@ func TestLoanBrokerCoverClawbackMPTAuthorization(t *testing.T) {
 			t.Fatalf("Preclaim() = %v, want tecINTERNAL", got)
 		}
 	})
+}
+
+func TestLoanBrokerCoverClawbackMPTRoundsToAsset(t *testing.T) {
+	cases := []struct {
+		name      string
+		fix320    bool
+		wantCover int64
+	}{
+		{name: "fixCleanup3_2_0 disabled", fix320: false, wantCover: 1_000},
+		{name: "fixCleanup3_2_0 enabled", fix320: true, wantCover: 1_001},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCoverClawbackFixture(t, entry.LsfMPTCanClawback)
+			features := [][32]byte{
+				amendment.FeatureMPTokensV1,
+				amendment.FeatureSingleAssetVault,
+				amendment.FeatureLendingProtocol,
+			}
+			if tc.fix320 {
+				features = append(features, amendment.FeatureFixCleanup3_2_0)
+			}
+			rules := amendment.NewRules(features)
+			f.view.rules = rules
+			f.config = tx.EngineConfig{Rules: rules}
+
+			brokerKey := keylet.LoanBrokerByID(f.brokerID)
+			broker, err := readLoanBroker(f.view, brokerKey)
+			if err != nil || broker == nil {
+				t.Fatalf("read broker: broker=%v err=%v", broker, err)
+			}
+			broker.DebtTotal = "10001"
+			broker.CoverRateMinimum = 10_000
+			data, err := serializeLoanBrokerForRules(broker, rules)
+			if err != nil {
+				t.Fatalf("serialize broker: %v", err)
+			}
+			f.view.data[brokerKey.Key] = data
+			f.txn.Amount = nil
+
+			if got := f.txn.Preclaim(f.view, f.config); got != ter.TesSUCCESS {
+				t.Fatalf("Preclaim() = %v, want tesSUCCESS", got)
+			}
+			ctx := &tx.ApplyContext{
+				View: f.view, AccountID: f.issuerID, Config: f.config,
+				Metadata: &tx.Metadata{}, Log: xrpllog.Discard(), Ctx: context.Background(),
+			}
+			if got := f.txn.Apply(ctx); got != ter.TesSUCCESS {
+				t.Fatalf("Apply() = %v, want tesSUCCESS", got)
+			}
+			broker, err = readLoanBroker(f.view, brokerKey)
+			if err != nil || broker == nil {
+				t.Fatalf("read broker: broker=%v err=%v", broker, err)
+			}
+			if broker.CoverAvailable != strconv.FormatInt(tc.wantCover, 10) {
+				t.Fatalf("CoverAvailable = %s, want %d", broker.CoverAvailable, tc.wantCover)
+			}
+			holding, err := state.ParseMPToken(f.view.data[keylet.MPTokenByID(f.mptID, f.brokerAcct).Key])
+			if err != nil {
+				t.Fatalf("parse holding: %v", err)
+			}
+			if holding.MPTAmount != uint64(tc.wantCover) {
+				t.Fatalf("broker holding = %d, want %d", holding.MPTAmount, tc.wantCover)
+			}
+		})
+	}
+}
+
+func TestLoanBrokerCoverClawbackFixedPrecisionSkipsLiveCoverGuard(t *testing.T) {
+	f := newCoverClawbackFixture(t, 0)
+	rules := amendment.NewRules([][32]byte{
+		amendment.FeatureMPTokensV1,
+		amendment.FeatureSingleAssetVault,
+		amendment.FeatureLendingProtocol,
+		amendment.FeatureLendingProtocolV1_2,
+		amendment.FeatureFixCleanup3_2_0,
+	})
+	f.view.rules = rules
+	f.config = tx.EngineConfig{Rules: rules}
+
+	issuerAddress := encodeTestAccount(t, f.issuerID)
+	brokerAddress := encodeTestAccount(t, f.brokerAcct)
+	brokerKey := keylet.LoanBrokerByID(f.brokerID)
+	broker, err := readLoanBroker(f.view, brokerKey)
+	if err != nil {
+		t.Fatalf("read broker: %v", err)
+	}
+	if broker == nil {
+		t.Fatal("read broker: nil broker")
+	}
+	vaultKey := keylet.VaultByID(broker.VaultID)
+	var vaultEntry entry.Vault
+	if err := vaultEntry.Decode(f.view.data[vaultKey.Key]); err != nil {
+		t.Fatalf("decode vault: %v", err)
+	}
+	if err := vaultEntry.SetAssetValue(entry.IssueValue{Currency: "USD", Issuer: issuerAddress}); err != nil {
+		t.Fatalf("set vault asset: %v", err)
+	}
+	vaultEntry.SetLEVersion(vault.VaultVersionFixedPrecision)
+	vaultEntry.SetScale(6)
+	vaultEntry.SetAssetsTotal("10000000000")
+	vaultEntry.SetAssetsAvailable("10000000000")
+	vaultBlob, err := vaultEntry.Encode()
+	if err != nil {
+		t.Fatalf("encode fixed IOU vault: %v", err)
+	}
+	f.view.data[vaultKey.Key] = vaultBlob
+	broker.CoverAvailable = "10000000000"
+	broker.DebtTotal = "0"
+	brokerBytes, err := serializeLoanBrokerForRules(broker, rules)
+	if err != nil {
+		t.Fatalf("serialize broker: %v", err)
+	}
+	f.view.data[brokerKey.Key] = brokerBytes
+
+	issuerBytes, err := state.SerializeAccountRoot(&state.AccountRoot{
+		Account:  issuerAddress,
+		Balance:  1_000_000_000,
+		Sequence: 1,
+		Flags:    state.LsfAllowTrustLineClawback,
+	})
+	if err != nil {
+		t.Fatalf("serialize issuer account: %v", err)
+	}
+	f.view.data[keylet.Account(f.issuerID).Key] = issuerBytes
+
+	lineBytes, err := state.SerializeRippleState(&state.RippleState{
+		Balance:   state.NewIssuedAmountFromValue(-10_000_000_000, 0, "USD", issuerAddress),
+		LowLimit:  state.NewIssuedAmountFromValue(0, state.MinExponent, "USD", issuerAddress),
+		HighLimit: state.NewIssuedAmountFromValue(10_000_000_000, 0, "USD", brokerAddress),
+	})
+	if err != nil {
+		t.Fatalf("serialize broker trust line: %v", err)
+	}
+	f.view.data[keylet.Line(f.brokerAcct, f.issuerID, "USD").Key] = lineBytes
+
+	amount := state.NewIssuedAmountFromValue(1, -6, "USD", issuerAddress)
+	f.txn.Amount = &amount
+	if got := f.txn.Preclaim(f.view, f.config); got != ter.TesSUCCESS {
+		t.Fatalf("Preclaim() = %v, want tesSUCCESS", got)
+	}
 }
 
 func repeatedAccountID(value byte) [20]byte {

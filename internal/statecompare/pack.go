@@ -219,10 +219,6 @@ func packReadError(ctx context.Context, message string, err error) error {
 	return fmt.Errorf("%w: %s: %v", errPack, message, err)
 }
 
-func indexLedgerPack(blob []byte) (*ledgerPack, error) {
-	return indexLedgerPackContext(context.Background(), blob)
-}
-
 func indexLedgerPackContext(ctx context.Context, blob []byte) (*ledgerPack, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -321,10 +317,6 @@ func skipLedgerRecord(ctx context.Context, blob []byte, off int, record uint32) 
 		off = next
 	}
 	return off, nil
-}
-
-func (p *ledgerPack) readLedgerAt(offset int, expectedTxCount uint32) (ledgerBlob, error) {
-	return p.readLedgerAtContext(context.Background(), offset, expectedTxCount)
 }
 
 func (p *ledgerPack) readLedgerAtContext(ctx context.Context, offset int, expectedTxCount uint32) (ledgerBlob, error) {

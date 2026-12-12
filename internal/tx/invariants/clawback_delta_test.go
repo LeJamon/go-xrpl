@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/amendment"
+	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
@@ -186,6 +187,9 @@ func TestValidClawbackMPTBalanceDelta(t *testing.T) {
 	}{
 		{name: "partial", before: ptr(100), after: ptr(90), amount: 10},
 		{name: "over clawback zeros balance", before: ptr(100), after: ptr(0), amount: 150},
+		{name: "full-width request is bounded by the holder balance", before: ptr(100), after: ptr(0), mutate: func(tx *clawbackTx, _ *InvariantEntry) {
+			tx.amount = tx.amount.WithRawMPTValue(binarytypes.RawMPTValue{Magnitude: uint64(1) << 63})
+		}},
 		{name: "wrong delta", before: ptr(100), after: ptr(80), amount: 10, want: "MPT clawback balance change is invalid"},
 		{name: "wrong direction", before: ptr(100), after: ptr(110), amount: 10, want: "MPT clawback balance change is invalid"},
 		{name: "zero amount", before: ptr(100), after: ptr(90), amount: 0, want: "MPT clawback amount is invalid"},

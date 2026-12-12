@@ -7,12 +7,15 @@ import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/crypto/ed25519"
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/tx/batch"
 	checktx "github.com/LeJamon/go-xrpl/internal/tx/check"
 	lendingtx "github.com/LeJamon/go-xrpl/internal/tx/lending"
 	"github.com/LeJamon/go-xrpl/internal/tx/payment"
 	txsign "github.com/LeJamon/go-xrpl/internal/tx/sign"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/internal/tx/vault"
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
@@ -125,6 +128,161 @@ func TestPreflightAdmissionOverCapTypeAmountsReturnTERBeforeAndAfterCleanup320(t
 				})
 			}
 		})
+	}
+}
+
+func TestPreflightAdmissionMPTNegativeZero(t *testing.T) {
+	fields := map[string]any{
+		"TransactionType": "Payment",
+		"Account":         admissionPreflightAccount,
+		"Destination":     admissionPreflightDestination,
+		"Amount": map[string]any{
+			"mpt_issuance_id": "00000002430427B80BD2D09D36B70B969E12801065F22308",
+			"value":           binarytypes.RawMPTValue{Negative: true},
+		},
+		"Sequence":      uint32(1),
+		"Fee":           "10",
+		"SigningPubKey": admissionPreflightPublicKey,
+	}
+	transaction, err := txcore.ParseFromDecodedFields(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := preflightEngine(allRules())
+	if got := engine.preflightStructure(transaction, transaction.GetCommon()); got != ter.TemBAD_AMOUNT {
+		t.Fatalf("preflight MPT negative zero = %v, want temBAD_AMOUNT", got)
+	}
+	transaction.GetCommon().Account = protocol.ZeroAccount
+	if got := engine.preflightStructure(transaction, transaction.GetCommon()); got != ter.TemBAD_SRC_ACCOUNT {
+		t.Fatalf("preflight zero source account and MPT negative zero = %v, want temBAD_SRC_ACCOUNT", got)
+	}
+}
+
+func TestPreflightAdmissionOverCapMPTAmountPreservesRawWireValue(t *testing.T) {
+	fields := map[string]any{
+		"TransactionType": "Payment",
+		"Account":         admissionPreflightAccount,
+		"Destination":     admissionPreflightDestination,
+		"Amount": map[string]any{
+			"mpt_issuance_id": "00000002430427B80BD2D09D36B70B969E12801065F22308",
+			"value":           binarytypes.RawMPTValue{Magnitude: uint64(1) << 63},
+		},
+		"Sequence":      uint32(1),
+		"Fee":           "10",
+		"SigningPubKey": admissionPreflightPublicKey,
+	}
+	transaction, err := txcore.ParseFromDecodedFields(fields)
+	if err != nil {
+		t.Fatalf("parse over-cap MPT amount: %v", err)
+	}
+	flattened, err := transaction.Flatten()
+	if err != nil {
+		t.Fatalf("flatten over-cap MPT amount: %v", err)
+	}
+	amount, ok := flattened["Amount"].(map[string]any)
+	if !ok {
+		t.Fatalf("flattened Amount has type %T, want map", flattened["Amount"])
+	}
+	raw, ok := amount["value"].(binarytypes.RawMPTValue)
+	if !ok || raw.Magnitude != uint64(1)<<63 {
+		t.Fatalf("flattened MPT value = %#v, want preserved over-cap marker", amount["value"])
+	}
+
+	if got := preflightEngine(allRules()).preflightStructure(transaction, transaction.GetCommon()); got != ter.TemBAD_AMOUNT {
+		t.Fatalf("amended Payment preflight = %v, want temBAD_AMOUNT", got)
+	}
+	legacy := precedenceEngineWithRules(t, map[string]*state.AccountRoot{
+		admissionPreflightAccount: {Account: admissionPreflightAccount, Balance: 1_000_000, Sequence: 1},
+	}, rulesWithout("fixCleanup3_2_0"))
+	if got := legacy.preflightStructure(transaction, transaction.GetCommon()); got != ter.TesSUCCESS {
+		t.Fatalf("legacy Payment preflight = %v, want tesSUCCESS", got)
+	}
+	if got := legacy.preclaim(transaction, [32]byte{}); got != ter.TecNO_DST {
+		t.Fatalf("legacy Payment preclaim with missing destination = %v, want tecNO_DST", got)
+	}
+}
+
+func TestVaultWithdrawLegacyMPTAdmission(t *testing.T) {
+	amount := state.NewMPTAmountWithIssuanceID(0, "", "00000002430427B80BD2D09D36B70B969E12801065F22308")
+	withdraw := vault.NewVaultWithdraw(admissionPreflightAccount, admissionPreflightCheckID,
+		amount.WithRawMPTValue(binarytypes.RawMPTValue{Magnitude: uint64(1) << 63}))
+	withdraw.Sequence = u32(1)
+	withdraw.Fee = "10"
+	withdraw.SigningPubKey = admissionPreflightPublicKey
+
+	if got := preflightEngine(allRules()).preflightStructure(withdraw, withdraw.GetCommon()); got != ter.TemBAD_AMOUNT {
+		t.Fatalf("amended preflight = %v, want temBAD_AMOUNT", got)
+	}
+	legacy := precedenceEngineWithRules(t, map[string]*state.AccountRoot{
+		admissionPreflightAccount: {Account: admissionPreflightAccount, Balance: 1_000_000, Sequence: 1},
+	}, rulesWithout("fixCleanup3_2_0"))
+	if got := legacy.preflightStructure(withdraw, withdraw.GetCommon()); got != ter.TesSUCCESS {
+		t.Fatalf("legacy preflight = %v, want tesSUCCESS", got)
+	}
+	if got := legacy.preclaim(withdraw, [32]byte{}); got != ter.TecNO_ENTRY {
+		t.Fatalf("legacy preclaim for missing vault = %v, want tecNO_ENTRY", got)
+	}
+}
+
+func TestPreflightAdmissionNonnativeFeeReturnsBadFee(t *testing.T) {
+	fields := map[string]any{
+		"TransactionType": "AccountSet",
+		"Account":         admissionPreflightAccount,
+		"Fee": map[string]any{
+			"mpt_issuance_id": "00000002430427B80BD2D09D36B70B969E12801065F22308",
+			"value":           binarytypes.RawMPTValue{Magnitude: 1},
+		},
+		"Sequence":      uint32(1),
+		"SigningPubKey": admissionPreflightPublicKey,
+	}
+	transaction, err := txcore.ParseFromDecodedFields(fields)
+	if err != nil {
+		t.Fatalf("parse nonnative fee: %v", err)
+	}
+	if transaction.GetCommon().Fee != "" {
+		t.Fatalf("parsed nonnative fee = %q, want empty sentinel", transaction.GetCommon().Fee)
+	}
+	if got := preflightEngine(allRules()).preflight(transaction); got != ter.TemBAD_FEE {
+		t.Fatalf("preflight nonnative fee = %v, want temBAD_FEE", got)
+	}
+	transaction.GetCommon().Fee = "0"
+	if transaction.GetCommon().HasRawNonnativeFee() {
+		t.Fatal("assigning native zero fee must clear the preserved nonnative fee")
+	}
+}
+
+func TestPreflightAdmissionBatchInnerNonnativeFeeReturnsBadFee(t *testing.T) {
+	innerFields := map[string]any{
+		"TransactionType": "AccountSet",
+		"Account":         admissionPreflightAccount,
+		"Fee": map[string]any{
+			"mpt_issuance_id": "00000002430427B80BD2D09D36B70B969E12801065F22308",
+			"value":           binarytypes.RawMPTValue{Magnitude: 1},
+		},
+		"Sequence":      uint32(2),
+		"SigningPubKey": "",
+		"Flags":         txcore.TfInnerBatchTxn,
+	}
+	inner, err := txcore.ParseFromDecodedFields(innerFields)
+	if err != nil {
+		t.Fatalf("parse Batch inner with nonnative fee: %v", err)
+	}
+	if got := preflightEngine(allRules()).preflightInner(inner); got != ter.TemBAD_FEE {
+		t.Fatalf("direct inner preflight with nonnative fee = %v, want temBAD_FEE", got)
+	}
+	second := txcore.NewBaseTx(txcore.TypeAccountSet, admissionPreflightAccount)
+	second.Fee = "0"
+	second.SetSequence(3)
+	second.SetFlags(txcore.TfInnerBatchTxn)
+	outer := batch.NewBatch(admissionPreflightAccount)
+	outer.Fee = "40"
+	outer.SetSequence(1)
+	outer.SetFlags(batch.BatchFlagIndependent)
+	outer.AddInnerTransaction(inner)
+	outer.AddInnerTransaction(second)
+
+	if got := preflightEngine(allRules()).preflight(outer); got != ter.TemBAD_FEE {
+		t.Fatalf("preflight Batch inner nonnative fee = %v, want temBAD_FEE", got)
 	}
 }
 

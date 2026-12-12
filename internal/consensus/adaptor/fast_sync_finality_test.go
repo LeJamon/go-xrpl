@@ -25,9 +25,9 @@ func (t *countingValidationTracker) RecheckFullyValidated(
 }
 
 func TestFullyValidatedHeldLedgerDoesNotReenterEngineLock(t *testing.T) {
-	a := newTestAdaptor(t)
 	engine := &mockEngine{switchResult: consensus.LedgerSwitchAccepted}
-	r := newTestRouter(engine, a, nil)
+	f := newRouterFixture(t, withEngine(engine))
+	r, a := f.router, f.adaptor
 
 	completed := completedCatchUpAcquisitionWithHeader(t, header.LedgerHeader{
 		LedgerIndex: a.ledgerService.GetClosedLedgerIndex() + 5,
@@ -63,7 +63,7 @@ func TestFullyValidatedHeldLedgerDoesNotReenterEngineLock(t *testing.T) {
 	}()
 	select {
 	case <-returned:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		engine.mu.Unlock()
 		<-returned
 		t.Fatal("fully validated callback re-entered the engine lock")
@@ -75,13 +75,13 @@ func TestFullyValidatedHeldLedgerDoesNotReenterEngineLock(t *testing.T) {
 		validated := a.ledgerService.GetValidatedLedger()
 		return len(ledgers) == 1 && ledgers[0] == consensus.LedgerID(h.Hash) &&
 			validated != nil && validated.Hash() == h.Hash
-	}, time.Second, time.Millisecond)
+	}, progressTimeout, time.Millisecond)
 }
 
 func TestFastSyncFinalityMoreThan256TargetsUseLiveEvidence(t *testing.T) {
-	a := newTestAdaptor(t)
 	engine := &mockEngine{switchResult: consensus.LedgerSwitchAccepted}
-	r := newTestRouter(engine, a, nil)
+	f := newRouterFixture(t, withEngine(engine))
+	r, a := f.router, f.adaptor
 	engine.switchHook = func(id consensus.LedgerID) {
 		selected, err := a.GetLedger(id)
 		require.NoError(t, err)
@@ -132,16 +132,14 @@ func TestFastSyncFinalityMoreThan256TargetsUseLiveEvidence(t *testing.T) {
 		}
 	}
 
-	seq, hash, _ := r.catchupReplay.bestCatchupTarget()
+	target := r.catchupReplay.view.Target()
+	seq, hash := target.seq, target.hash
 	require.Equal(t, finalSeq, seq)
 	require.Equal(t, hashes[targets-1], hash)
 	require.Equal(t, uint64(targets-1), r.FastSyncMetrics().TargetSuperseded)
 
 	r.catchupReplay.completeStoredConsensusRecovery(10_000, hashes[0], [32]byte{}, false)
-	require.Equal(t, hash, func() [32]byte {
-		_, current, _ := r.catchupReplay.bestCatchupTarget()
-		return current
-	}())
+	require.Equal(t, hash, r.catchupReplay.view.Target().hash)
 	require.Equal(t, uint64(1), r.FastSyncMetrics().ObsoleteAcquisitionCompleted)
 	require.Equal(t, 2, tracker.rechecks[consensus.LedgerID(hashes[0])])
 
@@ -154,9 +152,9 @@ func TestFastSyncFinalityMoreThan256TargetsUseLiveEvidence(t *testing.T) {
 }
 
 func TestFastSyncCompletionPromotesValidatedLedgerWhenWorkingSwitchIsRejected(t *testing.T) {
-	a := newTestAdaptor(t)
 	engine := &mockEngine{switchResult: consensus.LedgerSwitchRejected}
-	r := newTestRouter(engine, a, nil)
+	f := newRouterFixture(t, withEngine(engine))
+	r, a := f.router, f.adaptor
 	tracker := &countingValidationTracker{
 		ValidationTracker: rcl.NewValidationTracker(2),
 		rechecks:          make(map[consensus.LedgerID]int),
@@ -216,9 +214,9 @@ func TestFastSyncCompletionRecheckUsesCurrentTrustAndExpiry(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			a := newTestAdaptor(t)
 			engine := &mockEngine{switchResult: consensus.LedgerSwitchAccepted}
-			r := newTestRouter(engine, a, nil)
+			f := newRouterFixture(t, withEngine(engine))
+			r, a := f.router, f.adaptor
 			engine.switchHook = func(id consensus.LedgerID) {
 				selected, err := a.GetLedger(id)
 				require.NoError(t, err)

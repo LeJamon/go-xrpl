@@ -10,12 +10,7 @@ import (
 )
 
 // SimulateTransaction runs a transaction against a snapshot without committing
-func (a *LedgerServiceAdapter) SimulateTransaction(txJSON []byte) (*types.SubmitResult, error) {
-	transaction, err := tx.ParseJSON(txJSON)
-	if err != nil {
-		return malformedSubmitResult(), nil
-	}
-
+func (a *LedgerServiceAdapter) SimulateTransaction(transaction tx.Transaction) (*types.SubmitResult, error) {
 	result, err := a.svc.SimulateTransaction(transaction)
 	if err != nil {
 		return internalSubmitResult(), nil
@@ -50,11 +45,8 @@ func (a *LedgerServiceAdapter) TransactionRules() *amendment.Rules {
 	return a.svc.TransactionRules()
 }
 
-func (a *LedgerServiceAdapter) GetAutofillFee(txJSON []byte, unlimited bool, mult, div int) (uint64, error) {
-	// Fee autofill falls back to the reference fee when parsing fails; the
-	// service still performs the later structural checks.
-	parsedTx, _ := tx.ParseJSON(txJSON)
-	return a.svc.GetAutofillFee(parsedTx, unlimited, mult, div)
+func (a *LedgerServiceAdapter) GetAutofillFee(transaction tx.Transaction, unlimited bool, mult, div int) (uint64, error) {
+	return a.svc.GetAutofillFee(transaction, unlimited, mult, div)
 }
 
 func (a *LedgerServiceAdapter) GetAutofillSequence(account string, hasTicketSequence bool) (uint32, error) {

@@ -63,6 +63,35 @@ type replayRepairReservation struct {
 const replayFaultOriginStateBaseRecertification = "state_base_recertification"
 const replayFaultOriginExecution = "execution"
 
+func decodeReplayEvidence(fault replayfault.Fault) (replayEvidence, error) {
+	var evidence replayEvidence
+	if err := json.Unmarshal(fault.Evidence, &evidence); err != nil {
+		return replayEvidence{}, err
+	}
+	evidence.Authenticated = evidence.Authenticated || fault.Authenticated
+	return evidence, nil
+}
+
+// AuthenticateReplayFault saves trusted quorum for pending and failed replays.
+func (s *Service) AuthenticateReplayFault(seq uint32, hash [32]byte) {
+	if s.replayFaults == nil {
+		return
+	}
+	if err := s.replayFaults.Authenticate(seq, hash); err != nil {
+		s.logger.Error("persist replay fault authentication", "sequence", seq, "error", err)
+	}
+}
+
+func (s *Service) replayFaultAuthenticationMatches(fault replayfault.Fault) bool {
+	if s.replayFaults == nil {
+		return false
+	}
+	current := s.replayFaults.Status().Fault
+	return current != nil && current.ID == fault.ID &&
+		current.ParentHash == fault.ParentHash && current.TargetHash == fault.TargetHash &&
+		current.Sequence == fault.Sequence && current.Authenticated
+}
+
 func replayFaultStateClass(class replayfault.Class) bool {
 	return class == replayfault.MissingState || class == replayfault.CorruptState
 }
@@ -94,8 +123,8 @@ func (s *Service) recordStartupVerificationFailure(ctx context.Context, h header
 	if fault == nil {
 		return
 	}
-	var evidence replayEvidence
-	if err := json.Unmarshal(fault.Evidence, &evidence); err != nil || evidence.NetworkID != s.config.NetworkID || !startupReplayFaultMatches(fault, evidence, h) {
+	evidence, err := decodeReplayEvidence(*fault)
+	if err != nil || evidence.NetworkID != s.config.NetworkID || !startupReplayFaultMatches(fault, evidence, h) {
 		return
 	}
 	missing, _ := missingNodeHash(verificationFailure.err)
@@ -106,8 +135,16 @@ func (s *Service) recordStartupVerificationFailure(ctx context.Context, h header
 		MissingTree:     verificationFailure.mapType.String(),
 		Error:           cause.Error(),
 	}
+	blockedReason := replayStartupMissingStateReason
+	if class == replayfault.CorruptState {
+		blockedReason = replayStartupCorruptStateReason
+	}
+	expectedAction := replayStartupUnauthenticatedAction
+	if evidence.Authenticated {
+		expectedAction = replayStartupAuthenticatedAction
+	}
 	if evidence.StartupVerification != nil && *evidence.StartupVerification == *startup &&
-		fault.BlockedReason != "" && fault.OperatorAction != "" {
+		fault.BlockedReason == blockedReason && fault.OperatorAction == expectedAction {
 		return
 	}
 	rawEvidence := make(map[string]json.RawMessage)
@@ -129,15 +166,8 @@ func (s *Service) recordStartupVerificationFailure(ctx context.Context, h header
 
 	next := *fault
 	next.Evidence = raw
-	next.BlockedReason = replayStartupMissingStateReason
-	if class == replayfault.CorruptState {
-		next.BlockedReason = replayStartupCorruptStateReason
-	}
-	if evidence.Authenticated {
-		next.OperatorAction = replayStartupAuthenticatedAction
-	} else {
-		next.OperatorAction = replayStartupUnauthenticatedAction
-	}
+	next.BlockedReason = blockedReason
+	next.OperatorAction = expectedAction
 	missingNode := "none"
 	if startup.MissingNodeHash != ([32]byte{}) {
 		missingNode = fmt.Sprintf("%x", startup.MissingNodeHash)
@@ -179,6 +209,10 @@ func (s *Service) ReplayBlocked() bool { return s.replayFaults != nil && s.repla
 func (s *Service) ReplayFaultStatus() replayfault.Status {
 	status := s.replayFaults.Status()
 	if status.Fault != nil {
+		if status.Fault.Authenticated && status.Fault.OperatorAction == replayStartupUnauthenticatedAction {
+			status.Fault.OperatorAction = replayStartupAuthenticatedAction
+			status.Recovery.OperatorAction = replayStartupAuthenticatedAction
+		}
 		status.Recovery.AcquisitionAttempts = status.Fault.AcquisitionAttempts
 		status.Recovery.AcquisitionError = status.Fault.AcquisitionError
 	}
@@ -247,7 +281,7 @@ func (s *Service) applyReplay(ctx context.Context, replay *inbound.ReplayDelta, 
 		return nil, err
 	}
 	h := evidence.Target
-	id, err := s.replayFaults.BeginReplay(replayfault.Fault{ParentHash: h.ParentHash, TargetHash: h.Hash, Sequence: h.LedgerIndex, Evidence: raw})
+	id, err := s.replayFaults.BeginReplay(replayfault.Fault{ParentHash: h.ParentHash, TargetHash: h.Hash, Sequence: h.LedgerIndex, Evidence: raw, Authenticated: authenticated})
 	if err != nil {
 		return nil, fmt.Errorf("persist replay intent: %w", err)
 	}
@@ -324,6 +358,7 @@ func (s *Service) recordReplayFailure(ctx context.Context, id string, replay *in
 	if fault == nil || fault.ID != id {
 		return
 	}
+	evidence.Authenticated = evidence.Authenticated || fault.Authenticated
 	if replayFaultStateClass(class) {
 		if lockHeld {
 			_, requestErr := s.admitReplayRecoveryJob(func(workerCtx context.Context) error {
@@ -405,6 +440,7 @@ func (s *Service) diagnoseReplayFault(ctx context.Context, fault replayfault.Fau
 			defer retry.ReleaseMemory()
 			_, retryErr = retry.ApplyContext(ctx, cfg)
 		}
+		evidence.Authenticated = evidence.Authenticated || s.replayFaultAuthenticationMatches(fault)
 		if !replayFaultStateClass(fault.Class) && evidence.Authenticated && retryErr != nil && sameReplayFailure(retryErr, cause) && replayExecutionDisagreement(retryErr) {
 			fault.Class = replayfault.ExecutionDisagreement
 		}
@@ -633,15 +669,16 @@ func (s *Service) revalidateReplayFault(ctx context.Context, id string, onStarte
 		if onStarted != nil {
 			onStarted()
 		}
-		var evidence replayEvidence
-		if err := json.Unmarshal(fault.Evidence, &evidence); err != nil {
+		evidence, err := decodeReplayEvidence(fault)
+		if err != nil {
 			return err
 		}
 		if !evidence.Authenticated {
 			s.mu.RLock()
-			authenticate := s.replayAuthenticate
+			authenticate := s.replayHooks.AuthenticateTarget
 			s.mu.RUnlock()
-			if authenticate == nil || !authenticate(evidence.Target) {
+			live := authenticate != nil && authenticate(evidence.Target)
+			if !live && !s.replayFaultAuthenticationMatches(fault) {
 				return errors.New("fault target lacks trusted-validation authentication; cannot resume")
 			}
 			evidence.Authenticated = true
@@ -650,7 +687,6 @@ func (s *Service) revalidateReplayFault(ctx context.Context, id string, onStarte
 			return errors.New("replay evidence network does not match configuration")
 		}
 		if evidence.Origin == replayFaultOriginStateBaseRecertification || evidence.Origin == replayFaultOriginExecution {
-			var err error
 			reservation, err = s.revalidateStateBaseRecertificationFault(ctx, fault, evidence)
 			return err
 		}
@@ -675,7 +711,6 @@ func (s *Service) revalidateReplayFault(ctx context.Context, id string, onStarte
 		var parent *ledger.Ledger
 		var release func()
 		var durable bool
-		var err error
 		if !evidence.ParentSnapshot && evidence.Parent.Hash != ([32]byte{}) {
 			parent, release, durable, err = s.prepareReplayDiagnosticParent(ctx, evidence.Parent, evidence.Fees,
 				!replayFaultStateClass(fault.Class) && !replayFaultStateClass(evidence.RepairClass))
@@ -750,7 +785,11 @@ func (s *Service) revalidateReplayFault(ctx context.Context, id string, onStarte
 			return err
 		}
 		defer replay.ReleaseMemory()
-		if _, err := replay.ApplyContext(ctx, s.EngineConfigForReplay(parent)); err != nil {
+		cfg, configErr := s.EngineConfigForReplay(ctx, parent)
+		if configErr != nil {
+			return configErr
+		}
+		if _, err := replay.ApplyContext(ctx, cfg); err != nil {
 			return fmt.Errorf("failed transition still disagrees: %w", err)
 		}
 		if err := ctx.Err(); err != nil {
@@ -820,9 +859,17 @@ func (s *Service) revalidateStateBaseRecertificationFault(ctx context.Context, f
 	return reservation, nil
 }
 
-func (s *Service) SetReplayParentAcquirer(acquire func(uint32, [32]byte) error) {
+// ReplayHooks connect replay-fault repair to network acquisition.
+type ReplayHooks struct {
+	// AuthenticateTarget reports whether trusted validations back the header.
+	AuthenticateTarget func(header.LedgerHeader) bool
+	// AcquireParent requests the replay parent ledger from peers.
+	AcquireParent func(seq uint32, hash [32]byte) error
+}
+
+func (s *Service) SetReplayHooks(hooks ReplayHooks) {
 	s.mu.Lock()
-	s.replayAcquireParent = acquire
+	s.replayHooks = hooks
 	s.mu.Unlock()
 }
 
@@ -834,8 +881,8 @@ func (s *Service) ReplayRecoveryParent(hash [32]byte) bool {
 	if fault == nil {
 		return false
 	}
-	var evidence replayEvidence
-	if json.Unmarshal(fault.Evidence, &evidence) != nil {
+	evidence, err := decodeReplayEvidence(*fault)
+	if err != nil {
 		return false
 	}
 	if fault.Class != replayfault.MissingState && fault.Class != replayfault.CorruptState && evidence.RepairClass != replayfault.MissingState && evidence.RepairClass != replayfault.CorruptState {
@@ -863,9 +910,12 @@ func replayFaultMatchesRepairTarget(fault *replayfault.Fault, hash [32]byte) boo
 }
 
 func (s *Service) requestReplayParentRepair(fault replayfault.Fault, evidence replayEvidence) error {
-	if fault.Sequence == 0 || fault.ParentHash == ([32]byte{}) || evidence.Target.ParentHash != fault.ParentHash || header.CalculateHash(evidence.Target) != fault.TargetHash {
+	if fault.Sequence == 0 || fault.ParentHash == ([32]byte{}) ||
+		evidence.Target.Hash != fault.TargetHash || evidence.Target.LedgerIndex != fault.Sequence ||
+		evidence.Target.ParentHash != fault.ParentHash || header.CalculateHash(evidence.Target) != fault.TargetHash {
 		return errors.New("invalid replay repair identity")
 	}
+	evidence.Authenticated = evidence.Authenticated || s.replayFaultAuthenticationMatches(fault)
 	if !evidence.Authenticated {
 		return errors.New("repair target has no trusted-validation authentication")
 	}
@@ -873,7 +923,7 @@ func (s *Service) requestReplayParentRepair(fault replayfault.Fault, evidence re
 		return errors.New("replay parent acquisition budget exhausted")
 	}
 	s.mu.RLock()
-	acquire := s.replayAcquireParent
+	acquire := s.replayHooks.AcquireParent
 	s.mu.RUnlock()
 	if acquire == nil {
 		return errors.New("replay parent acquisition unavailable")
@@ -902,6 +952,23 @@ func (s *Service) requestReplayParentRepair(fault replayfault.Fault, evidence re
 	return nil
 }
 
+func (s *Service) requestLiveStateRepair(id string) {
+	if id == "" || s.replayFaults == nil {
+		return
+	}
+	fault := s.replayFaults.Snapshot()
+	if fault == nil || fault.ID != id {
+		return
+	}
+	evidence, err := decodeReplayEvidence(*fault)
+	if err != nil {
+		return
+	}
+	if err := s.requestReplayParentRepair(*fault, evidence); err != nil {
+		s.logger.Warn("live state repair request unavailable", "error", err)
+	}
+}
+
 func (s *Service) recordStateBaseRecertificationFailure(ctx context.Context, h header.LedgerHeader, mapType shamap.Type, cause error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -915,7 +982,7 @@ func (s *Service) recordStateBaseRecertificationFailure(ctx context.Context, h h
 	}
 	s.mu.RLock()
 	current := s.validatedLedger != nil && s.validatedLedger.IsValidated() && s.validatedLedger.Hash() == h.Hash
-	authenticate := s.replayAuthenticate
+	authenticate := s.replayHooks.AuthenticateTarget
 	s.mu.RUnlock()
 	if !current || h.Hash == ([32]byte{}) {
 		return
@@ -923,27 +990,12 @@ func (s *Service) recordStateBaseRecertificationFailure(ctx context.Context, h h
 	authenticated := authenticate != nil && authenticate(h)
 	s.mu.RLock()
 	current = s.validatedLedger != nil && s.validatedLedger.IsValidated() && s.validatedLedger.Hash() == h.Hash
+	faultID := ""
 	if current {
-		s.recordLiveStateVerificationFailure(ctx, h, mapType, cause, authenticated)
+		faultID = s.recordLiveStateVerificationFailure(ctx, h, mapType, cause, authenticated)
 	}
 	s.mu.RUnlock()
-	if !current {
-		return
-	}
-	if !authenticated {
-		return
-	}
-	fault := s.replayFaults.Snapshot()
-	if fault == nil {
-		return
-	}
-	var evidence replayEvidence
-	if err := json.Unmarshal(fault.Evidence, &evidence); err != nil {
-		return
-	}
-	if err := s.requestReplayParentRepair(*fault, evidence); err != nil {
-		s.logger.Warn("state base repair request unavailable", "error", err)
-	}
+	s.requestLiveStateRepair(faultID)
 }
 
 func (s *Service) recordExecutionStateFailure(ctx context.Context, parent *ledger.Ledger, cause error) {
@@ -966,7 +1018,7 @@ func (s *Service) recordExecutionStateFailure(ctx context.Context, parent *ledge
 	}
 	s.mu.RLock()
 	current := s.closedLedger != nil && s.closedLedger.Hash() == h.Hash && s.closedLedger.Sequence() == h.LedgerIndex
-	authenticate := s.replayAuthenticate
+	authenticate := s.replayHooks.AuthenticateTarget
 	s.mu.RUnlock()
 	if !current {
 		return
@@ -974,44 +1026,32 @@ func (s *Service) recordExecutionStateFailure(ctx context.Context, parent *ledge
 	authenticated := authenticate != nil && authenticate(h)
 	s.mu.RLock()
 	current = s.closedLedger != nil && s.closedLedger.Hash() == h.Hash && s.closedLedger.Sequence() == h.LedgerIndex
+	faultID := ""
 	if current {
-		s.recordLiveStateVerificationFailureOrigin(ctx, h, shamap.TypeState, cause, authenticated, replayFaultOriginExecution)
+		faultID = s.recordLiveStateVerificationFailureOrigin(ctx, h, shamap.TypeState, cause, authenticated, replayFaultOriginExecution)
 	}
 	s.mu.RUnlock()
-	if !current || !authenticated {
-		return
-	}
-	fault := s.replayFaults.Snapshot()
-	if fault == nil {
-		return
-	}
-	var evidence replayEvidence
-	if err := json.Unmarshal(fault.Evidence, &evidence); err != nil {
-		return
-	}
-	if err := s.requestReplayParentRepair(*fault, evidence); err != nil {
-		s.logger.Warn("execution state repair request unavailable", "error", err)
-	}
+	s.requestLiveStateRepair(faultID)
 }
 
 // recordLiveStateVerificationFailure latches a proven missing or corrupt node
 // in a live validated ledger. The caller must establish that h is the current
 // live validated ledger before calling this method. It intentionally does not
 // take Service.mu, so retention and persistence guards can call it safely.
-func (s *Service) recordLiveStateVerificationFailure(ctx context.Context, h header.LedgerHeader, mapType shamap.Type, cause error, authenticated bool) {
-	s.recordLiveStateVerificationFailureOrigin(ctx, h, mapType, cause, authenticated, replayFaultOriginStateBaseRecertification)
+func (s *Service) recordLiveStateVerificationFailure(ctx context.Context, h header.LedgerHeader, mapType shamap.Type, cause error, authenticated bool) string {
+	return s.recordLiveStateVerificationFailureOrigin(ctx, h, mapType, cause, authenticated, replayFaultOriginStateBaseRecertification)
 }
 
-func (s *Service) recordLiveStateVerificationFailureOrigin(ctx context.Context, h header.LedgerHeader, mapType shamap.Type, cause error, authenticated bool, origin string) {
+func (s *Service) recordLiveStateVerificationFailureOrigin(ctx context.Context, h header.LedgerHeader, mapType shamap.Type, cause error, authenticated bool, origin string) string {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if ctx.Err() != nil || s.replayFaults == nil || s.ReplayBlocked() || h.Hash == ([32]byte{}) {
-		return
+		return ""
 	}
 	class := replayStateFailureClass(cause)
 	if !replayFaultStateClass(class) {
-		return
+		return ""
 	}
 	evidence := replayEvidence{
 		Origin:         origin,
@@ -1032,15 +1072,15 @@ func (s *Service) recordLiveStateVerificationFailureOrigin(ctx context.Context, 
 	raw, err := json.Marshal(evidence)
 	if err != nil {
 		s.logger.Error("encode state base recertification fault", "error", err)
-		return
+		return ""
 	}
 	s.invalidateFastLoadCheckpointEligibility("durable validated state is incomplete")
 	id, err := s.replayFaults.BeginReplay(replayfault.Fault{
-		ParentHash: h.ParentHash, TargetHash: h.Hash, Sequence: h.LedgerIndex, Evidence: raw,
+		ParentHash: h.ParentHash, TargetHash: h.Hash, Sequence: h.LedgerIndex, Evidence: raw, Authenticated: authenticated,
 	})
 	if err != nil {
 		s.logger.Error("persist state base recertification intent", "error", err)
-		return
+		return ""
 	}
 	message := cause.Error()
 	if err := s.replayFaults.FailReplay(id, replayfault.Fault{
@@ -1048,13 +1088,14 @@ func (s *Service) recordLiveStateVerificationFailureOrigin(ctx context.Context, 
 		Message: message, Evidence: raw,
 	}); err != nil {
 		s.logger.Error("persist state base recertification fault", "error", err)
-		return
+		return ""
 	}
 	if fault := s.replayFaults.Snapshot(); fault != nil {
 		if authenticated {
 			s.logger.Info("live state verification fault latched", "sequence", h.LedgerIndex, "tree", evidence.MissingTree)
 		}
 	}
+	return id
 }
 
 func (s *Service) persistRepairedLedger(ctx context.Context, repaired *ledger.Ledger) error {
@@ -1143,7 +1184,7 @@ func (s *Service) RecordReplayPreparationFailure(ctx context.Context, h header.L
 		s.logger.Error("encode replay preparation intent", "error", err)
 		return
 	}
-	id, err := s.replayFaults.BeginReplay(replayfault.Fault{ParentHash: h.ParentHash, TargetHash: h.Hash, Sequence: h.LedgerIndex, Evidence: raw})
+	id, err := s.replayFaults.BeginReplay(replayfault.Fault{ParentHash: h.ParentHash, TargetHash: h.Hash, Sequence: h.LedgerIndex, Evidence: raw, Authenticated: authenticated})
 	if err != nil {
 		s.logger.Error("persist replay preparation intent", "error", err)
 		return
@@ -1219,15 +1260,10 @@ func (s *Service) RecordReplayPreparationFailure(ctx context.Context, h header.L
 	}
 	if class == replayfault.MissingState || class == replayfault.CorruptState {
 		if fault := s.replayFaults.Snapshot(); fault != nil {
+			evidence.Authenticated = evidence.Authenticated || fault.Authenticated
 			_ = s.requestReplayParentRepair(*fault, evidence)
 		}
 	}
-}
-
-func (s *Service) SetReplayTargetAuthenticator(authenticate func(header.LedgerHeader) bool) {
-	s.mu.Lock()
-	s.replayAuthenticate = authenticate
-	s.mu.Unlock()
 }
 
 func (s *Service) RecordReplayAcquisitionFailure(hash [32]byte, cause error) {

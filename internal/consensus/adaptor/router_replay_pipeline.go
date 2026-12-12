@@ -27,11 +27,26 @@ type standardReplayLegacyMemoryWait struct {
 	required uint64
 }
 
+// standardReplayPipeline is guarded by acquisitionMu, including phase, which
+// changes only through setStandardReplayPhaseLocked:
+//
+//	from               to                 event
+//	idle, complete*    acquiring_pivot    beginFrozenPivotRecovery admits a full-state pivot
+//	idle, complete*    pivot_ready        tryArmStandardReplayPipeline arms on a local anchor
+//	acquiring_pivot    pivot_ready        completeFrozenPivotAcquisitionOwned verifies the pivot
+//	pivot_ready        draining           the anchor's successor is ready and a drain is reserved
+//	draining           pivot_ready        the drain is released (finished, idle head, memory wait)
+//	pivot_ready        complete           the target is installed (drain result, replacement, pivot)
+//	draining           complete           the target is installed by the drain or a replacement
+//	draining           complete_draining  the verified pivot is the target while a drain is reserved
+//	complete_draining  complete           the drain is released
+//	any                idle               cancelStandardReplayPipelineLocked
+//
+// complete* is complete or complete_draining. backpressured and the memory
+// wait flags are conditions orthogonal to phase.
 type standardReplayPipeline struct {
 	generation              uint64
-	active                  bool
-	applying                bool
-	pivotReady              bool
+	phase                   standardReplayPhase
 	initialCandidate        bool
 	pivotSeq                uint32
 	pivotHash               [32]byte
@@ -148,7 +163,7 @@ func (c *catchupReplayCoordinator) standardReplayLinks(
 	links := make([]standardReplayLink, 0, standardReplayPipelineWindow)
 	parentHash := anchorHash
 	for seq := anchorSeq + 1; seq <= targetSeq && len(links) < standardReplayPipelineWindow; seq++ {
-		entry, ok := c.lookupSeqHash(seq)
+		entry, ok := c.view.SeqHash(seq)
 		if !ok || entry.hash == ([32]byte{}) || !entry.haveParent {
 			if len(links) == 0 {
 				return nil, standardReplayLinkUnknown
@@ -208,7 +223,7 @@ func (c *catchupReplayCoordinator) standardReplayBase(
 	var advancedLinks []standardReplayLink
 	for base != nil && base.Sequence() < targetSeq {
 		nextSeq := base.Sequence() + 1
-		link, ok := c.lookupSeqHash(nextSeq)
+		link, ok := c.view.SeqHash(nextSeq)
 		if !ok || !link.haveParent || link.parentHash != base.Hash() || link.hash == ([32]byte{}) {
 			break
 		}
@@ -251,12 +266,10 @@ func (c *catchupReplayCoordinator) advanceStandardReplayAnchor(
 		return identity, standardReplayRetirement{}, true
 	}
 
-	c.replayCommitMu.Lock()
-	c.acquisitionMu.Lock()
+	c.lockCommit()
 	if !c.standardReplayIdentityMatchesLocked(identity) {
 		current := c.standardReplayIdentityLocked()
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		return current, standardReplayRetirement{}, false
 	}
 
@@ -268,15 +281,13 @@ func (c *catchupReplayCoordinator) advanceStandardReplayAnchor(
 	for _, link := range links {
 		if link.seq != anchorSeq+1 || link.parentHash != anchorHash || link.hash == ([32]byte{}) {
 			current := c.standardReplayIdentityLocked()
-			c.acquisitionMu.Unlock()
-			c.replayCommitMu.Unlock()
+			c.unlockCommit()
 			return current, standardReplayRetirement{}, false
 		}
 		if entry := c.standardReplay.entries[link.seq]; entry != nil &&
 			(entry.hash != link.hash || entry.parentHash != link.parentHash) {
 			current := c.standardReplayIdentityLocked()
-			c.acquisitionMu.Unlock()
-			c.replayCommitMu.Unlock()
+			c.unlockCommit()
 			return current, standardReplayRetirement{}, false
 		}
 		anchorSeq = link.seq
@@ -284,8 +295,7 @@ func (c *catchupReplayCoordinator) advanceStandardReplayAnchor(
 	}
 	if base == nil || base.Sequence() != anchorSeq || base.Hash() != anchorHash {
 		current := c.standardReplayIdentityLocked()
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		return current, standardReplayRetirement{}, false
 	}
 
@@ -319,18 +329,17 @@ func (c *catchupReplayCoordinator) advanceStandardReplayAnchor(
 	// collector cursor may point into that prefix, while entries beyond it can
 	// already be complete and ready to drain.
 	c.recomputeStandardReplayCollectorLocked()
-	startDrain := c.standardReplay.pivotReady && !c.standardReplay.applying
+	startDrain := c.standardReplay.isPivotReady() && !c.standardReplay.isApplying()
 	if startDrain {
 		head := c.standardReplay.entries[anchorSeq+1]
 		startDrain = head != nil && (!head.readyAt.IsZero() || head.failed)
 		if startDrain {
-			c.standardReplay.applying = true
+			c.setStandardReplayPhaseLocked(standardReplayDraining)
 		}
 	}
 	c.updateStandardReplayHeadBlockLocked(time.Now())
 	updated := c.standardReplayIdentityLocked()
-	c.acquisitionMu.Unlock()
-	c.replayCommitMu.Unlock()
+	c.unlockCommit()
 	if startDrain {
 		c.scheduleStandardReplayDrain()
 	}
@@ -349,7 +358,7 @@ func (c *catchupReplayCoordinator) standardReplayHeaderDiscoveryCompatibleLocked
 	targetSeq uint32,
 	targetHash [32]byte,
 ) bool {
-	if !c.standardReplay.active || !c.standardReplay.pivotReady ||
+	if !c.standardReplay.isActive() || !c.standardReplay.isPivotReady() ||
 		baseSeq > c.standardReplay.anchorSeq ||
 		targetSeq < baseSeq || targetHash == ([32]byte{}) {
 		return false
@@ -382,7 +391,7 @@ func (c *catchupReplayCoordinator) standardReplayChainReachesAnchorLocked(startS
 	}
 	parentHash := startHash
 	for seq := startSeq + 1; seq != 0; seq++ {
-		entry, ok := c.lookupSeqHash(seq)
+		entry, ok := c.view.SeqHash(seq)
 		if !ok || !entry.haveParent || entry.hash == ([32]byte{}) || entry.parentHash != parentHash {
 			return false
 		}
@@ -426,43 +435,37 @@ func (c *catchupReplayCoordinator) reconcileStandardReplayAfterHeaderDiscovery(
 		bySeq[h.LedgerIndex] = h
 	}
 
-	c.replayCommitMu.Lock()
-	c.acquisitionMu.Lock()
-	if !c.standardReplay.active {
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+	c.lockCommit()
+	if !c.standardReplay.isActive() {
+		c.unlockCommit()
 		return
 	}
-	if !c.standardReplay.pivotReady || c.standardReplay.anchorSeq < baseSeq ||
+	if !c.standardReplay.isPivotReady() || c.standardReplay.anchorSeq < baseSeq ||
 		(c.standardReplay.anchorSeq == baseSeq && c.standardReplay.anchorHash != baseHash) ||
 		targetHash == ([32]byte{}) {
 		retired := c.cancelStandardReplayPipelineLocked("header_discovery_conflict")
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		c.retireStandardReplay(retired)
 		return
 	}
 	if targetSeq < c.standardReplay.anchorSeq {
 		if !c.standardReplayChainReachesAnchorLocked(targetSeq, targetHash) {
 			retired := c.cancelStandardReplayPipelineLocked("header_discovery_conflict")
-			c.acquisitionMu.Unlock()
-			c.replayCommitMu.Unlock()
+			c.unlockCommit()
 			c.retireStandardReplay(retired)
 			return
 		}
 		// The replay already advanced beyond the frozen discovery target while
 		// headers were in flight. The proven target is an ancestor, so it must
 		// not lower the active pipeline's frontier or discard its prepared tail.
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		return
 	}
 	if c.standardReplay.anchorSeq > baseSeq {
 		anchor, ok := bySeq[c.standardReplay.anchorSeq]
 		if !ok || anchor.Hash != c.standardReplay.anchorHash {
 			retired := c.cancelStandardReplayPipelineLocked("header_discovery_conflict")
-			c.acquisitionMu.Unlock()
-			c.replayCommitMu.Unlock()
+			c.unlockCommit()
 			c.retireStandardReplay(retired)
 			return
 		}
@@ -582,17 +585,16 @@ func (c *catchupReplayCoordinator) reconcileStandardReplayAfterHeaderDiscovery(
 	if head := c.standardReplay.entries[c.standardReplay.anchorSeq+1]; head != nil {
 		c.promoteStandardReplayHeadLocked(head)
 	}
-	startDrain := c.standardReplay.pivotReady && !c.standardReplay.applying
+	startDrain := c.standardReplay.isPivotReady() && !c.standardReplay.isApplying()
 	if startDrain {
 		head := c.standardReplay.entries[c.standardReplay.anchorSeq+1]
 		startDrain = head != nil && (!head.readyAt.IsZero() || head.failed)
 		if startDrain {
-			c.standardReplay.applying = true
+			c.setStandardReplayPhaseLocked(standardReplayDraining)
 		}
 	}
 	c.updateStandardReplayHeadBlockLocked(time.Now())
-	c.acquisitionMu.Unlock()
-	c.replayCommitMu.Unlock()
+	c.unlockCommit()
 	if discardedEntries > 0 {
 		c.logStandardReplayCancellation(
 			"header_discovery_conflict",
@@ -696,7 +698,7 @@ func (c *catchupReplayCoordinator) tryArmStandardReplayPipeline(
 		c.acquisitionMu.Unlock()
 		return false
 	}
-	initial := !c.standardReplay.active
+	initial := !c.standardReplay.isActive()
 	if initial && len(links) < 2 {
 		c.acquisitionMu.Unlock()
 		return false
@@ -713,9 +715,7 @@ func (c *catchupReplayCoordinator) tryArmStandardReplayPipeline(
 	}
 	if initial {
 		c.standardReplay.generation++
-		c.standardReplay.active = true
-		c.standardReplay.applying = false
-		c.standardReplay.pivotReady = true
+		c.setStandardReplayPhaseLocked(standardReplayPivotReady)
 		c.standardReplay.pivotSeq = anchor.Sequence()
 		c.standardReplay.pivotHash = anchor.Hash()
 		c.standardReplay.anchorSeq = anchor.Sequence()
@@ -764,7 +764,7 @@ func (c *catchupReplayCoordinator) tryArmStandardReplayPipeline(
 		if existing := c.standardReplay.entries[link.seq]; existing != nil {
 			if existing.hash != link.hash || existing.parentHash != link.parentHash {
 				cancelIdentity := c.standardReplayIdentityLocked()
-				c.acquisitionMu.Unlock()
+				c.unlockAcquisition()
 				c.cancelStandardReplayPipelineIdentity(cancelIdentity, "entry_conflict")
 				return false
 			}
@@ -798,7 +798,7 @@ func (c *catchupReplayCoordinator) tryArmStandardReplayPipeline(
 		// this successor chain. The hash-keyed tracker would return that fetch
 		// to the tx-only collector forever. Once the pivot is verified, replay
 		// owns these proven successors; replace the redundant state walk.
-		if c.standardReplay.pivotReady && link.seq > c.standardReplay.anchorSeq {
+		if c.standardReplay.isPivotReady() && link.seq > c.standardReplay.anchorSeq {
 			if existing := c.fetchTracker.Find(link.hash); existing != nil && !existing.TransactionOnly() &&
 				c.discardInboundAcquisitionLocked(existing) {
 				superseded = append(superseded, existing)
@@ -837,7 +837,7 @@ func (c *catchupReplayCoordinator) tryArmStandardReplayPipeline(
 		c.standardReplay.backpressured = false
 	}
 	backpressurePivotSeq := c.standardReplay.pivotSeq
-	backpressurePivotReady := c.standardReplay.pivotReady
+	backpressurePivotReady := c.standardReplay.isPivotReady()
 	backpressureTailSeq := c.standardReplay.collectSeq
 	backpressureTargetSeq := c.standardReplay.targetSeq
 	backpressureOccupancy := len(c.standardReplay.entries)
@@ -850,11 +850,11 @@ func (c *catchupReplayCoordinator) tryArmStandardReplayPipeline(
 	armed := !initial || len(c.standardReplay.entries) > 0 || c.standardReplay.memoryCollectorBlocked
 	if !armed {
 		cancelIdentity := c.standardReplayIdentityLocked()
-		c.acquisitionMu.Unlock()
+		c.unlockAcquisition()
 		c.cancelStandardReplayPipelineIdentity(cancelIdentity, "empty_pipeline")
 		return false
 	}
-	c.acquisitionMu.Unlock()
+	c.unlockAcquisition()
 	if backpressureStarted {
 		c.logger.Info("standard replay collector paused at prepared capacity",
 			"pivot_seq", backpressurePivotSeq,
@@ -883,8 +883,8 @@ func (c *catchupReplayCoordinator) standardReplayResidentCountLocked() int {
 func (c *catchupReplayCoordinator) standardReplayIdentityLocked() standardReplayIdentity {
 	return standardReplayIdentity{
 		generation:       c.standardReplay.generation,
-		active:           c.standardReplay.active,
-		pivotReady:       c.standardReplay.pivotReady,
+		active:           c.standardReplay.isActive(),
+		pivotReady:       c.standardReplay.isPivotReady(),
 		initialCandidate: c.standardReplay.initialCandidate,
 		pivotSeq:         c.standardReplay.pivotSeq,
 		pivotHash:        c.standardReplay.pivotHash,
@@ -904,8 +904,8 @@ func (c *catchupReplayCoordinator) standardReplayIdentityMatchesLocked(identity 
 }
 
 func (c *catchupReplayCoordinator) ownsFrozenPivotAcquisitionLocked(il *inbound.Ledger) bool {
-	return il != nil && !il.TransactionOnly() && c.standardReplay.active &&
-		!c.standardReplay.pivotReady && c.standardReplay.pivotHandoff == nil &&
+	return il != nil && !il.TransactionOnly() && c.standardReplay.isActive() &&
+		!c.standardReplay.isPivotReady() && c.standardReplay.pivotHandoff == nil &&
 		c.standardReplay.pivotHash == il.Hash() && c.standardReplay.pivotSeq == il.Seq()
 }
 
@@ -924,7 +924,7 @@ func (c *catchupReplayCoordinator) claimStandardReplayPivotHandoffLocked(il *inb
 }
 
 func (c *catchupReplayCoordinator) standardReplayPivotHandoffMatchesLocked(handoff standardReplayPivotHandoff) bool {
-	return handoff.acquisition != nil && c.standardReplay.active &&
+	return handoff.acquisition != nil && c.standardReplay.isActive() &&
 		c.standardReplay.pivotHandoff != nil &&
 		c.standardReplay.pivotHandoff.generation == handoff.generation &&
 		c.standardReplay.pivotHandoff.acquisition == handoff.acquisition &&
@@ -945,18 +945,15 @@ func (c *catchupReplayCoordinator) cancelStandardReplayPipelineIdentity(
 	identity standardReplayIdentity,
 	reason string,
 ) (standardReplayIdentity, bool) {
-	c.replayCommitMu.Lock()
-	c.acquisitionMu.Lock()
+	c.lockCommit()
 	if !c.standardReplayIdentityMatchesLocked(identity) {
 		current := c.standardReplayIdentityLocked()
-		c.acquisitionMu.Unlock()
-		c.replayCommitMu.Unlock()
+		c.unlockCommit()
 		return current, false
 	}
 	retired := c.cancelStandardReplayPipelineLocked(reason)
 	current := c.standardReplayIdentityLocked()
-	c.acquisitionMu.Unlock()
-	c.replayCommitMu.Unlock()
+	c.unlockCommit()
 	c.retireStandardReplay(retired)
 	return current, true
 }
@@ -994,7 +991,7 @@ func (c *catchupReplayCoordinator) logStandardReplayCancellation(
 }
 
 func (c *catchupReplayCoordinator) cancelStandardReplayPipelineLocked(reason string) standardReplayRetirement {
-	if !c.standardReplay.active && len(c.standardReplay.entries) == 0 && c.standardReplay.baseRelease == nil && len(c.standardReplay.legacyMemoryWait) == 0 && c.standardReplayDrainOwner == nil {
+	if !c.standardReplay.isActive() && len(c.standardReplay.entries) == 0 && c.standardReplay.baseRelease == nil && len(c.standardReplay.legacyMemoryWait) == 0 && c.standardReplayDrainOwner == nil {
 		return standardReplayRetirement{}
 	}
 	generation := c.standardReplay.generation
@@ -1023,7 +1020,7 @@ func (c *catchupReplayCoordinator) cancelStandardReplayPipelineLocked(reason str
 		}
 		c.standardReplay.replacement = nil
 	}
-	if !c.standardReplay.pivotReady {
+	if !c.standardReplay.isPivotReady() {
 		if pivot := c.fetchTracker.Find(c.standardReplay.pivotHash); pivot != nil &&
 			!pivot.TransactionOnly() && c.discardInboundAcquisitionLocked(pivot) {
 			retired = append(retired, pivot)
@@ -1051,9 +1048,7 @@ func (c *catchupReplayCoordinator) cancelStandardReplayPipelineLocked(reason str
 		}
 	}
 	c.standardReplay.generation++
-	c.standardReplay.active = false
-	c.standardReplay.applying = false
-	c.standardReplay.pivotReady = false
+	c.setStandardReplayPhaseLocked(standardReplayIdle)
 	c.standardReplay.initialCandidate = false
 	c.standardReplay.pivotSeq = 0
 	c.standardReplay.pivotHash = [32]byte{}
@@ -1133,10 +1128,10 @@ func (c *catchupReplayCoordinator) releaseStandardReplayBaseLocked() {
 }
 
 func (c *catchupReplayCoordinator) standardReplayOwnsLocked(hash [32]byte) bool {
-	if replacement := c.standardReplay.replacement; c.standardReplay.active && replacement != nil && replacement.hash == hash {
+	if replacement := c.standardReplay.replacement; c.standardReplay.isActive() && replacement != nil && replacement.hash == hash {
 		return true
 	}
-	if c.standardReplay.active &&
+	if c.standardReplay.isActive() &&
 		(hash == c.standardReplay.pivotHash || hash == c.standardReplay.targetHash) {
 		return true
 	}
@@ -1153,7 +1148,7 @@ func (c *catchupReplayCoordinator) standardReplayOwnsLocked(hash [32]byte) bool 
 // publication are not gaps in ownership. Availability/memory retries also belong
 // to the pipeline, not to speculative recovery. Caller holds acquisitionMu.
 func (c *catchupReplayCoordinator) standardReplayEntryOwnedLocked(hash [32]byte) bool {
-	if !c.standardReplay.active {
+	if !c.standardReplay.isActive() {
 		return false
 	}
 	for _, entry := range c.standardReplay.entries {
@@ -1186,7 +1181,7 @@ func (c *catchupReplayCoordinator) completeStandardReplayPipelineEntryLocked(
 	}
 	now := time.Now()
 	entry := c.standardReplay.entries[h.LedgerIndex]
-	if !c.standardReplay.active || entry == nil || entry.seq != h.LedgerIndex || entry.hash != h.Hash ||
+	if !c.standardReplay.isActive() || entry == nil || entry.seq != h.LedgerIndex || entry.hash != h.Hash ||
 		entry.generation != c.standardReplay.generation {
 		return false, false, false
 	}
@@ -1195,7 +1190,7 @@ func (c *catchupReplayCoordinator) completeStandardReplayPipelineEntryLocked(
 		// real owner is preparing or publishing this exact child.
 		return true, false, false
 	}
-	durable := c.acquisitionStore != nil && c.acquisitionFamily != nil
+	durable := c.acquisitionStore != nil
 	if !durable && txMap != nil {
 		payloadBytes := standardReplayTransactionMapBytes(txMap)
 		if payloadBytes == standardReplayUnknownMapBytes {
@@ -1259,22 +1254,22 @@ func (c *catchupReplayCoordinator) completeStandardReplayPipelineEntryLocked(
 	c.replayPipelineReady.Add(1)
 	c.replayPipelineRetried.Add(uint64(il.Timeouts()))
 	c.replayPipelineAcquireUs.Add(durationMicros(now.Sub(entry.requestedAt)))
-	startDrain := c.standardReplay.pivotReady && !c.standardReplay.applying
+	startDrain := c.standardReplay.isPivotReady() && !c.standardReplay.isApplying()
 	if startDrain {
-		c.standardReplay.applying = true
+		c.setStandardReplayPhaseLocked(standardReplayDraining)
 	}
 	c.updateStandardReplayHeadBlockLocked(now)
 	return true, startDrain, false
 }
 
 func (c *catchupReplayCoordinator) retryStandardReplayMemoryEntriesLocked() []*inbound.Ledger {
-	if !c.standardReplay.active {
+	if !c.standardReplay.isActive() {
 		return nil
 	}
 	now := time.Now()
 	var retired []*inbound.Ledger
 	head := c.standardReplay.entries[c.standardReplay.anchorSeq+1]
-	headOnly := c.standardReplay.pivotReady && head != nil && head.replayMemoryPending
+	headOnly := c.standardReplay.isPivotReady() && head != nil && head.replayMemoryPending
 	if headOnly {
 		c.promoteStandardReplayHeadLocked(head)
 	}
@@ -1337,7 +1332,7 @@ func (c *catchupReplayCoordinator) retryStandardReplayMemoryEntriesLocked() []*i
 
 func (c *catchupReplayCoordinator) refillStandardReplayCollector(peerHint uint64) bool {
 	c.acquisitionMu.Lock()
-	active := c.standardReplay.active
+	active := c.standardReplay.isActive()
 	targetSeq := c.standardReplay.targetSeq
 	targetHash := c.standardReplay.targetHash
 	c.acquisitionMu.Unlock()
@@ -1372,7 +1367,7 @@ func (c *catchupReplayCoordinator) failStandardReplayPipelineEntryAt(
 	}
 	c.acquisitionMu.Lock()
 	entry := c.standardReplay.entries[il.Seq()]
-	if !c.standardReplay.active || entry == nil || entry.seq != il.Seq() || entry.hash != il.Hash() || entry.acquisition != il {
+	if !c.standardReplay.isActive() || entry == nil || entry.seq != il.Seq() || entry.hash != il.Hash() || entry.acquisition != il {
 		c.acquisitionMu.Unlock()
 		return false
 	}
@@ -1410,9 +1405,9 @@ func (c *catchupReplayCoordinator) failStandardReplayPipelineEntryAt(
 	// installed: the prepared head has no locally available parent until then,
 	// so applying it would cancel the replay pipeline and incorrectly fall back
 	// to another full-state acquisition.
-	startDrain := c.standardReplay.pivotReady && !c.standardReplay.applying
+	startDrain := c.standardReplay.isPivotReady() && !c.standardReplay.isApplying()
 	if startDrain {
-		c.standardReplay.applying = true
+		c.setStandardReplayPhaseLocked(standardReplayDraining)
 	}
 	c.updateStandardReplayHeadBlockLocked(now)
 	c.acquisitionMu.Unlock()
@@ -1423,7 +1418,7 @@ func (c *catchupReplayCoordinator) failStandardReplayPipelineEntryAt(
 }
 
 func (c *catchupReplayCoordinator) updateStandardReplayHeadBlockLocked(now time.Time) {
-	if !c.standardReplay.active {
+	if !c.standardReplay.isActive() {
 		c.standardReplay.headBlockedAt = time.Time{}
 		return
 	}
@@ -1490,7 +1485,7 @@ func (c *catchupReplayCoordinator) drainStandardReplayPipeline() {
 			return
 		}
 		c.acquisitionMu.Lock()
-		active := c.standardReplay.active
+		active := c.standardReplay.isActive()
 		c.acquisitionMu.Unlock()
 		if !active {
 			return
@@ -1506,10 +1501,10 @@ func (c *catchupReplayCoordinator) discardStandardReplayHeadLocked(
 		seq:  c.standardReplay.targetSeq,
 		hash: c.standardReplay.targetHash,
 	}
-	if !c.standardReplay.active || c.standardReplay.generation != generation ||
+	if !c.standardReplay.isActive() || c.standardReplay.generation != generation ||
 		c.standardReplay.entries[entry.seq] != entry || c.standardReplay.anchorSeq+1 != entry.seq {
-		if !c.standardReplay.active {
-			c.standardReplay.applying = false
+		if !c.standardReplay.isActive() {
+			c.releaseStandardReplayDrainLocked()
 		}
 		return standardReplayRetirement{}, standardReplayTarget{}, false
 	}
@@ -1518,7 +1513,7 @@ func (c *catchupReplayCoordinator) discardStandardReplayHeadLocked(
 	if c.consensusRecovery.targetHash != ([32]byte{}) {
 		c.consensusRecovery.stepHash = entry.hash
 	}
-	c.standardReplay.applying = false
+	c.releaseStandardReplayDrainLocked()
 	return retired, target, true
 }
 
@@ -1531,12 +1526,12 @@ func (c *catchupReplayCoordinator) loadStandardReplayTransactionMap(ctx context.
 		if entry.header.TxHash == ([32]byte{}) {
 			return shamap.New(shamap.TypeTransaction), nil
 		}
-		if !entry.durable || c.acquisitionFamily == nil {
+		if !entry.durable || c.acquisitionStore == nil {
 			return nil, errors.New("missing transaction map for non-empty transaction root")
 		}
 		var err error
 		txMap, err = shamap.NewFromRootHashContext(
-			ctx, shamap.TypeTransaction, entry.header.TxHash, c.acquisitionFamily,
+			ctx, shamap.TypeTransaction, entry.header.TxHash, c.acquisitionStore,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("reload prepared transaction map: %w", err)

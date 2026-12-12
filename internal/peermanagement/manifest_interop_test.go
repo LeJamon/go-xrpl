@@ -24,6 +24,7 @@ import (
 const (
 	manifestInteropConnectTimeout = 15 * time.Second
 	manifestInteropStepTimeout    = 15 * time.Second
+	manifestInteropNoRelayWait    = 3 * time.Second
 	manifestInteropBatchCount     = 200
 )
 
@@ -51,7 +52,7 @@ func newManifestInteropPeer(t *testing.T, addr string, payloadLimit uint32) *man
 	peer := NewPeer(1, endpoint, false, identity, events)
 	peer.SetManifestMessages(manifests)
 	peer.SetManifestPayloadLimit(payloadLimit)
-	peer.handshakeCfg = DefaultHandshakeConfig()
+	peer.handshakeCfg = defaultHandshakeConfig()
 	peer.handshakeCfg.UserAgent = "goXRPL/manifest-interop"
 	peer.handshakeCfg.NetworkID = 1
 
@@ -108,26 +109,66 @@ func encodeManifestFrame(t *testing.T, serialized ...[]byte) encodedManifestFram
 	return encodedManifestFrame{frame: frame, payload: payload}
 }
 
-func receiveManifests(t *testing.T, p *manifestInteropPeer) *message.Manifests {
-	t.Helper()
-	timer := time.NewTimer(manifestInteropStepTimeout)
+func receiveOptionalManifests(p *manifestInteropPeer) ([]*message.Manifests, error) {
+	timer := time.NewTimer(manifestInteropNoRelayWait)
 	defer timer.Stop()
-
+	var frames []*message.Manifests
 	for {
 		select {
 		case inbound := <-p.manifests:
 			decoded, err := message.Decode(message.TypeManifests, inbound.Payload)
-			require.NoError(t, err)
-			manifests, ok := decoded.(*message.Manifests)
-			require.True(t, ok)
-			if len(manifests.List) == 0 {
-				continue
+			_ = inbound.Close()
+			if err != nil {
+				return nil, err
 			}
-			return manifests
+			manifests, ok := decoded.(*message.Manifests)
+			if !ok {
+				return nil, fmt.Errorf("decoded manifests frame has type %T", decoded)
+			}
+			if len(manifests.List) != 0 {
+				frames = append(frames, manifests)
+			}
 		case <-timer.C:
-			t.Fatalf("timed out waiting for TMManifests (peer state: %s)", p.peer.State())
-			return nil
+			return frames, nil
 		}
+	}
+}
+
+func drainOptionalManifests(t *testing.T, peers ...*manifestInteropPeer) map[*manifestInteropPeer][]*message.Manifests {
+	t.Helper()
+	type result struct {
+		peer   *manifestInteropPeer
+		frames []*message.Manifests
+		err    error
+	}
+	results := make(chan result, len(peers))
+	for _, peer := range peers {
+		go func(peer *manifestInteropPeer) {
+			frames, err := receiveOptionalManifests(peer)
+			results <- result{peer: peer, frames: frames, err: err}
+		}(peer)
+	}
+	collected := make(map[*manifestInteropPeer][]*message.Manifests, len(peers))
+	for range peers {
+		got := <-results
+		require.NoError(t, got.err)
+		collected[got.peer] = got.frames
+	}
+	return collected
+}
+
+func requireNoManifests(t *testing.T, p *manifestInteropPeer) {
+	t.Helper()
+	timer := time.NewTimer(manifestInteropNoRelayWait)
+	defer timer.Stop()
+	select {
+	case inbound := <-p.manifests:
+		decoded, err := message.Decode(message.TypeManifests, inbound.Payload)
+		require.NoError(t, err)
+		manifests, ok := decoded.(*message.Manifests)
+		require.True(t, ok)
+		require.Empty(t, manifests.List, "unlisted manifest was relayed")
+	case <-timer.C:
 	}
 }
 
@@ -160,16 +201,6 @@ func requirePong(t *testing.T, p *manifestInteropPeer, seq uint32) {
 			t.Fatalf("timed out waiting for pong %d (peer state: %s)", seq, p.peer.State())
 		}
 	}
-}
-
-func requireRelayedManifest(t *testing.T, p *manifestInteropPeer, want []byte) {
-	t.Helper()
-	got := receiveManifests(t, p)
-	require.Len(t, got.List, 1)
-	require.Equal(t, want, got.List[0].STObject)
-	parsed, err := manifest.Deserialize(got.List[0].STObject)
-	require.NoError(t, err)
-	require.NoError(t, parsed.Verify())
 }
 
 func interopKeypair(role string, index uint32) (ed25519.PublicKey, ed25519.PrivateKey) {
@@ -229,9 +260,11 @@ func TestManifest_Interop_RippledDocker(t *testing.T) {
 	defaultWitness := newManifestInteropPeer(t, node.addr, defaultLimit)
 	lowerWitness := newManifestInteropPeer(t, node.addr, lowerLimit)
 	higherWitness := newManifestInteropPeer(t, node.addr, higherLimit)
-	for _, peer := range []*manifestInteropPeer{source, defaultWitness, lowerWitness, higherWitness} {
-		require.NotEmpty(t, receiveManifests(t, peer).List)
-	}
+	peers := []*manifestInteropPeer{source, defaultWitness, lowerWitness, higherWitness}
+	// rippled may have no native validator manifest configured, while a
+	// configured node can emit one or more startup frames. Drain both cases
+	// without making an empty startup snapshot a failure.
+	drainOptionalManifests(t, peers...)
 
 	serialized := make([][]byte, 0, manifestInteropBatchCount)
 	for i := range manifestInteropBatchCount {
@@ -242,37 +275,33 @@ func TestManifest_Interop_RippledDocker(t *testing.T) {
 	require.LessOrEqual(t, len(batch.payload), int(defaultLimit))
 	require.NoError(t, source.peer.SendManifestFrames([][]byte{batch.frame}))
 
-	defaultBatch := receiveManifests(t, defaultWitness)
-	higherBatch := receiveManifests(t, higherWitness)
-	sourceBatch := receiveManifests(t, source)
-	require.Len(t, defaultBatch.List, manifestInteropBatchCount)
-	require.Len(t, higherBatch.List, manifestInteropBatchCount)
-	require.Len(t, sourceBatch.List, manifestInteropBatchCount)
-	require.Equal(t, batch.payload, mustEncodeManifestsPayload(t, defaultBatch))
-	require.Equal(t, batch.payload, mustEncodeManifestsPayload(t, higherBatch))
-	require.Equal(t, batch.payload, mustEncodeManifestsPayload(t, sourceBatch))
+	// Manifests from unlisted or unproven validators stay in local probation
+	// and are not gossiped.
+	for _, peer := range []*manifestInteropPeer{defaultWitness, higherWitness, source} {
+		requireNoManifests(t, peer)
+	}
 
 	masterIndex := uint32(0x15950001)
 	first := buildInteropManifest(t, 1, masterIndex, masterIndex+1, false)
 	firstFrame := encodeManifestFrame(t, first)
 	require.NoError(t, source.peer.SendManifestFrames([][]byte{firstFrame.frame}))
-	requireRelayedManifest(t, defaultWitness, first)
-	requireRelayedManifest(t, lowerWitness, first)
-	requireRelayedManifest(t, higherWitness, first)
+	for _, peer := range []*manifestInteropPeer{defaultWitness, lowerWitness, higherWitness} {
+		requireNoManifests(t, peer)
+	}
 
 	rotated := buildInteropManifest(t, 2, masterIndex, masterIndex+2, false)
 	rotatedFrame := encodeManifestFrame(t, rotated)
 	require.NoError(t, source.peer.SendManifestFrames([][]byte{rotatedFrame.frame}))
-	requireRelayedManifest(t, defaultWitness, rotated)
-	requireRelayedManifest(t, lowerWitness, rotated)
-	requireRelayedManifest(t, higherWitness, rotated)
+	for _, peer := range []*manifestInteropPeer{defaultWitness, lowerWitness, higherWitness} {
+		requireNoManifests(t, peer)
+	}
 
 	revoked := buildInteropManifest(t, manifest.RevokedSequence, masterIndex, 0, true)
 	revokedFrame := encodeManifestFrame(t, revoked)
 	require.NoError(t, source.peer.SendManifestFrames([][]byte{revokedFrame.frame}))
-	requireRelayedManifest(t, defaultWitness, revoked)
-	requireRelayedManifest(t, lowerWitness, revoked)
-	requireRelayedManifest(t, higherWitness, revoked)
+	for _, peer := range []*manifestInteropPeer{defaultWitness, lowerWitness, higherWitness} {
+		requireNoManifests(t, peer)
+	}
 
 	requirePong(t, lowerWitness, 1595)
 	select {
@@ -283,31 +312,22 @@ func TestManifest_Interop_RippledDocker(t *testing.T) {
 
 	defaultWitness.stop()
 	reconnected := newManifestInteropPeer(t, node.addr, defaultLimit)
-	snapshot := receiveManifests(t, reconnected)
-	want := make(map[string]struct{}, manifestInteropBatchCount+1)
+	// A reconnect still receives rippled's native startup manifest snapshot.
+	// Consume that frame before checking for relay traffic, but filter out
+	// every synthetic unlisted manifest sent above: probation entries are
+	// deliberately local-only and must not appear in the snapshot.
+	startupFrames := drainOptionalManifests(t, reconnected)[reconnected]
+	unlisted := make(map[string]struct{}, len(serialized)+2)
 	for _, item := range serialized {
-		want[string(item)] = struct{}{}
+		unlisted[string(item)] = struct{}{}
 	}
-	want[string(revoked)] = struct{}{}
-	var revokedCount int
-	for _, item := range snapshot.List {
-		if _, ok := want[string(item.STObject)]; !ok {
-			continue
-		}
-		delete(want, string(item.STObject))
-		parsed, err := manifest.Deserialize(item.STObject)
-		require.NoError(t, err)
-		if parsed.Revoked() {
-			revokedCount++
+	unlisted[string(first)] = struct{}{}
+	unlisted[string(rotated)] = struct{}{}
+	unlisted[string(revoked)] = struct{}{}
+	for _, startup := range startupFrames {
+		for _, item := range startup.List {
+			_, found := unlisted[string(item.STObject)]
+			require.False(t, found, "unlisted synthetic manifest appeared in reconnect snapshot")
 		}
 	}
-	require.Zero(t, len(want), "%d synthetic manifests missing from reconnect snapshot", len(want))
-	require.Equal(t, 1, revokedCount)
-}
-
-func mustEncodeManifestsPayload(t *testing.T, manifests *message.Manifests) []byte {
-	t.Helper()
-	payload, err := message.Encode(manifests)
-	require.NoError(t, err)
-	return payload
 }

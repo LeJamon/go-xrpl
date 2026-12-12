@@ -114,9 +114,18 @@ func TestPayChannelSnapshotTimesClearAndTagsRoundTrip(t *testing.T) {
 	if !bytes.Equal(raw, unchanged) {
 		t.Fatalf("unchanged channel differs: %X != %X", raw, unchanged)
 	}
-	channel.Expiration = 0
 	channel.CancelAfter = 0
 	encoded, err := SerializePayChannelFromData(channel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := decodeSLE(t, encoded)["CancelAfter"]; !ok || got != uint32(0) {
+		t.Fatalf("present-zero CancelAfter = %v (present %v), want 0 present", got, ok)
+	}
+
+	channel.Expiration = 0
+	channel.HasCancelAfter = false
+	encoded, err = SerializePayChannelFromData(channel)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,6 +336,20 @@ func TestMPTokenPreservesPresentEmptyAccountAndBlobs(t *testing.T) {
 	}
 	if !bytes.Equal(encoded, raw) {
 		t.Fatalf("present-empty account/blob fields changed bytes\nwant %X\n got %X", raw, encoded)
+	}
+	if token.ConfidentialBalanceInbox == nil || token.ConfidentialBalanceSpending != nil {
+		t.Fatal("expected a present empty inbox and an absent spending balance")
+	}
+	token.ConfidentialBalanceInbox = nil
+	encoded, err = SerializeMPToken(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wire.Decode(encoded); err != nil {
+		t.Fatal(err)
+	}
+	if wire.HasConfidentialBalanceInbox() {
+		t.Fatal("cleared inbox is still present")
 	}
 }
 

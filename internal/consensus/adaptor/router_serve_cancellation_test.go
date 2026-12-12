@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	ledgerservice "github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
@@ -97,7 +96,7 @@ func (f *routerServeFetchGate) armFetch() {
 
 type routerServeFixture struct {
 	router     *Router
-	sender     *relayRecorder
+	net        *fakeNetwork
 	family     *routerServeFetchGate
 	ledgerHash [32]byte
 }
@@ -167,14 +166,16 @@ func startRunningRouterServeIngressOverlay(
 	opts ...peermanagement.Option,
 ) *runningManifestOverlay {
 	t.Helper()
-	allOpts := append([]peermanagement.Option{peermanagement.WithListenAddr("127.0.0.1:0")}, opts...)
+	allOpts := append([]peermanagement.Option{
+		peermanagement.WithListenAddr("127.0.0.1:0"),
+		peermanagement.WithMemoryBudgets(
+			inbound,
+			routerServeUnlimitedMemoryBudget{},
+			routerServeUnlimitedMemoryBudget{},
+		),
+	}, opts...)
 	overlay, err := peermanagement.New(allOpts...)
 	require.NoError(t, err)
-	require.NoError(t, overlay.SetMemoryBudgets(
-		inbound,
-		routerServeUnlimitedMemoryBudget{},
-		routerServeUnlimitedMemoryBudget{},
-	))
 	running := &runningManifestOverlay{overlay: overlay, done: make(chan error, 1)}
 	go func() { running.done <- overlay.Run(context.Background()) }()
 	t.Cleanup(func() { running.stop(t) })
@@ -182,7 +183,7 @@ func startRunningRouterServeIngressOverlay(
 	case <-overlay.ListenerReady():
 	case err := <-running.done:
 		t.Fatalf("overlay stopped before listener became ready: %v", err)
-	case <-time.After(5 * time.Second):
+	case <-time.After(progressTimeout):
 		stack := make([]byte, 1<<20)
 		n := runtime.Stack(stack, true)
 		t.Fatalf("overlay listener did not become ready\n%s", stack[:n])
@@ -194,13 +195,7 @@ func newRouterServeFixture(t *testing.T, noncancellable bool) routerServeFixture
 	t.Helper()
 	family := newRouterServeFetchGate()
 	family.noncancellable = noncancellable
-	svc, err := ledgerservice.New(ledgerservice.Config{
-		Standalone:    true,
-		GenesisConfig: genesis.DefaultConfig(),
-		SHAMapFamily:  family,
-	})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
+	svc := newTestService(t, func(c *ledgerservice.Config) { c.SHAMapFamily = family })
 	t.Cleanup(func() { svc.Stop() })
 
 	closed := svc.GetClosedLedger()
@@ -213,19 +208,11 @@ func newRouterServeFixture(t *testing.T, noncancellable bool) routerServeFixture
 	require.NoError(t, err)
 	require.NoError(t, snapshot.AcknowledgePersistedAndReleaseContext(context.Background()))
 
-	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
-	require.NoError(t, err)
-	sender := &relayRecorder{}
-	adaptor := New(Config{
-		LedgerService: svc,
-		Identity:      identity,
-		Sender:        sender,
-	})
-	inbox := make(chan *peermanagement.InboundMessage, 32)
-	router := newTestRouter(&mockEngine{}, adaptor, inbox)
+	f := newRouterFixture(t, withService(svc), withEngine(&mockEngine{}), withUNL(),
+		withInbox(make(chan *peermanagement.InboundMessage, 32)))
 	return routerServeFixture{
-		router:     router,
-		sender:     sender,
+		router:     f.router,
+		net:        f.net,
 		family:     family,
 		ledgerHash: closed.Hash(),
 	}
@@ -244,7 +231,7 @@ func startRouterServeFixture(t *testing.T, fixture routerServeFixture) (context.
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(progressTimeout):
 			t.Errorf("router did not join during cleanup")
 		}
 	})
@@ -252,7 +239,7 @@ func startRouterServeFixture(t *testing.T, fixture routerServeFixture) (context.
 		fixture.router.lifecycleMu.RLock()
 		defer fixture.router.lifecycleMu.RUnlock()
 		return fixture.router.lifecycleState == routerLifecycleRunning
-	}, time.Second, time.Millisecond)
+	}, progressTimeout, time.Millisecond)
 	return cancel, done
 }
 
@@ -278,7 +265,7 @@ func waitRouterServeFetch(t *testing.T, family *routerServeFetchGate) {
 	t.Helper()
 	select {
 	case <-family.started:
-	case <-time.After(2 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("serve request did not reach the backing Family")
 	}
 }
@@ -297,18 +284,18 @@ func TestRouterIssue2080_ShutdownCancelsServeFetchAndJoins(t *testing.T) {
 	cancel()
 	select {
 	case <-fixture.family.canceled:
-	case <-time.After(2 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("router cancellation did not reach the in-flight Family fetch")
 	}
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("router did not join after the cancellable serve fetch returned")
 	}
 
 	require.GreaterOrEqual(t, fixture.family.fetches.Load(), int32(1))
 	require.Zero(t, fixture.router.serveMemory.Snapshot().Used)
-	require.Empty(t, fixture.sender.sentFrames(), "a canceled serve must not emit a reply")
+	require.Empty(t, fixture.net.calls("SendToPeer"), "a canceled serve must not emit a reply")
 	fixture.router.lifecycleMu.RLock()
 	require.Equal(t, routerLifecycleStopped, fixture.router.lifecycleState)
 	fixture.router.lifecycleMu.RUnlock()
@@ -334,7 +321,7 @@ func TestRouterIssue2080_NoncancellableServeKeepsJoinUntilReadReturns(t *testing
 	cancel()
 	select {
 	case <-fixture.family.canceled:
-	case <-time.After(2 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("router cancellation did not reach the noncancellable fetch")
 	}
 	select {
@@ -347,14 +334,14 @@ func TestRouterIssue2080_NoncancellableServeKeepsJoinUntilReadReturns(t *testing
 	fixture.family.releaseFetch()
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("router did not join after the noncancellable read returned")
 	}
 
 	require.Equal(t, fetchesBeforeRelease, fixture.family.fetches.Load(),
 		"joining a released serve must not start another backing fetch")
 	require.Zero(t, fixture.router.serveMemory.Snapshot().Used)
-	require.Empty(t, fixture.sender.sentFrames(), "a canceled serve must not emit a late reply")
+	require.Empty(t, fixture.net.calls("SendToPeer"), "a canceled serve must not emit a late reply")
 }
 
 func TestRouterIssue2080_PeerDisconnectReleasesInboundReservationsAtOwnershipBoundary(t *testing.T) {
@@ -377,7 +364,7 @@ func TestRouterIssue2080_PeerDisconnectReleasesInboundReservationsAtOwnershipBou
 	var connection manifestOverlayConnection
 	select {
 	case connection = <-connections:
-	case <-time.After(5 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("serve source did not connect")
 	}
 
@@ -401,7 +388,7 @@ func TestRouterIssue2080_PeerDisconnectReleasesInboundReservationsAtOwnershipBou
 					continue
 				}
 				return inbound
-			case <-time.After(5 * time.Second):
+			case <-time.After(progressTimeout):
 				t.Fatal("serve request did not reach the production ingress lane")
 				return nil
 			}
@@ -418,7 +405,7 @@ func TestRouterIssue2080_PeerDisconnectReleasesInboundReservationsAtOwnershipBou
 	require.Positive(t, fixture.router.serveMemory.Snapshot().Used)
 	require.Eventually(t, func() bool {
 		return budget.Used() > baseline
-	}, time.Second, time.Millisecond, "running inbound message did not retain its ingress reservation")
+	}, progressTimeout, time.Millisecond, "running inbound message did not retain its ingress reservation")
 	runningHeld := budget.Used()
 	require.Greater(t, runningHeld, baseline)
 
@@ -427,7 +414,7 @@ func TestRouterIssue2080_PeerDisconnectReleasesInboundReservationsAtOwnershipBou
 	require.True(t, fixture.router.handleMessage(queued))
 	require.Eventually(t, func() bool {
 		return fixture.router.LedgerServeMetrics().Ledger.Queued == 1
-	}, time.Second, time.Millisecond, "second production-ingress request did not remain queued")
+	}, progressTimeout, time.Millisecond, "second production-ingress request did not remain queued")
 	queuedHeld := budget.Used()
 	require.Greater(t, queuedHeld, runningHeld)
 
@@ -435,12 +422,12 @@ func TestRouterIssue2080_PeerDisconnectReleasesInboundReservationsAtOwnershipBou
 	fixture.router.queuePeerDisconnect(running.PeerID)
 	select {
 	case <-fixture.family.canceled:
-	case <-time.After(2 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("peer disconnect did not cancel the active read")
 	}
 	require.Eventually(t, func() bool {
 		return budget.Used() == runningHeld
-	}, time.Second, time.Millisecond,
+	}, progressTimeout, time.Millisecond,
 		"peer disconnect did not release the queued ingress reservation")
 	select {
 	case <-done:
@@ -454,15 +441,15 @@ func TestRouterIssue2080_PeerDisconnectReleasesInboundReservationsAtOwnershipBou
 	fixture.family.releaseFetch()
 	require.Eventually(t, func() bool {
 		return budget.Used() == baseline
-	}, 2*time.Second, time.Millisecond,
+	}, progressTimeout, time.Millisecond,
 		"running ingress reservation was not released after the serve returned")
 	require.Zero(t, fixture.router.serveMemory.Snapshot().Used)
-	require.Empty(t, fixture.sender.sentFrames(), "disconnected peer must receive no serve reply")
+	require.Empty(t, fixture.net.calls("SendToPeer"), "disconnected peer must receive no serve reply")
 
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(progressTimeout):
 		stack := make([]byte, 1<<20)
 		n := runtime.Stack(stack, true)
 		t.Fatalf("router did not stop after peer serve cancellation\n%s", stack[:n])
@@ -511,38 +498,30 @@ func TestRouterIssue2080_ServeAdmissionRaceWithPeerDisconnect(t *testing.T) {
 
 	select {
 	case <-fixture.family.canceled:
-	case <-time.After(2 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("admission race did not cancel the running serve")
 	}
 	require.Eventually(t, func() bool {
 		stats := fixture.router.LedgerServeMetrics().Ledger
 		return stats.Queued == 0 && stats.Active == 0 && stats.RetainedBytes == 0
-	}, time.Second, time.Millisecond, "admission race left serve jobs queued after disconnect")
-	require.Empty(t, fixture.sender.sentFrames(), "admission race must not produce a late peer reply")
+	}, progressTimeout, time.Millisecond, "admission race left serve jobs queued after disconnect")
+	require.Empty(t, fixture.net.calls("SendToPeer"), "admission race must not produce a late peer reply")
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("router did not stop after admission-race cancellation")
 	}
-}
-
-type routerServeCancelOnDepthSender struct {
-	relayRecorder
-	cancel context.CancelFunc
-}
-
-func (s *routerServeCancelOnDepthSender) PeerSupportsNodeDepth(uint64) bool {
-	s.cancel()
-	return false
 }
 
 func TestRouterIssue2080_EncodingCancellationSuppressesServeReply(t *testing.T) {
 	fixture := newRouterServeFixture(t, false)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	sender := &routerServeCancelOnDepthSender{cancel: cancel}
-	fixture.router.serve = sender
+	fixture.net.peerSupportsNodeDepth = func(uint64) bool {
+		cancel()
+		return false
+	}
 	resp := &message.LedgerData{
 		LedgerHash: fixture.ledgerHash[:],
 		LedgerSeq:  1,
@@ -555,5 +534,5 @@ func TestRouterIssue2080_EncodingCancellationSuppressesServeReply(t *testing.T) 
 
 	require.False(t, fixture.router.sendLedgerResponse(ctx, testLedgerServeWorkspace(), 24, resp))
 	require.ErrorIs(t, ctx.Err(), context.Canceled)
-	require.Empty(t, sender.sentFrames(), "cancellation during node-depth preparation must suppress encoding/send")
+	require.Empty(t, fixture.net.calls("SendToPeer"), "cancellation during node-depth preparation must suppress encoding/send")
 }

@@ -9,6 +9,7 @@ import (
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // ---------------------------------------------------------------------------
@@ -20,7 +21,7 @@ import (
 //
 // visitEntry phase:
 //   - Track AMM entries: extract account ID and LPTokenBalance from before/after
-//   - Track pool changes: RippleState with lsfAMMNode flag, or AccountRoot with non-zero AMMID
+//   - Track pool changes: RippleState with lsfAMMNode flag, or AccountRoot with AMMID present
 //
 // finalize phase — dispatch by tx type:
 //   AMMVote: LP tokens and pool must not change
@@ -231,7 +232,7 @@ func checkValidAMM(tx Transaction, result Result, entries []InvariantEntry, view
 	// --- visitEntry phase ---
 	// Track AMM entries: extract account ID and LPTokenBalance from before/after.
 	// Track pool changes: RippleState with lsfAMMNode, MPToken with lsfMPTAMM,
-	// or AccountRoot with a non-zero AMMID.
+	// or AccountRoot with AMMID present.
 	var (
 		ammAccount        *[20]byte
 		lptAfter          *Amount
@@ -280,23 +281,19 @@ func checkValidAMM(tx Transaction, result Result, entries []InvariantEntry, view
 				lptAfter = &bal
 			} else if e.EntryType == entry.TypeRippleState {
 				// Check for lsfAMMNode flag
-				rs, err := state.ParseRippleState(e.After)
+				rs, err := e.rippleState(e.After)
 				if err == nil && (rs.Flags&state.LsfAMMNode) != 0 {
 					ammPoolChanged = true
 				}
 			} else if e.EntryType == entry.TypeMPToken {
-				token, err := state.ParseMPToken(e.After)
+				token, err := e.mpToken(e.After)
 				if err == nil && token.Flags&entry.LsfMPTAMM != 0 {
 					ammPoolChanged = true
 				}
 			} else if e.EntryType == entry.TypeAccountRoot {
-				// Check for non-zero AMMID (AMM pseudo-account)
-				acct, err := state.ParseAccountRoot(e.After)
-				if err == nil {
-					var zeroHash [32]byte
-					if acct.AMMID != zeroHash {
-						ammPoolChanged = true
-					}
+				acct, err := e.accountRoot(e.After)
+				if err == nil && acct.HasAMMID() {
+					ammPoolChanged = true
 				}
 			}
 		}
@@ -323,7 +320,7 @@ func checkValidAMM(tx Transaction, result Result, entries []InvariantEntry, view
 	txType := tx.TxType()
 	if enforceAMMDelete && ammDeleted {
 		switch txType {
-		case TypeAMMWithdraw, TypeAMMClawback, TypeAMMDelete:
+		case protocol.TxTypeAMMWithdraw, protocol.TxTypeAMMClawback, protocol.TxTypeAMMDelete:
 		default:
 			return &InvariantViolation{
 				Name:    "ValidAMM",
@@ -332,19 +329,35 @@ func checkValidAMM(tx Transaction, result Result, entries []InvariantEntry, view
 		}
 	}
 	switch txType {
-	case TypeAMMCreate:
+	case protocol.TxTypeAMMCreate:
 		return finalizeAMMCreate(tx, view, ammAccount, lptAfter, enforce, numberContext)
-	case TypeAMMDeposit:
+	case protocol.TxTypeAMMDeposit:
 		return finalizeAMMDeposit(tx, view, ammAccount, lptAfter, enforce, numberContext)
-	case TypeAMMClawback, TypeAMMWithdraw:
+	case protocol.TxTypeAMMClawback, protocol.TxTypeAMMWithdraw:
 		return finalizeAMMWithdraw(tx, view, ammAccount, lptAfter, ammDeleted, enforce, enforceAMMDelete, numberContext)
-	case TypeAMMBid:
-		return finalizeAMMBid(ammPoolChanged, lptBefore, lptAfter, enforce)
-	case TypeAMMVote:
+	case protocol.TxTypeAMMBid:
+		switch {
+		case ammPoolChanged:
+			if enforce {
+				return &InvariantViolation{Name: "ValidAMM", Message: "AMMBid invariant failed: pool changed"}
+			}
+		case lptBefore != nil && lptAfter != nil && (lptAfter.Compare(*lptBefore) > 0 || lptAfter.Signum() <= 0):
+			if enforce {
+				return &InvariantViolation{Name: "ValidAMM", Message: "AMMBid invariant failed: LP tokens did not decrease"}
+			}
+		case rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_5_0) && ammAccount != nil && lptAfter != nil:
+			if assets, ok := tx.(AMMAssetProvider); ok {
+				first, second := ammPoolHoldsForInvariant(view, *ammAccount, assets.GetAMMAsset(), assets.GetAMMAsset2())
+				if !state.MeetsLPTokenFloor(numberContext, *lptAfter, first, second) {
+					return &InvariantViolation{Name: "ValidAMM", Message: "AMMBid left the LPToken balance below the floor"}
+				}
+			}
+		}
+	case protocol.TxTypeAMMVote:
 		return finalizeAMMVote(ammPoolChanged, lptBefore, lptAfter, enforce)
-	case TypeAMMDelete:
+	case protocol.TxTypeAMMDelete:
 		return finalizeAMMDelete(ammAccount, ammDeleted, lptBeforeDeletion, result, enforce, enforceAMMDelete)
-	case TypeCheckCash, TypeOfferCreate, TypePayment:
+	case protocol.TxTypeCheckCash, protocol.TxTypeOfferCreate, protocol.TxTypePayment:
 		return finalizeAMMDEX(ammAccount, enforce)
 	}
 
@@ -377,33 +390,6 @@ func finalizeAMMVote(ammPoolChanged bool, lptBefore, lptAfter *Amount, enforce b
 			return &InvariantViolation{
 				Name:    "ValidAMM",
 				Message: "AMMVote invariant failed: LP tokens or pool changed",
-			}
-		}
-	}
-
-	return nil
-}
-
-// finalizeAMMBid checks that pool does not change and LP tokens decrease on AMMBid.
-// Reference: rippled InvariantCheck.cpp finalizeBid (lines 1793-1819)
-func finalizeAMMBid(ammPoolChanged bool, lptBefore, lptAfter *Amount, enforce bool) *InvariantViolation {
-	if ammPoolChanged {
-		// The pool cannot change on bid
-		if enforce {
-			return &InvariantViolation{
-				Name:    "ValidAMM",
-				Message: "AMMBid invariant failed: pool changed",
-			}
-		}
-	} else if lptBefore != nil && lptAfter != nil {
-		// LP tokens are burnt, therefore there should be fewer LP tokens after
-		// lptAfter > lptBefore || lptAfter <= 0
-		if lptAfter.Compare(*lptBefore) > 0 || lptAfter.Signum() <= 0 {
-			if enforce {
-				return &InvariantViolation{
-					Name:    "ValidAMM",
-					Message: "AMMBid invariant failed: LP tokens did not decrease",
-				}
 			}
 		}
 	}

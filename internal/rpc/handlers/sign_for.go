@@ -4,11 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"math"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
@@ -29,50 +27,40 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 	if rpcErr := rejectDisabledSigning(ctx); rpcErr != nil {
 		return nil, rpcErr
 	}
+	setLoadHeavy(ctx)
+	fields, rpcErr := rawJSONFields(params)
+	if rpcErr != nil {
+		return addSigningDeprecation(nil, rpcErr)
+	}
+	if _, rpcErr := parseSubmitFailHard(fields["fail_hard"]); rpcErr != nil {
+		return nil, rpcErr
+	}
 	defer func() {
 		result, rpcErr = addSigningDeprecation(result, rpcErr)
 	}()
 
-	setLoadHeavy(ctx)
-	var request struct {
-		signingRequest
-		Account string `json:"account"`
-	}
-
-	if params != nil {
-		if err := json.Unmarshal(params, &request); err != nil {
-			return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid parameters: %v", err))
-		}
-	}
-
-	// Validate the signer's account before tx_json, matching rippled's
-	// transactionSignFor order. An unparseable account is srcActMalformed
-	// ("Invalid field 'account'."), not the generic actMalformed.
-	if request.Account == "" {
+	rawAccount, ok := fields["account"]
+	if !ok {
 		return nil, rpcerrors.RpcErrorMissingField("account")
 	}
-	if !addresscodec.IsValidClassicAddress(request.Account) {
+	account, rpcErr := jsonCppStringValue(rawAccount)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	if !addresscodec.IsValidClassicAddress(account) {
 		return nil, rpcerrors.RpcErrorSrcActMalformed("Invalid field 'account'.")
 	}
-
-	if len(request.TxJson) == 0 {
+	txJSON, ok := fields["tx_json"]
+	if !ok {
 		return nil, rpcerrors.RpcErrorMissingField("tx_json")
 	}
 
-	signatureTargetPresent := jsonFieldPresent(params, "signature_target")
+	signatureTargetRaw, signatureTargetPresent := fields["signature_target"]
 	signingRole := binarycodec.TransactionRole
-	var txMap map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(request.TxJson))
-	decoder.UseNumber()
-	if err := decoder.Decode(&txMap); err != nil {
-		return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid tx_json: %v", err))
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		return nil, rpcerrors.RpcErrorInvalidParams("Invalid tx_json: expected object")
-	}
-	if txMap == nil {
-		return nil, rpcerrors.RpcErrorExpectedField("tx_json", "object")
+	signatureTarget := ""
+	txMap, parseErr := decodeTransactionJSON(txJSON)
+	if parseErr != nil {
+		return nil, parseErr
 	}
 
 	// On networks with ID > 1024, sign_for requires tx_json to carry a matching
@@ -85,8 +73,8 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 			if !ok {
 				return nil, rpcerrors.RpcErrorMissingField("tx_json.NetworkID")
 			}
-			if n, ok := integralNetworkID(v); !ok || n != networkID {
-				return nil, rpcerrors.RpcErrorInvalidField("tx_json.NetworkID")
+			if rpcErr := checkSigningNetworkID(v, networkID); rpcErr != nil {
+				return nil, rpcErr
 			}
 		}
 	}
@@ -100,35 +88,34 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 		return nil, rpcerrors.RpcErrorMissingField("tx_json.Sequence")
 	}
 	if !signatureTargetPresent {
-		signingPubKey, ok := txMap["SigningPubKey"].(string)
-		if !ok || signingPubKey != "" {
-			return nil, rpcerrors.RpcErrorInvalidParams(
-				"When multi-signing 'tx_json.SigningPubKey' must be empty.")
+		if rpcErr := checkEmptySigningPubKey(txMap["SigningPubKey"]); rpcErr != nil {
+			return nil, rpcErr
 		}
 	}
 
-	privateKey, publicKey, _, rpcErr := request.signCredentials.deriveKeypair(types.DefaultApiVersion, params)
+	privateKey, publicKey, _, rpcErr := parseCredentialsAndDeriveKeypair(types.DefaultApiVersion, fields)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
 	if signatureTargetPresent {
-		var valid bool
-		signingRole, valid = signingRoleForTarget(request.SignatureTarget)
-		if !valid {
-			return nil, rpcerrors.RpcErrorInvalidParams(request.SignatureTarget)
+		var targetErr *rpcerrors.RpcError
+		signatureTarget, signingRole, targetErr = parseSignatureTarget(signatureTargetRaw)
+		if targetErr != nil {
+			return nil, targetErr
 		}
 	}
 	rules := transactionRulesForContext(ctx)
 	if rpcErr := validateSigningTxJSONShape(txMap); rpcErr != nil {
 		return nil, rpcErr
 	}
-	if rpcErr := rejectOnlineSigningWithoutCurrentLedger(ctx.Services, request.Offline.value, ctx.ApiVersion); rpcErr != nil {
+	offline := jsonCppBoolRaw(fields["offline"])
+	if rpcErr := rejectOnlineSigningWithoutCurrentLedger(ctx.Services, offline, ctx.ApiVersion); rpcErr != nil {
 		return nil, rpcErr
 	}
 	if rpcErr := rejectSigningWhenLoaded(ctx.Services, ctx.Role.IsUnlimited()); rpcErr != nil {
 		return nil, rpcErr
 	}
-	if !request.Offline.value && ctx.Services != nil && ctx.Services.Ledger() != nil {
+	if !offline && ctx.Services != nil && ctx.Services.Ledger() != nil {
 		if _, err := ctx.Services.Ledger().GetAccountInfo(ctx.Context, txMap["Account"].(string), "current"); err != nil {
 			if errors.Is(err, svcerr.ErrAccountNotFound) {
 				return nil, rpcerrors.RpcErrorSrcActNotFound("Source account not found.")
@@ -139,32 +126,25 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 	if rpcErr := validateSignForPreConflictWithRules(txMap, params, rules); rpcErr != nil {
 		return nil, rpcErr
 	}
-	if _, ok := txMap["TxnSignature"]; ok {
+	signatureObject := txMap
+	if signatureTargetPresent {
+		signatureObject, _ = txMap[signatureTarget].(map[string]any)
+	}
+	if _, ok := signatureObject["TxnSignature"]; ok {
 		return nil, rpcErrorAlreadySingleSigned()
 	}
-
-	if signatureTargetPresent {
-		nested, targetErr := signatureTargetObject(txMap, request.SignatureTarget)
-		if targetErr != nil {
-			return nil, targetErr
-		}
-		nested["SigningPubKey"] = ""
-	}
 	transaction, rpcErr := preprocessTransaction(txMap, transactionPreprocessOptions{
-		mode: transactionPreprocessSignFor,
+		mode:            transactionPreprocessSignFor,
+		signatureTarget: signatureTarget,
 	})
 	if rpcErr != nil {
 		return nil, rpcErr
-	}
-	feePayer := transaction.GetCommon().Account
-	if transaction.GetCommon().Delegate != "" {
-		feePayer = transaction.GetCommon().Delegate
 	}
 	derivedAccount, derivationErr := addresscodec.EncodeClassicAddressFromPublicKeyHex(publicKey)
 	if derivationErr != nil {
 		return nil, rpcInternalError("sign_for: account address derivation failed", derivationErr)
 	}
-	if rpcErr := authorizeSigningKey(ctx, request.Account, derivedAccount, false); rpcErr != nil {
+	if rpcErr := authorizeSigningKey(ctx, account, derivedAccount, false); rpcErr != nil {
 		return nil, rpcErr
 	}
 
@@ -184,21 +164,15 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 			signers = common.SponsorSignature.Signers
 		}
 	}
-	canonicalSigners, signerErr := normalizeTypedSigners(signers, feePayer)
-	if signerErr != nil {
-		return nil, signerErr
-	}
+	canonicalSigners := append([]tx.SignerWrapper(nil), signers...)
 
 	// Sign the canonical transaction representation. The signature target only
 	// changes the multisigning preimage; the parsed transaction remains the
 	// object that receives the new signer and is flattened below.
-	signature, err := sign.SignTransactionForMultiSignRole(
-		transaction, request.Account, privateKey, signingRole, rules)
-	if err != nil {
-		return nil, rpcInternalError("sign_for: multisigning payload signing failed", err)
-	}
+	signature, signingErr := sign.SignTransactionForMultiSignRole(
+		transaction, account, privateKey, signingRole, rules)
 
-	canonicalAccount, accountErr := canonicalAccountID(request.Account)
+	canonicalAccount, accountErr := canonicalAccountID(account)
 	if accountErr != nil {
 		return nil, rpcerrors.RpcErrorInvalidParams("Invalid field 'account'.")
 	}
@@ -207,9 +181,12 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 		SigningPubKey: publicKey,
 		TxnSignature:  signature,
 	}})
-	canonicalSigners, signerErr = normalizeTypedSigners(canonicalSigners, feePayer)
+	canonicalSigners, signerErr := normalizeTypedSigners(canonicalSigners, common.Initiator())
 	if signerErr != nil {
 		return nil, signerErr
+	}
+	if signingErr != nil {
+		return nil, signingPayloadError("sign_for: multisigning payload signing failed", signingErr)
 	}
 
 	if signatureTargetPresent {
@@ -228,7 +205,7 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 		return nil, rpcInternalError("sign_for: transaction flattening failed", err)
 	}
 	normalizeSignerResponseContainers(canonicalMap)
-	txBlob, err := binarycodec.Encode(canonicalMap)
+	txBlob, err := encodeCanonicalTransaction(canonicalMap)
 	if err != nil {
 		return nil, rpcInternalError("sign_for: transaction encoding failed", err)
 	}
@@ -242,36 +219,31 @@ func (m *SignForMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (r
 	return formatSignResult(signResult{TxMap: canonicalMap, TxBlob: txBlob}, ctx.ApiVersion), nil
 }
 
-func integralNetworkID(value any) (uint32, bool) {
-	switch number := value.(type) {
-	case json.Number:
-		parsed, err := strconv.ParseUint(string(number), 10, 32)
-		return uint32(parsed), err == nil
-	case float64:
-		if number < 0 || number > math.MaxUint32 || number != math.Trunc(number) {
-			return 0, false
-		}
-		return uint32(number), true
-	case uint32:
-		return number, true
-	case uint64:
-		if number > math.MaxUint32 {
-			return 0, false
-		}
-		return uint32(number), true
-	case int:
-		if number < 0 {
-			return 0, false
-		}
-		return uint32(number), uint64(number) <= math.MaxUint32
-	case int64:
-		if number < 0 || uint64(number) > math.MaxUint32 {
-			return 0, false
-		}
-		return uint32(number), true
-	default:
-		return 0, false
+func checkSigningNetworkID(value any, networkID uint32) *rpcerrors.RpcError {
+	// Only integer JSON tokens can equal a network ID above 1024.
+	number, ok := value.(json.Number)
+	if !ok || strings.ContainsAny(number.String(), ".eE") {
+		return rpcerrors.RpcErrorInvalidField("tx_json.NetworkID")
 	}
+	n, err := strconv.ParseInt(number.String(), 10, 64)
+	if err != nil || n < 0 {
+		return rpcerrors.RpcErrorHandlerException()
+	}
+	if uint64(n) != uint64(networkID) {
+		return rpcerrors.RpcErrorInvalidField("tx_json.NetworkID")
+	}
+	return nil
+}
+
+func checkEmptySigningPubKey(value any) *rpcerrors.RpcError {
+	key, rpcErr := jsonCppString(value)
+	if rpcErr != nil {
+		return rpcErr
+	}
+	if key != "" {
+		return rpcerrors.RpcErrorInvalidParams("When multi-signing 'tx_json.SigningPubKey' must be empty.")
+	}
+	return nil
 }
 
 func validateSignForPreConflictWithRules(txMap map[string]any, params json.RawMessage, rules *amendment.Rules) *rpcerrors.RpcError {
@@ -289,13 +261,18 @@ func validateSigningTxJSONShape(txMap map[string]any) *rpcerrors.RpcError {
 	if _, ok := txMap["TransactionType"]; !ok {
 		return rpcerrors.RpcErrorMissingField("tx_json.TransactionType")
 	}
-	account, ok := txMap["Account"].(string)
-	if !ok || !addresscodec.IsValidClassicAddress(account) {
-		if _, present := txMap["Account"]; !present {
-			return rpcerrors.RpcErrorSrcActMissing("Missing field 'tx_json.Account'.")
-		}
+	value, present := txMap["Account"]
+	if !present {
+		return rpcerrors.RpcErrorSrcActMissing("Missing field 'tx_json.Account'.")
+	}
+	account, rpcErr := jsonCppString(value)
+	if rpcErr != nil {
+		return rpcErr
+	}
+	if !addresscodec.IsValidClassicAddress(account) {
 		return rpcerrors.RpcErrorSrcActMalformed("Invalid field 'tx_json.Account'.")
 	}
+	txMap["Account"] = account
 	return nil
 }
 

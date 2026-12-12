@@ -1,5 +1,5 @@
 # Stage 1: Build
-FROM golang:1.25-alpine AS builder
+FROM golang:1.26-alpine AS builder
 
 RUN apk add --no-cache \
     autoconf automake bash cmake g++ git libtool linux-headers make \
@@ -27,7 +27,7 @@ RUN if [ -z "${VERSION}" ] || [ "${VERSION}" = "dev" ]; then \
       echo "VERSION must identify a release or commit" >&2; \
       exit 2; \
     fi \
- && go build -tags mptcrypto \
+ && go build \
     -trimpath \
     -ldflags="-s -w -linkmode external -extldflags '-static' -X=github.com/LeJamon/go-xrpl/version.Version=${VERSION}" \
     -o /usr/local/bin/goxrpl ./cmd/goxrpl \

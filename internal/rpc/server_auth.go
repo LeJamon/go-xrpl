@@ -1,7 +1,6 @@
 package rpc
 
 import (
-	"encoding/json"
 	"net"
 	"net/http"
 	"strings"
@@ -31,7 +30,7 @@ func roleForRequest(peerIP string, user string, params map[string]any, portCtx *
 		return types.RoleAdmin
 	}
 	if len(portCtx.SecureGatewayNets) > 0 && config.IPInNets(ip, portCtx.SecureGatewayNets) {
-		if strings.TrimSpace(user) != "" {
+		if user != "" {
 			return types.RoleIdentified
 		}
 		return types.RoleProxy
@@ -50,29 +49,9 @@ func adminCredentialsMatch(params map[string]any, portCtx *PortContext) bool {
 	}
 	return match
 }
-func roleParamsFromRawParams(raw json.RawMessage) map[string]any {
-	var entries []json.RawMessage
-	if len(raw) == 0 || json.Unmarshal(raw, &entries) != nil || len(entries) == 0 {
-		return nil
-	}
-	var params map[string]any
-	if json.Unmarshal(entries[0], &params) != nil {
-		return nil
-	}
-	return params
-}
-func roleParamsFromBatchElement(raw json.RawMessage) map[string]any {
-	var request struct {
-		Params json.RawMessage `json:"params"`
-	}
-	if json.Unmarshal(raw, &request) != nil {
-		return nil
-	}
-	return roleParamsFromRawParams(request.Params)
-}
 
 // resolveClientIP extracts the client IP for logging and identification.
-// X-Forwarded-For / X-Real-IP are honoured only when the actual TCP peer
+// Forwarded / X-Forwarded-For are honoured only when the actual TCP peer
 // is in the per-port SecureGatewayNets set (PortContext); otherwise the
 // socket peer is returned. This MUST NOT be used for role or admin
 // gating — callers that need a security decision should use
@@ -93,11 +72,6 @@ func resolveClientIP(r *http.Request, portCtx *PortContext) string {
 	if fwd := forwardedForHeader(r); fwd != "" {
 		return fwd
 	}
-	if xri := r.Header.Get("X-Real-IP"); xri != "" {
-		if ip := validatedForwardedIP(xri); ip != "" {
-			return ip
-		}
-	}
 	return peer
 }
 
@@ -106,10 +80,8 @@ func resolveClientIP(r *http.Request, portCtx *PortContext) string {
 // mirroring rippled's forwardedFor in Role.cpp:261-312. Returns "" when
 // neither header is present or parseable.
 func forwardedForHeader(r *http.Request) string {
-	if fwd := r.Header.Get("Forwarded"); fwd != "" {
-		if ip := extractForwardedFor(fwd); ip != "" {
-			return ip
-		}
+	if fields := r.Header.Values("Forwarded"); len(fields) > 0 {
+		return extractForwardedFor(fields[0])
 	}
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 		first := xff
@@ -125,21 +97,18 @@ func forwardedForHeader(r *http.Request) string {
 // RFC 7239 Forwarded header value. Case-insensitive token search; the
 // value is terminated by `,` or `;` per the RFC.
 func extractForwardedFor(value string) string {
-	lower := strings.ToLower(value)
-	for offset := 0; offset < len(lower); {
-		idx := strings.Index(lower[offset:], "for=")
-		if idx < 0 {
-			return ""
+	for i := 0; i+len("for=") <= len(value); i++ {
+		if i > 0 && !strings.ContainsRune(",; \t", rune(value[i-1])) {
+			continue
 		}
-		idx += offset
-		if idx == 0 || strings.ContainsRune(",; \t", rune(value[idx-1])) {
-			rest := value[idx+len("for="):]
-			if i := strings.IndexAny(rest, ",;"); i >= 0 {
-				rest = rest[:i]
-			}
-			return validatedForwardedIP(rest)
+		if !strings.EqualFold(value[i:i+len("for=")], "for=") {
+			continue
 		}
-		offset = idx + 1
+		rest := value[i+len("for="):]
+		if end := strings.IndexAny(rest, ",;"); end >= 0 {
+			rest = rest[:end]
+		}
+		return validatedForwardedIP(rest)
 	}
 	return ""
 }
@@ -157,7 +126,10 @@ func validatedForwardedIP(field string) string {
 // X-Forwarded-For element. Mirrors rippled's extractIpAddrFromField
 // (Role.cpp:156-259).
 func extractIPAddrFromField(field string) string {
-	s := strings.TrimSpace(field)
+	trim := func(s string) string {
+		return strings.TrimRight(strings.TrimLeft(s, " "), " \r\n")
+	}
+	s := trim(field)
 	if s == "" {
 		return ""
 	}
@@ -165,7 +137,7 @@ func extractIPAddrFromField(field string) string {
 		if !strings.HasSuffix(s, `"`) || len(s) < 2 {
 			return ""
 		}
-		s = strings.TrimSpace(s[1 : len(s)-1])
+		s = trim(s[1 : len(s)-1])
 		if s == "" {
 			return ""
 		}
@@ -188,12 +160,10 @@ func extractIPAddrFromField(field string) string {
 		if end < 0 || inner[end] != ']' {
 			return ""
 		}
-		return strings.TrimSpace(inner[:end])
+		s = trim(inner[:end])
 	}
-	// Unbracketed: a colon means either an IPv6 address (multiple colons)
-	// or a host:port pair (single colon). Strip port only for the latter.
-	if strings.Count(s, ":") == 1 {
-		s = s[:strings.IndexByte(s, ':')]
+	if host, _, ok := strings.Cut(s, ":"); ok && strings.Contains(host, ".") {
+		s = host
 	}
 	return s
 }
@@ -213,7 +183,7 @@ func remoteAddrIP(addr string) string {
 // peer is already in the secure_gateway set, so an untrusted client
 // cannot use X-User to upgrade their role.
 func userHeader(r *http.Request) string {
-	return strings.TrimSpace(r.Header.Get("X-User"))
+	return r.Header.Get("X-User")
 }
 
 // isHexDigit reports whether c is an ASCII hex digit. Used by

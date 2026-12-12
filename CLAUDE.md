@@ -13,9 +13,9 @@ maintaining behavioral parity with the XRPL protocol.
 ### Implementation Philosophy
 
 - **Rippled is the source of behavioural truth.** There is no formal XRPL
-  specification, so the C++ rippled implementation (kept locally at
-  `../rippled-worktrees/v3.4.1-oracle`, read-only, commit
-  `d147fccf54a500fce586522f28d6044c37fd8d29`) from private `XRPLF/xrpld-private`
+  specification, so the C++ rippled implementation (kept locally, read-only, at
+  the `ORACLE_CHECKOUT` and `ORACLE_COMMIT` pinned in
+  `internal/testutil/rippled/pin.env`) from private `XRPLF/xrpld-private`
   is the de facto spec for *protocol behaviour* — validation logic, error/TER
   codes, and ledger effects. Check it
   before changing protocol behaviour.
@@ -33,12 +33,9 @@ A `justfile` consolidates the toolchain (CGO + OpenSSL env vars, test groupings
 matching CI, conformance harness). Install `just` with `brew install just`. **All
 `just` recipes run from the repository root.**
 
-The daemon requires CGO and links OpenSSL / libsecp256k1 via `pkg-config`. All
-secp256k1 key, signing, and verification operations use the native C shim; there
-is no pure-Go secp256k1 fallback. On macOS:
-`brew install openssl@3 secp256k1 pkg-config`; on Debian/Ubuntu: `libssl-dev
-libsecp256k1-dev`. The justfile auto-resolves Homebrew's OpenSSL and
-libsecp256k1 pkg-config paths.
+The daemon requires CGO. `just build` compiles the pinned XRPLF `mpt-crypto`,
+OpenSSL and libsecp256k1 libraries with Conan. See [the build requirements](README.md#building-from-source).
+Run `just setup-mpt-crypto` before running tests directly in a fresh checkout.
 
 `CGO_ENABLED=0` remains supported only for leaves whose production and test
 dependency graph avoids addresscodec: Ed25519, SHA-512Half, RFC 1751, drops,
@@ -48,25 +45,26 @@ transitively. It cannot build the daemon or any package that imports secp256k1.
 
 ```bash
 just                 # discover recipes
-just build           # CGO + OpenSSL → ../tmp/goxrpl
+just build           # build ../tmp/goxrpl
 just build-all       # full module compile
 
 just test            # everything
 just test-integration   # ./internal/testing/...
 just test-tx            # ./internal/tx/...
-just test-core          # ledger / txq / rpc / consensus / peermanagement
-just test-libs          # codec / crypto / shamap / storage / ...
+just test-core          # remaining node packages and tools
+just test-libs          # libraries and oracle-backed test utilities
 just test-pkg ./internal/tx/offer/...                  # one package
 just test-pkg './internal/tx/payment/... -run TestX'   # one test (quote args)
-just test-docker        # checksum-pinned private rippled 3.4.1 peer/manifest interop
+just test-docker        # checksum-pinned private rippled peer/manifest interop
 
 just vet
-just lint            # auto-installs golangci-lint at the CI-pinned version
+just lint            # the strict config CI gates on (auto-installs the pinned version)
+just lint-advisory   # broader advisory checks used in release evidence
 just fmt
 just tidy
 
-just conformance --corpus internal/testing/conformance/testdata/rippled-3.4.1-v4
-just conformance --corpus internal/testing/conformance/testdata/rippled-3.4.1-v4 --failing
+just conformance        # the pinned ORACLE_CORPUS
+just conformance --failing
 
 just run             # plain `go run ./cmd/goxrpl`
 just dev             # hot reload (needs `air`)
@@ -75,14 +73,17 @@ just dev             # hot reload (needs `air`)
 ### Raw commands (no `just`)
 
 ```bash
-go build -o ./tmp/goxrpl ./cmd/goxrpl     # build
+./scripts/build.sh                         # build ../tmp/goxrpl
+eval "$(./scripts/setup-mpt-crypto.sh env)"
 go test ./...                              # all tests
 go test ./internal/tx/offer/...            # one package
-./scripts/conformance-summary.sh --corpus internal/testing/conformance/testdata/rippled-3.4.1-v4
+./scripts/conformance-summary.sh          # conformance against the pinned corpus
 ```
 
-The server exposes JSON-RPC at `http://localhost:8080/`, WebSocket subscriptions at
-`ws://localhost:8080/ws`, and a health check at `http://localhost:8080/health`.
+The server listens on the ports named in the configuration's `[server].ports`.
+The configuration written by `goxrpl generate-config` serves admin JSON-RPC at
+`http://127.0.0.1:5005/` and WebSocket subscriptions at `ws://127.0.0.1:6006/`;
+every HTTP RPC port also answers a health check at `/health`.
 
 ## Architecture
 
@@ -112,12 +113,12 @@ The server exposes JSON-RPC at `http://localhost:8080/`, WebSocket subscriptions
 - `internal/tx/` — Transaction engine, types, and processing
   - One subpackage per tx type: `account/`, `amm/`, `batch/`, `check/`, `clawback/`,
     `credential/`, `delegate/`, `depositpreauth/`, `did/`, `escrow/`,
-    `ledgerstatefix/`, `mpt/`, `nftoken/`, `offer/`, `oracle/`, `paychan/`,
-    `payment/`, `permissioneddomain/`, `pseudo/`, `signerlist/`, `ticket/`,
-    `trustset/`, `vault/`, `xchain/`
+    `ledgerstatefix/`, `lending/`, `mpt/`, `nftoken/`, `offer/`, `oracle/`,
+    `paychan/`, `payment/`, `permissioneddomain/`, `pseudo/`, `signerlist/`,
+    `sponsor/`, `ticket/`, `trustset/`, `vault/`, `xchain/`
   - `all/` — registry that imports all tx subpackages
-- `internal/ledger/` — Ledger management (`genesis/`, `header/`, `manager/`,
-  `service/`, `state/`, `store/`)
+- `internal/ledger/` — Ledger management (`genesis/`, `header/`, `inbound/`,
+  `openledger/`, `service/`, `state/`)
 - `internal/consensus/` — Consensus protocol (`csf/` simulation framework, `rcl/`)
 - `internal/txq/` — Transaction queue
 - `internal/rpc/` — JSON-RPC server with 60+ methods (`handlers/`, `types/`) and
@@ -136,14 +137,16 @@ Transactions flow through `Validate()` → `Preflight()` → `Preclaim()` → `A
 3. **Preclaim** — ledger-aware checks (account exists, sufficient balance)
 4. **Apply** — execute against ledger state
 
-The engine in `internal/tx/engine.go` orchestrates validation and applies
-transactions to ledger state. Transaction types self-register via `init()` +
-`tx.Register()` in their subpackages.
+The engine in `internal/tx/engine/` orchestrates validation and applies
+transactions to ledger state. Each transaction subpackage registers its types
+with `tx.Register()` from its own `Register()` function, and
+`internal/tx/all.RegisterAll()` calls every one explicitly at startup; nothing
+registers from `init()`.
 
 ## Rippled reference locations
 
-Use the pinned local `rippled-worktrees/v3.4.1-oracle` tree (do not fetch from
-the web):
+Use the pinned local `ORACLE_CHECKOUT` tree from
+`internal/testutil/rippled/pin.env` (do not fetch from the web):
 
 - Transaction implementations: `src/libxrpl/tx/transactors/`
 - Transaction headers: `include/xrpl/tx/transactors/`

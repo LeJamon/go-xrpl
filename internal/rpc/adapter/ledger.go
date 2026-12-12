@@ -6,6 +6,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/protocol"
 )
@@ -51,6 +52,8 @@ func (a *LedgerServiceAdapter) GetGenesisAccount() (string, error) {
 type ledgerReaderAdapter struct {
 	l *ledger.Ledger
 }
+
+var _ types.LedgerDataSource = (*ledgerReaderAdapter)(nil)
 
 func (a *ledgerReaderAdapter) Sequence() uint32 {
 	return a.l.Sequence()
@@ -118,6 +121,14 @@ func (a *ledgerReaderAdapter) GetLedgerTransactionContext(ctx context.Context, t
 
 func (a *ledgerReaderAdapter) ForEachLedgerStateContext(ctx context.Context, fn func(key [32]byte, data []byte) bool) error {
 	return a.l.ForEachContext(ctx, fn)
+}
+
+func (a *ledgerReaderAdapter) GetLedgerData(ctx context.Context, limit uint32, marker string) (*types.LedgerDataResult, error) {
+	return GetLedgerDataForLedger(ctx, a.l, a.l.IsValidated(), limit, marker)
+}
+
+func (a *ledgerReaderAdapter) DepositAuthorized(ctx context.Context, sourceAccount, destinationAccount string, credentials []string) (bool, error) {
+	return query.DepositAuthorized(ctx, a.l, sourceAccount, destinationAccount, credentials)
 }
 
 func (a *ledgerReaderAdapter) LedgerAmendmentRules() *amendment.Rules {

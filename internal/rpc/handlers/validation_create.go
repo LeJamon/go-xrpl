@@ -3,13 +3,13 @@ package handlers
 import (
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/crypto"
+	"github.com/LeJamon/go-xrpl/crypto/ed25519"
 	"github.com/LeJamon/go-xrpl/crypto/rfc1751"
 	"github.com/LeJamon/go-xrpl/crypto/secp256k1"
 	"github.com/LeJamon/go-xrpl/crypto/sha512half"
@@ -22,19 +22,21 @@ import (
 // Admin-only — it makes no sense to ask an untrusted server for this.
 type ValidationCreateMethod struct{ adminHandler }
 
-type validationCreateRequest struct {
-	Secret *string `json:"secret,omitempty"`
-}
-
 func (m *ValidationCreateMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
-	var request validationCreateRequest
-	if len(params) > 0 {
-		if err := json.Unmarshal(params, &request); err != nil {
-			return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid parameters: %v", err))
+	fields, rpcErr := rawJSONFields(params)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	var secret *string
+	if raw, ok := fields["secret"]; ok {
+		value, rpcErr := jsonCppStringValue(raw)
+		if rpcErr != nil {
+			return nil, rpcErr
 		}
+		secret = &value
 	}
 
-	seed, ok := validationSeed(request.Secret)
+	seed, ok := validationSeed(secret)
 	if !ok {
 		return nil, rpcerrors.RpcErrorBadSeed()
 	}
@@ -109,14 +111,17 @@ func parseGenericSeed(secret string) ([]byte, bool) {
 	if isKeyOrAccountToken(secret) {
 		return nil, false
 	}
-	// A 32-character hex secret is the raw 128-bit seed (Seed.cpp:111-116).
-	if len(secret) == 32 {
-		if entropy, err := hex.DecodeString(secret); err == nil {
+	// A 32-character hex secret, or "0", is the raw 128-bit seed
+	// (Seed.cpp:92-97, uint128 parseHex).
+	if entropy, ok := parseBaseUintHex(secret, 16); ok {
+		return entropy, true
+	}
+	// parseBase58<Seed> (Seed.cpp:99) only reads the family seed token, so an
+	// "sEd" seed falls through and is hashed as a passphrase.
+	if entropy, algorithm, err := addresscodec.DecodeSeed(secret); err == nil {
+		if _, isEd := algorithm.(ed25519.Algorithm); !isEd {
 			return entropy, true
 		}
-	}
-	if entropy, _, err := addresscodec.DecodeSeed(secret); err == nil {
-		return entropy, true
 	}
 	if entropy, err := rfc1751.EnglishToSeed(secret); err == nil {
 		return entropy, true
@@ -125,20 +130,22 @@ func parseGenericSeed(secret string) ([]byte, bool) {
 	return hash[:16], true
 }
 
-// isKeyOrAccountToken reports whether secret base58-decodes as an account
-// address or a public/private key — the five token types rippled's
-// parseGenericSeed rejects before treating the input as a seed.
+// isKeyOrAccountToken reports whether secret is an account ID, a node or
+// account public key, or a node or account secret key: the five tokens
+// rippled parseGenericSeed rejects (Seed.cpp:83-90).
 func isKeyOrAccountToken(secret string) bool {
-	for _, prefix := range []byte{
-		addresscodec.AccountAddressPrefix,   // AccountID (r...)
-		addresscodec.NodePublicKeyPrefix,    // NodePublic (n...)
-		addresscodec.AccountPublicKeyPrefix, // AccountPublic (a...)
-		addresscodec.NodePrivateKeyPrefix,   // NodePrivate (p...)
-		addresscodec.AccountSecretKeyPrefix, // AccountSecret (p...)
-	} {
-		if _, err := addresscodec.Decode(secret, []byte{prefix}); err == nil {
-			return true
-		}
+	token, err := addresscodec.Base58CheckDecode(secret)
+	if err != nil {
+		return false
+	}
+	payload := token[1:]
+	switch token[0] {
+	case addresscodec.AccountAddressPrefix:
+		return len(payload) == addresscodec.AccountAddressLength
+	case addresscodec.NodePublicKeyPrefix, addresscodec.AccountPublicKeyPrefix:
+		return validPublicKeyType(payload)
+	case addresscodec.NodePrivateKeyPrefix, addresscodec.AccountSecretKeyPrefix:
+		return len(payload) == addresscodec.PrivateKeyLength
 	}
 	return false
 }

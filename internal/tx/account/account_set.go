@@ -155,8 +155,38 @@ func (a *AccountSet) TxType() tx.Type {
 	return tx.TypeAccountSet
 }
 
+// Consequences marks the transaction a blocker when it changes authorization
+// requirements or the master key, which can invalidate later queued
+// transactions from the account.
+func (a *AccountSet) Consequences() tx.Consequences {
+	if a.GetFlags()&(AccountSetTxFlagRequireAuth|AccountSetTxFlagOptionalAuth) != 0 {
+		return tx.Consequences{Blocker: true}
+	}
+	for _, flag := range []*uint32{a.SetFlag, a.ClearFlag} {
+		if flag == nil {
+			continue
+		}
+		switch *flag {
+		case AccountSetFlagRequireAuth, AccountSetFlagDisableMaster, AccountSetFlagAccountTxnID:
+			return tx.Consequences{Blocker: true}
+		}
+	}
+	return tx.Consequences{}
+}
+
 // Reference: rippled SetAccount.cpp preflight()
 func (a *AccountSet) Validate() error {
+	return a.validate(nil)
+}
+
+func (a *AccountSet) PreflightWithRules(rules *amendment.Rules) error {
+	if err := a.validate(rules); err != nil {
+		return err
+	}
+	return a.PreflightRules(rules)
+}
+
+func (a *AccountSet) validate(rules *amendment.Rules) error {
 	if err := a.BaseTx.Validate(); err != nil {
 		return err
 	}
@@ -236,6 +266,9 @@ func (a *AccountSet) Validate() error {
 		if err != nil || !tx.IsValidPublicKey(mkBytes) {
 			return ter.Errorf(ter.TelBAD_PUBLIC_KEY, "invalid message key specified")
 		}
+		if !tx.ValidPublicKeyForRules(mkBytes, rules) {
+			return ter.Errorf(ter.TemMALFORMED, "weak Ed25519 message key")
+		}
 	}
 
 	// Domain length validation
@@ -276,10 +309,11 @@ func (a *AccountSet) PreflightRules(rules *amendment.Rules) error {
 }
 
 func (a *AccountSet) validateNFTokenMinter() ter.Result {
-	if a.SetFlag != nil && *a.SetFlag == AccountSetFlagAuthorizedNFTokenMinter && a.NFTokenMinter == "" {
+	hasMinter := a.FieldPresent("NFTokenMinter", a.NFTokenMinter != "")
+	if a.SetFlag != nil && *a.SetFlag == AccountSetFlagAuthorizedNFTokenMinter && !hasMinter {
 		return ter.TemMALFORMED
 	}
-	if a.ClearFlag != nil && *a.ClearFlag == AccountSetFlagAuthorizedNFTokenMinter && a.NFTokenMinter != "" {
+	if a.ClearFlag != nil && *a.ClearFlag == AccountSetFlagAuthorizedNFTokenMinter && hasMinter {
 		return ter.TemMALFORMED
 	}
 	return ter.TesSUCCESS
@@ -493,8 +527,9 @@ func (a *AccountSet) Apply(ctx *tx.ApplyContext) ter.Result {
 
 	// AuthorizedNFTokenMinter
 	if uSetFlag == AccountSetFlagAuthorizedNFTokenMinter {
-		if a.NFTokenMinter != "" {
-			account.NFTokenMinter = a.NFTokenMinter
+		account.NFTokenMinter = a.NFTokenMinter
+		if account.NFTokenMinter == "" {
+			account.NFTokenMinter = protocol.ZeroAccount
 		}
 	}
 	if uClearFlag == AccountSetFlagAuthorizedNFTokenMinter {

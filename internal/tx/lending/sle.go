@@ -9,6 +9,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/lending/lmath"
 	ledgerfields "github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // The lending ledger objects carry their NUMBER fields (DebtTotal, CoverAvailable,
@@ -64,13 +65,10 @@ type loanBrokerData struct {
 	CoverAvailable       string // NUMBER
 	CoverRateMinimum     uint32
 	CoverRateLiquidation uint32
+	DomainID             string // uppercase Hash256; empty means absent
 	Flags                uint32
 	PreviousTxnID        [32]byte
 	PreviousTxnLgrSeq    uint32
-}
-
-func serializeLoanBroker(b *loanBrokerData) ([]byte, error) {
-	return serializeLoanBrokerForRules(b, nil)
 }
 
 func serializeLoanBrokerForRules(b *loanBrokerData, rules *amendment.Rules) ([]byte, error) {
@@ -90,7 +88,7 @@ func serializeLoanBrokerForRules(b *loanBrokerData, rules *amendment.Rules) ([]b
 	entry.SetData(strings.ToUpper(b.Data))
 	entry.SetManagementFeeRate(b.ManagementFeeRate)
 	entry.SetOwnerCount(b.OwnerCount)
-	numbers, err := lendingWireNumbers(lendingNumberScale(rules), b.DebtTotal, b.DebtMaximum, b.CoverAvailable)
+	numbers, err := tx.WireNumbers(lendingNumberScale(rules), b.DebtTotal, b.DebtMaximum, b.CoverAvailable)
 	if err != nil {
 		return nil, fmt.Errorf("encode loan broker Number: %w", err)
 	}
@@ -105,6 +103,9 @@ func serializeLoanBrokerForRules(b *loanBrokerData, rules *amendment.Rules) ([]b
 	}
 	entry.SetCoverRateMinimum(b.CoverRateMinimum)
 	entry.SetCoverRateLiquidation(b.CoverRateLiquidation)
+	if b.DomainID != "" {
+		entry.SetDomainID(strings.ToUpper(b.DomainID))
+	}
 	entry.SetPreviousTxnIDValue(b.PreviousTxnID)
 	entry.SetPreviousTxnLgrSeqValue(b.PreviousTxnLgrSeq)
 	data, err := entry.Encode()
@@ -168,6 +169,14 @@ func parseLoanBroker(data []byte) (*loanBrokerData, error) {
 	if err != nil {
 		return nil, err
 	}
+	domainID := ""
+	if lb.HasDomainID() {
+		id, derr := lb.GetDomainID()
+		if derr != nil {
+			return nil, derr
+		}
+		domainID = protocol.UpperHex(id[:])
+	}
 	flags, err := lb.GetFlags()
 	if err != nil {
 		return nil, err
@@ -199,6 +208,7 @@ func parseLoanBroker(data []byte) (*loanBrokerData, error) {
 		CoverAvailable:       coverAvailable,
 		CoverRateMinimum:     coverRateMinimum,
 		CoverRateLiquidation: coverRateLiquidation,
+		DomainID:             domainID,
 		Flags:                flags,
 		PreviousTxnID:        previousTxnID,
 		PreviousTxnLgrSeq:    previousTxnLgrSeq,
@@ -243,11 +253,6 @@ type loanData struct {
 	PreviousTxnLgrSeq        uint32
 }
 
-// serializeLoan encodes a Loan entry to canonical binary.
-func serializeLoan(l *loanData) ([]byte, error) {
-	return serializeLoanForRules(l, nil)
-}
-
 func serializeLoanForRules(l *loanData, rules *amendment.Rules) ([]byte, error) {
 	entry := &ledgerfields.Loan{}
 	entry.SetFlags(l.Flags)
@@ -258,7 +263,7 @@ func serializeLoanForRules(l *loanData, rules *amendment.Rules) ([]byte, error) 
 	if err := entry.SetBorrowerValue(l.Borrower); err != nil {
 		return nil, fmt.Errorf("encode borrower: %w", err)
 	}
-	numbers, err := lendingWireNumbers(
+	numbers, err := tx.WireNumbers(
 		lendingNumberScale(rules),
 		l.LoanOriginationFee,
 		l.LoanServiceFee,
@@ -477,20 +482,4 @@ func readNumber(has func() bool, get func() (ledgerfields.NumberValue, error)) (
 		return "", err
 	}
 	return normNum(value), nil
-}
-
-func lendingWireNumbers(scale state.MantissaScale, values ...string) ([]string, error) {
-	numbers := make([]string, len(values))
-	for i, value := range values {
-		if value == "" || value == "0" {
-			numbers[i] = "0"
-			continue
-		}
-		number, err := state.ParseXRPLNumber(value, scale, state.RoundToNearest)
-		if err != nil {
-			return nil, err
-		}
-		numbers[i] = fmt.Sprintf("%de%d", number.Mantissa(), number.Exponent())
-	}
-	return numbers, nil
 }

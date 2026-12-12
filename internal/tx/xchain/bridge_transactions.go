@@ -62,11 +62,11 @@ func (x *XChainCreateBridge) Preclaim(view tx.ReadOnlyLedgerView, config tx.Engi
 	if account == nil {
 		return ter.TerNO_ACCOUNT
 	}
-	reserve, ok := tx.AccountReserveForView(view, config, account, tx.ConfineOwnerCount(account.OwnerCount, 1))
+	reserve, ok := tx.AccountReserveAmountForView(view, config, account, tx.ConfineOwnerCount(account.OwnerCount, 1))
 	if !ok {
 		return ter.TecINTERNAL
 	}
-	if account.Balance < reserve {
+	if !tx.BalanceAtLeast(account.Balance, reserve) {
 		return ter.TecINSUFFICIENT_RESERVE
 	}
 	return ter.TesSUCCESS
@@ -104,13 +104,7 @@ func (x *XChainCreateBridge) Apply(ctx *tx.ApplyContext) ter.Result {
 			return ter.TecINTERNAL
 		}
 	}
-	bridgeSpecValue, err := bridgeValue(x.XChainBridge)
-	if err != nil {
-		return ter.TecINTERNAL
-	}
-	if err := bridge.SetXChainBridgeValue(bridgeSpecValue); err != nil {
-		return ter.TecINTERNAL
-	}
+	bridge.SetXChainBridge(bridgeMap(x.XChainBridge))
 	bridge.SetXChainClaimIDValue(0)
 	bridge.SetXChainAccountCreateCountValue(0)
 	bridge.SetXChainAccountClaimCountValue(0)
@@ -211,11 +205,11 @@ func (x *XChainCreateClaimID) Preclaim(view tx.ReadOnlyLedgerView, config tx.Eng
 	if account == nil {
 		return ter.TerNO_ACCOUNT
 	}
-	reserve, ok := tx.AccountReserveForView(view, config, account, tx.ConfineOwnerCount(account.OwnerCount, 1))
+	reserve, ok := tx.AccountReserveAmountForView(view, config, account, tx.ConfineOwnerCount(account.OwnerCount, 1))
 	if !ok {
 		return ter.TecINTERNAL
 	}
-	if account.Balance < reserve {
+	if !tx.BalanceAtLeast(account.Balance, reserve) {
 		return ter.TecINSUFFICIENT_RESERVE
 	}
 	return ter.TesSUCCESS
@@ -260,15 +254,9 @@ func (x *XChainCreateClaimID) Apply(ctx *tx.ApplyContext) ter.Result {
 	if err := claim.SetAccountValue(accountID); err != nil {
 		return ter.TecINTERNAL
 	}
-	bridgeSpecValue, err := bridgeValue(x.XChainBridge)
-	if err != nil {
-		return ter.TecINTERNAL
-	}
-	if err := claim.SetXChainBridgeValue(bridgeSpecValue); err != nil {
-		return ter.TecINTERNAL
-	}
+	claim.SetXChainBridge(bridgeMap(x.XChainBridge))
 	claim.SetXChainClaimIDValue(claimID)
-	otherChainSource, err := state.DecodeAccountID(x.OtherChainSource)
+	otherChainSource, err := tx.DecodeAccountIDField(x.OtherChainSource, x.hasOtherChainSource())
 	if err != nil {
 		return ter.TecINTERNAL
 	}

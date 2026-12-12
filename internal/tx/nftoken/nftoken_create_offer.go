@@ -60,6 +60,14 @@ func NewNFTokenCreateOffer(account, nftokenID string, amount tx.Amount) *NFToken
 	}
 }
 
+func (n *NFTokenCreateOffer) hasDestination() bool {
+	return n.FieldPresent("Destination", n.Destination != "")
+}
+
+func (n *NFTokenCreateOffer) hasOwner() bool {
+	return n.FieldPresent("Owner", n.Owner != "")
+}
+
 func (n *NFTokenCreateOffer) TxType() tx.Type {
 	return tx.TypeNFTokenCreateOffer
 }
@@ -96,7 +104,9 @@ func (n *NFTokenCreateOffer) Validate() error {
 func (n *NFTokenCreateOffer) PreflightRules(rules *amendment.Rules) error {
 	nftFlags := getNFTokenFlags(n.NFTokenID)
 	isSellOffer := n.GetFlags()&NFTokenCreateOfferFlagSellNFToken != 0
-	return tokenOfferCreatePreflight(rules, n.Account, n.Amount, n.Destination, n.Expiration, nftFlags, n.Owner, isSellOffer)
+	return tokenOfferCreatePreflight(rules, n.Account, n.Amount,
+		offerAccountValue(n.Destination, n.hasDestination()), n.Expiration,
+		nftFlags, offerAccountValue(n.Owner, n.hasOwner()), isSellOffer)
 }
 
 func (n *NFTokenCreateOffer) Flatten() (map[string]any, error) {
@@ -133,91 +143,127 @@ func (n *NFTokenCreateOffer) Preclaim(view tx.ReadOnlyLedgerView, config tx.Engi
 
 	isSellOffer := n.GetFlags()&NFTokenCreateOfferFlagSellNFToken != 0
 	ownerID := accountID
+	var buyOfferOwner *[20]byte
 	if !isSellOffer {
-		ownerID, err = state.DecodeAccountID(n.Owner)
+		ownerID, err = tx.DecodeAccountIDField(n.Owner, n.hasOwner())
 		if err != nil {
 			return ter.TemINVALID
 		}
+		buyOfferOwner = &ownerID
 	}
 	if _, _, _, found := findToken(view, ownerID, tokenID); !found {
 		return ter.TecNO_ENTRY
 	}
 
-	rules := config.RequireRules()
-	nftFlags := getNFTFlagsFromID(tokenID)
-	nftIssuerID := getNFTIssuer(tokenID)
-	var iouIssuerID [20]byte
+	token := offerToken{
+		issuer:      getNFTIssuer(tokenID),
+		flags:       getNFTFlagsFromID(tokenID),
+		transferFee: getNFTTransferFee(tokenID),
+	}
+	return tokenOfferCreatePreclaim(view, config, accountID, token, n.Amount,
+		offerAccountValue(n.Destination, n.hasDestination()), buyOfferOwner)
+}
 
-	if !n.Amount.IsNative() {
-		iouIssuerID, err = state.DecodeAccountID(n.Amount.Issuer)
+type offerToken struct {
+	issuer      [20]byte
+	flags       uint16
+	transferFee uint16
+}
+
+func tokenOfferCreatePreclaim(
+	view tx.ReadOnlyLedgerView,
+	config tx.EngineConfig,
+	accountID [20]byte,
+	token offerToken,
+	amount tx.Amount,
+	destination string,
+	buyOfferOwner *[20]byte,
+) ter.Result {
+	rules := config.RequireRules()
+	var amountIssuerID [20]byte
+
+	if !amount.IsNative() {
+		var err error
+		amountIssuerID, err = offerAmountIssuer(amount)
 		if err != nil {
 			return ter.TemINVALID
 		}
 
-		if nftFlags&NFTokenFlagTrustLine == 0 && getNFTTransferFee(tokenID) != 0 {
-			issuerExists, _ := view.Exists(keylet.Account(nftIssuerID))
+		if token.flags&NFTokenFlagTrustLine == 0 && token.transferFee != 0 {
+			issuerExists, _ := view.Exists(keylet.Account(token.issuer))
 			if !issuerExists {
 				return ter.TecNO_ISSUER
 			}
 
+			if amount.IsMPT() {
+				return ter.TefEXCEPTION
+			}
+
 			if rules.Enabled(amendment.FeatureNFTokenMintOffer) {
-				if nftIssuerID != iouIssuerID {
-					trustLineData, err := view.Read(keylet.Line(nftIssuerID, iouIssuerID, n.Amount.Currency))
+				if token.issuer != amountIssuerID {
+					trustLineData, err := view.Read(keylet.Line(token.issuer, amountIssuerID, amount.Currency))
 					if err != nil || trustLineData == nil {
 						return ter.TecNO_LINE
 					}
 				}
 			} else {
-				trustLineExists, _ := view.Exists(keylet.Line(nftIssuerID, iouIssuerID, n.Amount.Currency))
+				trustLineExists, _ := view.Exists(keylet.Line(token.issuer, amountIssuerID, amount.Currency))
 				if !trustLineExists {
 					return ter.TecNO_LINE
 				}
 			}
 
-			if tx.IsGlobalFrozen(view, n.Amount.Issuer) || tx.IsTrustlineFrozen(view, nftIssuerID, iouIssuerID, n.Amount.Currency) {
+			if tx.IsGlobalFrozen(view, amount.Issuer) || tx.IsTrustlineFrozen(view, token.issuer, amountIssuerID, amount.Currency) {
 				return ter.TecFROZEN
 			}
 		}
 	}
 
-	if nftIssuerID != accountID && nftFlags&NFTokenFlagTransferable == 0 {
-		issuerAccount, err := tx.ReadAccountRoot(view, nftIssuerID)
-		if err != nil || issuerAccount == nil || issuerAccount.NFTokenMinter != n.Account {
+	if token.issuer != accountID && token.flags&NFTokenFlagTransferable == 0 {
+		issuerAccount, err := tx.ReadAccountRoot(view, token.issuer)
+		if err != nil || issuerAccount == nil || issuerAccount.NFTokenMinter != state.EncodeAccountIDSafe(accountID) {
 			return ter.TefNFTOKEN_IS_NOT_TRANSFERABLE
 		}
 	}
 
-	if !n.Amount.IsNative() && !(rules.Enabled(amendment.FeatureFixCleanup3_4_0) && accountID == iouIssuerID) &&
-		(tx.IsGlobalFrozen(view, n.Amount.Issuer) || tx.IsTrustlineFrozen(view, accountID, iouIssuerID, n.Amount.Currency)) {
-		return ter.TecFROZEN
+	if !amount.IsNative() && !(rules.Enabled(amendment.FeatureFixCleanup3_4_0) && accountID == amountIssuerID) {
+		if amount.IsMPT() {
+			return ter.TefEXCEPTION
+		}
+		if tx.IsGlobalFrozen(view, amount.Issuer) || tx.IsTrustlineFrozen(view, accountID, amountIssuerID, amount.Currency) {
+			return ter.TecFROZEN
+		}
 	}
 
-	if !isSellOffer {
-		funds := tx.AccountFunds(view, accountID, n.Amount, true, config.ReserveBase, config.ReserveIncrement)
+	if buyOfferOwner != nil {
+		funds, result := offerAccountFunds(view, config, accountID, amount)
+		if result != ter.TesSUCCESS {
+			return result
+		}
 		if funds.Signum() <= 0 {
 			return ter.TecUNFUNDED_OFFER
 		}
 	}
 
-	if n.Destination != "" {
-		destinationID, err := state.DecodeAccountID(n.Destination)
+	if destination != "" {
+		destinationID, err := state.DecodeAccountID(destination)
 		if err != nil {
 			return ter.TemINVALID
 		}
-		destination, err := tx.ReadAccountRoot(view, destinationID)
+		destAccount, err := tx.ReadAccountRoot(view, destinationID)
 		if err != nil {
 			return ter.TefINTERNAL
 		}
-		if destination == nil {
+		if destAccount == nil {
 			return ter.TecNO_DST
 		}
-		if destination.Flags&state.LsfDisallowIncomingNFTokenOffer != 0 {
+		if destAccount.Flags&state.LsfDisallowIncomingNFTokenOffer != 0 {
 			return ter.TecNO_PERMISSION
 		}
 	}
 
-	if n.Owner != "" {
-		ownerAccount, err := tx.ReadAccountRoot(view, ownerID)
+	if buyOfferOwner != nil {
+		ownerAccount, err := tx.ReadAccountRoot(view, *buyOfferOwner)
 		if err != nil {
 			return ter.TefINTERNAL
 		}
@@ -229,10 +275,11 @@ func (n *NFTokenCreateOffer) Preclaim(view tx.ReadOnlyLedgerView, config tx.Engi
 		}
 	}
 
-	if !n.Amount.IsNative() && rules.Enabled(amendment.FeatureFixEnforceNFTokenTrustlineV2) {
-		if result := checkNFTTrustlineAuthorized(view, accountID, n.Amount.Currency, iouIssuerID); result != ter.TesSUCCESS {
-			return result
+	if !amount.IsNative() && rules.Enabled(amendment.FeatureFixEnforceNFTokenTrustlineV2) {
+		if amount.IsMPT() {
+			return ter.TefEXCEPTION
 		}
+		return checkNFTTrustlineAuthorized(view, accountID, amount.Currency, amountIssuerID, config)
 	}
 
 	return ter.TesSUCCESS
@@ -247,9 +294,6 @@ func (n *NFTokenCreateOffer) Apply(ctx *tx.ApplyContext) ter.Result {
 		"destination", n.Destination,
 	)
 
-	accountID := ctx.AccountID
-
-	// Parse token ID
 	tokenIDBytes, err := hex.DecodeString(n.NFTokenID)
 	if err != nil || len(tokenIDBytes) != 32 {
 		return ter.TemINVALID
@@ -259,64 +303,6 @@ func (n *NFTokenCreateOffer) Apply(ctx *tx.ApplyContext) ter.Result {
 	copy(tokenID[:], tokenIDBytes)
 
 	isSellOffer := n.GetFlags()&NFTokenCreateOfferFlagSellNFToken != 0
-
-	// For buy offers, check the buyer has enough XRP for reserve but do NOT
-	// escrow/deduct the offer amount. NFToken buy offers are unfunded promises
-	// — the buyer's balance is only checked, not held.
-	// Reference: rippled NFTokenUtils.cpp tokenOfferCreateApply — no balance deduction
-
-	sequence := n.GetCommon().SeqProxy()
-	offerKey := keylet.NFTokenOffer(accountID, sequence)
-
-	// Insert into owner's directory. The describe callback stamps sfOwner on
-	// a newly created owner-dir root/page (rippled describeOwnerDir, View.cpp:
-	// 1048); without it the SLE bytes (and CreatedNode NewFields) diverge.
-	ownerDirKey := keylet.OwnerDir(accountID)
-	dirResult, err := state.DirInsert(ctx.View, ownerDirKey, offerKey.Key, false, func(dir *state.DirectoryNode) {
-		dir.Owner = accountID
-	})
-	if err != nil {
-		return ter.TefINTERNAL
-	}
-	ownerNode := dirResult.Page
-
-	// Insert into NFTSells or NFTBuys directory. rippled stamps the offer
-	// directory root with sfFlags (lsfNFTokenSellOffers/BuyOffers) and
-	// sfNFTokenID via the describe callback (NFTokenUtils.cpp:1059-1063).
-	var tokenDirKey keylet.Keylet
-	dirFlags := lsfNFTokenBuyOffers
-	if isSellOffer {
-		tokenDirKey = keylet.NFTSells(tokenID)
-		dirFlags = lsfNFTokenSellOffers
-	} else {
-		tokenDirKey = keylet.NFTBuys(tokenID)
-	}
-	tokenDirResult, err := state.DirInsert(ctx.View, tokenDirKey, offerKey.Key, false, func(dir *state.DirectoryNode) {
-		dir.Flags = dirFlags
-		dir.NFTokenID = tokenID
-	})
-	if err != nil {
-		return ter.TefINTERNAL
-	}
-	offerNode := tokenDirResult.Page
-
-	// Serialize the offer with directory page numbers
-	offerData, err := serializeNFTokenOffer(n, accountID, tokenID, sequence, ownerNode, offerNode)
-	if err != nil {
-		return ctx.Internal("serializeNFTokenOffer", err)
-	}
-
-	if err := ctx.View.Insert(offerKey, offerData); err != nil {
-		return ctx.Internal("insert NFTokenOffer", err)
-	}
-
-	ctx.Account.OwnerCount++
-
-	// The offer adds an owned object; charge its reserve against the pre-fee
-	// balance so the source can still dip into the reserve to pay the fee.
-	if r := ctx.CheckReserveWithFee(ctx.Account.OwnerCount); r != ter.TesSUCCESS {
-		return r
-	}
-
-	return ter.TesSUCCESS
+	return tokenOfferCreateApply(ctx, tokenID, n.GetCommon().SeqProxy(), n.Amount,
+		offerAccountValue(n.Destination, n.hasDestination()), n.Expiration, isSellOffer)
 }

@@ -90,11 +90,11 @@ func (s MantissaScale) params() (minM, maxM uint64, rangeLog int) {
 	return 1_000_000_000_000_000, 9_999_999_999_999_999, 15
 }
 
-func MantissaScaleForRulesWithFixes(hasRules, singleAssetVault, lendingProtocol, fixCleanup320, fixCleanup330 bool) MantissaScale {
+func MantissaScaleForRulesWithFixes(hasRules, largeNumbers, fixCleanup320, fixCleanup330 bool) MantissaScale {
 	if !hasRules {
 		return MantissaScaleLarge330
 	}
-	if !singleAssetVault && !lendingProtocol {
+	if !largeNumbers {
 		return MantissaScaleSmall
 	}
 	if fixCleanup330 {
@@ -113,6 +113,7 @@ type NumberContext struct {
 	scale           MantissaScale
 	universalNumber bool
 	mptokensV2      bool
+	fixCleanup350   bool
 }
 
 // NewNumberContext returns a Number context fixed to scale and arithmetic
@@ -128,6 +129,15 @@ func NewNumberContext(scale MantissaScale, universalNumber bool) NumberContext {
 func (c NumberContext) WithMPTokensV2(enabled bool) NumberContext {
 	c.mptokensV2 = enabled
 	return c
+}
+
+func (c NumberContext) WithFixCleanup3_5_0(enabled bool) NumberContext {
+	c.fixCleanup350 = enabled
+	return c
+}
+
+func (c NumberContext) FixCleanup3_5_0Enabled() bool {
+	return c.fixCleanup350
 }
 
 // Scale returns the context's mantissa scale.
@@ -176,6 +186,14 @@ func (c NumberContext) FromAmount(amount Amount, mode RoundingMode) XRPLNumber {
 	if raw, ok := amount.MPTRaw(); ok {
 		return c.FromInt(raw, mode)
 	}
+	if raw, ok := amount.RawMPTValue(); ok {
+		// Legacy MPT arithmetic narrows the wire magnitude before applying its sign.
+		units := int64(raw.Magnitude)
+		if raw.Negative {
+			units = -units
+		}
+		return c.FromInt(units, mode)
+	}
 	return c.Number(amount.Mantissa(), amount.Exponent(), mode)
 }
 
@@ -190,7 +208,7 @@ func (c NumberContext) ToAmount(number XRPLNumber, prototype Amount, mode Roundi
 		}
 		return NewXRPAmountFromInt(drops)
 	}
-	if _, ok := prototype.MPTRaw(); ok {
+	if prototype.isIntegral() {
 		value := number.ToInt64WithMode(mode)
 		if prototype.IsMPT() {
 			return NewMPTAmountWithIssuanceID(value, prototype.Issuer, prototype.MPTIssuanceID())
@@ -214,8 +232,7 @@ func (c NumberContext) ToAmountWithNativeRounding(
 	prototype Amount,
 	nativeMode, ambientMode RoundingMode,
 ) Amount {
-	_, isIntegralToken := prototype.MPTRaw()
-	if prototype.IsNative() || isIntegralToken {
+	if prototype.isIntegral() {
 		return c.ToAmount(number, prototype, nativeMode)
 	}
 	return c.ToAmount(number, prototype, ambientMode)
@@ -438,13 +455,6 @@ func newNumber(mantissa int64, exponent int, scale MantissaScale, mode RoundingM
 	n := XRPLNumber{negative: neg, mantissa: m, exponent: exponent, scale: scale}
 	n.normalize(mode)
 	return n
-}
-
-// newXRPLNumberRaw builds a Number from an external (mantissa, exponent) without
-// normalizing. The scale is irrelevant because ToInt64WithMode reads the external view.
-func newXRPLNumberRaw(mantissa int64, exponent int) XRPLNumber {
-	neg, m := externalToInternal(mantissa)
-	return XRPLNumber{negative: neg, mantissa: m, exponent: exponent}
 }
 
 // newXRPLNumberRawUnsigned builds a positive Number from an unsigned mantissa
@@ -1186,8 +1196,10 @@ func (n XRPLNumber) String() string {
 			b.WriteByte('-')
 		}
 		b.WriteString(strconv.FormatUint(mantissa, 10))
-		b.WriteByte('e')
-		b.WriteString(strconv.Itoa(exponent))
+		if exponent != 0 {
+			b.WriteByte('e')
+			b.WriteString(strconv.Itoa(exponent))
+		}
 		return b.String()
 	}
 
@@ -1227,4 +1239,12 @@ func (n XRPLNumber) String() string {
 		b.WriteString(val[postFrom:postTo])
 	}
 	return b.String()
+}
+
+// MeetsLPTokenFloor compares the post-burn LP supply to the pool's geometric mean divided by 10,000.
+func MeetsLPTokenFloor(ctx NumberContext, supply, amount1, amount2 Amount) bool {
+	const mode = RoundToNearest
+	scaled := ctx.FromAmount(supply, mode).MulRounded(ctx.FromInt(10_000, mode), mode)
+	product := ctx.FromAmount(amount1, mode).MulRounded(ctx.FromAmount(amount2, mode), mode)
+	return product.Cmp(scaled.MulRounded(scaled, mode)) <= 0
 }

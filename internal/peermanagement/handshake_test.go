@@ -17,6 +17,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func defaultHandshakeConfig() HandshakeConfig {
+	return HandshakeConfig{
+		UserAgent:          "goXRPL/0.1.0",
+		EnableLedgerReplay: true,
+	}
+}
+
 func emptyHandshakeRequest() *http.Request {
 	return &http.Request{Header: make(http.Header)}
 }
@@ -32,7 +39,7 @@ func TestBuildHandshakeRequest(t *testing.T) {
 		sharedValue[i] = byte(i)
 	}
 
-	cfg := DefaultHandshakeConfig()
+	cfg := defaultHandshakeConfig()
 	cfg.UserAgent = "go-xrpl-test/1.0"
 
 	req, err := BuildHandshakeRequest(id, sharedValue, cfg)
@@ -79,7 +86,7 @@ func TestBuildHandshake_NetworkID(t *testing.T) {
 	for _, networkID := range []uint32{0, 1, 12345} {
 		value := strconv.FormatUint(uint64(networkID), 10)
 		t.Run(value, func(t *testing.T) {
-			cfg := DefaultHandshakeConfig()
+			cfg := defaultHandshakeConfig()
 			cfg.NetworkID = networkID
 			req, err := BuildHandshakeRequest(id, sharedValue, cfg)
 			require.NoError(t, err)
@@ -108,7 +115,7 @@ func TestBuildHandshakeResponse(t *testing.T) {
 		sharedValue[i] = byte(i)
 	}
 
-	cfg := DefaultHandshakeConfig()
+	cfg := defaultHandshakeConfig()
 	cfg.CrawlPublic = true
 
 	resp := BuildHandshakeResponse(emptyHandshakeRequest(), id, sharedValue, cfg, "")
@@ -141,7 +148,7 @@ func TestBuildHandshakeResponseMirrorsHTTPVersion(t *testing.T) {
 	request.ProtoMajor = 2
 	request.ProtoMinor = 0
 
-	resp := BuildHandshakeResponse(request, id, make([]byte, 32), DefaultHandshakeConfig(), "")
+	resp := BuildHandshakeResponse(request, id, make([]byte, 32), defaultHandshakeConfig(), "")
 	assert.Equal(t, request.Proto, resp.Proto)
 	assert.Equal(t, request.ProtoMajor, resp.ProtoMajor)
 	assert.Equal(t, request.ProtoMinor, resp.ProtoMinor)
@@ -196,7 +203,7 @@ func TestBuildHandshakeResponseNegotiatesFeatures(t *testing.T) {
 			if tc.offer != "" {
 				request.Header.Set(HeaderProtocolCtl, tc.offer)
 			}
-			cfg := DefaultHandshakeConfig()
+			cfg := defaultHandshakeConfig()
 			cfg.EnableCompression = tc.compression
 			cfg.EnableLedgerReplay = tc.ledgerReplay
 			cfg.EnableTxReduceRelay = tc.txReduceRelay
@@ -221,7 +228,7 @@ func TestProtocolCtlSerializationMatchesRippled(t *testing.T) {
 	assert.Equal(t, "compr=lz4;ledgerreplay=1;txrr=1;vprr=1;",
 		MakeFeaturesResponseHeader(request.Header, true, true, true, true))
 
-	cfg := DefaultHandshakeConfig()
+	cfg := defaultHandshakeConfig()
 	cfg.EnableCompression = false
 	cfg.EnableLedgerReplay = false
 	cfg.EnableTxReduceRelay = false
@@ -294,7 +301,7 @@ func TestInboundHandshakeStoresNegotiatedFeatures(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			request := emptyHandshakeRequest()
 			request.Header.Set(HeaderProtocolCtl, tt.offer)
-			cfg := DefaultHandshakeConfig()
+			cfg := defaultHandshakeConfig()
 			cfg.EnableCompression = tt.compression
 			cfg.EnableLedgerReplay = tt.replay
 			cfg.EnableTxReduceRelay = tt.txrr
@@ -329,7 +336,7 @@ func TestVerifyPeerHandshake(t *testing.T) {
 		sharedValue[i] = byte(i + 100)
 	}
 
-	cfg := DefaultHandshakeConfig()
+	cfg := defaultHandshakeConfig()
 
 	// Create response headers from remote
 	resp := BuildHandshakeResponse(emptyHandshakeRequest(), remoteId, sharedValue, cfg, "")
@@ -353,7 +360,7 @@ func TestVerifyPeerHandshake_MissingPublicKey(t *testing.T) {
 	headers := http.Header{}
 	headers.Set(HeaderSessionSignature, "dummysig")
 
-	_, err := VerifyPeerHandshake(headers, make([]byte, 32), "nLocalKey", DefaultHandshakeConfig())
+	_, err := VerifyPeerHandshake(headers, make([]byte, 32), "nLocalKey", defaultHandshakeConfig())
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "Public-Key")
 }
@@ -365,7 +372,7 @@ func TestVerifyPeerHandshake_MissingSignature(t *testing.T) {
 	headers := http.Header{}
 	headers.Set(HeaderPublicKey, remoteId.EncodedPublicKey())
 
-	_, err := VerifyPeerHandshake(headers, make([]byte, 32), "nLocalKey", DefaultHandshakeConfig())
+	_, err := VerifyPeerHandshake(headers, make([]byte, 32), "nLocalKey", defaultHandshakeConfig())
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "Session-Signature")
 }
@@ -407,7 +414,7 @@ func TestVerifyPeerHandshake_SelfConnection(t *testing.T) {
 	id, _ := NewIdentity()
 	sharedValue := make([]byte, 32)
 
-	cfg := DefaultHandshakeConfig()
+	cfg := defaultHandshakeConfig()
 	resp := BuildHandshakeResponse(emptyHandshakeRequest(), id, sharedValue, cfg, "")
 
 	// Try to verify with same identity (self-connection)
@@ -477,7 +484,7 @@ func TestVerifyPeerHandshake_NetworkID(t *testing.T) {
 	remoteID, err := NewIdentity()
 	require.NoError(t, err)
 	sharedValue := make([]byte, 32)
-	response := BuildHandshakeResponse(emptyHandshakeRequest(), remoteID, sharedValue, DefaultHandshakeConfig(), "")
+	response := BuildHandshakeResponse(emptyHandshakeRequest(), remoteID, sharedValue, defaultHandshakeConfig(), "")
 
 	const mismatch = "Peer is on a different network"
 	const invalid = "Invalid peer network identifier"
@@ -529,7 +536,7 @@ func TestVerifyPeerHandshake_NetworkID(t *testing.T) {
 			} else {
 				headers.Set(HeaderNetworkID, tt.remote)
 			}
-			cfg := DefaultHandshakeConfig()
+			cfg := defaultHandshakeConfig()
 			cfg.NetworkID = tt.local
 			pubKey, err := VerifyPeerHandshake(headers, sharedValue, localID.EncodedPublicKey(), cfg)
 			if tt.wantErr != "" {
@@ -558,7 +565,7 @@ func TestVerifyPeerHandshake_InvalidSignature(t *testing.T) {
 	sharedValue2 := make([]byte, 32)
 	sharedValue2[0] = 0xFF // Different shared value
 
-	cfg := DefaultHandshakeConfig()
+	cfg := defaultHandshakeConfig()
 
 	// Create response with sharedValue1
 	resp := BuildHandshakeResponse(emptyHandshakeRequest(), remoteId, sharedValue1, cfg, "")
@@ -703,7 +710,7 @@ func TestBuildHandshakeErrorResponse_OmitsBlankHeaders(t *testing.T) {
 func TestNetworkTime(t *testing.T) {
 	id, _ := NewIdentity()
 	sharedValue := make([]byte, 32)
-	cfg := DefaultHandshakeConfig()
+	cfg := defaultHandshakeConfig()
 
 	req, err := BuildHandshakeRequest(id, sharedValue, cfg)
 	require.NoError(t, err)
@@ -713,28 +720,19 @@ func TestNetworkTime(t *testing.T) {
 	assert.NotEmpty(t, netTime)
 }
 
-// TestDefaultHandshakeConfig tests default configuration values
-func TestDefaultHandshakeConfig(t *testing.T) {
-	cfg := DefaultHandshakeConfig()
-
-	assert.Equal(t, "goXRPL/0.1.0", cfg.UserAgent)
-	assert.Equal(t, uint32(0), cfg.NetworkID)
-	assert.False(t, cfg.CrawlPublic)
-}
-
 // TestCrawlHeader tests crawl header values
 func TestCrawlHeader(t *testing.T) {
 	id, _ := NewIdentity()
 	sharedValue := make([]byte, 32)
 
 	// Test private crawl
-	privateCfg := DefaultHandshakeConfig()
+	privateCfg := defaultHandshakeConfig()
 	privateCfg.CrawlPublic = false
 	privateReq, _ := BuildHandshakeRequest(id, sharedValue, privateCfg)
 	assert.Equal(t, "private", privateReq.Header.Get(HeaderCrawl))
 
 	// Test public crawl
-	publicCfg := DefaultHandshakeConfig()
+	publicCfg := defaultHandshakeConfig()
 	publicCfg.CrawlPublic = true
 	publicReq, _ := BuildHandshakeRequest(id, sharedValue, publicCfg)
 	assert.Equal(t, "public", publicReq.Header.Get(HeaderCrawl))
@@ -757,30 +755,6 @@ func TestFeatureString(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.expected, func(t *testing.T) {
 			assert.Equal(t, tt.expected, tt.feature.String())
-		})
-	}
-}
-
-// TestParseFeature tests parsing feature strings
-func TestParseFeature(t *testing.T) {
-	tests := []struct {
-		input    string
-		expected Feature
-		ok       bool
-	}{
-		{"compression", FeatureCompression, true},
-		{"reducerelay", FeatureReduceRelay, true},
-		{"unknown_feature", 0, false},
-		{"", 0, false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.input, func(t *testing.T) {
-			f, ok := ParseFeature(tt.input)
-			assert.Equal(t, tt.ok, ok)
-			if ok {
-				assert.Equal(t, tt.expected, f)
-			}
 		})
 	}
 }
@@ -817,14 +791,6 @@ func TestFeatureSetIntersect(t *testing.T) {
 	assert.True(t, intersection.Has(FeatureCompression))
 	assert.False(t, intersection.Has(FeatureReduceRelay))
 	assert.False(t, intersection.Has(FeatureLedgerReplay))
-}
-
-// TestDefaultFeatureSet tests the default feature set
-func TestDefaultFeatureSet(t *testing.T) {
-	fs := DefaultFeatureSet()
-
-	assert.True(t, fs.Has(FeatureCompression))
-	assert.True(t, fs.Has(FeatureReduceRelay))
 }
 
 // TestPeerCapabilities tests peer capabilities
@@ -1432,7 +1398,7 @@ func TestHandshake_InstanceCookie_DetectsSelfConnection(t *testing.T) {
 	require.NoError(t, err)
 
 	const cookie uint64 = 0xDEADBEEFCAFEBABE
-	cfg := DefaultHandshakeConfig()
+	cfg := defaultHandshakeConfig()
 	cfg.InstanceCookie = cookie
 
 	headers := buildAllHeadersRequest(t, id, cfg, nil)
@@ -1471,7 +1437,7 @@ func TestHandshake_ClosedLedgerHint_ReadableAfterHandshake(t *testing.T) {
 		parent[i] = byte(0xFF - i)
 	}
 
-	cfg := DefaultHandshakeConfig()
+	cfg := defaultHandshakeConfig()
 	cfg.LedgerHintProvider = func() (LedgerHints, bool) {
 		return LedgerHints{Closed: closed, Parent: parent}, true
 	}
@@ -1538,7 +1504,7 @@ func TestHandshake_RemoteIPSelfReported_MatchesTcpConn(t *testing.T) {
 	require.NoError(t, err)
 
 	publicIP := net.ParseIP("1.2.3.4")
-	cfg := DefaultHandshakeConfig()
+	cfg := defaultHandshakeConfig()
 	cfg.PublicIP = publicIP
 
 	socketIP := asSocketIP(t, publicIP)
@@ -1634,7 +1600,7 @@ func TestHandshake_AllHeaders_RoundTrip(t *testing.T) {
 
 	// Sender's HandshakeConfig: PublicIP = pA. Sender sees peer (B) at
 	// pB, so addAddressHeaders emits Remote-IP=pB, Local-IP=pA.
-	senderCfg := DefaultHandshakeConfig()
+	senderCfg := defaultHandshakeConfig()
 	senderCfg.InstanceCookie = 0x1234567890ABCDEF
 	senderCfg.ServerDomain = "validator.example.com"
 	senderCfg.PublicIP = pA
@@ -2052,7 +2018,7 @@ func TestWriteRawHandshakeRequest_EmitsAllNewHeaders(t *testing.T) {
 		closed[i] = byte(i)
 		parent[i] = byte(0x80 + i)
 	}
-	cfg := DefaultHandshakeConfig()
+	cfg := defaultHandshakeConfig()
 	cfg.InstanceCookie = 0xCAFEBABE12345678
 	cfg.ServerDomain = "example.com"
 	cfg.PublicIP = net.ParseIP("1.2.3.10")

@@ -3,11 +3,14 @@ package sponsor_test
 import (
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
+	"github.com/LeJamon/go-xrpl/internal/testing/escrow"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	checktx "github.com/LeJamon/go-xrpl/internal/tx/check"
 	sponsortx "github.com/LeJamon/go-xrpl/internal/tx/sponsor"
@@ -338,4 +341,28 @@ func TestSponsorshipObjectReserveUnitsAmendmentGate(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestSponsorshipTransferBytecodeEscrow(t *testing.T) {
+	env, owner, destination, sponsor, _ := sponsorEnv(t)
+	env.EnableFeature("SmartEscrow")
+	env.Close()
+	seq := env.Seq(owner)
+	create := escrow.EscrowCreate(owner, destination, jtx.XRP(5)).CancelTime(env.Now().Add(time.Minute)).Fee(2605).Build()
+	bytecode := strings.Repeat("AB", 501)
+	create.Bytecode = &bytecode
+	jtx.RequireTxSuccess(t, env.Submit(create))
+
+	budget := int32(2)
+	jtx.RequireTxSuccess(t, setSponsorship(env, sponsor, owner, 0, &budget))
+	object := keylet.Escrow(owner.ID, seq)
+	jtx.RequireTxSuccess(t, transferObject(env, owner, object, sponsor, sponsortx.SponsorshipTransferFlagCreate))
+	require.Equal(t, uint32(2), accountState(t, env, owner).SponsoredOwnerCount)
+	require.Equal(t, uint32(2), accountState(t, env, sponsor).SponsoringOwnerCount)
+	require.Zero(t, sponsorshipEntry(t, env, sponsor, owner).RemainingOwnerCount)
+
+	env.CloseToParentCloseTime(*create.CancelAfter + 1)
+	jtx.RequireTxSuccess(t, env.Submit(escrow.EscrowCancel(owner, owner, seq).Build()))
+	require.Zero(t, accountState(t, env, owner).SponsoredOwnerCount)
+	require.Zero(t, accountState(t, env, sponsor).SponsoringOwnerCount)
 }

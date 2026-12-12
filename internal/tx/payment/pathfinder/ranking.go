@@ -13,8 +13,6 @@ import (
 // liquidity, and length. Subtracts default path liquidity first.
 // Reference: rippled Pathfinder::computePathRanks()
 func (pf *Pathfinder) ComputePathRanks(maxPaths int) {
-	pf.pathRanks = nil
-
 	// Reference: rippled mRemainingAmount = convertAmount(mDstAmount, convert_all_)
 	// For convert_all_ (partial payments), use the largest possible amount
 	// to find maximum liquidity. Otherwise use the exact destination amount.
@@ -23,10 +21,21 @@ func (pf *Pathfinder) ComputePathRanks(maxPaths int) {
 		convertedAmount = largestAmount(pf.dstAmount)
 	}
 
+	pf.remainingAmount = pf.remainingAfterDefaultPath(convertedAmount)
+	pf.pathRanks = pf.rankPaths(maxPaths, pf.completePaths)
+}
+
+func (pf *Pathfinder) remainingAfterDefaultPath(convertedAmount tx.Amount) (remaining payment.EitherAmount) {
+	remaining = payment.ToEitherAmount(convertedAmount)
+	defer func() {
+		if recovered := recover(); recovered != nil && !payment.IsFlowArithmeticPanic(recovered) {
+			panic(recovered)
+		}
+	}()
 	// Try default path first to see how much it can deliver
 	// (empty paths = default path only)
 	defaultRC := payment.RippleCalculate(
-		pf.ledger,
+		payment.NewPaymentSandbox(pf.ledger),
 		pf.srcAccount, pf.dstAccount,
 		convertedAmount,
 		&pf.srcAmount,
@@ -39,16 +48,10 @@ func (pf *Pathfinder) ComputePathRanks(maxPaths int) {
 	)
 
 	// Calculate remaining amount needed after default path
-	pf.remainingAmount = payment.ToEitherAmount(convertedAmount)
 	if defaultRC.Result == ter.TesSUCCESS {
-		pf.remainingAmount = pf.remainingAmount.Sub(defaultRC.ActualOut)
-		if pf.remainingAmount.IsNegative() || pf.remainingAmount.IsZero() {
-			// Default path handles everything — no need for explicit paths
-			// Still rank them for informational purposes
-		}
+		remaining = remaining.SubWithNumberContext(defaultRC.ActualOut, pf.calculation.numberContext)
 	}
-
-	pf.rankPaths(maxPaths, pf.completePaths, pf.remainingAmount)
+	return remaining
 }
 
 // rankMinAmount computes the minimum useful destination amount used to probe
@@ -61,28 +64,19 @@ func (pf *Pathfinder) rankMinAmount(maxPaths int) tx.Amount {
 	if pf.convertAll {
 		return largestAmount(pf.dstAmount)
 	}
-	minAmount := pf.dstAmount
+	ctx := pf.calculation.numberContext
 	divisor := int64(maxPaths + 2)
-	if minAmount.IsNative() {
-		if drops := minAmount.Drops(); drops > 0 {
-			return state.NewXRPAmountFromInt(drops / divisor)
-		}
-		return minAmount
+	if value, ok := pf.dstAmount.MPTRaw(); ok {
+		return ctx.ToAmount(ctx.Int(value).Div(ctx.Int(divisor)), pf.dstAmount, state.RoundToNearest)
 	}
-	if !minAmount.IsZero() && !minAmount.IsNegative() {
-		return minAmount.DivWithNumberContext(
-			state.NewXRPAmountFromInt(divisor),
-			pf.calculation.numberContext,
-			false,
-		)
-	}
-	return minAmount
+	return ctx.DivideByInt(pf.dstAmount, divisor)
 }
 
 // rankPaths evaluates each path and builds the ranked list.
 // Reference: rippled Pathfinder::rankPaths()
-func (pf *Pathfinder) rankPaths(maxPaths int, paths [][]payment.PathStep, remainingAmount payment.EitherAmount) {
+func (pf *Pathfinder) rankPaths(maxPaths int, paths [][]payment.PathStep) []PathRank {
 	minAmount := pf.rankMinAmount(maxPaths)
+	ranks := make([]PathRank, 0, len(paths))
 
 	for i, path := range paths {
 		if len(path) == 0 {
@@ -94,7 +88,7 @@ func (pf *Pathfinder) rankPaths(maxPaths int, paths [][]payment.PathStep, remain
 			continue
 		}
 
-		pf.pathRanks = append(pf.pathRanks, PathRank{
+		ranks = append(ranks, PathRank{
 			Quality:   quality,
 			Length:    len(path),
 			Liquidity: liquidity,
@@ -104,8 +98,8 @@ func (pf *Pathfinder) rankPaths(maxPaths int, paths [][]payment.PathStep, remain
 
 	// Sort: quality ascending (lower=better), then liquidity descending,
 	// then length ascending, then index descending (tiebreaker)
-	sort.Slice(pf.pathRanks, func(i, j int) bool {
-		ri, rj := pf.pathRanks[i], pf.pathRanks[j]
+	sort.Slice(ranks, func(i, j int) bool {
+		ri, rj := ranks[i], ranks[j]
 		if !pf.convertAll && ri.Quality != rj.Quality {
 			return ri.Quality < rj.Quality
 		}
@@ -118,12 +112,21 @@ func (pf *Pathfinder) rankPaths(maxPaths int, paths [][]payment.PathStep, remain
 		}
 		return ri.Index > rj.Index // Higher index breaks ties
 	})
+	return ranks
 }
 
 // getPathLiquidity tests a path via RippleCalculate to determine its quality
 // and liquidity.
 // Reference: rippled Pathfinder::getPathLiquidity()
-func (pf *Pathfinder) getPathLiquidity(path []payment.PathStep, minAmount tx.Amount) (payment.EitherAmount, uint64, bool) {
+func (pf *Pathfinder) getPathLiquidity(path []payment.PathStep, minAmount tx.Amount) (liquidity payment.EitherAmount, rate uint64, ok bool) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if !payment.IsFlowArithmeticPanic(recovered) {
+				panic(recovered)
+			}
+			liquidity, rate, ok = payment.EitherAmount{}, 0, false
+		}
+	}()
 	// Wrap path in a path set
 	paths := [][]payment.PathStep{path}
 
@@ -132,7 +135,7 @@ func (pf *Pathfinder) getPathLiquidity(path []payment.PathStep, minAmount tx.Amo
 	testAmount := minAmount
 
 	rc := payment.RippleCalculate(
-		pf.ledger,
+		payment.NewPaymentSandbox(pf.ledger),
 		pf.srcAccount, pf.dstAccount,
 		testAmount,
 		&pf.srcAmount,
@@ -155,7 +158,7 @@ func (pf *Pathfinder) getPathLiquidity(path []payment.PathStep, minAmount tx.Amo
 
 	// Second pass: test for full remaining liquidity (unless convertAll)
 	if !pf.convertAll {
-		remaining := payment.ToEitherAmount(pf.dstAmount).Sub(rc.ActualOut)
+		remaining := payment.ToEitherAmount(pf.dstAmount).SubWithNumberContext(rc.ActualOut, pf.calculation.numberContext)
 		if !remaining.IsZero() && !remaining.IsNegative() {
 			remainingAmt := payment.FromEitherAmount(remaining)
 			extraRC := payment.RippleCalculate(
@@ -171,7 +174,7 @@ func (pf *Pathfinder) getPathLiquidity(path []payment.PathStep, minAmount tx.Amo
 				pf.calculationOptions()...,
 			)
 			if extraRC.Result == ter.TesSUCCESS {
-				totalLiquidity = totalLiquidity.Add(extraRC.ActualOut)
+				totalLiquidity = totalLiquidity.AddWithNumberContext(extraRC.ActualOut, pf.calculation.numberContext)
 			}
 		}
 	}
@@ -213,39 +216,12 @@ func largestAmount(amt tx.Amount) tx.Amount {
 // can cover the entire payment by itself.
 // Reference: rippled Pathfinder::getBestPaths()
 func (pf *Pathfinder) GetBestPaths(maxPaths int, extraPaths [][]payment.PathStep, srcIssuer [20]byte) (bestPaths [][]payment.PathStep, fullLiquidityPath []payment.PathStep) {
+	if len(pf.completePaths) == 0 && len(extraPaths) == 0 {
+		return nil, nil
+	}
 	issuerIsSender := pf.sourceIssue().IsXRP() || srcIssuer == pf.srcAccount
 
-	// Rank extra paths
-	var extraRanks []PathRank
-	if len(extraPaths) > 0 {
-		// Create a temporary pathfinder-like ranking
-		for i, path := range extraPaths {
-			if len(path) == 0 {
-				continue
-			}
-			minAmount := pf.rankMinAmount(maxPaths)
-			liquidity, quality, ok := pf.getPathLiquidity(path, minAmount)
-			if ok {
-				extraRanks = append(extraRanks, PathRank{
-					Quality:   quality,
-					Length:    len(path),
-					Liquidity: liquidity,
-					Index:     i,
-				})
-			}
-		}
-		sort.Slice(extraRanks, func(i, j int) bool {
-			ri, rj := extraRanks[i], extraRanks[j]
-			if !pf.convertAll && ri.Quality != rj.Quality {
-				return ri.Quality < rj.Quality
-			}
-			cmp := ri.Liquidity.Compare(rj.Liquidity)
-			if cmp != 0 {
-				return cmp > 0
-			}
-			return ri.Length < rj.Length
-		})
-	}
+	extraRanks := pf.rankPaths(maxPaths, extraPaths)
 
 	// Merge-iterate both ranked lists
 	// Reference: rippled Pathfinder::getBestPaths()
@@ -327,7 +303,9 @@ func (pf *Pathfinder) GetBestPaths(maxPaths int, extraPaths [][]payment.PathStep
 
 		if pathsLeft > 1 || (pathsLeft > 0 && rank.Liquidity.Compare(remaining) >= 0) {
 			bestPaths = append(bestPaths, finalPath)
-			remaining = remaining.Sub(rank.Liquidity)
+			if remaining.IsPositive() {
+				remaining = remaining.SubWithNumberContext(remaining.Min(rank.Liquidity), pf.calculation.numberContext)
+			}
 		} else if pathsLeft == 0 && rank.Liquidity.Compare(dstEither) >= 0 && fullLiquidityPath == nil {
 			fullLiquidityPath = finalPath
 		}

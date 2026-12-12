@@ -7,14 +7,10 @@ import (
 	"io"
 )
 
-// Per-MessageType payload-size caps applied during header validation before
-// allocating. Without these, a peer can claim MaxPayloadSize for any
-// type and force a 64MB allocation per claim — trivial OOM vector.
-// Values are ~10× typical observed traffic per known type.
 const (
-	smallMsgMax  = 64 * 1024       // 64 KiB
-	mediumMsgMax = 1 * 1024 * 1024 // 1 MiB
-	maxPingSize  = 1024
+	smallMsgMax    = 1024
+	maxPingSize    = 1024
+	endpointMsgMax = 128 << 10
 )
 
 // MaxPayloadSizeForType returns the largest payload a peer may claim
@@ -22,53 +18,15 @@ const (
 // Unknown types are bounded only by the universal protocol ceiling so a
 // newer peer can introduce message types without breaking older peers.
 func MaxPayloadSizeForType(t MessageType) uint32 {
-	return payloadSizeLimit(t)
+	if c, ok := codecFor(t); ok {
+		return c.maxPayload
+	}
+	return MaxMessageSize
 }
 
 func IsKnownMessageType(t MessageType) bool {
-	_, known := codecs[t]
+	_, known := codecFor(t)
 	return known
-}
-
-func payloadSizeLimit(t MessageType) uint32 {
-	switch t {
-	case TypeSquelch:
-		return 2048
-	case TypeEndpoints,
-		TypeStatusChange,
-		TypeProposeLedger,
-		TypeValidation,
-		TypeHaveSet,
-		TypeHaveTransactions,
-		TypeCluster:
-		return smallMsgMax
-	case TypeGetLedger,
-		TypeProofPathReq,
-		TypeReplayDeltaReq,
-		TypeTransaction:
-		return mediumMsgMax
-	case TypeProofPathResponse,
-		TypeReplayDeltaResponse:
-		return MaxMessageSize
-	case TypeManifests,
-		TypeValidatorListCollection,
-		TypeLedgerData,
-		TypeGetObjects,
-		TypeTransactions:
-		// Bulk response/broadcast types can legitimately approach
-		// rippled's single 64 MB protocol ceiling, which applies no
-		// per-type cap of its own: a TMLedgerData reply fills up to
-		// softMaxReplyNodes fat nodes, TMGetObjectByHash carries
-		// fetch-pack data on the same type as its queries, a full
-		// TMManifests batches every stored manifest unsplit, and a single
-		// TMValidatorListCollection blobs are bounded only
-		// by the ceiling. A tighter local cap would tear down a peer
-		// mid-sync, so these rely on the protocol ceiling (enforced in
-		// framing validation) rather than a stricter limit.
-		return MaxMessageSize
-	default:
-		return MaxMessageSize
-	}
 }
 
 const (
@@ -186,32 +144,44 @@ func encodeHeader(buf []byte, header Header) {
 	}
 }
 
+func headerSizeFromMarker(marker byte) (int, error) {
+	if marker&0x80 != 0 {
+		return HeaderSizeCompressed, nil
+	}
+	if marker&UncompressedFlagMask != 0 {
+		return 0, ErrInvalidHeader
+	}
+	return HeaderSizeUncompressed, nil
+}
+
 // DecodeHeader decodes a message header from the provided buffer.
 // The buffer must contain at least 6 bytes. If the message is compressed,
 // an additional 4 bytes will be read.
 func DecodeHeader(buf []byte) (*Header, error) {
-	if len(buf) < HeaderSizeUncompressed {
+	if len(buf) == 0 {
+		return nil, ErrTruncatedMessage
+	}
+	size, err := headerSizeFromMarker(buf[0])
+	if err != nil {
+		return nil, err
+	}
+	if len(buf) < size {
 		return nil, ErrTruncatedMessage
 	}
 
 	firstFour := binary.BigEndian.Uint32(buf[0:4])
 	algorithm := AlgorithmNone
-	if buf[0]&0x80 != 0 {
+	if size == HeaderSizeCompressed {
 		if buf[0]&CompressionReservedMask != 0 {
 			return nil, ErrInvalidHeader
 		}
 		algorithm = CompressionAlgorithm(buf[0] & CompressionFlagMask)
-	} else if buf[0]&UncompressedFlagMask != 0 {
-		return nil, ErrInvalidHeader
 	}
 
 	payloadSize := firstFour & MaxPayloadSize
 	msgType := MessageType(binary.BigEndian.Uint16(buf[4:6]))
 	uncompressedSize := payloadSize
 	if algorithm != AlgorithmNone {
-		if len(buf) < HeaderSizeCompressed {
-			return nil, ErrTruncatedMessage
-		}
 		uncompressedSize = binary.BigEndian.Uint32(buf[6:10])
 	}
 	header, err := newHeader(payloadSize, msgType, algorithm, uncompressedSize)
@@ -223,22 +193,24 @@ func DecodeHeader(buf []byte) (*Header, error) {
 
 // ReadHeader reads and validates exactly one message header.
 func ReadHeader(r io.Reader) (*Header, error) {
-	headerBuf := make([]byte, HeaderSizeCompressed)
-	if _, err := io.ReadFull(r, headerBuf[:HeaderSizeUncompressed]); err != nil {
+	var buf [HeaderSizeCompressed]byte
+	n, err := io.ReadAtLeast(r, buf[:HeaderSizeUncompressed], 1)
+	if err != nil {
 		return nil, fmt.Errorf("failed to read header: %w: %w", ErrTruncatedMessage, err)
 	}
-
-	if headerBuf[0]&0x80 != 0 {
-		if _, err := io.ReadFull(r, headerBuf[HeaderSizeUncompressed:HeaderSizeCompressed]); err != nil {
-			return nil, fmt.Errorf("failed to read compressed header: %w: %w", ErrTruncatedMessage, err)
-		}
-	}
-
-	header, err := DecodeHeader(headerBuf)
+	size, err := headerSizeFromMarker(buf[0])
 	if err != nil {
 		return nil, err
 	}
-	return header, nil
+	if n < size {
+		if _, err := io.ReadFull(r, buf[n:size]); err != nil {
+			if err == io.EOF && n != HeaderSizeUncompressed {
+				err = io.ErrUnexpectedEOF
+			}
+			return nil, fmt.Errorf("failed to read header: %w: %w", ErrTruncatedMessage, err)
+		}
+	}
+	return DecodeHeader(buf[:size])
 }
 
 // ReadPayload reads exactly the payload declared by a validated header.
@@ -281,6 +253,14 @@ func newHeader(
 	return header, nil
 }
 
+// TypeSizeError identifies a bounded frame that a peer can discard and continue reading.
+type TypeSizeError struct{ Header Header }
+
+func (e *TypeSizeError) Error() string {
+	return fmt.Sprintf("%s payload exceeds %d bytes", e.Header.MessageType, MaxPayloadSizeForType(e.Header.MessageType))
+}
+func (e *TypeSizeError) Unwrap() error { return ErrMessageTooLarge }
+
 func validateHeaderClaims(header Header) error {
 	switch header.Algorithm {
 	case AlgorithmNone:
@@ -305,22 +285,16 @@ func validateHeaderClaims(header Header) error {
 		return fmt.Errorf("%w: exceeds protocol max %d bytes",
 			ErrMessageTooLarge, MaxMessageSize)
 	}
+	if header.Compressed && uint64(header.UncompressedSize) > 255*uint64(header.PayloadSize) {
+		return fmt.Errorf("%w: invalid LZ4 expansion", ErrMessageTooLarge)
+	}
 	if header.MessageType == TypePing && uint64(header.UncompressedSize)+uint64(header.HeaderSize()) > maxPingSize {
 		return fmt.Errorf("%w: uncompressed ping with header exceeds %d bytes",
 			ErrMessageTooLarge, maxPingSize)
 	}
 
-	// Cap both the on-wire and uncompressed claims per message type
-	// BEFORE allocating so a tiny LZ4 frame cannot decompress into a
-	// giant slice.
-	maxSize := MaxPayloadSizeForType(header.MessageType)
-	if header.PayloadSize > maxSize {
-		return fmt.Errorf("%w: %d > %d for %s",
-			ErrMessageTooLarge, header.PayloadSize, maxSize, header.MessageType)
-	}
-	if header.Compressed && header.UncompressedSize > maxSize {
-		return fmt.Errorf("%w: uncompressed %d > %d for %s",
-			ErrMessageTooLarge, header.UncompressedSize, maxSize, header.MessageType)
+	if max(header.PayloadSize, header.UncompressedSize) > MaxPayloadSizeForType(header.MessageType) {
+		return &TypeSizeError{Header: header}
 	}
 	return nil
 }

@@ -594,7 +594,7 @@ func createHistoricalPostgresDatabase(t *testing.T, dsn string, version int) {
 	if _, err := db.ExecContext(ctx, `INSERT INTO ledgers (
 			ledger_hash, ledger_seq, prev_hash, total_coins, closing_time,
 			prev_closing_time, close_time_res, close_flags, account_set_hash, trans_set_hash
-		) VALUES ($1, 40, $2, 100, 10, 9, 1, 0, $1, $2)`,
+		) VALUES ($1, 40, $2, 100, 10, 9, 10, 0, $1, $2)`,
 		hash, parent); err != nil {
 		t.Fatal(err)
 	}

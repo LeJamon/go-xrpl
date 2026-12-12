@@ -82,6 +82,9 @@ type FeeSettingsJSON struct {
 	ReferenceFeeUnits     uint32  `json:"ReferenceFeeUnits"`
 	ReserveBase           uint64  `json:"ReserveBase"`
 	ReserveIncrement      uint64  `json:"ReserveIncrement"`
+	GasLimit              *uint32 `json:"GasLimit"`
+	BytecodeSizeLimit     *uint32 `json:"BytecodeSizeLimit"`
+	GasPrice              *uint32 `json:"GasPrice"`
 	BaseFeeDrops          *string `json:"BaseFeeDrops"`
 	ReserveBaseDrops      *string `json:"ReserveBaseDrops"`
 	ReserveIncrementDrops *string `json:"ReserveIncrementDrops"`
@@ -109,7 +112,7 @@ func (f *FeeSettingsJSON) UnmarshalJSON(data []byte) error {
 	for name, value := range fields {
 		switch name {
 		case "LedgerEntryType", "BaseFee", "Flags", "ReferenceFeeUnits", "ReserveBase",
-			"ReserveIncrement", "BaseFeeDrops", "ReserveBaseDrops", "ReserveIncrementDrops",
+			"ReserveIncrement", "GasLimit", "BytecodeSizeLimit", "GasPrice", "BaseFeeDrops", "ReserveBaseDrops", "ReserveIncrementDrops",
 			"LedgerIndex", "Sponsor", "PreviousTxnID", "PreviousTxnLgrSeq", "index":
 		default:
 			return fmt.Errorf("unknown FeeSettings field %q", name)
@@ -166,6 +169,20 @@ func (f *FeeSettingsJSON) UnmarshalJSON(data []byte) error {
 	} else if present {
 		decoded.ReserveIncrement = value
 	}
+	for name, target := range map[string]**uint32{
+		"GasLimit":          &decoded.GasLimit,
+		"BytecodeSizeLimit": &decoded.BytecodeSizeLimit,
+		"GasPrice":          &decoded.GasPrice,
+	} {
+		value, present, err := parseJSONUnsigned(fields, name, 10, 32)
+		if err != nil {
+			return err
+		}
+		if present {
+			parsed := uint32(value)
+			*target = &parsed
+		}
+	}
 	for name, target := range map[string]**string{
 		"BaseFeeDrops":          &decoded.BaseFeeDrops,
 		"ReserveBaseDrops":      &decoded.ReserveBaseDrops,
@@ -200,6 +217,9 @@ func (f FeeSettingsJSON) MarshalJSON() ([]byte, error) {
 		ReferenceFeeUnits     *uint32 `json:"ReferenceFeeUnits,omitempty"`
 		ReserveBase           *uint64 `json:"ReserveBase,omitempty"`
 		ReserveIncrement      *uint64 `json:"ReserveIncrement,omitempty"`
+		GasLimit              *uint32 `json:"GasLimit,omitempty"`
+		BytecodeSizeLimit     *uint32 `json:"BytecodeSizeLimit,omitempty"`
+		GasPrice              *uint32 `json:"GasPrice,omitempty"`
 		BaseFeeDrops          *string `json:"BaseFeeDrops,omitempty"`
 		ReserveBaseDrops      *string `json:"ReserveBaseDrops,omitempty"`
 		ReserveIncrementDrops *string `json:"ReserveIncrementDrops,omitempty"`
@@ -217,6 +237,9 @@ func (f FeeSettingsJSON) MarshalJSON() ([]byte, error) {
 		Sponsor:           f.Sponsor,
 		PreviousTxnID:     f.PreviousTxnID,
 		PreviousTxnLgrSeq: f.PreviousTxnLgrSeq,
+		GasLimit:          f.GasLimit,
+		BytecodeSizeLimit: f.BytecodeSizeLimit,
+		GasPrice:          f.GasPrice,
 		Index:             f.Index,
 	}
 	for name, source := range map[string]*string{
@@ -290,6 +313,7 @@ type GenesisConfig struct {
 	BaseFee          drops.XRPAmount
 	ReserveBase      drops.XRPAmount
 	ReserveIncrement drops.XRPAmount
+	SmartEscrowVotes drops.SmartEscrowVotes
 
 	// Amendments to enable (32-byte hashes)
 	Amendments [][32]byte
@@ -403,6 +427,10 @@ func (g *GenesisJSON) ToGenesisConfig() (*GenesisConfig, error) {
 		if err != nil {
 			return nil, err
 		}
+		config.SmartEscrowVotes, err = state.FeeSettings.smartEscrowVotes(slices.Contains(config.Amendments, amendment.FeatureSmartEscrow))
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	if len(state.Accounts) > 0 {
@@ -462,6 +490,9 @@ func (g *GenesisJSON) Validate() error {
 
 	if state.FeeSettings != nil {
 		if _, _, _, err := state.FeeSettings.fees(slices.Contains(amendments, amendment.FeatureXRPFees)); err != nil {
+			return err
+		}
+		if _, err := state.FeeSettings.smartEscrowVotes(slices.Contains(amendments, amendment.FeatureSmartEscrow)); err != nil {
 			return err
 		}
 	}
@@ -564,6 +595,34 @@ func (f *FeeSettingsJSON) fees(xrpFees bool) (drops.XRPAmount, drops.XRPAmount, 
 	return drops.NewXRPAmount(int64(baseFee)),
 		drops.NewXRPAmount(int64(f.ReserveBase)),
 		drops.NewXRPAmount(int64(f.ReserveIncrement)), nil
+}
+
+func (f *FeeSettingsJSON) smartEscrowVotes(enabled bool) (drops.SmartEscrowVotes, error) {
+	present := f.GasLimit != nil || f.BytecodeSizeLimit != nil || f.GasPrice != nil
+	if present && !enabled {
+		return drops.SmartEscrowVotes{}, errors.New("SmartEscrow fee settings require the SmartEscrow amendment")
+	}
+	if !enabled {
+		return drops.SmartEscrowVotes{}, nil
+	}
+	if f.GasLimit != nil {
+		if *f.GasLimit > drops.MaxGasLimit {
+			return drops.SmartEscrowVotes{}, fmt.Errorf("GasLimit out of range: %d", *f.GasLimit)
+		}
+	}
+	if f.BytecodeSizeLimit != nil {
+		if *f.BytecodeSizeLimit > drops.MaxBytecodeSizeLimit {
+			return drops.SmartEscrowVotes{}, fmt.Errorf("BytecodeSizeLimit out of range: %d", *f.BytecodeSizeLimit)
+		}
+	}
+	if f.GasPrice != nil && *f.GasPrice == 0 {
+		return drops.SmartEscrowVotes{}, errors.New("GasPrice must be at least 1")
+	}
+	return drops.SmartEscrowVotes{
+		GasLimit:          f.GasLimit,
+		BytecodeSizeLimit: f.BytecodeSizeLimit,
+		GasPrice:          f.GasPrice,
+	}, nil
 }
 
 func countSet(values ...bool) int {
@@ -791,18 +850,4 @@ func parseAmendmentHash(hexHash string) ([32]byte, error) {
 
 	copy(hash[:], bytes)
 	return hash, nil
-}
-
-// DefaultGenesisConfig returns a default genesis configuration matching rippled defaults.
-// Fee format is derived from amendments: legacy when XRPFees is absent, modern when present.
-func DefaultGenesisConfig() *GenesisConfig {
-	return &GenesisConfig{
-		TotalXRP:            100_000_000_000 * 1_000_000, // 100 billion XRP
-		CloseTimeResolution: 30,
-		BaseFee:             drops.NewXRPAmount(10), // 10 drops
-		ReserveBase:         drops.DropsPerXRP * 10, // 10 XRP
-		ReserveIncrement:    drops.DropsPerXRP * 2,  // 2 XRP
-		Amendments:          nil,
-		InitialAccounts:     nil, // Will use master passphrase account
-	}
 }

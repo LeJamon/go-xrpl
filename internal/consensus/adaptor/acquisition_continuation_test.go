@@ -61,7 +61,7 @@ func TestAcquisitionDiscoveryContinuesAfterPartialRequests(t *testing.T) {
 	require.Same(t, reply, events[0].data)
 	require.Equal(t, acquisitionWorkContinue, events[1].kind)
 	require.Nil(t, events[1].data)
-	require.Eventually(t, func() bool { return !lane.has(ledger) }, time.Second, time.Millisecond)
+	require.Eventually(t, func() bool { return !lane.has(ledger) }, progressTimeout, time.Millisecond)
 }
 
 func TestAcquisitionDiscoveryYieldPreservesPeerControl(t *testing.T) {
@@ -142,7 +142,7 @@ func TestAcquisitionDiscoveryWaitResumesAfterCheckpoint(t *testing.T) {
 			events := <-resumed
 			require.Len(t, events, 1)
 			require.Equal(t, acquisitionWorkContinue, events[0].kind)
-			require.Eventually(t, func() bool { return !lane.has(ledger) }, time.Second, time.Millisecond)
+			require.Eventually(t, func() bool { return !lane.has(ledger) }, progressTimeout, time.Millisecond)
 		})
 	}
 }
@@ -178,21 +178,9 @@ func TestAcquisitionReplyResumesAfterAutomaticCheckpoint(t *testing.T) {
 	case next := <-lane.results():
 		require.NoError(t, next.err)
 		close(next.ack)
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("remaining reply was parked despite reclaimed memory")
 	}
-}
-
-type failingAcquisitionWriteFamily struct {
-	shamap.Family
-	err error
-}
-
-func (f *failingAcquisitionWriteFamily) StoreBatch(ctx context.Context, entries []shamap.FlushEntry) error {
-	if f.err != nil {
-		return f.err
-	}
-	return f.Family.StoreBatch(ctx, entries)
 }
 
 func TestAcquisitionWriteFailureIsLocalFailure(t *testing.T) {
@@ -204,7 +192,14 @@ func TestAcquisitionWriteFailureIsLocalFailure(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			source := newWideWorkSource(t, 1)
 			fixture, base := newWantBaseWorkLedger(t, source, []uint64{7})
-			family := &failingAcquisitionWriteFamily{Family: backend.NewMemory()}
+			var writeErr error
+			store := backend.NewMemory()
+			family := &hookFamily{Family: store, storeBatch: func(ctx context.Context, entries []shamap.FlushEntry) error {
+				if writeErr != nil {
+					return writeErr
+				}
+				return store.StoreBatch(ctx, entries)
+			}}
 			ledger := inbound.New(fixture.Hash(), fixture.Seq(), 7, serveTestLogger(), inbound.WithFamily(family))
 			data := &message.LedgerData{InfoType: message.LedgerInfoBase, Nodes: base}
 			if !baseReply {
@@ -219,15 +214,14 @@ func TestAcquisitionWriteFailureIsLocalFailure(t *testing.T) {
 				}
 				require.NotEmpty(t, data.Nodes)
 			}
-			family.err = errors.New("write failed")
+			writeErr = errors.New("write failed")
 			result := processAcquisitionWork(t.Context(), ledger, []acquisitionWorkEvent{{
 				kind: acquisitionWorkData, peerID: 7, data: data,
 			}})
 			require.True(t, result.remove)
-			require.ErrorIs(t, result.persistenceErr, family.err)
+			require.ErrorIs(t, result.persistenceErr, writeErr)
 			require.ErrorIs(t, result.persistenceErr, inbound.ErrPersistence)
 			require.Equal(t, standardReplayFailurePersistence, result.failureClass)
-			require.Empty(t, result.badData)
 			require.False(t, result.complete)
 			require.False(t, ledger.IsComplete())
 		})
@@ -268,7 +262,7 @@ func TestAcquisitionRetainsPressuredReplyUntilWake(t *testing.T) {
 				defer lane.mu.Unlock()
 				batch := lane.pending[ledger]
 				return batch != nil && batch.waiting
-			}, time.Second, time.Millisecond)
+			}, progressTimeout, time.Millisecond)
 			if cancel {
 				require.True(t, lane.cancelLedger(ledger))
 			} else {
@@ -285,7 +279,7 @@ func TestAcquisitionRetainsPressuredReplyUntilWake(t *testing.T) {
 			require.Equal(t, 7, events[0].consumed)
 			require.Same(t, data, events[0].data)
 			require.Same(t, owner, events[0].owner)
-			require.Eventually(t, func() bool { return !lane.has(ledger) }, time.Second, time.Millisecond)
+			require.Eventually(t, func() bool { return !lane.has(ledger) }, progressTimeout, time.Millisecond)
 		})
 	}
 }

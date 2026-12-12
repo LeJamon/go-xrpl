@@ -4,10 +4,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"strings"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/serdes"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 const (
@@ -23,19 +23,10 @@ const (
 	pathSeparatorByte = 0xFF
 )
 
-// serializePathCurrency serializes a currency code for use in path steps.
-// Unlike serializeIssuedCurrencyCode, this allows "XRP" which serializes to 20 zero bytes.
-func serializePathCurrency(currency string) ([]byte, error) {
-	if currency == "XRP" {
-		return make([]byte, 20), nil
-	}
-	return serializeIssuedCurrencyCode(currency)
-}
-
 // PathSet is the binary codec for the PathSet field type — the set of payment
 // paths carried by a Payment transaction.
 type PathSet struct {
-	skipJSONArrayLimit bool
+	source fieldSource
 }
 
 // ErrInvalidPathSet is an error that's thrown when an invalid path set is provided.
@@ -67,7 +58,7 @@ func (p PathSet) FromJSON(json any) ([]byte, error) {
 
 	// rippled caps each inner path (STI_PATHSET) at maxSTParsedJSONArraySize as
 	// well as the outer array; the outer array is capped by checkJSONArraySize.
-	if !p.skipJSONArrayLimit {
+	if p.source == jsonFields {
 		for i, path := range outer {
 			if inner, ok := path.([]any); ok && len(inner) > MaxJSONArrayElements {
 				return nil, &JSONArrayTooLargeError{Field: fmt.Sprintf("Paths[%d]", i)}
@@ -75,11 +66,11 @@ func (p PathSet) FromJSON(json any) ([]byte, error) {
 		}
 	}
 
-	if !isPathSet(outer) {
+	if p.source == jsonFields && !isPathSet(outer) {
 		return nil, ErrInvalidPathSet
 	}
 
-	return newPathSet(outer)
+	return p.newPathSet(outer)
 }
 
 // ToJSON decodes a path set from a binary representation using a provided binary parser, then translates it to a JSON representation.
@@ -127,9 +118,6 @@ func (p PathSet) ToJSON(parser *serdes.BinaryParser, _ ...int) (any, error) {
 	}
 }
 
-// annotateStepType records a decoded step's type bitmask, mirroring the type byte
-// rippled stores ahead of each element. The bits are derived from the keys the
-// step carries, matching the type byte parsePathStep validated.
 func annotateStepType(step map[string]any) {
 	stepType := 0
 	if _, ok := step["account"]; ok {
@@ -182,7 +170,7 @@ const pathStepMaxLen = 1 + 20 + 24 + 20
 
 // newPathStep creates a path step from a map representation.
 // It generates a byte array representation of the path step, encoding account, currency, and issuer information as appropriate.
-func newPathStep(v map[string]any) ([]byte, error) {
+func (p PathSet) newPathStep(v map[string]any) ([]byte, error) {
 	out := make([]byte, 1, pathStepMaxLen)
 	dataType := 0x00
 
@@ -222,7 +210,7 @@ func newPathStep(v map[string]any) ([]byte, error) {
 		if !ok {
 			return nil, errors.New("path step: currency is not a string")
 		}
-		currency, err := serializePathCurrency(curr)
+		currency, err := encodeCurrencyCode(p.source.currencyText(curr))
 		if err != nil {
 			return nil, fmt.Errorf("path step: currency %q: %w", curr, err)
 		}
@@ -242,14 +230,17 @@ func newPathStep(v map[string]any) ([]byte, error) {
 		dataType |= typeIssuer
 	}
 
+	if dataType == 0 && p.source == jsonFields {
+		return nil, ErrInvalidPathSet
+	}
 	out[0] = byte(dataType)
 	return out, nil
 }
 
 // newPath constructs a path from a slice of path steps.
 // It generates a byte array representation of the path, encoding each path step in turn.
-func newPath(v []any) ([]byte, error) {
-	if len(v) == 0 {
+func (p PathSet) newPath(v []any) ([]byte, error) {
+	if len(v) == 0 && p.source == jsonFields {
 		return nil, ErrInvalidPathSet
 	}
 	b := make([]byte, 0, len(v)*pathStepMaxLen)
@@ -258,7 +249,7 @@ func newPath(v []any) ([]byte, error) {
 		if !ok {
 			return nil, errors.New("path: step is not a map[string]any")
 		}
-		encoded, err := newPathStep(stepMap)
+		encoded, err := p.newPathStep(stepMap)
 		if err != nil {
 			return nil, err
 		}
@@ -269,7 +260,7 @@ func newPath(v []any) ([]byte, error) {
 
 // newPathSet constructs a path set from a slice of paths.
 // It generates a byte array representation of the path set, encoding each path and adding path separators as appropriate.
-func newPathSet(v []any) ([]byte, error) {
+func (p PathSet) newPathSet(v []any) ([]byte, error) {
 	if len(v) == 0 {
 		return []byte{pathsetEndByte}, nil
 	}
@@ -279,7 +270,7 @@ func newPathSet(v []any) ([]byte, error) {
 		if !ok {
 			return nil, errors.New("path set: path is not a []any")
 		}
-		encoded, err := newPath(inner)
+		encoded, err := p.newPath(inner)
 		if err != nil {
 			return nil, err
 		}
@@ -311,7 +302,9 @@ func parsePathStep(parser *serdes.BinaryParser, dataType byte) (map[string]any, 
 		if err != nil {
 			return nil, err
 		}
-		step["account"] = account
+		if account != "" {
+			step["account"] = account
+		}
 	}
 	if dataType&typeCurrency != 0 {
 		bytes, err := parser.ReadBytes(20)
@@ -329,24 +322,29 @@ func parsePathStep(parser *serdes.BinaryParser, dataType byte) (map[string]any, 
 		if err != nil {
 			return nil, err
 		}
-		step["mpt_issuance_id"] = strings.ToUpper(hex.EncodeToString(bytes))
+		step["mpt_issuance_id"] = protocol.UpperHex(bytes)
 	}
 	if dataType&typeIssuer != 0 {
 		issuer, err := readAccountID(parser)
 		if err != nil {
 			return nil, err
 		}
-		step["issuer"] = issuer
+		if issuer != "" {
+			step["issuer"] = issuer
+		}
 	}
 
 	return step, nil
 }
 
-// readAccountID reads a 20-byte account id and encodes it as a classic address.
+// Zero is XRP's pseudo-account and is omitted from a decoded path.
 func readAccountID(parser *serdes.BinaryParser) (string, error) {
-	bytes, err := parser.ReadBytes(20)
+	accountBytes, err := parser.ReadBytes(20)
 	if err != nil {
 		return "", err
 	}
-	return addresscodec.Encode(bytes, []byte{addresscodec.AccountAddressPrefix}, addresscodec.AccountAddressLength)
+	if isAllZero(accountBytes) {
+		return "", nil
+	}
+	return addresscodec.Encode(accountBytes, []byte{addresscodec.AccountAddressPrefix}, addresscodec.AccountAddressLength)
 }

@@ -11,36 +11,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// panicEngine is a mockEngine whose OnProposal panics, standing in for any
-// latent panic reachable from a crafted peer frame (a manual byte parser,
-// SHAMap assembly, etc.). It lets the test drive a real dispatch path into a
-// panic rather than crafting a corrupt payload.
-type panicEngine struct {
-	mockEngine
-}
-
-func (p *panicEngine) OnProposal(*consensus.Proposal, uint64) error {
-	panic("simulated handler panic from a crafted frame")
-}
-
 // TestRouter_HandleMessage_RecoversHandlerPanic proves the dispatch boundary
 // swallows a panic reachable from a peer frame instead of taking down the
 // process, and charges the sender for bad data. Without the recover, a single
 // malformed frame would be a network-wide crash vector.
 func TestRouter_HandleMessage_RecoversHandlerPanic(t *testing.T) {
-	svc := newTestLedgerService(t)
-	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
-	require.NoError(t, err)
-	rs := &badDataRecordingSender{
-		recordingSender: recordingSender{peerSupportsReplay: true},
-	}
-	a := New(Config{
-		LedgerService: svc,
-		Sender:        rs,
-		Identity:      identity,
-	})
-	inbox := make(chan *peermanagement.InboundMessage, 8)
-	r := newTestRouter(&panicEngine{}, a, inbox)
+	engine := &mockEngine{onProposal: func(*consensus.Proposal, uint64) error {
+		panic("simulated handler panic from a crafted frame")
+	}}
+	f := newRouterFixture(t, withEngine(engine), withReplaySupport(), withUNL())
 
 	proposeSet := &message.ProposeSet{
 		ProposeSeq:     1,
@@ -53,16 +32,16 @@ func TestRouter_HandleMessage_RecoversHandlerPanic(t *testing.T) {
 	proposeSet.NodePubKey[0] = 0x02 // valid compressed key prefix
 
 	require.NotPanics(t, func() {
-		r.handleMessage(&peermanagement.InboundMessage{
+		f.router.handleMessage(&peermanagement.InboundMessage{
 			PeerID:  9,
 			Type:    message.TypeProposeLedger,
 			Payload: encodePayload(t, proposeSet),
 		})
 	}, "a panic from a frame handler must be recovered at the dispatch boundary")
 
-	calls := rs.getBadDataCalls()
+	calls := f.net.calls("IncPeerBadData")
 	require.Len(t, calls, 1, "a recovered frame panic must charge the sender exactly once")
-	assert.Equal(t, uint64(9), calls[0].peerID)
+	assert.Equal(t, uint64(9), calls[0].peer)
 	assert.Equal(t, "panic-dispatch", calls[0].reason)
 }
 
@@ -73,17 +52,17 @@ func TestRouter_HandleMessage_RecoversHandlerPanic(t *testing.T) {
 func TestRouter_RecoverFrame_ChargesStageLabel(t *testing.T) {
 	for _, stage := range []string{"dispatch", "transaction", "get_ledger"} {
 		t.Run(stage, func(t *testing.T) {
-			r, rs := makeRouterWithBadDataRecorder(t)
+			f := newRouterFixture(t, withReplaySupport(), withUNL())
 			msg := &peermanagement.InboundMessage{PeerID: 3, Type: message.TypeTransaction}
 
 			require.NotPanics(t, func() {
-				defer r.recoverFrame(msg, stage)
+				defer f.router.recoverFrame(msg, stage)
 				panic("boom")
 			})
 
-			calls := rs.getBadDataCalls()
+			calls := f.net.calls("IncPeerBadData")
 			require.Len(t, calls, 1)
-			assert.Equal(t, uint64(3), calls[0].peerID)
+			assert.Equal(t, uint64(3), calls[0].peer)
 			assert.Equal(t, "panic-"+stage, calls[0].reason)
 		})
 	}

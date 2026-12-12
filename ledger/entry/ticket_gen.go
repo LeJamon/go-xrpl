@@ -6,6 +6,7 @@
 package entry
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -29,6 +30,7 @@ type Ticket struct {
 	Flags             uint32
 	PreviousTxnID     string // Hash256 (uppercase hex)
 	PreviousTxnLgrSeq uint32
+	LedgerIndex       string // Hash256 (uppercase hex)
 	Sponsor           string // AccountID (base58)
 }
 
@@ -44,6 +46,7 @@ const (
 	ticketBitFlags
 	ticketBitPreviousTxnID
 	ticketBitPreviousTxnLgrSeq
+	ticketBitLedgerIndex
 	ticketBitSponsor
 )
 
@@ -87,6 +90,13 @@ func (t *Ticket) SetPreviousTxnLgrSeq(value uint32) {
 	t.PreviousTxnLgrSeq = value
 	t.dirty = true
 	t.present |= ticketBitPreviousTxnLgrSeq
+}
+
+// SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
+func (t *Ticket) SetLedgerIndex(value string) {
+	t.LedgerIndex = value
+	t.dirty = true
+	t.present |= ticketBitLedgerIndex
 }
 
 // SetSponsor assigns Sponsor and updates its serialized presence.
@@ -210,6 +220,37 @@ func (t *Ticket) GetPreviousTxnLgrSeq() (uint32, error) {
 // SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
 func (t *Ticket) SetPreviousTxnLgrSeqValue(value uint32) {
 	t.SetPreviousTxnLgrSeq(value)
+}
+
+// HasLedgerIndex reports whether LedgerIndex is present.
+func (t *Ticket) HasLedgerIndex() bool {
+	return t != nil && t.present&ticketBitLedgerIndex != 0
+}
+
+// ClearLedgerIndex removes LedgerIndex from the serialized entry.
+func (t *Ticket) ClearLedgerIndex() {
+	if t == nil {
+		return
+	}
+	t.LedgerIndex = ""
+	t.present &^= ticketBitLedgerIndex
+	t.dirty = true
+}
+
+// GetLedgerIndex returns the typed 256-bit hash.
+func (t *Ticket) GetLedgerIndex() ([32]byte, error) {
+	var result [32]byte
+	if t == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(t.LedgerIndex, "Ticket.LedgerIndex", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetLedgerIndexValue assigns a typed 256-bit hash.
+func (t *Ticket) SetLedgerIndexValue(value [32]byte) {
+	t.SetLedgerIndex(hashValueToString(value[:]))
 }
 
 // HasSponsor reports whether Sponsor is present.
@@ -366,6 +407,9 @@ func (t *Ticket) decode(data []byte, legacy bool) error {
 			case 5:
 				t.PreviousTxnID = val
 				t.present |= ticketBitPreviousTxnID
+			case 6:
+				t.LedgerIndex = val
+				t.present |= ticketBitLedgerIndex
 			default:
 				return newErrUnknownField("Ticket", typeCode, fieldCode)
 			}
@@ -414,6 +458,9 @@ func (t *Ticket) emitAll(out map[string]any, skipDefault bool) {
 	if t.present&ticketBitFlags != 0 && !(skipDefault && t.Flags == 0) {
 		out["Flags"] = t.Flags
 	}
+	if t.present&ticketBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(t.LedgerIndex)) {
+		out["LedgerIndex"] = t.LedgerIndex
+	}
 	if t.present&ticketBitSponsor != 0 && !(skipDefault && t.Sponsor == "") {
 		out["Sponsor"] = t.Sponsor
 	}
@@ -442,6 +489,7 @@ func (t *Ticket) EmitPreviousFields(prev Entry, out map[string]any) {
 	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, t.OwnerNode, prv.present&ticketBitOwnerNode, t.present&ticketBitOwnerNode)
 	emitIfChangedUint32(out, "TicketSequence", prv.TicketSequence, t.TicketSequence, prv.present&ticketBitTicketSequence, t.present&ticketBitTicketSequence)
 	emitIfChangedUint32(out, "Flags", prv.Flags, t.Flags, prv.present&ticketBitFlags, t.present&ticketBitFlags)
+	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, t.LedgerIndex, prv.present&ticketBitLedgerIndex, t.present&ticketBitLedgerIndex)
 	emitIfChangedString(out, "Sponsor", prv.Sponsor, t.Sponsor, prv.present&ticketBitSponsor, t.present&ticketBitSponsor)
 }
 
@@ -462,6 +510,9 @@ func (t *Ticket) EmitChangeOrigFields(out map[string]any) {
 	}
 	if t.present&ticketBitFlags != 0 {
 		out["Flags"] = t.Flags
+	}
+	if t.present&ticketBitLedgerIndex != 0 {
+		out["LedgerIndex"] = t.LedgerIndex
 	}
 	if t.present&ticketBitSponsor != 0 {
 		out["Sponsor"] = t.Sponsor
@@ -500,7 +551,7 @@ func (t *Ticket) PreviousTxn() (string, uint32) {
 }
 
 // ToMap returns the canonical JSON-map representation of the receiver,
-// suitable for binarycodec.EncodeBytes. Includes every present field —
+// suitable for binarycodec.EncodeDecodedFields. Includes every present field —
 // metadata-excluded fields (sMD_Never) too — plus the LedgerEntryType
 // header that every SLE blob carries.
 func (t *Ticket) ToMap() map[string]any {
@@ -525,6 +576,9 @@ func (t *Ticket) ToMap() map[string]any {
 	if t.present&ticketBitPreviousTxnLgrSeq != 0 {
 		out["PreviousTxnLgrSeq"] = t.PreviousTxnLgrSeq
 	}
+	if t.present&ticketBitLedgerIndex != 0 {
+		out["LedgerIndex"] = t.LedgerIndex
+	}
 	if t.present&ticketBitSponsor != 0 {
 		out["Sponsor"] = t.Sponsor
 	}
@@ -534,7 +588,24 @@ func (t *Ticket) ToMap() map[string]any {
 // Encode serializes the receiver to canonical XRPL binary. Legacy decode
 // aliases and non-canonical input ordering are emitted in canonical form.
 func (t *Ticket) Encode() ([]byte, error) {
-	if err := t.validateRequired(); err != nil {
+	if err := t.validateEncode(); err != nil {
+		return nil, err
+	}
+	if t.hasXAddress() {
+		return t.encodeViaMap()
+	}
+	data, err := t.appendBinary(make([]byte, 0, t.encodedSizeHint()))
+	if encodeParityCheck {
+		verifyEncodeParity(t, data, err)
+	}
+	return data, err
+}
+
+// encodeViaMap is the reference encoder: it serializes ToMap through
+// binarycodec.EncodeDecodedFields. It is kept as the differential-test oracle for the
+// direct binary writer.
+func (t *Ticket) encodeViaMap() ([]byte, error) {
+	if err := t.validateEncode(); err != nil {
 		return nil, err
 	}
 	out := t.ToMap()
@@ -544,7 +615,110 @@ func (t *Ticket) Encode() ([]byte, error) {
 	if t.present&ticketBitPreviousTxnLgrSeq == 0 {
 		out["PreviousTxnLgrSeq"] = uint32(0)
 	}
-	return binarycodec.EncodeBytes(out)
+	return binarycodec.EncodeDecodedFields(out)
+}
+
+// appendBinary appends the canonical binary form of the receiver to dst:
+// every present field, plus defaults for absent threading fields, in
+// (type code, field code) order.
+func (t *Ticket) appendBinary(dst []byte) ([]byte, error) {
+	var err error
+	dst = append(dst, 0x11, 0x00, 0x54)
+	if t.present&ticketBitFlags != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), t.Flags)
+	}
+	if t.present&ticketBitPreviousTxnLgrSeq != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), t.PreviousTxnLgrSeq)
+	} else {
+		dst = append(dst, 0x25, 0, 0, 0, 0)
+	}
+	if t.present&ticketBitTicketSequence != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x29), t.TicketSequence)
+	}
+	if t.present&ticketBitOwnerNode != 0 {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), t.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if t.present&ticketBitPreviousTxnID != 0 {
+		if dst, err = appendHash(append(dst, 0x55), t.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	} else {
+		dst = append(append(dst, 0x55), zeroHash[:]...)
+	}
+	if t.present&ticketBitLedgerIndex != 0 {
+		if dst, err = appendHash(append(dst, 0x56), t.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if t.present&ticketBitAccount != 0 {
+		if dst, err = appendAccountID(append(dst, 0x81), t.Account); err != nil {
+			return nil, err
+		}
+	}
+	if t.present&ticketBitSponsor != 0 {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), t.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+// encodedSizeHint is the encoded length of the receiver, short only by the
+// nested objects and arrays it does not estimate.
+func (t *Ticket) encodedSizeHint() int {
+	size := 41
+	if t.present&ticketBitFlags != 0 {
+		size += 5
+	}
+	if t.present&ticketBitTicketSequence != 0 {
+		size += 6
+	}
+	if t.present&ticketBitOwnerNode != 0 {
+		size += 9
+	}
+	if t.present&ticketBitLedgerIndex != 0 {
+		size += 33
+	}
+	if t.present&ticketBitAccount != 0 {
+		size += 1 + accountIDEncodedLen(t.Account)
+	}
+	if t.present&ticketBitSponsor != 0 {
+		size += 2 + accountIDEncodedLen(t.Sponsor)
+	}
+	return size
+}
+
+// hasXAddress reports whether a present top-level string value is an
+// X-address. The map encoder rewrites those, and may add a tag field, so such
+// entries are encoded through it.
+func (t *Ticket) hasXAddress() bool {
+	if t.present&ticketBitOwnerNode != 0 && isXAddress(t.OwnerNode) {
+		return true
+	}
+	if t.present&ticketBitPreviousTxnID != 0 && isXAddress(t.PreviousTxnID) {
+		return true
+	}
+	if t.present&ticketBitLedgerIndex != 0 && isXAddress(t.LedgerIndex) {
+		return true
+	}
+	if t.present&ticketBitAccount != 0 && isXAddress(t.Account) {
+		return true
+	}
+	if t.present&ticketBitSponsor != 0 && isXAddress(t.Sponsor) {
+		return true
+	}
+	return false
+}
+
+// validateEncode runs the checks shared by every encoder before any field is
+// serialized.
+func (t *Ticket) validateEncode() error {
+	if err := t.validateRequired(); err != nil {
+		return err
+	}
+	return nil
 }
 
 // Hash returns the SHAMap account-state leaf hash for this entry,

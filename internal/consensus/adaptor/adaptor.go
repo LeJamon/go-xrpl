@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/LeJamon/go-xrpl/drops"
+
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/amendmentvote"
@@ -23,7 +25,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
-	"github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/manifest"
 	txengine "github.com/LeJamon/go-xrpl/internal/tx/engine"
 )
 
@@ -57,10 +59,11 @@ type Adaptor struct {
 	// a few times per round, so RWMutex isn't justified.
 	mu sync.Mutex
 
-	ledgerService *service.Service
-	txLookup      openLedgerTxLookup
-	sender        consensusNetwork
-	identity      *ValidatorIdentity
+	ledgerService      *service.Service
+	txLookup           openLedgerTxLookup
+	sender             consensusNetwork
+	identity           *ValidatorIdentity
+	validatorManifests *manifest.Cache
 
 	// UNL: trusted validator public keys
 	trustedValidators []consensus.NodeID
@@ -133,20 +136,8 @@ type Adaptor struct {
 	// flapping when a flaky validator drops briefly.
 	trustedVotes *trustedVotes
 
-	// onTxSetRequested fires before every RequestTxSet broadcast so the router
-	// can re-arm its in-flight tx-set acquisition state. nil-safe.
-	onTxSetRequested func(consensus.TxSetID)
-
-	// onLedgerRequested turns the engine's exact wrong-LCL choice into a
-	// tracked consensus acquisition. nil keeps the direct-sender fallback used
-	// by standalone adaptors and focused tests.
-	onLedgerRequested func(consensus.LedgerID) error
-
-	// Set once by newRouter before the engine starts.
-	onLedgerSwitched func(seq uint32, hash, parentHash [32]byte, historyFloor uint32)
-	// Set once by newRouter before validation processing starts.
-	onLedgerFullyValidated func(seq uint32, hash [32]byte)
-	onLedgerBuilt          func(seq uint32, hash [32]byte)
+	// events is installed once by newRouter before the engine starts.
+	events ledgerEvents
 
 	// onTxSetBuilt fires when BuildTxSet caches a new tx set, so the overlay
 	// can broadcast mtHAVE_SET{tsHAVE} for it. nil-safe.
@@ -155,24 +146,19 @@ type Adaptor struct {
 	acceptWorkerMu sync.Mutex
 	acceptWorker   *ledgerAcceptWorker
 
-	// unlBlocked reports the validator-list aggregator's UNL lock-down flag.
-	// Wired at startup when publisher lists are configured; nil (no
-	// publishers) means never blocked. Written once before the engine
-	// starts, then only read.
-	unlBlocked func() bool
-	// quorumUnavailable reports whether publisher availability makes a safe
-	// validation quorum unachievable. It is distinct from the consensus
-	// participation lock-down when multiple publishers are configured.
+	// Validator-list hooks from Config; immutable after New, read without
+	// a.mu.
+	//
+	// unlBlocked reports the aggregator's UNL lock-down flag. quorumUnavailable
+	// is distinct from it when multiple publishers are configured.
+	unlBlocked        func() bool
 	quorumUnavailable func() bool
-
-	// refreshUNL re-evaluates the aggregator's trust view against the live
-	// clock (promote rotations, latch/clear the lock-down flag). Wired to
-	// the aggregator's Tick so consensus can drive it once per round —
-	// rippled refreshes via updateTrusted at every ledger close, but
-	// goXRPL's standalone 30s ticker leaves the flag stale for several
-	// rounds after a list lapses. nil (no publishers) means no-op. Same
-	// write-once-before-start lifetime as unlBlocked.
+	// refreshUNL is the aggregator's Tick, driven once per round so the
+	// lock-down flag tracks a lapsing list faster than the 30s ticker
+	// (rippled refreshes via updateTrusted at every ledger close).
 	refreshUNL func()
+	// listedFn resolves validator-list membership (Aggregator.IsListed).
+	listedFn func(consensus.NodeID) bool
 
 	// refreshInFlight single-flights RefreshUNLState's background refresh so
 	// per-round dispatches can't pile up goroutines if a tick runs slow.
@@ -181,10 +167,9 @@ type Adaptor struct {
 	// relayValidations is the operator's [relay_validations] stance.
 	// Immutable after New — read without a.mu.
 	relayValidations RelayValidationsPolicy
-
-	// listedFn resolves validator-list membership (Aggregator.IsListed).
-	// nil when no publisher trust is configured — nothing is listed.
-	listedFn func(consensus.NodeID) bool
+	// relayProposals is the operator's [relay_proposals] stance.
+	// Immutable after New — read without a.mu.
+	relayProposals RelayProposalsPolicy
 
 	// onTrustChanged publishes the matching trusted/quorum snapshot after
 	// every SetTrustedValidators swap. nil-safe.
@@ -243,6 +228,7 @@ func (a *Adaptor) replayBlocked() bool {
 // FeeVoteStance is this validator's desired fee structure. The Set fields
 // distinguish an explicit zero from an omitted configuration value.
 type FeeVoteStance struct {
+	SmartEscrow         drops.SmartEscrowVotes
 	BaseFee             uint64
 	ReserveBase         uint32
 	ReserveIncrement    uint32
@@ -297,12 +283,46 @@ func parseRelayValidationsPolicy(s string) RelayValidationsPolicy {
 	}
 }
 
+// RelayProposalsPolicy mirrors rippled's RELAY_UNTRUSTED_PROPOSALS tri-state,
+// set by the [relay_proposals] config key: relay verified proposals from
+// outside the UNL, relay trusted proposals only (default), or drop untrusted
+// proposals before signature verification.
+type RelayProposalsPolicy int
+
+const (
+	// RelayProposalsTrusted is rippled's default (RELAY_UNTRUSTED_PROPOSALS=0).
+	RelayProposalsTrusted RelayProposalsPolicy = iota
+	// RelayProposalsAll relays verified untrusted proposals without admitting
+	// them to the local consensus state.
+	RelayProposalsAll
+	// RelayProposalsDropUntrusted sheds untrusted proposals before verification.
+	RelayProposalsDropUntrusted
+)
+
+// parseRelayProposalsPolicy maps the [relay_proposals] config string
+// (case-insensitive; "" = default "trusted") to its policy. Unknown values
+// are rejected by config validation upstream; fall back to the default here.
+func parseRelayProposalsPolicy(s string) RelayProposalsPolicy {
+	switch strings.ToLower(s) {
+	case "all":
+		return RelayProposalsAll
+	case "drop_untrusted":
+		return RelayProposalsDropUntrusted
+	default:
+		return RelayProposalsTrusted
+	}
+}
+
 type Config struct {
 	LedgerService *service.Service
 	Sender        consensusNetwork
 	OnTxSetBuilt  func(consensus.TxSetID)
 	Identity      *ValidatorIdentity
-	Validators    []consensus.NodeID // UNL
+	// ValidatorManifests is the live cache used to invalidate local signing
+	// duties when the configured master is revoked or its signing key rotates.
+	// It is optional for seed-only and isolated test configurations.
+	ValidatorManifests *manifest.Cache
+	Validators         []consensus.NodeID // UNL
 	// ValidatorMasterKeys are the 33-byte master pubkeys index-aligned with
 	// Validators. Optional — required for NegativeUNL voting (which emits raw
 	// master pubkeys); nil skips NegativeUNL votes (bare-NodeID test fixtures).
@@ -321,6 +341,20 @@ type Config struct {
 	// RelayValidations is the operator's [relay_validations] stance; the
 	// zero value relays untrusted validations (rippled's default).
 	RelayValidations RelayValidationsPolicy
+	// RelayProposals is the operator's [relay_proposals] stance; the zero
+	// value relays trusted proposals only (rippled's default).
+	RelayProposals RelayProposalsPolicy
+
+	// Validator-list hooks, all nil when no publisher lists are configured.
+	// UNLBlocked reports the UNL lock-down (nil: never blocked).
+	UNLBlocked func() bool
+	// QuorumUnavailable reports that publisher availability makes a safe
+	// validation quorum unachievable (nil: never).
+	QuorumUnavailable func() bool
+	// RefreshUNL re-evaluates the list trust view (nil: no-op).
+	RefreshUNL func()
+	// Listed resolves list membership (nil: nothing is listed).
+	Listed func(consensus.NodeID) bool
 }
 
 // generateCookie returns a non-zero random 64-bit cookie. On a read error it
@@ -435,30 +469,36 @@ func New(cfg Config) *Adaptor {
 	}
 
 	a := &Adaptor{
-		ledgerService:     cfg.LedgerService,
-		txLookup:          txLookup,
-		sender:            sender,
-		identity:          cfg.Identity,
-		trustedValidators: cfg.Validators,
-		trustedSet:        trustedSet,
-		trustedMasterKeys: trustedMasterKeys,
-		operatingMode:     consensus.OpModeDisconnected,
-		stateAcct:         newStateAccounting(consensus.OpModeDisconnected, time.Now),
-		negUNLVoter:       negUNLVoter,
-		txSetCache:        newTxSetCache(),
-		peerLCLs:          make(map[uint64]consensus.LedgerID),
-		reqLedgerLast:     make(map[consensus.LedgerID]time.Time),
-		announcedSets:     make(map[consensus.TxSetID]struct{}),
-		onTxSetBuilt:      cfg.OnTxSetBuilt,
-		maxDisallowedSeq:  maxDisallowedSeq,
-		cookie:            cookie,
-		feeVote:           feeVote,
-		amendmentStances:  amendmentStances,
-		amendmentTable:    cfg.Table,
-		trustedVotes:      trustedVotes,
-		relayValidations:  cfg.RelayValidations,
-		logger:            logger,
-		acceptWorker:      newLedgerAcceptWorker(),
+		ledgerService:      cfg.LedgerService,
+		txLookup:           txLookup,
+		sender:             sender,
+		identity:           cfg.Identity,
+		validatorManifests: cfg.ValidatorManifests,
+		trustedValidators:  cfg.Validators,
+		trustedSet:         trustedSet,
+		trustedMasterKeys:  trustedMasterKeys,
+		operatingMode:      consensus.OpModeDisconnected,
+		stateAcct:          newStateAccounting(consensus.OpModeDisconnected, time.Now),
+		negUNLVoter:        negUNLVoter,
+		txSetCache:         newTxSetCache(),
+		peerLCLs:           make(map[uint64]consensus.LedgerID),
+		reqLedgerLast:      make(map[consensus.LedgerID]time.Time),
+		announcedSets:      make(map[consensus.TxSetID]struct{}),
+		onTxSetBuilt:       cfg.OnTxSetBuilt,
+		maxDisallowedSeq:   maxDisallowedSeq,
+		cookie:             cookie,
+		feeVote:            feeVote,
+		amendmentStances:   amendmentStances,
+		amendmentTable:     cfg.Table,
+		trustedVotes:       trustedVotes,
+		relayValidations:   cfg.RelayValidations,
+		relayProposals:     cfg.RelayProposals,
+		unlBlocked:         cfg.UNLBlocked,
+		quorumUnavailable:  cfg.QuorumUnavailable,
+		refreshUNL:         cfg.RefreshUNL,
+		listedFn:           cfg.Listed,
+		logger:             logger,
+		acceptWorker:       newLedgerAcceptWorker(),
 	}
 	if cfg.LedgerService != nil {
 		cfg.LedgerService.SetValidatedLedgerAgeClock(a.Now)
@@ -512,8 +552,9 @@ func (a *Adaptor) onValidatedLedger(seq uint32, hash, parentHash [32]byte) {
 }
 
 // SetValidationHistorian wires per-ledger trusted-validation lookups into the
-// adaptor; the engine calls it once after building its ValidationTracker.
-// Until set, GenerateNegativeUNLPseudoTx emits no votes.
+// adaptor; the engine, which is built from the adaptor, calls it once after
+// building its ValidationTracker. Until set, GenerateNegativeUNLPseudoTx emits
+// no votes.
 func (a *Adaptor) SetValidationHistorian(h consensus.ValidationHistorian) {
 	a.mu.Lock()
 	a.validationHistorian = h
@@ -644,42 +685,39 @@ func (a *Adaptor) UpdateRelaySlot(validatorKey []byte, originPeer uint64, seenPe
 	a.sender.UpdateRelaySlot(validatorKey, originPeer, seenPeers)
 }
 
-// SetOnTxSetRequested registers a callback invoked at the start of every
-// RequestTxSet, so the router can reset throttle/attempt bookkeeping on the
-// in-flight acquisition. Set once at startup; not concurrency-safe.
-func (a *Adaptor) SetOnTxSetRequested(cb func(consensus.TxSetID)) {
-	a.onTxSetRequested = cb
+// ledgerEvents are the router's hooks into consensus; a nil hook is skipped.
+type ledgerEvents struct {
+	// txSetRequested fires before every RequestTxSet broadcast so the router
+	// can re-arm its in-flight tx-set acquisition state.
+	txSetRequested func(consensus.TxSetID)
+	// ledgerRequested turns the engine's exact wrong-LCL choice into a tracked
+	// consensus acquisition. nil keeps the direct-sender fallback used by
+	// standalone adaptors and focused tests.
+	ledgerRequested      func(consensus.LedgerID) error
+	ledgerSwitched       func(seq uint32, hash, parentHash [32]byte, historyFloor uint32)
+	ledgerFullyValidated func(seq uint32, hash [32]byte)
+	ledgerBuilt          func(seq uint32, hash [32]byte)
 }
 
-func (a *Adaptor) SetOnLedgerRequested(cb func(consensus.LedgerID) error) {
-	a.onLedgerRequested = cb
-}
-
-func (a *Adaptor) setOnLedgerSwitched(cb func(uint32, [32]byte, [32]byte, uint32)) {
-	a.onLedgerSwitched = cb
-}
-
-func (a *Adaptor) setOnLedgerFullyValidated(cb func(uint32, [32]byte)) {
-	a.onLedgerFullyValidated = cb
-}
-
-func (a *Adaptor) setOnLedgerBuilt(cb func(uint32, [32]byte)) {
-	a.onLedgerBuilt = cb
+// setLedgerEvents is called by newRouter, which needs the adaptor built first;
+// it runs once before Start and is not concurrency-safe.
+func (a *Adaptor) setLedgerEvents(events ledgerEvents) {
+	a.events = events
 }
 
 func (a *Adaptor) RequestTxSet(id consensus.TxSetID) error {
 	if id == (consensus.TxSetID{}) {
 		return nil
 	}
-	if a.onTxSetRequested != nil {
-		a.onTxSetRequested(id)
+	if a.events.txSetRequested != nil {
+		a.events.txSetRequested(id)
 	}
 	return a.sender.RequestTxSet(id)
 }
 
 func (a *Adaptor) RequestLedger(id consensus.LedgerID) error {
-	if a.onLedgerRequested != nil {
-		return a.onLedgerRequested(id)
+	if a.events.ledgerRequested != nil {
+		return a.events.ledgerRequested(id)
 	}
 
 	// Each call is a BROADCAST TMGetLedger charged at every peer, and checkLedger
@@ -697,16 +735,6 @@ func (a *Adaptor) RequestLedger(id consensus.LedgerID) error {
 	a.reqLedgerLast[id] = now
 	a.reqLedgerMu.Unlock()
 	return a.sender.RequestLedger(id)
-}
-
-// EngineConfigForReplay returns the shared (non-per-ledger) tx.EngineConfig
-// for replaying a ledger anchored on parent (fees from parent's FeeSettings
-// SLE). The caller overrides the per-ledger fields from the target header.
-func (a *Adaptor) EngineConfigForReplay(parent *ledger.Ledger) tx.EngineConfig {
-	if a.ledgerService == nil {
-		return tx.EngineConfig{}
-	}
-	return a.ledgerService.EngineConfigForReplay(parent)
 }
 
 // GetParentLedgerForReplay returns the closed ledger at seq-1 (the anchor for
@@ -844,6 +872,12 @@ func (a *Adaptor) GetPendingTxs() [][]byte {
 		return nil
 	}
 	return a.ledgerService.OpenLedgerTxs()
+}
+
+func (a *Adaptor) RetryHeldTransactions() {
+	if a.ledgerService != nil {
+		a.ledgerService.RetryHeldTransactions()
+	}
 }
 
 // GetProposableTxs returns the tx set the node will propose this round.

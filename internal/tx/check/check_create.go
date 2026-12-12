@@ -48,13 +48,17 @@ func (c *CheckCreate) GetFlagsMask(rules *amendment.Rules) uint32 {
 	return tx.TfUniversalMask
 }
 
+func (c *CheckCreate) hasDestination() bool {
+	return c.FieldPresent("Destination", c.Destination != "")
+}
+
 func (c *CheckCreate) Validate() error {
 	if err := c.BaseTx.Validate(); err != nil {
 		return err
 	}
 
-	if c.Destination == "" {
-		return ter.Errorf(ter.TemDST_NEEDED, "Destination is required")
+	if !c.hasDestination() {
+		return tx.CheckDestRequired(c.Destination)
 	}
 
 	// Cannot create check to self
@@ -76,7 +80,7 @@ func (c *CheckCreate) Validate() error {
 	// Cannot use bad currency (XRP as IOU or null currency)
 	// Reference: CreateCheck.cpp L63-67
 	if !c.SendMax.IsNative() && !c.SendMax.IsMPT() {
-		if c.SendMax.Currency == "XRP" || c.SendMax.Currency == "\x00\x00\x00" || c.SendMax.Currency == "" {
+		if tx.IsBadCurrency(c.SendMax.Currency) || c.SendMax.Currency == "\x00\x00\x00" || c.SendMax.Currency == "" {
 			return ter.Errorf(ter.TemBAD_CURRENCY, "invalid currency")
 		}
 	}
@@ -116,31 +120,28 @@ func (c *CheckCreate) CheckExtraFeatures(rules *amendment.Rules) error {
 	return nil
 }
 
-// Apply implements preclaim + doApply matching rippled's CreateCheck.
-func (c *CheckCreate) Apply(ctx *tx.ApplyContext) ter.Result {
-	ctx.Log.Trace("check create apply",
-		"account", c.Account,
-		"destination", c.Destination,
-		"sendMax", c.SendMax,
-	)
-
-	// --- Preclaim checks ---
-
-	// Verify destination exists and is not a pseudo-account
-	// Reference: CreateCheck.cpp L85-90, L100-105
-	destAccount, destID, result := ctx.LookupDestination(c.Destination)
-	if result != ter.TesSUCCESS {
-		return result
+// Preclaim runs CheckCreate's ledger-aware checks, so a tecEXPIRED from an
+// already expired check is deferred on a retry pass instead of being committed
+// from Apply.
+func (c *CheckCreate) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) ter.Result {
+	accountID, err := state.DecodeAccountID(c.Account)
+	if err != nil {
+		return ter.TemBAD_SRC_ACCOUNT
 	}
-
-	// Check DisallowIncoming flag on destination
-	// Reference: CreateCheck.cpp L93-98
-	if destAccount.Flags&state.LsfDisallowIncomingCheck != 0 {
+	destID, err := tx.DecodeAccountIDField(c.Destination, c.hasDestination())
+	if err != nil {
+		return ter.TemINVALID
+	}
+	destAccount, err := tx.ReadAccountRoot(view, destID)
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	if destAccount == nil {
+		return ter.TecNO_DST
+	}
+	if destAccount.Flags&state.LsfDisallowIncomingCheck != 0 || destAccount.IsPseudoAccount() {
 		return ter.TecNO_PERMISSION
 	}
-
-	// Check RequireDestTag on destination
-	// Reference: CreateCheck.cpp L107-113
 	if destAccount.Flags&state.LsfRequireDestTag != 0 && c.DestinationTag == nil {
 		return ter.TecDST_TAG_NEEDED
 	}
@@ -150,35 +151,31 @@ func (c *CheckCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 		if err != nil {
 			return ter.TecOBJECT_NOT_FOUND
 		}
-		accountID := ctx.AccountID
 		issuerID := mptutil.Issuer(mptID)
 
 		for _, holderID := range [][20]byte{accountID, destID} {
 			if holderID == issuerID {
 				continue
 			}
-			if _, _, result := mptutil.ReadHolding(ctx.View, mptID, holderID); result != ter.TesSUCCESS && result != ter.TecNO_AUTH {
+			if _, _, result := mptutil.ReadHolding(view, mptID, holderID); result != ter.TesSUCCESS && result != ter.TecNO_AUTH {
 				return result
 			}
 		}
-		if mptutil.IsGlobalFrozen(ctx.View, mptID) ||
-			(accountID != issuerID && mptutil.IsFrozen(ctx.View, mptID, accountID)) ||
-			(destID != issuerID && mptutil.IsFrozen(ctx.View, mptID, destID)) {
+		if mptutil.IsGlobalFrozen(view, mptID) ||
+			(accountID != issuerID && mptutil.IsFrozen(view, mptID, accountID)) ||
+			(destID != issuerID && mptutil.IsFrozen(view, mptID, destID)) {
 			return ter.TecLOCKED
 		}
-		if result := mptutil.CanTransfer(ctx.View, mptID, accountID, destID); result != ter.TesSUCCESS {
+		if result := mptutil.CanTransfer(view, mptID, accountID, destID); result != ter.TesSUCCESS {
 			return result
 		}
 	} else if !c.SendMax.IsNative() {
-		// Reference: CreateCheck.cpp L116-161
 		issuerID, err := state.DecodeAccountID(c.SendMax.Issuer)
 		if err != nil {
 			return ter.TefINTERNAL
 		}
 
-		accountID := ctx.AccountID
-
-		frozen, err := tx.IsIOUFrozen(ctx.View, accountID, issuerID, c.SendMax.Currency)
+		frozen, err := tx.IsIOUFrozen(view, accountID, issuerID, c.SendMax.Currency)
 		if err != nil {
 			return ter.TefINTERNAL
 		}
@@ -186,10 +183,8 @@ func (c *CheckCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 			return ter.TecFROZEN
 		}
 
-		// Check destination trust line freeze (if dest is not issuer): check if
-		// the destination froze their own side (not issuer freeze).
-		// Reference: CreateCheck.cpp L146-159
-		frozen, err = tx.IsTrustlineFrozenBy(ctx.View, destID, issuerID, c.SendMax.Currency)
+		// The destination may have frozen its own side of the line.
+		frozen, err = tx.IsTrustlineFrozenBy(view, destID, issuerID, c.SendMax.Currency)
 		if err != nil {
 			return ter.TefINTERNAL
 		}
@@ -198,13 +193,23 @@ func (c *CheckCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 		}
 	}
 
-	// Check expiration
-	// Reference: CreateCheck.cpp L162-166
-	if tx.HasExpired(c.Expiration, ctx.Config.ParentCloseTime) {
+	if tx.HasExpired(c.Expiration, config.ParentCloseTime) {
 		return ter.TecEXPIRED
 	}
+	return ter.TesSUCCESS
+}
 
-	// --- doApply ---
+func (c *CheckCreate) Apply(ctx *tx.ApplyContext) ter.Result {
+	ctx.Log.Trace("check create apply",
+		"account", c.Account,
+		"destination", c.Destination,
+		"sendMax", c.SendMax,
+	)
+
+	destID, err := tx.DecodeAccountIDField(c.Destination, c.hasDestination())
+	if err != nil {
+		return ter.TemINVALID
+	}
 
 	// Reserve check: account must afford owner count + 1
 	// Reference: CreateCheck.cpp L181-186
@@ -234,10 +239,7 @@ func (c *CheckCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 	// Insert check into destination's owner directory (not self-send).
 	// Reference: CreateCheck.cpp L213-228
 	if destID != accountID {
-		destDirKey := keylet.OwnerDir(destID)
-		destResult, err := state.DirInsert(ctx.View, destDirKey, checkKey.Key, false, func(dir *state.DirectoryNode) {
-			dir.Owner = destID
-		})
+		destResult, err := state.DirInsertOwner(ctx.View, destID, checkKey.Key)
 		if err != nil {
 			ctx.Log.Error("check create: destination directory full", "error", err)
 			return ter.TecDIR_FULL
@@ -248,10 +250,7 @@ func (c *CheckCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 
 	// Insert check into owner's owner directory.
 	// Reference: CreateCheck.cpp L230-244
-	ownerDirKey := keylet.OwnerDir(accountID)
-	ownerResult, err := state.DirInsert(ctx.View, ownerDirKey, checkKey.Key, false, func(dir *state.DirectoryNode) {
-		dir.Owner = accountID
-	})
+	ownerResult, err := state.DirInsertOwner(ctx.View, accountID, checkKey.Key)
 	if err != nil {
 		ctx.Log.Error("check create: owner directory full", "error", err)
 		return ter.TecDIR_FULL

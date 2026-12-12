@@ -13,13 +13,25 @@ import (
 
 var ErrNilMessage = errors.New("cannot encode nil message")
 
-// msgCodec bundles the three operations every message type needs:
-// proto constructor, encoder, decoder. A missing table entry surfaces
-// as a single "unknown message type" at both encode and decode.
+// msgCodec describes one wire message type: its payload cap (applied to
+// both the on-wire and the uncompressed size before allocating), the
+// repeated root fields whose element count preflight bounds, and the
+// protobuf constructor, encoder and decoder.
 type msgCodec struct {
-	newProto func() pb.Message
-	encode   func(Message) (pb.Message, error)
-	decode   func(pb.Message) (Message, error)
+	maxPayload  uint32
+	collections []collectionLimit
+	newProto    func() pb.Message
+	encode      func(Message) (pb.Message, error)
+	decode      func(pb.Message) (Message, error)
+}
+
+func codecFor(t MessageType) (*msgCodec, bool) {
+	if int(t) < len(codecs) {
+		if c := codecs[t]; c != nil {
+			return c, true
+		}
+	}
+	return nil, false
 }
 
 // assertMessage type-asserts msg to the concrete type expected for its
@@ -135,12 +147,13 @@ func normalizeEnumWire(data []byte, descriptor protoreflect.MessageDescriptor) (
 	return normalized, nil
 }
 
-// codecs is the per-MessageType registry. Order in this map carries
-// no semantics — keep it sorted by MessageType constant order for
-// reviewer sanity.
-var codecs = map[MessageType]msgCodec{
+// codecs is the wire descriptor table, indexed by MessageType. A nil slot
+// is an unknown type: Encode and Decode reject it and framing bounds it
+// only by MaxMessageSize.
+var codecs = [...]*msgCodec{
 	TypeManifests: {
-		newProto: func() pb.Message { return &proto.TMManifests{} },
+		maxPayload: MaxConfiguredManifestPayload,
+		newProto:   func() pb.Message { return &proto.TMManifests{} },
 		encode: func(msg Message) (pb.Message, error) {
 			m, err := assertMessage[*Manifests](msg)
 			if err != nil {
@@ -150,11 +163,7 @@ var codecs = map[MessageType]msgCodec{
 			for i, manifest := range m.List {
 				list[i] = &proto.TMManifest{Stobject: requiredBytes(manifest.STObject)}
 			}
-			out := &proto.TMManifests{List: list}
-			if m.History {
-				out.History = pb.Bool(true)
-			}
-			return out, nil
+			return &proto.TMManifests{List: list}, nil
 		},
 		decode: func(pmsg pb.Message) (Message, error) {
 			p := pmsg.(*proto.TMManifests)
@@ -162,11 +171,13 @@ var codecs = map[MessageType]msgCodec{
 			for i, m := range p.List {
 				list[i] = Manifest{STObject: m.Stobject}
 			}
-			return &Manifests{List: list, History: p.GetHistory()}, nil
+			return &Manifests{List: list}, nil
 		},
 	},
 	TypePing: {
-		newProto: func() pb.Message { return &proto.TMPing{} },
+		// Header validation bounds ping by maxPingSize instead.
+		maxPayload: smallMsgMax,
+		newProto:   func() pb.Message { return &proto.TMPing{} },
 		encode: func(msg Message) (pb.Message, error) {
 			m, err := assertMessage[*Ping](msg)
 			if err != nil {
@@ -189,7 +200,8 @@ var codecs = map[MessageType]msgCodec{
 		},
 	},
 	TypeCluster: {
-		newProto: func() pb.Message { return &proto.TMCluster{} },
+		maxPayload: MaxMessageSize,
+		newProto:   func() pb.Message { return &proto.TMCluster{} },
 		encode: func(msg Message) (pb.Message, error) {
 			m, err := assertMessage[*Cluster](msg)
 			if err != nil {
@@ -247,7 +259,9 @@ var codecs = map[MessageType]msgCodec{
 		},
 	},
 	TypeEndpoints: {
-		newProto: func() pb.Message { return &proto.TMEndpoints{} },
+		maxPayload:  endpointMsgMax,
+		collections: []collectionLimit{{3, WireLimitEndpoints, maxEndpoints}},
+		newProto:    func() pb.Message { return &proto.TMEndpoints{} },
 		encode: func(msg Message) (pb.Message, error) {
 			m, err := assertMessage[*Endpoints](msg)
 			if err != nil {
@@ -275,7 +289,8 @@ var codecs = map[MessageType]msgCodec{
 		},
 	},
 	TypeTransaction: {
-		newProto: func() pb.Message { return &proto.TMTransaction{} },
+		maxPayload: 918744 + smallMsgMax,
+		newProto:   func() pb.Message { return &proto.TMTransaction{} },
 		encode: func(msg Message) (pb.Message, error) {
 			m, err := assertMessage[*Transaction](msg)
 			if err != nil {
@@ -305,7 +320,8 @@ var codecs = map[MessageType]msgCodec{
 		},
 	},
 	TypeGetLedger: {
-		newProto: func() pb.Message { return &proto.TMGetLedger{} },
+		maxPayload: 512 << 10,
+		newProto:   func() pb.Message { return &proto.TMGetLedger{} },
 		encode: func(msg Message) (pb.Message, error) {
 			m, err := assertMessage[*GetLedger](msg)
 			if err != nil {
@@ -359,7 +375,9 @@ var codecs = map[MessageType]msgCodec{
 		},
 	},
 	TypeLedgerData: {
-		newProto: func() pb.Message { return &proto.TMLedgerData{} },
+		maxPayload:  MaxMessageSize,
+		collections: []collectionLimit{{4, WireLimitLedgerData, maxLedgerDataNodes}},
+		newProto:    func() pb.Message { return &proto.TMLedgerData{} },
 		encode: func(msg Message) (pb.Message, error) {
 			m, err := assertMessage[*LedgerData](msg)
 			if err != nil {
@@ -427,39 +445,37 @@ var codecs = map[MessageType]msgCodec{
 		},
 	},
 	TypeProposeLedger: {
-		newProto: func() pb.Message { return &proto.TMProposeSet{} },
+		maxPayload: smallMsgMax,
+		newProto:   func() pb.Message { return &proto.TMProposeSet{} },
 		encode: func(msg Message) (pb.Message, error) {
 			m, err := assertMessage[*ProposeSet](msg)
 			if err != nil {
 				return nil, err
 			}
 			return &proto.TMProposeSet{
-				ProposeSeq:          pb.Uint32(m.ProposeSeq),
-				CurrentTxHash:       requiredBytes(m.CurrentTxHash),
-				NodePubKey:          requiredBytes(m.NodePubKey),
-				CloseTime:           pb.Uint32(m.CloseTime),
-				Signature:           requiredBytes(m.Signature),
-				Previousledger:      requiredBytes(m.PreviousLedger),
-				AddedTransactions:   m.AddedTransactions,
-				RemovedTransactions: m.RemovedTransactions,
+				ProposeSeq:     pb.Uint32(m.ProposeSeq),
+				CurrentTxHash:  requiredBytes(m.CurrentTxHash),
+				NodePubKey:     requiredBytes(m.NodePubKey),
+				CloseTime:      pb.Uint32(m.CloseTime),
+				Signature:      requiredBytes(m.Signature),
+				Previousledger: requiredBytes(m.PreviousLedger),
 			}, nil
 		},
 		decode: func(pmsg pb.Message) (Message, error) {
 			p := pmsg.(*proto.TMProposeSet)
 			return &ProposeSet{
-				ProposeSeq:          p.GetProposeSeq(),
-				CurrentTxHash:       p.GetCurrentTxHash(),
-				NodePubKey:          p.GetNodePubKey(),
-				CloseTime:           p.GetCloseTime(),
-				Signature:           p.GetSignature(),
-				PreviousLedger:      p.GetPreviousledger(),
-				AddedTransactions:   p.GetAddedTransactions(),
-				RemovedTransactions: p.GetRemovedTransactions(),
+				ProposeSeq:     p.GetProposeSeq(),
+				CurrentTxHash:  p.GetCurrentTxHash(),
+				NodePubKey:     p.GetNodePubKey(),
+				CloseTime:      p.GetCloseTime(),
+				Signature:      p.GetSignature(),
+				PreviousLedger: p.GetPreviousledger(),
 			}, nil
 		},
 	},
 	TypeStatusChange: {
-		newProto: func() pb.Message { return &proto.TMStatusChange{} },
+		maxPayload: smallMsgMax,
+		newProto:   func() pb.Message { return &proto.TMStatusChange{} },
 		encode: func(msg Message) (pb.Message, error) {
 			m, err := assertMessage[*StatusChange](msg)
 			if err != nil {
@@ -511,7 +527,8 @@ var codecs = map[MessageType]msgCodec{
 		},
 	},
 	TypeHaveSet: {
-		newProto: func() pb.Message { return &proto.TMHaveTransactionSet{} },
+		maxPayload: smallMsgMax,
+		newProto:   func() pb.Message { return &proto.TMHaveTransactionSet{} },
 		encode: func(msg Message) (pb.Message, error) {
 			m, err := assertMessage[*HaveTransactionSet](msg)
 			if err != nil {
@@ -532,7 +549,8 @@ var codecs = map[MessageType]msgCodec{
 		},
 	},
 	TypeValidation: {
-		newProto: func() pb.Message { return &proto.TMValidation{} },
+		maxPayload: 64 << 10,
+		newProto:   func() pb.Message { return &proto.TMValidation{} },
 		encode: func(msg Message) (pb.Message, error) {
 			m, err := assertMessage[*Validation](msg)
 			if err != nil {
@@ -546,7 +564,9 @@ var codecs = map[MessageType]msgCodec{
 		},
 	},
 	TypeGetObjects: {
-		newProto: func() pb.Message { return &proto.TMGetObjectByHash{} },
+		maxPayload:  MaxMessageSize,
+		newProto:    func() pb.Message { return &proto.TMGetObjectByHash{} },
+		collections: []collectionLimit{{6, WireLimitGetObjects, maxGetObjects}},
 		encode: func(msg Message) (pb.Message, error) {
 			m, err := assertMessage[*GetObjectByHash](msg)
 			if err != nil {
@@ -555,12 +575,10 @@ var codecs = map[MessageType]msgCodec{
 			objects := make([]*proto.TMIndexedObject, len(m.Objects))
 			for i, o := range m.Objects {
 				objects[i] = &proto.TMIndexedObject{
-					Hash:   o.Hash,
-					NodeID: o.NodeID,
-					Index:  o.Index,
-					Data:   o.Data,
+					Hash: o.Hash,
+					Data: o.Data,
 				}
-				if o.LedgerSeq != 0 {
+				if o.HasLedgerSeq() {
 					objects[i].LedgerSeq = pb.Uint32(o.LedgerSeq)
 				}
 			}
@@ -571,9 +589,6 @@ var codecs = map[MessageType]msgCodec{
 				LedgerHash: m.LedgerHash,
 				Objects:    objects,
 			}
-			if m.Fat {
-				out.Fat = pb.Bool(true)
-			}
 			return out, nil
 		},
 		decode: func(pmsg pb.Message) (Message, error) {
@@ -581,24 +596,24 @@ var codecs = map[MessageType]msgCodec{
 			objects := make([]IndexedObject, len(p.Objects))
 			for i, o := range p.Objects {
 				objects[i] = IndexedObject{
-					Hash:      o.GetHash(),
-					NodeID:    o.GetNodeID(),
-					Index:     o.GetIndex(),
-					Data:      o.GetData(),
-					LedgerSeq: o.GetLedgerSeq(),
+					Hash:         o.GetHash(),
+					Data:         o.GetData(),
+					LedgerSeq:    o.GetLedgerSeq(),
+					LedgerSeqSet: o.LedgerSeq != nil,
 				}
 			}
 			return &GetObjectByHash{
 				ObjType:    ObjectType(p.GetType()),
 				Query:      p.GetQuery(),
 				LedgerHash: p.GetLedgerHash(),
-				Fat:        p.GetFat(),
-				Objects:    objects,
+
+				Objects: objects,
 			}, nil
 		},
 	},
 	TypeSquelch: {
-		newProto: func() pb.Message { return &proto.TMSquelch{} },
+		maxPayload: smallMsgMax,
+		newProto:   func() pb.Message { return &proto.TMSquelch{} },
 		encode: func(msg Message) (pb.Message, error) {
 			m, err := assertMessage[*Squelch](msg)
 			if err != nil {
@@ -623,7 +638,9 @@ var codecs = map[MessageType]msgCodec{
 		},
 	},
 	TypeValidatorListCollection: {
-		newProto: func() pb.Message { return &proto.TMValidatorListCollection{} },
+		maxPayload:  MaxMessageSize,
+		collections: []collectionLimit{{3, WireLimitValidatorBlobs, maxValidatorBlobs}},
+		newProto:    func() pb.Message { return &proto.TMValidatorListCollection{} },
 		encode: func(msg Message) (pb.Message, error) {
 			m, err := assertMessage[*ValidatorListCollection](msg)
 			if err != nil {
@@ -661,7 +678,8 @@ var codecs = map[MessageType]msgCodec{
 		},
 	},
 	TypeProofPathReq: {
-		newProto: func() pb.Message { return &proto.TMProofPathRequest{} },
+		maxPayload: smallMsgMax,
+		newProto:   func() pb.Message { return &proto.TMProofPathRequest{} },
 		encode: func(msg Message) (pb.Message, error) {
 			m, err := assertMessage[*ProofPathRequest](msg)
 			if err != nil {
@@ -684,7 +702,9 @@ var codecs = map[MessageType]msgCodec{
 		},
 	},
 	TypeProofPathResponse: {
-		newProto: func() pb.Message { return &proto.TMProofPathResponse{} },
+		collections: []collectionLimit{{5, WireLimitProofPath, 65}},
+		maxPayload:  4 << 20,
+		newProto:    func() pb.Message { return &proto.TMProofPathResponse{} },
 		encode: func(msg Message) (pb.Message, error) {
 			m, err := assertMessage[*ProofPathResponse](msg)
 			if err != nil {
@@ -721,7 +741,8 @@ var codecs = map[MessageType]msgCodec{
 		},
 	},
 	TypeReplayDeltaReq: {
-		newProto: func() pb.Message { return &proto.TMReplayDeltaRequest{} },
+		maxPayload: smallMsgMax,
+		newProto:   func() pb.Message { return &proto.TMReplayDeltaRequest{} },
 		encode: func(msg Message) (pb.Message, error) {
 			m, err := assertMessage[*ReplayDeltaRequest](msg)
 			if err != nil {
@@ -735,7 +756,8 @@ var codecs = map[MessageType]msgCodec{
 		},
 	},
 	TypeReplayDeltaResponse: {
-		newProto: func() pb.Message { return &proto.TMReplayDeltaResponse{} },
+		maxPayload: MaxMessageSize,
+		newProto:   func() pb.Message { return &proto.TMReplayDeltaResponse{} },
 		encode: func(msg Message) (pb.Message, error) {
 			m, err := assertMessage[*ReplayDeltaResponse](msg)
 			if err != nil {
@@ -767,7 +789,9 @@ var codecs = map[MessageType]msgCodec{
 		},
 	},
 	TypeHaveTransactions: {
-		newProto: func() pb.Message { return &proto.TMHaveTransactions{} },
+		collections: []collectionLimit{{1, WireLimitTransactions, maxTransactions}},
+		maxPayload:  512 << 10,
+		newProto:    func() pb.Message { return &proto.TMHaveTransactions{} },
 		encode: func(msg Message) (pb.Message, error) {
 			m, err := assertMessage[*HaveTransactions](msg)
 			if err != nil {
@@ -781,7 +805,9 @@ var codecs = map[MessageType]msgCodec{
 		},
 	},
 	TypeTransactions: {
-		newProto: func() pb.Message { return &proto.TMTransactions{} },
+		maxPayload:  MaxMessageSize,
+		collections: []collectionLimit{{1, WireLimitTransactions, maxTransactions}},
+		newProto:    func() pb.Message { return &proto.TMTransactions{} },
 		encode: func(msg Message) (pb.Message, error) {
 			m, err := assertMessage[*Transactions](msg)
 			if err != nil {
@@ -843,7 +869,7 @@ func typeOfMessage(msg Message) (MessageType, error) {
 }
 
 func encode(msg Message, msgType MessageType) ([]byte, error) {
-	c, ok := codecs[msgType]
+	c, ok := codecFor(msgType)
 	if !ok {
 		return nil, fmt.Errorf("unknown message type: %d", msgType)
 	}
@@ -866,13 +892,17 @@ func encode(msg Message, msgType MessageType) ([]byte, error) {
 
 // Decode decodes a message from bytes using protobuf.
 func Decode(msgType MessageType, data []byte) (Message, error) {
-	c, ok := codecs[msgType]
+	c, ok := codecFor(msgType)
 	if !ok {
 		return nil, fmt.Errorf("unknown message type: %d", msgType)
 	}
 	if err := Preflight(msgType, data); err != nil {
 		return nil, fmt.Errorf("failed to preflight: %w", err)
 	}
+	return c.decodePayload(data)
+}
+
+func (c *msgCodec) decodePayload(data []byte) (Message, error) {
 	pmsg := c.newProto()
 	normalized, err := normalizeEnumWire(data, pmsg.ProtoReflect().Descriptor())
 	if err != nil {

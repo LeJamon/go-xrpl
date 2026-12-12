@@ -22,7 +22,7 @@ const maxNestingDepth = 10
 // and complex structures of the Ripple protocol.
 type STObject struct {
 	binarySerializer   *serdes.BinarySerializer
-	skipJSONArrayLimit bool
+	source             fieldSource
 	innerTemplateField string
 }
 
@@ -31,11 +31,16 @@ func NewSTObject(bs *serdes.BinarySerializer) *STObject {
 	return &STObject{binarySerializer: bs}
 }
 
+// NewDecodedSTObject encodes fields materialized from binary, including reserved currencies.
+func NewDecodedSTObject(bs *serdes.BinarySerializer) *STObject {
+	return &STObject{binarySerializer: bs, source: decodedFields}
+}
+
 // NewTrustedSTObject returns an STObject for protocol objects constructed by
 // trusted internal code. It preserves all structural validation while skipping
 // the JSON-input-only array element limit.
 func NewTrustedSTObject(bs *serdes.BinarySerializer) *STObject {
-	return &STObject{binarySerializer: bs, skipJSONArrayLimit: true}
+	return &STObject{binarySerializer: bs, source: trustedFields}
 }
 
 // FromJSON converts a JSON object into a serialized byte slice.
@@ -77,11 +82,10 @@ func (t *STObject) FromJSON(json any) ([]byte, error) {
 			continue
 		}
 
-		st := SerializedTypeFor(v.Type)
+		st := t.source.serializedType(v.Type)
 		if st == nil {
 			return nil, fmt.Errorf("unknown type %q for field %q", v.Type, v.FieldName)
 		}
-		setSkipJSONArrayLimit(st, t.skipJSONArrayLimit)
 		fieldValue := fimap[v]
 		if v.Type == "STObject" {
 			object, ok := fieldValue.(map[string]any)
@@ -90,12 +94,12 @@ func (t *STObject) FromJSON(json any) ([]byte, error) {
 			}
 			st.(*STObject).innerTemplateField = v.FieldName
 		}
-		if !t.skipJSONArrayLimit {
+		if t.source == jsonFields {
 			if err := checkJSONArraySize(v.FieldName, v.Type, fieldValue); err != nil {
 				return nil, err
 			}
 		}
-		b, err := st.FromJSON(fieldValue)
+		b, err := t.source.encode(st, fieldValue)
 		if err != nil {
 			return nil, err
 		}
@@ -136,27 +140,18 @@ func jsonArrayLen(value any) (int, bool) {
 	}
 }
 
-// ToJSON takes a BinaryParser and optional parameters, and converts the serialized byte data
-// back to a JSON value. It continues parsing until it encounters an object end marker or runs
-// out of data; an array end marker inside an object is rejected as malformed nesting. When
-// decoded as a nested field, opts[0] carries the container's depth so the nesting cap is
-// enforced across the whole tree (see toJSON).
+// ToJSON decodes an object. A nested object ends at its marker and a top-level
+// object ends at the end of the input.
 func (t *STObject) ToJSON(p *serdes.BinaryParser, opts ...int) (any, error) {
 	depth := 0
 	if len(opts) > 0 {
 		depth = opts[0]
 	}
-	m, _, _, err := t.toJSON(p, depth)
+	m, _, err := t.toJSON(p, depth)
 	return m, err
 }
 
-// ToJSONStrict decodes a top-level object and rejects a stray object end marker
-// the way rippled's STTx rejects an "object terminator" (STTx.cpp:104-105).
-// rippled enforces this only for transactions — its generic STObject(SerialIter&)
-// constructor (STObject.cpp:85-92) discards the flag — but DecodeBytes is the one
-// generic decode entrypoint, so the rule is applied to every top-level blob. No
-// well-formed serialization carries a top-level terminator, so this never rejects
-// valid input. Nested objects consume their own end marker through ToJSON.
+// ToJSONStrict decodes a top-level object.
 func (t *STObject) ToJSONStrict(p *serdes.BinaryParser) (map[string]any, error) {
 	return t.toJSONStrict(p, "")
 }
@@ -171,12 +166,9 @@ func (t *STObject) ToJSONStrictWithTemplate(p *serdes.BinaryParser, templateName
 }
 
 func (t *STObject) toJSONStrict(p *serdes.BinaryParser, templateName string) (map[string]any, error) {
-	m, fieldOrder, sawEndMarker, err := t.toJSON(p, 0)
+	m, fieldOrder, err := t.toJSON(p, 0)
 	if err != nil {
 		return nil, err
-	}
-	if sawEndMarker {
-		return nil, errStrayEndMarker
 	}
 	if templateName != "" {
 		if err := validateObjectTemplate(templateName, m, fieldOrder); err != nil {
@@ -186,27 +178,24 @@ func (t *STObject) toJSONStrict(p *serdes.BinaryParser, templateName string) (ma
 	return m, nil
 }
 
-// toJSON parses fields until an object end marker or end of data. depth is this
-// object's nesting level (0 at the top); each field it reads sits one level
-// deeper. It reports whether parsing stopped on an object end marker so the
-// top-level caller can reject one while nested containers treat it as the normal
-// terminator. An array end marker inside an object is malformed
-// (STObject.cpp:259-263) and errors.
-func (t *STObject) toJSON(p *serdes.BinaryParser, depth int) (map[string]any, []string, bool, error) {
+func (t *STObject) toJSON(p *serdes.BinaryParser, depth int) (map[string]any, []string, error) {
 	m := make(map[string]any)
 	fieldOrder := make([]string, 0)
 
 	for p.HasMore() {
 		fi, err := p.ReadField()
 		if err != nil {
-			return nil, nil, false, fmt.Errorf("ReadField error: %w", err)
+			return nil, nil, fmt.Errorf("ReadField error: %w", err)
 		}
 
 		if fi.FieldName == "ObjectEndMarker" {
-			return m, fieldOrder, true, nil
+			if depth == 0 {
+				return nil, nil, errStrayEndMarker
+			}
+			return m, fieldOrder, nil
 		}
 		if fi.FieldName == "ArrayEndMarker" {
-			return nil, nil, false, errIllegalArrayEndMarker
+			return nil, nil, errIllegalArrayEndMarker
 		}
 
 		// Each field is constructed one level deeper than its parent. rippled
@@ -214,7 +203,7 @@ func (t *STObject) toJSON(p *serdes.BinaryParser, depth int) (map[string]any, []
 		// the cap (STVar.cpp:122) — the guard that prevents unbounded recursion.
 		childDepth := depth + 1
 		if childDepth > maxNestingDepth {
-			return nil, nil, false, errMaxNestingDepth
+			return nil, nil, errMaxNestingDepth
 		}
 
 		// rippled rejects an object that carries the same field twice — a key
@@ -222,29 +211,29 @@ func (t *STObject) toJSON(p *serdes.BinaryParser, depth int) (map[string]any, []
 		// duplicates anyway, so detect it before the second value silently
 		// overwrites the first and the re-encoding drops a field.
 		if _, dup := m[fi.FieldName]; dup {
-			return nil, nil, false, fmt.Errorf("duplicate field detected: %q", fi.FieldName)
+			return nil, nil, fmt.Errorf("duplicate field detected: %q", fi.FieldName)
 		}
 
 		st := SerializedTypeFor(fi.Type)
 		if st == nil {
-			return nil, nil, false, fmt.Errorf("unknown type %q for field %q", fi.Type, fi.FieldName)
+			return nil, nil, fmt.Errorf("unknown type %q for field %q", fi.Type, fi.FieldName)
 		}
 
 		var res any
 		if fi.IsVLEncoded {
 			vlen, err := p.ReadVariableLength()
 			if err != nil {
-				return nil, nil, false, fmt.Errorf("ReadVariableLength error for field %q: %w", fi.FieldName, err)
+				return nil, nil, fmt.Errorf("ReadVariableLength error for field %q: %w", fi.FieldName, err)
 			}
 			res, err = st.ToJSON(p, vlen)
 			if err != nil {
-				return nil, nil, false, fmt.Errorf("ToJSON error for VL field %q (type=%s, vlen=%d): %w", fi.FieldName, fi.Type, vlen, err)
+				return nil, nil, fmt.Errorf("ToJSON error for VL field %q (type=%s, vlen=%d): %w", fi.FieldName, fi.Type, vlen, err)
 			}
 		} else {
 			switch fi.Type {
 			case "STObject":
 				var childOrder []string
-				res, childOrder, _, err = st.(*STObject).toJSON(p, childDepth)
+				res, childOrder, err = st.(*STObject).toJSON(p, childDepth)
 				if err == nil {
 					err = validateObjectTemplate(fi.FieldName, res.(map[string]any), childOrder)
 				}
@@ -254,12 +243,12 @@ func (t *STObject) toJSON(p *serdes.BinaryParser, depth int) (map[string]any, []
 				res, err = st.ToJSON(p)
 			}
 			if err != nil {
-				return nil, nil, false, fmt.Errorf("ToJSON error for field %q (type=%s): %w", fi.FieldName, fi.Type, err)
+				return nil, nil, fmt.Errorf("ToJSON error for field %q (type=%s): %w", fi.FieldName, fi.Type, err)
 			}
 		}
-		res, err = enumToStr(fi.FieldName, res)
+		res, err = enumToStr(fi.FieldName, res, p.NumericUnknownEnums())
 		if err != nil {
-			return nil, nil, false, err
+			return nil, nil, err
 		}
 
 		res = coerceUInt64BaseTen(fi.Type, fi.FieldName, res)
@@ -267,12 +256,10 @@ func (t *STObject) toJSON(p *serdes.BinaryParser, depth int) (map[string]any, []
 		m[fi.FieldName] = res
 		fieldOrder = append(fieldOrder, fi.FieldName)
 	}
-	// Running out of data before an object end marker is rippled-faithful:
-	// STObject::set loops while the iterator has data and returns the fields it
-	// parsed without requiring the 0xE1 terminator (STObject.cpp:243); the
-	// nested-object constructor discards the end-of-object flag. sawEndMarker
-	// stays false so the top level can still reject a stray terminator.
-	return m, fieldOrder, false, nil
+	if depth > 0 {
+		return nil, nil, errMissingObjectEndMarker
+	}
+	return m, fieldOrder, nil
 }
 
 // coerceUInt64BaseTen converts the lowercase-hex string produced by
@@ -456,21 +443,27 @@ func getSortedKeys(m map[definitions.FieldInstance]any) []definitions.FieldInsta
 // and returns a string representation of the value if the field is an enumerated type
 // (i.e., TransactionType, TransactionResult, LedgerEntryType, PermissionValue).
 // If the field is not an enumerated type, the original value is returned.
-func enumToStr(fieldName string, value any) (any, error) {
+func enumToStr(fieldName string, value any, numericUnknown bool) (any, error) {
 	switch fieldName {
 	case "TransactionType", "TransactionResult", "LedgerEntryType":
 		code, ok := value.(int)
 		if !ok {
 			return nil, fmt.Errorf("%s: expected int code but got %T", fieldName, value)
 		}
+		var name string
+		var err error
 		switch fieldName {
 		case "TransactionType":
-			return definitions.Get().TransactionTypeName(int32(code))
+			name, err = definitions.Get().TransactionTypeName(int32(code))
 		case "TransactionResult":
-			return definitions.Get().TransactionResultName(int32(code))
+			name, err = definitions.Get().TransactionResultName(int32(code))
 		default:
-			return definitions.Get().LedgerEntryTypeName(int32(code))
+			name, err = definitions.Get().LedgerEntryTypeName(int32(code))
 		}
+		if err != nil && numericUnknown {
+			return value, nil
+		}
+		return name, err
 	case "PermissionValue":
 		code, ok := value.(uint32)
 		if !ok {
@@ -479,6 +472,9 @@ func enumToStr(fieldName string, value any) (any, error) {
 		// Convert the permission value to its name when one is registered.
 		if name, err := definitions.Get().DelegatablePermissionName(int32(code)); err == nil {
 			return name, nil
+		}
+		if numericUnknown {
+			return code, nil
 		}
 		// sfPermissionValue is a plain UINT32; a value with no registered name is
 		// still valid on the wire. Emit its decimal form so it round-trips through

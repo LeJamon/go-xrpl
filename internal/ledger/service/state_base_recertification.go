@@ -9,7 +9,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/shamap"
-	"github.com/LeJamon/go-xrpl/storage/nodestore"
 )
 
 // Guarded by validatedStateBaseMu; tentative successors are never public proofs.
@@ -113,7 +112,8 @@ func (s *Service) runStateBaseRecertification(ctx context.Context, wake <-chan s
 		}
 		retry = nil
 		if err := s.recertifyValidatedStateBase(ctx); err != nil {
-			if errors.Is(err, errStateBaseRecertificationSuperseded) {
+			superseded := errors.Is(err, errStateBaseRecertificationSuperseded)
+			if superseded {
 				s.logger.Info("Obsolete validated state base re-certification canceled", "reason", err)
 			} else {
 				s.logger.Warn("Validated state base re-certification unavailable",
@@ -122,7 +122,9 @@ func (s *Service) runStateBaseRecertification(ctx context.Context, wake <-chan s
 			if ctx.Err() != nil {
 				return
 			}
-			if s.ReplayBlocked() {
+			// A superseded walk is not a verification failure: the superseding
+			// change requests a fresh walk, which a retry backoff would drop.
+			if superseded || s.ReplayBlocked() {
 				continue
 			}
 			timer = time.NewTimer(30 * time.Second)
@@ -160,13 +162,11 @@ func (s *Service) recertifyValidatedStateBase(ctx context.Context) (retErr error
 		}
 		cancel(nil)
 	}()
-	durable, ok := s.nodeStore.(nodestore.DurableSnapshotDatabase)
-	if !ok {
+	durable := s.nodeStore.capabilities().durableSnapshot
+	if durable == nil {
 		return errors.New("NodeStore cannot pin a durable generation for re-certification")
 	}
-	if _, ok := s.nodeStore.(interface {
-		FetchDataUncached(context.Context, nodestore.Hash256) ([]byte, error)
-	}); !ok {
+	if s.nodeStore.capabilities().uncached == nil {
 		return errors.New("NodeStore has no uncached durable verification reader")
 	}
 	provider, ok := s.shamapFamily.(interface{ FullBelowCache() *shamap.FullBelowCache })

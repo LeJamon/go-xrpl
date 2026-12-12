@@ -2,89 +2,33 @@ package adaptor
 
 import (
 	"context"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// acqRecordingSender captures the indirect flag passed to the legacy
-// inbound-ledger node-fetch builders (RequestStateNodes / RequestTransactionNodes)
-// so the requester-side query_type escalation can be pinned. Other
-// Other acquisition methods inherit from noopSender.
-type acqRecordingSender struct {
-	noopSender
-	mu       sync.Mutex
-	baseInd  []bool
-	stateInd []bool
-	txInd    []bool
-	depths   []uint32
-}
-
-func (s *acqRecordingSender) RequestLedgerBaseFromPeer(_ uint64, _ [32]byte, _ uint32, indirect bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.baseInd = append(s.baseInd, indirect)
-	return nil
-}
-
-func (s *acqRecordingSender) RequestStateNodes(_ uint64, _ [32]byte, _ [][]byte, queryDepth uint32, indirect bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.stateInd = append(s.stateInd, indirect)
-	s.depths = append(s.depths, queryDepth)
-	return nil
-}
-
-func (s *acqRecordingSender) RequestTransactionNodes(_ uint64, _ [32]byte, _ [][]byte, _ uint32, indirect bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.txInd = append(s.txInd, indirect)
-	return nil
-}
-
-func (s *acqRecordingSender) queryDepths() []uint32 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]uint32(nil), s.depths...)
-}
-
-func (s *acqRecordingSender) stateIndirects() []bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]bool(nil), s.stateInd...)
-}
-
-func (s *acqRecordingSender) baseIndirects() []bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]bool(nil), s.baseInd...)
-}
-
 func TestRequestAcquisitionBase_QueryTypeEscalation(t *testing.T) {
-	svc := newTestLedgerService(t)
-	rs := &acqRecordingSender{}
-	router := newTestRouter(&mockEngine{}, New(Config{LedgerService: svc, Sender: rs}), nil)
+	f := newRouterFixture(t, withoutIdentity(), withEngine(&mockEngine{}))
 	il := inbound.New([32]byte{0xAB}, 42, 7, serveTestLogger())
 
-	router.catchupReplay.requestAcquisitionBase(il)
-	require.NotEmpty(t, rs.baseIndirects())
-	for _, indirect := range rs.baseIndirects() {
-		assert.False(t, indirect)
+	f.router.catchupReplay.requestAcquisitionBase(il)
+	calls := f.net.calls("RequestLedgerBaseFromPeer")
+	require.NotEmpty(t, calls)
+	for _, c := range calls {
+		assert.False(t, c.indirect)
 	}
 
 	now := time.Now()
 	require.Equal(t, inbound.TimerEscalate, il.OnTimer(now.Add(time.Hour)))
-	router.catchupReplay.requestAcquisitionBase(il)
-	got := rs.baseIndirects()
-	require.Greater(t, len(got), len(il.Peers()))
-	for _, indirect := range got[len(il.Peers()):] {
-		assert.True(t, indirect)
+	f.router.catchupReplay.requestAcquisitionBase(il)
+	calls = f.net.calls("RequestLedgerBaseFromPeer")
+	require.Greater(t, len(calls), len(il.Peers()))
+	for _, c := range calls[len(il.Peers()):] {
+		assert.True(t, c.indirect)
 	}
 }
 
@@ -123,17 +67,8 @@ func TestEncodeLedgerBaseRequest_QueryType(t *testing.T) {
 // timeouts_ != 0 gate (InboundLedger.cpp:531); the symmetric tx-set path is
 // covered by TestTxSetRetry_QueryTypeEscalation.
 func TestRequestMissingAcquisitionNodes_QueryTypeEscalation(t *testing.T) {
-	svc := newTestLedgerService(t)
-	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
-	require.NoError(t, err)
-	rs := &acqRecordingSender{}
-	a := New(Config{
-		LedgerService: svc,
-		Sender:        rs,
-		Identity:      identity,
-		Validators:    []consensus.NodeID{identity.NodeID},
-	})
-	router := newTestRouter(&mockEngine{}, a, nil)
+	f := newRouterFixture(t, withEngine(&mockEngine{}))
+	router, svc := f.router, f.svc
 
 	// Serve the closed ledger's base (header + state root) into a fresh
 	// acquisition so it has outstanding state nodes but an incomplete tree.
@@ -146,9 +81,9 @@ func TestRequestMissingAcquisitionNodes_QueryTypeEscalation(t *testing.T) {
 	// First attempt, before any timeout → direct.
 	require.Equal(t, 0, il.Timeouts())
 	router.catchupReplay.requestMissingAcquisitionNodes(il, 0)
-	got := rs.stateIndirects()
+	got := f.net.calls("RequestStateNodes")
 	require.Len(t, got, 1, "first attempt must issue one state-node request")
-	assert.False(t, got[0],
+	assert.False(t, got[0].indirect,
 		"first-attempt state-node request must NOT carry query_type (directly routed)")
 
 	// The useful base reply consumes the next timer interval without counting a
@@ -158,26 +93,24 @@ func TestRequestMissingAcquisitionNodes_QueryTypeEscalation(t *testing.T) {
 	require.Equal(t, inbound.TimerEscalate, il.OnTimer(now.Add(2*time.Hour)))
 	require.Greater(t, il.Timeouts(), 0)
 	router.catchupReplay.requestMissingAcquisitionNodes(il, 0)
-	got = rs.stateIndirects()
+	got = f.net.calls("RequestStateNodes")
 	require.Len(t, got, 2, "post-timeout attempt must issue a second state-node request")
-	assert.True(t, got[1],
+	assert.True(t, got[1].indirect,
 		"post-timeout state-node request must carry query_type=qtINDIRECT so peers relay it")
-	assert.Equal(t, []uint32{0, 0}, rs.queryDepths(),
+	assert.Equal(t, []uint32{0, 0}, []uint32{got[0].depth, got[1].depth},
 		"timeout fanout must request only the named nodes")
 }
 
 func TestRequestMissingAcquisitionNodes_ReplyUsesOneLevelFatNodes(t *testing.T) {
-	svc := newTestLedgerService(t)
-	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
-	require.NoError(t, err)
-	rs := &acqRecordingSender{}
-	a := New(Config{LedgerService: svc, Sender: rs, Identity: identity, Validators: []consensus.NodeID{identity.NodeID}})
-	router := newTestRouter(&mockEngine{}, a, nil)
+	f := newRouterFixture(t, withEngine(&mockEngine{}))
+	router, svc := f.router, f.svc
 	l := svc.GetClosedLedger()
 	il := inbound.New(l.Hash(), l.Sequence(), 7, serveTestLogger())
 	require.NoError(t, il.GotBase(router.buildLedgerBaseNodes(context.Background(), l)))
 
 	router.catchupReplay.requestMissingAcquisitionNodes(il, 7)
-	assert.Equal(t, []uint32{1}, rs.queryDepths(),
+	calls := f.net.calls("RequestStateNodes")
+	require.Len(t, calls, 1)
+	assert.Equal(t, uint32(1), calls[0].depth,
 		"reply-driven requests must ask for one descendant level")
 }

@@ -3,7 +3,6 @@ package jtx
 import (
 	"fmt"
 	"sort"
-	"strconv"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/amendment"
@@ -12,7 +11,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
 	"github.com/LeJamon/go-xrpl/internal/tx"
-	"github.com/LeJamon/go-xrpl/internal/tx/sign"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/internal/txq"
 	"github.com/LeJamon/go-xrpl/protocol"
@@ -91,7 +89,6 @@ func (e *TestEnv) close(timeLeap bool) {
 	}
 	e.ledger = newLedger
 	e.currentSeq = newLedger.Sequence()
-	e.txInLedger = 0
 	e.needsConsensusBuild = false
 	for _, retry := range retries {
 		e.addHeldTransaction(retry.Parsed.GetCommon().Account, retry.Parsed)
@@ -107,7 +104,7 @@ func (e *TestEnv) pendingForClose() []openledger.PendingTx {
 	var pending []openledger.PendingTx
 	var visitErr error
 	if err := e.ledger.ForEachTransaction(func(hash [32]byte, data []byte) bool {
-		blob, _, err := tx.SplitTxWithMetaBlobStrict(data)
+		blob, err := tx.OpenLedgerTxBlob(hash, data)
 		if err != nil {
 			visitErr = fmt.Errorf("split pending transaction %x: %w", hash, err)
 			return false
@@ -136,41 +133,7 @@ func (e *TestEnv) pendingForClose() []openledger.PendingTx {
 }
 
 func (e *TestEnv) transactionFeeLevels(view *ledger.Ledger) ([]txq.FeeLevel, error) {
-	var levels []txq.FeeLevel
-	var visitErr error
-	err := view.ForEachTransaction(func(hash [32]byte, data []byte) bool {
-		blob, _, err := tx.SplitTxWithMetaBlobStrict(data)
-		if err != nil {
-			visitErr = fmt.Errorf("split transaction %x: %w", hash, err)
-			return false
-		}
-		transaction, err := tx.ParseFromBinary(blob)
-		if err != nil {
-			visitErr = fmt.Errorf("parse transaction %x: %w", hash, err)
-			return false
-		}
-		transaction.SetRawBytes(blob)
-		fee, err := strconv.ParseUint(transaction.GetCommon().Fee, 10, 64)
-		if err != nil {
-			visitErr = fmt.Errorf("parse fee for transaction %x: %w", hash, err)
-			return false
-		}
-		config := e.engineConfig(view, engineConfigOpts{})
-		baseFee, err := sign.CalculateBaseFee(transaction, view, config)
-		if err != nil {
-			return true
-		}
-		defaultBaseFee := sign.CalculateDefaultBaseFee(transaction, config)
-		levels = append(levels, txq.ToFeeLevelWithDefaultBaseFee(fee, baseFee, defaultBaseFee))
-		return true
-	})
-	if err != nil {
-		return nil, err
-	}
-	if visitErr != nil {
-		return nil, visitErr
-	}
-	return levels, nil
+	return txq.CollectFeeLevels(view, e.engineConfig(view, engineConfigOpts{}), nil)
 }
 
 // CloseWithTimeLeap closes the current ledger with a simulated time leap.
@@ -303,6 +266,7 @@ type engineConfigOpts struct {
 // differences from opts. Centralizing construction keeps those differences
 // explicit and stops accidental drift between the call sites.
 func (e *TestEnv) engineConfig(view *ledger.Ledger, opts engineConfigOpts) tx.EngineConfig {
+	fees := view.Fees()
 	parentCloseTime := toRippleTime(view.ParentCloseTime())
 	if opts.parentCloseFromClock {
 		parentCloseTime = e.NowRipple()
@@ -311,6 +275,8 @@ func (e *TestEnv) engineConfig(view *ledger.Ledger, opts engineConfigOpts) tx.En
 		BaseFee:                   e.baseFee,
 		ReserveBase:               e.reserveBase,
 		ReserveIncrement:          e.reserveIncrement,
+		SmartEscrow:               fees.SmartEscrow,
+		SmartEscrowSet:            fees.SmartEscrowSet,
 		LedgerSequence:            view.Sequence(),
 		SkipSignatureVerification: !(e.VerifySignatures || opts.verifySignatures),
 		Rules:                     e.rulesBuilder.Build(),
@@ -357,11 +323,7 @@ func (e *TestEnv) SetApplyObserverForTest(observer txengine.ApplyObserver) {
 	e.applyObserver = observer
 }
 
-func (e *TestEnv) applyStaged(
-	txn tx.Transaction,
-	config tx.EngineConfig,
-	transactionCount uint32,
-) stagedApplyResult {
+func (e *TestEnv) applyStaged(txn tx.Transaction, config tx.EngineConfig) stagedApplyResult {
 	var observed stagedApplyResult
 	blob, err := tx.SerializeTransaction(txn)
 	if err != nil {
@@ -369,8 +331,7 @@ func (e *TestEnv) applyStaged(
 		if snapshotErr != nil {
 			e.t.Fatalf("snapshot malformed transaction apply: %v", snapshotErr)
 		}
-		engine := txengine.NewEngine(staged, config)
-		engine.SetBaseTxCount(transactionCount)
+		engine := txengine.NewEngineForLedger(staged, config)
 		engine.SetApplyObserverForTest(e.observeApplyPhases(observed.observe))
 		if e.invariantViolationHook != nil {
 			engine.SetInvariantViolationHookForTest(e.invariantViolationHook)
@@ -385,8 +346,7 @@ func (e *TestEnv) applyStaged(
 	if err := tx.BindRawBytes(txn, blob); err != nil {
 		e.t.Fatalf("bind serialized transaction: %v", err)
 	}
-	engine := txengine.NewEngine(e.ledger, config)
-	engine.SetBaseTxCount(transactionCount)
+	engine := txengine.NewEngineForLedger(e.ledger, config)
 	engine.SetApplyObserverForTest(e.observeApplyPhases(observed.observe))
 	if e.invariantViolationHook != nil {
 		engine.SetInvariantViolationHookForTest(e.invariantViolationHook)
@@ -443,11 +403,7 @@ func (e *TestEnv) applyDirect(txn tx.Transaction, flags tx.ApplyFlags) TxResult 
 
 	// Open-ledger admission commits only the outer Batch. Consensus replay at
 	// close applies the inner transactions in canonical order.
-	applyResult := e.applyStaged(txn, engineConfig, e.txInLedger)
-
-	if applyResult.Applied {
-		e.txInLedger++
-	}
+	applyResult := e.applyStaged(txn, engineConfig)
 	if _, batch := txn.(tx.BatchInnerApplier); batch && applyResult.Applied {
 		e.needsConsensusBuild = true
 	}
@@ -486,7 +442,7 @@ func (e *TestEnv) submitViaTxQWithLocal(txn tx.Transaction, local bool) TxResult
 	txn = pending.Parsed
 	adapter := openledger.NewTxqAdapter(e.ledger, e.openLedgerApplyConfig(e.ledger, e.VerifySignatures))
 	result := e.txQueue.Apply(adapter, txn, pending.Hash, pending.Account)
-	if local && (e.txQApplyFlags&tx.TapFAIL_HARD == 0 || result.Result.IsSuccess()) && result.Result != ter.TefALREADY {
+	if local && (e.txQApplyFlags&tx.TapFAIL_HARD == 0 || result.Result.IsSuccess()) && !result.Result.IsTem() {
 		e.localTxs.PushBack(e.ledger.Sequence(), pending)
 	}
 
@@ -498,7 +454,6 @@ func (e *TestEnv) submitViaTxQWithLocal(txn tx.Transaction, local bool) TxResult
 		if _, batch := txn.(tx.BatchInnerApplier); batch && applyResult.Applied {
 			e.needsConsensusBuild = true
 		}
-		e.txInLedger = e.ledger.TxCount()
 		// After successful apply, pop and retry held transactions for this
 		// account. This mirrors rippled's NetworkOPs::apply which calls
 		// popAcctTransaction after tesSUCCESS.
@@ -593,7 +548,6 @@ func (e *TestEnv) retryHeldBeforeCloseDirect() {
 	); err != nil {
 		e.t.Fatalf("retry held transactions: %v", err)
 	}
-	e.txInLedger = e.ledger.TxCount()
 	for _, retry := range retries {
 		e.addHeldTransaction(retry.Parsed.GetCommon().Account, retry.Parsed)
 	}
@@ -662,7 +616,6 @@ func (e *TestEnv) drainQueue() {
 		// Accept returns true if any transactions were applied.
 		// We keep looping because applying one transaction might unblock others.
 	}
-	e.txInLedger = e.ledger.TxCount()
 }
 
 // sortHeldBySequence sorts transactions by SeqProxy key (sequence-typed first,

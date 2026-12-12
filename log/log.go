@@ -70,7 +70,7 @@ type Logger interface {
 }
 
 // root holds the global logger. Defaults to Discard so packages that call
-// log.Info() before SetRoot() don't panic. Stored as an atomic.Pointer so
+// Root() before SetRoot() don't panic. Stored as an atomic.Pointer so
 // concurrent SetRoot / log calls don't race on the interface value.
 var root atomic.Pointer[Logger]
 
@@ -84,24 +84,6 @@ func SetRoot(l Logger) { root.Store(&l) }
 
 // Root returns the global root logger.
 func Root() Logger { return *root.Load() }
-
-// Trace logs a trace-level message on the root logger.
-func Trace(msg string, args ...any) { Root().Trace(msg, args...) }
-
-// Debug logs a debug-level message on the root logger.
-func Debug(msg string, args ...any) { Root().Debug(msg, args...) }
-
-// Info logs an info-level message on the root logger.
-func Info(msg string, args ...any) { Root().Info(msg, args...) }
-
-// Warn logs a warning-level message on the root logger.
-func Warn(msg string, args ...any) { Root().Warn(msg, args...) }
-
-// Error logs an error-level message on the root logger.
-func Error(msg string, args ...any) { Root().Error(msg, args...) }
-
-// Fatal logs a fatal-level message on the root logger and then exits.
-func Fatal(msg string, args ...any) { Root().Fatal(msg, args...) }
 
 // Named returns a new Logger derived from root scoped to the given partition.
 func Named(partition string) Logger { return Root().Named(partition) }
@@ -126,24 +108,6 @@ func ParseLevel(s string) (Level, bool) {
 		return LevelFatal, true
 	default:
 		return LevelInfo, false
-	}
-}
-
-// LevelName returns a canonical lowercase name for the given level.
-func LevelName(l Level) string {
-	switch {
-	case l <= LevelTrace:
-		return "trace"
-	case l <= LevelDebug:
-		return "debug"
-	case l <= LevelInfo:
-		return "info"
-	case l <= LevelWarn:
-		return "warn"
-	case l <= LevelError:
-		return "error"
-	default:
-		return "fatal"
 	}
 }
 

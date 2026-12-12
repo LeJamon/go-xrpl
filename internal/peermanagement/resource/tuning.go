@@ -21,7 +21,7 @@ const (
 )
 
 // SecondsUntilExpiration is how long an inactive Entry is retained
-// before periodicActivity removes it. Persisting balance across short
+// before PeriodicActivity removes it. Persisting balance across short
 // reconnects is what blacklists a freshly-dropped IP for a window.
 const SecondsUntilExpiration = 300 * time.Second
 

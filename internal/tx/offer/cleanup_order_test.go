@@ -55,7 +55,7 @@ func TestRemovableOfferCleanupPreservesCanonicalDeletedPageLinks(t *testing.T) {
 		}
 		sb, cancel := payment.NewPaymentSandbox(view), payment.NewPaymentSandbox(view)
 		removable := map[[32]byte]bool{keys[1]: true, keys[0]: true}
-		require.NoError(t, removeRemovableOffers(sb, cancel, removable, removable))
+		require.NoError(t, removeRemovableOffers(sb, cancel, removable))
 		for _, sandbox := range []*payment.PaymentSandbox{sb, cancel} {
 			copyView := newOfferMPTLedgerView()
 			for k, v := range view.data {

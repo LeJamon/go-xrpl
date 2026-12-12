@@ -23,62 +23,75 @@ import (
 
 func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEntry, view ReadView, rules *amendment.Rules) *InvariantViolation {
 	// visitEntry phase: count created/deleted MPTokenIssuance and MPToken entries.
-	// In rippled, visitEntry receives (isDelete, before, after) where `after` is
-	// always the SLE data (even for deletions). In Go's CollectEntries, deleted
-	// entries have After=nil but EntryType is set from Before data. We use
-	// EntryType + IsDelete + Before==nil to match rippled's counting logic:
-	//   Created = !isDelete && before==nil  (entry with After data, no Before)
-	//   Deleted = isDelete                  (entry marked as erased)
+	// For erasures, DeleteFinal is the Go equivalent of rippled's after image.
 	var mptIssuancesCreated, mptIssuancesDeleted int
 	var mptokensCreated, mptokensDeleted int
 	var referenceHoldingSetOnCreate, referenceHoldingMutated bool
 	var mptCreatedByIssuer bool
+	var issuanceFlagsCleared uint32
+	var mptokenDeletedWithBalance bool
 	var deletedHoldingAccounts [][20]byte
 	fixCleanup := rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_2_0)
+	fixCleanup350 := rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_5_0)
 	mptV2Enabled := rules != nil && rules.Enabled(amendment.FeatureMPTokensV2)
 	enforceCreatedByIssuer := rules != nil &&
 		(rules.Enabled(amendment.FeatureSingleAssetVault) || rules.Enabled(amendment.FeatureLendingProtocol))
 
 	for _, e := range entries {
+		after := e.After
+		if e.IsDelete {
+			after = e.DeleteFinal
+		}
+		if after == nil {
+			continue
+		}
+
 		if e.EntryType == entry.TypeMPTokenIssuance {
 			if e.IsDelete {
 				mptIssuancesDeleted++
 			} else if e.Before == nil {
 				mptIssuancesCreated++
 				if fixCleanup {
-					issuance, err := state.ParseMPTokenIssuance(e.After)
+					issuance, err := e.mpTokenIssuance(after)
 					if err != nil {
 						return invalidMPTEntry("MPTokenIssuance", err)
 					}
 					referenceHoldingSetOnCreate = referenceHoldingSetOnCreate || issuance.ReferenceHolding != nil
 				}
-			} else if fixCleanup {
-				before, err := state.ParseMPTokenIssuance(e.Before)
+			} else if fixCleanup || fixCleanup350 {
+				before, err := e.mpTokenIssuance(e.Before)
 				if err != nil {
 					return invalidMPTEntry("MPTokenIssuance before", err)
 				}
-				after, err := state.ParseMPTokenIssuance(e.After)
+				afterIssuance, err := e.mpTokenIssuance(after)
 				if err != nil {
 					return invalidMPTEntry("MPTokenIssuance after", err)
 				}
-				referenceHoldingMutated = referenceHoldingMutated ||
-					!sameOptionalString(before.ReferenceHolding, after.ReferenceHolding)
+				// lsfMPTLocked is the only issuance flag with a legal clear path.
+				issuanceFlagsCleared |= before.Flags &^ afterIssuance.Flags &^ entry.LsfMPTLocked
+				if fixCleanup {
+					referenceHoldingMutated = referenceHoldingMutated ||
+						!sameOptionalString(before.ReferenceHolding, afterIssuance.ReferenceHolding)
+				}
 			}
 		}
 		if e.EntryType == entry.TypeMPToken {
 			if e.IsDelete {
 				mptokensDeleted++
-				if fixCleanup {
-					token, err := state.ParseMPToken(e.Before)
+				if fixCleanup || fixCleanup350 {
+					token, err := e.mpToken(after)
 					if err != nil {
 						return invalidMPTEntry("deleted MPToken", err)
 					}
-					deletedHoldingAccounts = append(deletedHoldingAccounts, token.Account)
+					if fixCleanup {
+						deletedHoldingAccounts = append(deletedHoldingAccounts, token.Account)
+					}
+					mptokenDeletedWithBalance = mptokenDeletedWithBalance || (fixCleanup350 && token.MPTAmount > 0)
 				}
 			} else if e.Before == nil {
 				mptokensCreated++
 				if enforceCreatedByIssuer {
-					token, err := state.ParseMPToken(e.After)
+					token, err := e.mpToken(after)
 					if err != nil {
 						return invalidMPTEntry("created MPToken", err)
 					}
@@ -87,7 +100,7 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 			}
 		}
 		if fixCleanup && e.IsDelete && e.EntryType == entry.TypeRippleState {
-			line, err := state.ParseRippleState(e.Before)
+			line, err := e.rippleState(after)
 			if err != nil {
 				return invalidMPTEntry("deleted RippleState", err)
 			}
@@ -110,13 +123,13 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 				Message: "ReferenceHolding was modified on an existing MPTokenIssuance",
 			}
 		}
-		if referenceHoldingSetOnCreate && txType != TypeVaultCreate {
+		if referenceHoldingSetOnCreate && txType != protocol.TxTypeVaultCreate {
 			return &InvariantViolation{
 				Name:    "ValidMPTIssuance",
 				Message: "ReferenceHolding was set by a non-VaultCreate transaction",
 			}
 		}
-		if txType != TypeVaultDelete {
+		if txType != protocol.TxTypeVaultDelete {
 			for _, account := range deletedHoldingAccounts {
 				vaultPseudo, err := isVaultPseudoAccount(view, account)
 				if err != nil {
@@ -129,6 +142,19 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 					}
 				}
 			}
+		}
+	}
+
+	if fixCleanup350 && issuanceFlagsCleared != 0 {
+		return &InvariantViolation{
+			Name:    "ValidMPTIssuance",
+			Message: fmt.Sprintf("immutable MPTokenIssuance flag cleared: %#x", issuanceFlagsCleared),
+		}
+	}
+	if mptokenDeletedWithBalance {
+		return &InvariantViolation{
+			Name:    "ValidMPTIssuance",
+			Message: "MPToken deleted with non-zero balance",
 		}
 	}
 
@@ -165,7 +191,7 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 		}
 
 		lendingEnabled := rules != nil && rules.Enabled(amendment.FeatureLendingProtocol)
-		enforceEscrowFinish := txType == TypeEscrowFinish && rules != nil &&
+		enforceEscrowFinish := txType == protocol.TxTypeEscrowFinish && rules != nil &&
 			(rules.Enabled(amendment.FeatureSingleAssetVault) || lendingEnabled)
 		if hasPrivilege(txType, mustAuthorizeMPT|mayAuthorizeMPT) || enforceEscrowFinish {
 			if mptIssuancesCreated > 0 {
@@ -216,6 +242,11 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 							exceedsCap = mptokensCreated > 1 || mptokensDeleted > 1
 						}
 					}
+					if txType == protocol.TxTypeLoanBrokerDelete && rules.Enabled(amendment.FeatureFixCleanup3_5_0) {
+						// The cover payout may create the owner's MPToken while the
+						// pseudo-account's MPToken is deleted.
+						exceedsCap = mptokensCreated > 1 || mptokensDeleted > 1
+					}
 					if exceedsCap {
 						return &InvariantViolation{
 							Name:    "ValidMPTIssuance",
@@ -247,7 +278,7 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 					Message: "MPT creation transaction changed an issuance or deleted an MPToken",
 				}
 			}
-			if txType == TypeAMMCreate && mptokensCreated > 2 ||
+			if txType == protocol.TxTypeAMMCreate && mptokensCreated > 2 ||
 				txType == protocol.TxTypeCheckCash && mptokensCreated > 1 {
 				return &InvariantViolation{
 					Name:    "ValidMPTIssuance",
@@ -264,7 +295,7 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 		}
 
 		switch txType {
-		case TypeMPTokenIssuanceSet:
+		case protocol.TxTypeMPTokenIssuanceSet:
 			// Must not create/delete any.
 			if mptIssuancesCreated != 0 || mptIssuancesDeleted != 0 ||
 				mptokensCreated != 0 || mptokensDeleted != 0 {
@@ -275,13 +306,13 @@ func checkValidMPTIssuance(tx Transaction, result Result, entries []InvariantEnt
 			}
 			return nil
 
-		case TypeEscrowFinish:
+		case protocol.TxTypeEscrowFinish:
 			// EscrowFinish is fully permissive — may create MPTokens for MPT escrows.
 			return nil
 		}
 
 		if hasPrivilege(txType, mayDeleteMPT) &&
-			((txType == TypeAMMDelete && mptokensDeleted <= 2) || mptokensDeleted == 1) &&
+			((txType == protocol.TxTypeAMMDelete && mptokensDeleted <= 2) || mptokensDeleted == 1) &&
 			mptokensCreated == 0 && mptIssuancesCreated == 0 && mptIssuancesDeleted == 0 {
 			return nil
 		}
@@ -319,7 +350,7 @@ func newConfidentialMPTChange() *confidentialMPTChange {
 	}
 }
 
-func checkValidConfidentialMPToken(transaction Transaction, result Result, entries []InvariantEntry, view ReadView, _ *amendment.Rules) *InvariantViolation {
+func checkValidConfidentialMPToken(transaction Transaction, result Result, entries []InvariantEntry, view ReadView, rules *amendment.Rules) *InvariantViolation {
 	if result != TesSUCCESS {
 		return nil
 	}
@@ -336,7 +367,7 @@ func checkValidConfidentialMPToken(transaction Transaction, result Result, entri
 		switch ledgerChange.EntryType {
 		case entry.TypeMPTokenIssuance:
 			if ledgerChange.Before != nil {
-				before, err := state.ParseMPTokenIssuance(ledgerChange.Before)
+				before, err := ledgerChange.mpTokenIssuance(ledgerChange.Before)
 				if err != nil {
 					return invalidConfidentialMPT("MPTokenIssuance before", err)
 				}
@@ -349,7 +380,7 @@ func checkValidConfidentialMPToken(transaction Transaction, result Result, entri
 				afterData = ledgerChange.DeleteFinal
 			}
 			if afterData != nil {
-				after, err := state.ParseMPTokenIssuance(afterData)
+				after, err := ledgerChange.mpTokenIssuance(afterData)
 				if err != nil {
 					return invalidConfidentialMPT("MPTokenIssuance after", err)
 				}
@@ -364,14 +395,17 @@ func checkValidConfidentialMPToken(transaction Transaction, result Result, entri
 			var before *state.MPTokenData
 			if ledgerChange.Before != nil {
 				var err error
-				before, err = state.ParseMPToken(ledgerChange.Before)
+				before, err = ledgerChange.mpToken(ledgerChange.Before)
 				if err != nil {
 					return invalidConfidentialMPT("MPToken before", err)
 				}
 				change := get(before.MPTokenIssuanceID)
 				change.publicDelta.Sub(change.publicDelta, new(big.Int).SetUint64(before.MPTAmount))
 				if ledgerChange.IsDelete {
-					change.deletedWithBalance = change.deletedWithBalance || before.MPTAmount > 0 || hasEncryptedBalances(before)
+					// fixCleanup3_5_0 moved the public-balance check to ValidMPTIssuance;
+					// before it, a funded erase also fed the confidential gate.
+					publicBalance := before.MPTAmount > 0 && !(rules != nil && rules.Enabled(amendment.FeatureFixCleanup3_5_0))
+					change.deletedWithBalance = change.deletedWithBalance || publicBalance || hasEncryptedBalances(before)
 				}
 			}
 			afterData := ledgerChange.After
@@ -381,20 +415,19 @@ func checkValidConfidentialMPToken(transaction Transaction, result Result, entri
 			if afterData == nil {
 				continue
 			}
-			after, err := state.ParseMPToken(afterData)
+			after, err := ledgerChange.mpToken(afterData)
 			if err != nil {
 				return invalidConfidentialMPT("MPToken after", err)
 			}
 			change := get(after.MPTokenIssuanceID)
 			change.publicDelta.Add(change.publicDelta, new(big.Int).SetUint64(after.MPTAmount))
-			hasInbox := len(after.ConfidentialBalanceInbox) != 0
-			hasSpending := len(after.ConfidentialBalanceSpending) != 0
-			hasIssuer := len(after.IssuerEncryptedBalance) != 0
-			hasAuditor := len(after.AuditorEncryptedBalance) != 0
+			hasInbox := after.ConfidentialBalanceInbox != nil
+			hasSpending := after.ConfidentialBalanceSpending != nil
+			hasIssuer := after.IssuerEncryptedBalance != nil
+			hasAuditor := after.AuditorEncryptedBalance != nil
 			change.badConsistency = change.badConsistency || hasInbox != hasSpending || hasInbox != hasIssuer || hasAuditor && !hasIssuer
 			change.changedConfidentialField = change.changedConfidentialField || confidentialBalancesChanged(before, after)
-			if before != nil && len(before.ConfidentialBalanceSpending) != 0 &&
-				!bytes.Equal(before.ConfidentialBalanceSpending, after.ConfidentialBalanceSpending) &&
+			if before != nil && presentBalanceDiffers(before.ConfidentialBalanceSpending, after.ConfidentialBalanceSpending) &&
 				before.ConfidentialBalanceVersion == after.ConfidentialBalanceVersion {
 				change.badVersion = true
 			}
@@ -433,7 +466,7 @@ func checkValidConfidentialMPToken(transaction Transaction, result Result, entri
 			if actual.Cmp(change.outstandingDelta) != 0 {
 				return confidentialViolation("public and confidential MPT amounts are not conserved")
 			}
-		} else if isConfidentialMPTTransaction(transaction.TxType()) &&
+		} else if transaction.TxType().IsConfidentialMPT() &&
 			(change.publicDelta.Sign() != 0 || change.outstandingDelta.Sign() != 0) {
 			return confidentialViolation("confidential transaction changed public MPT balances")
 		}
@@ -445,28 +478,22 @@ func checkValidConfidentialMPToken(transaction Transaction, result Result, entri
 }
 
 func hasEncryptedBalances(token *state.MPTokenData) bool {
-	return len(token.ConfidentialBalanceInbox) != 0 || len(token.ConfidentialBalanceSpending) != 0 ||
-		len(token.IssuerEncryptedBalance) != 0 || len(token.AuditorEncryptedBalance) != 0
+	return token.ConfidentialBalanceInbox != nil || token.ConfidentialBalanceSpending != nil ||
+		token.IssuerEncryptedBalance != nil || token.AuditorEncryptedBalance != nil
+}
+
+func presentBalanceDiffers(value, other []byte) bool {
+	return value != nil && (other == nil || !bytes.Equal(value, other))
 }
 
 func confidentialBalancesChanged(before, after *state.MPTokenData) bool {
 	if before == nil {
 		return hasEncryptedBalances(after)
 	}
-	return len(after.ConfidentialBalanceInbox) != 0 && !bytes.Equal(before.ConfidentialBalanceInbox, after.ConfidentialBalanceInbox) ||
-		len(after.ConfidentialBalanceSpending) != 0 && !bytes.Equal(before.ConfidentialBalanceSpending, after.ConfidentialBalanceSpending) ||
-		len(after.IssuerEncryptedBalance) != 0 && !bytes.Equal(before.IssuerEncryptedBalance, after.IssuerEncryptedBalance) ||
-		len(after.AuditorEncryptedBalance) != 0 && !bytes.Equal(before.AuditorEncryptedBalance, after.AuditorEncryptedBalance)
-}
-
-func isConfidentialMPTTransaction(txType TxType) bool {
-	switch txType {
-	case TypeConfidentialMPTConvert, TypeConfidentialMPTMergeInbox, TypeConfidentialMPTConvertBack,
-		TypeConfidentialMPTSend, TypeConfidentialMPTClawback:
-		return true
-	default:
-		return false
-	}
+	return presentBalanceDiffers(after.ConfidentialBalanceInbox, before.ConfidentialBalanceInbox) ||
+		presentBalanceDiffers(after.ConfidentialBalanceSpending, before.ConfidentialBalanceSpending) ||
+		presentBalanceDiffers(after.IssuerEncryptedBalance, before.IssuerEncryptedBalance) ||
+		presentBalanceDiffers(after.AuditorEncryptedBalance, before.AuditorEncryptedBalance)
 }
 
 func confidentialViolation(message string) *InvariantViolation {

@@ -11,6 +11,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
 	"github.com/LeJamon/go-xrpl/codec/addresscodec"
+	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	rpcadapter "github.com/LeJamon/go-xrpl/internal/rpc/adapter"
@@ -39,15 +40,18 @@ func testNodePublicKey() string {
 // mockLedgerServiceServerInfo extends mockLedgerService with server_info-specific behavior
 type mockLedgerServiceServerInfo struct {
 	*mockLedgerService
-	serverState      string
-	buildVersion     string
-	peers            int
-	loadFactor       float64
-	ioLatencyMs      int
-	validationQuorum int
-	baseFee          uint64
-	reserveBase      uint64
-	reserveIncrement uint64
+	serverState         string
+	buildVersion        string
+	peers               int
+	loadFactor          float64
+	ioLatencyMs         int
+	validationQuorum    int
+	baseFee             uint64
+	reserveBase         uint64
+	reserveIncrement    uint64
+	haveSelectedFees    bool
+	selectedFees        drops.Fees
+	selectedSmartEscrow *drops.SmartEscrowFees
 }
 
 func newMockLedgerServiceServerInfo() *mockLedgerServiceServerInfo {
@@ -70,20 +74,32 @@ func (m *mockLedgerServiceServerInfo) GetCurrentFees() (baseFee, reserveBase, re
 }
 
 func (m *mockLedgerServiceServerInfo) GetServerInfo() types.LedgerServerInfo {
+	selectedFees := drops.Fees{
+		Base:      drops.XRPAmount(m.baseFee),
+		Reserve:   drops.XRPAmount(m.reserveBase),
+		Increment: drops.XRPAmount(m.reserveIncrement),
+	}
+	if m.haveSelectedFees {
+		selectedFees = m.selectedFees
+	}
 	return types.LedgerServerInfo{
-		Standalone:               m.standalone,
-		ServerState:              m.serverState,
-		NeedsNetworkLedger:       m.serverInfo.NeedsNetworkLedger,
-		OpenLedgerSeq:            m.currentLedgerIndex,
-		ClosedLedgerSeq:          m.closedLedgerIndex,
-		ClosedLedgerCloseTime:    m.serverInfo.ClosedLedgerCloseTime,
-		HaveValidated:            m.validatedLedgerIndex > 0,
-		ValidatedLedgerSeq:       m.validatedLedgerIndex,
-		ValidatedLedgerHash:      m.serverInfo.ValidatedLedgerHash,
-		ValidatedLedgerCloseTime: m.serverInfo.ValidatedLedgerCloseTime,
-		CompleteLedgers:          m.serverInfo.CompleteLedgers,
-		HavePublished:            m.serverInfo.HavePublished,
-		PublishedLedgerSeq:       m.serverInfo.PublishedLedgerSeq,
+		Standalone:                m.standalone,
+		ServerState:               m.serverState,
+		NeedsNetworkLedger:        m.serverInfo.NeedsNetworkLedger,
+		OpenLedgerSeq:             m.currentLedgerIndex,
+		ClosedLedgerSeq:           m.closedLedgerIndex,
+		ClosedLedgerCloseTime:     m.serverInfo.ClosedLedgerCloseTime,
+		HaveValidated:             m.validatedLedgerIndex > 0,
+		ValidatedLedgerSeq:        m.validatedLedgerIndex,
+		ValidatedLedgerHash:       m.serverInfo.ValidatedLedgerHash,
+		ValidatedLedgerCloseTime:  m.serverInfo.ValidatedLedgerCloseTime,
+		SelectedLedgerFees:        selectedFees,
+		SelectedLedgerSmartEscrow: m.selectedSmartEscrow,
+		CompleteLedgers:           m.serverInfo.CompleteLedgers,
+		HavePublished:             m.serverInfo.HavePublished,
+		PublishedLedgerSeq:        m.serverInfo.PublishedLedgerSeq,
+		PersistFailures:           m.serverInfo.PersistFailures,
+		LastFailedPersist:         m.serverInfo.LastFailedPersist,
 	}
 }
 
@@ -174,6 +190,22 @@ func TestServerInfoNetworkLedgerWaiting(t *testing.T) {
 	infoResult, rpcErr = (&handlers.ServerInfoMethod{}).Handle(ctx, nil)
 	require.Nil(t, rpcErr)
 	assert.NotContains(t, infoResult.(map[string]any)["info"].(map[string]any), "network_ledger")
+}
+
+func TestServerInfoLedgerPersistenceFailures(t *testing.T) {
+	mock := newMockLedgerServiceServerInfo()
+	ctx := &types.RpcContext{Context: t.Context(), Services: servicesForServerInfo(mock)}
+	for _, human := range []bool{true, false} {
+		assert.NotContains(t, callServerStatus(t, ctx, human), "ledger_persistence")
+	}
+	mock.serverInfo.PersistFailures = 3
+	mock.serverInfo.LastFailedPersist = 41
+	for _, human := range []bool{true, false} {
+		assert.Equal(t, map[string]any{
+			"consecutive_failures": uint32(3),
+			"last_failed_seq":      uint32(41),
+		}, callServerStatus(t, ctx, human)["ledger_persistence"])
+	}
 }
 
 // servicesForServerInfo builds a per-test ServiceContainer with a server_info mock.
@@ -1144,6 +1176,110 @@ func TestServerInfoFeeCalculations(t *testing.T) {
 			assert.InDelta(t, tc.expectedInc, reserveIncXRP, 0.0001)
 		})
 	}
+}
+
+func TestServerInfoFeesUseValidatedLedgerSchedule(t *testing.T) {
+	mock := newMockLedgerServiceServerInfo()
+	mock.baseFee = 901
+	mock.reserveBase = 902
+	mock.reserveIncrement = 903
+	mock.haveSelectedFees = true
+	mock.selectedFees = drops.Fees{Base: 11, Reserve: 22, Increment: 33}
+	mock.selectedSmartEscrow = &drops.SmartEscrowFees{BytecodeSizeLimit: 432, GasPrice: 7}
+	mock.validatedLedgerIndex = 8
+	mock.closedLedgerIndex = 9
+	services := servicesForServerInfo(mock)
+	ctx := &types.RpcContext{
+		Context:  context.Background(),
+		Role:     types.RoleGuest,
+		Services: services,
+	}
+
+	human := callServerStatus(t, ctx, true)["validated_ledger"].(map[string]any)
+	assert.Equal(t, float64(11)/1_000_000, human["base_fee_xrp"])
+	assert.Equal(t, float64(22)/1_000_000, human["reserve_base_xrp"])
+	assert.Equal(t, float64(33)/1_000_000, human["reserve_inc_xrp"])
+
+	machine := callServerStatus(t, ctx, false)["validated_ledger"].(map[string]any)
+	assert.Equal(t, int32(11), machine["base_fee"])
+	assert.Equal(t, int32(22), machine["reserve_base"])
+	assert.Equal(t, int32(33), machine["reserve_inc"])
+	for _, ledger := range []map[string]any{human, machine} {
+		assert.Equal(t, uint32(0), ledger["gas_limit"])
+		assert.Equal(t, uint32(432), ledger["bytecode_size_limit"])
+		assert.Equal(t, uint32(7), ledger["gas_price"])
+	}
+}
+
+func TestServerInfoSelectedFeeJSONBounds(t *testing.T) {
+	tests := []struct {
+		name  string
+		value drops.XRPAmount
+		want  int32
+	}{
+		{name: "negative", value: -7, want: -7},
+		{name: "zero", value: 0, want: 0},
+		{name: "upper clipping", value: drops.XRPAmount(math.MaxInt32) + 1, want: math.MaxInt32},
+		{name: "lower clipping", value: drops.XRPAmount(math.MinInt32) - 1, want: math.MinInt32},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			mock := newMockLedgerServiceServerInfo()
+			mock.haveSelectedFees = true
+			mock.selectedFees = drops.Fees{
+				Base:      test.value,
+				Reserve:   test.value,
+				Increment: test.value,
+			}
+			services := servicesForServerInfo(mock)
+			ctx := &types.RpcContext{
+				Context:  context.Background(),
+				Role:     types.RoleGuest,
+				Services: services,
+			}
+
+			human := callServerStatus(t, ctx, true)["validated_ledger"].(map[string]any)
+			wantXRP := float64(test.value) / 1_000_000
+			assert.Equal(t, wantXRP, human["base_fee_xrp"])
+			assert.Equal(t, wantXRP, human["reserve_base_xrp"])
+			assert.Equal(t, wantXRP, human["reserve_inc_xrp"])
+
+			machine := callServerStatus(t, ctx, false)["validated_ledger"].(map[string]any)
+			assert.Equal(t, test.want, machine["base_fee"])
+			assert.Equal(t, test.want, machine["reserve_base"])
+			assert.Equal(t, test.want, machine["reserve_inc"])
+		})
+	}
+}
+
+func TestServerInfoFeesUseClosedLedgerWhenUnvalidated(t *testing.T) {
+	mock := newMockLedgerServiceServerInfo()
+	mock.baseFee = 901
+	mock.reserveBase = 902
+	mock.reserveIncrement = 903
+	mock.haveSelectedFees = true
+	mock.selectedFees = drops.Fees{Base: -11, Reserve: 0, Increment: 33}
+	mock.closedLedgerIndex = 9
+	mock.validatedLedgerIndex = 0
+	services := servicesForServerInfo(mock)
+	ctx := &types.RpcContext{
+		Context:  context.Background(),
+		Role:     types.RoleGuest,
+		Services: services,
+	}
+
+	human := callServerStatus(t, ctx, true)
+	assert.NotContains(t, human, "validated_ledger")
+	closed := human["closed_ledger"].(map[string]any)
+	assert.Equal(t, float64(-11)/1_000_000, closed["base_fee_xrp"])
+	assert.Equal(t, float64(0), closed["reserve_base_xrp"])
+	assert.Equal(t, float64(33)/1_000_000, closed["reserve_inc_xrp"])
+
+	machine := callServerStatus(t, ctx, false)["closed_ledger"].(map[string]any)
+	assert.Equal(t, int32(-11), machine["base_fee"])
+	assert.Equal(t, int32(0), machine["reserve_base"])
+	assert.Equal(t, int32(33), machine["reserve_inc"])
 }
 
 // Server State Method Tests

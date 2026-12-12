@@ -2,11 +2,11 @@ package payment
 
 import (
 	"encoding/hex"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	tx "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // DebtDirection indicates whether a step is issuing or redeeming currency
@@ -21,10 +21,6 @@ const (
 
 func Redeems(dir DebtDirection) bool {
 	return dir == DebtDirectionRedeems
-}
-
-func Issues(dir DebtDirection) bool {
-	return dir == DebtDirectionIssues
 }
 
 // StrandDirection indicates the direction of flow through a strand
@@ -175,6 +171,6 @@ func newMPTAmount(value int64, id [24]byte) tx.Amount {
 	return state.NewMPTAmountWithIssuanceID(
 		value,
 		state.EncodeAccountIDSafe(mptIssuer(id)),
-		strings.ToUpper(hex.EncodeToString(id[:])),
+		protocol.UpperHex(id[:]),
 	)
 }

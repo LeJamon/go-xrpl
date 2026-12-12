@@ -16,6 +16,10 @@ type pathFindUpdateTarget struct {
 	generation uint64
 }
 
+func (s *PathFindSession) validate(view types.LedgerStateView) *rpcerrors.RpcError {
+	return handlers.ValidatePathFindAccounts(view, s.srcAccount, s.dstAccount, s.dstAmount, s.convertAll, "path_find")
+}
+
 func (ws *WebSocketServer) executePathFind(wsConn *websocketConnection, ctx *types.RpcContext, cmd types.WebSocketCommand) (any, *rpcerrors.RpcError) {
 	if rpcErr := handlers.RequirePathSearch(ctx); rpcErr != nil {
 		return nil, rpcErr
@@ -68,8 +72,15 @@ func (ws *WebSocketServer) executePathFindCreate(wsConn *websocketConnection, ct
 		return nil, rpcerrors.NewRpcError(rpcerrors.RpcNO_CURRENT, "noCurrent", "noCurrent",
 			"No closed ledger available")
 	}
+	if rpcErr := session.validate(view); rpcErr != nil {
+		return nil, rpcErr
+	}
 
-	event := session.Execute(view, false)
+	result := session.Compute(view, true)
+	if result != nil && !result.Failed {
+		ctx.ChargeAdditional(resource.FeePathFind(result.SourceAssetCount))
+	}
+	event := session.CommitResult(result, false)
 
 	wsConn.installPathFindSession(session)
 	ws.queuePathFindSessions(currentPathFindView(ctx.Services), wsConn)
@@ -85,7 +96,7 @@ func (ws *WebSocketServer) executePathFindClose(wsConn *websocketConnection, _ *
 		return nil, rpcerrors.RpcErrorNoPathRequest()
 	}
 
-	return session.Close(), nil
+	return pathFindCommandResult(session.Close())
 }
 
 // executePathFindStatus returns the current status of the active pathfinding session.
@@ -98,7 +109,18 @@ func (ws *WebSocketServer) executePathFindStatus(wsConn *websocketConnection, _ 
 		return nil, rpcerrors.RpcErrorNoPathRequest()
 	}
 
-	return session.Status(), nil
+	return pathFindCommandResult(session.Status())
+}
+
+func pathFindCommandResult(event *PathFindEvent) (any, *rpcerrors.RpcError) {
+	err := event.rpcErr
+	if err == nil {
+		return event, nil
+	}
+	if event.Closed {
+		err = err.WithExtra(map[string]any{"closed": true})
+	}
+	return nil, err
 }
 
 // UpdatePathFindSessions snapshots active sessions and queues one bounded,
@@ -160,6 +182,7 @@ func (c *websocketConnection) installPathFindSession(session *PathFindSession) {
 	previousGeneration := c.pathFindGeneration
 	manager := c.pathFindRefresh
 	c.pathFindSession = session
+	c.pathFindStopped = false
 	c.pathFindGeneration++
 	c.mutex.Unlock()
 	if manager != nil && previous != nil {
@@ -186,7 +209,7 @@ func (c *websocketConnection) snapshotPathFindUpdate() (pathFindUpdateTarget, bo
 	c.mutex.RLock()
 	defer c.mutex.RUnlock()
 
-	if c.pathFindSession == nil {
+	if c.pathFindSession == nil || c.pathFindStopped {
 		return pathFindUpdateTarget{}, false
 	}
 	return pathFindUpdateTarget{
@@ -195,19 +218,23 @@ func (c *websocketConnection) snapshotPathFindUpdate() (pathFindUpdateTarget, bo
 		generation: c.pathFindGeneration,
 	}, true
 }
+func (target pathFindUpdateTarget) beginRefresh() (*resource.Consumer, bool) {
+	c := target.connection
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	if c.pathFindSession != target.session || c.pathFindGeneration != target.generation {
+		return nil, false
+	}
+	if c.resourceConsumer.Warn() {
+		c.pathFindStopped = true
+		c.pathFindGeneration++
+		return nil, false
+	}
+	return c.resourceConsumer.Retain(), true
+}
 func (target pathFindUpdateTarget) current() bool {
 	target.connection.mutex.RLock()
 	defer target.connection.mutex.RUnlock()
 	return target.connection.pathFindSession == target.session &&
 		target.connection.pathFindGeneration == target.generation
-}
-func (target pathFindUpdateTarget) trySend(data []byte) bool {
-	target.connection.mutex.RLock()
-	defer target.connection.mutex.RUnlock()
-
-	if target.connection.pathFindSession != target.session ||
-		target.connection.pathFindGeneration != target.generation {
-		return false
-	}
-	return target.connection.TrySend(data)
 }

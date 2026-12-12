@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -12,8 +11,10 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/protocol"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	"github.com/LeJamon/go-xrpl/internal/tx"
 )
 
 // BookChangesMethod handles the book_changes RPC method.
@@ -49,6 +50,7 @@ type LedgerWithTransactions interface {
 }
 
 type BookChangesTransaction struct {
+	TxHash      [32]byte
 	Transaction map[string]any
 	Metadata    map[string]any
 }
@@ -145,7 +147,7 @@ func formatBookChanges(l BookChangesHeader, changes map[string]*bookChange) map[
 	return map[string]any{
 		"type":         "bookChanges",
 		"ledger_index": l.Sequence(),
-		"ledger_hash":  strings.ToUpper(hex.EncodeToString(ledgerHash[:])),
+		"ledger_hash":  protocol.UpperHex(ledgerHash[:]),
 		"ledger_time":  l.CloseTime(),
 		"validated":    l.IsValidated(),
 		"changes":      changesArr,
@@ -288,7 +290,10 @@ func accumulateBookChanges(changes map[string]*bookChange, txJSON, metadata map[
 		if second.IsZero() {
 			continue
 		}
-		rate := state.DivideNoIssue(first, second)
+		rate, ok := bookChangeRate(first, second)
+		if !ok {
+			continue
+		}
 		if first.IsNegative() {
 			first = first.Negate()
 		}
@@ -315,15 +320,9 @@ func accumulateBookChanges(changes map[string]*bookChange, txJSON, metadata map[
 			}
 			continue
 		}
-		volumeA, err := change.VolumeA.AddUniversal(first)
-		if err != nil {
+		if !change.addVolume(first, second) {
 			continue
 		}
-		volumeB, err := change.VolumeB.AddUniversal(second)
-		if err != nil {
-			continue
-		}
-		change.VolumeA, change.VolumeB = volumeA, volumeB
 		if rate.Compare(change.High) > 0 {
 			change.High = rate
 		}
@@ -425,4 +424,36 @@ func formatBookAmount(amount state.Amount) string {
 		return amount.Value()
 	}
 	return amount.IOU().NumberString()
+}
+
+// bookChangeRate reports no rate when the division overflows; rippled skips
+// that offer rather than returning a malformed aggregate.
+func bookChangeRate(first, second state.Amount) (rate state.Amount, ok bool) {
+	defer recoverBookChangeOverflow(&ok)
+	return state.DivideNoIssueWithNumberContext(first, second, tx.NumberContextForRules(nil)), true
+}
+
+func (change *bookChange) addVolume(first, second state.Amount) (ok bool) {
+	defer recoverBookChangeOverflow(&ok)
+	ctx := tx.NumberContextForRules(nil)
+	volumeA, err := change.VolumeA.AddWithNumberContext(first, ctx, state.RoundToNearest)
+	if err != nil {
+		return false
+	}
+	volumeB, err := change.VolumeB.AddWithNumberContext(second, ctx, state.RoundToNearest)
+	if err != nil {
+		return false
+	}
+	change.VolumeA, change.VolumeB = volumeA, volumeB
+	return true
+}
+
+func recoverBookChangeOverflow(ok *bool) {
+	switch recovered := recover(); recovered {
+	case nil:
+	case "overflow in muldiv", "XRPLNumber→IOUAmountValue overflow", "XRPAmount overflow", "MPTAmount overflow":
+		*ok = false
+	default:
+		panic(recovered)
+	}
 }

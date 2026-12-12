@@ -31,6 +31,7 @@ func checkNoModifiedUnmodifiableFields(entries []InvariantEntry, rules *amendmen
 		return nil
 	}
 	lpV11 := rules.Enabled(amendment.FeatureLendingProtocolV1_1)
+	lpV12 := rules.Enabled(amendment.FeatureLendingProtocolV1_2)
 
 	for _, e := range entries {
 		// Only modifications are checked (before and after both present).
@@ -44,13 +45,13 @@ func checkNoModifiedUnmodifiableFields(entries []InvariantEntry, rules *amendmen
 			return unmodifiableViolation()
 		}
 
-		before, beforeErr := decodeEntry(e.Before)
-		after, afterErr := decodeEntry(e.After)
+		before, beforeErr := e.model(e.Before)
+		after, afterErr := e.model(e.After)
 		if beforeErr != nil || afterErr != nil {
 			return unmodifiableViolation()
 		}
 
-		fields := unmodifiableFields(e.EntryType, lpV11)
+		fields := unmodifiableFields(e.EntryType, lpV11, lpV12)
 		for _, field := range fields {
 			if fieldChanged(before, after, field) {
 				return unmodifiableViolation()
@@ -122,6 +123,8 @@ func lendingFieldValue(decoded decodedLendingEntry, name string) (any, bool) {
 			return typedLendingField(model.HasCoverRateMinimum, model.GetCoverRateMinimum)
 		case "CoverRateLiquidation":
 			return typedLendingField(model.HasCoverRateLiquidation, model.GetCoverRateLiquidation)
+		case "Flags":
+			return typedLendingField(model.HasFlags, model.GetFlags)
 		}
 	case *entry.Loan:
 		switch name {
@@ -197,13 +200,17 @@ func lendingFieldValue(decoded decodedLendingEntry, name string) (any, bool) {
 // NoModifiedUnmodifiableFields. Vault structural fields were moved here when
 // LendingProtocolV1_1 activated; before that amendment ValidVault owns the
 // Asset/Account/ShareMPTID checks.
-func unmodifiableFields(typ entry.Type, lpV11 bool) []string {
+func unmodifiableFields(typ entry.Type, lpV11, lpV12 bool) []string {
 	switch typ {
 	case entry.TypeLoanBroker:
-		return []string{
+		fields := []string{
 			"Sequence", "OwnerNode", "VaultNode", "VaultID", "Account", "Owner",
 			"ManagementFeeRate", "CoverRateMinimum", "CoverRateLiquidation",
 		}
+		if lpV12 {
+			fields = append(fields, "Flags")
+		}
+		return fields
 	case entry.TypeLoan:
 		return []string{
 			"Sequence", "OwnerNode", "LoanBrokerNode", "LoanBrokerID", "Borrower",

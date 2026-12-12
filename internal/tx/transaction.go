@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"strconv"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // Common errors
@@ -84,6 +85,10 @@ type RulesAwarePreflighter interface {
 	PreflightWithRules(rules *amendment.Rules) error
 }
 
+type FlagsAwarePreflighter interface {
+	PreflightWithFlags(rules *amendment.Rules, flags ApplyFlags) error
+}
+
 // ExtraFeaturesChecker is implemented by transaction types with an amendment
 // gate that rippled evaluates in T::checkExtraFeatures — which runs in
 // invokePreflight BEFORE preflight1's common checks (flags mask, NetworkID,
@@ -129,6 +134,13 @@ type SigValidatedPreflighter interface {
 	PreflightSigValidated(rules *amendment.Rules) error
 }
 
+// FlagsAwareSigValidatedPreflighter is the apply-flags-aware form of
+// SigValidatedPreflighter. It is used by transaction types whose
+// post-signature checks are deferred while a proposal is being collected.
+type FlagsAwareSigValidatedPreflighter interface {
+	PreflightSigValidatedWithFlags(rules *amendment.Rules, flags ApplyFlags) error
+}
+
 // BatchInnerPreflightRunner owns the ordered validation of a Batch's inner
 // transactions. The callback runs the engine's common and type-specific
 // preflight for exactly one inner transaction.
@@ -156,10 +168,12 @@ type PreclaimerWithError interface {
 	PreclaimWithError(view ReadOnlyLedgerView, config EngineConfig) (ter.Result, error)
 }
 
-// BadCurrency is the currency code that may not name a non-native (issued)
-// amount: the ISO code "XRP" collides with the native asset.
-// Reference: rippled protocol/UintTypes.cpp badCurrency()
-const BadCurrency = "XRP"
+// IsBadCurrency reports whether currency is the reserved 160-bit code that may
+// not name an issued amount: the ISO code "XRP", which collides with the native
+// asset. The binary codec renders it as 40-char hex; "XRP" is its JSON spelling.
+func IsBadCurrency(currency string) bool {
+	return currency == "XRP" || keylet.CurrencyBytes(currency) == keylet.BadCurrency()
+}
 
 // BatchFeeCalculator is implemented by transaction types that need custom minimum fee calculation.
 // Used by Batch transactions which require a higher fee based on inner tx count and signers.
@@ -211,6 +225,13 @@ type BatchSignatureVerifier interface {
 // whose consent is required in addition to the initiator's authorization.
 type CounterpartyProvider interface {
 	GetCounterparty() string
+}
+
+// CounterSigner is implemented by transactions whose CounterpartySignature must
+// be authorised against an account resolved from the ledger. ok is false when
+// no counter-signing account can be resolved.
+type CounterSigner interface {
+	CounterSigner(view ReadOnlyLedgerView) (account string, ok bool, err error)
 }
 
 // Amount is an alias for state.Amount — represents either XRP (as drops int64) or an issued currency amount
@@ -425,8 +446,9 @@ type Common struct {
 	TransactionType string `json:"TransactionType"`
 
 	// Fee in drops (required for signing, optional for submission)
-	Fee    string `json:"Fee,omitempty"`
-	rawFee *binarytypes.RawXRPAmount
+	Fee             string `json:"Fee,omitempty"`
+	rawFee          *binarytypes.RawXRPAmount
+	rawNonnativeFee map[string]any
 
 	// Sequence number (required unless using TicketSequence)
 	Sequence *uint32 `json:"Sequence,omitempty"`
@@ -460,7 +482,8 @@ type Common struct {
 	SponsorFlags     *uint32           `json:"SponsorFlags,omitempty"`
 	SponsorSignature *SponsorSignature `json:"SponsorSignature,omitempty"`
 
-	rawBytes []byte
+	rawBytes          []byte
+	legacyArrayFields map[string]legacyArrayField
 
 	// PresentFields tracks which fields were present in the original parsed data.
 	// This is used to distinguish between a field being absent vs explicitly set to empty.
@@ -470,7 +493,7 @@ type Common struct {
 	// already been verified off the open-ledger apply strand, so the in-strand
 	// signature check can skip the repeat verify. It is never serialized and is
 	// meaningful only for one in-memory parsed transaction. No synchronization
-	// guards it: ingress writes the verdict (PrewarmSignature) and then submits
+	// guards it: ingress writes the verdict (PrewarmSignatureWithRules) and then submits
 	// on the same goroutine, so the write happens-before the in-strand read and
 	// before the parsed transaction is shared with any other goroutine.
 	sigVerified     bool
@@ -489,8 +512,7 @@ type Common struct {
 	txIDCached bool
 
 	// preflightedRules records the amendment rules under which this
-	// transaction's non-signature structural preflight last succeeded. This stage
-	// is a pure function of the transaction fields and the active rules, so when
+	// transaction's cacheable structural preflight last succeeded. When
 	// the engine re-preflights the same parsed transaction under identical rules —
 	// as the open-ledger apply strand does, preflighting once in TxQ.Apply and
 	// again in Engine.Apply under modifyMu — the second run skips the repeat.
@@ -533,6 +555,42 @@ func (c *Common) FieldPresent(name string, typedPresent bool) bool {
 	return typedPresent || c != nil && c.HasField(name)
 }
 
+// DelegateAccount returns sfDelegate and whether it is present. A present
+// zero-length field is the zero account.
+func (c *Common) DelegateAccount() (string, bool) {
+	return presentAccount(c.Delegate, c.FieldPresent("Delegate", c.Delegate != ""))
+}
+
+// SponsorAccount returns sfSponsor and whether it is present. A present
+// zero-length field is the zero account.
+func (c *Common) SponsorAccount() (string, bool) {
+	return presentAccount(c.Sponsor, c.FieldPresent("Sponsor", c.Sponsor != ""))
+}
+
+// FeeSponsorAccount returns the sponsor when its flags include fee sponsorship.
+func (c *Common) FeeSponsorAccount() (string, bool) {
+	if c == nil || c.SponsorFlags == nil || *c.SponsorFlags&SpfSponsorFee == 0 {
+		return "", false
+	}
+	return c.SponsorAccount()
+}
+
+// Initiator returns the account that authorizes the transaction: the delegate
+// when sfDelegate is present, otherwise the source account.
+func (c *Common) Initiator() string {
+	if delegate, ok := c.DelegateAccount(); ok {
+		return delegate
+	}
+	return c.Account
+}
+
+func presentAccount(account string, present bool) (string, bool) {
+	if account == "" && present {
+		return protocol.ZeroAccount, true
+	}
+	return account, present
+}
+
 // SignatureCacheLegacyRole reports whether this transaction uses the
 // pre-cleanup role-signature namespace. Only nested role-signature prefixes
 // change with fixCleanup3_4_0; their legacy verdicts remain separate from the
@@ -548,6 +606,17 @@ func (c *Common) SignatureCacheLegacyRole(rules *amendment.Rules) bool {
 // SetPresentFields sets the map of fields that were present in the original parsed data.
 func (c *Common) SetPresentFields(fields map[string]bool) {
 	c.PresentFields = fields
+}
+
+func (c *Common) setRawNonnativeFee(value map[string]any) {
+	c.rawNonnativeFee = cloneTransactionFieldValue(value).(map[string]any)
+	c.Fee = ""
+}
+
+// HasRawNonnativeFee reports whether the decoded fee is still the preserved
+// non-native amount. Updating Fee to a native value disables the marker.
+func (c *Common) HasRawNonnativeFee() bool {
+	return c.rawNonnativeFee != nil && c.Fee == ""
 }
 
 // GetRawBytes returns the retained canonical serialized bytes.
@@ -685,8 +754,10 @@ func (c *Common) ToMap() map[string]any {
 		"TransactionType": c.TransactionType,
 	}
 
-	if c.Fee != "" {
-		if c.rawFee != nil && c.Fee == rawXRPAmountDecimal(*c.rawFee) {
+	if c.HasRawNonnativeFee() {
+		m["Fee"] = cloneTransactionFieldValue(c.rawNonnativeFee)
+	} else if c.Fee != "" {
+		if c.rawFee != nil && c.Fee == c.rawFee.String() {
 			m["Fee"] = *c.rawFee
 		} else {
 			m["Fee"] = c.Fee
@@ -753,10 +824,10 @@ func (c *Common) ToMap() map[string]any {
 	if c.CounterpartySignature != nil {
 		m["CounterpartySignature"] = c.CounterpartySignature.ToMap()
 	}
-	if c.Delegate != "" {
+	if _, ok := c.DelegateAccount(); ok {
 		m["Delegate"] = c.Delegate
 	}
-	if c.Sponsor != "" {
+	if _, ok := c.SponsorAccount(); ok {
 		m["Sponsor"] = c.Sponsor
 	}
 	if c.SponsorFlags != nil {
@@ -767,14 +838,6 @@ func (c *Common) ToMap() map[string]any {
 	}
 
 	return m
-}
-
-func rawXRPAmountDecimal(amount binarytypes.RawXRPAmount) string {
-	value := strconv.FormatUint(amount.Drops, 10)
-	if amount.Negative && amount.Drops != 0 {
-		return "-" + value
-	}
-	return value
 }
 
 // SeqProxy returns the effective sequence value for this transaction.
@@ -873,8 +936,7 @@ func cloneTransactionFieldValue(value any) any {
 	}
 }
 
-// RequiredAmendments returns no required amendments by default.
-// Transaction types that require amendments should override this.
+// RequiredAmendments is overridden by amendment-gated transaction types.
 func (b *BaseTx) RequiredAmendments() [][32]byte {
 	return nil
 }

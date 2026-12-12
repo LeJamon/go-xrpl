@@ -2,12 +2,12 @@ package adaptor
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/crypto/sha512half"
 	"github.com/LeJamon/go-xrpl/internal/consensus"
-	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
@@ -23,10 +23,10 @@ import (
 // online-delete floor — mirroring rippled's LedgerMaster::shouldAcquire, which
 // does not acquire a missing ledger below minimumOnline. No fetch is issued.
 func TestRouter_RequestLedger_Floor_DeclinesBelowBoundary(t *testing.T) {
-	r, _, rs, svc := makeRouter(t)
-	closed := svc.GetClosedLedger()
+	f := newRouterFixture(t, withReplaySupport(), withFloor(stubFloor(100)))
+	r := f.router
+	closed := f.svc.GetClosedLedger()
 	require.NotNil(t, closed)
-	r.SetMinimumOnlineFloor(stubFloor(100))
 
 	// Register a peer so the only reason a fetch wouldn't fire is the floor.
 	r.handleMessage(statusChangeMessage(t, peermanagement.PeerID(7), closed.Sequence(), closed.Hash()))
@@ -37,30 +37,30 @@ func TestRouter_RequestLedger_Floor_DeclinesBelowBoundary(t *testing.T) {
 	snap, started, _ := r.RequestLedger(target, 50) // seq 50 < floor 100
 	assert.False(t, started, "acquisition below the floor must not start")
 	assert.Nil(t, snap)
-	assert.Empty(t, rs.legacyCalls(), "no base fetch may be issued below the floor")
-	assert.Empty(t, rs.replayCalls(), "no replay-delta fetch may be issued below the floor")
+	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"), "no base fetch may be issued below the floor")
+	assert.Empty(t, f.net.calls("RequestReplayDelta"), "no replay-delta fetch may be issued below the floor")
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(target), "no acquisition may be registered below the floor")
 }
 
 func TestRouter_InternalAcquisitionEntrypointsDeclineKnownSeqBelowFloor(t *testing.T) {
-	r, _, sender, _ := makeRouter(t)
-	r.SetMinimumOnlineFloor(stubFloor(100))
+	f := newRouterFixture(t, withReplaySupport(), withFloor(stubFloor(100)))
+	r := f.router
 	target := [32]byte{0x43}
 
 	assert.False(t, r.catchupReplay.startLedgerAcquisition(99, target, 7))
 	r.catchupReplay.startLedgerAcquisitionLegacy(99, target, 7)
-	assert.Empty(t, sender.legacyCalls())
-	assert.Empty(t, sender.replayCalls())
+	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
+	assert.Empty(t, f.net.calls("RequestReplayDelta"))
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(target))
 }
 
 // TestRouter_RequestLedger_Floor_AllowsAtOrAboveBoundary verifies a request at
 // or above the floor proceeds, and that a nil floor leaves the path unchanged.
 func TestRouter_RequestLedger_Floor_AllowsAtOrAboveBoundary(t *testing.T) {
-	r, _, rs, svc := makeRouter(t)
-	closed := svc.GetClosedLedger()
+	f := newRouterFixture(t, withReplaySupport(), withFloor(stubFloor(50)))
+	r := f.router
+	closed := f.svc.GetClosedLedger()
 	require.NotNil(t, closed)
-	r.SetMinimumOnlineFloor(stubFloor(50))
 	r.handleMessage(statusChangeMessage(t, peermanagement.PeerID(7), closed.Sequence(), closed.Hash()))
 
 	var target [32]byte
@@ -68,15 +68,17 @@ func TestRouter_RequestLedger_Floor_AllowsAtOrAboveBoundary(t *testing.T) {
 
 	_, started, _ := r.RequestLedger(target, 50) // seq 50 == floor 50: allowed
 	assert.True(t, started, "acquisition at the floor must proceed")
-	require.Len(t, rs.legacyCalls(), 1, "a base fetch must be issued at the floor")
-	assert.Equal(t, target, rs.legacyCalls()[0].hash)
+	calls := f.net.calls("RequestLedgerBaseFromPeer")
+	require.Len(t, calls, 1, "a base fetch must be issued at the floor")
+	assert.Equal(t, target, calls[0].hash)
 }
 
 // TestRouter_RequestLedger_NilFloor_Unchanged verifies the acquisition path is
 // unrestricted when no floor is installed (online_delete off / standalone).
 func TestRouter_RequestLedger_NilFloor_Unchanged(t *testing.T) {
-	r, _, rs, svc := makeRouter(t)
-	closed := svc.GetClosedLedger()
+	f := newRouterFixture(t, withReplaySupport())
+	r := f.router
+	closed := f.svc.GetClosedLedger()
 	require.NotNil(t, closed)
 	r.handleMessage(statusChangeMessage(t, peermanagement.PeerID(7), closed.Sequence(), closed.Hash()))
 
@@ -85,17 +87,14 @@ func TestRouter_RequestLedger_NilFloor_Unchanged(t *testing.T) {
 
 	_, started, _ := r.RequestLedger(target, 1) // a very low seq, no floor → allowed
 	assert.True(t, started, "with no floor any sequence is acquirable")
-	require.Len(t, rs.legacyCalls(), 1)
+	require.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 1)
 }
 
 func TestRouter_HashOnlyHeaderBelowFloorTerminatesConsensusTarget(t *testing.T) {
-	r, _, _, _ := makeRouter(t)
 	engine := &mockEngine{}
-	r.engine = engine
-	r.catchupReplay.engine = r.engine
-	r.SetMinimumOnlineFloor(stubFloor(100))
+	r := newRouterFixture(t, withReplaySupport(), withEngine(engine), withFloor(stubFloor(100))).router
 	rootHash, rootData, _ := buildSelfHealSourceState(t)
-	headerData := header.AddRaw(header.LedgerHeader{LedgerIndex: 50, AccountHash: rootHash}, false)
+	headerData := header.AddRaw(header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 50, AccountHash: rootHash}, false)
 	target := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 	r.catchupReplay.consensusRecovery = consensusRecovery{targetHash: target, stepHash: target}
 	acquisition := inbound.New(target, 0, 7, serveTestLogger(), r.catchupReplay.acquisitionOpts()...)
@@ -111,7 +110,6 @@ func TestRouter_HashOnlyHeaderBelowFloorTerminatesConsensusTarget(t *testing.T) 
 	}})
 	require.True(t, result.remove)
 	require.True(t, result.policyFailure)
-	require.Empty(t, result.badData, "a valid but locally stale header must not blame its peer")
 	r.catchupReplay.handleAcquisitionWorkResult(result)
 
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(target))
@@ -123,10 +121,9 @@ func TestRouter_HashOnlyHeaderBelowFloorTerminatesConsensusTarget(t *testing.T) 
 }
 
 func TestRouter_HashOnlyHeaderAtFloorIsAdmitted(t *testing.T) {
-	r, _, _, _ := makeRouter(t)
-	r.SetMinimumOnlineFloor(stubFloor(100))
+	r := newRouterFixture(t, withReplaySupport(), withFloor(stubFloor(100))).router
 	rootHash, rootData, _ := buildSelfHealSourceState(t)
-	headerData := header.AddRaw(header.LedgerHeader{LedgerIndex: 100, AccountHash: rootHash}, false)
+	headerData := header.AddRaw(header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 100, AccountHash: rootHash}, false)
 	target := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 	acquisition := inbound.New(target, 0, 7, serveTestLogger(), r.catchupReplay.acquisitionOpts()...)
 
@@ -141,17 +138,15 @@ func TestRouter_HashOnlyHeaderAtFloorIsAdmitted(t *testing.T) {
 // mtGET_LEDGER serve path and verifies the router declines to serve a ledger
 // below the floor (no response frame is emitted), while serving one at/above it.
 func TestRouter_HandleGetLedger_Floor_DeclinesBelowBoundary(t *testing.T) {
-	engine := &mockEngine{}
-	adaptor, rs := newTxSetWireAdaptor(t)
 	inbox := make(chan *peermanagement.InboundMessage, 4)
-	router := newTestRouter(engine, adaptor, inbox)
-
-	l := adaptor.LedgerService().GetClosedLedger()
+	svc := newTestService(t)
+	l := svc.GetClosedLedger()
 	require.NotNil(t, l)
 	hash := l.Hash()
 
 	// Floor above the served ledger's sequence: it is below the boundary.
-	router.SetMinimumOnlineFloor(stubFloor(l.Sequence() + 1))
+	f := newRouterFixture(t, withService(svc), withEngine(&mockEngine{}), withInbox(inbox), withFloor(stubFloor(l.Sequence()+1)))
+	router := f.router
 
 	ctx := t.Context()
 	go router.Run(ctx)
@@ -169,7 +164,7 @@ func TestRouter_HandleGetLedger_Floor_DeclinesBelowBoundary(t *testing.T) {
 
 	// Give the router a beat to process; assert it stays silent.
 	require.Never(t, func() bool {
-		return len(rs.sentTo(7)) > 0
+		return slices.ContainsFunc(f.net.calls("SendToPeer"), func(c netCall) bool { return c.peer == 7 })
 	}, 200*time.Millisecond, 20*time.Millisecond,
 		"router must not serve a ledger below the online-delete floor")
 }
@@ -177,17 +172,15 @@ func TestRouter_HandleGetLedger_Floor_DeclinesBelowBoundary(t *testing.T) {
 // TestRouter_HandleGetLedger_Floor_ServesAtOrAboveBoundary verifies the same
 // serve path responds normally when the ledger is at or above the floor.
 func TestRouter_HandleGetLedger_Floor_ServesAtOrAboveBoundary(t *testing.T) {
-	engine := &mockEngine{}
-	adaptor, rs := newTxSetWireAdaptor(t)
 	inbox := make(chan *peermanagement.InboundMessage, 4)
-	router := newTestRouter(engine, adaptor, inbox)
-
-	l := adaptor.LedgerService().GetClosedLedger()
+	svc := newTestService(t)
+	l := svc.GetClosedLedger()
 	require.NotNil(t, l)
 	hash := l.Hash()
 
 	// Floor at the served ledger's own sequence: not below, must serve.
-	router.SetMinimumOnlineFloor(stubFloor(l.Sequence()))
+	f := newRouterFixture(t, withService(svc), withEngine(&mockEngine{}), withInbox(inbox), withFloor(stubFloor(l.Sequence())))
+	router := f.router
 
 	ctx := t.Context()
 	go router.Run(ctx)
@@ -204,33 +197,9 @@ func TestRouter_HandleGetLedger_Floor_ServesAtOrAboveBoundary(t *testing.T) {
 	}
 
 	require.Eventually(t, func() bool {
-		return len(rs.sentTo(7)) > 0
-	}, time.Second, 10*time.Millisecond,
+		return slices.ContainsFunc(f.net.calls("SendToPeer"), func(c netCall) bool { return c.peer == 7 })
+	}, progressTimeout, 10*time.Millisecond,
 		"router must serve a ledger at or above the floor")
-}
-
-func newFetchDepthServeRouter(t *testing.T) (*Router, *querytypeRecorder, *service.Service) {
-	t.Helper()
-	cfg := service.Config{Standalone: true, GenesisConfig: genesis.DefaultConfig()}
-	cfg.FetchDepth = 2
-	svc, err := service.New(cfg)
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
-	for range 2 {
-		_, err := svc.AcceptLedger(t.Context())
-		require.NoError(t, err)
-	}
-
-	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
-	require.NoError(t, err)
-	sender := &querytypeRecorder{recordingSender: recordingSender{peerSupportsReplay: true}}
-	a := New(Config{
-		LedgerService: svc,
-		Sender:        sender,
-		Identity:      identity,
-		Validators:    []consensus.NodeID{identity.NodeID},
-	})
-	return newTestRouter(&mockEngine{}, a, nil), sender, svc
 }
 
 func TestRouter_HandleGetLedger_RespectsConfiguredFetchDepth(t *testing.T) {
@@ -312,7 +281,13 @@ func TestRouter_HandleGetLedger_RespectsConfiguredFetchDepth(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			router, sender, svc := newFetchDepthServeRouter(t)
+			f := newRouterFixture(t, withEngine(&mockEngine{}), withReplaySupport(),
+				withServiceConfig(func(c *service.Config) { c.FetchDepth = 2 }))
+			svc := f.svc
+			for range 2 {
+				_, err := svc.AcceptLedger(t.Context())
+				require.NoError(t, err)
+			}
 			earliest := svc.EarliestFetch()
 			require.Greater(t, earliest, uint32(1))
 			below, err := svc.GetLedgerBySequence(earliest - 1)
@@ -320,13 +295,13 @@ func TestRouter_HandleGetLedger_RespectsConfiguredFetchDepth(t *testing.T) {
 			belowHash := below.Hash()
 
 			req := tc.make(belowHash[:], earliest-1, earliest)
-			router.handleMessage(&peermanagement.InboundMessage{
+			f.router.handleMessage(&peermanagement.InboundMessage{
 				PeerID:  7,
 				Type:    message.TypeGetLedger,
 				Payload: encodePayload(t, req),
 			})
 
-			badData, sent := sender.snapshot()
+			badData, sent := f.net.calls("IncPeerBadData"), f.net.calls("SendToPeer")
 			if tc.serves {
 				assert.NotEmpty(t, sent)
 			} else {

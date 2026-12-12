@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
+	"github.com/LeJamon/go-xrpl/protocol"
 
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/crypto/sha512half"
@@ -38,9 +40,12 @@ func (m *SubmitMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (re
 
 	if hasTxBlob {
 		projectionPath = txprojection.PathCanonical
-		blobHex, ok := submitJSONString(rawParams["tx_blob"])
-		if !ok || blobHex == "" {
-			return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+		blobHex, rpcErr := jsonCppStringValue(rawParams["tx_blob"])
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
+		if len(blobHex)%2 != 0 {
+			blobHex = "0" + blobHex
 		}
 		rawBlob, decodeErr := hex.DecodeString(blobHex)
 		if decodeErr != nil || len(rawBlob) == 0 {
@@ -49,23 +54,20 @@ func (m *SubmitMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (re
 
 		parsed, txParseErr := tx.ParseFromBinary(rawBlob)
 		if txParseErr != nil {
+			if errors.Is(txParseErr, tx.ErrTransactionLength) {
+				return nil, rpcerrors.RpcErrorInvalidTransaction("Transaction length invalid")
+			}
 			return nil, rpcerrors.RpcErrorInvalidTransaction(txParseErr.Error())
 		}
-		canonical, canonicalErr := binarycodec.DecodeBytesAllowOverCap(rawBlob)
+		canonicalBlobBytes := parsed.GetRawBytes()
+		if len(canonicalBlobBytes) == 0 {
+			return nil, rpcerrors.RpcErrorInvalidTransaction("parsed transaction has no canonical bytes")
+		}
+		canonical, canonicalErr := binarycodec.DecodeBytesAllowOverCap(canonicalBlobBytes)
 		if canonicalErr != nil {
 			return nil, rpcerrors.RpcErrorInvalidTransaction(canonicalErr.Error())
 		}
-		canonicalBlobHex, canonicalEncodeErr := binarycodec.Encode(canonical)
-		if canonicalEncodeErr != nil {
-			return nil, rpcerrors.RpcErrorInvalidTransaction(canonicalEncodeErr.Error())
-		}
-		canonicalBlob, canonicalDecodeErr := hex.DecodeString(canonicalBlobHex)
-		if canonicalDecodeErr != nil {
-			return nil, rpcInternalError("submit: canonical transaction decoding failed", canonicalDecodeErr)
-		}
-		if bindErr := tx.BindRawBytes(parsed, canonicalBlob); bindErr != nil {
-			return nil, rpcerrors.RpcErrorInvalidTransaction(bindErr.Error())
-		}
+		canonicalBlobHex := protocol.UpperHex(canonicalBlobBytes)
 
 		signatureReason := sign.CheckSTTxSignature(parsed, transactionRulesForContext(ctx), true)
 		if signatureReason != "" {
@@ -80,7 +82,7 @@ func (m *SubmitMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (re
 			return nil, parseErr
 		}
 		txJsonMap = canonical
-		txBlobHex = strings.ToUpper(canonicalBlobHex)
+		txBlobHex = canonicalBlobHex
 		if marshaled, marshalErr := json.Marshal(txJsonMap); marshalErr != nil {
 			return nil, rpcInternalError("submit: decoded transaction marshaling failed", marshalErr)
 		} else {
@@ -99,23 +101,7 @@ func (m *SubmitMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (re
 			result, rpcErr = addDeprecation(result, rpcErr, submitSigningDeprecation)
 		}()
 
-		var request struct{ signingRequest }
-		requestParams := params
-		if len(requestParams) == 0 || bytes.Equal(bytes.TrimSpace(requestParams), []byte("null")) {
-			requestParams = json.RawMessage(`{}`)
-		}
-		if unmarshalErr := json.Unmarshal(requestParams, &request); unmarshalErr != nil {
-			return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid parameters: %v", unmarshalErr))
-		}
-
-		signed, signErr := signTransactionJSON(
-			ctx,
-			request.TxJson,
-			request.signCredentials,
-			request.Offline.value,
-			params,
-			request.SignatureTarget,
-		)
+		signed, signErr := signTransactionJSON(ctx, params, rawParams)
 		if signErr != nil {
 			return nil, signErr
 		}
@@ -206,17 +192,6 @@ func parseSubmitFailHard(raw json.RawMessage) (bool, *rpcerrors.RpcError) {
 	return false, rpcerrors.RpcErrorExpectedField("fail_hard", "boolean")
 }
 
-func submitJSONString(raw json.RawMessage) (string, bool) {
-	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return "", false
-	}
-	var value string
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return "", false
-	}
-	return value, true
-}
-
 // CalculateTxHash calculates the hash of a signed transaction
 func CalculateTxHash(txBlobHex string) string {
 	// The transaction hash is SHA512Half of prefix + transaction blob
@@ -230,7 +205,7 @@ func CalculateTxHash(txBlobHex string) string {
 
 	data := append(prefix, txBytes...)
 	hash := sha512half.Sum(data)
-	return strings.ToUpper(hex.EncodeToString(hash[:]))
+	return protocol.UpperHex(hash[:])
 }
 
 func (m *SubmitMethod) RequiredRole() types.Role {

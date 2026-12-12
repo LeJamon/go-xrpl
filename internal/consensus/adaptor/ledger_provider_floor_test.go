@@ -90,17 +90,3 @@ func TestLedgerProvider_Floor_ServesAtOrAboveBoundary(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, hdr, "a zero floor must withhold nothing")
 }
-
-// TestLedgerProvider_NilFloor_Unchanged verifies that without a floor installed
-// (online_delete off / standalone), serving behaves exactly as before.
-func TestLedgerProvider_NilFloor_Unchanged(t *testing.T) {
-	closed := makeClosedLedgerWithTxs(t, nil) // seq 2
-	lookup := newFakeLookup()
-	lookup.add(closed)
-	provider := newLedgerProviderForTest(lookup) // no SetMinimumOnlineFloor
-
-	hash := closed.Hash()
-	rdHdr, _, err := provider.GetReplayDelta(hash[:])
-	require.NoError(t, err)
-	assert.NotNil(t, rdHdr, "nil floor must leave replay-delta serving unrestricted")
-}

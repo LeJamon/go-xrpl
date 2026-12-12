@@ -12,6 +12,7 @@ import (
 // Keeping its next link also lets the walk advance after the page is unlinked.
 // Offer contents and funding are read from the live sandbox by the caller.
 type bookOfferCursor struct {
+	rawTip   *Quality
 	root     [32]byte
 	page     keylet.Keylet
 	indexes  [][32]byte

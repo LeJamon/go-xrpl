@@ -1,29 +1,18 @@
 // Copyright (c) go-xrpl contributors.
-//
-// Tests for B2 (PR #264 Round-7): suppression-hash domain must match
-// rippled's proposalUniqueId (sha512Half of an STObject-style serializer
-// over the decoded proposal fields) and sha512Half(val->serialized) for
-// validations (inner STValidation blob, not the TMValidation envelope).
-//
-// These tests are the TDD scaffolding for the replacement of hashPayload
-// in router.go. The key insight being pinned: semantically-equivalent
-// protobuf payloads MUST produce the same suppression hash, so mixed
-// Go/rippled peer dedup doesn't desynchronize just because one peer
-// re-marshaled the TMProposeSet / TMValidation envelope with different
-// framing.
 
 package adaptor
 
 import (
+	"bytes"
 	"testing"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
-	"github.com/LeJamon/go-xrpl/internal/peermanagement/proto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	pb "google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 // buildSuppressionTestProposal returns a *consensus.Proposal with stable
@@ -160,20 +149,9 @@ func TestSuppression_ProposalSemanticIdentity_SameHash(t *testing.T) {
 	payloadA, err := message.Encode(set)
 	require.NoError(t, err)
 
-	// Payload B: same fields plus `hops=7` (deprecated, not read by
-	// fromProto) — bytes differ but the round-trip produces the same
-	// ProposeSet struct.
-	protoB := &proto.TMProposeSet{
-		ProposeSeq:     pb.Uint32(set.ProposeSeq),
-		CurrentTxHash:  set.CurrentTxHash,
-		NodePubKey:     set.NodePubKey,
-		CloseTime:      pb.Uint32(set.CloseTime),
-		Signature:      set.Signature,
-		Previousledger: set.PreviousLedger,
-		Hops:           pb.Uint32(7),
-	}
-	payloadB, err := pb.Marshal(protoB)
-	require.NoError(t, err)
+	// Field 12 carried the hop count in older envelopes.
+	payloadB := protowire.AppendTag(bytes.Clone(payloadA), 12, protowire.VarintType)
+	payloadB = protowire.AppendVarint(payloadB, 7)
 
 	require.NotEqual(t, payloadA, payloadB,
 		"test setup error: payloads must differ byte-for-byte to prove the property")
@@ -207,19 +185,12 @@ func TestSuppression_ProposalSemanticIdentity_SameHash(t *testing.T) {
 			"regression guard for B2 (router_dedup was hashing raw protobuf payload)")
 }
 
-// TestSuppression_ValidationHash_OfSerializedBlob pins that the
-// validation suppression hash is sha512Half of the inner STValidation
-// blob — matching rippled's `sha512Half(makeSlice(m->validation()))`
-// at PeerImp.cpp:2374. NOT the TMValidation protobuf envelope.
 func TestSuppression_ValidationHash_OfSerializedBlob(t *testing.T) {
 	val := buildTestValidation()
 	blob := serializeSTValidation(val)
 
 	got := hashValidationSuppression(blob)
 
-	// The contract: identical to a direct sha512Half(blob).
-	// Any deviation (e.g., hashing a TMValidation envelope, adding a
-	// prefix, using SHA256) would break dedup parity with rippled.
 	require.NotEqual(t, [32]byte{}, got,
 		"suppression hash over a nonempty blob must not be zero")
 
@@ -244,14 +215,9 @@ func TestSuppression_ValidationInnerBlobDomain_SameHash(t *testing.T) {
 	envelopeA, err := message.Encode(&message.Validation{Validation: blob})
 	require.NoError(t, err)
 
-	// Envelope B: same inner blob, plus deprecated `hops=3`. fromProto
-	// (serialize_proto.go:447-449) reads only the `validation` field,
-	// so both envelopes round-trip to an identical inner blob.
-	envelopeB, err := pb.Marshal(&proto.TMValidation{
-		Validation: blob,
-		Hops:       pb.Uint32(3),
-	})
-	require.NoError(t, err)
+	// Field 3 carried the hop count in older envelopes.
+	envelopeB := protowire.AppendTag(bytes.Clone(envelopeA), 3, protowire.VarintType)
+	envelopeB = protowire.AppendVarint(envelopeB, 3)
 
 	require.NotEqual(t, envelopeA, envelopeB,
 		"test setup error: envelopes must differ byte-for-byte to prove the property")
@@ -275,4 +241,19 @@ func TestSuppression_ValidationInnerBlobDomain_SameHash(t *testing.T) {
 	assert.Equal(t, hA, hB,
 		"semantically-identical validations must hash to the same suppression key — "+
 			"regression guard for B2 (router_dedup was hashing raw protobuf payload)")
+}
+
+func TestValidationDuplicateAfterRelayCreditsCurrentPeer(t *testing.T) {
+	f := newRouterFixture(t, withEngine(&mockEngine{}), withoutIdentity())
+	setRelayed := markRelayedRecently(f.net)
+	validation := buildTestValidation()
+	validation.SignTime = time.Now()
+	blob := serializeSTValidation(validation)
+	payload := encodePayload(t, &message.Validation{Validation: blob})
+
+	f.router.handleValidation(&peermanagement.InboundMessage{PeerID: 1, Payload: payload})
+	require.Empty(t, f.net.calls("UpdateRelaySlot"))
+	setRelayed(hashValidationSuppression(blob))
+	f.router.handleValidation(&peermanagement.InboundMessage{PeerID: 2, Payload: payload})
+	require.Equal(t, []netCall{{method: "UpdateRelaySlot", key: validation.SigningPubKey[:], peer: 2}}, f.net.calls("UpdateRelaySlot"))
 }

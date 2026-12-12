@@ -5,7 +5,6 @@ import (
 	"errors"
 	"math"
 	"math/big"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
@@ -71,7 +70,7 @@ func DecodeID(value string) ([24]byte, error) {
 }
 
 func EncodeID(id [24]byte) string {
-	return strings.ToUpper(hex.EncodeToString(id[:]))
+	return protocol.UpperHex(id[:])
 }
 
 func Issuer(id [24]byte) [20]byte {
@@ -146,10 +145,16 @@ func IsFrozen(view state.ReadOnlyLedgerView, id [24]byte, account [20]byte) bool
 
 func isFrozen(view state.ReadOnlyLedgerView, id [24]byte, account [20]byte, depth uint8) bool {
 	return IsGlobalFrozen(view, id) || IsIndividualFrozen(view, id, account) ||
-		isVaultPseudoAccountFrozen(view, id, account, depth)
+		isVaultPseudoAccountFrozen(view, id, account, depth, nil)
 }
 
-func isVaultPseudoAccountFrozen(view state.ReadOnlyLedgerView, id [24]byte, account [20]byte, depth uint8) bool {
+// IsVaultPseudoAccountFrozen reports whether account inherits a freeze on a
+// vault's underlying asset through the share issuance id.
+func IsVaultPseudoAccountFrozen(view state.ReadOnlyLedgerView, id [24]byte, account [20]byte) bool {
+	return isVaultPseudoAccountFrozen(view, id, account, 0, nil)
+}
+
+func isVaultPseudoAccountFrozen(view state.ReadOnlyLedgerView, id [24]byte, account [20]byte, depth uint8, issuance *state.MPTokenIssuanceData) bool {
 	rules := view.Rules()
 	if rules == nil || !rules.Enabled(amendment.FeatureSingleAssetVault) {
 		return false
@@ -157,10 +162,12 @@ func isVaultPseudoAccountFrozen(view state.ReadOnlyLedgerView, id [24]byte, acco
 	if depth >= maxAssetCheckDepth {
 		return true
 	}
-
-	issuance, _, result := ReadIssuance(view, id)
-	if result != ter.TesSUCCESS {
-		return false
+	if issuance == nil {
+		var result ter.Result
+		issuance, _, result = ReadIssuance(view, id)
+		if result != ter.TesSUCCESS {
+			return false
+		}
 	}
 	if issuance.ReferenceHolding != nil {
 		asset, result := referencedAsset(view, issuance)
@@ -185,6 +192,36 @@ func isVaultPseudoAccountFrozen(view state.ReadOnlyLedgerView, id [24]byte, acco
 	return isAnyAssetFrozen(view, asset, [][20]byte{issuance.Issuer, account}, depth+1)
 }
 
+// CheckMPTFrozen checks an already parsed issuance for escrow freeze rules.
+// The direct holding read preserves the transaction's fail-closed storage
+// result; vault-share traversal reuses the shared boolean predicate.
+func CheckMPTFrozen(
+	view state.ReadOnlyLedgerView,
+	id [24]byte,
+	issuance *state.MPTokenIssuanceData,
+	account [20]byte,
+) ter.Result {
+	if issuance == nil {
+		return ter.TefINTERNAL
+	}
+	if issuance.Flags&entry.LsfMPTLocked != 0 {
+		return ter.TecLOCKED
+	}
+	if account != issuance.Issuer {
+		token, _, result := ReadHolding(view, id, account)
+		if result != ter.TesSUCCESS && result != ter.TecNO_AUTH {
+			return result
+		}
+		if token != nil && token.Flags&entry.LsfMPTLocked != 0 {
+			return ter.TecLOCKED
+		}
+	}
+	if isVaultPseudoAccountFrozen(view, id, account, 0, issuance) {
+		return ter.TecLOCKED
+	}
+	return ter.TesSUCCESS
+}
+
 func IsAssetFrozen(view state.ReadOnlyLedgerView, asset tx.Asset, account [20]byte) bool {
 	if asset.IsNative() {
 		return false
@@ -194,6 +231,18 @@ func IsAssetFrozen(view state.ReadOnlyLedgerView, asset tx.Asset, account [20]by
 		return err == nil && IsFrozen(view, id, account)
 	}
 	return tx.IsFrozen(view, account, asset)
+}
+
+// CheckFrozen implements rippled's checkFrozen(view, account, Asset): tecLOCKED
+// for a frozen MPT, tecFROZEN for a frozen IOU.
+func CheckFrozen(view state.ReadOnlyLedgerView, account [20]byte, asset tx.Asset) ter.Result {
+	if !IsAssetFrozen(view, asset, account) {
+		return ter.TesSUCCESS
+	}
+	if asset.IsMPT() {
+		return ter.TecLOCKED
+	}
+	return ter.TecFROZEN
 }
 
 // CheckDepositFreeze applies the freeze rules for sending an asset from a
@@ -213,11 +262,11 @@ func CheckDepositFreeze(view state.ReadOnlyLedgerView, srcAcct, pseudoAcct [20]b
 		return result
 	}
 	if srcAcct != issuer {
-		if result := checkIndividualFrozen(view, srcAcct, asset); result != ter.TesSUCCESS {
+		if result := CheckIndividualFrozen(view, srcAcct, asset); result != ter.TesSUCCESS {
 			return result
 		}
 	}
-	if result := checkIndividualFrozen(view, pseudoAcct, asset); result != ter.TesSUCCESS {
+	if result := CheckIndividualFrozen(view, pseudoAcct, asset); result != ter.TesSUCCESS {
 		return result
 	}
 	return checkPseudoAccountBackingFreeze(view, pseudoAcct, asset)
@@ -242,11 +291,11 @@ func CheckWithdrawFreeze(view state.ReadOnlyLedgerView, pseudoAcct, submitterAcc
 	if result := checkGlobalFrozen(view, asset); result != ter.TesSUCCESS {
 		return result
 	}
-	if result := checkIndividualFrozen(view, pseudoAcct, asset); result != ter.TesSUCCESS {
+	if result := CheckIndividualFrozen(view, pseudoAcct, asset); result != ter.TesSUCCESS {
 		return result
 	}
 	if submitterAcct != dstAcct {
-		if result := checkIndividualFrozen(view, submitterAcct, asset); result != ter.TesSUCCESS {
+		if result := CheckIndividualFrozen(view, submitterAcct, asset); result != ter.TesSUCCESS {
 			return result
 		}
 	}
@@ -264,7 +313,7 @@ func checkPseudoAccountBackingFreeze(view state.ReadOnlyLedgerView, pseudoAcct [
 	if err != nil {
 		return ter.TefINTERNAL
 	}
-	if isVaultPseudoAccountFrozen(view, id, pseudoAcct, 0) {
+	if isVaultPseudoAccountFrozen(view, id, pseudoAcct, 0, nil) {
 		return ter.TecINTERNAL
 	}
 	return ter.TesSUCCESS
@@ -302,7 +351,9 @@ func checkGlobalFrozen(view state.ReadOnlyLedgerView, asset tx.Asset) ter.Result
 	return ter.TesSUCCESS
 }
 
-func checkIndividualFrozen(view state.ReadOnlyLedgerView, account [20]byte, asset tx.Asset) ter.Result {
+// CheckIndividualFrozen implements rippled's checkIndividualFrozen(view,
+// account, Asset).
+func CheckIndividualFrozen(view state.ReadOnlyLedgerView, account [20]byte, asset tx.Asset) ter.Result {
 	if asset.IsMPT() {
 		id, err := DecodeID(asset.MPTIssuanceID)
 		if err != nil {
@@ -338,22 +389,10 @@ func CheckDeepFrozen(view state.ReadOnlyLedgerView, account [20]byte, asset tx.A
 	if err != nil {
 		return ter.TefINTERNAL
 	}
-	if isIOUDeepFrozen(view, account, issuer, asset.Currency) {
+	if tx.IsDeepFrozen(view, account, issuer, asset.Currency) {
 		return ter.TecFROZEN
 	}
 	return ter.TesSUCCESS
-}
-
-func isIOUDeepFrozen(view state.ReadOnlyLedgerView, account, issuer [20]byte, currency string) bool {
-	if currency == "" || currency == "XRP" || account == issuer {
-		return false
-	}
-	raw, err := view.Read(keylet.Line(account, issuer, currency))
-	if err != nil || raw == nil {
-		return false
-	}
-	line, err := state.ParseRippleState(raw)
-	return err == nil && line.Flags&(state.LsfLowDeepFreeze|state.LsfHighDeepFreeze) != 0
 }
 
 func isAnyAssetFrozen(view state.ReadOnlyLedgerView, asset tx.Asset, accounts [][20]byte, depth uint8) bool {
@@ -377,20 +416,19 @@ func isAnyAssetFrozen(view state.ReadOnlyLedgerView, asset tx.Asset, accounts []
 	return false
 }
 
+// TransferRate implements rippled's transferRate(view, MPTID); a missing or
+// unreadable issuance is parity.
 func TransferRate(view state.ReadOnlyLedgerView, id [24]byte) uint32 {
 	issuance, _, result := ReadIssuance(view, id)
-	if result != ter.TesSUCCESS || issuance.TransferFee == 0 {
+	if result != ter.TesSUCCESS {
 		return RateOne
 	}
-	return RateOne + 10_000*uint32(issuance.TransferFee)
+	return TransferRateFromFee(issuance.TransferFee)
 }
 
-func RequireAuth(view state.ReadOnlyLedgerView, id [24]byte, account [20]byte, strong bool) ter.Result {
-	authType := WeakAuth
-	if strong {
-		authType = StrongAuth
-	}
-	return RequireAuthWithTypeAt(view, id, account, authType, 0)
+// TransferRateFromFee converts an issuance's sfTransferFee to a rate.
+func TransferRateFromFee(fee uint16) uint32 {
+	return RateOne + 10_000*uint32(fee)
 }
 
 func RequireAuthAt(view state.ReadOnlyLedgerView, id [24]byte, account [20]byte, strong bool, parentCloseTime uint32) ter.Result {
@@ -399,10 +437,6 @@ func RequireAuthAt(view state.ReadOnlyLedgerView, id [24]byte, account [20]byte,
 		authType = StrongAuth
 	}
 	return RequireAuthWithTypeAt(view, id, account, authType, parentCloseTime)
-}
-
-func RequireAuthWithType(view state.ReadOnlyLedgerView, id [24]byte, account [20]byte, authType AuthType) ter.Result {
-	return RequireAuthWithTypeAt(view, id, account, authType, 0)
 }
 
 func RequireAuthWithTypeAt(view state.ReadOnlyLedgerView, id [24]byte, account [20]byte, authType AuthType, parentCloseTime uint32) ter.Result {
@@ -515,14 +549,6 @@ func RequireAssetAuthAt(view state.ReadOnlyLedgerView, asset tx.Asset, account [
 	return requireAssetAuthWithTypeAt(view, asset, account, authType, parentCloseTime, 0)
 }
 
-func requireAssetAuthAt(view state.ReadOnlyLedgerView, asset tx.Asset, account [20]byte, strong bool, parentCloseTime uint32, depth uint8) ter.Result {
-	authType := WeakAuth
-	if strong {
-		authType = StrongAuth
-	}
-	return requireAssetAuthWithTypeAt(view, asset, account, authType, parentCloseTime, depth)
-}
-
 func requireAssetAuthWithTypeAt(view state.ReadOnlyLedgerView, asset tx.Asset, account [20]byte, authType AuthType, parentCloseTime uint32, depth uint8) ter.Result {
 	if asset.IsMPT() {
 		id, err := DecodeID(asset.MPTIssuanceID)
@@ -538,10 +564,16 @@ func requireAssetAuthWithTypeAt(view state.ReadOnlyLedgerView, asset tx.Asset, a
 	if err != nil {
 		return ter.TefINTERNAL
 	}
+	return RequireIOUAuth(view, issuer, asset.Currency, account, authType)
+}
+
+// RequireIOUAuth implements rippled's requireAuth(view, Issue, account,
+// authType); read and parse failures return tefINTERNAL.
+func RequireIOUAuth(view state.ReadOnlyLedgerView, issuer [20]byte, currency string, account [20]byte, authType AuthType) ter.Result {
 	if account == issuer {
 		return ter.TesSUCCESS
 	}
-	lineRaw, err := view.Read(keylet.Line(account, issuer, asset.Currency))
+	lineRaw, err := view.Read(keylet.Line(account, issuer, currency))
 	if err != nil {
 		return ter.TefINTERNAL
 	}
@@ -605,10 +637,6 @@ func ValidDomain(view state.ReadOnlyLedgerView, domainIDHex string, account [20]
 	return credential.ValidDomain(view, domainID, account, parentCloseTime)
 }
 
-func validDomain(view state.ReadOnlyLedgerView, domainIDHex string, account [20]byte, parentCloseTime uint32) ter.Result {
-	return ValidDomain(view, domainIDHex, account, parentCloseTime)
-}
-
 // VerifyValidDomain is the apply-time counterpart to ValidDomain. It deletes
 // expired credentials before deciding whether the account remains authorized.
 func VerifyValidDomain(ctx *tx.ApplyContext, domainIDHex string, account [20]byte) ter.Result {
@@ -665,10 +693,6 @@ func CanTransfer(view state.ReadOnlyLedgerView, id [24]byte, from, to [20]byte) 
 	return canTransfer(view, id, from, to, false, 0)
 }
 
-func CanTransferWithWaive(view state.ReadOnlyLedgerView, id [24]byte, from, to [20]byte, waiveMPTCanTransfer bool) ter.Result {
-	return canTransfer(view, id, from, to, waiveMPTCanTransfer, 0)
-}
-
 func canTransfer(view state.ReadOnlyLedgerView, id [24]byte, from, to [20]byte, waiveMPTCanTransfer bool, depth uint8) ter.Result {
 	issuance, _, result := ReadIssuance(view, id)
 	if result != ter.TesSUCCESS {
@@ -704,18 +728,17 @@ func CanTransferAsset(view state.ReadOnlyLedgerView, asset tx.Asset, from, to [2
 // must permit the same holder-to-holder transfer, including any reference
 // holding's recursive transfer capability.
 func CanTransferLPToken(view state.ReadOnlyLedgerView, from, to, lpTokenIssuer [20]byte) ter.Result {
-	issuerRaw, err := view.Read(keylet.Account(lpTokenIssuer))
+	issuer, err := tx.ReadAccountRoot(view, lpTokenIssuer)
 	if err != nil {
 		return ter.TecINTERNAL
 	}
-	if issuerRaw == nil {
-		return ter.TesSUCCESS
-	}
-	issuer, err := state.ParseAccountRoot(issuerRaw)
-	if err != nil {
-		return ter.TecINTERNAL
-	}
-	if !issuer.HasAMMID() {
+	return CanTransferLPTokenOf(view, from, to, issuer)
+}
+
+// CanTransferLPTokenOf is CanTransferLPToken for a caller that already read the
+// LP token issuer's AccountRoot from view (nil when it does not exist).
+func CanTransferLPTokenOf(view state.ReadOnlyLedgerView, from, to [20]byte, issuer *state.AccountRoot) ter.Result {
+	if issuer == nil || !issuer.HasAMMID() {
 		return ter.TesSUCCESS
 	}
 
@@ -750,10 +773,6 @@ func CanTransferLPToken(view state.ReadOnlyLedgerView, from, to, lpTokenIssuer [
 		return ter.TefINTERNAL
 	}
 	return checkAsset(asset2)
-}
-
-func canTransferAsset(view state.ReadOnlyLedgerView, asset tx.Asset, from, to [20]byte, depth uint8) ter.Result {
-	return canTransferAssetWithWaive(view, asset, from, to, false, depth)
 }
 
 func canTransferAssetWithWaive(view state.ReadOnlyLedgerView, asset tx.Asset, from, to [20]byte, waiveMPTCanTransfer bool, depth uint8) ter.Result {
@@ -883,6 +902,17 @@ func vaultAsset(view state.ReadOnlyLedgerView, vaultID [32]byte) (tx.Asset, ter.
 }
 
 func Funds(view state.ReadOnlyLedgerView, id [24]byte, account [20]byte, zeroIfFrozen bool) (int64, ter.Result) {
+	return funds(view, id, account, zeroIfFrozen, false, 0)
+}
+
+// FundsWithAuth returns the holder's spendable amount while treating an
+// unauthorized MPT as unfunded. Offer admission uses this form to match
+// rippled's accountFunds(..., ZeroIfUnauthorized) behavior.
+func FundsWithAuth(view state.ReadOnlyLedgerView, id [24]byte, account [20]byte, zeroIfFrozen bool, parentCloseTime uint32) (int64, ter.Result) {
+	return funds(view, id, account, zeroIfFrozen, true, parentCloseTime)
+}
+
+func funds(view state.ReadOnlyLedgerView, id [24]byte, account [20]byte, zeroIfFrozen bool, zeroIfUnauthorized bool, parentCloseTime uint32) (int64, ter.Result) {
 	issuance, _, result := ReadIssuance(view, id)
 	if result != ter.TesSUCCESS {
 		return 0, result
@@ -907,6 +937,20 @@ func Funds(view state.ReadOnlyLedgerView, id [24]byte, account [20]byte, zeroIfF
 		return 0, ter.TefINTERNAL
 	}
 	amount := int64(token.MPTAmount)
+	if zeroIfUnauthorized {
+		rules := view.Rules()
+		if rules != nil && (rules.Enabled(amendment.FeatureSingleAssetVault) || rules.Enabled(amendment.FeatureConfidentialTransfer)) {
+			authResult := RequireAuthWithTypeAt(view, id, account, StrongAuth, parentCloseTime)
+			if authResult == ter.TefINTERNAL {
+				return 0, authResult
+			}
+			if authResult != ter.TesSUCCESS {
+				amount = 0
+			}
+		} else if issuance.Flags&entry.LsfMPTRequireAuth != 0 && token.Flags&entry.LsfMPTAuthorized == 0 {
+			amount = 0
+		}
+	}
 	if mptokensV2Enabled(view) {
 		if hook, ok := view.(balanceHookMPT); ok {
 			amount = hook.BalanceHookMPT(account, id, amount)
@@ -969,9 +1013,7 @@ func EnsureHolding(view state.LedgerView, id [24]byte, holder [20]byte, flags ui
 		return ter.TefINTERNAL
 	}
 
-	dirResult, err := state.DirInsert(view, keylet.OwnerDir(holder), k.Key, false, func(dir *state.DirectoryNode) {
-		dir.Owner = holder
-	})
+	dirResult, err := state.DirInsertOwner(view, holder, k.Key)
 	if err != nil {
 		return ter.TecDIR_FULL
 	}
@@ -1181,15 +1223,6 @@ func MultiplyRate(amount int64, rate uint32) (int64, bool) {
 		return amount, true
 	}
 	return scaleRate(amount, uint64(rate), uint64(RateOne))
-}
-
-// DivideRate removes an MPT transfer rate, rounding to nearest, even on a tie.
-// The boolean is false when the result cannot be represented as an int64.
-func DivideRate(amount int64, rate uint32) (int64, bool) {
-	if amount == 0 || rate == RateOne {
-		return amount, true
-	}
-	return scaleRate(amount, uint64(RateOne), uint64(rate))
 }
 
 func scaleRate(amount int64, numeratorFactor, denominatorValue uint64) (int64, bool) {

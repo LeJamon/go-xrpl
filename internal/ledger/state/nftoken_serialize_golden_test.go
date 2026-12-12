@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
+	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
 )
 
@@ -102,5 +103,130 @@ func TestSerializeNFTokenOffer_Golden(t *testing.T) {
 	const wantIOU = "110037220000000025000000002A29B927003400000000000000073C00000000000000095500000000000000000000000000000000000000000000000000000000000000005ADEADBEEF0000000000000000000000000000000000000000000000000000000061D4D1C37937E080000000000000000000000000005553440000000000B5F762798A53D543A014CAF8B297CFF8F2F937E882140102030405060708090A0B0C0D0E0F10111213148314B5F762798A53D543A014CAF8B297CFF8F2F937E8"
 	if gotHex := nftHexUpper(full); gotHex != wantIOU {
 		t.Fatalf("offer_iou byte divergence:\n got=%s\nwant=%s", gotHex, wantIOU)
+	}
+}
+
+func TestParseNFTokenOfferPreservesTypedAmounts(t *testing.T) {
+	const owner = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	const issuance = "00000001B5F762798A53D543A014CAF8B297CFF8F2F937E8"
+	for _, format := range []struct {
+		ownerField string
+		parse      func([]byte) (*NFTokenOfferData, error)
+	}{
+		{"Owner", ParseNFTokenOffer},
+		{"Account", ParseNFTokenOfferLegacy},
+	} {
+		for _, price := range []struct {
+			name   string
+			amount any
+		}{
+			{"XRP", "-100"},
+			{"IOU", map[string]any{"currency": "USD", "issuer": owner, "value": "1234567.89"}},
+			{"MPT", map[string]any{"mpt_issuance_id": issuance, "value": "-9223372036854775807"}},
+		} {
+			t.Run(format.ownerField+"/"+price.name, func(t *testing.T) {
+				raw, err := binarycodec.EncodeBytes(map[string]any{
+					"LedgerEntryType":   "NFTokenOffer",
+					format.ownerField:   owner,
+					"Amount":            price.amount,
+					"NFTokenID":         strings.Repeat("AB", 32),
+					"OwnerNode":         "0",
+					"NFTokenOfferNode":  "0",
+					"Flags":             uint32(1),
+					"PreviousTxnID":     strings.Repeat("0", 64),
+					"PreviousTxnLgrSeq": uint32(0),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				offer, err := format.parse(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want, err := entry.ParseAmountValue(price.amount)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := offer.Amount.LedgerValue(); got != want {
+					t.Fatalf("offer amount = %+v, want %+v", got, want)
+				}
+			})
+		}
+	}
+}
+
+func TestNFTokenOfferRawAmountRoundTrip(t *testing.T) {
+	const owner = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	const issuance = "00000001B5F762798A53D543A014CAF8B297CFF8F2F937E8"
+	cases := []struct {
+		name   string
+		amount any
+		want   entry.AmountValue
+	}{
+		{
+			name:   "native over cap",
+			amount: binarytypes.RawXRPAmount{Drops: uint64(binarytypes.MaxDrops) + 1},
+			want:   entry.AmountValue{Value: "100000000000000001"},
+		},
+		{
+			name: "MPT raw magnitude",
+			want: entry.AmountValue{Value: "9223372036854775808", MPTIssuanceID: issuance},
+			amount: map[string]any{
+				"mpt_issuance_id": issuance,
+				"value":           binarytypes.RawMPTValue{Magnitude: uint64(1) << 63},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			original, err := binarycodec.EncodeDecodedFields(map[string]any{
+				"LedgerEntryType":   "NFTokenOffer",
+				"Owner":             owner,
+				"Amount":            tc.amount,
+				"NFTokenID":         strings.Repeat("AB", 32),
+				"OwnerNode":         "0",
+				"NFTokenOfferNode":  "0",
+				"Flags":             uint32(1),
+				"PreviousTxnID":     strings.Repeat("0", 64),
+				"PreviousTxnLgrSeq": uint32(0),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded entry.NFTokenOffer
+			if err := decoded.Decode(original); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := decoded.GetAmount(); err != nil || got != tc.want {
+				t.Fatalf("GetAmount() = %+v, %v; want %+v", got, err, tc.want)
+			}
+			previous := make(map[string]any)
+			decoded.EmitPreviousFields(&decoded, previous)
+			if _, changed := previous["Amount"]; changed {
+				t.Fatal("unchanged offer price appeared in PreviousFields")
+			}
+			offer, err := ParseNFTokenOffer(original)
+			if err != nil {
+				t.Fatal(err)
+			}
+			roundTrip, err := SerializeNFTokenOfferFromAmount(
+				offer.Owner, offer.NFTokenID, offer.Amount, offer.Flags,
+				offer.OwnerNode, offer.NFTokenOfferNode, "", nil,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(roundTrip, original) {
+				t.Fatalf("raw amount round trip changed bytes:\n got=%s\nwant=%s", nftHexUpper(roundTrip), nftHexUpper(original))
+			}
+		})
+	}
+}
+
+func TestSerializeNFTokenOfferKeepsTypedAmountValidation(t *testing.T) {
+	var owner [20]byte
+	_, err := SerializeNFTokenOffer(owner, [32]byte{1}, entry.AmountValue{Value: "100000000000000001"}, 0, 0, 0, "", nil)
+	if err == nil {
+		t.Fatal("SerializeNFTokenOffer accepted an over-cap typed XRP amount")
 	}
 }

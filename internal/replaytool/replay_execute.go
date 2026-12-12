@@ -100,6 +100,8 @@ func executeBlock(ctx context.Context, input blockExecution) (*executedBlock, er
 		BaseFee:                              uint64(input.Fees.Base),
 		ReserveBase:                          uint64(input.Fees.Reserve),
 		ReserveIncrement:                     uint64(input.Fees.Increment),
+		SmartEscrow:                          input.Fees.SmartEscrow,
+		SmartEscrowSet:                       input.Fees.SmartEscrowSet,
 		LedgerSequence:                       input.LedgerIndex,
 		ParentHash:                           input.ParentHash,
 		ParentCloseTime:                      protocol.ToRippleTime(input.ParentCloseTime),

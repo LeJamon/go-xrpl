@@ -21,6 +21,7 @@ import (
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/cluster"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
@@ -63,14 +64,18 @@ func encodeAndSend(peer *Peer, msg message.Message, opName string) {
 	}
 }
 
-// encodeAndSendPriority uses the acquisition lane for a direct response to a
-// peer request. Direct replies must not sit behind ordinary relay traffic in
-// the per-peer reliable queue.
-func encodeAndSendPriority(peer *Peer, msg message.Message, opName string) {
+func chargeReplyBytes(peer *Peer, size int, reason string) {
+	if fee := resource.ReplyBytesFee(size); fee.Cost() > 0 {
+		peer.Charge(fee, reason)
+	}
+}
+
+func sendChargedReply(peer *Peer, msg message.Message, opName string) {
 	frame := buildFrame(msg, opName, "peer", peer.ID())
 	if frame == nil {
 		return
 	}
+	chargeReplyBytes(peer, len(frame), opName)
 	if err := peer.SendPriority(frame); err != nil {
 		slog.Debug(opName+" priority send failed",
 			"t", "Overlay", "peer", peer.ID(), "err", err)
@@ -120,7 +125,7 @@ func (o *Overlay) sendClusterUpdate() {
 	// older than four minutes, matching rippled's stale-ledger gate.
 	if len(o.localNodeIdentity) > 0 {
 		var selfFee uint32
-		if provider := o.localLoadFeeProviderSnapshot(); provider != nil {
+		if provider := o.localLoadFeeProvider; provider != nil {
 			fee, validatedAge := provider()
 			if validatedAge <= clusterLocalLoadMaxValidatedAge {
 				selfFee = fee

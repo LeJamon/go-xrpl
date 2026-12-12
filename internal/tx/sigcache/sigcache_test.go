@@ -5,6 +5,10 @@ import (
 	"time"
 )
 
+func (c *Cache) Has(id [32]byte) bool { return c.HasWithRules(id, false) }
+
+func (c *Cache) Add(id [32]byte) { c.AddWithRules(id, false) }
+
 func id(b byte) [32]byte {
 	var x [32]byte
 	x[0] = b

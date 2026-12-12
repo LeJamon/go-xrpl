@@ -83,7 +83,7 @@ func TestRouter_TxSetAcquire_LearnsTransaction(t *testing.T) {
 		InfoType:   message.LedgerInfoTsCandidate,
 		Nodes:      ldNodes,
 	}
-	router.MarkTxSetStillNeeded(consensus.TxSetID(setID))
+	router.txSetAcquirer.StillNeeded(consensus.TxSetID(setID))
 	inbox <- &peermanagement.InboundMessage{
 		PeerID:  5,
 		Type:    message.TypeLedgerData,
@@ -94,27 +94,27 @@ func TestRouter_TxSetAcquire_LearnsTransaction(t *testing.T) {
 		engine.mu.Lock()
 		defer engine.mu.Unlock()
 		return len(engine.txSets) == 1 && engine.txSets[0] == consensus.TxSetID(setID)
-	}, time.Second, 10*time.Millisecond,
+	}, progressTimeout, 10*time.Millisecond,
 		"tx-set acquisition must deliver the complete set to consensus")
 	require.EventuallyWithT(t, func(collect *assert.CollectT) {
 		exists, err := a.HasTx(consensus.TxID(txHash))
 		require.NoError(collect, err)
 		require.True(collect, exists)
-	}, time.Second, 10*time.Millisecond,
+	}, progressTimeout, 10*time.Millisecond,
 		"tx-set acquisition must learn the carried transaction into the open ledger")
 	require.Eventually(t, func() bool {
 		router.txSeen.mu.Lock()
 		defer router.txSeen.mu.Unlock()
 		entry := router.txSeen.entries[txHash]
 		return entry != nil && len(entry.peers) == 0
-	}, time.Second, 10*time.Millisecond,
+	}, progressTimeout, 10*time.Millisecond,
 		"acquired relay must consume peers already known to hold the transaction")
 }
 
 func TestRouterLearnTxFromLeafStopsOnMembershipError(t *testing.T) {
-	a := newTestAdaptor(t)
+	f := newRouterFixture(t, withEngine(&mockEngine{}))
+	a, router := f.adaptor, f.router
 	a.txLookup = failingOpenLedgerTxLookup{err: errors.New("injected transaction membership failure")}
-	router := NewRouter(&mockEngine{}, a, make(chan *peermanagement.InboundMessage))
 
 	env := jtx.NewTestEnv(t)
 	env.SetVerifySignatures(true)
@@ -136,7 +136,7 @@ func TestRouterLearnTxFromLeafStopsOnMembershipError(t *testing.T) {
 	wireNodes, err := sm.WalkWireNodes()
 	require.NoError(t, err)
 	for _, node := range wireNodes {
-		router.learnTxFromLeaf(5, node.Data)
+		router.txSetAcquirer.learnTxFromLeaf(5, node.Data)
 	}
 
 	exists, err := a.ledgerService.OpenLedgerHasTx(txHash)

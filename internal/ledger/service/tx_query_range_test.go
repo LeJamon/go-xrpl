@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
@@ -45,8 +46,9 @@ func TestGetTransactionWithRangeRelationalFallback(t *testing.T) {
 	var ledgerHash relationaldb.Hash
 	ledgerHash[0] = 0xA5
 	if err := repositories.Ledger().SaveValidatedLedger(ctx, relationaldb.LedgerInfo{
-		Hash:     ledgerHash,
-		Sequence: 5,
+		CloseTimeRes: 30,
+		Hash:         ledgerHash,
+		Sequence:     5,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +126,7 @@ func TestGetTransactionPreservesRelationalErrors(t *testing.T) {
 	}
 
 	for _, ranged := range []bool{false, true} {
-		var result *TransactionResult
+		var result *query.TransactionResult
 		var lookupErr error
 		if ranged {
 			result, _, lookupErr = svc.GetTransactionWithRange(t.Context(), [32]byte{1}, 1, 2)
@@ -164,7 +166,7 @@ func TestTransactionSearchReturnsUnvalidatedHistoryBeforeDatabase(t *testing.T) 
 	historyLedger := relationalTestLedger(t, hash, combined)
 	svc.historyComponent.mu.Lock()
 	svc.putHistoryLocked(historyLedger)
-	svc.txIndex[hash] = historyLedger.Sequence()
+	svc.indexTxLocked(hash, historyLedger.Sequence())
 	svc.historyComponent.mu.Unlock()
 
 	ranged, searched, err := svc.GetTransactionWithRange(ctx, hash, 999, 1000)
@@ -198,8 +200,9 @@ func TestTransactionSearchReturnsUnvalidatedHistoryBeforeDatabase(t *testing.T) 
 	}
 	ledgerHash := relationaldb.Hash(historyLedger.Hash())
 	if err := repositories.Ledger().SaveValidatedLedger(ctx, relationaldb.LedgerInfo{
-		Hash:     ledgerHash,
-		Sequence: relationaldb.LedgerIndex(historyLedger.Sequence()),
+		CloseTimeRes: 30,
+		Hash:         ledgerHash,
+		Sequence:     relationaldb.LedgerIndex(historyLedger.Sequence()),
 	}); err != nil {
 		t.Fatal(err)
 	}

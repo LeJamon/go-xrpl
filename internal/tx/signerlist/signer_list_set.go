@@ -9,6 +9,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // SignerListSet sets or clears a list of signers for multi-signing.
@@ -194,20 +195,24 @@ func (s *SetRegularKey) SetKey(key string) {
 // ClearKey clears the regular key
 func (s *SetRegularKey) ClearKey() {
 	s.RegularKey = ""
+	delete(s.PresentFields, "RegularKey")
 }
 
 // Reference: rippled SetRegularKey.cpp doApply()
 func (s *SetRegularKey) Apply(ctx *tx.ApplyContext) ter.Result {
-	if s.RegularKey != "" {
+	if s.FieldPresent("RegularKey", s.RegularKey != "") {
 		ctx.Log.Trace("set regular key apply",
 			"account", s.Account,
 			"regularKey", s.RegularKey,
 		)
 		// Setting a regular key
-		if _, err := state.DecodeAccountID(s.RegularKey); err != nil {
+		if _, err := tx.DecodeAccountIDField(s.RegularKey, true); err != nil {
 			return ter.TemINVALID
 		}
 		ctx.Account.RegularKey = s.RegularKey
+		if ctx.Account.RegularKey == "" {
+			ctx.Account.RegularKey = protocol.ZeroAccount
+		}
 	} else {
 		ctx.Log.Trace("set regular key apply",
 			"account", s.Account,
@@ -227,14 +232,9 @@ func (s *SetRegularKey) Apply(ctx *tx.ApplyContext) ter.Result {
 		ctx.Account.RegularKey = ""
 	}
 
-	// Set lsfPasswordSpent iff this SetRegularKey received the free
-	// password-change discount (its computed base fee was waived). rippled
-	// binds the flag to !minimumFee(ctx_.baseFee) — the SAME base fee that
-	// drives the preclaim fee floor — so the fee charged and the flag can
-	// never disagree. Re-deriving "signed with master" here independently is
-	// what let the two drift and fork account_hash (#732).
-	// Reference: rippled SetRegularKey.cpp doApply lines 83-84.
-	if tx.SetRegularKeyFeeWaived(ctx.Config.SkipSignatureVerification, s.GetCommon(), ctx.Account) {
+	// A zero computed fee spends the free password change, whether it was
+	// waived or the reference fee itself is zero.
+	if ctx.BaseFee == 0 {
 		ctx.Account.Flags |= state.LsfPasswordSpent
 	}
 

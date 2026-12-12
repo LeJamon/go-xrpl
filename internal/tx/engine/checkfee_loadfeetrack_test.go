@@ -1,11 +1,15 @@
 package engine
 
 import (
+	"math"
 	"testing"
 
+	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/tx/amm"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 )
 
@@ -55,6 +59,30 @@ func TestCheckFee_LoadFeeTrackScaling(t *testing.T) {
 				t.Errorf("checkFee(fee=%s) = %v, want %v", tt.fee, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestCheckFeeNegativeAMMOwnerReserve(t *testing.T) {
+	increment := drops.XRPAmount(-1)
+	e := &Engine{config: txcore.EngineConfig{BaseFee: 10, ReserveIncrement: uint64(increment), OpenLedger: true}}
+	txn := &amm.AMMCreate{BaseTx: *txcore.NewBaseTx(txcore.TypeAMMCreate, "rTestAccount")}
+	txn.Fee = "0"
+	if got := e.checkFee(txn, txn.GetCommon(), &state.AccountRoot{Balance: 100}); got != ter.TefEXCEPTION {
+		t.Fatalf("open ledger returned %v, want tefEXCEPTION", got)
+	}
+}
+
+func TestCheckFeeNegativeLedgerBase(t *testing.T) {
+	base := drops.XRPAmount(-1)
+	e := &Engine{config: txcore.EngineConfig{BaseFee: uint64(base), OpenLedger: true}}
+	txn := newFeeTestTx("0")
+	account := &state.AccountRoot{Balance: 100}
+	if got := e.checkFee(txn, txn.GetCommon(), account); got != ter.TefEXCEPTION {
+		t.Fatalf("open ledger returned %v, want tefEXCEPTION", got)
+	}
+	e.config.OpenLedger = false
+	if got := e.checkFee(txn, txn.GetCommon(), account); got != ter.TesSUCCESS {
+		t.Fatalf("closed ledger returned %v, want tesSUCCESS", got)
 	}
 }
 
@@ -165,6 +193,57 @@ func TestCheckFee_InsufficientBalance(t *testing.T) {
 			txn := newFeeTestTx("100")
 			if got := e.checkFee(txn, txn.GetCommon(), account); got != tt.want {
 				t.Errorf("checkFee(balance=%d, viewOpen=%v) = %v, want %v", tt.balance, e.config.IsViewOpen(), got, tt.want)
+			}
+		})
+	}
+}
+
+// reserveFeeTx charges one owner reserve, as AccountDelete does, so its base
+// fee never overflows.
+type reserveFeeTx struct {
+	*txcore.BaseTx
+}
+
+func (reserveFeeTx) CalculateBaseFee(_ txcore.ReadOnlyLedgerView, config txcore.EngineConfig) (uint64, error) {
+	return config.ReserveIncrement, nil
+}
+
+// TestCheckFee_BaseFeeOverflow verifies that a multisigned fee overflowing
+// int64 fails with tefEXCEPTION under fixCleanup3_5_0 and wraps without it,
+// including the ordinary fee charged when the transaction declares none.
+func TestCheckFee_BaseFeeOverflow(t *testing.T) {
+	account := &state.AccountRoot{Balance: 1_000_000}
+	for _, tt := range []struct {
+		name          string
+		fixCleanup350 bool
+		reserveFee    bool
+		fee           string
+		want          ter.Result
+	}{
+		{name: "fixCleanup3_5_0_on", fixCleanup350: true, fee: "10", want: ter.TefEXCEPTION},
+		{name: "fixCleanup3_5_0_off", fee: "10", want: ter.TesSUCCESS},
+		{name: "no_fee_reserve_fee_on", fixCleanup350: true, reserveFee: true, want: ter.TefEXCEPTION},
+		{name: "no_fee_reserve_fee_off", reserveFee: true, want: ter.TecINSUFF_FEE},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ids := [][32]byte{amendment.FeatureFixCleanup3_2_0}
+			if tt.fixCleanup350 {
+				ids = append(ids, amendment.FeatureFixCleanup3_5_0)
+			}
+			e := &Engine{config: txcore.EngineConfig{
+				BaseFee:          math.MaxInt64/3 + 1,
+				ReserveIncrement: 2_000_000,
+				Rules:            amendment.NewRules(ids),
+			}}
+			base := txcore.NewBaseTx(txcore.TypeAccountSet, "rTestAccount")
+			base.Fee = tt.fee
+			base.Signers = make([]txcore.SignerWrapper, 2)
+			var txn txcore.Transaction = base
+			if tt.reserveFee {
+				txn = reserveFeeTx{base}
+			}
+			if got := e.checkFee(txn, txn.GetCommon(), account); got != tt.want {
+				t.Errorf("checkFee() = %v, want %v", got, tt.want)
 			}
 		})
 	}

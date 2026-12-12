@@ -11,7 +11,7 @@ import (
 )
 
 func TestRouterMaintenancePrunesInboundHistory(t *testing.T) {
-	router := newTestRouter(nil, New(Config{}), nil)
+	router := newRouterFixture(t, withoutIdentity(), withoutService()).router
 	clock := inboundtest.NewFakeClock(time.Unix(1_700_000_000, 0))
 	router.catchupReplay.fetchTracker = inbound.NewTrackerWithClock(clock)
 	hash := [32]byte{0xA3}
@@ -31,10 +31,10 @@ func TestRouterMaintenancePrunesInboundHistory(t *testing.T) {
 
 func TestRouterMaintenanceUsesConfiguredInboundSweepInterval(t *testing.T) {
 	clock := inboundtest.NewFakeClock(time.Unix(1_700_000_000, 0))
-	router := newRouter(nil, New(Config{}), nil, routerNetworkConfig{
-		inboundClock:         clock,
-		inboundSweepInterval: 90 * time.Second,
-	})
+	router := newRouterFixture(t, withoutIdentity(), withoutService(), withNetwork(func(n *routerNetworkConfig) {
+		n.inboundClock = clock
+		n.inboundSweepInterval = 90 * time.Second
+	})).router
 	hash := [32]byte{0xA4}
 	ledger := inbound.New(hash, 1829, 1, slog.Default())
 	router.catchupReplay.fetchTracker.Track(ledger)

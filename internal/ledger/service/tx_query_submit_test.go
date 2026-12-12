@@ -13,6 +13,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
@@ -240,7 +241,7 @@ func TestService_SubmitTransaction_RejectsInnerBatchTransaction(t *testing.T) {
 	}
 }
 
-func submitBlob(t *testing.T, svc *service.Service, blob []byte, failHard bool) *service.SubmitResult {
+func submitBlob(t *testing.T, svc *service.Service, blob []byte, failHard bool) *query.SubmitResult {
 	t.Helper()
 	parsed, err := tx.ParseFromBinary(blob)
 	if err != nil {
@@ -600,7 +601,7 @@ func TestServiceSubmissionPublishesCurrentOpenLedger(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, selector := range []string{"", "current", strconv.FormatUint(uint64(current.Sequence()), 10)} {
-				entry, err := svc.GetLedgerEntry(t.Context(), accountKey.Key, selector)
+				entry, err := ledgerEntry(t.Context(), svc, accountKey.Key, selector)
 				if err != nil || entry == nil || !bytes.Equal(entry.Node, expectedAccount) {
 					t.Errorf("current account query %q: entry=%+v err=%v", selector, entry, err)
 				}

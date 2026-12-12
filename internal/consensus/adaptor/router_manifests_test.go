@@ -37,7 +37,7 @@ func startRunningManifestOverlay(t *testing.T, opts ...peermanagement.Option) *r
 	case <-overlay.ListenerReady():
 	case err := <-running.done:
 		t.Fatalf("overlay stopped before listener became ready: %v", err)
-	case <-time.After(5 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("overlay listener did not become ready")
 	}
 	t.Cleanup(func() { running.stop(t) })
@@ -50,7 +50,7 @@ func (r *runningManifestOverlay) stop(t *testing.T) {
 		require.NoError(t, r.overlay.Stop())
 		select {
 		case <-r.done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(progressTimeout):
 			t.Fatal("overlay did not stop")
 		}
 	})
@@ -59,6 +59,10 @@ func (r *runningManifestOverlay) stop(t *testing.T) {
 type manifestOverlayConnection struct {
 	overlay *runningManifestOverlay
 	peerID  peermanagement.PeerID
+}
+
+func withManifestInbox(inbox <-chan *peermanagement.InboundMessage) fixtureOption {
+	return withDeps(func(d *routerDeps) { d.manifestInbox = inbox })
 }
 
 // buildWireManifest produces a valid serialized manifest that the
@@ -112,18 +116,12 @@ func nestedManifestGroups(depth int) []byte {
 // after processing the cache contains the master→ephemeral binding
 // and the raw wire bytes round-trip.
 func TestRouter_HandleManifests_AppliesAccepted(t *testing.T) {
-	engine := &mockEngine{}
-	adaptor := newTestAdaptor(t)
 	inbox := make(chan *peermanagement.InboundMessage, 4)
-
-	router := newTestRouter(engine, adaptor, inbox)
 	cache := manifest.NewCache()
-	// Pass nil overlay — the relay step is a no-op; we're only
-	// verifying apply.
-	router.SetManifestCache(cache, nil)
+	// No overlay — the relay step is a no-op; we're only verifying apply.
+	f := newRouterFixture(t, withEngine(&mockEngine{}), withInbox(inbox), withManifestCache(cache))
 
-	ctx := t.Context()
-	go router.Run(ctx)
+	go f.router.Run(t.Context())
 
 	serialized := buildWireManifest(t, 3, 0x20, 0x21)
 	frame := &message.Manifests{
@@ -140,7 +138,7 @@ func TestRouter_HandleManifests_AppliesAccepted(t *testing.T) {
 
 	// Poll until applied or timeout — the router runs async so we
 	// can't assume immediate visibility.
-	deadline := time.Now().Add(500 * time.Millisecond)
+	deadline := time.Now().Add(progressTimeout)
 	for time.Now().Before(deadline) {
 		if _, ok := cache.GetSigningKey(parsed.MasterKey()); ok {
 			break
@@ -176,7 +174,7 @@ func TestRouter_OversizedManifestDropsBeforeSpoolAndKeepsPeerLive(t *testing.T) 
 	var connection manifestOverlayConnection
 	select {
 	case connection = <-connections:
-	case <-time.After(5 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("manifest source did not connect")
 	}
 
@@ -185,7 +183,7 @@ func TestRouter_OversizedManifestDropsBeforeSpoolAndKeepsPeerLive(t *testing.T) 
 		List: []message.Manifest{{STObject: oversizedWire}},
 	})
 	payload = protowire.AppendTag(payload, 9, protowire.BytesType)
-	payload = protowire.AppendBytes(payload, make([]byte, 1<<20))
+	payload = protowire.AppendBytes(payload, make([]byte, message.DefaultMaxManifestPayload+1))
 	frame, err := message.BuildWireMessage(message.TypeManifests, payload)
 	require.NoError(t, err)
 	require.NoError(t, connection.overlay.overlay.Send(connection.peerID, frame))
@@ -200,7 +198,7 @@ func TestRouter_OversizedManifestDropsBeforeSpoolAndKeepsPeerLive(t *testing.T) 
 	var inbound *peermanagement.InboundMessage
 	select {
 	case inbound = <-client.overlay.ManifestMessages():
-	case <-time.After(5 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("valid manifest did not reach the processing lane")
 	}
 	require.Nil(t, inbound.ManifestFrame)
@@ -227,31 +225,24 @@ func TestRouter_OversizedManifestDropsBeforeSpoolAndKeepsPeerLive(t *testing.T) 
 // (The bad-data attribution surface is exercised in
 // router_bad_data_test.go — here we only verify the cache side.)
 func TestRouter_HandleManifests_GenericWireLimitUsesInvalidData(t *testing.T) {
-	router, _, _ := routerWithCache(t, nil, 0, 0)
-	badData := &badDataRecordingSender{}
-	router.gossip = badData
+	f, _, _ := newManifestFixture(t, nil, 0, 0)
 
-	processed := router.handleManifests(&peermanagement.InboundMessage{
+	processed := f.router.handleManifests(&peermanagement.InboundMessage{
 		PeerID:  7,
 		Type:    message.TypeManifests,
 		Payload: nestedManifestGroups(16),
 	})
 
 	require.False(t, processed)
-	require.Equal(t, []badDataCall{{peerID: 7, reason: "wire-invalid"}}, badData.getBadDataCalls())
+	require.Equal(t, []netCall{{method: "IncPeerBadData", peer: 7, reason: "wire-invalid"}}, f.net.calls("IncPeerBadData"))
 }
 
 func TestRouter_HandleManifests_InvalidDoesNotStore(t *testing.T) {
-	engine := &mockEngine{}
-	adaptor := newTestAdaptor(t)
 	inbox := make(chan *peermanagement.InboundMessage, 4)
-
-	router := newTestRouter(engine, adaptor, inbox)
 	cache := manifest.NewCache()
-	router.SetManifestCache(cache, nil)
+	f := newRouterFixture(t, withEngine(&mockEngine{}), withInbox(inbox), withManifestCache(cache))
 
-	ctx := t.Context()
-	go router.Run(ctx)
+	go f.router.Run(t.Context())
 
 	// Start from a valid manifest and corrupt MasterSignature so
 	// Deserialize succeeds but verify fails — Cache.ApplyManifest
@@ -284,41 +275,37 @@ func TestRouter_HandleManifests_InvalidDoesNotStore(t *testing.T) {
 	}
 }
 
-func TestRouter_HandleManifests_ChargesInvalidEntriesOncePerFrame(t *testing.T) {
-	router, sender := makeRouterWithBadDataRecorder(t)
-	router.SetManifestCache(manifest.NewCache(), nil)
+func TestRouter_HandleManifests_SkipsInvalidEntriesWithoutExtraCharge(t *testing.T) {
+	f := newRouterFixture(t, withReplaySupport(), withUNL(), withManifestCache(manifest.NewCache()))
 	list := []message.Manifest{
-		{STObject: []byte{0x01}},
-		{STObject: []byte{0x02}},
-		{STObject: []byte{0x03}},
+		{STObject: bytes.Repeat([]byte{0x01}, 51)},
+		{STObject: bytes.Repeat([]byte{0x02}, 51)},
+		{STObject: bytes.Repeat([]byte{0x03}, 51)},
 	}
 
-	router.handleManifests(&peermanagement.InboundMessage{
+	f.router.handleManifests(&peermanagement.InboundMessage{
 		PeerID:  9,
 		Type:    message.TypeManifests,
 		Payload: encodePayload(t, &message.Manifests{List: list}),
 	})
 
-	calls := sender.getBadDataCalls()
-	require.Len(t, calls, 1)
-	require.Equal(t, badDataCall{peerID: 9, reason: "manifest-invalid"}, calls[0])
+	require.Empty(t, f.net.calls("IncPeerBadData"))
 }
 
 func TestRouter_HandleManifests_ChargesLargeFrame(t *testing.T) {
-	router, sender := makeRouterWithBadDataRecorder(t)
-	router.SetManifestCache(manifest.NewCache(), nil)
+	f := newRouterFixture(t, withReplaySupport(), withUNL(), withManifestCache(manifest.NewCache()))
 	list := make([]message.Manifest, manifestFrameMaxEntries+1)
 	for i := range list {
-		list[i].STObject = []byte{0x01}
+		list[i].STObject = bytes.Repeat([]byte{0x01}, 51)
 	}
 
-	router.handleManifests(&peermanagement.InboundMessage{
+	f.router.handleManifests(&peermanagement.InboundMessage{
 		PeerID:  9,
 		Type:    message.TypeManifests,
 		Payload: encodePayload(t, &message.Manifests{List: list}),
 	})
 
-	require.Contains(t, sender.getBadDataCalls(), badDataCall{peerID: 9, reason: "manifests-oversize"})
+	require.Equal(t, []netCall{{method: "IncPeerBadData", peer: 9, reason: "manifests-oversize"}}, f.net.calls("IncPeerBadData"))
 }
 
 func TestRouter_ManifestAcceptedAfterPeerRemovalCompletesBootstrap(t *testing.T) {
@@ -340,7 +327,7 @@ func TestRouter_ManifestAcceptedAfterPeerRemovalCompletesBootstrap(t *testing.T)
 	var source manifestOverlayConnection
 	select {
 	case source = <-connections:
-	case <-time.After(5 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("bootstrap source did not connect")
 	}
 
@@ -354,7 +341,7 @@ func TestRouter_ManifestAcceptedAfterPeerRemovalCompletesBootstrap(t *testing.T)
 	var inbound *peermanagement.InboundMessage
 	select {
 	case inbound = <-client.overlay.ManifestMessages():
-	case <-time.After(5 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("manifest frame did not reach client overlay")
 	}
 	require.Equal(t, message.TypeManifests, inbound.Type)
@@ -362,16 +349,15 @@ func TestRouter_ManifestAcceptedAfterPeerRemovalCompletesBootstrap(t *testing.T)
 	source.overlay.stop(t)
 	require.Eventually(t, func() bool {
 		return !client.overlay.IsPeerConnected(inbound.PeerID)
-	}, 5*time.Second, 10*time.Millisecond)
+	}, progressTimeout, 10*time.Millisecond)
 	select {
 	case <-connections:
 		t.Fatal("replacement connected before manifest handler decision")
 	case <-time.After(100 * time.Millisecond):
 	}
 
-	router, cache, _ := routerWithCache(t, nil, 0, 0)
-	router.setPeerSessionView(client.overlay)
-	router.handleMessage(inbound)
+	f, cache, _ := newManifestFixture(t, nil, 0, 0, withPeerSessions(client.overlay))
+	f.router.handleMessage(inbound)
 
 	parsed, err := manifest.Deserialize(wire)
 	require.NoError(t, err)
@@ -380,16 +366,14 @@ func TestRouter_ManifestAcceptedAfterPeerRemovalCompletesBootstrap(t *testing.T)
 	require.Equal(t, wire, stored)
 	select {
 	case <-connections:
-	case <-time.After(5 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("bootstrap did not continue after disconnected manifest was accepted")
 	}
 }
 
 func TestRouter_HandleManifests_RelaysAcceptedEntriesToAllPeers(t *testing.T) {
 	sender := &fakeManifestSender{}
-	router, _, _ := routerWithCache(t, sender, 0, 0)
-	badData := &badDataRecordingSender{}
-	router.gossip = badData
+	f, _, _ := newManifestFixture(t, sender, 0, 0)
 
 	const acceptedCount = 101
 	wires := make([][]byte, 0, acceptedCount)
@@ -401,10 +385,10 @@ func TestRouter_HandleManifests_RelaysAcceptedEntriesToAllPeers(t *testing.T) {
 	}
 	list = append(list,
 		message.Manifest{STObject: wires[0]},
-		message.Manifest{STObject: []byte{0x01}},
+		message.Manifest{STObject: bytes.Repeat([]byte{0x01}, 51)},
 	)
 
-	router.handleMessage(&peermanagement.InboundMessage{
+	f.router.handleMessage(&peermanagement.InboundMessage{
 		PeerID:  7,
 		Type:    message.TypeManifests,
 		Payload: encodePayload(t, &message.Manifests{List: list}),
@@ -425,20 +409,14 @@ func TestRouter_HandleManifests_RelaysAcceptedEntriesToAllPeers(t *testing.T) {
 	for i := range wires {
 		require.Equal(t, wires[i], got[i], "accepted manifests must retain input order and bytes")
 	}
-	require.Equal(t, []badDataCall{
-		{peerID: 7, reason: "manifests-oversize"},
-		{peerID: 7, reason: "manifest-invalid"},
-	}, badData.getBadDataCalls())
+	require.Equal(t, []netCall{{method: "IncPeerBadData", peer: 7, reason: "manifests-oversize"}}, f.net.calls("IncPeerBadData"))
 }
 
 func TestRouter_ManifestWorkerDoesNotBlockDispatch(t *testing.T) {
-	adaptor := newTestAdaptor(t)
 	inbox := make(chan *peermanagement.InboundMessage, 10)
 	manifestInbox := make(chan *peermanagement.InboundMessage, 4)
-	router := newTestRouter(&mockEngine{}, adaptor, inbox)
-	router.SetManifestInbox(manifestInbox)
 	cache := manifest.NewCache()
-	router.SetManifestCache(cache, nil)
+	router := newRouterFixture(t, withEngine(&mockEngine{}), withInbox(inbox), withManifestInbox(manifestInbox), withManifestCache(cache)).router
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -464,7 +442,7 @@ func TestRouter_ManifestWorkerDoesNotBlockDispatch(t *testing.T) {
 
 	select {
 	case <-entered:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("manifest worker did not begin processing")
 	}
 
@@ -484,11 +462,9 @@ func TestRouter_ManifestWorkerDoesNotBlockDispatch(t *testing.T) {
 	ledgerHash[0] = 0xAB
 	inbox <- statusChangeMessage(t, 9, 1, ledgerHash)
 	require.Eventually(t, func() bool {
-		router.catchupReplay.peersMu.RLock()
-		state := router.catchupReplay.peerStates[9]
-		router.catchupReplay.peersMu.RUnlock()
-		return state != nil && state.LedgerSeq == 1 && state.LedgerHash == ledgerHash
-	}, time.Second, 5*time.Millisecond)
+		state, ok := router.catchupReplay.view.peer(9)
+		return ok && state.LedgerSeq == 1 && state.LedgerHash == ledgerHash
+	}, progressTimeout, 5*time.Millisecond)
 
 	releaseWorker()
 	require.Eventually(t, func() bool {
@@ -498,17 +474,15 @@ func TestRouter_ManifestWorkerDoesNotBlockDispatch(t *testing.T) {
 			}
 		}
 		return true
-	}, time.Second, 5*time.Millisecond)
+	}, progressTimeout, 5*time.Millisecond)
 }
 
 func TestRouter_ManifestWorkerJoinsOnShutdown(t *testing.T) {
 	inbox := make(chan *peermanagement.InboundMessage, 3)
 	manifestInbox := make(chan *peermanagement.InboundMessage, 3)
-	router := newTestRouter(&mockEngine{}, newTestAdaptor(t), inbox)
-	router.SetManifestInbox(manifestInbox)
 	cache := manifest.NewCache()
 	sender := &fakeManifestSender{}
-	router.SetManifestCache(cache, nil)
+	router := newRouterFixture(t, withEngine(&mockEngine{}), withInbox(inbox), withManifestInbox(manifestInbox), withManifestCache(cache)).router
 	router.overrideManifestSender = sender
 
 	entered := make(chan struct{})
@@ -541,7 +515,7 @@ func TestRouter_ManifestWorkerJoinsOnShutdown(t *testing.T) {
 
 	select {
 	case <-entered:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("manifest worker did not begin processing")
 	}
 
@@ -559,11 +533,9 @@ func TestRouter_ManifestWorkerJoinsOnShutdown(t *testing.T) {
 	ledgerHash[0] = 0xCD
 	inbox <- statusChangeMessage(t, 3, 1, ledgerHash)
 	require.Eventually(t, func() bool {
-		router.catchupReplay.peersMu.RLock()
-		state := router.catchupReplay.peerStates[3]
-		router.catchupReplay.peersMu.RUnlock()
-		return state != nil && state.LedgerHash == ledgerHash
-	}, time.Second, 5*time.Millisecond)
+		state, ok := router.catchupReplay.view.peer(3)
+		return ok && state.LedgerHash == ledgerHash
+	}, progressTimeout, 5*time.Millisecond)
 
 	cancel()
 	select {
@@ -574,7 +546,7 @@ func TestRouter_ManifestWorkerJoinsOnShutdown(t *testing.T) {
 	releaseWorker()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("router did not join its manifest worker")
 	}
 	_, ok := cache.GetSigningKey(queuedManifest.MasterKey())

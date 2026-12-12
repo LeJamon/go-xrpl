@@ -1,8 +1,6 @@
 package nftoken
 
 import (
-	"encoding/hex"
-
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
@@ -60,40 +58,14 @@ func (n *NFTokenBurn) RequiredAmendments() [][32]byte {
 	return nil
 }
 
-// Reference: rippled NFTokenBurn.cpp doApply
-func (n *NFTokenBurn) Apply(ctx *tx.ApplyContext) ter.Result {
-	ctx.Log.Trace("nftoken burn apply",
-		"account", n.Account,
-		"tokenID", n.NFTokenID,
-	)
-
-	accountID := ctx.AccountID
-
-	// Parse the token ID
-	tokenIDBytes, err := hex.DecodeString(n.NFTokenID)
-	if err != nil || len(tokenIDBytes) != 32 {
-		return ter.TemINVALID
-	}
-
-	var tokenID [32]byte
-	copy(tokenID[:], tokenIDBytes)
-
-	// Determine the owner
-	var ownerID [20]byte
-	if n.Owner != "" {
-		ownerID, err = state.DecodeAccountID(n.Owner)
-		if err != nil {
-			return ter.TemINVALID
-		}
-	} else {
-		ownerID = accountID
-	}
-
+func (n *NFTokenBurn) preclaim(
+	view tx.ReadOnlyLedgerView,
+	accountID [20]byte,
+	tokenID [32]byte,
+	ownerID [20]byte,
+) ter.Result {
 	// Find the NFToken using proper page traversal
-	if _, _, _, found := findToken(ctx.View, ownerID, tokenID); !found {
-		ctx.Log.Warn("nftoken burn: token not found",
-			"tokenID", n.NFTokenID,
-		)
+	if _, _, _, found := findToken(view, ownerID, tokenID); !found {
 		return ter.TecNO_ENTRY
 	}
 
@@ -111,7 +83,7 @@ func (n *NFTokenBurn) Apply(ctx *tx.ApplyContext) ter.Result {
 		issuerID := getNFTIssuer(tokenID)
 		if issuerID != accountID {
 			issuerKey := keylet.Account(issuerID)
-			issuerData, err := ctx.View.Read(issuerKey)
+			issuerData, err := view.Read(issuerKey)
 			if err != nil {
 				return ter.TefINTERNAL
 			}
@@ -126,6 +98,43 @@ func (n *NFTokenBurn) Apply(ctx *tx.ApplyContext) ter.Result {
 					return ter.TecNO_PERMISSION
 				}
 			}
+		}
+	}
+	return ter.TesSUCCESS
+}
+
+func (n *NFTokenBurn) Preclaim(view tx.ReadOnlyLedgerView, _ tx.EngineConfig) ter.Result {
+	accountID, err := state.DecodeAccountID(n.Account)
+	if err != nil {
+		return ter.TemBAD_SRC_ACCOUNT
+	}
+	tokenID, ownerID, err := resolveTokenAndOwner(&n.BaseTx, n.NFTokenID, n.Owner, accountID)
+	if err != nil {
+		return ter.TemINVALID
+	}
+	return n.preclaim(view, accountID, tokenID, ownerID)
+}
+
+// Reference: rippled NFTokenBurn.cpp doApply
+func (n *NFTokenBurn) Apply(ctx *tx.ApplyContext) ter.Result {
+	ctx.Log.Trace("nftoken burn apply",
+		"account", n.Account,
+		"tokenID", n.NFTokenID,
+	)
+
+	accountID := ctx.AccountID
+	tokenID, ownerID, err := resolveTokenAndOwner(&n.BaseTx, n.NFTokenID, n.Owner, accountID)
+	if err != nil {
+		return ter.TemINVALID
+	}
+	if ctx.PreclaimView == nil {
+		if result := n.preclaim(ctx.View, accountID, tokenID, ownerID); result != ter.TesSUCCESS {
+			if result == ter.TecNO_ENTRY {
+				ctx.Log.Warn("nftoken burn: token not found",
+					"tokenID", n.NFTokenID,
+				)
+			}
+			return result
 		}
 	}
 

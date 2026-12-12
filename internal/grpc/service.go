@@ -1,17 +1,13 @@
 // Package grpc implements the XRPLedgerAPIService gRPC surface mirroring
 // rippled's binary-only ledger RPCs (the API surface consumed by Clio):
-// GetLedger, GetLedgerEntry, GetLedgerData and GetLedgerDiff. Ledger lookups
-// are delegated to the existing internal/ledger/service.Service so the gRPC
-// and JSON-RPC surfaces stay behaviourally consistent.
+// GetLedger, GetLedgerEntry, GetLedgerData and GetLedgerDiff.
 package grpc
 
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"errors"
 	"math"
-	"strconv"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -21,7 +17,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	ledgerselector "github.com/LeJamon/go-xrpl/internal/ledger/selector"
-	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/keylet"
@@ -43,7 +38,6 @@ type LedgerLookup interface {
 	GetValidatedLedgerAge() time.Duration
 	GetOpenLedger() *ledger.Ledger
 	IsStandalone() bool
-	GetLedgerEntry(ctx context.Context, entryKey [32]byte, ledgerIndex string) (*service.LedgerEntryResult, error)
 }
 
 type Server struct {
@@ -438,7 +432,11 @@ func (s *Server) GetLedgerEntry(ctx context.Context, req *rpcv1.GetLedgerEntryRe
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}
-	resolved, err := s.resolveLedgerContext(ctx, req.GetLedger())
+	specifier := req.GetLedger()
+	if specifier == nil {
+		specifier = &rpcv1.LedgerSpecifier{}
+	}
+	resolved, err := s.resolveLedgerContext(ctx, specifier)
 	if err != nil {
 		return nil, err
 	}
@@ -448,28 +446,20 @@ func (s *Server) GetLedgerEntry(ctx context.Context, req *rpcv1.GetLedgerEntryRe
 	var key [32]byte
 	copy(key[:], req.GetKey())
 
-	ledgerIndex := strconv.FormatUint(uint64(resolved.Sequence()), 10)
-	if spec := req.GetLedger(); spec != nil && len(spec.GetHash()) == 32 {
-		ledgerIndex = hex.EncodeToString(spec.GetHash())
-	}
-	entry, err := s.lookup.GetLedgerEntry(ctx, key, ledgerIndex)
+	data, err := resolved.ReadContext(ctx, keylet.Keylet{Type: entry.TypeAny, Key: key})
 	if err != nil {
-		switch {
-		case errors.Is(err, svcerr.ErrLedgerEntryNotFound):
-			return nil, status.Error(codes.NotFound, "object not found")
-		case errors.Is(err, svcerr.ErrLedgerNotFound), errors.Is(err, svcerr.ErrNoOpenLedger):
-			return nil, status.Error(codes.NotFound, err.Error())
-		default:
-			return nil, grpcStorageError("lookup", err)
-		}
+		return nil, grpcStorageError("lookup", err)
+	}
+	if data == nil {
+		return nil, status.Error(codes.NotFound, "object not found")
 	}
 
 	return &rpcv1.GetLedgerEntryResponse{
 		LedgerObject: &rpcv1.RawLedgerObject{
-			Data: entry.Node,
+			Data: data,
 			Key:  cloneHash(key),
 		},
-		Ledger: req.GetLedger(),
+		Ledger: specifier,
 	}, nil
 }
 

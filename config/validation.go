@@ -246,6 +246,9 @@ func validateMiscSettings(config *Config) []error {
 	if err := ValidateWebsocketPingFrequency(config.WebsocketPingFrequency); err != nil {
 		errs = append(errs, err)
 	}
+	if config.MaxSubscriptionsPerConnection != nil && *config.MaxSubscriptionsPerConnection < 0 {
+		errs = append(errs, fmt.Errorf("max_subscriptions_per_connection must be non-negative, got %d", *config.MaxSubscriptionsPerConnection))
+	}
 	if config.ServerDomain != "" && !protocol.IsProperlyFormedTomlDomain(config.ServerDomain) {
 		errs = append(errs, errors.New("invalid server_domain: the domain name does not appear to meet the requirements"))
 	}
@@ -347,23 +350,5 @@ func validatePeerPortString(portStr string) error {
 	if port < 0 || port > 65535 {
 		return fmt.Errorf("port must be between 0 and 65535, got %d", port)
 	}
-	return nil
-}
-
-// validatePortString validates a port number in string format
-func validatePortString(portStr string) error {
-	if portStr == "" {
-		return errors.New("port cannot be empty")
-	}
-
-	port, err := strconv.Atoi(portStr)
-	if err != nil {
-		return fmt.Errorf("port must be numeric: %w", err)
-	}
-
-	if port < 1 || port > 65535 {
-		return fmt.Errorf("port must be between 1 and 65535, got %d", port)
-	}
-
 	return nil
 }

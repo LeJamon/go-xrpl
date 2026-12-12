@@ -3,10 +3,10 @@ package handlers
 import (
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
+	"github.com/LeJamon/go-xrpl/protocol"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
@@ -19,28 +19,23 @@ import (
 // NetworkOPsImp::getOwnerInfo.
 type OwnerInfoMethod struct{ baseHandler }
 
+func (m *OwnerInfoMethod) RequiredRole() types.Role { return types.RoleAdmin }
+
 func (m *OwnerInfoMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (any, *rpcerrors.RpcError) {
-	var request struct {
-		Account *string `json:"account"`
-		Ident   *string `json:"ident"`
+	fields, rpcErr := rawJSONFields(params)
+	if rpcErr != nil {
+		return nil, rpcErr
 	}
-
-	if params != nil {
-		if err := json.Unmarshal(params, &request); err != nil {
-			return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid parameters: %v", err))
-		}
+	identRaw, hasIdent := fields["account"]
+	if !hasIdent {
+		identRaw, hasIdent = fields["ident"]
 	}
-
-	// rippled OwnerInfo.cpp:37-41 — missing only when neither account nor
-	// ident is present. A present-but-empty value is handled below.
-	if request.Account == nil && request.Ident == nil {
+	if !hasIdent {
 		return nil, rpcerrors.RpcErrorMissingField("account")
 	}
-	strIdent := ""
-	if request.Account != nil {
-		strIdent = *request.Account
-	} else {
-		strIdent = *request.Ident
+	strIdent, rpcErr := jsonCppStringValue(identRaw)
+	if rpcErr != nil {
+		return nil, rpcErr
 	}
 
 	// rippled OwnerInfo.cpp:50-58 — parseBase58<AccountID> (classic only;
@@ -115,7 +110,7 @@ func decodeOwnerObject(obj types.AccountObjectItem) map[string]any {
 		return map[string]any{
 			"index":           strings.ToUpper(obj.Index),
 			"LedgerEntryType": obj.LedgerEntryType,
-			"data":            strings.ToUpper(hexData),
+			"data":            protocol.UpperHex(obj.Data),
 		}
 	}
 	decoded["index"] = strings.ToUpper(obj.Index)

@@ -137,7 +137,7 @@ func (s *Service) walkStoredReplaySnapshot(
 	if logger == nil {
 		logger = xrpllog.Discard()
 	}
-	progress := newStoredSHAMapVerificationProgress(logger, s.nodeStore, root, mapType, walkStartedAt)
+	progress := newStoredSHAMapVerificationProgress(logger, s.nodeStore.database(), root, mapType, walkStartedAt)
 	progress.operation = "replay admission verification"
 	progress.admissionWait = admissionWait
 	progress.extraFields = []any{"purpose", name}
@@ -184,10 +184,6 @@ func (s *Service) walkStoredReplaySnapshot(
 		return stats, fmt.Errorf("state admission: walk %s tree: %w", name, err)
 	}
 	return stats, nil
-}
-
-func (s *Service) acquireReplayColdWorkspace(ctx context.Context) (int, uint64, func(), error) {
-	return s.acquireReplayWorkspace(ctx, shamap.TypeState)
 }
 
 func (s *Service) acquireReplayWorkspace(ctx context.Context, kind shamap.Type) (int, uint64, func(), error) {

@@ -6,7 +6,7 @@ import (
 	"fmt"
 
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
-	ledgerService "github.com/LeJamon/go-xrpl/internal/ledger/service"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
@@ -45,7 +45,7 @@ func internalSubmitResult() *types.SubmitResult {
 	return errorSubmitResult(ter.TefINTERNAL)
 }
 
-func adaptSubmitResult(result *ledgerService.SubmitResult, broadcast, failHard bool) *types.SubmitResult {
+func adaptSubmitResult(result *query.SubmitResult, broadcast bool) *types.SubmitResult {
 	if result == nil {
 		return nil
 	}
@@ -56,7 +56,7 @@ func adaptSubmitResult(result *ledgerService.SubmitResult, broadcast, failHard b
 		Applied:                result.Applied,
 		Broadcast:              broadcast,
 		Queued:                 result.Result == ter.TerQUEUED,
-		Kept:                   (!failHard || result.Result == ter.TesSUCCESS) && result.Result != ter.TefALREADY,
+		Kept:                   result.Kept,
 		Fee:                    result.Fee,
 		CurrentLedger:          result.CurrentLedger,
 		CurrentLedgerCloseTime: result.CurrentLedgerCloseTime,
@@ -91,19 +91,8 @@ func (a *LedgerServiceAdapter) submitTransaction(txJSON []byte, txBlobHex string
 		if parseErr != nil {
 			return malformedSubmitResult(), nil
 		}
-		fields, canonicalErr := binarycodec.DecodeBytesAllowOverCap(rawBlob)
-		if canonicalErr != nil {
-			return malformedSubmitResult(), nil
-		}
-		canonicalHex, canonicalErr := binarycodec.Encode(fields)
-		if canonicalErr != nil {
-			return malformedSubmitResult(), nil
-		}
-		rawBlob, canonicalErr = hex.DecodeString(canonicalHex)
-		if canonicalErr != nil {
-			return nil, fmt.Errorf("decode canonical tx_blob: %w", canonicalErr)
-		}
-		if bindErr := tx.BindRawBytes(transaction, rawBlob); bindErr != nil {
+		rawBlob = transaction.GetRawBytes()
+		if len(rawBlob) == 0 {
 			return malformedSubmitResult(), nil
 		}
 	} else {
@@ -116,24 +105,16 @@ func (a *LedgerServiceAdapter) submitTransaction(txJSON []byte, txBlobHex string
 
 	if rawBlob == nil {
 		if txMap, fErr := transaction.Flatten(); fErr == nil {
-			if hexStr, eErr := binarycodec.Encode(txMap); eErr == nil {
-				var decodeErr error
-				rawBlob, decodeErr = hex.DecodeString(hexStr)
-				if decodeErr != nil {
-					return nil, fmt.Errorf("decode encoded transaction: %w", decodeErr)
-				}
+			if encoded, eErr := binarycodec.EncodeBytes(txMap); eErr == nil {
+				rawBlob = encoded
 			}
 		}
 	}
 	if rawBlob == nil {
 		var jsonMap map[string]any
 		if jErr := json.Unmarshal(txJSON, &jsonMap); jErr == nil {
-			if hexStr, eErr := binarycodec.Encode(jsonMap); eErr == nil {
-				var decodeErr error
-				rawBlob, decodeErr = hex.DecodeString(hexStr)
-				if decodeErr != nil {
-					return nil, fmt.Errorf("decode encoded transaction: %w", decodeErr)
-				}
+			if encoded, eErr := binarycodec.EncodeBytes(jsonMap); eErr == nil {
+				rawBlob = encoded
 			}
 		}
 	}
@@ -156,5 +137,5 @@ func (a *LedgerServiceAdapter) submitTransaction(txJSON []byte, txBlobHex string
 		broadcast = true
 	}
 
-	return adaptSubmitResult(result, broadcast, failHard), nil
+	return adaptSubmitResult(result, broadcast), nil
 }

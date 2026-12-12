@@ -41,12 +41,10 @@ func TestPreflightCollectionLimitsInclusive(t *testing.T) {
 		prefix  []byte
 	}{
 		{name: "transactions", msgType: TypeTransactions, field: 1, limit: maxTransactions, reason: WireLimitTransactions},
-		{name: "get objects transactions", msgType: TypeGetObjects, field: 6, limit: maxTransactions, reason: WireLimitGetObjectTransactions, prefix: enumField(1, uint64(ObjectTypeTransactions))},
+		{name: "get objects", msgType: TypeGetObjects, field: 6, limit: maxGetObjects, reason: WireLimitGetObjects},
 		{name: "ledger data", msgType: TypeLedgerData, field: 4, limit: maxLedgerDataNodes, reason: WireLimitLedgerData},
 		{name: "endpoints", msgType: TypeEndpoints, field: 3, limit: maxEndpoints, reason: WireLimitEndpoints},
 		{name: "validator blobs", msgType: TypeValidatorListCollection, field: 3, limit: maxValidatorBlobs, reason: WireLimitValidatorBlobs},
-		{name: "cluster nodes", msgType: TypeCluster, field: 1, limit: maxClusterNodes, reason: WireLimitClusterNodes},
-		{name: "load sources", msgType: TypeCluster, field: 2, limit: maxLoadSources, reason: WireLimitLoadSources},
 	}
 
 	for _, test := range tests {
@@ -60,16 +58,10 @@ func TestPreflightCollectionLimitsInclusive(t *testing.T) {
 	}
 }
 
-func TestPreflightClusterLimitsAreIndependent(t *testing.T) {
-	wire := repeatedMessageField(1, maxClusterNodes, nil)
-	wire = append(wire, repeatedMessageField(2, maxLoadSources, nil)...)
+func TestClusterListsMayExceedFormerLimits(t *testing.T) {
+	wire := repeatedMessageField(1, 1025, nil)
+	wire = append(wire, repeatedMessageField(2, 1025, nil)...)
 	require.NoError(t, Preflight(TypeCluster, wire))
-
-	overNodes := append(append([]byte(nil), wire...), repeatedMessageField(1, 1, nil)...)
-	requireWireLimit(t, Preflight(TypeCluster, overNodes), WireLimitClusterNodes, maxClusterNodes, maxClusterNodes+1)
-
-	overSources := append(append([]byte(nil), wire...), repeatedMessageField(2, 1, nil)...)
-	requireWireLimit(t, Preflight(TypeCluster, overSources), WireLimitLoadSources, maxLoadSources, maxLoadSources+1)
 }
 
 func enumField(field protowire.Number, value uint64) []byte {
@@ -77,24 +69,65 @@ func enumField(field protowire.Number, value uint64) []byte {
 	return protowire.AppendVarint(wire, value)
 }
 
-func TestPreflightGetObjectsUsesLastRecognizedType(t *testing.T) {
+func TestPreflightCollectionLimitPrecedesLaterMalformedBytes(t *testing.T) {
+	malformed := append(protowire.AppendTag(nil, 100, protowire.Fixed32Type), 1, 2, 3)
+
+	wire := append(repeatedMessageField(1, maxTransactions+1, nil), malformed...)
+	requireWireLimit(t, Preflight(TypeTransactions, wire), WireLimitTransactions, maxTransactions, maxTransactions+1)
+
+	wire = append(repeatedMessageField(1, maxTransactions, nil), malformed...)
+	wire = append(wire, repeatedMessageField(1, 1, nil)...)
+	err := Preflight(TypeTransactions, wire)
+	require.ErrorIs(t, err, ErrMalformedWire)
+	require.NotErrorIs(t, err, ErrWireLimit)
+}
+
+func TestValidatePayloadCollectionLimitsPrecedeRequiredFields(t *testing.T) {
+	ledgerNode := protowire.AppendTag(nil, 1, protowire.BytesType)
+	ledgerNode = protowire.AppendBytes(ledgerNode, nil)
+	ledger := enumField(3, uint64(LedgerInfoAsNode))
+	ledger = append(ledger, enumField(2, 1)...)
+	ledger = append(ledger, repeatedMessageField(4, maxLedgerDataNodes+1, ledgerNode)...)
+
+	requireWireLimit(t, ValidatePayload(TypeLedgerData, ledger), WireLimitLedgerData, maxLedgerDataNodes, maxLedgerDataNodes+1)
+
+	validatorBlob := protowire.AppendTag(nil, 2, protowire.BytesType)
+	validatorBlob = protowire.AppendBytes(validatorBlob, nil)
+	validatorBlob = protowire.AppendTag(validatorBlob, 3, protowire.BytesType)
+	validatorBlob = protowire.AppendBytes(validatorBlob, nil)
+	validator := protowire.AppendTag(nil, 2, protowire.BytesType)
+	validator = protowire.AppendBytes(validator, nil)
+	validator = append(validator, repeatedMessageField(3, maxValidatorBlobs+1, validatorBlob)...)
+
+	requireWireLimit(t, ValidatePayload(TypeValidatorListCollection, validator), WireLimitValidatorBlobs, maxValidatorBlobs, maxValidatorBlobs+1)
+
+	incompleteBlobs := repeatedMessageField(3, maxValidatorBlobs+1, nil)
+	requireWireLimit(t, ValidatePayload(TypeValidatorListCollection, incompleteBlobs), WireLimitValidatorBlobs, maxValidatorBlobs, maxValidatorBlobs+1)
+
+	validatorV1 := append(append([]byte(nil), validator...), enumField(1, 1)...)
+	requireWireLimit(t, ValidatePayload(TypeValidatorListCollection, validatorV1), WireLimitValidatorBlobs, maxValidatorBlobs, maxValidatorBlobs+1)
+	validatorV2 := append(append([]byte(nil), validator...), enumField(1, 2)...)
+	requireWireLimit(t, ValidatePayload(TypeValidatorListCollection, validatorV2), WireLimitValidatorBlobs, maxValidatorBlobs, maxValidatorBlobs+1)
+}
+
+func TestPreflightGetObjectsUsesWireCapIndependentOfType(t *testing.T) {
 	objects10001 := repeatedMessageField(6, maxTransactions+1, nil)
-	objects12288 := repeatedMessageField(6, maxGetObjects, nil)
+	objectsWireLimit := repeatedMessageField(6, maxGetObjects, nil)
 	unknown := uint64(99)
 
 	tests := []struct {
-		name   string
-		types  []uint64
-		wire   []byte
-		limit  int
-		reject bool
+		name  string
+		types []uint64
+		query bool
+		wire  []byte
 	}{
-		{name: "absent type uses general cap", wire: objects12288},
-		{name: "unknown type uses general cap", types: []uint64{unknown}, wire: objects12288},
-		{name: "transactions then unknown stays transactions", types: []uint64{uint64(ObjectTypeTransactions), unknown}, wire: objects10001, limit: maxTransactions, reject: true},
-		{name: "transactions then ledger uses general cap", types: []uint64{uint64(ObjectTypeTransactions), uint64(ObjectTypeLedger)}, wire: objects12288},
-		{name: "ledger unknown transactions uses transactions cap", types: []uint64{uint64(ObjectTypeLedger), unknown, uint64(ObjectTypeTransactions)}, wire: objects10001, limit: maxTransactions, reject: true},
-		{name: "unknown transactions unknown stays transactions", types: []uint64{unknown, uint64(ObjectTypeTransactions), unknown}, wire: objects10001, limit: maxTransactions, reject: true},
+		{name: "absent type uses wire cap", wire: objectsWireLimit},
+		{name: "unknown type uses wire cap", types: []uint64{unknown}, wire: objectsWireLimit},
+		{name: "transactions reply uses wire cap", types: []uint64{uint64(ObjectTypeTransactions)}, wire: objects10001},
+		{name: "transactions then unknown uses wire cap", types: []uint64{uint64(ObjectTypeTransactions), unknown}, query: true, wire: objects10001},
+		{name: "transactions then ledger uses wire cap", types: []uint64{uint64(ObjectTypeTransactions), uint64(ObjectTypeLedger)}, query: true, wire: objectsWireLimit},
+		{name: "ledger unknown transactions uses wire cap", types: []uint64{uint64(ObjectTypeLedger), unknown, uint64(ObjectTypeTransactions)}, query: true, wire: objects10001},
+		{name: "unknown transactions unknown uses wire cap", types: []uint64{unknown, uint64(ObjectTypeTransactions), unknown}, query: true, wire: objects10001},
 	}
 
 	for _, test := range tests {
@@ -103,18 +136,34 @@ func TestPreflightGetObjectsUsesLastRecognizedType(t *testing.T) {
 			for _, value := range test.types {
 				wire = append(wire, enumField(1, value)...)
 			}
+			if test.query {
+				wire = append(wire, enumField(2, 1)...)
+			}
 			wire = append(wire, test.wire...)
 			err := Preflight(TypeGetObjects, wire)
-			if !test.reject {
-				require.NoError(t, err)
-				return
-			}
-			requireWireLimit(t, err, WireLimitGetObjectTransactions, test.limit, maxTransactions+1)
+			require.NoError(t, err)
 		})
 	}
 
 	overGeneral := repeatedMessageField(6, maxGetObjects+1, nil)
 	requireWireLimit(t, Preflight(TypeGetObjects, overGeneral), WireLimitGetObjects, maxGetObjects, maxGetObjects+1)
+
+	queryWithInvalidLedgerHash := enumField(1, uint64(ObjectTypeStateNode))
+	queryWithInvalidLedgerHash = append(queryWithInvalidLedgerHash, enumField(2, 1)...)
+	queryWithInvalidLedgerHash = append(queryWithInvalidLedgerHash, overGeneral...)
+	queryWithInvalidLedgerHash = append(queryWithInvalidLedgerHash, protowire.AppendTag(nil, 4, protowire.BytesType)...)
+	queryWithInvalidLedgerHash = protowire.AppendBytes(queryWithInvalidLedgerHash, []byte{1})
+	var limitErr *WireLimitError
+	require.ErrorAs(t, Preflight(TypeGetObjects, queryWithInvalidLedgerHash), &limitErr)
+	require.Equal(t, WireLimitGetObjects, limitErr.Reason)
+
+	fetchPackWithInvalidLedgerHash := enumField(1, uint64(ObjectTypeFetchPack))
+	fetchPackWithInvalidLedgerHash = append(fetchPackWithInvalidLedgerHash, enumField(2, 1)...)
+	fetchPackWithInvalidLedgerHash = append(fetchPackWithInvalidLedgerHash, overGeneral...)
+	fetchPackWithInvalidLedgerHash = append(fetchPackWithInvalidLedgerHash, protowire.AppendTag(nil, 4, protowire.BytesType)...)
+	fetchPackWithInvalidLedgerHash = protowire.AppendBytes(fetchPackWithInvalidLedgerHash, []byte{1})
+	var fetchPackLimitErr *WireLimitError
+	require.ErrorAs(t, Preflight(TypeGetObjects, fetchPackWithInvalidLedgerHash), &fetchPackLimitErr)
 }
 
 func TestPreflightGetLedgerNodeLimit(t *testing.T) {
@@ -123,7 +172,7 @@ func TestPreflightGetLedgerNodeLimit(t *testing.T) {
 			t.Run(fmt.Sprintf("type_%d/count_%d", infoType, count), func(t *testing.T) {
 				wire := repeatedMessageField(5, count, make([]byte, 33))
 				wire = append(wire, enumField(1, uint64(infoType))...)
-				if infoType != LedgerInfoBase && count > 12_288 {
+				if count > 12_288 {
 					requireWireLimit(t, Preflight(TypeGetLedger, wire), WireLimitGetLedger, 12_288, count)
 					_, err := Decode(TypeGetLedger, wire)
 					requireWireLimit(t, err, WireLimitGetLedger, 12_288, count)
@@ -138,33 +187,11 @@ func TestPreflightGetLedgerNodeLimit(t *testing.T) {
 	}
 }
 
-func TestPreflightGetLedgerUsesLastRecognizedType(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		types  []uint64
-		reject bool
-	}{
-		{name: "base then nodes", types: []uint64{0, 2}, reject: true},
-		{name: "nodes then base", types: []uint64{2, 0}},
-		{name: "nodes then unknown", types: []uint64{2, 99}, reject: true},
-		{name: "base then unknown", types: []uint64{0, 99}},
-		{name: "unknown then nodes", types: []uint64{99, 2}, reject: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			wire := enumField(1, tc.types[0])
-			wire = append(wire, repeatedMessageField(5, 12_289, nil)...)
-			wire = append(wire, enumField(1, tc.types[1])...)
-			err := Preflight(TypeGetLedger, wire)
-			if tc.reject {
-				requireWireLimit(t, err, WireLimitGetLedger, 12_288, 12_289)
-				return
-			}
-			require.NoError(t, err)
-			decoded, err := Decode(TypeGetLedger, wire)
-			require.NoError(t, err)
-			require.Equal(t, LedgerInfoBase, decoded.(*GetLedger).InfoType)
-		})
-	}
+func TestGetLedgerNodeLimitAppliesToAllTypes(t *testing.T) {
+	wire := enumField(1, uint64(LedgerInfoAsNode))
+	wire = append(wire, repeatedMessageField(5, maxGetLedgerNodes+1, nil)...)
+	wire = append(wire, enumField(1, uint64(LedgerInfoBase))...)
+	requireWireLimit(t, Preflight(TypeGetLedger, wire), WireLimitGetLedger, maxGetLedgerNodes, maxGetLedgerNodes+1)
 }
 
 func TestPreflightGetLedgerCountsOnlyNodeIDBytes(t *testing.T) {
@@ -180,7 +207,7 @@ func TestPreflightGetLedgerCountsOnlyNodeIDBytes(t *testing.T) {
 	wire = protowire.AppendTag(wire, 5, protowire.BytesType)
 	wire = protowire.AppendVarint(wire, 33)
 	wire = append(wire, 0)
-	require.ErrorIs(t, Preflight(TypeGetLedger, wire), ErrMalformedWire)
+	requireWireLimit(t, Preflight(TypeGetLedger, wire), WireLimitGetLedger, maxGetLedgerNodes, maxGetLedgerNodes+1)
 }
 
 func TestPreflightMalformedWire(t *testing.T) {
@@ -196,6 +223,9 @@ func TestPreflightMalformedWire(t *testing.T) {
 	}{
 		{name: "zero tag", msgType: TypePing, wire: []byte{0}},
 		{name: "invalid wire type", msgType: TypePing, wire: []byte{0x0e}},
+		{name: "six-byte tag", msgType: TypePing, wire: []byte{0x88, 0x80, 0x80, 0x80, 0x80, 0x00, 0x00}},
+		{name: "six-byte length", msgType: TypeTransactions, wire: []byte{0x0a, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00}},
+		{name: "unmatched end group", msgType: TypePing, wire: []byte{0x0c}},
 		{name: "overflowing tag", msgType: TypePing, wire: []byte{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02}},
 		{name: "overflowing varint", msgType: TypePing, wire: append([]byte{0x08}, []byte{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02}...)},
 		{name: "truncated fixed32", msgType: TypePing, wire: []byte{0x15, 1, 2, 3}},
@@ -203,9 +233,6 @@ func TestPreflightMalformedWire(t *testing.T) {
 		{name: "truncated length", msgType: TypeTransactions, wire: []byte{0x0a, 0x02, 0x08}},
 		{name: "malformed nested tag", msgType: TypeTransactions, wire: []byte{0x0a, 0x01, 0x00}},
 		{name: "malformed nested fixed", msgType: TypeTransactions, wire: nestedFixed},
-		{name: "unexpected end group", msgType: TypePing, wire: []byte{0x0c}},
-		{name: "mismatched end group", msgType: TypePing, wire: []byte{0x0b, 0x14}},
-		{name: "unterminated group", msgType: TypePing, wire: []byte{0x0b}},
 	}
 
 	for _, test := range tests {
@@ -217,15 +244,13 @@ func TestPreflightMalformedWire(t *testing.T) {
 	}
 }
 
-func TestPreflightMalformedCapCrossingFieldIsMalformed(t *testing.T) {
+func TestPreflightCapCrossingTagIsTooManyEntries(t *testing.T) {
 	wire := repeatedMessageField(3, maxEndpoints, nil)
 	wire = protowire.AppendTag(wire, 3, protowire.BytesType)
 	wire = protowire.AppendVarint(wire, 4)
 	wire = append(wire, 0)
 
-	err := Preflight(TypeEndpoints, wire)
-	require.ErrorIs(t, err, ErrMalformedWire)
-	require.NotErrorIs(t, err, ErrWireLimit)
+	requireWireLimit(t, Preflight(TypeEndpoints, wire), WireLimitEndpoints, maxEndpoints, maxEndpoints+1)
 }
 
 func nestedGroups(depth int) []byte {
@@ -239,9 +264,8 @@ func nestedGroups(depth int) []byte {
 	return wire
 }
 
-func TestPreflightDepthLimitInclusive(t *testing.T) {
-	require.NoError(t, Preflight(TypePing, nestedGroups(maxWireDepth-1)))
-	requireWireLimit(t, Preflight(TypePing, nestedGroups(maxWireDepth)), WireLimitDepth, maxWireDepth, maxWireDepth+1)
+func TestPreflightRejectsUnknownGroups(t *testing.T) {
+	require.ErrorIs(t, Preflight(TypePing, nestedGroups(1)), ErrWireLimit)
 }
 
 func repeatedVarintFields(count int) []byte {
@@ -254,8 +278,12 @@ func repeatedVarintFields(count int) []byte {
 }
 
 func TestPreflightFieldCountLimitInclusive(t *testing.T) {
-	require.NoError(t, Preflight(TypePing, repeatedVarintFields(maxWireFieldCount)))
-	requireWireLimit(t, Preflight(TypePing, repeatedVarintFields(maxWireFieldCount+1)), WireLimitFieldCount, maxWireFieldCount, maxWireFieldCount+1)
+	require.NoError(t, Preflight(TypePing, repeatedVarintFields(maxUnknownFields)))
+	err := Preflight(TypePing, repeatedVarintFields(maxUnknownFields+1))
+	requireWireLimit(t, err, WireLimitFieldCount, maxUnknownFields, maxUnknownFields+1)
+	var limitErr *WireLimitError
+	require.ErrorAs(t, err, &limitErr)
+	require.False(t, limitErr.Unverified())
 }
 
 func TestPreflightUnknownBytesAreOpaque(t *testing.T) {
@@ -343,7 +371,7 @@ func TestMaximumAcceptedCollectionStructuralMemoryEnvelope(t *testing.T) {
 	// Capacity slack and per-field overhead cover allocator rounding, byte-field
 	// allocation metadata, optional scalar pointees, and protobuf bookkeeping.
 	maxGeneratedCapacitySlack := maxGeneratedKnownBytes / 8
-	maxPerFieldHeapOverhead := uintptr(maxWireFieldCount) * 64
+	maxPerFieldHeapOverhead := uintptr(maxGetObjects*4) * 64
 	const maxTopLevelHeapOverhead = uintptr(1 << 20)
 	peakStructuralBytes := maxWireBytes + maxDecompressedBytes + maxNormalizedBytes +
 		maxGeneratedKnownBytes + maxGeneratedCapacitySlack + maxPerFieldHeapOverhead +

@@ -15,10 +15,9 @@ import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/drops"
-	ledgerstate "github.com/LeJamon/go-xrpl/internal/ledger/state"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	txengine "github.com/LeJamon/go-xrpl/internal/tx/engine"
-	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/LeJamon/go-xrpl/shamap"
 )
@@ -119,8 +118,8 @@ func loadValidatedFixture(ctx context.Context, dir string) (*validatedFixture, e
 	if err != nil {
 		return nil, fmt.Errorf("env parent_close_time: %w", err)
 	}
-	if env.CloseTimeResolution > math.MaxUint8 {
-		return nil, fmt.Errorf("env close_time_resolution %d exceeds uint8", env.CloseTimeResolution)
+	if !protocol.ValidCloseTimeResolution(env.CloseTimeResolution) {
+		return nil, fmt.Errorf("invalid env close_time_resolution %d", env.CloseTimeResolution)
 	}
 
 	stateMap := shamap.New(shamap.TypeState)
@@ -141,7 +140,7 @@ func loadValidatedFixture(ctx context.Context, dir string) (*validatedFixture, e
 		if err != nil {
 			return nil, fmt.Errorf("state entry %d data: %w", i, err)
 		}
-		if _, err := binarycodec.DecodeBytes(data); err != nil {
+		if _, err := binarycodec.DecodeLedgerFields(data); err != nil {
 			return nil, fmt.Errorf("state entry %d data is not a serialized ledger object: %w", i, err)
 		}
 		if err := stateMap.Put(key, data); err != nil {
@@ -155,17 +154,6 @@ func loadValidatedFixture(ctx context.Context, dir string) (*validatedFixture, e
 	if root != stateHash {
 		return nil, fmt.Errorf("seed state account_hash mismatch: computed %x, fixture %x", root, stateHash)
 	}
-	fees, err := feesFromStateMap(stateMap)
-	if err != nil {
-		return nil, fmt.Errorf("loading fixture fees: %w", err)
-	}
-	if uint64(fees.Base) != env.Fees.BaseFee || uint64(fees.Reserve) != env.Fees.ReserveBase || uint64(fees.Increment) != env.Fees.ReserveIncrement {
-		return nil, fmt.Errorf(
-			"env fees (%d/%d/%d) do not match state fees (%d/%d/%d)",
-			env.Fees.BaseFee, env.Fees.ReserveBase, env.Fees.ReserveIncrement,
-			fees.Base, fees.Reserve, fees.Increment,
-		)
-	}
 	declaredRules, err := buildRulesFromAmendments(env.Amendments)
 	if err != nil {
 		return nil, fmt.Errorf("env amendments: %w", err)
@@ -176,6 +164,32 @@ func loadValidatedFixture(ctx context.Context, dir string) (*validatedFixture, e
 	}
 	if !sameRuleSet(declaredRules, rules) {
 		return nil, errors.New("env amendments do not match the seed state's Amendments ledger entry")
+	}
+	settings, err := ledger.ReadFeeSettingsForRules(ctx, stateMap, rules)
+	if err != nil {
+		return nil, fmt.Errorf("loading fixture fees: %w", err)
+	}
+	declaredFees := drops.Fees{Base: env.Fees.BaseFee, Reserve: env.Fees.ReserveBase, Increment: env.Fees.ReserveIncrement}
+	fees := settings.ApplyTo(declaredFees)
+	if env.Fees.GasLimit != nil || env.Fees.BytecodeSizeLimit != nil || env.Fees.GasPrice != nil {
+		if !rules.Enabled(amendment.FeatureSmartEscrow) {
+			return nil, errors.New("env fees use SmartEscrow fields before the amendment is enabled")
+		}
+		recorded := drops.SmartEscrowVotes{
+			GasLimit: env.Fees.GasLimit, BytecodeSizeLimit: env.Fees.BytecodeSizeLimit, GasPrice: env.Fees.GasPrice,
+		}.WithDefaults()
+		if recorded != fees.EffectiveSmartEscrowFees() {
+			return nil, fmt.Errorf("env SmartEscrow fees (%+v) do not match state fees (%+v)", recorded, fees.EffectiveSmartEscrowFees())
+		}
+	}
+	declaredFees.SmartEscrow = fees.SmartEscrow
+	declaredFees.SmartEscrowSet = fees.SmartEscrowSet
+	if fees != declaredFees {
+		return nil, fmt.Errorf(
+			"env fees (%d/%d/%d) do not match state fees (%d/%d/%d)",
+			env.Fees.BaseFee, env.Fees.ReserveBase, env.Fees.ReserveIncrement,
+			fees.Base, fees.Reserve, fees.Increment,
+		)
 	}
 	transactions, expectedTransactions, err := validateFixtureTransactions(ctx, txs.Transactions, expected.Transactions)
 	if err != nil {
@@ -255,7 +269,7 @@ func validateFixtureTransactions(
 		if err != nil || len(metaBlob) == 0 {
 			return nil, nil, fmt.Errorf("expected transaction %d meta: %w", i, errors.Join(err, errorIf(len(metaBlob) == 0, "empty blob")))
 		}
-		decodedMeta, err := binarycodec.DecodeBytes(metaBlob)
+		decodedMeta, err := binarycodec.DecodeLedgerFields(metaBlob)
 		if err != nil {
 			return nil, nil, fmt.Errorf("expected transaction %d meta: %w", i, err)
 		}
@@ -450,17 +464,14 @@ func sameRuleSet(left, right *amendment.Rules) bool {
 	return true
 }
 
-func feesFromStateMap(stateMap *shamap.SHAMap) (drops.Fees, error) {
-	item, found, err := stateMap.Get(keylet.Fees().Key)
+func feesFromStateMap(ctx context.Context, stateMap *shamap.SHAMap, inherited drops.Fees) (drops.Fees, error) {
+	rules, err := ledger.LoadAmendmentsFromSHAMapContext(ctx, stateMap)
 	if err != nil {
-		return drops.Fees{}, fmt.Errorf("reading FeeSettings: %w", err)
+		return drops.Fees{}, err
 	}
-	if !found || item == nil {
-		return drops.DefaultFees(), nil
-	}
-	settings, err := ledgerstate.ParseFeeSettings(item.Data())
+	settings, err := ledger.ReadFeeSettingsForRules(ctx, stateMap, rules)
 	if err != nil {
 		return drops.Fees{}, fmt.Errorf("parsing FeeSettings: %w", err)
 	}
-	return settings.Fees(), nil
+	return settings.ApplyTo(inherited), nil
 }

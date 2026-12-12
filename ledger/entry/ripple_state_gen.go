@@ -6,6 +6,7 @@
 package entry
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -24,20 +25,21 @@ type RippleState struct {
 	decoded           bool
 	dirty             bool
 	decodedBinary     []byte
-	Flags             uint32
 	Balance           any    // Amount (XRP string | IOU map)
 	LowLimit          any    // Amount (XRP string | IOU map)
 	HighLimit         any    // Amount (XRP string | IOU map)
+	PreviousTxnID     string // Hash256 (uppercase hex)
+	PreviousTxnLgrSeq uint32
 	LowNode           string // UInt64 (lowercase hex, no leading zeros)
-	HighNode          string // UInt64 (lowercase hex, no leading zeros)
 	LowQualityIn      uint32
 	LowQualityOut     uint32
+	HighNode          string // UInt64 (lowercase hex, no leading zeros)
 	HighQualityIn     uint32
 	HighQualityOut    uint32
 	HighSponsor       string // AccountID (base58)
 	LowSponsor        string // AccountID (base58)
-	PreviousTxnID     string // Hash256 (uppercase hex)
-	PreviousTxnLgrSeq uint32
+	Flags             uint32
+	LedgerIndex       string // Hash256 (uppercase hex)
 	Sponsor           string // AccountID (base58)
 }
 
@@ -47,29 +49,23 @@ func (*RippleState) Type() Type {
 }
 
 const (
-	ripplestateBitFlags uint64 = 1 << iota
-	ripplestateBitBalance
+	ripplestateBitBalance uint64 = 1 << iota
 	ripplestateBitLowLimit
 	ripplestateBitHighLimit
+	ripplestateBitPreviousTxnID
+	ripplestateBitPreviousTxnLgrSeq
 	ripplestateBitLowNode
-	ripplestateBitHighNode
 	ripplestateBitLowQualityIn
 	ripplestateBitLowQualityOut
+	ripplestateBitHighNode
 	ripplestateBitHighQualityIn
 	ripplestateBitHighQualityOut
 	ripplestateBitHighSponsor
 	ripplestateBitLowSponsor
-	ripplestateBitPreviousTxnID
-	ripplestateBitPreviousTxnLgrSeq
+	ripplestateBitFlags
+	ripplestateBitLedgerIndex
 	ripplestateBitSponsor
 )
-
-// SetFlags assigns Flags and updates its serialized presence.
-func (r *RippleState) SetFlags(value uint32) {
-	r.Flags = value
-	r.dirty = true
-	r.present |= ripplestateBitFlags
-}
 
 // SetBalance assigns Balance and updates its serialized presence.
 func (r *RippleState) SetBalance(value any) {
@@ -92,18 +88,25 @@ func (r *RippleState) SetHighLimit(value any) {
 	r.present |= ripplestateBitHighLimit
 }
 
+// SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
+func (r *RippleState) SetPreviousTxnID(value string) {
+	r.PreviousTxnID = value
+	r.dirty = true
+	r.present |= ripplestateBitPreviousTxnID
+}
+
+// SetPreviousTxnLgrSeq assigns PreviousTxnLgrSeq and updates its serialized presence.
+func (r *RippleState) SetPreviousTxnLgrSeq(value uint32) {
+	r.PreviousTxnLgrSeq = value
+	r.dirty = true
+	r.present |= ripplestateBitPreviousTxnLgrSeq
+}
+
 // SetLowNode assigns LowNode and updates its serialized presence.
 func (r *RippleState) SetLowNode(value string) {
 	r.LowNode = value
 	r.dirty = true
 	r.present |= ripplestateBitLowNode
-}
-
-// SetHighNode assigns HighNode and updates its serialized presence.
-func (r *RippleState) SetHighNode(value string) {
-	r.HighNode = value
-	r.dirty = true
-	r.present |= ripplestateBitHighNode
 }
 
 // SetLowQualityIn assigns LowQualityIn and updates its serialized presence.
@@ -118,6 +121,13 @@ func (r *RippleState) SetLowQualityOut(value uint32) {
 	r.LowQualityOut = value
 	r.dirty = true
 	r.present |= ripplestateBitLowQualityOut
+}
+
+// SetHighNode assigns HighNode and updates its serialized presence.
+func (r *RippleState) SetHighNode(value string) {
+	r.HighNode = value
+	r.dirty = true
+	r.present |= ripplestateBitHighNode
 }
 
 // SetHighQualityIn assigns HighQualityIn and updates its serialized presence.
@@ -148,18 +158,18 @@ func (r *RippleState) SetLowSponsor(value string) {
 	r.present |= ripplestateBitLowSponsor
 }
 
-// SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
-func (r *RippleState) SetPreviousTxnID(value string) {
-	r.PreviousTxnID = value
+// SetFlags assigns Flags and updates its serialized presence.
+func (r *RippleState) SetFlags(value uint32) {
+	r.Flags = value
 	r.dirty = true
-	r.present |= ripplestateBitPreviousTxnID
+	r.present |= ripplestateBitFlags
 }
 
-// SetPreviousTxnLgrSeq assigns PreviousTxnLgrSeq and updates its serialized presence.
-func (r *RippleState) SetPreviousTxnLgrSeq(value uint32) {
-	r.PreviousTxnLgrSeq = value
+// SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
+func (r *RippleState) SetLedgerIndex(value string) {
+	r.LedgerIndex = value
 	r.dirty = true
-	r.present |= ripplestateBitPreviousTxnLgrSeq
+	r.present |= ripplestateBitLedgerIndex
 }
 
 // SetSponsor assigns Sponsor and updates its serialized presence.
@@ -167,24 +177,6 @@ func (r *RippleState) SetSponsor(value string) {
 	r.Sponsor = value
 	r.dirty = true
 	r.present |= ripplestateBitSponsor
-}
-
-// HasFlags reports whether Flags is present.
-func (r *RippleState) HasFlags() bool {
-	return r != nil && r.present&ripplestateBitFlags != 0
-}
-
-// GetFlags returns the typed UInt32 value.
-func (r *RippleState) GetFlags() (uint32, error) {
-	if r == nil {
-		return 0, nil
-	}
-	return r.Flags, nil
-}
-
-// SetFlagsValue assigns a typed UInt32 value.
-func (r *RippleState) SetFlagsValue(value uint32) {
-	r.SetFlags(value)
 }
 
 // HasBalance reports whether Balance is present.
@@ -256,6 +248,45 @@ func (r *RippleState) SetHighLimitValue(value AmountValue) error {
 	return nil
 }
 
+// HasPreviousTxnID reports whether PreviousTxnID is present.
+func (r *RippleState) HasPreviousTxnID() bool {
+	return r != nil && r.present&ripplestateBitPreviousTxnID != 0
+}
+
+// GetPreviousTxnID returns the typed 256-bit hash.
+func (r *RippleState) GetPreviousTxnID() ([32]byte, error) {
+	var result [32]byte
+	if r == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(r.PreviousTxnID, "RippleState.PreviousTxnID", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetPreviousTxnIDValue assigns a typed 256-bit hash.
+func (r *RippleState) SetPreviousTxnIDValue(value [32]byte) {
+	r.SetPreviousTxnID(hashValueToString(value[:]))
+}
+
+// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
+func (r *RippleState) HasPreviousTxnLgrSeq() bool {
+	return r != nil && r.present&ripplestateBitPreviousTxnLgrSeq != 0
+}
+
+// GetPreviousTxnLgrSeq returns the typed UInt32 value.
+func (r *RippleState) GetPreviousTxnLgrSeq() (uint32, error) {
+	if r == nil {
+		return 0, nil
+	}
+	return r.PreviousTxnLgrSeq, nil
+}
+
+// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
+func (r *RippleState) SetPreviousTxnLgrSeqValue(value uint32) {
+	r.SetPreviousTxnLgrSeq(value)
+}
+
 // HasLowNode reports whether LowNode is present.
 func (r *RippleState) HasLowNode() bool {
 	return r != nil && r.present&ripplestateBitLowNode != 0
@@ -282,34 +313,6 @@ func (r *RippleState) GetLowNode() (uint64, error) {
 // SetLowNodeValue assigns a typed UInt64 value.
 func (r *RippleState) SetLowNodeValue(value uint64) {
 	r.SetLowNode(uint64ValueToString(value, false))
-}
-
-// HasHighNode reports whether HighNode is present.
-func (r *RippleState) HasHighNode() bool {
-	return r != nil && r.present&ripplestateBitHighNode != 0
-}
-
-// ClearHighNode removes HighNode from the serialized entry.
-func (r *RippleState) ClearHighNode() {
-	if r == nil {
-		return
-	}
-	r.HighNode = ""
-	r.present &^= ripplestateBitHighNode
-	r.dirty = true
-}
-
-// GetHighNode returns the typed UInt64 value.
-func (r *RippleState) GetHighNode() (uint64, error) {
-	if r == nil {
-		return 0, nil
-	}
-	return uint64ValueFromString(r.HighNode, "RippleState.HighNode", false)
-}
-
-// SetHighNodeValue assigns a typed UInt64 value.
-func (r *RippleState) SetHighNodeValue(value uint64) {
-	r.SetHighNode(uint64ValueToString(value, false))
 }
 
 // HasLowQualityIn reports whether LowQualityIn is present.
@@ -366,6 +369,34 @@ func (r *RippleState) GetLowQualityOut() (uint32, error) {
 // SetLowQualityOutValue assigns a typed UInt32 value.
 func (r *RippleState) SetLowQualityOutValue(value uint32) {
 	r.SetLowQualityOut(value)
+}
+
+// HasHighNode reports whether HighNode is present.
+func (r *RippleState) HasHighNode() bool {
+	return r != nil && r.present&ripplestateBitHighNode != 0
+}
+
+// ClearHighNode removes HighNode from the serialized entry.
+func (r *RippleState) ClearHighNode() {
+	if r == nil {
+		return
+	}
+	r.HighNode = ""
+	r.present &^= ripplestateBitHighNode
+	r.dirty = true
+}
+
+// GetHighNode returns the typed UInt64 value.
+func (r *RippleState) GetHighNode() (uint64, error) {
+	if r == nil {
+		return 0, nil
+	}
+	return uint64ValueFromString(r.HighNode, "RippleState.HighNode", false)
+}
+
+// SetHighNodeValue assigns a typed UInt64 value.
+func (r *RippleState) SetHighNodeValue(value uint64) {
+	r.SetHighNode(uint64ValueToString(value, false))
 }
 
 // HasHighQualityIn reports whether HighQualityIn is present.
@@ -490,43 +521,53 @@ func (r *RippleState) SetLowSponsorValue(value [20]byte) error {
 	return nil
 }
 
-// HasPreviousTxnID reports whether PreviousTxnID is present.
-func (r *RippleState) HasPreviousTxnID() bool {
-	return r != nil && r.present&ripplestateBitPreviousTxnID != 0
+// HasFlags reports whether Flags is present.
+func (r *RippleState) HasFlags() bool {
+	return r != nil && r.present&ripplestateBitFlags != 0
 }
 
-// GetPreviousTxnID returns the typed 256-bit hash.
-func (r *RippleState) GetPreviousTxnID() ([32]byte, error) {
+// GetFlags returns the typed UInt32 value.
+func (r *RippleState) GetFlags() (uint32, error) {
+	if r == nil {
+		return 0, nil
+	}
+	return r.Flags, nil
+}
+
+// SetFlagsValue assigns a typed UInt32 value.
+func (r *RippleState) SetFlagsValue(value uint32) {
+	r.SetFlags(value)
+}
+
+// HasLedgerIndex reports whether LedgerIndex is present.
+func (r *RippleState) HasLedgerIndex() bool {
+	return r != nil && r.present&ripplestateBitLedgerIndex != 0
+}
+
+// ClearLedgerIndex removes LedgerIndex from the serialized entry.
+func (r *RippleState) ClearLedgerIndex() {
+	if r == nil {
+		return
+	}
+	r.LedgerIndex = ""
+	r.present &^= ripplestateBitLedgerIndex
+	r.dirty = true
+}
+
+// GetLedgerIndex returns the typed 256-bit hash.
+func (r *RippleState) GetLedgerIndex() ([32]byte, error) {
 	var result [32]byte
 	if r == nil {
 		return result, nil
 	}
-	raw, err := hashValueFromString(r.PreviousTxnID, "RippleState.PreviousTxnID", 32)
+	raw, err := hashValueFromString(r.LedgerIndex, "RippleState.LedgerIndex", 32)
 	copy(result[:], raw)
 	return result, err
 }
 
-// SetPreviousTxnIDValue assigns a typed 256-bit hash.
-func (r *RippleState) SetPreviousTxnIDValue(value [32]byte) {
-	r.SetPreviousTxnID(hashValueToString(value[:]))
-}
-
-// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
-func (r *RippleState) HasPreviousTxnLgrSeq() bool {
-	return r != nil && r.present&ripplestateBitPreviousTxnLgrSeq != 0
-}
-
-// GetPreviousTxnLgrSeq returns the typed UInt32 value.
-func (r *RippleState) GetPreviousTxnLgrSeq() (uint32, error) {
-	if r == nil {
-		return 0, nil
-	}
-	return r.PreviousTxnLgrSeq, nil
-}
-
-// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
-func (r *RippleState) SetPreviousTxnLgrSeqValue(value uint32) {
-	r.SetPreviousTxnLgrSeq(value)
+// SetLedgerIndexValue assigns a typed 256-bit hash.
+func (r *RippleState) SetLedgerIndexValue(value [32]byte) {
+	r.SetLedgerIndex(hashValueToString(value[:]))
 }
 
 // HasSponsor reports whether Sponsor is present.
@@ -566,9 +607,6 @@ func (r *RippleState) validateRequired() error {
 	if r.decoded && !r.dirty {
 		return nil
 	}
-	if r.present&ripplestateBitFlags == 0 {
-		return errors.New("ledgerfields: RippleState: required field Flags is not set")
-	}
 	if r.present&ripplestateBitBalance == 0 {
 		return errors.New("ledgerfields: RippleState: required field Balance is not set")
 	}
@@ -578,13 +616,13 @@ func (r *RippleState) validateRequired() error {
 	if r.present&ripplestateBitHighLimit == 0 {
 		return errors.New("ledgerfields: RippleState: required field HighLimit is not set")
 	}
+	if r.present&ripplestateBitFlags == 0 {
+		return errors.New("ledgerfields: RippleState: required field Flags is not set")
+	}
 	return nil
 }
 
 func (r *RippleState) validateDecoded() error {
-	if r.present&ripplestateBitFlags == 0 {
-		return errors.New("ledgerfields: RippleState: required field Flags is missing")
-	}
 	if r.present&ripplestateBitBalance == 0 {
 		return errors.New("ledgerfields: RippleState: required field Balance is missing")
 	}
@@ -599,6 +637,9 @@ func (r *RippleState) validateDecoded() error {
 	}
 	if r.present&ripplestateBitPreviousTxnLgrSeq == 0 {
 		return errors.New("ledgerfields: RippleState: required field PreviousTxnLgrSeq is missing")
+	}
+	if r.present&ripplestateBitFlags == 0 {
+		return errors.New("ledgerfields: RippleState: required field Flags is missing")
 	}
 	return nil
 }
@@ -700,6 +741,9 @@ func (r *RippleState) decode(data []byte, legacy bool) error {
 			case 5:
 				r.PreviousTxnID = val
 				r.present |= ripplestateBitPreviousTxnID
+			case 6:
+				r.LedgerIndex = val
+				r.present |= ripplestateBitLedgerIndex
 			default:
 				return newErrUnknownField("RippleState", typeCode, fieldCode)
 			}
@@ -761,9 +805,6 @@ func (r *RippleState) decode(data []byte, legacy bool) error {
 // "zero" value for CreatedNode.NewFields to match rippled, which omits
 // defaulted fields from NewFields.
 func (r *RippleState) emitAll(out map[string]any, skipDefault bool) {
-	if r.present&ripplestateBitFlags != 0 && !(skipDefault && r.Flags == 0) {
-		out["Flags"] = r.Flags
-	}
 	if r.present&ripplestateBitBalance != 0 && !(skipDefault && amountIsDefault(r.Balance)) {
 		out["Balance"] = r.Balance
 	}
@@ -776,14 +817,14 @@ func (r *RippleState) emitAll(out map[string]any, skipDefault bool) {
 	if r.present&ripplestateBitLowNode != 0 && !(skipDefault && isZeroHexString(r.LowNode)) {
 		out["LowNode"] = r.LowNode
 	}
-	if r.present&ripplestateBitHighNode != 0 && !(skipDefault && isZeroHexString(r.HighNode)) {
-		out["HighNode"] = r.HighNode
-	}
 	if r.present&ripplestateBitLowQualityIn != 0 && !(skipDefault && r.LowQualityIn == 0) {
 		out["LowQualityIn"] = r.LowQualityIn
 	}
 	if r.present&ripplestateBitLowQualityOut != 0 && !(skipDefault && r.LowQualityOut == 0) {
 		out["LowQualityOut"] = r.LowQualityOut
+	}
+	if r.present&ripplestateBitHighNode != 0 && !(skipDefault && isZeroHexString(r.HighNode)) {
+		out["HighNode"] = r.HighNode
 	}
 	if r.present&ripplestateBitHighQualityIn != 0 && !(skipDefault && r.HighQualityIn == 0) {
 		out["HighQualityIn"] = r.HighQualityIn
@@ -796,6 +837,12 @@ func (r *RippleState) emitAll(out map[string]any, skipDefault bool) {
 	}
 	if r.present&ripplestateBitLowSponsor != 0 && !(skipDefault && r.LowSponsor == "") {
 		out["LowSponsor"] = r.LowSponsor
+	}
+	if r.present&ripplestateBitFlags != 0 && !(skipDefault && r.Flags == 0) {
+		out["Flags"] = r.Flags
+	}
+	if r.present&ripplestateBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(r.LedgerIndex)) {
+		out["LedgerIndex"] = r.LedgerIndex
 	}
 	if r.present&ripplestateBitSponsor != 0 && !(skipDefault && r.Sponsor == "") {
 		out["Sponsor"] = r.Sponsor
@@ -821,18 +868,19 @@ func (r *RippleState) EmitPreviousFields(prev Entry, out map[string]any) {
 	if !ok || prv == nil {
 		return
 	}
-	emitIfChangedUint32(out, "Flags", prv.Flags, r.Flags, prv.present&ripplestateBitFlags, r.present&ripplestateBitFlags)
 	emitIfChangedAmount(out, "Balance", prv.Balance, r.Balance, prv.present&ripplestateBitBalance, r.present&ripplestateBitBalance)
 	emitIfChangedAmount(out, "LowLimit", prv.LowLimit, r.LowLimit, prv.present&ripplestateBitLowLimit, r.present&ripplestateBitLowLimit)
 	emitIfChangedAmount(out, "HighLimit", prv.HighLimit, r.HighLimit, prv.present&ripplestateBitHighLimit, r.present&ripplestateBitHighLimit)
 	emitIfChangedString(out, "LowNode", prv.LowNode, r.LowNode, prv.present&ripplestateBitLowNode, r.present&ripplestateBitLowNode)
-	emitIfChangedString(out, "HighNode", prv.HighNode, r.HighNode, prv.present&ripplestateBitHighNode, r.present&ripplestateBitHighNode)
 	emitIfChangedUint32(out, "LowQualityIn", prv.LowQualityIn, r.LowQualityIn, prv.present&ripplestateBitLowQualityIn, r.present&ripplestateBitLowQualityIn)
 	emitIfChangedUint32(out, "LowQualityOut", prv.LowQualityOut, r.LowQualityOut, prv.present&ripplestateBitLowQualityOut, r.present&ripplestateBitLowQualityOut)
+	emitIfChangedString(out, "HighNode", prv.HighNode, r.HighNode, prv.present&ripplestateBitHighNode, r.present&ripplestateBitHighNode)
 	emitIfChangedUint32(out, "HighQualityIn", prv.HighQualityIn, r.HighQualityIn, prv.present&ripplestateBitHighQualityIn, r.present&ripplestateBitHighQualityIn)
 	emitIfChangedUint32(out, "HighQualityOut", prv.HighQualityOut, r.HighQualityOut, prv.present&ripplestateBitHighQualityOut, r.present&ripplestateBitHighQualityOut)
 	emitIfChangedString(out, "HighSponsor", prv.HighSponsor, r.HighSponsor, prv.present&ripplestateBitHighSponsor, r.present&ripplestateBitHighSponsor)
 	emitIfChangedString(out, "LowSponsor", prv.LowSponsor, r.LowSponsor, prv.present&ripplestateBitLowSponsor, r.present&ripplestateBitLowSponsor)
+	emitIfChangedUint32(out, "Flags", prv.Flags, r.Flags, prv.present&ripplestateBitFlags, r.present&ripplestateBitFlags)
+	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, r.LedgerIndex, prv.present&ripplestateBitLedgerIndex, r.present&ripplestateBitLedgerIndex)
 	emitIfChangedString(out, "Sponsor", prv.Sponsor, r.Sponsor, prv.present&ripplestateBitSponsor, r.present&ripplestateBitSponsor)
 }
 
@@ -842,9 +890,6 @@ func (r *RippleState) EmitPreviousFields(prev Entry, out map[string]any) {
 // (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
 // level) cannot trip a spurious STI_NOTPRESENT emission.
 func (r *RippleState) EmitChangeOrigFields(out map[string]any) {
-	if r.present&ripplestateBitFlags != 0 {
-		out["Flags"] = r.Flags
-	}
 	if r.present&ripplestateBitBalance != 0 {
 		out["Balance"] = r.Balance
 	}
@@ -857,14 +902,14 @@ func (r *RippleState) EmitChangeOrigFields(out map[string]any) {
 	if r.present&ripplestateBitLowNode != 0 {
 		out["LowNode"] = r.LowNode
 	}
-	if r.present&ripplestateBitHighNode != 0 {
-		out["HighNode"] = r.HighNode
-	}
 	if r.present&ripplestateBitLowQualityIn != 0 {
 		out["LowQualityIn"] = r.LowQualityIn
 	}
 	if r.present&ripplestateBitLowQualityOut != 0 {
 		out["LowQualityOut"] = r.LowQualityOut
+	}
+	if r.present&ripplestateBitHighNode != 0 {
+		out["HighNode"] = r.HighNode
 	}
 	if r.present&ripplestateBitHighQualityIn != 0 {
 		out["HighQualityIn"] = r.HighQualityIn
@@ -877,6 +922,12 @@ func (r *RippleState) EmitChangeOrigFields(out map[string]any) {
 	}
 	if r.present&ripplestateBitLowSponsor != 0 {
 		out["LowSponsor"] = r.LowSponsor
+	}
+	if r.present&ripplestateBitFlags != 0 {
+		out["Flags"] = r.Flags
+	}
+	if r.present&ripplestateBitLedgerIndex != 0 {
+		out["LedgerIndex"] = r.LedgerIndex
 	}
 	if r.present&ripplestateBitSponsor != 0 {
 		out["Sponsor"] = r.Sponsor
@@ -915,15 +966,12 @@ func (r *RippleState) PreviousTxn() (string, uint32) {
 }
 
 // ToMap returns the canonical JSON-map representation of the receiver,
-// suitable for binarycodec.EncodeBytes. Includes every present field —
+// suitable for binarycodec.EncodeDecodedFields. Includes every present field —
 // metadata-excluded fields (sMD_Never) too — plus the LedgerEntryType
 // header that every SLE blob carries.
 func (r *RippleState) ToMap() map[string]any {
 	out := map[string]any{
 		"LedgerEntryType": "RippleState",
-	}
-	if r.present&ripplestateBitFlags != 0 {
-		out["Flags"] = r.Flags
 	}
 	if r.present&ripplestateBitBalance != 0 {
 		out["Balance"] = r.Balance
@@ -934,17 +982,23 @@ func (r *RippleState) ToMap() map[string]any {
 	if r.present&ripplestateBitHighLimit != 0 {
 		out["HighLimit"] = r.HighLimit
 	}
+	if r.present&ripplestateBitPreviousTxnID != 0 {
+		out["PreviousTxnID"] = r.PreviousTxnID
+	}
+	if r.present&ripplestateBitPreviousTxnLgrSeq != 0 {
+		out["PreviousTxnLgrSeq"] = r.PreviousTxnLgrSeq
+	}
 	if r.present&ripplestateBitLowNode != 0 {
 		out["LowNode"] = r.LowNode
-	}
-	if r.present&ripplestateBitHighNode != 0 {
-		out["HighNode"] = r.HighNode
 	}
 	if r.present&ripplestateBitLowQualityIn != 0 {
 		out["LowQualityIn"] = r.LowQualityIn
 	}
 	if r.present&ripplestateBitLowQualityOut != 0 {
 		out["LowQualityOut"] = r.LowQualityOut
+	}
+	if r.present&ripplestateBitHighNode != 0 {
+		out["HighNode"] = r.HighNode
 	}
 	if r.present&ripplestateBitHighQualityIn != 0 {
 		out["HighQualityIn"] = r.HighQualityIn
@@ -958,11 +1012,11 @@ func (r *RippleState) ToMap() map[string]any {
 	if r.present&ripplestateBitLowSponsor != 0 {
 		out["LowSponsor"] = r.LowSponsor
 	}
-	if r.present&ripplestateBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = r.PreviousTxnID
+	if r.present&ripplestateBitFlags != 0 {
+		out["Flags"] = r.Flags
 	}
-	if r.present&ripplestateBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = r.PreviousTxnLgrSeq
+	if r.present&ripplestateBitLedgerIndex != 0 {
+		out["LedgerIndex"] = r.LedgerIndex
 	}
 	if r.present&ripplestateBitSponsor != 0 {
 		out["Sponsor"] = r.Sponsor
@@ -973,7 +1027,27 @@ func (r *RippleState) ToMap() map[string]any {
 // Encode serializes the receiver to canonical XRPL binary. Legacy decode
 // aliases and non-canonical input ordering are emitted in canonical form.
 func (r *RippleState) Encode() ([]byte, error) {
-	if err := r.validateRequired(); err != nil {
+	if err := r.validateEncode(); err != nil {
+		return nil, err
+	}
+	if r.decoded && !r.dirty && len(r.decodedBinary) != 0 {
+		return append([]byte(nil), r.decodedBinary...), nil
+	}
+	if r.hasXAddress() {
+		return r.encodeViaMap()
+	}
+	data, err := r.appendBinary(make([]byte, 0, r.encodedSizeHint()))
+	if encodeParityCheck {
+		verifyEncodeParity(r, data, err)
+	}
+	return data, err
+}
+
+// encodeViaMap is the reference encoder: it serializes ToMap through
+// binarycodec.EncodeDecodedFields. It is kept as the differential-test oracle for the
+// direct binary writer.
+func (r *RippleState) encodeViaMap() ([]byte, error) {
+	if err := r.validateEncode(); err != nil {
 		return nil, err
 	}
 	if r.decoded && !r.dirty && len(r.decodedBinary) != 0 {
@@ -986,7 +1060,183 @@ func (r *RippleState) Encode() ([]byte, error) {
 	if r.present&ripplestateBitPreviousTxnLgrSeq == 0 {
 		out["PreviousTxnLgrSeq"] = uint32(0)
 	}
-	return binarycodec.EncodeBytes(out)
+	return binarycodec.EncodeDecodedFields(out)
+}
+
+// appendBinary appends the canonical binary form of the receiver to dst:
+// every present field, plus defaults for absent threading fields, in
+// (type code, field code) order.
+func (r *RippleState) appendBinary(dst []byte) ([]byte, error) {
+	var err error
+	dst = append(dst, 0x11, 0x00, 0x72)
+	if r.present&ripplestateBitFlags != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), r.Flags)
+	}
+	if r.present&ripplestateBitPreviousTxnLgrSeq != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), r.PreviousTxnLgrSeq)
+	} else {
+		dst = append(dst, 0x25, 0, 0, 0, 0)
+	}
+	if r.present&ripplestateBitHighQualityIn != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x10), r.HighQualityIn)
+	}
+	if r.present&ripplestateBitHighQualityOut != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x11), r.HighQualityOut)
+	}
+	if r.present&ripplestateBitLowQualityIn != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x12), r.LowQualityIn)
+	}
+	if r.present&ripplestateBitLowQualityOut != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x13), r.LowQualityOut)
+	}
+	if r.present&ripplestateBitLowNode != 0 {
+		if dst, err = appendUInt64Hex(append(dst, 0x37), r.LowNode); err != nil {
+			return nil, err
+		}
+	}
+	if r.present&ripplestateBitHighNode != 0 {
+		if dst, err = appendUInt64Hex(append(dst, 0x38), r.HighNode); err != nil {
+			return nil, err
+		}
+	}
+	if r.present&ripplestateBitPreviousTxnID != 0 {
+		if dst, err = appendHash(append(dst, 0x55), r.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	} else {
+		dst = append(append(dst, 0x55), zeroHash[:]...)
+	}
+	if r.present&ripplestateBitLedgerIndex != 0 {
+		if dst, err = appendHash(append(dst, 0x56), r.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if r.present&ripplestateBitBalance != 0 {
+		if dst, err = appendAmount(append(dst, 0x62), r.Balance); err != nil {
+			return nil, err
+		}
+	}
+	if r.present&ripplestateBitLowLimit != 0 {
+		if dst, err = appendAmount(append(dst, 0x66), r.LowLimit); err != nil {
+			return nil, err
+		}
+	}
+	if r.present&ripplestateBitHighLimit != 0 {
+		if dst, err = appendAmount(append(dst, 0x67), r.HighLimit); err != nil {
+			return nil, err
+		}
+	}
+	if r.present&ripplestateBitSponsor != 0 {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), r.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if r.present&ripplestateBitHighSponsor != 0 {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1C), r.HighSponsor); err != nil {
+			return nil, err
+		}
+	}
+	if r.present&ripplestateBitLowSponsor != 0 {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1D), r.LowSponsor); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+// encodedSizeHint is the encoded length of the receiver, short only by the
+// nested objects and arrays it does not estimate.
+func (r *RippleState) encodedSizeHint() int {
+	size := 41
+	if r.present&ripplestateBitFlags != 0 {
+		size += 5
+	}
+	if r.present&ripplestateBitHighQualityIn != 0 {
+		size += 6
+	}
+	if r.present&ripplestateBitHighQualityOut != 0 {
+		size += 6
+	}
+	if r.present&ripplestateBitLowQualityIn != 0 {
+		size += 6
+	}
+	if r.present&ripplestateBitLowQualityOut != 0 {
+		size += 6
+	}
+	if r.present&ripplestateBitLowNode != 0 {
+		size += 9
+	}
+	if r.present&ripplestateBitHighNode != 0 {
+		size += 9
+	}
+	if r.present&ripplestateBitLedgerIndex != 0 {
+		size += 33
+	}
+	if r.present&ripplestateBitBalance != 0 {
+		size += 1 + amountEncodedLen(r.Balance)
+	}
+	if r.present&ripplestateBitLowLimit != 0 {
+		size += 1 + amountEncodedLen(r.LowLimit)
+	}
+	if r.present&ripplestateBitHighLimit != 0 {
+		size += 1 + amountEncodedLen(r.HighLimit)
+	}
+	if r.present&ripplestateBitSponsor != 0 {
+		size += 2 + accountIDEncodedLen(r.Sponsor)
+	}
+	if r.present&ripplestateBitHighSponsor != 0 {
+		size += 2 + accountIDEncodedLen(r.HighSponsor)
+	}
+	if r.present&ripplestateBitLowSponsor != 0 {
+		size += 2 + accountIDEncodedLen(r.LowSponsor)
+	}
+	return size
+}
+
+// hasXAddress reports whether a present top-level string value is an
+// X-address. The map encoder rewrites those, and may add a tag field, so such
+// entries are encoded through it.
+func (r *RippleState) hasXAddress() bool {
+	if r.present&ripplestateBitLowNode != 0 && isXAddress(r.LowNode) {
+		return true
+	}
+	if r.present&ripplestateBitHighNode != 0 && isXAddress(r.HighNode) {
+		return true
+	}
+	if r.present&ripplestateBitPreviousTxnID != 0 && isXAddress(r.PreviousTxnID) {
+		return true
+	}
+	if r.present&ripplestateBitLedgerIndex != 0 && isXAddress(r.LedgerIndex) {
+		return true
+	}
+	if r.present&ripplestateBitBalance != 0 && isXAddressValue(r.Balance) {
+		return true
+	}
+	if r.present&ripplestateBitLowLimit != 0 && isXAddressValue(r.LowLimit) {
+		return true
+	}
+	if r.present&ripplestateBitHighLimit != 0 && isXAddressValue(r.HighLimit) {
+		return true
+	}
+	if r.present&ripplestateBitSponsor != 0 && isXAddress(r.Sponsor) {
+		return true
+	}
+	if r.present&ripplestateBitHighSponsor != 0 && isXAddress(r.HighSponsor) {
+		return true
+	}
+	if r.present&ripplestateBitLowSponsor != 0 && isXAddress(r.LowSponsor) {
+		return true
+	}
+	return false
+}
+
+// validateEncode runs the checks shared by every encoder before any field is
+// serialized.
+func (r *RippleState) validateEncode() error {
+	if err := r.validateRequired(); err != nil {
+		return err
+	}
+	return nil
 }
 
 // Hash returns the SHAMap account-state leaf hash for this entry,

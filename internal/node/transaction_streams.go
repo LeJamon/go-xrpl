@@ -1,14 +1,18 @@
 package node
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
+	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/rpc"
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
@@ -107,7 +111,7 @@ func buildProposedTxEvent(ev service.SubmittedTxEvent) *rpc.ProposedTransactionE
 		ev.Result.Code,
 		ev.Result.Message,
 		ev.CurrentLedger,
-		upperHex(ev.TxHash[:]),
+		protocol.UpperHex(ev.TxHash[:]),
 	)
 }
 
@@ -174,13 +178,14 @@ func prepareAcceptedPublications(
 			CloseTime:      rippleEpochSeconds(event.LedgerInfo.CloseTime),
 		})
 		if err != nil {
-			return nil, nil, fmt.Errorf("project accepted transaction %s: %w", upperHex(txResult.TxHash[:]), err)
+			return nil, nil, fmt.Errorf("project accepted transaction %s: %w", protocol.UpperHex(txResult.TxHash[:]), err)
 		}
 		txEvent, engineResult, err := buildProjectedValidatedTransactionEvent(txResult, projection, event, defaultNetworkID)
 		if err != nil {
-			return nil, nil, fmt.Errorf("build accepted transaction %s: %w", upperHex(txResult.TxHash[:]), err)
+			return nil, nil, fmt.Errorf("build accepted transaction %s: %w", protocol.UpperHex(txResult.TxHash[:]), err)
 		}
 		bookTransactions = append(bookTransactions, handlers.BookChangesTransaction{
+			TxHash:      txResult.TxHash,
 			Transaction: projection.transaction,
 			Metadata:    projection.metadata,
 		})
@@ -190,6 +195,10 @@ func prepareAcceptedPublications(
 			engineResult: engineResult,
 		})
 	}
+	// Book changes follow the ledger's transaction tree order. Transaction notifications follow execution order.
+	slices.SortFunc(bookTransactions, func(a, b handlers.BookChangesTransaction) int {
+		return bytes.Compare(a.TxHash[:], b.TxHash[:])
+	})
 	return publications, bookTransactions, nil
 }
 
@@ -236,9 +245,9 @@ func buildProjectedValidatedTransactionEvent(
 		EngineResultCode:    int(engineResult),
 		EngineResultMessage: engineResult.Message(),
 		LedgerIndex:         txResult.LedgerIndex,
-		LedgerHash:          upperHex(info.Hash[:]),
+		LedgerHash:          protocol.UpperHex(info.Hash[:]),
 		Meta:                metaJSON,
-		Hash:                upperHex(txResult.TxHash[:]),
+		Hash:                protocol.UpperHex(txResult.TxHash[:]),
 		Validated:           txResult.Validated,
 		Status:              "closed",
 	}
@@ -260,15 +269,15 @@ func buildProjectedValidatedTransactionEvent(
 	}
 	if event.Ledger != nil {
 		applicable, needsReserves := handlers.TransactionOwnerFundsRequirements(txFields)
-		var reserveBase, reserveInc uint64
+		fees := drops.Fees{}
 		if applicable && needsReserves {
-			_, reserveBase, reserveInc, err = service.FeesFromLedgerStrict(event.Ledger)
+			fees, err = service.FeesFromLedgerStrict(context.Background(), event.Ledger)
 			if err != nil {
 				return nil, ter.TemMALFORMED, fmt.Errorf("read accepted ledger fees: %w", err)
 			}
 		}
 		if applicable {
-			funds, ok, fundsErr := handlers.TransactionOwnerFunds(txFields, event.Ledger, reserveBase, reserveInc)
+			funds, ok, fundsErr := handlers.TransactionOwnerFunds(txFields, event.Ledger, fees.Reserve, fees.Increment)
 			if fundsErr != nil {
 				return nil, ter.TemMALFORMED, fmt.Errorf("compute accepted transaction owner funds: %w", fundsErr)
 			}

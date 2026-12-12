@@ -6,10 +6,8 @@ import (
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger"
-	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
-	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/shamap/backend"
 	"github.com/LeJamon/go-xrpl/storage/kvstore/memorydb"
 	"github.com/LeJamon/go-xrpl/storage/nodestore"
@@ -27,15 +25,11 @@ func makeBudgetReplayService(t *testing.T) (*service.Service, *backend.NodeStore
 	rm, err := sqlitedb.NewRepositoryManager(t.Context(), t.TempDir(), sqlitedb.Settings{})
 	require.NoError(t, err)
 	family := backend.New(db)
-	svc, err := service.New(service.Config{
-		Standalone:    true,
-		GenesisConfig: genesis.DefaultConfig(),
-		NodeStore:     db,
-		SHAMapFamily:  family,
-		RelationalDB:  rm,
+	svc := newTestService(t, func(c *service.Config) {
+		c.NodeStore = db
+		c.SHAMapFamily = family
+		c.RelationalDB = rm
 	})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
 	t.Cleanup(func() {
 		svc.Stop()
 		require.NoError(t, rm.Close())
@@ -73,9 +67,7 @@ func buildBackedLargeReplayTarget(t *testing.T, parent *ledger.Ledger) standardR
 }
 
 func clearReplayPeers(c *catchupReplayCoordinator) {
-	c.peersMu.Lock()
-	clear(c.peerStates)
-	c.peersMu.Unlock()
+	c.view.clearPeers()
 }
 
 func TestLocalReplayReplacementProgressesAcrossVerificationBudgets(t *testing.T) {
@@ -101,13 +93,11 @@ func TestLocalReplayReplacementProgressesAcrossVerificationBudgets(t *testing.T)
 			svc.FlushPersists()
 			family.FullBelowCache().Bump()
 
-			a, sender := newRecordingAdaptor(t, svc)
-			r := newTestRouter(nil, a, make(chan *peermanagement.InboundMessage, 8))
-			c := r.catchupReplay
+			f := newRouterFixture(t, withService(svc), withReplaySupport())
+			c := f.router.catchupReplay
 			c.standardReplay = standardReplayPipeline{
 				generation: 1,
-				active:     true,
-				pivotReady: true,
+				phase:      standardReplayPivotReady,
 				pivotSeq:   closed.Sequence(),
 				pivotHash:  closed.Hash(),
 				anchorSeq:  closed.Sequence(),
@@ -118,21 +108,21 @@ func TestLocalReplayReplacementProgressesAcrossVerificationBudgets(t *testing.T)
 			}
 			clearReplayPeers(c)
 			if withPeer {
-				trackCatchupPeer(r, 7, target.seq, target.hash)
+				trackCatchupPeer(f.router, 7, target.seq, target.hash)
 			}
 
 			require.True(t, c.reserveStandardReplayReplacement(1, target.seq, target.hash, 0, time.Now()))
 			require.NotNil(t, c.standardReplay.replacement,
 				"the first 4096-node verification slice must leave the replacement pending")
-			assert.Empty(t, sender.legacyCalls())
+			assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 
 			for attempt := 0; c.standardReplay.replacement != nil && attempt < 10; attempt++ {
 				c.retryStandardReplayReplacement(time.Now())
 			}
 			require.Nil(t, c.standardReplay.replacement)
 			assert.Equal(t, target.hash, c.standardReplay.anchorHash)
-			assert.False(t, c.standardReplay.active)
-			assert.Empty(t, sender.legacyCalls())
+			assert.False(t, c.standardReplay.isActive())
+			assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 		})
 	}
 }
@@ -146,14 +136,13 @@ func TestLocalReplayPendingPivotProgressesAcrossVerificationBudgets(t *testing.T
 	svc.FlushPersists()
 	family.FullBelowCache().Bump()
 
-	a, sender := newRecordingAdaptor(t, svc)
-	r := newTestRouter(nil, a, make(chan *peermanagement.InboundMessage, 8))
-	c := r.catchupReplay
+	f := newRouterFixture(t, withService(svc), withReplaySupport())
+	c := f.router.catchupReplay
 	require.False(t, c.locallySatisfiesLedger(target.seq, target.hash))
 	complete := false
 	for attempt := 0; !complete && attempt < 10; attempt++ {
 		complete = c.locallySatisfiesLedger(target.seq, target.hash)
 	}
 	require.True(t, complete)
-	assert.Empty(t, sender.legacyCalls())
+	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 }

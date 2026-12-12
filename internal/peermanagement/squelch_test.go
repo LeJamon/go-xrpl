@@ -303,9 +303,6 @@ func TestOverlay_InboundSquelch_MalformedPubkey_Charges(t *testing.T) {
 		"malformed-pubkey squelch must not have installed a squelch entry")
 }
 
-// A 33-byte TMSquelch key that is neither secp256k1 (0x02/0x03) nor Ed25519
-// (0xED) is not a public key: rippled charges invalid data and ignores the
-// squelch. Valid Ed25519 and secp256k1 keys are honoured.
 func TestOverlay_InboundSquelch_PubkeyType(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

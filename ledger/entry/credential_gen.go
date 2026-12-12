@@ -6,6 +6,7 @@
 package entry
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -33,6 +34,7 @@ type Credential struct {
 	Flags             uint32
 	PreviousTxnID     string // Hash256 (uppercase hex)
 	PreviousTxnLgrSeq uint32
+	LedgerIndex       string // Hash256 (uppercase hex)
 	Sponsor           string // AccountID (base58)
 }
 
@@ -52,6 +54,7 @@ const (
 	credentialBitFlags
 	credentialBitPreviousTxnID
 	credentialBitPreviousTxnLgrSeq
+	credentialBitLedgerIndex
 	credentialBitSponsor
 )
 
@@ -123,6 +126,13 @@ func (c *Credential) SetPreviousTxnLgrSeq(value uint32) {
 	c.PreviousTxnLgrSeq = value
 	c.dirty = true
 	c.present |= credentialBitPreviousTxnLgrSeq
+}
+
+// SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
+func (c *Credential) SetLedgerIndex(value string) {
+	c.LedgerIndex = value
+	c.dirty = true
+	c.present |= credentialBitLedgerIndex
 }
 
 // SetSponsor assigns Sponsor and updates its serialized presence.
@@ -355,6 +365,37 @@ func (c *Credential) SetPreviousTxnLgrSeqValue(value uint32) {
 	c.SetPreviousTxnLgrSeq(value)
 }
 
+// HasLedgerIndex reports whether LedgerIndex is present.
+func (c *Credential) HasLedgerIndex() bool {
+	return c != nil && c.present&credentialBitLedgerIndex != 0
+}
+
+// ClearLedgerIndex removes LedgerIndex from the serialized entry.
+func (c *Credential) ClearLedgerIndex() {
+	if c == nil {
+		return
+	}
+	c.LedgerIndex = ""
+	c.present &^= credentialBitLedgerIndex
+	c.dirty = true
+}
+
+// GetLedgerIndex returns the typed 256-bit hash.
+func (c *Credential) GetLedgerIndex() ([32]byte, error) {
+	var result [32]byte
+	if c == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(c.LedgerIndex, "Credential.LedgerIndex", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetLedgerIndexValue assigns a typed 256-bit hash.
+func (c *Credential) SetLedgerIndexValue(value [32]byte) {
+	c.SetLedgerIndex(hashValueToString(value[:]))
+}
+
 // HasSponsor reports whether Sponsor is present.
 func (c *Credential) HasSponsor() bool {
 	return c != nil && c.present&credentialBitSponsor != 0
@@ -522,6 +563,9 @@ func (c *Credential) decode(data []byte, legacy bool) error {
 			case 5:
 				c.PreviousTxnID = val
 				c.present |= credentialBitPreviousTxnID
+			case 6:
+				c.LedgerIndex = val
+				c.present |= credentialBitLedgerIndex
 			default:
 				return newErrUnknownField("Credential", typeCode, fieldCode)
 			}
@@ -600,6 +644,9 @@ func (c *Credential) emitAll(out map[string]any, skipDefault bool) {
 	if c.present&credentialBitFlags != 0 && !(skipDefault && c.Flags == 0) {
 		out["Flags"] = c.Flags
 	}
+	if c.present&credentialBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(c.LedgerIndex)) {
+		out["LedgerIndex"] = c.LedgerIndex
+	}
 	if c.present&credentialBitSponsor != 0 && !(skipDefault && c.Sponsor == "") {
 		out["Sponsor"] = c.Sponsor
 	}
@@ -632,6 +679,7 @@ func (c *Credential) EmitPreviousFields(prev Entry, out map[string]any) {
 	emitIfChangedString(out, "IssuerNode", prv.IssuerNode, c.IssuerNode, prv.present&credentialBitIssuerNode, c.present&credentialBitIssuerNode)
 	emitIfChangedString(out, "SubjectNode", prv.SubjectNode, c.SubjectNode, prv.present&credentialBitSubjectNode, c.present&credentialBitSubjectNode)
 	emitIfChangedUint32(out, "Flags", prv.Flags, c.Flags, prv.present&credentialBitFlags, c.present&credentialBitFlags)
+	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, c.LedgerIndex, prv.present&credentialBitLedgerIndex, c.present&credentialBitLedgerIndex)
 	emitIfChangedString(out, "Sponsor", prv.Sponsor, c.Sponsor, prv.present&credentialBitSponsor, c.present&credentialBitSponsor)
 }
 
@@ -664,6 +712,9 @@ func (c *Credential) EmitChangeOrigFields(out map[string]any) {
 	}
 	if c.present&credentialBitFlags != 0 {
 		out["Flags"] = c.Flags
+	}
+	if c.present&credentialBitLedgerIndex != 0 {
+		out["LedgerIndex"] = c.LedgerIndex
 	}
 	if c.present&credentialBitSponsor != 0 {
 		out["Sponsor"] = c.Sponsor
@@ -702,7 +753,7 @@ func (c *Credential) PreviousTxn() (string, uint32) {
 }
 
 // ToMap returns the canonical JSON-map representation of the receiver,
-// suitable for binarycodec.EncodeBytes. Includes every present field —
+// suitable for binarycodec.EncodeDecodedFields. Includes every present field —
 // metadata-excluded fields (sMD_Never) too — plus the LedgerEntryType
 // header that every SLE blob carries.
 func (c *Credential) ToMap() map[string]any {
@@ -739,6 +790,9 @@ func (c *Credential) ToMap() map[string]any {
 	if c.present&credentialBitPreviousTxnLgrSeq != 0 {
 		out["PreviousTxnLgrSeq"] = c.PreviousTxnLgrSeq
 	}
+	if c.present&credentialBitLedgerIndex != 0 {
+		out["LedgerIndex"] = c.LedgerIndex
+	}
 	if c.present&credentialBitSponsor != 0 {
 		out["Sponsor"] = c.Sponsor
 	}
@@ -748,7 +802,24 @@ func (c *Credential) ToMap() map[string]any {
 // Encode serializes the receiver to canonical XRPL binary. Legacy decode
 // aliases and non-canonical input ordering are emitted in canonical form.
 func (c *Credential) Encode() ([]byte, error) {
-	if err := c.validateRequired(); err != nil {
+	if err := c.validateEncode(); err != nil {
+		return nil, err
+	}
+	if c.hasXAddress() {
+		return c.encodeViaMap()
+	}
+	data, err := c.appendBinary(make([]byte, 0, c.encodedSizeHint()))
+	if encodeParityCheck {
+		verifyEncodeParity(c, data, err)
+	}
+	return data, err
+}
+
+// encodeViaMap is the reference encoder: it serializes ToMap through
+// binarycodec.EncodeDecodedFields. It is kept as the differential-test oracle for the
+// direct binary writer.
+func (c *Credential) encodeViaMap() ([]byte, error) {
+	if err := c.validateEncode(); err != nil {
 		return nil, err
 	}
 	out := c.ToMap()
@@ -758,7 +829,154 @@ func (c *Credential) Encode() ([]byte, error) {
 	if c.present&credentialBitPreviousTxnLgrSeq == 0 {
 		out["PreviousTxnLgrSeq"] = uint32(0)
 	}
-	return binarycodec.EncodeBytes(out)
+	return binarycodec.EncodeDecodedFields(out)
+}
+
+// appendBinary appends the canonical binary form of the receiver to dst:
+// every present field, plus defaults for absent threading fields, in
+// (type code, field code) order.
+func (c *Credential) appendBinary(dst []byte) ([]byte, error) {
+	var err error
+	dst = append(dst, 0x11, 0x00, 0x81)
+	if c.present&credentialBitFlags != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), c.Flags)
+	}
+	if c.present&credentialBitPreviousTxnLgrSeq != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), c.PreviousTxnLgrSeq)
+	} else {
+		dst = append(dst, 0x25, 0, 0, 0, 0)
+	}
+	if c.present&credentialBitExpiration != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2A), c.Expiration)
+	}
+	if c.present&credentialBitIssuerNode != 0 {
+		if dst, err = appendUInt64Hex(append(dst, 0x30, 0x1B), c.IssuerNode); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&credentialBitSubjectNode != 0 {
+		if dst, err = appendUInt64Hex(append(dst, 0x30, 0x1C), c.SubjectNode); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&credentialBitPreviousTxnID != 0 {
+		if dst, err = appendHash(append(dst, 0x55), c.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	} else {
+		dst = append(append(dst, 0x55), zeroHash[:]...)
+	}
+	if c.present&credentialBitLedgerIndex != 0 {
+		if dst, err = appendHash(append(dst, 0x56), c.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&credentialBitURI != 0 {
+		if dst, err = appendBlob(append(dst, 0x75), c.URI); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&credentialBitCredentialType != 0 {
+		if dst, err = appendBlob(append(dst, 0x70, 0x1F), c.CredentialType); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&credentialBitIssuer != 0 {
+		if dst, err = appendAccountID(append(dst, 0x84), c.Issuer); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&credentialBitSubject != 0 {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x18), c.Subject); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&credentialBitSponsor != 0 {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), c.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+// encodedSizeHint is the encoded length of the receiver, short only by the
+// nested objects and arrays it does not estimate.
+func (c *Credential) encodedSizeHint() int {
+	size := 41
+	if c.present&credentialBitFlags != 0 {
+		size += 5
+	}
+	if c.present&credentialBitExpiration != 0 {
+		size += 5
+	}
+	if c.present&credentialBitIssuerNode != 0 {
+		size += 10
+	}
+	if c.present&credentialBitSubjectNode != 0 {
+		size += 10
+	}
+	if c.present&credentialBitLedgerIndex != 0 {
+		size += 33
+	}
+	if c.present&credentialBitURI != 0 {
+		size += 1 + blobEncodedLen(c.URI)
+	}
+	if c.present&credentialBitCredentialType != 0 {
+		size += 2 + blobEncodedLen(c.CredentialType)
+	}
+	if c.present&credentialBitIssuer != 0 {
+		size += 1 + accountIDEncodedLen(c.Issuer)
+	}
+	if c.present&credentialBitSubject != 0 {
+		size += 2 + accountIDEncodedLen(c.Subject)
+	}
+	if c.present&credentialBitSponsor != 0 {
+		size += 2 + accountIDEncodedLen(c.Sponsor)
+	}
+	return size
+}
+
+// hasXAddress reports whether a present top-level string value is an
+// X-address. The map encoder rewrites those, and may add a tag field, so such
+// entries are encoded through it.
+func (c *Credential) hasXAddress() bool {
+	if c.present&credentialBitIssuerNode != 0 && isXAddress(c.IssuerNode) {
+		return true
+	}
+	if c.present&credentialBitSubjectNode != 0 && isXAddress(c.SubjectNode) {
+		return true
+	}
+	if c.present&credentialBitPreviousTxnID != 0 && isXAddress(c.PreviousTxnID) {
+		return true
+	}
+	if c.present&credentialBitLedgerIndex != 0 && isXAddress(c.LedgerIndex) {
+		return true
+	}
+	if c.present&credentialBitURI != 0 && isXAddress(c.URI) {
+		return true
+	}
+	if c.present&credentialBitCredentialType != 0 && isXAddress(c.CredentialType) {
+		return true
+	}
+	if c.present&credentialBitIssuer != 0 && isXAddress(c.Issuer) {
+		return true
+	}
+	if c.present&credentialBitSubject != 0 && isXAddress(c.Subject) {
+		return true
+	}
+	if c.present&credentialBitSponsor != 0 && isXAddress(c.Sponsor) {
+		return true
+	}
+	return false
+}
+
+// validateEncode runs the checks shared by every encoder before any field is
+// serialized.
+func (c *Credential) validateEncode() error {
+	if err := c.validateRequired(); err != nil {
+		return err
+	}
+	return nil
 }
 
 // Hash returns the SHAMap account-state leaf hash for this entry,

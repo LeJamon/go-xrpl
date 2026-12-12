@@ -21,7 +21,7 @@ func TestFrozenPivotRecoveryDefersPersistedReplayFault(t *testing.T) {
 	a := newReplayFaultBlockedAdaptor(t)
 	svc := a.LedgerService()
 	t.Cleanup(svc.Stop)
-	r := newTestRouter(nil, a, nil)
+	r := newRouterFixture(t, withAdaptor(a), withService(svc)).router
 	var logs bytes.Buffer
 	r.logger = slog.New(slog.NewTextHandler(&logs, nil))
 	r.catchupReplay.logger = r.logger
@@ -53,7 +53,7 @@ func TestFrozenPivotRecoveryDefersPersistedReplayFault(t *testing.T) {
 
 	assert.True(t, r.catchupReplay.replayFaultBlocked())
 	assert.False(t, a.IsValidator())
-	assert.False(t, r.catchupReplay.standardReplay.active)
+	assert.False(t, r.catchupReplay.standardReplay.isActive())
 	assert.Zero(t, r.catchupReplay.standardReplay.generation)
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(pivotHash))
 	assert.Equal(t, 1, strings.Count(logs.String(), "frozen recovery pivot admission deferred by replay fault"))
@@ -62,64 +62,62 @@ func TestFrozenPivotRecoveryDefersPersistedReplayFault(t *testing.T) {
 }
 
 func TestReplayFaultAuthenticationRequiresVerifiedAncestry(t *testing.T) {
-	r, a, _, svc := makeRouter(t)
-	links := buildStandardReplayTestChain(t, r, svc.GetClosedLedger(), 2)
+	f := newRouterFixture(t, withReplaySupport())
+	links := buildStandardReplayTestChain(t, f.router, f.svc.GetClosedLedger(), 2)
 	first, last := links[0], links[1]
 	historian := &recordingFeeHistorian{stubHistorian: &stubHistorian{byLedger: map[consensus.LedgerID][]*consensus.Validation{
 		consensus.LedgerID(last.hash): {{Full: true, LedgerSeq: last.seq, SignTime: time.Now()}},
 	}}}
-	a.SetValidationHistorian(historian)
-	r.catchupReplay.acquisitionMu.Lock()
-	r.catchupReplay.standardReplay.targetSeq = last.seq
-	r.catchupReplay.standardReplay.targetHash = last.hash
-	r.catchupReplay.acquisitionMu.Unlock()
-	r.catchupReplay.seqHashMu.Lock()
-	delete(r.catchupReplay.seqHash, last.seq)
-	r.catchupReplay.seqHashMu.Unlock()
-	r.catchupReplay.recordPeerSeqHash(last.seq, last.hash, first.hash, true)
-	require.False(t, r.catchupReplay.replayTargetAuthenticated(first.ledger.Header()))
-	r.catchupReplay.recordAcquiredSeqHash(last.seq, last.hash, first.hash)
-	require.True(t, r.catchupReplay.replayTargetAuthenticated(first.ledger.Header()))
-	require.True(t, r.catchupReplay.replayTargetAuthenticated(last.ledger.Header()))
+	f.adaptor.SetValidationHistorian(historian)
+	f.router.catchupReplay.acquisitionMu.Lock()
+	f.router.catchupReplay.standardReplay.targetSeq = last.seq
+	f.router.catchupReplay.standardReplay.targetHash = last.hash
+	f.router.catchupReplay.acquisitionMu.Unlock()
+	f.router.catchupReplay.view.forgetSeqHash(last.seq)
+	f.router.catchupReplay.recordSeqHashFrom(last.seq, last.hash, first.hash, true, seqHashSourcePeer)
+	require.False(t, f.router.catchupReplay.replayTargetAuthenticated(first.ledger.Header()))
+	f.router.catchupReplay.recordAcquiredSeqHash(last.seq, last.hash, first.hash)
+	require.True(t, f.router.catchupReplay.replayTargetAuthenticated(first.ledger.Header()))
+	require.True(t, f.router.catchupReplay.replayTargetAuthenticated(last.ledger.Header()))
 	fork := first.ledger.Header()
 	fork.Hash[0] ^= 1
-	require.False(t, r.catchupReplay.replayTargetAuthenticated(fork))
+	require.False(t, f.router.catchupReplay.replayTargetAuthenticated(fork))
 	historian.byLedger = nil
-	require.False(t, r.catchupReplay.replayTargetAuthenticated(first.ledger.Header()))
+	require.False(t, f.router.catchupReplay.replayTargetAuthenticated(first.ledger.Header()))
 }
 
 func TestReplayFaultRepairCannotBeRearmedByValidationNotifications(t *testing.T) {
-	r, _, sender, svc := makeRouter(t)
-	parent := svc.GetClosedLedger()
+	f := newRouterFixture(t, withReplaySupport())
+	parent := f.svc.GetClosedLedger()
 	_, target, _, _ := buildSuccessorAgainstParent(t, parent)
-	trackCatchupPeer(r, 7, target.Sequence(), target.Hash())
-	svc.RecordReplayPreparationFailure(context.Background(), target.Header(), shamap.New(shamap.TypeTransaction), nil, true, shamap.ErrNodeNotInStore)
-	require.True(t, svc.ReplayBlocked())
-	repair := r.catchupReplay.fetchTracker.Find(parent.Hash())
+	trackCatchupPeer(f.router, 7, target.Sequence(), target.Hash())
+	f.svc.RecordReplayPreparationFailure(context.Background(), target.Header(), shamap.New(shamap.TypeTransaction), nil, true, shamap.ErrNodeNotInStore)
+	require.True(t, f.svc.ReplayBlocked())
+	repair := f.router.catchupReplay.fetchTracker.Find(parent.Hash())
 	require.NotNil(t, repair)
-	before := len(sender.legacyCalls())
-	r.catchupReplay.failInboundAcquisition(repair)
+	before := len(f.net.calls("RequestLedgerBaseFromPeer"))
+	f.router.catchupReplay.failInboundAcquisition(repair)
 	for range 5 {
-		r.catchupReplay.onLedgerFullyValidated(parent.Sequence(), parent.Hash())
-		r.catchupReplay.armConsensusCatchup()
-		_, started := r.catchupReplay.startGenericAcquisition(parent.Hash(), parent.Sequence())
+		f.router.catchupReplay.onLedgerFullyValidated(parent.Sequence(), parent.Hash())
+		f.router.catchupReplay.armConsensusCatchup()
+		_, started := f.router.catchupReplay.startGenericAcquisition(parent.Hash(), parent.Sequence())
 		require.False(t, started)
-		r.catchupReplay.acquisitionMu.Lock()
-		r.catchupReplay.startLedgerAcquisitionLegacyLocked(parent.Sequence(), parent.Hash(), 7)
-		r.catchupReplay.acquisitionMu.Unlock()
+		f.router.catchupReplay.acquisitionMu.Lock()
+		f.router.catchupReplay.startLedgerAcquisitionLegacyLocked(parent.Sequence(), parent.Hash(), 7)
+		f.router.catchupReplay.unlockAcquisition()
 	}
-	require.Nil(t, r.catchupReplay.fetchTracker.Find(parent.Hash()))
-	require.Equal(t, before, len(sender.legacyCalls()))
-	require.Equal(t, 1, svc.ReplayFaultStatus().Recovery.AcquisitionAttempts)
+	require.Nil(t, f.router.catchupReplay.fetchTracker.Find(parent.Hash()))
+	require.Equal(t, before, len(f.net.calls("RequestLedgerBaseFromPeer")))
+	require.Equal(t, 1, f.svc.ReplayFaultStatus().Recovery.AcquisitionAttempts)
 }
 
 func newReplayFaultRepair(t *testing.T) (*Router, *inbound.Ledger) {
 	t.Helper()
-	r, _, _, svc := makeRouter(t)
-	parent := svc.GetClosedLedger()
+	f := newRouterFixture(t, withReplaySupport())
+	parent := f.svc.GetClosedLedger()
 	_, target, _, _ := buildSuccessorAgainstParent(t, parent)
-	trackCatchupPeer(r, 7, target.Sequence(), target.Hash())
-	svc.RecordReplayPreparationFailure(
+	trackCatchupPeer(f.router, 7, target.Sequence(), target.Hash())
+	f.svc.RecordReplayPreparationFailure(
 		context.Background(),
 		target.Header(),
 		shamap.New(shamap.TypeTransaction),
@@ -127,9 +125,9 @@ func newReplayFaultRepair(t *testing.T) (*Router, *inbound.Ledger) {
 		true,
 		shamap.ErrNodeNotInStore,
 	)
-	repair := r.catchupReplay.fetchTracker.Find(parent.Hash())
+	repair := f.router.catchupReplay.fetchTracker.Find(parent.Hash())
 	require.NotNil(t, repair)
-	return r, repair
+	return f.router, repair
 }
 
 func TestReplayFaultRepairPersistsTerminalAcquisitionCauses(t *testing.T) {

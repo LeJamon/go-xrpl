@@ -54,16 +54,16 @@ func TestStandardReplayBaseRetiresObsoleteReplacementAfterStoredAdvance(t *testi
 		{name: "unrelated recovery step", replacementIndex: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, _, sender, svc := makeRouter(t)
-			_, err := svc.AcceptLedger(t.Context())
+			f := newRouterFixture(t, withReplaySupport(), withPeerSessions(&testPeerSessions{}))
+			_, err := f.svc.AcceptLedger(t.Context())
 			require.NoError(t, err)
-			base := svc.GetClosedLedger()
-			links := buildStandardReplayTestChain(t, r, base, 4)
+			base := f.svc.GetClosedLedger()
+			links := buildStandardReplayTestChain(t, f.router, base, 4)
 			for _, link := range links[:3] {
-				storeRecoveryLedger(t, svc, link.ledger)
+				storeRecoveryLedger(t, f.svc, link.ledger)
 			}
 
-			c := r.catchupReplay
+			c := f.router.catchupReplay
 			const generation = 41
 			buffered := &standardReplayEntry{
 				generation: generation,
@@ -83,8 +83,7 @@ func TestStandardReplayBaseRetiresObsoleteReplacementAfterStoredAdvance(t *testi
 			}
 			c.standardReplay = standardReplayPipeline{
 				generation:  generation,
-				active:      true,
-				pivotReady:  true,
+				phase:       standardReplayPivotReady,
 				pivotSeq:    base.Sequence(),
 				pivotHash:   base.Hash(),
 				anchorSeq:   base.Sequence(),
@@ -107,10 +106,9 @@ func TestStandardReplayBaseRetiresObsoleteReplacementAfterStoredAdvance(t *testi
 
 			// No peer is available and no suffix is ready; the only progress comes
 			// from the complete locally stored prefix.
-			r.setPeerSessionView(&testPeerSessions{})
 			_, connected := c.resolveAcquisitionPeer(replacement.seq, replacement.hash, replacement.peerID)
 			require.False(t, connected)
-			_, updated, current := c.standardReplayBase(svc, base, links[3].seq, links[3].hash)
+			_, updated, current := c.standardReplayBase(f.svc, base, links[3].seq, links[3].hash)
 			require.True(t, current)
 			require.Equal(t, identity.generation, updated.generation)
 			require.Equal(t, links[2].seq, updated.anchorSeq)
@@ -125,7 +123,7 @@ func TestStandardReplayBaseRetiresObsoleteReplacementAfterStoredAdvance(t *testi
 				assert.Equal(t, stepHash, c.consensusRecovery.stepHash)
 			}
 			assert.Zero(t, c.FastSyncMetrics().ReplayPipelineReadyDepth)
-			assert.Empty(t, sender.legacyCalls())
+			assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 		})
 	}
 }
@@ -142,11 +140,11 @@ func TestRetryStandardReplayReplacementRetiresObsoleteBeforeRetryGates(t *testin
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			r, _, sender, svc := makeRouter(t)
-			base := svc.GetClosedLedger()
+			f := newRouterFixture(t, withReplaySupport(), withPeerSessions(&testPeerSessions{}))
+			base := f.svc.GetClosedLedger()
 			seq := base.Sequence() + 1
 			hash := [32]byte{0xa2}
-			c := r.catchupReplay
+			c := f.router.catchupReplay
 			var acquisition *inbound.Ledger
 			var retirementFamily *replayReplacementRetirementFamily
 			if tc.tracked {
@@ -165,7 +163,7 @@ func TestRetryStandardReplayReplacementRetiresObsoleteBeforeRetryGates(t *testin
 			}
 			c.standardReplay = standardReplayPipeline{
 				generation:  7,
-				active:      true,
+				phase:       standardReplayAcquiringPivot,
 				anchorSeq:   seq,
 				anchorHash:  hash,
 				targetSeq:   seq,
@@ -173,7 +171,6 @@ func TestRetryStandardReplayReplacementRetiresObsoleteBeforeRetryGates(t *testin
 				replacement: replacement,
 			}
 			c.consensusRecovery.stepHash = hash
-			r.setPeerSessionView(&testPeerSessions{})
 			_, connected := c.resolveAcquisitionPeer(replacement.seq, replacement.hash, replacement.peerID)
 			require.False(t, connected)
 
@@ -185,17 +182,17 @@ func TestRetryStandardReplayReplacementRetiresObsoleteBeforeRetryGates(t *testin
 				assert.Nil(t, c.fetchTracker.Find(hash))
 				assert.Equal(t, uint32(1), retirementFamily.retired.Load())
 			}
-			assert.Empty(t, sender.legacyCalls())
+			assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 		})
 	}
 }
 
 func TestRetryStandardReplayReplacementWaitsForReplayCommitBeforeRetirement(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
-	base := svc.GetClosedLedger()
+	f := newRouterFixture(t, withReplaySupport())
+	base := f.svc.GetClosedLedger()
 	seq := base.Sequence() + 1
 	hash := [32]byte{0xa3}
-	c := r.catchupReplay
+	c := f.router.catchupReplay
 	acquisition, retirementFamily := newReplayReplacementRetirementAcquisition(t, c, seq, hash)
 	replacement := &standardReplayReplacement{
 		generation:  9,
@@ -205,7 +202,7 @@ func TestRetryStandardReplayReplacementWaitsForReplayCommitBeforeRetirement(t *t
 	}
 	c.standardReplay = standardReplayPipeline{
 		generation:  9,
-		active:      true,
+		phase:       standardReplayAcquiringPivot,
 		anchorSeq:   seq,
 		anchorHash:  hash,
 		replacement: replacement,
@@ -214,8 +211,7 @@ func TestRetryStandardReplayReplacementWaitsForReplayCommitBeforeRetirement(t *t
 
 	done := make(chan struct{})
 	func() {
-		c.replayCommitMu.Lock()
-		defer c.replayCommitMu.Unlock()
+		defer c.holdCommit()()
 		go func() {
 			c.retryStandardReplayReplacement(time.Now())
 			close(done)
@@ -233,7 +229,7 @@ func TestRetryStandardReplayReplacementWaitsForReplayCommitBeforeRetirement(t *t
 
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("replacement retry did not finish after replay commit release")
 	}
 	assert.Nil(t, c.standardReplay.replacement)
@@ -241,11 +237,11 @@ func TestRetryStandardReplayReplacementWaitsForReplayCommitBeforeRetirement(t *t
 }
 
 func TestReplayReplacementLateCallbacksCannotRetireFreshSameHashAcquisition(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
-	base := svc.GetClosedLedger()
+	f := newRouterFixture(t, withReplaySupport())
+	base := f.svc.GetClosedLedger()
 	seq := base.Sequence() + 1
 	hash := [32]byte{0xa4}
-	c := r.catchupReplay
+	c := f.router.catchupReplay
 
 	oldAcquisition, oldFamily := newReplayReplacementRetirementAcquisition(t, c, seq, hash)
 	oldReplacement := &standardReplayReplacement{
@@ -256,8 +252,7 @@ func TestReplayReplacementLateCallbacksCannotRetireFreshSameHashAcquisition(t *t
 	}
 	c.standardReplay = standardReplayPipeline{
 		generation:  1,
-		active:      true,
-		pivotReady:  true,
+		phase:       standardReplayPivotReady,
 		anchorSeq:   seq,
 		anchorHash:  hash,
 		targetSeq:   seq,

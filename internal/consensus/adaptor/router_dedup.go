@@ -65,16 +65,9 @@ func hashProposalSuppressionChecked(p *consensus.Proposal) ([32]byte, error) {
 	return sha512half.Sum(buf), nil
 }
 
-// hashValidationSuppression returns the suppression key for a
-// validation: the SHA512-Half of the inner, canonical STValidation blob
-// carried in the `validation` field of the TMValidation envelope — NOT
-// the envelope itself. Callers must pass the decoded inner blob
-// (*message.Validation.Validation) and MUST NOT re-serialize it from the
-// parsed consensus.Validation struct: STValidation field ordering means a
-// round-trip can produce different bytes for a semantically-identical
-// validation, which would desync suppression keys across peers.
+// Preserve the inner STValidation bytes as received. Reserializing can change field order.
 func hashValidationSuppression(serializedSTValidation []byte) [32]byte {
-	return sha512half.Sum(serializedSTValidation)
+	return sha512half.Sum(protocol.HashPrefixValidation().Bytes(), serializedSTValidation)
 }
 
 // appendVLPrefix writes the XRPL variable-length length prefix: for
@@ -148,17 +141,6 @@ func newTransactionSuppression(ttl time.Duration, maxSize int) *transactionSuppr
 		maxSize: maxSize,
 		now:     time.Now,
 	}
-}
-
-// claim atomically reserves the expensive ingress processing for one worker.
-// Duplicates refresh cache retention but do not extend the process interval.
-func (s *transactionSuppression) claim(hash [32]byte, peerID uint64) (shouldProcess, bad bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := s.now()
-	s.evictExpiredLocked(now)
-	entry := s.entryLocked(hash, peerID, now)
-	return s.claimContextLocked(entry, now, 0, entry.bad)
 }
 
 // Role signatures use separate suppression contexts across prefix changes.
@@ -306,9 +288,12 @@ func (s *transactionSuppression) removeOldestLocked() {
 }
 
 type suppressionEntry struct {
-	seenAt time.Time
-	peers  map[uint64]struct{}
-	order  *list.Element
+	seenAt    time.Time
+	peers     map[uint64]struct{}
+	order     *list.Element
+	bad       bool
+	hasSigner bool
+	signer    [33]byte
 }
 
 func newMessageSuppression(ttl time.Duration, maxSize int) *messageSuppression {
@@ -340,27 +325,74 @@ func (s *messageSuppression) observe(hash [32]byte) (firstSeen bool, lastSeenAt 
 	return firstSeen, lastSeenAt
 }
 
+// observeValidation records a validation hash before the payload is parsed.
+// A BAD verdict is retained with the bounded entry so later copies can be
+// rejected as invalid data without parsing the same malformed payload again.
+// The signer is cached separately after a successful parse and is returned for
+// duplicate relay-slot accounting.
+func (s *messageSuppression) observeValidation(hash [32]byte) (
+	firstSeen, bad bool,
+	signer [33]byte,
+	hasSigner bool,
+) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entry, firstSeen, _ := s.touchLocked(hash, s.now())
+	if entry.bad {
+		bad = true
+	}
+	if entry.hasSigner {
+		signer = entry.signer
+		hasSigner = true
+	}
+	return firstSeen, bad, signer, hasSigner
+}
+
+// recordValidationSigner caches the wire signing key extracted by the normal
+// STValidation parser. This avoids a second structural decode on duplicates.
+func (s *messageSuppression) recordValidationSigner(hash [32]byte, signer []byte) {
+	if len(signer) != 33 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.entries[hash]
+	if !ok {
+		return
+	}
+	if now := s.now(); s.expired(entry, now) {
+		s.removeLocked(hash)
+		return
+	}
+	copy(entry.signer[:], signer)
+	entry.hasSigner = true
+}
+
+// markValidationBad records a confirmed malformed or cryptographically
+// invalid validation. It deliberately does not create an entry if admission
+// has already evicted or released the hash.
+func (s *messageSuppression) markValidationBad(hash [32]byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.entries[hash]
+	if !ok {
+		return
+	}
+	now := s.now()
+	if s.expired(entry, now) {
+		s.removeLocked(hash)
+		return
+	}
+	entry.bad = true
+	entry.seenAt = now
+	s.order.MoveToBack(entry.order)
+}
+
 func (s *messageSuppression) allowRetry(hash [32]byte) {
 	s.mu.Lock()
 	s.removeLocked(hash)
 	s.mu.Unlock()
-}
-
-func (s *messageSuppression) seenRecently(hash [32]byte) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := s.now()
-	entry, ok := s.entries[hash]
-	if !ok {
-		return false
-	}
-	if s.expired(entry, now) {
-		s.removeLocked(hash)
-		return false
-	}
-	entry.seenAt = now
-	s.order.MoveToBack(entry.order)
-	return true
 }
 
 // recordPeer marks peerID as a peer known to already have the message

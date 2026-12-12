@@ -14,15 +14,18 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/internal/testutil/rippled"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// This fixture is generated independently from the pinned rippled source
-// macros; see testdata/server_definitions_final_oracle.py.
-//
-//go:embed testdata/server_definitions_final_hashes.json
-var serverDefinitionsFinalHashFixture []byte
+// These fixtures are generated independently from the pinned rippled source
+// macros; see testdata/server_definitions_final_oracle.py. The fixture stays
+// tied to the pinned release for the oracle and response parity checks.
+var (
+	//go:embed testdata/server_definitions_final_hashes.json
+	serverDefinitionsFinalHashFixture []byte
+)
 
 type serverDefinitionsSectionFixture struct {
 	SHA512Half string `json:"sha512_half"`
@@ -37,15 +40,18 @@ type serverDefinitionsHashFixture struct {
 		Tag        string `json:"tag"`
 		Commit     string `json:"commit"`
 	} `json:"oracle"`
+	TransactionResults struct {
+		EnumOnlyExcluded []string `json:"enum_only_excluded"`
+	} `json:"transaction_results"`
 	FullDocumentSHA512Half string                                     `json:"full_document_sha512_half"`
 	FullDocumentBytes      int                                        `json:"full_document_bytes"`
 	Sections               map[string]serverDefinitionsSectionFixture `json:"sections"`
 }
 
-func loadServerDefinitionsFinalHashFixture(t *testing.T) serverDefinitionsHashFixture {
+func loadServerDefinitionsHashFixture(t *testing.T, data []byte) serverDefinitionsHashFixture {
 	t.Helper()
 	var fixture serverDefinitionsHashFixture
-	require.NoError(t, json.Unmarshal(serverDefinitionsFinalHashFixture, &fixture))
+	require.NoError(t, json.Unmarshal(data, &fixture))
 	return fixture
 }
 
@@ -307,9 +313,7 @@ func TestServerDefinitionsHash(t *testing.T) {
 	hash, ok := resp["hash"].(string)
 	require.True(t, ok, "response should contain a string hash")
 	require.Len(t, hash, 64, "hash should be a 256-bit hex string")
-	// Pinned to the v3.4.1 ServerDefinitions document and its compact
-	// Json::FastWriter serialization from the private release oracle.
-	assert.Equal(t, "1EA05B0FC11101F7C500BD0DAC794A8BC746A7FBA6250B75489603EB820E0FF5", hash)
+	assert.Equal(t, rippled.Pin.DefinitionsHash, hash)
 
 	t.Run("matching hash short-circuits", func(t *testing.T) {
 		params, err := json.Marshal(map[string]any{"hash": hash})
@@ -323,8 +327,8 @@ func TestServerDefinitionsHash(t *testing.T) {
 			"matching hash should return only the hash")
 	})
 
-	t.Run("lowercase hash also matches", func(t *testing.T) {
-		params, err := json.Marshal(map[string]any{"hash": strings.ToLower(hash)})
+	t.Run("lowercase hash with NUL suffix also matches", func(t *testing.T) {
+		params, err := json.Marshal(map[string]any{"hash": strings.ToLower(hash) + "\x00suffix"})
 		require.NoError(t, err)
 
 		short, rpcErr := method.Handle(ctx, params)
@@ -373,15 +377,13 @@ func TestServerDefinitionsHash(t *testing.T) {
 
 // The section checks make omissions in formats, flags, or type tables visible
 // even when the complete-document hash is accidentally updated.
-func TestServerDefinitionsMatchesFinalSourceFixture(t *testing.T) {
-	fixture := loadServerDefinitionsFinalHashFixture(t)
-	assert.Equal(t, "XRPLF/xrpld-private", fixture.Oracle.Repository)
-	assert.Equal(t, "3.4.1", fixture.Oracle.Tag)
-	assert.Equal(t, "d147fccf54a500fce586522f28d6044c37fd8d29", fixture.Oracle.Commit)
-	assert.Equal(t,
-		"1EA05B0FC11101F7C500BD0DAC794A8BC746A7FBA6250B75489603EB820E0FF5",
-		fixture.FullDocumentSHA512Half,
-	)
+func TestServerDefinitionsMatchesSourceFixture(t *testing.T) {
+	fixture := loadServerDefinitionsHashFixture(t, serverDefinitionsFinalHashFixture)
+	assert.Equal(t, rippled.Pin.Repository, fixture.Oracle.Repository)
+	assert.Equal(t, rippled.Pin.Tag, fixture.Oracle.Tag)
+	assert.Equal(t, rippled.Pin.Commit, fixture.Oracle.Commit)
+	assert.Equal(t, rippled.Pin.DefinitionsHash, fixture.FullDocumentSHA512Half)
+	assert.Equal(t, rippled.Pin.DefinitionsBytes, fixture.FullDocumentBytes)
 
 	result, rpcErr := (&handlers.ServerDefinitionsMethod{}).Handle(&types.RpcContext{
 		Context: context.Background(), Role: types.RoleGuest, ApiVersion: types.ApiVersion1,
@@ -401,10 +403,15 @@ func TestServerDefinitionsMatchesFinalSourceFixture(t *testing.T) {
 	assert.Equal(t, fixture.FullDocumentBytes, len(encoded))
 	assert.Equal(t, fixture.FullDocumentSHA512Half, strings.ToUpper(hex.EncodeToString(sum[:])))
 	assert.Len(t, document, len(fixture.Sections))
+	// The codec keeps the complete TER enum, including the codes rippled's
+	// transResults() table, and so server_definitions, omits.
+	excluded := fixture.TransactionResults.EnumOnlyExcluded
+	require.NotEmpty(t, excluded)
 	codecResults := definitions.Get().TransactionResults()
-	assert.Len(t, codecResults, 197, "codec definitions retain the complete TER enum table")
-	assert.Contains(t, codecResults, "tecHOOK_REJECTED")
-	assert.Contains(t, codecResults, "tecNO_DELEGATE_PERMISSION")
+	assert.Len(t, codecResults, fixture.Sections["TRANSACTION_RESULTS"].Entries+len(excluded))
+	for _, name := range excluded {
+		assert.Contains(t, codecResults, name)
+	}
 
 	for name, expected := range fixture.Sections {
 		section, ok := document[name]
@@ -417,8 +424,9 @@ func TestServerDefinitionsMatchesFinalSourceFixture(t *testing.T) {
 		if name == "TRANSACTION_RESULTS" {
 			results, ok := generic.(map[string]any)
 			require.True(t, ok)
-			assert.NotContains(t, results, "tecHOOK_REJECTED")
-			assert.NotContains(t, results, "tecNO_DELEGATE_PERMISSION")
+			for _, name := range excluded {
+				assert.NotContains(t, results, name)
+			}
 		}
 		groups, entries := serverDefinitionsSectionStats(generic)
 		assert.Equal(t, expected.Bytes, len(encoded), "%s byte length", name)
@@ -455,7 +463,7 @@ func TestServerDefinitionsInvalidSentinel(t *testing.T) {
 	}
 }
 
-func TestServerDefinitions_3_4_1_Final_Sections(t *testing.T) {
+func TestServerDefinitionsSelectedSections(t *testing.T) {
 	method := &handlers.ServerDefinitionsMethod{}
 	ctx := &types.RpcContext{
 		Context:    context.Background(),

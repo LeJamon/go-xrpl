@@ -136,7 +136,7 @@ func TestRC1GenericEncodingReturnsError(t *testing.T) {
 		{"hex", Encode},
 		{"signing", EncodeForSigning},
 		{"multisigning", func(input map[string]any) (string, error) {
-			return EncodeForMultisigning(input, "rrrrrrrrrrrrrrrrrrrrrhoLvTp")
+			return EncodeForMultisigningRole(input, "rrrrrrrrrrrrrrrrrrrrrhoLvTp", TransactionRole, false)
 		}},
 		{"multisigning target", func(input map[string]any) (string, error) {
 			return EncodeForMultisigningTarget(input, "rrrrrrrrrrrrrrrrrrrrrhoLvTp")

@@ -21,7 +21,7 @@ import (
 func TestValidateHandshakeRequestEnvelope(t *testing.T) {
 	id, err := NewIdentity()
 	require.NoError(t, err)
-	req, err := BuildHandshakeRequest(id, make([]byte, 32), DefaultHandshakeConfig())
+	req, err := BuildHandshakeRequest(id, make([]byte, 32), defaultHandshakeConfig())
 	require.NoError(t, err)
 
 	tests := []struct {
@@ -77,7 +77,7 @@ func TestValidateHandshakeRequestEnvelope(t *testing.T) {
 func TestValidateHandshakeResponseEnvelope(t *testing.T) {
 	id, err := NewIdentity()
 	require.NoError(t, err)
-	resp := BuildHandshakeResponse(&http.Request{Header: make(http.Header)}, id, make([]byte, 32), DefaultHandshakeConfig(), "XRPL/2.2")
+	resp := BuildHandshakeResponse(&http.Request{Header: make(http.Header)}, id, make([]byte, 32), defaultHandshakeConfig(), "XRPL/2.2")
 
 	tests := []struct {
 		name string
@@ -328,7 +328,7 @@ func TestInboundHandshakeInstallsAndResetsDeadline(t *testing.T) {
 func TestMissingConnectAsUsesRedirect(t *testing.T) {
 	id, err := NewIdentity()
 	require.NoError(t, err)
-	req, err := BuildHandshakeRequest(id, make([]byte, 32), DefaultHandshakeConfig())
+	req, err := BuildHandshakeRequest(id, make([]byte, 32), defaultHandshakeConfig())
 	require.NoError(t, err)
 	req.Header.Del(HeaderConnectAs)
 	req.Header.Del(HeaderPublicKey)
@@ -348,7 +348,7 @@ func TestMissingConnectAsUsesRedirect(t *testing.T) {
 func TestMalformedUpgradeUsesEnvelopeErrorBeforeRedirect(t *testing.T) {
 	id, err := NewIdentity()
 	require.NoError(t, err)
-	req, err := BuildHandshakeRequest(id, make([]byte, 32), DefaultHandshakeConfig())
+	req, err := BuildHandshakeRequest(id, make([]byte, 32), defaultHandshakeConfig())
 	require.NoError(t, err)
 	req.Header.Set(HeaderUpgrade, "not-an-xrpl-version")
 	req.Header.Set(HeaderConnectAs, "crawler")
@@ -368,7 +368,7 @@ func runInboundHandshakeRequest(t *testing.T, edit func(*http.Request)) (*deadli
 	t.Helper()
 	remoteID, err := NewIdentity()
 	require.NoError(t, err)
-	req, err := BuildHandshakeRequest(remoteID, make([]byte, 32), DefaultHandshakeConfig())
+	req, err := BuildHandshakeRequest(remoteID, make([]byte, 32), defaultHandshakeConfig())
 	require.NoError(t, err)
 	edit(req)
 	var wire bytes.Buffer
@@ -400,7 +400,7 @@ func TestNegotiationPrecedesAuthentication(t *testing.T) {
 func TestInboundBodyErrorPrecedesAdmission(t *testing.T) {
 	remoteID, err := NewIdentity()
 	require.NoError(t, err)
-	req, err := BuildHandshakeRequest(remoteID, make([]byte, 32), DefaultHandshakeConfig())
+	req, err := BuildHandshakeRequest(remoteID, make([]byte, 32), defaultHandshakeConfig())
 	require.NoError(t, err)
 	req.Header.Del(HeaderConnectAs)
 	req.Header.Del(HeaderPublicKey)
@@ -491,7 +491,7 @@ func TestOutboundResourceAdmissionPrecedesDial(t *testing.T) {
 	go func() { done <- o.Run(ctx) }()
 	select {
 	case <-o.ListenerReady():
-	case <-time.After(2 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("overlay did not become ready")
 	}
 
@@ -514,7 +514,7 @@ func TestOutboundResourceAdmissionPrecedesDial(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("overlay Run did not stop")
 	}
 }

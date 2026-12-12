@@ -136,10 +136,6 @@ func cleanResidencyExceeds(limit, used, additional uint64) bool {
 	return additional > limit || used > limit-additional
 }
 
-func (c *CleanResidency) lookup(hash [32]byte) (mapNode, bool) {
-	return c.lookupForPolicy(hash, ReadForeground)
-}
-
 func (c *CleanResidency) lookupForPolicy(hash [32]byte, policy ReadPolicy) (mapNode, bool) {
 	node, hit, _ := c.lookupForPolicyBounded(hash, policy, -1)
 	return node, hit
@@ -195,10 +191,6 @@ func (c *CleanResidency) lookupForPolicyBounded(hash [32]byte, policy ReadPolicy
 		return node, true, false
 	}
 	return nil, false, false
-}
-
-func (c *CleanResidency) insertForGeneration(generation uint64, hash [32]byte, body prefixNodeBody) {
-	c.insertForPolicy(generation, hash, body, ReadForeground)
 }
 
 func (c *CleanResidency) insertForPolicy(generation uint64, hash [32]byte, body prefixNodeBody, policy ReadPolicy) {

@@ -116,23 +116,6 @@ func readHandshakeBody(req *http.Request) error {
 	return nil
 }
 
-// admitInboundEndpoint reports whether an inbound connection from addr
-// may proceed. It refuses an endpoint whose resource Consumer is already
-// at the drop threshold — balance accrued from prior bad-data charges on
-// the same host, which persists in the manager keyed by address — before
-// spending a handshake on it. A failed handshake itself is never charged:
-// rippled gates inbound admission the same way, checking the endpoint
-// Consumer for disconnect at accept and refusing the connection only when
-// it is already over budget. Always admitted when no resource manager is
-// wired.
-func (o *Overlay) admitInboundEndpoint(addr string) bool {
-	consumer, admitted := o.acquireInboundUsage(addr)
-	if consumer != nil {
-		consumer.Release()
-	}
-	return admitted
-}
-
 func (o *Overlay) acquireInboundUsage(addr string) (*resource.Consumer, bool) {
 	if o.resourceManager == nil {
 		return nil, true
@@ -265,6 +248,7 @@ func (o *Overlay) handleInbound(ctx context.Context, conn net.Conn) {
 	peer.SetConsensusControlEvents(o.consensusControlEvents)
 	peer.SetAcquisitionEvents(o.acquisitionEvents)
 	peer.SetManifestMessages(o.manifestMessages)
+	peer.SetManifestEnqueue(o.enqueueManifest)
 	peer.SetInboundReadBudget(o.inboundReadBudget)
 	peer.SetManifestSpoolDir(o.manifestSpoolDir)
 	peer.SetManifestPayloadLimit(o.cfg.MaxManifestPayload)
@@ -524,6 +508,6 @@ func (o *Overlay) handshakeConfigFor() HandshakeConfig {
 		InstanceCookie:      o.instanceCookie,
 		ServerDomain:        o.cfg.ServerDomain,
 		PublicIP:            o.cfg.PublicIP,
-		LedgerHintProvider:  o.ledgerHintProviderSnapshot(),
+		LedgerHintProvider:  o.ledgerHintProvider,
 	}
 }

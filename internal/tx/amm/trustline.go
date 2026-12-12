@@ -217,18 +217,9 @@ func createOrUpdateAMMTrustline(ammAccountID [20]byte, asset tx.Asset, amount tx
 
 	// Trustline doesn't exist - create the AMM-owned line.
 	if result := trustCreate(view, ammAccountID, issuerID, asset.Currency, amount, trustCreateOpts{setAMMNode: true}); result != ter.TesSUCCESS {
-		return errors.New("trust create failed")
+		return ter.Errorf(result, "trust create failed")
 	}
 	return tx.AdjustOwnerCount(view, ammAccountID, 1)
-}
-
-// updateTrustlineBalanceInView updates the balance of a trust line for IOU transfers.
-// This reads the trust line, modifies the balance, and writes it back.
-// delta is the amount to add (positive) or subtract (negative) from the account's perspective.
-func updateTrustlineBalanceInView(accountID [20]byte, issuerID [20]byte, currency string, delta tx.Amount, view tx.LedgerView, numberContext state.NumberContext) error {
-	result, err := updateTrustlineBalanceInViewEx(accountID, issuerID, currency, delta, view, numberContext)
-	_ = result
-	return err
 }
 
 func debitAMMTrustline(ammAccountID [20]byte, asset tx.Asset, amount tx.Amount, view tx.LedgerView, numberContext state.NumberContext) error {
@@ -488,7 +479,7 @@ func createLPTokenTrustline(accountID [20]byte, lptAsset tx.Asset, amount tx.Amo
 	// Trustline doesn't exist - create the holder's LP token line. The holder
 	// receives the tokens; NoRipple is set per each side's DefaultRipple flag.
 	if result := trustCreate(view, accountID, ammAccountID, lptAsset.Currency, amount, trustCreateOpts{setNoRipple: true}); result != ter.TesSUCCESS {
-		return errors.New("trust create failed")
+		return ter.Errorf(result, "trust create failed")
 	}
 	return nil
 }

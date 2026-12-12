@@ -4,17 +4,10 @@ import (
 	"strconv"
 
 	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
-	"github.com/LeJamon/go-xrpl/internal/tx/account"
-	"github.com/LeJamon/go-xrpl/internal/tx/escrow"
-	"github.com/LeJamon/go-xrpl/internal/tx/offer"
-	"github.com/LeJamon/go-xrpl/internal/tx/paychan"
-	"github.com/LeJamon/go-xrpl/internal/tx/payment"
-	"github.com/LeJamon/go-xrpl/internal/tx/sponsor"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
-	"github.com/LeJamon/go-xrpl/internal/tx/ticket"
-	"github.com/LeJamon/go-xrpl/internal/tx/xchain"
 )
 
 // ApplyResult represents the result of trying to apply or queue a transaction.
@@ -39,15 +32,11 @@ type ApplyContext interface {
 	// It returns 0 without an error if the account doesn't exist.
 	GetAccountBalance(account [20]byte) (uint64, error)
 
-	// GetAccountReserve returns the reserve requirement for an account.
-	GetAccountReserve(ownerCount uint32) uint64
+	Fees() drops.Fees
 
 	// GetBaseFees returns the contextual minimum fee and the ordinary fee used
 	// to normalize a contextually free transaction's fee level.
 	GetBaseFees(txn tx.Transaction) (baseFee, defaultBaseFee uint64, err error)
-
-	// GetReferenceFee returns the ledger's base reference fee.
-	GetReferenceFee() uint64
 
 	// GetTxInLedger returns the number of transactions in the open ledger.
 	GetTxInLedger() uint32
@@ -105,7 +94,12 @@ type SandboxContext interface {
 // 4. Queue the transaction if conditions are met
 //
 // Returns terQUEUED if the transaction was queued, or the result of application.
-func (q *TxQ) Apply(ctx ApplyContext, txn tx.Transaction, txID [32]byte, account [20]byte) ApplyResult {
+func (q *TxQ) Apply(ctx ApplyContext, txn tx.Transaction, txID [32]byte, account [20]byte) (result ApplyResult) {
+	defer func() {
+		if recover() != nil {
+			result = ApplyResult{Result: ter.TefEXCEPTION}
+		}
+	}()
 	if ctx == nil || txn == nil || txn.GetCommon() == nil {
 		return ApplyResult{Result: ter.TefINTERNAL, Applied: false}
 	}
@@ -430,33 +424,32 @@ func (q *TxQ) Apply(ctx ApplyContext, txn tx.Transaction, txID [32]byte, account
 			for idx, c := range relevant {
 				if c.SeqProxy != seqProxy {
 					totalFee += c.Consequences.Fee
-					potentialSpend += c.Consequences.PotentialSpend
+					potentialSpend += min(uint64(drops.MaxDrops)-potentialSpend, c.Consequences.PotentialSpend)
 				} else if idx+1 < len(relevant) {
 					// Replacing a tx in the MIDDLE of the queue: count the NEW
 					// transaction's consequences, not the replaced one's
 					// (TxQ.cpp:1059-1066).
 					totalFee += consequences.Fee
-					potentialSpend += consequences.PotentialSpend
+					potentialSpend += min(uint64(drops.MaxDrops)-potentialSpend, consequences.PotentialSpend)
 				}
 			}
 			// The new tx's fee is NOT added here; it is accounted for by the
 			// preclaim against the adjusted view, not the balance gate below.
 
-			var reserve uint64
-			var referenceFee uint64
+			var fees drops.Fees
 			q.withStateUnlocked(func() {
-				reserve = ctx.GetAccountReserve(0)
-				referenceFee = ctx.GetReferenceFee()
+				fees = ctx.Fees()
 			})
-			if totalFee >= balance || (reserve > 10*referenceFee && totalFee >= reserve) {
+			if totalFee >= balance || (fees.Reserve > 10*fees.Base && drops.XRPAmount(totalFee) >= fees.Reserve) {
 				return ApplyResult{Result: ter.TelCAN_NOT_QUEUE_BALANCE, Applied: false}
 			}
 
 			// Bump the preclaim view to reflect the in-flight chain
 			// (TxQ.cpp:1137-1152): balance -= potentialTotalSpend, and the
 			// sequence becomes the tx's own (seq) or the next queuable seq (ticket).
-			minBalReserve := min(reserve, balance)
-			spendableAboveReserve := min(potentialSpend, balance-minBalReserve)
+			xrpBalance := drops.XRPAmount(balance)
+			available := xrpBalance - min(fees.Reserve, xrpBalance)
+			spendableAboveReserve := min(potentialSpend, uint64(available))
 			potentialTotalSpend := totalFee + spendableAboveReserve
 			if potentialTotalSpend <= balance {
 				preclaimBalance = balance - potentialTotalSpend
@@ -770,10 +763,10 @@ func (q *TxQ) canBeHeld(txType tx.Type, common *tx.Common, flags tx.ApplyFlags, 
 	if txType == tx.TypeBatch {
 		return true, ApplyResult{Result: ter.TelCAN_NOT_QUEUE, Applied: false}
 	}
-	if common.Delegate != "" {
+	if _, delegated := common.DelegateAccount(); delegated {
 		return true, ApplyResult{Result: ter.TelCAN_NOT_QUEUE, Applied: false}
 	}
-	if common.Sponsor != "" && common.SponsorFlags != nil && *common.SponsorFlags&tx.SpfSponsorFee != 0 {
+	if _, sponsored := common.FeeSponsorAccount(); sponsored {
 		return true, ApplyResult{Result: ter.TelCAN_NOT_QUEUE, Applied: false}
 	}
 	if common.LastLedgerSequence != nil &&
@@ -876,121 +869,24 @@ func (q *TxQ) getNextQueuableSeq(aq *accountQueue, acctSeq uint32) uint32 {
 
 // computeConsequences determines the potential impact of a transaction.
 func computeConsequences(txn tx.Transaction, seqProxy SeqProxy) txConsequences {
-	common := txn.GetCommon()
-	fee, _ := strconv.ParseUint(common.Fee, 10, 64)
+	fee, _ := strconv.ParseUint(txn.GetCommon().Fee, 10, 64)
+
+	var c tx.Consequences
+	if calc, ok := txn.(tx.ConsequencesCalculator); ok {
+		c = calc.Consequences()
+	} else if d, _ := tx.Lookup(txn.TxType()); d.Consequences == tx.BlockerConsequences {
+		c.Blocker = true
+	}
+
 	cons := txConsequences{
-		Fee: fee,
+		Fee:            fee,
+		PotentialSpend: c.PotentialSpend,
+		IsBlocker:      c.Blocker,
+		FollowingSeq:   seqProxy,
 	}
-
-	// Compute following sequence
-	if seqProxy.IsTicket {
-		// Tickets don't advance sequence
-		cons.FollowingSeq = seqProxy
-	} else {
-		nextSeq := seqProxy.Value + 1
-		// TicketCreate consumes TicketCount sequences (including the tx itself).
-		// Reference: TicketCreate.cpp makeTxConsequences returns
-		// TxConsequences{tx, ticketCount}, and followingSeq() does
-		// seqProx.advanceBy(sequencesConsumed) = seq + ticketCount.
-		if tc, ok := txn.(*ticket.TicketCreate); ok && tc.TicketCount > 0 {
-			nextSeq = seqProxy.Value + tc.TicketCount
-		}
-		cons.FollowingSeq = NewSeqProxySequence(nextSeq)
+	// Tickets don't advance the account sequence.
+	if !seqProxy.IsTicket {
+		cons.FollowingSeq = NewSeqProxySequence(seqProxy.Value + max(c.SequencesConsumed, 1))
 	}
-
-	// Check if this is a blocker transaction.
-	// Reference: SetAccount.cpp:34-55 (makeTxConsequences), applySteps.cpp:140
-	switch txn.TxType() {
-	case tx.TypeRegularKeySet, tx.TypeSignerListSet,
-		tx.TypeAccountDelete, tx.TypeXChainClaim,
-		tx.TypeXChainAddClaimAttestation, tx.TypeXChainAddAccountCreateAttest:
-		cons.IsBlocker = true
-	case tx.TypeAccountSet:
-		cons.IsBlocker = isAccountSetBlocker(txn)
-	}
-
-	// Compute potential XRP spend (the max XRP an account could move beyond the
-	// fee). Each case mirrors the corresponding rippled makeTxConsequences.
-	switch t := txn.(type) {
-	case *payment.Payment:
-		// SendMax when present, else Amount; XRP only (Payment.cpp:35-48).
-		maxAmount := t.Amount
-		if t.SendMax != nil {
-			maxAmount = *t.SendMax
-		}
-		if maxAmount.IsNative() {
-			cons.PotentialSpend = uint64(maxAmount.Drops())
-		}
-	case *offer.OfferCreate:
-		if t.TakerGets.IsNative() {
-			cons.PotentialSpend = uint64(t.TakerGets.Drops())
-		}
-	case *escrow.EscrowCreate:
-		// isXRP(Amount) ? xrp : 0 — IOU/MPT escrows spend no XRP (Escrow.cpp:81-86).
-		if t.Amount.IsNative() {
-			cons.PotentialSpend = uint64(t.Amount.Drops())
-		}
-	case *paychan.PaymentChannelCreate:
-		// Amount is XRP-only (preflight-guaranteed); PayChan.cpp:168.
-		if t.Amount.IsNative() {
-			cons.PotentialSpend = uint64(t.Amount.Drops())
-		}
-	case *paychan.PaymentChannelFund:
-		if t.Amount.IsNative() {
-			cons.PotentialSpend = uint64(t.Amount.Drops())
-		}
-	case *xchain.XChainCommit:
-		// native && signum>0 ? xrp : 0 — IOU commits spend no XRP
-		// (XChainBridge.cpp:1895-1906).
-		if t.Amount.IsNative() && uint64(t.Amount.Drops()) > 0 {
-			cons.PotentialSpend = uint64(t.Amount.Drops())
-		}
-	case *sponsor.SponsorshipSet:
-		if t.FeeAmountDelta != nil && t.FeeAmountDelta.IsNative() && t.FeeAmountDelta.Signum() > 0 {
-			cons.PotentialSpend = uint64(t.FeeAmountDelta.Drops())
-		}
-	}
-
 	return cons
-}
-
-// isAccountSetBlocker returns true if the AccountSet transaction is a blocker.
-// An AccountSet is a blocker if it sets/clears flags that affect auth behavior.
-// Reference: SetAccount.cpp:34-55 (makeTxConsequences)
-func isAccountSetBlocker(txn tx.Transaction) bool {
-	as, ok := txn.(*account.AccountSet)
-	if !ok {
-		return false
-	}
-
-	// Check transaction flags (tfRequireAuth | tfOptionalAuth)
-	common := txn.GetCommon()
-	if common.Flags != nil {
-		flags := *common.Flags
-		if flags&(account.AccountSetTxFlagRequireAuth|account.AccountSetTxFlagOptionalAuth) != 0 {
-			return true
-		}
-	}
-
-	// Check SetFlag for asfRequireAuth(2), asfDisableMaster(4), asfAccountTxnID(5)
-	if as.SetFlag != nil {
-		switch *as.SetFlag {
-		case account.AccountSetFlagRequireAuth,
-			account.AccountSetFlagDisableMaster,
-			account.AccountSetFlagAccountTxnID:
-			return true
-		}
-	}
-
-	// Check ClearFlag for asfRequireAuth(2), asfDisableMaster(4), asfAccountTxnID(5)
-	if as.ClearFlag != nil {
-		switch *as.ClearFlag {
-		case account.AccountSetFlagRequireAuth,
-			account.AccountSetFlagDisableMaster,
-			account.AccountSetFlagAccountTxnID:
-			return true
-		}
-	}
-
-	return false
 }

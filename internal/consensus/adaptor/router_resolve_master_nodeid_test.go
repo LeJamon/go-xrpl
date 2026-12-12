@@ -54,7 +54,7 @@ func installManifest(t *testing.T, cache *manifest.Cache, masterSeed, ephSeed by
 	require.NoError(t, err)
 	parsed, err := manifest.Deserialize(serialized)
 	require.NoError(t, err)
-	if disp := cache.ApplyManifest(parsed); disp != manifest.Accepted {
+	if disp := cache.ApplyManifest(parsed, manifest.Uncapped); disp != manifest.Accepted {
 		t.Fatalf("ApplyManifest disposition: got %v want Accepted", disp)
 	}
 	return parsed.MasterKey(), parsed.SigningKey()
@@ -68,16 +68,12 @@ func installManifest(t *testing.T, cache *manifest.Cache, masterSeed, ephSeed by
 // RCLValidations.cpp:188-190 calcNodeID(masterKey.value_or(signingKey)).
 func TestRouter_ResolveMasterNodeID_Validation_RewritesToMaster(t *testing.T) {
 	engine := &mockEngine{}
-	adaptor := newTestAdaptor(t)
 	inbox := make(chan *peermanagement.InboundMessage, 4)
-	router := newTestRouter(engine, adaptor, inbox)
-
 	cache := manifest.NewCache()
 	master, ephemeral := installManifest(t, cache, 0x40, 0x41)
-	router.SetManifestCache(cache, nil)
+	f := newRouterFixture(t, withEngine(engine), withInbox(inbox), withManifestCache(cache))
 
-	ctx := t.Context()
-	go router.Run(ctx)
+	go f.router.Run(t.Context())
 
 	v := &consensus.Validation{
 		Full:      true,
@@ -98,7 +94,7 @@ func TestRouter_ResolveMasterNodeID_Validation_RewritesToMaster(t *testing.T) {
 	}
 
 	wantNodeID := consensus.CalcNodeID(master)
-	deadline := time.Now().Add(500 * time.Millisecond)
+	deadline := time.Now().Add(progressTimeout)
 	for time.Now().Before(deadline) {
 		if vs := engine.getValidations(); len(vs) == 1 {
 			if vs[0].NodeID != wantNodeID {
@@ -124,15 +120,10 @@ func TestRouter_ResolveMasterNodeID_Validation_RewritesToMaster(t *testing.T) {
 // peers and break trust comparisons.
 func TestRouter_ResolveMasterNodeID_Validation_NoMappingPreservesSigning(t *testing.T) {
 	engine := &mockEngine{}
-	adaptor := newTestAdaptor(t)
 	inbox := make(chan *peermanagement.InboundMessage, 4)
-	router := newTestRouter(engine, adaptor, inbox)
+	f := newRouterFixture(t, withEngine(engine), withInbox(inbox), withManifestCache(manifest.NewCache()))
 
-	cache := manifest.NewCache()
-	router.SetManifestCache(cache, nil)
-
-	ctx := t.Context()
-	go router.Run(ctx)
+	go f.router.Run(t.Context())
 
 	signingBytes, err := secp256k1.Algorithm{}.DerivePublicKeyFromSecret(bytes.Repeat([]byte{0x42}, 32))
 	require.NoError(t, err)
@@ -158,7 +149,7 @@ func TestRouter_ResolveMasterNodeID_Validation_NoMappingPreservesSigning(t *test
 	}
 
 	wantNodeID := consensus.CalcNodeID(signing)
-	deadline := time.Now().Add(500 * time.Millisecond)
+	deadline := time.Now().Add(progressTimeout)
 	for time.Now().Before(deadline) {
 		if vs := engine.getValidations(); len(vs) == 1 {
 			if vs[0].NodeID != wantNodeID {
@@ -180,10 +171,9 @@ func TestRouter_ResolveMasterNodeID_Validation_NoMappingPreservesSigning(t *test
 // so this guards against a regression in the helper itself even when
 // the wire seams above are correctly wiring it.
 func TestRouter_ResolveMasterNodeID_HelperContract(t *testing.T) {
-	router := newTestRouter(&mockEngine{}, newTestAdaptor(t), make(chan *peermanagement.InboundMessage, 1))
 	cache := manifest.NewCache()
 	master, ephemeral := installManifest(t, cache, 0x60, 0x61)
-	router.SetManifestCache(cache, nil)
+	router := newRouterFixture(t, withEngine(&mockEngine{}), withManifestCache(cache)).router
 
 	t.Run("known mapping rewrites to calcNodeID(master)", func(t *testing.T) {
 		nid := consensus.CalcNodeID(ephemeral)
@@ -208,7 +198,7 @@ func TestRouter_ResolveMasterNodeID_HelperContract(t *testing.T) {
 	})
 
 	t.Run("nil cache is a no-op", func(t *testing.T) {
-		bare := newTestRouter(&mockEngine{}, newTestAdaptor(t), make(chan *peermanagement.InboundMessage, 1))
+		bare := newRouterFixture(t, withEngine(&mockEngine{})).router
 		nid := consensus.CalcNodeID(ephemeral)
 		want := nid
 		bare.resolveMasterNodeID(&nid, consensus.SigningPubKey(ephemeral))

@@ -2,12 +2,11 @@ package handlers
 
 import (
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 type randomMethod struct{ baseHandler }
@@ -21,7 +20,7 @@ func (m *randomMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (an
 	}
 
 	response := map[string]any{
-		"random": strings.ToUpper(hex.EncodeToString(randomBytes)),
+		"random": protocol.UpperHex(randomBytes),
 	}
 
 	return response, nil

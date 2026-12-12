@@ -6,14 +6,19 @@ import (
 	"strconv"
 
 	"github.com/LeJamon/go-xrpl/codec/addresscodec"
-	"github.com/LeJamon/go-xrpl/internal/ledger/service"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 )
 
 // GetAccountInfo retrieves account information from the ledger
 func (a *LedgerServiceAdapter) GetAccountInfo(ctx context.Context, account string, ledgerIndex string) (*types.AccountInfo, error) {
-	result, err := a.svc.GetAccountInfo(ctx, account, ledgerIndex)
+	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
+	}
+	result, err := query.AccountInfo(ctx, l, validated, account)
 	if err != nil {
 		return nil, err
 	}
@@ -47,7 +52,11 @@ func (a *LedgerServiceAdapter) GetAccountInfo(ctx context.Context, account strin
 
 // GetAccountLines retrieves trust lines for an account
 func (a *LedgerServiceAdapter) GetAccountLines(ctx context.Context, account string, ledgerIndex string, peer string, limit uint32, marker string) (*types.AccountLinesResult, error) {
-	result, err := a.svc.GetAccountLines(ctx, account, ledgerIndex, peer, limit, marker)
+	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
+	}
+	result, err := query.AccountLines(ctx, l, validated, account, peer, limit, marker)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +96,11 @@ func (a *LedgerServiceAdapter) GetAccountLines(ctx context.Context, account stri
 
 // GetAccountOffers retrieves offers for an account
 func (a *LedgerServiceAdapter) GetAccountOffers(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*types.AccountOffersResult, error) {
-	result, err := a.svc.GetAccountOffers(ctx, account, ledgerIndex, limit, marker)
+	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
+	}
+	result, err := query.AccountOffers(ctx, l, validated, account, limit, marker)
 	if err != nil {
 		return nil, err
 	}
@@ -197,8 +210,12 @@ func (a *LedgerServiceAdapter) getAccountTransactions(ctx context.Context, accou
 }
 
 // GetAccountObjects retrieves all objects owned by an account
-func (a *LedgerServiceAdapter) GetAccountObjects(ctx context.Context, account string, ledgerIndex string, objType string, limit uint32, marker string) (*types.AccountObjectsResult, error) {
-	result, err := a.svc.GetAccountObjects(ctx, account, ledgerIndex, objType, limit, marker)
+func (a *LedgerServiceAdapter) GetAccountObjects(ctx context.Context, account string, ledgerIndex string, filter []entry.Type, limit uint32, marker string) (*types.AccountObjectsResult, error) {
+	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
+	}
+	result, err := query.AccountObjects(ctx, l, validated, account, filter, limit, marker)
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +243,11 @@ func (a *LedgerServiceAdapter) GetAccountObjects(ctx context.Context, account st
 // GetOwnerInfo walks the account's owner directory for the owner_info RPC,
 // implementing types.OwnerDirectoryReader.
 func (a *LedgerServiceAdapter) GetOwnerInfo(ctx context.Context, account string, ledgerIndex string) (*types.OwnerInfoResult, error) {
-	result, err := a.svc.GetOwnerInfo(ctx, account, ledgerIndex)
+	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
+	}
+	result, err := query.OwnerInfo(ctx, l, validated, account)
 	if err != nil {
 		return nil, err
 	}
@@ -240,7 +261,7 @@ func (a *LedgerServiceAdapter) GetOwnerInfo(ctx context.Context, account string,
 	}, nil
 }
 
-func toRPCAccountObjectItems(items []service.AccountObjectItem) []types.AccountObjectItem {
+func toRPCAccountObjectItems(items []query.AccountObjectItem) []types.AccountObjectItem {
 	out := make([]types.AccountObjectItem, len(items))
 	for i, obj := range items {
 		out[i] = types.AccountObjectItem{
@@ -253,7 +274,11 @@ func toRPCAccountObjectItems(items []service.AccountObjectItem) []types.AccountO
 }
 
 func (a *LedgerServiceAdapter) GetAccountChannels(ctx context.Context, account string, destinationAccount string, ledgerIndex string, limit uint32, marker string) (*types.AccountChannelsResult, error) {
-	result, err := a.svc.GetAccountChannels(ctx, account, destinationAccount, ledgerIndex, limit, marker)
+	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
+	}
+	result, err := query.AccountChannels(ctx, l, validated, account, destinationAccount, limit, marker)
 	if err != nil {
 		return nil, err
 	}
@@ -274,6 +299,7 @@ func (a *LedgerServiceAdapter) GetAccountChannels(ctx context.Context, account s
 			CancelAfter:        ch.CancelAfter,
 			SourceTag:          ch.SourceTag,
 			DestinationTag:     ch.DestinationTag,
+			HasCancelAfter:     ch.HasCancelAfter,
 			HasSourceTag:       ch.HasSourceTag,
 			HasDestTag:         ch.HasDestTag,
 		}
@@ -291,22 +317,35 @@ func (a *LedgerServiceAdapter) GetAccountChannels(ctx context.Context, account s
 
 // GetAccountCurrencies retrieves currencies an account can send and receive
 func (a *LedgerServiceAdapter) GetAccountCurrencies(ctx context.Context, account string, ledgerIndex string) (*types.AccountCurrenciesResult, error) {
-	result, err := a.svc.GetAccountCurrencies(ctx, account, ledgerIndex)
+	return a.GetAccountCurrenciesPage(ctx, account, ledgerIndex, 10_000, "")
+}
+
+func (a *LedgerServiceAdapter) GetAccountCurrenciesPage(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*types.AccountCurrenciesResult, error) {
+	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
 	if err != nil {
 		return nil, err
 	}
-
+	result, err := query.AccountCurrencies(ctx, l, validated, account, limit, marker)
+	if err != nil {
+		return nil, err
+	}
 	return &types.AccountCurrenciesResult{
 		ReceiveCurrencies: result.ReceiveCurrencies,
 		SendCurrencies:    result.SendCurrencies,
 		LedgerIndex:       result.LedgerIndex,
 		LedgerHash:        result.LedgerHash,
 		Validated:         result.Validated,
+		Marker:            result.Marker,
+		Inspected:         result.Inspected,
 	}, nil
 }
 
 func (a *LedgerServiceAdapter) GetAccountNFTs(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*types.AccountNFTsResult, error) {
-	result, err := a.svc.GetAccountNFTs(ctx, account, ledgerIndex, limit, marker)
+	l, validated, err := a.svc.ResolveLedger(ctx, ledgerIndex)
+	if err != nil {
+		return nil, err
+	}
+	result, err := query.AccountNFTs(ctx, l, validated, account, limit, marker)
 	if err != nil {
 		return nil, err
 	}

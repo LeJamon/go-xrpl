@@ -26,6 +26,31 @@ func signerValue(account string) map[string]any {
 	}}
 }
 
+func TestPreprocessTransactionUnknownNumericTypeErrorsByMode(t *testing.T) {
+	const transactionType = 32767
+	tests := []struct {
+		name string
+		mode transactionPreprocessMode
+		want *rpcerrors.RpcError
+	}{
+		{name: "sign", mode: transactionPreprocessSign, want: rpcerrors.RpcErrorTransactionConstruction()},
+		{name: "sign_for", mode: transactionPreprocessSignFor, want: rpcerrors.RpcErrorTransactionConstruction()},
+		{name: "submit_multisigned", mode: transactionPreprocessSubmitMultisigned, want: rpcerrors.RpcErrorInvalidTransactionType(transactionType)},
+		{name: "simulate", mode: transactionPreprocessSimulate, want: rpcerrors.RpcErrorInvalidTransaction("Invalid transaction type 32767")},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, rpcErr := preprocessTransaction(
+				map[string]any{"TransactionType": transactionType},
+				transactionPreprocessOptions{mode: test.mode},
+			)
+			if !reflect.DeepEqual(rpcErr, test.want) {
+				t.Fatalf("error = %#v, want %#v", rpcErr, test.want)
+			}
+		})
+	}
+}
+
 func TestPreprocessTransactionRequiredFieldOrder(t *testing.T) {
 	for _, mode := range []transactionPreprocessMode{
 		transactionPreprocessSign,
@@ -72,6 +97,44 @@ func TestPreprocessTransactionRequiredFieldOrder(t *testing.T) {
 			}
 			if _, rpcErr := preprocessTransaction(fields, transactionPreprocessOptions{mode: mode}); rpcErr != nil {
 				t.Fatalf("complete transaction: %v", rpcErr)
+			}
+		})
+	}
+}
+
+func TestPreprocessTransactionCanonicalizesMPTAmountForSigningAndSimulation(t *testing.T) {
+	const issuanceID = "00000001B5F762798A53D543A014CAF8B297CFF8F2F937E8"
+	for _, mode := range []transactionPreprocessMode{
+		transactionPreprocessSign,
+		transactionPreprocessSimulate,
+	} {
+		t.Run(fmt.Sprint(mode), func(t *testing.T) {
+			fields := map[string]any{
+				"TransactionType": "Payment",
+				"Destination":     loadAdmissionSigner,
+				"Amount": map[string]any{
+					"mpt_issuance_id": issuanceID,
+					"value":           "1e2",
+				},
+				"Account":       loadAdmissionAccount,
+				"Sequence":      1,
+				"Fee":           "10",
+				"SigningPubKey": "",
+			}
+			transaction, rpcErr := preprocessTransaction(fields, transactionPreprocessOptions{mode: mode})
+			if rpcErr != nil {
+				t.Fatalf("preprocess: %v", rpcErr)
+			}
+			canonical, err := flattenCanonicalTransaction(transaction, fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]any{
+				"mpt_issuance_id": issuanceID,
+				"value":           "100",
+			}
+			if got := canonical["Amount"]; !reflect.DeepEqual(got, want) {
+				t.Fatalf("canonical Amount = %#v, want %#v", got, want)
 			}
 		})
 	}
@@ -479,4 +542,43 @@ func TestMultisigningPreservesSignerParseErrors(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestPreprocessTransactionNonCanonicalPathElement(t *testing.T) {
+	const reason = "A path element is not canonical."
+	tests := []struct {
+		name string
+		mode transactionPreprocessMode
+		want *rpcerrors.RpcError
+	}{
+		{name: "sign", mode: transactionPreprocessSign, want: rpcerrors.RpcErrorInvalidParams(reason)},
+		{name: "sign_for", mode: transactionPreprocessSignFor, want: rpcerrors.RpcErrorInvalidParams(reason)},
+		{name: "submit_multisigned", mode: transactionPreprocessSubmitMultisigned, want: rpcerrors.RpcErrorInvalidParams(reason)},
+		{name: "simulate", mode: transactionPreprocessSimulate},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			fields := map[string]any{
+				"TransactionType": "Payment",
+				"Account":         loadAdmissionAccount,
+				"Destination":     loadAdmissionSigner,
+				"Amount":          map[string]any{"currency": "USD", "issuer": loadAdmissionSigner, "value": "1"},
+				"Sequence":        1,
+				"Fee":             "10",
+				"SigningPubKey":   "",
+				"Paths": []any{[]any{
+					map[string]any{"currency": "USD"},
+					map[string]any{"account": "rrrrrrrrrrrrrrrrrrrrrhoLvTp"},
+				}},
+			}
+			_, rpcErr := preprocessTransaction(fields, transactionPreprocessOptions{mode: test.mode})
+			if !reflect.DeepEqual(rpcErr, test.want) {
+				t.Fatalf("error = %#v, want %#v", rpcErr, test.want)
+			}
+		})
+	}
+}
+
+func checkPayment(txMap map[string]any, params json.RawMessage, doPath bool, rpcCtx *types.RpcContext) *rpcerrors.RpcError {
+	return checkPaymentWithRules(txMap, params, doPath, rpcCtx, transactionRulesForContext(rpcCtx))
 }

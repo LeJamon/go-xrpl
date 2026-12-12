@@ -137,6 +137,17 @@ func (f *stateBaseRecertificationFixture) invalidate(t *testing.T) {
 	require.EqualValues(t, fastLoadCheckpointInvalidated, f.svc.fastLoadCheckpointState.Load())
 }
 
+// installWorkerNodeStore swaps the NodeStore while no re-certification worker
+// runs, so a background request cannot walk, and publish from, the old store.
+func (f *stateBaseRecertificationFixture) installWorkerNodeStore(db nodestore.Database) {
+	f.svc.StopStateBaseRecertification()
+	f.svc.nodeStore = bindNodeStore(db)
+	f.svc.recertificationMu.Lock()
+	f.svc.recertificationStopped = false
+	f.svc.recertificationCancel, f.svc.recertificationWake, f.svc.recertificationDone = nil, nil, nil
+	f.svc.recertificationMu.Unlock()
+}
+
 func requireStateBaseRecertificationUnavailable(t *testing.T, f *stateBaseRecertificationFixture) {
 	t.Helper()
 	proof, found := f.svc.currentValidatedStateBaseProof()
@@ -153,13 +164,15 @@ func requireStateBaseRecertificationUnavailable(t *testing.T, f *stateBaseRecert
 func TestStateBaseRecertificationRejectsMissingDurableDescendantWithWarmCache(t *testing.T) {
 	f := newStateBaseRecertificationFixture(t)
 	ctx := context.Background()
-	f.svc.SetReplayTargetAuthenticator(func(h header.LedgerHeader) bool { return h.Hash == f.validated.Hash() })
 	var repairCalls int
-	f.svc.SetReplayParentAcquirer(func(seq uint32, hash [32]byte) error {
-		repairCalls++
-		require.Equal(t, f.validated.Sequence(), seq)
-		require.Equal(t, f.validated.Hash(), hash)
-		return nil
+	f.svc.SetReplayHooks(ReplayHooks{
+		AuthenticateTarget: func(h header.LedgerHeader) bool { return h.Hash == f.validated.Hash() },
+		AcquireParent: func(seq uint32, hash [32]byte) error {
+			repairCalls++
+			require.Equal(t, f.validated.Sequence(), seq)
+			require.Equal(t, f.validated.Hash(), hash)
+			return nil
+		},
 	})
 
 	provider, ok := f.svc.shamapFamily.(interface {
@@ -245,13 +258,15 @@ func TestStateBaseRecertificationFaultRequiresExactRepairBeforeResume(t *testing
 	require.Positive(t, deleted)
 	f.invalidate(t)
 	f.svc.invalidateCompleteLedger(f.validated.Sequence())
-	f.svc.SetReplayTargetAuthenticator(func(h header.LedgerHeader) bool { return h.Hash == f.validated.Hash() })
 	var repairCalls int
-	f.svc.SetReplayParentAcquirer(func(seq uint32, hash [32]byte) error {
-		repairCalls++
-		require.Equal(t, f.validated.Sequence(), seq)
-		require.Equal(t, f.validated.Hash(), hash)
-		return nil
+	f.svc.SetReplayHooks(ReplayHooks{
+		AuthenticateTarget: func(h header.LedgerHeader) bool { return h.Hash == f.validated.Hash() },
+		AcquireParent: func(seq uint32, hash [32]byte) error {
+			repairCalls++
+			require.Equal(t, f.validated.Sequence(), seq)
+			require.Equal(t, f.validated.Hash(), hash)
+			return nil
+		},
 	})
 	f.svc.recordStateBaseRecertificationFailure(t.Context(), f.validated.Header(), shamap.TypeState, &shamap.MissingNodeError{Hash: f.childHash})
 	fault := f.svc.replayFaults.Snapshot()
@@ -286,12 +301,12 @@ func TestStateBaseRecertificationFailureIgnoresSupersededFrontier(t *testing.T) 
 	replacement, err := ledger.NewFromHeader(replacementHeader, stateMap, txMap, f.validated.Fees())
 	require.NoError(t, err)
 	require.NoError(t, replacement.SetValidated())
-	f.svc.SetReplayTargetAuthenticator(func(header.LedgerHeader) bool {
+	f.svc.SetReplayHooks(ReplayHooks{AuthenticateTarget: func(header.LedgerHeader) bool {
 		f.svc.mu.Lock()
 		f.svc.validatedLedger = replacement
 		f.svc.mu.Unlock()
 		return true
-	})
+	}})
 
 	f.svc.recordStateBaseRecertificationFailure(t.Context(), f.validated.Header(), shamap.TypeState, &shamap.MissingNodeError{Hash: f.childHash})
 	require.False(t, f.svc.ReplayBlocked())
@@ -302,13 +317,15 @@ func TestStateBaseRecertificationRepairSyncFailureRetainsExactTarget(t *testing.
 	f := newStateBaseRecertificationFixture(t)
 	f.invalidate(t)
 	f.svc.invalidateCompleteLedger(f.validated.Sequence())
-	f.svc.SetReplayTargetAuthenticator(func(h header.LedgerHeader) bool { return h.Hash == f.validated.Hash() })
 	var repairCalls int
-	f.svc.SetReplayParentAcquirer(func(seq uint32, hash [32]byte) error {
-		repairCalls++
-		require.Equal(t, f.validated.Sequence(), seq)
-		require.Equal(t, f.validated.Hash(), hash)
-		return nil
+	f.svc.SetReplayHooks(ReplayHooks{
+		AuthenticateTarget: func(h header.LedgerHeader) bool { return h.Hash == f.validated.Hash() },
+		AcquireParent: func(seq uint32, hash [32]byte) error {
+			repairCalls++
+			require.Equal(t, f.validated.Sequence(), seq)
+			require.Equal(t, f.validated.Hash(), hash)
+			return nil
+		},
 	})
 	f.svc.recordStateBaseRecertificationFailure(t.Context(), f.validated.Header(), shamap.TypeState, &shamap.MissingNodeError{Hash: f.childHash})
 	fault := f.svc.replayFaults.Snapshot()
@@ -323,7 +340,7 @@ func TestStateBaseRecertificationRepairSyncFailureRetainsExactTarget(t *testing.
 
 	syncFailure := errors.New("repaired state sync failed")
 	tracking := &checkpointTrackingDatabase{Database: f.db, uncached: f.db, syncErr: syncFailure}
-	f.svc.nodeStore = tracking
+	f.svc.nodeStore = bindNodeStore(tracking)
 	require.ErrorIs(t, f.svc.RevalidateReplayFault(t.Context(), fault.ID), syncFailure)
 	require.True(t, f.svc.ReplayBlocked())
 	require.Equal(t, 1, repairCalls)
@@ -381,10 +398,10 @@ func TestStateBaseRecertificationRejectsMissingTransactionDescendant(t *testing.
 	cached, err := f.db.Fetch(t.Context(), nodestore.Hash256(child))
 	require.NoError(t, err)
 	require.NotNil(t, cached)
-	f.svc.nodeStore = &missingRecertificationNodeDatabase{
+	f.svc.nodeStore = bindNodeStore(&missingRecertificationNodeDatabase{
 		checkpointTrackingDatabase: &checkpointTrackingDatabase{Database: f.db, uncached: f.db},
 		missing:                    nodestore.Hash256(child),
-	}
+	})
 	f.invalidate(t)
 	err = f.svc.recertifyValidatedStateBase(t.Context())
 	require.ErrorContains(t, err, "transaction tree")
@@ -412,18 +429,18 @@ func (d *blockingStateBaseRecertificationDatabase) unblock() {
 
 func TestStateBaseRecertificationWorkerStopsWhileDurableWalkIsCanceled(t *testing.T) {
 	f := newStateBaseRecertificationFixture(t)
-	f.invalidate(t)
 	blocked := &blockingStateBaseRecertificationDatabase{
 		checkpointTrackingDatabase: &checkpointTrackingDatabase{Database: f.db, uncached: f.db},
 		target:                     nodestore.Hash256(f.childHash),
 		started:                    make(chan struct{}),
 		release:                    make(chan struct{}),
 	}
-	f.svc.nodeStore = blocked
+	f.installWorkerNodeStore(blocked)
+	f.invalidate(t)
 	f.svc.RequestStateBaseRecertification()
 	select {
 	case <-blocked.started:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("re-certification did not start the durable walk")
 	}
 
@@ -434,10 +451,59 @@ func TestStateBaseRecertificationWorkerStopsWhileDurableWalkIsCanceled(t *testin
 	}()
 	select {
 	case <-stopped:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("stopping re-certification did not join the canceled walk")
 	}
 	requireStateBaseRecertificationUnavailable(t, f)
+}
+
+// parkingStateBaseRecertificationDatabase reports every walk that reaches
+// target and parks it until the walk is canceled.
+type parkingStateBaseRecertificationDatabase struct {
+	*checkpointTrackingDatabase
+	target  nodestore.Hash256
+	reached chan struct{}
+}
+
+func (d *parkingStateBaseRecertificationDatabase) FetchDataUncached(
+	ctx context.Context,
+	hash nodestore.Hash256,
+) ([]byte, error) {
+	if hash == d.target {
+		d.reached <- struct{}{}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return d.checkpointTrackingDatabase.FetchDataUncached(ctx, hash)
+}
+
+func TestStateBaseRecertificationRequestAfterSupersededWalkStartsFreshWalk(t *testing.T) {
+	f := newStateBaseRecertificationFixture(t)
+	parked := &parkingStateBaseRecertificationDatabase{
+		checkpointTrackingDatabase: &checkpointTrackingDatabase{Database: f.db, uncached: f.db},
+		target:                     nodestore.Hash256(f.childHash),
+		reached:                    make(chan struct{}, 8),
+	}
+	f.installWorkerNodeStore(parked)
+	f.invalidate(t)
+	t.Cleanup(f.svc.StopStateBaseRecertification)
+	awaitWalk := func(msg string) {
+		t.Helper()
+		select {
+		case <-parked.reached:
+		case <-time.After(progressTimeout):
+			t.Fatal(msg)
+		}
+	}
+
+	f.svc.RequestStateBaseRecertification()
+	awaitWalk("re-certification did not start the durable walk")
+
+	// A managed NodeStore mutation supersedes the walk and then asks for a
+	// fresh one; the superseded walk must not hold that request in backoff.
+	f.svc.InvalidateFastLoadCheckpointEligibility()
+	f.svc.RequestStateBaseRecertification()
+	awaitWalk("request after a superseded walk did not start a fresh walk")
 }
 
 func TestStateBaseRecertificationMutationDuringWalkPreventsPublication(t *testing.T) {
@@ -449,12 +515,12 @@ func TestStateBaseRecertificationMutationDuringWalkPreventsPublication(t *testin
 				checkpointTrackingDatabase: &checkpointTrackingDatabase{Database: f.db, uncached: f.db},
 				target:                     nodestore.Hash256(f.childHash), started: make(chan struct{}), release: make(chan struct{}),
 			}
-			f.svc.nodeStore = blocked
+			f.svc.nodeStore = bindNodeStore(blocked)
 			done := make(chan error, 1)
 			go func() { done <- f.svc.recertifyValidatedStateBase(t.Context()) }()
 			select {
 			case <-blocked.started:
-			case <-time.After(time.Second):
+			case <-time.After(progressTimeout):
 				t.Fatal("re-certification did not start the durable walk")
 			}
 			family := f.svc.shamapFamily.(*backend.NodeStore)
@@ -517,7 +583,7 @@ func TestStateBaseRecertificationFailsClosedOnStaleFingerprintIdentityOrRetentio
 				db := &staleFingerprintStateBaseRecertificationDatabase{
 					checkpointTrackingDatabase: &checkpointTrackingDatabase{Database: f.db, uncached: f.db},
 				}
-				f.svc.nodeStore = db
+				f.svc.nodeStore = bindNodeStore(db)
 			},
 		},
 		{
@@ -549,7 +615,7 @@ func TestStateBaseRecertificationFailsClosedOnStaleFingerprintIdentityOrRetentio
 			started:                    make(chan struct{}),
 			release:                    make(chan struct{}),
 		}
-		f.svc.nodeStore = blocked
+		f.svc.nodeStore = bindNodeStore(blocked)
 		alternateHeader := f.validated.Header()
 		alternateHeader.CloseFlags ^= header.LCFNoConsensusTime
 		alternateHeader.Validated = false
@@ -566,7 +632,7 @@ func TestStateBaseRecertificationFailsClosedOnStaleFingerprintIdentityOrRetentio
 		go func() { done <- f.svc.recertifyValidatedStateBase(context.Background()) }()
 		select {
 		case <-blocked.started:
-		case <-time.After(time.Second):
+		case <-time.After(progressTimeout):
 			t.Fatal("re-certification did not start the durable walk")
 		}
 		f.svc.mu.Lock()
@@ -589,11 +655,11 @@ func TestStateBaseRecertificationCarriesProofAcrossValidationDuringWalk(t *testi
 		started:                    make(chan struct{}),
 		release:                    make(chan struct{}),
 	}
-	f.svc.nodeStore = blocked
+	f.svc.nodeStore = bindNodeStore(blocked)
 	f.svc.RequestStateBaseRecertification()
 	select {
 	case <-blocked.started:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("re-certification did not start the durable walk")
 	}
 	_, release, available, err := f.svc.AcquireValidatedStateBase(context.Background())
@@ -629,7 +695,7 @@ func TestStateBaseRecertificationCarriesProofAcrossValidationDuringWalk(t *testi
 		proof, found := f.svc.currentValidatedStateBaseProof()
 		return found && proof.sequence == latest.Sequence() &&
 			f.svc.fastLoadCheckpointState.Load() == fastLoadCheckpointEligible
-	}, 2*time.Second, 5*time.Millisecond)
+	}, progressTimeout, 5*time.Millisecond)
 	root, release, available, err := f.svc.AcquireValidatedStateBase(context.Background())
 	require.NoError(t, err)
 	require.True(t, available)
@@ -661,7 +727,7 @@ func TestStateBaseRecertificationRejectsMutationAtPublication(t *testing.T) {
 				checkpointTrackingDatabase: &checkpointTrackingDatabase{Database: f.db, uncached: f.db},
 				checked:                    make(chan struct{}),
 			}
-			f.svc.nodeStore = db
+			f.svc.nodeStore = bindNodeStore(db)
 			var floor atomic.Uint32
 			f.svc.SetMinimumOnlineFunc(floor.Load)
 			release := f.svc.BeginStateBaseRetentionChange()
@@ -672,7 +738,7 @@ func TestStateBaseRecertificationRejectsMutationAtPublication(t *testing.T) {
 			go func() { done <- f.svc.recertifyValidatedStateBase(t.Context()) }()
 			select {
 			case <-db.checked:
-			case <-time.After(time.Second):
+			case <-time.After(progressTimeout):
 				t.Fatal("verification did not reach the final generation check")
 			}
 			switch mutation {
@@ -732,7 +798,7 @@ func TestStateBasePublicationWaitingForServiceDoesNotBlockRetention(t *testing.T
 		}
 		f.svc.stateBaseRetentionMu.Unlock()
 		return false
-	}, time.Second, time.Millisecond)
+	}, progressTimeout, time.Millisecond)
 	select {
 	case <-family.acquired:
 	case <-time.After(20 * time.Millisecond):
@@ -747,7 +813,7 @@ func TestStateBasePublicationWaitingForServiceDoesNotBlockRetention(t *testing.T
 	select {
 	case <-advanced:
 		progressed = true
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 	}
 	unlock()
 	publicationErr := <-done

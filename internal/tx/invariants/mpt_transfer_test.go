@@ -175,6 +175,8 @@ func TestValidMPTTransferRecoveryPathsWaiveCanTransfer(t *testing.T) {
 		{name: "cover withdraw cleanup", txType: protocol.TxTypeLoanBrokerCoverWithdraw, rules: mptTransferRules(amendment.FeatureMPTokensV2, amendment.FeatureFixCleanup3_2_0)},
 		{name: "loan pay cleanup", txType: protocol.TxTypeLoanPay, rules: mptTransferRules(amendment.FeatureMPTokensV2, amendment.FeatureFixCleanup3_2_0)},
 		{name: "loan pay before cleanup", txType: protocol.TxTypeLoanPay, rules: mptTransferRules(amendment.FeatureMPTokensV2), wantErr: true},
+		{name: "broker delete cleanup", txType: protocol.TxTypeLoanBrokerDelete, rules: mptTransferRules(amendment.FeatureMPTokensV2, amendment.FeatureFixCleanup3_5_0)},
+		{name: "broker delete before cleanup", txType: protocol.TxTypeLoanBrokerDelete, rules: mptTransferRules(amendment.FeatureMPTokensV2, amendment.FeatureFixCleanup3_2_0), wantErr: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -321,7 +323,7 @@ func mustSerializeMPToken(t *testing.T, token *state.MPTokenData) []byte {
 	return b
 }
 
-func TestValidMPTTransferRejectsIdentityChange(t *testing.T) {
+func TestValidMPTTransferTracksImagesByIdentity(t *testing.T) {
 	before := state.MPTokenData{Account: [20]byte{1}, MPTokenIssuanceID: [24]byte{2}}
 	for _, field := range []string{"holder", "issuance"} {
 		t.Run(field, func(t *testing.T) {
@@ -333,8 +335,14 @@ func TestValidMPTTransferRejectsIdentityChange(t *testing.T) {
 			}
 			entries := []InvariantEntry{{EntryType: entry.TypeMPToken, Before: mustSerializeMPToken(t, &before), After: mustSerializeMPToken(t, &after)}}
 			violation := checkValidMPTTransfer(stubTx{txType: protocol.TxTypeLoanManage}, TesSUCCESS, entries, &mptTransferView{}, mptTransferRules(amendment.FeatureFixCleanup3_4_0))
-			if violation == nil || violation.Message != "MPToken issuance or holder changed" {
-				t.Fatalf("identity change: got %v", violation)
+			if violation != nil {
+				t.Fatalf("identity change with unchanged balance: got %v", violation)
+			}
+			after.MPTAmount = 1
+			entries[0].After = mustSerializeMPToken(t, &after)
+			violation = checkValidMPTTransfer(stubTx{txType: protocol.TxTypeLoanManage}, TesSUCCESS, entries, &mptTransferView{}, mptTransferRules(amendment.FeatureFixCleanup3_4_0))
+			if violation == nil || violation.Message != "orphaned MPToken balance changed" {
+				t.Fatalf("identity change with changed balance: got %v", violation)
 			}
 		})
 	}

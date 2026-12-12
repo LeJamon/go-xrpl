@@ -150,6 +150,18 @@ func TestSponsorshipTransferPreflightMatrix(t *testing.T) {
 		want ter.Result
 	}{
 		{"object create", func() *SponsorshipTransfer { return validObject(SponsorshipTransferFlagCreate) }, ter.TesSUCCESS},
+		{"object reassign to present-empty sponsor", func() *SponsorshipTransfer {
+			txn := validObject(SponsorshipTransferFlagReassign)
+			txn.Sponsor = ""
+			txn.SetPresentFields(map[string]bool{"Sponsor": true})
+			return txn
+		}, ter.TesSUCCESS},
+		{"end with present-empty sponsor", func() *SponsorshipTransfer {
+			txn := NewSponsorshipTransfer(account)
+			txn.SetFlags(SponsorshipTransferFlagEnd)
+			txn.SetPresentFields(map[string]bool{"Sponsor": true})
+			return txn
+		}, ter.TemMALFORMED},
 		{"no operation", func() *SponsorshipTransfer { return NewSponsorshipTransfer(account) }, ter.TemINVALID_FLAG},
 		{"multiple operations", func() *SponsorshipTransfer {
 			return validObject(SponsorshipTransferFlagCreate | SponsorshipTransferFlagEnd)
@@ -218,6 +230,24 @@ func TestSponsoredTargetOwnershipMatrix(t *testing.T) {
 			mustNoError(t, model.SetAccountValue(ownerID))
 			return sponsoredTarget{model: model, entryType: entry.TypeEscrow, ownerCount: 1, sponsorField: "Sponsor"}
 		}, true, "Sponsor", 1},
+		{"bytecode escrow", func() sponsoredTarget {
+			model := &entry.Escrow{}
+			mustNoError(t, model.SetAccountValue(ownerID))
+			model.SetBytecodeValue(make([]byte, 501))
+			return sponsoredTarget{model: model, entryType: entry.TypeEscrow, sponsorField: "Sponsor"}
+		}, true, "Sponsor", 2},
+		{"transaction proposal", func() sponsoredTarget {
+			model := &entry.TransactionProposal{}
+			mustNoError(t, model.SetOwnerValue(ownerID))
+			model.SetProposedTransaction(map[string]any{"TransactionType": "Payment"})
+			return sponsoredTarget{model: model, entryType: entry.TypeTransactionProposal, sponsorField: "Sponsor"}
+		}, true, "Sponsor", 5},
+		{"batch proposal", func() sponsoredTarget {
+			model := &entry.TransactionProposal{}
+			mustNoError(t, model.SetOwnerValue(ownerID))
+			model.SetProposedTransaction(map[string]any{"TransactionType": "Batch"})
+			return sponsoredTarget{model: model, entryType: entry.TypeTransactionProposal, sponsorField: "Sponsor"}
+		}, true, "Sponsor", 10},
 		{"payment channel", func() sponsoredTarget {
 			model := &entry.PayChannel{}
 			mustNoError(t, model.SetAccountValue(ownerID))
@@ -287,6 +317,9 @@ func TestSponsoredTargetOwnershipMatrix(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			target := test.make()
+			if !isSupportedObjectType(target.entryType) {
+				t.Fatalf("entry type %v cannot be sponsored", target.entryType)
+			}
 			if got := target.resolveOwner(ownerID, owner); got != test.wantOwner {
 				t.Fatalf("resolveOwner = %t, want %t", got, test.wantOwner)
 			}

@@ -21,7 +21,7 @@ import (
 // rejects an out-of-lifecycle call rather than nil-panic on o.ctx.
 //
 // The outbound-cap check below is best-effort: it is not atomic with
-// addPeer, so concurrent external Connect calls can briefly exceed
+// addPeerWithUsage, so concurrent external Connect calls can briefly exceed
 // MaxOutbound. Autoconnect-originated dials stay bounded by outboundSem;
 // this matters only for direct external callers driving many parallel
 // Connects.
@@ -119,6 +119,7 @@ func (o *Overlay) connectReservedContext(connectCtx context.Context, addr string
 	peer.SetConsensusControlEvents(o.consensusControlEvents)
 	peer.SetAcquisitionEvents(o.acquisitionEvents)
 	peer.SetManifestMessages(o.manifestMessages)
+	peer.SetManifestEnqueue(o.enqueueManifest)
 	peer.SetInboundReadBudget(o.inboundReadBudget)
 	peer.SetManifestSpoolDir(o.manifestSpoolDir)
 	peer.SetManifestPayloadLimit(o.cfg.MaxManifestPayload)
@@ -359,6 +360,16 @@ func (o *Overlay) Send(peerID PeerID, msg []byte) error {
 	return peer.Send(msg)
 }
 
+// SendRelayed sends a ledger reply using the relay-specific ordinary-queue
+// backpressure policy.
+func (o *Overlay) SendRelayed(peerID PeerID, msg []byte) error {
+	peer, ok := o.getPeer(peerID)
+	if !ok {
+		return ErrPeerNotFound
+	}
+	return peer.SendRelayed(msg)
+}
+
 // SendManifestFrames schedules a complete, chunked manifest snapshot for a
 // peer without consuming one ordinary send-queue slot per chunk.
 func (o *Overlay) SendManifestFrames(peerID PeerID, frames [][]byte) error {
@@ -409,112 +420,6 @@ func (o *Overlay) CheckTracking(validSeq uint32) {
 // Cluster returns the registry of cluster-trusted node identities
 // loaded from [cluster_nodes]. Always non-nil post-construction.
 func (o *Overlay) Cluster() *cluster.Registry { return o.cluster }
-
-// SetTxProvider installs the tx-blob lookup used by the tx-reduce-relay
-// reply path (handleGetObjectsMessage, otTRANSACTIONS). The provider
-// receives the requested 32-byte tx hash and returns (blob, true) when
-// the tx is in the open-ledger view. Wiring is optional — when nil the
-// reply path drops without charging, matching the pre-existing
-// "feature gated off" behaviour.
-func (o *Overlay) SetTxProvider(fn func(hash [32]byte) ([]byte, bool)) {
-	o.providersMu.Lock()
-	o.txProvider = fn
-	o.txRecordProvider = nil
-	o.providersMu.Unlock()
-}
-
-func (o *Overlay) txProviderSnapshot() func(hash [32]byte) ([]byte, bool) {
-	o.providersMu.RLock()
-	defer o.providersMu.RUnlock()
-	return o.txProvider
-}
-
-// SetTxRecordProvider installs the authoritative transaction-cache lookup for
-// tx-reduce-relay. Unlike SetTxProvider, this provider may return transactions
-// held by the transaction queue and carries their status/deferred state.
-func (o *Overlay) SetTxRecordProvider(fn func(hash [32]byte) (TxRecord, bool)) {
-	o.providersMu.Lock()
-	o.txRecordProvider = fn
-	o.txProvider = nil
-	o.providersMu.Unlock()
-}
-
-func (o *Overlay) txRecordProviderSnapshot() func(hash [32]byte) (TxRecord, bool) {
-	o.providersMu.RLock()
-	defer o.providersMu.RUnlock()
-	return o.txRecordProvider
-}
-
-// SetNodeObjectProvider installs the node-store lookup used by the
-// generic TMGetObjectByHash serve path (handleGetObjectsMessage →
-// serveGetObjects). The provider receives a requested 32-byte content
-// hash and returns (blob, true) when the object is present in the local
-// node store. Wiring is optional — when nil the serve path drops
-// without charging, matching an overlay deployed without a backing
-// store.
-func (o *Overlay) SetNodeObjectProvider(fn func(hash [32]byte) ([]byte, bool)) {
-	o.providersMu.Lock()
-	o.nodeObjectProvider = fn
-	o.providersMu.Unlock()
-}
-
-func (o *Overlay) nodeObjectProviderSnapshot() func(hash [32]byte) ([]byte, bool) {
-	o.providersMu.RLock()
-	defer o.providersMu.RUnlock()
-	return o.nodeObjectProvider
-}
-
-// SetOpenLedgerHashesProvider installs the legacy open-ledger hash snapshot
-// reader. Per-peer deferred queues now drive periodic TMHaveTransactions
-// emission; this hook remains available to embedded callers that use it for
-// diagnostics.
-func (o *Overlay) SetOpenLedgerHashesProvider(fn func() [][32]byte) {
-	o.providersMu.Lock()
-	o.openLedgerHashesProvider = fn
-	o.providersMu.Unlock()
-}
-
-func (o *Overlay) openLedgerHashesProviderSnapshot() func() [][32]byte {
-	o.providersMu.RLock()
-	defer o.providersMu.RUnlock()
-	return o.openLedgerHashesProvider
-}
-
-// SetClusterFeeSink installs the callback invoked from handleClusterMessage
-// with the median cluster LoadFee whenever a TMCluster frame refreshes
-// the registry. Wiring is optional — when nil the inbound handler
-// skips the median computation. Guarded by providersMu like the other
-// provider setters: the server wires this after Overlay.Run has already
-// launched, so a TMCluster frame arriving during startup reads it
-// concurrently on the event loop.
-func (o *Overlay) SetClusterFeeSink(fn func(fee uint32)) {
-	o.providersMu.Lock()
-	o.clusterFeeSink = fn
-	o.providersMu.Unlock()
-}
-
-func (o *Overlay) clusterFeeSinkSnapshot() func(fee uint32) {
-	o.providersMu.RLock()
-	defer o.providersMu.RUnlock()
-	return o.clusterFeeSink
-}
-
-// SetLocalLoadFeeProvider installs the reader that supplies our own LoadFee
-// and validated-ledger age for the outbound TMCluster gossip self-entry.
-// nil-safe — sendClusterUpdate falls back to 0 when unwired. Guarded by
-// providersMu: read concurrently by the maintenance loop's sendClusterUpdate
-// while the server wires it after Run has launched.
-func (o *Overlay) SetLocalLoadFeeProvider(fn func() (uint32, time.Duration)) {
-	o.providersMu.Lock()
-	o.localLoadFeeProvider = fn
-	o.providersMu.Unlock()
-}
-
-func (o *Overlay) localLoadFeeProviderSnapshot() func() (uint32, time.Duration) {
-	o.providersMu.RLock()
-	defer o.providersMu.RUnlock()
-	return o.localLoadFeeProvider
-}
 
 // clusterFeeWindow is the freshness threshold for cluster-fee median
 // inclusion — entries reporting older than this are dropped before the
@@ -597,16 +502,8 @@ func (o *Overlay) IsValidatorSquelchedOnPeer(peerID PeerID, validator []byte) bo
 	return !peer.ExpireSquelch(validator)
 }
 
-// addPeer adds a peer to the overlay and binds a resource.Consumer to
-// it. The Consumer's key (IP for inbound, host:port for outbound)
-// persists in the manager after disconnect, so a misbehaving peer that
-// reconnects from the same address inherits its prior balance — this
-// is what enables charge-based blacklisting.
-func (o *Overlay) addPeer(peer *Peer) error {
-	return o.addPeerWithUsage(peer, nil)
-}
-
 func (o *Overlay) addPeerWithUsage(peer *Peer, usage *resource.Consumer) error {
+	peer.clusterMember = func() bool { return o.isClusterPeer(peer) }
 	if o.cluster != nil {
 		if member, ok := o.cluster.Member(peer.RemotePublicKeyBytes()); ok {
 			peer.resourceGossipOrigin(member.Name)
@@ -841,25 +738,26 @@ func (o *Overlay) bumpPeerDisconnectCharges() {
 	o.peerDisconnectsCharges.Add(1)
 }
 
-// ShouldShedLedgerRequest reports whether a ledger-BODY request from
-// peerID should be dropped under load. Two gates:
-//   - the peer's send queue is at/over the drop threshold (applies to
-//     every peer, cluster included); or
-//   - the local node is fee-loaded AND the peer is not a cluster member.
-//
-// loadedLocal is supplied by the caller (LoadFeeTrack.IsLoadedLocal())
-// to keep the overlay free of a fee-track dependency. tx-set candidate
-// (liTS_CANDIDATE) requests must never be passed here — consensus
-// liveness depends on them never being shed.
+// ShouldShedLedgerRequest checks queue pressure for all ledger-body requests and
+// local load for peers outside the cluster. Candidate requests use ShouldShedRelayedLedgerData.
 func (o *Overlay) ShouldShedLedgerRequest(peerID PeerID, loadedLocal bool) bool {
 	peer, ok := o.getPeer(peerID)
 	if !ok {
 		return false
 	}
-	if peer.SendQueueLen() >= peerSendQueueDropThreshold {
+	if peer.sendQueueBusy() {
 		return true
 	}
 	return loadedLocal && !o.isClusterPeer(peer)
+}
+
+// ShouldShedRelayedLedgerData reports whether the peer's queue is busy for a
+// relayed ledger reply or a tx set serve. Candidate data is exempt from the
+// frame-count gate but shares the uncompressed-byte threshold with ordinary
+// ledger replies.
+func (o *Overlay) ShouldShedRelayedLedgerData(peerID PeerID, candidate bool) bool {
+	peer, ok := o.getPeer(peerID)
+	return ok && peer.outbound.relayedBusy(candidate)
 }
 
 func (o *Overlay) isClusterPeer(peer *Peer) bool {

@@ -141,7 +141,7 @@ func issue2072AwaitWorkResult(t *testing.T, work *acquisitionWorkLane) acquisiti
 	select {
 	case result := <-work.results():
 		return result
-	case <-time.After(3 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("acquisition work did not return a result")
 		return acquisitionWorkResult{}
 	}
@@ -152,9 +152,7 @@ func issue2072NewRouter(t *testing.T, base shamap.Family, memoryLimit uint64) (*
 	svc := newTestLedgerService(t)
 	t.Cleanup(svc.Stop)
 	a, _ := newRecordingAdaptor(t, svc)
-	r := newTestRouter(nil, a, nil)
-	r.SetAcquisitionFamily(base)
-	r.SetAcquisitionMemoryLimit(memoryLimit)
+	r := newTestRouter(nil, a, nil, withAcquisitionFamily(base), withAcquisitionMemory(shamap.NewAcquisitionBudget(memoryLimit)))
 	work, stop := r.catchupReplay.startAcquisitionWork(t.Context())
 	return r, a, svc, work, stop
 }
@@ -188,7 +186,7 @@ func TestRouterIssue2072LedgerBuiltRetiresPausedTransactionOnlyAcquisition(t *te
 	require.True(t, r.handleInboundLedgerData(acquisition, issue2072LedgerData(fixture), 7))
 	select {
 	case <-paused.entered:
-	case <-time.After(3 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("verified-node persistence did not reach the paused family")
 	}
 	snapshot := acquisition.Snapshot()
@@ -196,8 +194,8 @@ func TestRouterIssue2072LedgerBuiltRetiresPausedTransactionOnlyAcquisition(t *te
 	require.True(t, snapshot.HaveHeader)
 
 	// Exercise the local-ledger-built retirement callback while persistence is paused.
-	require.NotNil(t, a.onLedgerBuilt)
-	a.onLedgerBuilt(fixture.seq, fixture.hash)
+	require.NotNil(t, a.events.ledgerBuilt)
+	a.events.ledgerBuilt(fixture.seq, fixture.hash)
 	replacement := inbound.New(fixture.hash, fixture.seq, 8, logger)
 	r.catchupReplay.fetchTracker.Track(replacement)
 	defer func() {
@@ -207,7 +205,7 @@ func TestRouterIssue2072LedgerBuiltRetiresPausedTransactionOnlyAcquisition(t *te
 	select {
 	case err := <-paused.returned:
 		require.Error(t, err)
-	case <-time.After(3 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("late StoreBatch did not return after scope retirement")
 	}
 	stored := paused.storedEntries()

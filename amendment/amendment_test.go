@@ -9,8 +9,6 @@ import (
 	"encoding/hex"
 	"slices"
 	"testing"
-
-	"github.com/LeJamon/go-xrpl/crypto/mptcrypto"
 )
 
 func TestFeatureID(t *testing.T) {
@@ -144,8 +142,8 @@ func TestFeatureRegistry(t *testing.T) {
 	if nftV1 == nil {
 		t.Fatal("NonFungibleTokensV1 feature not found")
 	}
-	if nftV1.Vote != VoteObsolete {
-		t.Error("NonFungibleTokensV1 should be obsolete")
+	if nftV1.IsSupported() || nftV1.Vote != VoteDefaultNo {
+		t.Error("NonFungibleTokensV1 should be unsupported and default no")
 	}
 }
 
@@ -205,16 +203,11 @@ func TestConfidentialTransferFeatureRegistration(t *testing.T) {
 	if confidential == nil {
 		t.Fatal("ConfidentialTransfer feature not found")
 	}
-	wantSupported := mptcrypto.Available()
-	wantSupport := SupportedNo
-	if wantSupported {
-		wantSupport = SupportedYes
+	if confidential.Supported != SupportedYes || confidential.Vote != VoteDefaultNo {
+		t.Errorf("ConfidentialTransfer support/vote = (%v, %v), want (SupportedYes, VoteDefaultNo)", confidential.Supported, confidential.Vote)
 	}
-	if confidential.Supported != wantSupport || confidential.Vote != VoteDefaultNo {
-		t.Errorf("ConfidentialTransfer support/vote = (%v, %v), want (%v, VoteDefaultNo)", confidential.Supported, confidential.Vote, wantSupport)
-	}
-	if got := AllSupportedRules().Enabled(FeatureConfidentialTransfer); got != wantSupported {
-		t.Errorf("ConfidentialTransfer all-supported state = %v, want %v", got, wantSupported)
+	if !AllSupportedRules().Enabled(FeatureConfidentialTransfer) {
+		t.Error("ConfidentialTransfer must be enabled by the all-supported preset")
 	}
 	foundSupported := false
 	for _, supported := range SupportedFeatures() {
@@ -223,30 +216,30 @@ func TestConfidentialTransferFeatureRegistration(t *testing.T) {
 			break
 		}
 	}
-	if foundSupported != wantSupported {
-		t.Errorf("ConfidentialTransfer SupportedFeatures membership = %v, want %v", foundSupported, wantSupported)
+	if !foundSupported {
+		t.Error("ConfidentialTransfer must be listed among supported features")
 	}
 	table := NewTable()
-	if table.IsSupported(FeatureConfidentialTransfer) != wantSupported {
-		t.Errorf("ConfidentialTransfer table support = %v, want %v", table.IsSupported(FeatureConfidentialTransfer), wantSupported)
+	if !table.IsSupported(FeatureConfidentialTransfer) {
+		t.Error("ConfidentialTransfer must be supported by a new table")
 	}
 	if slices.Contains(table.Desired(), FeatureConfidentialTransfer) {
 		t.Error("default-no ConfidentialTransfer was desired without an explicit upvote")
 	}
 	table.UpVote(FeatureConfidentialTransfer)
-	if got := slices.Contains(table.Desired(), FeatureConfidentialTransfer); got != wantSupported {
-		t.Errorf("upvoted ConfidentialTransfer desired state = %v, want %v", got, wantSupported)
+	if !slices.Contains(table.Desired(), FeatureConfidentialTransfer) {
+		t.Error("upvoted ConfidentialTransfer must be desired")
 	}
 	table.Enable(FeatureConfidentialTransfer)
-	if got := table.HasUnsupportedEnabled(); got != !wantSupported {
-		t.Errorf("ConfidentialTransfer enabled table unsupported state = %v, want %v", got, !wantSupported)
+	if table.HasUnsupportedEnabled() {
+		t.Error("supported ConfidentialTransfer must not be marked unsupported")
 	}
-	if got := slices.Contains(table.UnsupportedEnabledIDs(), FeatureConfidentialTransfer); got != !wantSupported {
-		t.Errorf("ConfidentialTransfer unsupported-enabled state = %v, want %v", got, !wantSupported)
+	if slices.Contains(table.UnsupportedEnabledIDs(), FeatureConfidentialTransfer) {
+		t.Error("supported ConfidentialTransfer must not be listed as unsupported")
 	}
 	table.DoValidatedLedger(1, map[[32]byte]bool{FeatureConfidentialTransfer: true}, nil)
-	if got := table.IsBlocked(); got != !wantSupported {
-		t.Errorf("ConfidentialTransfer validated table blocked state = %v, want %v", got, !wantSupported)
+	if table.IsBlocked() {
+		t.Error("supported ConfidentialTransfer must not block a validated table")
 	}
 }
 
@@ -345,6 +338,22 @@ func TestRetiredFeaturesVoteObsolete(t *testing.T) {
 		if !f.IsObsolete() {
 			t.Errorf("retired feature %s IsObsolete() should be true", f.Name)
 		}
+	}
+}
+
+func TestObsoleteBridgeAmendments(t *testing.T) {
+	for _, id := range [][32]byte{FeatureXChainBridge, FeatureFixXChainRewardRounding} {
+		f := FeatureByID(id)
+		t.Run(f.Name, func(t *testing.T) {
+			table := NewTable()
+			table.UpVote(id)
+			if slices.Contains(table.Desired(), id) {
+				t.Fatal("explicit upvote proposed an obsolete amendment")
+			}
+			if !table.IsSupported(id) || GenesisRules().Enabled(id) || !NewRules([][32]byte{id}).Enabled(id) {
+				t.Fatal("bridge amendment must follow the ledger's enabled set")
+			}
+		})
 	}
 }
 
@@ -564,8 +573,8 @@ func TestFeatureHelperMethods(t *testing.T) {
 	if nftV1 == nil {
 		t.Fatal("NonFungibleTokensV1 feature not found")
 	}
-	if !nftV1.IsObsolete() {
-		t.Error("NonFungibleTokensV1.IsObsolete() should return true")
+	if nftV1.IsObsolete() || nftV1.IsSupported() {
+		t.Error("NonFungibleTokensV1 should be unsupported, not obsolete")
 	}
 }
 
@@ -661,7 +670,7 @@ func TestAllExpectedFeaturesExist(t *testing.T) {
 		"Escrow",
 		"EnforceInvariants",
 		"FlowCross",
-		// Obsolete
+		// Unsupported NonFungibleTokensV1_1 predecessor
 		"NonFungibleTokensV1",
 		"CryptoConditionsSuite",
 	}

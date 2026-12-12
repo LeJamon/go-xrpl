@@ -14,7 +14,7 @@ import (
 )
 
 func TestRouterTransactionDecodeFailuresSelectInvalidData(t *testing.T) {
-	router := newTestRouter(&mockEngine{}, newTestAdaptor(t), nil)
+	router := newRouterFixture(t, withEngine(&mockEngine{})).router
 
 	direct := router.handleTransaction(&peermanagement.InboundMessage{
 		PeerID:  1,
@@ -37,7 +37,7 @@ func TestRouterTransactionDecodeFailuresSelectInvalidData(t *testing.T) {
 }
 
 func TestRouterMixedTransactionElementsClassifyIndependently(t *testing.T) {
-	router := newTestRouter(&mockEngine{}, newTestAdaptor(t), nil)
+	router := newRouterFixture(t, withEngine(&mockEngine{})).router
 	parsed, err := tx.ParseFromBinary(routerSignedPaymentWithMemo(t, ""))
 	require.NoError(t, err)
 	parsed.GetCommon().TxnSignature = "DEADBEEF"
@@ -77,7 +77,8 @@ func TestRouterMixedTransactionElementsClassifyIndependently(t *testing.T) {
 }
 
 func TestRouterTransactionPanicMarksAdmittedTransactionBad(t *testing.T) {
-	router, sender := makeRouterWithBadDataRecorder(t)
+	f := newRouterFixture(t, withReplaySupport(), withUNL())
+	router := f.router
 	blob := routerSignedPaymentWithMemo(t, "")
 	pending, err := openledger.ParsePendingTx(blob)
 	require.NoError(t, err)
@@ -93,8 +94,8 @@ func TestRouterTransactionPanicMarksAdmittedTransactionBad(t *testing.T) {
 	shouldProcess, bad := router.txSeen.claim(pending.Hash, 8)
 	require.False(t, shouldProcess)
 	require.True(t, bad)
-	calls := sender.getBadDataCalls()
+	calls := f.net.calls("IncPeerBadData")
 	require.Len(t, calls, 1)
-	require.Equal(t, uint64(7), calls[0].peerID)
+	require.Equal(t, uint64(7), calls[0].peer)
 	require.Equal(t, "panic-transaction", calls[0].reason)
 }

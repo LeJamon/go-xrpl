@@ -4,18 +4,18 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger"
-	"github.com/LeJamon/go-xrpl/internal/ledger/service"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 )
 
 type noValidatedLedgerInfoService struct {
-	info service.ServerInfo
+	info query.ServerInfo
 }
 
 func (s noValidatedLedgerInfoService) GetValidatedLedger() *ledger.Ledger {
 	return nil
 }
 
-func (s noValidatedLedgerInfoService) GetServerInfo() service.ServerInfo {
+func (s noValidatedLedgerInfoService) GetServerInfo() query.ServerInfo {
 	return s.info
 }
 
@@ -32,7 +32,7 @@ func TestLedgerInfoAdapterWithoutValidatedLedger(t *testing.T) {
 		{name: "syncing needs network ledger", serverState: "syncing", needsNetwork: true, completeLedgers: "1-2"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			info := (&ledgerInfoAdapter{ledgerService: noValidatedLedgerInfoService{info: service.ServerInfo{
+			info := (&ledgerInfoAdapter{ledgerService: noValidatedLedgerInfoService{info: query.ServerInfo{
 				ServerState:        test.serverState,
 				NeedsNetworkLedger: test.needsNetwork,
 				CompleteLedgers:    test.completeLedgers,

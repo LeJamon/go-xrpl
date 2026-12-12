@@ -44,25 +44,6 @@ type rpcSubMetrics struct {
 	capacityRejects  atomic.Uint64
 }
 
-type rpcSubMetricsSnapshot struct {
-	Queued           uint64
-	Dropped          uint64
-	DeliveryFailures uint64
-	CapacityRejects  uint64
-}
-
-func (m *rpcSubMetrics) snapshot() rpcSubMetricsSnapshot {
-	if m == nil {
-		return rpcSubMetricsSnapshot{}
-	}
-	return rpcSubMetricsSnapshot{
-		Queued:           m.queued.Load(),
-		Dropped:          m.dropped.Load(),
-		DeliveryFailures: m.deliveryFailures.Load(),
-		CapacityRejects:  m.capacityRejects.Load(),
-	}
-}
-
 // rpcSubMetricMilestone keeps runtime telemetry useful without emitting one
 // log record for every event on a busy subscription. The first observation
 // and powers of two provide an inexpensive cumulative signal as pressure
@@ -184,34 +165,43 @@ func (r *urlSubscriptionRegistry) Subscribe(ctx *types.RpcContext, request types
 		return nil, rpcErr
 	}
 
+	var history *preparedAccountHistorySubscribe
+	historyReserved := false
+	historyApplied := false
 	fail := func(rpcErr *rpcerrors.RpcError) (map[string]any, *rpcerrors.RpcError) {
+		if historyReserved && !historyApplied {
+			r.manager.RemoveAccountHistory(lookup.sub.registration, history.account)
+		}
 		r.mu.Unlock()
 		return nil, rpcErr
 	}
-	prefix := request.WithoutBooks().WithoutAccountHistory()
-	scope := r.manager.NewRequestScope()
+	prefix := request.WithoutBooks().WithoutAccountHistory().WithoutMPTIssuances()
+	scope := newSubscriptionRequestScope(r.manager, ctx)
 	if rpcErr := r.manager.HandleSubscribeScoped(lookup.sub.registration, scope, prefix, true); rpcErr != nil {
 		return fail(rpcErr)
 	}
-	history, rpcErr := prepareAccountHistorySubscribe(ctx, request)
+	history, rpcErr = prepareAccountHistorySubscribe(ctx, request)
 	if rpcErr != nil {
 		return fail(rpcErr)
 	}
 	if rpcErr := history.validate(lookup.sub.conn); rpcErr != nil {
 		return fail(rpcErr)
 	}
-	history.apply(lookup.sub.conn)
-	if rpcErr := applyRequestBooks(request, func(bookRequest types.SubscriptionRequest) *rpcerrors.RpcError {
-		bookRequest.ApiVersion = request.ApiVersion
-		if rpcErr := r.manager.HandleSubscribeScoped(lookup.sub.registration, scope, bookRequest, true); rpcErr != nil {
-			return rpcErr
+	if history != nil {
+		if rpcErr := r.manager.ReserveAccountHistory(lookup.sub.registration, history.account); rpcErr != nil {
+			return fail(rpcErr)
 		}
-		setSubscriptionLoadCost(ctx, bookRequest)
-		return nil
-	}); rpcErr != nil {
+		historyReserved = true
+	}
+	history.apply(lookup.sub.conn)
+	historyApplied = history != nil
+	if rpcErr := r.manager.HandleSubscribeBooksScoped(lookup.sub.registration, scope, request.OnlyBooks()); rpcErr != nil {
 		return fail(rpcErr)
 	}
 	result := buildSubscribeAckSampled(r.ledgerInfoProvider, ctx, request, serverState)
+	if rpcErr := r.manager.HandleSubscribeScoped(lookup.sub.registration, scope, request.OnlyMPTIssuances(), true); rpcErr != nil {
+		return fail(rpcErr)
+	}
 	if history != nil {
 		result["warning"] = accountHistoryWarning
 	}
@@ -237,8 +227,8 @@ func (r *urlSubscriptionRegistry) Unsubscribe(ctx *types.RpcContext, request typ
 		r.mu.Unlock()
 		return map[string]any{}, nil
 	}
-	prefix := request.WithoutBooks().WithoutAccountHistory()
-	scope := r.manager.NewRequestScope()
+	prefix := request.WithoutBooks().WithoutAccountHistory().WithoutMPTIssuances()
+	scope := newSubscriptionRequestScope(r.manager, ctx)
 	if rpcErr := r.manager.HandleUnsubscribeScoped(sub.registration, scope, prefix); rpcErr != nil {
 		r.mu.Unlock()
 		return nil, rpcErr
@@ -249,9 +239,16 @@ func (r *urlSubscriptionRegistry) Unsubscribe(ctx *types.RpcContext, request typ
 		return nil, rpcErr
 	}
 	history.apply(sub.conn)
+	if history != nil && history.service != nil && !history.historyOnly {
+		r.manager.RemoveAccountHistory(sub.registration, history.account)
+	}
 	if rpcErr := applyRequestBooks(request, func(bookRequest types.SubscriptionRequest) *rpcerrors.RpcError {
 		return r.manager.HandleUnsubscribeScoped(sub.registration, scope, bookRequest)
 	}); rpcErr != nil {
+		r.mu.Unlock()
+		return nil, rpcErr
+	}
+	if rpcErr := r.manager.HandleUnsubscribeScoped(sub.registration, scope, request.OnlyMPTIssuances()); rpcErr != nil {
 		r.mu.Unlock()
 		return nil, rpcErr
 	}

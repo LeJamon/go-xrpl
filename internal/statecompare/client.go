@@ -191,7 +191,7 @@ func (c *Client) Transactions(ctx context.Context, snapshot *LedgerSnapshot) ([]
 		return nil, errors.New("statecompare: nil ledger snapshot")
 	}
 	if !snapshot.hasBlob {
-		return nil, fmt.Errorf("ledger %d has no transaction blob: %w", snapshot.LedgerIndex, errNotFound)
+		return nil, fmt.Errorf("ledger %d has no transaction blob: %w", snapshot.LedgerIndex, ErrNotFound)
 	}
 	kind, _, err := parseBlobKey(snapshot.blobKey)
 	if err != nil {
@@ -364,7 +364,7 @@ func validateTransactions(ctx context.Context, records []txRecord, snapshot *Led
 }
 
 func validateCanonicalObject(blob []byte) error {
-	decoded, err := binarycodec.DecodeBytes(blob)
+	decoded, err := binarycodec.DecodeLedgerFields(blob)
 	return validateCanonicalDecodedObject(blob, decoded, err)
 }
 

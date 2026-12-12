@@ -4,13 +4,12 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
-	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestReplayFallbackHistoryBoundsActiveGenericAcquisitions(t *testing.T) {
-	r := newTestRouter(nil, newTestAdaptor(t), make(chan *peermanagement.InboundMessage, 1))
+	r := newRouterFixture(t).router
 	c := r.catchupReplay
 	c.acquisitionMu.Lock()
 	c.consensusRecovery.targetHash = [32]byte{0xF1, 0}
@@ -41,7 +40,7 @@ func TestReplayFallbackHistoryBoundsActiveGenericAcquisitions(t *testing.T) {
 	assert.False(t, joined.TransactionOnly())
 	require.ErrorContains(t, c.startReplayDeltaAcquisition(evicted.Seq(), evicted.Hash(), 1, nil), "requires full-state acquisition")
 	assert.False(t, c.replayer.Has(evicted.Hash()))
-	c.acquisitionMu.Unlock()
+	c.unlockAcquisition()
 
 	_, _, removed := c.removeInboundAcquisitionWithSession(evicted, evicted.Snapshot(), false)
 	require.True(t, removed)
@@ -53,7 +52,7 @@ func TestReplayFallbackHistoryBoundsActiveGenericAcquisitions(t *testing.T) {
 	require.NotNil(t, retried)
 	require.NotSame(t, evicted, retried)
 	assert.False(t, retried.TransactionOnly())
-	c.acquisitionMu.Unlock()
+	c.unlockAcquisition()
 
 	canceled := active[3]
 	require.True(t, canceled.FullStateRequired())
@@ -67,7 +66,7 @@ func TestReplayFallbackHistoryBoundsActiveGenericAcquisitions(t *testing.T) {
 }
 
 func TestReplayFallbackRetirementDoesNotRestoreCompletedReplacement(t *testing.T) {
-	r := newTestRouter(nil, newTestAdaptor(t), make(chan *peermanagement.InboundMessage, 1))
+	r := newRouterFixture(t).router
 	c := r.catchupReplay
 	hash := [32]byte{0xF2}
 	old := inbound.NewGeneric(hash, 100, 1, serveTestLogger())
@@ -91,7 +90,7 @@ func TestReplayFallbackRetirementDoesNotRestoreCompletedReplacement(t *testing.T
 }
 
 func TestReplayFallbackClearRetainsActiveRequirement(t *testing.T) {
-	r := newTestRouter(nil, newTestAdaptor(t), make(chan *peermanagement.InboundMessage, 1))
+	r := newRouterFixture(t).router
 	c := r.catchupReplay
 	hash := [32]byte{0xF3}
 	il := inbound.NewGeneric(hash, 100, 1, serveTestLogger())

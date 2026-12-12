@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
+	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 )
 
@@ -105,6 +106,10 @@ type RpcContext struct {
 	Dispatcher MethodDispatcher
 	// URLSubscriptions is the transport-owned RPCSub registry, when enabled.
 	URLSubscriptions URLSubscriptionService
+	// DisabledPublicRPCs contains method names hidden from non-admin callers.
+	// The map is immutable after server construction and is shared by request
+	// contexts without copying.
+	DisabledPublicRPCs map[string]struct{}
 	// LoadCost is the resource charge selected while handling the request.
 	// Dispatch initializes it to the reference cost; handlers raise it only
 	// after reaching the equivalent rippled work boundary.
@@ -119,6 +124,15 @@ type RpcContext struct {
 	// the top-level warning:"load" field, mirroring rippled's
 	// `if (consumer.warn()) jr[warning] = load`.
 	LoadWarning bool
+}
+
+// ChargeAdditional accounts for work separately from the request's final load charge.
+func (c *RpcContext) ChargeAdditional(fee resource.Charge) {
+	if c.ResourceAdmission != nil {
+		c.ResourceAdmission.Charge(fee, "")
+	} else {
+		c.ResourceConsumer.Charge(fee, "")
+	}
 }
 
 // Method handler interface - all RPC methods implement this
@@ -322,6 +336,9 @@ const (
 	SubPeerStatus           SubscriptionType = "peer_status"
 	SubServer               SubscriptionType = "server"
 	SubConsensus            SubscriptionType = "consensus"
+
+	// SubMPTIssuances keys per-issuance subscriptions; it is not a stream.
+	SubMPTIssuances SubscriptionType = "mpt_issuances"
 )
 
 // Subscription request structure
@@ -332,6 +349,7 @@ type SubscriptionRequest struct {
 	RTAccounts       []string                           `json:"rt_accounts,omitempty"`
 	AccountHistory   *AccountHistorySubscriptionRequest `json:"account_history_tx_stream,omitempty"`
 	Books            []BookRequest                      `json:"books,omitempty"`
+	MPTIssuances     []string                           `json:"mpt_issuances,omitempty"`
 	URL              string                             `json:"url,omitempty"`
 	URLUsername      string                             `json:"url_username,omitempty"`
 	URLPassword      string                             `json:"url_password,omitempty"`
@@ -363,6 +381,7 @@ type wireSubscriptionArrays struct {
 	rtAccounts       json.RawMessage
 	accountHistory   json.RawMessage
 	books            json.RawMessage
+	mptIssuances     json.RawMessage
 	url              json.RawMessage
 	username         json.RawMessage
 	password         json.RawMessage
@@ -379,6 +398,7 @@ type WireSubscriptionArrays struct {
 	RTAccounts       json.RawMessage
 	AccountHistory   json.RawMessage
 	Books            json.RawMessage
+	MPTIssuances     json.RawMessage
 }
 
 // WireArrays returns the raw array-field JSON captured by UnmarshalJSON.
@@ -394,6 +414,7 @@ func (r *SubscriptionRequest) WireArrays() WireSubscriptionArrays {
 		RTAccounts:       r.wire.rtAccounts,
 		AccountHistory:   r.wire.accountHistory,
 		Books:            r.wire.books,
+		MPTIssuances:     r.wire.mptIssuances,
 	}
 }
 
@@ -421,6 +442,39 @@ func (r SubscriptionRequest) WithoutBooks() SubscriptionRequest {
 	return r
 }
 
+// WithoutMPTIssuances returns a copy that preserves every wire field except
+// mpt_issuances.
+func (r SubscriptionRequest) WithoutMPTIssuances() SubscriptionRequest {
+	r.MPTIssuances = nil
+	if r.wire != nil {
+		wire := *r.wire
+		wire.mptIssuances = nil
+		r.wire = &wire
+	}
+	return r
+}
+
+// OnlyBooks returns a request carrying nothing but books. It preserves the
+// raw wire array so the subscription parser can reject malformed entries before
+// mutating the manager.
+func (r SubscriptionRequest) OnlyBooks() SubscriptionRequest {
+	only := SubscriptionRequest{Books: r.Books, ApiVersion: r.ApiVersion}
+	if r.wire != nil {
+		only.wire = &wireSubscriptionArrays{books: r.wire.books}
+	}
+	return only
+}
+
+// OnlyMPTIssuances returns a request carrying nothing but mpt_issuances, which
+// subscribe and unsubscribe handle after every other field.
+func (r SubscriptionRequest) OnlyMPTIssuances() SubscriptionRequest {
+	only := SubscriptionRequest{MPTIssuances: r.MPTIssuances, ApiVersion: r.ApiVersion}
+	if r.wire != nil {
+		only.wire = &wireSubscriptionArrays{mptIssuances: r.wire.mptIssuances}
+	}
+	return only
+}
+
 // UnmarshalJSON captures the raw JSON of shape-sensitive fields before
 // decoding the typed fields, so the subscription manager can apply rippled's
 // per-field, per-shape error codes — a typed slice cannot tell an absent field
@@ -442,6 +496,7 @@ func (r *SubscriptionRequest) UnmarshalJSON(data []byte) error {
 			rtAccounts:       m["rt_accounts"],
 			accountHistory:   m["account_history_tx_stream"],
 			books:            m["books"],
+			mptIssuances:     m["mpt_issuances"],
 			url:              m["url"],
 			username:         m["username"],
 			password:         m["password"],
@@ -453,6 +508,7 @@ func (r *SubscriptionRequest) UnmarshalJSON(data []byte) error {
 	_ = json.Unmarshal(m["rt_accounts"], &r.RTAccounts)
 	_ = json.Unmarshal(m["account_history_tx_stream"], &r.AccountHistory)
 	_ = json.Unmarshal(m["books"], &r.Books)
+	_ = json.Unmarshal(m["mpt_issuances"], &r.MPTIssuances)
 	_ = json.Unmarshal(m["url"], &r.URL)
 	_ = json.Unmarshal(m["url_username"], &r.URLUsername)
 	_ = json.Unmarshal(m["url_password"], &r.URLPassword)
@@ -629,6 +685,33 @@ type LedgerInfoProvider interface {
 	GetCurrentLedgerInfo() *LedgerSubscribeInfo
 }
 
+type SmartEscrowFields struct {
+	GasLimit          *uint32 `json:"gas_limit,omitempty"`
+	BytecodeSizeLimit *uint32 `json:"bytecode_size_limit,omitempty"`
+	GasPrice          *uint32 `json:"gas_price,omitempty"`
+}
+
+func LedgerSmartEscrowFields(fees *drops.SmartEscrowFees) SmartEscrowFields {
+	if fees == nil {
+		return SmartEscrowFields{}
+	}
+	return SmartEscrowFields{
+		GasLimit: &fees.GasLimit, BytecodeSizeLimit: &fees.BytecodeSizeLimit, GasPrice: &fees.GasPrice,
+	}
+}
+
+func (f SmartEscrowFields) AddTo(result map[string]any) {
+	if f.GasLimit != nil {
+		result["gas_limit"] = *f.GasLimit
+	}
+	if f.BytecodeSizeLimit != nil {
+		result["bytecode_size_limit"] = *f.BytecodeSizeLimit
+	}
+	if f.GasPrice != nil {
+		result["gas_price"] = *f.GasPrice
+	}
+}
+
 // LedgerSubscribeInfo contains ledger info returned in the subscribe
 // response for the `ledger` stream. Field set mirrors rippled's
 // subLedger ack (NetworkOPs::subLedger): fee_ref is emitted only when
@@ -637,6 +720,7 @@ type LedgerInfoProvider interface {
 // The per-ledger streamed event uses LedgerCloseEvent and carries
 // additional fields (txn_count, etc.).
 type LedgerSubscribeInfo struct {
+	SmartEscrowFields
 	// LedgerAvailable is false while the server has no validated ledger. In
 	// that state subLedger still emits validated_ledgers when its independent
 	// operating-mode gate allows it, but must omit all fields derived from a

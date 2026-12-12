@@ -9,6 +9,7 @@ import (
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	"github.com/LeJamon/go-xrpl/internal/tx/proposal"
 	"github.com/LeJamon/go-xrpl/internal/tx/sign"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
@@ -66,6 +67,14 @@ func (e *Engine) preclaimWithCause(tx txcore.Transaction, txHash [32]byte) (resu
 	if result := e.checkSeqProxy(common, accountID, account); result != ter.TesSUCCESS {
 		return result, nil
 	}
+	if result := e.checkTicketProposal(tx); result != ter.TesSUCCESS {
+		return result, nil
+	}
+	if tx.TxType() == txcore.TypeBatch && e.config.IsViewOpen() && e.rules().Enabled(amendment.FeatureFixCleanup3_5_0) {
+		if result, err := e.checkBatchInnerSequences(tx); result != ter.TesSUCCESS {
+			return result, err
+		}
+	}
 	if result := e.checkPriorTxAndLastLedger(common, account, txHash); result != ter.TesSUCCESS {
 		return result, nil
 	}
@@ -81,8 +90,11 @@ func (e *Engine) preclaimWithCause(tx txcore.Transaction, txHash [32]byte) (resu
 	// (terINSUF_FEE_B, ...) may precede the signature check, which would risk
 	// charging a fee on an unauthorized transaction.
 	// Reference: rippled applySteps.cpp invoke_preclaim (PR #6192).
-	if result := e.checkSign(tx, common); result != ter.TesSUCCESS {
+	if result := e.checkSign(tx, common, account); result != ter.TesSUCCESS {
 		return result, nil
+	}
+	if result, err := e.checkCounterSign(tx, common); result != ter.TesSUCCESS {
+		return result, err
 	}
 	// checkBatchSign is part of the signature stage (rippled Batch::checkSign =
 	// Transactor::checkSign + Transactor::checkBatchSign), so it moves ahead of
@@ -128,11 +140,6 @@ func (e *Engine) preclaimWithCause(tx txcore.Transaction, txHash [32]byte) (resu
 	return ter.TesSUCCESS, cause
 }
 
-func (e *Engine) preclaimInner(tx txcore.Transaction, txHash [32]byte) (result ter.Result) {
-	result, _ = e.preclaimInnerWithCause(tx, txHash)
-	return result
-}
-
 func (e *Engine) preclaimInnerWithCause(tx txcore.Transaction, txHash [32]byte) (result ter.Result, cause error) {
 	e.resetStateErrors()
 	defer func() {
@@ -157,6 +164,9 @@ func (e *Engine) preclaimInnerWithCause(tx txcore.Transaction, txHash [32]byte) 
 	if result := e.checkSeqProxy(common, accountID, account); result != ter.TesSUCCESS {
 		return result, nil
 	}
+	if result := e.checkTicketProposal(tx); result != ter.TesSUCCESS {
+		return result, nil
+	}
 	if result := e.checkPriorTxAndLastLedger(common, account, txHash); result != ter.TesSUCCESS {
 		return result, nil
 	}
@@ -166,8 +176,12 @@ func (e *Engine) preclaimInnerWithCause(tx txcore.Transaction, txHash [32]byte) 
 	if result := e.checkPermission(tx, common, accountID); result != ter.TesSUCCESS {
 		return result, nil
 	}
-	if result := e.checkPseudoAccountSign(common); result != ter.TesSUCCESS {
+	if result := e.checkPseudoAccountSign(common, account); result != ter.TesSUCCESS {
 		return result, nil
+	}
+	if common.SigningPubKey != "" || common.FieldPresent("TxnSignature", common.TxnSignature != "") ||
+		common.FieldPresent("Signers", len(common.Signers) > 0) {
+		return ter.TemINVALID_FLAG, nil
 	}
 	if preclaimer, ok := tx.(txcore.Preclaimer); ok {
 		preclaimView := rulesView{
@@ -180,6 +194,47 @@ func (e *Engine) preclaimInnerWithCause(tx txcore.Transaction, txHash [32]byte) 
 		return preclaimer.Preclaim(preclaimView, e.config), nil
 	}
 	return ter.TesSUCCESS, nil
+}
+
+func (e *Engine) checkBatchInnerSequences(tx txcore.Transaction) (ter.Result, error) {
+	batch, ok := tx.(interface {
+		AllOrNothing() bool
+		InnerTransactions() []txcore.Transaction
+	})
+	if !ok || !batch.AllOrNothing() {
+		return ter.TesSUCCESS, nil
+	}
+	outer := tx.GetCommon()
+	for _, inner := range batch.InnerTransactions() {
+		common := inner.GetCommon()
+		if common.Account == outer.Account && common.SeqProxy() == outer.SeqProxy() {
+			if common.TicketSequence != nil {
+				return ter.TefNO_TICKET, nil
+			}
+			return ter.TefPAST_SEQ, nil
+		}
+		id, account, result, err := e.preclaimLoadAccount(common)
+		if err != nil {
+			return ter.TefEXCEPTION, err
+		}
+		if result == ter.TesSUCCESS {
+			if r := e.checkSeqProxy(common, id, account); r.IsTef() {
+				return r, nil
+			}
+		}
+	}
+	return ter.TesSUCCESS, nil
+}
+
+func (e *Engine) checkTicketProposal(transaction txcore.Transaction) ter.Result {
+	common := transaction.GetCommon()
+	if common.TicketSequence == nil || !e.rules().Enabled(amendment.FeatureCosign) {
+		return ter.TesSUCCESS
+	}
+	if !proposal.CanConsumeTicket(e.view, transaction) {
+		return ter.TerTICKET_RESERVED
+	}
+	return ter.TesSUCCESS
 }
 
 // preclaimLoadAccount decodes the source account and reads + parses its SLE.
@@ -277,13 +332,13 @@ func (e *Engine) checkPriorTxAndLastLedger(common *txcore.Common, account *state
 // pre-funded sponsorship, or co-signed sponsor can afford the fee.
 // Reference: rippled Transactor::checkFee in Transactor.cpp.
 func (e *Engine) checkFee(tx txcore.Transaction, common *txcore.Common, account *state.AccountRoot) ter.Result {
-	fee := e.calculateFee(tx)
+	fee, err := e.calculateFee(tx)
+	if err != nil {
+		return feeErrorResult(err)
+	}
 	baseFeeForTx, err := e.preclaimBaseFee(tx)
 	if err != nil {
-		if resultErr, ok := ter.AsResultError(err); ok {
-			return resultErr.Code
-		}
-		return ter.TefEXCEPTION
+		return feeErrorResult(err)
 	}
 
 	if e.config.IsViewOpen() {
@@ -319,17 +374,11 @@ func (e *Engine) checkFee(tx txcore.Transaction, common *txcore.Common, account 
 	return ter.TesSUCCESS
 }
 
-// enforceFeeFloor rejects a fee below the load-scaled minimum, mirroring
-// rippled's open-ledger floor: feeDue = scaleFeeLoad(baseFee, feeTrack,
-// unlimited); feePaid < feeDue → telINSUF_FEE_P. A scaleFeeLoad overflow (the
-// floor exceeds any payable fee, where rippled throws) resolves to the same
-// insufficient-fee code. Reference: rippled Transactor::checkFee
-// Transactor.cpp:278-290.
 func (e *Engine) enforceFeeFloor(fee, baseFeeForTx uint64) ter.Result {
 	unlimited := e.config.ApplyFlags&txcore.TapUNLIMITED != 0
 	feeDue, scaleErr := feetrack.ScaleFeeLoad(baseFeeForTx, e.config.FeeTrack, unlimited)
 	if scaleErr != nil {
-		return ter.TelINSUF_FEE_P
+		return ter.TefEXCEPTION
 	}
 	if fee < feeDue {
 		return ter.TelINSUF_FEE_P
@@ -346,10 +395,11 @@ func (e *Engine) preclaimBaseFee(tx txcore.Transaction) (uint64, error) {
 // Reference: rippled Transactor::checkPermission in Transactor.cpp lines 213-227
 // and DelegateUtils.cpp checkTxPermission().
 func (e *Engine) checkPermission(tx txcore.Transaction, common *txcore.Common, accountID [20]byte) ter.Result {
-	if common.Delegate == "" {
+	delegate, ok := common.DelegateAccount()
+	if !ok {
 		return ter.TesSUCCESS
 	}
-	delegateID, _ := state.DecodeAccountID(common.Delegate)
+	delegateID, _ := state.DecodeAccountID(delegate)
 	delegateKeylet := keylet.Delegate(accountID, delegateID)
 	delegateData, readErr := e.view.Read(delegateKeylet)
 	if readErr != nil || delegateData == nil {
@@ -387,18 +437,16 @@ func (e *Engine) checkPermission(tx txcore.Transaction, common *txcore.Common, a
 // authorization and fee selection. A co-signature bypasses the relationship
 // SLE, but never the sponsor-account existence check.
 func (e *Engine) checkSponsor(common *txcore.Common) ter.Result {
-	if common.Sponsor == "" {
-		if common.HasField("Sponsor") {
-			return ter.TerNO_ACCOUNT
-		}
+	sponsorAddress, ok := common.SponsorAccount()
+	if !ok {
 		return ter.TesSUCCESS
 	}
-	if common.Delegate != "" && common.SponsorFlags != nil &&
+	if _, delegated := common.DelegateAccount(); delegated && common.SponsorFlags != nil &&
 		*common.SponsorFlags&txcore.SpfSponsorReserve != 0 {
 		return ter.TemINVALID
 	}
 
-	sponsorID, err := state.DecodeAccountID(common.Sponsor)
+	sponsorID, err := state.DecodeAccountID(sponsorAddress)
 	if err != nil {
 		return ter.TerNO_ACCOUNT
 	}
@@ -413,11 +461,7 @@ func (e *Engine) checkSponsor(common *txcore.Common) ter.Result {
 		return ter.TesSUCCESS
 	}
 
-	initiator := common.Account
-	if common.Delegate != "" {
-		initiator = common.Delegate
-	}
-	initiatorID, err := state.DecodeAccountID(initiator)
+	initiatorID, err := state.DecodeAccountID(common.Initiator())
 	if err != nil {
 		return ter.TerNO_PERMISSION
 	}
@@ -449,11 +493,30 @@ func (e *Engine) checkSponsor(common *txcore.Common) ter.Result {
 
 // checkSign validates the effective initiator, applies the dry-run unsigned
 // shortcut, then checks sponsor and transaction signature authorization.
+// account is the source AccountRoot preclaim read from e.view (nil when
+// absent); it is only read.
 // Reference: rippled Transactor::checkSign in Transactor.cpp.
 // When a delegate is present, the idAccount for signature checking is the
 // delegate.
-func (e *Engine) checkSign(tx txcore.Transaction, common *txcore.Common) ter.Result {
-	if result := e.checkPseudoAccountSign(common); result != ter.TesSUCCESS {
+// CheckSignerAuthorization verifies ledger permissions independently of sequence
+// and fee eligibility. The caller has already checked the cryptographic signatures.
+func (e *Engine) CheckSignerAuthorization(transaction txcore.Transaction) ter.Result {
+	common := transaction.GetCommon()
+	if common.SigningPubKey == "" && len(common.Signers) == 0 {
+		return ter.TefBAD_AUTH
+	}
+	accountID, account, result, err := e.preclaimLoadAccount(common)
+	if err != nil || result != ter.TesSUCCESS {
+		return result
+	}
+	if result := e.checkPermission(transaction, common, accountID); result != ter.TesSUCCESS {
+		return result
+	}
+	return e.checkSign(transaction, common, account)
+}
+
+func (e *Engine) checkSign(tx txcore.Transaction, common *txcore.Common, account *state.AccountRoot) ter.Result {
+	if result := e.checkPseudoAccountSign(common, account); result != ter.TesSUCCESS {
 		return result
 	}
 	hasSigners := len(common.Signers) > 0 || common.HasField("Signers")
@@ -462,23 +525,10 @@ func (e *Engine) checkSign(tx txcore.Transaction, common *txcore.Common) ter.Res
 		return ter.TesSUCCESS
 	}
 	if sponsor := common.SponsorSignature; sponsor != nil {
-		if result := e.checkPseudoAccount(common.Sponsor); result != ter.TesSUCCESS {
-			return result
-		}
-		// Dry-run/test mode permits an empty signature object. Real submissions
-		// have already failed crypto verification in preflight.
-		skipSignatureVerification := e.config.SkipSignatureVerification ||
-			e.config.ApplyFlags&txcore.TapDRY_RUN != 0
 		sponsorHasSigners := len(sponsor.Signers) > 0 || sponsor.HasField("Signers")
-		if !(skipSignatureVerification &&
-			sponsor.SigningPubKey == "" && !sponsorHasSigners) {
-			if sponsorHasSigners {
-				if result := e.checkMultiSignForAccount(common.Sponsor, sponsor.Signers); result != ter.TesSUCCESS {
-					return result
-				}
-			} else if result := e.checkSingleSignForAccount(common.Sponsor, sponsor.SigningPubKey); result != ter.TesSUCCESS {
-				return result
-			}
+		sponsorAddress, _ := common.SponsorAccount()
+		if result := e.checkNestedSign(sponsorAddress, sponsor.SigningPubKey, sponsor.Signers, sponsorHasSigners); result != ter.TesSUCCESS {
+			return result
 		}
 	}
 	if sign.IsMultiSigned(tx) ||
@@ -486,26 +536,76 @@ func (e *Engine) checkSign(tx txcore.Transaction, common *txcore.Common) ter.Res
 		return e.checkMultiSign(common)
 	}
 	if common.SigningPubKey != "" {
-		return e.checkSingleSign(common)
+		return e.checkSingleSign(common, account)
 	}
 	return ter.TesSUCCESS
 }
 
-func (e *Engine) checkPseudoAccountSign(common *txcore.Common) ter.Result {
-	idAccount := common.Account
-	if common.Delegate != "" {
-		idAccount = common.Delegate
+// checkNestedSign authorises a nested signature object (SponsorSignature,
+// CounterpartySignature) against idAccount with the same single-sign and
+// multi-sign rules as the transaction source.
+func (e *Engine) checkNestedSign(idAccount, signingPubKey string, signers []txcore.SignerWrapper, hasSigners bool) ter.Result {
+	if result := e.checkPseudoAccount(idAccount); result != ter.TesSUCCESS {
+		return result
 	}
-	return e.checkPseudoAccount(idAccount)
+	// Dry-run/test mode permits an empty signature object. Real submissions
+	// have already failed crypto verification in preflight.
+	skipSignatureVerification := e.config.SkipSignatureVerification ||
+		e.config.ApplyFlags&txcore.TapDRY_RUN != 0
+	if skipSignatureVerification && signingPubKey == "" && !hasSigners {
+		return ter.TesSUCCESS
+	}
+	if hasSigners {
+		return e.checkMultiSignForAccount(idAccount, signers)
+	}
+	return e.checkSingleSignForAccount(idAccount, signingPubKey)
+}
+
+// checkCounterSign authorises the CounterpartySignature against the account the
+// transaction resolves as its counter-signer.
+func (e *Engine) checkCounterSign(tx txcore.Transaction, common *txcore.Common) (ter.Result, error) {
+	cs, ok := tx.(txcore.CounterSigner)
+	if !ok {
+		return ter.TesSUCCESS, nil
+	}
+	counterSigner, found, err := cs.CounterSigner(txcore.NewReadOnlyLedgerView(e.view))
+	if err != nil {
+		return ter.TefINTERNAL, err
+	}
+	if !found {
+		return ter.TemBAD_SIGNER, nil
+	}
+	sig := common.CounterpartySignature
+	if sig == nil {
+		return ter.TesSUCCESS, nil
+	}
+	hasSigners := len(sig.Signers) > 0 || sig.HasField("Signers")
+	return e.checkNestedSign(counterSigner, sig.SigningPubKey, sig.Signers, hasSigners), nil
+}
+
+// checkPseudoAccountSign rejects a pseudo-account initiator. account is the
+// source AccountRoot preclaim read from e.view (nil when absent).
+func (e *Engine) checkPseudoAccountSign(common *txcore.Common, account *state.AccountRoot) ter.Result {
+	if delegate, ok := common.DelegateAccount(); ok {
+		return e.checkPseudoAccount(delegate)
+	}
+	if e.pseudoAccountSigningRejected() && account != nil && account.IsPseudoAccount() {
+		return ter.TefBAD_AUTH
+	}
+	return ter.TesSUCCESS
 }
 
 func (e *Engine) checkPseudoAccount(idAccount string) ter.Result {
-	if !e.rules().Enabled(amendment.FeatureLendingProtocol) &&
-		!e.rules().Enabled(amendment.FeatureBatchV1_1) &&
-		!e.rules().Enabled(amendment.FeatureFixCleanup3_3_0) {
+	if !e.pseudoAccountSigningRejected() {
 		return ter.TesSUCCESS
 	}
 	return e.rejectPseudoAccount(idAccount)
+}
+
+func (e *Engine) pseudoAccountSigningRejected() bool {
+	return e.rules().Enabled(amendment.FeatureLendingProtocol) ||
+		e.rules().Enabled(amendment.FeatureBatchV1_1) ||
+		e.rules().Enabled(amendment.FeatureFixCleanup3_3_0)
 }
 
 func (e *Engine) rejectPseudoAccount(idAccount string) ter.Result {
@@ -527,11 +627,7 @@ func (e *Engine) checkMultiSign(common *txcore.Common) ter.Result {
 	// This runs regardless of SkipSignatureVerification because quorum and
 	// signer authorization (master key disabled, regular key, phantom accounts)
 	// are ledger-state checks, not cryptographic checks.
-	idAccount := common.Account
-	if common.Delegate != "" {
-		idAccount = common.Delegate
-	}
-	return e.checkMultiSignForAccount(idAccount, common.Signers)
+	return e.checkMultiSignForAccount(common.Initiator(), common.Signers)
 }
 
 func (e *Engine) checkMultiSignForAccount(idAccount string, signers []txcore.SignerWrapper) ter.Result {
@@ -551,14 +647,21 @@ func (e *Engine) checkMultiSignForAccount(idAccount string, signers []txcore.Sig
 }
 
 // checkSingleSign validates a single-signed transaction's signing key against
-// the idAccount's master/regular key configuration.
+// the idAccount's master/regular key configuration. account is the source
+// AccountRoot preclaim read from e.view (nil when absent).
 // Reference: rippled Transactor::checkSingleSign in Transactor.cpp lines 682-740.
-func (e *Engine) checkSingleSign(common *txcore.Common) ter.Result {
-	idAccount := common.Account
-	if common.Delegate != "" {
-		idAccount = common.Delegate
+func (e *Engine) checkSingleSign(common *txcore.Common, account *state.AccountRoot) ter.Result {
+	if delegate, ok := common.DelegateAccount(); ok {
+		return e.checkSingleSignForAccount(delegate, common.SigningPubKey)
 	}
-	return e.checkSingleSignForAccount(idAccount, common.SigningPubKey)
+	signerAddress, addrErr := addresscodec.EncodeClassicAddressFromPublicKeyHex(common.SigningPubKey)
+	if addrErr != nil {
+		return ter.TefBAD_AUTH
+	}
+	if account == nil {
+		return ter.TerNO_ACCOUNT
+	}
+	return authorizeSingleSigner(common.Account, account, signerAddress)
 }
 
 func (e *Engine) checkSingleSignForAccount(idAccount, signingPubKey string) ter.Result {
@@ -586,7 +689,12 @@ func (e *Engine) checkSingleSignForAccount(idAccount, signingPubKey string) ter.
 	if idParseErr != nil {
 		return ter.TefINTERNAL
 	}
+	return authorizeSingleSigner(idAccount, idAccountRoot, signerAddress)
+}
 
+// authorizeSingleSigner checks signerAddress against idAccount's regular and
+// master key configuration.
+func authorizeSingleSigner(idAccount string, idAccountRoot *state.AccountRoot, signerAddress string) ter.Result {
 	isMasterDisabled := (idAccountRoot.Flags & state.LsfDisableMaster) != 0
 
 	// Check regular key first, then master. This allows the master key to serve

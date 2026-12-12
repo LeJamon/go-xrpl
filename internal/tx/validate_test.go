@@ -28,6 +28,7 @@ func TestSignedWithMasterKey(t *testing.T) {
 		"0000000000000000000000000000000000000000000000000000000000000000" +
 		"0000000000000000000000000000000000000000000000000000000000000000"
 
+	innerBatchFlags := TfInnerBatchTxn
 	masterAddr, err := addresscodec.EncodeClassicAddressFromPublicKeyHex(masterPub)
 	if err != nil {
 		t.Fatalf("derive master address: %v", err)
@@ -75,6 +76,17 @@ func TestSignedWithMasterKey(t *testing.T) {
 			skipSigVerification: true,
 			common:              &Common{Account: masterAddr, Signers: []SignerWrapper{{}}},
 			want:                false,
+		},
+		{
+			name:                "empty SigningPubKey, skip-verify, inner batch",
+			skipSigVerification: true,
+			common:              &Common{Account: masterAddr, Flags: &innerBatchFlags},
+			want:                false,
+		},
+		{
+			name:   "inner batch with a matching SigningPubKey",
+			common: &Common{Account: masterAddr, SigningPubKey: masterPub, Flags: &innerBatchFlags},
+			want:   false,
 		},
 		{
 			name:   "empty SigningPubKey without skip-verify",

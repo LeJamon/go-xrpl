@@ -87,6 +87,10 @@ func (e EitherAmount) IsNegative() bool {
 	return e.IOU.IsNegative()
 }
 
+func (e EitherAmount) IsPositive() bool {
+	return !e.IsZero() && !e.IsNegative()
+}
+
 // Add adds amounts of the same asset, failing the strand on integral overflow.
 func (e EitherAmount) Add(other EitherAmount) EitherAmount {
 	return e.AddWithNumberContext(
@@ -109,7 +113,7 @@ func (e EitherAmount) AddWithNumberContext(
 func (e EitherAmount) checkedAddWithNumberContext(
 	other EitherAmount,
 	numberContext state.NumberContext,
-) (EitherAmount, bool) {
+) (sum EitherAmount, ok bool) {
 	if e.IsNative || e.IsMPT {
 		a, b := e.XRP, other.XRP
 		if e.IsMPT {
@@ -123,8 +127,19 @@ func (e EitherAmount) checkedAddWithNumberContext(
 		}
 		return NewMPTEitherAmount(a+b, e.MPTID), true
 	}
-	result, _ := e.IOU.AddWithNumberContext(other.IOU, numberContext, state.RoundToNearest)
-	return NewIOUEitherAmount(result), true
+
+	if numberContext.FixCleanup3_5_0Enabled() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				if !isAmountOverflowPanic(recovered) {
+					panic(recovered)
+				}
+				sum, ok = EitherAmount{}, false
+			}
+		}()
+	}
+	resultIOU, _ := e.IOU.AddWithNumberContext(other.IOU, numberContext, state.RoundToNearest)
+	return NewIOUEitherAmount(resultIOU), true
 }
 
 // Sub subtracts other from e (must be same type)
@@ -140,7 +155,11 @@ func (e EitherAmount) SubWithNumberContext(
 	numberContext state.NumberContext,
 ) EitherAmount {
 	if e.IsNative {
-		return NewXRPEitherAmount(e.XRP - other.XRP)
+		difference := e.XRP - other.XRP
+		if numberContext.FixCleanup3_5_0Enabled() && (difference < e.XRP) != (other.XRP > 0) {
+			panic("XRPAmount overflow")
+		}
+		return NewXRPEitherAmount(difference)
 	}
 	if e.IsMPT {
 		result := new(big.Int).Sub(big.NewInt(e.MPT), big.NewInt(other.MPT))
@@ -228,16 +247,6 @@ func FromEitherAmount(e EitherAmount) tx.Amount {
 	return e.IOU
 }
 
-func MulRatio(amt EitherAmount, num, den uint32, roundUp bool) EitherAmount {
-	return MulRatioWithNumberContext(
-		amt,
-		num,
-		den,
-		roundUp,
-		state.NewNumberContext(state.MantissaScaleSmall, false),
-	)
-}
-
 func MulRatioWithNumberContext(
 	amt EitherAmount,
 	num, den uint32,
@@ -266,37 +275,11 @@ func mptMulRatio(amount int64, num, den uint32, roundUp bool) int64 {
 	if den == 0 {
 		panic("division by zero")
 	}
-	result, ok := tryMPTMulRatio(amount, num, den, roundUp)
+	result, ok := state.TryMPTMulRatio(amount, num, den, roundUp)
 	if !ok {
 		panic("MPT mulRatio overflow")
 	}
 	return result
-}
-
-func tryMPTMulRatio(amount int64, num, den uint32, roundUp bool) (int64, bool) {
-	if den == 0 {
-		return 0, false
-	}
-	if amount == 0 {
-		return amount, true
-	}
-
-	numerator := new(big.Int).Mul(big.NewInt(amount), new(big.Int).SetUint64(uint64(num)))
-	denominator := new(big.Int).SetUint64(uint64(den))
-	quotient, remainder := new(big.Int), new(big.Int)
-	quotient.QuoRem(numerator, denominator, remainder)
-	if remainder.Sign() != 0 {
-		switch {
-		case amount > 0 && roundUp:
-			quotient.Add(quotient, big.NewInt(1))
-		case amount < 0 && !roundUp:
-			quotient.Sub(quotient, big.NewInt(1))
-		}
-	}
-	if !quotient.IsInt64() {
-		return 0, false
-	}
-	return quotient.Int64(), true
 }
 
 func toNumberAmount(amt EitherAmount) tx.Amount {

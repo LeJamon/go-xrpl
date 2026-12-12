@@ -88,11 +88,10 @@ func (r RawTransaction) flatten() (map[string]any, error) {
 			return nil, ter.Errorf(ter.TemMALFORMED, "invalid inner transaction: %v", err)
 		}
 	}
-	fields, err := inner.Flatten()
+	fields, err := tx.CurrentTransactionFields(inner)
 	if err != nil {
 		return nil, err
 	}
-	tx.PopulateRequiredWireFields(fields, inner.GetCommon())
 	return map[string]any{r.wrapperName(): fields}, nil
 }
 
@@ -286,29 +285,6 @@ var (
 	ErrBatchInnerHashUncomputable = ter.Errorf(ter.TemINVALID, "failed to compute inner transaction hash")
 )
 
-// disabledInnerTxTypes are transaction types that may not appear as inner
-// transactions of a Batch. The check is unconditional — it is not gated on any
-// amendment — so a batch wrapping one of these is rejected at preflight
-// regardless of whether the wrapped feature is enabled.
-// Reference: rippled Batch::disabledTxTypes (Batch.h) / Batch::preflight.
-var disabledInnerTxTypes = map[tx.Type]struct{}{
-	tx.TypeVaultCreate:             {},
-	tx.TypeVaultSet:                {},
-	tx.TypeVaultDelete:             {},
-	tx.TypeVaultDeposit:            {},
-	tx.TypeVaultWithdraw:           {},
-	tx.TypeVaultClawback:           {},
-	tx.TypeLoanBrokerSet:           {},
-	tx.TypeLoanBrokerDelete:        {},
-	tx.TypeLoanBrokerCoverDeposit:  {},
-	tx.TypeLoanBrokerCoverWithdraw: {},
-	tx.TypeLoanBrokerCoverClawback: {},
-	tx.TypeLoanSet:                 {},
-	tx.TypeLoanDelete:              {},
-	tx.TypeLoanManage:              {},
-	tx.TypeLoanPay:                 {},
-}
-
 // NewBatch creates a new Batch transaction
 func NewBatch(account string) *Batch {
 	return &Batch{
@@ -328,14 +304,16 @@ func (b *Batch) GetFlagsMask(rules *amendment.Rules) uint32 {
 }
 
 // InnerTxCount returns the number of inner transactions in the batch.
-// This is used by the test environment to count inner batch transactions
-// for fee metrics in ProcessClosedLedger.
 func (b *Batch) InnerTxCount() int {
 	return len(b.RawTransactions)
 }
 
 // InnerTransactions implements tx.BatchOuter.
 // Reference: rippled Batch.cpp:303-312.
+func (b *Batch) AllOrNothing() bool {
+	return b.GetFlags()&BatchFlagAllOrNothing != 0
+}
+
 func (b *Batch) InnerTransactions() []tx.Transaction {
 	txns := make([]tx.Transaction, len(b.RawTransactions))
 	for i, rt := range b.RawTransactions {
@@ -396,7 +374,11 @@ func (b *Batch) PreflightInnerTransactions(rules *amendment.Rules, preflight fun
 			return ErrBatchInnerIsBatch
 		}
 
-		if _, disabled := disabledInnerTxTypes[inner.TxType()]; disabled {
+		// Lending and vault transactions became eligible inner transactions with
+		// LendingProtocolV1_2. The descriptor remains disallowed by default so
+		// pre-amendment ledgers retain the historical rejection.
+		if d, _ := tx.Lookup(inner.TxType()); d.DisallowedInBatch &&
+			!(rules != nil && rules.Enabled(amendment.FeatureLendingProtocolV1_2) && isV12LendingInner(inner.TxType())) {
 			return ErrBatchInnerDisabledType
 		}
 
@@ -444,8 +426,7 @@ func (b *Batch) PreflightInnerTransactions(rules *amendment.Rules, preflight fun
 		// Inner transactions have Fee=0, so fee sponsorship is nonsensical and
 		// explicitly rejected by rippled. Reserve sponsorship remains allowed
 		// for the transaction types on the common allow-list.
-		if innerCommon.Sponsor != "" && innerCommon.SponsorFlags != nil &&
-			*innerCommon.SponsorFlags&tx.SpfSponsorFee != 0 {
+		if _, sponsored := innerCommon.FeeSponsorAccount(); sponsored {
 			return ErrBatchInnerFeeSponsored
 		}
 		if preflight(inner) != ter.TesSUCCESS {
@@ -490,6 +471,20 @@ func (b *Batch) PreflightInnerTransactions(rules *amendment.Rules, preflight fun
 	return nil
 }
 
+func isV12LendingInner(t tx.Type) bool {
+	switch t {
+	case tx.TypeVaultCreate, tx.TypeVaultSet, tx.TypeVaultDelete,
+		tx.TypeVaultDeposit, tx.TypeVaultWithdraw, tx.TypeVaultClawback,
+		tx.TypeLoanBrokerSet, tx.TypeLoanBrokerDelete,
+		tx.TypeLoanBrokerCoverDeposit, tx.TypeLoanBrokerCoverWithdraw,
+		tx.TypeLoanBrokerCoverClawback, tx.TypeLoanSet, tx.TypeLoanDelete,
+		tx.TypeLoanManage, tx.TypeLoanPay:
+		return true
+	default:
+		return false
+	}
+}
+
 func nestedSignatureFieldPresence(fields map[string]any, name string) (hasTxnSignature, hasSigners bool) {
 	object, _ := fields[name].(map[string]any)
 	_, hasTxnSignature = object["TxnSignature"]
@@ -505,11 +500,7 @@ func (b *Batch) requiredBatchSigners() map[string]struct{} {
 			continue
 		}
 		common := inner.GetCommon()
-		authorizer := common.Account
-		if common.Delegate != "" {
-			authorizer = common.Delegate
-		}
-		if authorizer != b.Account {
+		if authorizer := common.Initiator(); authorizer != b.Account {
 			required[authorizer] = struct{}{}
 		}
 		if cp, ok := inner.(tx.CounterpartyProvider); ok {
@@ -517,8 +508,8 @@ func (b *Batch) requiredBatchSigners() map[string]struct{} {
 				required[counterparty] = struct{}{}
 			}
 		}
-		if common.SponsorSignature != nil && common.Sponsor != "" && common.Sponsor != b.Account {
-			required[common.Sponsor] = struct{}{}
+		if sponsor, ok := common.SponsorAccount(); ok && common.SponsorSignature != nil && sponsor != b.Account {
+			required[sponsor] = struct{}{}
 		}
 	}
 	return required
@@ -600,7 +591,14 @@ func (b *Batch) Validate() error {
 // PreflightSigValidated checks exact signer coverage only after all cryptographic
 // signatures have passed, matching Batch::preflightSigValidated.
 func (b *Batch) PreflightSigValidated(rules *amendment.Rules) error {
-	return b.validateBatchSigners(b.requiredBatchSigners())
+	return b.PreflightSigValidatedWithFlags(rules, tx.TapNONE)
+}
+
+func (b *Batch) PreflightSigValidatedWithFlags(rules *amendment.Rules, flags tx.ApplyFlags) error {
+	if flags&tx.TapProposal != 0 {
+		return nil
+	}
+	return b.validateBatchSigners(b.requiredBatchSigners(), rules)
 }
 
 // Inner transactions are flattened to STObject maps via their own Flatten() methods.
@@ -885,6 +883,7 @@ func (b *Batch) applyAllOrNothing(
 		Account:                ctx.Account,
 		AccountID:              ctx.AccountID,
 		Common:                 ctx.Common,
+		SourceFeeCharged:       ctx.SourceFeeCharged,
 		Config:                 ctx.Config,
 		TxHash:                 ctx.TxHash,
 		TransactionIndex:       ctx.TransactionIndex,

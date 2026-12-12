@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/testing/accountset"
 	"github.com/LeJamon/go-xrpl/internal/testing/credential"
 	"github.com/LeJamon/go-xrpl/internal/testing/depositpreauth"
@@ -88,6 +89,24 @@ func TestPayChan_FixCleanup3_2_0(t *testing.T) {
 				}
 			})
 		}
+	})
+
+	t.Run("InvalidStoredKey", func(t *testing.T) {
+		env, alice, bob, channelID := setup(t, true)
+		id, err := hex.DecodeString(channelID)
+		require.NoError(t, err)
+		key := keylet.PayChannelByID([32]byte(id))
+		fields := chanSLEFields(t, env, key)
+		fields["PublicKey"] = "00"
+		data, err := binarycodec.EncodeDecodedFields(fields)
+		require.NoError(t, err)
+		require.NoError(t, env.Ledger().Update(key, data))
+
+		amount := xrp(100)
+		sig := signClaimAuth(alice, channelID, uint64(amount))
+		result := env.Submit(ChannelClaim(bob, channelID).Balance(amount).Amount(amount).
+			Signature(sig).PublicKey(alice.PublicKeyHex()).Build())
+		require.Equal(t, "tefBAD_LEDGER", result.Code)
 	})
 
 	t.Run("FundBadExpiration", func(t *testing.T) {
@@ -554,6 +573,51 @@ func TestPayChan_CancelAfter(t *testing.T) {
 				result := env.Submit(ChannelCreate(alice, bob, channelFunds, settleDelay, pk).
 					CancelAfterRipple(cancelAfterTime).Build())
 				jtx.RequireTxSuccess(t, result)
+			})
+		}
+	})
+
+	// A zero CancelAfter is rejected with fixPayChanCancelAfter. Without it the
+	// channel stores CancelAfter as present-zero, so the next Fund closes it.
+	t.Run("FixPayChanCancelAfter_Zero", func(t *testing.T) {
+		for _, withFix := range []bool{true, false} {
+			label := "WithFix"
+			if !withFix {
+				label = "WithoutFix"
+			}
+			t.Run(label, func(t *testing.T) {
+				env := jtx.NewTestEnv(t)
+				if !withFix {
+					env.DisableFeature("fixPayChanCancelAfter")
+				}
+
+				alice := jtx.NewAccount("alice")
+				bob := jtx.NewAccount("bob")
+				env.FundAmount(alice, uint64(jtx.XRP(10000)))
+				env.FundAmount(bob, uint64(jtx.XRP(10000)))
+				env.Close()
+
+				chanK := chanKeylet(alice, bob, env.Seq(alice))
+				create := ChannelCreate(alice, bob, xrp(1000), 100, alice.PublicKeyHex()).
+					CancelAfterRipple(0).Build()
+				if withFix {
+					submitExpect(t, env, create, "tecEXPIRED")
+					require.False(t, chanExists(env, chanK))
+					return
+				}
+				jtx.RequireTxSuccess(t, env.Submit(create))
+				env.Close()
+
+				cancelAfter, present := chanCancelAfter(env, chanK)
+				require.True(t, present)
+				require.Zero(t, cancelAfter)
+
+				preAlice := env.Balance(alice)
+				result := env.Submit(ChannelFund(alice, hex.EncodeToString(chanK.Key[:]), xrp(1000)).Build())
+				jtx.RequireTxSuccess(t, result)
+				env.Close()
+				require.False(t, chanExists(env, chanK))
+				require.Equal(t, preAlice+uint64(xrp(1000))-env.BaseFee(), env.Balance(alice))
 			})
 		}
 	})
@@ -1751,9 +1815,12 @@ func TestPayChan_UsingTickets(t *testing.T) {
 	require.Equal(t, bobSeq, env.Seq(bob))
 }
 
-// TestEnabled tests that PayChan operations are disabled without the PayChan amendment.
+// TestEnabled tests that payment channel transactions do not depend on the
+// PayChan amendment. rippled 3.4.1 retires it (XRPL_RETIRE_FEATURE), and its
+// PayChan transactors never check it, so even a test environment that turns
+// it off still runs them.
 func TestEnabled(t *testing.T) {
-	t.Run("Disabled", func(t *testing.T) {
+	t.Run("RetiredAmendmentDisabled", func(t *testing.T) {
 		env := jtx.NewTestEnv(t)
 
 		alice := jtx.NewAccount("alice")
@@ -1765,11 +1832,11 @@ func TestEnabled(t *testing.T) {
 		env.DisableFeature("PayChan")
 		env.Close()
 
-		submitExpect(t, env, ChannelCreate(alice, bob, xrp(1000), 100, alice.PublicKeyHex()).Build(), "temDISABLED")
+		submitExpect(t, env, ChannelCreate(alice, bob, xrp(1000), 100, alice.PublicKeyHex()).Build(), "tesSUCCESS")
 
-		fakeChannelID := "0000000000000000000000000000000000000000000000000000000000000000"
-		submitExpect(t, env, ChannelFund(alice, fakeChannelID, xrp(100)).Build(), "temDISABLED")
-		submitExpect(t, env, ChannelClaim(alice, fakeChannelID).Build(), "temDISABLED")
+		missingChannelID := "1111111111111111111111111111111111111111111111111111111111111111"
+		submitExpect(t, env, ChannelFund(alice, missingChannelID, xrp(100)).Build(), "tecNO_ENTRY")
+		submitExpect(t, env, ChannelClaim(alice, missingChannelID).Build(), "tecNO_TARGET")
 	})
 
 	t.Run("Enabled", func(t *testing.T) {

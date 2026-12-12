@@ -2,6 +2,7 @@ package peermanagement
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"testing"
 
@@ -137,7 +138,7 @@ func TestServeFetchPack_TooEarlyAddsMalformedCharge(t *testing.T) {
 		charges = append(charges, fee)
 	})
 
-	o.serveFetchPack(peer.ID(), &message.GetObjectByHash{
+	o.serveFetchPackContext(context.Background(), peer.ID(), &message.GetObjectByHash{
 		ObjType:    message.ObjectTypeFetchPack,
 		Query:      true,
 		LedgerHash: bytes.Repeat([]byte{0x33}, 32),
@@ -158,7 +159,7 @@ func TestServeFetchPack_BusyProviderIsNotCharged(t *testing.T) {
 		charges = append(charges, fee)
 	})
 
-	o.serveFetchPack(peer.ID(), &message.GetObjectByHash{
+	o.serveFetchPackContext(context.Background(), peer.ID(), &message.GetObjectByHash{
 		ObjType:    message.ObjectTypeFetchPack,
 		Query:      true,
 		LedgerHash: bytes.Repeat([]byte{0x44}, 32),
@@ -237,4 +238,23 @@ func TestHandleGetObjects_FetchPackReplyForwardedToRouter(t *testing.T) {
 	default:
 		t.Fatal("fetch-pack reply was not forwarded to the router channel")
 	}
+}
+
+func TestHandleGetObjects_OtherReplyIsCharged(t *testing.T) {
+	o, peer := newFetchPackTestOverlay(t, &fakeFetchPackProvider{})
+	charges := recordPeerCharges(peer)
+	payload, err := message.Encode(&message.GetObjectByHash{
+		ObjType: message.ObjectTypeTransactions,
+		Query:   false,
+		Objects: []message.IndexedObject{{Hash: bytes.Repeat([]byte{0x02}, 32), Data: []byte{0x09}}},
+	})
+	require.NoError(t, err)
+
+	o.onMessageReceived(Event{
+		PeerID:      peer.ID(),
+		MessageType: message.TypeGetObjects,
+		Payload:     payload,
+	})
+
+	assert.Contains(t, charges.String(), "useless data ($150)")
 }

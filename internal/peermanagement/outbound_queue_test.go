@@ -225,6 +225,64 @@ func TestOutboundQueueByteLimitAllowsMaximumPayloadAndHeader(t *testing.T) {
 	assert.False(t, queue.canAdmitBytesLocked(OutboundClassOrdinary, maxFrameBytes+1))
 }
 
+func TestOutboundQueueRelayedAdmissionGatesBytesAndExemptsCandidatesFromCount(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		candidate bool
+	}{
+		{name: "ordinary", candidate: false},
+		{name: "candidate", candidate: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			queue := newOutboundQueue()
+			queue.mu.Lock()
+			queue.logicalBytes = int64(relayedSendQueueByteThreshold - 1)
+			queue.mu.Unlock()
+
+			require.False(t, queue.relayedBusy(test.candidate))
+			require.NoError(t, queue.enqueueRelayed([]byte{1}))
+			require.True(t, queue.relayedBusy(test.candidate))
+			err := queue.enqueueRelayed([]byte{1})
+			require.ErrorIs(t, err, ErrSendBufferFull)
+			var queueErr *SendQueueError
+			require.ErrorAs(t, err, &queueErr)
+			assert.Equal(t, SendQueueByteLimit, queueErr.Reason)
+		})
+	}
+
+	t.Run("compressed frame uses uncompressed size", func(t *testing.T) {
+		plain, err := message.BuildWireMessage(
+			message.TypeManifests,
+			make([]byte, 64*1024),
+		)
+		require.NoError(t, err)
+		compressed, compressedOK := message.CompressFrameIfWorthwhile(plain)
+		require.True(t, compressedOK)
+		queue := newOutboundQueue()
+		queue.mu.Lock()
+		queue.logicalBytes = int64(relayedSendQueueByteThreshold - len(plain))
+		queue.mu.Unlock()
+		require.NoError(t, queue.enqueueRelayed(compressed))
+		err = queue.enqueueRelayed([]byte{1})
+		require.ErrorIs(t, err, ErrSendBufferFull)
+		var queueErr *SendQueueError
+		require.ErrorAs(t, err, &queueErr)
+		assert.Equal(t, SendQueueByteLimit, queueErr.Reason)
+	})
+
+	t.Run("candidate bypasses frame threshold", func(t *testing.T) {
+		queue := newOutboundQueue()
+		queue.mu.Lock()
+		queue.totalFrames = peerSendQueueDropThreshold
+		queue.classFrames[OutboundClassConsensus] = peerSendQueueDropThreshold
+		queue.mu.Unlock()
+
+		require.False(t, queue.relayedBusy(true))
+		require.True(t, queue.relayedBusy(false))
+		require.NoError(t, queue.enqueueRelayed([]byte{1}))
+	})
+}
+
 func TestOutboundQueueCloseReleasesQueuedAndInFlightAccounting(t *testing.T) {
 	queue := newOutboundQueue()
 	require.NoError(t, queue.enqueueReliable(OutboundClassOrdinary, []byte("reliable")))
@@ -456,7 +514,7 @@ func TestPeerRunTerminatesOnCriticalQueueExhaustion(t *testing.T) {
 	select {
 	case err := <-done:
 		require.ErrorIs(t, err, ErrCriticalSendQueueFull)
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("Peer.Run did not terminate on critical queue exhaustion")
 	}
 	assert.True(t, peer.closed.Load())
@@ -478,14 +536,14 @@ func TestPeerRunDrainsAcceptedFramesBeforeGracefulEOFShutdown(t *testing.T) {
 
 	select {
 	case <-conn.writeStarted:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("writer did not start")
 	}
 	require.Eventually(t, func() bool {
 		peer.sendMu.RLock()
 		defer peer.sendMu.RUnlock()
 		return peer.gracefulClosing
-	}, time.Second, time.Millisecond)
+	}, progressTimeout, time.Millisecond)
 	assert.Equal(t, PeerStateClosing, peer.State())
 	require.ErrorIs(t, peer.Send([]byte("late")), ErrConnectionClosed)
 	close(conn.releaseWrites)
@@ -493,7 +551,7 @@ func TestPeerRunDrainsAcceptedFramesBeforeGracefulEOFShutdown(t *testing.T) {
 	select {
 	case err := <-done:
 		require.ErrorIs(t, err, io.EOF)
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("Peer.Run did not finish graceful EOF shutdown")
 	}
 	select {
@@ -523,7 +581,7 @@ func TestGracefulDrainIgnoresExpectedPingLoopClosure(t *testing.T) {
 	go func() { writerDone <- peer.writeLoop(writerCtx) }()
 	select {
 	case <-conn.writeStarted:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("writer did not start")
 	}
 	require.True(t, peer.beginGracefulClose())
@@ -532,7 +590,7 @@ func TestGracefulDrainIgnoresExpectedPingLoopClosure(t *testing.T) {
 	require.ErrorIs(t, pingErr, ErrConnectionClosed)
 	runResults := make(chan peerRunResult, 1)
 	runResults <- peerRunResult{loop: peerPingLoop, err: pingErr}
-	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), time.Second)
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), progressTimeout)
 	defer cancelShutdown()
 	gracefulDone := make(chan error, 1)
 	go func() {
@@ -617,20 +675,20 @@ func TestPeerRunReturnsGracefulDrainTimeout(t *testing.T) {
 
 	select {
 	case <-conn.writeStarted:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("writer did not start")
 	}
 	require.Eventually(t, func() bool {
 		peer.sendMu.RLock()
 		defer peer.sendMu.RUnlock()
 		return peer.gracefulClosing
-	}, time.Second, time.Millisecond)
+	}, progressTimeout, time.Millisecond)
 	close(conn.releaseWrites)
 
 	select {
 	case err := <-done:
 		require.ErrorIs(t, err, ErrWriteIdle)
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("Peer.Run did not return graceful drain timeout")
 	}
 	select {

@@ -100,6 +100,19 @@ func (v *accountDeleteDirectoryView) Succ(after [32]byte) ([32]byte, []byte, boo
 	return keys[0], bytes.Clone(v.data[keys[0]]), true, nil
 }
 
+func TestAccountDeletePreclaimChecksEmptyDestination(t *testing.T) {
+	view, deletion, _, _ := accountDeleteDirectoryFixture(t)
+	deletion.Destination = ""
+	deletion.SetPresentFields(map[string]bool{"Destination": true})
+	deletion.Fee = "200000"
+	deletion.SetSequence(1)
+
+	before := cloneAccountDeleteDirectoryData(view.data)
+	result := engine.NewEngine(view, accountDeleteEngineConfig(view.rules)).Preclaim(deletion, [32]byte{})
+	require.Equal(t, ter.TecNO_DST, result)
+	require.Equal(t, before, view.data)
+}
+
 func TestAccountDeleteRemovesLegacyEmptyOwnerDirectory(t *testing.T) {
 	view, accountDelete, _, ownerDir := accountDeleteDirectoryFixture(t)
 	putEmptyOwnerDirPage(t, view, ownerDir, 0, 1, 1)

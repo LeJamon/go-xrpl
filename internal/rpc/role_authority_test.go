@@ -16,6 +16,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestUserHeaderPreservesGatewayIdentifier(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, "/", nil)
+	const user = "\u00a0alice\u00a0"
+	r.Header.Set("X-User", user)
+	require.Equal(t, user, userHeader(r))
+}
+
 func TestRolePrivilegeMatrix(t *testing.T) {
 	tests := []struct {
 		name      string

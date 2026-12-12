@@ -15,6 +15,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 func offerSLE(t *testing.T, takerPays, takerGets any) []byte {
@@ -177,7 +178,7 @@ func negateNativeAmount(t *testing.T, data []byte) {
 // to — and a global freeze must trip the checker.
 func TestTransfersNotFrozen_SameIssuerLineEnforced(t *testing.T) {
 	rules := amendment.AllSupportedRules()
-	tx := stubTx{txType: TypePayment}
+	tx := stubTx{txType: protocol.TxTypePayment}
 
 	frozen := frozenTransferEntries(t, state.LsfGlobalFreeze)
 	if v := checkTransfersNotFrozen(tx, frozen, stubView{}, rules); v == nil {
@@ -191,7 +192,7 @@ func TestTransfersNotFrozen_SameIssuerLineEnforced(t *testing.T) {
 // fails the invariant when enforcing, and is ignored when not enforcing
 // (matching the checker's amendment-gated enforcement model).
 func TestTransfersNotFrozen_ParseFailure(t *testing.T) {
-	tx := stubTx{txType: TypePayment}
+	tx := stubTx{txType: protocol.TxTypePayment}
 	corrupt := mustEncode(t, map[string]any{"LedgerEntryType": "RippleState"})
 	corrupt = append(corrupt, 0xFF) // trailing junk → ParseRippleState fails
 	entries := []InvariantEntry{{EntryType: entry.TypeRippleState, After: corrupt}}
@@ -256,10 +257,8 @@ func (t ammCreateTx) GetAmount2Asset() Asset {
 	return Asset{Currency: "USD", Issuer: addrIssuer}
 }
 
-func TestValidAMM_CreateRequiresExactLPTokenBalance(t *testing.T) {
-	rules := amendment.AllSupportedRules()
-	tx := ammCreateTx{stubTx: stubTx{txType: TypeAMMCreate}}
-
+func fundedAMMPoolView(t *testing.T) ammPoolView {
+	t.Helper()
 	ammID, err := state.DecodeAccountID(addrHolderA)
 	if err != nil {
 		t.Fatalf("DecodeAccountID: %v", err)
@@ -294,10 +293,45 @@ func TestValidAMM_CreateRequiresExactLPTokenBalance(t *testing.T) {
 		t.Fatalf("SerializeRippleState: %v", err)
 	}
 
-	view := ammPoolView{entries: map[[32]byte][]byte{
+	return ammPoolView{entries: map[[32]byte][]byte{
 		keylet.Account(ammID).Key:               acctBlob,
 		keylet.Line(ammID, issuerID, "USD").Key: rsBlob,
 	}}
+}
+
+type ammBidTx struct{ stubTx }
+
+func (ammBidTx) GetAMMAsset() Asset  { return Asset{Currency: "XRP"} }
+func (ammBidTx) GetAMMAsset2() Asset { return Asset{Currency: "USD", Issuer: addrIssuer} }
+
+func TestAMMBidFloorAfterSupplyCheck(t *testing.T) {
+	rules := amendment.NewRules([][32]byte{amendment.FeatureFixCleanup3_5_0})
+	bid := ammBidTx{stubTx{txType: protocol.TxTypeAMMBid}}
+	view := fundedAMMPoolView(t)
+	for _, tc := range []struct {
+		before        string
+		wantViolation bool
+	}{
+		{before: "2", wantViolation: true},
+		{before: "0.5", wantViolation: false},
+	} {
+		entries := []InvariantEntry{{
+			EntryType: entry.TypeAMM,
+			Before:    ammSLE(t, addrHolderA, tc.before),
+			After:     ammSLE(t, addrHolderA, "1"),
+		}}
+		v := checkValidAMM(bid, TesSUCCESS, entries, view, rules)
+		if (v != nil) != tc.wantViolation {
+			t.Errorf("supply %s -> 1: violation = %v, want violation %t", tc.before, v, tc.wantViolation)
+		}
+	}
+}
+
+func TestValidAMM_CreateRequiresExactLPTokenBalance(t *testing.T) {
+	rules := amendment.AllSupportedRules()
+	tx := ammCreateTx{stubTx: stubTx{txType: protocol.TxTypeAMMCreate}}
+
+	view := fundedAMMPoolView(t)
 
 	exact := []InvariantEntry{{EntryType: entry.TypeAMM, After: ammSLE(t, addrHolderA, "79056941.50420948")}}
 	if v := checkValidAMM(tx, TesSUCCESS, exact, view, rules); v != nil {
@@ -334,14 +368,14 @@ func TestParseError_HardFails(t *testing.T) {
 
 	t.Run("NoXRPTrustLines", func(t *testing.T) {
 		entries := []InvariantEntry{{EntryType: entry.TypeRippleState, After: rsBad}}
-		if v := checkNoXRPTrustLines(entries); v == nil {
+		if v := checkNoXRPTrustLines(entries, nil); v == nil {
 			t.Fatal("expected NoXRPTrustLines violation for unparseable RippleState")
 		}
 	})
 
 	t.Run("NoDeepFreeze", func(t *testing.T) {
 		entries := []InvariantEntry{{EntryType: entry.TypeRippleState, After: rsBad}}
-		if v := checkNoDeepFreezeTrustLinesWithoutFreeze(entries); v == nil {
+		if v := checkNoDeepFreezeTrustLinesWithoutFreeze(entries, nil); v == nil {
 			t.Fatal("expected NoDeepFreezeTrustLinesWithoutFreeze violation for unparseable RippleState")
 		}
 	})
@@ -368,7 +402,7 @@ func TestParseError_HardFails(t *testing.T) {
 	t.Run("ValidPermissionedDomain", func(t *testing.T) {
 		pdBad := append(mustEncode(t, map[string]any{"LedgerEntryType": "PermissionedDomain"}), 0xFF)
 		entries := []InvariantEntry{{EntryType: entry.TypePermissionedDomain, After: pdBad}}
-		if v := checkValidPermissionedDomain(stubTx{txType: TypePermissionedDomainSet}, TesSUCCESS, entries, nil); v == nil {
+		if v := checkValidPermissionedDomain(stubTx{txType: protocol.TxTypePermissionedDomainSet}, TesSUCCESS, entries, nil); v == nil {
 			t.Fatal("expected ValidPermissionedDomain violation for unparseable PermissionedDomain")
 		}
 	})
@@ -376,7 +410,7 @@ func TestParseError_HardFails(t *testing.T) {
 	t.Run("ValidPermissionedDEX", func(t *testing.T) {
 		offerBad := append(mustEncode(t, map[string]any{"LedgerEntryType": "Offer"}), 0xFF)
 		entries := []InvariantEntry{{EntryType: entry.TypeOffer, After: offerBad}}
-		tx := domainTx{stubTx: stubTx{txType: TypeOfferCreate}}
+		tx := domainTx{stubTx: stubTx{txType: protocol.TxTypeOfferCreate}}
 		if v := checkValidPermissionedDEX(tx, TesSUCCESS, entries, existsView{exists: true}, nil); v == nil {
 			t.Fatal("expected ValidPermissionedDEX violation for unparseable Offer")
 		}

@@ -27,8 +27,6 @@ import (
 	"github.com/LeJamon/go-xrpl/shamap"
 )
 
-const batchOracleCommit = "d147fccf54a500fce586522f28d6044c37fd8d29"
-
 var batchOracleWrappers = []string{
 	"RawTransaction", "CreatedNode", "ModifiedNode", "DeletedNode", "TemplateEntry",
 	"EmitDetails", "Memo", "FinalFields", "NewFields", "PreviousFields", "TransactionMetaData",
@@ -98,7 +96,7 @@ func TestBatchWrapperOracleFixtures(t *testing.T) {
 	for _, path := range paths {
 		t.Run(filepath.Base(path), func(t *testing.T) {
 			fixture := loadBatchOracleFixture(t, path)
-			require.Equal(t, batchOracleCommit, strings.ToLower(fixture.OracleCommit))
+			require.Equal(t, "d147fccf54a500fce586522f28d6044c37fd8d29", strings.ToLower(fixture.OracleCommit))
 			require.Contains(t, batchOracleWrappers, fixture.Wrapper)
 			key := fmt.Sprintf("%s/%t", fixture.Wrapper, fixture.Enabled)
 			require.NotContains(t, seen, key)

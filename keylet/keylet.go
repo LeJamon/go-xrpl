@@ -51,6 +51,8 @@ const (
 	spaceSponsorship    uint16 = '>' // Sponsorship
 )
 
+const spaceTransactionProposal uint16 = 'y'
+
 // Keylet represents an addressable location in the ledger state.
 // It combines a type identifier with a 256-bit key.
 type Keylet struct {
@@ -261,6 +263,24 @@ func Ticket(accountID [20]byte, ticketSeq uint32) Keylet {
 	}
 }
 
+// TransactionProposal returns the proposal reserved for a target account's
+// ticket sequence.  Rippled derives this key from the proposal namespace and
+// the same account/sequence pair used by the Ticket keylet.
+func TransactionProposal(accountID [20]byte, ticketSeq uint32) Keylet {
+	var seqBytes [4]byte
+	binary.BigEndian.PutUint32(seqBytes[:], ticketSeq)
+	return Keylet{
+		Type: entry.TypeTransactionProposal,
+		Key:  indexHash(spaceTransactionProposal, accountID[:], seqBytes[:]),
+	}
+}
+
+// TransactionProposalByID addresses a proposal when its ledger index is
+// already known, as used by TransactionProposalCancel and ledger_entry.
+func TransactionProposalByID(id [32]byte) Keylet {
+	return Keylet{Type: entry.TypeTransactionProposal, Key: id}
+}
+
 // DepositPreauth returns the keylet for a deposit preauthorization entry.
 func DepositPreauth(owner, authorized [20]byte) Keylet {
 	return Keylet{
@@ -338,7 +358,7 @@ func IsLowAccount(account1, account2 [20]byte) bool {
 
 // CurrencyBytes converts a currency code to its 20-byte representation,
 // matching rippled's to_currency (UintTypes.cpp:84-107):
-//   - "" or "XRP" → xrpCurrency() (all-zeros).
+//   - "", "0", or "XRP" → xrpCurrency() (all-zeros).
 //   - 3-char ISO code whose chars all lie in isoCharSet → zero-padded ASCII
 //     at offset 12-14.
 //   - 3-char code with any char outside isoCharSet → noCurrency().
@@ -352,7 +372,7 @@ func IsLowAccount(account1, account2 [20]byte) bool {
 func CurrencyBytes(currency string) [20]byte {
 	var result [20]byte
 
-	if currency == "" || currency == "XRP" {
+	if currency == "" || currency == "0" || currency == "XRP" {
 		return result
 	}
 
@@ -378,12 +398,12 @@ func CurrencyBytes(currency string) [20]byte {
 }
 
 // IsValidCurrencyCode reports whether code is a well-formed currency code per
-// rippled's to_currency (UintTypes.cpp:83-107): empty or "XRP" (native), a
-// 3-character code drawn entirely from isoCharSet, or 40 hex digits. It checks
+// rippled's to_currency (UintTypes.cpp:83-107): empty, "0", or "XRP" (native),
+// a 3-character code drawn entirely from isoCharSet, or 40 hex digits. It checks
 // form only — the reserved-value codes NoCurrency and BadCurrency are
 // well-formed and report true here; use ParseCurrency to reject those.
 func IsValidCurrencyCode(code string) bool {
-	if code == "" || code == "XRP" {
+	if code == "" || code == "0" || code == "XRP" {
 		return true
 	}
 	switch len(code) {
@@ -655,6 +675,14 @@ func PayChannel(srcAccountID, dstAccountID [20]byte, sequence uint32) Keylet {
 	}
 }
 
+// PayChannelByID returns a payment channel keylet for a known channel ID.
+func PayChannelByID(channelID [32]byte) Keylet {
+	return Keylet{
+		Type: entry.TypePayChannel,
+		Key:  channelID,
+	}
+}
+
 // AMM returns the keylet for an AMM entry.
 // Sort key mirrors rippled's Issue::operator<=>
 // (rippled/include/xrpl/protocol/Issue.h:99-108): compare currency; on a
@@ -674,7 +702,7 @@ func AMM(issue1Issuer, issue1Currency, issue2Issuer, issue2Currency [20]byte) Ke
 // assets of the same kind retain their native Issue/MPT ordering.
 func AMMAsset(asset1, asset2 BookSide) Keylet {
 	minAsset, maxAsset := asset1, asset2
-	if !bookSideLessEqual(asset1, asset2) {
+	if asset1.Compare(asset2) > 0 {
 		minAsset, maxAsset = asset2, asset1
 	}
 
@@ -695,14 +723,18 @@ func AMMAsset(asset1, asset2 BookSide) Keylet {
 	return Keylet{Type: entry.TypeAMM, Key: key}
 }
 
-func bookSideLessEqual(lhs, rhs BookSide) bool {
+// Compare orders book assets by MPT issuance ID or by currency and issuer, with MPTs first.
+func (lhs BookSide) Compare(rhs BookSide) int {
 	if lhs.IsMPT != rhs.IsMPT {
-		return lhs.IsMPT
+		if lhs.IsMPT {
+			return -1
+		}
+		return 1
 	}
 	if lhs.IsMPT {
-		return bytes.Compare(lhs.MPTID[:], rhs.MPTID[:]) <= 0
+		return bytes.Compare(lhs.MPTID[:], rhs.MPTID[:])
 	}
-	return issue1LessEqualIssue2(lhs.Currency, lhs.Issuer, rhs.Currency, rhs.Issuer)
+	return compareIssues(lhs.Currency, lhs.Issuer, rhs.Currency, rhs.Issuer)
 }
 
 // IssueLessEqual reports whether issue1 sorts at-or-before issue2 under
@@ -710,24 +742,14 @@ func bookSideLessEqual(lhs, rhs BookSide) bool {
 // for non-XRP currencies — the 20-byte issuer AccountID. An XRP currency tie is
 // equivalent (accounts are not compared), so the result is true.
 func IssueLessEqual(currency1, issuer1, currency2, issuer2 [20]byte) bool {
-	return issue1LessEqualIssue2(currency1, issuer1, currency2, issuer2)
+	return compareIssues(currency1, issuer1, currency2, issuer2) <= 0
 }
 
-// issue1LessEqualIssue2 reports whether issue1 sorts at-or-before issue2 under
-// rippled's Issue::operator<=>. A true result preserves the original argument
-// order through std::minmax — including the equivalent case (currency tie on
-// XRP, or full Issue equality) where rippled returns
-// std::weak_ordering::equivalent and std::minmax keeps (a, b).
-func issue1LessEqualIssue2(currency1, issuer1, currency2, issuer2 [20]byte) bool {
-	if c := bytes.Compare(currency1[:], currency2[:]); c != 0 {
-		return c < 0
+func compareIssues(currency1, issuer1, currency2, issuer2 [20]byte) int {
+	if c := bytes.Compare(currency1[:], currency2[:]); c != 0 || currency1 == ([20]byte{}) {
+		return c
 	}
-	if currency1 == ([20]byte{}) {
-		// Both currencies are XRP — Issue.h:104 returns equivalent without
-		// comparing accounts. std::minmax then keeps original order.
-		return true
-	}
-	return bytes.Compare(issuer1[:], issuer2[:]) <= 0
+	return bytes.Compare(issuer1[:], issuer2[:])
 }
 
 // AMMByID returns an AMM keylet for a known AMM ID.

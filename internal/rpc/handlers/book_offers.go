@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
+	"github.com/LeJamon/go-xrpl/protocol"
 
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	ledgerselector "github.com/LeJamon/go-xrpl/internal/ledger/selector"
@@ -112,10 +113,8 @@ func (m *BookOffersMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 	// taker (BookOffers.cpp:164-173).
 	var takerStr string
 	if rawTaker, ok := probe["taker"]; ok {
-		if !isJSONString(rawTaker) {
-			return nil, rpcerrors.RpcErrorExpectedField("taker", "string")
-		}
-		if err := json.Unmarshal(rawTaker, &takerStr); err != nil {
+		takerStr, ok = strictJsonCppString(rawTaker)
+		if !ok {
 			return nil, rpcerrors.RpcErrorExpectedField("taker", "string")
 		}
 		if _, _, err := addresscodec.DecodeClassicAddressToAccountID(takerStr); err != nil {
@@ -127,24 +126,17 @@ func (m *BookOffersMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 	// produce the same rpcDOMAIN_MALFORMED with "Unable to parse domain.".
 	var domain string
 	if rawDomain, ok := probe["domain"]; ok {
-		if !isJSONString(rawDomain) {
+		domainStr, ok := strictJsonCppString(rawDomain)
+		if !ok {
 			return nil, rpcerrors.RpcErrorDomainMalformed("Unable to parse domain.")
 		}
-		var domainStr string
-		if err := json.Unmarshal(rawDomain, &domainStr); err != nil {
+		domainID, ok := parseUint256Hex(domainStr)
+		if !ok {
 			return nil, rpcerrors.RpcErrorDomainMalformed("Unable to parse domain.")
 		}
-		// rippled base_uint.h:228 accepts the literal "0" as zero uint256.
+		domain = domainStr
 		if domainStr == "0" {
-			domain = "0000000000000000000000000000000000000000000000000000000000000000"
-		} else {
-			if len(domainStr) != 64 {
-				return nil, rpcerrors.RpcErrorDomainMalformed("Unable to parse domain.")
-			}
-			if _, err := hex.DecodeString(domainStr); err != nil {
-				return nil, rpcerrors.RpcErrorDomainMalformed("Unable to parse domain.")
-			}
-			domain = domainStr
+			domain = hex.EncodeToString(domainID[:])
 		}
 	}
 
@@ -207,8 +199,7 @@ func validateTakerBookJSON(inner map[string]json.RawMessage, name string) *rpcer
 
 func parseTakerBookAsset(inner map[string]json.RawMessage, isPay bool) (types.Amount, [20]byte, *rpcerrors.RpcError) {
 	if raw, ok := inner["currency"]; ok {
-		var currency string
-		_ = json.Unmarshal(raw, &currency)
+		currency, _ := strictJsonCppString(raw)
 		if !keylet.IsValidCurrencyCode(currency) {
 			if isPay {
 				return types.Amount{}, [20]byte{}, rpcerrors.RpcErrorSrcCurMalformed(
@@ -217,12 +208,11 @@ func parseTakerBookAsset(inner map[string]json.RawMessage, isPay bool) (types.Am
 			return types.Amount{}, [20]byte{}, rpcerrors.RpcErrorDstAmtMalformed(
 				"Invalid field 'taker_gets.currency', bad currency.")
 		}
-		return types.Amount{Currency: currency}, [20]byte{}, nil
+		return types.Amount{Currency: canonCurrency(currency)}, [20]byte{}, nil
 	}
 
-	var value string
-	_ = json.Unmarshal(inner["mpt_issuance_id"], &value)
-	id, ok := parseBookMPTID(value)
+	value, _ := strictJsonCppString(inner["mpt_issuance_id"])
+	id, ok := parseUint192Hex(value)
 	if !ok {
 		field := "taker_gets.mpt_issuance_id"
 		makeErr := rpcerrors.RpcErrorDstAmtMalformed
@@ -234,27 +224,14 @@ func parseTakerBookAsset(inner map[string]json.RawMessage, isPay bool) (types.Am
 	}
 	var issuer [20]byte
 	copy(issuer[:], id[4:])
-	return types.Amount{MPTIssuanceID: strings.ToUpper(hex.EncodeToString(id[:]))}, issuer, nil
-}
-
-func parseBookMPTID(value string) ([24]byte, bool) {
-	var id [24]byte
-	if value == "0" {
-		return id, true
-	}
-	b, err := hex.DecodeString(value)
-	if err != nil || len(b) != len(id) {
-		return id, false
-	}
-	copy(id[:], b)
-	return id, true
+	return types.Amount{MPTIssuanceID: protocol.UpperHex(id[:])}, issuer, nil
 }
 
 func sameBookAsset(a types.Amount, aIssuer [20]byte, b types.Amount, bIssuer [20]byte) bool {
 	if a.IsMPT() || b.IsMPT() {
 		return a.IsMPT() && b.IsMPT() && strings.EqualFold(a.MPTIssuanceID, b.MPTIssuanceID)
 	}
-	return canonCurrency(a.Currency) == canonCurrency(b.Currency) && aIssuer == bIssuer
+	return keylet.CurrencyBytes(a.Currency) == keylet.CurrencyBytes(b.Currency) && aIssuer == bIssuer
 }
 
 // readAndValidateIssuer decodes the issuer field for one side of the book and
@@ -273,10 +250,8 @@ func readAndValidateIssuer(inner map[string]json.RawMessage, currency string, is
 	var issuerID [20]byte
 	hasIssuer := false
 	if rawIssuer, ok := inner["issuer"]; ok {
-		if !isJSONString(rawIssuer) {
-			return "", [20]byte{}, rpcerrors.RpcErrorExpectedField(field, "string")
-		}
-		if err := json.Unmarshal(rawIssuer, &issuerStr); err != nil {
+		issuerStr, ok = strictJsonCppString(rawIssuer)
+		if !ok {
 			return "", [20]byte{}, rpcerrors.RpcErrorExpectedField(field, "string")
 		}
 		_, idBytes, err := addresscodec.DecodeClassicAddressToAccountID(issuerStr)
@@ -290,7 +265,7 @@ func readAndValidateIssuer(inner map[string]json.RawMessage, currency string, is
 		hasIssuer = true
 	}
 
-	isXRPCurrency := currency == "" || currency == "XRP"
+	isXRPCurrency := isNativeCurrency(currency)
 	isXRPIssuer := !hasIssuer || issuerID == xrpAccountID
 
 	if isXRPCurrency && !isXRPIssuer {
@@ -304,10 +279,12 @@ func readAndValidateIssuer(inner map[string]json.RawMessage, currency string, is
 	return issuerStr, issuerID, nil
 }
 
-// canonCurrency folds the two valid XRP spellings ("" and "XRP") to a single
-// form for equality checks.
+func isNativeCurrency(currency string) bool {
+	return keylet.CurrencyBytes(currency) == [20]byte{}
+}
+
 func canonCurrency(c string) string {
-	if c == "" {
+	if isNativeCurrency(c) {
 		return "XRP"
 	}
 	return c
@@ -319,7 +296,7 @@ func canonCurrency(c string) string {
 // the user sent verbatim — by the time we get here it's been decoded
 // successfully, so re-encoding round-trip is unnecessary.
 func canonIssuerString(issuer, currency string) string {
-	if currency == "" || currency == "XRP" {
+	if isNativeCurrency(currency) {
 		return ""
 	}
 	return issuer
@@ -365,7 +342,7 @@ func unmarshalObjectOrNull(raw json.RawMessage) map[string]json.RawMessage {
 
 // preResolveLedger preserves ledger lookup error precedence over book validation.
 func preResolveLedger(ctx *types.RpcContext, probe map[string]json.RawMessage) (string, *rpcerrors.RpcError) {
-	selection, rpcErr := parseRawLedgerSelector(probe, ledgerselector.Current(), lookupLedgerSelectorErrors)
+	selection, rpcErr := parseRawLedgerSelector(probe, ledgerselector.Current())
 	if rpcErr != nil {
 		return "", rpcErr
 	}

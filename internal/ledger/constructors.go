@@ -10,12 +10,15 @@ import (
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
+	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/LeJamon/go-xrpl/shamap"
 )
 
 func NewOpen(parent *Ledger, closeTime time.Time) (*Ledger, error) {
-	return newOpen(parent, closeTime, false, nil)
+	return newOpenContext(context.Background(), parent, closeTime, false, nil)
 }
 
 // NewOpenWithRules creates an open successor using rules selected by the
@@ -23,14 +26,20 @@ func NewOpen(parent *Ledger, closeTime time.Time) (*Ledger, error) {
 // The rules pointer is captured in the immutable open ledger snapshot and is
 // used for every transaction applied to that snapshot.
 func NewOpenWithRules(parent *Ledger, closeTime time.Time, rules *amendment.Rules) (*Ledger, error) {
-	return newOpen(parent, closeTime, false, rules)
+	return newOpenContext(context.Background(), parent, closeTime, false, rules)
 }
 
 // NewOpenForBuild creates the mutable successor used to build a closed ledger.
 // Its provisional close time is visible to transactions until Close installs
 // the accepted close time.
 func NewOpenForBuild(parent *Ledger, closeTime time.Time) (*Ledger, error) {
-	return newOpen(parent, closeTime, true, nil)
+	return NewOpenForBuildContext(context.Background(), parent, closeTime)
+}
+
+// NewOpenForBuildContext is NewOpenForBuild with caller-controlled snapshot
+// cancellation.
+func NewOpenForBuildContext(ctx context.Context, parent *Ledger, closeTime time.Time) (*Ledger, error) {
+	return newOpenContext(ctx, parent, closeTime, true, nil)
 }
 
 // ApplicationViewCloseTime returns the provisional successor time visible to
@@ -49,9 +58,12 @@ func ApplicationViewCloseTime(parentCloseTime, proposedCloseTime time.Time, reso
 	return protocol.FromRippleTime(seconds)
 }
 
-func newOpen(parent *Ledger, closeTime time.Time, building bool, rulesOverride *amendment.Rules) (*Ledger, error) {
+func newOpenContext(ctx context.Context, parent *Ledger, closeTime time.Time, building bool, rulesOverride *amendment.Rules) (*Ledger, error) {
 	if parent == nil {
 		return nil, errors.New("parent ledger cannot be nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
 	parent.mu.RLock()
@@ -74,7 +86,7 @@ func newOpen(parent *Ledger, closeTime time.Time, building bool, rulesOverride *
 	if rulesOverride != nil {
 		parentRules = rulesOverride
 	}
-	stateMap, err := parent.stateMap.SnapshotMutable()
+	stateMap, err := parent.stateMap.SnapshotMutableContext(ctx)
 	parent.mu.RUnlock()
 	if err != nil {
 		return nil, fmt.Errorf("failed to snapshot state map: %w", err)
@@ -107,7 +119,7 @@ func newOpen(parent *Ledger, closeTime time.Time, building bool, rulesOverride *
 	stateMap.SetLedgerSeq(newLedgerSeq)
 	txMap.SetLedgerSeq(newLedgerSeq)
 
-	return &Ledger{
+	return trackLedger(&Ledger{
 		stateMap:       stateMap,
 		txMap:          txMap,
 		header:         newHeader,
@@ -116,7 +128,7 @@ func newOpen(parent *Ledger, closeTime time.Time, building bool, rulesOverride *
 		writable:       true,
 		dropsDestroyed: 0,
 		rules:          parentRules,
-	}, nil
+	}), nil
 }
 
 func incrementHash(hash [32]byte) [32]byte {
@@ -174,7 +186,7 @@ func newFromHeaderContext(
 	stateMap *shamap.SHAMap,
 	txMap *shamap.SHAMap,
 	fees drops.Fees,
-	state State,
+	ledgerState State,
 ) (*Ledger, error) {
 	if err := validateMaps(stateMap, txMap); err != nil {
 		return nil, err
@@ -191,15 +203,19 @@ func newFromHeaderContext(
 	if err != nil {
 		return nil, fmt.Errorf("failed to load amendment rules: %w", err)
 	}
-	return &Ledger{
+	settings, err := ReadFeeSettingsForRules(ctx, immutableState, rules)
+	if err != nil {
+		return nil, err
+	}
+	return trackLedger(&Ledger{
 		stateMap: immutableState,
 		txMap:    immutableTx,
 		header:   hdr,
-		fees:     fees,
-		state:    state,
+		fees:     settings.ApplyTo(fees),
+		state:    ledgerState,
 		writable: false,
 		rules:    rules,
-	}, nil
+	}), nil
 }
 
 // NewOpenWithHeader creates an open ledger with the exact header values provided
@@ -225,7 +241,7 @@ func NewOpenWithHeader(
 	if err != nil {
 		return nil, fmt.Errorf("failed to load amendment rules: %w", err)
 	}
-	return &Ledger{
+	return trackLedger(&Ledger{
 		stateMap: ownedState,
 		txMap:    ownedTx,
 		header:   hdr,
@@ -233,7 +249,57 @@ func NewOpenWithHeader(
 		state:    StateOpen,
 		writable: true,
 		rules:    rules,
-	}, nil
+	}), nil
+}
+
+// ReadFeeSettings loads the singleton FeeSettings entry from a state map.
+// A well-formed entry of another ledger type at the fee key is treated as
+// absent, matching keylet::feeSettings() lookup semantics. A mismatched entry
+// is still fully decoded before it is ignored, so malformed SLE bytes remain
+// errors just as they do for a FeeSettings payload.
+func ReadFeeSettings(ctx context.Context, stateMap *shamap.SHAMap) (*state.FeeSettings, error) {
+	feesKey := keylet.Fees()
+	item, found, err := stateMap.GetContext(ctx, feesKey.Key)
+	if err != nil {
+		return nil, fmt.Errorf("read fee settings: %w", err)
+	}
+	if !found {
+		return nil, nil
+	}
+	typ, err := state.DecodeType(item.Data())
+	if err != nil {
+		return nil, fmt.Errorf("decode fee settings type: %w", err)
+	}
+	if typ != feesKey.Type {
+		other := entry.New(typ)
+		if other == nil {
+			return nil, fmt.Errorf("unsupported ledger entry type %d at fee settings key", typ)
+		}
+		if err := other.Decode(item.Data()); err != nil {
+			return nil, fmt.Errorf("decode fee settings entry: %w", err)
+		}
+		return nil, nil
+	}
+	settings, err := state.ParseFeeSettings(item.Data())
+	if err != nil {
+		return nil, fmt.Errorf("parse fee settings: %w", err)
+	}
+	return settings, nil
+}
+
+// ReadFeeSettingsForRules checks that a closed ledger's fee fields were enabled.
+func ReadFeeSettingsForRules(ctx context.Context, stateMap *shamap.SHAMap, rules *amendment.Rules) (*state.FeeSettings, error) {
+	settings, err := ReadFeeSettings(ctx, stateMap)
+	if err != nil {
+		return nil, err
+	}
+	if settings.HasSmartEscrowFees() && (rules == nil || !rules.Enabled(amendment.FeatureSmartEscrow)) {
+		return nil, fmt.Errorf("%w: SmartEscrow fields are present before the amendment is enabled", state.ErrInvalidFeeSettings)
+	}
+	if settings != nil && settings.IsUsingModernFees() && (rules == nil || !rules.XRPFeesEnabled()) {
+		return nil, fmt.Errorf("%w: XRPFees fields are present before the amendment is enabled", state.ErrInvalidFeeSettings)
+	}
+	return settings, nil
 }
 
 func validateMaps(stateMap, txMap *shamap.SHAMap) error {

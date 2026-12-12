@@ -45,7 +45,7 @@ func (d *rpcDiagnostics) Start(method string) func(bool) {
 	d.mu.Unlock()
 
 	var once sync.Once
-	return func(panicked bool) {
+	return func(exception bool) {
 		once.Do(func() {
 			end := d.now()
 			d.mu.Lock()
@@ -53,7 +53,7 @@ func (d *rpcDiagnostics) Start(method string) func(bool) {
 			if ok {
 				delete(d.current, id)
 				stats := d.methods[method]
-				if panicked {
+				if exception {
 					stats.Errored++
 				} else {
 					stats.Finished++

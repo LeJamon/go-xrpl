@@ -1,21 +1,22 @@
 package tx
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"sort"
-	"strings"
 
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/serdes"
+	"github.com/LeJamon/go-xrpl/crypto/sha512half"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // CanonicalizeSerializedTransaction validates and returns the codec-decoded
-// representation of a serialized transaction.
+// representation of a stored transaction. Legacy JSON rows can contain
+// currency strings rendered by the binary decoder.
 func CanonicalizeSerializedTransaction(fields map[string]any) (map[string]any, error) {
 	encoded, err := serializedObjectBytes(fields)
 	if err != nil {
@@ -68,14 +69,14 @@ func CanonicalizeSerializedObject(fields map[string]any) (map[string]any, error)
 	if err != nil {
 		return nil, err
 	}
-	return binarycodec.DecodeBytes(encoded)
+	return binarycodec.DecodeLedgerFields(encoded)
 }
 
 func serializedObjectBytes(fields map[string]any) ([]byte, error) {
 	if err := validateSerializedJSONNumbers(fields); err != nil {
 		return nil, err
 	}
-	return binarycodec.EncodeBytes(fields)
+	return binarycodec.EncodeDecodedFields(fields)
 }
 
 func validateSerializedJSONNumbers(value any) error {
@@ -129,8 +130,12 @@ func checkRequiredFields(template []templateField, present map[string]bool) erro
 	return nil
 }
 
+// MaxVLLength is the largest length a VL prefix can encode (3-byte header).
+// Reference: rippled Serializer::kMaxValueOfLengthFor3ByteHeader.
+const MaxVLLength = 918744
+
 var (
-	// ErrLengthPrefixTooLong is returned when the length exceeds 918744 bytes
+	// ErrLengthPrefixTooLong is returned when the length exceeds MaxVLLength bytes
 	ErrLengthPrefixTooLong = errors.New("length of value must not exceed 918744 bytes")
 )
 
@@ -152,7 +157,7 @@ func EncodeVL(length int) ([]byte, error) {
 		b2 := byte(length & 0xFF)
 		return []byte{b1, b2}, nil
 	}
-	if length <= 918744 {
+	if length <= MaxVLLength {
 		length -= 12481
 		b1 := byte((length >> 16) + 241)
 		b2 := byte((length >> 8) & 0xFF)
@@ -228,7 +233,7 @@ func MetadataToMap(meta *Metadata) map[string]any {
 		}
 	}
 	if meta.ParentBatchID != nil {
-		result["ParentBatchID"] = strings.ToUpper(hex.EncodeToString(meta.ParentBatchID[:]))
+		result["ParentBatchID"] = protocol.UpperHex(meta.ParentBatchID[:])
 	}
 
 	return result
@@ -275,6 +280,19 @@ func CreateTxWithMetaBlob(txBlob []byte, meta *Metadata) ([]byte, error) {
 	copy(result[len(vlTx):], vlMeta)
 
 	return result, nil
+}
+
+// OpenLedgerTxBlob reads a pending transaction stored with or without diagnostic metadata.
+func OpenLedgerTxBlob(id [32]byte, leaf []byte) ([]byte, error) {
+	raw, _, err := SplitTxWithMetaBlobStrict(leaf)
+	prefix := protocol.HashPrefixTransactionID().Bytes()
+	if err == nil && sha512half.Sum(prefix, raw) == id {
+		return raw, nil
+	}
+	if sha512half.Sum(prefix, leaf) == id {
+		return leaf, nil
+	}
+	return nil, fmt.Errorf("open ledger transaction does not match hash %X", id)
 }
 
 // SplitTxWithMetaBlob splits a combined VL-encoded blob into separate
@@ -381,7 +399,7 @@ func TransactionIndexFromMetadata(metaData []byte) (uint32, bool) {
 	if len(metaData) == 0 {
 		return 0, false
 	}
-	meta, err := binarycodec.DecodeBytes(metaData)
+	meta, err := binarycodec.DecodeLedgerFields(metaData)
 	if err != nil {
 		return 0, false
 	}

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/amendment"
@@ -18,12 +20,26 @@ import (
 
 // Common errors for ledger operations
 var (
-	ErrLedgerImmutable = errors.New("ledger is immutable")
-	ErrLedgerNotClosed = errors.New("ledger is not closed")
-	ErrEntryExists     = errors.New("ledger entry already exists")
-	ErrEntryNotFound   = errors.New("ledger entry not found")
-	ErrInvalidState    = errors.New("invalid ledger state")
+	ErrLedgerImmutable   = errors.New("ledger is immutable")
+	ErrLedgerNotClosed   = errors.New("ledger is not closed")
+	ErrEntryExists       = errors.New("ledger entry already exists")
+	ErrParentEntryExists = fmt.Errorf("%w: entry exists in parent view", ErrEntryExists)
+	ErrEntryNotFound     = errors.New("ledger entry not found")
+	ErrInvalidState      = errors.New("invalid ledger state")
 )
+
+var liveLedgers atomic.Int64
+
+// LiveCount includes ledger snapshots until the garbage collector reclaims them.
+func LiveCount() int {
+	return int(liveLedgers.Load())
+}
+
+func trackLedger(l *Ledger) *Ledger {
+	liveLedgers.Add(1)
+	runtime.AddCleanup(l, func(count *atomic.Int64) { count.Add(-1) }, &liveLedgers)
+	return l
+}
 
 // State represents the current state of a ledger
 type State int
@@ -111,6 +127,8 @@ type Ledger struct {
 	// rules is fixed while an open ledger applies transactions and is replaced
 	// with the resulting amendment state when that ledger closes.
 	rules *amendment.Rules
+
+	innerTxCount uint32
 }
 
 var _ AtomicWriter = (*Ledger)(nil)
@@ -170,6 +188,34 @@ func (l *Ledger) Fees() drops.Fees {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	return l.fees
+}
+
+func (l *Ledger) SmartEscrowFees() *drops.SmartEscrowFees {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.rules == nil || !l.rules.Enabled(amendment.FeatureSmartEscrow) {
+		return nil
+	}
+	fees := l.fees.EffectiveSmartEscrowFees()
+	return &fees
+}
+
+// FeesContext verifies the fee entry is readable and returns the effective
+// schedule. An open ledger inherits that schedule even if SetFee has run.
+func (l *Ledger) FeesContext(ctx context.Context) (drops.Fees, error) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+
+	var err error
+	if l.state == StateOpen {
+		_, err = ReadFeeSettings(ctx, l.stateMap)
+	} else {
+		_, err = ReadFeeSettingsForRules(ctx, l.stateMap, l.rules)
+	}
+	if err != nil {
+		return drops.Fees{}, err
+	}
+	return l.fees, nil
 }
 
 func (l *Ledger) IsOpen() bool {

@@ -143,6 +143,10 @@ func NewXChainCreateClaimID(account string, bridge XChainBridge, signatureReward
 	}
 }
 
+func (x *XChainCreateClaimID) hasOtherChainSource() bool {
+	return x.FieldPresent("OtherChainSource", x.OtherChainSource != "")
+}
+
 func (x *XChainCreateClaimID) TxType() tx.Type {
 	return tx.TypeXChainCreateClaimID
 }
@@ -161,7 +165,7 @@ func (x *XChainCreateClaimID) Validate() error {
 		return err
 	}
 
-	if x.OtherChainSource == "" {
+	if !x.hasOtherChainSource() {
 		return ter.Errorf(ter.TemMALFORMED, "OtherChainSource is required")
 	}
 	if !x.SignatureReward.IsNative() || x.SignatureReward.IsNegative() || !isLegalNet(x.SignatureReward) {
@@ -207,6 +211,15 @@ func NewXChainCommit(account string, bridge XChainBridge, claimID uint64, amount
 
 func (x *XChainCommit) TxType() tx.Type {
 	return tx.TypeXChainCommit
+}
+
+// Consequences reports a positive XRP Amount as the potential spend; token
+// commits spend no XRP.
+func (x *XChainCommit) Consequences() tx.Consequences {
+	if !x.Amount.IsNative() || uint64(x.Amount.Drops()) == 0 {
+		return tx.Consequences{}
+	}
+	return tx.Consequences{PotentialSpend: uint64(x.Amount.Drops())}
 }
 
 // GetFlagsMask adopts the engine FlagsMasker seam. XChainCommit defines no
@@ -272,6 +285,10 @@ func NewXChainClaim(account string, bridge XChainBridge, claimID uint64, destina
 	}
 }
 
+func (x *XChainClaim) hasDestination() bool {
+	return x.FieldPresent("Destination", x.Destination != "")
+}
+
 func (x *XChainClaim) TxType() tx.Type {
 	return tx.TypeXChainClaim
 }
@@ -290,7 +307,7 @@ func (x *XChainClaim) Validate() error {
 		return err
 	}
 
-	if x.Destination == "" {
+	if !x.hasDestination() {
 		return ter.Errorf(ter.TemMALFORMED, "Destination is required")
 	}
 
@@ -357,7 +374,7 @@ func (x *XChainAccountCreateCommit) Validate() error {
 		return err
 	}
 
-	if x.Destination == "" {
+	if !x.FieldPresent("Destination", x.Destination != "") {
 		return ter.Errorf(ter.TemMALFORMED, "Destination is required")
 	}
 
@@ -434,7 +451,22 @@ func (x *XChainAddClaimAttestation) GetFlagsMask(rules *amendment.Rules) uint32 
 	return tx.TfUniversalMask
 }
 
+func (x *XChainAddClaimAttestation) withPresentAccounts() *XChainAddClaimAttestation {
+	c := *x
+	common := x.GetCommon()
+	c.OtherChainSource = presentAccount(common, "OtherChainSource", x.OtherChainSource)
+	c.AttestationRewardAccount = presentAccount(common, "AttestationRewardAccount", x.AttestationRewardAccount)
+	c.AttestationSignerAccount = presentAccount(common, "AttestationSignerAccount", x.AttestationSignerAccount)
+	c.Destination = presentAccount(common, "Destination", x.Destination)
+	return &c
+}
+
 func (x *XChainAddClaimAttestation) Validate() error {
+	return x.PreflightWithRules(nil)
+}
+
+func (x *XChainAddClaimAttestation) PreflightWithRules(rules *amendment.Rules) error {
+	x = x.withPresentAccounts()
 	if err := x.BaseTx.Validate(); err != nil {
 		return err
 	}
@@ -462,7 +494,7 @@ func (x *XChainAddClaimAttestation) Validate() error {
 		return ter.Errorf(ter.TemMALFORMED, "Signature is required")
 	}
 
-	return validateClaimAttestation(x)
+	return validateClaimAttestation(x, rules)
 }
 
 func (x *XChainAddClaimAttestation) Flatten() (map[string]any, error) {
@@ -530,7 +562,22 @@ func (x *XChainAddAccountCreateAttestation) GetFlagsMask(rules *amendment.Rules)
 	return tx.TfUniversalMask
 }
 
+func (x *XChainAddAccountCreateAttestation) withPresentAccounts() *XChainAddAccountCreateAttestation {
+	c := *x
+	common := x.GetCommon()
+	c.OtherChainSource = presentAccount(common, "OtherChainSource", x.OtherChainSource)
+	c.Destination = presentAccount(common, "Destination", x.Destination)
+	c.AttestationRewardAccount = presentAccount(common, "AttestationRewardAccount", x.AttestationRewardAccount)
+	c.AttestationSignerAccount = presentAccount(common, "AttestationSignerAccount", x.AttestationSignerAccount)
+	return &c
+}
+
 func (x *XChainAddAccountCreateAttestation) Validate() error {
+	return x.PreflightWithRules(nil)
+}
+
+func (x *XChainAddAccountCreateAttestation) PreflightWithRules(rules *amendment.Rules) error {
+	x = x.withPresentAccounts()
 	if err := x.BaseTx.Validate(); err != nil {
 		return err
 	}
@@ -546,7 +593,7 @@ func (x *XChainAddAccountCreateAttestation) Validate() error {
 		return ter.Errorf(ter.TemMALFORMED, "Destination is required")
 	}
 
-	return validateCreateAccountAttestation(x)
+	return validateCreateAccountAttestation(x, rules)
 }
 
 func (x *XChainAddAccountCreateAttestation) Flatten() (map[string]any, error) {

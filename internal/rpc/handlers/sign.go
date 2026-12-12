@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"encoding/json"
-	"fmt"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
@@ -16,25 +15,19 @@ func (m *SignMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (resu
 	if rpcErr := rejectDisabledSigning(ctx); rpcErr != nil {
 		return nil, rpcErr
 	}
+	setLoadHeavy(ctx)
+	fields, rpcErr := rawJSONFields(params)
+	if rpcErr != nil {
+		return addSigningDeprecation(nil, rpcErr)
+	}
+	if _, rpcErr := parseSubmitFailHard(fields["fail_hard"]); rpcErr != nil {
+		return nil, rpcErr
+	}
 	defer func() {
 		result, rpcErr = addSigningDeprecation(result, rpcErr)
 	}()
 
-	setLoadHeavy(ctx)
-	var request signingRequest
-
-	if params != nil {
-		if err := json.Unmarshal(params, &request); err != nil {
-			return nil, rpcerrors.RpcErrorInvalidParams(fmt.Sprintf("Invalid parameters: %v", err))
-		}
-	}
-
-	if len(request.TxJson) == 0 {
-		return nil, rpcerrors.RpcErrorInvalidParams("Missing required parameter: tx_json")
-	}
-
-	// Sign the transaction using the shared helper
-	signed, rpcErr := signTransactionJSON(ctx, request.TxJson, request.signCredentials, request.Offline.value, params, request.SignatureTarget)
+	signed, rpcErr := signTransactionJSON(ctx, params, fields)
 	if rpcErr != nil {
 		return nil, rpcErr
 	}

@@ -17,7 +17,7 @@ const (
 
 // STArray represents an array of STObject instances.
 type STArray struct {
-	skipJSONArrayLimit bool
+	source fieldSource
 }
 
 // ErrNotSTObjectInSTArray is returned when a non-STObject value is found in an STArray.
@@ -64,7 +64,7 @@ func (t *STArray) FromJSON(json any) ([]byte, error) {
 		}
 		object = map[string]any{fieldName: inner}
 		st := NewSTObject(serdes.NewBinarySerializer(serdes.DefaultFieldIDCodec()))
-		st.skipJSONArrayLimit = t.skipJSONArrayLimit
+		st.source = t.source
 		b, err := st.FromJSON(object)
 		if err != nil {
 			return nil, err
@@ -97,12 +97,8 @@ func (t *STArray) ToJSON(p *serdes.BinaryParser, opts ...int) (any, error) {
 			return nil, err
 		}
 
-		// Check for ArrayEndMarker FIRST (handles empty arrays). Running out of
-		// data before it is rippled-faithful: the STArray SerialIter constructor
-		// loops while the iterator has data and stops without requiring the 0xF1
-		// terminator (STArray.cpp:65).
 		if fi.FieldName == "ArrayEndMarker" {
-			break
+			return value, nil
 		}
 		if fi.FieldName == "ObjectEndMarker" {
 			return nil, errIllegalObjectEndMarker
@@ -121,7 +117,7 @@ func (t *STArray) ToJSON(p *serdes.BinaryParser, opts ...int) (any, error) {
 		}
 
 		st := NewSTObject(serdes.NewBinarySerializer(serdes.DefaultFieldIDCodec()))
-		res, fieldOrder, _, err := st.toJSON(p, childDepth)
+		res, fieldOrder, err := st.toJSON(p, childDepth)
 		if err != nil {
 			return nil, err
 		}
@@ -132,6 +128,9 @@ func (t *STArray) ToJSON(p *serdes.BinaryParser, opts ...int) (any, error) {
 		stObj := make(map[string]any)
 		stObj[fi.FieldName] = res
 		value = append(value, stObj)
+	}
+	if depth > 0 {
+		return nil, errMissingArrayEndMarker
 	}
 	return value, nil
 }

@@ -6,6 +6,7 @@
 package entry
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -23,6 +24,8 @@ type Loan struct {
 	present                  uint64
 	decoded                  bool
 	dirty                    bool
+	PreviousTxnID            string // Hash256 (uppercase hex)
+	PreviousTxnLgrSeq        uint32
 	OwnerNode                string // UInt64 (lowercase hex, no leading zeros)
 	LoanBrokerNode           string // UInt64 (lowercase hex, no leading zeros)
 	LoanBrokerID             string // Hash256 (uppercase hex)
@@ -49,8 +52,7 @@ type Loan struct {
 	ManagementFeeOutstanding any
 	LoanScale                int
 	Flags                    uint32
-	PreviousTxnID            string // Hash256 (uppercase hex)
-	PreviousTxnLgrSeq        uint32
+	LedgerIndex              string // Hash256 (uppercase hex)
 	Sponsor                  string // AccountID (base58)
 }
 
@@ -60,7 +62,9 @@ func (*Loan) Type() Type {
 }
 
 const (
-	loanBitOwnerNode uint64 = 1 << iota
+	loanBitPreviousTxnID uint64 = 1 << iota
+	loanBitPreviousTxnLgrSeq
+	loanBitOwnerNode
 	loanBitLoanBrokerNode
 	loanBitLoanBrokerID
 	loanBitLoanSequence
@@ -86,10 +90,23 @@ const (
 	loanBitManagementFeeOutstanding
 	loanBitLoanScale
 	loanBitFlags
-	loanBitPreviousTxnID
-	loanBitPreviousTxnLgrSeq
+	loanBitLedgerIndex
 	loanBitSponsor
 )
+
+// SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
+func (l *Loan) SetPreviousTxnID(value string) {
+	l.PreviousTxnID = value
+	l.dirty = true
+	l.present |= loanBitPreviousTxnID
+}
+
+// SetPreviousTxnLgrSeq assigns PreviousTxnLgrSeq and updates its serialized presence.
+func (l *Loan) SetPreviousTxnLgrSeq(value uint32) {
+	l.PreviousTxnLgrSeq = value
+	l.dirty = true
+	l.present |= loanBitPreviousTxnLgrSeq
+}
 
 // SetOwnerNode assigns OwnerNode and updates its serialized presence.
 func (l *Loan) SetOwnerNode(value string) {
@@ -341,18 +358,11 @@ func (l *Loan) SetFlags(value uint32) {
 	l.present |= loanBitFlags
 }
 
-// SetPreviousTxnID assigns PreviousTxnID and updates its serialized presence.
-func (l *Loan) SetPreviousTxnID(value string) {
-	l.PreviousTxnID = value
+// SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
+func (l *Loan) SetLedgerIndex(value string) {
+	l.LedgerIndex = value
 	l.dirty = true
-	l.present |= loanBitPreviousTxnID
-}
-
-// SetPreviousTxnLgrSeq assigns PreviousTxnLgrSeq and updates its serialized presence.
-func (l *Loan) SetPreviousTxnLgrSeq(value uint32) {
-	l.PreviousTxnLgrSeq = value
-	l.dirty = true
-	l.present |= loanBitPreviousTxnLgrSeq
+	l.present |= loanBitLedgerIndex
 }
 
 // SetSponsor assigns Sponsor and updates its serialized presence.
@@ -360,6 +370,45 @@ func (l *Loan) SetSponsor(value string) {
 	l.Sponsor = value
 	l.dirty = true
 	l.present |= loanBitSponsor
+}
+
+// HasPreviousTxnID reports whether PreviousTxnID is present.
+func (l *Loan) HasPreviousTxnID() bool {
+	return l != nil && l.present&loanBitPreviousTxnID != 0
+}
+
+// GetPreviousTxnID returns the typed 256-bit hash.
+func (l *Loan) GetPreviousTxnID() ([32]byte, error) {
+	var result [32]byte
+	if l == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(l.PreviousTxnID, "Loan.PreviousTxnID", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetPreviousTxnIDValue assigns a typed 256-bit hash.
+func (l *Loan) SetPreviousTxnIDValue(value [32]byte) {
+	l.SetPreviousTxnID(hashValueToString(value[:]))
+}
+
+// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
+func (l *Loan) HasPreviousTxnLgrSeq() bool {
+	return l != nil && l.present&loanBitPreviousTxnLgrSeq != 0
+}
+
+// GetPreviousTxnLgrSeq returns the typed UInt32 value.
+func (l *Loan) GetPreviousTxnLgrSeq() (uint32, error) {
+	if l == nil {
+		return 0, nil
+	}
+	return l.PreviousTxnLgrSeq, nil
+}
+
+// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
+func (l *Loan) SetPreviousTxnLgrSeqValue(value uint32) {
+	l.SetPreviousTxnLgrSeq(value)
 }
 
 // HasOwnerNode reports whether OwnerNode is present.
@@ -1051,43 +1100,35 @@ func (l *Loan) SetFlagsValue(value uint32) {
 	l.SetFlags(value)
 }
 
-// HasPreviousTxnID reports whether PreviousTxnID is present.
-func (l *Loan) HasPreviousTxnID() bool {
-	return l != nil && l.present&loanBitPreviousTxnID != 0
+// HasLedgerIndex reports whether LedgerIndex is present.
+func (l *Loan) HasLedgerIndex() bool {
+	return l != nil && l.present&loanBitLedgerIndex != 0
 }
 
-// GetPreviousTxnID returns the typed 256-bit hash.
-func (l *Loan) GetPreviousTxnID() ([32]byte, error) {
+// ClearLedgerIndex removes LedgerIndex from the serialized entry.
+func (l *Loan) ClearLedgerIndex() {
+	if l == nil {
+		return
+	}
+	l.LedgerIndex = ""
+	l.present &^= loanBitLedgerIndex
+	l.dirty = true
+}
+
+// GetLedgerIndex returns the typed 256-bit hash.
+func (l *Loan) GetLedgerIndex() ([32]byte, error) {
 	var result [32]byte
 	if l == nil {
 		return result, nil
 	}
-	raw, err := hashValueFromString(l.PreviousTxnID, "Loan.PreviousTxnID", 32)
+	raw, err := hashValueFromString(l.LedgerIndex, "Loan.LedgerIndex", 32)
 	copy(result[:], raw)
 	return result, err
 }
 
-// SetPreviousTxnIDValue assigns a typed 256-bit hash.
-func (l *Loan) SetPreviousTxnIDValue(value [32]byte) {
-	l.SetPreviousTxnID(hashValueToString(value[:]))
-}
-
-// HasPreviousTxnLgrSeq reports whether PreviousTxnLgrSeq is present.
-func (l *Loan) HasPreviousTxnLgrSeq() bool {
-	return l != nil && l.present&loanBitPreviousTxnLgrSeq != 0
-}
-
-// GetPreviousTxnLgrSeq returns the typed UInt32 value.
-func (l *Loan) GetPreviousTxnLgrSeq() (uint32, error) {
-	if l == nil {
-		return 0, nil
-	}
-	return l.PreviousTxnLgrSeq, nil
-}
-
-// SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
-func (l *Loan) SetPreviousTxnLgrSeqValue(value uint32) {
-	l.SetPreviousTxnLgrSeq(value)
+// SetLedgerIndexValue assigns a typed 256-bit hash.
+func (l *Loan) SetLedgerIndexValue(value [32]byte) {
+	l.SetLedgerIndex(hashValueToString(value[:]))
 }
 
 // HasSponsor reports whether Sponsor is present.
@@ -1158,6 +1199,12 @@ func (l *Loan) validateRequired() error {
 }
 
 func (l *Loan) validateDecoded() error {
+	if l.present&loanBitPreviousTxnID == 0 {
+		return errors.New("ledgerfields: Loan: required field PreviousTxnID is missing")
+	}
+	if l.present&loanBitPreviousTxnLgrSeq == 0 {
+		return errors.New("ledgerfields: Loan: required field PreviousTxnLgrSeq is missing")
+	}
 	if l.present&loanBitOwnerNode == 0 {
 		return errors.New("ledgerfields: Loan: required field OwnerNode is missing")
 	}
@@ -1235,12 +1282,6 @@ func (l *Loan) validateDecoded() error {
 	}
 	if l.present&loanBitFlags == 0 {
 		return errors.New("ledgerfields: Loan: required field Flags is missing")
-	}
-	if l.present&loanBitPreviousTxnID == 0 {
-		return errors.New("ledgerfields: Loan: required field PreviousTxnID is missing")
-	}
-	if l.present&loanBitPreviousTxnLgrSeq == 0 {
-		return errors.New("ledgerfields: Loan: required field PreviousTxnLgrSeq is missing")
 	}
 	return nil
 }
@@ -1365,6 +1406,9 @@ func (l *Loan) decode(data []byte, legacy bool) error {
 			case 5:
 				l.PreviousTxnID = val
 				l.present |= loanBitPreviousTxnID
+			case 6:
+				l.LedgerIndex = val
+				l.present |= loanBitLedgerIndex
 			case 37:
 				l.LoanBrokerID = val
 				l.present |= loanBitLoanBrokerID
@@ -1528,6 +1572,9 @@ func (l *Loan) emitAll(out map[string]any, skipDefault bool) {
 	if l.present&loanBitFlags != 0 && !(skipDefault && l.Flags == 0) {
 		out["Flags"] = l.Flags
 	}
+	if l.present&loanBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(l.LedgerIndex)) {
+		out["LedgerIndex"] = l.LedgerIndex
+	}
 	if l.present&loanBitSponsor != 0 && !(skipDefault && l.Sponsor == "") {
 		out["Sponsor"] = l.Sponsor
 	}
@@ -1578,6 +1625,7 @@ func (l *Loan) EmitPreviousFields(prev Entry, out map[string]any) {
 	emitIfChangedDeep(out, "ManagementFeeOutstanding", prv.ManagementFeeOutstanding, l.ManagementFeeOutstanding, prv.present&loanBitManagementFeeOutstanding, l.present&loanBitManagementFeeOutstanding)
 	emitIfChangedInt(out, "LoanScale", prv.LoanScale, l.LoanScale, prv.present&loanBitLoanScale, l.present&loanBitLoanScale)
 	emitIfChangedUint32(out, "Flags", prv.Flags, l.Flags, prv.present&loanBitFlags, l.present&loanBitFlags)
+	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, l.LedgerIndex, prv.present&loanBitLedgerIndex, l.present&loanBitLedgerIndex)
 	emitIfChangedString(out, "Sponsor", prv.Sponsor, l.Sponsor, prv.present&loanBitSponsor, l.present&loanBitSponsor)
 }
 
@@ -1665,6 +1713,9 @@ func (l *Loan) EmitChangeOrigFields(out map[string]any) {
 	if l.present&loanBitFlags != 0 {
 		out["Flags"] = l.Flags
 	}
+	if l.present&loanBitLedgerIndex != 0 {
+		out["LedgerIndex"] = l.LedgerIndex
+	}
 	if l.present&loanBitSponsor != 0 {
 		out["Sponsor"] = l.Sponsor
 	}
@@ -1702,12 +1753,18 @@ func (l *Loan) PreviousTxn() (string, uint32) {
 }
 
 // ToMap returns the canonical JSON-map representation of the receiver,
-// suitable for binarycodec.EncodeBytes. Includes every present field —
+// suitable for binarycodec.EncodeDecodedFields. Includes every present field —
 // metadata-excluded fields (sMD_Never) too — plus the LedgerEntryType
 // header that every SLE blob carries.
 func (l *Loan) ToMap() map[string]any {
 	out := map[string]any{
 		"LedgerEntryType": "Loan",
+	}
+	if l.present&loanBitPreviousTxnID != 0 {
+		out["PreviousTxnID"] = l.PreviousTxnID
+	}
+	if l.present&loanBitPreviousTxnLgrSeq != 0 {
+		out["PreviousTxnLgrSeq"] = l.PreviousTxnLgrSeq
 	}
 	if l.present&loanBitOwnerNode != 0 {
 		out["OwnerNode"] = l.OwnerNode
@@ -1787,11 +1844,8 @@ func (l *Loan) ToMap() map[string]any {
 	if l.present&loanBitFlags != 0 {
 		out["Flags"] = l.Flags
 	}
-	if l.present&loanBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = l.PreviousTxnID
-	}
-	if l.present&loanBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = l.PreviousTxnLgrSeq
+	if l.present&loanBitLedgerIndex != 0 {
+		out["LedgerIndex"] = l.LedgerIndex
 	}
 	if l.present&loanBitSponsor != 0 {
 		out["Sponsor"] = l.Sponsor
@@ -1802,7 +1856,24 @@ func (l *Loan) ToMap() map[string]any {
 // Encode serializes the receiver to canonical XRPL binary. Legacy decode
 // aliases and non-canonical input ordering are emitted in canonical form.
 func (l *Loan) Encode() ([]byte, error) {
-	if err := l.validateRequired(); err != nil {
+	if err := l.validateEncode(); err != nil {
+		return nil, err
+	}
+	if l.hasXAddress() {
+		return l.encodeViaMap()
+	}
+	data, err := l.appendBinary(make([]byte, 0, l.encodedSizeHint()))
+	if encodeParityCheck {
+		verifyEncodeParity(l, data, err)
+	}
+	return data, err
+}
+
+// encodeViaMap is the reference encoder: it serializes ToMap through
+// binarycodec.EncodeDecodedFields. It is kept as the differential-test oracle for the
+// direct binary writer.
+func (l *Loan) encodeViaMap() ([]byte, error) {
+	if err := l.validateEncode(); err != nil {
 		return nil, err
 	}
 	out := l.ToMap()
@@ -1812,7 +1883,294 @@ func (l *Loan) Encode() ([]byte, error) {
 	if l.present&loanBitPreviousTxnLgrSeq == 0 {
 		out["PreviousTxnLgrSeq"] = uint32(0)
 	}
-	return binarycodec.EncodeBytes(out)
+	return binarycodec.EncodeDecodedFields(out)
+}
+
+// appendBinary appends the canonical binary form of the receiver to dst:
+// every present field, plus defaults for absent threading fields, in
+// (type code, field code) order.
+func (l *Loan) appendBinary(dst []byte) ([]byte, error) {
+	var err error
+	dst = append(dst, 0x11, 0x00, 0x89)
+	if l.present&loanBitFlags != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), l.Flags)
+	}
+	if l.present&loanBitPreviousTxnLgrSeq != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), l.PreviousTxnLgrSeq)
+	} else {
+		dst = append(dst, 0x25, 0, 0, 0, 0)
+	}
+	if l.present&loanBitStartDate != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x36), l.StartDate)
+	}
+	if l.present&loanBitPaymentInterval != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x37), l.PaymentInterval)
+	}
+	if l.present&loanBitGracePeriod != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x38), l.GracePeriod)
+	}
+	if l.present&loanBitPreviousPaymentDueDate != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x39), l.PreviousPaymentDueDate)
+	}
+	if l.present&loanBitNextPaymentDueDate != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x3A), l.NextPaymentDueDate)
+	}
+	if l.present&loanBitPaymentRemaining != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x3B), l.PaymentRemaining)
+	}
+	if l.present&loanBitLoanSequence != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x3D), l.LoanSequence)
+	}
+	if l.present&loanBitOverpaymentFee != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x40), l.OverpaymentFee)
+	}
+	if l.present&loanBitInterestRate != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x41), l.InterestRate)
+	}
+	if l.present&loanBitLateInterestRate != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x42), l.LateInterestRate)
+	}
+	if l.present&loanBitCloseInterestRate != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x43), l.CloseInterestRate)
+	}
+	if l.present&loanBitOverpaymentInterestRate != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x44), l.OverpaymentInterestRate)
+	}
+	if l.present&loanBitOwnerNode != 0 {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), l.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitLoanBrokerNode != 0 {
+		if dst, err = appendUInt64Hex(append(dst, 0x30, 0x1F), l.LoanBrokerNode); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitPreviousTxnID != 0 {
+		if dst, err = appendHash(append(dst, 0x55), l.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	} else {
+		dst = append(append(dst, 0x55), zeroHash[:]...)
+	}
+	if l.present&loanBitLedgerIndex != 0 {
+		if dst, err = appendHash(append(dst, 0x56), l.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitLoanBrokerID != 0 {
+		if dst, err = appendHash(append(dst, 0x50, 0x25), l.LoanBrokerID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitBorrower != 0 {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x19), l.Borrower); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitSponsor != 0 {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), l.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitLoanOriginationFee != 0 {
+		if dst, err = appendCodecValue(append(dst, 0x99), "Number", l.LoanOriginationFee); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitLoanServiceFee != 0 {
+		if dst, err = appendCodecValue(append(dst, 0x9A), "Number", l.LoanServiceFee); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitLatePaymentFee != 0 {
+		if dst, err = appendCodecValue(append(dst, 0x9B), "Number", l.LatePaymentFee); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitClosePaymentFee != 0 {
+		if dst, err = appendCodecValue(append(dst, 0x9C), "Number", l.ClosePaymentFee); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitPrincipalOutstanding != 0 {
+		if dst, err = appendCodecValue(append(dst, 0x9D), "Number", l.PrincipalOutstanding); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitTotalValueOutstanding != 0 {
+		if dst, err = appendCodecValue(append(dst, 0x9F), "Number", l.TotalValueOutstanding); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitPeriodicPayment != 0 {
+		if dst, err = appendCodecValue(append(dst, 0x90, 0x10), "Number", l.PeriodicPayment); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitManagementFeeOutstanding != 0 {
+		if dst, err = appendCodecValue(append(dst, 0x90, 0x11), "Number", l.ManagementFeeOutstanding); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitLoanScale != 0 {
+		if dst, err = appendInt32(append(dst, 0xA1), l.LoanScale); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+// encodedSizeHint is the encoded length of the receiver, short only by the
+// nested objects and arrays it does not estimate.
+func (l *Loan) encodedSizeHint() int {
+	size := 41
+	if l.present&loanBitFlags != 0 {
+		size += 5
+	}
+	if l.present&loanBitStartDate != 0 {
+		size += 6
+	}
+	if l.present&loanBitPaymentInterval != 0 {
+		size += 6
+	}
+	if l.present&loanBitGracePeriod != 0 {
+		size += 6
+	}
+	if l.present&loanBitPreviousPaymentDueDate != 0 {
+		size += 6
+	}
+	if l.present&loanBitNextPaymentDueDate != 0 {
+		size += 6
+	}
+	if l.present&loanBitPaymentRemaining != 0 {
+		size += 6
+	}
+	if l.present&loanBitLoanSequence != 0 {
+		size += 6
+	}
+	if l.present&loanBitOverpaymentFee != 0 {
+		size += 6
+	}
+	if l.present&loanBitInterestRate != 0 {
+		size += 6
+	}
+	if l.present&loanBitLateInterestRate != 0 {
+		size += 6
+	}
+	if l.present&loanBitCloseInterestRate != 0 {
+		size += 6
+	}
+	if l.present&loanBitOverpaymentInterestRate != 0 {
+		size += 6
+	}
+	if l.present&loanBitOwnerNode != 0 {
+		size += 9
+	}
+	if l.present&loanBitLoanBrokerNode != 0 {
+		size += 10
+	}
+	if l.present&loanBitLedgerIndex != 0 {
+		size += 33
+	}
+	if l.present&loanBitLoanBrokerID != 0 {
+		size += 34
+	}
+	if l.present&loanBitBorrower != 0 {
+		size += 2 + accountIDEncodedLen(l.Borrower)
+	}
+	if l.present&loanBitSponsor != 0 {
+		size += 2 + accountIDEncodedLen(l.Sponsor)
+	}
+	if l.present&loanBitLoanOriginationFee != 0 {
+		size += 13
+	}
+	if l.present&loanBitLoanServiceFee != 0 {
+		size += 13
+	}
+	if l.present&loanBitLatePaymentFee != 0 {
+		size += 13
+	}
+	if l.present&loanBitClosePaymentFee != 0 {
+		size += 13
+	}
+	if l.present&loanBitPrincipalOutstanding != 0 {
+		size += 13
+	}
+	if l.present&loanBitTotalValueOutstanding != 0 {
+		size += 13
+	}
+	if l.present&loanBitPeriodicPayment != 0 {
+		size += 14
+	}
+	if l.present&loanBitManagementFeeOutstanding != 0 {
+		size += 14
+	}
+	if l.present&loanBitLoanScale != 0 {
+		size += 5
+	}
+	return size
+}
+
+// hasXAddress reports whether a present top-level string value is an
+// X-address. The map encoder rewrites those, and may add a tag field, so such
+// entries are encoded through it.
+func (l *Loan) hasXAddress() bool {
+	if l.present&loanBitOwnerNode != 0 && isXAddress(l.OwnerNode) {
+		return true
+	}
+	if l.present&loanBitLoanBrokerNode != 0 && isXAddress(l.LoanBrokerNode) {
+		return true
+	}
+	if l.present&loanBitPreviousTxnID != 0 && isXAddress(l.PreviousTxnID) {
+		return true
+	}
+	if l.present&loanBitLedgerIndex != 0 && isXAddress(l.LedgerIndex) {
+		return true
+	}
+	if l.present&loanBitLoanBrokerID != 0 && isXAddress(l.LoanBrokerID) {
+		return true
+	}
+	if l.present&loanBitBorrower != 0 && isXAddress(l.Borrower) {
+		return true
+	}
+	if l.present&loanBitSponsor != 0 && isXAddress(l.Sponsor) {
+		return true
+	}
+	if l.present&loanBitLoanOriginationFee != 0 && isXAddressValue(l.LoanOriginationFee) {
+		return true
+	}
+	if l.present&loanBitLoanServiceFee != 0 && isXAddressValue(l.LoanServiceFee) {
+		return true
+	}
+	if l.present&loanBitLatePaymentFee != 0 && isXAddressValue(l.LatePaymentFee) {
+		return true
+	}
+	if l.present&loanBitClosePaymentFee != 0 && isXAddressValue(l.ClosePaymentFee) {
+		return true
+	}
+	if l.present&loanBitPrincipalOutstanding != 0 && isXAddressValue(l.PrincipalOutstanding) {
+		return true
+	}
+	if l.present&loanBitTotalValueOutstanding != 0 && isXAddressValue(l.TotalValueOutstanding) {
+		return true
+	}
+	if l.present&loanBitPeriodicPayment != 0 && isXAddressValue(l.PeriodicPayment) {
+		return true
+	}
+	if l.present&loanBitManagementFeeOutstanding != 0 && isXAddressValue(l.ManagementFeeOutstanding) {
+		return true
+	}
+	return false
+}
+
+// validateEncode runs the checks shared by every encoder before any field is
+// serialized.
+func (l *Loan) validateEncode() error {
+	if err := l.validateRequired(); err != nil {
+		return err
+	}
+	return nil
 }
 
 // Hash returns the SHAMap account-state leaf hash for this entry,

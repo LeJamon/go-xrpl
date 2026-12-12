@@ -11,6 +11,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
+	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/stretchr/testify/assert"
@@ -244,30 +245,6 @@ func TestLedgerProvider_GetReplayDelta_ContextCancellationNeverReturnsPartialDel
 	}
 }
 
-func TestLedgerProvider_GetReplayDelta_PropagatesLookupCancellation(t *testing.T) {
-	provider := newLedgerProviderForTest(&contextErrorLookup{
-		fakeLookup: newFakeLookup(),
-		err:        fmt.Errorf("lookup canceled: %w", context.Canceled),
-	})
-	headerBytes, leaves, err := provider.GetReplayDeltaContext(context.Background(), make([]byte, 32))
-	require.ErrorIs(t, err, context.Canceled)
-	assert.Nil(t, headerBytes)
-	assert.Nil(t, leaves)
-}
-
-func TestLedgerProvider_GetProofPath_PropagatesLookupDeadline(t *testing.T) {
-	provider := newLedgerProviderForTest(&contextErrorLookup{
-		fakeLookup: newFakeLookup(),
-		err:        fmt.Errorf("lookup timed out: %w", context.DeadlineExceeded),
-	})
-	headerBytes, path, err := provider.GetProofPathContext(
-		context.Background(), make([]byte, 32), make([]byte, 32), message.LedgerMapAccountState,
-	)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	assert.Nil(t, headerBytes)
-	assert.Nil(t, path)
-}
-
 func TestLedgerProvider_ContextCancellationWinsOverLookupErrorTranslation(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -302,148 +279,195 @@ func TestLedgerProvider_ContextCancellationWinsOverLookupErrorTranslation(t *tes
 	}
 }
 
-// TestLedgerProvider_GetReplayDelta_UnknownLedger verifies that a hash
-// the lookup doesn't recognize yields (nil, nil, nil) — the documented
-// contract for "unknown / not immutable".
-func TestLedgerProvider_GetReplayDelta_UnknownLedger(t *testing.T) {
-	lookup := newFakeLookup()
-	provider := newLedgerProviderForTest(lookup)
-
-	random := fixedKey32(0xAA)
-	header, leaves, err := provider.GetReplayDelta(random[:])
-	require.NoError(t, err)
-	assert.Nil(t, header)
-	assert.Nil(t, leaves)
-}
-
-// TestLedgerProvider_GetReplayDelta_OpenLedgerRefused verifies that an
-// open (mutable) ledger is treated as "not immutable" and refused —
-// mirrors rippled's `!ledger->isImmutable()` early-return.
-func TestLedgerProvider_GetReplayDelta_OpenLedgerRefused(t *testing.T) {
-	open := makeOpenLedger(t)
-	require.False(t, open.IsImmutable(), "freshly opened ledger must not be immutable")
-
-	// An open ledger has no real hash yet (hash is computed in Close()),
-	// so we install it under a synthetic hash to make the lookup succeed
-	// and isolate the immutability check as the cause of the refusal.
-	synthetic := fixedKey32(0xCC)
-	lookup := newFakeLookup()
-	lookup.byHash[synthetic] = open
-	provider := newLedgerProviderForTest(lookup)
-
-	header, leaves, err := provider.GetReplayDelta(synthetic[:])
-	require.NoError(t, err)
-	assert.Nil(t, header,
-		"open ledger must be refused (mirrors rippled's !isImmutable check)")
-	assert.Nil(t, leaves)
-}
-
-// TestLedgerProvider_GetProofPath_TxMap_Existing verifies that requesting
-// a proof for a key present in the tx map yields a non-empty leaf-to-root
-// path along with the serialized header.
-func TestLedgerProvider_GetProofPath_TxMap_Existing(t *testing.T) {
-	txs := []struct {
-		key  [32]byte
-		blob []byte
+func TestLedgerProvider_PropagatesLookupContextErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		wantErr error
+		call    func(*ledgerProvider) ([]byte, [][]byte, error)
 	}{
-		{fixedKey32(1), []byte("tx-leaf-data")},
+		{
+			name:    "replay delta cancellation",
+			wantErr: context.Canceled,
+			call: func(p *ledgerProvider) ([]byte, [][]byte, error) {
+				return p.GetReplayDeltaContext(context.Background(), make([]byte, 32))
+			},
+		},
+		{
+			name:    "proof path deadline",
+			wantErr: context.DeadlineExceeded,
+			call: func(p *ledgerProvider) ([]byte, [][]byte, error) {
+				return p.GetProofPathContext(context.Background(), make([]byte, 32), make([]byte, 32), message.LedgerMapAccountState)
+			},
+		},
 	}
-	closed := makeClosedLedgerWithTxs(t, txs)
-
-	lookup := newFakeLookup()
-	lookup.add(closed)
-	provider := newLedgerProviderForTest(lookup)
-
-	hash := closed.Hash()
-	headerBytes, path, err := provider.GetProofPath(hash[:], txs[0].key[:], message.LedgerMapTransaction)
-	require.NoError(t, err)
-	assert.Equal(t, header.AddRaw(closed.Header(), false), headerBytes)
-	assert.Len(t, headerBytes, header.SizeBase)
-	require.NotEmpty(t, path, "proof path for an existing key must be non-empty")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := newLedgerProviderForTest(&contextErrorLookup{
+				fakeLookup: newFakeLookup(),
+				err:        fmt.Errorf("lookup failed: %w", tc.wantErr),
+			})
+			headerBytes, payload, err := tc.call(provider)
+			require.ErrorIs(t, err, tc.wantErr)
+			assert.Nil(t, headerBytes)
+			assert.Nil(t, payload)
+		})
+	}
 }
 
-// TestLedgerProvider_GetProofPath_StateMap_Existing verifies the same for
-// the account-state map. Genesis seeds the state map with the master
-// account SLE plus a few system entries; we discover one of those keys
-// dynamically rather than hard-coding it (genesis layout is not part of
-// this test's contract).
-func TestLedgerProvider_GetProofPath_StateMap_Existing(t *testing.T) {
-	closed := makeGenesisLedger(t)
-	require.True(t, closed.IsImmutable(),
-		"genesis must be immutable so we can take a snapshot for key discovery")
+// Unknown and still-open ledgers are not served: the provider reports
+// (nil, nil, nil) rather than an error.
+func TestLedgerProvider_GetReplayDelta_NotServed(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, lookup *fakeLookup) [32]byte
+	}{
+		{
+			name:  "unknown ledger",
+			setup: func(*testing.T, *fakeLookup) [32]byte { return fixedKey32(0xAA) },
+		},
+		{
+			name: "open ledger",
+			setup: func(t *testing.T, lookup *fakeLookup) [32]byte {
+				open := makeOpenLedger(t)
+				require.False(t, open.IsImmutable(), "freshly opened ledger must not be immutable")
+				// An open ledger has no hash until Close(); index it under a
+				// synthetic one so only the immutability check can refuse it.
+				synthetic := fixedKey32(0xCC)
+				lookup.byHash[synthetic] = open
+				return synthetic
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			lookup := newFakeLookup()
+			hash := tc.setup(t, lookup)
+			headerBytes, leaves, err := newLedgerProviderForTest(lookup).GetReplayDelta(hash[:])
+			require.NoError(t, err)
+			assert.Nil(t, headerBytes)
+			assert.Nil(t, leaves)
+		})
+	}
+}
 
-	// Pull any one key from the state map to use as the proof target.
-	var targetKey [32]byte
-	var found bool
-	require.NoError(t, closed.ForEach(func(key [32]byte, _ []byte) bool {
-		targetKey = key
+func firstStateKey(t *testing.T, l *ledger.Ledger) [32]byte {
+	t.Helper()
+	var key [32]byte
+	found := false
+	require.NoError(t, l.ForEach(func(candidate [32]byte, _ []byte) bool {
+		key = candidate
 		found = true
-		return false // stop after the first entry
+		return false
 	}))
-	require.True(t, found, "genesis state map must contain at least one entry")
-
-	lookup := newFakeLookup()
-	lookup.add(closed)
-	provider := newLedgerProviderForTest(lookup)
-
-	hash := closed.Hash()
-	headerBytes, path, err := provider.GetProofPath(hash[:], targetKey[:], message.LedgerMapAccountState)
-	require.NoError(t, err)
-	assert.Equal(t, header.AddRaw(closed.Header(), false), headerBytes)
-	assert.Len(t, headerBytes, header.SizeBase)
-	require.NotEmpty(t, path, "proof path for an existing state key must be non-empty")
+	require.True(t, found, "state map must contain at least one entry")
+	return key
 }
 
-// TestLedgerProvider_GetProofPath_KeyAbsent verifies that a key with no
-// leaf in the selected map yields ErrKeyNotFound — handler maps this to
-// reNO_NODE without packing a header.
-func TestLedgerProvider_GetProofPath_KeyAbsent(t *testing.T) {
+func TestLedgerProvider_GetProofPath_ExistingKey(t *testing.T) {
+	tests := []struct {
+		name    string
+		mapType message.LedgerMapType
+		setup   func(t *testing.T) (*ledger.Ledger, [32]byte)
+	}{
+		{
+			name:    "transaction map",
+			mapType: message.LedgerMapTransaction,
+			setup: func(t *testing.T) (*ledger.Ledger, [32]byte) {
+				key := fixedKey32(1)
+				return makeClosedLedgerWithTxs(t, []struct {
+					key  [32]byte
+					blob []byte
+				}{{key, []byte("tx-leaf-data")}}), key
+			},
+		},
+		{
+			name:    "account state map",
+			mapType: message.LedgerMapAccountState,
+			setup: func(t *testing.T) (*ledger.Ledger, [32]byte) {
+				closed := makeGenesisLedger(t)
+				require.True(t, closed.IsImmutable())
+				return closed, firstStateKey(t, closed)
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			closed, key := tc.setup(t)
+			lookup := newFakeLookup()
+			lookup.add(closed)
+
+			hash := closed.Hash()
+			headerBytes, path, err := newLedgerProviderForTest(lookup).GetProofPath(hash[:], key[:], tc.mapType)
+			require.NoError(t, err)
+			assert.Equal(t, header.AddRaw(closed.Header(), false), headerBytes)
+			assert.Len(t, headerBytes, header.SizeBase)
+			require.NotEmpty(t, path, "proof path for an existing key must be non-empty")
+		})
+	}
+}
+
+func TestLedgerProvider_GetProofPath_Rejects(t *testing.T) {
 	closed := makeGenesisLedger(t)
 	lookup := newFakeLookup()
 	lookup.add(closed)
 	provider := newLedgerProviderForTest(lookup)
+	known := closed.Hash()
+	unknown := fixedKey32(0xAA)
+	someKey := fixedKey32(0x11)
+	absentKey := fixedKey32(0xEE)
 
-	missing := fixedKey32(0xEE) // not in genesis state map
-	hash := closed.Hash()
-	header, path, err := provider.GetProofPath(hash[:], missing[:], message.LedgerMapAccountState)
-	require.ErrorIs(t, err, peermanagement.ErrKeyNotFound)
-	assert.Nil(t, header)
-	assert.Nil(t, path)
+	tests := []struct {
+		name    string
+		hash    []byte
+		key     []byte
+		mapType message.LedgerMapType
+		wantErr error
+	}{
+		{name: "short ledger hash", hash: []byte{0x01, 0x02}, key: someKey[:], mapType: message.LedgerMapAccountState, wantErr: peermanagement.ErrLedgerNotFound},
+		{name: "unknown ledger", hash: unknown[:], key: someKey[:], mapType: message.LedgerMapAccountState, wantErr: peermanagement.ErrLedgerNotFound},
+		{name: "short key", hash: known[:], key: []byte{0x01, 0x02}, mapType: message.LedgerMapAccountState, wantErr: peermanagement.ErrKeyNotFound},
+		{name: "absent key", hash: known[:], key: absentKey[:], mapType: message.LedgerMapAccountState, wantErr: peermanagement.ErrKeyNotFound},
+		// Must not masquerade as a lookup miss so the handler answers reBAD_REQUEST.
+		{name: "invalid map type", hash: known[:], key: someKey[:], mapType: 99},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			headerBytes, path, err := provider.GetProofPath(tc.hash, tc.key, tc.mapType)
+			require.Error(t, err)
+			if tc.wantErr != nil {
+				assert.ErrorIs(t, err, tc.wantErr)
+			} else {
+				assert.NotErrorIs(t, err, peermanagement.ErrLedgerNotFound)
+				assert.NotErrorIs(t, err, peermanagement.ErrKeyNotFound)
+			}
+			assert.Nil(t, headerBytes)
+			assert.Nil(t, path)
+		})
+	}
 }
 
-// TestLedgerProvider_GetProofPath_UnknownLedger verifies that an unknown
-// ledger hash yields errLedgerNotFound — handler maps this to reNO_LEDGER.
-func TestLedgerProvider_GetProofPath_UnknownLedger(t *testing.T) {
-	lookup := newFakeLookup()
-	provider := newLedgerProviderForTest(lookup)
-
-	random := fixedKey32(0xAA)
-	someKey := fixedKey32(0x11)
-	header, path, err := provider.GetProofPath(random[:], someKey[:], message.LedgerMapAccountState)
-	require.ErrorIs(t, err, peermanagement.ErrLedgerNotFound)
-	assert.Nil(t, header)
-	assert.Nil(t, path)
-}
-
-// TestLedgerProvider_GetProofPath_InvalidMapType verifies that an unknown
-// map type yields a non-sentinel error so the handler emits reBAD_REQUEST.
-// The handler validates the type up front, so this is defense-in-depth.
-func TestLedgerProvider_GetProofPath_InvalidMapType(t *testing.T) {
-	closed := makeGenesisLedger(t)
-	lookup := newFakeLookup()
-	lookup.add(closed)
-	provider := newLedgerProviderForTest(lookup)
-
-	hash := closed.Hash()
-	someKey := fixedKey32(0x11)
-	const bogus message.LedgerMapType = 99
-
-	header, path, err := provider.GetProofPath(hash[:], someKey[:], bogus)
-	require.Error(t, err, "invalid map type must surface an error")
-	assert.NotErrorIs(t, err, peermanagement.ErrLedgerNotFound,
-		"invalid map type must NOT report errLedgerNotFound — that would mislead the handler")
-	assert.NotErrorIs(t, err, peermanagement.ErrKeyNotFound,
-		"invalid map type must NOT report ErrKeyNotFound either")
-	assert.Nil(t, header)
-	assert.Nil(t, path)
+func TestToHash32(t *testing.T) {
+	ascending := make([]byte, 32)
+	for i := range ascending {
+		ascending[i] = byte(i)
+	}
+	tests := []struct {
+		name   string
+		input  []byte
+		wantOK bool
+	}{
+		{name: "32 bytes", input: ascending, wantOK: true},
+		{name: "31 bytes", input: make([]byte, 31)},
+		{name: "33 bytes", input: make([]byte, 33)},
+		{name: "nil", input: nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := inbound.ToHash32(tc.input)
+			require.Equal(t, tc.wantOK, ok)
+			if ok {
+				assert.Equal(t, tc.input, got[:])
+			}
+		})
+	}
 }

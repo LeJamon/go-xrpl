@@ -18,11 +18,14 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/archive"
 	"github.com/LeJamon/go-xrpl/internal/consensus/rcl"
+	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/manifest"
+	"github.com/LeJamon/go-xrpl/internal/membudget"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	validatorlist "github.com/LeJamon/go-xrpl/internal/validator/list"
+	"github.com/LeJamon/go-xrpl/shamap"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 )
 
@@ -391,20 +394,31 @@ func manifestCountSource(configured bool) string {
 	return "default"
 }
 
+// Resources are node-owned stores and memory budgets the consensus components
+// use. The zero value leaves acquisitions unbacked and unrestricted.
+type Resources struct {
+	// Floor is the online-delete retention floor (a *shamapstore.Rotator in
+	// production); nil when online_delete is off.
+	Floor             MinimumOnlineFloor
+	Family            shamap.Family
+	AcquisitionMemory *shamap.AcquisitionBudget
+	// ServeMemory nil gives ledger serving a private budget.
+	ServeMemory *membudget.Account
+}
+
 // NewFromConfig creates and wires all consensus/networking components from the app config.
 //
 // validationRepo is optional — pass nil to disable the on-disk validation
 // archive. When non-nil and [validation_archive] is enabled in config,
 // stale validations are persisted via a batched async writer.
-// floor is the online-delete retention floor (a *shamapstore.Rotator in
-// production). Pass nil when online_delete is off: acquisition and serving are
-// then unrestricted, leaving the standalone / feature-disabled path unchanged.
+// overlayOpts are applied after the config-derived overlay options.
 func NewFromConfig(
 	ctx context.Context,
 	appCfg *config.Config,
 	ledgerSvc *service.Service,
 	validationRepo relationaldb.ValidationRepository,
-	floor MinimumOnlineFloor,
+	res Resources,
+	overlayOpts ...peermanagement.Option,
 ) (_ *Components, err error) {
 	if err := appCfg.Overlay.Validate(); err != nil {
 		return nil, fmt.Errorf("validate overlay config: %w", err)
@@ -454,14 +468,14 @@ func NewFromConfig(
 	restoreManifests("validator", validatorManifests, stored.Validators)
 	restoreManifests("publisher", publisherManifests, stored.Publishers)
 
-	// Build overlay options from app config
-	overlayOpts := OverlayOptionsFromConfig(appCfg)
+	opts := OverlayOptionsFromConfig(appCfg)
 	if identity != nil {
-		overlayOpts = append(overlayOpts,
+		opts = append(opts,
 			peermanagement.WithLocalValidatorPubKey(identity.SigningPubKey()))
 	}
+	opts = append(opts, overlayOpts...)
 
-	overlay, err := peermanagement.New(overlayOpts...)
+	overlay, err := peermanagement.New(opts...)
 	if err != nil {
 		return nil, fmt.Errorf("create overlay: %w", err)
 	}
@@ -475,7 +489,7 @@ func NewFromConfig(
 	// internal/ledger, so the adapter installed here lets both layers
 	// reach the ledger without breaking that layering boundary.
 	ledgerProvider := newLedgerProvider(ledgerSvc)
-	ledgerProvider.SetMinimumOnlineFloor(floor)
+	ledgerProvider.SetMinimumOnlineFloor(res.Floor)
 	overlay.LedgerSync().SetProvider(ledgerProvider)
 
 	// Load UNL from config — retain both NodeID (for trust/quorum
@@ -488,12 +502,46 @@ func NewFromConfig(
 	staticValidators, staticMasterKeys = excludeLocalValidator(staticValidators, staticMasterKeys, identity)
 	validators, masterKeys := includeLocalValidator(staticValidators, staticMasterKeys, identity)
 
+	// Build the publisher-list aggregator when validator_list_keys are
+	// configured. Lists are then ingested both via peer gossip
+	// (ValidatorListCollection through the router) and via HTTP polling of
+	// validator_list_sites. The aggregator pushes its recomputed
+	// trusted UNL into adaptor.SetTrustedValidators on every change —
+	// the same write path SIGHUP reload uses.
+	var vlAgg *validatorlist.Aggregator
+	if len(publisherKeys) > 0 {
+		pkSlice := make([]validatorlist.PublisherKey, len(publisherKeys))
+		for i, k := range publisherKeys {
+			pkSlice[i] = validatorlist.PublisherKey(k)
+		}
+		var saveRevocation func([]byte) error
+		if adder, ok := manifestStore.(manifest.PublisherAdder); ok {
+			saveRevocation = func(raw []byte) error {
+				return adder.AddPublisher(context.Background(), raw)
+			}
+		}
+		vlAgg, err = validatorlist.New(validatorlist.Config{
+			PublisherKeys:        pkSlice,
+			SiteURIs:             append([]string(nil), appCfg.Validators.ValidatorListSites...),
+			Threshold:            appCfg.Validators.EffectiveListThreshold(),
+			StaticValidatorCount: len(masterKeys),
+			ValidatorManifests:   validatorManifests,
+			PublisherManifests:   publisherManifests,
+			SaveRevocation:       saveRevocation,
+			Logger:               slog.Default().With("component", "validator-list-aggregator"),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("validator-list aggregator: %w", err)
+		}
+	}
+
 	sender := NewOverlaySender(overlay)
 
-	adaptor := New(Config{
+	adaptorCfg := Config{
 		LedgerService:       ledgerSvc,
 		Sender:              sender,
 		Identity:            identity,
+		ValidatorManifests:  validatorManifests,
 		Validators:          validators,
 		ValidatorMasterKeys: masterKeys,
 		OnTxSetBuilt: func(id consensus.TxSetID) {
@@ -506,7 +554,18 @@ func NewFromConfig(
 		// The operator's [voting] stanza.
 		FeeVote:          feeVoteFromConfig(appCfg.Voting, appCfg.FeeDefault),
 		RelayValidations: parseRelayValidationsPolicy(appCfg.RelayValidations),
-	})
+		RelayProposals:   parseRelayProposalsPolicy(appCfg.RelayProposals),
+	}
+	if vlAgg != nil {
+		adaptorCfg.UNLBlocked = vlAgg.IsUNLBlocked
+		adaptorCfg.QuorumUnavailable = vlAgg.IsQuorumUnavailable
+		adaptorCfg.RefreshUNL = vlAgg.Tick
+		// Listed-but-untrusted signers (published below the trust
+		// threshold) get their validations stored by the engine so a later
+		// trust change promotes what was already seen.
+		adaptorCfg.Listed = vlAgg.IsListed
+	}
+	adaptor := New(adaptorCfg)
 
 	// Seed the local token manifest after durable validator state has loaded.
 	if identity != nil && identity.Manifest != nil {
@@ -520,66 +579,48 @@ func NewFromConfig(
 
 	engine := rcl.NewEngine(adaptor, rcl.DefaultConfig())
 
-	engine.SetLedgerAncestryProvider(rcl.NewAncestryProvider(ledgerSvc))
+	engine.SetLedgerAncestryProvider(newAncestryProvider(ledgerSvc))
 
 	router := newRouter(engine, adaptor, overlay.ConsensusMessages(), routerNetworkConfig{
 		gossip:               sender,
 		txSet:                sender,
 		acquisition:          sender,
 		serve:                sender,
+		inboundClock:         inbound.SystemClock,
 		inboundSweepInterval: appCfg.ResolvedSweepInterval(),
+	}, routerDeps{
+		consensusControlInbox: overlay.ConsensusControlMessages(),
+		serviceInbox:          overlay.Messages(),
+		txInbox:               overlay.TxMessages(),
+		acqInbox:              overlay.LedgerDataMessages(),
+		manifestInbox:         overlay.ManifestMessages(),
+		manifests:             validatorManifests,
+		overlay:               overlay,
+		manifestClassify: func(master [33]byte) manifest.ManifestRateLimitCapPolicy {
+			nodeID := consensus.CalcNodeID(master)
+			if adaptor.IsTrusted(nodeID) || adaptor.IsListed(nodeID) {
+				return manifest.Uncapped
+			}
+			return manifest.Capped
+		},
+		manifestUntrustedLimit: &maxUntrustedCount,
+		validatorList:          vlAgg,
+		serveMemory:            res.ServeMemory,
+		catchupDeps: catchupDeps{
+			peerSessions: overlay,
+			floor:        res.Floor,
+			history: &historyPolicy{
+				backfill:     appCfg.ResolvedBackfill(),
+				depth:        appCfg.GetLedgerHistoryUint32(),
+				onlineDelete: appCfg.NodeDB.IsOnlineDeleteEnabled(),
+			},
+			family:            res.Family,
+			acquisitionMemory: res.AcquisitionMemory,
+		},
 	})
-	router.SetConsensusControlInbox(overlay.ConsensusControlMessages())
-	router.catchupReplay.configureHistoryBackfill(appCfg.ResolvedBackfill(), appCfg.GetLedgerHistoryUint32())
-	router.SetServiceInbox(overlay.Messages())
-	router.SetTxInbox(overlay.TxMessages())
-	router.SetAcqInbox(overlay.LedgerDataMessages())
-	router.SetManifestInbox(overlay.ManifestMessages())
-	router.SetManifestCache(validatorManifests, overlay)
-	router.SetManifestUntrustedLimit(appCfg.Overlay.EffectiveMaxUntrustedCount())
-	router.SetManifestClassifier(func(master [33]byte) manifest.ManifestRateLimitCapPolicy {
-		nodeID := consensus.CalcNodeID(master)
-		if adaptor.IsTrusted(nodeID) || adaptor.IsListed(nodeID) {
-			return manifest.Uncapped
-		}
-		return manifest.Capped
-	})
-	router.setPeerSessionView(overlay)
-	router.SetMinimumOnlineFloor(floor)
 
-	// Build the publisher-list aggregator when validator_list_keys are
-	// configured. Lists are then ingested both via peer gossip
-	// (ValidatorListCollection through the router) and via HTTP polling of
-	// validator_list_sites. The aggregator pushes its recomputed
-	// trusted UNL into adaptor.SetTrustedValidators on every change —
-	// the same write path SIGHUP reload uses.
-	var vlAgg *validatorlist.Aggregator
 	var vlPoller *validatorlist.SitePoller
-	if len(publisherKeys) > 0 {
-		pkSlice := make([]validatorlist.PublisherKey, len(publisherKeys))
-		for i, k := range publisherKeys {
-			pkSlice[i] = validatorlist.PublisherKey(k)
-		}
-		vlAgg, err = validatorlist.New(validatorlist.Config{
-			PublisherKeys:        pkSlice,
-			SiteURIs:             append([]string(nil), appCfg.Validators.ValidatorListSites...),
-			Threshold:            appCfg.Validators.EffectiveListThreshold(),
-			StaticValidatorCount: len(masterKeys),
-			ValidatorManifests:   validatorManifests,
-			PublisherManifests:   publisherManifests,
-			Logger:               slog.Default().With("component", "validator-list-aggregator"),
-		})
-		if err != nil {
-			return nil, fmt.Errorf("validator-list aggregator: %w", err)
-		}
-		router.SetValidatorListAggregator(vlAgg)
-		adaptor.SetUNLBlockedFunc(vlAgg.IsUNLBlocked)
-		adaptor.SetQuorumUnavailableFunc(vlAgg.IsQuorumUnavailable)
-		adaptor.SetUNLRefreshFunc(vlAgg.Tick)
-		// Listed-but-untrusted signers (published below the trust
-		// threshold) get their validations stored by the engine so a later
-		// trust change promotes what was already seen.
-		adaptor.SetListedLookup(vlAgg.IsListed)
+	if vlAgg != nil {
 		// On-disk publisher-list cache: accepted lists are persisted
 		// under <database_path>/validator-list/cache.<pubHex> after
 		// every successful apply, and hydrated on cold start so the
@@ -1086,6 +1127,7 @@ func peerLimits(maxPeers int, wantIncoming bool) (int, int, int) {
 // stance while retaining per-field presence.
 func feeVoteFromConfig(v config.VotingConfig, feeDefault *int) FeeVoteStance {
 	stance := FeeVoteStance{
+		SmartEscrow:         v.SmartEscrowVotes(),
 		BaseFee:             uint64(v.ReferenceFee),
 		ReserveBase:         uint32(v.AccountReserve),
 		ReserveIncrement:    uint32(v.OwnerReserve),

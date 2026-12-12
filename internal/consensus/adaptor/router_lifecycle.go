@@ -127,12 +127,6 @@ func drainInboundMessages(messages <-chan *peermanagement.InboundMessage) {
 	}
 }
 
-func (r *Router) lifecycleContext() context.Context {
-	r.lifecycleMu.RLock()
-	defer r.lifecycleMu.RUnlock()
-	return r.lifecycleCtx
-}
-
 func (r *Router) runLifecycleTask(fn func(context.Context)) bool {
 	r.lifecycleMu.Lock()
 	switch r.lifecycleState {

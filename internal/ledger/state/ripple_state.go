@@ -85,6 +85,12 @@ func ParseRippleState(data []byte) (*RippleState, error) {
 	if err := decoded.Decode(data); err != nil {
 		return nil, fmt.Errorf("failed to decode RippleState: %w", err)
 	}
+	return RippleStateFromEntry(&decoded)
+}
+
+// RippleStateFromEntry builds the parsed form of a decoded RippleState, as
+// ParseRippleState does after decoding. The result shares decoded's contents.
+func RippleStateFromEntry(decoded *entry.RippleState) (*RippleState, error) {
 	decodeIssued := func(field string, value entry.AmountValue) (Amount, error) {
 		amount, err := decodeLedgerAmount("RippleState."+field, value)
 		if err != nil {
@@ -165,7 +171,7 @@ func ParseRippleState(data []byte) (*RippleState, error) {
 		HasLowQualityOut:  decoded.HasLowQualityOut(),
 		HasHighQualityIn:  decoded.HasHighQualityIn(),
 		HasHighQualityOut: decoded.HasHighQualityOut(),
-		decoded:           decoded,
+		decoded:           *decoded,
 		binaryBadCurrency: badCurrencyAmounts == 3,
 	}
 	if rs.HasLowNode {

@@ -19,42 +19,45 @@ import (
 )
 
 func TestFrozenPivotRecoveryWaitsForUnknownSuccessorLink(t *testing.T) {
-	r, _, sender, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	pivotSeq := svc.GetClosedLedgerIndex() + maxForwardDeltaGap + 1
 	pivotHash := [32]byte{0xa1}
 	require.True(t, r.catchupReplay.beginFrozenPivotRecovery(pivotSeq, pivotHash, 7))
 	generation := r.catchupReplay.standardReplay.generation
 	require.True(t, r.catchupReplay.continueFrozenPivotRecovery(pivotSeq, pivotHash, 7))
-	require.True(t, r.catchupReplay.standardReplay.active)
+	require.True(t, r.catchupReplay.standardReplay.isActive())
 	require.Equal(t, generation, r.catchupReplay.standardReplay.generation)
 
 	targetSeq := pivotSeq + 2
 	targetHash := [32]byte{0xa3}
 	require.True(t, r.catchupReplay.continueFrozenPivotRecovery(targetSeq, targetHash, 7))
-	require.True(t, r.catchupReplay.standardReplay.active)
+	require.True(t, r.catchupReplay.standardReplay.isActive())
 	require.Equal(t, generation, r.catchupReplay.standardReplay.generation)
 	require.Equal(t, pivotSeq, r.catchupReplay.standardReplay.pivotSeq)
 	require.Equal(t, targetSeq, r.catchupReplay.standardReplay.targetSeq)
 	require.Empty(t, r.catchupReplay.standardReplay.entries)
-	require.Len(t, sender.legacyCalls(), 1)
+	require.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 1)
 }
 
 func TestFrozenPivotRecoveryRejectsUnknownSequenceTarget(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	pivotSeq := svc.GetClosedLedgerIndex() + maxForwardDeltaGap + 1
 	pivotHash := [32]byte{0xa4}
 	require.True(t, r.catchupReplay.beginFrozenPivotRecovery(pivotSeq, pivotHash, 7))
 	generation := r.catchupReplay.standardReplay.generation
 
 	assert.False(t, r.catchupReplay.continueFrozenPivotRecovery(0, [32]byte{0xa5}, 7))
-	assert.True(t, r.catchupReplay.standardReplay.active)
+	assert.True(t, r.catchupReplay.standardReplay.isActive())
 	assert.Equal(t, generation, r.catchupReplay.standardReplay.generation)
 	assert.Equal(t, pivotSeq, r.catchupReplay.standardReplay.targetSeq)
 	assert.Equal(t, pivotHash, r.catchupReplay.standardReplay.targetHash)
 }
 
 func TestFrozenPivotRecoverySurvivesUnknownSequenceConsensusRequest(t *testing.T) {
-	r, a, sender, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, a, svc := f.router, f.adaptor, f.svc
 	pivotSeq := svc.GetClosedLedgerIndex() + maxForwardDeltaGap + 1
 	pivotHash := [32]byte{0xa5}
 	trackCatchupPeer(r, 7, pivotSeq, pivotHash)
@@ -69,36 +72,37 @@ func TestFrozenPivotRecoverySurvivesUnknownSequenceConsensusRequest(t *testing.T
 	// not cancel it and replace it with an ordinary seq=0 acquisition.
 	require.NoError(t, a.RequestLedger(consensus.LedgerID(pivotHash)))
 
-	assert.True(t, r.catchupReplay.standardReplay.active)
+	assert.True(t, r.catchupReplay.standardReplay.isActive())
 	assert.Equal(t, generation, r.catchupReplay.standardReplay.generation)
 	assert.Equal(t, pivotSeq, r.catchupReplay.standardReplay.pivotSeq)
 	assert.Equal(t, pivotHash, r.catchupReplay.standardReplay.pivotHash)
 	assert.Same(t, pivotAcquisition, r.catchupReplay.fetchTracker.Find(pivotHash))
-	assert.Len(t, sender.legacyCalls(), 1)
+	assert.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 1)
 }
 
 func TestHashOnlyConsensusAcquisitionPromotesAfterHeaderResolution(t *testing.T) {
-	r, sender, svc := makeProvisionalWarmRouter(t)
+	r, sender, svc := makeProvisionalWarmRouter(t,
+		withPeerSessions(&testPeerSessions{connected: map[peermanagement.PeerID]bool{7: true}}))
 	closed := svc.GetClosedLedgerIndex()
 	rootHash, rootData, _ := buildSelfHealSourceState(t)
 	pivotHeader := header.LedgerHeader{
-		LedgerIndex: closed + maxForwardDeltaGap + 1,
-		ParentHash:  [32]byte{0x91},
-		AccountHash: rootHash,
-		CloseTime:   time.Unix(1_700_000_200, 0),
+		CloseTimeResolution: 10,
+		LedgerIndex:         closed + maxForwardDeltaGap + 1,
+		ParentHash:          [32]byte{0x91},
+		AccountHash:         rootHash,
+		CloseTime:           time.Unix(1_700_000_200, 0),
 	}
 	pivotHeader.Hash = header.CalculateHash(pivotHeader)
 
 	// Consensus arrives before any hash -> sequence bookkeeping, reproducing
 	// the live startup order. This creates one ordinary hash-only acquisition.
-	r.setPeerSessionView(&testPeerSessions{connected: map[peermanagement.PeerID]bool{7: true}})
 	sender.acquisitionPeers = []uint64{7}
 	require.NoError(t, r.catchupReplay.requestConsensusLedger(consensus.LedgerID(pivotHeader.Hash)))
 	pivotAcquisition := r.catchupReplay.fetchTracker.Find(pivotHeader.Hash)
 	require.NotNil(t, pivotAcquisition)
 	require.True(t, pivotAcquisition.SequenceInitiallyUnknown())
 	require.Zero(t, pivotAcquisition.Seq())
-	require.False(t, r.catchupReplay.standardReplay.active)
+	require.False(t, r.catchupReplay.standardReplay.isActive())
 	require.Len(t, r.catchupReplay.fetchTracker.Active(), 1)
 
 	// The verified base header resolves the sequence. The router must promote
@@ -113,7 +117,7 @@ func TestHashOnlyConsensusAcquisitionPromotesAfterHeaderResolution(t *testing.T)
 		},
 	}, 7))
 	require.Equal(t, pivotHeader.LedgerIndex, pivotAcquisition.Seq())
-	require.True(t, r.catchupReplay.standardReplay.active)
+	require.True(t, r.catchupReplay.standardReplay.isActive())
 	require.Equal(t, pivotHeader.LedgerIndex, r.catchupReplay.standardReplay.pivotSeq)
 	require.Equal(t, pivotHeader.Hash, r.catchupReplay.standardReplay.pivotHash)
 	require.Same(t, pivotAcquisition, r.catchupReplay.fetchTracker.Find(pivotHeader.Hash))
@@ -132,7 +136,8 @@ func TestHashOnlyConsensusAcquisitionPromotesAfterHeaderResolution(t *testing.T)
 }
 
 func TestFrozenPivotRecoveryKeepsExactConsensusTarget(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	pivotSeq := svc.GetClosedLedgerIndex() + maxForwardDeltaGap + 1
 	pivotHash := [32]byte{0xa6}
 	exactHash := [32]byte{0xa7}
@@ -150,7 +155,8 @@ func TestFrozenPivotRecoveryKeepsExactConsensusTarget(t *testing.T) {
 }
 
 func TestFrozenPivotRecoveryAdvancesConsensusTargetOnTrustedEvidence(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	pivotSeq := svc.GetClosedLedgerIndex() + maxForwardDeltaGap + 1
 	pivotHash := [32]byte{0xa9}
 	exactHash := [32]byte{0xaa}
@@ -170,21 +176,23 @@ func TestFrozenPivotRecoveryAdvancesConsensusTargetOnTrustedEvidence(t *testing.
 }
 
 func TestFrozenPivotRecoveryCancelsConflictingPivotEvidence(t *testing.T) {
-	r, _, sender, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	pivotSeq := svc.GetClosedLedgerIndex() + maxForwardDeltaGap + 1
 	pivotHash := [32]byte{0xb1}
 	require.True(t, r.catchupReplay.beginFrozenPivotRecovery(pivotSeq, pivotHash, 7))
 	generation := r.catchupReplay.standardReplay.generation
 
 	require.False(t, r.catchupReplay.continueFrozenPivotRecovery(pivotSeq, [32]byte{0xb2}, 7))
-	assert.False(t, r.catchupReplay.standardReplay.active)
+	assert.False(t, r.catchupReplay.standardReplay.isActive())
 	assert.Greater(t, r.catchupReplay.standardReplay.generation, generation)
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(pivotHash))
-	assert.Len(t, sender.legacyCalls(), 1)
+	assert.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 1)
 }
 
 func TestFrozenPivotRecoveryFailureReleasesPivotGeneration(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	pivotSeq := svc.GetClosedLedgerIndex() + maxForwardDeltaGap + 1
 	pivotHash := [32]byte{0xc1}
 	require.True(t, r.catchupReplay.beginFrozenPivotRecovery(pivotSeq, pivotHash, 7))
@@ -193,14 +201,15 @@ func TestFrozenPivotRecoveryFailureReleasesPivotGeneration(t *testing.T) {
 	r.catchupReplay.standardReplay.baseRelease = func() { released++ }
 
 	r.catchupReplay.discardFailedInboundAcquisition(r.catchupReplay.fetchTracker.Find(pivotHash), nil)
-	assert.False(t, r.catchupReplay.standardReplay.active)
+	assert.False(t, r.catchupReplay.standardReplay.isActive())
 	assert.Greater(t, r.catchupReplay.standardReplay.generation, generation)
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(pivotHash))
 	assert.Equal(t, 1, released)
 }
 
 func TestFrozenPivotRecoveryDoesNotStartForHeldLedger(t *testing.T) {
-	r, _, sender, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	parent := svc.GetClosedLedger()
 	require.NotNil(t, parent)
 	_, pivot, pivotHash, pivotSeq := buildSuccessorAgainstParent(t, parent)
@@ -209,13 +218,14 @@ func TestFrozenPivotRecoveryDoesNotStartForHeldLedger(t *testing.T) {
 	generation := r.catchupReplay.standardReplay.generation
 	assert.False(t, r.catchupReplay.beginFrozenPivotRecovery(pivotSeq, pivotHash, 7))
 	assert.Equal(t, generation, r.catchupReplay.standardReplay.generation)
-	assert.False(t, r.catchupReplay.standardReplay.active)
+	assert.False(t, r.catchupReplay.standardReplay.isActive())
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(pivotHash))
-	assert.Empty(t, sender.legacyCalls())
+	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 }
 
 func TestLegacyFullStateAcquisitionDoesNotStartForHeldLedger(t *testing.T) {
-	r, _, sender, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	parent := svc.GetClosedLedger()
 	require.NotNil(t, parent)
 	_, pivot, pivotHash, pivotSeq := buildSuccessorAgainstParent(t, parent)
@@ -224,11 +234,12 @@ func TestLegacyFullStateAcquisitionDoesNotStartForHeldLedger(t *testing.T) {
 	r.catchupReplay.startLedgerAcquisitionLegacy(pivotSeq, pivotHash, 7)
 
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(pivotHash))
-	assert.Empty(t, sender.legacyCalls())
+	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 }
 
 func TestLedgerBuiltRetiresFrozenPivotAndContinuesCatchup(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	parent := svc.GetClosedLedger()
 	require.NotNil(t, parent)
 	_, pivot, pivotHash, pivotSeq := buildSuccessorAgainstParent(t, parent)
@@ -252,7 +263,7 @@ func TestLedgerBuiltRetiresFrozenPivotAndContinuesCatchup(t *testing.T) {
 
 	r.catchupReplay.onLedgerBuilt(pivotSeq, pivotHash)
 
-	assert.False(t, r.catchupReplay.standardReplay.active)
+	assert.False(t, r.catchupReplay.standardReplay.isActive())
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(pivotHash))
 	assert.Equal(t, 1, released)
 	assert.Equal(t, targetHash, r.catchupReplay.consensusRecovery.targetHash)
@@ -261,7 +272,8 @@ func TestLedgerBuiltRetiresFrozenPivotAndContinuesCatchup(t *testing.T) {
 }
 
 func TestLedgerFullyValidatedRetiresHeldFrozenPivot(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	parent := svc.GetClosedLedger()
 	require.NotNil(t, parent)
 	_, pivot, pivotHash, pivotSeq := buildSuccessorAgainstParent(t, parent)
@@ -271,12 +283,13 @@ func TestLedgerFullyValidatedRetiresHeldFrozenPivot(t *testing.T) {
 
 	r.catchupReplay.onLedgerFullyValidated(pivotSeq, pivotHash)
 
-	assert.False(t, r.catchupReplay.standardReplay.active)
+	assert.False(t, r.catchupReplay.standardReplay.isActive())
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(pivotHash))
 }
 
 func TestConsensusCatchupRetiresLocallySatisfiedFrozenPivot(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	parent := svc.GetClosedLedger()
 	require.NotNil(t, parent)
 	_, pivot, pivotHash, pivotSeq := buildSuccessorAgainstParent(t, parent)
@@ -291,14 +304,16 @@ func TestConsensusCatchupRetiresLocallySatisfiedFrozenPivot(t *testing.T) {
 
 	r.catchupReplay.armConsensusCatchup()
 
-	assert.False(t, r.catchupReplay.standardReplay.active)
+	assert.False(t, r.catchupReplay.standardReplay.isActive())
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(pivotHash))
 	assert.Equal(t, consensusRecovery{}, r.catchupReplay.consensusRecovery)
 	assert.Equal(t, uint64(1), r.FastSyncMetrics().RecoveryLocallySatisfied)
 }
 
 func TestConsensusCatchupHandsHeldPivotToConsensus(t *testing.T) {
-	r, engine, svc := makeRouterWithEngine(t)
+	engine := &mockEngine{switchResult: consensus.LedgerSwitchAccepted}
+	f := newRouterFixture(t, withEngine(engine), withReplaySupport())
+	r, svc := f.router, f.svc
 	parent := svc.GetClosedLedger()
 	require.NotNil(t, parent)
 	_, pivot, pivotHash, pivotSeq := buildSuccessorAgainstParent(t, parent)
@@ -312,7 +327,7 @@ func TestConsensusCatchupHandsHeldPivotToConsensus(t *testing.T) {
 
 	r.catchupReplay.armConsensusCatchup()
 
-	assert.False(t, r.catchupReplay.standardReplay.active)
+	assert.False(t, r.catchupReplay.standardReplay.isActive())
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(pivotHash))
 	assert.Equal(t, []consensus.LedgerID{consensus.LedgerID(pivotHash)}, engine.getLedgers())
 	assert.Equal(t, pivotSeq, r.catchupReplay.consensusRecovery.anchorSeq)
@@ -322,7 +337,8 @@ func TestConsensusCatchupHandsHeldPivotToConsensus(t *testing.T) {
 }
 
 func TestFrozenPivotRecoveryWaitsForRetryCooldownWithoutGenerationChurn(t *testing.T) {
-	r, _, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	pivotSeq := svc.GetClosedLedgerIndex() + maxForwardDeltaGap + 1
 	pivotHash := [32]byte{0xc2}
 	r.catchupReplay.markFailedCatchupAcquisition(pivotHash)
@@ -331,22 +347,22 @@ func TestFrozenPivotRecoveryWaitsForRetryCooldownWithoutGenerationChurn(t *testi
 	assert.False(t, r.catchupReplay.beginFrozenPivotRecovery(pivotSeq, pivotHash, 7))
 	r.catchupReplay.acquisitionMu.Lock()
 	assert.Equal(t, generation, r.catchupReplay.standardReplay.generation)
-	assert.False(t, r.catchupReplay.standardReplay.active)
+	assert.False(t, r.catchupReplay.standardReplay.isActive())
 	assert.Equal(t, frozenPivotPendingIntent{seq: pivotSeq, hash: pivotHash, peerID: 7}, r.catchupReplay.pendingFrozenPivot)
 	r.catchupReplay.acquisitionMu.Unlock()
 	require.Nil(t, r.catchupReplay.fetchTracker.Find(pivotHash))
 }
 
 func TestFrozenPivotRecoveryRebootstrapsAfterTwoNoProgressWindows(t *testing.T) {
-	r, _, _, _ := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r := f.router
 	started := time.Unix(100, 0)
 	targetHash := [32]byte{0xd1}
 	trackCatchupPeer(r, 7, 200, targetHash)
 	r.catchupReplay.recordValidationCatchupTarget(200, targetHash, 7, catchupSourceQuorum)
 	r.catchupReplay.standardReplay = standardReplayPipeline{
 		generation:       3,
-		active:           true,
-		pivotReady:       true,
+		phase:            standardReplayPivotReady,
 		pivotSeq:         100,
 		anchorSeq:        100,
 		targetSeq:        200,
@@ -357,12 +373,12 @@ func TestFrozenPivotRecoveryRebootstrapsAfterTwoNoProgressWindows(t *testing.T) 
 	}
 
 	assert.False(t, r.catchupReplay.rebootstrapFrozenPivotIfStalled(started.Add(standardReplayProgressWindow)))
-	assert.True(t, r.catchupReplay.standardReplay.active)
+	assert.True(t, r.catchupReplay.standardReplay.isActive())
 	assert.Equal(t, uint8(1), r.catchupReplay.standardReplay.stalledSamples)
 
 	assert.True(t, r.catchupReplay.rebootstrapFrozenPivotIfStalled(started.Add(2*standardReplayProgressWindow)))
-	assert.True(t, r.catchupReplay.standardReplay.active)
-	assert.True(t, r.catchupReplay.standardReplay.pivotReady)
+	assert.True(t, r.catchupReplay.standardReplay.isActive())
+	assert.True(t, r.catchupReplay.standardReplay.isPivotReady())
 	assert.Equal(t, uint64(3), r.catchupReplay.standardReplay.generation)
 	assert.Equal(t, uint32(100), r.catchupReplay.standardReplay.pivotSeq)
 	require.NotNil(t, r.catchupReplay.standardReplay.replacement)
@@ -389,8 +405,7 @@ func TestFrozenPivotRecoveryRebootstrapWaitsForProvisionalFullState(t *testing.T
 	r.catchupReplay.startLedgerAcquisitionLegacyLocked(obsoleteSeq, obsoleteHash, 7)
 	r.catchupReplay.standardReplay = standardReplayPipeline{
 		generation:       3,
-		active:           true,
-		pivotReady:       true,
+		phase:            standardReplayPivotReady,
 		pivotSeq:         frontierSeq,
 		pivotHash:        oldPivotHash,
 		anchorSeq:        frontierSeq,
@@ -402,7 +417,7 @@ func TestFrozenPivotRecoveryRebootstrapWaitsForProvisionalFullState(t *testing.T
 		sampleAnchorSeq:  frontierSeq,
 		stalledSamples:   standardReplayStallWindows - 1,
 	}
-	r.catchupReplay.acquisitionMu.Unlock()
+	r.catchupReplay.unlockAcquisition()
 	require.NotNil(t, r.catchupReplay.fetchTracker.Find(obsoleteHash))
 
 	require.True(t, r.catchupReplay.rebootstrapFrozenPivotIfStalled(started.Add(standardReplayProgressWindow)))
@@ -416,8 +431,8 @@ func TestFrozenPivotRecoveryRebootstrapWaitsForProvisionalFullState(t *testing.T
 	replacement := r.catchupReplay.fetchTracker.Find(targetHash)
 	require.NotNil(t, replacement)
 	assert.False(t, replacement.TransactionOnly())
-	assert.True(t, r.catchupReplay.standardReplay.active)
-	assert.True(t, r.catchupReplay.standardReplay.pivotReady)
+	assert.True(t, r.catchupReplay.standardReplay.isActive())
+	assert.True(t, r.catchupReplay.standardReplay.isPivotReady())
 	assert.Equal(t, frontierSeq, r.catchupReplay.standardReplay.pivotSeq)
 	assert.Equal(t, oldPivotHash, r.catchupReplay.standardReplay.pivotHash)
 	replacementGeneration := r.catchupReplay.standardReplay.generation
@@ -430,11 +445,13 @@ func TestFrozenPivotRecoveryRebootstrapWaitsForProvisionalFullState(t *testing.T
 }
 
 func TestPendingConsensusLedgerReportsBlockedStart(t *testing.T) {
-	r, _, _, _ := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r := f.router
 	targetHash := [32]byte{0xA4}
 	r.catchupReplay.consensusRecovery.targetHash = targetHash
-	r.catchupReplay.catchupFailures = make(map[[32]byte]time.Time)
-	r.catchupReplay.catchupFailures[targetHash] = time.Now().Add(time.Minute)
+	r.catchupReplay.acquisitionMu.Lock()
+	r.catchupReplay.catchupFailures = map[[32]byte]time.Time{targetHash: time.Now().Add(time.Minute)}
+	r.catchupReplay.acquisitionMu.Unlock()
 
 	require.False(t, r.catchupReplay.armPendingConsensusLedger())
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(targetHash))
@@ -481,8 +498,8 @@ func TestFrozenPivotRecoveryBackpressuresAtPreparedCapacity(t *testing.T) {
 	}
 
 	assert.False(t, r.catchupReplay.rebootstrapFrozenPivotIfStalled(time.Now()))
-	assert.True(t, r.catchupReplay.standardReplay.active)
-	assert.False(t, r.catchupReplay.standardReplay.pivotReady)
+	assert.True(t, r.catchupReplay.standardReplay.isActive())
+	assert.False(t, r.catchupReplay.standardReplay.isPivotReady())
 	assert.Equal(t, generation, r.catchupReplay.standardReplay.generation)
 	assert.Equal(t, pivotSeq, r.catchupReplay.standardReplay.pivotSeq)
 	assert.Equal(t, pivotHash, r.catchupReplay.standardReplay.pivotHash)
@@ -555,8 +572,8 @@ func TestFrozenPivotBackpressureRefillsAsReplayDrains(t *testing.T) {
 	pivotHeader := pivot.Header()
 	require.True(t, r.completeFrozenPivotAcquisition(&pivotHeader, false))
 
-	assert.True(t, r.catchupReplay.standardReplay.active)
-	assert.True(t, r.catchupReplay.standardReplay.pivotReady)
+	assert.True(t, r.catchupReplay.standardReplay.isActive())
+	assert.True(t, r.catchupReplay.standardReplay.isPivotReady())
 	assert.Equal(t, generation, r.catchupReplay.standardReplay.generation)
 	assert.Equal(t, pivotSeq, r.catchupReplay.standardReplay.pivotSeq)
 	assert.Equal(t, head.seq, r.catchupReplay.standardReplay.anchorSeq)
@@ -621,7 +638,7 @@ func TestFrozenPivotRecoveryReplaysToMovingTrustedHead(t *testing.T) {
 		}
 	}
 
-	assert.False(t, r.catchupReplay.standardReplay.active)
+	assert.False(t, r.catchupReplay.standardReplay.isActive())
 	assert.Equal(t, 1, released)
 	assert.False(t, r.catchupReplay.standardReplay.backpressured)
 	assert.Equal(t, wantApplied, r.FastSyncMetrics().ReplayPipelineApplied)
@@ -636,12 +653,12 @@ func TestFrozenPivotRecoveryReplaysToMovingTrustedHead(t *testing.T) {
 }
 
 func TestFrozenPivotRecoveryKeepsAdvancingReplayAtMovingTipRate(t *testing.T) {
-	r, _, _, _ := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r := f.router
 	started := time.Unix(200, 0)
 	r.catchupReplay.standardReplay = standardReplayPipeline{
 		generation:       5,
-		active:           true,
-		pivotReady:       true,
+		phase:            standardReplayPivotReady,
 		pivotSeq:         100,
 		anchorSeq:        100,
 		targetSeq:        200,
@@ -655,13 +672,14 @@ func TestFrozenPivotRecoveryKeepsAdvancingReplayAtMovingTipRate(t *testing.T) {
 	r.catchupReplay.standardReplay.targetSeq = 210
 
 	assert.False(t, r.catchupReplay.rebootstrapFrozenPivotIfStalled(started.Add(standardReplayProgressWindow)))
-	assert.True(t, r.catchupReplay.standardReplay.active)
+	assert.True(t, r.catchupReplay.standardReplay.isActive())
 	assert.Zero(t, r.catchupReplay.standardReplay.stalledSamples)
 	assert.Equal(t, uint64(5), r.catchupReplay.standardReplay.generation)
 }
 
 func TestFrozenPivotRecoveryDoesNotTimeoutPivotDownload(t *testing.T) {
-	r, _, _, _ := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r := f.router
 	pivotHash := [32]byte{0xf1}
 	trackCatchupPeer(r, 7, 100, pivotHash)
 	require.True(t, r.catchupReplay.beginFrozenPivotRecovery(100, pivotHash, 7))
@@ -670,13 +688,14 @@ func TestFrozenPivotRecoveryDoesNotTimeoutPivotDownload(t *testing.T) {
 	require.NotNil(t, pivot)
 
 	assert.False(t, r.catchupReplay.rebootstrapFrozenPivotIfStalled(time.Now().Add(24*time.Hour)))
-	assert.True(t, r.catchupReplay.standardReplay.active)
+	assert.True(t, r.catchupReplay.standardReplay.isActive())
 	assert.Equal(t, generation, r.catchupReplay.standardReplay.generation)
 	assert.Same(t, pivot, r.catchupReplay.fetchTracker.Find(pivotHash))
 }
 
 func TestFrozenPivotBootstrapFailureRearmsTrustedTarget(t *testing.T) {
-	r, _, rs, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	base := svc.GetValidatedLedger()
 	svc.SetValidatedLedgerAgeClock(func() time.Time { return base.CloseTime().Add(90 * time.Second) })
 	pivot := completedCatchUpAcquisition(t, svc.GetClosedLedgerIndex()+10)
@@ -705,17 +724,18 @@ func TestFrozenPivotBootstrapFailureRearmsTrustedTarget(t *testing.T) {
 	r.catchupReplay.completeInboundLedger(pivot)
 
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(pivotHash))
-	assert.False(t, r.catchupReplay.standardReplay.active)
-	assert.Equal(t, replacement.Seq(), r.catchupReplay.catchup.seq)
-	assert.Equal(t, replacement.Hash(), r.catchupReplay.catchup.hash)
-	require.Len(t, rs.headerRequests(), 1)
-	assert.Equal(t, replacement.Seq(), rs.headerRequests()[0].seq)
-	assert.Equal(t, replacement.Hash(), rs.headerRequests()[0].hash)
-	assert.Empty(t, rs.legacyCalls())
+	assert.False(t, r.catchupReplay.standardReplay.isActive())
+	assert.Equal(t, replacement.Seq(), r.catchupReplay.view.Target().seq)
+	assert.Equal(t, replacement.Hash(), r.catchupReplay.view.Target().hash)
+	require.Len(t, f.net.calls("RequestLedgerHeaderFromPeer"), 1)
+	assert.Equal(t, replacement.Seq(), f.net.calls("RequestLedgerHeaderFromPeer")[0].seq)
+	assert.Equal(t, replacement.Hash(), f.net.calls("RequestLedgerHeaderFromPeer")[0].hash)
+	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 }
 
 func TestFrozenPivotHandoffKeepsSessionWhenTargetAdvances(t *testing.T) {
-	r, a, _, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, a, svc := f.router, f.adaptor, f.svc
 	_, err := svc.AcceptLedger(context.Background())
 	require.NoError(t, err)
 	closed := svc.GetClosedLedger()
@@ -757,12 +777,12 @@ func TestFrozenPivotHandoffKeepsSessionWhenTargetAdvances(t *testing.T) {
 
 	select {
 	case <-entered:
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("pivot did not reach the handoff barrier")
 	}
 	trackCatchupPeer(r, 7, links[0].seq, links[0].hash)
 	require.NoError(t, a.RequestLedger(consensus.LedgerID(links[0].hash)))
-	assert.True(t, r.catchupReplay.standardReplay.active)
+	assert.True(t, r.catchupReplay.standardReplay.isActive())
 	assert.Equal(t, generation, r.catchupReplay.standardReplay.generation)
 	assert.Equal(t, pivotHash, r.catchupReplay.standardReplay.pivotHash)
 	next := r.catchupReplay.fetchTracker.Find(links[0].hash)
@@ -773,7 +793,7 @@ func TestFrozenPivotHandoffKeepsSessionWhenTargetAdvances(t *testing.T) {
 	select {
 	case handled := <-done:
 		assert.True(t, handled)
-	case <-time.After(time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("pivot did not leave the handoff barrier")
 	}
 }

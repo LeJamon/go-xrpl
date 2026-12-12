@@ -2,7 +2,6 @@ package adaptor
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"runtime"
 	"sync"
@@ -11,13 +10,12 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
+	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/manifest"
 	"github.com/LeJamon/go-xrpl/internal/membudget"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
-	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
-	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/cluster"
 	validatorlist "github.com/LeJamon/go-xrpl/internal/validator/list"
-	"github.com/LeJamon/go-xrpl/shamap"
 )
 
 // inboundReplayDeltaTickInterval drives the periodic check for
@@ -29,22 +27,24 @@ import (
 // short-circuits in the common case of no pending work).
 const inboundReplayDeltaTickInterval = 100 * time.Millisecond
 
-// peerLedgerState tracks the latest ledger info reported by a peer.
-type peerLedgerState struct {
-	LedgerSeq  uint32
-	LedgerHash [32]byte
-	parentHash [32]byte
-	haveParent bool
-}
-
-type peerStatusCandidate struct {
-	peerLedgerState
-	peerID peermanagement.PeerID
-}
-
 type peerSessionView interface {
 	IsPeerConnected(peermanagement.PeerID) bool
 }
+
+// routerOverlay is the overlay surface the router calls directly, outside
+// the network roles routed through the adaptor's sender.
+type routerOverlay interface {
+	manifestSender
+	RelayTransactionSkipping(toSkip map[peermanagement.PeerID]struct{}, frame []byte)
+	Cluster() *cluster.Registry
+	PeerRemoteAddr(peermanagement.PeerID) string
+}
+
+type manifestQueueTracker interface {
+	DequeueManifest(*peermanagement.InboundMessage) bool
+}
+
+var _ routerOverlay = (*peermanagement.Overlay)(nil)
 
 type peerCountView interface {
 	PeerCount() int
@@ -124,7 +124,7 @@ type Router struct {
 	// flood on this lane can't starve consensus/acquisition frames
 	// arriving on inbox (issue #1103). nil when unset — tests that drive
 	// handleMessage directly leave it nil, and a nil channel is simply
-	// never selected. Wired via SetTxInbox before Run.
+	// never selected.
 	txInbox <-chan *peermanagement.InboundMessage
 	// acqInbox is the overlay's dedicated acquisition-reply lane
 	// (mtLEDGER_DATA and the replay-delta / proof-path responses). Its own
@@ -132,7 +132,6 @@ type Router struct {
 	// explicitly requested; Run drains it as a co-equal select case — not
 	// absolute priority, which would let a mtLEDGER_DATA flood starve
 	// proposal/validation. nil when unset — a nil channel is never selected.
-	// Wired via SetAcqInbox before Run.
 	acqInbox <-chan *peermanagement.InboundMessage
 	// manifestInbox is a dedicated, backpressured overlay lane drained by the
 	// manifest worker without passing through the consensus router loop.
@@ -164,6 +163,8 @@ type Router struct {
 	validationShedTrusted   atomic.Uint64
 	validationShedUntrusted atomic.Uint64
 
+	replayResponseWork *replayResponseWorker
+
 	// manifests is the validator manifest cache. Wired by the
 	// Components bootstrap so the router can apply inbound TMManifests
 	// frames and — on Accepted — relay them to other peers.
@@ -174,14 +175,13 @@ type Router struct {
 	// others as Capped before applying a manifest.
 	manifestClassify       func([33]byte) manifest.ManifestRateLimitCapPolicy
 	manifestUntrustedLimit int
-	manifestLimitSet       bool
 	manifestShuffle        func([][]byte)
 	manifestWorkerCancel   context.CancelFunc
 	manifestWorkerDone     chan struct{}
 
 	// overlay is held so the router can relay accepted manifests and emit
 	// the local cache to peers. Nil in tests without manifest support.
-	overlay *peermanagement.Overlay
+	overlay routerOverlay
 
 	// validatorList is the publisher-trust subsystem. Wired by the
 	// Components bootstrap when validator_list_keys is configured. Nil
@@ -213,18 +213,7 @@ type Router struct {
 	manifestFrameLimit  int
 	manifestFrameBuilt  bool
 
-	// In-flight tx-set acquisition state keyed by tx-set ID.
-	// Each entry's SHAMap accumulates across multiple TMLedgerData
-	// responses until the tree is complete and leaves are handed to
-	// engine.OnTxSet.
-	txSetAcquireMu sync.Mutex
-	txSetAcquire   map[consensus.TxSetID]*txSetAcquireState
-
-	// Retry-loop knobs for tx-set acquisition. Set to production defaults by
-	// newRouter; tests inject smaller values via setTxSetRetryKnobsForTest so
-	// they don't sleep for the production 250ms throttle window. See
-	// txSetRetryKnobs for the meaning of each field.
-	txSetRetryKnobs txSetRetryKnobs
+	txSetAcquirer *txSetAcquirer
 
 	lifecycleMu     sync.RWMutex
 	lifecycleState  routerLifecycleState
@@ -267,29 +256,25 @@ type routerNetworkConfig struct {
 	inboundSweepInterval time.Duration
 }
 
-// catchupTarget is the highest (seq,hash) the router is driving a bounded
-// consensus catch-up toward, plus the peer that last advertised it.
-type catchupTarget struct {
-	seq    uint32
-	hash   [32]byte
-	peerID uint64
-	source catchupTargetSource
+type routerDeps struct {
+	consensusControlInbox <-chan *peermanagement.InboundMessage
+	serviceInbox          <-chan *peermanagement.InboundMessage
+	txInbox               <-chan *peermanagement.InboundMessage
+	acqInbox              <-chan *peermanagement.InboundMessage
+	manifestInbox         <-chan *peermanagement.InboundMessage
+
+	manifests *manifest.Cache
+	overlay   routerOverlay
+	// manifestClassify nil treats every manifest as uncapped.
+	manifestClassify func([33]byte) manifest.ManifestRateLimitCapPolicy
+	// manifestUntrustedLimit nil keeps the manifest cache's own limit.
+	manifestUntrustedLimit *int
+
+	validatorList *validatorlist.Aggregator
+	// serveMemory nil gives serving a private LedgerServeMemoryBytes budget.
+	serveMemory *membudget.Account
+	catchupDeps
 }
-
-type catchupLinkageWait struct {
-	closed uint32
-	seq    uint32
-	hash   [32]byte
-	since  time.Time
-}
-
-type catchupTargetSource uint8
-
-const (
-	catchupSourcePeer catchupTargetSource = iota
-	catchupSourceValidation
-	catchupSourceQuorum
-)
 
 type consensusRecovery struct {
 	targetHash [32]byte
@@ -297,27 +282,6 @@ type consensusRecovery struct {
 	anchorHash [32]byte
 	anchorSeq  uint32
 }
-
-// ledgerHashEntry is the network's view of one ledger sequence: its hash and,
-// when a status_change revealed it, its parent's hash. Trusted validations carry
-// no parent link (hash only); status_change gossip populates both. haveParent
-// distinguishes a real zero parent hash from "not yet learned".
-type ledgerHashEntry struct {
-	hash       [32]byte
-	parentHash [32]byte
-	haveParent bool
-	source     seqHashSource
-	parentFrom seqHashSource
-}
-
-type seqHashSource uint8
-
-const (
-	seqHashSourcePeer seqHashSource = iota
-	seqHashSourceAcquired
-	seqHashSourceValidation
-	seqHashSourceQuorum
-)
 
 // txWorkerCount bounds the goroutines draining inbound peer transactions off
 // the consensus Run loop, and txQueueDepth bounds the pending backlog before
@@ -352,19 +316,7 @@ const messageDedupTTL = 300 * time.Second
 
 const messageDedupMaxEntries = 4096
 
-// NewRouter creates a new Router.
-func NewRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *peermanagement.InboundMessage) *Router {
-	network := routerNetworkConfig{}
-	if adaptor != nil {
-		network.gossip, _ = adaptor.sender.(gossipNetwork)
-		network.txSet, _ = adaptor.sender.(txSetNetwork)
-		network.acquisition, _ = adaptor.sender.(ledgerAcquisitionNetwork)
-		network.serve, _ = adaptor.sender.(ledgerServeNetwork)
-	}
-	return newRouter(engine, adaptor, inbox, network)
-}
-
-func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *peermanagement.InboundMessage, network routerNetworkConfig) *Router {
+func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *peermanagement.InboundMessage, network routerNetworkConfig, deps routerDeps) *Router {
 	logger := slog.Default().With("component", "consensus-router")
 	noop := &noopSender{}
 	if network.gossip == nil {
@@ -379,7 +331,6 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 	if network.serve == nil {
 		network.serve = noop
 	}
-	coord := newCatchupReplayCoordinator(engine, adaptor, network, logger)
 	r := &Router{
 		engine:                 engine,
 		adaptor:                adaptor,
@@ -387,22 +338,52 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 		txSetNet:               network.txSet,
 		acquisition:            network.acquisition,
 		serve:                  network.serve,
-		serveMemory:            newLedgerServeMemory(),
+		serveMemory:            deps.serveMemory,
 		serveReplyBytes:        ledgerServeReplyBytes,
 		inbox:                  inbox,
+		consensusControlInbox:  deps.consensusControlInbox,
+		serviceInbox:           deps.serviceInbox,
+		txInbox:                deps.txInbox,
+		acqInbox:               deps.acqInbox,
+		manifestInbox:          deps.manifestInbox,
+		manifests:              deps.manifests,
+		overlay:                deps.overlay,
+		manifestClassify:       deps.manifestClassify,
+		peerSessions:           deps.peerSessions,
+		validatorList:          deps.validatorList,
 		logger:                 logger,
 		peerDisconnectWake:     make(chan struct{}, 1),
 		peerConnectWake:        make(chan struct{}, 1),
-		catchupReplay:          coord,
 		messageSeen:            newMessageSuppression(messageDedupTTL, messageDedupMaxEntries),
 		manifestUntrustedLimit: manifest.DefaultMaxUntrustedCount,
 		txSeen:                 newTransactionSuppression(5*time.Minute, 1<<17),
 		txIngressMemo:          newTransactionIngressMemo(transactionIngressMemoTTL, transactionIngressMemoMaxEntries, transactionIngressMemoMaxBytes),
-		txSetAcquire:           make(map[consensus.TxSetID]*txSetAcquireState),
-		txSetRetryKnobs:        defaultTxSetRetryKnobs(),
 		lifecycleCtx:           context.Background(),
 	}
-	coord.onPeerDisconnect = r.HandlePeerDisconnect
+	if r.serveMemory == nil {
+		r.serveMemory = newLedgerServeMemory()
+	}
+	catchup := deps.catchupDeps
+	if deps.validatorList != nil {
+		catchup.forgetValidatorPeer = deps.validatorList.ForgetPeer
+	}
+	catchup.onPeerDisconnect = r.HandlePeerDisconnect
+	r.catchupReplay = newCatchupReplayCoordinator(engine, adaptor, network, catchup, logger)
+	r.txSetAcquirer = newTxSetAcquirer(txSetAcquirerConfig{
+		network:    network.txSet,
+		chargePeer: network.gossip.IncPeerBadData,
+		localTx:    adaptor.GetTx,
+		deliver:    r.submitTxSetToEngine,
+		learn:      r.submitTxSetLearnJob,
+		now:        time.Now,
+		logger:     logger,
+	})
+	if deps.manifests != nil {
+		r.manifestUntrustedLimit = deps.manifests.MaxUntrustedCount()
+	}
+	if deps.manifestUntrustedLimit != nil {
+		r.manifestUntrustedLimit = max(*deps.manifestUntrustedLimit, 0)
+	}
 	if adaptor != nil {
 		if _, ok := engine.(consensus.VerifiedValidationProcessor); ok {
 			r.validationWork = newValidationWorkLane(
@@ -416,82 +397,23 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 		if svc := adaptor.LedgerService(); svc != nil {
 			r.prewarmSignatures = svc.PrewarmSignaturesContext
 		}
-		// Wire the still-needed re-arm so every consensus re-ask of an
-		// in-flight tx-set clears the per-acquisition throttle and
-		// attempt-cap state.
-		adaptor.SetOnTxSetRequested(r.MarkTxSetStillNeeded)
-		adaptor.SetOnLedgerRequested(r.catchupReplay.requestConsensusLedger)
-		adaptor.setOnLedgerSwitched(r.catchupReplay.onLedgerSwitched)
-		adaptor.setOnLedgerFullyValidated(r.catchupReplay.onLedgerFullyValidated)
-		adaptor.setOnLedgerBuilt(r.catchupReplay.onLedgerBuilt)
+		// Every consensus re-ask of an in-flight tx-set clears the
+		// per-acquisition throttle and attempt-cap state.
+		adaptor.setLedgerEvents(ledgerEvents{
+			txSetRequested:       r.txSetAcquirer.StillNeeded,
+			ledgerRequested:      r.catchupReplay.requestConsensusLedger,
+			ledgerSwitched:       r.catchupReplay.onLedgerSwitched,
+			ledgerFullyValidated: r.catchupReplay.onLedgerFullyValidated,
+			ledgerBuilt:          r.catchupReplay.onLedgerBuilt,
+		})
 	}
 	if adaptor != nil && adaptor.LedgerService() != nil {
-		adaptor.LedgerService().SetReplayTargetAuthenticator(r.catchupReplay.replayTargetAuthenticated)
-		adaptor.LedgerService().SetReplayParentAcquirer(coord.acquireReplayParent)
+		adaptor.LedgerService().SetReplayHooks(service.ReplayHooks{
+			AuthenticateTarget: r.catchupReplay.replayTargetAuthenticated,
+			AcquireParent:      r.catchupReplay.acquireReplayParent,
+		})
 	}
 	return r
-}
-
-// SetTxInbox installs the overlay's dedicated transaction lane. Run selects
-// it alongside the consensus inbox, so transactions and consensus/acquisition
-// traffic no longer share a single bounded buffer that a tx flood could
-// saturate (issue #1103). Safe to call before Run; leaving it unset keeps the
-// inbox-only behaviour tests rely on.
-func (r *Router) SetTxInbox(txInbox <-chan *peermanagement.InboundMessage) {
-	r.txInbox = txInbox
-}
-
-func (r *Router) SetServiceInbox(serviceInbox <-chan *peermanagement.InboundMessage) {
-	r.serviceInbox = serviceInbox
-}
-
-func (r *Router) SetConsensusControlInbox(inbox <-chan *peermanagement.InboundMessage) {
-	r.consensusControlInbox = inbox
-}
-
-// SetAcqInbox installs the overlay's dedicated acquisition-reply lane (see the
-// acqInbox field). Safe to call before Run; leaving it unset keeps acquisition
-// replies flowing through the shared inbox as before.
-func (r *Router) SetAcqInbox(acqInbox <-chan *peermanagement.InboundMessage) {
-	r.acqInbox = acqInbox
-}
-
-// SetManifestInbox installs the overlay's dedicated manifest lane. The peer
-// read path applies bounded backpressure, while a separate worker keeps
-// signature verification off the consensus router.
-func (r *Router) SetManifestInbox(manifestInbox <-chan *peermanagement.InboundMessage) {
-	r.manifestInbox = manifestInbox
-}
-
-// SetAcquisitionFamily installs the node-store family that backs new inbound
-// ledger acquisitions, so a forked or catching-up node satisfies the shared
-// majority of a state/tx tree from its local store and only fetches the
-// genuinely-missing nodes from peers (issue #1158). A nil family leaves
-// acquisitions unbacked, preserving the fetch-everything path for storeless
-// deployments. Call before Run.
-func (r *Router) SetAcquisitionFamily(family shamap.Family) {
-	if r.catchupReplay != nil {
-		r.catchupReplay.setAcquisitionFamily(family)
-	}
-}
-
-// SetAcquisitionMemoryLimit sets the shared acquisition budget before Run.
-func (r *Router) SetAcquisitionMemoryLimit(limit uint64) {
-	if r.catchupReplay != nil {
-		r.catchupReplay.setAcquisitionMemoryLimit(limit)
-	}
-}
-
-// SetAcquisitionMemoryBudget attaches the acquisition child budget to a
-// node-owned parent account. It must be called before Run; the existing local
-// limit remains an immutable acquisition ceiling while parent admission covers
-// all node-owned consumers. It returns an error if the protected progress
-// minimum cannot be committed.
-func (r *Router) SetAcquisitionMemoryBudget(limit uint64, parent shamap.AcquisitionMemoryAccount) error {
-	if r == nil || r.catchupReplay == nil {
-		return nil
-	}
-	return r.catchupReplay.setAcquisitionMemoryBudget(limit, parent)
 }
 
 // CloseAcquisitionMemoryBudget releases the protected parent commitment after
@@ -504,15 +426,6 @@ func (r *Router) CloseAcquisitionMemoryBudget() bool {
 	return r.catchupReplay.closeAcquisitionMemoryBudget()
 }
 
-// SetMinimumOnlineFloor installs the online-delete retention floor. Once set,
-// the router refuses to acquire or serve ledgers below it. A nil floor leaves
-// both paths unrestricted, so the disabled / standalone case is unchanged.
-func (r *Router) SetMinimumOnlineFloor(floor MinimumOnlineFloor) {
-	if r.catchupReplay != nil {
-		r.catchupReplay.setFloor(floor)
-	}
-}
-
 // belowFloor reports whether seq sits below the online-delete retention floor.
 // A nil floor or a zero floor (no rotation yet) never withholds anything,
 // mirroring rippled where shouldAcquire treats an unset minimumOnline as no
@@ -522,58 +435,6 @@ func (r *Router) belowFloor(seq uint32) bool {
 		return r.catchupReplay.belowFloor(seq)
 	}
 	return false
-}
-
-// SetManifestCache installs the validator-manifest cache and the
-// overlay handle used to relay accepted manifests. Calling with a nil
-// cache disables the TMManifests path (the dispatch switch silently
-// drops inbound manifest frames). Safe to call before Run.
-func (r *Router) SetManifestCache(cache *manifest.Cache, overlay *peermanagement.Overlay) {
-	r.manifests = cache
-	r.overlay = overlay
-	if cache != nil && !r.manifestLimitSet {
-		r.manifestUntrustedLimit = cache.MaxUntrustedCount()
-	}
-}
-
-// SetManifestClassifier installs the listed/trusted resolver used for
-// inbound admission and outbound snapshot selection. A nil classifier keeps
-// the standalone/test default of treating every manifest as uncapped.
-func (r *Router) SetManifestClassifier(classify func([33]byte) manifest.ManifestRateLimitCapPolicy) {
-	r.manifestClassify = classify
-}
-
-// SetManifestUntrustedLimit sets the per-message unlisted-manifest budget and
-// the outbound snapshot's unlisted selection limit. It is independent of the
-// wire frame's entry-count/byte batching limits.
-func (r *Router) SetManifestUntrustedLimit(limit int) {
-	if limit < 0 {
-		limit = 0
-	}
-	r.manifestUntrustedLimit = limit
-	r.manifestLimitSet = true
-}
-
-func (r *Router) setPeerSessionView(view peerSessionView) {
-	r.peerSessions = view
-	if r.catchupReplay != nil {
-		r.catchupReplay.setPeerSessionView(view)
-	}
-}
-
-// SetValidatorListAggregator installs the publisher-trust subsystem.
-// Calling with a nil aggregator disables the validator-list collection path —
-// the dispatch switch silently
-// drops inbound frames in that case. Safe to call before Run.
-func (r *Router) SetValidatorListAggregator(agg *validatorlist.Aggregator) {
-	r.validatorList = agg
-	if r.catchupReplay != nil {
-		if agg == nil {
-			r.catchupReplay.setValidatorPeerForget(nil)
-		} else {
-			r.catchupReplay.setValidatorPeerForget(agg.ForgetPeer)
-		}
-	}
 }
 
 // StopAcquisitions terminally drains both inbound-ledger acquisition paths.
@@ -676,6 +537,8 @@ func (r *Router) Run(ctx context.Context) {
 		workLane, stopAcquisitionWork = r.catchupReplay.startAcquisitionWork(runCtx)
 	}
 	defer stopAcquisitionWork()
+	replayResponseWork := r.startReplayResponseWorker(runCtx)
+	defer r.stopReplayResponseWorker(replayResponseWork)
 
 	disconnectCtx, stopDisconnectCleanup := context.WithCancel(runCtx)
 	disconnectCleanupDone := make(chan struct{})
@@ -706,7 +569,7 @@ func (r *Router) Run(ctx context.Context) {
 			return
 		}
 		acqInbox := r.acqInbox
-		if !workLane.canAcceptData() {
+		if !workLane.canAcceptData() || !replayResponseWork.canAccept() {
 			acqInbox = nil
 		}
 		// Capture the level-triggered channels once per select iteration. The
@@ -749,6 +612,14 @@ func (r *Router) Run(ctx context.Context) {
 				continue
 			}
 			r.handleInboundMessage(msg)
+		case result, ok := <-replayResponseWork.resultsChannel():
+			if !ok {
+				replayResponseWork = nil
+				continue
+			}
+			r.handleReplayResponseResult(result)
+		case <-replayResponseWork.capacityWake():
+			continue
 		case msg, ok := <-r.txInbox:
 			if !ok {
 				// Lane closed (or never wired): stop selecting it so we
@@ -841,7 +712,7 @@ func (r *Router) drainConsensusInbox(ctx context.Context) bool {
 
 func (r *Router) drainAcquisitionInboxBeforeMaintenance(workLane *acquisitionWorkLane) int {
 	drained := 0
-	for drained < acquisitionWorkBatchLimit && workLane.canAcceptData() {
+	for drained < acquisitionWorkBatchLimit && workLane.canAcceptData() && r.replayResponseCanAccept() {
 		select {
 		case msg, ok := <-r.acqInbox:
 			if !ok {
@@ -855,6 +726,16 @@ func (r *Router) drainAcquisitionInboxBeforeMaintenance(workLane *acquisitionWor
 		}
 	}
 	return drained
+}
+
+func (r *Router) replayResponseCanAccept() bool {
+	if r == nil {
+		return true
+	}
+	r.lifecycleMu.RLock()
+	worker := r.replayResponseWork
+	r.lifecycleMu.RUnlock()
+	return worker.canAccept()
 }
 
 // submitTxJob hands an inbound transaction to the worker pool, off the Run
@@ -908,6 +789,17 @@ func (r *Router) startManifestWorker(ctx context.Context) {
 	r.manifestWorkerDone = make(chan struct{})
 	inbox := r.manifestInbox
 	done := r.manifestWorkerDone
+	tracker, _ := r.overlay.(manifestQueueTracker)
+	process := func(msg *peermanagement.InboundMessage) {
+		if tracker != nil && !tracker.DequeueManifest(msg) {
+			_ = msg.Close()
+			if acknowledger, ok := r.peerSessions.(peerBootstrapAcknowledger); ok {
+				acknowledger.RejectPeerBootstrap(msg.PeerID)
+			}
+			return
+		}
+		r.processManifestJobContext(workerCtx, msg)
+	}
 
 	go func() {
 		defer close(done)
@@ -920,7 +812,7 @@ func (r *Router) startManifestWorker(ctx context.Context) {
 						if !ok {
 							return
 						}
-						r.processManifestJobContext(workerCtx, msg)
+						process(msg)
 					default:
 						return
 					}
@@ -929,7 +821,7 @@ func (r *Router) startManifestWorker(ctx context.Context) {
 				if !ok {
 					return
 				}
-				r.processManifestJobContext(workerCtx, msg)
+				process(msg)
 			}
 		}
 	}()
@@ -965,10 +857,6 @@ func (r *Router) processManifestJobContext(ctx context.Context, msg *peermanagem
 		}()
 		payload, err := msg.ManifestFrame.Materialize(ctx)
 		if err != nil {
-			if errors.Is(err, message.ErrDecompressFailed) && r.gossip != nil &&
-				!msg.SelectPeerCharge(resource.FeeInvalidData(), "decompress-lz4-failed") {
-				r.gossip.IncPeerBadData(uint64(msg.PeerID), "decompress-lz4-failed")
-			}
 			r.logger.Warn("failed to materialize manifest spool", "error", err, "peer", msg.PeerID)
 			return
 		}
@@ -998,7 +886,7 @@ func (r *Router) submitManifestJob(msg *peermanagement.InboundMessage) {
 func (r *Router) maintenanceTick() {
 	r.reconcilePeerAvailability()
 	r.catchupReplay.maintenanceTick()
-	r.retryStalledTxSetAcquires()
+	r.txSetAcquirer.Tick(time.Now())
 }
 
 // Bounds used to reject malformed TMProposeSet / TMValidation frames

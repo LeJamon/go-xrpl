@@ -5,7 +5,7 @@ package membudget
 import "testing"
 
 func TestProbeDarwinSmoke(t *testing.T) {
-	headroom, err := ProbeWithOptions(ProbeOptions{DisableRuntime: true})
+	headroom, err := probePlatform(ProbeOptions{DisableRuntime: true})
 	if err != nil {
 		t.Fatal(err)
 	}

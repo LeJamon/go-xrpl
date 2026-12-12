@@ -76,23 +76,27 @@ func TestValidLoanBroker_CoverAvailableBounds(t *testing.T) {
 		keylet.Account(pseudoID).Key: accountBytes,
 	}}
 
-	broker := func(cover string) []InvariantEntry {
+	broker := func(cover string, brokerFlags uint32, domain string) []InvariantEntry {
+		fields := map[string]any{
+			"LedgerEntryType":   "LoanBroker",
+			"Flags":             brokerFlags,
+			"Owner":             ownerAddr,
+			"Account":           pseudoAddr,
+			"VaultID":           vidHex,
+			"CoverAvailable":    cover,
+			"Sequence":          1,
+			"OwnerNode":         "0",
+			"VaultNode":         "0",
+			"LoanSequence":      uint32(0),
+			"PreviousTxnID":     strings.Repeat("0", 64),
+			"PreviousTxnLgrSeq": uint32(0),
+		}
+		if domain != "" {
+			fields["DomainID"] = domain
+		}
 		return []InvariantEntry{{
 			EntryType: entry.TypeLoanBroker,
-			After: mustEncode(t, map[string]any{
-				"LedgerEntryType":   "LoanBroker",
-				"Flags":             0,
-				"Owner":             ownerAddr,
-				"Account":           pseudoAddr,
-				"VaultID":           vidHex,
-				"CoverAvailable":    cover,
-				"Sequence":          1,
-				"OwnerNode":         "0",
-				"VaultNode":         "0",
-				"LoanSequence":      uint32(0),
-				"PreviousTxnID":     strings.Repeat("0", 64),
-				"PreviousTxnLgrSeq": uint32(0),
-			}),
+			After:     mustEncode(t, fields),
 		}}
 	}
 
@@ -111,7 +115,7 @@ func TestValidLoanBroker_CoverAvailableBounds(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			entries := broker(tc.cover)
+			entries := broker(tc.cover, 0, "")
 			if got := checkValidLoanBroker(entries, view, fixOn) != nil; got != tc.wantFixOn {
 				t.Errorf("fixCleanup3_1_3 ON: violation=%v, want %v", got, tc.wantFixOn)
 			}
@@ -119,6 +123,32 @@ func TestValidLoanBroker_CoverAvailableBounds(t *testing.T) {
 				t.Errorf("fixCleanup3_1_3 OFF: violation=%v, want %v", got, tc.wantFixOff)
 			}
 		})
+	}
+
+	privateRules := amendment.NewRules([][32]byte{
+		amendment.FeatureLendingProtocol,
+		amendment.FeatureLendingProtocolV1_2,
+		amendment.FeatureFixCleanup3_1_3,
+	})
+	if violation := checkValidLoanBroker(broker(balanceDrops, entry.LsfLoanBrokerPrivate, ""), view, privateRules); violation != nil {
+		t.Fatalf("private broker without DomainID rejected: %v", violation)
+	}
+	domain := strings.Repeat("a", 64)
+	if violation := checkValidLoanBroker(broker(balanceDrops, 0, domain), view, privateRules); violation == nil || !strings.Contains(violation.Message, "public") {
+		t.Fatalf("public broker with DomainID violation = %v, want public-domain failure", violation)
+	}
+	legacyRules := amendment.NewRules([][32]byte{
+		amendment.FeatureLendingProtocol,
+		amendment.FeatureFixCleanup3_1_3,
+	})
+	if violation := checkValidLoanBroker(broker(balanceDrops, 0, domain), view, legacyRules); violation != nil {
+		t.Fatalf("pre-V1.2 broker with DomainID rejected: %v", violation)
+	}
+	if violation := checkValidLoanBroker(broker(balanceDrops, entry.LsfLoanBrokerPrivate, strings.Repeat("0", 64)), view, privateRules); violation == nil || !strings.Contains(violation.Message, "non-zero") {
+		t.Fatalf("zero DomainID violation = %v, want non-zero failure", violation)
+	}
+	if violation := checkValidLoanBroker(broker(balanceDrops, 0x20000000, ""), view, privateRules); violation == nil || !strings.Contains(violation.Message, "unknown flag") {
+		t.Fatalf("unknown LoanBroker flag violation = %v, want unknown-flag failure", violation)
 	}
 }
 

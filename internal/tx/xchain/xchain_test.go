@@ -1,6 +1,7 @@
 package xchain
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/amendment"
@@ -77,7 +78,6 @@ func TestAssetEqualUsesCurrencyBytes(t *testing.T) {
 }
 
 func TestRewardShareRounding(t *testing.T) {
-	numberContext := state.NewNumberContext(state.MantissaScaleSmall, false)
 	tests := []struct {
 		name      string
 		pool      int64
@@ -87,13 +87,18 @@ func TestRewardShareRounding(t *testing.T) {
 	}{
 		{name: "legacy nearest rounds up", pool: 2, count: 3, want: 1},
 		{name: "fixed rounds positive down", pool: 2, count: 3, roundDown: true, want: 0},
-		{name: "legacy tie to even", pool: 1, count: 2, want: 0},
+		{name: "legacy bias breaks half upward", pool: 1, count: 2, want: 1},
+		{name: "legacy overpays odd pool", pool: 5, count: 2, want: 3},
+		{name: "fixed odd pool", pool: 5, count: 2, roundDown: true, want: 2},
+		{name: "exact split", pool: 6, count: 3, want: 2},
+		{name: "fixed exact split", pool: 6, count: 3, roundDown: true, want: 2},
+		{name: "max pool single attester", pool: 100_000_000_000_000_000, count: 1, want: 100_000_000_000_000_000},
 		{name: "fixed rounds negative down", pool: -1, count: 2, roundDown: true, want: -1},
-		{name: "legacy negative tie to even", pool: -1, count: 2, want: 0},
+		{name: "legacy negative bias", pool: -1, count: 2, want: -1},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got := rewardShare(tx.NewXRPAmount(test.pool), test.count, numberContext, test.roundDown)
+			got := rewardShare(tx.NewXRPAmount(test.pool), test.count, test.roundDown)
 			assert.Equal(t, test.want, got.Drops())
 		})
 	}
@@ -203,4 +208,60 @@ func TestAccountCreateAttestationFinalizeFatalResult(t *testing.T) {
 	assert.Equal(t, ter.TecINVARIANT_FAILED, finalizeResult{
 		main: ter.TecXCHAIN_PAYMENT_FAILED, reward: ter.TecINVARIANT_FAILED, remove: ter.TesSUCCESS,
 	}.accountCreateAttestationFatalResult())
+}
+
+// Reference: rippled XChainBridge.cpp:1194 (weak Ed25519 attestation key, fixCleanup3_5_0).
+func TestXChainAttestationWeakEd25519Key(t *testing.T) {
+	const (
+		lockingDoor = "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK"
+		issuingDoor = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+		weakKey     = "ED26E8958FC2B227B045C3F489F2EF98F0D5DFAC05D3C63339B13802886D53FC85"
+	)
+	bridge := XChainBridge{
+		LockingChainDoor: lockingDoor, LockingChainIssue: tx.Asset{Currency: "XRP"},
+		IssuingChainDoor: issuingDoor, IssuingChainIssue: tx.Asset{Currency: "XRP"},
+	}
+	attestations := []struct {
+		name string
+		tx   interface {
+			PreflightWithRules(*amendment.Rules) error
+		}
+	}{
+		{name: "claim", tx: &XChainAddClaimAttestation{
+			BaseTx:                   *tx.NewBaseTx(tx.TypeXChainAddClaimAttestation, lockingDoor),
+			XChainBridge:             bridge,
+			XChainClaimID:            1,
+			OtherChainSource:         issuingDoor,
+			Amount:                   tx.NewXRPAmount(1000),
+			AttestationRewardAccount: issuingDoor,
+			AttestationSignerAccount: issuingDoor,
+			PublicKey:                weakKey,
+			Signature:                "00",
+		}},
+		{name: "account create", tx: &XChainAddAccountCreateAttestation{
+			BaseTx:                   *tx.NewBaseTx(tx.TypeXChainAddAccountCreateAttest, lockingDoor),
+			XChainBridge:             bridge,
+			OtherChainSource:         issuingDoor,
+			Destination:              lockingDoor,
+			Amount:                   tx.NewXRPAmount(1000),
+			SignatureReward:          tx.NewXRPAmount(10),
+			AttestationRewardAccount: issuingDoor,
+			AttestationSignerAccount: issuingDoor,
+			PublicKey:                weakKey,
+			Signature:                "00",
+		}},
+	}
+	for _, cleanup := range []bool{false, true} {
+		rules := amendment.AllSupportedRules()
+		want := "temMALFORMED"
+		if !cleanup {
+			rules = amendment.NewRulesBuilder().FromPreset(amendment.PresetAllSupported).Disable(amendment.FeatureFixCleanup3_5_0).Build()
+			want = "temXCHAIN_BAD_PROOF"
+		}
+		for _, test := range attestations {
+			t.Run(fmt.Sprintf("cleanup=%t/%s", cleanup, test.name), func(t *testing.T) {
+				require.ErrorContains(t, test.tx.PreflightWithRules(rules), want)
+			})
+		}
+	}
 }

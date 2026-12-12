@@ -58,8 +58,8 @@ func TestIssue1863AutomaticPivotSurvivesNoProgressAndDistanceEviction(t *testing
 
 			require.Same(t, other, victim)
 			assert.Same(t, pivot, r.catchupReplay.fetchTracker.Find(pivotHash))
-			assert.True(t, r.catchupReplay.standardReplay.active)
-			assert.False(t, r.catchupReplay.standardReplay.pivotReady)
+			assert.True(t, r.catchupReplay.standardReplay.isActive())
+			assert.False(t, r.catchupReplay.standardReplay.isPivotReady())
 			assert.Equal(t, pivotHash, r.catchupReplay.standardReplay.pivotHash)
 		})
 	}
@@ -83,8 +83,8 @@ func TestIssue1863OrphanedAutomaticPivotRearmsSameGeneration(t *testing.T) {
 	require.NotNil(t, rearmed)
 	assert.NotSame(t, pivot, rearmed)
 	assert.Equal(t, generation, r.catchupReplay.standardReplay.generation)
-	assert.True(t, r.catchupReplay.standardReplay.active)
-	assert.False(t, r.catchupReplay.standardReplay.pivotReady)
+	assert.True(t, r.catchupReplay.standardReplay.isActive())
+	assert.False(t, r.catchupReplay.standardReplay.isPivotReady())
 	assert.Equal(t, pivotHash, r.catchupReplay.standardReplay.pivotHash)
 	assert.Len(t, sender.legacyCalls(), 2)
 }
@@ -98,13 +98,11 @@ func TestIssue1863PivotHandoffCountsCapacityAndRejectsDuplicate(t *testing.T) {
 	pivot := r.catchupReplay.fetchTracker.Find(pivotHash)
 	require.NotNil(t, pivot)
 
-	r.catchupReplay.replayCommitMu.Lock()
-	r.catchupReplay.acquisitionMu.Lock()
+	r.catchupReplay.lockCommit()
 	handoff, claimed := r.catchupReplay.claimStandardReplayPivotHandoffLocked(pivot)
 	require.True(t, claimed)
 	require.True(t, r.catchupReplay.fetchTracker.RemoveExpectedWithSnapshot(pivot, pivot.Snapshot(), true))
-	r.catchupReplay.acquisitionMu.Unlock()
-	r.catchupReplay.replayCommitMu.Unlock()
+	r.catchupReplay.unlockCommit()
 
 	assert.True(t, r.catchupReplay.isAcquiring(pivotHash))
 	assert.Equal(t, 1, r.catchupReplay.protectedCatchupInFlight())
@@ -134,46 +132,49 @@ func TestIssue1863StalePivotCompletionCannotInstallReplacementGeneration(t *test
 	pivot := r.catchupReplay.fetchTracker.Find(pivotHash)
 	require.NotNil(t, pivot)
 
-	r.catchupReplay.replayCommitMu.Lock()
-	r.catchupReplay.acquisitionMu.Lock()
+	r.catchupReplay.lockCommit()
 	handoff, claimed := r.catchupReplay.claimStandardReplayPivotHandoffLocked(pivot)
 	require.True(t, claimed)
 	require.True(t, r.catchupReplay.fetchTracker.RemoveExpectedWithSnapshot(pivot, pivot.Snapshot(), true))
-	r.catchupReplay.acquisitionMu.Unlock()
-	r.catchupReplay.replayCommitMu.Unlock()
+	r.catchupReplay.unlockCommit()
 
-	r.catchupReplay.replayCommitMu.Lock()
-	r.catchupReplay.acquisitionMu.Lock()
+	r.catchupReplay.lockCommit()
 	retirement := r.catchupReplay.cancelStandardReplayPipelineLocked("test_cancellation")
-	r.catchupReplay.acquisitionMu.Unlock()
-	r.catchupReplay.replayCommitMu.Unlock()
+	r.catchupReplay.unlockCommit()
 	r.catchupReplay.retireStandardReplay(retirement)
 
 	require.True(t, r.catchupReplay.beginFrozenPivotRecovery(pivotSeq, pivotHash, 7))
 	replacementGeneration := r.catchupReplay.standardReplay.generation
 	pivotHeader := header.LedgerHeader{LedgerIndex: pivotSeq, Hash: pivotHash}
 	require.False(t, r.catchupReplay.completeFrozenPivotAcquisitionOwned(&pivotHeader, false, handoff))
-	assert.True(t, r.catchupReplay.standardReplay.active)
-	assert.False(t, r.catchupReplay.standardReplay.pivotReady)
+	assert.True(t, r.catchupReplay.standardReplay.isActive())
+	assert.False(t, r.catchupReplay.standardReplay.isPivotReady())
 	assert.Equal(t, replacementGeneration, r.catchupReplay.standardReplay.generation)
 	assert.Equal(t, pivotHash, r.catchupReplay.standardReplay.pivotHash)
 }
 
-func TestIssue1863MalformedPivotReplyRetiresSession(t *testing.T) {
+func TestIssue1863PivotReplyPreservesSessionOwnership(t *testing.T) {
 	r, _, _, svc := makeRouter(t)
 	pivotSeq := svc.GetClosedLedgerIndex() + maxForwardDeltaGap + 1
-	pivotHash := [32]byte{0x1f}
+	invalidHeader := header.LedgerHeader{LedgerIndex: pivotSeq, CloseTimeResolution: 10}
+	pivotHash := header.CalculateHash(invalidHeader)
 	require.True(t, r.catchupReplay.beginFrozenPivotRecovery(pivotSeq, pivotHash, 7))
 	pivot := r.catchupReplay.fetchTracker.Find(pivotHash)
 	require.NotNil(t, pivot)
 
-	consumed := r.handleInboundLedgerData(pivot, &message.LedgerData{
+	require.True(t, r.handleInboundLedgerData(pivot, &message.LedgerData{
 		InfoType: message.LedgerInfoBase,
 		Nodes:    []message.LedgerNode{{NodeData: []byte{0x01}}},
-	}, 7)
+	}, 7))
+	require.True(t, r.catchupReplay.standardReplay.isActive())
+	require.Same(t, pivot, r.catchupReplay.fetchTracker.Find(pivotHash))
 
-	assert.True(t, consumed)
-	assert.False(t, r.catchupReplay.standardReplay.active)
+	// The requested header itself proves the ledger has an empty state tree.
+	require.True(t, r.handleInboundLedgerData(pivot, &message.LedgerData{
+		InfoType: message.LedgerInfoBase,
+		Nodes:    []message.LedgerNode{{NodeData: header.AddRaw(invalidHeader, false)}},
+	}, 7))
+	assert.False(t, r.catchupReplay.standardReplay.isActive())
 	assert.Nil(t, r.catchupReplay.fetchTracker.Find(pivotHash))
 }
 
@@ -212,7 +213,7 @@ func TestIssue1863MaintenancePreservesCompletionHandoff(t *testing.T) {
 	}()
 	select {
 	case <-entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("completion did not reach the handoff")
 	}
 	require.Nil(t, r.catchupReplay.fetchTracker.Find(pivot.Hash()))
@@ -222,19 +223,19 @@ func TestIssue1863MaintenancePreservesCompletionHandoff(t *testing.T) {
 	r.maintenanceTick()
 	require.False(t, r.catchupReplay.rebootstrapFrozenPivotIfStalled(time.Now().Add(24*time.Hour)))
 	r.catchupReplay.acquisitionMu.Lock()
-	assert.True(t, r.catchupReplay.standardReplay.active)
-	assert.False(t, r.catchupReplay.standardReplay.pivotReady)
+	assert.True(t, r.catchupReplay.standardReplay.isActive())
+	assert.False(t, r.catchupReplay.standardReplay.isPivotReady())
 	assert.Equal(t, generation, r.catchupReplay.standardReplay.generation)
 	assert.NotNil(t, r.catchupReplay.standardReplay.pivotHandoff)
 	r.catchupReplay.acquisitionMu.Unlock()
 	unblock()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("completion did not finish")
 	}
-	assert.False(t, r.catchupReplay.standardReplay.active)
-	assert.True(t, r.catchupReplay.standardReplay.pivotReady)
+	assert.False(t, r.catchupReplay.standardReplay.isActive())
+	assert.True(t, r.catchupReplay.standardReplay.isPivotReady())
 	assert.Nil(t, r.catchupReplay.standardReplay.pivotHandoff)
 }
 

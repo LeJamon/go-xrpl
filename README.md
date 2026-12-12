@@ -12,8 +12,9 @@ ledger data. The client can participate in the peer network, process
 transactions, maintain ledger state, take part in consensus, and expose
 JSON-RPC, WebSocket, and optional gRPC services.
 
-The release branch targets private **rippled v3.4.1**. [Release sign-off](docs/release-3.4.1.md)
-remains open until the merged candidate passes every required evidence gate.
+The `v3_5_0` release branch targets private **rippled v3.5.0** at commit
+`fc46e966d221aea0b78d9d3088c5c0be4151b79f`. The signed conformance corpus and
+final-outcome regressions are pinned to that source. See the [3.5.0 compatibility evidence](docs/release-3.5.0.md).
 go-xrpl has its own architecture and software version policy.
 
 > [!IMPORTANT]
@@ -23,35 +24,28 @@ go-xrpl has its own architecture and software version policy.
 
 ## Building from source
 
-Building `goxrpl` requires Go 1.24 or later, a C compiler, OpenSSL 3,
-libsecp256k1, and `pkg-config`. The examples use
-[`just`](https://just.systems/) as the task runner, with a raw Go command shown
-for environments where it is not installed.
+Every `goxrpl` node links XRPLF's `mpt-crypto` library for confidential MPT
+transactions. The build uses Conan 2 to compile the locked native dependencies,
+including OpenSSL and libsecp256k1. Install Go 1.26 or later and a C++23 toolchain.
 
-On macOS:
-
-```shell
-brew install openssl@3 secp256k1 pkg-config just
-export PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix secp256k1)/lib/pkgconfig"
-```
-
-On Debian or Ubuntu:
+On macOS with the Xcode Command Line Tools installed:
 
 ```shell
-sudo apt install -y build-essential libssl-dev libsecp256k1-dev pkg-config
+brew install conan cmake autoconf automake libtool pkg-config just
 ```
 
-Build the node from the repository root:
+On Debian or Ubuntu with a C++23-capable compiler:
 
 ```shell
-just build
-
-# Without just
-go build -o ../tmp/goxrpl ./cmd/goxrpl
+sudo apt install -y build-essential cmake autoconf automake libtool perl pkg-config pipx
+pipx install conan==2.18.1
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
-The binary is written to `../tmp/goxrpl`. To compile every package without
-producing the node binary, run `just build-all`.
+Build from the repository root with `just build` or `./scripts/build.sh`.
+Both write the node to `../tmp/goxrpl` and check that its native MPT backend
+initializes. Subsequent builds reuse the compiled Conan packages. To compile
+every Go package, run `just build-all`.
 
 The daemon requires CGO. Its peer TLS handshake uses the OpenSSL C shim, and all
 secp256k1 operations — key derivation, signing, public-key operations, and
@@ -126,7 +120,9 @@ go-xrpl also exposes reusable Go packages for applications and tooling:
 Internal node services include transaction execution, the transaction queue,
 ledger acquisition and lifecycle, consensus, peer networking, JSON-RPC,
 WebSocket subscriptions, and gRPC. API documentation for public packages is
-available on [pkg.go.dev](https://pkg.go.dev/github.com/LeJamon/go-xrpl).
+available on [pkg.go.dev](https://pkg.go.dev/github.com/LeJamon/go-xrpl). The
+compatibility promise for these packages is in
+[docs/api-stability.md](docs/api-stability.md).
 
 ## Testing
 
@@ -142,17 +138,16 @@ just vet
 just lint
 ```
 
-To inspect the required private 3.4.1 corpus:
+To inspect the required private 3.5.0 corpus:
 
 ```shell
-just conformance --corpus internal/testing/conformance/testdata/rippled-3.4.1-v4
-just conformance --corpus internal/testing/conformance/testdata/rippled-3.4.1-v4 --failing
+just conformance --corpus internal/testing/conformance/testdata/rippled-3.5.0-v4
+just conformance --corpus internal/testing/conformance/testdata/rippled-3.5.0-v4 --failing
 ```
 
-The committed signed corpus pins private rippled 3.4.1 source and recorder
+The committed signed corpus pins private rippled 3.5.0 source and recorder
 provenance. Missing, stale, mixed, empty, or zero-executed corpora fail closed.
-See the corpus coverage limits and the [release evidence matrix](docs/release-3.4.1.md)
-before interpreting a pass as a release claim.
+See the corpus coverage limits before interpreting a pass as a release claim.
 
 ## Documentation
 
@@ -161,6 +156,8 @@ before interpreting a pass as a release claim.
 | [Architecture](docs/architecture.md) | Client design, transaction flow, ledger lifecycle, consensus, and storage |
 | [Operating a node](docs/operating.md) | Build, configuration, startup, networking, validation, and security |
 | [Conformance](docs/conformance.md) | Protocol compatibility methodology and test suite |
+| [Upgrading rippled](docs/upgrading-rippled.md) | Runbook for moving to the next rippled release |
+| [API stability](docs/api-stability.md) | Public Go packages, versioning, and what may change |
 | [RPC methods](docs/rpc-methods.md) | Implemented RPC API catalog |
 | [Transactions](docs/supported-transactions.md) | Supported transaction types |
 | [Amendments](docs/amendments.md) | Amendment support and voting defaults |

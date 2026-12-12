@@ -24,6 +24,8 @@ var ErrDirFull = errors.New("directory full")
 
 var ErrMalformedDirectory = errors.New("malformed directory")
 
+var ErrDirectoryRootOccupied = fmt.Errorf("%w: root is not a DirectoryNode", ErrMalformedDirectory)
+
 // DirectoryNode represents a directory ledger entry
 type DirectoryNode struct {
 	// Common fields
@@ -47,7 +49,8 @@ type DirectoryNode struct {
 	indexPreviousSet bool
 
 	// Owner directory specific
-	Owner [20]byte // Account that owns this directory (only for owner dirs)
+	Owner    [20]byte // Account that owns this directory (only for owner dirs)
+	ownerSet bool
 
 	// Book directory specific (for offer books)
 	TakerPaysCurrency [20]byte
@@ -135,6 +138,13 @@ func GetRateWithNumberContext(
 	if offerOut.IsZero() || offerIn.IsZero() {
 		return 0
 	}
+	if r, ok := divideNoIssueNumber(offerIn, offerOut, ctx); ok {
+		if r.IsZero() {
+			return 0
+		}
+		mantissa, exponent := rateMantissa(r)
+		return uint64(exponent+100)<<56 | mantissa
+	}
 
 	numVal, numOffset := rateMantissa(offerIn)
 	denVal, denOffset := rateMantissa(offerOut)
@@ -163,7 +173,10 @@ func GetRateWithNumberContext(
 // rateMantissa returns a nonzero amount's unsigned mantissa and exponent,
 // scaling integral amounts up to at least 10^15 for division.
 func rateMantissa(a Amount) (uint64, int) {
-	if a.IsNative() || a.IsMPT() {
+	if raw, ok := a.RawMPTValue(); ok {
+		return raw.Magnitude, 0
+	}
+	if a.isIntegral() {
 		m := a.Mantissa()
 		var v uint64
 		if m < 0 {
@@ -221,7 +234,7 @@ func SerializeDirectoryNode(dir *DirectoryNode, isBookDir bool) ([]byte, error) 
 		}
 		ownerUnchanged = original == dir.Owner
 	}
-	if !ownerUnchanged && dir.Owner != zeroAccount {
+	if !ownerUnchanged && (dir.ownerSet || dir.Owner != zeroAccount) {
 		if err := entry.SetOwnerValue(dir.Owner); err != nil {
 			return nil, fmt.Errorf("failed to encode directory owner: %w", err)
 		}
@@ -314,7 +327,7 @@ func SerializeDirectoryNode(dir *DirectoryNode, isBookDir bool) ([]byte, error) 
 			}
 			exchangeRateUnchanged = original == dir.ExchangeRate
 		}
-		if dir.ExchangeRate != 0 || exchangeRateUnchanged {
+		if isBookDir || dir.ExchangeRate != 0 || exchangeRateUnchanged {
 			entry.SetExchangeRateValue(dir.ExchangeRate)
 		} else {
 			entry.ClearExchangeRate()
@@ -378,10 +391,16 @@ func ParseDirectoryNode(data []byte) (*DirectoryNode, error) {
 	if err := decoded.Decode(data); err != nil {
 		return nil, fmt.Errorf("failed to decode DirectoryNode: %w", err)
 	}
+	return DirectoryNodeFromEntry(&decoded)
+}
+
+// DirectoryNodeFromEntry builds the parsed form of a decoded DirectoryNode, as
+// ParseDirectoryNode does after decoding. The result shares decoded's contents.
+func DirectoryNodeFromEntry(decoded *ledgerfields.DirectoryNode) (*DirectoryNode, error) {
 	dir := &DirectoryNode{
 		Flags:             decoded.Flags,
 		PreviousTxnLgrSeq: decoded.PreviousTxnLgrSeq,
-		decoded:           decoded,
+		decoded:           *decoded,
 	}
 	var err error
 	dir.RootIndex, err = decoded.GetRootIndex()
@@ -505,6 +524,14 @@ type DirInsertResult struct {
 // dirNodeMaxEntries is the maximum number of entries per directory page (matches rippled)
 const dirNodeMaxEntries = 32
 
+// DirInsertOwner records the owner on every new page, including the zero account.
+func DirInsertOwner(view LedgerView, owner [20]byte, itemKey [32]byte) (*DirInsertResult, error) {
+	return DirInsert(view, keylet.OwnerDir(owner), itemKey, false, func(dir *DirectoryNode) {
+		dir.Owner = owner
+		dir.ownerSet = true
+	})
+}
+
 // DirInsert adds an item to a directory, creating the directory if needed.
 // Returns the page number where the item was inserted.
 // Follows rippled's dirAdd algorithm for multi-page directory support.
@@ -523,8 +550,7 @@ func DirInsert(view LedgerView, dirKey keylet.Keylet, itemKey [32]byte, preserve
 		DirKey: dirKey.Key,
 	}
 
-	// Check if root directory exists
-	exists, err := view.Exists(dirKey)
+	exists, err := view.Exists(keylet.Keylet{Key: dirKey.Key, Type: ledgerfields.TypeAny})
 	if err != nil {
 		return nil, err
 	}
@@ -565,9 +591,12 @@ func DirInsert(view LedgerView, dirKey keylet.Keylet, itemKey [32]byte, preserve
 	if err != nil {
 		return nil, err
 	}
+	if rootData == nil {
+		return nil, ErrDirectoryRootOccupied
+	}
 	root, err := ParseDirectoryNode(rootData)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: parse root: %w", ErrMalformedDirectory, err)
 	}
 
 	// Get the last page number from root's IndexPrevious
@@ -583,9 +612,12 @@ func DirInsert(view LedgerView, dirKey keylet.Keylet, itemKey [32]byte, preserve
 		if err != nil {
 			return nil, err
 		}
+		if pageData == nil {
+			return nil, fmt.Errorf("%w: root back-pointer broken", ErrMalformedDirectory)
+		}
 		node, err = ParseDirectoryNode(pageData)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: parse last page: %w", ErrMalformedDirectory, err)
 		}
 	}
 
@@ -607,14 +639,14 @@ func DirInsert(view LedgerView, dirKey keylet.Keylet, itemKey [32]byte, preserve
 			// (book) branch too, raising LogicError on a double insertion rather
 			// than silently corrupting the book. Reference: ApplyView.cpp:71-74.
 			if slices.Contains(node.Indexes, itemKey) {
-				return nil, fmt.Errorf("dirInsert: double insertion")
+				return nil, fmt.Errorf("%w: dirInsert: double insertion", ErrMalformedDirectory)
 			}
 			node.Indexes = append(node.Indexes, itemKey)
 		} else {
 			sortIndexes(node.Indexes)
 			pos := sortedSearch(node.Indexes, itemKey)
 			if pos < len(node.Indexes) && node.Indexes[pos] == itemKey {
-				return nil, fmt.Errorf("dirInsert: double insertion")
+				return nil, fmt.Errorf("%w: dirInsert: double insertion", ErrMalformedDirectory)
 			}
 			node.Indexes = append(node.Indexes, [32]byte{})
 			copy(node.Indexes[pos+1:], node.Indexes[pos:])
@@ -1224,7 +1256,7 @@ func DirRemove(view LedgerView, directory keylet.Keylet, page uint64, itemKey [3
 // for each item key. If fn returns a non-nil error, iteration stops and the error
 // is returned. Returns nil if the directory does not exist.
 // Reference: rippled cdirFirst/cdirNext pattern.
-func DirForEach(view LedgerView, dirKey keylet.Keylet, fn func(itemKey [32]byte) error) error {
+func DirForEach(view ReadOnlyLedgerView, dirKey keylet.Keylet, fn func(itemKey [32]byte) error) error {
 	// Read root page. A real storage error must propagate; only a genuinely
 	// absent root means "directory doesn't exist — nothing to iterate".
 	rootData, err := view.Read(dirKey)

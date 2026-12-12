@@ -2,7 +2,6 @@ package engine
 
 import (
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -11,9 +10,11 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/invariants"
+	"github.com/LeJamon/go-xrpl/internal/tx/proposal"
 	"github.com/LeJamon/go-xrpl/internal/tx/sigcache"
 	"github.com/LeJamon/go-xrpl/internal/tx/sign"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // preflight performs initial validation on the transaction.
@@ -21,6 +22,10 @@ import (
 // and the per-tx-type preflight. The blocks below are extracted helpers so this
 // top-level function reads as a high-level pipeline.
 func (e *Engine) preflight(tx txcore.Transaction) (result ter.Result) {
+	return e.preflightWithFlags(tx, e.config.ApplyFlags)
+}
+
+func (e *Engine) preflightWithFlags(tx txcore.Transaction, flags txcore.ApplyFlags) (result ter.Result) {
 	// Any panic reachable from crafted transaction fields — most commonly an
 	// IOUAmount / XRPLNumber arithmetic overflow on adversarial data — is
 	// recovered and surfaced as tefEXCEPTION so it can never terminate the node.
@@ -38,22 +43,23 @@ func (e *Engine) preflight(tx txcore.Transaction) (result ter.Result) {
 	common := tx.GetCommon()
 	rules := e.rules()
 	currentTxID, currentTxIDErr := txcore.ComputeCurrentTransactionHash(tx)
+	_, flagsAware := tx.(txcore.FlagsAwarePreflighter)
+	_, batch := tx.(txcore.BatchInnerPreflightRunner)
+	cacheable := currentTxIDErr == nil && (flags == txcore.TapNONE || !flagsAware && !batch)
 
-	// Non-signature structural preflight is ledger-state-independent, so its
-	// verdict is memoised on the transaction and a re-preflight under the same
-	// rules skips the repeat (see Common.preflightedRules). Signature verification
-	// stays out of the memo and runs below.
-	if currentTxIDErr != nil || !common.PreflightVerified(rules, currentTxID) {
-		if result := e.preflightStructure(tx, common); result != ter.TesSUCCESS {
+	// The cached verdict has no apply flags in its key. A flags-aware
+	// transactor can reuse it only under the default flags.
+	if !cacheable || !common.PreflightVerified(rules, currentTxID) {
+		if result := e.preflightStructureWithFlags(tx, common, flags); result != ter.TesSUCCESS {
 			return result
 		}
-		if currentTxIDErr == nil {
+		if cacheable {
 			common.MarkPreflightVerified(rules, currentTxID)
 		}
 	}
-	if e.config.ApplyFlags&txcore.TapDRY_RUN != 0 {
-		if result := preflightSimulateKeys(common); result != ter.TesSUCCESS {
-			return result
+	if flags&txcore.TapDRY_RUN != 0 {
+		if err := txcore.CheckSimulateKeys(&common.SigningPubKey, common.TxnSignature, common.Signers, common.HasField("Signers")); err != nil {
+			return parseValidationError(err)
 		}
 	}
 
@@ -62,32 +68,25 @@ func (e *Engine) preflight(tx txcore.Transaction) (result ter.Result) {
 	// is the final step of every tx's preflight(). A transaction that is both
 	// malformed and mis-signed therefore surfaces its type-specific tem* code,
 	// not the signature code.
-	if result := e.verifySignatures(tx); result != ter.TesSUCCESS {
+	if result := e.verifySignaturesWithFlags(tx, flags); result != ter.TesSUCCESS {
 		return result
 	}
 
 	// preflightSigValidated — a per-type stage rippled runs AFTER preflight2's
 	// signature verification (Transactor::invokePreflight). A check placed here
 	// (EscrowFinish's CredentialIDs shape check) is therefore trumped by a
-	// bad-signature temINVALID, not the reverse. Reached only once verifySignatures
-	// succeeds, exactly as rippled reaches it only once preflight2 passes.
-	if svp, ok := tx.(txcore.SigValidatedPreflighter); ok {
-		if err := svp.PreflightSigValidated(rules); err != nil {
-			return parseValidationError(err)
-		}
-	}
-
-	return ter.TesSUCCESS
+	// bad-signature temINVALID, not the reverse. Reached only once
+	// verifySignaturesWithFlags succeeds, exactly as rippled reaches it only
+	// once preflight2 passes.
+	return preflightSigValidated(tx, rules, flags)
 }
 
-// preflightStructure runs the ledger-state-independent preflight checks in
-// rippled's invokePreflight order: the amendment gate and T::checkExtraFeatures,
-// then preflight1 (which invokes preflight0), then the per-type preflight body.
-// Signature-dependent structure and cryptographic verification run separately
-// below. This is a pure function of the transaction fields and the active rules,
-// which is what makes its verdict safe to memoise (see Common.PreflightVerified).
+// preflightStructureWithFlags runs the ledger-state-independent preflight
+// checks in rippled's invokePreflight order: the amendment gate and
+// T::checkExtraFeatures, then preflight1 (which invokes preflight0), then the
+// per-type preflight body.
 // Reference: rippled Transactor.h Transactor::invokePreflight<T>.
-func (e *Engine) preflightStructure(tx txcore.Transaction, common *txcore.Common) ter.Result {
+func (e *Engine) preflightStructureWithFlags(tx txcore.Transaction, common *txcore.Common, flags txcore.ApplyFlags) ter.Result {
 	rules := e.rules()
 	if tx.TxType() == txcore.TypeClawback {
 		if err := txcore.ValidateTransactionTemplateAllowlist(tx); err != nil {
@@ -111,23 +110,25 @@ func (e *Engine) preflightStructure(tx txcore.Transaction, common *txcore.Common
 	}
 
 	// preflight1 (which itself runs preflight0).
-	if result := e.preflight1(tx, common, rules); result != ter.TesSUCCESS {
+	if result := e.preflight1(tx, common, rules, false); result != ter.TesSUCCESS {
 		return result
 	}
 
 	// preflightUniversal — after preflight1 and before T::preflight, reject a
 	// transaction carrying a non-canonical native or MPT amount in any field
 	// (rippled Transactor::preflightUniversal, gated on fixCleanup3_2_0).
-	if rules.FixCleanup3_2_0Enabled() && hasInvalidAmount(tx) {
+	if hasInvalidAmount(tx, rules) {
 		return ter.TemBAD_AMOUNT
 	}
 
 	// T::preflight — the tx-type-specific body.
-	if result := runTypePreflight(tx, rules); result != ter.TesSUCCESS {
+	if result := e.runTypePreflight(tx, rules, flags); result != ter.TesSUCCESS {
 		return result
 	}
 	if outer, ok := tx.(txcore.BatchInnerPreflightRunner); ok {
-		if err := outer.PreflightInnerTransactions(rules, e.preflightInner); err != nil {
+		if err := outer.PreflightInnerTransactions(rules, func(inner txcore.Transaction) ter.Result {
+			return e.preflightInnerWithFlags(inner, flags&(txcore.TapProposal|txcore.TapDRY_RUN))
+		}); err != nil {
 			return parseValidationError(err)
 		}
 	}
@@ -135,31 +136,12 @@ func (e *Engine) preflightStructure(tx txcore.Transaction, common *txcore.Common
 	return ter.TesSUCCESS
 }
 
-func preflightSimulateKeys(common *txcore.Common) ter.Result {
-	if common.TxnSignature != "" {
-		return ter.TemINVALID
-	}
-	hasSigners := len(common.Signers) > 0 || common.HasField("Signers")
-	if !hasSigners {
-		return ter.TesSUCCESS
-	}
-	for _, signer := range common.Signers {
-		if signer.Signer.TxnSignature != "" {
-			return ter.TemINVALID
-		}
-	}
-	if common.SigningPubKey != "" {
-		return ter.TemINVALID
-	}
-	return ter.TesSUCCESS
-}
-
 // preflight1 runs rippled Transactor::preflight1 (which invokes preflight0) in
 // its exact order: delegate → preflight0 (NetworkID, flags mask) → account →
-// fee → signing-key shape → ticket+AccountTxnID → the outer-only
-// tfInnerBatchTxn rejection → Sponsor field validation.
+// fee → signing-key shape → ticket+AccountTxnID → inner-batch flag validation
+// → Sponsor field validation.
 // Reference: rippled Transactor.cpp preflight1/preflight0.
-func (e *Engine) preflight1(tx txcore.Transaction, common *txcore.Common, rules *amendment.Rules) ter.Result {
+func (e *Engine) preflight1(tx txcore.Transaction, common *txcore.Common, rules *amendment.Rules, hasParentBatch bool) ter.Result {
 	// The delegate check precedes preflight0 (and thus the NetworkID checks).
 	if result := checkDelegate(tx, common, rules); result != ter.TesSUCCESS {
 		return result
@@ -177,19 +159,21 @@ func (e *Engine) preflight1(tx txcore.Transaction, common *txcore.Common, rules 
 		return result
 	}
 	// A non-empty SigningPubKey of an invalid key type.
-	if result := checkSigningKeyShape(common); result != ter.TesSUCCESS {
-		return result
+	if err := txcore.CheckSigningKeys(common.SigningPubKey, common.Signers, false, rules); err != nil {
+		return parseValidationError(err)
 	}
 	// Sequence presence (go-xrpl defensive) and the ticket+AccountTxnID rule.
-	if result := e.preflightSequence(common); result != ter.TesSUCCESS {
+	if result := e.preflightSequence(common, hasParentBatch); result != ter.TesSUCCESS {
 		return result
 	}
-	// The outer tfInnerBatchTxn rejection precedes the common Sponsor checks.
-	if result := preflightInnerBatchFlag(common, rules); result != ter.TesSUCCESS {
+	if result := preflightInnerBatchFlag(common, rules, hasParentBatch); result != ter.TesSUCCESS {
 		return result
 	}
 	if result := checkSponsorFields(tx, common, rules); result != ter.TesSUCCESS {
 		return result
+	}
+	if rules.Enabled(amendment.FeatureFixCleanup3_5_0) && !txcore.ArrayElementsValid(tx) {
+		return ter.TemMALFORMED
 	}
 	return ter.TesSUCCESS
 }
@@ -247,12 +231,18 @@ func checkPreflightRules(tx txcore.Transaction, rules *amendment.Rules) ter.Resu
 	return ter.TesSUCCESS
 }
 
-func runTypePreflight(tx txcore.Transaction, rules *amendment.Rules) ter.Result {
+func (e *Engine) runTypePreflight(tx txcore.Transaction, rules *amendment.Rules, flags txcore.ApplyFlags) ter.Result {
 	if batch, ok := tx.(txcore.BatchInnerPreflightRunner); ok {
 		if err := batch.ValidateBatchOuter(); err != nil {
 			return parseValidationError(err)
 		}
 		return checkPreflightRules(tx, rules)
+	}
+	if fp, ok := tx.(txcore.FlagsAwarePreflighter); ok {
+		if err := fp.PreflightWithFlags(rules, flags); err != nil {
+			return parseValidationError(err)
+		}
+		return ter.TesSUCCESS
 	}
 	if rp, ok := tx.(txcore.RulesAwarePreflighter); ok {
 		if err := rp.PreflightWithRules(rules); err != nil {
@@ -263,28 +253,25 @@ func runTypePreflight(tx txcore.Transaction, rules *amendment.Rules) ter.Result 
 	if err := tx.Validate(); err != nil {
 		return parseValidationError(err)
 	}
+	if proposalCreate, ok := tx.(*proposal.TransactionProposalCreate); ok {
+		if err := proposalCreate.PreflightProposed(func(inner txcore.Transaction) ter.Result {
+			return e.preflightWithFlags(inner, txcore.TapDRY_RUN|txcore.TapProposal)
+		}); err != nil {
+			return parseValidationError(err)
+		}
+		return ter.TesSUCCESS
+	}
 	return checkPreflightRules(tx, rules)
 }
 
-// preflightInner runs the structural checks for an inner batch tx. rippled routes
-// inner txs through the SAME invokePreflight as standalone txs (Batch.cpp:338 →
-// preflight(stx, tapBATCH)): the amendment gate, checkExtraFeatures, preflight0's
-// flags mask, and the full T::preflight body all run — tapBATCH only makes
-// preflight1/preflight2 skip the fee and signature checks. So this must run every
-// per-type preflight seam (FlagsMasker, CheckExtraFeatures, RulesPreflighter,
-// RulesAwarePreflighter), not just Validate(): a type that carries part of its
-// preflight body in another seam would otherwise have that validation silently
-// skipped for an inner tx. Any failure collapses to temINVALID_INNER_BATCH at the
-// call site, so the intra-order here is immaterial.
-// Fee/signature/multi-sign/inner-flag rejections stay skipped (inner txs carry
-// Fee=0, no signature, no multi-signers, tfInnerBatchTxn set — all validated by
-// Batch.Validate()).
+// Batch checks that each inner fee is zero and verifies the outer signatures.
 func (e *Engine) preflightInner(innerTx txcore.Transaction) ter.Result {
+	return e.preflightInnerWithFlags(innerTx, txcore.TapNONE)
+}
+
+func (e *Engine) preflightInnerWithFlags(innerTx txcore.Transaction, flags txcore.ApplyFlags) ter.Result {
 	common := innerTx.GetCommon()
 	rules := e.rules()
-	if result := checkAccountPresent(common); result != ter.TesSUCCESS {
-		return result
-	}
 	for _, featureID := range innerTx.RequiredAmendments() {
 		if !rules.Enabled(featureID) {
 			return ter.TemDISABLED
@@ -293,69 +280,66 @@ func (e *Engine) preflightInner(innerTx txcore.Transaction) ter.Result {
 	if result := checkExtraFeatures(innerTx, rules); result != ter.TesSUCCESS {
 		return result
 	}
-	if result := e.validateNetworkID(common); result != ter.TesSUCCESS {
+	if result := e.preflight1(innerTx, common, rules, true); result != ter.TesSUCCESS {
 		return result
 	}
-	if result := checkFlagsMask(innerTx, common, rules); result != ter.TesSUCCESS {
-		return result
-	}
-	if result := checkSigningKeyShape(common); result != ter.TesSUCCESS {
-		return result
-	}
-	usesTicket := (common.Sequence == nil || *common.Sequence == 0) && common.TicketSequence != nil
-	if usesTicket && common.AccountTxnID != "" {
-		return ter.TemINVALID
-	}
-	if result := checkDelegate(innerTx, common, rules); result != ter.TesSUCCESS {
-		return result
-	}
-	if result := checkSponsorFields(innerTx, common, rules); result != ter.TesSUCCESS {
-		return result
-	}
-	if rules.FixCleanup3_2_0Enabled() && hasInvalidAmount(innerTx) {
+	if hasInvalidAmount(innerTx, rules) {
 		return ter.TemBAD_AMOUNT
 	}
-	if result := runTypePreflight(innerTx, rules); result != ter.TesSUCCESS {
+	if result := e.runTypePreflight(innerTx, rules, flags); result != ter.TesSUCCESS {
 		return result
 	}
-	if svp, ok := innerTx.(txcore.SigValidatedPreflighter); ok {
-		if err := svp.PreflightSigValidated(rules); err != nil {
+	if flags&txcore.TapDRY_RUN != 0 {
+		if err := txcore.CheckSimulateKeys(&common.SigningPubKey, common.TxnSignature, common.Signers, common.HasField("Signers")); err != nil {
 			return parseValidationError(err)
 		}
+	}
+	return preflightSigValidated(innerTx, rules, flags)
+}
+
+func preflightSigValidated(transaction txcore.Transaction, rules *amendment.Rules, flags txcore.ApplyFlags) ter.Result {
+	var err error
+	switch t := transaction.(type) {
+	case txcore.FlagsAwareSigValidatedPreflighter:
+		err = t.PreflightSigValidatedWithFlags(rules, flags)
+	case txcore.SigValidatedPreflighter:
+		err = t.PreflightSigValidated(rules)
+	}
+	if err != nil {
+		return parseValidationError(err)
 	}
 	return ter.TesSUCCESS
 }
 
-// preflightInnerBatchFlag rejects a transaction reaching the outer preflight
-// that carries tfInnerBatchTxn. That flag is only ever set by the Batch
-// transactor on the inner transactions it applies (which flow through
-// preflightInner, not here), so on the outer path it is always illegitimate. It
-// follows fee and sequence validation, so a transaction that is both
-// inner-flagged and malformed there surfaces the earlier code.
-//
-// Without BatchV1_1 the flag is undefined. With BatchV1_1 it is valid only on
-// an inner transaction carrying a parent batch ID, so the standalone path is
-// rejected as temINVALID_INNER_BATCH.
-func preflightInnerBatchFlag(common *txcore.Common, rules *amendment.Rules) ter.Result {
-	if common.Flags == nil || *common.Flags&txcore.TfInnerBatchTxn == 0 {
-		return ter.TesSUCCESS
-	}
-	if !rules.Enabled(amendment.FeatureBatchV1_1) {
+// preflightInnerBatchFlag validates tfInnerBatchTxn against the amendment and
+// the caller's parent-batch context. The amendment check precedes the
+// flag/parent consistency check, matching rippled preflight1.
+func preflightInnerBatchFlag(common *txcore.Common, rules *amendment.Rules, hasParentBatch bool) ter.Result {
+	hasInnerFlag := common.GetFlags()&txcore.TfInnerBatchTxn != 0
+	if hasInnerFlag && !rules.Enabled(amendment.FeatureBatchV1_1) {
 		return ter.TemINVALID_FLAG
 	}
-	return ter.TemINVALID_INNER_BATCH
+	if hasInnerFlag != hasParentBatch {
+		return ter.TemINVALID_INNER_BATCH
+	}
+	return ter.TesSUCCESS
 }
 
 // checkDelegate validates the sfDelegate field.
 // Reference: rippled Transactor.cpp preflight1 (delegate block, before preflight0).
 func checkDelegate(transaction txcore.Transaction, common *txcore.Common, rules *amendment.Rules) ter.Result {
-	if common.Delegate == "" {
+	delegate, ok := common.DelegateAccount()
+	if !ok {
 		return ter.TesSUCCESS
 	}
 	if !rules.Enabled(amendment.FeaturePermissionDelegationV1_1) {
 		return ter.TemDISABLED
 	}
-	if common.Delegate == common.Account {
+	account := common.Account
+	if account == "" {
+		account = protocol.ZeroAccount
+	}
+	if delegate == account {
 		return ter.TemBAD_SIGNER
 	}
 	if !txcore.IsTransactionDelegable(transaction.TxType()) &&
@@ -366,7 +350,7 @@ func checkDelegate(transaction txcore.Transaction, common *txcore.Common, rules 
 }
 
 func checkSponsorFields(transaction txcore.Transaction, common *txcore.Common, rules *amendment.Rules) ter.Result {
-	hasSponsor := common.Sponsor != "" || common.HasField("Sponsor")
+	sponsor, hasSponsor := common.SponsorAccount()
 	hasSponsorFlags := common.SponsorFlags != nil || common.HasField("SponsorFlags")
 	hasSponsorSignature := common.SponsorSignature != nil || common.HasField("SponsorSignature")
 	if !hasSponsor && !hasSponsorFlags && !hasSponsorSignature {
@@ -396,43 +380,22 @@ func checkSponsorFields(transaction txcore.Transaction, common *txcore.Common, r
 			return ter.TemINVALID_FLAG
 		}
 	}
-	if hasSponsor && common.Sponsor == common.Account {
+	if hasSponsor && sponsor == common.Account {
 		return ter.TemMALFORMED
+	}
+	if sig := common.SponsorSignature; sig != nil {
+		innerEmpty := common.GetFlags()&txcore.TfInnerBatchTxn == 0 && sig.HasField("SigningPubKey") &&
+			(sig.HasField("Signers") || sig.Signers != nil)
+		if err := txcore.CheckSigningKeys(sig.SigningPubKey, sig.Signers, innerEmpty, rules); err != nil {
+			return parseValidationError(err)
+		}
 	}
 	return ter.TesSUCCESS
 }
 
 func reserveSponsorAllowed(txType txcore.Type) bool {
-	switch txType {
-	case txcore.TypeDelegateSet,
-		txcore.TypeDepositPreauth,
-		txcore.TypePayment,
-		txcore.TypeSignerListSet,
-		txcore.TypeCheckCancel,
-		txcore.TypeCheckCash,
-		txcore.TypeCheckCreate,
-		txcore.TypeEscrowCancel,
-		txcore.TypeEscrowCreate,
-		txcore.TypeEscrowFinish,
-		txcore.TypePaymentChannelClaim,
-		txcore.TypePaymentChannelCreate,
-		txcore.TypePaymentChannelFund,
-		txcore.TypeClawback,
-		txcore.TypeMPTokenAuthorize,
-		txcore.TypeMPTokenIssuanceCreate,
-		txcore.TypeMPTokenIssuanceDestroy,
-		txcore.TypeMPTokenIssuanceSet,
-		txcore.TypeTrustSet,
-		txcore.TypeCredentialAccept,
-		txcore.TypeCredentialCreate,
-		txcore.TypeCredentialDelete,
-		txcore.TypeAccountSet,
-		txcore.TypeRegularKeySet,
-		txcore.TypeSponsorshipTransfer:
-		return true
-	default:
-		return false
-	}
+	d, _ := txcore.Lookup(txType)
+	return d.ReserveSponsorable
 }
 
 // checkAccountPresent rejects a zero/empty source account.
@@ -450,27 +413,13 @@ func checkAccountPresent(common *txcore.Common) ter.Result {
 	return ter.TesSUCCESS
 }
 
-// checkSigningKeyShape rejects a non-empty SigningPubKey whose key type is
-// invalid, regardless of whether crypto verification runs. rippled preflight1
-// does this unconditionally (preflightCheckSigningKey → temBAD_SIGNATURE), so
-// even paths that skip signature verification must still bounce a malformed key.
-func checkSigningKeyShape(common *txcore.Common) ter.Result {
-	if common.SigningPubKey == "" {
-		return ter.TesSUCCESS
-	}
-	spk, decErr := hex.DecodeString(common.SigningPubKey)
-	if decErr != nil || !txcore.IsValidPublicKey(spk) {
-		return ter.TemBAD_SIGNATURE
-	}
-	return ter.TesSUCCESS
-}
-
 // preflightSequence enforces the ticket+AccountTxnID rule from rippled
 // Transactor::preflight1, plus a go-xrpl-only defensive check that Sequence or
 // TicketSequence is present (rippled relies on the soeREQUIRED sfSequence
 // template field, which cannot be absent from a canonically-serialized tx).
-func (e *Engine) preflightSequence(common *txcore.Common) ter.Result {
-	if common.Sequence == nil && common.TicketSequence == nil {
+func (e *Engine) preflightSequence(common *txcore.Common, hasParentBatch bool) ter.Result {
+	// Batch checks for a missing inner sequence after the per-type preflight.
+	if !hasParentBatch && common.Sequence == nil && common.TicketSequence == nil {
 		return ter.TemBAD_SEQUENCE
 	}
 
@@ -496,12 +445,12 @@ func (e *Engine) preflightSequence(common *txcore.Common) ter.Result {
 	return ter.TesSUCCESS
 }
 
-// verifySignatures performs cryptographic signature verification (single or multi)
-// when SkipSignatureVerification is false. Authorization checks (master/regular
-// key) live in preclaim.
-func (e *Engine) verifySignatures(tx txcore.Transaction) ter.Result {
+// verifySignaturesWithFlags performs cryptographic signature verification
+// (single or multi) when SkipSignatureVerification is false. Authorization
+// checks (master/regular key) live in preclaim.
+func (e *Engine) verifySignaturesWithFlags(tx txcore.Transaction, flags txcore.ApplyFlags) ter.Result {
 	common := tx.GetCommon()
-	if e.config.SkipSignatureVerification || e.config.ApplyFlags&txcore.TapDRY_RUN != 0 {
+	if e.config.SkipSignatureVerification || flags&txcore.TapDRY_RUN != 0 {
 		return ter.TesSUCCESS
 	}
 	if common.GetFlags()&txcore.TfInnerBatchTxn != 0 {
@@ -529,15 +478,8 @@ func (e *Engine) verifySignatures(tx txcore.Transaction) ter.Result {
 	return ter.TesSUCCESS
 }
 
-// PrewarmSignature cryptographically verifies all signatures ahead of the
-// open-ledger apply strand and caches a positive verdict on the transaction, so
-// the in-strand signature check skips the repeat verification.
-// This moves the dominant per-tx cost — ECDSA/EdDSA verification — off the
-// apply mutex onto the ingress workers, where it runs concurrently, mirroring
-// rippled caching SF_SIGGOOD in checkValidity before the apply strand (#1105).
-//
-// It returns a signature error to ingress callers and never caches a negative
-// verdict. Authorization against ledger signer lists remains in preclaim.
+// ErrInvalidSignature is returned by PrewarmSignatureWithRules when a
+// signature fails cryptographic verification.
 var ErrInvalidSignature = errors.New("invalid transaction signature")
 
 // PrewarmSignature retains the legacy pre-cleanup rules behavior for callers
@@ -546,8 +488,16 @@ func PrewarmSignature(txn txcore.Transaction) error {
 	return PrewarmSignatureWithRules(txn, nil)
 }
 
-// PrewarmSignatureWithRules is PrewarmSignature with the amendment rules that
-// determine the signature namespace and nested role-signature payload.
+// PrewarmSignatureWithRules cryptographically verifies all signatures ahead of
+// the open-ledger apply strand and caches a positive verdict on the
+// transaction, so the in-strand signature check skips the repeat verification.
+// This moves the dominant per-tx cost — ECDSA/EdDSA verification — off the
+// apply mutex onto the ingress workers, where it runs concurrently, mirroring
+// rippled caching SF_SIGGOOD in checkValidity before the apply strand (#1105).
+// rules determine the signature namespace and nested role-signature payload.
+//
+// It returns a signature error to ingress callers and never caches a negative
+// verdict. Authorization against ledger signer lists remains in preclaim.
 func PrewarmSignatureWithRules(txn txcore.Transaction, rules *amendment.Rules) error {
 	if txn == nil {
 		return nil
@@ -579,28 +529,12 @@ func PrewarmSignatureWithRules(txn txcore.Transaction, rules *amendment.Rules) e
 	return nil
 }
 
-// hasInvalidAmount reports whether the transaction carries a non-canonical
-// native or MPT amount in any field, mirroring rippled's hasInvalidAmount scan
-// of the serialized STTx. The transaction is normalised to its canonical JSON
-// map (each amount rendered as a drops string or {value, ...} object) so the
-// scan sees a value that go-xrpl's amount-capping binary codec would otherwise
-// refuse to round-trip. A flatten/marshal failure yields false: the universal
-// check never manufactures a rejection it cannot substantiate, leaving any real
-// malformation to the per-type preflight.
-func hasInvalidAmount(tx txcore.Transaction) bool {
-	flat, err := tx.Flatten()
-	if err != nil {
+func hasInvalidAmount(tx txcore.Transaction, rules *amendment.Rules) bool {
+	if !rules.FixCleanup3_2_0Enabled() {
 		return false
 	}
-	b, err := json.Marshal(flat)
-	if err != nil {
-		return false
-	}
-	var m map[string]any
-	if err := json.Unmarshal(b, &m); err != nil {
-		return false
-	}
-	return invariants.HasInvalidAmount(m)
+	fields, err := tx.Flatten()
+	return err == nil && invariants.HasInvalidAmount(fields)
 }
 
 // parseValidationError maps a Validate() error to a TER result code.

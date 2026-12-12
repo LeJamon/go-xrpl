@@ -63,9 +63,30 @@ var ErrWireBudget = errors.New("SHAMap wire traversal budget exhausted")
 // leaves omitted by fatLeaves also consume the node and byte allowances. Work
 // counts branch probes and processed nodes; callers should set it to a finite value.
 type WireBudget struct {
+	// SoftDataBytes permits the last complete node to cross the byte threshold.
+	// The hard wire budget still covers both payloads and node IDs.
+	SoftDataBytes      int
+	dataBytes          int
 	RemainingNodes     int
 	RemainingWireBytes int
 	RemainingWork      int
+	// GrowWire reserves additional workspace on the first byte-limited node.
+	// A fixed-size walk leaves it nil.
+	GrowWire func() int
+}
+
+func (b *WireBudget) growWire() bool {
+	if b.GrowWire == nil {
+		return false
+	}
+	extra := b.GrowWire()
+	b.GrowWire = nil
+	b.RemainingWireBytes += extra
+	return extra > 0
+}
+
+func (b *WireBudget) fitsWire(size int) bool {
+	return size <= b.RemainingWireBytes || (b.growWire() && size <= b.RemainingWireBytes)
 }
 
 func (b *WireBudget) spendWork() bool {
@@ -80,11 +101,12 @@ func (b *WireBudget) reserveNode(wireBytes int) bool {
 	if b == nil || wireBytes < wireNodeIDSize || b.RemainingNodes <= 0 {
 		return false
 	}
-	if b.RemainingWireBytes < wireBytes {
+	if (b.SoftDataBytes > 0 && b.dataBytes >= b.SoftDataBytes) || !b.fitsWire(wireBytes) {
 		return false
 	}
 	b.RemainingNodes--
 	b.RemainingWireBytes -= wireBytes
+	b.dataBytes += wireBytes - wireNodeIDSize
 	return true
 }
 
@@ -257,13 +279,17 @@ func (sm *SHAMap) getNodeFatByPath(ctx context.Context, wantedPath [32]byte, wan
 		if budget == nil {
 			return sm.readChild(ctx, inner, branch, false, ReadPeer)
 		}
-		return sm.readChildForWire(ctx, inner, branch, budget.RemainingWireBytes)
+		child, err := sm.readChildForWire(ctx, inner, branch, budget.RemainingWireBytes)
+		if errors.Is(err, ErrWireBudget) && budget.growWire() {
+			return sm.readChildForWire(ctx, inner, branch, budget.RemainingWireBytes)
+		}
+		return child, err
 	}
 	spendBranch := func() error {
 		if budget == nil {
 			return nil
 		}
-		if budget.RemainingNodes <= 0 || budget.RemainingWireBytes < wireNodeIDSize {
+		if budget.RemainingNodes <= 0 || (budget.SoftDataBytes > 0 && budget.dataBytes >= budget.SoftDataBytes) || !budget.fitsWire(wireNodeIDSize) {
 			return ErrWireBudget
 		}
 		if !budget.spendWork() {

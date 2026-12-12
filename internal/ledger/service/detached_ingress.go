@@ -10,6 +10,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/localtxs"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/replayfault"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/txq"
@@ -143,7 +144,8 @@ type detachedIngressRequest struct {
 }
 
 type detachedIngressCommitData struct {
-	ledgerState *SubmitLedgerState
+	hold        *heldAdmission
+	ledgerState *query.SubmitLedgerState
 	proposed    *SubmittedTxEvent
 }
 
@@ -414,6 +416,9 @@ func (s *Service) submitDetachedIngressOwned(req detachedIngressRequest) (
 		if req.prepareCommit != nil {
 			commitData = req.prepareCommit(privateCurrent, snapshot.validated, privateQueue, snapshot.config, outcome, attemptTx)
 		}
+		if req.origin != "txset" {
+			commitData.hold = s.prepareHeld(privateCurrent, privateQueue, snapshot.config, outcome, attemptTx, req.origin == "rpc" || req.origin == "local")
+		}
 		commitPending := req.pendingTx
 		commitPending.Parsed = nil
 		committed, err := s.commitDetachedIngress(req, snapshot, privateCurrent, privateQueue, outcome, commitData, commitPending)
@@ -577,6 +582,11 @@ func (s *Service) commitDetachedIngress(
 	}
 	if req.onCommit != nil {
 		req.onCommit(publishedCurrent, privateQueue, snapshot.localTxs, snapshot.config, outcome, commitData, commitPending)
+	}
+	if outcome.Result.IsSuccess() && outcome.Applied {
+		s.heldTransactions.popNext(commitPending)
+	} else if commitData.hold != nil {
+		s.heldTransactions.insert(commitData.hold, commitPending)
 	}
 	s.openLedgerMu.Unlock()
 	return true, nil

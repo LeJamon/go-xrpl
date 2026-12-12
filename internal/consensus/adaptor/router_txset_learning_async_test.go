@@ -20,18 +20,6 @@ type blockedTxSetLearningLookup struct {
 	once    sync.Once
 }
 
-type txSetLearningCaptureEngine struct {
-	*mockEngine
-	blobs [][]byte
-}
-
-func (e *txSetLearningCaptureEngine) OnTxSet(id consensus.TxSetID, blobs [][]byte) error {
-	for _, blob := range blobs {
-		e.blobs = append(e.blobs, append([]byte(nil), blob...))
-	}
-	return e.mockEngine.OnTxSet(id, blobs)
-}
-
 func (l *blockedTxSetLearningLookup) OpenLedgerHasTx([32]byte) (bool, error) {
 	l.once.Do(func() { close(l.entered) })
 	<-l.release
@@ -67,7 +55,7 @@ func TestTxSetLearningDoesNotBlockConsensusDelivery(t *testing.T) {
 	data, id, _ := txSetLearningTestData(t)
 	var setID consensus.TxSetID
 	copy(setID[:], data.LedgerHash)
-	r.MarkTxSetStillNeeded(setID)
+	r.txSetAcquirer.StillNeeded(setID)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { r.Run(ctx); close(done) }()
@@ -76,7 +64,7 @@ func TestTxSetLearningDoesNotBlockConsensusDelivery(t *testing.T) {
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(progressTimeout):
 			t.Error("router did not join its transaction workers")
 		}
 	})
@@ -84,14 +72,14 @@ func TestTxSetLearningDoesNotBlockConsensusDelivery(t *testing.T) {
 	inbox <- &peermanagement.InboundMessage{PeerID: 5, Type: message.TypeLedgerData, Payload: encodePayload(t, data)}
 	select {
 	case <-lookup.entered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(progressTimeout):
 		t.Fatal("transaction learning did not start")
 	}
 	require.Eventually(t, func() bool {
 		engine.mu.Lock()
 		defer engine.mu.Unlock()
 		return len(engine.txSets) == 1 && engine.txSets[0] == setID
-	}, time.Second, time.Millisecond, "consensus must receive the complete set while open-ledger access is blocked")
+	}, progressTimeout, time.Millisecond, "consensus must receive the complete set while open-ledger access is blocked")
 	exists, err := a.ledgerService.OpenLedgerHasTx([32]byte(id))
 	require.NoError(t, err)
 	require.False(t, exists, "delivery must not wait for open-ledger admission")
@@ -103,7 +91,7 @@ func TestTxSetLearningQueueCopiesBlob(t *testing.T) {
 	r.txSetLearnJobs = make(chan txSetLearnJob, 1)
 	_, id, blob := txSetLearningTestData(t)
 	wire := txLeafWire(blob)
-	r.learnTxFromLeaf(7, wire)
+	r.txSetAcquirer.learnTxFromLeaf(7, wire)
 	require.Len(t, r.txSetLearnJobs, 1)
 	wire[0] ^= 0xff // the overlay frame may be released/reused immediately
 	job := <-r.txSetLearnJobs
@@ -114,7 +102,13 @@ func TestTxSetLearningQueueCopiesBlob(t *testing.T) {
 
 func TestTxSetLearningSaturationPreservesConsensusSet(t *testing.T) {
 	a := newTestAdaptor(t)
-	engine := &txSetLearningCaptureEngine{mockEngine: &mockEngine{}}
+	var blobs [][]byte
+	engine := &mockEngine{onTxSet: func(_ consensus.TxSetID, txs [][]byte) error {
+		for _, blob := range txs {
+			blobs = append(blobs, append([]byte(nil), blob...))
+		}
+		return nil
+	}}
 	r := newTestRouter(engine, a, nil)
 	r.lifecycleState = routerLifecycleRunning
 	r.txSetLearnJobs = make(chan txSetLearnJob, 1)
@@ -122,12 +116,12 @@ func TestTxSetLearningSaturationPreservesConsensusSet(t *testing.T) {
 	data, _, blob := txSetLearningTestData(t)
 	var setID consensus.TxSetID
 	copy(setID[:], data.LedgerHash)
-	r.MarkTxSetStillNeeded(setID)
-	r.handleTxSetData(data, 7)
+	r.txSetAcquirer.StillNeeded(setID)
+	r.txSetAcquirer.HandleData(data, 7)
 	require.Equal(t, uint64(1), r.DroppedTxJobs())
 	require.Len(t, r.txSetLearnJobs, 1, "learning must remain bounded")
 	require.Equal(t, []consensus.TxSetID{setID}, engine.txSets)
-	require.Equal(t, [][]byte{blob}, engine.blobs, "shedding optional learning must not discard consensus data")
+	require.Equal(t, [][]byte{blob}, blobs, "shedding optional learning must not discard consensus data")
 }
 
 func TestTxSetLearningRejectedAfterShutdown(t *testing.T) {
@@ -138,7 +132,7 @@ func TestTxSetLearningRejectedAfterShutdown(t *testing.T) {
 	r.stopLifecycle()
 	require.Nil(t, r.txSetLearnJobs)
 	_, id, blob := txSetLearningTestData(t)
-	r.learnTxFromLeaf(7, txLeafWire(blob))
+	r.txSetAcquirer.learnTxFromLeaf(7, txLeafWire(blob))
 	require.Equal(t, uint64(1), r.DroppedTxJobs())
 	require.False(t, adaptorHasTx(t, a, id), "shutdown must not fall back to inline admission")
 }

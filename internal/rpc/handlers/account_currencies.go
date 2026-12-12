@@ -7,6 +7,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
+	ledgerselector "github.com/LeJamon/go-xrpl/internal/ledger/selector"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 )
@@ -20,7 +21,10 @@ func (m *AccountCurrenciesMethod) Handle(ctx *types.RpcContext, params json.RawM
 	if fieldsErr != nil {
 		return nil, fieldsErr
 	}
-
+	selection, selErr := parseLedgerSelectorParams(params, ledgerselector.Current())
+	if selErr != nil {
+		return nil, selErr
+	}
 	account := ""
 	if accountRaw, ok := rawFields["account"]; ok {
 		var valid bool
@@ -37,26 +41,43 @@ func (m *AccountCurrenciesMethod) Handle(ctx *types.RpcContext, params json.RawM
 	} else {
 		return nil, rpcerrors.RpcErrorMissingField("account")
 	}
+	limit, limitErr := readLimitField(params, limitAccountCurrencies, ctx.Role.IsUnlimited())
+	if limitErr != nil {
+		return nil, limitErr
+	}
+
+	marker, markerErr := markerString(rawFields["marker"])
+	if markerErr != nil {
+		return nil, markerErr
+	}
+	if _, present := rawFields["marker"]; present && !validAccountMarker(marker) {
+		return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+	}
 
 	if err := requireLedgerService(ctx.Services); err != nil {
 		return nil, err
 	}
-	ledger, validated, lookupErr := lookupLedger(ctx, params)
+	resolved, lookupErr := resolveLedgerSelection(ctx, selection)
 	if lookupErr != nil {
 		return nil, lookupErr
 	}
+	ledger := resolved.Value
 	ledgerIndex := strconv.FormatUint(uint64(ledger.Sequence()), 10)
-	ledgerFields := ledgerEntryResponseFields(ledger, validated)
+	ledgerFields := ledgerEntryResponseFields(ledger, resolved.Validated)
 	if !types.IsValidClassicAddress(account) {
 		return nil, rpcerrors.RpcErrorActMalformed("Account malformed.").WithExtra(ledgerFields)
 	}
 
-	// Get account currencies from the ledger service
-	result, err := ctx.Services.Ledger().GetAccountCurrencies(
-		ctx.Context,
-		account,
-		ledgerIndex,
-	)
+	var result *types.AccountCurrenciesResult
+	var err error
+	if pager, ok := ctx.Services.Ledger().(types.AccountCurrenciesPager); ok {
+		result, err = pager.GetAccountCurrenciesPage(ctx.Context, account, ledgerIndex, limit, marker)
+	} else {
+		if marker != "" {
+			return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+		}
+		result, err = ctx.Services.Ledger().GetAccountCurrencies(ctx.Context, account, ledgerIndex)
+	}
 	if err != nil {
 		if rerr := mapLedgerLookupErr(err); rerr != nil {
 			return nil, rerr
@@ -67,6 +88,9 @@ func (m *AccountCurrenciesMethod) Handle(ctx *types.RpcContext, params json.RawM
 		if errors.Is(err, svcerr.ErrAccountMalformed) {
 			return nil, rpcerrors.RpcErrorActMalformed("Account malformed.")
 		}
+		if errors.Is(err, svcerr.ErrInvalidMarker) {
+			return nil, rpcerrors.RpcErrorInvalidParams("Invalid parameters.")
+		}
 		return nil, rpcInternalError("account_currencies: ledger query failed", err)
 	}
 
@@ -74,6 +98,11 @@ func (m *AccountCurrenciesMethod) Handle(ctx *types.RpcContext, params json.RawM
 	response := ledgerFields
 	response["receive_currencies"] = result.ReceiveCurrencies
 	response["send_currencies"] = result.SendCurrencies
+	if result.Marker != "" {
+		response["limit"] = limit
+		response["marker"] = result.Marker
+	}
+	setLoadOwnerDirectory(ctx, result.Inspected)
 
 	return response, nil
 }

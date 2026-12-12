@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/LeJamon/go-xrpl/drops"
+	"github.com/LeJamon/go-xrpl/keylet"
 	ledgerfields "github.com/LeJamon/go-xrpl/ledger/entry"
 )
 
@@ -14,10 +15,11 @@ var ErrInvalidFeeSettings = errors.New("invalid FeeSettings field combination")
 // This entry stores the current network fee configuration.
 // Reference: rippled LedgerFormats.h and Fees.h
 type FeeSettings struct {
-	// Modern fee fields (XRPFees amendment)
-	BaseFeeDrops          uint64 // Base transaction fee in drops
-	ReserveBaseDrops      uint64 // Account reserve base in drops
-	ReserveIncrementDrops uint64 // Owner reserve increment in drops
+	// Modern fee fields (XRPFees amendment). Rippled stores these as native
+	// STAmount values, so the sign is part of the persisted representation.
+	BaseFeeDrops          drops.XRPAmount // Base transaction fee in drops
+	ReserveBaseDrops      drops.XRPAmount // Account reserve base in drops
+	ReserveIncrementDrops drops.XRPAmount // Owner reserve increment in drops
 
 	// Legacy fee fields (pre-XRPFees amendment)
 	BaseFee           uint64 // Base fee (legacy)
@@ -82,7 +84,7 @@ func ParseFeeSettings(data []byte) (*FeeSettings, error) {
 	for _, amount := range []struct {
 		name    string
 		value   func() (ledgerfields.AmountValue, error)
-		dst     *uint64
+		dst     *drops.XRPAmount
 		present *bool
 	}{
 		{"BaseFeeDrops", decoded.GetBaseFeeDrops, &fee.BaseFeeDrops, &fee.HasBaseFeeDrops},
@@ -109,7 +111,7 @@ func ParseFeeSettings(data []byte) (*FeeSettings, error) {
 		if err != nil {
 			return nil, err
 		}
-		drops, err := nonNegativeNativeDrops("FeeSettings."+amount.name, decodedAmount)
+		drops, err := signedNativeDrops("FeeSettings."+amount.name, decodedAmount)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrInvalidFeeSettings, err)
 		}
@@ -135,6 +137,13 @@ func ParseFeeSettings(data []byte) (*FeeSettings, error) {
 	fee.feeFieldsPresent = modern || legacy || hasReferenceFeeUnits
 
 	return fee, nil
+}
+
+func signedNativeDrops(field string, amount Amount) (drops.XRPAmount, error) {
+	if !amount.IsNative() {
+		return 0, fmt.Errorf("%s: expected native XRP amount", field)
+	}
+	return drops.XRPAmount(amount.Drops()), nil
 }
 
 // SerializeFeeSettings serializes a FeeSettings to binary format. The active
@@ -204,41 +213,122 @@ func SerializeFeeSettings(fee *FeeSettings) ([]byte, error) {
 	return data, nil
 }
 
+func (f *FeeSettings) HasSmartEscrowFees() bool {
+	return f != nil && (f.decoded.HasGasLimit() || f.decoded.HasBytecodeSizeLimit() || f.decoded.HasGasPrice())
+}
+
+func (f *FeeSettings) smartEscrowFees() drops.SmartEscrowFees {
+	fees := drops.DefaultSmartEscrowFees()
+	entry := &f.decoded
+	if entry.HasGasLimit() {
+		fees.GasLimit = entry.GasLimit
+	}
+	if entry.HasBytecodeSizeLimit() {
+		fees.BytecodeSizeLimit = entry.BytecodeSizeLimit
+	}
+	if entry.HasGasPrice() {
+		fees.GasPrice = entry.GasPrice
+	}
+	return fees
+}
+
+func (f *FeeSettings) SetSmartEscrowFees(fees drops.SmartEscrowFees) {
+	f.decoded.SetGasLimit(fees.GasLimit)
+	f.decoded.SetBytecodeSizeLimit(fees.BytecodeSizeLimit)
+	f.decoded.SetGasPrice(fees.GasPrice)
+}
+
 // GetBaseFee returns the base transaction fee in drops.
-func (f *FeeSettings) GetBaseFee() uint64 {
+func (f *FeeSettings) GetBaseFee() drops.XRPAmount {
 	if f.XRPFeesMode {
 		return f.BaseFeeDrops
 	}
-	return f.BaseFee
+	return drops.XRPAmount(f.BaseFee)
 }
 
 // GetReserveBase returns the account reserve base in drops.
-func (f *FeeSettings) GetReserveBase() uint64 {
+func (f *FeeSettings) GetReserveBase() drops.XRPAmount {
 	if f.XRPFeesMode {
 		return f.ReserveBaseDrops
 	}
-	return uint64(f.ReserveBase)
+	return drops.XRPAmount(f.ReserveBase)
 }
 
 // GetReserveIncrement returns the owner reserve increment in drops.
-func (f *FeeSettings) GetReserveIncrement() uint64 {
+func (f *FeeSettings) GetReserveIncrement() drops.XRPAmount {
 	if f.XRPFeesMode {
 		return f.ReserveIncrementDrops
 	}
-	return uint64(f.ReserveIncrement)
+	return drops.XRPAmount(f.ReserveIncrement)
+}
+
+// FeesForView returns the view's effective schedule, including inherited reserve fields.
+func FeesForView(view ReadOnlyLedgerView) (drops.Fees, error) {
+	if v, ok := view.(interface{ Fees() drops.Fees }); ok {
+		return v.Fees(), nil
+	}
+	data, err := view.Read(keylet.Fees())
+	if err != nil {
+		return drops.Fees{}, err
+	}
+	fees := drops.DefaultFees()
+	if data == nil {
+		return fees, nil
+	}
+	settings, err := ParseFeeSettings(data)
+	if err != nil {
+		return drops.Fees{}, err
+	}
+	return settings.ApplyTo(fees), nil
+}
+
+// ApplyTo updates the inherited schedule with the fields present in the ledger entry.
+func (f *FeeSettings) ApplyTo(fees drops.Fees) drops.Fees {
+	if f == nil {
+		return fees
+	}
+	if f.HasSmartEscrowFees() {
+		fees.SmartEscrow = f.smartEscrowFees()
+		fees.SmartEscrowSet = true
+	} else if fees.SmartEscrowSet || fees.SmartEscrow != (drops.SmartEscrowFees{}) {
+		// An omitted extension field resolves to the protocol default; it does
+		// not inherit a prior custom schedule.
+		fees.SmartEscrow = drops.DefaultSmartEscrowFees()
+		fees.SmartEscrowSet = false
+	}
+	if f.HasBaseFeeDrops {
+		fees.Base = f.BaseFeeDrops
+	}
+	if f.HasReserveBaseDrops {
+		fees.Reserve = f.ReserveBaseDrops
+	}
+	if f.HasReserveIncrementDrops {
+		fees.Increment = f.ReserveIncrementDrops
+	}
+	if f.HasBaseFee {
+		fees.Base = drops.XRPAmount(f.BaseFee)
+	}
+	if f.HasReserveBase {
+		fees.Reserve = drops.XRPAmount(f.ReserveBase)
+	}
+	if f.HasReserveIncrement {
+		fees.Increment = drops.XRPAmount(f.ReserveIncrement)
+	}
+	return fees
 }
 
 // Fees resolves the active modern or legacy fields. The Go zero value uses the
 // network defaults; parsed entries preserve explicitly serialized zero fees.
 func (f *FeeSettings) Fees() drops.Fees {
-	if !f.feeFieldsPresent && !f.XRPFeesMode && f.BaseFee == 0 && f.ReferenceFeeUnits == 0 && f.ReserveBase == 0 && f.ReserveIncrement == 0 {
-		return drops.DefaultFees()
+	fees := drops.DefaultFees()
+	if f.feeFieldsPresent || f.XRPFeesMode || f.BaseFee != 0 || f.ReferenceFeeUnits != 0 || f.ReserveBase != 0 || f.ReserveIncrement != 0 {
+		fees.Base, fees.Reserve, fees.Increment = f.GetBaseFee(), f.GetReserveBase(), f.GetReserveIncrement()
 	}
-	return drops.Fees{
-		Base:      drops.XRPAmount(f.GetBaseFee()),
-		Reserve:   drops.XRPAmount(f.GetReserveBase()),
-		Increment: drops.XRPAmount(f.GetReserveIncrement()),
+	if f.HasSmartEscrowFees() {
+		fees.SmartEscrow = f.smartEscrowFees()
+		fees.SmartEscrowSet = true
 	}
+	return fees
 }
 
 // IsUsingModernFees returns true if the entry encodes the post-XRPFees field

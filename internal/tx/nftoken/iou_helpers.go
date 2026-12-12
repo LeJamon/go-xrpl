@@ -1,12 +1,12 @@
 package nftoken
 
 import (
-	"fmt"
+	"math"
 
 	"github.com/LeJamon/go-xrpl/amendment"
-	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 )
@@ -14,12 +14,7 @@ import (
 // checkNFTTrustlineAuthorized checks if an account is authorized for an IOU currency.
 // Returns tesSUCCESS if authorized, or tecNO_LINE/tecNO_AUTH if not.
 // Reference: rippled NFTokenUtils.cpp checkTrustlineAuthorized
-func checkNFTTrustlineAuthorized(view tx.ReadOnlyLedgerView, accountID [20]byte, currency string, issuerID [20]byte) ter.Result {
-	// Issuer is always authorized for their own currency
-	if accountID == issuerID {
-		return ter.TesSUCCESS
-	}
-
+func checkNFTTrustlineAuthorized(view tx.ReadOnlyLedgerView, accountID [20]byte, currency string, issuerID [20]byte, config tx.EngineConfig) ter.Result {
 	// Read issuer account to check RequireAuth flag
 	issuerKey := keylet.Account(issuerID)
 	issuerData, err := view.Read(issuerKey)
@@ -31,37 +26,37 @@ func checkNFTTrustlineAuthorized(view tx.ReadOnlyLedgerView, accountID [20]byte,
 		return ter.TefINTERNAL
 	}
 
-	// If issuer doesn't require auth, any account can hold this currency
-	if issuerAccount.Flags&state.LsfRequireAuth == 0 {
+	// Issuer is always authorized for their own currency
+	if accountID == issuerID {
 		return ter.TesSUCCESS
 	}
 
-	// Issuer requires auth — check if the trust line exists and is authorized
-	trustLineKey := keylet.Line(accountID, issuerID, currency)
-	trustLineData, err := view.Read(trustLineKey)
-	if err != nil || trustLineData == nil {
-		return ter.TecNO_LINE
-	}
-
-	rs, err := state.ParseRippleState(trustLineData)
-	if err != nil {
-		return ter.TefINTERNAL
-	}
-
-	// Check authorization flag based on account ordering
-	// Reference: rippled — if (id > issue.account) check lsfLowAuth else lsfHighAuth
-	// When id > issuer: issuer is the LOW account → check LsfLowAuth (issuer's auth flag)
-	// When id < issuer: issuer is the HIGH account → check LsfHighAuth (issuer's auth flag)
-	if state.CompareAccountIDs(accountID, issuerID) > 0 {
-		if rs.Flags&state.LsfLowAuth == 0 {
-			return ter.TecNO_AUTH
+	if issuerAccount.Flags&state.LsfRequireAuth != 0 {
+		trustLineKey := keylet.Line(accountID, issuerID, currency)
+		trustLineData, err := view.Read(trustLineKey)
+		if err != nil || trustLineData == nil {
+			return ter.TecNO_LINE
 		}
-	} else {
-		if rs.Flags&state.LsfHighAuth == 0 {
-			return ter.TecNO_AUTH
+
+		rs, err := state.ParseRippleState(trustLineData)
+		if err != nil {
+			return ter.TefINTERNAL
+		}
+
+		// Reference: rippled — if (id > issue.account) check lsfLowAuth else lsfHighAuth
+		if state.CompareAccountIDs(accountID, issuerID) > 0 {
+			if rs.Flags&state.LsfLowAuth == 0 {
+				return ter.TecNO_AUTH
+			}
+		} else {
+			if rs.Flags&state.LsfHighAuth == 0 {
+				return ter.TecNO_AUTH
+			}
 		}
 	}
-
+	if issuerAccount.HasAMMID() && config.RequireRules().Enabled(amendment.FeatureFixCleanup3_5_0) {
+		return mptutil.CheckLPTokenAuthorization(view, accountID, issuerID, currency, config.ParentCloseTime)
+	}
 	return ter.TesSUCCESS
 }
 
@@ -69,7 +64,7 @@ func checkNFTTrustlineAuthorized(view tx.ReadOnlyLedgerView, accountID [20]byte,
 // the asset issuer is deep-frozen. Returns tecFROZEN if either side has set
 // deep freeze. Gated behind featureDeepFreeze.
 // Reference: rippled NFTokenUtils.cpp nft::checkTrustlineDeepFrozen()
-func checkNFTTrustlineDeepFrozen(view tx.LedgerView, accountID [20]byte, currency string, issuerID [20]byte, rules *amendment.Rules) ter.Result {
+func checkNFTTrustlineDeepFrozen(view tx.ReadOnlyLedgerView, accountID [20]byte, currency string, issuerID [20]byte, rules *amendment.Rules) ter.Result {
 	if rules == nil || !rules.DeepFreezeEnabled() {
 		return ter.TesSUCCESS
 	}
@@ -105,17 +100,36 @@ func checkNFTTrustlineDeepFrozen(view tx.LedgerView, accountID [20]byte, currenc
 	return ter.TesSUCCESS
 }
 
-// offerIOUToAmount converts an NFTokenOfferData's IOU amount to a tx.Amount.
-// If the offer has no IOU amount, returns an XRP amount from the offer's Amount field.
-func offerIOUToAmount(offer *state.NFTokenOfferData) (tx.Amount, error) {
-	if offer.AmountIOU == nil {
-		return tx.NewXRPAmount(int64(offer.Amount)), nil
+func offerAmountIssuer(amount tx.Amount) ([20]byte, error) {
+	if amount.IsMPT() {
+		id, err := mptutil.DecodeID(amount.MPTIssuanceID())
+		return mptutil.Issuer(id), err
 	}
-	issuerAddr, err := addresscodec.EncodeAccountIDToClassicAddress(offer.AmountIOU.Issuer[:])
+	return state.DecodeAccountID(amount.Issuer)
+}
+
+func offerTrustLineIssuer(amount tx.Amount) ([20]byte, ter.Result) {
+	if amount.IsMPT() {
+		return [20]byte{}, ter.TefEXCEPTION
+	}
+	issuer, err := state.DecodeAccountID(amount.Issuer)
 	if err != nil {
-		return tx.Amount{}, fmt.Errorf("failed to encode NFTokenOffer IOU issuer: %w", err)
+		return [20]byte{}, ter.TefEXCEPTION
 	}
-	return state.NewIssuedAmountFromDecimalString(offer.AmountIOU.Value, offer.AmountIOU.Currency, issuerAddr)
+	return issuer, ter.TesSUCCESS
+}
+
+// The NFT funds check allows an issuer to fund its own price. For other
+// accounts it looks up an XRP or trust-line balance, which requires an Issue.
+func offerAccountFunds(view tx.ReadOnlyLedgerView, config tx.EngineConfig, account [20]byte, amount tx.Amount) (tx.Amount, ter.Result) {
+	if amount.IsMPT() {
+		issuer, err := offerAmountIssuer(amount)
+		if err != nil || issuer != account {
+			return tx.Amount{}, ter.TefEXCEPTION
+		}
+		return amount, ter.TesSUCCESS
+	}
+	return mptutil.AccountFunds(view, account, amount, true, config.Fees()), ter.TesSUCCESS
 }
 
 // accountSendIOU transfers IOU between accounts via trust lines, applying the
@@ -138,94 +152,66 @@ func accountSendIOU(
 	)
 }
 
-// payIOU wraps accountSendIOU with post-hoc balance validation: after the
-// payment is processed, it checks that neither party's balance went negative
-// (which would indicate insufficient funds to cover the IOU transfer rate).
-// Reference: rippled NFTokenAcceptOffer.cpp pay()
-func payIOU(ctx *tx.ApplyContext, from, to [20]byte, amount tx.Amount) ter.Result {
-	if amount.IsZero() {
-		return ter.TesSUCCESS
+// payIssuedAmount sends amount, then fails with tecINSUFFICIENT_FUNDS if either party's
+// funds went negative, which catches a payer unable to cover the transfer rate.
+// Funds read zero on a frozen line, so a frozen negative balance passes.
+func payIssuedAmount(ctx *tx.ApplyContext, from, to [20]byte, amount tx.Amount) ter.Result {
+	if amount.Signum() < 0 {
+		return ter.TecINTERNAL
 	}
+	if amount.IsMPT() {
+		id, err := mptutil.DecodeID(amount.MPTIssuanceID())
+		if err != nil {
+			return ter.TefEXCEPTION
+		}
+		units, ok := amount.MPTRaw()
+		if !ok {
+			raw, hasRaw := amount.RawMPTValue()
+			if !hasRaw || raw.Negative || from != mptutil.Issuer(id) {
+				return ter.TefEXCEPTION
+			}
+			issuance, _, result := mptutil.ReadIssuance(ctx.View, id)
+			if result != ter.TesSUCCESS {
+				return result
+			}
 
-	result := accountSendIOU(ctx.View, from, to, amount, ctx.NumberContext())
+			// Rippled narrows the historical wire value to int64 before its
+			// issuer-side MaximumAmount check.
+			sendAmount := int64(raw.Magnitude)
+			maximum := int64(mptutil.MaximumAmount(issuance))
+			if sendAmount > maximum || issuance.OutstandingAmount > uint64(maximum)-uint64(sendAmount) {
+				return ter.TecPATH_DRY
+			}
+			rules := ctx.View.Rules()
+			mptokensV2 := rules != nil && rules.MPTokensV2Enabled()
+			if mptokensV2 && issuance.OutstandingAmount > math.MaxUint64-uint64(sendAmount) {
+				return ter.TecPATH_DRY
+			}
 
-	if result != ter.TesSUCCESS {
+			holding, _, result := mptutil.ReadHolding(ctx.View, id, to)
+			if result != ter.TesSUCCESS {
+				return result
+			}
+			if mptokensV2 && holding.MPTAmount > math.MaxUint64-uint64(sendAmount) {
+				return ter.TecINTERNAL
+			}
+			return ter.TefEXCEPTION
+		}
+		if _, result := mptutil.Send(ctx.View, id, from, to, units, false, false); result != ter.TesSUCCESS {
+			return result
+		}
+		// The post-payment funds check requires an Issue for the non-issuer
+		// endpoint. The transaction engine discards the staged send.
+		return ter.TefEXCEPTION
+	}
+	if result := accountSendIOU(ctx.View, from, to, amount, ctx.NumberContext()); result != ter.TesSUCCESS {
 		return result
 	}
 
-	// Post-hoc check: ensure neither party went negative after accounting for transfer rate
-	if accountIOUBalanceSignum(ctx.View, from, amount) < 0 {
-		return ter.TecINSUFFICIENT_FUNDS
+	for _, account := range [...][20]byte{from, to} {
+		if mptutil.AccountFundsSigned(ctx.View, account, amount, true).Signum() < 0 {
+			return ter.TecINSUFFICIENT_FUNDS
+		}
 	}
-	if accountIOUBalanceSignum(ctx.View, to, amount) < 0 {
-		return ter.TecINSUFFICIENT_FUNDS
-	}
-
-	return ter.TesSUCCESS
-}
-
-// accountIOUBalanceSignum returns the signum of an account's IOU balance.
-// Unlike tx.AccountFunds, this returns -1 if the balance is negative (doesn't clamp to 0).
-// Used for post-hoc checks after IOU transfers.
-// Returns: -1 (negative/owes), 0 (zero), 1 (positive/has funds)
-// For the IOU issuer, always returns 1 (issuer has unlimited).
-func accountIOUBalanceSignum(view tx.LedgerView, accountID [20]byte, amount tx.Amount) int {
-	issuerID, err := state.DecodeAccountID(amount.Issuer)
-	if err != nil {
-		return 0
-	}
-
-	// Issuer always has positive balance in their own currency
-	if accountID == issuerID {
-		return 1
-	}
-
-	trustLineKey := keylet.Line(accountID, issuerID, amount.Currency)
-	data, err := view.Read(trustLineKey)
-	if err != nil || data == nil {
-		return 0
-	}
-
-	rs, err := state.ParseRippleState(data)
-	if err != nil {
-		return 0
-	}
-
-	accountIsLow := state.CompareAccountIDs(accountID, issuerID) < 0
-	balance := rs.Balance
-	if !accountIsLow {
-		balance = balance.Negate()
-	}
-
-	return balance.Signum()
-}
-
-// checkIssuerTrustLineForAccept checks that the NFT issuer has a trust line for the
-// IOU currency. Used by NFTokenAcceptOffer doApply path — gated on fixEnforceNFTokenTrustline.
-// Reference: rippled NFTokenAcceptOffer.cpp doApply lines 373-377
-func checkIssuerTrustLineForAccept(ctx *tx.ApplyContext, nftIssuerID [20]byte, amount tx.Amount, nftFlags uint16) ter.Result {
-	if !ctx.Rules().Enabled(amendment.FeatureFixEnforceNFTokenTrustline) {
-		return ter.TesSUCCESS
-	}
-	if nftFlags&NFTokenFlagTrustLine != 0 {
-		return ter.TesSUCCESS
-	}
-
-	iouIssuerID, err := state.DecodeAccountID(amount.Issuer)
-	if err != nil {
-		return ter.TefINTERNAL
-	}
-
-	// NFT issuer == IOU issuer: issuer doesn't need trust line for own currency
-	if nftIssuerID == iouIssuerID {
-		return ter.TesSUCCESS
-	}
-
-	trustLineKey := keylet.Line(nftIssuerID, iouIssuerID, amount.Currency)
-	trustLineData, err := ctx.View.Read(trustLineKey)
-	if err != nil || trustLineData == nil {
-		return ter.TecNO_LINE
-	}
-
 	return ter.TesSUCCESS
 }

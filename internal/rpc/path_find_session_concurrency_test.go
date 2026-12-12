@@ -67,7 +67,7 @@ func TestPathFindInFlightUpdateDiscardedAfterSessionChange(t *testing.T) {
 				}
 				targetReady <- target
 				<-resume
-				sent <- target.trySend([]byte(`{"type":"path_find"}`))
+				sent <- target.current() && target.connection.TrySend([]byte(`{"type":"path_find"}`))
 			}()
 
 			target := <-targetReady
@@ -94,6 +94,6 @@ func TestPathFindCurrentUpdateEnqueues(t *testing.T) {
 	require.True(t, ok)
 
 	message := []byte(`{"type":"path_find"}`)
-	require.True(t, target.trySend(message))
+	require.True(t, target.current() && target.connection.TrySend(message))
 	require.Equal(t, message, <-outbound)
 }

@@ -13,6 +13,8 @@ import (
 // *_test.go files; keeping them here keeps the production binary free of
 // test scaffolding.
 
+const progressTimeout = 15 * time.Second
+
 // TransactionToMessage wraps a raw transaction blob into a Transaction message.
 func TransactionToMessage(txBlob []byte) *message.Transaction {
 	return &message.Transaction{
@@ -35,15 +37,8 @@ func newLedgerProviderForTest(lookup ledgerLookup) *ledgerProvider {
 	return &ledgerProvider{svc: lookup}
 }
 
-func newTestRouter(engine consensus.Engine, adaptor *Adaptor, inbox <-chan *peermanagement.InboundMessage) *Router {
-	network := routerNetworkConfig{}
-	if adaptor != nil && adaptor.sender != nil {
-		network.gossip, _ = adaptor.sender.(gossipNetwork)
-		network.txSet, _ = adaptor.sender.(txSetNetwork)
-		network.acquisition, _ = adaptor.sender.(ledgerAcquisitionNetwork)
-		network.serve, _ = adaptor.sender.(ledgerServeNetwork)
-	}
-	return newRouter(engine, adaptor, inbox, network)
+func newTestRouter(engine consensus.Engine, adaptor *Adaptor, inbox <-chan *peermanagement.InboundMessage, opts ...fixtureOption) *Router {
+	return NewRouter(engine, adaptor, inbox, opts...)
 }
 
 // newRouterBroadcaster wires the overlay (for peer enumeration + feature

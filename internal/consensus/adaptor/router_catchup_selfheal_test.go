@@ -32,6 +32,7 @@ func completedCatchUpAcquisitionWithHeader(t *testing.T, hdr header.LedgerHeader
 
 	rootHash, rootData, wire := buildSelfHealSourceState(t)
 	hdr.AccountHash = rootHash
+	hdr.CloseTimeResolution = 10
 	data := header.AddRaw(hdr, false)
 	ledgerHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), data)
 
@@ -79,7 +80,8 @@ func buildSelfHealSourceState(t *testing.T) (rootHash [32]byte, rootData []byte,
 // A deep-gap acquisition is stored by hash for consensus selection without
 // changing the service's current closed ledger.
 func TestCompleteInboundLedger_CatchUpStoresTipWithoutSwitching(t *testing.T) {
-	r, _, rs, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	closedSeq := svc.GetClosedLedgerIndex()
 
 	tipSeq := closedSeq + 30 // deep gap: the parent chain is absent
@@ -94,21 +96,23 @@ func TestCompleteInboundLedger_CatchUpStoresTipWithoutSwitching(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, tipSeq, stored.Sequence())
 
-	assert.Empty(t, rs.legacyCalls())
-	assert.Empty(t, rs.replayCalls())
+	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
+	assert.Empty(t, f.net.calls("RequestReplayDelta"))
 }
 
 // The same store-only rule applies to a direct child of the closed ledger.
 func TestCompleteInboundLedger_SingleLedgerCatchUpWaitsForConsensus(t *testing.T) {
-	r, _, rs, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport())
+	r, svc := f.router, f.svc
 	parent := svc.GetClosedLedger()
 	require.NotNil(t, parent)
 
 	rootHash, rootData, wire := buildSelfHealSourceState(t)
 	hdr := header.LedgerHeader{
-		LedgerIndex: parent.Sequence() + 1,
-		ParentHash:  parent.Hash(), // parent present → fast-path adopt, not a jump
-		AccountHash: rootHash,
+		CloseTimeResolution: 10,
+		LedgerIndex:         parent.Sequence() + 1,
+		ParentHash:          parent.Hash(), // parent present → fast-path adopt, not a jump
+		AccountHash:         rootHash,
 	}
 	data := header.AddRaw(hdr, false)
 	ledgerHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), data)
@@ -129,6 +133,6 @@ func TestCompleteInboundLedger_SingleLedgerCatchUpWaitsForConsensus(t *testing.T
 	stored, err := svc.GetLedgerByHash(ledgerHash)
 	require.NoError(t, err)
 	assert.Equal(t, parent.Sequence()+1, stored.Sequence())
-	assert.Empty(t, rs.legacyCalls())
-	assert.Empty(t, rs.replayCalls())
+	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
+	assert.Empty(t, f.net.calls("RequestReplayDelta"))
 }

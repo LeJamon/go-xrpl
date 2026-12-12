@@ -6,11 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strconv"
 	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
+	"github.com/LeJamon/go-xrpl/protocol"
 
 	binarycodec "github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
@@ -68,36 +68,33 @@ func (m *SimulateMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (
 		return nil, rpcInternalInvariantError("simulate: ledger service unavailable")
 	}
 
-	var txJsonMap map[string]any
-
+	requestJSON := rawParams["tx_json"]
 	if hasTxBlobRaw {
 		var txBlobStr string
-		if err := json.Unmarshal(rawParams["tx_blob"], &txBlobStr); err != nil || txBlobStr == "" {
+		if err := json.Unmarshal(rawParams["tx_blob"], &txBlobStr); err != nil {
 			return nil, rpcerrors.RpcErrorInvalidField("tx_blob")
+		}
+		txBlobStr, _, _ = strings.Cut(txBlobStr, "\x00")
+		if len(txBlobStr)%2 != 0 {
+			txBlobStr = "0" + txBlobStr
 		}
 		rawBlob, err := hex.DecodeString(txBlobStr)
 		if err != nil || len(rawBlob) == 0 {
 			return nil, rpcerrors.RpcErrorInvalidField("tx_blob")
 		}
-		txJsonMap, err = binarycodec.DecodeBytesAllowOverCap(rawBlob)
+		decoded, err := binarycodec.DecodeBytesGeneric(rawBlob)
 		if err != nil {
 			return nil, rpcerrors.RpcErrorInvalidField("tx_blob")
 		}
-	} else {
-		var txObj map[string]any
-		decoder := json.NewDecoder(bytes.NewReader(rawParams["tx_json"]))
-		decoder.UseNumber()
-		if err := decoder.Decode(&txObj); err != nil {
-			return nil, rpcerrors.RpcErrorExpectedField("tx_json", "object")
+		// Simulation reparses the displayed JSON, including the decimal form of raw wire amounts.
+		requestJSON, err = json.Marshal(decoded)
+		if err != nil {
+			return nil, rpcInternalError("simulate: decoded transaction JSON failed", err)
 		}
-		if txObj == nil {
-			return nil, rpcerrors.RpcErrorExpectedField("tx_json", "object")
-		}
-		var trailing any
-		if err := decoder.Decode(&trailing); err != io.EOF {
-			return nil, rpcerrors.RpcErrorExpectedField("tx_json", "object")
-		}
-		txJsonMap = txObj
+	}
+	txJsonMap, parseErr := decodeTransactionJSON(requestJSON)
+	if parseErr != nil {
+		return nil, parseErr
 	}
 
 	// Basic sanity checks for transaction shape (matching rippled getTxJsonFromParams).
@@ -107,61 +104,28 @@ func (m *SimulateMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (
 	if _, ok := txJsonMap["Account"]; !ok {
 		return nil, rpcerrors.RpcErrorMissingField("tx.Account")
 	}
-	// rippled autofillTx() — Simulate.cpp:71-156. Steps run in the same
-	// order so rippled's error precedence is preserved:
-	//   1. Fee        (→ rpcHIGH_FEE)
-	//   2. SigningPubKey
-	//   3. Signers loop with inline signed-check (→ rpcTX_SIGNED)
-	//   4. TxnSignature with signed-check (→ rpcTX_SIGNED)
-	//   5. Sequence   (→ rpcSRC_ACT_NOT_FOUND)
-	//   6. NetworkID
-
-	// 1. Fee — rippled Simulate.cpp:74-89.
-	if _, hasFee := txJsonMap["Fee"]; !hasFee {
-		probe, marshalErr := json.Marshal(txJsonMap)
-		if marshalErr != nil {
-			return nil, rpcInternalError("simulate: fee probe marshaling failed", marshalErr)
-		}
-		// rippled's simulate autofill uses the default fee_mult_max /
-		// fee_div_max (getCurrentNetworkFee default arguments).
-		feeOpts := defaultFeeOptions()
-		fee, feeErr := ctx.Services.LedgerMutation().GetAutofillFee(probe, ctx.Role.IsUnlimited(), feeOpts.Mult, feeOpts.Div)
-		if feeErr != nil {
-			var hfe *svcerr.HighFeeError
-			if errors.As(feeErr, &hfe) {
-				return nil, rpcerrors.RpcErrorHighFee(hfe.Error())
-			}
-			return nil, rpcInternalError("simulate: fee autofill failed", feeErr)
-		}
-		txJsonMap["Fee"] = strconv.FormatUint(fee, 10)
-	}
-
-	// 2. SigningPubKey — rippled Simulate.cpp:91-95.
-	if _, ok := txJsonMap["SigningPubKey"]; !ok {
-		txJsonMap["SigningPubKey"] = ""
-	}
-
-	// 3. Signers — rippled Simulate.cpp:97-127. Structural check, autofill,
-	// and signed-check happen per-iteration so an earlier signer's signed
-	// TxnSignature fires before a later signer's structural error.
-	if rpcErr := processSigners(txJsonMap); rpcErr != nil {
+	// rippled autofillTx() — Simulate.cpp:79-179. Signature fields are
+	// normalized before sequence, network ID, and fee autofill so signed
+	// requests and malformed nested signatures take precedence over later
+	// ledger lookups.
+	if rpcErr := autofillSignatureObject(txJsonMap, "tx", true); rpcErr != nil {
 		return nil, rpcErr
 	}
 
-	// 4. TxnSignature — rippled Simulate.cpp:129-138.
-	if txnSig, ok := txJsonMap["TxnSignature"]; !ok {
-		txJsonMap["TxnSignature"] = ""
-	} else {
-		sigStr, isString := txnSig.(string)
-		if !isString || sigStr != "" {
-			return nil, rpcerrors.RpcErrorTxSigned()
+	if sponsorValue, ok := txJsonMap["SponsorSignature"]; ok {
+		sponsor, ok := sponsorValue.(map[string]any)
+		if !ok || sponsor == nil {
+			return nil, rpcerrors.RpcErrorExpectedField("SponsorSignature", "object")
+		}
+		if rpcErr := autofillSignatureObject(sponsor, "tx.SponsorSignature", true); rpcErr != nil {
+			return nil, rpcErr
 		}
 	}
 
-	// 5. Sequence — rippled Simulate.cpp:140-146. Account format is checked
+	// Sequence — rippled Simulate.cpp:150-156. Account format is checked
 	// inside GetAutofillSequence (mirrors rippled getAutofillSequence,
-	// Simulate.cpp:43-55), so the txSigned and highFee precedence ahead
-	// of srcActMalformed/NotFound is preserved.
+	// Simulate.cpp:46-75), so signature errors take precedence over
+	// srcActMalformed/srcActNotFound.
 	if _, hasSeq := txJsonMap["Sequence"]; !hasSeq {
 		accountStr, ok := txJsonMap["Account"].(string)
 		if !ok {
@@ -182,7 +146,7 @@ func (m *SimulateMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (
 		txJsonMap["Sequence"] = seq
 	}
 
-	// 6. NetworkID — rippled Simulate.cpp:148-153.
+	// NetworkID — rippled Simulate.cpp:158-163.
 	if _, ok := txJsonMap["NetworkID"]; !ok {
 		serverInfo := ctx.Services.Ledger().GetServerInfo()
 		if serverInfo.NetworkID > 1024 {
@@ -190,17 +154,24 @@ func (m *SimulateMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (
 		}
 	}
 
-	// Post-autofill Account format check — the Account-format slice of
-	// rippled's STParsedJSONObject (Simulate.cpp:328-330). Only catches
-	// the Account field; unknown-field / missing-required-field
-	// surfacing remains engine-side. The Sequence-absent path already
-	// rejected malformed Accounts via GetAutofillSequence; this catches
-	// the Sequence-supplied case where rippled's autofill skips the
-	// check and STParsedJSONObject surfaces invalid_field.
-	if accountStr, ok := txJsonMap["Account"].(string); !ok {
-		return nil, rpcerrors.RpcErrorInvalidField("tx.Account")
-	} else if !types.IsValidClassicAddress(accountStr) {
-		return nil, rpcerrors.RpcErrorInvalidField("tx.Account")
+	// Fee — rippled Simulate.cpp:165-179. The fee estimator sees all
+	// normalized signature, sequence, and network fields.
+	if _, hasFee := txJsonMap["Fee"]; !hasFee {
+		feeOpts := defaultFeeOptions()
+		fee, feeErr := ctx.Services.LedgerMutation().GetAutofillFee(
+			parseFeeEstimate(txJsonMap),
+			ctx.Role.IsUnlimited(),
+			feeOpts.Mult,
+			feeOpts.Div,
+		)
+		if feeErr != nil {
+			var hfe *svcerr.HighFeeError
+			if errors.As(feeErr, &hfe) {
+				return nil, rpcerrors.RpcErrorHighFee(hfe.Error())
+			}
+			return nil, rpcInternalError("simulate: fee autofill failed", feeErr)
+		}
+		txJsonMap["Fee"] = strconv.FormatUint(fee, 10)
 	}
 
 	// Parse and validate the canonical transaction once. The simulation mode
@@ -221,22 +192,27 @@ func (m *SimulateMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (
 	if parsedTx.GetCommon().GetFlags()&tx.TfInnerBatchTxn != 0 {
 		return nil, rpcerrors.RpcErrorInvalidParams("tfInnerBatchTxn flag is not allowed on top-level transactions.")
 	}
+	// Bytecode or Gas means the transaction may run WASM, which simulate
+	// cannot charge for, so only admins may run it. Checked on shape, before
+	// the engine runs (rippled Simulate.cpp, #8568).
+	_, hasBytecode := txJsonMap["Bytecode"]
+	_, hasGas := txJsonMap["Gas"]
+	if (hasBytecode || hasGas) && !ctx.Role.IsAdmin() {
+		return nil, rpcerrors.NewRpcError(rpcerrors.RpcNO_PERMISSION, "noPermission", "noPermission",
+			"WASM transactions are only supported in admin mode.")
+	}
 
 	canonicalMap, err := flattenCanonicalTransaction(parsedTx, txJsonMap)
 	if err != nil {
 		return nil, rpcInternalError("simulate: transaction flattening failed", err)
 	}
-	canonicalBlob, err := binarycodec.Encode(canonicalMap)
+	canonicalBlob, err := encodeCanonicalTransaction(canonicalMap)
 	if err != nil {
 		return nil, rpcInternalError("simulate: transaction encoding failed", err)
 	}
 	canonicalHash := CalculateTxHash(canonicalBlob)
-	txJSON, err := json.Marshal(canonicalMap)
-	if err != nil {
-		return nil, rpcInternalError("simulate: transaction marshaling failed", err)
-	}
 
-	result, err := ctx.Services.LedgerMutation().SimulateTransaction(txJSON)
+	result, err := ctx.Services.LedgerMutation().SimulateTransaction(parsedTx)
 	if err != nil {
 		return nil, rpcInternalError("simulate: transaction simulation failed", err)
 	}
@@ -263,7 +239,7 @@ func (m *SimulateMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (
 	// the raw serialized metadata (Simulate.cpp:277-288).
 	if result.Metadata != nil {
 		if binaryOutput {
-			response["meta_blob"] = strings.ToUpper(hex.EncodeToString(result.Metadata.Blob))
+			response["meta_blob"] = protocol.UpperHex(result.Metadata.Blob)
 		} else if metaMap := metadataToMap(result.Metadata.JSON); metaMap != nil {
 			enrichSimulateMeta(metaMap, canonicalMap, SyntheticMetadataContext{
 				LedgerSequence: result.CurrentLedger,
@@ -293,45 +269,48 @@ func (m *SimulateMethod) RequiredCondition() types.Condition {
 	return types.NeedsCurrentLedger
 }
 
-// processSigners mirrors rippled's autofillTx Signers loop
-// (Simulate.cpp:97-127): per-iteration structural check, then autofill of
-// missing SigningPubKey / TxnSignature, then rejection of any non-empty
-// signer TxnSignature. The inline ordering is observable: a signed
-// TxnSignature on signers[0] returns rpcTX_SIGNED even when signers[2] is
-// structurally malformed.
-func processSigners(txJsonMap map[string]any) *rpcerrors.RpcError {
-	signersRaw, ok := txJsonMap["Signers"]
-	if !ok {
-		return nil
+// autofillSignatureObject mirrors rippled's autofillSignature
+// (Simulate.cpp:79-131). The prefix identifies the top-level transaction or
+// nested SponsorSignature in invalid-field responses.
+func autofillSignatureObject(signature map[string]any, prefix string, rejectSigned bool) *rpcerrors.RpcError {
+	_, hasSigners := signature["Signers"]
+	if _, ok := signature["SigningPubKey"]; !ok && !(prefix != "tx" && hasSigners) {
+		signature["SigningPubKey"] = ""
 	}
-	signers, ok := signersRaw.([]any)
-	if !ok {
-		return rpcerrors.RpcErrorInvalidField("tx.Signers")
-	}
-	for i, entry := range signers {
-		entryObj, ok := entry.(map[string]any)
+
+	if signersRaw, hasSigners := signature["Signers"]; hasSigners {
+		signers, ok := signersRaw.([]any)
 		if !ok {
-			return rpcerrors.RpcErrorInvalidField("tx.Signers[" + strconv.Itoa(i) + "]")
+			return rpcerrors.RpcErrorInvalidField(prefix + ".Signers")
 		}
-		signerInner, ok := entryObj["Signer"]
-		if !ok {
-			return rpcerrors.RpcErrorInvalidField("tx.Signers[" + strconv.Itoa(i) + "]")
-		}
-		signerObj, ok := signerInner.(map[string]any)
-		if !ok {
-			return rpcerrors.RpcErrorInvalidField("tx.Signers[" + strconv.Itoa(i) + "]")
-		}
-		if _, ok := signerObj["SigningPubKey"]; !ok {
-			signerObj["SigningPubKey"] = ""
-		}
-		if txnSig, ok := signerObj["TxnSignature"]; !ok {
-			signerObj["TxnSignature"] = ""
-		} else {
-			sigStr, isString := txnSig.(string)
-			if !isString || sigStr != "" {
+		for i, entry := range signers {
+			entryObj, ok := entry.(map[string]any)
+			if !ok {
+				return rpcerrors.RpcErrorInvalidField(prefix + ".Signers[" + strconv.Itoa(i) + "]")
+			}
+			signerInner, ok := entryObj["Signer"]
+			if !ok {
+				return rpcerrors.RpcErrorInvalidField(prefix + ".Signers[" + strconv.Itoa(i) + "]")
+			}
+			signerObj, ok := signerInner.(map[string]any)
+			if !ok {
+				return rpcerrors.RpcErrorInvalidField(prefix + ".Signers[" + strconv.Itoa(i) + "]")
+			}
+			if _, ok := signerObj["SigningPubKey"]; !ok {
+				signerObj["SigningPubKey"] = ""
+			}
+			if txnSig, ok := signerObj["TxnSignature"]; !ok {
+				signerObj["TxnSignature"] = ""
+			} else if rejectSigned && txnSig != "" {
 				return rpcerrors.RpcErrorTxSigned()
 			}
 		}
+	}
+
+	if txnSig, ok := signature["TxnSignature"]; !ok {
+		signature["TxnSignature"] = ""
+	} else if rejectSigned && txnSig != "" {
+		return rpcerrors.RpcErrorTxSigned()
 	}
 	return nil
 }

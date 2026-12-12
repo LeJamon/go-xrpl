@@ -37,6 +37,27 @@ func newRpcContext(ctx context.Context, role types.Role, apiVersion int, clientI
 		URLSubscriptions: urlSubscriptions,
 	}
 }
+
+func makeDisabledPublicRPCSet(names []string) map[string]struct{} {
+	if len(names) == 0 {
+		return nil
+	}
+	set := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		if name != "" {
+			set[name] = struct{}{}
+		}
+	}
+	return set
+}
+
+func isDisabledPublicRPC(ctx *types.RpcContext, method string) bool {
+	if ctx == nil || ctx.Role.IsAdmin() || ctx.DisabledPublicRPCs == nil {
+		return false
+	}
+	_, disabled := ctx.DisabledPublicRPCs[method]
+	return disabled
+}
 func redactedRequestMap(request map[string]any) map[string]any {
 	if request == nil {
 		return nil
@@ -105,45 +126,12 @@ func isCredentialKey(key string) bool {
 func rpcInternalError() *rpcerrors.RpcError {
 	return rpcerrors.RpcErrorInternal()
 }
-func (s *Server) executeMethod(method string, params json.RawMessage, ctx *types.RpcContext) (any, *rpcerrors.RpcError) {
-	clientIP := ""
-	if ctx != nil {
-		clientIP = ctx.ClientIP
-	}
-	rpcLog().Debug("rpc", "method", method, "client", clientIP)
-	// Both transports signal a forbidden admin-only command via RpcErrorForbidden.
-	// rippled resolves it at the role layer (Role::FORBID) ahead of the handler
-	// and renders it per transport — HTTP single 403 "Forbidden", batch
-	// make_json_error(forbidden), WS rpcError(rpcFORBIDDEN) (ServerHandler.cpp:482-486,
-	// 750-762). The writers special-case IsForbidden; in-handler permission
-	// denials keep returning rpcNO_PERMISSION on the normal result envelope.
-	return dispatchMethod(s.registry, s.resourceManager, s.services, ctx, method, params, rpcerrors.RpcErrorForbidden, rpcLog())
-}
 func resolveMethod(registry *types.MethodRegistry, method string, apiVersion int) methodResolution {
 	handler, exists := registry.Get(method)
 	return methodResolution{
 		handler:  handler,
 		resolved: exists && handlerSupportsVersion(handler, apiVersion),
 	}
-}
-func dispatchMethod(
-	registry *types.MethodRegistry,
-	manager *resource.Manager,
-	services *types.ServiceGraph,
-	ctx *types.RpcContext,
-	method string,
-	params json.RawMessage,
-	adminGate func(string) *rpcerrors.RpcError,
-	log xrpllog.Logger,
-) (any, *rpcerrors.RpcError) {
-	if rpcErr := validateApiVersion(ctx); rpcErr != nil {
-		return nil, rpcErr
-	}
-	resolution := resolveMethod(registry, method, ctx.ApiVersion)
-	if rpcErr := admitMethod(manager, ctx, method, resolution, adminGate, true, log); rpcErr != nil {
-		return nil, rpcErr
-	}
-	return dispatchResolvedMethod(services, ctx, method, params, resolution, log)
 }
 func admitMethod(
 	manager *resource.Manager,
@@ -187,6 +175,11 @@ func dispatchResolvedMethod(
 		chargeLoad(ctx, method, resource.FeeReferenceRPC(), log)
 		return nil, rpcErr
 	}
+	if isDisabledPublicRPC(ctx, method) {
+		rpcErr := rpcerrors.RpcErrorNotSupported("")
+		chargeLoad(ctx, method, resource.FeeReferenceRPC(), log)
+		return nil, rpcErr
+	}
 
 	if rpcErr := conditionMet(resolution.handler.RequiredCondition(), ctx); rpcErr != nil {
 		chargeLoad(ctx, method, resource.FeeReferenceRPC(), log)
@@ -198,10 +191,10 @@ func dispatchResolvedMethod(
 		defer release()
 	}
 	finishDiagnostics := startRPCDiagnostics(services, method)
-	result, rpcErr, recovered := invokeHandler(resolution.handler, ctx, params, method, log)
-	finishDiagnostics(recovered)
+	result, rpcErr, exception := invokeHandler(resolution.handler, ctx, params, method, log)
+	finishDiagnostics(exception)
 	fee := rpcCharge(ctx.LoadCost)
-	if recovered && fee == resource.FeeReferenceRPC() {
+	if exception && fee == resource.FeeReferenceRPC() {
 		fee = resource.FeeExceptionRPC()
 	}
 	chargeLoad(ctx, method, fee, log)
@@ -231,16 +224,20 @@ func dispatchNestedMethod(
 		ctx.LoadCost = uint32(resource.FeeMalformedRPC().Cost())
 		return nil, rpcerrors.RpcErrorForbidden(method)
 	}
+	if isDisabledPublicRPC(ctx, method) {
+		ctx.LoadCost = uint32(resource.FeeReferenceRPC().Cost())
+		return nil, rpcerrors.RpcErrorNotSupported("")
+	}
 	if rpcErr := conditionMet(resolution.handler.RequiredCondition(), ctx); rpcErr != nil {
 		return nil, rpcErr
 	}
-	result, rpcErr, recovered := invokeHandler(resolution.handler, ctx, params, method, log)
-	if recovered && ctx.LoadCost == uint32(resource.FeeReferenceRPC().Cost()) {
+	result, rpcErr, exception := invokeHandler(resolution.handler, ctx, params, method, log)
+	if exception && ctx.LoadCost == uint32(resource.FeeReferenceRPC().Cost()) {
 		ctx.LoadCost = uint32(resource.FeeExceptionRPC().Cost())
 	}
 	return result, rpcErr
 }
-func invokeHandler(handler types.MethodHandler, ctx *types.RpcContext, params json.RawMessage, method string, log xrpllog.Logger) (result any, rpcErr *rpcerrors.RpcError, recovered bool) {
+func invokeHandler(handler types.MethodHandler, ctx *types.RpcContext, params json.RawMessage, method string, log xrpllog.Logger) (result any, rpcErr *rpcerrors.RpcError, exception bool) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			clientIP := ""
@@ -250,30 +247,33 @@ func invokeHandler(handler types.MethodHandler, ctx *types.RpcContext, params js
 			log.Error("rpc handler panic", "err", rec, "stack", string(debug.Stack()), "method", method, "client", clientIP)
 			result = nil
 			rpcErr = rpcInternalError()
-			recovered = true
+			exception = true
 		}
 	}()
 	result, rpcErr = handler.Handle(ctx, redactStructuredID(params))
-	return result, rpcErr, false
+	return result, rpcErr, rpcErr.IsHandlerException()
 }
 func redactStructuredID(params json.RawMessage) json.RawMessage {
 	if len(params) == 0 {
 		return params
 	}
-	var request map[string]any
-	if err := decodeJSONUseNumber(params, &request); err != nil || request == nil {
+	var request map[string]json.RawMessage
+	if err := json.Unmarshal(params, &request); err != nil {
 		return params
 	}
-	id, ok := request["id"]
-	if !ok {
+	raw := request["id"]
+	if len(raw) == 0 || (raw[0] != '{' && raw[0] != '[') {
 		return params
 	}
-	switch id.(type) {
-	case map[string]any, []any:
-		request["id"] = redactJSONValue(id)
-	default:
+	var id any
+	if err := decodeJSONUseNumber(raw, &id); err != nil {
 		return params
 	}
+	masked, err := json.Marshal(redactJSONValue(id))
+	if err != nil {
+		return params
+	}
+	request["id"] = masked
 	redacted, err := json.Marshal(request)
 	if err != nil {
 		return params
@@ -444,6 +444,33 @@ func chargeLoad(ctx *types.RpcContext, method string, fee resource.Charge, log x
 			"client", ctx.ClientIP, "method", method, "balance", completion.Balance)
 	}
 }
+
+// A WebSocket or batch stops work at the drop threshold. Only those callers
+// assess the disconnect fee when charging a malformed request.
+func chargeMalformedLoad(manager *resource.Manager, ctx *types.RpcContext, checkDrop bool, log xrpllog.Logger) bool {
+	if ctx == nil {
+		return false
+	}
+	consumer := ctx.ResourceConsumer
+	if consumer == nil {
+		if manager == nil || ctx.ClientIP == "" {
+			return false
+		}
+		if ctx.Role.IsUnlimited() {
+			consumer = manager.NewUnlimitedEndpoint(ctx.ResourceIP)
+		} else {
+			consumer = manager.NewInboundEndpoint(ctx.ClientIP)
+		}
+		if consumer == nil {
+			log.Warn("rpc malformed request could not acquire resource consumer", "client", ctx.ClientIP)
+			return checkDrop
+		}
+		defer consumer.Release()
+	}
+	consumer.Charge(resource.FeeMalformedRPC(), "")
+	return checkDrop && consumer.Disconnect()
+}
+
 func rpcCharge(cost uint32) resource.Charge {
 	switch int(cost) {
 	case resource.FeeReferenceRPC().Cost():

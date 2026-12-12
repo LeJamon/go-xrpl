@@ -11,6 +11,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 type stubView struct {
@@ -309,7 +310,7 @@ func TestNoZeroEscrow_IOUBadCurrency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hex.DecodeString: %v", err)
 	}
-	if v := checkNoZeroEscrow([]InvariantEntry{{EntryType: entry.TypeEscrow, After: good}}); v != nil {
+	if v := checkNoZeroEscrow([]InvariantEntry{{EntryType: entry.TypeEscrow, After: good}}, nil); v != nil {
 		t.Fatalf("good IOU escrow: unexpected violation %v", v)
 	}
 
@@ -322,7 +323,7 @@ func TestNoZeroEscrow_IOUBadCurrency(t *testing.T) {
 	copy(bad, good)
 	copy(bad[idx:idx+3], []byte{'X', 'R', 'P'})
 
-	if v := checkNoZeroEscrow([]InvariantEntry{{EntryType: entry.TypeEscrow, After: bad}}); v == nil {
+	if v := checkNoZeroEscrow([]InvariantEntry{{EntryType: entry.TypeEscrow, After: bad}}, nil); v == nil {
 		t.Fatal("expected violation: IOU escrow with bad (XRP) currency")
 	}
 }
@@ -335,14 +336,14 @@ func TestNoZeroEscrow_MPTokenIssuanceBounds(t *testing.T) {
 	good := mustSerializeMPTIssuance(t, &state.MPTokenIssuanceData{
 		Sequence: 1, OutstandingAmount: 100, LockedAmount: &locked,
 	})
-	if v := checkNoZeroEscrow([]InvariantEntry{{EntryType: entry.TypeMPTokenIssuance, After: good}}); v != nil {
+	if v := checkNoZeroEscrow([]InvariantEntry{{EntryType: entry.TypeMPTokenIssuance, After: good}}, nil); v != nil {
 		t.Fatalf("balanced issuance: unexpected violation %v", v)
 	}
 	overLocked := uint64(150)
 	bad := mustSerializeMPTIssuance(t, &state.MPTokenIssuanceData{
 		Sequence: 1, OutstandingAmount: 100, LockedAmount: &overLocked,
 	})
-	if v := checkNoZeroEscrow([]InvariantEntry{{EntryType: entry.TypeMPTokenIssuance, After: bad}}); v == nil {
+	if v := checkNoZeroEscrow([]InvariantEntry{{EntryType: entry.TypeMPTokenIssuance, After: bad}}, nil); v == nil {
 		t.Fatal("expected violation: LockedAmount > OutstandingAmount")
 	}
 }
@@ -382,12 +383,12 @@ func TestValidAMM_ParseFailure(t *testing.T) {
 	view := stubView{seq: 100}
 
 	after := []InvariantEntry{{EntryType: entry.TypeAMM, After: garbage}}
-	if v := checkValidAMM(stubTx{txType: TypeAMMDeposit}, TesSUCCESS, after, view, rules); v == nil {
+	if v := checkValidAMM(stubTx{txType: protocol.TxTypeAMMDeposit}, TesSUCCESS, after, view, rules); v == nil {
 		t.Fatal("expected ValidAMM violation for unparseable AMM SLE (after)")
 	}
 
 	before := []InvariantEntry{{EntryType: entry.TypeAMM, Before: garbage}}
-	if v := checkValidAMM(stubTx{txType: TypeAMMDeposit}, TesSUCCESS, before, view, rules); v == nil {
+	if v := checkValidAMM(stubTx{txType: protocol.TxTypeAMMDeposit}, TesSUCCESS, before, view, rules); v == nil {
 		t.Fatal("expected ValidAMM violation for unparseable AMM SLE (before)")
 	}
 }
@@ -421,13 +422,13 @@ func TestValidAMM_MissingRequiredField(t *testing.T) {
 	lpt := map[string]any{"currency": "USD", "issuer": issuer, "value": "1000"}
 
 	noAccount := encode(map[string]any{"LedgerEntryType": "AMM", "LPTokenBalance": lpt})
-	if v := checkValidAMM(stubTx{txType: TypeAMMDeposit}, TesSUCCESS,
+	if v := checkValidAMM(stubTx{txType: protocol.TxTypeAMMDeposit}, TesSUCCESS,
 		[]InvariantEntry{{EntryType: entry.TypeAMM, After: noAccount}}, view, rules); v == nil {
 		t.Fatal("expected ValidAMM violation for AMM SLE missing required Account")
 	}
 
 	noBalance := encode(map[string]any{"LedgerEntryType": "AMM", "Account": acct})
-	if v := checkValidAMM(stubTx{txType: TypeAMMDeposit}, TesSUCCESS,
+	if v := checkValidAMM(stubTx{txType: protocol.TxTypeAMMDeposit}, TesSUCCESS,
 		[]InvariantEntry{{EntryType: entry.TypeAMM, After: noBalance}}, view, rules); v == nil {
 		t.Fatal("expected ValidAMM violation for AMM SLE missing required LPTokenBalance")
 	}

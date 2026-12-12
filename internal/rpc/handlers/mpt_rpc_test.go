@@ -56,10 +56,11 @@ func TestBookOffersMPTValidation(t *testing.T) {
 }
 
 func TestPathFindMPTSourceAndFormatting(t *testing.T) {
-	probe := map[string]json.RawMessage{
-		"source_currencies": json.RawMessage(`[{"mpt_issuance_id":"` + rpcMPTID + `"}]`),
-	}
-	issues, rpcErr := parseSourceCurrencies(probe, [20]byte{1}, nil)
+	issues, rpcErr := parseSourceCurrencies(
+		json.RawMessage(`[{"mpt_issuance_id":"`+rpcMPTID+`"}]`),
+		[20]byte{1},
+		nil,
+	)
 	require.Nil(t, rpcErr)
 	require.Len(t, issues, 1)
 	id, err := mptutil.DecodeID(rpcMPTID)
@@ -79,11 +80,10 @@ func TestPathFindMPTSourceRejectsConflictingMembers(t *testing.T) {
 		want             string
 	}{
 		{`[{"mpt_issuance_id":"` + rpcMPTID + `","currency":null}]`, "srcCurMalformed"},
-		{`[{"mpt_issuance_id":"` + rpcMPTID + `","issuer":null}]`, "srcIsrMalformed"},
+		{`[{"mpt_issuance_id":"` + rpcMPTID + `","issuer":null}]`, "srcCurMalformed"},
+		{`[{"currency":null}]`, "srcCurMalformed"},
 	} {
-		_, rpcErr := parseSourceCurrencies(map[string]json.RawMessage{
-			"source_currencies": json.RawMessage(tc.sourceCurrencies),
-		}, [20]byte{1}, nil)
+		_, rpcErr := parseSourceCurrencies(json.RawMessage(tc.sourceCurrencies), [20]byte{1}, nil)
 		require.NotNil(t, rpcErr)
 		require.Equal(t, tc.want, rpcErr.ErrorString)
 	}
@@ -138,7 +138,7 @@ func TestComputeBookChangesPreservesLargeMPTVolumeAndRate(t *testing.T) {
 	require.Equal(t, aboveFloat64IntegerPrecision, change["volume_a"])
 	require.Equal(t, "1", change["volume_b"])
 	for _, field := range []string{"high", "low", "open", "close"} {
-		require.Equal(t, aboveFloat64IntegerPrecision+"e0", change[field], field)
+		require.Equal(t, aboveFloat64IntegerPrecision, change[field], field)
 	}
 }
 
@@ -150,6 +150,43 @@ func TestComputeBookChangesPreservesMaxInt64MPTVolume(t *testing.T) {
 	require.Equal(t, maxMPTAmount, change["volume_b"])
 	for _, field := range []string{"high", "low", "open", "close"} {
 		require.Equal(t, "1", change[field], field)
+	}
+}
+
+func TestComputeBookChangesReportsLargeMPTIOURate(t *testing.T) {
+	usd := func(value string) map[string]any {
+		return map[string]any{"currency": "USD", "issuer": "rPEPPER7kfTD9w2To4CQk6UCfuHM9c6GDY", "value": value}
+	}
+	blob, err := json.Marshal(StoredTransaction{
+		TxJSON: validBookChangesTxJSON(),
+		Meta: map[string]any{
+			"AffectedNodes": []any{
+				map[string]any{
+					"ModifiedNode": map[string]any{
+						"LedgerEntryType": "Offer",
+						"PreviousFields": map[string]any{
+							"TakerGets": map[string]any{"mpt_issuance_id": rpcMPTID, "value": "3600000000000000000"},
+							"TakerPays": usd("18"),
+						},
+						"FinalFields": map[string]any{
+							"TakerGets": map[string]any{"mpt_issuance_id": rpcMPTID, "value": "1800000000000000000"},
+							"TakerPays": usd("9"),
+						},
+					},
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	result := ComputeBookChanges(mptBookChangesLedger{blob: blob})
+	changes, ok := result["changes"].([]map[string]any)
+	require.True(t, ok)
+	require.Len(t, changes, 1)
+	require.Equal(t, "1800000000000000000", changes[0]["volume_a"])
+	require.Equal(t, "9", changes[0]["volume_b"])
+	for _, field := range []string{"high", "low", "open", "close"} {
+		require.Equal(t, "2e17", changes[0][field], field)
 	}
 }
 

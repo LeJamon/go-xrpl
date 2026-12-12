@@ -9,6 +9,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
+	"github.com/LeJamon/go-xrpl/internal/tx/vault"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
 	"github.com/LeJamon/go-xrpl/protocol"
@@ -840,6 +841,22 @@ func TestValidVault_FeePayerAttributionAndZeroNormalization(t *testing.T) {
 			wantPresent: false,
 		},
 		{
+			name:        "zero-length delegate pays the fee",
+			rules:       fixedRules,
+			flat:        map[string]any{"Delegate": ""},
+			id:          [20]byte{},
+			delta:       negativeFeeDelta,
+			wantPresent: false,
+		},
+		{
+			name:        "zero-length fee sponsor takes precedence over delegate",
+			rules:       fixedRules,
+			flat:        map[string]any{"Sponsor": "", "SponsorFlags": txcore.SpfSponsorFee, "Delegate": delegateAddr},
+			id:          [20]byte{},
+			delta:       negativeFeeDelta,
+			wantPresent: false,
+		},
+		{
 			name:        "fixed sender remains fee debit under delegation",
 			rules:       fixedRules,
 			flat:        map[string]any{"Delegate": delegateAddr},
@@ -975,5 +992,256 @@ func TestValidVault_SetCapUsesFlattenedFieldPresence(t *testing.T) {
 	}
 	if got := checker.finalizeSet(checker.afterVault[0], vvShares{}, nil); got == "" {
 		t.Fatal("VaultSet with explicit AssetsMaximum must reject a cap below AssetsTotal")
+	}
+}
+
+func TestFixedPrecisionAssetsDeployedRepresentability(t *testing.T) {
+	scale := state.MantissaScaleLarge
+	tests := []struct {
+		name  string
+		asset vvAsset
+		value state.XRPLNumber
+		want  bool
+	}{
+		{
+			name:  "xrp represented",
+			asset: vvAsset{isXRP: true},
+			value: state.NewXRPLNumberScaled(1, 0, scale, state.RoundToNearest),
+			want:  true,
+		},
+		{
+			name:  "xrp maximum",
+			asset: vvAsset{isXRP: true},
+			value: state.NewXRPLNumberScaled(int64(state.MaxNativeDrops), 0, scale, state.RoundToNearest),
+			want:  true,
+		},
+		{
+			name:  "xrp above maximum",
+			asset: vvAsset{isXRP: true},
+			value: state.NewXRPLNumberScaled(int64(state.MaxNativeDrops)+1, 0, scale, state.RoundToNearest),
+			want:  false,
+		},
+		{
+			name:  "xrp fractional",
+			asset: vvAsset{isXRP: true},
+			value: state.NewXRPLNumberScaled(1, -1, scale, state.RoundToNearest),
+			want:  false,
+		},
+		{
+			name:  "mpt represented",
+			asset: vvAsset{isMPT: true},
+			value: state.NewXRPLNumberScaled(7, 0, scale, state.RoundToNearest),
+			want:  true,
+		},
+		{
+			name:  "mpt int64 maximum",
+			asset: vvAsset{isMPT: true},
+			value: state.NewXRPLNumberScaled(9_223_372_036_854_775_807, 0, scale, state.RoundToNearest),
+			want:  true,
+		},
+		{
+			name:  "mpt fractional",
+			asset: vvAsset{isMPT: true},
+			value: state.NewXRPLNumberScaled(7, -1, scale, state.RoundToNearest),
+			want:  false,
+		},
+		{
+			name:  "iou represented",
+			asset: vvAsset{currency: "USD"},
+			value: state.NewXRPLNumberScaled(1_234_567_890_123_456, -15, scale, state.RoundToNearest),
+			want:  true,
+		},
+		{
+			name:  "iou seventeen digits",
+			asset: vvAsset{currency: "USD"},
+			value: state.NewXRPLNumberScaled(12_345_678_901_234_567, -16, scale, state.RoundToNearest),
+			want:  false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := fixedPrecisionAmountRepresentable(tt.asset, tt.value); got != tt.want {
+				t.Fatalf("fixedPrecisionAmountRepresentable(%s) = %v, want %v", tt.value, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestValidVault_FixedPrecisionLossUsesDeployedBalance(t *testing.T) {
+	_, pseudo, _, _, shareID := vvTestIDs()
+	cash := state.NewXRPLNumberScaled(1, 18, state.MantissaScaleLarge, state.RoundToNearest)
+	one := state.NewXRPLNumberScaled(1, 0, state.MantissaScaleLarge, state.RoundToNearest)
+	account := vvVault{
+		asset:      vvAsset{currency: "USD", issuer: pseudo, numberScale: state.MantissaScaleLarge},
+		shareMPTID: shareID, leVersion: vault.VaultVersionFixedPrecision,
+		assetsAvailable: cash, assetsTotal: cash, assetsDeployed: one, lossUnrealized: one,
+	}
+	checker := vvChecker{
+		beforeVault: []vvVault{account},
+		afterVault:  []vvVault{account},
+		afterShares: []vvShares{{shareMPTID: shareID, sharesTotal: 1, sharesMax: 1}},
+		txType:      protocol.TxTypeLoanManage,
+		rules:       amendment.EmptyRules(),
+	}
+	if got := checker.finalizeUpdate(); got != "" {
+		t.Fatalf("loss equal to deployed balance was rejected: %s", got)
+	}
+}
+
+func TestValidVault_FixedPrecisionCreateStartsWithZeroYield(t *testing.T) {
+	checker := vvChecker{view: stubView{}}
+	created := vvVault{
+		leVersion:       vault.VaultVersionFixedPrecision,
+		yieldUnrealized: state.NewXRPLNumberScaled(1, 0, state.MantissaScaleLarge, state.RoundToNearest),
+	}
+	if got := checker.finalizeCreate(created, vvShares{}); got != "created vault must be empty" {
+		t.Fatalf("vault created with yield returned %q", got)
+	}
+}
+
+func TestValidVault_FixedPrecisionRejectsUnrepresentableAssetsDeployed(t *testing.T) {
+	_, pseudo, _, _, shareMPTID := vvTestIDs()
+	zero := state.NewXRPLNumberScaled(0, 0, state.MantissaScaleLarge, state.RoundToNearest)
+	deployed := state.NewXRPLNumberScaled(1, -1, state.MantissaScaleLarge, state.RoundToNearest)
+	asset := vvAsset{isXRP: true, numberScale: state.MantissaScaleLarge}
+	vaultState := vvVault{
+		asset:           asset,
+		pseudoID:        pseudo,
+		shareMPTID:      shareMPTID,
+		assetsTotal:     zero,
+		assetsAvailable: zero,
+		assetsDeployed:  deployed,
+		leVersion:       vault.VaultVersionFixedPrecision,
+	}
+	checker := &vvChecker{
+		beforeVault: []vvVault{vaultState},
+		afterVault:  []vvVault{vaultState},
+		afterShares: []vvShares{{shareMPTID: shareMPTID, sharesTotal: 1, sharesMax: 1}},
+		txType:      protocol.TxTypeVaultSet,
+		rules:       savFixedRules(),
+	}
+	if got := checker.finalizeUpdate(); !strings.Contains(got, "exactly representable") {
+		t.Fatalf("finalizeUpdate() = %q, want exact-representability violation", got)
+	}
+}
+
+func TestValidVault_FixedPrecisionZeroSharesRejectsAssetsDeployed(t *testing.T) {
+	_, pseudo, _, _, shareMPTID := vvTestIDs()
+	zero := state.NewXRPLNumberScaled(0, 0, state.MantissaScaleLarge, state.RoundToNearest)
+	vaultState := vvVault{
+		asset:           vvAsset{isXRP: true, numberScale: state.MantissaScaleLarge},
+		pseudoID:        pseudo,
+		shareMPTID:      shareMPTID,
+		assetsTotal:     zero,
+		assetsAvailable: zero,
+		assetsDeployed:  state.NewXRPLNumberScaled(1, 0, state.MantissaScaleLarge, state.RoundToNearest),
+		leVersion:       vault.VaultVersionFixedPrecision,
+	}
+	checker := &vvChecker{
+		beforeVault: []vvVault{vaultState},
+		afterVault:  []vvVault{vaultState},
+		afterShares: []vvShares{{shareMPTID: shareMPTID, sharesMax: 1}},
+		txType:      protocol.TxTypeVaultSet,
+		rules:       savFixedRules(),
+	}
+	if got := checker.finalizeUpdate(); !strings.Contains(got, "zero sized vault must have no AssetsDeployed") {
+		t.Fatalf("finalizeUpdate() = %q, want zero-share AssetsDeployed violation", got)
+	}
+}
+
+func TestValidVault_FixedPrecisionBalanceWriters(t *testing.T) {
+	_, _, _, _, shareMPTID := vvTestIDs()
+	scale := state.MantissaScaleLarge
+	value := func(mantissa int64) state.XRPLNumber {
+		return state.NewXRPLNumberScaled(mantissa, 0, scale, state.RoundToNearest)
+	}
+	before := vvVault{
+		asset:           vvAsset{isXRP: true, numberScale: scale},
+		shareMPTID:      shareMPTID,
+		assetsTotal:     value(3),
+		assetsAvailable: value(2),
+		assetsDeployed:  value(1),
+		leVersion:       vault.VaultVersionFixedPrecision,
+	}
+	after := before
+	after.assetsTotal = value(4)
+	after.assetsDeployed = value(2)
+	after.yieldUnrealized = value(1)
+	for _, test := range []struct {
+		name   string
+		txType TxType
+		want   string
+	}{
+		{name: "VaultSet cannot write", txType: protocol.TxTypeVaultSet, want: "must not change AssetsDeployed"},
+		{name: "LoanSet can write", txType: protocol.TxTypeLoanSet},
+		{name: "LoanPay can write", txType: protocol.TxTypeLoanPay},
+		{name: "LoanManage can write", txType: protocol.TxTypeLoanManage},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			checker := &vvChecker{
+				beforeVault: []vvVault{before},
+				afterVault:  []vvVault{after},
+				afterShares: []vvShares{{shareMPTID: shareMPTID, sharesTotal: 1, sharesMax: 1}},
+				txType:      test.txType,
+				rules:       savFixedRules(),
+			}
+			got := checker.finalizeUpdate()
+			if test.want == "" {
+				if got != "" {
+					t.Fatalf("finalizeUpdate() = %q, want success", got)
+				}
+				return
+			}
+			if !strings.Contains(got, test.want) {
+				t.Fatalf("finalizeUpdate() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestValidVault_LegacyLossWriterRestrictionsRemain(t *testing.T) {
+	_, _, _, _, shareMPTID := vvTestIDs()
+	scale := state.MantissaScaleSmall
+	value := func(mantissa int64) state.XRPLNumber {
+		return state.NewXRPLNumberScaled(mantissa, 0, scale, state.RoundToNearest)
+	}
+	before := vvVault{
+		asset:           vvAsset{isXRP: true, numberScale: scale},
+		shareMPTID:      shareMPTID,
+		assetsTotal:     value(3),
+		assetsAvailable: value(2),
+		lossUnrealized:  value(0),
+		leVersion:       vault.VaultVersionCashBasis,
+	}
+	after := before
+	after.lossUnrealized = value(1)
+	for _, test := range []struct {
+		name   string
+		txType TxType
+		want   string
+	}{
+		{name: "VaultSet cannot write loss", txType: protocol.TxTypeVaultSet, want: "must not change loss unrealized"},
+		{name: "LoanPay can write loss", txType: protocol.TxTypeLoanPay},
+		{name: "LoanManage can write loss", txType: protocol.TxTypeLoanManage},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			checker := &vvChecker{
+				beforeVault: []vvVault{before},
+				afterVault:  []vvVault{after},
+				afterShares: []vvShares{{shareMPTID: shareMPTID, sharesTotal: 1, sharesMax: 1}},
+				txType:      test.txType,
+				rules:       savRules(),
+			}
+			got := checker.finalizeUpdate()
+			if test.want == "" {
+				if got != "" {
+					t.Fatalf("finalizeUpdate() = %q, want success", got)
+				}
+				return
+			}
+			if !strings.Contains(got, test.want) {
+				t.Fatalf("finalizeUpdate() = %q, want %q", got, test.want)
+			}
+		})
 	}
 }

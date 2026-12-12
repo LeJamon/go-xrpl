@@ -117,6 +117,44 @@ func TestOwnerInfoMethod(t *testing.T) {
 		}
 	})
 
+	for _, account := range []string{`null`, `true`, `0`, `1.5`, `4294967295`} {
+		t.Run("Non-string account "+account+" returns per-section actMalformed", func(t *testing.T) {
+			ctx := &types.RpcContext{
+				Context:    context.Background(),
+				Role:       types.RoleGuest,
+				ApiVersion: types.ApiVersion1,
+				Services:   services,
+			}
+
+			result, rpcErr := method.Handle(ctx, json.RawMessage(`{"account":`+account+`}`))
+
+			require.Nil(t, rpcErr)
+			resultMap := result.(map[string]any)
+			for _, section := range []string{"accepted", "current"} {
+				errObj, ok := resultMap[section].(map[string]any)
+				require.True(t, ok, "%s section should carry an error object", section)
+				assert.Equal(t, "actMalformed", errObj["error"])
+			}
+		})
+	}
+
+	for _, account := range []string{`[]`, `["rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"]`, `{}`} {
+		t.Run("Container account "+account+" is an internal error", func(t *testing.T) {
+			ctx := &types.RpcContext{
+				Context:    context.Background(),
+				Role:       types.RoleGuest,
+				ApiVersion: types.ApiVersion1,
+				Services:   services,
+			}
+
+			result, rpcErr := method.Handle(ctx, json.RawMessage(`{"account":`+account+`}`))
+
+			assert.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
+		})
+	}
+
 	t.Run("Groups offers and trust lines for both ledgers", func(t *testing.T) {
 		objMock := newMockLedgerServiceMissingMethods()
 		objMock.ownerInfo = &types.OwnerInfoResult{
@@ -211,8 +249,8 @@ func TestOwnerInfoMethod(t *testing.T) {
 		assert.Equal(t, "actMalformed", accepted["error"])
 	})
 
-	t.Run("RequiredRole is Guest", func(t *testing.T) {
-		assert.Equal(t, types.RoleGuest, method.RequiredRole())
+	t.Run("RequiredRole is Admin", func(t *testing.T) {
+		assert.Equal(t, types.RoleAdmin, method.RequiredRole())
 	})
 }
 
@@ -1191,6 +1229,44 @@ func TestGetCountsMethod(t *testing.T) {
 		assert.Contains(t, resultMap, "standalone")
 	})
 
+	for _, tc := range []struct {
+		minCount string
+		internal bool
+	}{
+		{minCount: `5`},
+		{minCount: `"5"`},
+		{minCount: `1.5`},
+		{minCount: `true`},
+		{minCount: `null`},
+		{minCount: `"5\u0000x"`},
+		{minCount: `-1`, internal: true},
+		{minCount: `"abc"`, internal: true},
+		{minCount: `""`, internal: true},
+		{minCount: `"1e3"`, internal: true},
+		{minCount: `[]`, internal: true},
+		{minCount: `{}`, internal: true},
+	} {
+		t.Run("min_count "+tc.minCount, func(t *testing.T) {
+			ctx := &types.RpcContext{
+				Context:    context.Background(),
+				Role:       types.RoleAdmin,
+				ApiVersion: types.ApiVersion1,
+				Services:   services,
+			}
+
+			result, rpcErr := method.Handle(ctx, json.RawMessage(`{"min_count":`+tc.minCount+`}`))
+
+			if tc.internal {
+				assert.Nil(t, result)
+				require.NotNil(t, rpcErr)
+				assert.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
+				return
+			}
+			require.Nil(t, rpcErr)
+			assert.Contains(t, result.(map[string]any), "standalone")
+		})
+	}
+
 	t.Run("Emits node store counters when wired", func(t *testing.T) {
 		svc := types.NewServiceContainer(mock)
 		svc.GetCounts = func() types.CountsResult {
@@ -1245,6 +1321,53 @@ func TestGetCountsMethod(t *testing.T) {
 		assert.NotContains(t, m, "node_hit_rate")
 		assert.NotContains(t, m, "node_cache_size")
 		assert.NotContains(t, m, "node_cache_max_size")
+	})
+
+	t.Run("Filters owned object counts by min_count", func(t *testing.T) {
+		svc := types.NewServiceContainer(mock)
+		svc.GetCounts = func() types.CountsResult {
+			return types.CountsResult{
+				Standalone: true,
+				LocalTxs:   3,
+				ObjectCounts: map[string]int{
+					"xrpl::Transaction": 9,
+					"xrpl::Ledger":      10,
+					"xrpl::NodeObject":  100,
+				},
+			}
+		}
+		ctx := &types.RpcContext{
+			Context:    context.Background(),
+			Role:       types.RoleAdmin,
+			ApiVersion: types.ApiVersion1,
+			Services:   types.NewTestServiceGraph(svc),
+		}
+
+		result, rpcErr := method.Handle(ctx, nil)
+		require.Nil(t, rpcErr)
+		m := result.(map[string]any)
+		assert.NotContains(t, m, "xrpl::Transaction")
+		assert.Equal(t, 10, m["xrpl::Ledger"])
+		assert.Equal(t, 100, m["xrpl::NodeObject"])
+		assert.Equal(t, 3, m["local_txs"])
+
+		result, rpcErr = method.Handle(ctx, json.RawMessage(`{"min_count":100}`))
+		require.Nil(t, rpcErr)
+		m = result.(map[string]any)
+		assert.NotContains(t, m, "xrpl::Transaction")
+		assert.NotContains(t, m, "xrpl::Ledger")
+		assert.Equal(t, 100, m["xrpl::NodeObject"])
+		assert.Equal(t, 3, m["local_txs"])
+
+		for _, rawMinCount := range []string{"0", "2147483648", "4294967295"} {
+			result, rpcErr = method.Handle(ctx, json.RawMessage(`{"min_count":`+rawMinCount+`}`))
+			require.Nil(t, rpcErr)
+			m = result.(map[string]any)
+			assert.Equal(t, 9, m["xrpl::Transaction"], "min_count %s", rawMinCount)
+			assert.Equal(t, 10, m["xrpl::Ledger"], "min_count %s", rawMinCount)
+			assert.Equal(t, 100, m["xrpl::NodeObject"], "min_count %s", rawMinCount)
+			assert.Equal(t, 3, m["local_txs"], "min_count %s", rawMinCount)
+		}
 	})
 
 	t.Run("Omits node store block and local_txs when unavailable", func(t *testing.T) {
@@ -1520,6 +1643,39 @@ func TestAMMInfoMethod(t *testing.T) {
 	t.Run("RequiredRole is Guest", func(t *testing.T) {
 		assert.Equal(t, types.RoleGuest, method.RequiredRole())
 	})
+
+	for _, tc := range []struct {
+		name, params, errorString string
+	}{
+		{
+			name:        "MPT issuance ID suffix is truncated",
+			params:      `{"asset":{"mpt_issuance_id":"00000001B5F762798A53D543A014CAF8B297CFF8F2F937E8\u0000suffix"},"asset2":{"currency":"XRP"}}`,
+			errorString: "actNotFound",
+		},
+		{
+			name:        "currency and issuer suffixes are truncated",
+			params:      `{"asset":{"currency":"USD\u0000suffix","issuer":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh\u0000suffix"},"asset2":{"currency":"XRP"}}`,
+			errorString: "actNotFound",
+		},
+		{
+			name:        "AMM account suffix is truncated",
+			params:      `{"amm_account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh\u0000suffix"}`,
+			errorString: "actMalformed",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := &types.RpcContext{
+				Context:    context.Background(),
+				Role:       types.RoleGuest,
+				ApiVersion: types.ApiVersion1,
+				Services:   services,
+			}
+			result, rpcErr := method.Handle(ctx, json.RawMessage(tc.params))
+			assert.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			assert.Equal(t, tc.errorString, rpcErr.ErrorString)
+		})
+	}
 }
 
 type ammInfoTestLedgerService struct {

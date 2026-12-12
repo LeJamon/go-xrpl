@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/LeJamon/go-xrpl/codec/binarycodec"
+	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
 	ledgerservice "github.com/LeJamon/go-xrpl/internal/ledger/service"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/tx"
@@ -43,6 +45,7 @@ func TestTickets(t *testing.T) {
 
 		result := env.Submit(batch)
 		jtx.RequireTxSuccess(t, result)
+		require.Equal(t, env.Ledger().OpenTxCount(), env.TxInLedger())
 		env.Close()
 
 		require.Equal(t, uint32(9), env.OwnerCount(alice), "alice should have 9 owner objects")
@@ -130,12 +133,11 @@ func TestTickets(t *testing.T) {
 func TestTicketsOpenLedger(t *testing.T) {
 	// Reference: rippled Batch_test.cpp testTicketsOpenLedger()
 
-	t.Run("before batch txn with same ticket", func(t *testing.T) {
-		// Reference: rippled testTicketsOpenLedger() "Before Batch Txn w/ same ticket"
-		// The batch is applied first (canonical order), consuming the ticket
-		// used by the inner tx. The noop that also uses that ticket is
-		// overwritten.
+	beforeBatch := func(t *testing.T, cleanup bool) {
 		env := newBatchEnv(t)
+		if !cleanup {
+			env.DisableFeature("fixCleanup3_5_0")
+		}
 		env.EnableOpenLedgerReplay()
 
 		alice := jtx.NewAccount("alice")
@@ -164,20 +166,26 @@ func TestTicketsOpenLedger(t *testing.T) {
 			AddInnerTx(MakeInnerPaymentXRP(alice, bob, 2, aliceSeq)).
 			MustBuild()
 		batchResult := env.Submit(batch)
-		jtx.RequireTxSuccess(t, batchResult)
+		if cleanup {
+			jtx.RequireTxFail(t, batchResult, "tefNO_TICKET")
+			env.Close()
+			require.Equal(t, uint32(1), env.LastClosedLedger().TxCount())
+			require.Equal(t, aliceSeq, env.Seq(alice))
+		} else {
+			jtx.RequireTxSuccess(t, batchResult)
+			env.Close()
+			requireBatchLedgerData(t, env, batch, batchResult, ter.TesSUCCESS, ter.TesSUCCESS)
+			require.Equal(t, aliceSeq+1, env.Seq(alice))
+		}
 		env.Close()
-		requireBatchLedgerData(t, env, batch, batchResult, ter.TesSUCCESS, ter.TesSUCCESS)
+		require.Zero(t, env.LastClosedLedger().TxCount())
+	}
+	t.Run("before batch with cleanup", func(t *testing.T) { beforeBatch(t, true) })
+	t.Run("before batch without cleanup", func(t *testing.T) { beforeBatch(t, false) })
 
-		env.Close()
-		closed := env.LastClosedLedger()
-		require.Zero(t, closed.TxCount())
-
-		require.Equal(t, aliceSeq+1, env.Seq(alice))
-	})
-
-	t.Run("after batch txn with same ticket", func(t *testing.T) {
+	afterBatch := func(t *testing.T, cleanup bool) {
 		// Reference: rippled testTicketsOpenLedger() "After Batch Txn w/ same ticket"
-		env := newBatchEnv(t)
+		env := newBatchEnvWithCleanup(t, cleanup)
 		env.EnableOpenLedgerReplay()
 
 		alice := jtx.NewAccount("alice")
@@ -214,7 +222,66 @@ func TestTicketsOpenLedger(t *testing.T) {
 		require.Zero(t, env.LastClosedLedger().TxCount())
 
 		require.Equal(t, aliceSeq+1, env.Seq(alice))
-	})
+	}
+	t.Run("after batch with cleanup", func(t *testing.T) { afterBatch(t, true) })
+	t.Run("after batch without cleanup", func(t *testing.T) { afterBatch(t, false) })
+
+	for _, cleanup := range []bool{true, false} {
+		t.Run(fmt.Sprintf("two batch txns in the same open ledger with the same inner ticket/cleanup=%t", cleanup), func(t *testing.T) {
+			// Reference: rippled testTicketsOpenLedger() "Two Batch Txns in the same open ledger w/ same inner ticket"
+			// Inner txns do not run in the open ledger, so both batches go into
+			// it. When the ledger is built only the first batch's inner txns
+			// apply; the other batch still goes into the ledger and pays its fee.
+			env := newBatchEnvWithCleanup(t, cleanup)
+			env.EnableOpenLedgerReplay()
+
+			alice := jtx.NewAccount("alice")
+			bob := jtx.NewAccount("bob")
+			carol := jtx.NewAccount("carol")
+			env.Fund(alice, bob, carol)
+			env.Close()
+
+			aliceTicketSeq := env.CreateTickets(alice, 10)
+			env.Close()
+
+			aliceSeq := env.Seq(alice)
+			carolSeq := env.Seq(carol)
+			batchFee := CalcBatchFeeFromEnv(env, 1, 2)
+			aliceBatch := NewBatchBuilder(alice, aliceSeq, batchFee, batchtx.BatchFlagAllOrNothing).
+				AddInnerTx(MakeInnerPaymentXRPWithTicket(alice, bob, 1, aliceTicketSeq)).
+				AddInnerTx(MakeInnerPaymentXRP(bob, alice, 2, env.Seq(bob))).
+				AddSigner(bob).
+				MustBuild()
+			jtx.RequireTxSuccess(t, env.Submit(aliceBatch))
+			carolBatch := NewBatchBuilder(carol, carolSeq, batchFee, batchtx.BatchFlagAllOrNothing).
+				AddInnerTx(MakeInnerPaymentXRPWithTicket(alice, carol, 3, aliceTicketSeq)).
+				AddInnerTx(MakeInnerPaymentXRP(carol, alice, 4, carolSeq+1)).
+				AddSigner(alice).
+				MustBuild()
+			jtx.RequireTxSuccess(t, env.Submit(carolBatch))
+			env.Close()
+
+			// Both batches and the two inner txns of one batch.
+			closed := env.LastClosedLedger()
+			require.Equal(t, uint32(4), closed.TxCount())
+			for _, batch := range []*batchtx.Batch{aliceBatch, carolBatch} {
+				batchID, err := tx.ComputeTransactionHash(batch)
+				require.NoError(t, err)
+				stored, found, err := closed.GetTransaction(batchID)
+				require.NoError(t, err)
+				require.True(t, found)
+				_, meta, err := tx.SplitTxWithMetaBlobStrict(stored)
+				require.NoError(t, err)
+				decodedMeta, err := binarycodec.DecodeBytes(meta)
+				require.NoError(t, err)
+				require.Equal(t, ter.TesSUCCESS.String(), decodedMeta["TransactionResult"])
+			}
+
+			// Both outer txns consumed their Sequence.
+			require.Equal(t, aliceSeq+1, env.Seq(alice))
+			require.GreaterOrEqual(t, env.Seq(carol), carolSeq+1)
+		})
+	}
 }
 
 func TestBatchTxQueue(t *testing.T) {
@@ -317,11 +384,88 @@ func TestBatchTxQueue(t *testing.T) {
 			MustBuild()
 		result := env.Submit(batch)
 		jtx.RequireTxSuccess(t, result)
-		checkMetrics(t, env, 0, nil, 3, 2)
+		checkMetrics(t, env, 0, nil, 5, 2)
 
 		result = env.Submit(makeNoopWithFee(carol, env.BaseFee()))
 		jtx.RequireTxFail(t, result, "terQUEUED")
-		checkMetrics(t, env, 1, nil, 3, 2)
+		checkMetrics(t, env, 1, nil, 5, 2)
+	})
+
+	t.Run("tfOnlyOne batch counts its declared inner txns", func(t *testing.T) {
+		cfg := makeSmallQueueConfig(2)
+		env := jtx.NewTestEnvWithTxQ(t, cfg)
+		env.EnableFeatureNow("BatchV1_1")
+
+		alice := jtx.NewAccount("alice")
+		bob := jtx.NewAccount("bob")
+		carol := jtx.NewAccount("carol")
+
+		env.FundAmountNoRipple(alice, uint64(jtx.XRP(10000)))
+		env.FundAmountNoRipple(bob, uint64(jtx.XRP(10000)))
+		env.Close()
+		env.FundAmountNoRipple(carol, uint64(jtx.XRP(10000)))
+		env.Close()
+
+		env.Noop(alice)
+		env.Noop(alice)
+		checkMetrics(t, env, 0, nil, 2, 2)
+
+		aliceSeq := env.Seq(alice)
+		bobSeq := env.Seq(bob)
+		batchFee := CalcBatchFeeFromEnv(env, 1, 2)
+
+		batch := NewBatchBuilder(alice, aliceSeq, batchFee, batchtx.BatchFlagOnlyOne).
+			AddInnerTx(MakeInnerPaymentXRP(alice, bob, 10, aliceSeq+1)).
+			AddInnerTx(MakeInnerPaymentXRP(bob, alice, 5, bobSeq)).
+			AddSigner(bob).
+			MustBuild()
+		jtx.RequireTxSuccess(t, env.Submit(batch))
+		checkMetrics(t, env, 0, nil, 5, 2)
+
+		result := env.Submit(makeNoopWithFee(carol, env.BaseFee()))
+		jtx.RequireTxFail(t, result, "terQUEUED")
+		checkMetrics(t, env, 1, nil, 5, 2)
+	})
+
+	t.Run("inner txns count in the open ledger even if not applied at close", func(t *testing.T) {
+		cfg := makeSmallQueueConfig(1000)
+		env := jtx.NewTestEnvWithTxQ(t, cfg)
+		env.EnableFeatureNow("BatchV1_1")
+
+		alice := jtx.NewAccount("alice")
+		bob := jtx.NewAccount("bob")
+		env.FundAmountNoRipple(alice, uint64(jtx.XRP(10000)))
+		env.FundAmountNoRipple(bob, uint64(jtx.XRP(10000)))
+		env.Close()
+
+		aliceSeq := env.Seq(alice)
+		batchFee := CalcBatchFeeFromEnv(env, 0, 2)
+		batch := NewBatchBuilder(alice, aliceSeq, batchFee, batchtx.BatchFlagAllOrNothing).
+			AddInnerTx(MakeInnerPaymentXRP(alice, bob, 1, aliceSeq+1)).
+			AddInnerTx(MakeInnerPaymentXRP(alice, bob, 100000, aliceSeq+2)).
+			MustBuild()
+		jtx.RequireTxSuccess(t, env.Submit(batch))
+		require.Equal(t, uint32(3), env.TxInLedger())
+
+		snapshot, err := env.Ledger().MutableSnapshot()
+		require.NoError(t, err)
+		adapter := openledger.NewTxqAdapter(snapshot, openledger.ApplyConfig{
+			BaseFee:          env.BaseFee(),
+			ReserveBase:      env.ReserveBase(),
+			ReserveIncrement: env.ReserveIncrement(),
+			LedgerSequence:   env.LedgerSeq(),
+			Rules:            env.Rules(),
+		})
+		simulated := makeNoopWithFee(bob, env.BaseFee())
+		simulated.SetSequence(env.Seq(bob))
+		result, applied := adapter.ApplyTransactionWithFlags(simulated, tx.TapDRY_RUN)
+		require.Equal(t, ter.TesSUCCESS, result)
+		require.False(t, applied)
+		require.NotNil(t, adapter.LastApplyResult().Metadata)
+		require.Equal(t, uint32(3), adapter.LastApplyResult().Metadata.TransactionIndex)
+
+		env.Close()
+		require.Equal(t, uint32(1), env.LastClosedLedger().TxCount())
 	})
 
 	t.Run("batch behind queued sequence chain is rejected", func(t *testing.T) {

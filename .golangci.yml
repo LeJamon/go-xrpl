@@ -40,6 +40,26 @@ linters:
           deny:
             - pkg: github.com/LeJamon/go-xrpl/internal
               desc: "public packages must not import internal/ — keep the exported API self-contained"
+        consensus-engine-no-ledger:
+          list-mode: lax
+          files:
+            - "**/internal/consensus/rcl/**"
+            - "**/internal/consensus/csf/**"
+          deny:
+            - pkg: github.com/LeJamon/go-xrpl/internal/ledger
+              desc: "the consensus engine must not depend on the ledger service — wire it in internal/consensus/adaptor"
+        rpc-no-ledger-service:
+          list-mode: lax
+          files:
+            - "**/internal/rpc/**"
+            - "**/internal/grpc/**"
+            - "**/internal/ledger/query/**"
+            - "!$test"
+          allow:
+            - github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr
+          deny:
+            - pkg: github.com/LeJamon/go-xrpl/internal/ledger/service
+              desc: "wire the ledger service in internal/node through the consumer interface"
     staticcheck:
       checks:
         - -QF1*

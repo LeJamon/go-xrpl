@@ -28,6 +28,10 @@ type ConfidentialMPTSend struct {
 
 func (c *ConfidentialMPTSend) TxType() tx.Type { return tx.TypeConfidentialMPTSend }
 
+func (c *ConfidentialMPTSend) hasDestination() bool {
+	return c.FieldPresent("Destination", c.Destination != "")
+}
+
 func (c *ConfidentialMPTSend) GetFlagsMask(*amendment.Rules) uint32 { return tx.TfUniversalMask }
 
 func (c *ConfidentialMPTSend) RequiredAmendments() [][32]byte {
@@ -70,7 +74,7 @@ func (c *ConfidentialMPTSend) validate(rules *amendment.Rules) error {
 		return ter.Errorf(ter.TemINVALID, "invalid MPTokenIssuanceID")
 	}
 	accountID, accountErr := state.DecodeAccountID(c.Account)
-	destinationID, destinationErr := state.DecodeAccountID(c.Destination)
+	destinationID, destinationErr := tx.DecodeAccountIDField(c.Destination, c.hasDestination())
 	if accountErr != nil || destinationErr != nil {
 		return ter.Errorf(ter.TemMALFORMED, "invalid send account")
 	}
@@ -122,7 +126,7 @@ func (c *ConfidentialMPTSend) Preclaim(view tx.ReadOnlyLedgerView, config tx.Eng
 	if senderAccount == nil {
 		return ter.TerNO_ACCOUNT
 	}
-	destinationID, err := state.DecodeAccountID(c.Destination)
+	destinationID, err := tx.DecodeAccountIDField(c.Destination, c.hasDestination())
 	if err != nil {
 		return ter.TemMALFORMED
 	}
@@ -167,6 +171,9 @@ func (c *ConfidentialMPTSend) Preclaim(view tx.ReadOnlyLedgerView, config tx.Eng
 		return result
 	}
 	if len(destinationToken.HolderEncryptionKey) == 0 || len(destinationToken.ConfidentialBalanceInbox) == 0 || len(destinationToken.IssuerEncryptedBalance) == 0 {
+		return ter.TecNO_PERMISSION
+	}
+	if rotationEnabled(view.Rules()) && (!mirrorsCurrent(issuance, senderToken) || !mirrorsCurrent(issuance, destinationToken)) {
 		return ter.TecNO_PERMISSION
 	}
 	if requiresAuditor && (len(senderToken.AuditorEncryptedBalance) == 0 || len(destinationToken.AuditorEncryptedBalance) == 0) {
@@ -230,7 +237,7 @@ func (c *ConfidentialMPTSend) Preclaim(view tx.ReadOnlyLedgerView, config tx.Eng
 
 func (c *ConfidentialMPTSend) Apply(ctx *tx.ApplyContext) ter.Result {
 	id, _ := parseConfidentialID(c.MPTokenIssuanceID)
-	destinationID, _ := state.DecodeAccountID(c.Destination)
+	destinationID, _ := tx.DecodeAccountIDField(c.Destination, c.hasDestination())
 	issuance, _, result := mptutil.ReadIssuance(ctx.View, id)
 	if result != ter.TesSUCCESS {
 		return ter.TecINTERNAL

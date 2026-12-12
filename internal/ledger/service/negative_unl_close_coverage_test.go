@@ -141,7 +141,7 @@ func TestAcceptLedger_FlagLedgerWithTxAppliesNegativeUNL(t *testing.T) {
 	assertFlagLedgerTransitioned(t, svc, validator)
 
 	// The carried transaction must also have applied in the flag-ledger build.
-	if _, err := svc.GetAccountInfo(context.Background(), alice.Address, "current"); err != nil {
+	if _, err := accountInfo(context.Background(), svc, alice.Address, "current"); err != nil {
 		t.Errorf("alice account not created by the flag-ledger payment: %v", err)
 	}
 }

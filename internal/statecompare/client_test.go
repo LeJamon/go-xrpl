@@ -49,7 +49,7 @@ func (s *memoryBlobStore) open(ctx context.Context, key string) (*blobObject, er
 	s.opens++
 	data, ok := s.objects[key]
 	if !ok {
-		return nil, errNotFound
+		return nil, ErrNotFound
 	}
 	return &blobObject{ReadCloser: io.NopCloser(bytes.NewReader(data)), size: int64(len(data))}, nil
 }
@@ -331,7 +331,15 @@ func TestValidateCanonicalTransactionAllowsOverCapAndKeepsMetadataStrict(t *test
 		t.Fatal("zero-fee fixture did not contain a native zero amount")
 	}
 
-	meta, err := binarycodec.EncodeBytes(map[string]any{"TransactionIndex": uint32(0)})
+	price := binarytypes.RawXRPAmount{Drops: uint64(binarytypes.MaxDrops) + 1}
+	created := map[string]any{
+		"LedgerEntryType": "NFTokenOffer",
+		"NewFields":       map[string]any{"Amount": price},
+	}
+	meta, err := binarycodec.EncodeDecodedFields(map[string]any{
+		"TransactionIndex": uint32(0),
+		"AffectedNodes":    []any{map[string]any{"CreatedNode": created}},
+	})
 	if err != nil {
 		t.Fatalf("encode metadata: %v", err)
 	}
@@ -347,7 +355,7 @@ func TestValidateCanonicalTransactionAllowsOverCapAndKeepsMetadataStrict(t *test
 
 	strictMeta, err := binarycodec.EncodeBytes(map[string]any{
 		"TransactionIndex": uint32(0),
-		"DeliveredAmount":  binarytypes.RawXRPAmount{Drops: uint64(binarytypes.MaxDrops) + 1},
+		"DeliveredAmount":  price,
 	})
 	if err != nil {
 		t.Fatalf("encode over-cap metadata: %v", err)
@@ -361,11 +369,11 @@ func TestValidateCanonicalTransactionAllowsOverCapAndKeepsMetadataStrict(t *test
 
 func TestValidateLedgerHeaderRejectsMismatch(t *testing.T) {
 	snapshot, packData := ledgerFixture(t)
-	pack, err := indexLedgerPack(packData)
+	pack, err := indexLedgerPackContext(context.Background(), packData)
 	if err != nil {
 		t.Fatal(err)
 	}
-	record, err := pack.readLedgerAt(packEnvelopeLen, snapshot.TransactionCount)
+	record, err := pack.readLedgerAtContext(context.Background(), packEnvelopeLen, snapshot.TransactionCount)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -466,6 +474,7 @@ func TestValidateRangeMaxUint32(t *testing.T) {
 
 func TestSQLManifestSnapshotLoadsTrustMetadata(t *testing.T) {
 	hash := bytes.Repeat([]byte{7}, 32)
+	resolution := int64(10)
 	row := scannerFunc(func(dest ...any) error {
 		*(dest[0].(*int64)) = 25
 		for _, i := range []int{1, 2, 3, 4} {
@@ -473,7 +482,7 @@ func TestSQLManifestSnapshotLoadsTrustMetadata(t *testing.T) {
 		}
 		*(dest[5].(*uint64)) = 100
 		*(dest[6].(*int64)) = 200
-		*(dest[7].(*int64)) = 10
+		*(dest[7].(*int64)) = resolution
 		*(dest[8].(*int64)) = 1
 		*(dest[9].(*int64)) = 2
 		*(dest[10].(*sql.NullString)) = sql.NullString{String: "ledger/0.pack", Valid: true}
@@ -487,6 +496,11 @@ func TestSQLManifestSnapshotLoadsTrustMetadata(t *testing.T) {
 	}
 	if snapshot.TransactionCount != 2 || snapshot.blobKey != "ledger/0.pack" || snapshot.blobOffset != packEnvelopeLen || !snapshot.hasBlob {
 		t.Fatalf("snapshot trust metadata not loaded: %+v", snapshot)
+	}
+	for _, resolution = range []int64{0, 15, 255, 1<<32 + 10} {
+		if _, err := manifest.snapshot(context.Background(), 25); err == nil {
+			t.Errorf("accepted close time resolution %d", resolution)
+		}
 	}
 }
 

@@ -1,12 +1,11 @@
 package handlers
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"strings"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
+	"github.com/LeJamon/go-xrpl/protocol"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
@@ -42,7 +41,7 @@ func (m *TxHistoryMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 	// Build transactions array with deserialized JSON
 	txs := make([]any, len(result.Transactions))
 	for i, tx := range result.Transactions {
-		hashStr := strings.ToUpper(hex.EncodeToString(tx.Hash[:]))
+		hashStr := protocol.UpperHex(tx.Hash[:])
 		// Decode to full JSON
 		decoded, err := decodeTransactionBinaryObject(tx.TxBlob)
 		if err != nil {

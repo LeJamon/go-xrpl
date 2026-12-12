@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -18,16 +17,15 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
-	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/ledger/localtxs"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/replayfault"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	txengine "github.com/LeJamon/go-xrpl/internal/tx/engine"
 	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
-	"github.com/LeJamon/go-xrpl/internal/tx/sign"
 	"github.com/LeJamon/go-xrpl/internal/txq"
 	"github.com/LeJamon/go-xrpl/keylet"
 	xrpllog "github.com/LeJamon/go-xrpl/log"
@@ -110,6 +108,9 @@ type Config struct {
 	// LedgerCacheSize bounds both recent ledger history and persisted-ledger lookups.
 	// Zero selects config.DefaultLedgerCacheSize.
 	LedgerCacheSize uint32
+	// LocalLoadFeeUpdates controls whether the node's load manager changes the
+	// local fee factor between ledger closes. Nil preserves the enabled default.
+	LocalLoadFeeUpdates *bool
 
 	// NetworkID is the network identifier for this node.
 	// Legacy networks (ID <= 1024) reject transactions that include NetworkID.
@@ -123,7 +124,8 @@ type Config struct {
 	// NodeStore is the persistent storage for ledger nodes (optional, nil for in-memory only)
 	NodeStore nodestore.Database
 
-	// SHAMapFamily loads and stores state and transaction tree nodes.
+	// SHAMapFamily loads and stores state and transaction tree nodes. When NodeStore is set,
+	// its Sync must cover writes made by the family, including snapshot flushes.
 	SHAMapFamily shamap.Family
 	// FastLoad restores the newest complete persisted ledger at startup.
 	FastLoad bool
@@ -190,7 +192,7 @@ func (m *ingressMetrics) snapshot() IngressMetricsSnapshot {
 // Service manages the ledger lifecycle
 type Service struct {
 	replayRepairTarget *ledger.Ledger
-	replayAuthenticate func(header.LedgerHeader) bool
+	replayHooks        ReplayHooks
 	replayAcquiredHash [32]byte
 	replayFaults       *replayfault.Store
 	replayVerifiedHash [32]byte
@@ -200,7 +202,6 @@ type Service struct {
 	// recovery cannot outlive the service.
 	replayRecoveryCancel context.CancelFunc
 	replayRepairParent   *ledger.Ledger
-	replayAcquireParent  func(uint32, [32]byte) error
 	lifecycleMu          sync.Mutex
 	lifecycleState       serviceLifecycleState
 	// lifecycleCtx is canceled as soon as Stop begins so detached work that is
@@ -257,7 +258,7 @@ type Service struct {
 	configuredFees drops.Fees
 
 	// NodeStore for persistent storage (nil if in-memory only)
-	nodeStore    nodestore.Database
+	nodeStore    *boundNodeStore
 	shamapFamily shamap.Family
 
 	// replayProofMu protects the bounded in-memory certificates used by
@@ -375,7 +376,8 @@ type Service struct {
 	// and SubmitOpenLedgerTx(local=true) push each parse-valid transaction in;
 	// Accept replays the pool onto every rebuilt open view until each entry
 	// applies or ages out, with stale entries swept on the validated path.
-	localTxs *localtxs.LocalTxs
+	localTxs         *localtxs.LocalTxs
+	heldTransactions heldTransactions
 
 	// txRelay re-broadcasts a recovered tx blob to peers, threaded into
 	// OpenLedger.Accept's relay callback so post-LCL replayed txs re-propagate.
@@ -396,7 +398,7 @@ type Service struct {
 	relayTxCacheStructureReserved bool
 
 	// feeTrack is the local LoadFeeTrack mirror, always non-nil. Drivers:
-	//   - Raise/LowerLocalFee: per ledger close via tickLoadFeeLocked.
+	//   - Raise/LowerLocalFee: once per load-manager tick.
 	//   - SetRemoteFee: after validated-ledger promotion, median of trusted LoadFees.
 	//   - SetClusterFee: from the Overlay's TMCluster ingress.
 	feeTrack *feetrack.LoadFeeTrack
@@ -572,6 +574,10 @@ func New(cfg Config) (*Service, error) {
 			appconfig.MinLedgerCacheSize, appconfig.MaxLedgerCacheSize, cfg.LedgerCacheSize)
 	}
 
+	if family, ok := cfg.SHAMapFamily.(nodeStoreFamily); ok && cfg.NodeStore != nil && !family.UsesDatabase(cfg.NodeStore) {
+		return nil, errors.New("invalid ledger service configuration: SHAMap family is not backed by the configured node store")
+	}
+
 	logger := cfg.Logger
 	if logger == nil {
 		logger = xrpllog.Discard()
@@ -608,7 +614,7 @@ func New(cfg Config) (*Service, error) {
 		config:         cfg,
 		logger:         logger.Named(xrpllog.PartitionLedger),
 		configuredFees: configuredFees,
-		nodeStore:      cfg.NodeStore,
+		nodeStore:      bindNodeStore(cfg.NodeStore),
 		shamapFamily:   cfg.SHAMapFamily,
 		relationalDB:   cfg.RelationalDB,
 		amendmentTable: cfg.Table,
@@ -621,15 +627,17 @@ func New(cfg Config) (*Service, error) {
 			publicationErrors:     make(chan error, 1),
 		},
 		historyComponent: historyComponent{
-			ledgerHistory:        make(map[uint32]*ledger.Ledger),
-			ledgerByHash:         make(map[[32]byte]uint32),
-			persistedLedgers:     make(map[[32]byte]*ledger.Ledger),
-			txIndex:              make(map[[32]byte]uint32),
-			txPositionIndex:      make(map[[32]byte]uint32),
-			completedLedgers:     newCompleteLedgerSet(),
-			completeLedgerHashes: make(map[uint32][32]byte),
-			completeLedgerTokens: make(map[uint32]uint64),
-			sweepInterval:        sweepInterval,
+			ledgerHistory:          make(map[uint32]*ledger.Ledger),
+			ledgerByHash:           make(map[[32]byte]uint32),
+			persistedLedgers:       make(map[[32]byte]*ledger.Ledger),
+			txIndex:                make(map[[32]byte]uint32),
+			txPositionIndex:        make(map[[32]byte]uint32),
+			txHashesBySeq:          make(map[uint32][][32]byte),
+			completedLedgers:       newCompleteLedgerSet(),
+			completeLedgerHashes:   make(map[uint32][32]byte),
+			completeLedgerTokens:   make(map[uint32]uint64),
+			failedValidatedLedgers: make(map[uint32]*ledger.Ledger),
+			sweepInterval:          sweepInterval,
 		},
 		pendingValidation:    make(map[[32]byte]*LedgerAcceptedEvent),
 		validationCandidates: make(map[uint32]*ledger.Ledger),
@@ -718,8 +726,10 @@ func (s *Service) SetAmendmentVote(ctx context.Context, id [32]byte, vetoed bool
 	if s.relationalDB == nil || s.relationalDB.Amendment() == nil {
 		return nil
 	}
-	name := ""
-	if f := amendment.FeatureByID(id); f != nil {
+	// Persist the name rippled's table holds: a supported amendment's own, or
+	// the one recorded when a vote added it.
+	name, _ := s.amendmentTable.EntryName(id)
+	if f := amendment.FeatureByID(id); f != nil && f.IsSupported() {
 		name = f.Name
 	}
 	return s.relationalDB.Amendment().SaveAmendmentVote(ctx, relationaldb.AmendmentVoteRecord{
@@ -805,12 +815,11 @@ func (s *Service) Start() (err error) {
 		return fmt.Errorf("failed to create genesis ledger: %w", err)
 	}
 
-	// Fees are read dynamically from the FeeSettings SLE by readFeesFromLedger.
 	genesisLedger, err := ledger.FromGenesis(
 		genesisResult.Header,
 		genesisResult.StateMap,
 		genesisResult.TxMap,
-		drops.Fees{},
+		s.configuredFees,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to construct genesis ledger: %w", err)
@@ -860,9 +869,7 @@ func (s *Service) Start() (err error) {
 	}
 	if selection.validate && !selection.loaded {
 		// Starting a new chain can replace a previous initial ledger at the same sequence.
-		token := s.beginValidatedPersistence(selection.ledger.Sequence(), selection.ledger.Hash())
-		if err := s.persistValidatedLedgerAtToken(context.Background(), selection.ledger, true, token,
-			true, nil, s.replayPersistenceProof(selection.ledger.Header())); err != nil {
+		if err := s.persistLedger(context.Background(), selection.ledger, true, true); err != nil {
 			return fmt.Errorf("persist initial ledger: %w", err)
 		}
 	}
@@ -976,10 +983,13 @@ func (c *closedLedgerCtx) GetTransactionCount() uint32 {
 }
 
 func (c *closedLedgerCtx) feeConfig() tx.EngineConfig {
+	fees := c.ledger.Fees()
 	return tx.EngineConfig{
 		BaseFee:          c.baseFee,
 		ReserveBase:      c.reserveBase,
 		ReserveIncrement: c.reserveIncrement,
+		SmartEscrow:      fees.SmartEscrow,
+		SmartEscrowSet:   fees.SmartEscrowSet,
 		LedgerSequence:   c.ledger.Sequence(),
 		ParentCloseTime:  protocol.ToRippleTime(c.ledger.ParentCloseTime()),
 		ParentHash:       c.ledger.ParentHash(),
@@ -994,43 +1004,8 @@ func (c *closedLedgerCtx) GetTransactionFeeLevels() []txq.FeeLevel {
 	if c.feeLevels != nil {
 		return c.feeLevels
 	}
-	levels := make([]txq.FeeLevel, 0, c.ledger.TxCount())
-	config := c.feeConfig()
-	_ = c.ledger.ForEachTransaction(func(hash [32]byte, data []byte) bool {
-		raw, _, err := tx.SplitTxWithMetaBlob(data)
-		if err != nil {
-			return true
-		}
-		parsed, err := c.feeTransaction(hash, raw)
-		if err != nil {
-			return true
-		}
-		common := parsed.GetCommon()
-		if common == nil {
-			return true
-		}
-		fee, err := strconv.ParseUint(common.Fee, 10, 64)
-		if err != nil {
-			return true
-		}
-		baseFee, err := sign.CalculateBaseFee(parsed, c.ledger, config)
-		if err != nil {
-			return true
-		}
-		defaultBaseFee := sign.CalculateDefaultBaseFee(parsed, config)
-		levels = append(levels, txq.ToFeeLevelWithDefaultBaseFee(fee, baseFee, defaultBaseFee))
-		return true
-	})
+	levels, _ := txq.CollectFeeLevels(c.ledger, c.feeConfig(), c.transactions)
 	return levels
-}
-
-func (c *closedLedgerCtx) feeTransaction(hash [32]byte, raw []byte) (tx.Transaction, error) {
-	if parsed := c.transactions[hash]; parsed != nil && bytes.Equal(parsed.GetRawBytes(), raw) {
-		if matches, err := tx.CurrentFieldsMatchRaw(parsed); err == nil && matches {
-			return parsed, nil
-		}
-	}
-	return tx.ParseFromBinary(raw)
 }
 
 // The consensus builder owns these transactions until this call returns. Only
@@ -1072,25 +1047,35 @@ func (s *Service) SetLastConsensusRoundTime(d time.Duration) {
 	s.mu.Unlock()
 }
 
-// tickLoadFeeLocked drives LoadFeeTrack raise/lower from the per-close heartbeat:
-// raise on overload, lower otherwise. With no JobQueue, "overload" is proxied by
-// TxQ fee escalation (open fee level above the reference level). server_info takes
-// max(loadFactorServer, feeEscalation) so the shared signal never double-counts.
+// TickLoadFee updates the local LoadFeeTrack factor from the current overload
+// signal. The node load manager calls this once per second; it is deliberately
+// independent of ledger-close cadence. With no JobQueue, overload is proxied by
+// TxQ fee escalation (open fee level above the reference level).
+func (s *Service) TickLoadFee() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tickLoadFeeLocked()
+}
+
 // Caller must hold s.mu.
 func (s *Service) tickLoadFeeLocked() {
-	if s.feeTrack == nil || s.txQueue == nil {
+	if s.feeTrack == nil || s.txQueue == nil || !s.localLoadFeeUpdatesEnabled() {
 		return
 	}
 	current := s.currentOpenLedgerLocked()
 	if current == nil {
 		return
 	}
-	metrics := s.txQueue.Metrics(current.TxCount())
+	metrics := s.txQueue.Metrics(current.OpenTxCount())
 	if metrics.OpenLedgerFeeLevel > metrics.ReferenceFeeLevel {
 		s.feeTrack.RaiseLocalFee()
 	} else {
 		s.feeTrack.LowerLocalFee()
 	}
+}
+
+func (s *Service) localLoadFeeUpdatesEnabled() bool {
+	return s.config.LocalLoadFeeUpdates == nil || *s.config.LocalLoadFeeUpdates
 }
 
 // Standalone validates the closed ledger before preparing its successor, but
@@ -1301,9 +1286,8 @@ func (s *Service) TransactionRules() *amendment.Rules {
 // returns the per-tx classification (ResultFailure before Start).
 //
 // local=true (RPC-originated) pushes every parse-valid result into the LocalTxs
-// held pool so it survives LCL transitions until the sender's sequence advances
-// or it ages out. local=false (peer relay) doesn't pin the blob — the peer
-// manages its own resends.
+// pool so it survives LCL transitions until the sender's sequence advances or
+// it ages out. Peers share a separate bounded pool for authorized retries.
 func (s *Service) SubmitOpenLedgerTx(blob []byte, local bool) (openledger.Result, error) {
 	outcome, err := s.SubmitOpenLedgerTxDetailed(blob, local)
 	return outcome.Class, err
@@ -1325,6 +1309,9 @@ func (s *Service) LearnOpenLedgerTx(blob []byte) (openledger.SubmitOutcome, erro
 }
 
 func (s *Service) submitOpenLedgerTx(blob []byte, local bool, origin string) (openledger.SubmitOutcome, error) {
+	if origin != "held" {
+		defer s.retryReadyHeld()
+	}
 	failure := openledger.SubmitOutcome{Class: openledger.ResultFailure}
 	s.mu.RLock()
 	cfg, cfgErr := s.applyConfigLocked()
@@ -1354,6 +1341,7 @@ func (s *Service) submitOpenLedgerTx(blob []byte, local bool, origin string) (op
 // The first private attempt consumes Parsed; a stale publication retry reparses
 // Blob so prior attempt annotations cannot affect the next attempt.
 func (s *Service) SubmitOpenLedgerTxDetailedOwned(pending openledger.PendingTx, local bool) (openledger.SubmitOutcome, error) {
+	defer s.retryReadyHeld()
 	failure := openledger.SubmitOutcome{Class: openledger.ResultFailure}
 	s.mu.RLock()
 	cfg, cfgErr := s.applyConfigLocked()
@@ -1436,8 +1424,8 @@ func (s *Service) submitOpenLedgerPendingTx(
 				proposed: s.prepareProposedTransaction(attempt, attempt.Blob, outcome, current),
 			}
 		},
-		onCommit: func(current *ledger.Ledger, _ *txq.TxQ, localTxs *localtxs.LocalTxs, _ openledger.ApplyConfig, _ openledger.SubmitOutcome, data detachedIngressCommitData, committed openledger.PendingTx) {
-			if local && localTxs != nil && current != nil {
+		onCommit: func(current *ledger.Ledger, _ *txq.TxQ, localTxs *localtxs.LocalTxs, _ openledger.ApplyConfig, outcome openledger.SubmitOutcome, data detachedIngressCommitData, committed openledger.PendingTx) {
+			if local && localTxs != nil && current != nil && !outcome.Result.IsTem() {
 				localTxs.PushBack(current.Sequence(), committed)
 			}
 			s.enqueueProposedTransaction(data.proposed)
@@ -1526,36 +1514,6 @@ func (s *Service) OpenLedgerTxs() [][]byte {
 	return ov.CurrentTxs()
 }
 
-// OpenLedgerTxHashes returns the tx hashes in the persistent open view, driving
-// the periodic TMHaveTransactions announce. Allocates fresh each call. Nil
-// pre-Start.
-func (s *Service) OpenLedgerTxHashes() [][32]byte {
-	s.mu.RLock()
-	ov := s.openLedgerView
-	s.mu.RUnlock()
-	if ov == nil {
-		return nil
-	}
-	view := ov.Current()
-	if view == nil {
-		return nil
-	}
-	var hashes [][32]byte
-	_ = view.ForEachTransaction(func(hash [32]byte, data []byte) bool {
-		raw, _, err := tx.SplitTxWithMetaBlob(data)
-		if err != nil {
-			return true
-		}
-		parsed, err := tx.ParseFromBinary(raw)
-		if err != nil || parsed.GetCommon().GetFlags()&tx.TfInnerBatchTxn != 0 {
-			return true
-		}
-		hashes = append(hashes, hash)
-		return true
-	})
-	return hashes
-}
-
 // OpenLedgerHasTx reports whether the persistent open view contains
 // the tx hash. Used by peer-protocol HasTx replies.
 func (s *Service) OpenLedgerHasTx(hash [32]byte) (bool, error) {
@@ -1585,7 +1543,7 @@ func (s *Service) OpenLedgerGetTx(hash [32]byte) ([]byte, bool) {
 	if err != nil || !found {
 		return nil, false
 	}
-	raw, _, err := tx.SplitTxWithMetaBlob(data)
+	raw, err := tx.OpenLedgerTxBlob(hash, data)
 	if err != nil {
 		return nil, false
 	}
@@ -2339,6 +2297,21 @@ func (s *Service) SetMinimumOnlineFunc(fn func() uint32) {
 	s.minimumOnlineFunc = fn
 }
 
+// AdvanceMinimumOnlineFloor publishes a retention transition to persistence
+// before online deletion starts. Older queued saves and failed local-repair
+// owners are canceled or discarded while their node-store trees still exist.
+func (s *Service) AdvanceMinimumOnlineFloor(floor uint32) {
+	s.completeMu.RLock()
+	alreadyApplied := floor <= s.completeLedgerFloor
+	s.completeMu.RUnlock()
+	if alreadyApplied {
+		return
+	}
+	s.retentionWriteMu.Lock()
+	defer s.retentionWriteMu.Unlock()
+	s.clampCompleteLedgers(floor)
+}
+
 // IsStandalone returns true if running in standalone mode
 func (s *Service) IsStandalone() bool {
 	return s.config.Standalone
@@ -2360,7 +2333,7 @@ func (s *Service) TxQMetrics() txq.Metrics {
 	}
 	var txInLedger uint32
 	if current := s.currentOpenLedgerLocked(); current != nil {
-		txInLedger = current.TxCount()
+		txInLedger = current.OpenTxCount()
 	}
 	return s.txQueue.Metrics(txInLedger)
 }
@@ -2398,9 +2371,9 @@ func (s *Service) QueueAllTxs() []*txq.CandidateDetails {
 }
 
 // GetServerInfo returns basic server information
-func (s *Service) GetServerInfo() ServerInfo {
+func (s *Service) GetServerInfo() query.ServerInfo {
 	s.mu.RLock()
-	info := ServerInfo{
+	info := query.ServerInfo{
 		Standalone:         s.config.Standalone,
 		ServerState:        "full",
 		NeedsNetworkLedger: s.networkLedgerState == networkLedgerNeeded,
@@ -2424,6 +2397,11 @@ func (s *Service) GetServerInfo() ServerInfo {
 		info.ValidatedLedgerSeq = s.validatedLedger.Sequence()
 		info.ValidatedLedgerHash = s.validatedLedger.Hash()
 		info.ValidatedLedgerCloseTime = protocol.RippleSeconds(s.validatedLedger.CloseTime())
+		info.SelectedLedgerFees = s.validatedLedger.Fees()
+		info.SelectedLedgerSmartEscrow = s.validatedLedger.SmartEscrowFees()
+	} else if s.closedLedger != nil {
+		info.SelectedLedgerFees = s.closedLedger.Fees()
+		info.SelectedLedgerSmartEscrow = s.closedLedger.SmartEscrowFees()
 	}
 
 	serverStateFunc := s.serverStateFunc
@@ -2434,9 +2412,10 @@ func (s *Service) GetServerInfo() ServerInfo {
 		info.ServerState = serverStateFunc()
 	}
 	if minimumOnlineFunc != nil {
-		s.clampCompleteLedgers(minimumOnlineFunc())
+		s.AdvanceMinimumOnlineFloor(minimumOnlineFunc())
 	}
 	info.CompleteLedgers = s.completeLedgersString()
+	info.PersistFailures, info.LastFailedPersist = s.ValidatedPersistFailures()
 	if min, max, ok := s.validatedLedgerRange(); ok {
 		info.HaveValidatedRange = true
 		info.ValidatedRangeMin = min
@@ -2444,28 +2423,6 @@ func (s *Service) GetServerInfo() ServerInfo {
 	}
 
 	return info
-}
-
-// ServerInfo contains basic server status information
-type ServerInfo struct {
-	Standalone               bool
-	ServerState              string // "disconnected", "connected", "syncing", "tracking", "full"
-	NeedsNetworkLedger       bool
-	OpenLedgerSeq            uint32
-	ClosedLedgerSeq          uint32
-	ClosedLedgerHash         [32]byte
-	ClosedLedgerCloseTime    int64 // Ripple-epoch seconds
-	HaveValidated            bool  // mirrors rippled LedgerMaster::haveValidated()
-	ValidatedLedgerSeq       uint32
-	ValidatedLedgerHash      [32]byte
-	ValidatedLedgerCloseTime int64 // Ripple-epoch seconds
-	CompleteLedgers          string
-	HavePublished            bool
-	PublishedLedgerSeq       uint32
-	HaveValidatedRange       bool
-	ValidatedRangeMin        uint32
-	ValidatedRangeMax        uint32
-	NetworkID                uint32
 }
 
 // LedgerInfo contains information about a ledger

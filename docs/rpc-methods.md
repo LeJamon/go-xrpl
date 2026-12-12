@@ -52,7 +52,7 @@ Total: 75 methods.
 | `nft_buy_offers` | guest | none | 1, 2, 3 |
 | `nft_sell_offers` | guest | none | 1, 2, 3 |
 | `noripple_check` | guest | none | 1, 2, 3 |
-| `owner_info` | guest | current ledger | 1, 2, 3 |
+| `owner_info` | admin | current ledger | 1, 2, 3 |
 | `path_find` | guest | current ledger | 1, 2, 3 |
 | `peer_reservations_add` | admin | none | 1, 2, 3 |
 | `peer_reservations_del` | admin | none | 1, 2, 3 |

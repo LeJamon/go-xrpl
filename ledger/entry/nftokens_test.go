@@ -84,13 +84,16 @@ func TestNFTokenPageTypedCodecBounds(t *testing.T) {
 		}
 	}
 	page := nftCodecPage(t, 513, -1)
-	_, err := page.Encode()
-	if _, ok := binarycodec.AsArrayTooLargeError(err); !ok {
-		t.Fatalf("missing array-size error: %v", err)
+	got, err := page.Encode()
+	if err != nil {
+		t.Fatalf("typed encoder applied the JSON array cap: %v", err)
 	}
 	data, err := binarycodec.EncodeBytesTrusted(page.ToMap())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatal("typed encoding differs from generic encoding")
 	}
 	var decoded NFTokenPage
 	if err := decoded.Decode(data); err != nil {

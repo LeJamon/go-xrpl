@@ -70,9 +70,8 @@ func deleteAMMTrustLine(view tx.LedgerView, lineKey keylet.Keylet, rs *state.Rip
 		return ter.TecINTERNAL
 	}
 
-	zeroHash := [32]byte{}
-	ammLow := lowAccount.AMMID != zeroHash
-	ammHigh := highAccount.AMMID != zeroHash
+	ammLow := lowAccount.HasAMMID()
+	ammHigh := highAccount.HasAMMID()
 
 	// Can't both be AMM
 	if ammLow && ammHigh {

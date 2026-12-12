@@ -23,12 +23,13 @@ func makeStubLedger(t *testing.T, seq uint32, hash, parentHash [32]byte) *ledger
 	txRoot, err := txMap.Hash()
 	require.NoError(t, err)
 	hdr := header.LedgerHeader{
-		LedgerIndex: seq,
-		Hash:        hash,
-		ParentHash:  parentHash,
-		AccountHash: stateRoot,
-		TxHash:      txRoot,
-		Validated:   true,
+		CloseTimeResolution: 30,
+		LedgerIndex:         seq,
+		Hash:                hash,
+		ParentHash:          parentHash,
+		AccountHash:         stateRoot,
+		TxHash:              txRoot,
+		Validated:           true,
 	}
 	l, err := ledger.NewFromHeader(hdr, stateMap, txMap, drops.Fees{})
 	if err != nil {
@@ -202,9 +203,9 @@ func TestSwitchToPreferredLedger_FixMismatchPurgesTxIndex(t *testing.T) {
 	svc.ledgerHistory[ledB.Sequence()] = ledB
 	svc.ledgerHistory[ledC.Sequence()] = ledC
 	svc.closedLedger = ledC
-	svc.txIndex[txInB] = ledB.Sequence()
+	svc.indexTxLocked(txInB, ledB.Sequence())
 	svc.txPositionIndex[txInB] = 0
-	svc.txIndex[txInC] = ledC.Sequence()
+	svc.indexTxLocked(txInC, ledC.Sequence())
 	svc.txPositionIndex[txInC] = 0
 	svc.mu.Unlock()
 

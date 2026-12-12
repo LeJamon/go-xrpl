@@ -35,8 +35,9 @@ func (c *catchupReplayCoordinator) prepareLegacyTransactionReplay(ctx context.Co
 
 func (c *catchupReplayCoordinator) prepareLegacyReplay(ctx context.Context, result *acquisitionCompletionResult, parent *ledger.Ledger, rd *inbound.ReplayDelta) (err error) {
 	svc := c.adaptor.LedgerService()
+	recordPreparationFailure := true
 	defer func() {
-		if err != nil && ctx.Err() == nil && !errors.Is(err, inbound.ErrReplayMemory) {
+		if recordPreparationFailure && err != nil && ctx.Err() == nil && !errors.Is(err, inbound.ErrReplayMemory) {
 			svc.RecordReplayPreparationFailure(ctx, result.header, result.txMap, parent,
 				c.replayTargetAuthenticated(result.header), err)
 		}
@@ -82,7 +83,14 @@ func (c *catchupReplayCoordinator) prepareLegacyReplay(ctx context.Context, resu
 		}
 		defer rd.ReleaseMemory()
 	}
-	derived, err := svc.ApplyReplay(ctx, rd, c.adaptor.EngineConfigForReplay(parent), c.replayTargetAuthenticated(result.header))
+	cfg, err := svc.EngineConfigForReplay(ctx, parent)
+	if err != nil {
+		if !replayConfigStateError(err) {
+			recordPreparationFailure = false
+		}
+		return err
+	}
+	derived, err := svc.ApplyReplay(ctx, rd, cfg, c.replayTargetAuthenticated(result.header))
 	if err != nil {
 		return err
 	}
@@ -118,7 +126,7 @@ func (c *catchupReplayCoordinator) finishLegacyTransactionReplay(result *acquisi
 			c.requireReplayFullStateLocked(h.LedgerIndex, h.Hash)
 		}
 		c.startLedgerAcquisitionLegacyLocked(h.LedgerIndex, h.Hash, peerID)
-		c.acquisitionMu.Unlock()
+		c.unlockAcquisition()
 		return
 	}
 	if err := c.publishLegacyReplay(result.prepared, h); err != nil {
@@ -130,7 +138,7 @@ func (c *catchupReplayCoordinator) finishLegacyTransactionReplay(result *acquisi
 // handoff. There are no cold tree walks in publication.
 func (c *catchupReplayCoordinator) publishLegacyReplay(prepared *service.PreparedLedger, h header.LedgerHeader) error {
 	ctx := c.lifecycleContext()
-	if prepared == nil || c.stoppedForShutdown() || !c.lockReplayCommitContext(ctx) {
+	if prepared == nil || c.stoppedForShutdown() || !c.lockCommitContext(ctx) {
 		return context.Canceled
 	}
 	if c.stoppedForShutdown() {

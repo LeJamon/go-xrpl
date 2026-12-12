@@ -11,8 +11,8 @@ import (
 )
 
 func TestRouter_ActiveRoundRecoveryDefersPromotionAndHandoff(t *testing.T) {
-	svc := newTestLedgerService(t)
-	a, _ := newRecordingAdaptor(t, svc)
+	a := newTestAdaptor(t)
+	svc := a.ledgerService
 	a.SetOperatingMode(consensus.OpModeFull)
 	now := a.Now()
 	cfg := rcl.DefaultConfig()
@@ -21,7 +21,7 @@ func TestRouter_ActiveRoundRecoveryDefersPromotionAndHandoff(t *testing.T) {
 	e := rcl.NewEngine(a, cfg)
 	require.NoError(t, e.Start(t.Context()))
 	t.Cleanup(func() { require.NoError(t, e.Stop()) })
-	r := newTestRouter(e, a, nil)
+	r := newRouterFixture(t, withService(svc), withAdaptor(a), withEngine(e), withReplaySupport()).router
 	parent := svc.GetClosedLedger()
 	require.NoError(t, e.StartRound(consensus.RoundID{
 		Seq: parent.Sequence() + 1, ParentHash: consensus.LedgerID(parent.Hash()),
@@ -66,5 +66,5 @@ func TestRouter_ActiveRoundRecoveryDefersPromotionAndHandoff(t *testing.T) {
 		return closed != nil && closed.Hash() == child.Hash() &&
 			validated != nil && validated.Hash() == child.Hash() &&
 			e.Mode() == consensus.ModeSwitchedLedger
-	}, time.Second, 5*time.Millisecond)
+	}, progressTimeout, 5*time.Millisecond)
 }

@@ -21,10 +21,9 @@ func TestPendingFrozenPivotWaitsForConnectedPeerAfterCapacityDeferral(t *testing
 		{name: "alternative peer connects before status", peerID: 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, sender, svc := makeProvisionalWarmRouter(t)
-			c := r.catchupReplay
 			sessions := &testPeerSessions{connected: map[peermanagement.PeerID]bool{7: true}}
-			r.setPeerSessionView(sessions)
+			r, sender, svc := makeProvisionalWarmRouter(t, withPeerSessions(sessions))
+			c := r.catchupReplay
 			occupiedSeq := svc.GetClosedLedgerIndex() + maxForwardDeltaGap + 1
 			occupiedHash, targetHash := [32]byte{0xa1}, [32]byte{0xa2}
 			targetSeq := occupiedSeq + 2
@@ -46,7 +45,7 @@ func TestPendingFrozenPivotWaitsForConnectedPeerAfterCapacityDeferral(t *testing
 				r.maintenanceTick()
 				require.Empty(t, c.fetchTracker.Active())
 				require.Equal(t, generation, c.standardReplay.generation)
-				require.False(t, c.standardReplay.active)
+				require.False(t, c.standardReplay.isActive())
 				require.Equal(t, intent, c.pendingFrozenPivot)
 				require.False(t, c.catchupRetryBlocked(targetHash, time.Now()))
 			}
@@ -61,11 +60,11 @@ func TestPendingFrozenPivotWaitsForConnectedPeerAfterCapacityDeferral(t *testing
 			if tc.admitStatus {
 				trackCatchupPeer(r, tc.peerID, targetSeq, targetHash)
 			} else {
-				require.Empty(t, c.peerStates)
+				require.Empty(t, c.view.Peers())
 			}
 			r.maintenanceTick()
 
-			require.True(t, c.standardReplay.active)
+			require.True(t, c.standardReplay.isActive())
 			assert.Equal(t, generation+1, c.standardReplay.generation)
 			assert.Equal(t, targetHash, c.standardReplay.pivotHash)
 			assert.Empty(t, c.pendingFrozenPivot)
@@ -88,18 +87,19 @@ func TestHashOnlyConsensusAcquisitionUsesPeerWithoutAdmittedStatus(t *testing.T)
 		{name: "status awaiting corroboration", receiveStatus: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, _, sender, svc := makeRouter(t)
+			f := newRouterFixture(t, withReplaySupport(), withPeerSessions(&testPeerSessions{connected: map[peermanagement.PeerID]bool{7: true}}))
+			r, svc := f.router, f.svc
 			c := r.catchupReplay
-			r.setPeerSessionView(&testPeerSessions{connected: map[peermanagement.PeerID]bool{7: true}})
-			sender.acquisitionPeers = []uint64{7}
+			f.net.selectLedgerPeers = ledgerPeers(7)
 			r.handlePeerConnect(7)
 			hash := [32]byte{0xa4}
 			if tc.receiveStatus {
 				seq := svc.GetClosedLedgerIndex() + maxForwardDeltaGap + 1
 				r.handleMessage(statusChangeMessage(t, 7, seq, hash))
-				require.Contains(t, c.peerStatusCandidates, peermanagement.PeerID(7))
+				_, staged := c.view.candidate(7)
+				require.True(t, staged)
 			}
-			require.Empty(t, c.peerStates)
+			require.Empty(t, c.view.Peers())
 			require.NoError(t, c.requestConsensusLedger(consensus.LedgerID(hash)))
 
 			acquisition := c.fetchTracker.Find(hash)
@@ -108,17 +108,16 @@ func TestHashOnlyConsensusAcquisitionUsesPeerWithoutAdmittedStatus(t *testing.T)
 			assert.Zero(t, acquisition.Seq())
 			assert.Equal(t, hash, c.consensusRecovery.targetHash)
 			assert.Equal(t, hash, c.consensusRecovery.stepHash)
-			assert.False(t, c.standardReplay.active)
-			assert.Equal(t, []legacyBaseCall{{peerID: 7, hash: hash}}, sender.legacyCalls())
+			assert.False(t, c.standardReplay.isActive())
+			assert.Equal(t, []netCall{{method: "RequestLedgerBaseFromPeer", peer: 7, hash: hash}}, f.net.calls("RequestLedgerBaseFromPeer"))
 		})
 	}
 }
 
 func TestPendingFrozenPivotJoinsExistingAcquisitionWithoutPeers(t *testing.T) {
-	r, sender, svc := makeProvisionalWarmRouter(t)
-	c := r.catchupReplay
 	sessions := &testPeerSessions{connected: map[peermanagement.PeerID]bool{7: true}}
-	r.setPeerSessionView(sessions)
+	r, sender, svc := makeProvisionalWarmRouter(t, withPeerSessions(sessions))
+	c := r.catchupReplay
 	seq, hash := svc.GetClosedLedgerIndex()+maxForwardDeltaGap+1, [32]byte{0xa3}
 	c.startLedgerAcquisitionLegacy(seq, hash, 7)
 	existing := c.fetchTracker.Find(hash)
@@ -133,16 +132,16 @@ func TestPendingFrozenPivotJoinsExistingAcquisitionWithoutPeers(t *testing.T) {
 	require.True(t, c.retryPendingFrozenPivot())
 	assert.Same(t, existing, c.fetchTracker.Find(hash))
 	assert.Equal(t, generation+1, c.standardReplay.generation)
-	assert.True(t, c.standardReplay.active)
+	assert.True(t, c.standardReplay.isActive())
 	assert.Equal(t, hash, c.standardReplay.pivotHash)
 	assert.Empty(t, c.pendingFrozenPivot)
 	assert.Len(t, sender.legacyCalls(), 1)
 }
 
 func TestPendingFrozenPivotUsesCompleteLocalLedgerWithoutPeers(t *testing.T) {
-	r, _, sender, svc := makeRouter(t)
+	f := newRouterFixture(t, withReplaySupport(), withPeerSessions(&testPeerSessions{connected: make(map[peermanagement.PeerID]bool)}))
+	r, svc := f.router, f.svc
 	c := r.catchupReplay
-	r.setPeerSessionView(&testPeerSessions{connected: make(map[peermanagement.PeerID]bool)})
 	_, candidate, hash, seq := buildSuccessorAgainstParent(t, svc.GetClosedLedger())
 	storeRecoveryLedger(t, svc, candidate)
 	_, _, _, err := c.localReplayReplacementCandidate(seq, hash)
@@ -156,6 +155,6 @@ func TestPendingFrozenPivotUsesCompleteLocalLedgerWithoutPeers(t *testing.T) {
 	assert.Empty(t, c.pendingFrozenPivot)
 	assert.Empty(t, c.fetchTracker.Active())
 	assert.Equal(t, generation, c.standardReplay.generation)
-	assert.Empty(t, sender.legacyCalls())
-	assert.Empty(t, sender.replayCalls())
+	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
+	assert.Empty(t, f.net.calls("RequestReplayDelta"))
 }

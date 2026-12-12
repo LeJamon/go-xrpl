@@ -221,15 +221,6 @@ func TestPeer_InboundOutbound(t *testing.T) {
 	assert.False(t, outboundPeer.Inbound())
 }
 
-// TestPeerConfig tests peer configuration
-func TestPeerConfig(t *testing.T) {
-	cfg := DefaultPeerConfig()
-
-	// PeerTLSConfig is intentionally nil in the default — callers must
-	// supply CertPEM/KeyPEM derived from the local Identity.
-	assert.Nil(t, cfg.PeerTLSConfig)
-}
-
 // TestPeerConstants tests that constants have expected values
 func TestPeerConstants(t *testing.T) {
 	assert.Equal(t, 10*time.Second, DefaultConnectTimeout)
@@ -256,7 +247,7 @@ func TestPeerReadLoopSkipsUnknownMessage(t *testing.T) {
 		message.MessageType(9999),
 		malformedCompressed,
 		message.AlgorithmLZ4,
-		message.MaxMessageSize,
+		255,
 	))
 	unknownFrame, err := message.BuildWireMessage(message.MessageType(9998), unknownPayload)
 	require.NoError(t, err)
@@ -277,8 +268,7 @@ func TestPeerReadLoopSkipsUnknownMessage(t *testing.T) {
 	evt := <-events
 	assert.Equal(t, message.TypePing, evt.MessageType)
 	assert.Equal(t, knownPayload, evt.Payload)
-	assert.Zero(t, peer.BadDataCount())
-	assert.Zero(t, peer.consecutiveDecompressFailures.Load())
+	assert.Positive(t, peer.BadDataCount())
 
 	unknownStats := peer.traffic.Stats(CategoryUnknown)
 	assert.Zero(t, unknownStats.MessagesIn)
@@ -289,6 +279,33 @@ func TestPeerReadLoopSkipsUnknownMessage(t *testing.T) {
 		len(legacyFrame) +
 		message.HeaderSizeUncompressed + len(knownPayload)
 	assert.Equal(t, uint64(wantWireBytes), peer.metrics.recv.totalBytesSnapshot())
+}
+
+func TestPeerReadLoopStopsOnKnownCompressedDecodeFailure(t *testing.T) {
+	id, err := NewIdentity()
+	require.NoError(t, err)
+
+	events := make(chan Event, 1)
+	peer := NewPeer(PeerID(1), Endpoint{Host: "127.0.0.1", Port: 51235}, false, id, events)
+	peer.handshakeCfg.EnableCompression = true
+	peer.capabilities = NewPeerCapabilities()
+	peer.capabilities.Features.Enable(FeatureCompression)
+
+	malformed := rawTestWireMessage(
+		message.TypeManifests,
+		[]byte{0xff},
+		message.AlgorithmLZ4,
+		128,
+	)
+	following, err := message.BuildWireMessage(message.TypePing, []byte{0x08, 0x00})
+	require.NoError(t, err)
+	peer.bufReader = bufio.NewReader(bytes.NewReader(append(malformed, following...)))
+
+	err = peer.readLoop(context.Background())
+	require.ErrorIs(t, err, message.ErrDecompressFailed)
+	assert.Empty(t, events, "a following frame must not reach a handler")
+	assert.Positive(t, peer.BadDataCount(), "failed decompression is a malformed frame")
+	assert.Equal(t, uint64(len(malformed)), peer.metrics.recv.totalBytesSnapshot())
 }
 
 // TestEndpoint tests Endpoint type

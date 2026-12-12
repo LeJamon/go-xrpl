@@ -63,7 +63,9 @@ func (a *Adaptor) setOperatingModeLocked(mode consensus.OperatingMode) bool {
 	return true
 }
 
-// SetOnOperatingModeChange installs a callback for effective mode changes.
+// SetOnOperatingModeChange installs a callback for effective mode changes. A
+// setter because the subscriber (the RPC server-status publisher) is built
+// from the consensus components.
 func (a *Adaptor) SetOnOperatingModeChange(fn func(consensus.OperatingMode)) {
 	a.mu.Lock()
 	a.onModeChange = fn
@@ -142,8 +144,8 @@ func (a *Adaptor) OnConsensusReached(ledger consensus.Ledger, validations []*con
 	}
 
 	a.maybePromoteAfterConsensus(ledger)
-	if a.onLedgerBuilt != nil {
-		a.onLedgerBuilt(ledger.Seq(), [32]byte(ledger.ID()))
+	if a.events.ledgerBuilt != nil {
+		a.events.ledgerBuilt(ledger.Seq(), [32]byte(ledger.ID()))
 	}
 }
 
@@ -337,6 +339,7 @@ func (a *Adaptor) OnLedgerFullyValidated(ledgerID consensus.LedgerID, seq uint32
 
 	var hash [32]byte
 	copy(hash[:], ledgerID[:])
+	a.ledgerService.AuthenticateReplayFault(seq, hash)
 	if validated := a.ledgerService.GetValidatedLedger(); validated != nil {
 		tipSeq, tipHash := validated.Sequence(), validated.Hash()
 		startupConfirmation := (a.ledgerService.NeedsInitialSync() || a.ledgerService.IsFastLoadProvisional()) &&
@@ -345,8 +348,8 @@ func (a *Adaptor) OnLedgerFullyValidated(ledgerID consensus.LedgerID, seq uint32
 			return
 		}
 	}
-	if a.onLedgerFullyValidated != nil {
-		a.onLedgerFullyValidated(seq, hash)
+	if a.events.ledgerFullyValidated != nil {
+		a.events.ledgerFullyValidated(seq, hash)
 	}
 	startupConfirmation := a.ledgerService.NeedsInitialSync() ||
 		a.ledgerService.IsFastLoadProvisional()
@@ -558,8 +561,8 @@ func (a *Adaptor) emitLedgerSwitchedWithHistoryFloor(
 	}
 	id := ledger.ID()
 	parent := ledger.ParentID()
-	if switched && a.onLedgerSwitched != nil {
-		a.onLedgerSwitched(ledger.Seq(), [32]byte(id), [32]byte(parent), historyFloor)
+	if switched && a.events.ledgerSwitched != nil {
+		a.events.ledgerSwitched(ledger.Seq(), [32]byte(id), [32]byte(parent), historyFloor)
 	}
 	a.broadcastSwitchedLedger(ledger.Seq(), id[:], parent[:])
 	return nil

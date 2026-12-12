@@ -1,5 +1,14 @@
 // Package definitions contains XRPL binary codec field and type definitions.
+//
+// definitions.json is generated from the pinned rippled release's protocol
+// sources; do not edit it by hand. Regenerate it with
+//
+//	GOXRPL_ORACLE_DIR=/path/to/rippled go generate ./codec/binarycodec/definitions
 package definitions
+
+// Compile the generator without the runtime package that embeds its output.
+//
+//go:generate go test -run ^TestDefinitionsJSONGenerated$ field_instance.go oracle_parsers_test.go generated_test.go -args -update
 
 import (
 	_ "embed"
@@ -158,6 +167,14 @@ func validateEmbeddedLedgerEntryTypes(embedded map[string]int32) error {
 	return nil
 }
 
+// CreateFieldHeader creates a new field header.
+func (d *Definitions) CreateFieldHeader(tc, fc int32) FieldHeader {
+	return FieldHeader{
+		TypeCode:  tc,
+		FieldCode: fc,
+	}
+}
+
 func addFieldHeadersAndOrdinals() {
 	for k := range definitions.fields {
 		t, _ := definitions.TypeCode(definitions.fields[k].Type)
@@ -203,7 +220,9 @@ func initializePermissions() {
 	maps.Copy(definitions.delegatablePermissions, definitions.granularPermissions)
 
 	for txType, value := range definitions.transactionTypes {
-		definitions.delegatablePermissions[txType] = value + 1
+		if value >= 0 {
+			definitions.delegatablePermissions[txType] = value + 1
+		}
 	}
 }
 

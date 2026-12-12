@@ -222,6 +222,10 @@ func (d decodedLendingEntry) hash32(key string) ([32]byte, bool) {
 			value, err := model.GetVaultID()
 			return value, err == nil
 		}
+		if key == "DomainID" && model.HasDomainID() {
+			value, err := model.GetDomainID()
+			return value, err == nil
+		}
 	}
 	return [32]byte{}, false
 }
@@ -637,10 +641,15 @@ func checkValidLoanBrokerForTx(txn Transaction, entries []InvariantEntry, view R
 		after  []byte
 		key    [32]byte
 	}
+	type lineImage struct {
+		entry InvariantEntry
+		data  []byte
+	}
 	brokers := make(map[[32]byte]brokerState)
 	var unkeyedBrokers []brokerState
 	var deletedBrokers []brokerState
-	var lines, mpts [][]byte
+	var lines []lineImage
+	var mpts [][]byte
 	addBroker := func(id [32]byte) {
 		if _, ok := brokers[id]; !ok {
 			brokers[id] = brokerState{key: id}
@@ -698,7 +707,7 @@ func checkValidLoanBrokerForTx(txn Transaction, entries []InvariantEntry, view R
 				return violation
 			}
 		case entry.TypeRippleState:
-			lines = append(lines, data)
+			lines = append(lines, lineImage{entry: e, data: data})
 		case entry.TypeMPToken:
 			mpts = append(mpts, data)
 		}
@@ -781,8 +790,8 @@ func checkValidLoanBrokerForTx(txn Transaction, entries []InvariantEntry, view R
 		}
 		return nil
 	}
-	for _, data := range lines {
-		line, err := state.ParseRippleState(data)
+	for _, image := range lines {
+		line, err := image.entry.rippleState(image.data)
 		if err != nil {
 			return lendingViolation("ValidLoanBroker", fmt.Sprintf("could not decode RippleState: %v", err))
 		}
@@ -847,6 +856,19 @@ func checkValidLoanBrokerForTx(txn Transaction, entries []InvariantEntry, view R
 		}
 		if numFieldIsNegative(after, "CoverAvailable") {
 			return lendingViolation("ValidLoanBroker", "cover available is negative")
+		}
+		if rules.Enabled(amendment.FeatureLendingProtocolV1_2) {
+			flags := u32Field(after, "Flags")
+			domainID, hasDomainID := after.hash32("DomainID")
+			if hasDomainID && flags&entry.LsfLoanBrokerPrivate == 0 {
+				return lendingViolation("ValidLoanBroker", "DomainID is set on public LoanBroker")
+			}
+			if hasDomainID && domainID == ([32]byte{}) {
+				return lendingViolation("ValidLoanBroker", "LoanBroker DomainID must be non-zero")
+			}
+			if flags&^entry.LsfLoanBrokerPrivate != 0 {
+				return lendingViolation("ValidLoanBroker", "LoanBroker contains an unknown flag")
+			}
 		}
 		if beforeData != nil {
 			before, berr := decodeEntry(beforeData)

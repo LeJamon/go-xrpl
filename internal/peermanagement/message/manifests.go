@@ -7,7 +7,8 @@ import (
 )
 
 const (
-	MaxManifestBytes = 358
+	MaxManifestBytes           = 358
+	ManifestFrameTargetEntries = 100
 
 	ManifestFramingBytes = 8
 
@@ -23,6 +24,11 @@ const (
 	MaxConfiguredManifestPayload = 2 * MaxConfiguredManifestCount *
 		(MaxManifestBytes + ManifestFramingBytes)
 )
+
+func ManifestCount(payload []byte) (int, error) {
+	info, err := scanWirePayload(TypeManifests, payload, true)
+	return info.manifestCount, err
+}
 
 func MaximumManifestsMessageSize(trustedCount, untrustedCount int) int {
 	return (trustedCount + untrustedCount) * (MaxManifestBytes + ManifestFramingBytes)

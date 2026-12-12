@@ -84,11 +84,11 @@ func TestRouterTxSetLearningUsesSpeculativeMemoryWhilePersistenceIsHeld(t *testi
 	})
 	engine := &mockEngine{}
 	router := newTestRouter(engine, adaptor, nil)
-	router.MarkTxSetStillNeeded(consensus.TxSetID(setHash))
+	router.txSetAcquirer.StillNeeded(consensus.TxSetID(setHash))
 
 	// The complete set reaches consensus synchronously while the acquired leaf
 	// takes the tx-set learning route. That route must use the sibling account.
-	router.handleTxSetData(data, 7)
+	router.txSetAcquirer.HandleData(data, 7)
 	engine.mu.Lock()
 	require.Equal(t, []consensus.TxSetID{consensus.TxSetID(setHash)}, engine.txSets)
 	engine.mu.Unlock()

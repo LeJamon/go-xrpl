@@ -73,12 +73,6 @@ func (g *bootstrapGovernor) tryReserve() (*bootstrapLease, bool) {
 	return lease, true
 }
 
-func (g *bootstrapGovernor) activeCount() int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return len(g.active)
-}
-
 type bootstrapLease struct {
 	governor *bootstrapGovernor
 	released atomic.Bool

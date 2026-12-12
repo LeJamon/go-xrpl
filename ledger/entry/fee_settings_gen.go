@@ -6,6 +6,7 @@
 package entry
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -30,9 +31,13 @@ type FeeSettings struct {
 	BaseFeeDrops          any // Amount (XRP string | IOU map)
 	ReserveBaseDrops      any // Amount (XRP string | IOU map)
 	ReserveIncrementDrops any // Amount (XRP string | IOU map)
+	GasLimit              uint32
+	BytecodeSizeLimit     uint32
+	GasPrice              uint32
 	Flags                 uint32
 	PreviousTxnID         string // Hash256 (uppercase hex)
 	PreviousTxnLgrSeq     uint32
+	LedgerIndex           string // Hash256 (uppercase hex)
 	Sponsor               string // AccountID (base58)
 }
 
@@ -49,9 +54,13 @@ const (
 	feesettingsBitBaseFeeDrops
 	feesettingsBitReserveBaseDrops
 	feesettingsBitReserveIncrementDrops
+	feesettingsBitGasLimit
+	feesettingsBitBytecodeSizeLimit
+	feesettingsBitGasPrice
 	feesettingsBitFlags
 	feesettingsBitPreviousTxnID
 	feesettingsBitPreviousTxnLgrSeq
+	feesettingsBitLedgerIndex
 	feesettingsBitSponsor
 )
 
@@ -104,6 +113,27 @@ func (f *FeeSettings) SetReserveIncrementDrops(value any) {
 	f.present |= feesettingsBitReserveIncrementDrops
 }
 
+// SetGasLimit assigns GasLimit and updates its serialized presence.
+func (f *FeeSettings) SetGasLimit(value uint32) {
+	f.GasLimit = value
+	f.dirty = true
+	f.present |= feesettingsBitGasLimit
+}
+
+// SetBytecodeSizeLimit assigns BytecodeSizeLimit and updates its serialized presence.
+func (f *FeeSettings) SetBytecodeSizeLimit(value uint32) {
+	f.BytecodeSizeLimit = value
+	f.dirty = true
+	f.present |= feesettingsBitBytecodeSizeLimit
+}
+
+// SetGasPrice assigns GasPrice and updates its serialized presence.
+func (f *FeeSettings) SetGasPrice(value uint32) {
+	f.GasPrice = value
+	f.dirty = true
+	f.present |= feesettingsBitGasPrice
+}
+
 // SetFlags assigns Flags and updates its serialized presence.
 func (f *FeeSettings) SetFlags(value uint32) {
 	f.Flags = value
@@ -123,6 +153,13 @@ func (f *FeeSettings) SetPreviousTxnLgrSeq(value uint32) {
 	f.PreviousTxnLgrSeq = value
 	f.dirty = true
 	f.present |= feesettingsBitPreviousTxnLgrSeq
+}
+
+// SetLedgerIndex assigns LedgerIndex and updates its serialized presence.
+func (f *FeeSettings) SetLedgerIndex(value string) {
+	f.LedgerIndex = value
+	f.dirty = true
+	f.present |= feesettingsBitLedgerIndex
 }
 
 // SetSponsor assigns Sponsor and updates its serialized presence.
@@ -343,6 +380,90 @@ func (f *FeeSettings) SetReserveIncrementDropsValue(value AmountValue) error {
 	return nil
 }
 
+// HasGasLimit reports whether GasLimit is present.
+func (f *FeeSettings) HasGasLimit() bool {
+	return f != nil && f.present&feesettingsBitGasLimit != 0
+}
+
+// ClearGasLimit removes GasLimit from the serialized entry.
+func (f *FeeSettings) ClearGasLimit() {
+	if f == nil {
+		return
+	}
+	f.GasLimit = 0
+	f.present &^= feesettingsBitGasLimit
+	f.dirty = true
+}
+
+// GetGasLimit returns the typed UInt32 value.
+func (f *FeeSettings) GetGasLimit() (uint32, error) {
+	if f == nil {
+		return 0, nil
+	}
+	return f.GasLimit, nil
+}
+
+// SetGasLimitValue assigns a typed UInt32 value.
+func (f *FeeSettings) SetGasLimitValue(value uint32) {
+	f.SetGasLimit(value)
+}
+
+// HasBytecodeSizeLimit reports whether BytecodeSizeLimit is present.
+func (f *FeeSettings) HasBytecodeSizeLimit() bool {
+	return f != nil && f.present&feesettingsBitBytecodeSizeLimit != 0
+}
+
+// ClearBytecodeSizeLimit removes BytecodeSizeLimit from the serialized entry.
+func (f *FeeSettings) ClearBytecodeSizeLimit() {
+	if f == nil {
+		return
+	}
+	f.BytecodeSizeLimit = 0
+	f.present &^= feesettingsBitBytecodeSizeLimit
+	f.dirty = true
+}
+
+// GetBytecodeSizeLimit returns the typed UInt32 value.
+func (f *FeeSettings) GetBytecodeSizeLimit() (uint32, error) {
+	if f == nil {
+		return 0, nil
+	}
+	return f.BytecodeSizeLimit, nil
+}
+
+// SetBytecodeSizeLimitValue assigns a typed UInt32 value.
+func (f *FeeSettings) SetBytecodeSizeLimitValue(value uint32) {
+	f.SetBytecodeSizeLimit(value)
+}
+
+// HasGasPrice reports whether GasPrice is present.
+func (f *FeeSettings) HasGasPrice() bool {
+	return f != nil && f.present&feesettingsBitGasPrice != 0
+}
+
+// ClearGasPrice removes GasPrice from the serialized entry.
+func (f *FeeSettings) ClearGasPrice() {
+	if f == nil {
+		return
+	}
+	f.GasPrice = 0
+	f.present &^= feesettingsBitGasPrice
+	f.dirty = true
+}
+
+// GetGasPrice returns the typed UInt32 value.
+func (f *FeeSettings) GetGasPrice() (uint32, error) {
+	if f == nil {
+		return 0, nil
+	}
+	return f.GasPrice, nil
+}
+
+// SetGasPriceValue assigns a typed UInt32 value.
+func (f *FeeSettings) SetGasPriceValue(value uint32) {
+	f.SetGasPrice(value)
+}
+
 // HasFlags reports whether Flags is present.
 func (f *FeeSettings) HasFlags() bool {
 	return f != nil && f.present&feesettingsBitFlags != 0
@@ -418,6 +539,37 @@ func (f *FeeSettings) GetPreviousTxnLgrSeq() (uint32, error) {
 // SetPreviousTxnLgrSeqValue assigns a typed UInt32 value.
 func (f *FeeSettings) SetPreviousTxnLgrSeqValue(value uint32) {
 	f.SetPreviousTxnLgrSeq(value)
+}
+
+// HasLedgerIndex reports whether LedgerIndex is present.
+func (f *FeeSettings) HasLedgerIndex() bool {
+	return f != nil && f.present&feesettingsBitLedgerIndex != 0
+}
+
+// ClearLedgerIndex removes LedgerIndex from the serialized entry.
+func (f *FeeSettings) ClearLedgerIndex() {
+	if f == nil {
+		return
+	}
+	f.LedgerIndex = ""
+	f.present &^= feesettingsBitLedgerIndex
+	f.dirty = true
+}
+
+// GetLedgerIndex returns the typed 256-bit hash.
+func (f *FeeSettings) GetLedgerIndex() ([32]byte, error) {
+	var result [32]byte
+	if f == nil {
+		return result, nil
+	}
+	raw, err := hashValueFromString(f.LedgerIndex, "FeeSettings.LedgerIndex", 32)
+	copy(result[:], raw)
+	return result, err
+}
+
+// SetLedgerIndexValue assigns a typed 256-bit hash.
+func (f *FeeSettings) SetLedgerIndexValue(value [32]byte) {
+	f.SetLedgerIndex(hashValueToString(value[:]))
 }
 
 // HasSponsor reports whether Sponsor is present.
@@ -532,6 +684,15 @@ func (f *FeeSettings) decode(data []byte, legacy bool) error {
 			case 32:
 				f.ReserveIncrement = val
 				f.present |= feesettingsBitReserveIncrement
+			case 81:
+				f.GasLimit = val
+				f.present |= feesettingsBitGasLimit
+			case 82:
+				f.BytecodeSizeLimit = val
+				f.present |= feesettingsBitBytecodeSizeLimit
+			case 83:
+				f.GasPrice = val
+				f.present |= feesettingsBitGasPrice
 			default:
 				return newErrUnknownField("FeeSettings", typeCode, fieldCode)
 			}
@@ -556,6 +717,9 @@ func (f *FeeSettings) decode(data []byte, legacy bool) error {
 			case 5:
 				f.PreviousTxnID = val
 				f.present |= feesettingsBitPreviousTxnID
+			case 6:
+				f.LedgerIndex = val
+				f.present |= feesettingsBitLedgerIndex
 			default:
 				return newErrUnknownField("FeeSettings", typeCode, fieldCode)
 			}
@@ -628,8 +792,20 @@ func (f *FeeSettings) emitAll(out map[string]any, skipDefault bool) {
 	if f.present&feesettingsBitReserveIncrementDrops != 0 && !(skipDefault && amountIsDefault(f.ReserveIncrementDrops)) {
 		out["ReserveIncrementDrops"] = f.ReserveIncrementDrops
 	}
+	if f.present&feesettingsBitGasLimit != 0 && !(skipDefault && f.GasLimit == 0) {
+		out["GasLimit"] = f.GasLimit
+	}
+	if f.present&feesettingsBitBytecodeSizeLimit != 0 && !(skipDefault && f.BytecodeSizeLimit == 0) {
+		out["BytecodeSizeLimit"] = f.BytecodeSizeLimit
+	}
+	if f.present&feesettingsBitGasPrice != 0 && !(skipDefault && f.GasPrice == 0) {
+		out["GasPrice"] = f.GasPrice
+	}
 	if f.present&feesettingsBitFlags != 0 && !(skipDefault && f.Flags == 0) {
 		out["Flags"] = f.Flags
+	}
+	if f.present&feesettingsBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(f.LedgerIndex)) {
+		out["LedgerIndex"] = f.LedgerIndex
 	}
 	if f.present&feesettingsBitSponsor != 0 && !(skipDefault && f.Sponsor == "") {
 		out["Sponsor"] = f.Sponsor
@@ -662,7 +838,11 @@ func (f *FeeSettings) EmitPreviousFields(prev Entry, out map[string]any) {
 	emitIfChangedAmount(out, "BaseFeeDrops", prv.BaseFeeDrops, f.BaseFeeDrops, prv.present&feesettingsBitBaseFeeDrops, f.present&feesettingsBitBaseFeeDrops)
 	emitIfChangedAmount(out, "ReserveBaseDrops", prv.ReserveBaseDrops, f.ReserveBaseDrops, prv.present&feesettingsBitReserveBaseDrops, f.present&feesettingsBitReserveBaseDrops)
 	emitIfChangedAmount(out, "ReserveIncrementDrops", prv.ReserveIncrementDrops, f.ReserveIncrementDrops, prv.present&feesettingsBitReserveIncrementDrops, f.present&feesettingsBitReserveIncrementDrops)
+	emitIfChangedUint32(out, "GasLimit", prv.GasLimit, f.GasLimit, prv.present&feesettingsBitGasLimit, f.present&feesettingsBitGasLimit)
+	emitIfChangedUint32(out, "BytecodeSizeLimit", prv.BytecodeSizeLimit, f.BytecodeSizeLimit, prv.present&feesettingsBitBytecodeSizeLimit, f.present&feesettingsBitBytecodeSizeLimit)
+	emitIfChangedUint32(out, "GasPrice", prv.GasPrice, f.GasPrice, prv.present&feesettingsBitGasPrice, f.present&feesettingsBitGasPrice)
 	emitIfChangedUint32(out, "Flags", prv.Flags, f.Flags, prv.present&feesettingsBitFlags, f.present&feesettingsBitFlags)
+	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, f.LedgerIndex, prv.present&feesettingsBitLedgerIndex, f.present&feesettingsBitLedgerIndex)
 	emitIfChangedString(out, "Sponsor", prv.Sponsor, f.Sponsor, prv.present&feesettingsBitSponsor, f.present&feesettingsBitSponsor)
 }
 
@@ -693,8 +873,20 @@ func (f *FeeSettings) EmitChangeOrigFields(out map[string]any) {
 	if f.present&feesettingsBitReserveIncrementDrops != 0 {
 		out["ReserveIncrementDrops"] = f.ReserveIncrementDrops
 	}
+	if f.present&feesettingsBitGasLimit != 0 {
+		out["GasLimit"] = f.GasLimit
+	}
+	if f.present&feesettingsBitBytecodeSizeLimit != 0 {
+		out["BytecodeSizeLimit"] = f.BytecodeSizeLimit
+	}
+	if f.present&feesettingsBitGasPrice != 0 {
+		out["GasPrice"] = f.GasPrice
+	}
 	if f.present&feesettingsBitFlags != 0 {
 		out["Flags"] = f.Flags
+	}
+	if f.present&feesettingsBitLedgerIndex != 0 {
+		out["LedgerIndex"] = f.LedgerIndex
 	}
 	if f.present&feesettingsBitSponsor != 0 {
 		out["Sponsor"] = f.Sponsor
@@ -733,7 +925,7 @@ func (f *FeeSettings) PreviousTxn() (string, uint32) {
 }
 
 // ToMap returns the canonical JSON-map representation of the receiver,
-// suitable for binarycodec.EncodeBytes. Includes every present field —
+// suitable for binarycodec.EncodeDecodedFields. Includes every present field —
 // metadata-excluded fields (sMD_Never) too — plus the LedgerEntryType
 // header that every SLE blob carries.
 func (f *FeeSettings) ToMap() map[string]any {
@@ -761,6 +953,15 @@ func (f *FeeSettings) ToMap() map[string]any {
 	if f.present&feesettingsBitReserveIncrementDrops != 0 {
 		out["ReserveIncrementDrops"] = f.ReserveIncrementDrops
 	}
+	if f.present&feesettingsBitGasLimit != 0 {
+		out["GasLimit"] = f.GasLimit
+	}
+	if f.present&feesettingsBitBytecodeSizeLimit != 0 {
+		out["BytecodeSizeLimit"] = f.BytecodeSizeLimit
+	}
+	if f.present&feesettingsBitGasPrice != 0 {
+		out["GasPrice"] = f.GasPrice
+	}
 	if f.present&feesettingsBitFlags != 0 {
 		out["Flags"] = f.Flags
 	}
@@ -769,6 +970,9 @@ func (f *FeeSettings) ToMap() map[string]any {
 	}
 	if f.present&feesettingsBitPreviousTxnLgrSeq != 0 {
 		out["PreviousTxnLgrSeq"] = f.PreviousTxnLgrSeq
+	}
+	if f.present&feesettingsBitLedgerIndex != 0 {
+		out["LedgerIndex"] = f.LedgerIndex
 	}
 	if f.present&feesettingsBitSponsor != 0 {
 		out["Sponsor"] = f.Sponsor
@@ -779,11 +983,185 @@ func (f *FeeSettings) ToMap() map[string]any {
 // Encode serializes the receiver to canonical XRPL binary. Legacy decode
 // aliases and non-canonical input ordering are emitted in canonical form.
 func (f *FeeSettings) Encode() ([]byte, error) {
-	if err := f.validateRequired(); err != nil {
+	if err := f.validateEncode(); err != nil {
+		return nil, err
+	}
+	if f.hasXAddress() {
+		return f.encodeViaMap()
+	}
+	data, err := f.appendBinary(make([]byte, 0, f.encodedSizeHint()))
+	if encodeParityCheck {
+		verifyEncodeParity(f, data, err)
+	}
+	return data, err
+}
+
+// encodeViaMap is the reference encoder: it serializes ToMap through
+// binarycodec.EncodeDecodedFields. It is kept as the differential-test oracle for the
+// direct binary writer.
+func (f *FeeSettings) encodeViaMap() ([]byte, error) {
+	if err := f.validateEncode(); err != nil {
 		return nil, err
 	}
 	out := f.ToMap()
-	return binarycodec.EncodeBytes(out)
+	return binarycodec.EncodeDecodedFields(out)
+}
+
+// appendBinary appends the canonical binary form of the receiver to dst:
+// every present field, plus defaults for absent threading fields, in
+// (type code, field code) order.
+func (f *FeeSettings) appendBinary(dst []byte) ([]byte, error) {
+	var err error
+	dst = append(dst, 0x11, 0x00, 0x73)
+	if f.present&feesettingsBitFlags != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), f.Flags)
+	}
+	if f.present&feesettingsBitPreviousTxnLgrSeq != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), f.PreviousTxnLgrSeq)
+	}
+	if f.present&feesettingsBitReferenceFeeUnits != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x1E), f.ReferenceFeeUnits)
+	}
+	if f.present&feesettingsBitReserveBase != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x1F), f.ReserveBase)
+	}
+	if f.present&feesettingsBitReserveIncrement != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x20), f.ReserveIncrement)
+	}
+	if f.present&feesettingsBitGasLimit != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x51), f.GasLimit)
+	}
+	if f.present&feesettingsBitBytecodeSizeLimit != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x52), f.BytecodeSizeLimit)
+	}
+	if f.present&feesettingsBitGasPrice != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x53), f.GasPrice)
+	}
+	if f.present&feesettingsBitBaseFee != 0 {
+		if dst, err = appendUInt64Hex(append(dst, 0x35), f.BaseFee); err != nil {
+			return nil, err
+		}
+	}
+	if f.present&feesettingsBitPreviousTxnID != 0 {
+		if dst, err = appendHash(append(dst, 0x55), f.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if f.present&feesettingsBitLedgerIndex != 0 {
+		if dst, err = appendHash(append(dst, 0x56), f.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if f.present&feesettingsBitBaseFeeDrops != 0 {
+		if dst, err = appendAmount(append(dst, 0x60, 0x16), f.BaseFeeDrops); err != nil {
+			return nil, err
+		}
+	}
+	if f.present&feesettingsBitReserveBaseDrops != 0 {
+		if dst, err = appendAmount(append(dst, 0x60, 0x17), f.ReserveBaseDrops); err != nil {
+			return nil, err
+		}
+	}
+	if f.present&feesettingsBitReserveIncrementDrops != 0 {
+		if dst, err = appendAmount(append(dst, 0x60, 0x18), f.ReserveIncrementDrops); err != nil {
+			return nil, err
+		}
+	}
+	if f.present&feesettingsBitSponsor != 0 {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), f.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+// encodedSizeHint is the encoded length of the receiver, short only by the
+// nested objects and arrays it does not estimate.
+func (f *FeeSettings) encodedSizeHint() int {
+	size := 3
+	if f.present&feesettingsBitFlags != 0 {
+		size += 5
+	}
+	if f.present&feesettingsBitPreviousTxnLgrSeq != 0 {
+		size += 5
+	}
+	if f.present&feesettingsBitReferenceFeeUnits != 0 {
+		size += 6
+	}
+	if f.present&feesettingsBitReserveBase != 0 {
+		size += 6
+	}
+	if f.present&feesettingsBitReserveIncrement != 0 {
+		size += 6
+	}
+	if f.present&feesettingsBitGasLimit != 0 {
+		size += 6
+	}
+	if f.present&feesettingsBitBytecodeSizeLimit != 0 {
+		size += 6
+	}
+	if f.present&feesettingsBitGasPrice != 0 {
+		size += 6
+	}
+	if f.present&feesettingsBitBaseFee != 0 {
+		size += 9
+	}
+	if f.present&feesettingsBitPreviousTxnID != 0 {
+		size += 33
+	}
+	if f.present&feesettingsBitLedgerIndex != 0 {
+		size += 33
+	}
+	if f.present&feesettingsBitBaseFeeDrops != 0 {
+		size += 2 + amountEncodedLen(f.BaseFeeDrops)
+	}
+	if f.present&feesettingsBitReserveBaseDrops != 0 {
+		size += 2 + amountEncodedLen(f.ReserveBaseDrops)
+	}
+	if f.present&feesettingsBitReserveIncrementDrops != 0 {
+		size += 2 + amountEncodedLen(f.ReserveIncrementDrops)
+	}
+	if f.present&feesettingsBitSponsor != 0 {
+		size += 2 + accountIDEncodedLen(f.Sponsor)
+	}
+	return size
+}
+
+// hasXAddress reports whether a present top-level string value is an
+// X-address. The map encoder rewrites those, and may add a tag field, so such
+// entries are encoded through it.
+func (f *FeeSettings) hasXAddress() bool {
+	if f.present&feesettingsBitBaseFee != 0 && isXAddress(f.BaseFee) {
+		return true
+	}
+	if f.present&feesettingsBitPreviousTxnID != 0 && isXAddress(f.PreviousTxnID) {
+		return true
+	}
+	if f.present&feesettingsBitLedgerIndex != 0 && isXAddress(f.LedgerIndex) {
+		return true
+	}
+	if f.present&feesettingsBitBaseFeeDrops != 0 && isXAddressValue(f.BaseFeeDrops) {
+		return true
+	}
+	if f.present&feesettingsBitReserveBaseDrops != 0 && isXAddressValue(f.ReserveBaseDrops) {
+		return true
+	}
+	if f.present&feesettingsBitReserveIncrementDrops != 0 && isXAddressValue(f.ReserveIncrementDrops) {
+		return true
+	}
+	if f.present&feesettingsBitSponsor != 0 && isXAddress(f.Sponsor) {
+		return true
+	}
+	return false
+}
+
+// validateEncode runs the checks shared by every encoder before any field is
+// serialized.
+func (f *FeeSettings) validateEncode() error {
+	if err := f.validateRequired(); err != nil {
+		return err
+	}
+	return nil
 }
 
 // Hash returns the SHAMap account-state leaf hash for this entry,

@@ -7,6 +7,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 func (x *XChainClaim) Preclaim(view tx.ReadOnlyLedgerView, _ tx.EngineConfig) ter.Result {
@@ -17,7 +18,7 @@ func (x *XChainClaim) Preclaim(view tx.ReadOnlyLedgerView, _ tx.EngineConfig) te
 	if bridge == nil {
 		return ter.TecNO_ENTRY
 	}
-	destinationID, err := state.DecodeAccountID(x.Destination)
+	destinationID, err := tx.DecodeAccountIDField(x.Destination, x.hasDestination())
 	if err != nil {
 		return ter.TecNO_DST
 	}
@@ -70,7 +71,7 @@ func (x *XChainClaim) Preclaim(view tx.ReadOnlyLedgerView, _ tx.EngineConfig) te
 }
 
 func (x *XChainClaim) Apply(ctx *tx.ApplyContext) ter.Result {
-	outer := payment.NewPaymentSandbox(ctx.View)
+	outer := payment.NewPaymentSandboxForApply(ctx)
 	outer.SetTransactionContext(ctx.TxHash, ctx.Config.LedgerSequence)
 	bridge, _, err := readBridge(outer, x.XChainBridge)
 	if err != nil || bridge == nil {
@@ -135,8 +136,12 @@ func (x *XChainClaim) Apply(ctx *tx.ApplyContext) ter.Result {
 	if err != nil {
 		return ter.TecINTERNAL
 	}
+	destination := x.Destination
+	if destination == "" {
+		destination = protocol.ZeroAccount
+	}
 	final := finalizeClaim(
-		ctx, outer, x.XChainBridge, x.Destination, x.DestinationTag, x.Account,
+		ctx, outer, x.XChainBridge, destination, x.DestinationTag, x.Account,
 		sendingAmount, claimOwnerAddress, reward, rewards, srcChain, claimKey, keepClaim, true,
 	)
 	if result := final.result(); result != ter.TesSUCCESS {

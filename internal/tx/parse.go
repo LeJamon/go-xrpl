@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 
@@ -39,18 +40,27 @@ func ParseJSON(data []byte) (Transaction, error) {
 				return nil, fmt.Errorf("failed to validate transaction template: %w", err)
 			}
 		}
+		if values == nil {
+			if err := json.Unmarshal(data, &values); err != nil {
+				return nil, err
+			}
+		}
+		if arrayElementsFailure(values) != "" {
+			data, err = json.Marshal(projectLegacyArrayFields(values))
+			if err != nil {
+				return nil, err
+			}
+		}
 		var baseTx BaseTx
 		if err := json.Unmarshal(data, &baseTx); err != nil {
 			return nil, fmt.Errorf("failed to parse transaction: %w", err)
 		}
 		baseTx.SetPresentFields(presentFields)
 		baseTx.txType = txType
-		if values == nil {
-			if err := json.Unmarshal(data, &values); err != nil {
-				return nil, fmt.Errorf("failed to parse transaction fields: %w", err)
-			}
-		}
 		baseTx.setFallbackFields(values)
+		if err := saveLegacyArrayFields(&baseTx, values); err != nil {
+			return nil, err
+		}
 		return &baseTx, nil
 	}
 	return tx, err
@@ -95,26 +105,26 @@ func parseFromBinaryUnbound(blob []byte) (Transaction, []byte, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to decode binary transaction: %w", err)
 	}
-	canonical, err := binarycodec.EncodeBytes(jsonMap)
+	canonical, err := binarycodec.EncodeDecodedFields(jsonMap)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to canonicalize binary transaction: %w", err)
 	}
 
-	parsed, err := transactionFromFields(jsonMap)
+	parsed, err := ParseFromFields(jsonMap)
 	return parsed, canonical, err
 }
 
 // ParseFromDecodedFields constructs an owned transaction from fields returned by
 // the binary decoder, retaining their canonical encoding and field identity.
 func ParseFromDecodedFields(fields map[string]any) (Transaction, error) {
-	canonical, err := binarycodec.EncodeBytes(fields)
+	canonical, err := binarycodec.EncodeDecodedFields(fields)
 	if err != nil {
 		return nil, fmt.Errorf("failed to canonicalize binary transaction: %w", err)
 	}
 	if err := checkTransactionLength(canonical); err != nil {
 		return nil, err
 	}
-	parsed, err := transactionFromFields(fields)
+	parsed, err := ParseFromFields(fields)
 	if err != nil {
 		return nil, err
 	}
@@ -124,9 +134,11 @@ func ParseFromDecodedFields(fields map[string]any) (Transaction, error) {
 	return parsed, nil
 }
 
+var ErrTransactionLength = ter.Errorf(ter.TemMALFORMED, "transaction length invalid")
+
 func checkTransactionLength(blob []byte) error {
-	if len(blob) < 32 || len(blob) > 1<<20 {
-		return ter.Errorf(ter.TemMALFORMED, "transaction length invalid")
+	if len(blob) < 32 || len(blob) > MaxVLLength {
+		return ErrTransactionLength
 	}
 	return nil
 }
@@ -147,7 +159,8 @@ type binaryFieldsUnmarshaler interface {
 	UnmarshalBinaryFields(map[string]any) error
 }
 
-func transactionFromFields(fields map[string]any) (Transaction, error) {
+// ParseFromFields constructs a transaction from parsed fields without requiring a binary round trip.
+func ParseFromFields(fields map[string]any) (Transaction, error) {
 	if err := validateTransactionFields(fields); err != nil {
 		return nil, err
 	}
@@ -167,12 +180,14 @@ func transactionFromFields(fields map[string]any) (Transaction, error) {
 	if parsed != nil {
 		jsonFields = binaryTransactionJSONFields(parsed, fields)
 	}
+	jsonFields = projectLegacyArrayFields(jsonFields)
+	jsonFields = sanitizeRawFee(jsonFields)
 	if decoder, ok := parsed.(binaryFieldsUnmarshaler); ok {
 		if err := decoder.UnmarshalBinaryFields(jsonFields); err != nil {
 			return nil, fmt.Errorf("failed to parse transaction: %w", err)
 		}
 	} else {
-		jsonFields = sanitizeRawXRPAmounts(jsonFields).(map[string]any)
+		jsonFields = sanitizeRawBinaryAmounts(jsonFields).(map[string]any)
 		jsonBytes, err := json.Marshal(jsonFields)
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal decoded transaction: %w", err)
@@ -186,34 +201,46 @@ func transactionFromFields(fields map[string]any) (Transaction, error) {
 			return nil, fmt.Errorf("failed to parse transaction: %w", err)
 		}
 	}
-	restoreBinaryNoCurrency(parsed, fields)
-	restoreRawXRPAmounts(parsed, fields)
+	restoreBinaryAmounts(parsed, fields)
 	presentFields := make(map[string]bool, len(fields))
 	for name := range fields {
 		presentFields[name] = true
 	}
 	parsed.GetCommon().SetPresentFields(presentFields)
+	if err := saveLegacyArrayFields(parsed, fields); err != nil {
+		return nil, err
+	}
 	return parsed, nil
 }
 
-// sanitizeRawXRPAmounts keeps binary-only over-cap values out of the ordinary
-// JSON unmarshaling path. The typed Amount is restored from the raw field map
-// immediately after unmarshaling, so the transaction retains its canonical wire
-// identity while JSON input remains subject to the normal supply cap.
-func sanitizeRawXRPAmounts(value any) any {
+// Typed transaction fields use bounded numeric types, so raw binary amounts
+// are replaced only for the JSON decode step. restoreBinaryAmounts retains the
+// original values on the transaction for validation and wire re-encoding.
+func sanitizeRawBinaryAmounts(value any) any {
 	switch v := value.(type) {
 	case binarytypes.RawXRPAmount:
 		return "0"
+	case binarytypes.RawMPTValue:
+		if v.Magnitude > math.MaxInt64 {
+			return "0"
+		}
+		return v.String()
 	case map[string]any:
 		out := make(map[string]any, len(v))
 		for name, child := range v {
-			out[name] = sanitizeRawXRPAmounts(child)
+			out[name] = sanitizeRawBinaryAmounts(child)
 		}
 		return out
 	case []any:
 		out := make([]any, len(v))
 		for i, child := range v {
-			out[i] = sanitizeRawXRPAmounts(child)
+			out[i] = sanitizeRawBinaryAmounts(child)
+		}
+		return out
+	case []map[string]any:
+		out := make([]map[string]any, len(v))
+		for i, child := range v {
+			out[i] = sanitizeRawBinaryAmounts(child).(map[string]any)
 		}
 		return out
 	default:
@@ -221,40 +248,13 @@ func sanitizeRawXRPAmounts(value any) any {
 	}
 }
 
-func restoreRawXRPAmounts(transaction Transaction, fields map[string]any) {
-	if transaction == nil {
-		return
+func sanitizeRawFee(fields map[string]any) map[string]any {
+	if _, ok := fields["Fee"].(map[string]any); !ok {
+		return fields
 	}
-	if raw, ok := fields["Fee"].(binarytypes.RawXRPAmount); ok {
-		common := transaction.GetCommon()
-		common.Fee = rawXRPAmountDecimal(raw)
-		common.rawFee = &raw
-	}
-	value := reflect.ValueOf(transaction)
-	if value.Kind() == reflect.Pointer {
-		value = value.Elem()
-	}
-	for _, field := range getFlattenInfo(value.Type()).fields {
-		if !field.isAmount {
-			continue
-		}
-		raw, ok := fields[field.name].(binarytypes.RawXRPAmount)
-		if !ok {
-			continue
-		}
-		drops := int64(raw.Drops)
-		if raw.Negative {
-			drops = -drops
-		}
-		amount := NewXRPAmount(drops)
-		amountField := value.Field(field.index)
-		if amountField.Kind() == reflect.Pointer {
-			amountField.Set(reflect.New(amountField.Type().Elem()))
-			amountField.Elem().Set(reflect.ValueOf(amount))
-			continue
-		}
-		amountField.Set(reflect.ValueOf(amount))
-	}
+	adjusted := cloneFields(fields)
+	adjusted["Fee"] = "0"
+	return adjusted
 }
 
 const noCurrencyHex = "0000000000000000000000000000000000000001"
@@ -327,26 +327,42 @@ func batchInnerObject(wrapper map[string]any) (string, map[string]any) {
 	return "", nil
 }
 
-func restoreBinaryNoCurrency(transaction Transaction, fields map[string]any) {
-	value := reflect.ValueOf(transaction)
-	if value.Kind() == reflect.Pointer {
-		value = value.Elem()
+func restoreBinaryAmounts(transaction Transaction, fields map[string]any) {
+	common := transaction.GetCommon()
+	if raw, ok := fields["Fee"].(binarytypes.RawXRPAmount); ok {
+		common.Fee = raw.String()
+		common.rawFee = &raw
+	} else if raw, ok := fields["Fee"].(map[string]any); ok {
+		common.setRawNonnativeFee(raw)
 	}
+	if base, ok := transaction.(*BaseTx); ok {
+		base.setFallbackFields(fields)
+		return
+	}
+	value := reflect.Indirect(reflect.ValueOf(transaction))
 	for _, field := range getFlattenInfo(value.Type()).fields {
 		if !field.isAmount {
 			continue
 		}
-		encoded, ok := fields[field.name].(map[string]any)
-		if !ok || encoded["currency"] != "1" {
+		v := reflect.Indirect(value.Field(field.index))
+		if !v.IsValid() {
 			continue
 		}
-		amountField := value.Field(field.index)
-		if amountField.Kind() == reflect.Pointer {
-			if !amountField.IsNil() {
-				amountField.Interface().(*Amount).Currency = "1"
+		amount := v.Addr().Interface().(*Amount)
+		switch wire := fields[field.name].(type) {
+		case binarytypes.RawXRPAmount:
+			drops := int64(wire.Drops)
+			if wire.Negative {
+				drops = -drops
 			}
-			continue
+			*amount = NewXRPAmount(drops)
+		case map[string]any:
+			if wire["currency"] == "1" {
+				amount.Currency = "1"
+			}
+			if raw, ok := wire["value"].(binarytypes.RawMPTValue); ok {
+				*amount = amount.WithRawMPTValue(raw)
+			}
 		}
-		amountField.Addr().Interface().(*Amount).Currency = "1"
 	}
 }

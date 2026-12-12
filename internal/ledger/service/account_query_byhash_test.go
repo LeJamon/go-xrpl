@@ -16,7 +16,7 @@ import (
 
 // newHistoricalLedger builds a closed, hash-addressable historical ledger at
 // the given sequence carrying a single account root, then registers it so
-// getLedgerForQuery can resolve it by hash. It returns the ledger's hash hex.
+// ResolveLedger can resolve it by hash. It returns the ledger's hash hex.
 func newHistoricalLedger(t *testing.T, svc *Service, seq uint32, addr string, id [20]byte, balance uint64) string {
 	t.Helper()
 	stateMap, err := svc.genesisLedger.StateMapSnapshot()
@@ -69,7 +69,7 @@ func TestGetAccountInfo_ByHash(t *testing.T) {
 	hashHex := newHistoricalLedger(t, svc, histSeq, addr, id, histBalance)
 
 	t.Run("resolves the named ledger's data", func(t *testing.T) {
-		info, err := svc.GetAccountInfo(context.Background(), addr, hashHex)
+		info, err := accountInfo(context.Background(), svc, addr, hashHex)
 		if err != nil {
 			t.Fatalf("GetAccountInfo by hash: %v", err)
 		}
@@ -88,7 +88,7 @@ func TestGetAccountInfo_ByHash(t *testing.T) {
 	t.Run("unknown hash yields svcerr.ErrLedgerNotFound", func(t *testing.T) {
 		var miss [32]byte
 		miss[0] = 0xAB
-		_, err := svc.GetAccountInfo(context.Background(), addr, hex.EncodeToString(miss[:]))
+		_, err := accountInfo(context.Background(), svc, addr, hex.EncodeToString(miss[:]))
 		if !errors.Is(err, svcerr.ErrLedgerNotFound) {
 			t.Fatalf("want svcerr.ErrLedgerNotFound, got %v", err)
 		}
@@ -99,7 +99,7 @@ func TestGetAccountInfo_ByHash(t *testing.T) {
 		for i := range bad {
 			bad[i] = 'z'
 		}
-		_, err := svc.GetAccountInfo(context.Background(), addr, string(bad))
+		_, err := accountInfo(context.Background(), svc, addr, string(bad))
 		if !errors.Is(err, svcerr.ErrInvalidLedgerHash) {
 			t.Fatalf("want svcerr.ErrInvalidLedgerHash, got %v", err)
 		}

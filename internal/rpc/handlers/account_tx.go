@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"bytes"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,18 +55,14 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 		return nil, limitErr
 	}
 
-	binary := accountTxBool(fields["binary"])
-	forward := accountTxBool(fields["forward"])
+	binary := jsonCppBoolRaw(fields["binary"])
+	forward := jsonCppBoolRaw(fields["forward"])
 
 	accountRaw, ok := fields["account"]
 	if !ok {
 		return nil, rpcerrors.RpcErrorMissingField("account")
 	}
-	accountValue, decodeErr := decodeAccountTxValue(accountRaw)
-	if decodeErr != nil {
-		return nil, rpcerrors.RpcErrorInvalidField("account")
-	}
-	account, ok := accountValue.(string)
+	account, ok := strictJsonCppString(accountRaw)
 	if !ok {
 		return nil, rpcerrors.RpcErrorInvalidField("account")
 	}
@@ -190,17 +185,17 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 			"validated": true,
 		}
 
-		txHashHex := strings.ToUpper(hex.EncodeToString(txn.Hash[:]))
+		txHashHex := protocol.UpperHex(txn.Hash[:])
 
 		if binary {
 			// Binary mode
-			txEntry["tx_blob"] = strings.ToUpper(hex.EncodeToString(txn.TxBlob))
+			txEntry["tx_blob"] = protocol.UpperHex(txn.TxBlob)
 			if isV2 {
 				// API v2: meta_blob
-				txEntry["meta_blob"] = strings.ToUpper(hex.EncodeToString(txn.Meta))
+				txEntry["meta_blob"] = protocol.UpperHex(txn.Meta)
 			} else {
 				// API v1: meta
-				txEntry["meta"] = strings.ToUpper(hex.EncodeToString(txn.Meta))
+				txEntry["meta"] = protocol.UpperHex(txn.Meta)
 			}
 			txEntry["ledger_index"] = txn.LedgerIndex
 		} else {
@@ -251,7 +246,7 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 			// Decode metadata
 			metaJSON, metaErr := decodeBinaryObject(txn.Meta)
 			if metaErr != nil {
-				txEntry["meta"] = strings.ToUpper(hex.EncodeToString(txn.Meta))
+				txEntry["meta"] = protocol.UpperHex(txn.Meta)
 			} else {
 				if sourceTxJSON != nil {
 					InjectSyntheticFields(sourceTxJSON, metaJSON, SyntheticMetadataContext{
@@ -267,7 +262,7 @@ func (m *AccountTxMethod) Handle(ctx *types.RpcContext, params json.RawMessage) 
 				txEntry["ledger_index"] = txn.LedgerIndex
 				// API v2: add per-entry ledger_hash and close_time_iso
 				if ledgerInfo.found {
-					txEntry["ledger_hash"] = strings.ToUpper(hex.EncodeToString(ledgerInfo.hash[:]))
+					txEntry["ledger_hash"] = protocol.UpperHex(ledgerInfo.hash[:])
 					if ledgerInfo.closeTimeSec > 0 {
 						txEntry["close_time_iso"] = protocol.FormatCloseTimeISO(protocol.FromRippleTime(uint32(ledgerInfo.closeTimeSec)))
 					}
@@ -320,30 +315,6 @@ func accountTxBoolValue(raw json.RawMessage) (bool, bool) {
 	return b, ok
 }
 
-func accountTxBool(raw json.RawMessage) bool {
-	value, err := decodeAccountTxValue(raw)
-	if err != nil {
-		return false
-	}
-	switch value := value.(type) {
-	case nil:
-		return false
-	case bool:
-		return value
-	case json.Number:
-		n, err := value.Float64()
-		return err == nil && n != 0
-	case string:
-		return value != ""
-	case []any:
-		return len(value) != 0
-	case map[string]any:
-		return len(value) != 0
-	default:
-		return false
-	}
-}
-
 type accountTxLedgerSelection struct {
 	hasRange bool
 	min      uint32
@@ -365,13 +336,13 @@ func parseAccountTxLedgerSelection(ctx *types.RpcContext, fields map[string]json
 		max := uint32(math.MaxUint32)
 		var err *rpcerrors.RpcError
 		if hasMin {
-			min, err = accountTxRangeBound(minRaw, 0, "ledger_index_min")
+			min, err = accountTxRangeBound(minRaw, 0)
 			if err != nil {
 				return accountTxLedgerSelection{}, err
 			}
 		}
 		if hasMax {
-			max, err = accountTxRangeBound(maxRaw, math.MaxUint32, "ledger_index_max")
+			max, err = accountTxRangeBound(maxRaw, math.MaxUint32)
 			if err != nil {
 				return accountTxLedgerSelection{}, err
 			}
@@ -380,16 +351,14 @@ func parseAccountTxLedgerSelection(ctx *types.RpcContext, fields map[string]json
 	}
 
 	if hashRaw, ok := fields["ledger_hash"]; ok {
-		value, err := decodeAccountTxValue(hashRaw)
-		hash, isString := value.(string)
-		if err != nil || !isString {
+		hash, isString := strictJsonCppString(hashRaw)
+		if !isString {
 			return accountTxLedgerSelection{}, rpcerrors.RpcErrorInvalidParams("ledgerHashNotString")
 		}
-		decoded, err := hex.DecodeString(hash)
-		if err != nil || len(decoded) != 32 {
+		if _, ok := parseUint256Hex(hash); !ok {
 			return accountTxLedgerSelection{}, rpcerrors.RpcErrorInvalidParams("ledgerHashMalformed")
 		}
-		spec, _ := json.Marshal(map[string]json.RawMessage{"ledger_hash": hashRaw})
+		spec, _ := json.Marshal(types.LedgerSpecifier{LedgerHash: hash})
 		return accountTxLedgerSelection{spec: spec}, nil
 	} else if indexRaw, ok := fields["ledger_index"]; ok {
 		index, err := accountTxLedgerIndex(indexRaw)
@@ -464,42 +433,19 @@ func accountTxValidatedRange(complete string) (uint32, uint32, bool) {
 	return min, max, minOK && maxOK && min <= max
 }
 
-func accountTxRangeBound(raw json.RawMessage, negativeDefault uint32, field string) (uint32, *rpcerrors.RpcError) {
-	value, err := decodeAccountTxValue(raw)
-	if err != nil {
-		return 0, rpcerrors.RpcErrorInvalidParams("Invalid field '" + field + "'.")
+func accountTxRangeBound(raw json.RawMessage, negativeDefault uint32) (uint32, *rpcerrors.RpcError) {
+	signed, ok := jsonCppIntRaw(raw)
+	if !ok {
+		return 0, rpcerrors.RpcErrorHandlerException()
 	}
-	var number float64
-	switch value := value.(type) {
-	case nil:
-		return 0, nil
-	case bool:
-		if value {
-			return 1, nil
-		}
-		return 0, nil
-	case json.Number:
-		number, err = value.Float64()
-	case string:
-		parsed, parseErr := strconv.ParseInt(value, 10, 64)
-		if parseErr != nil {
-			err = parseErr
-		} else {
-			number = float64(parsed)
-		}
-	default:
-		err = errors.New("not numeric")
-	}
-	if err != nil || math.IsNaN(number) || math.IsInf(number, 0) {
-		return 0, rpcerrors.RpcErrorInvalidParams("Invalid field '" + field + "'.")
-	}
-	if number < 0 {
+	if signed < 0 {
 		return negativeDefault, nil
 	}
-	if number > math.MaxUint32 {
-		return 0, rpcerrors.RpcErrorInvalidParams("Invalid field '" + field + "'.")
+	bound, ok := jsonCppUInt32Raw(raw)
+	if !ok {
+		return 0, rpcerrors.RpcErrorHandlerException()
 	}
-	return uint32(number), nil
+	return bound, nil
 }
 
 func accountTxLedgerIndex(raw json.RawMessage) (types.LedgerIndex, *rpcerrors.RpcError) {
@@ -507,24 +453,23 @@ func accountTxLedgerIndex(raw json.RawMessage) (types.LedgerIndex, *rpcerrors.Rp
 	if err != nil {
 		return "", rpcerrors.RpcErrorInvalidParams("ledger_index string malformed")
 	}
-	switch value := value.(type) {
-	case nil:
+	switch value.(type) {
+	case bool, json.Number:
+		index, ok := jsonCppUInt32Raw(raw)
+		if !ok {
+			return "", rpcerrors.RpcErrorHandlerException()
+		}
+		return types.LedgerIndex(strconv.FormatUint(uint64(index), 10)), nil
+	}
+	index, rpcErr := jsonCppStringValue(raw)
+	if rpcErr != nil {
+		return "", rpcErr
+	}
+	switch index {
+	case "", "current":
 		return "current", nil
-	case json.Number:
-		number, err := value.Float64()
-		if err != nil || number < 0 || number > math.MaxUint32 || math.IsNaN(number) || math.IsInf(number, 0) {
-			return "", rpcerrors.RpcErrorInvalidParams("ledgerIndexMalformed")
-		}
-		return types.LedgerIndex(strconv.FormatUint(uint64(uint32(number)), 10)), nil
-	case string:
-		switch value {
-		case "", "current":
-			return "current", nil
-		case "closed", "validated":
-			return types.LedgerIndex(value), nil
-		default:
-			return "", rpcerrors.RpcErrorInvalidParams("ledger_index string malformed")
-		}
+	case "closed", "validated":
+		return types.LedgerIndex(index), nil
 	default:
 		return "", rpcerrors.RpcErrorInvalidParams("ledger_index string malformed")
 	}
@@ -560,15 +505,11 @@ func parseAccountTxMarker(raw json.RawMessage) (*types.AccountTxMarker, bool, *r
 }
 
 func parseAccountTxDelegate(raw json.RawMessage) (*types.AccountTxDelegateFilter, *rpcerrors.RpcError) {
-	value, err := decodeAccountTxValue(raw)
-	if err != nil {
+	var delegate map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &delegate); err != nil || delegate == nil {
 		return nil, rpcerrors.RpcErrorInvalidField("delegate")
 	}
-	delegate, ok := value.(map[string]any)
-	if !ok {
-		return nil, rpcerrors.RpcErrorInvalidField("delegate")
-	}
-	filterValue, ok := delegate["delegate_filter"].(string)
+	filterValue, ok := strictJsonCppString(delegate["delegate_filter"])
 	if !ok {
 		return nil, rpcerrors.RpcErrorInvalidField("delegate_filter")
 	}
@@ -584,7 +525,7 @@ func parseAccountTxDelegate(raw json.RawMessage) (*types.AccountTxDelegateFilter
 	}
 
 	if counterpartyValue, present := delegate["counter_party"]; present {
-		counterparty, ok := counterpartyValue.(string)
+		counterparty, ok := strictJsonCppString(counterpartyValue)
 		if !ok {
 			return nil, rpcerrors.RpcErrorInvalidField("counter_party")
 		}

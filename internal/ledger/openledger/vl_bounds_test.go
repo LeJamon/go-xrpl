@@ -14,8 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const maxVariableLength = 918744
-
 const openLedgerTestAccount = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
 
 func encodeOpenLedgerVLBase(t *testing.T, field string) []byte {
@@ -69,52 +67,18 @@ func replaceVLEncodedField(t *testing.T, blob []byte, field string, prefix, payl
 	return result
 }
 
-func TestParsePendingTxRejectsCompleteOversizedVLEncodedFields(t *testing.T) {
-	tests := []struct {
-		name  string
-		field string
-	}{
-		{name: "PublicKey", field: "PublicKey"},
-		{name: "MemoData", field: "MemoData"},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			blob := replaceVLEncodedField(
-				t,
-				encodeOpenLedgerVLBase(t, test.field),
-				test.field,
-				[]byte{0xFE, 0xD4, 0x18},
-				make([]byte, maxVariableLength+1),
-			)
-
-			_, err := openledger.ParsePendingTx(blob)
-			require.ErrorIs(t, err, serdes.ErrVariableLengthTooLong)
-		})
-	}
-}
-
-func TestParsePendingTxPreservesMaxVLEncodedPreimageAndHash(t *testing.T) {
-	payload := bytes.Repeat([]byte{0xA5}, maxVariableLength)
-	tests := []struct {
-		name   string
-		field  string
-		prefix []byte
-	}{
-		{name: "PublicKey", field: "PublicKey", prefix: []byte{0xFE, 0xD4, 0x17}},
-		{name: "MemoData", field: "MemoData", prefix: []byte{0xFE, 0xD4, 0x17}},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			blob := replaceVLEncodedField(
-				t,
-				encodeOpenLedgerVLBase(t, test.field),
-				test.field,
-				test.prefix,
-				payload,
-			)
-
+func TestParsePendingTxAtLengthLimit(t *testing.T) {
+	for _, field := range []string{"PublicKey", "MemoData"} {
+		t.Run(field, func(t *testing.T) {
+			base := encodeOpenLedgerVLBase(t, field)
+			// Replace the original length prefix and one-byte value with a three-byte prefix.
+			payload := bytes.Repeat([]byte{0xA5}, tx.MaxVLLength-len(base)-1)
+			prefix, err := tx.EncodeVL(len(payload))
+			require.NoError(t, err)
+			blob := replaceVLEncodedField(t, base, field, prefix, payload)
+			require.Len(t, blob, tx.MaxVLLength)
+			_, err = openledger.ParsePendingTx(append(blob, 0))
+			require.EqualError(t, err, "temMALFORMED: transaction length invalid")
 			pending, err := openledger.ParsePendingTx(blob)
 			require.NoError(t, err)
 			require.Equal(t, blob, pending.Blob)

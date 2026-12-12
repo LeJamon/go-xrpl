@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/LeJamon/go-xrpl/amendment"
+	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/credential"
@@ -99,20 +100,6 @@ func canTransfer(view tx.ReadOnlyLedgerView, asset tx.Asset, from, to [20]byte, 
 	return mptutil.CanTransferAsset(view, asset, from, to, waiveMPTCanTransfer)
 }
 
-func requireAuth(view tx.ReadOnlyLedgerView, asset tx.Asset, account [20]byte, authType mptutil.AuthType, parentCloseTime uint32) ter.Result {
-	return mptutil.RequireAssetAuthAt(view, asset, account, authType, parentCloseTime)
-}
-
-func checkFrozen(view tx.ReadOnlyLedgerView, asset tx.Asset, account [20]byte) ter.Result {
-	if !mptutil.IsAssetFrozen(view, asset, account) {
-		return ter.TesSUCCESS
-	}
-	if asset.IsMPT() {
-		return ter.TecLOCKED
-	}
-	return ter.TecFROZEN
-}
-
 // addEmptyMPTHolding creates a zero-balance MPToken for accountID under the MPT
 // asset (nothing when the account is the issuer). Returns the owner-count delta.
 func addEmptyMPTHolding(ctx *tx.ApplyContext, accountID [20]byte, asset tx.Asset, priorBalance uint64) (int32, ter.Result) {
@@ -145,13 +132,21 @@ func addEmptyMPTHolding(ctx *tx.ApplyContext, accountID [20]byte, asset tx.Asset
 			return 0, ter.TefINTERNAL
 		}
 	}
-	if priorBalance < ctx.AccountReserveFor(holder, tx.ConfineOwnerCount(holder.OwnerCount, 1)) {
-		return 0, ter.TecINSUFFICIENT_RESERVE
+	usesSponsor, result := ctx.UsesReserveSponsorFor(accountID, holder)
+	if result != ter.TesSUCCESS {
+		return 0, result
+	}
+	effectiveOwners, ok := tx.EffectiveOwnerCount(holder, 0)
+	if !ok {
+		return 0, ter.TefINTERNAL
+	}
+	if usesSponsor || effectiveOwners >= 2 {
+		if result := ctx.CheckReserveFor(accountID, holder, priorBalance, 1, 0, ter.TecINSUFFICIENT_RESERVE); result != ter.TesSUCCESS {
+			return 0, result
+		}
 	}
 	token := &state.MPTokenData{Account: accountID, MPTokenIssuanceID: id}
-	dir, err := state.DirInsert(ctx.View, keylet.OwnerDir(accountID), tokenKey.Key, false, func(d *state.DirectoryNode) {
-		d.Owner = accountID
-	})
+	dir, err := state.DirInsertOwner(ctx.View, accountID, tokenKey.Key)
 	if err != nil {
 		return 0, ter.TecDIR_FULL
 	}
@@ -433,10 +428,7 @@ func ensureHolderMPToken(ctx *tx.ApplyContext, holderID [20]byte, shareMPTID [24
 	}
 
 	token := &state.MPTokenData{Account: holderID, MPTokenIssuanceID: shareMPTID}
-	ownerDirKey := keylet.OwnerDir(holderID)
-	dir, err := state.DirInsert(ctx.View, ownerDirKey, tokenKey.Key, false, func(d *state.DirectoryNode) {
-		d.Owner = holderID
-	})
+	dir, err := state.DirInsertOwner(ctx.View, holderID, tokenKey.Key)
 	if err != nil {
 		return ter.TecDIR_FULL
 	}
@@ -544,7 +536,7 @@ func withdrawToDestExceedsLimit(view tx.ReadOnlyLedgerView, from, to [20]byte, a
 	if from == to || to == issuerID {
 		return ter.TesSUCCESS
 	}
-	owed := lineBalanceInTerms(view, to, issuerID, amount.Currency, numberContext)
+	owed := creditBalance(view, to, issuerID, amount.Currency, numberContext)
 	if owed.Signum() <= 0 {
 		limit := lineLimit(view, to, issuerID, amount.Currency, numberContext)
 		amountN := numberContext.FromAmount(amount, state.RoundToNearest)
@@ -561,9 +553,9 @@ func withdrawToDestExceedsLimit(view tx.ReadOnlyLedgerView, from, to [20]byte, a
 	return ter.TesSUCCESS
 }
 
-// lineBalanceInTerms returns the trust-line balance between account and issuer
-// expressed in account's terms (positive means the account holds the asset).
-func lineBalanceInTerms(view tx.ReadOnlyLedgerView, account, issuer [20]byte, currency string, numberContext state.NumberContext) state.XRPLNumber {
+// creditBalance returns what account owes issuer on their trust line: negative
+// means the account holds the asset, positive means it owes the issuer.
+func creditBalance(view tx.ReadOnlyLedgerView, account, issuer [20]byte, currency string, numberContext state.NumberContext) state.XRPLNumber {
 	data, err := view.Read(keylet.Line(account, issuer, currency))
 	if err != nil || len(data) == 0 {
 		return numberContext.Int(0)
@@ -573,7 +565,7 @@ func lineBalanceInTerms(view tx.ReadOnlyLedgerView, account, issuer [20]byte, cu
 		return numberContext.Int(0)
 	}
 	bal := numberContext.FromAmount(rs.Balance, state.RoundToNearest)
-	if bytes.Compare(account[:], issuer[:]) > 0 {
+	if bytes.Compare(account[:], issuer[:]) < 0 {
 		bal = bal.Negate()
 	}
 	return bal
@@ -624,19 +616,19 @@ func spendableAsset(view tx.ReadOnlyLedgerView, config tx.EngineConfig, accountI
 		if err != nil || ar == nil {
 			return zero(), err
 		}
-		reserve := uint64(0)
+		reserve := drops.XRPAmount(0)
 		if !ar.IsPseudoAccount() {
 			var ok bool
-			reserve, ok = tx.AccountReserveForView(view, config, ar, ar.OwnerCount)
+			reserve, ok = tx.AccountReserveAmountForView(view, config, ar, ar.OwnerCount)
 			if !ok {
 				return zero(), fmt.Errorf("invalid reserve counters")
 			}
 		}
-		liquid := int64(ar.Balance) - int64(reserve)
-		if liquid < 0 {
-			liquid = 0
+		liquid, ok := tx.LiquidXRP(ar.Balance, reserve)
+		if !ok {
+			return zero(), fmt.Errorf("invalid reserve arithmetic")
 		}
-		return state.NewXRPLNumberScaled(liquid, 0, scale, state.RoundToNearest), nil
+		return state.NewXRPLNumberScaled(int64(liquid), 0, scale, state.RoundToNearest), nil
 	}
 
 	if asset.IsMPT() {
@@ -753,13 +745,21 @@ func actualAssetHolding(view tx.ReadOnlyLedgerView, accountID [20]byte, asset tx
 	return balance, nil
 }
 
+// xrpShortfall is the result of an XRP send whose sender cannot cover it.
+func xrpShortfall(ctx *tx.ApplyContext) ter.Result {
+	if ctx.Config.IsViewOpen() {
+		return ter.TelFAILED_PROCESSING
+	}
+	return ter.TecFAILED_PROCESSING
+}
+
 // sendAssetToVault transfers assetsN of the vault asset from the submitter
 // (ctx.Account) to the vault pseudo-account.
 func sendAssetToVault(ctx *tx.ApplyContext, vaultAccountID [20]byte, orig tx.Amount, assetsN state.XRPLNumber) ter.Result {
 	if orig.IsNative() {
 		drops := uint64(assetsN.ToInt64WithMode(state.RoundTowardsZero))
 		if ctx.Account.Balance < drops {
-			return ter.TecINSUFFICIENT_FUNDS
+			return xrpShortfall(ctx)
 		}
 		ctx.Account.Balance -= drops
 		vaultAcct, err := tx.ReadAccountRoot(ctx.View, vaultAccountID)
@@ -811,7 +811,7 @@ func sendAssetFromVault(ctx *tx.ApplyContext, vaultAccountID, dstID [20]byte, as
 			return ter.TefINTERNAL
 		}
 		if vaultAcct.Balance < drops {
-			return ter.TecINSUFFICIENT_FUNDS
+			return xrpShortfall(ctx)
 		}
 		vaultAcct.Balance -= drops
 		data, serr := state.SerializeAccountRoot(vaultAcct)
@@ -851,6 +851,35 @@ func sendAssetFromVault(ctx *tx.ApplyContext, vaultAccountID, dstID [20]byte, as
 
 	amt := state.NewIssuedAmountFromValue(assetsN.Mantissa(), assetsN.Exponent(), asset.Currency, asset.Issuer)
 	return tx.RippleSendIOU(ctx.View, vaultAccountID, dstID, amt, true)
+}
+
+// sendAssetThroughIssuer pays a fee-bearing withdrawal: the gross amount is
+// redeemed from the vault pseudo-account to the issuer, then the net amount is
+// issued to dstID. The difference is the issuer's transfer fee.
+func sendAssetThroughIssuer(ctx *tx.ApplyContext, vaultAccountID, dstID [20]byte, asset tx.Asset, grossN, netN state.XRPLNumber) ter.Result {
+	if asset.IsMPT() {
+		id, ok := assetMPTID(asset)
+		if !ok {
+			return ter.TefINTERNAL
+		}
+		issuer := mptIDIssuer(id)
+		gross := uint64(grossN.ToInt64WithMode(state.RoundTowardsZero))
+		if r := sendMPTDirect(ctx, id, vaultAccountID, issuer, gross); r != ter.TesSUCCESS {
+			return r
+		}
+		return sendMPTDirect(ctx, id, issuer, dstID, uint64(netN.ToInt64WithMode(state.RoundTowardsZero)))
+	}
+
+	issuer, err := state.DecodeAccountID(asset.Issuer)
+	if err != nil {
+		return ter.TefINTERNAL
+	}
+	gross := state.NewIssuedAmountFromValue(grossN.Mantissa(), grossN.Exponent(), asset.Currency, asset.Issuer)
+	if r := tx.RippleCreditWithNumberContext(ctx.View, vaultAccountID, issuer, gross, ctx.NumberContext()); r != ter.TesSUCCESS {
+		return r
+	}
+	net := state.NewIssuedAmountFromValue(netN.Mantissa(), netN.Exponent(), asset.Currency, asset.Issuer)
+	return tx.RippleCreditWithNumberContext(ctx.View, issuer, dstID, net, ctx.NumberContext())
 }
 
 // burnShares debits the holder's share MPToken balance by shares, then

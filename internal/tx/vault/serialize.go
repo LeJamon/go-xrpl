@@ -1,24 +1,20 @@
 package vault
 
 import (
-	"encoding/binary"
 	"encoding/hex"
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/LeJamon/go-xrpl/amendment"
-	"github.com/LeJamon/go-xrpl/codec/binarycodec/definitions"
-	"github.com/LeJamon/go-xrpl/codec/binarycodec/serdes"
-	"github.com/LeJamon/go-xrpl/codec/binarycodec/types"
-	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	ledgerfields "github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // vaultData is the parsed form of an ltVAULT ledger entry.
 //
-// The NUMBER fields (AssetsTotal/AssetsAvailable/AssetsMaximum/LossUnrealized)
+// The NUMBER fields (AssetsTotal/AssetsAvailable/AssetsMaximum/LossUnrealized,
+// AssetsDeployed and YieldUnrealized)
 // are held as their canonical decimal/scientific string; an empty string means
 // the field is absent (soeDEFAULT zero).
 type vaultData struct {
@@ -43,6 +39,8 @@ type vaultData struct {
 	AssetsAvailable  string
 	AssetsMaximum    string
 	LossUnrealized   string
+	AssetsDeployed   string
+	YieldUnrealized  string
 
 	PreviousTxnID     [32]byte
 	PreviousTxnLgrSeq uint32
@@ -50,17 +48,12 @@ type vaultData struct {
 
 func (v *vaultData) assetToIssueValue() ledgerfields.IssueValue {
 	if v.AssetIsMPT {
-		return ledgerfields.IssueValue{MPTIssuanceID: strings.ToUpper(hex.EncodeToString(v.AssetMPTID[:]))}
+		return ledgerfields.IssueValue{MPTIssuanceID: protocol.UpperHex(v.AssetMPTID[:])}
 	}
 	if isNativeAsset(v.Asset) {
 		return ledgerfields.IssueValue{Currency: "XRP"}
 	}
 	return ledgerfields.IssueValue{Currency: v.Asset.Currency, Issuer: v.Asset.Issuer}
-}
-
-// serializeVault encodes a vault ledger entry to its canonical binary form.
-func serializeVault(v *vaultData) ([]byte, error) {
-	return serializeVaultForRules(v, nil)
 }
 
 func serializeVaultForRules(v *vaultData, rules *amendment.Rules) ([]byte, error) {
@@ -77,17 +70,27 @@ func serializeVaultForRules(v *vaultData, rules *amendment.Rules) ([]byte, error
 	if err := entry.SetAssetValue(v.assetToIssueValue()); err != nil {
 		return nil, fmt.Errorf("encode asset: %w", err)
 	}
-	if err := entry.SetAssetsTotalValue(vaultWireNumber(v.AssetsTotal)); err != nil {
+	numbers, err := tx.WireNumbers(vaultNumberScale(rules), v.AssetsTotal, v.AssetsAvailable, v.AssetsMaximum, v.LossUnrealized, v.AssetsDeployed, v.YieldUnrealized)
+	if err != nil {
+		return nil, fmt.Errorf("encode vault Number: %w", err)
+	}
+	if err := entry.SetAssetsTotalValue(numbers[0]); err != nil {
 		return nil, fmt.Errorf("encode assets total: %w", err)
 	}
-	if err := entry.SetAssetsAvailableValue(vaultWireNumber(v.AssetsAvailable)); err != nil {
+	if err := entry.SetAssetsAvailableValue(numbers[1]); err != nil {
 		return nil, fmt.Errorf("encode assets available: %w", err)
 	}
-	if err := entry.SetAssetsMaximumValue(vaultWireNumber(v.AssetsMaximum)); err != nil {
+	if err := entry.SetAssetsMaximumValue(numbers[2]); err != nil {
 		return nil, fmt.Errorf("encode assets maximum: %w", err)
 	}
-	if err := entry.SetLossUnrealizedValue(vaultWireNumber(v.LossUnrealized)); err != nil {
+	if err := entry.SetLossUnrealizedValue(numbers[3]); err != nil {
 		return nil, fmt.Errorf("encode unrealized loss: %w", err)
+	}
+	if err := entry.SetAssetsDeployedValue(numbers[4]); err != nil {
+		return nil, fmt.Errorf("encode assets deployed: %w", err)
+	}
+	if err := entry.SetYieldUnrealizedValue(numbers[5]); err != nil {
+		return nil, fmt.Errorf("encode unrealized yield: %w", err)
 	}
 	entry.SetShareMPTIDValue(v.ShareMPTID)
 	entry.SetWithdrawalPolicy(v.WithdrawalPolicy)
@@ -107,79 +110,11 @@ func serializeVaultForRules(v *vaultData, rules *amendment.Rules) ([]byte, error
 	entry.SetPreviousTxnIDValue(v.PreviousTxnID)
 	entry.SetPreviousTxnLgrSeq(v.PreviousTxnLgrSeq)
 
-	return encodeVaultObject(entry.ToMap(), vaultNumberScale(rules))
-}
-
-func vaultWireNumber(value string) string {
-	if value == "" {
-		return "0"
-	}
-	return value
-}
-
-func encodeVaultObject(obj map[string]any, scale state.MantissaScale) ([]byte, error) {
-	defs := definitions.Get()
-	fields := make([]*definitions.FieldInstance, 0, len(obj))
-	for name := range obj {
-		field, err := defs.FieldInstanceByName(name)
-		if err != nil {
-			return nil, fmt.Errorf("encode vault field %s: %w", name, err)
-		}
-		fields = append(fields, field)
-	}
-	sort.Slice(fields, func(i, j int) bool { return fields[i].Ordinal < fields[j].Ordinal })
-
-	serializer := serdes.NewBinarySerializer(serdes.DefaultFieldIDCodec())
-	for _, field := range fields {
-		if !field.IsSerialized {
-			continue
-		}
-		value := obj[field.FieldName]
-		var encoded []byte
-		var err error
-		if field.Type == "Number" {
-			s, ok := value.(string)
-			if !ok {
-				return nil, fmt.Errorf("encode vault field %s: expected Number string", field.FieldName)
-			}
-			encoded, err = encodeVaultNumber(s, scale)
-		} else {
-			serializedType := types.SerializedTypeFor(field.Type)
-			if serializedType == nil {
-				return nil, fmt.Errorf("encode vault field %s: unknown type %s", field.FieldName, field.Type)
-			}
-			if field.FieldName == "LedgerEntryType" {
-				name, ok := value.(string)
-				if !ok {
-					return nil, fmt.Errorf("encode vault field %s: expected ledger entry type string", field.FieldName)
-				}
-				code, err := defs.LedgerEntryTypeCode(name)
-				if err != nil {
-					return nil, fmt.Errorf("encode vault field %s: %w", field.FieldName, err)
-				}
-				value = int(code)
-			}
-			encoded, err = serializedType.FromJSON(value)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("encode vault field %s: %w", field.FieldName, err)
-		}
-		if err := serializer.WriteFieldAndValue(*field, encoded); err != nil {
-			return nil, fmt.Errorf("encode vault field %s: %w", field.FieldName, err)
-		}
-	}
-	return serializer.Bytes(), nil
-}
-
-func encodeVaultNumber(s string, scale state.MantissaScale) ([]byte, error) {
-	number, err := state.ParseXRPLNumber(s, scale, state.RoundToNearest)
+	data, err := entry.Encode()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("encode vault: %w", err)
 	}
-	encoded := make([]byte, 12)
-	binary.BigEndian.PutUint64(encoded[:8], uint64(number.Mantissa()))
-	binary.BigEndian.PutUint32(encoded[8:], uint32(int32(number.Exponent())))
-	return encoded, nil
+	return data, nil
 }
 
 // parseVault decodes a vault ledger entry via the canonical ledgerfields
@@ -300,6 +235,8 @@ func parseVault(data []byte) (*vaultData, error) {
 		{"AssetsAvailable", lv.HasAssetsAvailable, lv.GetAssetsAvailable, &vd.AssetsAvailable},
 		{"AssetsMaximum", lv.HasAssetsMaximum, lv.GetAssetsMaximum, &vd.AssetsMaximum},
 		{"LossUnrealized", lv.HasLossUnrealized, lv.GetLossUnrealized, &vd.LossUnrealized},
+		{"AssetsDeployed", lv.HasAssetsDeployed, lv.GetAssetsDeployed, &vd.AssetsDeployed},
+		{"YieldUnrealized", lv.HasYieldUnrealized, lv.GetYieldUnrealized, &vd.YieldUnrealized},
 	} {
 		if !field.has() {
 			continue

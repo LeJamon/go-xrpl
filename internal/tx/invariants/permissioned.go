@@ -9,6 +9,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // ---------------------------------------------------------------------------
@@ -64,7 +65,7 @@ func checkValidPermissionedDomain(tx Transaction, result Result, entries []Invar
 	}
 
 	// Pre-fixCleanup3_1_3: only PermissionedDomainSet with tesSUCCESS.
-	if tx.TxType() != TypePermissionedDomainSet || result != TesSUCCESS || len(statuses) == 0 {
+	if tx.TxType() != protocol.TxTypePermissionedDomainSet || result != TesSUCCESS || len(statuses) == 0 {
 		return nil
 	}
 	return validatePermissionedDomainCredentials(statuses[0].pd)
@@ -90,7 +91,7 @@ func checkValidPermissionedDomainNew(tx Transaction, result Result, statuses []p
 	}
 
 	switch tx.TxType() {
-	case TypePermissionedDomainSet:
+	case protocol.TxTypePermissionedDomainSet:
 		if len(statuses) == 0 {
 			return &InvariantViolation{
 				Name:    "ValidPermissionedDomain",
@@ -105,7 +106,7 @@ func checkValidPermissionedDomainNew(tx Transaction, result Result, statuses []p
 		}
 		return validatePermissionedDomainCredentials(statuses[0].pd)
 
-	case TypePermissionedDomainDelete:
+	case protocol.TxTypePermissionedDomainDelete:
 		if len(statuses) == 0 {
 			return &InvariantViolation{
 				Name:    "ValidPermissionedDomain",
@@ -231,7 +232,7 @@ func checkValidPermissionedDEX(tx Transaction, result Result, entries []Invarian
 
 	// Only check for Payment and OfferCreate with tesSUCCESS.
 	// Reference: rippled lines 1674-1677
-	if (txType != TypePayment && txType != TypeOfferCreate) || result != TesSUCCESS {
+	if (txType != protocol.TxTypePayment && txType != protocol.TxTypeOfferCreate) || result != TesSUCCESS {
 		return nil
 	}
 
@@ -242,18 +243,12 @@ func checkValidPermissionedDEX(tx Transaction, result Result, entries []Invarian
 		domains          = make(map[[32]byte]bool)
 	)
 
-	var zeroHash [32]byte
-
 	for _, e := range entries {
-		// rippled visitEntry inspects the entry's final state (its "after"); for a
-		// delete that is the erased SLE, which goXRPL carries as Before.
+		// rippled visits the final image: After for modifications and the erased
+		// image for deletes. Before is not a substitute when that image is absent.
 		image := e.After
-		if cleanup340 {
-			if e.IsDelete {
-				image = e.DeleteFinal
-			}
-		} else if image == nil {
-			image = e.Before
+		if e.IsDelete {
+			image = e.DeleteFinal
 		}
 		if image == nil {
 			continue
@@ -274,7 +269,7 @@ func checkValidPermissionedDEX(tx Transaction, result Result, entries []Invarian
 			}
 
 		case entry.TypeOffer:
-			offer, err := state.ParseLedgerOffer(image)
+			offer, err := e.ledgerOffer(image)
 			if err != nil {
 				return &InvariantViolation{
 					Name:    "ValidPermissionedDEX",
@@ -282,7 +277,8 @@ func checkValidPermissionedDEX(tx Transaction, result Result, entries []Invarian
 				}
 			}
 
-			if offer.DomainID != zeroHash {
+			domainPresent := offer.HasDomainID()
+			if domainPresent {
 				if !cleanup340 || !e.IsDelete {
 					domains[offer.DomainID] = true
 				}
@@ -304,15 +300,8 @@ func checkValidPermissionedDEX(tx Transaction, result Result, entries []Invarian
 			// must hold exactly one entry (size != 1 fails); before it, only a
 			// missing field or size > 1 failed.
 			if (offer.Flags & lsfHybridInvariant) != 0 {
-				_, domainPresent := extractDomainIDFromBinary(image)
-				abCount := countAdditionalBooksFromBinary(image)
-				var abBad bool
-				if hybridSizeStrict {
-					abBad = abCount != 1
-				} else {
-					abBad = abCount < 0 || abCount > 1
-				}
-				if !domainPresent || abBad {
+				count, present := offer.AdditionalBookCount()
+				if !domainPresent || !present || count > 1 || (hybridSizeStrict && count == 0) {
 					badHybrids = true
 				}
 			}
@@ -321,7 +310,7 @@ func checkValidPermissionedDEX(tx Transaction, result Result, entries []Invarian
 
 	// For OfferCreate, always check bad hybrids.
 	// Reference: rippled lines 1681-1685
-	if txType == TypeOfferCreate && badHybrids {
+	if txType == protocol.TxTypeOfferCreate && badHybrids {
 		return &InvariantViolation{
 			Name:    "ValidPermissionedDEX",
 			Message: "hybrid offer is malformed",
@@ -417,43 +406,4 @@ func extractDomainIDFromBinary(data []byte) ([32]byte, bool) {
 		return nil
 	})
 	return result, present
-}
-
-// countAdditionalBooksFromBinary counts the number of entries in the
-// AdditionalBooks STArray (type=15, fieldCode=13) in binary SLE data.
-// Returns -1 if the field is not present, or the count of objects inside.
-func countAdditionalBooksFromBinary(data []byte) int {
-	count := -1
-	_ = state.WalkFields(data, func(f state.Field) error {
-		if f.TypeCode == 15 && f.FieldCode == 13 { // AdditionalBooks STArray
-			count = countArrayObjects(f.Value)
-			return errStopWalk
-		}
-		return nil
-	})
-	return count
-}
-
-// countArrayObjects counts the inner objects of a serialized STArray value
-// (the bytes between the array header and its 0xF1 end marker). Each inner
-// object is delimited by its own 0xE1 marker.
-func countArrayObjects(arrayValue []byte) int {
-	count := 0
-	for _, f := range topLevelFields(arrayValue) {
-		if f.TypeCode == 14 { // STObject element
-			count++
-		}
-	}
-	return count
-}
-
-// topLevelFields walks a serialized STObject/STArray content slice and returns
-// its top-level fields. Parse errors yield the fields decoded so far.
-func topLevelFields(data []byte) []state.Field {
-	var fields []state.Field
-	_ = state.WalkFields(data, func(f state.Field) error {
-		fields = append(fields, f)
-		return nil
-	})
-	return fields
 }

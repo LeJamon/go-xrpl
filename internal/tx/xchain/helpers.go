@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strconv"
 
+	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/codec/addresscodec"
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	codecTypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
@@ -16,6 +17,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 const (
@@ -111,11 +113,16 @@ func isLegalNet(amount tx.Amount) bool {
 	return !amount.IsNative() || (amount.Drops() >= -maxNativeDrops && amount.Drops() <= maxNativeDrops)
 }
 
+// doorID decodes a bridge door; a zero-length binary door is the zero account.
+func doorID(door string) ([20]byte, error) {
+	return tx.DecodeAccountIDField(door, true)
+}
+
 func validateBridgeFields(bridge XChainBridge) error {
-	if _, err := state.DecodeAccountID(bridge.LockingChainDoor); err != nil {
+	if _, err := doorID(bridge.LockingChainDoor); err != nil {
 		return ter.Errorf(ter.TemMALFORMED, "invalid locking chain door")
 	}
-	if _, err := state.DecodeAccountID(bridge.IssuingChainDoor); err != nil {
+	if _, err := doorID(bridge.IssuingChainDoor); err != nil {
 		return ter.Errorf(ter.TemMALFORMED, "invalid issuing chain door")
 	}
 	for _, issue := range []tx.Asset{bridge.LockingChainIssue, bridge.IssuingChainIssue} {
@@ -147,7 +154,9 @@ func validateCreateBridge(account string, bridge XChainBridge, reward tx.Amount,
 	if err := validateBridgeFields(bridge); err != nil {
 		return err
 	}
-	if bridge.LockingChainDoor == bridge.IssuingChainDoor {
+	lockingDoor, _ := doorID(bridge.LockingChainDoor)
+	issuingDoor, _ := doorID(bridge.IssuingChainDoor)
+	if lockingDoor == issuingDoor {
 		return ter.Errorf(ter.TemXCHAIN_EQUAL_DOOR_ACCOUNTS, "bridge doors must differ")
 	}
 	if account != bridge.LockingChainDoor && account != bridge.IssuingChainDoor {
@@ -218,11 +227,11 @@ func bridgeAccount(bridge *entry.Bridge) (string, error) {
 }
 
 func bridgeValue(bridge XChainBridge) (entry.XChainBridgeValue, error) {
-	lockingDoor, err := state.DecodeAccountID(bridge.LockingChainDoor)
+	lockingDoor, err := doorID(bridge.LockingChainDoor)
 	if err != nil {
 		return entry.XChainBridgeValue{}, err
 	}
-	issuingDoor, err := state.DecodeAccountID(bridge.IssuingChainDoor)
+	issuingDoor, err := doorID(bridge.IssuingChainDoor)
 	if err != nil {
 		return entry.XChainBridgeValue{}, err
 	}
@@ -243,6 +252,14 @@ func issueValue(asset tx.Asset) entry.IssueValue {
 		return entry.IssueValue{Currency: "XRP"}
 	}
 	return entry.IssueValue{Currency: asset.Currency, Issuer: asset.Issuer}
+}
+
+// presentAccount returns the zero account for a present zero-length account field.
+func presentAccount(common *tx.Common, name, account string) string {
+	if account == "" && common.HasField(name) {
+		return protocol.ZeroAccount
+	}
+	return account
 }
 
 func flattenXChain(transaction tx.Transaction, bridge XChainBridge) (map[string]any, error) {
@@ -276,7 +293,7 @@ func amountAny(amount tx.Amount) (any, error) {
 }
 
 func bridgeKeylet(bridge XChainBridge, chain chainType) (keylet.Keylet, error) {
-	door, err := state.DecodeAccountID(bridge.door(chain))
+	door, err := doorID(bridge.door(chain))
 	if err != nil {
 		return keylet.Keylet{}, err
 	}
@@ -288,11 +305,11 @@ func bridgeKeylet(bridge XChainBridge, chain chainType) (keylet.Keylet, error) {
 }
 
 func claimBridgeKeylet(bridge XChainBridge) (keylet.XChainBridge, error) {
-	lockingDoor, err := state.DecodeAccountID(bridge.LockingChainDoor)
+	lockingDoor, err := doorID(bridge.LockingChainDoor)
 	if err != nil {
 		return keylet.XChainBridge{}, err
 	}
-	issuingDoor, err := state.DecodeAccountID(bridge.IssuingChainDoor)
+	issuingDoor, err := doorID(bridge.IssuingChainDoor)
 	if err != nil {
 		return keylet.XChainBridge{}, err
 	}
@@ -348,11 +365,18 @@ func readBridge(view tx.ReadOnlyLedgerView, bridge XChainBridge) (*entry.Bridge,
 		if err != nil {
 			return nil, keylet.Keylet{}, err
 		}
-		if got == want {
+		if sameBridge(got, want) {
 			return &sle, k, nil
 		}
 	}
 	return nil, keylet.Keylet{}, nil
+}
+
+// sameBridge compares bridges by account value, so a zero-length door matches an
+// explicitly encoded zero account.
+func sameBridge(a, b entry.XChainBridgeValue) bool {
+	return a.LockingChainDoor == b.LockingChainDoor && a.LockingChainIssue == b.LockingChainIssue &&
+		a.IssuingChainDoor == b.IssuingChainDoor && a.IssuingChainIssue == b.IssuingChainIssue
 }
 
 func encodeEntry(value interface{ Encode() ([]byte, error) }) ([]byte, ter.Result) {
@@ -364,7 +388,7 @@ func encodeEntry(value interface{ Encode() ([]byte, error) }) ([]byte, ter.Resul
 }
 
 func attestationMessage(fields map[string]any) ([]byte, error) {
-	return binarycodec.EncodeBytes(fields)
+	return binarycodec.EncodeDecodedFields(fields)
 }
 
 func verifyAttestationSignature(publicKeyHex, signatureHex string, message []byte) bool {
@@ -433,9 +457,9 @@ func boolInt(value bool) uint8 {
 	return 0
 }
 
-func validateClaimAttestation(x *XChainAddClaimAttestation) error {
+func validateClaimAttestation(x *XChainAddClaimAttestation, rules *amendment.Rules) error {
 	publicKey, err := hex.DecodeString(x.PublicKey)
-	if err != nil || rootcrypto.PublicKeyType(publicKey) == rootcrypto.KeyTypeUnknown {
+	if err != nil || !tx.ValidPublicKeyForRules(publicKey, rules) {
 		return ter.Errorf(ter.TemMALFORMED, "invalid attestation public key")
 	}
 	message, err := claimAttestationMessage(x)
@@ -447,12 +471,12 @@ func validateClaimAttestation(x *XChainAddClaimAttestation) error {
 	return nil
 }
 
-func validateCreateAccountAttestation(x *XChainAddAccountCreateAttestation) error {
+func validateCreateAccountAttestation(x *XChainAddAccountCreateAttestation, rules *amendment.Rules) error {
 	if x.AttestationRewardAccount == "" || x.AttestationSignerAccount == "" || x.PublicKey == "" || x.Signature == "" {
 		return ter.Errorf(ter.TemMALFORMED, "missing account-create attestation field")
 	}
 	publicKey, err := hex.DecodeString(x.PublicKey)
-	if err != nil || rootcrypto.PublicKeyType(publicKey) == rootcrypto.KeyTypeUnknown {
+	if err != nil || !tx.ValidPublicKeyForRules(publicKey, rules) {
 		return ter.Errorf(ter.TemMALFORMED, "invalid attestation public key")
 	}
 	message, err := createAccountAttestationMessage(x)

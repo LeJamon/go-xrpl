@@ -57,6 +57,25 @@ func TestDecodeTxBlobCanonicalizesJSONStoredObjects(t *testing.T) {
 	}
 }
 
+func TestStoredJSONPreservesDecodedCurrency(t *testing.T) {
+	const issuer = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
+	wire, err := binarycodec.Encode(map[string]any{
+		"TransactionType": "TrustSet", "Account": "rPMh7Pi9ct699iZUTWaytJUoHcJ7cgyziK",
+		"Fee": "10", "Sequence": 1, "SigningPubKey": "",
+		"LimitAmount": map[string]any{"value": "1", "issuer": issuer, "currency": "0000000000000000000000000000000000000001"},
+	})
+	require.NoError(t, err)
+	fields, err := binarycodec.Decode(wire)
+	require.NoError(t, err)
+	row, err := json.Marshal(StoredTransaction{TxJSON: fields})
+	require.NoError(t, err)
+	stored, err := decodeTxBlob(row)
+	require.NoError(t, err)
+	rebuilt, err := encodeCanonicalTransaction(stored.TxJSON)
+	require.NoError(t, err)
+	require.Equal(t, wire, rebuilt)
+}
+
 func TestDecodeLedgerTransactionRawCanonicalOpen(t *testing.T) {
 	raw, hash := testRawPayment(t)
 	hashString := strings.ToUpper(hex.EncodeToString(hash[:]))
@@ -72,7 +91,7 @@ func TestDecodeLedgerTransactionRawCanonicalOpen(t *testing.T) {
 		{name: "binary v2", binary: true, api: 2},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			entry, err := expandTransaction(raw, hashString, test.binary, test.api, SyntheticMetadataContext{}, false)
+			entry, err := expandTransaction(raw, hashString, test.binary, test.api, SyntheticMetadataContext{}, false, 0)
 			require.NoError(t, err)
 			if test.api > 1 || !test.binary {
 				require.Equal(t, hashString, entry["hash"])
@@ -173,6 +192,59 @@ func TestTransactionOnlyDecodersAllowLegacyOverCapAndKeepMetadataStrict(t *testi
 	require.Error(t, err)
 	_, err = decodeBinaryObject(badMetaBlob)
 	require.Error(t, err)
+}
+
+func TestLedgerEntryNodeRendersFullWidthCheckSendMax(t *testing.T) {
+	const id = "1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF"
+	wire, err := binarycodec.EncodeDecodedFields(map[string]any{
+		"LedgerEntryType": "Check",
+		"SendMax":         map[string]any{"mpt_issuance_id": id, "value": binarytypes.RawMPTValue{Magnitude: uint64(1) << 63}},
+	})
+	require.NoError(t, err)
+	node, err := decodeLedgerEntryNode(wire)
+	require.NoError(t, err)
+	value, err := json.Marshal(node["SendMax"])
+	require.NoError(t, err)
+	require.JSONEq(t, `{"mpt_issuance_id":"1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF","value":"9223372036854775808"}`, string(value))
+}
+
+func TestHistoricalNFTokenOfferPriceInLedgerAndMetadata(t *testing.T) {
+	price := binarytypes.RawXRPAmount{Drops: uint64(binarytypes.MaxDrops) + 1}
+	wire, err := binarycodec.EncodeDecodedFields(map[string]any{
+		"LedgerEntryType": "NFTokenOffer",
+		"Amount":          price,
+	})
+	require.NoError(t, err)
+	node, err := decodeLedgerEntryNode(wire)
+	require.NoError(t, err)
+	value, err := json.Marshal(node["Amount"])
+	require.NoError(t, err)
+	require.Equal(t, `"100000000000000001"`, string(value))
+
+	for _, tc := range []struct{ node, fields string }{
+		{"CreatedNode", "NewFields"},
+		{"DeletedNode", "FinalFields"},
+		{"ModifiedNode", "PreviousFields"},
+	} {
+		t.Run(tc.node, func(t *testing.T) {
+			affected := map[string]any{
+				"LedgerEntryType": "NFTokenOffer",
+				tc.fields:         map[string]any{"Amount": price},
+			}
+			meta := map[string]any{"AffectedNodes": []any{map[string]any{tc.node: affected}}}
+			wire, err := binarycodec.EncodeDecodedFields(meta)
+			require.NoError(t, err)
+			got, err := binarycodec.DecodeLedgerFields(wire)
+			require.NoError(t, err)
+			require.Equal(t, meta, got)
+
+			affected["LedgerEntryType"] = "Escrow"
+			wire, err = binarycodec.EncodeDecodedFields(meta)
+			require.NoError(t, err)
+			_, err = binarycodec.DecodeLedgerFields(wire)
+			require.Error(t, err)
+		})
+	}
 }
 
 func mustEncodeVL(t *testing.T, data []byte) []byte {

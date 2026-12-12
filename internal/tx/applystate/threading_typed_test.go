@@ -17,7 +17,7 @@ func TestThreadItemTypedFieldsPreserveOptionalState(t *testing.T) {
 	raw, err := binarycodec.EncodeBytes(fields)
 	require.NoError(t, err)
 	hash := [32]byte{3}
-	previous, sequence, threaded, changed := threadItem(raw, hash, 8)
+	previous, sequence, threaded, changed := decodedImages(nil).threadItem(raw, hash, 8)
 	require.True(t, changed)
 	require.Equal(t, [32]byte{}, previous)
 	require.Equal(t, uint32(7), sequence)
@@ -28,7 +28,7 @@ func TestThreadItemTypedFieldsPreserveOptionalState(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, hash, gotHash)
 	require.Equal(t, uint32(8), decoded.PreviousTxnLgrSeq)
-	_, _, repeated, changed := threadItem(threaded, hash, 8)
+	_, _, repeated, changed := decodedImages(nil).threadItem(threaded, hash, 8)
 	require.False(t, changed)
 	require.True(t, bytes.Equal(threaded, repeated))
 }

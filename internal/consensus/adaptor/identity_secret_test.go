@@ -152,7 +152,7 @@ func TestValidatorIdentityCloseWaitsForSigningReaders(t *testing.T) {
 			return false
 		}
 		return true
-	}, time.Second, time.Millisecond)
+	}, progressTimeout, time.Millisecond)
 	select {
 	case err := <-closed:
 		t.Fatalf("Close returned while a signing reader was active: %v", err)
@@ -170,34 +170,20 @@ func TestComponentsStopErasesIdentityAfterEngineStop(t *testing.T) {
 	owned := identity.signingSecret.privateKey
 	digest := sha512half.Sum([]byte("component stop ordering"))
 	stopErr := errors.New("engine stop failed")
-	engine := &identityStopEngine{stopErr: stopErr}
-	engine.stopCheck = func() error {
-		_, signErr := identity.Sign(digest[:])
-		return signErr
-	}
+	var signErr error
+	engine := &mockEngine{stop: func() error {
+		_, signErr = identity.Sign(digest[:])
+		return stopErr
+	}}
 	components := &Components{Engine: engine, identity: identity}
 
 	err = components.Stop()
 	require.ErrorIs(t, err, stopErr)
-	require.NoError(t, engine.checkErr)
+	require.NoError(t, signErr)
 	require.True(t, allZero(owned))
 	_, err = identity.Sign(digest[:])
 	require.ErrorIs(t, err, errNoValidatorKey)
 	require.ErrorIs(t, components.Stop(), stopErr)
-}
-
-type identityStopEngine struct {
-	mockEngine
-	stopCheck func() error
-	checkErr  error
-	stopErr   error
-}
-
-func (e *identityStopEngine) Stop() error {
-	if e.stopCheck != nil {
-		e.checkErr = e.stopCheck()
-	}
-	return e.stopErr
 }
 
 func allZero(value []byte) bool {

@@ -161,7 +161,7 @@ func TestManifest_DefaultVersionCanonicality(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, parsed.Verify())
 	cache := manifest.NewCache()
-	require.Equal(t, manifest.Accepted, cache.ApplyManifest(parsed))
+	require.Equal(t, manifest.Accepted, cache.ApplyManifest(parsed, manifest.Uncapped))
 	require.Equal(t, master, cache.GetMasterKey(ephemeral))
 
 	zero := uint16(0)
@@ -212,7 +212,7 @@ func TestManifest_CappedCapacityUpdatesAndPromotion(t *testing.T) {
 	require.NoError(t, err)
 
 	cache := manifest.NewCache(1)
-	require.Equal(t, manifest.Accepted, cache.ApplyManifest(first, manifest.Capped))
+	require.Equal(t, manifest.AcceptedProbation, cache.ApplyManifest(first, manifest.Capped))
 	require.True(t, cache.IsUntrusted(firstMaster))
 	require.Equal(t, 1, cache.UntrustedCount())
 
@@ -220,8 +220,8 @@ func TestManifest_CappedCapacityUpdatesAndPromotion(t *testing.T) {
 	badSecondWire[len(badSecondWire)-1] ^= 0x01
 	badSecond, err := manifest.Deserialize(badSecondWire)
 	require.NoError(t, err)
-	require.Equal(t, manifest.UntrustedCapacity, cache.ApplyManifest(badSecond, manifest.ManifestRateLimitCapPolicy(255)))
-	require.Equal(t, manifest.UntrustedCapacity, cache.ApplyManifest(badSecond, manifest.Capped))
+	require.Equal(t, manifest.Invalid, cache.ApplyManifest(badSecond, manifest.ManifestRateLimitCapPolicy(255)))
+	require.Equal(t, manifest.Invalid, cache.ApplyManifest(badSecond, manifest.Capped))
 	require.Equal(t, 1, cache.UntrustedCount())
 	_, ok := cache.GetManifest(secondMaster)
 	require.False(t, ok)
@@ -231,19 +231,19 @@ func TestManifest_CappedCapacityUpdatesAndPromotion(t *testing.T) {
 	rotationWire, _, _ := buildManifest(t, 2, false, 0x41, 0x45)
 	rotation, err := manifest.Deserialize(rotationWire)
 	require.NoError(t, err)
-	require.Equal(t, manifest.Accepted, cache.ApplyManifest(rotation, manifest.Capped))
+	require.Equal(t, manifest.UntrustedThrottled, cache.ApplyManifest(rotation, manifest.Capped))
 	require.Equal(t, 1, cache.UntrustedCount())
 	revocationWire, _, _ := buildManifest(t, manifest.RevokedSequence, true, 0x41, 0)
 	revocation, err := manifest.Deserialize(revocationWire)
 	require.NoError(t, err)
-	require.Equal(t, manifest.Accepted, cache.ApplyManifest(revocation, manifest.Capped))
+	require.Equal(t, manifest.AcceptedProbation, cache.ApplyManifest(revocation, manifest.Capped))
 	require.Equal(t, 1, cache.UntrustedCount())
 
 	cache.PromoteToTrusted(firstMaster)
 	cache.PromoteToTrusted(firstMaster)
 	require.Equal(t, 0, cache.UntrustedCount())
 	require.True(t, cache.Revoked(firstMaster))
-	require.Equal(t, manifest.Accepted, cache.ApplyManifest(second, manifest.Capped))
+	require.Equal(t, manifest.AcceptedProbation, cache.ApplyManifest(second, manifest.Capped))
 	require.Equal(t, 1, cache.UntrustedCount())
 
 	secondRotationWire, _, _ := buildManifest(t, 2, false, 0x43, 0x46)
@@ -265,17 +265,17 @@ func TestManifest_UncappedBypassesCapacityAndRolesAreIsolated(t *testing.T) {
 
 	validators := manifest.NewCache(1)
 	publishers := manifest.NewCache(1)
-	require.Equal(t, manifest.Accepted, validators.ApplyManifest(first, manifest.Capped))
-	require.Equal(t, manifest.Accepted, publishers.ApplyManifest(first, manifest.Capped))
-	require.Equal(t, manifest.UntrustedCapacity, validators.ApplyManifest(second, manifest.Capped))
-	require.Equal(t, manifest.UntrustedCapacity, publishers.ApplyManifest(second, manifest.Capped))
+	require.Equal(t, manifest.AcceptedProbation, validators.ApplyManifest(first, manifest.Capped))
+	require.Equal(t, manifest.AcceptedProbation, publishers.ApplyManifest(first, manifest.Capped))
+	require.Equal(t, manifest.AcceptedProbation, validators.ApplyManifest(second, manifest.Capped))
+	require.Equal(t, manifest.AcceptedProbation, publishers.ApplyManifest(second, manifest.Capped))
 
-	require.Equal(t, manifest.Accepted, validators.ApplyManifest(second, manifest.Uncapped))
-	require.False(t, validators.IsUntrusted(secondMaster))
-	require.Equal(t, 1, validators.UntrustedCount())
+	require.Equal(t, manifest.Stale, validators.ApplyManifest(second, manifest.Uncapped))
+	require.True(t, validators.IsUntrusted(secondMaster))
+	require.Equal(t, 2, validators.UntrustedCount())
 	require.True(t, validators.IsUntrusted(firstMaster))
-	require.False(t, publishers.IsUntrusted(secondMaster))
-	require.Equal(t, 1, publishers.UntrustedCount())
+	require.True(t, publishers.IsUntrusted(secondMaster))
+	require.Equal(t, 2, publishers.UntrustedCount())
 }
 
 func TestManifest_CappedCapacityConcurrentFirstInsert(t *testing.T) {
@@ -305,7 +305,7 @@ func TestManifest_CappedCapacityConcurrentFirstInsert(t *testing.T) {
 	capacity := 0
 	for disposition := range results {
 		switch disposition {
-		case manifest.Accepted:
+		case manifest.AcceptedProbation:
 			accepted++
 		case manifest.UntrustedCapacity:
 			capacity++
@@ -313,9 +313,9 @@ func TestManifest_CappedCapacityConcurrentFirstInsert(t *testing.T) {
 			t.Fatalf("unexpected disposition %s", disposition)
 		}
 	}
-	require.Equal(t, 1, accepted)
-	require.Equal(t, count-1, capacity)
-	require.Equal(t, 1, cache.UntrustedCount())
+	require.Equal(t, 4, accepted)
+	require.Equal(t, count-4, capacity)
+	require.Equal(t, 4, cache.UntrustedCount())
 }
 
 func TestDispositionString(t *testing.T) {
@@ -391,7 +391,7 @@ func TestManifest_OnAccepted_FiresOnce(t *testing.T) {
 	})
 	defer unsubscribe()
 
-	if d := c.ApplyManifest(m); d != manifest.Accepted {
+	if d := c.ApplyManifest(m, manifest.Uncapped); d != manifest.Accepted {
 		t.Fatalf("ApplyManifest: got %s want accepted", d)
 	}
 	if len(fired) != 1 {
@@ -402,7 +402,7 @@ func TestManifest_OnAccepted_FiresOnce(t *testing.T) {
 	}
 
 	// Re-applying the same manifest is Stale; the callback must not fire again.
-	if d := c.ApplyManifest(m); d != manifest.Stale {
+	if d := c.ApplyManifest(m, manifest.Uncapped); d != manifest.Stale {
 		t.Fatalf("ApplyManifest (re-apply): got %s want stale", d)
 	}
 	if len(fired) != 1 {
@@ -422,7 +422,7 @@ func TestManifest_CacheOwnsAcceptedState(t *testing.T) {
 		wire := got.Serialized()
 		wire[0] ^= 0xff
 	})
-	require.Equal(t, manifest.Accepted, c.ApplyManifest(m))
+	require.Equal(t, manifest.Accepted, c.ApplyManifest(m, manifest.Uncapped))
 	require.NotNil(t, callback)
 
 	inputWire := m.Serialized()
@@ -467,7 +467,7 @@ func TestManifest_SubscribersReceiveIndependentCopies(t *testing.T) {
 	c.SubscribeAccepted(func(got *manifest.Manifest) {
 		second = got
 	})
-	require.Equal(t, manifest.Accepted, c.ApplyManifest(m))
+	require.Equal(t, manifest.Accepted, c.ApplyManifest(m, manifest.Uncapped))
 	require.NotNil(t, first)
 	require.NotNil(t, second)
 	require.NotSame(t, first, second)
@@ -488,13 +488,13 @@ func TestManifest_CallbackReentryPreservesOrder(t *testing.T) {
 	c.SubscribeAccepted(func(got *manifest.Manifest) {
 		delivered = append(delivered, got.Sequence())
 		if got.Sequence() == 1 {
-			require.Equal(t, manifest.Accepted, c.ApplyManifest(second))
+			require.Equal(t, manifest.Accepted, c.ApplyManifest(second, manifest.Uncapped))
 		}
 	})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		require.Equal(t, manifest.Accepted, c.ApplyManifest(first))
+		require.Equal(t, manifest.Accepted, c.ApplyManifest(first, manifest.Uncapped))
 	}()
 	select {
 	case <-done:
@@ -524,11 +524,11 @@ func TestManifest_SlowSubscriberDoesNotBlockConcurrentApply(t *testing.T) {
 	firstDone := make(chan struct{})
 	go func() {
 		defer close(firstDone)
-		require.Equal(t, manifest.Accepted, c.ApplyManifest(first))
+		require.Equal(t, manifest.Accepted, c.ApplyManifest(first, manifest.Uncapped))
 	}()
 	<-entered
 	secondDone := make(chan manifest.Disposition, 1)
-	go func() { secondDone <- c.ApplyManifest(second) }()
+	go func() { secondDone <- c.ApplyManifest(second, manifest.Uncapped) }()
 	select {
 	case got := <-secondDone:
 		require.Equal(t, manifest.Accepted, got)
@@ -554,7 +554,7 @@ func TestManifest_ConcurrentApply(t *testing.T) {
 	cache.SubscribeAccepted(func(*manifest.Manifest) { accepted <- struct{}{} })
 	results := make(chan manifest.Disposition, count)
 	for _, parsed := range manifests {
-		go func() { results <- cache.ApplyManifest(parsed) }()
+		go func() { results <- cache.ApplyManifest(parsed, manifest.Uncapped) }()
 	}
 	for range count {
 		require.Equal(t, manifest.Accepted, <-results)
@@ -573,7 +573,7 @@ func TestManifest_SubscriberPanicAndRemovalAreIsolated(t *testing.T) {
 	firstWire, _, _ := buildManifest(t, 1, false, 0x1c, 0x1d)
 	first, err := manifest.Deserialize(firstWire)
 	require.NoError(t, err)
-	require.Equal(t, manifest.Accepted, c.ApplyManifest(first))
+	require.Equal(t, manifest.Accepted, c.ApplyManifest(first, manifest.Uncapped))
 	require.Equal(t, 1, count)
 
 	unsubscribe()
@@ -581,7 +581,7 @@ func TestManifest_SubscriberPanicAndRemovalAreIsolated(t *testing.T) {
 	secondWire, _, _ := buildManifest(t, 2, false, 0x1c, 0x1e)
 	second, err := manifest.Deserialize(secondWire)
 	require.NoError(t, err)
-	require.Equal(t, manifest.Accepted, c.ApplyManifest(second))
+	require.Equal(t, manifest.Accepted, c.ApplyManifest(second, manifest.Uncapped))
 	require.Equal(t, 1, count)
 }
 
@@ -606,8 +606,8 @@ func TestManifest_KeyCollisionDispositions(t *testing.T) {
 			second, err := manifest.Deserialize(secondWire)
 			require.NoError(t, err)
 			c := manifest.NewCache()
-			require.Equal(t, manifest.Accepted, c.ApplyManifest(first))
-			require.Equal(t, test.expected, c.ApplyManifest(second))
+			require.Equal(t, manifest.Accepted, c.ApplyManifest(first, manifest.Uncapped))
+			require.Equal(t, test.expected, c.ApplyManifest(second, manifest.Uncapped))
 		})
 	}
 }
@@ -618,8 +618,8 @@ func TestManifest_KeyCollisionsAreCacheLocal(t *testing.T) {
 	require.NoError(t, err)
 	validators := manifest.NewCache()
 	publishers := manifest.NewCache()
-	require.Equal(t, manifest.Accepted, validators.ApplyManifest(parsed))
-	require.Equal(t, manifest.Accepted, publishers.ApplyManifest(parsed))
+	require.Equal(t, manifest.Accepted, validators.ApplyManifest(parsed, manifest.Uncapped))
+	require.Equal(t, manifest.Accepted, publishers.ApplyManifest(parsed, manifest.Uncapped))
 }
 
 func TestManifest_PersistencePreservesRevocationAndRotation(t *testing.T) {
@@ -638,10 +638,10 @@ func TestManifest_PersistencePreservesRevocationAndRotation(t *testing.T) {
 	require.NoError(t, err)
 
 	before := manifest.NewCache()
-	require.Equal(t, manifest.Accepted, before.ApplyManifest(revokedOld))
-	require.Equal(t, manifest.Accepted, before.ApplyManifest(revocation))
-	require.Equal(t, manifest.Accepted, before.ApplyManifest(rotationOld))
-	require.Equal(t, manifest.Accepted, before.ApplyManifest(rotation))
+	require.Equal(t, manifest.Accepted, before.ApplyManifest(revokedOld, manifest.Uncapped))
+	require.Equal(t, manifest.Accepted, before.ApplyManifest(revocation, manifest.Uncapped))
+	require.Equal(t, manifest.Accepted, before.ApplyManifest(rotationOld, manifest.Uncapped))
+	require.Equal(t, manifest.Accepted, before.ApplyManifest(rotation, manifest.Uncapped))
 
 	rows := make([][]byte, 0, 2)
 	for _, entry := range before.Snapshot() {
@@ -663,11 +663,11 @@ func TestManifest_PersistencePreservesRevocationAndRotation(t *testing.T) {
 	for _, raw := range stored.Validators {
 		parsed, parseErr := manifest.Deserialize(raw)
 		require.NoError(t, parseErr)
-		require.Equal(t, manifest.Accepted, after.ApplyManifest(parsed))
+		require.Equal(t, manifest.Accepted, after.ApplyManifest(parsed, manifest.Uncapped))
 	}
 
 	require.True(t, after.Revoked(revokedMaster))
-	require.Equal(t, manifest.Stale, after.ApplyManifest(revokedOld))
+	require.Equal(t, manifest.Stale, after.ApplyManifest(revokedOld, manifest.Uncapped))
 	require.NotEqual(t, revokedMaster, after.GetMasterKey(revokedSigning))
 	require.Equal(t, rotationSigning, mustSigningKey(t, after, rotationMaster))
 	require.NotEqual(t, rotationMaster, after.GetMasterKey(rotationOldSigning))
@@ -719,7 +719,7 @@ func TestManifest_WireDecode_ValidMasterSig_Accepted(t *testing.T) {
 	}
 
 	c := manifest.NewCache()
-	if d := c.ApplyManifest(m); d != manifest.Accepted {
+	if d := c.ApplyManifest(m, manifest.Uncapped); d != manifest.Accepted {
 		t.Fatalf("ApplyManifest: got %s want accepted", d)
 	}
 
@@ -769,7 +769,7 @@ func TestManifest_WireDecode_BadMasterSig_Rejected(t *testing.T) {
 	}
 
 	c := manifest.NewCache()
-	if d := c.ApplyManifest(m); d != manifest.Invalid {
+	if d := c.ApplyManifest(m, manifest.Uncapped); d != manifest.Invalid {
 		t.Fatalf("ApplyManifest: got %s want invalid", d)
 	}
 	if _, ok := c.GetSigningKey(master); ok {
@@ -785,7 +785,7 @@ func TestManifest_HigherSeq_Overrides(t *testing.T) {
 	}
 
 	c := manifest.NewCache()
-	if d := c.ApplyManifest(m1); d != manifest.Accepted {
+	if d := c.ApplyManifest(m1, manifest.Uncapped); d != manifest.Accepted {
 		t.Fatalf("seq1 apply: %s", d)
 	}
 
@@ -798,7 +798,7 @@ func TestManifest_HigherSeq_Overrides(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Deserialize seq2: %v", err)
 	}
-	if d := c.ApplyManifest(m2); d != manifest.Accepted {
+	if d := c.ApplyManifest(m2, manifest.Uncapped); d != manifest.Accepted {
 		t.Fatalf("seq2 apply: %s", d)
 	}
 
@@ -812,7 +812,7 @@ func TestManifest_HigherSeq_Overrides(t *testing.T) {
 	}
 
 	// Re-applying seq1 must be Stale.
-	if d := c.ApplyManifest(m1); d != manifest.Stale {
+	if d := c.ApplyManifest(m1, manifest.Uncapped); d != manifest.Stale {
 		t.Fatalf("stale re-apply: got %s want stale", d)
 	}
 }
@@ -826,7 +826,7 @@ func TestManifest_RevokedMasterKey_Rejected(t *testing.T) {
 		t.Fatalf("Deserialize init: %v", err)
 	}
 	c := manifest.NewCache()
-	if d := c.ApplyManifest(initM); d != manifest.Accepted {
+	if d := c.ApplyManifest(initM, manifest.Uncapped); d != manifest.Accepted {
 		t.Fatalf("init apply: %s", d)
 	}
 	if _, ok := c.GetSigningKey(master); !ok {
@@ -847,7 +847,7 @@ func TestManifest_RevokedMasterKey_Rejected(t *testing.T) {
 		t.Fatal("Revoked() = false, expected true")
 	}
 
-	if d := c.ApplyManifest(revM); d != manifest.Accepted {
+	if d := c.ApplyManifest(revM, manifest.Uncapped); d != manifest.Accepted {
 		t.Fatalf("revoke apply: got %s want accepted", d)
 	}
 	if _, ok := c.GetSigningKey(master); ok {
@@ -1066,7 +1066,7 @@ func TestManifest_Sequence_AdvancesOnEveryAccept(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Deserialize aSeq1: %v", err)
 	}
-	if d := c.ApplyManifest(aSeq1); d != manifest.Accepted {
+	if d := c.ApplyManifest(aSeq1, manifest.Uncapped); d != manifest.Accepted {
 		t.Fatalf("first insert: %s", d)
 	}
 	if got := c.Sequence(); got != 1 {
@@ -1079,7 +1079,7 @@ func TestManifest_Sequence_AdvancesOnEveryAccept(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Deserialize bSeq1: %v", err)
 	}
-	if d := c.ApplyManifest(bSeq1); d != manifest.Accepted {
+	if d := c.ApplyManifest(bSeq1, manifest.Uncapped); d != manifest.Accepted {
 		t.Fatalf("second master first insert: %s", d)
 	}
 	if got := c.Sequence(); got != 2 {
@@ -1092,7 +1092,7 @@ func TestManifest_Sequence_AdvancesOnEveryAccept(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Deserialize aSeq2: %v", err)
 	}
-	if d := c.ApplyManifest(aSeq2); d != manifest.Accepted {
+	if d := c.ApplyManifest(aSeq2, manifest.Uncapped); d != manifest.Accepted {
 		t.Fatalf("update aSeq2: %s", d)
 	}
 	if got := c.Sequence(); got != 3 {
@@ -1100,7 +1100,7 @@ func TestManifest_Sequence_AdvancesOnEveryAccept(t *testing.T) {
 	}
 
 	// Stale re-apply must NOT bump.
-	if d := c.ApplyManifest(aSeq1); d != manifest.Stale {
+	if d := c.ApplyManifest(aSeq1, manifest.Uncapped); d != manifest.Stale {
 		t.Fatalf("stale re-apply: %s", d)
 	}
 	if got := c.Sequence(); got != 3 {
@@ -1191,8 +1191,8 @@ func TestManifest_CacheDomainPresence(t *testing.T) {
 	require.NoError(t, err)
 
 	cache := manifest.NewCache()
-	require.Equal(t, manifest.Accepted, cache.ApplyManifest(noDomain))
-	require.Equal(t, manifest.Accepted, cache.ApplyManifest(domain))
+	require.Equal(t, manifest.Accepted, cache.ApplyManifest(noDomain, manifest.Uncapped))
+	require.Equal(t, manifest.Accepted, cache.ApplyManifest(domain, manifest.Uncapped))
 
 	got, ok := cache.GetDomain(noDomainMaster)
 	require.True(t, ok)
@@ -1205,7 +1205,7 @@ func TestManifest_CacheDomainPresence(t *testing.T) {
 	revocationWire, _, _ := buildManifest(t, manifest.RevokedSequence, true, 0x74, 0)
 	revocation, err := manifest.Deserialize(revocationWire)
 	require.NoError(t, err)
-	require.Equal(t, manifest.Accepted, cache.ApplyManifest(revocation))
+	require.Equal(t, manifest.Accepted, cache.ApplyManifest(revocation, manifest.Uncapped))
 	_, ok = cache.GetDomain(noDomainMaster)
 	require.False(t, ok)
 

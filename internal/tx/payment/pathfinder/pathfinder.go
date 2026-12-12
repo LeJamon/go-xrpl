@@ -63,13 +63,11 @@ type Pathfinder struct {
 }
 
 type flowCalculationSettings struct {
-	parentCloseTime    uint32
-	fixReducedOffersV2 bool
-	fixAMMv1_1         bool
-	fixAMMv1_2         bool
-	openLedger         bool
-	domainID           *[32]byte
-	numberContext      state.NumberContext
+	parentCloseTime uint32
+	fixAMMv1_2      bool
+	openLedger      bool
+	domainID        *[32]byte
+	numberContext   state.NumberContext
 }
 
 func newFlowCalculationSettings(ledger tx.LedgerView, parentCloseTime uint32) flowCalculationSettings {
@@ -79,8 +77,6 @@ func newFlowCalculationSettings(ledger tx.LedgerView, parentCloseTime uint32) fl
 		numberContext:   tx.NumberContextForRules(nil),
 	}
 	if rules != nil {
-		settings.fixReducedOffersV2 = rules.Enabled(amendment.FeatureFixReducedOffersV2)
-		settings.fixAMMv1_1 = rules.Enabled(amendment.FeatureFixAMMv1_1)
 		settings.fixAMMv1_2 = rules.Enabled(amendment.FeatureFixAMMv1_2)
 	}
 	if openView, ok := ledger.(interface{ IsOpen() bool }); ok {
@@ -91,9 +87,12 @@ func newFlowCalculationSettings(ledger tx.LedgerView, parentCloseTime uint32) fl
 
 func (s flowCalculationSettings) options() []payment.RippleCalculateOption {
 	options := []payment.RippleCalculateOption{
-		payment.WithAmendments(s.parentCloseTime, s.fixReducedOffersV2),
-		payment.WithAMMAmendments(s.fixAMMv1_1, s.fixAMMv1_2),
+		// Path finding runs without transaction rules seated. In particular,
+		// fixReducedOffersV2 must not affect its offer-input calculation.
+		payment.WithAmendments(s.parentCloseTime, false),
+		payment.WithAMMAmendments(s.fixAMMv1_2),
 		payment.WithOpenLedger(s.openLedger),
+		payment.WithNumberContext(s.numberContext),
 	}
 	if s.domainID != nil {
 		options = append(options, payment.WithDomainID(s.domainID))
@@ -166,7 +165,7 @@ func NewPathfinderForIssue(
 		srcIssue:         srcIssue,
 		dstAmount:        dstAmount,
 		srcAmount:        srcAmount,
-		convertAll:       convertAll,
+		convertAll:       convertAll || dstAmount.Compare(largestAmount(dstAmount)) == 0,
 		ledger:           ledger,
 		cache:            cache,
 		books:            NewBookIndex(ledger),
@@ -184,16 +183,6 @@ func NewPathfinderForIssue(
 
 func (pf *Pathfinder) calculationOptions() []payment.RippleCalculateOption {
 	return pf.calculation.options()
-}
-
-// CompletePaths returns the discovered complete paths.
-func (pf *Pathfinder) CompletePaths() [][]payment.PathStep {
-	return pf.completePaths
-}
-
-// PathRanks returns the ranked paths.
-func (pf *Pathfinder) PathRanks() []PathRank {
-	return pf.pathRanks
 }
 
 func (pf *Pathfinder) sourceIssue() payment.Issue {
@@ -256,8 +245,10 @@ func (pf *Pathfinder) FindPaths(searchLevel int) bool {
 		if !pf.dstAmount.IsNative() {
 			return false
 		}
-		// For XRP payments, destination can be created if amount >= reserve
-		// but we don't check reserve here — just note it may not exist
+		fees, err := state.FeesForView(pf.ledger)
+		if err != nil || pf.dstAmount.Drops() < int64(fees.Reserve) {
+			return false
+		}
 	}
 
 	// Determine payment type
@@ -1038,8 +1029,4 @@ func pathHasSeenIssue(path []payment.PathStep, account [20]byte, issue payment.I
 		}
 	}
 	return false
-}
-
-func pathHasSeen(path []payment.PathStep, account [20]byte, currency string) bool {
-	return pathHasSeenIssue(path, account, payment.Issue{Currency: currency})
 }

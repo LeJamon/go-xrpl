@@ -9,9 +9,11 @@ import (
 	codecTypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/tx/mptutil"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // VaultCreate creates a new vault.
@@ -168,6 +170,30 @@ func isNativeAsset(a tx.Asset) bool {
 	return a.IsNative()
 }
 
+// PreflightRules rejects an AssetsMaximum out of range for the asset.
+func (v *VaultCreate) PreflightRules(rules *amendment.Rules) error {
+	if v.Scale != nil {
+		maxScale := vaultMaximumIOUScale
+		if DefaultVaultVersion(rules) == VaultVersionFixedPrecision {
+			maxScale = vaultMaximumFixedIOUScale
+		}
+		if *v.Scale > maxScale {
+			return ErrVaultScaleTooLarge
+		}
+	}
+	if !checkAssetsMaximumRepresentable(v.AssetsMaximum, v.Asset, rules) {
+		return ter.Errorf(ter.TemMALFORMED, "AssetsMaximum is out of range for the asset")
+	}
+	return nil
+}
+
+func valueOrScale(scale *uint8) uint8 {
+	if scale == nil {
+		return vaultDefaultIOUScale
+	}
+	return *scale
+}
+
 func (v *VaultCreate) Flatten() (map[string]any, error) {
 	return tx.ReflectFlatten(v)
 }
@@ -255,7 +281,7 @@ func (v *VaultCreate) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfi
 		}
 	}
 
-	if res := checkFrozen(view, asset, accountID); res != ter.TesSUCCESS {
+	if res := mptutil.CheckFrozen(view, accountID, asset); res != ter.TesSUCCESS {
 		return res
 	}
 
@@ -280,6 +306,12 @@ func (v *VaultCreate) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfi
 		if (v.SubscriptionDate != nil && config.ParentCloseTime >= *v.SubscriptionDate) ||
 			(v.RedemptionDate != nil && config.ParentCloseTime >= *v.RedemptionDate) {
 			return ter.TecEXPIRED
+		}
+	}
+	if DefaultVaultVersion(config.RequireRules()) == VaultVersionFixedPrecision && v.AssetsMaximum != nil {
+		maximum, nerr := parseCreateSetNumberForRules(*v.AssetsMaximum, config.RequireRules())
+		if nerr != nil || !IsOnAssetBaseGrid(v.Asset, maximum, baseScaleForAsset(v.Asset, valueOrScale(v.Scale))) {
+			return ter.TecPRECISION_LOSS
 		}
 	}
 
@@ -394,7 +426,7 @@ func (v *VaultCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 			}
 			holdingKey = keylet.Line(pseudoID, issuerID, asset.Currency).Key
 		}
-		refHex := strings.ToUpper(hex.EncodeToString(holdingKey[:]))
+		refHex := protocol.UpperHex(holdingKey[:])
 		issuance.ReferenceHolding = &refHex
 	}
 
@@ -415,7 +447,8 @@ func (v *VaultCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 		Flags:            txFlags & VaultFlagPrivate,
 		Data:             v.Data,
 	}
-	if ctx.Rules().Enabled(amendment.FeatureLendingProtocolV1_1) {
+	version := DefaultVaultVersion(ctx.Rules())
+	if version != 0 {
 		vd.VaultKind = v.vaultKindValue()
 		if vd.VaultKind == VaultKindClosedEnded {
 			subscriptionDate := *v.SubscriptionDate
@@ -423,7 +456,11 @@ func (v *VaultCreate) Apply(ctx *tx.ApplyContext) ter.Result {
 			vd.SubscriptionDate = &subscriptionDate
 			vd.RedemptionDate = &redemptionDate
 		}
-		vd.LEVersion = VaultVersionCashBasis
+		vd.LEVersion = version
+		if version == VaultVersionFixedPrecision {
+			vd.AssetsDeployed = ""
+			vd.YieldUnrealized = ""
+		}
 	}
 	if asset.IsMPT() {
 		vd.AssetIsMPT = true

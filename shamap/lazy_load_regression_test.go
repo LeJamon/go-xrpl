@@ -97,8 +97,8 @@ func TestFinishSyncBackedLazyLoad(t *testing.T) {
 	if err := sm.FinishSync(); err != nil {
 		t.Errorf("FinishSync on fully-stored backed map: %v", err)
 	}
-	if missing := sm.walkMap(0, nil); len(missing) != 0 {
-		t.Fatalf("walkMap reports %d missing nodes on a fully-stored map", len(missing))
+	if missing := sm.walkMapParallel(0, nil); len(missing) != 0 {
+		t.Fatalf("walkMapParallel reports %d missing nodes on a fully-stored map", len(missing))
 	}
 }
 
