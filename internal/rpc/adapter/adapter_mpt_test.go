@@ -3,8 +3,6 @@ package adapter
 import (
 	"testing"
 
-	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
-	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/internal/tx"
@@ -27,11 +25,7 @@ func TestRPCBookAmountMPT(t *testing.T) {
 }
 
 func TestLedgerServiceAdapterSimulatePreservesCurrentLedgerCloseTime(t *testing.T) {
-	svc, err := service.New(service.Config{Standalone: true, GenesisConfig: genesis.DefaultConfig()})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
-	t.Cleanup(svc.Stop)
-
+	svc := newStandaloneService(t)
 	txJSON := []byte(`{"TransactionType":"AccountSet","Account":"rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh","Fee":"10","Sequence":1,"SigningPubKey":""}`)
 	transaction, err := tx.ParseJSON(txJSON)
 	require.NoError(t, err)
@@ -44,11 +38,7 @@ func TestLedgerServiceAdapterSimulatePreservesCurrentLedgerCloseTime(t *testing.
 }
 
 func TestLedgerServiceAdapterSimulatePreservesNonnativeFee(t *testing.T) {
-	svc, err := service.New(service.Config{Standalone: true, GenesisConfig: genesis.DefaultConfig()})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
-	t.Cleanup(svc.Stop)
-
+	svc := newStandaloneService(t)
 	transaction, err := tx.ParseFromFields(map[string]any{
 		"TransactionType": "AccountSet",
 		"Account":         "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh",
