@@ -19,6 +19,7 @@ import (
 )
 
 type failingOpenLedgerTxLookup struct {
+	adaptorLedgers
 	err error
 }
 
@@ -38,7 +39,7 @@ func TestRouter_TxSetAcquire_LearnsTransaction(t *testing.T) {
 	a, svc := newTestAdaptorWithService(t)
 	inbox := make(chan *peermanagement.InboundMessage, 10)
 
-	router := newTestRouter(engine, a, inbox, withLedgerService(svc))
+	router := newTestRouter(engine, a, inbox, withService(svc))
 	ctx := t.Context()
 	go router.Run(ctx)
 
@@ -112,9 +113,12 @@ func TestRouter_TxSetAcquire_LearnsTransaction(t *testing.T) {
 }
 
 func TestRouterLearnTxFromLeafStopsOnMembershipError(t *testing.T) {
-	f := newRouterFixture(t, withEngine(&mockEngine{}))
-	a, router := f.adaptor, f.router
-	a.txLookup = failingOpenLedgerTxLookup{err: errors.New("injected transaction membership failure")}
+	f := newRouterFixture(t, withEngine(&mockEngine{}), withAdaptorConfig(func(cfg *Config) {
+		cfg.LedgerService = failingOpenLedgerTxLookup{
+			adaptorLedgers: cfg.LedgerService,
+			err:            errors.New("injected transaction membership failure"),
+		}
+	}))
 
 	env := jtx.NewTestEnv(t)
 	env.SetVerifySignatures(true)
@@ -136,10 +140,10 @@ func TestRouterLearnTxFromLeafStopsOnMembershipError(t *testing.T) {
 	wireNodes, err := sm.WalkWireNodes()
 	require.NoError(t, err)
 	for _, node := range wireNodes {
-		router.txSetAcquirer.learnTxFromLeaf(5, node.Data)
+		f.router.txSetAcquirer.learnTxFromLeaf(5, node.Data)
 	}
 
-	exists, err := a.ledgerService.OpenLedgerHasTx(txHash)
+	exists, err := f.svc.OpenLedgerHasTx(txHash)
 	require.NoError(t, err)
 	require.False(t, exists, "membership lookup failure must stop before resubmission")
 }

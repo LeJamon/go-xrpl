@@ -83,7 +83,7 @@ func TestRouterTxSetLearningUsesSpeculativeMemoryWhilePersistenceIsHeld(t *testi
 		Validators:    []consensus.NodeID{identity.NodeID},
 	})
 	engine := &mockEngine{}
-	router := newTestRouter(engine, adaptor, nil, withLedgerService(svc))
+	router := newTestRouter(engine, adaptor, nil, withService(svc))
 	router.txSetAcquirer.StillNeeded(consensus.TxSetID(setHash))
 
 	// The complete set reaches consensus synchronously while the acquired leaf

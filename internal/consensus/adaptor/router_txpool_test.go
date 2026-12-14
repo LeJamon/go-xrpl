@@ -123,7 +123,8 @@ func TestRunDrainsTxLane(t *testing.T) {
 // channel / atomic-counter / worker handoff is free of data races.
 func TestSubmitTxJobConcurrent(t *testing.T) {
 	inbox := make(chan *peermanagement.InboundMessage)
-	r := NewRouter(&mockEngine{}, newTestAdaptor(t), inbox)
+	a, svc := newTestAdaptorWithService(t)
+	r := NewRouter(&mockEngine{}, a, inbox, withService(svc))
 	done := make(chan struct{})
 	go func() {
 		r.Run(t.Context())

@@ -61,7 +61,6 @@ type Adaptor struct {
 	mu sync.Mutex
 
 	ledgerService      adaptorLedgers
-	txLookup           openLedgerTxLookup
 	sender             consensusNetwork
 	identity           *ValidatorIdentity
 	validatorManifests *manifest.Cache
@@ -208,10 +207,6 @@ type Adaptor struct {
 	logger *slog.Logger
 }
 
-type openLedgerTxLookup interface {
-	OpenLedgerHasTx([32]byte) (bool, error)
-}
-
 func (a *Adaptor) withValidatorDuty(fn func() error) error {
 	if a == nil || a.ledgerService == nil {
 		return fn()
@@ -316,8 +311,6 @@ func parseRelayProposalsPolicy(s string) RelayProposalsPolicy {
 
 // adaptorLedgers is the ledger view retained by the consensus adaptor.
 type adaptorLedgers interface {
-	openLedgerTxLookup
-
 	FeeTrack() *feetrack.LoadFeeTrack
 	GetCachedLedgerByHash(hash [32]byte) (*ledger.Ledger, bool)
 	GetClosedLedger() *ledger.Ledger
@@ -347,6 +340,7 @@ type adaptorLedgers interface {
 	SetOnValidatedLedger(handler func(seq uint32, hash, parentHash [32]byte))
 
 	OpenLedgerTxs() [][]byte
+	OpenLedgerHasTx(hash [32]byte) (bool, error)
 	OpenLedgerGetTx(hash [32]byte) ([]byte, bool)
 	SubmitOpenLedgerTxDetailed(blob []byte, local bool) (openledger.SubmitOutcome, error)
 	SubmitOpenLedgerTxDetailedOwned(pending openledger.PendingTx, local bool) (openledger.SubmitOutcome, error)
@@ -515,14 +509,8 @@ func New(cfg Config) *Adaptor {
 	if cfg.Identity != nil && len(trustedMasterKeys) > 0 {
 		negUNLVoter = negativeunlvote.NewVoter(cfg.Identity.NodeID)
 	}
-	var txLookup openLedgerTxLookup
-	if cfg.LedgerService != nil {
-		txLookup = cfg.LedgerService
-	}
-
 	a := &Adaptor{
 		ledgerService:      cfg.LedgerService,
-		txLookup:           txLookup,
 		sender:             sender,
 		identity:           cfg.Identity,
 		validatorManifests: cfg.ValidatorManifests,
@@ -1070,10 +1058,10 @@ func (a *Adaptor) BuildTxSet(txs [][]byte) (consensus.TxSet, error) {
 // HasTx reports whether the persistent open view contains this tx.
 // Used by the peer protocol for HaveSet / txSet-acquire negotiation.
 func (a *Adaptor) HasTx(id consensus.TxID) (bool, error) {
-	if a.txLookup == nil {
+	if a.ledgerService == nil {
 		return false, nil
 	}
-	return a.txLookup.OpenLedgerHasTx([32]byte(id))
+	return a.ledgerService.OpenLedgerHasTx([32]byte(id))
 }
 
 // GetTx returns the raw tx blob if it is in the persistent open view.

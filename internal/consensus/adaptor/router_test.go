@@ -328,8 +328,8 @@ func TestRouterDispatchesPreDecodedTransaction(t *testing.T) {
 }
 
 func TestRouterRelaysQueuedTransactionAsDeferred(t *testing.T) {
-	a := newTestAdaptorWithFeeEscalation(t)
-	router := newTestRouter(&mockEngine{}, a, nil)
+	a, svc := newTestAdaptorWithFeeEscalation(t)
+	router := newTestRouter(&mockEngine{}, a, nil, withService(svc))
 
 	env := jtx.NewTestEnv(t)
 	master := jtx.MasterAccount()

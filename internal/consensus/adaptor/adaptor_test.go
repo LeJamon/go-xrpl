@@ -54,7 +54,7 @@ func newTestAdaptorWithService(t *testing.T) (*Adaptor, *service.Service) {
 	}), svc
 }
 
-func newTestAdaptorWithFeeEscalation(t *testing.T) *Adaptor {
+func newTestAdaptorWithFeeEscalation(t *testing.T) (*Adaptor, *service.Service) {
 	t.Helper()
 	queueCfg := txq.StandaloneConfig()
 	queueCfg.MinimumTxnInLedgerStandalone = 1
@@ -74,7 +74,7 @@ func newTestAdaptorWithFeeEscalation(t *testing.T) *Adaptor {
 		LedgerService: svc,
 		Identity:      identity,
 		Validators:    []consensus.NodeID{identity.NodeID},
-	})
+	}), svc
 }
 
 func TestAdaptorCreation(t *testing.T) {

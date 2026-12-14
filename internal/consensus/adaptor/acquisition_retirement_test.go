@@ -152,7 +152,7 @@ func issue2072NewRouter(t *testing.T, base shamap.Family, memoryLimit uint64) (*
 	svc := newTestLedgerService(t)
 	t.Cleanup(svc.Stop)
 	a, _ := newRecordingAdaptor(t, svc)
-	r := newTestRouter(nil, a, nil, withAcquisitionFamily(base), withAcquisitionMemory(shamap.NewAcquisitionBudget(memoryLimit)), withLedgerService(svc))
+	r := newTestRouter(nil, a, nil, withAcquisitionFamily(base), withAcquisitionMemory(shamap.NewAcquisitionBudget(memoryLimit)), withService(svc))
 	work, stop := r.catchupReplay.startAcquisitionWork(t.Context())
 	return r, a, svc, work, stop
 }

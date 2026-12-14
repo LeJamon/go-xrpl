@@ -330,7 +330,7 @@ func makeRouter(t *testing.T) (*Router, *Adaptor, *recordingSender, *service.Ser
 	svc := newTestService(t)
 	a, rs := newRecordingAdaptor(t, svc)
 	inbox := make(chan *peermanagement.InboundMessage, 8)
-	r := newTestRouter(nil, a, inbox, withLedgerService(svc))
+	r := newTestRouter(nil, a, inbox, withService(svc))
 	return r, a, rs, svc
 }
 

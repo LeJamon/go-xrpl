@@ -71,19 +71,6 @@ func withService(svc *service.Service) fixtureOption {
 	return func(c *fixtureConfig) { c.svc = svc }
 }
 
-func withLedgerService(svc *service.Service) fixtureOption {
-	return func(c *fixtureConfig) {
-		c.deps = append(c.deps, func(d *routerDeps) {
-			if d.ledgers == nil {
-				d.ledgers = svc
-			}
-			if d.catchupDeps.ledgers == nil {
-				d.catchupDeps.ledgers = svc
-			}
-		})
-	}
-}
-
 // withServiceConfig adjusts the standalone service the fixture starts.
 func withServiceConfig(mutate func(*service.Config)) fixtureOption {
 	return func(c *fixtureConfig) { c.serviceConfig = append(c.serviceConfig, mutate) }
@@ -160,6 +147,10 @@ func withAcquisitionMemory(budget *shamap.AcquisitionBudget) fixtureOption {
 
 func (c *fixtureConfig) routerDeps() routerDeps {
 	var deps routerDeps
+	if c.svc != nil {
+		deps.ledgers = c.svc
+		deps.catchupDeps.ledgers = c.svc
+	}
 	for _, m := range c.deps {
 		m(&deps)
 	}
@@ -194,10 +185,10 @@ func newRouterFixture(tb testing.TB, opts ...fixtureOption) *routerFixture {
 	if f.inbox == nil {
 		f.inbox = make(chan *peermanagement.InboundMessage, 8)
 	}
-	f.svc = cfg.svc
-	if f.svc == nil && !cfg.noService {
-		f.svc = newTestService(tb, cfg.serviceConfig...)
+	if cfg.svc == nil && !cfg.noService {
+		cfg.svc = newTestService(tb, cfg.serviceConfig...)
 	}
+	f.svc = cfg.svc
 
 	f.adaptor = cfg.adaptor
 	if f.adaptor == nil {
@@ -227,13 +218,6 @@ func newRouterFixture(tb testing.TB, opts ...fixtureOption) *routerFixture {
 	for _, m := range cfg.network {
 		m(&network)
 	}
-	deps := cfg.routerDeps()
-	if deps.ledgers == nil && f.svc != nil {
-		deps.ledgers = f.svc
-	}
-	if deps.catchupDeps.ledgers == nil && f.svc != nil {
-		deps.catchupDeps.ledgers = f.svc
-	}
-	f.router = newRouter(cfg.engine, f.adaptor, f.inbox, network, deps)
+	f.router = newRouter(cfg.engine, f.adaptor, f.inbox, network, cfg.routerDeps())
 	return f
 }

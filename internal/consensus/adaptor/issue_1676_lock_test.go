@@ -79,7 +79,7 @@ func TestBlockedInboundTraversalDoesNotStallValidationOrConsensusTick(t *testing
 	engineConfig := rcl.DefaultConfig()
 	engineConfig.ManualTick = true
 	engine := rcl.NewEngine(adaptor, engineConfig)
-	router := newTestRouter(engine, adaptor, nil, withLedgerService(svc))
+	router := newTestRouter(engine, adaptor, nil, withService(svc))
 	router.catchupReplay.registry.Track(candidate)
 	baseReleased := make(chan struct{})
 	router.catchupReplay.replay.replaySession = replaySession{

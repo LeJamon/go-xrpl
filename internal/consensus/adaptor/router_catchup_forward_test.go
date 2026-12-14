@@ -25,7 +25,7 @@ func makeProvisionalWarmRouter(t *testing.T, opts ...fixtureOption) (*Router, *r
 	svc := restartFastLoad(t, db, rm)
 	require.False(t, svc.NeedsInitialSync())
 	a, sender := newRecordingAdaptor(t, svc)
-	opts = append(opts, withLedgerService(svc))
+	opts = append(opts, withService(svc))
 	return newTestRouter(nil, a, make(chan *peermanagement.InboundMessage, 1), opts...), sender, svc
 }
 
@@ -479,7 +479,7 @@ func TestRouter_OurLCLMatchesPeers(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			a, svc := newTestAdaptorWithService(t)
-			router := newTestRouter(&mockEngine{}, a, make(chan *peermanagement.InboundMessage, 4), withLedgerService(svc))
+			router := newTestRouter(&mockEngine{}, a, make(chan *peermanagement.InboundMessage, 4), withService(svc))
 			closed := a.ledgerService.GetClosedLedger()
 			require.NotNil(t, closed)
 
