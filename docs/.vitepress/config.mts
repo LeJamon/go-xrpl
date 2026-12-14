@@ -110,6 +110,7 @@ export default defineConfig({
           { text: '0007 — Native secp256k1', link: '/adr/0007-native-secp256k1' },
           { text: '0008 — Sync and ledger acquisition', link: '/adr/0008-sync-and-ledger-acquisition' },
           { text: '0009 — Concurrency model', link: '/adr/0009-concurrency-model' },
+          { text: '0010 — Portable codecs and native seed decoding', link: '/adr/0010-portable-codecs' },
         ],
       },
     ],

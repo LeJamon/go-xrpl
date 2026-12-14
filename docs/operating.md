@@ -6,7 +6,7 @@ library API, see [pkg.go.dev](https://pkg.go.dev/github.com/LeJamon/go-xrpl).
 
 ## Build requirements
 
-Install the [source build prerequisites](../README.md#building-from-source) and
+Install the [source build prerequisites](https://github.com/LeJamon/go-xrpl/blob/main/README.md#building-from-source) and
 run the following from the repository root.
 
 ```bash
@@ -30,7 +30,7 @@ eval "$(./scripts/setup-mpt-crypto.sh env)"
 go build -o ../tmp/goxrpl ./cmd/goxrpl
 ```
 
-The [native backend documentation](../crypto/mptcrypto/README.md) lists the
+The [native backend documentation](https://github.com/LeJamon/go-xrpl/blob/main/crypto/mptcrypto/README.md) lists the
 dependency revisions and distribution notes.
 
 The `goxrpl` daemon and `addresscodec.DecodeSeed` require CGO. With
@@ -70,14 +70,18 @@ just run                   # go run ./cmd/goxrpl
 just dev
 ```
 
-The node reads its configuration from `goxrpl.toml`. Generate a starter file with:
+From the repository root, generate a starter `goxrpl.toml`. The default
+Mainnet configuration also creates `validators.toml` in the same directory.
 
 ```bash
-goxrpl generate-config
+../tmp/goxrpl generate-config
 ```
 
+The server examples below assume `goxrpl` is on your `PATH`. For a local build,
+use `../tmp/goxrpl` in its place.
+
 A fully-commented example lives at
-[`config/examples/goxrpl.toml`](../config/examples/goxrpl.toml). Every field there
+[`config/examples/goxrpl.toml`](https://github.com/LeJamon/go-xrpl/blob/main/config/examples/goxrpl.toml). Every field there
 is **required** unless marked optional — the server refuses to start if a required
 field is missing.
 
@@ -150,7 +154,8 @@ and `validation_quorum: 0`. Fresh startup, with or without `--start`, reports
 Genesis ledger 1 is not included. Standalone mode ignores the network-specific
 `[node_db].earliest_seq` retention floor.
 
-Two diagnostic fields intentionally differ from rippled 3.4.1:
+Standalone admin responses omit two diagnostic fields you may see in
+rippled 3.5.0.
 
 - `load` is omitted. Rippled's admin `server_info` and `server_state` report its
   job queue's thread and job statistics; go-xrpl does not collect equivalent
@@ -625,7 +630,7 @@ go-xrpl keeps content-addressed state separate from queryable indexes (see
 - **Relational databases** (`[sqlite]`, under `database_path`) hold the
   transaction/account/ledger/validation indexes that answer history RPCs. SQLite
   is the default and needs no external service; a PostgreSQL backend
-  ([`storage/relationaldb/postgres`](../storage/relationaldb/postgres)) is
+  ([`storage/relationaldb/postgres`](https://github.com/LeJamon/go-xrpl/tree/main/storage/relationaldb/postgres)) is
   available for shared deployments.
 
 The node keeps following the chain when a validated ledger fails to persist.
@@ -651,4 +656,4 @@ warning. A successful validated save clears the warning.
 
 - [architecture.md](architecture.md) — how the node is structured.
 - [conformance.md](conformance.md) — verifying behavior against rippled.
-- [`config/examples/goxrpl.toml`](../config/examples/goxrpl.toml) — the annotated reference config.
+- [`config/examples/goxrpl.toml`](https://github.com/LeJamon/go-xrpl/blob/main/config/examples/goxrpl.toml) — the annotated reference config.
