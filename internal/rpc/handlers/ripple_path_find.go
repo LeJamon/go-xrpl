@@ -512,7 +512,7 @@ func resolvePathFindLedger(
 		}
 		return bySequence(sequence)
 	}
-	resolved, err := ledgerselector.Resolve(selection, ledgerselector.Callbacks[selectedPathFindLedger]{
+	resolved, rpcErr := resolveRPCSelection(ctx, selection, ledgerselector.Callbacks[selectedPathFindLedger]{
 		Current: func() (selectedPathFindLedger, bool, error) {
 			return bySequence(ctx.Services.Ledger().GetCurrentLedgerIndex())
 		},
@@ -523,20 +523,14 @@ func resolvePathFindLedger(
 		BySequence: bySequence,
 		ByHash:     byHash,
 	})
-	if err != nil {
-		return nil, nil, rpcerrors.RpcErrorLgrNotFound("ledgerNotFound")
-	}
-	validatedResult := resolved.Validated
-	if selection.Kind() == ledgerselector.KindCurrent {
-		validatedResult = false
-	} else if selection.Kind() == ledgerselector.KindValidated {
-		validatedResult = true
+	if rpcErr != nil {
+		return nil, nil, rpcErr
 	}
 	return resolved.Value.view, &pathFindLedgerMeta{
 		current:   !resolved.Value.reader.IsClosed(),
 		seq:       resolved.Sequence,
 		hash:      resolved.Hash,
-		validated: validatedResult,
+		validated: resolved.Validated,
 	}, nil
 }
 
