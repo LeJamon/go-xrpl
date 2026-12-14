@@ -166,7 +166,7 @@ func AccountLines(ctx context.Context, targetLedger *ledger.Ledger, validated bo
 		limit = 200
 	}
 
-	var lines []TrustLine
+	lines := []TrustLine{}
 	visit := func(_ [32]byte, data []byte) {
 		entryType, err := state.DecodeType(data)
 		if err != nil || entryType != entry.TypeRippleState {
@@ -275,7 +275,7 @@ func AccountOffers(ctx context.Context, targetLedger *ledger.Ledger, validated b
 		limit = 200
 	}
 
-	var offers []AccountOffer
+	offers := []AccountOffer{}
 	visit := func(_ [32]byte, data []byte) {
 		entryType, err := state.DecodeType(data)
 		if err != nil || entryType != entry.TypeOffer {
@@ -1020,7 +1020,7 @@ func AccountChannels(ctx context.Context, targetLedger *ledger.Ledger, validated
 		limit = 200
 	}
 
-	var channels []AccountChannel
+	channels := []AccountChannel{}
 	visit := func(key [32]byte, data []byte) {
 		entryType, err := state.DecodeType(data)
 		if err != nil || entryType != entry.TypePayChannel {

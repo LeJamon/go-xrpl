@@ -380,14 +380,7 @@ func (a *ledgerAdapter) GetAccountLines(ctx context.Context, account string, led
 	if err != nil {
 		return nil, err
 	}
-	result, err := query.AccountLines(ctx, target, validated, account, peer, limit, marker)
-	if err != nil {
-		return nil, err
-	}
-	if result.Lines == nil {
-		result.Lines = []types.TrustLine{}
-	}
-	return result, nil
+	return query.AccountLines(ctx, target, validated, account, peer, limit, marker)
 }
 
 func (a *ledgerAdapter) GetAccountOffers(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*types.AccountOffersResult, error) {
@@ -395,14 +388,7 @@ func (a *ledgerAdapter) GetAccountOffers(ctx context.Context, account string, le
 	if err != nil {
 		return nil, err
 	}
-	result, err := query.AccountOffers(ctx, target, validated, account, limit, marker)
-	if err != nil {
-		return nil, err
-	}
-	if result.Offers == nil {
-		result.Offers = []types.AccountOffer{}
-	}
-	return result, nil
+	return query.AccountOffers(ctx, target, validated, account, limit, marker)
 }
 
 func (a *ledgerAdapter) GetAccountTransactions(ctx context.Context, account string, ledgerMin, ledgerMax int64, limit uint32, marker *types.AccountTxMarker, forward bool) (*types.AccountTxResult, error) {
@@ -599,14 +585,7 @@ func (a *ledgerAdapter) GetAccountChannels(ctx context.Context, account, destina
 	if err != nil {
 		return nil, err
 	}
-	result, err := query.AccountChannels(ctx, target, validated, account, destination, limit, marker)
-	if err != nil {
-		return nil, err
-	}
-	if result.Channels == nil {
-		result.Channels = []types.AccountChannel{}
-	}
-	return result, nil
+	return query.AccountChannels(ctx, target, validated, account, destination, limit, marker)
 }
 
 func (a *ledgerAdapter) GetAccountCurrencies(_ context.Context, _ string, _ string) (*types.AccountCurrenciesResult, error) {
@@ -618,14 +597,7 @@ func (a *ledgerAdapter) GetAccountObjects(ctx context.Context, account, ledgerIn
 	if err != nil {
 		return nil, err
 	}
-	result, err := query.AccountObjects(ctx, target, validated, account, filter, limit, marker)
-	if err != nil {
-		return nil, err
-	}
-	if result.AccountObjects == nil {
-		result.AccountObjects = []types.AccountObjectItem{}
-	}
-	return result, nil
+	return query.AccountObjects(ctx, target, validated, account, filter, limit, marker)
 }
 
 func (a *ledgerAdapter) GetAccountNFTs(_ context.Context, _ string, _ string, _ uint32, _ string) (*types.AccountNFTsResult, error) {

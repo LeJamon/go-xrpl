@@ -39,69 +39,63 @@ func TestAccountResultAdaptersPreserveParityAndWireShape(t *testing.T) {
 		target:    env.LastClosedLedger(),
 		validated: true,
 	})
-	ctx := context.Background()
+	ctx := t.Context()
+	for _, tc := range []struct {
+		address string
+		limit   uint32
+		more    bool
+	}{
+		{alice.Address, 1, true},
+		{alice.Address, 20, false},
+		{empty.Address, 1, false},
+	} {
+		checkPage := func(items any, marker string) {
+			t.Helper()
+			require.NotNil(t, items)
+			require.Equal(t, tc.more, marker != "")
+			if tc.address == empty.Address {
+				require.Empty(t, items)
+			} else if !tc.more {
+				require.NotEmpty(t, items)
+			}
+		}
 
-	lines, err := env.adapter.GetAccountLines(ctx, alice.Address, "validated", "", 1, "")
-	require.NoError(t, err)
-	productionLines, err := production.GetAccountLines(ctx, alice.Address, "validated", "", 1, "")
-	require.NoError(t, err)
-	require.Equal(t, productionLines, lines)
-	require.NotNil(t, lines.Lines)
-	require.NotEmpty(t, lines.Marker)
+		lines, err := env.adapter.GetAccountLines(ctx, tc.address, "validated", "", tc.limit, "")
+		require.NoError(t, err)
+		wantLines, err := production.GetAccountLines(ctx, tc.address, "validated", "", tc.limit, "")
+		require.NoError(t, err)
+		require.Equal(t, wantLines, lines)
+		checkPage(lines.Lines, lines.Marker)
 
-	offers, err := env.adapter.GetAccountOffers(ctx, alice.Address, "validated", 1, "")
-	require.NoError(t, err)
-	productionOffers, err := production.GetAccountOffers(ctx, alice.Address, "validated", 1, "")
-	require.NoError(t, err)
-	require.Equal(t, productionOffers, offers)
-	require.NotNil(t, offers.Offers)
-	require.NotEmpty(t, offers.Marker)
+		offers, err := env.adapter.GetAccountOffers(ctx, tc.address, "validated", tc.limit, "")
+		require.NoError(t, err)
+		wantOffers, err := production.GetAccountOffers(ctx, tc.address, "validated", tc.limit, "")
+		require.NoError(t, err)
+		require.Equal(t, wantOffers, offers)
+		checkPage(offers.Offers, offers.Marker)
 
-	channels, err := env.adapter.GetAccountChannels(ctx, alice.Address, "", "validated", 1, "")
-	require.NoError(t, err)
-	productionChannels, err := production.GetAccountChannels(ctx, alice.Address, "", "validated", 1, "")
-	require.NoError(t, err)
-	require.Equal(t, productionChannels, channels)
-	require.NotNil(t, channels.Channels)
-	require.NotEmpty(t, channels.Marker)
-	require.Zero(t, channels.Limit, "query results keep the legacy zero limit; handlers use the request limit")
+		channels, err := env.adapter.GetAccountChannels(ctx, tc.address, "", "validated", tc.limit, "")
+		require.NoError(t, err)
+		wantChannels, err := production.GetAccountChannels(ctx, tc.address, "", "validated", tc.limit, "")
+		require.NoError(t, err)
+		require.Equal(t, wantChannels, channels)
+		checkPage(channels.Channels, channels.Marker)
+		require.Zero(t, channels.Limit)
+		if tc.more {
+			require.Equal(t, 1, len(lines.Lines)+len(offers.Offers)+len(channels.Channels))
+		}
 
-	objects, err := env.adapter.GetAccountObjects(ctx, alice.Address, "validated", nil, 1, "")
-	require.NoError(t, err)
-	productionObjects, err := production.GetAccountObjects(ctx, alice.Address, "validated", nil, 1, "")
-	require.NoError(t, err)
-	require.Equal(t, productionObjects, objects)
-	require.NotNil(t, objects.AccountObjects)
-	require.NotEmpty(t, objects.Marker)
-
-	emptyLines, err := env.adapter.GetAccountLines(ctx, empty.Address, "validated", "", 1, "")
-	require.NoError(t, err)
-	emptyProductionLines, err := production.GetAccountLines(ctx, empty.Address, "validated", "", 1, "")
-	require.NoError(t, err)
-	require.Equal(t, emptyProductionLines, emptyLines)
-	require.NotNil(t, emptyLines.Lines)
-
-	emptyOffers, err := env.adapter.GetAccountOffers(ctx, empty.Address, "validated", 1, "")
-	require.NoError(t, err)
-	emptyProductionOffers, err := production.GetAccountOffers(ctx, empty.Address, "validated", 1, "")
-	require.NoError(t, err)
-	require.Equal(t, emptyProductionOffers, emptyOffers)
-	require.NotNil(t, emptyOffers.Offers)
-
-	emptyChannels, err := env.adapter.GetAccountChannels(ctx, empty.Address, "", "validated", 1, "")
-	require.NoError(t, err)
-	emptyProductionChannels, err := production.GetAccountChannels(ctx, empty.Address, "", "validated", 1, "")
-	require.NoError(t, err)
-	require.Equal(t, emptyProductionChannels, emptyChannels)
-	require.NotNil(t, emptyChannels.Channels)
-	require.Zero(t, emptyChannels.Limit)
-
-	emptyObjects, err := env.adapter.GetAccountObjects(ctx, empty.Address, "validated", nil, 1, "")
-	require.NoError(t, err)
-	emptyProductionObjects, err := production.GetAccountObjects(ctx, empty.Address, "validated", nil, 1, "")
-	require.NoError(t, err)
-	require.Equal(t, emptyProductionObjects, emptyObjects)
-	require.NotNil(t, emptyObjects.AccountObjects)
+		objects, err := env.adapter.GetAccountObjects(ctx, tc.address, "validated", nil, tc.limit, "")
+		require.NoError(t, err)
+		wantObjects, err := production.GetAccountObjects(ctx, tc.address, "validated", nil, tc.limit, "")
+		require.NoError(t, err)
+		require.Equal(t, wantObjects, objects)
+		checkPage(objects.AccountObjects, objects.Marker)
+		if len(objects.AccountObjects) > 0 {
+			objects.AccountObjects[0].Index = ""
+			require.NotEmpty(t, wantObjects.AccountObjects[0].Index)
+		}
+	}
 
 	for _, test := range []struct {
 		method string

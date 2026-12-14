@@ -56,14 +56,7 @@ func (a *LedgerServiceAdapter) GetAccountLines(ctx context.Context, account stri
 	if err != nil {
 		return nil, err
 	}
-	result, err := query.AccountLines(ctx, l, validated, account, peer, limit, marker)
-	if err != nil {
-		return nil, err
-	}
-	if result.Lines == nil {
-		result.Lines = []types.TrustLine{}
-	}
-	return result, nil
+	return query.AccountLines(ctx, l, validated, account, peer, limit, marker)
 }
 
 // GetAccountOffers retrieves offers for an account
@@ -72,14 +65,7 @@ func (a *LedgerServiceAdapter) GetAccountOffers(ctx context.Context, account str
 	if err != nil {
 		return nil, err
 	}
-	result, err := query.AccountOffers(ctx, l, validated, account, limit, marker)
-	if err != nil {
-		return nil, err
-	}
-	if result.Offers == nil {
-		result.Offers = []types.AccountOffer{}
-	}
-	return result, nil
+	return query.AccountOffers(ctx, l, validated, account, limit, marker)
 }
 
 func (a *LedgerServiceAdapter) GetAccountTransactions(ctx context.Context, account string, ledgerMin, ledgerMax int64, limit uint32, marker *types.AccountTxMarker, forward bool) (*types.AccountTxResult, error) {
@@ -169,14 +155,7 @@ func (a *LedgerServiceAdapter) GetAccountObjects(ctx context.Context, account st
 	if err != nil {
 		return nil, err
 	}
-	result, err := query.AccountObjects(ctx, l, validated, account, filter, limit, marker)
-	if err != nil {
-		return nil, err
-	}
-	if result.AccountObjects == nil {
-		result.AccountObjects = []types.AccountObjectItem{}
-	}
-	return result, nil
+	return query.AccountObjects(ctx, l, validated, account, filter, limit, marker)
 }
 
 // GetOwnerInfo walks the account's owner directory for the owner_info RPC,
@@ -217,14 +196,7 @@ func (a *LedgerServiceAdapter) GetAccountChannels(ctx context.Context, account s
 	if err != nil {
 		return nil, err
 	}
-	result, err := query.AccountChannels(ctx, l, validated, account, destinationAccount, limit, marker)
-	if err != nil {
-		return nil, err
-	}
-	if result.Channels == nil {
-		result.Channels = []types.AccountChannel{}
-	}
-	return result, nil
+	return query.AccountChannels(ctx, l, validated, account, destinationAccount, limit, marker)
 }
 
 // GetAccountCurrencies retrieves currencies an account can send and receive
