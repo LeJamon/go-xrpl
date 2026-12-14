@@ -10,6 +10,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // VaultDeposit deposits assets into a vault.
@@ -75,16 +76,6 @@ func (v *VaultDeposit) RequiredAmendments() [][32]byte {
 	return [][32]byte{amendment.FeatureSingleAssetVault}
 }
 
-func (v *VaultDeposit) vaultIDBytes() ([32]byte, bool) {
-	var id [32]byte
-	b, err := hex.DecodeString(v.VaultID)
-	if err != nil || len(b) != 32 {
-		return id, false
-	}
-	copy(id[:], b)
-	return id, true
-}
-
 // Preclaim checks the vault exists, the deposited asset matches, the depositor
 // is authorized (private vaults), and holds enough of the asset.
 // Reference: rippled VaultDeposit::preclaim.
@@ -93,8 +84,8 @@ func (v *VaultDeposit) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConf
 	if err != nil {
 		return ter.TemBAD_SRC_ACCOUNT
 	}
-	vaultID, ok := v.vaultIDBytes()
-	if !ok {
+	vaultID, err := protocol.Hash256FromHex(v.VaultID)
+	if err != nil {
 		return ter.TemMALFORMED
 	}
 	vd, verr := readVault(view, keylet.VaultByID(vaultID))
@@ -295,8 +286,8 @@ func clampDeposit(ctx *tx.ApplyContext, vd *vaultData, vinfo *VaultLending, tota
 // Apply mints shares to the depositor in exchange for the deposited asset.
 // Reference: rippled VaultDeposit::doApply.
 func (v *VaultDeposit) Apply(ctx *tx.ApplyContext) ter.Result {
-	vaultID, ok := v.vaultIDBytes()
-	if !ok {
+	vaultID, err := protocol.Hash256FromHex(v.VaultID)
+	if err != nil {
 		return ter.TefINTERNAL
 	}
 	vaultKey := keylet.VaultByID(vaultID)

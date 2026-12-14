@@ -1,13 +1,12 @@
 package vault
 
 import (
-	"encoding/hex"
-
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // VaultDelete deletes a vault.
@@ -84,16 +83,6 @@ func (v *VaultDelete) RequiredAmendments() [][32]byte {
 	return [][32]byte{amendment.FeatureSingleAssetVault}
 }
 
-func (v *VaultDelete) vaultIDBytes() ([32]byte, bool) {
-	var id [32]byte
-	b, err := hex.DecodeString(v.VaultID)
-	if err != nil || len(b) != 32 {
-		return id, false
-	}
-	copy(id[:], b)
-	return id, true
-}
-
 // Preclaim checks the vault exists, the submitter owns it, and the vault holds
 // no assets or outstanding shares. Reference: rippled VaultDelete::preclaim.
 func (v *VaultDelete) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfig) ter.Result {
@@ -101,8 +90,8 @@ func (v *VaultDelete) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfi
 	if err != nil {
 		return ter.TemBAD_SRC_ACCOUNT
 	}
-	vaultID, ok := v.vaultIDBytes()
-	if !ok {
+	vaultID, err := protocol.Hash256FromHex(v.VaultID)
+	if err != nil {
 		return ter.TemMALFORMED
 	}
 	vd, verr := readVault(view, keylet.VaultByID(vaultID))
@@ -145,8 +134,8 @@ func (v *VaultDelete) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineConfi
 // the owner's share MPToken, destroys the share issuance and pseudo-account,
 // then erases the vault. Reference: rippled VaultDelete::doApply.
 func (v *VaultDelete) Apply(ctx *tx.ApplyContext) ter.Result {
-	vaultID, ok := v.vaultIDBytes()
-	if !ok {
+	vaultID, err := protocol.Hash256FromHex(v.VaultID)
+	if err != nil {
 		return ter.TefINTERNAL
 	}
 	vaultKey := keylet.VaultByID(vaultID)

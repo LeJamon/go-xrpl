@@ -10,6 +10,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 type VaultClawback struct {
@@ -92,16 +93,6 @@ func (v *VaultClawback) RequiredAmendments() [][32]byte {
 	return [][32]byte{amendment.FeatureSingleAssetVault}
 }
 
-func (v *VaultClawback) vaultIDBytes() ([32]byte, bool) {
-	var id [32]byte
-	b, err := hex.DecodeString(v.VaultID)
-	if err != nil || len(b) != 32 {
-		return id, false
-	}
-	copy(id[:], b)
-	return id, true
-}
-
 // amountIsShares reports whether a present Amount denominates the vault shares.
 func (v *VaultClawback) amountIsShares(vd *vaultData) bool {
 	return v.Amount != nil && v.Amount.IsMPT() &&
@@ -129,8 +120,8 @@ func (v *VaultClawback) Preclaim(view tx.ReadOnlyLedgerView, config tx.EngineCon
 	if herr != nil {
 		return ter.TemMALFORMED
 	}
-	vaultID, ok := v.vaultIDBytes()
-	if !ok {
+	vaultID, err := protocol.Hash256FromHex(v.VaultID)
+	if err != nil {
 		return ter.TemMALFORMED
 	}
 	vd, verr := readVault(view, keylet.VaultByID(vaultID))
@@ -251,8 +242,8 @@ func (v *VaultClawback) Apply(ctx *tx.ApplyContext) ter.Result {
 	if herr != nil {
 		return ter.TefINTERNAL
 	}
-	vaultID, ok := v.vaultIDBytes()
-	if !ok {
+	vaultID, err := protocol.Hash256FromHex(v.VaultID)
+	if err != nil {
 		return ter.TefINTERNAL
 	}
 	vaultKey := keylet.VaultByID(vaultID)
