@@ -1,7 +1,7 @@
 # go-xrpl configuration file
 # ALL fields listed here are REQUIRED unless marked as optional.
 # The server will refuse to start if any required field is missing.
-# Use 'goxrpl generate-config' to create this file automatically.
+# After 'just build', run '../tmp/goxrpl generate-config' from the repository root.
 
 # =============================================================================
 # Top-level settings (MUST come before any [section] headers in TOML)

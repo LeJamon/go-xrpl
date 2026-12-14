@@ -1,9 +1,9 @@
 # Engine coverage inventory
 
-[inventory.json](../scripts/engine-coverage/inventory.json) is a checked-in
+[inventory.json](https://github.com/LeJamon/go-xrpl/blob/main/scripts/engine-coverage/inventory.json) is a checked-in
 source and registry audit for issue #2016. Its `oracle` object records the
 `XRPLF/xrpld-private` tag and commit pinned in
-[`pin.env`](../internal/testutil/rippled/pin.env) and hashes for the oracle
+[`pin.env`](https://github.com/LeJamon/go-xrpl/blob/main/internal/testutil/rippled/pin.env) and hashes for the oracle
 registry sources. The recorded Go protocol base and prerequisite baseline are
 both `8093a8e6c9a55c17ef19cd8c677522c8c5f1c33f`. These historical provenance
 fields do not assert the current working-tree `HEAD`. The snapshot's

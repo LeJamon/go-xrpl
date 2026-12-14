@@ -47,7 +47,7 @@ although a production apply table may prune an unchanged entry earlier.
 | deleted | 1 | 0 | 2,111 → 2,275 | 1,648 → 1,648 | 32 → 32 |
 | deleted | 32 | 256 | 215,096 → 215,695 | 175,681 → 175,681 | 1,056 → 1,056 |
 
-[All 36 measured cases](nft-invariant-page-reuse.csv) include parse counts and
+[All 36 measured cases](https://github.com/LeJamon/go-xrpl/blob/main/docs/performance/nft-invariant-page-reuse.csv) include parse counts and
 allocation results. For modified 32-token pages with 256-byte URIs, the median
 fell from 849,382 to 431,432 ns/op (49.2%), and allocations from 4,232 to 2,116.
 Insertion/deletion retains one parse and unchanged allocation counts; timing

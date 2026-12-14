@@ -10,7 +10,7 @@ for you.
 
 ## The pin
 
-[`internal/testutil/rippled/pin.env`](../internal/testutil/rippled/pin.env) is
+[`internal/testutil/rippled/pin.env`](https://github.com/LeJamon/go-xrpl/blob/main/internal/testutil/rippled/pin.env) is
 the only place that names the targeted release: tag, private and public
 commits, checkout directory, release package, oracle image tag, and the
 version-named fixture locations. Go tests read it as `rippled.Pin`, CI through
@@ -197,7 +197,7 @@ network.
 ## 6. Transactions, ledger entries, regeneration
 
 Manual, guided by the release delta. Follow
-[CONTRIBUTING.md](../CONTRIBUTING.md#the-implement-against-rippled-loop) for
+[CONTRIBUTING.md](https://github.com/LeJamon/go-xrpl/blob/main/CONTRIBUTING.md#the-implement-against-rippled-loop) for
 each new or changed transactor. A new transaction type touches:
 
 - `protocol/transaction_type.go` (code and name); then

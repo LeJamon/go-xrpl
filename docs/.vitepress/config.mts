@@ -7,11 +7,6 @@ export default defineConfig({
   lang: 'en-US',
   base: '/go-xrpl/',
 
-  // The prose docs predate this site and link out to repo files
-  // (../CONTRIBUTING.md, ../justfile, source paths). Those targets live
-  // outside the VitePress srcDir, so dead-link checking would fail the build.
-  ignoreDeadLinks: true,
-
   // Built only from the maintained prose docs. The home page is index.md, so
   // the top-level README.md is dropped; archived snapshots, the unrelated
   // superpowers/ tree, and the replay-lab doc (owned by xrpl-state-compare)
@@ -110,6 +105,7 @@ export default defineConfig({
           { text: '0007 — Native secp256k1', link: '/adr/0007-native-secp256k1' },
           { text: '0008 — Sync and ledger acquisition', link: '/adr/0008-sync-and-ledger-acquisition' },
           { text: '0009 — Concurrency model', link: '/adr/0009-concurrency-model' },
+          { text: '0010 — Portable codecs and native seed decoding', link: '/adr/0010-portable-codecs' },
         ],
       },
     ],

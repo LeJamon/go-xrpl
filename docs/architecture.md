@@ -1,79 +1,63 @@
 # Architecture
 
-This document describes how go-xrpl is structured and how a transaction flows
-through the node. It complements the package-level API reference on
-[pkg.go.dev](https://pkg.go.dev/github.com/LeJamon/go-xrpl) — read this for the
-shape of the system, and godoc for the details of any individual package.
-
-> go-xrpl is a native Go implementation of an XRP Ledger node, not a line-by-line
-> port of [rippled](https://github.com/XRPLF/rippled). rippled is the de facto
-> specification (there is no formal XRPL spec), so behavioral parity with rippled
-> is the correctness bar even where the Go structure differs.
-
-## Why Go, why not a port
-
-**Why Go.** A ledger node runs many things at once — serving RPC, processing
-transactions, running consensus rounds, acquiring ledgers, and talking to peers.
-Go's goroutines and channels model that concurrency directly, and the language's
-small surface area and strong standard library reduce the room for bugs in
-financial infrastructure.
-
-**Why not a direct port.** rippled's C++ idioms — templates, RAII, deep
-inheritance hierarchies — do not translate cleanly into Go. go-xrpl instead uses
-interfaces, composition, and table-driven designs while preserving the same
-protocol semantics: the same field ordering, the same TER result codes, the same
-edge-case behavior. The result reads as idiomatic Go and stays behaviorally
-equivalent to rippled. Where a subtle behavior is deliberately mirrored, the code
-cites the rippled source file it follows.
+go-xrpl implements an XRP Ledger node in one Go module,
+`github.com/LeJamon/go-xrpl`. A [pinned rippled release](conformance.md)
+defines the protocol behavior to match. The [API stability policy](api-stability.md)
+covers the libraries available to other modules.
 
 ## Package layout
 
 ### Dependency direction
 
-Public packages never import `internal/`. The `public-no-internal` depguard rule
-in [`.golangci.yml`](../.golangci.yml) enforces this for every non-test file
-outside `internal/`, `cmd/` and `scripts/`. Dependencies therefore point one
-way:
+`cmd/goxrpl` starts `internal/cli`. For the server command, `internal/node`
+constructs the ledger service, consensus components and transports. Each
+consumer declares the operations it needs. For example, the router and
+the adaptor both use the ledger service constructed by the node.
 
-```text
-cmd/goxrpl -> internal/cli -> internal/node -> internal/* -> public packages
-```
+The [import rules](https://github.com/LeJamon/go-xrpl/blob/main/.golangci.yml)
+enforce these boundaries.
 
-`internal/node` is the composition root: it constructs the subsystems and hands
-each one its dependencies.
+| Code | Boundary |
+|---|---|
+| Public libraries | Production files must keep the node’s `internal/` tree out of their imports. |
+| `internal/ledger` and `internal/ledgertime` | Production files stay independent of consensus. Ledger and consensus code share the close-time rules in `internal/ledgertime`. |
+| `internal/consensus/rcl` and `internal/consensus/csf` | The algorithm and simulator stay independent of the ledger implementation. The adaptor connects the algorithm to a real ledger. |
+| `internal/rpc`, `internal/grpc` and `internal/ledger/query` | Production code uses consumer interfaces for ledger service operations. The rule allows `internal/ledger/service/svcerr` for shared errors. |
 
-Inside `internal/`, the `rpc-no-ledger-service` rule keeps non-test files in
-`internal/rpc`, `internal/grpc` and `internal/ledger/query` from importing
-`internal/ledger/service`. RPC and gRPC call the service through interfaces
-they define.
-
-JSON-RPC reads go through two steps. The service's `ResolveLedger` turns a
-`ledger_index` or `ledger_hash` selector into an immutable ledger snapshot.
-The RPC adapter then runs a function from `internal/ledger/query`, such as
-`query.AccountLines`, against that snapshot. `query` is a leaf package. It
-holds the result types and the read-only account, order-book, NFT-offer and
-ledger entry/data queries, and never imports the service. Work that needs
-service state stays on the service: submit, simulate, autofill, transaction
-lookups, history and ledger ranges. gRPC selects its ledger itself and reads
-state objects directly from it.
+For a JSON-RPC account query, `ResolveLedger` resolves the selector to a
+snapshot. The RPC adapter runs a read-only query on that snapshot.
+`internal/ledger/query/result` holds the dependency-free types for
+`account_lines`, `account_offers`, `account_channels` and `account_objects`.
+The query and RPC packages alias those types, so both the production adapter
+and the RPC test environment can return the same values directly. Request
+defaults and response presentation stay in RPC. Operations that need live
+state, such as submission, simulation and history lookup, use the service.
+gRPC selects a ledger and reads its state directly.
 
 ### Public packages (importable by external consumers)
 
 | Package | Responsibility | rippled analogue |
 |---------|----------------|------------------|
-| [`amendment`](../amendment) | Amendment/feature registry and the per-ledger `Rules` that gate feature-dependent behavior | `Feature.cpp`, `amendmentTable` |
-| [`codec/addresscodec`](../codec/addresscodec) | base58 address/seed/key encoding (classic + X-addresses) | `tokens.cpp`, `AccountID.cpp` |
-| [`codec/binarycodec`](../codec/binarycodec) | Canonical binary serialization of XRPL objects | `STObject`, `Serializer` |
-| [`config`](../config) | `goxrpl.toml` parsing and validation; unknown keys are rejected | `Config.cpp` (`rippled.cfg`) |
-| [`crypto`](../crypto) | native libsecp256k1-backed secp256k1 keys/signing/verification plus Ed25519; `common` has SHA-512Half | `PublicKey.cpp`, `SecretKey.cpp` |
-| [`drops`](../drops) | Type-safe XRP amount arithmetic and reserve math | `XRPAmount.h` |
-| [`keylet`](../keylet) | Derivation of the 256-bit keys identifying ledger entries | `Indexes.cpp` (`keylet::`) |
-| [`ledger/entry`](../ledger/entry) | Serializable Ledger Entries (SLEs) and ledger-object definitions | `SLE`, `LedgerFormats` |
-| [`log`](../log) | Structured logging on `log/slog` with Trace/Fatal levels and named partitions | `Journal`, `Logs` |
-| [`protocol`](../protocol) | Protocol constants, hash prefixes, wire-type tags | `HashPrefix.h`, `Protocol.h` |
-| [`shamap`](../shamap) | SHA-512Half tree (SHAMap) backing ledger state and tx-set hashing. [`shamap/store`](../shamap/store) adapts a node store to it | `SHAMap` |
-| [`storage`](../storage) | Persistence: `kvstore` (memory/Pebble), `nodestore` (content-addressed state), `relationaldb` (SQLite/PostgreSQL indexes) | `NodeStore`, `SQLiteDatabase` |
-| [`version`](../version) | The node's software and build versions | `BuildInfo.cpp` |
+| [`amendment`](https://github.com/LeJamon/go-xrpl/tree/main/amendment) | Amendment/feature registry and the per-ledger `Rules` that gate feature-dependent behavior | `Feature.cpp`, `amendmentTable` |
+| [`codec/addresscodec`](https://github.com/LeJamon/go-xrpl/tree/main/codec/addresscodec) | base58 address/seed/key encoding (classic + X-addresses) | `tokens.cpp`, `AccountID.cpp` |
+| [`codec/binarycodec`](https://github.com/LeJamon/go-xrpl/tree/main/codec/binarycodec) | Canonical binary serialization of XRPL objects | `STObject`, `Serializer` |
+| [`config`](https://github.com/LeJamon/go-xrpl/tree/main/config) | `goxrpl.toml` parsing and validation; unknown keys are rejected | `Config.cpp` (`rippled.cfg`) |
+| [`crypto`](https://github.com/LeJamon/go-xrpl/tree/main/crypto) | native libsecp256k1-backed secp256k1 keys/signing/verification plus Ed25519; `sha512half` provides SHA-512Half | `PublicKey.cpp`, `SecretKey.cpp` |
+| [`drops`](https://github.com/LeJamon/go-xrpl/tree/main/drops) | Type-safe XRP amount arithmetic and reserve math | `XRPAmount.h` |
+| [`keylet`](https://github.com/LeJamon/go-xrpl/tree/main/keylet) | Derivation of the 256-bit keys identifying ledger entries | `Indexes.cpp` (`keylet::`) |
+| [`ledger/entry`](https://github.com/LeJamon/go-xrpl/tree/main/ledger/entry) | Serializable Ledger Entries (SLEs) and ledger-object definitions | `SLE`, `LedgerFormats` |
+| [`log`](https://github.com/LeJamon/go-xrpl/tree/main/log) | Structured logging on `log/slog` with Trace/Fatal levels and named partitions | `Journal`, `Logs` |
+| [`protocol`](https://github.com/LeJamon/go-xrpl/tree/main/protocol) | Protocol constants, hash prefixes, wire-type tags | `HashPrefix.h`, `Protocol.h` |
+| [`shamap`](https://github.com/LeJamon/go-xrpl/tree/main/shamap) | SHA-512Half tree (SHAMap) backing ledger state and tx-set hashing. [`shamap/store`](https://github.com/LeJamon/go-xrpl/tree/main/shamap/store) adapts a node store to it | `SHAMap` |
+| [`storage`](https://github.com/LeJamon/go-xrpl/tree/main/storage) | Persistence: `kvstore` (memory/Pebble), `nodestore` (content-addressed state), `relationaldb` (SQLite/PostgreSQL indexes) | `NodeStore`, `SQLiteDatabase` |
+| [`version`](https://github.com/LeJamon/go-xrpl/tree/main/version) | The node's software and build versions | `BuildInfo.cpp` |
+
+The address and binary codecs, `keylet`, and `ledger/entry` support
+`CGO_ENABLED=0`. `addresscodec.DecodeSeed` selects a concrete signing
+algorithm and is available in CGO builds. The daemon requires native
+dependencies under [ADR 0006](adr/0006-cgo-required-for-daemon.md).
+See [operating the node](operating.md#build-requirements) for the build profiles and
+[ADR 0010](adr/0010-portable-codecs.md) for the codec boundary.
 
 ### Internal packages
 
@@ -82,7 +66,8 @@ state objects directly from it.
 | `cmd/goxrpl`, `internal/cli` | CLI entrypoint (Cobra). Subcommands: `server` (the default), `rpc`, `compare`, `generate-config`, `migrate-rotation-state`, `version`, and `replay` / `replay-range` from `internal/replaytool` |
 | `internal/node` | Composition root. Builds every subsystem in stages, starts them, and shuts them down in order (`runtime.go`) |
 | `internal/tx` | Transaction engine (`engine`), invariant checks (`invariants`), and one subpackage per transaction family; `all` registers them |
-| `internal/ledger` | Ledger type and lifecycle: `service`, `query` (JSON-RPC result types and snapshot queries), `openledger`, `inbound`, `shamapstore`, `cleaner`, `genesis`, `header`, `skiplist`, `selector`, `localtxs`, `negativeunl`, `replayfault`, `state` |
+| `internal/ledger` | Ledger type and lifecycle: `service`, `query` (snapshot queries and shared account results), `openledger`, `inbound`, `shamapstore`, `cleaner`, `genesis`, `header`, `skiplist`, `selector`, `localtxs`, `negativeunl`, `replayfault`, `state` |
+| `internal/ledgertime` | Resolution changes, midpoint rounding and monotonic ledger close times |
 | `internal/consensus` | Consensus: the `rcl` engine, the `adaptor` that binds it to the node, the `csf` simulation framework, `ledgertrie`, the vote producers (`feevote`, `amendmentvote`, `negativeunlvote`) and the validation `archive` |
 | `internal/txq` | Transaction queue and fee escalation |
 | `internal/feetrack` | Local load-fee tracker (rippled's `LoadFeeTrack`) |
@@ -93,7 +78,7 @@ state objects directly from it.
 | `internal/validator/list` | Publisher-signed validator lists (rippled's `ValidatorList` + `ValidatorSite`) |
 | `internal/watchdog` | Detects stalled event loops and forces terminal recovery at the abort threshold |
 | `internal/membudget` | Node-local byte admission pool: each consumer has a protected minimum and shares the remaining capacity |
-| `internal/observability` | Process-level metrics surfaced to RPC |
+| `internal/observability` | Prometheus collectors and process-level metric sources |
 | `internal/cmdexit` | Sentinel error for a non-zero CLI exit without an extra error line |
 | `internal/testing` | Behavioral test suites, one directory per feature, and the `conformance` corpus runner |
 | `internal/testutil` | Test helpers; `rippled` locates the pinned rippled sources for inventory tests |
@@ -101,57 +86,36 @@ state objects directly from it.
 
 ## Transaction flow
 
-Every transaction implements the `Transaction` interface (`internal/tx/transaction.go`)
-and moves through a four-stage pipeline. The engine
-(`internal/tx/engine/`) orchestrates the stages; transaction types opt into the
-stateful stages by implementing the corresponding interfaces.
+The transaction families register their types through `all.RegisterAll()`.
+See the generated [transaction catalog](supported-transactions.md) for
+the current set. The engine in `internal/tx/engine` processes a transaction
+against a ledger view in three stages.
 
-1. **Validate** — `Transaction.Validate()`. Structural, context-free checks on a
-   parsed transaction: required fields present, field types correct, flags within
-   the legal mask. No ledger access. The engine calls it from preflight.
+1. **Preflight** checks the format, amendments, flags and transaction
+   structure. A type usually implements `Transaction.Validate()` for
+   context-free checks and can supply additional rule-dependent checks.
+   Batch and flag-aware types have dedicated preflight paths. Signature
+   checks follow the structural checks.
+2. **Preclaim** checks ledger-dependent conditions such as account sequence,
+   fees and signing authority. Types that implement `Preclaimer` run additional
+   checks on a read-only view.
+3. **Apply** executes the transaction and produces metadata. For an applied
+   `tec` result, the engine discards the transaction changes, charges the fee,
+   consumes the sequence or ticket, and performs result-specific cleanup.
+   Retry and fail-hard flags can leave a `tec` unapplied. Invariants run
+   before commit.
 
-2. **Preflight** — common field checks run by the engine before the type's own
-   logic (fee is a legal amount, sequence/account well-formed, memos within
-   size limits, required amendments enabled via `RequiredAmendments()`).
+The engine maps validation errors to transaction engine results (TERs).
+Field order, presence and support for multi-purpose tokens (MPTs) are
+checked against the pinned formats. Go struct tags also control how values
+are projected to the wire. Step 6 of the [upgrade guide](upgrading-rippled.md)
+describes the checks and the fields with special handling.
 
-3. **Preclaim** — `Preclaimer.Preclaim(view, config)`, implemented by types that
-   need ledger-aware validation (account exists, sufficient balance, object not
-   already present). Runs *after* the engine's sequence/fee/signature checks and
-   *before* apply. Subject to the `TapRETRY` gate: `tec` results are not committed
-   when retry is set, letting the transaction be retried on a later pass — mirroring
-   rippled's `PreclaimResult.likelyToClaimFee` in `applySteps.h`.
-
-4. **Apply** — `Appliable.Apply(ctx)`. Executes the transaction against ledger
-   state, mutating SLEs through the view and producing metadata. For a normal
-   applied `tec` result, the engine discards the transaction's changes, charges
-   the fee and sequence (or consumes the ticket), and re-applies only the
-   result-specific cleanup rippled performs (unfunded offers, AMM trust lines,
-   and expired NFTokenOffers or credentials). `TapFAIL_HARD` and retry handling
-   can leave a generic `tec` unapplied, with no fee or sequence change.
-   Invariant checks (`internal/tx/invariants`) run on the result before it is
-   committed.
-
-Each stage returns a `Result` carrying a TER code. Result codes and their prefixes
-(`tem`, `tef`, `ter`, `tec`, `tes`) match rippled's `TER.h`. Each family
-subpackage exposes a `Register()` function that calls `tx.Register()` for its
-types; `all.RegisterAll()` in `internal/tx/all` runs them all once.
-
-The families are `account`, `amm`, `batch`, `check`, `clawback`, `credential`,
-`delegate`, `depositpreauth`, `did`, `escrow`, `ledgerstatefix`, `lending`
-(`LoanBroker*` and `Loan*`), `mpt`, `nftoken`, `offer`, `oracle`, `paychan`,
-`payment`, `permissioneddomain`, `pseudo`, `signerlist`, `sponsor`
-(`SponsorshipSet`, `SponsorshipTransfer`), `ticket`, `trustset`, `vault` and
-`xchain`. [supported-transactions.md](supported-transactions.md) is the generated
-per-type list.
-
-The `Engine` is single-writer by design: one engine drives one open ledger's
-transaction stream in order, mirroring rippled's single-writer `OpenView`
-(see [ADR 0003](adr/0003-single-writer-engine.md)).
-
-Submitted transactions do not reach the engine directly. They enter through
-`openledger.OpenLedger.Submit`, which asks the queue (`internal/txq`) to
-classify them: applied to the open view now, or held with `terQUEUED`. When a
-ledger closes, the queue refills the new open ledger.
+One writer applies transactions to a given open ledger in order
+([ADR 0003](adr/0003-single-writer-engine.md)). During submission,
+`OpenLedger.SubmitDetailed` can ask `internal/txq` to apply a transaction
+now or hold it with `terQUEUED`. On close the queue can refill the next open
+ledger.
 
 ## Ledger lifecycle
 
@@ -164,10 +128,11 @@ hash. `internal/ledger/service` owns this lifecycle and tracks three frontiers:
 - **Closed ledger** — at close time the agreed transaction set is applied in
   canonical order and the resulting state and transaction trees are hashed into
   a new header, mirroring rippled's `NetworkOPs`/`LedgerMaster` accept path.
-  Consensus delivers its result through `Service.AcceptConsensusResult`;
-  standalone mode uses `Service.AcceptLedger`.
+  Consensus uses `Service.AcceptConsensusResultWithPublicationGuard`.
+  Standalone mode uses `Service.AcceptLedger`.
 - **Validated ledger** — the newest ledger with a quorum of trusted
-  validations, set through `Service.SetValidatedLedger`.
+  validations. The adaptor reports its sequence, hash and signing time through
+  `Service.SetValidatedLedgerAt`.
 
 Around those frontiers:
 
@@ -200,7 +165,10 @@ Around those frontiers:
   queue. It owns the inbound message `Router`, the validator identity, the
   outbound sender, the operating mode, and the catch-up, replay and acquisition
   machinery described in the next section. `NewFromConfig` builds the whole
-  group as a `Components` value.
+  group as a `Components` value. At startup it passes the same service through
+  separate ledger interfaces to the adaptor, router, catch-up coordinator and
+  peer ledger provider. Each keeps only the methods it uses. The node owns
+  service startup and shutdown.
 - **`csf`** — the *Consensus Simulation Framework*. It drives the same
   `rcl.Engine` through a simulated adaptor, with a manual tick and no real
   network or clock, for deterministic tests of the algorithm.
@@ -212,16 +180,22 @@ is enabled.
 
 ## Sync and catch-up
 
-A node that is behind the network acquires ledgers until its closed ledger
-matches the validated tip, then follows consensus. The decisions live in
-`internal/consensus/adaptor` (the catch-up replay coordinator, driven by the
-`Router`); the per-ledger state machines live in `internal/ledger/inbound`.
-The coordinator prefers replaying a ledger's transactions on top of a parent it
-already holds (replay delta), falls back to a transaction-only fetch, and uses a
-full state-tree acquisition when no usable parent exists.
+`internal/ledger/inbound` handles an individual ledger acquisition. The
+router in `internal/consensus/adaptor` drives the catch-up coordinator.
+For each target the coordinator captures local progress, peer evidence,
+capacity and the current `syncPhase`. The pure `planCatchup` function
+returns one action. If an attempt declines, the coordinator can record that
+outcome and ask for the next action in the same turn.
 
-[ADR 0008](adr/0008-sync-and-ledger-acquisition.md) documents the components,
-the phases and which path is used when.
+The registry tracks work already in flight. Admission checks peers, limits
+and memory before a new fetch. The replay pipeline prepares consecutive
+ledgers on workers and publishes them in order through the router. Recovery
+can freeze a pivot for a full-state fetch, retry a missing ledger or replace a
+stale acquisition. The session phase controls when replay can advance.
+Consensus role and node operating mode are separate.
+
+See [ADR 0008](adr/0008-sync-and-ledger-acquisition.md) for action priority,
+fallback paths, phase transitions and bounds.
 
 ## Peer overlay
 
@@ -243,7 +217,10 @@ the phases and which path is used when.
 - **Resource charging** — `resource` keeps a decaying balance per endpoint;
   misbehaving peers are warned, then dropped.
 - **Serving** — requests for ledger data are executed by a bounded
-  `ServeScheduler` with per-peer queue and concurrency limits.
+  `ServeScheduler` with per-peer queue and concurrency limits. Replay deltas,
+  proof paths and fetch packs carry the request context through the ledger
+  provider to storage. The scheduler and metrics collectors share snapshots
+  from `internal/peermanagement/servestats`.
 
 [ADR 0009](adr/0009-concurrency-model.md) documents lane capacities, goroutine
 ownership, panic boundaries and lock ordering.
@@ -293,41 +270,38 @@ rippled's split between its NodeStore and its relational databases
 
 ## Node assembly and shutdown
 
-`internal/node/runtime.go` builds the node in ten stages, in this order. A
-failing stage aborts startup and runs the shutdown sequence for what was built.
+`internal/node/runtime.go` runs startup in order. A failure enters the same
+shutdown path as a running node, with only the components built so far.
 
-1. `configureMemory` — memory limits and budgets.
-2. `configureStorage` — node store, relational database, SHAMap family.
-3. `configureLedger` — ledger service, started from the selected startup ledger.
-4. `configureMaintenance` — online-delete rotator, ledger cleaner, samplers.
-5. `configureConsensus` — overlay, engine, adaptor and router (not started yet).
-6. `configureWatchdog` — stall watchdog.
-7. `bindRPC` — subscription manager, HTTP and WebSocket servers.
-8. `bindStreams` — event streams from ledger and consensus to subscribers.
-9. `bindTransports` — listeners for the RPC, WebSocket and gRPC ports.
-10. `start` — resource manager, then consensus (overlay, engine, router,
-    validator-list poller), then the transports, then the watchdog.
+1. Configure memory budgets, storage, the ledger service and maintenance.
+   In-memory startup leaves the optional persistent SHAMap family unset.
+2. The `configureConsensus` stage in `runtime.go` wires the network components
+   using the constructors in `consensus_setup.go`.
+   Standalone mode creates its own resource manager and skips the overlay,
+   router and consensus engine.
+3. Configure the watchdog, bind RPC services and event streams, then open the
+   transport listeners.
+4. Start the components, serve RPC, start the watchdog when enabled, and
+   start the load manager.
 
-Shutdown runs in the reverse direction of data flow, so nothing writes into a
-component that has already stopped. Each phase is bounded by a timeout.
+`consensus_status.go` binds read-only views for consensus, operating state,
+peers and the router. Validator queries in `validator_keys.go` read the
+current trust set after a reload. Without a router, transaction-ingress
+metrics still report work done by the ledger service. Commands such as
+connecting to a peer or requesting a ledger go through separate bindings.
 
-1. Stop the watchdog and cancel the run context.
-2. Stop the transports (HTTP, WebSocket, gRPC).
-3. Stop ledger acquisitions.
-4. Stop state-base re-certification, the online-delete rotator and the ledger
-   cleaner.
-5. Stop the peer connect scheduler, then the consensus components (overlay,
-   router, engine).
-6. Stop the resource manager.
-7. Stop the ledger service, which drains the persistence queue.
-8. Prepare the fast-load checkpoint (bounded by
-   `[server] checkpoint_shutdown_grace`).
-9. Close the node store, then the relational database.
+Shutdown stops the load manager, watchdog and sampler, then cancels the run
+context. The node shuts down the transports and stops acquisitions before
+stopping maintenance, the peer connection scheduler and consensus. The
+ledger service drains persistence before checkpoint preparation and store
+closure. If a timed-out worker could still access a store, shutdown reports an
+error and leaves that store open. Cleanup releases the installed metrics
+callbacks on both normal exit and failed startup.
 
 ## Where to go next
 
 - [operating.md](operating.md) — running and configuring a node.
 - [conformance.md](conformance.md) — how rippled-parity is verified.
 - [adr/](adr/) — the design decisions behind this structure.
-- [../CONTRIBUTING.md](../CONTRIBUTING.md) — the implement-against-rippled workflow.
+- [Contributing](https://github.com/LeJamon/go-xrpl/blob/main/CONTRIBUTING.md) — the implement-against-rippled workflow.
 - [pkg.go.dev/github.com/LeJamon/go-xrpl](https://pkg.go.dev/github.com/LeJamon/go-xrpl) — full API reference.

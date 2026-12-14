@@ -6,7 +6,7 @@ It does not establish whole-node or exhaustive transaction-engine parity.
 The release gate remains [#2017](https://github.com/LeJamon/go-xrpl/issues/2017).
 
 The execution contract below applies to the oracle and corpus pinned in
-[`pin.env`](../internal/testutil/rippled/pin.env). The candidate, reference and
+[`pin.env`](https://github.com/LeJamon/go-xrpl/blob/main/internal/testutil/rippled/pin.env). The candidate, reference and
 counts in the historical sections record the #2016 run against private rippled
 3.4.1.
 
