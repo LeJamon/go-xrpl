@@ -24,13 +24,8 @@ import (
 	"github.com/LeJamon/go-xrpl/shamap"
 )
 
-// ledgerLookup is the minimal slice of the ledger service the provider
-// serves from.
-// Pulling it behind an interface keeps the provider trivially unit-testable
-// (no requirement to spin up a full service in every test) without expanding
-// the production type's surface.
 type ledgerLookup interface {
-	GetLedgerByHash(hash [32]byte) (*ledger.Ledger, error)
+	ledgerLookupContext
 	EarliestFetch() uint32
 }
 
@@ -114,7 +109,7 @@ func (p *ledgerProvider) GetReplayDeltaContext(ctx context.Context, ledgerHash [
 		// Bad-length hash never matches a real ledger; treat as unknown.
 		return nil, nil, nil
 	}
-	l, err := p.getLedgerContext(ctx, hash)
+	l, err := p.svc.GetLedgerByHashContext(ctx, hash)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, nil, ctxErr
 	}
@@ -192,7 +187,7 @@ func (p *ledgerProvider) MakeFetchPackContext(ctx context.Context, haveLedgerHas
 	if p.validatedAge != nil && p.validatedAge() > 40*time.Second {
 		return nil, peermanagement.ErrFetchPackBusy
 	}
-	have, err := p.getLedgerContext(ctx, haveLedgerHash)
+	have, err := p.svc.GetLedgerByHashContext(ctx, haveLedgerHash)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -214,7 +209,7 @@ func (p *ledgerProvider) MakeFetchPackContext(ctx context.Context, haveLedgerHas
 	}
 	objects := make([]message.IndexedObject, 0, capacity)
 	currentHave := have
-	want, err := p.getLedgerContext(ctx, have.Header().ParentHash)
+	want, err := p.svc.GetLedgerByHashContext(ctx, have.Header().ParentHash)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -297,7 +292,7 @@ packLoop:
 			break
 		}
 		currentHave = want
-		want, err = p.getLedgerContext(ctx, want.Header().ParentHash)
+		want, err = p.svc.GetLedgerByHashContext(ctx, want.Header().ParentHash)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
@@ -318,18 +313,6 @@ packLoop:
 		return nil, err
 	}
 	return objects, nil
-}
-
-func (p *ledgerProvider) getLedgerContext(ctx context.Context, hash [32]byte) (*ledger.Ledger, error) {
-	if lookup, ok := p.svc.(ledgerLookupContext); ok {
-		return lookup.GetLedgerByHashContext(ctx, hash)
-	}
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	default:
-	}
-	return p.svc.GetLedgerByHash(hash)
 }
 
 func appendFetchPackNodesFromWalk(objects []message.IndexedObject, nodes []shamap.FetchPackNode, seq uint32) []message.IndexedObject {
@@ -383,7 +366,7 @@ func (p *ledgerProvider) GetProofPathContext(
 		return nil, nil, peermanagement.ErrKeyNotFound
 	}
 
-	l, err := p.getLedgerContext(ctx, hash)
+	l, err := p.svc.GetLedgerByHashContext(ctx, hash)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, nil, ctxErr
 	}

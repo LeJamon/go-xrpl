@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/drops"
@@ -68,7 +69,10 @@ func (f *fakeLookup) add(l *ledger.Ledger) {
 	f.byHash[l.Hash()] = l
 }
 
-func (f *fakeLookup) GetLedgerByHash(hash [32]byte) (*ledger.Ledger, error) {
+func (f *fakeLookup) GetLedgerByHashContext(ctx context.Context, hash [32]byte) (*ledger.Ledger, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	l, ok := f.byHash[hash]
 	if !ok {
 		return nil, errors.New("not found")
@@ -83,18 +87,18 @@ type contextFakeLookup struct {
 	contextCalls int
 }
 
-func (f *contextFakeLookup) GetLedgerByHashContext(_ context.Context, hash [32]byte) (*ledger.Ledger, error) {
+func (f *contextFakeLookup) GetLedgerByHashContext(ctx context.Context, hash [32]byte) (*ledger.Ledger, error) {
 	f.contextCalls++
-	return f.GetLedgerByHash(hash)
+	return f.fakeLookup.GetLedgerByHashContext(ctx, hash)
 }
 
 type blockingContextLookup struct {
 	*fakeLookup
-	started chan struct{}
+	started bool
 }
 
 func (f *blockingContextLookup) GetLedgerByHashContext(ctx context.Context, _ [32]byte) (*ledger.Ledger, error) {
-	close(f.started)
+	f.started = true
 	<-ctx.Done()
 	return nil, ctx.Err()
 }
@@ -200,30 +204,18 @@ func TestLedgerProvider_ContextLookupCancellationUnblocksEveryServePath(t *testi
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			lookup := &blockingContextLookup{
-				fakeLookup: newFakeLookup(),
-				started:    make(chan struct{}),
-			}
-			done := make(chan error, 1)
-			go func() {
-				done <- tc.call(newLedgerProviderForTest(lookup), ctx)
-			}()
-
-			select {
-			case <-lookup.started:
-			case <-time.After(time.Second):
-				t.Fatal("provider did not enter the cancellable ledger lookup")
-			}
-			cancel()
-
-			select {
-			case err := <-done:
-				require.ErrorIs(t, err, context.Canceled)
-			case <-time.After(time.Second):
-				t.Fatal("provider did not return after lookup cancellation")
-			}
+			synctest.Test(t, func(t *testing.T) {
+				lookup := &blockingContextLookup{fakeLookup: newFakeLookup()}
+				provider := newLedgerProviderForTest(lookup)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { done <- tc.call(provider, ctx) }()
+				synctest.Wait()
+				require.True(t, lookup.started)
+				cancel()
+				require.ErrorIs(t, <-done, context.Canceled)
+			})
 		})
 	}
 }
