@@ -384,23 +384,10 @@ func (a *ledgerAdapter) GetAccountLines(ctx context.Context, account string, led
 	if err != nil {
 		return nil, err
 	}
-	lines := make([]types.TrustLine, len(result.Lines))
-	for i, line := range result.Lines {
-		lines[i] = types.TrustLine{
-			Account: line.Account, Balance: line.Balance, Currency: line.Currency,
-			Limit: line.Limit, LimitPeer: line.LimitPeer,
-			QualityIn: line.QualityIn, QualityOut: line.QualityOut,
-			NoRipple: line.NoRipple, NoRipplePeer: line.NoRipplePeer,
-			Authorized: line.Authorized, PeerAuthorized: line.PeerAuthorized,
-			Freeze: line.Freeze, FreezePeer: line.FreezePeer,
-			DeepFreeze: line.DeepFreeze, DeepFreezePeer: line.DeepFreezePeer,
-			HasReserve: line.HasReserve,
-		}
+	if result.Lines == nil {
+		result.Lines = []types.TrustLine{}
 	}
-	return &types.AccountLinesResult{
-		Account: result.Account, Lines: lines, LedgerIndex: result.LedgerIndex,
-		LedgerHash: result.LedgerHash, Validated: result.Validated, Marker: result.Marker,
-	}, nil
+	return result, nil
 }
 
 func (a *ledgerAdapter) GetAccountOffers(ctx context.Context, account string, ledgerIndex string, limit uint32, marker string) (*types.AccountOffersResult, error) {
@@ -412,17 +399,10 @@ func (a *ledgerAdapter) GetAccountOffers(ctx context.Context, account string, le
 	if err != nil {
 		return nil, err
 	}
-	offers := make([]types.AccountOffer, len(result.Offers))
-	for i, offer := range result.Offers {
-		offers[i] = types.AccountOffer{
-			Flags: offer.Flags, Seq: offer.Seq, TakerGets: offer.TakerGets,
-			TakerPays: offer.TakerPays, Quality: offer.Quality, Expiration: offer.Expiration,
-		}
+	if result.Offers == nil {
+		result.Offers = []types.AccountOffer{}
 	}
-	return &types.AccountOffersResult{
-		Account: result.Account, Offers: offers, LedgerIndex: result.LedgerIndex,
-		LedgerHash: result.LedgerHash, Validated: result.Validated, Marker: result.Marker,
-	}, nil
+	return result, nil
 }
 
 func (a *ledgerAdapter) GetAccountTransactions(ctx context.Context, account string, ledgerMin, ledgerMax int64, limit uint32, marker *types.AccountTxMarker, forward bool) (*types.AccountTxResult, error) {
@@ -623,14 +603,10 @@ func (a *ledgerAdapter) GetAccountChannels(ctx context.Context, account, destina
 	if err != nil {
 		return nil, err
 	}
-	channels := make([]types.AccountChannel, len(result.Channels))
-	for i, channel := range result.Channels {
-		channels[i] = types.AccountChannel(channel)
+	if result.Channels == nil {
+		result.Channels = []types.AccountChannel{}
 	}
-	return &types.AccountChannelsResult{
-		Account: result.Account, Channels: channels, LedgerIndex: result.LedgerIndex,
-		LedgerHash: result.LedgerHash, Validated: result.Validated, Marker: result.Marker, Limit: result.Limit,
-	}, nil
+	return result, nil
 }
 
 func (a *ledgerAdapter) GetAccountCurrencies(_ context.Context, _ string, _ string) (*types.AccountCurrenciesResult, error) {
@@ -646,22 +622,10 @@ func (a *ledgerAdapter) GetAccountObjects(ctx context.Context, account, ledgerIn
 	if err != nil {
 		return nil, err
 	}
-	objects := make([]types.AccountObjectItem, len(result.AccountObjects))
-	for index, object := range result.AccountObjects {
-		objects[index] = types.AccountObjectItem{
-			Index:           object.Index,
-			LedgerEntryType: object.LedgerEntryType,
-			Data:            object.Data,
-		}
+	if result.AccountObjects == nil {
+		result.AccountObjects = []types.AccountObjectItem{}
 	}
-	return &types.AccountObjectsResult{
-		Account:        result.Account,
-		AccountObjects: objects,
-		LedgerIndex:    result.LedgerIndex,
-		LedgerHash:     result.LedgerHash,
-		Validated:      result.Validated,
-		Marker:         result.Marker,
-	}, nil
+	return result, nil
 }
 
 func (a *ledgerAdapter) GetAccountNFTs(_ context.Context, _ string, _ string, _ uint32, _ string) (*types.AccountNFTsResult, error) {

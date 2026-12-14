@@ -11,6 +11,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/drops"
+	accountresult "github.com/LeJamon/go-xrpl/internal/ledger/query/result"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
@@ -1450,54 +1451,16 @@ func (a Amount) IsNative() bool {
 func (a Amount) IsMPT() bool { return a.MPTIssuanceID != "" }
 
 // TrustLine represents a trust line from account_lines RPC
-type TrustLine struct {
-	Account        string `json:"account"`
-	Balance        string `json:"balance"`
-	Currency       string `json:"currency"`
-	Limit          string `json:"limit"`
-	LimitPeer      string `json:"limit_peer"`
-	QualityIn      uint32 `json:"quality_in,omitempty"`
-	QualityOut     uint32 `json:"quality_out,omitempty"`
-	NoRipple       bool   `json:"no_ripple,omitempty"`
-	NoRipplePeer   bool   `json:"no_ripple_peer,omitempty"`
-	Authorized     bool   `json:"authorized,omitempty"`
-	PeerAuthorized bool   `json:"peer_authorized,omitempty"`
-	Freeze         bool   `json:"freeze,omitempty"`
-	FreezePeer     bool   `json:"freeze_peer,omitempty"`
-	DeepFreeze     bool   `json:"deep_freeze,omitempty"`
-	DeepFreezePeer bool   `json:"deep_freeze_peer,omitempty"`
-	HasReserve     bool   `json:"-"`
-}
+type TrustLine = accountresult.TrustLine
 
 // AccountLinesResult contains the result of account_lines RPC
-type AccountLinesResult struct {
-	Account     string      `json:"account"`
-	Lines       []TrustLine `json:"lines"`
-	LedgerIndex uint32      `json:"ledger_index"`
-	LedgerHash  [32]byte    `json:"ledger_hash"`
-	Validated   bool        `json:"validated"`
-	Marker      string      `json:"marker,omitempty"`
-}
+type AccountLinesResult = accountresult.AccountLinesResult
 
 // AccountOffer represents an offer from account_offers RPC
-type AccountOffer struct {
-	Flags      uint32 `json:"flags"`
-	Seq        uint32 `json:"seq"`
-	TakerGets  any    `json:"taker_gets"`
-	TakerPays  any    `json:"taker_pays"`
-	Quality    string `json:"quality"`
-	Expiration uint32 `json:"expiration,omitempty"`
-}
+type AccountOffer = accountresult.AccountOffer
 
 // AccountOffersResult contains the result of account_offers RPC
-type AccountOffersResult struct {
-	Account     string         `json:"account"`
-	Offers      []AccountOffer `json:"offers"`
-	LedgerIndex uint32         `json:"ledger_index"`
-	LedgerHash  [32]byte       `json:"ledger_hash"`
-	Validated   bool           `json:"validated"`
-	Marker      string         `json:"marker,omitempty"`
-}
+type AccountOffersResult = accountresult.AccountOffersResult
 
 // BookOffer represents an offer in an order book. The wire shape mirrors
 // rippled's sleOffer->getJson(JsonOptions::none) output plus the per-offer
@@ -1632,11 +1595,7 @@ type LedgerDataResult struct {
 }
 
 // AccountObjectItem represents an account object
-type AccountObjectItem struct {
-	Index           string `json:"index"`
-	LedgerEntryType string `json:"LedgerEntryType"`
-	Data            []byte `json:"data"`
-}
+type AccountObjectItem = accountresult.AccountObjectItem
 
 // OwnerInfoResult groups an account's owner-directory contents the way
 // rippled's NetworkOPsImp::getOwnerInfo does (NetworkOPs.cpp:1753): offers
@@ -1659,44 +1618,13 @@ type OwnerDirectoryReader interface {
 }
 
 // AccountObjectsResult contains account objects
-type AccountObjectsResult struct {
-	Account        string              `json:"account"`
-	AccountObjects []AccountObjectItem `json:"account_objects"`
-	LedgerIndex    uint32              `json:"ledger_index"`
-	LedgerHash     [32]byte            `json:"ledger_hash"`
-	Validated      bool                `json:"validated"`
-	Marker         string              `json:"marker,omitempty"`
-}
+type AccountObjectsResult = accountresult.AccountObjectsResult
 
 // AccountChannel represents a payment channel for account_channels RPC
-type AccountChannel struct {
-	ChannelID          string `json:"channel_id"`
-	Account            string `json:"account"`
-	DestinationAccount string `json:"destination_account"`
-	Amount             string `json:"amount"`
-	Balance            string `json:"balance"`
-	SettleDelay        uint32 `json:"settle_delay"`
-	PublicKey          string `json:"public_key,omitempty"`
-	PublicKeyHex       string `json:"public_key_hex,omitempty"`
-	Expiration         uint32 `json:"expiration,omitempty"`
-	CancelAfter        uint32 `json:"cancel_after,omitempty"`
-	SourceTag          uint32 `json:"source_tag,omitempty"`
-	DestinationTag     uint32 `json:"destination_tag,omitempty"`
-	HasCancelAfter     bool   `json:"-"` // Internal flag, not serialized
-	HasSourceTag       bool   `json:"-"` // Internal flag, not serialized
-	HasDestTag         bool   `json:"-"` // Internal flag, not serialized
-}
+type AccountChannel = accountresult.AccountChannel
 
 // AccountChannelsResult contains the result of account_channels RPC
-type AccountChannelsResult struct {
-	Account     string           `json:"account"`
-	Channels    []AccountChannel `json:"channels"`
-	LedgerIndex uint32           `json:"ledger_index"`
-	LedgerHash  [32]byte         `json:"ledger_hash"`
-	Validated   bool             `json:"validated"`
-	Marker      string           `json:"marker,omitempty"`
-	Limit       uint32           `json:"limit,omitempty"`
-}
+type AccountChannelsResult = accountresult.AccountChannelsResult
 
 // AccountCurrenciesResult contains the result of account_currencies RPC
 type AccountCurrenciesResult struct {
