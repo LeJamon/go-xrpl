@@ -39,6 +39,54 @@ func TestLedgerRequestProgressFields(t *testing.T) {
 	}, LedgerRequestJSON(snap))
 }
 
+func TestLedgerRequestMissingHashesBeforeFirstPeerRequest(t *testing.T) {
+	stateHash, stateRoot, _ := buildSourceState(t)
+	txHash, txRoot, _ := buildSourceMap(t, shamap.TypeTransaction)
+	hdr, hash := encodeHeader(header.LedgerHeader{LedgerIndex: 501, AccountHash: stateHash, TxHash: txHash})
+	tracker := NewTracker()
+	l := NewGeneric(hash, 501, 7, discardLogger())
+	tracker.Track(l)
+	progress := func() map[string]any {
+		t.Helper()
+		result, ok := tracker.Request(hash, 501, nil, nil)
+		require.True(t, ok)
+		require.Equal(t, result, tracker.RPCInfo()["501"])
+		return result
+	}
+	children := func(root []byte) []any {
+		t.Helper()
+		node, err := shamap.DeserializeFromWire(root)
+		require.NoError(t, err)
+		inner := node.(shamap.InnerNodeReader)
+		var hashes []any
+		for i := range shamap.BranchFactor {
+			if !inner.IsEmptyBranch(i) {
+				child, err := inner.ChildHash(i)
+				require.NoError(t, err)
+				hashes = append(hashes, protocol.Hash256Hex(child))
+			}
+		}
+		require.NotEmpty(t, hashes)
+		return hashes
+	}
+
+	base := []message.LedgerNode{{NodeData: hdr}, {NodeData: stateRoot}, {NodeData: txRoot}}
+	require.NoError(t, l.GotBase(base[:1]))
+	result := progress()
+	require.Equal(t, []any{protocol.Hash256Hex(stateHash)}, result["needed_state_hashes"])
+	require.Equal(t, []any{protocol.Hash256Hex(txHash)}, result["needed_transaction_hashes"])
+
+	require.NoError(t, l.GotBase(base[:2]))
+	result = progress()
+	require.ElementsMatch(t, children(stateRoot), result["needed_state_hashes"])
+	require.Equal(t, []any{protocol.Hash256Hex(txHash)}, result["needed_transaction_hashes"])
+
+	require.NoError(t, l.GotBase(base))
+	result = progress()
+	require.ElementsMatch(t, children(stateRoot), result["needed_state_hashes"])
+	require.ElementsMatch(t, children(txRoot), result["needed_transaction_hashes"])
+}
+
 func TestStandaloneAcquisitionExpires(t *testing.T) {
 	clock := inboundtest.NewFakeClock(time.Unix(1_700_000_000, 0))
 	tracker := NewTrackerWithClock(clock)

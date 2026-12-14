@@ -1081,13 +1081,8 @@ func (l *Ledger) GotBaseUsefulContext(ctx context.Context, nodes []message.Ledge
 			l.mu.Unlock()
 			return
 		}
-		var stateErr, txErr error
-		if stateMap != nil {
-			stateErr = stateMap.FinishSyncContext(ctx)
-		}
-		if txMap != nil {
-			txErr = txMap.FinishSyncContext(ctx)
-		}
+		stateHashes, stateErr := checkBaseTree(ctx, stateMap)
+		txHashes, txErr := checkBaseTree(ctx, txMap)
 		stateComplete := stateMap != nil && stateErr == nil
 		txComplete := txMap != nil && txErr == nil
 		if err == nil {
@@ -1102,9 +1097,15 @@ func (l *Ledger) GotBaseUsefulContext(ctx context.Context, nodes []message.Ledge
 		if l.state == StateWantBase || l.state == StateWantState {
 			if stateComplete && l.stateMap == stateMap {
 				l.haveState = true
+				l.neededState = nil
+			} else if len(stateHashes) > 0 && l.stateMap == stateMap {
+				l.neededState = stateHashes
 			}
 			if txComplete && l.txMap == txMap {
 				l.haveTx = true
+				l.neededTx = nil
+			} else if len(txHashes) > 0 && l.txMap == txMap {
+				l.neededTx = txHashes
 			}
 			if l.state == StateWantState {
 				l.recomputeComplete()
@@ -1169,6 +1170,12 @@ func (l *Ledger) GotBaseUsefulContext(ctx context.Context, nodes []message.Ledge
 	}
 	if l.header == nil {
 		l.header = h
+		if !l.transactionOnly {
+			l.neededState = [][32]byte{h.AccountHash}
+		}
+		if h.TxHash != ([32]byte{}) {
+			l.neededTx = [][32]byte{h.TxHash}
+		}
 		useful++
 		l.logger.Info("inbound ledger: got header",
 			"seq", h.LedgerIndex,
@@ -1230,6 +1237,23 @@ func (l *Ledger) GotBaseUsefulContext(ctx context.Context, nodes []message.Ledge
 	)
 
 	return useful, nil
+}
+
+// Check the newly attached root on the worker so RPC snapshots never have
+// to walk the node store while waiting for the first peer request.
+func checkBaseTree(ctx context.Context, tree *shamap.SHAMap) ([][32]byte, error) {
+	if tree == nil {
+		return nil, nil
+	}
+	err := tree.FinishSyncContext(ctx)
+	if err == nil || ctx.Err() != nil || missingWalkYield(err) {
+		return nil, err
+	}
+	hashes, scanErr := neededHashesContext(ctx, tree, missingNodeBatch)
+	if scanErr != nil {
+		return hashes, scanErr
+	}
+	return hashes, err
 }
 
 // GotStateNodes processes state tree nodes received from the peer.
