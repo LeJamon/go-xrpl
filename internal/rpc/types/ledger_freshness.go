@@ -4,19 +4,11 @@ import (
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
-	"github.com/LeJamon/go-xrpl/protocol"
 )
 
-const maxValidatedLedgerAge = 120 * time.Second
-
-func ValidatedLedgerStale(info LedgerServerInfo) bool {
-	if !info.HaveValidated || info.ValidatedLedgerCloseTime == 0 {
-		return true
-	}
-	nowRipple := time.Now().Unix() - protocol.RippleEpochUnix
-	age := nowRipple - info.ValidatedLedgerCloseTime
-	return age > int64(maxValidatedLedgerAge/time.Second)
-}
+// MaxValidatedLedgerAge is the maximum age of trusted validation accepted by
+// RPC operations that require a current ledger.
+const MaxValidatedLedgerAge = 120 * time.Second
 
 func CurrentLedgerUnavailable(apiVersion int) *RpcError {
 	if apiVersion == ApiVersion1 {
