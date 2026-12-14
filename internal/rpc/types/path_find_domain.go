@@ -3,6 +3,7 @@ package types
 import (
 	"encoding/hex"
 	"encoding/json"
+	"strings"
 )
 
 // ParsePathFindDomain parses the optional path-finding domain value. A missing
@@ -14,6 +15,7 @@ func ParsePathFindDomain(raw json.RawMessage) (*[32]byte, bool) {
 	if err := json.Unmarshal(raw, &value); err != nil {
 		return nil, false
 	}
+	value, _, _ = strings.Cut(value, "\x00")
 
 	var domainID [32]byte
 	if value == "0" {

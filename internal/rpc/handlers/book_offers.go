@@ -15,6 +15,7 @@ import (
 	addresscodec "github.com/LeJamon/go-xrpl/codec/addresscodec"
 	ledgerselector "github.com/LeJamon/go-xrpl/internal/ledger/selector"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/keylet"
 )
@@ -98,7 +99,7 @@ func (m *BookOffersMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 		if issuerErr != nil {
 			return nil, issuerErr
 		}
-		takerPays.Issuer = canonIssuerString(issuer, takerPays.Currency)
+		takerPays.Issuer = issuer
 		paysIssuerID = issuerID
 	}
 	if !takerGets.IsMPT() {
@@ -106,7 +107,7 @@ func (m *BookOffersMethod) Handle(ctx *types.RpcContext, params json.RawMessage)
 		if issuerErr != nil {
 			return nil, issuerErr
 		}
-		takerGets.Issuer = canonIssuerString(issuer, takerGets.Currency)
+		takerGets.Issuer = issuer
 		getsIssuerID = issuerID
 	}
 
@@ -234,10 +235,7 @@ func sameBookAsset(a types.Amount, aIssuer [20]byte, b types.Amount, bIssuer [20
 	return keylet.CurrencyBytes(a.Currency) == keylet.CurrencyBytes(b.Currency) && aIssuer == bIssuer
 }
 
-// readAndValidateIssuer decodes the issuer field for one side of the book and
-// runs the rippled cross-checks (BookOffers.cpp:98-129 / :131-162). Returns
-// the literal issuer string for downstream callers and the decoded AccountID
-// for canonical-form comparisons (e.g. badMarket).
+// readAndValidateIssuer returns the canonical address for IOUs and an empty issuer for XRP.
 func readAndValidateIssuer(inner map[string]json.RawMessage, currency string, isPay bool) (string, [20]byte, *rpcerrors.RpcError) {
 	makeErr := rpcerrors.RpcErrorDstIsrMalformed
 	field := "taker_gets.issuer"
@@ -246,27 +244,24 @@ func readAndValidateIssuer(inner map[string]json.RawMessage, currency string, is
 		field = "taker_pays.issuer"
 	}
 
-	var issuerStr string
 	var issuerID [20]byte
-	hasIssuer := false
 	if rawIssuer, ok := inner["issuer"]; ok {
-		issuerStr, ok = strictJsonCppString(rawIssuer)
+		issuerStr, ok := strictJsonCppString(rawIssuer)
 		if !ok {
 			return "", [20]byte{}, rpcerrors.RpcErrorExpectedField(field, "string")
 		}
-		_, idBytes, err := addresscodec.DecodeClassicAddressToAccountID(issuerStr)
-		if err != nil {
+		var issuerErr error
+		issuerID, issuerErr = state.DecodeIssuer(issuerStr)
+		if issuerErr != nil {
 			return "", [20]byte{}, makeErr(fmt.Sprintf("Invalid field '%s', bad issuer.", field))
 		}
-		copy(issuerID[:], idBytes)
 		if issuerID == noAccountID {
 			return "", [20]byte{}, makeErr(fmt.Sprintf("Invalid field '%s', bad issuer account one.", field))
 		}
-		hasIssuer = true
 	}
 
 	isXRPCurrency := isNativeCurrency(currency)
-	isXRPIssuer := !hasIssuer || issuerID == xrpAccountID
+	isXRPIssuer := issuerID == xrpAccountID
 
 	if isXRPCurrency && !isXRPIssuer {
 		return "", [20]byte{}, makeErr(fmt.Sprintf(
@@ -276,7 +271,10 @@ func readAndValidateIssuer(inner map[string]json.RawMessage, currency string, is
 		return "", [20]byte{}, makeErr(fmt.Sprintf(
 			"Invalid field '%s', expected non-XRP issuer.", field))
 	}
-	return issuerStr, issuerID, nil
+	if isXRPCurrency {
+		return "", issuerID, nil
+	}
+	return state.EncodeAccountIDSafe(issuerID), issuerID, nil
 }
 
 func isNativeCurrency(currency string) bool {
@@ -288,18 +286,6 @@ func canonCurrency(c string) string {
 		return "XRP"
 	}
 	return c
-}
-
-// canonIssuerString returns the issuer string to pass downstream. For XRP
-// currency we forward an empty string regardless of what the user sent
-// (e.g. the canonical xrpAccountAddress); for IOU currency we forward what
-// the user sent verbatim — by the time we get here it's been decoded
-// successfully, so re-encoding round-trip is unnecessary.
-func canonIssuerString(issuer, currency string) string {
-	if isNativeCurrency(currency) {
-		return ""
-	}
-	return issuer
 }
 
 func isJSONNull(raw json.RawMessage) bool {

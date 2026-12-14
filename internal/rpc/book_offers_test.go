@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
@@ -332,6 +333,36 @@ func TestBookOffersErrorValidation(t *testing.T) {
 			expectedCode:  rpcerrors.RpcDST_ISR_MALFORMED,
 		},
 		{
+			name: "taker_gets.issuer invalid hex string",
+			params: map[string]any{
+				"taker_pays": map[string]any{"currency": "XRP"},
+				"taker_gets": map[string]any{"currency": "USD", "issuer": strings.Repeat("Z", 40)},
+			},
+			expectedError: "Invalid field 'taker_gets.issuer', bad issuer.",
+			expectedCode:  rpcerrors.RpcDST_ISR_MALFORMED,
+		},
+		{
+			name: "taker_gets.issuer zero is XRP issuer",
+			params: map[string]any{
+				"taker_pays": map[string]any{"currency": "XRP"},
+				"taker_gets": map[string]any{"currency": "USD", "issuer": "0"},
+			},
+			expectedError: "Invalid field 'taker_gets.issuer', expected non-XRP issuer.",
+			expectedCode:  rpcerrors.RpcDST_ISR_MALFORMED,
+		},
+		{
+			name: "taker_gets.issuer account one hex",
+			params: map[string]any{
+				"taker_pays": map[string]any{"currency": "XRP"},
+				"taker_gets": map[string]any{
+					"currency": "USD",
+					"issuer":   "0000000000000000000000000000000000000001",
+				},
+			},
+			expectedError: "Invalid field 'taker_gets.issuer', bad issuer account one.",
+			expectedCode:  rpcerrors.RpcDST_ISR_MALFORMED,
+		},
+		{
 			// Book_test.cpp:1547-1561 — Unneeded issuer for XRP pay currency.
 			name: "XRP pay with non-XRP issuer is unneeded",
 			params: map[string]any{
@@ -369,6 +400,18 @@ func TestBookOffersErrorValidation(t *testing.T) {
 			},
 			expectedError: "Unneeded field 'taker_gets.issuer' for XRP currency specification.",
 			expectedCode:  rpcerrors.RpcDST_ISR_MALFORMED,
+		},
+		{
+			name: "Hex zero pay currency with issuer is unneeded",
+			params: map[string]any{
+				"taker_pays": map[string]any{
+					"currency": "0000000000000000000000000000000000000000",
+					"issuer":   "B5F762798A53D543A014CAF8B297CFF8F2F937E8",
+				},
+				"taker_gets": map[string]any{"currency": "XRP"},
+			},
+			expectedError: "Unneeded field 'taker_pays.issuer' for XRP currency specification.",
+			expectedCode:  rpcerrors.RpcSRC_ISR_MALFORMED,
 		},
 		{
 			// Book_test.cpp:1651-1665 — non-XRP get with XRP issuer.
@@ -594,6 +637,23 @@ func TestBookOffersXRPAmountHandling(t *testing.T) {
 			},
 			expectedPays: types.Amount{Currency: "USD", Issuer: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"},
 			expectedGets: types.Amount{Currency: "EUR", Issuer: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"},
+		},
+		{
+			name:         "zero XRP issuer and hex IOU issuer",
+			takerPays:    map[string]any{"currency": "XRP", "issuer": "0"},
+			takerGets:    map[string]any{"currency": "USD", "issuer": "B5F762798A53D543A014CAF8B297CFF8F2F937E8"},
+			expectedPays: types.Amount{Currency: "XRP"},
+			expectedGets: types.Amount{Currency: "USD", Issuer: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"},
+		},
+		{
+			name: "hex issuer with NUL suffix is canonicalized",
+			takerPays: map[string]any{
+				"currency": "USD",
+				"issuer":   "B5F762798A53D543A014CAF8B297CFF8F2F937E8\x00ignored",
+			},
+			takerGets:    map[string]any{"currency": "XRP"},
+			expectedPays: types.Amount{Currency: "USD", Issuer: "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"},
+			expectedGets: types.Amount{Currency: "XRP"},
 		},
 	}
 
