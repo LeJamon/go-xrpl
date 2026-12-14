@@ -314,63 +314,41 @@ type SignerWrapper struct {
 	Signer Signer `json:"Signer"`
 }
 
-// CounterpartySignature is the nested signature object (sfCounterpartySignature).
-// It lets a second party attach a signature to a transaction without being the
-// signing Account. It carries a single signature (SigningPubKey + TxnSignature)
-// or a multi-signature (Signers). The field is excluded
-// from the transaction's signing data (notSigning), so neither the top-level
-// signer nor the counterparty covers it.
-type CounterpartySignature struct {
+type nestedSignature struct {
 	SigningPubKey string          `json:"SigningPubKey,omitempty"`
 	TxnSignature  string          `json:"TxnSignature,omitempty"`
 	Signers       []SignerWrapper `json:"Signers,omitempty"`
 	presentFields map[string]bool
 }
 
-// SponsorSignature is the nested signature object attached by a transaction's
-// sponsor. Like CounterpartySignature, the field itself is excluded from the
-// transaction signing payload while its inner fields use their normal wire
-// definitions.
-type SponsorSignature struct {
-	SigningPubKey string          `json:"SigningPubKey,omitempty"`
-	TxnSignature  string          `json:"TxnSignature,omitempty"`
-	Signers       []SignerWrapper `json:"Signers,omitempty"`
-	presentFields map[string]bool
-}
+// CounterpartySignature carries the second party's signature, excluded from
+// the transaction signing payload.
+type CounterpartySignature nestedSignature
+
+// SponsorSignature carries the sponsor's signature, excluded from the
+// transaction signing payload.
+type SponsorSignature nestedSignature
 
 func (cs *CounterpartySignature) UnmarshalJSON(data []byte) error {
-	type signatureAlias CounterpartySignature
-	var decoded signatureAlias
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		return err
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return err
-	}
-	*cs = CounterpartySignature(decoded)
-	cs.presentFields = make(map[string]bool, len(fields))
-	for name := range fields {
-		cs.presentFields[name] = true
-	}
-	return nil
+	return (*nestedSignature)(cs).unmarshalJSON(data)
 }
 
 func (ss *SponsorSignature) UnmarshalJSON(data []byte) error {
-	type signatureAlias SponsorSignature
+	return (*nestedSignature)(ss).unmarshalJSON(data)
+}
+
+func (s *nestedSignature) unmarshalJSON(data []byte) error {
+	type signatureAlias nestedSignature
 	var decoded signatureAlias
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
+	present, err := jsonPresentFields(data)
+	if err != nil {
 		return err
 	}
-	*ss = SponsorSignature(decoded)
-	ss.presentFields = make(map[string]bool, len(fields))
-	for name := range fields {
-		ss.presentFields[name] = true
-	}
+	decoded.presentFields = present
+	*s = nestedSignature(decoded)
 	return nil
 }
 
@@ -378,65 +356,49 @@ func (cs *CounterpartySignature) HasField(name string) bool { return cs.presentF
 func (ss *SponsorSignature) HasField(name string) bool      { return ss.presentFields[name] }
 
 func (cs *CounterpartySignature) MarkFieldPresent(name string) {
-	if cs.presentFields == nil {
-		cs.presentFields = make(map[string]bool)
-	}
-	cs.presentFields[name] = true
+	(*nestedSignature)(cs).markFieldPresent(name)
 }
 
 func (ss *SponsorSignature) MarkFieldPresent(name string) {
-	if ss.presentFields == nil {
-		ss.presentFields = make(map[string]bool)
-	}
-	ss.presentFields[name] = true
+	(*nestedSignature)(ss).markFieldPresent(name)
 }
 
-func (cs *CounterpartySignature) ToMap() map[string]any {
+func (s *nestedSignature) markFieldPresent(name string) {
+	if s.presentFields == nil {
+		s.presentFields = make(map[string]bool)
+	}
+	s.presentFields[name] = true
+}
+
+func (cs *CounterpartySignature) ToMap() map[string]any { return (*nestedSignature)(cs).toMap() }
+func (ss *SponsorSignature) ToMap() map[string]any      { return (*nestedSignature)(ss).toMap() }
+
+func (s *nestedSignature) toMap() map[string]any {
 	m := make(map[string]any)
-	if cs.SigningPubKey != "" || cs.HasField("SigningPubKey") {
-		m["SigningPubKey"] = cs.SigningPubKey
+	if s.SigningPubKey != "" || s.presentFields["SigningPubKey"] {
+		m["SigningPubKey"] = s.SigningPubKey
 	}
-	if cs.TxnSignature != "" || cs.HasField("TxnSignature") {
-		m["TxnSignature"] = cs.TxnSignature
+	if s.TxnSignature != "" || s.presentFields["TxnSignature"] {
+		m["TxnSignature"] = s.TxnSignature
 	}
-	if len(cs.Signers) > 0 || cs.HasField("Signers") {
-		signers := make([]map[string]any, len(cs.Signers))
-		for i, sw := range cs.Signers {
-			signers[i] = map[string]any{
-				"Signer": map[string]any{
-					"Account":       sw.Signer.Account,
-					"SigningPubKey": sw.Signer.SigningPubKey,
-					"TxnSignature":  sw.Signer.TxnSignature,
-				},
-			}
-		}
-		m["Signers"] = signers
+	if len(s.Signers) > 0 || s.presentFields["Signers"] {
+		m["Signers"] = flattenSigners(s.Signers)
 	}
 	return m
 }
 
-func (ss *SponsorSignature) ToMap() map[string]any {
-	m := make(map[string]any)
-	if ss.SigningPubKey != "" || ss.HasField("SigningPubKey") {
-		m["SigningPubKey"] = ss.SigningPubKey
-	}
-	if ss.TxnSignature != "" || ss.HasField("TxnSignature") {
-		m["TxnSignature"] = ss.TxnSignature
-	}
-	if len(ss.Signers) > 0 || ss.HasField("Signers") {
-		signers := make([]map[string]any, len(ss.Signers))
-		for i, sw := range ss.Signers {
-			signers[i] = map[string]any{
-				"Signer": map[string]any{
-					"Account":       sw.Signer.Account,
-					"SigningPubKey": sw.Signer.SigningPubKey,
-					"TxnSignature":  sw.Signer.TxnSignature,
-				},
-			}
+func flattenSigners(signers []SignerWrapper) []map[string]any {
+	out := make([]map[string]any, len(signers))
+	for i, sw := range signers {
+		out[i] = map[string]any{
+			"Signer": map[string]any{
+				"Account":       sw.Signer.Account,
+				"SigningPubKey": sw.Signer.SigningPubKey,
+				"TxnSignature":  sw.Signer.TxnSignature,
+			},
 		}
-		m["Signers"] = signers
 	}
-	return m
+	return out
 }
 
 // Common contains fields common to all transaction types
@@ -797,17 +759,7 @@ func (c *Common) ToMap() map[string]any {
 		m["PreviousTxnID"] = c.PreviousTxnID
 	}
 	if len(c.Signers) > 0 || c.HasField("Signers") {
-		signers := make([]map[string]any, len(c.Signers))
-		for i, sw := range c.Signers {
-			signers[i] = map[string]any{
-				"Signer": map[string]any{
-					"Account":       sw.Signer.Account,
-					"SigningPubKey": sw.Signer.SigningPubKey,
-					"TxnSignature":  sw.Signer.TxnSignature,
-				},
-			}
-		}
-		m["Signers"] = signers
+		m["Signers"] = flattenSigners(c.Signers)
 	}
 	if c.SourceTag != nil {
 		m["SourceTag"] = *c.SourceTag

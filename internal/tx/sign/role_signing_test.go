@@ -112,3 +112,34 @@ func verifyRoleHelperSignature(t *testing.T, algorithm, payload, publicKey, sign
 		require.True(t, (secp256k1.Algorithm{}).ValidateWithCanonicality(string(message), publicKey, signature, true))
 	}
 }
+
+func TestNestedSignaturePresence(t *testing.T) {
+	type signature interface {
+		json.Unmarshaler
+		HasField(string) bool
+		MarkFieldPresent(string)
+		ToMap() map[string]any
+	}
+
+	for name, sig := range map[string]signature{
+		"counterparty": &tx.CounterpartySignature{},
+		"sponsor":      &tx.SponsorSignature{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sig.MarkFieldPresent("SigningPubKey")
+			require.Equal(t, map[string]any{"SigningPubKey": ""}, sig.ToMap())
+
+			require.NoError(t, json.Unmarshal([]byte(`{"TxnSignature":"","Signers":[]}`), sig))
+			require.False(t, sig.HasField("SigningPubKey"))
+			require.True(t, sig.HasField("TxnSignature"))
+			require.True(t, sig.HasField("Signers"))
+			want := map[string]any{"TxnSignature": "", "Signers": []map[string]any{}}
+			require.Equal(t, want, sig.ToMap())
+
+			require.Error(t, json.Unmarshal([]byte(`{"SigningPubKey":"AB","Signers":42}`), sig))
+			require.Equal(t, want, sig.ToMap())
+			require.NoError(t, json.Unmarshal([]byte("{}"), sig))
+			require.Empty(t, sig.ToMap())
+		})
+	}
+}
