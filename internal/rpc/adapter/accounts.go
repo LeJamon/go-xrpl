@@ -56,42 +56,7 @@ func (a *LedgerServiceAdapter) GetAccountLines(ctx context.Context, account stri
 	if err != nil {
 		return nil, err
 	}
-	result, err := query.AccountLines(ctx, l, validated, account, peer, limit, marker)
-	if err != nil {
-		return nil, err
-	}
-
-	// Convert service types to RPC types
-	lines := make([]types.TrustLine, len(result.Lines))
-	for i, line := range result.Lines {
-		lines[i] = types.TrustLine{
-			Account:        line.Account,
-			Balance:        line.Balance,
-			Currency:       line.Currency,
-			Limit:          line.Limit,
-			LimitPeer:      line.LimitPeer,
-			QualityIn:      line.QualityIn,
-			QualityOut:     line.QualityOut,
-			NoRipple:       line.NoRipple,
-			NoRipplePeer:   line.NoRipplePeer,
-			Authorized:     line.Authorized,
-			PeerAuthorized: line.PeerAuthorized,
-			Freeze:         line.Freeze,
-			FreezePeer:     line.FreezePeer,
-			DeepFreeze:     line.DeepFreeze,
-			DeepFreezePeer: line.DeepFreezePeer,
-			HasReserve:     line.HasReserve,
-		}
-	}
-
-	return &types.AccountLinesResult{
-		Account:     result.Account,
-		Lines:       lines,
-		LedgerIndex: result.LedgerIndex,
-		LedgerHash:  result.LedgerHash,
-		Validated:   result.Validated,
-		Marker:      result.Marker,
-	}, nil
+	return query.AccountLines(ctx, l, validated, account, peer, limit, marker)
 }
 
 // GetAccountOffers retrieves offers for an account
@@ -100,32 +65,7 @@ func (a *LedgerServiceAdapter) GetAccountOffers(ctx context.Context, account str
 	if err != nil {
 		return nil, err
 	}
-	result, err := query.AccountOffers(ctx, l, validated, account, limit, marker)
-	if err != nil {
-		return nil, err
-	}
-
-	// Convert service types to RPC types
-	offers := make([]types.AccountOffer, len(result.Offers))
-	for i, offer := range result.Offers {
-		offers[i] = types.AccountOffer{
-			Flags:      offer.Flags,
-			Seq:        offer.Seq,
-			TakerGets:  offer.TakerGets,
-			TakerPays:  offer.TakerPays,
-			Quality:    offer.Quality,
-			Expiration: offer.Expiration,
-		}
-	}
-
-	return &types.AccountOffersResult{
-		Account:     result.Account,
-		Offers:      offers,
-		LedgerIndex: result.LedgerIndex,
-		LedgerHash:  result.LedgerHash,
-		Validated:   result.Validated,
-		Marker:      result.Marker,
-	}, nil
+	return query.AccountOffers(ctx, l, validated, account, limit, marker)
 }
 
 func (a *LedgerServiceAdapter) GetAccountTransactions(ctx context.Context, account string, ledgerMin, ledgerMax int64, limit uint32, marker *types.AccountTxMarker, forward bool) (*types.AccountTxResult, error) {
@@ -215,29 +155,7 @@ func (a *LedgerServiceAdapter) GetAccountObjects(ctx context.Context, account st
 	if err != nil {
 		return nil, err
 	}
-	result, err := query.AccountObjects(ctx, l, validated, account, filter, limit, marker)
-	if err != nil {
-		return nil, err
-	}
-
-	// Convert service result to RPC result
-	objects := make([]types.AccountObjectItem, len(result.AccountObjects))
-	for i, obj := range result.AccountObjects {
-		objects[i] = types.AccountObjectItem{
-			Index:           obj.Index,
-			LedgerEntryType: obj.LedgerEntryType,
-			Data:            obj.Data,
-		}
-	}
-
-	return &types.AccountObjectsResult{
-		Account:        result.Account,
-		AccountObjects: objects,
-		LedgerIndex:    result.LedgerIndex,
-		LedgerHash:     result.LedgerHash,
-		Validated:      result.Validated,
-		Marker:         result.Marker,
-	}, nil
+	return query.AccountObjects(ctx, l, validated, account, filter, limit, marker)
 }
 
 // GetOwnerInfo walks the account's owner directory for the owner_info RPC,
@@ -278,41 +196,7 @@ func (a *LedgerServiceAdapter) GetAccountChannels(ctx context.Context, account s
 	if err != nil {
 		return nil, err
 	}
-	result, err := query.AccountChannels(ctx, l, validated, account, destinationAccount, limit, marker)
-	if err != nil {
-		return nil, err
-	}
-
-	// Convert service result to RPC result
-	channels := make([]types.AccountChannel, len(result.Channels))
-	for i, ch := range result.Channels {
-		channels[i] = types.AccountChannel{
-			ChannelID:          ch.ChannelID,
-			Account:            ch.Account,
-			DestinationAccount: ch.DestinationAccount,
-			Amount:             ch.Amount,
-			Balance:            ch.Balance,
-			SettleDelay:        ch.SettleDelay,
-			PublicKey:          ch.PublicKey,
-			PublicKeyHex:       ch.PublicKeyHex,
-			Expiration:         ch.Expiration,
-			CancelAfter:        ch.CancelAfter,
-			SourceTag:          ch.SourceTag,
-			DestinationTag:     ch.DestinationTag,
-			HasCancelAfter:     ch.HasCancelAfter,
-			HasSourceTag:       ch.HasSourceTag,
-			HasDestTag:         ch.HasDestTag,
-		}
-	}
-
-	return &types.AccountChannelsResult{
-		Account:     result.Account,
-		Channels:    channels,
-		LedgerIndex: result.LedgerIndex,
-		LedgerHash:  result.LedgerHash,
-		Validated:   result.Validated,
-		Marker:      result.Marker,
-	}, nil
+	return query.AccountChannels(ctx, l, validated, account, destinationAccount, limit, marker)
 }
 
 // GetAccountCurrencies retrieves currencies an account can send and receive
