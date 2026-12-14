@@ -153,6 +153,14 @@ func (a *LedgerServiceAdapter) GetClosedLedgerView() (types.LedgerStateView, err
 	return l, nil
 }
 
+// GetValidatedLedgerView returns nil until the first validated ledger is available.
+func (a *LedgerServiceAdapter) GetValidatedLedgerView() types.LedgerStateReader {
+	if l := a.svc.GetValidatedLedger(); l != nil {
+		return l
+	}
+	return nil
+}
+
 // GetOpenLedgerView returns an immutable snapshot of the current open ledger.
 func (a *LedgerServiceAdapter) GetOpenLedgerView() (types.LedgerStateView, error) {
 	l := a.svc.GetOpenLedger()

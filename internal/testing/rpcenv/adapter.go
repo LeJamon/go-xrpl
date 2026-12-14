@@ -244,6 +244,13 @@ func (a *ledgerAdapter) GetLedgerData(ctx context.Context, ledgerIndex string, l
 	return rpcadapter.GetLedgerDataForLedger(ctx, target, validated, limit, marker)
 }
 
+func (a *ledgerAdapter) GetValidatedLedgerView() types.LedgerStateReader {
+	if !a.haveValidated() {
+		return nil
+	}
+	return a.env.LastClosedLedger()
+}
+
 func (a *ledgerAdapter) GetClosedLedgerView() (types.LedgerStateView, error) {
 	closed := a.env.LastClosedLedger()
 	if closed == nil {

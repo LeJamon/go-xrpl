@@ -28,11 +28,12 @@ var unsupportedAmendmentID = [32]byte{0xAB, 0xCD, 0xEF, 0x01}
 // SLE for Read(keylet.Amendments()); every other operation is a no-op.
 type stubAmendmentsView struct {
 	amendmentsData []byte
+	readErr        error
 }
 
 func (v *stubAmendmentsView) Read(k keylet.Keylet) ([]byte, error) {
 	if k == keylet.Amendments() {
-		return v.amendmentsData, nil
+		return v.amendmentsData, v.readErr
 	}
 	return nil, nil
 }
@@ -177,11 +178,22 @@ func TestServerInfoAmendmentWarnings(t *testing.T) {
 // the per-amendment `majority` field end-to-end.
 type mockFeatureLedger struct {
 	*mockLedgerService
-	view *stubAmendmentsView
+	view   *stubAmendmentsView
+	closed *stubAmendmentsView
 }
 
 func (m *mockFeatureLedger) GetClosedLedgerView() (types.LedgerStateView, error) {
-	return m.view, nil
+	if m.closed == nil {
+		return nil, nil
+	}
+	return m.closed, nil
+}
+
+func (m *mockFeatureLedger) GetValidatedLedgerView() types.LedgerStateReader {
+	if m.view == nil {
+		return nil
+	}
+	return m.view
 }
 
 // TestFeatureMajorityFieldEndToEnd drives FeatureMethod.Handle against a ledger
@@ -212,6 +224,32 @@ func TestFeatureMajorityFieldEndToEnd(t *testing.T) {
 	}
 
 	didHex := strings.ToUpper(hex.EncodeToString(did.ID[:]))
+
+	t.Run("validated ledger read and decode errors", func(t *testing.T) {
+		for _, view := range []*stubAmendmentsView{
+			{readErr: context.Canceled},
+			{amendmentsData: []byte{0xff}},
+		} {
+			ledger := &mockFeatureLedger{mockLedgerService: newMockLedgerService(), view: view}
+			c := *ctx
+			c.Services = newTestServices(ledger)
+			result, rpcErr := method.Handle(&c, json.RawMessage(`{"feature":"DID"}`))
+			require.Nil(t, result)
+			require.NotNil(t, rpcErr)
+			require.Equal(t, rpcerrors.RpcINTERNAL, rpcErr.Code)
+			require.True(t, rpcErr.IsHandlerException())
+		}
+	})
+
+	t.Run("a closed ledger ahead of validation cannot supply majority", func(t *testing.T) {
+		closed := *mock.mockLedgerService
+		closed.closedLedgerIndex++
+		c := *ctx
+		c.Services = newTestServices(&mockFeatureLedger{mockLedgerService: &closed, closed: mock.view})
+		result, rpcErr := method.Handle(&c, json.RawMessage(`{"feature":"DID"}`))
+		require.Nil(t, rpcErr)
+		require.NotContains(t, marshalToMap(t, result), "majority")
+	})
 
 	t.Run("single feature lookup surfaces majority close time", func(t *testing.T) {
 		params, _ := json.Marshal(map[string]any{"feature": "DID"})

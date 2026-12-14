@@ -35,6 +35,7 @@ type ledgerControl interface {
 }
 
 type ledgerReader interface {
+	GetValidatedLedger() *ledger.Ledger
 	GetClosedLedger() *ledger.Ledger
 	GetOpenLedger() *ledger.Ledger
 	GetLedgerByHash(hash [32]byte) (*ledger.Ledger, error)

@@ -39,7 +39,11 @@ func (m *FeatureMethod) Handle(ctx *types.RpcContext, params json.RawMessage) (a
 		return nil, rpcErr
 	}
 
-	enabledSet, majorities := m.getAmendmentState(ctx.Services)
+	enabledSet, majorities, err := m.getAmendmentState(ctx.Services)
+	if err != nil {
+		logRpcError("feature: reading validated amendments failed", err)
+		return nil, rpcerrors.RpcErrorHandlerException()
+	}
 	ctrl := amendmentController(ctx.Services)
 	var tbl *amendment.Table
 	if ctrl != nil {
@@ -217,29 +221,23 @@ func amendmentController(services *types.ServiceGraph) amendmentVoteController {
 	return nil
 }
 
-// getAmendmentState reads the Amendments SLE from the closed ledger and returns
-// the set of amendment hashes enabled on-ledger together with the majority map
-// (amendment hash → close time at which it reached majority, XRPL epoch seconds).
-// Both are nil if the ledger is unavailable, meaning the caller should fall back
-// to deriving enabled status from the registry defaults.
-func (m *FeatureMethod) getAmendmentState(services *types.ServiceGraph) (enabled map[[32]byte]bool, majorities map[[32]byte]uint32) {
-	if services == nil || services.Ledger() == nil {
-		return nil, nil
+func (m *FeatureMethod) getAmendmentState(services *types.ServiceGraph) (enabled map[[32]byte]bool, majorities map[[32]byte]uint32, err error) {
+	source, ok := services.Ledger().(types.ValidatedLedgerViewSource)
+	if !ok {
+		return nil, nil, nil
 	}
-
-	view, err := services.ClosedLedgerState()
-	if err != nil || view == nil {
-		return nil, nil
+	view := source.GetValidatedLedgerView()
+	if view == nil {
+		return nil, nil, nil
 	}
-
 	data, err := view.Read(keylet.Amendments())
 	if err != nil {
-		return nil, nil
+		return nil, nil, err
 	}
 
 	sle, err := pseudo.ParseAmendmentsSLE(data)
-	if err != nil || sle == nil {
-		return nil, nil
+	if err != nil {
+		return nil, nil, err
 	}
 
 	enabled = make(map[[32]byte]bool, len(sle.Amendments))
@@ -250,7 +248,7 @@ func (m *FeatureMethod) getAmendmentState(services *types.ServiceGraph) (enabled
 	for _, mj := range sle.Majorities {
 		majorities[mj.Amendment] = mj.CloseTime
 	}
-	return enabled, majorities
+	return enabled, majorities, nil
 }
 
 type featureVoteState int

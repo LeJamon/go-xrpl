@@ -13,9 +13,10 @@ import (
 
 type fakeBackend struct {
 	Backend
-	validated uint32
-	status    replayfault.Status
-	err       error
+	validated       uint32
+	validatedLedger *ledger.Ledger
+	status          replayfault.Status
+	err             error
 }
 
 func (f *fakeBackend) GetValidatedLedgerIndex() uint32                    { return f.validated }
@@ -60,4 +61,15 @@ func TestLedgerServiceAdapterWithoutServiceIsReplayBlocked(t *testing.T) {
 			require.Error(t, a.RevalidateReplayFault(t.Context(), "id"))
 		})
 	}
+}
+
+func (f *fakeBackend) GetValidatedLedger() *ledger.Ledger { return f.validatedLedger }
+
+func TestValidatedLedgerView(t *testing.T) {
+	backend := &fakeBackend{}
+	adapter := NewLedgerServiceAdapter(backend)
+	require.Nil(t, adapter.GetValidatedLedgerView())
+	backend.validatedLedger = newStandaloneService(t).GetValidatedLedger()
+	require.NotNil(t, backend.validatedLedger)
+	require.Same(t, backend.validatedLedger, adapter.GetValidatedLedgerView())
 }
