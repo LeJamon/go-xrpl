@@ -755,6 +755,96 @@ func (s *Sponsorship) EmitDeletePreviousFields(prev Entry, out map[string]any) {
 	s.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (s *Sponsorship) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*Sponsorship)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if s.present&sponsorshipBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(s.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&sponsorshipBitFlags == 0 || s.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), s.Flags)
+	}
+	if s.present&sponsorshipBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), s.PreviousTxnLgrSeq)
+	}
+	if s.present&sponsorshipBitRemainingOwnerCount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(s.RemainingOwnerCount == 0)) &&
+		(section != MetaPreviousFields || other.present&sponsorshipBitRemainingOwnerCount == 0 || s.RemainingOwnerCount != other.RemainingOwnerCount) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x49), s.RemainingOwnerCount)
+	}
+	if s.present&sponsorshipBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(s.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&sponsorshipBitOwnerNode == 0 || s.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), s.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if s.present&sponsorshipBitSponseeNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(s.SponseeNode))) &&
+		(section != MetaPreviousFields || other.present&sponsorshipBitSponseeNode == 0 || s.SponseeNode != other.SponseeNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x30, 0x21), s.SponseeNode); err != nil {
+			return nil, err
+		}
+	}
+	if s.present&sponsorshipBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), s.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if s.present&sponsorshipBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(s.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&sponsorshipBitLedgerIndex == 0 || s.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), s.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if s.present&sponsorshipBitFeeAmount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(s.FeeAmount))) &&
+		(section != MetaPreviousFields || other.present&sponsorshipBitFeeAmount == 0 || !equalAmount(s.FeeAmount, other.FeeAmount)) {
+		if dst, err = appendAmount(append(dst, 0x60, 0x20), s.FeeAmount); err != nil {
+			return nil, err
+		}
+	}
+	if s.present&sponsorshipBitMaxFee != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(s.MaxFee))) &&
+		(section != MetaPreviousFields || other.present&sponsorshipBitMaxFee == 0 || !equalAmount(s.MaxFee, other.MaxFee)) {
+		if dst, err = appendAmount(append(dst, 0x60, 0x21), s.MaxFee); err != nil {
+			return nil, err
+		}
+	}
+	if s.present&sponsorshipBitOwner != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(s.Owner == "")) &&
+		(section != MetaPreviousFields || other.present&sponsorshipBitOwner == 0 || s.Owner != other.Owner) {
+		if dst, err = appendAccountID(append(dst, 0x82), s.Owner); err != nil {
+			return nil, err
+		}
+	}
+	if s.present&sponsorshipBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(s.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&sponsorshipBitSponsor == 0 || s.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), s.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if s.present&sponsorshipBitSponsee != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(s.Sponsee == "")) &&
+		(section != MetaPreviousFields || other.present&sponsorshipBitSponsee == 0 || s.Sponsee != other.Sponsee) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1F), s.Sponsee); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (s *Sponsorship) changeOrigPresent() uint64 {
+	return s.present & (sponsorshipBitOwner | sponsorshipBitSponsee | sponsorshipBitFeeAmount | sponsorshipBitMaxFee | sponsorshipBitRemainingOwnerCount | sponsorshipBitOwnerNode | sponsorshipBitSponseeNode | sponsorshipBitFlags | sponsorshipBitLedgerIndex | sponsorshipBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (s *Sponsorship) PreviousTxn() (string, uint32) {

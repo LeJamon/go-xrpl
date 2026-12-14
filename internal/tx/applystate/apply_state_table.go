@@ -577,12 +577,16 @@ func (t *ApplyStateTable) applyOrdered(
 		}
 		if owner.OldPreviousTxnID != ([32]byte{}) {
 			// OLD prev fields per rippled ApplyStateTable.cpp:570-571.
+			w := newNodeWriter(modifiedNodeHeader, owner.EntryType, 0)
+			w.previousTxn(owner.OldPreviousTxnID, owner.OldPreviousTxnLgrSeq)
+			w.ledgerIndex(key)
 			node := tx.AffectedNode{
 				NodeType:          "ModifiedNode",
 				LedgerEntryType:   owner.EntryType.String(),
 				LedgerIndex:       protocol.UpperHex(key[:]),
 				PreviousTxnID:     protocol.UpperHex(owner.OldPreviousTxnID[:]),
 				PreviousTxnLgrSeq: owner.OldPreviousTxnLgrSeq,
+				Binary:            w.finish(),
 			}
 			metadata.AffectedNodes = append(metadata.AffectedNodes, node)
 		}
@@ -965,11 +969,17 @@ func (t *ApplyStateTable) buildCreatedNode(key [32]byte, data []byte) (tx.Affect
 		NewFields:       make(map[string]any),
 	}
 
-	entry, err := t.images.decode(data, entryType)
+	created, err := t.images.decode(data, entryType)
 	if err != nil {
 		return node, err
 	}
-	entry.EmitNewFields(node.NewFields)
+	created.EmitNewFields(node.NewFields)
+	w := newNodeWriter(createdNodeHeader, entryType, len(data))
+	w.ledgerIndex(key)
+	if err := w.section(newFieldsHeader, entry.MetaNewFields, created, nil, false); err != nil {
+		return node, err
+	}
+	node.Binary = w.finish()
 	return node, nil
 }
 
@@ -997,14 +1007,18 @@ func (t *ApplyStateTable) buildCreatedNode(key [32]byte, data []byte) (tx.Affect
 // other conditional-threading types (Amendments/FeeSettings/NegativeUNL/AMM) are
 // only ever modified in place and several drop PreviousTxnID from Current, so
 // they must source the pointer from the original node.
-func (t *ApplyStateTable) modifiedNodePrevTxn(key [32]byte, entryType entry.Type, origEntry entry.Entry) (string, uint32) {
+func (t *ApplyStateTable) modifiedNodePrevTxn(key [32]byte, entryType entry.Type, origEntry entry.Entry) ([32]byte, uint32, error) {
 	if e, ok := t.items[key]; ok && (e.reinserted || entryType == entry.TypeDirectoryNode) {
-		if !e.hasThreadPrev || e.threadPrevTxnID == ([32]byte{}) {
-			return "", 0
+		if !e.hasThreadPrev {
+			return [32]byte{}, 0, nil
 		}
-		return protocol.UpperHex(e.threadPrevTxnID[:]), e.threadPrevTxnLgrSq
+		return e.threadPrevTxnID, e.threadPrevTxnLgrSq, nil
 	}
-	return origEntry.PreviousTxn()
+	threaded, ok := origEntry.(threadedEntry)
+	if !ok {
+		return [32]byte{}, 0, nil
+	}
+	return previousTxn(threaded)
 }
 
 // buildModifiedNode creates metadata for a modified entry
@@ -1050,9 +1064,25 @@ func (t *ApplyStateTable) buildModifiedNode(key [32]byte, original, current []by
 	if t.rules != nil {
 		fixPreviousTxnID = t.rules.Enabled(amendment.FeatureFixPreviousTxnID)
 	}
+	w := newNodeWriter(modifiedNodeHeader, entryType, len(original)+len(current))
 	if isThreadedType(entryType, fixPreviousTxnID) {
-		node.PreviousTxnID, node.PreviousTxnLgrSeq = t.modifiedNodePrevTxn(key, entryType, origEntry)
+		id, seq, err := t.modifiedNodePrevTxn(key, entryType, origEntry)
+		if err != nil {
+			return node, err
+		}
+		if id != ([32]byte{}) {
+			w.previousTxn(id, seq)
+			node.PreviousTxnID, node.PreviousTxnLgrSeq = protocol.UpperHex(id[:]), seq
+		}
 	}
+	w.ledgerIndex(key)
+	if err := w.section(previousFieldsHeader, entry.MetaPreviousFields, origEntry, currEntry, entry.AddsChangeOrigField(origEntry, currEntry)); err != nil {
+		return node, err
+	}
+	if err := w.section(finalFieldsHeader, entry.MetaFinalFields, currEntry, nil, false); err != nil {
+		return node, err
+	}
+	node.Binary = w.finish()
 	currEntry.EmitPreviousFields(origEntry, node.PreviousFields)
 	currEntry.EmitFinalFields(node.FinalFields)
 	if len(node.PreviousFields) == 0 {
@@ -1111,6 +1141,19 @@ func (t *ApplyStateTable) buildDeletedNode(key [32]byte, original, current []byt
 		return node, err
 	}
 	node.PreviousTxnID, node.PreviousTxnLgrSeq = origEntry.PreviousTxn()
+	final, err := withPreviousTxnOf(currEntry, current, origEntry)
+	if err != nil {
+		return node, err
+	}
+	w := newNodeWriter(deletedNodeHeader, entryType, len(original)+len(current))
+	w.ledgerIndex(key)
+	if err := w.section(previousFieldsHeader, entry.MetaPreviousFields, origEntry, currEntry, entry.AddsChangeOrigField(origEntry, currEntry)); err != nil {
+		return node, err
+	}
+	if err := w.section(finalFieldsHeader, entry.MetaDeletedFinalFields, final, nil, false); err != nil {
+		return node, err
+	}
+	node.Binary = w.finish()
 	currEntry.EmitDeletePreviousFields(origEntry, node.PreviousFields)
 	currEntry.EmitDeleteFinalFields(node.FinalFields)
 	restoreDeletedNodePrevTxn(node.FinalFields, node.PreviousTxnID, node.PreviousTxnLgrSeq)
@@ -1146,6 +1189,37 @@ func (t *ApplyStateTable) buildDeletedNode(key [32]byte, original, current []byt
 // stored pointer rippled's curNode reports (an erased node is never re-threaded,
 // so its stored pointer is its last-modified value). When prevID is empty the
 // entry was never threaded (e.g. created and deleted), and nothing is stamped.
+// withPreviousTxnOf returns cur, decoded from current, carrying orig's
+// PreviousTxnID and PreviousTxnLgrSeq when orig has a PreviousTxnID; see
+// restoreDeletedNodePrevTxn.
+func withPreviousTxnOf(cur entry.Entry, current []byte, orig entry.Entry) (entry.Entry, error) {
+	source, ok := orig.(threadedEntry)
+	if !ok || !source.HasPreviousTxnID() {
+		return cur, nil
+	}
+	id, err := source.GetPreviousTxnID()
+	if err != nil {
+		return nil, err
+	}
+	_, seq := orig.PreviousTxn()
+	if target, ok := cur.(interface{ HasPreviousTxnLgrSeq() bool }); ok && target.HasPreviousTxnLgrSeq() {
+		if curID, curSeq := cur.PreviousTxn(); curSeq == seq && curID == protocol.UpperHex(id[:]) {
+			return cur, nil
+		}
+	}
+	restored, err := metadataEntry(cur.Type())
+	if err != nil {
+		return nil, err
+	}
+	if err := restored.Decode(current); err != nil {
+		return nil, err
+	}
+	target := restored.(threadedEntry)
+	target.SetPreviousTxnIDValue(id)
+	target.SetPreviousTxnLgrSeq(seq)
+	return target, nil
+}
+
 func restoreDeletedNodePrevTxn(finalFields map[string]any, prevID string, prevSeq uint32) {
 	if prevID == "" {
 		return
@@ -1153,5 +1227,6 @@ func restoreDeletedNodePrevTxn(finalFields map[string]any, prevID string, prevSe
 	finalFields["PreviousTxnID"] = prevID
 	finalFields["PreviousTxnLgrSeq"] = prevSeq
 }
+
 
 // Note: isDefaultValue is defined in state.go

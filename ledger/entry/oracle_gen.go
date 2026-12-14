@@ -782,6 +782,101 @@ func (o *Oracle) EmitDeletePreviousFields(prev Entry, out map[string]any) {
 	o.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (o *Oracle) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*Oracle)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if o.present&oracleBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(o.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&oracleBitFlags == 0 || o.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), o.Flags)
+	}
+	if o.present&oracleBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), o.PreviousTxnLgrSeq)
+	}
+	if o.present&oracleBitLastUpdateTime != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(o.LastUpdateTime == 0)) &&
+		(section != MetaPreviousFields || other.present&oracleBitLastUpdateTime == 0 || o.LastUpdateTime != other.LastUpdateTime) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2F), o.LastUpdateTime)
+	}
+	if o.present&oracleBitOracleDocumentID != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(o.OracleDocumentID == 0)) &&
+		(section != MetaPreviousFields || other.present&oracleBitOracleDocumentID == 0 || o.OracleDocumentID != other.OracleDocumentID) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x33), o.OracleDocumentID)
+	}
+	if o.present&oracleBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(o.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&oracleBitOwnerNode == 0 || o.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), o.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&oracleBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), o.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&oracleBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(o.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&oracleBitLedgerIndex == 0 || o.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), o.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&oracleBitURI != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(o.URI == "")) &&
+		(section != MetaPreviousFields || other.present&oracleBitURI == 0 || o.URI != other.URI) {
+		if dst, err = appendBlob(append(dst, 0x75), o.URI); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&oracleBitAssetClass != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(o.AssetClass == "")) &&
+		(section != MetaPreviousFields || other.present&oracleBitAssetClass == 0 || o.AssetClass != other.AssetClass) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x1C), o.AssetClass); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&oracleBitProvider != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(o.Provider == "")) &&
+		(section != MetaPreviousFields || other.present&oracleBitProvider == 0 || o.Provider != other.Provider) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x1D), o.Provider); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&oracleBitOwner != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(o.Owner == "")) &&
+		(section != MetaPreviousFields || other.present&oracleBitOwner == 0 || o.Owner != other.Owner) {
+		if dst, err = appendAccountID(append(dst, 0x82), o.Owner); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&oracleBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(o.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&oracleBitSponsor == 0 || o.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), o.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&oracleBitPriceDataSeries != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(o.PriceDataSeries) == 0)) &&
+		(section != MetaPreviousFields || other.present&oracleBitPriceDataSeries == 0 || !equalDeep(o.PriceDataSeries, other.PriceDataSeries)) {
+		if dst, err = appendSTArray(append(dst, 0xF0, 0x18), o.PriceDataSeries); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (o *Oracle) changeOrigPresent() uint64 {
+	return o.present & (oracleBitOwner | oracleBitOracleDocumentID | oracleBitProvider | oracleBitPriceDataSeries | oracleBitAssetClass | oracleBitLastUpdateTime | oracleBitURI | oracleBitOwnerNode | oracleBitFlags | oracleBitLedgerIndex | oracleBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (o *Oracle) PreviousTxn() (string, uint32) {

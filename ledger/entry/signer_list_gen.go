@@ -648,6 +648,80 @@ func (s *SignerList) EmitDeletePreviousFields(prev Entry, out map[string]any) {
 	s.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (s *SignerList) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*SignerList)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if s.present&signerlistBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(s.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&signerlistBitFlags == 0 || s.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), s.Flags)
+	}
+	if s.present&signerlistBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), s.PreviousTxnLgrSeq)
+	}
+	if s.present&signerlistBitSignerQuorum != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(s.SignerQuorum == 0)) &&
+		(section != MetaPreviousFields || other.present&signerlistBitSignerQuorum == 0 || s.SignerQuorum != other.SignerQuorum) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x23), s.SignerQuorum)
+	}
+	if s.present&signerlistBitSignerListID != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(s.SignerListID == 0)) &&
+		(section != MetaPreviousFields || other.present&signerlistBitSignerListID == 0 || s.SignerListID != other.SignerListID) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x26), s.SignerListID)
+	}
+	if s.present&signerlistBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(s.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&signerlistBitOwnerNode == 0 || s.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), s.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if s.present&signerlistBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), s.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if s.present&signerlistBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(s.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&signerlistBitLedgerIndex == 0 || s.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), s.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if s.present&signerlistBitOwner != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(s.Owner == "")) &&
+		(section != MetaPreviousFields || other.present&signerlistBitOwner == 0 || s.Owner != other.Owner) {
+		if dst, err = appendAccountID(append(dst, 0x82), s.Owner); err != nil {
+			return nil, err
+		}
+	}
+	if s.present&signerlistBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(s.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&signerlistBitSponsor == 0 || s.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), s.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if s.present&signerlistBitSignerEntries != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(s.SignerEntries) == 0)) &&
+		(section != MetaPreviousFields || other.present&signerlistBitSignerEntries == 0 || !equalDeep(s.SignerEntries, other.SignerEntries)) {
+		if dst, err = appendSTArray(append(dst, 0xF4), s.SignerEntries); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (s *SignerList) changeOrigPresent() uint64 {
+	return s.present & (signerlistBitOwner | signerlistBitOwnerNode | signerlistBitSignerQuorum | signerlistBitSignerEntries | signerlistBitSignerListID | signerlistBitFlags | signerlistBitLedgerIndex | signerlistBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (s *SignerList) PreviousTxn() (string, uint32) {

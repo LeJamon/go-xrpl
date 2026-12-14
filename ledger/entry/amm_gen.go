@@ -848,6 +848,105 @@ func (a *AMM) EmitDeletePreviousFields(prev Entry, out map[string]any) {
 	a.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (a *AMM) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*AMM)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if a.present&ammBitTradingFee != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.TradingFee == 0)) &&
+		(section != MetaPreviousFields || other.present&ammBitTradingFee == 0 || a.TradingFee != other.TradingFee) {
+		if dst, err = appendUInt16(append(dst, 0x15), a.TradingFee); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&ammBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&ammBitFlags == 0 || a.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), a.Flags)
+	}
+	if a.present&ammBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), a.PreviousTxnLgrSeq)
+	}
+	if a.present&ammBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(a.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&ammBitOwnerNode == 0 || a.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), a.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&ammBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), a.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&ammBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(a.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&ammBitLedgerIndex == 0 || a.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), a.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&ammBitLPTokenBalance != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(a.LPTokenBalance))) &&
+		(section != MetaPreviousFields || other.present&ammBitLPTokenBalance == 0 || !equalAmount(a.LPTokenBalance, other.LPTokenBalance)) {
+		if dst, err = appendAmount(append(dst, 0x60, 0x1F), a.LPTokenBalance); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&ammBitAccount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.Account == "")) &&
+		(section != MetaPreviousFields || other.present&ammBitAccount == 0 || a.Account != other.Account) {
+		if dst, err = appendAccountID(append(dst, 0x81), a.Account); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&ammBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&ammBitSponsor == 0 || a.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), a.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&ammBitAuctionSlot != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(a.AuctionSlot) == 0)) &&
+		(section != MetaPreviousFields || other.present&ammBitAuctionSlot == 0 || !equalDeep(a.AuctionSlot, other.AuctionSlot)) {
+		if dst, err = appendInnerObjectField(dst, "AuctionSlot", a.AuctionSlot); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&ammBitVoteSlots != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(a.VoteSlots) == 0)) &&
+		(section != MetaPreviousFields || other.present&ammBitVoteSlots == 0 || !equalDeep(a.VoteSlots, other.VoteSlots)) {
+		if dst, err = appendSTArray(append(dst, 0xFC), a.VoteSlots); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&ammBitAsset != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(issueIsDefault(a.Asset))) &&
+		(section != MetaPreviousFields || other.present&ammBitAsset == 0 || !equalDeep(a.Asset, other.Asset)) {
+		if dst, err = appendCodecValue(append(dst, 0x03, 0x18), "Issue", a.Asset); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&ammBitAsset2 != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(issueIsDefault(a.Asset2))) &&
+		(section != MetaPreviousFields || other.present&ammBitAsset2 == 0 || !equalDeep(a.Asset2, other.Asset2)) {
+		if dst, err = appendCodecValue(append(dst, 0x04, 0x18), "Issue", a.Asset2); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (a *AMM) changeOrigPresent() uint64 {
+	return a.present & (ammBitAccount | ammBitTradingFee | ammBitVoteSlots | ammBitAuctionSlot | ammBitLPTokenBalance | ammBitAsset | ammBitAsset2 | ammBitOwnerNode | ammBitFlags | ammBitLedgerIndex | ammBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (a *AMM) PreviousTxn() (string, uint32) {

@@ -593,6 +593,75 @@ func (p *PermissionedDomain) EmitDeletePreviousFields(prev Entry, out map[string
 	p.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (p *PermissionedDomain) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*PermissionedDomain)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if p.present&permissioneddomainBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&permissioneddomainBitFlags == 0 || p.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), p.Flags)
+	}
+	if p.present&permissioneddomainBitSequence != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.Sequence == 0)) &&
+		(section != MetaPreviousFields || other.present&permissioneddomainBitSequence == 0 || p.Sequence != other.Sequence) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x24), p.Sequence)
+	}
+	if p.present&permissioneddomainBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), p.PreviousTxnLgrSeq)
+	}
+	if p.present&permissioneddomainBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(p.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&permissioneddomainBitOwnerNode == 0 || p.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), p.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if p.present&permissioneddomainBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), p.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if p.present&permissioneddomainBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(p.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&permissioneddomainBitLedgerIndex == 0 || p.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), p.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if p.present&permissioneddomainBitOwner != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.Owner == "")) &&
+		(section != MetaPreviousFields || other.present&permissioneddomainBitOwner == 0 || p.Owner != other.Owner) {
+		if dst, err = appendAccountID(append(dst, 0x82), p.Owner); err != nil {
+			return nil, err
+		}
+	}
+	if p.present&permissioneddomainBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&permissioneddomainBitSponsor == 0 || p.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), p.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if p.present&permissioneddomainBitAcceptedCredentials != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(p.AcceptedCredentials) == 0)) &&
+		(section != MetaPreviousFields || other.present&permissioneddomainBitAcceptedCredentials == 0 || !equalDeep(p.AcceptedCredentials, other.AcceptedCredentials)) {
+		if dst, err = appendSTArray(append(dst, 0xF0, 0x1C), p.AcceptedCredentials); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (p *PermissionedDomain) changeOrigPresent() uint64 {
+	return p.present & (permissioneddomainBitOwner | permissioneddomainBitSequence | permissioneddomainBitAcceptedCredentials | permissioneddomainBitOwnerNode | permissioneddomainBitFlags | permissioneddomainBitLedgerIndex | permissioneddomainBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (p *PermissionedDomain) PreviousTxn() (string, uint32) {

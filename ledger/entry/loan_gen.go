@@ -1738,6 +1738,200 @@ func (l *Loan) EmitDeletePreviousFields(prev Entry, out map[string]any) {
 	l.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (l *Loan) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*Loan)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if l.present&loanBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitFlags == 0 || l.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), l.Flags)
+	}
+	if l.present&loanBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), l.PreviousTxnLgrSeq)
+	}
+	if l.present&loanBitStartDate != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.StartDate == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitStartDate == 0 || l.StartDate != other.StartDate) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x36), l.StartDate)
+	}
+	if l.present&loanBitPaymentInterval != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.PaymentInterval == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitPaymentInterval == 0 || l.PaymentInterval != other.PaymentInterval) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x37), l.PaymentInterval)
+	}
+	if l.present&loanBitGracePeriod != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.GracePeriod == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitGracePeriod == 0 || l.GracePeriod != other.GracePeriod) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x38), l.GracePeriod)
+	}
+	if l.present&loanBitPreviousPaymentDueDate != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.PreviousPaymentDueDate == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitPreviousPaymentDueDate == 0 || l.PreviousPaymentDueDate != other.PreviousPaymentDueDate) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x39), l.PreviousPaymentDueDate)
+	}
+	if l.present&loanBitNextPaymentDueDate != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.NextPaymentDueDate == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitNextPaymentDueDate == 0 || l.NextPaymentDueDate != other.NextPaymentDueDate) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x3A), l.NextPaymentDueDate)
+	}
+	if l.present&loanBitPaymentRemaining != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.PaymentRemaining == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitPaymentRemaining == 0 || l.PaymentRemaining != other.PaymentRemaining) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x3B), l.PaymentRemaining)
+	}
+	if l.present&loanBitLoanSequence != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.LoanSequence == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitLoanSequence == 0 || l.LoanSequence != other.LoanSequence) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x3D), l.LoanSequence)
+	}
+	if l.present&loanBitOverpaymentFee != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.OverpaymentFee == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitOverpaymentFee == 0 || l.OverpaymentFee != other.OverpaymentFee) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x40), l.OverpaymentFee)
+	}
+	if l.present&loanBitInterestRate != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.InterestRate == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitInterestRate == 0 || l.InterestRate != other.InterestRate) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x41), l.InterestRate)
+	}
+	if l.present&loanBitLateInterestRate != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.LateInterestRate == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitLateInterestRate == 0 || l.LateInterestRate != other.LateInterestRate) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x42), l.LateInterestRate)
+	}
+	if l.present&loanBitCloseInterestRate != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.CloseInterestRate == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitCloseInterestRate == 0 || l.CloseInterestRate != other.CloseInterestRate) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x43), l.CloseInterestRate)
+	}
+	if l.present&loanBitOverpaymentInterestRate != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.OverpaymentInterestRate == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitOverpaymentInterestRate == 0 || l.OverpaymentInterestRate != other.OverpaymentInterestRate) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x44), l.OverpaymentInterestRate)
+	}
+	if l.present&loanBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(l.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&loanBitOwnerNode == 0 || l.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), l.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitLoanBrokerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(l.LoanBrokerNode))) &&
+		(section != MetaPreviousFields || other.present&loanBitLoanBrokerNode == 0 || l.LoanBrokerNode != other.LoanBrokerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x30, 0x1F), l.LoanBrokerNode); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), l.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(l.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&loanBitLedgerIndex == 0 || l.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), l.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitLoanBrokerID != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(l.LoanBrokerID))) &&
+		(section != MetaPreviousFields || other.present&loanBitLoanBrokerID == 0 || l.LoanBrokerID != other.LoanBrokerID) {
+		if dst, err = appendHash(append(dst, 0x50, 0x25), l.LoanBrokerID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitBorrower != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.Borrower == "")) &&
+		(section != MetaPreviousFields || other.present&loanBitBorrower == 0 || l.Borrower != other.Borrower) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x19), l.Borrower); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&loanBitSponsor == 0 || l.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), l.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitLoanOriginationFee != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(l.LoanOriginationFee))) &&
+		(section != MetaPreviousFields || other.present&loanBitLoanOriginationFee == 0 || !equalDeep(l.LoanOriginationFee, other.LoanOriginationFee)) {
+		if dst, err = appendCodecValue(append(dst, 0x99), "Number", l.LoanOriginationFee); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitLoanServiceFee != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(l.LoanServiceFee))) &&
+		(section != MetaPreviousFields || other.present&loanBitLoanServiceFee == 0 || !equalDeep(l.LoanServiceFee, other.LoanServiceFee)) {
+		if dst, err = appendCodecValue(append(dst, 0x9A), "Number", l.LoanServiceFee); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitLatePaymentFee != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(l.LatePaymentFee))) &&
+		(section != MetaPreviousFields || other.present&loanBitLatePaymentFee == 0 || !equalDeep(l.LatePaymentFee, other.LatePaymentFee)) {
+		if dst, err = appendCodecValue(append(dst, 0x9B), "Number", l.LatePaymentFee); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitClosePaymentFee != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(l.ClosePaymentFee))) &&
+		(section != MetaPreviousFields || other.present&loanBitClosePaymentFee == 0 || !equalDeep(l.ClosePaymentFee, other.ClosePaymentFee)) {
+		if dst, err = appendCodecValue(append(dst, 0x9C), "Number", l.ClosePaymentFee); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitPrincipalOutstanding != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(l.PrincipalOutstanding))) &&
+		(section != MetaPreviousFields || other.present&loanBitPrincipalOutstanding == 0 || !equalDeep(l.PrincipalOutstanding, other.PrincipalOutstanding)) {
+		if dst, err = appendCodecValue(append(dst, 0x9D), "Number", l.PrincipalOutstanding); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitTotalValueOutstanding != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(l.TotalValueOutstanding))) &&
+		(section != MetaPreviousFields || other.present&loanBitTotalValueOutstanding == 0 || !equalDeep(l.TotalValueOutstanding, other.TotalValueOutstanding)) {
+		if dst, err = appendCodecValue(append(dst, 0x9F), "Number", l.TotalValueOutstanding); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitPeriodicPayment != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(l.PeriodicPayment))) &&
+		(section != MetaPreviousFields || other.present&loanBitPeriodicPayment == 0 || !equalDeep(l.PeriodicPayment, other.PeriodicPayment)) {
+		if dst, err = appendCodecValue(append(dst, 0x90, 0x10), "Number", l.PeriodicPayment); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitManagementFeeOutstanding != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(l.ManagementFeeOutstanding))) &&
+		(section != MetaPreviousFields || other.present&loanBitManagementFeeOutstanding == 0 || !equalDeep(l.ManagementFeeOutstanding, other.ManagementFeeOutstanding)) {
+		if dst, err = appendCodecValue(append(dst, 0x90, 0x11), "Number", l.ManagementFeeOutstanding); err != nil {
+			return nil, err
+		}
+	}
+	if l.present&loanBitLoanScale != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(l.LoanScale == 0)) &&
+		(section != MetaPreviousFields || other.present&loanBitLoanScale == 0 || l.LoanScale != other.LoanScale) {
+		if dst, err = appendInt32(append(dst, 0xA1), l.LoanScale); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (l *Loan) changeOrigPresent() uint64 {
+	return l.present & (loanBitOwnerNode | loanBitLoanBrokerNode | loanBitLoanBrokerID | loanBitLoanSequence | loanBitBorrower | loanBitLoanOriginationFee | loanBitLoanServiceFee | loanBitLatePaymentFee | loanBitClosePaymentFee | loanBitOverpaymentFee | loanBitInterestRate | loanBitLateInterestRate | loanBitCloseInterestRate | loanBitOverpaymentInterestRate | loanBitStartDate | loanBitPaymentInterval | loanBitGracePeriod | loanBitPreviousPaymentDueDate | loanBitNextPaymentDueDate | loanBitPaymentRemaining | loanBitPeriodicPayment | loanBitPrincipalOutstanding | loanBitTotalValueOutstanding | loanBitManagementFeeOutstanding | loanBitLoanScale | loanBitFlags | loanBitLedgerIndex | loanBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (l *Loan) PreviousTxn() (string, uint32) {

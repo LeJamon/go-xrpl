@@ -181,6 +181,9 @@ type writerRender struct {
 	Decimals       []decimalRender // base-ten UInt64 fields, parsed before any write
 	NeedsErr       bool
 	UsesBinary     bool
+	MetaWrites     []metaWriteRender
+	MetaNeedsErr   bool
+	ChangeOrigBits []string // presence bits of fields recorded in PreviousFields
 }
 
 type writeRender struct {
@@ -192,6 +195,18 @@ type writeRender struct {
 	Deferred   string // append expression for the default of an absent field
 	SizeExpr   string // encoded size when present; empty when not estimated
 	XAddress   string // X-address predicate; empty when the value is never a string
+}
+
+// metaWriteRender is one field of the metadata writer. Meta holds the field's
+// SField metadata flags; a section admits the field when they intersect.
+type metaWriteRender struct {
+	BitConst   string
+	ordinal    int32
+	Meta       string
+	Default    string // type-default predicate, filtering NewFields
+	Changed    string // receiver-differs-from-other predicate, filtering PreviousFields
+	Infallible string
+	Call       string
 }
 
 type decimalRender struct {
@@ -703,8 +718,35 @@ func buildWriter(defs *definitions.Definitions, er entryRender, fieldInstances m
 		}
 		w.NeedsErr = w.NeedsErr || wr.Call != "" || wr.decimal != nil
 		w.Writes = append(w.Writes, wr)
+		if fi.Meta&(definitions.MetaDefault|definitions.MetaAlways) != 0 {
+			mw := metaWriteRender{
+				BitConst:   fr.BitConst,
+				ordinal:    fi.Ordinal,
+				Meta:       fmt.Sprintf("0x%02X", uint8(fi.Meta&(definitions.MetaDefault|definitions.MetaAlways))),
+				Infallible: wr.Infallible,
+				Call:       wr.Call,
+			}
+			if fr.XRPOnly {
+				mw.Call = fmt.Sprintf("appendAmount(%s, %s)", withHeader, value)
+			}
+			if baseTen {
+				mw.Infallible, mw.Call = "", fmt.Sprintf("appendUInt64Decimal(%s, %q, %s)", withHeader, fr.Name, value)
+			}
+			if fi.Meta&(definitions.MetaCreate|definitions.MetaAlways) != 0 {
+				mw.Default = fr.DefaultExpr
+			}
+			if fi.Meta&definitions.MetaChangeOrig != 0 {
+				if mw.Changed, err = changedExprFor(fr, er.Receiver); err != nil {
+					return w, err
+				}
+				w.ChangeOrigBits = append(w.ChangeOrigBits, fr.BitConst)
+			}
+			w.MetaNeedsErr = w.MetaNeedsErr || mw.Call != ""
+			w.MetaWrites = append(w.MetaWrites, mw)
+		}
 	}
 	sort.SliceStable(w.Writes, func(i, j int) bool { return w.Writes[i].ordinal < w.Writes[j].ordinal })
+	sort.SliceStable(w.MetaWrites, func(i, j int) bool { return w.MetaWrites[i].ordinal < w.MetaWrites[j].ordinal })
 	for i := range w.Writes {
 		if d := w.Writes[i].decimal; d != nil {
 			d.Index = len(w.Decimals)
@@ -713,6 +755,25 @@ func buildWriter(defs *definitions.Definitions, er entryRender, fieldInstances m
 		}
 	}
 	return w, nil
+}
+
+// changedExprFor returns a predicate, over the receiver and other of the same
+// type, that is true when the field's value differs between them.
+func changedExprFor(fr fieldRender, receiver string) (string, error) {
+	a, b := receiver+"."+fr.GoField, "other."+fr.GoField
+	switch fr.Comparer {
+	case "String", "Uint32", "Int":
+		return a + " != " + b, nil
+	case "Amount":
+		return "!equalAmount(" + a + ", " + b + ")", nil
+	case "Deep":
+		return "!equalDeep(" + a + ", " + b + ")", nil
+	case "StringSlice":
+		return "!equalStringSlice(" + a + ", " + b + ")", nil
+	case "NFTokens":
+		return "!equalNFTokens(" + a + ", " + b + ")", nil
+	}
+	return "", fmt.Errorf("field %s: no change predicate for comparer %q", fr.Name, fr.Comparer)
 }
 
 func byteList(b []byte) string {
@@ -1642,6 +1703,37 @@ func ({{ .Receiver }} *{{ .StructName }}) EmitDeleteFinalFields(out map[string]a
 
 func ({{ .Receiver }} *{{ .StructName }}) EmitDeletePreviousFields(prev Entry, out map[string]any) {
 	{{ .Receiver }}.EmitPreviousFields(prev, out)
+}
+
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func ({{ .Receiver }} *{{ .StructName }}) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*{{ .StructName }})
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+{{- if .Writer.MetaNeedsErr }}
+	var err error
+{{- end }}
+{{- range .Writer.MetaWrites }}
+	if {{ $.Receiver }}.present&{{ .BitConst }} != 0 && section&{{ .Meta }} != 0{{ if .Default }} &&
+		(section != MetaNewFields || !({{ .Default }})){{ end }}{{ if .Changed }} &&
+		(section != MetaPreviousFields || other.present&{{ .BitConst }} == 0 || {{ .Changed }}){{ end }} {
+{{- if .Infallible }}
+		dst = {{ .Infallible }}
+{{- else }}
+		if dst, err = {{ .Call }}; err != nil {
+			return nil, err
+		}
+{{- end }}
+	}
+{{- end }}
+	return dst, nil
+}
+
+func ({{ .Receiver }} *{{ .StructName }}) changeOrigPresent() uint64 {
+	return {{ .Receiver }}.present & ({{ range $i, $b := .Writer.ChangeOrigBits }}{{ if $i }} | {{ end }}{{ $b }}{{ end }})
 }
 
 // PreviousTxn returns the threading values from the receiver. Empty id /

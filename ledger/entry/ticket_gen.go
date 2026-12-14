@@ -536,6 +536,68 @@ func (t *Ticket) EmitDeletePreviousFields(prev Entry, out map[string]any) {
 	t.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (t *Ticket) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*Ticket)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if t.present&ticketBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(t.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&ticketBitFlags == 0 || t.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), t.Flags)
+	}
+	if t.present&ticketBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), t.PreviousTxnLgrSeq)
+	}
+	if t.present&ticketBitTicketSequence != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(t.TicketSequence == 0)) &&
+		(section != MetaPreviousFields || other.present&ticketBitTicketSequence == 0 || t.TicketSequence != other.TicketSequence) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x29), t.TicketSequence)
+	}
+	if t.present&ticketBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(t.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&ticketBitOwnerNode == 0 || t.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), t.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if t.present&ticketBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), t.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if t.present&ticketBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(t.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&ticketBitLedgerIndex == 0 || t.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), t.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if t.present&ticketBitAccount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(t.Account == "")) &&
+		(section != MetaPreviousFields || other.present&ticketBitAccount == 0 || t.Account != other.Account) {
+		if dst, err = appendAccountID(append(dst, 0x81), t.Account); err != nil {
+			return nil, err
+		}
+	}
+	if t.present&ticketBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(t.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&ticketBitSponsor == 0 || t.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), t.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (t *Ticket) changeOrigPresent() uint64 {
+	return t.present & (ticketBitAccount | ticketBitOwnerNode | ticketBitTicketSequence | ticketBitFlags | ticketBitLedgerIndex | ticketBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (t *Ticket) PreviousTxn() (string, uint32) {

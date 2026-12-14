@@ -552,6 +552,70 @@ func (n *NFTokenPage) EmitDeletePreviousFields(prev Entry, out map[string]any) {
 	n.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (n *NFTokenPage) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*NFTokenPage)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if n.present&nftokenpageBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(n.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&nftokenpageBitFlags == 0 || n.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), n.Flags)
+	}
+	if n.present&nftokenpageBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), n.PreviousTxnLgrSeq)
+	}
+	if n.present&nftokenpageBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), n.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&nftokenpageBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(n.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&nftokenpageBitLedgerIndex == 0 || n.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), n.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&nftokenpageBitPreviousPageMin != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(n.PreviousPageMin))) &&
+		(section != MetaPreviousFields || other.present&nftokenpageBitPreviousPageMin == 0 || n.PreviousPageMin != other.PreviousPageMin) {
+		if dst, err = appendHash(append(dst, 0x50, 0x1A), n.PreviousPageMin, 32); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&nftokenpageBitNextPageMin != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(n.NextPageMin))) &&
+		(section != MetaPreviousFields || other.present&nftokenpageBitNextPageMin == 0 || n.NextPageMin != other.NextPageMin) {
+		if dst, err = appendHash(append(dst, 0x50, 0x1B), n.NextPageMin, 32); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&nftokenpageBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(n.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&nftokenpageBitSponsor == 0 || n.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), n.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&nftokenpageBitNFTokens != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(n.NFTokens) == 0)) &&
+		(section != MetaPreviousFields || other.present&nftokenpageBitNFTokens == 0 || !equalNFTokens(n.NFTokens, other.NFTokens)) {
+		if dst, err = appendNFTokens(append(dst, 0xFA), n.NFTokens); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (n *NFTokenPage) changeOrigPresent() uint64 {
+	return n.present & (nftokenpageBitPreviousPageMin | nftokenpageBitNextPageMin | nftokenpageBitNFTokens | nftokenpageBitFlags | nftokenpageBitLedgerIndex | nftokenpageBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (n *NFTokenPage) PreviousTxn() (string, uint32) {

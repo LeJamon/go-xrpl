@@ -1027,6 +1027,128 @@ func (p *PayChannel) EmitDeletePreviousFields(prev Entry, out map[string]any) {
 	p.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (p *PayChannel) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*PayChannel)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if p.present&paychannelBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&paychannelBitFlags == 0 || p.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), p.Flags)
+	}
+	if p.present&paychannelBitSourceTag != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.SourceTag == 0)) &&
+		(section != MetaPreviousFields || other.present&paychannelBitSourceTag == 0 || p.SourceTag != other.SourceTag) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x23), p.SourceTag)
+	}
+	if p.present&paychannelBitSequence != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.Sequence == 0)) &&
+		(section != MetaPreviousFields || other.present&paychannelBitSequence == 0 || p.Sequence != other.Sequence) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x24), p.Sequence)
+	}
+	if p.present&paychannelBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), p.PreviousTxnLgrSeq)
+	}
+	if p.present&paychannelBitExpiration != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.Expiration == 0)) &&
+		(section != MetaPreviousFields || other.present&paychannelBitExpiration == 0 || p.Expiration != other.Expiration) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2A), p.Expiration)
+	}
+	if p.present&paychannelBitDestinationTag != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.DestinationTag == 0)) &&
+		(section != MetaPreviousFields || other.present&paychannelBitDestinationTag == 0 || p.DestinationTag != other.DestinationTag) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2E), p.DestinationTag)
+	}
+	if p.present&paychannelBitCancelAfter != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.CancelAfter == 0)) &&
+		(section != MetaPreviousFields || other.present&paychannelBitCancelAfter == 0 || p.CancelAfter != other.CancelAfter) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x24), p.CancelAfter)
+	}
+	if p.present&paychannelBitSettleDelay != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.SettleDelay == 0)) &&
+		(section != MetaPreviousFields || other.present&paychannelBitSettleDelay == 0 || p.SettleDelay != other.SettleDelay) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x27), p.SettleDelay)
+	}
+	if p.present&paychannelBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(p.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&paychannelBitOwnerNode == 0 || p.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), p.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if p.present&paychannelBitDestinationNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(p.DestinationNode))) &&
+		(section != MetaPreviousFields || other.present&paychannelBitDestinationNode == 0 || p.DestinationNode != other.DestinationNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x39), p.DestinationNode); err != nil {
+			return nil, err
+		}
+	}
+	if p.present&paychannelBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), p.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if p.present&paychannelBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(p.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&paychannelBitLedgerIndex == 0 || p.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), p.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if p.present&paychannelBitAmount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(p.Amount))) &&
+		(section != MetaPreviousFields || other.present&paychannelBitAmount == 0 || !equalAmount(p.Amount, other.Amount)) {
+		if dst, err = appendAmount(append(dst, 0x61), p.Amount); err != nil {
+			return nil, err
+		}
+	}
+	if p.present&paychannelBitBalance != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(p.Balance))) &&
+		(section != MetaPreviousFields || other.present&paychannelBitBalance == 0 || !equalAmount(p.Balance, other.Balance)) {
+		if dst, err = appendAmount(append(dst, 0x62), p.Balance); err != nil {
+			return nil, err
+		}
+	}
+	if p.present&paychannelBitPublicKey != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.PublicKey == "")) &&
+		(section != MetaPreviousFields || other.present&paychannelBitPublicKey == 0 || p.PublicKey != other.PublicKey) {
+		if dst, err = appendBlob(append(dst, 0x71), p.PublicKey); err != nil {
+			return nil, err
+		}
+	}
+	if p.present&paychannelBitAccount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.Account == "")) &&
+		(section != MetaPreviousFields || other.present&paychannelBitAccount == 0 || p.Account != other.Account) {
+		if dst, err = appendAccountID(append(dst, 0x81), p.Account); err != nil {
+			return nil, err
+		}
+	}
+	if p.present&paychannelBitDestination != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.Destination == "")) &&
+		(section != MetaPreviousFields || other.present&paychannelBitDestination == 0 || p.Destination != other.Destination) {
+		if dst, err = appendAccountID(append(dst, 0x83), p.Destination); err != nil {
+			return nil, err
+		}
+	}
+	if p.present&paychannelBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&paychannelBitSponsor == 0 || p.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), p.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (p *PayChannel) changeOrigPresent() uint64 {
+	return p.present & (paychannelBitAccount | paychannelBitDestination | paychannelBitSequence | paychannelBitAmount | paychannelBitBalance | paychannelBitPublicKey | paychannelBitSettleDelay | paychannelBitExpiration | paychannelBitCancelAfter | paychannelBitSourceTag | paychannelBitDestinationTag | paychannelBitOwnerNode | paychannelBitDestinationNode | paychannelBitFlags | paychannelBitLedgerIndex | paychannelBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (p *PayChannel) PreviousTxn() (string, uint32) {

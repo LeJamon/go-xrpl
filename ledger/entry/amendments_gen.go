@@ -524,6 +524,63 @@ func (a *Amendments) EmitDeletePreviousFields(prev Entry, out map[string]any) {
 	a.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (a *Amendments) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*Amendments)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if a.present&amendmentsBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&amendmentsBitFlags == 0 || a.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), a.Flags)
+	}
+	if a.present&amendmentsBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), a.PreviousTxnLgrSeq)
+	}
+	if a.present&amendmentsBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), a.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&amendmentsBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(a.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&amendmentsBitLedgerIndex == 0 || a.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), a.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&amendmentsBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&amendmentsBitSponsor == 0 || a.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), a.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&amendmentsBitMajorities != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(a.Majorities) == 0)) &&
+		(section != MetaPreviousFields || other.present&amendmentsBitMajorities == 0 || !equalDeep(a.Majorities, other.Majorities)) {
+		if dst, err = appendSTArray(append(dst, 0xF0, 0x10), a.Majorities); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&amendmentsBitAmendments != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(a.Amendments) == 0)) &&
+		(section != MetaPreviousFields || other.present&amendmentsBitAmendments == 0 || !equalStringSlice(a.Amendments, other.Amendments)) {
+		if dst, err = appendVector256(append(dst, 0x03, 0x13), a.Amendments); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (a *Amendments) changeOrigPresent() uint64 {
+	return a.present & (amendmentsBitFlags | amendmentsBitAmendments | amendmentsBitMajorities | amendmentsBitLedgerIndex | amendmentsBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (a *Amendments) PreviousTxn() (string, uint32) {

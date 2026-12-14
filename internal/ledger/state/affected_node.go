@@ -37,4 +37,8 @@ type AffectedNode struct {
 	// the `E6 E1` empty-PreviousFields marker. Without this signal, goxrpl
 	// drops the marker and the tx-tree leaf hash diverges from rippled.
 	EmitEmptyPreviousFields bool
+
+	// Binary is the canonical encoding of the node: its wrapper field header,
+	// fields and object end marker.
+	Binary []byte
 }

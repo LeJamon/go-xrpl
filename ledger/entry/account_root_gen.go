@@ -1616,6 +1616,195 @@ func (a *AccountRoot) EmitDeletePreviousFields(prev Entry, out map[string]any) {
 	a.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (a *AccountRoot) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*AccountRoot)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if a.present&accountrootBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&accountrootBitFlags == 0 || a.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), a.Flags)
+	}
+	if a.present&accountrootBitSequence != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.Sequence == 0)) &&
+		(section != MetaPreviousFields || other.present&accountrootBitSequence == 0 || a.Sequence != other.Sequence) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x24), a.Sequence)
+	}
+	if a.present&accountrootBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), a.PreviousTxnLgrSeq)
+	}
+	if a.present&accountrootBitTransferRate != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.TransferRate == 0)) &&
+		(section != MetaPreviousFields || other.present&accountrootBitTransferRate == 0 || a.TransferRate != other.TransferRate) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2B), a.TransferRate)
+	}
+	if a.present&accountrootBitWalletSize != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.WalletSize == 0)) &&
+		(section != MetaPreviousFields || other.present&accountrootBitWalletSize == 0 || a.WalletSize != other.WalletSize) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2C), a.WalletSize)
+	}
+	if a.present&accountrootBitOwnerCount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.OwnerCount == 0)) &&
+		(section != MetaPreviousFields || other.present&accountrootBitOwnerCount == 0 || a.OwnerCount != other.OwnerCount) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2D), a.OwnerCount)
+	}
+	if a.present&accountrootBitTicketCount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.TicketCount == 0)) &&
+		(section != MetaPreviousFields || other.present&accountrootBitTicketCount == 0 || a.TicketCount != other.TicketCount) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x28), a.TicketCount)
+	}
+	if a.present&accountrootBitMintedNFTokens != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.MintedNFTokens == 0)) &&
+		(section != MetaPreviousFields || other.present&accountrootBitMintedNFTokens == 0 || a.MintedNFTokens != other.MintedNFTokens) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x2B), a.MintedNFTokens)
+	}
+	if a.present&accountrootBitBurnedNFTokens != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.BurnedNFTokens == 0)) &&
+		(section != MetaPreviousFields || other.present&accountrootBitBurnedNFTokens == 0 || a.BurnedNFTokens != other.BurnedNFTokens) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x2C), a.BurnedNFTokens)
+	}
+	if a.present&accountrootBitFirstNFTokenSequence != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.FirstNFTokenSequence == 0)) &&
+		(section != MetaPreviousFields || other.present&accountrootBitFirstNFTokenSequence == 0 || a.FirstNFTokenSequence != other.FirstNFTokenSequence) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x32), a.FirstNFTokenSequence)
+	}
+	if a.present&accountrootBitSponsoredOwnerCount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.SponsoredOwnerCount == 0)) &&
+		(section != MetaPreviousFields || other.present&accountrootBitSponsoredOwnerCount == 0 || a.SponsoredOwnerCount != other.SponsoredOwnerCount) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x46), a.SponsoredOwnerCount)
+	}
+	if a.present&accountrootBitSponsoringOwnerCount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.SponsoringOwnerCount == 0)) &&
+		(section != MetaPreviousFields || other.present&accountrootBitSponsoringOwnerCount == 0 || a.SponsoringOwnerCount != other.SponsoringOwnerCount) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x47), a.SponsoringOwnerCount)
+	}
+	if a.present&accountrootBitSponsoringAccountCount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.SponsoringAccountCount == 0)) &&
+		(section != MetaPreviousFields || other.present&accountrootBitSponsoringAccountCount == 0 || a.SponsoringAccountCount != other.SponsoringAccountCount) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x48), a.SponsoringAccountCount)
+	}
+	if a.present&accountrootBitEmailHash != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(a.EmailHash))) &&
+		(section != MetaPreviousFields || other.present&accountrootBitEmailHash == 0 || a.EmailHash != other.EmailHash) {
+		if dst, err = appendHash(append(dst, 0x41), a.EmailHash, 16); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), a.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(a.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&accountrootBitLedgerIndex == 0 || a.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), a.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitWalletLocator != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(a.WalletLocator))) &&
+		(section != MetaPreviousFields || other.present&accountrootBitWalletLocator == 0 || a.WalletLocator != other.WalletLocator) {
+		if dst, err = appendHash(append(dst, 0x57), a.WalletLocator, 32); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitAccountTxnID != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(a.AccountTxnID))) &&
+		(section != MetaPreviousFields || other.present&accountrootBitAccountTxnID == 0 || a.AccountTxnID != other.AccountTxnID) {
+		if dst, err = appendHash(append(dst, 0x59), a.AccountTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitAMMID != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(a.AMMID))) &&
+		(section != MetaPreviousFields || other.present&accountrootBitAMMID == 0 || a.AMMID != other.AMMID) {
+		if dst, err = appendHash(append(dst, 0x5E), a.AMMID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitVaultID != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(a.VaultID))) &&
+		(section != MetaPreviousFields || other.present&accountrootBitVaultID == 0 || a.VaultID != other.VaultID) {
+		if dst, err = appendHash(append(dst, 0x50, 0x23), a.VaultID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitLoanBrokerID != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(a.LoanBrokerID))) &&
+		(section != MetaPreviousFields || other.present&accountrootBitLoanBrokerID == 0 || a.LoanBrokerID != other.LoanBrokerID) {
+		if dst, err = appendHash(append(dst, 0x50, 0x25), a.LoanBrokerID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitBalance != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(a.Balance))) &&
+		(section != MetaPreviousFields || other.present&accountrootBitBalance == 0 || !equalAmount(a.Balance, other.Balance)) {
+		if dst, err = appendAmount(append(dst, 0x62), a.Balance); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitMessageKey != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.MessageKey == "")) &&
+		(section != MetaPreviousFields || other.present&accountrootBitMessageKey == 0 || a.MessageKey != other.MessageKey) {
+		if dst, err = appendBlob(append(dst, 0x72), a.MessageKey); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitDomain != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.Domain == "")) &&
+		(section != MetaPreviousFields || other.present&accountrootBitDomain == 0 || a.Domain != other.Domain) {
+		if dst, err = appendBlob(append(dst, 0x77), a.Domain); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitAccount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.Account == "")) &&
+		(section != MetaPreviousFields || other.present&accountrootBitAccount == 0 || a.Account != other.Account) {
+		if dst, err = appendAccountID(append(dst, 0x81), a.Account); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitRegularKey != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.RegularKey == "")) &&
+		(section != MetaPreviousFields || other.present&accountrootBitRegularKey == 0 || a.RegularKey != other.RegularKey) {
+		if dst, err = appendAccountID(append(dst, 0x88), a.RegularKey); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitNFTokenMinter != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.NFTokenMinter == "")) &&
+		(section != MetaPreviousFields || other.present&accountrootBitNFTokenMinter == 0 || a.NFTokenMinter != other.NFTokenMinter) {
+		if dst, err = appendAccountID(append(dst, 0x89), a.NFTokenMinter); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&accountrootBitSponsor == 0 || a.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), a.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&accountrootBitTickSize != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.TickSize == 0)) &&
+		(section != MetaPreviousFields || other.present&accountrootBitTickSize == 0 || a.TickSize != other.TickSize) {
+		if dst, err = appendUInt8(append(dst, 0x00, 0x10, 0x10), a.TickSize); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (a *AccountRoot) changeOrigPresent() uint64 {
+	return a.present & (accountrootBitAccount | accountrootBitSequence | accountrootBitBalance | accountrootBitOwnerCount | accountrootBitAccountTxnID | accountrootBitRegularKey | accountrootBitEmailHash | accountrootBitWalletLocator | accountrootBitWalletSize | accountrootBitMessageKey | accountrootBitTransferRate | accountrootBitDomain | accountrootBitTickSize | accountrootBitTicketCount | accountrootBitNFTokenMinter | accountrootBitMintedNFTokens | accountrootBitBurnedNFTokens | accountrootBitFirstNFTokenSequence | accountrootBitSponsoredOwnerCount | accountrootBitSponsoringOwnerCount | accountrootBitSponsoringAccountCount | accountrootBitAMMID | accountrootBitVaultID | accountrootBitLoanBrokerID | accountrootBitFlags | accountrootBitLedgerIndex | accountrootBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (a *AccountRoot) PreviousTxn() (string, uint32) {

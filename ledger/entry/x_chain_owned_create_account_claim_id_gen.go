@@ -654,6 +654,84 @@ func (x *XChainOwnedCreateAccountClaimID) EmitDeletePreviousFields(prev Entry, o
 	x.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (x *XChainOwnedCreateAccountClaimID) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*XChainOwnedCreateAccountClaimID)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if x.present&xchainownedcreateaccountclaimidBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(x.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&xchainownedcreateaccountclaimidBitFlags == 0 || x.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), x.Flags)
+	}
+	if x.present&xchainownedcreateaccountclaimidBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), x.PreviousTxnLgrSeq)
+	}
+	if x.present&xchainownedcreateaccountclaimidBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(x.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&xchainownedcreateaccountclaimidBitOwnerNode == 0 || x.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), x.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if x.present&xchainownedcreateaccountclaimidBitXChainAccountCreateCount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(x.XChainAccountCreateCount))) &&
+		(section != MetaPreviousFields || other.present&xchainownedcreateaccountclaimidBitXChainAccountCreateCount == 0 || x.XChainAccountCreateCount != other.XChainAccountCreateCount) {
+		if dst, err = appendUInt64Hex(append(dst, 0x30, 0x15), x.XChainAccountCreateCount); err != nil {
+			return nil, err
+		}
+	}
+	if x.present&xchainownedcreateaccountclaimidBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), x.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if x.present&xchainownedcreateaccountclaimidBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(x.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&xchainownedcreateaccountclaimidBitLedgerIndex == 0 || x.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), x.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if x.present&xchainownedcreateaccountclaimidBitAccount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(x.Account == "")) &&
+		(section != MetaPreviousFields || other.present&xchainownedcreateaccountclaimidBitAccount == 0 || x.Account != other.Account) {
+		if dst, err = appendAccountID(append(dst, 0x81), x.Account); err != nil {
+			return nil, err
+		}
+	}
+	if x.present&xchainownedcreateaccountclaimidBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(x.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&xchainownedcreateaccountclaimidBitSponsor == 0 || x.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), x.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if x.present&xchainownedcreateaccountclaimidBitXChainCreateAccountAttestations != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(x.XChainCreateAccountAttestations) == 0)) &&
+		(section != MetaPreviousFields || other.present&xchainownedcreateaccountclaimidBitXChainCreateAccountAttestations == 0 || !equalDeep(x.XChainCreateAccountAttestations, other.XChainCreateAccountAttestations)) {
+		if dst, err = appendSTArray(append(dst, 0xF0, 0x16), x.XChainCreateAccountAttestations); err != nil {
+			return nil, err
+		}
+	}
+	if x.present&xchainownedcreateaccountclaimidBitXChainBridge != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(xchainBridgeIsDefault(x.XChainBridge))) &&
+		(section != MetaPreviousFields || other.present&xchainownedcreateaccountclaimidBitXChainBridge == 0 || !equalDeep(x.XChainBridge, other.XChainBridge)) {
+		if dst, err = appendCodecValue(append(dst, 0x01, 0x19), "XChainBridge", x.XChainBridge); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (x *XChainOwnedCreateAccountClaimID) changeOrigPresent() uint64 {
+	return x.present & (xchainownedcreateaccountclaimidBitAccount | xchainownedcreateaccountclaimidBitXChainBridge | xchainownedcreateaccountclaimidBitXChainAccountCreateCount | xchainownedcreateaccountclaimidBitXChainCreateAccountAttestations | xchainownedcreateaccountclaimidBitOwnerNode | xchainownedcreateaccountclaimidBitFlags | xchainownedcreateaccountclaimidBitLedgerIndex | xchainownedcreateaccountclaimidBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (x *XChainOwnedCreateAccountClaimID) PreviousTxn() (string, uint32) {

@@ -759,6 +759,98 @@ func (x *XChainOwnedClaimID) EmitDeletePreviousFields(prev Entry, out map[string
 	x.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (x *XChainOwnedClaimID) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*XChainOwnedClaimID)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if x.present&xchainownedclaimidBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(x.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&xchainownedclaimidBitFlags == 0 || x.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), x.Flags)
+	}
+	if x.present&xchainownedclaimidBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), x.PreviousTxnLgrSeq)
+	}
+	if x.present&xchainownedclaimidBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(x.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&xchainownedclaimidBitOwnerNode == 0 || x.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), x.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if x.present&xchainownedclaimidBitXChainClaimID != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(x.XChainClaimID))) &&
+		(section != MetaPreviousFields || other.present&xchainownedclaimidBitXChainClaimID == 0 || x.XChainClaimID != other.XChainClaimID) {
+		if dst, err = appendUInt64Hex(append(dst, 0x30, 0x14), x.XChainClaimID); err != nil {
+			return nil, err
+		}
+	}
+	if x.present&xchainownedclaimidBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), x.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if x.present&xchainownedclaimidBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(x.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&xchainownedclaimidBitLedgerIndex == 0 || x.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), x.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if x.present&xchainownedclaimidBitSignatureReward != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(x.SignatureReward))) &&
+		(section != MetaPreviousFields || other.present&xchainownedclaimidBitSignatureReward == 0 || !equalAmount(x.SignatureReward, other.SignatureReward)) {
+		if dst, err = appendAmount(append(dst, 0x60, 0x1D), x.SignatureReward); err != nil {
+			return nil, err
+		}
+	}
+	if x.present&xchainownedclaimidBitAccount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(x.Account == "")) &&
+		(section != MetaPreviousFields || other.present&xchainownedclaimidBitAccount == 0 || x.Account != other.Account) {
+		if dst, err = appendAccountID(append(dst, 0x81), x.Account); err != nil {
+			return nil, err
+		}
+	}
+	if x.present&xchainownedclaimidBitOtherChainSource != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(x.OtherChainSource == "")) &&
+		(section != MetaPreviousFields || other.present&xchainownedclaimidBitOtherChainSource == 0 || x.OtherChainSource != other.OtherChainSource) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x12), x.OtherChainSource); err != nil {
+			return nil, err
+		}
+	}
+	if x.present&xchainownedclaimidBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(x.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&xchainownedclaimidBitSponsor == 0 || x.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), x.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if x.present&xchainownedclaimidBitXChainClaimAttestations != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(x.XChainClaimAttestations) == 0)) &&
+		(section != MetaPreviousFields || other.present&xchainownedclaimidBitXChainClaimAttestations == 0 || !equalDeep(x.XChainClaimAttestations, other.XChainClaimAttestations)) {
+		if dst, err = appendSTArray(append(dst, 0xF0, 0x15), x.XChainClaimAttestations); err != nil {
+			return nil, err
+		}
+	}
+	if x.present&xchainownedclaimidBitXChainBridge != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(xchainBridgeIsDefault(x.XChainBridge))) &&
+		(section != MetaPreviousFields || other.present&xchainownedclaimidBitXChainBridge == 0 || !equalDeep(x.XChainBridge, other.XChainBridge)) {
+		if dst, err = appendCodecValue(append(dst, 0x01, 0x19), "XChainBridge", x.XChainBridge); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (x *XChainOwnedClaimID) changeOrigPresent() uint64 {
+	return x.present & (xchainownedclaimidBitAccount | xchainownedclaimidBitXChainBridge | xchainownedclaimidBitXChainClaimID | xchainownedclaimidBitOtherChainSource | xchainownedclaimidBitXChainClaimAttestations | xchainownedclaimidBitSignatureReward | xchainownedclaimidBitOwnerNode | xchainownedclaimidBitFlags | xchainownedclaimidBitLedgerIndex | xchainownedclaimidBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (x *XChainOwnedClaimID) PreviousTxn() (string, uint32) {

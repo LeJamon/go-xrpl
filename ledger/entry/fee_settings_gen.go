@@ -910,6 +910,107 @@ func (f *FeeSettings) EmitDeletePreviousFields(prev Entry, out map[string]any) {
 	f.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (f *FeeSettings) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*FeeSettings)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if f.present&feesettingsBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(f.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&feesettingsBitFlags == 0 || f.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), f.Flags)
+	}
+	if f.present&feesettingsBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), f.PreviousTxnLgrSeq)
+	}
+	if f.present&feesettingsBitReferenceFeeUnits != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(f.ReferenceFeeUnits == 0)) &&
+		(section != MetaPreviousFields || other.present&feesettingsBitReferenceFeeUnits == 0 || f.ReferenceFeeUnits != other.ReferenceFeeUnits) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x1E), f.ReferenceFeeUnits)
+	}
+	if f.present&feesettingsBitReserveBase != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(f.ReserveBase == 0)) &&
+		(section != MetaPreviousFields || other.present&feesettingsBitReserveBase == 0 || f.ReserveBase != other.ReserveBase) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x1F), f.ReserveBase)
+	}
+	if f.present&feesettingsBitReserveIncrement != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(f.ReserveIncrement == 0)) &&
+		(section != MetaPreviousFields || other.present&feesettingsBitReserveIncrement == 0 || f.ReserveIncrement != other.ReserveIncrement) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x20), f.ReserveIncrement)
+	}
+	if f.present&feesettingsBitGasLimit != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(f.GasLimit == 0)) &&
+		(section != MetaPreviousFields || other.present&feesettingsBitGasLimit == 0 || f.GasLimit != other.GasLimit) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x51), f.GasLimit)
+	}
+	if f.present&feesettingsBitBytecodeSizeLimit != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(f.BytecodeSizeLimit == 0)) &&
+		(section != MetaPreviousFields || other.present&feesettingsBitBytecodeSizeLimit == 0 || f.BytecodeSizeLimit != other.BytecodeSizeLimit) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x52), f.BytecodeSizeLimit)
+	}
+	if f.present&feesettingsBitGasPrice != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(f.GasPrice == 0)) &&
+		(section != MetaPreviousFields || other.present&feesettingsBitGasPrice == 0 || f.GasPrice != other.GasPrice) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x53), f.GasPrice)
+	}
+	if f.present&feesettingsBitBaseFee != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(f.BaseFee))) &&
+		(section != MetaPreviousFields || other.present&feesettingsBitBaseFee == 0 || f.BaseFee != other.BaseFee) {
+		if dst, err = appendUInt64Hex(append(dst, 0x35), f.BaseFee); err != nil {
+			return nil, err
+		}
+	}
+	if f.present&feesettingsBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), f.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if f.present&feesettingsBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(f.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&feesettingsBitLedgerIndex == 0 || f.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), f.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if f.present&feesettingsBitBaseFeeDrops != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(f.BaseFeeDrops))) &&
+		(section != MetaPreviousFields || other.present&feesettingsBitBaseFeeDrops == 0 || !equalAmount(f.BaseFeeDrops, other.BaseFeeDrops)) {
+		if dst, err = appendAmount(append(dst, 0x60, 0x16), f.BaseFeeDrops); err != nil {
+			return nil, err
+		}
+	}
+	if f.present&feesettingsBitReserveBaseDrops != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(f.ReserveBaseDrops))) &&
+		(section != MetaPreviousFields || other.present&feesettingsBitReserveBaseDrops == 0 || !equalAmount(f.ReserveBaseDrops, other.ReserveBaseDrops)) {
+		if dst, err = appendAmount(append(dst, 0x60, 0x17), f.ReserveBaseDrops); err != nil {
+			return nil, err
+		}
+	}
+	if f.present&feesettingsBitReserveIncrementDrops != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(f.ReserveIncrementDrops))) &&
+		(section != MetaPreviousFields || other.present&feesettingsBitReserveIncrementDrops == 0 || !equalAmount(f.ReserveIncrementDrops, other.ReserveIncrementDrops)) {
+		if dst, err = appendAmount(append(dst, 0x60, 0x18), f.ReserveIncrementDrops); err != nil {
+			return nil, err
+		}
+	}
+	if f.present&feesettingsBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(f.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&feesettingsBitSponsor == 0 || f.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), f.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (f *FeeSettings) changeOrigPresent() uint64 {
+	return f.present & (feesettingsBitBaseFee | feesettingsBitReferenceFeeUnits | feesettingsBitReserveBase | feesettingsBitReserveIncrement | feesettingsBitBaseFeeDrops | feesettingsBitReserveBaseDrops | feesettingsBitReserveIncrementDrops | feesettingsBitGasLimit | feesettingsBitBytecodeSizeLimit | feesettingsBitGasPrice | feesettingsBitFlags | feesettingsBitLedgerIndex | feesettingsBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (f *FeeSettings) PreviousTxn() (string, uint32) {

@@ -244,6 +244,17 @@ func SerializeMetadata(meta *Metadata) ([]byte, error) {
 	if meta == nil {
 		return nil, nil
 	}
+	data, err := meta.appendBinary(nil)
+	if metadataParityCheck {
+		verifyMetadataParity(meta, data, err)
+	}
+	return data, err
+}
+
+func serializeMetadataViaMap(meta *Metadata) ([]byte, error) {
+	if meta == nil {
+		return nil, nil
+	}
 
 	metaMap := MetadataToMap(meta)
 	if metaMap == nil {

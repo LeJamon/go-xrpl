@@ -1143,6 +1143,148 @@ func (m *MPToken) EmitDeletePreviousFields(prev Entry, out map[string]any) {
 	m.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (m *MPToken) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*MPToken)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if m.present&mptokenBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&mptokenBitFlags == 0 || m.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), m.Flags)
+	}
+	if m.present&mptokenBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), m.PreviousTxnLgrSeq)
+	}
+	if m.present&mptokenBitConfidentialBalanceVersion != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.ConfidentialBalanceVersion == 0)) &&
+		(section != MetaPreviousFields || other.present&mptokenBitConfidentialBalanceVersion == 0 || m.ConfidentialBalanceVersion != other.ConfidentialBalanceVersion) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x45), m.ConfidentialBalanceVersion)
+	}
+	if m.present&mptokenBitIssuerKeyMirrorEpoch != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.IssuerKeyMirrorEpoch == 0)) &&
+		(section != MetaPreviousFields || other.present&mptokenBitIssuerKeyMirrorEpoch == 0 || m.IssuerKeyMirrorEpoch != other.IssuerKeyMirrorEpoch) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x4F), m.IssuerKeyMirrorEpoch)
+	}
+	if m.present&mptokenBitAuditorKeyMirrorEpoch != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.AuditorKeyMirrorEpoch == 0)) &&
+		(section != MetaPreviousFields || other.present&mptokenBitAuditorKeyMirrorEpoch == 0 || m.AuditorKeyMirrorEpoch != other.AuditorKeyMirrorEpoch) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x50), m.AuditorKeyMirrorEpoch)
+	}
+	if m.present&mptokenBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(m.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&mptokenBitOwnerNode == 0 || m.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), m.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitMPTAmount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(m.MPTAmount))) &&
+		(section != MetaPreviousFields || other.present&mptokenBitMPTAmount == 0 || m.MPTAmount != other.MPTAmount) {
+		if dst, err = appendUInt64Decimal(append(dst, 0x30, 0x1A), "MPTAmount", m.MPTAmount); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitLockedAmount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(m.LockedAmount))) &&
+		(section != MetaPreviousFields || other.present&mptokenBitLockedAmount == 0 || m.LockedAmount != other.LockedAmount) {
+		if dst, err = appendUInt64Decimal(append(dst, 0x30, 0x1D), "LockedAmount", m.LockedAmount); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), m.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(m.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&mptokenBitLedgerIndex == 0 || m.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), m.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitConfidentialBalanceInbox != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.ConfidentialBalanceInbox == "")) &&
+		(section != MetaPreviousFields || other.present&mptokenBitConfidentialBalanceInbox == 0 || m.ConfidentialBalanceInbox != other.ConfidentialBalanceInbox) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x20), m.ConfidentialBalanceInbox); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitConfidentialBalanceSpending != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.ConfidentialBalanceSpending == "")) &&
+		(section != MetaPreviousFields || other.present&mptokenBitConfidentialBalanceSpending == 0 || m.ConfidentialBalanceSpending != other.ConfidentialBalanceSpending) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x21), m.ConfidentialBalanceSpending); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitIssuerEncryptedBalance != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.IssuerEncryptedBalance == "")) &&
+		(section != MetaPreviousFields || other.present&mptokenBitIssuerEncryptedBalance == 0 || m.IssuerEncryptedBalance != other.IssuerEncryptedBalance) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x22), m.IssuerEncryptedBalance); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitHolderEncryptionKey != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.HolderEncryptionKey == "")) &&
+		(section != MetaPreviousFields || other.present&mptokenBitHolderEncryptionKey == 0 || m.HolderEncryptionKey != other.HolderEncryptionKey) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x24), m.HolderEncryptionKey); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitAuditorEncryptedBalance != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.AuditorEncryptedBalance == "")) &&
+		(section != MetaPreviousFields || other.present&mptokenBitAuditorEncryptedBalance == 0 || m.AuditorEncryptedBalance != other.AuditorEncryptedBalance) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x2A), m.AuditorEncryptedBalance); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitRecoveryKey != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.RecoveryKey == "")) &&
+		(section != MetaPreviousFields || other.present&mptokenBitRecoveryKey == 0 || m.RecoveryKey != other.RecoveryKey) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x30), m.RecoveryKey); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitIssuerMirrorEncryptionKey != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.IssuerMirrorEncryptionKey == "")) &&
+		(section != MetaPreviousFields || other.present&mptokenBitIssuerMirrorEncryptionKey == 0 || m.IssuerMirrorEncryptionKey != other.IssuerMirrorEncryptionKey) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x32), m.IssuerMirrorEncryptionKey); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitAccount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.Account == "")) &&
+		(section != MetaPreviousFields || other.present&mptokenBitAccount == 0 || m.Account != other.Account) {
+		if dst, err = appendAccountID(append(dst, 0x81), m.Account); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&mptokenBitSponsor == 0 || m.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), m.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenBitMPTokenIssuanceID != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(m.MPTokenIssuanceID))) &&
+		(section != MetaPreviousFields || other.present&mptokenBitMPTokenIssuanceID == 0 || m.MPTokenIssuanceID != other.MPTokenIssuanceID) {
+		if dst, err = appendHash(append(dst, 0x01, 0x15), m.MPTokenIssuanceID, 24); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (m *MPToken) changeOrigPresent() uint64 {
+	return m.present & (mptokenBitAccount | mptokenBitMPTokenIssuanceID | mptokenBitMPTAmount | mptokenBitLockedAmount | mptokenBitOwnerNode | mptokenBitFlags | mptokenBitConfidentialBalanceInbox | mptokenBitConfidentialBalanceSpending | mptokenBitConfidentialBalanceVersion | mptokenBitIssuerEncryptedBalance | mptokenBitAuditorEncryptedBalance | mptokenBitIssuerKeyMirrorEpoch | mptokenBitAuditorKeyMirrorEpoch | mptokenBitIssuerMirrorEncryptionKey | mptokenBitHolderEncryptionKey | mptokenBitRecoveryKey | mptokenBitLedgerIndex | mptokenBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (m *MPToken) PreviousTxn() (string, uint32) {

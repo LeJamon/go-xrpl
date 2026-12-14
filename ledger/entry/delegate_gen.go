@@ -649,6 +649,84 @@ func (d *Delegate) EmitDeletePreviousFields(prev Entry, out map[string]any) {
 	d.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (d *Delegate) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*Delegate)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if d.present&delegateBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(d.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&delegateBitFlags == 0 || d.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), d.Flags)
+	}
+	if d.present&delegateBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), d.PreviousTxnLgrSeq)
+	}
+	if d.present&delegateBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(d.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&delegateBitOwnerNode == 0 || d.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), d.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&delegateBitDestinationNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(d.DestinationNode))) &&
+		(section != MetaPreviousFields || other.present&delegateBitDestinationNode == 0 || d.DestinationNode != other.DestinationNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x39), d.DestinationNode); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&delegateBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), d.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&delegateBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(d.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&delegateBitLedgerIndex == 0 || d.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), d.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&delegateBitAccount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(d.Account == "")) &&
+		(section != MetaPreviousFields || other.present&delegateBitAccount == 0 || d.Account != other.Account) {
+		if dst, err = appendAccountID(append(dst, 0x81), d.Account); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&delegateBitAuthorize != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(d.Authorize == "")) &&
+		(section != MetaPreviousFields || other.present&delegateBitAuthorize == 0 || d.Authorize != other.Authorize) {
+		if dst, err = appendAccountID(append(dst, 0x85), d.Authorize); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&delegateBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(d.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&delegateBitSponsor == 0 || d.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), d.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&delegateBitPermissions != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(d.Permissions) == 0)) &&
+		(section != MetaPreviousFields || other.present&delegateBitPermissions == 0 || !equalDeep(d.Permissions, other.Permissions)) {
+		if dst, err = appendSTArray(append(dst, 0xF0, 0x1D), d.Permissions); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (d *Delegate) changeOrigPresent() uint64 {
+	return d.present & (delegateBitAccount | delegateBitAuthorize | delegateBitPermissions | delegateBitOwnerNode | delegateBitDestinationNode | delegateBitFlags | delegateBitLedgerIndex | delegateBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (d *Delegate) PreviousTxn() (string, uint32) {

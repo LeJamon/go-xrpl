@@ -575,6 +575,75 @@ func (t *TransactionProposal) EmitDeletePreviousFields(prev Entry, out map[strin
 	t.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (t *TransactionProposal) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*TransactionProposal)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if t.present&transactionproposalBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(t.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&transactionproposalBitFlags == 0 || t.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), t.Flags)
+	}
+	if t.present&transactionproposalBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), t.PreviousTxnLgrSeq)
+	}
+	if t.present&transactionproposalBitExpiration != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(t.Expiration == 0)) &&
+		(section != MetaPreviousFields || other.present&transactionproposalBitExpiration == 0 || t.Expiration != other.Expiration) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2A), t.Expiration)
+	}
+	if t.present&transactionproposalBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(t.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&transactionproposalBitOwnerNode == 0 || t.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), t.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if t.present&transactionproposalBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), t.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if t.present&transactionproposalBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(t.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&transactionproposalBitLedgerIndex == 0 || t.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), t.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if t.present&transactionproposalBitOwner != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(t.Owner == "")) &&
+		(section != MetaPreviousFields || other.present&transactionproposalBitOwner == 0 || t.Owner != other.Owner) {
+		if dst, err = appendAccountID(append(dst, 0x82), t.Owner); err != nil {
+			return nil, err
+		}
+	}
+	if t.present&transactionproposalBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(t.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&transactionproposalBitSponsor == 0 || t.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), t.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if t.present&transactionproposalBitProposedTransaction != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(t.ProposedTransaction) == 0)) &&
+		(section != MetaPreviousFields || other.present&transactionproposalBitProposedTransaction == 0 || !equalDeep(t.ProposedTransaction, other.ProposedTransaction)) {
+		if dst, err = appendInnerObjectField(dst, "ProposedTransaction", t.ProposedTransaction); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (t *TransactionProposal) changeOrigPresent() uint64 {
+	return t.present & (transactionproposalBitOwner | transactionproposalBitProposedTransaction | transactionproposalBitExpiration | transactionproposalBitOwnerNode | transactionproposalBitFlags | transactionproposalBitLedgerIndex | transactionproposalBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (t *TransactionProposal) PreviousTxn() (string, uint32) {

@@ -571,6 +571,70 @@ func (n *NegativeUNL) EmitDeletePreviousFields(prev Entry, out map[string]any) {
 	n.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (n *NegativeUNL) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*NegativeUNL)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if n.present&negativeunlBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(n.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&negativeunlBitFlags == 0 || n.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), n.Flags)
+	}
+	if n.present&negativeunlBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), n.PreviousTxnLgrSeq)
+	}
+	if n.present&negativeunlBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), n.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&negativeunlBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(n.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&negativeunlBitLedgerIndex == 0 || n.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), n.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&negativeunlBitValidatorToDisable != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(n.ValidatorToDisable == "")) &&
+		(section != MetaPreviousFields || other.present&negativeunlBitValidatorToDisable == 0 || n.ValidatorToDisable != other.ValidatorToDisable) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x14), n.ValidatorToDisable); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&negativeunlBitValidatorToReEnable != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(n.ValidatorToReEnable == "")) &&
+		(section != MetaPreviousFields || other.present&negativeunlBitValidatorToReEnable == 0 || n.ValidatorToReEnable != other.ValidatorToReEnable) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x15), n.ValidatorToReEnable); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&negativeunlBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(n.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&negativeunlBitSponsor == 0 || n.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), n.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&negativeunlBitDisabledValidators != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(n.DisabledValidators) == 0)) &&
+		(section != MetaPreviousFields || other.present&negativeunlBitDisabledValidators == 0 || !equalDeep(n.DisabledValidators, other.DisabledValidators)) {
+		if dst, err = appendSTArray(append(dst, 0xF0, 0x11), n.DisabledValidators); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (n *NegativeUNL) changeOrigPresent() uint64 {
+	return n.present & (negativeunlBitFlags | negativeunlBitDisabledValidators | negativeunlBitValidatorToDisable | negativeunlBitValidatorToReEnable | negativeunlBitLedgerIndex | negativeunlBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (n *NegativeUNL) PreviousTxn() (string, uint32) {

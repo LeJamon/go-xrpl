@@ -751,6 +751,96 @@ func (n *NFTokenOffer) EmitDeletePreviousFields(prev Entry, out map[string]any) 
 	n.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (n *NFTokenOffer) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*NFTokenOffer)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if n.present&nftokenofferBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(n.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&nftokenofferBitFlags == 0 || n.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), n.Flags)
+	}
+	if n.present&nftokenofferBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), n.PreviousTxnLgrSeq)
+	}
+	if n.present&nftokenofferBitExpiration != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(n.Expiration == 0)) &&
+		(section != MetaPreviousFields || other.present&nftokenofferBitExpiration == 0 || n.Expiration != other.Expiration) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2A), n.Expiration)
+	}
+	if n.present&nftokenofferBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(n.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&nftokenofferBitOwnerNode == 0 || n.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), n.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&nftokenofferBitNFTokenOfferNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(n.NFTokenOfferNode))) &&
+		(section != MetaPreviousFields || other.present&nftokenofferBitNFTokenOfferNode == 0 || n.NFTokenOfferNode != other.NFTokenOfferNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x3C), n.NFTokenOfferNode); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&nftokenofferBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), n.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&nftokenofferBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(n.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&nftokenofferBitLedgerIndex == 0 || n.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), n.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&nftokenofferBitNFTokenID != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(n.NFTokenID))) &&
+		(section != MetaPreviousFields || other.present&nftokenofferBitNFTokenID == 0 || n.NFTokenID != other.NFTokenID) {
+		if dst, err = appendHash(append(dst, 0x5A), n.NFTokenID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&nftokenofferBitAmount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(n.Amount))) &&
+		(section != MetaPreviousFields || other.present&nftokenofferBitAmount == 0 || !equalAmount(n.Amount, other.Amount)) {
+		if dst, err = appendAmount(append(dst, 0x61), n.Amount); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&nftokenofferBitOwner != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(n.Owner == "")) &&
+		(section != MetaPreviousFields || other.present&nftokenofferBitOwner == 0 || n.Owner != other.Owner) {
+		if dst, err = appendAccountID(append(dst, 0x82), n.Owner); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&nftokenofferBitDestination != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(n.Destination == "")) &&
+		(section != MetaPreviousFields || other.present&nftokenofferBitDestination == 0 || n.Destination != other.Destination) {
+		if dst, err = appendAccountID(append(dst, 0x83), n.Destination); err != nil {
+			return nil, err
+		}
+	}
+	if n.present&nftokenofferBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(n.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&nftokenofferBitSponsor == 0 || n.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), n.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (n *NFTokenOffer) changeOrigPresent() uint64 {
+	return n.present & (nftokenofferBitOwner | nftokenofferBitNFTokenID | nftokenofferBitAmount | nftokenofferBitOwnerNode | nftokenofferBitNFTokenOfferNode | nftokenofferBitDestination | nftokenofferBitExpiration | nftokenofferBitFlags | nftokenofferBitLedgerIndex | nftokenofferBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (n *NFTokenOffer) PreviousTxn() (string, uint32) {

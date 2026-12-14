@@ -643,6 +643,84 @@ func (d *DID) EmitDeletePreviousFields(prev Entry, out map[string]any) {
 	d.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (d *DID) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*DID)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if d.present&didBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(d.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&didBitFlags == 0 || d.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), d.Flags)
+	}
+	if d.present&didBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), d.PreviousTxnLgrSeq)
+	}
+	if d.present&didBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(d.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&didBitOwnerNode == 0 || d.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), d.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&didBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), d.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&didBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(d.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&didBitLedgerIndex == 0 || d.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), d.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&didBitURI != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(d.URI == "")) &&
+		(section != MetaPreviousFields || other.present&didBitURI == 0 || d.URI != other.URI) {
+		if dst, err = appendBlob(append(dst, 0x75), d.URI); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&didBitDIDDocument != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(d.DIDDocument == "")) &&
+		(section != MetaPreviousFields || other.present&didBitDIDDocument == 0 || d.DIDDocument != other.DIDDocument) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x1A), d.DIDDocument); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&didBitData != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(d.Data == "")) &&
+		(section != MetaPreviousFields || other.present&didBitData == 0 || d.Data != other.Data) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x1B), d.Data); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&didBitAccount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(d.Account == "")) &&
+		(section != MetaPreviousFields || other.present&didBitAccount == 0 || d.Account != other.Account) {
+		if dst, err = appendAccountID(append(dst, 0x81), d.Account); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&didBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(d.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&didBitSponsor == 0 || d.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), d.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (d *DID) changeOrigPresent() uint64 {
+	return d.present & (didBitAccount | didBitDIDDocument | didBitURI | didBitData | didBitOwnerNode | didBitFlags | didBitLedgerIndex | didBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (d *DID) PreviousTxn() (string, uint32) {

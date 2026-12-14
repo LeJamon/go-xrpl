@@ -1416,6 +1416,176 @@ func (v *Vault) EmitDeletePreviousFields(prev Entry, out map[string]any) {
 	v.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (v *Vault) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*Vault)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if v.present&vaultBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(v.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&vaultBitFlags == 0 || v.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), v.Flags)
+	}
+	if v.present&vaultBitSequence != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(v.Sequence == 0)) &&
+		(section != MetaPreviousFields || other.present&vaultBitSequence == 0 || v.Sequence != other.Sequence) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x24), v.Sequence)
+	}
+	if v.present&vaultBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), v.PreviousTxnLgrSeq)
+	}
+	if v.present&vaultBitSubscriptionDate != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(v.SubscriptionDate == 0)) &&
+		(section != MetaPreviousFields || other.present&vaultBitSubscriptionDate == 0 || v.SubscriptionDate != other.SubscriptionDate) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x4B), v.SubscriptionDate)
+	}
+	if v.present&vaultBitRedemptionDate != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(v.RedemptionDate == 0)) &&
+		(section != MetaPreviousFields || other.present&vaultBitRedemptionDate == 0 || v.RedemptionDate != other.RedemptionDate) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x4C), v.RedemptionDate)
+	}
+	if v.present&vaultBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(v.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&vaultBitOwnerNode == 0 || v.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), v.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), v.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(v.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&vaultBitLedgerIndex == 0 || v.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), v.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitData != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(v.Data == "")) &&
+		(section != MetaPreviousFields || other.present&vaultBitData == 0 || v.Data != other.Data) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x1B), v.Data); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitAccount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(v.Account == "")) &&
+		(section != MetaPreviousFields || other.present&vaultBitAccount == 0 || v.Account != other.Account) {
+		if dst, err = appendAccountID(append(dst, 0x81), v.Account); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitOwner != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(v.Owner == "")) &&
+		(section != MetaPreviousFields || other.present&vaultBitOwner == 0 || v.Owner != other.Owner) {
+		if dst, err = appendAccountID(append(dst, 0x82), v.Owner); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(v.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&vaultBitSponsor == 0 || v.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), v.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitAssetsAvailable != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(v.AssetsAvailable))) &&
+		(section != MetaPreviousFields || other.present&vaultBitAssetsAvailable == 0 || !equalDeep(v.AssetsAvailable, other.AssetsAvailable)) {
+		if dst, err = appendCodecValue(append(dst, 0x92), "Number", v.AssetsAvailable); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitAssetsMaximum != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(v.AssetsMaximum))) &&
+		(section != MetaPreviousFields || other.present&vaultBitAssetsMaximum == 0 || !equalDeep(v.AssetsMaximum, other.AssetsMaximum)) {
+		if dst, err = appendCodecValue(append(dst, 0x93), "Number", v.AssetsMaximum); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitAssetsTotal != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(v.AssetsTotal))) &&
+		(section != MetaPreviousFields || other.present&vaultBitAssetsTotal == 0 || !equalDeep(v.AssetsTotal, other.AssetsTotal)) {
+		if dst, err = appendCodecValue(append(dst, 0x94), "Number", v.AssetsTotal); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitLossUnrealized != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(v.LossUnrealized))) &&
+		(section != MetaPreviousFields || other.present&vaultBitLossUnrealized == 0 || !equalDeep(v.LossUnrealized, other.LossUnrealized)) {
+		if dst, err = appendCodecValue(append(dst, 0x95), "Number", v.LossUnrealized); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitYieldUnrealized != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(v.YieldUnrealized))) &&
+		(section != MetaPreviousFields || other.present&vaultBitYieldUnrealized == 0 || !equalDeep(v.YieldUnrealized, other.YieldUnrealized)) {
+		if dst, err = appendCodecValue(append(dst, 0x90, 0x12), "Number", v.YieldUnrealized); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitAssetsDeployed != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(v.AssetsDeployed))) &&
+		(section != MetaPreviousFields || other.present&vaultBitAssetsDeployed == 0 || !equalDeep(v.AssetsDeployed, other.AssetsDeployed)) {
+		if dst, err = appendCodecValue(append(dst, 0x90, 0x13), "Number", v.AssetsDeployed); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitScale != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(v.Scale == 0)) &&
+		(section != MetaPreviousFields || other.present&vaultBitScale == 0 || v.Scale != other.Scale) {
+		if dst, err = appendUInt8(append(dst, 0x04, 0x10), v.Scale); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitLEVersion != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(v.LEVersion == 0)) &&
+		(section != MetaPreviousFields || other.present&vaultBitLEVersion == 0 || v.LEVersion != other.LEVersion) {
+		if dst, err = appendUInt8(append(dst, 0x06, 0x10), v.LEVersion); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitWithdrawalPolicy != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(v.WithdrawalPolicy == 0)) &&
+		(section != MetaPreviousFields || other.present&vaultBitWithdrawalPolicy == 0 || v.WithdrawalPolicy != other.WithdrawalPolicy) {
+		if dst, err = appendUInt8(append(dst, 0x00, 0x10, 0x14), v.WithdrawalPolicy); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitVaultKind != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(v.VaultKind == 0)) &&
+		(section != MetaPreviousFields || other.present&vaultBitVaultKind == 0 || v.VaultKind != other.VaultKind) {
+		if dst, err = appendUInt8(append(dst, 0x00, 0x10, 0x16), v.VaultKind); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitShareMPTID != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(v.ShareMPTID))) &&
+		(section != MetaPreviousFields || other.present&vaultBitShareMPTID == 0 || v.ShareMPTID != other.ShareMPTID) {
+		if dst, err = appendHash(append(dst, 0x02, 0x15), v.ShareMPTID, 24); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitAsset != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(issueIsDefault(v.Asset))) &&
+		(section != MetaPreviousFields || other.present&vaultBitAsset == 0 || !equalDeep(v.Asset, other.Asset)) {
+		if dst, err = appendCodecValue(append(dst, 0x03, 0x18), "Issue", v.Asset); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (v *Vault) changeOrigPresent() uint64 {
+	return v.present & (vaultBitSequence | vaultBitOwnerNode | vaultBitOwner | vaultBitAccount | vaultBitData | vaultBitAsset | vaultBitAssetsTotal | vaultBitAssetsAvailable | vaultBitAssetsMaximum | vaultBitLossUnrealized | vaultBitYieldUnrealized | vaultBitAssetsDeployed | vaultBitShareMPTID | vaultBitWithdrawalPolicy | vaultBitScale | vaultBitLEVersion | vaultBitVaultKind | vaultBitSubscriptionDate | vaultBitRedemptionDate | vaultBitFlags | vaultBitLedgerIndex | vaultBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (v *Vault) PreviousTxn() (string, uint32) {

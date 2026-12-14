@@ -738,6 +738,96 @@ func (c *Credential) EmitDeletePreviousFields(prev Entry, out map[string]any) {
 	c.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (c *Credential) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*Credential)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if c.present&credentialBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&credentialBitFlags == 0 || c.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), c.Flags)
+	}
+	if c.present&credentialBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), c.PreviousTxnLgrSeq)
+	}
+	if c.present&credentialBitExpiration != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.Expiration == 0)) &&
+		(section != MetaPreviousFields || other.present&credentialBitExpiration == 0 || c.Expiration != other.Expiration) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2A), c.Expiration)
+	}
+	if c.present&credentialBitIssuerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(c.IssuerNode))) &&
+		(section != MetaPreviousFields || other.present&credentialBitIssuerNode == 0 || c.IssuerNode != other.IssuerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x30, 0x1B), c.IssuerNode); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&credentialBitSubjectNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(c.SubjectNode))) &&
+		(section != MetaPreviousFields || other.present&credentialBitSubjectNode == 0 || c.SubjectNode != other.SubjectNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x30, 0x1C), c.SubjectNode); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&credentialBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), c.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&credentialBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(c.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&credentialBitLedgerIndex == 0 || c.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), c.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&credentialBitURI != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.URI == "")) &&
+		(section != MetaPreviousFields || other.present&credentialBitURI == 0 || c.URI != other.URI) {
+		if dst, err = appendBlob(append(dst, 0x75), c.URI); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&credentialBitCredentialType != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.CredentialType == "")) &&
+		(section != MetaPreviousFields || other.present&credentialBitCredentialType == 0 || c.CredentialType != other.CredentialType) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x1F), c.CredentialType); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&credentialBitIssuer != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.Issuer == "")) &&
+		(section != MetaPreviousFields || other.present&credentialBitIssuer == 0 || c.Issuer != other.Issuer) {
+		if dst, err = appendAccountID(append(dst, 0x84), c.Issuer); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&credentialBitSubject != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.Subject == "")) &&
+		(section != MetaPreviousFields || other.present&credentialBitSubject == 0 || c.Subject != other.Subject) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x18), c.Subject); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&credentialBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&credentialBitSponsor == 0 || c.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), c.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (c *Credential) changeOrigPresent() uint64 {
+	return c.present & (credentialBitSubject | credentialBitIssuer | credentialBitCredentialType | credentialBitExpiration | credentialBitURI | credentialBitIssuerNode | credentialBitSubjectNode | credentialBitFlags | credentialBitLedgerIndex | credentialBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (c *Credential) PreviousTxn() (string, uint32) {

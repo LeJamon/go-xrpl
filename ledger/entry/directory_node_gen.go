@@ -1122,6 +1122,139 @@ func (d *DirectoryNode) EmitDeletePreviousFields(prev Entry, out map[string]any)
 	d.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (d *DirectoryNode) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*DirectoryNode)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if d.present&directorynodeBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(d.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&directorynodeBitFlags == 0 || d.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), d.Flags)
+	}
+	if d.present&directorynodeBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), d.PreviousTxnLgrSeq)
+	}
+	if d.present&directorynodeBitIndexNext != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(d.IndexNext))) &&
+		(section != MetaPreviousFields || other.present&directorynodeBitIndexNext == 0 || d.IndexNext != other.IndexNext) {
+		if dst, err = appendUInt64Hex(append(dst, 0x31), d.IndexNext); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&directorynodeBitIndexPrevious != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(d.IndexPrevious))) &&
+		(section != MetaPreviousFields || other.present&directorynodeBitIndexPrevious == 0 || d.IndexPrevious != other.IndexPrevious) {
+		if dst, err = appendUInt64Hex(append(dst, 0x32), d.IndexPrevious); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&directorynodeBitExchangeRate != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(d.ExchangeRate))) &&
+		(section != MetaPreviousFields || other.present&directorynodeBitExchangeRate == 0 || d.ExchangeRate != other.ExchangeRate) {
+		if dst, err = appendUInt64Hex(append(dst, 0x36), d.ExchangeRate); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&directorynodeBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), d.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&directorynodeBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(d.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&directorynodeBitLedgerIndex == 0 || d.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), d.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&directorynodeBitRootIndex != 0 && section&0x10 != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(d.RootIndex))) {
+		if dst, err = appendHash(append(dst, 0x58), d.RootIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&directorynodeBitNFTokenID != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(d.NFTokenID))) &&
+		(section != MetaPreviousFields || other.present&directorynodeBitNFTokenID == 0 || d.NFTokenID != other.NFTokenID) {
+		if dst, err = appendHash(append(dst, 0x5A), d.NFTokenID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&directorynodeBitDomainID != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(d.DomainID))) &&
+		(section != MetaPreviousFields || other.present&directorynodeBitDomainID == 0 || d.DomainID != other.DomainID) {
+		if dst, err = appendHash(append(dst, 0x50, 0x22), d.DomainID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&directorynodeBitOwner != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(d.Owner == "")) &&
+		(section != MetaPreviousFields || other.present&directorynodeBitOwner == 0 || d.Owner != other.Owner) {
+		if dst, err = appendAccountID(append(dst, 0x82), d.Owner); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&directorynodeBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(d.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&directorynodeBitSponsor == 0 || d.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), d.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&directorynodeBitTakerPaysCurrency != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(d.TakerPaysCurrency))) &&
+		(section != MetaPreviousFields || other.present&directorynodeBitTakerPaysCurrency == 0 || d.TakerPaysCurrency != other.TakerPaysCurrency) {
+		if dst, err = appendHash(append(dst, 0x01, 0x11), d.TakerPaysCurrency, 20); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&directorynodeBitTakerPaysIssuer != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(d.TakerPaysIssuer))) &&
+		(section != MetaPreviousFields || other.present&directorynodeBitTakerPaysIssuer == 0 || d.TakerPaysIssuer != other.TakerPaysIssuer) {
+		if dst, err = appendHash(append(dst, 0x02, 0x11), d.TakerPaysIssuer, 20); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&directorynodeBitTakerGetsCurrency != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(d.TakerGetsCurrency))) &&
+		(section != MetaPreviousFields || other.present&directorynodeBitTakerGetsCurrency == 0 || d.TakerGetsCurrency != other.TakerGetsCurrency) {
+		if dst, err = appendHash(append(dst, 0x03, 0x11), d.TakerGetsCurrency, 20); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&directorynodeBitTakerGetsIssuer != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(d.TakerGetsIssuer))) &&
+		(section != MetaPreviousFields || other.present&directorynodeBitTakerGetsIssuer == 0 || d.TakerGetsIssuer != other.TakerGetsIssuer) {
+		if dst, err = appendHash(append(dst, 0x04, 0x11), d.TakerGetsIssuer, 20); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&directorynodeBitTakerPaysMPT != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(d.TakerPaysMPT))) &&
+		(section != MetaPreviousFields || other.present&directorynodeBitTakerPaysMPT == 0 || d.TakerPaysMPT != other.TakerPaysMPT) {
+		if dst, err = appendHash(append(dst, 0x03, 0x15), d.TakerPaysMPT, 24); err != nil {
+			return nil, err
+		}
+	}
+	if d.present&directorynodeBitTakerGetsMPT != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(d.TakerGetsMPT))) &&
+		(section != MetaPreviousFields || other.present&directorynodeBitTakerGetsMPT == 0 || d.TakerGetsMPT != other.TakerGetsMPT) {
+		if dst, err = appendHash(append(dst, 0x04, 0x15), d.TakerGetsMPT, 24); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (d *DirectoryNode) changeOrigPresent() uint64 {
+	return d.present & (directorynodeBitOwner | directorynodeBitTakerPaysCurrency | directorynodeBitTakerPaysIssuer | directorynodeBitTakerPaysMPT | directorynodeBitTakerGetsCurrency | directorynodeBitTakerGetsIssuer | directorynodeBitTakerGetsMPT | directorynodeBitExchangeRate | directorynodeBitIndexNext | directorynodeBitIndexPrevious | directorynodeBitNFTokenID | directorynodeBitDomainID | directorynodeBitFlags | directorynodeBitLedgerIndex | directorynodeBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (d *DirectoryNode) PreviousTxn() (string, uint32) {

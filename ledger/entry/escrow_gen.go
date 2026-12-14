@@ -1132,6 +1132,142 @@ func (e *Escrow) EmitDeletePreviousFields(prev Entry, out map[string]any) {
 	e.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (e *Escrow) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*Escrow)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if e.present&escrowBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&escrowBitFlags == 0 || e.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), e.Flags)
+	}
+	if e.present&escrowBitSourceTag != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.SourceTag == 0)) &&
+		(section != MetaPreviousFields || other.present&escrowBitSourceTag == 0 || e.SourceTag != other.SourceTag) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x23), e.SourceTag)
+	}
+	if e.present&escrowBitSequence != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.Sequence == 0)) &&
+		(section != MetaPreviousFields || other.present&escrowBitSequence == 0 || e.Sequence != other.Sequence) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x24), e.Sequence)
+	}
+	if e.present&escrowBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), e.PreviousTxnLgrSeq)
+	}
+	if e.present&escrowBitTransferRate != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.TransferRate == 0)) &&
+		(section != MetaPreviousFields || other.present&escrowBitTransferRate == 0 || e.TransferRate != other.TransferRate) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2B), e.TransferRate)
+	}
+	if e.present&escrowBitDestinationTag != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.DestinationTag == 0)) &&
+		(section != MetaPreviousFields || other.present&escrowBitDestinationTag == 0 || e.DestinationTag != other.DestinationTag) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2E), e.DestinationTag)
+	}
+	if e.present&escrowBitCancelAfter != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.CancelAfter == 0)) &&
+		(section != MetaPreviousFields || other.present&escrowBitCancelAfter == 0 || e.CancelAfter != other.CancelAfter) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x24), e.CancelAfter)
+	}
+	if e.present&escrowBitFinishAfter != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.FinishAfter == 0)) &&
+		(section != MetaPreviousFields || other.present&escrowBitFinishAfter == 0 || e.FinishAfter != other.FinishAfter) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x25), e.FinishAfter)
+	}
+	if e.present&escrowBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(e.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&escrowBitOwnerNode == 0 || e.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), e.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if e.present&escrowBitDestinationNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(e.DestinationNode))) &&
+		(section != MetaPreviousFields || other.present&escrowBitDestinationNode == 0 || e.DestinationNode != other.DestinationNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x39), e.DestinationNode); err != nil {
+			return nil, err
+		}
+	}
+	if e.present&escrowBitIssuerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(e.IssuerNode))) &&
+		(section != MetaPreviousFields || other.present&escrowBitIssuerNode == 0 || e.IssuerNode != other.IssuerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x30, 0x1B), e.IssuerNode); err != nil {
+			return nil, err
+		}
+	}
+	if e.present&escrowBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), e.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if e.present&escrowBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(e.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&escrowBitLedgerIndex == 0 || e.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), e.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if e.present&escrowBitAmount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(e.Amount))) &&
+		(section != MetaPreviousFields || other.present&escrowBitAmount == 0 || !equalAmount(e.Amount, other.Amount)) {
+		if dst, err = appendAmount(append(dst, 0x61), e.Amount); err != nil {
+			return nil, err
+		}
+	}
+	if e.present&escrowBitCondition != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.Condition == "")) &&
+		(section != MetaPreviousFields || other.present&escrowBitCondition == 0 || e.Condition != other.Condition) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x11), e.Condition); err != nil {
+			return nil, err
+		}
+	}
+	if e.present&escrowBitData != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.Data == "")) &&
+		(section != MetaPreviousFields || other.present&escrowBitData == 0 || e.Data != other.Data) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x1B), e.Data); err != nil {
+			return nil, err
+		}
+	}
+	if e.present&escrowBitBytecode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.Bytecode == "")) &&
+		(section != MetaPreviousFields || other.present&escrowBitBytecode == 0 || e.Bytecode != other.Bytecode) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x2F), e.Bytecode); err != nil {
+			return nil, err
+		}
+	}
+	if e.present&escrowBitAccount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.Account == "")) &&
+		(section != MetaPreviousFields || other.present&escrowBitAccount == 0 || e.Account != other.Account) {
+		if dst, err = appendAccountID(append(dst, 0x81), e.Account); err != nil {
+			return nil, err
+		}
+	}
+	if e.present&escrowBitDestination != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.Destination == "")) &&
+		(section != MetaPreviousFields || other.present&escrowBitDestination == 0 || e.Destination != other.Destination) {
+		if dst, err = appendAccountID(append(dst, 0x83), e.Destination); err != nil {
+			return nil, err
+		}
+	}
+	if e.present&escrowBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(e.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&escrowBitSponsor == 0 || e.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), e.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (e *Escrow) changeOrigPresent() uint64 {
+	return e.present & (escrowBitAccount | escrowBitSequence | escrowBitDestination | escrowBitAmount | escrowBitCondition | escrowBitCancelAfter | escrowBitFinishAfter | escrowBitBytecode | escrowBitData | escrowBitSourceTag | escrowBitDestinationTag | escrowBitOwnerNode | escrowBitDestinationNode | escrowBitTransferRate | escrowBitIssuerNode | escrowBitFlags | escrowBitLedgerIndex | escrowBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (e *Escrow) PreviousTxn() (string, uint32) {

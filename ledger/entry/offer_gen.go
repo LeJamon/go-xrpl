@@ -892,6 +892,115 @@ func (o *Offer) EmitDeletePreviousFields(prev Entry, out map[string]any) {
 	o.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (o *Offer) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*Offer)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if o.present&offerBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(o.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&offerBitFlags == 0 || o.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), o.Flags)
+	}
+	if o.present&offerBitSequence != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(o.Sequence == 0)) &&
+		(section != MetaPreviousFields || other.present&offerBitSequence == 0 || o.Sequence != other.Sequence) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x24), o.Sequence)
+	}
+	if o.present&offerBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), o.PreviousTxnLgrSeq)
+	}
+	if o.present&offerBitExpiration != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(o.Expiration == 0)) &&
+		(section != MetaPreviousFields || other.present&offerBitExpiration == 0 || o.Expiration != other.Expiration) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2A), o.Expiration)
+	}
+	if o.present&offerBitBookNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(o.BookNode))) &&
+		(section != MetaPreviousFields || other.present&offerBitBookNode == 0 || o.BookNode != other.BookNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x33), o.BookNode); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&offerBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(o.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&offerBitOwnerNode == 0 || o.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), o.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&offerBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), o.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&offerBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(o.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&offerBitLedgerIndex == 0 || o.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), o.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&offerBitBookDirectory != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(o.BookDirectory))) &&
+		(section != MetaPreviousFields || other.present&offerBitBookDirectory == 0 || o.BookDirectory != other.BookDirectory) {
+		if dst, err = appendHash(append(dst, 0x50, 0x10), o.BookDirectory, 32); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&offerBitDomainID != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(o.DomainID))) &&
+		(section != MetaPreviousFields || other.present&offerBitDomainID == 0 || o.DomainID != other.DomainID) {
+		if dst, err = appendHash(append(dst, 0x50, 0x22), o.DomainID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&offerBitTakerPays != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(o.TakerPays))) &&
+		(section != MetaPreviousFields || other.present&offerBitTakerPays == 0 || !equalAmount(o.TakerPays, other.TakerPays)) {
+		if dst, err = appendAmount(append(dst, 0x64), o.TakerPays); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&offerBitTakerGets != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(o.TakerGets))) &&
+		(section != MetaPreviousFields || other.present&offerBitTakerGets == 0 || !equalAmount(o.TakerGets, other.TakerGets)) {
+		if dst, err = appendAmount(append(dst, 0x65), o.TakerGets); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&offerBitAccount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(o.Account == "")) &&
+		(section != MetaPreviousFields || other.present&offerBitAccount == 0 || o.Account != other.Account) {
+		if dst, err = appendAccountID(append(dst, 0x81), o.Account); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&offerBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(o.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&offerBitSponsor == 0 || o.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), o.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if o.present&offerBitAdditionalBooks != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(o.AdditionalBooks) == 0)) &&
+		(section != MetaPreviousFields || other.present&offerBitAdditionalBooks == 0 || !equalDeep(o.AdditionalBooks, other.AdditionalBooks)) {
+		if dst, err = appendSTArray(append(dst, 0xFD), o.AdditionalBooks); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (o *Offer) changeOrigPresent() uint64 {
+	return o.present & (offerBitAccount | offerBitSequence | offerBitTakerPays | offerBitTakerGets | offerBitBookDirectory | offerBitBookNode | offerBitOwnerNode | offerBitExpiration | offerBitDomainID | offerBitAdditionalBooks | offerBitFlags | offerBitLedgerIndex | offerBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (o *Offer) PreviousTxn() (string, uint32) {

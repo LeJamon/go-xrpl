@@ -67,6 +67,13 @@ type Entry interface {
 	// changed before deletion (sMD_ChangeOrig, present in both, differing).
 	EmitDeletePreviousFields(prev Entry, out map[string]any)
 
+	// AppendMetaFields appends, in canonical order, the receiver's fields that
+	// transaction metadata records in section. For MetaPreviousFields the
+	// receiver is the original image and only fields whose presence or value
+	// differs in cur are appended; cur is ignored for the other sections.
+	AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error)
+	changeOrigPresent() uint64
+
 	// PreviousTxn returns the PreviousTxnID (hex) and PreviousTxnLgrSeq
 	// threaded onto the AffectedNode itself, drawn from the receiver. Empty
 	// id / zero seq means the field is absent.

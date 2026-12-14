@@ -879,6 +879,111 @@ func (c *Check) EmitDeletePreviousFields(prev Entry, out map[string]any) {
 	c.EmitPreviousFields(prev, out)
 }
 
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (c *Check) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*Check)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
+	}
+	var err error
+	if c.present&checkBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&checkBitFlags == 0 || c.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), c.Flags)
+	}
+	if c.present&checkBitSourceTag != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.SourceTag == 0)) &&
+		(section != MetaPreviousFields || other.present&checkBitSourceTag == 0 || c.SourceTag != other.SourceTag) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x23), c.SourceTag)
+	}
+	if c.present&checkBitSequence != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.Sequence == 0)) &&
+		(section != MetaPreviousFields || other.present&checkBitSequence == 0 || c.Sequence != other.Sequence) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x24), c.Sequence)
+	}
+	if c.present&checkBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), c.PreviousTxnLgrSeq)
+	}
+	if c.present&checkBitExpiration != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.Expiration == 0)) &&
+		(section != MetaPreviousFields || other.present&checkBitExpiration == 0 || c.Expiration != other.Expiration) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2A), c.Expiration)
+	}
+	if c.present&checkBitDestinationTag != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.DestinationTag == 0)) &&
+		(section != MetaPreviousFields || other.present&checkBitDestinationTag == 0 || c.DestinationTag != other.DestinationTag) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2E), c.DestinationTag)
+	}
+	if c.present&checkBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(c.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&checkBitOwnerNode == 0 || c.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), c.OwnerNode); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&checkBitDestinationNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(c.DestinationNode))) &&
+		(section != MetaPreviousFields || other.present&checkBitDestinationNode == 0 || c.DestinationNode != other.DestinationNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x39), c.DestinationNode); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&checkBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), c.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&checkBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(c.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&checkBitLedgerIndex == 0 || c.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), c.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&checkBitInvoiceID != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(c.InvoiceID))) &&
+		(section != MetaPreviousFields || other.present&checkBitInvoiceID == 0 || c.InvoiceID != other.InvoiceID) {
+		if dst, err = appendHash(append(dst, 0x50, 0x11), c.InvoiceID, 32); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&checkBitSendMax != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(c.SendMax))) &&
+		(section != MetaPreviousFields || other.present&checkBitSendMax == 0 || !equalAmount(c.SendMax, other.SendMax)) {
+		if dst, err = appendAmount(append(dst, 0x69), c.SendMax); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&checkBitAccount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.Account == "")) &&
+		(section != MetaPreviousFields || other.present&checkBitAccount == 0 || c.Account != other.Account) {
+		if dst, err = appendAccountID(append(dst, 0x81), c.Account); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&checkBitDestination != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.Destination == "")) &&
+		(section != MetaPreviousFields || other.present&checkBitDestination == 0 || c.Destination != other.Destination) {
+		if dst, err = appendAccountID(append(dst, 0x83), c.Destination); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&checkBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&checkBitSponsor == 0 || c.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), c.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
+}
+
+func (c *Check) changeOrigPresent() uint64 {
+	return c.present & (checkBitAccount | checkBitDestination | checkBitSendMax | checkBitSequence | checkBitOwnerNode | checkBitDestinationNode | checkBitExpiration | checkBitInvoiceID | checkBitSourceTag | checkBitDestinationTag | checkBitFlags | checkBitLedgerIndex | checkBitSponsor)
+}
+
 // PreviousTxn returns the threading values from the receiver. Empty id /
 // zero seq mean the corresponding field is absent.
 func (c *Check) PreviousTxn() (string, uint32) {
