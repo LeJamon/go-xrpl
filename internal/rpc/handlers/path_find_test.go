@@ -8,6 +8,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
+	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/protocol"
@@ -102,19 +103,19 @@ type pathFindTestLedger struct {
 func (s *pathFindTestLedger) GetServerInfo() types.LedgerServerInfo { return s.info }
 func (s *pathFindTestLedger) GetValidatedLedgerAge() time.Duration  { return s.validatedAge }
 func (s *pathFindTestLedger) GetValidatedLedgerIndex() uint32       { return s.info.ValidatedLedgerSeq }
-func (s *pathFindTestLedger) IsStandalone() bool                   { return s.info.Standalone }
+func (s *pathFindTestLedger) IsStandalone() bool                    { return s.info.Standalone }
 func (s *pathFindTestLedger) GetClosedLedgerView() (types.LedgerStateView, error) {
 	return s.view, nil
 }
 func (s *pathFindTestLedger) GetLedgerViewBySeq(seq uint32) (types.LedgerStateView, types.LedgerReader, error) {
 	if seq != 7 {
-		return nil, nil, errors.New("ledger not found")
+		return nil, nil, svcerr.ErrLedgerNotFound
 	}
 	return s.view, s.reader, nil
 }
 func (s *pathFindTestLedger) GetLedgerViewByHash(hash [32]byte) (types.LedgerStateView, types.LedgerReader, error) {
 	if s.reader == nil || hash != s.reader.Hash() {
-		return nil, nil, errors.New("ledger not found")
+		return nil, nil, svcerr.ErrLedgerNotFound
 	}
 	return s.view, s.reader, nil
 }
@@ -172,6 +173,11 @@ func TestRipplePathFindExplicitHistoricalBypassesStaleDefaultGate(t *testing.T) 
 	_, rpcErr := (&ripplePathFindMethod{}).Handle(ctx, json.RawMessage(`{"ledger_index":7}`))
 	if rpcErr == nil || rpcErr.ErrorString != "srcActMissing" {
 		t.Fatalf("explicit historical error = %v, want srcActMissing after lookup", rpcErr)
+	}
+	_, rpcErr = (&ripplePathFindMethod{}).Handle(ctx, json.RawMessage(
+		`{"ledger_hash":"1111111111111111111111111111111111111111111111111111111111111111"}`))
+	if rpcErr == nil || rpcErr.ErrorString != "lgrNotFound" {
+		t.Fatalf("missing hash error = %v, want lgrNotFound", rpcErr)
 	}
 	if got := ctx.Services.ClientLoad().PathfindActive(); got != 0 {
 		t.Fatalf("pathfind admission leaked after validation error: %d", got)
