@@ -19,13 +19,17 @@ concurrency:
 jobs:
   lint:
     name: Lint
+    env:
+      LINT_ARGS: --config .golangci.yml
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
+      - run: echo "LINT_VERSION=$(<.golangci-version)" >> "$GITHUB_ENV"
       - uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.11.3
+          version: ${{ env.LINT_VERSION }}
+          args: ${{ env.LINT_ARGS }}
       # Tagged integration tests run against PostgreSQL below; keep the tagged
       # package in the static-analysis path as well.
       - name: Vet tag-gated postgres backend
@@ -37,7 +41,7 @@ jobs:
           EVIDENCE_LABEL: lint
           EVIDENCE_STATUS: ${{ job.status }}
           EVIDENCE_COMMAND: >-
-            golangci/golangci-lint-action@v8 version=v2.11.3;
+            golangci-lint run ${{ env.LINT_ARGS }} (version=${{ env.LINT_VERSION }});
             go vet -tags postgres ./storage/relationaldb/postgres/
         run: scripts/acceptance/final-evidence.sh producer
       - name: Upload producer evidence
@@ -52,22 +56,25 @@ jobs:
   # a successful run alongside the required checks.
   lint-advisory:
     name: Lint (advisory)
+    env:
+      LINT_ARGS: --config .golangci-warnings.yml
     runs-on: ubuntu-24.04
     continue-on-error: true
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
+      - run: echo "LINT_VERSION=$(<.golangci-version)" >> "$GITHUB_ENV"
       - uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.11.3
-          args: --config .golangci-warnings.yml
+          version: ${{ env.LINT_VERSION }}
+          args: ${{ env.LINT_ARGS }}
       - name: Record producer evidence
         if: always()
         env:
           EVIDENCE_DIR: ${{ runner.temp }}/issue-1908-producer-lint-advisory
           EVIDENCE_LABEL: lint-advisory
           EVIDENCE_STATUS: ${{ job.status }}
-          EVIDENCE_COMMAND: golangci/golangci-lint-action@v8 version=v2.11.3 args=--config .golangci-warnings.yml
+          EVIDENCE_COMMAND: golangci-lint run ${{ env.LINT_ARGS }} (version=${{ env.LINT_VERSION }})
         run: scripts/acceptance/final-evidence.sh producer
       - name: Upload producer evidence
         if: always()

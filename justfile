@@ -8,7 +8,7 @@ export PKG_CONFIG_PATH := mpt_pkgconfig + if extra_pkgconfig == "" { "" } else {
 export GOCACHE := absolute_path(env_var_or_default("GOXRPL_MPT_CRYPTO_GOCACHE", mpt_pkgconfig / "go-build-cache"))
 export CGO_ENABLED := env_var_or_default("CGO_ENABLED", "1")
 
-golangci_version := "v2.11.3"
+golangci_version := trim(read(".golangci-version"))
 
 # List all recipes.
 default:
@@ -138,23 +138,22 @@ fuzz-corpus *pkgs:
 vet:
     go vet -stdmethods=false ./...
 
-# Run the lint configuration CI gates merges on (auto-installs the pinned version).
-lint:
-    @command -v golangci-lint >/dev/null 2>&1 || go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{golangci_version}}
-    golangci-lint run --config .golangci.yml
+_lint config *options:
+    GOTOOLCHAIN="go$(awk '$1 == "go" {print $2; exit}' go.mod)" \
+        go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{golangci_version}} \
+        run --config {{quote(config)}} {{options}}
+
+# Run the lint configuration CI gates merges on.
+lint: (_lint ".golangci.yml")
 
 # Run the broader advisory lint configuration used in release evidence.
-lint-advisory:
-    @command -v golangci-lint >/dev/null 2>&1 || go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{golangci_version}}
-    golangci-lint run --config .golangci-warnings.yml
+lint-advisory: (_lint ".golangci-warnings.yml")
 
 # Report changes to the public packages' exported API since a base ref.
 api-diff base="origin/main":
     ./scripts/apidiff.sh {{quote(base)}}
 
-lint-fix: 
-    @command -v golangci-lint >/dev/null 2>&1 || go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{golangci_version}} 
-    golangci-lint run --fix --config .golangci.yml
+lint-fix: (_lint ".golangci.yml" "--fix")
 
 # gofmt -w the entire module.
 fmt:
