@@ -1333,16 +1333,16 @@ type FastSyncMetrics struct {
 	ReplayPipelineApplyUs                uint64
 	ReplayPipelinePersistUs              uint64
 	ReplayPipelineWindow                 uint32
+	ReplayPipelinePreparedLimit          uint32
 	ReplayPipelineDepth                  uint32
 	ReplayPipelineReadyDepth             uint32
-	ReplayPipelineHeadSeq                uint32
-	ReplayPipelineTargetSeq              uint32
-	ReplayPipelinePreparedLimit          uint32
 	ReplayPipelinePivotSeq               uint32
 	ReplayPipelinePreparedTailSeq        uint32
 	ReplayPipelineTrustedHeadSeq         uint32
 	ReplayPipelineGeneration             uint64
 	ReplayPipelinePivotStateNodesPerSec  uint64
+	ReplayPipelineHeadSeq                uint32
+	ReplayPipelineTargetSeq              uint32
 	ReplayPipelineHeadBlockedUs          uint64
 }
 
