@@ -41,6 +41,27 @@ secp256k1 shim transitively; `CGO_ENABLED=0 go build ./cmd/goxrpl` is
 unsupported. The `check-native` recipe fails early when CGO or the required
 pkg-config metadata is missing.
 
+### Toolchain and native profiles
+
+The `go` directive in [go.mod](https://github.com/LeJamon/go-xrpl/blob/main/go.mod) sets the minimum Go version for
+source builds. CI exercises that version. The [Dockerfile](https://github.com/LeJamon/go-xrpl/blob/main/Dockerfile)
+pins the release compiler and Alpine builder by tag and multi-platform
+digest. It disables automatic Go toolchain switching. When updating the
+builder, update the tag and digest together and check the `Go version` line
+in the image's `goxrpl version` output. The consensus smoke job saves that
+output in `goxrpl-version.txt`.
+
+CI builds the native backend on Ubuntu and macOS. The container uses
+Alpine with musl and links the daemon statically. Each build uses Conan's
+detected build and host profiles, with the host C++ standard set to C++23.
+The lockfile pins recipe revisions. The compiler, C++ runtime, architecture
+and OS still determine which native packages the build can reuse.
+
+The standard profile builds static, position-independent MPT code with
+upstream tests enabled. Run `just test-mpt-crypto` to execute those tests
+and the Go bridge checks. Run `just build` for the daemon and its startup
+check.
+
 ## Running
 
 ```bash

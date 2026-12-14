@@ -1,5 +1,8 @@
 # NFT invariant page reuse
 
+> The Go 1.24.4 commands date from [revision `21b29e5a9`](https://github.com/LeJamon/go-xrpl/tree/21b29e5a901c6416841f2a64a4fca142401b2da4).
+> Use that checkout when reproducing this report.
+
 `checkValidNFTokenPage` retains the initial successful before/after parses for
 one entry and reuses them for the lost-link check. It does not cache decoded
 pages across entries or transactions. Parse errors, validation order, the

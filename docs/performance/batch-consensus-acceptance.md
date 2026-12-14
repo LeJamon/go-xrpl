@@ -1,5 +1,8 @@
 # Batch consensus acceptance
 
+> The Go 1.24.4 commands date from [revision `79f7c4737`](https://github.com/LeJamon/go-xrpl/tree/79f7c47372d9eab29d05230a38eea9fcb577bbce).
+> Use that checkout when reproducing this report.
+
 Consensus now applies its freshly parsed transaction set through an explicitly
 owned path. Other callers retain defensive reconstruction. Reuse requires the
 stored raw bytes, current fields and transaction hash to match; stale inputs

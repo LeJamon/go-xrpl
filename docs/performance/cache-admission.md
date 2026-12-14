@@ -1,5 +1,8 @@
 # Foreground and peer cache admission
 
+> The Go 1.24.4 commands date from [revision `620aabe3c`](https://github.com/LeJamon/go-xrpl/tree/620aabe3c7b385d87cf7ed7a51cefcd14e5118f4).
+> Use that checkout when reproducing this report.
+
 Issue #2075 protects useful foreground records from peer scans while retaining a
 bounded cache for repeated peer requests. The allocation and admission policies
 are described in [Operating the node](../operating.md#resources-and-acquisition).
