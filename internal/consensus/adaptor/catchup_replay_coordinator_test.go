@@ -137,7 +137,19 @@ func TestCatchupCoordinatorShutdownDuringReplayHandoff(t *testing.T) {
 	require.NotNil(t, first)
 	require.NoError(t, first.GotBase([]message.LedgerNode{{NodeData: links[0].response.LedgerHeader}, {NodeData: []byte{1}}}))
 	done := make(chan struct{})
-	go func() { defer close(done); c.completeInboundLedger(first) }()
+	go func() {
+		defer close(done)
+		c.completeInboundLedger(first)
+		// Direct-drive replay has no router loop to resume a yielded batch.
+		for !c.stoppedForShutdown() {
+			select {
+			case <-c.replay.drainWake:
+				c.replay.drain()
+			default:
+				return
+			}
+		}
+	}()
 	select {
 	case <-entered:
 	case <-time.After(progressTimeout):
