@@ -39,7 +39,7 @@ func newReplayReplacementRetirementAcquisition(
 	t.Helper()
 	family := &replayReplacementRetirementFamily{}
 	acquisition := inbound.New(hash, seq, 7, c.logger, inbound.WithFamily(family))
-	c.fetchTracker.Track(acquisition)
+	c.registry.Track(acquisition)
 	return acquisition, family
 }
 
@@ -81,9 +81,9 @@ func TestStandardReplayBaseRetiresObsoleteReplacementAfterStoredAdvance(t *testi
 				peerID:      7,
 				acquisition: replacementAcquisition,
 			}
-			c.standardReplay = standardReplayPipeline{
+			c.replay.replaySession = replaySession{
 				generation:  generation,
-				phase:       standardReplayPivotReady,
+				phase:       syncPivotReady,
 				pivotSeq:    base.Sequence(),
 				pivotHash:   base.Hash(),
 				anchorSeq:   base.Sequence(),
@@ -99,28 +99,28 @@ func TestStandardReplayBaseRetiresObsoleteReplacementAfterStoredAdvance(t *testi
 			if tc.matchingStep {
 				stepHash = replacement.hash
 			}
-			c.consensusRecovery = consensusRecovery{targetHash: links[3].hash, stepHash: stepHash}
+			c.recovery.consensus = consensusRecovery{targetHash: links[3].hash, stepHash: stepHash}
 			c.acquisitionMu.Lock()
-			identity := c.standardReplayIdentityLocked()
+			identity := c.replay.identityLocked()
 			c.acquisitionMu.Unlock()
 
 			// No peer is available and no suffix is ready; the only progress comes
 			// from the complete locally stored prefix.
-			_, connected := c.resolveAcquisitionPeer(replacement.seq, replacement.hash, replacement.peerID)
+			_, connected := c.admission.resolveAcquisitionPeer(replacement.seq, replacement.hash, replacement.peerID)
 			require.False(t, connected)
-			_, updated, current := c.standardReplayBase(f.svc, base, links[3].seq, links[3].hash)
+			_, updated, current := c.replay.base(f.svc, base, links[3].seq, links[3].hash)
 			require.True(t, current)
 			require.Equal(t, identity.generation, updated.generation)
 			require.Equal(t, links[2].seq, updated.anchorSeq)
 			require.Equal(t, links[2].hash, updated.anchorHash)
-			require.Same(t, buffered, c.standardReplay.entries[buffered.seq])
-			require.Nil(t, c.standardReplay.replacement)
-			require.Nil(t, c.fetchTracker.Find(replacement.hash))
+			require.Same(t, buffered, c.replay.entries[buffered.seq])
+			require.Nil(t, c.replay.replacement)
+			require.Nil(t, c.registry.Find(replacement.hash))
 			require.Equal(t, uint32(1), retirementFamily.retired.Load())
 			if tc.matchingStep {
-				assert.Zero(t, c.consensusRecovery.stepHash)
+				assert.Zero(t, c.recovery.consensus.stepHash)
 			} else {
-				assert.Equal(t, stepHash, c.consensusRecovery.stepHash)
+				assert.Equal(t, stepHash, c.recovery.consensus.stepHash)
 			}
 			assert.Zero(t, c.FastSyncMetrics().ReplayPipelineReadyDepth)
 			assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
@@ -161,25 +161,25 @@ func TestRetryStandardReplayReplacementRetiresObsoleteBeforeRetryGates(t *testin
 			if tc.retryAt {
 				replacement.retryAt = now.Add(time.Hour)
 			}
-			c.standardReplay = standardReplayPipeline{
+			c.replay.replaySession = replaySession{
 				generation:  7,
-				phase:       standardReplayAcquiringPivot,
+				phase:       syncAcquiringPivot,
 				anchorSeq:   seq,
 				anchorHash:  hash,
 				targetSeq:   seq,
 				targetHash:  hash,
 				replacement: replacement,
 			}
-			c.consensusRecovery.stepHash = hash
-			_, connected := c.resolveAcquisitionPeer(replacement.seq, replacement.hash, replacement.peerID)
+			c.recovery.consensus.stepHash = hash
+			_, connected := c.admission.resolveAcquisitionPeer(replacement.seq, replacement.hash, replacement.peerID)
 			require.False(t, connected)
 
-			c.retryStandardReplayReplacement(now)
+			c.recovery.retryReplacement(now)
 
-			assert.Nil(t, c.standardReplay.replacement)
-			assert.Zero(t, c.consensusRecovery.stepHash)
+			assert.Nil(t, c.replay.replacement)
+			assert.Zero(t, c.recovery.consensus.stepHash)
 			if tc.tracked {
-				assert.Nil(t, c.fetchTracker.Find(hash))
+				assert.Nil(t, c.registry.Find(hash))
 				assert.Equal(t, uint32(1), retirementFamily.retired.Load())
 			}
 			assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
@@ -200,20 +200,20 @@ func TestRetryStandardReplayReplacementWaitsForReplayCommitBeforeRetirement(t *t
 		hash:        hash,
 		acquisition: acquisition,
 	}
-	c.standardReplay = standardReplayPipeline{
+	c.replay.replaySession = replaySession{
 		generation:  9,
-		phase:       standardReplayAcquiringPivot,
+		phase:       syncAcquiringPivot,
 		anchorSeq:   seq,
 		anchorHash:  hash,
 		replacement: replacement,
 	}
-	c.consensusRecovery.stepHash = hash
+	c.recovery.consensus.stepHash = hash
 
 	done := make(chan struct{})
 	func() {
 		defer c.holdCommit()()
 		go func() {
-			c.retryStandardReplayReplacement(time.Now())
+			c.recovery.retryReplacement(time.Now())
 			close(done)
 		}()
 		select {
@@ -222,7 +222,7 @@ func TestRetryStandardReplayReplacementWaitsForReplayCommitBeforeRetirement(t *t
 		case <-time.After(50 * time.Millisecond):
 		}
 		c.acquisitionMu.Lock()
-		assert.Same(t, replacement, c.standardReplay.replacement)
+		assert.Same(t, replacement, c.replay.replacement)
 		c.acquisitionMu.Unlock()
 		assert.Zero(t, retirementFamily.retired.Load())
 	}()
@@ -232,7 +232,7 @@ func TestRetryStandardReplayReplacementWaitsForReplayCommitBeforeRetirement(t *t
 	case <-time.After(progressTimeout):
 		t.Fatal("replacement retry did not finish after replay commit release")
 	}
-	assert.Nil(t, c.standardReplay.replacement)
+	assert.Nil(t, c.replay.replacement)
 	assert.Equal(t, uint32(1), retirementFamily.retired.Load())
 }
 
@@ -250,19 +250,19 @@ func TestReplayReplacementLateCallbacksCannotRetireFreshSameHashAcquisition(t *t
 		hash:        hash,
 		acquisition: oldAcquisition,
 	}
-	c.standardReplay = standardReplayPipeline{
+	c.replay.replaySession = replaySession{
 		generation:  1,
-		phase:       standardReplayPivotReady,
+		phase:       syncPivotReady,
 		anchorSeq:   seq,
 		anchorHash:  hash,
 		targetSeq:   seq,
 		targetHash:  hash,
 		replacement: oldReplacement,
 	}
-	oldIdentity := c.standardReplayIdentityLocked()
-	c.retryStandardReplayReplacement(time.Now())
-	require.Nil(t, c.standardReplay.replacement)
-	c.retryStandardReplayReplacement(time.Now())
+	oldIdentity := c.replay.identityLocked()
+	c.recovery.retryReplacement(time.Now())
+	require.Nil(t, c.replay.replacement)
+	c.recovery.retryReplacement(time.Now())
 	require.Equal(t, uint32(1), oldFamily.retired.Load())
 
 	newAcquisition, newFamily := newReplayReplacementRetirementAcquisition(t, c, seq, hash)
@@ -272,22 +272,22 @@ func TestReplayReplacementLateCallbacksCannotRetireFreshSameHashAcquisition(t *t
 		hash:        hash,
 		acquisition: newAcquisition,
 	}
-	c.standardReplay.generation = 2
-	c.standardReplay.anchorSeq, c.standardReplay.anchorHash = base.Sequence(), base.Hash()
-	c.standardReplay.replacement = newReplacement
-	c.consensusRecovery = consensusRecovery{targetHash: hash, stepHash: hash}
-	currentIdentity := c.standardReplayIdentityLocked()
+	c.replay.generation = 2
+	c.replay.anchorSeq, c.replay.anchorHash = base.Sequence(), base.Hash()
+	c.replay.replacement = newReplacement
+	c.recovery.consensus = consensusRecovery{targetHash: hash, stepHash: hash}
+	currentIdentity := c.replay.identityLocked()
 
-	_, current := c.cancelStandardReplayPipelineIdentity(oldIdentity, "late_stale_cancellation")
+	_, current := c.replay.cancelIfCurrent(oldIdentity, "late_stale_cancellation")
 	require.False(t, current)
-	require.False(t, c.failStandardReplayReplacement(oldAcquisition, errors.New("late failure")))
-	require.False(t, c.completeStandardReplayReplacement(oldAcquisition, nil, nil))
+	require.False(t, c.recovery.failReplacement(oldAcquisition, errors.New("late failure")))
+	require.False(t, c.recovery.completeReplacement(oldAcquisition, nil, nil))
 	c.failInboundAcquisition(oldAcquisition)
 
-	assert.Equal(t, currentIdentity, c.standardReplayIdentityLocked())
-	assert.Same(t, newAcquisition, c.fetchTracker.Find(hash))
-	assert.Same(t, newReplacement, c.standardReplay.replacement)
-	assert.Equal(t, hash, c.consensusRecovery.stepHash)
+	assert.Equal(t, currentIdentity, c.replay.identityLocked())
+	assert.Same(t, newAcquisition, c.registry.Find(hash))
+	assert.Same(t, newReplacement, c.replay.replacement)
+	assert.Equal(t, hash, c.recovery.consensus.stepHash)
 	assert.Equal(t, uint32(1), oldFamily.retired.Load())
 	assert.Zero(t, newFamily.retired.Load())
 }

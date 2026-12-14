@@ -64,7 +64,7 @@ func TestRouter_FarCompletionStoresAndRetargets(t *testing.T) {
 
 	// Completion stores the fetched ledger without moving the service frontier.
 	il := completedCatchUpAcquisition(t, closedSeq+10)
-	r.catchupReplay.fetchTracker.Track(il)
+	r.catchupReplay.registry.Track(il)
 	r.catchupReplay.completeInboundLedger(il)
 
 	require.Equal(t, closedSeq, svc.GetClosedLedgerIndex())
@@ -87,7 +87,7 @@ func TestRouter_NoRetargetWhenCaughtUp(t *testing.T) {
 	r.catchupReplay.recordCatchupTarget(tipSeq, [32]byte{0x9A}, 7)
 
 	il := completedCatchUpAcquisition(t, tipSeq)
-	r.catchupReplay.fetchTracker.Track(il)
+	r.catchupReplay.registry.Track(il)
 	r.catchupReplay.completeInboundLedger(il)
 
 	require.Equal(t, closedSeq, svc.GetClosedLedgerIndex())
@@ -143,7 +143,7 @@ func TestRouter_InitialConsensusAcquisitionStagesClosedLedger(t *testing.T) {
 	require.NotNil(t, closed)
 	tipSeq := svc.GetClosedLedgerIndex() + 1
 	il := completedCatchUpAcquisition(t, tipSeq)
-	r.catchupReplay.fetchTracker.Track(il)
+	r.catchupReplay.registry.Track(il)
 
 	r.catchupReplay.completeInboundLedger(il)
 

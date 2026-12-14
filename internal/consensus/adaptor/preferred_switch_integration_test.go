@@ -87,7 +87,7 @@ func TestSlowInitialAcquisitionWaitsForCurrentConsensusSwitch(t *testing.T) {
 		CloseTime:           now.Add(-7*time.Minute + time.Second),
 		CloseTimeResolution: 10,
 	})
-	router.catchupReplay.fetchTracker.Track(stale)
+	router.catchupReplay.registry.Track(stale)
 	a.UpdatePeerLCL(1, consensus.LedgerID(stale.Hash()))
 	a.UpdatePeerLCL(2, consensus.LedgerID(stale.Hash()))
 	engine.TimerEntry()
@@ -111,7 +111,7 @@ func TestSlowInitialAcquisitionWaitsForCurrentConsensusSwitch(t *testing.T) {
 		CloseTime:           now,
 		CloseTimeResolution: 10,
 	})
-	router.catchupReplay.fetchTracker.Track(fresh)
+	router.catchupReplay.registry.Track(fresh)
 	a.UpdatePeerLCL(1, consensus.LedgerID(fresh.Hash()))
 	a.UpdatePeerLCL(2, consensus.LedgerID(fresh.Hash()))
 	engine.TimerEntry()
@@ -188,7 +188,7 @@ func TestAcquiredValidatedTipSurvivesRecoveryTimerTick(t *testing.T) {
 	}, false))
 
 	router := NewRouter(engine, a, nil)
-	router.catchupReplay.consensusRecovery = consensusRecovery{
+	router.catchupReplay.recovery.consensus = consensusRecovery{
 		targetHash: targetHeader.Hash,
 		stepHash:   targetHeader.Hash,
 	}
@@ -263,7 +263,7 @@ func TestSupersededValidatedCompletionDoesNotOverrideRecoveryTarget(t *testing.T
 
 	newerPreferred := [32]byte{0xB8}
 	router := NewRouter(engine, a, nil)
-	router.catchupReplay.consensusRecovery = consensusRecovery{
+	router.catchupReplay.recovery.consensus = consensusRecovery{
 		targetHash: newerPreferred,
 		stepHash:   newerPreferred,
 	}
@@ -279,7 +279,7 @@ func TestSupersededValidatedCompletionDoesNotOverrideRecoveryTarget(t *testing.T
 	require.NotEqual(t, consensus.ModeSwitchedLedger, engine.Mode())
 	require.Equal(t, uint64(1), router.FastSyncMetrics().ObsoleteAcquisitionCompleted)
 	router.catchupReplay.acquisitionMu.Lock()
-	require.Equal(t, newerPreferred, router.catchupReplay.consensusRecovery.targetHash)
+	require.Equal(t, newerPreferred, router.catchupReplay.recovery.consensus.targetHash)
 	router.catchupReplay.acquisitionMu.Unlock()
 	stored, err := svc.GetLedgerByHash(targetHeader.Hash)
 	require.NoError(t, err)

@@ -69,7 +69,7 @@ func TestReplayReplacementRejectsIncompleteOrInvalidLocalCandidate(t *testing.T)
 	clear(fetches)
 	mu.Unlock()
 	c := f.router.catchupReplay
-	_, _, _, err = c.localReplayReplacementCandidate(h.LedgerIndex, h.Hash)
+	_, _, _, err = c.recovery.localReplayReplacementCandidate(h.LedgerIndex, h.Hash)
 	require.NoError(t, err)
 	mu.Lock()
 	var missingHash [32]byte
@@ -87,13 +87,13 @@ func TestReplayReplacementRejectsIncompleteOrInvalidLocalCandidate(t *testing.T)
 	require.NotNil(t, held)
 	require.False(t, f.svc.HasCompleteLedgerHash(h.LedgerIndex, h.Hash))
 
-	_, _, _, err = c.localReplayReplacementCandidate(h.LedgerIndex, h.Hash)
+	_, _, _, err = c.recovery.localReplayReplacementCandidate(h.LedgerIndex, h.Hash)
 	assert.Error(t, err)
-	assert.False(t, c.locallySatisfiesLedger(h.LedgerIndex, h.Hash))
-	_, _, _, err = c.localReplayReplacementCandidate(h.LedgerIndex+1, h.Hash)
+	assert.False(t, c.recovery.locallySatisfiesLedger(h.LedgerIndex, h.Hash))
+	_, _, _, err = c.recovery.localReplayReplacementCandidate(h.LedgerIndex+1, h.Hash)
 	assert.Error(t, err)
 	wrongHash := h.Hash
 	wrongHash[0]++
-	_, _, _, err = c.localReplayReplacementCandidate(h.LedgerIndex, wrongHash)
+	_, _, _, err = c.recovery.localReplayReplacementCandidate(h.LedgerIndex, wrongHash)
 	assert.Error(t, err)
 }

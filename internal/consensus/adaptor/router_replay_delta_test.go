@@ -334,6 +334,19 @@ func makeRouter(t *testing.T) (*Router, *Adaptor, *recordingSender, *service.Ser
 	return r, a, rs, svc
 }
 
+func newReplayParent(t *testing.T) (*routerFixture, *ledger.Ledger) {
+	t.Helper()
+	f := newRouterFixture(t, withReplaySupport())
+	parent := f.svc.GetClosedLedger()
+	require.NotNil(t, parent)
+	return f, parent
+}
+
+func deliverReplayDelta(t *testing.T, r *Router, peer peermanagement.PeerID, resp *message.ReplayDeltaResponse) {
+	t.Helper()
+	r.handleMessage(&peermanagement.InboundMessage{PeerID: peer, Type: message.TypeReplayDeltaResponse, Payload: encodePayload(t, resp)})
+}
+
 func replayDeltaRequest(peer uint64, hash [32]byte) netCall {
 	return netCall{method: "RequestReplayDelta", peer: peer, hash: hash}
 }
@@ -342,9 +355,7 @@ func replayDeltaRequest(peer uint64, hash [32]byte) netCall {
 // available the router issues mtREPLAY_DELTA_REQUEST instead of the
 // legacy mtGET_LEDGER.
 func TestRouter_PrefersReplayDelta(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	parent := f.svc.GetClosedLedger()
-	require.NotNil(t, parent)
+	f, parent := newReplayParent(t)
 
 	target := [32]byte{0xAB}
 	f.router.catchupReplay.startLedgerAcquisition(parent.Sequence()+1, target, 7)
@@ -354,8 +365,8 @@ func TestRouter_PrefersReplayDelta(t *testing.T) {
 	assert.Equal(t, uint64(7), calls[0].peer)
 	assert.Equal(t, target, calls[0].hash)
 	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"), "legacy path must not run when replay-delta succeeds at issue")
-	assert.True(t, f.router.catchupReplay.replayer.Has(target), "coordinator must hold an in-flight acquisition for the target hash")
-	assert.Equal(t, 1, f.router.catchupReplay.replayer.Count())
+	assert.True(t, f.router.catchupReplay.registry.deltas.Has(target), "coordinator must hold an in-flight acquisition for the target hash")
+	assert.Equal(t, 1, f.router.catchupReplay.registry.deltas.Count())
 }
 
 // TestRouter_NoParent_FallsBackToLegacy verifies the fallback when the
@@ -374,8 +385,8 @@ func TestRouter_NoParent_FallsBackToLegacy(t *testing.T) {
 	assert.Equal(t, uint32(99999), calls[0].seq)
 	assert.Equal(t, target, calls[0].hash)
 	assert.Equal(t, uint64(7), calls[0].peer)
-	assert.NotNil(t, f.router.catchupReplay.fetchTracker.Find(target))
-	assert.Equal(t, 0, f.router.catchupReplay.replayer.Count(), "no replay-delta acquisition when no parent is available")
+	assert.NotNil(t, f.router.catchupReplay.registry.Find(target))
+	assert.Equal(t, 0, f.router.catchupReplay.registry.deltas.Count(), "no replay-delta acquisition when no parent is available")
 }
 
 func TestRouter_PeerDoesNotSupportReplay_UsesStandardTransactionReplay(t *testing.T) {
@@ -391,8 +402,8 @@ func TestRouter_PeerDoesNotSupportReplay_UsesStandardTransactionReplay(t *testin
 	require.Len(t, calls, 1, "legacy fallback must run")
 	assert.Equal(t, target, calls[0].hash)
 	assert.Equal(t, uint64(11), calls[0].peer)
-	assert.Equal(t, 0, f.router.catchupReplay.replayer.Count(), "replay-delta must not be armed")
-	il := f.router.catchupReplay.fetchTracker.Find(target)
+	assert.Equal(t, 0, f.router.catchupReplay.registry.deltas.Count(), "replay-delta must not be armed")
+	il := f.router.catchupReplay.registry.Find(target)
 	require.NotNil(t, il, "standard acquisition must be armed")
 	assert.True(t, il.TransactionOnly(), "held parent must select the tx-only standard fast path")
 }
@@ -401,7 +412,7 @@ func TestRouter_StandardTransactionReplay_EmptySuccessor(t *testing.T) {
 	f := newRouterFixture(t, withHeaderRequests())
 	resp, targetHash, targetSeq := buildEmptyClosedSuccessorResponse(t, f.svc)
 	f.router.catchupReplay.startLedgerAcquisition(targetSeq, targetHash, 11)
-	il := f.router.catchupReplay.fetchTracker.Find(targetHash)
+	il := f.router.catchupReplay.registry.Find(targetHash)
 	require.NotNil(t, il)
 	require.True(t, il.TransactionOnly())
 
@@ -415,8 +426,8 @@ func TestRouter_StandardTransactionReplay_EmptySuccessor(t *testing.T) {
 	require.True(t, il.IsComplete())
 	f.router.catchupReplay.completeInboundLedger(il)
 
-	require.Nil(t, f.router.catchupReplay.fetchTracker.Find(targetHash))
-	require.Zero(t, f.router.catchupReplay.replayer.Count())
+	require.Nil(t, f.router.catchupReplay.registry.Find(targetHash))
+	require.Zero(t, f.router.catchupReplay.registry.deltas.Count())
 	held, err := f.svc.GetLedgerByHash(targetHash)
 	require.NoError(t, err)
 	require.NotNil(t, held, "verified standard transaction replay must be stored")
@@ -441,18 +452,11 @@ func TestRouter_ReplayDeltaResponse_Routed(t *testing.T) {
 
 	// Arm an acquisition for the same hash.
 	parent := f.svc.GetClosedLedger()
-	require.NoError(t, f.router.catchupReplay.startReplayDeltaAcquisition(seq, expectedHash, 7, parent))
+	require.NoError(t, f.router.catchupReplay.admission.startReplayDeltaAcquisition(seq, expectedHash, 7, parent))
 
-	payload, err := message.Encode(resp)
-	require.NoError(t, err)
+	deliverReplayDelta(t, f.router, 7, resp)
 
-	f.router.handleMessage(&peermanagement.InboundMessage{
-		PeerID:  7,
-		Type:    message.TypeReplayDeltaResponse,
-		Payload: payload,
-	})
-
-	assert.Equal(t, 0, f.router.catchupReplay.replayer.Count(), "successful storage must clear the active acquisition")
+	assert.Equal(t, 0, f.router.catchupReplay.registry.deltas.Count(), "successful storage must clear the active acquisition")
 	stored, err := f.svc.GetLedgerByHash(expectedHash)
 	require.NoError(t, err)
 	assert.Equal(t, seq, stored.Sequence())
@@ -467,7 +471,7 @@ func TestRouter_FallsBackToLegacyOnReplayFailure(t *testing.T) {
 	f := newRouterFixture(t, withReplaySupport())
 	parent := f.svc.GetClosedLedger()
 	target := [32]byte{0xAB}
-	require.NoError(t, f.router.catchupReplay.startReplayDeltaAcquisition(parent.Sequence()+1, target, 7, parent))
+	require.NoError(t, f.router.catchupReplay.admission.startReplayDeltaAcquisition(parent.Sequence()+1, target, 7, parent))
 
 	// Cook a response that matches the active hash but carries a
 	// peer-signaled error. The verifier rejects it and the router
@@ -476,19 +480,12 @@ func TestRouter_FallsBackToLegacyOnReplayFailure(t *testing.T) {
 		LedgerHash: target[:],
 		Error:      message.ReplyErrorNoLedger,
 	}
-	payload, err := message.Encode(bad)
-	require.NoError(t, err)
+	deliverReplayDelta(t, f.router, 7, bad)
 
-	f.router.handleMessage(&peermanagement.InboundMessage{
-		PeerID:  7,
-		Type:    message.TypeReplayDeltaResponse,
-		Payload: payload,
-	})
-
-	assert.Equal(t, 0, f.router.catchupReplay.replayer.Count(), "failed verification must clear the replay state")
+	assert.Equal(t, 0, f.router.catchupReplay.registry.deltas.Count(), "failed verification must clear the replay state")
 	require.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 1, "router must fall back to the legacy path")
 	assert.Equal(t, target, f.net.calls("RequestLedgerBaseFromPeer")[0].hash)
-	assert.NotNil(t, f.router.catchupReplay.fetchTracker.Find(target))
+	assert.NotNil(t, f.router.catchupReplay.registry.Find(target))
 }
 
 // TestRouter_MaintenanceTick_TimeoutFallback verifies that a stalled
@@ -502,17 +499,17 @@ func TestRouter_MaintenanceTick_TimeoutFallback(t *testing.T) {
 	// without wall-clock waits. Must be set before startReplayDeltaAcquisition
 	// so the new ReplayDelta adopts it as its time source.
 	clock := inboundtest.NewFakeClock(time.Now())
-	f.router.catchupReplay.replayer.SetClock(clock)
+	f.router.catchupReplay.registry.deltas.SetClock(clock)
 
 	target := [32]byte{0xAB}
-	require.NoError(t, f.router.catchupReplay.startReplayDeltaAcquisition(parent.Sequence()+1, target, 7, parent))
+	require.NoError(t, f.router.catchupReplay.admission.startReplayDeltaAcquisition(parent.Sequence()+1, target, 7, parent))
 
 	// Advance the fake past replayDeltaTimeout (~30s); IsTimedOut reads the
 	// same clock via the injected dependency.
 	clock.Advance(time.Hour)
 
 	f.router.maintenanceTick()
-	assert.Equal(t, 0, f.router.catchupReplay.replayer.Count(), "tick must clear the timed-out acquisition")
+	assert.Equal(t, 0, f.router.catchupReplay.registry.deltas.Count(), "tick must clear the timed-out acquisition")
 	require.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 1, "tick must re-issue via the legacy path")
 }
 
@@ -525,8 +522,6 @@ func TestRouter_MaintenanceTick_TimeoutFallback(t *testing.T) {
 // invariant.
 func TestRouter_ReplayDeltaApplyStoresDerivedLedger(t *testing.T) {
 	f := newRouterFixture(t, withReplaySupport())
-	parent := f.svc.GetClosedLedger()
-	require.NotNil(t, parent)
 
 	// Build a genesis successor at seq 2 — there's no skip-list update
 	// for prevIndex=1 (genesis ledger), so the state map root would be
@@ -536,22 +531,16 @@ func TestRouter_ReplayDeltaApplyStoresDerivedLedger(t *testing.T) {
 	require.NoError(t, err)
 
 	resp, expectedHash, seq := buildEmptyClosedSuccessorResponse(t, f.svc)
-	parent = f.svc.GetClosedLedger()
+	parent := f.svc.GetClosedLedger()
+	require.NotNil(t, parent)
 	parentState, err := parent.StateMapHash()
 	require.NoError(t, err)
 
-	require.NoError(t, f.router.catchupReplay.startReplayDeltaAcquisition(seq, expectedHash, 7, parent))
+	require.NoError(t, f.router.catchupReplay.admission.startReplayDeltaAcquisition(seq, expectedHash, 7, parent))
 
-	payload, err := message.Encode(resp)
-	require.NoError(t, err)
+	deliverReplayDelta(t, f.router, 7, resp)
 
-	f.router.handleMessage(&peermanagement.InboundMessage{
-		PeerID:  7,
-		Type:    message.TypeReplayDeltaResponse,
-		Payload: payload,
-	})
-
-	require.Equal(t, 0, f.router.catchupReplay.replayer.Count(), "successful storage must clear the active acquisition")
+	require.Equal(t, 0, f.router.catchupReplay.registry.deltas.Count(), "successful storage must clear the active acquisition")
 	stored, err := f.svc.GetLedgerByHash(expectedHash)
 	require.NoError(t, err)
 	closedState, err := stored.StateMapHash()
@@ -561,9 +550,7 @@ func TestRouter_ReplayDeltaApplyStoresDerivedLedger(t *testing.T) {
 }
 
 func TestRouter_ReplayDeltaApply_StateMismatchBlocksRecovery(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	parent := f.svc.GetClosedLedger()
-	require.NotNil(t, parent)
+	f, parent := newReplayParent(t)
 
 	// Build a real Close-derived empty-tx response, then tamper with
 	// AccountHash and re-derive the byte-level header hash so
@@ -579,21 +566,14 @@ func TestRouter_ReplayDeltaApply_StateMismatchBlocksRecovery(t *testing.T) {
 	resp.LedgerHash = tampered[:]
 	resp.LedgerHeader = hdrBytes
 
-	require.NoError(t, f.router.catchupReplay.startReplayDeltaAcquisition(parent.Sequence()+1, tampered, 7, parent))
+	require.NoError(t, f.router.catchupReplay.admission.startReplayDeltaAcquisition(parent.Sequence()+1, tampered, 7, parent))
 
-	payload, err := message.Encode(resp)
-	require.NoError(t, err)
+	deliverReplayDelta(t, f.router, 7, resp)
 
-	f.router.handleMessage(&peermanagement.InboundMessage{
-		PeerID:  7,
-		Type:    message.TypeReplayDeltaResponse,
-		Payload: payload,
-	})
-
-	assert.Equal(t, 0, f.router.catchupReplay.replayer.Count(),
+	assert.Equal(t, 0, f.router.catchupReplay.registry.deltas.Count(),
 		"failed Apply must clear the replay state")
 	require.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
-	require.Nil(t, f.router.catchupReplay.fetchTracker.Find(tampered))
+	require.Nil(t, f.router.catchupReplay.registry.Find(tampered))
 	require.True(t, f.svc.ReplayBlocked())
 	require.Same(t, parent, f.svc.GetClosedLedger())
 	f.router.catchupReplay.armConsensusCatchup()
@@ -622,25 +602,19 @@ func TestRouter_ConcurrentAcquisitions_RouteCorrectly(t *testing.T) {
 	resp, realHash, seq := buildEmptyClosedSuccessorResponse(t, f.svc)
 	otherHash := [32]byte{0xDE, 0xAD, 0xBE, 0xEF}
 
-	require.NoError(t, f.router.catchupReplay.startReplayDeltaAcquisition(seq, realHash, 7, parent))
-	require.NoError(t, f.router.catchupReplay.startReplayDeltaAcquisition(seq, otherHash, 9, parent))
-	require.Equal(t, 2, f.router.catchupReplay.replayer.Count(), "both acquisitions must be in flight")
+	require.NoError(t, f.router.catchupReplay.admission.startReplayDeltaAcquisition(seq, realHash, 7, parent))
+	require.NoError(t, f.router.catchupReplay.admission.startReplayDeltaAcquisition(seq, otherHash, 9, parent))
+	require.Equal(t, 2, f.router.catchupReplay.registry.deltas.Count(), "both acquisitions must be in flight")
 
 	// Deliver the response for the SECOND-armed hash first. The router
 	// must route by hash, not by insertion order.
-	payload, err := message.Encode(resp)
-	require.NoError(t, err)
-	f.router.handleMessage(&peermanagement.InboundMessage{
-		PeerID:  7,
-		Type:    message.TypeReplayDeltaResponse,
-		Payload: payload,
-	})
+	deliverReplayDelta(t, f.router, 7, resp)
 
 	// After dispatch: realHash is completed+adopted, otherHash remains
 	// in-flight (nobody responded for it).
-	assert.False(t, f.router.catchupReplay.replayer.Has(realHash), "successful adoption clears the matching slot")
-	assert.True(t, f.router.catchupReplay.replayer.Has(otherHash), "unrelated acquisition must not be cleared")
-	assert.Equal(t, 1, f.router.catchupReplay.replayer.Count())
+	assert.False(t, f.router.catchupReplay.registry.deltas.Has(realHash), "successful adoption clears the matching slot")
+	assert.True(t, f.router.catchupReplay.registry.deltas.Has(otherHash), "unrelated acquisition must not be cleared")
+	assert.Equal(t, 1, f.router.catchupReplay.registry.deltas.Count())
 
 	stored, err := f.svc.GetLedgerByHash(realHash)
 	require.NoError(t, err)
@@ -658,7 +632,7 @@ func TestRouter_IgnoresUnsolicitedReplayDeltaResponse(t *testing.T) {
 	require.NoError(t, err)
 
 	// No active acquisition yet.
-	require.Equal(t, 0, f.router.catchupReplay.replayer.Count())
+	require.Equal(t, 0, f.router.catchupReplay.registry.deltas.Count())
 
 	f.router.handleMessage(&peermanagement.InboundMessage{
 		PeerID:  7,
@@ -666,7 +640,7 @@ func TestRouter_IgnoresUnsolicitedReplayDeltaResponse(t *testing.T) {
 		Payload: payload,
 	})
 
-	assert.Equal(t, 0, f.router.catchupReplay.replayer.Count(), "unsolicited response must not arm the verifier")
+	assert.Equal(t, 0, f.router.catchupReplay.registry.deltas.Count(), "unsolicited response must not arm the verifier")
 }
 
 // buildSuccessorAgainstParent is the same close-and-serialize dance as
@@ -711,30 +685,22 @@ func TestRouter_ConsensusRecoveryWalkNotifiesOnlyExactTarget(t *testing.T) {
 	trackCatchupPeer(f.router, 7, seq2)
 
 	require.NoError(t, f.adaptor.RequestLedger(consensus.LedgerID(hash2)))
-	require.Equal(t, consensusRecovery{targetHash: hash2, stepHash: hash1}, f.router.catchupReplay.consensusRecovery)
+	require.Equal(t, consensusRecovery{targetHash: hash2, stepHash: hash1}, f.router.catchupReplay.recovery.consensus)
 	require.Equal(t, []netCall{replayDeltaRequest(7, hash1)}, f.net.calls("RequestReplayDelta"))
 
-	payload1, err := message.Encode(resp1)
-	require.NoError(t, err)
-	f.router.handleMessage(&peermanagement.InboundMessage{
-		PeerID: 7, Type: message.TypeReplayDeltaResponse, Payload: payload1,
-	})
+	deliverReplayDelta(t, f.router, 7, resp1)
 	require.Empty(t, engine.getLedgers())
 	require.Equal(t, consensusRecovery{
 		targetHash: hash2,
 		stepHash:   hash2,
 		anchorHash: hash1,
 		anchorSeq:  seq1,
-	}, f.router.catchupReplay.consensusRecovery)
+	}, f.router.catchupReplay.recovery.consensus)
 	require.Equal(t, []netCall{replayDeltaRequest(7, hash1), replayDeltaRequest(7, hash2)}, f.net.calls("RequestReplayDelta"))
 
-	payload2, err := message.Encode(resp2)
-	require.NoError(t, err)
-	f.router.handleMessage(&peermanagement.InboundMessage{
-		PeerID: 7, Type: message.TypeReplayDeltaResponse, Payload: payload2,
-	})
+	deliverReplayDelta(t, f.router, 7, resp2)
 	require.Equal(t, []consensus.LedgerID{consensus.LedgerID(hash2)}, engine.getLedgers())
-	require.Equal(t, consensusRecovery{anchorHash: hash2, anchorSeq: seq2}, f.router.catchupReplay.consensusRecovery)
+	require.Equal(t, consensusRecovery{anchorHash: hash2, anchorSeq: seq2}, f.router.catchupReplay.recovery.consensus)
 	require.Equal(t, parent.Sequence(), f.svc.GetClosedLedgerIndex())
 
 	_, _, hash3, seq3 := buildSuccessorAgainstParent(t, ledger2)
@@ -746,7 +712,7 @@ func TestRouter_ConsensusRecoveryWalkNotifiesOnlyExactTarget(t *testing.T) {
 		stepHash:   hash3,
 		anchorHash: hash2,
 		anchorSeq:  seq2,
-	}, f.router.catchupReplay.consensusRecovery)
+	}, f.router.catchupReplay.recovery.consensus)
 	require.Equal(t, replayDeltaRequest(7, hash3), f.net.calls("RequestReplayDelta")[2])
 }
 
@@ -769,20 +735,16 @@ func TestRouter_ConsensusRecoveryTargetChangeKeepsStepStoreOnly(t *testing.T) {
 
 	newTarget := [32]byte{0xE7}
 	require.NoError(t, f.adaptor.RequestLedger(consensus.LedgerID(newTarget)))
-	require.Equal(t, consensusRecovery{targetHash: newTarget, stepHash: hash1}, f.router.catchupReplay.consensusRecovery)
+	require.Equal(t, consensusRecovery{targetHash: newTarget, stepHash: hash1}, f.router.catchupReplay.recovery.consensus)
 	legacy := f.net.calls("RequestLedgerBaseFromPeer")
 	require.Empty(t, legacy)
 
-	payload, err := message.Encode(resp1)
-	require.NoError(t, err)
-	f.router.handleMessage(&peermanagement.InboundMessage{
-		PeerID: 7, Type: message.TypeReplayDeltaResponse, Payload: payload,
-	})
+	deliverReplayDelta(t, f.router, 7, resp1)
 	require.Empty(t, engine.getLedgers())
 	require.Equal(t, consensusRecovery{
 		targetHash: newTarget,
 		stepHash:   newTarget,
-	}, f.router.catchupReplay.consensusRecovery)
+	}, f.router.catchupReplay.recovery.consensus)
 	legacy = f.net.calls("RequestLedgerBaseFromPeer")
 	require.Len(t, legacy, 1)
 	require.Equal(t, newTarget, legacy[0].hash)
@@ -814,8 +776,8 @@ func TestRouter_ConsensusRecoveryUsesStoredJumpAsReplayAnchor(t *testing.T) {
 	require.NoError(t, err)
 	h := jump.Header()
 	require.NoError(t, f.svc.StoreLedgerWithState(t.Context(), &h, stateMap, txMap))
-	f.router.catchupReplay.consensusRecovery.anchorHash = jump.Hash()
-	f.router.catchupReplay.consensusRecovery.anchorSeq = jump.Sequence()
+	f.router.catchupReplay.recovery.consensus.anchorHash = jump.Hash()
+	f.router.catchupReplay.recovery.consensus.anchorSeq = jump.Sequence()
 
 	targetHash := hashes[len(hashes)-1]
 	targetSeq := closed.Sequence() + uint32(len(hashes))
@@ -827,7 +789,7 @@ func TestRouter_ConsensusRecoveryUsesStoredJumpAsReplayAnchor(t *testing.T) {
 		stepHash:   hashes[3],
 		anchorHash: jump.Hash(),
 		anchorSeq:  jump.Sequence(),
-	}, f.router.catchupReplay.consensusRecovery)
+	}, f.router.catchupReplay.recovery.consensus)
 	require.Equal(t, []netCall{replayDeltaRequest(7, hashes[3])}, f.net.calls("RequestReplayDelta"))
 	require.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 }
@@ -864,13 +826,13 @@ func TestRouter_ConsensusRecoveryReplaysPastSpeculativeGap(t *testing.T) {
 	require.NoError(t, err)
 	h := anchor.Header()
 	require.NoError(t, f.svc.StoreLedgerWithState(t.Context(), &h, stateMap, txMap))
-	f.router.catchupReplay.consensusRecovery.anchorHash = anchor.Hash()
-	f.router.catchupReplay.consensusRecovery.anchorSeq = anchor.Sequence()
+	f.router.catchupReplay.recovery.consensus.anchorHash = anchor.Hash()
+	f.router.catchupReplay.recovery.consensus.anchorSeq = anchor.Sequence()
 
 	trackCatchupPeer(f.router, 7, targetSeq)
 	require.NoError(t, f.adaptor.RequestLedger(consensus.LedgerID(targetHash)))
 
-	require.Equal(t, firstReplayHash, f.router.catchupReplay.consensusRecovery.stepHash)
+	require.Equal(t, firstReplayHash, f.router.catchupReplay.recovery.consensus.stepHash)
 	require.Equal(t, []netCall{replayDeltaRequest(7, firstReplayHash)}, f.net.calls("RequestReplayDelta"))
 	require.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 }
@@ -892,8 +854,8 @@ func TestRouter_ConsensusRecoveryBrokenAnchorLinkFallsBackToExactTarget(t *testi
 	require.NoError(t, err)
 	h := anchor.Header()
 	require.NoError(t, f.svc.StoreLedgerWithState(t.Context(), &h, stateMap, txMap))
-	f.router.catchupReplay.consensusRecovery.anchorHash = anchorHash
-	f.router.catchupReplay.consensusRecovery.anchorSeq = anchorSeq
+	f.router.catchupReplay.recovery.consensus.anchorHash = anchorHash
+	f.router.catchupReplay.recovery.consensus.anchorSeq = anchorSeq
 	trackCatchupPeer(f.router, 7, targetSeq)
 
 	require.NoError(t, f.adaptor.RequestLedger(consensus.LedgerID(targetHash)))
@@ -902,7 +864,7 @@ func TestRouter_ConsensusRecoveryBrokenAnchorLinkFallsBackToExactTarget(t *testi
 	legacy := f.net.calls("RequestLedgerBaseFromPeer")
 	require.Len(t, legacy, 1)
 	require.Equal(t, targetHash, legacy[0].hash)
-	require.Equal(t, consensusRecovery{targetHash: targetHash, stepHash: targetHash}, f.router.catchupReplay.consensusRecovery)
+	require.Equal(t, consensusRecovery{targetHash: targetHash, stepHash: targetHash}, f.router.catchupReplay.recovery.consensus)
 }
 
 // Out-of-order replay deltas are independently retrievable by hash and do not
@@ -931,32 +893,20 @@ func TestRouter_ReplayDeltaStoresOutOfOrderArrivalsByHash(t *testing.T) {
 	require.Equal(t, parentSeq+2, seqN2)
 	require.NotEqual(t, hashN1, hashN2, "chained successors must have distinct hashes")
 
-	require.NoError(t, f.router.catchupReplay.startReplayDeltaAcquisition(seqN2, hashN2, 7, ledgerN1))
-	payloadN2, err := message.Encode(respN2)
-	require.NoError(t, err)
-	f.router.handleMessage(&peermanagement.InboundMessage{
-		PeerID:  7,
-		Type:    message.TypeReplayDeltaResponse,
-		Payload: payloadN2,
-	})
+	require.NoError(t, f.router.catchupReplay.admission.startReplayDeltaAcquisition(seqN2, hashN2, 7, ledgerN1))
+	deliverReplayDelta(t, f.router, 7, respN2)
 
-	require.Equal(t, 0, f.router.catchupReplay.replayer.Count())
+	require.Equal(t, 0, f.router.catchupReplay.registry.deltas.Count())
 	gotN2, err := f.svc.GetLedgerByHash(hashN2)
 	require.NoError(t, err)
 	assert.Equal(t, seqN2, gotN2.Sequence())
 	assert.Equal(t, parentSeq, f.svc.GetClosedLedger().Sequence(),
 		"acquisition must not advance the closed ledger")
 
-	require.NoError(t, f.router.catchupReplay.startReplayDeltaAcquisition(seqN1, hashN1, 9, parentN))
-	payloadN1, err := message.Encode(respN1)
-	require.NoError(t, err)
-	f.router.handleMessage(&peermanagement.InboundMessage{
-		PeerID:  9,
-		Type:    message.TypeReplayDeltaResponse,
-		Payload: payloadN1,
-	})
+	require.NoError(t, f.router.catchupReplay.admission.startReplayDeltaAcquisition(seqN1, hashN1, 9, parentN))
+	deliverReplayDelta(t, f.router, 9, respN1)
 
-	require.Equal(t, 0, f.router.catchupReplay.replayer.Count(),
+	require.Equal(t, 0, f.router.catchupReplay.registry.deltas.Count(),
 		"N+1 storage should clear the acquisition")
 
 	gotN1, err := f.svc.GetLedgerByHash(hashN1)
@@ -996,19 +946,13 @@ func TestRouter_ReplayDeltaStoresWithoutParentChase(t *testing.T) {
 	// Tip-only acquisition: arm N+2. ledgerN1 is supplied as the in-
 	// memory parent so verification passes — we want to exercise the
 	// post-Apply adopt path, not the verifier.
-	require.NoError(t, f.router.catchupReplay.startReplayDeltaAcquisition(seqN2, hashN2, 7, ledgerN1))
+	require.NoError(t, f.router.catchupReplay.admission.startReplayDeltaAcquisition(seqN2, hashN2, 7, ledgerN1))
 
 	// Forget the manual N+2 arm so the assertion below sees only the
 	// auto-arm.
 	f.net.reset()
 
-	payloadN2, err := message.Encode(respN2)
-	require.NoError(t, err)
-	f.router.handleMessage(&peermanagement.InboundMessage{
-		PeerID:  7,
-		Type:    message.TypeReplayDeltaResponse,
-		Payload: payloadN2,
-	})
+	deliverReplayDelta(t, f.router, 7, respN2)
 
 	stored, err := f.svc.GetLedgerByHash(hashN2)
 	require.NoError(t, err)
@@ -1043,14 +987,8 @@ func TestRouter_InitialReplaySwitchSchedulesHistoryBackfill(t *testing.T) {
 	require.NoError(t, svc.StoreLedgerWithState(t.Context(), &anchorHeader, anchorState, anchorTx))
 
 	response, _, targetHash, targetSeq := buildSuccessorAgainstParent(t, anchor)
-	require.NoError(t, r.catchupReplay.startReplayDeltaAcquisition(targetSeq, targetHash, 7, anchor))
-	payload, err := message.Encode(response)
-	require.NoError(t, err)
-	r.handleMessage(&peermanagement.InboundMessage{
-		PeerID:  7,
-		Type:    message.TypeReplayDeltaResponse,
-		Payload: payload,
-	})
+	require.NoError(t, r.catchupReplay.admission.startReplayDeltaAcquisition(targetSeq, targetHash, 7, anchor))
+	deliverReplayDelta(t, r, 7, response)
 
 	require.Equal(t, []consensus.LedgerID{consensus.LedgerID(targetHash)}, engine.getLedgers())
 	assert.Equal(t, historyCursor{target: catchupTarget{seq: anchorSeq, hash: anchorHash}, floor: closed.Sequence()},

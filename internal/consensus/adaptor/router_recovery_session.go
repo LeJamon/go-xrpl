@@ -19,70 +19,70 @@ type frozenPivotPendingIntent struct {
 	peerID uint64
 }
 
-func (c *catchupReplayCoordinator) rememberFrozenPivotPendingLocked(seq uint32, hash [32]byte, peerID uint64) {
-	if seq < c.pendingFrozenPivot.seq {
+func (r *acquisitionRecovery) rememberFrozenPivotPendingLocked(seq uint32, hash [32]byte, peerID uint64) {
+	if seq < r.pendingFrozenPivot.seq {
 		return
 	}
-	if c.pendingFrozenPivot.seq == seq && c.pendingFrozenPivot.hash == hash {
-		if c.pendingFrozenPivot.peerID == 0 && peerID != 0 {
-			c.pendingFrozenPivot.peerID = peerID
+	if r.pendingFrozenPivot.seq == seq && r.pendingFrozenPivot.hash == hash {
+		if r.pendingFrozenPivot.peerID == 0 && peerID != 0 {
+			r.pendingFrozenPivot.peerID = peerID
 		}
 		return
 	}
-	c.pendingFrozenPivot = frozenPivotPendingIntent{seq: seq, hash: hash, peerID: peerID}
+	r.pendingFrozenPivot = frozenPivotPendingIntent{seq: seq, hash: hash, peerID: peerID}
 }
 
-func (c *catchupReplayCoordinator) clearFrozenPivotPendingLocked(seq uint32, hash [32]byte) {
-	if c.pendingFrozenPivot.seq == seq && c.pendingFrozenPivot.hash == hash {
-		c.pendingFrozenPivot = frozenPivotPendingIntent{}
+func (r *acquisitionRecovery) clearFrozenPivotPendingLocked(seq uint32, hash [32]byte) {
+	if r.pendingFrozenPivot.seq == seq && r.pendingFrozenPivot.hash == hash {
+		r.pendingFrozenPivot = frozenPivotPendingIntent{}
 	}
 }
 
-func (c *catchupReplayCoordinator) retryPendingFrozenPivot() bool {
-	c.acquisitionMu.Lock()
-	intent := c.pendingFrozenPivot
-	c.acquisitionMu.Unlock()
+func (r *acquisitionRecovery) retryPendingFrozenPivot() bool {
+	r.acquisitionMu.Lock()
+	intent := r.pendingFrozenPivot
+	r.acquisitionMu.Unlock()
 	if intent.seq == 0 || intent.hash == ([32]byte{}) {
 		return false
 	}
-	if target := c.credibleCatchupFrontier(); target.source != catchupSourcePeer &&
+	if target := r.host.credibleCatchupFrontier(); target.source != catchupSourcePeer &&
 		target.seq != 0 &&
 		(target.seq != intent.seq || target.hash != intent.hash) {
 		if target.peerID == 0 {
 			target.peerID = intent.peerID
 		}
-		c.acquisitionMu.Lock()
-		if c.pendingFrozenPivot == intent {
-			c.pendingFrozenPivot = frozenPivotPendingIntent{
+		r.acquisitionMu.Lock()
+		if r.pendingFrozenPivot == intent {
+			r.pendingFrozenPivot = frozenPivotPendingIntent{
 				seq:    target.seq,
 				hash:   target.hash,
 				peerID: target.peerID,
 			}
-			intent = c.pendingFrozenPivot
+			intent = r.pendingFrozenPivot
 		} else {
-			intent = c.pendingFrozenPivot
+			intent = r.pendingFrozenPivot
 		}
-		c.acquisitionMu.Unlock()
+		r.acquisitionMu.Unlock()
 	}
-	return c.beginFrozenPivotRecovery(intent.seq, intent.hash, intent.peerID)
+	return r.beginFrozenPivotRecovery(intent.seq, intent.hash, intent.peerID)
 }
 
-func (c *catchupReplayCoordinator) knownFrozenPivotCandidate(targetSeq uint32, targetHash [32]byte) (*inbound.Ledger, bool) {
-	if !c.view.TrustsTarget(targetSeq, targetHash) {
+func (r *acquisitionRecovery) knownFrozenPivotCandidate(targetSeq uint32, targetHash [32]byte) (*inbound.Ledger, bool) {
+	if !r.view.TrustsTarget(targetSeq, targetHash) {
 		return nil, false
 	}
-	if c.ledgers == nil {
+	if r.ledgers == nil {
 		return nil, false
 	}
-	closedSeq := c.ledgers.GetClosedLedgerIndex()
+	closedSeq := r.ledgers.GetClosedLedgerIndex()
 	var best *inbound.Ledger
 	missingAncestry := false
-	for _, candidate := range c.fetchTracker.Active() {
+	for _, candidate := range r.registry.Active() {
 		if candidate.TransactionOnly() || candidate.Reason() != inbound.ReasonConsensus ||
 			candidate.Seq() <= closedSeq || candidate.Seq() >= targetSeq {
 			continue
 		}
-		if !c.view.AcquiredChainReaches(candidate.Seq(), candidate.Hash(), targetSeq, targetHash) {
+		if !r.view.AcquiredChainReaches(candidate.Seq(), candidate.Hash(), targetSeq, targetHash) {
 			missingAncestry = true
 			continue
 		}
@@ -93,116 +93,101 @@ func (c *catchupReplayCoordinator) knownFrozenPivotCandidate(targetSeq uint32, t
 	return best, missingAncestry
 }
 
-// Caller holds acquisitionMu and has established replacement or rearm ownership.
-func (c *catchupReplayCoordinator) startFrozenPivotReplacementLocked(
-	seq uint32,
-	hash [32]byte,
-	peerID uint64,
-) fullStateAdmission {
-	return c.admitFullStateLocked(seq, hash, peerID, fullStateAdmissionReplacement)
-}
-
-func (c *catchupReplayCoordinator) beginFrozenPivotRecovery(seq uint32, hash [32]byte, peerID uint64) bool {
-	if c.stoppedForShutdown() || seq == 0 || hash == ([32]byte{}) {
+func (r *acquisitionRecovery) beginFrozenPivotRecovery(seq uint32, hash [32]byte, peerID uint64) bool {
+	if r.stoppedForShutdown() || seq == 0 || hash == ([32]byte{}) {
 		return false
 	}
-	if c.deferFrozenPivotForReplayFault(seq, hash) {
+	if r.deferFrozenPivotForReplayFault(seq, hash) {
 		return false
 	}
-	if c.retireLocallySatisfiedFrozenPivot("local_frontier") {
+	if r.retireLocallySatisfiedFrozenPivot("local_frontier") {
 		return false
 	}
-	if c.localForwardReplayOwnsRecovery(seq, hash) {
+	if r.host.localForwardReplayOwnsRecovery(seq, hash) {
 		// A growing gap while our verifier is busy is not peer failure.
 		// Keep the next-ledger owner instead of starting a competing full
 		// state walk. Completion/failure releases ownership normally.
 		return true
 	}
 
-	c.acquisitionMu.Lock()
-	if c.standardReplay.isActive() {
-		c.acquisitionMu.Unlock()
-		return c.continueFrozenPivotRecovery(seq, hash, peerID)
+	r.acquisitionMu.Lock()
+	if r.replay.phase.isActive() {
+		r.acquisitionMu.Unlock()
+		return r.continueFrozenPivotRecovery(seq, hash, peerID)
 	}
-	c.acquisitionMu.Unlock()
-	if c.locallySatisfiesLedger(seq, hash) {
-		c.acquisitionMu.Lock()
-		c.clearFrozenPivotPendingLocked(seq, hash)
-		c.acquisitionMu.Unlock()
+	r.acquisitionMu.Unlock()
+	if r.locallySatisfiesLedger(seq, hash) {
+		r.acquisitionMu.Lock()
+		r.clearFrozenPivotPendingLocked(seq, hash)
+		r.acquisitionMu.Unlock()
 		return false
 	}
-	survivor, missingAncestry := c.knownFrozenPivotCandidate(seq, hash)
+	survivor, missingAncestry := r.knownFrozenPivotCandidate(seq, hash)
 
 	var baseRoot [32]byte
 	var baseRelease func()
-	baseCtx := c.lifecycleContext()
-	if baseCtx == nil {
-		baseCtx = context.Background()
-	}
-	baseCtx, cancelBase := context.WithTimeout(baseCtx, time.Second)
+	baseCtx, cancelBase := context.WithTimeout(r.lifecycleContext(), time.Second)
 	defer cancelBase()
-	if c.adaptor != nil {
-		if svc := c.ledgers; svc != nil {
-			root, release, ok, err := svc.AcquireValidatedStateBase(baseCtx)
-			if err != nil {
-				c.logger.Warn("checkpoint-relative pivot discovery unavailable", "error", err)
-			} else if ok {
-				baseRoot = root
-				baseRelease = release
-			}
+	if svc := r.ledgers; r.adaptor != nil && svc != nil {
+		root, release, ok, err := svc.AcquireValidatedStateBase(baseCtx)
+		if err != nil {
+			r.logger.Warn("checkpoint-relative pivot discovery unavailable", "error", err)
+		} else if ok {
+			baseRoot = root
+			baseRelease = release
 		}
 	}
-	if survivor == nil && missingAncestry && c.adaptor != nil {
-		if svc := c.ledgers; svc != nil {
+	if survivor == nil && missingAncestry && r.adaptor != nil {
+		if svc := r.ledgers; svc != nil {
 			if base := svc.GetValidatedLedger(); base != nil {
-				if target := c.view.Target(); target.seq == seq && target.hash == hash && target.source != catchupSourcePeer {
-					c.headerDiscovery.Start(base.Sequence(), base.Hash(), target, peerID)
+				if target := r.view.Target(); target.seq == seq && target.hash == hash && target.source != catchupSourcePeer {
+					r.headerDiscovery.Start(base.Sequence(), base.Hash(), target, peerID)
 				}
 			}
 		}
 	}
-	if c.locallySatisfiesLedger(seq, hash) {
-		c.acquisitionMu.Lock()
-		c.clearFrozenPivotPendingLocked(seq, hash)
-		c.acquisitionMu.Unlock()
+	if r.locallySatisfiesLedger(seq, hash) {
+		r.acquisitionMu.Lock()
+		r.clearFrozenPivotPendingLocked(seq, hash)
+		r.acquisitionMu.Unlock()
 		if baseRelease != nil {
 			baseRelease()
 		}
 		return false
 	}
 
-	c.acquisitionMu.Lock()
-	if c.stoppedForShutdown() {
-		c.acquisitionMu.Unlock()
+	r.acquisitionMu.Lock()
+	if r.stoppedForShutdown() {
+		r.acquisitionMu.Unlock()
 		if baseRelease != nil {
 			baseRelease()
 		}
 		return false
 	}
-	if c.standardReplay.isActive() {
-		c.acquisitionMu.Unlock()
+	if r.replay.phase.isActive() {
+		r.acquisitionMu.Unlock()
 		if baseRelease != nil {
 			baseRelease()
 		}
-		return c.continueFrozenPivotRecovery(seq, hash, peerID)
+		return r.continueFrozenPivotRecovery(seq, hash, peerID)
 	}
 	pivotSeq, pivotHash, pivotPeerID := seq, hash, peerID
 	var il *inbound.Ledger
-	if survivor != nil && c.fetchTracker.Find(survivor.Hash()) == survivor {
-		if c.view.TrustsTarget(seq, hash) {
+	if survivor != nil && r.registry.Find(survivor.Hash()) == survivor {
+		if r.view.TrustsTarget(seq, hash) {
 			pivotSeq, pivotHash, pivotPeerID = survivor.Seq(), survivor.Hash(), survivor.PeerID()
-			admission := c.startLedgerAcquisitionLegacyModeLocked(pivotSeq, pivotHash, pivotPeerID, false)
+			admission := r.admission.admitFullStateLocked(pivotSeq, pivotHash, pivotPeerID, fullStateAdmissionCatchup)
 			if admission.outcome == fullStateAdmissionJoined && admission.acquisition == survivor {
 				il = survivor
 			}
 		}
 	} else {
-		admission := c.startLedgerAcquisitionLegacyModeLocked(seq, hash, peerID, false)
+		admission := r.admission.admitFullStateLocked(seq, hash, peerID, fullStateAdmissionCatchup)
 		if admission.outcome != fullStateAdmissionStarted && admission.outcome != fullStateAdmissionJoined {
 			if admission.outcome == fullStateAdmissionDeferred {
-				c.rememberFrozenPivotPendingLocked(seq, hash, peerID)
+				r.rememberFrozenPivotPendingLocked(seq, hash, peerID)
 			}
-			c.unlockAcquisition()
+			r.unlockAcquisition()
 			if baseRelease != nil {
 				baseRelease()
 			}
@@ -211,48 +196,30 @@ func (c *catchupReplayCoordinator) beginFrozenPivotRecovery(seq uint32, hash [32
 		il = admission.acquisition
 	}
 	if il == nil || il.TransactionOnly() {
-		c.unlockAcquisition()
+		r.unlockAcquisition()
 		if baseRelease != nil {
 			baseRelease()
 		}
 		return false
 	}
-	c.standardReplay.generation++
-	c.setStandardReplayPhaseLocked(standardReplayAcquiringPivot)
-	c.standardReplay.initialCandidate = false
-	c.standardReplay.pivotSeq = pivotSeq
-	c.standardReplay.pivotHash = pivotHash
-	c.standardReplay.anchorSeq = pivotSeq
-	c.standardReplay.anchorHash = pivotHash
-	c.standardReplay.collectSeq = pivotSeq
-	c.standardReplay.collectHash = pivotHash
-	c.standardReplay.targetSeq = seq
-	c.standardReplay.targetHash = hash
-	c.standardReplay.entries = make(map[uint32]*standardReplayEntry, standardReplayPreparedLimit)
-	c.standardReplay.headBlockedAt = time.Time{}
-	c.standardReplay.pivotStartedAt = time.Now()
-	c.standardReplay.progressSampleAt = time.Time{}
-	c.standardReplay.sampleAnchorSeq = pivotSeq
-	c.standardReplay.stalledSamples = 0
-	c.standardReplay.retargetAttemptAt = time.Time{}
-	c.standardReplay.backpressured = false
-	c.standardReplay.pivotHandoff = nil
-	c.standardReplay.baseRelease = baseRelease
-	if c.consensusRecovery.targetHash != ([32]byte{}) {
-		c.consensusRecovery.stepHash = pivotHash
+	r.replay.beginLocked(syncAcquiringPivot, pivotSeq, pivotHash)
+	r.replay.targetSeq, r.replay.targetHash = seq, hash
+	r.replay.baseRelease = baseRelease
+	if r.consensus.targetHash != ([32]byte{}) {
+		r.consensus.stepHash = pivotHash
 	}
 	if baseRoot != ([32]byte{}) {
 		if err := il.SetVerifiedStateBaseContext(baseCtx, baseRoot); err != nil {
-			c.logger.Warn("checkpoint-relative pivot discovery unavailable", "error", err)
-			c.releaseStandardReplayBaseLocked()
+			r.logger.Warn("checkpoint-relative pivot discovery unavailable", "error", err)
+			r.replay.releaseBaseLocked()
 		} else {
-			c.standardReplay.baseLedger = il
+			r.replay.baseLedger = il
 		}
 	}
-	c.clearFrozenPivotPendingLocked(seq, hash)
-	c.unlockAcquisition()
+	r.clearFrozenPivotPendingLocked(seq, hash)
+	r.unlockAcquisition()
 	if pivotSeq < seq {
-		c.refillStandardReplayCollector(pivotPeerID)
+		r.replay.refill(pivotPeerID)
 	}
 	return true
 }
@@ -261,31 +228,31 @@ func (c *catchupReplayCoordinator) beginFrozenPivotRecovery(seq uint32, hash [32
 // acquisition into the fast-load frozen pivot as soon as its verified header
 // supplies the sequence. Startup can receive a consensus view before peer
 // status/validation bookkeeping has indexed hash -> sequence; without this
-// promotion the full-state fetch remains outside standardReplay and no P+1
+// promotion the full-state fetch remains outside the replay pipeline and no P+1
 // transaction-only collector is armed.
-func (c *catchupReplayCoordinator) promoteResolvedFrozenPivot(il *inbound.Ledger, peerID uint64) bool {
+func (r *acquisitionRecovery) promoteResolvedFrozenPivot(il *inbound.Ledger, peerID uint64) bool {
 	if il == nil || !il.SequenceInitiallyUnknown() || il.Reason() != inbound.ReasonConsensus ||
 		il.TransactionOnly() || il.Seq() == 0 {
 		return false
 	}
-	svc := c.ledgers
+	svc := r.ledgers
 	if svc == nil || !svc.IsFastLoadProvisional() || il.Seq() <= svc.GetClosedLedgerIndex() ||
-		c.fetchTracker.Find(il.Hash()) != il {
+		r.registry.Find(il.Hash()) != il {
 		return false
 	}
 
-	c.acquisitionMu.Lock()
-	active := c.standardReplay.isActive()
-	eligible := c.consensusRecovery.targetHash == il.Hash() || c.consensusRecovery.stepHash == il.Hash()
-	c.acquisitionMu.Unlock()
+	r.acquisitionMu.Lock()
+	active := r.replay.phase.isActive()
+	eligible := r.consensus.targetHash == il.Hash() || r.consensus.stepHash == il.Hash()
+	r.acquisitionMu.Unlock()
 	if active {
-		return c.continueFrozenPivotRecovery(il.Seq(), il.Hash(), peerID)
+		return r.continueFrozenPivotRecovery(il.Seq(), il.Hash(), peerID)
 	}
-	if !eligible || !c.beginFrozenPivotRecovery(il.Seq(), il.Hash(), peerID) {
+	if !eligible || !r.beginFrozenPivotRecovery(il.Seq(), il.Hash(), peerID) {
 		return false
 	}
 	hash := il.Hash()
-	c.logger.Info("promoted resolved hash-only acquisition to frozen recovery pivot",
+	r.logger.Info("promoted resolved hash-only acquisition to frozen recovery pivot",
 		"seq", il.Seq(),
 		"hash", fmt.Sprintf("%x", hash[:8]),
 		"peer", peerID,
@@ -293,51 +260,51 @@ func (c *catchupReplayCoordinator) promoteResolvedFrozenPivot(il *inbound.Ledger
 	return true
 }
 
-func (c *catchupReplayCoordinator) continueFrozenPivotRecovery(seq uint32, hash [32]byte, peerID uint64) bool {
+func (r *acquisitionRecovery) continueFrozenPivotRecovery(seq uint32, hash [32]byte, peerID uint64) bool {
 	if seq == 0 || hash == ([32]byte{}) {
 		return false
 	}
-	if c.retireLocallySatisfiedFrozenPivot("local_frontier") {
+	if r.retireLocallySatisfiedFrozenPivot("local_frontier") {
 		return false
 	}
 
-	trustedReplacement := c.view.TrustsTarget(seq, hash)
+	trustedReplacement := r.view.TrustsTarget(seq, hash)
 
-	c.acquisitionMu.Lock()
-	if !c.standardReplay.isActive() {
-		c.acquisitionMu.Unlock()
+	r.acquisitionMu.Lock()
+	if !r.replay.phase.isActive() {
+		r.acquisitionMu.Unlock()
 		return false
 	}
 
-	conflict := (seq == c.standardReplay.pivotSeq && hash != c.standardReplay.pivotHash) ||
-		(seq == c.standardReplay.anchorSeq && hash != c.standardReplay.anchorHash) ||
-		(seq == c.standardReplay.targetSeq && hash != c.standardReplay.targetHash)
-	if entry := c.standardReplay.entries[seq]; entry != nil && entry.hash != hash {
+	conflict := (seq == r.replay.pivotSeq && hash != r.replay.pivotHash) ||
+		(seq == r.replay.anchorSeq && hash != r.replay.anchorHash) ||
+		(seq == r.replay.targetSeq && hash != r.replay.targetHash)
+	if entry := r.replay.entries[seq]; entry != nil && entry.hash != hash {
 		conflict = true
 	}
 	if conflict {
-		identity := c.standardReplayIdentityLocked()
-		c.acquisitionMu.Unlock()
-		c.cancelStandardReplayPipelineIdentity(identity, "pivot_conflict")
+		identity := r.replay.identityLocked()
+		r.acquisitionMu.Unlock()
+		r.replay.cancelIfCurrent(identity, "pivot_conflict")
 		return false
 	}
-	if seq > c.standardReplay.targetSeq {
-		c.standardReplay.targetSeq = seq
-		c.standardReplay.targetHash = hash
-		if trustedReplacement && c.consensusRecovery.targetHash != ([32]byte{}) {
-			c.consensusRecovery.targetHash = hash
+	if seq > r.replay.targetSeq {
+		r.replay.targetSeq = seq
+		r.replay.targetHash = hash
+		if trustedReplacement && r.consensus.targetHash != ([32]byte{}) {
+			r.consensus.targetHash = hash
 		}
 	}
-	c.acquisitionMu.Unlock()
+	r.acquisitionMu.Unlock()
 
-	return c.refillStandardReplayCollector(peerID)
+	return r.replay.refill(peerID)
 }
 
-func (c *catchupReplayCoordinator) locallySatisfiesLedger(seq uint32, hash [32]byte) bool {
+func (r *acquisitionRecovery) locallySatisfiesLedger(seq uint32, hash [32]byte) bool {
 	if seq == 0 || hash == ([32]byte{}) {
 		return false
 	}
-	svc := c.ledgers
+	svc := r.ledgers
 	if svc == nil {
 		return false
 	}
@@ -355,15 +322,15 @@ func (c *catchupReplayCoordinator) locallySatisfiesLedger(seq uint32, hash [32]b
 	if _, held := svc.GetCachedLedgerByHash(hash); !held {
 		return false
 	}
-	_, _, _, err := c.localReplayReplacementCandidate(seq, hash)
+	_, _, _, err := r.localReplayReplacementCandidate(seq, hash)
 	return err == nil
 }
 
-func (c *catchupReplayCoordinator) consensusHandoffComplete(seq uint32, hash [32]byte) bool {
+func (r *acquisitionRecovery) consensusHandoffComplete(seq uint32, hash [32]byte) bool {
 	if seq == 0 || hash == ([32]byte{}) {
 		return false
 	}
-	svc := c.ledgers
+	svc := r.ledgers
 	if svc == nil {
 		return false
 	}
@@ -374,70 +341,70 @@ func (c *catchupReplayCoordinator) consensusHandoffComplete(seq uint32, hash [32
 	return validated != nil && validated.Sequence() > seq
 }
 
-func (c *catchupReplayCoordinator) retireLocallySatisfiedFrozenPivot(reason string) bool {
-	c.acquisitionMu.Lock()
-	if !c.standardReplay.isActive() || c.standardReplay.isPivotReady() || c.standardReplay.pivotHandoff != nil {
-		c.acquisitionMu.Unlock()
+func (r *acquisitionRecovery) retireLocallySatisfiedFrozenPivot(reason string) bool {
+	r.acquisitionMu.Lock()
+	if r.replay.phase != syncAcquiringPivot || r.replay.pivotHandoff != nil {
+		r.acquisitionMu.Unlock()
 		return false
 	}
-	seq := c.standardReplay.pivotSeq
-	hash := c.standardReplay.pivotHash
-	c.acquisitionMu.Unlock()
-	if !c.locallySatisfiesLedger(seq, hash) {
+	seq := r.replay.pivotSeq
+	hash := r.replay.pivotHash
+	r.acquisitionMu.Unlock()
+	if !r.locallySatisfiesLedger(seq, hash) {
 		return false
 	}
-	return c.retireLocallySatisfiedLedger(seq, hash, reason)
+	return r.retireLocallySatisfiedLedger(seq, hash, reason)
 }
 
-func (c *catchupReplayCoordinator) retireLocallySatisfiedLedger(seq uint32, hash [32]byte, reason string) bool {
+func (r *acquisitionRecovery) retireLocallySatisfiedLedger(seq uint32, hash [32]byte, reason string) bool {
 	if seq == 0 || hash == ([32]byte{}) {
 		return false
 	}
-	handoffComplete := c.consensusHandoffComplete(seq, hash)
+	handoffComplete := r.consensusHandoffComplete(seq, hash)
 
-	c.lockCommit()
-	c.clearFrozenPivotPendingLocked(seq, hash)
-	if c.standardReplay.isActive() && c.standardReplay.pivotHandoff != nil &&
-		c.standardReplay.pivotSeq == seq && c.standardReplay.pivotHash == hash {
-		c.unlockCommit()
+	r.lockCommit()
+	r.clearFrozenPivotPendingLocked(seq, hash)
+	if r.replay.phase.isActive() && r.replay.pivotHandoff != nil &&
+		r.replay.pivotSeq == seq && r.replay.pivotHash == hash {
+		r.unlockCommit()
 		return false
 	}
 	retirement := standardReplayRetirement{}
-	retiredPipeline := c.standardReplay.isActive() && !c.standardReplay.isPivotReady() && c.standardReplay.pivotSeq == seq &&
-		c.standardReplay.pivotHash == hash
+	retiredPipeline := r.replay.phase == syncAcquiringPivot && r.replay.pivotSeq == seq &&
+		r.replay.pivotHash == hash
 	if retiredPipeline {
-		retirement = c.cancelStandardReplayPipelineLocked(reason)
+		retirement = r.replay.cancelLocked(reason)
 	}
-	if acquisition := c.fetchTracker.Find(hash); acquisition != nil &&
-		c.discardInboundAcquisitionLocked(acquisition) {
+	if acquisition := r.registry.Find(hash); acquisition != nil &&
+		r.registry.discardInboundAcquisitionLocked(acquisition) {
 		retirement.ledgers = append(retirement.ledgers, acquisition)
 	}
-	retiredReplay := c.replayer.Has(hash)
+	retiredReplay := r.registry.deltas.Has(hash)
 	if retiredReplay {
-		c.replayer.Abandon(hash)
+		r.registry.deltas.Abandon(hash)
 	}
 	releasedRecovery := false
-	if c.consensusRecovery.targetHash == hash {
+	if r.consensus.targetHash == hash {
 		if handoffComplete {
-			c.consensusRecovery = consensusRecovery{}
+			r.consensus = consensusRecovery{}
 		} else {
-			c.consensusRecovery.stepHash = [32]byte{}
+			r.consensus.stepHash = [32]byte{}
 		}
 		releasedRecovery = true
-	} else if c.consensusRecovery.stepHash == hash {
-		c.consensusRecovery.stepHash = [32]byte{}
+	} else if r.consensus.stepHash == hash {
+		r.consensus.stepHash = [32]byte{}
 		releasedRecovery = true
 	}
-	c.unlockCommit()
+	r.unlockCommit()
 
 	retiredLegacy := len(retirement.ledgers)
-	c.retireStandardReplay(retirement)
+	r.replay.retire(retirement)
 	if retiredPipeline || retiredLegacy != 0 || retiredReplay {
-		c.recoveryLocallySatisfied.Add(1)
+		r.recoveryLocallySatisfied.Add(1)
 	}
 	retired := retiredPipeline || retiredLegacy != 0 || retiredReplay || releasedRecovery
 	if retired {
-		c.logger.Info("retired locally satisfied recovery work",
+		r.logger.Info("retired locally satisfied recovery work",
 			"reason", reason,
 			"seq", seq,
 			"hash", fmt.Sprintf("%x", hash[:8]),
@@ -449,7 +416,7 @@ func (c *catchupReplayCoordinator) retireLocallySatisfiedLedger(seq uint32, hash
 	return retired
 }
 
-func (c *catchupReplayCoordinator) completeFrozenPivotAcquisitionOwned(
+func (r *acquisitionRecovery) completeFrozenPivotAcquisitionOwned(
 	h *header.LedgerHeader,
 	initialCandidate bool,
 	handoff standardReplayPivotHandoff,
@@ -458,128 +425,115 @@ func (c *catchupReplayCoordinator) completeFrozenPivotAcquisitionOwned(
 		return false
 	}
 
-	c.acquisitionMu.Lock()
-	if !c.standardReplay.isActive() || c.standardReplay.isPivotReady() ||
-		c.standardReplay.pivotSeq != h.LedgerIndex || c.standardReplay.pivotHash != h.Hash {
-		c.acquisitionMu.Unlock()
+	r.acquisitionMu.Lock()
+	if r.replay.phase != syncAcquiringPivot ||
+		r.replay.pivotSeq != h.LedgerIndex || r.replay.pivotHash != h.Hash {
+		r.acquisitionMu.Unlock()
 		return false
 	}
-	if !c.standardReplayPivotHandoffMatchesLocked(handoff) {
-		c.acquisitionMu.Unlock()
+	if !r.replay.matchesHandoffLocked(handoff) {
+		r.acquisitionMu.Unlock()
 		return false
 	}
-	c.setStandardReplayPhaseLocked(standardReplayPivotReady)
-	c.standardReplay.initialCandidate = initialCandidate
+	r.replay.setPhaseLocked(syncPivotReady)
+	r.replay.initialCandidate = initialCandidate
 	now := time.Now()
-	c.standardReplay.progressSampleAt = now
-	c.standardReplay.sampleAnchorSeq = h.LedgerIndex
-	c.standardReplay.stalledSamples = 0
-	generation := c.standardReplay.generation
-	c.clearStandardReplayPivotHandoffLocked(handoff)
-	reachedTarget := c.standardReplay.targetSeq == h.LedgerIndex && c.standardReplay.targetHash == h.Hash
-	startDrain := false
-	if entry := c.standardReplay.entries[h.LedgerIndex+1]; entry != nil &&
-		(!entry.readyAt.IsZero() || entry.failed) && !c.standardReplay.isApplying() {
-		c.setStandardReplayPhaseLocked(standardReplayDraining)
-		startDrain = true
-	}
-	c.acquisitionMu.Unlock()
+	r.replay.progressSampleAt = now
+	r.replay.sampleAnchorSeq = h.LedgerIndex
+	r.replay.stalledSamples = 0
+	generation := r.replay.generation
+	r.replay.clearHandoffLocked(handoff)
+	reachedTarget := r.replay.targetSeq == h.LedgerIndex && r.replay.targetHash == h.Hash
+	startDrain := r.replay.reserveReadyDrainLocked()
+	r.acquisitionMu.Unlock()
 
-	c.logger.Info("verified frozen recovery pivot",
+	r.logger.Info("verified frozen recovery pivot",
 		"seq", h.LedgerIndex,
 		"hash", fmt.Sprintf("%x", h.Hash[:8]),
 		"initial_candidate", initialCandidate,
 	)
 	if !reachedTarget {
-		_, result := c.adaptor.recheckFullyValidated(h.LedgerIndex, h.Hash)
-		c.recordCompletionRecheck(result)
-		c.recordAcquiredSeqHash(h.LedgerIndex, h.Hash, h.ParentHash)
+		_, result := r.adaptor.recheckFullyValidated(h.LedgerIndex, h.Hash)
+		r.recordCompletionRecheck(result)
+		r.host.recordAcquiredSeqHash(h.LedgerIndex, h.Hash, h.ParentHash)
 		if result == validationRecheckAccepted {
-			c.promoteCompletedLedger(h.LedgerIndex, h.Hash)
+			r.host.promoteCompletedLedger(h.LedgerIndex, h.Hash)
 		}
 	}
-	c.acquisitionMu.Lock()
-	current := c.standardReplay.isActive() && c.standardReplay.generation == generation &&
-		c.standardReplay.isPivotReady() && c.standardReplay.pivotSeq == h.LedgerIndex &&
-		c.standardReplay.pivotHash == h.Hash
+	r.acquisitionMu.Lock()
+	current := r.replay.phase.canReplay() && r.replay.generation == generation && r.replay.pivotSeq == h.LedgerIndex &&
+		r.replay.pivotHash == h.Hash
 	if current {
-		if c.consensusRecovery.stepHash == h.Hash {
-			c.consensusRecovery.stepHash = [32]byte{}
-		}
-		if c.consensusRecovery.targetHash != ([32]byte{}) {
-			c.consensusRecovery.anchorSeq = h.LedgerIndex
-			c.consensusRecovery.anchorHash = h.Hash
+		r.consensus.clearStepLocked(h.Hash)
+		if r.consensus.targetHash != ([32]byte{}) {
+			r.consensus.anchorSeq = h.LedgerIndex
+			r.consensus.anchorHash = h.Hash
 		}
 	}
-	c.acquisitionMu.Unlock()
+	r.acquisitionMu.Unlock()
 	if !current {
 		return true
 	}
 	if reachedTarget {
-		c.completeStoredConsensusRecovery(h.LedgerIndex, h.Hash, h.ParentHash, initialCandidate)
-		c.acquisitionMu.Lock()
-		current = c.standardReplay.isActive() && c.standardReplay.generation == generation &&
-			c.standardReplay.isPivotReady() && c.standardReplay.pivotSeq == h.LedgerIndex &&
-			c.standardReplay.pivotHash == h.Hash
-		if current && c.standardReplay.targetSeq == h.LedgerIndex && c.standardReplay.targetHash == h.Hash {
-			c.setStandardReplayPhaseLocked(c.standardReplay.phase.deactivated())
-			c.standardReplay.entries = nil
-			c.standardReplay.backpressured = false
-			c.releaseStandardReplayBaseLocked()
+		r.host.completeStoredConsensusRecovery(h.LedgerIndex, h.Hash, h.ParentHash, initialCandidate)
+		r.acquisitionMu.Lock()
+		current = r.replay.phase.canReplay() && r.replay.generation == generation && r.replay.pivotSeq == h.LedgerIndex &&
+			r.replay.pivotHash == h.Hash
+		if current && r.replay.targetSeq == h.LedgerIndex && r.replay.targetHash == h.Hash {
+			r.replay.completeLocked(r.replay.phase.deactivated())
 		}
-		c.acquisitionMu.Unlock()
+		r.acquisitionMu.Unlock()
 		if !current {
 			return true
 		}
 	}
-	c.refillStandardReplayCollector(0)
+	r.replay.refill(0)
 	if startDrain {
-		c.startStandardReplayDrain()
+		r.replay.startDrain()
 	}
 	return true
 }
 
-func (c *catchupReplayCoordinator) rearmFrozenPivotAcquisition(
+func (r *acquisitionRecovery) rearmFrozenPivotAcquisition(
 	generation uint64,
 	seq uint32,
 	hash [32]byte,
 	now time.Time,
 ) bool {
-	if seq == 0 || hash == ([32]byte{}) || c.adaptor == nil ||
-		c.belowFloor(seq) || c.catchupRetryBlocked(hash, now) {
+	if seq == 0 || hash == ([32]byte{}) || r.adaptor == nil ||
+		r.admission.belowFloor(seq) || r.admission.catchupRetryBlocked(hash, now) {
 		return false
 	}
-	peerID, ok := c.resolveAcquisitionPeer(seq, hash, 0)
+	peerID, ok := r.admission.resolveAcquisitionPeer(seq, hash, 0)
 	if !ok {
 		return false
 	}
 
-	c.lockCommit()
-	if !c.standardReplay.isActive() || c.standardReplay.generation != generation ||
-		c.standardReplay.isPivotReady() || c.standardReplay.pivotHandoff != nil ||
-		c.standardReplay.pivotSeq != seq || c.standardReplay.pivotHash != hash ||
-		c.fetchTracker.Find(hash) != nil || c.replayer.Has(hash) ||
-		!c.canAdmitCatchupLocked(hash, maxConcurrentSpeculativeCatchup) {
-		c.unlockCommit()
+	r.lockCommit()
+	if r.replay.phase != syncAcquiringPivot || r.replay.generation != generation || r.replay.pivotHandoff != nil ||
+		r.replay.pivotSeq != seq || r.replay.pivotHash != hash ||
+		r.registry.Find(hash) != nil || r.registry.deltas.Has(hash) ||
+		!r.admission.canAdmitCatchupLocked(hash, maxConcurrentSpeculativeCatchup) {
+		r.unlockCommit()
 		return false
 	}
-	admission := c.startFrozenPivotReplacementLocked(seq, hash, peerID)
+	admission := r.admission.admitFullStateLocked(seq, hash, peerID, fullStateAdmissionReplacement)
 	acquisition := admission.acquisition
 	if admission.outcome != fullStateAdmissionStarted && admission.outcome != fullStateAdmissionJoined {
 		acquisition = nil
 	}
 	if acquisition != nil {
-		c.standardReplay.pivotStartedAt = now
-		c.standardReplay.backpressured = false
-		if c.consensusRecovery.targetHash != ([32]byte{}) {
-			c.consensusRecovery.stepHash = hash
+		r.replay.pivotStartedAt = now
+		r.replay.backpressured = false
+		if r.consensus.targetHash != ([32]byte{}) {
+			r.consensus.stepHash = hash
 		}
 	}
-	c.unlockCommit()
+	r.unlockCommit()
 	if acquisition == nil {
 		return false
 	}
-	c.logger.Info("re-armed orphaned frozen recovery pivot",
+	r.logger.Info("re-armed orphaned frozen recovery pivot",
 		"seq", seq,
 		"hash", fmt.Sprintf("%x", hash[:8]),
 		"generation", generation,
@@ -588,100 +542,100 @@ func (c *catchupReplayCoordinator) rearmFrozenPivotAcquisition(
 	return true
 }
 
-func (c *catchupReplayCoordinator) rebootstrapFrozenPivotIfStalled(now time.Time) bool {
-	if c.headerDiscovery.RepairPending(now) {
+func (r *acquisitionRecovery) rebootstrapFrozenPivotIfStalled(now time.Time) bool {
+	if r.headerDiscovery.RepairPending(now) {
 		return false
 	}
-	c.acquisitionMu.Lock()
-	if !c.standardReplay.isActive() || c.standardReplay.replacement != nil {
-		c.acquisitionMu.Unlock()
+	r.acquisitionMu.Lock()
+	if !r.replay.phase.isActive() || r.replay.replacement != nil {
+		r.acquisitionMu.Unlock()
 		return false
 	}
 
-	if !c.standardReplay.isPivotReady() {
-		if c.standardReplay.pivotHandoff != nil {
-			c.acquisitionMu.Unlock()
+	if !r.replay.phase.isPivotReady() {
+		if r.replay.pivotHandoff != nil {
+			r.acquisitionMu.Unlock()
 			return false
 		}
-		generation := c.standardReplay.generation
-		pivotSeq := c.standardReplay.pivotSeq
-		pivotHash := c.standardReplay.pivotHash
-		if pivotHash == ([32]byte{}) || c.fetchTracker.Find(pivotHash) != nil || c.replayer.Has(pivotHash) {
-			c.acquisitionMu.Unlock()
+		generation := r.replay.generation
+		pivotSeq := r.replay.pivotSeq
+		pivotHash := r.replay.pivotHash
+		if pivotHash == ([32]byte{}) || r.registry.Find(pivotHash) != nil || r.registry.deltas.Has(pivotHash) {
+			r.acquisitionMu.Unlock()
 			return false
 		}
-		c.acquisitionMu.Unlock()
-		return c.rearmFrozenPivotAcquisition(generation, pivotSeq, pivotHash, now)
+		r.acquisitionMu.Unlock()
+		return r.rearmFrozenPivotAcquisition(generation, pivotSeq, pivotHash, now)
 	}
 
-	if c.standardReplayDrainOwner != nil {
-		c.acquisitionMu.Unlock()
+	if r.replay.drainOwner != nil {
+		r.acquisitionMu.Unlock()
 		return false
 	}
-	if c.scheduleReadyStandardReplayDrainLocked() {
-		c.acquisitionMu.Unlock()
+	if r.replay.scheduleReadyDrainLocked() {
+		r.acquisitionMu.Unlock()
 		return true
 	}
-	if c.standardReplayAvailabilityRetryActiveLocked(now) {
-		c.acquisitionMu.Unlock()
+	if r.availabilityRetryActiveLocked(now) {
+		r.acquisitionMu.Unlock()
 		return false
 	}
 	// A flag without an executing owner or a ready head is not progress.
 	// Clear it so a missing-head stall can still reach normal recovery.
-	c.releaseStandardReplayDrainLocked()
-	if c.standardReplay.targetSeq <= c.standardReplay.anchorSeq {
-		c.acquisitionMu.Unlock()
+	r.replay.releaseDrainLocked()
+	if r.replay.targetSeq <= r.replay.anchorSeq {
+		r.acquisitionMu.Unlock()
 		return false
 	}
-	if c.standardReplay.progressSampleAt.IsZero() {
-		c.standardReplay.progressSampleAt = now
-		c.standardReplay.sampleAnchorSeq = c.standardReplay.anchorSeq
-		c.acquisitionMu.Unlock()
+	if r.replay.progressSampleAt.IsZero() {
+		r.replay.progressSampleAt = now
+		r.replay.sampleAnchorSeq = r.replay.anchorSeq
+		r.acquisitionMu.Unlock()
 		return false
 	}
-	if now.Sub(c.standardReplay.progressSampleAt) < standardReplayProgressWindow {
-		c.acquisitionMu.Unlock()
-		return false
-	}
-
-	if c.standardReplay.anchorSeq > c.standardReplay.sampleAnchorSeq {
-		c.standardReplay.stalledSamples = 0
-		c.standardReplay.retargetAttemptAt = time.Time{}
-	} else if c.standardReplay.stalledSamples < ^uint8(0) {
-		c.standardReplay.stalledSamples++
-	}
-	c.standardReplay.progressSampleAt = now
-	c.standardReplay.sampleAnchorSeq = c.standardReplay.anchorSeq
-	if c.standardReplay.stalledSamples < standardReplayStallWindows {
-		c.acquisitionMu.Unlock()
+	if now.Sub(r.replay.progressSampleAt) < standardReplayProgressWindow {
+		r.acquisitionMu.Unlock()
 		return false
 	}
 
-	if !c.standardReplay.retargetAttemptAt.IsZero() &&
-		now.Sub(c.standardReplay.retargetAttemptAt) < standardReplayProgressWindow {
-		c.acquisitionMu.Unlock()
+	if r.replay.anchorSeq > r.replay.sampleAnchorSeq {
+		r.replay.stalledSamples = 0
+		r.replay.retargetAttemptAt = time.Time{}
+	} else if r.replay.stalledSamples < ^uint8(0) {
+		r.replay.stalledSamples++
+	}
+	r.replay.progressSampleAt = now
+	r.replay.sampleAnchorSeq = r.replay.anchorSeq
+	if r.replay.stalledSamples < standardReplayStallWindows {
+		r.acquisitionMu.Unlock()
 		return false
 	}
-	c.standardReplay.retargetAttemptAt = now
-	generation := c.standardReplay.generation
-	frontierSeq := c.standardReplay.anchorSeq
-	pivotSeq := c.standardReplay.pivotSeq
-	c.acquisitionMu.Unlock()
 
-	return c.retargetFrozenPivot(generation, frontierSeq, pivotSeq, frozenPivotRetargetStalled, now)
+	if !r.replay.retargetAttemptAt.IsZero() &&
+		now.Sub(r.replay.retargetAttemptAt) < standardReplayProgressWindow {
+		r.acquisitionMu.Unlock()
+		return false
+	}
+	r.replay.retargetAttemptAt = now
+	generation := r.replay.generation
+	frontierSeq := r.replay.anchorSeq
+	pivotSeq := r.replay.pivotSeq
+	r.acquisitionMu.Unlock()
+
+	return r.retargetFrozenPivot(generation, frontierSeq, pivotSeq, frozenPivotRetargetStalled, now)
 }
 
-func (c *catchupReplayCoordinator) retargetFrozenPivot(
+func (r *acquisitionRecovery) retargetFrozenPivot(
 	generation uint64,
 	frontierSeq uint32,
 	pivotSeq uint32,
 	reason frozenPivotRetargetReason,
 	now time.Time,
 ) bool {
-	target := c.view.Target()
+	target := r.view.Target()
 	if target.source != catchupSourceQuorum || target.seq <= frontierSeq || target.hash == ([32]byte{}) {
-		c.replayPipelineRetargetFailures.Add(1)
-		c.logger.Warn("cannot retarget frozen recovery pivot without a newer quorum target",
+		r.replayPipelineRetargetFailures.Add(1)
+		r.logger.Warn("cannot retarget frozen recovery pivot without a newer quorum target",
 			"reason", string(reason),
 			"pivot_seq", pivotSeq,
 			"frontier_seq", frontierSeq,
@@ -690,10 +644,10 @@ func (c *catchupReplayCoordinator) retargetFrozenPivot(
 		return false
 	}
 
-	peerID, ok := c.resolveAcquisitionPeer(target.seq, target.hash, target.peerID)
+	peerID, ok := r.admission.resolveAcquisitionPeer(target.seq, target.hash, target.peerID)
 	if !ok {
-		c.replayPipelineRetargetFailures.Add(1)
-		c.logger.Warn("cannot retarget frozen recovery pivot without an acquisition peer",
+		r.replayPipelineRetargetFailures.Add(1)
+		r.logger.Warn("cannot retarget frozen recovery pivot without an acquisition peer",
 			"reason", string(reason),
 			"pivot_seq", pivotSeq,
 			"frontier_seq", frontierSeq,
@@ -701,9 +655,9 @@ func (c *catchupReplayCoordinator) retargetFrozenPivot(
 		)
 		return false
 	}
-	if c.belowFloor(target.seq) || c.catchupRetryBlocked(target.hash, now) {
-		c.replayPipelineRetargetFailures.Add(1)
-		c.logger.Warn("cannot retarget frozen recovery pivot while the quorum target is not admissible",
+	if r.admission.belowFloor(target.seq) || r.admission.catchupRetryBlocked(target.hash, now) {
+		r.replayPipelineRetargetFailures.Add(1)
+		r.logger.Warn("cannot retarget frozen recovery pivot while the quorum target is not admissible",
 			"reason", string(reason),
 			"pivot_seq", pivotSeq,
 			"frontier_seq", frontierSeq,
@@ -712,29 +666,26 @@ func (c *catchupReplayCoordinator) retargetFrozenPivot(
 		return false
 	}
 
-	c.lockCommit()
-	stallCurrent := reason == frozenPivotRetargetStalled && c.standardReplay.isPivotReady() &&
-		!c.standardReplay.isApplying() && c.standardReplay.stalledSamples >= standardReplayStallWindows
-	if !c.standardReplay.isActive() || c.standardReplay.generation != generation ||
-		c.standardReplay.anchorSeq != frontierSeq || !stallCurrent {
-		c.unlockCommit()
+	r.lockCommit()
+	stallCurrent := reason == frozenPivotRetargetStalled && r.replay.phase == syncPivotReady && r.replay.stalledSamples >= standardReplayStallWindows
+	if !r.replay.phase.isActive() || r.replay.generation != generation ||
+		r.replay.anchorSeq != frontierSeq || !stallCurrent {
+		r.unlockCommit()
 		return false
 	}
-	c.unlockCommit()
-	return c.reserveStandardReplayReplacement(generation, target.seq, target.hash, peerID, now)
+	r.unlockCommit()
+	return r.reserveReplacement(generation, target.seq, target.hash, peerID, now)
 }
 
-func (c *catchupReplayCoordinator) failFrozenPivotHandoff(handoff standardReplayPivotHandoff) bool {
-	c.lockCommit()
-	if !c.standardReplayPivotHandoffMatchesLocked(handoff) || c.standardReplay.isPivotReady() {
-		c.unlockCommit()
+func (r *acquisitionRecovery) failFrozenPivotHandoff(handoff standardReplayPivotHandoff) bool {
+	r.lockCommit()
+	if !r.replay.matchesHandoffLocked(handoff) || r.replay.phase.isPivotReady() {
+		r.unlockCommit()
 		return false
 	}
-	retired := c.cancelStandardReplayPipelineLocked("pivot_handoff_failed")
-	if c.consensusRecovery.stepHash == handoff.hash {
-		c.consensusRecovery.stepHash = [32]byte{}
-	}
-	c.unlockCommit()
-	c.retireStandardReplay(retired)
+	retired := r.replay.cancelLocked("pivot_handoff_failed")
+	r.consensus.clearStepLocked(handoff.hash)
+	r.unlockCommit()
+	r.replay.retire(retired)
 	return true
 }

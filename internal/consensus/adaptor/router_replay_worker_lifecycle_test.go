@@ -33,19 +33,19 @@ func newBlockedReplayWorker(t *testing.T) (*Router, *service.Service, standardRe
 	c := router.catchupReplay
 	links := buildStandardReplayTestChain(t, router, svc.GetClosedLedger(), 2)
 	armStandardReplayPipeline(t, f, links)
-	c.standardReplay.phase = standardReplayAcquiringPivot
+	c.replay.phase = syncAcquiringPivot
 	completeStandardReplayTestLink(t, router, links[0])
 	family.root = links[0].ledger.Header().AccountHash
 	family.blocked.Store(true)
-	c.standardReplay.phase = standardReplayPivotReady
+	c.replay.phase = syncPivotReady
 	c.startTasks(t.Context())
 	t.Cleanup(func() {
 		resume()
 		c.stopTasks()
 		router.StopAcquisitions()
-		require.Zero(t, c.acquisitionMemory.Snapshot().Used)
+		require.Zero(t, c.admission.budget.Snapshot().Used)
 	})
-	c.startStandardReplayDrain()
+	c.replay.startDrain()
 	select {
 	case <-family.entered:
 	case <-time.After(progressTimeout):
@@ -58,22 +58,22 @@ func TestReplayWorkerCancellationRetainsSingleOwner(t *testing.T) {
 	router, svc, link, _ := newBlockedReplayWorker(t)
 	c := router.catchupReplay
 	c.acquisitionMu.Lock()
-	owner := c.standardReplayDrainOwner
-	identity := c.standardReplayIdentityLocked()
+	owner := c.replay.drainOwner
+	identity := c.replay.identityLocked()
 	c.acquisitionMu.Unlock()
 	require.NotNil(t, owner)
 	for range 20 {
-		c.startStandardReplayDrain()
+		c.replay.startDrain()
 	}
 	c.acquisitionMu.Lock()
-	require.Same(t, owner, c.standardReplayDrainOwner)
+	require.Same(t, owner, c.replay.drainOwner)
 	c.acquisitionMu.Unlock()
-	_, canceled := c.cancelStandardReplayPipelineIdentity(identity, "test_superseded")
+	_, canceled := c.replay.cancelIfCurrent(identity, "test_superseded")
 	require.True(t, canceled)
 	require.Eventually(t, func() bool {
 		c.acquisitionMu.Lock()
 		defer c.acquisitionMu.Unlock()
-		return c.standardReplayDrainOwner == nil
+		return c.replay.drainOwner == nil
 	}, progressTimeout, time.Millisecond)
 	_, err := svc.GetLedgerByHash(link.hash)
 	require.ErrorIs(t, err, svcerr.ErrLedgerNotFound)
@@ -87,21 +87,21 @@ func TestReplayWorkerQueuedResultCannotAdvanceRetiredGeneration(t *testing.T) {
 	resume()
 	var result *standardReplayDrainResult
 	select {
-	case result = <-c.standardReplayResults:
+	case result = <-c.replay.results:
 	case <-time.After(progressTimeout):
 		t.Fatal("worker did not queue its prepared result")
 	}
 	require.NoError(t, result.err)
 	c.acquisitionMu.Lock()
-	identity := c.standardReplayIdentityLocked()
+	identity := c.replay.identityLocked()
 	c.acquisitionMu.Unlock()
-	_, canceled := c.cancelStandardReplayPipelineIdentity(identity, "test_queued_superseded")
+	_, canceled := c.replay.cancelIfCurrent(identity, "test_queued_superseded")
 	require.True(t, canceled)
-	c.handleStandardReplayDrainResult(result)
+	c.replay.handleDrainResult(result)
 	c.acquisitionMu.Lock()
-	require.Greater(t, c.standardReplay.generation, identity.generation)
-	require.Zero(t, c.standardReplay.anchorSeq)
-	require.Nil(t, c.standardReplayDrainOwner)
+	require.Greater(t, c.replay.generation, identity.generation)
+	require.Zero(t, c.replay.anchorSeq)
+	require.Nil(t, c.replay.drainOwner)
 	c.acquisitionMu.Unlock()
 	require.Nil(t, result.prepared)
 	require.Nil(t, result.entry.txMap)
@@ -140,9 +140,9 @@ func TestReplayWorkerRechecksFaultGateBeforePublication(t *testing.T) {
 	require.True(t, svc.ReplayBlocked())
 	resume()
 	select {
-	case result := <-c.standardReplayResults:
+	case result := <-c.replay.results:
 		require.Error(t, result.err)
-		c.handleStandardReplayDrainResult(result)
+		c.replay.handleDrainResult(result)
 	case <-time.After(progressTimeout):
 		t.Fatal("fault-gated worker did not finish")
 	}
@@ -171,7 +171,7 @@ func TestReplayWorkerClaimedResultRetainsResourcesDuringCancellation(t *testing.
 	resume()
 	var result *standardReplayDrainResult
 	select {
-	case result = <-c.standardReplayResults:
+	case result = <-c.replay.results:
 	case <-time.After(progressTimeout):
 		t.Fatal("worker did not finish preparation")
 	}
@@ -184,20 +184,20 @@ func TestReplayWorkerClaimedResultRetainsResourcesDuringCancellation(t *testing.
 	release := sync.OnceFunc(func() { close(barrier.resume) })
 	t.Cleanup(release)
 	done := make(chan struct{})
-	go func() { c.handleStandardReplayDrainResult(result); close(done) }()
+	go func() { c.replay.handleDrainResult(result); close(done) }()
 	select {
 	case <-barrier.entered:
 	case <-time.After(progressTimeout):
 		t.Fatal("result handler did not reach activation")
 	}
 	c.acquisitionMu.Lock()
-	identity := c.standardReplayIdentityLocked()
+	identity := c.replay.identityLocked()
 	c.acquisitionMu.Unlock()
-	_, canceled := c.cancelStandardReplayPipelineIdentity(identity, "test_claimed_superseded")
+	_, canceled := c.replay.cancelIfCurrent(identity, "test_claimed_superseded")
 	require.True(t, canceled)
 	require.NotNil(t, result.prepared, "cancellation released the handler's durable pin")
 	require.True(t, result.processingReserved)
-	require.GreaterOrEqual(t, c.acquisitionMemory.Snapshot().Used, uint64(standardReplayProcessingBytes))
+	require.GreaterOrEqual(t, c.admission.budget.Snapshot().Used, uint64(standardReplayProcessingBytes))
 	release()
 	select {
 	case <-done:
@@ -248,10 +248,10 @@ func TestReplayWorkerFailureDiagnosticsDoNotHoldPublicationLock(t *testing.T) {
 	h.TxHash = root
 	h.Hash = header.CalculateHash(h)
 	entry := &standardReplayEntry{seq: h.LedgerIndex, hash: h.Hash, parentHash: h.ParentHash, header: h, readyAt: time.Now()}
-	c.standardReplay.phase = standardReplayPivotReady
-	c.standardReplay.anchorSeq = parent.Sequence()
-	c.standardReplay.entries = map[uint32]*standardReplayEntry{entry.seq: entry}
-	owner := c.beginStandardReplayDrain()
+	c.replay.phase = syncPivotReady
+	c.replay.anchorSeq = parent.Sequence()
+	c.replay.entries = map[uint32]*standardReplayEntry{entry.seq: entry}
+	owner := c.replay.beginDrain()
 	require.NotNil(t, owner)
 	t.Cleanup(owner.cancelWork)
 	result := &standardReplayDrainResult{
@@ -259,7 +259,7 @@ func TestReplayWorkerFailureDiagnosticsDoNotHoldPublicationLock(t *testing.T) {
 	}
 	done := make(chan struct{})
 	go func() {
-		c.finishStandardReplayWorkerFailure(result, *entry, parent, txMap)
+		c.replay.finishWorkerFailure(result, *entry, parent, txMap)
 		close(done)
 	}()
 	select {
@@ -274,6 +274,6 @@ func TestReplayWorkerFailureDiagnosticsDoNotHoldPublicationLock(t *testing.T) {
 	case <-time.After(progressTimeout):
 		t.Fatal("canceled failure diagnostics did not return")
 	}
-	c.finishStandardReplayDrain(owner)
+	c.replay.finishDrain(owner)
 	require.False(t, f.svc.ReplayBlocked())
 }

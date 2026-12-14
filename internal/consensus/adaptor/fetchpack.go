@@ -329,7 +329,7 @@ func (c *catchupReplayCoordinator) handleFetchPackReply(msg *peermanagement.Inbo
 		chargeObjectReply(msg, objectUnrequested, unrequested)
 	}
 	if stored > 0 {
-		c.tryCompleteFromFetchPack(c.fetchTracker.Active(), now)
+		c.tryCompleteFromFetchPack(c.registry.Active(), now)
 	}
 }
 

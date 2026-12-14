@@ -21,7 +21,7 @@ func replayDispatchTestMessage() *peermanagement.InboundMessage {
 }
 
 func TestReplayResponseWorkerBackpressureAndShutdown(t *testing.T) {
-	c := &catchupReplayCoordinator{replayer: inbound.NewReplayer(slog.Default(), inbound.SystemClock, 1)}
+	c := &catchupReplayCoordinator{registry: acquisitionRegistry{deltas: inbound.NewReplayer(slog.Default(), inbound.SystemClock, 1)}}
 	worker := newReplayResponseWorker(t.Context(), c)
 	t.Cleanup(worker.stop)
 

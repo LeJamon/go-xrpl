@@ -42,14 +42,16 @@ They do read and write the node store and, for replay, execute transactions.
 | Component | Where | Owns |
 |-----------|-------|------|
 | Router | `router.go`, `router_dispatch.go` | Reads the overlay's inbound lanes, dispatches peer frames, and drives the coordinator from its run loop and a 100 ms tick; the coordinator owns the catch-up state. |
-| Catch-up replay coordinator | `catchup_replay_coordinator.go`, `router_catchup.go` | Every acquisition, the replay machinery and history backfill. |
+| Catch-up replay coordinator | `catchup_replay_coordinator.go`, `router_catchup.go` | Routes peer events and worker results, selects a catch-up path and coordinates shutdown. |
+| Acquisition registry | `acquisition_registry.go` | Tracks ownership across full-state and transaction-only fetches, replay deltas, and verified work awaiting publication. |
+| Acquisition admission | `acquisition_admission.go`, `router_acquisition_peer.go`, `router_replay_memory.go` | Checks the online floor, peer availability, capacity, cooldowns and memory budget before starting work. |
 | Network view | `network_view.go` | Peer ledger tips, the sequence-to-hash ancestry and the catch-up target. |
-| Standard replay pipeline | `router_replay_pipeline.go`, `router_replay_worker.go`, `router_replay_owner.go` | A window of consecutive ledgers fetched transaction-only and applied in order onto an anchor. Preparation runs on workers; only the router advances the frontier. |
+| Replay pipeline | `router_replay_pipeline.go`, `router_replay_worker.go`, `router_replay_owner.go` | Prepares consecutive ledgers on workers and publishes them in order. Only the router advances the replay frontier. |
 | Acquisition work lane | `acquisition_work.go` | One goroutine that walks SHAMaps for in-flight acquisitions off the router loop. |
 | Acquisition store lane | `acquisition_store.go` | One goroutine that persists verified inbound nodes in arrival order while keeping them readable. |
 | Completion tasks | `acquisition_completion.go` | Final verification and adoption. One full-state and one transaction-only completion may run at a time. |
-| Frozen-pivot recovery | `router_recovery_session.go`, `preferred_recovery.go`, `recovery_local_owner.go` | A full-state acquisition of one pinned target ledger, used as the new base when the node cannot replay forward from what it holds. |
-| Legacy delta path | `legacy_replay_completion.go` | Detached completion for single-ledger replay outside the pipeline: verified replay deltas and transaction-only acquisitions. |
+| Acquisition recovery | `acquisition_recovery.go`, `router_recovery_session.go`, `router_replay_retry.go`, `router_replay_replacement.go` | Pins a full-state pivot when replay needs a new base, retries unavailable ledgers and replaces stale acquisitions. |
+| Legacy delta path | `legacy_replay_completion.go` | The replay pipeline prepares and publishes individual replay deltas and transaction-only acquisitions outside the consecutive replay window. |
 | Header discovery | `header_discovery.go` | A serial walk of parent hashes from a trusted target back to the local anchor, to authenticate the chain between them. |
 | History backfill | `history_backfill.go`, `router_history_policy.go` | Backfill of older ledgers, newest first: the walk's cursor and retention policy, and the acquisitions the coordinator starts for it. At most one history acquisition runs, and never in a catch-up slot. |
 | Fetch-pack cache | `fetchpack.go` | Briefly holds nodes from a fetch pack so a stalled acquisition can complete locally. |
@@ -60,8 +62,8 @@ opposed to the replay-delta protocol.
 
 ### Phases
 
-A node moves through these phases. The names below are descriptive; see
-[Known limitation](#known-limitation) for how the code represents them.
+A node moves through the following stages. During catch-up, the replay pipeline
+tracks its own [sync phase](#catch-up-sync-phase).
 
 1. **Startup ledger selection** (`internal/ledger/service/startup.go`). The
    startup mode — normal, fresh, load, load-file, replay or network — decides
@@ -104,7 +106,8 @@ order and stops at the first that applies:
    using its parent.
 6. Otherwise begin frozen-pivot recovery: fetch the target's full state.
 
-For one ledger, `startLedgerAcquisitionWithParentLocked` chooses:
+For a single ledger, `acquisitionAdmission.startWithParentLocked` selects the
+acquisition path.
 
 | Condition | Path |
 |-----------|------|
@@ -152,25 +155,26 @@ Fallbacks go from cheap to expensive:
 - The strategy has many branches. The order above is encoded as sequential
   checks in one function rather than as a table.
 
-### Known limitation
+### Catch-up sync phase
 
-No single value represents the node's sync phase. It is the combination of:
+The replay session stores one `syncPhase` under `acquisitionMu`. Both the live
+session and its snapshots derive recovery ownership, pivot readiness and drain
+reservation from this value.
 
-- `Adaptor.operatingMode` (`consensus.OperatingMode`: disconnected, connected,
-  syncing, tracking, full). `OpModeSyncing` is declared and compared against but
-  never assigned.
-- The consensus `Mode` (proposing, observing, wrong ledger, switched ledger).
-- `Service.networkLedgerState` in `internal/ledger/service` (ready, needed,
-  fast-load provisional), exposed as `NeedsInitialSync` and
-  `IsFastLoadProvisional`.
-- The coordinator's catch-up target and its source (peer, validation, quorum),
-  the recovery anchor, the pending frozen pivot, and several flags.
-- The replay pipeline's own booleans (`active`, `applying`, `pivotReady`,
-  `backpressured`, the memory-wait flags).
-- Whether a replay fault is unresolved.
+| Phase | Meaning |
+|-------|---------|
+| `idle` | No replay session owns the catch-up target. |
+| `acquiring_pivot` | The full-state pivot is pending. Successors can be collected but cannot be applied yet. |
+| `pivot_ready` | The anchor is verified and available for replay. |
+| `draining` | A worker has reserved or started a replay batch. |
+| `complete` | The target is installed and the anchor is retained. |
+| `complete_draining` | The target is installed while a drain reservation is still held. Releasing it transitions to `complete`. |
 
-Code that needs the phase reads several of these and must agree with every other
-reader on how they combine. Adding a path means auditing each combination by
-hand. Issue [#2191](https://github.com/LeJamon/go-xrpl/issues/2191) tracks
-decomposing the catch-up coordinator, which is where an explicit phase type
-would be introduced.
+Reserving or releasing a drain leaves the session identity unchanged. A new
+generation invalidates results from earlier workers. A verified pivot still
+counts against acquisition capacity between leaving the tracker and installation.
+
+Each ledger can be waiting on a different peer or retry. Memory pressure can
+also pause collection in several phases. These conditions remain independent
+of the phase, as do the node's operating mode, consensus role and the ledger
+service's startup readiness.

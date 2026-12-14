@@ -28,22 +28,21 @@ type replayHeadDiagnostics struct {
 	wait          string
 }
 
-func (c *catchupReplayCoordinator) replayHeadDiagnosticsLocked(ledger *inbound.Ledger) *replayHeadDiagnostics {
-	pipeline := &c.standardReplay
-	entry := pipeline.entries[pipeline.anchorSeq+1]
-	if ledger == nil || !pipeline.isActive() || !pipeline.isPivotReady() || entry == nil || entry.acquisition != ledger {
+func (p *replayPipeline) replayHeadDiagnosticsLocked(ledger *inbound.Ledger) *replayHeadDiagnostics {
+	entry := p.entries[p.anchorSeq+1]
+	if ledger == nil || !p.phase.canReplay() || entry == nil || entry.acquisition != ledger {
 		return nil
 	}
-	if c.replayHeadDiagnostics.ledger != ledger {
-		c.replayHeadDiagnostics = replayHeadDiagnostics{ledger: ledger, wait: "header"}
+	if p.replayHeadDiagnostics.ledger != ledger {
+		p.replayHeadDiagnostics = replayHeadDiagnostics{ledger: ledger, wait: "header"}
 	}
-	return &c.replayHeadDiagnostics
+	return &p.replayHeadDiagnostics
 }
 
-func (c *catchupReplayCoordinator) recordReplayHeadWork(result acquisitionWorkResult) {
-	c.acquisitionMu.Lock()
-	defer c.acquisitionMu.Unlock()
-	d := c.replayHeadDiagnosticsLocked(result.ledger)
+func (p *replayPipeline) recordReplayHeadWork(result acquisitionWorkResult) {
+	p.acquisitionMu.Lock()
+	defer p.acquisitionMu.Unlock()
+	d := p.replayHeadDiagnosticsLocked(result.ledger)
 	if d == nil {
 		return
 	}
@@ -75,11 +74,11 @@ func (c *catchupReplayCoordinator) recordReplayHeadWork(result acquisitionWorkRe
 	}
 }
 
-func (c *catchupReplayCoordinator) recordReplayHeadSend(ledger *inbound.Ledger, request inbound.MissingRequest, elapsed time.Duration, failed bool) {
-	rtt, _ := c.acquisition.PeerLatency(request.PeerID)
-	c.acquisitionMu.Lock()
-	defer c.acquisitionMu.Unlock()
-	if d := c.replayHeadDiagnosticsLocked(ledger); d != nil {
+func (p *replayPipeline) recordReplayHeadSend(ledger *inbound.Ledger, request inbound.MissingRequest, elapsed time.Duration, failed bool) {
+	rtt, _ := p.acquisition.PeerLatency(request.PeerID)
+	p.acquisitionMu.Lock()
+	defer p.acquisitionMu.Unlock()
+	if d := p.replayHeadDiagnosticsLocked(ledger); d != nil {
 		d.requests++
 		d.requestNodes += uint64(max(len(request.NodeHashes), len(request.NodeIDs)))
 		if request.Hedge {
@@ -93,38 +92,37 @@ func (c *catchupReplayCoordinator) recordReplayHeadSend(ledger *inbound.Ledger, 
 	}
 }
 
-func (c *catchupReplayCoordinator) reportReplayHead(now time.Time) {
-	c.acquisitionMu.Lock()
-	pipeline := &c.standardReplay
-	entry := pipeline.entries[pipeline.anchorSeq+1]
-	if !pipeline.isActive() || !pipeline.isPivotReady() || entry == nil || entry.acquisition == nil {
-		c.replayHeadDiagnostics = replayHeadDiagnostics{}
-		c.acquisitionMu.Unlock()
+func (p *replayPipeline) reportReplayHead(now time.Time) {
+	p.acquisitionMu.Lock()
+	entry := p.entries[p.anchorSeq+1]
+	if !p.phase.canReplay() || entry == nil || entry.acquisition == nil {
+		p.replayHeadDiagnostics = replayHeadDiagnostics{}
+		p.acquisitionMu.Unlock()
 		return
 	}
-	if now.Sub(c.replayHeadLogAt) < replayHeadDiagnosticInterval {
-		c.acquisitionMu.Unlock()
+	if now.Sub(p.replayHeadLogAt) < replayHeadDiagnosticInterval {
+		p.acquisitionMu.Unlock()
 		return
 	}
-	d := *c.replayHeadDiagnosticsLocked(entry.acquisition)
-	replayPhase := pipeline.phase
-	c.replayHeadLogAt = now
+	d := *p.replayHeadDiagnosticsLocked(entry.acquisition)
+	replayPhase := p.phase
+	p.replayHeadLogAt = now
 	age := max(0, now.Sub(entry.requestedAt))
 	var readyBlocked int
 	var readyWait time.Duration
-	for seq, prepared := range pipeline.entries {
+	for seq, prepared := range p.entries {
 		if seq > entry.seq && !prepared.readyAt.IsZero() {
 			readyBlocked++
 			readyWait = max(readyWait, now.Sub(prepared.readyAt))
 		}
 	}
-	c.acquisitionMu.Unlock()
+	p.acquisitionMu.Unlock()
 	snapshot := d.ledger.Snapshot()
 	var requestAge time.Duration
 	if !snapshot.OldestRequest.IsZero() {
 		requestAge = max(0, d.ledger.Now().Sub(snapshot.OldestRequest))
 	}
-	c.logger.Info("replay head acquisition",
+	p.logger.Info("replay head acquisition",
 		"seq", snapshot.Seq, "hash", fmt.Sprintf("%x", snapshot.Hash[:8]),
 		"phase", snapshot.Phase(), "age", age, "planner_wait", d.wait,
 		"outstanding_nodes", snapshot.OutstandingNodes, "request_peers", snapshot.RequestPeers,

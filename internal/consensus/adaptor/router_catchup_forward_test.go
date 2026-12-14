@@ -162,7 +162,7 @@ func TestRouter_ForwardDeltaStep(t *testing.T) {
 				require.Len(t, replays, 1, "a clean forward step must replay-delta closed+1")
 				assert.Equal(t, nextHash, replays[0].hash)
 				assert.Empty(t, legacy, "must not jump-adopt the tip when a clean forward step exists")
-				assert.True(t, r.catchupReplay.replayer.Has(nextHash))
+				assert.True(t, r.catchupReplay.registry.deltas.Has(nextHash))
 			case tc.wantLegacy:
 				assert.Empty(t, replays)
 				require.Len(t, legacy, 1)
@@ -192,8 +192,8 @@ func TestRouter_ProvisionalWarmStartAllowsOnlyOneFullStateAcquisition(t *testing
 	require.True(t, r.catchupReplay.startLedgerAcquisition(targetSeq, firstHash, 7))
 	assert.False(t, r.catchupReplay.startLedgerAcquisition(targetSeq+1, secondHash, 7))
 
-	assert.NotNil(t, r.catchupReplay.fetchTracker.Find(firstHash))
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(secondHash))
+	assert.NotNil(t, r.catchupReplay.registry.Find(firstHash))
+	assert.Nil(t, r.catchupReplay.registry.Find(secondHash))
 	require.Len(t, sender.legacyCalls(), 1)
 	assert.Equal(t, firstHash, sender.legacyCalls()[0].hash)
 }
@@ -210,8 +210,8 @@ func TestRouter_ProvisionalWarmStartStillAllowsTransactionOnlyReplay(t *testing.
 	nextHash := [32]byte{0xB1}
 	require.True(t, r.catchupReplay.startLedgerAcquisition(closed.Sequence()+1, nextHash, 7))
 
-	assert.NotNil(t, r.catchupReplay.fetchTracker.Find(fullHash))
-	assert.True(t, r.catchupReplay.isAcquiring(nextHash))
+	assert.NotNil(t, r.catchupReplay.registry.Find(fullHash))
+	assert.True(t, r.catchupReplay.registry.isAcquiring(nextHash))
 	require.Len(t, sender.legacyCalls(), 1)
 	require.Len(t, sender.replayCalls(), 1)
 	assert.Equal(t, nextHash, sender.replayCalls()[0].hash)
@@ -299,7 +299,7 @@ func TestRouter_TrustedHashReconcilesConflictingPeerParent(t *testing.T) {
 	assert.Equal(t, seqHashSourceValidation, entry.source)
 	assert.True(t, entry.haveParent)
 	assert.Equal(t, closed.Hash(), entry.parentHash)
-	nextSeq, nextHash, parentLedger, replay, _ := r.catchupReplay.recoveryForwardStep(svc, seq, hash, consensusRecovery{})
+	nextSeq, nextHash, parentLedger, replay, _ := r.catchupReplay.recovery.recoveryForwardStep(svc, seq, hash, consensusRecovery{})
 	assert.True(t, replay)
 	require.NotNil(t, parentLedger)
 	assert.Equal(t, closed.Hash(), parentLedger.Hash())
@@ -557,7 +557,7 @@ func TestRouter_ForwardWalkStoresNextForConsensus(t *testing.T) {
 	require.NoError(t, il.GotStateNodes(wire))
 	il.CollectMissingRequest(false)
 	require.True(t, il.IsComplete())
-	r.catchupReplay.fetchTracker.Track(il)
+	r.catchupReplay.registry.Track(il)
 
 	// Record the next forward child (c+2) anchored on the child we're about to
 	// adopt, plus a far tip so the walk still has somewhere to go.
@@ -641,14 +641,14 @@ func TestRouter_ForwardDeltaFailureCooldownUsesChildHash(t *testing.T) {
 	r.catchupReplay.recordCatchupTarget(closed+5, tipHash, 7)
 
 	il := inbound.New(nextHash, closed+1, 7, serveTestLogger())
-	r.catchupReplay.fetchTracker.Track(il)
+	r.catchupReplay.registry.Track(il)
 	r.catchupReplay.failInboundAcquisition(il)
 	r.catchupReplay.armCatchupTowardTarget()
 
 	assert.Empty(t, rs.replayCalls())
 	assert.Empty(t, rs.legacyCalls())
-	assert.True(t, r.catchupReplay.catchupRetryBlocked(nextHash, time.Now()))
-	assert.False(t, r.catchupReplay.catchupRetryBlocked(tipHash, time.Now()))
+	assert.True(t, r.catchupReplay.admission.catchupRetryBlocked(nextHash, time.Now()))
+	assert.False(t, r.catchupReplay.admission.catchupRetryBlocked(tipHash, time.Now()))
 }
 
 func TestGetCandidateLedger(t *testing.T) {

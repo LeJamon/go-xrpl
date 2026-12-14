@@ -20,8 +20,8 @@ func TestRecoveryHeaderDiscoveryAndAvailabilityPreservePreparedSuccessors(t *tes
 	svc.PromoteStoredValidatedLedgerAt(links[0].seq, links[0].hash, links[0].ledger.CloseTime())
 	require.Equal(t, links[0].hash, svc.GetValidatedLedger().Hash())
 
-	generation := r.catchupReplay.standardReplay.generation
-	prepared := r.catchupReplay.standardReplay.entries[links[2].seq]
+	generation := r.catchupReplay.replay.generation
+	prepared := r.catchupReplay.replay.entries[links[2].seq]
 	require.NotNil(t, prepared)
 	require.False(t, prepared.readyAt.IsZero())
 	requests := len(sender.legacyCalls())
@@ -30,10 +30,10 @@ func TestRecoveryHeaderDiscoveryAndAvailabilityPreservePreparedSuccessors(t *tes
 	for i := 2; i >= 1; i-- {
 		sendTestHeaderReply(t, r, 7, links[i])
 	}
-	require.Equal(t, generation, r.catchupReplay.standardReplay.generation)
-	require.Same(t, prepared, r.catchupReplay.standardReplay.entries[links[2].seq])
+	require.Equal(t, generation, r.catchupReplay.replay.generation)
+	require.Same(t, prepared, r.catchupReplay.replay.entries[links[2].seq])
 
-	_, err = r.catchupReplay.replayer.Acquire(links[1].hash, 7, links[0].ledger)
+	_, err = r.catchupReplay.registry.deltas.Acquire(links[1].hash, 7, links[0].ledger)
 	require.NoError(t, err)
 	r.handleMessage(&peermanagement.InboundMessage{
 		PeerID: 7,
@@ -43,9 +43,9 @@ func TestRecoveryHeaderDiscoveryAndAvailabilityPreservePreparedSuccessors(t *tes
 			Error:      message.ReplyErrorNoNode,
 		}),
 	})
-	require.Zero(t, r.catchupReplay.replayer.Count())
+	require.Zero(t, r.catchupReplay.registry.deltas.Count())
 	require.Len(t, sender.legacyCalls(), requests)
-	acquisition := r.catchupReplay.fetchTracker.Find(links[1].hash)
+	acquisition := r.catchupReplay.registry.Find(links[1].hash)
 	require.NotNil(t, acquisition)
 	require.True(t, acquisition.TransactionOnly())
 	completeStandardReplayTestLink(t, r, links[1])

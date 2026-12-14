@@ -16,8 +16,8 @@ func TestHeaderDiscoveryRepairsEmptyReplayPipelineWithoutAdvancingBase(t *testin
 	second := buildAlternativeReplaySuccessor(t, first.ledger, time.Second)
 	newer := buildAlternativeReplaySuccessor(t, second.ledger, time.Second)
 	trackCatchupPeer(f.router, 8, newer.seq)
-	f.router.catchupReplay.standardReplay = standardReplayPipeline{
-		phase: standardReplayPivotReady, generation: 9,
+	f.router.catchupReplay.replay.replaySession = replaySession{
+		phase: syncPivotReady, generation: 9,
 		pivotSeq: base.Sequence(), pivotHash: base.Hash(),
 		anchorSeq: base.Sequence(), anchorHash: base.Hash(),
 		collectSeq: base.Sequence(), collectHash: base.Hash(),
@@ -32,8 +32,8 @@ func TestHeaderDiscoveryRepairsEmptyReplayPipelineWithoutAdvancingBase(t *testin
 	require.True(t, f.router.catchupReplay.headerDiscovery.session.terminal)
 	require.False(t, f.router.catchupReplay.headerDiscovery.session.repairAfter.IsZero())
 	// The stall watchdog must let bounded linkage repair finish first.
-	require.False(t, f.router.catchupReplay.rebootstrapFrozenPivotIfStalled(time.Now()))
-	require.EqualValues(t, 9, f.router.catchupReplay.standardReplay.generation)
+	require.False(t, f.router.catchupReplay.recovery.rebootstrapFrozenPivotIfStalled(time.Now()))
+	require.EqualValues(t, 9, f.router.catchupReplay.replay.generation)
 	require.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 
 	f.router.catchupReplay.recordValidationCatchupTarget(newer.seq, newer.hash, 8, catchupSourceQuorum)
@@ -51,10 +51,10 @@ func TestHeaderDiscoveryRepairsEmptyReplayPipelineWithoutAdvancingBase(t *testin
 	entry, found := f.router.catchupReplay.view.SeqHash(first.seq)
 	require.True(t, found)
 	require.Equal(t, base.Hash(), entry.parentHash)
-	acquisition := f.router.catchupReplay.fetchTracker.Find(first.hash)
+	acquisition := f.router.catchupReplay.registry.Find(first.hash)
 	require.NotNil(t, acquisition, "repaired ancestry must refill the empty replay pipeline")
 	require.True(t, acquisition.TransactionOnly())
-	require.EqualValues(t, 9, f.router.catchupReplay.standardReplay.generation)
+	require.EqualValues(t, 9, f.router.catchupReplay.replay.generation)
 	completeStandardReplayTestLink(t, f.router, first)
 	completeStandardReplayTestLink(t, f.router, second)
 	drainStandardReplayTestPipeline(t, f.router)

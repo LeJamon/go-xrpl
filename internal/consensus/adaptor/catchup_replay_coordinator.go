@@ -3,7 +3,6 @@ package adaptor
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -20,7 +19,7 @@ import (
 	"github.com/LeJamon/go-xrpl/shamap"
 )
 
-// catchupReplayCoordinator owns acquisition, catch-up targets, and replay. Router
+// catchupReplayCoordinator coordinates acquisition, recovery, and replay. Router
 // delivers peer events and worker results and drives bounded replay batches.
 // Configuration, dependencies, the store lane and the memory budget are fixed at
 // construction; Run publishes the work lane atomically. RPC acquisition requests
@@ -44,73 +43,53 @@ import (
 // lifecycleMu serializes task admission with cancellation; tasks are joined before
 // the acquisition work lane and persistence lane are drained on Router shutdown.
 type catchupReplayCoordinator struct {
-	// Immutable service dependencies are supplied by Router construction. They
-	// are the narrow services needed by catch-up/replay transitions; the
-	// coordinator never reaches back into Router for mutable state.
+	acquisitionRuntime
+	registry  acquisitionRegistry
+	admission acquisitionAdmission
+	replay    replayPipeline
+	recovery  acquisitionRecovery
+
 	engine              consensus.RouterEngine
-	adaptor             *Adaptor
-	ledgers             catchupLedgers
-	acquisition         ledgerAcquisitionNetwork
-	peerSessions        peerSessionView
-	logger              *slog.Logger
-	floor               MinimumOnlineFloor
 	forgetValidatorPeer func(uint64)
-	onPeerDisconnect    func(peermanagement.PeerID)
+	headerDiscovery     *headerDiscovery
+	historyBackfill     *historyBackfill
+	lastHandoffSeq      uint32
+	fetchPacks          *fetchPackCache
+	objectRequests      peerObjectRequests
 
-	view            *networkView
-	headerDiscovery *headerDiscovery
-	historyBackfill *historyBackfill
-
-	// Lifecycle is independent of Router's wire/event dispatch. Tasks started
-	// by a transition are canceled before acquisition registries are retired.
-	lifecycleMu     sync.RWMutex
-	lifecycleCtx    context.Context
-	lifecycleCancel context.CancelFunc
-	lifecycleWG     sync.WaitGroup
-
-	replayer       *inbound.Replayer
-	fetchTracker   *inbound.Tracker
-	fetchPacks     *fetchPackCache
-	objectRequests peerObjectRequests
-	inboundClock   inbound.Clock
-
-	acquisitionMemory *shamap.AcquisitionBudget
-	acquisitionStore  *acquisitionStoreLane
-	// acquisitionWork is published by Router.Run; without it work runs inline.
-	acquisitionWork          atomic.Pointer[acquisitionWorkLane]
-	standardReplayMemoryWake atomic.Bool
-	// The cached budget wake channels are owned by the Router loop.
+	// The router loop owns the cached budget wake channels.
 	acquisitionMemoryCh      <-chan struct{}
 	acquisitionMemoryLocalCh <-chan struct{}
+	acquisitionWork          atomic.Pointer[acquisitionWorkLane]
 	completionMu             sync.Mutex
 	completionTasks          [2]*acquisitionCompletionTask
 	legacyDeltaTask          *legacyDeltaTask
 	legacyDeltaRetryAt       time.Time
 	completionResults        chan *acquisitionCompletionResult
 	completionWake           chan struct{}
+}
 
+// The components share services and one lock order. Session state belongs
+// to the components and is never copied with the runtime.
+type acquisitionRuntime struct {
+	adaptor          *Adaptor
+	ledgers          catchupLedgers
+	acquisition      ledgerAcquisitionNetwork
+	acquisitionStore *acquisitionStoreLane
+	logger           *slog.Logger
+	view             *networkView
 	fastSyncCounters
 
-	acquisitionMu             sync.Mutex
-	catchupFailures           map[[32]byte]time.Time
-	disconnectedPeers         []peermanagement.PeerID
-	replayFaultBlockWarningID atomic.Value
-	replayAvailabilityRetries map[[32]byte]replayAvailabilityRetryState
-	replayFallbackRequired    map[[32]byte]uint32
-	replayCommitMu            sync.Mutex
-	consensusRecovery         consensusRecovery
-	lastHandoffSeq            uint32
-	standardReplay            standardReplayPipeline
-	replayHeadDiagnostics     replayHeadDiagnostics
-	replayHeadLogAt           time.Time
-	pendingFrozenPivot        frozenPivotPendingIntent
-	localReplayMu             sync.Mutex
-	localReplayCandidates     []*localReplayCandidate
+	lifecycleMu     sync.RWMutex
+	lifecycleCtx    context.Context
+	lifecycleCancel context.CancelFunc
+	lifecycleWG     sync.WaitGroup
+	stopped         atomic.Bool
 
-	standardReplayDrainWake  chan struct{}
-	standardReplayResults    chan *standardReplayDrainResult
-	standardReplayDrainOwner *standardReplayDrainOwner
-	stopped                  atomic.Bool
+	acquisitionMu     sync.Mutex
+	replayCommitMu    sync.Mutex
+	disconnectedPeers []peermanagement.PeerID
+	onPeerDisconnect  func(peermanagement.PeerID)
 }
 
 // fastSyncCounters are monotonic outcome counters read by FastSyncMetrics.
@@ -140,7 +119,7 @@ type fastSyncCounters struct {
 	replayPipelinePersistUs              atomic.Uint64
 }
 
-func (c *catchupReplayCoordinator) beginShutdown() bool {
+func (c *acquisitionRuntime) beginShutdown() bool {
 	if !c.stopped.CompareAndSwap(false, true) {
 		return false
 	}
@@ -154,14 +133,14 @@ func (c *catchupReplayCoordinator) beginShutdown() bool {
 }
 
 func (c *catchupReplayCoordinator) closeAcquisitionMemoryBudget() bool {
-	return c == nil || c.acquisitionMemory.Close()
+	return c == nil || c.admission.budget.Close()
 }
 
 func (c *catchupReplayCoordinator) acquisitionMemoryChangedChannel() <-chan struct{} {
 	if c == nil {
 		return nil
 	}
-	budget := c.acquisitionMemory
+	budget := c.admission.budget
 	if budget == nil {
 		return nil
 	}
@@ -175,7 +154,7 @@ func (c *catchupReplayCoordinator) acquisitionMemoryLocalChangedChannel() <-chan
 	if c == nil {
 		return nil
 	}
-	budget := c.acquisitionMemory
+	budget := c.admission.budget
 	if budget == nil {
 		return nil
 	}
@@ -196,12 +175,12 @@ func (c *catchupReplayCoordinator) notifyAcquisitionMemoryAvailable() {
 	// together, so refresh both even when only one case was selected.
 	c.acquisitionMemoryCh = nil
 	c.acquisitionMemoryLocalCh = nil
-	if budget := c.acquisitionMemory; budget != nil {
+	if budget := c.admission.budget; budget != nil {
 		c.acquisitionMemoryCh = budget.Changed()
 		c.acquisitionMemoryLocalCh = budget.LocalChanged()
 	}
-	if c.standardReplayMemoryWake.Load() {
-		c.retryStandardReplayMemory()
+	if c.replay.memoryWake.Load() {
+		c.replay.retryMemory()
 	}
 }
 
@@ -216,10 +195,10 @@ func (c *catchupReplayCoordinator) retryAcquisitionMemoryWaiters() {
 	if lane != nil {
 		lane.wakeMemoryWaiters()
 	}
-	if c.fetchTracker == nil {
+	if c.registry.Tracker == nil {
 		return
 	}
-	for _, ledger := range c.fetchTracker.Active() {
+	for _, ledger := range c.registry.Active() {
 		if !ledger.AcquisitionMemoryWaiting() {
 			continue
 		}
@@ -230,14 +209,7 @@ func (c *catchupReplayCoordinator) retryAcquisitionMemoryWaiters() {
 	}
 }
 
-func (c *catchupReplayCoordinator) minimumOnline() uint32 {
-	if floor := c.floor; floor != nil {
-		return floor.MinimumOnline()
-	}
-	return 0
-}
-
-func (c *catchupReplayCoordinator) lifecycleContext() context.Context {
+func (c *acquisitionRuntime) lifecycleContext() context.Context {
 	c.lifecycleMu.RLock()
 	defer c.lifecycleMu.RUnlock()
 	if c.lifecycleCtx == nil {
@@ -246,7 +218,7 @@ func (c *catchupReplayCoordinator) lifecycleContext() context.Context {
 	return c.lifecycleCtx
 }
 
-func (c *catchupReplayCoordinator) runLifecycleTask(fn func(context.Context)) bool {
+func (c *acquisitionRuntime) runLifecycleTask(fn func(context.Context)) bool {
 	c.lifecycleMu.Lock()
 	if c.stopped.Load() || c.lifecycleCtx == nil || c.lifecycleCancel == nil {
 		c.lifecycleMu.Unlock()
@@ -277,7 +249,7 @@ func (c *catchupReplayCoordinator) startTasks(parent context.Context) {
 	}
 }
 
-func (c *catchupReplayCoordinator) stopTasks() {
+func (c *acquisitionRuntime) stopTasks() {
 	c.lifecycleMu.Lock()
 	cancel := c.lifecycleCancel
 	c.lifecycleCancel = nil
@@ -313,20 +285,6 @@ func (c *catchupReplayCoordinator) startAcquisitionWork(ctx context.Context) (*a
 	}
 }
 
-func (c *catchupReplayCoordinator) standardReplayDrainWakeChannel() <-chan struct{} {
-	if c == nil {
-		return nil
-	}
-	return c.standardReplayDrainWake
-}
-
-func (c *catchupReplayCoordinator) standardReplayResultChannel() <-chan *standardReplayDrainResult {
-	if c == nil {
-		return nil
-	}
-	return c.standardReplayResults
-}
-
 // stopAcquisitions is the sole terminal transition for acquisition state. It
 // takes the publication lock before the acquisition lock so no replay apply or
 // canonical store can race retirement, then releases both before waiting for
@@ -336,89 +294,30 @@ func (c *catchupReplayCoordinator) stopAcquisitions() (legacy, replay int) {
 		return 0, 0
 	}
 	c.lockCommit()
-	var legacyLedgers []*inbound.Ledger
-	if c.fetchTracker != nil {
-		legacyLedgers = c.fetchTracker.Stop()
-	}
+	legacyLedgers, replay := c.registry.stopLocked()
 	legacy = len(legacyLedgers)
-	if c.replayer != nil {
-		replay = c.replayer.Stop()
-	}
-	retirement := c.cancelStandardReplayPipelineLocked("shutdown")
-	c.consensusRecovery = consensusRecovery{}
-	c.pendingFrozenPivot = frozenPivotPendingIntent{}
+	retirement := c.replay.cancelLocked("shutdown")
+	c.recovery.consensus = consensusRecovery{}
+	c.recovery.pendingFrozenPivot = frozenPivotPendingIntent{}
 	c.lastHandoffSeq = 0
-	c.catchupFailures = nil
+	c.admission.catchupFailures = nil
 	c.unlockCommit()
-	c.localReplayMu.Lock()
-	c.localReplayCandidates = nil
-	c.localReplayMu.Unlock()
+	c.recovery.localReplayMu.Lock()
+	c.recovery.localReplayCandidates = nil
+	c.recovery.localReplayMu.Unlock()
 
 	c.view.ClearTarget()
 	c.headerDiscovery.Cancel()
 	c.retireLegacyAcquisitions(legacyLedgers)
-	if releaseDone := c.retireStandardReplay(retirement); releaseDone != nil {
+	if releaseDone := c.replay.retire(retirement); releaseDone != nil {
 		<-releaseDone
 	}
 	for {
 		select {
-		case <-c.standardReplayDrainWake:
+		case <-c.replay.drainWake:
 		default:
 			return legacy, replay
 		}
-	}
-}
-
-func (c *catchupReplayCoordinator) belowFloor(seq uint32) bool {
-	floor := c.floor
-	if floor == nil {
-		return false
-	}
-	minimum := floor.MinimumOnline()
-	return minimum != 0 && seq < minimum
-}
-
-func (c *catchupReplayCoordinator) admitInboundHeader(seq uint32) error {
-	if !c.belowFloor(seq) {
-		return nil
-	}
-	return fmt.Errorf("ledger %d is below the minimum online floor", seq)
-}
-
-func (c *catchupReplayCoordinator) acquisitionOpts() []inbound.Option {
-	opts := []inbound.Option{inbound.WithHeaderAdmission(c.admitInboundHeader), inbound.WithClock(c.inboundClock)}
-	if c.acquisitionStore != nil {
-		opts = append(opts, inbound.WithFamily(c.acquisitionStore.scope()))
-	}
-	if c.acquisitionMemory != nil {
-		opts = append(opts, inbound.WithAcquisitionBudget(c.acquisitionMemory))
-	}
-	return opts
-}
-
-func (c *catchupReplayCoordinator) findAcquisition(hash [32]byte) *inbound.Ledger {
-	if c == nil || c.fetchTracker == nil {
-		return nil
-	}
-	return c.fetchTracker.Find(hash)
-}
-
-func (c *catchupReplayCoordinator) abandonTimedOutReplay(entry inbound.TimedOutEntry) {
-	if c == nil || c.replayer == nil {
-		return
-	}
-	c.acquisitionMu.Lock()
-	c.requireReplayFullStateLocked(entry.Seq, entry.Hash)
-	c.replayer.Abandon(entry.Hash)
-	c.acquisitionMu.Unlock()
-}
-
-func (c *catchupReplayCoordinator) removePeerFromAcquisitions(peerID uint64) {
-	if c.fetchTracker == nil {
-		return
-	}
-	for _, il := range c.fetchTracker.Active() {
-		il.RemovePeer(peerID)
 	}
 }
 
@@ -428,22 +327,13 @@ func (c *catchupReplayCoordinator) handlePeerDisconnect(peerID peermanagement.Pe
 		return
 	}
 	c.forgetPeer(peerID)
-	c.removePeerFromAcquisitions(uint64(peerID))
+	c.registry.removePeerFromAcquisitions(uint64(peerID))
 	if adaptor := c.adaptor; adaptor != nil {
 		adaptor.UpdatePeerLCL(uint64(peerID), consensus.LedgerID{})
 	}
 	if c.forgetValidatorPeer != nil {
 		c.forgetValidatorPeer(uint64(peerID))
 	}
-}
-
-func (c *catchupReplayCoordinator) invalidFutureLedgerSequence(seq uint32) bool {
-	svc := c.ledgers
-	if svc == nil || svc.GetValidatedLedgerAge() > 10*time.Second {
-		return false
-	}
-	validated := svc.GetValidatedLedgerIndex()
-	return seq > validated && seq-validated > 10
 }
 
 func (c *catchupReplayCoordinator) forgetPeer(peerID peermanagement.PeerID) {
@@ -455,7 +345,7 @@ func (c *catchupReplayCoordinator) forgetPeer(peerID peermanagement.PeerID) {
 	c.historyBackfill.PeerGone(uint64(peerID))
 }
 
-func (c *catchupReplayCoordinator) stoppedForShutdown() bool {
+func (c *acquisitionRuntime) stoppedForShutdown() bool {
 	return c.stopped.Load()
 }
 
@@ -529,39 +419,71 @@ func newCatchupReplayCoordinator(engine consensus.RouterEngine, adaptor *Adaptor
 			"ledger_history", history.depth, "online_delete", history.onlineDelete)
 	}
 	c := &catchupReplayCoordinator{
-		engine:                    engine,
-		adaptor:                   adaptor,
-		acquisition:               network.acquisition,
-		peerSessions:              deps.peerSessions,
-		logger:                    logger,
-		floor:                     deps.floor,
-		forgetValidatorPeer:       deps.forgetValidatorPeer,
-		onPeerDisconnect:          deps.onPeerDisconnect,
-		view:                      newNetworkView(),
-		historyBackfill:           &historyBackfill{policy: history},
-		replayer:                  inbound.NewReplayer(logger, network.inboundClock, inbound.DefaultMaxInFlightReplays),
-		fetchTracker:              inbound.NewTrackerWithClockAndSweepInterval(network.inboundClock, network.inboundSweepInterval),
-		fetchPacks:                newFetchPackCache(),
-		inboundClock:              network.inboundClock,
-		catchupFailures:           make(map[[32]byte]time.Time),
-		replayAvailabilityRetries: make(map[[32]byte]replayAvailabilityRetryState),
-		replayFallbackRequired:    make(map[[32]byte]uint32),
-		standardReplayDrainWake:   make(chan struct{}, 1),
-		standardReplayResults:     make(chan *standardReplayDrainResult, 1),
-		lifecycleCtx:              context.Background(),
-		acquisitionMemory:         deps.acquisitionMemory,
+		acquisitionRuntime: acquisitionRuntime{
+			adaptor:          adaptor,
+			acquisition:      network.acquisition,
+			logger:           logger,
+			onPeerDisconnect: deps.onPeerDisconnect,
+			view:             newNetworkView(),
+			lifecycleCtx:     context.Background(),
+		},
+		engine:              engine,
+		forgetValidatorPeer: deps.forgetValidatorPeer,
+		historyBackfill:     &historyBackfill{policy: history},
+		fetchPacks:          newFetchPackCache(),
+	}
+	runtime := &c.acquisitionRuntime
+	c.registry = acquisitionRegistry{
+		acquisitionRuntime: runtime,
+		replay:             &c.replay.replaySession,
+		consensus:          &c.recovery.consensus,
+		Tracker:            inbound.NewTrackerWithClockAndSweepInterval(network.inboundClock, network.inboundSweepInterval),
+		deltas:             inbound.NewReplayer(logger, network.inboundClock, inbound.DefaultMaxInFlightReplays),
+	}
+	c.admission = acquisitionAdmission{
+		acquisitionRuntime: runtime,
+		registry:           &c.registry,
+		peerSessions:       deps.peerSessions,
+		floor:              deps.floor,
+		inboundClock:       network.inboundClock,
+		budget:             deps.acquisitionMemory,
 	}
 	if deps.family != nil {
-		if c.acquisitionMemory == nil {
-			c.acquisitionMemory = shamap.NewAcquisitionBudget(0)
+		if c.admission.budget == nil {
+			c.admission.budget = shamap.NewAcquisitionBudget(0)
 		}
 		c.acquisitionStore = newAcquisitionStoreLane(deps.family, logger, acquisitionStoreQueueDepth)
-		c.acquisitionStore.memory = c.acquisitionMemory
+		c.acquisitionStore.memory = c.admission.budget
 	}
 	headers, _ := c.acquisition.(headerDiscoveryNetwork)
-	c.headerDiscovery = &headerDiscovery{view: c.view, network: headers, host: c, stopped: &c.stopped, logger: logger}
-	if c.acquisitionMemory != nil {
-		c.replayer.SetMemoryBudget(c.acquisitionMemory)
+	c.headerDiscovery = &headerDiscovery{
+		view:            c.view,
+		network:         headers,
+		host:            c,
+		findAcquisition: c.registry.findAcquisition,
+		choosePeer:      c.admission.chooseAcquisitionPeer,
+		stopped:         &c.stopped,
+		logger:          logger,
+	}
+	c.recovery = acquisitionRecovery{
+		acquisitionRuntime: runtime,
+		registry:           &c.registry,
+		admission:          &c.admission,
+		replay:             &c.replay,
+		headerDiscovery:    c.headerDiscovery,
+		host:               c,
+	}
+	c.replay = replayPipeline{
+		acquisitionRuntime: runtime,
+		registry:           &c.registry,
+		admission:          &c.admission,
+		host:               c,
+		fallback:           c.recovery.fallbackStandardReplayAcquisition,
+		drainWake:          make(chan struct{}, 1),
+		results:            make(chan *standardReplayDrainResult, 1),
+	}
+	if c.admission.budget != nil {
+		c.registry.deltas.SetMemoryBudget(c.admission.budget)
 	}
 	if adaptor != nil {
 		c.ledgers = adaptor.ledgerService
@@ -569,127 +491,29 @@ func newCatchupReplayCoordinator(engine consensus.RouterEngine, adaptor *Adaptor
 	return c
 }
 
-func (c *catchupReplayCoordinator) acquireReplayParent(seq uint32, hash [32]byte) error {
-	c.acquisitionMu.Lock()
-	defer c.unlockAcquisition()
-	c.startLedgerAcquisitionLegacyModeLocked(seq, hash, 0, true)
-	if !c.isAcquiringLocked(hash) {
-		return fmt.Errorf("could not acquire replay parent %x", hash)
-	}
-	return nil
-}
-
 func (c *catchupReplayCoordinator) maintenanceTick() {
 	if c.stoppedForShutdown() {
 		return
 	}
-	c.expireReplayAvailabilityRetries()
+	c.recovery.expireReplayAvailabilityRetries()
 	c.retryAcquisitionCompletions()
 
-	// Sub-task retry loop: rotate peers on silent-peer timeouts BEFORE
-	// the outer budget kicks in (250ms × 10 rotations inside a larger
-	// outer budget). Without rotation, a single silent peer burns the
-	// full 10s before the legacy fallback fires.
-	for _, rd := range c.replayer.SubTaskTimedOut() {
-		tried := rd.TriedPeers()
-		excluded := make(map[uint64]struct{}, len(tried))
-		for _, peer := range tried {
-			excluded[peer] = struct{}{}
-		}
-		newPeer, found := c.chooseAcquisitionPeer(rd.Seq(), rd.Hash(), 0, excluded, true)
-		if !found {
-			peer, available := c.resolveAcquisitionPeer(rd.Seq(), rd.Hash(), 0)
-			parentUsable := false
-			parent := rd.Parent()
-			if svc := c.ledgers; parent != nil && svc != nil {
-				held, ok := svc.GetCachedLedgerByHash(parent.Hash())
-				parentUsable = ok && held.IsClosed() && held.Sequence()+1 == rd.Seq()
-			}
-			if available && c.acquisitionPeerRank(peer, rd.Seq(), rd.Hash(), time.Now()) == peerAdvertised &&
-				parentUsable {
-				abandoned := false
-				c.acquisitionMu.Lock()
-				if c.replayer.Find(rd.Hash()) == rd && rd.IsSubTaskTimedOut() {
-					c.replayer.Abandon(rd.Hash())
-					c.clearReplayAvailabilityRetryLocked(rd.Hash())
-					abandoned = true
-				}
-				c.acquisitionMu.Unlock()
-				if abandoned {
-					c.replayDeltaAvailabilityFallbacks.Add(1)
-					c.fallbackReplayAvailability(rd.Seq(), rd.Hash(), peer, parent, tried)
-				}
-				continue
-			}
-			// No fresh peer available — can't rotate; the outer
-			// budget below will eventually time this out and fall
-			// back to the legacy path. Log so operators can see
-			// replay-capacity exhaustion in diagnostics.
-			c.logger.Debug("replay-delta sub-task timed out but no fresh peer available",
-				"seq", rd.Seq(),
-				"hash", fmt.Sprintf("%x", rd.Hash()),
-				"retry_count", rd.RetryCount(),
-			)
-			continue
-		}
-		rd.NoteSubTaskRetry(newPeer)
-		// Dispatch the actual network send in a goroutine so a slow or
-		// back-pressured overlay write doesn't block router message dispatch.
-		// Replayer-state mutation (NoteSubTaskRetry above) already
-		// happened on the loop goroutine, preserving the single-writer
-		// invariant against handleMessage; on send failure the next
-		// tick will rotate to another peer (the per-hash timeout
-		// continues to run).
-		seq := rd.Seq()
-		hash := rd.Hash()
-		c.runLifecycleTask(func(context.Context) {
-			c.replayDeltaRequested.Add(1)
-			if err := c.acquisition.RequestReplayDelta(newPeer, hash); err != nil {
-				c.logger.Debug("replay-delta retry request failed",
-					"seq", seq,
-					"hash", fmt.Sprintf("%x", hash),
-					"peer", newPeer,
-					"err", err,
-				)
-			}
-		})
-	}
-
-	// Reap acquisitions that exceeded the OUTER budget. At this point
-	// either the sub-task loop exhausted retries or the overall
-	// replayDeltaTimeout fired — either way, abandon and fall back.
-	for _, entry := range c.replayer.TimedOut() {
-		c.logger.Warn("replay delta acquisition timed out, falling back to legacy",
-			"seq", entry.Seq,
-			"hash", fmt.Sprintf("%x", entry.Hash[:8]),
-			"peer", entry.PeerID,
-		)
-		c.abandonTimedOutReplay(entry)
-		c.fallbackReplayAcquisition(entry.Seq, entry.Hash, entry.PeerID)
-	}
-
-	// Drive the timer-based retry loop over every in-flight legacy acquisition,
-	// porting rippled's TimeoutCounter/InboundLedger::onTimer. A no-progress
-	// interval escalates (broaden peers, re-request, fetch-pack, and once
-	// aggressive ask for the missing nodes by content hash); an exhausted retry
-	// budget fails the acquisition cleanly instead of re-arming the same stall
-	// forever. Reaping here also unblocks legacy full-ledger acquisition and the
-	// replay-delta path, both of which refuse to arm while the hash is in flight.
+	c.recovery.retryReplayDeltas()
 	now := time.Now()
 
-	c.fetchTracker.Sweep()
+	c.registry.Sweep()
 	// Retry the actionable standard-replay head before rearming unrelated
 	// acquisitions or extending the prepared suffix.
-	c.retryStandardReplayAvailability(now)
-	if generation, seq, hash, peerID, ok := c.standardReplayAvailabilityExhaustedState(); ok {
-		c.reserveStandardReplayReplacement(generation, seq, hash, peerID, now)
+	c.recovery.retryAvailability(now)
+	if generation, seq, hash, peerID, ok := c.recovery.exhaustedHead(); ok {
+		c.recovery.reserveReplacement(generation, seq, hash, peerID, now)
 	}
-	c.retryInboundLedgerAcquisitions(c.inboundClock.Now())
+	c.retryInboundLedgerAcquisitions(c.admission.inboundClock.Now())
 	c.retryReplayHeadTail(now)
-	c.reportReplayHead(now)
+	c.replay.reportReplayHead(now)
 	c.headerDiscovery.Tick(now)
-	c.retryStandardReplayReplacement(now)
-	c.rebootstrapFrozenPivotIfStalled(now)
+	c.recovery.retryReplacement(now)
+	c.recovery.rebootstrapFrozenPivotIfStalled(now)
 
 	// Timer-driven catch-up re-arm (rippled LedgerMaster::doAdvance cadence): a
 	// reaped/failed sole acquisition (cap=1) can't park catch-up until the next
@@ -708,7 +532,7 @@ func (c *catchupReplayCoordinator) maintenanceTick() {
 
 func (c *catchupReplayCoordinator) retryInboundLedgerAcquisitions(now time.Time) {
 	workLane := c.currentAcquisitionWork()
-	for _, il := range c.fetchTracker.Active() {
+	for _, il := range c.registry.Active() {
 		if workLane != nil && !workLane.has(il) && !workLane.canAcceptNew() {
 			il.RearmTimer(now)
 			continue

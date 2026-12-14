@@ -52,7 +52,7 @@ func TestRouter_ActiveRoundRecoveryDefersPromotionAndHandoff(t *testing.T) {
 	require.Equal(t, parent.Hash(), svc.GetClosedLedger().Hash())
 	require.Equal(t, validatedBefore, svc.GetValidatedLedger().Hash(), "do not promote the service frontier before the handoff policy permits it")
 	require.Equal(t, consensus.ModeProposing, e.Mode())
-	require.Equal(t, child.Hash(), r.catchupReplay.consensusRecovery.targetHash, "keep the verified result available for retry")
+	require.Equal(t, child.Hash(), r.catchupReplay.recovery.consensus.targetHash, "keep the verified result available for retry")
 	held, err := svc.GetLedgerByHash(child.Hash())
 	require.NoError(t, err)
 	require.NotNil(t, held)

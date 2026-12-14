@@ -62,14 +62,14 @@ func TestExactConsensusRecoveryBypassesFrontierAndHandoffGuard(t *testing.T) {
 	target := [32]byte{0xC0}
 	r.catchupReplay.recordCatchupTarget(300, [32]byte{0xC3}, 7)
 	r.catchupReplay.lastHandoffSeq = 200
-	r.catchupReplay.consensusRecovery = consensusRecovery{targetHash: target, stepHash: target}
+	r.catchupReplay.recovery.consensus = consensusRecovery{targetHash: target, stepHash: target}
 
 	r.catchupReplay.completeStoredConsensusRecovery(100, target, [32]byte{0xBF}, false)
 
 	require.Equal(t, []consensus.LedgerID{consensus.LedgerID(target)}, engine.getLedgers())
 	assert.Equal(t, consensus.OpModeTracking, a.GetOperatingMode())
 	assert.Equal(t, uint32(200), r.catchupReplay.lastHandoffSeq)
-	assert.Equal(t, consensusRecovery{anchorHash: target, anchorSeq: 100}, r.catchupReplay.consensusRecovery)
+	assert.Equal(t, consensusRecovery{anchorHash: target, anchorSeq: 100}, r.catchupReplay.recovery.consensus)
 }
 
 func TestOlderCatchupCompletionDoesNotRegressConsensus(t *testing.T) {
@@ -128,7 +128,7 @@ func TestRejectedInitialCandidateRemainsStoreOnlyAnchor(t *testing.T) {
 	a.SetOperatingMode(consensus.OpModeConnected)
 	engine.switchResult = consensus.LedgerSwitchRejected
 	hash := [32]byte{0xF1}
-	r.catchupReplay.consensusRecovery = consensusRecovery{targetHash: hash, stepHash: hash}
+	r.catchupReplay.recovery.consensus = consensusRecovery{targetHash: hash, stepHash: hash}
 
 	switched := r.catchupReplay.completeStoredConsensusRecovery(100, hash, [32]byte{0xF0}, true)
 
@@ -136,7 +136,7 @@ func TestRejectedInitialCandidateRemainsStoreOnlyAnchor(t *testing.T) {
 	require.Equal(t, []consensus.LedgerID{consensus.LedgerID(hash)}, engine.getLedgers())
 	assert.Equal(t, consensus.OpModeConnected, a.GetOperatingMode())
 	assert.Equal(t, uint32(0), r.catchupReplay.lastHandoffSeq)
-	assert.Equal(t, consensusRecovery{anchorHash: hash, anchorSeq: 100}, r.catchupReplay.consensusRecovery)
+	assert.Equal(t, consensusRecovery{anchorHash: hash, anchorSeq: 100}, r.catchupReplay.recovery.consensus)
 }
 
 func TestBusyInitialCandidateRetainsTargetForRetry(t *testing.T) {
@@ -176,14 +176,14 @@ func TestBusyInitialCandidateRetainsTargetForRetry(t *testing.T) {
 	assert.False(t, switched)
 	assert.Equal(t, consensus.OpModeConnected, a.GetOperatingMode())
 	assert.Equal(t, uint32(0), r.catchupReplay.lastHandoffSeq)
-	assert.Equal(t, consensusRecovery{targetHash: hdr.Hash}, r.catchupReplay.consensusRecovery)
+	assert.Equal(t, consensusRecovery{targetHash: hdr.Hash}, r.catchupReplay.recovery.consensus)
 
 	engine.switchResult = consensus.LedgerSwitchAccepted
 	r.maintenanceTick()
 
 	assert.Equal(t, consensus.OpModeTracking, a.GetOperatingMode())
 	assert.Equal(t, hdr.LedgerIndex, r.catchupReplay.lastHandoffSeq)
-	assert.Equal(t, consensusRecovery{anchorHash: hdr.Hash, anchorSeq: hdr.LedgerIndex}, r.catchupReplay.consensusRecovery)
+	assert.Equal(t, consensusRecovery{anchorHash: hdr.Hash, anchorSeq: hdr.LedgerIndex}, r.catchupReplay.recovery.consensus)
 	assert.Equal(t, []consensus.LedgerID{
 		consensus.LedgerID(hdr.Hash),
 		consensus.LedgerID(hdr.Hash),
@@ -244,7 +244,7 @@ func TestStoredConsensusCandidateRetriesUntilEngineAccepts(t *testing.T) {
 			assert.Equal(t, local.Hash(), svc.GetClosedLedger().Hash())
 			assert.Equal(t, consensus.OpModeConnected, a.GetOperatingMode())
 			assert.Equal(t, uint32(0), r.catchupReplay.lastHandoffSeq)
-			assert.Equal(t, hdr.Hash, r.catchupReplay.consensusRecovery.targetHash)
+			assert.Equal(t, hdr.Hash, r.catchupReplay.recovery.consensus.targetHash)
 
 			engine.switchResult = consensus.LedgerSwitchAccepted
 			r.maintenanceTick()
@@ -256,7 +256,7 @@ func TestStoredConsensusCandidateRetriesUntilEngineAccepts(t *testing.T) {
 			assert.Equal(t, consensusRecovery{
 				anchorHash: hdr.Hash,
 				anchorSeq:  hdr.LedgerIndex,
-			}, r.catchupReplay.consensusRecovery)
+			}, r.catchupReplay.recovery.consensus)
 			assert.Equal(t, []consensus.LedgerID{
 				consensus.LedgerID(hdr.Hash),
 				consensus.LedgerID(hdr.Hash),

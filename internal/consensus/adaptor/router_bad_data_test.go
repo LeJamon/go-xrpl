@@ -105,20 +105,13 @@ func TestRouter_HandleReplayDeltaResponse_VerifyFailure_ChargesPeer(t *testing.T
 	target := [32]byte{0xAB}
 	parent := svc.GetClosedLedger()
 	require.NotNil(t, parent)
-	require.NoError(t, r.catchupReplay.startReplayDeltaAcquisition(parent.Sequence()+1, target, 7, parent))
+	require.NoError(t, r.catchupReplay.admission.startReplayDeltaAcquisition(parent.Sequence()+1, target, 7, parent))
 
 	bad := &message.ReplayDeltaResponse{
 		LedgerHash: target[:],
 		Error:      message.ReplyErrorBadRequest,
 	}
-	payload, err := message.Encode(bad)
-	require.NoError(t, err)
-
-	r.handleMessage(&peermanagement.InboundMessage{
-		PeerID:  7,
-		Type:    message.TypeReplayDeltaResponse,
-		Payload: payload,
-	})
+	deliverReplayDelta(t, r, 7, bad)
 
 	calls := f.net.calls("IncPeerBadData")
 	require.Len(t, calls, 1,
@@ -143,7 +136,7 @@ func TestRouter_HandleReplayDeltaResponse_ChargesErrorsBeforeRouting(t *testing.
 				parent := r.adaptor.ledgerService.GetClosedLedger()
 				require.NotNil(t, parent)
 				target := [32]byte{0xAC}
-				require.NoError(t, r.catchupReplay.startReplayDeltaAcquisition(parent.Sequence()+1, target, 7, parent))
+				require.NoError(t, r.catchupReplay.admission.startReplayDeltaAcquisition(parent.Sequence()+1, target, 7, parent))
 				peerID := uint64(7)
 				resp := &message.ReplayDeltaResponse{
 					LedgerHash: target[:],
@@ -151,20 +144,16 @@ func TestRouter_HandleReplayDeltaResponse_ChargesErrorsBeforeRouting(t *testing.
 				}
 				switch route {
 				case "stale":
-					r.catchupReplay.replayer.Abandon(target)
+					r.catchupReplay.registry.deltas.Abandon(target)
 				case "unexpected peer":
 					peerID = 8
 				case "missing hash":
 					resp.LedgerHash = nil
 				}
-				r.handleMessage(&peermanagement.InboundMessage{
-					PeerID:  peermanagement.PeerID(peerID),
-					Type:    message.TypeReplayDeltaResponse,
-					Payload: encodePayload(t, resp),
-				})
+				deliverReplayDelta(t, r, peermanagement.PeerID(peerID), resp)
 
 				assert.Equal(t, []netCall{{method: "IncPeerBadData", peer: peerID, reason: "replay-delta-verify"}}, f.net.calls("IncPeerBadData"))
-				assert.Equal(t, route != "stale", r.catchupReplay.replayer.Has(target))
+				assert.Equal(t, route != "stale", r.catchupReplay.registry.deltas.Has(target))
 				assert.Equal(t, []netCall{{method: "RequestReplayDelta", peer: 7, hash: target}}, f.net.calls("RequestReplayDelta"))
 				assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 			})
@@ -181,12 +170,8 @@ func TestRouter_HandleReplayDeltaResponse_RouteMismatchDoesNotChargePeer(t *test
 	require.NoError(t, err)
 
 	resp, _, target, seq := buildSuccessorAgainstParent(t, parent)
-	require.NoError(t, r.catchupReplay.startReplayDeltaAcquisition(seq, target, 7, wrongParent))
-	payload, err := message.Encode(resp)
-	require.NoError(t, err)
-	r.handleMessage(&peermanagement.InboundMessage{
-		PeerID: 7, Type: message.TypeReplayDeltaResponse, Payload: payload,
-	})
+	require.NoError(t, r.catchupReplay.admission.startReplayDeltaAcquisition(seq, target, 7, wrongParent))
+	deliverReplayDelta(t, r, 7, resp)
 
 	assert.Empty(t, f.net.calls("IncPeerBadData"))
 	legacy := f.net.calls("RequestLedgerBaseFromPeer")
@@ -228,7 +213,7 @@ func TestRouter_HandleReplayDeltaResponse_ChargesOnlyMalformedResponses(t *testi
 				require.NotNil(t, parent)
 				resp, _, target, seq := buildSuccessorAgainstParent(t, parent)
 				if route != "no acquisition" {
-					require.NoError(t, r.catchupReplay.startReplayDeltaAcquisition(seq, target, 7, parent))
+					require.NoError(t, r.catchupReplay.admission.startReplayDeltaAcquisition(seq, target, 7, parent))
 				}
 				if tc.change != nil {
 					tc.change(resp)
@@ -237,11 +222,7 @@ func TestRouter_HandleReplayDeltaResponse_ChargesOnlyMalformedResponses(t *testi
 				if route == "unexpected peer" {
 					peerID = 8
 				}
-				r.handleMessage(&peermanagement.InboundMessage{
-					PeerID:  peermanagement.PeerID(peerID),
-					Type:    message.TypeReplayDeltaResponse,
-					Payload: encodePayload(t, resp),
-				})
+				deliverReplayDelta(t, r, peermanagement.PeerID(peerID), resp)
 
 				if tc.malformed {
 					assert.Equal(t, []netCall{{method: "IncPeerBadData", peer: peerID, reason: "replay-delta-malformed"}}, f.net.calls("IncPeerBadData"))
@@ -249,7 +230,7 @@ func TestRouter_HandleReplayDeltaResponse_ChargesOnlyMalformedResponses(t *testi
 					assert.Empty(t, f.net.calls("IncPeerBadData"))
 				}
 				if route == "matched" && tc.malformed {
-					assert.False(t, r.catchupReplay.replayer.Has(target))
+					assert.False(t, r.catchupReplay.registry.deltas.Has(target))
 					assert.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 1)
 				}
 			})
@@ -265,7 +246,7 @@ func TestReplayResponseFeeFollowsEachPacketAfterAcquisitionFinishes(t *testing.T
 			valid, target, _ := buildEmptyClosedSuccessorResponse(t, svc)
 			invalid := *valid
 			invalid.LedgerHeader = valid.LedgerHeader[:1]
-			rep := r.catchupReplay.replayer
+			rep := r.catchupReplay.registry.deltas
 			rd, err := rep.Acquire(target, 7, svc.GetClosedLedger())
 			require.NoError(t, err)
 			t.Cleanup(func() { rep.Abandon(target) })
@@ -295,9 +276,7 @@ func TestRouter_ReplayDeltaResponseChargesInvalidHashLength(t *testing.T) {
 			r := f.router
 			resp, _, _ := buildEmptyClosedSuccessorResponse(t, f.svc)
 			resp.LedgerHash = make([]byte, size)
-			r.handleMessage(&peermanagement.InboundMessage{
-				PeerID: 7, Type: message.TypeReplayDeltaResponse, Payload: encodePayload(t, resp),
-			})
+			deliverReplayDelta(t, r, 7, resp)
 			assert.Equal(t, []netCall{{method: "IncPeerBadData", peer: 7, reason: "replay-delta-malformed"}}, f.net.calls("IncPeerBadData"))
 		})
 	}
@@ -317,15 +296,11 @@ func TestRouter_HandleReplayDeltaResponse_LocalCheckFailureDoesNotChargePeer(t *
 	target := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), resp.LedgerHeader)
 	resp.LedgerHash = target[:]
 
-	require.NoError(t, r.catchupReplay.startReplayDeltaAcquisition(seq, target, 7, parent))
-	r.handleMessage(&peermanagement.InboundMessage{
-		PeerID:  7,
-		Type:    message.TypeReplayDeltaResponse,
-		Payload: encodePayload(t, resp),
-	})
+	require.NoError(t, r.catchupReplay.admission.startReplayDeltaAcquisition(seq, target, 7, parent))
+	deliverReplayDelta(t, r, 7, resp)
 
 	assert.Empty(t, f.net.calls("IncPeerBadData"))
-	assert.False(t, r.catchupReplay.replayer.Has(target))
+	assert.False(t, r.catchupReplay.registry.deltas.Has(target))
 	assert.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 1)
 }
 

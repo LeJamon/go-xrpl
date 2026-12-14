@@ -67,7 +67,7 @@ func TestRouter_ValidationRelayAvailability(t *testing.T) {
 				assert.Empty(t, f.net.calls("RequestReplayDelta"))
 				require.NotEmpty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 				assert.Equal(t, uint64(8), f.net.calls("RequestLedgerBaseFromPeer")[0].peer)
-				il := r.catchupReplay.fetchTracker.Find(hash)
+				il := r.catchupReplay.registry.Find(hash)
 				require.NotNil(t, il)
 				assert.True(t, il.TransactionOnly())
 			}
@@ -95,7 +95,7 @@ func TestRouter_AcquisitionAvailabilityRanking(t *testing.T) {
 			r := f.router
 			f.net.selectLedgerPeers = ledgerPeers(7, 8)
 			setPeerAdvertisements(f.net, tc.ads)
-			peer, ok := r.catchupReplay.resolveAcquisitionPeer(100, hash, 7)
+			peer, ok := r.catchupReplay.admission.resolveAcquisitionPeer(100, hash, 7)
 			require.True(t, ok)
 			assert.Equal(t, tc.want, peer)
 		})
@@ -140,12 +140,12 @@ func TestRouter_AvailabilityMissRemembersNewHeadsAndRangeAdvance(t *testing.T) {
 		{method: "RequestReplayDelta", peer: 8, hash: hash},
 	}, f.net.calls("RequestReplayDelta"))
 	for next := seq + 1; next <= seq+5; next++ {
-		peer, ok := r.catchupReplay.resolveReplayPeer(next, [32]byte{byte(next)}, 7)
+		peer, ok := r.catchupReplay.admission.resolveReplayPeer(next, [32]byte{byte(next)}, 7)
 		require.True(t, ok)
 		assert.Equal(t, uint64(8), peer, "a new ledger must retain the failed relay's availability penalty")
 	}
 	ads[7] = ledgerAdvertisement{first: 1, last: seq + 5}
-	peer, ok := r.catchupReplay.resolveReplayPeer(seq+5, [32]byte{0xb3}, 7)
+	peer, ok := r.catchupReplay.admission.resolveReplayPeer(seq+5, [32]byte{0xb3}, 7)
 	require.True(t, ok)
 	assert.Equal(t, uint64(7), peer)
 	assert.Empty(t, r.catchupReplay.view.availabilityMisses())
@@ -158,21 +158,21 @@ func TestRouter_AvailabilityMissBounds(t *testing.T) {
 	now := time.Now()
 	hash := [32]byte{0xb4}
 	for id := uint64(1); id <= peerAvailabilityLimit+10; id++ {
-		c.recordPeerAvailabilityMiss(id, 100, hash, message.ReplyErrorNoLedger, now.Add(time.Duration(id)))
+		c.admission.recordPeerAvailabilityMiss(id, 100, hash, message.ReplyErrorNoLedger, now.Add(time.Duration(id)))
 	}
 	require.Len(t, c.view.availabilityMisses(), peerAvailabilityLimit)
 	assert.NotContains(t, c.view.availabilityMisses(), uint64(1))
-	assert.Equal(t, peerUnavailable, c.acquisitionPeerRank(11, 101, [32]byte{0xb5}, now))
-	assert.Equal(t, peerUnknown, c.acquisitionPeerRank(11, 101, [32]byte{0xb5}, now.Add(peerAvailabilityTTL+time.Second)))
-	c.recordPeerAvailabilityMiss(12, 100, hash, message.ReplyErrorNoNode, now)
-	assert.Equal(t, peerUnknown, c.acquisitionPeerRank(12, 101, [32]byte{0xb5}, now), "a missing node does not imply missing newer ledgers")
+	assert.Equal(t, peerUnavailable, c.admission.acquisitionPeerRank(11, 101, [32]byte{0xb5}, now))
+	assert.Equal(t, peerUnknown, c.admission.acquisitionPeerRank(11, 101, [32]byte{0xb5}, now.Add(peerAvailabilityTTL+time.Second)))
+	c.admission.recordPeerAvailabilityMiss(12, 100, hash, message.ReplyErrorNoNode, now)
+	assert.Equal(t, peerUnknown, c.admission.acquisitionPeerRank(12, 101, [32]byte{0xb5}, now), "a missing node does not imply missing newer ledgers")
 	c.handlePeerDisconnect(peermanagement.PeerID(12))
 	assert.NotContains(t, c.view.availabilityMisses(), uint64(12))
 	f.net.selectLedgerPeers = ledgerPeers(13)
-	peer, ok := c.resolveAcquisitionPeer(101, [32]byte{0xb5}, 13)
+	peer, ok := c.admission.resolveAcquisitionPeer(101, [32]byte{0xb5}, 13)
 	require.True(t, ok, "availability penalties must not block standard recovery")
 	assert.Equal(t, uint64(13), peer)
-	_, ok = c.resolveReplayPeer(101, [32]byte{0xb5}, 13)
+	_, ok = c.admission.resolveReplayPeer(101, [32]byte{0xb5}, 13)
 	assert.False(t, ok, "a recent miss uses standard recovery until availability changes or expires")
 }
 
@@ -183,18 +183,18 @@ func TestRouter_AvailabilityMissReconsidersNewHashAdvertisement(t *testing.T) {
 	ads := map[uint64]ledgerAdvertisement{}
 	setPeerAdvertisements(f.net, ads)
 	now := time.Now()
-	r.catchupReplay.recordPeerAvailabilityMiss(7, 100, hash, message.ReplyErrorNoLedger, now)
-	assert.Equal(t, peerUnavailable, r.catchupReplay.acquisitionPeerRank(7, 100, hash, now))
+	r.catchupReplay.admission.recordPeerAvailabilityMiss(7, 100, hash, message.ReplyErrorNoLedger, now)
+	assert.Equal(t, peerUnavailable, r.catchupReplay.admission.acquisitionPeerRank(7, 100, hash, now))
 	older := [32]byte{0x90}
 	ads[7] = ledgerAdvertisement{hash: older}
-	assert.Equal(t, peerAdvertised, r.catchupReplay.acquisitionPeerRank(7, 90, older, now))
-	assert.Equal(t, peerUnavailable, r.catchupReplay.acquisitionPeerRank(7, 101, [32]byte{0xb8}, now))
-	r.catchupReplay.recordPeerAvailabilityMiss(7, 90, older, message.ReplyErrorNoNode, now)
-	assert.Equal(t, peerUnavailable, r.catchupReplay.acquisitionPeerRank(7, 101, [32]byte{0xb8}, now))
+	assert.Equal(t, peerAdvertised, r.catchupReplay.admission.acquisitionPeerRank(7, 90, older, now))
+	assert.Equal(t, peerUnavailable, r.catchupReplay.admission.acquisitionPeerRank(7, 101, [32]byte{0xb8}, now))
+	r.catchupReplay.admission.recordPeerAvailabilityMiss(7, 90, older, message.ReplyErrorNoNode, now)
+	assert.Equal(t, peerUnavailable, r.catchupReplay.admission.acquisitionPeerRank(7, 101, [32]byte{0xb8}, now))
 	ads[7] = ledgerAdvertisement{hash: hash}
-	assert.Equal(t, peerAdvertised, r.catchupReplay.acquisitionPeerRank(7, 100, hash, now))
-	r.catchupReplay.recordPeerAvailabilityMiss(7, 100, hash, message.ReplyErrorNoLedger, now)
-	assert.Equal(t, peerUnavailable, r.catchupReplay.acquisitionPeerRank(7, 100, hash, now), "unchanged advertisements must not erase a later miss")
+	assert.Equal(t, peerAdvertised, r.catchupReplay.admission.acquisitionPeerRank(7, 100, hash, now))
+	r.catchupReplay.admission.recordPeerAvailabilityMiss(7, 100, hash, message.ReplyErrorNoLedger, now)
+	assert.Equal(t, peerUnavailable, r.catchupReplay.admission.acquisitionPeerRank(7, 100, hash, now), "unchanged advertisements must not erase a later miss")
 }
 
 func TestRouter_AvailabilityFallbackPrefersServingStandardPeer(t *testing.T) {
@@ -205,12 +205,12 @@ func TestRouter_AvailabilityFallbackPrefersServingStandardPeer(t *testing.T) {
 	f.net.selectLedgerPeers = ledgerPeers(8, 9)
 	setPeerReplaySupport(f.net, map[uint64]bool{8: false, 9: true})
 	setPeerAdvertisements(f.net, map[uint64]ledgerAdvertisement{8: {first: 1, last: seq}})
-	require.NoError(t, r.catchupReplay.startReplayDeltaAcquisition(seq, hash, 7, parent))
+	require.NoError(t, r.catchupReplay.admission.startReplayDeltaAcquisition(seq, hash, 7, parent))
 	sendReplayAvailabilityResponse(t, r, 7, hash, message.ReplyErrorNoLedger)
 	require.Len(t, f.net.calls("RequestReplayDelta"), 1)
 	require.NotEmpty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 	assert.Equal(t, uint64(8), f.net.calls("RequestLedgerBaseFromPeer")[0].peer)
-	il := r.catchupReplay.fetchTracker.Find(hash)
+	il := r.catchupReplay.registry.Find(hash)
 	require.NotNil(t, il)
 	assert.True(t, il.TransactionOnly())
 }
@@ -225,7 +225,7 @@ func TestRouter_AvailabilityFallbackAfterLocalAcceptance(t *testing.T) {
 			require.True(t, r.catchupReplay.startLedgerAcquisition(seq, hash, 7))
 			if !beforeReply {
 				sendReplayAvailabilityResponse(t, r, 7, hash, message.ReplyErrorNoLedger)
-				il := r.catchupReplay.fetchTracker.Find(hash)
+				il := r.catchupReplay.registry.Find(hash)
 				require.NotNil(t, il)
 				require.True(t, il.TransactionOnly())
 			}
@@ -233,11 +233,11 @@ func TestRouter_AvailabilityFallbackAfterLocalAcceptance(t *testing.T) {
 			r.catchupReplay.onLedgerBuilt(seq, hash)
 			requests := len(f.net.calls("RequestLedgerBaseFromPeer"))
 			sendReplayAvailabilityResponse(t, r, 7, hash, message.ReplyErrorNoLedger)
-			r.catchupReplay.fallbackReplayAvailability(seq, hash, 7, parent, nil)
+			r.catchupReplay.recovery.fallbackReplayAvailability(seq, hash, 7, parent, nil)
 			assert.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), requests, "late fallback must not create another acquisition")
 			assert.Equal(t, hash, svc.GetClosedLedger().Hash())
-			assert.Nil(t, r.catchupReplay.fetchTracker.Find(hash))
-			assert.Zero(t, r.catchupReplay.replayer.Count())
+			assert.Nil(t, r.catchupReplay.registry.Find(hash))
+			assert.Zero(t, r.catchupReplay.registry.deltas.Count())
 			require.True(t, r.catchupReplay.closeAcquisitionMemoryBudget(), "local retirement releases acquisition ownership")
 		})
 	}
@@ -251,8 +251,8 @@ func TestRouter_ReplayTimeoutUsesServingStandardPeerPromptly(t *testing.T) {
 			parent := svc.GetClosedLedger()
 			seq, hash := parent.Sequence()+1, [32]byte{0xb8}
 			clock := inboundtest.NewFakeClock(time.Now())
-			r.catchupReplay.replayer.SetClock(clock)
-			require.NoError(t, r.catchupReplay.startReplayDeltaAcquisition(seq, hash, 7, parent))
+			r.catchupReplay.registry.deltas.SetClock(clock)
+			require.NoError(t, r.catchupReplay.admission.startReplayDeltaAcquisition(seq, hash, 7, parent))
 			f.net.selectLedgerPeers = ledgerPeers(servingPeer, 9)
 			f.net.replayCapablePeersExcluding = replayPeers(9)
 			setPeerReplaySupport(f.net, map[uint64]bool{7: true, 8: false, 9: true})
@@ -262,10 +262,10 @@ func TestRouter_ReplayTimeoutUsesServingStandardPeerPromptly(t *testing.T) {
 			assert.Len(t, f.net.calls("RequestReplayDelta"), 1)
 			require.NotEmpty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 			assert.Equal(t, servingPeer, f.net.calls("RequestLedgerBaseFromPeer")[0].peer)
-			il := r.catchupReplay.fetchTracker.Find(hash)
+			il := r.catchupReplay.registry.Find(hash)
 			require.NotNil(t, il)
 			assert.True(t, il.TransactionOnly())
-			assert.Zero(t, r.catchupReplay.replayer.Count())
+			assert.Zero(t, r.catchupReplay.registry.deltas.Count())
 			assert.Equal(t, uint64(1), r.FastSyncMetrics().ReplayDeltaAvailabilityFallbacks)
 		})
 	}
@@ -277,17 +277,17 @@ func TestRouter_ReplayTimeoutDoesNotReviveSupersededTarget(t *testing.T) {
 	parent := svc.GetClosedLedger()
 	seq, hash := parent.Sequence()+1, [32]byte{0xb9}
 	clock := inboundtest.NewFakeClock(time.Now())
-	r.catchupReplay.replayer.SetClock(clock)
-	require.NoError(t, r.catchupReplay.startReplayDeltaAcquisition(seq, hash, 7, parent))
+	r.catchupReplay.registry.deltas.SetClock(clock)
+	require.NoError(t, r.catchupReplay.admission.startReplayDeltaAcquisition(seq, hash, 7, parent))
 	f.net.selectLedgerPeers = ledgerPeers(8)
 	setPeerReplaySupport(f.net, map[uint64]bool{8: false})
 	setPeerAdvertisements(f.net, map[uint64]ledgerAdvertisement{8: {first: 1, last: seq}})
-	r.catchupReplay.consensusRecovery.targetHash = [32]byte{0xba}
+	r.catchupReplay.recovery.consensus.targetHash = [32]byte{0xba}
 	clock.Advance(300 * time.Millisecond)
 	r.maintenanceTick()
 	for _, call := range f.net.calls("RequestLedgerBaseFromPeer") {
 		assert.NotEqual(t, hash, call.hash, "superseded replay must pass the existing recovery admission checks")
 	}
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(hash))
-	assert.Zero(t, r.catchupReplay.replayer.Count())
+	assert.Nil(t, r.catchupReplay.registry.Find(hash))
+	assert.Zero(t, r.catchupReplay.registry.deltas.Count())
 }

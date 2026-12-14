@@ -43,13 +43,6 @@ type standardReplayMemoryReservation struct {
 	kind         standardReplayMemoryKind
 }
 
-func (c *catchupReplayCoordinator) standardReplayMemoryAccount() *shamap.AcquisitionBudget {
-	if c == nil {
-		return nil
-	}
-	return c.acquisitionMemory
-}
-
 func reserveStandardReplayMemory(account *shamap.AcquisitionBudget, kind standardReplayMemoryKind, bytes uint64) bool {
 	if account == nil || bytes == 0 {
 		return true
@@ -91,8 +84,8 @@ func releaseStandardReplayProcessing(account *shamap.AcquisitionBudget, bytes ui
 	account.ReleaseReplayProcessing(bytes)
 }
 
-func (c *catchupReplayCoordinator) reserveStandardReplayEntryMemory(head bool) (standardReplayMemoryReservation, bool) {
-	account := c.standardReplayMemoryAccount()
+func (a *acquisitionAdmission) reserveReplayEntry(head bool) (standardReplayMemoryReservation, bool) {
+	account := a.budget
 	kind := standardReplayMemoryFuture
 	if head {
 		kind = standardReplayMemoryHead
@@ -172,7 +165,7 @@ func (r *standardReplayMemoryReservation) release() {
 	r.payloadBytes = 0
 }
 
-func (c *catchupReplayCoordinator) promoteStandardReplayHeadLocked(entry *standardReplayEntry) bool {
+func (p *replayPipeline) promoteHeadLocked(entry *standardReplayEntry) bool {
 	if entry == nil || entry.replayMemory.kind == standardReplayMemoryHead {
 		return true
 	}
@@ -201,69 +194,68 @@ func standardReplayTransactionMapBytes(txMap *shamap.SHAMap) uint64 {
 	return bytes
 }
 
-func (c *catchupReplayCoordinator) installStandardReplayMemoryWake() {
-	c.standardReplayMemoryWake.Store(true)
+func (p *replayPipeline) installMemoryWake() {
+	p.memoryWake.Store(true)
 }
 
-func (c *catchupReplayCoordinator) retryStandardReplayMemory() {
-	account := c.standardReplayMemoryAccount()
-	c.acquisitionMu.Lock()
-	if c.stoppedForShutdown() {
-		c.acquisitionMu.Unlock()
+func (p *replayPipeline) retryMemory() {
+	account := p.admission.budget
+	p.acquisitionMu.Lock()
+	if p.stoppedForShutdown() {
+		p.acquisitionMu.Unlock()
 		return
 	}
-	if c.standardReplay.isActive() && c.standardReplay.memoryWait {
-		if !probeStandardReplayMemory(account, c.standardReplay.memoryWaitKind, c.standardReplay.memoryWaitBytes) {
-			c.acquisitionMu.Unlock()
+	if p.phase.isActive() && p.memoryWaitKind != 0 {
+		if !probeStandardReplayMemory(account, p.memoryWaitKind, p.memoryWaitBytes) {
+			p.acquisitionMu.Unlock()
 			return
 		}
-		c.standardReplay.memoryWait = false
-		c.standardReplay.memoryWaitKind = 0
-		c.standardReplay.memoryWaitBytes = 0
+		p.memoryWaitKind = 0
+		p.memoryWaitBytes = 0
 	}
-	if c.standardReplay.isActive() && (c.standardReplay.isApplying() || c.scheduleReadyStandardReplayDrainLocked()) {
-		c.acquisitionMu.Unlock()
+	if p.phase.isActive() && (p.phase.isApplying() || p.scheduleReadyDrainLocked()) {
+		p.acquisitionMu.Unlock()
 		return
 	}
-	if len(c.standardReplay.legacyMemoryWait) != 0 {
-		candidate := c.standardReplay.legacyMemoryWait[0]
+	if len(p.legacyMemoryWait) != 0 {
+		candidate := p.legacyMemoryWait[0]
 		if probeStandardReplayMemory(account, standardReplayMemoryWaitProcessing, candidate.required) {
-			queue := c.standardReplay.legacyMemoryWait
+			queue := p.legacyMemoryWait
 			copy(queue, queue[1:])
 			queue[len(queue)-1] = nil
 			queue = queue[:len(queue)-1]
 			if len(queue) == 0 {
 				queue = nil
 			}
-			c.standardReplay.legacyMemoryWait = queue
-			c.acquisitionMu.Unlock()
-			c.retryStandardReplayLegacyMemory(candidate.ledger)
+			p.legacyMemoryWait = queue
+			p.acquisitionMu.Unlock()
+			p.retryStandardReplayLegacyMemory(candidate.ledger)
 			return
 		}
-		c.acquisitionMu.Unlock()
+		p.acquisitionMu.Unlock()
 		return
 	}
 	var retired []*inbound.Ledger
-	if c.standardReplay.isActive() && c.standardReplay.memoryFutureWait {
-		retired = c.retryStandardReplayMemoryEntriesLocked()
+	if p.phase.isActive() && p.memoryFutureWait {
+		retired = p.retryMemoryEntriesLocked()
 	}
-	ready := c.scheduleReadyStandardReplayDrainLocked()
-	collectorRetry := c.standardReplay.isActive() && c.standardReplay.memoryCollectorBlocked && !ready
-	if head := c.standardReplay.entries[c.standardReplay.anchorSeq+1]; c.standardReplay.isPivotReady() && head != nil && head.replayMemoryPending {
+	ready := p.scheduleReadyDrainLocked()
+	collectorRetry := p.phase.isActive() && p.memoryCollectorBlocked && !ready
+	if head := p.entries[p.anchorSeq+1]; p.phase.isPivotReady() && head != nil && head.replayMemoryPending {
 		collectorRetry = false
 	}
-	collectorPeer := c.standardReplay.memoryCollectorPeerHint
-	c.acquisitionMu.Unlock()
+	collectorPeer := p.memoryCollectorPeerHint
+	p.acquisitionMu.Unlock()
 	for _, ledger := range retired {
-		c.retireAcquisitionStore(c.lifecycleContext(), ledger)
+		p.host.retireAcquisitionStore(p.lifecycleContext(), ledger)
 	}
 	if collectorRetry {
-		c.refillStandardReplayCollector(collectorPeer)
+		p.refill(collectorPeer)
 	}
 }
 
-func (c *catchupReplayCoordinator) retainsStandardReplayLegacyLocked(il *inbound.Ledger) bool {
-	for _, wait := range c.standardReplay.legacyMemoryWait {
+func (p *replayPipeline) retainsStandardReplayLegacyLocked(il *inbound.Ledger) bool {
+	for _, wait := range p.legacyMemoryWait {
 		if wait.ledger == il {
 			return true
 		}
@@ -271,10 +263,10 @@ func (c *catchupReplayCoordinator) retainsStandardReplayLegacyLocked(il *inbound
 	return false
 }
 
-func (c *catchupReplayCoordinator) retryStandardReplayLegacyMemory(il *inbound.Ledger) {
-	if il == nil || c.stoppedForShutdown() {
+func (p *replayPipeline) retryStandardReplayLegacyMemory(il *inbound.Ledger) {
+	if il == nil || p.stoppedForShutdown() {
 		if il != nil {
-			c.retireAcquisitionStore(c.lifecycleContext(), il)
+			p.host.retireAcquisitionStore(p.lifecycleContext(), il)
 		}
 		return
 	}
@@ -282,30 +274,30 @@ func (c *catchupReplayCoordinator) retryStandardReplayLegacyMemory(il *inbound.L
 	if err == nil && h != nil {
 		// Return the retained acquisition to the bounded completion lane. A
 		// memory wake runs on Router.Run and must not do cold verification.
-		c.acquisitionMu.Lock()
-		current := c.fetchTracker.Find(il.Hash())
+		p.acquisitionMu.Lock()
+		current := p.registry.Find(il.Hash())
 		if current == nil {
-			c.fetchTracker.Track(il)
+			p.registry.Track(il)
 		}
-		c.acquisitionMu.Unlock()
+		p.acquisitionMu.Unlock()
 		if current == nil || current == il {
-			c.completeInboundLedgerReady(il)
+			p.host.completeInboundLedgerReady(il)
 			return
 		}
 	}
-	c.acquisitionMu.Lock()
-	retained := c.retainsStandardReplayLegacyLocked(il)
-	c.acquisitionMu.Unlock()
+	p.acquisitionMu.Lock()
+	retained := p.retainsStandardReplayLegacyLocked(il)
+	p.acquisitionMu.Unlock()
 	if !retained {
-		if err != nil && c.logger != nil {
+		if err != nil && p.logger != nil {
 			hash := il.Hash()
-			c.logger.Warn("deferred standard transaction replay result is no longer available",
+			p.logger.Warn("deferred standard transaction replay result is no longer available",
 				"seq", il.Seq(),
 				"hash", fmt.Sprintf("%x", hash[:8]),
 				"error", err,
 			)
 		}
-		c.retireAcquisitionStore(c.lifecycleContext(), il)
+		p.host.retireAcquisitionStore(p.lifecycleContext(), il)
 	}
 }
 
@@ -334,21 +326,20 @@ func probeStandardReplayMemory(account *shamap.AcquisitionBudget, kind standardR
 	return reserved
 }
 
-func (c *catchupReplayCoordinator) markStandardReplayMemoryWaitLocked(kind standardReplayMemoryWaitKind, bytes uint64) {
+func (p *replayPipeline) markMemoryWaitLocked(kind standardReplayMemoryWaitKind, bytes uint64) {
 	if kind == standardReplayMemoryWaitFuture {
-		c.standardReplay.memoryFutureWait = true
+		p.memoryFutureWait = true
 		return
 	}
-	if c.standardReplay.memoryWait && c.standardReplay.memoryWaitKind == kind &&
-		c.standardReplay.memoryWaitBytes >= bytes {
+	if p.memoryWaitKind == kind &&
+		p.memoryWaitBytes >= bytes {
 		return
 	}
-	c.standardReplay.memoryWait = true
-	c.standardReplay.memoryWaitKind = kind
-	c.standardReplay.memoryWaitBytes = bytes
+	p.memoryWaitKind = kind
+	p.memoryWaitBytes = bytes
 }
 
-func (c *catchupReplayCoordinator) releaseStandardReplayEntryMemoryLocked(entry *standardReplayEntry) {
+func (p *replayPipeline) releaseEntryMemoryLocked(entry *standardReplayEntry) {
 	if entry == nil {
 		return
 	}
@@ -365,7 +356,7 @@ func (c *catchupReplayCoordinator) releaseStandardReplayEntryMemoryLocked(entry 
 	entry.replayMemoryReleasePending = false
 }
 
-func (c *catchupReplayCoordinator) retainStandardReplayEntryMemoryLocked(entry *standardReplayEntry) bool {
+func (p *replayPipeline) retainEntryMemoryLocked(entry *standardReplayEntry) bool {
 	if entry == nil || entry.replayMemoryReleasePending {
 		return false
 	}
@@ -373,7 +364,7 @@ func (c *catchupReplayCoordinator) retainStandardReplayEntryMemoryLocked(entry *
 	return true
 }
 
-func (c *catchupReplayCoordinator) blockStandardReplayEntryForMemoryLocked(
+func (p *replayPipeline) blockEntryForMemoryLocked(
 	entry *standardReplayEntry,
 	h *header.LedgerHeader,
 	il *inbound.Ledger,
@@ -392,22 +383,16 @@ func (c *catchupReplayCoordinator) blockStandardReplayEntryForMemoryLocked(
 	entry.readyAt = time.Time{}
 	entry.replayPayloadBytes = standardReplayUnknownMapBytes
 	entry.replayMemoryPending = true
-	entry.availabilityPending = false
-	entry.availabilityRetrying = false
-	entry.availabilityExhausted = false
-	entry.availabilityRetries = 0
-	entry.availabilityNextRetryAt = time.Time{}
-	entry.availabilityDeadlineAt = time.Time{}
-	entry.availabilityTriedPeers = nil
-	if c.logger != nil {
-		c.logger.Warn("standard transaction replay entry is waiting for a bounded local memory estimate",
+	entry.resetAvailability()
+	if p.logger != nil {
+		p.logger.Warn("standard transaction replay entry is waiting for a bounded local memory estimate",
 			"seq", entry.seq,
 			"hash", fmt.Sprintf("%x", entry.hash[:8]),
 			"peer", peerID,
 			"configured_bytes", entry.replayMemory.bytes,
 		)
 	}
-	c.markStandardReplayMemoryWaitLocked(standardReplayMemoryWaitFuture, standardReplayPreparedPayloadReserveBytes)
-	c.updateStandardReplayHeadBlockLocked(now)
+	p.markMemoryWaitLocked(standardReplayMemoryWaitFuture, standardReplayPreparedPayloadReserveBytes)
+	p.updateHeadBlockLocked(now)
 	return true, false, true
 }

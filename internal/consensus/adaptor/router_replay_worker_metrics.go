@@ -2,13 +2,13 @@ package adaptor
 
 import "fmt"
 
-func (c *catchupReplayCoordinator) logStandardReplayDrainResult(result *standardReplayDrainResult) {
-	if c.logger == nil {
+func (p *replayPipeline) logDrainResult(result *standardReplayDrainResult) {
+	if p.logger == nil {
 		return
 	}
 	parent, child := result.parentStats, result.ledgerStats
 	state, transactions := child.State, child.Transactions
-	c.logger.Info("applied standard transaction replay pipeline entry",
+	p.logger.Info("applied standard transaction replay pipeline entry",
 		"seq", result.entry.seq,
 		"hash", fmt.Sprintf("%x", result.entry.hash[:8]),
 		"acquire_us", durationMicros(result.entry.readyAt.Sub(result.entry.requestedAt)),

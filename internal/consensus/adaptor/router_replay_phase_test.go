@@ -16,33 +16,33 @@ import (
 // package tests run. Any illegal transition fails the package from TestMain.
 type standardReplayPhaseRecorder struct {
 	mu          sync.Mutex
-	transitions map[[2]standardReplayPhase]int
+	transitions map[[2]syncPhase]int
 	violations  []string
 	// expected holds coordinators that deliberately exercise illegal edges.
-	expected map[*catchupReplayCoordinator][][2]standardReplayPhase
+	expected map[*replayPipeline][][2]syncPhase
 }
 
 var standardReplayPhases = &standardReplayPhaseRecorder{
-	transitions: make(map[[2]standardReplayPhase]int),
-	expected:    make(map[*catchupReplayCoordinator][][2]standardReplayPhase),
+	transitions: make(map[[2]syncPhase]int),
+	expected:    make(map[*replayPipeline][][2]syncPhase),
 }
 
-func (r *standardReplayPhaseRecorder) observe(c *catchupReplayCoordinator, from, to standardReplayPhase, allowed bool) {
+func (r *standardReplayPhaseRecorder) observe(c *replayPipeline, from, to syncPhase, allowed bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if illegal, ok := r.expected[c]; ok {
 		if !allowed {
-			r.expected[c] = append(illegal, [2]standardReplayPhase{from, to})
+			r.expected[c] = append(illegal, [2]syncPhase{from, to})
 		}
 		return
 	}
-	r.transitions[[2]standardReplayPhase{from, to}]++
+	r.transitions[[2]syncPhase{from, to}]++
 	if !allowed {
 		r.violations = append(r.violations, fmt.Sprintf("illegal phase transition %s -> %s\n%s", from, to, debug.Stack()))
 	}
 }
 
-func (r *standardReplayPhaseRecorder) expectIllegal(t *testing.T, c *catchupReplayCoordinator) func() [][2]standardReplayPhase {
+func (r *standardReplayPhaseRecorder) expectIllegal(t *testing.T, c *replayPipeline) func() [][2]syncPhase {
 	r.mu.Lock()
 	r.expected[c] = nil
 	r.mu.Unlock()
@@ -51,7 +51,7 @@ func (r *standardReplayPhaseRecorder) expectIllegal(t *testing.T, c *catchupRepl
 		delete(r.expected, c)
 		r.mu.Unlock()
 	})
-	return func() [][2]standardReplayPhase {
+	return func() [][2]syncPhase {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		return slices.Clone(r.expected[c])
@@ -83,7 +83,7 @@ func (r *standardReplayPhaseRecorder) report(path string) int {
 }
 
 func TestMain(m *testing.M) {
-	standardReplayPhaseHook = standardReplayPhases.observe
+	syncPhaseHook = standardReplayPhases.observe
 	code := m.Run()
 	reportCode := standardReplayPhases.report(os.Getenv("STANDARD_REPLAY_PHASE_TRANSITIONS"))
 	os.Exit(max(code, reportCode))
@@ -99,30 +99,31 @@ func TestStandardReplayPhaseReportWriteFailure(t *testing.T) {
 // (applying without a verified pivot) are not representable.
 func TestStandardReplayPhasePredicates(t *testing.T) {
 	cases := []struct {
-		phase                        standardReplayPhase
+		phase                        syncPhase
 		active, pivotReady, applying bool
 	}{
-		{standardReplayIdle, false, false, false},
-		{standardReplayAcquiringPivot, true, false, false},
-		{standardReplayPivotReady, true, true, false},
-		{standardReplayDraining, true, true, true},
-		{standardReplayComplete, false, true, false},
-		{standardReplayCompleteDraining, false, true, true},
+		{syncIdle, false, false, false},
+		{syncAcquiringPivot, true, false, false},
+		{syncPivotReady, true, true, false},
+		{syncDraining, true, true, true},
+		{syncComplete, false, true, false},
+		{syncCompleteDraining, false, true, true},
 	}
 	is := assert.New(t)
-	is.Len(cases, int(standardReplayPhaseCount))
+	is.Len(cases, int(syncPhaseCount))
 	for _, tc := range cases {
-		p := standardReplayPipeline{phase: tc.phase}
+		p := tc.phase
+		is.Equal(tc.active && tc.pivotReady, p.canReplay(), "%s can replay", tc.phase)
 		is.Equal(tc.active, p.isActive(), "%s active", tc.phase)
 		is.Equal(tc.pivotReady, p.isPivotReady(), "%s pivotReady", tc.phase)
 		is.Equal(tc.applying, p.isApplying(), "%s applying", tc.phase)
 
-		deactivated := standardReplayPipeline{phase: tc.phase.deactivated()}
+		deactivated := tc.phase.deactivated()
 		is.False(deactivated.isActive(), "%s deactivated", tc.phase)
 		is.Equal(tc.pivotReady, deactivated.isPivotReady(), "%s deactivated pivotReady", tc.phase)
 		is.Equal(tc.applying, deactivated.isApplying(), "%s deactivated applying", tc.phase)
 
-		released := standardReplayPipeline{phase: tc.phase.withoutDrain()}
+		released := tc.phase.withoutDrain()
 		is.Equal(tc.active, released.isActive(), "%s released active", tc.phase)
 		is.Equal(tc.pivotReady, released.isPivotReady(), "%s released pivotReady", tc.phase)
 		is.False(released.isApplying(), "%s released", tc.phase)
@@ -130,39 +131,48 @@ func TestStandardReplayPhasePredicates(t *testing.T) {
 }
 
 func TestStandardReplayTransitionTable(t *testing.T) {
-	for from := standardReplayIdle; from < standardReplayPhaseCount; from++ {
-		assert.True(t, standardReplayTransitionAllowed(from, from), "%s self", from)
-		assert.True(t, standardReplayTransitionAllowed(from, standardReplayIdle), "%s cancel", from)
-		assert.True(t, standardReplayTransitionAllowed(from, from.withoutDrain()), "%s release drain", from)
-		assert.False(t, standardReplayTransitionAllowed(from, standardReplayPhaseCount), "%s unknown", from)
-		seen := make(map[standardReplayPhase]bool)
-		for _, to := range standardReplayTransitions[from] {
+	for from := syncIdle; from < syncPhaseCount; from++ {
+		assert.True(t, syncTransitionAllowed(from, from), "%s self", from)
+		assert.True(t, syncTransitionAllowed(from, syncIdle), "%s cancel", from)
+		assert.True(t, syncTransitionAllowed(from, from.withoutDrain()), "%s release drain", from)
+		assert.False(t, syncTransitionAllowed(from, syncPhaseCount), "%s unknown", from)
+		seen := make(map[syncPhase]bool)
+		for _, to := range syncTransitions[from] {
 			assert.NotEqual(t, from, to, "%s lists itself", from)
-			assert.Less(t, to, standardReplayPhaseCount, "%s lists unknown", from)
+			assert.Less(t, to, syncPhaseCount, "%s lists unknown", from)
 			assert.False(t, seen[to], "%s lists %s twice", from, to)
 			seen[to] = true
 		}
 	}
-	assert.True(t, standardReplayTransitionAllowed(standardReplayPivotReady, standardReplayPivotReady.deactivated()))
-	assert.True(t, standardReplayTransitionAllowed(standardReplayDraining, standardReplayDraining.deactivated()))
-	assert.True(t, standardReplayTransitionAllowed(standardReplayAcquiringPivot, standardReplayAcquiringPivot.deactivated()))
-	assert.False(t, standardReplayTransitionAllowed(standardReplayIdle, standardReplayDraining))
-	assert.False(t, standardReplayTransitionAllowed(standardReplayAcquiringPivot, standardReplayDraining))
-	assert.False(t, standardReplayTransitionAllowed(standardReplayPivotReady, standardReplayCompleteDraining))
-	assert.False(t, standardReplayTransitionAllowed(standardReplayComplete, standardReplayDraining))
-	assert.False(t, standardReplayTransitionAllowed(standardReplayPhaseCount, standardReplayIdle))
+	assert.True(t, syncTransitionAllowed(syncPivotReady, syncPivotReady.deactivated()))
+	assert.True(t, syncTransitionAllowed(syncDraining, syncDraining.deactivated()))
+	assert.True(t, syncTransitionAllowed(syncAcquiringPivot, syncAcquiringPivot.deactivated()))
+	assert.False(t, syncTransitionAllowed(syncIdle, syncDraining))
+	assert.False(t, syncTransitionAllowed(syncAcquiringPivot, syncDraining))
+	assert.False(t, syncTransitionAllowed(syncPivotReady, syncCompleteDraining))
+	assert.False(t, syncTransitionAllowed(syncComplete, syncDraining))
+	assert.False(t, syncTransitionAllowed(syncPhaseCount, syncIdle))
 }
 
 func TestIllegalStandardReplayTransitionStillApplies(t *testing.T) {
 	f := newRouterFixture(t, withReplaySupport())
 	c := f.router.catchupReplay
-	illegal := standardReplayPhases.expectIllegal(t, c)
+	illegal := standardReplayPhases.expectIllegal(t, &c.replay)
 
 	c.acquisitionMu.Lock()
-	c.setStandardReplayPhaseLocked(standardReplayDraining)
-	phase := c.standardReplay.phase
+	c.replay.setPhaseLocked(syncDraining)
+	phase := c.replay.phase
 	c.acquisitionMu.Unlock()
 
-	assert.Equal(t, standardReplayDraining, phase)
-	assert.Equal(t, [][2]standardReplayPhase{{standardReplayIdle, standardReplayDraining}}, illegal())
+	assert.Equal(t, syncDraining, phase)
+	assert.Equal(t, [][2]syncPhase{{syncIdle, syncDraining}}, illegal())
+}
+
+func TestReplayIdentityIgnoresDrainReservationOnly(t *testing.T) {
+	p := replayPipeline{replaySession: replaySession{generation: 1, phase: syncPivotReady}}
+	before := p.identityLocked()
+	p.setPhaseLocked(syncDraining)
+	assert.True(t, p.matchesLocked(before))
+	p.setPhaseLocked(syncComplete)
+	assert.False(t, p.matchesLocked(before))
 }

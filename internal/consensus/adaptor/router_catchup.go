@@ -12,7 +12,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
-	"github.com/LeJamon/go-xrpl/internal/ledger/replayfault"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
@@ -308,7 +307,7 @@ func (c *catchupReplayCoordinator) recordSeqHashFrom(
 	c.view.RecordSeqHash(seq, hash, parentHash, haveParent, source, c.localSeqHashAnchor())
 }
 
-func (c *catchupReplayCoordinator) localSeqHashAnchor() uint32 {
+func (c *acquisitionRuntime) localSeqHashAnchor() uint32 {
 	svc := c.ledgers
 	if svc == nil {
 		return 0
@@ -320,29 +319,6 @@ func (c *catchupReplayCoordinator) localSeqHashAnchor() uint32 {
 	return anchor
 }
 
-func (c *catchupReplayCoordinator) protectedCatchupInFlight() int {
-	c.acquisitionMu.Lock()
-	defer c.acquisitionMu.Unlock()
-	return c.protectedCatchupInFlightLocked()
-}
-
-// Caller holds acquisitionMu.
-func (c *catchupReplayCoordinator) protectedCatchupInFlightLocked() int {
-	active := c.replayer.Count()
-	for _, candidate := range c.fetchTracker.Active() {
-		if candidate.Reason() == inbound.ReasonConsensus && !candidate.TransactionOnly() {
-			active++
-		}
-	}
-	if c.standardReplay.pivotHandoff != nil &&
-		c.fetchTracker.Find(c.standardReplay.pivotHandoff.acquisition.Hash()) != c.standardReplay.pivotHandoff.acquisition {
-		active++
-	}
-	return active
-}
-
-// recordCatchupTarget raises the single consensus catch-up target or refreshes
-// its preferred peer when another peer advertises the same ledger.
 func (c *catchupReplayCoordinator) recordCatchupTarget(seq uint32, hash [32]byte, peerID uint64) {
 	c.view.RecordTarget(seq, hash, peerID, catchupSourcePeer)
 }
@@ -373,39 +349,6 @@ func (c *catchupReplayCoordinator) promotePeerStatusCandidates(seq uint32, hash 
 	}
 }
 
-const catchupFailureCooldown = 5 * time.Minute
-
-func (c *catchupReplayCoordinator) markFailedCatchupAcquisition(hash [32]byte) {
-	c.acquisitionMu.Lock()
-	defer c.acquisitionMu.Unlock()
-	if c.catchupFailures == nil {
-		c.catchupFailures = make(map[[32]byte]time.Time)
-	}
-	now := time.Now()
-	for failedHash, retryAfter := range c.catchupFailures {
-		if !now.Before(retryAfter) {
-			delete(c.catchupFailures, failedHash)
-		}
-	}
-	c.catchupFailures[hash] = now.Add(catchupFailureCooldown)
-}
-
-func (c *catchupReplayCoordinator) catchupRetryBlocked(hash [32]byte, now time.Time) bool {
-	c.acquisitionMu.Lock()
-	defer c.acquisitionMu.Unlock()
-	return c.catchupRetryBlockedLocked(hash, now)
-}
-
-// Caller holds acquisitionMu.
-func (c *catchupReplayCoordinator) catchupRetryBlockedLocked(hash [32]byte, now time.Time) bool {
-	retryAfter, ok := c.catchupFailures[hash]
-	if ok && !now.Before(retryAfter) {
-		delete(c.catchupFailures, hash)
-		return false
-	}
-	return ok
-}
-
 func (c *catchupReplayCoordinator) armCatchupTowardTarget() {
 	c.armCatchupTowardTargetWithPeer(0)
 }
@@ -414,8 +357,8 @@ func (c *catchupReplayCoordinator) armConsensusCatchup() {
 	if c.replayFaultBlocked() {
 		return
 	}
-	c.retireLocallySatisfiedFrozenPivot("local_frontier")
-	if c.retryPendingFrozenPivot() {
+	c.recovery.retireLocallySatisfiedFrozenPivot("local_frontier")
+	if c.recovery.retryPendingFrozenPivot() {
 		return
 	}
 	if c.armPendingConsensusLedger() {
@@ -427,18 +370,18 @@ func (c *catchupReplayCoordinator) armConsensusCatchup() {
 func (c *catchupReplayCoordinator) armPendingConsensusLedger() bool {
 	for {
 		c.acquisitionMu.Lock()
-		recovery := c.consensusRecovery
-		if recovery.stepHash != ([32]byte{}) && c.isAcquiringLocked(recovery.stepHash) {
+		recovery := c.recovery.consensus
+		if recovery.stepHash != ([32]byte{}) && c.registry.isAcquiringLocked(recovery.stepHash) {
 			c.acquisitionMu.Unlock()
 			return true
 		}
-		if recovery.targetHash != ([32]byte{}) && c.isAcquiringLocked(recovery.targetHash) {
-			c.consensusRecovery.stepHash = recovery.targetHash
+		if recovery.targetHash != ([32]byte{}) && c.registry.isAcquiringLocked(recovery.targetHash) {
+			c.recovery.consensus.stepHash = recovery.targetHash
 			c.acquisitionMu.Unlock()
 			return true
 		}
 		if recovery.stepHash != recovery.targetHash {
-			c.consensusRecovery.stepHash = [32]byte{}
+			c.recovery.consensus.stepHash = [32]byte{}
 			recovery.stepHash = [32]byte{}
 		}
 		c.acquisitionMu.Unlock()
@@ -471,23 +414,23 @@ func (c *catchupReplayCoordinator) armPendingConsensusLedger() bool {
 		var replay bool
 		var discardAnchor bool
 		if known {
-			nextSeq, nextHash, parent, replay, discardAnchor = c.recoveryForwardStep(svc, seq, hash, recovery)
+			nextSeq, nextHash, parent, replay, discardAnchor = c.recovery.recoveryForwardStep(svc, seq, hash, recovery)
 		}
 		if discardAnchor {
 			c.acquisitionMu.Lock()
-			if c.consensusRecovery.targetHash == hash &&
-				c.consensusRecovery.anchorHash == recovery.anchorHash &&
-				c.consensusRecovery.anchorSeq == recovery.anchorSeq {
-				c.consensusRecovery.anchorHash = [32]byte{}
-				c.consensusRecovery.anchorSeq = 0
+			if c.recovery.consensus.targetHash == hash &&
+				c.recovery.consensus.anchorHash == recovery.anchorHash &&
+				c.recovery.consensus.anchorSeq == recovery.anchorSeq {
+				c.recovery.consensus.anchorHash = [32]byte{}
+				c.recovery.consensus.anchorSeq = 0
 				recovery.anchorHash = [32]byte{}
 				recovery.anchorSeq = 0
 			}
 			c.acquisitionMu.Unlock()
 		}
 		if replay && parent != nil {
-			if _, replayPeerFound := c.resolveReplayPeer(parent.Sequence()+1, nextHash, 0); !replayPeerFound &&
-				c.tryArmStandardReplayPipeline(svc, parent, seq, hash, 0) {
+			if _, replayPeerFound := c.admission.resolveReplayPeer(parent.Sequence()+1, nextHash, 0); !replayPeerFound &&
+				c.replay.tryArm(svc, parent, seq, hash, 0) {
 				return true
 			}
 		}
@@ -500,16 +443,16 @@ func (c *catchupReplayCoordinator) armPendingConsensusLedger() bool {
 		}
 
 		c.acquisitionMu.Lock()
-		if c.consensusRecovery.targetHash != hash {
+		if c.recovery.consensus.targetHash != hash {
 			c.acquisitionMu.Unlock()
 			continue
 		}
-		if c.consensusRecovery.stepHash != ([32]byte{}) && c.isAcquiringLocked(c.consensusRecovery.stepHash) {
+		if c.recovery.consensus.stepHash != ([32]byte{}) && c.registry.isAcquiringLocked(c.recovery.consensus.stepHash) {
 			c.acquisitionMu.Unlock()
 			return true
 		}
-		if c.isAcquiringLocked(hash) {
-			c.consensusRecovery.stepHash = hash
+		if c.registry.isAcquiringLocked(hash) {
+			c.recovery.consensus.stepHash = hash
 			c.acquisitionMu.Unlock()
 			return true
 		}
@@ -519,33 +462,33 @@ func (c *catchupReplayCoordinator) armPendingConsensusLedger() bool {
 			acquisitionSeq = nextSeq
 			acquisitionHash = nextHash
 		}
-		if c.isAcquiringLocked(acquisitionHash) {
-			c.consensusRecovery.stepHash = acquisitionHash
+		if c.registry.isAcquiringLocked(acquisitionHash) {
+			c.recovery.consensus.stepHash = acquisitionHash
 			c.acquisitionMu.Unlock()
 			return true
 		}
-		if !c.canAdmitCatchupLocked(acquisitionHash, maxConcurrentCatchup) {
+		if !c.admission.canAdmitCatchupLocked(acquisitionHash, maxConcurrentCatchup) {
 			c.acquisitionMu.Unlock()
 			return true
 		}
 		if replay {
-			peer, found := c.resolveReplayPeer(nextSeq, nextHash, 0)
-			if found && c.startReplayDeltaAcquisition(nextSeq, nextHash, peer, parent) == nil {
-				c.consensusRecovery.stepHash = nextHash
+			peer, found := c.admission.resolveReplayPeer(nextSeq, nextHash, 0)
+			if found && c.admission.startReplayDeltaAcquisition(nextSeq, nextHash, peer, parent) == nil {
+				c.recovery.consensus.stepHash = nextHash
 				c.acquisitionMu.Unlock()
 				return true
 			}
 		}
 
-		peerID, _ := c.resolveAcquisitionPeer(acquisitionSeq, acquisitionHash, 0)
+		peerID, _ := c.admission.resolveAcquisitionPeer(acquisitionSeq, acquisitionHash, 0)
 		if replay && parent != nil {
-			c.startLedgerReplayAcquisitionLegacyLocked(acquisitionSeq, acquisitionHash, peerID)
+			c.admission.startTransactionOnlyLocked(acquisitionSeq, acquisitionHash, peerID)
 		} else {
-			c.startLedgerAcquisitionLegacyLocked(acquisitionSeq, acquisitionHash, peerID)
+			c.admission.admitFullStateLocked(acquisitionSeq, acquisitionHash, peerID, fullStateAdmissionCatchup)
 		}
-		started := c.fetchTracker.Find(acquisitionHash) != nil
+		started := c.registry.Find(acquisitionHash) != nil
 		if started {
-			c.consensusRecovery.stepHash = acquisitionHash
+			c.recovery.consensus.stepHash = acquisitionHash
 		}
 		c.unlockAcquisition()
 		return started
@@ -555,7 +498,7 @@ func (c *catchupReplayCoordinator) armPendingConsensusLedger() bool {
 // catchupReplayBase keeps recovery on the verified branch even when an observer
 // has closed newer, noncanonical ledgers. A speculative close is not replay
 // progress. Prefer it only when the recorded network chain agrees with it.
-func (c *catchupReplayCoordinator) catchupReplayBase(svc catchupLedgers) *ledger.Ledger {
+func (c *acquisitionRuntime) catchupReplayBase(svc catchupLedgers) *ledger.Ledger {
 	closed := svc.GetClosedLedger()
 	validated := svc.GetValidatedLedger()
 	if validated == nil || closed == nil {
@@ -571,72 +514,6 @@ func (c *catchupReplayCoordinator) catchupReplayBase(svc catchupLedgers) *ledger
 		return closed
 	}
 	return validated
-}
-
-func (c *catchupReplayCoordinator) recoveryForwardStep(
-	svc catchupLedgers,
-	targetSeq uint32,
-	targetHash [32]byte,
-	recovery consensusRecovery,
-) (uint32, [32]byte, *ledger.Ledger, bool, bool) {
-	if svc == nil {
-		return 0, [32]byte{}, nil, false, recovery.anchorHash != ([32]byte{})
-	}
-	parent := c.catchupReplayBase(svc)
-	if parent == nil || targetSeq <= parent.Sequence() {
-		return 0, [32]byte{}, nil, false, recovery.anchorHash != ([32]byte{})
-	}
-
-	maxGap := uint32(maxForwardDeltaGap)
-	discardAnchor := false
-	if recovery.anchorHash != ([32]byte{}) {
-		anchor, held := svc.GetCachedLedgerByHash(recovery.anchorHash)
-		anchorUsable := recovery.anchorSeq >= parent.Sequence() && recovery.anchorSeq < targetSeq &&
-			targetSeq-recovery.anchorSeq <= seqHashRetain &&
-			c.view.Reaches(recovery.anchorSeq, recovery.anchorHash, targetHash) &&
-			held && anchor.Sequence() == recovery.anchorSeq &&
-			anchor.Hash() == recovery.anchorHash
-		if anchorUsable {
-			parent = anchor
-			maxGap = seqHashRetain
-		} else {
-			discardAnchor = true
-		}
-	}
-	if targetSeq-parent.Sequence() > maxGap {
-		return 0, [32]byte{}, nil, false, discardAnchor
-	}
-
-	for parent.Sequence() < targetSeq {
-		nextSeq := parent.Sequence() + 1
-		entry, known := c.view.SeqHash(nextSeq)
-		if !known || entry.hash == ([32]byte{}) {
-			return 0, [32]byte{}, nil, false, discardAnchor
-		}
-		if nextSeq == targetSeq && entry.hash != targetHash {
-			return 0, [32]byte{}, nil, false, discardAnchor
-		}
-		parentHash := parent.Hash()
-		if entry.haveParent {
-			if entry.parentHash != parentHash {
-				return 0, [32]byte{}, nil, false, discardAnchor
-			}
-		} else if current, ok := c.view.SeqHash(parent.Sequence()); (!ok || current.hash != parentHash) && !svc.IsFastLoadProvisional() {
-			return 0, [32]byte{}, nil, false, discardAnchor
-		}
-
-		// Scheduling runs on the validation router. A storage-only successor
-		// belongs to detached acquisition/admission, not a synchronous SQL read.
-		next, held := svc.GetCachedLedgerByHash(entry.hash)
-		if !held {
-			return nextSeq, entry.hash, parent, true, discardAnchor
-		}
-		if next.Sequence() != nextSeq || next.ParentHash() != parentHash {
-			return 0, [32]byte{}, nil, false, discardAnchor
-		}
-		parent = next
-	}
-	return 0, [32]byte{}, nil, false, discardAnchor
 }
 
 func (c *catchupReplayCoordinator) armCatchupTowardTargetWithPeer(peerHint uint64) {
@@ -659,10 +536,10 @@ func (c *catchupReplayCoordinator) armCatchupTowardTargetWithPeer(peerHint uint6
 	if c.maybeStartHeaderParentDiscovery(target, peerHint) {
 		return
 	}
-	if c.continueFrozenPivotRecovery(tSeq, tHash, peerHint) {
+	if c.recovery.continueFrozenPivotRecovery(tSeq, tHash, peerHint) {
 		return
 	}
-	c.reconcileStandardReplayTarget(tSeq, tHash)
+	c.replay.reconcileTarget(tSeq, tHash)
 	actualClosed := svc.GetClosedLedgerIndex()
 	closed := base.Sequence()
 	closedLedger := base
@@ -683,10 +560,10 @@ func (c *catchupReplayCoordinator) armCatchupTowardTargetWithPeer(peerHint uint6
 		if _, held := svc.GetCachedLedgerByHash(tHash); held {
 			return
 		}
-		if c.protectedCatchupInFlight() >= maxConcurrentSpeculativeCatchup {
+		if c.registry.protectedCatchupInFlight() >= maxConcurrentSpeculativeCatchup {
 			return
 		}
-		peer, found := c.resolveAcquisitionPeer(tSeq, tHash, peerHint)
+		peer, found := c.admission.resolveAcquisitionPeer(tSeq, tHash, peerHint)
 		if !found || c.isBuildingLedger(tSeq) {
 			return
 		}
@@ -700,20 +577,20 @@ func (c *catchupReplayCoordinator) armCatchupTowardTargetWithPeer(peerHint uint6
 	}
 	if closedLedger != nil && tSeq-closed <= maxForwardDeltaGap &&
 		c.view.Reaches(closedLedger.Sequence(), closedLedger.Hash(), tHash) {
-		if _, replayPeerFound := c.resolveReplayPeer(closedLedger.Sequence()+1, [32]byte{}, peerHint); !replayPeerFound &&
-			c.tryArmStandardReplayPipeline(svc, closedLedger, tSeq, tHash, peerHint) {
+		if _, replayPeerFound := c.admission.resolveReplayPeer(closedLedger.Sequence()+1, [32]byte{}, peerHint); !replayPeerFound &&
+			c.replay.tryArm(svc, closedLedger, tSeq, tHash, peerHint) {
 			return
 		}
 	}
-	if c.protectedCatchupInFlight() >= maxConcurrentSpeculativeCatchup {
+	if c.registry.protectedCatchupInFlight() >= maxConcurrentSpeculativeCatchup {
 		return
 	}
 
 	if target.source == catchupSourcePeer || svc.IsFastLoadProvisional() {
 		if seq, hash, ok := c.forwardDeltaStep(svc, actualClosed, tSeq); ok &&
-			!c.locallySatisfiesLedger(seq, hash) {
+			!c.recovery.locallySatisfiesLedger(seq, hash) {
 			c.view.ClearPeerStatusEvidence(actualClosed, tSeq, tHash)
-			peer, found := c.resolveAcquisitionPeer(seq, hash, peerHint)
+			peer, found := c.admission.resolveAcquisitionPeer(seq, hash, peerHint)
 			if !found {
 				return
 			}
@@ -735,7 +612,7 @@ func (c *catchupReplayCoordinator) armCatchupTowardTargetWithPeer(peerHint uint6
 	}
 
 	c.acquisitionMu.Lock()
-	recovery := c.consensusRecovery
+	recovery := c.recovery.consensus
 	if recovery.targetHash != tHash {
 		// A moving network tip is not a new recovery session. Keep the
 		// committed anchor; recoveryForwardStep independently authenticates
@@ -744,8 +621,8 @@ func (c *catchupReplayCoordinator) armCatchupTowardTargetWithPeer(peerHint uint6
 		recovery.stepHash = [32]byte{}
 	}
 	c.acquisitionMu.Unlock()
-	if seq, hash, parent, replay, _ := c.recoveryForwardStep(svc, tSeq, tHash, recovery); replay && parent != nil {
-		peer, found := c.resolveAcquisitionPeer(seq, hash, peerHint)
+	if seq, hash, parent, replay, _ := c.recovery.recoveryForwardStep(svc, tSeq, tHash, recovery); replay && parent != nil {
+		peer, found := c.admission.resolveAcquisitionPeer(seq, hash, peerHint)
 		if !found {
 			return
 		}
@@ -760,14 +637,14 @@ func (c *catchupReplayCoordinator) armCatchupTowardTargetWithPeer(peerHint uint6
 			return
 		}
 	}
-	peer, found := c.resolveAcquisitionPeer(tSeq, tHash, peerHint)
+	peer, found := c.admission.resolveAcquisitionPeer(tSeq, tHash, peerHint)
 	if !found {
 		return
 	}
 	if c.isBuildingLedger(tSeq) {
 		return
 	}
-	c.beginFrozenPivotRecovery(tSeq, tHash, peer)
+	c.recovery.beginFrozenPivotRecovery(tSeq, tHash, peer)
 }
 
 // forwardDeltaStep returns the next ledger only when the peer's advertised
@@ -866,13 +743,13 @@ func (c *catchupReplayCoordinator) ensureCatchupAcquisitionWithPriority(
 	if _, held := svc.GetCachedLedgerByHash(hash); held {
 		return
 	}
-	peerID, _ = c.resolveAcquisitionPeer(seq, hash, peerID)
+	peerID, _ = c.admission.resolveAcquisitionPeer(seq, hash, peerID)
 	if source == catchupSourcePeer {
 		c.recordCatchupTarget(seq, hash, peerID)
 	} else {
 		c.recordValidationCatchupTarget(seq, hash, peerID, source)
 	}
-	if il := c.fetchTracker.Find(hash); il != nil && il.Reason() == inbound.ReasonConsensus {
+	if il := c.registry.Find(hash); il != nil && il.Reason() == inbound.ReasonConsensus {
 		c.refreshCatchupAcquisitionPeer(il, peerID)
 		return
 	}
@@ -883,23 +760,11 @@ func (c *catchupReplayCoordinator) refreshCatchupAcquisitionPeer(il *inbound.Led
 	if peerID == 0 || il.State() != inbound.StateWantBase || slices.Contains(il.Peers(), peerID) {
 		return
 	}
-	c.requestLedgerBase(il, peerID, "failed to request ledger base from replacement peer")
+	c.admission.requestLedgerBase(il, peerID, "failed to request ledger base from replacement peer")
 }
 
-// startLedgerAcquisition picks the best available ledger-acquisition
-// strategy for the given target. When we have the parent ledger locally
-// and the peer advertises ledger-replay, the bandwidth-efficient
-// replay-delta protocol is preferred (one request returns header + every
-// tx blob). When the peer does not support that extension, standard
-// mtGET_LEDGER fetches only the header + transaction SHAMap and the same local
-// replay verifier derives the child state. A full header+state walk is reserved
-// for targets whose parent is not held locally.
-//
-// This is currently the only driver of startReplayDeltaAcquisition: it
-// handles a single target ledger per call. The Replayer coordinator
-// supports concurrent acquisitions across many hashes, but the policy
-// layer that walks a range (e.g., backward from a peer's tip via
-// ParentHash) is a follow-up item.
+// Prefer a replay delta with a local parent, then a transaction-only
+// fetch. Without a local parent the ledger needs a full-state walk.
 func (c *catchupReplayCoordinator) startLedgerAcquisition(seq uint32, hash [32]byte, peerID uint64) bool {
 	return c.startLedgerAcquisitionFromParent(seq, hash, peerID, nil)
 }
@@ -908,7 +773,7 @@ func (c *catchupReplayCoordinator) startLedgerAcquisitionFromParent(seq uint32, 
 	if c.stoppedForShutdown() {
 		return false
 	}
-	if seq != 0 && c.belowFloor(seq) {
+	if seq != 0 && c.admission.belowFloor(seq) {
 		return false
 	}
 	if c.isBuildingLedger(seq) {
@@ -920,664 +785,14 @@ func (c *catchupReplayCoordinator) startLedgerAcquisitionFromParent(seq uint32, 
 	}
 	c.acquisitionMu.Lock()
 	defer c.unlockAcquisition()
-	if step := c.consensusRecovery.stepHash; step != ([32]byte{}) && step != hash && c.isAcquiringLocked(step) {
+	if step := c.recovery.consensus.stepHash; step != ([32]byte{}) && step != hash && c.registry.isAcquiringLocked(step) {
 		return false
 	}
-	if !c.canAdmitCatchupLocked(hash, maxConcurrentSpeculativeCatchup) {
+	if !c.admission.canAdmitCatchupLocked(hash, maxConcurrentSpeculativeCatchup) {
 		return false
 	}
-	c.startLedgerAcquisitionWithParentLocked(seq, hash, peerID, parent)
-	return c.isAcquiringLocked(hash)
-}
-
-// canAdmitCatchupLocked atomically combines hash deduplication with capacity
-// admission. Gossip and validation paths use the speculative limit so the exact
-// WrongLedger target can always claim the final slot.
-func (c *catchupReplayCoordinator) canAdmitCatchupLocked(hash [32]byte, limit int) bool {
-	if c.isAcquiringLocked(hash) {
-		return true
-	}
-	return c.protectedCatchupInFlightLocked() < limit
-}
-
-func (c *catchupReplayCoordinator) startLedgerAcquisitionWithParentLocked(seq uint32, hash [32]byte, peerID uint64, parent *ledger.Ledger) {
-	if c.stoppedForShutdown() {
-		return
-	}
-	if c.catchupRetryBlockedLocked(hash, time.Now()) {
-		return
-	}
-	// Unified dedup across BOTH acquisition paths. A prior fix only
-	// checked c.replayer.Has(hash); that still allowed the cross-path
-	// race where two status changes at the same seq with different
-	// hashes armed both a replay-delta AND a legacy acquisition
-	// simultaneously, with adoption order then deciding which won. The
-	// single-point-of-truth check is a deliberate narrowing: a tighter
-	// guarantee that the same hash can't acquire through both paths.
-	if c.isAcquiringLocked(hash) {
-		return
-	}
-
-	// Already held locally (built or just adopted): never re-download. Without
-	// this latch a consensus retrigger refetches the just-adopted ledger in a
-	// tight loop, flooding peers past rippled's resource drop threshold.
-	if svc := c.ledgers; svc != nil {
-		if _, held := svc.GetCachedLedgerByHash(hash); held {
-			return
-		}
-	}
-
-	if parent == nil {
-		parent = c.adaptor.GetParentLedgerForReplay(seq)
-	}
-	if selected, ok := c.resolveAcquisitionPeer(seq, hash, peerID); ok {
-		peerID = selected
-	}
-	if parent != nil && c.acquisition.PeerSupportsReplay(peerID) &&
-		c.acquisitionPeerRank(peerID, seq, hash, time.Now()) >= peerUnknown {
-		if err := c.startReplayDeltaAcquisition(seq, hash, peerID, parent); err == nil {
-			return
-		}
-	}
-	if parent != nil {
-		c.startLedgerReplayAcquisitionLegacyLocked(seq, hash, peerID)
-		return
-	}
-	c.startLedgerAcquisitionLegacyLocked(seq, hash, peerID)
-}
-
-// isAcquiring reports whether an acquisition — replay-delta or legacy
-// — is currently in flight for the given ledger hash. Used as the
-// single dedup entry point so a race between a replay-delta and a
-// legacy acquisition for the same hash is impossible.
-func (c *catchupReplayCoordinator) isAcquiring(hash [32]byte) bool {
-	c.acquisitionMu.Lock()
-	defer c.acquisitionMu.Unlock()
-	return c.isAcquiringLocked(hash)
-}
-
-// Caller holds acquisitionMu.
-func (c *catchupReplayCoordinator) isAcquiringLocked(hash [32]byte) bool {
-	if c.standardReplayEntryOwnedLocked(hash) {
-		return true
-	}
-	if c.standardReplay.pivotHandoff != nil &&
-		c.standardReplay.pivotHandoff.acquisition.Hash() == hash {
-		return true
-	}
-	if c.replayer.Has(hash) {
-		return true
-	}
-	if c.fetchTracker.Find(hash) != nil {
-		return true
-	}
-	return false
-}
-
-// startReplayDeltaAcquisition registers a new acquisition with the
-// Replayer coordinator and issues the corresponding
-// mtREPLAY_DELTA_REQUEST.
-//
-// Returns ErrAcquisitionExists if a request for the same hash is
-// already in flight (caller should drop the duplicate), ErrCapacityFull
-// if the coordinator is at cap (caller falls back to legacy), or the
-// wire-send error if the request itself failed (coordinator slot is
-// freed before returning so the caller can retry).
-// Caller holds acquisitionMu.
-func (c *catchupReplayCoordinator) startReplayDeltaAcquisition(seq uint32, hash [32]byte, peerID uint64, parent *ledger.Ledger) error {
-	if c.stoppedForShutdown() {
-		return context.Canceled
-	}
-	if c.replayFaultBlocked() {
-		return replayfault.ErrBlocked
-	}
-	if c.replayNeedsFullStateLocked(hash) {
-		return errors.New("ledger requires full-state acquisition after replay failure")
-	}
-	if c.standardReplayEntryOwnedLocked(hash) {
-		return inbound.ErrAcquisitionExists
-	}
-	rd, err := c.replayer.Acquire(hash, peerID, parent)
-	if err != nil {
-		return err
-	}
-	_ = rd // retained in replayer; HandleResponse retrieves it on reply.
-	c.logger.Info("starting replay delta acquisition",
-		"seq", seq,
-		"hash", fmt.Sprintf("%x", hash[:8]),
-		"peer", peerID,
-	)
-	c.replayDeltaRequested.Add(1)
-	if err := c.acquisition.RequestReplayDelta(peerID, hash); err != nil {
-		c.logger.Warn("failed to request replay delta from peer", "error", err)
-		c.replayer.Abandon(hash)
-		return err
-	}
-	return nil
-}
-
-// Caller holds acquisitionMu.
-func (c *catchupReplayCoordinator) startLedgerReplayAcquisitionLegacyLocked(seq uint32, hash [32]byte, peerID uint64) (*inbound.Ledger, bool) {
-	if c.replayFaultBlocked() {
-		return nil, false
-	}
-	if entry := c.standardReplay.entries[seq]; c.standardReplay.isActive() && entry != nil &&
-		entry.generation == c.standardReplay.generation && entry.hash == hash &&
-		(!entry.readyAt.IsZero() || entry.replayMemoryPending || entry.replayMemoryActive != 0) {
-		return nil, false
-	}
-	if c.replayNeedsFullStateLocked(hash) {
-		_ = c.startLedgerAcquisitionLegacyModeLocked(seq, hash, peerID, true)
-		return c.fetchTracker.Find(hash), false
-	}
-	if seq != 0 && c.belowFloor(seq) {
-		return nil, false
-	}
-	if c.standardReplay.pivotHandoff != nil &&
-		c.standardReplay.pivotHandoff.acquisition.Hash() == hash {
-		return nil, false
-	}
-	if c.replayer.Has(hash) {
-		return nil, false
-	}
-	if svc := c.ledgers; svc != nil {
-		if _, held := svc.GetCachedLedgerByHash(hash); held {
-			return nil, false
-		}
-	}
-
-	opts := append(c.acquisitionOpts(), inbound.WithTransactionOnly())
-	il, created := c.fetchTracker.GetOrCreateWithSequence(hash, seq, func() *inbound.Ledger {
-		return inbound.New(hash, seq, peerID, c.logger, opts...)
-	})
-	if !created {
-		return il, false
-	}
-
-	c.logger.Info("starting ledger replay acquisition (standard tx-only)",
-		"seq", seq,
-		"hash", fmt.Sprintf("%x", hash[:8]),
-		"peer", peerID,
-	)
-
-	c.requestInitialLedgerBaseLocked(il, "failed to request replay ledger base from peer")
-	return il, true
-}
-
-func (c *catchupReplayCoordinator) startLedgerAcquisitionLegacyLocked(seq uint32, hash [32]byte, peerID uint64) {
-	_ = c.startLedgerAcquisitionLegacyModeLocked(seq, hash, peerID, false)
-}
-
-type fullStateAdmissionPurpose uint8
-
-const (
-	fullStateAdmissionCatchup fullStateAdmissionPurpose = iota
-	fullStateAdmissionRepair
-	fullStateAdmissionReplacement
-)
-
-type fullStateAdmissionOutcome uint8
-
-const (
-	fullStateAdmissionRejected fullStateAdmissionOutcome = iota
-	fullStateAdmissionDeferred
-	fullStateAdmissionJoined
-	fullStateAdmissionStarted
-)
-
-type fullStateAdmission struct {
-	outcome     fullStateAdmissionOutcome
-	acquisition *inbound.Ledger
-}
-
-func (p fullStateAdmissionPurpose) bypassesReplayOwnership() bool {
-	return p == fullStateAdmissionRepair || p == fullStateAdmissionReplacement
-}
-
-func (c *catchupReplayCoordinator) startLedgerAcquisitionLegacyModeLocked(
-	seq uint32,
-	hash [32]byte,
-	peerID uint64,
-	repair bool,
-) fullStateAdmission {
-	purpose := fullStateAdmissionCatchup
-	if repair {
-		purpose = fullStateAdmissionRepair
-	}
-	return c.admitFullStateLocked(seq, hash, peerID, purpose)
-}
-
-// Caller holds acquisitionMu. Deferred admission leaves replay ownership intact.
-func (c *catchupReplayCoordinator) admitFullStateLocked(
-	seq uint32,
-	hash [32]byte,
-	peerID uint64,
-	purpose fullStateAdmissionPurpose,
-) fullStateAdmission {
-	if c.stoppedForShutdown() {
-		return fullStateAdmission{outcome: fullStateAdmissionRejected}
-	}
-	repair := purpose == fullStateAdmissionRepair || purpose == fullStateAdmissionReplacement
-	repairParent := false
-	if repair && c.replayFaultBlocked() {
-		if svc := c.ledgers; svc != nil {
-			repairParent = svc.ReplayRecoveryParent(hash)
-		}
-	}
-	if c.replayFaultBlocked() && !repairParent {
-		return fullStateAdmission{outcome: fullStateAdmissionRejected}
-	}
-	if c.catchupRetryBlockedLocked(hash, time.Now()) {
-		return fullStateAdmission{outcome: fullStateAdmissionDeferred}
-	}
-	if !repairParent && seq != 0 && c.belowFloor(seq) {
-		return fullStateAdmission{outcome: fullStateAdmissionRejected}
-	}
-	if c.standardReplay.pivotHandoff != nil &&
-		c.standardReplay.pivotHandoff.acquisition.Hash() == hash {
-		return fullStateAdmission{outcome: fullStateAdmissionDeferred}
-	}
-	if svc := c.ledgers; svc != nil && !repairParent && purpose != fullStateAdmissionReplacement {
-		if held, ok := svc.GetCachedLedgerByHash(hash); ok {
-			heldSeq := seq
-			if heldSeq == 0 {
-				heldSeq = held.Sequence()
-			}
-			if svc.HasCompleteLedgerHash(heldSeq, hash) {
-				return fullStateAdmission{outcome: fullStateAdmissionRejected}
-			}
-		}
-	}
-	// Safety net: if a replay-delta for the same hash is still
-	// registered, don't start a legacy on top of it — one path is
-	// always enough.
-	if c.replayer.Has(hash) {
-		return fullStateAdmission{outcome: fullStateAdmissionDeferred}
-	}
-
-	if existing := c.fetchTracker.Find(hash); existing != nil {
-		if existing.Reason() != inbound.ReasonConsensus {
-			return fullStateAdmission{outcome: fullStateAdmissionDeferred}
-		}
-		if seq != 0 && existing.Seq() != 0 && existing.Seq() != seq {
-			return fullStateAdmission{outcome: fullStateAdmissionRejected}
-		}
-		il, _ := c.fetchTracker.GetOrCreateWithSequence(hash, seq, func() *inbound.Ledger {
-			return nil
-		})
-		if il != nil && !il.TransactionOnly() && il.Reason() == inbound.ReasonConsensus {
-			return fullStateAdmission{outcome: fullStateAdmissionJoined, acquisition: il}
-		}
-		return fullStateAdmission{outcome: fullStateAdmissionDeferred, acquisition: il}
-	}
-
-	// Prepared successors and targets also belong to the replay owner.
-	if c.standardReplay.isActive() && !purpose.bypassesReplayOwnership() {
-		return fullStateAdmission{outcome: fullStateAdmissionDeferred}
-	}
-	if !c.canAdmitProvisionalFullStateLocked(hash) {
-		return fullStateAdmission{outcome: fullStateAdmissionDeferred}
-	}
-	peerID, found := c.resolveAcquisitionPeer(seq, hash, peerID)
-	if !found {
-		peers := c.acquisition.SelectLedgerPeers(hash, seq, nil, 1)
-		if len(peers) == 0 {
-			return fullStateAdmission{outcome: fullStateAdmissionDeferred}
-		}
-		peerID = peers[0]
-	}
-
-	il, created := c.fetchTracker.GetOrCreateWithSequence(hash, seq, func() *inbound.Ledger {
-		return inbound.New(hash, seq, peerID, c.logger, c.acquisitionOpts()...)
-	})
-	if !created {
-		// A concurrent caller may have registered the hash between the policy
-		// check and GetOrCreateWithSequence. Treat the same full-state object
-		// as a join and let transaction-only work wait for its owner.
-		if il != nil && !il.TransactionOnly() && il.Reason() == inbound.ReasonConsensus {
-			return fullStateAdmission{outcome: fullStateAdmissionJoined, acquisition: il}
-		}
-		return fullStateAdmission{outcome: fullStateAdmissionDeferred, acquisition: il}
-	}
-
-	c.logger.Info("starting ledger acquisition (legacy)",
-		"seq", seq,
-		"hash", fmt.Sprintf("%x", hash[:8]),
-		"peer", peerID,
-	)
-
-	c.requestInitialLedgerBaseLocked(il, "failed to request ledger base from peer")
-	return fullStateAdmission{outcome: fullStateAdmissionStarted, acquisition: il}
-}
-
-// Caller holds acquisitionMu.
-func (c *catchupReplayCoordinator) canAdmitProvisionalFullStateLocked(hash [32]byte) bool {
-	svc := c.ledgers
-	if svc == nil || !svc.IsFastLoadProvisional() {
-		return true
-	}
-	if existing := c.fetchTracker.Find(hash); existing != nil {
-		return true
-	}
-	if c.standardReplay.pivotHandoff != nil &&
-		c.standardReplay.pivotHandoff.acquisition.Hash() == hash {
-		return true
-	}
-	active := 0
-	for _, candidate := range c.fetchTracker.Active() {
-		if candidate.Reason() == inbound.ReasonConsensus && !candidate.TransactionOnly() {
-			active++
-		}
-	}
-	if c.standardReplay.pivotHandoff != nil &&
-		c.fetchTracker.Find(c.standardReplay.pivotHandoff.acquisition.Hash()) != c.standardReplay.pivotHandoff.acquisition {
-		active++
-	}
-	return active < maxConcurrentProvisionalFullStateCatchup
-}
-
-func (c *catchupReplayCoordinator) fallbackReplayAcquisition(seq uint32, hash [32]byte, peerID uint64) {
-	c.fallbackReplayAcquisitionForTarget(seq, hash, peerID, standardReplayTarget{})
-}
-
-func (c *catchupReplayCoordinator) fallbackReplayAvailability(
-	seq uint32,
-	hash [32]byte,
-	peerID uint64,
-	parent *ledger.Ledger,
-	triedPeers []uint64,
-) {
-	c.fallbackReplayAcquisitionForTargetMode(
-		seq, hash, peerID, parent, triedPeers, standardReplayTarget{}, true,
-	)
-}
-
-func (c *catchupReplayCoordinator) fallbackStandardReplayAcquisition(
-	seq uint32,
-	hash [32]byte,
-	peerID uint64,
-	expected standardReplayTarget,
-) {
-	c.fallbackReplayAcquisitionForTarget(seq, hash, peerID, expected)
-}
-
-func (c *catchupReplayCoordinator) fallbackReplayAcquisitionForTarget(
-	seq uint32,
-	hash [32]byte,
-	peerID uint64,
-	expected standardReplayTarget,
-) {
-	c.fallbackReplayAcquisitionForTargetMode(seq, hash, peerID, nil, nil, expected, false)
-}
-
-func (c *catchupReplayCoordinator) fallbackReplayAcquisitionForTargetMode(
-	seq uint32,
-	hash [32]byte,
-	peerID uint64,
-	parent *ledger.Ledger,
-	triedPeers []uint64,
-	expected standardReplayTarget,
-	availability bool,
-) {
-	c.acquisitionMu.Lock()
-	if svc := c.ledgers; svc != nil {
-		if _, held := svc.GetCachedLedgerByHash(hash); held {
-			c.clearReplayAvailabilityRetryLocked(hash)
-			c.acquisitionMu.Unlock()
-			return
-		}
-	}
-
-	if !availability {
-		c.requireReplayFullStateLocked(seq, hash)
-	}
-	availability = availability && !c.replayNeedsFullStateLocked(hash)
-	target := c.consensusRecovery.targetHash
-	if expected.hash != ([32]byte{}) {
-		if target != ([32]byte{}) {
-			if target != expected.hash {
-				c.clearReplayAvailabilityRetryLocked(hash)
-				c.acquisitionMu.Unlock()
-				return
-			}
-		} else {
-			target := c.view.Target()
-			if target.seq != expected.seq || target.hash != expected.hash {
-				c.clearReplayAvailabilityRetryLocked(hash)
-				c.acquisitionMu.Unlock()
-				return
-			}
-		}
-	}
-	if target != ([32]byte{}) && c.consensusRecovery.stepHash != hash && target != hash {
-		c.clearReplayAvailabilityRetryLocked(hash)
-		c.acquisitionMu.Unlock()
-		return
-	}
-	if target != ([32]byte{}) && target != hash {
-		targetSeq, known := c.view.SeqFor(target)
-		if !known {
-			c.clearReplayAvailabilityRetryLocked(hash)
-			c.consensusRecovery.stepHash = [32]byte{}
-			c.acquisitionMu.Unlock()
-			c.armConsensusCatchup()
-			return
-		}
-		nextSeq, nextHash, _, replay, _ := c.recoveryForwardStep(
-			c.ledgers,
-			targetSeq,
-			target,
-			c.consensusRecovery,
-		)
-		if !replay || nextSeq != seq || nextHash != hash {
-			c.clearReplayAvailabilityRetryLocked(hash)
-			c.consensusRecovery.stepHash = [32]byte{}
-			c.acquisitionMu.Unlock()
-			c.armConsensusCatchup()
-			return
-		}
-	}
-	var parentUsable bool
-	if availability {
-		parentUsable = c.replayParentUsable(seq, parent)
-		if prepared, startDrain := c.useCompatiblePreparedReplayLocked(seq, hash, parentUsable, parent); prepared {
-			c.clearReplayAvailabilityRetryLocked(hash)
-			c.acquisitionMu.Unlock()
-			if startDrain {
-				c.startStandardReplayDrain()
-			}
-			return
-		}
-	}
-
-	if !c.canAdmitCatchupLocked(hash, maxConcurrentCatchup) {
-		c.acquisitionMu.Unlock()
-		return
-	}
-
-	if availability {
-		if parentUsable && !c.standardReplayOwnsLocked(hash) && !c.isAcquiringLocked(hash) {
-			if alternate, ok := c.nextReplayAvailabilityPeerLocked(seq, hash, peerID, triedPeers); ok {
-				if err := c.startReplayDeltaAcquisition(seq, hash, alternate, parent); err == nil {
-					if target != ([32]byte{}) {
-						c.consensusRecovery.stepHash = hash
-					}
-					c.acquisitionMu.Unlock()
-					return
-				}
-			}
-		}
-
-		// A locally verified parent allows the standard protocol to fetch only
-		// the target header and transaction tree. Its replay verifier still
-		// checks the derived state root before adoption.
-		if parentUsable {
-			if selected, ok := c.resolveAcquisitionPeer(seq, hash, peerID); ok {
-				peerID = selected
-			}
-			il, _ := c.startLedgerReplayAcquisitionLegacyLocked(seq, hash, peerID)
-			if il != nil && il.TransactionOnly() {
-				if target != ([32]byte{}) {
-					c.consensusRecovery.stepHash = hash
-				}
-				c.clearReplayAvailabilityRetryLocked(hash)
-				c.unlockAcquisition()
-				return
-			}
-		}
-		c.clearReplayAvailabilityRetryLocked(hash)
-	}
-
-	c.clearReplayAvailabilityRetryLocked(hash)
-	c.startLedgerAcquisitionLegacyLocked(seq, hash, peerID)
-	if target != ([32]byte{}) && c.fetchTracker.Find(hash) != nil {
-		c.consensusRecovery.stepHash = hash
-	}
-	c.unlockAcquisition()
-}
-
-func (c *catchupReplayCoordinator) replayParentUsable(seq uint32, parent *ledger.Ledger) bool {
-	if parent == nil || !parent.IsClosed() || parent.Sequence()+1 != seq || parent.Hash() == ([32]byte{}) {
-		return false
-	}
-	svc := c.ledgers
-	if svc == nil {
-		return false
-	}
-	held, err := svc.GetLedgerByHash(parent.Hash())
-	return err == nil && held != nil && held.IsClosed() && held.Sequence()+1 == seq && held.Hash() == parent.Hash()
-}
-
-// useCompatiblePreparedReplayLocked leaves an already collected standard
-// replay entry in place. The caller holds acquisitionMu.
-func (c *catchupReplayCoordinator) useCompatiblePreparedReplayLocked(
-	seq uint32,
-	hash [32]byte,
-	parentUsable bool,
-	parent *ledger.Ledger,
-) (prepared, startDrain bool) {
-	if !parentUsable || parent == nil || !c.standardReplay.isActive() {
-		return false, false
-	}
-	entry := c.standardReplay.entries[seq]
-	if entry == nil || entry.generation != c.standardReplay.generation || entry.hash != hash ||
-		entry.parentHash != parent.Hash() || entry.seq != seq || entry.failed {
-		return false, false
-	}
-	if entry.acquisition == nil && entry.readyAt.IsZero() {
-		return false, false
-	}
-	if entry.acquisition != nil && !entry.acquisition.TransactionOnly() {
-		return false, false
-	}
-	startDrain = c.standardReplay.isPivotReady() && !c.standardReplay.isApplying() &&
-		entry.seq == c.standardReplay.anchorSeq+1 && !entry.readyAt.IsZero()
-	if startDrain {
-		c.setStandardReplayPhaseLocked(standardReplayDraining)
-	}
-	return true, startDrain
-}
-
-func (c *catchupReplayCoordinator) nextReplayAvailabilityPeerLocked(
-	seq uint32,
-	hash [32]byte,
-	peerID uint64,
-	triedPeers []uint64,
-) (uint64, bool) {
-	now := time.Now()
-	if c.replayAvailabilityRetries == nil {
-		c.replayAvailabilityRetries = make(map[[32]byte]replayAvailabilityRetryState)
-	}
-	retry, exists := c.replayAvailabilityRetries[hash]
-	if exists && !retry.expiresAt.IsZero() && !now.Before(retry.expiresAt) {
-		// An expired budget is terminal for this recovery attempt. Keep the
-		// marker while the replacement replay is in flight so a delayed
-		// availability reply cannot reopen the budget; the next call clears
-		// it after the acquisition has been abandoned.
-		if !c.replayer.Has(hash) {
-			delete(c.replayAvailabilityRetries, hash)
-		}
-		return 0, false
-	}
-	if !exists && len(c.replayAvailabilityRetries) >= inbound.DefaultMaxInFlightReplays {
-		return 0, false
-	}
-	for _, tried := range triedPeers {
-		retry.peers = appendUniquePeer(retry.peers, tried)
-	}
-	retry.peers = appendUniquePeer(retry.peers, peerID)
-	if retry.retries >= replayAvailabilityRetryLimit {
-		delete(c.replayAvailabilityRetries, hash)
-		return 0, false
-	}
-	excluded := make(map[uint64]struct{}, len(retry.peers))
-	for _, peer := range retry.peers {
-		excluded[peer] = struct{}{}
-	}
-	next, ok := c.chooseAcquisitionPeer(seq, hash, 0, excluded, true)
-	if !ok {
-		delete(c.replayAvailabilityRetries, hash)
-		return 0, false
-	}
-	retry.peers = appendUniquePeer(retry.peers, next)
-	retry.retries++
-	if retry.expiresAt.IsZero() {
-		retry.expiresAt = now.Add(replayAvailabilityRetryTTL)
-	}
-	c.replayAvailabilityRetries[hash] = retry
-	return next, true
-}
-
-func appendUniquePeer(peers []uint64, peerID uint64) []uint64 {
-	if peerID == 0 {
-		return peers
-	}
-	for _, existing := range peers {
-		if existing == peerID {
-			return peers
-		}
-	}
-	return append(peers, peerID)
-}
-
-func (c *catchupReplayCoordinator) clearReplayAvailabilityRetry(hash [32]byte) {
-	c.acquisitionMu.Lock()
-	c.clearReplayAvailabilityRetryLocked(hash)
-	c.acquisitionMu.Unlock()
-}
-
-func (c *catchupReplayCoordinator) clearReplayAvailabilityRetryLocked(hash [32]byte) {
-	if c.replayAvailabilityRetries != nil {
-		delete(c.replayAvailabilityRetries, hash)
-	}
-}
-
-func (c *catchupReplayCoordinator) isReplayAvailabilityPeer(hash [32]byte, peerID uint64) bool {
-	c.acquisitionMu.Lock()
-	defer c.acquisitionMu.Unlock()
-	retry, ok := c.replayAvailabilityRetries[hash]
-	if !ok {
-		return false
-	}
-	for _, tried := range retry.peers {
-		if tried == peerID {
-			return true
-		}
-	}
-	return false
-}
-
-func (c *catchupReplayCoordinator) expireReplayAvailabilityRetries() {
-	if c.stoppedForShutdown() {
-		return
-	}
-	c.acquisitionMu.Lock()
-	defer c.acquisitionMu.Unlock()
-	for hash := range c.replayAvailabilityRetries {
-		if !c.replayer.Has(hash) {
-			delete(c.replayAvailabilityRetries, hash)
-		}
-	}
+	c.admission.startWithParentLocked(seq, hash, peerID, parent)
+	return c.registry.isAcquiringLocked(hash)
 }
 
 func (c *catchupReplayCoordinator) requestConsensusLedger(id consensus.LedgerID) error {
@@ -1590,150 +805,63 @@ func (c *catchupReplayCoordinator) requestConsensusLedger(id consensus.LedgerID)
 	}
 
 	c.acquisitionMu.Lock()
-	c.consensusRecovery.targetHash = hash
-	recovery := c.consensusRecovery
-	step := c.consensusRecovery.stepHash
-	pipelineStep := c.standardReplayOwnsLocked(step)
-	if step != ([32]byte{}) && c.isAcquiringLocked(step) && !pipelineStep {
+	c.recovery.consensus.targetHash = hash
+	recovery := c.recovery.consensus
+	step := c.recovery.consensus.stepHash
+	pipelineStep := c.replay.ownsLocked(step)
+	if step != ([32]byte{}) && c.registry.isAcquiringLocked(step) && !pipelineStep {
 		c.acquisitionMu.Unlock()
 		return nil
 	}
-	pipelineTarget := c.standardReplayOwnsLocked(hash)
-	if c.isAcquiringLocked(hash) && !pipelineTarget {
-		c.consensusRecovery.stepHash = hash
+	pipelineTarget := c.replay.ownsLocked(hash)
+	if c.registry.isAcquiringLocked(hash) && !pipelineTarget {
+		c.recovery.consensus.stepHash = hash
 		c.acquisitionMu.Unlock()
 		return nil
 	}
 	if !pipelineTarget {
-		c.consensusRecovery.stepHash = [32]byte{}
+		c.recovery.consensus.stepHash = [32]byte{}
 	}
 	c.acquisitionMu.Unlock()
 	seq, _ := c.view.SeqFor(hash)
-	if c.continueFrozenPivotRecovery(seq, hash, 0) {
+	if c.recovery.continueFrozenPivotRecovery(seq, hash, 0) {
 		return nil
 	}
 	if svc := c.ledgers; svc != nil && seq > svc.GetClosedLedgerIndex() {
 		held, _ := svc.GetCachedLedgerByHash(hash)
 		provenReplay := held != nil && held.Sequence() == seq && held.Hash() == hash
-		_, _, _, forwardReplay, discardAnchor := c.recoveryForwardStep(svc, seq, hash, recovery)
+		_, _, _, forwardReplay, discardAnchor := c.recovery.recoveryForwardStep(svc, seq, hash, recovery)
 		provenReplay = provenReplay || forwardReplay
 		if discardAnchor {
 			c.acquisitionMu.Lock()
-			if c.consensusRecovery.anchorSeq == recovery.anchorSeq &&
-				c.consensusRecovery.anchorHash == recovery.anchorHash {
-				c.consensusRecovery.anchorSeq = 0
-				c.consensusRecovery.anchorHash = [32]byte{}
+			if c.recovery.consensus.anchorSeq == recovery.anchorSeq &&
+				c.recovery.consensus.anchorHash == recovery.anchorHash {
+				c.recovery.consensus.anchorSeq = 0
+				c.recovery.consensus.anchorHash = [32]byte{}
 			}
 			c.acquisitionMu.Unlock()
 		}
 		if !provenReplay {
-			peerID, found := c.resolveAcquisitionPeer(seq, hash, 0)
-			if found && c.beginFrozenPivotRecovery(seq, hash, peerID) {
+			peerID, found := c.admission.resolveAcquisitionPeer(seq, hash, 0)
+			if found && c.recovery.beginFrozenPivotRecovery(seq, hash, peerID) {
 				return nil
 			}
 		}
 	}
-	c.reconcileStandardReplayTarget(seq, hash)
+	c.replay.reconcileTarget(seq, hash)
 	c.armConsensusCatchup()
 	return nil
 }
 
-const acquisitionPeerStart = 5
-
-const (
-	replayAvailabilityRetryLimit         = 3
-	replayAvailabilityRetryTTL           = 10 * time.Second
-	replayAvailabilityPeerSelectionLimit = 16
-)
-
-type replayAvailabilityRetryState struct {
-	peers     []uint64
-	retries   uint8
-	expiresAt time.Time
-}
-
-func (c *catchupReplayCoordinator) requestInitialLedgerBaseLocked(il *inbound.Ledger, logMessage string) {
-	attempted := make(map[uint64]struct{}, len(c.disconnectedPeers))
-	for _, peerID := range c.disconnectedPeers {
-		id := uint64(peerID)
-		attempted[id] = struct{}{}
-		il.RemovePeer(id)
-	}
-	excluded := il.Peers()
-	remaining := acquisitionPeerStart - len(excluded)
-	if remaining > 0 {
-		for id := range attempted {
-			excluded = append(excluded, id)
-		}
-		for _, peerID := range c.acquisition.SelectLedgerPeers(il.Hash(), il.Seq(), excluded, remaining) {
-			il.AddPeerBounded(peerID, acquisitionPeerStart)
-		}
-	}
-	requested := false
-	for _, candidate := range il.Peers() {
-		if _, disconnected := attempted[candidate]; disconnected {
-			il.RemovePeer(candidate)
-			continue
-		}
-		attempted[candidate] = struct{}{}
-		if c.requestLedgerBaseFromPeer(il, candidate, logMessage, c.deferPeerDisconnectLocked) {
-			requested = true
-		}
-	}
-	if !requested {
-		c.requestLedgerBaseExcluding(il, 0, logMessage, attempted, c.deferPeerDisconnectLocked)
-	}
-}
-
-func (c *catchupReplayCoordinator) requestLedgerBase(il *inbound.Ledger, peerID uint64, logMessage string) bool {
-	return c.requestLedgerBaseExcluding(il, peerID, logMessage, make(map[uint64]struct{}), c.onPeerDisconnect)
-}
-
-func (c *catchupReplayCoordinator) requestLedgerBaseExcluding(il *inbound.Ledger, peerID uint64, logMessage string, excluded map[uint64]struct{}, disconnected func(peermanagement.PeerID)) bool {
-	for {
-		if peerID == 0 {
-			var ok bool
-			peerID, ok = c.chooseAcquisitionPeer(il.Seq(), il.Hash(), 0, excluded, false)
-			if !ok {
-				return false
-			}
-		}
-
-		if c.requestLedgerBaseFromPeer(il, peerID, logMessage, disconnected) {
-			return true
-		}
-		excluded[peerID] = struct{}{}
-		peerID = 0
-	}
-}
-
-func (c *catchupReplayCoordinator) requestLedgerBaseFromPeer(il *inbound.Ledger, peerID uint64, logMessage string, disconnected func(peermanagement.PeerID)) bool {
-	if c.stoppedForShutdown() {
-		return false
-	}
-	il.AddPeer(peerID)
-	err := c.acquisition.RequestLedgerBaseFromPeer(peerID, il.Hash(), il.Seq(), il.Timeouts() > 0)
-	if err == nil {
-		return true
-	}
-	c.logger.Warn(logMessage, "error", err, "peer", peerID)
-	if !isAcquisitionDisconnectError(err) {
-		return true
-	}
-	il.RemovePeer(peerID)
-	disconnected(peermanagement.PeerID(peerID))
-	return false
-}
-
 // Caller holds acquisitionMu and releases it through unlockAcquisition.
-func (c *catchupReplayCoordinator) deferPeerDisconnectLocked(peerID peermanagement.PeerID) {
+func (c *acquisitionRuntime) deferPeerDisconnectLocked(peerID peermanagement.PeerID) {
 	c.disconnectedPeers = append(c.disconnectedPeers, peerID)
 }
 
 // unlockAcquisition releases acquisitionMu, then outer, and only then reports the
 // peers queued by deferPeerDisconnectLocked: the disconnect handler takes router,
 // coordinator and adaptor locks.
-func (c *catchupReplayCoordinator) unlockAcquisition(outer ...*sync.Mutex) {
+func (c *acquisitionRuntime) unlockAcquisition(outer ...*sync.Mutex) {
 	disconnected := c.disconnectedPeers
 	c.disconnectedPeers = nil
 	c.acquisitionMu.Unlock()
@@ -1747,18 +875,18 @@ func (c *catchupReplayCoordinator) unlockAcquisition(outer ...*sync.Mutex) {
 
 // lockCommit takes replayCommitMu, then acquisitionMu: the only order in which
 // both are held.
-func (c *catchupReplayCoordinator) lockCommit() {
+func (c *acquisitionRuntime) lockCommit() {
 	c.replayCommitMu.Lock()
 	c.acquisitionMu.Lock()
 }
 
-func (c *catchupReplayCoordinator) unlockCommit() {
+func (c *acquisitionRuntime) unlockCommit() {
 	c.unlockAcquisition(&c.replayCommitMu)
 }
 
 // lockCommitContext takes replayCommitMu alone, polling so that a canceled
 // publication stops waiting.
-func (c *catchupReplayCoordinator) lockCommitContext(ctx context.Context) bool {
+func (c *acquisitionRuntime) lockCommitContext(ctx context.Context) bool {
 	for {
 		if c.replayCommitMu.TryLock() {
 			return true
@@ -1798,58 +926,58 @@ func (c *catchupReplayCoordinator) onLedgerFullyValidated(seq uint32, hash [32]b
 		c.pruneHistoryBackfill(c.ledgers.GetValidatedLedgerIndex())
 	}
 	c.recordSeqHash(seq, hash, [32]byte{}, false)
-	if c.locallySatisfiesLedger(seq, hash) {
-		c.retireLocallySatisfiedLedger(seq, hash, "ledger_validated")
+	if c.recovery.locallySatisfiesLedger(seq, hash) {
+		c.recovery.retireLocallySatisfiedLedger(seq, hash, "ledger_validated")
 	}
 
 	removed := make(map[[32]byte]struct{})
 	var legacy []*inbound.Ledger
 
 	c.lockCommit()
-	for _, candidate := range c.fetchTracker.Active() {
+	for _, candidate := range c.registry.Active() {
 		if candidate.Reason() != inbound.ReasonConsensus ||
 			candidate.Seq() != seq || candidate.Hash() == hash {
 			continue
 		}
-		if c.discardInboundAcquisitionLocked(candidate) {
+		if c.registry.discardInboundAcquisitionLocked(candidate) {
 			legacy = append(legacy, candidate)
 			removed[candidate.Hash()] = struct{}{}
 		}
 	}
-	for _, replayHash := range c.replayer.AbandonOtherAtSequence(seq, hash) {
+	for _, replayHash := range c.registry.deltas.AbandonOtherAtSequence(seq, hash) {
 		removed[replayHash] = struct{}{}
 	}
-	pipelineConflict := c.standardReplay.isActive() &&
-		((seq == c.standardReplay.anchorSeq && hash != c.standardReplay.anchorHash) ||
-			(seq == c.standardReplay.targetSeq && hash != c.standardReplay.targetHash))
-	if entry := c.standardReplay.entries[seq]; entry != nil && entry.hash != hash {
+	pipelineConflict := c.replay.phase.isActive() &&
+		((seq == c.replay.anchorSeq && hash != c.replay.anchorHash) ||
+			(seq == c.replay.targetSeq && hash != c.replay.targetHash))
+	if entry := c.replay.entries[seq]; entry != nil && entry.hash != hash {
 		pipelineConflict = true
 	}
 	var pipelineRetirement standardReplayRetirement
 	if pipelineConflict {
-		for _, pipelineEntry := range c.standardReplay.entries {
+		for _, pipelineEntry := range c.replay.entries {
 			removed[pipelineEntry.hash] = struct{}{}
 		}
-		pipelineRetirement = c.cancelStandardReplayPipelineLocked("validation_conflict")
+		pipelineRetirement = c.replay.cancelLocked("validation_conflict")
 		legacy = append(legacy, pipelineRetirement.ledgers...)
 		pipelineRetirement.ledgers = nil
 	}
-	if victim := c.obsoleteCatchupVictimLocked(seq); victim != nil && c.discardInboundAcquisitionLocked(victim) {
+	if victim := c.recovery.obsoleteCatchupVictimLocked(seq); victim != nil && c.registry.discardInboundAcquisitionLocked(victim) {
 		legacy = append(legacy, victim)
 		removed[victim.Hash()] = struct{}{}
 	}
-	if _, ok := removed[c.consensusRecovery.stepHash]; ok {
-		c.consensusRecovery.stepHash = [32]byte{}
+	if _, ok := removed[c.recovery.consensus.stepHash]; ok {
+		c.recovery.consensus.stepHash = [32]byte{}
 	}
-	if _, ok := removed[c.consensusRecovery.targetHash]; ok {
-		c.consensusRecovery = consensusRecovery{}
+	if _, ok := removed[c.recovery.consensus.targetHash]; ok {
+		c.recovery.consensus = consensusRecovery{}
 	}
 	c.unlockCommit()
 
 	c.recordValidationCatchupTarget(seq, hash, 0, catchupSourceQuorum)
 
 	c.retireLegacyAcquisitions(legacy)
-	c.retireStandardReplay(pipelineRetirement)
+	c.replay.retire(pipelineRetirement)
 	if len(removed) > 0 {
 		c.logger.Info("canceled acquisitions superseded by trusted validation quorum",
 			"seq", seq,
@@ -1860,70 +988,39 @@ func (c *catchupReplayCoordinator) onLedgerFullyValidated(seq uint32, hash [32]b
 	c.armValidatedLedgerAcquisition(seq, hash)
 }
 
-func (c *catchupReplayCoordinator) obsoleteCatchupVictimLocked(targetSeq uint32) *inbound.Ledger {
-	if c.protectedCatchupInFlightLocked() < maxConcurrentSpeculativeCatchup {
-		return nil
-	}
-	var victim *inbound.Ledger
-	for _, candidate := range c.fetchTracker.Active() {
-		seq := candidate.Seq()
-		if candidate.Reason() != inbound.ReasonConsensus || candidate.TransactionOnly() ||
-			seq == 0 || seq >= targetSeq || candidate.Hash() == c.consensusRecovery.targetHash ||
-			candidate.Hash() == c.consensusRecovery.stepHash ||
-			c.standardReplayOwnsLocked(candidate.Hash()) {
-			continue
-		}
-		consecutive := candidate.ConsecutiveTimeouts()
-		if consecutive < 2 && targetSeq-seq <= maxForwardDeltaGap {
-			continue
-		}
-		if victim == nil || seq < victim.Seq() ||
-			(seq == victim.Seq() && consecutive > victim.ConsecutiveTimeouts()) ||
-			(seq == victim.Seq() && consecutive == victim.ConsecutiveTimeouts() &&
-				hashLess(candidate.Hash(), victim.Hash())) {
-			victim = candidate
-		}
-	}
-	return victim
-}
-
-func hashLess(left, right [32]byte) bool {
-	return bytes.Compare(left[:], right[:]) < 0
-}
-
 // FetchInfo returns the inbound-ledger acquisition snapshot served by the
 // fetch_info RPC. Safe to call from any goroutine.
 func (c *catchupReplayCoordinator) FetchInfo() map[string]any {
-	return c.fetchTracker.Info()
+	return c.registry.Info()
 }
 
 // FastSyncMetrics returns the current bounded outcome counters.
 func (c *catchupReplayCoordinator) FastSyncMetrics() FastSyncMetrics {
 	c.acquisitionMu.Lock()
-	depth := len(c.standardReplay.entries)
+	depth := len(c.replay.entries)
 	readyDepth := 0
-	for _, entry := range c.standardReplay.entries {
+	for _, entry := range c.replay.entries {
 		if !entry.readyAt.IsZero() {
 			readyDepth++
 		}
 	}
 	headSeq := uint32(0)
 	blockedUs := uint64(0)
-	if c.standardReplay.isActive() {
-		headSeq = c.standardReplay.anchorSeq + 1
-		if !c.standardReplay.headBlockedAt.IsZero() {
-			blockedUs = durationMicros(time.Since(c.standardReplay.headBlockedAt))
+	if c.replay.phase.isActive() {
+		headSeq = c.replay.anchorSeq + 1
+		if !c.replay.headBlockedAt.IsZero() {
+			blockedUs = durationMicros(time.Since(c.replay.headBlockedAt))
 		}
 	}
-	targetSeq := c.standardReplay.targetSeq
-	pivotSeq := c.standardReplay.pivotSeq
-	preparedTailSeq := c.standardReplay.collectSeq
-	generation := c.standardReplay.generation
-	pivotHash := c.standardReplay.pivotHash
-	pivotStartedAt := c.standardReplay.pivotStartedAt
+	targetSeq := c.replay.targetSeq
+	pivotSeq := c.replay.pivotSeq
+	preparedTailSeq := c.replay.collectSeq
+	generation := c.replay.generation
+	pivotHash := c.replay.pivotHash
+	pivotStartedAt := c.replay.pivotStartedAt
 	c.acquisitionMu.Unlock()
 	pivotStateRate := uint64(0)
-	if pivot := c.fetchTracker.Find(pivotHash); pivot != nil && !pivotStartedAt.IsZero() {
+	if pivot := c.registry.Find(pivotHash); pivot != nil && !pivotStartedAt.IsZero() {
 		if elapsed := time.Since(pivotStartedAt); elapsed > 0 {
 			pivotStateRate = uint64(float64(pivot.Snapshot().StateUseful) / elapsed.Seconds())
 		}
@@ -1971,7 +1068,7 @@ func (c *catchupReplayCoordinator) FastSyncMetrics() FastSyncMetrics {
 	}
 }
 
-func (c *catchupReplayCoordinator) recordCompletionRecheck(result validationRecheckResult) {
+func (c *acquisitionRuntime) recordCompletionRecheck(result validationRecheckResult) {
 	switch result {
 	case validationRecheckAccepted:
 		c.completionRecheckAccepted.Add(1)
@@ -1991,14 +1088,14 @@ func (c *catchupReplayCoordinator) ClearFetchInfo() {
 		return
 	}
 	c.lockCommit()
-	ledgers := c.fetchTracker.Clear()
+	ledgers := c.registry.Clear()
 	for _, il := range ledgers {
-		c.restoreReplayFallbackLocked(il)
+		c.registry.restoreReplayFallbackLocked(il)
 	}
-	retirement := c.cancelStandardReplayPipelineLocked("fetch_info_clear")
+	retirement := c.replay.cancelLocked("fetch_info_clear")
 	c.unlockCommit()
 	c.retireLegacyAcquisitions(ledgers)
-	c.retireStandardReplay(retirement)
+	c.replay.retire(retirement)
 }
 
 func (c *catchupReplayCoordinator) retireLegacyAcquisitions(ledgers []*inbound.Ledger) {
@@ -2032,9 +1129,9 @@ func (c *catchupReplayCoordinator) RequestLedger(hash [32]byte, seq uint32) (acq
 	// minimumOnline. Re-fetching it would only feed the rotator another
 	// delete. Forward catch-up / validation acquisitions are above the
 	// validated tip (≥ floor) so they never hit this gate.
-	if seq != 0 && c.belowFloor(seq) {
+	if seq != 0 && c.admission.belowFloor(seq) {
 		c.logger.Debug("ledger_request declined: below online-delete floor",
-			"seq", seq, "floor", c.floor.MinimumOnline())
+			"seq", seq, "floor", c.admission.floor.MinimumOnline())
 		return nil, false, false
 	}
 	if hash == ([32]byte{}) {
@@ -2067,7 +1164,7 @@ func (c *catchupReplayCoordinator) RequestLedger(hash [32]byte, seq uint32) (acq
 			if err != nil || refLedger == nil {
 				// We lack the reference ledger needed to learn the target's
 				// hash — acquire it and report it as the in-flight reference.
-				if snap, ok := c.startGenericAcquisition(refHash, refIndex); ok {
+				if snap, ok := c.admission.startGenericAcquisition(refHash, refIndex); ok {
 					return snap, true, true
 				}
 				return nil, false, false
@@ -2080,53 +1177,10 @@ func (c *catchupReplayCoordinator) RequestLedger(hash [32]byte, seq uint32) (acq
 		hash = h
 	}
 
-	if snap, ok := c.startGenericAcquisition(hash, seq); ok {
+	if snap, ok := c.admission.startGenericAcquisition(hash, seq); ok {
 		return snap, true, false
 	}
 	return nil, false, false
-}
-
-// startGenericAcquisition begins (or joins) a ReasonGeneric acquisition for
-// hash, issuing a base fetch from a selected peer only when it creates a fresh
-// one. Returns the acquisition snapshot, or ok=false when no peer is available
-// before creation. If the selected peer disconnects during the initial request,
-// the acquisition remains active so maintenance can select a replacement. The
-// fetchTracker's GetOrCreate is atomic, so a concurrent consensus catch-up
-// arming the same hash is joined rather than duplicated.
-func (c *catchupReplayCoordinator) startGenericAcquisition(hash [32]byte, seq uint32) (map[string]any, bool) {
-	if c.stoppedForShutdown() {
-		return nil, false
-	}
-	if svc := c.ledgers; svc != nil {
-		status := svc.ReplayFaultStatus()
-		if status.Blocked && (status.Fault == nil || hash == status.Fault.ParentHash || hash == status.Fault.TargetHash) {
-			return nil, false
-		}
-	}
-	if il, _ := c.fetchTracker.GetOrCreateWithSequence(hash, seq, func() *inbound.Ledger { return nil }); il != nil {
-		return inbound.AcquisitionJSON(il.Snapshot()), true
-	}
-
-	peerID, ok := c.resolveAcquisitionPeer(seq, hash, 0)
-	if !ok {
-		return nil, false
-	}
-
-	il, created := c.fetchTracker.GetOrCreateWithSequence(hash, seq, func() *inbound.Ledger {
-		return inbound.NewGeneric(hash, seq, peerID, c.logger, c.acquisitionOpts()...)
-	})
-	if il == nil {
-		return nil, false
-	}
-	if created {
-		c.logger.Info("starting ledger acquisition (generic, ledger_request)",
-			"seq", seq,
-			"hash", fmt.Sprintf("%x", hash[:8]),
-			"peer", peerID,
-		)
-		c.requestLedgerBase(il, peerID, "ledger_request: failed to request ledger base")
-	}
-	return inbound.AcquisitionJSON(il.Snapshot()), true
 }
 
 // getCandidateLedger rounds seq up to the next multiple of 256 — the nearest
@@ -2145,7 +1199,7 @@ func (c *catchupReplayCoordinator) completeStoredConsensusRecovery(seq uint32, h
 		return false
 	}
 	c.acquisitionMu.Lock()
-	delete(c.replayFallbackRequired, hash)
+	delete(c.registry.replayFallbackRequired, hash)
 	c.acquisitionMu.Unlock()
 	_, result := c.adaptor.recheckFullyValidated(seq, hash)
 	c.recordCompletionRecheck(result)
@@ -2186,8 +1240,8 @@ func (c *catchupReplayCoordinator) completeStoredConsensusRecovery(seq uint32, h
 
 func (c *catchupReplayCoordinator) isObsoleteRecoveryCompletion(seq uint32, hash [32]byte) bool {
 	c.acquisitionMu.Lock()
-	target := c.consensusRecovery.targetHash
-	step := c.consensusRecovery.stepHash
+	target := c.recovery.consensus.targetHash
+	step := c.recovery.consensus.stepHash
 	c.acquisitionMu.Unlock()
 	if target != ([32]byte{}) {
 		return target != hash && step != hash
@@ -2227,7 +1281,7 @@ func (c *catchupReplayCoordinator) shouldSwitchConsensusLedger(seq uint32, hash 
 	c.acquisitionMu.Lock()
 	defer c.acquisitionMu.Unlock()
 
-	target := c.consensusRecovery.targetHash
+	target := c.recovery.consensus.targetHash
 	if target != ([32]byte{}) {
 		return target == hash
 	}
@@ -2263,8 +1317,8 @@ func (c *catchupReplayCoordinator) retainConsensusLedgerSwitch(hash [32]byte) {
 	c.acquisitionMu.Lock()
 	defer c.acquisitionMu.Unlock()
 
-	if c.consensusRecovery.targetHash == ([32]byte{}) {
-		c.consensusRecovery.targetHash = hash
+	if c.recovery.consensus.targetHash == ([32]byte{}) {
+		c.recovery.consensus.targetHash = hash
 	}
 }
 
@@ -2274,29 +1328,27 @@ func (c *catchupReplayCoordinator) finishConsensusRecoveryStep(seq uint32, hash 
 	c.acquisitionMu.Lock()
 	defer c.acquisitionMu.Unlock()
 
-	target := c.consensusRecovery.targetHash
+	target := c.recovery.consensus.targetHash
 	if target != ([32]byte{}) {
-		if c.consensusRecovery.stepHash == hash {
-			c.consensusRecovery.stepHash = [32]byte{}
-		}
+		c.recovery.consensus.clearStepLocked(hash)
 		if target != hash {
-			currentAnchorUsable := c.consensusRecovery.anchorHash != ([32]byte{}) &&
+			currentAnchorUsable := c.recovery.consensus.anchorHash != ([32]byte{}) &&
 				c.view.Reaches(
-					c.consensusRecovery.anchorSeq,
-					c.consensusRecovery.anchorHash,
+					c.recovery.consensus.anchorSeq,
+					c.recovery.consensus.anchorHash,
 					target,
 				)
 			if c.view.Reaches(seq, hash, target) &&
-				(!currentAnchorUsable || seq > c.consensusRecovery.anchorSeq) {
-				c.consensusRecovery.anchorSeq = seq
-				c.consensusRecovery.anchorHash = hash
+				(!currentAnchorUsable || seq > c.recovery.consensus.anchorSeq) {
+				c.recovery.consensus.anchorSeq = seq
+				c.recovery.consensus.anchorHash = hash
 			}
 			return false, true
 		}
-		c.consensusRecovery.anchorSeq = seq
-		c.consensusRecovery.anchorHash = hash
-		c.consensusRecovery.targetHash = [32]byte{}
-		c.consensusRecovery.stepHash = [32]byte{}
+		c.recovery.consensus.anchorSeq = seq
+		c.recovery.consensus.anchorHash = hash
+		c.recovery.consensus.targetHash = [32]byte{}
+		c.recovery.consensus.stepHash = [32]byte{}
 		c.recordConsensusHandoffLocked(seq)
 		return true, false
 	}
@@ -2342,33 +1394,31 @@ func (c *catchupReplayCoordinator) finishInitialLedgerSwitch(
 	c.acquisitionMu.Lock()
 	defer c.acquisitionMu.Unlock()
 
-	if c.consensusRecovery.stepHash == hash {
-		c.consensusRecovery.stepHash = [32]byte{}
-	}
-	target := c.consensusRecovery.targetHash
+	c.recovery.consensus.clearStepLocked(hash)
+	target := c.recovery.consensus.targetHash
 	if result == consensus.LedgerSwitchBusy {
 		if target == ([32]byte{}) {
-			c.consensusRecovery.targetHash = hash
+			c.recovery.consensus.targetHash = hash
 		}
 		return false
 	}
 
 	if target == hash {
-		c.consensusRecovery.anchorSeq = seq
-		c.consensusRecovery.anchorHash = hash
-		c.consensusRecovery.targetHash = [32]byte{}
+		c.recovery.consensus.anchorSeq = seq
+		c.recovery.consensus.anchorHash = hash
+		c.recovery.consensus.targetHash = [32]byte{}
 	}
 	if target != ([32]byte{}) && target != hash &&
 		c.view.Reaches(seq, hash, target) {
-		currentAnchorUsable := c.consensusRecovery.anchorHash != ([32]byte{}) &&
+		currentAnchorUsable := c.recovery.consensus.anchorHash != ([32]byte{}) &&
 			c.view.Reaches(
-				c.consensusRecovery.anchorSeq,
-				c.consensusRecovery.anchorHash,
+				c.recovery.consensus.anchorSeq,
+				c.recovery.consensus.anchorHash,
 				target,
 			)
-		if !currentAnchorUsable || seq > c.consensusRecovery.anchorSeq {
-			c.consensusRecovery.anchorSeq = seq
-			c.consensusRecovery.anchorHash = hash
+		if !currentAnchorUsable || seq > c.recovery.consensus.anchorSeq {
+			c.recovery.consensus.anchorSeq = seq
+			c.recovery.consensus.anchorHash = hash
 		}
 	}
 
@@ -2388,17 +1438,17 @@ func (c *catchupReplayCoordinator) recordConsensusHandoffLocked(seq uint32) {
 func (c *catchupReplayCoordinator) failConsensusRecoveryStep(hash [32]byte) {
 	c.acquisitionMu.Lock()
 	defer c.acquisitionMu.Unlock()
-	if c.consensusRecovery.stepHash != hash {
+	if c.recovery.consensus.stepHash != hash {
 		return
 	}
-	if c.consensusRecovery.targetHash == hash {
-		c.consensusRecovery = consensusRecovery{
-			anchorHash: c.consensusRecovery.anchorHash,
-			anchorSeq:  c.consensusRecovery.anchorSeq,
+	if c.recovery.consensus.targetHash == hash {
+		c.recovery.consensus = consensusRecovery{
+			anchorHash: c.recovery.consensus.anchorHash,
+			anchorSeq:  c.recovery.consensus.anchorSeq,
 		}
 		return
 	}
-	c.consensusRecovery.stepHash = [32]byte{}
+	c.recovery.consensus.stepHash = [32]byte{}
 }
 
 // maybeAcquireFromValidation arms inbound acquisition for a ledger attested
@@ -2503,7 +1553,7 @@ func (c *catchupReplayCoordinator) armValidatedLedgerAcquisition(seq uint32, has
 	}
 	if held, ok := svc.GetCachedLedgerByHash(hash); ok && held.Sequence() == seq {
 		c.acquisitionMu.Lock()
-		c.consensusRecovery.targetHash = hash
+		c.recovery.consensus.targetHash = hash
 		c.acquisitionMu.Unlock()
 		c.runLifecycleTask(func(context.Context) {
 			c.promoteCompletedLedger(seq, hash)
@@ -2563,7 +1613,7 @@ func (c *catchupReplayCoordinator) isBuildingLedger(seq uint32) bool {
 }
 
 func (c *catchupReplayCoordinator) onLedgerBuilt(seq uint32, hash [32]byte) {
-	c.retireLocallySatisfiedLedger(seq, hash, "ledger_built")
+	c.recovery.retireLocallySatisfiedLedger(seq, hash, "ledger_built")
 	c.armCatchupTowardTarget()
 }
 
@@ -2807,7 +1857,7 @@ func (r *Router) handleLedgerData(msg *peermanagement.InboundMessage) bool {
 		var h [32]byte
 		copy(h[:], ld.LedgerHash)
 		if r.catchupReplay != nil {
-			il = r.catchupReplay.findAcquisition(h)
+			il = r.catchupReplay.registry.findAcquisition(h)
 		}
 	}
 
@@ -2874,7 +1924,7 @@ func (c *catchupReplayCoordinator) handleInboundLedgerDataOwned(
 			}
 			return true, false
 		}
-		c.promoteResolvedFrozenPivot(il, peerID)
+		c.recovery.promoteResolvedFrozenPivot(il, peerID)
 
 		if complete {
 			c.completeInboundLedger(il)
@@ -3110,18 +2160,18 @@ func (c *catchupReplayCoordinator) escalateAcquisition(il *inbound.Ledger) bool 
 func (c *catchupReplayCoordinator) requestAcquisitionBase(il *inbound.Ledger) {
 	requested := false
 	for _, peerID := range il.Peers() {
-		if c.requestLedgerBaseFromPeer(il, peerID, "failed to retry ledger base request", c.onPeerDisconnect) {
+		if c.admission.requestLedgerBaseFromPeer(il, peerID, "failed to retry ledger base request", c.onPeerDisconnect) {
 			requested = true
 		}
 	}
 	if requested {
 		return
 	}
-	peerID, ok := c.resolveAcquisitionPeer(il.Seq(), il.Hash(), 0)
+	peerID, ok := c.admission.resolveAcquisitionPeer(il.Seq(), il.Hash(), 0)
 	if !ok {
 		return
 	}
-	c.requestLedgerBase(il, peerID, "failed to retry ledger base request")
+	c.admission.requestLedgerBase(il, peerID, "failed to retry ledger base request")
 }
 
 const acquisitionPeerBroaden = 3
@@ -3157,32 +2207,6 @@ func inboundAcquisitionFailureCause(cause error) error {
 	return errors.New("inbound ledger acquisition failed")
 }
 
-// recordReplayAcquisitionFailure records a terminal cause only for the
-// consensus acquisition that was reserved for the current replay fault. The
-// tracker check keeps a late result for an old acquisition from overwriting a
-// replacement's diagnostic.
-func (c *catchupReplayCoordinator) recordReplayAcquisitionFailure(il *inbound.Ledger, cause error) {
-	if il == nil || cause == nil || il.Reason() != inbound.ReasonConsensus || c.adaptor == nil {
-		return
-	}
-	c.acquisitionMu.Lock()
-	defer c.acquisitionMu.Unlock()
-	svc := c.ledgers
-	if svc == nil {
-		return
-	}
-	hash := il.Hash()
-	if !svc.ReplayRecoveryParent(hash) {
-		return
-	}
-	if c.fetchTracker != nil {
-		if current := c.fetchTracker.Find(hash); current != nil && current != il {
-			return
-		}
-	}
-	svc.RecordReplayAcquisitionFailure(hash, cause)
-}
-
 func (c *catchupReplayCoordinator) removeInboundAcquisitionWithSession(
 	il *inbound.Ledger,
 	snapshot inbound.Snapshot,
@@ -3192,22 +2216,20 @@ func (c *catchupReplayCoordinator) removeInboundAcquisitionWithSession(
 		return standardReplayRetirement{}, false, false
 	}
 	c.lockCommit()
-	owned := c.ownsFrozenPivotAcquisitionLocked(il)
+	owned := c.replay.ownsFrozenPivotAcquisitionLocked(il)
 	removed := false
 	if discard {
-		removed = c.fetchTracker.DiscardExpected(il)
+		removed = c.registry.DiscardExpected(il)
 	} else {
-		removed = c.fetchTracker.RemoveExpectedWithSnapshot(il, snapshot, false)
+		removed = c.registry.RemoveExpectedWithSnapshot(il, snapshot, false)
 	}
 	if removed {
-		c.restoreReplayFallbackLocked(il)
+		c.registry.restoreReplayFallbackLocked(il)
 	}
 	retirement := standardReplayRetirement{}
 	if removed && owned {
-		retirement = c.cancelStandardReplayPipelineLocked("pivot_acquisition_failed")
-		if c.consensusRecovery.stepHash == il.Hash() {
-			c.consensusRecovery.stepHash = [32]byte{}
-		}
+		retirement = c.replay.cancelLocked("pivot_acquisition_failed")
+		c.recovery.consensus.clearStepLocked(il.Hash())
 	}
 	c.unlockCommit()
 	return retirement, owned, removed
@@ -3228,13 +2250,13 @@ func (c *catchupReplayCoordinator) failInboundAcquisitionWithSnapshot(
 	if !removed {
 		return
 	}
-	if c.failStandardReplayReplacement(il, cause) {
-		c.retireStandardReplay(retirement)
+	if c.recovery.failReplacement(il, cause) {
+		c.replay.retire(retirement)
 		c.retireAcquisitionStore(c.lifecycleContext(), il)
 		return
 	}
-	c.recordReplayAcquisitionFailure(il, inboundAcquisitionFailureCause(cause))
-	c.retireStandardReplay(retirement)
+	c.recovery.recordReplayAcquisitionFailure(il, inboundAcquisitionFailureCause(cause))
+	c.replay.retire(retirement)
 	c.retireAcquisitionStore(c.lifecycleContext(), il)
 	c.logger.Warn("inbound ledger acquisition failed",
 		"seq", il.Seq(),
@@ -3245,11 +2267,11 @@ func (c *catchupReplayCoordinator) failInboundAcquisitionWithSnapshot(
 	if len(failureClass) > 0 {
 		class = failureClass[0]
 	}
-	if reason == inbound.ReasonConsensus && il.TransactionOnly() && c.failStandardReplayPipelineEntry(il, class) {
+	if reason == inbound.ReasonConsensus && il.TransactionOnly() && c.replay.failEntry(il, class) {
 		return
 	}
 	if reason == inbound.ReasonConsensus {
-		c.markFailedCatchupAcquisition(hash)
+		c.admission.markFailedCatchupAcquisition(hash)
 		c.failConsensusRecoveryStep(hash)
 	}
 	if reason == inbound.ReasonConsensus && c.engine != nil {
@@ -3275,8 +2297,8 @@ func (c *catchupReplayCoordinator) discardFailedInboundAcquisition(
 	if !removed {
 		return
 	}
-	c.recordReplayAcquisitionFailure(il, inboundAcquisitionFailureCause(cause))
-	c.failStandardReplayReplacement(il, cause)
+	c.recovery.recordReplayAcquisitionFailure(il, inboundAcquisitionFailureCause(cause))
+	c.recovery.failReplacement(il, cause)
 	c.finishDiscardedInboundAcquisitionOwned(il, retirement, pivotRetired, failureClass...)
 }
 
@@ -3293,8 +2315,8 @@ func (c *catchupReplayCoordinator) discardFailedInboundAcquisitionWithSnapshot(
 	if !removed {
 		return
 	}
-	c.recordReplayAcquisitionFailure(il, inboundAcquisitionFailureCause(cause))
-	c.failStandardReplayReplacement(il, cause)
+	c.recovery.recordReplayAcquisitionFailure(il, inboundAcquisitionFailureCause(cause))
+	c.recovery.failReplacement(il, cause)
 	c.finishDiscardedInboundAcquisitionOwned(il, retirement, pivotRetired, failureClass...)
 }
 
@@ -3304,7 +2326,7 @@ func (c *catchupReplayCoordinator) finishDiscardedInboundAcquisitionOwned(
 	pivotRetired bool,
 	failureClass ...standardReplayFailureClass,
 ) {
-	c.retireStandardReplay(retirement)
+	c.replay.retire(retirement)
 	c.retireAcquisitionStore(c.lifecycleContext(), il)
 	if il.Reason() != inbound.ReasonConsensus {
 		return
@@ -3314,7 +2336,7 @@ func (c *catchupReplayCoordinator) finishDiscardedInboundAcquisitionOwned(
 		if len(failureClass) > 0 {
 			class = failureClass[0]
 		}
-		c.failStandardReplayPipelineEntry(il, class)
+		c.replay.failEntry(il, class)
 		return
 	}
 	if pivotRetired {
@@ -3429,19 +2451,19 @@ func (c *catchupReplayCoordinator) publishInboundLedger(result *acquisitionCompl
 	// same adoption path as the optional replay-delta protocol.
 	if il.TransactionOnly() {
 		c.acquisitionMu.Lock()
-		if !result.legacy && !c.standardReplayEntryOwnedLocked(h.Hash) {
+		if !result.legacy && !c.replay.ownsEntryLocked(h.Hash) {
 			// Pipeline ownership changed while the worker verified the tx map.
 			// Leave the acquisition registered so its next completion prepares
 			// the legacy replay off-router instead of falling through inline.
 			c.acquisitionMu.Unlock()
 			return
 		}
-		if il.IsRetired() || !c.fetchTracker.RemoveExpectedWithSnapshot(il, il.Snapshot(), true) {
+		if il.IsRetired() || !c.registry.RemoveExpectedWithSnapshot(il, il.Snapshot(), true) {
 			c.acquisitionMu.Unlock()
 			c.retireAcquisitionStore(c.lifecycleContext(), il)
 			return
 		}
-		handled, startDrain, retainAcquisition := c.completeStandardReplayPipelineEntryLocked(il, h, txMap, peerID)
+		handled, startDrain, retainAcquisition := c.replay.completeEntryLocked(il, h, txMap, peerID)
 		c.acquisitionMu.Unlock()
 		// The tracker handoff transfers the verified transaction map to the
 		// replay pipeline, regardless of whether the entry was already in its
@@ -3451,22 +2473,22 @@ func (c *catchupReplayCoordinator) publishInboundLedger(result *acquisitionCompl
 			if !retainAcquisition {
 				c.retireAcquisitionStore(c.lifecycleContext(), il)
 			}
-			c.refillStandardReplayCollector(peerID)
+			c.replay.refill(peerID)
 			if startDrain {
-				c.startStandardReplayDrain()
+				c.replay.startDrain()
 			}
 			return
 		}
-		c.finishLegacyTransactionReplay(result, peerID)
+		c.replay.finishLegacyTransactionReplay(result, peerID)
 		c.acquisitionMu.Lock()
-		legacyMemoryWait := c.retainsStandardReplayLegacyLocked(il)
+		legacyMemoryWait := c.replay.retainsStandardReplayLegacyLocked(il)
 		c.acquisitionMu.Unlock()
 		if !legacyMemoryWait {
 			c.retireAcquisitionStore(c.lifecycleContext(), il)
 		}
 		return
 	}
-	if c.completeStandardReplayReplacement(il, h, result.prepared) {
+	if c.recovery.completeReplacement(il, h, result.prepared) {
 		return
 	}
 	var handoff standardReplayPivotHandoff
@@ -3478,16 +2500,16 @@ func (c *catchupReplayCoordinator) publishInboundLedger(result *acquisitionCompl
 	}
 	c.acquisitionMu.Lock()
 	if il.Reason() == inbound.ReasonConsensus {
-		handoff, pivotHandoff = c.claimStandardReplayPivotHandoffLocked(il)
+		handoff, pivotHandoff = c.replay.claimHandoffLocked(il)
 	}
-	removed := c.fetchTracker.RemoveExpectedWithSnapshot(il, il.Snapshot(), true)
+	removed := c.registry.RemoveExpectedWithSnapshot(il, il.Snapshot(), true)
 	if removed {
-		c.restoreReplayFallbackLocked(il)
+		c.registry.restoreReplayFallbackLocked(il)
 	}
 	if !removed && pivotHandoff {
-		c.clearStandardReplayPivotHandoffLocked(handoff)
+		c.replay.clearHandoffLocked(handoff)
 	}
-	recoveryTarget := c.consensusRecovery.targetHash == h.Hash
+	recoveryTarget := c.recovery.consensus.targetHash == h.Hash
 	c.acquisitionMu.Unlock()
 	if !removed {
 		c.replayCommitMu.Unlock()
@@ -3542,8 +2564,8 @@ func (c *catchupReplayCoordinator) publishInboundLedger(result *acquisitionCompl
 	c.replayCommitMu.Unlock()
 	if err != nil {
 		c.logger.Warn("inbound ledger: failed to store consensus ledger", "error", err, "seq", h.LedgerIndex)
-		c.recordReplayAcquisitionFailure(il, fmt.Errorf("store consensus ledger: %w", err))
-		frozenPivot := c.failFrozenPivotHandoff(handoff)
+		c.recovery.recordReplayAcquisitionFailure(il, fmt.Errorf("store consensus ledger: %w", err))
+		frozenPivot := c.recovery.failFrozenPivotHandoff(handoff)
 		c.retireAcquisitionStore(c.lifecycleContext(), il)
 		if frozenPivot {
 			c.armConsensusCatchup()
@@ -3558,7 +2580,7 @@ func (c *catchupReplayCoordinator) publishInboundLedger(result *acquisitionCompl
 		"initial_candidate", initialCandidate,
 	)
 	if pivotHandoff {
-		c.completeFrozenPivotAcquisitionOwned(h, initialCandidate, handoff)
+		c.recovery.completeFrozenPivotAcquisitionOwned(h, initialCandidate, handoff)
 		return
 	}
 	c.completeStoredConsensusRecovery(h.LedgerIndex, h.Hash, h.ParentHash, initialCandidate)

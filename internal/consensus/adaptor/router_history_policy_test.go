@@ -37,19 +37,19 @@ func TestHistoryBackfillWindowCancelsOnlyExpiredHistory(t *testing.T) {
 	consensus := inbound.New([32]byte{3}, 700, 7, r.logger)
 	generic := inbound.NewGeneric([32]byte{4}, 700, 7, r.logger)
 	for _, il := range []*inbound.Ledger{old, keep, consensus, generic} {
-		r.catchupReplay.fetchTracker.Track(il)
+		r.catchupReplay.registry.Track(il)
 	}
 	r.catchupReplay.historyBackfill.Start(old.Seq(), old.Hash(), 7, 0)
 	r.catchupReplay.pruneHistoryBackfill(1000)
-	require.Nil(t, r.catchupReplay.fetchTracker.Find(old.Hash()))
+	require.Nil(t, r.catchupReplay.registry.Find(old.Hash()))
 	require.Zero(t, r.catchupReplay.historyBackfill.Next().target.seq)
 	for _, il := range []*inbound.Ledger{keep, consensus, generic} {
-		require.Same(t, il, r.catchupReplay.fetchTracker.Find(il.Hash()))
+		require.Same(t, il, r.catchupReplay.registry.Find(il.Hash()))
 	}
 	r.catchupReplay.pruneHistoryBackfill(1001)
-	require.Nil(t, r.catchupReplay.fetchTracker.Find(keep.Hash()))
-	require.Same(t, consensus, r.catchupReplay.fetchTracker.Find(consensus.Hash()))
-	require.Same(t, generic, r.catchupReplay.fetchTracker.Find(generic.Hash()))
+	require.Nil(t, r.catchupReplay.registry.Find(keep.Hash()))
+	require.Same(t, consensus, r.catchupReplay.registry.Find(consensus.Hash()))
+	require.Same(t, generic, r.catchupReplay.registry.Find(generic.Hash()))
 	// Local cancellation is not a peer failure / retry-suppression tombstone.
 	require.NotContains(t, r.FetchInfo(), "743")
 }
@@ -69,7 +69,7 @@ func TestHistoryBackfillWindowCancelsWorkerIO(t *testing.T) {
 	defer lane.stop()
 	r.catchupReplay.acquisitionWork.Store(lane)
 	il := inbound.NewHistory([32]byte{5}, 743, 7, r.logger)
-	r.catchupReplay.fetchTracker.Track(il)
+	r.catchupReplay.registry.Track(il)
 	require.True(t, lane.submit(il, acquisitionWorkEvent{kind: acquisitionWorkLocal}))
 	select {
 	case <-entered:
@@ -84,7 +84,7 @@ func TestHistoryBackfillWindowCancelsWorkerIO(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("expired history kept its disk traversal alive")
 	}
-	require.Nil(t, r.catchupReplay.fetchTracker.Find(il.Hash()))
+	require.Nil(t, r.catchupReplay.registry.Find(il.Hash()))
 }
 
 func TestHistoryBackfillDepthOneKeepsParentAndCancelsOlder(t *testing.T) {
@@ -94,12 +94,12 @@ func TestHistoryBackfillDepthOneKeepsParentAndCancelsOlder(t *testing.T) {
 	parent := inbound.NewHistory([32]byte{0x11}, 999, 7, r.logger)
 	older := inbound.NewHistory([32]byte{0x12}, 998, 7, r.logger)
 	for _, il := range []*inbound.Ledger{parent, older} {
-		r.catchupReplay.fetchTracker.Track(il)
+		r.catchupReplay.registry.Track(il)
 	}
 	r.catchupReplay.historyBackfill.Start(parent.Seq(), parent.Hash(), 7, 0)
 	r.catchupReplay.pruneHistoryBackfill(1000)
-	require.Same(t, parent, r.catchupReplay.fetchTracker.Find(parent.Hash()))
-	require.Nil(t, r.catchupReplay.fetchTracker.Find(older.Hash()))
+	require.Same(t, parent, r.catchupReplay.registry.Find(parent.Hash()))
+	require.Nil(t, r.catchupReplay.registry.Find(older.Hash()))
 	require.EqualValues(t, parent.Seq(), r.catchupReplay.historyBackfill.Next().target.seq)
 }
 
@@ -113,12 +113,12 @@ func TestHistoryBackfillMaxTipKeepsInclusiveBoundary(t *testing.T) {
 	boundary := inbound.NewHistory([32]byte{0x21}, minimum, 7, r.logger)
 	older := inbound.NewHistory([32]byte{0x22}, minimum-1, 7, r.logger)
 	for _, il := range []*inbound.Ledger{boundary, older} {
-		r.catchupReplay.fetchTracker.Track(il)
+		r.catchupReplay.registry.Track(il)
 	}
 	r.catchupReplay.historyBackfill.Start(boundary.Seq(), boundary.Hash(), 7, 0)
 	r.catchupReplay.pruneHistoryBackfill(tip)
-	require.Same(t, boundary, r.catchupReplay.fetchTracker.Find(boundary.Hash()))
-	require.Nil(t, r.catchupReplay.fetchTracker.Find(older.Hash()))
+	require.Same(t, boundary, r.catchupReplay.registry.Find(boundary.Hash()))
+	require.Nil(t, r.catchupReplay.registry.Find(older.Hash()))
 }
 
 func TestHistoryBackfillRestartSkipsCompleteLedgers(t *testing.T) {
@@ -140,11 +140,11 @@ func TestHistoryBackfillLateResultCannotReviveDisabledWork(t *testing.T) {
 	r, svc := f.router, f.svc
 	defer svc.Stop()
 	il := inbound.NewHistory([32]byte{9}, 1, 7, r.logger)
-	r.catchupReplay.fetchTracker.Track(il)
+	r.catchupReplay.registry.Track(il)
 	r.catchupReplay.handleAcquisitionWorkResult(acquisitionWorkResult{ledger: il, yielded: true})
-	require.Nil(t, r.catchupReplay.fetchTracker.Find(il.Hash()))
+	require.Nil(t, r.catchupReplay.registry.Find(il.Hash()))
 	r.catchupReplay.completeInboundLedgerReady(il) // stale completion must not reach Result/ingest
-	require.Nil(t, r.catchupReplay.fetchTracker.Find(il.Hash()))
+	require.Nil(t, r.catchupReplay.registry.Find(il.Hash()))
 }
 
 func TestHistoryBackfillNewestMissingFirst(t *testing.T) {
@@ -157,12 +157,12 @@ func TestHistoryBackfillNewestMissingFirst(t *testing.T) {
 	}
 	trackCatchupPeer(r, 7, 6)
 	old := inbound.NewHistory([32]byte{0xA1}, 4, 7, r.logger)
-	r.catchupReplay.fetchTracker.Track(old)
+	r.catchupReplay.registry.Track(old)
 	newestHash := [32]byte{0xA2}
 	r.catchupReplay.historyBackfill.Start(5, newestHash, 7, 0)
 	r.catchupReplay.armHistoryBackfill()
-	require.Nil(t, r.catchupReplay.fetchTracker.Find(old.Hash()), "newer gap must not wait for an older walk")
-	require.NotNil(t, r.catchupReplay.fetchTracker.Find(newestHash))
+	require.Nil(t, r.catchupReplay.registry.Find(old.Hash()), "newer gap must not wait for an older walk")
+	require.NotNil(t, r.catchupReplay.registry.Find(newestHash))
 	require.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 1)
 	require.EqualValues(t, 5, f.net.calls("RequestLedgerBaseFromPeer")[0].seq)
 
@@ -210,9 +210,9 @@ func TestHistoryBackfillOnlineDeleteRetainsGapsAboveCompleteLedgers(t *testing.T
 	r := newRouterFixture(t, withService(svc), withReplaySupport(), withFloor(floor), withHistory(true, 3, true)).router
 	for router, retained := range map[*Router]bool{r: true, window: false} {
 		il := inbound.NewHistory([32]byte{0x31}, 5, 7, router.logger)
-		router.catchupReplay.fetchTracker.Track(il)
+		router.catchupReplay.registry.Track(il)
 		router.catchupReplay.pruneHistoryBackfill(tip)
-		require.Equal(t, retained, router.catchupReplay.fetchTracker.Find(il.Hash()) == il)
+		require.Equal(t, retained, router.catchupReplay.registry.Find(il.Hash()) == il)
 	}
 }
 

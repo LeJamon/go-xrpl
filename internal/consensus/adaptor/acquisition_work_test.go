@@ -95,7 +95,7 @@ func TestAcquisitionWork_DoesNotBlockRouter(t *testing.T) {
 
 	hash := [32]byte{0xA1}
 	ledger := inbound.New(hash, 42, 7, serveTestLogger())
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
@@ -150,9 +150,9 @@ func TestAcquisitionWork_DropsRetiredResult(t *testing.T) {
 	router := f.router
 	hash := [32]byte{0xB2}
 	old := inbound.New(hash, 50, 7, serveTestLogger())
-	router.catchupReplay.fetchTracker.Track(old)
-	router.catchupReplay.fetchTracker.RemoveWithSnapshot(hash, old.Snapshot(), false)
-	replacement, created := router.catchupReplay.fetchTracker.GetOrCreate(hash, func() *inbound.Ledger {
+	router.catchupReplay.registry.Track(old)
+	router.catchupReplay.registry.RemoveWithSnapshot(hash, old.Snapshot(), false)
+	replacement, created := router.catchupReplay.registry.GetOrCreate(hash, func() *inbound.Ledger {
 		return inbound.New(hash, 50, 8, serveTestLogger())
 	})
 	require.True(t, created)
@@ -291,7 +291,7 @@ func TestHandleAcquisitionWorkResult_TimeoutRequestsPrecedeLocalRefresh(t *testi
 	}
 	router := f.router
 	ledger, _ := newWideWorkLedger(t)
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 
 	result := processAcquisitionWork(t.Context(), ledger, []acquisitionWorkEvent{{
 		kind:  acquisitionWorkTimer,
@@ -450,7 +450,7 @@ func TestHandlePeerConnect_EmitsManifestBeforeAcquisitionTraversalCompletes(t *t
 	}}
 	router.catchupReplay.acquisition = router.acquisition
 	ledger, _ := newWideWorkLedger(t)
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 
 	lane := newAcquisitionWorkLane(1)
 	entered := make(chan struct{})
@@ -535,7 +535,7 @@ func TestHandlePeerConnect_RollsBackAdmissionWhenWorkSubmissionFails(t *testing.
 	router.acquisition = net
 	router.catchupReplay.acquisition = router.acquisition
 	ledger, _ := newWideWorkLedger(t)
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 	router.catchupReplay.acquisitionWork.Store(newAcquisitionWorkLane(1))
 
 	router.handlePeerConnect(22)
@@ -550,7 +550,7 @@ func TestHandlePeerConnect_AdmitsPeerToActiveAcquisition(t *testing.T) {
 	f := newRouterFixture(t)
 	router := f.router
 	ledger, _ := newWideWorkLedger(t)
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 
 	router.handlePeerConnect(22)
 
@@ -745,7 +745,7 @@ func TestAcquisitionWorkResultPromotesResolvedHashOnlyConsensusLedger(t *testing
 
 	sender.acquisitionPeers = []uint64{7}
 	require.NoError(t, router.catchupReplay.requestConsensusLedger(consensus.LedgerID(pivotHeader.Hash)))
-	pivotAcquisition := router.catchupReplay.fetchTracker.Find(pivotHeader.Hash)
+	pivotAcquisition := router.catchupReplay.registry.Find(pivotHeader.Hash)
 	require.NotNil(t, pivotAcquisition)
 	require.True(t, pivotAcquisition.SequenceInitiallyUnknown())
 
@@ -767,13 +767,13 @@ func TestAcquisitionWorkResultPromotesResolvedHashOnlyConsensusLedger(t *testing
 
 	result := <-lane.results()
 	require.Equal(t, pivotHeader.LedgerIndex, pivotAcquisition.Seq())
-	require.False(t, router.catchupReplay.standardReplay.isActive())
+	require.False(t, router.catchupReplay.replay.phase.isActive())
 	router.catchupReplay.handleAcquisitionWorkResult(result)
 
-	require.True(t, router.catchupReplay.standardReplay.isActive())
-	require.Equal(t, pivotHeader.LedgerIndex, router.catchupReplay.standardReplay.pivotSeq)
-	require.Equal(t, pivotHeader.Hash, router.catchupReplay.standardReplay.pivotHash)
-	require.Same(t, pivotAcquisition, router.catchupReplay.fetchTracker.Find(pivotHeader.Hash))
+	require.True(t, router.catchupReplay.replay.phase.isActive())
+	require.Equal(t, pivotHeader.LedgerIndex, router.catchupReplay.replay.pivotSeq)
+	require.Equal(t, pivotHeader.Hash, router.catchupReplay.replay.pivotHash)
+	require.Same(t, pivotAcquisition, router.catchupReplay.registry.Find(pivotHeader.Hash))
 }
 
 func TestProcessAcquisitionWork_DuplicatePartialBaseDoesNotRetry(t *testing.T) {
@@ -822,7 +822,7 @@ func TestSendMissingReplyRequest_UsesPeerLatencyDepth(t *testing.T) {
 func TestAcquisitionWork_PersistenceFailureDoesNotAdoptOrRecordPeerFailure(t *testing.T) {
 	router := newRouterFixture(t, withEngine(&mockEngine{})).router
 	ledger := inbound.New([32]byte{0xB3}, 51, 7, serveTestLogger())
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 
 	router.catchupReplay.handleAcquisitionWorkResult(acquisitionWorkResult{
 		ledger:         ledger,
@@ -830,8 +830,8 @@ func TestAcquisitionWork_PersistenceFailureDoesNotAdoptOrRecordPeerFailure(t *te
 		persistenceErr: errors.New("store failed"),
 	})
 
-	assert.Nil(t, router.catchupReplay.fetchTracker.Find(ledger.Hash()))
-	assert.Empty(t, router.catchupReplay.fetchTracker.Info(),
+	assert.Nil(t, router.catchupReplay.registry.Find(ledger.Hash()))
+	assert.Empty(t, router.catchupReplay.registry.Info(),
 		"a local store failure must not enter the network-failure cooldown")
 }
 
@@ -1073,7 +1073,7 @@ func TestRouter_PendingAcquisitionStillReceivesTimerCheck(t *testing.T) {
 		ledger.RearmTimer(clock)
 	}
 	timerAt := clock.Add(4 * time.Second)
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -1105,7 +1105,7 @@ func TestRouter_PendingAcquisitionStillReceivesTimerCheck(t *testing.T) {
 	require.True(t, result.timerFailure)
 	router.catchupReplay.handleAcquisitionWorkResult(result)
 	require.Equal(t, 7, ledger.Timeouts())
-	require.Nil(t, router.catchupReplay.fetchTracker.Find(ledger.Hash()))
+	require.Nil(t, router.catchupReplay.registry.Find(ledger.Hash()))
 }
 
 func TestAcquisitionWork_FailureControlPreemptsBatchedData(t *testing.T) {
@@ -1308,7 +1308,7 @@ func TestRouterClearFetchInfoCancelsActiveAcquisitionWork(t *testing.T) {
 	defer lane.stop()
 
 	ledger := inbound.New([32]byte{0x91}, 42, 7, serveTestLogger())
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 	require.True(t, lane.submit(ledger, acquisitionWorkEvent{kind: acquisitionWorkLocal}))
 	<-started
 
@@ -1355,7 +1355,7 @@ func TestAcquisitionWork_PendingReservesTimerEvent(t *testing.T) {
 	for i := 1; i <= 6; i++ {
 		require.Equal(t, inbound.TimerEscalate, queued.OnTimer(base.Add(time.Duration(i)*4*time.Second)))
 	}
-	router.catchupReplay.fetchTracker.Track(queued)
+	router.catchupReplay.registry.Track(queued)
 	require.True(t, lane.submit(running, acquisitionWorkEvent{kind: acquisitionWorkLocal}))
 	<-entered
 	require.True(t, lane.submit(queued, acquisitionWorkEvent{kind: acquisitionWorkData}))
@@ -1389,7 +1389,7 @@ func TestAcquisitionWork_UsefulLargeReplyPrecedesTerminalTimerCheck(t *testing.T
 	timerAt := primeAcquisitionForTerminalTimer(t, ledger)
 
 	router := newRouterFixture(t).router
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 	lane := newAcquisitionWorkLane(1)
 	blocker := inbound.New([32]byte{0xB7}, 201, 8, serveTestLogger())
 	blockerEntered := make(chan struct{})
@@ -1446,7 +1446,7 @@ func TestAcquisitionWork_UsefulLargeReplyPrecedesTerminalTimerCheck(t *testing.T
 	router.catchupReplay.handleAcquisitionWorkResult(result)
 	require.Eventually(t, func() bool { return !lane.has(ledger) }, progressTimeout, time.Millisecond)
 
-	assert.Same(t, ledger, router.catchupReplay.fetchTracker.Find(ledger.Hash()))
+	assert.Same(t, ledger, router.catchupReplay.registry.Find(ledger.Hash()))
 	assert.NotEqual(t, inbound.StateFailed, ledger.State())
 	assert.Equal(t, 6, ledger.Timeouts(), "rippled keeps prior timeouts cumulative but does not count a progressing interval")
 	duplicate, err := ledger.GotStateNodesUseful(nodes)
@@ -1579,7 +1579,7 @@ func TestAcquisitionWork_YieldedMissingStateDoesNotCountAsProgress(t *testing.T)
 	timerAt := base.Add(8 * time.Second)
 
 	router := newRouterFixture(t).router
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 	lane := newAcquisitionWorkLane(1)
 	lane.process = func(ctx context.Context, current *inbound.Ledger, events []acquisitionWorkEvent) acquisitionWorkResult {
 		// Force a yield without network output to check that discovery is not useful progress.
@@ -1628,7 +1628,7 @@ func TestRouter_MaintenanceDrainsBufferedReplyBeforeTerminalTimer(t *testing.T) 
 	ledger, replies := newWideWorkLedger(t)
 	timerAt := primeAcquisitionForTerminalTimer(t, ledger)
 	router := newRouterFixture(t).router
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 	inbox := make(chan *peermanagement.InboundMessage, 1)
 	router.SetAcqInbox(inbox)
 	lane := newAcquisitionWorkLane(1)
@@ -1688,7 +1688,7 @@ func TestRouter_MaintenanceDrainsBufferedReplyBeforeTerminalTimer(t *testing.T) 
 	}
 	require.Eventually(t, func() bool { return !lane.has(ledger) }, progressTimeout, time.Millisecond)
 	assert.NotEqual(t, inbound.StateFailed, ledger.State())
-	assert.Same(t, ledger, router.catchupReplay.fetchTracker.Find(ledger.Hash()))
+	assert.Same(t, ledger, router.catchupReplay.registry.Find(ledger.Hash()))
 }
 
 func TestRouter_MaintenanceRunsUnderSustainedAcquisitionInput(t *testing.T) {
@@ -1696,7 +1696,7 @@ func TestRouter_MaintenanceRunsUnderSustainedAcquisitionInput(t *testing.T) {
 	router := f.router
 	ledger := inbound.New([32]byte{0xB9}, 203, 7, serveTestLogger())
 	ledger.RearmTimer(time.Now().Add(-time.Hour))
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 	inbox := make(chan *peermanagement.InboundMessage, 64)
 	router.SetAcqInbox(inbox)
 
@@ -1753,7 +1753,7 @@ func TestAcquisitionWorkLane_RearmsAfterResultHandling(t *testing.T) {
 
 	ledger := inbound.New([32]byte{0xA2}, 43, 7, serveTestLogger())
 	ledger.RearmTimer(time.Now().Add(-time.Hour))
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 	require.True(t, lane.submit(ledger, acquisitionWorkEvent{kind: acquisitionWorkTimer}))
 	result := <-lane.results()
 	router.catchupReplay.handleAcquisitionWorkResult(result)
@@ -1773,7 +1773,7 @@ func TestAcquisitionWorkLane_BaseTimerCheckRearmsAfterRequest(t *testing.T) {
 
 	ledger := inbound.New([32]byte{0xA5}, 46, 7, serveTestLogger())
 	ledger.RearmTimer(time.Now().Add(-time.Hour))
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 	now := time.Now()
 	require.True(t, lane.submit(ledger, acquisitionWorkEvent{kind: acquisitionWorkTimerCheck, at: now}))
 	result := <-lane.results()
@@ -1797,7 +1797,7 @@ func TestAcquisitionWorkLane_UselessDataDoesNotRearmTimer(t *testing.T) {
 	ledger := inbound.New([32]byte{0xA3}, 44, 7, serveTestLogger())
 	old := time.Now().Add(-time.Hour)
 	ledger.RearmTimer(old)
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 	require.True(t, lane.submit(ledger, acquisitionWorkEvent{kind: acquisitionWorkData}))
 	result := <-lane.results()
 	router.catchupReplay.handleAcquisitionWorkResult(result)
@@ -1820,7 +1820,7 @@ func TestAcquisitionWorkLane_UselessLocalWorkDoesNotRearmTimer(t *testing.T) {
 	ledger := inbound.New([32]byte{0xA4}, 45, 7, serveTestLogger())
 	old := time.Now().Add(-time.Hour)
 	ledger.RearmTimer(old)
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 	require.True(t, lane.submit(ledger, acquisitionWorkEvent{kind: acquisitionWorkLocal}))
 	result := <-lane.results()
 	router.catchupReplay.handleAcquisitionWorkResult(result)
@@ -1868,7 +1868,7 @@ func TestAcquisitionWork_SaturationDefersTimer(t *testing.T) {
 	<-entered
 	require.True(t, lane.submit(queued, acquisitionWorkEvent{kind: acquisitionWorkLocal}))
 	require.False(t, lane.canAcceptNew())
-	router.catchupReplay.fetchTracker.Track(waiting)
+	router.catchupReplay.registry.Track(waiting)
 
 	router.catchupReplay.retryInboundLedgerAcquisitions(time.Now().Add(time.Hour))
 	assert.Equal(t, 0, waiting.Timeouts())

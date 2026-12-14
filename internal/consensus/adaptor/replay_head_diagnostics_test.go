@@ -19,24 +19,24 @@ func TestReplayHeadDiagnosticsBoundedAcrossHeadChanges(t *testing.T) {
 	now := time.Now()
 	first := inbound.New([32]byte{1}, 10, 7, logger)
 	second := inbound.New([32]byte{2}, 11, 8, logger)
-	c := &catchupReplayCoordinator{
+	p := &replayPipeline{acquisitionRuntime: &acquisitionRuntime{
 		logger:      logger,
 		acquisition: &fakeNetwork{peerLatency: peerLatencies(map[uint64]time.Duration{7: 20 * time.Millisecond})},
-		standardReplay: standardReplayPipeline{
-			phase: standardReplayPivotReady, anchorSeq: 9,
-			entries: map[uint32]*standardReplayEntry{
-				10: {seq: 10, acquisition: first, requestedAt: now.Add(-time.Second)},
-				11: {seq: 11, acquisition: second, requestedAt: now, readyAt: now.Add(-time.Second)},
-			},
+	}, replaySession: replaySession{
+		phase: syncPivotReady, anchorSeq: 9,
+		entries: map[uint32]*standardReplayEntry{
+			10: {seq: 10, acquisition: first, requestedAt: now.Add(-time.Second)},
+			11: {seq: 11, acquisition: second, requestedAt: now, readyAt: now.Add(-time.Second)},
 		},
+	},
 	}
-	c.recordReplayHeadSend(second, inbound.MissingRequest{PeerID: 8, NodeIDs: make([][]byte, 100)}, time.Second, false)
-	c.recordReplayHeadSend(first, inbound.MissingRequest{PeerID: 7, NodeIDs: make([][]byte, 5), Hedge: true}, time.Millisecond, false)
-	c.recordReplayHeadWork(acquisitionWorkResult{
+	p.recordReplayHeadSend(second, inbound.MissingRequest{PeerID: 8, NodeIDs: make([][]byte, 100)}, time.Second, false)
+	p.recordReplayHeadSend(first, inbound.MissingRequest{PeerID: 7, NodeIDs: make([][]byte, 5), Hedge: true}, time.Millisecond, false)
+	p.recordReplayHeadWork(acquisitionWorkResult{
 		ledger: first, requestWait: inbound.MissingRequestWaitReply,
 		replies: []acquisitionReplyStat{{bytes: 100, queue: 20 * time.Millisecond, process: time.Millisecond}},
 	})
-	c.reportReplayHead(now)
+	p.reportReplayHead(now)
 	var record map[string]any
 	require.NoError(t, json.Unmarshal(bytes.TrimSpace(output.Bytes()), &record))
 	require.Equal(t, float64(10), record["seq"])
@@ -50,11 +50,11 @@ func TestReplayHeadDiagnosticsBoundedAcrossHeadChanges(t *testing.T) {
 	require.Equal(t, float64(1), record["ready_blocked"])
 	require.Equal(t, float64(time.Second), record["ready_wait_max"])
 	output.Reset()
-	c.standardReplay.anchorSeq = 10
-	c.recordReplayHeadSend(second, inbound.MissingRequest{PeerID: 8, NodeIDs: make([][]byte, 3)}, time.Millisecond, true)
-	c.reportReplayHead(now.Add(time.Second))
+	p.anchorSeq = 10
+	p.recordReplayHeadSend(second, inbound.MissingRequest{PeerID: 8, NodeIDs: make([][]byte, 3)}, time.Millisecond, true)
+	p.reportReplayHead(now.Add(time.Second))
 	require.Empty(t, output.String(), "head changes must not bypass the log rate limit")
-	c.reportReplayHead(now.Add(replayHeadDiagnosticInterval))
+	p.reportReplayHead(now.Add(replayHeadDiagnosticInterval))
 	require.NoError(t, json.Unmarshal(bytes.TrimSpace(output.Bytes()), &record))
 	require.Equal(t, float64(11), record["seq"])
 	require.Equal(t, float64(1), record["leased_requests"])
@@ -62,10 +62,10 @@ func TestReplayHeadDiagnosticsBoundedAcrossHeadChanges(t *testing.T) {
 	require.Equal(t, float64(0), record["reply_payload_bytes"])
 	require.Equal(t, float64(0), record["hedge_requests"])
 	output.Reset()
-	c.standardReplay.phase = standardReplayComplete
-	c.reportReplayHead(now.Add(2 * replayHeadDiagnosticInterval))
+	p.phase = syncComplete
+	p.reportReplayHead(now.Add(2 * replayHeadDiagnosticInterval))
 	require.Empty(t, output.String())
-	require.Nil(t, c.replayHeadDiagnostics.ledger)
+	require.Nil(t, p.replayHeadDiagnostics.ledger)
 }
 
 func TestAcquisitionReplyDiagnosticsDoNotCountResumedFrameTwice(t *testing.T) {

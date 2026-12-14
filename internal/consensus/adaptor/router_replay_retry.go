@@ -1,6 +1,18 @@
 package adaptor
 
-import "time"
+import (
+	"slices"
+	"time"
+)
+
+type replayAvailability uint8
+
+const (
+	availabilityNone replayAvailability = iota
+	availabilityPending
+	availabilityRetrying
+	availabilityExhausted
+)
 
 type standardReplayFailureClass uint8
 
@@ -32,45 +44,42 @@ const (
 	standardReplayAvailabilityRetryExhausted
 )
 
-func (c *catchupReplayCoordinator) standardReplayHasAvailabilityBlockLocked() bool {
-	if !c.standardReplay.isActive() || c.standardReplay.replacement != nil {
+func (p *replayPipeline) hasAvailabilityBlockLocked() bool {
+	if !p.phase.isActive() || p.replacement != nil {
 		return false
 	}
-	entry := c.standardReplay.entries[c.standardReplay.anchorSeq+1]
-	return entry != nil && entry.failureClass == standardReplayFailureAvailability &&
-		(entry.availabilityPending || entry.availabilityRetrying || entry.availabilityExhausted)
+	entry := p.entries[p.anchorSeq+1]
+	return entry != nil && entry.failureClass == standardReplayFailureAvailability && entry.availability != availabilityNone
 }
 
-func (c *catchupReplayCoordinator) standardReplayAvailabilityHeadLocked() *standardReplayEntry {
-	if !c.standardReplay.isActive() || !c.standardReplay.isPivotReady() {
+func (r *acquisitionRecovery) availabilityHeadLocked() *standardReplayEntry {
+	if !r.replay.phase.canReplay() {
 		return nil
 	}
-	entry := c.standardReplay.entries[c.standardReplay.anchorSeq+1]
-	if entry == nil || entry.generation != c.standardReplay.generation ||
-		entry.seq != c.standardReplay.anchorSeq+1 || entry.acquisition != nil ||
-		!entry.availabilityPending || entry.availabilityRetrying || entry.availabilityExhausted ||
+	entry := r.replay.entries[r.replay.anchorSeq+1]
+	if entry == nil || entry.generation != r.replay.generation ||
+		entry.seq != r.replay.anchorSeq+1 || entry.acquisition != nil ||
+		entry.availability != availabilityPending ||
 		!entry.readyAt.IsZero() {
 		return nil
 	}
 	return entry
 }
 
-func (c *catchupReplayCoordinator) retryStandardReplayAvailability(now time.Time) standardReplayAvailabilityRetryResult {
-	if c.stoppedForShutdown() {
+func (r *acquisitionRecovery) retryAvailability(now time.Time) standardReplayAvailabilityRetryResult {
+	if r.stoppedForShutdown() {
 		return standardReplayAvailabilityRetryNone
 	}
-	c.acquisitionMu.Lock()
-	entry := c.standardReplayAvailabilityHeadLocked()
+	r.acquisitionMu.Lock()
+	entry := r.availabilityHeadLocked()
 	if entry == nil {
-		c.acquisitionMu.Unlock()
+		r.acquisitionMu.Unlock()
 		return standardReplayAvailabilityRetryNone
 	}
 	if entry.availabilityRetries >= standardReplayAvailabilityRetryLimit {
-		entry.availabilityPending = false
-		entry.availabilityRetrying = false
-		entry.availabilityExhausted = true
+		entry.availability = availabilityExhausted
 		entry.availabilityNextRetryAt = time.Time{}
-		c.acquisitionMu.Unlock()
+		r.acquisitionMu.Unlock()
 		return standardReplayAvailabilityRetryExhausted
 	}
 	if entry.availabilityDeadlineAt.IsZero() {
@@ -78,32 +87,30 @@ func (c *catchupReplayCoordinator) retryStandardReplayAvailability(now time.Time
 		entry.availabilityNextRetryAt = now.Add(standardReplayAvailabilityRetryDelays[entry.availabilityRetries])
 	}
 	if !entry.availabilityNextRetryAt.IsZero() && now.Before(entry.availabilityNextRetryAt) {
-		c.acquisitionMu.Unlock()
+		r.acquisitionMu.Unlock()
 		return standardReplayAvailabilityRetryWaiting
 	}
 	if !entry.availabilityDeadlineAt.IsZero() && !now.Before(entry.availabilityDeadlineAt) {
-		entry.availabilityPending = false
-		entry.availabilityRetrying = false
-		entry.availabilityExhausted = true
+		entry.availability = availabilityExhausted
 		entry.availabilityNextRetryAt = time.Time{}
-		c.acquisitionMu.Unlock()
+		r.acquisitionMu.Unlock()
 		return standardReplayAvailabilityRetryExhausted
 	}
-	if c.acquisition == nil {
-		c.acquisitionMu.Unlock()
+	if r.acquisition == nil {
+		r.acquisitionMu.Unlock()
 		return standardReplayAvailabilityRetryWaiting
 	}
 
 	tried := append([]uint64(nil), entry.availabilityTriedPeers...)
 	var peerID uint64
-	for _, candidate := range c.acquisition.SelectLedgerPeers(entry.hash, entry.seq, tried, 1) {
-		if candidate != 0 && !standardReplayContainsPeer(tried, candidate) {
+	for _, candidate := range r.acquisition.SelectLedgerPeers(entry.hash, entry.seq, tried, 1) {
+		if candidate != 0 && !slices.Contains(tried, candidate) {
 			peerID = candidate
 			break
 		}
 	}
 	if peerID == 0 {
-		for _, candidate := range c.acquisition.SelectLedgerPeers(entry.hash, entry.seq, nil, 1) {
+		for _, candidate := range r.acquisition.SelectLedgerPeers(entry.hash, entry.seq, nil, 1) {
 			if candidate != 0 {
 				peerID = candidate
 				break
@@ -111,53 +118,51 @@ func (c *catchupReplayCoordinator) retryStandardReplayAvailability(now time.Time
 		}
 	}
 	if peerID == 0 {
-		c.acquisitionMu.Unlock()
+		r.acquisitionMu.Unlock()
 		return standardReplayAvailabilityRetryWaiting
 	}
 
-	il, _ := c.startLedgerReplayAcquisitionLegacyLocked(entry.seq, entry.hash, peerID)
+	il, _ := r.admission.startTransactionOnlyLocked(entry.seq, entry.hash, peerID)
 	if il == nil || !il.TransactionOnly() {
-		c.unlockAcquisition()
+		r.unlockAcquisition()
 		return standardReplayAvailabilityRetryWaiting
 	}
 	entry.acquisition = il
 	entry.peerID = peerID
 	entry.requestedAt = now
-	entry.availabilityPending = false
-	entry.availabilityRetrying = true
+	entry.availability = availabilityRetrying
 	entry.availabilityRetries++
 	entry.availabilityNextRetryAt = time.Time{}
 	entry.availabilityTriedPeers = appendUniquePeers(entry.availabilityTriedPeers, il.Peers()...)
 	entry.availabilityTriedPeers = appendUniquePeer(entry.availabilityTriedPeers, peerID)
-	c.logger.Debug("retrying unavailable replay head", "generation", entry.generation,
-		"anchor_seq", c.standardReplay.anchorSeq, "seq", entry.seq, "peer", peerID,
-		"attempt", entry.availabilityRetries, "retained_entries", len(c.standardReplay.entries))
-	c.unlockAcquisition()
+	r.logger.Debug("retrying unavailable replay head", "generation", entry.generation,
+		"anchor_seq", r.replay.anchorSeq, "seq", entry.seq, "peer", peerID,
+		"attempt", entry.availabilityRetries, "retained_entries", len(r.replay.entries))
+	r.unlockAcquisition()
 	return standardReplayAvailabilityRetryStarted
 }
 
-func (c *catchupReplayCoordinator) standardReplayAvailabilityExhaustedState() (uint64, uint32, [32]byte, uint64, bool) {
-	c.acquisitionMu.Lock()
-	defer c.acquisitionMu.Unlock()
-	if !c.standardReplay.isActive() || !c.standardReplay.isPivotReady() {
+func (r *acquisitionRecovery) exhaustedHead() (uint64, uint32, [32]byte, uint64, bool) {
+	r.acquisitionMu.Lock()
+	defer r.acquisitionMu.Unlock()
+	if !r.replay.phase.canReplay() {
 		return 0, 0, [32]byte{}, 0, false
 	}
-	entry := c.standardReplay.entries[c.standardReplay.anchorSeq+1]
-	if entry == nil || entry.generation != c.standardReplay.generation ||
-		entry.seq != c.standardReplay.anchorSeq+1 || entry.failureClass != standardReplayFailureAvailability ||
-		!entry.availabilityExhausted || entry.acquisition != nil {
+	entry := r.replay.entries[r.replay.anchorSeq+1]
+	if entry == nil || entry.generation != r.replay.generation ||
+		entry.seq != r.replay.anchorSeq+1 || entry.failureClass != standardReplayFailureAvailability ||
+		entry.availability != availabilityExhausted || entry.acquisition != nil {
 		return 0, 0, [32]byte{}, 0, false
 	}
 	return entry.generation, entry.seq, entry.hash, entry.peerID, true
 }
 
-func (c *catchupReplayCoordinator) standardReplayAvailabilityRetryActiveLocked(now time.Time) bool {
-	if !c.standardReplay.isActive() {
+func (r *acquisitionRecovery) availabilityRetryActiveLocked(now time.Time) bool {
+	if !r.replay.phase.isActive() {
 		return false
 	}
-	entry := c.standardReplay.entries[c.standardReplay.anchorSeq+1]
-	if entry == nil || entry.failureClass != standardReplayFailureAvailability || entry.availabilityExhausted ||
-		(!entry.availabilityPending && !entry.availabilityRetrying) {
+	entry := r.replay.entries[r.replay.anchorSeq+1]
+	if entry == nil || entry.failureClass != standardReplayFailureAvailability || (entry.availability != availabilityPending && entry.availability != availabilityRetrying) {
 		return false
 	}
 	return !entry.availabilityDeadlineAt.IsZero() && now.Before(entry.availabilityDeadlineAt)
@@ -170,11 +175,10 @@ func appendUniquePeers(peers []uint64, additions ...uint64) []uint64 {
 	return peers
 }
 
-func standardReplayContainsPeer(peers []uint64, peerID uint64) bool {
-	for _, existing := range peers {
-		if existing == peerID {
-			return true
-		}
-	}
-	return false
+func (e *standardReplayEntry) resetAvailability() {
+	e.availability = availabilityNone
+	e.availabilityRetries = 0
+	e.availabilityNextRetryAt = time.Time{}
+	e.availabilityDeadlineAt = time.Time{}
+	e.availabilityTriedPeers = nil
 }

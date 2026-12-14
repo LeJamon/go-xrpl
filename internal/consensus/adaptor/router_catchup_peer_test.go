@@ -97,7 +97,7 @@ func TestRouter_QueuesDisconnectCleanupOffOverlayLoop(t *testing.T) {
 	targetSeq := svc.GetClosedLedgerIndex() + 40
 	targetHash := [32]byte{0xCE}
 	il := inbound.New(targetHash, targetSeq, 1, serveTestLogger())
-	r.catchupReplay.fetchTracker.Track(il)
+	r.catchupReplay.registry.Track(il)
 	for peerID := peermanagement.PeerID(1); peerID <= 128; peerID++ {
 		trackCatchupPeer(r, peerID, targetSeq)
 	}
@@ -147,7 +147,7 @@ func TestRouter_CatchupRevalidatesPeerHint(t *testing.T) {
 	r.catchupReplay.ensureCatchupAcquisition(targetSeq, targetHash, 1)
 
 	require.Equal(t, []netCall{{method: "RequestLedgerBaseFromPeer", peer: 2, hash: targetHash, seq: targetSeq}}, f.net.calls("RequestLedgerBaseFromPeer"))
-	il := r.catchupReplay.fetchTracker.Find(targetHash)
+	il := r.catchupReplay.registry.Find(targetHash)
 	require.NotNil(t, il)
 	assert.Equal(t, []uint64{2}, il.Peers())
 	target := r.catchupReplay.view.Target()
@@ -181,7 +181,7 @@ func TestRouter_CatchupDisconnectErrorRetargetsImmediately(t *testing.T) {
 			require.Len(t, calls, 2)
 			assert.Equal(t, uint64(1), calls[0].peer)
 			assert.Equal(t, uint64(2), calls[1].peer)
-			il := r.catchupReplay.fetchTracker.Find(targetHash)
+			il := r.catchupReplay.registry.Find(targetHash)
 			require.NotNil(t, il)
 			assert.Equal(t, []uint64{2}, il.Peers())
 			_, stale := r.catchupReplay.view.peer(1)
@@ -206,8 +206,8 @@ func TestRouter_AdmissionDisconnectRunsOutsideAcquisitionLock(t *testing.T) {
 			trackCatchupPeer(f.router, 1, seq, hash)
 			trackCatchupPeer(f.router, 2, seq, hash)
 			if tc.rearm {
-				require.True(t, c.beginFrozenPivotRecovery(seq, hash, 1))
-				require.True(t, c.fetchTracker.DiscardExpected(c.fetchTracker.Find(hash)))
+				require.True(t, c.recovery.beginFrozenPivotRecovery(seq, hash, 1))
+				require.True(t, c.registry.DiscardExpected(c.registry.Find(hash)))
 				f.net.reset()
 			}
 			failBaseRequests(f.net, map[uint64]error{1: peermanagement.ErrPeerNotFound})
@@ -226,7 +226,7 @@ func TestRouter_AdmissionDisconnectRunsOutsideAcquisitionLock(t *testing.T) {
 			}
 
 			if tc.rearm {
-				require.True(t, c.rebootstrapFrozenPivotIfStalled(time.Now()))
+				require.True(t, c.recovery.rebootstrapFrozenPivotIfStalled(time.Now()))
 			} else {
 				c.ensureCatchupAcquisition(seq, hash, 1)
 			}
@@ -257,8 +257,8 @@ func TestRouter_ReplayAdmissionSkipsPeersAwaitingDisconnect(t *testing.T) {
 	}
 
 	c.acquisitionMu.Lock()
-	first, _ := c.startLedgerReplayAcquisitionLegacyLocked(seq, firstHash, 1)
-	second, _ := c.startLedgerReplayAcquisitionLegacyLocked(seq+1, secondHash, 1)
+	first, _ := c.admission.startTransactionOnlyLocked(seq, firstHash, 1)
+	second, _ := c.admission.startTransactionOnlyLocked(seq+1, secondHash, 1)
 	c.unlockAcquisition()
 
 	assert.Equal(t, []netCall{
@@ -287,7 +287,7 @@ func TestRouter_LegacyAcquisitionSeedsFivePeers(t *testing.T) {
 	assert.ElementsMatch(t, []uint64{7, 8, 9, 10, 11}, []uint64{
 		calls[0].peer, calls[1].peer, calls[2].peer, calls[3].peer, calls[4].peer,
 	})
-	il := r.catchupReplay.fetchTracker.Find(targetHash)
+	il := r.catchupReplay.registry.Find(targetHash)
 	require.NotNil(t, il)
 	assert.ElementsMatch(t, []uint64{7, 8, 9, 10, 11}, il.Peers())
 }
@@ -299,7 +299,7 @@ func TestRouter_LegacyAcquisitionBroadensOnEachNoProgressInterval(t *testing.T) 
 	targetHash := [32]byte{0xE4}
 	f.net.selectLedgerPeers = ledgerPeers(8, 9, 10, 11)
 	r.catchupReplay.startLedgerAcquisitionLegacy(targetSeq, targetHash, 7)
-	il := r.catchupReplay.fetchTracker.Find(targetHash)
+	il := r.catchupReplay.registry.Find(targetHash)
 	require.NotNil(t, il)
 	require.Len(t, il.Peers(), acquisitionPeerStart)
 
@@ -325,7 +325,7 @@ func TestRouter_LegacyAcquisitionKeepsSuccessfulPeers(t *testing.T) {
 	r.catchupReplay.startLedgerAcquisitionLegacy(targetSeq, targetHash, 7)
 
 	require.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), acquisitionPeerStart)
-	il := r.catchupReplay.fetchTracker.Find(targetHash)
+	il := r.catchupReplay.registry.Find(targetHash)
 	require.NotNil(t, il)
 	assert.ElementsMatch(t, []uint64{7, 9, 11}, il.Peers())
 }
@@ -347,7 +347,7 @@ func TestRouter_LegacyAcquisitionWaitsWhenEveryPeerDisconnects(t *testing.T) {
 	r.catchupReplay.startLedgerAcquisitionLegacy(targetSeq, targetHash, 7)
 
 	require.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), acquisitionPeerStart)
-	il := r.catchupReplay.fetchTracker.Find(targetHash)
+	il := r.catchupReplay.registry.Find(targetHash)
 	require.NotNil(t, il)
 	assert.Empty(t, il.Peers())
 }
@@ -365,7 +365,7 @@ func TestRouter_CatchupWaitsWithoutConnectedPeers(t *testing.T) {
 
 	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 	assert.Empty(t, f.net.calls("RequestReplayDelta"))
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(targetHash))
+	assert.Nil(t, r.catchupReplay.registry.Find(targetHash))
 }
 
 func TestRouter_CatchupPeerNotFoundWaitsWithoutReplacement(t *testing.T) {
@@ -378,7 +378,7 @@ func TestRouter_CatchupPeerNotFoundWaitsWithoutReplacement(t *testing.T) {
 	failBaseRequests(f.net, map[uint64]error{1: peermanagement.ErrPeerNotFound})
 
 	r.catchupReplay.ensureCatchupAcquisition(targetSeq, targetHash, 1)
-	il := r.catchupReplay.fetchTracker.Find(targetHash)
+	il := r.catchupReplay.registry.Find(targetHash)
 	require.NotNil(t, il)
 	assert.Empty(t, il.Peers())
 	for range 20 {
@@ -395,7 +395,7 @@ func TestRouter_DisconnectRemovesPeerFromActiveAcquisitions(t *testing.T) {
 	for peerID := uint64(2); peerID <= 8; peerID++ {
 		require.True(t, il.AddPeer(peerID))
 	}
-	r.catchupReplay.fetchTracker.Track(il)
+	r.catchupReplay.registry.Track(il)
 
 	r.HandlePeerDisconnect(1)
 
@@ -416,7 +416,7 @@ func TestRouter_HistoryPeerNotFoundDoesNotHotLoop(t *testing.T) {
 	}
 
 	require.Len(t, sender.calls("RequestLedgerBaseFromPeer"), 1)
-	il := r.catchupReplay.fetchTracker.Find(targetHash)
+	il := r.catchupReplay.registry.Find(targetHash)
 	require.NotNil(t, il)
 	assert.Empty(t, il.Peers())
 	assert.Zero(t, r.catchupReplay.historyBackfill.Next().target.peerID)
@@ -448,7 +448,7 @@ func TestRouter_GenericAcquisitionRetargetsDisconnectedPeer(t *testing.T) {
 			require.Len(t, calls, 2)
 			assert.Equal(t, uint64(1), calls[0].peer)
 			assert.Equal(t, uint64(2), calls[1].peer)
-			il := r.catchupReplay.fetchTracker.Find(targetHash)
+			il := r.catchupReplay.registry.Find(targetHash)
 			require.NotNil(t, il)
 			assert.Equal(t, inbound.ReasonGeneric, il.Reason())
 			assert.Equal(t, []uint64{2}, il.Peers())
@@ -468,7 +468,7 @@ func TestRouter_GenericAcquisitionWaitsForReplacementPeer(t *testing.T) {
 	snap, started, _ := r.RequestLedger(targetHash, targetSeq)
 	require.True(t, started)
 	require.NotNil(t, snap)
-	il := r.catchupReplay.fetchTracker.Find(targetHash)
+	il := r.catchupReplay.registry.Find(targetHash)
 	require.NotNil(t, il)
 	assert.Empty(t, il.Peers())
 	require.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 1)
@@ -528,7 +528,7 @@ func TestRouter_CatchupBaseRequestFailureUsesInboundRetryTimer(t *testing.T) {
 	f.net.requestLedgerBaseFromPeer = func(uint64, [32]byte, uint32, bool) error { return sendErr }
 
 	r.catchupReplay.ensureCatchupAcquisition(targetSeq, targetHash, 7)
-	il := r.catchupReplay.fetchTracker.Find(targetHash)
+	il := r.catchupReplay.registry.Find(targetHash)
 	require.NotNil(t, il)
 	require.Equal(t, inbound.StateWantBase, il.State())
 
@@ -552,10 +552,10 @@ func TestRouter_CatchupBaseRequestFailureUsesInboundRetryTimer(t *testing.T) {
 	require.Equal(t, inbound.TimerFailed, il.OnTimer(now))
 	r.catchupReplay.failInboundAcquisition(il)
 	require.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 7)
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(targetHash))
+	assert.Nil(t, r.catchupReplay.registry.Find(targetHash))
 	seq := r.catchupReplay.view.Target().seq
 	assert.Equal(t, targetSeq, seq)
-	assert.True(t, r.catchupReplay.catchupRetryBlocked(targetHash, time.Now()))
+	assert.True(t, r.catchupReplay.admission.catchupRetryBlocked(targetHash, time.Now()))
 
 	for range 20 {
 		r.maintenanceTick()
@@ -569,13 +569,13 @@ func TestRouter_CatchupBaseRequestFailureUsesInboundRetryTimer(t *testing.T) {
 	assert.Zero(t, r.catchupReplay.catchupInFlight())
 
 	r.catchupReplay.acquisitionMu.Lock()
-	r.catchupReplay.catchupFailures[targetHash] = time.Now().Add(-time.Second)
+	r.catchupReplay.admission.catchupFailures[targetHash] = time.Now().Add(-time.Second)
 	r.catchupReplay.acquisitionMu.Unlock()
 	r.catchupReplay.ensureCatchupAcquisition(targetSeq, targetHash, 8)
 	calls := f.net.calls("RequestLedgerBaseFromPeer")
 	require.Len(t, calls, 8)
 	assert.Equal(t, uint64(8), calls[7].peer)
-	assert.False(t, r.catchupReplay.catchupRetryBlocked(targetHash, time.Now()))
+	assert.False(t, r.catchupReplay.admission.catchupRetryBlocked(targetHash, time.Now()))
 	assert.Equal(t, 1, r.catchupReplay.catchupInFlight())
 }
 
@@ -605,7 +605,7 @@ func TestRouter_CatchupFailureCooldownAppliesToDirectAcquisition(t *testing.T) {
 	f := newRouterFixture(t, withReplaySupport())
 	r := f.router
 	targetHash := [32]byte{0xD5}
-	r.catchupReplay.markFailedCatchupAcquisition(targetHash)
+	r.catchupReplay.admission.markFailedCatchupAcquisition(targetHash)
 
 	r.catchupReplay.startLedgerAcquisition(99999, targetHash, 7)
 

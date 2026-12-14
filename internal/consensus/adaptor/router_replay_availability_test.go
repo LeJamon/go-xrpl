@@ -12,28 +12,17 @@ import (
 
 func sendReplayAvailabilityResponse(t *testing.T, r *Router, peerID uint64, hash [32]byte, reply message.ReplyError) {
 	t.Helper()
-	payload, err := message.Encode(&message.ReplayDeltaResponse{
-		LedgerHash: hash[:],
-		Error:      reply,
-	})
-	require.NoError(t, err)
-	r.handleMessage(&peermanagement.InboundMessage{
-		PeerID:  peermanagement.PeerID(peerID),
-		Type:    message.TypeReplayDeltaResponse,
-		Payload: payload,
-	})
+	deliverReplayDelta(t, r, peermanagement.PeerID(peerID), &message.ReplayDeltaResponse{LedgerHash: hash[:], Error: reply})
 }
 
 func TestRouter_ReplayDeltaAvailabilityRetriesSuitablePeer(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	parent := f.svc.GetClosedLedger()
-	require.NotNil(t, parent)
+	f, parent := newReplayParent(t)
 
 	f.net.selectLedgerPeers = ledgerPeers(8)
 
 	target := [32]byte{0xA1}
 	seq := parent.Sequence() + 1
-	require.NoError(t, f.router.catchupReplay.startReplayDeltaAcquisition(seq, target, 7, parent))
+	require.NoError(t, f.router.catchupReplay.admission.startReplayDeltaAcquisition(seq, target, 7, parent))
 	sendReplayAvailabilityResponse(t, f.router, 7, target, message.ReplyErrorNoLedger)
 
 	assert.Equal(t, []netCall{
@@ -41,9 +30,9 @@ func TestRouter_ReplayDeltaAvailabilityRetriesSuitablePeer(t *testing.T) {
 		replayDeltaRequest(8, target),
 	}, f.net.calls("RequestReplayDelta"))
 	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"), "a suitable replay peer should be retried before standard replay")
-	assert.True(t, f.router.catchupReplay.replayer.Has(target), "the alternative peer should own the replay acquisition")
+	assert.True(t, f.router.catchupReplay.registry.deltas.Has(target), "the alternative peer should own the replay acquisition")
 	f.router.catchupReplay.acquisitionMu.Lock()
-	_, retained := f.router.catchupReplay.replayAvailabilityRetries[target]
+	_, retained := f.router.catchupReplay.recovery.replayAvailabilityRetries[target]
 	f.router.catchupReplay.acquisitionMu.Unlock()
 	assert.True(t, retained, "bounded retry state should survive while the alternative is in flight")
 	metrics := f.router.FastSyncMetrics()
@@ -52,25 +41,23 @@ func TestRouter_ReplayDeltaAvailabilityRetriesSuitablePeer(t *testing.T) {
 	assert.Zero(t, metrics.ReplayDeltaNoNode)
 	assert.Equal(t, uint64(1), metrics.ReplayDeltaAvailabilityFallbacks)
 
-	f.router.catchupReplay.replayer.Abandon(target)
-	f.router.catchupReplay.expireReplayAvailabilityRetries()
+	f.router.catchupReplay.registry.deltas.Abandon(target)
+	f.router.catchupReplay.recovery.expireReplayAvailabilityRetries()
 	f.router.catchupReplay.acquisitionMu.Lock()
-	_, retained = f.router.catchupReplay.replayAvailabilityRetries[target]
+	_, retained = f.router.catchupReplay.recovery.replayAvailabilityRetries[target]
 	f.router.catchupReplay.acquisitionMu.Unlock()
 	assert.False(t, retained, "retry state should be reaped after the replay is abandoned")
 }
 
 func TestRouter_ReplayDeltaAvailabilitySkipsPeerWithoutReplaySupport(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	parent := f.svc.GetClosedLedger()
-	require.NotNil(t, parent)
+	f, parent := newReplayParent(t)
 
 	f.net.selectLedgerPeers = ledgerPeers(8, 9)
 	f.net.peerSupportsReplay = func(peer uint64) bool { return peer != 8 }
 
 	target := [32]byte{0xA5}
 	seq := parent.Sequence() + 1
-	require.NoError(t, f.router.catchupReplay.startReplayDeltaAcquisition(seq, target, 7, parent))
+	require.NoError(t, f.router.catchupReplay.admission.startReplayDeltaAcquisition(seq, target, 7, parent))
 	sendReplayAvailabilityResponse(t, f.router, 7, target, message.ReplyErrorNoLedger)
 
 	assert.Equal(t, []netCall{
@@ -88,7 +75,7 @@ func TestRouter_ReplayDeltaAvailabilityIgnoresDelayedPriorPeer(t *testing.T) {
 	resp, target, seq := buildEmptyClosedSuccessorResponse(t, svc)
 
 	f.net.selectLedgerPeers = ledgerPeers(8)
-	require.NoError(t, f.router.catchupReplay.startReplayDeltaAcquisition(seq, target, 7, parent))
+	require.NoError(t, f.router.catchupReplay.admission.startReplayDeltaAcquisition(seq, target, 7, parent))
 	sendReplayAvailabilityResponse(t, f.router, 7, target, message.ReplyErrorNoLedger)
 
 	assert.Equal(t, []netCall{
@@ -103,7 +90,7 @@ func TestRouter_ReplayDeltaAvailabilityIgnoresDelayedPriorPeer(t *testing.T) {
 		replayDeltaRequest(7, target),
 		replayDeltaRequest(8, target),
 	}, f.net.calls("RequestReplayDelta"))
-	assert.True(t, f.router.catchupReplay.replayer.Has(target))
+	assert.True(t, f.router.catchupReplay.registry.deltas.Has(target))
 	charges := []netCall{
 		{method: "IncPeerBadData", peer: 7, reason: "replay-delta-verify"},
 		{method: "IncPeerBadData", peer: 7, reason: "replay-delta-verify"},
@@ -115,15 +102,9 @@ func TestRouter_ReplayDeltaAvailabilityIgnoresDelayedPriorPeer(t *testing.T) {
 	assert.Zero(t, metrics.ReplayDeltaNoNode, "delayed availability response from old peer is not a matched fallback")
 	assert.Equal(t, uint64(1), metrics.ReplayDeltaAvailabilityFallbacks)
 
-	payload, err := message.Encode(resp)
-	require.NoError(t, err)
-	f.router.handleMessage(&peermanagement.InboundMessage{
-		PeerID:  8,
-		Type:    message.TypeReplayDeltaResponse,
-		Payload: payload,
-	})
+	deliverReplayDelta(t, f.router, 8, resp)
 
-	assert.Zero(t, f.router.catchupReplay.replayer.Count(), "the replacement peer's valid response must remain usable")
+	assert.Zero(t, f.router.catchupReplay.registry.deltas.Count(), "the replacement peer's valid response must remain usable")
 	stored, err := svc.GetLedgerByHash(target)
 	require.NoError(t, err)
 	assert.NotNil(t, stored)
@@ -137,22 +118,18 @@ func TestRouter_ReplayDeltaAvailabilityIgnoresRotatedPeer(t *testing.T) {
 			svc := f.svc
 			parent := svc.GetClosedLedger()
 			resp, target, seq := buildEmptyClosedSuccessorResponse(t, svc)
-			require.NoError(t, f.router.catchupReplay.startReplayDeltaAcquisition(seq, target, 7, parent))
-			rd := f.router.catchupReplay.replayer.Find(target)
+			require.NoError(t, f.router.catchupReplay.admission.startReplayDeltaAcquisition(seq, target, 7, parent))
+			rd := f.router.catchupReplay.registry.deltas.Find(target)
 			rd.NoteSubTaskRetry(8)
 			state := rd.State()
 			sendReplayAvailabilityResponse(t, f.router, 7, target, message.ReplyErrorNoLedger)
 			sendReplayAvailabilityResponse(t, f.router, 7, target, message.ReplyErrorNoNode)
-			require.Same(t, rd, f.router.catchupReplay.replayer.Find(target))
+			require.Same(t, rd, f.router.catchupReplay.registry.deltas.Find(target))
 			assert.Equal(t, state, rd.State())
 			assert.Zero(t, f.router.FastSyncMetrics().ReplayDeltaAvailabilityFallbacks)
 			assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
-			payload, err := message.Encode(resp)
-			require.NoError(t, err)
-			f.router.handleMessage(&peermanagement.InboundMessage{
-				PeerID: peermanagement.PeerID(validPeer), Type: message.TypeReplayDeltaResponse, Payload: payload,
-			})
-			assert.Zero(t, f.router.catchupReplay.replayer.Count())
+			deliverReplayDelta(t, f.router, peermanagement.PeerID(validPeer), resp)
+			assert.Zero(t, f.router.catchupReplay.registry.deltas.Count())
 			stored, err := svc.GetLedgerByHash(target)
 			require.NoError(t, err)
 			require.NotNil(t, stored)
@@ -162,15 +139,13 @@ func TestRouter_ReplayDeltaAvailabilityIgnoresRotatedPeer(t *testing.T) {
 }
 
 func TestRouter_ReplayDeltaAvailabilityFallsBackToTransactionReplayAfterBound(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	parent := f.svc.GetClosedLedger()
-	require.NotNil(t, parent)
+	f, parent := newReplayParent(t)
 
 	f.net.selectLedgerPeers = ledgerPeers(8, 9, 10, 11)
 
 	target := [32]byte{0xA2}
 	seq := parent.Sequence() + 1
-	require.NoError(t, f.router.catchupReplay.startReplayDeltaAcquisition(seq, target, 7, parent))
+	require.NoError(t, f.router.catchupReplay.admission.startReplayDeltaAcquisition(seq, target, 7, parent))
 	for _, peerID := range []uint64{7, 8, 9, 10} {
 		sendReplayAvailabilityResponse(t, f.router, peerID, target, message.ReplyErrorNoNode)
 	}
@@ -187,12 +162,12 @@ func TestRouter_ReplayDeltaAvailabilityFallsBackToTransactionReplayAfterBound(t 
 		assert.Equal(t, target, call.hash)
 		assert.Equal(t, seq, call.seq)
 	}
-	il := f.router.catchupReplay.fetchTracker.Find(target)
+	il := f.router.catchupReplay.registry.Find(target)
 	require.NotNil(t, il)
 	assert.True(t, il.TransactionOnly(), "a verified parent permits tx-only replay")
-	assert.Zero(t, f.router.catchupReplay.replayer.Count())
+	assert.Zero(t, f.router.catchupReplay.registry.deltas.Count())
 	f.router.catchupReplay.acquisitionMu.Lock()
-	_, retained := f.router.catchupReplay.replayAvailabilityRetries[target]
+	_, retained := f.router.catchupReplay.recovery.replayAvailabilityRetries[target]
 	f.router.catchupReplay.acquisitionMu.Unlock()
 	assert.False(t, retained, "retry state must be cleared after bounded fallback")
 	metrics := f.router.FastSyncMetrics()
@@ -203,17 +178,15 @@ func TestRouter_ReplayDeltaAvailabilityFallsBackToTransactionReplayAfterBound(t 
 }
 
 func TestRouter_ReplayDeltaAvailabilityExpiredBudgetDoesNotRestart(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	parent := f.svc.GetClosedLedger()
-	require.NotNil(t, parent)
+	f, parent := newReplayParent(t)
 
 	f.net.selectLedgerPeers = ledgerPeers(8)
 
 	target := [32]byte{0xA4}
 	seq := parent.Sequence() + 1
-	require.NoError(t, f.router.catchupReplay.startReplayDeltaAcquisition(seq, target, 7, parent))
+	require.NoError(t, f.router.catchupReplay.admission.startReplayDeltaAcquisition(seq, target, 7, parent))
 	f.router.catchupReplay.acquisitionMu.Lock()
-	f.router.catchupReplay.replayAvailabilityRetries = map[[32]byte]replayAvailabilityRetryState{
+	f.router.catchupReplay.recovery.replayAvailabilityRetries = map[[32]byte]replayAvailabilityRetryState{
 		target: {
 			peers:     []uint64{7},
 			retries:   1,
@@ -224,9 +197,9 @@ func TestRouter_ReplayDeltaAvailabilityExpiredBudgetDoesNotRestart(t *testing.T)
 
 	// An active replacement keeps its expired marker until the response
 	// arrives, preventing maintenance from opening a fresh retry budget.
-	f.router.catchupReplay.expireReplayAvailabilityRetries()
+	f.router.catchupReplay.recovery.expireReplayAvailabilityRetries()
 	f.router.catchupReplay.acquisitionMu.Lock()
-	_, retained := f.router.catchupReplay.replayAvailabilityRetries[target]
+	_, retained := f.router.catchupReplay.recovery.replayAvailabilityRetries[target]
 	f.router.catchupReplay.acquisitionMu.Unlock()
 	require.True(t, retained)
 
@@ -235,11 +208,11 @@ func TestRouter_ReplayDeltaAvailabilityExpiredBudgetDoesNotRestart(t *testing.T)
 	assert.Equal(t, []netCall{replayDeltaRequest(7, target)}, f.net.calls("RequestReplayDelta"), "an expired budget must not issue another replay request")
 	legacy := f.net.calls("RequestLedgerBaseFromPeer")
 	require.NotEmpty(t, legacy)
-	il := f.router.catchupReplay.fetchTracker.Find(target)
+	il := f.router.catchupReplay.registry.Find(target)
 	require.NotNil(t, il)
 	assert.True(t, il.TransactionOnly())
 	f.router.catchupReplay.acquisitionMu.Lock()
-	_, retained = f.router.catchupReplay.replayAvailabilityRetries[target]
+	_, retained = f.router.catchupReplay.recovery.replayAvailabilityRetries[target]
 	f.router.catchupReplay.acquisitionMu.Unlock()
 	assert.False(t, retained)
 }
@@ -259,13 +232,13 @@ func TestRouter_ReplayDeltaAvailabilityChargesPeerAndPreservesRecovery(t *testin
 
 			target := [32]byte{0xA3}
 			seq := parent.Sequence() + 1
-			require.NoError(t, f.router.catchupReplay.startReplayDeltaAcquisition(seq, target, 7, parent))
+			require.NoError(t, f.router.catchupReplay.admission.startReplayDeltaAcquisition(seq, target, 7, parent))
 			sendReplayAvailabilityResponse(t, f.router, 7, target, tc.reply)
 
 			assert.Equal(t, []netCall{{method: "IncPeerBadData", peer: 7, reason: "replay-delta-verify"}}, f.net.calls("IncPeerBadData"))
 			legacy := f.net.calls("RequestLedgerBaseFromPeer")
 			require.Len(t, legacy, 1)
-			il := f.router.catchupReplay.fetchTracker.Find(target)
+			il := f.router.catchupReplay.registry.Find(target)
 			require.NotNil(t, il)
 			assert.True(t, il.TransactionOnly())
 			metrics := f.router.FastSyncMetrics()

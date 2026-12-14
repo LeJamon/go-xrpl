@@ -39,7 +39,7 @@ func TestRouter_RequestLedger_Floor_DeclinesBelowBoundary(t *testing.T) {
 	assert.Nil(t, snap)
 	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"), "no base fetch may be issued below the floor")
 	assert.Empty(t, f.net.calls("RequestReplayDelta"), "no replay-delta fetch may be issued below the floor")
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(target), "no acquisition may be registered below the floor")
+	assert.Nil(t, r.catchupReplay.registry.Find(target), "no acquisition may be registered below the floor")
 }
 
 func TestRouter_InternalAcquisitionEntrypointsDeclineKnownSeqBelowFloor(t *testing.T) {
@@ -51,7 +51,7 @@ func TestRouter_InternalAcquisitionEntrypointsDeclineKnownSeqBelowFloor(t *testi
 	r.catchupReplay.startLedgerAcquisitionLegacy(99, target, 7)
 	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 	assert.Empty(t, f.net.calls("RequestReplayDelta"))
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(target))
+	assert.Nil(t, r.catchupReplay.registry.Find(target))
 }
 
 // TestRouter_RequestLedger_Floor_AllowsAtOrAboveBoundary verifies a request at
@@ -96,9 +96,9 @@ func TestRouter_HashOnlyHeaderBelowFloorTerminatesConsensusTarget(t *testing.T) 
 	rootHash, rootData, _ := buildSelfHealSourceState(t)
 	headerData := header.AddRaw(header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 50, AccountHash: rootHash}, false)
 	target := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
-	r.catchupReplay.consensusRecovery = consensusRecovery{targetHash: target, stepHash: target}
-	acquisition := inbound.New(target, 0, 7, serveTestLogger(), r.catchupReplay.acquisitionOpts()...)
-	r.catchupReplay.fetchTracker.Track(acquisition)
+	r.catchupReplay.recovery.consensus = consensusRecovery{targetHash: target, stepHash: target}
+	acquisition := inbound.New(target, 0, 7, serveTestLogger(), r.catchupReplay.admission.acquisitionOpts()...)
+	r.catchupReplay.registry.Track(acquisition)
 
 	result := processAcquisitionWork(context.Background(), acquisition, []acquisitionWorkEvent{{
 		kind: acquisitionWorkData,
@@ -112,12 +112,12 @@ func TestRouter_HashOnlyHeaderBelowFloorTerminatesConsensusTarget(t *testing.T) 
 	require.True(t, result.policyFailure)
 	r.catchupReplay.handleAcquisitionWorkResult(result)
 
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(target))
-	assert.Equal(t, consensusRecovery{}, r.catchupReplay.consensusRecovery)
+	assert.Nil(t, r.catchupReplay.registry.Find(target))
+	assert.Equal(t, consensusRecovery{}, r.catchupReplay.recovery.consensus)
 	assert.Equal(t, []consensus.LedgerID{consensus.LedgerID(target)}, engine.getAcquireFailed())
-	assert.True(t, r.catchupReplay.catchupRetryBlocked(target, time.Now()))
+	assert.True(t, r.catchupReplay.admission.catchupRetryBlocked(target, time.Now()))
 	r.catchupReplay.armConsensusCatchup()
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(target), "terminal stale target must not be re-armed")
+	assert.Nil(t, r.catchupReplay.registry.Find(target), "terminal stale target must not be re-armed")
 }
 
 func TestRouter_HashOnlyHeaderAtFloorIsAdmitted(t *testing.T) {
@@ -125,7 +125,7 @@ func TestRouter_HashOnlyHeaderAtFloorIsAdmitted(t *testing.T) {
 	rootHash, rootData, _ := buildSelfHealSourceState(t)
 	headerData := header.AddRaw(header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 100, AccountHash: rootHash}, false)
 	target := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
-	acquisition := inbound.New(target, 0, 7, serveTestLogger(), r.catchupReplay.acquisitionOpts()...)
+	acquisition := inbound.New(target, 0, 7, serveTestLogger(), r.catchupReplay.admission.acquisitionOpts()...)
 
 	require.NoError(t, acquisition.GotBase([]message.LedgerNode{
 		{NodeData: headerData},

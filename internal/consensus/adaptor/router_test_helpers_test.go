@@ -74,19 +74,19 @@ func (s *messageSuppression) seenRecently(hash [32]byte) bool {
 // legacy fetchTracker and the replay-delta replayer. Generic (RPC-driven)
 // acquisitions are excluded so an arbitrary fetch never consumes a catch-up slot.
 func (c *catchupReplayCoordinator) catchupInFlight() int {
-	return c.fetchTracker.CountReason(inbound.ReasonConsensus) + c.replayer.Count()
+	return c.registry.CountReason(inbound.ReasonConsensus) + c.registry.deltas.Count()
 }
 
 func (c *catchupReplayCoordinator) startLedgerAcquisitionLegacy(seq uint32, hash [32]byte, peerID uint64) {
 	if c.stoppedForShutdown() {
 		return
 	}
-	if _, _, _, err := c.localReplayReplacementCandidate(seq, hash); err == nil {
+	if _, _, _, err := c.recovery.localReplayReplacementCandidate(seq, hash); err == nil {
 		return
 	}
 	c.acquisitionMu.Lock()
 	defer c.unlockAcquisition()
-	c.startLedgerAcquisitionLegacyLocked(seq, hash, peerID)
+	c.admission.admitFullStateLocked(seq, hash, peerID, fullStateAdmissionCatchup)
 }
 
 // holdCommit holds the publication lock alone, as an in-flight store does.

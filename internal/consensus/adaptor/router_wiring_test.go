@@ -77,8 +77,8 @@ func TestNewRouterAppliesDeps(t *testing.T) {
 	require.Equal(t, manifest.Capped, r.manifestClassify([33]byte{}))
 	require.Zero(t, r.manifestUntrustedLimit)
 	require.Equal(t, peerSessionView(overlay), r.peerSessions)
-	require.Equal(t, peerSessionView(overlay), r.catchupReplay.peerSessions)
-	require.EqualValues(t, 42, r.catchupReplay.minimumOnline())
+	require.Equal(t, peerSessionView(overlay), r.catchupReplay.admission.peerSessions)
+	require.EqualValues(t, 42, r.catchupReplay.admission.minimumOnline())
 	require.Same(t, agg, r.validatorList)
 	require.NotNil(t, r.catchupReplay.forgetValidatorPeer)
 }

@@ -30,23 +30,23 @@ type peerAvailabilityMiss struct {
 	expiresAt  time.Time
 }
 
-func (c *catchupReplayCoordinator) resolveAcquisitionPeer(seq uint32, hash [32]byte, preferred uint64) (uint64, bool) {
-	return c.chooseAcquisitionPeer(seq, hash, preferred, nil, false)
+func (a *acquisitionAdmission) resolveAcquisitionPeer(seq uint32, hash [32]byte, preferred uint64) (uint64, bool) {
+	return a.chooseAcquisitionPeer(seq, hash, preferred, nil, false)
 }
 
-func (c *catchupReplayCoordinator) resolveReplayPeer(seq uint32, hash [32]byte, preferred uint64) (uint64, bool) {
+func (a *acquisitionAdmission) resolveReplayPeer(seq uint32, hash [32]byte, preferred uint64) (uint64, bool) {
 	if hash == ([32]byte{}) {
-		if entry, ok := c.view.SeqHash(seq); ok {
+		if entry, ok := a.view.SeqHash(seq); ok {
 			hash = entry.hash
 		}
 	}
-	return c.chooseAcquisitionPeer(seq, hash, preferred, nil, true)
+	return a.chooseAcquisitionPeer(seq, hash, preferred, nil, true)
 }
 
 // Availability outranks both the forwarding hint and replay support. Unknown
 // advertisements remain usable; a lagging topology can still use standard fetches.
-func (c *catchupReplayCoordinator) chooseAcquisitionPeer(seq uint32, hash [32]byte, preferred uint64, excluded map[uint64]struct{}, replayOnly bool) (uint64, bool) {
-	peers := c.view.Peers()
+func (a *acquisitionAdmission) chooseAcquisitionPeer(seq uint32, hash [32]byte, preferred uint64, excluded map[uint64]struct{}, replayOnly bool) (uint64, bool) {
+	peers := a.view.Peers()
 	ids := make([]uint64, 0, len(peers)+1)
 	for _, peer := range peers {
 		ids = append(ids, uint64(peer.peerID))
@@ -59,9 +59,9 @@ func (c *catchupReplayCoordinator) chooseAcquisitionPeer(seq uint32, hash [32]by
 			ids = append(ids, id)
 		}
 	}
-	ids = append(ids, c.acquisition.SelectLedgerPeers(hash, seq, skip, replayAvailabilityPeerSelectionLimit)...)
+	ids = append(ids, a.acquisition.SelectLedgerPeers(hash, seq, skip, replayAvailabilityPeerSelectionLimit)...)
 	if replayOnly {
-		ids = append(ids, c.acquisition.ReplayCapablePeersExcluding(skip, replayAvailabilityPeerSelectionLimit)...)
+		ids = append(ids, a.acquisition.ReplayCapablePeersExcluding(skip, replayAvailabilityPeerSelectionLimit)...)
 	}
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
@@ -76,14 +76,14 @@ func (c *catchupReplayCoordinator) chooseAcquisitionPeer(seq uint32, hash [32]by
 		if skip && !replayOnly {
 			continue
 		}
-		if c.peerSessions != nil && !c.peerSessions.IsPeerConnected(peermanagement.PeerID(id)) {
+		if a.peerSessions != nil && !a.peerSessions.IsPeerConnected(peermanagement.PeerID(id)) {
 			continue
 		}
-		rank := c.acquisitionPeerRank(id, seq, hash, now)
+		rank := a.acquisitionPeerRank(id, seq, hash, now)
 		if rank > bestRank || rank == bestRank && id == preferred {
 			best, bestRank = id, rank
 		}
-		if replayOnly && !skip && c.acquisition.PeerSupportsReplay(id) &&
+		if replayOnly && !skip && a.acquisition.PeerSupportsReplay(id) &&
 			(rank > bestReplayRank || rank == bestReplayRank && id == preferred) {
 			bestReplay, bestReplayRank = id, rank
 		}
@@ -94,12 +94,12 @@ func (c *catchupReplayCoordinator) chooseAcquisitionPeer(seq uint32, hash [32]by
 	return best, best != 0
 }
 
-func (c *catchupReplayCoordinator) acquisitionPeerRank(peerID uint64, seq uint32, hash [32]byte, now time.Time) int {
-	has, first, last := c.acquisition.PeerLedgerAvailability(peerID, hash, seq)
-	return c.view.RankPeer(peerID, seq, hash, now, has, first, last)
+func (a *acquisitionAdmission) acquisitionPeerRank(peerID uint64, seq uint32, hash [32]byte, now time.Time) int {
+	has, first, last := a.acquisition.PeerLedgerAvailability(peerID, hash, seq)
+	return a.view.RankPeer(peerID, seq, hash, now, has, first, last)
 }
 
-func (c *catchupReplayCoordinator) recordPeerAvailabilityMiss(peerID uint64, seq uint32, hash [32]byte, reply message.ReplyError, now time.Time) {
-	advertised, _, last := c.acquisition.PeerLedgerAvailability(peerID, hash, seq)
-	c.view.RecordAvailabilityMiss(peerID, seq, hash, reply, now, advertised, last)
+func (a *acquisitionAdmission) recordPeerAvailabilityMiss(peerID uint64, seq uint32, hash [32]byte, reply message.ReplyError, now time.Time) {
+	advertised, _, last := a.acquisition.PeerLedgerAvailability(peerID, hash, seq)
+	a.view.RecordAvailabilityMiss(peerID, seq, hash, reply, now, advertised, last)
 }

@@ -20,7 +20,7 @@ func TestRetryInboundLedgerAcquisitionsDoesNotDeferForUnrelatedQueuedReply(t *te
 			t.Fatalf("fire %d: got %v, want TimerEscalate", i, got)
 		}
 	}
-	r.catchupReplay.fetchTracker.Track(il)
+	r.catchupReplay.registry.Track(il)
 
 	replies := make(chan *peermanagement.InboundMessage, 1)
 	replies <- nil
@@ -31,7 +31,7 @@ func TestRetryInboundLedgerAcquisitionsDoesNotDeferForUnrelatedQueuedReply(t *te
 	if got := il.Timeouts(); got != 7 {
 		t.Fatalf("timeouts after retry = %d, want 7", got)
 	}
-	if got := r.catchupReplay.fetchTracker.Find(il.Hash()); got != nil {
+	if got := r.catchupReplay.registry.Find(il.Hash()); got != nil {
 		t.Fatalf("failed acquisition still tracked: %p", got)
 	}
 }
@@ -46,7 +46,7 @@ func TestMaintenanceRetriesOnConfiguredAcquisitionClock(t *testing.T) {
 	trackCatchupPeer(router, 7, 42, hash)
 	_, started, _ := router.RequestLedger(hash, 42)
 	require.True(t, started)
-	acquisition := router.catchupReplay.fetchTracker.Find(hash)
+	acquisition := router.catchupReplay.registry.Find(hash)
 	require.NotNil(t, acquisition)
 
 	for retry := 0; retry < 2; retry++ {

@@ -152,12 +152,12 @@ func (c *catchupReplayCoordinator) prepareReplayResponse(ctx context.Context, jo
 	resp := &frame.Response
 	result.response = resp
 	if hash, ok := inbound.ToHash32(resp.LedgerHash); ok {
-		result.expected = c.replayer.FindAt(hash, job.generation)
+		result.expected = c.registry.deltas.FindAt(hash, job.generation)
 	}
 
 	var shared, local <-chan struct{}
 	for {
-		prepared, verifyErr := c.replayer.PrepareReplayFrame(ctx, frame)
+		prepared, verifyErr := c.registry.deltas.PrepareReplayFrame(ctx, frame)
 		if !errors.Is(verifyErr, inbound.ErrReplayMemory) {
 			result.prepared = prepared
 			result.verifyErr = verifyErr
@@ -191,7 +191,7 @@ func (c *catchupReplayCoordinator) replayResponseMemoryChannels() (<-chan struct
 	if c == nil {
 		return nil, nil
 	}
-	budget := c.acquisitionMemory
+	budget := c.admission.budget
 	if budget == nil {
 		return nil, nil
 	}
@@ -259,7 +259,7 @@ func (r *Router) replayResponseJob(msg *peermanagement.InboundMessage) replayRes
 	if r == nil || r.catchupReplay == nil || msg == nil {
 		return job
 	}
-	job.generation = r.catchupReplay.replayer.Generation()
+	job.generation = r.catchupReplay.registry.deltas.Generation()
 	return job
 }
 
@@ -318,7 +318,7 @@ func (c *catchupReplayCoordinator) handlePreparedReplayDeltaResponse(
 		return
 	}
 
-	rd, err := c.replayer.ApplyReplayResponse(uint64(msg.PeerID), expected, resp, prepared, verifyErr)
+	rd, err := c.registry.deltas.ApplyReplayResponse(uint64(msg.PeerID), expected, resp, prepared, verifyErr)
 	if c.stoppedForShutdown() {
 		return
 	}
@@ -339,7 +339,7 @@ func (c *catchupReplayCoordinator) handlePreparedReplayDeltaResponse(
 			return
 		}
 		hash := rd.Hash()
-		if resp.HasError() && isReplayAvailabilityError(resp.Error) && c.isReplayAvailabilityPeer(hash, uint64(msg.PeerID)) {
+		if resp.HasError() && isReplayAvailabilityError(resp.Error) && c.recovery.isReplayAvailabilityPeer(hash, uint64(msg.PeerID)) {
 			c.logger.Debug("ignoring delayed replay availability response", "peer", msg.PeerID, "hash", fmt.Sprintf("%x", hash[:8]))
 			return
 		}
@@ -364,16 +364,16 @@ func (c *catchupReplayCoordinator) handlePreparedReplayDeltaResponse(
 		parent := rd.Parent()
 		triedPeers := rd.TriedPeers()
 		c.acquisitionMu.Lock()
-		if !c.replayer.AbandonIfCurrent(rd) {
+		if !c.registry.deltas.AbandonIfCurrent(rd) {
 			c.acquisitionMu.Unlock()
 			return
 		}
 		if !availability {
-			c.requireReplayFullStateLocked(seq, hash)
+			c.registry.requireReplayFullStateLocked(seq, hash)
 		}
 		c.acquisitionMu.Unlock()
 		if availability {
-			c.recordPeerAvailabilityMiss(peerID, seq, hash, resp.Error, time.Now())
+			c.admission.recordPeerAvailabilityMiss(peerID, seq, hash, resp.Error, time.Now())
 			c.replayDeltaAvailabilityFallbacks.Add(1)
 			switch resp.Error {
 			case message.ReplyErrorNoLedger:
@@ -387,7 +387,7 @@ func (c *catchupReplayCoordinator) handlePreparedReplayDeltaResponse(
 				"peer", peerID,
 				"reply_error", resp.Error,
 			)
-			c.fallbackReplayAvailability(seq, hash, peerID, parent, triedPeers)
+			c.recovery.fallbackReplayAvailability(seq, hash, peerID, parent, triedPeers)
 			return
 		}
 		c.logger.Warn("replay delta verification failed; falling back to legacy",
@@ -396,7 +396,7 @@ func (c *catchupReplayCoordinator) handlePreparedReplayDeltaResponse(
 			"peer", peerID,
 			"error", err,
 		)
-		c.fallbackReplayAcquisition(seq, hash, peerID)
+		c.recovery.fallbackReplayAcquisition(seq, hash, peerID)
 		return
 	}
 

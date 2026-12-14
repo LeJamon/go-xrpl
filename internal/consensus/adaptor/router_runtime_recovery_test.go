@@ -127,7 +127,7 @@ func TestRuntimeRecoveryRepairsThirtyLedgerOutage(t *testing.T) {
 				require.Equal(t, base.Hash(), svc.GetValidatedLedger().Hash(), "headers alone cannot advance validation")
 				for _, link := range links {
 					r.catchupReplay.armConsensusCatchup()
-					acquisition := r.catchupReplay.fetchTracker.Find(link.hash)
+					acquisition := r.catchupReplay.registry.Find(link.hash)
 					require.NotNil(t, acquisition, "missing transaction acquisition at %d", link.seq)
 					require.True(t, acquisition.TransactionOnly())
 					r.handleMessage(&peermanagement.InboundMessage{
@@ -138,8 +138,8 @@ func TestRuntimeRecoveryRepairsThirtyLedgerOutage(t *testing.T) {
 						}),
 					})
 					select {
-					case <-r.catchupReplay.standardReplayDrainWake:
-						r.catchupReplay.drainStandardReplayPipeline()
+					case <-r.catchupReplay.replay.drainWake:
+						r.catchupReplay.replay.drain()
 					default:
 					}
 					stored, lookupErr := svc.GetLedgerByHash(link.hash)

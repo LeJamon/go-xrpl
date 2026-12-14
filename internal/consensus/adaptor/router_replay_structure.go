@@ -3,23 +3,23 @@ package adaptor
 // Includes map capacity at the prepared limit and transient growth overlap.
 const standardReplayMapMemoryBytes = standardReplayPreparedLimit * 128
 
-func (c *catchupReplayCoordinator) prepareStandardReplayEntriesLocked() bool {
-	if c.standardReplay.entries != nil {
+func (p *replayPipeline) prepareEntriesLocked() bool {
+	if p.entries != nil {
 		return true
 	}
-	account := c.standardReplayMemoryAccount()
+	account := p.admission.budget
 	if account != nil && !account.TryReserveReplayHead(standardReplayMapMemoryBytes) {
 		return false
 	}
-	c.standardReplay.entriesMemory = account
-	c.standardReplay.entries = make(map[uint32]*standardReplayEntry, standardReplayPreparedLimit)
+	p.entriesMemory = account
+	p.entries = make(map[uint32]*standardReplayEntry, standardReplayPreparedLimit)
 	return true
 }
 
-func (c *catchupReplayCoordinator) dropStandardReplayEntriesLocked() {
-	c.standardReplay.entries = nil
-	if account := c.standardReplay.entriesMemory; account != nil {
-		c.standardReplay.entriesMemory = nil
+func (p *replayPipeline) dropEntriesLocked() {
+	p.entries = nil
+	if account := p.entriesMemory; account != nil {
+		p.entriesMemory = nil
 		account.ReleaseReplayHead(standardReplayMapMemoryBytes)
 	}
 }

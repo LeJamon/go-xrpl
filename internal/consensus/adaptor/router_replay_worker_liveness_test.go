@@ -76,13 +76,13 @@ func TestRouterReplayPublicationKeepsMessageLanesResponsive(t *testing.T) {
 			c := router.catchupReplay
 			links := buildStandardReplayTestChain(t, router, svc.GetClosedLedger(), 2)
 			armStandardReplayTestPipeline(t, router, adaptor, sender, links)
-			c.standardReplay.phase = standardReplayAcquiringPivot
+			c.replay.phase = syncAcquiringPivot
 			completeStandardReplayTestLink(t, router, links[0])
 			family.root = links[0].ledger.Header().AccountHash
 			require.NotEqual(t, svc.GetClosedLedger().Header().AccountHash, family.root)
 			family.blocked.Store(true)
-			c.standardReplay.phase = standardReplayPivotReady
-			c.scheduleStandardReplayDrain()
+			c.replay.phase = syncPivotReady
+			c.replay.scheduleDrain()
 
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan struct{})

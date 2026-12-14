@@ -95,9 +95,9 @@ func TestLocalReplayReplacementProgressesAcrossVerificationBudgets(t *testing.T)
 
 			f := newRouterFixture(t, withService(svc), withReplaySupport())
 			c := f.router.catchupReplay
-			c.standardReplay = standardReplayPipeline{
+			c.replay.replaySession = replaySession{
 				generation: 1,
-				phase:      standardReplayPivotReady,
+				phase:      syncPivotReady,
 				pivotSeq:   closed.Sequence(),
 				pivotHash:  closed.Hash(),
 				anchorSeq:  closed.Sequence(),
@@ -111,17 +111,17 @@ func TestLocalReplayReplacementProgressesAcrossVerificationBudgets(t *testing.T)
 				trackCatchupPeer(f.router, 7, target.seq, target.hash)
 			}
 
-			require.True(t, c.reserveStandardReplayReplacement(1, target.seq, target.hash, 0, time.Now()))
-			require.NotNil(t, c.standardReplay.replacement,
+			require.True(t, c.recovery.reserveReplacement(1, target.seq, target.hash, 0, time.Now()))
+			require.NotNil(t, c.replay.replacement,
 				"the first 4096-node verification slice must leave the replacement pending")
 			assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 
-			for attempt := 0; c.standardReplay.replacement != nil && attempt < 10; attempt++ {
-				c.retryStandardReplayReplacement(time.Now())
+			for attempt := 0; c.replay.replacement != nil && attempt < 10; attempt++ {
+				c.recovery.retryReplacement(time.Now())
 			}
-			require.Nil(t, c.standardReplay.replacement)
-			assert.Equal(t, target.hash, c.standardReplay.anchorHash)
-			assert.False(t, c.standardReplay.isActive())
+			require.Nil(t, c.replay.replacement)
+			assert.Equal(t, target.hash, c.replay.anchorHash)
+			assert.False(t, c.replay.phase.isActive())
 			assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 		})
 	}
@@ -138,10 +138,10 @@ func TestLocalReplayPendingPivotProgressesAcrossVerificationBudgets(t *testing.T
 
 	f := newRouterFixture(t, withService(svc), withReplaySupport())
 	c := f.router.catchupReplay
-	require.False(t, c.locallySatisfiesLedger(target.seq, target.hash))
+	require.False(t, c.recovery.locallySatisfiesLedger(target.seq, target.hash))
 	complete := false
 	for attempt := 0; !complete && attempt < 10; attempt++ {
-		complete = c.locallySatisfiesLedger(target.seq, target.hash)
+		complete = c.recovery.locallySatisfiesLedger(target.seq, target.hash)
 	}
 	require.True(t, complete)
 	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))

@@ -21,7 +21,7 @@ func TestAdaptorRequestLedgerTracksExactConsensusTarget(t *testing.T) {
 	trackCatchupPeer(r, 7, targetSeq)
 
 	require.NoError(t, a.RequestLedger(consensus.LedgerID(target)))
-	il := r.catchupReplay.fetchTracker.Find(target)
+	il := r.catchupReplay.registry.Find(target)
 	require.NotNil(t, il)
 	assert.Equal(t, uint32(0), il.Seq())
 	assert.Equal(t, inbound.ReasonConsensus, il.Reason())
@@ -45,7 +45,7 @@ func TestAdaptorRequestLedgerTracksExactConsensusTarget(t *testing.T) {
 			Nodes:      []message.LedgerNode{{NodeData: []byte{1, 2, 3}}},
 		}),
 	})
-	require.Same(t, il, r.catchupReplay.fetchTracker.Find(target))
+	require.Same(t, il, r.catchupReplay.registry.Find(target))
 	assert.Zero(t, il.Seq(), "a malformed header cannot establish the target sequence")
 }
 
@@ -56,14 +56,14 @@ func TestHeldConsensusTargetRequiresEngineAcceptance(t *testing.T) {
 	r.engine = engine
 	r.catchupReplay.engine = r.engine
 	target := svc.GetClosedLedger().Hash()
-	r.catchupReplay.consensusRecovery.targetHash = target
+	r.catchupReplay.recovery.consensus.targetHash = target
 
 	require.True(t, r.catchupReplay.armPendingConsensusLedger())
 	assert.Equal(t, []consensus.LedgerID{consensus.LedgerID(target)}, engine.getLedgers())
 	assert.Equal(t, consensusRecovery{
 		anchorHash: target,
 		anchorSeq:  svc.GetClosedLedgerIndex(),
-	}, r.catchupReplay.consensusRecovery)
+	}, r.catchupReplay.recovery.consensus)
 }
 
 func TestAdaptorRequestLedgerStartsExactTargetAlongsideActiveTraversal(t *testing.T) {
@@ -74,13 +74,13 @@ func TestAdaptorRequestLedgerStartsExactTargetAlongsideActiveTraversal(t *testin
 	targetSeq := svc.GetClosedLedgerIndex() + 100
 	trackCatchupPeer(r, 7, targetSeq)
 	active := inbound.New(oldHash, targetSeq-1, 7, serveTestLogger())
-	r.catchupReplay.fetchTracker.Track(active)
+	r.catchupReplay.registry.Track(active)
 
 	require.NoError(t, a.RequestLedger(consensus.LedgerID(exactHash)))
 
-	require.NotNil(t, r.catchupReplay.fetchTracker.Find(oldHash))
-	assert.NotNil(t, r.catchupReplay.fetchTracker.Find(exactHash))
-	assert.Equal(t, exactHash, r.catchupReplay.consensusRecovery.targetHash)
+	require.NotNil(t, r.catchupReplay.registry.Find(oldHash))
+	assert.NotNil(t, r.catchupReplay.registry.Find(exactHash))
+	assert.Equal(t, exactHash, r.catchupReplay.recovery.consensus.targetHash)
 	assert.Equal(t, 2, r.catchupReplay.catchupInFlight())
 	require.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 1)
 	assert.Equal(t, exactHash, f.net.calls("RequestLedgerBaseFromPeer")[0].hash)
@@ -125,13 +125,13 @@ func TestExactConsensusAdmissionUsesReservedSlot(t *testing.T) {
 	require.NoError(t, a.RequestLedger(consensus.LedgerID(exactHash)))
 
 	assert.Equal(t, maxConcurrentCatchup, r.catchupReplay.catchupInFlight())
-	assert.NotNil(t, r.catchupReplay.fetchTracker.Find(exactHash))
-	assert.Equal(t, exactHash, r.catchupReplay.consensusRecovery.stepHash)
+	assert.NotNil(t, r.catchupReplay.registry.Find(exactHash))
+	assert.Equal(t, exactHash, r.catchupReplay.recovery.consensus.stepHash)
 	require.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), maxConcurrentCatchup)
 
 	extraHash := [32]byte{0xD0}
 	assert.False(t, r.catchupReplay.startLedgerAcquisition(targetSeq, extraHash, 7))
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(extraHash))
+	assert.Nil(t, r.catchupReplay.registry.Find(extraHash))
 	assert.Equal(t, maxConcurrentCatchup, r.catchupReplay.catchupInFlight())
 }
 
@@ -151,25 +151,25 @@ func TestAdaptorRequestLedgerKeepsActiveStepAndQueuesLatestTarget(t *testing.T) 
 	require.NoError(t, a.RequestLedger(consensus.LedgerID(queuedHash)))
 	r.catchupReplay.armConsensusCatchup()
 
-	require.NotNil(t, r.catchupReplay.fetchTracker.Find(firstHash))
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(intermediateHash))
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(latestHash))
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(queuedHash))
-	assert.Equal(t, firstHash, r.catchupReplay.consensusRecovery.stepHash)
-	assert.Equal(t, queuedHash, r.catchupReplay.consensusRecovery.targetHash)
+	require.NotNil(t, r.catchupReplay.registry.Find(firstHash))
+	assert.Nil(t, r.catchupReplay.registry.Find(intermediateHash))
+	assert.Nil(t, r.catchupReplay.registry.Find(latestHash))
+	assert.Nil(t, r.catchupReplay.registry.Find(queuedHash))
+	assert.Equal(t, firstHash, r.catchupReplay.recovery.consensus.stepHash)
+	assert.Equal(t, queuedHash, r.catchupReplay.recovery.consensus.targetHash)
 	require.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 1)
 	assert.Equal(t, firstHash, f.net.calls("RequestLedgerBaseFromPeer")[0].hash)
 
-	first := r.catchupReplay.fetchTracker.Find(firstHash)
-	require.True(t, r.catchupReplay.fetchTracker.DiscardExpected(first))
+	first := r.catchupReplay.registry.Find(firstHash)
+	require.True(t, r.catchupReplay.registry.DiscardExpected(first))
 	notify, rearm := r.catchupReplay.finishConsensusRecoveryStep(targetSeq-3, firstHash)
 	assert.False(t, notify)
 	require.True(t, rearm)
 	r.catchupReplay.armConsensusCatchup()
 
-	require.NotNil(t, r.catchupReplay.fetchTracker.Find(queuedHash))
-	assert.Equal(t, queuedHash, r.catchupReplay.consensusRecovery.stepHash)
-	assert.Equal(t, queuedHash, r.catchupReplay.consensusRecovery.targetHash)
+	require.NotNil(t, r.catchupReplay.registry.Find(queuedHash))
+	assert.Equal(t, queuedHash, r.catchupReplay.recovery.consensus.stepHash)
+	assert.Equal(t, queuedHash, r.catchupReplay.recovery.consensus.targetHash)
 	require.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 2)
 	assert.Equal(t, queuedHash, f.net.calls("RequestLedgerBaseFromPeer")[1].hash)
 }
@@ -200,13 +200,13 @@ func TestConsensusRecoveryHonorsConsecutiveTimeoutBudgetAcrossIntermittentStalls
 
 	activeHash := ledger.Hash()
 	latestHash := [32]byte{0xBA}
-	r.catchupReplay.fetchTracker.Track(ledger)
-	r.catchupReplay.consensusRecovery = consensusRecovery{
+	r.catchupReplay.registry.Track(ledger)
+	r.catchupReplay.recovery.consensus = consensusRecovery{
 		targetHash: activeHash,
 		stepHash:   activeHash,
 	}
 	require.NoError(t, a.RequestLedger(consensus.LedgerID(latestHash)))
-	require.Equal(t, latestHash, r.catchupReplay.consensusRecovery.targetHash)
+	require.Equal(t, latestHash, r.catchupReplay.recovery.consensus.targetHash)
 
 	now := time.Unix(1_700_000_000, 0)
 	ledger.RearmTimer(now)
@@ -226,9 +226,9 @@ func TestConsensusRecoveryHonorsConsecutiveTimeoutBudgetAcrossIntermittentStalls
 		now = now.Add(time.Minute)
 		require.Equal(t, inbound.TimerRefresh, ledger.OnTimer(now), "progress %d", i+1)
 		r.catchupReplay.armConsensusCatchup()
-		require.Same(t, ledger, r.catchupReplay.fetchTracker.Find(activeHash))
-		assert.Nil(t, r.catchupReplay.fetchTracker.Find(latestHash))
-		assert.Equal(t, activeHash, r.catchupReplay.consensusRecovery.stepHash)
+		require.Same(t, ledger, r.catchupReplay.registry.Find(activeHash))
+		assert.Nil(t, r.catchupReplay.registry.Find(latestHash))
+		assert.Equal(t, activeHash, r.catchupReplay.recovery.consensus.stepHash)
 	}
 
 	now = now.Add(time.Minute)
@@ -259,11 +259,11 @@ func TestSpeculativeAcquisitionDefersDuringConsensusRecovery(t *testing.T) {
 
 	exactHash := [32]byte{0xD4}
 	require.NoError(t, a.RequestLedger(consensus.LedgerID(exactHash)))
-	require.NotNil(t, r.catchupReplay.fetchTracker.Find(exactHash))
+	require.NotNil(t, r.catchupReplay.registry.Find(exactHash))
 
 	speculativeHash := [32]byte{0xD5}
 	assert.False(t, r.catchupReplay.startLedgerAcquisition(targetSeq+1, speculativeHash, 7))
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(speculativeHash))
+	assert.Nil(t, r.catchupReplay.registry.Find(speculativeHash))
 	require.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 1)
 
 	r.catchupReplay.recordCatchupTarget(targetSeq+1, speculativeHash, 7)
@@ -284,18 +284,18 @@ func TestSupersededReplayFailureDoesNotRestartStaleTarget(t *testing.T) {
 	oldStep := [32]byte{0xD1}
 	oldTarget := [32]byte{0xD2}
 	newTarget := [32]byte{0xD3}
-	require.NoError(t, r.catchupReplay.startReplayDeltaAcquisition(parent.Sequence()+1, oldStep, 7, parent))
-	r.catchupReplay.consensusRecovery = consensusRecovery{targetHash: oldTarget, stepHash: oldStep}
+	require.NoError(t, r.catchupReplay.admission.startReplayDeltaAcquisition(parent.Sequence()+1, oldStep, 7, parent))
+	r.catchupReplay.recovery.consensus = consensusRecovery{targetHash: oldTarget, stepHash: oldStep}
 	require.NoError(t, a.RequestLedger(consensus.LedgerID(newTarget)))
 
-	r.catchupReplay.replayer.Abandon(oldStep)
-	r.catchupReplay.fallbackReplayAcquisition(parent.Sequence()+1, oldStep, 7)
+	r.catchupReplay.registry.deltas.Abandon(oldStep)
+	r.catchupReplay.recovery.fallbackReplayAcquisition(parent.Sequence()+1, oldStep, 7)
 
 	legacy := f.net.calls("RequestLedgerBaseFromPeer")
 	require.Len(t, legacy, 1)
 	assert.Equal(t, newTarget, legacy[0].hash)
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(oldStep))
-	assert.Equal(t, newTarget, r.catchupReplay.consensusRecovery.stepHash)
+	assert.Nil(t, r.catchupReplay.registry.Find(oldStep))
+	assert.Equal(t, newTarget, r.catchupReplay.recovery.consensus.stepHash)
 }
 
 func TestConsensusRecoveryAnchorRequiresCurrentTargetAncestry(t *testing.T) {
@@ -307,25 +307,25 @@ func TestConsensusRecoveryAnchorRequiresCurrentTargetAncestry(t *testing.T) {
 	r.catchupReplay.recordSeqHash(10, canonical, [32]byte{0xE0}, true)
 	r.catchupReplay.recordSeqHash(11, child, canonical, true)
 	r.catchupReplay.recordSeqHash(12, target, child, true)
-	r.catchupReplay.consensusRecovery.targetHash = target
+	r.catchupReplay.recovery.consensus.targetHash = target
 
 	notify, rearm := r.catchupReplay.finishConsensusRecoveryStep(11, fork)
 	assert.False(t, notify)
 	assert.True(t, rearm)
-	assert.Equal(t, [32]byte{}, r.catchupReplay.consensusRecovery.anchorHash)
+	assert.Equal(t, [32]byte{}, r.catchupReplay.recovery.consensus.anchorHash)
 
 	notify, rearm = r.catchupReplay.finishConsensusRecoveryStep(10, canonical)
 	assert.False(t, notify)
 	assert.True(t, rearm)
-	assert.Equal(t, canonical, r.catchupReplay.consensusRecovery.anchorHash)
-	assert.Equal(t, uint32(10), r.catchupReplay.consensusRecovery.anchorSeq)
+	assert.Equal(t, canonical, r.catchupReplay.recovery.consensus.anchorHash)
+	assert.Equal(t, uint32(10), r.catchupReplay.recovery.consensus.anchorSeq)
 }
 
 func TestConsensusRecoveryExactTargetReplacesHigherAnchor(t *testing.T) {
 	r := newRouterFixture(t, withReplaySupport()).router
 	higher := [32]byte{0xF1}
 	target := [32]byte{0xF2}
-	r.catchupReplay.consensusRecovery = consensusRecovery{
+	r.catchupReplay.recovery.consensus = consensusRecovery{
 		targetHash: target,
 		stepHash:   target,
 		anchorHash: higher,
@@ -335,26 +335,24 @@ func TestConsensusRecoveryExactTargetReplacesHigherAnchor(t *testing.T) {
 	notify, rearm := r.catchupReplay.finishConsensusRecoveryStep(100, target)
 	assert.True(t, notify)
 	assert.False(t, rearm)
-	assert.Equal(t, consensusRecovery{anchorHash: target, anchorSeq: 100}, r.catchupReplay.consensusRecovery)
+	assert.Equal(t, consensusRecovery{anchorHash: target, anchorSeq: 100}, r.catchupReplay.recovery.consensus)
 }
 
 func TestRouterStopAcquisitionsDrainsBothPaths(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	r, svc := f.router, f.svc
-	parent := svc.GetClosedLedger()
-	require.NotNil(t, parent)
+	f, parent := newReplayParent(t)
+	r := f.router
 	legacyHash := [32]byte{0xF3}
 	replayHash := [32]byte{0xF4}
 	require.True(t, r.catchupReplay.startLedgerAcquisition(parent.Sequence()+10, legacyHash, 7))
-	require.NoError(t, r.catchupReplay.startReplayDeltaAcquisition(parent.Sequence()+1, replayHash, 8, parent))
+	require.NoError(t, r.catchupReplay.admission.startReplayDeltaAcquisition(parent.Sequence()+1, replayHash, 8, parent))
 
 	legacy, replay := r.StopAcquisitions()
 	assert.Equal(t, 1, legacy)
 	assert.Equal(t, 1, replay)
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(legacyHash))
-	assert.Zero(t, r.catchupReplay.replayer.Count())
+	assert.Nil(t, r.catchupReplay.registry.Find(legacyHash))
+	assert.Zero(t, r.catchupReplay.registry.deltas.Count())
 	assert.False(t, r.catchupReplay.startLedgerAcquisition(parent.Sequence()+11, [32]byte{0xF5}, 7))
-	_, err := r.catchupReplay.replayer.Acquire([32]byte{0xF6}, 8, parent)
+	_, err := r.catchupReplay.registry.deltas.Acquire([32]byte{0xF6}, 8, parent)
 	assert.ErrorIs(t, err, inbound.ErrAcquisitionStopped)
 	legacy, replay = r.StopAcquisitions()
 	assert.Zero(t, legacy)
@@ -372,13 +370,13 @@ func TestPendingConsensusTargetPrecedesRecordedCatchupTarget(t *testing.T) {
 	require.NoError(t, a.RequestLedger(consensus.LedgerID(activeHash)))
 	require.NoError(t, a.RequestLedger(consensus.LedgerID(pendingHash)))
 	r.catchupReplay.recordCatchupTarget(svc.GetClosedLedgerIndex()+100, recordedHash, 7)
-	active := r.catchupReplay.fetchTracker.Find(activeHash)
-	require.True(t, r.catchupReplay.fetchTracker.DiscardExpected(active))
+	active := r.catchupReplay.registry.Find(activeHash)
+	require.True(t, r.catchupReplay.registry.DiscardExpected(active))
 
 	r.catchupReplay.armConsensusCatchup()
 
-	require.NotNil(t, r.catchupReplay.fetchTracker.Find(pendingHash))
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(recordedHash))
+	require.NotNil(t, r.catchupReplay.registry.Find(pendingHash))
+	assert.Nil(t, r.catchupReplay.registry.Find(recordedHash))
 	require.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 2)
 	assert.Equal(t, pendingHash, f.net.calls("RequestLedgerBaseFromPeer")[1].hash)
 }
@@ -392,12 +390,12 @@ func TestHistoryBackfillWaitsForConsensusCatchup(t *testing.T) {
 	r.catchupReplay.recordCatchupTarget(closed+10, catchupHash, 7)
 
 	r.catchupReplay.armHistoryBackfill()
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(historyHash))
+	assert.Nil(t, r.catchupReplay.registry.Find(historyHash))
 	assert.Empty(t, sender.calls("RequestLedgerBaseFromPeer"))
 
 	r.catchupReplay.view.setTarget(catchupTarget{})
 	r.catchupReplay.armHistoryBackfill()
-	require.NotNil(t, r.catchupReplay.fetchTracker.Find(historyHash))
+	require.NotNil(t, r.catchupReplay.registry.Find(historyHash))
 	assert.Len(t, sender.calls("RequestLedgerBaseFromPeer"), 1)
 }
 
@@ -426,7 +424,7 @@ func TestBehindPeerCannotPromoteWhileNetworkTargetIsAhead(t *testing.T) {
 
 	assert.Equal(t, consensus.OpModeTracking, a.GetOperatingMode())
 	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(lowHash))
+	assert.Nil(t, r.catchupReplay.registry.Find(lowHash))
 	target := r.catchupReplay.view.Target()
 	seq, hash, peerID := target.seq, target.hash, target.peerID
 	assert.Equal(t, closed+10, seq)

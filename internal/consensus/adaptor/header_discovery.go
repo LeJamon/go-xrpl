@@ -44,8 +44,6 @@ type headerDiscoveryNetwork interface {
 
 // headerDiscoveryHost is the coordinator side of a header walk.
 type headerDiscoveryHost interface {
-	findAcquisition(hash [32]byte) *inbound.Ledger
-	chooseAcquisitionPeer(seq uint32, hash [32]byte, preferred uint64, excluded map[uint64]struct{}, replayOnly bool) (uint64, bool)
 	// heldReplayBase reports why a walk's base is no longer held, if it is not.
 	heldReplayBase(seq uint32, hash [32]byte) error
 	localSeqHashAnchor() uint32
@@ -59,11 +57,13 @@ type headerDiscoveryHost interface {
 // taken under another coordinator lock. Requests and host calls run after mu
 // is released, on the calling goroutine.
 type headerDiscovery struct {
-	view    *networkView
-	network headerDiscoveryNetwork // nil when the overlay cannot request headers
-	host    headerDiscoveryHost
-	stopped *atomic.Bool
-	logger  *slog.Logger
+	view            *networkView
+	network         headerDiscoveryNetwork // nil when the overlay cannot request headers
+	host            headerDiscoveryHost
+	findAcquisition func([32]byte) *inbound.Ledger
+	choosePeer      func(uint32, [32]byte, uint64, map[uint64]struct{}, bool) (uint64, bool)
+	stopped         *atomic.Bool
+	logger          *slog.Logger
 
 	mu         sync.Mutex
 	session    *headerDiscoverySession
@@ -253,7 +253,7 @@ func (d *headerDiscovery) issueRequest(generation uint64) error {
 	indirect := current.attempts > 0
 	d.mu.Unlock()
 
-	peerID, found := d.host.chooseAcquisitionPeer(seq, hash, peerHint, excluded, false)
+	peerID, found := d.choosePeer(seq, hash, peerHint, excluded, false)
 	if !found {
 		d.mu.Lock()
 		if current = d.session; current != nil && current.generation == generation {
@@ -445,7 +445,7 @@ func (d *headerDiscovery) HandleReply(ld *message.LedgerData, peerID uint64) boo
 	}
 	var responseHash [32]byte
 	copy(responseHash[:], ld.LedgerHash)
-	activeAcquisition := d.host.findAcquisition(responseHash) != nil
+	activeAcquisition := d.findAcquisition(responseHash) != nil
 
 	d.mu.Lock()
 	current := d.session

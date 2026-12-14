@@ -18,16 +18,16 @@ func TestFrozenPivotRecoveryDefersAtCapacityAndRetriesOnePendingIntent(t *testin
 	targetHash := [32]byte{0xe2}
 
 	r.catchupReplay.startLedgerAcquisition(survivorSeq, survivorHash, 7)
-	survivor := r.catchupReplay.fetchTracker.Find(survivorHash)
+	survivor := r.catchupReplay.registry.Find(survivorHash)
 	require.NotNil(t, survivor)
-	generation := r.catchupReplay.standardReplay.generation
+	generation := r.catchupReplay.replay.generation
 
-	assert.False(t, r.catchupReplay.beginFrozenPivotRecovery(targetSeq, targetHash, 8))
-	assert.Equal(t, generation, r.catchupReplay.standardReplay.generation)
-	assert.False(t, r.catchupReplay.standardReplay.isActive())
-	assert.Same(t, survivor, r.catchupReplay.fetchTracker.Find(survivorHash))
+	assert.False(t, r.catchupReplay.recovery.beginFrozenPivotRecovery(targetSeq, targetHash, 8))
+	assert.Equal(t, generation, r.catchupReplay.replay.generation)
+	assert.False(t, r.catchupReplay.replay.phase.isActive())
+	assert.Same(t, survivor, r.catchupReplay.registry.Find(survivorHash))
 	r.catchupReplay.acquisitionMu.Lock()
-	assert.Equal(t, frozenPivotPendingIntent{seq: targetSeq, hash: targetHash, peerID: 8}, r.catchupReplay.pendingFrozenPivot)
+	assert.Equal(t, frozenPivotPendingIntent{seq: targetSeq, hash: targetHash, peerID: 8}, r.catchupReplay.recovery.pendingFrozenPivot)
 	r.catchupReplay.acquisitionMu.Unlock()
 	assert.Len(t, sender.legacyCalls(), 1)
 
@@ -38,11 +38,11 @@ func TestFrozenPivotRecoveryDefersAtCapacityAndRetriesOnePendingIntent(t *testin
 	require.Eventually(t, func() bool {
 		r.catchupReplay.acquisitionMu.Lock()
 		defer r.catchupReplay.acquisitionMu.Unlock()
-		return r.catchupReplay.standardReplay.isActive() &&
-			r.catchupReplay.standardReplay.pivotHash == targetHash
+		return r.catchupReplay.replay.phase.isActive() &&
+			r.catchupReplay.replay.pivotHash == targetHash
 	}, progressTimeout, time.Millisecond)
-	assert.Equal(t, generation+1, r.catchupReplay.standardReplay.generation)
-	assert.NotNil(t, r.catchupReplay.fetchTracker.Find(targetHash))
+	assert.Equal(t, generation+1, r.catchupReplay.replay.generation)
+	assert.NotNil(t, r.catchupReplay.registry.Find(targetHash))
 	assert.Len(t, sender.legacyCalls(), 2)
 }
 
@@ -60,9 +60,9 @@ func TestFrozenPivotRecoveryAdoptsVerifiedKnownSequenceSurvivor(t *testing.T) {
 	trackCatchupPeer(r, 8, targetSeq, targetHash)
 
 	r.catchupReplay.acquisitionMu.Lock()
-	r.catchupReplay.startLedgerAcquisitionLegacyLocked(pivotSeq, pivotHash, 7)
+	r.catchupReplay.admission.admitFullStateLocked(pivotSeq, pivotHash, 7, fullStateAdmissionCatchup)
 	r.catchupReplay.unlockAcquisition()
-	survivor := r.catchupReplay.fetchTracker.Find(pivotHash)
+	survivor := r.catchupReplay.registry.Find(pivotHash)
 	require.NotNil(t, survivor)
 	require.False(t, survivor.TransactionOnly())
 
@@ -70,16 +70,16 @@ func TestFrozenPivotRecoveryAdoptsVerifiedKnownSequenceSurvivor(t *testing.T) {
 	r.catchupReplay.recordAcquiredSeqHash(targetSeq, targetHash, successorHash)
 	r.catchupReplay.recordValidationCatchupTarget(targetSeq, targetHash, 8, catchupSourceQuorum)
 
-	require.True(t, r.catchupReplay.beginFrozenPivotRecovery(targetSeq, targetHash, 8))
+	require.True(t, r.catchupReplay.recovery.beginFrozenPivotRecovery(targetSeq, targetHash, 8))
 	r.catchupReplay.acquisitionMu.Lock()
-	assert.True(t, r.catchupReplay.standardReplay.isActive())
-	assert.Equal(t, pivotSeq, r.catchupReplay.standardReplay.pivotSeq)
-	assert.Equal(t, pivotHash, r.catchupReplay.standardReplay.pivotHash)
-	assert.Equal(t, targetSeq, r.catchupReplay.standardReplay.targetSeq)
-	assert.Equal(t, targetHash, r.catchupReplay.standardReplay.targetHash)
+	assert.True(t, r.catchupReplay.replay.phase.isActive())
+	assert.Equal(t, pivotSeq, r.catchupReplay.replay.pivotSeq)
+	assert.Equal(t, pivotHash, r.catchupReplay.replay.pivotHash)
+	assert.Equal(t, targetSeq, r.catchupReplay.replay.targetSeq)
+	assert.Equal(t, targetHash, r.catchupReplay.replay.targetHash)
 	r.catchupReplay.acquisitionMu.Unlock()
-	assert.Same(t, survivor, r.catchupReplay.fetchTracker.Find(pivotHash))
-	successor := r.catchupReplay.fetchTracker.Find(successorHash)
+	assert.Same(t, survivor, r.catchupReplay.registry.Find(pivotHash))
+	successor := r.catchupReplay.registry.Find(successorHash)
 	require.NotNil(t, successor)
 	assert.True(t, successor.TransactionOnly())
 	calls := sender.legacyCalls()
@@ -99,12 +99,12 @@ func TestFrozenPivotRecoveryStartsHeaderDiscoveryForUnknownSurvivorAncestry(t *t
 	targetHash := [32]byte{0xf5}
 
 	r.catchupReplay.acquisitionMu.Lock()
-	r.catchupReplay.startLedgerAcquisitionLegacyLocked(pivotSeq, pivotHash, 7)
+	r.catchupReplay.admission.admitFullStateLocked(pivotSeq, pivotHash, 7, fullStateAdmissionCatchup)
 	r.catchupReplay.unlockAcquisition()
-	require.NotNil(t, r.catchupReplay.fetchTracker.Find(pivotHash))
+	require.NotNil(t, r.catchupReplay.registry.Find(pivotHash))
 	r.catchupReplay.recordValidationCatchupTarget(targetSeq, targetHash, 8, catchupSourceQuorum)
 
-	assert.False(t, r.catchupReplay.beginFrozenPivotRecovery(targetSeq, targetHash, 8))
+	assert.False(t, r.catchupReplay.recovery.beginFrozenPivotRecovery(targetSeq, targetHash, 8))
 	discovery := r.catchupReplay.headerDiscovery.session
 	require.NotNil(t, discovery)
 	assert.Equal(t, targetSeq, discovery.targetSeq)
@@ -121,20 +121,20 @@ func TestFullStateAdmissionDefersUnrelatedGenericAcquisition(t *testing.T) {
 	targetSeq := svc.GetClosedLedgerIndex() + maxForwardDeltaGap + 1
 	targetHash := [32]byte{0xf6}
 	trackCatchupPeer(r, 7, targetSeq, targetHash)
-	_, started := r.catchupReplay.startGenericAcquisition(targetHash, targetSeq)
+	_, started := r.catchupReplay.admission.startGenericAcquisition(targetHash, targetSeq)
 	require.True(t, started)
-	generic := r.catchupReplay.fetchTracker.Find(targetHash)
+	generic := r.catchupReplay.registry.Find(targetHash)
 	require.NotNil(t, generic)
 	require.Equal(t, inbound.ReasonGeneric, generic.Reason())
 
 	r.catchupReplay.acquisitionMu.Lock()
-	admission := r.catchupReplay.admitFullStateLocked(
+	admission := r.catchupReplay.admission.admitFullStateLocked(
 		targetSeq, targetHash, 7, fullStateAdmissionCatchup,
 	)
 	r.catchupReplay.unlockAcquisition()
 
 	assert.Equal(t, fullStateAdmissionDeferred, admission.outcome)
-	assert.Same(t, generic, r.catchupReplay.fetchTracker.Find(targetHash))
+	assert.Same(t, generic, r.catchupReplay.registry.Find(targetHash))
 	assert.Len(t, sender.legacyCalls(), 1)
 }
 
@@ -146,18 +146,18 @@ func TestPendingFrozenPivotUsesLatestTrustedTarget(t *testing.T) {
 	newHash := [32]byte{0xf8}
 
 	r.catchupReplay.acquisitionMu.Lock()
-	r.catchupReplay.rememberFrozenPivotPendingLocked(oldSeq, oldHash, 7)
+	r.catchupReplay.recovery.rememberFrozenPivotPendingLocked(oldSeq, oldHash, 7)
 	r.catchupReplay.acquisitionMu.Unlock()
 	r.catchupReplay.recordValidationCatchupTarget(oldSeq, newHash, 8, catchupSourceQuorum)
 
-	require.True(t, r.catchupReplay.retryPendingFrozenPivot())
+	require.True(t, r.catchupReplay.recovery.retryPendingFrozenPivot())
 	r.catchupReplay.acquisitionMu.Lock()
-	assert.True(t, r.catchupReplay.standardReplay.isActive())
-	assert.Equal(t, oldSeq, r.catchupReplay.standardReplay.targetSeq)
-	assert.Equal(t, newHash, r.catchupReplay.standardReplay.targetHash)
+	assert.True(t, r.catchupReplay.replay.phase.isActive())
+	assert.Equal(t, oldSeq, r.catchupReplay.replay.targetSeq)
+	assert.Equal(t, newHash, r.catchupReplay.replay.targetHash)
 	r.catchupReplay.acquisitionMu.Unlock()
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(oldHash))
-	assert.NotNil(t, r.catchupReplay.fetchTracker.Find(newHash))
+	assert.Nil(t, r.catchupReplay.registry.Find(oldHash))
+	assert.NotNil(t, r.catchupReplay.registry.Find(newHash))
 	assert.Len(t, sender.legacyCalls(), 1)
 }
 
@@ -168,27 +168,28 @@ func TestFrozenPivotRecoveryBlocksRegularFullStateDuringActiveSession(t *testing
 	otherHash := [32]byte{0xe4}
 	targetHash := [32]byte{0xe5}
 
-	require.True(t, r.catchupReplay.beginFrozenPivotRecovery(pivotSeq, pivotHash, 7))
-	generation := r.catchupReplay.standardReplay.generation
+	require.True(t, r.catchupReplay.recovery.beginFrozenPivotRecovery(pivotSeq, pivotHash, 7))
+	generation := r.catchupReplay.replay.generation
 
 	r.catchupReplay.acquisitionMu.Lock()
-	r.catchupReplay.standardReplay.phase = standardReplayPivotReady
-	r.catchupReplay.standardReplay.targetSeq = pivotSeq + 1
-	r.catchupReplay.standardReplay.targetHash = targetHash
-	r.catchupReplay.standardReplay.entries[pivotSeq+1] = &standardReplayEntry{
-		generation: r.catchupReplay.standardReplay.generation,
+	r.catchupReplay.replay.phase = syncPivotReady
+	r.catchupReplay.replay.targetSeq = pivotSeq + 1
+	r.catchupReplay.replay.targetHash = targetHash
+	require.True(t, r.catchupReplay.replay.prepareEntriesLocked())
+	r.catchupReplay.replay.entries[pivotSeq+1] = &standardReplayEntry{
+		generation: r.catchupReplay.replay.generation,
 		seq:        pivotSeq + 1,
 		hash:       targetHash,
 	}
 	// A prepared target is still owned by the replay pipeline; a regular
 	// validation/consensus caller cannot start a second full-state walk for it.
-	r.catchupReplay.startLedgerAcquisitionLegacyLocked(pivotSeq+1, targetHash, 8)
-	r.catchupReplay.startLedgerAcquisitionLegacyLocked(pivotSeq+1, otherHash, 8)
+	r.catchupReplay.admission.admitFullStateLocked(pivotSeq+1, targetHash, 8, fullStateAdmissionCatchup)
+	r.catchupReplay.admission.admitFullStateLocked(pivotSeq+1, otherHash, 8, fullStateAdmissionCatchup)
 	r.catchupReplay.unlockAcquisition()
 
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(targetHash))
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(otherHash))
-	assert.Equal(t, generation, r.catchupReplay.standardReplay.generation)
+	assert.Nil(t, r.catchupReplay.registry.Find(targetHash))
+	assert.Nil(t, r.catchupReplay.registry.Find(otherHash))
+	assert.Equal(t, generation, r.catchupReplay.replay.generation)
 	assert.Len(t, sender.legacyCalls(), 1)
 }
 
@@ -198,14 +199,14 @@ func TestFrozenPivotReplacementAdmissionExplicitlyBypassesReplayOwner(t *testing
 	pivotHash := [32]byte{0xe5}
 	replacementHash := [32]byte{0xe6}
 
-	require.True(t, r.catchupReplay.beginFrozenPivotRecovery(pivotSeq, pivotHash, 7))
+	require.True(t, r.catchupReplay.recovery.beginFrozenPivotRecovery(pivotSeq, pivotHash, 7))
 	r.catchupReplay.acquisitionMu.Lock()
-	admission := r.catchupReplay.startFrozenPivotReplacementLocked(pivotSeq+1, replacementHash, 8)
+	admission := r.catchupReplay.admission.admitFullStateLocked(pivotSeq+1, replacementHash, 8, fullStateAdmissionReplacement)
 	r.catchupReplay.unlockAcquisition()
 
 	assert.Equal(t, fullStateAdmissionStarted, admission.outcome)
 	assert.NotNil(t, admission.acquisition)
-	assert.NotNil(t, r.catchupReplay.fetchTracker.Find(replacementHash))
+	assert.NotNil(t, r.catchupReplay.registry.Find(replacementHash))
 	assert.Len(t, sender.legacyCalls(), 2)
 }
 
@@ -255,7 +256,7 @@ func TestFrozenPivotAncestryDiscoveryDoesNotTrustPeerTarget(t *testing.T) {
 	pivot, target := [32]byte{0x91}, [32]byte{0x92}
 	c.startLedgerAcquisitionLegacy(seq, pivot, 7)
 	c.recordCatchupTarget(seq+2, target, 7)
-	candidate, missingAncestry := c.knownFrozenPivotCandidate(seq+2, target)
+	candidate, missingAncestry := c.recovery.knownFrozenPivotCandidate(seq+2, target)
 	assert.Nil(t, candidate)
 	assert.False(t, missingAncestry)
 }
@@ -265,14 +266,14 @@ func TestFullStateAdmissionRejectsConflictingKnownSequence(t *testing.T) {
 	c := r.catchupReplay
 	seq, hash := svc.GetClosedLedgerIndex()+10, [32]byte{0x93}
 	c.startLedgerAcquisitionLegacy(seq, hash, 7)
-	original := c.fetchTracker.Find(hash)
+	original := c.registry.Find(hash)
 	require.NotNil(t, original)
 	c.acquisitionMu.Lock()
-	admission := c.admitFullStateLocked(seq+1, hash, 7, fullStateAdmissionCatchup)
+	admission := c.admission.admitFullStateLocked(seq+1, hash, 7, fullStateAdmissionCatchup)
 	c.unlockAcquisition()
 	assert.Equal(t, fullStateAdmissionRejected, admission.outcome)
 	assert.Equal(t, seq, original.Seq())
-	assert.False(t, c.standardReplay.isActive())
+	assert.False(t, c.replay.phase.isActive())
 }
 
 func TestPendingFrozenPivotPrefersTrustedTargetOverHigherPendingSequence(t *testing.T) {
@@ -281,10 +282,10 @@ func TestPendingFrozenPivotPrefersTrustedTargetOverHigherPendingSequence(t *test
 	seq := svc.GetClosedLedgerIndex() + 10
 	pendingHash, trustedHash := [32]byte{0x94}, [32]byte{0x95}
 	c.acquisitionMu.Lock()
-	c.rememberFrozenPivotPendingLocked(seq+1, pendingHash, 7)
+	c.recovery.rememberFrozenPivotPendingLocked(seq+1, pendingHash, 7)
 	c.acquisitionMu.Unlock()
 	c.recordValidationCatchupTarget(seq, trustedHash, 8, catchupSourceQuorum)
-	require.True(t, c.retryPendingFrozenPivot())
-	assert.Equal(t, trustedHash, c.standardReplay.targetHash)
-	assert.Nil(t, c.fetchTracker.Find(pendingHash))
+	require.True(t, c.recovery.retryPendingFrozenPivot())
+	assert.Equal(t, trustedHash, c.replay.targetHash)
+	assert.Nil(t, c.registry.Find(pendingHash))
 }

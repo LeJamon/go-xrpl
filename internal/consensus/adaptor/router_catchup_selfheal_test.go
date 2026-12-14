@@ -86,7 +86,7 @@ func TestCompleteInboundLedger_CatchUpStoresTipWithoutSwitching(t *testing.T) {
 
 	tipSeq := closedSeq + 30 // deep gap: the parent chain is absent
 	il := completedCatchUpAcquisition(t, tipSeq)
-	r.catchupReplay.fetchTracker.Track(il)
+	r.catchupReplay.registry.Track(il)
 
 	r.catchupReplay.completeInboundLedger(il)
 
@@ -102,10 +102,8 @@ func TestCompleteInboundLedger_CatchUpStoresTipWithoutSwitching(t *testing.T) {
 
 // The same store-only rule applies to a direct child of the closed ledger.
 func TestCompleteInboundLedger_SingleLedgerCatchUpWaitsForConsensus(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
+	f, parent := newReplayParent(t)
 	r, svc := f.router, f.svc
-	parent := svc.GetClosedLedger()
-	require.NotNil(t, parent)
 
 	rootHash, rootData, wire := buildSelfHealSourceState(t)
 	hdr := header.LedgerHeader{
@@ -125,7 +123,7 @@ func TestCompleteInboundLedger_SingleLedgerCatchUpWaitsForConsensus(t *testing.T
 	require.NoError(t, il.GotStateNodes(wire))
 	il.CollectMissingRequest(false)
 	require.True(t, il.IsComplete())
-	r.catchupReplay.fetchTracker.Track(il)
+	r.catchupReplay.registry.Track(il)
 
 	r.catchupReplay.completeInboundLedger(il)
 

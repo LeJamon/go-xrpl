@@ -30,6 +30,7 @@ func newHeaderWalk(successors int) *headerWalk {
 		w.chain = append(w.chain, h)
 	}
 	w.headerDiscovery = &headerDiscovery{view: newNetworkView(), network: headerNetwork{w.net}, host: w,
+		findAcquisition: w.findAcquisition, choosePeer: w.chooseAcquisitionPeer,
 		stopped: new(atomic.Bool), logger: slog.New(slog.DiscardHandler)}
 	return w
 }

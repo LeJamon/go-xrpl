@@ -143,7 +143,7 @@ func TestFastSyncFinalityMoreThan256TargetsUseLiveEvidence(t *testing.T) {
 	require.Equal(t, uint64(1), r.FastSyncMetrics().ObsoleteAcquisitionCompleted)
 	require.Equal(t, 2, tracker.rechecks[consensus.LedgerID(hashes[0])])
 
-	r.catchupReplay.fetchTracker.Track(final)
+	r.catchupReplay.registry.Track(final)
 	r.catchupReplay.completeInboundLedger(final)
 	require.Equal(t, final.Hash(), a.ledgerService.GetClosedLedger().Hash())
 	require.Equal(t, final.Hash(), a.ledgerService.GetValidatedLedger().Hash())
@@ -181,7 +181,7 @@ func TestFastSyncCompletionPromotesValidatedLedgerWhenWorkingSwitchIsRejected(t 
 	}
 
 	closed := a.ledgerService.GetClosedLedger()
-	r.catchupReplay.fetchTracker.Track(completed)
+	r.catchupReplay.registry.Track(completed)
 	r.catchupReplay.completeInboundLedger(completed)
 
 	require.Equal(t, closed.Hash(), a.ledgerService.GetClosedLedger().Hash())
@@ -256,7 +256,7 @@ func TestFastSyncCompletionRecheckUsesCurrentTrustAndExpiry(t *testing.T) {
 			}
 
 			test.mutate(tracker, &now, nodes, seq)
-			r.catchupReplay.fetchTracker.Track(completed)
+			r.catchupReplay.registry.Track(completed)
 			r.catchupReplay.completeInboundLedger(completed)
 			metrics := r.FastSyncMetrics()
 			switch test.wantResult {

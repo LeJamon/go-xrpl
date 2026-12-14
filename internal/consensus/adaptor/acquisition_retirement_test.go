@@ -179,9 +179,9 @@ func TestRouterIssue2072LedgerBuiltRetiresPausedTransactionOnlyAcquisition(t *te
 	acquisition := inbound.New(fixture.hash, fixture.seq, 7, logger,
 		inbound.WithFamily(paused),
 		inbound.WithTransactionOnly(),
-		inbound.WithAcquisitionBudget(r.catchupReplay.acquisitionMemory),
+		inbound.WithAcquisitionBudget(r.catchupReplay.admission.budget),
 	)
-	r.catchupReplay.fetchTracker.Track(acquisition)
+	r.catchupReplay.registry.Track(acquisition)
 
 	require.True(t, r.handleInboundLedgerData(acquisition, issue2072LedgerData(fixture), 7))
 	select {
@@ -197,9 +197,9 @@ func TestRouterIssue2072LedgerBuiltRetiresPausedTransactionOnlyAcquisition(t *te
 	require.NotNil(t, a.events.ledgerBuilt)
 	a.events.ledgerBuilt(fixture.seq, fixture.hash)
 	replacement := inbound.New(fixture.hash, fixture.seq, 8, logger)
-	r.catchupReplay.fetchTracker.Track(replacement)
+	r.catchupReplay.registry.Track(replacement)
 	defer func() {
-		r.catchupReplay.fetchTracker.DiscardExpected(replacement)
+		r.catchupReplay.registry.DiscardExpected(replacement)
 	}()
 	paused.release()
 	select {
@@ -224,12 +224,12 @@ func TestRouterIssue2072LedgerBuiltRetiresPausedTransactionOnlyAcquisition(t *te
 	c.handleAcquisitionWorkResult(result)
 
 	require.Equal(t, uint32(1), paused.retired.Load(), "retirement must run once")
-	require.Same(t, replacement, c.fetchTracker.Find(fixture.hash), "late old result revived or removed the replacement")
+	require.Same(t, replacement, c.registry.Find(fixture.hash), "late old result revived or removed the replacement")
 	require.Zero(t, c.replayPipelineApplied.Load(), "retired acquisition must not install a ledger")
 	_, err = svc.GetLedgerByHash(fixture.hash)
 	require.ErrorIs(t, err, svcerr.ErrLedgerNotFound)
 	require.False(t, replacement.IsComplete(), "retirement must not complete the replacement")
-	require.Zero(t, c.acquisitionMemory.Snapshot().Used, "retired acquisition leaked request/tree credits")
+	require.Zero(t, c.admission.budget.Snapshot().Used, "retired acquisition leaked request/tree credits")
 	require.Zero(t, c.acquisitionStore.bytes.Load(), "retired acquisition leaked persistence credits")
 	c.acquisitionStore.pendingMu.RLock()
 	pendingLen := len(c.acquisitionStore.pending)
@@ -253,16 +253,16 @@ func TestRouterIssue2072ActiveStoreFailureRemainsPersistenceError(t *testing.T) 
 	acquisition := inbound.New(fixture.hash, fixture.seq, 7, serveTestLogger(),
 		inbound.WithFamily(scope),
 		inbound.WithTransactionOnly(),
-		inbound.WithAcquisitionBudget(r.catchupReplay.acquisitionMemory),
+		inbound.WithAcquisitionBudget(r.catchupReplay.admission.budget),
 	)
-	r.catchupReplay.fetchTracker.Track(acquisition)
+	r.catchupReplay.registry.Track(acquisition)
 	require.True(t, r.handleInboundLedgerData(acquisition, issue2072LedgerData(fixture), 7))
 	result := issue2072AwaitWorkResult(t, work)
 	require.ErrorIs(t, result.persistenceErr, inbound.ErrPersistence)
 	require.NotErrorIs(t, result.err, context.Canceled)
 	require.False(t, result.complete)
 	r.catchupReplay.handleAcquisitionWorkResult(result)
-	require.Nil(t, r.catchupReplay.fetchTracker.Find(fixture.hash))
+	require.Nil(t, r.catchupReplay.registry.Find(fixture.hash))
 	_, err := svc.GetLedgerByHash(fixture.hash)
 	require.ErrorIs(t, err, svcerr.ErrLedgerNotFound)
 }
@@ -278,16 +278,16 @@ func TestRouterIssue2072ScopeOnlyRetirementRemainsPersistenceError(t *testing.T)
 	acquisition := inbound.New(fixture.hash, fixture.seq, 7, serveTestLogger(),
 		inbound.WithFamily(scope),
 		inbound.WithTransactionOnly(),
-		inbound.WithAcquisitionBudget(r.catchupReplay.acquisitionMemory),
+		inbound.WithAcquisitionBudget(r.catchupReplay.admission.budget),
 	)
-	r.catchupReplay.fetchTracker.Track(acquisition)
+	r.catchupReplay.registry.Track(acquisition)
 	require.True(t, r.handleInboundLedgerData(acquisition, issue2072LedgerData(fixture), 7))
 	result := issue2072AwaitWorkResult(t, work)
 	require.ErrorIs(t, result.persistenceErr, inbound.ErrPersistence)
 	require.NotErrorIs(t, result.err, context.Canceled)
 	require.False(t, result.complete)
 	r.catchupReplay.handleAcquisitionWorkResult(result)
-	require.Nil(t, r.catchupReplay.fetchTracker.Find(fixture.hash))
+	require.Nil(t, r.catchupReplay.registry.Find(fixture.hash))
 	_, err := svc.GetLedgerByHash(fixture.hash)
 	require.ErrorIs(t, err, svcerr.ErrLedgerNotFound)
 }

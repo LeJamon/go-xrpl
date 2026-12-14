@@ -498,7 +498,7 @@ func TestRouterAcquisitionOptionsUseScopedDurableStore(t *testing.T) {
 	headerData := header.AddRaw(header.LedgerHeader{CloseTimeResolution: 10, LedgerIndex: 88, AccountHash: rootHash}, false)
 	ledgerHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 
-	acquired := inbound.New(ledgerHash, 88, 7, serveTestLogger(), router.catchupReplay.acquisitionOpts()...)
+	acquired := inbound.New(ledgerHash, 88, 7, serveTestLogger(), router.catchupReplay.admission.acquisitionOpts()...)
 	require.NoError(t, acquired.GotBase([]message.LedgerNode{{NodeData: headerData}, {NodeData: rootData}}))
 	for !acquired.IsComplete() {
 		base.mu.Lock()
@@ -974,11 +974,11 @@ func TestCompleteInboundLedgerDiscardsItsOwnPersistenceFailure(t *testing.T) {
 	hash := [32]byte{0xc3}
 	family := router.catchupReplay.acquisitionStore.scope()
 	ledger := inbound.New(hash, 44, 7, serveTestLogger(), inbound.WithFamily(family))
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 	require.NoError(t, family.StoreBatch(t.Context(), []shamap.FlushEntry{acquisitionEntry(3)}))
 
 	router.catchupReplay.completeInboundLedger(ledger)
-	require.Nil(t, router.catchupReplay.fetchTracker.Find(hash))
+	require.Nil(t, router.catchupReplay.registry.Find(hash))
 	require.ErrorIs(t, family.(*acquisitionStoreScope).Flush(t.Context()), inbound.ErrAcquisitionRetired)
 }
 
@@ -990,10 +990,10 @@ func TestCompleteInboundLedgerPromotesResultMapPersistence(t *testing.T) {
 
 	scope := router.catchupReplay.acquisitionStore.scope().(*acquisitionStoreScope)
 	acquired, ledgerHash := completedScopedAcquisition(t, scope, 45)
-	router.catchupReplay.fetchTracker.Track(acquired)
+	router.catchupReplay.registry.Track(acquired)
 
 	router.catchupReplay.completeInboundLedger(acquired)
-	require.Nil(t, router.catchupReplay.fetchTracker.Find(ledgerHash))
+	require.Nil(t, router.catchupReplay.registry.Find(ledgerHash))
 	scope.mu.Lock()
 	promoted, retired := scope.promoted, scope.retired
 	scope.mu.Unlock()
@@ -1057,7 +1057,7 @@ func TestStandardReplayReloadsPromotedTransactionMap(t *testing.T) {
 		header:  header.LedgerHeader{TxHash: txRoot},
 		durable: true,
 	}
-	reloaded, err := router.catchupReplay.loadStandardReplayTransactionMap(t.Context(), entry)
+	reloaded, err := router.catchupReplay.replay.loadStandardReplayTransactionMap(t.Context(), entry)
 	require.NoError(t, err)
 	reloadedRoot, err := reloaded.Hash()
 	require.NoError(t, err)
@@ -1074,9 +1074,9 @@ func TestCompleteInboundLedgerReadyReleasesUnconsumedScopes(t *testing.T) {
 		scope := router.catchupReplay.acquisitionStore.scope().(*acquisitionStoreScope)
 		hash := [32]byte{0xe2}
 		acquired := inbound.New(hash, 46, 7, serveTestLogger(), inbound.WithFamily(scope))
-		router.catchupReplay.fetchTracker.Track(acquired)
+		router.catchupReplay.registry.Track(acquired)
 		router.catchupReplay.completeInboundLedgerReady(acquired)
-		require.Nil(t, router.catchupReplay.fetchTracker.Find(hash))
+		require.Nil(t, router.catchupReplay.registry.Find(hash))
 		require.ErrorContains(t, scope.StoreBatch(t.Context(), []shamap.FlushEntry{acquisitionEntry(46)}), "scope retired")
 	})
 
@@ -1088,9 +1088,9 @@ func TestCompleteInboundLedgerReadyReleasesUnconsumedScopes(t *testing.T) {
 
 		scope := router.catchupReplay.acquisitionStore.scope().(*acquisitionStoreScope)
 		acquired, hash := completedScopedAcquisition(t, scope, 47)
-		router.catchupReplay.fetchTracker.Track(acquired)
+		router.catchupReplay.registry.Track(acquired)
 		router.catchupReplay.completeInboundLedger(acquired)
-		require.Nil(t, router.catchupReplay.fetchTracker.Find(hash))
+		require.Nil(t, router.catchupReplay.registry.Find(hash))
 		require.ErrorContains(t, scope.StoreBatch(t.Context(), []shamap.FlushEntry{acquisitionEntry(47)}), "scope retired")
 	})
 
@@ -1102,9 +1102,9 @@ func TestCompleteInboundLedgerReadyReleasesUnconsumedScopes(t *testing.T) {
 
 		scope := router.catchupReplay.acquisitionStore.scope().(*acquisitionStoreScope)
 		acquired, hash := completedScopedAcquisition(t, scope, 48)
-		router.catchupReplay.fetchTracker.Track(acquired)
+		router.catchupReplay.registry.Track(acquired)
 		router.catchupReplay.completeInboundLedger(acquired)
-		require.Nil(t, router.catchupReplay.fetchTracker.Find(hash))
+		require.Nil(t, router.catchupReplay.registry.Find(hash))
 		require.ErrorContains(t, scope.StoreBatch(t.Context(), []shamap.FlushEntry{acquisitionEntry(48)}), "scope retired")
 	})
 }
@@ -1141,7 +1141,7 @@ func TestRouterRetiresPersistenceOnAbandonedAcquisitionPaths(t *testing.T) {
 		{
 			name: "stale worker result",
 			finish: func(t *testing.T, router *Router, ledger *inbound.Ledger) {
-				require.True(t, router.catchupReplay.fetchTracker.RemoveExpectedWithSnapshot(ledger, ledger.Snapshot(), false))
+				require.True(t, router.catchupReplay.registry.RemoveExpectedWithSnapshot(ledger, ledger.Snapshot(), false))
 				router.catchupReplay.handleAcquisitionWorkResult(acquisitionWorkResult{ledger: ledger})
 			},
 		},
@@ -1192,11 +1192,11 @@ func TestRouterRetiresPersistenceOnAbandonedAcquisitionPaths(t *testing.T) {
 			seq := uint32(100 + i)
 			hash := header.CalculateHash(header.LedgerHeader{LedgerIndex: seq})
 			ledger := inbound.New(hash, seq, 7, serveTestLogger(), inbound.WithFamily(scope))
-			router.catchupReplay.fetchTracker.Track(ledger)
+			router.catchupReplay.registry.Track(ledger)
 			require.NoError(t, scope.StoreBatch(t.Context(), []shamap.FlushEntry{acquisitionEntry(byte(20 + i))}))
 
 			test.finish(t, router, ledger)
-			require.Nil(t, router.catchupReplay.fetchTracker.Find(hash))
+			require.Nil(t, router.catchupReplay.registry.Find(hash))
 			require.ErrorIs(t, scope.Flush(t.Context()), inbound.ErrAcquisitionRetired)
 		})
 	}
@@ -1213,7 +1213,7 @@ func TestClearThenStaleResultRetiresLaterPersistenceFailure(t *testing.T) {
 	scope := router.catchupReplay.acquisitionStore.scope().(*acquisitionStoreScope)
 	hash := [32]byte{0xe1}
 	ledger := inbound.New(hash, 201, 7, serveTestLogger(), inbound.WithFamily(scope))
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 	require.NoError(t, scope.StoreBatch(t.Context(), []shamap.FlushEntry{acquisitionEntry(31)}))
 	require.Equal(t, [32]byte{31}, <-base.started)
 
