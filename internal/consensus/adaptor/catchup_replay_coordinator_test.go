@@ -125,11 +125,7 @@ func TestCatchupCoordinatorShutdownDuringReplayHandoff(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
-	stopDrain := make(chan struct{})
-	t.Cleanup(func() {
-		unblock()
-		close(stopDrain)
-	})
+	t.Cleanup(unblock)
 	c.engine = &mockEngine{switchResult: consensus.LedgerSwitchAccepted, switchHook: func(id consensus.LedgerID) {
 		if [32]byte(id) == links[len(links)-1].hash {
 			close(entered)
@@ -141,21 +137,19 @@ func TestCatchupCoordinatorShutdownDuringReplayHandoff(t *testing.T) {
 	require.NotNil(t, first)
 	require.NoError(t, first.GotBase([]message.LedgerNode{{NodeData: links[0].response.LedgerHeader}, {NodeData: []byte{1}}}))
 	done := make(chan struct{})
-	drainDone := make(chan struct{})
 	go func() {
-		defer close(drainDone)
-		for {
+		defer close(done)
+		c.completeInboundLedger(first)
+		// Direct-drive replay has no router loop to resume a yielded batch.
+		for !c.stoppedForShutdown() {
 			select {
-			case <-entered:
-				return
-			case <-stopDrain:
-				return
 			case <-c.replay.drainWake:
 				c.replay.drain()
+			default:
+				return
 			}
 		}
 	}()
-	go func() { defer close(done); c.completeInboundLedger(first) }()
 	select {
 	case <-entered:
 	case <-time.After(progressTimeout):
@@ -173,11 +167,6 @@ func TestCatchupCoordinatorShutdownDuringReplayHandoff(t *testing.T) {
 	case <-done:
 	case <-time.After(progressTimeout):
 		t.Fatal("retired replay drain did not finish")
-	}
-	select {
-	case <-drainDone:
-	case <-time.After(progressTimeout):
-		t.Fatal("replay wake driver did not finish")
 	}
 	require.Nil(t, c.replay.drainOwner)
 	require.False(t, c.replay.phase.isActive())
