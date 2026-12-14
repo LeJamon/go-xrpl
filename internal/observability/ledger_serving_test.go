@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LeJamon/go-xrpl/internal/peermanagement"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/servestats"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/require"
@@ -13,37 +13,37 @@ import (
 
 func TestLedgerServeCollectorReportsBothClasses(t *testing.T) {
 	snapshot := LedgerServeMetricsSnapshot{
-		Ledger: peermanagement.ServeSchedulerStats{
+		Ledger: servestats.Scheduler{
 			Queued:        3,
 			Active:        2,
 			RetainedBytes: 4096,
 			Dropped:       4,
 			Completed:     5,
 			Canceled:      6,
-			QueueWait: peermanagement.ServeDurationStats{
+			QueueWait: servestats.Duration{
 				Count:   2,
 				Sum:     150 * time.Millisecond,
 				Buckets: [8]uint64{1, 2, 2, 2, 2, 2, 2, 2},
 			},
-			Service: peermanagement.ServeDurationStats{
+			Service: servestats.Duration{
 				Count:   2,
 				Sum:     3 * time.Second,
 				Buckets: [8]uint64{0, 0, 0, 0, 0, 1, 2, 2},
 			},
 		},
-		TxSet: peermanagement.ServeSchedulerStats{
+		TxSet: servestats.Scheduler{
 			Queued:        7,
 			Active:        1,
 			RetainedBytes: 8192,
 			Dropped:       8,
 			Completed:     9,
 			Canceled:      10,
-			QueueWait: peermanagement.ServeDurationStats{
+			QueueWait: servestats.Duration{
 				Count:   1,
 				Sum:     2 * time.Millisecond,
 				Buckets: [8]uint64{1, 1, 1, 1, 1, 1, 1, 1},
 			},
-			Service: peermanagement.ServeDurationStats{
+			Service: servestats.Duration{
 				Count:   1,
 				Sum:     500 * time.Millisecond,
 				Buckets: [8]uint64{0, 0, 0, 0, 0, 1, 1, 1},
@@ -119,7 +119,7 @@ func TestLedgerServeCollectorReportsBothClasses(t *testing.T) {
 			metric := histogramMetricByClass(family.family, class)
 			require.Equal(t, want.count, metric.Histogram.GetSampleCount())
 			require.InDelta(t, want.sum, metric.Histogram.GetSampleSum(), 1e-12)
-			bounds := peermanagement.ServeDurationBucketBounds()
+			bounds := servestats.BucketBounds()
 			require.Len(t, metric.Histogram.Bucket, len(bounds))
 			for i, bound := range bounds {
 				require.InDelta(t, bound, metric.Histogram.Bucket[i].GetUpperBound(), 1e-12)

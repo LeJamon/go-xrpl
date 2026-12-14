@@ -11,6 +11,7 @@ import (
 	ledgerservice "github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/servestats"
 	"github.com/LeJamon/go-xrpl/shamap"
 	shamapbackend "github.com/LeJamon/go-xrpl/shamap/backend"
 	"github.com/stretchr/testify/require"
@@ -300,7 +301,7 @@ func TestRouterIssue2080_ShutdownCancelsServeFetchAndJoins(t *testing.T) {
 	require.Equal(t, routerLifecycleStopped, fixture.router.lifecycleState)
 	fixture.router.lifecycleMu.RUnlock()
 	metrics := fixture.router.LedgerServeMetrics()
-	for _, stats := range []peermanagement.ServeSchedulerStats{metrics.Ledger, metrics.TxSet} {
+	for _, stats := range []servestats.Scheduler{metrics.Ledger, metrics.TxSet} {
 		require.Zero(t, stats.Queued)
 		require.Zero(t, stats.Active)
 		require.Zero(t, stats.RetainedBytes)

@@ -6,6 +6,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/servestats"
 )
 
 type ledgerServeClass uint8
@@ -18,10 +19,7 @@ const (
 	ledgerServeMaxBytes     = 32 << 20
 )
 
-type LedgerServeMetrics struct {
-	Ledger peermanagement.ServeSchedulerStats
-	TxSet  peermanagement.ServeSchedulerStats
-}
+type LedgerServeMetrics = servestats.Snapshot
 
 func (r *Router) LedgerServeMetrics() LedgerServeMetrics {
 	r.lifecycleMu.RLock()
