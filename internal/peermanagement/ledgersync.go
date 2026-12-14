@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"sync"
 	"sync/atomic"
 
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
@@ -111,8 +110,6 @@ type LedgerProvider interface {
 
 // LedgerSyncHandler handles ledger synchronization messages.
 type LedgerSyncHandler struct {
-	mu sync.RWMutex
-
 	// Data provider for responding to requests
 	provider LedgerProvider
 
@@ -148,23 +145,17 @@ func (h *LedgerSyncHandler) DroppedResponses() uint64 {
 }
 
 // NewLedgerSyncHandler creates a new ledger sync handler.
-func NewLedgerSyncHandler(events chan<- Event) *LedgerSyncHandler {
-	return newLedgerSyncHandler(events, ledgerSyncHooks{})
+func NewLedgerSyncHandler(events chan<- Event, provider LedgerProvider) *LedgerSyncHandler {
+	return newLedgerSyncHandler(events, provider, ledgerSyncHooks{})
 }
 
-func newLedgerSyncHandler(events chan<- Event, hooks ledgerSyncHooks) *LedgerSyncHandler {
+func newLedgerSyncHandler(events chan<- Event, provider LedgerProvider, hooks ledgerSyncHooks) *LedgerSyncHandler {
 	return &LedgerSyncHandler{
+		provider:        provider,
 		events:          events,
 		ledgerSyncHooks: hooks,
 		encodeFrame:     message.EncodeFrame,
 	}
-}
-
-// SetProvider sets the ledger data provider for responding to requests.
-func (h *LedgerSyncHandler) SetProvider(provider LedgerProvider) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.provider = provider
 }
 
 func (h *LedgerSyncHandler) charge(peerID PeerID, fee resource.Charge, reason string) {
@@ -178,23 +169,17 @@ func (h *LedgerSyncHandler) charge(peerID PeerID, fee resource.Charge, reason st
 // layer. Returns (nil, nil) when no provider is wired (the handler then drops
 // the request), matching the silent-drop stance of the other serve paths.
 func (h *LedgerSyncHandler) MakeFetchPack(haveLedgerHash [32]byte, maxObjects int) ([]message.IndexedObject, error) {
-	h.mu.RLock()
-	provider := h.provider
-	h.mu.RUnlock()
-	if provider == nil {
+	if h.provider == nil {
 		return nil, nil
 	}
-	return provider.MakeFetchPack(haveLedgerHash, maxObjects)
+	return h.provider.MakeFetchPack(haveLedgerHash, maxObjects)
 }
 
 func (h *LedgerSyncHandler) MakeFetchPackContext(ctx context.Context, haveLedgerHash [32]byte, maxObjects int) ([]message.IndexedObject, error) {
-	h.mu.RLock()
-	provider := h.provider
-	h.mu.RUnlock()
-	if provider == nil {
+	if h.provider == nil {
 		return nil, nil
 	}
-	if contextProvider, ok := provider.(ContextFetchPackProvider); ok {
+	if contextProvider, ok := h.provider.(ContextFetchPackProvider); ok {
 		return contextProvider.MakeFetchPackContext(ctx, haveLedgerHash, maxObjects)
 	}
 	select {
@@ -202,7 +187,7 @@ func (h *LedgerSyncHandler) MakeFetchPackContext(ctx context.Context, haveLedger
 		return nil, ctx.Err()
 	default:
 	}
-	return provider.MakeFetchPack(haveLedgerHash, maxObjects)
+	return h.provider.MakeFetchPack(haveLedgerHash, maxObjects)
 }
 
 // PreferredPeersForLedger returns peer IDs whose last-known
@@ -265,11 +250,7 @@ func (h *LedgerSyncHandler) handleProofPathRequest(ctx context.Context, peerID P
 		return ErrPeerBadRequest
 	}
 
-	h.mu.RLock()
-	provider := h.provider
-	h.mu.RUnlock()
-
-	if provider == nil {
+	if h.provider == nil {
 		h.charge(peerID, resource.FeeRequestNoReply(), "proof path request unavailable")
 		return nil
 	}
@@ -277,7 +258,7 @@ func (h *LedgerSyncHandler) handleProofPathRequest(ctx context.Context, peerID P
 	var header []byte
 	var path [][]byte
 	var err error
-	if contextProvider, ok := provider.(ContextLedgerProvider); ok {
+	if contextProvider, ok := h.provider.(ContextLedgerProvider); ok {
 		header, path, err = contextProvider.GetProofPathContext(ctx, req.LedgerHash, req.Key, req.MapType)
 	} else {
 		select {
@@ -285,7 +266,7 @@ func (h *LedgerSyncHandler) handleProofPathRequest(ctx context.Context, peerID P
 			return ctx.Err()
 		default:
 		}
-		header, path, err = provider.GetProofPath(req.LedgerHash, req.Key, req.MapType)
+		header, path, err = h.provider.GetProofPath(req.LedgerHash, req.Key, req.MapType)
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
@@ -376,11 +357,7 @@ func (h *LedgerSyncHandler) handleReplayDeltaRequest(ctx context.Context, peerID
 		return ErrPeerBadRequest
 	}
 
-	h.mu.RLock()
-	provider := h.provider
-	h.mu.RUnlock()
-
-	if provider == nil {
+	if h.provider == nil {
 		h.charge(peerID, resource.FeeRequestNoReply(), "replay delta request unavailable")
 		return nil
 	}
@@ -388,7 +365,7 @@ func (h *LedgerSyncHandler) handleReplayDeltaRequest(ctx context.Context, peerID
 	var header []byte
 	var txLeaves [][]byte
 	var err error
-	if contextProvider, ok := provider.(ContextLedgerProvider); ok {
+	if contextProvider, ok := h.provider.(ContextLedgerProvider); ok {
 		header, txLeaves, err = contextProvider.GetReplayDeltaContext(ctx, req.LedgerHash)
 	} else {
 		select {
@@ -396,7 +373,7 @@ func (h *LedgerSyncHandler) handleReplayDeltaRequest(ctx context.Context, peerID
 			return ctx.Err()
 		default:
 		}
-		header, txLeaves, err = provider.GetReplayDelta(req.LedgerHash)
+		header, txLeaves, err = h.provider.GetReplayDelta(req.LedgerHash)
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err

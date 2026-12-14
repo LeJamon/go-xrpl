@@ -369,7 +369,7 @@ func TestReplayAndProofRequestsRetainBudgetUntilServeCompletion(t *testing.T) {
 				serveScheduler: scheduler,
 				ctx:            ctx,
 				lifecycleState: overlayLifecycleRunning,
-				ledgerSync:     NewLedgerSyncHandler(nil),
+				ledgerSync:     NewLedgerSyncHandler(nil, nil),
 			}
 			overlay.onMessageReceived(Event{
 				Type:        EventMessageReceived,

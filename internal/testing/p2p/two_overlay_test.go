@@ -219,10 +219,10 @@ const (
 
 // startOverlay spins up a single Overlay bound to localhost on an
 // ephemeral port. Returns the overlay and a cancel function.
-func startOverlay(t *testing.T) (*peermanagement.Overlay, context.CancelFunc) {
+func startOverlay(t *testing.T, opts ...peermanagement.Option) (*peermanagement.Overlay, context.CancelFunc) {
 	t.Helper()
 	dataDir := t.TempDir()
-	o, err := peermanagement.New(
+	o, err := peermanagement.New(append([]peermanagement.Option{
 		peermanagement.WithListenAddr("127.0.0.1:0"),
 		peermanagement.WithDataDir(dataDir),
 		peermanagement.WithMaxPeers(4),
@@ -233,7 +233,7 @@ func startOverlay(t *testing.T) (*peermanagement.Overlay, context.CancelFunc) {
 		// in onMessageReceived for vpReduceRelay).
 		peermanagement.WithReduceRelay(true),
 		peermanagement.WithCompression(false),
-	)
+	}, opts...)...)
 	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -398,17 +398,13 @@ func TestTwoOverlay_ReplayDelta_RoundTrip(t *testing.T) {
 		child.Hash():  child,
 	}}
 
-	a, cancelA := startOverlay(t)
+	a, cancelA := startOverlay(t, peermanagement.WithLedgerProvider(&lookupProvider{lookup: lookup}))
 	defer cancelA()
 	defer a.Stop()
 
 	b, cancelB := startOverlay(t)
 	defer cancelB()
 	defer b.Stop()
-
-	// Wire the provider onto A's ledger-sync handler so A can answer
-	// replay-delta requests from a real on-the-wire peer.
-	a.LedgerSync().SetProvider(&lookupProvider{lookup: lookup})
 
 	require.NoError(t, b.Connect(a.ListenAddr()),
 		"two overlays must complete the XRPL TLS+HTTP handshake")
@@ -572,15 +568,13 @@ func TestTwoOverlay_ProofPath_RoundTrip(t *testing.T) {
 		},
 	}
 
-	a, cancelA := startOverlay(t)
+	a, cancelA := startOverlay(t, peermanagement.WithLedgerProvider(provider))
 	defer cancelA()
 	defer a.Stop()
 
 	b, cancelB := startOverlay(t)
 	defer cancelB()
 	defer b.Stop()
-
-	a.LedgerSync().SetProvider(provider)
 
 	require.NoError(t, b.Connect(a.ListenAddr()))
 	waitForPeers(t, a, b, peerConnectTimeout)
@@ -705,8 +699,7 @@ func TestSingleOverlay_ReplayDelta_HandlerRoundTrip(t *testing.T) {
 	// otherwise consume the response and try to ship it to a
 	// non-existent peer.
 	events := make(chan peermanagement.Event, 4)
-	h := peermanagement.NewLedgerSyncHandler(events)
-	h.SetProvider(provider)
+	h := peermanagement.NewLedgerSyncHandler(events, provider)
 
 	hash := child.Hash()
 	require.NoError(t, h.HandleMessage(

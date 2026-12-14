@@ -467,7 +467,13 @@ func NewFromConfig(
 	restoreManifests("validator", validatorManifests, stored.Validators)
 	restoreManifests("publisher", publisherManifests, stored.Publishers)
 
-	opts := OverlayOptionsFromConfig(appCfg)
+	// peermanagement cannot import internal/ledger, so the overlay's
+	// ledger-sync handler serves replay-delta, proof-path and fetch-pack
+	// requests through this provider; mtGET_LEDGER is answered by the router.
+	ledgerProvider := newLedgerProvider(ledgerSvc)
+	ledgerProvider.SetMinimumOnlineFloor(res.Floor)
+
+	opts := append(OverlayOptionsFromConfig(appCfg), peermanagement.WithLedgerProvider(ledgerProvider))
 	if identity != nil {
 		opts = append(opts,
 			peermanagement.WithLocalValidatorPubKey(identity.SigningPubKey()))
@@ -478,18 +484,6 @@ func NewFromConfig(
 	if err != nil {
 		return nil, fmt.Errorf("create overlay: %w", err)
 	}
-
-	// Wire the read-side LedgerProvider so the overlay's ledger-sync
-	// handler can answer mtREPLAY_DELTA_REQ and mtPROOF_PATH_REQ from
-	// peers. Legacy mtGET_LEDGER is NOT routed through this provider
-	// — the consensus router's handleGetLedger (router.go) answers
-	// mtGET_LEDGER(LedgerInfoBase) requests directly from the ledger
-	// service. peermanagement is forbidden from importing
-	// internal/ledger, so the adapter installed here lets both layers
-	// reach the ledger without breaking that layering boundary.
-	ledgerProvider := newLedgerProvider(ledgerSvc)
-	ledgerProvider.SetMinimumOnlineFloor(res.Floor)
-	overlay.LedgerSync().SetProvider(ledgerProvider)
 
 	// Load UNL from config — retain both NodeID (for trust/quorum
 	// maps) and master pubkey (for NegativeUNL voting; sfUNLModifyValidator

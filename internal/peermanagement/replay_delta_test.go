@@ -77,8 +77,7 @@ func TestReplayDeltaRequest_Success(t *testing.T) {
 	provider := &fakeReplayDeltaProvider{header: header, txLeaves: txLeaves}
 
 	events := make(chan Event, 1)
-	h := NewLedgerSyncHandler(events)
-	h.SetProvider(provider)
+	h := NewLedgerSyncHandler(events, provider)
 
 	hash := fixedHash()
 	err := h.HandleMessage(context.Background(), PeerID(7), &message.ReplayDeltaRequest{LedgerHash: hash})
@@ -95,8 +94,7 @@ func TestReplayDeltaRequest_Success(t *testing.T) {
 func TestReplayDeltaRequest_PrioritySenderBypassesSharedEvents(t *testing.T) {
 	provider := &fakeReplayDeltaProvider{header: []byte("header")}
 	events := make(chan Event)
-	h := NewLedgerSyncHandler(events)
-	h.SetProvider(provider)
+	h := NewLedgerSyncHandler(events, provider)
 	encodeFrame := h.encodeFrame
 	var encodeCalls int
 	var encodedFrame []byte
@@ -137,8 +135,7 @@ func TestReplayDeltaRequest_BadHashLength(t *testing.T) {
 	}
 
 	events := make(chan Event, 1)
-	h := NewLedgerSyncHandler(events)
-	h.SetProvider(provider)
+	h := NewLedgerSyncHandler(events, provider)
 
 	short := []byte{0x01, 0x02, 0x03}
 	err := h.HandleMessage(context.Background(), PeerID(1), &message.ReplayDeltaRequest{LedgerHash: short})
@@ -157,8 +154,7 @@ func TestReplayDeltaRequest_UnknownLedger(t *testing.T) {
 	provider := &fakeReplayDeltaProvider{} // returns (nil, nil, nil)
 
 	events := make(chan Event, 1)
-	h := NewLedgerSyncHandler(events)
-	h.SetProvider(provider)
+	h := NewLedgerSyncHandler(events, provider)
 
 	hash := fixedHash()
 	err := h.HandleMessage(context.Background(), PeerID(2), &message.ReplayDeltaRequest{LedgerHash: hash})
@@ -176,8 +172,7 @@ func TestReplayDeltaRequest_ProviderError(t *testing.T) {
 	provider := &fakeReplayDeltaProvider{err: errors.New("backend down")}
 
 	events := make(chan Event, 1)
-	h := NewLedgerSyncHandler(events)
-	h.SetProvider(provider)
+	h := NewLedgerSyncHandler(events, provider)
 
 	hash := fixedHash()
 	err := h.HandleMessage(context.Background(), PeerID(3), &message.ReplayDeltaRequest{LedgerHash: hash})
@@ -191,8 +186,7 @@ func TestReplayDeltaRequest_ProviderError(t *testing.T) {
 // a node without a configured ledger source simply doesn't answer.
 func TestReplayDeltaRequest_NoProvider(t *testing.T) {
 	events := make(chan Event, 1)
-	h := NewLedgerSyncHandler(events)
-	// intentionally no SetProvider
+	h := NewLedgerSyncHandler(events, nil)
 
 	hash := fixedHash()
 	err := h.HandleMessage(context.Background(), PeerID(4), &message.ReplayDeltaRequest{LedgerHash: hash})
@@ -217,8 +211,7 @@ func TestReplayDeltaRequest_ResponseAbove16MiBAccepted(t *testing.T) {
 	provider := &fakeReplayDeltaProvider{header: header, txLeaves: txLeaves}
 
 	events := make(chan Event, 1)
-	h := NewLedgerSyncHandler(events)
-	h.SetProvider(provider)
+	h := NewLedgerSyncHandler(events, provider)
 
 	hash := fixedHash()
 	err := h.HandleMessage(context.Background(), PeerID(5), &message.ReplayDeltaRequest{LedgerHash: hash})
@@ -234,8 +227,7 @@ func TestReplayDeltaRequest_ResponseAbove16MiBAccepted(t *testing.T) {
 
 func TestReplayDeltaRequest_OversizedResponseRejectedAfterOneEncoding(t *testing.T) {
 	provider := &fakeReplayDeltaProvider{header: []byte("header")}
-	h := NewLedgerSyncHandler(make(chan Event, 1))
-	h.SetProvider(provider)
+	h := NewLedgerSyncHandler(make(chan Event, 1), provider)
 	var encodeCalls int
 	h.encodeFrame = func(message.Message) ([]byte, error) {
 		encodeCalls++
