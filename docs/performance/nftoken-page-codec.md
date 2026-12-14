@@ -1,5 +1,8 @@
 # NFTokenPage codec allocations
 
+> The Go 1.24.4 commands date from [revision `436340644`](https://github.com/LeJamon/go-xrpl/tree/436340644b2eb170314818856ddbdd55d6399fef).
+> Use that checkout when reproducing this report.
+
 Issue #2082 replaces the generic nested NFT array path with owned typed values. IDs remain fixed-size bytes and URI presence remains independent of URI length. Decode and encode avoid per-token JSON maps, field sorting and intermediate hex strings; metadata and JSON projection still use the existing public shapes. Outer-field encoding remains in the generic codec.
 
 The generated `entry.NFTokenPage.NFTokens` field and its raw `SetNFTokens` setter now accept `[]NFTokenValue` instead of `[]any`. This is a source API change for direct field/raw setter users. `GetNFTokens`, `SetNFTokensValue`, `ToMap` and the public binarycodec JSON interfaces retain their signatures. There is no duplicate decoded representation or shared object cache. Callers receive independently owned URI bytes.

@@ -1,5 +1,8 @@
 # Ledger reply workspace benchmark
 
+> The Go 1.24.4 commands date from [revision `196551f68`](https://github.com/LeJamon/go-xrpl/tree/196551f68776209cd20c5e41f985ceac9bfc3c30).
+> Use that checkout when reproducing this report.
+
 `internal/consensus/adaptor/router_serve_bench_test.go` measures the reply
 construction paths changed for issue #2079. It builds a backed SHAMap with
 1,024 leaves and stores serialized nodes in a locked in-memory family. The
