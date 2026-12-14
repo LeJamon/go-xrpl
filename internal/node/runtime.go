@@ -296,7 +296,6 @@ func (r *nodeRuntime) configureLedger() error {
 		LedgerCacheSize:     uint32(r.appConfig.ResolvedLedgerCacheSize()),
 		NetworkID:           uint32(networkID),
 		NodeStore:           r.nodeStore,
-		SHAMapFamily:        r.nodeFamily,
 		FastLoad:            r.appConfig.NodeDB.FastLoad,
 		FastLoadWorkers:     r.appConfig.NodeDB.FastLoadWorkers,
 		RelationalDB:        r.repo,
@@ -305,6 +304,9 @@ func (r *nodeRuntime) configureLedger() error {
 		TxQ:                 &txqCfg,
 		LocalLoadFeeUpdates: r.appConfig.LocalLoadFeeUpdates,
 		Startup:             r.startup,
+	}
+	if r.nodeFamily != nil {
+		cfg.SHAMapFamily = r.nodeFamily
 	}
 	if r.memory != nil {
 		cfg.RelayMemory = r.memory.relay
