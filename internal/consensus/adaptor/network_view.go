@@ -614,18 +614,31 @@ func (v *networkView) ClearTarget() {
 	v.peerStatusEvidence = false
 }
 
-// WithinLinkageGrace starts or continues the wait for parent linkage above
-// closed and reports whether it is still within catchupLinkageGracePeriod.
-func (v *networkView) WithinLinkageGrace(closed, seq uint32, hash [32]byte, now time.Time) bool {
+// observeLinkage copies the evidence for one decision under a single view lock.
+func (v *networkView) observeLinkage(s *catchupState, now time.Time) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	t := s.target
+	s.next = v.seqHash[s.base+1]
+	s.recordedHash = v.seqHash[s.base].hash
+	s.tipHasParent = v.seqHash[t.seq].haveParent
+	wait := v.linkageWait
+	if wait.closed == s.base && !wait.since.IsZero() {
+		s.linkageAge = now.Sub(wait.since)
+		s.peerEvidence = v.peerStatusEvidence && v.catchup.source == catchupSourcePeer &&
+			v.catchup.seq == t.seq && v.catchup.hash == t.hash && wait.seq == t.seq && wait.hash == t.hash
+	}
+}
+
+// A moving tip shares the original deadline until the local close advances.
+func (v *networkView) NoteLinkageWait(closed, seq uint32, hash [32]byte, now time.Time) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.linkageWait.closed != closed || v.linkageWait.since.IsZero() {
-		v.linkageWait = catchupLinkageWait{closed: closed, seq: seq, hash: hash, since: now}
-		return true
+		v.linkageWait = catchupLinkageWait{closed: closed, since: now}
 	}
 	v.linkageWait.seq = seq
 	v.linkageWait.hash = hash
-	return now.Sub(v.linkageWait.since) < catchupLinkageGracePeriod
 }
 
 // NotePeerStatusEvidence marks seq/hash as advertised by peer status above
@@ -638,19 +651,6 @@ func (v *networkView) NotePeerStatusEvidence(closed, seq uint32, hash [32]byte, 
 		v.linkageWait = catchupLinkageWait{closed: closed, seq: seq, hash: hash, since: now}
 	}
 	v.peerStatusEvidence = true
-}
-
-// PeerStatusEvidencePending reports whether peer status evidence for the
-// peer-derived target seq/hash above closed still awaits linkage.
-func (v *networkView) PeerStatusEvidencePending(closed, seq uint32, hash [32]byte) bool {
-	v.mu.RLock()
-	defer v.mu.RUnlock()
-	return v.peerStatusEvidence &&
-		v.catchup.source == catchupSourcePeer &&
-		v.catchup.seq == seq && v.catchup.hash == hash &&
-		v.linkageWait.closed == closed &&
-		v.linkageWait.seq == seq && v.linkageWait.hash == hash &&
-		!v.linkageWait.since.IsZero()
 }
 
 // ClearPeerStatusEvidence drops the status evidence for seq/hash above closed.

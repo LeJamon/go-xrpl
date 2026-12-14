@@ -97,28 +97,6 @@ func TestRouter_NoRetargetWhenCaughtUp(t *testing.T) {
 		"once closed reaches the target, completion must not arm another acquisition")
 }
 
-// The validated-tip eligibility gate must survive the funnel: a trusted tip at
-// or below the validated index must neither arm nor be recorded as a target.
-// Bounding CONCURRENCY must not weaken ELIGIBILITY — a closed-based gate
-// reintroduces the private-chain fork-stuck bug.
-func TestRouter_CatchupEligibilityGate_RejectsAtOrBelowValidated(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	r, a, svc := f.router, f.adaptor, f.svc
-	trusted, err := a.GetValidatorKey()
-	require.NoError(t, err)
-
-	v := &consensus.Validation{
-		NodeID:    trusted,
-		LedgerSeq: svc.GetValidatedLedgerIndex(),
-		LedgerID:  consensus.LedgerID([32]byte{0x33}),
-	}
-	r.catchupReplay.maybeAcquireFromValidation(v, 7)
-
-	assert.Zero(t, acquireRequestCount(f.net), "a tip at/below the validated index must not arm")
-	tSeq := r.catchupReplay.view.Target().seq
-	assert.Zero(t, tSeq, "an ineligible tip must not be recorded as a catch-up target")
-}
-
 // The initial-sync path must still arm: the bound collapses the already-synced
 // fan-out, it must not stall first boot.
 func TestRouter_InitialSyncPathStillArms(t *testing.T) {

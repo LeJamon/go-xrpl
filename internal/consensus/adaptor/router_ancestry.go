@@ -7,12 +7,9 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 )
 
-// headerDiscoveryNeeded reports whether the local sequence map proves a
-// contiguous parent chain from base through target. A target hash by itself is
-// insufficient: the walk is needed whenever a parent or intermediate hash is
-// unknown. Existing parent links are also checked so a stale branch cannot
-// suppress discovery merely because every sequence has an entry.
-func (c *catchupReplayCoordinator) headerDiscoveryNeeded(base *ledger.Ledger, targetSeq uint32, targetHash [32]byte) bool {
+// A complete sequence of hashes can still belong to a different branch.
+// Check every parent link before skipping header discovery.
+func (c *catchupReplayCoordinator) missingParentLinks(base *ledger.Ledger, targetSeq uint32, targetHash [32]byte) bool {
 	if base == nil || targetHash == ([32]byte{}) || targetSeq <= base.Sequence() {
 		return false
 	}
@@ -58,40 +55,28 @@ func (c *catchupReplayCoordinator) cancelFrozenPivotForHeaderDiscovery(
 	c.replay.retire(retired)
 }
 
-// maybeStartHeaderParentDiscovery is the common admission path used by
-// catch-up arms and direct target acquisition. It keeps startup/provisional
-// modes on their existing full-state path and only walks when the validated
-// anchor's ancestry is actually unknown.
 func (c *catchupReplayCoordinator) maybeStartHeaderParentDiscovery(target catchupTarget, peerHint uint64) bool {
-	if c == nil || target.seq == 0 ||
-		!trustedHeaderDiscoverySource(target.source) {
+	if c == nil || c.ledgers == nil || !trustedHeaderDiscoverySource(target.source) {
 		return false
 	}
-	svc := c.ledgers
-	if svc == nil || svc.NeedsInitialSync() || svc.IsFastLoadProvisional() {
-		return false
-	}
-	if c.isBuildingLedger(target.seq) {
+	base := c.catchupReplayBase(c.ledgers)
+	return c.needsHeaderDiscovery(base, target) && c.startHeaderDiscovery(base, target, peerHint)
+}
+
+func (c *catchupReplayCoordinator) needsHeaderDiscovery(base *ledger.Ledger, target catchupTarget) bool {
+	if !trustedHeaderDiscoverySource(target.source) || base == nil ||
+		target.seq <= base.Sequence() || target.seq-base.Sequence() > maxForwardDeltaGap ||
+		c.needsStartupLedgerConfirmation() || c.isBuildingLedger(target.seq) {
 		return false
 	}
 	c.acquisitionMu.Lock()
-	activePivotReachesTarget := c.replay.phase.isActive() &&
-		c.replay.pivotSeq < target.seq &&
-		c.view.Reaches(
-			c.replay.pivotSeq,
-			c.replay.pivotHash,
-			target.hash,
-		)
+	covered := c.replay.phase.isActive() && c.replay.pivotSeq < target.seq &&
+		c.view.Reaches(c.replay.pivotSeq, c.replay.pivotHash, target.hash)
 	c.acquisitionMu.Unlock()
-	if activePivotReachesTarget {
-		return false
-	}
-	base := c.catchupReplayBase(svc)
-	if base == nil || target.seq <= base.Sequence() ||
-		target.seq-base.Sequence() > maxForwardDeltaGap ||
-		!c.headerDiscoveryNeeded(base, target.seq, target.hash) {
-		return false
-	}
+	return !covered && c.missingParentLinks(base, target.seq, target.hash)
+}
+
+func (c *catchupReplayCoordinator) startHeaderDiscovery(base *ledger.Ledger, target catchupTarget, peerHint uint64) bool {
 	if c.admission.invalidFutureLedgerSequence(target.seq) {
 		return true
 	}
