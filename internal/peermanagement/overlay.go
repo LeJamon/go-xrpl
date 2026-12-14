@@ -299,11 +299,6 @@ type TxRecord struct {
 	Deferred       bool
 }
 
-// LedgerSync returns the overlay's ledger-sync handler so callers in a
-// higher layer (e.g., consensus startup) can wire a LedgerProvider that
-// imports internal/ledger packages — which this layer cannot.
-func (o *Overlay) LedgerSync() *LedgerSyncHandler { return o.ledgerSync }
-
 // PeersWithClosedLedger returns peers whose last-known Closed-Ledger
 // hash equals target. The hash is seeded from the handshake hint and
 // refreshed by inbound mtSTATUS_CHANGE messages. This is a primitive
@@ -780,7 +775,7 @@ func New(opts ...Option) (*Overlay, error) {
 	// Both are set at construction — Relay never swaps them at runtime.
 	o.relay = NewRelay(&cfg, o.handleSquelch, o.chargeIgnoredSquelch)
 
-	o.ledgerSync = newLedgerSyncHandler(events, ledgerSyncHooks{
+	o.ledgerSync = newLedgerSyncHandler(events, cfg.LedgerProvider, ledgerSyncHooks{
 		prioritySender: func(ctx context.Context, peerID PeerID, frame []byte) error {
 			if err := ctx.Err(); err != nil {
 				return err

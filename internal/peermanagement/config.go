@@ -220,6 +220,7 @@ type Config struct {
 	NodeObjectProvider   func(hash [32]byte) ([]byte, bool)
 	ClusterFeeSink       func(fee uint32)
 	LocalLoadFeeProvider func() (uint32, time.Duration)
+	LedgerProvider       LedgerProvider
 
 	// Node-owned parent accounts for retained peer payload bytes. Nil leaves
 	// the corresponding overlay budget unparented.
@@ -505,6 +506,12 @@ func WithTxRecordProvider(fn func(hash [32]byte) (TxRecord, bool)) Option {
 // without charging.
 func WithNodeObjectProvider(fn func(hash [32]byte) ([]byte, bool)) Option {
 	return func(c *Config) { c.NodeObjectProvider = fn }
+}
+
+// WithLedgerProvider supplies the ledger source for replay-delta, proof-path
+// and fetch-pack requests. Without it those requests are not served.
+func WithLedgerProvider(p LedgerProvider) Option {
+	return func(c *Config) { c.LedgerProvider = p }
 }
 
 // WithClusterFeeSink supplies the receiver of the median cluster LoadFee

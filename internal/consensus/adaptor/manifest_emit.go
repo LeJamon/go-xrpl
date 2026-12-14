@@ -13,19 +13,17 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
-// manifestSender is the slice of *peermanagement.Overlay the manifest
-// emitter calls into. Defining it here keeps the production path on the
-// concrete overlay (no indirection cost) while letting tests substitute
-// a fake without standing up real listeners. *peermanagement.Overlay
-// satisfies this interface by virtue of its existing public methods.
-type manifestSender interface {
-	SendManifestFrames(peerID peermanagement.PeerID, frames [][]byte) error
-	BroadcastManifestFrames(frames [][]byte) error
-	BroadcastManifestFramesExcept(peerID peermanagement.PeerID, frames [][]byte) error
+type peerLister interface {
 	Peers() []peermanagement.PeerInfo
 }
 
-var _ manifestSender = (*peermanagement.Overlay)(nil)
+// manifestSender is what the manifest emitter and relay send through.
+type manifestSender interface {
+	peerLister
+	SendManifestFrames(peerID peermanagement.PeerID, frames [][]byte) error
+	BroadcastManifestFrames(frames [][]byte) error
+	BroadcastManifestFramesExcept(peerID peermanagement.PeerID, frames [][]byte) error
+}
 
 const (
 	manifestFrameTargetSize = message.HeaderSizeUncompressed + message.DefaultMaxManifestPayload

@@ -657,9 +657,7 @@ func (r *Router) validationPeerContext(
 ) (consensus.ValidationOrigin, peermanagement.PeerTracking) {
 	origin := consensus.ValidationOrigin{PeerID: uint64(peerID)}
 	tracking := peermanagement.PeerTrackingUnknown
-	view, ok := r.peerSessions.(interface {
-		Peers() []peermanagement.PeerInfo
-	})
+	view, ok := r.peerSessions.(peerLister)
 	if !ok {
 		return origin, tracking
 	}

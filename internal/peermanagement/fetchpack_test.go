@@ -45,11 +45,10 @@ func newFetchPackTestOverlay(t *testing.T, prov LedgerProvider) (*Overlay, *Peer
 		messages:   make(chan *InboundMessage, 8),
 		ledgerData: make(chan *InboundMessage, 8),
 		cluster:    cluster.New(),
-		ledgerSync: newLedgerSyncHandler(events, ledgerSyncHooks{chargePeer: func(_ PeerID, fee resource.Charge, reason string) {
+		ledgerSync: newLedgerSyncHandler(events, prov, ledgerSyncHooks{chargePeer: func(_ PeerID, fee resource.Charge, reason string) {
 			peer.Charge(fee, reason)
 		}}),
 	}
-	o.ledgerSync.SetProvider(prov)
 	return o, peer
 }
 

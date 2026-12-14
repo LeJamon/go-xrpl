@@ -44,8 +44,7 @@ func (p *contextLedgerProvider) GetProofPathContext(ctx context.Context, _ []byt
 func TestLedgerSyncContextProviderCancellation(t *testing.T) {
 	events := make(chan Event, 1)
 	provider := &contextLedgerProvider{started: make(chan struct{})}
-	h := NewLedgerSyncHandler(events)
-	h.SetProvider(provider)
+	h := NewLedgerSyncHandler(events, provider)
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() {
@@ -65,7 +64,7 @@ func TestLedgerSyncContextProviderCancellation(t *testing.T) {
 func TestLedgerSyncChargesMalformedAndUnavailable(t *testing.T) {
 	events := make(chan Event, 4)
 	var charges []resource.Charge
-	h := newLedgerSyncHandler(events, ledgerSyncHooks{
+	h := newLedgerSyncHandler(events, nil, ledgerSyncHooks{
 		chargePeer: func(_ PeerID, fee resource.Charge, _ string) { charges = append(charges, fee) },
 	})
 	if err := h.HandleMessage(context.Background(), 1, &message.ReplayDeltaRequest{LedgerHash: []byte{1}}); !errors.Is(err, ErrPeerBadRequest) {

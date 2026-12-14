@@ -84,8 +84,7 @@ func TestProofPathRequest_Success(t *testing.T) {
 	provider := &fakeProofPathProvider{header: header, path: path}
 
 	events := make(chan Event, 1)
-	h := NewLedgerSyncHandler(events)
-	h.SetProvider(provider)
+	h := NewLedgerSyncHandler(events, provider)
 
 	hash := fixedHash()
 	key := fixedKey()
@@ -114,8 +113,7 @@ func TestProofPathRequest_Success(t *testing.T) {
 func TestProofPathRequest_PrioritySenderBypassesSharedEvents(t *testing.T) {
 	provider := &fakeProofPathProvider{header: []byte("header"), path: [][]byte{[]byte("node")}}
 	events := make(chan Event)
-	h := NewLedgerSyncHandler(events)
-	h.SetProvider(provider)
+	h := NewLedgerSyncHandler(events, provider)
 	encodeFrame := h.encodeFrame
 	var encodeCalls int
 	var encodedFrame []byte
@@ -158,8 +156,7 @@ func TestProofPathRequest_BadKeyLength(t *testing.T) {
 	}
 
 	events := make(chan Event, 1)
-	h := NewLedgerSyncHandler(events)
-	h.SetProvider(provider)
+	h := NewLedgerSyncHandler(events, provider)
 
 	shortKey := []byte{0x01, 0x02, 0x03}
 	hash := fixedHash()
@@ -184,8 +181,7 @@ func TestProofPathRequest_BadHashLength(t *testing.T) {
 	}
 
 	events := make(chan Event, 1)
-	h := NewLedgerSyncHandler(events)
-	h.SetProvider(provider)
+	h := NewLedgerSyncHandler(events, provider)
 
 	shortHash := []byte{0xAA, 0xBB}
 	key := fixedKey()
@@ -214,8 +210,7 @@ func TestProofPathRequest_BadType(t *testing.T) {
 		t.Run("type="+badTypeName(badType), func(t *testing.T) {
 			provider.calls = 0
 			events := make(chan Event, 1)
-			h := NewLedgerSyncHandler(events)
-			h.SetProvider(provider)
+			h := NewLedgerSyncHandler(events, provider)
 
 			hash := fixedHash()
 			key := fixedKey()
@@ -257,8 +252,7 @@ func TestProofPathRequest_UnknownLedger(t *testing.T) {
 	provider := &fakeProofPathProvider{err: ErrLedgerNotFound}
 
 	events := make(chan Event, 1)
-	h := NewLedgerSyncHandler(events)
-	h.SetProvider(provider)
+	h := NewLedgerSyncHandler(events, provider)
 
 	hash := fixedHash()
 	key := fixedKey()
@@ -287,8 +281,7 @@ func TestProofPathRequest_KeyNotFound(t *testing.T) {
 	}
 
 	events := make(chan Event, 1)
-	h := NewLedgerSyncHandler(events)
-	h.SetProvider(provider)
+	h := NewLedgerSyncHandler(events, provider)
 
 	hash := fixedHash()
 	key := fixedKey()
@@ -312,8 +305,7 @@ func TestProofPathRequest_ProviderError(t *testing.T) {
 	provider := &fakeProofPathProvider{err: errors.New("backend down")}
 
 	events := make(chan Event, 1)
-	h := NewLedgerSyncHandler(events)
-	h.SetProvider(provider)
+	h := NewLedgerSyncHandler(events, provider)
 
 	hash := fixedHash()
 	key := fixedKey()
@@ -333,8 +325,7 @@ func TestProofPathRequest_ProviderError(t *testing.T) {
 // without a configured ledger source simply doesn't answer.
 func TestProofPathRequest_NoProvider(t *testing.T) {
 	events := make(chan Event, 1)
-	h := NewLedgerSyncHandler(events)
-	// intentionally no SetProvider
+	h := NewLedgerSyncHandler(events, nil)
 
 	hash := fixedHash()
 	key := fixedKey()
@@ -355,8 +346,7 @@ func TestProofPathRequest_ResponseAbove4MiBRejectedAfterOneEncoding(t *testing.T
 		path:   [][]byte{make([]byte, formerProofLimit)},
 	}
 	events := make(chan Event, 1)
-	h := NewLedgerSyncHandler(events)
-	h.SetProvider(provider)
+	h := NewLedgerSyncHandler(events, provider)
 	encodeFrame := h.encodeFrame
 	var encodeCalls int
 	h.encodeFrame = func(msg message.Message) ([]byte, error) {
@@ -373,8 +363,7 @@ func TestProofPathRequest_ResponseAbove4MiBRejectedAfterOneEncoding(t *testing.T
 }
 
 func TestProofPathRequest_OversizedResponseRejectedAfterOneEncoding(t *testing.T) {
-	h := NewLedgerSyncHandler(make(chan Event, 1))
-	h.SetProvider(&fakeProofPathProvider{header: []byte("header")})
+	h := NewLedgerSyncHandler(make(chan Event, 1), &fakeProofPathProvider{header: []byte("header")})
 	var encodeCalls int
 	h.encodeFrame = func(message.Message) ([]byte, error) {
 		encodeCalls++
