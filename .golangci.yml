@@ -46,8 +46,10 @@ linters:
             - "**/internal/consensus/rcl/**"
             - "**/internal/consensus/csf/**"
           deny:
-            - pkg: github.com/LeJamon/go-xrpl/internal/ledger
-              desc: "the consensus engine must not depend on the ledger service — wire it in internal/consensus/adaptor"
+            - pkg: github.com/LeJamon/go-xrpl/internal/ledger$
+              desc: "wire the ledger in internal/consensus/adaptor"
+            - pkg: github.com/LeJamon/go-xrpl/internal/ledger/
+              desc: "wire ledger dependencies in internal/consensus/adaptor"
         ledger-no-consensus:
           list-mode: lax
           files:
