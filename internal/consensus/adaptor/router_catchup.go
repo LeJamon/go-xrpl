@@ -911,7 +911,7 @@ func (c *catchupReplayCoordinator) onLedgerFullyValidated(seq uint32, hash [32]b
 // FetchInfo returns the inbound-ledger acquisition snapshot served by the
 // fetch_info RPC. Safe to call from any goroutine.
 func (c *catchupReplayCoordinator) FetchInfo() map[string]any {
-	return c.registry.Info()
+	return c.registry.RPCInfo()
 }
 
 // FastSyncMetrics returns the current bounded outcome counters.

@@ -124,6 +124,10 @@ func (t *Tracker) getOrCreate(hash [32]byte, seq uint32, factory func() *Ledger)
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	return t.getOrCreateLocked(hash, seq, factory)
+}
+
+func (t *Tracker) getOrCreateLocked(hash [32]byte, seq uint32, factory func() *Ledger) (l *Ledger, created bool) {
 	if t.stopped {
 		return nil, false
 	}
@@ -137,6 +141,29 @@ func (t *Tracker) getOrCreate(hash [32]byte, seq uint32, factory func() *Ledger)
 	}
 	t.active[hash] = l
 	return l, true
+}
+
+// Request joins a live acquisition or reports its retained failure. Only the
+// creator starts peer I/O, after releasing the registry lock.
+func (t *Tracker) Request(hash [32]byte, seq uint32, factory func() *Ledger, start func(*Ledger)) (map[string]any, bool) {
+	if t == nil {
+		return nil, false
+	}
+	t.mu.Lock()
+	if rec, ok := t.terminal[hash]; ok && rec.snap.Failed && t.active[hash] == nil &&
+		!rec.at.Add(terminalRetention).Before(t.clock.Now()) {
+		t.mu.Unlock()
+		return LedgerRequestJSON(rec.snap), true
+	}
+	l, created := t.getOrCreateLocked(hash, seq, factory)
+	t.mu.Unlock()
+	if l == nil {
+		return nil, false
+	}
+	if created && start != nil {
+		start(l)
+	}
+	return LedgerRequestJSON(l.Snapshot()), true
 }
 
 // Remove finalizes an in-flight acquisition, retains its terminal snapshot for
@@ -320,7 +347,7 @@ func (t *Tracker) sweepIfDueLocked(now time.Time) {
 	}
 }
 
-// Info returns the fetch_info snapshot keyed by ledger sequence (decimal, when
+// Info returns the diagnostic snapshot keyed by ledger sequence (decimal, when
 // seq > 1) or hash, mirroring rippled InboundLedgers::getInfo. In-flight entries
 // report have_header/have_state/have_transactions/peers and the latest cached
 // needed_*_hashes after an outstanding tree has been scanned; completed entries
@@ -329,6 +356,15 @@ func (t *Tracker) sweepIfDueLocked(now time.Time) {
 // Terminal lifecycle belongs to the acquisition owner; Info only reads each
 // acquisition's cached worker frontier and retained terminal records.
 func (t *Tracker) Info() map[string]any {
+	return t.info(AcquisitionJSON)
+}
+
+// RPCInfo uses the same progress fields as ledger_request for each fetch.
+func (t *Tracker) RPCInfo() map[string]any {
+	return t.info(LedgerRequestJSON)
+}
+
+func (t *Tracker) info(render func(Snapshot) map[string]any) map[string]any {
 	if t == nil {
 		return map[string]any{}
 	}
@@ -344,13 +380,13 @@ func (t *Tracker) Info() map[string]any {
 	}
 
 	for hash, rec := range t.terminal {
-		ret[acquisitionKey(rec.snap.Seq, hash)] = AcquisitionJSON(rec.snap)
+		ret[acquisitionKey(rec.snap.Seq, hash)] = render(rec.snap)
 	}
 	t.mu.Unlock()
 
 	for hash, l := range active {
 		snap := l.Snapshot()
-		ret[acquisitionKey(snap.Seq, hash)] = AcquisitionJSON(snap)
+		ret[acquisitionKey(snap.Seq, hash)] = render(snap)
 	}
 
 	return ret
@@ -376,7 +412,7 @@ func LedgerRequestJSON(snap Snapshot) map[string]any {
 	return entry
 }
 
-// AcquisitionJSON includes the additional diagnostics exposed by fetch_info.
+// AcquisitionJSON includes local worker and memory diagnostics.
 func AcquisitionJSON(snap Snapshot) map[string]any {
 	entry := map[string]any{
 		"hash":                           protocol.Hash256Hex(snap.Hash),

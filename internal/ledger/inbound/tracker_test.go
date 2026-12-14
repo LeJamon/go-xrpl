@@ -43,16 +43,34 @@ func TestStandaloneAcquisitionExpires(t *testing.T) {
 	clock := inboundtest.NewFakeClock(time.Unix(1_700_000_000, 0))
 	tracker := NewTrackerWithClock(clock)
 	hash := [32]byte{0x42}
-	tracker.Track(NewGeneric(hash, 0, 0, nil, WithClock(clock)))
+	factory := func() *Ledger { return NewGeneric(hash, 0, 0, nil, WithClock(clock)) }
+	starts := 0
+	start := func(*Ledger) { starts++ }
+	_, ok := tracker.Request(hash, 0, factory, start)
+	require.True(t, ok)
 	for range ledgerTimeoutRetriesMax + 1 {
 		clock.Advance(acquireTimerInterval)
 		tracker.tickStandalone()
 	}
 	require.Nil(t, tracker.Find(hash))
-	require.Equal(t, true, tracker.Info()[protocol.Hash256Hex(hash)].(map[string]any)["failed"])
+	failed, ok := tracker.Request(hash, 0, factory, start)
+	require.True(t, ok)
+	require.Equal(t, 1, starts)
+	require.Equal(t, map[string]any{
+		"hash": protocol.Hash256Hex(hash), "have_header": false, "failed": true, "timeouts": ledgerTimeoutRetriesMax + 1,
+	}, failed)
+	require.Equal(t, failed, tracker.RPCInfo()[protocol.Hash256Hex(hash)])
 	clock.Advance(reacquireInterval + time.Minute)
 	tracker.tickStandalone()
 	require.Empty(t, tracker.Info())
+	retry, ok := tracker.Request(hash, 0, factory, start)
+	require.True(t, ok)
+	require.Equal(t, 2, starts)
+	require.Equal(t, 0, retry["timeouts"])
+	tracker.Stop()
+	_, ok = tracker.Request(hash, 0, factory, start)
+	require.False(t, ok)
+	require.Equal(t, 2, starts)
 }
 
 type trackerBlockingFamily struct {

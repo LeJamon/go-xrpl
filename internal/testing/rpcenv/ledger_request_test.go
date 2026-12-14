@@ -13,16 +13,18 @@ import (
 func TestLedgerRequestUnknownHashInStandalone(t *testing.T) {
 	env := New(t)
 	hash := strings.Repeat("1", 64)
+	progress := map[string]any{"hash": hash, "have_header": false, "peers": 0, "timeouts": 0}
 	for range 2 {
 		result, rpcErr := env.RPC("ledger_request", map[string]string{"ledger_hash": hash})
 		require.Nil(t, rpcErr)
-		require.Equal(t, map[string]any{
-			"hash": hash, "have_header": false, "peers": 0, "timeouts": 0,
-		}, result)
+		require.Equal(t, progress, result)
 	}
-	require.Contains(t, env.Services().FetchInfo(), hash)
-	env.Services().FetchInfoClear()
-	require.Empty(t, env.Services().FetchInfo())
+	result, rpcErr := env.RPC("fetch_info", nil)
+	require.Nil(t, rpcErr)
+	require.Equal(t, map[string]any{"info": map[string]any{hash: progress}}, result)
+	result, rpcErr = env.RPC("fetch_info", map[string]bool{"clear": true})
+	require.Nil(t, rpcErr)
+	require.Equal(t, map[string]any{"clear": true, "info": map[string]any{}}, result)
 }
 
 func TestLedgerRequestValidatedAgeUsesEnvClock(t *testing.T) {

@@ -112,6 +112,7 @@ func TestRouter_RequestLedger_PeerlessAcquisitionRetriesWhenPeerConnects(t *test
 	require.Equal(t, map[string]any{
 		"hash": protocol.Hash256Hex(target), "have_header": false, "peers": 0, "timeouts": 0,
 	}, snap)
+	require.Equal(t, snap, r.FetchInfo()[protocol.Hash256Hex(target)])
 	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 	il := r.catchupReplay.registry.Find(target)
 	require.NotNil(t, il)

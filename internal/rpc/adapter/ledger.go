@@ -15,19 +15,16 @@ import (
 // BindStandaloneAcquisitions shares peerless requests with fetch_info until shutdown.
 func BindStandaloneAcquisitions(ctx context.Context, services *types.ServiceContainer) {
 	tracker := inbound.NewTrackerWithClock(nil)
-	services.FetchInfo = tracker.Info
+	services.FetchInfo = tracker.RPCInfo
 	services.FetchInfoClear = func() { tracker.Clear() }
 	services.RequestLedger = func(hash [32]byte, seq uint32) (map[string]any, bool, bool) {
 		if ctx.Err() != nil || (hash == [32]byte{} && seq != 0) {
 			return nil, false, false
 		}
-		l, _ := tracker.GetOrCreateWithSequence(hash, seq, func() *inbound.Ledger {
+		snapshot, ok := tracker.Request(hash, seq, func() *inbound.Ledger {
 			return inbound.NewGeneric(hash, seq, 0, nil)
-		})
-		if l == nil {
-			return nil, false, false
-		}
-		return inbound.LedgerRequestJSON(l.Snapshot()), true, false
+		}, nil)
+		return snapshot, ok, false
 	}
 	go tracker.RunStandalone(ctx)
 }

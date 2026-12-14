@@ -428,27 +428,14 @@ func (a *acquisitionAdmission) startGenericAcquisition(hash [32]byte, seq uint32
 			return nil, false
 		}
 	}
-	if il, _ := a.registry.GetOrCreateWithSequence(hash, seq, func() *inbound.Ledger { return nil }); il != nil {
-		return inbound.LedgerRequestJSON(il.Snapshot()), true
-	}
-
-	peerID, havePeer := a.resolveAcquisitionPeer(seq, hash, 0)
-
-	il, created := a.registry.GetOrCreateWithSequence(hash, seq, func() *inbound.Ledger {
-		return inbound.NewGeneric(hash, seq, peerID, a.logger, a.acquisitionOpts()...)
-	})
-	if il == nil {
-		return nil, false
-	}
-	if created {
+	return a.registry.Request(hash, seq, func() *inbound.Ledger {
+		return inbound.NewGeneric(hash, seq, 0, a.logger, a.acquisitionOpts()...)
+	}, func(il *inbound.Ledger) {
+		a.requestLedgerBase(il, 0, "ledger_request: failed to request ledger base")
 		a.logger.Info("starting ledger acquisition (generic, ledger_request)",
 			"seq", seq,
 			"hash", fmt.Sprintf("%x", hash[:8]),
-			"peer", peerID,
+			"peer", il.PeerID(),
 		)
-		if havePeer {
-			a.requestLedgerBase(il, peerID, "ledger_request: failed to request ledger base")
-		}
-	}
-	return inbound.LedgerRequestJSON(il.Snapshot()), true
+	})
 }
