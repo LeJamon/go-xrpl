@@ -1,8 +1,6 @@
 package offer
 
 import (
-	"fmt"
-
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	offertx "github.com/LeJamon/go-xrpl/internal/tx/offer"
@@ -10,13 +8,12 @@ import (
 
 // OfferCreateBuilder provides a fluent interface for building OfferCreate transactions.
 type OfferCreateBuilder struct {
+	options       jtx.BuilderOptions
 	account       *jtx.Account
 	takerPays     tx.Amount
 	takerGets     tx.Amount
 	expiration    *uint32
 	offerSequence *uint32
-	fee           uint64
-	sequence      *uint32
 	ticketSeq     *uint32
 	flags         uint32
 	domainID      *[32]byte
@@ -29,7 +26,7 @@ func OfferCreate(account *jtx.Account, takerPays, takerGets tx.Amount) *OfferCre
 		account:   account,
 		takerPays: takerPays,
 		takerGets: takerGets,
-		fee:       10, // Default fee: 10 drops
+		options:   jtx.BuilderOptions{Fee: 10},
 	}
 }
 
@@ -60,13 +57,13 @@ func (b *OfferCreateBuilder) OfferSequence(seq uint32) *OfferCreateBuilder {
 
 // Fee sets the transaction fee in drops.
 func (b *OfferCreateBuilder) Fee(f uint64) *OfferCreateBuilder {
-	b.fee = f
+	b.options.Fee = f
 	return b
 }
 
 // Sequence sets the sequence number explicitly.
 func (b *OfferCreateBuilder) Sequence(seq uint32) *OfferCreateBuilder {
-	b.sequence = &seq
+	b.options.Sequence = &seq
 	return b
 }
 
@@ -108,7 +105,7 @@ func (b *OfferCreateBuilder) Flags(f uint32) *OfferCreateBuilder {
 func (b *OfferCreateBuilder) TicketSeq(ticketSeq uint32) *OfferCreateBuilder {
 	b.ticketSeq = &ticketSeq
 	seq := uint32(0)
-	b.sequence = &seq
+	b.options.Sequence = &seq
 	return b
 }
 
@@ -128,16 +125,13 @@ func (b *OfferCreateBuilder) Hybrid() *OfferCreateBuilder {
 // Build constructs the OfferCreate transaction.
 func (b *OfferCreateBuilder) Build() tx.Transaction {
 	o := offertx.NewOfferCreate(b.account.Address, b.takerGets, b.takerPays)
-	o.Fee = fmt.Sprintf("%d", b.fee)
+	b.options.Apply(o.GetCommon())
 
 	if b.expiration != nil {
 		o.Expiration = b.expiration
 	}
 	if b.offerSequence != nil {
 		o.OfferSequence = b.offerSequence
-	}
-	if b.sequence != nil {
-		o.SetSequence(*b.sequence)
 	}
 	if b.ticketSeq != nil {
 		o.TicketSequence = b.ticketSeq
@@ -159,10 +153,9 @@ func (b *OfferCreateBuilder) BuildOfferCreate() *offertx.OfferCreate {
 
 // OfferCancelBuilder provides a fluent interface for building OfferCancel transactions.
 type OfferCancelBuilder struct {
+	options   jtx.BuilderOptions
 	account   *jtx.Account
 	offerSeq  uint32
-	fee       uint64
-	sequence  *uint32
 	ticketSeq *uint32
 }
 
@@ -172,19 +165,19 @@ func OfferCancel(account *jtx.Account, offerSeq uint32) *OfferCancelBuilder {
 	return &OfferCancelBuilder{
 		account:  account,
 		offerSeq: offerSeq,
-		fee:      10, // Default fee: 10 drops
+		options:  jtx.BuilderOptions{Fee: 10},
 	}
 }
 
 // Fee sets the transaction fee in drops.
 func (b *OfferCancelBuilder) Fee(f uint64) *OfferCancelBuilder {
-	b.fee = f
+	b.options.Fee = f
 	return b
 }
 
 // Sequence sets the sequence number explicitly.
 func (b *OfferCancelBuilder) Sequence(seq uint32) *OfferCancelBuilder {
-	b.sequence = &seq
+	b.options.Sequence = &seq
 	return b
 }
 
@@ -192,18 +185,15 @@ func (b *OfferCancelBuilder) Sequence(seq uint32) *OfferCancelBuilder {
 func (b *OfferCancelBuilder) TicketSeq(ticketSeq uint32) *OfferCancelBuilder {
 	b.ticketSeq = &ticketSeq
 	seq := uint32(0)
-	b.sequence = &seq
+	b.options.Sequence = &seq
 	return b
 }
 
 // Build constructs the OfferCancel transaction.
 func (b *OfferCancelBuilder) Build() tx.Transaction {
 	o := offertx.NewOfferCancel(b.account.Address, b.offerSeq)
-	o.Fee = fmt.Sprintf("%d", b.fee)
+	b.options.Apply(o.GetCommon())
 
-	if b.sequence != nil {
-		o.SetSequence(*b.sequence)
-	}
 	if b.ticketSeq != nil {
 		o.TicketSequence = b.ticketSeq
 	}

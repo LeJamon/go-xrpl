@@ -14,6 +14,7 @@ type DIDSetBuilder struct {
 	uri         *string
 	didDocument *string
 	data        *string
+	flags       uint32
 }
 
 // DIDSet creates a new DIDSetBuilder.
@@ -83,11 +84,7 @@ func (b *DIDSetBuilder) Sequence(seq uint32) *DIDSetBuilder {
 
 // Flags sets transaction flags explicitly.
 func (b *DIDSetBuilder) Flags(flags uint32) *DIDSetBuilder {
-	if flags == 0 {
-		b.options.Flags = nil
-	} else {
-		b.options.Flags = &flags
-	}
+	b.flags = flags
 	return b
 }
 
@@ -111,6 +108,9 @@ func (b *DIDSetBuilder) Build() *did.DIDSet {
 		d.Data = *b.data
 		d.Common.PresentFields["Data"] = true
 	}
+	if b.flags != 0 {
+		d.SetFlags(b.flags)
+	}
 	return d
 }
 
@@ -118,6 +118,7 @@ func (b *DIDSetBuilder) Build() *did.DIDSet {
 type DIDDeleteBuilder struct {
 	options jtx.BuilderOptions
 	account *jtx.Account
+	flags   uint32
 }
 
 // DIDDelete creates a new DIDDeleteBuilder.
@@ -142,11 +143,7 @@ func (b *DIDDeleteBuilder) Sequence(seq uint32) *DIDDeleteBuilder {
 
 // Flags sets transaction flags explicitly.
 func (b *DIDDeleteBuilder) Flags(flags uint32) *DIDDeleteBuilder {
-	if flags == 0 {
-		b.options.Flags = nil
-	} else {
-		b.options.Flags = &flags
-	}
+	b.flags = flags
 	return b
 }
 
@@ -154,6 +151,9 @@ func (b *DIDDeleteBuilder) Flags(flags uint32) *DIDDeleteBuilder {
 func (b *DIDDeleteBuilder) Build() *did.DIDDelete {
 	d := did.NewDIDDelete(b.account.Address)
 	b.options.Apply(d.GetCommon())
+	if b.flags != 0 {
+		d.SetFlags(b.flags)
+	}
 
 	return d
 }

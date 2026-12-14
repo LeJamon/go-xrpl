@@ -1,6 +1,7 @@
 package oracle
 
 import (
+	"fmt"
 	"strings"
 
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
@@ -10,7 +11,6 @@ import (
 
 // OracleSetBuilder provides a fluent interface for building OracleSet transactions.
 type OracleSetBuilder struct {
-	options           jtx.BuilderOptions
 	account           *jtx.Account
 	oracleDocumentID  uint32
 	provider          string
@@ -21,6 +21,9 @@ type OracleSetBuilder struct {
 	assetClassPresent bool
 	lastUpdateTime    uint32
 	priceDataSeries   []oracle.PriceData
+	fee               uint64
+	sequence          *uint32
+	flags             *uint32
 }
 
 // OracleSet creates a new OracleSetBuilder.
@@ -31,7 +34,7 @@ func OracleSet(account *jtx.Account, oracleDocumentID uint32, lastUpdateTime uin
 		account:          account,
 		oracleDocumentID: oracleDocumentID,
 		lastUpdateTime:   lastUpdateTime,
-		options:          jtx.BuilderOptions{Fee: 10},
+		fee:              10, // Default fee: 10 drops
 	}
 }
 
@@ -122,26 +125,26 @@ func (b *OracleSetBuilder) AddDelete(baseAsset, quoteAsset string) *OracleSetBui
 
 // Fee sets the transaction fee in drops.
 func (b *OracleSetBuilder) Fee(f uint64) *OracleSetBuilder {
-	b.options.Fee = f
+	b.fee = f
 	return b
 }
 
 // Sequence sets the sequence number explicitly.
 func (b *OracleSetBuilder) Sequence(seq uint32) *OracleSetBuilder {
-	b.options.Sequence = &seq
+	b.sequence = &seq
 	return b
 }
 
 // Flags sets the transaction flags.
 func (b *OracleSetBuilder) Flags(flags uint32) *OracleSetBuilder {
-	b.options.Flags = &flags
+	b.flags = &flags
 	return b
 }
 
 // Build constructs the OracleSet transaction.
 func (b *OracleSetBuilder) Build() tx.Transaction {
 	oset := oracle.NewOracleSet(b.account.Address, b.oracleDocumentID, b.lastUpdateTime)
-	b.options.Apply(oset.GetCommon())
+	oset.Common.Fee = fmt.Sprintf("%d", b.fee)
 
 	if b.providerPresent {
 		oset.Provider = b.provider
@@ -158,6 +161,13 @@ func (b *OracleSetBuilder) Build() tx.Transaction {
 	if len(b.priceDataSeries) > 0 {
 		oset.PriceDataSeries = b.priceDataSeries
 	}
+	if b.sequence != nil {
+		oset.Common.Sequence = b.sequence
+	}
+	if b.flags != nil {
+		oset.Common.Flags = b.flags
+	}
+
 	return oset
 }
 
@@ -168,9 +178,11 @@ func (b *OracleSetBuilder) BuildOracleSet() *oracle.OracleSet {
 
 // OracleDeleteBuilder provides a fluent interface for building OracleDelete transactions.
 type OracleDeleteBuilder struct {
-	options          jtx.BuilderOptions
 	account          *jtx.Account
 	oracleDocumentID uint32
+	fee              uint64
+	sequence         *uint32
+	flags            *uint32
 }
 
 // OracleDelete creates a new OracleDeleteBuilder.
@@ -179,32 +191,39 @@ func OracleDelete(account *jtx.Account, oracleDocumentID uint32) *OracleDeleteBu
 	return &OracleDeleteBuilder{
 		account:          account,
 		oracleDocumentID: oracleDocumentID,
-		options:          jtx.BuilderOptions{Fee: 10},
+		fee:              10, // Default fee: 10 drops
 	}
 }
 
 // Fee sets the transaction fee in drops.
 func (b *OracleDeleteBuilder) Fee(f uint64) *OracleDeleteBuilder {
-	b.options.Fee = f
+	b.fee = f
 	return b
 }
 
 // Sequence sets the sequence number explicitly.
 func (b *OracleDeleteBuilder) Sequence(seq uint32) *OracleDeleteBuilder {
-	b.options.Sequence = &seq
+	b.sequence = &seq
 	return b
 }
 
 // Flags sets the transaction flags.
 func (b *OracleDeleteBuilder) Flags(flags uint32) *OracleDeleteBuilder {
-	b.options.Flags = &flags
+	b.flags = &flags
 	return b
 }
 
 // Build constructs the OracleDelete transaction.
 func (b *OracleDeleteBuilder) Build() tx.Transaction {
 	odel := oracle.NewOracleDelete(b.account.Address, b.oracleDocumentID)
-	b.options.Apply(odel.GetCommon())
+	odel.Common.Fee = fmt.Sprintf("%d", b.fee)
+
+	if b.sequence != nil {
+		odel.Common.Sequence = b.sequence
+	}
+	if b.flags != nil {
+		odel.Common.Flags = b.flags
+	}
 
 	return odel
 }
