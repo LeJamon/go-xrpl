@@ -54,13 +54,20 @@ type routerOverlay interface {
 	RelayTransactionSkipping(toSkip map[peermanagement.PeerID]struct{}, frame []byte)
 	Cluster() *cluster.Registry
 	PeerRemoteAddr(peermanagement.PeerID) string
-}
-
-type manifestQueueTracker interface {
 	DequeueManifest(*peermanagement.InboundMessage) bool
 }
 
 var _ routerOverlay = (*peermanagement.Overlay)(nil)
+
+// The router probes its peer sessions for these optional capabilities, so
+// test fakes implement only what they exercise; production passes the overlay.
+var _ interface {
+	peerSessionView
+	peerCountView
+	peerLedgerHintView
+	peerBootstrapAcknowledger
+	peerLister
+} = (*peermanagement.Overlay)(nil)
 
 type peerCountView interface {
 	PeerCount() int
@@ -807,9 +814,8 @@ func (r *Router) startManifestWorker(ctx context.Context) {
 	r.manifestWorkerDone = make(chan struct{})
 	inbox := r.manifestInbox
 	done := r.manifestWorkerDone
-	tracker, _ := r.overlay.(manifestQueueTracker)
 	process := func(msg *peermanagement.InboundMessage) {
-		if tracker != nil && !tracker.DequeueManifest(msg) {
+		if r.overlay != nil && !r.overlay.DequeueManifest(msg) {
 			_ = msg.Close()
 			if acknowledger, ok := r.peerSessions.(peerBootstrapAcknowledger); ok {
 				acknowledger.RejectPeerBootstrap(msg.PeerID)

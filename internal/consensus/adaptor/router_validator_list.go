@@ -186,8 +186,8 @@ type peerFrameSender interface {
 }
 
 type routerBroadcaster struct {
-	overlay *peermanagement.Overlay
-	sender  peerFrameSender
+	peers  peerLister
+	sender peerFrameSender
 	// maxCollectionFrameSize is a test seam for exercising rippled's
 	// deterministic collection splitting without allocating 64 MB frames.
 	// Zero uses the protocol maximum.
@@ -205,16 +205,16 @@ var _ validatorlist.PeerBroadcaster = (*routerBroadcaster)(nil)
 // newValidatorListBroadcaster constructs a routerBroadcaster bound to
 // the Router's suppression registry so SendCollection stamps
 // the hash→peer association.
-func (r *Router) newValidatorListBroadcaster(overlay *peermanagement.Overlay, sender peerFrameSender) *routerBroadcaster {
-	return &routerBroadcaster{overlay: overlay, sender: sender, suppression: r.messageSeen}
+func (r *Router) newValidatorListBroadcaster(sender peerFrameSender) *routerBroadcaster {
+	return &routerBroadcaster{peers: r.overlay, sender: sender, suppression: r.messageSeen}
 }
 
 // ActivePeers implements validatorlist.PeerBroadcaster.
 func (b *routerBroadcaster) ActivePeers() []uint64 {
-	if b == nil || b.overlay == nil {
+	if b == nil || b.peers == nil {
 		return nil
 	}
-	infos := b.overlay.Peers()
+	infos := b.peers.Peers()
 	out := make([]uint64, 0, len(infos))
 	for _, p := range infos {
 		out = append(out, uint64(p.ID))

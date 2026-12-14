@@ -636,7 +636,7 @@ func NewFromConfig(
 		// suppression registry so SendCollection stamps the
 		// (hash, peer) pair, preventing the same list from being echoed
 		// back to a peer that already sent it.
-		vlAgg.SetBroadcaster(router.newValidatorListBroadcaster(overlay, sender))
+		vlAgg.SetBroadcaster(router.newValidatorListBroadcaster(sender))
 		if len(appCfg.Validators.ValidatorListSites) > 0 {
 			vlPoller, err = validatorlist.NewSitePoller(
 				append([]string(nil), appCfg.Validators.ValidatorListSites...),

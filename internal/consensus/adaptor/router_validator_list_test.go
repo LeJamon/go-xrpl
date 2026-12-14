@@ -253,12 +253,12 @@ func (s *peerFrameRecorder) sent() []peerFrame {
 func TestRouterBroadcasterActivePeersWithoutOverlay(t *testing.T) {
 	var nilBroadcaster *routerBroadcaster
 	assert.Nil(t, nilBroadcaster.ActivePeers())
-	assert.Nil(t, newRouterBroadcaster(nil, nil).ActivePeers())
+	assert.Nil(t, (&routerBroadcaster{}).ActivePeers())
 }
 
 func TestNewValidatorListBroadcasterSharesSuppression(t *testing.T) {
 	r, _ := makeRouterWithBadDataRecorder(t)
-	b := r.newValidatorListBroadcaster(nil, nil)
+	b := r.newValidatorListBroadcaster(nil)
 	require.NotNil(t, b)
 	assert.Equal(t, r.messageSeen, b.suppression)
 }
@@ -301,9 +301,9 @@ func TestRouterBroadcasterSendCollection(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := &peerFrameRecorder{failOn: tc.failOn}
-			b := newRouterBroadcaster(nil, rec)
+			b := &routerBroadcaster{sender: rec}
 			if tc.withoutSender {
-				b = newRouterBroadcaster(nil, nil)
+				b = &routerBroadcaster{}
 			}
 			b.maxCollectionFrameSize = tc.maxFrameSize
 			const peer = 66
@@ -352,7 +352,7 @@ func TestRouterBroadcasterSplitsOversizeCollections(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := &peerFrameRecorder{}
-			b := newRouterBroadcaster(nil, rec)
+			b := &routerBroadcaster{sender: rec}
 			b.maxCollectionFrameSize = tc.maxFrameSize
 			require.NoError(t, b.SendCollection(88, []byte("publisher"), tc.blobs, 2))
 
@@ -379,7 +379,7 @@ func TestRouterBroadcasterSplitsOversizeCollections(t *testing.T) {
 func TestRouterBroadcasterSuppressesRepeatSendsUntilExpiry(t *testing.T) {
 	rec := &peerFrameRecorder{}
 	r, _ := makeRouterWithBadDataRecorder(t)
-	b := r.newValidatorListBroadcaster(nil, rec)
+	b := r.newValidatorListBroadcaster(rec)
 	now := time.Unix(1_700_000_000, 0)
 	r.messageSeen.now = func() time.Time { return now }
 
