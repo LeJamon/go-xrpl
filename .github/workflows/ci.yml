@@ -107,12 +107,14 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           cgo: "false"
+      - name: Read peer generator versions
+        run: go run ./internal/peermanagement/proto/internal/protogen -versions >> "$GITHUB_ENV"
       - uses: arduino/setup-protoc@v3
         with:
-          version: "34.1"
+          version: ${{ env.PROTOC_VERSION }}
           repo-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Install protoc-gen-go
-        run: go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11
+        run: go install google.golang.org/protobuf/cmd/protoc-gen-go@"$PROTOC_GEN_GO_VERSION"
       - name: Re-run go generate
         run: go generate ./ledger/entry/... ./internal/peermanagement/proto ./internal/tx
       - name: Fail on tree diff

@@ -20,19 +20,6 @@ func TestSchemaProvenance(t *testing.T) {
 	if actual := fmt.Sprintf("%x", sha256.Sum256(schema)); actual != expected {
 		t.Fatalf("xrpl.proto SHA256 = %s, want %s", actual, expected)
 	}
-
-	generated, err := os.ReadFile("xrpl.pb.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, marker := range [][]byte{
-		[]byte("protoc-gen-go v1.36.11"),
-		[]byte("protoc        v7.34.1"),
-	} {
-		if !bytes.Contains(generated, marker) {
-			t.Fatalf("xrpl.pb.go does not contain %q", marker)
-		}
-	}
 }
 
 func TestSchemaDescriptorShape(t *testing.T) {
