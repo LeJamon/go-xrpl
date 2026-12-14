@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
+	"github.com/LeJamon/go-xrpl/internal/ledgertime"
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
@@ -1592,7 +1593,7 @@ func (e *Engine) nextCloseTimeResolution() time.Duration {
 	if parent <= 0 || parent%time.Second != 0 || seconds > time.Duration(^uint32(0)) {
 		return e.adaptor.CloseTimeResolution()
 	}
-	next := consensus.GetNextLedgerTimeResolution(
+	next := ledgertime.NextResolution(
 		uint32(seconds),
 		reporter.CloseAgree(),
 		e.prevLedger.Seq()+1,

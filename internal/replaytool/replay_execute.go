@@ -10,9 +10,9 @@ import (
 
 	"github.com/LeJamon/go-xrpl/amendment"
 	"github.com/LeJamon/go-xrpl/drops"
-	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
+	"github.com/LeJamon/go-xrpl/internal/ledgertime"
 	"github.com/LeJamon/go-xrpl/internal/statecompare"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	txengine "github.com/LeJamon/go-xrpl/internal/tx/engine"
@@ -273,7 +273,7 @@ func (r *replayRangeRunner) processBlockShared(
 	if err != nil {
 		return nil, nil, fmt.Errorf("ledger %d parent close time: %w", targetLedger, err)
 	}
-	resolution := consensus.GetNextLedgerTimeResolution(
+	resolution := ledgertime.NextResolution(
 		preSnapshot.CloseTimeResolution,
 		preSnapshot.CloseFlags&header.LCFNoConsensusTime == 0,
 		targetLedger,

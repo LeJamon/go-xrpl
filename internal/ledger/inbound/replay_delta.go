@@ -18,9 +18,9 @@ import (
 	"github.com/LeJamon/go-xrpl/codec/binarycodec/serdes"
 	"github.com/LeJamon/go-xrpl/crypto/sha512half"
 	"github.com/LeJamon/go-xrpl/drops"
-	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
+	"github.com/LeJamon/go-xrpl/internal/ledgertime"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	txengine "github.com/LeJamon/go-xrpl/internal/tx/engine"
@@ -585,7 +585,7 @@ func NewStoredLedgerReplayWithMemoryContext(
 		)
 	}
 	parentHeader := parent.Header()
-	expectedResolution := consensus.GetNextLedgerTimeResolution(
+	expectedResolution := ledgertime.NextResolution(
 		uint32(parentHeader.CloseTimeResolution),
 		parentHeader.GetCloseAgree(),
 		targetHeader.LedgerIndex,
@@ -1055,7 +1055,7 @@ func (r *ReplayDelta) installVerified(
 				hdr.LedgerIndex, r.parent.Sequence()+1)
 		}
 		parentHeader := r.parent.Header()
-		applicationResolution := consensus.GetNextLedgerTimeResolution(
+		applicationResolution := ledgertime.NextResolution(
 			uint32(parentHeader.CloseTimeResolution),
 			parentHeader.GetCloseAgree(),
 			hdr.LedgerIndex,

@@ -25,6 +25,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
+	"github.com/LeJamon/go-xrpl/internal/ledgertime"
 	"github.com/LeJamon/go-xrpl/internal/manifest"
 	txengine "github.com/LeJamon/go-xrpl/internal/tx/engine"
 )
@@ -1177,7 +1178,7 @@ func (a *Adaptor) CloseTimeResolution() time.Duration {
 	l := a.ledgerService.GetClosedLedger()
 	if l != nil {
 		hdr := l.Header()
-		res := consensus.GetNextLedgerTimeResolution(
+		res := ledgertime.NextResolution(
 			uint32(hdr.CloseTimeResolution),
 			hdr.GetCloseAgree(),
 			hdr.LedgerIndex+1,
@@ -1186,7 +1187,7 @@ func (a *Adaptor) CloseTimeResolution() time.Duration {
 			return time.Duration(res) * time.Second
 		}
 	}
-	return 30 * time.Second // protocol default
+	return time.Duration(ledgertime.DefaultResolution) * time.Second
 }
 
 // PrevCloseTimeResolution returns the closed ledger's raw stored resolution,
@@ -1198,7 +1199,7 @@ func (a *Adaptor) PrevCloseTimeResolution() time.Duration {
 			return time.Duration(res) * time.Second
 		}
 	}
-	return 30 * time.Second // protocol default
+	return time.Duration(ledgertime.DefaultResolution) * time.Second
 }
 
 // AdjustCloseTime selects the weighted lower median of raw close times and

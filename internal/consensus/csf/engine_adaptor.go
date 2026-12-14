@@ -15,6 +15,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/ledgertrie"
 	"github.com/LeJamon/go-xrpl/internal/consensus/rcl"
+	"github.com/LeJamon/go-xrpl/internal/ledgertime"
 )
 
 var errNotFound = errors.New("csf: object not found")
@@ -1336,7 +1337,7 @@ func (p *Peer) CloseTimeResolution() time.Duration {
 }
 
 func nextLedgerCloseTimeResolution(ledger *Ledger) time.Duration {
-	seconds := consensus.GetNextLedgerTimeResolution(
+	seconds := ledgertime.NextResolution(
 		uint32(ledger.CloseTimeResolution()/time.Second),
 		ledger.CloseAgree(),
 		ledger.Seq()+1,
