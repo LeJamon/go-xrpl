@@ -99,11 +99,10 @@ func TestRouter_HandleReplayDeltaResponse_DecodeFailure_ChargesPeer(t *testing.T
 // acquisition verification.
 func TestRouter_HandleReplayDeltaResponse_VerifyFailure_ChargesPeer(t *testing.T) {
 	f := newRouterFixture(t, withReplaySupport(), withUNL())
-	r := f.router
+	r, svc := f.router, f.svc
 
 	// Arm an acquisition so the verifier runs on the response.
 	target := [32]byte{0xAB}
-	svc := r.adaptor.LedgerService()
 	parent := svc.GetClosedLedger()
 	require.NotNil(t, parent)
 	require.NoError(t, r.catchupReplay.startReplayDeltaAcquisition(parent.Sequence()+1, target, 7, parent))
@@ -141,7 +140,7 @@ func TestRouter_HandleReplayDeltaResponse_ChargesErrorsBeforeRouting(t *testing.
 			t.Run(tc.name+"/"+route, func(t *testing.T) {
 				f := newRouterFixture(t, withReplaySupport(), withUNL())
 				r := f.router
-				parent := r.adaptor.LedgerService().GetClosedLedger()
+				parent := r.adaptor.ledgerService.GetClosedLedger()
 				require.NotNil(t, parent)
 				target := [32]byte{0xAC}
 				require.NoError(t, r.catchupReplay.startReplayDeltaAcquisition(parent.Sequence()+1, target, 7, parent))
@@ -175,8 +174,7 @@ func TestRouter_HandleReplayDeltaResponse_ChargesErrorsBeforeRouting(t *testing.
 
 func TestRouter_HandleReplayDeltaResponse_RouteMismatchDoesNotChargePeer(t *testing.T) {
 	f := newRouterFixture(t, withReplaySupport(), withUNL())
-	r := f.router
-	svc := r.adaptor.LedgerService()
+	r, svc := f.router, f.svc
 	parent := svc.GetClosedLedger()
 	require.NotNil(t, parent)
 	wrongParent, err := svc.GetLedgerBySequence(parent.Sequence() - 1)
@@ -226,7 +224,7 @@ func TestRouter_HandleReplayDeltaResponse_ChargesOnlyMalformedResponses(t *testi
 			t.Run(route+"/"+tc.name, func(t *testing.T) {
 				f := newRouterFixture(t, withReplaySupport(), withUNL())
 				r := f.router
-				parent := r.adaptor.LedgerService().GetClosedLedger()
+				parent := r.adaptor.ledgerService.GetClosedLedger()
 				require.NotNil(t, parent)
 				resp, _, target, seq := buildSuccessorAgainstParent(t, parent)
 				if route != "no acquisition" {
@@ -263,8 +261,7 @@ func TestReplayResponseFeeFollowsEachPacketAfterAcquisitionFinishes(t *testing.T
 	for _, initial := range []string{"ready", "failed"} {
 		t.Run(initial, func(t *testing.T) {
 			f := newRouterFixture(t, withReplaySupport(), withUNL())
-			r := f.router
-			svc := r.adaptor.LedgerService()
+			r, svc := f.router, f.svc
 			valid, target, _ := buildEmptyClosedSuccessorResponse(t, svc)
 			invalid := *valid
 			invalid.LedgerHeader = valid.LedgerHeader[:1]
@@ -296,7 +293,7 @@ func TestRouter_ReplayDeltaResponseChargesInvalidHashLength(t *testing.T) {
 		t.Run(strconv.Itoa(size), func(t *testing.T) {
 			f := newRouterFixture(t, withReplaySupport(), withUNL())
 			r := f.router
-			resp, _, _ := buildEmptyClosedSuccessorResponse(t, r.adaptor.LedgerService())
+			resp, _, _ := buildEmptyClosedSuccessorResponse(t, f.svc)
 			resp.LedgerHash = make([]byte, size)
 			r.handleMessage(&peermanagement.InboundMessage{
 				PeerID: 7, Type: message.TypeReplayDeltaResponse, Payload: encodePayload(t, resp),
@@ -309,7 +306,7 @@ func TestRouter_ReplayDeltaResponseChargesInvalidHashLength(t *testing.T) {
 func TestRouter_HandleReplayDeltaResponse_LocalCheckFailureDoesNotChargePeer(t *testing.T) {
 	f := newRouterFixture(t, withReplaySupport(), withUNL())
 	r := f.router
-	parent := r.adaptor.LedgerService().GetClosedLedger()
+	parent := r.adaptor.ledgerService.GetClosedLedger()
 	require.NotNil(t, parent)
 	resp, _, _, seq := buildSuccessorAgainstParent(t, parent)
 

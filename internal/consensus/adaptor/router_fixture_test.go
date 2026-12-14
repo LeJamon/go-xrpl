@@ -71,6 +71,8 @@ func withService(svc *service.Service) fixtureOption {
 	return func(c *fixtureConfig) { c.svc = svc }
 }
 
+func (a *Adaptor) realService() *service.Service { return a.ledgerService.(*service.Service) }
+
 // withServiceConfig adjusts the standalone service the fixture starts.
 func withServiceConfig(mutate func(*service.Config)) fixtureOption {
 	return func(c *fixtureConfig) { c.serviceConfig = append(c.serviceConfig, mutate) }
@@ -181,16 +183,17 @@ func newRouterFixture(tb testing.TB, opts ...fixtureOption) *routerFixture {
 	if f.inbox == nil {
 		f.inbox = make(chan *peermanagement.InboundMessage, 8)
 	}
-	switch {
-	case cfg.svc != nil:
-		f.svc = cfg.svc
-	case !cfg.noService:
+	f.svc = cfg.svc
+	if f.svc == nil && !cfg.noService {
 		f.svc = newTestService(tb, cfg.serviceConfig...)
 	}
 
 	f.adaptor = cfg.adaptor
 	if f.adaptor == nil {
-		adaptorCfg := Config{LedgerService: f.svc, Sender: f.net}
+		adaptorCfg := Config{Sender: f.net}
+		if f.svc != nil {
+			adaptorCfg.LedgerService = f.svc
+		}
 		if !cfg.noIdentity {
 			identity, err := NewValidatorIdentity(testValidatorSeed)
 			require.NoError(tb, err)

@@ -323,7 +323,7 @@ func BenchmarkRouterTransactionIngressMemo(b *testing.B) {
 					}
 					pending, err := openledger.ParsePendingTx(blob)
 					require.NoError(b, err)
-					stored, found, err := router.adaptor.ledgerService.GetOpenLedger().GetTransaction(pending.Hash)
+					stored, found, err := router.adaptor.realService().GetOpenLedger().GetTransaction(pending.Hash)
 					require.NoError(b, err)
 					require.True(b, found)
 					_, metadata, err := tx.SplitTxWithMetaBlobStrict(stored)

@@ -71,10 +71,10 @@ func (c *catchupReplayCoordinator) knownFrozenPivotCandidate(targetSeq uint32, t
 	if !c.view.TrustsTarget(targetSeq, targetHash) {
 		return nil, false
 	}
-	if c.adaptor == nil || c.adaptor.LedgerService() == nil {
+	if c.ledgers == nil {
 		return nil, false
 	}
-	closedSeq := c.adaptor.LedgerService().GetClosedLedgerIndex()
+	closedSeq := c.ledgers.GetClosedLedgerIndex()
 	var best *inbound.Ledger
 	missingAncestry := false
 	for _, candidate := range c.fetchTracker.Active() {
@@ -142,7 +142,7 @@ func (c *catchupReplayCoordinator) beginFrozenPivotRecovery(seq uint32, hash [32
 	baseCtx, cancelBase := context.WithTimeout(baseCtx, time.Second)
 	defer cancelBase()
 	if c.adaptor != nil {
-		if svc := c.adaptor.LedgerService(); svc != nil {
+		if svc := c.ledgers; svc != nil {
 			root, release, ok, err := svc.AcquireValidatedStateBase(baseCtx)
 			if err != nil {
 				c.logger.Warn("checkpoint-relative pivot discovery unavailable", "error", err)
@@ -153,7 +153,7 @@ func (c *catchupReplayCoordinator) beginFrozenPivotRecovery(seq uint32, hash [32
 		}
 	}
 	if survivor == nil && missingAncestry && c.adaptor != nil {
-		if svc := c.adaptor.LedgerService(); svc != nil {
+		if svc := c.ledgers; svc != nil {
 			if base := svc.GetValidatedLedger(); base != nil {
 				if target := c.view.Target(); target.seq == seq && target.hash == hash && target.source != catchupSourcePeer {
 					c.headerDiscovery.Start(base.Sequence(), base.Hash(), target, peerID)
@@ -268,7 +268,7 @@ func (c *catchupReplayCoordinator) promoteResolvedFrozenPivot(il *inbound.Ledger
 		il.TransactionOnly() || il.Seq() == 0 {
 		return false
 	}
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil || !svc.IsFastLoadProvisional() || il.Seq() <= svc.GetClosedLedgerIndex() ||
 		c.fetchTracker.Find(il.Hash()) != il {
 		return false
@@ -334,10 +334,10 @@ func (c *catchupReplayCoordinator) continueFrozenPivotRecovery(seq uint32, hash 
 }
 
 func (c *catchupReplayCoordinator) locallySatisfiesLedger(seq uint32, hash [32]byte) bool {
-	if seq == 0 || hash == ([32]byte{}) || c.adaptor == nil {
+	if seq == 0 || hash == ([32]byte{}) {
 		return false
 	}
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil {
 		return false
 	}
@@ -360,10 +360,10 @@ func (c *catchupReplayCoordinator) locallySatisfiesLedger(seq uint32, hash [32]b
 }
 
 func (c *catchupReplayCoordinator) consensusHandoffComplete(seq uint32, hash [32]byte) bool {
-	if seq == 0 || hash == ([32]byte{}) || c.adaptor == nil {
+	if seq == 0 || hash == ([32]byte{}) {
 		return false
 	}
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil {
 		return false
 	}

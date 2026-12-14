@@ -202,7 +202,7 @@ func BenchmarkIssue2065AdaptorValidationLatency(b *testing.B) {
 	defer func() {
 		delayed.delay = 0
 		_ = engine.Stop()
-		base.ledgerService.Stop()
+		base.realService().Stop()
 	}()
 	b.Cleanup(func() {
 		delayed.delay = 0

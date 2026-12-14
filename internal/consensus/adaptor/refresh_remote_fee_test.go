@@ -112,7 +112,7 @@ func TestRefreshRemoteFee_NoHistorian(t *testing.T) {
 
 func TestRefreshRemoteFee_EmptyValidations(t *testing.T) {
 	a := newTestAdaptor(t)
-	svc := a.ledgerService
+	svc := a.realService()
 	ft := svc.FeeTrack()
 	parent := svc.GetClosedLedger()
 	require.NotNil(t, parent)
@@ -205,7 +205,7 @@ func TestRefreshRemoteFee_ValidationBeforePreferredLedgerSwitch(t *testing.T) {
 
 func TestRefreshRemoteFee_ValidationBeforeConsensusClose(t *testing.T) {
 	a := newTestAdaptor(t)
-	svc := a.ledgerService
+	svc := a.realService()
 	t.Cleanup(svc.Stop)
 	ft := svc.FeeTrack()
 	parent := svc.GetClosedLedger()

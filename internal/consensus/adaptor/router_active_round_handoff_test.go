@@ -12,7 +12,7 @@ import (
 
 func TestRouter_ActiveRoundRecoveryDefersPromotionAndHandoff(t *testing.T) {
 	a := newTestAdaptor(t)
-	svc := a.ledgerService
+	svc := a.realService()
 	a.SetOperatingMode(consensus.OpModeFull)
 	now := a.Now()
 	cfg := rcl.DefaultConfig()

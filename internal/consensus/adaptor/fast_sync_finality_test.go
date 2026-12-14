@@ -36,7 +36,7 @@ func TestFullyValidatedHeldLedgerDoesNotReenterEngineLock(t *testing.T) {
 	})
 	h, stateMap, txMap, err := completed.Result()
 	require.NoError(t, err)
-	require.NoError(t, a.ledgerService.StoreLedgerWithState(t.Context(), h, stateMap, txMap))
+	require.NoError(t, a.realService().StoreLedgerWithState(t.Context(), h, stateMap, txMap))
 	tracker := rcl.NewValidationTracker(1)
 	node := consensus.NodeID{1}
 	tracker.SetTrustedAndQuorum([]consensus.NodeID{node}, 1)

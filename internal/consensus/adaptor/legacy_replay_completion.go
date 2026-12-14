@@ -19,7 +19,7 @@ import (
 // verified deltas use one additional lane, leaving queued work in Replayer's
 // bounded, memory-accounted registry rather than adding an unbounded queue.
 func (c *catchupReplayCoordinator) prepareLegacyTransactionReplay(ctx context.Context, result *acquisitionCompletionResult) error {
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	h := result.header
 	parent, err := svc.GetLedgerByHashContext(ctx, h.ParentHash)
 	if err != nil {
@@ -34,7 +34,7 @@ func (c *catchupReplayCoordinator) prepareLegacyTransactionReplay(ctx context.Co
 }
 
 func (c *catchupReplayCoordinator) prepareLegacyReplay(ctx context.Context, result *acquisitionCompletionResult, parent *ledger.Ledger, rd *inbound.ReplayDelta) (err error) {
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	recordPreparationFailure := true
 	defer func() {
 		if recordPreparationFailure && err != nil && ctx.Err() == nil && !errors.Is(err, inbound.ErrReplayMemory) {
@@ -145,7 +145,7 @@ func (c *catchupReplayCoordinator) publishLegacyReplay(prepared *service.Prepare
 		c.replayCommitMu.Unlock()
 		return context.Canceled
 	}
-	initial, err := c.adaptor.LedgerService().BootstrapPreparedLedger(ctx, prepared)
+	initial, err := c.ledgers.BootstrapPreparedLedger(ctx, prepared)
 	c.replayCommitMu.Unlock()
 	if err != nil {
 		return err
@@ -224,7 +224,7 @@ func (c *catchupReplayCoordinator) completeLegacyDeltaReady(rd *inbound.ReplayDe
 
 func (c *catchupReplayCoordinator) prepareLegacyDelta(ctx context.Context, rd *inbound.ReplayDelta) *acquisitionCompletionResult {
 	result := &acquisitionCompletionResult{delta: rd, header: rd.TargetHeader()}
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	result.releaseAdmission, result.err = svc.AcquireStateAdmission(ctx)
 	if result.err != nil {
 		return result

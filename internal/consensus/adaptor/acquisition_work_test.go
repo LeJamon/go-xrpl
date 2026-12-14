@@ -75,7 +75,7 @@ func TestAcquisitionWork_DoesNotBlockRouter(t *testing.T) {
 	engine := &mockEngine{}
 	inbox := make(chan *peermanagement.InboundMessage, 2)
 	router := newRouterFixture(t, withEngine(engine), withInbox(inbox)).router
-	router.adaptor.LedgerService().SetValidatedLedgerAgeClock(func() time.Time {
+	router.adaptor.ledgerService.SetValidatedLedgerAgeClock(func() time.Time {
 		return time.Now().Add(time.Minute)
 	})
 	lane := newAcquisitionWorkLane(1)

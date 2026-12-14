@@ -167,7 +167,7 @@ func TestRouter_InboundFramesSelectOnePeerFee(t *testing.T) {
 	send(&message.ReplayDeltaResponse{LedgerHash: make([]byte, 32), LedgerHeader: []byte{1}})
 	assertOneCharge(before, message.TypeReplayDeltaResponse, resource.FeeMalformedData(), "replay_delta_response malformed")
 
-	valid, _, _ := buildResponseAgainstParent(t, r.adaptor.LedgerService(), 1)
+	valid, _, _ := buildResponseAgainstParent(t, r.adaptor.realService(), 1)
 	before = len(journal.snapshot())
 	send(valid)
 	assertOneCharge(before, message.TypeReplayDeltaResponse, resource.FeeTrivialPeer(), "")

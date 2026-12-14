@@ -277,7 +277,7 @@ func (c *catchupReplayCoordinator) prepareStandardReplayDrainResult(
 	}()
 
 	ctx := owner.workCtx
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil {
 		result.err = errors.New("no ledger service")
 		return c.finishStandardReplayWorkerFailure(result, claim.copy, parent, txMap)
@@ -428,7 +428,7 @@ func (c *catchupReplayCoordinator) finishStandardReplayWorkerFailure(
 		return result
 	}
 
-	svc := c.adaptor.LedgerService()
+	svc := c.ledgers
 	if svc != nil {
 		svc.RecordReplayPreparationFailure(result.owner.workCtx, entry.header, txMap, parent,
 			c.replayTargetAuthenticated(entry.header), result.err)

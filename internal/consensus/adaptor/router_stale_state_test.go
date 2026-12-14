@@ -15,7 +15,7 @@ import (
 func TestRouter_RejectsInvalidLedgerDataNodeCountsBeforeCaching(t *testing.T) {
 	f := newRouterFixture(t, withReplaySupport(), withUNL())
 	r := f.router
-	closed := r.adaptor.LedgerService().GetClosedLedger()
+	closed := r.adaptor.ledgerService.GetClosedLedger()
 	require.NotNil(t, closed)
 	stateMap, err := closed.StateMapSnapshot()
 	require.NoError(t, err)
@@ -56,7 +56,7 @@ func TestRouter_RejectsInvalidLedgerDataNodeCountsBeforeCaching(t *testing.T) {
 func TestRouter_LateAccountStateNodeWithoutReferenceIsIgnored(t *testing.T) {
 	f := newRouterFixture(t, withReplaySupport(), withUNL())
 	r := f.router
-	closed := r.adaptor.LedgerService().GetClosedLedger()
+	closed := r.adaptor.ledgerService.GetClosedLedger()
 	require.NotNil(t, closed)
 	stateMap, err := closed.StateMapSnapshot()
 	require.NoError(t, err)

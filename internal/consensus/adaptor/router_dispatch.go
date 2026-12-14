@@ -677,10 +677,10 @@ func (r *Router) validationPeerContext(
 }
 
 func (r *Router) isLoadedLocal() bool {
-	if r.adaptor == nil || r.adaptor.LedgerService() == nil {
+	if r.ledgers == nil {
 		return false
 	}
-	feeTrack := r.adaptor.LedgerService().FeeTrack()
+	feeTrack := r.ledgers.FeeTrack()
 	return feeTrack != nil && feeTrack.IsLoadedLocal()
 }
 
@@ -855,9 +855,8 @@ func (r *Router) handleTransaction(msg *peermanagement.InboundMessage) (dispatch
 		}
 		admittedBad = bad
 	}
-	if admission.hasLastLedgerSequence &&
-		r.adaptor != nil && r.adaptor.ledgerService != nil &&
-		admission.lastLedgerSequence < r.adaptor.ledgerService.GetValidatedLedgerIndex() {
+	if admission.hasLastLedgerSequence && r.ledgers != nil &&
+		admission.lastLedgerSequence < r.ledgers.GetValidatedLedgerIndex() {
 		if r.txSeen != nil {
 			r.txSeen.markBad(admission.hash)
 		}

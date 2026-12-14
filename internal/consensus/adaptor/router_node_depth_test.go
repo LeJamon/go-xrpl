@@ -106,7 +106,7 @@ func TestLedgerNodeDepthServesAndAcquiresLedger(t *testing.T) {
 			f := newRouterFixture(t, withUNL())
 			f.net.peerSupportsNodeDepth = func(uint64) bool { return depth }
 			r := f.router
-			ledger := r.adaptor.LedgerService().GetClosedLedger()
+			ledger := r.adaptor.ledgerService.GetClosedLedger()
 			hash, seq := ledger.Hash(), ledger.Sequence()
 			acquisition := inbound.New(hash, seq, 7, serveTestLogger())
 			request := func(kind message.LedgerInfoType, ids [][]byte) *message.LedgerData {

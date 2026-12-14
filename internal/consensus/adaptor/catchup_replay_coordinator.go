@@ -10,8 +10,13 @@ import (
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
+	"github.com/LeJamon/go-xrpl/internal/ledger"
+	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
+	"github.com/LeJamon/go-xrpl/internal/ledger/replayfault"
+	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
+	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/shamap"
 )
 
@@ -44,6 +49,7 @@ type catchupReplayCoordinator struct {
 	// coordinator never reaches back into Router for mutable state.
 	engine              consensus.RouterEngine
 	adaptor             *Adaptor
+	ledgers             catchupLedgers
 	acquisition         ledgerAcquisitionNetwork
 	peerSessions        peerSessionView
 	logger              *slog.Logger
@@ -432,11 +438,7 @@ func (c *catchupReplayCoordinator) handlePeerDisconnect(peerID peermanagement.Pe
 }
 
 func (c *catchupReplayCoordinator) invalidFutureLedgerSequence(seq uint32) bool {
-	adaptor := c.adaptor
-	if adaptor == nil {
-		return false
-	}
-	svc := adaptor.LedgerService()
+	svc := c.ledgers
 	if svc == nil || svc.GetValidatedLedgerAge() > 10*time.Second {
 		return false
 	}
@@ -455,6 +457,52 @@ func (c *catchupReplayCoordinator) forgetPeer(peerID peermanagement.PeerID) {
 
 func (c *catchupReplayCoordinator) stoppedForShutdown() bool {
 	return c.stopped.Load()
+}
+
+// catchupLedgers is the ledger service as the coordinator drives it: reading
+// the local chain, admitting state work, preparing and publishing acquired or
+// replayed ledgers, and recording replay faults.
+type catchupLedgers interface {
+	GetClosedLedger() *ledger.Ledger
+	GetClosedLedgerIndex() uint32
+	GetValidatedLedger() *ledger.Ledger
+	GetValidatedLedgerIndex() uint32
+	GetValidatedLedgerAge() time.Duration
+	GetCachedLedgerByHash(hash [32]byte) (*ledger.Ledger, bool)
+	GetLedgerByHash(hash [32]byte) (*ledger.Ledger, error)
+	GetLedgerByHashContext(ctx context.Context, hash [32]byte) (*ledger.Ledger, error)
+	GetLedgerBySequence(seq uint32) (*ledger.Ledger, error)
+	HasCompleteLedger(seq uint32) bool
+	HasCompleteLedgerHash(seq uint32, hash [32]byte) bool
+	CompleteLedgerBelow(seq uint32) (uint32, bool)
+	NewestMissingLedger(below uint32) (uint32, bool)
+	CleanerReacquireTarget(ctx context.Context, seq uint32) ([32]byte, uint32, bool, error)
+	ValidatedPersistFailures() (consecutive, lastFailed uint32)
+	IsFastLoadProvisional() bool
+	NeedsInitialSync() bool
+
+	AcquireStateAdmission(ctx context.Context) (func(), error)
+	AcquireValidatedStateBase(ctx context.Context) ([32]byte, func(), bool, error)
+	VerifyDetachedMaps(ctx context.Context, stateMap, txMap *shamap.SHAMap) error
+	NewDetachedMapVerification(stateMap, txMap *shamap.SHAMap) *service.DetachedMapVerification
+	PrepareAcquiredLedger(ctx context.Context, h *header.LedgerHeader, stateMap, txMap *shamap.SHAMap) (*service.PreparedLedger, error)
+	EngineConfigForReplay(ctx context.Context, parent *ledger.Ledger) (tx.EngineConfig, error)
+	PrepareReplayParent(ctx context.Context, parent *ledger.Ledger) (*service.PreparedReplayParent, error)
+	ApplyReplay(ctx context.Context, replay *inbound.ReplayDelta, cfg tx.EngineConfig, authenticated bool) (*ledger.Ledger, error)
+	PrepareReplayLedger(ctx context.Context, derived *ledger.Ledger, parent *service.PreparedReplayParent) (*service.PreparedLedger, error)
+	StorePreparedLedger(ctx context.Context, prepared *service.PreparedLedger) error
+	BootstrapPreparedLedger(ctx context.Context, prepared *service.PreparedLedger) (bool, error)
+	BootstrapLedgerWithState(ctx context.Context, h *header.LedgerHeader, stateMap, txMap *shamap.SHAMap) (bool, error)
+	IngestHistoricalPreparedLedger(ctx context.Context, prepared *service.PreparedLedger) error
+	IngestHistoricalLedgerWithState(ctx context.Context, h *header.LedgerHeader, stateMap, txMap *shamap.SHAMap) error
+	RequeueResidentLedger(seq uint32, hash [32]byte) bool
+	PromoteStoredValidatedLedgerAtContext(ctx context.Context, seq uint32, expectedHash [32]byte, signTime time.Time)
+
+	ReplayBlocked() bool
+	ReplayFaultStatus() replayfault.Status
+	ReplayRecoveryParent(hash [32]byte) bool
+	RecordReplayAcquisitionFailure(hash [32]byte, cause error)
+	RecordReplayPreparationFailure(ctx context.Context, h header.LedgerHeader, txMap *shamap.SHAMap, parent *ledger.Ledger, authenticated bool, cause error)
 }
 
 // catchupDeps are the coordinator's collaborators, fixed at construction.
@@ -515,6 +563,9 @@ func newCatchupReplayCoordinator(engine consensus.RouterEngine, adaptor *Adaptor
 	if c.acquisitionMemory != nil {
 		c.replayer.SetMemoryBudget(c.acquisitionMemory)
 	}
+	if adaptor != nil {
+		c.ledgers = adaptor.ledgerService
+	}
 	return c
 }
 
@@ -550,7 +601,7 @@ func (c *catchupReplayCoordinator) maintenanceTick() {
 			peer, available := c.resolveAcquisitionPeer(rd.Seq(), rd.Hash(), 0)
 			parentUsable := false
 			parent := rd.Parent()
-			if svc := c.adaptor.LedgerService(); parent != nil && svc != nil {
+			if svc := c.ledgers; parent != nil && svc != nil {
 				held, ok := svc.GetCachedLedgerByHash(parent.Hash())
 				parentUsable = ok && held.IsClosed() && held.Sequence()+1 == rd.Seq()
 			}

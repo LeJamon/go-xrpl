@@ -50,7 +50,7 @@ func TestAdaptorReplayFaultBlocksAllValidatorDuties(t *testing.T) {
 
 func TestAdaptorTrustedQuorumAuthenticatesReplayFault(t *testing.T) {
 	a := newReplayFaultBlockedAdaptor(t)
-	svc := a.LedgerService()
+	svc := a.ledgerService
 	fault := svc.ReplayFaultStatus().Fault
 	tip := svc.GetValidatedLedger()
 	require.NotNil(t, tip)

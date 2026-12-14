@@ -208,7 +208,7 @@ func TestIssue2065AdaptorValidationDoesNotWaitForSpeculativeSuccessor(t *testing
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			base := newTestAdaptor(t)
-			t.Cleanup(base.ledgerService.Stop)
+			t.Cleanup(base.realService().Stop)
 			base.SetOperatingMode(consensus.OpModeFull)
 
 			account := jtx.MasterAccount()
@@ -292,7 +292,7 @@ func TestIssue2065AdaptorValidationDoesNotWaitForSpeculativeSuccessor(t *testing
 			require.Equal(t, consensus.LedgerID(accepted.Hash()), signedValidation.LedgerID)
 			require.Equal(t, [32]byte{}, accepted.Header().TxHash,
 				"the agreed empty set must remain empty while successor work is blocked")
-			require.Equal(t, accepted.Hash(), base.ledgerService.GetOpenLedger().ParentHash())
+			require.Equal(t, accepted.Hash(), base.realService().GetOpenLedger().ParentHash())
 			exists, err := base.ledgerService.OpenLedgerHasTx(hash)
 			require.NoError(t, err)
 			require.False(t, exists, "local input belongs to the deferred successor, not the skeleton")
