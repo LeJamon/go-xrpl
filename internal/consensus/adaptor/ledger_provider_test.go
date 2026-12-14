@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/drops"
@@ -68,7 +69,10 @@ func (f *fakeLookup) add(l *ledger.Ledger) {
 	f.byHash[l.Hash()] = l
 }
 
-func (f *fakeLookup) GetLedgerByHash(hash [32]byte) (*ledger.Ledger, error) {
+func (f *fakeLookup) GetLedgerByHashContext(ctx context.Context, hash [32]byte) (*ledger.Ledger, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	l, ok := f.byHash[hash]
 	if !ok {
 		return nil, errors.New("not found")
@@ -83,9 +87,20 @@ type contextFakeLookup struct {
 	contextCalls int
 }
 
-func (f *contextFakeLookup) GetLedgerByHashContext(_ context.Context, hash [32]byte) (*ledger.Ledger, error) {
+func (f *contextFakeLookup) GetLedgerByHashContext(ctx context.Context, hash [32]byte) (*ledger.Ledger, error) {
 	f.contextCalls++
-	return f.GetLedgerByHash(hash)
+	return f.fakeLookup.GetLedgerByHashContext(ctx, hash)
+}
+
+type blockingContextLookup struct {
+	*fakeLookup
+	started bool
+}
+
+func (f *blockingContextLookup) GetLedgerByHashContext(ctx context.Context, _ [32]byte) (*ledger.Ledger, error) {
+	f.started = true
+	<-ctx.Done()
+	return nil, ctx.Err()
 }
 
 // makeGenesisLedger returns a genesis-derived, validated (and therefore
@@ -157,6 +172,54 @@ func TestLedgerProvider_ContextMethodsUseCancellableLedgerLookup(t *testing.T) {
 		"context serving paths must use the cancellable ledger lookup")
 }
 
+func TestLedgerProvider_ContextLookupCancellationUnblocksEveryServePath(t *testing.T) {
+	tests := []struct {
+		name string
+		call func(*ledgerProvider, context.Context) error
+	}{
+		{
+			name: "replay delta",
+			call: func(provider *ledgerProvider, ctx context.Context) error {
+				_, _, err := provider.GetReplayDeltaContext(ctx, make([]byte, 32))
+				return err
+			},
+		},
+		{
+			name: "proof path",
+			call: func(provider *ledgerProvider, ctx context.Context) error {
+				_, _, err := provider.GetProofPathContext(
+					ctx, make([]byte, 32), make([]byte, 32), message.LedgerMapAccountState,
+				)
+				return err
+			},
+		},
+		{
+			name: "fetch pack",
+			call: func(provider *ledgerProvider, ctx context.Context) error {
+				_, err := provider.MakeFetchPackContext(ctx, [32]byte{1}, 0)
+				return err
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				lookup := &blockingContextLookup{fakeLookup: newFakeLookup()}
+				provider := newLedgerProviderForTest(lookup)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { done <- tc.call(provider, ctx) }()
+				synctest.Wait()
+				require.True(t, lookup.started)
+				cancel()
+				require.ErrorIs(t, <-done, context.Canceled)
+			})
+		})
+	}
+}
+
 // fixedKey32 produces a deterministic 32-byte key with byte i+offset, so
 // tests can use multiple distinct keys without worrying about collisions.
 func fixedKey32(offset byte) [32]byte {
@@ -190,7 +253,7 @@ func TestLedgerProvider_GetReplayDelta_ImmutableLedger(t *testing.T) {
 	provider := newLedgerProviderForTest(lookup)
 
 	hash := closed.Hash()
-	headerBytes, leaves, err := provider.GetReplayDelta(hash[:])
+	headerBytes, leaves, err := provider.GetReplayDeltaContext(context.Background(), hash[:])
 	require.NoError(t, err)
 	// Mirror rippled's `addRaw(info, s)` (includeHash=false) at
 	// LedgerReplayMsgHandler.cpp:207 — the hash is conveyed via the
@@ -212,7 +275,7 @@ func TestLedgerProvider_GetReplayDelta_ImmutableLedger(t *testing.T) {
 		// on a subsequent call.
 		leaves[i][0] ^= 0xFF
 	}
-	_, leavesAgain, err := provider.GetReplayDelta(hash[:])
+	_, leavesAgain, err := provider.GetReplayDeltaContext(context.Background(), hash[:])
 	require.NoError(t, err)
 	for i, want := range txs {
 		assert.Equal(t, want.blob, leavesAgain[i],
@@ -342,7 +405,7 @@ func TestLedgerProvider_GetReplayDelta_NotServed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			lookup := newFakeLookup()
 			hash := tc.setup(t, lookup)
-			headerBytes, leaves, err := newLedgerProviderForTest(lookup).GetReplayDelta(hash[:])
+			headerBytes, leaves, err := newLedgerProviderForTest(lookup).GetReplayDeltaContext(context.Background(), hash[:])
 			require.NoError(t, err)
 			assert.Nil(t, headerBytes)
 			assert.Nil(t, leaves)
@@ -397,7 +460,7 @@ func TestLedgerProvider_GetProofPath_ExistingKey(t *testing.T) {
 			lookup.add(closed)
 
 			hash := closed.Hash()
-			headerBytes, path, err := newLedgerProviderForTest(lookup).GetProofPath(hash[:], key[:], tc.mapType)
+			headerBytes, path, err := newLedgerProviderForTest(lookup).GetProofPathContext(context.Background(), hash[:], key[:], tc.mapType)
 			require.NoError(t, err)
 			assert.Equal(t, header.AddRaw(closed.Header(), false), headerBytes)
 			assert.Len(t, headerBytes, header.SizeBase)
@@ -432,7 +495,7 @@ func TestLedgerProvider_GetProofPath_Rejects(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			headerBytes, path, err := provider.GetProofPath(tc.hash, tc.key, tc.mapType)
+			headerBytes, path, err := provider.GetProofPathContext(context.Background(), tc.hash, tc.key, tc.mapType)
 			require.Error(t, err)
 			if tc.wantErr != nil {
 				assert.ErrorIs(t, err, tc.wantErr)

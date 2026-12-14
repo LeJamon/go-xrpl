@@ -1,6 +1,7 @@
 package adaptor
 
 import (
+	"context"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
@@ -15,7 +16,7 @@ func TestValidSkipListProof(t *testing.T) {
 	lookup.add(closed)
 	hash := closed.Hash()
 	key := keylet.LedgerHashes().Key
-	wireHeader, path, err := newLedgerProviderForTest(lookup).GetProofPath(hash[:], key[:], message.LedgerMapAccountState)
+	wireHeader, path, err := newLedgerProviderForTest(lookup).GetProofPathContext(context.Background(), hash[:], key[:], message.LedgerMapAccountState)
 	require.NoError(t, err)
 	good := message.ProofPathResponse{
 		Key: key[:], LedgerHash: hash[:], MapType: message.LedgerMapAccountState,

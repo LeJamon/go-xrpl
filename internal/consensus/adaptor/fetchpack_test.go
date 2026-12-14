@@ -72,7 +72,7 @@ func TestMakeFetchPack_DiffsHaveAndTraversesHistory(t *testing.T) {
 	lookup.add(second)
 	lookup.add(have)
 	p := newLedgerProviderForTest(lookup)
-	objects, err := p.MakeFetchPack(have.Hash(), 4)
+	objects, err := p.MakeFetchPackContext(context.Background(), have.Hash(), 4)
 	require.NoError(t, err)
 	require.NotEmpty(t, objects)
 	assert.Equal(t, second.Sequence(), objects[0].LedgerSeq)
@@ -98,12 +98,12 @@ func TestMakeFetchPack_GuardsAndCancellation(t *testing.T) {
 
 	p.loadedLocal = func() bool { return true }
 	p.validatedAge = nil
-	objects, err := p.MakeFetchPack(have.Hash(), 0)
+	objects, err := p.MakeFetchPackContext(context.Background(), have.Hash(), 0)
 	require.ErrorIs(t, err, peermanagement.ErrFetchPackBusy)
 	assert.Nil(t, objects)
 	p.loadedLocal = nil
 	p.validatedAge = func() time.Duration { return 41 * time.Second }
-	objects, err = p.MakeFetchPack(have.Hash(), 0)
+	objects, err = p.MakeFetchPackContext(context.Background(), have.Hash(), 0)
 	require.ErrorIs(t, err, peermanagement.ErrFetchPackBusy)
 	assert.Nil(t, objects)
 
@@ -137,7 +137,7 @@ func TestMakeFetchPack_ExactObjectCap(t *testing.T) {
 	lookup.add(want)
 	lookup.add(have)
 	p := newLedgerProviderForTest(lookup)
-	objects, err := p.MakeFetchPack(have.Hash(), 1)
+	objects, err := p.MakeFetchPackContext(context.Background(), have.Hash(), 1)
 	require.NoError(t, err)
 	assert.Len(t, objects, 1, "the header consumes the exact one-object cap")
 }
@@ -338,7 +338,7 @@ func TestMakeFetchPack_PacksParentTree(t *testing.T) {
 	lookup.add(have)
 	p := newLedgerProviderForTest(lookup)
 
-	objs, err := p.MakeFetchPack(have.Hash(), 0)
+	objs, err := p.MakeFetchPackContext(context.Background(), have.Hash(), 0)
 	require.NoError(t, err)
 	require.NotEmpty(t, objs)
 
@@ -360,7 +360,7 @@ func TestMakeFetchPack_UnknownOrOpenHaveYieldsNoPack(t *testing.T) {
 	p := newLedgerProviderForTest(lookup)
 
 	// Unknown have.
-	objs, err := p.MakeFetchPack([32]byte{0xAB}, 0)
+	objs, err := p.MakeFetchPackContext(context.Background(), [32]byte{0xAB}, 0)
 	require.NoError(t, err)
 	require.Nil(t, objs)
 
@@ -368,7 +368,7 @@ func TestMakeFetchPack_UnknownOrOpenHaveYieldsNoPack(t *testing.T) {
 	open := makeOpenLedger(t)
 	synthetic := [32]byte{0xCD}
 	lookup.byHash[synthetic] = open
-	objs, err = p.MakeFetchPack(synthetic, 0)
+	objs, err = p.MakeFetchPackContext(context.Background(), synthetic, 0)
 	require.ErrorIs(t, err, peermanagement.ErrFetchPackOpen)
 	require.Nil(t, objs)
 }
@@ -404,7 +404,7 @@ func TestMakeFetchPack_TargetStateCapDoesNotLimitTargetTxOrHistory(t *testing.T)
 	lookup := newFakeLookup()
 	lookup.add(want)
 	lookup.add(have)
-	objects, err := newLedgerProviderForTest(lookup).MakeFetchPack(have.Hash(), 0)
+	objects, err := newLedgerProviderForTest(lookup).MakeFetchPackContext(context.Background(), have.Hash(), 0)
 	require.NoError(t, err)
 	assert.Greater(t, len(objects), fetchPackMaxObjects,
 		"the target ledger's state map may exceed the historical continuation gate")
@@ -426,12 +426,12 @@ func TestMakeFetchPack_RespectsConfiguredFetchDepth(t *testing.T) {
 	p := newLedgerProviderForTest(lookup)
 
 	lookup.earliestFetch = have.Sequence() + 1
-	objects, err := p.MakeFetchPack(have.Hash(), 0)
+	objects, err := p.MakeFetchPackContext(context.Background(), have.Hash(), 0)
 	require.ErrorIs(t, err, peermanagement.ErrFetchPackTooEarly)
 	assert.Nil(t, objects)
 
 	lookup.earliestFetch = have.Sequence()
-	objects, err = p.MakeFetchPack(have.Hash(), 0)
+	objects, err = p.MakeFetchPackContext(context.Background(), have.Hash(), 0)
 	require.NoError(t, err)
 	assert.NotEmpty(t, objects)
 }
