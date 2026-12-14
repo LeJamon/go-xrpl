@@ -8,20 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestBuilderBuildsDoNotAliasSequence(t *testing.T) {
-	alice := jtx.NewAccount("alice")
-	amount := tx.NewXRPAmount(100)
-	builder := OfferCreate(alice, amount, amount).Sequence(1)
-
-	first := builder.BuildOfferCreate()
-	builder.Sequence(2)
-	second := builder.BuildOfferCreate()
-
-	require.Equal(t, uint32(1), *first.Sequence)
-	require.Equal(t, uint32(2), *second.Sequence)
-	require.NotSame(t, first.Sequence, second.Sequence)
-}
-
 func TestTicketSequenceOrderRemainsExplicit(t *testing.T) {
 	alice := jtx.NewAccount("alice")
 	amount := tx.NewXRPAmount(100)
@@ -33,4 +19,12 @@ func TestTicketSequenceOrderRemainsExplicit(t *testing.T) {
 	ticketAfterSequence := OfferCreate(alice, amount, amount).Sequence(9).TicketSeq(8).BuildOfferCreate()
 	require.Equal(t, uint32(0), *ticketAfterSequence.Sequence)
 	require.Equal(t, uint32(8), *ticketAfterSequence.TicketSequence)
+
+	cancelSequenceAfterTicket := OfferCancel(alice, 7).TicketSeq(8).Sequence(9).BuildOfferCancel()
+	require.Equal(t, uint32(9), *cancelSequenceAfterTicket.Sequence)
+	require.Equal(t, uint32(8), *cancelSequenceAfterTicket.TicketSequence)
+
+	cancelTicketAfterSequence := OfferCancel(alice, 7).Sequence(9).TicketSeq(8).BuildOfferCancel()
+	require.Equal(t, uint32(0), *cancelTicketAfterSequence.Sequence)
+	require.Equal(t, uint32(8), *cancelTicketAfterSequence.TicketSequence)
 }

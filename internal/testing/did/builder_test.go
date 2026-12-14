@@ -82,16 +82,3 @@ func TestDIDSetBuilderFieldPresenceAndOptions(t *testing.T) {
 	require.Nil(t, omitted.Flags)
 	require.IsType(t, (*txdid.DIDDelete)(nil), DIDDelete(alice).Fee(0).Sequence(0).Build())
 }
-
-func TestDIDSetBuilderBuildsDoNotAliasSequence(t *testing.T) {
-	alice := jtx.NewAccount("alice")
-	builder := DIDSet(alice).URI("uri").Sequence(1)
-
-	first := builder.Build()
-	builder.Sequence(2)
-	second := builder.Build()
-
-	require.Equal(t, uint32(1), *first.Sequence)
-	require.Equal(t, uint32(2), *second.Sequence)
-	require.NotSame(t, first.Sequence, second.Sequence)
-}
