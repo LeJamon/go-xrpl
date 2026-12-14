@@ -10,7 +10,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
-	"github.com/LeJamon/go-xrpl/internal/testutil/metatest"
+	"github.com/LeJamon/go-xrpl/internal/testing/metatest"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 )
 

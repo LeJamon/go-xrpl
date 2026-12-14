@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/LeJamon/go-xrpl/internal/testutil/metatest"
+	"github.com/LeJamon/go-xrpl/internal/testing/metatest"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/all"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
