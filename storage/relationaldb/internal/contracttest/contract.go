@@ -671,8 +671,7 @@ func runAccountTransactionRepository(t *testing.T, factory Factory) {
 	}
 
 	// A continuation keeps the marker ledger inclusive when a caller narrows
-	// the range between pages. This also covers multiple transactions after the
-	// marker in the same ledger in both directions.
+	// the range between pages.
 	windowAccount := accountID(4)
 	windowValues := []relationaldb.TransactionInfo{
 		transactionAt(54, 9, 1),

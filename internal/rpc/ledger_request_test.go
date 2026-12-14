@@ -101,7 +101,7 @@ func TestLedgerRequest_ServesLocalLedgerByIndex(t *testing.T) {
 	hash[0] = 0x11
 	lr := &mockLedgerReader{seq: 1, hash: hash, closed: true, validated: true}
 
-	mock := newLedgerRequestMock() // validated ledger is seq 2
+	mock := newLedgerRequestMock()
 	mock.hashes = map[uint32][32]byte{1: hash}
 	mock.byHash = map[[32]byte]types.LedgerReader{hash: lr}
 	ctx := &types.RpcContext{
