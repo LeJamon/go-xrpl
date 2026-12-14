@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,13 +11,19 @@ import (
 )
 
 const (
-	protocVersion      = "libprotoc 34.1"
-	protocGenGoVersion = "protoc-gen-go v1.36.11"
+	protocVersion      = "34.1"
+	protocGenGoVersion = "v1.36.11"
 )
 
 func main() {
-	checkVersion("protoc", protocVersion)
-	checkVersion("protoc-gen-go", protocGenGoVersion)
+	versions := flag.Bool("versions", false, "print the required tool versions")
+	flag.Parse()
+	if *versions {
+		fmt.Printf("PROTOC_VERSION=%s\nPROTOC_GEN_GO_VERSION=%s\n", protocVersion, protocGenGoVersion)
+		return
+	}
+	checkVersion("protoc", "libprotoc "+protocVersion)
+	checkVersion("protoc-gen-go", "protoc-gen-go "+protocGenGoVersion)
 
 	workingDirectory, err := os.Getwd()
 	if err != nil {

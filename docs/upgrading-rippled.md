@@ -33,8 +33,9 @@ the bump and review prose and Go comments in step 10.
   `XRPLF/rippled` tag is enough for the inventory tests only; the fixture
   generators reject a checkout whose `origin` is not the private repository.
 - The CGO toolchain from [operating.md](operating.md#build-requirements), `just`,
-  `jq`, Python 3, Docker (interop), and `protoc` 34.1 with
-  `protoc-gen-go@v1.36.11` if the peer protocol changed.
+  `jq`, Python 3 and Docker for interop. For peer schema changes, run
+  `go run ./internal/peermanagement/proto/internal/protogen -versions`
+  to get the required `protoc` and `protoc-gen-go` versions.
 - For re-recording the conformance corpus: a C++ toolchain able to build
   rippled (Conan, CMake, Ninja). Replay needs none of it.
 
@@ -228,8 +229,10 @@ existing entries (`fee_settings.go`, `escrow_entry.go`, `mptoken_entry.go`).
 
 The second `go generate` path regenerates `xrpl.pb.go` and is only needed when
 the oracle's `include/xrpl/proto/xrpl.proto` changed. Mirror that diff by hand
-into `internal/peermanagement/proto/xrpl.proto` first; the Go file is not a
-verbatim copy.
+into `internal/peermanagement/proto/xrpl.proto` first, preserving the local
+schema adaptations. The generator pins are independent of the protobuf
+runtime in `go.mod`. After a tool upgrade, inspect the regenerated diff and
+run `go test ./internal/peermanagement/proto/...`.
 
 After committing the generated files, repeat the generation command above.
 Check the generated paths for drift and run the completeness tests.
