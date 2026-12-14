@@ -91,10 +91,7 @@ func (r *accountTransactionRepository) queryAccountTxsPage(ctx context.Context, 
 			query += fmt.Sprintf(" AND at.ledger_seq <= $%d", len(args))
 		}
 	} else {
-		// rippled's continuation query keeps the marker ledger as an inclusive
-		// UNION branch and applies only the bound on the continuation side. This
-		// lets a client change the range between pages without losing the marker
-		// (or later transactions in its ledger).
+		// A changed range bounds the continuation but never excludes the marker ledger.
 		args = append(args, options.Marker.LedgerSeq)
 		seqArg := len(args)
 		continuationBound := ""
@@ -105,10 +102,9 @@ func (r *accountTransactionRepository) queryAccountTxsPage(ctx context.Context, 
 			args = append(args, options.MinLedger)
 			continuationBound = fmt.Sprintf(" AND at.ledger_seq >= $%d", len(args))
 		}
-		args = append(args, options.Marker.LedgerSeq, options.Marker.TxnSeq)
-		equalSeqArg, txnArg := len(args)-1, len(args)
+		args = append(args, options.Marker.TxnSeq)
 		query += fmt.Sprintf(" AND ((at.ledger_seq %s $%d%s) OR (at.ledger_seq = $%d AND at.txn_seq %s= $%d))",
-			markerCmp, seqArg, continuationBound, equalSeqArg, markerCmp, txnArg)
+			markerCmp, seqArg, continuationBound, seqArg, markerCmp, len(args))
 	}
 
 	query += " ORDER BY at.ledger_seq " + orderDir + ", at.txn_seq " + orderDir

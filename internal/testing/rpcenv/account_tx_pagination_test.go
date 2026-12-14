@@ -55,6 +55,7 @@ func TestAccountTxPaginationKeepsMarkerOutsideChangedRange(t *testing.T) {
 	pageTwoTransactions := pageTwo["transactions"].([]any)
 	require.Len(t, pageTwoTransactions, 2)
 	require.Equal(t, float64(forwardMarkerLedger), pageTwoTransactions[0].(map[string]any)["ledger_index"])
+	require.Equal(t, forwardMarker["seq"], pageTwoTransactions[0].(map[string]any)["meta"].(map[string]any)["TransactionIndex"])
 	require.Equal(t, float64(ledgerMax), pageTwoTransactions[1].(map[string]any)["ledger_index"])
 	require.NotContains(t, pageTwo, "marker")
 
@@ -86,24 +87,25 @@ func TestAccountTxPaginationKeepsMarkerOutsideChangedRange(t *testing.T) {
 	pageTwoTransactions = pageTwo["transactions"].([]any)
 	require.Len(t, pageTwoTransactions, 2)
 	require.Equal(t, float64(reverseMarkerLedger), pageTwoTransactions[0].(map[string]any)["ledger_index"])
+	require.Equal(t, reverseMarker["seq"], pageTwoTransactions[0].(map[string]any)["meta"].(map[string]any)["TransactionIndex"])
 	require.Equal(t, float64(ledgerMin), pageTwoTransactions[1].(map[string]any)["ledger_index"])
 	require.NotContains(t, pageTwo, "marker")
 
 	for _, markerLedger := range []uint32{0, ledgerMin, ledgerMax + 1} {
-		unknownResult, rpcErr := env.RPCAs("account_tx", map[string]any{
-			"account":          account.Address,
-			"forward":          true,
-			"ledger_index_min": ledgerMin,
-			"marker": map[string]any{
-				"ledger":   markerLedger,
-				"seq":      99,
-				"delegate": true,
-			},
-			"delegate": map[string]any{"delegate_filter": "actor"},
-		}, types.RoleAdmin, types.ApiVersion2)
-		require.Nil(t, rpcErr, "marker ledger %d", markerLedger)
-		unknown := didJSONMap(t, unknownResult)
-		require.Empty(t, unknown["transactions"], "marker ledger %d", markerLedger)
-		require.NotContains(t, unknown, "marker")
+		marker := map[string]any{"ledger": markerLedger, "seq": 99}
+		params := map[string]any{
+			"account": account.Address, "forward": true, "ledger_index_min": ledgerMin, "marker": marker,
+		}
+		for _, delegated := range []bool{false, true} {
+			if delegated {
+				marker["delegate"] = true
+				params["delegate"] = map[string]any{"delegate_filter": "actor"}
+			}
+			unknownResult, rpcErr := env.RPCAs("account_tx", params, types.RoleAdmin, types.ApiVersion2)
+			require.Nil(t, rpcErr, "marker ledger %d, delegated %t", markerLedger, delegated)
+			unknown := didJSONMap(t, unknownResult)
+			require.Empty(t, unknown["transactions"])
+			require.NotContains(t, unknown, "marker")
+		}
 	}
 }
