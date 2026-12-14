@@ -12,6 +12,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/servestats"
 	"github.com/LeJamon/go-xrpl/shamap"
 	"github.com/LeJamon/go-xrpl/shamap/backend"
 	"github.com/stretchr/testify/require"
@@ -232,7 +233,7 @@ func awaitServing(t *testing.T, ready <-chan struct{}, description string) {
 	}
 }
 
-func awaitServingStats(t *testing.T, pool *peermanagement.ServeScheduler, predicate func(peermanagement.ServeSchedulerStats) bool, description string) peermanagement.ServeSchedulerStats {
+func awaitServingStats(t *testing.T, pool *peermanagement.ServeScheduler, predicate func(servestats.Scheduler) bool, description string) servestats.Scheduler {
 	t.Helper()
 	deadline := time.NewTimer(progressTimeout)
 	defer deadline.Stop()
@@ -304,7 +305,7 @@ func TestRouterServingClassesRemainIndependent(t *testing.T) {
 
 		msg := servingRequest(t, 99, message.LedgerInfoTsCandidate)
 		require.True(t, router.handleMessage(msg))
-		awaitServingStats(t, pools[ledgerServeTxSet], func(stats peermanagement.ServeSchedulerStats) bool {
+		awaitServingStats(t, pools[ledgerServeTxSet], func(stats servestats.Scheduler) bool {
 			return stats.Completed >= 1
 		}, "tx-set request completion")
 		require.GreaterOrEqual(t, pools[ledgerServeOrdinary].Snapshot().Queued, ordinaryBefore.Queued)
@@ -320,7 +321,7 @@ func TestRouterServingClassesRemainIndependent(t *testing.T) {
 
 		msg := servingRequest(t, 99, message.LedgerInfoBase)
 		require.True(t, router.handleMessage(msg))
-		awaitServingStats(t, pools[ledgerServeOrdinary], func(stats peermanagement.ServeSchedulerStats) bool {
+		awaitServingStats(t, pools[ledgerServeOrdinary], func(stats servestats.Scheduler) bool {
 			return stats.Completed >= 1
 		}, "ordinary ledger request completion")
 		require.GreaterOrEqual(t, pools[ledgerServeTxSet].Snapshot().Queued, txSetBefore.Queued)
@@ -346,7 +347,7 @@ func TestRouterServingRealLedgerWorkRemainsClassIndependent(t *testing.T) {
 			require.True(t, router.handleMessage(realLedgerRequest(t, peerIDs[i], message.LedgerInfoAsNode, closed)))
 		}
 		awaitServing(t, family.entered, "state provider entry")
-		awaitServingStats(t, ordinary, func(stats peermanagement.ServeSchedulerStats) bool {
+		awaitServingStats(t, ordinary, func(stats servestats.Scheduler) bool {
 			return stats.Active == ordinary.Workers()
 		}, "all ordinary workers busy")
 
@@ -417,7 +418,7 @@ func TestRouterServingRealLedgerWorkRemainsClassIndependent(t *testing.T) {
 
 		router.HandlePeerDisconnect(2)
 		awaitServing(t, txFamily.exited, "tx-set provider cancellation")
-		awaitServingStats(t, router.servePools[ledgerServeTxSet], func(stats peermanagement.ServeSchedulerStats) bool {
+		awaitServingStats(t, router.servePools[ledgerServeTxSet], func(stats servestats.Scheduler) bool {
 			return stats.Active == 0 && stats.Queued == 0 && stats.RetainedBytes == 0
 		}, "tx-set cancellation accounting")
 		require.Equal(t, 1, net.count("SendToPeer"), "cancelled tx-set handler must not send")
@@ -436,7 +437,7 @@ func TestRouterServingDisconnectCancelsRealHandlerBeforeSend(t *testing.T) {
 	require.Equal(t, 1, router.servePools[ledgerServeOrdinary].Snapshot().Queued)
 	router.HandlePeerDisconnect(7)
 	awaitServing(t, family.exited, "disconnected state provider")
-	awaitServingStats(t, router.servePools[ledgerServeOrdinary], func(stats peermanagement.ServeSchedulerStats) bool {
+	awaitServingStats(t, router.servePools[ledgerServeOrdinary], func(stats servestats.Scheduler) bool {
 		return stats.Active == 0 && stats.Queued == 0 && stats.RetainedBytes == 0
 	}, "disconnect scheduler accounting")
 	require.Zero(t, net.count("SendToPeer"), "disconnected handler sent a ledger response")
@@ -472,7 +473,7 @@ func TestRouterServingSendFailureReleasesAdmissionBytes(t *testing.T) {
 	require.NotNil(t, closed)
 
 	require.True(t, router.handleMessage(realLedgerRequest(t, 9, message.LedgerInfoBase, closed)))
-	awaitServingStats(t, router.servePools[ledgerServeOrdinary], func(stats peermanagement.ServeSchedulerStats) bool {
+	awaitServingStats(t, router.servePools[ledgerServeOrdinary], func(stats servestats.Scheduler) bool {
 		return stats.Completed >= 1 && stats.Active == 0 && stats.Queued == 0 && stats.RetainedBytes == 0
 	}, "send-failure completion and ownership release")
 	require.Equal(t, 1, net.count("SendToPeer"), "send failure should still exercise the peer sender")
@@ -528,7 +529,7 @@ func TestRouterServingPerPeerCapPreservesOtherPeers(t *testing.T) {
 	awaitServing(t, otherPeerProgressed, "other peer admission")
 
 	pool.CancelPeer(17)
-	awaitServingStats(t, pool, func(stats peermanagement.ServeSchedulerStats) bool {
+	awaitServingStats(t, pool, func(stats servestats.Scheduler) bool {
 		return stats.Active == 0 && stats.Queued == 0 && stats.RetainedBytes == 0
 	}, "over-cap peer cancellation")
 	require.Zero(t, overCapRan.Load(), "over-cap peer work ran before cancellation")

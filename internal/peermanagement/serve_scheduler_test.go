@@ -10,6 +10,7 @@ import (
 	"weak"
 
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
+	"github.com/LeJamon/go-xrpl/internal/peermanagement/servestats"
 )
 
 func TestServeSchedulerPerPeerFairness(t *testing.T) {
@@ -719,7 +720,7 @@ func TestServeSchedulerSnapshotTimingIsBounded(t *testing.T) {
 		t.Fatal("timed task did not finish")
 	}
 	deadline := time.Now().Add(progressTimeout)
-	var stats ServeSchedulerStats
+	var stats servestats.Scheduler
 	for {
 		stats = s.Snapshot()
 		if stats.QueueWait.Count == 1 && stats.Service.Count == 1 {
@@ -733,7 +734,7 @@ func TestServeSchedulerSnapshotTimingIsBounded(t *testing.T) {
 	if stats.QueueWait.Sum < 0 || stats.Service.Sum < 0 {
 		t.Fatalf("negative timing sum: %+v", stats)
 	}
-	for _, distribution := range []ServeDurationStats{stats.QueueWait, stats.Service} {
+	for _, distribution := range []servestats.Duration{stats.QueueWait, stats.Service} {
 		previous := uint64(0)
 		for i, count := range distribution.Buckets {
 			if count < previous || count > distribution.Count {
@@ -743,7 +744,7 @@ func TestServeSchedulerSnapshotTimingIsBounded(t *testing.T) {
 		}
 	}
 	wantBounds := [8]float64{1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1, 1, 10}
-	if got := ServeDurationBucketBounds(); got != wantBounds {
+	if got := servestats.BucketBounds(); got != wantBounds {
 		t.Fatalf("timing bounds = %v, want %v", got, wantBounds)
 	}
 	cancel()
