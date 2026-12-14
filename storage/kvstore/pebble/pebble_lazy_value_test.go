@@ -18,7 +18,7 @@ import (
 func TestPromoteBatchPropagatesLazyValueReadError(t *testing.T) {
 	const archiveKey = "k/2"
 	archiveValue := []byte("archive-value")
-	store, fault := newLazyValuePromotionFixture(t)
+	store, fault := newLazyValueFixture(t, archiveValue)
 
 	fault.Arm()
 	batchResults, batchErr := store.GetBatch(t.Context(), [][]byte{[]byte(archiveKey)}, 1, 1<<20)
@@ -103,7 +103,7 @@ func TestPromoteBatchPropagatesLazyValueReadError(t *testing.T) {
 func TestPromotionCopyForwardSupersedesCachedArchiveError(t *testing.T) {
 	const archiveKey = "k/2"
 	archiveValue := []byte("archive-value")
-	store, fault := newLazyValuePromotionFixture(t)
+	store, fault := newLazyValueFixture(t, archiveValue)
 	fault.Arm()
 	keys := [][]byte{[]byte("k/1"), []byte(archiveKey)}
 	store.mu.RLock()
@@ -139,10 +139,9 @@ func TestPromotionCopyForwardSupersedesCachedArchiveError(t *testing.T) {
 	}
 }
 
-func newLazyValuePromotionFixture(t *testing.T) (*RotatingStore, *lazyValueReadFault) {
+func newLazyValueFixture(t *testing.T, archiveValue []byte) (*RotatingStore, *lazyValueReadFault) {
 	t.Helper()
 	const archiveKey = "k/2"
-	archiveValue := []byte("archive-value")
 	comparer := testValueBlockComparer()
 
 	archivePath := filepath.Join(t.TempDir(), "archive")
