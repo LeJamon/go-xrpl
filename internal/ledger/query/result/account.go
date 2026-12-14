@@ -1,6 +1,5 @@
 package result
 
-// TrustLine represents a trust line from account_lines RPC.
 type TrustLine struct {
 	Account        string `json:"account"`
 	Balance        string `json:"balance"`
@@ -20,7 +19,6 @@ type TrustLine struct {
 	HasReserve     bool   `json:"-"`
 }
 
-// AccountLinesResult contains the result of account_lines RPC.
 type AccountLinesResult struct {
 	Account     string      `json:"account"`
 	Lines       []TrustLine `json:"lines"`
@@ -30,7 +28,6 @@ type AccountLinesResult struct {
 	Marker      string      `json:"marker,omitempty"`
 }
 
-// AccountOffer represents an offer from account_offers RPC.
 type AccountOffer struct {
 	Flags      uint32 `json:"flags"`
 	Seq        uint32 `json:"seq"`
@@ -40,7 +37,6 @@ type AccountOffer struct {
 	Expiration uint32 `json:"expiration,omitempty"`
 }
 
-// AccountOffersResult contains the result of account_offers RPC.
 type AccountOffersResult struct {
 	Account     string         `json:"account"`
 	Offers      []AccountOffer `json:"offers"`
@@ -50,7 +46,6 @@ type AccountOffersResult struct {
 	Marker      string         `json:"marker,omitempty"`
 }
 
-// AccountObjectsResult contains account objects.
 type AccountObjectsResult struct {
 	Account        string              `json:"account"`
 	AccountObjects []AccountObjectItem `json:"account_objects"`
@@ -60,14 +55,12 @@ type AccountObjectsResult struct {
 	Marker         string              `json:"marker,omitempty"`
 }
 
-// AccountObjectItem represents an account object.
 type AccountObjectItem struct {
 	Index           string `json:"index"`
 	LedgerEntryType string `json:"LedgerEntryType"`
 	Data            []byte `json:"data"`
 }
 
-// AccountChannel represents a payment channel for account_channels RPC.
 type AccountChannel struct {
 	ChannelID          string `json:"channel_id"`
 	Account            string `json:"account"`
@@ -86,7 +79,6 @@ type AccountChannel struct {
 	HasDestTag         bool   `json:"-"`
 }
 
-// AccountChannelsResult contains the result of account_channels RPC.
 type AccountChannelsResult struct {
 	Account     string           `json:"account"`
 	Channels    []AccountChannel `json:"channels"`
