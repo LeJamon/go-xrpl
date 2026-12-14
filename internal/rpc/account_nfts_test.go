@@ -239,11 +239,7 @@ func TestAccountNFTsBasic(t *testing.T) {
 		params := map[string]any{
 			"account": bobAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -277,11 +273,7 @@ func TestAccountNFTsBasic(t *testing.T) {
 		params := map[string]any{
 			"account": bobAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -344,11 +336,7 @@ func TestAccountNFTsBasic(t *testing.T) {
 		params := map[string]any{
 			"account": bobAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -400,11 +388,7 @@ func TestAccountNFTsOptionalFields(t *testing.T) {
 		params := map[string]any{
 			"account": bobAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -442,11 +426,7 @@ func TestAccountNFTsOptionalFields(t *testing.T) {
 		params := map[string]any{
 			"account": bobAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -484,11 +464,7 @@ func TestAccountNFTsOptionalFields(t *testing.T) {
 		params := map[string]any{
 			"account": bobAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -707,11 +683,7 @@ func TestAccountNFTsPagination(t *testing.T) {
 			"account": bobAccount,
 			"limit":   20,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -946,11 +918,7 @@ func TestAccountNFTsResponseFields(t *testing.T) {
 	params := map[string]any{
 		"account": bobAccount,
 	}
-	paramsJSON, err := json.Marshal(params)
-	require.NoError(t, err)
-
-	result, rpcErr := method.Handle(ctx, paramsJSON)
-	require.Nil(t, rpcErr)
+	result := handleSuccess(t, method, ctx, params)
 	require.NotNil(t, result)
 
 	resultJSON, err := json.Marshal(result)

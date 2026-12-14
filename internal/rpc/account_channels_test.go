@@ -179,11 +179,7 @@ func TestAccountChannelsSimple(t *testing.T) {
 		params := map[string]any{
 			"account": aliceAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -221,11 +217,7 @@ func TestAccountChannelsSimple(t *testing.T) {
 		params := map[string]any{
 			"account": aliceAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -280,11 +272,7 @@ func TestAccountChannelsSimple(t *testing.T) {
 		params := map[string]any{
 			"account": aliceAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -323,11 +311,7 @@ func TestAccountChannelsSimple(t *testing.T) {
 		params := map[string]any{
 			"account": aliceAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -386,11 +370,7 @@ func TestAccountChannelsDestinationFilter(t *testing.T) {
 			"account":             aliceAccount,
 			"destination_account": bobAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -419,11 +399,7 @@ func TestAccountChannelsDestinationFilter(t *testing.T) {
 			"account":             aliceAccount,
 			"destination_account": carolAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -477,11 +453,7 @@ func TestAccountChannelsOptionalFields(t *testing.T) {
 		params := map[string]any{
 			"account": aliceAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -521,11 +493,7 @@ func TestAccountChannelsOptionalFields(t *testing.T) {
 		params := map[string]any{
 			"account": aliceAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -567,11 +535,7 @@ func TestAccountChannelsOptionalFields(t *testing.T) {
 		params := map[string]any{
 			"account": aliceAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -612,11 +576,7 @@ func TestAccountChannelsOptionalFields(t *testing.T) {
 		params := map[string]any{
 			"account": aliceAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -866,11 +826,7 @@ func TestAccountChannelsMultipleChannels(t *testing.T) {
 		params := map[string]any{
 			"account": aliceAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)

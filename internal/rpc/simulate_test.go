@@ -2042,11 +2042,7 @@ func TestSimulateMethod_MetaSyntheticFields(t *testing.T) {
 			"Amount":          "100",
 		},
 	}
-	paramsJSON, err := json.Marshal(params)
-	require.NoError(t, err)
-
-	result, rpcErr := method.Handle(ctx, paramsJSON)
-	require.Nil(t, rpcErr)
+	result := handleSuccess(t, method, ctx, params)
 	resp := result.(map[string]any)
 
 	meta, ok := resp["meta"].(map[string]any)

@@ -946,11 +946,7 @@ func TestLedgerEntryResponseFields(t *testing.T) {
 			"index":        validIndex,
 			"ledger_index": "validated",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -984,11 +980,7 @@ func TestLedgerEntryResponseFields(t *testing.T) {
 			"binary":       true,
 			"ledger_index": "validated",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -1154,11 +1146,7 @@ func TestLedgerEntryImplementedTypes(t *testing.T) {
 			},
 			"ledger_index": "validated",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 
@@ -1170,11 +1158,7 @@ func TestLedgerEntryImplementedTypes(t *testing.T) {
 			},
 			"ledger_index": "validated",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 
@@ -1186,11 +1170,7 @@ func TestLedgerEntryImplementedTypes(t *testing.T) {
 			},
 			"ledger_index": "validated",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 
@@ -1201,11 +1181,7 @@ func TestLedgerEntryImplementedTypes(t *testing.T) {
 			},
 			"ledger_index": "validated",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 }
@@ -3009,11 +2985,7 @@ func TestLedgerEntryVault(t *testing.T) {
 			"vault":        vaultHex,
 			"ledger_index": "validated",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 
@@ -3025,11 +2997,7 @@ func TestLedgerEntryVault(t *testing.T) {
 			},
 			"ledger_index": "validated",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 
@@ -3071,11 +3039,7 @@ func TestLedgerEntryDelegate(t *testing.T) {
 			"delegate":     delegateHex,
 			"ledger_index": "validated",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 
@@ -3087,11 +3051,7 @@ func TestLedgerEntryDelegate(t *testing.T) {
 			},
 			"ledger_index": "validated",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 
@@ -3229,11 +3189,7 @@ func TestLedgerEntryXChainClaimID(t *testing.T) {
 			"xchain_owned_claim_id": "A33EC6BB85FB5674074C4A3A43373BB17645308F3EAE1933E3E35252162B217D",
 			"ledger_index":          "validated",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 
@@ -3242,11 +3198,7 @@ func TestLedgerEntryXChainClaimID(t *testing.T) {
 			"xchain_owned_create_account_claim_id": "B33EC6BB85FB5674074C4A3A43373BB17645308F3EAE1933E3E35252162B217D",
 			"ledger_index":                         "validated",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 }
@@ -3275,11 +3227,7 @@ func TestLedgerEntryTicketConformance(t *testing.T) {
 			},
 			"ledger_index": "validated",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 
@@ -3288,11 +3236,7 @@ func TestLedgerEntryTicketConformance(t *testing.T) {
 			"ticket":       "A33EC6BB85FB5674074C4A3A43373BB17645308F3EAE1933E3E35252162B217D",
 			"ledger_index": "validated",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 }
@@ -3325,11 +3269,7 @@ func TestLedgerEntryUppercaseHex(t *testing.T) {
 		"index":        "A33EC6BB85FB5674074C4A3A43373BB17645308F3EAE1933E3E35252162B217D",
 		"ledger_index": "validated",
 	}
-	paramsJSON, err := json.Marshal(params)
-	require.NoError(t, err)
-
-	result, rpcErr := method.Handle(ctx, paramsJSON)
-	require.Nil(t, rpcErr)
+	result := handleSuccess(t, method, ctx, params)
 	require.NotNil(t, result)
 
 	resultMap, ok := result.(map[string]any)
@@ -3366,11 +3306,7 @@ func TestLedgerEntryEscrowHexFallback(t *testing.T) {
 			"escrow":       "A33EC6BB85FB5674074C4A3A43373BB17645308F3EAE1933E3E35252162B217D",
 			"ledger_index": "validated",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 
@@ -3382,11 +3318,7 @@ func TestLedgerEntryEscrowHexFallback(t *testing.T) {
 			},
 			"ledger_index": "validated",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 }
@@ -3411,11 +3343,7 @@ func TestLedgerEntryOfferHexFallback(t *testing.T) {
 			"offer":        "A33EC6BB85FB5674074C4A3A43373BB17645308F3EAE1933E3E35252162B217D",
 			"ledger_index": "validated",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 
@@ -3427,11 +3355,7 @@ func TestLedgerEntryOfferHexFallback(t *testing.T) {
 			},
 			"ledger_index": "validated",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 }
@@ -3456,11 +3380,7 @@ func TestLedgerEntryOracleHexFallback(t *testing.T) {
 			"oracle":       "A33EC6BB85FB5674074C4A3A43373BB17645308F3EAE1933E3E35252162B217D",
 			"ledger_index": "validated",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 
@@ -3472,11 +3392,7 @@ func TestLedgerEntryOracleHexFallback(t *testing.T) {
 			},
 			"ledger_index": "validated",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 }
@@ -3501,11 +3417,7 @@ func TestLedgerEntryAMMHexFallback(t *testing.T) {
 			"amm":          "A33EC6BB85FB5674074C4A3A43373BB17645308F3EAE1933E3E35252162B217D",
 			"ledger_index": "validated",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 
@@ -3517,11 +3429,7 @@ func TestLedgerEntryAMMHexFallback(t *testing.T) {
 			},
 			"ledger_index": "validated",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 
@@ -3626,11 +3534,7 @@ func TestLedgerEntryAccountSelector(t *testing.T) {
 
 	t.Run("account selector succeeds", func(t *testing.T) {
 		params := map[string]any{"account": addr, "ledger_index": "validated"}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 
@@ -3679,11 +3583,7 @@ func TestLedgerEntryLoanSelectors(t *testing.T) {
 	for _, field := range []string{"loan", "loan_broker"} {
 		t.Run(field+" by hex string", func(t *testing.T) {
 			params := map[string]any{field: index, "ledger_index": "validated"}
-			paramsJSON, err := json.Marshal(params)
-			require.NoError(t, err)
-
-			result, rpcErr := method.Handle(ctx, paramsJSON)
-			require.Nil(t, rpcErr)
+			result := handleSuccess(t, method, ctx, params)
 			require.NotNil(t, result)
 		})
 
