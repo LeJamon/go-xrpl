@@ -608,11 +608,7 @@ func TestAccountInfoResponseFields(t *testing.T) {
 		params := map[string]any{
 			"account": validAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		// Convert to map
@@ -662,11 +658,7 @@ func TestAccountInfoResponseFields(t *testing.T) {
 		params := map[string]any{
 			"account": validAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		// Convert to map
@@ -702,11 +694,7 @@ func TestAccountInfoResponseFields(t *testing.T) {
 			"queue":        true,
 			"ledger_index": "current",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		// Convert to map
@@ -747,11 +735,7 @@ func TestAccountInfoResponseFields(t *testing.T) {
 			"account":      validAccount,
 			"signer_lists": true,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		// Convert to map

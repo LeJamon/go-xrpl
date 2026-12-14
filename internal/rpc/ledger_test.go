@@ -1230,11 +1230,7 @@ func TestLedgerResponseStructure(t *testing.T) {
 	params := map[string]any{
 		"ledger_index": "validated",
 	}
-	paramsJSON, err := json.Marshal(params)
-	require.NoError(t, err)
-
-	result, rpcErr := method.Handle(ctx, paramsJSON)
-	require.Nil(t, rpcErr)
+	result := handleSuccess(t, method, ctx, params)
 	require.NotNil(t, result)
 
 	closeTime := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(reader.CloseTime()) * time.Second)

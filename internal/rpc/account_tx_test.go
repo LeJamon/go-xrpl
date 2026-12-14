@@ -676,11 +676,7 @@ func TestAccountTxLedgerIndexMinMax(t *testing.T) {
 			"ledger_index_min": 1,
 			"ledger_index_max": 3,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -1062,11 +1058,7 @@ func TestAccountTxForwardReverse(t *testing.T) {
 			"account": validAccount,
 			"forward": true,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 
@@ -1108,11 +1100,7 @@ func TestAccountTxForwardReverse(t *testing.T) {
 		params := map[string]any{
 			"account": validAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 }
@@ -1187,11 +1175,7 @@ func TestAccountTxMarkerPagination(t *testing.T) {
 			"account": validAccount,
 			"limit":   2,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -1231,11 +1215,7 @@ func TestAccountTxMarkerPagination(t *testing.T) {
 				"seq":    1,
 			},
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -1294,11 +1274,7 @@ func TestAccountTxResponseStructure(t *testing.T) {
 		params := map[string]any{
 			"account": validAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -1345,11 +1321,7 @@ func TestAccountTxResponseStructure(t *testing.T) {
 			"account": validAccount,
 			"limit":   5,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -1380,11 +1352,7 @@ func TestAccountTxResponseStructure(t *testing.T) {
 		params := map[string]any{
 			"account": validAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -1427,11 +1395,7 @@ func TestAccountTxEmptyAccount(t *testing.T) {
 	params := map[string]any{
 		"account": validAccount,
 	}
-	paramsJSON, err := json.Marshal(params)
-	require.NoError(t, err)
-
-	result, rpcErr := method.Handle(ctx, paramsJSON)
-	require.Nil(t, rpcErr)
+	result := handleSuccess(t, method, ctx, params)
 	require.NotNil(t, result)
 
 	resultJSON, err := json.Marshal(result)
@@ -1495,11 +1459,7 @@ func TestAccountTxMultipleTransactions(t *testing.T) {
 			"account": validAccount,
 			"binary":  true,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -1542,11 +1502,7 @@ func TestAccountTxMultipleTransactions(t *testing.T) {
 			"account": validAccount,
 			"binary":  false,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -1710,11 +1666,7 @@ func TestAccountTxLimitParameter(t *testing.T) {
 			"account": validAccount,
 			"limit":   10,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -1742,11 +1694,7 @@ func TestAccountTxLimitParameter(t *testing.T) {
 		params := map[string]any{
 			"account": validAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 	})
 
@@ -1983,11 +1931,7 @@ func TestAccountTxValidatedField(t *testing.T) {
 		"account": validAccount,
 		"binary":  true,
 	}
-	paramsJSON, err := json.Marshal(params)
-	require.NoError(t, err)
-
-	result, rpcErr := method.Handle(ctx, paramsJSON)
-	require.Nil(t, rpcErr)
+	result := handleSuccess(t, method, ctx, params)
 	require.NotNil(t, result)
 
 	resultJSON, err := json.Marshal(result)
@@ -2103,11 +2047,7 @@ func TestAccountTxAccountPassedToService(t *testing.T) {
 	params := map[string]any{
 		"account": validAccount,
 	}
-	paramsJSON, err := json.Marshal(params)
-	require.NoError(t, err)
-
-	result, rpcErr := method.Handle(ctx, paramsJSON)
-	require.Nil(t, rpcErr)
+	result := handleSuccess(t, method, ctx, params)
 	require.NotNil(t, result)
 
 	resultJSON, err := json.Marshal(result)

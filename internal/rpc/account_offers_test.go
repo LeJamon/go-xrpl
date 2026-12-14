@@ -233,11 +233,7 @@ func TestAccountOffersNonAdminMinLimit(t *testing.T) {
 		params := map[string]any{
 			"account": validAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -268,11 +264,7 @@ func TestAccountOffersNonAdminMinLimit(t *testing.T) {
 			"account": validAccount,
 			"limit":   1,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		// Non-admin limit=1 is clamped to minimum of 10 by ClampLimit
@@ -348,11 +340,7 @@ func TestAccountOffersSequentialRetrieval(t *testing.T) {
 		params := map[string]any{
 			"account": validAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -407,11 +395,7 @@ func TestAccountOffersSequentialRetrieval(t *testing.T) {
 		params := map[string]any{
 			"account": validAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -470,11 +454,7 @@ func TestAccountOffersResponseFields(t *testing.T) {
 		params := map[string]any{
 			"account": validAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -511,11 +491,7 @@ func TestAccountOffersResponseFields(t *testing.T) {
 		params := map[string]any{
 			"account": validAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -558,11 +534,7 @@ func TestAccountOffersEmptyOffers(t *testing.T) {
 	params := map[string]any{
 		"account": validAccount,
 	}
-	paramsJSON, err := json.Marshal(params)
-	require.NoError(t, err)
-
-	result, rpcErr := method.Handle(ctx, paramsJSON)
-	require.Nil(t, rpcErr)
+	result := handleSuccess(t, method, ctx, params)
 	require.NotNil(t, result)
 
 	resultJSON, err := json.Marshal(result)
@@ -650,11 +622,7 @@ func TestAccountOffersMarkerPagination(t *testing.T) {
 			"account": validAccount,
 			"limit":   1,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -689,11 +657,7 @@ func TestAccountOffersMarkerPagination(t *testing.T) {
 			"limit":   1,
 			"marker":  strings.Repeat("A", 64) + ",0",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -728,11 +692,7 @@ func TestAccountOffersMarkerPagination(t *testing.T) {
 			"limit":   10,
 			"marker":  strings.Repeat("B", 64) + ",1",
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -793,11 +753,7 @@ func TestAccountOffersOfferFields(t *testing.T) {
 		params := map[string]any{
 			"account": validAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -856,11 +812,7 @@ func TestAccountOffersOfferFields(t *testing.T) {
 		params := map[string]any{
 			"account": validAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
@@ -913,11 +865,7 @@ func TestAccountOffersOfferFields(t *testing.T) {
 		params := map[string]any{
 			"account": validAccount,
 		}
-		paramsJSON, err := json.Marshal(params)
-		require.NoError(t, err)
-
-		result, rpcErr := method.Handle(ctx, paramsJSON)
-		require.Nil(t, rpcErr)
+		result := handleSuccess(t, method, ctx, params)
 		require.NotNil(t, result)
 
 		resultJSON, err := json.Marshal(result)
