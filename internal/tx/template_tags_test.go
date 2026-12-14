@@ -16,7 +16,8 @@ func TestTransactionTemplateTagsMatchFormats(t *testing.T) {
 	common := tx.FormatCommonFields()
 	// LoanSet promotes its signature from Common. PaymentChannelCreate
 	// declares a second SourceTag over the common one.
-	commonNames := []string{"CounterpartySignature"}
+	commonNames := make([]string, 1, len(common)+1)
+	commonNames[0] = "CounterpartySignature"
 	for _, field := range common {
 		commonNames = append(commonNames, field.Name)
 		if field.Name == "SourceTag" {
@@ -93,11 +94,11 @@ func checkTemplateTags(t *testing.T, typ reflect.Type, want map[string]bool) {
 		delete(want, name)
 
 		var expected []string
-		kind := field.Type
-		for kind.Kind() == reflect.Pointer {
-			kind = kind.Elem()
+		fieldType := field.Type
+		for fieldType.Kind() == reflect.Pointer {
+			fieldType = fieldType.Elem()
 		}
-		switch kind {
+		switch fieldType {
 		case reflect.TypeFor[tx.Amount]():
 			expected = append(expected, "amount")
 		case reflect.TypeFor[tx.Asset]():
