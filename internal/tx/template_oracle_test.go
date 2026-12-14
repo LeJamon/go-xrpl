@@ -11,39 +11,26 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/testutil/rippled"
 )
 
-type oracleTemplateField struct {
-	name         string
-	style        string
-	mptSupported bool
-}
+var (
+	oracleHeader = regexp.MustCompile(`^\w+,\s*(\d+),\s*(\w+),`)
+	oracleField  = regexp.MustCompile(`\{\s*sf(\w+)\s*,\s*(Soe\w+)(?:\s*,\s*(Soe\w+))?\s*\}`)
+	oracleEntry  = regexp.MustCompile(`\{\s*sf\w+\s*,`)
+	oracleStyles = map[string]fieldStyle{"SoeRequired": soeREQUIRED, "SoeOptional": soeOPTIONAL, "SoeDefault": soeDEFAULT}
+)
 
 type oracleTemplate struct {
 	code   Type
 	name   string
-	fields []oracleTemplateField
+	fields []templateField
 }
 
-// TestTemplatesMatchOracle pins every transaction template's identity, field
-// order, presence style, and MPT support to rippled's format declarations. It
-// also checks the common fields, which rippled merges into every transaction.
+// TestTemplatesMatchOracle pins transaction identity, field order, presence style,
+// and MPT support to rippled's formats, including common fields.
 func TestTemplatesMatchOracle(t *testing.T) {
-	wantCommon := readOracleCommonFields(t)
-	if len(commonFields) != len(wantCommon) {
-		t.Errorf("common fields = %d, oracle %d", len(commonFields), len(wantCommon))
-	}
-	for i, want := range wantCommon {
-		if i >= len(commonFields) {
-			break
-		}
-		got := commonFields[i]
-		if got.name != want.name || fieldStyleName(got.style) != want.style || got.mptSupported {
-			t.Errorf("common field %d = {%s, %s, mpt=%t}, oracle {%s, %s}",
-				i, got.name, fieldStyleName(got.style), got.mptSupported, want.name, want.style)
-		}
-	}
-
+	compareTemplateFields(t, "common", commonFields, readOracleSection(t, "src/libxrpl/protocol/TxFormats.cpp", "TxFormats::getCommonFields()", "TxFormats::TxFormats()"))
 	wantTemplates := readOracleTemplates(t)
 	byCode := make(map[Type]oracleTemplate, len(wantTemplates))
+	totalFields, totalMPT := 0, 0
 	for _, want := range wantTemplates {
 		if previous, exists := byCode[want.code]; exists {
 			t.Errorf("oracle repeats transaction code %d (%s and %s)", want.code, previous.name, want.name)
@@ -53,42 +40,24 @@ func TestTemplatesMatchOracle(t *testing.T) {
 		if gotName := want.code.String(); gotName != want.name {
 			t.Errorf("transaction code %d is %q in Go, oracle %q", want.code, gotName, want.name)
 		}
-
-		got, exists := txTemplates[want.code]
-		if !exists {
-			t.Errorf("oracle transaction %s (%d) is missing from Go templates", want.name, want.code)
-			continue
-		}
-		if len(got) != len(want.fields) {
-			t.Errorf("%s fields = %d, oracle %d", want.name, len(got), len(want.fields))
-		}
-		for i, wantField := range want.fields {
-			if i >= len(got) {
-				break
-			}
-			gotField := got[i]
-			if gotField.name != wantField.name || fieldStyleName(gotField.style) != wantField.style || gotField.mptSupported != wantField.mptSupported {
-				t.Errorf("%s field %d = {%s, %s, mpt=%t}, oracle {%s, %s, mpt=%t}",
-					want.name, i, gotField.name, fieldStyleName(gotField.style), gotField.mptSupported,
-					wantField.name, wantField.style, wantField.mptSupported)
-			}
-		}
-
+		totalFields += len(want.fields)
 		wantMPT := make(map[string]bool)
 		for _, field := range want.fields {
 			if field.mptSupported {
 				wantMPT[field.name] = true
 			}
 		}
-		gotMPT := txTemplateMPTFields[want.code]
-		if gotMPT == nil {
-			gotMPT = map[string]bool{}
+		totalMPT += len(wantMPT)
+		got, exists := txTemplates[want.code]
+		if !exists {
+			t.Errorf("oracle transaction %s (%d) is missing from Go templates", want.name, want.code)
+			continue
 		}
-		if !maps.Equal(gotMPT, wantMPT) {
-			t.Errorf("%s MPT-supported fields = %v, oracle %v", want.name, gotMPT, wantMPT)
+		compareTemplateFields(t, want.name, got, want.fields)
+		if !maps.Equal(txTemplateMPTFields[want.code], wantMPT) {
+			t.Errorf("%s MPT-supported fields = %v, oracle %v", want.name, txTemplateMPTFields[want.code], wantMPT)
 		}
 	}
-
 	if len(wantTemplates) != len(txTemplates) {
 		t.Errorf("oracle declares %d transaction types, templates %d", len(wantTemplates), len(txTemplates))
 	}
@@ -97,40 +66,22 @@ func TestTemplatesMatchOracle(t *testing.T) {
 			t.Errorf("Go template for transaction code %d is missing from oracle", code)
 		}
 	}
+	t.Logf("matched %d transaction templates, %d fields, and %d MPT marks", len(wantTemplates), totalFields, totalMPT)
 }
 
 func readOracleTemplates(t *testing.T) []oracleTemplate {
-	t.Helper()
-	data, err := os.ReadFile(rippled.File(t, "include/xrpl/protocol/detail/transactions.macro"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	header := regexp.MustCompile(`^\w+,\s*(\d+),\s*(\w+),`)
-	field := regexp.MustCompile(`\{\s*sf(\w+)\s*,\s*(SoeRequired|SoeOptional|SoeDefault)(?:\s*,\s*(SoeMptSupported))?\s*\}`)
+	source := readOracleFile(t, "include/xrpl/protocol/detail/transactions.macro")
 	var templates []oracleTemplate
-	for _, chunk := range strings.Split(string(data), "TRANSACTION(") {
-		match := header.FindStringSubmatch(chunk)
+	for _, chunk := range strings.Split(source, "TRANSACTION(") {
+		match := oracleHeader.FindStringSubmatch(chunk)
 		if match == nil {
 			continue
 		}
 		code, err := strconv.ParseUint(match[1], 10, 16)
 		if err != nil {
-			t.Fatalf("parse %s transaction code: %v", match[3], err)
+			t.Fatalf("parse %s transaction code: %v", match[2], err)
 		}
-		matches := field.FindAllStringSubmatch(chunk, -1)
-		fields := make([]oracleTemplateField, 0, len(matches))
-		for _, match := range matches {
-			fields = append(fields, oracleTemplateField{
-				name:         match[1],
-				style:        match[2],
-				mptSupported: match[3] != "",
-			})
-		}
-		templates = append(templates, oracleTemplate{
-			code:   Type(code),
-			name:   match[2],
-			fields: fields,
-		})
+		templates = append(templates, oracleTemplate{Type(code), match[2], parseTemplateFields(t, match[2], chunk)})
 	}
 	if len(templates) == 0 {
 		t.Fatal("oracle declares no transaction templates")
@@ -138,43 +89,53 @@ func readOracleTemplates(t *testing.T) []oracleTemplate {
 	return templates
 }
 
-func readOracleCommonFields(t *testing.T) []oracleTemplateField {
-	t.Helper()
-	data, err := os.ReadFile(rippled.File(t, "src/libxrpl/protocol/TxFormats.cpp"))
+func readOracleSection(t *testing.T, relative, startMarker, endMarker string) []templateField {
+	source := readOracleFile(t, relative)
+	start := strings.Index(source, startMarker)
+	if start < 0 {
+		t.Fatalf("could not locate %s in %s", startMarker, relative)
+	}
+	end := strings.Index(source[start:], endMarker)
+	if end < 0 {
+		t.Fatalf("could not locate %s in %s", endMarker, relative)
+	}
+	return parseTemplateFields(t, "common", source[start:start+end])
+}
+
+func readOracleFile(t *testing.T, relative string) string {
+	data, err := os.ReadFile(rippled.File(t, relative))
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := string(data)
-	start := strings.Index(source, "TxFormats::getCommonFields()")
-	if start < 0 {
-		t.Fatal("could not locate rippled common transaction fields")
-	}
-	end := strings.Index(source[start:], "TxFormats::TxFormats()")
-	if end < 0 {
-		t.Fatal("could not locate end of rippled common transaction fields")
-	}
-	section := source[start : start+end]
-	field := regexp.MustCompile(`\{\s*sf(\w+)\s*,\s*(SoeRequired|SoeOptional|SoeDefault)\s*\}`)
-	matches := field.FindAllStringSubmatch(section, -1)
-	common := make([]oracleTemplateField, 0, len(matches))
-	for _, match := range matches {
-		common = append(common, oracleTemplateField{name: match[1], style: match[2]})
-	}
-	if len(common) == 0 {
-		t.Fatal("oracle declares no common transaction fields")
-	}
-	return common
+	return string(data)
 }
 
-func fieldStyleName(style fieldStyle) string {
-	switch style {
-	case soeREQUIRED:
-		return "SoeRequired"
-	case soeOPTIONAL:
-		return "SoeOptional"
-	case soeDEFAULT:
-		return "SoeDefault"
-	default:
-		return "unknown"
+func parseTemplateFields(t *testing.T, context, source string) []templateField {
+	matches := oracleField.FindAllStringSubmatch(source, -1)
+	if entries := len(oracleEntry.FindAllString(source, -1)); entries != len(matches) {
+		t.Fatalf("%s: parsed %d of %d field declarations", context, len(matches), entries)
+	}
+	fields := make([]templateField, 0, len(matches))
+	for _, match := range matches {
+		style, ok := oracleStyles[match[2]]
+		if !ok {
+			t.Fatalf("%s: unknown field style %q", context, match[2])
+		}
+		if match[3] != "" && match[3] != "SoeMptSupported" {
+			t.Fatalf("%s: unknown field marker %q", context, match[3])
+		}
+		fields = append(fields, templateField{name: match[1], style: style, mptSupported: match[3] != ""})
+	}
+	return fields
+}
+
+func compareTemplateFields(t *testing.T, context string, got, want []templateField) {
+	if len(got) != len(want) {
+		t.Errorf("%s fields = %d, oracle %d", context, len(got), len(want))
+	}
+	for i := 0; i < len(want) && i < len(got); i++ {
+		if got[i] != want[i] {
+			t.Errorf("%s field %d = %#v, oracle %#v", context, i, got[i], want[i])
+		}
 	}
 }
