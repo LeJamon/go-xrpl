@@ -20,6 +20,41 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestLedgerRequestProgressFields(t *testing.T) {
+	hash := [32]byte{0xab}
+	child := [32]byte{0xcd}
+	snap := Snapshot{Hash: hash, HaveHeader: true, NeededState: [][32]byte{child}, Peers: 2, Timeouts: 1}
+	require.Equal(t, map[string]any{
+		"hash": protocol.Hash256Hex(hash), "have_header": true, "peers": 2, "timeouts": 1,
+		"have_state": false, "have_transactions": false,
+		"needed_state_hashes":       []any{protocol.Hash256Hex(child)},
+		"needed_transaction_hashes": []any{},
+	}, LedgerRequestJSON(snap))
+	require.NotContains(t, AcquisitionJSON(snap), "needed_transaction_hashes")
+
+	snap.Complete, snap.HaveState, snap.HaveTransactions = true, true, true
+	require.Equal(t, map[string]any{
+		"hash": protocol.Hash256Hex(hash), "have_header": true, "complete": true, "timeouts": 1,
+		"have_state": true, "have_transactions": true,
+	}, LedgerRequestJSON(snap))
+}
+
+func TestStandaloneAcquisitionExpires(t *testing.T) {
+	clock := inboundtest.NewFakeClock(time.Unix(1_700_000_000, 0))
+	tracker := NewTrackerWithClock(clock)
+	hash := [32]byte{0x42}
+	tracker.Track(NewGeneric(hash, 0, 0, nil, WithClock(clock)))
+	for range ledgerTimeoutRetriesMax + 1 {
+		clock.Advance(acquireTimerInterval)
+		tracker.tickStandalone()
+	}
+	require.Nil(t, tracker.Find(hash))
+	require.Equal(t, true, tracker.Info()[protocol.Hash256Hex(hash)].(map[string]any)["failed"])
+	clock.Advance(reacquireInterval + time.Minute)
+	tracker.tickStandalone()
+	require.Empty(t, tracker.Info())
+}
+
 type trackerBlockingFamily struct {
 	base    shamap.Family
 	entered chan struct{}

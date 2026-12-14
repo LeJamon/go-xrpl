@@ -11,6 +11,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/internal/rpc/rpcerrors"
 
+	rpcadapter "github.com/LeJamon/go-xrpl/internal/rpc/adapter"
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
@@ -44,6 +45,7 @@ func Wrap(t testing.TB, env *jtx.TestEnv) *Env {
 	}
 	adapter := newLedgerAdapter(env)
 	services := types.NewServiceContainer(adapter)
+	rpcadapter.BindStandaloneAcquisitions(t.Context(), services)
 	services.Capabilities.PathSearchMax = 3
 	return &Env{
 		TestEnv:  env,

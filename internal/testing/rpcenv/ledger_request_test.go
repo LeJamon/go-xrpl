@@ -1,6 +1,7 @@
 package rpcenv
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -8,6 +9,21 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/stretchr/testify/require"
 )
+
+func TestLedgerRequestUnknownHashInStandalone(t *testing.T) {
+	env := New(t)
+	hash := strings.Repeat("1", 64)
+	for range 2 {
+		result, rpcErr := env.RPC("ledger_request", map[string]string{"ledger_hash": hash})
+		require.Nil(t, rpcErr)
+		require.Equal(t, map[string]any{
+			"hash": hash, "have_header": false, "peers": 0, "timeouts": 0,
+		}, result)
+	}
+	require.Contains(t, env.Services().FetchInfo(), hash)
+	env.Services().FetchInfoClear()
+	require.Empty(t, env.Services().FetchInfo())
+}
 
 func TestLedgerRequestValidatedAgeUsesEnvClock(t *testing.T) {
 	env := New(t)

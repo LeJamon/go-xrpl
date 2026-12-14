@@ -365,11 +365,18 @@ func acquisitionKey(seq uint32, hash [32]byte) string {
 	return protocol.Hash256Hex(hash)
 }
 
-// AcquisitionJSON mirrors rippled's InboundLedger::getJson
-// (InboundLedger.cpp:1302-1349): hash and timeouts always; complete/failed/peers
-// gated by state; and, once the header is in hand, have_state/have_transactions
-// plus the needed_*_hashes arrays for outstanding trees whose frontier has been
-// scanned at least once.
+// LedgerRequestJSON returns only the public progress fields for ledger_request.
+func LedgerRequestJSON(snap Snapshot) map[string]any {
+	entry := map[string]any{
+		"hash":        protocol.Hash256Hex(snap.Hash),
+		"have_header": snap.HaveHeader,
+		"timeouts":    snap.Timeouts,
+	}
+	addAcquisitionStatus(entry, snap, true)
+	return entry
+}
+
+// AcquisitionJSON includes the additional diagnostics exposed by fetch_info.
 func AcquisitionJSON(snap Snapshot) map[string]any {
 	entry := map[string]any{
 		"hash":                           protocol.Hash256Hex(snap.Hash),
@@ -407,6 +414,11 @@ func AcquisitionJSON(snap Snapshot) map[string]any {
 	if !snap.LastUsefulProgress.IsZero() {
 		entry["last_useful_progress"] = snap.LastUsefulProgress.UTC().Format(time.RFC3339Nano)
 	}
+	addAcquisitionStatus(entry, snap, false)
+	return entry
+}
+
+func addAcquisitionStatus(entry map[string]any, snap Snapshot, includeUnscanned bool) {
 	switch {
 	case snap.Complete:
 		entry["complete"] = true
@@ -420,14 +432,13 @@ func AcquisitionJSON(snap Snapshot) map[string]any {
 	if snap.HaveHeader {
 		entry["have_state"] = snap.HaveState
 		entry["have_transactions"] = snap.HaveTransactions
-		if !snap.HaveState && snap.NeededState != nil {
+		if !snap.HaveState && (includeUnscanned || snap.NeededState != nil) {
 			entry["needed_state_hashes"] = hashList(snap.NeededState)
 		}
-		if !snap.HaveTransactions && snap.NeededTx != nil {
+		if !snap.HaveTransactions && (includeUnscanned || snap.NeededTx != nil) {
 			entry["needed_transaction_hashes"] = hashList(snap.NeededTx)
 		}
 	}
-	return entry
 }
 
 func cursorMemoryJSON(stats shamap.BackedWalkStats) map[string]any {

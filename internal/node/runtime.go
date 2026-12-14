@@ -617,6 +617,7 @@ func (r *nodeRuntime) configureStandaloneNodeIdentity() error {
 func (r *nodeRuntime) configureConsensus() error {
 	ctx := r.ctx
 	if r.standalone {
+		rpcadapter.BindStandaloneAcquisitions(ctx, &r.services.ServiceContainer)
 		r.resourceManager = resource.NewManager(nil, nil)
 		r.ownsResourceManager = true
 	}

@@ -100,7 +100,7 @@ func TestStartGenericAcquisitionStoppedTrackerReturnsNoSnapshot(t *testing.T) {
 	assert.Nil(t, snapshot)
 }
 
-func TestRouter_RequestLedger_NoPeerDoesNotPoisonLaterRetry(t *testing.T) {
+func TestRouter_RequestLedger_PeerlessAcquisitionRetriesWhenPeerConnects(t *testing.T) {
 	f := newRouterFixture(t, withReplaySupport())
 	r := f.router
 
@@ -108,22 +108,25 @@ func TestRouter_RequestLedger_NoPeerDoesNotPoisonLaterRetry(t *testing.T) {
 	target[0] = 0x99
 
 	snap, started, _ := r.RequestLedger(target, 0)
-	require.False(t, started)
-	require.Nil(t, snap)
+	require.True(t, started)
+	require.Equal(t, map[string]any{
+		"hash": protocol.Hash256Hex(target), "have_header": false, "peers": 0, "timeouts": 0,
+	}, snap)
 	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
-	require.Nil(t, r.catchupReplay.registry.Find(target))
+	il := r.catchupReplay.registry.Find(target)
+	require.NotNil(t, il)
 
 	trackCatchupPeer(r, 7, 1)
+	r.catchupReplay.escalateAcquisition(il)
 	snap, started, reference := r.RequestLedger(target, 0)
 	require.True(t, started)
 	require.False(t, reference)
-	require.NotNil(t, snap)
+	require.Equal(t, 1, snap["peers"])
 
 	calls := f.net.calls("RequestLedgerBaseFromPeer")
 	require.Len(t, calls, 1)
 	assert.Equal(t, uint64(7), calls[0].peer)
-	il := r.catchupReplay.registry.Find(target)
-	require.NotNil(t, il)
+	require.Same(t, il, r.catchupReplay.registry.Find(target))
 	assert.Equal(t, []uint64{7}, il.Peers())
 }
 
