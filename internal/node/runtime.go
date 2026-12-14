@@ -22,7 +22,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/manifest"
 	"github.com/LeJamon/go-xrpl/internal/observability"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
-	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/resource"
 	"github.com/LeJamon/go-xrpl/internal/rpc"
 	rpcadapter "github.com/LeJamon/go-xrpl/internal/rpc/adapter"
@@ -31,7 +30,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	"github.com/LeJamon/go-xrpl/internal/watchdog"
 	xrpllog "github.com/LeJamon/go-xrpl/log"
-	"github.com/LeJamon/go-xrpl/shamap"
 	"github.com/LeJamon/go-xrpl/shamap/backend"
 	"github.com/LeJamon/go-xrpl/storage/nodestore"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
@@ -617,440 +615,44 @@ func (r *nodeRuntime) configureStandaloneNodeIdentity() error {
 }
 
 func (r *nodeRuntime) configureConsensus() error {
+	var routerReads routerStatus
 	ctx := r.ctx
 	if r.standalone {
 		r.resourceManager = resource.NewManager(nil, nil)
 		r.ownsResourceManager = true
-	}
-	if !r.standalone {
-		var compErr error
-		var validationRepo relationaldb.ValidationRepository
-		if r.repo != nil {
-			validationRepo = r.repo.Validation()
-		}
-		// Pass the online-delete floor to consensus so acquisition and
-		// peer-serving refuse ledgers below the deletion boundary. Keep the
-		// interface nil when rotation is off so the disabled path is unchanged
-		// (a typed-nil *Rotator would be a non-nil interface).
-		var floor adaptor.MinimumOnlineFloor
-		if r.appConfig.NodeDB.EarliestSeq > 0 || r.rotator != nil {
-			floor = minimumOnlineFloorFunc(r.retentionFloor)
-		}
-
-		overlayOpts := []peermanagement.Option{
-			// Closed-Ledger / Previous-Ledger hints (Handshake.cpp:219-223).
-			peermanagement.WithLedgerHintProvider(func() (peermanagement.LedgerHints, bool) {
-				cl := r.ledger.GetClosedLedger()
-				if cl == nil {
-					return peermanagement.LedgerHints{}, false
-				}
-				return peermanagement.LedgerHints{Closed: cl.Hash(), Parent: cl.ParentHash()}, true
-			}),
-			peermanagement.WithValidLedgerProvider(func() (uint32, time.Duration, bool) {
-				vl := r.ledger.GetValidatedLedger()
-				if vl == nil {
-					return 0, 0, false
-				}
-				age := time.Since(vl.CloseTime())
-				return vl.Sequence(), age, true
-			}),
-			// Authoritative transaction-cache lookup for the tx-reduce-relay
-			// reply path (TMGetObjectByHash{otTRANSACTIONS} → TMTransactions
-			// reply). It includes queued transactions, not just the current
-			// open-ledger view. Always wired; Config.EnableTxReduceRelay gates
-			// its use downstream.
-			peermanagement.WithTxRecordProvider(func(hash [32]byte) (peermanagement.TxRecord, bool) {
-				blob, included, deferred, ok := r.ledger.TransactionForRelay(hash)
-				if !ok {
-					return peermanagement.TxRecord{}, false
-				}
-				status := message.TxStatusNew
-				if included {
-					status = message.TxStatusCurrent
-				}
-				return peermanagement.TxRecord{
-					RawTransaction: blob,
-					Status:         status,
-					Deferred:       deferred,
-				}, true
-			}),
-		}
-		// Generic node-object lookup for the TMGetObjectByHash by-hash serve
-		// path (PeerImp.cpp:2483-2538). An in-memory deployment leaves it
-		// unset and the serve path drops the request without charging.
-		if r.nodeStore != nil {
-			overlayOpts = append(overlayOpts, peermanagement.WithNodeObjectProvider(func(hash [32]byte) ([]byte, bool) {
-				node, err := r.nodeStore.Fetch(ctx, nodestore.Hash256(hash))
-				if err != nil || node == nil {
-					return nil, false
-				}
-				return node.Data, true
-			}))
-		}
-		// LoadFeeTrack ingress + outbound self-load advertisement.
-		// Mirrors the rippled wiring split:
-		//   - PeerImp.cpp:1193 setClusterFee(median) on inbound TMCluster
-		//   - NetworkOPs.cpp:1189-1195 self-entry sources getLocalFee()
-		//     only while the validated ledger is at most four minutes old
-		if ft := r.ledger.FeeTrack(); ft != nil {
-			overlayOpts = append(overlayOpts,
-				peermanagement.WithClusterFeeSink(ft.SetClusterFee),
-				peermanagement.WithLocalLoadFeeProvider(func() (uint32, time.Duration) {
-					return ft.LocalFee(), r.ledger.GetValidatedLedgerAge()
-				}),
-			)
-		}
-		if r.memory != nil {
-			overlayOpts = append(overlayOpts,
-				peermanagement.WithMemoryBudgets(r.memory.inbound, r.memory.outbound, r.memory.outboundCritical))
-		}
-
-		resources := adaptor.Resources{Floor: floor}
-		if r.memory != nil {
-			resources.ServeMemory = r.memory.ledgerServe
-			resources.AcquisitionMemory, compErr = shamap.NewAcquisitionBudgetWithParent(r.memory.acquisition.Limit(), r.memory.acquisition)
-			if compErr != nil {
-				return fmt.Errorf("configure acquisition memory: %w", compErr)
-			}
-		} else {
-			resources.AcquisitionMemory = shamap.NewAcquisitionBudget(r.appConfig.Acquisition.ResolvedMemoryBytes())
-		}
-		// Back inbound acquisitions with the node store (issue #1158).
-		if r.nodeFamily != nil {
-			resources.Family = r.nodeFamily
-		}
-		r.consensus, compErr = adaptor.NewFromConfig(ctx, r.appConfig, r.ledger, validationRepo, resources, overlayOpts...)
-		if compErr != nil {
-			resources.AcquisitionMemory.Close()
-			return fmt.Errorf("create consensus components: %w", compErr)
-		}
-		if router := r.consensus.Router; router != nil {
-			r.stopLedgerServeMetrics = observability.SetLedgerServeMetrics(func() observability.LedgerServeMetricsSnapshot {
-				snapshot := router.LedgerServeMetrics()
-				return observability.LedgerServeMetricsSnapshot{
-					Ledger: snapshot.Ledger,
-					TxSet:  snapshot.TxSet,
-				}
-			})
-		}
-		r.resourceManager = r.consensus.Overlay.ResourceManager()
-		if r.rotator != nil {
-			ageThreshold := 60 * time.Second
-			if r.appConfig.NodeDB.AgeThresholdSeconds > 0 {
-				ageThreshold = time.Duration(r.appConfig.NodeDB.AgeThresholdSeconds) * time.Second
-			}
-			recoveryWait := 5 * time.Second
-			if r.appConfig.NodeDB.RecoveryWaitSeconds > 0 {
-				recoveryWait = time.Duration(r.appConfig.NodeDB.RecoveryWaitSeconds) * time.Second
-			}
-			r.rotator.SetHealthCheck(func() bool {
-				if r.consensus.Adaptor.GetOperatingMode() != consensus.OpModeFull {
-					return false
-				}
-				validated := r.ledger.GetValidatedLedger()
-				return validated != nil && time.Since(validated.CloseTime()) <= ageThreshold
-			}, recoveryWait)
-		}
-
-		if router := r.consensus.Router; router != nil && r.cleanerSource != nil {
-			r.cleanerSource.SetReacquire(func(ctx context.Context, hash [32]byte, seq uint32) error {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				_, started, _ := router.RequestLedger(hash, seq)
-				if !started {
-					return fmt.Errorf("ledger_cleaner: unable to acquire ledger %d", seq)
-				}
-				return nil
-			})
-		}
-
-		// Wire transaction relay: when a tx is submitted via RPC,
-		// broadcast it to peers. LocalTxs holding is handled inside
-		// service.SubmitTransaction so the broadcaster only relays.
-		broadcastTx := newTxBroadcaster(r.consensus.Overlay)
-		r.ledgerAdapter.SetTxBroadcaster(broadcastTx)
-		// Wire OpenLedger.Accept's relay callback so recovered txs are
-		// re-broadcast post-LCL (rippled OpenLedger.cpp:120-150).
-		r.ledger.SetTxRelay(broadcastTx)
-
-		r.services.NodePublicKey = r.consensus.Overlay.NodePublicKey()
-		engine := r.consensus.Engine
-		r.services.LastCloseInfo = func() (int, int) {
-			proposers, convergeTime := engine.GetLastCloseInfo()
-			return proposers, int(convergeTime.Milliseconds())
-		}
-		// Expose live consensus-round state to the `consensus_info` RPC
-		// (rippled NetworkOPs::getConsensusInfo → RCLConsensus::getJson).
-		r.services.ConsensusInfo = engine.GetJSON
-		// Expose the live consensus quorum to the `server_info` RPC so
-		// operators see the actual quorum (recomputed by the adaptor
-		// from UNL ∖ negative-UNL) instead of the hardcoded "1" that
-		// the bootstrap-time field used to return — #451.
-		r.services.ValidationQuorum = r.consensus.Adaptor.GetQuorum
-
-		// Peer-disconnect counters and the operating-mode state-accounting
-		// snapshot need the overlay/adaptor, so they live inside the
-		// consensus branch. (TxQMetrics is wired above; it only needs
-		// the ledger service.)
-		overlayRef := r.consensus.Overlay
-		r.services.PeerDisconnects = func() (uint64, uint64) {
-			return overlayRef.PeerDisconnects(), overlayRef.PeerDisconnectsResources()
-		}
-		// jq_trans_overflow folds the two sequential stages where a
-		// saturated inbound transaction is shed: the overlay ingress gate
-		// (max_transactions ceiling) and the consensus worker pool
-		// (Router.DroppedTxJobs). A frame is shed by at most one stage, so
-		// summing the disjoint counts reports the total without double-counting
-		// and mirrors rippled's single jq_trans_overflow counter.
-		routerRef := r.consensus.Router
-		r.services.JqTransOverflow = func() uint64 {
-			n := overlayRef.DroppedTransactions()
-			if routerRef != nil {
-				n += routerRef.DroppedTxJobs()
-			}
-			return n
-		}
-		r.services.TxReduceRelayMetrics = func() types.TxReduceRelayMetrics {
-			s := overlayRef.TxMetricsSnapshot()
-			return types.TxReduceRelayMetrics{
-				TxCnt:           s.TxCnt,
-				TxSz:            s.TxSz,
-				HaveTxCnt:       s.HaveTxCnt,
-				HaveTxSz:        s.HaveTxSz,
-				GetLedgerCnt:    s.GetLedgerCnt,
-				GetLedgerSz:     s.GetLedgerSz,
-				LedgerDataCnt:   s.LedgerDataCnt,
-				LedgerDataSz:    s.LedgerDataSz,
-				TransactionsCnt: s.TransactionsCnt,
-				TransactionsSz:  s.TransactionsSz,
-				SelectedCnt:     s.SelectedCnt,
-				SuppressedCnt:   s.SuppressedCnt,
-				NotEnabledCnt:   s.NotEnabledCnt,
-				MissingTxFreq:   s.MissingTxFreq,
-			}
-		}
-		// Expose the overlay's peer-reservation table to the admin
-		// peer_reservations_* RPCs (nil when no data dir is configured).
-		if reservations := overlayRef.PeerReservations(); reservations != nil {
-			r.services.PeerReservationAdd = func(nodePublic, description string) (string, bool, error) {
-				prev, err := reservations.Insert(&peermanagement.PeerReservation{NodeID: nodePublic, Description: description})
-				if prev != nil {
-					return prev.Description, true, err
-				}
-				return "", false, err
-			}
-			r.services.PeerReservationDel = func(nodePublic string) (string, bool, error) {
-				prev, err := reservations.Erase(nodePublic)
-				if prev != nil {
-					return prev.Description, true, err
-				}
-				return "", false, err
-			}
-			r.services.PeerReservationList = func() []types.PeerReservationEntry {
-				list := reservations.List()
-				out := make([]types.PeerReservationEntry, 0, len(list))
-				for _, r := range list {
-					out = append(out, types.PeerReservationEntry{NodePublic: r.NodeID, Description: r.Description})
-				}
-				return out
-			}
-		}
-		r.peerConnectScheduler = newPeerConnectScheduler(
-			r.ctx,
-			overlayRef.ConnectContext,
-			defaultPeerConnectWorkers,
-			defaultPeerConnectQueue,
-			func(addr string, err error) {
-				r.serverLog.Warn("Peer connection attempt failed", "addr", addr, "err", err)
-			},
-		)
-		r.services.PeerConnect = r.peerConnectScheduler.Enqueue
-		r.services.ResourceBlacklist = overlayRef.BlacklistJSON
-		acctRef := r.consensus.Adaptor
-		r.services.StateAccounting = func() types.StateAccountingSnapshot {
-			snap := acctRef.StateAccounting()
-			if len(snap.Modes) == 0 {
-				return types.StateAccountingSnapshot{}
-			}
-			modes := make(map[string]types.StateAccountingEntry, len(snap.Modes))
-			for mode, entry := range snap.Modes {
-				modes[mode] = types.StateAccountingEntry{
-					Transitions: entry.Transitions,
-					DurationUs:  entry.DurationUs,
-				}
-			}
-			return types.StateAccountingSnapshot{
-				Modes:             modes,
-				CurrentDurationUs: snap.CurrentDurationUs,
-				InitialSyncUs:     snap.InitialSyncUs,
-			}
-		}
-		r.services.CloseTimeOffset = acctRef.CloseOffset
-
-		// Expose the router's inbound-ledger acquisition tracker to the
-		// fetch_info RPC (rippled InboundLedgers). Populated by the live
-		// sync path; empty until the node is actively acquiring.
-		if router := r.consensus.Router; router != nil {
-			r.services.FetchInfo = router.FetchInfo
-			r.services.FetchInfoClear = router.ClearFetchInfo
-			r.services.RequestLedger = router.RequestLedger
-			r.services.FetchPackCacheSize = router.FetchPackCacheSize
-			r.services.FastSyncMetrics = func() types.FastSyncMetrics {
-				snapshot := router.FastSyncMetrics()
-				return types.FastSyncMetrics{
-					CompletionRecheckAccepted:            snapshot.CompletionRecheckAccepted,
-					CompletionRecheckRejectedNoEvidence:  snapshot.CompletionRecheckRejectedNoEvidence,
-					CompletionRecheckRejectedBelowQuorum: snapshot.CompletionRecheckRejectedBelowQuorum,
-					CompletionRecheckRejectedUnavailable: snapshot.CompletionRecheckRejectedUnavailable,
-					TargetSuperseded:                     snapshot.TargetSuperseded,
-					ObsoleteAcquisitionCompleted:         snapshot.ObsoleteAcquisitionCompleted,
-					ReplayDeltaRequested:                 snapshot.ReplayDeltaRequested,
-					ReplayDeltaNoLedger:                  snapshot.ReplayDeltaNoLedger,
-					ReplayDeltaNoNode:                    snapshot.ReplayDeltaNoNode,
-					ReplayDeltaAvailabilityFallbacks:     snapshot.ReplayDeltaAvailabilityFallbacks,
-					RecoveryLocallySatisfied:             snapshot.RecoveryLocallySatisfied,
-					ReplayPipelineRequested:              snapshot.ReplayPipelineRequested,
-					ReplayPipelineReady:                  snapshot.ReplayPipelineReady,
-					ReplayPipelineApplied:                snapshot.ReplayPipelineApplied,
-					ReplayPipelineDiscarded:              snapshot.ReplayPipelineDiscarded,
-					ReplayPipelineRetried:                snapshot.ReplayPipelineRetried,
-					ReplayPipelineFallbacks:              snapshot.ReplayPipelineFallbacks,
-					ReplayPipelineCapacityRetargets:      snapshot.ReplayPipelineCapacityRetargets,
-					ReplayPipelineBackpressureEvents:     snapshot.ReplayPipelineBackpressureEvents,
-					ReplayPipelineRetargetFailures:       snapshot.ReplayPipelineRetargetFailures,
-					ReplayPipelineAcquireUs:              snapshot.ReplayPipelineAcquireUs,
-					ReplayPipelineReadyWaitUs:            snapshot.ReplayPipelineReadyWaitUs,
-					ReplayPipelineApplyUs:                snapshot.ReplayPipelineApplyUs,
-					ReplayPipelinePersistUs:              snapshot.ReplayPipelinePersistUs,
-					ReplayPipelineWindow:                 snapshot.ReplayPipelineWindow,
-					ReplayPipelineDepth:                  snapshot.ReplayPipelineDepth,
-					ReplayPipelineReadyDepth:             snapshot.ReplayPipelineReadyDepth,
-					ReplayPipelineHeadSeq:                snapshot.ReplayPipelineHeadSeq,
-					ReplayPipelineTargetSeq:              snapshot.ReplayPipelineTargetSeq,
-					ReplayPipelinePreparedLimit:          snapshot.ReplayPipelinePreparedLimit,
-					ReplayPipelinePivotSeq:               snapshot.ReplayPipelinePivotSeq,
-					ReplayPipelinePreparedTailSeq:        snapshot.ReplayPipelinePreparedTailSeq,
-					ReplayPipelineTrustedHeadSeq:         snapshot.ReplayPipelineTrustedHeadSeq,
-					ReplayPipelineGeneration:             snapshot.ReplayPipelineGeneration,
-					ReplayPipelinePivotStateNodesPerSec:  snapshot.ReplayPipelinePivotStateNodesPerSec,
-					ReplayPipelineHeadBlockedUs:          snapshot.ReplayPipelineHeadBlockedUs,
-				}
-			}
-		}
-
-		// Expose the validator-manifest cache to the `manifest` RPC.
-		// The cache is shared — the router writes inbound manifests,
-		// the engine reads for ephemeral→master translation, and this
-		// RPC reads for external queries.
-		r.services.Manifests = r.consensus.ValidatorManifests
-
-		var revokedMasterKey func([33]byte) bool
-		if manifests := r.consensus.ValidatorManifests; manifests != nil {
-			revokedMasterKey = manifests.Revoked
-		}
-		r.services.ValidatorList = &validatorListReader{
-			agg:               r.consensus.ValidatorList,
-			trustedMasterKeys: r.consensus.Adaptor.GetTrustedMasterKeys,
-			revokedMasterKey:  revokedMasterKey,
-		}
-
-		// Surface UNL-blocked state (validator list expired) so conditionMet
-		// can return rpcEXPIRED_VALIDATOR_LIST, mirroring rippled's
-		// NetworkOPs::isUNLBlocked. Only when a publisher list is configured.
-		if r.consensus.ValidatorList != nil {
-			r.services.UNLBlocked = r.consensus.ValidatorList.IsUNLBlocked
-		}
-
-		// Expose static config validators, cached signing keys, and the
-		// negative-UNL set to the `validators` RPC so it returns the
-		// same shape rippled's ValidatorList::getJson does.
-		//
-		// Bind to the live accessor (not a boot-time copy) so a SIGHUP
-		// reload of the [validators] stanza is visible to the RPC.
-		componentsRef := r.consensus
-		adaptorRef := r.consensus.Adaptor
-		r.services.LocalStaticTrustedKeysBase58 = func() []string {
-			return validatorKeysBase58(componentsRef.StaticTrustedMasterKeys())
-		}
-		r.services.TrustedValidatorKeysBase58 = func() []string {
-			return validatorKeysBase58(adaptorRef.GetTrustedMasterKeys())
-		}
-		if mc := r.consensus.ValidatorManifests; mc != nil {
-			// Mirrors rippled getJson at ValidatorList.cpp:1726-1734 —
-			// `signing_keys` only surfaces master→signing pairs for
-			// masters present in keyListings_, i.e. validators listed
-			// by at least one publisher, pinned in the local
-			// [validators] stanza, or used as the local identity. Without
-			// this filter we would leak every gossiped manifest, including
-			// ones unrelated to any trusted publisher.
-			vlAgg := r.consensus.ValidatorList
-			r.services.SigningKeysBase58 = func() map[string]string {
-				snap := mc.MasterToSigning()
-				if len(snap) == 0 {
-					return nil
-				}
-				listed := make(map[[33]byte]struct{})
-				for _, mk := range adaptorRef.GetTrustedMasterKeys() {
-					listed[mk] = struct{}{}
-				}
-				if vlAgg != nil {
-					for master := range snap {
-						if vlAgg.IsMasterListed(master) {
-							listed[master] = struct{}{}
-						}
-					}
-				}
-				if len(listed) == 0 {
-					return nil
-				}
-				out := make(map[string]string, len(listed))
-				for master, signing := range snap {
-					if _, ok := listed[master]; !ok {
-						continue
-					}
-					mEnc, masterOK := validatorKeyBase58(master)
-					sEnc, signingOK := validatorKeyBase58(signing)
-					if masterOK && signingOK {
-						out[mEnc] = sEnc
-					}
-				}
-				return out
-			}
-		}
-		r.services.NegativeUNLBase58 = func() []string {
-			masters := adaptorRef.GetNegativeUNLMasters()
-			if len(masters) == 0 {
-				return nil
-			}
-			return validatorKeysBase58(masters)
-		}
-
-		// Expose the local validator's 33-byte signing public key to
-		// validator_info / server_info. Mirrors rippled's
-		// getValidationPublicKey gate: empty means the server is not
-		// configured as a validator and the handlers return "not a
-		// validator" / "none". GetValidatorKey returns the 20-byte
-		// NodeID, NOT the public key — copying it into a 33-byte slice
-		// zero-padded the last 13 bytes and produced a bogus key.
-		if pk, err := r.consensus.Adaptor.GetValidatorSigningKey(); err == nil {
-			r.services.ValidatorPublicKey = append([]byte(nil), pk[:]...)
-		}
-
-		isValidator := r.appConfig.IsValidator()
-		r.serverLog.Info("Running in consensus mode",
-			"validator", isValidator,
-			"peers", len(r.appConfig.IPs)+len(r.appConfig.IPsFixed),
-		)
-	} else {
 		genesisAddr, _ := r.ledger.GetGenesisAccount()
 		r.serverLog.Info("Running in standalone mode",
 			"genesisAccount", genesisAddr,
 			"validatedLedger", r.ledger.GetValidatedLedgerIndex(),
 			"openLedger", r.ledger.GetCurrentLedgerIndex(),
 		)
+	} else {
+		c, err := r.newConsensus(ctx)
+		if err != nil {
+			return err
+		}
+		r.consensus = c
+		if c.Router != nil {
+			routerReads = c.Router
+			r.stopLedgerServeMetrics = observability.SetLedgerServeMetrics(c.Router.LedgerServeMetrics)
+		}
+		r.resourceManager = c.Overlay.ResourceManager()
+		r.bindConsensusMaintenance()
+
+		broadcast := newTxBroadcaster(c.Overlay)
+		r.ledgerAdapter.SetTxBroadcaster(broadcast)
+		r.ledger.SetTxRelay(broadcast)
+
+		bindConsensusStatus(r.services, c.Engine, c.Adaptor)
+		bindPeerStatus(r.services, c.Overlay, routerReads)
+		r.bindPeerControl(ctx, c.Overlay)
+		bindValidatorStatus(r.services, c.Adaptor, c.StaticTrustedMasterKeys, c.ValidatorManifests, c.ValidatorList)
+		r.serverLog.Info("Running in consensus mode",
+			"validator", r.appConfig.IsValidator(),
+			"peers", len(r.appConfig.IPs)+len(r.appConfig.IPsFixed),
+		)
 	}
-	r.stopTransactionIngressMetrics = observability.SetTransactionIngressMetrics(r.transactionIngressMetrics)
+	r.stopTransactionIngressMetrics = observeTransactionIngress(r.ledger.OpenLedgerIngressMetrics, routerReads)
 	return nil
 }
 
