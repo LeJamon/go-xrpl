@@ -217,6 +217,44 @@ func parseOracleSFieldInvocation(invocation string, lineNumber int, path string)
 	}, nil
 }
 
+var oracleMetaFlags = map[string]MetaFlags{
+	"kSmdNever":         MetaNever,
+	"kSmdChangeOrig":    MetaChangeOrig,
+	"kSmdChangeNew":     MetaChangeNew,
+	"kSmdDeleteFinal":   MetaDeleteFinal,
+	"kSmdCreate":        MetaCreate,
+	"kSmdAlways":        MetaAlways,
+	"kSmdBaseTen":       MetaBaseTen,
+	"kSmdPseudoAccount": MetaPseudoAccount,
+	"kSmdNeedsAsset":    MetaNeedsAsset,
+	"kSmdDefault":       MetaDefault,
+}
+
+// parseOracleMetaFlags evaluates the metadata argument of an SField macro,
+// which defaults to kSmdDefault when absent.
+func parseOracleMetaFlags(args string) (MetaFlags, error) {
+	var meta MetaFlags
+	found := false
+	for _, arg := range strings.Split(args, ",") {
+		for _, term := range strings.Split(arg, "|") {
+			term = strings.TrimPrefix(strings.TrimSpace(term), "SField::")
+			if !strings.HasPrefix(term, "kSmd") {
+				continue
+			}
+			flag, ok := oracleMetaFlags[term]
+			if !ok {
+				return 0, fmt.Errorf("unknown metadata flag %q", term)
+			}
+			meta |= flag
+			found = true
+		}
+	}
+	if !found {
+		return MetaDefault, nil
+	}
+	return meta, nil
+}
+
 func splitOracleMacroArgs(body string) ([]string, error) {
 	args := make([]string, 0, 4)
 	start := 0
@@ -247,6 +285,10 @@ func splitOracleMacroArgs(body string) ([]string, error) {
 func buildExpectedFields(types map[string]int32, specs map[string]oracleFieldSpec) (map[string]expectedField, error) {
 	fields := make(map[string]expectedField, len(specs)+8)
 	for name, spec := range specs {
+		meta, err := parseOracleMetaFlags(spec.flags)
+		if err != nil {
+			return nil, fmt.Errorf("SField %q: %w", name, err)
+		}
 		typeName := translateOracleType(spec.rawType)
 		typeCode, found := types[typeName]
 		if !found {
@@ -259,6 +301,7 @@ func buildExpectedFields(types map[string]int32, specs map[string]oracleFieldSpe
 				IsSerialized:   typeCode < 10000,
 				IsSigningField: spec.nth < 256 && !strings.Contains(spec.flags, "kNotSigning"),
 				Type:           typeName,
+				Meta:           meta,
 			},
 			header:  FieldHeader{TypeCode: typeCode, FieldCode: spec.nth},
 			ordinal: typeCode<<16 | spec.nth,

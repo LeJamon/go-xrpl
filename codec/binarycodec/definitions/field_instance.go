@@ -15,12 +15,31 @@ type FieldInstance struct {
 
 // FieldInfo is a struct that represents the field info.
 type FieldInfo struct {
-	Nth            int32  `json:"nth"`
-	IsVLEncoded    bool   `json:"isVLEncoded"`
-	IsSerialized   bool   `json:"isSerialized"`
-	IsSigningField bool   `json:"isSigningField"`
-	Type           string `json:"type"`
+	Nth            int32     `json:"nth"`
+	IsVLEncoded    bool      `json:"isVLEncoded"`
+	IsSerialized   bool      `json:"isSerialized"`
+	IsSigningField bool      `json:"isSigningField"`
+	Type           string    `json:"type"`
+	Meta           MetaFlags `json:"meta"`
 }
+
+// MetaFlags are rippled's per-field SField metadata flags: which sections of
+// transaction metadata record the field, plus rendering hints.
+type MetaFlags uint8
+
+// Metadata flags, valued as rippled's SField::kSmd* constants.
+const (
+	MetaNever         MetaFlags = 0x00
+	MetaChangeOrig    MetaFlags = 0x01
+	MetaChangeNew     MetaFlags = 0x02
+	MetaDeleteFinal   MetaFlags = 0x04
+	MetaCreate        MetaFlags = 0x08
+	MetaAlways        MetaFlags = 0x10
+	MetaBaseTen       MetaFlags = 0x20
+	MetaPseudoAccount MetaFlags = 0x40
+	MetaNeedsAsset    MetaFlags = 0x80
+	MetaDefault                 = MetaChangeOrig | MetaChangeNew | MetaDeleteFinal | MetaCreate
+)
 
 // FieldHeader is a struct that represents the field header.
 type FieldHeader struct {
