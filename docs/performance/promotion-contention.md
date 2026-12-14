@@ -15,7 +15,7 @@ Foreground p95/p99 pool all writes during each benchmark iteration; reported com
 
 ## Results
 
-Raw runs: [before](promotion-contention-before.txt), [after](promotion-contention-after.txt).
+Raw runs: [before](https://github.com/LeJamon/go-xrpl/blob/main/docs/performance/promotion-contention-before.txt), [after](https://github.com/LeJamon/go-xrpl/blob/main/docs/performance/promotion-contention-after.txt).
 
 Measured September 8, 2026. Baseline: storage implementation at `70b6aad9ff5359d31a58b36c0cc956aa9b3ecba7`. Host: Apple M3 Pro, darwin/arm64, Go 1.26.1, GOMAXPROCS 11. The baseline comparison adds only a per-call mismatch counter to the original changed-version branch.
 

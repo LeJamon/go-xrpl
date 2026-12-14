@@ -39,7 +39,7 @@ The pressure case fills the progress account's available capacity after warming,
 then releases it before recovery. Counters and retained-byte snapshots are taken
 before recovery. Each run checks the total byte bound and zero charges after
 shutdown. Raw samples, including isolated policy comparisons and both warm-up
-orders, are in [cache-admission-results.csv](cache-admission-results.csv).
+orders, are in [cache-admission-results.csv](https://github.com/LeJamon/go-xrpl/blob/main/docs/performance/cache-admission-results.csv).
 
 ## Results
 

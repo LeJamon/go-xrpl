@@ -71,7 +71,7 @@ not a production-sized database or network consensus soak.
 | disabled | 695.0 → 400.3 | 7994.3 → 3487.0 | 13425.8 → 5589.6 | 326.7 → 211.6 | 5,292,247 → 3,163,596 |
 | enabled | 701.5 → 381.2 | 3802.5 → 1623.4 | 7721.7 → 3857.0 | 327.9 → 211.8 | 5,305,216 → 3,164,850 |
 
-[All benchmark result rows and phase quantiles](batch-consensus-acceptance.csv).
+[All benchmark result rows and phase quantiles](https://github.com/LeJamon/go-xrpl/blob/main/docs/performance/batch-consensus-acceptance.csv).
 
 ## Reproduction and profiles
 

@@ -7,11 +7,6 @@ export default defineConfig({
   lang: 'en-US',
   base: '/go-xrpl/',
 
-  // The prose docs predate this site and link out to repo files
-  // (../CONTRIBUTING.md, ../justfile, source paths). Those targets live
-  // outside the VitePress srcDir, so dead-link checking would fail the build.
-  ignoreDeadLinks: true,
-
   // Built only from the maintained prose docs. The home page is index.md, so
   // the top-level README.md is dropped; archived snapshots, the unrelated
   // superpowers/ tree, and the replay-lab doc (owned by xrpl-state-compare)
