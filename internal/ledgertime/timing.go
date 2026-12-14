@@ -25,13 +25,15 @@ func NextResolution(parentResolution uint32, previousAgree bool, newLedgerSeq ui
 	if newLedgerSeq == 0 || idx < 0 {
 		return parentResolution
 	}
-	if !previousAgree && newLedgerSeq%decreaseLedgerTimeResolutionEvery == 0 && idx+1 < len(resolutions) {
-		return resolutions[idx+1]
+	if !previousAgree && newLedgerSeq%decreaseLedgerTimeResolutionEvery == 0 {
+		idx++
+	} else if previousAgree && newLedgerSeq%increaseLedgerTimeResolutionEvery == 0 {
+		idx--
 	}
-	if previousAgree && newLedgerSeq%increaseLedgerTimeResolutionEvery == 0 && idx > 0 {
-		return resolutions[idx-1]
+	if idx < 0 || idx >= len(resolutions) {
+		return parentResolution
 	}
-	return parentResolution
+	return resolutions[idx]
 }
 
 // RoundCloseTime rounds whole seconds since the XRPL epoch to the nearest
