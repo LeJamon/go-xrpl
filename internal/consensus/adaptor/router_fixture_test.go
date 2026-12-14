@@ -71,8 +71,6 @@ func withService(svc *service.Service) fixtureOption {
 	return func(c *fixtureConfig) { c.svc = svc }
 }
 
-func (a *Adaptor) realService() *service.Service { return a.ledgerService.(*service.Service) }
-
 // withServiceConfig adjusts the standalone service the fixture starts.
 func withServiceConfig(mutate func(*service.Config)) fixtureOption {
 	return func(c *fixtureConfig) { c.serviceConfig = append(c.serviceConfig, mutate) }
@@ -193,6 +191,8 @@ func newRouterFixture(tb testing.TB, opts ...fixtureOption) *routerFixture {
 		adaptorCfg := Config{Sender: f.net}
 		if f.svc != nil {
 			adaptorCfg.LedgerService = f.svc
+			adaptorCfg.RouterLedgers = f.svc
+			adaptorCfg.CatchupLedgers = f.svc
 		}
 		if !cfg.noIdentity {
 			identity, err := NewValidatorIdentity(testValidatorSeed)
@@ -216,6 +216,13 @@ func newRouterFixture(tb testing.TB, opts ...fixtureOption) *routerFixture {
 	for _, m := range cfg.network {
 		m(&network)
 	}
-	f.router = newRouter(cfg.engine, f.adaptor, f.inbox, network, cfg.routerDeps())
+	deps := cfg.routerDeps()
+	if deps.ledgers == nil && f.svc != nil {
+		deps.ledgers = f.svc
+	}
+	if deps.catchupDeps.ledgers == nil && f.svc != nil {
+		deps.catchupDeps.ledgers = f.svc
+	}
+	f.router = newRouter(cfg.engine, f.adaptor, f.inbox, network, deps)
 	return f
 }

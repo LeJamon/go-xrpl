@@ -195,10 +195,12 @@ func newRecordingAdaptor(t *testing.T, svc *service.Service) (*Adaptor, *recordi
 	require.NoError(t, err)
 	rs := &recordingSender{peerSupportsReplay: true}
 	a := New(Config{
-		LedgerService: svc,
-		Sender:        rs,
-		Identity:      identity,
-		Validators:    []consensus.NodeID{identity.NodeID},
+		LedgerService:  svc,
+		RouterLedgers:  svc,
+		CatchupLedgers: svc,
+		Sender:         rs,
+		Identity:       identity,
+		Validators:     []consensus.NodeID{identity.NodeID},
 	})
 	return a, rs
 }

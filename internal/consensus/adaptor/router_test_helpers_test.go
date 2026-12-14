@@ -21,6 +21,15 @@ func NewRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 	for _, opt := range opts {
 		opt(&cfg)
 	}
+	deps := cfg.routerDeps()
+	if adaptor != nil {
+		if deps.ledgers == nil {
+			deps.ledgers = adaptor.routerLedgers
+		}
+		if deps.catchupDeps.ledgers == nil {
+			deps.catchupDeps.ledgers = adaptor.catchupLedgers
+		}
+	}
 	network := routerNetworkConfig{}
 	if adaptor != nil {
 		network.gossip, _ = adaptor.sender.(gossipNetwork)
@@ -28,7 +37,7 @@ func NewRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 		network.acquisition, _ = adaptor.sender.(ledgerAcquisitionNetwork)
 		network.serve, _ = adaptor.sender.(ledgerServeNetwork)
 	}
-	return newRouter(engine, adaptor, inbox, network, cfg.routerDeps())
+	return newRouter(engine, adaptor, inbox, network, deps)
 }
 
 func (r *Router) lifecycleContext() context.Context {

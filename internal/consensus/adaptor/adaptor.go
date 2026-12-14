@@ -22,6 +22,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/amendmentvote"
 	"github.com/LeJamon/go-xrpl/internal/consensus/negativeunlvote"
+	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
@@ -59,7 +60,9 @@ type Adaptor struct {
 	// a few times per round, so RWMutex isn't justified.
 	mu sync.Mutex
 
-	ledgerService      LedgerService
+	ledgerService      adaptorLedgers
+	routerLedgers      routerLedgers
+	catchupLedgers     catchupLedgers
 	txLookup           openLedgerTxLookup
 	sender             consensusNetwork
 	identity           *ValidatorIdentity
@@ -313,14 +316,22 @@ func parseRelayProposalsPolicy(s string) RelayProposalsPolicy {
 	}
 }
 
-// LedgerService is the ledger service as consensus wiring uses it: the
-// Adaptor's own calls plus the views it hands the router, the catch-up
-// coordinator and the peer ledger provider.
-type LedgerService interface {
-	catchupLedgers
-	routerLedgers
-	providerLedgers
+// adaptorLedgers is the ledger view retained by the consensus adaptor. The
+// other consensus components receive their own narrower views at construction
+// time rather than reaching back through the adaptor.
+type adaptorLedgers interface {
 	openLedgerTxLookup
+
+	FeeTrack() *feetrack.LoadFeeTrack
+	GetCachedLedgerByHash(hash [32]byte) (*ledger.Ledger, bool)
+	GetClosedLedger() *ledger.Ledger
+	GetLedgerByHash(hash [32]byte) (*ledger.Ledger, error)
+	GetLedgerBySequence(seq uint32) (*ledger.Ledger, error)
+	GetValidatedLedger() *ledger.Ledger
+	GetValidatedLedgerIndex() uint32
+	IsFastLoadProvisional() bool
+	NeedsInitialSync() bool
+	ReplayBlocked() bool
 
 	AdoptedLedgerBySequence(seq uint32) (*ledger.Ledger, error)
 	AdvertisableLedgerRange() (first, last uint32, ok bool)
@@ -328,7 +339,6 @@ type LedgerService interface {
 	IsStandalone() bool
 	TransactionRules() *amendment.Rules
 	MaxPersistedLedgerSeq(ctx context.Context) uint32
-	Table() *amendment.Table
 
 	AcceptConsensusResultWithPublicationGuard(ctx context.Context, parent *ledger.Ledger, txBlobs, disputedBlobs [][]byte, closeTime time.Time, closeTimeCorrect bool, guard func(*ledger.Ledger) (func(), error)) (uint32, error)
 	PreparePreferredLedger(ctx context.Context, parent *ledger.Ledger) (*service.PreparedPreferredLedger, error)
@@ -339,7 +349,6 @@ type LedgerService interface {
 	SetLastConsensusRoundTime(d time.Duration)
 	SetValidatedLedgerAgeClock(now func() time.Time)
 	SetOnValidatedLedger(handler func(seq uint32, hash, parentHash [32]byte))
-	SetServerStateFunc(fn func() string)
 
 	OpenLedgerTxs() [][]byte
 	OpenLedgerGetTx(hash [32]byte) ([]byte, bool)
@@ -349,11 +358,24 @@ type LedgerService interface {
 	RetryHeldTransactions()
 }
 
+// LedgerService is the composition-time view used to wire the consensus
+// components. It is not retained by Adaptor after construction.
+type LedgerService interface {
+	adaptorLedgers
+	catchupLedgers
+	routerLedgers
+	providerLedgers
+	Table() *amendment.Table
+	SetServerStateFunc(fn func() string)
+}
+
 type Config struct {
-	LedgerService LedgerService
-	Sender        consensusNetwork
-	OnTxSetBuilt  func(consensus.TxSetID)
-	Identity      *ValidatorIdentity
+	LedgerService  adaptorLedgers
+	RouterLedgers  routerLedgers
+	CatchupLedgers catchupLedgers
+	Sender         consensusNetwork
+	OnTxSetBuilt   func(consensus.TxSetID)
+	Identity       *ValidatorIdentity
 	// ValidatorManifests is the live cache used to invalidate local signing
 	// duties when the configured master is revoked or its signing key rotates.
 	// It is optional for seed-only and isolated test configurations.
@@ -506,6 +528,8 @@ func New(cfg Config) *Adaptor {
 
 	a := &Adaptor{
 		ledgerService:      cfg.LedgerService,
+		routerLedgers:      cfg.RouterLedgers,
+		catchupLedgers:     cfg.CatchupLedgers,
 		txLookup:           txLookup,
 		sender:             sender,
 		identity:           cfg.Identity,

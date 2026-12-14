@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/manifest"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	validatorlist "github.com/LeJamon/go-xrpl/internal/validator/list"
@@ -81,6 +82,41 @@ func TestNewRouterAppliesDeps(t *testing.T) {
 	require.EqualValues(t, 42, r.catchupReplay.admission.minimumOnline())
 	require.Same(t, agg, r.validatorList)
 	require.NotNil(t, r.catchupReplay.forgetValidatorPeer)
+}
+
+type routerLedgerViewProbe struct {
+	routerLedgers
+	replayHooks service.ReplayHooks
+}
+
+func (p *routerLedgerViewProbe) SetReplayHooks(hooks service.ReplayHooks) {
+	p.replayHooks = hooks
+}
+
+type catchupLedgerViewProbe struct {
+	catchupLedgers
+}
+
+func TestNewRouterUsesDirectLedgerViews(t *testing.T) {
+	svc := newTestLedgerService(t)
+	t.Cleanup(svc.Stop)
+	routerView := &routerLedgerViewProbe{}
+	catchupView := &catchupLedgerViewProbe{}
+	a := New(Config{
+		LedgerService: svc,
+	})
+
+	r := newRouter(nil, a, nil, routerNetworkConfig{}, routerDeps{
+		ledgers: routerView,
+		catchupDeps: catchupDeps{
+			ledgers: catchupView,
+		},
+	})
+
+	require.Same(t, svc, a.ledgerService)
+	require.Same(t, routerView, r.ledgers)
+	require.Same(t, catchupView, r.catchupReplay.ledgers)
+	require.NotNil(t, routerView.replayHooks.AuthenticateTarget)
 }
 
 func TestNewRouterManifestLimitDefaultsToCache(t *testing.T) {

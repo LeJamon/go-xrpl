@@ -13,7 +13,7 @@ import (
 func TestFreshNodeSwitchesToNetworkLedgerTwoBeforeFirstValidation(t *testing.T) {
 	svc := newTestService(t, nonStandaloneServiceConfig)
 	t.Cleanup(svc.Stop)
-	a := New(Config{LedgerService: svc})
+	a := New(Config{LedgerService: svc, RouterLedgers: svc, CatchupLedgers: svc})
 	a.SetOperatingMode(consensus.OpModeConnected)
 
 	local := svc.GetClosedLedger()
@@ -61,7 +61,7 @@ func TestFreshNodeSwitchesToNetworkLedgerTwoBeforeFirstValidation(t *testing.T) 
 func TestSlowInitialAcquisitionWaitsForCurrentConsensusSwitch(t *testing.T) {
 	svc := newTestService(t, nonStandaloneServiceConfig)
 	t.Cleanup(svc.Stop)
-	a := New(Config{LedgerService: svc})
+	a := New(Config{LedgerService: svc, RouterLedgers: svc, CatchupLedgers: svc})
 	a.SetOperatingMode(consensus.OpModeConnected)
 
 	local := svc.GetClosedLedger()
@@ -139,8 +139,7 @@ func TestSlowInitialAcquisitionWaitsForCurrentConsensusSwitch(t *testing.T) {
 }
 
 func TestAcquiredValidatedTipSurvivesRecoveryTimerTick(t *testing.T) {
-	a := newTestAdaptor(t)
-	svc := a.realService()
+	a, svc := newTestAdaptorWithService(t)
 	stale := svc.GetClosedLedger()
 	require.NotNil(t, stale)
 	cfg := rcl.DefaultConfig()
@@ -215,8 +214,7 @@ func TestAcquiredValidatedTipSurvivesRecoveryTimerTick(t *testing.T) {
 }
 
 func TestSupersededValidatedCompletionDoesNotOverrideRecoveryTarget(t *testing.T) {
-	a := newTestAdaptor(t)
-	svc := a.realService()
+	a, svc := newTestAdaptorWithService(t)
 	stale := svc.GetClosedLedger()
 	require.NotNil(t, stale)
 	cfg := rcl.DefaultConfig()

@@ -32,6 +32,11 @@ func newTestLedgerService(t *testing.T) *service.Service {
 }
 
 func newTestAdaptor(t *testing.T) *Adaptor {
+	a, _ := newTestAdaptorWithService(t)
+	return a
+}
+
+func newTestAdaptorWithService(t *testing.T) (*Adaptor, *service.Service) {
 	t.Helper()
 	svc := newTestLedgerService(t)
 
@@ -43,10 +48,12 @@ func newTestAdaptor(t *testing.T) *Adaptor {
 	validators := []consensus.NodeID{identity.NodeID}
 
 	return New(Config{
-		LedgerService: svc,
-		Identity:      identity,
-		Validators:    validators,
-	})
+		LedgerService:  svc,
+		RouterLedgers:  svc,
+		CatchupLedgers: svc,
+		Identity:       identity,
+		Validators:     validators,
+	}), svc
 }
 
 func newTestAdaptorWithFeeEscalation(t *testing.T) *Adaptor {
@@ -514,12 +521,11 @@ func TestAdaptorNetworkNoopDefault(t *testing.T) {
 // validatedLedger pointer iff the local ledger at that seq matches
 // the quorum-validated hash.
 func TestAdaptor_OnLedgerFullyValidated_FlipsValidatedLedger(t *testing.T) {
-	a := newTestAdaptor(t)
+	a, svc := newTestAdaptorWithService(t)
 
 	// Drive a closed ledger so we have something in history beyond
 	// genesis. AcceptLedger advances closed and (in standalone mode)
 	// validated to the same ledger.
-	svc := a.realService()
 	closedSeq, err := svc.AcceptLedger(context.TODO())
 	require.NoError(t, err)
 	closed := svc.GetClosedLedger()
@@ -550,8 +556,7 @@ func TestAdaptor_OnLedgerFullyValidated_FlipsValidatedLedger(t *testing.T) {
 // rippled's checkAccept which works off the ledger pointer (hash +
 // seq), not seq alone.
 func TestAdaptor_OnLedgerFullyValidated_HashMismatchIsNoop(t *testing.T) {
-	a := newTestAdaptor(t)
-	svc := a.realService()
+	a, svc := newTestAdaptorWithService(t)
 
 	// Get to seq=2 via standalone close; capture the existing
 	// validated state so we can prove it didn't move.
@@ -659,8 +664,7 @@ func TestCompletionRecheckUsesFreshValidationSnapshot(t *testing.T) {
 // returned ledger's hash as a chain anchor (the replay-delta
 // verifier in particular) would receive 0x000...
 func TestGetParentLedgerForReplay_RejectsOpenLedger(t *testing.T) {
-	a := newTestAdaptor(t)
-	svc := a.realService()
+	a, svc := newTestAdaptorWithService(t)
 
 	// LCL is at the genesis seq after Start. Accept once so closedLedger
 	// is at seq 2 and openLedger advances to seq 3.
@@ -1094,7 +1098,7 @@ func TestAdaptorBuildLedgerPropagatesCancellation(t *testing.T) {
 }
 
 func TestOnLedgerSwitchedMovesCanonicalFrontierBeforeBuild(t *testing.T) {
-	a := newTestAdaptor(t)
+	a, svc := newTestAdaptorWithService(t)
 	txSet, err := a.BuildTxSet(nil)
 	require.NoError(t, err)
 	preferred, err := a.GetLastClosedLedger()
@@ -1114,7 +1118,7 @@ func TestOnLedgerSwitchedMovesCanonicalFrontierBeforeBuild(t *testing.T) {
 
 	a.OnLedgerSwitched(preferred)
 	assert.Equal(t, preferred.ID(), consensus.LedgerID(a.ledgerService.GetClosedLedger().Hash()))
-	assert.Equal(t, preferred.Seq()+1, a.realService().GetCurrentLedgerIndex())
+	assert.Equal(t, preferred.Seq()+1, svc.GetCurrentLedgerIndex())
 	built, err := a.BuildLedger(context.Background(), preferred, txSet, closeTime.Add(4*time.Second), true, nil)
 	require.NoError(t, err)
 	assert.Equal(t, preferred.Seq()+1, built.Seq())
@@ -1333,10 +1337,10 @@ func TestAdaptorStateAccounting(t *testing.T) {
 }
 
 func TestAdaptorOnPhaseChange(t *testing.T) {
-	a := newTestAdaptor(t)
+	a, svc := newTestAdaptorWithService(t)
 
 	// broadcastStatus reads the closed ledger.
-	_, err := a.realService().AcceptLedger(context.TODO())
+	_, err := svc.AcceptLedger(context.TODO())
 	require.NoError(t, err)
 
 	assert.NotPanics(t, func() {

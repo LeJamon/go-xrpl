@@ -397,6 +397,7 @@ type catchupLedgers interface {
 
 // catchupDeps are the coordinator's collaborators, fixed at construction.
 type catchupDeps struct {
+	ledgers             catchupLedgers
 	peerSessions        peerSessionView
 	floor               MinimumOnlineFloor
 	forgetValidatorPeer func(uint64)
@@ -485,9 +486,7 @@ func newCatchupReplayCoordinator(engine consensus.RouterEngine, adaptor *Adaptor
 	if c.admission.budget != nil {
 		c.registry.deltas.SetMemoryBudget(c.admission.budget)
 	}
-	if adaptor != nil {
-		c.ledgers = adaptor.ledgerService
-	}
+	c.ledgers = deps.ledgers
 	return c
 }
 

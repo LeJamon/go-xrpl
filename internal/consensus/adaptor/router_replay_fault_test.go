@@ -18,8 +18,7 @@ import (
 )
 
 func TestFrozenPivotRecoveryDefersPersistedReplayFault(t *testing.T) {
-	a := newReplayFaultBlockedAdaptor(t)
-	svc := a.realService()
+	a, svc := newReplayFaultBlockedAdaptorWithService(t)
 	t.Cleanup(svc.Stop)
 	r := newRouterFixture(t, withAdaptor(a), withService(svc)).router
 	var logs bytes.Buffer
@@ -193,7 +192,7 @@ func TestReplayFaultRepairPersistsTerminalAcquisitionCauses(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			r, repair := newReplayFaultRepair(t)
 			r.catchupReplay.handleAcquisitionWorkResult(test.result(repair))
-			status := r.adaptor.ledgerService.ReplayFaultStatus()
+			status := r.catchupReplay.ledgers.ReplayFaultStatus()
 			require.Contains(t, status.Recovery.AcquisitionError, test.want)
 			require.Nil(t, r.catchupReplay.registry.Find(repair.Hash()))
 		})
@@ -203,7 +202,7 @@ func TestReplayFaultRepairPersistsTerminalAcquisitionCauses(t *testing.T) {
 func TestReplayFaultRepairIgnoresStaleAndUnrelatedAcquisitionResults(t *testing.T) {
 	t.Run("stale replacement", func(t *testing.T) {
 		r, repair := newReplayFaultRepair(t)
-		svc := r.adaptor.ledgerService
+		svc := r.catchupReplay.ledgers
 		svc.RecordReplayAcquisitionFailure(repair.Hash(), errors.New("first terminal failure"))
 		require.True(t, r.catchupReplay.registry.RemoveExpectedWithSnapshot(repair, repair.Snapshot(), false))
 		replacement, created := r.catchupReplay.registry.GetOrCreate(repair.Hash(), func() *inbound.Ledger {
@@ -224,7 +223,7 @@ func TestReplayFaultRepairIgnoresStaleAndUnrelatedAcquisitionResults(t *testing.
 
 	t.Run("unrelated acquisition", func(t *testing.T) {
 		r, repair := newReplayFaultRepair(t)
-		svc := r.adaptor.ledgerService
+		svc := r.catchupReplay.ledgers
 		other := inbound.New([32]byte{0xee}, repair.Seq()+1, 9, serveTestLogger())
 		r.catchupReplay.registry.Track(other)
 

@@ -58,9 +58,11 @@ func makeRouterWithBadDataRecorder(t *testing.T, opts ...fixtureOption) (*Router
 		recordingSender: recordingSender{peerSupportsReplay: true},
 	}
 	a := New(Config{
-		LedgerService: svc,
-		Sender:        rs,
-		Identity:      identity,
+		LedgerService:  svc,
+		RouterLedgers:  svc,
+		CatchupLedgers: svc,
+		Sender:         rs,
+		Identity:       identity,
 	})
 	inbox := make(chan *peermanagement.InboundMessage, 8)
 	r := newTestRouter(nil, a, inbox, opts...)
