@@ -3,6 +3,7 @@ package peermanagement
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
@@ -10,34 +11,34 @@ import (
 )
 
 type contextLedgerProvider struct {
-	canceled bool
-	started  chan struct{}
+	calls      atomic.Int32
+	fetchCalls atomic.Int32
+	canceled   atomic.Bool
+	started    chan struct{}
 }
 
-func (p *contextLedgerProvider) GetReplayDelta([]byte) ([]byte, [][]byte, error) {
-	return []byte("header"), [][]byte{[]byte("tx")}, nil
-}
-
-func (p *contextLedgerProvider) GetProofPath([]byte, []byte, message.LedgerMapType) ([]byte, [][]byte, error) {
-	return []byte("header"), [][]byte{[]byte("path")}, nil
-}
-
-func (p *contextLedgerProvider) MakeFetchPack([32]byte, int) ([]message.IndexedObject, error) {
+func (p *contextLedgerProvider) MakeFetchPackContext(ctx context.Context, _ [32]byte, _ int) ([]message.IndexedObject, error) {
+	p.fetchCalls.Add(1)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return nil, nil
 }
 
 func (p *contextLedgerProvider) GetReplayDeltaContext(ctx context.Context, _ []byte) ([]byte, [][]byte, error) {
+	p.calls.Add(1)
 	if p.started != nil {
 		close(p.started)
 	}
 	<-ctx.Done()
-	p.canceled = true
+	p.canceled.Store(true)
 	return nil, nil, ctx.Err()
 }
 
 func (p *contextLedgerProvider) GetProofPathContext(ctx context.Context, _ []byte, _ []byte, _ message.LedgerMapType) ([]byte, [][]byte, error) {
+	p.calls.Add(1)
 	<-ctx.Done()
-	p.canceled = true
+	p.canceled.Store(true)
 	return nil, nil, ctx.Err()
 }
 
@@ -53,11 +54,37 @@ func TestLedgerSyncContextProviderCancellation(t *testing.T) {
 	<-provider.started
 	cancel()
 	err := <-errCh
-	if !errors.Is(err, context.Canceled) || !provider.canceled {
-		t.Fatalf("HandleMessage error/provider cancellation = %v/%v, want context canceled/true", err, provider.canceled)
+	if !errors.Is(err, context.Canceled) || !provider.canceled.Load() {
+		t.Fatalf("HandleMessage error/provider cancellation = %v/%v, want context canceled/true", err, provider.canceled.Load())
 	}
 	if len(events) != 0 {
 		t.Fatal("canceled request emitted a response")
+	}
+}
+
+func TestLedgerSyncCancellationBeforeProviderCall(t *testing.T) {
+	provider := &contextLedgerProvider{}
+	h := NewLedgerSyncHandler(make(chan Event, 1), provider)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := h.HandleMessage(ctx, 1, &message.ReplayDeltaRequest{LedgerHash: make([]byte, 32)})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("HandleMessage error = %v, want context canceled", err)
+	}
+	if got := provider.calls.Load(); got != 0 {
+		t.Fatalf("provider calls = %d, want 0 for an already-canceled request", got)
+	}
+
+	objects, err := h.MakeFetchPackContext(ctx, [32]byte{}, 0)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("MakeFetchPackContext error = %v, want context canceled", err)
+	}
+	if objects != nil {
+		t.Fatalf("MakeFetchPackContext objects = %#v, want nil", objects)
+	}
+	if got := provider.fetchCalls.Load(); got != 0 {
+		t.Fatalf("fetch-pack provider calls = %d, want 0 for an already-canceled request", got)
 	}
 }
 

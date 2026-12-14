@@ -43,32 +43,17 @@ var (
 	ErrPeerBadRequest = errors.New("peer sent bad request")
 )
 
-// ContextLedgerProvider is implemented by providers that can stop storage
-// traversal when the serving request is canceled. The legacy methods remain
-// part of LedgerProvider so embedders and tests can migrate independently.
-type ContextLedgerProvider interface {
-	GetReplayDeltaContext(context.Context, []byte) (header []byte, txLeaves [][]byte, err error)
-	GetProofPathContext(context.Context, []byte, []byte, message.LedgerMapType) (header []byte, path [][]byte, err error)
-}
-
-// ContextFetchPackProvider is the cancellation-aware fetch-pack extension of
-// LedgerProvider. Providers that do not implement it are still bounded by the
-// scheduler and receive a pre-call cancellation check.
-type ContextFetchPackProvider interface {
-	MakeFetchPackContext(context.Context, [32]byte, int) ([]message.IndexedObject, error)
-}
-
 // LedgerProvider is called to retrieve ledger data for responses.
 type LedgerProvider interface {
-	// GetReplayDelta returns the serialized ledger header and every
+	// GetReplayDeltaContext returns the serialized ledger header and every
 	// transaction leaf blob (in tx-map order) for the given ledger hash.
 	// Implementations must only return data for closed/immutable ledgers
 	// (mirrors rippled's ledger->isImmutable() check in
 	// LedgerReplayMsgHandler::processReplayDeltaRequest). When the ledger
 	// is unknown or not yet immutable, return (nil, nil, nil) so the
 	// handler can charge and drop the request.
-	GetReplayDelta(ledgerHash []byte) (header []byte, txLeaves [][]byte, err error)
-	// GetProofPath returns the serialized ledger header and the wire-order
+	GetReplayDeltaContext(ctx context.Context, ledgerHash []byte) (header []byte, txLeaves [][]byte, err error)
+	// GetProofPathContext returns the serialized ledger header and the wire-order
 	// node path proving the existence of `key` in the requested map of
 	// the given ledger. mapType selects the source map:
 	//   - LedgerMapTransaction (1)  → tx map
@@ -93,8 +78,8 @@ type LedgerProvider interface {
 	//   - (header, path, nil) on success.
 	//   - any other error → handler charges the no-reply fee, logs at warn,
 	//     and drops the request.
-	GetProofPath(ledgerHash []byte, key []byte, mapType message.LedgerMapType) (header []byte, path [][]byte, err error)
-	// MakeFetchPack builds a fetch-pack for the predecessor of the ledger
+	GetProofPathContext(ctx context.Context, ledgerHash []byte, key []byte, mapType message.LedgerMapType) (header []byte, path [][]byte, err error)
+	// MakeFetchPackContext builds a fetch-pack for the predecessor of the ledger
 	// named by haveLedgerHash, mirroring rippled's LedgerMaster::makeFetchPack
 	// (LedgerMaster.cpp:2096-2225): the requester supplies a ledger hash it
 	// HAS, and the provider returns the SHAMap nodes of its parent ("want") —
@@ -105,7 +90,7 @@ type LedgerProvider interface {
 	// ledgers return (nil, nil), while an open HAVE returns ErrFetchPackOpen so
 	// the handler can apply rippled's malformed-request charge. maxObjects <= 0
 	// lets the provider apply its own cap.
-	MakeFetchPack(haveLedgerHash [32]byte, maxObjects int) ([]message.IndexedObject, error)
+	MakeFetchPackContext(ctx context.Context, haveLedgerHash [32]byte, maxObjects int) ([]message.IndexedObject, error)
 }
 
 // LedgerSyncHandler handles ledger synchronization messages.
@@ -164,30 +149,17 @@ func (h *LedgerSyncHandler) charge(peerID PeerID, fee resource.Charge, reason st
 	}
 }
 
-// MakeFetchPack delegates to the configured provider so the overlay's
-// otFETCH_PACK serve path can build a pack without importing the ledger
-// layer. Returns (nil, nil) when no provider is wired (the handler then drops
-// the request), matching the silent-drop stance of the other serve paths.
-func (h *LedgerSyncHandler) MakeFetchPack(haveLedgerHash [32]byte, maxObjects int) ([]message.IndexedObject, error) {
-	if h.provider == nil {
-		return nil, nil
-	}
-	return h.provider.MakeFetchPack(haveLedgerHash, maxObjects)
-}
-
 func (h *LedgerSyncHandler) MakeFetchPackContext(ctx context.Context, haveLedgerHash [32]byte, maxObjects int) ([]message.IndexedObject, error) {
 	if h.provider == nil {
 		return nil, nil
 	}
-	if contextProvider, ok := h.provider.(ContextFetchPackProvider); ok {
-		return contextProvider.MakeFetchPackContext(ctx, haveLedgerHash, maxObjects)
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	return h.provider.MakeFetchPack(haveLedgerHash, maxObjects)
+	return h.provider.MakeFetchPackContext(ctx, haveLedgerHash, maxObjects)
 }
 
 // PreferredPeersForLedger returns peer IDs whose last-known
@@ -212,6 +184,9 @@ func (h *LedgerSyncHandler) PreferredPeersForLedger(target [32]byte) []PeerID {
 // them here too would create competing consumers and a race on the
 // inbound-acquisition state.
 func (h *LedgerSyncHandler) HandleMessage(ctx context.Context, peerID PeerID, msg message.Message) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	switch m := msg.(type) {
 	case *message.ProofPathRequest:
 		return h.handleProofPathRequest(ctx, peerID, m)
@@ -255,19 +230,10 @@ func (h *LedgerSyncHandler) handleProofPathRequest(ctx context.Context, peerID P
 		return nil
 	}
 
-	var header []byte
-	var path [][]byte
-	var err error
-	if contextProvider, ok := h.provider.(ContextLedgerProvider); ok {
-		header, path, err = contextProvider.GetProofPathContext(ctx, req.LedgerHash, req.Key, req.MapType)
-	} else {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-		header, path, err = h.provider.GetProofPath(req.LedgerHash, req.Key, req.MapType)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	header, path, err := h.provider.GetProofPathContext(ctx, req.LedgerHash, req.Key, req.MapType)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
@@ -362,19 +328,10 @@ func (h *LedgerSyncHandler) handleReplayDeltaRequest(ctx context.Context, peerID
 		return nil
 	}
 
-	var header []byte
-	var txLeaves [][]byte
-	var err error
-	if contextProvider, ok := h.provider.(ContextLedgerProvider); ok {
-		header, txLeaves, err = contextProvider.GetReplayDeltaContext(ctx, req.LedgerHash)
-	} else {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-		header, txLeaves, err = h.provider.GetReplayDelta(req.LedgerHash)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	header, txLeaves, err := h.provider.GetReplayDeltaContext(ctx, req.LedgerHash)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}

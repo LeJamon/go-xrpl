@@ -1,6 +1,7 @@
 package adaptor
 
 import (
+	"context"
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
@@ -36,12 +37,12 @@ func TestLedgerProvider_Floor_DeclinesBelowBoundary(t *testing.T) {
 
 	hash := closed.Hash()
 
-	rdHdr, leaves, err := provider.GetReplayDelta(hash[:])
+	rdHdr, leaves, err := provider.GetReplayDeltaContext(context.Background(), hash[:])
 	require.NoError(t, err)
 	assert.Nil(t, rdHdr, "GetReplayDelta must decline a below-floor ledger")
 	assert.Nil(t, leaves)
 
-	_, _, err = provider.GetProofPath(hash[:], txs[0].key[:], message.LedgerMapTransaction)
+	_, _, err = provider.GetProofPathContext(context.Background(), hash[:], txs[0].key[:], message.LedgerMapTransaction)
 	require.ErrorIs(t, err, peermanagement.ErrLedgerNotFound,
 		"GetProofPath must report a below-floor ledger as not found")
 }
@@ -63,7 +64,7 @@ func TestLedgerProvider_Floor_MakeFetchPackDeclinesBelowBoundary(t *testing.T) {
 	provider.SetMinimumOnlineFloor(stubFloor(2)) // want (seq 1) < floor
 
 	have := closed.Hash()
-	pack, err := provider.MakeFetchPack(have, 0)
+	pack, err := provider.MakeFetchPackContext(context.Background(), have, 0)
 	require.NoError(t, err)
 	assert.Nil(t, pack, "fetch-pack must be withheld when want is below the floor")
 }
@@ -80,13 +81,13 @@ func TestLedgerProvider_Floor_ServesAtOrAboveBoundary(t *testing.T) {
 
 	// Floor at the ledger's own sequence: not below, must serve.
 	provider.SetMinimumOnlineFloor(stubFloor(2))
-	hdr, _, err := provider.GetReplayDelta(hash[:])
+	hdr, _, err := provider.GetReplayDeltaContext(context.Background(), hash[:])
 	require.NoError(t, err)
 	assert.NotNil(t, hdr, "ledger at the floor must still be served")
 
 	// Zero floor = no rotation has happened; nothing is withheld.
 	provider.SetMinimumOnlineFloor(stubFloor(0))
-	hdr, _, err = provider.GetReplayDelta(hash[:])
+	hdr, _, err = provider.GetReplayDeltaContext(context.Background(), hash[:])
 	require.NoError(t, err)
 	assert.NotNil(t, hdr, "a zero floor must withhold nothing")
 }

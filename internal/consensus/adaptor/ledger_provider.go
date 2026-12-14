@@ -94,7 +94,7 @@ func (p *ledgerProvider) belowFloor(seq uint32) bool {
 	return floor != 0 && seq < floor
 }
 
-// GetReplayDelta serves an mtREPLAY_DELTA_REQ:
+// GetReplayDeltaContext serves an mtREPLAY_DELTA_REQ:
 //
 //   - Look up the ledger by hash.
 //   - Reject if it is unknown OR not yet immutable. Returning
@@ -105,10 +105,6 @@ func (p *ledgerProvider) belowFloor(seq uint32) bool {
 //     shamap.Item.Data() already copies, we double-copy via append so
 //     the contract stays correct even if Item ever switches to returning
 //     its internal slice.
-func (p *ledgerProvider) GetReplayDelta(ledgerHash []byte) ([]byte, [][]byte, error) {
-	return p.GetReplayDeltaContext(context.Background(), ledgerHash)
-}
-
 func (p *ledgerProvider) GetReplayDeltaContext(ctx context.Context, ledgerHash []byte) ([]byte, [][]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
@@ -173,7 +169,7 @@ const (
 	fetchPackMaxBytes      = int64(60 * 1024 * 1024)
 )
 
-// MakeFetchPack builds a fetch-pack for the parent of the ledger named by
+// MakeFetchPackContext builds a fetch-pack for the parent of the ledger named by
 // haveLedgerHash: the requester supplies a ledger hash it HAS, and we serve
 // its predecessor ("want"). The reply carries want's header object (hash ==
 // want's ledger hash) followed by its account-state and, when non-empty, its
@@ -182,10 +178,6 @@ const (
 // for a known but open HAVE, ErrFetchPackBusy when local state is unavailable
 // for construction, or (nil, nil) when have is unknown or its parent is
 // unavailable.
-func (p *ledgerProvider) MakeFetchPack(haveLedgerHash [32]byte, maxObjects int) ([]message.IndexedObject, error) {
-	return p.MakeFetchPackContext(context.Background(), haveLedgerHash, maxObjects)
-}
-
 func (p *ledgerProvider) MakeFetchPackContext(ctx context.Context, haveLedgerHash [32]byte, maxObjects int) ([]message.IndexedObject, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -359,7 +351,7 @@ func fetchPackNodesBytes(nodes []shamap.FetchPackNode) int64 {
 	return total
 }
 
-// GetProofPath serves an mtPROOF_PATH_REQ:
+// GetProofPathContext serves an mtPROOF_PATH_REQ:
 //
 //   - Ledger lookup must succeed; this path does NOT require immutability
 //     (only mtREPLAY_DELTA_REQ does). Missing →
@@ -372,14 +364,6 @@ func fetchPackNodesBytes(nodes []shamap.FetchPackNode) int64 {
 //
 // Path orientation is leaf-to-root, matching shamap.GetProofPath's wire
 // ordering.
-func (p *ledgerProvider) GetProofPath(
-	ledgerHash []byte,
-	key []byte,
-	mapType message.LedgerMapType,
-) ([]byte, [][]byte, error) {
-	return p.GetProofPathContext(context.Background(), ledgerHash, key, mapType)
-}
-
 func (p *ledgerProvider) GetProofPathContext(
 	ctx context.Context,
 	ledgerHash []byte,

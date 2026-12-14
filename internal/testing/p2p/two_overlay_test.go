@@ -106,7 +106,10 @@ type lookupProvider struct {
 	lookup *inMemoryLookup
 }
 
-func (p *lookupProvider) GetReplayDelta(hash []byte) ([]byte, [][]byte, error) {
+func (p *lookupProvider) GetReplayDeltaContext(ctx context.Context, hash []byte) ([]byte, [][]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	h, ok := to32(hash)
 	if !ok {
 		return nil, nil, nil
@@ -122,23 +125,29 @@ func (p *lookupProvider) GetReplayDelta(hash []byte) ([]byte, [][]byte, error) {
 		return nil, nil, err
 	}
 	var leaves [][]byte
-	if err := txMap.ForEach(func(item *shamap.Item) bool {
+	if err := txMap.ForEachCtx(ctx, func(item *shamap.Item) bool {
 		leaves = append(leaves, append([]byte(nil), item.Data()...))
 		return true
 	}); err != nil {
 		return nil, nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	return headerBytes, leaves, nil
 }
 
-func (p *lookupProvider) GetProofPath(_ []byte, _ []byte, _ message.LedgerMapType) ([]byte, [][]byte, error) {
+func (p *lookupProvider) GetProofPathContext(context.Context, []byte, []byte, message.LedgerMapType) ([]byte, [][]byte, error) {
 	return nil, nil, nil
 }
 
-// MakeFetchPack builds a fetch-pack for the parent of haveLedgerHash, mirroring
-// adaptor.LedgerProvider.MakeFetchPack against the in-memory lookup so the
+// MakeFetchPackContext builds a fetch-pack for the parent of haveLedgerHash, mirroring
+// adaptor.LedgerProvider.MakeFetchPackContext against the in-memory lookup so the
 // two-overlay harness can exercise the serve path end-to-end.
-func (p *lookupProvider) MakeFetchPack(haveLedgerHash [32]byte, maxObjects int) ([]message.IndexedObject, error) {
+func (p *lookupProvider) MakeFetchPackContext(ctx context.Context, haveLedgerHash [32]byte, maxObjects int) ([]message.IndexedObject, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	have := p.lookup.byHash[haveLedgerHash]
 	if have == nil || !have.IsImmutable() {
 		return nil, nil
@@ -159,15 +168,21 @@ func (p *lookupProvider) MakeFetchPack(haveLedgerHash [32]byte, maxObjects int) 
 		LedgerSeq: seq,
 	}}
 	appendNodes := func(m *shamap.SHAMap) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		remaining := maxObjects - len(objects)
 		if remaining <= 0 || m == nil {
 			return nil
 		}
-		nodes, err := m.WalkFetchPackNodes(remaining)
+		nodes, err := m.WalkFetchPackNodesContext(ctx, remaining)
 		if err != nil {
 			return err
 		}
 		for i := range nodes {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			objects = append(objects, message.IndexedObject{
 				Hash:      append([]byte(nil), nodes[i].Hash[:]...),
 				Data:      nodes[i].Data,
@@ -191,6 +206,9 @@ func (p *lookupProvider) MakeFetchPack(haveLedgerHash [32]byte, maxObjects int) 
 		if err := appendNodes(txMap); err != nil {
 			return nil, err
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return objects, nil
 }
@@ -641,17 +659,17 @@ type proofPathLookupProvider struct {
 	tx   func(hash, key []byte) ([]byte, [][]byte, error)
 }
 
-func (p *proofPathLookupProvider) GetReplayDelta(h []byte) ([]byte, [][]byte, error) {
-	return p.base.GetReplayDelta(h)
+func (p *proofPathLookupProvider) GetReplayDeltaContext(ctx context.Context, h []byte) ([]byte, [][]byte, error) {
+	return p.base.GetReplayDeltaContext(ctx, h)
 }
-func (p *proofPathLookupProvider) GetProofPath(h, k []byte, m message.LedgerMapType) ([]byte, [][]byte, error) {
+func (p *proofPathLookupProvider) GetProofPathContext(_ context.Context, h, k []byte, m message.LedgerMapType) ([]byte, [][]byte, error) {
 	if m != message.LedgerMapTransaction {
 		return nil, nil, peermanagement.ErrKeyNotFound
 	}
 	return p.tx(h, k)
 }
-func (p *proofPathLookupProvider) MakeFetchPack(haveLedgerHash [32]byte, maxObjects int) ([]message.IndexedObject, error) {
-	return p.base.MakeFetchPack(haveLedgerHash, maxObjects)
+func (p *proofPathLookupProvider) MakeFetchPackContext(ctx context.Context, haveLedgerHash [32]byte, maxObjects int) ([]message.IndexedObject, error) {
+	return p.base.MakeFetchPackContext(ctx, haveLedgerHash, maxObjects)
 }
 
 func toArr32(b []byte) [32]byte {

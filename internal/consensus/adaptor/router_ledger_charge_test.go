@@ -150,7 +150,7 @@ func TestRouter_InboundFramesSelectOnePeerFee(t *testing.T) {
 	lookup.add(closed)
 	hash := closed.Hash()
 	key := keylet.LedgerHashes().Key
-	wireHeader, path, err := newLedgerProviderForTest(lookup).GetProofPath(hash[:], key[:], message.LedgerMapAccountState)
+	wireHeader, path, err := newLedgerProviderForTest(lookup).GetProofPathContext(context.Background(), hash[:], key[:], message.LedgerMapAccountState)
 	require.NoError(t, err)
 	before = len(journal.snapshot())
 	send(&message.ProofPathResponse{

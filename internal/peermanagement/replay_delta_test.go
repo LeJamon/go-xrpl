@@ -19,14 +19,14 @@ type fakeReplayDeltaProvider struct {
 	calls    int
 }
 
-func (f *fakeReplayDeltaProvider) GetReplayDelta(_ []byte) ([]byte, [][]byte, error) {
+func (f *fakeReplayDeltaProvider) GetReplayDeltaContext(_ context.Context, _ []byte) ([]byte, [][]byte, error) {
 	f.calls++
 	return f.header, f.txLeaves, f.err
 }
-func (f *fakeReplayDeltaProvider) GetProofPath(_ []byte, _ []byte, _ message.LedgerMapType) ([]byte, [][]byte, error) {
+func (f *fakeReplayDeltaProvider) GetProofPathContext(_ context.Context, _ []byte, _ []byte, _ message.LedgerMapType) ([]byte, [][]byte, error) {
 	return nil, nil, nil
 }
-func (f *fakeReplayDeltaProvider) MakeFetchPack(_ [32]byte, _ int) ([]message.IndexedObject, error) {
+func (f *fakeReplayDeltaProvider) MakeFetchPackContext(_ context.Context, _ [32]byte, _ int) ([]message.IndexedObject, error) {
 	return nil, nil
 }
 
