@@ -60,6 +60,12 @@ func TestStandaloneAcquisitionExpires(t *testing.T) {
 		"hash": protocol.Hash256Hex(hash), "have_header": false, "failed": true, "timeouts": ledgerTimeoutRetriesMax + 1,
 	}, failed)
 	require.Equal(t, failed, tracker.RPCInfo()[protocol.Hash256Hex(hash)])
+	clock.Advance(terminalRetention + time.Second)
+	retained, ok := tracker.Request(hash, 10, factory, start)
+	require.True(t, ok)
+	require.Equal(t, failed, retained)
+	require.Equal(t, 1, starts)
+	require.Equal(t, map[string]any{protocol.Hash256Hex(hash): failed}, tracker.RPCInfo())
 	clock.Advance(reacquireInterval + time.Minute)
 	tracker.tickStandalone()
 	require.Empty(t, tracker.Info())

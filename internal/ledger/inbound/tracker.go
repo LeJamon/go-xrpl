@@ -150,8 +150,7 @@ func (t *Tracker) Request(hash [32]byte, seq uint32, factory func() *Ledger, sta
 		return nil, false
 	}
 	t.mu.Lock()
-	if rec, ok := t.terminal[hash]; ok && rec.snap.Failed && t.active[hash] == nil &&
-		!rec.at.Add(terminalRetention).Before(t.clock.Now()) {
+	if rec, ok := t.terminal[hash]; ok && rec.snap.Failed && t.active[hash] == nil {
 		t.mu.Unlock()
 		return LedgerRequestJSON(rec.snap), true
 	}
