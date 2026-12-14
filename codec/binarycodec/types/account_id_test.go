@@ -139,6 +139,12 @@ func TestAccountID_ToJson(t *testing.T) {
 			err:      ErrNoLengthPrefix,
 		},
 		{
+			name:  "Invalid account length",
+			input: []byte{1},
+			opts:  []int{1},
+			err:   &addresscodec.EncodeLengthError{Instance: "Encode", Input: 1, Expected: addresscodec.AccountAddressLength},
+		},
+		{
 			name:     "ReadBytes error - truncated data",
 			input:    []byte{83, 223, 129},
 			expected: "",

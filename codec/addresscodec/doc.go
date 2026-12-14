@@ -7,4 +7,7 @@
 //
 // The base58 alphabet used is the ripple alphabet, which differs from the
 // Bitcoin base58 alphabet.
+//
+// DecodeSeed returns a concrete signing algorithm and requires CGO. The other
+// encoding and decoding operations are also available without CGO.
 package addresscodec

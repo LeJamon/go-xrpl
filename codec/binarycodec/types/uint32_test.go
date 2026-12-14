@@ -56,7 +56,8 @@ func TestUInt32FromJSONRejectsInvalidNumbers(t *testing.T) {
 		{name: "negative infinity", input: math.Inf(-1)},
 	}
 	if strconv.IntSize == 64 {
-		tests = append(tests, testCase{name: "overflowing int", input: int(uint64(math.MaxUint32) + 1)})
+		overflow := int64(math.MaxUint32) + 1
+		tests = append(tests, testCase{name: "overflowing int", input: int(overflow)})
 	}
 
 	for _, tc := range tests {
