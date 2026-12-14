@@ -387,8 +387,9 @@ and the closure checklist. The three CI job names that mention the release and
 the `branches:` trigger in `.github/workflows/ci.yml` are literals; rename them
 here.
 
-Before pushing, run `just build-all`, `just test`, `just vet` and
-`golangci-lint run --config .golangci.yml ./...`. Complete when the
+Before pushing, run `just build-all`, `just test`, `just vet`, `just lint` and
+`just lint-advisory`. The lint recipes use the Go version in `go.mod` and the
+same `.golangci-version` pin as CI. Complete when the
 `Release candidate evidence` job is green on the pushed commit. It aggregates
 every producer through `scripts/acceptance/final-evidence.sh aggregate` and
 rejects mixed oracle identities, so a pin that disagrees with any recorded
