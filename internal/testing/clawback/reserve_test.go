@@ -72,9 +72,9 @@ func requireNoIssuerOwnerCountMutation(t *testing.T, result jtx.TxResult, issuer
 		if node.LedgerEntryType != "AccountRoot" {
 			continue
 		}
-		account, ok := node.FinalFields["Account"].(string)
+		account, ok := node.FinalFields()["Account"].(string)
 		if ok && account == issuer.Address {
-			require.NotContains(t, node.PreviousFields, "OwnerCount", "issuer OwnerCount must not change")
+			require.NotContains(t, node.PreviousFields(), "OwnerCount", "issuer OwnerCount must not change")
 		}
 	}
 }
@@ -84,7 +84,7 @@ func requireNoIssuerReserveMutation(t *testing.T, result jtx.TxResult, issuer *j
 	requireNoIssuerOwnerCountMutation(t, result, issuer)
 	for _, node := range result.Metadata.AffectedNodes {
 		if node.LedgerEntryType == "RippleState" {
-			require.NotContains(t, node.PreviousFields, "Flags", "clawback must only change the IOU balance")
+			require.NotContains(t, node.PreviousFields(), "Flags", "clawback must only change the IOU balance")
 		}
 	}
 }
@@ -148,11 +148,11 @@ func TestClawback_IOUDefaultLineDeletionMetadata(t *testing.T) {
 
 			line := metatesting.FindNode(result.Metadata, "DeletedNode", "RippleState")
 			require.NotNil(t, line, "full clawback must report a DeletedNode for the trust line")
-			balance, ok := line.FinalFields["Balance"].(map[string]any)
-			require.True(t, ok, "deleted trust line must include final Balance: %#v", line.FinalFields["Balance"])
+			balance, ok := line.FinalFields()["Balance"].(map[string]any)
+			require.True(t, ok, "deleted trust line must include final Balance: %#v", line.FinalFields()["Balance"])
 			require.Equal(t, "0", balance["value"])
-			require.Equal(t, issuerFlag, metatesting.ToUint32(line.FinalFields["Flags"]))
-			require.Zero(t, metatesting.ToUint32(line.FinalFields["Flags"])&holderFlag)
+			require.Equal(t, issuerFlag, metatesting.ToUint32(line.FinalFields()["Flags"]))
+			require.Zero(t, metatesting.ToUint32(line.FinalFields()["Flags"])&holderFlag)
 		})
 	}
 }
@@ -192,8 +192,8 @@ func TestClawback_IOURetainsStaleIssuerReserve(t *testing.T) {
 			requireNoIssuerOwnerCountMutation(t, result, issuer)
 			line := metatesting.FindNode(result.Metadata, "ModifiedNode", "RippleState")
 			require.NotNil(t, line)
-			require.Equal(t, issuerFlag|holderFlag, metatesting.ToUint32(line.PreviousFields["Flags"]))
-			require.Equal(t, issuerFlag, metatesting.ToUint32(line.FinalFields["Flags"]))
+			require.Equal(t, issuerFlag|holderFlag, metatesting.ToUint32(line.PreviousFields()["Flags"]))
+			require.Equal(t, issuerFlag, metatesting.ToUint32(line.FinalFields()["Flags"]))
 		})
 	}
 }

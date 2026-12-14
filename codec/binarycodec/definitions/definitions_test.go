@@ -15,8 +15,8 @@ func TestLoadDefinitions(t *testing.T) {
 	require.Equal(t, int32(-399), defs.transactionResults["telLOCAL_ERROR"])
 	require.Equal(t, int32(1), defs.transactionTypes["EscrowCreate"])
 	require.Equal(t, &FieldInfo{Nth: 0, IsVLEncoded: false, IsSerialized: true, IsSigningField: true, Type: "Unknown"}, defs.fields["Generic"].FieldInfo)
-	require.Equal(t, &FieldInfo{Nth: 28, IsVLEncoded: false, IsSerialized: true, IsSigningField: true, Type: "Hash256"}, defs.fields["NFTokenBuyOffer"].FieldInfo)
-	require.Equal(t, &FieldInfo{Nth: 16, IsVLEncoded: false, IsSerialized: true, IsSigningField: true, Type: "UInt8"}, defs.fields["TickSize"].FieldInfo)
+	require.Equal(t, &FieldInfo{Nth: 28, IsVLEncoded: false, IsSerialized: true, IsSigningField: true, Type: "Hash256", Meta: MetaDefault}, defs.fields["NFTokenBuyOffer"].FieldInfo)
+	require.Equal(t, &FieldInfo{Nth: 16, IsVLEncoded: false, IsSerialized: true, IsSigningField: true, Type: "UInt8", Meta: MetaDefault}, defs.fields["TickSize"].FieldInfo)
 	require.Equal(t, &FieldHeader{TypeCode: 2, FieldCode: 4}, defs.fields["Sequence"].FieldHeader)
 	require.Equal(t, &FieldHeader{TypeCode: 18, FieldCode: 1}, defs.fields["Paths"].FieldHeader)
 	require.Equal(t, &FieldHeader{TypeCode: 2, FieldCode: 33}, defs.fields["SetFlag"].FieldHeader)
@@ -73,6 +73,7 @@ func TestSponsorDefinitions(t *testing.T) {
 				IsSerialized:   true,
 				IsSigningField: test.signing,
 				Type:           test.typeName,
+				Meta:           MetaDefault,
 			}, field.FieldInfo)
 			require.Equal(t, &FieldHeader{TypeCode: test.typeCode, FieldCode: test.fieldCode}, field.FieldHeader)
 			require.Equal(t, test.name, definitions.fieldIDNameMap[*field.FieldHeader])
@@ -90,11 +91,19 @@ func TestImmutableFlagsDefinition(t *testing.T) {
 		IsSerialized:   true,
 		IsSigningField: true,
 		Type:           "UInt32",
+		Meta:           MetaDefault,
 	}, field.FieldInfo)
 	require.Equal(t, &FieldHeader{TypeCode: 2, FieldCode: 53}, field.FieldHeader)
 	require.Equal(t, int32(131125), field.Ordinal)
 	require.Equal(t, "ImmutableFlags", definitions.fieldIDNameMap[*field.FieldHeader])
 	require.NotContains(t, definitions.fields, "MutableFlags")
+}
+
+func TestBaseTenMatchesMetaFlags(t *testing.T) {
+	loadDefinitions()
+	for name, field := range definitions.fields {
+		require.Equal(t, field.Meta&MetaBaseTen != 0, IsBaseTenUInt64FieldName(name), name)
+	}
 }
 
 func TestConfidentialTransferDefinitions(t *testing.T) {
@@ -140,12 +149,17 @@ func TestConfidentialTransferDefinitions(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			field, ok := definitions.fields[test.name]
 			require.True(t, ok)
+			meta := MetaDefault
+			if IsBaseTenUInt64FieldName(test.name) {
+				meta |= MetaBaseTen
+			}
 			require.Equal(t, &FieldInfo{
 				Nth:            test.fieldCode,
 				IsVLEncoded:    test.variable,
 				IsSerialized:   true,
 				IsSigningField: true,
 				Type:           test.typeName,
+				Meta:           meta,
 			}, field.FieldInfo)
 			require.Equal(t, &FieldHeader{TypeCode: test.typeCode, FieldCode: test.fieldCode}, field.FieldHeader)
 			require.Equal(t, test.name, definitions.fieldIDNameMap[*field.FieldHeader])

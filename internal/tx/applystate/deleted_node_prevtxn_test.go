@@ -64,14 +64,14 @@ func TestBuildDeletedNode_OfferPrevTxnFromOriginal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildDeletedNode: %v", err)
 	}
-	if node.FinalFields == nil {
+	if node.FinalFields() == nil {
 		t.Fatal("DeletedNode FinalFields is nil")
 	}
 
 	wantID := strings.ToUpper(hex.EncodeToString(priorTxn[:]))
 	threadedID := strings.ToUpper(hex.EncodeToString(currentTxn[:]))
 
-	gotID, _ := node.FinalFields["PreviousTxnID"].(string)
+	gotID, _ := node.FinalFields()["PreviousTxnID"].(string)
 	if gotID == threadedID {
 		t.Fatalf("DeletedNode FinalFields.PreviousTxnID reports the crossing tx (threaded Current); want the prior pointer %s", wantID)
 	}
@@ -79,7 +79,7 @@ func TestBuildDeletedNode_OfferPrevTxnFromOriginal(t *testing.T) {
 		t.Fatalf("DeletedNode FinalFields.PreviousTxnID = %q, want %q (pre-tx Original)", gotID, wantID)
 	}
 
-	gotSeq, _ := node.FinalFields["PreviousTxnLgrSeq"].(uint32)
+	gotSeq, _ := node.FinalFields()["PreviousTxnLgrSeq"].(uint32)
 	if gotSeq != priorSeq {
 		t.Fatalf("DeletedNode FinalFields.PreviousTxnLgrSeq = %d, want %d (pre-tx Original)", gotSeq, priorSeq)
 	}
@@ -156,12 +156,12 @@ func TestBuildDeletedNode_NFTokenPagePrevTxnFromOriginal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildDeletedNode: %v", err)
 	}
-	if node.FinalFields == nil {
+	if node.FinalFields() == nil {
 		t.Fatal("DeletedNode FinalFields is nil")
 	}
 
 	wantID := strings.ToUpper(hex.EncodeToString(priorTxn[:]))
-	gotID, ok := node.FinalFields["PreviousTxnID"].(string)
+	gotID, ok := node.FinalFields()["PreviousTxnID"].(string)
 	if !ok {
 		t.Fatalf("DeletedNode FinalFields.PreviousTxnID missing; want %s (pre-tx Original)", wantID)
 	}
@@ -169,7 +169,7 @@ func TestBuildDeletedNode_NFTokenPagePrevTxnFromOriginal(t *testing.T) {
 		t.Fatalf("DeletedNode FinalFields.PreviousTxnID = %q, want %q (pre-tx Original)", gotID, wantID)
 	}
 
-	gotSeq, ok := node.FinalFields["PreviousTxnLgrSeq"].(uint32)
+	gotSeq, ok := node.FinalFields()["PreviousTxnLgrSeq"].(uint32)
 	if !ok {
 		t.Fatalf("DeletedNode FinalFields.PreviousTxnLgrSeq missing; want %d (pre-tx Original)", priorSeq)
 	}

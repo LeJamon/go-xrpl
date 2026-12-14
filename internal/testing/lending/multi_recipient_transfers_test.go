@@ -149,10 +149,10 @@ func requireFeeDrainRollback(t *testing.T, f *xrpLoanTransferFixture, result jtx
 	if account == nil {
 		t.Fatal("fee-drain metadata has no payer AccountRoot")
 	}
-	if got := account.PreviousFields["Balance"]; got != fmt.Sprint(f.env.Balance(f.borrower)+result.Fee) {
+	if got := account.PreviousFields()["Balance"]; got != fmt.Sprint(f.env.Balance(f.borrower)+result.Fee) {
 		t.Fatalf("metadata previous payer balance = %v, want %d", got, f.env.Balance(f.borrower)+result.Fee)
 	}
-	if got := account.FinalFields["Balance"]; got != fmt.Sprint(f.env.Balance(f.borrower)) {
+	if got := account.FinalFields()["Balance"]; got != fmt.Sprint(f.env.Balance(f.borrower)) {
 		t.Fatalf("metadata final payer balance = %v, want %d", got, f.env.Balance(f.borrower))
 	}
 	if ticket {
@@ -166,26 +166,26 @@ func requireFeeDrainRollback(t *testing.T, f *xrpLoanTransferFixture, result jtx
 		if len(deleted) != 1 {
 			t.Fatalf("deleted ticket metadata nodes = %d, want 1", len(deleted))
 		}
-		if got := deleted[0].FinalFields["TicketSequence"]; got != f.ticketSeq {
+		if got := deleted[0].FinalFields()["TicketSequence"]; got != f.ticketSeq {
 			t.Fatalf("deleted ticket sequence metadata = %v, want %d", got, f.ticketSeq)
 		}
 	} else {
 		if got := f.env.OwnerCount(f.borrower); got != f.ownerCount {
 			t.Fatalf("owner count after sequence LoanPay = %d, want unchanged %d", got, f.ownerCount)
 		}
-		if got := account.PreviousFields["Sequence"]; got != f.sequence {
+		if got := account.PreviousFields()["Sequence"]; got != f.sequence {
 			t.Fatalf("metadata previous payer sequence = %v, want %d", got, f.sequence)
 		}
-		if got := account.FinalFields["Sequence"]; got != f.sequence+1 {
+		if got := account.FinalFields()["Sequence"]; got != f.sequence+1 {
 			t.Fatalf("metadata final payer sequence = %v, want %d", got, f.sequence+1)
 		}
 	}
 
 	if ticket {
-		if got := account.PreviousFields["OwnerCount"]; got != f.ownerCount {
+		if got := account.PreviousFields()["OwnerCount"]; got != f.ownerCount {
 			t.Fatalf("metadata previous payer owner count = %v, want %d", got, f.ownerCount)
 		}
-		if got := account.FinalFields["OwnerCount"]; got != f.ownerCount-1 {
+		if got := account.FinalFields()["OwnerCount"]; got != f.ownerCount-1 {
 			t.Fatalf("metadata final payer owner count = %v, want %d", got, f.ownerCount-1)
 		}
 	}

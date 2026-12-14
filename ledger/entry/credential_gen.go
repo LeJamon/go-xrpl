@@ -616,126 +616,94 @@ func (c *Credential) decode(data []byte, legacy bool) error {
 	return nil
 }
 
-// emitAll writes every present default-meta field. skipDefault filters the
-// "zero" value for CreatedNode.NewFields to match rippled, which omits
-// defaulted fields from NewFields.
-func (c *Credential) emitAll(out map[string]any, skipDefault bool) {
-	if c.present&credentialBitSubject != 0 && !(skipDefault && c.Subject == "") {
-		out["Subject"] = c.Subject
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (c *Credential) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*Credential)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
 	}
-	if c.present&credentialBitIssuer != 0 && !(skipDefault && c.Issuer == "") {
-		out["Issuer"] = c.Issuer
+	var err error
+	if c.present&credentialBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&credentialBitFlags == 0 || c.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), c.Flags)
 	}
-	if c.present&credentialBitCredentialType != 0 && !(skipDefault && c.CredentialType == "") {
-		out["CredentialType"] = c.CredentialType
+	if c.present&credentialBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), c.PreviousTxnLgrSeq)
 	}
-	if c.present&credentialBitExpiration != 0 && !(skipDefault && c.Expiration == 0) {
-		out["Expiration"] = c.Expiration
+	if c.present&credentialBitExpiration != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.Expiration == 0)) &&
+		(section != MetaPreviousFields || other.present&credentialBitExpiration == 0 || c.Expiration != other.Expiration) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2A), c.Expiration)
 	}
-	if c.present&credentialBitURI != 0 && !(skipDefault && c.URI == "") {
-		out["URI"] = c.URI
+	if c.present&credentialBitIssuerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(c.IssuerNode))) &&
+		(section != MetaPreviousFields || other.present&credentialBitIssuerNode == 0 || c.IssuerNode != other.IssuerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x30, 0x1B), c.IssuerNode); err != nil {
+			return nil, err
+		}
 	}
-	if c.present&credentialBitIssuerNode != 0 && !(skipDefault && isZeroHexString(c.IssuerNode)) {
-		out["IssuerNode"] = c.IssuerNode
+	if c.present&credentialBitSubjectNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(c.SubjectNode))) &&
+		(section != MetaPreviousFields || other.present&credentialBitSubjectNode == 0 || c.SubjectNode != other.SubjectNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x30, 0x1C), c.SubjectNode); err != nil {
+			return nil, err
+		}
 	}
-	if c.present&credentialBitSubjectNode != 0 && !(skipDefault && isZeroHexString(c.SubjectNode)) {
-		out["SubjectNode"] = c.SubjectNode
+	if c.present&credentialBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), c.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
 	}
-	if c.present&credentialBitFlags != 0 && !(skipDefault && c.Flags == 0) {
-		out["Flags"] = c.Flags
+	if c.present&credentialBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(c.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&credentialBitLedgerIndex == 0 || c.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), c.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
 	}
-	if c.present&credentialBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(c.LedgerIndex)) {
-		out["LedgerIndex"] = c.LedgerIndex
+	if c.present&credentialBitURI != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.URI == "")) &&
+		(section != MetaPreviousFields || other.present&credentialBitURI == 0 || c.URI != other.URI) {
+		if dst, err = appendBlob(append(dst, 0x75), c.URI); err != nil {
+			return nil, err
+		}
 	}
-	if c.present&credentialBitSponsor != 0 && !(skipDefault && c.Sponsor == "") {
-		out["Sponsor"] = c.Sponsor
+	if c.present&credentialBitCredentialType != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.CredentialType == "")) &&
+		(section != MetaPreviousFields || other.present&credentialBitCredentialType == 0 || c.CredentialType != other.CredentialType) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x1F), c.CredentialType); err != nil {
+			return nil, err
+		}
 	}
+	if c.present&credentialBitIssuer != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.Issuer == "")) &&
+		(section != MetaPreviousFields || other.present&credentialBitIssuer == 0 || c.Issuer != other.Issuer) {
+		if dst, err = appendAccountID(append(dst, 0x84), c.Issuer); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&credentialBitSubject != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.Subject == "")) &&
+		(section != MetaPreviousFields || other.present&credentialBitSubject == 0 || c.Subject != other.Subject) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x18), c.Subject); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&credentialBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&credentialBitSponsor == 0 || c.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), c.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
 }
 
-// EmitNewFields emits fields for a CreatedNode (sMD_Create | sMD_Always),
-// filtering out default values to match rippled.
-func (c *Credential) EmitNewFields(out map[string]any) {
-	c.emitAll(out, true)
-}
-
-// EmitFinalFields emits fields for ModifiedNode.FinalFields (sMD_Always |
-// sMD_ChangeNew), no default-value filter.
-func (c *Credential) EmitFinalFields(out map[string]any) {
-	c.emitAll(out, false)
-}
-
-// EmitPreviousFields emits the original values of fields that changed
-// between prev and the receiver (sMD_ChangeOrig — MetaDefault only).
-func (c *Credential) EmitPreviousFields(prev Entry, out map[string]any) {
-	prv, ok := prev.(*Credential)
-	if !ok || prv == nil {
-		return
-	}
-	emitIfChangedString(out, "Subject", prv.Subject, c.Subject, prv.present&credentialBitSubject, c.present&credentialBitSubject)
-	emitIfChangedString(out, "Issuer", prv.Issuer, c.Issuer, prv.present&credentialBitIssuer, c.present&credentialBitIssuer)
-	emitIfChangedString(out, "CredentialType", prv.CredentialType, c.CredentialType, prv.present&credentialBitCredentialType, c.present&credentialBitCredentialType)
-	emitIfChangedUint32(out, "Expiration", prv.Expiration, c.Expiration, prv.present&credentialBitExpiration, c.present&credentialBitExpiration)
-	emitIfChangedString(out, "URI", prv.URI, c.URI, prv.present&credentialBitURI, c.present&credentialBitURI)
-	emitIfChangedString(out, "IssuerNode", prv.IssuerNode, c.IssuerNode, prv.present&credentialBitIssuerNode, c.present&credentialBitIssuerNode)
-	emitIfChangedString(out, "SubjectNode", prv.SubjectNode, c.SubjectNode, prv.present&credentialBitSubjectNode, c.present&credentialBitSubjectNode)
-	emitIfChangedUint32(out, "Flags", prv.Flags, c.Flags, prv.present&credentialBitFlags, c.present&credentialBitFlags)
-	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, c.LedgerIndex, prv.present&credentialBitLedgerIndex, c.present&credentialBitLedgerIndex)
-	emitIfChangedString(out, "Sponsor", prv.Sponsor, c.Sponsor, prv.present&credentialBitSponsor, c.present&credentialBitSponsor)
-}
-
-// EmitChangeOrigFields writes the names of every present field carrying
-// sMD_ChangeOrig (MetaDefault). The empty-PreviousFields heuristic uses
-// this to scope its orig-vs-cur presence comparison so MetaAlways fields
-// (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
-// level) cannot trip a spurious STI_NOTPRESENT emission.
-func (c *Credential) EmitChangeOrigFields(out map[string]any) {
-	if c.present&credentialBitSubject != 0 {
-		out["Subject"] = c.Subject
-	}
-	if c.present&credentialBitIssuer != 0 {
-		out["Issuer"] = c.Issuer
-	}
-	if c.present&credentialBitCredentialType != 0 {
-		out["CredentialType"] = c.CredentialType
-	}
-	if c.present&credentialBitExpiration != 0 {
-		out["Expiration"] = c.Expiration
-	}
-	if c.present&credentialBitURI != 0 {
-		out["URI"] = c.URI
-	}
-	if c.present&credentialBitIssuerNode != 0 {
-		out["IssuerNode"] = c.IssuerNode
-	}
-	if c.present&credentialBitSubjectNode != 0 {
-		out["SubjectNode"] = c.SubjectNode
-	}
-	if c.present&credentialBitFlags != 0 {
-		out["Flags"] = c.Flags
-	}
-	if c.present&credentialBitLedgerIndex != 0 {
-		out["LedgerIndex"] = c.LedgerIndex
-	}
-	if c.present&credentialBitSponsor != 0 {
-		out["Sponsor"] = c.Sponsor
-	}
-}
-
-// EmitDeleteFinalFields emits fields for DeletedNode.FinalFields
-// (sMD_Always | sMD_DeleteFinal), including PreviousTxn* which are
-// otherwise hidden.
-func (c *Credential) EmitDeleteFinalFields(out map[string]any) {
-	c.emitAll(out, false)
-	if c.present&credentialBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = c.PreviousTxnID
-	}
-	if c.present&credentialBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = c.PreviousTxnLgrSeq
-	}
-}
-
-func (c *Credential) EmitDeletePreviousFields(prev Entry, out map[string]any) {
-	c.EmitPreviousFields(prev, out)
+func (c *Credential) changeOrigPresent() uint64 {
+	return c.present & (credentialBitSubject | credentialBitIssuer | credentialBitCredentialType | credentialBitExpiration | credentialBitURI | credentialBitIssuerNode | credentialBitSubjectNode | credentialBitFlags | credentialBitLedgerIndex | credentialBitSponsor)
 }
 
 // PreviousTxn returns the threading values from the receiver. Empty id /

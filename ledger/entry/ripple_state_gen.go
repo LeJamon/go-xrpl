@@ -801,154 +801,116 @@ func (r *RippleState) decode(data []byte, legacy bool) error {
 	return nil
 }
 
-// emitAll writes every present default-meta field. skipDefault filters the
-// "zero" value for CreatedNode.NewFields to match rippled, which omits
-// defaulted fields from NewFields.
-func (r *RippleState) emitAll(out map[string]any, skipDefault bool) {
-	if r.present&ripplestateBitBalance != 0 && !(skipDefault && amountIsDefault(r.Balance)) {
-		out["Balance"] = r.Balance
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (r *RippleState) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*RippleState)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
 	}
-	if r.present&ripplestateBitLowLimit != 0 && !(skipDefault && amountIsDefault(r.LowLimit)) {
-		out["LowLimit"] = r.LowLimit
+	var err error
+	if r.present&ripplestateBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(r.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&ripplestateBitFlags == 0 || r.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), r.Flags)
 	}
-	if r.present&ripplestateBitHighLimit != 0 && !(skipDefault && amountIsDefault(r.HighLimit)) {
-		out["HighLimit"] = r.HighLimit
+	if r.present&ripplestateBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), r.PreviousTxnLgrSeq)
 	}
-	if r.present&ripplestateBitLowNode != 0 && !(skipDefault && isZeroHexString(r.LowNode)) {
-		out["LowNode"] = r.LowNode
+	if r.present&ripplestateBitHighQualityIn != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(r.HighQualityIn == 0)) &&
+		(section != MetaPreviousFields || other.present&ripplestateBitHighQualityIn == 0 || r.HighQualityIn != other.HighQualityIn) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x10), r.HighQualityIn)
 	}
-	if r.present&ripplestateBitLowQualityIn != 0 && !(skipDefault && r.LowQualityIn == 0) {
-		out["LowQualityIn"] = r.LowQualityIn
+	if r.present&ripplestateBitHighQualityOut != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(r.HighQualityOut == 0)) &&
+		(section != MetaPreviousFields || other.present&ripplestateBitHighQualityOut == 0 || r.HighQualityOut != other.HighQualityOut) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x11), r.HighQualityOut)
 	}
-	if r.present&ripplestateBitLowQualityOut != 0 && !(skipDefault && r.LowQualityOut == 0) {
-		out["LowQualityOut"] = r.LowQualityOut
+	if r.present&ripplestateBitLowQualityIn != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(r.LowQualityIn == 0)) &&
+		(section != MetaPreviousFields || other.present&ripplestateBitLowQualityIn == 0 || r.LowQualityIn != other.LowQualityIn) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x12), r.LowQualityIn)
 	}
-	if r.present&ripplestateBitHighNode != 0 && !(skipDefault && isZeroHexString(r.HighNode)) {
-		out["HighNode"] = r.HighNode
+	if r.present&ripplestateBitLowQualityOut != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(r.LowQualityOut == 0)) &&
+		(section != MetaPreviousFields || other.present&ripplestateBitLowQualityOut == 0 || r.LowQualityOut != other.LowQualityOut) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x13), r.LowQualityOut)
 	}
-	if r.present&ripplestateBitHighQualityIn != 0 && !(skipDefault && r.HighQualityIn == 0) {
-		out["HighQualityIn"] = r.HighQualityIn
+	if r.present&ripplestateBitLowNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(r.LowNode))) &&
+		(section != MetaPreviousFields || other.present&ripplestateBitLowNode == 0 || r.LowNode != other.LowNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x37), r.LowNode); err != nil {
+			return nil, err
+		}
 	}
-	if r.present&ripplestateBitHighQualityOut != 0 && !(skipDefault && r.HighQualityOut == 0) {
-		out["HighQualityOut"] = r.HighQualityOut
+	if r.present&ripplestateBitHighNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(r.HighNode))) &&
+		(section != MetaPreviousFields || other.present&ripplestateBitHighNode == 0 || r.HighNode != other.HighNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x38), r.HighNode); err != nil {
+			return nil, err
+		}
 	}
-	if r.present&ripplestateBitHighSponsor != 0 && !(skipDefault && r.HighSponsor == "") {
-		out["HighSponsor"] = r.HighSponsor
+	if r.present&ripplestateBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), r.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
 	}
-	if r.present&ripplestateBitLowSponsor != 0 && !(skipDefault && r.LowSponsor == "") {
-		out["LowSponsor"] = r.LowSponsor
+	if r.present&ripplestateBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(r.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&ripplestateBitLedgerIndex == 0 || r.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), r.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
 	}
-	if r.present&ripplestateBitFlags != 0 && !(skipDefault && r.Flags == 0) {
-		out["Flags"] = r.Flags
+	if r.present&ripplestateBitBalance != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(r.Balance))) &&
+		(section != MetaPreviousFields || other.present&ripplestateBitBalance == 0 || !equalAmount(r.Balance, other.Balance)) {
+		if dst, err = appendAmount(append(dst, 0x62), r.Balance); err != nil {
+			return nil, err
+		}
 	}
-	if r.present&ripplestateBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(r.LedgerIndex)) {
-		out["LedgerIndex"] = r.LedgerIndex
+	if r.present&ripplestateBitLowLimit != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(r.LowLimit))) &&
+		(section != MetaPreviousFields || other.present&ripplestateBitLowLimit == 0 || !equalAmount(r.LowLimit, other.LowLimit)) {
+		if dst, err = appendAmount(append(dst, 0x66), r.LowLimit); err != nil {
+			return nil, err
+		}
 	}
-	if r.present&ripplestateBitSponsor != 0 && !(skipDefault && r.Sponsor == "") {
-		out["Sponsor"] = r.Sponsor
+	if r.present&ripplestateBitHighLimit != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(r.HighLimit))) &&
+		(section != MetaPreviousFields || other.present&ripplestateBitHighLimit == 0 || !equalAmount(r.HighLimit, other.HighLimit)) {
+		if dst, err = appendAmount(append(dst, 0x67), r.HighLimit); err != nil {
+			return nil, err
+		}
 	}
+	if r.present&ripplestateBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(r.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&ripplestateBitSponsor == 0 || r.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), r.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if r.present&ripplestateBitHighSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(r.HighSponsor == "")) &&
+		(section != MetaPreviousFields || other.present&ripplestateBitHighSponsor == 0 || r.HighSponsor != other.HighSponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1C), r.HighSponsor); err != nil {
+			return nil, err
+		}
+	}
+	if r.present&ripplestateBitLowSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(r.LowSponsor == "")) &&
+		(section != MetaPreviousFields || other.present&ripplestateBitLowSponsor == 0 || r.LowSponsor != other.LowSponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1D), r.LowSponsor); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
 }
 
-// EmitNewFields emits fields for a CreatedNode (sMD_Create | sMD_Always),
-// filtering out default values to match rippled.
-func (r *RippleState) EmitNewFields(out map[string]any) {
-	r.emitAll(out, true)
-}
-
-// EmitFinalFields emits fields for ModifiedNode.FinalFields (sMD_Always |
-// sMD_ChangeNew), no default-value filter.
-func (r *RippleState) EmitFinalFields(out map[string]any) {
-	r.emitAll(out, false)
-}
-
-// EmitPreviousFields emits the original values of fields that changed
-// between prev and the receiver (sMD_ChangeOrig — MetaDefault only).
-func (r *RippleState) EmitPreviousFields(prev Entry, out map[string]any) {
-	prv, ok := prev.(*RippleState)
-	if !ok || prv == nil {
-		return
-	}
-	emitIfChangedAmount(out, "Balance", prv.Balance, r.Balance, prv.present&ripplestateBitBalance, r.present&ripplestateBitBalance)
-	emitIfChangedAmount(out, "LowLimit", prv.LowLimit, r.LowLimit, prv.present&ripplestateBitLowLimit, r.present&ripplestateBitLowLimit)
-	emitIfChangedAmount(out, "HighLimit", prv.HighLimit, r.HighLimit, prv.present&ripplestateBitHighLimit, r.present&ripplestateBitHighLimit)
-	emitIfChangedString(out, "LowNode", prv.LowNode, r.LowNode, prv.present&ripplestateBitLowNode, r.present&ripplestateBitLowNode)
-	emitIfChangedUint32(out, "LowQualityIn", prv.LowQualityIn, r.LowQualityIn, prv.present&ripplestateBitLowQualityIn, r.present&ripplestateBitLowQualityIn)
-	emitIfChangedUint32(out, "LowQualityOut", prv.LowQualityOut, r.LowQualityOut, prv.present&ripplestateBitLowQualityOut, r.present&ripplestateBitLowQualityOut)
-	emitIfChangedString(out, "HighNode", prv.HighNode, r.HighNode, prv.present&ripplestateBitHighNode, r.present&ripplestateBitHighNode)
-	emitIfChangedUint32(out, "HighQualityIn", prv.HighQualityIn, r.HighQualityIn, prv.present&ripplestateBitHighQualityIn, r.present&ripplestateBitHighQualityIn)
-	emitIfChangedUint32(out, "HighQualityOut", prv.HighQualityOut, r.HighQualityOut, prv.present&ripplestateBitHighQualityOut, r.present&ripplestateBitHighQualityOut)
-	emitIfChangedString(out, "HighSponsor", prv.HighSponsor, r.HighSponsor, prv.present&ripplestateBitHighSponsor, r.present&ripplestateBitHighSponsor)
-	emitIfChangedString(out, "LowSponsor", prv.LowSponsor, r.LowSponsor, prv.present&ripplestateBitLowSponsor, r.present&ripplestateBitLowSponsor)
-	emitIfChangedUint32(out, "Flags", prv.Flags, r.Flags, prv.present&ripplestateBitFlags, r.present&ripplestateBitFlags)
-	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, r.LedgerIndex, prv.present&ripplestateBitLedgerIndex, r.present&ripplestateBitLedgerIndex)
-	emitIfChangedString(out, "Sponsor", prv.Sponsor, r.Sponsor, prv.present&ripplestateBitSponsor, r.present&ripplestateBitSponsor)
-}
-
-// EmitChangeOrigFields writes the names of every present field carrying
-// sMD_ChangeOrig (MetaDefault). The empty-PreviousFields heuristic uses
-// this to scope its orig-vs-cur presence comparison so MetaAlways fields
-// (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
-// level) cannot trip a spurious STI_NOTPRESENT emission.
-func (r *RippleState) EmitChangeOrigFields(out map[string]any) {
-	if r.present&ripplestateBitBalance != 0 {
-		out["Balance"] = r.Balance
-	}
-	if r.present&ripplestateBitLowLimit != 0 {
-		out["LowLimit"] = r.LowLimit
-	}
-	if r.present&ripplestateBitHighLimit != 0 {
-		out["HighLimit"] = r.HighLimit
-	}
-	if r.present&ripplestateBitLowNode != 0 {
-		out["LowNode"] = r.LowNode
-	}
-	if r.present&ripplestateBitLowQualityIn != 0 {
-		out["LowQualityIn"] = r.LowQualityIn
-	}
-	if r.present&ripplestateBitLowQualityOut != 0 {
-		out["LowQualityOut"] = r.LowQualityOut
-	}
-	if r.present&ripplestateBitHighNode != 0 {
-		out["HighNode"] = r.HighNode
-	}
-	if r.present&ripplestateBitHighQualityIn != 0 {
-		out["HighQualityIn"] = r.HighQualityIn
-	}
-	if r.present&ripplestateBitHighQualityOut != 0 {
-		out["HighQualityOut"] = r.HighQualityOut
-	}
-	if r.present&ripplestateBitHighSponsor != 0 {
-		out["HighSponsor"] = r.HighSponsor
-	}
-	if r.present&ripplestateBitLowSponsor != 0 {
-		out["LowSponsor"] = r.LowSponsor
-	}
-	if r.present&ripplestateBitFlags != 0 {
-		out["Flags"] = r.Flags
-	}
-	if r.present&ripplestateBitLedgerIndex != 0 {
-		out["LedgerIndex"] = r.LedgerIndex
-	}
-	if r.present&ripplestateBitSponsor != 0 {
-		out["Sponsor"] = r.Sponsor
-	}
-}
-
-// EmitDeleteFinalFields emits fields for DeletedNode.FinalFields
-// (sMD_Always | sMD_DeleteFinal), including PreviousTxn* which are
-// otherwise hidden.
-func (r *RippleState) EmitDeleteFinalFields(out map[string]any) {
-	r.emitAll(out, false)
-	if r.present&ripplestateBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = r.PreviousTxnID
-	}
-	if r.present&ripplestateBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = r.PreviousTxnLgrSeq
-	}
-}
-
-func (r *RippleState) EmitDeletePreviousFields(prev Entry, out map[string]any) {
-	r.EmitPreviousFields(prev, out)
+func (r *RippleState) changeOrigPresent() uint64 {
+	return r.present & (ripplestateBitBalance | ripplestateBitLowLimit | ripplestateBitHighLimit | ripplestateBitLowNode | ripplestateBitLowQualityIn | ripplestateBitLowQualityOut | ripplestateBitHighNode | ripplestateBitHighQualityIn | ripplestateBitHighQualityOut | ripplestateBitHighSponsor | ripplestateBitLowSponsor | ripplestateBitFlags | ripplestateBitLedgerIndex | ripplestateBitSponsor)
 }
 
 // PreviousTxn returns the threading values from the receiver. Empty id /

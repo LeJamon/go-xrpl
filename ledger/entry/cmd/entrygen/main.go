@@ -134,10 +134,9 @@ type fieldRender struct {
 	XRPLType         string // XRPL type name (UInt32, Hash256, ...)
 	TypeCode         int    // XRPL type code
 	FieldCode        int    // XRPL field code
-	Meta             schema.Meta
 	Style            schema.Style
 	DeferredRequired bool
-	Comparer         string // "String" | "Uint32" | "Int" | "Amount" — selects emitIfChanged*
+	Comparer         string // value kind, selecting the change predicate
 	IsAmount         bool
 	IsHash           bool // hex-string default-value check
 	XRPOnly          bool
@@ -181,6 +180,9 @@ type writerRender struct {
 	Decimals       []decimalRender // base-ten UInt64 fields, parsed before any write
 	NeedsErr       bool
 	UsesBinary     bool
+	MetaWrites     []metaWriteRender
+	MetaNeedsErr   bool
+	ChangeOrigBits []string // presence bits of fields recorded in PreviousFields
 }
 
 type writeRender struct {
@@ -192,6 +194,18 @@ type writeRender struct {
 	Deferred   string // append expression for the default of an absent field
 	SizeExpr   string // encoded size when present; empty when not estimated
 	XAddress   string // X-address predicate; empty when the value is never a string
+}
+
+// metaWriteRender is one field of the metadata writer. Meta holds the field's
+// SField metadata flags; a section admits the field when they intersect.
+type metaWriteRender struct {
+	BitConst   string
+	ordinal    int32
+	Meta       string
+	Default    string // type-default predicate, filtering NewFields
+	Changed    string // receiver-differs-from-other predicate, filtering PreviousFields
+	Infallible string
+	Call       string
 }
 
 type decimalRender struct {
@@ -213,7 +227,6 @@ type decodeArm struct {
 	AllowRawMPT     bool // for decoded Amount fields that preserve raw MPT values
 	AllowRawOverCap bool // for decoded Amount fields that preserve raw XRP/MPT values
 	IsBaseTenUInt64 bool // UInt64 sMD_BaseTen field — decode as decimal not hex
-	Meta            schema.Meta
 }
 
 type innerFieldRender struct {
@@ -300,7 +313,6 @@ func generate(defs *definitions.Definitions, entry schema.Entry, outDir string) 
 		GoField:   "LedgerEntryType",
 		BitConst:  "",
 		GoType:    "int",
-		Meta:      schema.MetaNever,
 	}}
 
 	for _, f := range fields {
@@ -324,7 +336,6 @@ func generate(defs *definitions.Definitions, entry schema.Entry, outDir string) 
 				GoField:   f.Name,
 				BitConst:  "",
 				GoType:    "",
-				Meta:      schema.MetaNever,
 			}
 			if f.DecodeAlias != "" {
 				target := fieldsByName[f.DecodeAlias]
@@ -339,7 +350,6 @@ func generate(defs *definitions.Definitions, entry schema.Entry, outDir string) 
 				arm.AllowRawMPT = targetRender.AllowRawMPT
 				arm.AllowRawOverCap = targetRender.AllowRawOverCap
 				arm.IsBaseTenUInt64 = targetRender.IsBaseTenUInt64
-				arm.Meta = target.Meta
 				if arm.XRPLType == "Amount" && !arm.XRPOnly {
 					er.HasUnsupported = true
 				}
@@ -360,10 +370,6 @@ func generate(defs *definitions.Definitions, entry schema.Entry, outDir string) 
 		}
 		er.Fields = append(er.Fields, fr)
 
-		// Include even MetaNever fields in DecodeArms: the parser still has
-		// to consume their bytes, and the generator emits a discard-only arm
-		// for them so the fail-fast outer default doesn't trip on a field
-		// the spec already declared.
 		arm := decodeArm{
 			TypeCode:        int(fi.FieldHeader.TypeCode),
 			FieldCode:       int(fi.Nth),
@@ -376,7 +382,6 @@ func generate(defs *definitions.Definitions, entry schema.Entry, outDir string) 
 			AllowRawMPT:     fr.AllowRawMPT,
 			AllowRawOverCap: fr.AllowRawOverCap,
 			IsBaseTenUInt64: fr.IsBaseTenUInt64,
-			Meta:            f.Meta,
 		}
 		if arm.XRPLType == "Amount" && !arm.XRPOnly {
 			er.HasUnsupported = true
@@ -412,7 +417,6 @@ func makeFieldRender(f schema.Field, fi *definitions.FieldInstance, entryName, b
 		XRPLType:         fi.Type,
 		TypeCode:         int(fi.FieldHeader.TypeCode),
 		FieldCode:        int(fi.Nth),
-		Meta:             f.Meta,
 		Style:            f.Style,
 		DeferredRequired: f.DeferredRequired,
 		Clearable:        f.Style != schema.StyleRequired,
@@ -703,8 +707,35 @@ func buildWriter(defs *definitions.Definitions, er entryRender, fieldInstances m
 		}
 		w.NeedsErr = w.NeedsErr || wr.Call != "" || wr.decimal != nil
 		w.Writes = append(w.Writes, wr)
+		if fi.Meta&(definitions.MetaDefault|definitions.MetaAlways) != 0 {
+			mw := metaWriteRender{
+				BitConst:   fr.BitConst,
+				ordinal:    fi.Ordinal,
+				Meta:       fmt.Sprintf("0x%02X", uint8(fi.Meta&(definitions.MetaDefault|definitions.MetaAlways))),
+				Infallible: wr.Infallible,
+				Call:       wr.Call,
+			}
+			if fr.XRPOnly {
+				mw.Call = fmt.Sprintf("appendAmount(%s, %s)", withHeader, value)
+			}
+			if baseTen {
+				mw.Infallible, mw.Call = "", fmt.Sprintf("appendUInt64Decimal(%s, %q, %s)", withHeader, fr.Name, value)
+			}
+			if fi.Meta&(definitions.MetaCreate|definitions.MetaAlways) != 0 {
+				mw.Default = fr.DefaultExpr
+			}
+			if fi.Meta&definitions.MetaChangeOrig != 0 {
+				if mw.Changed, err = changedExprFor(fr, er.Receiver); err != nil {
+					return w, err
+				}
+				w.ChangeOrigBits = append(w.ChangeOrigBits, fr.BitConst)
+			}
+			w.MetaNeedsErr = w.MetaNeedsErr || mw.Call != ""
+			w.MetaWrites = append(w.MetaWrites, mw)
+		}
 	}
 	sort.SliceStable(w.Writes, func(i, j int) bool { return w.Writes[i].ordinal < w.Writes[j].ordinal })
+	sort.SliceStable(w.MetaWrites, func(i, j int) bool { return w.MetaWrites[i].ordinal < w.MetaWrites[j].ordinal })
 	for i := range w.Writes {
 		if d := w.Writes[i].decimal; d != nil {
 			d.Index = len(w.Decimals)
@@ -713,6 +744,25 @@ func buildWriter(defs *definitions.Definitions, er entryRender, fieldInstances m
 		}
 	}
 	return w, nil
+}
+
+// changedExprFor returns a predicate, over the receiver and other of the same
+// type, that is true when the field's value differs between them.
+func changedExprFor(fr fieldRender, receiver string) (string, error) {
+	a, b := receiver+"."+fr.GoField, "other."+fr.GoField
+	switch fr.Comparer {
+	case "String", "Uint32", "Int":
+		return a + " != " + b, nil
+	case "Amount":
+		return "!equalAmount(" + a + ", " + b + ")", nil
+	case "Deep":
+		return "!equalDeep(" + a + ", " + b + ")", nil
+	case "StringSlice":
+		return "!equalStringSlice(" + a + ", " + b + ")", nil
+	case "NFTokens":
+		return "!equalNFTokens(" + a + ", " + b + ")", nil
+	}
+	return "", fmt.Errorf("field %s: no change predicate for comparer %q", fr.Name, fr.Comparer)
 }
 
 func byteList(b []byte) string {
@@ -1392,7 +1442,7 @@ func ({{ .Receiver }} *{{ .StructName }}) decode(data []byte, legacy bool) error
 			switch fieldCode {
 {{- range $arm := $arms }}
 			case {{ $arm.FieldCode }}:
-{{- if and (eq $arm.Meta 3) (isZero $arm.BitConst) }}
+{{- if isZero $arm.BitConst }}
 				if _, err := sr.readUint64Raw(); err != nil {
 					return err
 				}
@@ -1533,7 +1583,7 @@ func ({{ .Receiver }} *{{ .StructName }}) decode(data []byte, legacy bool) error
 			switch fieldCode {
 {{- range $arm := $arms }}
 			case {{ $arm.FieldCode }}:
-{{- if and (eq $arm.Meta 3) (isZero $arm.BitConst) }}
+{{- if isZero $arm.BitConst }}
 {{- if eq $arm.GoField "LedgerEntryType" }}
 				if val != {{ $.EntryTypeCode }} {
 					return fmt.Errorf("ledgerfields: {{ $.Name }}: LedgerEntryType is %d, want {{ $.EntryTypeCode }}", val)
@@ -1575,73 +1625,35 @@ func ({{ .Receiver }} *{{ .StructName }}) decode(data []byte, legacy bool) error
 	return nil
 }
 
-// emitAll writes every present default-meta field. skipDefault filters the
-// "zero" value for CreatedNode.NewFields to match rippled, which omits
-// defaulted fields from NewFields.
-func ({{ .Receiver }} *{{ .StructName }}) emitAll(out map[string]any, skipDefault bool) {
-{{- range .Fields }}{{ if eq .Meta 0 }}
-	if {{ $.Receiver }}.present&{{ .BitConst }} != 0{{ if .DefaultExpr }} && !(skipDefault && {{ .DefaultExpr }}){{ end }} {
-		out[{{ printf "%q" .Name }}] = {{ .MapValue }}
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func ({{ .Receiver }} *{{ .StructName }}) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*{{ .StructName }})
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
 	}
-{{- end }}{{ end }}
-{{- range .Fields }}{{ if eq .Meta 1 }}
-	if {{ $.Receiver }}.present&{{ .BitConst }} != 0{{ if .DefaultExpr }} && !(skipDefault && {{ .DefaultExpr }}){{ end }} {
-		out[{{ printf "%q" .Name }}] = {{ .MapValue }}
+{{- if .Writer.MetaNeedsErr }}
+	var err error
+{{- end }}
+{{- range .Writer.MetaWrites }}
+	if {{ $.Receiver }}.present&{{ .BitConst }} != 0 && section&{{ .Meta }} != 0{{ if .Default }} &&
+		(section != MetaNewFields || !({{ .Default }})){{ end }}{{ if .Changed }} &&
+		(section != MetaPreviousFields || other.present&{{ .BitConst }} == 0 || {{ .Changed }}){{ end }} {
+{{- if .Infallible }}
+		dst = {{ .Infallible }}
+{{- else }}
+		if dst, err = {{ .Call }}; err != nil {
+			return nil, err
+		}
+{{- end }}
 	}
-{{- end }}{{ end }}
+{{- end }}
+	return dst, nil
 }
 
-// EmitNewFields emits fields for a CreatedNode (sMD_Create | sMD_Always),
-// filtering out default values to match rippled.
-func ({{ .Receiver }} *{{ .StructName }}) EmitNewFields(out map[string]any) {
-	{{ .Receiver }}.emitAll(out, true)
-}
-
-// EmitFinalFields emits fields for ModifiedNode.FinalFields (sMD_Always |
-// sMD_ChangeNew), no default-value filter.
-func ({{ .Receiver }} *{{ .StructName }}) EmitFinalFields(out map[string]any) {
-	{{ .Receiver }}.emitAll(out, false)
-}
-
-// EmitPreviousFields emits the original values of fields that changed
-// between prev and the receiver (sMD_ChangeOrig — MetaDefault only).
-func ({{ .Receiver }} *{{ .StructName }}) EmitPreviousFields(prev Entry, out map[string]any) {
-	prv, ok := prev.(*{{ .StructName }})
-	if !ok || prv == nil {
-		return
-	}
-{{- range .Fields }}{{ if eq .Meta 0 }}
-	emitIfChanged{{ .Comparer }}(out, {{ printf "%q" .Name }}, prv.{{ .GoField }}, {{ $.Receiver }}.{{ .GoField }}, prv.present&{{ .BitConst }}, {{ $.Receiver }}.present&{{ .BitConst }})
-{{- end }}{{ end }}
-}
-
-// EmitChangeOrigFields writes the names of every present field carrying
-// sMD_ChangeOrig (MetaDefault). The empty-PreviousFields heuristic uses
-// this to scope its orig-vs-cur presence comparison so MetaAlways fields
-// (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
-// level) cannot trip a spurious STI_NOTPRESENT emission.
-func ({{ .Receiver }} *{{ .StructName }}) EmitChangeOrigFields(out map[string]any) {
-{{- range .Fields }}{{ if eq .Meta 0 }}
-	if {{ $.Receiver }}.present&{{ .BitConst }} != 0 {
-		out[{{ printf "%q" .Name }}] = {{ .MapValue }}
-	}
-{{- end }}{{ end }}
-}
-
-// EmitDeleteFinalFields emits fields for DeletedNode.FinalFields
-// (sMD_Always | sMD_DeleteFinal), including PreviousTxn* which are
-// otherwise hidden.
-func ({{ .Receiver }} *{{ .StructName }}) EmitDeleteFinalFields(out map[string]any) {
-	{{ .Receiver }}.emitAll(out, false)
-{{- range .Fields }}{{ if eq .Meta 2 }}
-	if {{ $.Receiver }}.present&{{ .BitConst }} != 0 {
-		out[{{ printf "%q" .Name }}] = {{ .MapValue }}
-	}
-{{- end }}{{ end }}
-}
-
-func ({{ .Receiver }} *{{ .StructName }}) EmitDeletePreviousFields(prev Entry, out map[string]any) {
-	{{ .Receiver }}.EmitPreviousFields(prev, out)
+func ({{ .Receiver }} *{{ .StructName }}) changeOrigPresent() uint64 {
+	return {{ .Receiver }}.present & ({{ range $i, $b := .Writer.ChangeOrigBits }}{{ if $i }} | {{ end }}{{ $b }}{{ end }})
 }
 
 // PreviousTxn returns the threading values from the receiver. Empty id /

@@ -863,168 +863,126 @@ func (p *PayChannel) decode(data []byte, legacy bool) error {
 	return nil
 }
 
-// emitAll writes every present default-meta field. skipDefault filters the
-// "zero" value for CreatedNode.NewFields to match rippled, which omits
-// defaulted fields from NewFields.
-func (p *PayChannel) emitAll(out map[string]any, skipDefault bool) {
-	if p.present&paychannelBitAccount != 0 && !(skipDefault && p.Account == "") {
-		out["Account"] = p.Account
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (p *PayChannel) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*PayChannel)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
 	}
-	if p.present&paychannelBitDestination != 0 && !(skipDefault && p.Destination == "") {
-		out["Destination"] = p.Destination
+	var err error
+	if p.present&paychannelBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&paychannelBitFlags == 0 || p.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), p.Flags)
 	}
-	if p.present&paychannelBitSequence != 0 && !(skipDefault && p.Sequence == 0) {
-		out["Sequence"] = p.Sequence
+	if p.present&paychannelBitSourceTag != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.SourceTag == 0)) &&
+		(section != MetaPreviousFields || other.present&paychannelBitSourceTag == 0 || p.SourceTag != other.SourceTag) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x23), p.SourceTag)
 	}
-	if p.present&paychannelBitAmount != 0 && !(skipDefault && amountIsDefault(p.Amount)) {
-		out["Amount"] = p.Amount
+	if p.present&paychannelBitSequence != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.Sequence == 0)) &&
+		(section != MetaPreviousFields || other.present&paychannelBitSequence == 0 || p.Sequence != other.Sequence) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x24), p.Sequence)
 	}
-	if p.present&paychannelBitBalance != 0 && !(skipDefault && amountIsDefault(p.Balance)) {
-		out["Balance"] = p.Balance
+	if p.present&paychannelBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), p.PreviousTxnLgrSeq)
 	}
-	if p.present&paychannelBitPublicKey != 0 && !(skipDefault && p.PublicKey == "") {
-		out["PublicKey"] = p.PublicKey
+	if p.present&paychannelBitExpiration != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.Expiration == 0)) &&
+		(section != MetaPreviousFields || other.present&paychannelBitExpiration == 0 || p.Expiration != other.Expiration) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2A), p.Expiration)
 	}
-	if p.present&paychannelBitSettleDelay != 0 && !(skipDefault && p.SettleDelay == 0) {
-		out["SettleDelay"] = p.SettleDelay
+	if p.present&paychannelBitDestinationTag != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.DestinationTag == 0)) &&
+		(section != MetaPreviousFields || other.present&paychannelBitDestinationTag == 0 || p.DestinationTag != other.DestinationTag) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2E), p.DestinationTag)
 	}
-	if p.present&paychannelBitExpiration != 0 && !(skipDefault && p.Expiration == 0) {
-		out["Expiration"] = p.Expiration
+	if p.present&paychannelBitCancelAfter != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.CancelAfter == 0)) &&
+		(section != MetaPreviousFields || other.present&paychannelBitCancelAfter == 0 || p.CancelAfter != other.CancelAfter) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x24), p.CancelAfter)
 	}
-	if p.present&paychannelBitCancelAfter != 0 && !(skipDefault && p.CancelAfter == 0) {
-		out["CancelAfter"] = p.CancelAfter
+	if p.present&paychannelBitSettleDelay != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.SettleDelay == 0)) &&
+		(section != MetaPreviousFields || other.present&paychannelBitSettleDelay == 0 || p.SettleDelay != other.SettleDelay) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x27), p.SettleDelay)
 	}
-	if p.present&paychannelBitSourceTag != 0 && !(skipDefault && p.SourceTag == 0) {
-		out["SourceTag"] = p.SourceTag
+	if p.present&paychannelBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(p.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&paychannelBitOwnerNode == 0 || p.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), p.OwnerNode); err != nil {
+			return nil, err
+		}
 	}
-	if p.present&paychannelBitDestinationTag != 0 && !(skipDefault && p.DestinationTag == 0) {
-		out["DestinationTag"] = p.DestinationTag
+	if p.present&paychannelBitDestinationNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(p.DestinationNode))) &&
+		(section != MetaPreviousFields || other.present&paychannelBitDestinationNode == 0 || p.DestinationNode != other.DestinationNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x39), p.DestinationNode); err != nil {
+			return nil, err
+		}
 	}
-	if p.present&paychannelBitOwnerNode != 0 && !(skipDefault && isZeroHexString(p.OwnerNode)) {
-		out["OwnerNode"] = p.OwnerNode
+	if p.present&paychannelBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), p.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
 	}
-	if p.present&paychannelBitDestinationNode != 0 && !(skipDefault && isZeroHexString(p.DestinationNode)) {
-		out["DestinationNode"] = p.DestinationNode
+	if p.present&paychannelBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(p.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&paychannelBitLedgerIndex == 0 || p.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), p.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
 	}
-	if p.present&paychannelBitFlags != 0 && !(skipDefault && p.Flags == 0) {
-		out["Flags"] = p.Flags
+	if p.present&paychannelBitAmount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(p.Amount))) &&
+		(section != MetaPreviousFields || other.present&paychannelBitAmount == 0 || !equalAmount(p.Amount, other.Amount)) {
+		if dst, err = appendAmount(append(dst, 0x61), p.Amount); err != nil {
+			return nil, err
+		}
 	}
-	if p.present&paychannelBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(p.LedgerIndex)) {
-		out["LedgerIndex"] = p.LedgerIndex
+	if p.present&paychannelBitBalance != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(p.Balance))) &&
+		(section != MetaPreviousFields || other.present&paychannelBitBalance == 0 || !equalAmount(p.Balance, other.Balance)) {
+		if dst, err = appendAmount(append(dst, 0x62), p.Balance); err != nil {
+			return nil, err
+		}
 	}
-	if p.present&paychannelBitSponsor != 0 && !(skipDefault && p.Sponsor == "") {
-		out["Sponsor"] = p.Sponsor
+	if p.present&paychannelBitPublicKey != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.PublicKey == "")) &&
+		(section != MetaPreviousFields || other.present&paychannelBitPublicKey == 0 || p.PublicKey != other.PublicKey) {
+		if dst, err = appendBlob(append(dst, 0x71), p.PublicKey); err != nil {
+			return nil, err
+		}
 	}
+	if p.present&paychannelBitAccount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.Account == "")) &&
+		(section != MetaPreviousFields || other.present&paychannelBitAccount == 0 || p.Account != other.Account) {
+		if dst, err = appendAccountID(append(dst, 0x81), p.Account); err != nil {
+			return nil, err
+		}
+	}
+	if p.present&paychannelBitDestination != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.Destination == "")) &&
+		(section != MetaPreviousFields || other.present&paychannelBitDestination == 0 || p.Destination != other.Destination) {
+		if dst, err = appendAccountID(append(dst, 0x83), p.Destination); err != nil {
+			return nil, err
+		}
+	}
+	if p.present&paychannelBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(p.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&paychannelBitSponsor == 0 || p.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), p.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
 }
 
-// EmitNewFields emits fields for a CreatedNode (sMD_Create | sMD_Always),
-// filtering out default values to match rippled.
-func (p *PayChannel) EmitNewFields(out map[string]any) {
-	p.emitAll(out, true)
-}
-
-// EmitFinalFields emits fields for ModifiedNode.FinalFields (sMD_Always |
-// sMD_ChangeNew), no default-value filter.
-func (p *PayChannel) EmitFinalFields(out map[string]any) {
-	p.emitAll(out, false)
-}
-
-// EmitPreviousFields emits the original values of fields that changed
-// between prev and the receiver (sMD_ChangeOrig — MetaDefault only).
-func (p *PayChannel) EmitPreviousFields(prev Entry, out map[string]any) {
-	prv, ok := prev.(*PayChannel)
-	if !ok || prv == nil {
-		return
-	}
-	emitIfChangedString(out, "Account", prv.Account, p.Account, prv.present&paychannelBitAccount, p.present&paychannelBitAccount)
-	emitIfChangedString(out, "Destination", prv.Destination, p.Destination, prv.present&paychannelBitDestination, p.present&paychannelBitDestination)
-	emitIfChangedUint32(out, "Sequence", prv.Sequence, p.Sequence, prv.present&paychannelBitSequence, p.present&paychannelBitSequence)
-	emitIfChangedAmount(out, "Amount", prv.Amount, p.Amount, prv.present&paychannelBitAmount, p.present&paychannelBitAmount)
-	emitIfChangedAmount(out, "Balance", prv.Balance, p.Balance, prv.present&paychannelBitBalance, p.present&paychannelBitBalance)
-	emitIfChangedString(out, "PublicKey", prv.PublicKey, p.PublicKey, prv.present&paychannelBitPublicKey, p.present&paychannelBitPublicKey)
-	emitIfChangedUint32(out, "SettleDelay", prv.SettleDelay, p.SettleDelay, prv.present&paychannelBitSettleDelay, p.present&paychannelBitSettleDelay)
-	emitIfChangedUint32(out, "Expiration", prv.Expiration, p.Expiration, prv.present&paychannelBitExpiration, p.present&paychannelBitExpiration)
-	emitIfChangedUint32(out, "CancelAfter", prv.CancelAfter, p.CancelAfter, prv.present&paychannelBitCancelAfter, p.present&paychannelBitCancelAfter)
-	emitIfChangedUint32(out, "SourceTag", prv.SourceTag, p.SourceTag, prv.present&paychannelBitSourceTag, p.present&paychannelBitSourceTag)
-	emitIfChangedUint32(out, "DestinationTag", prv.DestinationTag, p.DestinationTag, prv.present&paychannelBitDestinationTag, p.present&paychannelBitDestinationTag)
-	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, p.OwnerNode, prv.present&paychannelBitOwnerNode, p.present&paychannelBitOwnerNode)
-	emitIfChangedString(out, "DestinationNode", prv.DestinationNode, p.DestinationNode, prv.present&paychannelBitDestinationNode, p.present&paychannelBitDestinationNode)
-	emitIfChangedUint32(out, "Flags", prv.Flags, p.Flags, prv.present&paychannelBitFlags, p.present&paychannelBitFlags)
-	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, p.LedgerIndex, prv.present&paychannelBitLedgerIndex, p.present&paychannelBitLedgerIndex)
-	emitIfChangedString(out, "Sponsor", prv.Sponsor, p.Sponsor, prv.present&paychannelBitSponsor, p.present&paychannelBitSponsor)
-}
-
-// EmitChangeOrigFields writes the names of every present field carrying
-// sMD_ChangeOrig (MetaDefault). The empty-PreviousFields heuristic uses
-// this to scope its orig-vs-cur presence comparison so MetaAlways fields
-// (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
-// level) cannot trip a spurious STI_NOTPRESENT emission.
-func (p *PayChannel) EmitChangeOrigFields(out map[string]any) {
-	if p.present&paychannelBitAccount != 0 {
-		out["Account"] = p.Account
-	}
-	if p.present&paychannelBitDestination != 0 {
-		out["Destination"] = p.Destination
-	}
-	if p.present&paychannelBitSequence != 0 {
-		out["Sequence"] = p.Sequence
-	}
-	if p.present&paychannelBitAmount != 0 {
-		out["Amount"] = p.Amount
-	}
-	if p.present&paychannelBitBalance != 0 {
-		out["Balance"] = p.Balance
-	}
-	if p.present&paychannelBitPublicKey != 0 {
-		out["PublicKey"] = p.PublicKey
-	}
-	if p.present&paychannelBitSettleDelay != 0 {
-		out["SettleDelay"] = p.SettleDelay
-	}
-	if p.present&paychannelBitExpiration != 0 {
-		out["Expiration"] = p.Expiration
-	}
-	if p.present&paychannelBitCancelAfter != 0 {
-		out["CancelAfter"] = p.CancelAfter
-	}
-	if p.present&paychannelBitSourceTag != 0 {
-		out["SourceTag"] = p.SourceTag
-	}
-	if p.present&paychannelBitDestinationTag != 0 {
-		out["DestinationTag"] = p.DestinationTag
-	}
-	if p.present&paychannelBitOwnerNode != 0 {
-		out["OwnerNode"] = p.OwnerNode
-	}
-	if p.present&paychannelBitDestinationNode != 0 {
-		out["DestinationNode"] = p.DestinationNode
-	}
-	if p.present&paychannelBitFlags != 0 {
-		out["Flags"] = p.Flags
-	}
-	if p.present&paychannelBitLedgerIndex != 0 {
-		out["LedgerIndex"] = p.LedgerIndex
-	}
-	if p.present&paychannelBitSponsor != 0 {
-		out["Sponsor"] = p.Sponsor
-	}
-}
-
-// EmitDeleteFinalFields emits fields for DeletedNode.FinalFields
-// (sMD_Always | sMD_DeleteFinal), including PreviousTxn* which are
-// otherwise hidden.
-func (p *PayChannel) EmitDeleteFinalFields(out map[string]any) {
-	p.emitAll(out, false)
-	if p.present&paychannelBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = p.PreviousTxnID
-	}
-	if p.present&paychannelBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = p.PreviousTxnLgrSeq
-	}
-}
-
-func (p *PayChannel) EmitDeletePreviousFields(prev Entry, out map[string]any) {
-	p.EmitPreviousFields(prev, out)
+func (p *PayChannel) changeOrigPresent() uint64 {
+	return p.present & (paychannelBitAccount | paychannelBitDestination | paychannelBitSequence | paychannelBitAmount | paychannelBitBalance | paychannelBitPublicKey | paychannelBitSettleDelay | paychannelBitExpiration | paychannelBitCancelAfter | paychannelBitSourceTag | paychannelBitDestinationTag | paychannelBitOwnerNode | paychannelBitDestinationNode | paychannelBitFlags | paychannelBitLedgerIndex | paychannelBitSponsor)
 }
 
 // PreviousTxn returns the threading values from the receiver. Empty id /

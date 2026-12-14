@@ -173,11 +173,11 @@ func TestVaultSharePaymentRejectsFrozenReferenceHolding(t *testing.T) {
 	require.Equal(t, map[string]any{
 		"Balance":  strconv.FormatUint(ownerXRP, 10),
 		"Sequence": ownerSequence,
-	}, accountNode.PreviousFields)
-	require.Equal(t, owner.Address, accountNode.FinalFields["Account"])
-	require.Equal(t, strconv.FormatUint(ownerXRP-env.BaseFee(), 10), accountNode.FinalFields["Balance"])
-	require.Equal(t, ownerSequence+1, accountNode.FinalFields["Sequence"])
-	require.Equal(t, ownerCount, accountNode.FinalFields["OwnerCount"])
+	}, accountNode.PreviousFields())
+	require.Equal(t, owner.Address, accountNode.FinalFields()["Account"])
+	require.Equal(t, strconv.FormatUint(ownerXRP-env.BaseFee(), 10), accountNode.FinalFields()["Balance"])
+	require.Equal(t, ownerSequence+1, accountNode.FinalFields()["Sequence"])
+	require.Equal(t, ownerCount, accountNode.FinalFields()["OwnerCount"])
 
 	require.Equal(t, ownerXRP-env.BaseFee(), env.Balance(owner))
 	require.Equal(t, ownerSequence+1, env.Seq(owner))

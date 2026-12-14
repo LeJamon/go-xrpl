@@ -736,147 +736,109 @@ func (c *Check) decode(data []byte, legacy bool) error {
 	return nil
 }
 
-// emitAll writes every present default-meta field. skipDefault filters the
-// "zero" value for CreatedNode.NewFields to match rippled, which omits
-// defaulted fields from NewFields.
-func (c *Check) emitAll(out map[string]any, skipDefault bool) {
-	if c.present&checkBitAccount != 0 && !(skipDefault && c.Account == "") {
-		out["Account"] = c.Account
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (c *Check) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*Check)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
 	}
-	if c.present&checkBitDestination != 0 && !(skipDefault && c.Destination == "") {
-		out["Destination"] = c.Destination
+	var err error
+	if c.present&checkBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&checkBitFlags == 0 || c.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), c.Flags)
 	}
-	if c.present&checkBitSendMax != 0 && !(skipDefault && amountIsDefault(c.SendMax)) {
-		out["SendMax"] = c.SendMax
+	if c.present&checkBitSourceTag != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.SourceTag == 0)) &&
+		(section != MetaPreviousFields || other.present&checkBitSourceTag == 0 || c.SourceTag != other.SourceTag) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x23), c.SourceTag)
 	}
-	if c.present&checkBitSequence != 0 && !(skipDefault && c.Sequence == 0) {
-		out["Sequence"] = c.Sequence
+	if c.present&checkBitSequence != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.Sequence == 0)) &&
+		(section != MetaPreviousFields || other.present&checkBitSequence == 0 || c.Sequence != other.Sequence) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x24), c.Sequence)
 	}
-	if c.present&checkBitOwnerNode != 0 && !(skipDefault && isZeroHexString(c.OwnerNode)) {
-		out["OwnerNode"] = c.OwnerNode
+	if c.present&checkBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), c.PreviousTxnLgrSeq)
 	}
-	if c.present&checkBitDestinationNode != 0 && !(skipDefault && isZeroHexString(c.DestinationNode)) {
-		out["DestinationNode"] = c.DestinationNode
+	if c.present&checkBitExpiration != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.Expiration == 0)) &&
+		(section != MetaPreviousFields || other.present&checkBitExpiration == 0 || c.Expiration != other.Expiration) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2A), c.Expiration)
 	}
-	if c.present&checkBitExpiration != 0 && !(skipDefault && c.Expiration == 0) {
-		out["Expiration"] = c.Expiration
+	if c.present&checkBitDestinationTag != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.DestinationTag == 0)) &&
+		(section != MetaPreviousFields || other.present&checkBitDestinationTag == 0 || c.DestinationTag != other.DestinationTag) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x2E), c.DestinationTag)
 	}
-	if c.present&checkBitInvoiceID != 0 && !(skipDefault && isZeroHexString(c.InvoiceID)) {
-		out["InvoiceID"] = c.InvoiceID
+	if c.present&checkBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(c.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&checkBitOwnerNode == 0 || c.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), c.OwnerNode); err != nil {
+			return nil, err
+		}
 	}
-	if c.present&checkBitSourceTag != 0 && !(skipDefault && c.SourceTag == 0) {
-		out["SourceTag"] = c.SourceTag
+	if c.present&checkBitDestinationNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(c.DestinationNode))) &&
+		(section != MetaPreviousFields || other.present&checkBitDestinationNode == 0 || c.DestinationNode != other.DestinationNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x39), c.DestinationNode); err != nil {
+			return nil, err
+		}
 	}
-	if c.present&checkBitDestinationTag != 0 && !(skipDefault && c.DestinationTag == 0) {
-		out["DestinationTag"] = c.DestinationTag
+	if c.present&checkBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), c.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
 	}
-	if c.present&checkBitFlags != 0 && !(skipDefault && c.Flags == 0) {
-		out["Flags"] = c.Flags
+	if c.present&checkBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(c.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&checkBitLedgerIndex == 0 || c.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), c.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
 	}
-	if c.present&checkBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(c.LedgerIndex)) {
-		out["LedgerIndex"] = c.LedgerIndex
+	if c.present&checkBitInvoiceID != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(c.InvoiceID))) &&
+		(section != MetaPreviousFields || other.present&checkBitInvoiceID == 0 || c.InvoiceID != other.InvoiceID) {
+		if dst, err = appendHash(append(dst, 0x50, 0x11), c.InvoiceID, 32); err != nil {
+			return nil, err
+		}
 	}
-	if c.present&checkBitSponsor != 0 && !(skipDefault && c.Sponsor == "") {
-		out["Sponsor"] = c.Sponsor
+	if c.present&checkBitSendMax != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(c.SendMax))) &&
+		(section != MetaPreviousFields || other.present&checkBitSendMax == 0 || !equalAmount(c.SendMax, other.SendMax)) {
+		if dst, err = appendAmount(append(dst, 0x69), c.SendMax); err != nil {
+			return nil, err
+		}
 	}
+	if c.present&checkBitAccount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.Account == "")) &&
+		(section != MetaPreviousFields || other.present&checkBitAccount == 0 || c.Account != other.Account) {
+		if dst, err = appendAccountID(append(dst, 0x81), c.Account); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&checkBitDestination != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.Destination == "")) &&
+		(section != MetaPreviousFields || other.present&checkBitDestination == 0 || c.Destination != other.Destination) {
+		if dst, err = appendAccountID(append(dst, 0x83), c.Destination); err != nil {
+			return nil, err
+		}
+	}
+	if c.present&checkBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(c.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&checkBitSponsor == 0 || c.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), c.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
 }
 
-// EmitNewFields emits fields for a CreatedNode (sMD_Create | sMD_Always),
-// filtering out default values to match rippled.
-func (c *Check) EmitNewFields(out map[string]any) {
-	c.emitAll(out, true)
-}
-
-// EmitFinalFields emits fields for ModifiedNode.FinalFields (sMD_Always |
-// sMD_ChangeNew), no default-value filter.
-func (c *Check) EmitFinalFields(out map[string]any) {
-	c.emitAll(out, false)
-}
-
-// EmitPreviousFields emits the original values of fields that changed
-// between prev and the receiver (sMD_ChangeOrig — MetaDefault only).
-func (c *Check) EmitPreviousFields(prev Entry, out map[string]any) {
-	prv, ok := prev.(*Check)
-	if !ok || prv == nil {
-		return
-	}
-	emitIfChangedString(out, "Account", prv.Account, c.Account, prv.present&checkBitAccount, c.present&checkBitAccount)
-	emitIfChangedString(out, "Destination", prv.Destination, c.Destination, prv.present&checkBitDestination, c.present&checkBitDestination)
-	emitIfChangedAmount(out, "SendMax", prv.SendMax, c.SendMax, prv.present&checkBitSendMax, c.present&checkBitSendMax)
-	emitIfChangedUint32(out, "Sequence", prv.Sequence, c.Sequence, prv.present&checkBitSequence, c.present&checkBitSequence)
-	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, c.OwnerNode, prv.present&checkBitOwnerNode, c.present&checkBitOwnerNode)
-	emitIfChangedString(out, "DestinationNode", prv.DestinationNode, c.DestinationNode, prv.present&checkBitDestinationNode, c.present&checkBitDestinationNode)
-	emitIfChangedUint32(out, "Expiration", prv.Expiration, c.Expiration, prv.present&checkBitExpiration, c.present&checkBitExpiration)
-	emitIfChangedString(out, "InvoiceID", prv.InvoiceID, c.InvoiceID, prv.present&checkBitInvoiceID, c.present&checkBitInvoiceID)
-	emitIfChangedUint32(out, "SourceTag", prv.SourceTag, c.SourceTag, prv.present&checkBitSourceTag, c.present&checkBitSourceTag)
-	emitIfChangedUint32(out, "DestinationTag", prv.DestinationTag, c.DestinationTag, prv.present&checkBitDestinationTag, c.present&checkBitDestinationTag)
-	emitIfChangedUint32(out, "Flags", prv.Flags, c.Flags, prv.present&checkBitFlags, c.present&checkBitFlags)
-	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, c.LedgerIndex, prv.present&checkBitLedgerIndex, c.present&checkBitLedgerIndex)
-	emitIfChangedString(out, "Sponsor", prv.Sponsor, c.Sponsor, prv.present&checkBitSponsor, c.present&checkBitSponsor)
-}
-
-// EmitChangeOrigFields writes the names of every present field carrying
-// sMD_ChangeOrig (MetaDefault). The empty-PreviousFields heuristic uses
-// this to scope its orig-vs-cur presence comparison so MetaAlways fields
-// (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
-// level) cannot trip a spurious STI_NOTPRESENT emission.
-func (c *Check) EmitChangeOrigFields(out map[string]any) {
-	if c.present&checkBitAccount != 0 {
-		out["Account"] = c.Account
-	}
-	if c.present&checkBitDestination != 0 {
-		out["Destination"] = c.Destination
-	}
-	if c.present&checkBitSendMax != 0 {
-		out["SendMax"] = c.SendMax
-	}
-	if c.present&checkBitSequence != 0 {
-		out["Sequence"] = c.Sequence
-	}
-	if c.present&checkBitOwnerNode != 0 {
-		out["OwnerNode"] = c.OwnerNode
-	}
-	if c.present&checkBitDestinationNode != 0 {
-		out["DestinationNode"] = c.DestinationNode
-	}
-	if c.present&checkBitExpiration != 0 {
-		out["Expiration"] = c.Expiration
-	}
-	if c.present&checkBitInvoiceID != 0 {
-		out["InvoiceID"] = c.InvoiceID
-	}
-	if c.present&checkBitSourceTag != 0 {
-		out["SourceTag"] = c.SourceTag
-	}
-	if c.present&checkBitDestinationTag != 0 {
-		out["DestinationTag"] = c.DestinationTag
-	}
-	if c.present&checkBitFlags != 0 {
-		out["Flags"] = c.Flags
-	}
-	if c.present&checkBitLedgerIndex != 0 {
-		out["LedgerIndex"] = c.LedgerIndex
-	}
-	if c.present&checkBitSponsor != 0 {
-		out["Sponsor"] = c.Sponsor
-	}
-}
-
-// EmitDeleteFinalFields emits fields for DeletedNode.FinalFields
-// (sMD_Always | sMD_DeleteFinal), including PreviousTxn* which are
-// otherwise hidden.
-func (c *Check) EmitDeleteFinalFields(out map[string]any) {
-	c.emitAll(out, false)
-	if c.present&checkBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = c.PreviousTxnID
-	}
-	if c.present&checkBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = c.PreviousTxnLgrSeq
-	}
-}
-
-func (c *Check) EmitDeletePreviousFields(prev Entry, out map[string]any) {
-	c.EmitPreviousFields(prev, out)
+func (c *Check) changeOrigPresent() uint64 {
+	return c.present & (checkBitAccount | checkBitDestination | checkBitSendMax | checkBitSequence | checkBitOwnerNode | checkBitDestinationNode | checkBitExpiration | checkBitInvoiceID | checkBitSourceTag | checkBitDestinationTag | checkBitFlags | checkBitLedgerIndex | checkBitSponsor)
 }
 
 // PreviousTxn returns the threading values from the receiver. Empty id /

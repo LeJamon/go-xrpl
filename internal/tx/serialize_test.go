@@ -10,6 +10,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
+	"github.com/LeJamon/go-xrpl/internal/testing/metatest"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 )
 
@@ -52,14 +53,9 @@ func TestCreateTxWithMetaBlob_TrustedMetadataOverJSONLimit(t *testing.T) {
 
 	nodes := make([]AffectedNode, affectedNodes)
 	for i := range nodes {
-		nodes[i] = AffectedNode{
-			NodeType:        "DeletedNode",
-			LedgerEntryType: "NFTokenOffer",
-			LedgerIndex:     fmt.Sprintf("%064X", i+1),
-		}
+		nodes[i] = metatest.Node(t, "DeletedNode", "NFTokenOffer", fmt.Sprintf("%064X", i+1), nil)
 		if i >= deletedNodes {
-			nodes[i].NodeType = "ModifiedNode"
-			nodes[i].LedgerEntryType = "AccountRoot"
+			nodes[i] = metatest.Node(t, "ModifiedNode", "AccountRoot", fmt.Sprintf("%064X", i+1), nil)
 		}
 	}
 
@@ -142,13 +138,11 @@ func TestMetadataRoundTripsLegacyCheckSendMax(t *testing.T) {
 	meta := &Metadata{
 		TransactionResult: ter.TesSUCCESS,
 		TransactionIndex:  7,
-		AffectedNodes: []AffectedNode{{
-			NodeType: "CreatedNode", LedgerEntryType: "Check", LedgerIndex: fmt.Sprintf("%064X", 1),
-			NewFields: map[string]any{"SendMax": map[string]any{
+		AffectedNodes: []AffectedNode{metatest.Node(t, "CreatedNode", "Check", fmt.Sprintf("%064X", 1),
+			map[string]any{"NewFields": map[string]any{"SendMax": map[string]any{
 				"mpt_issuance_id": "1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF",
 				"value":           binarytypes.RawMPTValue{Magnitude: math.MaxUint64},
-			}},
-		}},
+			}}})},
 	}
 	wire, err := SerializeMetadata(meta)
 	if err != nil {

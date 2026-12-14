@@ -39,15 +39,15 @@ func TestSponsorshipMetadataFields(t *testing.T) {
 	}
 
 	for _, test := range []struct {
-		name string
-		emit func(map[string]any)
-		want map[string]any
+		name    string
+		section MetaSection
+		want    map[string]any
 	}{
-		{name: "new", emit: entry.EmitNewFields, want: wantFields},
-		{name: "final", emit: entry.EmitFinalFields, want: wantFields},
+		{name: "new", section: MetaNewFields, want: wantFields},
+		{name: "final", section: MetaFinalFields, want: wantFields},
 		{
-			name: "delete final",
-			emit: entry.EmitDeleteFinalFields,
+			name:    "delete final",
+			section: MetaDeletedFinalFields,
 			want: func() map[string]any {
 				fields := make(map[string]any, len(wantFields)+2)
 				for name, value := range wantFields {
@@ -60,9 +60,7 @@ func TestSponsorshipMetadataFields(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got := make(map[string]any)
-			test.emit(got)
-			if !reflect.DeepEqual(got, test.want) {
+			if got := metaFields(t, entry, test.section, nil); !reflect.DeepEqual(got, test.want) {
 				t.Fatalf("metadata = %#v, want %#v", got, test.want)
 			}
 		})
@@ -71,8 +69,7 @@ func TestSponsorshipMetadataFields(t *testing.T) {
 	current := *entry
 	current.SetFeeAmount("900")
 	current.SetSponsor(fxIssuer)
-	previous := make(map[string]any)
-	current.EmitPreviousFields(entry, previous)
+	previous := metaFields(t, entry, MetaPreviousFields, &current)
 	wantPrevious := map[string]any{"FeeAmount": "1000", "Sponsor": fxAccount}
 	if !reflect.DeepEqual(previous, wantPrevious) {
 		t.Fatalf("PreviousFields = %#v, want %#v", previous, wantPrevious)
@@ -101,8 +98,7 @@ func TestSponsorAccountAndTrustLineFieldsEmitPreviousMetadata(t *testing.T) {
 	accountBefore.SetSponsoredOwnerCount(1)
 	accountAfter := *accountBefore
 	accountAfter.SetSponsoredOwnerCount(2)
-	accountPrevious := make(map[string]any)
-	accountAfter.EmitPreviousFields(accountBefore, accountPrevious)
+	accountPrevious := metaFields(t, accountBefore, MetaPreviousFields, &accountAfter)
 	if want := map[string]any{"SponsoredOwnerCount": uint32(1)}; !reflect.DeepEqual(accountPrevious, want) {
 		t.Fatalf("AccountRoot PreviousFields = %#v, want %#v", accountPrevious, want)
 	}
@@ -111,8 +107,7 @@ func TestSponsorAccountAndTrustLineFieldsEmitPreviousMetadata(t *testing.T) {
 	lineBefore.SetHighSponsor(fxAccount)
 	lineAfter := *lineBefore
 	lineAfter.SetHighSponsor(fxIssuer)
-	linePrevious := make(map[string]any)
-	lineAfter.EmitPreviousFields(lineBefore, linePrevious)
+	linePrevious := metaFields(t, lineBefore, MetaPreviousFields, &lineAfter)
 	if want := map[string]any{"HighSponsor": fxAccount}; !reflect.DeepEqual(linePrevious, want) {
 		t.Fatalf("RippleState PreviousFields = %#v, want %#v", linePrevious, want)
 	}

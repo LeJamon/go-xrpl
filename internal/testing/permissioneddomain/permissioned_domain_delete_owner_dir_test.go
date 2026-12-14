@@ -71,10 +71,10 @@ func TestPermissionedDomainDeleteKeepsEmptyOwnerDirectory(t *testing.T) {
 	dirNode := metadata.FindNode(deleteResult.Metadata, "ModifiedNode", "DirectoryNode")
 	require.NotNil(t, dirNode)
 	require.Equal(t, strings.ToUpper(hex.EncodeToString(ownerDirKey.Key[:])), dirNode.LedgerIndex)
-	require.Equal(t, strings.ToUpper(hex.EncodeToString(createHash[:])), dirNode.PreviousTxnID)
-	require.Equal(t, createLedgerSeq, dirNode.PreviousTxnLgrSeq)
-	require.NotContains(t, dirNode.FinalFields, "Indexes")
-	require.NotContains(t, dirNode.PreviousFields, "Indexes")
+	require.Equal(t, strings.ToUpper(hex.EncodeToString(createHash[:])), dirNode.PreviousTxnID())
+	require.Equal(t, createLedgerSeq, dirNode.PreviousTxnLgrSeq())
+	require.NotContains(t, dirNode.FinalFields(), "Indexes")
+	require.NotContains(t, dirNode.PreviousFields(), "Indexes")
 	require.Nil(t, metadata.FindNode(deleteResult.Metadata, "DeletedNode", "DirectoryNode"))
 }
 

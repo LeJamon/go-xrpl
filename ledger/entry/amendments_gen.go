@@ -437,91 +437,61 @@ func (a *Amendments) decode(data []byte, legacy bool) error {
 	return nil
 }
 
-// emitAll writes every present default-meta field. skipDefault filters the
-// "zero" value for CreatedNode.NewFields to match rippled, which omits
-// defaulted fields from NewFields.
-func (a *Amendments) emitAll(out map[string]any, skipDefault bool) {
-	if a.present&amendmentsBitFlags != 0 && !(skipDefault && a.Flags == 0) {
-		out["Flags"] = a.Flags
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (a *Amendments) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*Amendments)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
 	}
-	if a.present&amendmentsBitAmendments != 0 && !(skipDefault && len(a.Amendments) == 0) {
-		out["Amendments"] = a.Amendments
+	var err error
+	if a.present&amendmentsBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&amendmentsBitFlags == 0 || a.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), a.Flags)
 	}
-	if a.present&amendmentsBitMajorities != 0 && !(skipDefault && len(a.Majorities) == 0) {
-		out["Majorities"] = a.Majorities
+	if a.present&amendmentsBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), a.PreviousTxnLgrSeq)
 	}
-	if a.present&amendmentsBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(a.LedgerIndex)) {
-		out["LedgerIndex"] = a.LedgerIndex
+	if a.present&amendmentsBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), a.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
 	}
-	if a.present&amendmentsBitSponsor != 0 && !(skipDefault && a.Sponsor == "") {
-		out["Sponsor"] = a.Sponsor
+	if a.present&amendmentsBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(a.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&amendmentsBitLedgerIndex == 0 || a.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), a.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
 	}
+	if a.present&amendmentsBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&amendmentsBitSponsor == 0 || a.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), a.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&amendmentsBitMajorities != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(a.Majorities) == 0)) &&
+		(section != MetaPreviousFields || other.present&amendmentsBitMajorities == 0 || !equalDeep(a.Majorities, other.Majorities)) {
+		if dst, err = appendSTArray(append(dst, 0xF0, 0x10), a.Majorities); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&amendmentsBitAmendments != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(a.Amendments) == 0)) &&
+		(section != MetaPreviousFields || other.present&amendmentsBitAmendments == 0 || !equalStringSlice(a.Amendments, other.Amendments)) {
+		if dst, err = appendVector256(append(dst, 0x03, 0x13), a.Amendments); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
 }
 
-// EmitNewFields emits fields for a CreatedNode (sMD_Create | sMD_Always),
-// filtering out default values to match rippled.
-func (a *Amendments) EmitNewFields(out map[string]any) {
-	a.emitAll(out, true)
-}
-
-// EmitFinalFields emits fields for ModifiedNode.FinalFields (sMD_Always |
-// sMD_ChangeNew), no default-value filter.
-func (a *Amendments) EmitFinalFields(out map[string]any) {
-	a.emitAll(out, false)
-}
-
-// EmitPreviousFields emits the original values of fields that changed
-// between prev and the receiver (sMD_ChangeOrig — MetaDefault only).
-func (a *Amendments) EmitPreviousFields(prev Entry, out map[string]any) {
-	prv, ok := prev.(*Amendments)
-	if !ok || prv == nil {
-		return
-	}
-	emitIfChangedUint32(out, "Flags", prv.Flags, a.Flags, prv.present&amendmentsBitFlags, a.present&amendmentsBitFlags)
-	emitIfChangedStringSlice(out, "Amendments", prv.Amendments, a.Amendments, prv.present&amendmentsBitAmendments, a.present&amendmentsBitAmendments)
-	emitIfChangedDeep(out, "Majorities", prv.Majorities, a.Majorities, prv.present&amendmentsBitMajorities, a.present&amendmentsBitMajorities)
-	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, a.LedgerIndex, prv.present&amendmentsBitLedgerIndex, a.present&amendmentsBitLedgerIndex)
-	emitIfChangedString(out, "Sponsor", prv.Sponsor, a.Sponsor, prv.present&amendmentsBitSponsor, a.present&amendmentsBitSponsor)
-}
-
-// EmitChangeOrigFields writes the names of every present field carrying
-// sMD_ChangeOrig (MetaDefault). The empty-PreviousFields heuristic uses
-// this to scope its orig-vs-cur presence comparison so MetaAlways fields
-// (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
-// level) cannot trip a spurious STI_NOTPRESENT emission.
-func (a *Amendments) EmitChangeOrigFields(out map[string]any) {
-	if a.present&amendmentsBitFlags != 0 {
-		out["Flags"] = a.Flags
-	}
-	if a.present&amendmentsBitAmendments != 0 {
-		out["Amendments"] = a.Amendments
-	}
-	if a.present&amendmentsBitMajorities != 0 {
-		out["Majorities"] = a.Majorities
-	}
-	if a.present&amendmentsBitLedgerIndex != 0 {
-		out["LedgerIndex"] = a.LedgerIndex
-	}
-	if a.present&amendmentsBitSponsor != 0 {
-		out["Sponsor"] = a.Sponsor
-	}
-}
-
-// EmitDeleteFinalFields emits fields for DeletedNode.FinalFields
-// (sMD_Always | sMD_DeleteFinal), including PreviousTxn* which are
-// otherwise hidden.
-func (a *Amendments) EmitDeleteFinalFields(out map[string]any) {
-	a.emitAll(out, false)
-	if a.present&amendmentsBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = a.PreviousTxnID
-	}
-	if a.present&amendmentsBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = a.PreviousTxnLgrSeq
-	}
-}
-
-func (a *Amendments) EmitDeletePreviousFields(prev Entry, out map[string]any) {
-	a.EmitPreviousFields(prev, out)
+func (a *Amendments) changeOrigPresent() uint64 {
+	return a.present & (amendmentsBitFlags | amendmentsBitAmendments | amendmentsBitMajorities | amendmentsBitLedgerIndex | amendmentsBitSponsor)
 }
 
 // PreviousTxn returns the threading values from the receiver. Empty id /

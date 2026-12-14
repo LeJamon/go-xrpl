@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/LeJamon/go-xrpl/protocol"
 )
@@ -98,17 +97,4 @@ func nftokensToAny(tokens []NFTokenValue) []any {
 		result[i] = map[string]any{"NFToken": object}
 	}
 	return result
-}
-
-func emitIfChangedNFTokens(out map[string]any, name string, prev, curr []NFTokenValue, pPresent, cPresent uint64) {
-	if pPresent == 0 {
-		return
-	}
-	if cPresent != 0 && slices.EqualFunc(prev, curr, func(a, b NFTokenValue) bool {
-		return a.present == b.present && a.NFTokenID == b.NFTokenID &&
-			(!a.HasURI() || bytes.Equal(a.URI, b.URI))
-	}) {
-		return
-	}
-	out[name] = nftokensToAny(prev)
 }

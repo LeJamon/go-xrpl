@@ -173,6 +173,6 @@ func TestAMMDepositReleasesSponsoredSourceLine(t *testing.T) {
 	if keylet.IsLowAccount(env.Alice.ID, env.GW.ID) {
 		sponsorField = "LowSponsor"
 	}
-	require.Equal(t, env.Carol.Address, deleted.PreviousFields[sponsorField])
-	require.Empty(t, deleted.FinalFields[sponsorField])
+	require.Equal(t, env.Carol.Address, deleted.PreviousFields()[sponsorField])
+	require.Empty(t, deleted.FinalFields()[sponsorField])
 }

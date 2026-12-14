@@ -205,7 +205,7 @@ func TestClawbackSponsoredHolderReserveDeletion(t *testing.T) {
 			partialLineNode := affectedNodeByKey(partialResult.Metadata, f.lineKey)
 			require.NotNil(t, partialLineNode)
 			require.Equal(t, "ModifiedNode", partialLineNode.NodeType)
-			require.NotContains(t, partialLineNode.PreviousFields, "Flags")
+			require.NotContains(t, partialLineNode.PreviousFields(), "Flags")
 
 			issuerOwnerCountBeforeTicket := accountState(t, f.env, f.issuer).OwnerCount
 			var full tx.Transaction = clawback.Claw(f.issuer, f.holder, "USD", 90).Build()
@@ -257,12 +257,12 @@ func TestClawbackSponsoredHolderReserveDeletion(t *testing.T) {
 			require.NotNil(t, lineNode)
 			require.Equal(t, "DeletedNode", lineNode.NodeType)
 			require.Equal(t, "RippleState", lineNode.LedgerEntryType)
-			require.NotContains(t, lineNode.FinalFields, "LowSponsor")
-			require.NotContains(t, lineNode.FinalFields, "HighSponsor")
+			require.NotContains(t, lineNode.FinalFields(), "LowSponsor")
+			require.NotContains(t, lineNode.FinalFields(), "HighSponsor")
 			sponsorNode := affectedNodeByKey(fullResult.Metadata, keylet.Account(f.reserveSponsor.ID))
 			require.NotNil(t, sponsorNode)
 			require.Equal(t, "AccountRoot", sponsorNode.LedgerEntryType)
-			require.Contains(t, sponsorNode.PreviousFields, "SponsoringOwnerCount")
+			require.Contains(t, sponsorNode.PreviousFields(), "SponsoringOwnerCount")
 		})
 	}
 }
@@ -328,7 +328,7 @@ func TestClawbackPreservesSponsoredIssuerReserve(t *testing.T) {
 			lineNode := affectedNodeByKey(result.Metadata, f.lineKey)
 			require.NotNil(t, lineNode)
 			require.Equal(t, "ModifiedNode", lineNode.NodeType)
-			require.Contains(t, lineNode.PreviousFields, "Flags")
+			require.Contains(t, lineNode.PreviousFields(), "Flags")
 			require.NotNil(t, affectedNodeByKey(result.Metadata, keylet.Account(f.reserveSponsor.ID)))
 		})
 	}
@@ -369,6 +369,6 @@ func TestClawbackTransactionSponsorDoesNotCreateIssuerReserve(t *testing.T) {
 	lineNode := affectedNodeByKey(result.Metadata, f.lineKey)
 	require.NotNil(t, lineNode)
 	require.Equal(t, "DeletedNode", lineNode.NodeType)
-	require.NotContains(t, lineNode.FinalFields, "LowSponsor")
-	require.NotContains(t, lineNode.FinalFields, "HighSponsor")
+	require.NotContains(t, lineNode.FinalFields(), "LowSponsor")
+	require.NotContains(t, lineNode.FinalFields(), "HighSponsor")
 }

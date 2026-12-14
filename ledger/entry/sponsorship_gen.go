@@ -633,126 +633,94 @@ func (s *Sponsorship) decode(data []byte, legacy bool) error {
 	return nil
 }
 
-// emitAll writes every present default-meta field. skipDefault filters the
-// "zero" value for CreatedNode.NewFields to match rippled, which omits
-// defaulted fields from NewFields.
-func (s *Sponsorship) emitAll(out map[string]any, skipDefault bool) {
-	if s.present&sponsorshipBitOwner != 0 && !(skipDefault && s.Owner == "") {
-		out["Owner"] = s.Owner
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (s *Sponsorship) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*Sponsorship)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
 	}
-	if s.present&sponsorshipBitSponsee != 0 && !(skipDefault && s.Sponsee == "") {
-		out["Sponsee"] = s.Sponsee
+	var err error
+	if s.present&sponsorshipBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(s.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&sponsorshipBitFlags == 0 || s.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), s.Flags)
 	}
-	if s.present&sponsorshipBitFeeAmount != 0 && !(skipDefault && amountIsDefault(s.FeeAmount)) {
-		out["FeeAmount"] = s.FeeAmount
+	if s.present&sponsorshipBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), s.PreviousTxnLgrSeq)
 	}
-	if s.present&sponsorshipBitMaxFee != 0 && !(skipDefault && amountIsDefault(s.MaxFee)) {
-		out["MaxFee"] = s.MaxFee
+	if s.present&sponsorshipBitRemainingOwnerCount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(s.RemainingOwnerCount == 0)) &&
+		(section != MetaPreviousFields || other.present&sponsorshipBitRemainingOwnerCount == 0 || s.RemainingOwnerCount != other.RemainingOwnerCount) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x49), s.RemainingOwnerCount)
 	}
-	if s.present&sponsorshipBitRemainingOwnerCount != 0 && !(skipDefault && s.RemainingOwnerCount == 0) {
-		out["RemainingOwnerCount"] = s.RemainingOwnerCount
+	if s.present&sponsorshipBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(s.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&sponsorshipBitOwnerNode == 0 || s.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), s.OwnerNode); err != nil {
+			return nil, err
+		}
 	}
-	if s.present&sponsorshipBitOwnerNode != 0 && !(skipDefault && isZeroHexString(s.OwnerNode)) {
-		out["OwnerNode"] = s.OwnerNode
+	if s.present&sponsorshipBitSponseeNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(s.SponseeNode))) &&
+		(section != MetaPreviousFields || other.present&sponsorshipBitSponseeNode == 0 || s.SponseeNode != other.SponseeNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x30, 0x21), s.SponseeNode); err != nil {
+			return nil, err
+		}
 	}
-	if s.present&sponsorshipBitSponseeNode != 0 && !(skipDefault && isZeroHexString(s.SponseeNode)) {
-		out["SponseeNode"] = s.SponseeNode
+	if s.present&sponsorshipBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), s.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
 	}
-	if s.present&sponsorshipBitFlags != 0 && !(skipDefault && s.Flags == 0) {
-		out["Flags"] = s.Flags
+	if s.present&sponsorshipBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(s.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&sponsorshipBitLedgerIndex == 0 || s.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), s.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
 	}
-	if s.present&sponsorshipBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(s.LedgerIndex)) {
-		out["LedgerIndex"] = s.LedgerIndex
+	if s.present&sponsorshipBitFeeAmount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(s.FeeAmount))) &&
+		(section != MetaPreviousFields || other.present&sponsorshipBitFeeAmount == 0 || !equalAmount(s.FeeAmount, other.FeeAmount)) {
+		if dst, err = appendAmount(append(dst, 0x60, 0x20), s.FeeAmount); err != nil {
+			return nil, err
+		}
 	}
-	if s.present&sponsorshipBitSponsor != 0 && !(skipDefault && s.Sponsor == "") {
-		out["Sponsor"] = s.Sponsor
+	if s.present&sponsorshipBitMaxFee != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(s.MaxFee))) &&
+		(section != MetaPreviousFields || other.present&sponsorshipBitMaxFee == 0 || !equalAmount(s.MaxFee, other.MaxFee)) {
+		if dst, err = appendAmount(append(dst, 0x60, 0x21), s.MaxFee); err != nil {
+			return nil, err
+		}
 	}
+	if s.present&sponsorshipBitOwner != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(s.Owner == "")) &&
+		(section != MetaPreviousFields || other.present&sponsorshipBitOwner == 0 || s.Owner != other.Owner) {
+		if dst, err = appendAccountID(append(dst, 0x82), s.Owner); err != nil {
+			return nil, err
+		}
+	}
+	if s.present&sponsorshipBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(s.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&sponsorshipBitSponsor == 0 || s.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), s.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if s.present&sponsorshipBitSponsee != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(s.Sponsee == "")) &&
+		(section != MetaPreviousFields || other.present&sponsorshipBitSponsee == 0 || s.Sponsee != other.Sponsee) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1F), s.Sponsee); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
 }
 
-// EmitNewFields emits fields for a CreatedNode (sMD_Create | sMD_Always),
-// filtering out default values to match rippled.
-func (s *Sponsorship) EmitNewFields(out map[string]any) {
-	s.emitAll(out, true)
-}
-
-// EmitFinalFields emits fields for ModifiedNode.FinalFields (sMD_Always |
-// sMD_ChangeNew), no default-value filter.
-func (s *Sponsorship) EmitFinalFields(out map[string]any) {
-	s.emitAll(out, false)
-}
-
-// EmitPreviousFields emits the original values of fields that changed
-// between prev and the receiver (sMD_ChangeOrig — MetaDefault only).
-func (s *Sponsorship) EmitPreviousFields(prev Entry, out map[string]any) {
-	prv, ok := prev.(*Sponsorship)
-	if !ok || prv == nil {
-		return
-	}
-	emitIfChangedString(out, "Owner", prv.Owner, s.Owner, prv.present&sponsorshipBitOwner, s.present&sponsorshipBitOwner)
-	emitIfChangedString(out, "Sponsee", prv.Sponsee, s.Sponsee, prv.present&sponsorshipBitSponsee, s.present&sponsorshipBitSponsee)
-	emitIfChangedAmount(out, "FeeAmount", prv.FeeAmount, s.FeeAmount, prv.present&sponsorshipBitFeeAmount, s.present&sponsorshipBitFeeAmount)
-	emitIfChangedAmount(out, "MaxFee", prv.MaxFee, s.MaxFee, prv.present&sponsorshipBitMaxFee, s.present&sponsorshipBitMaxFee)
-	emitIfChangedUint32(out, "RemainingOwnerCount", prv.RemainingOwnerCount, s.RemainingOwnerCount, prv.present&sponsorshipBitRemainingOwnerCount, s.present&sponsorshipBitRemainingOwnerCount)
-	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, s.OwnerNode, prv.present&sponsorshipBitOwnerNode, s.present&sponsorshipBitOwnerNode)
-	emitIfChangedString(out, "SponseeNode", prv.SponseeNode, s.SponseeNode, prv.present&sponsorshipBitSponseeNode, s.present&sponsorshipBitSponseeNode)
-	emitIfChangedUint32(out, "Flags", prv.Flags, s.Flags, prv.present&sponsorshipBitFlags, s.present&sponsorshipBitFlags)
-	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, s.LedgerIndex, prv.present&sponsorshipBitLedgerIndex, s.present&sponsorshipBitLedgerIndex)
-	emitIfChangedString(out, "Sponsor", prv.Sponsor, s.Sponsor, prv.present&sponsorshipBitSponsor, s.present&sponsorshipBitSponsor)
-}
-
-// EmitChangeOrigFields writes the names of every present field carrying
-// sMD_ChangeOrig (MetaDefault). The empty-PreviousFields heuristic uses
-// this to scope its orig-vs-cur presence comparison so MetaAlways fields
-// (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
-// level) cannot trip a spurious STI_NOTPRESENT emission.
-func (s *Sponsorship) EmitChangeOrigFields(out map[string]any) {
-	if s.present&sponsorshipBitOwner != 0 {
-		out["Owner"] = s.Owner
-	}
-	if s.present&sponsorshipBitSponsee != 0 {
-		out["Sponsee"] = s.Sponsee
-	}
-	if s.present&sponsorshipBitFeeAmount != 0 {
-		out["FeeAmount"] = s.FeeAmount
-	}
-	if s.present&sponsorshipBitMaxFee != 0 {
-		out["MaxFee"] = s.MaxFee
-	}
-	if s.present&sponsorshipBitRemainingOwnerCount != 0 {
-		out["RemainingOwnerCount"] = s.RemainingOwnerCount
-	}
-	if s.present&sponsorshipBitOwnerNode != 0 {
-		out["OwnerNode"] = s.OwnerNode
-	}
-	if s.present&sponsorshipBitSponseeNode != 0 {
-		out["SponseeNode"] = s.SponseeNode
-	}
-	if s.present&sponsorshipBitFlags != 0 {
-		out["Flags"] = s.Flags
-	}
-	if s.present&sponsorshipBitLedgerIndex != 0 {
-		out["LedgerIndex"] = s.LedgerIndex
-	}
-	if s.present&sponsorshipBitSponsor != 0 {
-		out["Sponsor"] = s.Sponsor
-	}
-}
-
-// EmitDeleteFinalFields emits fields for DeletedNode.FinalFields
-// (sMD_Always | sMD_DeleteFinal), including PreviousTxn* which are
-// otherwise hidden.
-func (s *Sponsorship) EmitDeleteFinalFields(out map[string]any) {
-	s.emitAll(out, false)
-	if s.present&sponsorshipBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = s.PreviousTxnID
-	}
-	if s.present&sponsorshipBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = s.PreviousTxnLgrSeq
-	}
-}
-
-func (s *Sponsorship) EmitDeletePreviousFields(prev Entry, out map[string]any) {
-	s.EmitPreviousFields(prev, out)
+func (s *Sponsorship) changeOrigPresent() uint64 {
+	return s.present & (sponsorshipBitOwner | sponsorshipBitSponsee | sponsorshipBitFeeAmount | sponsorshipBitMaxFee | sponsorshipBitRemainingOwnerCount | sponsorshipBitOwnerNode | sponsorshipBitSponseeNode | sponsorshipBitFlags | sponsorshipBitLedgerIndex | sponsorshipBitSponsor)
 }
 
 // PreviousTxn returns the threading values from the receiver. Empty id /

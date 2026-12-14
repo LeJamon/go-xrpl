@@ -1210,210 +1210,174 @@ func (v *Vault) decode(data []byte, legacy bool) error {
 	return nil
 }
 
-// emitAll writes every present default-meta field. skipDefault filters the
-// "zero" value for CreatedNode.NewFields to match rippled, which omits
-// defaulted fields from NewFields.
-func (v *Vault) emitAll(out map[string]any, skipDefault bool) {
-	if v.present&vaultBitSequence != 0 && !(skipDefault && v.Sequence == 0) {
-		out["Sequence"] = v.Sequence
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (v *Vault) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*Vault)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
 	}
-	if v.present&vaultBitOwnerNode != 0 && !(skipDefault && isZeroHexString(v.OwnerNode)) {
-		out["OwnerNode"] = v.OwnerNode
+	var err error
+	if v.present&vaultBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(v.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&vaultBitFlags == 0 || v.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), v.Flags)
 	}
-	if v.present&vaultBitOwner != 0 && !(skipDefault && v.Owner == "") {
-		out["Owner"] = v.Owner
+	if v.present&vaultBitSequence != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(v.Sequence == 0)) &&
+		(section != MetaPreviousFields || other.present&vaultBitSequence == 0 || v.Sequence != other.Sequence) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x24), v.Sequence)
 	}
-	if v.present&vaultBitAccount != 0 && !(skipDefault && v.Account == "") {
-		out["Account"] = v.Account
+	if v.present&vaultBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), v.PreviousTxnLgrSeq)
 	}
-	if v.present&vaultBitData != 0 && !(skipDefault && v.Data == "") {
-		out["Data"] = v.Data
+	if v.present&vaultBitSubscriptionDate != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(v.SubscriptionDate == 0)) &&
+		(section != MetaPreviousFields || other.present&vaultBitSubscriptionDate == 0 || v.SubscriptionDate != other.SubscriptionDate) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x4B), v.SubscriptionDate)
 	}
-	if v.present&vaultBitAsset != 0 && !(skipDefault && issueIsDefault(v.Asset)) {
-		out["Asset"] = v.Asset
+	if v.present&vaultBitRedemptionDate != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(v.RedemptionDate == 0)) &&
+		(section != MetaPreviousFields || other.present&vaultBitRedemptionDate == 0 || v.RedemptionDate != other.RedemptionDate) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x4C), v.RedemptionDate)
 	}
-	if v.present&vaultBitAssetsTotal != 0 && !(skipDefault && numberIsDefault(v.AssetsTotal)) {
-		out["AssetsTotal"] = v.AssetsTotal
+	if v.present&vaultBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(v.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&vaultBitOwnerNode == 0 || v.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), v.OwnerNode); err != nil {
+			return nil, err
+		}
 	}
-	if v.present&vaultBitAssetsAvailable != 0 && !(skipDefault && numberIsDefault(v.AssetsAvailable)) {
-		out["AssetsAvailable"] = v.AssetsAvailable
+	if v.present&vaultBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), v.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
 	}
-	if v.present&vaultBitAssetsMaximum != 0 && !(skipDefault && numberIsDefault(v.AssetsMaximum)) {
-		out["AssetsMaximum"] = v.AssetsMaximum
+	if v.present&vaultBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(v.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&vaultBitLedgerIndex == 0 || v.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), v.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
 	}
-	if v.present&vaultBitLossUnrealized != 0 && !(skipDefault && numberIsDefault(v.LossUnrealized)) {
-		out["LossUnrealized"] = v.LossUnrealized
+	if v.present&vaultBitData != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(v.Data == "")) &&
+		(section != MetaPreviousFields || other.present&vaultBitData == 0 || v.Data != other.Data) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x1B), v.Data); err != nil {
+			return nil, err
+		}
 	}
-	if v.present&vaultBitYieldUnrealized != 0 && !(skipDefault && numberIsDefault(v.YieldUnrealized)) {
-		out["YieldUnrealized"] = v.YieldUnrealized
+	if v.present&vaultBitAccount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(v.Account == "")) &&
+		(section != MetaPreviousFields || other.present&vaultBitAccount == 0 || v.Account != other.Account) {
+		if dst, err = appendAccountID(append(dst, 0x81), v.Account); err != nil {
+			return nil, err
+		}
 	}
-	if v.present&vaultBitAssetsDeployed != 0 && !(skipDefault && numberIsDefault(v.AssetsDeployed)) {
-		out["AssetsDeployed"] = v.AssetsDeployed
+	if v.present&vaultBitOwner != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(v.Owner == "")) &&
+		(section != MetaPreviousFields || other.present&vaultBitOwner == 0 || v.Owner != other.Owner) {
+		if dst, err = appendAccountID(append(dst, 0x82), v.Owner); err != nil {
+			return nil, err
+		}
 	}
-	if v.present&vaultBitShareMPTID != 0 && !(skipDefault && isZeroHexString(v.ShareMPTID)) {
-		out["ShareMPTID"] = v.ShareMPTID
+	if v.present&vaultBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(v.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&vaultBitSponsor == 0 || v.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), v.Sponsor); err != nil {
+			return nil, err
+		}
 	}
-	if v.present&vaultBitWithdrawalPolicy != 0 && !(skipDefault && v.WithdrawalPolicy == 0) {
-		out["WithdrawalPolicy"] = v.WithdrawalPolicy
+	if v.present&vaultBitAssetsAvailable != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(v.AssetsAvailable))) &&
+		(section != MetaPreviousFields || other.present&vaultBitAssetsAvailable == 0 || !equalDeep(v.AssetsAvailable, other.AssetsAvailable)) {
+		if dst, err = appendCodecValue(append(dst, 0x92), "Number", v.AssetsAvailable); err != nil {
+			return nil, err
+		}
 	}
-	if v.present&vaultBitScale != 0 && !(skipDefault && v.Scale == 0) {
-		out["Scale"] = v.Scale
+	if v.present&vaultBitAssetsMaximum != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(v.AssetsMaximum))) &&
+		(section != MetaPreviousFields || other.present&vaultBitAssetsMaximum == 0 || !equalDeep(v.AssetsMaximum, other.AssetsMaximum)) {
+		if dst, err = appendCodecValue(append(dst, 0x93), "Number", v.AssetsMaximum); err != nil {
+			return nil, err
+		}
 	}
-	if v.present&vaultBitLEVersion != 0 && !(skipDefault && v.LEVersion == 0) {
-		out["LEVersion"] = v.LEVersion
+	if v.present&vaultBitAssetsTotal != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(v.AssetsTotal))) &&
+		(section != MetaPreviousFields || other.present&vaultBitAssetsTotal == 0 || !equalDeep(v.AssetsTotal, other.AssetsTotal)) {
+		if dst, err = appendCodecValue(append(dst, 0x94), "Number", v.AssetsTotal); err != nil {
+			return nil, err
+		}
 	}
-	if v.present&vaultBitVaultKind != 0 && !(skipDefault && v.VaultKind == 0) {
-		out["VaultKind"] = v.VaultKind
+	if v.present&vaultBitLossUnrealized != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(v.LossUnrealized))) &&
+		(section != MetaPreviousFields || other.present&vaultBitLossUnrealized == 0 || !equalDeep(v.LossUnrealized, other.LossUnrealized)) {
+		if dst, err = appendCodecValue(append(dst, 0x95), "Number", v.LossUnrealized); err != nil {
+			return nil, err
+		}
 	}
-	if v.present&vaultBitSubscriptionDate != 0 && !(skipDefault && v.SubscriptionDate == 0) {
-		out["SubscriptionDate"] = v.SubscriptionDate
+	if v.present&vaultBitYieldUnrealized != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(v.YieldUnrealized))) &&
+		(section != MetaPreviousFields || other.present&vaultBitYieldUnrealized == 0 || !equalDeep(v.YieldUnrealized, other.YieldUnrealized)) {
+		if dst, err = appendCodecValue(append(dst, 0x90, 0x12), "Number", v.YieldUnrealized); err != nil {
+			return nil, err
+		}
 	}
-	if v.present&vaultBitRedemptionDate != 0 && !(skipDefault && v.RedemptionDate == 0) {
-		out["RedemptionDate"] = v.RedemptionDate
+	if v.present&vaultBitAssetsDeployed != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(numberIsDefault(v.AssetsDeployed))) &&
+		(section != MetaPreviousFields || other.present&vaultBitAssetsDeployed == 0 || !equalDeep(v.AssetsDeployed, other.AssetsDeployed)) {
+		if dst, err = appendCodecValue(append(dst, 0x90, 0x13), "Number", v.AssetsDeployed); err != nil {
+			return nil, err
+		}
 	}
-	if v.present&vaultBitFlags != 0 && !(skipDefault && v.Flags == 0) {
-		out["Flags"] = v.Flags
+	if v.present&vaultBitScale != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(v.Scale == 0)) &&
+		(section != MetaPreviousFields || other.present&vaultBitScale == 0 || v.Scale != other.Scale) {
+		if dst, err = appendUInt8(append(dst, 0x04, 0x10), v.Scale); err != nil {
+			return nil, err
+		}
 	}
-	if v.present&vaultBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(v.LedgerIndex)) {
-		out["LedgerIndex"] = v.LedgerIndex
+	if v.present&vaultBitLEVersion != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(v.LEVersion == 0)) &&
+		(section != MetaPreviousFields || other.present&vaultBitLEVersion == 0 || v.LEVersion != other.LEVersion) {
+		if dst, err = appendUInt8(append(dst, 0x06, 0x10), v.LEVersion); err != nil {
+			return nil, err
+		}
 	}
-	if v.present&vaultBitSponsor != 0 && !(skipDefault && v.Sponsor == "") {
-		out["Sponsor"] = v.Sponsor
+	if v.present&vaultBitWithdrawalPolicy != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(v.WithdrawalPolicy == 0)) &&
+		(section != MetaPreviousFields || other.present&vaultBitWithdrawalPolicy == 0 || v.WithdrawalPolicy != other.WithdrawalPolicy) {
+		if dst, err = appendUInt8(append(dst, 0x00, 0x10, 0x14), v.WithdrawalPolicy); err != nil {
+			return nil, err
+		}
 	}
+	if v.present&vaultBitVaultKind != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(v.VaultKind == 0)) &&
+		(section != MetaPreviousFields || other.present&vaultBitVaultKind == 0 || v.VaultKind != other.VaultKind) {
+		if dst, err = appendUInt8(append(dst, 0x00, 0x10, 0x16), v.VaultKind); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitShareMPTID != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(v.ShareMPTID))) &&
+		(section != MetaPreviousFields || other.present&vaultBitShareMPTID == 0 || v.ShareMPTID != other.ShareMPTID) {
+		if dst, err = appendHash(append(dst, 0x02, 0x15), v.ShareMPTID, 24); err != nil {
+			return nil, err
+		}
+	}
+	if v.present&vaultBitAsset != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(issueIsDefault(v.Asset))) &&
+		(section != MetaPreviousFields || other.present&vaultBitAsset == 0 || !equalDeep(v.Asset, other.Asset)) {
+		if dst, err = appendCodecValue(append(dst, 0x03, 0x18), "Issue", v.Asset); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
 }
 
-// EmitNewFields emits fields for a CreatedNode (sMD_Create | sMD_Always),
-// filtering out default values to match rippled.
-func (v *Vault) EmitNewFields(out map[string]any) {
-	v.emitAll(out, true)
-}
-
-// EmitFinalFields emits fields for ModifiedNode.FinalFields (sMD_Always |
-// sMD_ChangeNew), no default-value filter.
-func (v *Vault) EmitFinalFields(out map[string]any) {
-	v.emitAll(out, false)
-}
-
-// EmitPreviousFields emits the original values of fields that changed
-// between prev and the receiver (sMD_ChangeOrig — MetaDefault only).
-func (v *Vault) EmitPreviousFields(prev Entry, out map[string]any) {
-	prv, ok := prev.(*Vault)
-	if !ok || prv == nil {
-		return
-	}
-	emitIfChangedUint32(out, "Sequence", prv.Sequence, v.Sequence, prv.present&vaultBitSequence, v.present&vaultBitSequence)
-	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, v.OwnerNode, prv.present&vaultBitOwnerNode, v.present&vaultBitOwnerNode)
-	emitIfChangedString(out, "Owner", prv.Owner, v.Owner, prv.present&vaultBitOwner, v.present&vaultBitOwner)
-	emitIfChangedString(out, "Account", prv.Account, v.Account, prv.present&vaultBitAccount, v.present&vaultBitAccount)
-	emitIfChangedString(out, "Data", prv.Data, v.Data, prv.present&vaultBitData, v.present&vaultBitData)
-	emitIfChangedDeep(out, "Asset", prv.Asset, v.Asset, prv.present&vaultBitAsset, v.present&vaultBitAsset)
-	emitIfChangedDeep(out, "AssetsTotal", prv.AssetsTotal, v.AssetsTotal, prv.present&vaultBitAssetsTotal, v.present&vaultBitAssetsTotal)
-	emitIfChangedDeep(out, "AssetsAvailable", prv.AssetsAvailable, v.AssetsAvailable, prv.present&vaultBitAssetsAvailable, v.present&vaultBitAssetsAvailable)
-	emitIfChangedDeep(out, "AssetsMaximum", prv.AssetsMaximum, v.AssetsMaximum, prv.present&vaultBitAssetsMaximum, v.present&vaultBitAssetsMaximum)
-	emitIfChangedDeep(out, "LossUnrealized", prv.LossUnrealized, v.LossUnrealized, prv.present&vaultBitLossUnrealized, v.present&vaultBitLossUnrealized)
-	emitIfChangedDeep(out, "YieldUnrealized", prv.YieldUnrealized, v.YieldUnrealized, prv.present&vaultBitYieldUnrealized, v.present&vaultBitYieldUnrealized)
-	emitIfChangedDeep(out, "AssetsDeployed", prv.AssetsDeployed, v.AssetsDeployed, prv.present&vaultBitAssetsDeployed, v.present&vaultBitAssetsDeployed)
-	emitIfChangedString(out, "ShareMPTID", prv.ShareMPTID, v.ShareMPTID, prv.present&vaultBitShareMPTID, v.present&vaultBitShareMPTID)
-	emitIfChangedInt(out, "WithdrawalPolicy", prv.WithdrawalPolicy, v.WithdrawalPolicy, prv.present&vaultBitWithdrawalPolicy, v.present&vaultBitWithdrawalPolicy)
-	emitIfChangedInt(out, "Scale", prv.Scale, v.Scale, prv.present&vaultBitScale, v.present&vaultBitScale)
-	emitIfChangedInt(out, "LEVersion", prv.LEVersion, v.LEVersion, prv.present&vaultBitLEVersion, v.present&vaultBitLEVersion)
-	emitIfChangedInt(out, "VaultKind", prv.VaultKind, v.VaultKind, prv.present&vaultBitVaultKind, v.present&vaultBitVaultKind)
-	emitIfChangedUint32(out, "SubscriptionDate", prv.SubscriptionDate, v.SubscriptionDate, prv.present&vaultBitSubscriptionDate, v.present&vaultBitSubscriptionDate)
-	emitIfChangedUint32(out, "RedemptionDate", prv.RedemptionDate, v.RedemptionDate, prv.present&vaultBitRedemptionDate, v.present&vaultBitRedemptionDate)
-	emitIfChangedUint32(out, "Flags", prv.Flags, v.Flags, prv.present&vaultBitFlags, v.present&vaultBitFlags)
-	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, v.LedgerIndex, prv.present&vaultBitLedgerIndex, v.present&vaultBitLedgerIndex)
-	emitIfChangedString(out, "Sponsor", prv.Sponsor, v.Sponsor, prv.present&vaultBitSponsor, v.present&vaultBitSponsor)
-}
-
-// EmitChangeOrigFields writes the names of every present field carrying
-// sMD_ChangeOrig (MetaDefault). The empty-PreviousFields heuristic uses
-// this to scope its orig-vs-cur presence comparison so MetaAlways fields
-// (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
-// level) cannot trip a spurious STI_NOTPRESENT emission.
-func (v *Vault) EmitChangeOrigFields(out map[string]any) {
-	if v.present&vaultBitSequence != 0 {
-		out["Sequence"] = v.Sequence
-	}
-	if v.present&vaultBitOwnerNode != 0 {
-		out["OwnerNode"] = v.OwnerNode
-	}
-	if v.present&vaultBitOwner != 0 {
-		out["Owner"] = v.Owner
-	}
-	if v.present&vaultBitAccount != 0 {
-		out["Account"] = v.Account
-	}
-	if v.present&vaultBitData != 0 {
-		out["Data"] = v.Data
-	}
-	if v.present&vaultBitAsset != 0 {
-		out["Asset"] = v.Asset
-	}
-	if v.present&vaultBitAssetsTotal != 0 {
-		out["AssetsTotal"] = v.AssetsTotal
-	}
-	if v.present&vaultBitAssetsAvailable != 0 {
-		out["AssetsAvailable"] = v.AssetsAvailable
-	}
-	if v.present&vaultBitAssetsMaximum != 0 {
-		out["AssetsMaximum"] = v.AssetsMaximum
-	}
-	if v.present&vaultBitLossUnrealized != 0 {
-		out["LossUnrealized"] = v.LossUnrealized
-	}
-	if v.present&vaultBitYieldUnrealized != 0 {
-		out["YieldUnrealized"] = v.YieldUnrealized
-	}
-	if v.present&vaultBitAssetsDeployed != 0 {
-		out["AssetsDeployed"] = v.AssetsDeployed
-	}
-	if v.present&vaultBitShareMPTID != 0 {
-		out["ShareMPTID"] = v.ShareMPTID
-	}
-	if v.present&vaultBitWithdrawalPolicy != 0 {
-		out["WithdrawalPolicy"] = v.WithdrawalPolicy
-	}
-	if v.present&vaultBitScale != 0 {
-		out["Scale"] = v.Scale
-	}
-	if v.present&vaultBitLEVersion != 0 {
-		out["LEVersion"] = v.LEVersion
-	}
-	if v.present&vaultBitVaultKind != 0 {
-		out["VaultKind"] = v.VaultKind
-	}
-	if v.present&vaultBitSubscriptionDate != 0 {
-		out["SubscriptionDate"] = v.SubscriptionDate
-	}
-	if v.present&vaultBitRedemptionDate != 0 {
-		out["RedemptionDate"] = v.RedemptionDate
-	}
-	if v.present&vaultBitFlags != 0 {
-		out["Flags"] = v.Flags
-	}
-	if v.present&vaultBitLedgerIndex != 0 {
-		out["LedgerIndex"] = v.LedgerIndex
-	}
-	if v.present&vaultBitSponsor != 0 {
-		out["Sponsor"] = v.Sponsor
-	}
-}
-
-// EmitDeleteFinalFields emits fields for DeletedNode.FinalFields
-// (sMD_Always | sMD_DeleteFinal), including PreviousTxn* which are
-// otherwise hidden.
-func (v *Vault) EmitDeleteFinalFields(out map[string]any) {
-	v.emitAll(out, false)
-	if v.present&vaultBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = v.PreviousTxnID
-	}
-	if v.present&vaultBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = v.PreviousTxnLgrSeq
-	}
-}
-
-func (v *Vault) EmitDeletePreviousFields(prev Entry, out map[string]any) {
-	v.EmitPreviousFields(prev, out)
+func (v *Vault) changeOrigPresent() uint64 {
+	return v.present & (vaultBitSequence | vaultBitOwnerNode | vaultBitOwner | vaultBitAccount | vaultBitData | vaultBitAsset | vaultBitAssetsTotal | vaultBitAssetsAvailable | vaultBitAssetsMaximum | vaultBitLossUnrealized | vaultBitYieldUnrealized | vaultBitAssetsDeployed | vaultBitShareMPTID | vaultBitWithdrawalPolicy | vaultBitScale | vaultBitLEVersion | vaultBitVaultKind | vaultBitSubscriptionDate | vaultBitRedemptionDate | vaultBitFlags | vaultBitLedgerIndex | vaultBitSponsor)
 }
 
 // PreviousTxn returns the threading values from the receiver. Empty id /

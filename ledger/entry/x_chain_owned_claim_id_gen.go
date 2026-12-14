@@ -637,126 +637,96 @@ func (x *XChainOwnedClaimID) decode(data []byte, legacy bool) error {
 	return nil
 }
 
-// emitAll writes every present default-meta field. skipDefault filters the
-// "zero" value for CreatedNode.NewFields to match rippled, which omits
-// defaulted fields from NewFields.
-func (x *XChainOwnedClaimID) emitAll(out map[string]any, skipDefault bool) {
-	if x.present&xchainownedclaimidBitAccount != 0 && !(skipDefault && x.Account == "") {
-		out["Account"] = x.Account
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (x *XChainOwnedClaimID) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*XChainOwnedClaimID)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
 	}
-	if x.present&xchainownedclaimidBitXChainBridge != 0 && !(skipDefault && xchainBridgeIsDefault(x.XChainBridge)) {
-		out["XChainBridge"] = x.XChainBridge
+	var err error
+	if x.present&xchainownedclaimidBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(x.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&xchainownedclaimidBitFlags == 0 || x.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), x.Flags)
 	}
-	if x.present&xchainownedclaimidBitXChainClaimID != 0 && !(skipDefault && isZeroHexString(x.XChainClaimID)) {
-		out["XChainClaimID"] = x.XChainClaimID
+	if x.present&xchainownedclaimidBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), x.PreviousTxnLgrSeq)
 	}
-	if x.present&xchainownedclaimidBitOtherChainSource != 0 && !(skipDefault && x.OtherChainSource == "") {
-		out["OtherChainSource"] = x.OtherChainSource
+	if x.present&xchainownedclaimidBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(x.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&xchainownedclaimidBitOwnerNode == 0 || x.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), x.OwnerNode); err != nil {
+			return nil, err
+		}
 	}
-	if x.present&xchainownedclaimidBitXChainClaimAttestations != 0 && !(skipDefault && len(x.XChainClaimAttestations) == 0) {
-		out["XChainClaimAttestations"] = x.XChainClaimAttestations
+	if x.present&xchainownedclaimidBitXChainClaimID != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(x.XChainClaimID))) &&
+		(section != MetaPreviousFields || other.present&xchainownedclaimidBitXChainClaimID == 0 || x.XChainClaimID != other.XChainClaimID) {
+		if dst, err = appendUInt64Hex(append(dst, 0x30, 0x14), x.XChainClaimID); err != nil {
+			return nil, err
+		}
 	}
-	if x.present&xchainownedclaimidBitSignatureReward != 0 && !(skipDefault && amountIsDefault(x.SignatureReward)) {
-		out["SignatureReward"] = x.SignatureReward
+	if x.present&xchainownedclaimidBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), x.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
 	}
-	if x.present&xchainownedclaimidBitOwnerNode != 0 && !(skipDefault && isZeroHexString(x.OwnerNode)) {
-		out["OwnerNode"] = x.OwnerNode
+	if x.present&xchainownedclaimidBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(x.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&xchainownedclaimidBitLedgerIndex == 0 || x.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), x.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
 	}
-	if x.present&xchainownedclaimidBitFlags != 0 && !(skipDefault && x.Flags == 0) {
-		out["Flags"] = x.Flags
+	if x.present&xchainownedclaimidBitSignatureReward != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(x.SignatureReward))) &&
+		(section != MetaPreviousFields || other.present&xchainownedclaimidBitSignatureReward == 0 || !equalAmount(x.SignatureReward, other.SignatureReward)) {
+		if dst, err = appendAmount(append(dst, 0x60, 0x1D), x.SignatureReward); err != nil {
+			return nil, err
+		}
 	}
-	if x.present&xchainownedclaimidBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(x.LedgerIndex)) {
-		out["LedgerIndex"] = x.LedgerIndex
+	if x.present&xchainownedclaimidBitAccount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(x.Account == "")) &&
+		(section != MetaPreviousFields || other.present&xchainownedclaimidBitAccount == 0 || x.Account != other.Account) {
+		if dst, err = appendAccountID(append(dst, 0x81), x.Account); err != nil {
+			return nil, err
+		}
 	}
-	if x.present&xchainownedclaimidBitSponsor != 0 && !(skipDefault && x.Sponsor == "") {
-		out["Sponsor"] = x.Sponsor
+	if x.present&xchainownedclaimidBitOtherChainSource != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(x.OtherChainSource == "")) &&
+		(section != MetaPreviousFields || other.present&xchainownedclaimidBitOtherChainSource == 0 || x.OtherChainSource != other.OtherChainSource) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x12), x.OtherChainSource); err != nil {
+			return nil, err
+		}
 	}
+	if x.present&xchainownedclaimidBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(x.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&xchainownedclaimidBitSponsor == 0 || x.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), x.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if x.present&xchainownedclaimidBitXChainClaimAttestations != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(x.XChainClaimAttestations) == 0)) &&
+		(section != MetaPreviousFields || other.present&xchainownedclaimidBitXChainClaimAttestations == 0 || !equalDeep(x.XChainClaimAttestations, other.XChainClaimAttestations)) {
+		if dst, err = appendSTArray(append(dst, 0xF0, 0x15), x.XChainClaimAttestations); err != nil {
+			return nil, err
+		}
+	}
+	if x.present&xchainownedclaimidBitXChainBridge != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(xchainBridgeIsDefault(x.XChainBridge))) &&
+		(section != MetaPreviousFields || other.present&xchainownedclaimidBitXChainBridge == 0 || !equalDeep(x.XChainBridge, other.XChainBridge)) {
+		if dst, err = appendCodecValue(append(dst, 0x01, 0x19), "XChainBridge", x.XChainBridge); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
 }
 
-// EmitNewFields emits fields for a CreatedNode (sMD_Create | sMD_Always),
-// filtering out default values to match rippled.
-func (x *XChainOwnedClaimID) EmitNewFields(out map[string]any) {
-	x.emitAll(out, true)
-}
-
-// EmitFinalFields emits fields for ModifiedNode.FinalFields (sMD_Always |
-// sMD_ChangeNew), no default-value filter.
-func (x *XChainOwnedClaimID) EmitFinalFields(out map[string]any) {
-	x.emitAll(out, false)
-}
-
-// EmitPreviousFields emits the original values of fields that changed
-// between prev and the receiver (sMD_ChangeOrig — MetaDefault only).
-func (x *XChainOwnedClaimID) EmitPreviousFields(prev Entry, out map[string]any) {
-	prv, ok := prev.(*XChainOwnedClaimID)
-	if !ok || prv == nil {
-		return
-	}
-	emitIfChangedString(out, "Account", prv.Account, x.Account, prv.present&xchainownedclaimidBitAccount, x.present&xchainownedclaimidBitAccount)
-	emitIfChangedDeep(out, "XChainBridge", prv.XChainBridge, x.XChainBridge, prv.present&xchainownedclaimidBitXChainBridge, x.present&xchainownedclaimidBitXChainBridge)
-	emitIfChangedString(out, "XChainClaimID", prv.XChainClaimID, x.XChainClaimID, prv.present&xchainownedclaimidBitXChainClaimID, x.present&xchainownedclaimidBitXChainClaimID)
-	emitIfChangedString(out, "OtherChainSource", prv.OtherChainSource, x.OtherChainSource, prv.present&xchainownedclaimidBitOtherChainSource, x.present&xchainownedclaimidBitOtherChainSource)
-	emitIfChangedDeep(out, "XChainClaimAttestations", prv.XChainClaimAttestations, x.XChainClaimAttestations, prv.present&xchainownedclaimidBitXChainClaimAttestations, x.present&xchainownedclaimidBitXChainClaimAttestations)
-	emitIfChangedAmount(out, "SignatureReward", prv.SignatureReward, x.SignatureReward, prv.present&xchainownedclaimidBitSignatureReward, x.present&xchainownedclaimidBitSignatureReward)
-	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, x.OwnerNode, prv.present&xchainownedclaimidBitOwnerNode, x.present&xchainownedclaimidBitOwnerNode)
-	emitIfChangedUint32(out, "Flags", prv.Flags, x.Flags, prv.present&xchainownedclaimidBitFlags, x.present&xchainownedclaimidBitFlags)
-	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, x.LedgerIndex, prv.present&xchainownedclaimidBitLedgerIndex, x.present&xchainownedclaimidBitLedgerIndex)
-	emitIfChangedString(out, "Sponsor", prv.Sponsor, x.Sponsor, prv.present&xchainownedclaimidBitSponsor, x.present&xchainownedclaimidBitSponsor)
-}
-
-// EmitChangeOrigFields writes the names of every present field carrying
-// sMD_ChangeOrig (MetaDefault). The empty-PreviousFields heuristic uses
-// this to scope its orig-vs-cur presence comparison so MetaAlways fields
-// (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
-// level) cannot trip a spurious STI_NOTPRESENT emission.
-func (x *XChainOwnedClaimID) EmitChangeOrigFields(out map[string]any) {
-	if x.present&xchainownedclaimidBitAccount != 0 {
-		out["Account"] = x.Account
-	}
-	if x.present&xchainownedclaimidBitXChainBridge != 0 {
-		out["XChainBridge"] = x.XChainBridge
-	}
-	if x.present&xchainownedclaimidBitXChainClaimID != 0 {
-		out["XChainClaimID"] = x.XChainClaimID
-	}
-	if x.present&xchainownedclaimidBitOtherChainSource != 0 {
-		out["OtherChainSource"] = x.OtherChainSource
-	}
-	if x.present&xchainownedclaimidBitXChainClaimAttestations != 0 {
-		out["XChainClaimAttestations"] = x.XChainClaimAttestations
-	}
-	if x.present&xchainownedclaimidBitSignatureReward != 0 {
-		out["SignatureReward"] = x.SignatureReward
-	}
-	if x.present&xchainownedclaimidBitOwnerNode != 0 {
-		out["OwnerNode"] = x.OwnerNode
-	}
-	if x.present&xchainownedclaimidBitFlags != 0 {
-		out["Flags"] = x.Flags
-	}
-	if x.present&xchainownedclaimidBitLedgerIndex != 0 {
-		out["LedgerIndex"] = x.LedgerIndex
-	}
-	if x.present&xchainownedclaimidBitSponsor != 0 {
-		out["Sponsor"] = x.Sponsor
-	}
-}
-
-// EmitDeleteFinalFields emits fields for DeletedNode.FinalFields
-// (sMD_Always | sMD_DeleteFinal), including PreviousTxn* which are
-// otherwise hidden.
-func (x *XChainOwnedClaimID) EmitDeleteFinalFields(out map[string]any) {
-	x.emitAll(out, false)
-	if x.present&xchainownedclaimidBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = x.PreviousTxnID
-	}
-	if x.present&xchainownedclaimidBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = x.PreviousTxnLgrSeq
-	}
-}
-
-func (x *XChainOwnedClaimID) EmitDeletePreviousFields(prev Entry, out map[string]any) {
-	x.EmitPreviousFields(prev, out)
+func (x *XChainOwnedClaimID) changeOrigPresent() uint64 {
+	return x.present & (xchainownedclaimidBitAccount | xchainownedclaimidBitXChainBridge | xchainownedclaimidBitXChainClaimID | xchainownedclaimidBitOtherChainSource | xchainownedclaimidBitXChainClaimAttestations | xchainownedclaimidBitSignatureReward | xchainownedclaimidBitOwnerNode | xchainownedclaimidBitFlags | xchainownedclaimidBitLedgerIndex | xchainownedclaimidBitSponsor)
 }
 
 // PreviousTxn returns the threading values from the receiver. Empty id /

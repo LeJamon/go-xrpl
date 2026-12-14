@@ -1108,203 +1108,165 @@ func (m *MPTokenIssuance) decode(data []byte, legacy bool) error {
 	return nil
 }
 
-// emitAll writes every present default-meta field. skipDefault filters the
-// "zero" value for CreatedNode.NewFields to match rippled, which omits
-// defaulted fields from NewFields.
-func (m *MPTokenIssuance) emitAll(out map[string]any, skipDefault bool) {
-	if m.present&mptokenissuanceBitIssuer != 0 && !(skipDefault && m.Issuer == "") {
-		out["Issuer"] = m.Issuer
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (m *MPTokenIssuance) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*MPTokenIssuance)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
 	}
-	if m.present&mptokenissuanceBitSequence != 0 && !(skipDefault && m.Sequence == 0) {
-		out["Sequence"] = m.Sequence
+	var err error
+	if m.present&mptokenissuanceBitTransferFee != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.TransferFee == 0)) &&
+		(section != MetaPreviousFields || other.present&mptokenissuanceBitTransferFee == 0 || m.TransferFee != other.TransferFee) {
+		if dst, err = appendUInt16(append(dst, 0x14), m.TransferFee); err != nil {
+			return nil, err
+		}
 	}
-	if m.present&mptokenissuanceBitTransferFee != 0 && !(skipDefault && m.TransferFee == 0) {
-		out["TransferFee"] = m.TransferFee
+	if m.present&mptokenissuanceBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&mptokenissuanceBitFlags == 0 || m.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), m.Flags)
 	}
-	if m.present&mptokenissuanceBitOwnerNode != 0 && !(skipDefault && isZeroHexString(m.OwnerNode)) {
-		out["OwnerNode"] = m.OwnerNode
+	if m.present&mptokenissuanceBitSequence != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.Sequence == 0)) &&
+		(section != MetaPreviousFields || other.present&mptokenissuanceBitSequence == 0 || m.Sequence != other.Sequence) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x24), m.Sequence)
 	}
-	if m.present&mptokenissuanceBitAssetScale != 0 && !(skipDefault && m.AssetScale == 0) {
-		out["AssetScale"] = m.AssetScale
+	if m.present&mptokenissuanceBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), m.PreviousTxnLgrSeq)
 	}
-	if m.present&mptokenissuanceBitMaximumAmount != 0 && !(skipDefault && isZeroHexString(m.MaximumAmount)) {
-		out["MaximumAmount"] = m.MaximumAmount
+	if m.present&mptokenissuanceBitImmutableFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.ImmutableFlags == 0)) &&
+		(section != MetaPreviousFields || other.present&mptokenissuanceBitImmutableFlags == 0 || m.ImmutableFlags != other.ImmutableFlags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x35), m.ImmutableFlags)
 	}
-	if m.present&mptokenissuanceBitOutstandingAmount != 0 && !(skipDefault && isZeroHexString(m.OutstandingAmount)) {
-		out["OutstandingAmount"] = m.OutstandingAmount
+	if m.present&mptokenissuanceBitIssuerKeyEpoch != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.IssuerKeyEpoch == 0)) &&
+		(section != MetaPreviousFields || other.present&mptokenissuanceBitIssuerKeyEpoch == 0 || m.IssuerKeyEpoch != other.IssuerKeyEpoch) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x4D), m.IssuerKeyEpoch)
 	}
-	if m.present&mptokenissuanceBitLockedAmount != 0 && !(skipDefault && isZeroHexString(m.LockedAmount)) {
-		out["LockedAmount"] = m.LockedAmount
+	if m.present&mptokenissuanceBitAuditorKeyEpoch != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.AuditorKeyEpoch == 0)) &&
+		(section != MetaPreviousFields || other.present&mptokenissuanceBitAuditorKeyEpoch == 0 || m.AuditorKeyEpoch != other.AuditorKeyEpoch) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x20, 0x4E), m.AuditorKeyEpoch)
 	}
-	if m.present&mptokenissuanceBitMPTokenMetadata != 0 && !(skipDefault && m.MPTokenMetadata == "") {
-		out["MPTokenMetadata"] = m.MPTokenMetadata
+	if m.present&mptokenissuanceBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(m.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&mptokenissuanceBitOwnerNode == 0 || m.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), m.OwnerNode); err != nil {
+			return nil, err
+		}
 	}
-	if m.present&mptokenissuanceBitDomainID != 0 && !(skipDefault && isZeroHexString(m.DomainID)) {
-		out["DomainID"] = m.DomainID
+	if m.present&mptokenissuanceBitMaximumAmount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(m.MaximumAmount))) &&
+		(section != MetaPreviousFields || other.present&mptokenissuanceBitMaximumAmount == 0 || m.MaximumAmount != other.MaximumAmount) {
+		if dst, err = appendUInt64Decimal(append(dst, 0x30, 0x18), "MaximumAmount", m.MaximumAmount); err != nil {
+			return nil, err
+		}
 	}
-	if m.present&mptokenissuanceBitImmutableFlags != 0 && !(skipDefault && m.ImmutableFlags == 0) {
-		out["ImmutableFlags"] = m.ImmutableFlags
+	if m.present&mptokenissuanceBitOutstandingAmount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(m.OutstandingAmount))) &&
+		(section != MetaPreviousFields || other.present&mptokenissuanceBitOutstandingAmount == 0 || m.OutstandingAmount != other.OutstandingAmount) {
+		if dst, err = appendUInt64Decimal(append(dst, 0x30, 0x19), "OutstandingAmount", m.OutstandingAmount); err != nil {
+			return nil, err
+		}
 	}
-	if m.present&mptokenissuanceBitReferenceHolding != 0 && !(skipDefault && isZeroHexString(m.ReferenceHolding)) {
-		out["ReferenceHolding"] = m.ReferenceHolding
+	if m.present&mptokenissuanceBitLockedAmount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(m.LockedAmount))) &&
+		(section != MetaPreviousFields || other.present&mptokenissuanceBitLockedAmount == 0 || m.LockedAmount != other.LockedAmount) {
+		if dst, err = appendUInt64Decimal(append(dst, 0x30, 0x1D), "LockedAmount", m.LockedAmount); err != nil {
+			return nil, err
+		}
 	}
-	if m.present&mptokenissuanceBitIssuerEncryptionKey != 0 && !(skipDefault && m.IssuerEncryptionKey == "") {
-		out["IssuerEncryptionKey"] = m.IssuerEncryptionKey
+	if m.present&mptokenissuanceBitConfidentialOutstandingAmount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(m.ConfidentialOutstandingAmount))) &&
+		(section != MetaPreviousFields || other.present&mptokenissuanceBitConfidentialOutstandingAmount == 0 || m.ConfidentialOutstandingAmount != other.ConfidentialOutstandingAmount) {
+		if dst, err = appendUInt64Decimal(append(dst, 0x30, 0x20), "ConfidentialOutstandingAmount", m.ConfidentialOutstandingAmount); err != nil {
+			return nil, err
+		}
 	}
-	if m.present&mptokenissuanceBitAuditorEncryptionKey != 0 && !(skipDefault && m.AuditorEncryptionKey == "") {
-		out["AuditorEncryptionKey"] = m.AuditorEncryptionKey
+	if m.present&mptokenissuanceBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), m.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
 	}
-	if m.present&mptokenissuanceBitIssuerKeyEpoch != 0 && !(skipDefault && m.IssuerKeyEpoch == 0) {
-		out["IssuerKeyEpoch"] = m.IssuerKeyEpoch
+	if m.present&mptokenissuanceBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(m.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&mptokenissuanceBitLedgerIndex == 0 || m.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), m.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
 	}
-	if m.present&mptokenissuanceBitAuditorKeyEpoch != 0 && !(skipDefault && m.AuditorKeyEpoch == 0) {
-		out["AuditorKeyEpoch"] = m.AuditorKeyEpoch
+	if m.present&mptokenissuanceBitDomainID != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(m.DomainID))) &&
+		(section != MetaPreviousFields || other.present&mptokenissuanceBitDomainID == 0 || m.DomainID != other.DomainID) {
+		if dst, err = appendHash(append(dst, 0x50, 0x22), m.DomainID, 32); err != nil {
+			return nil, err
+		}
 	}
-	if m.present&mptokenissuanceBitInitialIssuerEncryptionKey != 0 && !(skipDefault && m.InitialIssuerEncryptionKey == "") {
-		out["InitialIssuerEncryptionKey"] = m.InitialIssuerEncryptionKey
+	if m.present&mptokenissuanceBitReferenceHolding != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(m.ReferenceHolding))) &&
+		(section != MetaPreviousFields || other.present&mptokenissuanceBitReferenceHolding == 0 || m.ReferenceHolding != other.ReferenceHolding) {
+		if dst, err = appendHash(append(dst, 0x50, 0x27), m.ReferenceHolding, 32); err != nil {
+			return nil, err
+		}
 	}
-	if m.present&mptokenissuanceBitConfidentialOutstandingAmount != 0 && !(skipDefault && isZeroHexString(m.ConfidentialOutstandingAmount)) {
-		out["ConfidentialOutstandingAmount"] = m.ConfidentialOutstandingAmount
+	if m.present&mptokenissuanceBitMPTokenMetadata != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.MPTokenMetadata == "")) &&
+		(section != MetaPreviousFields || other.present&mptokenissuanceBitMPTokenMetadata == 0 || m.MPTokenMetadata != other.MPTokenMetadata) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x1E), m.MPTokenMetadata); err != nil {
+			return nil, err
+		}
 	}
-	if m.present&mptokenissuanceBitFlags != 0 && !(skipDefault && m.Flags == 0) {
-		out["Flags"] = m.Flags
+	if m.present&mptokenissuanceBitIssuerEncryptionKey != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.IssuerEncryptionKey == "")) &&
+		(section != MetaPreviousFields || other.present&mptokenissuanceBitIssuerEncryptionKey == 0 || m.IssuerEncryptionKey != other.IssuerEncryptionKey) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x23), m.IssuerEncryptionKey); err != nil {
+			return nil, err
+		}
 	}
-	if m.present&mptokenissuanceBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(m.LedgerIndex)) {
-		out["LedgerIndex"] = m.LedgerIndex
+	if m.present&mptokenissuanceBitAuditorEncryptionKey != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.AuditorEncryptionKey == "")) &&
+		(section != MetaPreviousFields || other.present&mptokenissuanceBitAuditorEncryptionKey == 0 || m.AuditorEncryptionKey != other.AuditorEncryptionKey) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x2C), m.AuditorEncryptionKey); err != nil {
+			return nil, err
+		}
 	}
-	if m.present&mptokenissuanceBitSponsor != 0 && !(skipDefault && m.Sponsor == "") {
-		out["Sponsor"] = m.Sponsor
+	if m.present&mptokenissuanceBitInitialIssuerEncryptionKey != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.InitialIssuerEncryptionKey == "")) &&
+		(section != MetaPreviousFields || other.present&mptokenissuanceBitInitialIssuerEncryptionKey == 0 || m.InitialIssuerEncryptionKey != other.InitialIssuerEncryptionKey) {
+		if dst, err = appendBlob(append(dst, 0x70, 0x31), m.InitialIssuerEncryptionKey); err != nil {
+			return nil, err
+		}
 	}
+	if m.present&mptokenissuanceBitIssuer != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.Issuer == "")) &&
+		(section != MetaPreviousFields || other.present&mptokenissuanceBitIssuer == 0 || m.Issuer != other.Issuer) {
+		if dst, err = appendAccountID(append(dst, 0x84), m.Issuer); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenissuanceBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&mptokenissuanceBitSponsor == 0 || m.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), m.Sponsor); err != nil {
+			return nil, err
+		}
+	}
+	if m.present&mptokenissuanceBitAssetScale != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(m.AssetScale == 0)) &&
+		(section != MetaPreviousFields || other.present&mptokenissuanceBitAssetScale == 0 || m.AssetScale != other.AssetScale) {
+		if dst, err = appendUInt8(append(dst, 0x05, 0x10), m.AssetScale); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
 }
 
-// EmitNewFields emits fields for a CreatedNode (sMD_Create | sMD_Always),
-// filtering out default values to match rippled.
-func (m *MPTokenIssuance) EmitNewFields(out map[string]any) {
-	m.emitAll(out, true)
-}
-
-// EmitFinalFields emits fields for ModifiedNode.FinalFields (sMD_Always |
-// sMD_ChangeNew), no default-value filter.
-func (m *MPTokenIssuance) EmitFinalFields(out map[string]any) {
-	m.emitAll(out, false)
-}
-
-// EmitPreviousFields emits the original values of fields that changed
-// between prev and the receiver (sMD_ChangeOrig — MetaDefault only).
-func (m *MPTokenIssuance) EmitPreviousFields(prev Entry, out map[string]any) {
-	prv, ok := prev.(*MPTokenIssuance)
-	if !ok || prv == nil {
-		return
-	}
-	emitIfChangedString(out, "Issuer", prv.Issuer, m.Issuer, prv.present&mptokenissuanceBitIssuer, m.present&mptokenissuanceBitIssuer)
-	emitIfChangedUint32(out, "Sequence", prv.Sequence, m.Sequence, prv.present&mptokenissuanceBitSequence, m.present&mptokenissuanceBitSequence)
-	emitIfChangedInt(out, "TransferFee", prv.TransferFee, m.TransferFee, prv.present&mptokenissuanceBitTransferFee, m.present&mptokenissuanceBitTransferFee)
-	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, m.OwnerNode, prv.present&mptokenissuanceBitOwnerNode, m.present&mptokenissuanceBitOwnerNode)
-	emitIfChangedInt(out, "AssetScale", prv.AssetScale, m.AssetScale, prv.present&mptokenissuanceBitAssetScale, m.present&mptokenissuanceBitAssetScale)
-	emitIfChangedString(out, "MaximumAmount", prv.MaximumAmount, m.MaximumAmount, prv.present&mptokenissuanceBitMaximumAmount, m.present&mptokenissuanceBitMaximumAmount)
-	emitIfChangedString(out, "OutstandingAmount", prv.OutstandingAmount, m.OutstandingAmount, prv.present&mptokenissuanceBitOutstandingAmount, m.present&mptokenissuanceBitOutstandingAmount)
-	emitIfChangedString(out, "LockedAmount", prv.LockedAmount, m.LockedAmount, prv.present&mptokenissuanceBitLockedAmount, m.present&mptokenissuanceBitLockedAmount)
-	emitIfChangedString(out, "MPTokenMetadata", prv.MPTokenMetadata, m.MPTokenMetadata, prv.present&mptokenissuanceBitMPTokenMetadata, m.present&mptokenissuanceBitMPTokenMetadata)
-	emitIfChangedString(out, "DomainID", prv.DomainID, m.DomainID, prv.present&mptokenissuanceBitDomainID, m.present&mptokenissuanceBitDomainID)
-	emitIfChangedUint32(out, "ImmutableFlags", prv.ImmutableFlags, m.ImmutableFlags, prv.present&mptokenissuanceBitImmutableFlags, m.present&mptokenissuanceBitImmutableFlags)
-	emitIfChangedString(out, "ReferenceHolding", prv.ReferenceHolding, m.ReferenceHolding, prv.present&mptokenissuanceBitReferenceHolding, m.present&mptokenissuanceBitReferenceHolding)
-	emitIfChangedString(out, "IssuerEncryptionKey", prv.IssuerEncryptionKey, m.IssuerEncryptionKey, prv.present&mptokenissuanceBitIssuerEncryptionKey, m.present&mptokenissuanceBitIssuerEncryptionKey)
-	emitIfChangedString(out, "AuditorEncryptionKey", prv.AuditorEncryptionKey, m.AuditorEncryptionKey, prv.present&mptokenissuanceBitAuditorEncryptionKey, m.present&mptokenissuanceBitAuditorEncryptionKey)
-	emitIfChangedUint32(out, "IssuerKeyEpoch", prv.IssuerKeyEpoch, m.IssuerKeyEpoch, prv.present&mptokenissuanceBitIssuerKeyEpoch, m.present&mptokenissuanceBitIssuerKeyEpoch)
-	emitIfChangedUint32(out, "AuditorKeyEpoch", prv.AuditorKeyEpoch, m.AuditorKeyEpoch, prv.present&mptokenissuanceBitAuditorKeyEpoch, m.present&mptokenissuanceBitAuditorKeyEpoch)
-	emitIfChangedString(out, "InitialIssuerEncryptionKey", prv.InitialIssuerEncryptionKey, m.InitialIssuerEncryptionKey, prv.present&mptokenissuanceBitInitialIssuerEncryptionKey, m.present&mptokenissuanceBitInitialIssuerEncryptionKey)
-	emitIfChangedString(out, "ConfidentialOutstandingAmount", prv.ConfidentialOutstandingAmount, m.ConfidentialOutstandingAmount, prv.present&mptokenissuanceBitConfidentialOutstandingAmount, m.present&mptokenissuanceBitConfidentialOutstandingAmount)
-	emitIfChangedUint32(out, "Flags", prv.Flags, m.Flags, prv.present&mptokenissuanceBitFlags, m.present&mptokenissuanceBitFlags)
-	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, m.LedgerIndex, prv.present&mptokenissuanceBitLedgerIndex, m.present&mptokenissuanceBitLedgerIndex)
-	emitIfChangedString(out, "Sponsor", prv.Sponsor, m.Sponsor, prv.present&mptokenissuanceBitSponsor, m.present&mptokenissuanceBitSponsor)
-}
-
-// EmitChangeOrigFields writes the names of every present field carrying
-// sMD_ChangeOrig (MetaDefault). The empty-PreviousFields heuristic uses
-// this to scope its orig-vs-cur presence comparison so MetaAlways fields
-// (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
-// level) cannot trip a spurious STI_NOTPRESENT emission.
-func (m *MPTokenIssuance) EmitChangeOrigFields(out map[string]any) {
-	if m.present&mptokenissuanceBitIssuer != 0 {
-		out["Issuer"] = m.Issuer
-	}
-	if m.present&mptokenissuanceBitSequence != 0 {
-		out["Sequence"] = m.Sequence
-	}
-	if m.present&mptokenissuanceBitTransferFee != 0 {
-		out["TransferFee"] = m.TransferFee
-	}
-	if m.present&mptokenissuanceBitOwnerNode != 0 {
-		out["OwnerNode"] = m.OwnerNode
-	}
-	if m.present&mptokenissuanceBitAssetScale != 0 {
-		out["AssetScale"] = m.AssetScale
-	}
-	if m.present&mptokenissuanceBitMaximumAmount != 0 {
-		out["MaximumAmount"] = m.MaximumAmount
-	}
-	if m.present&mptokenissuanceBitOutstandingAmount != 0 {
-		out["OutstandingAmount"] = m.OutstandingAmount
-	}
-	if m.present&mptokenissuanceBitLockedAmount != 0 {
-		out["LockedAmount"] = m.LockedAmount
-	}
-	if m.present&mptokenissuanceBitMPTokenMetadata != 0 {
-		out["MPTokenMetadata"] = m.MPTokenMetadata
-	}
-	if m.present&mptokenissuanceBitDomainID != 0 {
-		out["DomainID"] = m.DomainID
-	}
-	if m.present&mptokenissuanceBitImmutableFlags != 0 {
-		out["ImmutableFlags"] = m.ImmutableFlags
-	}
-	if m.present&mptokenissuanceBitReferenceHolding != 0 {
-		out["ReferenceHolding"] = m.ReferenceHolding
-	}
-	if m.present&mptokenissuanceBitIssuerEncryptionKey != 0 {
-		out["IssuerEncryptionKey"] = m.IssuerEncryptionKey
-	}
-	if m.present&mptokenissuanceBitAuditorEncryptionKey != 0 {
-		out["AuditorEncryptionKey"] = m.AuditorEncryptionKey
-	}
-	if m.present&mptokenissuanceBitIssuerKeyEpoch != 0 {
-		out["IssuerKeyEpoch"] = m.IssuerKeyEpoch
-	}
-	if m.present&mptokenissuanceBitAuditorKeyEpoch != 0 {
-		out["AuditorKeyEpoch"] = m.AuditorKeyEpoch
-	}
-	if m.present&mptokenissuanceBitInitialIssuerEncryptionKey != 0 {
-		out["InitialIssuerEncryptionKey"] = m.InitialIssuerEncryptionKey
-	}
-	if m.present&mptokenissuanceBitConfidentialOutstandingAmount != 0 {
-		out["ConfidentialOutstandingAmount"] = m.ConfidentialOutstandingAmount
-	}
-	if m.present&mptokenissuanceBitFlags != 0 {
-		out["Flags"] = m.Flags
-	}
-	if m.present&mptokenissuanceBitLedgerIndex != 0 {
-		out["LedgerIndex"] = m.LedgerIndex
-	}
-	if m.present&mptokenissuanceBitSponsor != 0 {
-		out["Sponsor"] = m.Sponsor
-	}
-}
-
-// EmitDeleteFinalFields emits fields for DeletedNode.FinalFields
-// (sMD_Always | sMD_DeleteFinal), including PreviousTxn* which are
-// otherwise hidden.
-func (m *MPTokenIssuance) EmitDeleteFinalFields(out map[string]any) {
-	m.emitAll(out, false)
-	if m.present&mptokenissuanceBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = m.PreviousTxnID
-	}
-	if m.present&mptokenissuanceBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = m.PreviousTxnLgrSeq
-	}
-}
-
-func (m *MPTokenIssuance) EmitDeletePreviousFields(prev Entry, out map[string]any) {
-	m.EmitPreviousFields(prev, out)
+func (m *MPTokenIssuance) changeOrigPresent() uint64 {
+	return m.present & (mptokenissuanceBitIssuer | mptokenissuanceBitSequence | mptokenissuanceBitTransferFee | mptokenissuanceBitOwnerNode | mptokenissuanceBitAssetScale | mptokenissuanceBitMaximumAmount | mptokenissuanceBitOutstandingAmount | mptokenissuanceBitLockedAmount | mptokenissuanceBitMPTokenMetadata | mptokenissuanceBitDomainID | mptokenissuanceBitImmutableFlags | mptokenissuanceBitReferenceHolding | mptokenissuanceBitIssuerEncryptionKey | mptokenissuanceBitAuditorEncryptionKey | mptokenissuanceBitIssuerKeyEpoch | mptokenissuanceBitAuditorKeyEpoch | mptokenissuanceBitInitialIssuerEncryptionKey | mptokenissuanceBitConfidentialOutstandingAmount | mptokenissuanceBitFlags | mptokenissuanceBitLedgerIndex | mptokenissuanceBitSponsor)
 }
 
 // PreviousTxn returns the threading values from the receiver. Empty id /

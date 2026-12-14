@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
+	"github.com/LeJamon/go-xrpl/internal/testing/metatest"
 	txcore "github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 )
@@ -14,12 +15,9 @@ func TestExtractAffectedAccountsUsesMetadataNodes(t *testing.T) {
 	const account = "rHb9CJAWyB4rj91VRWn96DkukG4bwdtyTh"
 	blob, err := txcore.CreateTxWithMetaBlob([]byte{0x12, 0x00}, &txcore.Metadata{
 		TransactionResult: ter.TesSUCCESS,
-		AffectedNodes: []txcore.AffectedNode{{
-			NodeType:        "CreatedNode",
-			LedgerEntryType: "AccountRoot",
-			LedgerIndex:     "0000000000000000000000000000000000000000000000000000000000000001",
-			NewFields:       map[string]any{"Account": account},
-		}},
+		AffectedNodes: []txcore.AffectedNode{metatest.Node(t, "CreatedNode", "AccountRoot",
+			"0000000000000000000000000000000000000000000000000000000000000001",
+			map[string]any{"NewFields": map[string]any{"Account": account}})},
 	})
 	if err != nil {
 		t.Fatal(err)

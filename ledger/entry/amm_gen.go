@@ -719,133 +719,103 @@ func (a *AMM) decode(data []byte, legacy bool) error {
 	return nil
 }
 
-// emitAll writes every present default-meta field. skipDefault filters the
-// "zero" value for CreatedNode.NewFields to match rippled, which omits
-// defaulted fields from NewFields.
-func (a *AMM) emitAll(out map[string]any, skipDefault bool) {
-	if a.present&ammBitAccount != 0 && !(skipDefault && a.Account == "") {
-		out["Account"] = a.Account
+// AppendMetaFields appends, in canonical order, the receiver's fields that
+// transaction metadata records in section. For MetaPreviousFields it appends
+// only the fields whose presence or value differs in cur.
+func (a *AMM) AppendMetaFields(dst []byte, section MetaSection, cur Entry) ([]byte, error) {
+	other, ok := cur.(*AMM)
+	if section == MetaPreviousFields && !ok {
+		return dst, nil
 	}
-	if a.present&ammBitTradingFee != 0 && !(skipDefault && a.TradingFee == 0) {
-		out["TradingFee"] = a.TradingFee
+	var err error
+	if a.present&ammBitTradingFee != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.TradingFee == 0)) &&
+		(section != MetaPreviousFields || other.present&ammBitTradingFee == 0 || a.TradingFee != other.TradingFee) {
+		if dst, err = appendUInt16(append(dst, 0x15), a.TradingFee); err != nil {
+			return nil, err
+		}
 	}
-	if a.present&ammBitVoteSlots != 0 && !(skipDefault && len(a.VoteSlots) == 0) {
-		out["VoteSlots"] = a.VoteSlots
+	if a.present&ammBitFlags != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.Flags == 0)) &&
+		(section != MetaPreviousFields || other.present&ammBitFlags == 0 || a.Flags != other.Flags) {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x22), a.Flags)
 	}
-	if a.present&ammBitAuctionSlot != 0 && !(skipDefault && len(a.AuctionSlot) == 0) {
-		out["AuctionSlot"] = a.AuctionSlot
+	if a.present&ammBitPreviousTxnLgrSeq != 0 && section&0x04 != 0 {
+		dst = binary.BigEndian.AppendUint32(append(dst, 0x25), a.PreviousTxnLgrSeq)
 	}
-	if a.present&ammBitLPTokenBalance != 0 && !(skipDefault && amountIsDefault(a.LPTokenBalance)) {
-		out["LPTokenBalance"] = a.LPTokenBalance
+	if a.present&ammBitOwnerNode != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(a.OwnerNode))) &&
+		(section != MetaPreviousFields || other.present&ammBitOwnerNode == 0 || a.OwnerNode != other.OwnerNode) {
+		if dst, err = appendUInt64Hex(append(dst, 0x34), a.OwnerNode); err != nil {
+			return nil, err
+		}
 	}
-	if a.present&ammBitAsset != 0 && !(skipDefault && issueIsDefault(a.Asset)) {
-		out["Asset"] = a.Asset
+	if a.present&ammBitPreviousTxnID != 0 && section&0x04 != 0 {
+		if dst, err = appendHash(append(dst, 0x55), a.PreviousTxnID, 32); err != nil {
+			return nil, err
+		}
 	}
-	if a.present&ammBitAsset2 != 0 && !(skipDefault && issueIsDefault(a.Asset2)) {
-		out["Asset2"] = a.Asset2
+	if a.present&ammBitLedgerIndex != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(isZeroHexString(a.LedgerIndex))) &&
+		(section != MetaPreviousFields || other.present&ammBitLedgerIndex == 0 || a.LedgerIndex != other.LedgerIndex) {
+		if dst, err = appendHash(append(dst, 0x56), a.LedgerIndex, 32); err != nil {
+			return nil, err
+		}
 	}
-	if a.present&ammBitOwnerNode != 0 && !(skipDefault && isZeroHexString(a.OwnerNode)) {
-		out["OwnerNode"] = a.OwnerNode
+	if a.present&ammBitLPTokenBalance != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(amountIsDefault(a.LPTokenBalance))) &&
+		(section != MetaPreviousFields || other.present&ammBitLPTokenBalance == 0 || !equalAmount(a.LPTokenBalance, other.LPTokenBalance)) {
+		if dst, err = appendAmount(append(dst, 0x60, 0x1F), a.LPTokenBalance); err != nil {
+			return nil, err
+		}
 	}
-	if a.present&ammBitFlags != 0 && !(skipDefault && a.Flags == 0) {
-		out["Flags"] = a.Flags
+	if a.present&ammBitAccount != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.Account == "")) &&
+		(section != MetaPreviousFields || other.present&ammBitAccount == 0 || a.Account != other.Account) {
+		if dst, err = appendAccountID(append(dst, 0x81), a.Account); err != nil {
+			return nil, err
+		}
 	}
-	if a.present&ammBitLedgerIndex != 0 && !(skipDefault && isZeroHexString(a.LedgerIndex)) {
-		out["LedgerIndex"] = a.LedgerIndex
+	if a.present&ammBitSponsor != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(a.Sponsor == "")) &&
+		(section != MetaPreviousFields || other.present&ammBitSponsor == 0 || a.Sponsor != other.Sponsor) {
+		if dst, err = appendAccountID(append(dst, 0x80, 0x1B), a.Sponsor); err != nil {
+			return nil, err
+		}
 	}
-	if a.present&ammBitSponsor != 0 && !(skipDefault && a.Sponsor == "") {
-		out["Sponsor"] = a.Sponsor
+	if a.present&ammBitAuctionSlot != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(a.AuctionSlot) == 0)) &&
+		(section != MetaPreviousFields || other.present&ammBitAuctionSlot == 0 || !equalDeep(a.AuctionSlot, other.AuctionSlot)) {
+		if dst, err = appendInnerObjectField(dst, "AuctionSlot", a.AuctionSlot); err != nil {
+			return nil, err
+		}
 	}
+	if a.present&ammBitVoteSlots != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(len(a.VoteSlots) == 0)) &&
+		(section != MetaPreviousFields || other.present&ammBitVoteSlots == 0 || !equalDeep(a.VoteSlots, other.VoteSlots)) {
+		if dst, err = appendSTArray(append(dst, 0xFC), a.VoteSlots); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&ammBitAsset != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(issueIsDefault(a.Asset))) &&
+		(section != MetaPreviousFields || other.present&ammBitAsset == 0 || !equalDeep(a.Asset, other.Asset)) {
+		if dst, err = appendCodecValue(append(dst, 0x03, 0x18), "Issue", a.Asset); err != nil {
+			return nil, err
+		}
+	}
+	if a.present&ammBitAsset2 != 0 && section&0x0F != 0 &&
+		(section != MetaNewFields || !(issueIsDefault(a.Asset2))) &&
+		(section != MetaPreviousFields || other.present&ammBitAsset2 == 0 || !equalDeep(a.Asset2, other.Asset2)) {
+		if dst, err = appendCodecValue(append(dst, 0x04, 0x18), "Issue", a.Asset2); err != nil {
+			return nil, err
+		}
+	}
+	return dst, nil
 }
 
-// EmitNewFields emits fields for a CreatedNode (sMD_Create | sMD_Always),
-// filtering out default values to match rippled.
-func (a *AMM) EmitNewFields(out map[string]any) {
-	a.emitAll(out, true)
-}
-
-// EmitFinalFields emits fields for ModifiedNode.FinalFields (sMD_Always |
-// sMD_ChangeNew), no default-value filter.
-func (a *AMM) EmitFinalFields(out map[string]any) {
-	a.emitAll(out, false)
-}
-
-// EmitPreviousFields emits the original values of fields that changed
-// between prev and the receiver (sMD_ChangeOrig — MetaDefault only).
-func (a *AMM) EmitPreviousFields(prev Entry, out map[string]any) {
-	prv, ok := prev.(*AMM)
-	if !ok || prv == nil {
-		return
-	}
-	emitIfChangedString(out, "Account", prv.Account, a.Account, prv.present&ammBitAccount, a.present&ammBitAccount)
-	emitIfChangedInt(out, "TradingFee", prv.TradingFee, a.TradingFee, prv.present&ammBitTradingFee, a.present&ammBitTradingFee)
-	emitIfChangedDeep(out, "VoteSlots", prv.VoteSlots, a.VoteSlots, prv.present&ammBitVoteSlots, a.present&ammBitVoteSlots)
-	emitIfChangedDeep(out, "AuctionSlot", prv.AuctionSlot, a.AuctionSlot, prv.present&ammBitAuctionSlot, a.present&ammBitAuctionSlot)
-	emitIfChangedAmount(out, "LPTokenBalance", prv.LPTokenBalance, a.LPTokenBalance, prv.present&ammBitLPTokenBalance, a.present&ammBitLPTokenBalance)
-	emitIfChangedDeep(out, "Asset", prv.Asset, a.Asset, prv.present&ammBitAsset, a.present&ammBitAsset)
-	emitIfChangedDeep(out, "Asset2", prv.Asset2, a.Asset2, prv.present&ammBitAsset2, a.present&ammBitAsset2)
-	emitIfChangedString(out, "OwnerNode", prv.OwnerNode, a.OwnerNode, prv.present&ammBitOwnerNode, a.present&ammBitOwnerNode)
-	emitIfChangedUint32(out, "Flags", prv.Flags, a.Flags, prv.present&ammBitFlags, a.present&ammBitFlags)
-	emitIfChangedString(out, "LedgerIndex", prv.LedgerIndex, a.LedgerIndex, prv.present&ammBitLedgerIndex, a.present&ammBitLedgerIndex)
-	emitIfChangedString(out, "Sponsor", prv.Sponsor, a.Sponsor, prv.present&ammBitSponsor, a.present&ammBitSponsor)
-}
-
-// EmitChangeOrigFields writes the names of every present field carrying
-// sMD_ChangeOrig (MetaDefault). The empty-PreviousFields heuristic uses
-// this to scope its orig-vs-cur presence comparison so MetaAlways fields
-// (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
-// level) cannot trip a spurious STI_NOTPRESENT emission.
-func (a *AMM) EmitChangeOrigFields(out map[string]any) {
-	if a.present&ammBitAccount != 0 {
-		out["Account"] = a.Account
-	}
-	if a.present&ammBitTradingFee != 0 {
-		out["TradingFee"] = a.TradingFee
-	}
-	if a.present&ammBitVoteSlots != 0 {
-		out["VoteSlots"] = a.VoteSlots
-	}
-	if a.present&ammBitAuctionSlot != 0 {
-		out["AuctionSlot"] = a.AuctionSlot
-	}
-	if a.present&ammBitLPTokenBalance != 0 {
-		out["LPTokenBalance"] = a.LPTokenBalance
-	}
-	if a.present&ammBitAsset != 0 {
-		out["Asset"] = a.Asset
-	}
-	if a.present&ammBitAsset2 != 0 {
-		out["Asset2"] = a.Asset2
-	}
-	if a.present&ammBitOwnerNode != 0 {
-		out["OwnerNode"] = a.OwnerNode
-	}
-	if a.present&ammBitFlags != 0 {
-		out["Flags"] = a.Flags
-	}
-	if a.present&ammBitLedgerIndex != 0 {
-		out["LedgerIndex"] = a.LedgerIndex
-	}
-	if a.present&ammBitSponsor != 0 {
-		out["Sponsor"] = a.Sponsor
-	}
-}
-
-// EmitDeleteFinalFields emits fields for DeletedNode.FinalFields
-// (sMD_Always | sMD_DeleteFinal), including PreviousTxn* which are
-// otherwise hidden.
-func (a *AMM) EmitDeleteFinalFields(out map[string]any) {
-	a.emitAll(out, false)
-	if a.present&ammBitPreviousTxnID != 0 {
-		out["PreviousTxnID"] = a.PreviousTxnID
-	}
-	if a.present&ammBitPreviousTxnLgrSeq != 0 {
-		out["PreviousTxnLgrSeq"] = a.PreviousTxnLgrSeq
-	}
-}
-
-func (a *AMM) EmitDeletePreviousFields(prev Entry, out map[string]any) {
-	a.EmitPreviousFields(prev, out)
+func (a *AMM) changeOrigPresent() uint64 {
+	return a.present & (ammBitAccount | ammBitTradingFee | ammBitVoteSlots | ammBitAuctionSlot | ammBitLPTokenBalance | ammBitAsset | ammBitAsset2 | ammBitOwnerNode | ammBitFlags | ammBitLedgerIndex | ammBitSponsor)
 }
 
 // PreviousTxn returns the threading values from the receiver. Empty id /

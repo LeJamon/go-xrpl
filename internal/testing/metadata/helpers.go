@@ -31,13 +31,13 @@ func CheckXRPConservation(t *testing.T, result jtx.TxResult, fee uint64) {
 		switch node.NodeType {
 		case "ModifiedNode":
 			// FinalFields always has the current Balance
-			finalBal := extractBalance(node.FinalFields)
+			finalBal := extractBalance(node.FinalFields())
 			sumFinal += finalBal
 
 			// PreviousFields has the old Balance if it changed
-			if node.PreviousFields != nil {
-				if _, hasPrevBal := node.PreviousFields["Balance"]; hasPrevBal {
-					sumPrev += extractBalance(node.PreviousFields)
+			if node.PreviousFields() != nil {
+				if _, hasPrevBal := node.PreviousFields()["Balance"]; hasPrevBal {
+					sumPrev += extractBalance(node.PreviousFields())
 				} else {
 					// Balance didn't change, prev == final
 					sumPrev += finalBal
@@ -48,13 +48,13 @@ func CheckXRPConservation(t *testing.T, result jtx.TxResult, fee uint64) {
 
 		case "CreatedNode":
 			// New account — previous balance was 0
-			finalBal := extractBalance(node.NewFields)
+			finalBal := extractBalance(node.NewFields())
 			sumFinal += finalBal
 			// sumPrev += 0 (account didn't exist before)
 
 		case "DeletedNode":
 			// Deleted account — final balance goes to 0
-			prevBal := extractBalance(node.FinalFields)
+			prevBal := extractBalance(node.FinalFields())
 			sumPrev += prevBal
 			// sumFinal += 0 (account no longer exists)
 		}
@@ -108,11 +108,11 @@ func FindNodeByAccount(meta *tx.Metadata, account string) *tx.AffectedNode {
 		var fields map[string]any
 		switch n.NodeType {
 		case "ModifiedNode":
-			fields = n.FinalFields
+			fields = n.FinalFields()
 		case "CreatedNode":
-			fields = n.NewFields
+			fields = n.NewFields()
 		case "DeletedNode":
-			fields = n.FinalFields
+			fields = n.FinalFields()
 		}
 		if fields == nil {
 			continue
@@ -126,26 +126,26 @@ func FindNodeByAccount(meta *tx.Metadata, account string) *tx.AffectedNode {
 
 // GetFinalField extracts a field from FinalFields of an AffectedNode.
 func GetFinalField(node *tx.AffectedNode, field string) any {
-	if node == nil || node.FinalFields == nil {
+	if node == nil || node.FinalFields() == nil {
 		return nil
 	}
-	return node.FinalFields[field]
+	return node.FinalFields()[field]
 }
 
 // GetPreviousField extracts a field from PreviousFields of an AffectedNode.
 func GetPreviousField(node *tx.AffectedNode, field string) any {
-	if node == nil || node.PreviousFields == nil {
+	if node == nil || node.PreviousFields() == nil {
 		return nil
 	}
-	return node.PreviousFields[field]
+	return node.PreviousFields()[field]
 }
 
 // GetNewField extracts a field from NewFields of an AffectedNode.
 func GetNewField(node *tx.AffectedNode, field string) any {
-	if node == nil || node.NewFields == nil {
+	if node == nil || node.NewFields() == nil {
 		return nil
 	}
-	return node.NewFields[field]
+	return node.NewFields()[field]
 }
 
 // extractBalance extracts the Balance field from a fields map.

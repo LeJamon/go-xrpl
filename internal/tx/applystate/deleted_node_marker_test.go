@@ -43,11 +43,15 @@ func TestBuildDeletedNode_EmptyPreviousFieldsMarker(t *testing.T) {
 			if err != nil {
 				t.Fatalf("buildDeletedNode: %v", err)
 			}
-			if len(node.PreviousFields) != 0 {
-				t.Fatalf("PreviousFields = %v, want empty", node.PreviousFields)
+			if len(node.PreviousFields()) != 0 {
+				t.Fatalf("PreviousFields = %v, want empty", node.PreviousFields())
 			}
-			if node.EmitEmptyPreviousFields != tt.wantMarker {
-				t.Fatalf("EmitEmptyPreviousFields = %v, want %v", node.EmitEmptyPreviousFields, tt.wantMarker)
+			fields, err := node.Fields()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, marker := fields["PreviousFields"]; marker != tt.wantMarker {
+				t.Fatalf("empty PreviousFields present = %v, want %v", marker, tt.wantMarker)
 			}
 		})
 	}
