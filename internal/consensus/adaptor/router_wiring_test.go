@@ -98,13 +98,10 @@ type catchupLedgerViewProbe struct {
 }
 
 func TestNewRouterUsesDirectLedgerViews(t *testing.T) {
-	svc := newTestLedgerService(t)
-	t.Cleanup(svc.Stop)
+	svc := newTestService(t)
 	routerView := &routerLedgerViewProbe{}
 	catchupView := &catchupLedgerViewProbe{}
-	a := New(Config{
-		LedgerService: svc,
-	})
+	a := New(Config{LedgerService: svc})
 
 	r := newRouter(nil, a, nil, routerNetworkConfig{}, routerDeps{
 		ledgers: routerView,

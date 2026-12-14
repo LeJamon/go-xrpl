@@ -22,7 +22,7 @@ import (
 // AmendmentVote config knobs exposed.
 func newTestAdaptorWithConfig(t *testing.T, fee FeeVoteStance, amendmentVote []string) *Adaptor {
 	t.Helper()
-	svc := newTestLedgerService(t)
+	svc := newTestService(t)
 	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
 	require.NoError(t, err)
 	return New(Config{
@@ -439,7 +439,7 @@ func TestAmendmentStances_SeededFromRegistry(t *testing.T) {
 	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
 	require.NoError(t, err)
 	a := New(Config{
-		LedgerService: newTestLedgerService(t),
+		LedgerService: newTestService(t),
 		Identity:      identity,
 		Validators:    []consensus.NodeID{identity.NodeID},
 	})
@@ -486,7 +486,7 @@ func TestAmendmentStances_ConfigOverridesUpvote(t *testing.T) {
 	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
 	require.NoError(t, err)
 	a := New(Config{
-		LedgerService: newTestLedgerService(t),
+		LedgerService: newTestService(t),
 		Identity:      identity,
 		Validators:    []consensus.NodeID{identity.NodeID},
 		AmendmentVote: []string{target.Name},
@@ -511,7 +511,7 @@ func TestAmendmentStances_ConfigCannotOverrideObsolete(t *testing.T) {
 	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
 	require.NoError(t, err)
 	a := New(Config{
-		LedgerService: newTestLedgerService(t),
+		LedgerService: newTestService(t),
 		Identity:      identity,
 		Validators:    []consensus.NodeID{identity.NodeID},
 		AmendmentVote: []string{target.Name},
@@ -628,7 +628,7 @@ func TestGenerateFlagLedgerPseudoTxs_NoLedgerService(t *testing.T) {
 		Identity:   identity,
 		Validators: []consensus.NodeID{identity.NodeID},
 	})
-	prev := newTestLedgerService(t).GetClosedLedger()
+	prev := newTestService(t).GetClosedLedger()
 	wrapped := WrapLedger(prev)
 	blobs := a.GenerateFlagLedgerPseudoTxs(wrapped, nil)
 	assert.Nil(t, blobs, "no ledger service → no pseudo-txs (no panic)")

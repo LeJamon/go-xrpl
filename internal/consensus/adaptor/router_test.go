@@ -21,6 +21,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/testing/payment"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	batchtx "github.com/LeJamon/go-xrpl/internal/tx/batch"
+	"github.com/LeJamon/go-xrpl/internal/txq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -328,7 +329,12 @@ func TestRouterDispatchesPreDecodedTransaction(t *testing.T) {
 }
 
 func TestRouterRelaysQueuedTransactionAsDeferred(t *testing.T) {
-	a, svc := newTestAdaptorWithFeeEscalation(t)
+	a, svc := newTestAdaptorWithService(t, func(cfg *ledgerservice.Config) {
+		queue := txq.StandaloneConfig()
+		queue.MinimumTxnInLedgerStandalone = 1
+		queue.TargetTxnInLedger = 1
+		cfg.TxQ = &queue
+	})
 	router := newTestRouter(&mockEngine{}, a, nil, withService(svc))
 
 	env := jtx.NewTestEnv(t)

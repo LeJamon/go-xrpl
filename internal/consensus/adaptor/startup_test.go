@@ -663,7 +663,7 @@ func TestComponentsReloadStaticValidators(t *testing.T) {
 			}
 			var a *Adaptor
 			if tc.withAdaptor {
-				a = New(Config{LedgerService: newTestLedgerService(t)})
+				a = New(Config{LedgerService: newTestService(t)})
 				c.Adaptor = a
 			}
 			if tc.withValidList {
@@ -812,8 +812,7 @@ func TestComponentsStartEngineStartError(t *testing.T) {
 }
 
 func TestNewFromConfigWiresOverlayLanes(t *testing.T) {
-	svc := newTestLedgerService(t)
-	t.Cleanup(svc.Stop)
+	svc := newTestService(t)
 	cfg := &config.Config{DatabasePath: t.TempDir()}
 	const bufferSize = 17
 	c, err := NewFromConfig(t.Context(), cfg, svc, nil, Resources{}, peermanagement.WithMessageBufferSize(bufferSize))

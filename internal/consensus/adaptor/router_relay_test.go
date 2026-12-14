@@ -99,7 +99,7 @@ func (s *relayRecorder) excludeArg() uint64 {
 
 func makeRouterWithRelayRecorder(t *testing.T, opts ...fixtureOption) (*Router, *relayRecorder) {
 	t.Helper()
-	svc := newTestLedgerService(t)
+	svc := newTestService(t)
 	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
 	require.NoError(t, err)
 	rs := &relayRecorder{}

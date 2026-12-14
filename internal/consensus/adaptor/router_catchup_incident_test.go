@@ -47,7 +47,7 @@ func (p *issue1677EngineProbe) CanAcceptLedger(id consensus.LedgerID) (bool, err
 }
 
 func TestRouter_Issue1677ConsensusRecoveryCallbackDoesNotReenterEngineLock(t *testing.T) {
-	svc := newTestLedgerService(t)
+	svc := newTestService(t)
 	a, _ := newRecordingAdaptor(t, svc)
 	a.SetOperatingMode(consensus.OpModeFull)
 

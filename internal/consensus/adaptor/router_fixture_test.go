@@ -168,6 +168,7 @@ func newTestService(tb testing.TB, mutate ...func(*service.Config)) *service.Ser
 	}
 	svc, err := service.New(cfg)
 	require.NoError(tb, err)
+	tb.Cleanup(svc.Stop)
 	require.NoError(tb, svc.Start())
 	return svc
 }

@@ -51,7 +51,7 @@ func (s *badDataRecordingSender) getBadDataCalls() []badDataCall {
 // to charge a peer for misbehavior.
 func makeRouterWithBadDataRecorder(t *testing.T, opts ...fixtureOption) (*Router, *badDataRecordingSender) {
 	t.Helper()
-	svc := newTestLedgerService(t)
+	svc := newTestService(t)
 	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
 	require.NoError(t, err)
 	rs := &badDataRecordingSender{
