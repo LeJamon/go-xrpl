@@ -300,13 +300,6 @@ type routerDeps struct {
 	catchupDeps
 }
 
-type consensusRecovery struct {
-	targetHash [32]byte
-	stepHash   [32]byte
-	anchorHash [32]byte
-	anchorSeq  uint32
-}
-
 // txWorkerCount bounds the goroutines draining inbound peer transactions off
 // the consensus Run loop, and txQueueDepth bounds the pending backlog before
 // submitTxJob sheds load. This is the off-strand handoff, analogous to rippled
@@ -434,8 +427,8 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 	}
 	if r.ledgers != nil {
 		r.ledgers.SetReplayHooks(service.ReplayHooks{
-			AuthenticateTarget: r.catchupReplay.replayTargetAuthenticated,
-			AcquireParent:      r.catchupReplay.acquireReplayParent,
+			AuthenticateTarget: r.catchupReplay.replay.replayTargetAuthenticated,
+			AcquireParent:      r.catchupReplay.admission.acquireReplayParent,
 		})
 	}
 	return r
@@ -457,7 +450,7 @@ func (r *Router) CloseAcquisitionMemoryBudget() bool {
 // lower bound.
 func (r *Router) belowFloor(seq uint32) bool {
 	if r.catchupReplay != nil {
-		return r.catchupReplay.belowFloor(seq)
+		return r.catchupReplay.admission.belowFloor(seq)
 	}
 	return false
 }
@@ -666,10 +659,10 @@ func (r *Router) Run(ctx context.Context) {
 			if !r.handleUntrustedValidationWorkResult(runCtx, result) {
 				return
 			}
-		case result := <-r.catchupReplay.standardReplayResultChannel():
-			r.catchupReplay.handleStandardReplayDrainResult(result)
-		case <-r.catchupReplay.standardReplayDrainWakeChannel():
-			r.catchupReplay.startStandardReplayDrain()
+		case result := <-r.catchupReplay.replay.results:
+			r.catchupReplay.replay.handleDrainResult(result)
+		case <-r.catchupReplay.replay.drainWake:
+			r.catchupReplay.replay.startDrain()
 		case <-memoryChanged:
 			// Shared acquisition capacity is level-triggered. Retry only work
 			// parked on memory; timer and peer housekeeping stay periodic.

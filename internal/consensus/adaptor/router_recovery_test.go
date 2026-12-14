@@ -4,8 +4,6 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/consensus"
-	"github.com/LeJamon/go-xrpl/internal/peermanagement"
-	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -21,15 +19,9 @@ func TestRouter_AdoptVerifiedLedger_NotifiesEngine(t *testing.T) {
 	resp, expectedHash, seq := buildEmptyClosedSuccessorResponse(t, svc)
 
 	parent := svc.GetClosedLedger()
-	require.NoError(t, r.catchupReplay.startReplayDeltaAcquisition(seq, expectedHash, 7, parent))
+	require.NoError(t, r.catchupReplay.admission.startReplayDeltaAcquisition(seq, expectedHash, 7, parent))
 
-	payload, err := message.Encode(resp)
-	require.NoError(t, err)
-	r.handleMessage(&peermanagement.InboundMessage{
-		PeerID:  7,
-		Type:    message.TypeReplayDeltaResponse,
-		Payload: payload,
-	})
+	deliverReplayDelta(t, r, 7, resp)
 
 	ledgers := engine.getLedgers()
 	require.Len(t, ledgers, 1, "router must notify engine of adopted ledger after replay-delta succeeds")

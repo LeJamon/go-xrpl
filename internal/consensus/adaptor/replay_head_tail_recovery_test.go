@@ -147,9 +147,9 @@ func TestReplayHeadTailRecoversCanonicalPaymentSuccessor(t *testing.T) {
 			router.StopAcquisitions()
 		})
 
-		require.True(t, coordinator.tryArmStandardReplayPipeline(svc, parent, second.Sequence(), second.Hash(), 7))
-		head := coordinator.fetchTracker.Find(first.Hash())
-		tail := coordinator.fetchTracker.Find(second.Hash())
+		require.True(t, coordinator.replay.tryArm(svc, parent, second.Sequence(), second.Hash(), 7))
+		head := coordinator.registry.Find(first.Hash())
+		tail := coordinator.registry.Find(second.Hash())
 		require.NotNil(t, head)
 		require.NotNil(t, tail)
 		require.True(t, head.TransactionOnly())
@@ -175,8 +175,8 @@ func TestReplayHeadTailRecoversCanonicalPaymentSuccessor(t *testing.T) {
 		synctest.Wait()
 
 		coordinator.acquisitionMu.Lock()
-		headEntry := coordinator.standardReplay.entries[first.Sequence()]
-		tailEntry := coordinator.standardReplay.entries[second.Sequence()]
+		headEntry := coordinator.replay.entries[first.Sequence()]
+		tailEntry := coordinator.replay.entries[second.Sequence()]
 		var headReady, tailReady time.Time
 		if headEntry != nil {
 			headReady = headEntry.readyAt
@@ -206,7 +206,7 @@ func TestReplayHeadTailRecoversCanonicalPaymentSuccessor(t *testing.T) {
 		synctest.Wait()
 		require.True(t, head.IsComplete(), "hedged head transaction-only acquisition did not complete")
 		synctest.Wait()
-		coordinator.drainStandardReplayPipeline()
+		coordinator.replay.drain()
 		synctest.Wait()
 
 		got := svc.GetClosedLedger()
@@ -227,6 +227,6 @@ func TestReplayHeadTailRecoversCanonicalPaymentSuccessor(t *testing.T) {
 		synctest.Wait()
 		router.StopAcquisitions()
 		synctest.Wait()
-		require.Empty(t, coordinator.fetchTracker.Active())
+		require.Empty(t, coordinator.registry.Active())
 	})
 }

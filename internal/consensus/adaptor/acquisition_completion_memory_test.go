@@ -58,10 +58,10 @@ func TestAcquisitionCompletionMemorySurvivesPreparedReplayPlateau(t *testing.T) 
 	f.net.peerSupportsReplay = func(uint64) bool { return false }
 	target := links[len(links)-1]
 	trackCatchupPeer(r, 7, target.seq, target.hash)
-	require.True(t, r.catchupReplay.tryArmStandardReplayPipeline(svc, svc.GetClosedLedger(), target.seq, target.hash, 7))
-	r.catchupReplay.standardReplay.phase = standardReplayAcquiringPivot
+	require.True(t, r.catchupReplay.replay.tryArm(svc, svc.GetClosedLedger(), target.seq, target.hash, 7))
+	r.catchupReplay.replay.phase = syncAcquiringPivot
 	for i, link := range links {
-		il := r.catchupReplay.fetchTracker.Find(link.hash)
+		il := r.catchupReplay.registry.Find(link.hash)
 		require.NotNil(t, il, "collector stopped at completion %d", i+1)
 		root, err := trees[i].SerializeRoot()
 		require.NoError(t, err)
@@ -91,7 +91,7 @@ func TestAcquisitionCompletionMemorySurvivesPreparedReplayPlateau(t *testing.T) 
 	}
 	require.Equal(t, uint64(count), r.FastSyncMetrics().ReplayPipelineReady)
 	require.Zero(t, r.FastSyncMetrics().ReplayPipelineApplied)
-	require.Equal(t, count, len(r.catchupReplay.standardReplay.entries))
+	require.Equal(t, count, len(r.catchupReplay.replay.entries))
 	require.Equal(t, uint64(count*standardReplayEntryMetadataBytes+standardReplayMapMemoryBytes), budget.Snapshot().Used,
 		"only prepared-entry metadata and retained map capacity should survive durable completion")
 	t.Logf("prepared=%d charged_bytes=%d parent_committed_bytes=%d", count, budget.Snapshot().Used, parent.Snapshot().Used)

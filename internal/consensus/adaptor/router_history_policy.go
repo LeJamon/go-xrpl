@@ -16,11 +16,11 @@ func (c *catchupReplayCoordinator) historySequenceAllowed(seq uint32) bool {
 	if svc == nil {
 		return false
 	}
-	return c.historyBackfill.Allowed(svc.GetValidatedLedgerIndex(), seq, c.minimumOnline(), c.completeLedgerBelow)
+	return c.historyBackfill.Allowed(svc.GetValidatedLedgerIndex(), seq, c.admission.minimumOnline(), c.completeLedgerBelow)
 }
 
 func (c *catchupReplayCoordinator) historyRetained(tip, seq uint32) bool {
-	return c.historyBackfill.policy.retains(tip, seq, c.minimumOnline(), c.completeLedgerBelow)
+	return c.historyBackfill.policy.retains(tip, seq, c.admission.minimumOnline(), c.completeLedgerBelow)
 }
 
 func (c *catchupReplayCoordinator) completeLedgerBelow(seq uint32) bool {
@@ -38,12 +38,12 @@ func (c *catchupReplayCoordinator) pruneHistoryBackfill(tip uint32) {
 	c.historyBackfill.Prune(func(seq uint32) bool { return c.historyRetained(tip, seq) })
 	var retired []*inbound.Ledger
 	c.acquisitionMu.Lock()
-	for _, candidate := range c.fetchTracker.Active() {
+	for _, candidate := range c.registry.Active() {
 		if candidate.Reason() != inbound.ReasonHistory {
 			continue
 		}
 		if !c.historyRetained(tip, candidate.Seq()) {
-			if c.discardInboundAcquisitionLocked(candidate) {
+			if c.registry.discardInboundAcquisitionLocked(candidate) {
 				retired = append(retired, candidate)
 			}
 		}
@@ -58,7 +58,7 @@ func (c *catchupReplayCoordinator) pruneHistoryBackfill(tip uint32) {
 
 func (c *catchupReplayCoordinator) discardHistoryAcquisition(il *inbound.Ledger, reason string) {
 	c.acquisitionMu.Lock()
-	removed := c.discardInboundAcquisitionLocked(il)
+	removed := c.registry.discardInboundAcquisitionLocked(il)
 	c.acquisitionMu.Unlock()
 	if removed {
 		c.retireLegacyAcquisitions([]*inbound.Ledger{il})
@@ -192,15 +192,15 @@ func (c *catchupReplayCoordinator) armHistoryBackfill() {
 	target := cursor.target
 	// A newer jump can leave an older, still-in-window history walk alive.
 	// Prefer the newest missing ledger instead of waiting for that walk.
-	for _, candidate := range c.fetchTracker.Active() {
+	for _, candidate := range c.registry.Active() {
 		if candidate.Reason() == inbound.ReasonHistory && candidate.Hash() != target.hash {
 			c.discardHistoryAcquisition(candidate, "newer_history_target")
 		}
 	}
-	if c.fetchTracker.CountReason(inbound.ReasonHistory) >= 1 || c.isAcquiring(target.hash) {
+	if c.registry.CountReason(inbound.ReasonHistory) >= 1 || c.registry.isAcquiring(target.hash) {
 		return
 	}
-	peer, ok := c.resolveAcquisitionPeer(target.seq, target.hash, target.peerID)
+	peer, ok := c.admission.resolveAcquisitionPeer(target.seq, target.hash, target.peerID)
 	if !ok {
 		return
 	}
@@ -248,11 +248,11 @@ func (c *catchupReplayCoordinator) prepareHistoryAcquisition(seq uint32, hash [3
 	if c.stoppedForShutdown() {
 		return nil
 	}
-	if !c.historySequenceAllowed(seq) || c.replayer.Has(hash) {
+	if !c.historySequenceAllowed(seq) || c.registry.deltas.Has(hash) {
 		return nil
 	}
-	il, created := c.fetchTracker.GetOrCreateWithSequence(hash, seq, func() *inbound.Ledger {
-		return inbound.NewHistory(hash, seq, peerID, c.logger, c.acquisitionOpts()...)
+	il, created := c.registry.GetOrCreateWithSequence(hash, seq, func() *inbound.Ledger {
+		return inbound.NewHistory(hash, seq, peerID, c.logger, c.admission.acquisitionOpts()...)
 	})
 	if !created {
 		return nil
@@ -274,5 +274,5 @@ func (c *catchupReplayCoordinator) requestHistoryAcquisition(il *inbound.Ledger,
 		"peer", peerID,
 		"ledger_history", c.historyBackfill.policy.depth,
 	)
-	c.requestLedgerBase(il, peerID, "failed to request history ledger base from peer")
+	c.admission.requestLedgerBase(il, peerID, "failed to request history ledger base from peer")
 }

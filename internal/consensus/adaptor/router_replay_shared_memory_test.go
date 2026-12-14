@@ -18,7 +18,7 @@ import (
 
 func completePaymentReplayTestLink(t *testing.T, r *Router, link standardReplayTestLink, source *ledger.Ledger) {
 	t.Helper()
-	il := r.catchupReplay.fetchTracker.Find(link.hash)
+	il := r.catchupReplay.registry.Find(link.hash)
 	require.NotNil(t, il)
 	require.True(t, il.TransactionOnly())
 
@@ -146,21 +146,21 @@ func TestStandardReplaySharedMemoryWakeAppliesPaymentAfterParentCacheRelease(t *
 	f.net.peerSupportsReplay = func(uint64) bool { return false }
 	target := links[len(links)-1]
 	trackCatchupPeer(f.router, 7, target.seq, target.hash)
-	require.True(t, f.router.catchupReplay.tryArmStandardReplayPipeline(f.svc, routerParent, target.seq, target.hash, 7))
-	require.Equal(t, standardReplayPipelineWindow, len(f.router.catchupReplay.standardReplay.entries),
+	require.True(t, f.router.catchupReplay.replay.tryArm(f.svc, routerParent, target.seq, target.hash, 7))
+	require.Equal(t, standardReplayPipelineWindow, len(f.router.catchupReplay.replay.entries),
 		"the initial prepared window should be full before cache pressure")
-	require.NotNil(t, f.router.catchupReplay.fetchTracker.Find(head.hash))
+	require.NotNil(t, f.router.catchupReplay.registry.Find(head.hash))
 
 	// Hold the ready head until the external cache has consumed the pool's
 	// elastic remainder. The first 4 MiB processing reservation then succeeds,
 	// while the stored replay constructor's larger admission is forced to wait.
 	f.router.catchupReplay.acquisitionMu.Lock()
-	f.router.catchupReplay.standardReplay.phase = standardReplayAcquiringPivot
-	preparedHead := f.router.catchupReplay.standardReplay.entries[head.seq]
+	f.router.catchupReplay.replay.phase = syncAcquiringPivot
+	preparedHead := f.router.catchupReplay.replay.entries[head.seq]
 	f.router.catchupReplay.acquisitionMu.Unlock()
 	require.NotNil(t, preparedHead)
 	require.Equal(t, head.hash, preparedHead.hash)
-	require.Same(t, f.router.catchupReplay.fetchTracker.Find(head.hash), preparedHead.acquisition)
+	require.Same(t, f.router.catchupReplay.registry.Find(head.hash), preparedHead.acquisition)
 	completePaymentReplayTestLink(t, f.router, head, sourceTarget)
 
 	available := pool.Snapshot().SharedAvailable
@@ -173,14 +173,14 @@ func TestStandardReplaySharedMemoryWakeAppliesPaymentAfterParentCacheRelease(t *
 		"future replay prefetch must remain parked while the optional cache owns the elastic remainder")
 
 	f.router.catchupReplay.acquisitionMu.Lock()
-	readyHead := f.router.catchupReplay.standardReplay.entries[head.seq]
-	f.router.catchupReplay.standardReplay.phase = standardReplayPivotReady
+	readyHead := f.router.catchupReplay.replay.entries[head.seq]
+	f.router.catchupReplay.replay.phase = syncPivotReady
 	f.router.catchupReplay.acquisitionMu.Unlock()
 	require.NotNil(t, readyHead)
 	require.False(t, readyHead.readyAt.IsZero())
 	require.NotNil(t, readyHead.txMap)
 
-	f.router.catchupReplay.drainStandardReplayPipeline()
+	f.router.catchupReplay.replay.drain()
 	parkedMetrics := f.router.FastSyncMetrics()
 	require.Zero(t, parkedMetrics.ReplayPipelineApplied,
 		"stored replay admission must park the ready payment head before apply")
@@ -188,14 +188,14 @@ func TestStandardReplaySharedMemoryWakeAppliesPaymentAfterParentCacheRelease(t *
 		"memory pressure must not enter the replay fault or peer fallback path")
 	require.False(t, f.svc.ReplayBlocked(), "a transient memory wait must keep validator duties healthy")
 	f.router.catchupReplay.acquisitionMu.Lock()
-	applying := f.router.catchupReplay.standardReplay.isApplying()
-	memoryWait := f.router.catchupReplay.standardReplay.memoryWait
+	applying := f.router.catchupReplay.replay.phase.isApplying()
+	memoryWait := f.router.catchupReplay.replay.memoryWaitKind != 0
 	f.router.catchupReplay.acquisitionMu.Unlock()
 	require.False(t, applying)
 	require.True(t, memoryWait)
 
 	f.router.catchupReplay.notifyAcquisitionMemoryAvailable()
-	require.Empty(t, f.router.catchupReplay.standardReplayDrainWake,
+	require.Empty(t, f.router.catchupReplay.replay.drainWake,
 		"rolling back the small processing reservation must not retry the larger denied admission")
 	require.Zero(t, f.router.FastSyncMetrics().ReplayPipelineApplied)
 
@@ -208,15 +208,15 @@ func TestStandardReplaySharedMemoryWakeAppliesPaymentAfterParentCacheRelease(t *
 
 	f.router.catchupReplay.notifyAcquisitionMemoryAvailable()
 	select {
-	case <-f.router.catchupReplay.standardReplayDrainWake:
+	case <-f.router.catchupReplay.replay.drainWake:
 	default:
 		t.Fatal("memory wake did not schedule the parked replay head")
 	}
-	f.router.catchupReplay.drainStandardReplayPipeline()
+	f.router.catchupReplay.replay.drain()
 	// Applying the payment can exhaust the drain's time budget and queue one continuation.
 	select {
-	case <-f.router.catchupReplay.standardReplayDrainWake:
-		f.router.catchupReplay.drainStandardReplayPipeline()
+	case <-f.router.catchupReplay.replay.drainWake:
+		f.router.catchupReplay.replay.drain()
 	default:
 	}
 
@@ -227,7 +227,7 @@ func TestStandardReplaySharedMemoryWakeAppliesPaymentAfterParentCacheRelease(t *
 	require.NoError(t, err)
 	require.NotNil(t, stored)
 	require.Equal(t, head.hash, stored.Hash())
-	require.Empty(t, f.router.catchupReplay.standardReplayDrainWake,
+	require.Empty(t, f.router.catchupReplay.replay.drainWake,
 		"the memory wake must not create a self-retry housekeeping loop")
 
 	f.router.StopAcquisitions()
@@ -267,7 +267,7 @@ func TestLegacyReplayMemoryWaitPreservesPaymentAndAvoidsSelfWake(t *testing.T) {
 	}()
 	trackCatchupPeer(f.router, 7, target.Sequence(), hash)
 	f.router.catchupReplay.acquisitionMu.Lock()
-	il, _ := f.router.catchupReplay.startLedgerReplayAcquisitionLegacyLocked(target.Sequence(), hash, 7)
+	il, _ := f.router.catchupReplay.admission.startTransactionOnlyLocked(target.Sequence(), hash, 7)
 	f.router.catchupReplay.unlockAcquisition()
 	require.NotNil(t, il)
 	// Leave the cold-walk workspace available, forcing the decoded payload's
@@ -278,18 +278,18 @@ func TestLegacyReplayMemoryWaitPreservesPaymentAndAvoidsSelfWake(t *testing.T) {
 	link := standardReplayTestLink{seq: target.Sequence(), hash: hash, ledger: target,
 		response: &message.ReplayDeltaResponse{LedgerHeader: header.AddRaw(target.Header(), false)}}
 	completePaymentReplayTestLink(t, f.router, link, target)
-	require.Len(t, f.router.catchupReplay.standardReplay.legacyMemoryWait, 1)
+	require.Len(t, f.router.catchupReplay.replay.legacyMemoryWait, 1)
 	require.False(t, f.svc.ReplayBlocked())
 	before := budget.Snapshot().Used
 	f.router.catchupReplay.notifyAcquisitionMemoryAvailable()
-	require.Len(t, f.router.catchupReplay.standardReplay.legacyMemoryWait, 1)
+	require.Len(t, f.router.catchupReplay.replay.legacyMemoryWait, 1)
 	require.Equal(t, before, budget.Snapshot().Used)
-	require.Empty(t, f.router.catchupReplay.standardReplayDrainWake)
+	require.Empty(t, f.router.catchupReplay.replay.drainWake)
 	require.NotEqual(t, target.Hash(), f.svc.GetClosedLedger().Hash())
 	cache.Release(cacheBytes)
 	cacheBytes = 0
 	f.router.catchupReplay.notifyAcquisitionMemoryAvailable()
-	require.Empty(t, f.router.catchupReplay.standardReplay.legacyMemoryWait)
+	require.Empty(t, f.router.catchupReplay.replay.legacyMemoryWait)
 	require.False(t, f.svc.ReplayBlocked())
 	stored, err := f.svc.GetLedgerByHash(hash)
 	require.NoError(t, err)

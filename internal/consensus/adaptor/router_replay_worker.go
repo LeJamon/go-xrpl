@@ -17,7 +17,7 @@ import (
 var errStandardReplayHeadFailed = errors.New("standard replay head failed")
 
 type standardReplayDrainResult struct {
-	coordinator         *catchupReplayCoordinator
+	pipeline            *replayPipeline
 	owner               *standardReplayDrainOwner
 	generation          uint64
 	entry               *standardReplayEntry
@@ -56,8 +56,8 @@ func (r *standardReplayDrainResult) releaseResources() {
 			r.replayRelease()
 			r.replayRelease = nil
 		}
-		if r.coordinator != nil {
-			r.coordinator.acquisitionMu.Lock()
+		if r.pipeline != nil {
+			r.pipeline.acquisitionMu.Lock()
 			if r.dropEntryPayload && r.entry != nil {
 				// A result may remain buffered after shutdown. Drop map and
 				// acquisition ownership here so the queue cannot retain a
@@ -73,7 +73,7 @@ func (r *standardReplayDrainResult) releaseResources() {
 				r.entry.replayMemory.release()
 				r.entry.replayMemoryReleasePending = false
 			}
-			r.coordinator.acquisitionMu.Unlock()
+			r.pipeline.acquisitionMu.Unlock()
 		}
 		if r.processingReserved {
 			releaseStandardReplayProcessing(r.processingAccount, standardReplayProcessingBytes)
@@ -102,77 +102,72 @@ type standardReplayWorkerClaim struct {
 	entryRetained      bool
 }
 
-// startStandardReplayDrain claims the current generation and moves one replay
+// startDrain claims the current generation and moves one replay
 // entry through preparation on the lifecycle worker. The router receives the
 // result and remains the only place that advances the replay frontier.
-func (c *catchupReplayCoordinator) startStandardReplayDrain() {
-	if c == nil {
+func (p *replayPipeline) startDrain() {
+	if p == nil {
 		return
 	}
-	c.lifecycleMu.RLock()
-	lifecycleReady := !c.stopped.Load() && c.lifecycleCtx != nil && c.lifecycleCancel != nil
-	c.lifecycleMu.RUnlock()
+	p.lifecycleMu.RLock()
+	lifecycleReady := !p.stopped.Load() && p.lifecycleCtx != nil && p.lifecycleCancel != nil
+	p.lifecycleMu.RUnlock()
 	if !lifecycleReady {
 		// Construction-time and unit-test coordinators do not start the
 		// lifecycle worker. Preserve their direct-drive behavior without
 		// creating an intermediate owner that can enqueue a redundant wake.
-		c.drainStandardReplayPipeline()
+		p.drain()
 		return
 	}
-	owner := c.beginStandardReplayDrain()
+	owner := p.beginDrain()
 	if owner == nil {
 		return
 	}
-	if c.runLifecycleTask(func(_ context.Context) {
-		c.runStandardReplayDrain(owner)
+	if p.runLifecycleTask(func(_ context.Context) {
+		p.runDrain(owner)
 	}) {
 		return
 	}
 	owner.cancelWork()
-	c.finishStandardReplayDrain(owner)
+	p.finishDrain(owner)
 	// If the lifecycle retired between the readiness check and task launch,
 	// preserve the direct-drive behavior for that transition.
-	c.drainStandardReplayPipeline()
+	p.drain()
 }
 
-func (c *catchupReplayCoordinator) runStandardReplayDrain(owner *standardReplayDrainOwner) {
-	claim := c.claimStandardReplayWorker(owner)
+func (p *replayPipeline) runDrain(owner *standardReplayDrainOwner) {
+	claim := p.claimWorker(owner)
 	switch claim.status {
 	case standardReplayWorkerIdle, standardReplayWorkerMemoryWait, standardReplayWorkerCanceled:
-		c.finishStandardReplayDrain(owner)
+		p.finishDrain(owner)
 		return
 	}
 
-	result := c.prepareStandardReplayDrainResult(owner, claim)
+	result := p.prepareDrainResult(owner, claim)
 	if result == nil {
-		c.finishStandardReplayDrain(owner)
+		p.finishDrain(owner)
 		return
 	}
-	if !c.enqueueStandardReplayDrainResult(owner, result) {
+	if !p.enqueueDrainResult(owner, result) {
 		result.releaseResources()
-		c.finishStandardReplayDrain(owner)
+		p.finishDrain(owner)
 	}
 }
 
-func (c *catchupReplayCoordinator) claimStandardReplayWorker(owner *standardReplayDrainOwner) standardReplayWorkerClaim {
-	c.acquisitionMu.Lock()
-	defer c.acquisitionMu.Unlock()
-	if owner == nil || c.standardReplayDrainOwner != owner || owner.workCtx == nil || owner.workCtx.Err() != nil {
+func (p *replayPipeline) claimWorker(owner *standardReplayDrainOwner) standardReplayWorkerClaim {
+	p.acquisitionMu.Lock()
+	defer p.acquisitionMu.Unlock()
+	if owner == nil || p.drainOwner != owner || owner.workCtx == nil || owner.workCtx.Err() != nil {
 		return standardReplayWorkerClaim{status: standardReplayWorkerCanceled}
 	}
-	if c.standardReplay.generation != owner.generation || !c.standardReplay.isActive() {
-		c.releaseStandardReplayDrainLocked()
+	if p.generation != owner.generation || !p.phase.isActive() {
+		p.releaseDrainLocked()
 		return standardReplayWorkerClaim{status: standardReplayWorkerIdle}
 	}
-	entry := c.standardReplay.entries[c.standardReplay.anchorSeq+1]
-	if entry == nil || (entry.readyAt.IsZero() && !entry.failed) {
-		c.releaseStandardReplayDrainLocked()
-		c.updateStandardReplayHeadBlockLocked(time.Now())
-		return standardReplayWorkerClaim{status: standardReplayWorkerIdle}
-	}
-	if entry.availabilityPending || entry.availabilityRetrying || entry.availabilityExhausted {
-		c.releaseStandardReplayDrainLocked()
-		c.updateStandardReplayHeadBlockLocked(time.Now())
+	entry := p.entries[p.anchorSeq+1]
+	if entry == nil || (entry.readyAt.IsZero() && !entry.failed) || entry.availability != availabilityNone {
+		p.releaseDrainLocked()
+		p.updateHeadBlockLocked(time.Now())
 		return standardReplayWorkerClaim{status: standardReplayWorkerIdle}
 	}
 	if entry.failed {
@@ -180,62 +175,61 @@ func (c *catchupReplayCoordinator) claimStandardReplayWorker(owner *standardRepl
 			status:     standardReplayWorkerClaimed,
 			entry:      entry,
 			copy:       *entry,
-			generation: c.standardReplay.generation,
+			generation: p.generation,
 		}
 	}
-	if entry.replayMemory.kind != standardReplayMemoryHead && !c.promoteStandardReplayHeadLocked(entry) {
-		c.releaseStandardReplayDrainLocked()
-		c.updateStandardReplayHeadBlockLocked(time.Now())
-		c.markStandardReplayMemoryWaitLocked(standardReplayMemoryWaitHead, entry.replayMemory.bytes)
+	if entry.replayMemory.kind != standardReplayMemoryHead && !p.promoteHeadLocked(entry) {
+		p.releaseDrainLocked()
+		p.updateHeadBlockLocked(time.Now())
+		p.markMemoryWaitLocked(standardReplayMemoryWaitHead, entry.replayMemory.bytes)
 		owner.memoryWait = true
 		return standardReplayWorkerClaim{status: standardReplayWorkerMemoryWait}
 	}
 	if entry.replayMemoryPending {
-		c.releaseStandardReplayDrainLocked()
-		c.updateStandardReplayHeadBlockLocked(time.Now())
+		p.releaseDrainLocked()
+		p.updateHeadBlockLocked(time.Now())
 		owner.memoryWait = true
 		return standardReplayWorkerClaim{status: standardReplayWorkerMemoryWait}
 	}
-	processingAccount := c.standardReplayMemoryAccount()
+	processingAccount := p.admission.budget
 	if !reserveStandardReplayProcessing(processingAccount, standardReplayProcessingBytes) {
-		c.releaseStandardReplayDrainLocked()
-		c.updateStandardReplayHeadBlockLocked(time.Now())
-		c.markStandardReplayMemoryWaitLocked(standardReplayMemoryWaitProcessing, standardReplayProcessingBytes)
+		p.releaseDrainLocked()
+		p.updateHeadBlockLocked(time.Now())
+		p.markMemoryWaitLocked(standardReplayMemoryWaitProcessing, standardReplayProcessingBytes)
 		owner.memoryWait = true
 		return standardReplayWorkerClaim{status: standardReplayWorkerMemoryWait}
 	}
-	c.standardReplay.memoryWait = false
-	c.standardReplay.memoryWaitKind = 0
-	c.standardReplay.memoryWaitBytes = 0
-	if !c.retainStandardReplayEntryMemoryLocked(entry) {
+	p.memoryWaitKind = 0
+	p.memoryWaitBytes = 0
+	if !p.retainEntryMemoryLocked(entry) {
 		releaseStandardReplayProcessing(processingAccount, standardReplayProcessingBytes)
-		c.releaseStandardReplayDrainLocked()
-		c.updateStandardReplayHeadBlockLocked(time.Now())
+		p.releaseDrainLocked()
+		p.updateHeadBlockLocked(time.Now())
 		return standardReplayWorkerClaim{status: standardReplayWorkerCanceled}
 	}
 	if owner.workCtx.Err() != nil {
-		c.releaseStandardReplayEntryMemoryLocked(entry)
+		p.releaseEntryMemoryLocked(entry)
 		releaseStandardReplayProcessing(processingAccount, standardReplayProcessingBytes)
-		c.releaseStandardReplayDrainLocked()
+		p.releaseDrainLocked()
 		return standardReplayWorkerClaim{status: standardReplayWorkerCanceled}
 	}
 	return standardReplayWorkerClaim{
 		status:             standardReplayWorkerClaimed,
 		entry:              entry,
 		copy:               *entry,
-		generation:         c.standardReplay.generation,
+		generation:         p.generation,
 		processingAccount:  processingAccount,
 		processingReserved: true,
 		entryRetained:      true,
 	}
 }
 
-func (c *catchupReplayCoordinator) prepareStandardReplayDrainResult(
+func (p *replayPipeline) prepareDrainResult(
 	owner *standardReplayDrainOwner,
 	claim standardReplayWorkerClaim,
 ) *standardReplayDrainResult {
 	result := &standardReplayDrainResult{
-		coordinator:        c,
+		pipeline:           p,
 		owner:              owner,
 		generation:         claim.generation,
 		entry:              claim.entry,
@@ -277,23 +271,23 @@ func (c *catchupReplayCoordinator) prepareStandardReplayDrainResult(
 	}()
 
 	ctx := owner.workCtx
-	svc := c.ledgers
+	svc := p.ledgers
 	if svc == nil {
 		result.err = errors.New("no ledger service")
-		return c.finishStandardReplayWorkerFailure(result, claim.copy, parent, txMap)
+		return p.finishWorkerFailure(result, claim.copy, parent, txMap)
 	}
 	h := claim.copy.header
 	if h.Hash != claim.copy.hash {
 		result.err = errors.New("prepared ledger hash changed")
-		return c.finishStandardReplayWorkerFailure(result, claim.copy, parent, txMap)
+		return p.finishWorkerFailure(result, claim.copy, parent, txMap)
 	}
 	if h.LedgerIndex != claim.copy.seq {
 		result.err = fmt.Errorf("prepared ledger sequence %d does not match expected %d", h.LedgerIndex, claim.copy.seq)
-		return c.finishStandardReplayWorkerFailure(result, claim.copy, parent, txMap)
+		return p.finishWorkerFailure(result, claim.copy, parent, txMap)
 	}
 	if h.ParentHash != claim.copy.parentHash {
 		result.err = errors.New("prepared ledger no longer attaches to the accepted predecessor")
-		return c.finishStandardReplayWorkerFailure(result, claim.copy, parent, txMap)
+		return p.finishWorkerFailure(result, claim.copy, parent, txMap)
 	}
 	parent, err := svc.GetLedgerByHash(claim.copy.parentHash)
 	if err != nil || parent == nil {
@@ -301,23 +295,23 @@ func (c *catchupReplayCoordinator) prepareStandardReplayDrainResult(
 			err = errors.New("accepted replay predecessor is unavailable")
 		}
 		result.err = err
-		return c.finishStandardReplayWorkerFailure(result, claim.copy, parent, txMap)
+		return p.finishWorkerFailure(result, claim.copy, parent, txMap)
 	}
 	if parent.Sequence()+1 != claim.copy.seq {
 		result.err = fmt.Errorf("replay predecessor sequence %d is not before %d", parent.Sequence(), claim.copy.seq)
-		return c.finishStandardReplayWorkerFailure(result, claim.copy, parent, txMap)
+		return p.finishWorkerFailure(result, claim.copy, parent, txMap)
 	}
 	parentProof, err = svc.PrepareReplayParent(ctx, parent)
 	if err != nil {
 		result.err = err
-		return c.finishStandardReplayWorkerFailure(result, claim.copy, parent, txMap)
+		return p.finishWorkerFailure(result, claim.copy, parent, txMap)
 	}
 	result.parentStats = parentProof.Stats()
 	cfg, err := svc.EngineConfigForReplay(ctx, parent)
 	if err != nil {
 		result.err = err
 		if replayConfigStateError(err) {
-			return c.finishStandardReplayWorkerFailure(result, claim.copy, parent, txMap)
+			return p.finishWorkerFailure(result, claim.copy, parent, txMap)
 		}
 		// A transient fee-settings read is setup failure, not replay
 		// disagreement. Leave the parent available for the normal acquisition
@@ -327,35 +321,35 @@ func (c *catchupReplayCoordinator) prepareStandardReplayDrainResult(
 	stateMap, err := parent.StateMapSnapshotContext(ctx)
 	if err != nil {
 		result.err = fmt.Errorf("snapshot replay predecessor state: %w", err)
-		return c.finishStandardReplayWorkerFailure(result, claim.copy, parent, txMap)
+		return p.finishWorkerFailure(result, claim.copy, parent, txMap)
 	}
-	txMap, err = c.loadStandardReplayTransactionMap(ctx, &claim.copy)
+	txMap, err = p.loadStandardReplayTransactionMap(ctx, &claim.copy)
 	if err != nil {
 		result.err = err
-		return c.finishStandardReplayWorkerFailure(result, claim.copy, parent, txMap)
+		return p.finishWorkerFailure(result, claim.copy, parent, txMap)
 	}
 	target, err := ledger.NewFromHeader(h, stateMap, txMap, parent.Fees())
 	if err != nil {
 		result.err = fmt.Errorf("construct transaction-only replay target: %w", err)
-		return c.finishStandardReplayWorkerFailure(result, claim.copy, parent, txMap)
+		return p.finishWorkerFailure(result, claim.copy, parent, txMap)
 	}
-	processingAccount := c.standardReplayMemoryAccount()
+	processingAccount := p.admission.budget
 	var replayAccount shamap.AcquisitionMemoryAccount
 	if processingAccount != nil {
 		replayAccount = processingAccount
 	}
-	replay, err := inbound.NewStoredLedgerReplayWithMemoryContext(ctx, parent, target, c.logger, replayAccount)
+	replay, err := inbound.NewStoredLedgerReplayWithMemoryContext(ctx, parent, target, p.logger, replayAccount)
 	if err != nil {
 		result.err = fmt.Errorf("prepare transaction-only replay: %w", err)
-		return c.finishStandardReplayWorkerFailure(result, claim.copy, parent, txMap)
+		return p.finishWorkerFailure(result, claim.copy, parent, txMap)
 	}
 	result.replayRelease = replay.ReleaseMemory
 	applyStarted := time.Now()
-	derived, err := svc.ApplyReplay(ctx, replay, cfg, c.replayTargetAuthenticated(h))
+	derived, err := svc.ApplyReplay(ctx, replay, cfg, p.replayTargetAuthenticated(h))
 	result.applyDuration = time.Since(applyStarted)
 	if err != nil {
 		result.err = err
-		return c.finishStandardReplayWorkerFailure(result, claim.copy, parent, txMap)
+		return p.finishWorkerFailure(result, claim.copy, parent, txMap)
 	}
 	if err := ctx.Err(); err != nil {
 		result.err = err
@@ -364,13 +358,13 @@ func (c *catchupReplayCoordinator) prepareStandardReplayDrainResult(
 	prepared, err := svc.PrepareReplayLedger(ctx, derived, parentProof)
 	if err != nil {
 		result.err = err
-		return c.finishStandardReplayWorkerFailure(result, claim.copy, parent, txMap)
+		return p.finishWorkerFailure(result, claim.copy, parent, txMap)
 	}
 	result.prepared = prepared
 	result.ledgerStats = prepared.Stats()
 	result.header = derived.Header()
 	lockStarted := time.Now()
-	locked := c.lockCommitContext(ctx)
+	locked := p.lockCommitContext(ctx)
 	result.lockWaitDuration = time.Since(lockStarted)
 	if !locked {
 		result.err = ctx.Err()
@@ -381,25 +375,25 @@ func (c *catchupReplayCoordinator) prepareStandardReplayDrainResult(
 	}
 	persistStarted := time.Now()
 	current := false
-	c.acquisitionMu.Lock()
-	current = c.standardReplayDrainOwner == owner && c.standardReplay.isActive() &&
-		c.standardReplay.generation == claim.generation &&
-		c.standardReplay.entries[claim.entry.seq] == claim.entry &&
-		c.standardReplay.anchorSeq+1 == claim.entry.seq
-	c.acquisitionMu.Unlock()
+	p.acquisitionMu.Lock()
+	current = p.drainOwner == owner && p.phase.isActive() &&
+		p.generation == claim.generation &&
+		p.entries[claim.entry.seq] == claim.entry &&
+		p.anchorSeq+1 == claim.entry.seq
+	p.acquisitionMu.Unlock()
 	if !current || owner.workCtx.Err() != nil {
-		c.replayCommitMu.Unlock()
+		p.replayCommitMu.Unlock()
 		result.err = errors.New("standard replay pipeline entry was superseded")
 		return result
 	}
 	initialCandidate, err := svc.BootstrapPreparedLedger(ctx, prepared)
 	result.ledgerStats = prepared.Stats()
 	result.persistDuration = time.Since(persistStarted)
-	c.replayCommitMu.Unlock()
+	p.replayCommitMu.Unlock()
 	result.initialCandidate = initialCandidate
 	if err != nil {
 		result.err = err
-		return c.finishStandardReplayWorkerFailure(result, claim.copy, parent, txMap)
+		return p.finishWorkerFailure(result, claim.copy, parent, txMap)
 	}
 	return result
 }
@@ -408,7 +402,7 @@ func replayConfigStateError(err error) bool {
 	return errors.Is(err, shamap.ErrNodeNotInStore) || errors.Is(err, shamap.ErrInvalidNodeData)
 }
 
-func (c *catchupReplayCoordinator) finishStandardReplayWorkerFailure(
+func (p *replayPipeline) finishWorkerFailure(
 	result *standardReplayDrainResult,
 	entry standardReplayEntry,
 	parent *ledger.Ledger,
@@ -416,50 +410,50 @@ func (c *catchupReplayCoordinator) finishStandardReplayWorkerFailure(
 ) *standardReplayDrainResult {
 	if result == nil || result.err == nil || errors.Is(result.err, context.Canceled) ||
 		errors.Is(result.err, context.DeadlineExceeded) || errors.Is(result.err, inbound.ErrReplayMemory) ||
-		c.replayFaultBlocked() || result.owner == nil || result.owner.workCtx.Err() != nil {
+		p.replayFaultBlocked() || result.owner == nil || result.owner.workCtx.Err() != nil {
 		return result
 	}
-	c.acquisitionMu.Lock()
-	current := c.standardReplayDrainOwner == result.owner && c.standardReplay.isActive() &&
-		c.standardReplay.generation == result.generation &&
-		c.standardReplay.entries[entry.seq] == result.entry && c.standardReplay.anchorSeq+1 == entry.seq
-	c.acquisitionMu.Unlock()
+	p.acquisitionMu.Lock()
+	current := p.drainOwner == result.owner && p.phase.isActive() &&
+		p.generation == result.generation &&
+		p.entries[entry.seq] == result.entry && p.anchorSeq+1 == entry.seq
+	p.acquisitionMu.Unlock()
 	if !current {
 		return result
 	}
 
-	svc := c.ledgers
+	svc := p.ledgers
 	if svc != nil {
 		svc.RecordReplayPreparationFailure(result.owner.workCtx, entry.header, txMap, parent,
-			c.replayTargetAuthenticated(entry.header), result.err)
+			p.replayTargetAuthenticated(entry.header), result.err)
 	}
 	return result
 }
 
-func (c *catchupReplayCoordinator) enqueueStandardReplayDrainResult(
+func (p *replayPipeline) enqueueDrainResult(
 	owner *standardReplayDrainOwner,
 	result *standardReplayDrainResult,
 ) bool {
 	if owner == nil || result == nil || owner.workCtx == nil {
 		return false
 	}
-	c.acquisitionMu.Lock()
-	if c.standardReplayDrainOwner != owner || owner.workCtx.Err() != nil {
-		c.acquisitionMu.Unlock()
+	p.acquisitionMu.Lock()
+	if p.drainOwner != owner || owner.workCtx.Err() != nil {
+		p.acquisitionMu.Unlock()
 		return false
 	}
 	result.enqueuedAt = time.Now()
 	owner.result = result
-	c.acquisitionMu.Unlock()
+	p.acquisitionMu.Unlock()
 	select {
-	case c.standardReplayResults <- result:
+	case p.results <- result:
 		return true
 	case <-owner.workCtx.Done():
 		return false
 	}
 }
 
-func (c *catchupReplayCoordinator) handleStandardReplayDrainResult(result *standardReplayDrainResult) {
+func (p *replayPipeline) handleDrainResult(result *standardReplayDrainResult) {
 	if result == nil || result.owner == nil {
 		if result != nil {
 			result.releaseResources()
@@ -470,15 +464,15 @@ func (c *catchupReplayCoordinator) handleStandardReplayDrainResult(result *stand
 		result.queueDuration = time.Since(result.enqueuedAt)
 	}
 	owner := result.owner
-	defer c.finishStandardReplayDrain(owner)
+	defer p.finishDrain(owner)
 	defer result.releaseResources()
-	c.lockCommit()
-	current := c.standardReplayDrainOwner == owner && c.standardReplay.isActive() &&
-		c.standardReplay.generation == result.generation &&
-		c.standardReplay.entries[result.entry.seq] == result.entry &&
-		c.standardReplay.anchorSeq+1 == result.entry.seq
-	if !current || owner.workCtx.Err() != nil || c.stoppedForShutdown() {
-		c.unlockCommit()
+	p.lockCommit()
+	current := p.drainOwner == owner && p.phase.isActive() &&
+		p.generation == result.generation &&
+		p.entries[result.entry.seq] == result.entry &&
+		p.anchorSeq+1 == result.entry.seq
+	if !current || owner.workCtx.Err() != nil || p.stoppedForShutdown() {
+		p.unlockCommit()
 		return
 	}
 	// Cancellation owns queued results; this handler owns a claimed result
@@ -486,92 +480,85 @@ func (c *catchupReplayCoordinator) handleStandardReplayDrainResult(result *stand
 	owner.result = nil
 	if result.err != nil {
 		if errors.Is(result.err, context.Canceled) || errors.Is(result.err, context.DeadlineExceeded) {
-			c.unlockCommit()
+			p.unlockCommit()
 			return
 		}
 		if errors.Is(result.err, inbound.ErrReplayMemory) {
-			c.releaseStandardReplayDrainLocked()
+			p.releaseDrainLocked()
 			required := uint64(standardReplayProcessingBytes)
 			if result.memoryRequired > ^uint64(0)-required {
 				required = ^uint64(0)
 			} else {
 				required += result.memoryRequired
 			}
-			c.markStandardReplayMemoryWaitLocked(standardReplayMemoryWaitProcessing, required)
+			p.markMemoryWaitLocked(standardReplayMemoryWaitProcessing, required)
 			owner.memoryWait = true
-			c.updateStandardReplayHeadBlockLocked(time.Now())
-			c.unlockCommit()
+			p.updateHeadBlockLocked(time.Now())
+			p.unlockCommit()
 			return
 		}
-		retired, target, current := c.discardStandardReplayHeadLocked(result.entry, result.generation)
-		c.unlockCommit()
+		retired, target, current := p.discardHeadLocked(result.entry, result.generation)
+		p.unlockCommit()
 		result.releaseResources()
-		c.retireStandardReplay(retired)
+		p.retire(retired)
 		if current {
-			c.replayPipelineFallbacks.Add(1)
-			if c.logger != nil {
-				c.logger.Error("standard transaction replay pipeline apply failed; recovery gated",
+			p.replayPipelineFallbacks.Add(1)
+			if p.logger != nil {
+				p.logger.Error("standard transaction replay pipeline apply failed; recovery gated",
 					"seq", result.entry.seq, "hash", fmt.Sprintf("%x", result.entry.hash[:8]), "error", result.err)
 			}
-			c.fallbackStandardReplayAcquisition(result.entry.seq, result.entry.hash, result.entry.peerID, target)
+			p.fallback(result.entry.seq, result.entry.hash, result.entry.peerID, target)
 		}
 		return
 	}
 
-	delete(c.standardReplay.entries, result.entry.seq)
+	delete(p.entries, result.entry.seq)
 	result.dropEntryPayload = true
-	c.releaseStandardReplayEntryMemoryLocked(result.entry)
-	c.standardReplay.anchorSeq = result.entry.seq
-	c.standardReplay.anchorHash = result.entry.hash
-	if next := c.standardReplay.entries[result.entry.seq+1]; next != nil {
-		c.promoteStandardReplayHeadLocked(next)
+	p.releaseEntryMemoryLocked(result.entry)
+	p.anchorSeq = result.entry.seq
+	p.anchorHash = result.entry.hash
+	if next := p.entries[result.entry.seq+1]; next != nil {
+		p.promoteHeadLocked(next)
 	}
-	supersededReplacement := c.discardObsoleteStandardReplayReplacementLocked()
-	c.replayPipelineApplied.Add(1)
-	c.replayPipelineApplyUs.Add(durationMicros(result.applyDuration))
-	c.replayPipelinePersistUs.Add(durationMicros(result.persistDuration))
-	c.replayPipelineReadyWaitUs.Add(durationMicros(result.startedAt.Sub(result.entry.readyAt)))
-	reachedTarget := result.entry.seq == c.standardReplay.targetSeq && result.entry.hash == c.standardReplay.targetHash
+	supersededReplacement := p.discardObsoleteReplacementLocked()
+	p.replayPipelineApplied.Add(1)
+	p.replayPipelineApplyUs.Add(durationMicros(result.applyDuration))
+	p.replayPipelinePersistUs.Add(durationMicros(result.persistDuration))
+	p.replayPipelineReadyWaitUs.Add(durationMicros(result.startedAt.Sub(result.entry.readyAt)))
+	reachedTarget := result.entry.seq == p.targetSeq && result.entry.hash == p.targetHash
 	initialCandidate := result.initialCandidate
 	if reachedTarget {
-		initialCandidate = initialCandidate || c.standardReplay.initialCandidate
+		initialCandidate = initialCandidate || p.initialCandidate
 	}
-	c.unlockCommit()
+	p.unlockCommit()
 	if supersededReplacement != nil {
-		c.retireLegacyAcquisitions([]*inbound.Ledger{supersededReplacement})
+		p.host.retireLegacyAcquisitions([]*inbound.Ledger{supersededReplacement})
 	}
-	if c.stoppedForShutdown() {
+	if p.stoppedForShutdown() {
 		result.releaseResources()
 		return
 	}
 
-	c.logStandardReplayDrainResult(result)
+	p.logDrainResult(result)
 
-	c.completeStoredConsensusRecovery(result.header.LedgerIndex, result.header.Hash, result.header.ParentHash, initialCandidate)
+	p.host.completeStoredConsensusRecovery(result.header.LedgerIndex, result.header.Hash, result.header.ParentHash, initialCandidate)
 
-	c.acquisitionMu.Lock()
-	current = c.standardReplayDrainOwner == owner && c.standardReplay.isActive() &&
-		c.standardReplay.generation == result.generation &&
-		c.standardReplay.anchorSeq == result.entry.seq && c.standardReplay.anchorHash == result.entry.hash
+	p.acquisitionMu.Lock()
+	current = p.drainOwner == owner && p.phase.isActive() &&
+		p.generation == result.generation &&
+		p.anchorSeq == result.entry.seq && p.anchorHash == result.entry.hash
 	if !current {
-		c.acquisitionMu.Unlock()
+		p.acquisitionMu.Unlock()
 		result.releaseResources()
 		return
 	}
-	if reachedTarget && c.standardReplay.targetSeq == result.entry.seq && c.standardReplay.targetHash == result.entry.hash {
-		c.setStandardReplayPhaseLocked(c.standardReplay.phase.deactivated().withoutDrain())
-		for _, remaining := range c.standardReplay.entries {
-			c.releaseStandardReplayEntryMemoryLocked(remaining)
-		}
-		c.dropStandardReplayEntriesLocked()
-		c.standardReplay.headBlockedAt = time.Time{}
-		c.standardReplay.backpressured = false
-		c.releaseStandardReplayBaseLocked()
+	if reachedTarget && p.targetSeq == result.entry.seq && p.targetHash == result.entry.hash {
+		p.completeLocked(syncComplete)
 	}
-	active := c.standardReplay.isActive()
-	c.acquisitionMu.Unlock()
+	active := p.phase.isActive()
+	p.acquisitionMu.Unlock()
 	if active {
-		c.refillStandardReplayCollector(result.entry.peerID)
+		p.refill(result.entry.peerID)
 		if !owner.synchronous {
 			owner.yielded = true
 		}

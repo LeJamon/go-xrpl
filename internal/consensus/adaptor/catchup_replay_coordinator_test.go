@@ -43,7 +43,7 @@ func TestAcquisitionMemoryChannelsAreCached(t *testing.T) {
 	budget, err := shamap.NewAcquisitionBudgetWithParent(512<<20, parent)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.True(t, budget.Close()) })
-	c := &catchupReplayCoordinator{acquisitionMemory: budget}
+	c := &catchupReplayCoordinator{admission: acquisitionAdmission{budget: budget}}
 
 	changed := c.acquisitionMemoryChangedChannel()
 	require.NotNil(t, changed)
@@ -66,12 +66,12 @@ func TestCatchupCoordinatorRejectsSameHashRetiredCompletion(t *testing.T) {
 	links := buildStandardReplayTestChain(t, f.router, base, 2)
 	armStandardReplayPipeline(t, f, links)
 	c := f.router.catchupReplay
-	old := c.fetchTracker.Find(links[0].hash)
+	old := c.registry.Find(links[0].hash)
 	require.NotNil(t, old)
 	generation := f.router.FastSyncMetrics().ReplayPipelineGeneration
 	f.router.ClearFetchInfo()
 	armStandardReplayPipeline(t, f, links)
-	replacement := c.fetchTracker.Find(links[0].hash)
+	replacement := c.registry.Find(links[0].hash)
 	require.NotNil(t, replacement)
 	require.NotSame(t, old, replacement)
 	require.Greater(t, f.router.FastSyncMetrics().ReplayPipelineGeneration, generation)
@@ -83,10 +83,10 @@ func TestCatchupCoordinatorRejectsSameHashRetiredCompletion(t *testing.T) {
 	default:
 		t.Fatal("retired completion was not acknowledged")
 	}
-	require.Same(t, replacement, c.fetchTracker.Find(links[0].hash))
+	require.Same(t, replacement, c.registry.Find(links[0].hash))
 	require.Equal(t, before.ReplayPipelineReady, f.router.FastSyncMetrics().ReplayPipelineReady)
 	require.Equal(t, before.ReplayPipelineApplied, f.router.FastSyncMetrics().ReplayPipelineApplied)
-	require.Empty(t, c.standardReplayDrainWake)
+	require.Empty(t, c.replay.drainWake)
 	require.Equal(t, base.Hash(), f.svc.GetClosedLedger().Hash())
 	for _, link := range links {
 		completeStandardReplayTestLink(t, f.router, link)
@@ -98,33 +98,29 @@ func TestCatchupCoordinatorRejectsSameHashRetiredCompletion(t *testing.T) {
 func TestCatchupCoordinatorYieldRearmsSameGenerationOnce(t *testing.T) {
 	f := newRouterFixture(t, withReplaySupport())
 	c := f.router.catchupReplay
-	c.standardReplay = standardReplayPipeline{
-		phase: standardReplayPivotReady, generation: 7, anchorSeq: 10,
+	c.replay.replaySession = replaySession{
+		phase: syncPivotReady, generation: 7, anchorSeq: 10,
 		entries: map[uint32]*standardReplayEntry{11: {readyAt: time.Now()}},
 	}
-	owner := c.beginStandardReplayDrain()
+	owner := c.replay.beginDrain()
 	require.NotNil(t, owner)
 	owner.yielded = true
-	c.finishStandardReplayDrain(owner)
-	c.finishStandardReplayDrain(owner)
-	require.Len(t, c.standardReplayDrainWake, 1)
-	<-c.standardReplayDrainWake
-	next := c.beginStandardReplayDrain()
+	c.replay.finishDrain(owner)
+	c.replay.finishDrain(owner)
+	require.Len(t, c.replay.drainWake, 1)
+	<-c.replay.drainWake
+	next := c.replay.beginDrain()
 	require.NotNil(t, next)
 	require.Equal(t, owner.generation, next.generation)
-	require.Nil(t, c.beginStandardReplayDrain())
-	c.finishStandardReplayDrain(owner)
-	require.Same(t, next, c.standardReplayDrainOwner)
-	require.Empty(t, c.standardReplayDrainWake)
-	c.finishStandardReplayDrain(next)
+	require.Nil(t, c.replay.beginDrain())
+	c.replay.finishDrain(owner)
+	require.Same(t, next, c.replay.drainOwner)
+	require.Empty(t, c.replay.drainWake)
+	c.replay.finishDrain(next)
 }
 
 func TestCatchupCoordinatorShutdownDuringReplayHandoff(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	_, err := f.svc.AcceptLedger(context.Background())
-	require.NoError(t, err)
-	links := buildStandardReplayTestChain(t, f.router, f.svc.GetClosedLedger(), 2)
-	armStandardReplayPipeline(t, f, links)
+	f, links := newArmedReplay(t, 2)
 	c := f.router.catchupReplay
 	entered, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
@@ -137,7 +133,7 @@ func TestCatchupCoordinatorShutdownDuringReplayHandoff(t *testing.T) {
 		}
 	}}
 	completeStandardReplayTestLink(t, f.router, links[1])
-	first := c.fetchTracker.Find(links[0].hash)
+	first := c.registry.Find(links[0].hash)
 	require.NotNil(t, first)
 	require.NoError(t, first.GotBase([]message.LedgerNode{{NodeData: links[0].response.LedgerHeader}, {NodeData: []byte{1}}}))
 	done := make(chan struct{})
@@ -160,17 +156,17 @@ func TestCatchupCoordinatorShutdownDuringReplayHandoff(t *testing.T) {
 	case <-time.After(progressTimeout):
 		t.Fatal("retired replay drain did not finish")
 	}
-	require.Nil(t, c.standardReplayDrainOwner)
-	require.False(t, c.standardReplay.isActive())
-	require.False(t, c.standardReplay.isApplying())
-	require.Empty(t, c.standardReplayDrainWake)
-	require.Empty(t, c.fetchTracker.Active())
+	require.Nil(t, c.replay.drainOwner)
+	require.False(t, c.replay.phase.isActive())
+	require.False(t, c.replay.phase.isApplying())
+	require.Empty(t, c.replay.drainWake)
+	require.Empty(t, c.registry.Active())
 	require.False(t, c.startLedgerAcquisition(links[1].seq+1, [32]byte{9}, 7))
 	before := f.router.FastSyncMetrics().ReplayPipelineApplied
 	c.maintenanceTick()
-	c.drainStandardReplayPipeline()
+	c.replay.drain()
 	require.Equal(t, before, f.router.FastSyncMetrics().ReplayPipelineApplied)
-	require.Empty(t, c.standardReplayDrainWake)
+	require.Empty(t, c.replay.drainWake)
 }
 
 func TestCatchupCoordinatorShutdownRejectsReplayAndAncestryRearm(t *testing.T) {
@@ -183,11 +179,11 @@ func TestCatchupCoordinatorShutdownRejectsReplayAndAncestryRearm(t *testing.T) {
 	target := links[len(links)-1]
 	c.recordValidationCatchupTarget(target.seq, target.hash, 7, catchupSourceQuorum)
 	f.router.StopAcquisitions()
-	require.False(t, c.tryArmStandardReplayPipeline(f.svc, base, target.seq, target.hash, 7))
-	require.False(t, c.beginFrozenPivotRecovery(target.seq, target.hash, 7))
+	require.False(t, c.replay.tryArm(f.svc, base, target.seq, target.hash, 7))
+	require.False(t, c.recovery.beginFrozenPivotRecovery(target.seq, target.hash, 7))
 	require.False(t, c.headerDiscovery.Start(base.Sequence(), base.Hash(), quorumTarget(target), 7))
-	require.False(t, c.standardReplay.isActive())
+	require.False(t, c.replay.phase.isActive())
 	require.Nil(t, c.headerDiscovery.session)
-	require.Empty(t, c.fetchTracker.Active())
-	require.Empty(t, c.standardReplayDrainWake)
+	require.Empty(t, c.registry.Active())
+	require.Empty(t, c.replay.drainWake)
 }

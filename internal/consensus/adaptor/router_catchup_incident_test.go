@@ -83,8 +83,8 @@ func TestRouter_Issue1677ConsensusRecoveryCallbackDoesNotReenterEngineLock(t *te
 	a.events.ledgerBuilt = func(seq uint32, hash [32]byte) {
 		r.catchupReplay.view.setTarget(catchupTarget{seq: seq, hash: hash, source: catchupSourceQuorum})
 		r.catchupReplay.acquisitionMu.Lock()
-		r.catchupReplay.standardReplay = standardReplayPipeline{
-			phase:      standardReplayPivotReady,
+		r.catchupReplay.replay.replaySession = replaySession{
+			phase:      syncPivotReady,
 			pivotSeq:   seq,
 			pivotHash:  hash,
 			anchorSeq:  seq,
@@ -148,8 +148,8 @@ func TestRouter_Issue1677ConsensusRecoveryCallbackDoesNotReenterEngineLock(t *te
 	require.Equal(t, consensus.PhaseOpen, engine.Phase())
 	require.Equal(t, consensus.ModeProposing, engine.Mode())
 	r.catchupReplay.acquisitionMu.Lock()
-	retryTarget := r.catchupReplay.consensusRecovery.targetHash
-	replayActive := r.catchupReplay.standardReplay.isActive()
+	retryTarget := r.catchupReplay.recovery.consensus.targetHash
+	replayActive := r.catchupReplay.replay.phase.isActive()
 	r.catchupReplay.acquisitionMu.Unlock()
 	assert.Equal(t, target.hash, retryTarget)
 	assert.False(t, replayActive)

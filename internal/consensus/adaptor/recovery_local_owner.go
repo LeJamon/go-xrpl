@@ -16,7 +16,7 @@ func (c *catchupReplayCoordinator) localForwardReplayOwnsRecovery(targetSeq uint
 	deltaTask, txTask := c.legacyDeltaTask, c.completionTasks[1]
 	c.completionMu.Unlock()
 	var candidates []header.LedgerHeader
-	if deltaTask != nil && c.replayer.Find(deltaTask.delta.Hash()) == deltaTask.delta {
+	if deltaTask != nil && c.registry.deltas.Find(deltaTask.delta.Hash()) == deltaTask.delta {
 		candidates = append(candidates, deltaTask.delta.TargetHeader())
 	}
 	if txTask != nil && txTask.ledger.TransactionOnly() {

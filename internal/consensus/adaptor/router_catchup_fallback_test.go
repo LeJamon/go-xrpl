@@ -8,7 +8,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
-	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/stretchr/testify/require"
 )
@@ -25,138 +24,87 @@ func storeRecoveryLedger(t *testing.T, svc *service.Service, l *ledger.Ledger) {
 
 func TestConsensusRecoveryLegacyFallbackPipelinesProvenSuccessors(t *testing.T) {
 	f := newRouterFixture(t, withHeaderRequests())
-	r, svc := f.router, f.svc
-	_, err := svc.AcceptLedger(context.Background())
+	_, err := f.svc.AcceptLedger(context.Background())
 	require.NoError(t, err)
-	closed := svc.GetClosedLedger()
+	closed := f.svc.GetClosedLedger()
 	require.NotNil(t, closed)
+	links := buildStandardReplayTestChain(t, f.router, closed, 4)
+	r := f.router
+	anchor, child1, child2, target := links[0], links[1], links[2], links[3]
+	storeRecoveryLedger(t, f.svc, anchor.ledger)
+	trackCatchupPeer(r, 7, target.seq)
 
-	_, anchor, anchorHash, anchorSeq := buildSuccessorAgainstParent(t, closed)
-	_, child1, child1Hash, child1Seq := buildSuccessorAgainstParent(t, anchor)
-	_, child2, child2Hash, child2Seq := buildSuccessorAgainstParent(t, child1)
-	_, _, targetHash, targetSeq := buildSuccessorAgainstParent(t, child2)
-	for _, link := range []struct {
-		seq    uint32
-		hash   [32]byte
-		parent [32]byte
-	}{
-		{anchorSeq, anchorHash, closed.Hash()},
-		{child1Seq, child1Hash, anchorHash},
-		{child2Seq, child2Hash, child1Hash},
-		{targetSeq, targetHash, child2Hash},
-	} {
-		r.catchupReplay.recordSeqHash(link.seq, link.hash, link.parent, true)
-	}
-	storeRecoveryLedger(t, svc, anchor)
-	trackCatchupPeer(r, 7, targetSeq)
-
-	r.catchupReplay.consensusRecovery = consensusRecovery{targetHash: targetHash, stepHash: anchorHash}
-	r.catchupReplay.completeStoredConsensusRecovery(anchorSeq, anchorHash, closed.Hash(), false)
+	r.catchupReplay.recovery.consensus = consensusRecovery{targetHash: target.hash, stepHash: anchor.hash}
+	r.catchupReplay.completeStoredConsensusRecovery(anchor.seq, anchor.hash, closed.Hash(), false)
 
 	require.Equal(t, consensusRecovery{
-		targetHash: targetHash,
-		stepHash:   child1Hash,
-		anchorHash: anchorHash,
-		anchorSeq:  anchorSeq,
-	}, r.catchupReplay.consensusRecovery)
+		targetHash: target.hash,
+		stepHash:   child1.hash,
+		anchorHash: anchor.hash,
+		anchorSeq:  anchor.seq,
+	}, r.catchupReplay.recovery.consensus)
 	require.Equal(t, []netCall{
-		{method: "RequestLedgerBaseFromPeer", peer: 7, hash: child1Hash, seq: child1Seq},
-		{method: "RequestLedgerBaseFromPeer", peer: 7, hash: child2Hash, seq: child2Seq},
-		{method: "RequestLedgerBaseFromPeer", peer: 7, hash: targetHash, seq: targetSeq},
+		{method: "RequestLedgerBaseFromPeer", peer: 7, hash: child1.hash, seq: child1.seq},
+		{method: "RequestLedgerBaseFromPeer", peer: 7, hash: child2.hash, seq: child2.seq},
+		{method: "RequestLedgerBaseFromPeer", peer: 7, hash: target.hash, seq: target.seq},
 	}, f.net.calls("RequestLedgerBaseFromPeer"))
 	require.Empty(t, f.net.calls("RequestReplayDelta"))
-	for _, hash := range [][32]byte{child1Hash, child2Hash, targetHash} {
-		acquisition := r.catchupReplay.fetchTracker.Find(hash)
+	for _, hash := range [][32]byte{child1.hash, child2.hash, target.hash} {
+		acquisition := r.catchupReplay.registry.Find(hash)
 		require.NotNil(t, acquisition)
 		require.True(t, acquisition.TransactionOnly())
 	}
 }
 
 func TestConsensusRecoveryReplayIssueFailureFallsBackToNextChild(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	r, svc := f.router, f.svc
-	_, err := svc.AcceptLedger(context.Background())
-	require.NoError(t, err)
-	closed := svc.GetClosedLedger()
-	require.NotNil(t, closed)
-
-	_, anchor, anchorHash, anchorSeq := buildSuccessorAgainstParent(t, closed)
-	_, child, childHash, childSeq := buildSuccessorAgainstParent(t, anchor)
-	_, _, targetHash, targetSeq := buildSuccessorAgainstParent(t, child)
-	r.catchupReplay.recordSeqHash(anchorSeq, anchorHash, closed.Hash(), true)
-	r.catchupReplay.recordSeqHash(childSeq, childHash, anchorHash, true)
-	r.catchupReplay.recordSeqHash(targetSeq, targetHash, childHash, true)
-	storeRecoveryLedger(t, svc, anchor)
-	trackCatchupPeer(r, 7, targetSeq)
+	f, links := newReplayChain(t, 3)
+	r := f.router
+	anchor, child, target := links[0], links[1], links[2]
+	storeRecoveryLedger(t, f.svc, anchor.ledger)
+	trackCatchupPeer(r, 7, target.seq)
 	f.net.requestReplayDelta = func(uint64, [32]byte) error { return errors.New("replay request failed") }
-	r.catchupReplay.consensusRecovery = consensusRecovery{
-		targetHash: targetHash,
-		anchorHash: anchorHash,
-		anchorSeq:  anchorSeq,
+	r.catchupReplay.recovery.consensus = consensusRecovery{
+		targetHash: target.hash,
+		anchorHash: anchor.hash,
+		anchorSeq:  anchor.seq,
 	}
 
 	require.True(t, r.catchupReplay.armPendingConsensusLedger())
-	require.Equal(t, []netCall{{method: "RequestReplayDelta", peer: 7, hash: childHash}}, f.net.calls("RequestReplayDelta"))
-	require.Equal(t, []netCall{{method: "RequestLedgerBaseFromPeer", peer: 7, hash: childHash, seq: childSeq}}, f.net.calls("RequestLedgerBaseFromPeer"))
-	require.Equal(t, childHash, r.catchupReplay.consensusRecovery.stepHash)
-	require.Zero(t, r.catchupReplay.replayer.Count())
-	require.NotNil(t, r.catchupReplay.fetchTracker.Find(childHash))
-	require.True(t, r.catchupReplay.fetchTracker.Find(childHash).TransactionOnly())
-	require.Nil(t, r.catchupReplay.fetchTracker.Find(targetHash))
+	require.Equal(t, []netCall{{method: "RequestReplayDelta", peer: 7, hash: child.hash}}, f.net.calls("RequestReplayDelta"))
+	require.Equal(t, []netCall{{method: "RequestLedgerBaseFromPeer", peer: 7, hash: child.hash, seq: child.seq}}, f.net.calls("RequestLedgerBaseFromPeer"))
+	require.Equal(t, child.hash, r.catchupReplay.recovery.consensus.stepHash)
+	require.Zero(t, r.catchupReplay.registry.deltas.Count())
+	require.NotNil(t, r.catchupReplay.registry.Find(child.hash))
+	require.True(t, r.catchupReplay.registry.Find(child.hash).TransactionOnly())
+	require.Nil(t, r.catchupReplay.registry.Find(target.hash))
 }
 
 func TestConsensusRecoveryReplayFailureKeepsChildOfMovingTarget(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	r, a, svc := f.router, f.adaptor, f.svc
-	_, err := svc.AcceptLedger(context.Background())
-	require.NoError(t, err)
-	closed := svc.GetClosedLedger()
-	require.NotNil(t, closed)
-
-	_, anchor, anchorHash, anchorSeq := buildSuccessorAgainstParent(t, closed)
-	_, child, childHash, childSeq := buildSuccessorAgainstParent(t, anchor)
-	_, oldTarget, oldTargetHash, oldTargetSeq := buildSuccessorAgainstParent(t, child)
-	_, _, newTargetHash, newTargetSeq := buildSuccessorAgainstParent(t, oldTarget)
-	for _, link := range []struct {
-		seq    uint32
-		hash   [32]byte
-		parent [32]byte
-	}{
-		{anchorSeq, anchorHash, closed.Hash()},
-		{childSeq, childHash, anchorHash},
-		{oldTargetSeq, oldTargetHash, childHash},
-		{newTargetSeq, newTargetHash, oldTargetHash},
-	} {
-		r.catchupReplay.recordSeqHash(link.seq, link.hash, link.parent, true)
-	}
-	storeRecoveryLedger(t, svc, anchor)
-	trackCatchupPeer(r, 7, newTargetSeq)
-	r.catchupReplay.consensusRecovery = consensusRecovery{
-		targetHash: oldTargetHash,
-		anchorHash: anchorHash,
-		anchorSeq:  anchorSeq,
+	f, links := newReplayChain(t, 4)
+	r := f.router
+	anchor, child, oldTarget, newTarget := links[0], links[1], links[2], links[3]
+	storeRecoveryLedger(t, f.svc, anchor.ledger)
+	trackCatchupPeer(r, 7, newTarget.seq)
+	r.catchupReplay.recovery.consensus = consensusRecovery{
+		targetHash: oldTarget.hash,
+		anchorHash: anchor.hash,
+		anchorSeq:  anchor.seq,
 	}
 	require.True(t, r.catchupReplay.armPendingConsensusLedger())
-	require.Equal(t, childHash, r.catchupReplay.consensusRecovery.stepHash)
-	require.NoError(t, a.RequestLedger(consensus.LedgerID(newTargetHash)))
+	require.Equal(t, child.hash, r.catchupReplay.recovery.consensus.stepHash)
+	require.NoError(t, f.adaptor.RequestLedger(consensus.LedgerID(newTarget.hash)))
 
-	bad := &message.ReplayDeltaResponse{LedgerHash: childHash[:], Error: message.ReplyErrorNoLedger}
-	payload, err := message.Encode(bad)
-	require.NoError(t, err)
-	r.handleMessage(&peermanagement.InboundMessage{
-		PeerID:  7,
-		Type:    message.TypeReplayDeltaResponse,
-		Payload: payload,
-	})
+	bad := &message.ReplayDeltaResponse{LedgerHash: child.hash[:], Error: message.ReplyErrorNoLedger}
+	deliverReplayDelta(t, r, 7, bad)
 
-	require.Equal(t, []netCall{{method: "RequestLedgerBaseFromPeer", peer: 7, hash: childHash, seq: childSeq}}, f.net.calls("RequestLedgerBaseFromPeer"))
+	require.Equal(t, []netCall{{method: "RequestLedgerBaseFromPeer", peer: 7, hash: child.hash, seq: child.seq}}, f.net.calls("RequestLedgerBaseFromPeer"))
 	require.Equal(t, consensusRecovery{
-		targetHash: newTargetHash,
-		stepHash:   childHash,
-		anchorHash: anchorHash,
-		anchorSeq:  anchorSeq,
-	}, r.catchupReplay.consensusRecovery)
-	require.Nil(t, r.catchupReplay.fetchTracker.Find(newTargetHash))
+		targetHash: newTarget.hash,
+		stepHash:   child.hash,
+		anchorHash: anchor.hash,
+		anchorSeq:  anchor.seq,
+	}, r.catchupReplay.recovery.consensus)
+	require.Nil(t, r.catchupReplay.registry.Find(newTarget.hash))
 }
 
 func TestConsensusRecoveryLegacyFallbackRequiresCompleteAncestry(t *testing.T) {
@@ -186,7 +134,7 @@ func TestConsensusRecoveryLegacyFallbackRequiresCompleteAncestry(t *testing.T) {
 			}
 			storeRecoveryLedger(t, svc, anchor)
 			trackCatchupPeer(r, 7, targetSeq)
-			r.catchupReplay.consensusRecovery = consensusRecovery{
+			r.catchupReplay.recovery.consensus = consensusRecovery{
 				targetHash: targetHash,
 				anchorHash: anchorHash,
 				anchorSeq:  anchorSeq,
@@ -206,8 +154,8 @@ func TestConsensusRecoveryLegacyFallbackRequiresCompleteAncestry(t *testing.T) {
 				expectedRecovery.anchorSeq = 0
 			}
 			require.Equal(t, []netCall{{method: "RequestLedgerBaseFromPeer", peer: 7, hash: targetHash, seq: expectedSeq}}, f.net.calls("RequestLedgerBaseFromPeer"))
-			require.Equal(t, expectedRecovery, r.catchupReplay.consensusRecovery)
-			require.Nil(t, r.catchupReplay.fetchTracker.Find(childHash))
+			require.Equal(t, expectedRecovery, r.catchupReplay.recovery.consensus)
+			require.Nil(t, r.catchupReplay.registry.Find(childHash))
 		})
 	}
 }

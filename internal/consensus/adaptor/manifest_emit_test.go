@@ -474,7 +474,7 @@ func TestRouterQueuedPeerConnectCannotResurrectDisconnectedPeer(t *testing.T) {
 	f, _, _ := newManifestFixture(t, sender, 0x75, 2, withPeerSessions(sessions))
 	router := f.router
 	ledger, _ := newWideWorkLedger(t)
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 
 	router.HandlePeerConnect(22)
 	if _, pending := router.pendingPeerConnects.Load(peermanagement.PeerID(22)); !pending {

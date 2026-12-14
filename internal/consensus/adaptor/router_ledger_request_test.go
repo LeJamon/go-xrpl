@@ -43,7 +43,7 @@ func TestRouter_RequestLedger_TriggersGenericAcquisition(t *testing.T) {
 	assert.Equal(t, target, calls[0].hash)
 	assert.Equal(t, uint64(7), calls[0].peer)
 
-	il := r.catchupReplay.fetchTracker.Find(target)
+	il := r.catchupReplay.registry.Find(target)
 	require.NotNil(t, il, "the acquisition must be registered")
 	assert.Equal(t, inbound.ReasonGeneric, il.Reason())
 
@@ -52,7 +52,7 @@ func TestRouter_RequestLedger_TriggersGenericAcquisition(t *testing.T) {
 	_, started2, _ := r.RequestLedger(target, 42)
 	assert.True(t, started2)
 	assert.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 1, "repeat request must not re-issue the fetch")
-	il = r.catchupReplay.fetchTracker.Find(target)
+	il = r.catchupReplay.registry.Find(target)
 	require.NotNil(t, il)
 	assert.Equal(t, uint32(42), il.Seq())
 	assert.Contains(t, r.catchupReplay.FetchInfo(), "42")
@@ -69,7 +69,7 @@ func TestRouter_RequestLedgerRetryUsesJoinedSequenceOnWire(t *testing.T) {
 	target[0] = 0x43
 	_, started, _ := r.RequestLedger(target, 0)
 	require.True(t, started)
-	il := r.catchupReplay.fetchTracker.Find(target)
+	il := r.catchupReplay.registry.Find(target)
 	require.NotNil(t, il)
 	require.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), 1, "initial hash-only request must be sent once")
 
@@ -91,11 +91,11 @@ func TestStartGenericAcquisitionStoppedTrackerReturnsNoSnapshot(t *testing.T) {
 	closed := f.svc.GetClosedLedger()
 	require.NotNil(t, closed)
 	r.handleMessage(statusChangeMessage(t, peermanagement.PeerID(7), closed.Sequence(), closed.Hash()))
-	r.catchupReplay.fetchTracker.Stop()
+	r.catchupReplay.registry.Stop()
 
 	var target [32]byte
 	target[0] = 0x44
-	snapshot, ok := r.catchupReplay.startGenericAcquisition(target, closed.Sequence())
+	snapshot, ok := r.catchupReplay.admission.startGenericAcquisition(target, closed.Sequence())
 	assert.False(t, ok)
 	assert.Nil(t, snapshot)
 }
@@ -111,7 +111,7 @@ func TestRouter_RequestLedger_NoPeerDoesNotPoisonLaterRetry(t *testing.T) {
 	require.False(t, started)
 	require.Nil(t, snap)
 	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
-	require.Nil(t, r.catchupReplay.fetchTracker.Find(target))
+	require.Nil(t, r.catchupReplay.registry.Find(target))
 
 	trackCatchupPeer(r, 7, 1)
 	snap, started, reference := r.RequestLedger(target, 0)
@@ -122,7 +122,7 @@ func TestRouter_RequestLedger_NoPeerDoesNotPoisonLaterRetry(t *testing.T) {
 	calls := f.net.calls("RequestLedgerBaseFromPeer")
 	require.Len(t, calls, 1)
 	assert.Equal(t, uint64(7), calls[0].peer)
-	il := r.catchupReplay.fetchTracker.Find(target)
+	il := r.catchupReplay.registry.Find(target)
 	require.NotNil(t, il)
 	assert.Equal(t, []uint64{7}, il.Peers())
 }
@@ -150,11 +150,11 @@ func TestGenericAcquisitionJoinedByConsensusNotifiesExactTarget(t *testing.T) {
 	require.NoError(t, acquired.GotStateNodes(wire))
 	acquired.CollectMissingRequest(false)
 	require.True(t, acquired.IsComplete())
-	r.catchupReplay.fetchTracker.Track(acquired)
-	r.catchupReplay.consensusRecovery = consensusRecovery{targetHash: target, stepHash: target}
+	r.catchupReplay.registry.Track(acquired)
+	r.catchupReplay.recovery.consensus = consensusRecovery{targetHash: target, stepHash: target}
 
 	r.catchupReplay.completeInboundLedger(acquired)
 
 	require.Equal(t, []consensus.LedgerID{consensus.LedgerID(target)}, engine.getLedgers())
-	require.Equal(t, consensusRecovery{anchorHash: target, anchorSeq: hdr.LedgerIndex}, r.catchupReplay.consensusRecovery)
+	require.Equal(t, consensusRecovery{anchorHash: target, anchorSeq: hdr.LedgerIndex}, r.catchupReplay.recovery.consensus)
 }

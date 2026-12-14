@@ -286,7 +286,7 @@ func (r *Router) handleGetLedger(ctx context.Context, msg *peermanagement.Inboun
 	if r.belowFloor(l.Sequence()) {
 		floor := uint32(0)
 		if r.catchupReplay != nil {
-			floor = r.catchupReplay.minimumOnline()
+			floor = r.catchupReplay.admission.minimumOnline()
 		}
 		r.logger.Debug("get_ledger declined: below online-delete floor",
 			"peer", msg.PeerID, "seq", l.Sequence(), "floor", floor)

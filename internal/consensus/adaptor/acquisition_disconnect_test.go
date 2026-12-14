@@ -127,7 +127,7 @@ func TestAcquisitionWorkResult_RecoversStaleTimerTargets(t *testing.T) {
 		}, 2)
 		router := f.router
 		ledger, _ := newDisconnectFrontier(t, false)
-		router.catchupReplay.fetchTracker.Track(ledger)
+		router.catchupReplay.registry.Track(ledger)
 		trackCatchupPeer(router, 1, ledger.Seq())
 		stateIDs, _, complete, err := ledger.CollectMissingRequestContext(t.Context(), false)
 		require.NoError(t, err)
@@ -157,7 +157,7 @@ func TestAcquisitionWorkResult_RecoversStaleTimerTargets(t *testing.T) {
 		router := f.router
 		ledger, _ := newDisconnectFrontier(t, false)
 		require.True(t, ledger.AddPeer(2))
-		router.catchupReplay.fetchTracker.Track(ledger)
+		router.catchupReplay.registry.Track(ledger)
 		stateIDs, _, complete, err := ledger.CollectMissingRequestContext(t.Context(), false)
 		require.NoError(t, err)
 		require.False(t, complete)
@@ -192,7 +192,7 @@ func TestMissingReplyRequest_DisconnectErrorsReleaseAndRetarget(t *testing.T) {
 			f := newMissingNodeChurnRouter(t, map[missingNodeTarget]error{target: tc.err}, 2)
 			router := f.router
 			ledger, _ := newDisconnectFrontier(t, tc.transaction)
-			router.catchupReplay.fetchTracker.Track(ledger)
+			router.catchupReplay.registry.Track(ledger)
 			trackCatchupPeer(router, 1, ledger.Seq())
 			requests, complete, err := ledger.CollectMissingReplyRequestsContext(t.Context(), []uint64{1})
 			require.NoError(t, err)
@@ -231,7 +231,7 @@ func TestMissingReplyRequest_StaleSessionSkipsSendAndRetargets(t *testing.T) {
 			f.net.selectLedgerPeers = ledgerPeers(2)
 			router := f.router
 			ledger, _ := newDisconnectFrontier(t, transaction)
-			router.catchupReplay.fetchTracker.Track(ledger)
+			router.catchupReplay.registry.Track(ledger)
 			trackCatchupPeer(router, 1, ledger.Seq())
 			requests, complete, err := ledger.CollectMissingReplyRequestsContext(t.Context(), []uint64{1})
 			require.NoError(t, err)
@@ -260,7 +260,7 @@ func TestAcquisitionWorkResult_StaleTimerSessionSkipsSendAndRetargets(t *testing
 	f.net.selectLedgerPeers = ledgerPeers(2)
 	router := f.router
 	ledger, _ := newDisconnectFrontier(t, false)
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 	stateIDs, _, complete, err := ledger.CollectMissingRequestContext(t.Context(), false)
 	require.NoError(t, err)
 	require.False(t, complete)
@@ -286,7 +286,7 @@ func TestRequestMissingAcquisitionNodes_MixedStaleLiveFanout(t *testing.T) {
 	router := f.router
 	ledger, _ := newDisconnectFrontier(t, false)
 	require.True(t, ledger.AddPeer(2))
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 
 	router.catchupReplay.requestMissingAcquisitionNodes(ledger, 0)
 
@@ -304,7 +304,7 @@ func TestMissingNodeRecovery_ChurnIsBoundedAndCompletes(t *testing.T) {
 	}, 2)
 	router := f.router
 	ledger, replies := newDisconnectFrontier(t, false)
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 	stateIDs, _, complete, err := ledger.CollectMissingRequestContext(t.Context(), false)
 	require.NoError(t, err)
 	require.False(t, complete)
@@ -340,7 +340,7 @@ func TestMissingNodeRecovery_LatePeerAfterNoReplacement(t *testing.T) {
 	})
 	router := f.router
 	ledger, _ := newDisconnectFrontier(t, false)
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 	stateIDs, _, complete, err := ledger.CollectMissingRequestContext(t.Context(), false)
 	require.NoError(t, err)
 	require.False(t, complete)
@@ -370,7 +370,7 @@ func TestMissingReplyRequest_NonDisconnectErrorDoesNotEvictOrRetarget(t *testing
 	}, 2)
 	router := f.router
 	ledger, _ := newDisconnectFrontier(t, false)
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 	requests, complete, err := ledger.CollectMissingReplyRequestsContext(t.Context(), []uint64{1})
 	require.NoError(t, err)
 	require.False(t, complete)

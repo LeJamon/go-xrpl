@@ -1005,7 +1005,7 @@ func (c *catchupReplayCoordinator) handleAcquisitionWorkResult(result acquisitio
 		c.discardHistoryAcquisition(ledger, "outside_history_window")
 		return
 	}
-	if ledger == nil || c.fetchTracker.Find(ledger.Hash()) != ledger {
+	if ledger == nil || c.registry.Find(ledger.Hash()) != ledger {
 		if ledger != nil {
 			if lane := c.currentAcquisitionWork(); lane != nil {
 				lane.cancelLedger(ledger)
@@ -1027,7 +1027,7 @@ func (c *catchupReplayCoordinator) handleAcquisitionWorkResult(result acquisitio
 	if result.rearmTimer && !result.complete && !result.remove {
 		defer func() { ledger.RearmTimer(ledger.Now()) }()
 	}
-	c.recordReplayHeadWork(result)
+	c.replay.recordReplayHeadWork(result)
 	c.reportAcquisitionProgress(ledger, result.yielded)
 	if result.err != nil && !result.remove {
 		c.logger.Warn("inbound ledger: acquisition worker failed", "error", result.err)
@@ -1064,7 +1064,7 @@ func (c *catchupReplayCoordinator) handleAcquisitionWorkResult(result acquisitio
 		}
 		return
 	}
-	c.promoteResolvedFrozenPivot(ledger, ledger.PeerID())
+	c.recovery.promoteResolvedFrozenPivot(ledger, ledger.PeerID())
 	if result.complete {
 		c.completeInboundLedgerReady(ledger)
 		return
@@ -1147,8 +1147,8 @@ func (c *catchupReplayCoordinator) sendMissingReplyRequest(ledger *inbound.Ledge
 	} else if latency, ok := c.acquisition.PeerLatency(request.PeerID); ok && latency >= 300*time.Millisecond {
 		queryDepth = 2
 	}
-	if !c.acquisitionPeerConnected(request.PeerID) {
-		c.recordReplayHeadSend(ledger, request, time.Since(started), true)
+	if !c.admission.acquisitionPeerConnected(request.PeerID) {
+		c.replay.recordReplayHeadSend(ledger, request, time.Since(started), true)
 		ledger.ReleaseMissingRequest(request.PeerID, request.NodeHashes)
 		c.removeStaleAcquisitionPeer(ledger, request.PeerID)
 		return true
@@ -1165,7 +1165,7 @@ func (c *catchupReplayCoordinator) sendMissingReplyRequest(ledger *inbound.Ledge
 	} else {
 		err = c.acquisition.RequestStateNodes(request.PeerID, ledger.Hash(), request.NodeIDs, queryDepth, indirect)
 	}
-	c.recordReplayHeadSend(ledger, request, time.Since(started), err != nil)
+	c.replay.recordReplayHeadSend(ledger, request, time.Since(started), err != nil)
 	if err == nil {
 		return false
 	}
@@ -1190,7 +1190,7 @@ func (c *catchupReplayCoordinator) sendMissingAcquisitionNodes(
 	var txSent, txDisconnected bool
 	for _, peerID := range peers {
 		disconnected := false
-		if !c.acquisitionPeerConnected(peerID) {
+		if !c.admission.acquisitionPeerConnected(peerID) {
 			c.removeStaleAcquisitionPeer(ledger, peerID)
 			stateDisconnected = stateDisconnected || len(stateIDs) > 0
 			txDisconnected = txDisconnected || len(txIDs) > 0
@@ -1227,8 +1227,8 @@ func (c *catchupReplayCoordinator) sendMissingAcquisitionNodes(
 	return retry
 }
 
-func (c *catchupReplayCoordinator) acquisitionPeerConnected(peerID uint64) bool {
-	return c.peerSessions == nil || c.peerSessions.IsPeerConnected(peermanagement.PeerID(peerID))
+func (a *acquisitionAdmission) acquisitionPeerConnected(peerID uint64) bool {
+	return a.peerSessions == nil || a.peerSessions.IsPeerConnected(peermanagement.PeerID(peerID))
 }
 
 func (c *catchupReplayCoordinator) removeStaleAcquisitionPeer(ledger *inbound.Ledger, peerID uint64) {

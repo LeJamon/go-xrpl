@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger"
@@ -26,12 +27,35 @@ type standardReplayLegacyMemoryWait struct {
 	required uint64
 }
 
-// standardReplayPipeline is guarded by acquisitionMu, including phase, which
-// changes only through setStandardReplayPhaseLocked:
+type replayHost interface {
+	completeStoredConsensusRecovery(uint32, [32]byte, [32]byte, bool) bool
+	completeInboundLedgerReady(*inbound.Ledger)
+	retireLegacyAcquisitions([]*inbound.Ledger)
+	retireAcquisitionStore(context.Context, *inbound.Ledger)
+}
+
+type replayPipeline struct {
+	*acquisitionRuntime
+	registry  *acquisitionRegistry
+	admission *acquisitionAdmission
+	host      replayHost
+	fallback  func(uint32, [32]byte, uint64, standardReplayTarget)
+
+	replaySession
+	memoryWake            atomic.Bool
+	drainWake             chan struct{}
+	results               chan *standardReplayDrainResult
+	drainOwner            *standardReplayDrainOwner
+	replayHeadDiagnostics replayHeadDiagnostics
+	replayHeadLogAt       time.Time
+}
+
+// replaySession is guarded by acquisitionMu, including phase, which
+// changes only through setPhaseLocked:
 //
 //	from               to                 event
 //	idle, complete*    acquiring_pivot    beginFrozenPivotRecovery admits a full-state pivot
-//	idle, complete*    pivot_ready        tryArmStandardReplayPipeline arms on a local anchor
+//	idle, complete*    pivot_ready        tryArm arms on a local anchor
 //	acquiring_pivot    pivot_ready        completeFrozenPivotAcquisitionOwned verifies the pivot
 //	pivot_ready        draining           the anchor's successor is ready and a drain is reserved
 //	draining           pivot_ready        the drain is released (finished, idle head, memory wait)
@@ -39,13 +63,13 @@ type standardReplayLegacyMemoryWait struct {
 //	draining           complete           the target is installed by the drain or a replacement
 //	draining           complete_draining  the verified pivot is the target while a drain is reserved
 //	complete_draining  complete           the drain is released
-//	any                idle               cancelStandardReplayPipelineLocked
+//	any                idle               cancelLocked
 //
 // complete* is complete or complete_draining. backpressured and the memory
 // wait flags are conditions orthogonal to phase.
-type standardReplayPipeline struct {
+type replaySession struct {
 	generation              uint64
-	phase                   standardReplayPhase
+	phase                   syncPhase
 	initialCandidate        bool
 	pivotSeq                uint32
 	pivotHash               [32]byte
@@ -64,7 +88,6 @@ type standardReplayPipeline struct {
 	stalledSamples          uint8
 	retargetAttemptAt       time.Time
 	backpressured           bool
-	memoryWait              bool
 	memoryWaitKind          standardReplayMemoryWaitKind
 	memoryWaitBytes         uint64
 	memoryFutureWait        bool
@@ -80,8 +103,7 @@ type standardReplayPipeline struct {
 
 type standardReplayIdentity struct {
 	generation       uint64
-	active           bool
-	pivotReady       bool
+	phase            syncPhase
 	initialCandidate bool
 	pivotSeq         uint32
 	pivotHash        [32]byte
@@ -121,9 +143,7 @@ type standardReplayEntry struct {
 	durable                    bool
 	failed                     bool
 	failureClass               standardReplayFailureClass
-	availabilityPending        bool
-	availabilityRetrying       bool
-	availabilityExhausted      bool
+	availability               replayAvailability
 	availabilityRetries        uint8
 	availabilityNextRetryAt    time.Time
 	availabilityDeadlineAt     time.Time
@@ -149,7 +169,7 @@ const (
 	standardReplayLinkConflict
 )
 
-func (c *catchupReplayCoordinator) standardReplayLinks(
+func (p *replayPipeline) links(
 	anchorSeq uint32,
 	anchorHash [32]byte,
 	targetSeq uint32,
@@ -162,7 +182,7 @@ func (c *catchupReplayCoordinator) standardReplayLinks(
 	links := make([]standardReplayLink, 0, standardReplayPipelineWindow)
 	parentHash := anchorHash
 	for seq := anchorSeq + 1; seq <= targetSeq && len(links) < standardReplayPipelineWindow; seq++ {
-		entry, ok := c.view.SeqHash(seq)
+		entry, ok := p.view.SeqHash(seq)
 		if !ok || entry.hash == ([32]byte{}) || !entry.haveParent {
 			if len(links) == 0 {
 				return nil, standardReplayLinkUnknown
@@ -188,7 +208,7 @@ func (c *catchupReplayCoordinator) standardReplayLinks(
 	return links, standardReplayLinkReady
 }
 
-func (c *catchupReplayCoordinator) standardReplayBase(
+func (p *replayPipeline) base(
 	svc catchupLedgers,
 	fallback *ledger.Ledger,
 	targetSeq uint32,
@@ -198,20 +218,20 @@ func (c *catchupReplayCoordinator) standardReplayBase(
 		return fallback, standardReplayIdentity{}, false
 	}
 
-	c.acquisitionMu.Lock()
-	identity := c.standardReplayIdentityLocked()
-	c.acquisitionMu.Unlock()
+	p.acquisitionMu.Lock()
+	identity := p.identityLocked()
+	p.acquisitionMu.Unlock()
 
 	base := fallback
-	if identity.active {
-		if !identity.pivotReady {
+	if identity.phase.isActive() {
+		if !identity.phase.isPivotReady() {
 			return nil, identity, true
 		}
 		if anchor, err := svc.GetLedgerByHash(identity.anchorHash); err == nil && anchor != nil && anchor.Sequence() == identity.anchorSeq {
 			base = anchor
 		} else {
 			var current bool
-			identity, current = c.cancelStandardReplayPipelineIdentity(identity, "anchor_unavailable")
+			identity, current = p.cancelIfCurrent(identity, "anchor_unavailable")
 			if !current {
 				return fallback, standardReplayIdentity{}, false
 			}
@@ -222,7 +242,7 @@ func (c *catchupReplayCoordinator) standardReplayBase(
 	var advancedLinks []standardReplayLink
 	for base != nil && base.Sequence() < targetSeq {
 		nextSeq := base.Sequence() + 1
-		link, ok := c.view.SeqHash(nextSeq)
+		link, ok := p.view.SeqHash(nextSeq)
 		if !ok || !link.haveParent || link.parentHash != base.Hash() || link.hash == ([32]byte{}) {
 			break
 		}
@@ -241,9 +261,9 @@ func (c *catchupReplayCoordinator) standardReplayBase(
 		base = next
 		advanced = true
 	}
-	if identity.active && advanced {
-		updated, retirement, current := c.advanceStandardReplayAnchor(identity, advancedLinks, base)
-		c.retireStandardReplay(retirement)
+	if identity.phase.isActive() && advanced {
+		updated, retirement, current := p.advanceAnchor(identity, advancedLinks, base)
+		p.retire(retirement)
 		if !current {
 			return fallback, standardReplayIdentity{}, false
 		}
@@ -252,11 +272,11 @@ func (c *catchupReplayCoordinator) standardReplayBase(
 	return base, identity, true
 }
 
-// advanceStandardReplayAnchor consumes successors that were stored by another
+// advanceAnchor consumes successors that were stored by another
 // recovery path while this pipeline was collecting them. The prepared suffix
 // remains owned by the same generation, so the next arm can continue from the
 // newly established anchor without reacquiring or rebuilding it.
-func (c *catchupReplayCoordinator) advanceStandardReplayAnchor(
+func (p *replayPipeline) advanceAnchor(
 	identity standardReplayIdentity,
 	links []standardReplayLink,
 	base *ledger.Ledger,
@@ -265,161 +285,152 @@ func (c *catchupReplayCoordinator) advanceStandardReplayAnchor(
 		return identity, standardReplayRetirement{}, true
 	}
 
-	c.lockCommit()
-	if !c.standardReplayIdentityMatchesLocked(identity) {
-		current := c.standardReplayIdentityLocked()
-		c.unlockCommit()
+	p.lockCommit()
+	if !p.matchesLocked(identity) {
+		current := p.identityLocked()
+		p.unlockCommit()
 		return current, standardReplayRetirement{}, false
 	}
 
-	anchorSeq := c.standardReplay.anchorSeq
-	anchorHash := c.standardReplay.anchorHash
+	anchorSeq := p.anchorSeq
+	anchorHash := p.anchorHash
 	// Validate the complete transition before touching the tracker or the
 	// prepared map. A concurrent handoff can make the snapshot stale; in that
 	// case the caller will re-arm against the newer generation.
 	for _, link := range links {
 		if link.seq != anchorSeq+1 || link.parentHash != anchorHash || link.hash == ([32]byte{}) {
-			current := c.standardReplayIdentityLocked()
-			c.unlockCommit()
+			current := p.identityLocked()
+			p.unlockCommit()
 			return current, standardReplayRetirement{}, false
 		}
-		if entry := c.standardReplay.entries[link.seq]; entry != nil &&
+		if entry := p.entries[link.seq]; entry != nil &&
 			(entry.hash != link.hash || entry.parentHash != link.parentHash) {
-			current := c.standardReplayIdentityLocked()
-			c.unlockCommit()
+			current := p.identityLocked()
+			p.unlockCommit()
 			return current, standardReplayRetirement{}, false
 		}
 		anchorSeq = link.seq
 		anchorHash = link.hash
 	}
 	if base == nil || base.Sequence() != anchorSeq || base.Hash() != anchorHash {
-		current := c.standardReplayIdentityLocked()
-		c.unlockCommit()
+		current := p.identityLocked()
+		p.unlockCommit()
 		return current, standardReplayRetirement{}, false
 	}
 
-	anchorSeq = c.standardReplay.anchorSeq
-	anchorHash = c.standardReplay.anchorHash
+	anchorSeq = p.anchorSeq
+	anchorHash = p.anchorHash
 	var retirement standardReplayRetirement
 	for _, link := range links {
-		if entry := c.standardReplay.entries[link.seq]; entry != nil {
-			if acquisition := c.retireOrRetainStandardReplayAcquisitionLocked(entry); acquisition != nil {
+		if entry := p.entries[link.seq]; entry != nil {
+			if acquisition := p.detachEntryLocked(entry); acquisition != nil {
 				retirement.ledgers = append(retirement.ledgers, acquisition)
 			}
-			c.releaseStandardReplayEntryMemoryLocked(entry)
-			if c.consensusRecovery.stepHash == entry.hash {
-				c.consensusRecovery.stepHash = [32]byte{}
-			}
-			delete(c.standardReplay.entries, link.seq)
+			p.releaseEntryMemoryLocked(entry)
+			p.registry.consensus.clearStepLocked(entry.hash)
+			delete(p.entries, link.seq)
 		}
 		anchorSeq = link.seq
 		anchorHash = link.hash
 	}
 
-	c.standardReplay.anchorSeq = anchorSeq
-	c.standardReplay.anchorHash = anchorHash
-	if head := c.standardReplay.entries[anchorSeq+1]; head != nil {
-		c.promoteStandardReplayHeadLocked(head)
+	p.anchorSeq = anchorSeq
+	p.anchorHash = anchorHash
+	if head := p.entries[anchorSeq+1]; head != nil {
+		p.promoteHeadLocked(head)
 	}
-	if replacement := c.discardObsoleteStandardReplayReplacementLocked(); replacement != nil {
+	if replacement := p.discardObsoleteReplacementLocked(); replacement != nil {
 		retirement.ledgers = append(retirement.ledgers, replacement)
 	}
 	// Recompute the prepared tail after consuming the stored prefix. The old
 	// collector cursor may point into that prefix, while entries beyond it can
 	// already be complete and ready to drain.
-	c.recomputeStandardReplayCollectorLocked()
-	startDrain := c.standardReplay.isPivotReady() && !c.standardReplay.isApplying()
+	p.recomputeCollectorLocked()
+	startDrain := p.reserveReadyDrainLocked()
+	p.updateHeadBlockLocked(time.Now())
+	updated := p.identityLocked()
+	p.unlockCommit()
 	if startDrain {
-		head := c.standardReplay.entries[anchorSeq+1]
-		startDrain = head != nil && (!head.readyAt.IsZero() || head.failed)
-		if startDrain {
-			c.setStandardReplayPhaseLocked(standardReplayDraining)
-		}
-	}
-	c.updateStandardReplayHeadBlockLocked(time.Now())
-	updated := c.standardReplayIdentityLocked()
-	c.unlockCommit()
-	if startDrain {
-		c.scheduleStandardReplayDrain()
+		p.scheduleDrain()
 	}
 	return updated, retirement, true
 }
 
-// standardReplayHeaderDiscoveryCompatibleLocked admits only a verified pivot
+// headerDiscoveryCompatibleLocked admits only a verified pivot
 // whose accepted anchor is the walk's base. An unfinished full-state pivot has
 // no durable chain proof and must be retired before header discovery starts.
 // The target may move forward or backward while the walk is in flight; an
 // exact target hash mismatch is the one contradiction that is already visible
 // before the walk publishes its intermediate headers.
-func (c *catchupReplayCoordinator) standardReplayHeaderDiscoveryCompatibleLocked(
+func (p *replayPipeline) headerDiscoveryCompatibleLocked(
 	baseSeq uint32,
 	baseHash [32]byte,
 	targetSeq uint32,
 	targetHash [32]byte,
 ) bool {
-	if !c.standardReplay.isActive() || !c.standardReplay.isPivotReady() ||
-		baseSeq > c.standardReplay.anchorSeq ||
+	if !p.phase.canReplay() ||
+		baseSeq > p.anchorSeq ||
 		targetSeq < baseSeq || targetHash == ([32]byte{}) {
 		return false
 	}
-	if baseSeq == c.standardReplay.anchorSeq {
-		if baseHash != c.standardReplay.anchorHash {
+	if baseSeq == p.anchorSeq {
+		if baseHash != p.anchorHash {
 			return false
 		}
-	} else if !c.standardReplayChainReachesAnchorLocked(baseSeq, baseHash) {
+	} else if !p.chainReachesAnchorLocked(baseSeq, baseHash) {
 		return false
 	}
-	if targetSeq == c.standardReplay.anchorSeq {
-		return targetHash == c.standardReplay.anchorHash
+	if targetSeq == p.anchorSeq {
+		return targetHash == p.anchorHash
 	}
-	if targetSeq == c.standardReplay.targetSeq && targetHash != c.standardReplay.targetHash {
+	if targetSeq == p.targetSeq && targetHash != p.targetHash {
 		return false
 	}
-	if entry := c.standardReplay.entries[targetSeq]; entry != nil && entry.hash != targetHash {
+	if entry := p.entries[targetSeq]; entry != nil && entry.hash != targetHash {
 		return false
 	}
 	return true
 }
 
-func (c *catchupReplayCoordinator) standardReplayChainReachesAnchorLocked(startSeq uint32, startHash [32]byte) bool {
-	if startSeq > c.standardReplay.anchorSeq || startHash == ([32]byte{}) {
+func (p *replayPipeline) chainReachesAnchorLocked(startSeq uint32, startHash [32]byte) bool {
+	if startSeq > p.anchorSeq || startHash == ([32]byte{}) {
 		return false
 	}
-	if startSeq == c.standardReplay.anchorSeq {
-		return startHash == c.standardReplay.anchorHash
+	if startSeq == p.anchorSeq {
+		return startHash == p.anchorHash
 	}
 	parentHash := startHash
 	for seq := startSeq + 1; seq != 0; seq++ {
-		entry, ok := c.view.SeqHash(seq)
+		entry, ok := p.view.SeqHash(seq)
 		if !ok || !entry.haveParent || entry.hash == ([32]byte{}) || entry.parentHash != parentHash {
 			return false
 		}
 		parentHash = entry.hash
-		if seq == c.standardReplay.anchorSeq {
-			return parentHash == c.standardReplay.anchorHash
+		if seq == p.anchorSeq {
+			return parentHash == p.anchorHash
 		}
 	}
 	return false
 }
 
-func (c *catchupReplayCoordinator) recomputeStandardReplayCollectorLocked() {
-	collectSeq, collectHash := c.standardReplay.anchorSeq, c.standardReplay.anchorHash
+func (p *replayPipeline) recomputeCollectorLocked() {
+	collectSeq, collectHash := p.anchorSeq, p.anchorHash
 	for seq := collectSeq + 1; seq != 0; seq++ {
-		entry := c.standardReplay.entries[seq]
+		entry := p.entries[seq]
 		if entry == nil || entry.hash == ([32]byte{}) || entry.parentHash != collectHash {
 			break
 		}
 		collectSeq, collectHash = entry.seq, entry.hash
 	}
-	c.standardReplay.collectSeq = collectSeq
-	c.standardReplay.collectHash = collectHash
+	p.collectSeq = collectSeq
+	p.collectHash = collectHash
 }
 
-// reconcileStandardReplayAfterHeaderDiscovery validates prepared entries
+// reconcileAfterHeaderDiscovery validates prepared entries
 // against the chain just proven by the header walk. Entries on the compatible
 // prefix remain in the same generation; a conflicting suffix is retired and
 // can be re-collected from the newly published chain.
-func (c *catchupReplayCoordinator) reconcileStandardReplayAfterHeaderDiscovery(
+func (p *replayPipeline) reconcileAfterHeaderDiscovery(
 	baseSeq uint32,
 	baseHash [32]byte,
 	targetSeq uint32,
@@ -434,44 +445,44 @@ func (c *catchupReplayCoordinator) reconcileStandardReplayAfterHeaderDiscovery(
 		bySeq[h.LedgerIndex] = h
 	}
 
-	c.lockCommit()
-	if !c.standardReplay.isActive() {
-		c.unlockCommit()
+	p.lockCommit()
+	if !p.phase.isActive() {
+		p.unlockCommit()
 		return
 	}
-	if !c.standardReplay.isPivotReady() || c.standardReplay.anchorSeq < baseSeq ||
-		(c.standardReplay.anchorSeq == baseSeq && c.standardReplay.anchorHash != baseHash) ||
+	if !p.phase.isPivotReady() || p.anchorSeq < baseSeq ||
+		(p.anchorSeq == baseSeq && p.anchorHash != baseHash) ||
 		targetHash == ([32]byte{}) {
-		retired := c.cancelStandardReplayPipelineLocked("header_discovery_conflict")
-		c.unlockCommit()
-		c.retireStandardReplay(retired)
+		retired := p.cancelLocked("header_discovery_conflict")
+		p.unlockCommit()
+		p.retire(retired)
 		return
 	}
-	if targetSeq < c.standardReplay.anchorSeq {
-		if !c.standardReplayChainReachesAnchorLocked(targetSeq, targetHash) {
-			retired := c.cancelStandardReplayPipelineLocked("header_discovery_conflict")
-			c.unlockCommit()
-			c.retireStandardReplay(retired)
+	if targetSeq < p.anchorSeq {
+		if !p.chainReachesAnchorLocked(targetSeq, targetHash) {
+			retired := p.cancelLocked("header_discovery_conflict")
+			p.unlockCommit()
+			p.retire(retired)
 			return
 		}
 		// The replay already advanced beyond the frozen discovery target while
 		// headers were in flight. The proven target is an ancestor, so it must
 		// not lower the active pipeline's frontier or discard its prepared tail.
-		c.unlockCommit()
+		p.unlockCommit()
 		return
 	}
-	if c.standardReplay.anchorSeq > baseSeq {
-		anchor, ok := bySeq[c.standardReplay.anchorSeq]
-		if !ok || anchor.Hash != c.standardReplay.anchorHash {
-			retired := c.cancelStandardReplayPipelineLocked("header_discovery_conflict")
-			c.unlockCommit()
-			c.retireStandardReplay(retired)
+	if p.anchorSeq > baseSeq {
+		anchor, ok := bySeq[p.anchorSeq]
+		if !ok || anchor.Hash != p.anchorHash {
+			retired := p.cancelLocked("header_discovery_conflict")
+			p.unlockCommit()
+			p.retire(retired)
 			return
 		}
 	}
 
 	var firstDiscard uint32
-	for seq, entry := range c.standardReplay.entries {
+	for seq, entry := range p.entries {
 		if seq > targetSeq {
 			continue
 		}
@@ -490,7 +501,7 @@ func (c *catchupReplayCoordinator) reconcileStandardReplayAfterHeaderDiscovery(
 	retainedTailSeq := targetSeq
 	retainedTailHash := targetHash
 	minAfterTarget := uint32(0)
-	for seq := range c.standardReplay.entries {
+	for seq := range p.entries {
 		if seq > targetSeq && (minAfterTarget == 0 || seq < minAfterTarget) {
 			minAfterTarget = seq
 		}
@@ -502,9 +513,9 @@ func (c *catchupReplayCoordinator) reconcileStandardReplayAfterHeaderDiscovery(
 			}
 		} else {
 			for seq := minAfterTarget; seq != 0; seq++ {
-				entry, ok := c.standardReplay.entries[seq]
+				entry, ok := p.entries[seq]
 				if !ok {
-					for later := range c.standardReplay.entries {
+					for later := range p.entries {
 						if later > seq && (firstDiscard == 0 || later < firstDiscard) {
 							firstDiscard = later
 						}
@@ -523,16 +534,16 @@ func (c *catchupReplayCoordinator) reconcileStandardReplayAfterHeaderDiscovery(
 			}
 		}
 	}
-	originalTargetSeq := c.standardReplay.targetSeq
-	originalTargetHash := c.standardReplay.targetHash
-	generation := c.standardReplay.generation
-	anchorSeq := c.standardReplay.anchorSeq
-	anchorHash := c.standardReplay.anchorHash
+	originalTargetSeq := p.targetSeq
+	originalTargetHash := p.targetHash
+	generation := p.generation
+	anchorSeq := p.anchorSeq
+	anchorHash := p.anchorHash
 	preserveOriginalTarget := originalTargetSeq > targetSeq
 	if preserveOriginalTarget {
 		expected := targetHash
 		for seq := targetSeq + 1; seq != 0; seq++ {
-			entry, ok := c.standardReplay.entries[seq]
+			entry, ok := p.entries[seq]
 			if !ok || entry.parentHash != expected {
 				preserveOriginalTarget = false
 				break
@@ -550,52 +561,43 @@ func (c *catchupReplayCoordinator) reconcileStandardReplayAfterHeaderDiscovery(
 	var retirement standardReplayRetirement
 	discardedEntries := 0
 	if firstDiscard != 0 {
-		for seq, entry := range c.standardReplay.entries {
+		for seq, entry := range p.entries {
 			if seq < firstDiscard {
 				continue
 			}
-			if acquisition := c.retireOrRetainStandardReplayAcquisitionLocked(entry); acquisition != nil {
+			if acquisition := p.detachEntryLocked(entry); acquisition != nil {
 				retirement.ledgers = append(retirement.ledgers, acquisition)
 			}
-			c.releaseStandardReplayEntryMemoryLocked(entry)
-			if c.consensusRecovery.stepHash == entry.hash {
-				c.consensusRecovery.stepHash = [32]byte{}
-			}
-			delete(c.standardReplay.entries, seq)
-			c.replayPipelineDiscarded.Add(1)
+			p.releaseEntryMemoryLocked(entry)
+			p.registry.consensus.clearStepLocked(entry.hash)
+			delete(p.entries, seq)
+			p.replayPipelineDiscarded.Add(1)
 			discardedEntries++
 		}
 	}
 	if preserveOriginalTarget {
-		c.standardReplay.targetSeq = originalTargetSeq
-		c.standardReplay.targetHash = originalTargetHash
+		p.targetSeq = originalTargetSeq
+		p.targetHash = originalTargetHash
 	} else if firstDiscard == 0 && retainedTailSeq > targetSeq {
 		// The old target may be beyond the resident window, so its complete
 		// prepared path is unavailable for proof here. Keep the verified
 		// contiguous suffix as the frontier instead of letting the lower walk
 		// target clear it when the suffix drains.
-		c.standardReplay.targetSeq = retainedTailSeq
-		c.standardReplay.targetHash = retainedTailHash
+		p.targetSeq = retainedTailSeq
+		p.targetHash = retainedTailHash
 	} else {
-		c.standardReplay.targetSeq = targetSeq
-		c.standardReplay.targetHash = targetHash
+		p.targetSeq = targetSeq
+		p.targetHash = targetHash
 	}
-	c.recomputeStandardReplayCollectorLocked()
-	if head := c.standardReplay.entries[c.standardReplay.anchorSeq+1]; head != nil {
-		c.promoteStandardReplayHeadLocked(head)
+	p.recomputeCollectorLocked()
+	if head := p.entries[p.anchorSeq+1]; head != nil {
+		p.promoteHeadLocked(head)
 	}
-	startDrain := c.standardReplay.isPivotReady() && !c.standardReplay.isApplying()
-	if startDrain {
-		head := c.standardReplay.entries[c.standardReplay.anchorSeq+1]
-		startDrain = head != nil && (!head.readyAt.IsZero() || head.failed)
-		if startDrain {
-			c.setStandardReplayPhaseLocked(standardReplayDraining)
-		}
-	}
-	c.updateStandardReplayHeadBlockLocked(time.Now())
-	c.unlockCommit()
+	startDrain := p.reserveReadyDrainLocked()
+	p.updateHeadBlockLocked(time.Now())
+	p.unlockCommit()
 	if discardedEntries > 0 {
-		c.logStandardReplayCancellation(
+		p.logStandardReplayCancellation(
 			"header_discovery_conflict",
 			generation,
 			anchorSeq,
@@ -606,13 +608,13 @@ func (c *catchupReplayCoordinator) reconcileStandardReplayAfterHeaderDiscovery(
 			len(retirement.ledgers),
 		)
 	}
-	c.retireStandardReplay(retirement)
+	p.retire(retirement)
 	if startDrain {
-		c.scheduleStandardReplayDrain()
+		p.scheduleDrain()
 	}
 }
 
-func (c *catchupReplayCoordinator) reconcileStandardReplayTarget(targetSeq uint32, targetHash [32]byte) {
+func (p *replayPipeline) reconcileTarget(targetSeq uint32, targetHash [32]byte) {
 	// The consensus engine may request an exact ledger hash before peer status
 	// or validation bookkeeping has associated that hash with a sequence. An
 	// unknown sequence is not evidence that the requested ledger precedes (or
@@ -622,196 +624,207 @@ func (c *catchupReplayCoordinator) reconcileStandardReplayTarget(targetSeq uint3
 	if targetSeq == 0 {
 		return
 	}
-	c.acquisitionMu.Lock()
-	identity := c.standardReplayIdentityLocked()
-	c.acquisitionMu.Unlock()
-	if !identity.active {
+	p.acquisitionMu.Lock()
+	identity := p.identityLocked()
+	p.acquisitionMu.Unlock()
+	if !identity.phase.isActive() {
 		return
 	}
 	if targetSeq < identity.anchorSeq ||
 		(targetSeq == identity.anchorSeq && targetHash != identity.anchorHash) ||
 		(targetSeq == identity.targetSeq && targetHash != identity.targetHash) {
-		c.cancelStandardReplayPipelineIdentity(identity, "target_conflict")
+		p.cancelIfCurrent(identity, "target_conflict")
 	}
 }
 
-func (c *catchupReplayCoordinator) tryArmStandardReplayPipeline(
+func (p *replayPipeline) beginLocked(phase syncPhase, seq uint32, hash [32]byte) {
+	p.generation++
+	p.setPhaseLocked(phase)
+	p.replaySession = replaySession{
+		generation: p.generation, phase: p.phase,
+		pivotSeq: seq, pivotHash: hash,
+		anchorSeq: seq, anchorHash: hash,
+		collectSeq: seq, collectHash: hash,
+		sampleAnchorSeq: seq, legacyMemoryWait: p.legacyMemoryWait,
+	}
+	if phase == syncAcquiringPivot {
+		p.pivotStartedAt = time.Now()
+	} else {
+		p.progressSampleAt = time.Now()
+	}
+}
+
+func (p *replayPipeline) completeLocked(phase syncPhase) {
+	p.setPhaseLocked(phase)
+	for _, entry := range p.entries {
+		p.releaseEntryMemoryLocked(entry)
+	}
+	p.dropEntriesLocked()
+	p.headBlockedAt = time.Time{}
+	p.backpressured = false
+	p.releaseBaseLocked()
+}
+
+func (p *replayPipeline) tryArm(
 	svc catchupLedgers,
 	anchor *ledger.Ledger,
 	targetSeq uint32,
 	targetHash [32]byte,
 	peerHint uint64,
 ) bool {
-	if c.stoppedForShutdown() || c.replayFaultBlocked() {
+	if p.stoppedForShutdown() || p.replayFaultBlocked() {
 		return false
 	}
-	c.installStandardReplayMemoryWake()
+	p.installMemoryWake()
 	// Retire superseded walkers only after releasing acquisitionMu: their
 	// cancellation/cleanup may need locks owned by acquisition workers.
 	var superseded []*inbound.Ledger
-	defer func() { c.retireLegacyAcquisitions(superseded) }()
-	anchor, identity, current := c.standardReplayBase(svc, anchor, targetSeq, targetHash)
+	defer func() { p.host.retireLegacyAcquisitions(superseded) }()
+	anchor, identity, current := p.base(svc, anchor, targetSeq, targetHash)
 	if !current {
 		return false
 	}
 	if anchor != nil && anchor.Sequence() == targetSeq && anchor.Hash() == targetHash {
-		if _, current = c.cancelStandardReplayPipelineIdentity(identity, "target_reached"); !current {
+		if _, current = p.cancelIfCurrent(identity, "target_reached"); !current {
 			return false
 		}
-		c.completeStoredConsensusRecovery(targetSeq, targetHash, anchor.ParentHash(), false)
+		p.host.completeStoredConsensusRecovery(targetSeq, targetHash, anchor.ParentHash(), false)
 		return true
 	}
 	anchorSeq := identity.collectSeq
 	anchorHash := identity.collectHash
-	if identity.active && anchorHash == ([32]byte{}) {
+	if identity.phase.isActive() && anchorHash == ([32]byte{}) {
 		anchorSeq = identity.anchorSeq
 		anchorHash = identity.anchorHash
 	}
-	if !identity.active {
+	if !identity.phase.isActive() {
 		if anchor == nil {
 			return false
 		}
 		anchorSeq = anchor.Sequence()
 		anchorHash = anchor.Hash()
 	}
-	links, linkState := c.standardReplayLinks(anchorSeq, anchorHash, targetSeq, targetHash)
+	links, linkState := p.links(anchorSeq, anchorHash, targetSeq, targetHash)
 	if linkState == standardReplayLinkConflict {
-		c.cancelStandardReplayPipelineIdentity(identity, "link_conflict")
+		p.cancelIfCurrent(identity, "link_conflict")
 		return false
 	}
 	if linkState != standardReplayLinkReady {
-		if identity.active {
-			c.acquisitionMu.Lock()
-			if c.standardReplayIdentityMatchesLocked(identity) && targetSeq > c.standardReplay.targetSeq {
-				c.standardReplay.targetSeq = targetSeq
-				c.standardReplay.targetHash = targetHash
+		if identity.phase.isActive() {
+			p.acquisitionMu.Lock()
+			if p.matchesLocked(identity) && targetSeq > p.targetSeq {
+				p.targetSeq = targetSeq
+				p.targetHash = targetHash
 			}
-			c.acquisitionMu.Unlock()
+			p.acquisitionMu.Unlock()
 			return true
 		}
 		return false
 	}
 
-	c.acquisitionMu.Lock()
-	if c.stoppedForShutdown() || !c.standardReplayIdentityMatchesLocked(identity) {
-		c.acquisitionMu.Unlock()
+	p.acquisitionMu.Lock()
+	if p.stoppedForShutdown() || !p.matchesLocked(identity) {
+		p.acquisitionMu.Unlock()
 		return false
 	}
-	initial := !c.standardReplay.isActive()
+	initial := !p.phase.isActive()
 	if initial && len(links) < 2 {
-		c.acquisitionMu.Unlock()
+		p.acquisitionMu.Unlock()
 		return false
 	}
 	if !initial && len(links) == 0 {
-		c.acquisitionMu.Unlock()
+		p.acquisitionMu.Unlock()
 		return true
 	}
 	if !initial && anchor != nil &&
-		(c.standardReplay.anchorSeq != anchor.Sequence() || c.standardReplay.anchorHash != anchor.Hash()) {
-		c.acquisitionMu.Unlock()
-		c.cancelStandardReplayPipelineIdentity(identity, "anchor_conflict")
+		(p.anchorSeq != anchor.Sequence() || p.anchorHash != anchor.Hash()) {
+		p.acquisitionMu.Unlock()
+		p.cancelIfCurrent(identity, "anchor_conflict")
 		return false
 	}
 	if initial {
-		c.standardReplay.generation++
-		c.setStandardReplayPhaseLocked(standardReplayPivotReady)
-		c.standardReplay.pivotSeq = anchor.Sequence()
-		c.standardReplay.pivotHash = anchor.Hash()
-		c.standardReplay.anchorSeq = anchor.Sequence()
-		c.standardReplay.anchorHash = anchor.Hash()
-		c.standardReplay.collectSeq = anchor.Sequence()
-		c.standardReplay.collectHash = anchor.Hash()
-		c.standardReplay.progressSampleAt = time.Now()
-		c.standardReplay.sampleAnchorSeq = anchor.Sequence()
-		c.standardReplay.stalledSamples = 0
-		c.standardReplay.backpressured = false
-		c.standardReplay.memoryWait = false
-		c.standardReplay.memoryWaitKind = 0
-		c.standardReplay.memoryWaitBytes = 0
-		c.standardReplay.memoryFutureWait = false
-		c.standardReplay.memoryCollectorBlocked = false
-		c.standardReplay.memoryCollectorPeerHint = 0
+		p.beginLocked(syncPivotReady, anchorSeq, anchorHash)
 	}
-	if targetSeq > c.standardReplay.targetSeq ||
-		(targetSeq == c.standardReplay.targetSeq && targetHash == c.standardReplay.targetHash) {
-		c.standardReplay.targetSeq = targetSeq
-		c.standardReplay.targetHash = targetHash
+	if targetSeq > p.targetSeq ||
+		(targetSeq == p.targetSeq && targetHash == p.targetHash) {
+		p.targetSeq = targetSeq
+		p.targetHash = targetHash
 	}
-	if c.standardReplay.memoryWait {
-		c.acquisitionMu.Unlock()
+	if p.memoryWaitKind != 0 {
+		p.acquisitionMu.Unlock()
 		return true
 	}
-	c.standardReplay.memoryCollectorBlocked = false
-	c.standardReplay.memoryCollectorPeerHint = 0
-	if !c.prepareStandardReplayEntriesLocked() {
-		c.standardReplay.memoryCollectorBlocked = true
-		c.standardReplay.memoryCollectorPeerHint = peerHint
-		c.acquisitionMu.Unlock()
+	p.memoryCollectorBlocked = false
+	p.memoryCollectorPeerHint = 0
+	if !p.prepareEntriesLocked() {
+		p.memoryCollectorBlocked = true
+		p.memoryCollectorPeerHint = peerHint
+		p.acquisitionMu.Unlock()
 		return true
 	}
-	if !initial && c.standardReplayHasAvailabilityBlockLocked() {
-		c.acquisitionMu.Unlock()
+	if !initial && p.hasAvailabilityBlockLocked() {
+		p.acquisitionMu.Unlock()
 		return true
 	}
 
 	now := time.Now()
 	for _, link := range links {
-		if len(c.standardReplay.entries) >= standardReplayPreparedLimit ||
-			c.standardReplayResidentCountLocked() >= standardReplayPipelineWindow {
+		if len(p.entries) >= standardReplayPreparedLimit ||
+			p.residentCountLocked() >= standardReplayPipelineWindow {
 			break
 		}
-		if existing := c.standardReplay.entries[link.seq]; existing != nil {
+		if existing := p.entries[link.seq]; existing != nil {
 			if existing.hash != link.hash || existing.parentHash != link.parentHash {
-				cancelIdentity := c.standardReplayIdentityLocked()
-				c.unlockAcquisition()
-				c.cancelStandardReplayPipelineIdentity(cancelIdentity, "entry_conflict")
+				cancelIdentity := p.identityLocked()
+				p.unlockAcquisition()
+				p.cancelIfCurrent(cancelIdentity, "entry_conflict")
 				return false
 			}
-			c.standardReplay.collectSeq = link.seq
-			c.standardReplay.collectHash = link.hash
+			p.collectSeq = link.seq
+			p.collectHash = link.hash
 			continue
 		}
-		peerID, ok := c.resolveAcquisitionPeer(link.seq, link.hash, peerHint)
+		peerID, ok := p.admission.resolveAcquisitionPeer(link.seq, link.hash, peerHint)
 		if !ok {
 			break
 		}
-		if replacement := c.standardReplay.replacement; replacement != nil && replacement.hash == link.hash {
-			c.standardReplay.collectSeq = link.seq
-			c.standardReplay.collectHash = link.hash
+		if replacement := p.replacement; replacement != nil && replacement.hash == link.hash {
+			p.collectSeq = link.seq
+			p.collectHash = link.hash
 			continue
 		}
-		if c.replayNeedsFullStateLocked(link.hash) {
-			c.startLedgerAcquisitionLegacyLocked(link.seq, link.hash, peerID)
+		if p.registry.replayNeedsFullStateLocked(link.hash) {
+			p.admission.admitFullStateLocked(link.seq, link.hash, peerID, fullStateAdmissionCatchup)
 			break
 		}
-		replayMemory, admitted := c.reserveStandardReplayEntryMemory(link.seq == c.standardReplay.anchorSeq+1)
+		replayMemory, admitted := p.admission.reserveReplayEntry(link.seq == p.anchorSeq+1)
 		if !admitted {
 			// Local replay memory pressure is a transient admission wait. Keep
 			// the verified chain and let the current head drain before retrying;
 			// it must not be reported as a peer failure.
-			c.standardReplay.memoryCollectorBlocked = true
-			c.standardReplay.memoryCollectorPeerHint = peerID
+			p.memoryCollectorBlocked = true
+			p.memoryCollectorPeerHint = peerID
 			break
 		}
 		// Consensus may have started a full-state fetch before replay proved
 		// this successor chain. The hash-keyed tracker would return that fetch
 		// to the tx-only collector forever. Once the pivot is verified, replay
 		// owns these proven successors; replace the redundant state walk.
-		if c.standardReplay.isPivotReady() && link.seq > c.standardReplay.anchorSeq {
-			if existing := c.fetchTracker.Find(link.hash); existing != nil && !existing.TransactionOnly() &&
-				c.discardInboundAcquisitionLocked(existing) {
+		if p.phase.isPivotReady() && link.seq > p.anchorSeq {
+			if existing := p.registry.Find(link.hash); existing != nil && !existing.TransactionOnly() &&
+				p.registry.discardInboundAcquisitionLocked(existing) {
 				superseded = append(superseded, existing)
-				c.logger.Info("replacing full-state acquisition with verified-chain transaction replay",
+				p.logger.Info("replacing full-state acquisition with verified-chain transaction replay",
 					"seq", link.seq, "hash", fmt.Sprintf("%x", link.hash[:8]))
 			}
 		}
-		il, created := c.startLedgerReplayAcquisitionLegacyLocked(link.seq, link.hash, peerID)
+		il, created := p.admission.startTransactionOnlyLocked(link.seq, link.hash, peerID)
 		if il == nil || !il.TransactionOnly() {
 			replayMemory.release()
 			break
 		}
-		c.standardReplay.entries[link.seq] = &standardReplayEntry{
-			generation:             c.standardReplay.generation,
+		p.entries[link.seq] = &standardReplayEntry{
+			generation:             p.generation,
 			seq:                    link.seq,
 			hash:                   link.hash,
 			parentHash:             link.parentHash,
@@ -821,41 +834,41 @@ func (c *catchupReplayCoordinator) tryArmStandardReplayPipeline(
 			availabilityTriedPeers: append([]uint64(nil), il.Peers()...),
 			replayMemory:           replayMemory,
 		}
-		c.standardReplay.collectSeq = link.seq
-		c.standardReplay.collectHash = link.hash
+		p.collectSeq = link.seq
+		p.collectHash = link.hash
 		if created {
-			c.replayPipelineRequested.Add(1)
+			p.replayPipelineRequested.Add(1)
 		}
 	}
-	backpressureStarted := len(c.standardReplay.entries) >= standardReplayPreparedLimit &&
-		c.standardReplay.collectSeq < c.standardReplay.targetSeq && !c.standardReplay.backpressured
+	backpressureStarted := len(p.entries) >= standardReplayPreparedLimit &&
+		p.collectSeq < p.targetSeq && !p.backpressured
 	if backpressureStarted {
-		c.standardReplay.backpressured = true
-		c.replayPipelineBackpressureEvents.Add(1)
-	} else if len(c.standardReplay.entries) < standardReplayPreparedLimit {
-		c.standardReplay.backpressured = false
+		p.backpressured = true
+		p.replayPipelineBackpressureEvents.Add(1)
+	} else if len(p.entries) < standardReplayPreparedLimit {
+		p.backpressured = false
 	}
-	backpressurePivotSeq := c.standardReplay.pivotSeq
-	backpressurePivotReady := c.standardReplay.isPivotReady()
-	backpressureTailSeq := c.standardReplay.collectSeq
-	backpressureTargetSeq := c.standardReplay.targetSeq
-	backpressureOccupancy := len(c.standardReplay.entries)
+	backpressurePivotSeq := p.pivotSeq
+	backpressurePivotReady := p.phase.isPivotReady()
+	backpressureTailSeq := p.collectSeq
+	backpressureTargetSeq := p.targetSeq
+	backpressureOccupancy := len(p.entries)
 
-	if c.consensusRecovery.targetHash == targetHash {
-		if head := c.standardReplay.entries[c.standardReplay.anchorSeq+1]; head != nil {
-			c.consensusRecovery.stepHash = head.hash
+	if p.registry.consensus.targetHash == targetHash {
+		if head := p.entries[p.anchorSeq+1]; head != nil {
+			p.registry.consensus.stepHash = head.hash
 		}
 	}
-	armed := !initial || len(c.standardReplay.entries) > 0 || c.standardReplay.memoryCollectorBlocked
+	armed := !initial || len(p.entries) > 0 || p.memoryCollectorBlocked
 	if !armed {
-		cancelIdentity := c.standardReplayIdentityLocked()
-		c.unlockAcquisition()
-		c.cancelStandardReplayPipelineIdentity(cancelIdentity, "empty_pipeline")
+		cancelIdentity := p.identityLocked()
+		p.unlockAcquisition()
+		p.cancelIfCurrent(cancelIdentity, "empty_pipeline")
 		return false
 	}
-	c.unlockAcquisition()
+	p.unlockAcquisition()
 	if backpressureStarted {
-		c.logger.Info("standard replay collector paused at prepared capacity",
+		p.logger.Info("standard replay collector paused at prepared capacity",
 			"pivot_seq", backpressurePivotSeq,
 			"pivot_ready", backpressurePivotReady,
 			"prepared_tail_seq", backpressureTailSeq,
@@ -867,93 +880,94 @@ func (c *catchupReplayCoordinator) tryArmStandardReplayPipeline(
 	return armed
 }
 
-func (c *catchupReplayCoordinator) standardReplayResidentCountLocked() int {
+func (p *replayPipeline) residentCountLocked() int {
 	count := 0
-	for _, entry := range c.standardReplay.entries {
+	for _, entry := range p.entries {
 		// Parked failures reserve the slot needed for their next attempt.
-		if entry.acquisition != nil || entry.availabilityPending || entry.availabilityRetrying ||
-			entry.availabilityExhausted || (!entry.readyAt.IsZero() && !entry.durable) {
+		if entry.acquisition != nil || entry.availability != availabilityNone || (!entry.readyAt.IsZero() && !entry.durable) {
 			count++
 		}
 	}
 	return count
 }
 
-func (c *catchupReplayCoordinator) standardReplayIdentityLocked() standardReplayIdentity {
+func (p *replayPipeline) identityLocked() standardReplayIdentity {
 	return standardReplayIdentity{
-		generation:       c.standardReplay.generation,
-		active:           c.standardReplay.isActive(),
-		pivotReady:       c.standardReplay.isPivotReady(),
-		initialCandidate: c.standardReplay.initialCandidate,
-		pivotSeq:         c.standardReplay.pivotSeq,
-		pivotHash:        c.standardReplay.pivotHash,
-		anchorSeq:        c.standardReplay.anchorSeq,
-		anchorHash:       c.standardReplay.anchorHash,
-		collectSeq:       c.standardReplay.collectSeq,
-		collectHash:      c.standardReplay.collectHash,
-		targetSeq:        c.standardReplay.targetSeq,
-		targetHash:       c.standardReplay.targetHash,
-		pivotHandoff:     c.standardReplay.pivotHandoff,
-		replacement:      c.standardReplay.replacement,
+		generation:       p.generation,
+		phase:            p.phase,
+		initialCandidate: p.initialCandidate,
+		pivotSeq:         p.pivotSeq,
+		pivotHash:        p.pivotHash,
+		anchorSeq:        p.anchorSeq,
+		anchorHash:       p.anchorHash,
+		collectSeq:       p.collectSeq,
+		collectHash:      p.collectHash,
+		targetSeq:        p.targetSeq,
+		targetHash:       p.targetHash,
+		pivotHandoff:     p.pivotHandoff,
+		replacement:      p.replacement,
 	}
 }
 
-func (c *catchupReplayCoordinator) standardReplayIdentityMatchesLocked(identity standardReplayIdentity) bool {
-	return c.standardReplayIdentityLocked() == identity
+func (p *replayPipeline) matchesLocked(identity standardReplayIdentity) bool {
+	// Reserving or releasing a drain does not change ownership.
+	current := p.identityLocked()
+	current.phase = current.phase.withoutDrain()
+	identity.phase = identity.phase.withoutDrain()
+	return current == identity
 }
 
-func (c *catchupReplayCoordinator) ownsFrozenPivotAcquisitionLocked(il *inbound.Ledger) bool {
-	return il != nil && !il.TransactionOnly() && c.standardReplay.isActive() &&
-		!c.standardReplay.isPivotReady() && c.standardReplay.pivotHandoff == nil &&
-		c.standardReplay.pivotHash == il.Hash() && c.standardReplay.pivotSeq == il.Seq()
+func (p *replayPipeline) ownsFrozenPivotAcquisitionLocked(il *inbound.Ledger) bool {
+	return il != nil && !il.TransactionOnly() && p.phase == syncAcquiringPivot && p.pivotHandoff == nil &&
+		p.pivotHash == il.Hash() && p.pivotSeq == il.Seq()
 }
 
-func (c *catchupReplayCoordinator) claimStandardReplayPivotHandoffLocked(il *inbound.Ledger) (standardReplayPivotHandoff, bool) {
-	if !c.ownsFrozenPivotAcquisitionLocked(il) {
+func (p *replayPipeline) claimHandoffLocked(il *inbound.Ledger) (standardReplayPivotHandoff, bool) {
+	if !p.ownsFrozenPivotAcquisitionLocked(il) {
 		return standardReplayPivotHandoff{}, false
 	}
 	handoff := standardReplayPivotHandoff{
-		generation:  c.standardReplay.generation,
-		seq:         c.standardReplay.pivotSeq,
-		hash:        c.standardReplay.pivotHash,
+		generation:  p.generation,
+		seq:         p.pivotSeq,
+		hash:        p.pivotHash,
 		acquisition: il,
 	}
-	c.standardReplay.pivotHandoff = &handoff
+	p.pivotHandoff = &handoff
 	return handoff, true
 }
 
-func (c *catchupReplayCoordinator) standardReplayPivotHandoffMatchesLocked(handoff standardReplayPivotHandoff) bool {
-	return handoff.acquisition != nil && c.standardReplay.isActive() &&
-		c.standardReplay.pivotHandoff != nil &&
-		c.standardReplay.pivotHandoff.generation == handoff.generation &&
-		c.standardReplay.pivotHandoff.acquisition == handoff.acquisition &&
-		c.standardReplay.generation == handoff.generation &&
-		c.standardReplay.pivotSeq == handoff.seq &&
-		c.standardReplay.pivotHash == handoff.hash
+func (p *replayPipeline) matchesHandoffLocked(handoff standardReplayPivotHandoff) bool {
+	return handoff.acquisition != nil && p.phase.isActive() &&
+		p.pivotHandoff != nil &&
+		p.pivotHandoff.generation == handoff.generation &&
+		p.pivotHandoff.acquisition == handoff.acquisition &&
+		p.generation == handoff.generation &&
+		p.pivotSeq == handoff.seq &&
+		p.pivotHash == handoff.hash
 }
 
-func (c *catchupReplayCoordinator) clearStandardReplayPivotHandoffLocked(handoff standardReplayPivotHandoff) bool {
-	if !c.standardReplayPivotHandoffMatchesLocked(handoff) {
+func (p *replayPipeline) clearHandoffLocked(handoff standardReplayPivotHandoff) bool {
+	if !p.matchesHandoffLocked(handoff) {
 		return false
 	}
-	c.standardReplay.pivotHandoff = nil
+	p.pivotHandoff = nil
 	return true
 }
 
-func (c *catchupReplayCoordinator) cancelStandardReplayPipelineIdentity(
+func (p *replayPipeline) cancelIfCurrent(
 	identity standardReplayIdentity,
 	reason string,
 ) (standardReplayIdentity, bool) {
-	c.lockCommit()
-	if !c.standardReplayIdentityMatchesLocked(identity) {
-		current := c.standardReplayIdentityLocked()
-		c.unlockCommit()
+	p.lockCommit()
+	if !p.matchesLocked(identity) {
+		current := p.identityLocked()
+		p.unlockCommit()
 		return current, false
 	}
-	retired := c.cancelStandardReplayPipelineLocked(reason)
-	current := c.standardReplayIdentityLocked()
-	c.unlockCommit()
-	c.retireStandardReplay(retired)
+	retired := p.cancelLocked(reason)
+	current := p.identityLocked()
+	p.unlockCommit()
+	p.retire(retired)
 	return current, true
 }
 
@@ -964,7 +978,7 @@ type standardReplayRetirement struct {
 	resultRelease []func()
 }
 
-func (c *catchupReplayCoordinator) logStandardReplayCancellation(
+func (p *replayPipeline) logStandardReplayCancellation(
 	reason string,
 	generation uint64,
 	anchorSeq uint32,
@@ -974,10 +988,10 @@ func (c *catchupReplayCoordinator) logStandardReplayCancellation(
 	discardedEntries int,
 	discardedAcquisitions int,
 ) {
-	if c.logger == nil {
+	if p.logger == nil {
 		return
 	}
-	c.logger.Info("canceled standard transaction replay pipeline",
+	p.logger.Info("canceled standard transaction replay pipeline",
 		"reason", reason,
 		"generation", generation,
 		"anchor_seq", anchorSeq,
@@ -989,20 +1003,13 @@ func (c *catchupReplayCoordinator) logStandardReplayCancellation(
 	)
 }
 
-func (c *catchupReplayCoordinator) cancelStandardReplayPipelineLocked(reason string) standardReplayRetirement {
-	if !c.standardReplay.isActive() && len(c.standardReplay.entries) == 0 && c.standardReplay.baseRelease == nil && len(c.standardReplay.legacyMemoryWait) == 0 && c.standardReplayDrainOwner == nil {
+func (p *replayPipeline) cancelLocked(reason string) standardReplayRetirement {
+	if !p.phase.isActive() && len(p.entries) == 0 && p.baseRelease == nil && len(p.legacyMemoryWait) == 0 && p.drainOwner == nil {
 		return standardReplayRetirement{}
 	}
-	generation := c.standardReplay.generation
-	anchorSeq := c.standardReplay.anchorSeq
-	anchorHash := c.standardReplay.anchorHash
-	targetSeq := c.standardReplay.targetSeq
-	targetHash := c.standardReplay.targetHash
-	discardedEntries := len(c.standardReplay.entries)
 	var retired []*inbound.Ledger
-	legacyMemoryWait := c.standardReplay.legacyMemoryWait
 	var resultRelease []func()
-	if owner := c.standardReplayDrainOwner; owner != nil {
+	if owner := p.drainOwner; owner != nil {
 		owner.cancelWork()
 		if result := owner.result; result != nil {
 			result.dropEntryPayload = true
@@ -1010,93 +1017,47 @@ func (c *catchupReplayCoordinator) cancelStandardReplayPipelineLocked(reason str
 			resultRelease = append(resultRelease, result.releaseResources)
 		}
 	}
-	if replacement := c.standardReplay.replacement; replacement != nil {
-		if replacement.acquisition != nil && c.discardInboundAcquisitionLocked(replacement.acquisition) {
+	if replacement := p.replacement; replacement != nil {
+		if replacement.acquisition != nil && p.registry.discardInboundAcquisitionLocked(replacement.acquisition) {
 			retired = append(retired, replacement.acquisition)
 		}
-		if c.consensusRecovery.stepHash == replacement.hash {
-			c.consensusRecovery.stepHash = [32]byte{}
-		}
-		c.standardReplay.replacement = nil
+		p.registry.consensus.clearStepLocked(replacement.hash)
+		p.replacement = nil
 	}
-	if !c.standardReplay.isPivotReady() {
-		if pivot := c.fetchTracker.Find(c.standardReplay.pivotHash); pivot != nil &&
-			!pivot.TransactionOnly() && c.discardInboundAcquisitionLocked(pivot) {
+	if !p.phase.isPivotReady() {
+		if pivot := p.registry.Find(p.pivotHash); pivot != nil &&
+			!pivot.TransactionOnly() && p.registry.discardInboundAcquisitionLocked(pivot) {
 			retired = append(retired, pivot)
 		}
 	}
-	for _, entry := range c.standardReplay.entries {
+	for _, entry := range p.entries {
 		if entry.failed && entry.failureClass != standardReplayFailureAvailability {
-			c.requireReplayFullStateLocked(entry.seq, entry.hash)
+			p.registry.requireReplayFullStateLocked(entry.seq, entry.hash)
 		}
-		if acquisition := c.retireOrRetainStandardReplayAcquisitionLocked(entry); acquisition != nil {
+		if acquisition := p.detachEntryLocked(entry); acquisition != nil {
 			retired = append(retired, acquisition)
 		}
-		c.releaseStandardReplayEntryMemoryLocked(entry)
-		if c.consensusRecovery.stepHash == entry.hash {
-			c.consensusRecovery.stepHash = [32]byte{}
-		}
-		c.replayPipelineDiscarded.Add(1)
+		p.releaseEntryMemoryLocked(entry)
+		p.registry.consensus.clearStepLocked(entry.hash)
+		p.replayPipelineDiscarded.Add(1)
 	}
-	if c.consensusRecovery.stepHash == c.standardReplay.pivotHash {
-		c.consensusRecovery.stepHash = [32]byte{}
-	}
-	for _, wait := range legacyMemoryWait {
+	p.registry.consensus.clearStepLocked(p.pivotHash)
+	for _, wait := range p.legacyMemoryWait {
 		if wait != nil && wait.ledger != nil {
 			retired = append(retired, wait.ledger)
 		}
 	}
-	c.standardReplay.generation++
-	c.setStandardReplayPhaseLocked(standardReplayIdle)
-	c.standardReplay.initialCandidate = false
-	c.standardReplay.pivotSeq = 0
-	c.standardReplay.pivotHash = [32]byte{}
-	c.standardReplay.anchorSeq = 0
-	c.standardReplay.anchorHash = [32]byte{}
-	c.standardReplay.collectSeq = 0
-	c.standardReplay.collectHash = [32]byte{}
-	c.standardReplay.targetSeq = 0
-	c.standardReplay.targetHash = [32]byte{}
-	c.dropStandardReplayEntriesLocked()
-	c.standardReplay.headBlockedAt = time.Time{}
-	c.standardReplay.pivotStartedAt = time.Time{}
-	c.standardReplay.progressSampleAt = time.Time{}
-	c.standardReplay.sampleAnchorSeq = 0
-	c.standardReplay.stalledSamples = 0
-	c.standardReplay.retargetAttemptAt = time.Time{}
-	c.standardReplay.backpressured = false
-	c.standardReplay.memoryWait = false
-	c.standardReplay.memoryWaitKind = 0
-	c.standardReplay.memoryWaitBytes = 0
-	c.standardReplay.memoryFutureWait = false
-	c.standardReplay.memoryCollectorBlocked = false
-	c.standardReplay.memoryCollectorPeerHint = 0
-	c.standardReplay.legacyMemoryWait = nil
-	c.standardReplay.pivotHandoff = nil
-	baseLedger := c.standardReplay.baseLedger
-	c.standardReplay.baseLedger = nil
-	release := c.standardReplay.baseRelease
-	c.standardReplay.baseRelease = nil
-	c.logStandardReplayCancellation(
-		reason,
-		generation,
-		anchorSeq,
-		anchorHash,
-		targetSeq,
-		targetHash,
-		discardedEntries,
-		len(retired),
-	)
-	return standardReplayRetirement{
-		ledgers:       retired,
-		baseLedger:    baseLedger,
-		release:       release,
-		resultRelease: resultRelease,
-	}
+	p.logStandardReplayCancellation(reason, p.generation, p.anchorSeq, p.anchorHash, p.targetSeq, p.targetHash, len(p.entries), len(retired))
+	retirement := standardReplayRetirement{ledgers: retired, baseLedger: p.baseLedger, release: p.baseRelease, resultRelease: resultRelease}
+	p.dropEntriesLocked()
+	p.generation++
+	p.setPhaseLocked(syncIdle)
+	p.replaySession = replaySession{generation: p.generation, phase: p.phase}
+	return retirement
 }
 
-func (c *catchupReplayCoordinator) retireStandardReplay(retirement standardReplayRetirement) <-chan struct{} {
-	c.retireLegacyAcquisitions(retirement.ledgers)
+func (p *replayPipeline) retire(retirement standardReplayRetirement) <-chan struct{} {
+	p.host.retireLegacyAcquisitions(retirement.ledgers)
 	for _, release := range retirement.resultRelease {
 		if release != nil {
 			release()
@@ -1118,23 +1079,23 @@ func (c *catchupReplayCoordinator) retireStandardReplay(retirement standardRepla
 	return done
 }
 
-func (c *catchupReplayCoordinator) releaseStandardReplayBaseLocked() {
-	c.standardReplay.baseLedger = nil
-	if release := c.standardReplay.baseRelease; release != nil {
-		c.standardReplay.baseRelease = nil
+func (p *replayPipeline) releaseBaseLocked() {
+	p.baseLedger = nil
+	if release := p.baseRelease; release != nil {
+		p.baseRelease = nil
 		release()
 	}
 }
 
-func (c *catchupReplayCoordinator) standardReplayOwnsLocked(hash [32]byte) bool {
-	if replacement := c.standardReplay.replacement; c.standardReplay.isActive() && replacement != nil && replacement.hash == hash {
+func (s *replaySession) ownsLocked(hash [32]byte) bool {
+	if replacement := s.replacement; s.phase.isActive() && replacement != nil && replacement.hash == hash {
 		return true
 	}
-	if c.standardReplay.isActive() &&
-		(hash == c.standardReplay.pivotHash || hash == c.standardReplay.targetHash) {
+	if s.phase.isActive() &&
+		(hash == s.pivotHash || hash == s.targetHash) {
 		return true
 	}
-	for _, entry := range c.standardReplay.entries {
+	for _, entry := range s.entries {
 		if entry.hash == hash {
 			return true
 		}
@@ -1146,30 +1107,30 @@ func (c *catchupReplayCoordinator) standardReplayOwnsLocked(hash [32]byte) bool 
 // the replay result advances the anchor. In particular, worker preparation and
 // publication are not gaps in ownership. Availability/memory retries also belong
 // to the pipeline, not to speculative recovery. Caller holds acquisitionMu.
-func (c *catchupReplayCoordinator) standardReplayEntryOwnedLocked(hash [32]byte) bool {
-	if !c.standardReplay.isActive() {
+func (s *replaySession) ownsEntryLocked(hash [32]byte) bool {
+	if !s.phase.isActive() {
 		return false
 	}
-	for _, entry := range c.standardReplay.entries {
-		if entry != nil && entry.generation == c.standardReplay.generation && entry.hash == hash {
+	for _, entry := range s.entries {
+		if entry != nil && entry.generation == s.generation && entry.hash == hash {
 			return true
 		}
 	}
 	return false
 }
 
-func (c *catchupReplayCoordinator) retireOrRetainStandardReplayAcquisitionLocked(entry *standardReplayEntry) *inbound.Ledger {
+func (p *replayPipeline) detachEntryLocked(entry *standardReplayEntry) *inbound.Ledger {
 	if entry == nil || entry.acquisition == nil {
 		return nil
 	}
 	acquisition := entry.acquisition
-	if c.discardInboundAcquisitionLocked(acquisition) || entry.replayMemoryPending {
+	if p.registry.discardInboundAcquisitionLocked(acquisition) || entry.replayMemoryPending {
 		return acquisition
 	}
 	return nil
 }
 
-func (c *catchupReplayCoordinator) completeStandardReplayPipelineEntryLocked(
+func (p *replayPipeline) completeEntryLocked(
 	il *inbound.Ledger,
 	h *header.LedgerHeader,
 	txMap *shamap.SHAMap,
@@ -1179,9 +1140,9 @@ func (c *catchupReplayCoordinator) completeStandardReplayPipelineEntryLocked(
 		return false, false, false
 	}
 	now := time.Now()
-	entry := c.standardReplay.entries[h.LedgerIndex]
-	if !c.standardReplay.isActive() || entry == nil || entry.seq != h.LedgerIndex || entry.hash != h.Hash ||
-		entry.generation != c.standardReplay.generation {
+	entry := p.entries[h.LedgerIndex]
+	if !p.phase.isActive() || entry == nil || entry.seq != h.LedgerIndex || entry.hash != h.Hash ||
+		entry.generation != p.generation {
 		return false, false, false
 	}
 	if entry.acquisition != il {
@@ -1189,11 +1150,11 @@ func (c *catchupReplayCoordinator) completeStandardReplayPipelineEntryLocked(
 		// real owner is preparing or publishing this exact child.
 		return true, false, false
 	}
-	durable := c.acquisitionStore != nil
+	durable := p.acquisitionStore != nil
 	if !durable && txMap != nil {
 		payloadBytes := standardReplayTransactionMapBytes(txMap)
 		if payloadBytes == standardReplayUnknownMapBytes {
-			return c.blockStandardReplayEntryForMemoryLocked(entry, h, il, txMap, peerID, now)
+			return p.blockEntryForMemoryLocked(entry, h, il, txMap, peerID, now)
 		}
 		if payloadBytes > entry.replayMemory.payloadBytes {
 			extra := payloadBytes - entry.replayMemory.payloadBytes
@@ -1205,13 +1166,13 @@ func (c *catchupReplayCoordinator) completeStandardReplayPipelineEntryLocked(
 				entry.replayPayloadBytes = payloadBytes
 				entry.replayMemoryPending = true
 				entry.readyAt = time.Time{}
-				if c.logger != nil {
+				if p.logger != nil {
 					configured := entry.replayMemory.bytes
 					limit := uint64(0)
 					if entry.replayMemory.account != nil {
 						limit = entry.replayMemory.account.Snapshot().Limit
 					}
-					c.logger.Warn("standard transaction replay entry is waiting for local memory capacity",
+					p.logger.Warn("standard transaction replay entry is waiting for local memory capacity",
 						"seq", entry.seq,
 						"hash", fmt.Sprintf("%x", entry.hash[:8]),
 						"peer", peerID,
@@ -1220,8 +1181,8 @@ func (c *catchupReplayCoordinator) completeStandardReplayPipelineEntryLocked(
 						"configured_limit", limit,
 					)
 				}
-				c.markStandardReplayMemoryWaitLocked(standardReplayMemoryWaitFuture, extra)
-				c.updateStandardReplayHeadBlockLocked(now)
+				p.markMemoryWaitLocked(standardReplayMemoryWaitFuture, extra)
+				p.updateHeadBlockLocked(now)
 				return true, false, true
 			}
 			entry.replayMemory.payloadBytes = payloadBytes
@@ -1237,42 +1198,44 @@ func (c *catchupReplayCoordinator) completeStandardReplayPipelineEntryLocked(
 		entry.txMap = nil
 	}
 	entry.peerID = peerID
-	entry.readyAt = now
-	entry.acquisition = nil
-	entry.replayPayloadBytes = 0
-	entry.replayMemoryPending = false
-	entry.failed = false
-	entry.failureClass = standardReplayFailureNone
-	entry.availabilityPending = false
-	entry.availabilityRetrying = false
-	entry.availabilityExhausted = false
-	entry.availabilityRetries = 0
-	entry.availabilityNextRetryAt = time.Time{}
-	entry.availabilityDeadlineAt = time.Time{}
-	entry.availabilityTriedPeers = nil
-	c.replayPipelineReady.Add(1)
-	c.replayPipelineRetried.Add(uint64(il.Timeouts()))
-	c.replayPipelineAcquireUs.Add(durationMicros(now.Sub(entry.requestedAt)))
-	startDrain := c.standardReplay.isPivotReady() && !c.standardReplay.isApplying()
+	p.markReadyLocked(entry, now)
+	startDrain := p.phase == syncPivotReady
 	if startDrain {
-		c.setStandardReplayPhaseLocked(standardReplayDraining)
+		p.setPhaseLocked(syncDraining)
 	}
-	c.updateStandardReplayHeadBlockLocked(now)
+	p.updateHeadBlockLocked(now)
 	return true, startDrain, false
 }
 
-func (c *catchupReplayCoordinator) retryStandardReplayMemoryEntriesLocked() []*inbound.Ledger {
-	if !c.standardReplay.isActive() {
+func (p *replayPipeline) markReadyLocked(entry *standardReplayEntry, now time.Time) *inbound.Ledger {
+	acquisition := entry.acquisition
+	entry.acquisition = nil
+	entry.readyAt = now
+	entry.replayMemoryPending = false
+	entry.replayPayloadBytes = 0
+	entry.failed = false
+	entry.failureClass = standardReplayFailureNone
+	entry.resetAvailability()
+	p.replayPipelineReady.Add(1)
+	if acquisition != nil {
+		p.replayPipelineRetried.Add(uint64(acquisition.Timeouts()))
+	}
+	p.replayPipelineAcquireUs.Add(durationMicros(now.Sub(entry.requestedAt)))
+	return acquisition
+}
+
+func (p *replayPipeline) retryMemoryEntriesLocked() []*inbound.Ledger {
+	if !p.phase.isActive() {
 		return nil
 	}
 	now := time.Now()
 	var retired []*inbound.Ledger
-	head := c.standardReplay.entries[c.standardReplay.anchorSeq+1]
-	headOnly := c.standardReplay.isPivotReady() && head != nil && head.replayMemoryPending
+	head := p.entries[p.anchorSeq+1]
+	headOnly := p.phase.isPivotReady() && head != nil && head.replayMemoryPending
 	if headOnly {
-		c.promoteStandardReplayHeadLocked(head)
+		p.promoteHeadLocked(head)
 	}
-	for _, entry := range c.standardReplay.entries {
+	for _, entry := range p.entries {
 		if headOnly && entry != head {
 			continue
 		}
@@ -1283,80 +1246,56 @@ func (c *catchupReplayCoordinator) retryStandardReplayMemoryEntriesLocked() []*i
 		if required == standardReplayUnknownMapBytes {
 			required = standardReplayTransactionMapBytes(entry.txMap)
 			if required == standardReplayUnknownMapBytes {
-				c.markStandardReplayMemoryWaitLocked(standardReplayMemoryWaitFuture, standardReplayPreparedPayloadReserveBytes)
+				p.markMemoryWaitLocked(standardReplayMemoryWaitFuture, standardReplayPreparedPayloadReserveBytes)
 				continue
 			}
 		}
 		if required > entry.replayMemory.payloadBytes {
 			extra := required - entry.replayMemory.payloadBytes
 			if !entry.replayMemory.add(entry.replayMemory.account, extra) {
-				c.markStandardReplayMemoryWaitLocked(standardReplayMemoryWaitFuture, extra)
+				p.markMemoryWaitLocked(standardReplayMemoryWaitFuture, extra)
 				continue
 			}
 			entry.replayMemory.payloadBytes = required
 		} else {
 			entry.replayMemory.trimPayload(required)
 		}
-		entry.replayMemoryPending = false
-		entry.readyAt = now
-		entry.replayPayloadBytes = 0
-		acquisition := entry.acquisition
-		entry.acquisition = nil
-		entry.failed = false
-		entry.failureClass = standardReplayFailureNone
-		entry.availabilityPending = false
-		entry.availabilityRetrying = false
-		entry.availabilityExhausted = false
-		entry.availabilityRetries = 0
-		entry.availabilityNextRetryAt = time.Time{}
-		entry.availabilityDeadlineAt = time.Time{}
-		entry.availabilityTriedPeers = nil
-		c.replayPipelineReady.Add(1)
-		if acquisition != nil {
-			c.replayPipelineRetried.Add(uint64(acquisition.Timeouts()))
+		if acquisition := p.markReadyLocked(entry, now); acquisition != nil {
 			retired = append(retired, acquisition)
 		}
-		c.replayPipelineAcquireUs.Add(durationMicros(now.Sub(entry.requestedAt)))
 	}
-	c.standardReplay.memoryFutureWait = false
-	for _, entry := range c.standardReplay.entries {
+	p.memoryFutureWait = false
+	for _, entry := range p.entries {
 		if entry != nil && entry.replayMemoryPending {
-			c.standardReplay.memoryFutureWait = true
+			p.memoryFutureWait = true
 			break
 		}
 	}
-	c.updateStandardReplayHeadBlockLocked(now)
+	p.updateHeadBlockLocked(now)
 	return retired
 }
 
-func (c *catchupReplayCoordinator) refillStandardReplayCollector(peerHint uint64) bool {
-	c.acquisitionMu.Lock()
-	active := c.standardReplay.isActive()
-	targetSeq := c.standardReplay.targetSeq
-	targetHash := c.standardReplay.targetHash
-	c.acquisitionMu.Unlock()
+func (p *replayPipeline) refill(peerHint uint64) bool {
+	p.acquisitionMu.Lock()
+	active := p.phase.isActive()
+	targetSeq := p.targetSeq
+	targetHash := p.targetHash
+	p.acquisitionMu.Unlock()
 	if !active || targetSeq == 0 || targetHash == ([32]byte{}) {
 		return false
 	}
-	svc := c.ledgers
+	svc := p.ledgers
 	if svc == nil {
 		return false
 	}
-	return c.tryArmStandardReplayPipeline(svc, nil, targetSeq, targetHash, peerHint)
+	return p.tryArm(svc, nil, targetSeq, targetHash, peerHint)
 }
 
-func (c *catchupReplayCoordinator) failStandardReplayPipelineEntry(
-	il *inbound.Ledger,
-	failureClass ...standardReplayFailureClass,
-) bool {
-	class := standardReplayFailureInvalidData
-	if len(failureClass) > 0 {
-		class = failureClass[0]
-	}
-	return c.failStandardReplayPipelineEntryAt(il, class, time.Now())
+func (p *replayPipeline) failEntry(il *inbound.Ledger, class standardReplayFailureClass) bool {
+	return p.failEntryAt(il, class, time.Now())
 }
 
-func (c *catchupReplayCoordinator) failStandardReplayPipelineEntryAt(
+func (p *replayPipeline) failEntryAt(
 	il *inbound.Ledger,
 	class standardReplayFailureClass,
 	now time.Time,
@@ -1364,27 +1303,24 @@ func (c *catchupReplayCoordinator) failStandardReplayPipelineEntryAt(
 	if il == nil {
 		return false
 	}
-	c.acquisitionMu.Lock()
-	entry := c.standardReplay.entries[il.Seq()]
-	if !c.standardReplay.isActive() || entry == nil || entry.seq != il.Seq() || entry.hash != il.Hash() || entry.acquisition != il {
-		c.acquisitionMu.Unlock()
+	p.acquisitionMu.Lock()
+	entry := p.entries[il.Seq()]
+	if !p.phase.isActive() || entry == nil || entry.seq != il.Seq() || entry.hash != il.Hash() || entry.acquisition != il {
+		p.acquisitionMu.Unlock()
 		return false
 	}
 	entry.failureClass = class
 	entry.acquisition = nil
 	entry.peerID = il.PeerID()
 	entry.availabilityTriedPeers = appendUniquePeers(entry.availabilityTriedPeers, il.Peers()...)
-	c.replayPipelineRetried.Add(uint64(il.Timeouts()))
+	p.replayPipelineRetried.Add(uint64(il.Timeouts()))
 	if class == standardReplayFailureAvailability {
 		entry.failed = false
-		entry.availabilityRetrying = false
 		if entry.availabilityRetries >= standardReplayAvailabilityRetryLimit {
-			entry.availabilityPending = false
-			entry.availabilityExhausted = true
+			entry.availability = availabilityExhausted
 			entry.availabilityNextRetryAt = time.Time{}
 		} else {
-			entry.availabilityPending = true
-			entry.availabilityExhausted = false
+			entry.availability = availabilityPending
 			if entry.availabilityDeadlineAt.IsZero() {
 				entry.availabilityNextRetryAt = time.Time{}
 			} else {
@@ -1393,9 +1329,7 @@ func (c *catchupReplayCoordinator) failStandardReplayPipelineEntryAt(
 		}
 	} else {
 		entry.failed = true
-		entry.availabilityPending = false
-		entry.availabilityRetrying = false
-		entry.availabilityExhausted = false
+		entry.availability = availabilityNone
 		entry.availabilityNextRetryAt = time.Time{}
 		entry.availabilityDeadlineAt = time.Time{}
 	}
@@ -1404,119 +1338,118 @@ func (c *catchupReplayCoordinator) failStandardReplayPipelineEntryAt(
 	// installed: the prepared head has no locally available parent until then,
 	// so applying it would cancel the replay pipeline and incorrectly fall back
 	// to another full-state acquisition.
-	startDrain := c.standardReplay.isPivotReady() && !c.standardReplay.isApplying()
+	startDrain := p.phase == syncPivotReady
 	if startDrain {
-		c.setStandardReplayPhaseLocked(standardReplayDraining)
+		p.setPhaseLocked(syncDraining)
 	}
-	c.updateStandardReplayHeadBlockLocked(now)
-	c.acquisitionMu.Unlock()
+	p.updateHeadBlockLocked(now)
+	p.acquisitionMu.Unlock()
 	if startDrain {
-		c.startStandardReplayDrain()
+		p.startDrain()
 	}
 	return true
 }
 
-func (c *catchupReplayCoordinator) updateStandardReplayHeadBlockLocked(now time.Time) {
-	if !c.standardReplay.isActive() {
-		c.standardReplay.headBlockedAt = time.Time{}
+func (p *replayPipeline) updateHeadBlockLocked(now time.Time) {
+	if !p.phase.isActive() {
+		p.headBlockedAt = time.Time{}
 		return
 	}
-	head := c.standardReplay.entries[c.standardReplay.anchorSeq+1]
-	if head != nil && (!head.readyAt.IsZero() || head.failed || head.availabilityPending ||
-		head.availabilityRetrying || head.availabilityExhausted) {
-		c.standardReplay.headBlockedAt = time.Time{}
+	head := p.entries[p.anchorSeq+1]
+	if head != nil && (!head.readyAt.IsZero() || head.failed || head.availability != availabilityNone) {
+		p.headBlockedAt = time.Time{}
 		return
 	}
-	for seq, entry := range c.standardReplay.entries {
-		if seq > c.standardReplay.anchorSeq+1 && (!entry.readyAt.IsZero() || entry.failed ||
-			entry.availabilityPending || entry.availabilityRetrying || entry.availabilityExhausted) {
-			if c.standardReplay.headBlockedAt.IsZero() {
-				c.standardReplay.headBlockedAt = now
+	for seq, entry := range p.entries {
+		if seq > p.anchorSeq+1 && (!entry.readyAt.IsZero() || entry.failed ||
+			entry.availability != availabilityNone) {
+			if p.headBlockedAt.IsZero() {
+				p.headBlockedAt = now
 			}
 			return
 		}
 	}
-	c.standardReplay.headBlockedAt = time.Time{}
+	p.headBlockedAt = time.Time{}
 }
 
-func (c *catchupReplayCoordinator) scheduleStandardReplayDrain() {
-	if c.stoppedForShutdown() {
+func (p *replayPipeline) scheduleDrain() {
+	if p.stoppedForShutdown() {
 		return
 	}
 	select {
-	case c.standardReplayDrainWake <- struct{}{}:
+	case p.drainWake <- struct{}{}:
 	default:
 	}
 }
 
-func (c *catchupReplayCoordinator) drainStandardReplayPipeline() {
+func (p *replayPipeline) drain() {
 	batchStarted := time.Now()
 	for applied := 0; applied < standardReplayApplyBatch && time.Since(batchStarted) < standardReplayApplyBudget; applied++ {
-		owner := c.beginStandardReplayDrain()
+		owner := p.beginDrain()
 		if owner == nil {
 			return
 		}
 		owner.synchronous = true
-		claim := c.claimStandardReplayWorker(owner)
+		claim := p.claimWorker(owner)
 		switch claim.status {
 		case standardReplayWorkerIdle, standardReplayWorkerMemoryWait, standardReplayWorkerCanceled:
-			c.finishStandardReplayDrain(owner)
+			p.finishDrain(owner)
 			return
 		}
-		result := c.prepareStandardReplayDrainResult(owner, claim)
+		result := p.prepareDrainResult(owner, claim)
 		if result == nil {
-			c.finishStandardReplayDrain(owner)
+			p.finishDrain(owner)
 			return
 		}
-		c.acquisitionMu.Lock()
-		if c.standardReplayDrainOwner != owner {
-			c.acquisitionMu.Unlock()
+		p.acquisitionMu.Lock()
+		if p.drainOwner != owner {
+			p.acquisitionMu.Unlock()
 			result.releaseResources()
 			return
 		}
 		owner.result = result
 		owner.yielded = applied+1 >= standardReplayApplyBatch ||
 			time.Since(batchStarted) >= standardReplayApplyBudget
-		c.acquisitionMu.Unlock()
-		before := c.replayPipelineApplied.Load()
-		c.handleStandardReplayDrainResult(result)
-		if c.replayPipelineApplied.Load() == before {
+		p.acquisitionMu.Unlock()
+		before := p.replayPipelineApplied.Load()
+		p.handleDrainResult(result)
+		if p.replayPipelineApplied.Load() == before {
 			return
 		}
-		c.acquisitionMu.Lock()
-		active := c.standardReplay.isActive()
-		c.acquisitionMu.Unlock()
+		p.acquisitionMu.Lock()
+		active := p.phase.isActive()
+		p.acquisitionMu.Unlock()
 		if !active {
 			return
 		}
 	}
 }
 
-func (c *catchupReplayCoordinator) discardStandardReplayHeadLocked(
+func (p *replayPipeline) discardHeadLocked(
 	entry *standardReplayEntry,
 	generation uint64,
 ) (standardReplayRetirement, standardReplayTarget, bool) {
 	target := standardReplayTarget{
-		seq:  c.standardReplay.targetSeq,
-		hash: c.standardReplay.targetHash,
+		seq:  p.targetSeq,
+		hash: p.targetHash,
 	}
-	if !c.standardReplay.isActive() || c.standardReplay.generation != generation ||
-		c.standardReplay.entries[entry.seq] != entry || c.standardReplay.anchorSeq+1 != entry.seq {
-		if !c.standardReplay.isActive() {
-			c.releaseStandardReplayDrainLocked()
+	if !p.phase.isActive() || p.generation != generation ||
+		p.entries[entry.seq] != entry || p.anchorSeq+1 != entry.seq {
+		if !p.phase.isActive() {
+			p.releaseDrainLocked()
 		}
 		return standardReplayRetirement{}, standardReplayTarget{}, false
 	}
-	c.requireReplayFullStateLocked(entry.seq, entry.hash)
-	retired := c.cancelStandardReplayPipelineLocked("head_failure")
-	if c.consensusRecovery.targetHash != ([32]byte{}) {
-		c.consensusRecovery.stepHash = entry.hash
+	p.registry.requireReplayFullStateLocked(entry.seq, entry.hash)
+	retired := p.cancelLocked("head_failure")
+	if p.registry.consensus.targetHash != ([32]byte{}) {
+		p.registry.consensus.stepHash = entry.hash
 	}
-	c.releaseStandardReplayDrainLocked()
+	p.releaseDrainLocked()
 	return retired, target, true
 }
 
-func (c *catchupReplayCoordinator) loadStandardReplayTransactionMap(ctx context.Context, entry *standardReplayEntry) (*shamap.SHAMap, error) {
+func (p *replayPipeline) loadStandardReplayTransactionMap(ctx context.Context, entry *standardReplayEntry) (*shamap.SHAMap, error) {
 	if entry == nil {
 		return nil, errors.New("nil standard replay pipeline entry")
 	}
@@ -1525,12 +1458,12 @@ func (c *catchupReplayCoordinator) loadStandardReplayTransactionMap(ctx context.
 		if entry.header.TxHash == ([32]byte{}) {
 			return shamap.New(shamap.TypeTransaction), nil
 		}
-		if !entry.durable || c.acquisitionStore == nil {
+		if !entry.durable || p.acquisitionStore == nil {
 			return nil, errors.New("missing transaction map for non-empty transaction root")
 		}
 		var err error
 		txMap, err = shamap.NewFromRootHashContext(
-			ctx, shamap.TypeTransaction, entry.header.TxHash, c.acquisitionStore,
+			ctx, shamap.TypeTransaction, entry.header.TxHash, p.acquisitionStore,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("reload prepared transaction map: %w", err)
@@ -1551,4 +1484,34 @@ func durationMicros(d time.Duration) uint64 {
 		return 0
 	}
 	return uint64(d.Microseconds())
+}
+
+// useCompatiblePreparedReplayLocked leaves an already collected standard
+// replay entry in place. The caller holds acquisitionMu.
+func (p *replayPipeline) useCompatiblePreparedReplayLocked(
+	seq uint32,
+	hash [32]byte,
+	parentUsable bool,
+	parent *ledger.Ledger,
+) (prepared, startDrain bool) {
+	if !parentUsable || parent == nil || !p.phase.isActive() {
+		return false, false
+	}
+	entry := p.entries[seq]
+	if entry == nil || entry.generation != p.generation || entry.hash != hash ||
+		entry.parentHash != parent.Hash() || entry.seq != seq || entry.failed {
+		return false, false
+	}
+	if entry.acquisition == nil && entry.readyAt.IsZero() {
+		return false, false
+	}
+	if entry.acquisition != nil && !entry.acquisition.TransactionOnly() {
+		return false, false
+	}
+	startDrain = p.phase == syncPivotReady &&
+		entry.seq == p.anchorSeq+1 && !entry.readyAt.IsZero()
+	if startDrain {
+		p.setPhaseLocked(syncDraining)
+	}
+	return true, startDrain
 }

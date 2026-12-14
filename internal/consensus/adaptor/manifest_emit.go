@@ -212,15 +212,15 @@ func (c *catchupReplayCoordinator) addPeerToActiveAcquisitions(peerID uint64) {
 	if c.stoppedForShutdown() {
 		return
 	}
-	if c.fetchTracker == nil || peerID == 0 {
+	if c.registry.Tracker == nil || peerID == 0 {
 		return
 	}
-	for _, ledger := range c.fetchTracker.Active() {
+	for _, ledger := range c.registry.Active() {
 		if !ledger.AddPeerBounded(peerID, acquisitionPeerStart) {
 			continue
 		}
 		if ledger.State() == inbound.StateWantBase {
-			c.requestLedgerBaseFromPeer(ledger, peerID, "failed to request ledger base from added peer", c.onPeerDisconnect)
+			c.admission.requestLedgerBaseFromPeer(ledger, peerID, "failed to request ledger base from added peer", c.onPeerDisconnect)
 			continue
 		}
 		if c.submitAcquisitionWork(ledger, acquisitionWorkEvent{kind: acquisitionWorkAdded, peerID: peerID}) {

@@ -16,7 +16,7 @@ import (
 func completeIssue1863FullStatePivot(t *testing.T, r *Router, pivot standardReplayTestLink) {
 	t.Helper()
 
-	il := r.catchupReplay.fetchTracker.Find(pivot.hash)
+	il := r.catchupReplay.registry.Find(pivot.hash)
 	require.NotNil(t, il)
 	require.False(t, il.TransactionOnly())
 
@@ -101,7 +101,7 @@ func testIssue1863MixedRecovery(t *testing.T, orphan bool) {
 	r.catchupReplay.recordSeqHash(pivot.seq, pivot.hash, parent.Hash(), true)
 	r.catchupReplay.recordSeqHash(child.seq, child.hash, pivot.hash, true)
 	trackCatchupPeer(r, 7, child.seq, child.hash)
-	require.True(t, r.catchupReplay.beginFrozenPivotRecovery(pivot.seq, pivot.hash, 7))
+	require.True(t, r.catchupReplay.recovery.beginFrozenPivotRecovery(pivot.seq, pivot.hash, 7))
 
 	for svc.GetClosedLedgerIndex() < child.seq {
 		_, err := svc.AcceptConsensusResult(t.Context(), svc.GetClosedLedger(), nil, nil, time.Now(), true)
@@ -117,15 +117,15 @@ func testIssue1863MixedRecovery(t *testing.T, orphan bool) {
 		LedgerID:  consensus.LedgerID(child.hash),
 		Full:      true,
 	}, 7)
-	childAcquisition := r.catchupReplay.fetchTracker.Find(child.hash)
+	childAcquisition := r.catchupReplay.registry.Find(child.hash)
 	require.NotNil(t, childAcquisition)
 	require.True(t, childAcquisition.TransactionOnly())
 	completeStandardReplayTestLink(t, r, child)
 
-	require.Nil(t, r.catchupReplay.fetchTracker.Find(child.hash))
-	require.Equal(t, 1, r.catchupReplay.protectedCatchupInFlight())
+	require.Nil(t, r.catchupReplay.registry.Find(child.hash))
+	require.Equal(t, 1, r.catchupReplay.registry.protectedCatchupInFlight())
 
-	pivotAcquisition := r.catchupReplay.fetchTracker.Find(pivot.hash)
+	pivotAcquisition := r.catchupReplay.registry.Find(pivot.hash)
 	require.NotNil(t, pivotAcquisition)
 	now := time.Now()
 	pivotAcquisition.RearmTimer(now)
@@ -136,31 +136,31 @@ func testIssue1863MixedRecovery(t *testing.T, orphan bool) {
 	}
 
 	r.catchupReplay.onLedgerFullyValidated(child.seq, child.hash)
-	require.Same(t, pivotAcquisition, r.catchupReplay.fetchTracker.Find(pivot.hash),
+	require.Same(t, pivotAcquisition, r.catchupReplay.registry.Find(pivot.hash),
 		"quorum eviction must retain the active automatic recovery pivot")
-	require.True(t, r.catchupReplay.standardReplay.isActive())
-	require.False(t, r.catchupReplay.standardReplay.isPivotReady())
-	require.Equal(t, pivot.hash, r.catchupReplay.standardReplay.pivotHash)
+	require.True(t, r.catchupReplay.replay.phase.isActive())
+	require.False(t, r.catchupReplay.replay.phase.isPivotReady())
+	require.Equal(t, pivot.hash, r.catchupReplay.replay.pivotHash)
 
-	successor := r.catchupReplay.fetchTracker.Find(child.hash)
+	successor := r.catchupReplay.registry.Find(child.hash)
 	require.NotNil(t, successor)
 	require.True(t, successor.TransactionOnly())
 	completeStandardReplayTestLink(t, r, child)
-	entry := r.catchupReplay.standardReplay.entries[child.seq]
+	entry := r.catchupReplay.replay.entries[child.seq]
 	require.NotNil(t, entry)
 	require.False(t, entry.readyAt.IsZero())
-	require.Equal(t, pivot.seq, r.catchupReplay.standardReplay.anchorSeq)
+	require.Equal(t, pivot.seq, r.catchupReplay.replay.anchorSeq)
 
 	if orphan {
-		generation := r.catchupReplay.standardReplay.generation
-		require.True(t, r.catchupReplay.fetchTracker.DiscardExpected(pivotAcquisition))
+		generation := r.catchupReplay.replay.generation
+		require.True(t, r.catchupReplay.registry.DiscardExpected(pivotAcquisition))
 		r.catchupReplay.retireLegacyAcquisitions([]*inbound.Ledger{pivotAcquisition})
 		r.maintenanceTick()
-		rearmed := r.catchupReplay.fetchTracker.Find(pivot.hash)
+		rearmed := r.catchupReplay.registry.Find(pivot.hash)
 		require.NotNil(t, rearmed)
 		require.NotSame(t, pivotAcquisition, rearmed)
-		require.Equal(t, generation, r.catchupReplay.standardReplay.generation)
-		require.Same(t, entry, r.catchupReplay.standardReplay.entries[child.seq])
+		require.Equal(t, generation, r.catchupReplay.replay.generation)
+		require.Same(t, entry, r.catchupReplay.replay.entries[child.seq])
 	}
 
 	completeIssue1863FullStatePivot(t, r, pivot)
@@ -168,7 +168,7 @@ func testIssue1863MixedRecovery(t *testing.T, orphan bool) {
 	require.Eventually(t, func() bool {
 		closed := svc.GetClosedLedger()
 		return closed != nil && closed.Hash() == child.hash &&
-			r.catchupReplay.standardReplay.anchorSeq == child.seq
+			r.catchupReplay.replay.anchorSeq == child.seq
 	}, progressTimeout, time.Millisecond)
 	require.Equal(t, child.hash, svc.GetClosedLedger().Hash())
 	require.Contains(t, engine.getLedgers(), consensus.LedgerID(child.hash))

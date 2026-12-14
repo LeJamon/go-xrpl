@@ -45,7 +45,7 @@ func newStoredLeafDepthAcquisition(t *testing.T, r *Router) *inbound.Ledger {
 	ledgerHash := sha512half.Sum(protocol.HashPrefixLedgerMaster().Bytes(), headerData)
 	ledger := inbound.New(ledgerHash, seq, 7, serveTestLogger(), inbound.WithFamily(family))
 	require.NoError(t, ledger.GotBase([]message.LedgerNode{{NodeData: headerData}, {NodeData: rootWire}}))
-	r.catchupReplay.fetchTracker.Track(ledger)
+	r.catchupReplay.registry.Track(ledger)
 	return ledger
 }
 
@@ -72,8 +72,8 @@ func TestWalkDiscoveredInvalidMapFailsAcquisition(t *testing.T) {
 
 			tc.run(r, ledger)
 
-			require.Nil(t, r.catchupReplay.fetchTracker.Find(hash), "acquisition removed")
-			require.True(t, r.catchupReplay.catchupRetryBlocked(hash, time.Now()), "failed, not discarded")
+			require.Nil(t, r.catchupReplay.registry.Find(hash), "acquisition removed")
+			require.True(t, r.catchupReplay.admission.catchupRetryBlocked(hash, time.Now()), "failed, not discarded")
 			require.Empty(t, f.net.calls("IncPeerBadData"), "no peer is charged for a walk verdict")
 		})
 	}

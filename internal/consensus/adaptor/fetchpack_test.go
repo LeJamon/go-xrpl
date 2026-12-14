@@ -541,7 +541,7 @@ func TestTryFetchPackEscalationUsesAcquisitionLane(t *testing.T) {
 // armFetchAcquisition registers one in-flight acquisition so the fetch-pack
 // reply handler's solicitation gate lets a pack through.
 func armFetchAcquisition(r *Router) {
-	r.catchupReplay.fetchTracker.GetOrCreate([32]byte{0xAC}, func() *inbound.Ledger {
+	r.catchupReplay.registry.GetOrCreate([32]byte{0xAC}, func() *inbound.Ledger {
 		return inbound.New([32]byte{0xAC}, 1, 0, serveTestLogger())
 	})
 }

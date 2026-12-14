@@ -18,7 +18,7 @@ func TestRouter_InvalidLedgerBaseIsNotCharged(t *testing.T) {
 		seq := r.adaptor.ledgerService.GetClosedLedger().Sequence()
 		hash := [32]byte{0xB5}
 		ledger := inbound.New(hash, seq, 7, serveTestLogger())
-		r.catchupReplay.fetchTracker.Track(ledger)
+		r.catchupReplay.registry.Track(ledger)
 
 		r.handleMessage(&peermanagement.InboundMessage{
 			PeerID: 7,
@@ -31,14 +31,14 @@ func TestRouter_InvalidLedgerBaseIsNotCharged(t *testing.T) {
 			}),
 		})
 		require.Empty(t, sender.getBadDataCalls())
-		require.Same(t, ledger, r.catchupReplay.fetchTracker.Find(ledger.Hash()))
+		require.Same(t, ledger, r.catchupReplay.registry.Find(ledger.Hash()))
 	})
 
 	t.Run("worker", func(t *testing.T) {
 		r, sender := makeRouterWithBadDataRecorder(t)
 		seq := r.adaptor.ledgerService.GetClosedLedger().Sequence()
 		ledger := inbound.New([32]byte{0xB6}, seq, 7, serveTestLogger())
-		r.catchupReplay.fetchTracker.Track(ledger)
+		r.catchupReplay.registry.Track(ledger)
 
 		result := processAcquisitionWork(t.Context(), ledger, []acquisitionWorkEvent{{
 			kind:   acquisitionWorkData,
@@ -47,7 +47,7 @@ func TestRouter_InvalidLedgerBaseIsNotCharged(t *testing.T) {
 		}})
 		r.catchupReplay.handleAcquisitionWorkResult(result)
 		require.Empty(t, sender.getBadDataCalls())
-		require.Same(t, ledger, r.catchupReplay.fetchTracker.Find(ledger.Hash()))
+		require.Same(t, ledger, r.catchupReplay.registry.Find(ledger.Hash()))
 	})
 }
 
@@ -56,12 +56,12 @@ func TestRouter_AcceptsLedgerBaseHeaderAlone(t *testing.T) {
 	h := header.LedgerHeader{LedgerIndex: 50, AccountHash: [32]byte{1}, CloseTimeResolution: 10}
 	hash := header.CalculateHash(h)
 	ledger := inbound.New(hash, h.LedgerIndex, 7, serveTestLogger())
-	r.catchupReplay.fetchTracker.Track(ledger)
+	r.catchupReplay.registry.Track(ledger)
 	require.True(t, r.handleInboundLedgerData(ledger, &message.LedgerData{
 		InfoType: message.LedgerInfoBase,
 		Nodes:    []message.LedgerNode{{NodeData: header.AddRaw(h, false)}},
 	}, 7))
-	require.Same(t, ledger, r.catchupReplay.fetchTracker.Find(hash))
+	require.Same(t, ledger, r.catchupReplay.registry.Find(hash))
 	require.True(t, ledger.Snapshot().HaveHeader)
 	require.Empty(t, sender.getBadDataCalls())
 }

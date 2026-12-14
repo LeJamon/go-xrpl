@@ -12,9 +12,8 @@ func (c *catchupReplayCoordinator) reportAcquisitionProgress(ledger *inbound.Led
 		return
 	}
 	c.acquisitionMu.Lock()
-	identity := c.standardReplayIdentityLocked()
-	occupancy := len(c.standardReplay.entries)
-	replayPhase := c.standardReplay.phase
+	identity := c.replay.identityLocked()
+	occupancy := len(c.replay.entries)
 	c.acquisitionMu.Unlock()
 	store := c.acquisitionStore
 	var persistenceBytes, persistencePeak uint64
@@ -75,7 +74,7 @@ func (c *catchupReplayCoordinator) reportAcquisitionProgress(ledger *inbound.Led
 		"peers", snapshot.Peers, "request_peers", snapshot.RequestPeers,
 		"state_received", snapshot.StateReceived, "state_useful", snapshot.StateUseful,
 		"tx_received", snapshot.TxReceived, "tx_useful", snapshot.TxUseful,
-		"pivot_seq", identity.pivotSeq, "pivot_ready", identity.pivotReady, "replay_phase", replayPhase.String(),
+		"pivot_seq", identity.pivotSeq, "pivot_ready", identity.phase.isPivotReady(), "replay_phase", identity.phase.String(),
 		"prepared_occupancy", occupancy, "prepared_limit", standardReplayPreparedLimit,
 	)
 }

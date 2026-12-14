@@ -80,10 +80,10 @@ func TestBlockedInboundTraversalDoesNotStallValidationOrConsensusTick(t *testing
 	engineConfig.ManualTick = true
 	engine := rcl.NewEngine(adaptor, engineConfig)
 	router := newTestRouter(engine, adaptor, nil)
-	router.catchupReplay.fetchTracker.Track(candidate)
+	router.catchupReplay.registry.Track(candidate)
 	baseReleased := make(chan struct{})
-	router.catchupReplay.standardReplay = standardReplayPipeline{
-		phase:       standardReplayAcquiringPivot,
+	router.catchupReplay.replay.replaySession = replaySession{
+		phase:       syncAcquiringPivot,
 		pivotSeq:    seq,
 		pivotHash:   candidateHash,
 		anchorSeq:   seq,
@@ -132,7 +132,7 @@ func TestBlockedInboundTraversalDoesNotStallValidationOrConsensusTick(t *testing
 	case <-time.After(progressTimeout):
 		t.Fatal("trusted validation waited for the inbound completeness walk")
 	}
-	require.Nil(t, router.catchupReplay.fetchTracker.Find(candidateHash))
+	require.Nil(t, router.catchupReplay.registry.Find(candidateHash))
 	select {
 	case <-baseReleased:
 		t.Fatal("checkpoint base released while discovery still used it")

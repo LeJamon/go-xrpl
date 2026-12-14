@@ -68,7 +68,7 @@ func TestRouter_HashDivergenceAtSameSeq_RecordsWithoutAcquiring(t *testing.T) {
 
 	assert.Empty(t, f.net.calls("RequestReplayDelta"))
 	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"))
-	assert.False(t, r.catchupReplay.isAcquiring(peerHash))
+	assert.False(t, r.catchupReplay.registry.isAcquiring(peerHash))
 	state, ok := r.catchupReplay.view.peer(7)
 	require.True(t, ok)
 	assert.Equal(t, ourSeq, state.LedgerSeq)
@@ -93,8 +93,8 @@ func TestRouter_SameHashAtSameSeq_NoAcquisition(t *testing.T) {
 
 	assert.Empty(t, f.net.calls("RequestReplayDelta"), "no replay-delta request when hashes agree")
 	assert.Empty(t, f.net.calls("RequestLedgerBaseFromPeer"), "no legacy request when hashes agree")
-	assert.Equal(t, 0, r.catchupReplay.replayer.Count())
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(closed.Hash()))
+	assert.Equal(t, 0, r.catchupReplay.registry.deltas.Count())
+	assert.Nil(t, r.catchupReplay.registry.Find(closed.Hash()))
 }
 
 func TestRouter_StatusWithoutLedgerHashCannotSteerCatchup(t *testing.T) {
@@ -219,7 +219,7 @@ func TestRouter_FullNodeAcquiresPreferredPeerTwoLedgersAhead(t *testing.T) {
 	))
 
 	assert.Equal(t, consensus.OpModeFull, a.GetOperatingMode())
-	assert.True(t, r.catchupReplay.isAcquiring(peerHash))
+	assert.True(t, r.catchupReplay.registry.isAcquiring(peerHash))
 	assert.Equal(t, 1, acquireRequestCount(f.net))
 }
 
@@ -238,7 +238,7 @@ func TestRouter_AheadPreferredPeerTargetPreventsFullPromotion(t *testing.T) {
 	r.catchupReplay.view.setPeer(7, peerLedgerState{LedgerSeq: targetSeq, LedgerHash: targetHash})
 	a.UpdatePeerLCL(7, consensus.LedgerID(targetHash))
 	r.catchupReplay.view.setTarget(catchupTarget{seq: targetSeq, hash: targetHash, peerID: 7})
-	r.catchupReplay.fetchTracker.Track(inbound.New(targetHash, targetSeq, 7, r.logger))
+	r.catchupReplay.registry.Track(inbound.New(targetHash, targetSeq, 7, r.logger))
 
 	r.catchupReplay.checkBehind(closed.Sequence()+1, closed.Hash(), 8)
 
@@ -261,7 +261,7 @@ func TestRouter_NonPreferredPeerTargetIsNotRearmed(t *testing.T) {
 	r.catchupReplay.armCatchupTowardTarget()
 
 	assert.Zero(t, acquireRequestCount(f.net))
-	assert.False(t, r.catchupReplay.isAcquiring(staleHash))
+	assert.False(t, r.catchupReplay.registry.isAcquiring(staleHash))
 }
 
 func TestRouter_CurrentPeerMajorityReplacesSameSequenceFrontier(t *testing.T) {
@@ -339,7 +339,7 @@ func TestRouter_FullNodeDoesNotAcquireNonPreferredPeerTip(t *testing.T) {
 
 	assert.Equal(t, consensus.OpModeFull, a.GetOperatingMode())
 	assert.Zero(t, acquireRequestCount(f.net))
-	assert.False(t, r.catchupReplay.isAcquiring(peerHash))
+	assert.False(t, r.catchupReplay.registry.isAcquiring(peerHash))
 }
 
 func TestRouter_TrustedValidationReplacesStatusSequenceTarget(t *testing.T) {
@@ -376,7 +376,7 @@ func TestRouter_TrustedValidationReplacesStatusSequenceTarget(t *testing.T) {
 		peerID: 9,
 		source: catchupSourceValidation,
 	}, r.catchupReplay.view.Target())
-	assert.True(t, r.catchupReplay.isAcquiring([32]byte(trustedHash)))
+	assert.True(t, r.catchupReplay.registry.isAcquiring([32]byte(trustedHash)))
 }
 
 func TestRouter_TrustedCatchupTargetDoesNotRegress(t *testing.T) {
@@ -403,8 +403,8 @@ func TestRouter_TrustedCatchupTargetDoesNotRegress(t *testing.T) {
 		peerID: 7,
 		source: catchupSourceValidation,
 	}, r.catchupReplay.view.Target())
-	assert.True(t, r.catchupReplay.isAcquiring(aheadHash))
-	assert.False(t, r.catchupReplay.isAcquiring(laggingHash),
+	assert.True(t, r.catchupReplay.registry.isAcquiring(aheadHash))
+	assert.False(t, r.catchupReplay.registry.isAcquiring(laggingHash),
 		"a lower validation must not start a second acquisition after the frontier is set")
 }
 
@@ -462,7 +462,7 @@ func TestRouter_TrustedValidation_SameSequenceUnknownLedger_Acquires(t *testing.
 	}, 7)
 
 	assert.Equal(t, 1, acquireRequestCount(f.net))
-	assert.True(t, r.catchupReplay.isAcquiring([32]byte(hash)))
+	assert.True(t, r.catchupReplay.registry.isAcquiring([32]byte(hash)))
 }
 
 func TestRouter_FullyValidatedHashCancelsOnlyConsensusSiblings(t *testing.T) {
@@ -483,10 +483,10 @@ func TestRouter_FullyValidatedHashCancelsOnlyConsensusSiblings(t *testing.T) {
 	generic := inbound.NewGeneric(genericHash, seq, 4, r.logger)
 	history := inbound.NewHistory(historyHash, seq, 5, r.logger)
 	for _, acquisition := range []*inbound.Ledger{keep, legacy, otherSeq, generic, history} {
-		r.catchupReplay.fetchTracker.Track(acquisition)
+		r.catchupReplay.registry.Track(acquisition)
 	}
 	r.catchupReplay.acquisitionMu.Lock()
-	r.catchupReplay.consensusRecovery = consensusRecovery{
+	r.catchupReplay.recovery.consensus = consensusRecovery{
 		targetHash: legacyHash,
 		stepHash:   legacyHash,
 	}
@@ -494,19 +494,19 @@ func TestRouter_FullyValidatedHashCancelsOnlyConsensusSiblings(t *testing.T) {
 	r.catchupReplay.view.setTarget(catchupTarget{seq: seq, hash: legacyHash, peerID: 2})
 
 	replayHash := [32]byte{0xB1}
-	require.NoError(t, r.catchupReplay.startReplayDeltaAcquisition(seq, replayHash, 6, closed))
-	require.NoError(t, r.catchupReplay.startReplayDeltaAcquisition(seq, canonical, 7, closed))
+	require.NoError(t, r.catchupReplay.admission.startReplayDeltaAcquisition(seq, replayHash, 6, closed))
+	require.NoError(t, r.catchupReplay.admission.startReplayDeltaAcquisition(seq, canonical, 7, closed))
 
 	a.OnLedgerFullyValidated(consensus.LedgerID(canonical), seq)
 
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(legacyHash))
-	assert.NotNil(t, r.catchupReplay.fetchTracker.Find(canonical))
-	assert.NotNil(t, r.catchupReplay.fetchTracker.Find(otherSeqHash))
-	assert.NotNil(t, r.catchupReplay.fetchTracker.Find(genericHash))
-	assert.NotNil(t, r.catchupReplay.fetchTracker.Find(historyHash))
-	assert.False(t, r.catchupReplay.replayer.Has(replayHash))
-	assert.True(t, r.catchupReplay.replayer.Has(canonical))
-	assert.Equal(t, consensusRecovery{}, r.catchupReplay.consensusRecovery)
+	assert.Nil(t, r.catchupReplay.registry.Find(legacyHash))
+	assert.NotNil(t, r.catchupReplay.registry.Find(canonical))
+	assert.NotNil(t, r.catchupReplay.registry.Find(otherSeqHash))
+	assert.NotNil(t, r.catchupReplay.registry.Find(genericHash))
+	assert.NotNil(t, r.catchupReplay.registry.Find(historyHash))
+	assert.False(t, r.catchupReplay.registry.deltas.Has(replayHash))
+	assert.True(t, r.catchupReplay.registry.deltas.Has(canonical))
+	assert.Equal(t, consensusRecovery{}, r.catchupReplay.recovery.consensus)
 	assert.Equal(t, catchupTarget{
 		seq:    seq,
 		hash:   canonical,
@@ -517,56 +517,50 @@ func TestRouter_FullyValidatedHashCancelsOnlyConsensusSiblings(t *testing.T) {
 	assert.Equal(t, canonical, recorded.hash)
 }
 
-func TestRouter_TrustedTargetSupersedesOneObsoleteFullStateAcquisition(t *testing.T) {
+func newFullStatePair(t *testing.T) (*routerFixture, *inbound.Ledger, *inbound.Ledger) {
+	t.Helper()
 	f := newRouterFixture(t, withReplaySupport())
-	r, a, svc := f.router, f.adaptor, f.svc
-	closed := svc.GetClosedLedgerIndex()
-	firstHash := [32]byte{0x81}
-	secondHash := [32]byte{0x82}
+	closed := f.svc.GetClosedLedgerIndex()
+	first := inbound.New([32]byte{0x81}, closed+1, 7, f.router.logger)
+	second := inbound.New([32]byte{0x82}, closed+2, 8, f.router.logger)
+	f.router.catchupReplay.registry.Track(first)
+	f.router.catchupReplay.registry.Track(second)
+	return f, first, second
+}
+
+func TestRouter_TrustedTargetSupersedesOneObsoleteFullStateAcquisition(t *testing.T) {
+	f, first, second := newFullStatePair(t)
+	registry := &f.router.catchupReplay.registry
 	targetHash := [32]byte{0x90}
-	first := inbound.New(firstHash, closed+1, 7, r.logger)
-	second := inbound.New(secondHash, closed+2, 8, r.logger)
-	r.catchupReplay.fetchTracker.Track(first)
-	r.catchupReplay.fetchTracker.Track(second)
-	trackCatchupPeer(r, 9, closed+maxForwardDeltaGap+10)
+	seq := f.svc.GetClosedLedgerIndex() + maxForwardDeltaGap + 10
+	trackCatchupPeer(f.router, 9, seq)
 
-	a.OnLedgerFullyValidated(consensus.LedgerID(targetHash), closed+maxForwardDeltaGap+10)
+	f.adaptor.OnLedgerFullyValidated(consensus.LedgerID(targetHash), seq)
 
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(firstHash))
-	assert.Same(t, second, r.catchupReplay.fetchTracker.Find(secondHash))
-	assert.NotNil(t, r.catchupReplay.fetchTracker.Find(targetHash))
-	assert.Equal(t, maxConcurrentSpeculativeCatchup, r.catchupReplay.protectedCatchupInFlight())
+	assert.Nil(t, registry.Find(first.Hash()))
+	assert.Same(t, second, registry.Find(second.Hash()))
+	assert.NotNil(t, registry.Find(targetHash))
+	assert.Equal(t, maxConcurrentSpeculativeCatchup, registry.protectedCatchupInFlight())
 	assert.NotEmpty(t, f.net.calls("RequestLedgerBaseFromPeer"))
 }
 
 func TestRouter_RecentProgressProtectsNearbyFullStateAcquisition(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	r, a, svc := f.router, f.adaptor, f.svc
-	closed := svc.GetClosedLedgerIndex()
-	firstHash := [32]byte{0x81}
-	secondHash := [32]byte{0x82}
+	f, first, second := newFullStatePair(t)
+	registry := &f.router.catchupReplay.registry
 	targetHash := [32]byte{0x90}
-	first := inbound.New(firstHash, closed+1, 7, r.logger)
-	second := inbound.New(secondHash, closed+2, 8, r.logger)
-	r.catchupReplay.fetchTracker.Track(first)
-	r.catchupReplay.fetchTracker.Track(second)
 
-	a.OnLedgerFullyValidated(consensus.LedgerID(targetHash), closed+10)
+	f.adaptor.OnLedgerFullyValidated(consensus.LedgerID(targetHash), f.svc.GetClosedLedgerIndex()+10)
 
-	assert.Same(t, first, r.catchupReplay.fetchTracker.Find(firstHash))
-	assert.Same(t, second, r.catchupReplay.fetchTracker.Find(secondHash))
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(targetHash))
+	assert.Same(t, first, registry.Find(first.Hash()))
+	assert.Same(t, second, registry.Find(second.Hash()))
+	assert.Nil(t, registry.Find(targetHash))
 }
 
 func TestRouter_StalledNearbyFullStateAcquisitionIsSuperseded(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	r, a, svc := f.router, f.adaptor, f.svc
-	closed := svc.GetClosedLedgerIndex()
-	firstHash := [32]byte{0x81}
-	secondHash := [32]byte{0x82}
+	f, first, second := newFullStatePair(t)
+	registry := &f.router.catchupReplay.registry
 	targetHash := [32]byte{0x90}
-	first := inbound.New(firstHash, closed+1, 7, r.logger)
-	second := inbound.New(secondHash, closed+2, 8, r.logger)
+	seq := f.svc.GetClosedLedgerIndex() + 10
 	for _, acquisition := range []*inbound.Ledger{first, second} {
 		now := time.Now()
 		acquisition.RearmTimer(now)
@@ -575,34 +569,27 @@ func TestRouter_StalledNearbyFullStateAcquisitionIsSuperseded(t *testing.T) {
 			require.Equal(t, inbound.TimerEscalate, acquisition.OnTimer(now))
 			acquisition.RearmTimer(now)
 		}
-		r.catchupReplay.fetchTracker.Track(acquisition)
 	}
-	trackCatchupPeer(r, 9, closed+10)
+	trackCatchupPeer(f.router, 9, seq)
 
-	a.OnLedgerFullyValidated(consensus.LedgerID(targetHash), closed+10)
+	f.adaptor.OnLedgerFullyValidated(consensus.LedgerID(targetHash), seq)
 
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(firstHash))
-	assert.Same(t, second, r.catchupReplay.fetchTracker.Find(secondHash))
+	assert.Nil(t, registry.Find(first.Hash()))
+	assert.Same(t, second, registry.Find(second.Hash()))
 	requests := f.net.calls("RequestLedgerHeaderFromPeer")
 	require.NotEmpty(t, requests)
 	assert.Equal(t, targetHash, requests[len(requests)-1].hash)
-	assert.Nil(t, r.catchupReplay.fetchTracker.Find(targetHash), "trusted target ancestry starts as a header walk")
+	assert.Nil(t, registry.Find(targetHash), "trusted target ancestry starts as a header walk")
 }
 
 func TestRouter_ExactRecoveryAcquisitionsAreNeverSuperseded(t *testing.T) {
-	f := newRouterFixture(t, withReplaySupport())
-	r, svc := f.router, f.svc
-	closed := svc.GetClosedLedgerIndex()
-	targetHash := [32]byte{0x81}
-	stepHash := [32]byte{0x82}
-	target := inbound.New(targetHash, closed+1, 7, r.logger)
-	step := inbound.New(stepHash, closed+2, 8, r.logger)
-	r.catchupReplay.fetchTracker.Track(target)
-	r.catchupReplay.fetchTracker.Track(step)
-	r.catchupReplay.acquisitionMu.Lock()
-	r.catchupReplay.consensusRecovery = consensusRecovery{targetHash: targetHash, stepHash: stepHash}
-	victim := r.catchupReplay.obsoleteCatchupVictimLocked(closed + maxForwardDeltaGap + 10)
-	r.catchupReplay.acquisitionMu.Unlock()
+	f, target, step := newFullStatePair(t)
+	c := f.router.catchupReplay
+	seq := f.svc.GetClosedLedgerIndex() + maxForwardDeltaGap + 10
+	c.acquisitionMu.Lock()
+	c.recovery.consensus = consensusRecovery{targetHash: target.Hash(), stepHash: step.Hash()}
+	victim := c.recovery.obsoleteCatchupVictimLocked(seq)
+	c.acquisitionMu.Unlock()
 
 	assert.Nil(t, victim)
 }

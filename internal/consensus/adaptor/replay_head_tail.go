@@ -10,14 +10,14 @@ import (
 
 func (c *catchupReplayCoordinator) retryReplayHeadTail(now time.Time) {
 	c.acquisitionMu.Lock()
-	pipeline := &c.standardReplay
+	pipeline := &c.replay
 	entry := pipeline.entries[pipeline.anchorSeq+1]
 	var ledger *inbound.Ledger
-	if pipeline.isActive() && pipeline.isPivotReady() && entry != nil && !entry.failed && !entry.durable {
+	if pipeline.phase.canReplay() && entry != nil && !entry.failed && !entry.durable {
 		ledger = entry.acquisition
 	}
 	c.acquisitionMu.Unlock()
-	if ledger == nil || c.fetchTracker.Find(ledger.Hash()) != ledger {
+	if ledger == nil || c.registry.Find(ledger.Hash()) != ledger {
 		return
 	}
 	if lane := c.currentAcquisitionWork(); lane != nil && lane.has(ledger) {
@@ -42,10 +42,10 @@ func (c *catchupReplayCoordinator) replayTailCandidates(ledger *inbound.Ledger, 
 	available := acquisitionRequestCandidates(nil, ledger.Peers())
 	candidates := make([]candidate, 0, len(available))
 	for _, peerID := range available {
-		if !c.acquisitionPeerConnected(peerID) {
+		if !c.admission.acquisitionPeerConnected(peerID) {
 			continue
 		}
-		rank := c.acquisitionPeerRank(peerID, ledger.Seq(), ledger.Hash(), now)
+		rank := c.admission.acquisitionPeerRank(peerID, ledger.Seq(), ledger.Hash(), now)
 		if rank < peerUnknown {
 			continue
 		}

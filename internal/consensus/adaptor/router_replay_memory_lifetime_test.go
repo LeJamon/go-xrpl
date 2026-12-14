@@ -57,24 +57,24 @@ func TestReplayCancellationKeepsActiveDrainMemoryUntilItReturns(t *testing.T) {
 	c.recordSeqHash(tail.seq, tail.hash, head.hash, true)
 	f.net.peerSupportsReplay = func(uint64) bool { return false }
 	trackCatchupPeer(f.router, 7, tail.seq, tail.hash)
-	require.True(t, c.tryArmStandardReplayPipeline(f.svc, f.svc.GetClosedLedger(), tail.seq, tail.hash, 7))
-	c.standardReplay.phase = standardReplayAcquiringPivot
+	require.True(t, c.replay.tryArm(f.svc, f.svc.GetClosedLedger(), tail.seq, tail.hash, 7))
+	c.replay.phase = syncAcquiringPivot
 	completePaymentReplayTestLink(t, f.router, head, target)
-	entry := c.standardReplay.entries[head.seq]
+	entry := c.replay.entries[head.seq]
 	require.True(t, entry.durable)
 	family.blocked.Store(true)
-	c.standardReplay.phase = standardReplayPivotReady
+	c.replay.phase = syncPivotReady
 	done := make(chan struct{})
-	go func() { c.drainStandardReplayPipeline(); close(done) }()
+	go func() { c.replay.drain(); close(done) }()
 	select {
 	case <-family.entered:
 	case <-time.After(progressTimeout):
 		t.Fatal("replay drain did not reach the cold transaction root")
 	}
 	c.acquisitionMu.Lock()
-	identity := c.standardReplayIdentityLocked()
+	identity := c.replay.identityLocked()
 	c.acquisitionMu.Unlock()
-	_, canceled := c.cancelStandardReplayPipelineIdentity(identity, "test_cancellation")
+	_, canceled := c.replay.cancelIfCurrent(identity, "test_cancellation")
 	require.True(t, canceled)
 	require.GreaterOrEqual(t, budget.Snapshot().Used, uint64(standardReplayProcessingBytes+standardReplayEntryMetadataBytes),
 		"the active reader must retain its entry and processing admission after cancellation")

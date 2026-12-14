@@ -27,8 +27,8 @@ func TestReplayHeadTailRecoversFromSilentOrPartialPeer(t *testing.T) {
 				c.acquisition = net
 				ledger.AddPeer(8)
 				ledger.AddPeer(9)
-				c.standardReplay = standardReplayPipeline{
-					phase: standardReplayPivotReady, anchorSeq: ledger.Seq() - 1,
+				c.replay.replaySession = replaySession{
+					phase: syncPivotReady, anchorSeq: ledger.Seq() - 1,
 					entries: map[uint32]*standardReplayEntry{
 						ledger.Seq(): {seq: ledger.Seq(), hash: ledger.Hash(), acquisition: ledger, requestedAt: time.Now()},
 					},
@@ -52,17 +52,17 @@ func TestReplayHeadTailRecoversFromSilentOrPartialPeer(t *testing.T) {
 				time.Sleep(time.Second)
 				c.retryInboundLedgerAcquisitions(time.Now())
 				require.Equal(t, before, net.count("RequestTransactionNodes"), "the ordinary retry timer has not fired")
-				c.standardReplay.phase = standardReplayAcquiringPivot
+				c.replay.phase = syncAcquiringPivot
 				c.retryReplayHeadTail(time.Now())
 				require.Equal(t, before, net.count("RequestTransactionNodes"), "a missing parent must not enable head hedging")
-				c.standardReplay.phase = standardReplayPivotReady
-				c.standardReplay.anchorSeq--
+				c.replay.phase = syncPivotReady
+				c.replay.anchorSeq--
 				c.retryReplayHeadTail(time.Now())
 				require.Equal(t, before, net.count("RequestTransactionNodes"), "future entries must not hedge")
-				c.standardReplay.anchorSeq++
+				c.replay.anchorSeq++
 				c.retryReplayHeadTail(time.Now())
 				require.Equal(t, before+1, net.count("RequestTransactionNodes"))
-				require.Equal(t, uint64(8), c.replayHeadDiagnostics.lastPeer)
+				require.Equal(t, uint64(8), c.replay.replayHeadDiagnostics.lastPeer)
 				for range 10 {
 					c.retryReplayHeadTail(time.Now())
 				}
@@ -95,6 +95,6 @@ func TestReplayTailCandidatesPreferAvailableLowLatencyPeer(t *testing.T) {
 		7: time.Second, 8: 20 * time.Millisecond, 9: 100 * time.Millisecond,
 	})}
 	require.Equal(t, []uint64{8, 9, 10, 7}, c.replayTailCandidates(ledger, time.Now()))
-	c.recordPeerAvailabilityMiss(8, ledger.Seq(), ledger.Hash(), message.ReplyErrorNoLedger, time.Now())
+	c.admission.recordPeerAvailabilityMiss(8, ledger.Seq(), ledger.Hash(), message.ReplyErrorNoLedger, time.Now())
 	require.Equal(t, []uint64{9, 10, 7}, c.replayTailCandidates(ledger, time.Now()))
 }

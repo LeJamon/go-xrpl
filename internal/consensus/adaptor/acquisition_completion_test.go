@@ -38,14 +38,14 @@ func newBlockedAcquisitionCompletion(t *testing.T, reason ...inbound.Reason) (*r
 	if len(reason) > 0 && reason[0] == inbound.ReasonConsensus {
 		newLedger = inbound.New
 	}
-	il := newLedger(h.Hash, h.LedgerIndex, 7, serveTestLogger(), inbound.WithFamily(store.scope()), inbound.WithAcquisitionBudget(router.catchupReplay.acquisitionMemory))
+	il := newLedger(h.Hash, h.LedgerIndex, 7, serveTestLogger(), inbound.WithFamily(store.scope()), inbound.WithAcquisitionBudget(router.catchupReplay.admission.budget))
 	require.NoError(t, il.GotBase([]message.LedgerNode{{NodeData: header.AddRaw(h, false)}, {NodeData: rootData}}))
 	il.CollectMissingRequest(true)
 	require.NoError(t, il.GotStateNodes(wire))
 	require.NoError(t, il.CheckpointMemory(t.Context()))
 	il.CollectMissingRequest(false)
 	require.True(t, il.IsComplete())
-	router.catchupReplay.fetchTracker.Track(il)
+	router.catchupReplay.registry.Track(il)
 	family.root = root
 	family.blocked.Store(true)
 	t.Cleanup(func() {
@@ -69,20 +69,20 @@ func TestFullAcquisitionCompletionReleasesRequestMemory(t *testing.T) {
 			c := router.catchupReplay
 			if mode == "replacement" {
 				parent := svc.GetClosedLedger()
-				c.standardReplay = standardReplayPipeline{
-					generation: 1, phase: standardReplayPivotReady,
+				c.replay.replaySession = replaySession{
+					generation: 1, phase: syncPivotReady,
 					anchorSeq: parent.Sequence(), anchorHash: parent.Hash(),
 					targetSeq: il.Seq(), targetHash: il.Hash(),
 					replacement: &standardReplayReplacement{generation: 1, seq: il.Seq(), hash: il.Hash(), acquisition: il},
 				}
 			}
-			require.Positive(t, c.acquisitionMemory.Snapshot().Used)
+			require.Positive(t, c.admission.budget.Snapshot().Used)
 			c.completeInboundLedgerReady(il)
 			stored, err := svc.GetLedgerByHash(il.Hash())
 			require.NoError(t, err)
 			require.NotNil(t, stored)
-			require.Nil(t, c.fetchTracker.Find(il.Hash()))
-			require.Zero(t, c.acquisitionMemory.Snapshot().Used, "completed full-state acquisition leaked its request/cursor reservation")
+			require.Nil(t, c.registry.Find(il.Hash()))
+			require.Zero(t, c.admission.budget.Snapshot().Used, "completed full-state acquisition leaked its request/cursor reservation")
 			require.True(t, c.closeAcquisitionMemoryBudget(), "leaked ownership would prevent a shutdown checkpoint")
 			// Releasing acquisition accounting must not destroy the adopted tree.
 			snapshot, err := stored.StateMapSnapshot()
@@ -112,7 +112,7 @@ func TestAcquisitionCompletionKeepsRouterAndSuccessorCollectionResponsive(t *tes
 			f.net.peerSupportsReplay = func(uint64) bool { return false }
 			trackCatchupPeer(router, 7, target.seq, target.hash)
 			require.NoError(t, router.adaptor.RequestLedger(consensus.LedgerID(target.hash)))
-			c.standardReplay.phase = standardReplayAcquiringPivot
+			c.replay.phase = syncAcquiringPivot
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan struct{})
 			go func() { router.Run(ctx); close(done) }()
@@ -146,7 +146,7 @@ func TestAcquisitionCompletionKeepsRouterAndSuccessorCollectionResponsive(t *tes
 			}, progressTimeout, time.Millisecond, "router stopped processing control messages")
 			if !shutdown {
 				resume()
-				require.Eventually(t, func() bool { return c.fetchTracker.Find(il.Hash()) == nil }, progressTimeout, time.Millisecond)
+				require.Eventually(t, func() bool { return c.registry.Find(il.Hash()) == nil }, progressTimeout, time.Millisecond)
 			}
 			cancel()
 			select {
@@ -194,12 +194,12 @@ func TestAcquisitionCompletionRejectsReplacedIdentityAndReleasesSlot(t *testing.
 		t.Fatal("verification did not finish")
 	}
 	require.NoError(t, result.err)
-	require.True(t, c.fetchTracker.DiscardExpected(il))
+	require.True(t, c.registry.DiscardExpected(il))
 	replacement := inbound.New(il.Hash(), il.Seq(), 8, serveTestLogger())
-	c.fetchTracker.Track(replacement)
+	c.registry.Track(replacement)
 	c.handleAcquisitionCompletion(result)
 	c.stopTasks()
-	require.Same(t, replacement, c.fetchTracker.Find(il.Hash()))
+	require.Same(t, replacement, c.registry.Find(il.Hash()))
 	_, err := svc.GetLedgerByHash(il.Hash())
 	require.ErrorIs(t, err, svcerr.ErrLedgerNotFound)
 	c.completionMu.Lock()
@@ -229,17 +229,17 @@ func TestAcquisitionCompletionRetirementCancelsDetachedVerification(t *testing.T
 		t.Fatal("retirement waited for durable verification")
 	}
 	require.True(t, il.IsRetired())
-	require.Nil(t, c.fetchTracker.Find(il.Hash()))
+	require.Nil(t, c.registry.Find(il.Hash()))
 	replacement := inbound.New(il.Hash(), il.Seq(), 8, serveTestLogger())
-	c.fetchTracker.Track(replacement)
+	c.registry.Track(replacement)
 	require.Eventually(t, func() bool {
 		c.completionMu.Lock()
 		defer c.completionMu.Unlock()
 		return c.completionTasks[0] == nil
 	}, progressTimeout, time.Millisecond, "retired verification retained its worker slot")
 	c.stopTasks()
-	require.Same(t, replacement, c.fetchTracker.Find(il.Hash()))
+	require.Same(t, replacement, c.registry.Find(il.Hash()))
 	_, err := svc.GetLedgerByHash(il.Hash())
 	require.ErrorIs(t, err, svcerr.ErrLedgerNotFound)
-	require.Zero(t, c.acquisitionMemory.Snapshot().Used)
+	require.Zero(t, c.admission.budget.Snapshot().Used)
 }

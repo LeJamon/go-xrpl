@@ -25,15 +25,15 @@ func TestReplayOwnershipSurvivesTransactionHandoff(t *testing.T) {
 	parent := f.svc.GetClosedLedger()
 	links := buildStandardReplayTestChain(t, f.router, parent, 2)
 	armStandardReplayPipeline(t, f, links)
-	c.standardReplay.phase = standardReplayAcquiringPivot
+	c.replay.phase = syncAcquiringPivot
 	completeStandardReplayTestLink(t, f.router, links[0])
 	link := links[0]
-	require.Nil(t, c.fetchTracker.Find(link.hash))
-	entry := c.standardReplay.entries[link.seq]
+	require.Nil(t, c.registry.Find(link.hash))
+	entry := c.replay.entries[link.seq]
 	require.NotNil(t, entry)
 	require.False(t, entry.readyAt.IsZero())
 
-	require.True(t, c.isAcquiring(link.hash), "prepared replay lost ownership when its fetch completed")
+	require.True(t, c.registry.isAcquiring(link.hash), "prepared replay lost ownership when its fetch completed")
 	f.net.peerSupportsReplay = func(uint64) bool { return true }
 	before := len(f.net.calls("RequestLedgerBaseFromPeer"))
 	require.True(t, c.startLedgerAcquisitionFromParent(link.seq, link.hash, 7, parent))
@@ -41,12 +41,12 @@ func TestReplayOwnershipSurvivesTransactionHandoff(t *testing.T) {
 	require.Len(t, f.net.calls("RequestLedgerBaseFromPeer"), before)
 
 	c.acquisitionMu.Lock()
-	require.Error(t, c.startReplayDeltaAcquisition(link.seq, link.hash, 7, parent))
-	il, created := c.startLedgerReplayAcquisitionLegacyLocked(link.seq, link.hash, 7)
+	require.Error(t, c.admission.startReplayDeltaAcquisition(link.seq, link.hash, 7, parent))
+	il, created := c.admission.startTransactionOnlyLocked(link.seq, link.hash, 7)
 	c.unlockAcquisition()
 	require.False(t, created)
 	require.Nil(t, il, "legacy fallback duplicated a prepared replay")
-	require.False(t, c.replayer.Has(link.hash))
+	require.False(t, c.registry.deltas.Has(link.hash))
 }
 
 type legacyReplayProofFamily struct {
@@ -91,13 +91,13 @@ func TestLegacyReplayReusesVerifiedParentProof(t *testing.T) {
 			response, child, hash, seq := buildSuccessorAgainstParent(t, parent)
 			family.reads.Store(0)
 			if delta {
-				require.NoError(t, r.catchupReplay.startReplayDeltaAcquisition(seq, hash, 7, parent))
+				require.NoError(t, r.catchupReplay.admission.startReplayDeltaAcquisition(seq, hash, 7, parent))
 				r.handleReplayDeltaResponse(&peermanagement.InboundMessage{PeerID: 7, Type: message.TypeReplayDeltaResponse, Payload: encodePayload(t, response)})
 			} else {
 				childHeader := child.Header()
 				il := inbound.New(hash, seq, 7, serveTestLogger(), inbound.WithTransactionOnly())
 				require.NoError(t, il.GotBase([]message.LedgerNode{{NodeData: header.AddRaw(childHeader, false)}, {NodeData: []byte{1}}}))
-				r.catchupReplay.fetchTracker.Track(il)
+				r.catchupReplay.registry.Track(il)
 				r.catchupReplay.completeInboundLedgerReady(il)
 			}
 			stored, err := svc.GetLedgerByHash(hash)
@@ -114,15 +114,15 @@ func TestReplayOwnershipDiscardsDuplicateCompletion(t *testing.T) {
 	c := f.router.catchupReplay
 	links := buildStandardReplayTestChain(t, f.router, f.svc.GetClosedLedger(), 2)
 	armStandardReplayPipeline(t, f, links)
-	c.standardReplay.phase = standardReplayAcquiringPivot
+	c.replay.phase = syncAcquiringPivot
 	completeStandardReplayTestLink(t, f.router, links[0])
 	link := links[0]
-	entry := c.standardReplay.entries[link.seq]
+	entry := c.replay.entries[link.seq]
 	readyAt := entry.readyAt
 	duplicate := inbound.New(link.hash, link.seq, 8, serveTestLogger(), inbound.WithTransactionOnly())
 	h := link.ledger.Header()
 	c.acquisitionMu.Lock()
-	handled, start, retain := c.completeStandardReplayPipelineEntryLocked(duplicate, &h, nil, 8)
+	handled, start, retain := c.replay.completeEntryLocked(duplicate, &h, nil, 8)
 	c.acquisitionMu.Unlock()
 	require.True(t, handled, "duplicate completion would enter synchronous legacy replay")
 	require.False(t, start)
@@ -133,8 +133,8 @@ func TestReplayOwnershipDiscardsDuplicateCompletion(t *testing.T) {
 	// Ownership also survives local-memory or peer-availability waits; the
 	// pipeline's bounded retry scheduler remains responsible for this entry.
 	entry.readyAt = time.Time{}
-	entry.availabilityPending = true
-	require.True(t, c.isAcquiring(link.hash))
+	entry.availability = availabilityPending
+	require.True(t, c.registry.isAcquiring(link.hash))
 }
 
 type coldLegacyReplayFamily struct {
@@ -193,9 +193,9 @@ func TestLegacyReplayColdParentDoesNotBlockRouter(t *testing.T) {
 				if protocol == "standard" {
 					il = inbound.New(hash, seq, 7, serveTestLogger(), inbound.WithTransactionOnly())
 					require.NoError(t, il.GotBase([]message.LedgerNode{{NodeData: header.AddRaw(child.Header(), false)}, {NodeData: []byte{1}}}))
-					c.fetchTracker.Track(il)
+					c.registry.Track(il)
 				} else {
-					require.NoError(t, c.startReplayDeltaAcquisition(seq, hash, 7, parent))
+					require.NoError(t, c.admission.startReplayDeltaAcquisition(seq, hash, 7, parent))
 					inbox <- &peermanagement.InboundMessage{PeerID: 7, Type: message.TypeReplayDeltaResponse, Payload: encodePayload(t, response)}
 				}
 				ctx, cancel := context.WithCancel(t.Context())
@@ -223,14 +223,14 @@ func TestLegacyReplayColdParentDoesNotBlockRouter(t *testing.T) {
 					_, ok := c.view.peer(17)
 					return ok
 				}, progressTimeout, time.Millisecond, "cold legacy replay blocked Router.Run")
-				require.True(t, c.isAcquiring(hash), "worker lost acquisition ownership")
+				require.True(t, c.registry.isAcquiring(hash), "worker lost acquisition ownership")
 				if outcome == "replaced" {
 					if il != nil {
-						require.True(t, c.fetchTracker.DiscardExpected(il))
-						c.fetchTracker.Track(inbound.New(hash, seq, 8, serveTestLogger(), inbound.WithTransactionOnly()))
+						require.True(t, c.registry.DiscardExpected(il))
+						c.registry.Track(inbound.New(hash, seq, 8, serveTestLogger(), inbound.WithTransactionOnly()))
 					} else {
-						c.replayer.Abandon(hash)
-						_, err := c.replayer.Acquire(hash, 8, parent)
+						c.registry.deltas.Abandon(hash)
+						_, err := c.registry.deltas.Acquire(hash, 8, parent)
 						require.NoError(t, err)
 					}
 				}

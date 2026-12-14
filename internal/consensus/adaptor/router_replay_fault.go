@@ -7,11 +7,11 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/replayfault"
 )
 
-func (c *catchupReplayCoordinator) replayFaultBlocked() bool {
+func (c *acquisitionRuntime) replayFaultBlocked() bool {
 	return c.ledgers != nil && c.ledgers.ReplayBlocked()
 }
 
-func (c *catchupReplayCoordinator) replayFaultStatus() (replayfault.Status, bool) {
+func (c *acquisitionRuntime) replayFaultStatus() (replayfault.Status, bool) {
 	svc := c.ledgers
 	if svc == nil {
 		return replayfault.Status{}, false
@@ -20,14 +20,14 @@ func (c *catchupReplayCoordinator) replayFaultStatus() (replayfault.Status, bool
 	return status, status.Blocked || svc.ReplayBlocked()
 }
 
-func (c *catchupReplayCoordinator) deferFrozenPivotForReplayFault(seq uint32, hash [32]byte) bool {
-	if !c.replayFaultBlocked() {
-		c.replayFaultBlockWarningID.Store("")
+func (r *acquisitionRecovery) deferFrozenPivotForReplayFault(seq uint32, hash [32]byte) bool {
+	if !r.replayFaultBlocked() {
+		r.replayFaultBlockWarningID.Store("")
 		return false
 	}
-	status, blocked := c.replayFaultStatus()
+	status, blocked := r.replayFaultStatus()
 	if !blocked {
-		c.replayFaultBlockWarningID.Store("")
+		r.replayFaultBlockWarningID.Store("")
 		return false
 	}
 
@@ -40,7 +40,7 @@ func (c *catchupReplayCoordinator) deferFrozenPivotForReplayFault(seq uint32, ha
 	if status.PersistenceError != nil && faultID == "" {
 		warningID = status.PersistenceError.Error()
 	}
-	if previous, _ := c.replayFaultBlockWarningID.Swap(warningID).(string); previous != warningID {
+	if previous, _ := r.replayFaultBlockWarningID.Swap(warningID).(string); previous != warningID {
 		action := "invoke admin replay_recover with fault_id"
 		if faultID == "" {
 			action = "restore readable replay fault journal before invoking admin replay_recover"
@@ -61,31 +61,31 @@ func (c *catchupReplayCoordinator) deferFrozenPivotForReplayFault(seq uint32, ha
 		if status.PersistenceError != nil {
 			args = append(args, "persistence_error", status.PersistenceError)
 		}
-		c.logger.Warn("frozen recovery pivot admission deferred by replay fault", args...)
+		r.logger.Warn("frozen recovery pivot admission deferred by replay fault", args...)
 	}
 	return true
 }
 
-func (c *catchupReplayCoordinator) replayTargetAuthenticated(h header.LedgerHeader) bool {
-	if _, result := c.adaptor.recheckFullyValidated(h.LedgerIndex, h.Hash); result == validationRecheckAccepted {
+func (p *replayPipeline) replayTargetAuthenticated(h header.LedgerHeader) bool {
+	if _, result := p.adaptor.recheckFullyValidated(h.LedgerIndex, h.Hash); result == validationRecheckAccepted {
 		return true
 	}
-	c.acquisitionMu.Lock()
-	targetSeq, targetHash := c.standardReplay.targetSeq, c.standardReplay.targetHash
-	c.acquisitionMu.Unlock()
+	p.acquisitionMu.Lock()
+	targetSeq, targetHash := p.targetSeq, p.targetHash
+	p.acquisitionMu.Unlock()
 	if targetSeq <= h.LedgerIndex {
-		target := c.view.Target()
+		target := p.view.Target()
 		targetSeq, targetHash = target.seq, target.hash
 	}
 	if targetSeq <= h.LedgerIndex {
 		return false
 	}
-	if _, result := c.adaptor.recheckFullyValidated(targetSeq, targetHash); result != validationRecheckAccepted {
+	if _, result := p.adaptor.recheckFullyValidated(targetSeq, targetHash); result != validationRecheckAccepted {
 		return false
 	}
 	hash := h.Hash
 	for seq := h.LedgerIndex + 1; seq != 0 && seq <= targetSeq; seq++ {
-		entry, ok := c.view.SeqHash(seq)
+		entry, ok := p.view.SeqHash(seq)
 		if !ok || !entry.haveParent || entry.parentHash != hash || entry.parentFrom == seqHashSourcePeer {
 			return false
 		}

@@ -46,7 +46,7 @@ func (r *acquisitionCompletionResult) release() {
 }
 
 func (c *catchupReplayCoordinator) completeInboundLedgerReady(il *inbound.Ledger) {
-	if il == nil || il.IsRetired() || c.stoppedForShutdown() || c.fetchTracker.Find(il.Hash()) != il {
+	if il == nil || il.IsRetired() || c.stoppedForShutdown() || c.registry.Find(il.Hash()) != il {
 		return
 	}
 	if il.Reason() == inbound.ReasonHistory && !c.historySequenceAllowed(il.Seq()) {
@@ -119,7 +119,7 @@ func (c *catchupReplayCoordinator) retryAcquisitionCompletions() {
 	now := time.Now()
 	c.completionMu.Lock()
 	if task := c.legacyDeltaTask; task != nil {
-		if c.replayer.Find(task.delta.Hash()) != task.delta {
+		if c.registry.deltas.Find(task.delta.Hash()) != task.delta {
 			task.cancel()
 		} else if now.Sub(task.logged) >= 30*time.Second {
 			c.logger.Info("inbound ledger: replay delta preparation in progress", "seq", task.delta.Seq(), "elapsed", now.Sub(task.started))
@@ -130,7 +130,7 @@ func (c *catchupReplayCoordinator) retryAcquisitionCompletions() {
 		if task == nil {
 			continue
 		}
-		if c.fetchTracker.Find(task.ledger.Hash()) != task.ledger {
+		if c.registry.Find(task.ledger.Hash()) != task.ledger {
 			task.cancel()
 		} else if now.Sub(task.loggedAt) >= 30*time.Second {
 			c.logger.Info("inbound ledger: detached verification in progress", "seq", task.ledger.Seq(), "transaction_only", task.ledger.TransactionOnly(), "elapsed", now.Sub(task.startedAt))
@@ -138,13 +138,13 @@ func (c *catchupReplayCoordinator) retryAcquisitionCompletions() {
 		}
 	}
 	c.completionMu.Unlock()
-	for _, il := range c.fetchTracker.Active() {
+	for _, il := range c.registry.Active() {
 		if il.IsComplete() {
 			c.completeInboundLedgerReady(il)
 		}
 	}
-	for _, hash := range c.replayer.InFlight() {
-		if rd := c.replayer.Find(hash); rd != nil && rd.State() == inbound.StateReplayReady {
+	for _, hash := range c.registry.deltas.InFlight() {
+		if rd := c.registry.deltas.Find(hash); rd != nil && rd.State() == inbound.StateReplayReady {
 			c.completeLegacyDeltaReady(rd)
 		}
 	}
@@ -152,12 +152,12 @@ func (c *catchupReplayCoordinator) retryAcquisitionCompletions() {
 
 func (c *catchupReplayCoordinator) prepareAcquisitionCompletion(ctx context.Context, il *inbound.Ledger) *acquisitionCompletionResult {
 	result := &acquisitionCompletionResult{ledger: il, failureClass: standardReplayFailureExecution}
-	if il.IsRetired() || c.fetchTracker.Find(il.Hash()) != il {
+	if il.IsRetired() || c.registry.Find(il.Hash()) != il {
 		result.err = context.Canceled
 		return result
 	}
 	defer func() {
-		if result.err == nil && (il.IsRetired() || c.fetchTracker.Find(il.Hash()) != il) {
+		if result.err == nil && (il.IsRetired() || c.registry.Find(il.Hash()) != il) {
 			result.err = context.Canceled
 		}
 	}()
@@ -194,11 +194,11 @@ func (c *catchupReplayCoordinator) prepareAcquisitionCompletion(ctx context.Cont
 		result.err = svc.VerifyDetachedMaps(ctx, nil, result.txMap)
 		if result.err == nil {
 			c.acquisitionMu.Lock()
-			pipelineOwned := c.standardReplayEntryOwnedLocked(h.Hash)
+			pipelineOwned := c.replay.ownsEntryLocked(h.Hash)
 			c.acquisitionMu.Unlock()
 			if !pipelineOwned {
 				result.legacy = true
-				result.err = c.prepareLegacyTransactionReplay(ctx, result)
+				result.err = c.replay.prepareLegacyTransactionReplay(ctx, result)
 			}
 		}
 		return result
@@ -216,7 +216,7 @@ func (c *catchupReplayCoordinator) handleAcquisitionCompletion(result *acquisiti
 		return
 	}
 	il := result.ledger
-	if il.IsRetired() || c.stoppedForShutdown() || c.fetchTracker.Find(il.Hash()) != il {
+	if il.IsRetired() || c.stoppedForShutdown() || c.registry.Find(il.Hash()) != il {
 		return
 	}
 	if result.err != nil && !result.legacy {

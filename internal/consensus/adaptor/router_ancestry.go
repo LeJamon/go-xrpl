@@ -40,22 +40,22 @@ func (c *catchupReplayCoordinator) cancelFrozenPivotForHeaderDiscovery(
 	targetHash [32]byte,
 ) {
 	c.lockCommit()
-	if !c.standardReplay.isActive() {
+	if !c.replay.phase.isActive() {
 		c.unlockCommit()
 		return
 	}
-	if c.standardReplay.isPivotReady() &&
-		c.standardReplayHeaderDiscoveryCompatibleLocked(baseSeq, baseHash, targetSeq, targetHash) {
+	if c.replay.phase.isPivotReady() &&
+		c.replay.headerDiscoveryCompatibleLocked(baseSeq, baseHash, targetSeq, targetHash) {
 		c.unlockCommit()
 		return
 	}
 	reason := "header_discovery_speculative"
-	if c.standardReplay.isPivotReady() {
+	if c.replay.phase.isPivotReady() {
 		reason = "header_discovery_conflict"
 	}
-	retired := c.cancelStandardReplayPipelineLocked(reason)
+	retired := c.replay.cancelLocked(reason)
 	c.unlockCommit()
-	c.retireStandardReplay(retired)
+	c.replay.retire(retired)
 }
 
 // maybeStartHeaderParentDiscovery is the common admission path used by
@@ -75,11 +75,11 @@ func (c *catchupReplayCoordinator) maybeStartHeaderParentDiscovery(target catchu
 		return false
 	}
 	c.acquisitionMu.Lock()
-	activePivotReachesTarget := c.standardReplay.isActive() &&
-		c.standardReplay.pivotSeq < target.seq &&
+	activePivotReachesTarget := c.replay.phase.isActive() &&
+		c.replay.pivotSeq < target.seq &&
 		c.view.Reaches(
-			c.standardReplay.pivotSeq,
-			c.standardReplay.pivotHash,
+			c.replay.pivotSeq,
+			c.replay.pivotHash,
 			target.hash,
 		)
 	c.acquisitionMu.Unlock()
@@ -92,7 +92,7 @@ func (c *catchupReplayCoordinator) maybeStartHeaderParentDiscovery(target catchu
 		!c.headerDiscoveryNeeded(base, target.seq, target.hash) {
 		return false
 	}
-	if c.invalidFutureLedgerSequence(target.seq) {
+	if c.admission.invalidFutureLedgerSequence(target.seq) {
 		return true
 	}
 	if peerHint == 0 {
@@ -113,9 +113,9 @@ func (c *catchupReplayCoordinator) heldReplayBase(seq uint32, hash [32]byte) err
 }
 
 func (c *catchupReplayCoordinator) headerChainCommitted(baseSeq uint32, baseHash [32]byte, targetSeq uint32, targetHash [32]byte, chain []header.LedgerHeader, peerID uint64) {
-	c.reconcileStandardReplayAfterHeaderDiscovery(baseSeq, baseHash, targetSeq, targetHash, chain)
+	c.replay.reconcileAfterHeaderDiscovery(baseSeq, baseHash, targetSeq, targetHash, chain)
 	// Consume the proven prefix before another moving-head header walk can
 	// take over the catch-up arm and starve an otherwise ready replay queue.
-	c.refillStandardReplayCollector(peerID)
+	c.replay.refill(peerID)
 	c.armCatchupTowardTargetWithPeer(peerID)
 }

@@ -21,7 +21,7 @@ import (
 func TestAcquisitionInboxWaitsForPendingLedgerCapacity(t *testing.T) {
 	ledger, replies := newWideWorkLedger(t)
 	router := newRouterFixture(t).router
-	router.catchupReplay.fetchTracker.Track(ledger)
+	router.catchupReplay.registry.Track(ledger)
 	inbox := make(chan *peermanagement.InboundMessage, 1)
 	router.SetAcqInbox(inbox)
 	lane := newAcquisitionWorkLane(1)
@@ -325,7 +325,7 @@ func TestAcquisitionWorkMemoryWakeResumesWithoutTimer(t *testing.T) {
 		return batch != nil && batch.waiting
 	}, progressTimeout, time.Millisecond)
 
-	coordinator := &catchupReplayCoordinator{acquisitionMemory: budget}
+	coordinator := &catchupReplayCoordinator{admission: acquisitionAdmission{budget: budget}}
 	coordinator.acquisitionWork.Store(lane)
 	budget.Release(1)
 	require.True(t, budget.Close())

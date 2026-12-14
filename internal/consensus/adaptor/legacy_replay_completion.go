@@ -18,8 +18,8 @@ import (
 // Standard completions use the existing single transaction completion lane;
 // verified deltas use one additional lane, leaving queued work in Replayer's
 // bounded, memory-accounted registry rather than adding an unbounded queue.
-func (c *catchupReplayCoordinator) prepareLegacyTransactionReplay(ctx context.Context, result *acquisitionCompletionResult) error {
-	svc := c.ledgers
+func (p *replayPipeline) prepareLegacyTransactionReplay(ctx context.Context, result *acquisitionCompletionResult) error {
+	svc := p.ledgers
 	h := result.header
 	parent, err := svc.GetLedgerByHashContext(ctx, h.ParentHash)
 	if err != nil {
@@ -29,17 +29,17 @@ func (c *catchupReplayCoordinator) prepareLegacyTransactionReplay(ctx context.Co
 		return errors.New("locally-held replay parent is unavailable or has the wrong sequence")
 	}
 	result.parentHeld = true
-	c.logger.Info("inbound ledger: legacy replay preparation started", "seq", h.LedgerIndex)
-	return c.prepareLegacyReplay(ctx, result, parent, nil)
+	p.logger.Info("inbound ledger: legacy replay preparation started", "seq", h.LedgerIndex)
+	return p.prepareLegacyReplay(ctx, result, parent, nil)
 }
 
-func (c *catchupReplayCoordinator) prepareLegacyReplay(ctx context.Context, result *acquisitionCompletionResult, parent *ledger.Ledger, rd *inbound.ReplayDelta) (err error) {
-	svc := c.ledgers
+func (p *replayPipeline) prepareLegacyReplay(ctx context.Context, result *acquisitionCompletionResult, parent *ledger.Ledger, rd *inbound.ReplayDelta) (err error) {
+	svc := p.ledgers
 	recordPreparationFailure := true
 	defer func() {
 		if recordPreparationFailure && err != nil && ctx.Err() == nil && !errors.Is(err, inbound.ErrReplayMemory) {
 			svc.RecordReplayPreparationFailure(ctx, result.header, result.txMap, parent,
-				c.replayTargetAuthenticated(result.header), err)
+				p.replayTargetAuthenticated(result.header), err)
 		}
 	}()
 	proof, err := svc.PrepareReplayParent(ctx, parent)
@@ -64,10 +64,10 @@ func (c *catchupReplayCoordinator) prepareLegacyReplay(ctx context.Context, resu
 			return err
 		}
 		var account shamap.AcquisitionMemoryAccount
-		if budget := c.standardReplayMemoryAccount(); budget != nil {
+		if budget := p.admission.budget; budget != nil {
 			account = budget
 		}
-		rd, err = inbound.NewStoredLedgerReplayWithMemoryContext(ctx, parent, target, c.logger, account)
+		rd, err = inbound.NewStoredLedgerReplayWithMemoryContext(ctx, parent, target, p.logger, account)
 		if err != nil {
 			return err
 		}
@@ -90,7 +90,7 @@ func (c *catchupReplayCoordinator) prepareLegacyReplay(ctx context.Context, resu
 		}
 		return err
 	}
-	derived, err := svc.ApplyReplay(ctx, rd, cfg, c.replayTargetAuthenticated(result.header))
+	derived, err := svc.ApplyReplay(ctx, rd, cfg, p.replayTargetAuthenticated(result.header))
 	if err != nil {
 		return err
 	}
@@ -98,9 +98,9 @@ func (c *catchupReplayCoordinator) prepareLegacyReplay(ctx context.Context, resu
 	return err
 }
 
-func (c *catchupReplayCoordinator) finishLegacyTransactionReplay(result *acquisitionCompletionResult, peerID uint64) {
+func (p *replayPipeline) finishLegacyTransactionReplay(result *acquisitionCompletionResult, peerID uint64) {
 	h := result.header
-	if errors.Is(result.err, context.Canceled) || errors.Is(result.err, context.DeadlineExceeded) || c.stoppedForShutdown() {
+	if errors.Is(result.err, context.Canceled) || errors.Is(result.err, context.DeadlineExceeded) || p.stoppedForShutdown() {
 		return
 	}
 	if errors.Is(result.err, inbound.ErrReplayMemory) && result.ledger != nil {
@@ -109,49 +109,49 @@ func (c *catchupReplayCoordinator) finishLegacyTransactionReplay(result *acquisi
 		if errors.As(result.err, &memoryErr) {
 			required = memoryErr.Required
 		}
-		c.installStandardReplayMemoryWake()
-		c.acquisitionMu.Lock()
-		if !c.retainsStandardReplayLegacyLocked(result.ledger) {
-			c.standardReplay.legacyMemoryWait = append(c.standardReplay.legacyMemoryWait,
+		p.installMemoryWake()
+		p.acquisitionMu.Lock()
+		if !p.retainsStandardReplayLegacyLocked(result.ledger) {
+			p.legacyMemoryWait = append(p.legacyMemoryWait,
 				&standardReplayLegacyMemoryWait{ledger: result.ledger, required: required})
 		}
-		c.acquisitionMu.Unlock()
+		p.acquisitionMu.Unlock()
 		return
 	}
 	if result.err != nil {
-		c.logger.Warn("standard transaction replay unavailable", "seq", h.LedgerIndex,
+		p.logger.Warn("standard transaction replay unavailable", "seq", h.LedgerIndex,
 			"hash", fmt.Sprintf("%x", h.Hash[:8]), "peer", peerID, "error", result.err)
-		c.acquisitionMu.Lock()
+		p.acquisitionMu.Lock()
 		if result.parentHeld {
-			c.requireReplayFullStateLocked(h.LedgerIndex, h.Hash)
+			p.registry.requireReplayFullStateLocked(h.LedgerIndex, h.Hash)
 		}
-		c.startLedgerAcquisitionLegacyLocked(h.LedgerIndex, h.Hash, peerID)
-		c.unlockAcquisition()
+		p.admission.admitFullStateLocked(h.LedgerIndex, h.Hash, peerID, fullStateAdmissionCatchup)
+		p.unlockAcquisition()
 		return
 	}
-	if err := c.publishLegacyReplay(result.prepared, h); err != nil {
-		c.logger.Warn("failed to store standard transaction replay ledger", "seq", h.LedgerIndex, "error", err)
+	if err := p.publishLegacyReplay(result.prepared, h); err != nil {
+		p.logger.Warn("failed to store standard transaction replay ledger", "seq", h.LedgerIndex, "error", err)
 	}
 }
 
 // A successful preparation owns the durable generation through this router-side
 // handoff. There are no cold tree walks in publication.
-func (c *catchupReplayCoordinator) publishLegacyReplay(prepared *service.PreparedLedger, h header.LedgerHeader) error {
-	ctx := c.lifecycleContext()
-	if prepared == nil || c.stoppedForShutdown() || !c.lockCommitContext(ctx) {
+func (p *replayPipeline) publishLegacyReplay(prepared *service.PreparedLedger, h header.LedgerHeader) error {
+	ctx := p.lifecycleContext()
+	if prepared == nil || p.stoppedForShutdown() || !p.lockCommitContext(ctx) {
 		return context.Canceled
 	}
-	if c.stoppedForShutdown() {
-		c.replayCommitMu.Unlock()
+	if p.stoppedForShutdown() {
+		p.replayCommitMu.Unlock()
 		return context.Canceled
 	}
-	initial, err := c.ledgers.BootstrapPreparedLedger(ctx, prepared)
-	c.replayCommitMu.Unlock()
+	initial, err := p.ledgers.BootstrapPreparedLedger(ctx, prepared)
+	p.replayCommitMu.Unlock()
 	if err != nil {
 		return err
 	}
-	c.logger.Info("acquired ledger via detached legacy replay", "seq", h.LedgerIndex, "hash", fmt.Sprintf("%x", h.Hash[:8]))
-	c.completeStoredConsensusRecovery(h.LedgerIndex, h.Hash, h.ParentHash, initial)
+	p.logger.Info("acquired ledger via detached legacy replay", "seq", h.LedgerIndex, "hash", fmt.Sprintf("%x", h.Hash[:8]))
+	p.host.completeStoredConsensusRecovery(h.LedgerIndex, h.Hash, h.ParentHash, initial)
 	return nil
 }
 
@@ -163,7 +163,7 @@ type legacyDeltaTask struct {
 }
 
 func (c *catchupReplayCoordinator) completeLegacyDeltaReady(rd *inbound.ReplayDelta) {
-	if c.stoppedForShutdown() || rd == nil || c.replayer.Find(rd.Hash()) != rd {
+	if c.stoppedForShutdown() || rd == nil || c.registry.deltas.Find(rd.Hash()) != rd {
 		return
 	}
 	c.lifecycleMu.RLock()
@@ -173,7 +173,7 @@ func (c *catchupReplayCoordinator) completeLegacyDeltaReady(rd *inbound.ReplayDe
 		return
 	}
 	if !running {
-		result := c.prepareLegacyDelta(context.Background(), rd)
+		result := c.replay.prepareLegacyDelta(context.Background(), rd)
 		defer result.release()
 		c.handleLegacyDeltaCompletion(result)
 		return
@@ -209,7 +209,7 @@ func (c *catchupReplayCoordinator) completeLegacyDeltaReady(rd *inbound.ReplayDe
 	}
 	if !c.runLifecycleTask(func(context.Context) {
 		defer finish()
-		result := c.prepareLegacyDelta(workCtx, rd)
+		result := c.replay.prepareLegacyDelta(workCtx, rd)
 		defer result.release()
 		result.ack = make(chan struct{})
 		select {
@@ -222,9 +222,9 @@ func (c *catchupReplayCoordinator) completeLegacyDeltaReady(rd *inbound.ReplayDe
 	}
 }
 
-func (c *catchupReplayCoordinator) prepareLegacyDelta(ctx context.Context, rd *inbound.ReplayDelta) *acquisitionCompletionResult {
+func (p *replayPipeline) prepareLegacyDelta(ctx context.Context, rd *inbound.ReplayDelta) *acquisitionCompletionResult {
 	result := &acquisitionCompletionResult{delta: rd, header: rd.TargetHeader()}
-	svc := c.ledgers
+	svc := p.ledgers
 	result.releaseAdmission, result.err = svc.AcquireStateAdmission(ctx)
 	if result.err != nil {
 		return result
@@ -233,14 +233,14 @@ func (c *catchupReplayCoordinator) prepareLegacyDelta(ctx context.Context, rd *i
 	if result.err != nil {
 		return result
 	}
-	c.logger.Info("inbound ledger: replay delta preparation started", "seq", result.header.LedgerIndex)
-	result.err = c.prepareLegacyReplay(ctx, result, rd.Parent(), rd)
+	p.logger.Info("inbound ledger: replay delta preparation started", "seq", result.header.LedgerIndex)
+	result.err = p.prepareLegacyReplay(ctx, result, rd.Parent(), rd)
 	return result
 }
 
 func (c *catchupReplayCoordinator) handleLegacyDeltaCompletion(result *acquisitionCompletionResult) {
 	rd := result.delta
-	if c.stoppedForShutdown() || c.replayer.Find(rd.Hash()) != rd {
+	if c.stoppedForShutdown() || c.registry.deltas.Find(rd.Hash()) != rd {
 		return
 	}
 	if result.err != nil {
@@ -255,16 +255,16 @@ func (c *catchupReplayCoordinator) handleLegacyDeltaCompletion(result *acquisiti
 			return
 		}
 		c.acquisitionMu.Lock()
-		c.requireReplayFullStateLocked(rd.Seq(), rd.Hash())
-		c.replayer.Abandon(rd.Hash())
+		c.registry.requireReplayFullStateLocked(rd.Seq(), rd.Hash())
+		c.registry.deltas.Abandon(rd.Hash())
 		c.acquisitionMu.Unlock()
 		c.logger.Warn("detached replay delta preparation failed", "seq", rd.Seq(), "error", result.err)
-		c.fallbackReplayAcquisition(rd.Seq(), rd.Hash(), rd.PeerID())
+		c.recovery.fallbackReplayAcquisition(rd.Seq(), rd.Hash(), rd.PeerID())
 		return
 	}
-	c.replayer.Complete(rd.Hash())
-	c.clearReplayAvailabilityRetry(rd.Hash())
-	if err := c.publishLegacyReplay(result.prepared, result.header); err != nil {
+	c.registry.deltas.Complete(rd.Hash())
+	c.recovery.clearReplayAvailabilityRetry(rd.Hash())
+	if err := c.replay.publishLegacyReplay(result.prepared, result.header); err != nil {
 		c.logger.Warn("failed to store replay-delta ledger", "seq", rd.Seq(), "error", err)
 	}
 }
