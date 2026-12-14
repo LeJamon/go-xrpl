@@ -1,4 +1,4 @@
-package backend
+package store
 
 import (
 	"bytes"
@@ -38,7 +38,7 @@ func TestPeerScansProtectBackedForegroundAcrossCacheLayers(t *testing.T) {
 			store := &policyCountingStore{KeyValueStore: memorydb.New()}
 			db, err := nodestore.NewKVDatabase(store, nodestore.DatabaseConfig{PositiveCache: nodestore.CacheConfig{Enabled: true, MaxEntries: 1024, TTL: time.Hour, MemoryBudget: lower}})
 			require.NoError(t, err)
-			family := New(db, NodeStoreOptions{CleanCacheBytes: 48 << 10, CleanMemoryBudget: upper})
+			family := New(db, Options{CleanCacheBytes: 48 << 10, CleanMemoryBudget: upper})
 			t.Cleanup(func() { require.NoError(t, family.Close()) })
 			source := shamap.New(shamap.TypeState)
 			hot := make([][32]byte, 8)
