@@ -663,7 +663,7 @@ func TestComponentsReloadStaticValidators(t *testing.T) {
 			}
 			var a *Adaptor
 			if tc.withAdaptor {
-				a = New(Config{LedgerService: newTestLedgerService(t)})
+				a = New(Config{LedgerService: newTestService(t)})
 				c.Adaptor = a
 			}
 			if tc.withValidList {
@@ -741,14 +741,14 @@ func TestComponentsStop(t *testing.T) {
 }
 
 func TestComponentsStartAndStop(t *testing.T) {
-	ad := newTestAdaptor(t)
+	ad, svc := newTestAdaptorWithService(t)
 
 	overlay, err := peermanagement.New(peermanagement.WithListenAddr("127.0.0.1:0"))
 	require.NoError(t, err)
 
 	eng := &mockEngine{}
 	inbox := overlay.Messages()
-	router := newTestRouter(eng, ad, inbox)
+	router := newTestRouter(eng, ad, inbox, withService(svc))
 
 	c := &Components{
 		Overlay:             overlay,
@@ -777,12 +777,12 @@ func TestComponentsStartListenerBindFailure(t *testing.T) {
 	t.Cleanup(func() { _ = overlay.Stop() })
 
 	eng := &mockEngine{}
-	ad := newTestAdaptor(t)
+	ad, svc := newTestAdaptorWithService(t)
 	c := &Components{
 		Overlay: overlay,
 		Engine:  eng,
 		Adaptor: ad,
-		Router:  NewRouter(eng, ad, overlay.ConsensusMessages()),
+		Router:  NewRouter(eng, ad, overlay.ConsensusMessages(), withService(svc)),
 	}
 
 	done := make(chan error, 1)
@@ -801,19 +801,18 @@ func TestComponentsStartEngineStartError(t *testing.T) {
 	t.Cleanup(func() { _ = overlay.Stop() })
 
 	eng := &startErrorEngine{err: assert.AnError}
-	ad := newTestAdaptor(t)
+	ad, svc := newTestAdaptorWithService(t)
 	c := &Components{
 		Overlay: overlay,
 		Engine:  eng,
 		Adaptor: ad,
-		Router:  NewRouter(eng, ad, overlay.ConsensusMessages()),
+		Router:  NewRouter(eng, ad, overlay.ConsensusMessages(), withService(svc)),
 	}
 	assert.Error(t, c.Start(t.Context()))
 }
 
 func TestNewFromConfigWiresOverlayLanes(t *testing.T) {
-	svc := newTestLedgerService(t)
-	t.Cleanup(svc.Stop)
+	svc := newTestService(t)
 	cfg := &config.Config{DatabasePath: t.TempDir()}
 	const bufferSize = 17
 	c, err := NewFromConfig(t.Context(), cfg, svc, nil, Resources{}, peermanagement.WithMessageBufferSize(bufferSize))

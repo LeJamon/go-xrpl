@@ -22,6 +22,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/amendmentvote"
 	"github.com/LeJamon/go-xrpl/internal/consensus/negativeunlvote"
+	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
@@ -60,8 +61,7 @@ type Adaptor struct {
 	// a few times per round, so RWMutex isn't justified.
 	mu sync.Mutex
 
-	ledgerService      LedgerService
-	txLookup           openLedgerTxLookup
+	ledgerService      adaptorLedgers
 	sender             consensusNetwork
 	identity           *ValidatorIdentity
 	validatorManifests *manifest.Cache
@@ -208,10 +208,6 @@ type Adaptor struct {
 	logger *slog.Logger
 }
 
-type openLedgerTxLookup interface {
-	OpenLedgerHasTx([32]byte) (bool, error)
-}
-
 func (a *Adaptor) withValidatorDuty(fn func() error) error {
 	if a == nil || a.ledgerService == nil {
 		return fn()
@@ -314,14 +310,18 @@ func parseRelayProposalsPolicy(s string) RelayProposalsPolicy {
 	}
 }
 
-// LedgerService is the ledger service as consensus wiring uses it: the
-// Adaptor's own calls plus the views it hands the router, the catch-up
-// coordinator and the peer ledger provider.
-type LedgerService interface {
-	catchupLedgers
-	routerLedgers
-	providerLedgers
-	openLedgerTxLookup
+// adaptorLedgers is the ledger view retained by the consensus adaptor.
+type adaptorLedgers interface {
+	FeeTrack() *feetrack.LoadFeeTrack
+	GetCachedLedgerByHash(hash [32]byte) (*ledger.Ledger, bool)
+	GetClosedLedger() *ledger.Ledger
+	GetLedgerByHash(hash [32]byte) (*ledger.Ledger, error)
+	GetLedgerBySequence(seq uint32) (*ledger.Ledger, error)
+	GetValidatedLedger() *ledger.Ledger
+	GetValidatedLedgerIndex() uint32
+	IsFastLoadProvisional() bool
+	NeedsInitialSync() bool
+	ReplayBlocked() bool
 
 	AdoptedLedgerBySequence(seq uint32) (*ledger.Ledger, error)
 	AdvertisableLedgerRange() (first, last uint32, ok bool)
@@ -329,7 +329,6 @@ type LedgerService interface {
 	IsStandalone() bool
 	TransactionRules() *amendment.Rules
 	MaxPersistedLedgerSeq(ctx context.Context) uint32
-	Table() *amendment.Table
 
 	AcceptConsensusResultWithPublicationGuard(ctx context.Context, parent *ledger.Ledger, txBlobs, disputedBlobs [][]byte, closeTime time.Time, closeTimeCorrect bool, guard func(*ledger.Ledger) (func(), error)) (uint32, error)
 	PreparePreferredLedger(ctx context.Context, parent *ledger.Ledger) (*service.PreparedPreferredLedger, error)
@@ -340,9 +339,9 @@ type LedgerService interface {
 	SetLastConsensusRoundTime(d time.Duration)
 	SetValidatedLedgerAgeClock(now func() time.Time)
 	SetOnValidatedLedger(handler func(seq uint32, hash, parentHash [32]byte))
-	SetServerStateFunc(fn func() string)
 
 	OpenLedgerTxs() [][]byte
+	OpenLedgerHasTx(hash [32]byte) (bool, error)
 	OpenLedgerGetTx(hash [32]byte) ([]byte, bool)
 	SubmitOpenLedgerTxDetailed(blob []byte, local bool) (openledger.SubmitOutcome, error)
 	SubmitOpenLedgerTxDetailedOwned(pending openledger.PendingTx, local bool) (openledger.SubmitOutcome, error)
@@ -350,8 +349,19 @@ type LedgerService interface {
 	RetryHeldTransactions()
 }
 
+// LedgerService is the composition-time view used to wire the consensus
+// components. It is not retained by Adaptor after construction.
+type LedgerService interface {
+	adaptorLedgers
+	catchupLedgers
+	routerLedgers
+	providerLedgers
+	Table() *amendment.Table
+	SetServerStateFunc(fn func() string)
+}
+
 type Config struct {
-	LedgerService LedgerService
+	LedgerService adaptorLedgers
 	Sender        consensusNetwork
 	OnTxSetBuilt  func(consensus.TxSetID)
 	Identity      *ValidatorIdentity
@@ -500,14 +510,8 @@ func New(cfg Config) *Adaptor {
 	if cfg.Identity != nil && len(trustedMasterKeys) > 0 {
 		negUNLVoter = negativeunlvote.NewVoter(cfg.Identity.NodeID)
 	}
-	var txLookup openLedgerTxLookup
-	if cfg.LedgerService != nil {
-		txLookup = cfg.LedgerService
-	}
-
 	a := &Adaptor{
 		ledgerService:      cfg.LedgerService,
-		txLookup:           txLookup,
 		sender:             sender,
 		identity:           cfg.Identity,
 		validatorManifests: cfg.ValidatorManifests,
@@ -1055,10 +1059,10 @@ func (a *Adaptor) BuildTxSet(txs [][]byte) (consensus.TxSet, error) {
 // HasTx reports whether the persistent open view contains this tx.
 // Used by the peer protocol for HaveSet / txSet-acquire negotiation.
 func (a *Adaptor) HasTx(id consensus.TxID) (bool, error) {
-	if a.txLookup == nil {
+	if a.ledgerService == nil {
 		return false, nil
 	}
-	return a.txLookup.OpenLedgerHasTx([32]byte(id))
+	return a.ledgerService.OpenLedgerHasTx([32]byte(id))
 }
 
 // GetTx returns the raw tx blob if it is in the persistent open view.

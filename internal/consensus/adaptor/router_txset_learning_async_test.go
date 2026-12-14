@@ -15,6 +15,7 @@ import (
 )
 
 type blockedTxSetLearningLookup struct {
+	adaptorLedgers
 	entered chan struct{}
 	release <-chan struct{}
 	once    sync.Once
@@ -45,13 +46,15 @@ func txSetLearningTestData(t *testing.T) (*message.LedgerData, consensus.TxID, [
 }
 
 func TestTxSetLearningDoesNotBlockConsensusDelivery(t *testing.T) {
-	a := newTestAdaptor(t)
 	release := make(chan struct{})
 	lookup := &blockedTxSetLearningLookup{entered: make(chan struct{}), release: release}
-	a.txLookup = lookup
 	engine := &mockEngine{}
 	inbox := make(chan *peermanagement.InboundMessage, 1)
-	r := newTestRouter(engine, a, inbox)
+	f := newRouterFixture(t, withEngine(engine), withInbox(inbox), withAdaptorConfig(func(cfg *Config) {
+		lookup.adaptorLedgers = cfg.LedgerService
+		cfg.LedgerService = lookup
+	}))
+	r := f.router
 	data, id, _ := txSetLearningTestData(t)
 	var setID consensus.TxSetID
 	copy(setID[:], data.LedgerHash)
@@ -80,13 +83,13 @@ func TestTxSetLearningDoesNotBlockConsensusDelivery(t *testing.T) {
 		defer engine.mu.Unlock()
 		return len(engine.txSets) == 1 && engine.txSets[0] == setID
 	}, progressTimeout, time.Millisecond, "consensus must receive the complete set while open-ledger access is blocked")
-	exists, err := a.ledgerService.OpenLedgerHasTx([32]byte(id))
+	exists, err := f.svc.OpenLedgerHasTx([32]byte(id))
 	require.NoError(t, err)
 	require.False(t, exists, "delivery must not wait for open-ledger admission")
 }
 
 func TestTxSetLearningQueueCopiesBlob(t *testing.T) {
-	r := newTestRouter(&mockEngine{}, newTestAdaptor(t), nil)
+	r := newRouterFixture(t, withEngine(&mockEngine{})).router
 	r.lifecycleState = routerLifecycleRunning
 	r.txSetLearnJobs = make(chan txSetLearnJob, 1)
 	_, id, blob := txSetLearningTestData(t)
@@ -101,7 +104,6 @@ func TestTxSetLearningQueueCopiesBlob(t *testing.T) {
 }
 
 func TestTxSetLearningSaturationPreservesConsensusSet(t *testing.T) {
-	a := newTestAdaptor(t)
 	var blobs [][]byte
 	engine := &mockEngine{onTxSet: func(_ consensus.TxSetID, txs [][]byte) error {
 		for _, blob := range txs {
@@ -109,7 +111,7 @@ func TestTxSetLearningSaturationPreservesConsensusSet(t *testing.T) {
 		}
 		return nil
 	}}
-	r := newTestRouter(engine, a, nil)
+	r := newRouterFixture(t, withEngine(engine)).router
 	r.lifecycleState = routerLifecycleRunning
 	r.txSetLearnJobs = make(chan txSetLearnJob, 1)
 	r.txSetLearnJobs <- txSetLearnJob{}
@@ -125,8 +127,8 @@ func TestTxSetLearningSaturationPreservesConsensusSet(t *testing.T) {
 }
 
 func TestTxSetLearningRejectedAfterShutdown(t *testing.T) {
-	a := newTestAdaptor(t)
-	r := newTestRouter(&mockEngine{}, a, nil)
+	f := newRouterFixture(t, withEngine(&mockEngine{}))
+	r := f.router
 	_, ok := r.startLifecycle(context.Background())
 	require.True(t, ok)
 	r.stopLifecycle()
@@ -134,5 +136,5 @@ func TestTxSetLearningRejectedAfterShutdown(t *testing.T) {
 	_, id, blob := txSetLearningTestData(t)
 	r.txSetAcquirer.learnTxFromLeaf(7, txLeafWire(blob))
 	require.Equal(t, uint64(1), r.DroppedTxJobs())
-	require.False(t, adaptorHasTx(t, a, id), "shutdown must not fall back to inline admission")
+	require.False(t, adaptorHasTx(t, f.adaptor, id), "shutdown must not fall back to inline admission")
 }

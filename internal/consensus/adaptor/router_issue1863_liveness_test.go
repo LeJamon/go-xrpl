@@ -92,7 +92,7 @@ func testIssue1863MixedRecovery(t *testing.T, orphan bool) {
 		require.NoError(t, getErr)
 		require.NoError(t, a.OnLedgerSwitched(selected))
 	}
-	r := newTestRouter(engine, a, nil)
+	r := newTestRouter(engine, a, nil, withService(svc))
 
 	parent := svc.GetClosedLedger()
 	require.NotNil(t, parent)

@@ -15,6 +15,11 @@ import (
 )
 
 func newReplayFaultBlockedAdaptor(t *testing.T) *Adaptor {
+	a, _ := newReplayFaultBlockedAdaptorWithService(t)
+	return a
+}
+
+func newReplayFaultBlockedAdaptorWithService(t *testing.T) (*Adaptor, *service.Service) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "replay-fault.json")
 	fault, err := json.Marshal(replayfault.Fault{
@@ -34,7 +39,7 @@ func newReplayFaultBlockedAdaptor(t *testing.T) *Adaptor {
 		LedgerService: svc,
 		Identity:      identity,
 		Validators:    []consensus.NodeID{identity.NodeID},
-	})
+	}), svc
 }
 
 func TestAdaptorReplayFaultBlocksAllValidatorDuties(t *testing.T) {
@@ -49,8 +54,7 @@ func TestAdaptorReplayFaultBlocksAllValidatorDuties(t *testing.T) {
 }
 
 func TestAdaptorTrustedQuorumAuthenticatesReplayFault(t *testing.T) {
-	a := newReplayFaultBlockedAdaptor(t)
-	svc := a.ledgerService
+	a, svc := newReplayFaultBlockedAdaptorWithService(t)
 	fault := svc.ReplayFaultStatus().Fault
 	tip := svc.GetValidatedLedger()
 	require.NotNil(t, tip)

@@ -11,7 +11,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
-	"github.com/LeJamon/go-xrpl/internal/txq"
 	"github.com/LeJamon/go-xrpl/storage/relationaldb"
 	sqlitedb "github.com/LeJamon/go-xrpl/storage/relationaldb/sqlite"
 	"github.com/LeJamon/go-xrpl/version"
@@ -19,57 +18,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newTestLedgerService(t *testing.T) *service.Service {
-	t.Helper()
-	cfg := service.Config{
-		Standalone:    true, // standalone for tests that expect seq 2
-		GenesisConfig: genesis.DefaultConfig(),
-	}
-	svc, err := service.New(cfg)
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
-	return svc
+func newTestAdaptor(t *testing.T) *Adaptor {
+	a, _ := newTestAdaptorWithService(t)
+	return a
 }
 
-func newTestAdaptor(t *testing.T) *Adaptor {
+func newTestAdaptorWithService(t *testing.T, opts ...func(*service.Config)) (*Adaptor, *service.Service) {
 	t.Helper()
-	svc := newTestLedgerService(t)
-
-	// Create a validator identity from a known test seed
-	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
+	svc := newTestService(t, opts...)
+	identity, err := NewValidatorIdentity(testValidatorSeed)
 	require.NoError(t, err)
 	require.NotNil(t, identity)
-
-	validators := []consensus.NodeID{identity.NodeID}
-
-	return New(Config{
-		LedgerService: svc,
-		Identity:      identity,
-		Validators:    validators,
-	})
-}
-
-func newTestAdaptorWithFeeEscalation(t *testing.T) *Adaptor {
-	t.Helper()
-	queueCfg := txq.StandaloneConfig()
-	queueCfg.MinimumTxnInLedgerStandalone = 1
-	queueCfg.TargetTxnInLedger = 1
-	svc, err := service.New(service.Config{
-		Standalone:    true,
-		GenesisConfig: genesis.DefaultConfig(),
-		TxQ:           &queueCfg,
-	})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
-	t.Cleanup(svc.Stop)
-
-	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
-	require.NoError(t, err)
 	return New(Config{
 		LedgerService: svc,
 		Identity:      identity,
 		Validators:    []consensus.NodeID{identity.NodeID},
-	})
+	}), svc
 }
 
 func TestAdaptorCreation(t *testing.T) {
@@ -170,7 +134,7 @@ func TestAdaptor_CookieIsAlwaysNonZero(t *testing.T) {
 }
 
 func TestAdaptorNonValidator(t *testing.T) {
-	svc := newTestLedgerService(t)
+	svc := newTestService(t)
 	a := New(Config{
 		LedgerService: svc,
 		Identity:      nil, // no validator identity
@@ -322,7 +286,7 @@ func TestAdaptorQuorumUnavailableValidatorList(t *testing.T) {
 // observe the new set as a unit. Mirrors the writable surface of
 // rippled's ValidatorList::updateTrusted (ValidatorList.cpp:2061-2087).
 func TestSetTrustedValidators_AtomicSwap(t *testing.T) {
-	svc := newTestLedgerService(t)
+	svc := newTestService(t)
 	initial := []consensus.NodeID{{0x01}, {0x02}, {0x03}}
 	a := New(Config{
 		LedgerService: svc,
@@ -467,7 +431,7 @@ func TestValidationSignVerify(t *testing.T) {
 }
 
 func TestLedgerWrapper(t *testing.T) {
-	svc := newTestLedgerService(t)
+	svc := newTestService(t)
 
 	l := svc.GetClosedLedger()
 	require.NotNil(t, l)
@@ -492,7 +456,7 @@ func TestLedgerWrapperTxSetID(t *testing.T) {
 }
 
 func TestAdaptorNetworkNoopDefault(t *testing.T) {
-	svc := newTestLedgerService(t)
+	svc := newTestService(t)
 	a := New(Config{
 		LedgerService: svc,
 	})
@@ -514,12 +478,11 @@ func TestAdaptorNetworkNoopDefault(t *testing.T) {
 // validatedLedger pointer iff the local ledger at that seq matches
 // the quorum-validated hash.
 func TestAdaptor_OnLedgerFullyValidated_FlipsValidatedLedger(t *testing.T) {
-	a := newTestAdaptor(t)
+	a, svc := newTestAdaptorWithService(t)
 
 	// Drive a closed ledger so we have something in history beyond
 	// genesis. AcceptLedger advances closed and (in standalone mode)
 	// validated to the same ledger.
-	svc := a.realService()
 	closedSeq, err := svc.AcceptLedger(context.TODO())
 	require.NoError(t, err)
 	closed := svc.GetClosedLedger()
@@ -550,8 +513,7 @@ func TestAdaptor_OnLedgerFullyValidated_FlipsValidatedLedger(t *testing.T) {
 // rippled's checkAccept which works off the ledger pointer (hash +
 // seq), not seq alone.
 func TestAdaptor_OnLedgerFullyValidated_HashMismatchIsNoop(t *testing.T) {
-	a := newTestAdaptor(t)
-	svc := a.realService()
+	a, svc := newTestAdaptorWithService(t)
 
 	// Get to seq=2 via standalone close; capture the existing
 	// validated state so we can prove it didn't move.
@@ -659,8 +621,7 @@ func TestCompletionRecheckUsesFreshValidationSnapshot(t *testing.T) {
 // returned ledger's hash as a chain anchor (the replay-delta
 // verifier in particular) would receive 0x000...
 func TestGetParentLedgerForReplay_RejectsOpenLedger(t *testing.T) {
-	a := newTestAdaptor(t)
-	svc := a.realService()
+	a, svc := newTestAdaptorWithService(t)
 
 	// LCL is at the genesis seq after Start. Accept once so closedLedger
 	// is at seq 2 and openLedger advances to seq 3.
@@ -1094,7 +1055,7 @@ func TestAdaptorBuildLedgerPropagatesCancellation(t *testing.T) {
 }
 
 func TestOnLedgerSwitchedMovesCanonicalFrontierBeforeBuild(t *testing.T) {
-	a := newTestAdaptor(t)
+	a, svc := newTestAdaptorWithService(t)
 	txSet, err := a.BuildTxSet(nil)
 	require.NoError(t, err)
 	preferred, err := a.GetLastClosedLedger()
@@ -1114,7 +1075,7 @@ func TestOnLedgerSwitchedMovesCanonicalFrontierBeforeBuild(t *testing.T) {
 
 	a.OnLedgerSwitched(preferred)
 	assert.Equal(t, preferred.ID(), consensus.LedgerID(a.ledgerService.GetClosedLedger().Hash()))
-	assert.Equal(t, preferred.Seq()+1, a.realService().GetCurrentLedgerIndex())
+	assert.Equal(t, preferred.Seq()+1, svc.GetCurrentLedgerIndex())
 	built, err := a.BuildLedger(context.Background(), preferred, txSet, closeTime.Add(4*time.Second), true, nil)
 	require.NoError(t, err)
 	assert.Equal(t, preferred.Seq()+1, built.Seq())
@@ -1134,8 +1095,7 @@ func TestOnPreferredLedgerSwitchedDoesNotRepublishCanonicalFrontier(t *testing.T
 }
 
 func TestPreparedPreferredSwitchRetainsPrepublicationHistoryFloor(t *testing.T) {
-	svc := newTestLedgerService(t)
-	t.Cleanup(svc.Stop)
+	svc := newTestService(t)
 	a, _ := newRecordingAdaptor(t, svc)
 	closed := svc.GetClosedLedger()
 	require.NotNil(t, closed)
@@ -1253,7 +1213,7 @@ func TestAdaptorGetValidatorSigningKey(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, [33]byte{}, key)
 
-	svc := newTestLedgerService(t)
+	svc := newTestService(t)
 	noKey := New(Config{LedgerService: svc})
 	_, err = noKey.GetValidatorSigningKey()
 	assert.ErrorIs(t, err, errNoValidatorKey)
@@ -1333,10 +1293,10 @@ func TestAdaptorStateAccounting(t *testing.T) {
 }
 
 func TestAdaptorOnPhaseChange(t *testing.T) {
-	a := newTestAdaptor(t)
+	a, svc := newTestAdaptorWithService(t)
 
 	// broadcastStatus reads the closed ledger.
-	_, err := a.realService().AcceptLedger(context.TODO())
+	_, err := svc.AcceptLedger(context.TODO())
 	require.NoError(t, err)
 
 	assert.NotPanics(t, func() {
@@ -1393,7 +1353,7 @@ func (r *relaySlotRecorder) UpdateRelaySlot(validatorKey []byte, originPeer uint
 
 func TestAdaptorUpdateRelaySlot(t *testing.T) {
 	rec := &relaySlotRecorder{}
-	a := New(Config{LedgerService: newTestLedgerService(t), Sender: rec})
+	a := New(Config{LedgerService: newTestService(t), Sender: rec})
 	a.UpdateRelaySlot([]byte{0x02, 0x01, 0x02, 0x03}, 7, []uint64{1, 2, 3})
 	require.Len(t, rec.calls, 1)
 	assert.Equal(t, []byte{0x02, 0x01, 0x02, 0x03}, rec.calls[0].validatorKey)

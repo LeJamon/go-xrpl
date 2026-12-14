@@ -34,12 +34,12 @@ func TestValidationSuppressionKey_UsesValidationPrefix(t *testing.T) {
 
 // A validation whose bytes are a proposal's key preimage must not suppress that proposal.
 func TestValidationSuppressionKey_CannotShadowProposal(t *testing.T) {
-	svc := newTestLedgerService(t)
+	svc := newTestService(t)
 	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
 	require.NoError(t, err)
 	a := New(Config{LedgerService: svc, Identity: identity, Validators: []consensus.NodeID{identity.NodeID}})
 	engine := &proposalCountingEngine{}
-	router := newTestRouter(engine, a, make(chan *peermanagement.InboundMessage, 1))
+	router := newTestRouter(engine, a, make(chan *peermanagement.InboundMessage, 1), withService(svc))
 	router.messageSeen = newMessageSuppression(time.Minute, 1024)
 
 	ps := &message.ProposeSet{

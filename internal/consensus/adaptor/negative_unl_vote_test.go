@@ -339,7 +339,7 @@ func makeRawMasterKey(tag byte) [33]byte {
 // path execute without the no-voter / no-master short-circuit.
 func newTestAdaptorWithMasters(t *testing.T) *Adaptor {
 	t.Helper()
-	svc := newTestLedgerService(t)
+	svc := newTestService(t)
 	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
 	require.NoError(t, err)
 	return New(Config{

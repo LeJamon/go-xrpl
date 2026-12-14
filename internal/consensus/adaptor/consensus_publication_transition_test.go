@@ -30,8 +30,8 @@ func TestProductionAdaptorRetainsQuorumConflictDuringTrustTransition(t *testing.
 
 func testProductionAdaptorRetainsQuorumConflict(t *testing.T, depth int) {
 	t.Helper()
-	a := newTestAdaptor(t)
-	t.Cleanup(a.realService().Stop)
+	a, svc := newTestAdaptorWithService(t)
+	t.Cleanup(svc.Stop)
 	a.events.ledgerRequested = func(consensus.LedgerID) error { return nil }
 	net := &fakeNetwork{}
 	a.sender = net

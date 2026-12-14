@@ -26,7 +26,7 @@ func statusEvents(net *fakeNetwork) []message.NodeEvent {
 // running rounds, so no phase-driven status would go out).
 func TestStatusChange_WrongLedgerSubstitutesLostSync(t *testing.T) {
 	net := &fakeNetwork{}
-	svc := newTestLedgerService(t)
+	svc := newTestService(t)
 	a := New(Config{LedgerService: svc, Sender: net})
 
 	_, err := svc.AcceptLedger(context.TODO())
@@ -71,7 +71,7 @@ func TestStatusChange_WrongLedgerDemotionPolicy(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			svc := newTestLedgerService(t)
+			svc := newTestService(t)
 			a := New(Config{LedgerService: svc, Sender: &fakeNetwork{}})
 			a.SetOperatingMode(tt.initial)
 
@@ -83,7 +83,7 @@ func TestStatusChange_WrongLedgerDemotionPolicy(t *testing.T) {
 }
 
 func TestStatusChange_WrongLedgerBlocksStaleOperatingModePromotion(t *testing.T) {
-	svc := newTestLedgerService(t)
+	svc := newTestService(t)
 	a := New(Config{LedgerService: svc, Sender: &fakeNetwork{}})
 	a.SetOperatingMode(consensus.OpModeFull)
 	a.OnModeChange(consensus.ModeProposing, consensus.ModeWrongLedger)
@@ -105,7 +105,7 @@ func TestStatusChange_WrongLedgerBlocksStaleOperatingModePromotion(t *testing.T)
 }
 
 func TestStatusChange_WrongLedgerDoesNotOverwriteConcurrentDisconnect(t *testing.T) {
-	svc := newTestLedgerService(t)
+	svc := newTestService(t)
 	a := New(Config{LedgerService: svc, Sender: &fakeNetwork{}})
 	a.SetOperatingMode(consensus.OpModeFull)
 
@@ -142,7 +142,7 @@ func TestStatusChange_WrongLedgerDoesNotOverwriteConcurrentDisconnect(t *testing
 // fields.
 func TestStatusChange_OnLedgerSwitchedPayload(t *testing.T) {
 	net := &fakeNetwork{}
-	svc := newTestLedgerService(t)
+	svc := newTestService(t)
 	a := New(Config{LedgerService: svc, Sender: net})
 
 	l := stubLedger{id: consensus.LedgerID{0xAA}, seq: 42, parentID: consensus.LedgerID{0xBB}}

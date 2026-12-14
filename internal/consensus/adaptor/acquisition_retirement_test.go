@@ -149,10 +149,9 @@ func issue2072AwaitWorkResult(t *testing.T, work *acquisitionWorkLane) acquisiti
 
 func issue2072NewRouter(t *testing.T, base shamap.Family, memoryLimit uint64) (*Router, *Adaptor, *service.Service, *acquisitionWorkLane, func()) {
 	t.Helper()
-	svc := newTestLedgerService(t)
-	t.Cleanup(svc.Stop)
+	svc := newTestService(t)
 	a, _ := newRecordingAdaptor(t, svc)
-	r := newTestRouter(nil, a, nil, withAcquisitionFamily(base), withAcquisitionMemory(shamap.NewAcquisitionBudget(memoryLimit)))
+	r := newTestRouter(nil, a, nil, withAcquisitionFamily(base), withAcquisitionMemory(shamap.NewAcquisitionBudget(memoryLimit)), withService(svc))
 	work, stop := r.catchupReplay.startAcquisitionWork(t.Context())
 	return r, a, svc, work, stop
 }

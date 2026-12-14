@@ -582,6 +582,7 @@ func NewFromConfig(
 		inboundClock:         inbound.SystemClock,
 		inboundSweepInterval: appCfg.ResolvedSweepInterval(),
 	}, routerDeps{
+		ledgers:               ledgerSvc,
 		consensusControlInbox: overlay.ConsensusControlMessages(),
 		serviceInbox:          overlay.Messages(),
 		txInbox:               overlay.TxMessages(),
@@ -600,6 +601,7 @@ func NewFromConfig(
 		validatorList:          vlAgg,
 		serveMemory:            res.ServeMemory,
 		catchupDeps: catchupDeps{
+			ledgers:      ledgerSvc,
 			peerSessions: overlay,
 			floor:        res.Floor,
 			history: &historyPolicy{

@@ -16,8 +16,8 @@ import (
 )
 
 func TestBroadcastValidationRejectsAuthenticatedConflictBeforeIssuingSequence(t *testing.T) {
-	a := newTestAdaptor(t)
-	t.Cleanup(a.realService().Stop)
+	a, svc := newTestAdaptorWithService(t)
+	t.Cleanup(svc.Stop)
 	net := &fakeNetwork{}
 	a.sender = net
 	tracker := rcl.NewValidationTracker(2)
@@ -90,8 +90,8 @@ func (a *blockedBuildAdaptor) releaseBuild() {
 }
 
 func TestProductionAdaptorAcceptanceKeepsTimerResponsiveDuringBlockedBuild(t *testing.T) {
-	base := newTestAdaptor(t)
-	t.Cleanup(base.realService().Stop)
+	base, svc := newTestAdaptorWithService(t)
+	t.Cleanup(svc.Stop)
 	net := &fakeNetwork{}
 	emitted := make(chan struct{})
 	var emittedOnce sync.Once
@@ -196,13 +196,13 @@ func TestProductionAdaptorAcceptanceKeepsTimerResponsiveDuringBlockedBuild(t *te
 }
 
 func TestProductionAdaptorRejectsStaleBuildAndRecoversHeldCanonicalLedger(t *testing.T) {
-	base := newTestAdaptor(t)
+	base, svc := newTestAdaptorWithService(t)
 	var requests atomic.Int32
 	base.events.ledgerRequested = func(consensus.LedgerID) error {
 		requests.Add(1)
 		return nil
 	}
-	t.Cleanup(base.realService().Stop)
+	t.Cleanup(svc.Stop)
 	secondIdentity, err := NewValidatorIdentity("sn3nxiW7v8KXzPzAqzyHXbSSKNuN9")
 	require.NoError(t, err)
 	base.SetTrustedValidators(
@@ -224,7 +224,7 @@ func TestProductionAdaptorRejectsStaleBuildAndRecoversHeldCanonicalLedger(t *tes
 	txMap, err := canonical.TxMapSnapshot()
 	require.NoError(t, err)
 	header := canonical.Header()
-	require.NoError(t, base.realService().StoreLedgerWithState(t.Context(), &header, stateMap, txMap))
+	require.NoError(t, svc.StoreLedgerWithState(t.Context(), &header, stateMap, txMap))
 	_, held := base.ledgerService.GetCachedLedgerByHash(canonical.Hash())
 	require.True(t, held, "canonical recovery ledger was not held locally")
 	require.Equal(t, parent.Hash(), base.ledgerService.GetClosedLedger().Hash())
@@ -274,7 +274,7 @@ func TestProductionAdaptorRejectsStaleBuildAndRecoversHeldCanonicalLedger(t *tes
 	case <-time.After(progressTimeout):
 		t.Fatal("production acceptance did not enter the blocked build")
 	}
-	base.realService().PromoteStoredValidatedLedgerAt(canonical.Sequence(), canonical.Hash(), canonical.CloseTime())
+	svc.PromoteStoredValidatedLedgerAt(canonical.Sequence(), canonical.Hash(), canonical.CloseTime())
 	require.Equal(t, canonical.Hash(), base.ledgerService.GetValidatedLedger().Hash())
 
 	// A recovery request made while the production build is still running must

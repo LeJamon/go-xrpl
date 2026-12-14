@@ -281,6 +281,8 @@ type routerNetworkConfig struct {
 }
 
 type routerDeps struct {
+	ledgers routerLedgers
+
 	consensusControlInbox <-chan *peermanagement.InboundMessage
 	serviceInbox          <-chan *peermanagement.InboundMessage
 	txInbox               <-chan *peermanagement.InboundMessage
@@ -357,6 +359,7 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 		serve:                  network.serve,
 		serveMemory:            deps.serveMemory,
 		serveReplyBytes:        ledgerServeReplyBytes,
+		ledgers:                deps.ledgers,
 		inbox:                  inbox,
 		consensusControlInbox:  deps.consensusControlInbox,
 		serviceInbox:           deps.serviceInbox,
@@ -402,7 +405,6 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 		r.manifestUntrustedLimit = max(*deps.manifestUntrustedLimit, 0)
 	}
 	if adaptor != nil {
-		r.ledgers = adaptor.ledgerService
 		if _, ok := engine.(consensus.VerifiedValidationProcessor); ok {
 			r.validationWork = newValidationWorkLane(
 				adaptor.VerifyValidation,

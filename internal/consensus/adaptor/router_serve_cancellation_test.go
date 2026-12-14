@@ -96,6 +96,7 @@ func (f *routerServeFetchGate) armFetch() {
 
 type routerServeFixture struct {
 	router     *Router
+	svc        *ledgerservice.Service
 	net        *fakeNetwork
 	family     *routerServeFetchGate
 	ledgerHash [32]byte
@@ -212,6 +213,7 @@ func newRouterServeFixture(t *testing.T, noncancellable bool) routerServeFixture
 		withInbox(make(chan *peermanagement.InboundMessage, 32)))
 	return routerServeFixture{
 		router:     f.router,
+		svc:        svc,
 		net:        f.net,
 		family:     family,
 		ledgerHash: closed.Hash(),
