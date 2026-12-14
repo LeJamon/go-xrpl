@@ -125,7 +125,7 @@ func TestLegacyReplayFaultStartupMissingStateAndAgedAuthentication(t *testing.T)
 		SignTime: now, SeenTime: now, Full: true,
 	}))
 	for range 10 {
-		r.handleMessage(statusChangeWithParent(t, 7, pivotSeq, pivotHash, [32]byte{0xa0}))
+		r.handleMessage(statusChangeMessageWithParent(t, 7, pivotSeq, pivotHash, [32]byte{0xa0}, true))
 		a.OnLedgerFullyValidated(consensus.LedgerID(pivotHash), pivotSeq)
 	}
 	require.Zero(t, r.catchupReplay.replay.generation)

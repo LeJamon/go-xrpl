@@ -42,7 +42,8 @@ They do read and write the node store and, for replay, execute transactions.
 | Component | Where | Owns |
 |-----------|-------|------|
 | Router | `router.go`, `router_dispatch.go` | Reads the overlay's inbound lanes, dispatches peer frames, and drives the coordinator from its run loop and a 100 ms tick; the coordinator owns the catch-up state. |
-| Catch-up replay coordinator | `catchup_replay_coordinator.go`, `router_catchup.go` | Routes peer events and worker results, selects a catch-up path and coordinates shutdown. |
+| Catch-up replay coordinator | `catchup_replay_coordinator.go`, `router_catchup.go` | Captures state, executes the selected action, routes events and coordinates shutdown. |
+| Catch-up planner | `catchup_planner.go` | Chooses the next action from a snapshot of the target, replay phase, local ledger, peer evidence and capacity. |
 | Acquisition registry | `acquisition_registry.go` | Tracks ownership across full-state and transaction-only fetches, replay deltas, and verified work awaiting publication. |
 | Acquisition admission | `acquisition_admission.go`, `router_acquisition_peer.go`, `router_replay_memory.go` | Checks the online floor, peer availability, capacity, cooldowns and memory budget before starting work. |
 | Network view | `network_view.go` | Peer ledger tips, the sequence-to-hash ancestry and the catch-up target. |
@@ -91,20 +92,30 @@ The 100 ms tick also re-arms catch-up toward the current target.
 
 ### Which path is used when
 
-To move toward a target, `armCatchupTowardTargetWithPeer` tries the following in
-order and stops at the first that applies:
+The coordinator retries a deferred pivot and services pending consensus work
+before following the moving network target. An exact consensus request can
+use the reserved slot even when only the hash is known.
+
+`planCatchup` takes a value snapshot and returns one action. The coordinator
+performs the work. If an attempt declines, the coordinator records the outcome
+in the snapshot and asks for the next action in the same turn.
+
+For the network target, the planner uses the following priority order.
 
 1. Start header discovery when the parent chain from the target back to the
    local anchor still has to be established.
 2. Continue a frozen-pivot recovery that is already running.
-3. If the target is at most `maxForwardDeltaGap` (128) ledgers ahead, the anchor
+3. At or behind the local base, acquire only a missing quorum target. Once
+   startup is complete, leave a peer tip just one ledger ahead to consensus.
+4. If the target is at most `maxForwardDeltaGap` (128) ledgers ahead, the anchor
    is known to reach it, and no peer offers the replay-delta protocol for the
    next ledger, arm the standard replay pipeline.
-4. For a target taken from peer status, or while the local ledger is
-   provisional, acquire the next ledger linked to the local closed ledger.
-5. Acquire the next ledger on the authenticated path from the recovery anchor,
-   using its parent.
-6. Otherwise begin frozen-pivot recovery: fetch the target's full state.
+5. Stop if the speculative slots are full. For peer tips and provisional
+   startup, acquire the next ledger if it links to the local closed ledger.
+6. Follow the recovery anchor to the next missing ledger. A nearby peer tip
+   with pending status evidence can wait up to two seconds for missing links.
+   Provisional startup checks the recovery anchor first, then waits for links.
+7. Otherwise fetch a full-state pivot.
 
 For a single ledger, `acquisitionAdmission.startWithParentLocked` selects the
 acquisition path.
@@ -152,8 +163,8 @@ Fallbacks go from cheap to expensive:
 - Slow work — SHAMap walks, persistence, replay preparation, final adoption —
   runs on dedicated bounded lanes, so the router loop keeps serving consensus
   traffic during a long sync.
-- The strategy has many branches. The order above is encoded as sequential
-  checks in one function rather than as a table.
+- The planner has no access to the clock, locks, storage or peers. Table tests
+  exercise the decision order. Router tests cover requests, retries and handoff.
 
 ### Catch-up sync phase
 

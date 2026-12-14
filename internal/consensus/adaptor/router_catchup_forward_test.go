@@ -8,262 +8,119 @@ import (
 	"github.com/LeJamon/go-xrpl/crypto/sha512half"
 	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/consensus/rcl"
-	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/inbound"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement"
 	"github.com/LeJamon/go-xrpl/internal/peermanagement/message"
 	"github.com/LeJamon/go-xrpl/protocol"
-	"github.com/LeJamon/go-xrpl/shamap/backend"
-	"github.com/LeJamon/go-xrpl/storage/kvstore/memorydb"
-	"github.com/LeJamon/go-xrpl/storage/nodestore"
-	sqlitedb "github.com/LeJamon/go-xrpl/storage/relationaldb/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func makeProvisionalWarmRouter(t *testing.T, opts ...fixtureOption) (*Router, *recordingSender, *service.Service) {
 	t.Helper()
-	ctx := context.Background()
-	db, err := nodestore.NewKVDatabase(memorydb.New(), nodestore.DatabaseConfig{
-		PositiveCache: nodestore.CacheConfig{
-			Enabled:    true,
-			MaxEntries: 10_000,
-			TTL:        time.Hour,
-		},
-	})
-	require.NoError(t, err)
-	rm, err := sqlitedb.NewRepositoryManager(ctx, t.TempDir(), sqlitedb.Settings{})
-	require.NoError(t, err)
-
-	writer, err := service.New(service.Config{
-		Standalone:    true,
-		GenesisConfig: genesis.DefaultConfig(),
-		NodeStore:     db,
-		SHAMapFamily:  backend.New(db),
-		RelationalDB:  rm,
-	})
-	require.NoError(t, err)
-	require.NoError(t, writer.Start())
-	_, err = writer.AcceptLedger(ctx)
-	require.NoError(t, err)
-	writer.FlushPersists()
-	writer.Stop()
-
-	svc, err := service.New(service.Config{
-		Standalone:    false,
-		GenesisConfig: genesis.DefaultConfig(),
-		NodeStore:     db,
-		SHAMapFamily:  backend.New(db),
-		RelationalDB:  rm,
-		FastLoad:      true,
-	})
-	require.NoError(t, err)
-	require.NoError(t, svc.Start())
-	t.Cleanup(func() {
-		svc.Stop()
-		require.NoError(t, rm.Close())
-		require.NoError(t, db.Close())
-	})
+	db, rm := newHistoryRepairStores(t)
+	writeLedgerHistory(t, db, rm, 2).Stop()
+	svc := restartFastLoad(t, db, rm)
 	require.False(t, svc.NeedsInitialSync())
-	require.True(t, svc.IsFastLoadProvisional())
 	a, sender := newRecordingAdaptor(t, svc)
 	return newTestRouter(nil, a, make(chan *peermanagement.InboundMessage, 1), opts...), sender, svc
 }
 
-func statusChangeWithParent(
-	t *testing.T,
-	peerID peermanagement.PeerID,
-	seq uint32,
-	hash, parentHash [32]byte,
-) *peermanagement.InboundMessage {
-	t.Helper()
-	encoded, err := message.Encode(&message.StatusChange{
-		NewEvent:           message.NodeEventClosingLedger,
-		LedgerSeq:          seq,
-		LedgerHash:         hash[:],
-		LedgerHashPrevious: parentHash[:],
-	})
-	require.NoError(t, err)
-	return &peermanagement.InboundMessage{
-		PeerID:  peerID,
-		Type:    message.TypeStatusChange,
-		Payload: encoded,
-	}
-}
-
-// Issue #1161 keep-up: catch-up walks forward one ledger at a time via
-// replay-delta against the held parent when behind on the same branch, and
-// jump-adopts the far tip only when no clean, nearby forward step exists. A
-// provisional fast-loaded ledger follows the same rules without being replaced.
 func TestRouter_ForwardDeltaStep(t *testing.T) {
-	nextHash := [32]byte{0xB1}
-	tipHash := [32]byte{0xF0}
-	sameBranchChild := func(c *catchupReplayCoordinator, closed uint32, closedHash [32]byte) {
-		c.recordSeqHash(closed+1, nextHash, closedHash, true)
-	}
-	forkedChild := func(c *catchupReplayCoordinator, closed uint32, _ [32]byte) {
-		c.recordSeqHash(closed+1, nextHash, [32]byte{0xDE}, true)
-	}
-	tests := []struct {
-		name        string
-		provisional bool
-		record      func(c *catchupReplayCoordinator, closed uint32, closedHash [32]byte)
-		tipAhead    uint32
-		wantReplay  bool
-		wantLegacy  bool
-	}{
-		{name: "same branch replays next", record: sameBranchChild, tipAhead: 5, wantReplay: true},
-		{
-			name: "closed sequence hash proves same branch",
-			record: func(c *catchupReplayCoordinator, closed uint32, closedHash [32]byte) {
-				c.recordSeqHash(closed, closedHash, [32]byte{}, false)
-				c.recordSeqHash(closed+1, nextHash, [32]byte{}, false)
-			},
-			tipAhead:   3,
-			wantReplay: true,
-		},
-		{name: "fork jump-adopts tip", record: forkedChild, tipAhead: 5, wantLegacy: true},
-		{name: "unknown next jump-adopts tip", tipAhead: 5, wantLegacy: true},
-		{name: "far gap jump-adopts tip", record: sameBranchChild, tipAhead: maxForwardDeltaGap + 10, wantLegacy: true},
-		{name: "caught up leaves next ledger to consensus", tipAhead: 1},
-		{name: "provisional recent branch replays next", provisional: true, record: sameBranchChild, tipAhead: 2, wantReplay: true},
-		{name: "provisional far gap jump-adopts tip", provisional: true, record: sameBranchChild, tipAhead: maxForwardDeltaGap + 1, wantLegacy: true},
-		{name: "provisional recent fork jump-adopts tip", provisional: true, record: forkedChild, tipAhead: 3, wantLegacy: true},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			var (
-				r   *Router
-				rs  *recordingSender
-				svc *service.Service
-			)
-			if tc.provisional {
-				r, rs, svc = makeProvisionalWarmRouter(t)
+	for _, provisional := range []bool{false, true} {
+		name := "closed"
+		if provisional {
+			name = "provisional"
+		}
+		t.Run(name, func(t *testing.T) {
+			var r *Router
+			var sender *recordingSender
+			var svc *service.Service
+			if provisional {
+				r, sender, svc = makeProvisionalWarmRouter(t)
 				require.Equal(t, consensus.OpModeDisconnected, r.adaptor.GetOperatingMode())
 			} else {
-				r, _, rs, svc = makeRouter(t)
+				r, _, sender, svc = makeRouter(t)
 			}
 			closed := svc.GetClosedLedger()
-			require.NotNil(t, closed)
-			if tc.record != nil {
-				tc.record(r.catchupReplay, closed.Sequence(), closed.Hash())
-			}
-			tipSeq := closed.Sequence() + tc.tipAhead
-			trackCatchupPeer(r, 7, tipSeq, tipHash)
-			r.catchupReplay.recordCatchupTarget(tipSeq, tipHash, 7)
-
-			r.catchupReplay.armCatchupTowardTarget()
-
-			replays, legacy := rs.replayCalls(), rs.legacyCalls()
-			switch {
-			case tc.wantReplay:
-				require.Len(t, replays, 1, "a clean forward step must replay-delta closed+1")
-				assert.Equal(t, nextHash, replays[0].hash)
-				assert.Empty(t, legacy, "must not jump-adopt the tip when a clean forward step exists")
-				assert.True(t, r.catchupReplay.registry.deltas.Has(nextHash))
-			case tc.wantLegacy:
-				assert.Empty(t, replays)
-				require.Len(t, legacy, 1)
-				assert.Equal(t, tipHash, legacy[0].hash)
-				assert.Equal(t, tipSeq, legacy[0].seq)
-			default:
-				assert.Empty(t, replays)
-				assert.Empty(t, legacy)
-				assert.Zero(t, r.catchupReplay.catchupInFlight())
-			}
-			if tc.provisional {
-				assert.Equal(t, closed.Hash(), svc.GetClosedLedger().Hash())
-				assert.True(t, svc.IsFastLoadProvisional())
-			}
+			child, tip := [32]byte{0xB1}, [32]byte{0xF0}
+			c := r.catchupReplay
+			c.recordSeqHash(closed.Sequence()+1, child, closed.Hash(), true)
+			recordPreferredPeerCatchupTarget(r, 7, closed.Sequence()+5, tip)
+			c.armCatchupTowardTarget()
+			require.True(t, c.registry.deltas.Has(child))
+			c.armCatchupTowardTarget()
+			require.Len(t, sender.replayCalls(), 1)
+			assert.Equal(t, child, sender.replayCalls()[0].hash)
+			assert.Empty(t, sender.legacyCalls())
+			assert.Equal(t, 1, c.catchupInFlight())
+			assert.Equal(t, closed.Hash(), svc.GetClosedLedger().Hash())
+			assert.Equal(t, provisional, svc.IsFastLoadProvisional())
 		})
 	}
 }
 
-func TestRouter_ProvisionalWarmStartAllowsOnlyOneFullStateAcquisition(t *testing.T) {
+func TestRouter_ProvisionalWarmStartAcquisitionLimits(t *testing.T) {
 	r, sender, svc := makeProvisionalWarmRouter(t)
 	closed := svc.GetClosedLedgerIndex()
-	targetSeq := closed + maxForwardDeltaGap + 1
-	trackCatchupPeer(r, 7, targetSeq+1)
-
-	firstHash := [32]byte{0xF1}
-	secondHash := [32]byte{0xF2}
-	require.True(t, r.catchupReplay.startLedgerAcquisition(targetSeq, firstHash, 7))
-	assert.False(t, r.catchupReplay.startLedgerAcquisition(targetSeq+1, secondHash, 7))
-
-	assert.NotNil(t, r.catchupReplay.registry.Find(firstHash))
-	assert.Nil(t, r.catchupReplay.registry.Find(secondHash))
+	target := closed + maxForwardDeltaGap + 1
+	trackCatchupPeer(r, 7, target+1)
+	full, second, child := [32]byte{0xF1}, [32]byte{0xF2}, [32]byte{0xB1}
+	c := r.catchupReplay
+	require.True(t, c.startLedgerAcquisition(target, full, 7))
+	require.False(t, c.startLedgerAcquisition(target+1, second, 7))
+	require.True(t, c.startLedgerAcquisition(closed+1, child, 7))
+	assert.NotNil(t, c.registry.Find(full))
+	assert.Nil(t, c.registry.Find(second))
+	assert.True(t, c.registry.isAcquiring(child))
 	require.Len(t, sender.legacyCalls(), 1)
-	assert.Equal(t, firstHash, sender.legacyCalls()[0].hash)
-}
-
-func TestRouter_ProvisionalWarmStartStillAllowsTransactionOnlyReplay(t *testing.T) {
-	r, sender, svc := makeProvisionalWarmRouter(t)
-	closed := svc.GetClosedLedger()
-	require.NotNil(t, closed)
-	trackCatchupPeer(r, 7, closed.Sequence()+maxForwardDeltaGap+1)
-
-	fullHash := [32]byte{0xF1}
-	require.True(t, r.catchupReplay.startLedgerAcquisition(closed.Sequence()+maxForwardDeltaGap+1, fullHash, 7))
-
-	nextHash := [32]byte{0xB1}
-	require.True(t, r.catchupReplay.startLedgerAcquisition(closed.Sequence()+1, nextHash, 7))
-
-	assert.NotNil(t, r.catchupReplay.registry.Find(fullHash))
-	assert.True(t, r.catchupReplay.registry.isAcquiring(nextHash))
-	require.Len(t, sender.legacyCalls(), 1)
+	assert.Equal(t, full, sender.legacyCalls()[0].hash)
 	require.Len(t, sender.replayCalls(), 1)
-	assert.Equal(t, nextHash, sender.replayCalls()[0].hash)
+	assert.Equal(t, child, sender.replayCalls()[0].hash)
 }
 
-func TestRouter_ProvisionalWarmStartEventOrderPreservesForwardReplay(t *testing.T) {
-	for _, validationFirst := range []bool{true, false} {
-		name := "status_before_validation"
-		if validationFirst {
-			name = "validation_before_status"
-		}
-		t.Run(name, func(t *testing.T) {
+func TestRouter_ProvisionalWarmStartEventOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		gap             uint32
+		validationFirst bool
+	}{
+		{"linked/status first", 2, false},
+		{"linked/validation first", 2, true},
+		{"missing link/status first", 3, false},
+		{"missing link/validation first", 3, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			r, sender, svc := makeProvisionalWarmRouter(t)
-			closed := svc.GetClosedLedger()
-			require.NotNil(t, closed)
-			trusted, err := r.adaptor.GetValidatorKey()
-			require.NoError(t, err)
-
-			peerID := peermanagement.PeerID(7)
-			nextHash := [32]byte{0xB1}
-			tipHash := consensus.LedgerID{0xF0}
-			tipSeq := closed.Sequence() + 2
-			trackCatchupPeer(r, peerID, tipSeq)
-
-			tipValidation := &consensus.Validation{
-				NodeID:    trusted,
-				LedgerSeq: tipSeq,
-				LedgerID:  tipHash,
-			}
-			status := statusChangeWithParent(
-				t,
-				peerID,
-				tipSeq,
-				[32]byte(tipHash),
-				nextHash,
-			)
-
-			if validationFirst {
-				r.catchupReplay.maybeAcquireFromValidation(tipValidation, uint64(peerID))
+			seq := svc.GetClosedLedgerIndex() + tc.gap
+			tip, parent := [32]byte{0xF0}, [32]byte{0xB1}
+			trackCatchupPeer(r, 7, seq)
+			status := statusChangeMessageWithParent(t, 7, seq, tip, parent, true)
+			validation := catchupValidation(t, r, seq, tip)
+			if tc.validationFirst {
+				r.catchupReplay.maybeAcquireFromValidation(validation, 7)
 				assert.Empty(t, sender.replayCalls())
 				assert.Empty(t, sender.legacyCalls())
 				r.handleMessage(status)
 			} else {
 				r.handleMessage(status)
-				assert.Empty(t, sender.legacyCalls())
-				r.catchupReplay.maybeAcquireFromValidation(tipValidation, uint64(peerID))
+				if tc.gap == 2 {
+					assert.Empty(t, sender.legacyCalls())
+				}
+				r.catchupReplay.maybeAcquireFromValidation(validation, 7)
 			}
-
-			replay := sender.replayCalls()
-			require.Len(t, replay, 1)
-			assert.Equal(t, nextHash, replay[0].hash)
-			assert.Empty(t, sender.legacyCalls())
+			if tc.gap == 2 {
+				require.Len(t, sender.replayCalls(), 1)
+				assert.Equal(t, parent, sender.replayCalls()[0].hash)
+				assert.Empty(t, sender.legacyCalls())
+			} else {
+				assert.Empty(t, sender.replayCalls())
+				require.Len(t, sender.legacyCalls(), 1)
+				assert.Equal(t, seq, sender.legacyCalls()[0].seq)
+				assert.Equal(t, tip, sender.legacyCalls()[0].hash)
+			}
 			assert.True(t, svc.IsFastLoadProvisional())
 		})
 	}
@@ -333,85 +190,20 @@ func TestRouter_ConflictingPeerParentsClearSeededPredecessor(t *testing.T) {
 	assert.False(t, seeded)
 }
 
-func TestRouter_ProvisionalWarmStartEventOrderFallsBackWhenLinkageIsIncomplete(t *testing.T) {
-	for _, validationFirst := range []bool{true, false} {
-		name := "status_before_validation"
-		if validationFirst {
-			name = "validation_before_status"
-		}
-		t.Run(name, func(t *testing.T) {
-			r, sender, svc := makeProvisionalWarmRouter(t)
-			closed := svc.GetClosedLedger()
-			require.NotNil(t, closed)
-			trusted, err := r.adaptor.GetValidatorKey()
-			require.NoError(t, err)
-
-			peerID := peermanagement.PeerID(7)
-			tipHash := consensus.LedgerID{0xF0}
-			tipSeq := closed.Sequence() + 3
-			trackCatchupPeer(r, peerID, tipSeq)
-			validation := &consensus.Validation{
-				NodeID:    trusted,
-				LedgerSeq: tipSeq,
-				LedgerID:  tipHash,
-			}
-			status := statusChangeWithParent(
-				t,
-				peerID,
-				tipSeq,
-				[32]byte(tipHash),
-				[32]byte{0xB2},
-			)
-
-			if validationFirst {
-				r.catchupReplay.maybeAcquireFromValidation(validation, uint64(peerID))
-				assert.Empty(t, sender.replayCalls())
-				assert.Empty(t, sender.legacyCalls())
-				r.handleMessage(status)
-			} else {
-				r.handleMessage(status)
-				r.catchupReplay.maybeAcquireFromValidation(validation, uint64(peerID))
-			}
-
-			assert.Empty(t, sender.replayCalls())
-			legacy := sender.legacyCalls()
-			require.Len(t, legacy, 1)
-			assert.Equal(t, tipSeq, legacy[0].seq)
-			assert.Equal(t, [32]byte(tipHash), legacy[0].hash)
-			assert.True(t, svc.IsFastLoadProvisional())
-		})
-	}
-}
-
 func TestRouter_ProvisionalWarmStartMaintenanceFallsBackAfterGrace(t *testing.T) {
 	r, sender, svc := makeProvisionalWarmRouter(t)
 	closed := svc.GetClosedLedger()
 	require.NotNil(t, closed)
-	trusted, err := r.adaptor.GetValidatorKey()
-	require.NoError(t, err)
-
-	peerID := peermanagement.PeerID(7)
-	tipHash := consensus.LedgerID{0xF0}
 	tipSeq := closed.Sequence() + 2
-	trackCatchupPeer(r, peerID, tipSeq)
-	r.catchupReplay.maybeAcquireFromValidation(&consensus.Validation{
-		NodeID:    trusted,
-		LedgerSeq: tipSeq,
-		LedgerID:  tipHash,
-	}, uint64(peerID))
-
+	trackCatchupPeer(r, 7, tipSeq)
+	r.catchupReplay.maybeAcquireFromValidation(catchupValidation(t, r, tipSeq, [32]byte{0xF0}), 7)
 	assert.Empty(t, sender.replayCalls())
 	assert.Empty(t, sender.legacyCalls())
 	firstWait := r.catchupReplay.view.linkageSince()
+	require.False(t, firstWait.IsZero())
 
-	latestHash := consensus.LedgerID{0xF1}
-	latestSeq := tipSeq + 1
-	r.catchupReplay.maybeAcquireFromValidation(&consensus.Validation{
-		NodeID:    trusted,
-		LedgerSeq: latestSeq,
-		LedgerID:  latestHash,
-	}, uint64(peerID))
-
+	latestSeq, latestHash := tipSeq+1, [32]byte{0xF1}
+	r.catchupReplay.maybeAcquireFromValidation(catchupValidation(t, r, latestSeq, latestHash), 7)
 	assert.Equal(t, firstWait, r.catchupReplay.view.linkageSince())
 	r.catchupReplay.view.setLinkageSince(time.Now().Add(-catchupLinkageGracePeriod))
 
@@ -421,7 +213,7 @@ func TestRouter_ProvisionalWarmStartMaintenanceFallsBackAfterGrace(t *testing.T)
 	legacy := sender.legacyCalls()
 	require.Len(t, legacy, 1)
 	assert.Equal(t, latestSeq, legacy[0].seq)
-	assert.Equal(t, [32]byte(latestHash), legacy[0].hash)
+	assert.Equal(t, latestHash, legacy[0].hash)
 }
 
 func TestAdaptor_FastLoadedLedgerIsReplacedBySameHeightQuorum(t *testing.T) {
@@ -504,14 +296,8 @@ func TestRouter_FastLoadedSameHeightQuorumAcquiresUnknownReplacement(t *testing.
 	peerID := peermanagement.PeerID(7)
 	replacementHash := loaded.Hash()
 	replacementHash[0] ^= 0xFF
-	trusted, err := r.adaptor.GetValidatorKey()
-	require.NoError(t, err)
-
-	r.catchupReplay.maybeAcquireFromValidation(&consensus.Validation{
-		NodeID:    trusted,
-		LedgerSeq: loaded.Sequence(),
-		LedgerID:  consensus.LedgerID(replacementHash),
-	}, uint64(peerID))
+	v := catchupValidation(t, r, loaded.Sequence(), replacementHash)
+	r.catchupReplay.maybeAcquireFromValidation(v, uint64(peerID))
 
 	r.adaptor.OnLedgerFullyValidated(
 		consensus.LedgerID(replacementHash),
@@ -581,29 +367,6 @@ func TestRouter_ForwardWalkStoresNextForConsensus(t *testing.T) {
 	assert.Empty(t, rs.legacyCalls())
 	r.catchupReplay.armCatchupTowardTarget()
 	assert.Len(t, rs.replayCalls(), 1, "the next step stays deduplicated")
-}
-
-// maxConcurrentCatchup is preserved: while a forward step is in flight, a second
-// arm is suppressed (serial forward walk).
-func TestRouter_ForwardWalk_SerialUnderCap(t *testing.T) {
-	r, _, rs, svc := makeRouter(t)
-	closed := svc.GetClosedLedgerIndex()
-	closedHash := svc.GetClosedLedger().Hash()
-
-	var nextHash [32]byte
-	nextHash[0] = 0xB1
-	r.catchupReplay.recordSeqHash(closed+1, nextHash, closedHash, true)
-	trackCatchupPeer(r, 7, closed+5, [32]byte{0xF0})
-	r.catchupReplay.recordCatchupTarget(closed+5, [32]byte{0xF0}, 7)
-
-	r.catchupReplay.armCatchupTowardTarget()
-	require.Equal(t, 1, r.catchupReplay.catchupInFlight(), "one forward step in flight")
-
-	// A second arm while the first is in flight must not add another.
-	r.catchupReplay.armCatchupTowardTarget()
-	assert.Equal(t, 1, r.catchupReplay.catchupInFlight(),
-		"the same forward target remains deduplicated")
-	assert.Len(t, rs.replayCalls(), 1, "no second acquisition while one is in flight")
 }
 
 func TestRouter_ForwardReplayUsesValidatedBaseAfterObserverFork(t *testing.T) {
