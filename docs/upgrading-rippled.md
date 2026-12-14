@@ -106,17 +106,19 @@ the remaining work list.
 ## 2. Protocol inventory sources
 
 Manual. `sourceHashes` in `internal/testutil/rippled/source.go` pins the SHA-256
-of the seven oracle files the inventory tests parse. Recompute them:
+of the eight oracle files the inventory tests parse. Recompute them:
 
 ```sh
 for f in SField.h detail/sfields.macro detail/transactions.macro detail/ledger_entries.macro TER.h LedgerFormats.h; do
   shasum -a 256 "../rippled-worktrees/v$NEW-oracle/include/xrpl/protocol/$f"
 done
-shasum -a 256 ../rippled-worktrees/v$NEW-oracle/src/libxrpl/protocol/LedgerFormats.cpp
+for f in LedgerFormats.cpp TxFormats.cpp; do
+  shasum -a 256 "../rippled-worktrees/v$NEW-oracle/src/libxrpl/protocol/$f"
+done
 ```
 
 `go test ./internal/testutil/rippled` reads only `LedgerFormats.h`; the other
-six hashes are exercised by the tests in steps 3 and 6. Complete when that
+seven hashes are exercised by the tests in steps 3 and 6. Complete when that
 package passes (apart from `TestOracleDockerfileMatchesPin` before step 9).
 
 ## 3. Definitions
@@ -239,7 +241,7 @@ changes=$(git status --porcelain --untracked-files=all -- ledger/entry internal/
 test -z "$changes"
 just test-pkg './ledger/entry/... ./keylet/...'
 just test-pkg './internal/tx/cmd/txtypegen'
-just test-pkg './internal/tx -run Oracle'
+just test-pkg './internal/tx -run "Oracle|TestTransactionTemplateTagsMatchFormats"'
 just test-pkg './internal/tx/delegate -run EveryRegisteredType'
 just test-pkg './internal/rpc/... -run TestAccountObjectsTablesDecideEveryLedgerEntryType'
 just test-pkg './internal/rpc/... -run TestLedgerEntry'
@@ -247,8 +249,15 @@ just test-pkg './internal/rpc/... -run TestLedgerEntry'
 
 `TestSpecCoversRippledMacro`, `TestSerializationStylesMatchRippledTag`,
 `TestLedgerSpecificFlags`, `TestDescriptorsMatchOracleTxSettings` and
-`TestTemplateMPTSupportMatchesOracle` are the oracle comparisons;
+`TestTemplatesMatchOracle` check the pinned sources.
 `TestEveryLedgerEntryTypeHasKeylet` names a missing keylet.
+
+Check ordered fields, presence styles and MPT support in the templates before
+changing transaction tags. `TestTransactionTemplateTagsMatchFormats` checks the
+Go field names, amount and asset roles, and omission rules. Review the explicit
+exceptions for value fields and custom presence handling. `LoanSet` promotes
+`CounterpartySignature` from `Common`, and `PaymentChannelCreate` also declares
+its own `SourceTag`.
 
 ## 7. Fixtures and the conformance corpus
 

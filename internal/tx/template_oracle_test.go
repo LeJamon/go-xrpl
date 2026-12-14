@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/LeJamon/go-xrpl/internal/testutil/rippled"
+	"github.com/stretchr/testify/require"
 )
 
 var (
@@ -18,88 +19,50 @@ var (
 	oracleStyles = map[string]fieldStyle{"SoeRequired": soeREQUIRED, "SoeOptional": soeOPTIONAL, "SoeDefault": soeDEFAULT}
 )
 
-type oracleTemplate struct {
-	code   Type
-	name   string
-	fields []templateField
-}
-
-// TestTemplatesMatchOracle pins transaction identity, field order, presence style,
-// and MPT support to rippled's formats, including common fields.
 func TestTemplatesMatchOracle(t *testing.T) {
-	compareTemplateFields(t, "common", commonFields, readOracleSection(t, "src/libxrpl/protocol/TxFormats.cpp", "TxFormats::getCommonFields()", "TxFormats::TxFormats()"))
-	wantTemplates := readOracleTemplates(t)
-	byCode := make(map[Type]oracleTemplate, len(wantTemplates))
-	totalFields, totalMPT := 0, 0
-	for _, want := range wantTemplates {
-		if previous, exists := byCode[want.code]; exists {
-			t.Errorf("oracle repeats transaction code %d (%s and %s)", want.code, previous.name, want.name)
-			continue
-		}
-		byCode[want.code] = want
-		if gotName := want.code.String(); gotName != want.name {
-			t.Errorf("transaction code %d is %q in Go, oracle %q", want.code, gotName, want.name)
-		}
-		totalFields += len(want.fields)
-		wantMPT := make(map[string]bool)
-		for _, field := range want.fields {
-			if field.mptSupported {
-				wantMPT[field.name] = true
-			}
-		}
-		totalMPT += len(wantMPT)
-		got, exists := txTemplates[want.code]
-		if !exists {
-			t.Errorf("oracle transaction %s (%d) is missing from Go templates", want.name, want.code)
-			continue
-		}
-		compareTemplateFields(t, want.name, got, want.fields)
-		if !maps.Equal(txTemplateMPTFields[want.code], wantMPT) {
-			t.Errorf("%s MPT-supported fields = %v, oracle %v", want.name, txTemplateMPTFields[want.code], wantMPT)
-		}
-	}
-	if len(wantTemplates) != len(txTemplates) {
-		t.Errorf("oracle declares %d transaction types, templates %d", len(wantTemplates), len(txTemplates))
-	}
-	for code := range txTemplates {
-		if _, exists := byCode[code]; !exists {
-			t.Errorf("Go template for transaction code %d is missing from oracle", code)
-		}
-	}
-	t.Logf("matched %d transaction templates, %d fields, and %d MPT marks", len(wantTemplates), totalFields, totalMPT)
-}
+	formats := readOracleFile(t, "src/libxrpl/protocol/TxFormats.cpp")
+	_, common, ok := strings.Cut(formats, "TxFormats::getCommonFields()")
+	require.True(t, ok, "missing common field declarations")
+	common, _, ok = strings.Cut(common, "TxFormats::TxFormats()")
+	require.True(t, ok, "missing transaction format constructor")
+	compareTemplateFields(t, "common", commonFields, parseTemplateFields(t, "common", common))
 
-func readOracleTemplates(t *testing.T) []oracleTemplate {
 	source := readOracleFile(t, "include/xrpl/protocol/detail/transactions.macro")
-	var templates []oracleTemplate
-	for _, chunk := range strings.Split(source, "TRANSACTION(") {
+	seen := make(map[Type]string)
+	totalFields, totalMPT := 0, 0
+	for chunk := range strings.SplitSeq(source, "TRANSACTION(") {
 		match := oracleHeader.FindStringSubmatch(chunk)
 		if match == nil {
 			continue
 		}
-		code, err := strconv.ParseUint(match[1], 10, 16)
-		if err != nil {
-			t.Fatalf("parse %s transaction code: %v", match[2], err)
+		value, err := strconv.ParseUint(match[1], 10, 16)
+		require.NoError(t, err)
+		code, name := Type(value), match[2]
+		if previous, exists := seen[code]; exists {
+			t.Fatalf("oracle repeats transaction code %d (%s and %s)", code, previous, name)
 		}
-		templates = append(templates, oracleTemplate{Type(code), match[2], parseTemplateFields(t, match[2], chunk)})
-	}
-	if len(templates) == 0 {
-		t.Fatal("oracle declares no transaction templates")
-	}
-	return templates
-}
+		seen[code] = name
+		require.Equal(t, name, code.String(), "transaction code %d", code)
+		got, exists := txTemplates[code]
+		require.True(t, exists, "missing template for %s", name)
+		want := parseTemplateFields(t, name, chunk)
+		compareTemplateFields(t, name, got, want)
 
-func readOracleSection(t *testing.T, relative, startMarker, endMarker string) []templateField {
-	source := readOracleFile(t, relative)
-	start := strings.Index(source, startMarker)
-	if start < 0 {
-		t.Fatalf("could not locate %s in %s", startMarker, relative)
+		mpt := make(map[string]bool)
+		for _, field := range want {
+			if field.mptSupported {
+				mpt[field.name] = true
+			}
+		}
+		if !maps.Equal(txTemplateMPTFields[code], mpt) {
+			t.Errorf("%s MPT-supported fields = %v, oracle %v", name, txTemplateMPTFields[code], mpt)
+		}
+		totalFields += len(want)
+		totalMPT += len(mpt)
 	}
-	end := strings.Index(source[start:], endMarker)
-	if end < 0 {
-		t.Fatalf("could not locate %s in %s", endMarker, relative)
-	}
-	return parseTemplateFields(t, "common", source[start:start+end])
+	require.NotEmpty(t, seen)
+	require.Len(t, txTemplates, len(seen))
+	t.Logf("matched %d transaction templates, %d fields, %d common fields and %d MPT marks", len(seen), totalFields, len(commonFields), totalMPT)
 }
 
 func readOracleFile(t *testing.T, relative string) string {
@@ -133,7 +96,7 @@ func compareTemplateFields(t *testing.T, context string, got, want []templateFie
 	if len(got) != len(want) {
 		t.Errorf("%s fields = %d, oracle %d", context, len(got), len(want))
 	}
-	for i := 0; i < len(want) && i < len(got); i++ {
+	for i := range min(len(want), len(got)) {
 		if got[i] != want[i] {
 			t.Errorf("%s field %d = %#v, oracle %#v", context, i, got[i], want[i])
 		}
