@@ -15,7 +15,6 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/tx/invariants"
 	"github.com/LeJamon/go-xrpl/keylet"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
-	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // Action represents the type of modification to a ledger entry
@@ -580,14 +579,7 @@ func (t *ApplyStateTable) applyOrdered(
 			w := newNodeWriter(modifiedNodeHeader, owner.EntryType, 0)
 			w.previousTxn(owner.OldPreviousTxnID, owner.OldPreviousTxnLgrSeq)
 			w.ledgerIndex(key)
-			node := tx.AffectedNode{
-				NodeType:          "ModifiedNode",
-				LedgerEntryType:   owner.EntryType.String(),
-				LedgerIndex:       protocol.UpperHex(key[:]),
-				PreviousTxnID:     protocol.UpperHex(owner.OldPreviousTxnID[:]),
-				PreviousTxnLgrSeq: owner.OldPreviousTxnLgrSeq,
-				Binary:            w.finish(),
-			}
+			node := w.node("ModifiedNode", owner.EntryType, key)
 			metadata.AffectedNodes = append(metadata.AffectedNodes, node)
 		}
 	}
@@ -961,26 +953,16 @@ func (t *ApplyStateTable) buildCreatedNode(key [32]byte, data []byte) (tx.Affect
 	if err != nil {
 		return tx.AffectedNode{}, err
 	}
-
-	node := tx.AffectedNode{
-		NodeType:        "CreatedNode",
-		LedgerEntryType: entryType.String(),
-		LedgerIndex:     protocol.UpperHex(key[:]),
-		NewFields:       make(map[string]any),
-	}
-
 	created, err := t.images.decode(data, entryType)
 	if err != nil {
-		return node, err
+		return tx.AffectedNode{}, err
 	}
-	created.EmitNewFields(node.NewFields)
 	w := newNodeWriter(createdNodeHeader, entryType, len(data))
 	w.ledgerIndex(key)
 	if err := w.section(newFieldsHeader, entry.MetaNewFields, created, nil, false); err != nil {
-		return node, err
+		return tx.AffectedNode{}, err
 	}
-	node.Binary = w.finish()
-	return node, nil
+	return w.node("CreatedNode", entryType, key), nil
 }
 
 // modifiedNodePrevTxn returns the node-level PreviousTxnID/PreviousTxnLgrSeq
@@ -1027,22 +1009,13 @@ func (t *ApplyStateTable) buildModifiedNode(key [32]byte, original, current []by
 	if err != nil {
 		return tx.AffectedNode{}, err
 	}
-
-	node := tx.AffectedNode{
-		NodeType:        "ModifiedNode",
-		LedgerEntryType: entryType.String(),
-		LedgerIndex:     protocol.UpperHex(key[:]),
-		FinalFields:     make(map[string]any),
-		PreviousFields:  make(map[string]any),
-	}
-
 	origEntry, err := t.images.decode(original, entryType)
 	if err != nil {
-		return node, err
+		return tx.AffectedNode{}, err
 	}
 	currEntry, err := t.images.decode(current, entryType)
 	if err != nil {
-		return node, err
+		return tx.AffectedNode{}, err
 	}
 	// PreviousTxnID/PreviousTxnLgrSeq are only emitted on ModifiedNode
 	// when the entry is a threaded type. Rippled gates this at
@@ -1068,51 +1041,20 @@ func (t *ApplyStateTable) buildModifiedNode(key [32]byte, original, current []by
 	if isThreadedType(entryType, fixPreviousTxnID) {
 		id, seq, err := t.modifiedNodePrevTxn(key, entryType, origEntry)
 		if err != nil {
-			return node, err
+			return tx.AffectedNode{}, err
 		}
 		if id != ([32]byte{}) {
 			w.previousTxn(id, seq)
-			node.PreviousTxnID, node.PreviousTxnLgrSeq = protocol.UpperHex(id[:]), seq
 		}
 	}
 	w.ledgerIndex(key)
-	if err := w.section(previousFieldsHeader, entry.MetaPreviousFields, origEntry, currEntry, entry.AddsChangeOrigField(origEntry, currEntry)); err != nil {
-		return node, err
+	if err := w.changes(origEntry, currEntry); err != nil {
+		return tx.AffectedNode{}, err
 	}
 	if err := w.section(finalFieldsHeader, entry.MetaFinalFields, currEntry, nil, false); err != nil {
-		return node, err
+		return tx.AffectedNode{}, err
 	}
-	node.Binary = w.finish()
-	currEntry.EmitPreviousFields(origEntry, node.PreviousFields)
-	currEntry.EmitFinalFields(node.FinalFields)
-	if len(node.PreviousFields) == 0 {
-		node.EmitEmptyPreviousFields = setsAbsentChangeOrigField(origEntry, currEntry)
-	}
-	if len(node.PreviousFields) == 0 {
-		node.PreviousFields = nil
-	}
-	if len(node.FinalFields) == 0 {
-		node.FinalFields = nil
-	}
-	return node, nil
-}
-
-// setsAbsentChangeOrigField reports whether cur sets an sMD_ChangeOrig field
-// that orig lacks. rippled records the original's not-present template slot
-// in PreviousFields for such a field; it serializes to nothing, so the node
-// carries an empty PreviousFields object. MetaAlways-only fields such as
-// RootIndex are excluded because they lack sMD_ChangeOrig.
-func setsAbsentChangeOrigField(orig, cur entry.Entry) bool {
-	origFields := make(map[string]any)
-	orig.EmitChangeOrigFields(origFields)
-	curFields := make(map[string]any)
-	cur.EmitChangeOrigFields(curFields)
-	for name := range curFields {
-		if _, ok := origFields[name]; !ok {
-			return true
-		}
-	}
-	return false
+	return w.node("ModifiedNode", entryType, key), nil
 }
 
 // buildDeletedNode creates metadata for a deleted entry
@@ -1123,87 +1065,56 @@ func (t *ApplyStateTable) buildDeletedNode(key [32]byte, original, current []byt
 	if err != nil {
 		return tx.AffectedNode{}, err
 	}
-
-	node := tx.AffectedNode{
-		NodeType:        "DeletedNode",
-		LedgerEntryType: entryType.String(),
-		LedgerIndex:     protocol.UpperHex(key[:]),
-		FinalFields:     make(map[string]any),
-		PreviousFields:  make(map[string]any),
-	}
-
 	origEntry, err := t.images.decode(original, entryType)
 	if err != nil {
-		return node, err
+		return tx.AffectedNode{}, err
 	}
 	currEntry, err := t.images.decode(current, entryType)
 	if err != nil {
-		return node, err
+		return tx.AffectedNode{}, err
 	}
-	node.PreviousTxnID, node.PreviousTxnLgrSeq = origEntry.PreviousTxn()
 	final, err := withPreviousTxnOf(currEntry, current, origEntry)
 	if err != nil {
-		return node, err
+		return tx.AffectedNode{}, err
 	}
 	w := newNodeWriter(deletedNodeHeader, entryType, len(original)+len(current))
 	w.ledgerIndex(key)
-	if err := w.section(previousFieldsHeader, entry.MetaPreviousFields, origEntry, currEntry, entry.AddsChangeOrigField(origEntry, currEntry)); err != nil {
-		return node, err
+	if err := w.changes(origEntry, currEntry); err != nil {
+		return tx.AffectedNode{}, err
 	}
 	if err := w.section(finalFieldsHeader, entry.MetaDeletedFinalFields, final, nil, false); err != nil {
-		return node, err
+		return tx.AffectedNode{}, err
 	}
-	node.Binary = w.finish()
-	currEntry.EmitDeletePreviousFields(origEntry, node.PreviousFields)
-	currEntry.EmitDeleteFinalFields(node.FinalFields)
-	restoreDeletedNodePrevTxn(node.FinalFields, node.PreviousTxnID, node.PreviousTxnLgrSeq)
-	if len(node.PreviousFields) == 0 {
-		node.EmitEmptyPreviousFields = setsAbsentChangeOrigField(origEntry, currEntry)
-		node.PreviousFields = nil
-	}
-	if len(node.FinalFields) == 0 {
-		node.FinalFields = nil
-	}
-	return node, nil
+	return w.node("DeletedNode", entryType, key), nil
 }
 
-// restoreDeletedNodePrevTxn forces a DeletedNode's FinalFields to carry the
-// entry's pre-tx PreviousTxnID/PreviousTxnLgrSeq (prevID/prevSeq, read from the
-// pre-tx Original). rippled builds a deleted node's FinalFields from its
-// in-memory SLE (curNode), which always retains the stored sfPreviousTxnID
-// because it is never stripped on the delete path; both fields carry
-// sMD_DeleteFinal, so they are emitted with the node's last-modified pointer.
+// withPreviousTxnOf returns cur, decoded afresh from current, carrying orig's
+// PreviousTxnID and PreviousTxnLgrSeq when orig has a PreviousTxnID, for a
+// DeletedNode's FinalFields. rippled builds those from its in-memory SLE,
+// which keeps the stored pointer on the delete path; both fields carry
+// sMD_DeleteFinal, so the node reports the entry's last-modified pointer.
 //
-// goXRPL's equivalent of curNode is the Current blob. Two cases leave Current
-// without the correct pointer, both of which this restore corrects to the
-// stored value from Original:
+// goXRPL's Current image can lack that pointer, which orig carries:
 //   - An entry modified (threaded to the current tx) then erased within the
 //     same tx (e.g. a resting offer partially then fully consumed during
-//     crossing) holds the current tx as PreviousTxnID in Current — the correct
-//     FinalFields value is the prior pointer.
+//     crossing) holds the current tx as PreviousTxnID.
 //   - An entry whose serializer resets PreviousTxnID (e.g. NFTokenPage rebuilt
-//     during a page merge before deletion) holds the required zero default in
-//     Current, so the stored pointer must replace it.
+//     during a page merge before deletion) holds the zero default.
 //
-// In both cases prevID/prevSeq come from the pre-tx Original, which equals the
-// stored pointer rippled's curNode reports (an erased node is never re-threaded,
-// so its stored pointer is its last-modified value). When prevID is empty the
-// entry was never threaded (e.g. created and deleted), and nothing is stamped.
-// withPreviousTxnOf returns cur, decoded from current, carrying orig's
-// PreviousTxnID and PreviousTxnLgrSeq when orig has a PreviousTxnID; see
-// restoreDeletedNodePrevTxn.
+// An erased node is never re-threaded, so orig's pointer is the stored one
+// rippled reports. Without one the entry was never threaded (e.g. created and
+// deleted) and cur is returned as is.
 func withPreviousTxnOf(cur entry.Entry, current []byte, orig entry.Entry) (entry.Entry, error) {
 	source, ok := orig.(threadedEntry)
 	if !ok || !source.HasPreviousTxnID() {
 		return cur, nil
 	}
-	id, err := source.GetPreviousTxnID()
+	id, seq, err := previousTxn(source)
 	if err != nil {
 		return nil, err
 	}
-	_, seq := orig.PreviousTxn()
-	if target, ok := cur.(interface{ HasPreviousTxnLgrSeq() bool }); ok && target.HasPreviousTxnLgrSeq() {
-		if curID, curSeq := cur.PreviousTxn(); curSeq == seq && curID == protocol.UpperHex(id[:]) {
+	if target, ok := cur.(threadedEntry); ok && target.HasPreviousTxnID() && hasPreviousTxnLgrSeq(cur) {
+		if curID, curSeq, err := previousTxn(target); err == nil && curID == id && curSeq == seq {
 			return cur, nil
 		}
 	}
@@ -1214,19 +1125,16 @@ func withPreviousTxnOf(cur entry.Entry, current []byte, orig entry.Entry) (entry
 	if err := restored.Decode(current); err != nil {
 		return nil, err
 	}
-	target := restored.(threadedEntry)
+	target, ok := restored.(threadedEntry)
+	if !ok {
+		return nil, fmt.Errorf("%w %q: not threaded", errUnregisteredLedgerEntryType, cur.Type())
+	}
 	target.SetPreviousTxnIDValue(id)
 	target.SetPreviousTxnLgrSeq(seq)
 	return target, nil
 }
 
-func restoreDeletedNodePrevTxn(finalFields map[string]any, prevID string, prevSeq uint32) {
-	if prevID == "" {
-		return
-	}
-	finalFields["PreviousTxnID"] = prevID
-	finalFields["PreviousTxnLgrSeq"] = prevSeq
+func hasPreviousTxnLgrSeq(e entry.Entry) bool {
+	seq, ok := e.(interface{ HasPreviousTxnLgrSeq() bool })
+	return ok && seq.HasPreviousTxnLgrSeq()
 }
-
-
-// Note: isDefaultValue is defined in state.go

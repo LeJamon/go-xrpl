@@ -8,10 +8,10 @@
 // The package has two responsibilities:
 //
 //   - Metadata hot path: decode a ledger-entry blob into a fixed-size struct
-//     and emit only the fields that should appear in PreviousFields /
-//     FinalFields / NewFields. No intermediate map allocation per affected
-//     entry. All supported ledger-entry types must be registered because
-//     transaction metadata construction depends on this typed path.
+//     and append, straight to binary, only the fields that should appear in
+//     PreviousFields / FinalFields / NewFields. All supported ledger-entry
+//     types must be registered because transaction metadata construction
+//     depends on this typed path.
 //
 //   - Typed serialization: every struct also exposes ToMap, Encode, and Hash.
 //     Encode writes canonical ledger bytes and preserves decoded wire-only
@@ -24,9 +24,9 @@ import "github.com/LeJamon/go-xrpl/protocol"
 // Entry is the runtime abstraction over a typed ledger-entry decoder.
 //
 // A single Entry instance represents one decoded blob. Decode populates the
-// instance from binary data; the Emit* methods write the appropriate field
-// subset into the metadata output maps. Pairs of instances (original +
-// current) are compared via EmitPreviousFields and EmitFinalFields.
+// instance from binary data; AppendMetaFields writes the field subset each
+// transaction metadata section records, comparing an original image with the
+// current one for PreviousFields.
 type Entry interface {
 	// Type returns the concrete ledger-entry type.
 	Type() Type
@@ -35,37 +35,6 @@ type Entry interface {
 	// reset prior state before decoding.
 	Decode(data []byte) error
 	decodeLegacy(data []byte) error
-
-	// EmitNewFields writes the fields that should appear in
-	// AffectedNode.NewFields for a CreatedNode (sMD_Create | sMD_Always,
-	// excluding default values).
-	EmitNewFields(out map[string]any)
-
-	// EmitFinalFields writes the fields that should appear in
-	// AffectedNode.FinalFields for a ModifiedNode (sMD_Always | sMD_ChangeNew).
-	EmitFinalFields(out map[string]any)
-
-	// EmitPreviousFields writes the fields that should appear in
-	// AffectedNode.PreviousFields for a ModifiedNode (sMD_ChangeOrig and
-	// changed-vs-current). prev must be the same concrete type as the
-	// receiver; mismatched or nil values emit no fields.
-	EmitPreviousFields(prev Entry, out map[string]any)
-
-	// EmitChangeOrigFields writes the names of every present field carrying
-	// sMD_ChangeOrig (MetaDefault) on the receiver. The empty-PreviousFields
-	// heuristic in internal/tx/apply_state_table uses this to detect
-	// rippled's STI_NOTPRESENT-in-prevs emission without false positives
-	// from sMD_Always-only fields (which appear in FinalFields but not in
-	// rippled's prevs loop).
-	EmitChangeOrigFields(out map[string]any)
-
-	// EmitDeleteFinalFields writes the fields that should appear in
-	// AffectedNode.FinalFields for a DeletedNode (sMD_Always | sMD_DeleteFinal).
-	EmitDeleteFinalFields(out map[string]any)
-
-	// EmitDeletePreviousFields writes the fields from the original state that
-	// changed before deletion (sMD_ChangeOrig, present in both, differing).
-	EmitDeletePreviousFields(prev Entry, out map[string]any)
 
 	// AppendMetaFields appends, in canonical order, the receiver's fields that
 	// transaction metadata records in section. For MetaPreviousFields the

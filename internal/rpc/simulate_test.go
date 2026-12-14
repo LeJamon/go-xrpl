@@ -20,6 +20,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/internal/testutil/metatest"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	txall "github.com/LeJamon/go-xrpl/internal/tx/all"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
@@ -1858,14 +1859,9 @@ func TestSimulateMethod_RealMetadataShape(t *testing.T) {
 
 	realMeta := &tx.Metadata{
 		AffectedNodes: []tx.AffectedNode{
-			{
-				NodeType:        "ModifiedNode",
-				LedgerEntryType: "AccountRoot",
-				LedgerIndex:     "ABCDEF1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF1234567890",
-				FinalFields: map[string]any{
-					"Domain": "123ABC",
-				},
-			},
+			metatest.Node(t, "ModifiedNode", "AccountRoot",
+				"ABCDEF1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF1234567890",
+				map[string]any{"FinalFields": map[string]any{"Domain": "123ABC"}}),
 		},
 		TransactionIndex:  0,
 		TransactionResult: ter.TesSUCCESS,

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/LeJamon/go-xrpl/internal/testutil/metatest"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/all"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
@@ -17,11 +18,7 @@ func TestReplayFixtureAcceptsLargeMetadata(t *testing.T) {
 	all.RegisterAll()
 	nodes := make([]tx.AffectedNode, 513)
 	for i := range nodes {
-		nodes[i] = tx.AffectedNode{
-			NodeType:        "DeletedNode",
-			LedgerEntryType: "Offer",
-			LedgerIndex:     fmt.Sprintf("%064X", i+1),
-		}
+		nodes[i] = metatest.Node(t, "DeletedNode", "Offer", fmt.Sprintf("%064X", i+1), nil)
 	}
 	meta, err := tx.SerializeMetadata(&tx.Metadata{TransactionResult: ter.TesSUCCESS, AffectedNodes: nodes})
 	require.NoError(t, err)

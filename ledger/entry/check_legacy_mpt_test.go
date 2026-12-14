@@ -71,33 +71,32 @@ func TestCheckPreservesHistoricalMPTSendMax(t *testing.T) {
 		t.Fatalf("updated SendMax = %#v, err %v", updatedValue, err)
 	}
 
-	previous := make(map[string]any)
-	updated.EmitPreviousFields(&check, previous)
-	if _, ok := previous["SendMax"]; ok {
+	if _, ok := metaFields(t, &check, MetaPreviousFields, &updated)["SendMax"]; ok {
 		t.Fatal("unchanged raw SendMax appeared in PreviousFields")
 	}
 
-	deleted := make(map[string]any)
-	updated.EmitDeleteFinalFields(deleted)
+	deleted := metaFields(t, &updated, MetaDeletedFinalFields, nil)
 	if _, ok := deleted["SendMax"]; !ok {
 		t.Fatal("SendMax missing from deleted metadata")
 	}
 	if deleted["PreviousTxnID"] != updated.PreviousTxnID || deleted["PreviousTxnLgrSeq"] != updated.PreviousTxnLgrSeq {
 		t.Fatal("deleted metadata lost previous transaction fields")
 	}
-	created := make(map[string]any)
-	check.EmitNewFields(created)
 	expected, err := binarycodec.EncodeDecodedFields(map[string]any{"SendMax": historicalCheckMPTFields(raw)["SendMax"]})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, fields := range map[string]map[string]any{"NewFields": created, "FinalFields": deleted} {
-		metadata, err := binarycodec.EncodeDecodedFields(map[string]any{name: fields})
+	for _, section := range []struct {
+		name string
+		e    *Check
+		meta MetaSection
+	}{{"NewFields", &check, MetaNewFields}, {"FinalFields", &updated, MetaDeletedFinalFields}} {
+		metadata, err := section.e.AppendMetaFields(nil, section.meta, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !bytes.Contains(metadata, expected) {
-			t.Fatalf("%s lost the original SendMax bytes", name)
+			t.Fatalf("%s lost the original SendMax bytes", section.name)
 		}
 	}
 }

@@ -98,15 +98,15 @@ func TestEscrowFinishDestinationIsReserveSponsor(t *testing.T) {
 				require.NotNil(t, result.Metadata)
 				deleted := metadata.FindNode(result.Metadata, "DeletedNode", "Escrow")
 				require.NotNil(t, deleted)
-				require.Equal(t, destination.Address, deleted.FinalFields["Sponsor"])
+				require.Equal(t, destination.Address, deleted.FinalFields()["Sponsor"])
 				for _, change := range []struct {
 					account *jtx.Account
 					field   string
 				}{{owner, "SponsoredOwnerCount"}, {destination, "SponsoringOwnerCount"}} {
 					node := metadata.FindNodeByAccount(result.Metadata, change.account.Address)
 					require.NotNil(t, node)
-					require.Equal(t, uint32(1), metadata.ToUint32(node.PreviousFields[change.field]))
-					require.NotContains(t, node.FinalFields, change.field)
+					require.Equal(t, uint32(1), metadata.ToUint32(node.PreviousFields()[change.field]))
+					require.NotContains(t, node.FinalFields(), change.field)
 				}
 			})
 		}

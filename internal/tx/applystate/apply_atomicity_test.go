@@ -262,7 +262,7 @@ func TestApplyBaseWriteErrorRollsBackAndCanRetry(t *testing.T) {
 		t.Fatalf("retry affected nodes = %d, want 2", len(metadata.AffectedNodes))
 	}
 	for _, node := range metadata.AffectedNodes {
-		if node.PreviousTxnID != "" || node.PreviousTxnLgrSeq != 0 {
+		if node.PreviousTxnID() != "" || node.PreviousTxnLgrSeq() != 0 {
 			t.Fatalf("retry emitted self-referential previous transaction: %+v", node)
 		}
 	}

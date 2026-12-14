@@ -112,10 +112,10 @@ func requireBidCleanupReserveMetadata(t *testing.T, node *tx.AffectedNode, holde
 	if holderIsLow {
 		reserveFlag = state.LsfLowReserve
 	}
-	if flags := metadata.ToUint32(node.PreviousFields["Flags"]); flags&reserveFlag == 0 {
+	if flags := metadata.ToUint32(node.PreviousFields()["Flags"]); flags&reserveFlag == 0 {
 		t.Fatalf("PreviousFields.Flags = 0x%X, want holder reserve 0x%X", flags, reserveFlag)
 	}
-	if flags := metadata.ToUint32(node.FinalFields["Flags"]); flags&reserveFlag != 0 {
+	if flags := metadata.ToUint32(node.FinalFields()["Flags"]); flags&reserveFlag != 0 {
 		t.Fatalf("FinalFields.Flags = 0x%X, holder reserve 0x%X was not cleared", flags, reserveFlag)
 	}
 }
@@ -146,14 +146,14 @@ func TestAMMBidDeletesZeroLPTokenTrustLine(t *testing.T) {
 	if lineNode == nil {
 		t.Fatal("AMMBid metadata has no DeletedNode for the LP token line")
 	}
-	balance, ok := lineNode.FinalFields["Balance"].(map[string]any)
+	balance, ok := lineNode.FinalFields()["Balance"].(map[string]any)
 	if !ok || balance["value"] != "0" {
-		t.Fatalf("deleted LP token balance = %#v, want 0", lineNode.FinalFields["Balance"])
+		t.Fatalf("deleted LP token balance = %#v, want 0", lineNode.FinalFields()["Balance"])
 	}
 	requireBidCleanupReserveMetadata(t, lineNode,
 		state.CompareAccountIDs(f.env.Carol.ID, f.ammAccount.ID) < 0)
 	accountNode := bidCleanupMetadataNode(result, "ModifiedNode", keylet.Account(f.env.Carol.ID))
-	if accountNode == nil || metadata.ToUint32(accountNode.FinalFields["OwnerCount"]) != ownerCountBefore-1 {
+	if accountNode == nil || metadata.ToUint32(accountNode.FinalFields()["OwnerCount"]) != ownerCountBefore-1 {
 		t.Fatalf("Carol metadata does not record OwnerCount %d: %#v", ownerCountBefore-1, accountNode)
 	}
 }
@@ -205,11 +205,11 @@ func TestAMMBidDeletesSponsoredZeroLPTokenTrustLine(t *testing.T) {
 	}
 
 	carolNode := bidCleanupMetadataNode(result, "ModifiedNode", keylet.Account(f.env.Carol.ID))
-	if carolNode == nil || metadata.ToUint32(carolNode.FinalFields["SponsoredOwnerCount"]) != 0 {
+	if carolNode == nil || metadata.ToUint32(carolNode.FinalFields()["SponsoredOwnerCount"]) != 0 {
 		t.Fatalf("Carol metadata does not clear SponsoredOwnerCount: %#v", carolNode)
 	}
 	bobNode := bidCleanupMetadataNode(result, "ModifiedNode", keylet.Account(f.env.Bob.ID))
-	if bobNode == nil || metadata.ToUint32(bobNode.FinalFields["SponsoringOwnerCount"]) != 0 {
+	if bobNode == nil || metadata.ToUint32(bobNode.FinalFields()["SponsoringOwnerCount"]) != 0 {
 		t.Fatalf("Bob metadata does not clear SponsoringOwnerCount: %#v", bobNode)
 	}
 	lineNode := bidCleanupMetadataNode(result, "DeletedNode", f.lineKey)
@@ -222,10 +222,10 @@ func TestAMMBidDeletesSponsoredZeroLPTokenTrustLine(t *testing.T) {
 	if holderIsLow {
 		sponsorField = "LowSponsor"
 	}
-	if sponsor, present := lineNode.FinalFields[sponsorField]; present && sponsor != "" {
+	if sponsor, present := lineNode.FinalFields()[sponsorField]; present && sponsor != "" {
 		t.Fatalf("FinalFields.%s = %v, want absent", sponsorField, sponsor)
 	}
-	if sponsor := lineNode.PreviousFields[sponsorField]; sponsor != f.env.Bob.Address {
+	if sponsor := lineNode.PreviousFields()[sponsorField]; sponsor != f.env.Bob.Address {
 		t.Fatalf("PreviousFields.%s = %v, want %s", sponsorField, sponsor, f.env.Bob.Address)
 	}
 

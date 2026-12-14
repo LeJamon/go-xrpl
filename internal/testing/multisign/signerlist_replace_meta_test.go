@@ -59,8 +59,8 @@ func TestSignerListReplace_Meta_NoDirectoryNode_AndSignerListID(t *testing.T) {
 			dirNodes++
 		case "SignerList":
 			signerListNodes++
-			slPrev = n.PreviousFields
-			slFinal = n.FinalFields
+			slPrev = n.PreviousFields()
+			slFinal = n.FinalFields()
 		}
 	}
 

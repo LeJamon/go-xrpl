@@ -72,9 +72,9 @@ func TestOfferCreate_SelfCrossRecreatedTrustLineHasNoPreviousTxn(t *testing.T) {
 		}
 		found = true
 		require.Equal(t, "ModifiedNode", n.NodeType)
-		require.Empty(t, n.PreviousTxnID)
-		require.Zero(t, n.PreviousTxnLgrSeq)
-		require.Empty(t, n.PreviousFields)
+		require.Empty(t, n.PreviousTxnID())
+		require.Zero(t, n.PreviousTxnLgrSeq())
+		require.Empty(t, n.PreviousFields())
 	}
 	require.True(t, found, "re-created trust line must appear in metadata")
 }

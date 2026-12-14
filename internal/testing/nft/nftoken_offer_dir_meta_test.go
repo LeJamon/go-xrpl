@@ -5,7 +5,7 @@
 // (lsfNFTokenSellOffers=2 / lsfNFTokenBuyOffers=1) and sfNFTokenID via the
 // dirInsert describe callback (NFTokenUtils.cpp:1059-1063). goXRPL passed a nil
 // describe callback, so the created DirectoryNode lacked Flags and NFTokenID —
-// its CreatedNode.NewFields (and SLE bytes) diverged from rippled. The owner
+// its CreatedNode.NewFields() (and SLE bytes) diverged from rippled. The owner
 // directory likewise lacked sfOwner (describeOwnerDir). These assertions decode
 // the produced binary meta blob (not just the in-memory struct).
 package nft_test

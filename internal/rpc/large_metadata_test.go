@@ -12,6 +12,7 @@ import (
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	"github.com/LeJamon/go-xrpl/internal/rpc/handlers"
 	"github.com/LeJamon/go-xrpl/internal/rpc/types"
+	"github.com/LeJamon/go-xrpl/internal/testutil/metatest"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/stretchr/testify/require"
@@ -33,11 +34,7 @@ func TestCommittedLargeMetadataRetrieval(t *testing.T) {
 	}
 	nodes := make([]tx.AffectedNode, nodeCount)
 	for i := range nodes {
-		nodes[i] = tx.AffectedNode{
-			NodeType:        "DeletedNode",
-			LedgerEntryType: "NFTokenOffer",
-			LedgerIndex:     fmt.Sprintf("%064X", i+1),
-		}
+		nodes[i] = metatest.Node(t, "DeletedNode", "NFTokenOffer", fmt.Sprintf("%064X", i+1), nil)
 	}
 	meta := &tx.Metadata{TransactionResult: ter.TesSUCCESS, AffectedNodes: nodes}
 	txBlob, err := binarycodec.EncodeBytes(txJSON)
@@ -55,7 +52,7 @@ func TestCommittedLargeMetadataRetrieval(t *testing.T) {
 	require.NoError(t, err)
 	leaf, err := tx.CreateTxWithMetaBlob(txBlob, meta)
 	require.NoError(t, err)
-	jsonLeaf := marshalStoredTransaction(t, txJSON, tx.MetadataToMap(meta), true)
+	jsonLeaf := marshalStoredTransaction(t, txJSON, wantMeta, true)
 
 	for _, stored := range []storedTransactionDataCase{{name: "binary", data: leaf}, {name: "json", data: jsonLeaf}} {
 		for _, version := range []int{1, 2} {

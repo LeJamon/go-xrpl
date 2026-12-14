@@ -91,7 +91,7 @@ func TestEscrowFinishCombinedFeeAndReserveSponsor(t *testing.T) {
 				}
 				sourceNode := metadata.FindNodeByAccount(failed.Metadata, destination.Address)
 				require.NotNil(t, sourceNode)
-				require.Equal(t, map[string]any{"Sequence": sourceSequence}, sourceNode.PreviousFields)
+				require.Equal(t, map[string]any{"Sequence": sourceSequence}, sourceNode.PreviousFields())
 
 				setAccountBalance(t, env, nextSponsor, funding)
 				result := finish()
@@ -117,14 +117,14 @@ func TestEscrowFinishCombinedFeeAndReserveSponsor(t *testing.T) {
 				}
 				deleted := metadata.FindNode(result.Metadata, "DeletedNode", "Escrow")
 				require.NotNil(t, deleted)
-				require.Equal(t, originalSponsor.Address, deleted.FinalFields["Sponsor"])
+				require.Equal(t, originalSponsor.Address, deleted.FinalFields()["Sponsor"])
 				created := metadata.FindNode(result.Metadata, "CreatedNode", "RippleState")
 				require.NotNil(t, created)
 				field := "LowSponsor"
 				if state.CompareAccountIDs(destination.ID, issuer.ID) > 0 {
 					field = "HighSponsor"
 				}
-				require.Equal(t, nextSponsor.Address, created.NewFields[field])
+				require.Equal(t, nextSponsor.Address, created.NewFields()[field])
 			})
 		}
 	}

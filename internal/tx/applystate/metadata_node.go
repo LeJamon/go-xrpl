@@ -3,7 +3,9 @@ package applystate
 import (
 	"encoding/binary"
 
+	"github.com/LeJamon/go-xrpl/internal/ledger/state"
 	"github.com/LeJamon/go-xrpl/ledger/entry"
+	"github.com/LeJamon/go-xrpl/protocol"
 )
 
 // Field headers of an affected node's own fields.
@@ -63,6 +65,20 @@ func (w *nodeWriter) section(header byte, section entry.MetaSection, e, cur entr
 	return nil
 }
 
-func (w *nodeWriter) finish() []byte {
-	return append(w.buf, objectEndMarker)
+// changes writes the PreviousFields section of a modified or deleted node:
+// orig's values of the fields that cur changed. rippled also records, as a
+// not-present value that serializes to nothing, each PreviousFields-eligible
+// field that orig lacks and cur sets, so such a node carries an empty
+// PreviousFields object.
+func (w *nodeWriter) changes(orig, cur entry.Entry) error {
+	return w.section(previousFieldsHeader, entry.MetaPreviousFields, orig, cur, entry.AddsChangeOrigField(orig, cur))
+}
+
+func (w *nodeWriter) node(nodeType string, entryType entry.Type, key [32]byte) state.AffectedNode {
+	return state.AffectedNode{
+		NodeType:        nodeType,
+		LedgerEntryType: entryType.String(),
+		LedgerIndex:     protocol.UpperHex(key[:]),
+		Binary:          append(w.buf, objectEndMarker),
+	}
 }

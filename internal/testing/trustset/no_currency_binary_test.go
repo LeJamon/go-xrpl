@@ -157,7 +157,7 @@ func TestTrustSetNoCurrencyBinaryReplay(t *testing.T) {
 	var createdNode map[string]any
 	for _, node := range result.Metadata.AffectedNodes {
 		if node.NodeType == "CreatedNode" && node.LedgerEntryType == "RippleState" && node.LedgerIndex == lineIndex {
-			createdNode = node.NewFields
+			createdNode = node.NewFields()
 			break
 		}
 	}

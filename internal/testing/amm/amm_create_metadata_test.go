@@ -25,10 +25,10 @@ func TestAMMCreateMetadataOmitsDefaultFields(t *testing.T) {
 	if ammNode == nil {
 		t.Fatal("AMMCreate metadata has no created AMM node")
 	}
-	if _, present := ammNode.NewFields["Asset"]; present {
+	if _, present := ammNode.NewFields()["Asset"]; present {
 		t.Error("default XRP Asset must be omitted from AMM NewFields")
 	}
-	if _, present := ammNode.NewFields["Asset2"]; !present {
+	if _, present := ammNode.NewFields()["Asset2"]; !present {
 		t.Error("non-default Asset2 must be present in AMM NewFields")
 	}
 
@@ -37,10 +37,10 @@ func TestAMMCreateMetadataOmitsDefaultFields(t *testing.T) {
 		t.Fatalf("created RippleState nodes = %d, want 2", len(lines))
 	}
 	for _, line := range lines {
-		if _, present := line.NewFields["LowNode"]; present {
+		if _, present := line.NewFields()["LowNode"]; present {
 			t.Errorf("RippleState %s includes default LowNode", line.LedgerIndex)
 		}
-		if _, present := line.NewFields["HighNode"]; present {
+		if _, present := line.NewFields()["HighNode"]; present {
 			t.Errorf("RippleState %s includes default HighNode", line.LedgerIndex)
 		}
 	}

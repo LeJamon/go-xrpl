@@ -134,10 +134,9 @@ type fieldRender struct {
 	XRPLType         string // XRPL type name (UInt32, Hash256, ...)
 	TypeCode         int    // XRPL type code
 	FieldCode        int    // XRPL field code
-	Meta             schema.Meta
 	Style            schema.Style
 	DeferredRequired bool
-	Comparer         string // "String" | "Uint32" | "Int" | "Amount" — selects emitIfChanged*
+	Comparer         string // value kind, selecting the change predicate
 	IsAmount         bool
 	IsHash           bool // hex-string default-value check
 	XRPOnly          bool
@@ -228,7 +227,6 @@ type decodeArm struct {
 	AllowRawMPT     bool // for decoded Amount fields that preserve raw MPT values
 	AllowRawOverCap bool // for decoded Amount fields that preserve raw XRP/MPT values
 	IsBaseTenUInt64 bool // UInt64 sMD_BaseTen field — decode as decimal not hex
-	Meta            schema.Meta
 }
 
 type innerFieldRender struct {
@@ -315,7 +313,6 @@ func generate(defs *definitions.Definitions, entry schema.Entry, outDir string) 
 		GoField:   "LedgerEntryType",
 		BitConst:  "",
 		GoType:    "int",
-		Meta:      schema.MetaNever,
 	}}
 
 	for _, f := range fields {
@@ -339,7 +336,6 @@ func generate(defs *definitions.Definitions, entry schema.Entry, outDir string) 
 				GoField:   f.Name,
 				BitConst:  "",
 				GoType:    "",
-				Meta:      schema.MetaNever,
 			}
 			if f.DecodeAlias != "" {
 				target := fieldsByName[f.DecodeAlias]
@@ -354,7 +350,6 @@ func generate(defs *definitions.Definitions, entry schema.Entry, outDir string) 
 				arm.AllowRawMPT = targetRender.AllowRawMPT
 				arm.AllowRawOverCap = targetRender.AllowRawOverCap
 				arm.IsBaseTenUInt64 = targetRender.IsBaseTenUInt64
-				arm.Meta = target.Meta
 				if arm.XRPLType == "Amount" && !arm.XRPOnly {
 					er.HasUnsupported = true
 				}
@@ -375,10 +370,6 @@ func generate(defs *definitions.Definitions, entry schema.Entry, outDir string) 
 		}
 		er.Fields = append(er.Fields, fr)
 
-		// Include even MetaNever fields in DecodeArms: the parser still has
-		// to consume their bytes, and the generator emits a discard-only arm
-		// for them so the fail-fast outer default doesn't trip on a field
-		// the spec already declared.
 		arm := decodeArm{
 			TypeCode:        int(fi.FieldHeader.TypeCode),
 			FieldCode:       int(fi.Nth),
@@ -391,7 +382,6 @@ func generate(defs *definitions.Definitions, entry schema.Entry, outDir string) 
 			AllowRawMPT:     fr.AllowRawMPT,
 			AllowRawOverCap: fr.AllowRawOverCap,
 			IsBaseTenUInt64: fr.IsBaseTenUInt64,
-			Meta:            f.Meta,
 		}
 		if arm.XRPLType == "Amount" && !arm.XRPOnly {
 			er.HasUnsupported = true
@@ -427,7 +417,6 @@ func makeFieldRender(f schema.Field, fi *definitions.FieldInstance, entryName, b
 		XRPLType:         fi.Type,
 		TypeCode:         int(fi.FieldHeader.TypeCode),
 		FieldCode:        int(fi.Nth),
-		Meta:             f.Meta,
 		Style:            f.Style,
 		DeferredRequired: f.DeferredRequired,
 		Clearable:        f.Style != schema.StyleRequired,
@@ -1453,7 +1442,7 @@ func ({{ .Receiver }} *{{ .StructName }}) decode(data []byte, legacy bool) error
 			switch fieldCode {
 {{- range $arm := $arms }}
 			case {{ $arm.FieldCode }}:
-{{- if and (eq $arm.Meta 3) (isZero $arm.BitConst) }}
+{{- if isZero $arm.BitConst }}
 				if _, err := sr.readUint64Raw(); err != nil {
 					return err
 				}
@@ -1594,7 +1583,7 @@ func ({{ .Receiver }} *{{ .StructName }}) decode(data []byte, legacy bool) error
 			switch fieldCode {
 {{- range $arm := $arms }}
 			case {{ $arm.FieldCode }}:
-{{- if and (eq $arm.Meta 3) (isZero $arm.BitConst) }}
+{{- if isZero $arm.BitConst }}
 {{- if eq $arm.GoField "LedgerEntryType" }}
 				if val != {{ $.EntryTypeCode }} {
 					return fmt.Errorf("ledgerfields: {{ $.Name }}: LedgerEntryType is %d, want {{ $.EntryTypeCode }}", val)
@@ -1634,75 +1623,6 @@ func ({{ .Receiver }} *{{ .StructName }}) decode(data []byte, legacy bool) error
 		return {{ .Receiver }}.validateDecoded()
 	}
 	return nil
-}
-
-// emitAll writes every present default-meta field. skipDefault filters the
-// "zero" value for CreatedNode.NewFields to match rippled, which omits
-// defaulted fields from NewFields.
-func ({{ .Receiver }} *{{ .StructName }}) emitAll(out map[string]any, skipDefault bool) {
-{{- range .Fields }}{{ if eq .Meta 0 }}
-	if {{ $.Receiver }}.present&{{ .BitConst }} != 0{{ if .DefaultExpr }} && !(skipDefault && {{ .DefaultExpr }}){{ end }} {
-		out[{{ printf "%q" .Name }}] = {{ .MapValue }}
-	}
-{{- end }}{{ end }}
-{{- range .Fields }}{{ if eq .Meta 1 }}
-	if {{ $.Receiver }}.present&{{ .BitConst }} != 0{{ if .DefaultExpr }} && !(skipDefault && {{ .DefaultExpr }}){{ end }} {
-		out[{{ printf "%q" .Name }}] = {{ .MapValue }}
-	}
-{{- end }}{{ end }}
-}
-
-// EmitNewFields emits fields for a CreatedNode (sMD_Create | sMD_Always),
-// filtering out default values to match rippled.
-func ({{ .Receiver }} *{{ .StructName }}) EmitNewFields(out map[string]any) {
-	{{ .Receiver }}.emitAll(out, true)
-}
-
-// EmitFinalFields emits fields for ModifiedNode.FinalFields (sMD_Always |
-// sMD_ChangeNew), no default-value filter.
-func ({{ .Receiver }} *{{ .StructName }}) EmitFinalFields(out map[string]any) {
-	{{ .Receiver }}.emitAll(out, false)
-}
-
-// EmitPreviousFields emits the original values of fields that changed
-// between prev and the receiver (sMD_ChangeOrig — MetaDefault only).
-func ({{ .Receiver }} *{{ .StructName }}) EmitPreviousFields(prev Entry, out map[string]any) {
-	prv, ok := prev.(*{{ .StructName }})
-	if !ok || prv == nil {
-		return
-	}
-{{- range .Fields }}{{ if eq .Meta 0 }}
-	emitIfChanged{{ .Comparer }}(out, {{ printf "%q" .Name }}, prv.{{ .GoField }}, {{ $.Receiver }}.{{ .GoField }}, prv.present&{{ .BitConst }}, {{ $.Receiver }}.present&{{ .BitConst }})
-{{- end }}{{ end }}
-}
-
-// EmitChangeOrigFields writes the names of every present field carrying
-// sMD_ChangeOrig (MetaDefault). The empty-PreviousFields heuristic uses
-// this to scope its orig-vs-cur presence comparison so MetaAlways fields
-// (which appear in FinalFields but lack sMD_ChangeOrig at the rippled
-// level) cannot trip a spurious STI_NOTPRESENT emission.
-func ({{ .Receiver }} *{{ .StructName }}) EmitChangeOrigFields(out map[string]any) {
-{{- range .Fields }}{{ if eq .Meta 0 }}
-	if {{ $.Receiver }}.present&{{ .BitConst }} != 0 {
-		out[{{ printf "%q" .Name }}] = {{ .MapValue }}
-	}
-{{- end }}{{ end }}
-}
-
-// EmitDeleteFinalFields emits fields for DeletedNode.FinalFields
-// (sMD_Always | sMD_DeleteFinal), including PreviousTxn* which are
-// otherwise hidden.
-func ({{ .Receiver }} *{{ .StructName }}) EmitDeleteFinalFields(out map[string]any) {
-	{{ .Receiver }}.emitAll(out, false)
-{{- range .Fields }}{{ if eq .Meta 2 }}
-	if {{ $.Receiver }}.present&{{ .BitConst }} != 0 {
-		out[{{ printf "%q" .Name }}] = {{ .MapValue }}
-	}
-{{- end }}{{ end }}
-}
-
-func ({{ .Receiver }} *{{ .StructName }}) EmitDeletePreviousFields(prev Entry, out map[string]any) {
-	{{ .Receiver }}.EmitPreviousFields(prev, out)
 }
 
 // AppendMetaFields appends, in canonical order, the receiver's fields that

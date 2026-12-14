@@ -185,14 +185,10 @@ func TestPresenceClearAndMetadataSemantics(t *testing.T) {
 	if !current.HasTickSize() {
 		t.Fatal("SetTickSize(0) did not preserve optional-field presence")
 	}
-	newFields := make(map[string]any)
-	current.EmitNewFields(newFields)
-	if _, ok := newFields["TickSize"]; ok {
+	if _, ok := metaFields(t, &current, MetaNewFields, nil)["TickSize"]; ok {
 		t.Fatal("NewFields emitted an optional default value")
 	}
-	finalFields := make(map[string]any)
-	current.EmitFinalFields(finalFields)
-	if value, ok := finalFields["TickSize"]; !ok || value != 0 {
+	if value, ok := metaFields(t, &current, MetaFinalFields, nil)["TickSize"]; !ok || value != 0 {
 		t.Fatalf("FinalFields TickSize = %#v, want present zero", value)
 	}
 
@@ -202,9 +198,7 @@ func TestPresenceClearAndMetadataSemantics(t *testing.T) {
 	if current.HasTickSize() {
 		t.Fatal("ClearTickSize left the field present")
 	}
-	previousFields := make(map[string]any)
-	current.EmitPreviousFields(&previous, previousFields)
-	if value, ok := previousFields["TickSize"]; !ok || value != 7 {
+	if value, ok := metaFields(t, &previous, MetaPreviousFields, &current)["TickSize"]; !ok || value != 7 {
 		t.Fatalf("PreviousFields TickSize = %#v, want 7 after clear", value)
 	}
 
@@ -215,10 +209,9 @@ func TestPresenceClearAndMetadataSemantics(t *testing.T) {
 	}
 
 	var directory DirectoryNode
-	directory.SetRootIndex("1")
+	directory.SetRootIndex("00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF")
 	directory.SetIndexes([]string{"00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF"})
-	metadata := make(map[string]any)
-	directory.EmitFinalFields(metadata)
+	metadata := metaFields(t, &directory, MetaFinalFields, nil)
 	if _, ok := metadata["RootIndex"]; !ok {
 		t.Fatal("MetaAlways RootIndex was omitted from FinalFields")
 	}

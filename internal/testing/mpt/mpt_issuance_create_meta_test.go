@@ -30,7 +30,7 @@ func TestMPTokenIssuanceCreate_Meta_NewFields(t *testing.T) {
 	var nf map[string]any
 	for _, n := range res.Metadata.AffectedNodes {
 		if n.NodeType == "CreatedNode" && n.LedgerEntryType == "MPTokenIssuance" {
-			nf = n.NewFields
+			nf = n.NewFields()
 		}
 	}
 	require.NotNil(t, nf, "MPTokenIssuance CreatedNode expected")
@@ -59,7 +59,7 @@ func TestMPTokenIssuanceCreate_Meta_ImmutableFlags(t *testing.T) {
 	var newFields map[string]any
 	for _, node := range result.Metadata.AffectedNodes {
 		if node.NodeType == "CreatedNode" && node.LedgerEntryType == "MPTokenIssuance" {
-			newFields = node.NewFields
+			newFields = node.NewFields()
 		}
 	}
 	require.NotNil(t, newFields)

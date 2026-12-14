@@ -551,9 +551,9 @@
             ]
           },
           {
-            "path": "internal/tx/metadata.go",
+            "path": "internal/tx/applystate/apply_state_table.go",
             "symbols": [
-              "buildAffectedNodeInner"
+              "ApplyStateTable.buildModifiedNode"
             ]
           }
         ],

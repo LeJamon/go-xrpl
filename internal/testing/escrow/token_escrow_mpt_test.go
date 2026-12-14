@@ -1006,12 +1006,12 @@ func requireEscrowMetaNode(t *testing.T, result jtx.TxResult, nodeType string, e
 	require.Len(t, nodes, 1)
 	require.Equal(t, fmt.Sprintf("%X", escrowKey.Key), nodes[0].LedgerIndex)
 	if nodeType == "CreatedNode" {
-		require.NotNil(t, nodes[0].NewFields)
-		require.Nil(t, nodes[0].FinalFields)
+		require.NotNil(t, nodes[0].NewFields())
+		require.Nil(t, nodes[0].FinalFields())
 		return
 	}
-	require.NotNil(t, nodes[0].FinalFields)
-	require.Nil(t, nodes[0].NewFields)
+	require.NotNil(t, nodes[0].FinalFields())
+	require.Nil(t, nodes[0].NewFields())
 }
 
 // --------------------------------------------------------------------------

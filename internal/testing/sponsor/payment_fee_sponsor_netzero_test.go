@@ -88,10 +88,9 @@ func TestPaymentFeeSponsorDestinationNetZero(t *testing.T) {
 			require.NotNil(t, sourceNode)
 			require.Equal(t, "ModifiedNode", sourceNode.NodeType)
 			require.Equal(t, "AccountRoot", sourceNode.LedgerEntryType)
-			require.Equal(t, strings.ToUpper(hex.EncodeToString(sourceBefore.PreviousTxnID[:])), sourceNode.PreviousTxnID)
-			require.Equal(t, sourceBefore.PreviousTxnLgrSeq, sourceNode.PreviousTxnLgrSeq)
-			require.Equal(t, strconv.FormatUint(sourceBalanceBefore, 10), sourceNode.PreviousFields["Balance"])
-			require.Equal(t, strconv.FormatUint(sourceBalanceBefore-testCase.amount, 10), sourceNode.FinalFields["Balance"])
+			requirePreviousTxn(t, sourceBefore, sourceNode)
+			require.Equal(t, strconv.FormatUint(sourceBalanceBefore, 10), sourceNode.PreviousFields()["Balance"])
+			require.Equal(t, strconv.FormatUint(sourceBalanceBefore-testCase.amount, 10), sourceNode.FinalFields()["Balance"])
 
 			if testCase.amount == 10 {
 				require.Len(t, result.Metadata.AffectedNodes, 1)
@@ -109,10 +108,9 @@ func TestPaymentFeeSponsorDestinationNetZero(t *testing.T) {
 			require.NotNil(t, sponsorNode)
 			require.Equal(t, "ModifiedNode", sponsorNode.NodeType)
 			require.Equal(t, "AccountRoot", sponsorNode.LedgerEntryType)
-			require.Equal(t, strings.ToUpper(hex.EncodeToString(sponsorBefore.PreviousTxnID[:])), sponsorNode.PreviousTxnID)
-			require.Equal(t, sponsorBefore.PreviousTxnLgrSeq, sponsorNode.PreviousTxnLgrSeq)
-			require.Equal(t, strconv.FormatUint(sponsorBalanceBefore, 10), sponsorNode.PreviousFields["Balance"])
-			require.Equal(t, strconv.FormatUint(sponsorBalanceBefore+testCase.amount-10, 10), sponsorNode.FinalFields["Balance"])
+			requirePreviousTxn(t, sponsorBefore, sponsorNode)
+			require.Equal(t, strconv.FormatUint(sponsorBalanceBefore, 10), sponsorNode.PreviousFields()["Balance"])
+			require.Equal(t, strconv.FormatUint(sponsorBalanceBefore+testCase.amount-10, 10), sponsorNode.FinalFields()["Balance"])
 		})
 	}
 }
@@ -224,9 +222,21 @@ func TestPaymentFeeSponsorDestinationNetZeroClearsPasswordSpent(t *testing.T) {
 	require.NotNil(t, sponsorNode)
 	require.Equal(t, "ModifiedNode", sponsorNode.NodeType)
 	require.Equal(t, "AccountRoot", sponsorNode.LedgerEntryType)
-	require.Equal(t, strings.ToUpper(hex.EncodeToString(sponsorBefore.PreviousTxnID[:])), sponsorNode.PreviousTxnID)
-	require.Equal(t, sponsorBefore.PreviousTxnLgrSeq, sponsorNode.PreviousTxnLgrSeq)
-	require.EqualValues(t, sponsorBefore.Flags, sponsorNode.PreviousFields["Flags"])
-	require.EqualValues(t, sponsorAfter.Flags, sponsorNode.FinalFields["Flags"])
-	require.NotContains(t, sponsorNode.PreviousFields, "Balance")
+	requirePreviousTxn(t, sponsorBefore, sponsorNode)
+	require.EqualValues(t, sponsorBefore.Flags, sponsorNode.PreviousFields()["Flags"])
+	require.EqualValues(t, sponsorAfter.Flags, sponsorNode.FinalFields()["Flags"])
+	require.NotContains(t, sponsorNode.PreviousFields(), "Balance")
+}
+
+// requirePreviousTxn checks the node-level pointer to the transaction that
+// last modified the account, which a never-threaded account lacks.
+func requirePreviousTxn(t *testing.T, before *state.AccountRoot, node *tx.AffectedNode) {
+	t.Helper()
+	if before.PreviousTxnID == ([32]byte{}) {
+		require.Empty(t, node.PreviousTxnID())
+		require.Zero(t, node.PreviousTxnLgrSeq())
+		return
+	}
+	require.Equal(t, strings.ToUpper(hex.EncodeToString(before.PreviousTxnID[:])), node.PreviousTxnID())
+	require.Equal(t, before.PreviousTxnLgrSeq, node.PreviousTxnLgrSeq())
 }
