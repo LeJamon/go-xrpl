@@ -200,6 +200,8 @@ type Ledger struct {
 	missingTx         []shamap.MissingNode
 	neededState       [][32]byte
 	neededTx          [][32]byte
+	initialState      [][32]byte
+	initialTx         [][32]byte
 	stateRecv         uint64
 	stateUseful       uint64
 	txRecv            uint64
@@ -1081,10 +1083,8 @@ func (l *Ledger) GotBaseUsefulContext(ctx context.Context, nodes []message.Ledge
 			l.mu.Unlock()
 			return
 		}
-		stateHashes, stateErr := checkBaseTree(ctx, stateMap)
-		txHashes, txErr := checkBaseTree(ctx, txMap)
-		stateComplete := stateMap != nil && stateErr == nil
-		txComplete := txMap != nil && txErr == nil
+		stateHashes, stateErr := l.checkBaseTree(ctx, stateMap)
+		txHashes, txErr := l.checkBaseTree(ctx, txMap)
 		if err == nil {
 			if errors.Is(stateErr, shamap.ErrAcquisitionMemory) {
 				err = stateErr
@@ -1095,17 +1095,13 @@ func (l *Ledger) GotBaseUsefulContext(ctx context.Context, nodes []message.Ledge
 
 		l.mu.Lock()
 		if l.state == StateWantBase || l.state == StateWantState {
-			if stateComplete && l.stateMap == stateMap {
-				l.haveState = true
-				l.neededState = nil
-			} else if len(stateHashes) > 0 && l.stateMap == stateMap {
-				l.neededState = stateHashes
+			if stateMap != nil && l.stateMap == stateMap {
+				l.haveState = stateErr == nil
+				l.initialState = stateHashes
 			}
-			if txComplete && l.txMap == txMap {
-				l.haveTx = true
-				l.neededTx = nil
-			} else if len(txHashes) > 0 && l.txMap == txMap {
-				l.neededTx = txHashes
+			if txMap != nil && l.txMap == txMap {
+				l.haveTx = txErr == nil
+				l.initialTx = txHashes
 			}
 			if l.state == StateWantState {
 				l.recomputeComplete()
@@ -1171,10 +1167,10 @@ func (l *Ledger) GotBaseUsefulContext(ctx context.Context, nodes []message.Ledge
 	if l.header == nil {
 		l.header = h
 		if !l.transactionOnly {
-			l.neededState = [][32]byte{h.AccountHash}
+			l.initialState = [][32]byte{h.AccountHash}
 		}
 		if h.TxHash != ([32]byte{}) {
-			l.neededTx = [][32]byte{h.TxHash}
+			l.initialTx = [][32]byte{h.TxHash}
 		}
 		useful++
 		l.logger.Info("inbound ledger: got header",
@@ -1199,6 +1195,7 @@ func (l *Ledger) GotBaseUsefulContext(ctx context.Context, nodes []message.Ledge
 			return useful, fmt.Errorf("add state root node: %w", rootErr)
 		}
 		l.stateMap = sm
+		l.initialState = nil
 		stateMap = sm
 		l.publishSnapshotLocked()
 		stored = append(stored, stateRoot)
@@ -1218,6 +1215,7 @@ func (l *Ledger) GotBaseUsefulContext(ctx context.Context, nodes []message.Ledge
 			return useful, fmt.Errorf("add tx root node: %w", rootErr)
 		}
 		l.txMap = tm
+		l.initialTx = nil
 		txMap = tm
 		l.publishSnapshotLocked()
 		stored = append(stored, txRoot)
@@ -1239,9 +1237,7 @@ func (l *Ledger) GotBaseUsefulContext(ctx context.Context, nodes []message.Ledge
 	return useful, nil
 }
 
-// Check the newly attached root on the worker so RPC snapshots never have
-// to walk the node store while waiting for the first peer request.
-func checkBaseTree(ctx context.Context, tree *shamap.SHAMap) ([][32]byte, error) {
+func (l *Ledger) checkBaseTree(ctx context.Context, tree *shamap.SHAMap) ([][32]byte, error) {
 	if tree == nil {
 		return nil, nil
 	}
@@ -1249,11 +1245,21 @@ func checkBaseTree(ctx context.Context, tree *shamap.SHAMap) ([][32]byte, error)
 	if err == nil || ctx.Err() != nil || missingWalkYield(err) {
 		return nil, err
 	}
-	hashes, scanErr := neededHashesContext(ctx, tree, missingNodeBatch)
+	// A missing-node scan advances the peer request cursor. Give the initial
+	// RPC snapshot a separate cursor and release its budget before returning.
+	view, scanErr := tree.MutableFork()
 	if scanErr != nil {
-		return hashes, scanErr
+		return nil, err
 	}
-	return hashes, err
+	if l.memory != nil {
+		view.SetAcquisitionBudget(l.memory)
+	}
+	defer view.ReleaseAcquisitionBudget()
+	result, scanErr := view.ScanMissingNodesContext(ctx, missingNodeBatch, nil)
+	if scanErr != nil {
+		return nil, err
+	}
+	return missingHashes(result.Nodes), err
 }
 
 // GotStateNodes processes state tree nodes received from the peer.
@@ -2558,6 +2564,8 @@ type Snapshot struct {
 	MemoryCheckpoints          uint64
 	NeededState                [][32]byte // hashes of up to missingNodeBatch missing state nodes
 	NeededTx                   [][32]byte // hashes of up to missingNodeBatch missing tx nodes
+	initialState               [][32]byte
+	initialTx                  [][32]byte
 }
 
 func (s Snapshot) Phase() string {
@@ -2642,9 +2650,11 @@ func (l *Ledger) snapshotLocked() Snapshot {
 	}
 	if !l.haveState {
 		s.NeededState = cloneHashes(l.neededState)
+		s.initialState = l.initialState
 	}
 	if !l.haveTx {
 		s.NeededTx = cloneHashes(l.neededTx)
+		s.initialTx = l.initialTx
 	}
 	if l.transactionOnly {
 		s.OldestRequest = l.oldestRequestLocked()
@@ -2729,9 +2739,11 @@ func (l *Ledger) cacheMissingLocked(transaction bool, missing []shamap.MissingNo
 	hashes := missingHashes(missing)
 	if transaction {
 		l.missingTx = slices.Clone(missing)
+		l.initialTx = nil
 		l.neededTx = hashes
 	} else {
 		l.missingState = slices.Clone(missing)
+		l.initialState = nil
 		l.neededState = hashes
 	}
 	l.publishSnapshotLocked()

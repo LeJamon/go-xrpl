@@ -51,6 +51,9 @@ func TestLedgerRequestMissingHashesBeforeFirstPeerRequest(t *testing.T) {
 		result, ok := tracker.Request(hash, 501, nil, nil)
 		require.True(t, ok)
 		require.Equal(t, result, tracker.RPCInfo()["501"])
+		diagnostics := tracker.Info()["501"]
+		require.NotContains(t, diagnostics, "needed_state_hashes")
+		require.NotContains(t, diagnostics, "needed_transaction_hashes")
 		return result
 	}
 	children := func(root []byte) []any {
@@ -85,6 +88,24 @@ func TestLedgerRequestMissingHashesBeforeFirstPeerRequest(t *testing.T) {
 	result = progress()
 	require.ElementsMatch(t, children(stateRoot), result["needed_state_hashes"])
 	require.ElementsMatch(t, children(txRoot), result["needed_transaction_hashes"])
+}
+
+func TestLedgerRequestSkipsLocallyStoredSubtrees(t *testing.T) {
+	base, _, _ := buildBackedTestState(t, 0)
+	_, rootHash, root := buildBackedTestState(t, 4)
+	hdr, hash := encodeHeader(header.LedgerHeader{LedgerIndex: 501, AccountHash: rootHash})
+	l := New(hash, 501, 7, discardLogger(), WithFamily(seedFamilyFrom(t, base)))
+	require.NoError(t, l.GotBase([]message.LedgerNode{{NodeData: hdr}, {NodeData: root}}))
+
+	before := l.Snapshot()
+	require.Nil(t, before.NeededState)
+	needed := LedgerRequestJSON(before)["needed_state_hashes"]
+	require.Len(t, needed, 1)
+
+	require.Len(t, l.NeedsMissingNodeIDs(), 1)
+	after := l.Snapshot()
+	require.Equal(t, needed, AcquisitionJSON(after)["needed_state_hashes"])
+	require.Equal(t, needed, LedgerRequestJSON(after)["needed_state_hashes"])
 }
 
 func TestStandaloneAcquisitionExpires(t *testing.T) {

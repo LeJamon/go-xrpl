@@ -402,6 +402,12 @@ func acquisitionKey(seq uint32, hash [32]byte) string {
 
 // LedgerRequestJSON returns only the public progress fields for ledger_request.
 func LedgerRequestJSON(snap Snapshot) map[string]any {
+	if snap.NeededState == nil {
+		snap.NeededState = snap.initialState
+	}
+	if snap.NeededTx == nil {
+		snap.NeededTx = snap.initialTx
+	}
 	entry := map[string]any{
 		"hash":        protocol.Hash256Hex(snap.Hash),
 		"have_header": snap.HaveHeader,
