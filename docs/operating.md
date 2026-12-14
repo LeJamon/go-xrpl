@@ -33,13 +33,11 @@ go build -o ../tmp/goxrpl ./cmd/goxrpl
 The [native backend documentation](../crypto/mptcrypto/README.md) lists the
 dependency revisions and distribution notes.
 
-The `goxrpl` daemon and packages that reach addresscodec require CGO. Builds
-without CGO are limited to leaves such as Ed25519, SHA-512Half, RFC 1751,
-drops, protocol, amendments, SHAMap, and the key-value/node stores.
-Binarycodec, relational storage, keylet, and ledger packages reach the native
-secp256k1 shim transitively; `CGO_ENABLED=0 go build ./cmd/goxrpl` is
-unsupported. The `check-native` recipe fails early when CGO or the required
-pkg-config metadata is missing.
+The `goxrpl` daemon and `addresscodec.DecodeSeed` require CGO. With
+`CGO_ENABLED=0` you can use the other address operations, binary codec, keylets,
+ledger entries, relational storage, Ed25519, SHA-512Half, RFC 1751, drops,
+protocol, amendments, SHAMap, and key-value and node stores. The `check-native`
+recipe fails early when CGO or the required pkg-config metadata is missing.
 
 ### Toolchain and native profiles
 

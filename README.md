@@ -50,12 +50,15 @@ every Go package, run `just build-all`.
 The daemon requires CGO. Its peer TLS handshake uses the OpenSSL C shim, and all
 secp256k1 operations — key derivation, signing, public-key operations, and
 verification — use the libsecp256k1 C shim. There is no supported pure-Go
-secp256k1 backend. `CGO_ENABLED=0` remains useful only for leaves whose
-production and test dependency graph avoids addresscodec, including Ed25519,
-SHA-512Half, RFC 1751, drops, protocol, amendments, SHAMap, the key-value/node
-stores, and binarycodec definitions, serdes, and decimal internals. Binarycodec,
-relational storage, keylet, and ledger packages reach the native shim
-transitively.
+secp256k1 backend. `addresscodec.DecodeSeed` also requires CGO because it
+returns a concrete signing algorithm.
+
+You can build the address and binary codecs, keylets, ledger entries, and
+relational storage without CGO. For example, run
+
+```bash
+CGO_ENABLED=0 go build ./codec/... ./keylet/... ./ledger/entry/... ./storage/relationaldb/...
+```
 
 ## Executable
 
