@@ -71,7 +71,7 @@ state objects directly from it.
 | [`ledger/entry`](../ledger/entry) | Serializable Ledger Entries (SLEs) and ledger-object definitions | `SLE`, `LedgerFormats` |
 | [`log`](../log) | Structured logging on `log/slog` with Trace/Fatal levels and named partitions | `Journal`, `Logs` |
 | [`protocol`](../protocol) | Protocol constants, hash prefixes, wire-type tags | `HashPrefix.h`, `Protocol.h` |
-| [`shamap`](../shamap) | SHA-512Half tree (SHAMap) backing ledger state and tx-set hashing; `shamap/backend` adapts a node store to it | `SHAMap` |
+| [`shamap`](../shamap) | SHA-512Half tree (SHAMap) backing ledger state and tx-set hashing. [`shamap/store`](../shamap/store) adapts a node store to it | `SHAMap` |
 | [`storage`](../storage) | Persistence: `kvstore` (memory/Pebble), `nodestore` (content-addressed state), `relationaldb` (SQLite/PostgreSQL indexes) | `NodeStore`, `SQLiteDatabase` |
 | [`version`](../version) | The node's software and build versions | `BuildInfo.cpp` |
 
@@ -261,8 +261,10 @@ rippled's split between its NodeStore and its relational databases
   the keys; the nodestore treats payloads as opaque and never recomputes them.
   It adds positive and negative caches and batched reads.
 - **`shamap`** — reads and writes tree nodes through the `shamap.Family`
-  interface. `shamap/backend` adapts a node store to it, so a ledger's trees are
-  backed by the node store rather than held fully in memory.
+  interface. Use `shamap/store.New(db)` for an injected database or
+  `shamap/store.NewMemory()` for an in-memory family. Both keep Pebble out
+  of the import graph. The existing `shamap/backend` package includes the
+  Pebble openers and retains its original types and constructors.
 - **Rotation** — when online delete is enabled the node store runs on a
   rotating Pebble store (`nodestore.RotatingKVDatabase`). Deletion happens by
   rotating generations instead of deleting keys one at a time.

@@ -1,5 +1,5 @@
-// Package backend adapts NodeStore databases for use by SHAMaps.
-package backend
+// Package store adapts injected and in-memory NodeStore databases for use by SHAMaps.
+package store
 
 import (
 	"context"
@@ -12,7 +12,6 @@ import (
 
 	"github.com/LeJamon/go-xrpl/shamap"
 	"github.com/LeJamon/go-xrpl/storage/kvstore/memorydb"
-	kvpebble "github.com/LeJamon/go-xrpl/storage/kvstore/pebble"
 	"github.com/LeJamon/go-xrpl/storage/nodestore"
 )
 
@@ -29,9 +28,9 @@ type NodeStore struct {
 	minimum   atomic.Uint32
 }
 
-// NodeStoreOptions configures optional node-owned cache admission. A nil
+// Options configures optional node-owned cache admission. A nil
 // account preserves the standalone cache defaults used by existing callers.
-type NodeStoreOptions struct {
+type Options struct {
 	CacheMemoryBudget shamap.CacheMemoryBudget
 	CleanMemoryBudget shamap.CacheMemoryBudget
 	CleanCacheBytes   uint64
@@ -39,14 +38,14 @@ type NodeStoreOptions struct {
 
 var _ shamap.Family = (*NodeStore)(nil)
 
-// New returns a SHAMap backend backed by db.
-func New(db nodestore.Database, options ...NodeStoreOptions) *NodeStore {
-	opts := NodeStoreOptions{CleanCacheBytes: 64 << 20}
+// New adapts db for SHAMap use. Closing the store closes db.
+func New(db nodestore.Database, options ...Options) *NodeStore {
+	var opts Options
 	if len(options) != 0 {
 		opts = options[0]
-		if opts.CleanCacheBytes == 0 {
-			opts.CleanCacheBytes = 64 << 20
-		}
+	}
+	if opts.CleanCacheBytes == 0 {
+		opts.CleanCacheBytes = 64 << 20
 	}
 	return &NodeStore{
 		db:        db,
@@ -55,8 +54,8 @@ func New(db nodestore.Database, options ...NodeStoreOptions) *NodeStore {
 	}
 }
 
-// NewMemory returns a backend backed by an in-memory NodeStore.
-func NewMemory(options ...NodeStoreOptions) *NodeStore {
+// NewMemory allocates its own in-memory node database.
+func NewMemory(options ...Options) *NodeStore {
 	store := memorydb.New()
 	var cacheBudget shamap.CacheMemoryBudget
 	if len(options) != 0 {
@@ -74,68 +73,6 @@ func NewMemory(options ...NodeStoreOptions) *NodeStore {
 		panic("construct in-memory nodestore: " + err.Error())
 	}
 	return New(db, options...)
-}
-
-// OpenPebble opens a persistent Pebble-backed NodeStore.
-//
-// blockCacheMB sizes Pebble's block cache in MiB. nodeCacheItems bounds the
-// decoded-node cache by entry count.
-func OpenPebble(
-	path string,
-	blockCacheMB, nodeCacheItems int,
-	options ...NodeStoreOptions,
-) (*NodeStore, error) {
-	return openPebble(path, blockCacheMB, nodeCacheItems, false, options...)
-}
-
-// OpenPebbleReadOnly opens an existing persistent Pebble-backed NodeStore for
-// concurrent readers.
-func OpenPebbleReadOnly(
-	path string,
-	blockCacheMB, nodeCacheItems int,
-	options ...NodeStoreOptions,
-) (*NodeStore, error) {
-	return openPebble(path, blockCacheMB, nodeCacheItems, true, options...)
-}
-
-func openPebble(
-	path string,
-	blockCacheMB, nodeCacheItems int,
-	readOnly bool,
-	options ...NodeStoreOptions,
-) (*NodeStore, error) {
-	pebbleOptions, err := kvpebble.OptionsFromMiB(int64(blockCacheMB), kvpebble.DefaultMaxOpenFiles)
-	if err != nil {
-		return nil, err
-	}
-	var store *kvpebble.Store
-	if readOnly {
-		store, err = kvpebble.NewReadOnly(path, pebbleOptions)
-	} else {
-		store, err = kvpebble.New(path, pebbleOptions)
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	dbConfig := nodestore.DefaultDatabaseConfig()
-	if nodeCacheItems > 0 {
-		dbConfig.PositiveCache.MaxEntries = nodeCacheItems
-	} else {
-		dbConfig.PositiveCache = nodestore.CacheConfig{}
-	}
-	var cacheBudget shamap.CacheMemoryBudget
-	if len(options) != 0 {
-		cacheBudget = options[0].CacheMemoryBudget
-		if dbConfig.PositiveCache.Enabled {
-			dbConfig.PositiveCache.MemoryBudget = cacheBudget
-		}
-	}
-	db, err := nodestore.NewKVDatabase(store, dbConfig)
-	if err != nil {
-		return nil, errors.Join(err, store.Close())
-	}
-	return New(db, options...), nil
 }
 
 // FullBelowCache returns the cache shared by every SHAMap using this backend.

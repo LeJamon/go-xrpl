@@ -1,10 +1,8 @@
-package backend
+package store
 
 import (
 	"context"
 	"errors"
-	"math"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -22,17 +20,6 @@ func TestUsesDatabaseWithNonComparableValue(t *testing.T) {
 	family := &NodeStore{db: db}
 	if family.UsesDatabase(db) {
 		t.Fatal("database identity cannot be established for a non-comparable value")
-	}
-}
-
-func TestOpenPebbleRejectsOverflowingBlockCache(t *testing.T) {
-	if strconv.IntSize < 64 {
-		t.Skip("overflowing MiB value does not fit in int")
-	}
-	overflowingMiB := int64(math.MaxInt64/(1<<20) + 1)
-	blockCacheMB := int(overflowingMiB)
-	if _, err := OpenPebble(t.TempDir(), blockCacheMB, 1); err == nil {
-		t.Fatal("OpenPebble succeeded with an overflowing block cache, want error")
 	}
 }
 
