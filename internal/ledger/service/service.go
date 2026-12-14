@@ -13,7 +13,6 @@ import (
 	"github.com/LeJamon/go-xrpl/amendment"
 	appconfig "github.com/LeJamon/go-xrpl/config"
 	"github.com/LeJamon/go-xrpl/drops"
-	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/feetrack"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
@@ -23,6 +22,7 @@ import (
 	"github.com/LeJamon/go-xrpl/internal/ledger/query"
 	"github.com/LeJamon/go-xrpl/internal/ledger/replayfault"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
+	"github.com/LeJamon/go-xrpl/internal/ledgertime"
 	"github.com/LeJamon/go-xrpl/internal/tx"
 	txengine "github.com/LeJamon/go-xrpl/internal/tx/engine"
 	"github.com/LeJamon/go-xrpl/internal/tx/pseudo"
@@ -842,7 +842,7 @@ func (s *Service) Start() (err error) {
 		return fmt.Errorf("failed to create initial closed ledger: %w", err)
 	}
 	resolution := time.Duration(initialClosed.CloseTimeResolution()) * time.Second
-	if err := initialClosed.Close(consensus.RoundCloseTime(time.Now(), resolution), 0); err != nil {
+	if err := initialClosed.Close(ledgertime.RoundCloseTime(time.Now(), resolution), 0); err != nil {
 		return fmt.Errorf("failed to close initial ledger: %w", err)
 	}
 

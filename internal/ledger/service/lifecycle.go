@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/LeJamon/go-xrpl/internal/consensus"
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/header"
 	"github.com/LeJamon/go-xrpl/internal/ledger/openledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/replayfault"
 	"github.com/LeJamon/go-xrpl/internal/ledger/service/svcerr"
+	"github.com/LeJamon/go-xrpl/internal/ledgertime"
 	"github.com/LeJamon/go-xrpl/protocol"
 	"github.com/LeJamon/go-xrpl/shamap"
 )
@@ -67,7 +67,7 @@ func (s *Service) acceptLedgerAt(ctx context.Context, explicitCloseTime time.Tim
 	closeTime := explicitCloseTime
 	if closeTime.IsZero() {
 		resolution := time.Duration(s.currentOpenLedgerLocked().CloseTimeResolution()) * time.Second
-		closeTime = consensus.EffCloseTime(time.Now(), resolution, s.closedLedger.CloseTime())
+		closeTime = ledgertime.EffectiveCloseTime(time.Now(), resolution, s.closedLedger.CloseTime())
 	}
 
 	// Re-apply pending in canonical order on a fresh ledger built from the LCL.

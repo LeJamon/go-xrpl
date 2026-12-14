@@ -48,6 +48,15 @@ linters:
           deny:
             - pkg: github.com/LeJamon/go-xrpl/internal/ledger
               desc: "the consensus engine must not depend on the ledger service — wire it in internal/consensus/adaptor"
+        ledger-no-consensus:
+          list-mode: lax
+          files:
+            - "**/internal/ledger/**"
+            - "**/internal/ledgertime/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/LeJamon/go-xrpl/internal/consensus
+              desc: "keep ledger timing independent of the consensus engine"
         rpc-no-ledger-service:
           list-mode: lax
           files:

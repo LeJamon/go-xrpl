@@ -9,6 +9,7 @@ import (
 
 	"github.com/LeJamon/go-xrpl/drops"
 	"github.com/LeJamon/go-xrpl/internal/consensus"
+	"github.com/LeJamon/go-xrpl/internal/ledgertime"
 	"github.com/LeJamon/go-xrpl/protocol"
 )
 
@@ -71,7 +72,7 @@ func (e *Engine) acceptLedger(result consensus.Result) {
 			closeTime = priorClose.Add(time.Second)
 			ctBranch = "consensus-disagree"
 		} else {
-			closeTime = consensus.EffCloseTime(rawCloseTime, resolution, priorClose)
+			closeTime = ledgertime.EffectiveCloseTime(rawCloseTime, resolution, priorClose)
 			closeTimeCorrect = true
 			ctBranch = "consensus"
 		}
@@ -523,7 +524,7 @@ func (e *Engine) updateCloseTimePosition() {
 	participants := 0
 	for nodeID, proposal := range e.proposalTracker.all() {
 		if trusted(nodeID) {
-			rounded := consensus.RoundCloseTime(proposal.CloseTime, resolution)
+			rounded := ledgertime.RoundCloseTime(proposal.CloseTime, resolution)
 			closeTimeVotes[rounded]++
 			participants++
 		}
@@ -532,9 +533,9 @@ func (e *Engine) updateCloseTimePosition() {
 	if participants == 0 {
 		e.closeTime.haveConsensus = true // trivially
 		if e.state.OurPosition != nil {
-			e.closeTime.consensusCloseTime = consensus.RoundCloseTime(e.state.OurPosition.CloseTime, resolution)
+			e.closeTime.consensusCloseTime = ledgertime.RoundCloseTime(e.state.OurPosition.CloseTime, resolution)
 		} else {
-			e.closeTime.consensusCloseTime = consensus.RoundCloseTime(e.state.CloseTimes.Self, resolution)
+			e.closeTime.consensusCloseTime = ledgertime.RoundCloseTime(e.state.CloseTimes.Self, resolution)
 		}
 		e.closeTime.consensusCloseTimeSet = true
 		return
@@ -542,7 +543,7 @@ func (e *Engine) updateCloseTimePosition() {
 
 	// Add our own vote if proposing
 	if e.mode == consensus.ModeProposing && e.state.OurPosition != nil {
-		ourRounded := consensus.RoundCloseTime(e.state.OurPosition.CloseTime, resolution)
+		ourRounded := ledgertime.RoundCloseTime(e.state.OurPosition.CloseTime, resolution)
 		closeTimeVotes[ourRounded]++
 		participants++
 	}
@@ -587,7 +588,7 @@ func (e *Engine) updateCloseTimePosition() {
 
 	// Update our proposal if close time changed
 	if e.mode == consensus.ModeProposing && e.state.OurPosition != nil {
-		ourRounded := consensus.RoundCloseTime(e.state.OurPosition.CloseTime, resolution)
+		ourRounded := ledgertime.RoundCloseTime(e.state.OurPosition.CloseTime, resolution)
 		if consensusCloseTime != ourRounded {
 			oldCT := e.state.OurPosition.CloseTime.Unix() - protocol.RippleEpochUnix
 			e.state.OurPosition.CloseTime = consensusCloseTime
@@ -633,7 +634,7 @@ func (e *Engine) determineCloseTime() time.Time {
 	if len(e.state.CloseTimes.Peers) > 0 {
 		roundedVotes := make(map[time.Time]int)
 		for t, count := range e.state.CloseTimes.Peers {
-			rounded := consensus.RoundCloseTime(t, resolution)
+			rounded := ledgertime.RoundCloseTime(t, resolution)
 			roundedVotes[rounded] += count
 		}
 
@@ -645,7 +646,7 @@ func (e *Engine) determineCloseTime() time.Time {
 		}
 	}
 
-	return consensus.RoundCloseTime(e.state.CloseTimes.Self, resolution)
+	return ledgertime.RoundCloseTime(e.state.CloseTimes.Self, resolution)
 }
 
 // peekCanValidateSeqLocked is the non-mutating SeqEnforcer predicate.
