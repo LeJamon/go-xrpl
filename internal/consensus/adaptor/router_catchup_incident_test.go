@@ -71,7 +71,7 @@ func TestRouter_Issue1677ConsensusRecoveryCallbackDoesNotReenterEngineLock(t *te
 		entered: make(chan consensus.LedgerID, 1),
 		result:  make(chan issue1677CanAcceptResult, 1),
 	}
-	r := NewRouter(probe, a, nil)
+	r := NewRouter(probe, a, nil, withLedgerService(svc))
 	require.Equal(t, consensus.OpModeFull, a.GetOperatingMode())
 
 	type builtTarget struct {

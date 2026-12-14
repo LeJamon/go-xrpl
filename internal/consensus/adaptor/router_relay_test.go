@@ -104,13 +104,12 @@ func makeRouterWithRelayRecorder(t *testing.T, opts ...fixtureOption) (*Router, 
 	require.NoError(t, err)
 	rs := &relayRecorder{}
 	a := New(Config{
-		LedgerService:  svc,
-		RouterLedgers:  svc,
-		CatchupLedgers: svc,
-		Sender:         rs,
-		Identity:       identity,
+		LedgerService: svc,
+		Sender:        rs,
+		Identity:      identity,
 	})
 	inbox := make(chan *peermanagement.InboundMessage, 8)
+	opts = append(opts, withLedgerService(svc))
 	r := newTestRouter(nil, a, inbox, opts...)
 	return r, rs
 }

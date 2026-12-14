@@ -13,7 +13,7 @@ import (
 func TestFreshNodeSwitchesToNetworkLedgerTwoBeforeFirstValidation(t *testing.T) {
 	svc := newTestService(t, nonStandaloneServiceConfig)
 	t.Cleanup(svc.Stop)
-	a := New(Config{LedgerService: svc, RouterLedgers: svc, CatchupLedgers: svc})
+	a := New(Config{LedgerService: svc})
 	a.SetOperatingMode(consensus.OpModeConnected)
 
 	local := svc.GetClosedLedger()
@@ -61,7 +61,7 @@ func TestFreshNodeSwitchesToNetworkLedgerTwoBeforeFirstValidation(t *testing.T) 
 func TestSlowInitialAcquisitionWaitsForCurrentConsensusSwitch(t *testing.T) {
 	svc := newTestService(t, nonStandaloneServiceConfig)
 	t.Cleanup(svc.Stop)
-	a := New(Config{LedgerService: svc, RouterLedgers: svc, CatchupLedgers: svc})
+	a := New(Config{LedgerService: svc})
 	a.SetOperatingMode(consensus.OpModeConnected)
 
 	local := svc.GetClosedLedger()
@@ -77,7 +77,7 @@ func TestSlowInitialAcquisitionWaitsForCurrentConsensusSwitch(t *testing.T) {
 		Seq:        local.Sequence() + 1,
 		ParentHash: consensus.LedgerID(local.Hash()),
 	}, false))
-	router := NewRouter(engine, a, nil)
+	router := NewRouter(engine, a, nil, withLedgerService(svc))
 
 	now := a.Now()
 	stale := completedCatchUpAcquisitionWithHeader(t, header.LedgerHeader{
@@ -186,7 +186,7 @@ func TestAcquiredValidatedTipSurvivesRecoveryTimerTick(t *testing.T) {
 		ParentHash: consensus.LedgerID(stale.Hash()),
 	}, false))
 
-	router := NewRouter(engine, a, nil)
+	router := NewRouter(engine, a, nil, withLedgerService(svc))
 	router.catchupReplay.recovery.consensus = consensusRecovery{
 		targetHash: targetHeader.Hash,
 		stepHash:   targetHeader.Hash,
@@ -260,7 +260,7 @@ func TestSupersededValidatedCompletionDoesNotOverrideRecoveryTarget(t *testing.T
 	}, false))
 
 	newerPreferred := [32]byte{0xB8}
-	router := NewRouter(engine, a, nil)
+	router := NewRouter(engine, a, nil, withLedgerService(svc))
 	router.catchupReplay.recovery.consensus = consensusRecovery{
 		targetHash: newerPreferred,
 		stepHash:   newerPreferred,

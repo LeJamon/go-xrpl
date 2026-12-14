@@ -532,8 +532,6 @@ func NewFromConfig(
 
 	adaptorCfg := Config{
 		LedgerService:       ledgerSvc,
-		RouterLedgers:       ledgerSvc,
-		CatchupLedgers:      ledgerSvc,
 		Sender:              sender,
 		Identity:            identity,
 		ValidatorManifests:  validatorManifests,

@@ -195,12 +195,10 @@ func newRecordingAdaptor(t *testing.T, svc *service.Service) (*Adaptor, *recordi
 	require.NoError(t, err)
 	rs := &recordingSender{peerSupportsReplay: true}
 	a := New(Config{
-		LedgerService:  svc,
-		RouterLedgers:  svc,
-		CatchupLedgers: svc,
-		Sender:         rs,
-		Identity:       identity,
-		Validators:     []consensus.NodeID{identity.NodeID},
+		LedgerService: svc,
+		Sender:        rs,
+		Identity:      identity,
+		Validators:    []consensus.NodeID{identity.NodeID},
 	})
 	return a, rs
 }
@@ -332,7 +330,7 @@ func makeRouter(t *testing.T) (*Router, *Adaptor, *recordingSender, *service.Ser
 	svc := newTestService(t)
 	a, rs := newRecordingAdaptor(t, svc)
 	inbox := make(chan *peermanagement.InboundMessage, 8)
-	r := newTestRouter(nil, a, inbox)
+	r := newTestRouter(nil, a, inbox, withLedgerService(svc))
 	return r, a, rs, svc
 }
 

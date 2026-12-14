@@ -423,6 +423,7 @@ func newCatchupReplayCoordinator(engine consensus.RouterEngine, adaptor *Adaptor
 		acquisitionRuntime: acquisitionRuntime{
 			adaptor:          adaptor,
 			acquisition:      network.acquisition,
+			ledgers:          deps.ledgers,
 			logger:           logger,
 			onPeerDisconnect: deps.onPeerDisconnect,
 			view:             newNetworkView(),
@@ -486,7 +487,6 @@ func newCatchupReplayCoordinator(engine consensus.RouterEngine, adaptor *Adaptor
 	if c.admission.budget != nil {
 		c.registry.deltas.SetMemoryBudget(c.admission.budget)
 	}
-	c.ledgers = deps.ledgers
 	return c
 }
 

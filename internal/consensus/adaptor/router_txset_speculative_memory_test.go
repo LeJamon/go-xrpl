@@ -78,14 +78,12 @@ func TestRouterTxSetLearningUsesSpeculativeMemoryWhilePersistenceIsHeld(t *testi
 	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
 	require.NoError(t, err)
 	adaptor := New(Config{
-		LedgerService:  svc,
-		RouterLedgers:  svc,
-		CatchupLedgers: svc,
-		Identity:       identity,
-		Validators:     []consensus.NodeID{identity.NodeID},
+		LedgerService: svc,
+		Identity:      identity,
+		Validators:    []consensus.NodeID{identity.NodeID},
 	})
 	engine := &mockEngine{}
-	router := newTestRouter(engine, adaptor, nil)
+	router := newTestRouter(engine, adaptor, nil, withLedgerService(svc))
 	router.txSetAcquirer.StillNeeded(consensus.TxSetID(setHash))
 
 	// The complete set reaches consensus synchronously while the acquired leaf

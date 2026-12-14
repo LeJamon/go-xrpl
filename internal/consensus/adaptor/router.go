@@ -359,6 +359,7 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 		serve:                  network.serve,
 		serveMemory:            deps.serveMemory,
 		serveReplyBytes:        ledgerServeReplyBytes,
+		ledgers:                deps.ledgers,
 		inbox:                  inbox,
 		consensusControlInbox:  deps.consensusControlInbox,
 		serviceInbox:           deps.serviceInbox,
@@ -402,9 +403,6 @@ func newRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 	}
 	if deps.manifestUntrustedLimit != nil {
 		r.manifestUntrustedLimit = max(*deps.manifestUntrustedLimit, 0)
-	}
-	if deps.ledgers != nil {
-		r.ledgers = deps.ledgers
 	}
 	if adaptor != nil {
 		if _, ok := engine.(consensus.VerifiedValidationProcessor); ok {

@@ -71,6 +71,19 @@ func withService(svc *service.Service) fixtureOption {
 	return func(c *fixtureConfig) { c.svc = svc }
 }
 
+func withLedgerService(svc *service.Service) fixtureOption {
+	return func(c *fixtureConfig) {
+		c.deps = append(c.deps, func(d *routerDeps) {
+			if d.ledgers == nil {
+				d.ledgers = svc
+			}
+			if d.catchupDeps.ledgers == nil {
+				d.catchupDeps.ledgers = svc
+			}
+		})
+	}
+}
+
 // withServiceConfig adjusts the standalone service the fixture starts.
 func withServiceConfig(mutate func(*service.Config)) fixtureOption {
 	return func(c *fixtureConfig) { c.serviceConfig = append(c.serviceConfig, mutate) }
@@ -191,8 +204,6 @@ func newRouterFixture(tb testing.TB, opts ...fixtureOption) *routerFixture {
 		adaptorCfg := Config{Sender: f.net}
 		if f.svc != nil {
 			adaptorCfg.LedgerService = f.svc
-			adaptorCfg.RouterLedgers = f.svc
-			adaptorCfg.CatchupLedgers = f.svc
 		}
 		if !cfg.noIdentity {
 			identity, err := NewValidatorIdentity(testValidatorSeed)

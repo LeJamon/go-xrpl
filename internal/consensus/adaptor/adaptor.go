@@ -61,8 +61,6 @@ type Adaptor struct {
 	mu sync.Mutex
 
 	ledgerService      adaptorLedgers
-	routerLedgers      routerLedgers
-	catchupLedgers     catchupLedgers
 	txLookup           openLedgerTxLookup
 	sender             consensusNetwork
 	identity           *ValidatorIdentity
@@ -316,9 +314,7 @@ func parseRelayProposalsPolicy(s string) RelayProposalsPolicy {
 	}
 }
 
-// adaptorLedgers is the ledger view retained by the consensus adaptor. The
-// other consensus components receive their own narrower views at construction
-// time rather than reaching back through the adaptor.
+// adaptorLedgers is the ledger view retained by the consensus adaptor.
 type adaptorLedgers interface {
 	openLedgerTxLookup
 
@@ -370,12 +366,10 @@ type LedgerService interface {
 }
 
 type Config struct {
-	LedgerService  adaptorLedgers
-	RouterLedgers  routerLedgers
-	CatchupLedgers catchupLedgers
-	Sender         consensusNetwork
-	OnTxSetBuilt   func(consensus.TxSetID)
-	Identity       *ValidatorIdentity
+	LedgerService adaptorLedgers
+	Sender        consensusNetwork
+	OnTxSetBuilt  func(consensus.TxSetID)
+	Identity      *ValidatorIdentity
 	// ValidatorManifests is the live cache used to invalidate local signing
 	// duties when the configured master is revoked or its signing key rotates.
 	// It is optional for seed-only and isolated test configurations.
@@ -528,8 +522,6 @@ func New(cfg Config) *Adaptor {
 
 	a := &Adaptor{
 		ledgerService:      cfg.LedgerService,
-		routerLedgers:      cfg.RouterLedgers,
-		catchupLedgers:     cfg.CatchupLedgers,
 		txLookup:           txLookup,
 		sender:             sender,
 		identity:           cfg.Identity,

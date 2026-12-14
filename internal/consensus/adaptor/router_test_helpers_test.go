@@ -22,14 +22,6 @@ func NewRouter(engine consensus.RouterEngine, adaptor *Adaptor, inbox <-chan *pe
 		opt(&cfg)
 	}
 	deps := cfg.routerDeps()
-	if adaptor != nil {
-		if deps.ledgers == nil {
-			deps.ledgers = adaptor.routerLedgers
-		}
-		if deps.catchupDeps.ledgers == nil {
-			deps.catchupDeps.ledgers = adaptor.catchupLedgers
-		}
-	}
 	network := routerNetworkConfig{}
 	if adaptor != nil {
 		network.gossip, _ = adaptor.sender.(gossipNetwork)

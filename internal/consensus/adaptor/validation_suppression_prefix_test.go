@@ -37,9 +37,9 @@ func TestValidationSuppressionKey_CannotShadowProposal(t *testing.T) {
 	svc := newTestLedgerService(t)
 	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
 	require.NoError(t, err)
-	a := New(Config{LedgerService: svc, RouterLedgers: svc, CatchupLedgers: svc, Identity: identity, Validators: []consensus.NodeID{identity.NodeID}})
+	a := New(Config{LedgerService: svc, Identity: identity, Validators: []consensus.NodeID{identity.NodeID}})
 	engine := &proposalCountingEngine{}
-	router := newTestRouter(engine, a, make(chan *peermanagement.InboundMessage, 1))
+	router := newTestRouter(engine, a, make(chan *peermanagement.InboundMessage, 1), withLedgerService(svc))
 	router.messageSeen = newMessageSuppression(time.Minute, 1024)
 
 	ps := &message.ProposeSet{

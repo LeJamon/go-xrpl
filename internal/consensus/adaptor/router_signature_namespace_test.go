@@ -57,7 +57,7 @@ func newRouterRuleService(t *testing.T, cleanup bool) (*Adaptor, *ledgerservice.
 
 	identity, err := NewValidatorIdentity("snoPBrXtMeMyMHUVTgbuqAfg1SUTb")
 	require.NoError(t, err)
-	return New(Config{LedgerService: svc, RouterLedgers: svc, CatchupLedgers: svc, Identity: identity}), svc
+	return New(Config{LedgerService: svc, Identity: identity}), svc
 }
 
 func routerMixedRuleService(t *testing.T, validatedCleanup bool) (*Adaptor, *ledgerservice.Service) {

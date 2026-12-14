@@ -48,11 +48,9 @@ func newTestAdaptorWithService(t *testing.T) (*Adaptor, *service.Service) {
 	validators := []consensus.NodeID{identity.NodeID}
 
 	return New(Config{
-		LedgerService:  svc,
-		RouterLedgers:  svc,
-		CatchupLedgers: svc,
-		Identity:       identity,
-		Validators:     validators,
+		LedgerService: svc,
+		Identity:      identity,
+		Validators:    validators,
 	}), svc
 }
 

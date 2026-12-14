@@ -35,10 +35,10 @@ func (f failingOpenLedgerTxLookup) OpenLedgerHasTx([32]byte) (bool, error) {
 // un-sourceable, prolonging the network-wide stall this issue tracks.
 func TestRouter_TxSetAcquire_LearnsTransaction(t *testing.T) {
 	engine := &mockEngine{}
-	a := newTestAdaptor(t)
+	a, svc := newTestAdaptorWithService(t)
 	inbox := make(chan *peermanagement.InboundMessage, 10)
 
-	router := newTestRouter(engine, a, inbox)
+	router := newTestRouter(engine, a, inbox, withLedgerService(svc))
 	ctx := t.Context()
 	go router.Run(ctx)
 
