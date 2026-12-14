@@ -19,6 +19,7 @@ var sourceHashes = map[string]string{
 	"include/xrpl/protocol/SField.h":                    "7c5847e88df4f890aed5880a4b02efdb9619f8ee55f916f765b416f253a6042f",
 	"include/xrpl/protocol/detail/sfields.macro":        "c7567717e4391d7d937110f927a4444649953e9cd3bccf7f4cebd3348fe41953",
 	"include/xrpl/protocol/detail/transactions.macro":   "e20a6706c79a7e310cc07e8ea8e17b78ed06f6ca8cb6e2f17894d36566ec557b",
+	"src/libxrpl/protocol/TxFormats.cpp":                "fc9eff792853e07214933d6bf0ca6a9a4bf8402e22f682e2636eb78b71112afb",
 	"include/xrpl/protocol/detail/ledger_entries.macro": "2ad6205522d240784dd486d8a0147a396df91d079e660b98a07b0a7e3950e5c8",
 	"include/xrpl/protocol/TER.h":                       "ba315856555ddec5c1b42d623af3c4b6ac18ac168fd446fec5142f2a074e1879",
 	"include/xrpl/protocol/LedgerFormats.h":             "7caad8a1d9906aa4ca39e0430ab19c4ff5745f557d9a37252c2efb70431429bf",
