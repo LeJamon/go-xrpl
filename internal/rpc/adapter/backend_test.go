@@ -3,6 +3,7 @@ package adapter
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/LeJamon/go-xrpl/internal/ledger"
 	"github.com/LeJamon/go-xrpl/internal/ledger/genesis"
@@ -13,12 +14,14 @@ import (
 
 type fakeBackend struct {
 	Backend
-	validated uint32
-	status    replayfault.Status
-	err       error
+	validated       uint32
+	validatedLedger *ledger.Ledger
+	status          replayfault.Status
+	err             error
 }
 
 func (f *fakeBackend) GetValidatedLedgerIndex() uint32                    { return f.validated }
+func (f *fakeBackend) GetValidatedLedgerAge() time.Duration               { return 0 }
 func (f *fakeBackend) ReplayFaultStatus() replayfault.Status              { return f.status }
 func (f *fakeBackend) ReplayBlocked() bool                                { return f.status.Blocked }
 func (f *fakeBackend) GetLedgerBySequence(uint32) (*ledger.Ledger, error) { return nil, f.err }
@@ -60,4 +63,15 @@ func TestLedgerServiceAdapterWithoutServiceIsReplayBlocked(t *testing.T) {
 			require.Error(t, a.RevalidateReplayFault(t.Context(), "id"))
 		})
 	}
+}
+
+func (f *fakeBackend) GetValidatedLedger() *ledger.Ledger { return f.validatedLedger }
+
+func TestValidatedLedgerView(t *testing.T) {
+	backend := &fakeBackend{}
+	adapter := NewLedgerServiceAdapter(backend)
+	require.Nil(t, adapter.GetValidatedLedgerView())
+	backend.validatedLedger = newStandaloneService(t).GetValidatedLedger()
+	require.NotNil(t, backend.validatedLedger)
+	require.Same(t, backend.validatedLedger, adapter.GetValidatedLedgerView())
 }
