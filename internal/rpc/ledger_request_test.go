@@ -18,12 +18,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ledgerRequestMock overrides the by-hash / by-sequence lookups so a ledger can
-// be reported as locally present, while inheriting the rest of mockLedgerService.
 type ledgerRequestMock struct {
 	*mockLedgerService
 	byHash map[[32]byte]types.LedgerReader
-	bySeq  map[uint32]types.LedgerReader
+	hashes map[uint32][32]byte
 	seqErr error
 }
 
@@ -34,14 +32,22 @@ func (m *ledgerRequestMock) GetLedgerByHash(h [32]byte) (types.LedgerReader, err
 	return nil, svcerr.ErrLedgerNotFound
 }
 
-func (m *ledgerRequestMock) GetLedgerBySequence(seq uint32) (types.LedgerReader, error) {
-	if m.seqErr != nil {
-		return nil, m.seqErr
-	}
-	if l, ok := m.bySeq[seq]; ok {
-		return l, nil
-	}
-	return nil, svcerr.ErrLedgerNotFound
+type ledgerRequestView struct {
+	types.LedgerStateReader
+	seq    uint32
+	hashes map[uint32][32]byte
+	err    error
+}
+
+func (m *ledgerRequestMock) GetValidatedLedgerView() types.LedgerStateReader {
+	return &ledgerRequestView{seq: m.validatedLedgerIndex, hashes: m.hashes, err: m.seqErr}
+}
+
+func (v *ledgerRequestView) LedgerSeq() uint32 { return v.seq }
+
+func (v *ledgerRequestView) HashOfSeqContext(_ context.Context, seq uint32) ([32]byte, bool, error) {
+	hash, ok := v.hashes[seq]
+	return hash, ok, v.err
 }
 
 func newLedgerRequestMock() *ledgerRequestMock {
@@ -96,7 +102,8 @@ func TestLedgerRequest_ServesLocalLedgerByIndex(t *testing.T) {
 	lr := &mockLedgerReader{seq: 1, hash: hash, closed: true, validated: true}
 
 	mock := newLedgerRequestMock() // validated ledger is seq 2
-	mock.bySeq = map[uint32]types.LedgerReader{1: lr}
+	mock.hashes = map[uint32][32]byte{1: hash}
+	mock.byHash = map[[32]byte]types.LedgerReader{hash: lr}
 	ctx := &types.RpcContext{
 		Context:    context.Background(),
 		Role:       types.RoleAdmin,
@@ -211,6 +218,8 @@ func TestLedgerRequest_AcquiringReferenceReturnsLgrNotFound(t *testing.T) {
 		"timeouts":    0,
 	}
 	mock := newLedgerRequestMock()
+	mock.validatedLedgerIndex = 600
+	mock.hashes = map[uint32][32]byte{256: hash}
 	ctx := &types.RpcContext{
 		Context:    context.Background(),
 		Role:       types.RoleAdmin,
@@ -218,9 +227,9 @@ func TestLedgerRequest_AcquiringReferenceReturnsLgrNotFound(t *testing.T) {
 		Services: types.NewTestServiceGraph(&types.ServiceContainer{
 			Ledger: mock,
 			RequestLedger: func(h [32]byte, seq uint32) (map[string]any, bool, bool) {
-				require.Equal(t, [32]byte{}, h)
-				require.Equal(t, uint32(1), seq)
-				return acquiring, true, true
+				require.Equal(t, hash, h)
+				require.Equal(t, uint32(256), seq)
+				return acquiring, true, false
 			},
 		}),
 	}
@@ -239,6 +248,52 @@ func TestLedgerRequest_AcquiringReferenceReturnsLgrNotFound(t *testing.T) {
 		"message":    "acquiring ledger containing requested index",
 		"acquiring":  acquiring,
 	}, response["error"])
+}
+
+type ledgerRequestReference struct {
+	*mockLedgerReader
+	ancestor [32]byte
+}
+
+func (r *ledgerRequestReference) HashOfSeqContext(_ context.Context, seq uint32) ([32]byte, bool, error) {
+	return r.ancestor, seq == 1, nil
+}
+
+func TestLedgerRequest_UsesValidatedAncestorAcrossReference(t *testing.T) {
+	ref, target, fork := [32]byte{0x11}, [32]byte{0x22}, [32]byte{0x33}
+	mock := newLedgerRequestMock()
+	mock.validatedLedgerIndex = 600
+	mock.hashes = map[uint32][32]byte{256: ref}
+	mock.byHash = map[[32]byte]types.LedgerReader{
+		ref: &ledgerRequestReference{
+			mockLedgerReader: &mockLedgerReader{seq: 256, hash: ref, closed: true},
+			ancestor:         target,
+		},
+		target: &mockLedgerReader{seq: 1, hash: fork, closed: true},
+	}
+	ctx := &types.RpcContext{
+		Context:    t.Context(),
+		ApiVersion: types.ApiVersion2,
+		Services: types.NewTestServiceGraph(&types.ServiceContainer{
+			Ledger: mock,
+			RequestLedger: func(h [32]byte, seq uint32) (map[string]any, bool, bool) {
+				require.Equal(t, target, h)
+				require.Equal(t, uint32(1), seq)
+				return map[string]any{"have_header": false}, true, false
+			},
+		}),
+	}
+	params := json.RawMessage(`{"ledger_index":1}`)
+	method := &handlers.LedgerRequestMethod{}
+	result, rpcErr := method.Handle(ctx, params)
+	require.Nil(t, rpcErr)
+	require.Equal(t, map[string]any{"have_header": false}, result)
+
+	mock.byHash[target] = &mockLedgerReader{seq: 1, hash: target, closed: true}
+	result, rpcErr = method.Handle(ctx, params)
+	require.Nil(t, rpcErr)
+	ledger := result.(map[string]any)["ledger"].(map[string]any)
+	require.Equal(t, protocol.Hash256Hex(target), ledger["ledger_hash"])
 }
 
 func TestLedgerRequest_SequenceReadFailure(t *testing.T) {
@@ -293,7 +348,6 @@ func TestLedgerRequest_ValidatedLedgerFreshness(t *testing.T) {
 			apiVersion: types.ApiVersion1,
 			setup: func(mock *ledgerRequestMock) {
 				mock.validatedLedgerAge = staleAge
-				mock.bySeq = map[uint32]types.LedgerReader{1: &mockLedgerReader{seq: 1, closed: true, validated: true}}
 			},
 			wantCode:  rpcerrors.RpcNO_CURRENT,
 			wantToken: "noCurrent",
@@ -304,7 +358,6 @@ func TestLedgerRequest_ValidatedLedgerFreshness(t *testing.T) {
 			apiVersion: types.ApiVersion2,
 			setup: func(mock *ledgerRequestMock) {
 				mock.validatedLedgerAge = staleAge
-				mock.bySeq = map[uint32]types.LedgerReader{1: &mockLedgerReader{seq: 1, closed: true, validated: true}}
 			},
 			wantCode:  rpcerrors.RpcNOT_SYNCED,
 			wantToken: "notSynced",
@@ -358,7 +411,9 @@ func TestLedgerRequest_ValidatedLedgerAgeBoundary(t *testing.T) {
 	mock := newLedgerRequestMock()
 	mock.serverInfo.ValidatedLedgerCloseTime = time.Now().Unix() - protocol.RippleEpochUnix - 121
 	mock.validatedLedgerAge = 120 * time.Second
-	mock.bySeq = map[uint32]types.LedgerReader{1: &mockLedgerReader{seq: 1, closed: true, validated: true}}
+	hash := [32]byte{0x11}
+	mock.hashes = map[uint32][32]byte{1: hash}
+	mock.byHash = map[[32]byte]types.LedgerReader{hash: &mockLedgerReader{seq: 1, hash: hash, closed: true, validated: true}}
 	ctx := &types.RpcContext{
 		Context:  context.Background(),
 		Role:     types.RoleAdmin,
@@ -491,8 +546,9 @@ func TestLedgerRequest_NegativeSignedIndexWrapsBeforeBounds(t *testing.T) {
 	hash[0] = 0x11
 	mock := newLedgerRequestMock()
 	mock.validatedLedgerIndex = 3_000_000_000
-	mock.bySeq = map[uint32]types.LedgerReader{
-		wrapped: &mockLedgerReader{seq: wrapped, hash: hash, closed: true, validated: true},
+	mock.hashes = map[uint32][32]byte{wrapped: hash}
+	mock.byHash = map[[32]byte]types.LedgerReader{
+		hash: &mockLedgerReader{seq: wrapped, hash: hash, closed: true, validated: true},
 	}
 	ctx := &types.RpcContext{
 		Context:    context.Background(),

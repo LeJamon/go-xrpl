@@ -725,6 +725,10 @@ type ledgerReaderAdapter struct {
 	l *ledger.Ledger
 }
 
+func (r *ledgerReaderAdapter) HashOfSeqContext(ctx context.Context, seq uint32) ([32]byte, bool, error) {
+	return r.l.HashOfSeqContext(ctx, seq)
+}
+
 func (r *ledgerReaderAdapter) Sequence() uint32     { return r.l.Sequence() }
 func (r *ledgerReaderAdapter) Hash() [32]byte       { return r.l.Hash() }
 func (r *ledgerReaderAdapter) ParentHash() [32]byte { return r.l.ParentHash() }

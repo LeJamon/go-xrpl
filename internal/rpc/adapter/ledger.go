@@ -84,6 +84,10 @@ func (a *ledgerReaderAdapter) Hash() [32]byte {
 	return a.l.Hash()
 }
 
+func (a *ledgerReaderAdapter) HashOfSeqContext(ctx context.Context, seq uint32) ([32]byte, bool, error) {
+	return a.l.HashOfSeqContext(ctx, seq)
+}
+
 func (a *ledgerReaderAdapter) ParentHash() [32]byte {
 	return a.l.ParentHash()
 }

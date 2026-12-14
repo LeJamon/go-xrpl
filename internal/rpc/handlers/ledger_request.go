@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"math"
@@ -32,20 +33,13 @@ func (m *LedgerRequestMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 	}
 	var targetHash [32]byte
 	var targetSeq uint32
+	var reference bool
 
 	if hasHash {
 		var ok bool
 		targetHash, ok = tryParseHex256(rawHash)
 		if !ok {
 			return nil, rpcerrors.RpcErrorExpectedField("ledger_hash", "hex string")
-		}
-
-		l, err := getLedgerByHashContext(ctx.Context, ctx.Services.Ledger(), targetHash)
-		if err == nil && l != nil {
-			return ledgerRequestSuccess(l, ctx.ApiVersion), nil
-		}
-		if err != nil && !errors.Is(err, svcerr.ErrLedgerNotFound) {
-			return nil, rpcInternalError("ledger_request: hash lookup failed", err)
 		}
 	} else {
 		var idx int64
@@ -64,31 +58,28 @@ func (m *LedgerRequestMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 		if idx < math.MinInt32 || idx > math.MaxInt32 {
 			return nil, rpcerrors.RpcErrorHandlerException()
 		}
-		targetSeq = uint32(int32(idx))
-		validatedSeq := ledger.GetValidatedLedgerIndex()
-		if validatedSeq == 0 {
-			return nil, types.CurrentLedgerUnavailable(ctx.ApiVersion)
+		seq := uint32(int32(idx))
+		var rpcErr *rpcerrors.RpcError
+		targetHash, targetSeq, rpcErr = resolveLedgerRequestIndex(ctx, seq)
+		if rpcErr != nil {
+			return nil, rpcErr
 		}
-		if targetSeq >= validatedSeq {
-			return nil, rpcerrors.RpcErrorInvalidParams("Ledger index too large")
-		}
-		if targetSeq == 0 {
-			return nil, rpcerrors.RpcErrorInvalidParams("Ledger index too small")
-		}
+		reference = targetSeq != seq
+	}
 
-		l, err := ledger.GetLedgerBySequence(targetSeq)
+	if !reference {
+		l, err := getLedgerByHashContext(ctx.Context, ctx.Services.Ledger(), targetHash)
 		if err != nil && !errors.Is(err, svcerr.ErrLedgerNotFound) {
-			return nil, rpcInternalError("ledger_request: sequence lookup failed", err)
+			return nil, rpcInternalError("ledger_request: hash lookup failed", err)
 		}
-		if err == nil && l != nil {
+		if err == nil && l != nil && l.Hash() == targetHash {
 			return ledgerRequestSuccess(l, ctx.ApiVersion), nil
 		}
 	}
 
 	if request := ctx.Services.RequestLedger(); request != nil {
-		if acquiring, started, reference := request(targetHash, targetSeq); started {
-			// A reference ledger is needed to resolve the requested sequence to a hash.
-			if reference {
+		if acquiring, started, isReference := request(targetHash, targetSeq); started {
+			if reference || isReference {
 				return nil, rpcerrors.RpcErrorLgrNotFound("acquiring ledger containing requested index").
 					WithExtra(map[string]any{"acquiring": acquiring})
 			}
@@ -99,8 +90,71 @@ func (m *LedgerRequestMethod) Handle(ctx *types.RpcContext, params json.RawMessa
 	return nil, rpcerrors.RpcErrorNotReady("findCreate failed to return an inbound ledger")
 }
 
-// ledgerRequestSuccess builds the success response for a locally-available
-// ledger: {ledger_index, ledger} per rippled doLedgerRequest.
+type ledgerAncestry interface {
+	HashOfSeqContext(context.Context, uint32) ([32]byte, bool, error)
+}
+
+// Resolve the index on one validated chain. A cached ledger at the same
+// sequence may belong to a different fork.
+func resolveLedgerRequestIndex(ctx *types.RpcContext, seq uint32) ([32]byte, uint32, *rpcerrors.RpcError) {
+	var zero [32]byte
+	source, ok := ctx.Services.Ledger().(types.ValidatedLedgerViewSource)
+	if !ok {
+		return zero, 0, types.CurrentLedgerUnavailable(ctx.ApiVersion)
+	}
+	tip := source.GetValidatedLedgerView()
+	if tip == nil || tip.LedgerSeq() == 0 {
+		return zero, 0, types.CurrentLedgerUnavailable(ctx.ApiVersion)
+	}
+	if seq >= tip.LedgerSeq() {
+		return zero, 0, rpcerrors.RpcErrorInvalidParams("Ledger index too large")
+	}
+	if seq == 0 {
+		return zero, 0, rpcerrors.RpcErrorInvalidParams("Ledger index too small")
+	}
+
+	history, ok := tip.(ledgerAncestry)
+	if !ok {
+		return zero, 0, rpcerrors.RpcErrorHandlerException()
+	}
+	hash, found, err := history.HashOfSeqContext(ctx.Context, seq)
+	if err != nil {
+		return zero, 0, rpcInternalError("ledger_request: sequence lookup failed", err)
+	}
+	if found {
+		return hash, seq, nil
+	}
+
+	// Older hashes are reached through the next 256-ledger boundary.
+	refSeq := (seq + 255) &^ 255
+	refHash, found, err := history.HashOfSeqContext(ctx.Context, refSeq)
+	if err != nil {
+		return zero, 0, rpcInternalError("ledger_request: reference hash lookup failed", err)
+	}
+	if !found {
+		return zero, 0, rpcerrors.RpcErrorHandlerException()
+	}
+	ref, err := getLedgerByHashContext(ctx.Context, ctx.Services.Ledger(), refHash)
+	if err != nil && !errors.Is(err, svcerr.ErrLedgerNotFound) {
+		return zero, 0, rpcInternalError("ledger_request: reference lookup failed", err)
+	}
+	if ref == nil || err != nil || ref.Hash() != refHash {
+		return refHash, refSeq, nil
+	}
+	history, ok = ref.(ledgerAncestry)
+	if !ok {
+		return zero, 0, rpcerrors.RpcErrorHandlerException()
+	}
+	hash, found, err = history.HashOfSeqContext(ctx.Context, seq)
+	if err != nil {
+		return zero, 0, rpcInternalError("ledger_request: ancestor lookup failed", err)
+	}
+	if !found {
+		return zero, 0, rpcerrors.RpcErrorHandlerException()
+	}
+	return hash, seq, nil
+}
+
 func ledgerRequestSuccess(l types.LedgerReader, apiVersion int) map[string]any {
 	return map[string]any{
 		"ledger_index": l.Sequence(),
