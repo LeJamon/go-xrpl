@@ -212,7 +212,7 @@ func (h *LedgerSyncHandler) HandleMessage(ctx context.Context, peerID PeerID, ms
 //     the no-node early-return, so the reply contains key/ledgerHash/
 //     type and the error code only.
 //  4. On success, emit (header, path) with leaf-to-root path order
-//     matching rippled's wire format (see GetProofPath docstring).
+//     matching rippled's wire format (see GetProofPathContext).
 //
 // Successful responses use the peer's bounded acquisition lane when wired by
 // the overlay; standalone handlers fall back to EventLedgerResponse.
@@ -271,35 +271,8 @@ func (h *LedgerSyncHandler) handleProofPathRequest(ctx context.Context, peerID P
 		return nil
 	}
 
-	h.sendProofPathResponse(ctx, peerID, frame)
+	h.sendResponse(ctx, peerID, frame, "ProofPath", "proof path response send failed")
 	return nil
-}
-
-func (h *LedgerSyncHandler) sendProofPathResponse(ctx context.Context, peerID PeerID, frame []byte) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return
-	}
-	if h.prioritySender != nil {
-		if err := h.prioritySender(ctx, peerID, frame); err != nil && ctx.Err() == nil {
-			h.droppedResponses.Add(1)
-			h.charge(peerID, resource.FeeRequestNoReply(), "proof path response send failed")
-			slog.Debug("ProofPath priority response failed", "t", "LedgerSync", "peer", peerID, "err", err)
-		}
-		return
-	}
-	if h.events == nil {
-		return
-	}
-	select {
-	case h.events <- Event{Type: EventLedgerResponse, PeerID: peerID, Payload: frame}:
-	default:
-		h.droppedResponses.Add(1)
-		slog.Warn("ProofPath response dropped: events channel full",
-			"t", "LedgerSync", "peer", peerID, "bytes", len(frame))
-	}
 }
 
 // handleReplayDeltaRequest serves an inbound mtREPLAY_DELTA_REQUEST.
@@ -356,22 +329,19 @@ func (h *LedgerSyncHandler) handleReplayDeltaRequest(ctx context.Context, peerID
 		return nil
 	}
 
-	h.sendReplayDeltaResponse(ctx, peerID, frame)
+	h.sendResponse(ctx, peerID, frame, "ReplayDelta", "replay delta response send failed")
 	return nil
 }
 
-func (h *LedgerSyncHandler) sendReplayDeltaResponse(ctx context.Context, peerID PeerID, frame []byte) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+func (h *LedgerSyncHandler) sendResponse(ctx context.Context, peerID PeerID, frame []byte, name, failureReason string) {
 	if err := ctx.Err(); err != nil {
 		return
 	}
 	if h.prioritySender != nil {
 		if err := h.prioritySender(ctx, peerID, frame); err != nil && ctx.Err() == nil {
 			h.droppedResponses.Add(1)
-			h.charge(peerID, resource.FeeRequestNoReply(), "replay delta response send failed")
-			slog.Debug("ReplayDelta priority response failed", "t", "LedgerSync", "peer", peerID, "err", err)
+			h.charge(peerID, resource.FeeRequestNoReply(), failureReason)
+			slog.Debug(name+" priority response failed", "t", "LedgerSync", "peer", peerID, "err", err)
 		}
 		return
 	}
@@ -382,7 +352,7 @@ func (h *LedgerSyncHandler) sendReplayDeltaResponse(ctx context.Context, peerID 
 	case h.events <- Event{Type: EventLedgerResponse, PeerID: peerID, Payload: frame}:
 	default:
 		h.droppedResponses.Add(1)
-		slog.Warn("ReplayDelta response dropped: events channel full",
+		slog.Warn(name+" response dropped: events channel full",
 			"t", "LedgerSync", "peer", peerID, "bytes", len(frame))
 	}
 }
