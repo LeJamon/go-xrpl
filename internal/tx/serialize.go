@@ -58,6 +58,18 @@ func CanonicalizeSerializedMetadata(fields map[string]any) (map[string]any, erro
 	return canonical, nil
 }
 
+// DecodeSerializedMetadata decodes and validates serialized transaction
+// metadata in the same form used by historical transaction RPCs. Keeping the
+// canonical map lets callers that already need the transaction index pass the
+// decoded metadata on to the renderer instead of decoding it again.
+func DecodeSerializedMetadata(data []byte) (map[string]any, error) {
+	decoded, err := binarycodec.DecodeLedgerFields(data)
+	if err != nil {
+		return nil, err
+	}
+	return CanonicalizeSerializedMetadata(decoded)
+}
+
 // CanonicalizeSerializedObject validates a stored protocol object without a
 // higher-level template or the array limit for untrusted JSON input.
 func CanonicalizeSerializedObject(fields map[string]any) (map[string]any, error) {
@@ -355,4 +367,10 @@ func transactionIndexFromMap(meta map[string]any) (uint32, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// TransactionIndexFromDecodedMetadata returns sfTransactionIndex from a map
+// that has already been decoded and canonicalized.
+func TransactionIndexFromDecodedMetadata(meta map[string]any) (uint32, bool) {
+	return transactionIndexFromMap(meta)
 }

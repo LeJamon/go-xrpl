@@ -8,9 +8,11 @@ import (
 
 	"github.com/LeJamon/go-xrpl/codec/binarycodec"
 	binarytypes "github.com/LeJamon/go-xrpl/codec/binarycodec/types"
+	"github.com/LeJamon/go-xrpl/internal/rpc/types"
 	jtx "github.com/LeJamon/go-xrpl/internal/testing"
 	"github.com/LeJamon/go-xrpl/internal/testing/payment"
 	"github.com/LeJamon/go-xrpl/internal/tx"
+	"github.com/LeJamon/go-xrpl/internal/tx/ter"
 	"github.com/stretchr/testify/require"
 )
 
@@ -55,6 +57,32 @@ func TestDecodeTxBlobCanonicalizesJSONStoredObjects(t *testing.T) {
 		require.True(t, ok)
 		require.Len(t, node, 1)
 	}
+}
+
+func TestDecodeTransactionInfoReusesValidatedMetadata(t *testing.T) {
+	rawTx, _ := testRawPayment(t)
+	metaBlob, err := tx.SerializeMetadata(&tx.Metadata{
+		TransactionIndex:  7,
+		TransactionResult: ter.TesSUCCESS,
+	})
+	require.NoError(t, err)
+	vlTx, err := tx.EncodeWithVL(rawTx)
+	require.NoError(t, err)
+	vlMeta, err := tx.EncodeWithVL(metaBlob)
+	require.NoError(t, err)
+	combined := append(append([]byte(nil), vlTx...), vlMeta...)
+	decodedMeta, err := tx.DecodeSerializedMetadata(metaBlob)
+	require.NoError(t, err)
+
+	stored, err := decodeTransactionInfo(&types.TransactionInfo{
+		TxData:      combined,
+		DecodedMeta: decodedMeta,
+		LedgerIndex: 1,
+	})
+	require.NoError(t, err)
+	require.Equal(t, uint32(7), stored.Meta["TransactionIndex"])
+	stored.Meta["TransactionIndex"] = uint32(8)
+	require.Equal(t, uint32(8), decodedMeta["TransactionIndex"])
 }
 
 func TestStoredJSONPreservesDecodedCurrency(t *testing.T) {

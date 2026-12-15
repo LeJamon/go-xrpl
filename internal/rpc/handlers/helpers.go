@@ -984,16 +984,12 @@ func decodeTxBlobWithMetadataMode(data []byte, requireMetadataFields, preserveEm
 }
 
 func validateStoredTransaction(st *StoredTransaction, requireMetadataFields bool) error {
-	if st.TxJSON == nil {
-		return errors.New("stored transaction is missing tx_json")
+	if err := validateStoredTransactionTx(st); err != nil {
+		return err
 	}
-	canonicalTx, err := tx.CanonicalizeSerializedTransaction(st.TxJSON)
-	if err != nil {
-		return fmt.Errorf("validate stored transaction: %w", err)
-	}
-	st.TxJSON = canonicalTx
 	if st.Meta != nil {
 		var canonicalMeta map[string]any
+		var err error
 		if requireMetadataFields {
 			canonicalMeta, err = tx.CanonicalizeSerializedMetadata(st.Meta)
 		} else {
@@ -1004,6 +1000,18 @@ func validateStoredTransaction(st *StoredTransaction, requireMetadataFields bool
 		}
 		st.Meta = canonicalMeta
 	}
+	return nil
+}
+
+func validateStoredTransactionTx(st *StoredTransaction) error {
+	if st.TxJSON == nil {
+		return errors.New("stored transaction is missing tx_json")
+	}
+	canonicalTx, err := tx.CanonicalizeSerializedTransaction(st.TxJSON)
+	if err != nil {
+		return fmt.Errorf("validate stored transaction: %w", err)
+	}
+	st.TxJSON = canonicalTx
 	return nil
 }
 

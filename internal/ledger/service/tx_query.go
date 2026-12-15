@@ -674,19 +674,36 @@ func (s *Service) getHistoricalTransaction(txHash [32]byte) (*query.TransactionR
 	if !found {
 		return nil, fmt.Errorf("%w: not found in ledger", svcerr.ErrTxnNotFound)
 	}
-	txIndex, ok := tx.TransactionIndexFromTxWithMetaBlob(txData)
-	if !ok {
-		txIndex = invalidTransactionIndex
-	}
-
+	// Do not decode metadata just to populate TxIndex here. A validated cache
+	// hit still performs the transaction-table lookup below, so that decode
+	// would be discarded on the common SQL-backed path. prepareCachedTransaction
+	// performs it only when this result is actually returned.
 	return &query.TransactionResult{
 		TxData:      txData,
+		TxIndex:     invalidTransactionIndex,
 		LedgerIndex: ledgerSeq,
 		LedgerHash:  l.Hash(),
 		Validated:   l.IsValidated(),
-		TxIndex:     txIndex,
 		CloseTime:   protocol.RippleSeconds(l.CloseTime()),
 	}, nil
+}
+
+func prepareCachedTransaction(result *query.TransactionResult) {
+	if result == nil || result.DecodedMeta != nil {
+		return
+	}
+	if _, metaBlob, err := tx.SplitTxWithMetaBlobStrict(result.TxData); err == nil {
+		if decodedMeta, decodeErr := tx.DecodeSerializedMetadata(metaBlob); decodeErr == nil {
+			result.DecodedMeta = decodedMeta
+			result.TxIndex, _ = tx.TransactionIndexFromDecodedMetadata(decodedMeta)
+			return
+		}
+	}
+	if index, ok := tx.TransactionIndexFromTxWithMetaBlob(result.TxData); ok {
+		result.TxIndex = index
+	} else {
+		result.TxIndex = invalidTransactionIndex
+	}
 }
 
 func (s *Service) GetLedgerContext(ctx context.Context, sequence uint32) (*query.LedgerContext, error) {
@@ -731,9 +748,13 @@ func (s *Service) getTransaction(ctx context.Context, txHash [32]byte, ledgerRan
 	db := s.relationalDB
 	s.mu.RUnlock()
 	if cacheErr == nil && !cached.Validated {
+		prepareCachedTransaction(cached)
 		return cached, relationaldb.TxSearchAll, nil
 	}
 	if db == nil || db.Transaction() == nil {
+		if cacheErr == nil {
+			prepareCachedTransaction(cached)
+		}
 		return cached, relationaldb.TxSearchUnknown, cacheErr
 	}
 
@@ -767,11 +788,13 @@ func (s *Service) getTransaction(ctx context.Context, txHash [32]byte, ledgerRan
 	txData = append(txData, vlTx...)
 	txData = append(txData, vlMeta...)
 
-	txIndex, ok := tx.TransactionIndexFromMetadata(dbResult.TxnMeta)
-	if !ok {
-		txIndex = invalidTransactionIndex
+	decodedMeta, metadataErr := tx.DecodeSerializedMetadata(dbResult.TxnMeta)
+	txIndex := invalidTransactionIndex
+	if metadataErr == nil {
+		txIndex, _ = tx.TransactionIndexFromDecodedMetadata(decodedMeta)
+	} else if index, ok := tx.TransactionIndexFromMetadata(dbResult.TxnMeta); ok {
+		txIndex = index
 	}
-
 	var ledgerHash [32]byte
 	var closeTime int64
 	validated := false
@@ -790,6 +813,7 @@ func (s *Service) getTransaction(ctx context.Context, txHash [32]byte, ledgerRan
 
 	return &query.TransactionResult{
 		TxData:      txData,
+		DecodedMeta: decodedMeta,
 		LedgerIndex: uint32(dbResult.LedgerSeq),
 		LedgerHash:  ledgerHash,
 		Validated:   validated,

@@ -53,6 +53,7 @@ type SubmitLedgerState struct {
 // TransactionResult contains a transaction and its metadata
 type TransactionResult struct {
 	TxData      []byte
+	DecodedMeta map[string]any `json:"-"`
 	LedgerIndex uint32
 	LedgerHash  [32]byte
 	Validated   bool
