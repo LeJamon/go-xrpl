@@ -171,8 +171,14 @@ func (l *Ledger) SuccContext(ctx context.Context, key [32]byte) ([32]byte, []byt
 // strictly-greater UpperBound means a resume marker pointing at a since-deleted
 // entry continues from the next entry instead of rescanning or yielding nothing.
 func (l *Ledger) IterateStateFrom(ctx context.Context, after [32]byte, fn func(key [32]byte, data []byte) bool) error {
+	// Snapshotting a backed map can flush dirty nodes. An immutable ledger
+	// already owns a stable state map and needs no writes to serve a page.
 	l.mu.RLock()
-	stateMap, err := l.stateMap.SnapshotImmutableContext(ctx)
+	stateMap := l.stateMap
+	var err error
+	if l.writable {
+		stateMap, err = stateMap.SnapshotImmutableContext(ctx)
+	}
 	l.mu.RUnlock()
 	if err != nil {
 		return err
