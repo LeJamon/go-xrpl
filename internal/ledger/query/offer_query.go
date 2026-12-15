@@ -24,6 +24,25 @@ import (
 
 var errStopBookWalk = errors.New("stop book walk")
 
+func iterateBookDirectories(ctx context.Context, targetLedger *ledger.Ledger, after [32]byte, visit func([32]byte, []byte) bool) error {
+	if targetLedger.IsImmutable() {
+		return targetLedger.IterateStateFrom(ctx, after, visit)
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		nextKey, rootData, ok, err := targetLedger.SuccContext(ctx, after)
+		if err != nil {
+			return err
+		}
+		if !ok || !visit(nextKey, rootData) {
+			return nil
+		}
+		after = nextKey
+	}
+}
+
 // BookOffers retrieves offers from an order book and computes
 // owner_funds / taker_gets_funded / taker_pays_funded for each one, mirroring
 // rippled NetworkOPsImp::getBookPage (NetworkOPs.cpp).
@@ -136,42 +155,18 @@ func BookOffers(ctx context.Context, targetLedger *ledger.Ledger, validated bool
 	// and the `if (sleOffer) { ... } else { warn }` branch at :4508-4613 that
 	// still falls through to the next iteration.
 	remaining := limit
-	uTipIndex := bookBase
 	skipping := hasMarker
-	// resumePending consumes the marker's resumeDir on the first loop
-	// iteration; subsequent iterations advance via targetLedger.Succ.
-	resumePending := hasMarker
-	// The loop continues until Succ leaves the book OR DirForEach signals
-	// errStopBookWalk (which it raises the first time `remaining == 0` is
-	// observed). The peek-after-limit is what lets us set `hitLimit` and
-	// emit a marker rather than silently truncating the page.
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		var nextKey [32]byte
-		if resumePending {
-			nextKey = resumeDir
-			resumePending = false
-		} else {
-			nk, _, ok, serr := targetLedger.SuccContext(ctx, uTipIndex)
-			if serr != nil {
-				return nil, serr
-			}
-			if !ok {
-				break
-			}
-			nextKey = nk
-		}
+	var walkErr error
+	visit := func(nextKey [32]byte, rootData []byte) bool {
 		// Once the high-24-byte book prefix changes we have left the book —
 		// mirrors rippled's `succ(uTipIndex, uBookEnd)` upper bound.
 		if !samePrefix24(nextKey, bookBase) {
-			break
+			return false
 		}
-		uTipIndex = nextKey
 		dirQuality := binary.BigEndian.Uint64(nextKey[24:])
-		if dirQuality == 0 {
-			continue
+		dirKey := keylet.Keylet{Type: entry.TypeDirectoryNode, Key: nextKey}
+		if dirQuality == 0 || !state.MatchesKeyletType(dirKey, rootData) {
+			return true
 		}
 
 		// saDirRate is rippled's amountFromQuality(getQuality(uTipIndex))
@@ -179,9 +174,9 @@ func BookOffers(ctx context.Context, targetLedger *ledger.Ledger, validated bool
 		// jvOf[jss::quality] and for multiplying saTakerGetsFunded.
 		saDirRate := newDirRate(dirQuality, takerPays)
 
-		walkErr := state.DirForEach(
+		walkErr = state.DirForEachFrom(
 			view,
-			keylet.Keylet{Type: entry.TypeDirectoryNode, Key: nextKey},
+			dirKey, rootData,
 			func(offerKey [32]byte) error {
 				if skipping {
 					if offerKey == skipUntil {
@@ -225,12 +220,33 @@ func BookOffers(ctx context.Context, targetLedger *ledger.Ledger, validated bool
 				return nil
 			},
 		)
-		if walkErr != nil && !errors.Is(walkErr, errStopBookWalk) {
-			return nil, walkErr
+		return walkErr == nil
+	}
+
+	// IterateStateFrom starts strictly after its cursor. A marker points at
+	// an offer in its directory, so visit that directory once before resuming
+	// with the following state entries.
+	start := bookBase
+	if hasMarker {
+		start = resumeDir
+		rootData, readErr := view.Read(keylet.Keylet{Type: entry.TypeDirectoryNode, Key: start})
+		if readErr != nil {
+			return nil, readErr
 		}
-		if errors.Is(walkErr, errStopBookWalk) {
-			break
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
+		if rootData != nil {
+			visit(start, rootData)
+		}
+	}
+	if walkErr == nil {
+		if err := iterateBookDirectories(ctx, targetLedger, start, visit); err != nil {
+			return nil, err
+		}
+	}
+	if walkErr != nil && !errors.Is(walkErr, errStopBookWalk) {
+		return nil, walkErr
 	}
 
 	// If the supplied marker pointed at an offer that no longer exists in
