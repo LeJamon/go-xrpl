@@ -199,69 +199,49 @@ func (c *CleanResidency) lookupForPolicyBounded(hash [32]byte, policy ReadPolicy
 	c.generationGate.RLock()
 	defer c.generationGate.RUnlock()
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	stats := &c.segments[policy].counters
 	stats.lookups++
 	if c.closed {
-		c.mu.Unlock()
 		return nil, false, false
 	}
-	var (
-		entry *cleanResidencyEntry
-		body  prefixNodeBody
-	)
 	for _, class := range []ReadPolicy{ReadForeground, ReadPeer} {
 		segment := &c.segments[class]
-		candidate, ok := segment.items[hash]
+		element, ok := segment.items[hash]
 		if !ok {
 			continue
 		}
-		candidateEntry := candidate.Value.(*cleanResidencyEntry)
+		entry := element.Value.(*cleanResidencyEntry)
 		if maxWireBytes >= 0 {
-			wireBytes, err := wireSizeForPrefixBody(candidateEntry.body)
+			wireBytes, err := wireSizeForPrefixBody(entry.body)
 			if err != nil {
-				c.mu.Unlock()
 				return nil, false, false
 			}
 			if maxWireBytes < wireNodeIDSize || wireBytes > maxWireBytes-wireNodeIDSize {
-				c.mu.Unlock()
 				return nil, false, true
 			}
 		}
-		entry = candidateEntry
-		body = clonePrefixNodeBody(candidateEntry.body)
+		// Materialization keeps the payload charged until this operation-owned
+		// copy exists, and the size admission above bounds that copy's wire use.
+		node, err := entry.materialize()
+		if err != nil {
+			return nil, false, false
+		}
 		if class == policy {
-			segment.order.MoveToFront(candidate)
+			segment.order.MoveToFront(element)
 		} else if policy == ReadForeground {
-			if c.insertLocked(&c.segments[ReadForeground], hash, candidateEntry.body, false) {
-				c.removeLocked(segment, candidate, false)
+			if c.insertLocked(&c.segments[ReadForeground], hash, entry.body, false) {
+				c.removeLocked(segment, element, false)
 			}
 		}
 		stats.hits++
-		break
+		return node, true, false
 	}
-	if entry == nil {
-		c.mu.Unlock()
-		return nil, false, false
-	}
-	// Retain the generation read lock while materializing, but do not retain
-	// the cache mutex. The body copy above keeps the payload charged by the
-	// cache until this operation owns an independent copy.
-	c.mu.Unlock()
-	node, err := materializeOwnedPrefixNode(body, &entry.hash)
-	if err != nil {
-		return nil, false, false
-	}
-	return node, true, false
+	return nil, false, false
 }
 
 func (entry *cleanResidencyEntry) materialize() (mapNode, error) {
-	if entry.body.kind != storedInner {
-		return materializePrefixNode(entry.body)
-	}
-	// Cache admission follows full record verification, so a non-empty inner
-	// record can reuse its content-addressed cache key instead of hashing its
-	// child table again. Empty inners retain their canonical zero hash.
-	return materializeInnerNode(entry.body, &entry.hash)
+	return materializePrefixNodeWithHash(entry.body, &entry.hash)
 }
 
 func (c *CleanResidency) insertForPolicy(generation uint64, hash [32]byte, body prefixNodeBody, policy ReadPolicy) {
@@ -419,8 +399,6 @@ func (c *CleanResidency) Close() {
 	if c == nil {
 		return
 	}
-	c.generationGate.Lock()
-	defer c.generationGate.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {

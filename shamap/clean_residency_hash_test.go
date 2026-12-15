@@ -62,39 +62,39 @@ func TestCleanResidencyDoesNotReuseZeroHashForNonEmptyInner(t *testing.T) {
 	require.Equal(t, source.tree.root.Hash(), node.Hash())
 }
 
-func TestCleanResidencyLeafHitOwnsPayloadCopy(t *testing.T) {
-	key := [32]byte{0x42}
+func TestCleanResidencyLeafHits(t *testing.T) {
 	payload := bytes.Repeat([]byte{0xA7}, 64)
-	leaf, err := newAccountStateLeafNode(NewItem(key, payload))
-	require.NoError(t, err)
-	data, err := leaf.SerializeWithPrefix()
-	require.NoError(t, err)
-	body, err := decodePrefixBody(data)
-	require.NoError(t, err)
+	for _, kind := range []leafKind{leafAccountState, leafTransaction, leafTransactionWithMeta} {
+		t.Run(leafKinds[kind].label, func(t *testing.T) {
+			leaf, err := newLeafNode(kind, NewItem([32]byte{0x42}, payload))
+			require.NoError(t, err)
+			data, err := leaf.SerializeWithPrefix()
+			require.NoError(t, err)
+			hash := leaf.Hash()
+			verified, body, err := decodeAndVerifyPrefixNodeRecord(data, hash)
+			require.NoError(t, err)
+			wire, err := verified.SerializeForWire()
+			require.NoError(t, err)
 
-	cache := NewCleanResidency(1<<20, nil)
-	t.Cleanup(cache.Close)
-	hash := leaf.Hash()
-	cache.insert(hash, body)
+			cache := NewCleanResidency(1<<20, nil)
+			t.Cleanup(cache.Close)
+			cache.insert(hash, body)
+			for range 2 {
+				node, ok := cache.lookup(hash)
+				require.True(t, ok)
+				got := node.(*leafNode)
+				require.False(t, got.IsDirty())
+				require.Equal(t, hash, got.Hash())
+				require.Equal(t, verified.(*leafNode).Item().Key(), got.Item().Key())
+				encoded, err := got.SerializeForWire()
+				require.NoError(t, err)
+				require.Equal(t, wire, encoded)
+				got.item.data[0] ^= 0xff
+			}
 
-	firstNode, ok := cache.lookup(hash)
-	require.True(t, ok)
-	secondNode, ok := cache.lookup(hash)
-	require.True(t, ok)
-	first, ok := firstNode.(*leafNode)
-	require.True(t, ok)
-	second, ok := secondNode.(*leafNode)
-	require.True(t, ok)
-	require.NotSame(t, first, second)
-	require.NotSame(t, first.Item(), second.Item())
-	require.Equal(t, payload, first.Item().Data())
-	require.Equal(t, payload, second.Item().Data())
-
-	first.item.data[0] ^= 0xff
-	require.Equal(t, payload, second.Item().Data())
-	thirdNode, ok := cache.lookup(hash)
-	require.True(t, ok)
-	third, ok := thirdNode.(*leafNode)
-	require.True(t, ok)
-	require.Equal(t, payload, third.Item().Data())
+			data[4] ^= 0xff
+			_, _, err = decodeAndVerifyPrefixNodeRecord(data, hash)
+			require.ErrorIs(t, err, ErrInvalidNodeData)
+		})
+	}
 }
