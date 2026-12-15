@@ -176,7 +176,7 @@ func (c *CleanResidency) lookupForPolicyBounded(hash [32]byte, policy ReadPolicy
 		}
 		// Materialization keeps the payload charged until this operation-owned
 		// copy exists, and the size admission above bounds that copy's wire use.
-		node, err := materializePrefixNode(entry.body)
+		node, err := entry.materialize()
 		if err != nil {
 			return nil, false, false
 		}
@@ -191,6 +191,16 @@ func (c *CleanResidency) lookupForPolicyBounded(hash [32]byte, policy ReadPolicy
 		return node, true, false
 	}
 	return nil, false, false
+}
+
+func (entry *cleanResidencyEntry) materialize() (mapNode, error) {
+	if entry.body.kind != storedInner {
+		return materializePrefixNode(entry.body)
+	}
+	// Cache admission follows full record verification, so a non-empty inner
+	// record can reuse its content-addressed cache key instead of hashing its
+	// child table again. Empty inners retain their canonical zero hash.
+	return materializeInnerNode(entry.body, &entry.hash)
 }
 
 func (c *CleanResidency) insertForPolicy(generation uint64, hash [32]byte, body prefixNodeBody, policy ReadPolicy) {

@@ -135,16 +135,7 @@ func decodeInnerBranches(body prefixNodeBody, hashes *[BranchFactor][32]byte) (u
 
 func materializePrefixNode(body prefixNodeBody) (mapNode, error) {
 	if body.kind == storedInner {
-		node := &innerNode{}
-		branches, err := decodeInnerBranches(body, &node.hashes)
-		if err != nil {
-			return nil, err
-		}
-		node.isBranch = branches
-		if err := node.UpdateHash(); err != nil {
-			return nil, fmt.Errorf("failed to update inner node hash: %w", err)
-		}
-		return node, nil
+		return materializeInnerNode(body, nil)
 	}
 
 	var (
@@ -166,6 +157,23 @@ func materializePrefixNode(body prefixNodeBody) (mapNode, error) {
 		return nil, err
 	}
 	node.SetDirty(false)
+	return node, nil
+}
+
+func materializeInnerNode(body prefixNodeBody, cachedHash *[32]byte) (mapNode, error) {
+	node := &innerNode{}
+	branches, err := decodeInnerBranches(body, &node.hashes)
+	if err != nil {
+		return nil, err
+	}
+	node.isBranch = branches
+	if branches != 0 && cachedHash != nil && !isZeroHash(*cachedHash) {
+		node.hash = *cachedHash
+		return node, nil
+	}
+	if err := node.UpdateHash(); err != nil {
+		return nil, fmt.Errorf("failed to update inner node hash: %w", err)
+	}
 	return node, nil
 }
 
