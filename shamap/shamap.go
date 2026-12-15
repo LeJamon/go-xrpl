@@ -441,6 +441,19 @@ func (sm *SHAMap) Hash() ([32]byte, error) {
 
 // findItem returns the item with the specified key, or nil if not found.
 func (sm *SHAMap) findItem(ctx context.Context, key [32]byte) (*Item, error) {
+	if sm.tree.state == stateImmutable && sm.tree.mapType == TypeState {
+		child, hash, present := sm.tree.root.LoadChild(getBranchAtDepth(key, 0))
+		if present && child == nil && !isZeroHash(hash) {
+			sm.backing.mu.RLock()
+			access := sm.backing.access
+			sm.backing.mu.RUnlock()
+			if access.available() && access.residency != nil {
+				if item, ok := access.residency.lookupStateItem(hash, key); ok {
+					return item, nil
+				}
+			}
+		}
+	}
 	node, err := sm.walkToKey(ctx, key, nil, false)
 	if err != nil {
 		return nil, err

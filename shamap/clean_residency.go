@@ -71,6 +71,55 @@ type CleanResidency struct {
 	closed         bool
 }
 
+// lookupStateItem follows a fully resident account-state path without
+// materializing intermediate nodes. A cold or peer record falls back to
+// the normal walker, which handles store reads and promotion.
+// A successful lookup may return nil when a branch is empty or the leaf
+// belongs to a different key.
+func (c *CleanResidency) lookupStateItem(hash, key [32]byte) (*Item, bool) {
+	c.generationGate.RLock()
+	defer c.generationGate.RUnlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	segment := &c.segments[ReadForeground]
+	var path [maxDepth]*list.Element
+	var item *Item
+	for i := range path {
+		depth := i + 1
+		element := segment.items[hash]
+		if element == nil {
+			return nil, false
+		}
+		path[i] = element
+		body := element.Value.(*cleanResidencyEntry).body
+		switch body.kind {
+		case storedInner:
+			if depth == maxDepth || len(body.payload) != BranchFactor*32 {
+				return nil, false
+			}
+			offset := 32 * getBranchAtDepth(key, depth)
+			hash = [32]byte(body.payload[offset : offset+32])
+			if !isZeroHash(hash) {
+				continue
+			}
+		case storedAccountState:
+			if body.key == key {
+				item = NewItem(body.key, body.payload)
+			}
+		default:
+			return nil, false
+		}
+		// A partial path is retried by the walker. Only count and touch it once.
+		for _, p := range path[:depth] {
+			segment.order.MoveToFront(p)
+		}
+		segment.counters.lookups += uint64(depth)
+		segment.counters.hits += uint64(depth)
+		return item, true
+	}
+	return nil, false
+}
+
 // NewCleanResidency creates a bounded clean-node record cache. A zero limit
 // creates a disabled cache, which is useful when a Family exposes the optional
 // provider but has no cache allowance. The optional budget is charged only for
