@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -22,7 +21,15 @@ func TestWALReadPoolConfiguresEveryConnection(t *testing.T) {
 		t.Fatalf("read pool max open connections = %d, want %d", got, txReadPoolSize)
 	}
 
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var writerCache int
+	if err := rm.txDB.Raw().QueryRowContext(ctx, "PRAGMA cache_size").Scan(&writerCache); err != nil {
+		t.Fatal(err)
+	}
+	if writerCache != -txWALCacheSizeKiB {
+		t.Fatalf("writer cache_size = %d, want %d", writerCache, -txWALCacheSizeKiB)
+	}
 	connections := make([]*sql.Conn, 0, txReadPoolSize)
 	for i := 0; i < txReadPoolSize; i++ {
 		conn, err := rm.txReadDB.Raw().Conn(ctx)
@@ -44,7 +51,7 @@ func TestWALReadPoolConfiguresEveryConnection(t *testing.T) {
 			assertReadPragma(t, conn, "foreign_keys", "1")
 			assertReadPragma(t, conn, "synchronous", "1")
 			assertReadPragma(t, conn, "temp_store", "1")
-			assertReadPragma(t, conn, "cache_size", "-16000")
+			assertReadPragma(t, conn, "cache_size", "-12800")
 		})
 	}
 	if _, err := connections[0].ExecContext(ctx, "CREATE TABLE read_pool_must_not_write(value INTEGER)"); err == nil {
@@ -65,7 +72,7 @@ func TestWALReadPoolConfiguresEveryConnection(t *testing.T) {
 		assertReadPragma(t, conn, "foreign_keys", "1")
 		assertReadPragma(t, conn, "synchronous", "1")
 		assertReadPragma(t, conn, "temp_store", "1")
-		assertReadPragma(t, conn, "cache_size", "-16000")
+		assertReadPragma(t, conn, "cache_size", "-12800")
 		if err := conn.Close(); err != nil {
 			t.Fatal(err)
 		}
@@ -73,7 +80,8 @@ func TestWALReadPoolConfiguresEveryConnection(t *testing.T) {
 }
 
 func TestWALReadsContinueDuringPublicationAndSeeOnlyCommittedRows(t *testing.T) {
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 	rm := setupTestDB(t)
 	original := makePersistValue(60)
 	if err := rm.PersistValidatedLedger(ctx, original); err != nil {
@@ -86,13 +94,14 @@ func TestWALReadsContinueDuringPublicationAndSeeOnlyCommittedRows(t *testing.T) 
 
 	blocked := make(chan struct{})
 	release := make(chan struct{})
-	var blockOnce sync.Once
-	rm.persistHook = func(stage string, index int) error {
-		if stage == "index" && index == 1 {
-			blockOnce.Do(func() {
-				close(blocked)
-				<-release
-			})
+	rm.persistHook = func(stage string, _ int) error {
+		if stage == "commit" {
+			close(blocked)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
 		return nil
 	}
@@ -100,44 +109,32 @@ func TestWALReadsContinueDuringPublicationAndSeeOnlyCommittedRows(t *testing.T) 
 	go func() {
 		persistDone <- rm.PersistValidatedLedger(ctx, replacement)
 	}()
-	<-blocked
-
-	readDone := make(chan error, 1)
-	go func() {
-		readCtx, cancel := context.WithTimeout(ctx, time.Second)
-		defer cancel()
-		ledger, err := rm.Ledger().GetLedgerInfoBySeq(readCtx, original.Ledger.Sequence)
-		if err != nil || ledger == nil || ledger.Hash != original.Ledger.Hash {
-			readDone <- errors.New("ledger read did not see the last committed version")
-			return
-		}
-		oldTx, _, err := rm.Transaction().GetTransaction(readCtx, original.Transactions[0].Transaction.Hash, nil)
-		if err != nil || oldTx == nil {
-			readDone <- errors.New("transaction read did not see the last committed version")
-			return
-		}
-		newTx, _, err := rm.Transaction().GetTransaction(readCtx, replacement.Transactions[0].Transaction.Hash, nil)
-		if err != nil || newTx != nil {
-			readDone <- errors.New("transaction read observed an uncommitted replacement")
-			return
-		}
-		page, err := rm.AccountTransaction().GetOldestAccountTxsPage(readCtx, relationaldb.AccountTxPageOptions{
-			Account: original.Transactions[0].Accounts[0],
-			Limit:   1,
-		})
-		if err != nil || page == nil || len(page.Transactions) != 1 || page.Transactions[0].Hash != original.Transactions[0].Transaction.Hash {
-			readDone <- errors.New("account transaction read did not see the last committed version")
-			return
-		}
-		readDone <- nil
-	}()
 	select {
-	case err := <-readDone:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("read pool blocked behind an in-flight writer")
+	case <-blocked:
+	case err := <-persistDone:
+		t.Fatalf("persistence finished before commit hook: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	ledger, err := rm.Ledger().GetLedgerInfoBySeq(ctx, original.Ledger.Sequence)
+	if err != nil || ledger == nil || ledger.Hash != original.Ledger.Hash {
+		t.Fatalf("ledger read missed the committed header: %v", err)
+	}
+	oldTx, _, err := rm.Transaction().GetTransaction(ctx, original.Transactions[0].Transaction.Hash, nil)
+	if err != nil || oldTx == nil {
+		t.Fatalf("transaction read missed the committed row: %v", err)
+	}
+	newTx, _, err := rm.Transaction().GetTransaction(ctx, replacement.Transactions[0].Transaction.Hash, nil)
+	if err != nil || newTx != nil {
+		t.Fatalf("uncommitted transaction lookup = %v, %v", newTx, err)
+	}
+	page, err := rm.AccountTransaction().GetOldestAccountTxsPage(ctx, relationaldb.AccountTxPageOptions{
+		Account: original.Transactions[0].Accounts[0],
+		Limit:   1,
+	})
+	if err != nil || page == nil || len(page.Transactions) != 1 || page.Transactions[0].Hash != original.Transactions[0].Transaction.Hash {
+		t.Fatalf("account transaction read missed the committed row: %v", err)
 	}
 
 	close(release)
