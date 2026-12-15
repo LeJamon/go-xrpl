@@ -1420,10 +1420,7 @@ type TransactionInfo struct {
 	// TxData is the raw transaction data with metadata
 	TxData []byte
 
-	// DecodedMeta is a validated metadata map produced by the transaction
-	// lookup when it already had to decode metadata for the transaction index.
-	// It lets the tx handler reuse that map instead of decoding the metadata a
-	// second time.
+	// DecodedMeta comes from TxData and still requires RPC validation.
 	DecodedMeta map[string]any `json:"-"`
 
 	// LedgerIndex is the ledger sequence containing this transaction

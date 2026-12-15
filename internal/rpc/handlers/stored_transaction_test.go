@@ -59,30 +59,30 @@ func TestDecodeTxBlobCanonicalizesJSONStoredObjects(t *testing.T) {
 	}
 }
 
-func TestDecodeTransactionInfoReusesValidatedMetadata(t *testing.T) {
+func TestDecodeTransactionInfoValidatesReusedMetadata(t *testing.T) {
 	rawTx, _ := testRawPayment(t)
 	metaBlob, err := tx.SerializeMetadata(&tx.Metadata{
 		TransactionIndex:  7,
 		TransactionResult: ter.TesSUCCESS,
 	})
 	require.NoError(t, err)
-	vlTx, err := tx.EncodeWithVL(rawTx)
-	require.NoError(t, err)
-	vlMeta, err := tx.EncodeWithVL(metaBlob)
-	require.NoError(t, err)
-	combined := append(append([]byte(nil), vlTx...), vlMeta...)
-	decodedMeta, err := tx.DecodeSerializedMetadata(metaBlob)
-	require.NoError(t, err)
-
-	stored, err := decodeTransactionInfo(&types.TransactionInfo{
+	combined := append(mustEncodeVL(t, rawTx), mustEncodeVL(t, metaBlob)...)
+	decodedMeta, _, ok := tx.DecodeMetadataWithIndex(metaBlob)
+	require.True(t, ok)
+	info := &types.TransactionInfo{
 		TxData:      combined,
 		DecodedMeta: decodedMeta,
 		LedgerIndex: 1,
-	})
+	}
+	stored, err := decodeTransactionInfo(info)
 	require.NoError(t, err)
-	require.Equal(t, uint32(7), stored.Meta["TransactionIndex"])
-	stored.Meta["TransactionIndex"] = uint32(8)
-	require.Equal(t, uint32(8), decodedMeta["TransactionIndex"])
+	want, err := decodeTxBlobForTx(combined)
+	require.NoError(t, err)
+	require.Equal(t, want, stored)
+
+	delete(info.DecodedMeta, "AffectedNodes")
+	_, err = decodeTransactionInfo(info)
+	require.ErrorContains(t, err, "metadata is missing AffectedNodes")
 }
 
 func TestStoredJSONPreservesDecodedCurrency(t *testing.T) {

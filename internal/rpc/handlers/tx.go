@@ -440,36 +440,10 @@ type StoredTransaction struct {
 }
 
 func decodeTransactionInfo(txInfo *types.TransactionInfo) (StoredTransaction, error) {
-	if txInfo.DecodedMeta != nil {
-		if json.Valid(txInfo.TxData) {
-			var stored StoredTransaction
-			if err := json.Unmarshal(txInfo.TxData, &stored); err != nil {
-				return StoredTransaction{}, err
-			}
-			if err := validateStoredTransactionTx(&stored); err != nil {
-				return StoredTransaction{}, err
-			}
-			stored.Meta = txInfo.DecodedMeta
-			return stored, nil
-		}
-		txBytes, _, err := txcore.SplitTxWithMetaBlobStrict(txInfo.TxData)
-		if err != nil {
-			return StoredTransaction{}, err
-		}
-		txJSON, err := decodeTransactionBinaryObject(txBytes)
-		if err != nil {
-			return StoredTransaction{}, err
-		}
-		stored := StoredTransaction{TxJSON: txJSON, Meta: txInfo.DecodedMeta}
-		if err := validateStoredTransactionTx(&stored); err != nil {
-			return StoredTransaction{}, err
-		}
-		return stored, nil
-	}
 	if txInfo.LedgerIndex == 0 {
 		return decodeOpenTxBlob(txInfo.TxData)
 	}
-	return decodeTxBlobForTx(txInfo.TxData)
+	return decodeTxBlobWithMetadataMode(txInfo.TxData, true, false, txInfo.DecodedMeta)
 }
 
 func (m *TxMethod) RequiredRole() types.Role {

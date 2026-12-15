@@ -113,44 +113,18 @@ func TestTransactionIndexFromMetadata(t *testing.T) {
 	}
 }
 
-func TestDecodeSerializedMetadataCanonicalizesAndIndexes(t *testing.T) {
+func TestDecodeMetadataWithIndex(t *testing.T) {
 	metaData, err := SerializeMetadata(&Metadata{TransactionIndex: 37})
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	decoded, err := DecodeSerializedMetadata(metaData)
-	if err != nil {
-		t.Fatalf("DecodeSerializedMetadata: %v", err)
+	decoded, index, ok := DecodeMetadataWithIndex(metaData)
+	if !ok || index != 37 || decoded["TransactionIndex"] != index {
+		t.Fatalf("decoded metadata = %v, index = %d, ok = %t", decoded, index, ok)
 	}
-	if got, ok := TransactionIndexFromDecodedMetadata(decoded); !ok || got != 37 {
-		t.Fatalf("decoded transaction index = %d, %t; want 37, true", got, ok)
-	}
-}
-
-func TestDecodeSerializedMetadataRejectsMissingRequiredFields(t *testing.T) {
-	encoded, err := binarycodec.EncodeBytes(map[string]any{
-		"TransactionIndex":  uint32(37),
-		"TransactionResult": "tesSUCCESS",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := DecodeSerializedMetadata(encoded); err == nil {
-		t.Fatal("DecodeSerializedMetadata accepted metadata without AffectedNodes")
-	}
-}
-
-func BenchmarkDecodeSerializedMetadata(b *testing.B) {
-	data, err := SerializeMetadata(&Metadata{TransactionIndex: 37})
-	if err != nil {
-		b.Fatal(err)
-	}
-	b.ReportAllocs()
-	b.ResetTimer()
-	for range b.N {
-		if _, err := DecodeSerializedMetadata(data); err != nil {
-			b.Fatal(err)
+	for _, data := range [][]byte{nil, {0x20, 0x1c, 0, 0, 0}} {
+		if decoded, _, ok := DecodeMetadataWithIndex(data); ok || decoded != nil {
+			t.Fatalf("unexpected fields for %x: %v", data, decoded)
 		}
 	}
 }

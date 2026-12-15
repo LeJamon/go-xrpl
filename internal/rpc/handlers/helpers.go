@@ -853,11 +853,11 @@ func decodeTransactionBinaryObject(data []byte) (map[string]any, error) {
 //
 // It recognizes valid JSON first and otherwise tries the VL binary format.
 func decodeTxBlob(data []byte) (StoredTransaction, error) {
-	return decodeTxBlobWithMetadataMode(data, false, true, false)
+	return decodeTxBlobWithMetadataMode(data, false, false, nil)
 }
 
 func decodeTxBlobForTx(data []byte) (StoredTransaction, error) {
-	return decodeTxBlobWithMetadataMode(data, true, false, false)
+	return decodeTxBlobWithMetadataMode(data, true, false, nil)
 }
 
 // decodeOpenTxBlob decodes the transaction-only VL form returned for an
@@ -929,10 +929,10 @@ func storedTransactionFromRaw(parsed tx.Transaction, hashStr string) (StoredTran
 }
 
 func decodeTxBlobForTransactionEntry(data []byte) (StoredTransaction, error) {
-	return decodeTxBlobWithMetadataMode(data, false, true, true)
+	return decodeTxBlobWithMetadataMode(data, false, true, nil)
 }
 
-func decodeTxBlobWithMetadataMode(data []byte, requireMetadataFields, preserveEmptyMetadata, requireBinaryMetadata bool) (StoredTransaction, error) {
+func decodeTxBlobWithMetadataMode(data []byte, requireMetadataFields, requireBinaryMetadata bool, decodedMeta map[string]any) (StoredTransaction, error) {
 	// JSON-marshaled transactions can begin with bytes that happen to form a
 	// valid variable-length binary prefix. Identify JSON first so those rows do
 	// not get partially decoded as binary and fail on unrelated metadata fields.
@@ -955,13 +955,15 @@ func decodeTxBlobWithMetadataMode(data []byte, requireMetadataFields, preserveEm
 		txJSON, decErr := decodeTransactionBinaryObject(txBytes)
 		if decErr == nil {
 			st := StoredTransaction{TxJSON: txJSON}
-			if len(metaBytes) > 0 {
+			if len(metaBytes) > 0 && decodedMeta != nil {
+				st.Meta = decodedMeta
+			} else if len(metaBytes) > 0 {
 				metaJSON, metaErr := binarycodec.DecodeLedgerFields(metaBytes)
 				if metaErr != nil {
 					return StoredTransaction{}, fmt.Errorf("decode transaction metadata: %w", metaErr)
 				}
 				st.Meta = metaJSON
-			} else if metaBytes != nil && (preserveEmptyMetadata || requireMetadataFields) {
+			} else if metaBytes != nil {
 				st.Meta = map[string]any{}
 			}
 			if err := validateStoredTransaction(&st, requireMetadataFields); err != nil {
@@ -984,12 +986,16 @@ func decodeTxBlobWithMetadataMode(data []byte, requireMetadataFields, preserveEm
 }
 
 func validateStoredTransaction(st *StoredTransaction, requireMetadataFields bool) error {
-	if err := validateStoredTransactionTx(st); err != nil {
-		return err
+	if st.TxJSON == nil {
+		return errors.New("stored transaction is missing tx_json")
 	}
+	canonicalTx, err := tx.CanonicalizeSerializedTransaction(st.TxJSON)
+	if err != nil {
+		return fmt.Errorf("validate stored transaction: %w", err)
+	}
+	st.TxJSON = canonicalTx
 	if st.Meta != nil {
 		var canonicalMeta map[string]any
-		var err error
 		if requireMetadataFields {
 			canonicalMeta, err = tx.CanonicalizeSerializedMetadata(st.Meta)
 		} else {
@@ -1000,18 +1006,6 @@ func validateStoredTransaction(st *StoredTransaction, requireMetadataFields bool
 		}
 		st.Meta = canonicalMeta
 	}
-	return nil
-}
-
-func validateStoredTransactionTx(st *StoredTransaction) error {
-	if st.TxJSON == nil {
-		return errors.New("stored transaction is missing tx_json")
-	}
-	canonicalTx, err := tx.CanonicalizeSerializedTransaction(st.TxJSON)
-	if err != nil {
-		return fmt.Errorf("validate stored transaction: %w", err)
-	}
-	st.TxJSON = canonicalTx
 	return nil
 }
 

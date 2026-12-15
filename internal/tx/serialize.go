@@ -58,18 +58,6 @@ func CanonicalizeSerializedMetadata(fields map[string]any) (map[string]any, erro
 	return canonical, nil
 }
 
-// DecodeSerializedMetadata decodes and validates serialized transaction
-// metadata in the same form used by historical transaction RPCs. Keeping the
-// canonical map lets callers that already need the transaction index pass the
-// decoded metadata on to the renderer instead of decoding it again.
-func DecodeSerializedMetadata(data []byte) (map[string]any, error) {
-	decoded, err := binarycodec.DecodeLedgerFields(data)
-	if err != nil {
-		return nil, err
-	}
-	return CanonicalizeSerializedMetadata(decoded)
-}
-
 // CanonicalizeSerializedObject validates a stored protocol object without a
 // higher-level template or the array limit for untrusted JSON input.
 func CanonicalizeSerializedObject(fields map[string]any) (map[string]any, error) {
@@ -341,14 +329,22 @@ func TransactionIndexFromTxWithMetaBlob(blob []byte) (uint32, bool) {
 // TransactionIndexFromMetadata returns sfTransactionIndex from serialized
 // transaction metadata.
 func TransactionIndexFromMetadata(metaData []byte) (uint32, bool) {
+	_, index, ok := DecodeMetadataWithIndex(metaData)
+	return index, ok
+}
+
+// DecodeMetadataWithIndex also returns the decoded fields for callers that
+// render the metadata. The boolean reports whether the index is present.
+func DecodeMetadataWithIndex(metaData []byte) (map[string]any, uint32, bool) {
 	if len(metaData) == 0 {
-		return 0, false
+		return nil, 0, false
 	}
 	meta, err := binarycodec.DecodeLedgerFields(metaData)
 	if err != nil {
-		return 0, false
+		return nil, 0, false
 	}
-	return transactionIndexFromMap(meta)
+	index, ok := transactionIndexFromMap(meta)
+	return meta, index, ok
 }
 
 func transactionIndexFromMap(meta map[string]any) (uint32, bool) {
@@ -367,10 +363,4 @@ func transactionIndexFromMap(meta map[string]any) (uint32, bool) {
 	default:
 		return 0, false
 	}
-}
-
-// TransactionIndexFromDecodedMetadata returns sfTransactionIndex from a map
-// that has already been decoded and canonicalized.
-func TransactionIndexFromDecodedMetadata(meta map[string]any) (uint32, bool) {
-	return transactionIndexFromMap(meta)
 }

@@ -216,7 +216,7 @@ func TestMulDivU64(t *testing.T) {
 	})
 }
 
-func TestPrepareCachedTransactionReusesValidatedMetadata(t *testing.T) {
+func TestPrepareCachedTransactionReusesMetadata(t *testing.T) {
 	metaBlob, err := tx.SerializeMetadata(&tx.Metadata{TransactionIndex: 7})
 	require.NoError(t, err)
 	txBlob := []byte{0x12, 0x34}
@@ -225,14 +225,29 @@ func TestPrepareCachedTransactionReusesValidatedMetadata(t *testing.T) {
 	vlMeta, err := tx.EncodeWithVL(metaBlob)
 	require.NoError(t, err)
 	result := &query.TransactionResult{
-		TxData:  append(append([]byte(nil), vlTx...), vlMeta...),
-		TxIndex: invalidTransactionIndex,
+		TxData:      append(vlTx, vlMeta...),
+		LedgerIndex: 1,
+		TxIndex:     invalidTransactionIndex,
 	}
 
 	prepareCachedTransaction(result)
 	require.Equal(t, uint32(7), result.TxIndex)
 	require.NotNil(t, result.DecodedMeta)
 	require.Equal(t, uint32(7), result.DecodedMeta["TransactionIndex"])
+
+	open := &query.TransactionResult{TxData: result.TxData, TxIndex: invalidTransactionIndex}
+	prepareCachedTransaction(open)
+	require.Equal(t, invalidTransactionIndex, open.TxIndex)
+	require.Nil(t, open.DecodedMeta)
+
+	legacy := &query.TransactionResult{
+		LedgerIndex: 1,
+		TxData:      []byte(`{"meta":{"TransactionIndex":9}}`),
+		TxIndex:     invalidTransactionIndex,
+	}
+	prepareCachedTransaction(legacy)
+	require.Equal(t, uint32(9), legacy.TxIndex)
+	require.Nil(t, legacy.DecodedMeta)
 }
 
 func TestPrepareCachedTransactionRejectsTruncatedMetadata(t *testing.T) {
@@ -241,8 +256,9 @@ func TestPrepareCachedTransactionRejectsTruncatedMetadata(t *testing.T) {
 	vlMeta, err := tx.EncodeWithVL([]byte{0x20, 0x1c, 0, 0, 0})
 	require.NoError(t, err)
 	result := &query.TransactionResult{
-		TxData:  append(append([]byte(nil), vlTx...), vlMeta...),
-		TxIndex: invalidTransactionIndex,
+		TxData:      append(vlTx, vlMeta...),
+		LedgerIndex: 1,
+		TxIndex:     invalidTransactionIndex,
 	}
 
 	prepareCachedTransaction(result)
