@@ -62,6 +62,12 @@ type prefixNodeBody struct {
 	key     [32]byte
 }
 
+func clonePrefixNodeBody(body prefixNodeBody) prefixNodeBody {
+	payload := make([]byte, len(body.payload))
+	copy(payload, body.payload)
+	return prefixNodeBody{kind: body.kind, payload: payload, key: body.key}
+}
+
 func deserializeFromPrefix(data []byte) (mapNode, error) {
 	body, err := decodePrefixBody(data)
 	if err != nil {
@@ -155,6 +161,54 @@ func materializePrefixNode(body prefixNodeBody) (mapNode, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	node.SetDirty(false)
+	return node, nil
+}
+
+// materializeOwnedPrefixNode builds a node from a caller-owned body. The body
+// must not be reused after this call because leaf nodes take ownership of its
+// payload slice; this avoids copying a cache hit a second time after the cache
+// mutex has been released.
+func materializeOwnedPrefixNode(body prefixNodeBody, cachedHash *[32]byte) (mapNode, error) {
+	if body.kind == storedInner {
+		return materializeInnerNode(body, cachedHash)
+	}
+	if len(body.payload) > MaxItemBytes {
+		return nil, errItemTooLarge
+	}
+	if len(body.payload) < 12 {
+		return nil, errItemTooSmall
+	}
+
+	var (
+		kind leafKind
+		key  = body.key
+	)
+	switch body.kind {
+	case storedAccountState:
+		if isZeroHash(key) {
+			return nil, fmt.Errorf("invalid account state: zero key")
+		}
+		kind = leafAccountState
+	case storedTransaction:
+		kind = leafTransaction
+		if cachedHash != nil && !isZeroHash(*cachedHash) {
+			key = *cachedHash
+		} else {
+			key = sha512half.Sum(protocol.HashPrefixTransactionID().Bytes(), body.payload)
+		}
+	case storedTransactionWithMeta:
+		kind = leafTransactionWithMeta
+	default:
+		return nil, fmt.Errorf("unknown stored node kind: %d", body.kind)
+	}
+
+	node := &leafNode{item: &Item{key: key, data: body.payload}, kind: kind}
+	if cachedHash != nil && !isZeroHash(*cachedHash) {
+		node.hash = *cachedHash
+	} else if err := node.UpdateHash(); err != nil {
+		return nil, fmt.Errorf("failed to update leaf node hash: %w", err)
 	}
 	node.SetDirty(false)
 	return node, nil

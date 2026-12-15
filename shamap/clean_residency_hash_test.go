@@ -61,3 +61,40 @@ func TestCleanResidencyDoesNotReuseZeroHashForNonEmptyInner(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, source.tree.root.Hash(), node.Hash())
 }
+
+func TestCleanResidencyLeafHitOwnsPayloadCopy(t *testing.T) {
+	key := [32]byte{0x42}
+	payload := bytes.Repeat([]byte{0xA7}, 64)
+	leaf, err := newAccountStateLeafNode(NewItem(key, payload))
+	require.NoError(t, err)
+	data, err := leaf.SerializeWithPrefix()
+	require.NoError(t, err)
+	body, err := decodePrefixBody(data)
+	require.NoError(t, err)
+
+	cache := NewCleanResidency(1<<20, nil)
+	t.Cleanup(cache.Close)
+	hash := leaf.Hash()
+	cache.insert(hash, body)
+
+	firstNode, ok := cache.lookup(hash)
+	require.True(t, ok)
+	secondNode, ok := cache.lookup(hash)
+	require.True(t, ok)
+	first, ok := firstNode.(*leafNode)
+	require.True(t, ok)
+	second, ok := secondNode.(*leafNode)
+	require.True(t, ok)
+	require.NotSame(t, first, second)
+	require.NotSame(t, first.Item(), second.Item())
+	require.Equal(t, payload, first.Item().Data())
+	require.Equal(t, payload, second.Item().Data())
+
+	first.item.data[0] ^= 0xff
+	require.Equal(t, payload, second.Item().Data())
+	thirdNode, ok := cache.lookup(hash)
+	require.True(t, ok)
+	third, ok := thirdNode.(*leafNode)
+	require.True(t, ok)
+	require.Equal(t, payload, third.Item().Data())
+}

@@ -271,10 +271,12 @@ func (sm *SHAMap) readChild(ctx context.Context, inner *innerNode, branch int, r
 	)
 	if !retain && access.residency != nil {
 		residency = access.residency
-		residencyGeneration = residency.beginRead()
 		if node, ok := residency.lookupForPolicy(hash, policy); ok {
 			return node, nil
 		}
+		// Only misses fetch from the Family and therefore need to pin a
+		// generation for the subsequent admission attempt.
+		residencyGeneration = residency.beginRead()
 	}
 
 	var data []byte
@@ -343,12 +345,14 @@ func (sm *SHAMap) readChildForWire(ctx context.Context, inner *innerNode, branch
 	)
 	if access.residency != nil {
 		residency = access.residency
-		residencyGeneration = residency.beginRead()
 		if node, hit, tooLarge := residency.lookupForPolicyBounded(hash, ReadPeer, maxWireBytes); hit {
 			return node, nil
 		} else if tooLarge {
 			return nil, ErrWireBudget
 		}
+		// A miss is the only path that fetches and later admits a record, so
+		// avoid taking the generation read lock on every warm peer hit.
+		residencyGeneration = residency.beginRead()
 	}
 
 	maxPrefixBytes := maxBoundedPrefixBytes(maxWireBytes)
