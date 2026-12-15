@@ -5,55 +5,52 @@ import (
 	"context"
 )
 
-// Iterator provides forward iteration over SHAMap items in key order.
-// Usage:
-//
-//	iter := sm.UpperBound(key)
-//	for iter.Valid() {
-//	    item := iter.Item()
-//	    // use item
-//	    iter.Next()
-//	}
-//	if err := iter.Err(); err != nil {
-//	    // handle error
-//	}
+// Iterator visits items in ascending key order. A bound lookup positions it
+// on the first result. Check Err after Valid becomes false.
 type Iterator struct {
 	sm      *SHAMap
 	current *Item
 	err     error
 	ctx     context.Context
+
+	// Each frame records the branch taken to reach the current item.
+	// Keep the path local to this iterator, including for lazy reads.
+	path  [maxDepth]iterStackEntry
+	depth int
 }
+
+const (
+	iterForward  = 1
+	iterBackward = -1
+)
 
 type iterStackEntry struct {
-	node   mapNode
-	nodeID NodeID
-	branch int // next branch to visit (-1 means visit node itself first)
+	node   *innerNode
+	branch int
 }
 
-// Next advances the iterator to the next item.
-// Returns true if there is a next item, false if iteration is complete or an error occurred.
+// Next advances to the next greater key. It returns false on exhaustion or error.
 func (it *Iterator) Next() bool {
-	if it.err != nil {
+	if !it.Valid() {
 		return false
 	}
 
 	it.sm.tree.mu.RLock()
 	defer it.sm.tree.mu.RUnlock()
 
-	if it.current == nil {
-		return false
+	// A write or SetFamily can replace the root between calls.
+	if it.depth > 0 && it.sm.tree.state == stateImmutable && it.path[0].node == it.sm.tree.root {
+		it.current, it.err = it.stepLocked(iterForward)
+		if it.err != nil {
+			it.clearPath()
+		}
+	} else {
+		it.seekLocked(it.current.Key(), iterForward)
 	}
-	item, err := it.sm.upperBoundUnsafe(it.ctx, it.current.Key())
-	if err != nil {
-		it.err = err
-		it.current = nil
-		return false
-	}
-	it.current = item
-	return item != nil
+	return it.Valid()
 }
 
-// Item returns the current item. Only valid after Next() returns true.
+// Item returns the current item, or nil if the iterator is invalid.
 func (it *Iterator) Item() *Item {
 	return it.current
 }
@@ -68,210 +65,127 @@ func (it *Iterator) Valid() bool {
 	return it.current != nil && it.err == nil
 }
 
-// walkBoundStack walks from the root toward id, returning the traversal
-// stack ending at the node where the descent stopped (a leaf, an empty
-// branch, or an unloadable child). Shared prologue of upperBoundUnsafe and
-// lowerBoundUnsafe. Caller must hold the read lock.
-func (sm *SHAMap) walkBoundStack(ctx context.Context, id [32]byte) ([]iterStackEntry, error) {
-	stack := make([]iterStackEntry, 0, maxDepth)
-	var node mapNode = sm.tree.root
-	nodeID := newRootNodeID()
+// UpperBound returns an iterator positioned at the first key strictly above id.
+func (sm *SHAMap) UpperBound(id [32]byte) *Iterator {
+	return sm.UpperBoundContext(context.Background(), id)
+}
 
-	for {
-		inner, ok := node.(*innerNode)
-		if !ok {
-			break
+// UpperBoundContext forwards ctx to the initial seek and subsequent steps.
+func (sm *SHAMap) UpperBoundContext(ctx context.Context, id [32]byte) *Iterator {
+	return sm.boundIterator(ctx, id, iterForward)
+}
+
+// LowerBound returns an iterator positioned at the greatest key strictly below
+// id. Next advances in ascending order, including id itself when present.
+func (sm *SHAMap) LowerBound(id [32]byte) *Iterator {
+	return sm.LowerBoundContext(context.Background(), id)
+}
+
+// LowerBoundContext forwards ctx to the initial seek and subsequent steps.
+func (sm *SHAMap) LowerBoundContext(ctx context.Context, id [32]byte) *Iterator {
+	return sm.boundIterator(ctx, id, iterBackward)
+}
+
+func (sm *SHAMap) boundIterator(ctx context.Context, id [32]byte, direction int) *Iterator {
+	it := &Iterator{sm: sm, ctx: ctx}
+	sm.tree.mu.RLock()
+	defer sm.tree.mu.RUnlock()
+	it.seekLocked(id, direction)
+	return it
+}
+
+func (it *Iterator) seekLocked(id [32]byte, direction int) {
+	it.clearPath()
+	it.current, it.err = it.boundLocked(id, direction)
+	if it.sm.tree.state != stateImmutable || !it.Valid() {
+		it.clearPath()
+	}
+}
+
+func (it *Iterator) clearPath() {
+	clear(it.path[:it.depth])
+	it.depth = 0
+}
+
+// Follow id until its branch is empty or ends in a leaf. A compressed path
+// can end at a different key which already satisfies the requested bound.
+func (it *Iterator) boundLocked(id [32]byte, direction int) (*Item, error) {
+	inner := it.sm.tree.root
+	for inner != nil {
+		if err := it.ctx.Err(); err != nil {
+			return nil, err
 		}
-
-		branch := selectBranch(nodeID, id)
-		stack = append(stack, iterStackEntry{
-			node:   node,
-			nodeID: nodeID,
-			branch: int(branch) + 1,
-		})
-
-		if inner.IsEmptyBranch(int(branch)) {
-			break
+		if it.depth == maxDepth {
+			return nil, errMaxDepthExceeded
 		}
-
-		child, err := sm.descendCtx(ctx, inner, int(branch))
+		branch := getBranchAtDepth(id, it.depth)
+		it.path[it.depth] = iterStackEntry{inner, branch}
+		it.depth++
+		child, err := it.sm.descendCtx(it.ctx, inner, branch)
 		if err != nil {
 			return nil, err
 		}
 		if child == nil {
 			break
 		}
+		if leaf, ok := child.(mapLeaf); ok {
+			if item := leaf.Item(); item != nil && compareKeys(item.Key(), id) == direction {
+				return item, nil
+			}
+			break
+		}
+		var ok bool
+		inner, ok = child.(*innerNode)
+		if !ok {
+			return nil, errInvalidType
+		}
+	}
+	return it.stepLocked(direction)
+}
 
-		childID, err := nodeID.childNodeID(branch)
+// stepLocked climbs to the next sibling and follows its extreme branch,
+// keeping the entire descent so the next step can resume inside that subtree.
+func (it *Iterator) stepLocked(direction int) (*Item, error) {
+	for it.depth > 0 {
+		if err := it.ctx.Err(); err != nil {
+			return nil, err
+		}
+		frame := &it.path[it.depth-1]
+		frame.branch += direction
+		if frame.branch < 0 || frame.branch >= BranchFactor {
+			*frame = iterStackEntry{}
+			it.depth--
+			continue
+		}
+		if frame.node.IsEmptyBranch(frame.branch) {
+			continue
+		}
+		child, err := it.sm.descendCtx(it.ctx, frame.node, frame.branch)
 		if err != nil {
 			return nil, err
 		}
-
-		node = child
-		nodeID = childID
-	}
-
-	// Add the final leaf when the descent reached one; an inner node
-	// where the descent stopped is already on the stack.
-	if _, isInner := node.(*innerNode); !isInner {
-		stack = append(stack, iterStackEntry{
-			node:   node,
-			nodeID: nodeID,
-			branch: 0,
-		})
-	}
-	return stack, nil
-}
-
-// UpperBound returns an iterator positioned at the first item with key > id.
-// If no such item exists, the iterator will be invalid (Valid() returns false).
-// Next() yields the remaining items in ascending key order.
-//
-// This matches rippled's SHAMap::upper_bound semantics.
-func (sm *SHAMap) UpperBound(id [32]byte) *Iterator {
-	return sm.UpperBoundContext(context.Background(), id)
-}
-
-// UpperBoundContext returns the first item above id while forwarding ctx to
-// lazy storage fetches performed by this iterator.
-func (sm *SHAMap) UpperBoundContext(ctx context.Context, id [32]byte) *Iterator {
-	it := &Iterator{sm: sm, ctx: ctx}
-
-	sm.tree.mu.RLock()
-	defer sm.tree.mu.RUnlock()
-
-	it.current, it.err = sm.upperBoundUnsafe(ctx, id)
-	return it
-}
-
-// upperBoundUnsafe returns the first item with key > id, or nil when none
-// exists (rippled SHAMap::upper_bound, SHAMap.cpp:639-668). Also the
-// successor step for bound iterators. Caller must hold the read lock.
-func (sm *SHAMap) upperBoundUnsafe(ctx context.Context, id [32]byte) (*Item, error) {
-	if sm.tree.root == nil {
-		return nil, nil
-	}
-
-	stack, err := sm.walkBoundStack(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-
-	for len(stack) > 0 {
-		entry := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-
-		inner, isInner := entry.node.(*innerNode)
-		if !isInner {
-			leafNode, ok := entry.node.(mapLeaf)
-			if !ok {
-				return nil, errInvalidType
-			}
-			if item := leafNode.Item(); item != nil && compareKeys(item.Key(), id) > 0 {
-				return item, nil
-			}
+		switch n := child.(type) {
+		case nil:
 			continue
-		}
-
-		// Search the branches after the one leading toward id.
-		for branch := int(selectBranch(entry.nodeID, id)) + 1; branch < BranchFactor; branch++ {
-			child, err := sm.descendCtx(ctx, inner, branch)
-			if err != nil {
-				return nil, err
+		case mapLeaf:
+			return n.Item(), nil
+		case *innerNode:
+			if it.depth == maxDepth {
+				return nil, errMaxDepthExceeded
 			}
-			if child == nil {
-				continue
+			branch := -1
+			if direction == iterBackward {
+				branch = BranchFactor
 			}
-			leaf, err := sm.boundBelowCtx(ctx, child, true)
-			if err != nil {
-				return nil, err
-			}
-			if leaf != nil {
-				return leaf.Item(), nil
-			}
+			it.path[it.depth] = iterStackEntry{n, branch}
+			it.depth++
+		default:
+			return nil, errInvalidType
 		}
 	}
-
 	return nil, nil
 }
 
-// LowerBound returns an iterator positioned at the greatest item with key < id.
-// If no such item exists, the iterator will be invalid (Valid() returns false).
-// Next() ascends: it yields the items after the current one in ascending key
-// order (including id itself when present), like ++ on rippled's lower_bound
-// iterator.
-//
-// Note: This matches rippled's SHAMap::lower_bound semantics, which differs from
-// the standard C++ lower_bound (first element >= key).
-func (sm *SHAMap) LowerBound(id [32]byte) *Iterator {
-	return sm.LowerBoundContext(context.Background(), id)
-}
-
-// LowerBoundContext returns the first item below id while forwarding ctx to
-// lazy storage fetches performed by this iterator.
-func (sm *SHAMap) LowerBoundContext(ctx context.Context, id [32]byte) *Iterator {
-	it := &Iterator{sm: sm, ctx: ctx}
-
-	sm.tree.mu.RLock()
-	defer sm.tree.mu.RUnlock()
-
-	it.current, it.err = sm.lowerBoundUnsafe(ctx, id)
-	return it
-}
-
-// lowerBoundUnsafe returns the greatest item with key < id, or nil when none
-// exists (rippled SHAMap::lower_bound, SHAMap.cpp:670-705). Caller must hold
-// the read lock.
-func (sm *SHAMap) lowerBoundUnsafe(ctx context.Context, id [32]byte) (*Item, error) {
-	if sm.tree.root == nil {
-		return nil, nil
-	}
-
-	stack, err := sm.walkBoundStack(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-
-	for len(stack) > 0 {
-		entry := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-
-		inner, isInner := entry.node.(*innerNode)
-		if !isInner {
-			leafNode, ok := entry.node.(mapLeaf)
-			if !ok {
-				return nil, errInvalidType
-			}
-			if item := leafNode.Item(); item != nil && compareKeys(item.Key(), id) < 0 {
-				return item, nil
-			}
-			continue
-		}
-
-		// Search the branches before the one leading toward id.
-		for branch := int(selectBranch(entry.nodeID, id)) - 1; branch >= 0; branch-- {
-			child, err := sm.descendCtx(ctx, inner, branch)
-			if err != nil {
-				return nil, err
-			}
-			if child == nil {
-				continue
-			}
-			leaf, err := sm.boundBelowCtx(ctx, child, false)
-			if err != nil {
-				return nil, err
-			}
-			if leaf != nil {
-				return leaf.Item(), nil
-			}
-		}
-	}
-
-	return nil, nil
-}
-
-// compareKeys compares two 32-byte keys lexicographically.
-// Returns -1 if a < b, 0 if a == b, 1 if a > b.
 func compareKeys(a, b [32]byte) int {
 	return bytes.Compare(a[:], b[:])
 }

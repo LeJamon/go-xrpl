@@ -246,40 +246,6 @@ func (sm *SHAMap) onlyBelow(node mapNode) (*Item, error) {
 	return leaf.Item(), nil
 }
 
-// boundBelow returns the extreme leaf below the given node: the
-// smallest-key leaf when ascending is true (branch 0 first), the
-// largest-key leaf otherwise (branch 15 first). A non-empty branch whose
-// child cannot be loaded is an error, matching rippled's descendThrow in
-// belowHelper (SHAMap.cpp:481).
-func (sm *SHAMap) boundBelowCtx(ctx context.Context, node mapNode, ascending bool) (mapLeaf, error) {
-	inner, ok := node.(*innerNode)
-	if !ok {
-		leaf, _ := node.(mapLeaf)
-		return leaf, nil
-	}
-
-	start, end, step := 0, BranchFactor, 1
-	if !ascending {
-		start, end, step = BranchFactor-1, -1, -1
-	}
-	for i := start; i != end; i += step {
-		child, err := sm.descendCtx(ctx, inner, i)
-		if err != nil {
-			return nil, err
-		}
-		if child != nil {
-			result, err := sm.boundBelowCtx(ctx, child, ascending)
-			if err != nil {
-				return nil, err
-			}
-			if result != nil {
-				return result, nil
-			}
-		}
-	}
-	return nil, nil
-}
-
 // fullBelowContext returns the generation and cache a walk over sm should
 // use. Every constructed SHAMap installs a cache, but defend against a
 // zero-value map by falling back to generation 0 (which no node ever
